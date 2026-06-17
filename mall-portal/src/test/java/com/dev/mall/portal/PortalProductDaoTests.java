@@ -1,0 +1,32 @@
+package com.dev.mall.portal;
+
+import com.dev.mall.portal.dao.PortalProductDao;
+import com.dev.mall.portal.domain.PromotionProduct;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.junit4.SpringRunner;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/**
+ * 前台商品查询逻辑单元测试
+ */
+@SpringBootTest
+public class PortalProductDaoTests {
+    @Autowired
+    private PortalProductDao portalProductDao;
+    @Test
+    public void testGetPromotionProductList(){
+        List<Long> ids = new ArrayList<>();
+        ids.add(26L);
+        ids.add(27L);
+        ids.add(28L);
+        ids.add(29L);
+        List<PromotionProduct> promotionProductList = portalProductDao.getPromotionProductList(ids);
+        assertEquals(4,promotionProductList.size());
+    }
+}
