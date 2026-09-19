@@ -2,7 +2,7 @@ spring:
   datasource:
     url: jdbc:mysql://localhost:3307/mall?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai
     username: root
-    password: 1234
+    password: CHANGE_ME   # 仓库副本已脱敏；真实值仅保存在 Nacos 配置中心
   elasticsearch:
     uris: localhost:9200
 logging:
