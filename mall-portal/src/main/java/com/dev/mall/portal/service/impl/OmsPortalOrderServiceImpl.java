@@ -17,6 +17,7 @@ import com.dev.mall.portal.service.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.CollectionUtils;
 
 import java.math.BigDecimal;
@@ -58,6 +59,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     private String REDIS_DATABASE;
     @Autowired
     private PortalOrderDao portalOrderDao;
+    @Autowired
+    private PaymentIdempotentGuard paymentIdempotentGuard;
     @Autowired
     private OmsOrderSettingMapper orderSettingMapper;
     @Autowired
@@ -249,16 +252,30 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     @Override
+    public void checkOrderOwner(Long orderId) {
+        OmsOrder order = orderMapper.selectByPrimaryKey(orderId);
+        if (order == null || Integer.valueOf(1).equals(order.getDeleteStatus())) {
+            Asserts.fail("订单不存在");
+        }
+        UmsMember currentMember = memberService.getCurrentMember();
+        if (currentMember == null || !currentMember.getId().equals(order.getMemberId())) {
+            Asserts.fail("订单不属于当前会员");
+        }
+    }
+
+    @Override
+    @Transactional
     public Integer paySuccess(Long orderId, Integer payType) {
-        //修改订单支付状态
-        OmsOrder order = new OmsOrder();
-        order.setId(orderId);
-        order.setStatus(1);
-        order.setPaymentTime(new Date());
-        order.setPayType(payType);
-        orderMapper.updateByPrimaryKeySelective(order);
+        // 幂等闸门：只有把订单从「待付款」改成「已支付」的那次调用才允许继续扣库存，
+        // 重复回调拿到 0 行，直接返回，避免二次 updateSkuStock 把库存扣两遍
+        if (!paymentIdempotentGuard.markPaidById(orderId, payType)) {
+            return 0;
+        }
         //恢复所有下单商品的锁定库存，扣减真实库存
         OmsOrderDetail orderDetail = portalOrderDao.getDetail(orderId);
+        if (orderDetail == null) {
+            return 0;
+        }
         int count = portalOrderDao.updateSkuStock(orderDetail.getOrderItemList());
         return count;
     }

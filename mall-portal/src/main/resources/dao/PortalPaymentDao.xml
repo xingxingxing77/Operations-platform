@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.portal.dao.PortalPaymentDao">
+    <update id="markPaidByOrderSn">
+        UPDATE oms_order
+        SET status        = 1,
+            payment_time  = NOW(),
+            pay_type      = #{payType}
+        WHERE order_sn = #{orderSn}
+          AND status = 0
+          AND delete_status = 0
+    </update>
+
+    <update id="markPaidById">
+        UPDATE oms_order
+        SET status       = 1,
+            payment_time = NOW(),
+            pay_type     = #{payType}
+        WHERE id = #{orderId}
+          AND status = 0
+          AND delete_status = 0
+    </update>
+
+    <update id="bindRefundTrade">
+        UPDATE oms_order_return_apply
+        SET refund_trade_no = #{refundTradeNo},
+            refund_amount   = #{refundAmount},
+            refund_status   = 0
+        WHERE id = #{applyId}
+          AND refund_trade_no IS NULL
+    </update>
+
+    <update id="updateRefundStatus">
+        UPDATE oms_order_return_apply
+        SET refund_status = #{refundStatus}
+        WHERE id = #{applyId}
+    </update>
+
+    <select id="selectRefundContext" resultType="com.dev.mall.portal.domain.RefundContext">
+        SELECT a.id              applyId,
+               a.order_id        orderId,
+               a.order_sn        orderSn,
+               a.member_username memberUsername,
+               a.return_amount   returnAmount,
+               a.refund_trade_no refundTradeNo,
+               a.refund_amount   refundAmount,
+               a.refund_status   refundStatus,
+               a.status          applyStatus,
+               o.pay_amount      orderPayAmount
+        FROM oms_order_return_apply a
+                 LEFT JOIN oms_order o ON o.id = a.order_id
+        WHERE a.id = #{applyId}
+    </select>
+</mapper>

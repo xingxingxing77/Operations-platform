@@ -31,6 +31,12 @@ public interface OmsPortalOrderService {
     Integer paySuccess(Long orderId, Integer payType);
 
     /**
+     * 校验订单存在且属于当前登录会员。
+     * paySuccess 同时被支付宝回调复用（那里没有请求上下文），所以校验单独由 C 端入口调用
+     */
+    void checkOrderOwner(Long orderId);
+
+    /**
      * 自动取消超时订单
      */
     @Transactional

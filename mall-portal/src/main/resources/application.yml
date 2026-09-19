@@ -86,6 +86,13 @@ seckill:
   preheat-scan-ms: 60000
   cancel-sweep-ms: 60000 #超时未支付秒杀单的兜底扫描
   reconcile-scan-ms: 300000
+alipay:
+  guard:
+    check-app-id: true #回调必须核对 app_id 与本应用配置一致
+    check-seller-id: false #沙箱期无 seller_id 可配；生产必须置 true 并填 seller-id
+    seller-id: #生产环境的商户收款账号
+  refund:
+    enabled: false #退款通道开关：配好支付宝密钥后才开放
 springdoc:
   swagger-ui:
     # 修改Swagger UI路径

@@ -1,0 +1,110 @@
+package com.dev.mall.portal.service.impl;
+
+import com.alibaba.fastjson.JSONObject;
+import com.alipay.api.AlipayClient;
+import com.alipay.api.request.AlipayTradeRefundRequest;
+import com.alipay.api.response.AlipayTradeRefundResponse;
+import com.dev.mall.common.exception.Asserts;
+import com.dev.mall.portal.dao.PortalPaymentDao;
+import com.dev.mall.portal.domain.RefundContext;
+import com.dev.mall.portal.service.AlipayRefundService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+
+/**
+ * 支付宝退款实现。
+ * 退款单号一旦落库就永不更换：支付宝以 out_request_no 做幂等键，
+ * 换号重发等于二次退款；同一单号重发最多被通道当成同一笔请求，不会重复退钱。
+ */
+@Service
+public class AlipayRefundServiceImpl implements AlipayRefundService {
+    private static final Logger LOGGER = LoggerFactory.getLogger(AlipayRefundServiceImpl.class);
+    /** 退货申请状态：0->退货中；1->已完成；2->退货中关闭 */
+    private static final int APPLY_FINISHED = 1;
+    /** 退款状态：1-退款成功,2-退款失败；已发起(0)由 SQL 直接写入 */
+    private static final int REFUND_SUCCESS = 1;
+    private static final int REFUND_FAILED = 2;
+
+    @Autowired
+    private PortalPaymentDao paymentDao;
+    @Autowired
+    private AlipayClient alipayClient;
+    @Value("${alipay.refund.enabled:false}")
+    private boolean refundEnabled;
+
+    /**
+     * 规则 RF{orderReturnApplyId}-{序号}。当前实现只用 1 号，
+     * 失败重发沿用同一个号，保证通道侧幂等键稳定。
+     */
+    public static String buildRefundTradeNo(Long applyId, int retry) {
+        return "RF" + applyId + "-" + retry;
+    }
+
+    @Override
+    public RefundContext refund(Long applyId, String operatorMemberUsername) {
+        if (!refundEnabled) {
+            Asserts.fail("退款通道未开启（alipay.refund.enabled=false），仅在配好支付宝密钥后开放");
+        }
+        RefundContext context = paymentDao.selectRefundContext(applyId);
+        if (context == null) {
+            Asserts.fail("退货申请不存在");
+        }
+        if (operatorMemberUsername == null || !operatorMemberUsername.equals(context.getMemberUsername())) {
+            Asserts.fail("只能处理自己的退货申请");
+        }
+        if (context.getApplyStatus() == null || context.getApplyStatus() != APPLY_FINISHED) {
+            Asserts.fail("退货申请尚未处理完成，不能退款");
+        }
+        if (context.getRefundStatus() != null && context.getRefundStatus() == REFUND_SUCCESS) {
+            return context;
+        }
+        BigDecimal amount = context.getReturnAmount();
+        if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+            Asserts.fail("退款金额非法");
+        }
+        if (context.getOrderPayAmount() != null && amount.compareTo(context.getOrderPayAmount()) > 0) {
+            Asserts.fail("退款金额超过订单实付金额");
+        }
+        if (context.getRefundTradeNo() == null) {
+            // 先落库再调通道：这一步崩溃不会丢幂等键，也就不会出现无法撤回的重复退款
+            paymentDao.bindRefundTrade(applyId, buildRefundTradeNo(applyId, 1), amount);
+            context = paymentDao.selectRefundContext(applyId);
+        }
+        invokeAlipay(context);
+        return paymentDao.selectRefundContext(applyId);
+    }
+
+    private void invokeAlipay(RefundContext context) {
+        AlipayTradeRefundRequest request = new AlipayTradeRefundRequest();
+        JSONObject bizContent = new JSONObject();
+        bizContent.put("out_trade_no", context.getOrderSn());
+        bizContent.put("out_request_no", context.getRefundTradeNo());
+        bizContent.put("refund_amount", context.getRefundAmount().toPlainString());
+        request.setBizContent(bizContent.toString());
+        try {
+            AlipayTradeRefundResponse response = alipayClient.execute(request);
+            if (response.isSuccess()) {
+                paymentDao.updateRefundStatus(context.getApplyId(), REFUND_SUCCESS);
+                LOGGER.info("支付宝退款成功 applyId:{} refundTradeNo:{} fundChange:{}",
+                        context.getApplyId(), context.getRefundTradeNo(), response.getFundChange());
+            } else {
+                paymentDao.updateRefundStatus(context.getApplyId(), REFUND_FAILED);
+                LOGGER.error("支付宝退款失败 applyId:{} refundTradeNo:{} code:{} msg:{}",
+                        context.getApplyId(), context.getRefundTradeNo(), response.getCode(), response.getMsg());
+            }
+        } catch (Exception e) {
+            // 通道异常时结果未知：标记 2-失败交给运营重查重发。
+            // 单号绝不更换，重发在支付宝侧仍是同一笔退款请求，不会二次退钱。
+            // 实测占位密钥会抛被 RuntimeException 包装的 InvalidKeyException，
+            // 只捕获 AlipayApiException 会漏成原始 500 且退款态永久停在 0。
+            paymentDao.updateRefundStatus(context.getApplyId(), REFUND_FAILED);
+            LOGGER.error("调用支付宝退款异常 applyId:{} refundTradeNo:{} 异常类型:{}",
+                    context.getApplyId(), context.getRefundTradeNo(), e.getClass().getName(), e);
+        }
+    }
+}
