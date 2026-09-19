@@ -31,7 +31,7 @@
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
-        <skipTests>true</skipTests>
+        <test.excludedGroups>integration</test.excludedGroups>
         <docker.host>http://192.168.3.101:2375</docker.host>
         <docker.maven.plugin.version>0.45.1</docker.maven.plugin.version>
         <java.version>17</java.version>
@@ -329,6 +329,14 @@
                     <compilerArgs>
                         <arg>-parameters</arg>
                     </compilerArgs>
+                </configuration>
+            </plugin>
+            <!--默认只跑不依赖环境的单元测试；起好 Nacos/MySQL/ES 后用 mvn test -Dtest.excludedGroups= 连集成测试一起跑-->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <excludedGroups>${test.excludedGroups}</excludedGroups>
                 </configuration>
             </plugin>
         </plugins>

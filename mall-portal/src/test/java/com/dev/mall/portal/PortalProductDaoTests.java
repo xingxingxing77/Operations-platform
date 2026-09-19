@@ -2,6 +2,7 @@ package com.dev.mall.portal;
 
 import com.dev.mall.portal.dao.PortalProductDao;
 import com.dev.mall.portal.domain.PromotionProduct;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -13,8 +14,9 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * 前台商品查询逻辑单元测试
+ * 前台商品查询逻辑集成测试（需真实 MySQL 与 mall.sql 演示数据）
  */
+@Tag("integration")
 @SpringBootTest
 public class PortalProductDaoTests {
     @Autowired

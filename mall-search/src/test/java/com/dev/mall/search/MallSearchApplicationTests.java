@@ -3,6 +3,7 @@ package com.dev.mall.search;
 import com.dev.mall.search.dao.EsProductDao;
 import com.dev.mall.search.domain.EsProduct;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -12,6 +13,7 @@ import org.springframework.data.elasticsearch.core.IndexOperations;
 import java.util.List;
 import java.util.Map;
 
+@Tag("integration")
 @SpringBootTest
 public class MallSearchApplicationTests {
     @Autowired
