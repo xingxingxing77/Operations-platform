@@ -51,7 +51,7 @@ management:
     info:
       access: read-only
 redis:
-  database: mall-swarm
+  database: mall-dev
   key:
     admin: 'ums:admin'
   expire:

@@ -57,7 +57,7 @@ management:
     info:
       access: read-only
 redis:
-  database: mall-swarm
+  database: mall-dev
   key:
     authCode: 'ums:authCode'
     orderId: 'oms:orderId'
