@@ -6,6 +6,7 @@ spring:
       config:
         server-addr: localhost:8848
         file-extension: yaml
+        encode: UTF-8 # 显式指定配置解码字符集，避免回落 JVM 默认(GBK)导致含中文配置解析失败
   config:
     import:
       - nacos:mall-demo-dev.yaml?refreshEnabled=true
