@@ -19,6 +19,8 @@ import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 
+import java.util.List;
+
 /**
  * C 端秒杀会场与抢购。登录态由网关强制（/mall-portal/** 不在白名单），
  * 只有 session/{id}/goods 被单独放行以便匿名浏览。
@@ -34,6 +36,13 @@ public class SeckillController {
     private SeckillTradeService tradeService;
     @Autowired
     private UmsMemberService memberService;
+
+    @Operation(summary = "场次列表（免登录）")
+    @RequestMapping(value = "/sessions", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<List<SeckillSession>> sessions() {
+        return CommonResult.success(sessionService.listSessions());
+    }
 
     @Operation(summary = "场次商品列表（免登录）")
     @RequestMapping(value = "/session/{sessionId}/goods", method = RequestMethod.GET)

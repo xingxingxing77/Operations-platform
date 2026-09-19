@@ -5,6 +5,7 @@ import com.dev.mall.mapper.SmsFlashPromotionSessionMapper;
 import com.dev.mall.model.SmsFlashPromotion;
 import com.dev.mall.model.SmsFlashPromotionExample;
 import com.dev.mall.model.SmsFlashPromotionSession;
+import com.dev.mall.model.SmsFlashPromotionSessionExample;
 import com.dev.mall.portal.seckill.dto.SeckillGoods;
 import com.dev.mall.portal.seckill.dto.SeckillMine;
 import com.dev.mall.portal.seckill.dto.SeckillSession;
@@ -48,6 +49,29 @@ public class SeckillSessionService {
     private SeckillKeys seckillKeys;
     @Autowired
     private StringRedisTemplate redisTemplate;
+
+    /**
+     * 会场场次切换用：列出全部场次及其相对当前时间的状态
+     */
+    public List<SeckillSession> listSessions() {
+        SmsFlashPromotion promotion = currentPromotion();
+        List<SeckillSession> result = new ArrayList<>();
+        Date now = new Date();
+        for (SmsFlashPromotionSession session : sessionMapper.selectByExample(new SmsFlashPromotionSessionExample())) {
+            SeckillSession vo = new SeckillSession();
+            vo.setSessionId(session.getId());
+            vo.setPromotionId(promotion == null ? null : promotion.getId());
+            vo.setName(session.getName());
+            vo.setStartTime(hhmmss(session.getStartTime()));
+            vo.setEndTime(hhmmss(session.getEndTime()));
+            vo.setServerTime(now.getTime());
+            String current = hhmmss(now);
+            vo.setStatus(current.compareTo(vo.getStartTime()) < 0 ? "NOT_STARTED"
+                    : current.compareTo(vo.getEndTime()) <= 0 ? "IN_PROGRESS" : "ENDED");
+            result.add(vo);
+        }
+        return result;
+    }
 
     public SmsFlashPromotion currentPromotion() {
         Date today = Date.from(LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant());
