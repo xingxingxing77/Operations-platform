@@ -45,6 +45,12 @@ public interface SeckillDao {
     int cancelSeckillOrder(@Param("orderId") Long orderId);
 
     /**
+     * 兜底扫描：延迟消息投递失败（例如 MQ 当时不可用）时，这些单不会被任何消息触发取消。
+     * 直接复用消费端同一套幂等逻辑补处理。
+     */
+    List<SeckillCancelMessage> selectUnpaidExpired(@Param("overtimeMs") long overtimeMs);
+
+    /**
      * 消费端幂等闸门：只有第一次能把 cancelled 从 0 改成 1
      */
     int markCancelled(@Param("idempotencyKey") String idempotencyKey);

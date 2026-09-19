@@ -34,6 +34,8 @@ public class SeckillPreheatTask {
     private SmsFlashPromotionMapper promotionMapper;
     @Autowired
     private SeckillProperties properties;
+    @Autowired
+    private SeckillTradeService tradeService;
 
     @Scheduled(fixedDelayString = "${seckill.preheat-scan-ms:60000}")
     public void preheatUpcoming() {
@@ -54,6 +56,13 @@ public class SeckillPreheatTask {
             } catch (DateTimeParseException e) {
                 LOGGER.warn("秒杀场次时间格式异常 sessionId:{}", session.getId(), e);
             }
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${seckill.cancel-sweep-ms:60000}")
+    public void sweepUnpaidExpired() {
+        for (SeckillCancelMessage message : seckillDao.selectUnpaidExpired(properties.getOrderOvertimeMs())) {
+            tradeService.handleTimeoutCancel(message);
         }
     }
 

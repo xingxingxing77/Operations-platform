@@ -27,6 +27,7 @@ import java.util.List;
  */
 @Service
 public class SeckillOrderWriter {
+    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(SeckillOrderWriter.class);
     private static final BigDecimal ZERO = BigDecimal.ZERO;
 
     @Autowired
@@ -48,6 +49,37 @@ public class SeckillOrderWriter {
         public StockUnavailableException() {
             super("秒杀库存不足");
         }
+    }
+
+    /**
+     * 超时取消的 DB 侧全部效果放在一个事务里：幂等标记、关单、归还占用要么全成要么全无。
+     * 否则进程在标记之后崩溃，重投会被幂等闸门挡掉，订单永远卡在待付款且 lock_stock 不归还。
+     *
+     * @return 被取消的购买记录；null 表示无需处理（已取消/非本人/已支付/重复投递）
+     */
+    @Transactional
+    public SeckillPurchase applyTimeoutCancel(SeckillCancelMessage message) {
+        OmsOrder order = orderMapper.selectByPrimaryKey(message.getOrderId());
+        if (order == null || !message.getMemberId().equals(order.getMemberId())) {
+            LOGGER.warn("秒杀取消消息归属异常，忽略 orderId:{} memberId:{}", message.getOrderId(), message.getMemberId());
+            return null;
+        }
+        if (order.getStatus() == null || order.getStatus() != 0) {
+            return null;
+        }
+        if (seckillDao.markCancelled(message.getIdempotencyKey()) == 0) {
+            LOGGER.info("秒杀取消已处理过，直接确认 idempotencyKey:{}", message.getIdempotencyKey());
+            return null;
+        }
+        if (seckillDao.cancelSeckillOrder(order.getId()) == 0) {
+            // 抛异常回滚 cancelled 标记，让重投仍有机会关单
+            throw new IllegalStateException("订单状态并发变更，回滚取消标记 orderId=" + order.getId());
+        }
+        SeckillPurchase purchase = seckillDao.selectPurchaseByOrder(order.getId());
+        if (purchase != null) {
+            seckillDao.releaseSeckillStock(purchase.getProductSkuId(), purchase.getQuantity());
+        }
+        return purchase;
     }
 
     @Transactional

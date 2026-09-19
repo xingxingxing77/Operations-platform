@@ -210,38 +210,22 @@ public class SeckillTradeService {
     }
 
     /**
-     * 超时取消消费端。坐标全部取自消息体，绝不回读请求上下文（B9 四条语义写死在这里）
+     * 超时取消消费端。DB 三步（幂等标记、关单、归还占用）在一个事务里，
+     * Redis 回补与删缓存放在事务提交之后；这段崩溃残留由 reconcile 按差值校正。
      */
     public boolean handleTimeoutCancel(SeckillCancelMessage message) {
         if (message == null || message.getOrderId() == null || message.getMemberId() == null) {
             return false;
         }
-        OmsOrder order = orderMapper.selectByPrimaryKey(message.getOrderId());
-        if (order == null || !message.getMemberId().equals(order.getMemberId())) {
-            LOGGER.warn("秒杀取消消息归属异常，忽略 orderId:{} memberId:{}", message.getOrderId(), message.getMemberId());
+        SeckillPurchase purchase = orderWriter.applyTimeoutCancel(message);
+        if (purchase == null) {
             return false;
         }
-        if (order.getStatus() == null || order.getStatus() != 0) {
-            return false;
-        }
-        if (seckillDao.markCancelled(message.getIdempotencyKey()) == 0) {
-            LOGGER.info("秒杀取消已处理过，直接确认 idempotencyKey:{}", message.getIdempotencyKey());
-            return false;
-        }
-        if (seckillDao.cancelSeckillOrder(order.getId()) == 0) {
-            LOGGER.info("订单状态已变更，无需取消 orderId:{}", order.getId());
-            return false;
-        }
-        SeckillPurchase purchase = seckillDao.selectPurchaseByOrder(order.getId());
-        if (purchase != null) {
-            // ④ 归还 DB 侧占用
-            seckillDao.releaseSeckillStock(purchase.getProductSkuId(), purchase.getQuantity());
-        }
-        // ① Redis 可售量回补；② bought Hash 保留（限购额度不返还）；③ 删订单缓存
+        // ① 可售量回补；② bought Hash 保留（限购额度不返还）；③ 删订单缓存
         redisTemplate.opsForValue().increment(
                 seckillKeys.stock(message.getSessionId(), message.getProductId()), message.getQuantity());
         redisTemplate.delete(seckillKeys.order(message.getSessionId(), message.getProductId(), message.getMemberId()));
-        LOGGER.info("秒杀订单超时已取消 orderId:{} orderSn:{}", order.getId(), order.getOrderSn());
+        LOGGER.info("秒杀订单超时已取消 orderId:{} orderSn:{}", purchase.getOrderId(), purchase.getOrderSn());
         return true;
     }
 

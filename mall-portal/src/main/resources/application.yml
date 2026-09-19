@@ -84,6 +84,7 @@ seckill:
   max-quantity-per-order: 1 #限购额度由 relation.flash_promotion_limit 决定，这里只卡单次件数
   preheat-ahead-minutes: 5
   preheat-scan-ms: 60000
+  cancel-sweep-ms: 60000 #超时未支付秒杀单的兜底扫描
   reconcile-scan-ms: 300000
 springdoc:
   swagger-ui:

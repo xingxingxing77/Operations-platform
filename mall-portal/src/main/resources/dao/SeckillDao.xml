@@ -113,6 +113,23 @@
           AND delete_status = 0
     </update>
 
+    <select id="selectUnpaidExpired" resultType="com.dev.mall.portal.seckill.SeckillCancelMessage">
+        SELECT p.order_id       orderId,
+               p.order_sn       orderSn,
+               p.member_id      memberId,
+               p.session_id     sessionId,
+               p.product_id     productId,
+               p.quantity       quantity,
+               p.idempotency_key idempotencyKey
+        FROM oms_seckill_purchase p
+                 JOIN oms_order o ON o.id = p.order_id
+        WHERE p.cancelled = 0
+          AND o.status = 0
+          AND o.order_type = 1
+          AND UNIX_TIMESTAMP(o.create_time) * 1000 &lt; UNIX_TIMESTAMP(NOW()) * 1000 - #{overtimeMs}
+        LIMIT 200
+    </select>
+
     <update id="markCancelled">
         UPDATE oms_seckill_purchase
         SET cancelled = 1
