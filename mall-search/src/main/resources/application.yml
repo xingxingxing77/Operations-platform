@@ -43,9 +43,9 @@ management:
     health:
       show-details: always #显示健康的详细信息
     env:
-      show-values: always #默认Actuator的环境变量会以****显示，这里开启显示
+      show-values: never #端点保持对 Boot Admin 开放，但口令等值以****呈现
     configprops:
-      show-values: always #默认Actuator的配置属性会以****显示，这里开启显示
+      show-values: never #同上，避免 /actuator/configprops 回显数据源与中间件凭据
     info:
       access: read-only
 springdoc:

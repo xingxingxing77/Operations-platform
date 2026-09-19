@@ -29,6 +29,8 @@ public class UmsMemberController {
     private UmsMemberService memberService;
     @Value("${sa-token.token-prefix}")
     private String tokenHead;
+    @Value("${mall.member.auth-code-echo:false}")
+    private boolean authCodeEcho;
 
     @Operation(summary = "会员注册")
     @RequestMapping(value = "/register", method = RequestMethod.POST)
@@ -77,7 +79,10 @@ public class UmsMemberController {
     @ResponseBody
     public CommonResult getAuthCode(@RequestParam String telephone) {
         String authCode = memberService.generateAuthCode(telephone);
-        return CommonResult.success(authCode,"获取验证码成功");
+        if (authCodeEcho) {
+            return CommonResult.success(authCode, "获取验证码成功");
+        }
+        return CommonResult.success(null, "验证码已生成，未开启回显（本地演示需设 mall.member.auth-code-echo=true）");
     }
 
     @Operation(summary = "修改密码")

@@ -10,3 +10,6 @@ spring:
   config:
     import:
       - nacos:mall-admin-dev.yaml?refreshEnabled=true
+mall:
+  admin:
+    register-enabled: true #仅本地 dev 开放免登录自助注册，用于造测试账号

@@ -38,11 +38,16 @@ public class UmsAdminController {
     private UmsRoleService roleService;
     @Value("${sa-token.token-prefix}")
     private String tokenHead;
+    @Value("${mall.admin.register-enabled:false}")
+    private boolean registerEnabled;
 
     @Operation(summary = "用户注册")
     @RequestMapping(value = "/register", method = RequestMethod.POST)
     @ResponseBody
     public CommonResult<UmsAdmin> register(@Validated @RequestBody UmsAdminParam umsAdminParam) {
+        if (!registerEnabled) {
+            return CommonResult.failed("后台自助注册未开启（仅本地 dev 设 mall.admin.register-enabled=true）");
+        }
         UmsAdmin umsAdmin = adminService.register(umsAdminParam);
         if (umsAdmin == null) {
             return CommonResult.failed();

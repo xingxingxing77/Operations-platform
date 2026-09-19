@@ -64,9 +64,10 @@ secure:
       - "/webjars/**"
       - "/favicon.ico"
       - "/webjars/**"
-      - "/actuator/**"
+      - "/actuator/**" #Boot Admin 需匿名采集各服务 actuator；配套把下面 env/configprops 的 show-values 关掉
       - "/mall-auth/**"
-      - "/mall-search/**"
+      - "/mall-search/esProduct/search/**" #只放行只读检索，importAll/create/delete 等写接口需登录
+      - "/mall-search/esProduct/recommend/**"
       - "/mall-portal/sso/login"
       - "/mall-portal/sso/register"
       - "/mall-portal/sso/getAuthCode"
@@ -86,9 +87,9 @@ management:
     health:
       show-details: always #显示健康的详细信息
     env:
-      show-values: always #默认Actuator的环境变量会以****显示，这里开启显示
+      show-values: never #白名单里保留了 /actuator/** 供 Boot Admin 采集，这里避免值被明文回显
     configprops:
-      show-values: always #默认Actuator的配置属性会以****显示，这里开启显示
+      show-values: never #同上，避免 /actuator/configprops 回显网关配置值
     info:
       access: read-only
 knife4j:

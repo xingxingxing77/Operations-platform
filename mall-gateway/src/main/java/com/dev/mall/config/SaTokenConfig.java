@@ -49,6 +49,9 @@ public class SaTokenConfig {
                     SaRouter.match("/mall-portal/**", r -> StpMemberUtil.checkLogin()).stop();
                     // 登录认证：管理后台用户认证
                     SaRouter.match("/mall-admin/**", r -> StpUtil.checkLogin());
+                    // 兜底登录认证：其余服务前缀（mall-search/mall-demo/各服务 actuator 等）不在上面两条内，
+                    // 若不显式校验，会因为匹配不到 Redis 权限规则而被直接放行
+                    SaRouter.match("/mall-search/**", "/mall-demo/**", r -> StpUtil.checkLogin()).stop();
                     // 权限认证：管理后台用户权限校验
                     // 获取Redis中缓存的各个接口路径所需权限规则
                     Map<Object, Object> pathResourceMap = redisTemplate.opsForHash().entries(AuthConstant.PATH_RESOURCE_MAP);
