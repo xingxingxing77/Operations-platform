@@ -1,9 +1,12 @@
 package com.dev.mall.controller;
 
+import cn.dev33.satoken.stp.StpUtil;
 import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
+import com.dev.mall.dto.SeckillStockView;
 import com.dev.mall.dto.SmsFlashPromotionProduct;
 import com.dev.mall.model.SmsFlashPromotionProductRelation;
+import com.dev.mall.service.SeckillStockAdminService;
 import com.dev.mall.service.SmsFlashPromotionProductRelationService;
 
 import io.swagger.v3.oas.annotations.Operation;
@@ -23,6 +26,8 @@ import java.util.List;
 public class SmsFlashPromotionProductRelationController {
     @Autowired
     private SmsFlashPromotionProductRelationService relationService;
+    @Autowired
+    private SeckillStockAdminService stockAdminService;
 
     @Operation(summary = "批量选择商品添加关联")
     @RequestMapping(value = "/create", method = RequestMethod.POST)
@@ -74,5 +79,31 @@ public class SmsFlashPromotionProductRelationController {
                                                                    @RequestParam(value = "pageNum", defaultValue = "1") Integer pageNum) {
         List<SmsFlashPromotionProduct> flashPromotionProductList = relationService.list(flashPromotionId, flashPromotionSessionId, pageSize, pageNum);
         return CommonResult.success(CommonPage.restPage(flashPromotionProductList));
+    }
+
+    @Operation(summary = "查看秒杀商品库存余量")
+    @RequestMapping(value = "/stock/{seckillGoodsId}", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<SeckillStockView> stock(@PathVariable Long seckillGoodsId) {
+        return CommonResult.success(stockAdminService.stock(seckillGoodsId));
+    }
+
+    @Operation(summary = "预热秒杀库存。Redis 键已存在时必须带 expectedRemaining 做 CAS")
+    @RequestMapping(value = "/preheat", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<SeckillStockView> preheat(@RequestParam Long seckillGoodsId,
+                                                  @RequestParam(required = false) Integer expectedRemaining) {
+        return CommonResult.success(stockAdminService.preheat(seckillGoodsId, expectedRemaining, currentOperator()));
+    }
+
+    @Operation(summary = "校对秒杀库存：按 场次总量 - 未取消已购量 重算余量")
+    @RequestMapping(value = "/reconcile", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<SeckillStockView> reconcile(@RequestParam Long seckillGoodsId) {
+        return CommonResult.success(stockAdminService.reconcile(seckillGoodsId, currentOperator()));
+    }
+
+    private String currentOperator() {
+        return "admin:" + StpUtil.getLoginIdAsString();
     }
 }

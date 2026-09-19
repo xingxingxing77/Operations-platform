@@ -18,3 +18,18 @@ CREATE TABLE IF NOT EXISTS `oms_seckill_purchase` (
   UNIQUE KEY `uk_seckill_idempotency_key` (`idempotency_key`) COMMENT '请求级去重',
   KEY `idx_seckill_order_id` (`order_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8 COMMENT='秒杀购买记录';
+
+-- 库存预热审计（B4：preheat 必须有重入防护，且每次改写都要留痕）
+CREATE TABLE IF NOT EXISTS `oms_seckill_stock_audit` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `seckill_goods_id` bigint NOT NULL COMMENT 'sms_flash_promotion_product_relation.id',
+  `session_id` bigint NOT NULL,
+  `product_id` bigint NOT NULL,
+  `operator` varchar(64) NOT NULL COMMENT '操作人（后台账号）',
+  `mode` varchar(16) NOT NULL COMMENT 'PREHEAT / RECONCILE',
+  `old_value` int DEFAULT NULL COMMENT '改写前 Redis 余量，NULL 表示键原本不存在',
+  `new_value` int NOT NULL COMMENT '改写后 Redis 余量',
+  `create_time` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_seckill_audit_goods` (`seckill_goods_id`,`create_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8 COMMENT='秒杀库存预热审计';

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.dao.SeckillStockAdminDao">
+    <!--
+      已占用口径必须与 portal 侧 reconcile 完全一致：排除已取消单，
+      否则两边算出来的目标余量不同，预热会把已卖出的量还原成超卖额度。
+    -->
+    <select id="selectStockView" resultType="com.dev.mall.dto.SeckillStockView">
+        SELECT r.id                                     seckillGoodsId,
+               r.flash_promotion_session_id             sessionId,
+               r.product_id                            productId,
+               r.flash_promotion_count                 totalStock,
+               IFNULL((SELECT SUM(p.quantity)
+                       FROM oms_seckill_purchase p
+                       WHERE p.session_id = r.flash_promotion_session_id
+                         AND p.product_id = r.product_id
+                         AND p.cancelled = 0), 0)       occupied,
+               (CASE
+                    WHEN pr.id IS NOT NULL AND CURTIME() BETWEEN s.start_time AND s.end_time THEN 1
+                    ELSE 0 END)                         sessionLive,
+               GREATEST(TIME_TO_SEC(s.end_time) - TIME_TO_SEC(CURTIME()) + 1800, 60) ttlSeconds
+        FROM sms_flash_promotion_product_relation r
+                 JOIN sms_flash_promotion_session s ON s.id = r.flash_promotion_session_id
+                 LEFT JOIN sms_flash_promotion pr
+                           ON pr.id = r.flash_promotion_id
+                               AND pr.status = 1
+                               AND pr.start_date &lt;= CURDATE()
+                               AND pr.end_date &gt;= CURDATE()
+        WHERE r.id = #{seckillGoodsId}
+    </select>
+
+    <insert id="insertAudit">
+        INSERT INTO oms_seckill_stock_audit (seckill_goods_id, session_id, product_id, operator, mode,
+                                             old_value, new_value, create_time)
+        VALUES (#{seckillGoodsId}, #{sessionId}, #{productId}, #{operator}, #{mode},
+                #{oldValue}, #{newValue}, NOW())
+    </insert>
+</mapper>
