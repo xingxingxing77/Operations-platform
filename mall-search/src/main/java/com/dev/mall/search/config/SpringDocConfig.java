@@ -22,10 +22,10 @@ public class SpringDocConfig implements WebMvcConfigurer {
                         .description("mall搜索相关接口文档")
                         .version("v1.0.0")
                         .license(new License().name("Apache 2.0")
-                                .url("https://github.com/macrozheng/mall-learning")))
+                                .url("https://www.apache.org/licenses/LICENSE-2.0")))
                 .externalDocs(new ExternalDocumentation()
-                        .description("SpringBoot实战电商项目mall（60K+Star）全套文档")
-                        .url("http://www.macrozheng.com"));
+                        .description("mall-dev 项目说明")
+                        .url("https://github.com/xingxingxing77/mall-dev"));
     }
 
     @Override

@@ -28,10 +28,10 @@ public class SpringDocConfig implements WebMvcConfigurer {
                         .description("SpringBoot版本中的一些示例")
                         .version("v1.0.0")
                         .license(new License().name("Apache 2.0")
-                                .url("https://github.com/macrozheng/mall-learning")))
+                                .url("https://www.apache.org/licenses/LICENSE-2.0")))
                 .externalDocs(new ExternalDocumentation()
-                        .description("SpringBoot实战电商项目mall（60K+Star）全套文档")
-                        .url("http://www.macrozheng.com"))
+                        .description("mall-dev 项目说明")
+                        .url("https://github.com/xingxingxing77/mall-dev"))
                 .addSecurityItem(new SecurityRequirement().addList(SECURITY_SCHEME_NAME))
                 .components(new Components()
                         .addSecuritySchemes(SECURITY_SCHEME_NAME,
