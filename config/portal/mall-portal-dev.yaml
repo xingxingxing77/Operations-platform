@@ -28,9 +28,10 @@ logstash:
   host: localhost
   enableInnerLog: false
 alipay:
+  # 下列为沙箱占位值，未填真实 appId/密钥前请保持前端 VITE_USE_ALIPAY=false
   gatewayUrl: https://openapi-sandbox.dl.alipaydev.com/gateway.do
   appId: your appId
   alipayPublicKey: your alipayPublicKey
   appPrivateKey: your appPrivateKey
-  returnUrl: http://localhost:8060/#/pages/money/paySuccess
+  returnUrl: http://localhost:5174/#/pages/money/paySuccess   # 与 mall-app-web H5 dev 端口一致
   notifyUrl:
