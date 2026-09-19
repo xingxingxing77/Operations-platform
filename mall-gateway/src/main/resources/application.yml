@@ -74,6 +74,7 @@ secure:
       - "/mall-portal/home/**"
       - "/mall-portal/seckill/session/**" #只放行只读会场数据，pass/grab/mine 需会员登录
       - "/mall-portal/seckill/sessions"
+      - "/mall-portal/comment/list/**" #商详页匿名展示评价；/comment/create 仍需会员登录
       - "/mall-portal/product/**"
       - "/mall-portal/brand/**"
       - "/mall-portal/alipay/**"

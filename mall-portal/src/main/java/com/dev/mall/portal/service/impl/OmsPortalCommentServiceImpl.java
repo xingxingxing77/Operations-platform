@@ -1,0 +1,89 @@
+package com.dev.mall.portal.service.impl;
+
+import com.dev.mall.common.api.CommonPage;
+import com.dev.mall.common.exception.Asserts;
+import com.dev.mall.mapper.PmsCommentMapper;
+import com.dev.mall.model.PmsComment;
+import com.dev.mall.model.PmsCommentExample;
+import com.dev.mall.model.UmsMember;
+import com.dev.mall.portal.dao.PortalCommentDao;
+import com.dev.mall.portal.domain.CommentCreateParam;
+import com.dev.mall.portal.domain.CommentOrderItem;
+import com.dev.mall.portal.service.OmsPortalCommentService;
+import com.dev.mall.portal.service.UmsMemberService;
+import com.github.pagehelper.PageHelper;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+
+import java.util.Date;
+import java.util.List;
+
+/**
+ * 商品评价实现。身份、昵称、头像全部取自登录会员，不接受前端传入；
+ * 「一人一单一条」由 pms_comment.uk_order_item 唯一索引兜底，应用层查重只是给个更友好的提示。
+ */
+@Service
+public class OmsPortalCommentServiceImpl implements OmsPortalCommentService {
+
+    @Autowired
+    private PmsCommentMapper commentMapper;
+    @Autowired
+    private PortalCommentDao portalCommentDao;
+    @Autowired
+    private UmsMemberService memberService;
+
+    @Override
+    @Transactional
+    public PmsComment create(CommentCreateParam param) {
+        UmsMember member = memberService.getCurrentMember();
+        CommentOrderItem orderItem = portalCommentDao.selectOrderItemForComment(param.getOrderItemId(), member.getId());
+        if (orderItem == null) {
+            Asserts.fail("该订单项不可评价：不属于当前会员，或订单未支付/已取消");
+        }
+        PmsComment comment = new PmsComment();
+        comment.setProductId(orderItem.getProductId());
+        comment.setMemberId(member.getId());
+        comment.setOrderItemId(orderItem.getOrderItemId());
+        comment.setProductName(orderItem.getProductName());
+        comment.setProductAttribute(orderItem.getProductAttribute());
+        comment.setMemberNickName(member.getNickname());
+        comment.setMemberIcon(member.getIcon());
+        comment.setStar(param.getStar());
+        comment.setContent(param.getContent());
+        if (param.getPics() != null && !param.getPics().isEmpty()) {
+            comment.setPics(String.join(",", param.getPics()));
+        }
+        comment.setMemberIp(currentIp());
+        comment.setCreateTime(new Date());
+        comment.setShowStatus(1);
+        comment.setCollectCouont(0);
+        comment.setReadCount(0);
+        comment.setReplayCount(0);
+        try {
+            commentMapper.insertSelective(comment);
+        } catch (DuplicateKeyException e) {
+            Asserts.fail("该订单项已评价过");
+        }
+        return comment;
+    }
+
+    @Override
+    public CommonPage<PmsComment> list(Long productId, Integer pageSize, Integer pageNum) {
+        PageHelper.startPage(pageNum, pageSize);
+        PmsCommentExample example = new PmsCommentExample();
+        example.createCriteria().andProductIdEqualTo(productId).andShowStatusEqualTo(1);
+        example.setOrderByClause("create_time desc");
+        // content 在 MBG 里归到 BLOB 列，必须用 WithBLOBs 才带得出正文
+        List<PmsComment> list = commentMapper.selectByExampleWithBLOBs(example);
+        return CommonPage.restPage(list);
+    }
+
+    private String currentIp() {
+        ServletRequestAttributes attributes = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
+        return attributes == null ? null : attributes.getRequest().getRemoteAddr();
+    }
+}

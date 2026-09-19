@@ -9,6 +9,12 @@ public class PmsComment implements Serializable {
 
     private Long productId;
 
+    @Schema(title = "会员ID")
+    private Long memberId;
+
+    @Schema(title = "订单项ID，一人一单一条")
+    private Long orderItemId;
+
     private String memberNickName;
 
     private String productName;
@@ -56,6 +62,22 @@ public class PmsComment implements Serializable {
 
     public void setProductId(Long productId) {
         this.productId = productId;
+    }
+
+    public Long getMemberId() {
+        return memberId;
+    }
+
+    public void setMemberId(Long memberId) {
+        this.memberId = memberId;
+    }
+
+    public Long getOrderItemId() {
+        return orderItemId;
+    }
+
+    public void setOrderItemId(Long orderItemId) {
+        this.orderItemId = orderItemId;
     }
 
     public String getMemberNickName() {
