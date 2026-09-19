@@ -9,6 +9,6 @@ import org.springframework.transaction.annotation.EnableTransactionManagement;
  */
 @Configuration
 @EnableTransactionManagement
-@MapperScan({"com.dev.mall.mapper","com.dev.mall.portal.dao"})
+@MapperScan({"com.dev.mall.mapper","com.dev.mall.portal.dao","com.dev.mall.portal.seckill"})
 public class MyBatisConfig {
 }

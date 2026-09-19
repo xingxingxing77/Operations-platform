@@ -38,6 +38,13 @@ spring:
     virtual-host: /mall
     username: mall
     password: mall
+    listener:
+      simple:
+        retry:
+          enabled: true #消费失败显式重试，避免默认「不重试」把超时取消消息静默丢掉
+          max-attempts: 3
+          initial-interval: 500ms
+        default-requeue-rejected: false #重试耗尽进死信队列，不无限 requeue
 mybatis:
   mapper-locations:
     - classpath:dao/*.xml
@@ -69,6 +76,15 @@ rabbitmq:
   queue:
     name:
       cancelOrder: cancelOrderQueue
+seckill:
+  enabled: true
+  pass-ttl-seconds: 60
+  pass-lead-minutes: 10
+  order-overtime-ms: 900000 #超时未支付自动取消，15分钟
+  max-quantity-per-order: 1 #限购额度由 relation.flash_promotion_limit 决定，这里只卡单次件数
+  preheat-ahead-minutes: 5
+  preheat-scan-ms: 60000
+  reconcile-scan-ms: 300000
 springdoc:
   swagger-ui:
     # 修改Swagger UI路径

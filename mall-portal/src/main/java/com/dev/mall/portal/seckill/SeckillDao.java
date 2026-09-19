@@ -1,0 +1,51 @@
+package com.dev.mall.portal.seckill;
+
+import com.dev.mall.portal.seckill.dto.SeckillGoods;
+import com.dev.mall.portal.seckill.dto.SeckillPurchase;
+import org.apache.ibatis.annotations.Param;
+
+import java.util.List;
+
+/**
+ * 秒杀链路的自建 SQL。刻意不复用普通下单的 select-then-update 锁库存写法，
+ * 也不改动普通路径的任何 SQL（回归面控制）。
+ */
+public interface SeckillDao {
+
+    SeckillGoods selectGoods(@Param("seckillGoodsId") Long seckillGoodsId);
+
+    List<SeckillGoods> selectGoodsBySession(@Param("promotionId") Long promotionId,
+                                            @Param("sessionId") Long sessionId);
+
+    /**
+     * 原子占用库存：可售量 = stock - lock_stock，与普通下单/支付扣减的语义一致
+     */
+    int lockSeckillStock(@Param("skuId") Long skuId, @Param("count") Integer count);
+
+    int releaseSeckillStock(@Param("skuId") Long skuId, @Param("count") Integer count);
+
+    int insertPurchase(SeckillPurchase purchase);
+
+    int bindPurchaseOrder(@Param("id") Long id, @Param("orderId") Long orderId, @Param("orderSn") String orderSn);
+
+    SeckillPurchase selectPurchase(@Param("memberId") Long memberId,
+                                   @Param("sessionId") Long sessionId,
+                                   @Param("productId") Long productId);
+
+    SeckillPurchase selectPurchaseByOrder(@Param("orderId") Long orderId);
+
+    /**
+     * 已占用件数：必须排除已取消单，否则与消费端的库存回补重复扣减
+     */
+    int countOccupied(@Param("sessionId") Long sessionId, @Param("productId") Long productId);
+
+    /**
+     * 条件关闭：只有仍为待付款(status=0)的单才会被关掉
+     */
+    int cancelSeckillOrder(@Param("orderId") Long orderId);
+
+    /**
+     * 消费端幂等闸门：只有第一次能把 cancelled 从 0 改成 1
+     */
+    int markCancelled(@Param("idempotencyKey") String idempotencyKey);
+}

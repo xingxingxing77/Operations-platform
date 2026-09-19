@@ -72,6 +72,7 @@ secure:
       - "/mall-portal/sso/register"
       - "/mall-portal/sso/getAuthCode"
       - "/mall-portal/home/**"
+      - "/mall-portal/seckill/session/**" #只放行只读会场数据，pass/grab/mine 需会员登录
       - "/mall-portal/product/**"
       - "/mall-portal/brand/**"
       - "/mall-portal/alipay/**"

@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.portal.seckill.SeckillDao">
+    <sql id="goodsColumns">
+        SELECT r.id seckillGoodsId,
+               r.flash_promotion_id promotionId,
+               r.flash_promotion_session_id sessionId,
+               r.product_id productId,
+               r.flash_promotion_price flashPromotionPrice,
+               r.flash_promotion_count flashPromotionCount,
+               r.flash_promotion_limit flashPromotionLimit,
+               p.`name` productName,
+               p.sub_title subTitle,
+               p.pic pic,
+               p.price price,
+               s.id productSkuId,
+               s.sku_code productSkuCode,
+               p.product_sn productSn,
+               p.product_category_id productCategoryId
+        FROM sms_flash_promotion_product_relation r
+                 JOIN pms_product p ON p.id = r.product_id AND p.delete_status = 0
+                 JOIN pms_sku_stock s ON s.id = (SELECT MIN(id) FROM pms_sku_stock WHERE product_id = r.product_id)
+    </sql>
+
+    <select id="selectGoods" resultType="com.dev.mall.portal.seckill.dto.SeckillGoods">
+        <include refid="goodsColumns"/>
+        WHERE r.id = #{seckillGoodsId}
+    </select>
+
+    <select id="selectGoodsBySession" resultType="com.dev.mall.portal.seckill.dto.SeckillGoods">
+        <include refid="goodsColumns"/>
+        WHERE r.flash_promotion_id = #{promotionId}
+          AND r.flash_promotion_session_id = #{sessionId}
+        ORDER BY r.sort DESC, r.id ASC
+    </select>
+
+    <!--可售量 = stock - lock_stock，不足时影响行数为 0，由调用方判成败-->
+    <update id="lockSeckillStock">
+        UPDATE pms_sku_stock
+        SET lock_stock = lock_stock + #{count}
+        WHERE id = #{skuId}
+          AND stock - lock_stock >= #{count}
+    </update>
+
+    <update id="releaseSeckillStock">
+        UPDATE pms_sku_stock
+        SET lock_stock = lock_stock - #{count}
+        WHERE id = #{skuId}
+          AND lock_stock >= #{count}
+    </update>
+
+    <insert id="insertPurchase" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO oms_seckill_purchase (member_id, session_id, product_id, product_sku_id, quantity,
+                                          idempotency_key, cancelled, create_time)
+        VALUES (#{memberId}, #{sessionId}, #{productId}, #{productSkuId}, #{quantity},
+                #{idempotencyKey}, 0, NOW())
+    </insert>
+
+    <update id="bindPurchaseOrder">
+        UPDATE oms_seckill_purchase
+        SET order_id = #{orderId},
+            order_sn = #{orderSn}
+        WHERE id = #{id}
+    </update>
+
+    <select id="selectPurchase" resultType="com.dev.mall.portal.seckill.dto.SeckillPurchase">
+        SELECT id,
+               member_id memberId,
+               session_id sessionId,
+               product_id productId,
+               product_sku_id productSkuId,
+               order_id orderId,
+               order_sn orderSn,
+               quantity,
+               idempotency_key idempotencyKey,
+               cancelled,
+               create_time createTime
+        FROM oms_seckill_purchase
+        WHERE member_id = #{memberId}
+          AND session_id = #{sessionId}
+          AND product_id = #{productId}
+    </select>
+
+    <select id="selectPurchaseByOrder" resultType="com.dev.mall.portal.seckill.dto.SeckillPurchase">
+        SELECT id,
+               member_id memberId,
+               session_id sessionId,
+               product_id productId,
+               product_sku_id productSkuId,
+               order_id orderId,
+               order_sn orderSn,
+               quantity,
+               idempotency_key idempotencyKey,
+               cancelled,
+               create_time createTime
+        FROM oms_seckill_purchase
+        WHERE order_id = #{orderId}
+    </select>
+
+    <select id="countOccupied" resultType="int">
+        SELECT IFNULL(SUM(quantity), 0)
+        FROM oms_seckill_purchase
+        WHERE session_id = #{sessionId}
+          AND product_id = #{productId}
+          AND cancelled = 0
+    </select>
+
+    <update id="cancelSeckillOrder">
+        UPDATE oms_order
+        SET status = 4
+        WHERE id = #{orderId}
+          AND status = 0
+          AND delete_status = 0
+    </update>
+
+    <update id="markCancelled">
+        UPDATE oms_seckill_purchase
+        SET cancelled = 1
+        WHERE idempotency_key = #{idempotencyKey}
+          AND cancelled = 0
+    </update>
+</mapper>

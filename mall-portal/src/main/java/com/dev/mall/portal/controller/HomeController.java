@@ -14,6 +14,7 @@ import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 首页内容管理Controller
@@ -31,6 +32,13 @@ public class HomeController {
     public CommonResult<HomeContentResult> content() {
         HomeContentResult contentResult = homeService.content();
         return CommonResult.success(contentResult);
+    }
+
+    @Operation(summary = "获取服务器时间（秒杀倒计时对齐用）")
+    @RequestMapping(value = "/serverTime", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> serverTime() {
+        return CommonResult.success(Map.of("serverTime", System.currentTimeMillis()));
     }
 
     @Operation(summary = "分页获取推荐商品")

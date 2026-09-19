@@ -75,4 +75,50 @@ public class RabbitMqConfig {
                 .with(QueueEnum.QUEUE_TTL_ORDER_CANCEL.getRouteKey());
     }
 
+    @Bean
+    DirectExchange seckillDirect() {
+        return (DirectExchange) ExchangeBuilder
+                .directExchange(QueueEnum.QUEUE_SECKILL_CANCEL.getExchange())
+                .durable(true)
+                .build();
+    }
+
+    @Bean
+    DirectExchange seckillTtlDirect() {
+        return (DirectExchange) ExchangeBuilder
+                .directExchange(QueueEnum.QUEUE_TTL_SECKILL_CANCEL.getExchange())
+                .durable(true)
+                .build();
+    }
+
+    @Bean
+    public Queue seckillCancelQueue() {
+        return new Queue(QueueEnum.QUEUE_SECKILL_CANCEL.getName());
+    }
+
+    @Bean
+    public Queue seckillCancelTtlQueue() {
+        return QueueBuilder
+                .durable(QueueEnum.QUEUE_TTL_SECKILL_CANCEL.getName())
+                .withArgument("x-dead-letter-exchange", QueueEnum.QUEUE_SECKILL_CANCEL.getExchange())
+                .withArgument("x-dead-letter-routing-key", QueueEnum.QUEUE_SECKILL_CANCEL.getRouteKey())
+                .build();
+    }
+
+    @Bean
+    Binding seckillCancelBinding(DirectExchange seckillDirect, Queue seckillCancelQueue) {
+        return BindingBuilder
+                .bind(seckillCancelQueue)
+                .to(seckillDirect)
+                .with(QueueEnum.QUEUE_SECKILL_CANCEL.getRouteKey());
+    }
+
+    @Bean
+    Binding seckillCancelTtlBinding(DirectExchange seckillTtlDirect, Queue seckillCancelTtlQueue) {
+        return BindingBuilder
+                .bind(seckillCancelTtlQueue)
+                .to(seckillTtlDirect)
+                .with(QueueEnum.QUEUE_TTL_SECKILL_CANCEL.getRouteKey());
+    }
+
 }
