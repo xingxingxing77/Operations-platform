@@ -1,0 +1,97 @@
+# 系统架构与运行态真值
+
+> 最后核对：2026-09-20，`docker ps` + `netstat` + 逐文件实读。凡与 `document/docker/docker-compose-*.yml` 不一致的地方，**以本文件和 Nacos 为准**（compose 属漂移，见 §5）。
+
+## 1. 模块清单（根 `pom.xml:13-23`）
+
+| 模块 | 角色 | Java 文件数 | 端口 |
+|------|------|------------|------|
+| `mall-gateway` | 唯一对外入口；Sa-Token 拦截 + 路由 | 7 | **8201** |
+| `mall-portal` | C 端业务：会员、订单、秒杀、评价、支付 | 117 | 8085 |
+| `mall-admin` | 后台业务：商品、营销、评价审核、库存预热 | 160 | 8080 |
+| `mall-search` | ES 检索 | 11 | 8081 |
+| `mall-auth` / `mall-monitor` | OAuth 授权 / Spring Boot Admin | 6 / 3 | 8401 / 8101 |
+| `mall-common` | 共享常量与工具（含 `SeckillKeyUtil`） | 16 | — |
+| `mall-mbg` | MyBatis Generator 生成物（model + mapper） | 230 | — |
+| `mall-demo` | 官方示例，**不参与本期功能** | — | — |
+
+⚠️ 三个坑：
+- **包名与 groupId 是 `com.dev.mall`，不是 `com.macro.mall`**（`mall-portal/src/main/java/com/dev/mall/portal/...`）。上游 mall-swarm 的路径写法在本仓一律不成立。
+- 根 pom 的 `<skipTests>true</skipTests>` 已删除，改为 surefire `excludedGroups=integration`（提交 `70b16ea`）。`mvn -o test` 现在**真跑**纯单测。
+- 改 `mall-common`/`mall-mbg` 并 `install` 后必须重启所有下游服务，否则网关会报 `Could not resolve type id 'com.dev.mall.common.dto.UserDto'`，表现为所有带后台 token 的请求 `code:500`。
+
+## 2. 请求链路与鉴权
+
+```
+浏览器/H5 ──▶ gateway:8201 ──StripPrefix=1──▶ portal:8085 / admin:8080 / search:8081
+                 │
+                 └─ SaReactorFilter：命中白名单直接放行；否则按前缀要求 会员态 或 后台态
+```
+
+- 路由是**逐服务硬编码**（`mall-gateway/src/main/resources/application.yml`，`spring.cloud.gateway.routes`，每条都带 `StripPrefix=1`）。→ 新增一个服务必须改这份配置，且生效副本在 Nacos。
+- 会员鉴权用 `StpMemberUtil`（loginType=`memberLogin`，JWT simple 模式）；`StpUtil` 读的是**管理员**态，业务代码里用错会拿到后台身份。
+- token 头实测：`sa-token.token-name=Authorization` + `token-prefix=Bearer`（`mall-portal/src/main/resources/application.yml`）→ 必须 `-H "Authorization: Bearer <token>"`。
+- **未登录返回 HTTP 200 + body `{"code":401}`**（`ResultCode.java:7-11`：SUCCESS=200）。所有验收判据用 `jq .code`，`curl -i` 看状态码在本仓没有意义。唯一例外是 Sentinel 拦截，返回真 HTTP 429。
+
+### 白名单现状（`mall-gateway/.../application.yml` 的 `secure.ignore.urls`，实测全文）
+
+```
+/doc.html  /v3/api-docs/swagger-config  /*/v3/api-docs[/default]  /*/swagger-ui/**  /webjars/**  /favicon.ico
+/actuator/**                        # Boot Admin 匿名采集；配套关掉 env/configprops 的 show-values
+/mall-auth/**
+/mall-search/esProduct/search/**    # 只放行只读检索，importAll/create/delete 需登录
+/mall-search/esProduct/recommend/**
+/mall-portal/sso/login|register|getAuthCode
+/mall-portal/home/**
+/mall-portal/seckill/session/**     # 只放行只读会场数据；pass/grab/mine 需会员登录
+/mall-portal/seckill/sessions
+/mall-portal/comment/list/**        # 商详页匿名展示评价；/comment/create 需会员登录
+/mall-portal/product/**  /mall-portal/brand/**  /mall-portal/alipay/**
+/mall-admin/admin/login|register|minio/upload
+```
+
+> 注意：`/mall-search/**` **不是**整段放行（早期计划文档写的是整段，已纠正）。写白名单时的语义是「只放行只读」。
+
+## 3. 配置生效链（最容易误判的一件事）
+
+```
+仓库 config/<svc>/<svc>-dev.yaml   ← 可读版镜像，已脱敏成 CHANGE_ME
+        │  人工发布（删注释）
+        ▼
+Nacos :8848                        ← ★ 运行时唯一真值
+        │  spring.config.import: nacos:mall-portal-dev.yaml?refreshEnabled=true（写在 application-dev.yml）
+        ▼
+JVM 进程
+```
+
+- **绝不能**把仓库 yaml 导入覆盖 Nacos（脱敏值会打断环境）。
+- 发布到 Nacos 的内容必须**纯 ASCII 无注释**：`spring.cloud.nacos.config.encode` 未设时回落 JVM 默认字符集（本机 GBK），UTF-8 中文会抛 `MalformedInputException` 并让热刷新线程无限刷错，服务用内存旧配置应答 → **表面正常，重启即炸**。发布后判据：`grep -c MalformedInputException` 增量为 0 且日志出现 `Refresh keys changed: [...]`。
+- 本期新增的 `seckill.*`、`alipay.guard.*`、`alipay.refund.enabled`、`management.tracing/zipkin`、`logging.pattern.level`、`spring.cloud.sentinel.*`、rabbitmq listener retry **目前只在本地 `application.yml`，未发 Nacos**。
+- Nacos v3.0.3 已移除 console 健康端点（`/nacos/v1/console/health/readiness` → 410）。探活用：`curl "localhost:8848/nacos/v1/cs/configs?dataId=mall-portal-dev.yaml&group=DEFAULT_GROUP"`。
+
+## 4. 中间件实跑清单（2026-09-20 `docker ps`）
+
+| 容器 | 宿主端口 | 版本 | 备注 |
+|------|----------|------|------|
+| `mall-mysql` | **3307** | 8.0 | root/1234，库 `mall` |
+| `mall-redis` | **6380** | 7 | 容器内仍 6379；`redis.database=mall-swarm` 是**字符串 key 前缀**，不是 db index |
+| `mall-rabbitmq` | **5673**（管理台 15673） | 3.9.11 | vhost `/mall`，账号 mall/mall；延迟靠 **TTL + DLX**，非 RocketMQ |
+| `mall-nacos` | 8848 | **v3.0.3** | 配置真值源 |
+| `mall-es` | 9200 | 8.12.0 + analysis-ik | **当前未运行**；`_analyze(ik_smart)` 与高亮已实测可用 |
+| `mall-mongo` / `mall-minio` | — | — | mongo **本轮已起**（14:12 左右，为拿 `health=UP` 判据）；minio 仍停。mongo 停着时 portal `/actuator/health` 的 mongo 组件会走 30s server-selection 超时才 DOWN，`curl -m 10` 探它拿到 `http=000` —— 是环境不是回归 |
+| `zipkin` | 9411 | 3 | 内存存储，重启即空（阶段四引入） |
+| `sentinel-dashboard` | 8858 | 1.8.9 | 已纳入编排（提交 `8d7a66e`），纠正了「拿不到」的旧结论。⚠️ 接入后**客户端**会在宿主监听 **8719**（`netstat` 实测由 mall-portal 持有），那是**无鉴权**的 HTTP 命令接口（下发规则/查指标都能调）；容器化或跨网段部署前必须限制其可达范围 |
+
+**宿主 JVM 真值（2026-09-20 14:20）**：`mall-gateway`:8201、`mall-portal`:8085（+ 8719 命令端口）在跑；`mall-admin`:8080 **未起**。两者都由 `mvn -o -pl <模块> spring-boot:run` 拉起（进程特征：`java -XX:TieredStopAtLevel=1 -cp @...spring-boot-*.argfile com.dev.mall.<模块>.Mall<模块>Application`）。
+
+**内存约束**：本机 16GB，3 个 JVM + 一次前端打包必 OOM；内存紧张时 **Docker 会静默回收容器**（`mall-redis` 曾被回收成 `Exited(255)`，Sa-Token 会话随之消失）。每起/停一个容器都要回头核对 `docker ps` 全清单。
+
+## 5. compose 漂移（改代码时不要照抄）
+
+`document/docker/docker-compose-env.yml` 写的是 mysql:5.7/3306、redis/6379、rabbitmq/5672、es:7.17.3、nacos:v2.1.0 —— **与实际运行的全部不符**（实跑见 §4）。观测栈单独放在 `document/docker/docker-compose-observability.yml`，不改 env 那份的服务清单。
+
+## 6. 镜像与网络边界
+
+- Maven 仓库**可达**：补 jar 依赖可行（`mvn dependency:get`），真实本地仓库是 `E:\apache-maven-3.9.9\repo`（settings.xml 指定；`~/.m2` 是无关副本，别拿它取证）。
+- Docker Hub **直连不通**，但镜像站前缀可用：`docker.1ms.run/<org>/<image>:<tag>`，拉完 `docker tag` 回短名。
+- 判镜像存在性**不要**用 `docker manifest inspect`（对镜像站不可靠，zipkin 与 sentinel 都是它超时而 pull 实际成功）；直接 `docker pull` 并给足 600s，`exit=124` 往往只是超时打断解压。

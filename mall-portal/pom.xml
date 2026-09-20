@@ -27,6 +27,11 @@
             <groupId>io.zipkin.reporter2</groupId>
             <artifactId>zipkin-reporter-brave</artifactId>
         </dependency>
+        <!--流控：Servlet(MVC) 层资源限流，版本由 spring-cloud-alibaba-dependencies BOM 管理-->
+        <dependency>
+            <groupId>com.alibaba.cloud</groupId>
+            <artifactId>spring-cloud-starter-alibaba-sentinel</artifactId>
+        </dependency>
         <dependency>
             <groupId>com.dev.mall</groupId>
             <artifactId>mall-mbg</artifactId>

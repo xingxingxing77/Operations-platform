@@ -5,6 +5,12 @@ spring:
     name: mall-portal
   profiles:
     active: dev
+  cloud:
+    sentinel:
+      eager: true #启动即注册到 dashboard，不等到第一个请求才初始化
+      transport:
+        dashboard: localhost:8858
+        port: 8719 #客户端命令端口，固定值便于 dashboard 回连
   mvc:
     pathmatch:
       matching-strategy: ant_path_matcher

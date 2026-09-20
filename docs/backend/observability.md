@@ -1,0 +1,74 @@
+# 可观测性现状：Trace / Zipkin / Sentinel
+
+> 全部为 2026-09-20 实测。区分三态的标注规则见 `docs/README.md` 维护铁律 3。
+
+## 1. 谁接了什么
+
+| 模块 | Micrometer Tracing → Zipkin | Sentinel（MVC 层限流） | actuator |
+|---|---|---|---|
+| `mall-gateway` (8201) | ✅ 已接（提交 `10c3463`） | ❌ 未接（网关层流控另立任务，见 D11） | ✅ |
+| `mall-portal` (8085) | ✅ 已接（`10c3463`） | ✅ **已接并实测**（本轮） | ✅ |
+| `mall-admin` / `mall-search` / `mall-auth` / `mall-demo` | ❌ | ❌ | ✅（Boot Admin client 在） |
+
+依赖与配置**全在模块本地 `application.yml`，未发布到 Nacos**：`mall-portal/pom.xml:22-32`（tracing 两件套 + sentinel starter，版本由 Boot 3.5 / SCA 2025.0.0.0 BOM 管，不写 `<version>`）；`mall-portal/src/main/resources/application.yml:8-13`（sentinel）、`:56-78`（tracing/actuator）、`:52-54`（`logging.pattern.level`）。
+
+## 2. 链路追踪（已实测）
+
+- 采样 `management.tracing.sampling.probability=1.0`（dev 全量），propagation 走 W3C 默认。
+- 日志 traceId 靠 `logging.pattern.level` 注入，**不需要改 `mall-common/logback-spring.xml`**（它 include Boot 的 `defaults.xml` + `console-appender.xml`）。
+- Zipkin 容器 `zipkin:9411`，`STORAGE_TYPE=mem` + `-Xmx512m` → **重启即空**，只用于开发期看链路，别当审计留痕。
+- 实测跨服务连续：`/api/v2/services` → `["mall-gateway","mall-portal"]`；`/api/v2/dependencies` → `{"parent":"mall-gateway","child":"mall-portal","callCount":6}`。证据与当时踩的两条探测命令错误见 `logs/2026-09-20-seckill-comment-payment.md` §15。
+- ⚠️ 只有 gateway 与 portal 在链上，其余模块的请求在第一跳就是断的（不是丢数据，是根本没埋点）。
+
+## 3. Sentinel（本轮接入，四条判据全过）
+
+**结论：纳入本期，未降级 Resilience4j。** 判据逐条证据见 `plan/Sentinel-spike-结论.md`（该文件在 `plan/`，不入 git；本节是它的入库摘要）。
+
+| 判据 | 结果 |
+|---|---|
+| 启动无 Bean 冲突 | ✅ `Started MallPortalApplication in 12.31 seconds`，日志 `ERROR` 0 条，`register SentinelWebInterceptor with urlPatterns: [/**]` |
+| dashboard 能看到 mall-portal 注册 | ✅ `/app/mall-portal/machines.json` → `ip 192.168.100.1, port 8719, healthy true, version 1.8.9` |
+| `count=1` QPS 规则下第 2 个并发请求被拒 | ✅ 8 并发 → 1×HTTP 200 + 7×HTTP 429；走网关同样；实时指标 `passQps=1, blockQps=7` |
+| `/actuator/health` 仍 UP | ✅ 10 个组件全 UP（含新增 `sentinel` 组件） |
+
+配置形态（`application.yml:8-13`）：
+
+```yaml
+spring.cloud.sentinel:
+  eager: true                 # 启动即注册，不等第一个请求
+  transport.dashboard: localhost:8858
+  transport.port: 8719        # 固定命令端口，便于 dashboard 回连
+```
+
+### 3.1 使用方必须知道的四条
+
+1. **拦截响应不是本仓的响应壳。** Sentinel 返回真 **HTTP 429** + `text/plain` 的 `Blocked by Sentinel (flow limiting)`；本仓业务响应一律 HTTP 200 + body `code`。→ 客户端**只按 HTTP status 判 429，绝不解析其 body**（`docs/api/README.md` 已记）。H5/后台的「请求过于频繁」提示分支**尚未做**，登记在 D23 的代价里。
+2. **规则不持久，两侧都会丢。** 客户端重启后：从客户端读 `/v1/flow/rules` → `[]`，从 dashboard 内存仓库读 `/v2/flow/rules?app=mall-portal` → **也是 `[]`**。所以当前这套**只够开发和演示**，生产要接持久规则源（`spring.cloud.sentinel.datasource.flow.nacos.*` + 已缓存的 `sentinel-datasource-nacos:1.8.9`）。用户已授权的 Nacos 发布范围只有 6 组新增键（`seckill.*` / `alipay.guard.*` / `alipay.refund.enabled` / `management.tracing.*`+`management.zipkin.tracing.endpoint` / `logging.pattern.level` / `spring.rabbitmq.listener.simple.*`），**`spring.cloud.sentinel.*` 不在其中** → 要发得先取得授权，见 D22。
+3. **资源名就是 MVC 原始路径**（`/seckill/grab`、`/seckill/sessions`），不带网关前缀。经网关访问 `:8201/mall-portal/seckill/sessions` 命中的是同一个资源，已实测。
+4. **8719 是无鉴权 HTTP 接口**，宿主上 `LISTENING`（`netstat` 实测）。规则下发、指标查询都能直接调。容器化/跨网段部署前必须限制该端口的可达范围，否则限流开关外泄。
+
+### 3.2 复现命令（Windows + Git Bash）
+
+```bash
+export MSYS_NO_PATHCONV=1                                  # 否则 / 开头参数被改写成 F:/Git/...
+curl -s -c cookie.txt -X POST localhost:8858/auth/login -d "username=sentinel&password=sentinel"   # form，不是 JSON
+curl -s -b cookie.txt -X POST localhost:8858/v1/flow/rule -H 'Content-Type: application/json' \
+  --data-binary "@$(pwd -W)/flow-rule.json"                # 建规则；改是 PUT /v1/flow/save.json
+```
+
+dashboard 镜像：`bladex/sentinel-dashboard:1.8.9`（`docker.1ms.run` 前缀可拉），已 profile 化写进 `document/docker/docker-compose-observability.yml`（`--profile flow`），未改上游那份 `docker-compose-env.yml`。
+
+## 4. actuator / health 的两个实测坑
+
+- **`mall-mongo` 停着时 `GET :8085/actuator/health` 首查会挂 30s 以上**（mongo 组件走 server selection timeout，而不是快速失败）。用 `curl -m 10` 探它会拿到 `http=000`，**看起来像服务挂了，其实是环境** → 判据要么 `-m 45`，要么先把 `mall-mongo` 起起来。起容器后组件全 UP（含 `sentinel`）。
+- **`/mall-portal/actuator/**` 在网关上是 401**（白名单不覆盖被路由的服务，见 `docs/architecture.md` 配置生效链）→ Prometheus 之类必须按服务端口直连抓，或先补网关白名单。
+
+## 5. 明确没做
+
+| 项 | 状态 |
+|---|---|
+| 网关层 Sentinel（`sentinel-spring-cloud-gateway-v6x-adapter` + `GatewayFlowRule`） | 未做，计划 C3 决策另立任务 |
+| `mall-admin`/`mall-search` 等模块接入 | 未做（`mall-admin` 当前没起，无实测条件） |
+| Nacos 持久规则源 | 未做。用户已授权发布的是 6 组新增键，`spring.cloud.sentinel.*` 与规则 dataId 均**不在范围内** → 需再次确认（见 D22） |
+| Prometheus / Grafana | 未装（无面板需求，actuator + Spring Boot Admin 已覆盖，见 D10） |
+| 生产阈值取值（`count` 该给多少） | 未定，属业务口径，与秒杀价/库存/限购数值同一批待用户拍板 |

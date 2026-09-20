@@ -1,0 +1,45 @@
+# 接口约定（读任何一份 api/ 文档前先看这页）
+
+## 响应壳
+
+所有接口统一 `CommonResult`：`{code, message, data}`。
+
+| 情况 | HTTP | body |
+|------|------|------|
+| 成功 | 200 | `{"code":200, "data":...}` |
+| **未登录/无权限** | **200** | `{"code":401}` ← 不是 HTTP 401（`ResultCode.java:7-11`） |
+| 业务失败 | 200 | `{"code":<非200>, "message":"..."}` |
+| Sentinel 限流 | **429** | 不保证是 JSON → 客户端**只按 HTTP status 判 429，绝不解析其 body** |
+
+> 判据一律 `jq .code`；`curl -i` 看状态码在本仓会得出错误结论。成功码是 `200`，**不是 `0`**。
+
+## 路径规则
+
+- 对外一律 `http://<gateway>:8201/<服务前缀>/<controller 路径>`；网关 `StripPrefix=1` 剥掉服务前缀后转发。
+- C 端前端（`mall-app-web`）的 `baseURL` 已含 `/mall-portal`，所以代码里只写二级路径（`/seckill/grab`）；直连 ES 检索时才需要绝对根址。
+- 后台前端（`mall-admin-web`）`baseURL` 含 `/mall-admin`，同理。
+
+## 鉴权与白名单
+
+免登录接口 = 命中 `mall-gateway/src/main/resources/application.yml` 的 `secure.ignore.urls`（全文见 [architecture.md §2](../architecture.md)）。
+**新增免登录接口是配置改动**：要同时改仓库路由配置的可读版与 Nacos 上的运行版（纯 ASCII 无注释），并计入产出物。
+
+会员态取 `StpMemberUtil.getLoginIdAsLong()`；**异步线程（MQ 消费、定时任务）没有请求上下文，绝不能调 `getCurrentMember()`** → 需要 memberId 的消息必须显式把 memberId 放进消息体。
+
+## 分页
+
+`CommonPage<T>`：字段是 `pageNum, pageSize, totalPage(单数), totalCount, list`。注意是 **`totalPage`** 不是 `totalPages`。
+
+## 身份字段一律服务端填
+
+昵称、头像、memberId、商品名、价格、数量等**不接受前端传**，由服务端从会话与 DB 取（防伪造）。已落地的两处：评价 `memberNickName/memberIcon`、退货申请的 `return_amount/productPrice/member_username`。
+
+## 文档清单与状态
+
+| 文件 | 覆盖 | 状态 |
+|------|------|------|
+| [seckill.md](seckill.md) | 秒杀 C 端 + 管理端预热/余量/校对 | ✅ 已按代码实测 |
+| comment.md | 评价提交/列表/审核 | ⬜ 待补 |
+| payment-refund.md | 支付回调、落账幂等、退款 | ⬜ 待补 |
+| search.md | ES 检索、高亮、热搜词 | ⬜ 待补（阶段五） |
+| member-order.md | 登录、地址、下单、订单列表/详情 | ⬜ 待补（存量接口多，按需补） |

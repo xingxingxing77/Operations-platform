@@ -1,0 +1,30 @@
+# 数据结构变更台账
+
+> 规则：**本期只加不删**；新列一律可空、老代码不感知 → 紧急回滚只 revert 代码，表结构原地保留，真正回收单独排期。
+> 上线顺序固定：DDL → Nacos 配置发布（纯 ASCII）→ 应用滚动 → 开关打开。**禁止先开开关再建表。**
+> 每次执行 DDL 前，把将要执行的 SQL 原文贴进 `logs/`，执行后在这里更新「已执行」列与证据。
+
+| # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
+|---|------|------|------|--------|------|
+| 1 | `document/sql/upgrade-seckill.sql` | 新表 `oms_seckill_purchase` | 限购与幂等落库：`UNIQUE KEY uk_member_session_product(member_id,session_id,product_id)`（`:17`，限购兜底）、`UNIQUE KEY uk_seckill_idempotency_key(idempotency_key)`（`:18`，请求级去重） | ✅ 阶段一 | `DROP TABLE oms_seckill_purchase` |
+| 2 | 同上 | 新表 `oms_seckill_stock_audit` | 预热/校对的审计流水（操作人、时间、原值→新值），`KEY idx_seckill_audit_goods(seckill_goods_id, create_time)`（`:34`） | ✅ 阶段一 | `DROP TABLE oms_seckill_stock_audit` |
+| 3 | `document/sql/upgrade-comment.sql` | `pms_comment` 增列 | `member_id BIGINT NULL`、`order_item_id BIGINT NULL`、`INDEX idx_member_id`、`UNIQUE KEY uk_order_item(order_item_id)`（`:7-11`） | ✅ 阶段二（表原为 0 行） | `DROP INDEX uk_order_item, DROP COLUMN order_item_id, DROP COLUMN member_id` |
+| 4 | `document/sql/upgrade-payment.sql` | `oms_order_return_apply` 增列 | `refund_trade_no VARCHAR(64)`、`refund_amount DECIMAL(10,2)`、`refund_status TINYINT(0 已发起/1 成功/2 失败)`、`UNIQUE KEY uk_refund_trade_no`（`:6-10`） | ✅ 阶段三 | `DROP INDEX uk_refund_trade_no, DROP COLUMN ...`（列均可空，老代码不感知） |
+| 5 | `document/sql/seed-seckill-relation.sql` | `sms_flash_promotion_product_relation` 种子数据 | 秒杀价/场次可售量/限购（**代定值，待业务认可**） | ✅ 演示环境 | 按 `id` 删行 |
+| 6 | — | `mall.sql` | 全量基线（MySQL **5.7** 风格导出） | 现库已存在 | ⚠️ **导入 MySQL 8.0 容器未验证**，是阶段六最高风险项；失败则改「dump 本地 3307 现库」或手工最小 schema |
+
+## 建表/改表约定
+
+- 新建表统一 `ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`。
+- **禁用 `ENUM`**：MySQL 8.0 下 MBG 会生成 String，且取值扩展要 ALTER。枚举语义放 DTO/Service 层（例：评价 `CommentGrade` 由 `star` 派生，不落库）。
+- `datetime` 默认值可用 `CURRENT_TIMESTAMP`。
+- **不要跑全表 MBG 重生成**：`mall-mbg/src/main/resources/generatorConfig.xml:40` 是 `<table tableName="%"/>`，重生成会重写 152 个文件；且 `mall-mbg/pom.xml` 没绑 generator 插件，没有现成 mvn 入口。→ 加列一律**手工补 5 处**：model 字段 + `resultMap`、`Base_Column_List`、`insert`、`insertSelective`、`updateByPrimaryKeySelective`，改完 `mvn -q -pl mall-mbg -DskipTests install`。
+- 建唯一索引前先查存量重复：`SELECT order_item_id, COUNT(*) FROM pms_comment GROUP BY 1 HAVING COUNT(*)>1`。
+
+## 已知保留的历史问题
+
+| 位置 | 问题 | 处置 |
+|------|------|------|
+| `pms_comment.collect_couont` | 列名拼写错误（`couont`） | **保留不改**：改列名会连带 `pms_comment_replay` 与既有 mapper；只在新手写 SQL 里 `AS collectCount` 起别名 |
+| `oms_order.receiver_name/receiver_phone` | NOT NULL 且无默认值 | 不新增列；风险是**秒杀/新下单路径忘填导致插入失败**，已在下单前判空 + 地址归属校验 |
+| 普通下单库存链路 | TOCTOU：`hasStock()` 先读判 → `lockStock()` select-then-update → 支付后 `updateSkuStock` **无 `stock>=` 保护**（`mall-portal/src/main/resources/dao/PortalOrderDao.xml:50-68`） | 本期**不改**（回归面大）；秒杀走独立条件更新 SQL。登记为待排期缺陷，任何文档不得声称「mall 已防超卖」 |

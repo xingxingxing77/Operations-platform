@@ -1,0 +1,117 @@
+# 秒杀接口契约（as-built）
+
+> 提交：`08b5af4`（下单链路）→ `556f842`（免登录场次列表）→ `481d66f`（超时取消事务化 + 兜底扫描）→ `f82282d`（管理端预热/余量/校对 + 审计）；前端 `mall-app-web@1befcf4`。
+> 本页全部字段与路径**取自代码实测**（右侧给 `文件:行号`）。与 `plan/` 下工作稿冲突时以本页为准，漂移项见 §7。
+
+## 1. C 端接口（`mall-portal`，类级路径 `/seckill`，见 `seckill/SeckillController.java:30`）
+
+| 方法 | 完整路径 | 鉴权 | 入参 | 返回 `data` | 位置 |
+|------|----------|------|------|-------------|------|
+| GET | `/mall-portal/seckill/sessions` | **免登录** | — | `List<SeckillSession>`（场次列表，供会场页切换） | `:41` |
+| GET | `/mall-portal/seckill/session/{sessionId}/goods` | **免登录** | path | `SeckillSession` + `goodsList[]`（含 `seckillGoodsId`、秒杀价、场次可售量、限购、`remainingStock`、`serverTime`） | `:48` |
+| POST | `/mall-portal/seckill/pass` | 会员登录 | `SeckillGrabParam{seckillGoodsId}` | `SeckillPassResult{pass, expireSeconds}` | `:55` |
+| POST | `/mall-portal/seckill/grab` | 会员登录 | `SeckillGrabParam{seckillGoodsId, idempotencyKey}` | `SeckillGrabResult{status, orderId, orderSn, remainStock, errorCode, message}` | `:62` |
+| GET | `/mall-portal/seckill/mine?seckillGoodsId=` | 会员登录 | query | `SeckillMine{status, orderStatus, orderId, orderSn, payDeadline}` | `:71` |
+
+**建单是同步的**：Lua 原子扣减 → `@Transactional` 落库 → 同一响应返回 `orderId` + `orderSn`。MQ 只承担**超时取消**。「异步建单 + 前端轮询结果」不适用本实现。跳转用 `orderId`，展示用 `orderSn`。
+
+### `grab.status` 取值（`dto/SeckillGrabResult.java:7`）
+`SUCCESS` / `SOLD_OUT` / `LIMITED` / `NO_PASS` / `NOT_STARTED` / `ENDED` / `FAILED`
+（`QUEUING` 是前端状态机预留的异步兼容位，本期不产生。）
+
+### `mine.status` 取值（`dto/SeckillMine.java:6`）
+`NONE` / `ORDERED` / `IN_FLIGHT` / `SOLD_OUT_CONFIRMED`，`ORDERED` 时**必须**带 `orderStatus`（`UNPAID`/`PAID`/`CANCELLED`）——否则前端分不清「去支付」与「已被超时取消」。
+
+`IN_FLIGHT` 的成因（`SeckillTradeService.java:167,184,189`）：`bought` Hash 在 Lua 内写、早于 DB 提交 → 存在「Hash 已真、订单未落库」的反向窗口。此时**必须**返回 `IN_FLIGHT` 让前端退避重读，**不得**判成「没抢到」。
+
+## 2. 错误码归属
+
+| 码 | 含义 | 由谁产生 |
+|----|------|----------|
+| `1` | 成功 | Lua |
+| `-1` | 库存不足/未预热 | Lua（`seckill-grab.lua:6`） |
+| `-2` | 通行证缺失或已被消费 | Lua（`:4`，`EXISTS` 判后 `GETDEL`） |
+| `-3` | 超限购 | Lua（`:8`，`HGET` + `HINCRBY` 判） |
+| `-4` | 不在场次时间窗 | **Java 前置校验**（`SeckillWindow`），不进 Lua，省一次 Redis 往返 |
+| `-5` | 参数非法（件数 ≤0、商品与场次不匹配） | **Java 前置校验** |
+
+Lua 脚本：`mall-portal/src/main/resources/lua/seckill-grab.lua`，四步顺序固定为 通行证 → 库存 → 限购 → 扣减（先扣库存再判限购会在异常路径漏库存）。`GETDEL` 需 Redis ≥6.2，实测容器 `redis:7`。
+
+## 3. Redis 键（**唯一实现**：`mall-common/.../constant/SeckillKeyUtil.java`）
+
+命名空间 = 配置 `redis.database` 的值（本项目为字符串 `mall-swarm`，**不是 db index**）。portal 与 admin 必须共用这个工具类，各自拼一遍早晚漂移。
+
+| 键 | 类型 | 语义 | TTL |
+|----|------|------|-----|
+| `{ns}:seckill:stock:{sessionId}:{productId}` | Int | 场次可售余量，预热写入 | 场次结束 + 30min |
+| `{ns}:seckill:pass:{sessionId}:{productId}:{memberId}` | String | 一次性通行证（**非认证**，防提前抢跑） | `seckill.pass-ttl-seconds`=60s |
+| `{ns}:seckill:bought:{sessionId}:{productId}` | Hash，field=memberId | 限购计数 | 随场次 |
+| `{ns}:seckill:order:{sessionId}:{productId}:{memberId}` | String(JSON) | 供 `/mine` 免查 DB | 3600s，**取消时必须删** |
+
+> 通行证与 Sa-Token 是两个东西：认证交给网关，通行证只是「抢购资格」。命名一律 `pass/ticket`，代码与文档里**不出现 `token` 字样**以免混淆。
+
+## 4. MQ 与超时取消
+
+| 队列枚举 | exchange | queue | 位置 |
+|----------|----------|-------|------|
+| `QUEUE_SECKILL_CANCEL` | `mall.seckill.direct` | `mall.seckill.cancel` | `portal/domain/QueueEnum.java:21` |
+| `QUEUE_TTL_SECKILL_CANCEL` | `mall.seckill.direct.ttl` | `mall.seckill.cancel.ttl` | `:25` |
+
+- 延迟靠 **TTL + 死信**（RabbitMQ 3.9.11，非 RocketMQ 延迟消息）。TTL = `seckill.order-overtime-ms`（默认 900000 = 15min）。
+- 消息体 `SeckillCancelMessage` **显式带 `memberId`**（消费端无请求上下文），并带 `orderId/orderSn/sessionId/productId/quantity/idempotencyKey/createdAt`。
+- 发送方自管 JSON 字节（`objectMapper.writeValueAsBytes` + `amqpTemplate.send(Message)`，`SeckillCancelSender.java:31-33`），**没有**注册全局 `Jackson2JsonMessageConverter` —— 老队列 `mall.order.cancel` 用默认转换器发裸 `Long`，改全局转换器会让在途消息反序列化失败。完整拓扑（含订单链路）、per-message TTL 与消费端容器配置见 `docs/backend/mq-queues.md`。
+- 消费端 `SeckillCancelReceiver.java:19`；兜底扫描 `SeckillPreheatTask.java:62`（`@Scheduled` `seckill.cancel-sweep-ms`，补 MQ 漏投）。
+- 消费端幂等：对 `idempotency_key` 建唯一索引，捕获 `DuplicateKeyException` **视为已处理直接 ACK**，禁止「先查后插」。
+
+**取消语义四条（写死，不留给实现者现场决定）**：① `INCRBY stock quantity` 回补；② `bought` Hash field **保留不删**（限购额度不返还，防反复占坑）；③ 删 `seckill:order:*` 缓存；④ `lock_stock` 归还、订单 `status=4`。
+
+## 5. 管理端接口（`mall-admin`，类级路径 `/flashProductRelation`）
+
+| 方法 | 完整路径 | 参数 | 用途 | 位置 |
+|------|----------|------|------|------|
+| GET | `/mall-admin/flashProductRelation/stock/{seckillGoodsId}` | path | 查 Redis 实际余量 | `:85` |
+| POST | `/mall-admin/flashProductRelation/preheat` | `seckillGoodsId`、`expectedRemaining`(可选) | 预热/带 CAS 的强制写入 | `:92` |
+| POST | `/mall-admin/flashProductRelation/reconcile` | `seckillGoodsId` | 校对：按 `flash_promotion_count − 已占用` 调整差值 | `:100` |
+
+**重入防护（这是防超卖的关键，不是可选项）**：活动进行中**拒绝**无 `expectedRemaining` 的裸重置（会把 Redis 余量拉回满值而 DB 已卖出 N 件 → 直接超卖且绕过 Lua）；调用写审计表 `oms_seckill_stock_audit`（`document/sql/upgrade-seckill.sql:23`，操作人/时间/原值→新值）。
+**校对口径**：`已占用` 必须**排除已取消单**（`status<>4`）——取消路径已 `INCRBY` 回补过，若再按含取消的全量去减，同一件库存会被扣两次，表现为「越校对库存越少」。
+
+## 6. 落库与幂等两层键
+
+- 秒杀单标记 `oms_order.order_type=1`；库存沿用 mall 语义：**建单只加 `lock_stock`，支付成功才扣 `stock`**（DB 扣减原子 SQL 带 `AND stock>=#{n}` 并判影响行数，只服务秒杀，不改普通下单路径）。
+- **限购**：`oms_seckill_purchase` 的 `UNIQUE KEY uk_member_session_product(member_id, session_id, product_id)` 兜底（`document/sql/upgrade-seckill.sql`）——Redis 被清库或预热竞态也拦得住。
+- **请求级去重**：`idempotencyKey` 只做这件事，且**命中已有记录时必须比对 `record.memberId == 当前 memberId`**，不等不得返回他人订单（同设备换号会串单，属越权/资损）。前端 storage key 带 memberId 只是第一道，跨端/清缓存都能绕过。
+- 收货人：`oms_order.receiver_name/receiver_phone` 是 NOT NULL 无默认值，必须填；地址取 `memberReceiveAddressService.getItem(id)`，它**已按当前会员过滤**（不存在越权）但**可能返回 null** → 秒杀路径判空给业务错误码，禁止裸调 `address.getName()`。
+
+## 7. 与早期计划文档的漂移（实测纠正，改代码前先看）
+
+| # | 计划里写的 | 实际 |
+|---|-----------|------|
+| 1 | Lua 文件 `lua/seckill-reduce-stock.lua` | **`lua/seckill-grab.lua`** → 计划中 `head -c 3 .../seckill-reduce-stock.lua` 那条验收命令路径是错的 |
+| 2 | 下单入口 `/seckill/order` | **`/seckill/grab`**（计划正文两处不一致，验收命令按 `order` 写会 404） |
+| 3 | Redis 前缀硬编码 `mall-swarm:` | 由 `SeckillKeyUtil` 单点拼，命名空间取配置 `redis.database` |
+| 4 | 时间窗在 Lua 内判 | 在 **Java 侧** `SeckillWindow` 判（返回 `-4`），Lua 内无时间判定 |
+| 5 | 限流验收命令写 `POST :8201/mall-portal/seckill/order` + `Bearer $TOKEN` | 资源名是 **MVC 原始路径 `/seckill/grab`**（不含网关前缀）。验限流可直连 `:8085`（portal **没有**登录拦截器，鉴权只在网关），带不带 token 都能拿到 429 判据 |
+| 6 | 限流返回「按本仓响应壳」 | Sentinel 命中返回真 **HTTP 429** + `text/plain` `Blocked by Sentinel (flow limiting)`，未包装（取舍见 `docs/decisions.md` D23） |
+
+## 8. 验收命令（可直接跑，环境需按 `plan/env-run-baseline.md` 起好）
+
+```bash
+export MSYS_NO_PATHCONV=1
+TOKEN=$(curl -s -X POST "localhost:8201/mall-portal/sso/login" -d "username=test&password=123456" | jq -r '.data.token')
+# ① 未登录必须被网关拒（HTTP 200 + body code:401）
+curl -s -X POST localhost:8201/mall-portal/seckill/grab -H 'Content-Type: application/json' -d '{}' | jq .code      # 期望 401
+# ② 会场可匿名读
+curl -s localhost:8201/mall-portal/seckill/sessions | jq .code                                                       # 期望 200
+# ③ 无 BOM
+head -c 3 mall-portal/src/main/resources/lua/seckill-grab.lua | od -An -tx1                                          # 首字节非 ef
+# ④ 库存不为负 + 秒杀单只占用 lock_stock
+docker exec mall-mysql sh -c 'mysql -uroot -p1234 -N -e "select min(stock) from mall.pms_sku_stock"'
+docker exec mall-mysql sh -c 'mysql -uroot -p1234 -N -e "select order_sn,order_type,status from mall.oms_order where order_type=1 order by id desc limit 3"'
+# ⑤ 超时取消：TTL 到期后订单转 4、余量回补、order 缓存删除、bought field 保留
+docker exec mall-redis redis-cli -p 6379 keys 'mall-swarm:seckill:*'
+# ⑥ 限流（需先按 docs/backend/observability.md §3.2 下发 count=1 的 QPS 规则）
+for i in $(seq 1 8); do curl -s -m 10 -o /dev/null -w "%{http_code} " localhost:8085/seckill/sessions & done; wait   # 期望 1×200 + 7×429
+```
+
+**已知未验**：真实支付宝通道（密钥为 `your appId` 占位）；秒杀价/场次库存/限购数值（`×0.9、每场 100 件、每人 1 件`）是代定值，待业务认可，见 `document/sql/seed-seckill-relation.sql`；**限流阈值同样是代定值**（spike 只用 `count=1` 证明能力），且当前规则不持久（客户端或 dashboard 重启即失效，见 D22）。

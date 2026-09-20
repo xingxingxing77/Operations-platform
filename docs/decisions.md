@@ -1,0 +1,136 @@
+# 决策台账（ADR）
+
+> 记录「为什么这么做、代价是什么、什么条件下要推翻」。审查时看这份就够了，不用从代码倒推动机。
+> 只记**非显而易见**的决策（有明显唯一解的不记）。每条都带证据或推翻条件。
+
+## D1 秒杀落在 `mall-portal`，不新建 `mall-seckill` 微服务
+**为什么**：① 网关路由逐服务硬编码 `StripPrefix=1`，新服务要加路由 + 两份 Nacos 配置 + 镜像构建 + k8s 清单，纯基建约 1 天；② 秒杀与普通下单共用 `oms_order`/`pms_sku_stock`/地址/积分/MQ，全在 portal，拆服务会把「扣库存 + 建订单」变成跨服务分布式事务，而现在单机 `@Transactional` 就够；③ 网关**完全没有**向下游透传身份的 header，拆出去读不到会员态。
+**边界**：包名隔离 `com.dev.mall.portal.seckill` + 独立路径 `/mall-portal/seckill/**`，将来真要拆有天然边界。
+**何时推翻**：秒杀 QPS 需要独立扩缩容，或网关补齐身份透传。
+
+## D2 建单保持同步，MQ 只承担超时取消
+**为什么**：库存量级下同步足够，用户体验直接（同一响应里就有序号）；异步削峰要引入排队态、轮询、结果一致性三套东西。
+**代价**：存在「Lua 已写 Hash、DB 未提交」的反向窗口 → 用 `mine` 的 `IN_FLIGHT` + 前端退避重读兜住。
+**留位**：`grab.status` 预留 `QUEUING`、HTTP 202 形态，改异步时前端只多一条分支。
+**何时推翻**：真实峰值把 DB 连接池打满（当前测试 profile 提到 32 才够 100 并发）。
+
+## D3 不写自造鉴权 Filter；通行证与认证彻底分离
+**为什么**：网关 `SaReactorFilter` 已拦 `/mall-portal/**`，新接口天然要求登录，**零代码**；自造 Filter 会与 Sa-Token 冲突（这是原计划里最严重的一处设计错误）。通行证只是「防脚本提前抢跑」，不是身份。
+**约束**：会员态必须用 `StpMemberUtil`，用 `StpUtil` 会读到**管理员**登录态。命名统一 `pass/ticket`，不出现 `token` 字样。
+
+## D4 限购与幂等是**两层键**，不许混为一谈
+- 限购：`oms_seckill_purchase` 的 `uk_member_session_product(member_id,session_id,product_id)`，Redis 被清库或预热竞态也拦得住。
+- 请求级去重：`uk_seckill_idempotency_key`，且命中时必须比对 `record.memberId == 当前 memberId`，不等不得返回他人订单（同设备换号 = 越权/资损）。
+**为什么**：早期版本想用一把 key 干两件事，结果是换号串单。
+
+## D5 超时取消后 `bought` Hash field **保留不删**
+**为什么**：语义定为「本场次已参与过，限购额度不返还」，否则用户可以反复下单占坑再等取消，把库存锁死。
+**连带**：所以 `HEXISTS` 只表示「参与过」，**不表示有可支付订单** → `mine` 命中 Hash 后必须再读 DB 才能给 `orderStatus`。
+**何时推翻**：业务明确要「取消即返还限购额度」，那必须同时改 `mine` 判定与用例 H。
+
+## D6 预热必须有重入防护，`reconcile` 的「已占用」排除已取消单
+**为什么**：原计划写「重跑用 `SET` 覆盖」——活动中重跑会把 Redis 余量拉回满值，而 DB 已卖出 N 件 → **直接造出超卖且绕过 Lua 全部保护**，一个后台按钮就能引爆。
+**做法**：活动开始前允许无条件写；活动中必须带 `expectedRemaining` 做 CAS，或走 `reconcile` 按 `count − 已占用` 调差值（**不回写 count**）；管理端调用写审计。
+**口径配对**：「已占用」必须排除 `status=4`，否则与取消路径的 `INCRBY` 回补叠加成**二次扣减**（表现为越校对库存越少）。改一处必须同时改另一处。
+
+## D7 评价复用 `pms_comment` 增列，不建 `oms_comment`、不用 ENUM
+**为什么**：表已存在（MBG 生成物齐全、当前 0 行），但实测**没有 `member_id` 与 `order_item_id`** → 这两列是「谁能评价 / 我的评价 / 一人一单一条」的地基，缺了就实现不了。
+**代价**：手工补 5 处 MBG 生成物（不跑全表重生成，见 `database/schema-changes.md`）。
+**`grade`**：GOOD/NORMAL/BAD 由 `star` 在 DTO 层派生，持久层仍是 `Integer star` → 不需要 typeHandler（全仓 MBG mapper 现 0 处 typeHandler，硬加会变孤例且与重新生成冲突）。
+
+## D8 退款单号 `refund_trade_no` **发起前预生成**
+**为什么**：本地生成 `RF{orderReturnApplyId}-{重试序号}` → **先落库再调支付宝**，并作为支付宝 `out_request_no`（支付宝以此幂等，同值重试不重复退款）。若等回调再写，进程在「已发出、未收到响应」窗口崩溃就永久丢幂等键，重试即二次退款。
+**代价**：单号永不更换（换号等于二次退款），所以退款状态可能长期停在 `2-失败`，需要人工或查询补偿推进。
+
+## D9 ES 客户端保持 8.18.8，**不降级**
+**为什么**：`spring-data-elasticsearch-5.5.11.pom:24` 实测就是按 `elasticsearch-java 8.18.8` 编译的，降到 8.12.x 反而引入 `NoSuchMethodError` 风险；且本地仓库只有 8.18.8。同属 8.x，官方支持 client/server 跨 minor 互通。
+**验证方式**：五步全链路 spike（临时索引 `pms-spike` + bulk + DSL + 高亮 + 删除），不是只验分词器。
+**若真不兼容**：正确修法是升**服务端**到 8.18（需新镜像 → 另计阻塞项），不是降客户端。
+
+## D10 观测栈两级走：Zipkin 在则常驻，不在则退化为日志 traceId
+**为什么**：镜像可得性曾是硬约束（现已证实镜像站 `docker.1ms.run` 可用，`zipkin` 与 `sentinel-dashboard` 都已拉起——**早期「拿不到」的结论是错的，错在用了 `docker manifest inspect` 判存在性**）。Prometheus/Grafana 无面板需求不装，actuator + Spring Boot Admin 已覆盖指标查看。
+**内存**：16GB 机器，不为 Zipkin 引入 Cassandra/ES；要留久一点就 `STORAGE_TYPE=mysql` 指向独立库 `zipkin`（别塞进 `mall` 库）。
+
+## D11 Sentinel 本期只做 `mall-portal`（Servlet/MVC）单层
+**为什么**：① 网关是另一套 artifact（`sentinel-spring-cloud-gateway-v6x-adapter`）和另一套规则模型（`GatewayFlowRule` 与 `FlowRule` 字段不通用）；② 网关已跑 `SaReactorFilter`，再加 reactive 适配器会扩大失败归因面；③ 本期唯一需要限流的入口是秒杀下单，它在 portal。
+**判据注意**：Sentinel 拦截返回真 **HTTP 429**，而本仓业务响应一律 HTTP 200 + body `code` → 两种形态都要验。
+
+## D12 RabbitMQ 3.9.11 本期不升级（登记技术债）
+**为什么**：确已 EOL，TTL+DLX 在 3.13 兼容判断成立，但 ① 当时镜像拉取路径未证实 ② `mall-rabbitmq` 有 bind 挂载缺失的历史坑（挂载文件不在 git 里，重建必须纯 ASCII）③ 升级会重启唯一在跑的 broker，影响 4 个宿主进程与已注册服务。
+**升级前置条件**：新 tag 已在 `docker images` + 可接受停写 5 分钟 + 取消订单延迟队列回归用例已备好。
+
+## D13 集成测试用 `@ActiveProfiles("test")` 断开 Nacos，而不是关 `enabled`
+**为什么**：`spring.config.import: - nacos:...` 写在 **`application-dev.yml`** 且是**非 optional** → Nacos 不在线直接启动失败。切到 `test` profile 后这份导入根本不会被加载，天然断开。
+**已核实不会丢 Bean**：`application-dev.yml` 全文只有 Nacos 接线，无 `@Bean`、无数据源/Redis/MQ 连接信息；portal **无任何 `@FeignClient`**（全仓 grep 0 命中，虽然 pom 引了 openfeign）。
+**必须保留**：`redis.database=mall-swarm` 前缀语义，否则断言里的 key 名与线上不一致。
+
+## D14 并发类测试**连续 3 次全绿**才算通过
+**为什么**：单次绿可能只是时序侥幸（尤其涉及 MQ 延迟与线程池排队）。
+**配套**：断言顺序必须「先等 DB 状态，再查队列计数」——反过来的话消息还没投递时计数天然为 0，测试立刻通过，什么也没验证。
+
+## D15 秒杀按**商品维度**，不按 SKU
+**为什么**：关系表 `sms_flash_promotion_product_relation` 只有 `product_id`，而库存真实落在 `pms_sku_stock` → 粒度不一致。按商品维度零 DDL、管理端不改版；详情页对秒杀商品隐藏规格选择。
+**何时推翻**：出现「同商品不同规格不同秒杀价」的真实诉求（那时管理端反正要改版，现在做是过度设计）。
+
+## D16 管理端预热 UI 降级 P2，但后端 CAS + 审计**不豁免**
+**为什么**：本期运营用 curl 驱动预热与余量查询即可；但预热防护是后端职责，UI 只是操作员的第二道保险，不能因为不做页面就省防护。
+
+## D22 Sentinel 规则本期只用 dashboard 内存态下发，不接 Nacos 规则源
+**为什么**：拿 spike 判据只需「能动态下发并立即生效」，dashboard → 客户端 8719 这条链路已足够；而接 `spring.cloud.sentinel.datasource.flow.nacos.*` 要**发布 Nacos 配置** —— 用户 2026-09-20 的授权（队列 B5 / 铁律 5）只覆盖 `seckill.*`、`alipay.guard.*`、`alipay.refund.enabled`、`management.tracing.*`+`management.zipkin.tracing.endpoint`、`logging.pattern.level`、`spring.rabbitmq.listener.simple.*` 这 **6 组新增键**，`spring.cloud.sentinel.*` **不在其中** → 仍属禁止范围，须另行确认（发布版必须纯 ASCII 无注释）。
+**代价（已实测）**：规则**完全不持久**。客户端重启后，从客户端读 `/v1/flow/rules?app=mall-portal&...` 与从 dashboard 内存仓库读 `/v2/flow/rules?app=mall-portal` **双双返回 `[]`** → 每次重启都得重新下发；dashboard 自己重启同样丢。所以这套只够开发与演示。
+**何时推翻**：任一环境需要常驻限流、需要规则审计或版本回退时，必须接持久规则源（Nacos 优先，`sentinel-datasource-nacos:1.8.9` 本地仓库已有）。届时把 `application.yml` 里的 dashboard 段保留（观测面）+ 增加 `ds.flow.nacos.*`，并把规则 dataId 一起纳入 `config/` 镜像。
+
+## D23 限流响应保留原生 HTTP 429，不包装成本仓的 `200 + code` 壳
+**为什么**：包装成 HTTP 200 会让「被限流」在传输层看起来像成功，客户端只能靠解析文案 `Blocked by Sentinel (flow limiting)` 判断 —— 那是把语义建立在一条随时会变的字符串上。保留 429，客户端按 status 判定即可，网关也不需改写。
+**代价**：本仓响应约定出现唯一例外（`docs/api/README.md` 已记「429 不保证是 JSON，绝不解析 body」）；**H5 与后台的 429 提示分支尚未写**，被限流的用户当前看到的是未处理错误。
+**何时推翻**：如果未来要求「所有响应必须同壳」（例如统一网关计费/审计中间件按 body 判定），再实现自定义 `BlockExceptionHandler` 输出 `{"code":42901,...}` 并同步改文档与前端。
+
+---
+
+## D19 秒杀数值维持「代定基线」
+**基线**：价格 = 促销价（无促销价则原价）× 0.9；每场可售 100 件；每人每场每商品 **1 件**。种子见 `document/sql/seed-seckill-relation.sql`，单次件数上限见 `seckill.max-quantity-per-order`（`SeckillProperties.java:18`）。
+**为什么现在就定**：秒杀的业务价值本身就在「限量 + 限购」，具体数字是运营参数不是设计缺陷；先冻结链路比等一个精确数字更有价值。
+**放开到 N 件的代价**（真要改时照这条做，别只改前端数字）：限购判定当前落在 `UNIQUE KEY uk_member_session_product(member_id, session_id, product_id)` —— 唯一索引天然只能表达「1 件」。要支持 N 件必须改成「累计件数」语义：表加 `purchased_count`、唯一索引退化为普通索引、Lua 的 `-3` 判定改读累计值、取消回补时决定额度是否返还（与 D5 联动）。**四处必须同改，改一处就是超卖或误拒。**
+**何时推翻**：产品给出正式活动参数。
+
+## D20 退款触发入口后台化（走 admin→portal Feign）
+**为什么**：退款是资损动作，触发权应与「审核退货申请」在同一侧。现在它挂在 C 端 `POST /mall-portal/returnApply/{id}/refund`（`OmsPortalOrderReturnApplyController.java:46-48`），等于把发起权交给会员，只剩「归属 + 申请状态 + `alipay.refund.enabled`」三重限制兜着。
+**为什么用 Feign 而不是给 admin 再配一套支付宝密钥**：实测 `mall-admin/pom.xml:46` 已引 `spring-cloud-starter-openfeign`、`MallAdminApplication.java:11` 已有 `@EnableFeignClients`，且 `mall-auth/.../UmsMemberService.java:12` 就是现成的 `@FeignClient("mall-portal")` 先例 → 零新依赖；两套密钥意味着两处凭据管理与轮换。
+**新引入的风险（必须一起处理）**：Feign 走服务发现**直连、不经过网关**，所以 portal 侧那个内部接口不能只靠网关白名单挡，必须有独立内部凭据；验收要真打一次「直连 `:8085` 无凭据被拒」。
+**落点**：队列 Q9。
+
+## D21 「忘记密码」本期不做前端入口，但先堵免登录刷口
+**决定**：不加前端「忘记密码」按钮（无短信通道，做了也是断头路）；但后端两个免登录接口必须先收紧。
+**实测依据**：`UmsMemberCacheServiceImpl.setAuthCode()`（`:50-53`）只有 `redisService.set(key, authCode, REDIS_EXPIRE_AUTH_CODE)`，**无频次限制、无图形验证**；而 `/mall-portal/sso/getAuthCode` 与 `/sso/updatePassword` 都在免登录侧（`UmsMemberController.java:78-91`）→ 任意手机号可被无限次写入并覆盖，既是 Redis 打爆面也是骚扰面，且验证码可被爆破。
+**收紧做法**：手机号维度 60s 一次 + 当日上限；`updatePassword` 加失败次数上限与锁定窗口。dev 的 `auth-code-echo` 保持按 profile 门控，生产不回显。
+**落点**：队列 Q10。
+
+## D22 Nacos 发布改为「按范围授权」，不再逐次确认
+**为什么改**：逐次确认会让每一轮改配置都卡住（阶段四～六有大量配置项要落地），而真正的风险不是「发布」这个动作，是**发布带中文注释的内容**与**覆盖既有键**。
+**授权范围（7 组新增键）**：`seckill.*`、`alipay.guard.*`、`alipay.refund.enabled`、`management.tracing.*` + `management.zipkin.tracing.endpoint`、`logging.pattern.level`、`spring.rabbitmq.listener.simple.*`、`spring.cloud.sentinel.*`（最后一组用于收口 D17 的「规则不持久」）。
+**四条硬条件**：一次一个 dataId 且发布前把 diff 写进 `logs/`；内容**纯 ASCII 无注释**；记下可回退的历史版本号；发布后判据 `MalformedInputException` 增量为 0 且出现 `Refresh keys changed: [...]`。
+**仍在禁止内**：整份覆盖导入（仓库 `config/` 已脱敏成 `CHANGE_ME`，覆盖即打断环境）、改数据源/账号/密码、改上述之外的既有键。
+
+## D23 rerank 缺模型 → 先交付 RRF，把重排做成可插拔接缝
+**本机实测**（2026-09-20 14:4x）：Ollama `0.32.1`，`/api/tags` 只有 `bge-m3:latest`（capabilities 仅 `embedding`，1024 维、context 8192）与 `qcwind/qwen2.5-7B-instruct-Q4_K_M`（仅 completion）；**`POST /api/rerank` → 404，该版本不提供 rerank 端点**；`~/.ollama/models/manifests/registry.ollama.ai/` 下只有 `library/` 与 `qcwind/` 两个来源；无 HuggingFace / LM Studio 本地模型缓存目录。
+**决定**：语义搜索（A2）按 `BM25 + kNN + RRF` 交付，`rerank(query, docs)` 留接缝、默认恒等实现，**判据里不写 rerank 收益**（不拿没验的东西报成绩）。
+**补模型路径与取舍**：① 真 cross-encoder —— `hf-mirror.com` 实测可达（`BAAI/bge-reranker-v2-m3/resolve/main/config.json` → 307 重定向），下载到 Python sidecar 用 sentence-transformers CPU 推理，**推荐**，但 16GB 机器要选 base 版或 int8 并单独测内存；② 用已在的 qwen2.5-7B 做 listwise 重排 —— 零下载，但 top-20 是数秒~分钟级，**只能用于带缓存的热门查询，不能进热路径**；③ 靠 Ollama 跑 rerank —— **排除**（404 已证）。
+**接缝定在 A2 内部**，将来换实现不动调用方，所以本期不为它预建抽象层。
+
+---
+
+## 已知未做 / 未验（不是遗漏，是排期与依赖）
+
+| 项 | 状态 | 卡在哪 |
+|----|------|--------|
+| 支付宝真实通道（回调验签成功分支、真实退款） | 未验 | `config` 里是 `your appId` 占位密钥，需沙箱参数 |
+| 后台侧发起退款入口 | 现挂 C 端 `POST /mall-portal/returnApply/{id}/refund` | 后台化需给 mall-admin 配 alipay 或走 Feign |
+| 评价图片上传 | 未做 | H5 侧无可用上传通道（只有 admin 有 minio 上传） |
+| 「忘记密码」流程 | 后端有接口、无短信通道 | 产品决定是否做 |
+| CORS 生产收敛 | 开发期不动 | `GlobalCorsConfig.java:21-25` 是 `allowedOriginPattern("*") + allowCredentials(true)`，**比字面 `*` + 凭据更该收**；上线前必须换显式白名单（域名清单待运维给）。另：Nacos 侧 gateway 配置是否另有 `globalcors` **尚未核实**（验证时服务停摆，curl 空输出被误记为 0） |
+| 普通下单库存 TOCTOU | 不改 | 见 `database/schema-changes.md` 已知历史问题 |
+| 阶段五搜索、阶段六集成测试 | 未开工 | 队列 Q3/Q5 |
+| 秒杀价/库存/限购数值 | 代定值 | 待业务认可（`document/sql/seed-seckill-relation.sql`） |
+| H5 / 后台的 **429 提示分支** | 未做 | Sentinel 已能拦（已实测），但前端仍只按 `code` 判分支 → 见 D23；补在 Q4/Q8 的前端面里 |
+| Sentinel 生产阈值取值 | 未定 | spike 只用 `count=1` 证明能力，真实 QPS 上限属业务口径 |
+| 未登录**直连** `:8085/seckill/grab` 返回 HTTP 500 | 未修（既有缺陷，非 Sentinel 引入） | 全仓无 `@RestControllerAdvice`，`NotLoginException` 直接从 `StpMemberUtil.getSession:474` ← `UmsMemberServiceImpl.getCurrentMember:126` 抛出。走网关时被 `SaReactorFilter` 先拦成 `code:401`，只在绕过网关时暴露 |
