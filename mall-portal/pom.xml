@@ -84,6 +84,25 @@
             <groupId>de.codecentric</groupId>
             <artifactId>spring-boot-admin-starter-client</artifactId>
         </dependency>
+
+        <!-- 阶段六集成测试（队列 Q5）。版本由 spring-boot-dependencies 统一管理（testcontainers 1.21.4）；
+             镜像一律用本地已有的标准短名 mysql:8.0 / redis:7 / rabbitmq:3.9.11-management，
+             本机 Docker Hub 直连不通，写成本地没有的 tag 会当场触发拉取并失败 -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>mysql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>rabbitmq</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

@@ -1,0 +1,75 @@
+# 测试门禁与回归网（阶段六）
+
+> 状态：**T0 容器冒烟门禁已跑通**（2026-09-20 20:13，`ContainerSmokeIT` 4/4 全绿，32.26s）；B6 MockMvc 链路、秒杀并发 A~H、支付回调幂等**尚未开始**。
+> 位置：`mall-portal/src/test/java/com/dev/mall/portal/it/`，夹具脚本直接用仓库里的 `document/sql/*.sql`，**不复制一份进 test resources**。
+
+## 1. 两层门禁的划分（默认命令必须还能离线裸跑）
+
+| 层 | 命令 | 依赖 | 现状 |
+|----|------|------|------|
+| 纯单测（默认） | `mvn -o test` | 无 | **20 条**全绿（mall-search 4 + mall-portal 16）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
+| 集成测试 | `mvn -o -pl mall-portal -am -Dtest=<类名> -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false test` | Docker + 本地镜像 | T0 已绿 |
+
+⚠️ 两个命令细节，漏了会白跑一轮：
+- **`-Dtest.excludedGroups=` 必须显式清空**，否则打了 `@Tag("integration")` 的用例被静默过滤，表现为 `Tests run: 0` 而不是失败。
+- **`-am` 会带上 mall-common/mall-mbg**，那里没有同名测试 → 必须加 `-Dsurefire.failIfNoSpecifiedTests=false`，否则在 mall-common 就 `BUILD FAILURE`（实测踩过）。
+
+## 2. 镜像与构件：为什么只能用标准短名
+
+本机 **Docker Hub 直连不通**（镜像站 `docker.1ms.run` 前缀可用，但测试不该依赖网络），所以镜像 tag 必须与本地已有的一致：
+
+| 用途 | 必须写的 tag | 本地是否已有 | 写错的后果 |
+|------|--------------|--------------|------------|
+| MySQL | `mysql:8.0` | ✅ | 写 `mysql:8.4` 等 → 当场触发拉取 → 失败 |
+| Redis | **`redis:7`** | ✅ | **`redis:7.2` 本地没有**（只有 `redis:7` 与 `redis:7-alpine`）→ 拉取失败。且 `redis:7` 与在跑的 `mall-redis` 同版本，满足「测试镜像=运行环境版本」 |
+| RabbitMQ | `rabbitmq:3.9.11-management` | ✅ | 同上 |
+| ryuk | `testcontainers/ryuk:0.12.0` | ✅ 且**无镜像站前缀污染** | 没有它则容器不会被自动回收 |
+
+构件侧：`spring-boot-starter-parent:3.5.14` 已把 testcontainers 统一管到 **1.21.4**（`spring-boot-dependencies` 里 `<testcontainers.version>`），所以 `mall-portal/pom.xml` 新增的三个 test 依赖**不写版本号**。本地真实仓库是 **`E:\apache-maven-3.9.9\repo`**（不是 `~/.m2/repository`，后者是历史残留，查它会得出「构件缺失」的错误结论）。
+
+## 3. T0 冒烟门禁（`ContainerSmokeIT`）
+
+**规则：这一条不过，阶段六后续用例一律不开工。** 它刻意**不起 Spring 上下文**，只回答「容器/镜像/夹具这一层行不行」——上下文装配留到 B6，因为 portal 有三个 `@Scheduled` 扫描任务（`SeckillPreheatTask` 的 preheat/cancel-sweep/reconcile + `OrderTimeOutCancelTask`），空库启动会制造噪声，把两类失败混在一起就分不清是容器问题还是装配问题。
+
+四条判据（2026-09-20 20:13 实测全绿）：
+
+| 判据 | 做法 |
+|------|------|
+| MySQL 真实往返 | `SELECT 1` 得 1；`SELECT VERSION()` 以 `8.` 开头 |
+| Redis 真实往返 | Lettuce `PING` → `PONG` |
+| RabbitMQ 真实往返 | 建连接 → `queueDeclare` → `queueDeclarePassive` 回读到队列名 |
+| **仓库 SQL 能灌进 8.0 容器** | 依次执行 `mall.sql` + `upgrade-seckill.sql` + `upgrade-comment.sql` + `upgrade-payment.sql`，断言 `information_schema` 表数 **== 78**，且 `pms_sku_stock`/`oms_order`/`sms_flash_promotion_session`/`sms_flash_promotion_product_relation`/`oms_seckill_purchase`/`oms_seckill_stock_audit` 六张关键表存在 |
+
+### 3.1 第 4 条为什么是可行性门禁（阶段六最高风险项）
+
+`document/sql/mall.sql` 是 **Navicat 从 MySQL 5.7.19 导出的**（文件头 `Source Server Version : 50719`）。若它导不进 8.0，阶段六就只能改成「dump 现库」或手写最小 schema —— 那是另一套工作量。实测结论：
+
+- **5.7 dump 直接灌进 `mysql:8.0` 容器零报错**，与本机在跑的 8.0.46 行为一致（先在 8.0.46 的 `mall-mysql` 上用一个独立库 `mall_t0` 验过一遍：dump 给 76 张表，加三份 upgrade 到 **78 张**，与现库 `mall` 的表数精确相等，差的 2 张正是本计划新增的 `oms_seckill_purchase`、`oms_seckill_stock_audit`）；
+- dump 里 **没有 `USE` / `CREATE DATABASE` / `DROP DATABASE`**，所以可以安全地灌进任意库；
+- dump 里 **没有 `DELIMITER` / 触发器 / 存储过程**，所以不需要特殊语句处理。
+
+🔴 **但每张表都有 `DROP TABLE IF EXISTS`** —— 绝不能把这份 dump 跑在共享的 `mall` 库上，那会清掉秒杀场次、订单、`ums_menu` 等全部运行数据。测试一律连容器里的独立库（`MySQLContainer.withDatabaseName("mall")` 起的是新库）。
+
+### 3.2 整脚本一次发出去，不要自己按 `;` 切
+
+`executeScript` 把整个文件作为**一次** `Statement.execute()` 发出，靠服务端解析语句边界（URL 上 `allowMultiQueries=true`，用 `MySQLContainer.withUrlParam` 声明）。
+
+原因：dump 的 `INSERT` 值里含分号（商品描述文案），**按 `;` 朴素切分会把语句切坏**。多结果集要排空：`while (s.getMoreResults() || s.getUpdateCount() != -1)`。
+
+⚠️ 踩过的坑：`MYSQL.getJdbcUrl()` **不保证带 `?`**，手工 `url + "&allowMultiQueries=true"` 会被解析成库名的一部分，报错是 `Access denied for user 'mall_it'@'%' to database 'mall&allowMultiQueries=true'`（看着像权限问题，其实是拼串）。用 `withUrlParam` 就没有这类问题。
+
+### 3.3 RabbitMQ 的 vhost
+
+portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例上的 vhost），**新起的容器里只有默认的 `/`** → 测试上下文必须覆盖成 `/`，否则连接直接被拒。
+
+## 4. 回收判据
+
+`docker ps -a --format '{{.Names}}' | grep -ciE "ryuk|testcontainers"` **期望 0**。2026-09-20 20:14 实测为 0（ryuk 正常工作，不需要 `ryuk.disabled=true` 逃生门；真要关的话容器会泄漏，跑完必须手工 `docker rm`）。
+
+## 5. 尚未落地（下一步按队列顺序，不许改序）
+
+1. **B6**：Controller→Service 的 MockMvc 链路用例（`401` / 参数非法 / `SUCCESS` / `429` 各一条）。这一层才第一次真正让 portal 上下文对着容器起来，届时要在测试 profile 里处理：`spring.rabbitmq.virtual-host=/`、`spring.cloud.nacos.discovery.enabled=false`（**不能把测试实例注册进共享 Nacos**）、`redis.database` 换成测试专用命名空间、`seckill.order-overtime-ms` 缩到 1.5s、hikari 32、listener concurrency 4~8，以及**把三个 `@Scheduled` 扫描间隔推到不会干扰断言的量级**（`fixedDelay` 首次执行在启动后就会发生，光调大间隔挡不住第一次）。
+2. `SeckillConcurrencyIT` 用例 A~H，**连续 3 次全绿**才算过。
+3. `PaymentCallbackIT`（同一回调两次只扣一次库存）。
+
+⚠️ 记着两条既有约束：**禁止 `@AutoConfigureTestDatabase`**（会用内嵌库顶掉容器数据源，测试白跑）；并发用例**直调 Service 并显式传 memberId**（`StpMemberUtil` 依赖请求上下文，测试线程里没有）。
