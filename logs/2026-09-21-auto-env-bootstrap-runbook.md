@@ -68,7 +68,7 @@ docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' mall-* milk-tea-*  
 验证      docker ps 空；无 *docker* 进程；netstat 查 6380/3307/8201/8085 → 0 条监听
 ```
 
-- **明早 10:00 作业第一轮要从零起环境**，按 `docs/operations/runbook.md` §1（Docker Desktop 在 `E:\Docker`）→ §4 的 B1 最小集（nacos/redis/mysql/rabbitmq + gateway/portal，**不需要** mongo/es/search/admin）→ §2 健康门禁过了再动代码。
+- **明日作业第一轮（原定 10:00，01:50 用户要求推迟两小时 → cron 改 `0 12-23 * * *`，`nextRunAt` 回读 = 2026-09-21 12:00:00 +0800）要从零起环境**，按 `docs/operations/runbook.md` §1（Docker Desktop 在 `E:\Docker`）→ §4 的 B1 最小集（nacos/redis/mysql/rabbitmq + gateway/portal，**不需要** mongo/es/search/admin）→ §2 健康门禁过了再动代码。
 - ✅ 一个附带好处：`docker stop` 会把这些容器标成**用户显式停止**，Docker Desktop 下次启动**不会**自动拉起它们 → 明早是作业按顺序主动起，**不会再出现 §0 那种"谁先起谁抢端口"的随机性**。
 - ⚠️ **`milk-tea-redis`/`milk-tea-mysql` 仍停在"被我们腾端口"的状态**（00:21 为解端口冲突停的，未恢复）。要回去：`docker start milk-tea-redis milk-tea-mysql`。**永久解法仍待用户拍板**（`error/2026-09-21-阶段0前-mall与milk-tea抢宿主端口6380-3307.md` §5）。作业已被明确禁止自行停其他项目容器，遇到冲突会停下问人。
 - 其余保持停着：`mall-mongo`、`zipkin`、`sentinel-dashboard`、`mall-minio`；`mall-search`:8081 未起（B1 不需要）。
