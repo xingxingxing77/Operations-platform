@@ -47,12 +47,15 @@ H5 是 **hash 路由**：页面地址形如 `http://localhost:5174/#/pages/produ
 | 排序切换走 ES | 点「销量优先」后渲染顺序 `27/99 → 28/98 → 33/0`，与直接调 `…&sort=2` 的返回顺序一致 |
 | 分类浏览仍走 MySQL | 整页加载 `#/pages/product/list?sid=19` → 请求打到 `/mall-portal/product/search`，渲染 6 条，`document.querySelectorAll('.goods-item em').length === 0` |
 | 猜你想搜出词（**已取到图**） | `logs/attachments/2026-09-20-q4/search-hotwords.png`：「猜你想搜」下 5 个粉底热词 chip（顺序即接口返回顺序）；无历史词时「暂无搜索记录」不再显示（`v-else-if` 生效） |
-| 小程序端编译验证 | `npm run build:mp-weixin` exit 0；产物 `dist/build/mp-weixin/utils/highlight.js` 含 `font-style:italic` 转换，`pages/product/list.wxml` 编译成 `<rich-text wx:if="{{item.b}}" class="title clamp" nodes="{{item.c}}">` |
+| **小程序端运行时实测（21:4x 已做）** | 微信开发者工具 2.02.2608070 + 基础库 3.17.2，`cli auto --auto-port 9420` + `miniprogram-automator` 驱动：列表页 `.goods-item` **6 个**、搜索页 `.hotword-item` **5 个**（`小米/手机/小米手机/小米平板/华为手机`）、无历史词时空态区块不存在。**关键发现**：`<rich-text>` 的内联 style **生效**（`color:#f63c41` 把「小米」渲染成红色），但 **`font-style:italic` 不被应用到中文字形**（截图里是正体）。图见 `logs/attachments/2026-09-20-q4/mp-highlight.png` |
+| H5 同数据对照 | 同一份代码、同一条数据，H5 里「小米」**既红又斜**（浏览器会合成 oblique）→ 差异在渲染器不在代码。图见 `logs/attachments/2026-09-20-q4/h5-highlight-color.png`。故高亮的**可辨手段定为颜色**，斜体只是 H5 加成（`docs/decisions.md` **D29** 已按此改写） |
 | 无脚本报错 | 控制台只有 vite 连接 debug、`vue-router` esm-bundler 弃用 warn、App Launch/Show 日志，**无 error** |
 
-### 4.1 斜体由内联样式表达，而不是直接用 `<em>`
+### 4.1 高亮由内联样式表达，且**可辨手段必须是颜色**
 
-`<rich-text>` 的 `nodes` 各端独立渲染。官方口径（`uniapp.dcloud.net.cn/component/rich-text.html`）三条：**`em` 在受信任标签表内**（不会被剥）、**全局支持 class 与 style 属性**、但**「仅自定义组件的 css 样式对 rich-text 中的 class 生效」** —— 文档**没有承诺会应用 UA 默认样式**。H5 里 `<em>` 是斜体属浏览器默认行为，小程序/APP 端不保证。故 `src/utils/highlight.ts` 把 `<em>` 换成 `<span style="font-style:italic">`，让斜体由**各端都认的内联样式**表达，而不是赌 UA。取舍见 **D29**。
+`<rich-text>` 的 `nodes` 各端独立渲染。官方口径（`uniapp.dcloud.net.cn/component/rich-text.html`）三条：**`em` 在受信任标签表内**（不会被剥）、**全局支持 class 与 style 属性**、但**「仅自定义组件的 css 样式对 rich-text 中的 class 生效」** —— 文档**没有承诺会应用 UA 默认样式**。所以 `src/utils/highlight.ts` 不能直接把 `highlightName` 丢给 `:nodes` 就完事，必须转成带内联样式的 `<span>`。
+
+⚠️ **但内联样式能表达什么，各端不等价**（2026-09-20 小程序实测）：`font-style:italic` 在微信渲染器里**不会作用到中文字形**上（同一份数据 H5 是斜的、小程序是正的），而 `color` 两端都生效。因此当前样式定为 **`font-style:italic;color:#f63c41`** —— **颜色负责「看得见」，斜体只当 H5 的加成**。如果只写 `italic`，小程序端的表现与「高亮功能没做」完全一样，这是个会静默退化的点。取舍见 **D29**。
 
 ## 5. 本轮踩到的验证陷阱（不是应用缺陷）
 
@@ -63,9 +66,15 @@ H5 是 **hash 路由**：页面地址形如 `http://localhost:5174/#/pages/produ
 - ⚠️ **别用 `chrome --screenshot --virtual-time-budget=N` 拍 uni-app 页面**：虚拟时间预算**不等真实网络**，跨域 XHR 还没回来就拍了 —— 实测拍出来是「导航栏 + 空列表」的半张页面，看着像功能坏了。必须走上面的轮询。
 - **截图空白先怀疑环境，不是代码**：19:2x 第一次拍出来列表是空的，CDP 抓到的不是渲染问题而是 `net::ERR_CONNECTION_REFUSED` —— **`mall-gateway`(PID 8828) 在 18:4x 之后静默消失**（死因未追到，重启后正常，见 `logs/2026-09-20-frontend-search-es.md` §7.4）。同一次诊断里 `加载分类树失败`/`加载商品列表失败` 两条 console.error 也是同一原因。
 
+### 5.1 小程序侧三条（2026-09-20 21:0x–21:4x 实测，每一条都会伪装成「功能坏了」）
+
+1. **appid 不匹配 → 小程序根本不启动**。`src/manifest.json` 里写的 appid 与开发者工具登录账号实际用的不是一回事时，IDE 日志只会反复报 `routeTo appLaunch timeout`，`getApp()` 为空、`getCurrentPages()` 为 0，**没有任何一处会告诉你原因是 appid**。判据：`cli auto` 输出里的 `Using AppID: xxx` 与 `project.config.json` 的 `appid` 不一致。
+2. **IDE 的编译缓存不跟磁盘产物失效**。改了 `dist/build/mp-weixin` 里的 JS 之后，`cli close`/`open`/`auto` 甚至**整个 IDE 退出重启都不重编**，运行时里读到的仍是旧常量。定位方法：在 IDE 数据目录里 grep 旧值 —— `WeappCache/WeappCompileCache/<hash>/` 命中即确诊；**删掉那个 hash 目录**再 open 才会真正重编。（`cli cache clean` 的参数形态不对，实测报 `Missing required argument: clean`。）
+3. **`uni build -p mp-weixin` 默认走 production 模式，读 `.env.production`**。本仓生产基址是占位域名，于是产物里烘的是 `https://api.your-domain.com/...`，小程序里所有请求都打到不存在的域上（还返回 200 + 非 JSON，表现为 `code=undefined` → 「加载…失败」）。**要在模拟器里验，必须 `npx uni build -p mp-weixin --mode development`**（或 `npm run dev:mp-weixin`）。这也是 `.env.production` 那两条基址唯一被真正跑到的地方。
+
 ## 6. 未验 / 待补
 
-- ⚠️ **跨端只做到「消除 UA 依赖 + 编译产物验证」，没做到运行时渲染验证**。本机**未安装微信开发者工具**（`C:\Program Files (x86)\Tencent\微信web开发者工具` 不存在），也没有模拟器/真机 → `mp-weixin` 与 `app` 端的 `<rich-text>` 实际渲染（斜体是否生效、`clamp` 截断行数）仍未跑过。已验的部分：官方受信任标签表含 `em`、内联 `style` 各端支持、转换后产物 `dist/build/mp-weixin/utils/highlight.js` 与 `list.wxml` 形状正确。**发布前要补这一步。**
+- ✅ **`mp-weixin` 运行时已实测**（2026-09-20 21:4x，见 §4 末两行与 §5.1）。⚠️ **仍未验的是 `app` 端（Android/iOS 打包）与真机**：`build:app` 只证明能编译，`<rich-text>` 在 App-vue（webview）里对 `font-style:italic` 的支持与小程序不同，发布前要复验。另外**任何「只靠 italic 表达高亮」的改动都会在小程序端静默失效**（§4.1），改这块必须同时看两端截图。
 - ⚠️ 商品图依赖外部 `macro-oss.oss-cn-shenzhen.aliyuncs.com`，实测 200 是走了公网；离线/内网环境图片会缺，不影响本节判据。
 - 「猜你想搜」目前**只展示词、不展示热度数值**，也不区分用户是否登录；`score` 字段已在类型里但页面没用。
 - 其余页面（首页、商详、购物车、订单、秒杀、评价）的组件树与状态机文档仍属 **Q8**。

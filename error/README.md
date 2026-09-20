@@ -10,4 +10,4 @@
 
 | 文件 | 阶段 | 状态 |
 |---|---|---|
-| `2026-09-20-Q5前-mp-weixin-appLaunch-timeout.md` | 阶段五/六之间（Q4 跨端补验） | ⬜ 未解决，需用户在 IDE 里看一眼 |
+| `2026-09-20-Q5前-mp-weixin-appLaunch-timeout.md` | 阶段五/六之间（Q4 跨端补验） | ✅ 已解决（21:4x）：根因是 appid 不匹配 + IDE 编译缓存不失效 + `uni build` 默认 production 模式；**并实测出小程序 `rich-text` 不支持中文斜体**，高亮可辨性已改由颜色承担 |

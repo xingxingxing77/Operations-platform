@@ -33,7 +33,7 @@
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `highlightName` | string，**可缺省** | `name` 的高亮片段，形如 `<em>小米</em>8 全面屏…`。**含 HTML 标签，前端必须用 `<rich-text>` 渲染**，用 `<text>` 会把标签当字面量。⚠️ 但**不要依赖 `<em>` 自带斜体**：各端不保证应用 UA 默认样式，前端 `mall-app-web/src/utils/highlight.ts` 会把它转成 `<span style="font-style:italic">`（见 `docs/decisions.md` **D29**） |
+| `highlightName` | string，**可缺省** | `name` 的高亮片段，形如 `<em>小米</em>8 全面屏…`。**含 HTML 标签，前端必须用 `<rich-text>` 渲染**，用 `<text>` 会把标签当字面量。⚠️ 且**不能只靠 `<em>`/`font-style:italic` 表达高亮**：小程序实测内联 style 生效但 **italic 不作用到中文字形**（H5 会斜），所以前端 `mall-app-web/src/utils/highlight.ts` 转成 `<span style="font-style:italic;color:#f63c41">`，**可辨性由颜色承担**（见 `docs/decisions.md` **D29**） |
 
 实测（2026-09-20 17:0x，经网关 `:8201`，匿名）：
 

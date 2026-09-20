@@ -2,7 +2,7 @@
 
 - **记录时间**：2026-09-20 20:5x（`date` 实测 20:51 后那批日志）
 - **出现阶段**：阶段五/六之间 —— Q4（C 端搜索接 ES）交付后的**跨端补验**，即「小程序/APP 端 `<rich-text>` 是否真把关键词渲染成斜体」这一条未验边界
-- **状态**：⬜ 未解决，卡在需要用户在 IDE 图形界面里确认一件事
+- **状态**：✅ **已解决**（21:4x，见文末「✅ 已解决」与「新发现」两节）。三个叠加根因：appid 不匹配 / IDE 编译缓存不失效 / `uni build` 默认 production 模式烘进占位域名
 - **影响面**：**不影响任何已交付功能的正确性判定**（H5 端已用截图 + DOM + 计算样式三重证据确认斜体生效、无字面标签；`mp-weixin` 编译通过且产物形状正确）。只是「各端不依赖 UA 默认样式」这个设计意图，还差小程序运行时的最后一次眼见为实。
 
 ## 1. 现象
@@ -63,3 +63,25 @@ IDE 侧日志反复报同一个错（`WeappLog/logs/2026-09-20-20-51-21-950.log`
 ## 5. 备选方案（若小程序端始终起不来）
 
 `docs/decisions.md` **D29** 的推翻条件本来就允许降级：把斜体表达从「内联 `font-style:italic`」换成**颜色 + 字重**（`color` 与 `font-weight` 在小程序 rich-text 里的支持度比 `font-style` 更常见），或改用 `nodes` 数组形式（`[{type:'element',name:'span',attrs:{style:...},children:[...]}]`）。但**这两条都必须先有运行时事实才可选**，否则就是在没证据的情况下改代码。
+
+---
+
+## ✅ 已解决（2026-09-20 21:4x）
+
+**提交**：`mall-app-web 7c8ab92`（appid + 高亮样式）；本仓文档/图一条提交。
+
+**三个叠加的根因**（缺一个都跑不起来，这也是为什么前面按单一假设逐个试都没通）：
+
+1. **appid 不匹配**（本文 §3 的怀疑成立）。`src/manifest.json` 写的是 `wx89f2e44c834bb7c9`，开发者工具实际用 `wx2fac19d9633053ff` → 模拟器根本不启动，只反复报 `routeTo appLaunch timeout`。改成实际使用的 appid 后 `getApp()` 才为真。
+2. **IDE 编译缓存不跟磁盘失效**。改完产物后 `cli close/open/auto` 甚至整个 IDE 退出重启，运行时读到的仍是旧常量。定位靠 grep IDE 数据目录：`WeappCache/WeappCompileCache/<hash>/` 里命中旧值 `your-domain` → **删掉那个 hash 目录**才真正重编。
+3. **`uni build -p mp-weixin` 默认 production 模式**，把 `.env.production` 的占位域名烘进产物 → 页面所有请求打到不存在的域（还返回 200 + 非 JSON，前端表现为 `code=undefined` → 「加载商品列表失败」）。改用 `npx uni build -p mp-weixin --mode development` 后请求才落到 `localhost:8201`。
+
+**跑通后的判据**（`miniprogram-automator` 连 `ws://localhost:9420`）：列表页 `.goods-item` = **6**、搜索页 `.hotword-item` = **5**（`小米/手机/小米手机/小米平板/华为手机`）、无历史词时空态区块不存在；在页面里 hook `wx.request` 后三条请求均为 `status=200 code=200`。
+
+## 新发现（比「跑通」更有价值的一条）
+
+**小程序 `<rich-text>` 不把 `font-style:italic` 应用到中文字形**。用 `color:#f63c41` 做对照实测：模拟器里「小米」渲染成**红色但仍是正体**，而 H5 同一份代码同一份数据是**既红又斜**。即内联 style 生效，但斜体这条路在小程序端是死的。
+
+**后果**：D29 原本「改用内联 `font-style:italic` 就跨端一致」的结论**只完成了一半** —— 若不加颜色，小程序端看起来和高亮没做完全一样，且不报任何错。故可辨性改由**颜色**承担，斜体降为 H5 加成；`docs/decisions.md` **D29**、`docs/frontend/app.md` §4.1/§5.1、`docs/api/search.md` 的 `highlightName` 行都已按此改写。
+
+**仍未验**：App 端（Android/iOS）与真机。

@@ -184,3 +184,25 @@ mall-dev:search:hotword:dedup:127.0.0.1:双桶验证词
 - **网关静默死亡原因未追到**：PID 8828 在 18:4x（我的 Q4 实测当时全部经它成功）到 19:2x 之间消失，`.qoder-tmp` 里没有它的 stdout（是更早的会话起的），未追到退出码。当前可用内存 4.77GB、6 容器 healthy。**已重启，现 PID 29704。** 这条对 Q5 有意义：集成测试前必须重新核对 JVM 清单，不能沿用上一轮的「在跑」结论。
 - **新坑（值得进禁止清单级别）**：**杀掉不是本会话起的 JVM，会通过「后台任务失败」通知唤醒那个会话**，而它带着一小时前的认知回来写共享文件（队列）。以后停别人的服务前，先确认它是谁起的；本会话起的 `spring-boot:run`/`dev:h5` 子进程也不会随 `TaskStop` 死，需按端口反查 PID 单独停。
 - 我这次诊断里用 `keyword=小米` 做过一次 in-page `fetch` 探测（19:27），所以热搜里又出现了一条 `小米` —— 这次来源明确，是我自己。
+
+---
+
+## 8. 小程序运行时验证：跑通了，而且跑出一个会静默退化的事实（21:0x–21:4x）
+
+用户装好微信开发者工具并开了服务端口后接手。提交：`mall-app-web 7c8ab92`。取证全文另见 `error/2026-09-20-Q5前-mp-weixin-appLaunch-timeout.md`（本目录约定：未解决时先记在 `error/`，解决后不删、在文末追加结论）。
+
+**三个根因是叠加的**，所以逐个单独试都试不通：
+
+1. **appid 不匹配**。`src/manifest.json` 写 `wx89f2e44c834bb7c9`，而 `cli auto` 输出 `Using AppID: wx2fac19d9633053ff` → 模拟器不启动，只反复 `routeTo appLaunch timeout`，`getApp()` 为空。改 appid 后 `getApp()` 才为真。
+2. **IDE 编译缓存不跟磁盘失效**。改完产物后 `cli close`→`open`→`auto` 甚至整个 IDE 退出重启，运行时读到的还是旧常量。定位手段是在 IDE 数据目录里 grep 旧值：`WeappCache/WeappCompileCache/<hash>/` 命中 `your-domain` → 删掉该 hash 目录才真正重编。（`cli cache clean` 参数形态不对，报 `Missing required argument: clean`。）
+3. **`uni build -p mp-weixin` 默认 production 模式**，把 `.env.production` 的占位域名烘进产物 → 页面请求全打到不存在的域，且返回 200 + 非 JSON，前端表现为 `code=undefined` → 「加载商品列表失败」。改用 `npx uni build -p mp-weixin --mode development` 才落到 `localhost:8201`。
+
+**跑通后的判据**（`miniprogram-automator` 连 `ws://localhost:9420`）：`.goods-item` = 6、`.hotword-item` = 5、无历史词时空态不存在；在页面里 hook `wx.request` 后三条请求 `status=200 code=200`。
+
+**⚠️ 新发现（这条比「跑通」重要）**：小程序 `<rich-text>` **不把 `font-style:italic` 应用到中文字形**。我用 `color:#f63c41` 做对照 —— 模拟器里「小米」渲染成**红色但仍是正体**，H5 同一份代码同一份数据是**既红又斜**。也就是内联 style 生效、但斜体这条路在小程序端是死的。
+
+**据此改的代码**：`toRichTextNodes` 的样式定为 `font-style:italic;color:#f63c41`，**可辨性交给颜色，斜体只当 H5 加成**。若不加这一条，§4/§4.1 里「已消除 UA 依赖」的结论只成立一半 —— 小程序端看起来跟「高亮没做」一模一样，而且**不报任何错**。D29、`docs/frontend/app.md` §4.1/§5.1/§6、`docs/api/search.md` 的 `highlightName` 行都已同步。
+
+**过程中的自纠**：第一次看小程序截图我差点直接下「斜体没生效 = bug」的结论，改成先做 color 对照实验才分清是「内联样式被丢弃」还是「斜体不被支持」—— 这两种失败模式的修法是相反的，靠肉眼猜会修错方向。另外 `page.setData()` 注入对照行**没有生效**（被 Vue 的重渲染覆盖），所以 A/B 最终是靠改真实代码 + 重新构建做的，不是靠改运行时状态。
+
+**仍未验**：App 端（Android/iOS 打包）与真机；本机只有模拟器。

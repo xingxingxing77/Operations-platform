@@ -157,8 +157,8 @@
 ## D29 高亮斜体由内联样式表达，不依赖各端对 `<em>` 的 UA 默认样式
 **为什么**：后端 `highlightName` 直接给的是 `<em>…</em>` 字符串，前端用 `<rich-text :nodes>` 渲染。查 uni-app 官方 `rich-text` 文档得到三条口径：① `em` 在**受信任标签表**内（不会被剥掉）；② **全局支持 class 与 style 属性**；③ **「仅自定义组件的 css 样式对 rich-text 中的 class 生效」**，且文档**从未承诺会应用 UA 默认样式**。H5 端 `<em>` 恰好斜体是浏览器默认行为，**小程序/APP 端由原生渲染，不保证有这条默认样式** → 把「看起来是斜的」当成跨端结论是赌运气。故 `src/utils/highlight.ts` 把 `<em>` 改写成 `<span style="font-style:italic">`，斜体由**各端都认的内联样式**表达。
 **代价**：前端多一处与后端高亮标签的耦合（后端若换 `preTags/postTags`，转换要同步改）；内联样式写死在 JS 里，改样式不再是改一个 class 那么轻。
-**已验 / 未验**：H5 实测 `hasEm=false`、`span[style]="font-style: italic;"`、`getComputedStyle` 为 `italic`、双段高亮拆成 2 个 span；`build:mp-weixin` exit 0 且产物 `utils/highlight.js`、`pages/product/list.wxml` 形状正确。**小程序/APP 端运行时渲染仍未验**（本机没有微信开发者工具，也无真机）。
-**推翻条件**：若在小程序真机/模拟器上确认 `<em>` 本身就会渲染成斜体，这条转换可以退回直接用 `highlightName`；但在那之前，默认样式不可依赖是这类「同一份 HTML 多端渲染」组件的通则。
+**已验 / 未验（2026-09-20 21:4x 已用小程序实测收口，本条结论被修正过一次）**：先用 `font-style:italic` 单独表达，小程序模拟器里中文「小米」**仍是正体** —— 于是加 `color:#f63c41` 做对照，模拟器渲染成**红色但依然不斜**。这说明：内联 style 在 `<rich-text>` 里**是生效的**（color 为证），但 **`font-style:italic` 不被微信渲染器应用到中文字形**；H5 端同一份数据既红又斜（浏览器合成 oblique）。故最终样式定为 `font-style:italic;color:#f63c41`，**可辨性由颜色承担，斜体只是 H5 加成**。小程序运行时判据：`.goods-item` 6 个、`.hotword-item` 5 个、图 `logs/attachments/2026-09-20-q4/mp-highlight.png`（红而正体）对照 `h5-highlight-color.png`（红且斜体）。**App 端（Android/iOS 打包）与真机仍未验。**
+**推翻条件**：若某端连 `color` 也不生效，就得改用 `nodes` 数组形式（`[{type:'element',name:'span',attrs:{style:...},children:[...]}]`）或退化为「高亮词加粗 + 前置标记符号」；若各端确认 italic 对中文有效，可去掉颜色只留斜体。⚠️ 反向的红线：**不要把可辨性退回只依赖 `italic`** —— 那在小程序端等于「高亮没做」，而且不会报任何错。
 
 ---
 
