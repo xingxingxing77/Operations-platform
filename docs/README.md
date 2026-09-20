@@ -20,13 +20,13 @@
 | [api/seckill.md](api/seckill.md) | 秒杀 C 端 + 管理端契约（含 Redis 键、状态机、幂等与取消语义） | ✅ 冻结项已入库 |
 | [api/comment.md](api/comment.md) | 评价：C 端提交/列表 + 管理端审核 | ⬜ 待补（阶段二已交付，属**补写**） |
 | [api/payment-refund.md](api/payment-refund.md) | 支付回调、落账幂等、退款 | ⬜ 待补（阶段三已交付，属**补写**） |
-| [api/search.md](api/search.md) | ES 检索、高亮、热搜词 | ✅ 检索/分词/高亮已按 **Q3** 实测；**热搜词与防刷已按 Q3b 实测**（§6 + D27）；前端渲染归 **Q4** |
+| [api/search.md](api/search.md) | ES 检索、高亮、热搜词 | ✅ 检索/分词/高亮 **Q3**、热搜词与防刷 **Q3b**（§6 + D27）均已实测；**前端渲染与双源链路已按 Q4 接通**（见 [frontend/app.md](frontend/app.md) + D28） |
 | [database/schema-changes.md](database/schema-changes.md) | DDL 台账：脚本、执行状态、回滚 | ✅ 已按实测写 |
-| [decisions.md](decisions.md) | 决策台账（ADR）：为什么这么做，代价是什么 | ✅ 已有 27 条（D1–D27 连续，撞号已修） |
+| [decisions.md](decisions.md) | 决策台账（ADR）：为什么这么做，代价是什么 | ✅ 已有 28 条（D1–D28 连续，撞号已修） |
 | [backend/auth-satoken.md](backend/auth-satoken.md) | 会员/后台双登录态、`StpMemberUtil` vs `StpUtil`、token 头与前缀 | ⬜ 待补 |
 | [backend/mq-queues.md](backend/mq-queues.md) | 队列拓扑、per-message TTL 与 DLX、两条链路序列化差异、消费端容器配置 | ✅ 已按实测写（Q1） |
 | [backend/observability.md](backend/observability.md) | Trace/Zipkin/Sentinel 接入现状与判据 | ✅ 已按实测写（Q1，含 Sentinel 四条判据证据） |
-| [frontend/app.md](frontend/app.md) | C 端 `mall-app-web`：命令、目录约定、状态机、坑 | ⬜ 待补 |
+| [frontend/app.md](frontend/app.md) | C 端 `mall-app-web`：命令、接口基址、搜索双源链路、坑 | 🟡 **Q4 搜索链路已按实测写**（含两条接口基址与验证陷阱）；目录约定与其余页面状态机仍待补（Q8） |
 | [frontend/admin.md](frontend/admin.md) | 后台 `mall-admin-web`：菜单由 `ums_menu` 控制等 | ⬜ 待补 |
 | [testing.md](testing.md) | 测试门禁（unit vs `@Tag("integration")`）、回归网覆盖矩阵 | ⬜ 待补，归 **Q5** |
 | [operations/runbook.md](operations/runbook.md) | 起停顺序、健康门禁、Nacos 发布约定、内存预算、功能开关回滚 | ⬜ 待补（`plan/env-run-baseline.md` 是可用的底稿） |

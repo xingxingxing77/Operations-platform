@@ -119,8 +119,10 @@ score 是个位计数（3/2/1）不是 epoch 秒 → 队列里「上游把 score
 
 1. `taskkill //PID 20216 //F` 被本工具的 UNC 路径校验拦下（`Command contains a UNC path that is not allowed`）→ 改 `powershell Stop-Process -Id <PID> -Force`，PID 一律先 `netstat` 反查、再 `(Get-Process -Id).ProcessName` 确认是 `java` 才停。
 2. 三次收到「Background command failed, exit code 1」通知，**都不是应用启动失败**：我先 `TaskStop` 了 mvn 包装器，而 `spring-boot:run` 的 java 子进程**不会**随之退出（实测 `8081` 仍由旧 PID 持有），随后手动 `Stop-Process` 掉子进程时 mvn 以非零码收尾。停 JVM 必须**直接停 java 子进程**，`TaskStop` 只杀包装器。
-3. 首次阶段 1 读数里出现一个预期外成员 `小米 score=2` 且**没有**对应 dedup 键（键 60s 过期，事后无法回读写入者）。先做排除：18:14:57 清键 → 空载 40s → 18:15:37 复查 ZSET 为空 → 确认**无持续外部流量**。随后在 `plan/automation-queue.md` 变更日志 **18:13/18:16 那条「只读观测」记录**里追认到出处：**会话外部的驱动器作业醒来后直接对 `:8081` 发了 `GET /esProduct/search?keyword=小米&pageSize=1`** 核对高亮（它记录的结果是 `code:200 total=6`、`highlightName=<em>小米</em>8 全面屏…`）。绕过网关 → `getRemoteAddr()` 与我的网关请求不同桶，故单独计分。该轮所有测量随后都在「先清键」的受控前提下重跑，`小米` 未再出现。
-   **这条追认顺带反证了一件事**：18:11:38 起的实例 20132 跑的**已经是**我本轮的新代码（否则 `keyword=小米` 不会在热搜 ZSET 里留下 member）。
+3. 首次阶段 1 读数里出现一个预期外成员 `小米 score=2` 且**没有**对应 dedup 键（键 60s 过期，事后无法回读写入者）。先做排除：18:14:57 清键 → 空载 40s → 18:15:37 复查 ZSET 为空 → 确认**无持续外部流量**。
+   **最可能的来源**（**未定案**）：`plan/automation-queue.md` 变更日志 18:13/18:16 那条「只读观测」记录显示，会话外部的驱动器作业在那段时间**直连** `:8081` 打过 `GET /esProduct/search?keyword=小米&pageSize=1`（它记的结果是 `code:200 total=6`、`highlightName=<em>小米</em>8 全面屏…`）。绕过网关时 `getRemoteAddr()` 拿到的是本机内网地址而非 `192.168.100.1`，机制上会落进**另一个去重桶**、单独计分。**但一次调用只解释 1 分**，`score=2` 还差一次跨窗口或跨桶的写入 → 停在「极可能是这类直连探测写的，数量对不严，未逐次追认」。
+   **18:41 我自己补的旁证（注意它证明的是另一件事）**：经**网关**用 `keyword=小米` 连打 4 次 → 热搜里该词只拿到 **1 分**（去重再次生效；60s 窗口过后的 18:50 才又出现 1 分记录）。这条**不能**用来证明跨桶机制，只能证明窗口内同桶只加一次。
+   受控测量都在「先清键」前提下重跑，`小米` 在受控窗口内未再混入，**受控数据不受影响**。
 
 **本轮自纠（自己引入的问题）**：
 

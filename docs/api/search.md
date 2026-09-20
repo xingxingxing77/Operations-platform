@@ -25,6 +25,10 @@
 
 入参：`keyword`、`brandId`、`productCategoryId`、`pageNum`（默认 0）、`pageSize`（默认 5）、`sort`（0 相关度 / 1 新品 / 2 销量 / 3 价升 / 4 价降）。
 
+⚠️ **`pageNum` 是 0 基**，与 portal 侧 PageHelper 那套 1 基相反（同一份 `CommonPage` 返回体里 `pageNum` 也是 0 基：`CommonPage.restPage(Page)` 取 `page.getNumber()`）。实测 `keyword=小米&pageSize=6` 时 `pageNum=0` 得 6 条、`pageNum=1` 得 `total=6` 但 `list=[]` —— 前端直接沿用 1 基就会「第一页空列表」，换算落在 `mall-app-web/src/apis/product.ts` 的 `searchEsProductListAPI`。
+
+消费方（Q4 已接通）：结果页 `mall-app-web/src/pages/product/list.vue` **只在有关键词时**调本接口，纯分类浏览仍走 `mall-portal` 的 `/product/search`；搜索页 `src/pages/product/search.vue` 的「猜你想搜」调下面第 6 节的热搜接口。
+
 返回 `CommonResult<CommonPage<EsProduct>>`，`data.list[]` 的元素运行时是 **`EsProductVO`**（`domain/EsProductVO.java`，继承 `EsProduct` 只多一个字段）：
 
 | 字段 | 类型 | 说明 |
@@ -111,6 +115,7 @@ spike 三件套（五步跑绿才动业务代码，命令与断言在 `logs/2026
 
 ### 6.5 待办与未验项
 
+- **前端已接通（Q4）**：搜索页「猜你想搜」调 `GET /mall-search/esProduct/search/hotwords?size=10`，点击词即按该词跳转检索。UI 侧实测证据（真实网络请求 + 计算样式断言）见 `docs/frontend/app.md`。
 - ⚠️ **每客户端粒度未做**，卡在网关 `trusted-proxies`，见 6.3。
 - ⚠️ **热搜无过期/无时间窗**：ZSET 只按 Top N 裁剪，不减分，所以老词会长期挂着。要做「近 7 天热榜」得换成按日分桶，本项未涉及。
-- **受控测试前有一次杂散写入**（`小米` score=2）。已追认：是**会话外部的驱动器作业**在 18:13/18:16 做只读观测时直连 `:8081` 打了 `keyword=小米`（绕过网关 → 另一个去重桶），取证与推理见 `logs/2026-09-20-search-hotwords.md` §5.3。40 秒空载对照确认无持续外部写入，受控重跑（先清键）后该词未再出现，**受控数据不受影响**。
+- **受控测试前有一次杂散写入**（`小米` score=2，dedup 键已过期无法回读）。**未定案**：最可能是会话外部驱动器作业在 18:13/18:16 做只读观测时**直连** `:8081` 打了 `keyword=小米`（绕过网关会落进另一个去重桶），但那条记录只有一次调用、只解释 1 分，数量对不严。40 秒空载对照确认无持续外部写入，受控重跑（先清键）后该词未再混入，**受控数据不受影响**。推理与边界见 `logs/2026-09-20-search-hotwords.md` §5.3。

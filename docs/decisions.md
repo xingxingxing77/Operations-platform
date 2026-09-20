@@ -148,6 +148,12 @@
 **为什么不顺手把网关 `trusted-proxies` 配上**：那是影响**所有**下游服务的网关变更（各服务会突然开始采信 XFF），且属安全边界调整，不在 Q3b「一轮一项」范围内 → 登记为独立待办。
 **推翻条件**：网关侧配好 `spring.cloud.gateway.trusted-proxies` 并实测确认它追加真实跳之后，本服务改回解析 XFF 最后一跳即可恢复每客户端粒度。
 
+## D28 C 端搜索页按「有无关键词」分流两个数据源，不整体切到 ES
+**为什么**：`mall-search` 的索引只装 `delete_status=0 and publish_status=1` 的商品，实测 **20 条**（MySQL `pms_product total=38 / published=20`，`EsProductDao.xml:41`）。而结果页 `pages/product/list.vue` 同时承担**关键词搜索**和**分类浏览**两件事（首页分类带 `?sid=` 进来）。若整页切到 ES，分类浏览的可得集就被索引口径悄悄改写 —— 那是拿一个未经业务确认的搜索口径去改全站的商品可见性。故只让**带关键词**的那条腿走 ES（要的就是它的 ik 分词与 `highlightName`），分类浏览仍走 `mall-portal` 的 `/product/search`。
+**代价（两条，都已在代码里显式处理）**：① 两套分页基并存 —— ES 是 **0 基**、portal 是 **1 基**，且 `CommonPage.restPage(Page)` 回填的 `pageNum` 也是 0 基，换算只能放在 API 边界（`mall-app-web/src/apis/product.ts` 的 `searchEsProductListAPI` 里 `pageNum-1`）；实测不换算时 `keyword=小米&pageSize=6` 发 `pageNum=1` 会得到 `total=6` 但 `list=[]`，即「第一页就空」。② 渲染分支要按字段存在性走（`v-if="item.highlightName"` → `<rich-text>`，否则 `<text>`），两源共用一个 `ProductListItem` 展示子集类型。
+**已验一致的部分**：同一关键词下 6 个商品的 `price`/`sale` 两源逐条相等，`已售 0` 是种子数据本身如此，不是切 ES 造成的回归。
+**推翻条件**：业务确认「分类浏览也只应看到已发布商品」→ 那时整页切 ES 才是对的；或 ES 侧改为按分类建索引/补全未发布商品的浏览视图。在此之前不要为了少一个分支而合并两条腿。
+
 ---
 
 ## 已知未做 / 未验（不是遗漏，是排期与依赖）
