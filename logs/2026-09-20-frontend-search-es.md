@@ -96,7 +96,7 @@ PORTAL id=27 price=2699.0 sale=99 | id=28 649.0/98 | id=33 2499.0/0 | id=40 2999
 
 **本轮自纠（自己引入的问题）**：
 
-5. **收口复核时降级了自己刚写下的一条归因**：Q3b 日志 §5.3 我先把热搜里那条 `小米 score=2` 的杂散写入写成「已追认到驱动器作业、不再是悬案」。复查发现它那条记录**只有一次调用，只能解释 1 分**，且我 18:41 的探针是**经网关**发的（当时被我误写成「直连复现了跨桶机制」，其实它证明的是窗口内同桶只加一次）。已把日志、`docs/api/search.md` §6.5、队列变更日志三处统一降级为「极可能、数量对不严、未定案」。教训：**归因的强度不能超过证据**，一次调用不能写成两次事件的定案。
+5. **收口复核时降级了自己刚写下的一条归因**：Q3b 日志 §5.3 我先把热搜里那条 `小米 score=2` 的杂散写入写成「已追认到驱动器作业、不再是悬案」。复查发现它那条记录**只有一次调用，只能解释 1 分**，且我 18:41 的探针是**经网关**发的（当时被我误写成「直连复现了跨桶机制」，其实它证明的是窗口内同桶只加一次）。已把日志、`docs/api/search.md` §6.5、队列变更日志三处统一降级为「极可能、数量对不严、未定案」。教训：**归因的强度不能超过证据**，一次调用不能写成两次事件的定案。→ **本轮 §7.3 已把它定案**（真相是「经网关 + 直连」两次探测，不是一次），三处措辞已同步更新。
 6. 为跑 dev 服务在 app 仓根目录落了临时日志文件（已被 `.gitignore` 覆盖，未进提交），收尾已删。**但 dev 服务本身故意留着**：`TaskStop` 只杀 `npm run dev:h5` 的包装器，node 子进程（PID 15952）仍监听 :5174 —— 与 §Q3b 日志里 `spring-boot:run` 的 java 子进程同一个坑。既然本轮截图没取到，就留着让你自己开面板看：`http://localhost:5174/#/pages/product/list?keyword=小米`（高亮）与 `http://localhost:5174/#/pages/product/search`（猜你想搜）。不要了就 `powershell Stop-Process -Id 15952 -Force`。
 
 ---
@@ -109,3 +109,78 @@ PORTAL id=27 price=2699.0 sale=99 | id=28 649.0/98 | id=33 2499.0/0 | id=40 2999
 - `docs/decisions.md`：新增 **D28**（双源分流的理由与代价）；条数 27 → 28。
 - `docs/README.md`：`frontend/app.md` 行改成 🟡（Q4 部分已写、其余归 Q8），`api/search.md` 行同步「前端已接通」。
 - 前端仓改动单仓提交 `mall-app-web e1e4b42`，本仓文档与本日志单独一条提交。**全程未 push。**
+
+---
+
+## 7. 三条「未验」的逐条收口（19:1x–19:4x，应要求排查）
+
+追加提交：前端仓 **`mall-app-web e8d0838`**（高亮内联样式转换，2 文件 +23/-2）；本仓文档 + 两张截图见 §7.5 的提交。
+
+### 7.1 截图：拿到了，但第一次失败的原因不是「面板 hidden」
+
+**现象**：内置面板 `take_screenshot` 被挡（`visibilityState=hidden`、`viewport=0x0`）→ 改用自起无头 Chrome。第一次用 `chrome --headless=new --screenshot --virtual-time-budget=15000` 拍出来是**导航栏 + 空列表**的半张页面（12KB），看着像功能坏了。
+
+**排查过程**：改走 CDP（`--remote-debugging-port=9222` + Node 22 的全局 `WebSocket` 连 `webSocketDebuggerUrl`），先轮询 `.goods-item` 再拍。探针同时抓控制台与网络，拿到真因：
+
+```
+[console.error] 加载分类树失败 Object
+[console.error] 加载商品列表失败 Object
+[failed] net::ERR_CONNECTION_REFUSED   ×4
+manual fetch: FETCH-ERR Failed to fetch
+```
+
+**根因**：**`mall-gateway` 已经不在了**（`netstat` 查不到 8201，原 PID 8828 消失），与无头浏览器无关。`--virtual-time-budget` 不等真实网络这一点也成立，但**它不是本次空白页的原因** —— 先查环境再怪工具。
+
+**解决方案**：重启网关（`mvn -o -pl mall-gateway spring-boot:run -Xmx512m`，PID **29704**，`Started … in 5.427 seconds`，`GET :8201/mall-search/esProduct/search/hotwords` → 200），再用 CDP 轮询拍图。
+
+**效果（真看到了）**：
+- `logs/attachments/2026-09-20-q4/search-highlight.png`（836KB）：6 个商品标题开头的「小米」**全是斜体**，第三条是「*小米*（MI）*小米*电视4A」**双段高亮**，页面上没有任何字面 `<em>`；图片、价格、销量正常。
+- `logs/attachments/2026-09-20-q4/search-hotwords.png`（39KB）：「猜你想搜」下 5 个粉底热词 chip，且无历史词时不再出现「暂无搜索记录」。
+
+### 7.2 跨端 `<rich-text>`：消除 UA 依赖 + 编译产物验证
+
+**现象**：`<em>` 在 H5 恰好斜体，但小程序/APP 端不保证。
+
+**排查过程**：查 uni-app 官方 `rich-text` 文档，得到三条口径 —— `em` 在**受信任标签表**内（不会被剥）；**全局支持 class 与 style 属性**；**「仅自定义组件的 css 样式对 rich-text 中的 class 生效」**，且**文档从未承诺应用 UA 默认样式**。
+
+**根因**：把「H5 看起来是斜的」当成跨端结论，依据只有一条浏览器默认样式，而 rich-text 在非 H5 端是原生渲染。
+
+**解决方案**：新增 `src/utils/highlight.ts`，把 `<em>` 转成 `<span style="font-style:italic">` 再交给 `:nodes` —— 斜体由**各端都认的内联样式**表达。取舍登记 **D29**。
+
+**效果**：
+- `npm run build:h5` exit 0、`npm run build:mp-weixin` exit 0。
+- **产物级证据**：`dist/build/mp-weixin/utils/highlight.js` 内含 `font-style:italic">').repla…`；`dist/build/mp-weixin/pages/product/list.wxml` 编译成 `<rich-text wx:if="{{item.b}}" class="title clamp" nodes="{{item.c}}">`。
+- **H5 DOM 级证据**（转换后）：`hasEm=false`、`span[style]="font-style: italic;"`、`getComputedStyle(span).fontStyle==='italic'`、`textContent` 不含 `<`，双段那条拆成 **2 个 span**。
+- ⚠️ **仍未验的部分要说清**：本机**没装微信开发者工具**（`C:\Program Files (x86)\Tencent\微信web开发者工具` 不存在）也无真机/模拟器 → 小程序与 APP 端的**运行时渲染**没跑过。这条只能到「编译产物形状正确 + 不再依赖 UA」为止。
+
+### 7.3 热搜杂散写入归因：**定案，而且是我自己触发的**
+
+**现象**：`小米 score=2` 上一轮被我写成「已追认」，收口时降级为「未定案」。本轮查实到可以定案。
+
+**排查过程与证据（四步，互相咬合）**：
+
+1. **排程作业字段直接否掉了「心跳醒来」**：`qoder_cron list` 显示两个作业都 `enabled:false`、`pauseReason:"manual"`、`nextRunAt:null`；驱动器的 `lastRunAt=1789897210915`（**17:40:11**）+ `lastDurationMs=1360881`（22m40s）= **18:02:51**，与它的 `updatedAt=1789898571796`（18:02:52）同一秒 —— 即最后一次运行在 18:02:51 结束、作业随即被 disable。**18:13 不可能有驱动器槽醒来。**
+2. **找到真正的作者**：`read_chat_session 44ceacf3-…`（标题「启动自动化开发执行」，即 16:40 那轮 Q3 的会话）有第三个 turn，时间戳 `2026-09-20T10:11:20.237Z` = **18:11:20**，其内容正是那条「18:13 只读观测」的写入过程。它的工具输出里有两次探测：一次 `=== 经网关 ===  code= 200 操作成功`，一次 `=== 功能身份判据 ===` 打出 `code=200 total=6` + `highlightName=<em>小米</em>8 全面屏…`（直连 `:8081`）。
+3. **机制可复现**：清键后，同一个词**一次经网关 + 一次直连 `:8081`** →
+
+```
+score = 2
+mall-dev:search:hotword:dedup:192.168.100.1:双桶验证词
+mall-dev:search:hotword:dedup:127.0.0.1:双桶验证词
+```
+
+   两个来源地址各占一个 60s 去重桶，**正好解释 2 分**。
+4. **时间自洽**：那两次探测在 18:11–18:12，键 TTL 60s；我 18:14:00 扫描时只剩 18:13:14 创建的 `…192.168.100.1:小米手机` 一条 —— 与「`小米` 的两个键已过期」完全一致。
+
+**根因（因果链）**：**我** 18:11 为重启 mall-search 而 `Stop-Process` 掉了 PID 20216，而那个 JVM 是 16:40 那轮自动化会话用 `mvn spring-boot:run` 起的 → 它的 mvn 在 18:11:19 报 `Process terminated with exit code: -1` → **后台任务失败通知把那个已经冷掉的会话唤醒** → 它按 `mode: halted` 做只读核对，期间用 `keyword=小米` 打了两次探测（经网关 + 直连），写下 `score=2`，并追加了那条观测。
+
+**结论与措辞修正**：
+- 该写入**定案**为「被自身后台任务失败通知唤醒的旧自动化会话的两次探测」，不再是「未定案」。
+- 那条观测自称「**下一个驱动器槽醒来**」是**错的** —— 醒来的不是排程槽，而是一个冷会话；它自己也不知道自己为什么醒。
+- **上一轮我把它当成「心跳噪声」并写进 `next_run_hint` 的那句「19:1x 后驱动器作业可能再次醒来」同样不成立**（作业已 disable，`nextRunAt:null`），本轮一并纠正。
+
+### 7.4 环境后果与新增坑（照实记）
+
+- **网关静默死亡原因未追到**：PID 8828 在 18:4x（我的 Q4 实测当时全部经它成功）到 19:2x 之间消失，`.qoder-tmp` 里没有它的 stdout（是更早的会话起的），未追到退出码。当前可用内存 4.77GB、6 容器 healthy。**已重启，现 PID 29704。** 这条对 Q5 有意义：集成测试前必须重新核对 JVM 清单，不能沿用上一轮的「在跑」结论。
+- **新坑（值得进禁止清单级别）**：**杀掉不是本会话起的 JVM，会通过「后台任务失败」通知唤醒那个会话**，而它带着一小时前的认知回来写共享文件（队列）。以后停别人的服务前，先确认它是谁起的；本会话起的 `spring-boot:run`/`dev:h5` 子进程也不会随 `TaskStop` 死，需按端口反查 PID 单独停。
+- 我这次诊断里用 `keyword=小米` 做过一次 in-page `fetch` 探测（19:27），所以热搜里又出现了一条 `小米` —— 这次来源明确，是我自己。

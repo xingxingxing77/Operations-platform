@@ -43,22 +43,29 @@ H5 是 **hash 路由**：页面地址形如 `http://localhost:5174/#/pages/produ
 |------|--------------|
 | 请求真的打到搜索服务 | 网络面板：`GET http://localhost:8201/mall-search/esProduct/search?pageNum=0&pageSize=6&sort=0&keyword=%E5%B0%8F%E7%B1%B3` → 200；同一页 `categoryTreeList` 仍是 `http://localhost:8201/mall-portal/...` → 两条前缀共存 |
 | 0 基换算生效 | 上面那条实际发出的就是 `pageNum=0`（页面状态是 1），返回 6 条；不换算会拿到 `total=6 / list=[]` |
-| 高亮不是字面标签 | DOM：标题节点是 `UNI-RICH-TEXT class="title clamp"`，内含真实 `<em>` 且 `emText="小米"`；`getComputedStyle(em).fontStyle === "italic"`；`textContent` 里**不含 `<` 字符** |
+| 高亮真渲染成斜体（**已取到图**） | `logs/attachments/2026-09-20-q4/search-highlight.png`：6 个标题开头的「小米」全是斜体，第三条「小米（MI）小米电视4A」是**双段**高亮，页面上没有任何字面 `<em>`。DOM 断言同步为：标题节点 `UNI-RICH-TEXT` 内 `hasEm=false`、`span[style]="font-style: italic;"`、`getComputedStyle(span).fontStyle==='italic'`、`textContent` 不含 `<`，双段那条拆成 2 个 span |
 | 排序切换走 ES | 点「销量优先」后渲染顺序 `27/99 → 28/98 → 33/0`，与直接调 `…&sort=2` 的返回顺序一致 |
 | 分类浏览仍走 MySQL | 整页加载 `#/pages/product/list?sid=19` → 请求打到 `/mall-portal/product/search`，渲染 6 条，`document.querySelectorAll('.goods-item em').length === 0` |
-| 猜你想搜出词 | 搜索页快照依次出现「猜你想搜」+ 5 个热词（顺序即接口返回顺序）；无历史词时「暂无搜索记录」不再显示（`v-else-if` 生效） |
+| 猜你想搜出词（**已取到图**） | `logs/attachments/2026-09-20-q4/search-hotwords.png`：「猜你想搜」下 5 个粉底热词 chip（顺序即接口返回顺序）；无历史词时「暂无搜索记录」不再显示（`v-else-if` 生效） |
+| 小程序端编译验证 | `npm run build:mp-weixin` exit 0；产物 `dist/build/mp-weixin/utils/highlight.js` 含 `font-style:italic` 转换，`pages/product/list.wxml` 编译成 `<rich-text wx:if="{{item.b}}" class="title clamp" nodes="{{item.c}}">` |
 | 无脚本报错 | 控制台只有 vite 连接 debug、`vue-router` esm-bundler 弃用 warn、App Launch/Show 日志，**无 error** |
+
+### 4.1 斜体由内联样式表达，而不是直接用 `<em>`
+
+`<rich-text>` 的 `nodes` 各端独立渲染。官方口径（`uniapp.dcloud.net.cn/component/rich-text.html`）三条：**`em` 在受信任标签表内**（不会被剥）、**全局支持 class 与 style 属性**、但**「仅自定义组件的 css 样式对 rich-text 中的 class 生效」** —— 文档**没有承诺会应用 UA 默认样式**。H5 里 `<em>` 是斜体属浏览器默认行为，小程序/APP 端不保证。故 `src/utils/highlight.ts` 把 `<em>` 换成 `<span style="font-style:italic">`，让斜体由**各端都认的内联样式**表达，而不是赌 UA。取舍见 **D29**。
 
 ## 5. 本轮踩到的验证陷阱（不是应用缺陷）
 
 - **同路由只改 `location.hash` 不会重跑 `onLoad`**：从 `list?sid=1` 改 hash 到 `list?sid=19` 时页面不重新取数，快照里 0 条商品，看着像回归。真实用户走 `navigateTo` 是新页面实例、`onLoad` 正常触发。验分类页必须**整页导航**（重新 navigate 带新 URL）。
 - **`?sid=1` 本身无商品**：分类 1（服装）与其叶子 7（外套）在 MySQL 里 `total=0`；有货的是 19 手机通讯=9、8 T恤=3、29 男鞋=2 等。空列表先查数据再查代码。
 - **`keyword` 会被双重编码**：`search.vue` 已 `encodeURIComponent`，uni-app 路由再编一次 → 地址里是 `%25E5%25B0%258F`，`onLoad` 解码一次后 `decodeURIComponent(options.keyword)` 拿回 `小米`，行为正确。手动构造测试 URL 时用**单层**编码即可。
-- **内置浏览器面板未前置时截图/可信点击会被挡**（`visibilityState=hidden`），本节的 DOM/计算样式/网络证据是通过 `evaluate_script` 取的结构断言，视觉截图未取到。
+- **内置浏览器面板未前置时截图/可信点击会被挡**（`visibilityState=hidden`、`viewport=0x0`）。解法：**自起无头 Chrome 走 CDP** —— `chrome --headless=new --remote-debugging-port=9222 --user-data-dir=<临时目录>`，再用 Node（≥22 有全局 `WebSocket`）连 `webSocketDebuggerUrl`，`Page.captureScreenshot` 前先**轮询** `document.querySelectorAll('.goods-item').length > 0`。两张图就是这么拿到的。
+- ⚠️ **别用 `chrome --screenshot --virtual-time-budget=N` 拍 uni-app 页面**：虚拟时间预算**不等真实网络**，跨域 XHR 还没回来就拍了 —— 实测拍出来是「导航栏 + 空列表」的半张页面，看着像功能坏了。必须走上面的轮询。
+- **截图空白先怀疑环境，不是代码**：19:2x 第一次拍出来列表是空的，CDP 抓到的不是渲染问题而是 `net::ERR_CONNECTION_REFUSED` —— **`mall-gateway`(PID 8828) 在 18:4x 之后静默消失**（死因未追到，重启后正常，见 `logs/2026-09-20-frontend-search-es.md` §7.4）。同一次诊断里 `加载分类树失败`/`加载商品列表失败` 两条 console.error 也是同一原因。
 
 ## 6. 未验 / 待补
 
-- ⚠️ **只验了 H5**。小程序与 APP 端的 `<rich-text>` 表现（尤其 `<em>` 是否吃默认斜体、`clamp` 截断）未测；`rich-text` 在 uni-app 各端支持的标签集不完全一致，跨端发布前要复验。
+- ⚠️ **跨端只做到「消除 UA 依赖 + 编译产物验证」，没做到运行时渲染验证**。本机**未安装微信开发者工具**（`C:\Program Files (x86)\Tencent\微信web开发者工具` 不存在），也没有模拟器/真机 → `mp-weixin` 与 `app` 端的 `<rich-text>` 实际渲染（斜体是否生效、`clamp` 截断行数）仍未跑过。已验的部分：官方受信任标签表含 `em`、内联 `style` 各端支持、转换后产物 `dist/build/mp-weixin/utils/highlight.js` 与 `list.wxml` 形状正确。**发布前要补这一步。**
 - ⚠️ 商品图依赖外部 `macro-oss.oss-cn-shenzhen.aliyuncs.com`，实测 200 是走了公网；离线/内网环境图片会缺，不影响本节判据。
 - 「猜你想搜」目前**只展示词、不展示热度数值**，也不区分用户是否登录；`score` 字段已在类型里但页面没用。
 - 其余页面（首页、商详、购物车、订单、秒杀、评价）的组件树与状态机文档仍属 **Q8**。
