@@ -66,7 +66,7 @@ JVM 进程
 
 - **绝不能**把仓库 yaml 导入覆盖 Nacos（脱敏值会打断环境）。
 - 发布到 Nacos 的内容必须**纯 ASCII 无注释**：`spring.cloud.nacos.config.encode` 未设时回落 JVM 默认字符集（本机 GBK），UTF-8 中文会抛 `MalformedInputException` 并让热刷新线程无限刷错，服务用内存旧配置应答 → **表面正常，重启即炸**。发布后判据：`grep -c MalformedInputException` 增量为 0 且日志出现 `Refresh keys changed: [...]`。
-- 本期新增的 `seckill.*`、`alipay.guard.*`、`alipay.refund.enabled`、`management.tracing/zipkin`、`logging.pattern.level`、`spring.cloud.sentinel.*`、rabbitmq listener retry **目前只在本地 `application.yml`，未发 Nacos**。
+- 本期新增的 `seckill.*`、`alipay.guard.*`、`alipay.refund.enabled`、`management.tracing/zipkin`、`logging.pattern.level`、`spring.cloud.sentinel.*`、rabbitmq listener retry，以及 **Q3b 给 mall-search 加的 `spring.data.redis.*` + `redis.database` + `search.hotword.*`** **目前只在本地 `application.yml`，未发 Nacos**。热搜这三组有意留在本地：`mall-search-dev.yaml` 不在本计划已授权的 7 组 Nacos 写入范围内，且端口 6380 是本机宿主映射、不属跨环境通用真值。
 - Nacos v3.0.3 已移除 console 健康端点（`/nacos/v1/console/health/readiness` → 410）。探活用：`curl "localhost:8848/nacos/v1/cs/configs?dataId=mall-portal-dev.yaml&group=DEFAULT_GROUP"`。
 
 ## 4. 中间件实跑清单（2026-09-20 `docker ps`）
@@ -74,7 +74,7 @@ JVM 进程
 | 容器 | 宿主端口 | 版本 | 备注 |
 |------|----------|------|------|
 | `mall-mysql` | **3307** | 8.0 | root/1234，库 `mall` |
-| `mall-redis` | **6380** | 7 | 容器内仍 6379；`redis.database=mall-swarm` 是**字符串 key 前缀**，不是 db index |
+| `mall-redis` | **6380** | 7 | 容器内仍 6379（`redis-cli` 走 `docker exec … -p 6379`）；键前缀 = 配置 `redis.database`，**真实值是 `mall-dev`**（不是 db index；旧文档多处误写 `mall-swarm` 已订正）。证据：`mall-portal/…/application.yml:82`、`mall-admin/…/application.yml:54` 均 `mall-dev`；实测键形如 `mall-dev:seckill:stock:5:44`、`mall-dev:ums:member:1`、`mall-dev:search:hotwords`。**接入方现有三个**：portal、admin、以及 **Q3b 起的 mall-search**（热搜 ZSET）。⚠️ mall-search 的连接信息只能写在**它自己的** `application.yml:28-33` 且端口必须是宿主 **6380** —— `mall-search-dev.yaml` 这个 dataId 里没有任何 redis 键；portal 本地写 `port: 6379` 能用，只是因为 Nacos 的 `mall-portal-dev.yaml` 把它覆盖成了 6380 |
 | `mall-rabbitmq` | **5673**（管理台 15673） | 3.9.11 | vhost `/mall`，账号 mall/mall；延迟靠 **TTL + DLX**，非 RocketMQ |
 | `mall-nacos` | 8848 | **v3.0.3** | 配置真值源 |
 | `mall-es` | 9200 | 8.12.0 + analysis-ik | **Q3 本轮已起**（`mall-es-ik:8.12.0` 本地镜像，未拉新）；`pms` 检索+高亮实测通过（`docs/api/search.md`）。⚠️ Java 侧 `elasticsearch-java` **全仓 pom 无显式声明**，版本由 BOM/`spring-boot-starter-data-elasticsearch` 传递决定，本地仓库只有 `8.18.8` 一份 → 生效 8.18.8，与 8.12.0 服务端同 major（实测兼容，见 `docs/api/search.md` §5） |

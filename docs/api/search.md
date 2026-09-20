@@ -1,24 +1,25 @@
 # 搜索域接口（mall-search）
 
-> 状态：**检索与高亮已实测（2026-09-20 17:0x，队列 Q3）**；热搜词与防刷未做（队列 Q3b）。
+> 状态：**检索与高亮已实测（2026-09-20 17:0x，队列 Q3）**；**热搜词与防刷已实测（2026-09-20 18:2x，队列 Q3b）**，见第 6 节。
 > 包路径 `com.dev.mall.search`；服务端口 **8081**，网关前缀 `/mall-search/**`（`mall-gateway/src/main/resources/application.yml:38-43`，`StripPrefix=1`）。
 
-## 1. 接口清单（实况，`controller/EsProductController.java` 类级映射 `/esProduct` 见 `:25`）
+## 1. 接口清单（实况，`controller/EsProductController.java` 类级映射 `/esProduct` 见 `:28`）
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |------|------|------|------|
-| POST | `/mall-search/esProduct/importAll` | 需登录 | MySQL → ES 全量重导，返回导入条数（`:31`） |
-| GET | `/mall-search/esProduct/delete/{id}` | 需登录 | 按 id 删文档（`:39`） |
-| POST | `/mall-search/esProduct/delete/batch` | 需登录 | 批量删（`:47`） |
-| POST | `/mall-search/esProduct/create/{id}` | 需登录 | 单商品重建索引（`:55`） |
-| GET | `/mall-search/esProduct/search/simple` | 匿名 | `keyword` + 分页（`:67`），走 repository 派生查询，**无高亮** |
-| GET | `/mall-search/esProduct/search` | 匿名 | 综合搜索/筛选/排序（`:78`），**带 `highlightName`** |
-| GET | `/mall-search/esProduct/recommend/{id}` | 匿名 | 按商品 id 推荐（`:91`） |
-| GET | `/mall-search/esProduct/search/relate` | 匿名 | 聚合品牌/分类/属性（`:101`） |
+| POST | `/mall-search/esProduct/importAll` | 需登录 | MySQL → ES 全量重导，返回导入条数（`:37`） |
+| GET | `/mall-search/esProduct/delete/{id}` | 需登录 | 按 id 删文档（`:45`） |
+| POST | `/mall-search/esProduct/delete/batch` | 需登录 | 批量删（`:53`） |
+| POST | `/mall-search/esProduct/create/{id}` | 需登录 | 单商品重建索引（`:61`） |
+| GET | `/mall-search/esProduct/search/simple` | 匿名 | `keyword` + 分页（`:73`），走 repository 派生查询，**无高亮**、**不计热搜** |
+| GET | `/mall-search/esProduct/search` | 匿名 | 综合搜索/筛选/排序（`:84`），**带 `highlightName`**，并在此记热搜 |
+| GET | `/mall-search/esProduct/search/hotwords` | 匿名 | 热搜词列表（`:101`），入参 `size` 默认 10，见第 6 节 |
+| GET | `/mall-search/esProduct/recommend/{id}` | 匿名 | 按商品 id 推荐（`:119`） |
+| GET | `/mall-search/esProduct/search/relate` | 匿名 | 聚合品牌/分类/属性（`:129`） |
 
 匿名边界以配置为准：白名单只有 `/mall-search/esProduct/search/**` 与 `/mall-search/esProduct/recommend/**`（`application.yml:69-70`），其余 `/mall-search/**` 由兜底登录校验拦住（`SaTokenConfig.java:54`）。
 
-> ⚠️ **给 Q3b 的硬约束**：新增 `/esProduct/hotwords` **不匹配** `search/**` 这条白名单 → 免登录的前端调它会拿到 `code:401`。两条出路：把热搜接口命名成 `/esProduct/search/hotwords`（复用既有白名单形状，零配置改动），或显式加白名单项（属路由/白名单变更，须同步 `docs/architecture.md`）。
+> ✅ **Q3b 的命名约束已按第一条出路落地**：热搜读接口叫 `GET /esProduct/search/hotwords`，落在既有白名单 `/mall-search/esProduct/search/**` 的形状内 → **零网关改动**，匿名实测 `code:200`（不是 `code:401`，判据见第 6 节）。若当初命名成 `/esProduct/hotwords` 就会命中兜底登录校验。
 
 ## 2. `GET /esProduct/search` 契约
 
@@ -59,3 +60,57 @@ spike 三件套（五步跑绿才动业务代码，命令与断言在 `logs/2026
 ## 5. 依赖版本事实
 
 `elasticsearch-java` 在**全仓 pom 里没有任何显式声明**（`grep -rn "elasticsearch-java|co.elastic.clients" --include=pom.xml .` → 0 命中），版本由 BOM/`spring-boot-starter-data-elasticsearch` 传递决定；本地仓库只有 `~/.m2/repository/co/elastic/clients/elasticsearch-java/8.18.8` 这一个版本，故生效版本 **8.18.8**，与 8.12.0 服务端构成同 major 的版本倒挂，已在真实链路上跑通（第 2、3 节判据即证据）。
+
+## 6. 热搜词与防刷（Q3b，2026-09-20 18:2x 实测）
+
+热搜属搜索域且 Q4 前端已按 `/mall-search/**` 写死 → **记数落在 mall-search**，不放 mall-portal。实现文件：`service/SearchHotwordService.java` + `service/impl/SearchHotwordServiceImpl.java` + `domain/EsHotwordVO.java`，记数入口挂在 `controller/EsProductController.java:84` 的综合搜索里。
+
+### 6.1 存储与配置
+
+| 键 | 类型 | 说明 |
+|----|------|------|
+| `mall-dev:search:hotwords` | ZSET | member = 归一化后的词（裸字符串），score = 累计搜索次数 |
+| `mall-dev:search:hotword:dedup:<clientIp>:<word>` | STRING + TTL | 防刷闸门，`setIfAbsent` 抢不到就不加分 |
+
+命名空间取 `${redis.database}`，本仓真实值是 **`mall-dev`**（`mall-search/src/main/resources/application.yml:41`），与 `mall-dev:seckill:*`、`mall-dev:ums:member:1` 同前缀。
+
+三个配置键（`application.yml:40-45`）：`redis.database=mall-dev`、`search.hotword.top-n=1000`、`search.hotword.dedup-seconds=60`。Redis 连接写在**本地 yml**（`:28-33`）且端口必须是宿主 **6380** —— `mall-search-dev.yaml` 这个 Nacos dataId 里没有任何 redis 键，而 `mall-portal` 能用本地的 `port: 6379` 只是因为 Nacos 把它覆盖成了 6380。
+
+记数五步：归一化 → `setIfAbsent(dedupKey)` → `ZINCRBY +1` → `ZREMRANGEBYRANK 0 -(topN+1)` 留 Top N → 整体 `try/catch(DataAccessException)` **fail-open**。`@CacheException` 帮不上忙：全仓只有注解定义和一处使用，**没有任何 Aspect 实现**，是个死注解。
+
+### 6.2 四条约束（不显而易见）
+
+1. **用 `StringRedisTemplate`，不用 `mall-common` 的 `RedisTemplate`**：`BaseRedisConfig` 的 value 序列化器是 Jackson 且开了 `NON_FINAL` 类型信息，走它写 ZSET 会把 member 存成带引号的 `"小米手机"`，`redis-cli` 读出来不干净、Q4 前端也难对齐。mall-search 因此**不建 `RedisConfig extends BaseRedisConfig`**，也不扩 `@SpringBootApplication` 的扫描面（扩了会把 mall-common 的 `GlobalExceptionHandler`、`RedisServiceImpl` 一起拉进来）。
+2. **`RedisService` 撑不起热搜**：`mall-common/.../service/RedisService.java`（181 行）没有任何 ZSET 操作也没有 `setIfAbsent`。
+3. **`size` 必须夹取**：`reverseRangeWithScores(key, 0, size-1)` 在 `size=0` 时 end 变成 `-1`，Redis 负索引语义等于**返回全集**。实现里 `limit = min(max(size,0), topN)`，`limit==0` 直接返回空列表 —— 实测 `GET …/hotwords?size=0` → `data: []`。
+4. **只有综合搜索计分**：`/search/simple` 不记，否则前端一次搜索会被 `search` + `simple` 计两次。实测跑完 `search/simple` 后 ZSET 无新增。
+
+### 6.3 防刷口径与一条实测纠正
+
+⚠️ **`X-Forwarded-For` 在本链路不可信，客户端 IP 只能取 `request.getRemoteAddr()`**。原方案（含 `plan/handoff-2026-09-20-q3b.md` §3）判断「取 XFF 最后一跳是网关追加的那跳，客户端伪造不了」—— **本轮实测证伪**：`mall-gateway/src/main/resources/application.yml` 里没有任何 `forwarded`/`trusted-proxies` 配置（`grep -n -i "forwarded|trusted" ` → 0 命中），Spring Cloud Gateway 2025.0.2 要求对端命中 `spring.cloud.gateway.trusted-proxies` 才会追加 XFF，因此客户端自带的头被**原样透传**：
+
+```
+带 -H "X-Forwarded-For: 8.8.8.8, 9.9.9.9" 调 /mall-search/esProduct/search?keyword=伪造测试词
+→ 改前：dedup 键 = mall-dev:search:hotword:dedup:9.9.9.9:伪造测试词   ← 攻击者自选去重桶，防刷形同虚设
+→ 改后：dedup 键 = mall-dev:search:hotword:dedup:192.168.100.1:伪造测试词 ← 与不带伪造头的请求同桶
+```
+
+代价（**已知取舍，见 `docs/decisions.md` D27**）：经网关的匿名流量共用网关这一个源 IP，去重从「每客户端每词 60s 一次」退化为「全局每词 60s 一次」。要恢复每客户端粒度，需**先在网关侧**配 `spring.cloud.gateway.trusted-proxies` 让它追加真实跳，再回到这里解析最后一跳 —— 那是影响所有下游服务的网关变更，未列入 Q3b。
+
+### 6.4 验收判据（2026-09-20 18:2x，全部实跑）
+
+| 判据 | 命令 | 结果 |
+|------|------|------|
+| 匿名不被 401 挡 | `GET :8201/mall-search/esProduct/search?keyword=小米手机&pageSize=1` ×5 | `code` 全 `200` |
+| 去重生效 | `redis-cli -p 6379 zscore mall-dev:search:hotwords 小米手机` | **`1`**（5 次只加 1 分） |
+| 读接口 | `GET :8201/mall-search/esProduct/search/hotwords?size=10` | `code:200 data:[{"keyword":"小米手机","score":1.0}]` |
+| redis 健康 | `GET :8081/actuator/health` | `status=UP`，`components.redis=UP` |
+| 按热度降序 + Top N 裁剪 | 以 `--search.hotword.dedup-seconds=2 --search.hotword.top-n=3` 重启，词 A×3 / B×2 / C,D,E×1（每次间隔 3s）后 `zrevrange … 0 -1 withscores` | `小米手机 3 / 华为手机 2 / 苹果手机 1`，`zcard=3`（三星、OPPO 被裁） |
+| score 是计数不是时间戳 | 同上 | 分值 3/2/1，个位数 |
+| 归一化 | `mvn -o test`（`SearchHotwordPolicyTest` 4 条） | 全绿；全仓基线 16 → **20** |
+
+### 6.5 待办与未验项
+
+- ⚠️ **每客户端粒度未做**，卡在网关 `trusted-proxies`，见 6.3。
+- ⚠️ **热搜无过期/无时间窗**：ZSET 只按 Top N 裁剪，不减分，所以老词会长期挂着。要做「近 7 天热榜」得换成按日分桶，本项未涉及。
+- **受控测试前有一次杂散写入**（`小米` score=2）。已追认：是**会话外部的驱动器作业**在 18:13/18:16 做只读观测时直连 `:8081` 打了 `keyword=小米`（绕过网关 → 另一个去重桶），取证与推理见 `logs/2026-09-20-search-hotwords.md` §5.3。40 秒空载对照确认无持续外部写入，受控重跑（先清键）后该词未再出现，**受控数据不受影响**。

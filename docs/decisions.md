@@ -62,7 +62,7 @@
 ## D13 集成测试用 `@ActiveProfiles("test")` 断开 Nacos，而不是关 `enabled`
 **为什么**：`spring.config.import: - nacos:...` 写在 **`application-dev.yml`** 且是**非 optional** → Nacos 不在线直接启动失败。切到 `test` profile 后这份导入根本不会被加载，天然断开。
 **已核实不会丢 Bean**：`application-dev.yml` 全文只有 Nacos 接线，无 `@Bean`、无数据源/Redis/MQ 连接信息；portal **无任何 `@FeignClient`**（全仓 grep 0 命中，虽然 pom 引了 openfeign）。
-**必须保留**：`redis.database=mall-swarm` 前缀语义，否则断言里的 key 名与线上不一致。
+**必须保留**：`redis.database=mall-dev` 的**前缀语义**（它是字符串 key 前缀，不是 db index）—— 真实值由 `mall-portal/src/main/resources/application.yml:82` 与运行态 `docker exec mall-redis redis-cli -p 6379 --scan`（`mall-dev:seckill:stock:5:44`）双向证实；此前文档多处误写成 `mall-swarm`，已逐个订正，断言里的 key 名以本值为准。
 
 ## D14 并发类测试**连续 3 次全绿**才算通过
 **为什么**：单次绿可能只是时序侥幸（尤其涉及 MQ 延迟与线程池排队）。
@@ -138,6 +138,16 @@
 **回滚**：数据源仍是 MySQL，随时重放 `importAll`，无需备份。
 **推翻条件**：若业务要求「未发布商品也能被搜到」，那是 `EsProductDao.xml` 过滤条件的问题，不该改索引来凑数。
 
+## D27 热搜防刷的客户端标识只取 `getRemoteAddr()`，不解析 `X-Forwarded-For`
+**背景**：Q3b 原方案（`plan/handoff-2026-09-20-q3b.md` §3）判定「XFF 取**最后一跳**是网关追加的那跳，客户端伪造不了」，我按它写了 `resolveClientIp`。**实现后实测证伪**，故改。
+**为什么**：`mall-gateway` 里没有任何 forwarded 相关配置（`grep -n -i "forwarded|trusted" mall-gateway/src/main/resources/application.yml` → 0 命中），Spring Cloud Gateway 2025.0.2 要求请求对端命中 `spring.cloud.gateway.trusted-proxies` 才会追加 XFF → 客户端自带的头被**原样透传**，最后一跳仍由攻击者决定。而防刷闸门 `setIfAbsent(dedupKey)` 的键里嵌的正是这个 IP，于是每请求换一个 XFF 值就能拿到全新去重桶，加分不受限制。
+**实测证据**（带 `-H "X-Forwarded-For: 8.8.8.8, 9.9.9.9"` 经网关 `:8201` 搜 `伪造测试词`，改前/改后各跑一次）：
+- 改前 → `mall-dev:search:hotword:dedup:9.9.9.9:伪造测试词`
+- 改后 → `mall-dev:search:hotword:dedup:192.168.100.1:伪造测试词`（与不带伪造头的请求落同一桶）
+**代价（明说）**：经网关的匿名流量共用网关这一个源 IP，去重口径从「每客户端每词 60s 一次」退化为**「全局每词 60s 一次」**。防刷属性变强（不可绕过），热度信号分辨率变低。
+**为什么不顺手把网关 `trusted-proxies` 配上**：那是影响**所有**下游服务的网关变更（各服务会突然开始采信 XFF），且属安全边界调整，不在 Q3b「一轮一项」范围内 → 登记为独立待办。
+**推翻条件**：网关侧配好 `spring.cloud.gateway.trusted-proxies` 并实测确认它追加真实跳之后，本服务改回解析 XFF 最后一跳即可恢复每客户端粒度。
+
 ---
 
 ## 已知未做 / 未验（不是遗漏，是排期与依赖）
@@ -150,7 +160,8 @@
 | 「忘记密码」流程 | 后端有接口、无短信通道 | 产品决定是否做 |
 | CORS 生产收敛 | 开发期不动 | `GlobalCorsConfig.java:21-25` 是 `allowedOriginPattern("*") + allowCredentials(true)`，**比字面 `*` + 凭据更该收**；上线前必须换显式白名单（域名清单待运维给）。另：Nacos 侧 gateway 配置是否另有 `globalcors` **尚未核实**（验证时服务停摆，curl 空输出被误记为 0） |
 | 普通下单库存 TOCTOU | 不改 | 见 `database/schema-changes.md` 已知历史问题 |
-| 阶段五 搜索 | 检索+高亮**已实测**（D25/D26、`docs/api/search.md`）；热搜词与防刷**未做** | 队列 **Q3b**（`mall-search` 目前不引 Redis，见 `mall-search/pom.xml:23-29` 的 exclusion） |
+| 阶段五 搜索 | 检索+高亮**已实测**（D25/D26）；热搜词与防刷**已实测**（D27、`docs/api/search.md` §6，队列 Q3b 已交付） | — |
+| 热搜的**每客户端粒度** | 未做 | 去重桶只能取到网关这一个 IP（见 D27）。要先在 `mall-gateway` 配 `spring.cloud.gateway.trusted-proxies` 让它追加真实跳，再回 `SearchHotwordServiceImpl` 改解析 XFF 最后一跳 |
 | 阶段六 集成测试 | 未开工 | 队列 Q5 |
 | 秒杀价/库存/限购数值 | 代定值 | 待业务认可（`document/sql/seed-seckill-relation.sql`） |
 | H5 / 后台的 **429 提示分支** | 未做 | Sentinel 已能拦（已实测），但前端仍只按 `code` 判分支 → 见 D18；补在 Q4/Q8 的前端面里 |

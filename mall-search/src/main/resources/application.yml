@@ -25,12 +25,24 @@ spring:
     elasticsearch:
       repositories:
         enabled: true
+    redis: # 热搜记数用；mall-search-dev.yaml 里没有 redis 键，只能写在本地。宿主端口是 6380（mall-redis 映射 6380->6379）
+      host: localhost
+      port: 6380
+      database: 0
+      password:
+      timeout: 3000ms
   elasticsearch:
     uris: localhost:9200
 mybatis:
   mapper-locations:
     - classpath:dao/*.xml
     - classpath*:com/**/mapper/*.xml
+redis:
+  database: mall-dev # Redis 键命名空间，与 mall-portal/mall-admin 既有键（mall-dev:seckill:*、mall-dev:ums:*）同前缀
+search:
+  hotword:
+    top-n: 1000 # ZSET 只保留热度最高的 N 个词，超出按名次裁掉
+    dedup-seconds: 60 # 同一客户端 IP 对同一词在该窗口内只加一次分（防刷）
 management:
   endpoints:
     web:

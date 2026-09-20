@@ -2,9 +2,11 @@ package com.dev.mall.search.controller;
 
 import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
+import com.dev.mall.search.domain.EsHotwordVO;
 import com.dev.mall.search.domain.EsProduct;
 import com.dev.mall.search.domain.EsProductRelatedInfo;
 import com.dev.mall.search.service.EsProductService;
+import com.dev.mall.search.service.SearchHotwordService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
@@ -15,6 +17,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.*;
 
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 
 /**
@@ -26,6 +29,9 @@ import java.util.List;
 public class EsProductController {
     @Autowired
     private EsProductService esProductService;
+
+    @Autowired
+    private SearchHotwordService searchHotwordService;
 
     @Operation(summary = "导入所有数据库中商品到ES")
     @RequestMapping(value = "/importAll", method = RequestMethod.POST)
@@ -82,9 +88,31 @@ public class EsProductController {
                                                       @RequestParam(required = false) Long productCategoryId,
                                                       @RequestParam(required = false, defaultValue = "0") Integer pageNum,
                                                       @RequestParam(required = false, defaultValue = "5") Integer pageSize,
-                                                      @RequestParam(required = false, defaultValue = "0") Integer sort) {
+                                                      @RequestParam(required = false, defaultValue = "0") Integer sort,
+                                                      HttpServletRequest request) {
         Page<EsProduct> esProductPage = esProductService.search(keyword, brandId, productCategoryId, pageNum, pageSize, sort);
+        //只记综合搜索，/search/simple 不记，否则前端一次搜索会被计两次
+        searchHotwordService.record(keyword, resolveClientIp(request));
         return CommonResult.success(CommonPage.restPage(esProductPage));
+    }
+
+    @Operation(summary = "获取热搜词列表")
+    @Parameter(name = "size", description = "返回条数，上限取 search.hotword.top-n", in = ParameterIn.QUERY, schema = @Schema(type = "integer", defaultValue = "10"))
+    @RequestMapping(value = "/search/hotwords", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<List<EsHotwordVO>> hotwords(@RequestParam(required = false, defaultValue = "10") Integer size) {
+        return CommonResult.success(searchHotwordService.list(size));
+    }
+
+    /**
+     * 只信 servlet 层的对端地址，不信 X-Forwarded-For。
+     * 实测：mall-gateway 未配 spring.cloud.gateway.trusted-proxies，SCG 不会往 XFF 追加真实对端，
+     * 客户端自带的 XFF 会原样透传过来（伪造 8.8.8.8,9.9.9.9 即拿到该值），取任意一跳都等于让攻击者自选去重桶。
+     * 代价是经网关的匿名流量会共用网关这一个 IP，去重退化为「每词每分钟全局一次」；
+     * 要恢复到每客户端粒度，得先在网关侧配 trusted-proxies 让它追加真实跳，再在这里解析最后一跳。
+     */
+    private String resolveClientIp(HttpServletRequest request) {
+        return request.getRemoteAddr();
     }
 
     @Operation(summary = "根据商品id推荐商品")

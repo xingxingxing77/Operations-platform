@@ -39,7 +39,7 @@ Lua 脚本：`mall-portal/src/main/resources/lua/seckill-grab.lua`，四步顺�
 
 ## 3. Redis 键（**唯一实现**：`mall-common/.../constant/SeckillKeyUtil.java`）
 
-命名空间 = 配置 `redis.database` 的值（本项目为字符串 `mall-swarm`，**不是 db index**）。portal 与 admin 必须共用这个工具类，各自拼一遍早晚漂移。
+命名空间 = 配置 `redis.database` 的值（本项目为字符串 **`mall-dev`**，**不是 db index**；证据：`mall-portal/src/main/resources/application.yml:82` + `mall-admin/src/main/resources/application.yml:54` 均为 `mall-dev`，运行态 `docker exec mall-redis redis-cli -p 6379 --scan` 实测键是 `mall-dev:seckill:stock:5:44`、`mall-dev:ums:member:1`）。portal 与 admin 必须共用这个工具类，各自拼一遍早晚漂移。
 
 | 键 | 类型 | 语义 | TTL |
 |----|------|------|-----|
@@ -89,7 +89,7 @@ Lua 脚本：`mall-portal/src/main/resources/lua/seckill-grab.lua`，四步顺�
 |---|-----------|------|
 | 1 | Lua 文件 `lua/seckill-reduce-stock.lua` | **`lua/seckill-grab.lua`** → 计划中 `head -c 3 .../seckill-reduce-stock.lua` 那条验收命令路径是错的 |
 | 2 | 下单入口 `/seckill/order` | **`/seckill/grab`**（计划正文两处不一致，验收命令按 `order` 写会 404） |
-| 3 | Redis 前缀硬编码 `mall-swarm:` | 由 `SeckillKeyUtil` 单点拼，命名空间取配置 `redis.database` |
+| 3 | Redis 前缀硬编码 `mall-swarm:` | 由 `SeckillKeyUtil` 单点拼，命名空间取配置 `redis.database` → 真实值 **`mall-dev`**（计划里的 `mall-swarm` 既不是硬编码值、也不是本仓前缀） |
 | 4 | 时间窗在 Lua 内判 | 在 **Java 侧** `SeckillWindow` 判（返回 `-4`），Lua 内无时间判定 |
 | 5 | 限流验收命令写 `POST :8201/mall-portal/seckill/order` + `Bearer $TOKEN` | 资源名是 **MVC 原始路径 `/seckill/grab`**（不含网关前缀）。验限流可直连 `:8085`（portal **没有**登录拦截器，鉴权只在网关），带不带 token 都能拿到 429 判据 |
 | 6 | 限流返回「按本仓响应壳」 | Sentinel 命中返回真 **HTTP 429** + `text/plain` `Blocked by Sentinel (flow limiting)`，未包装（取舍见 `docs/decisions.md` D18） |
@@ -109,7 +109,8 @@ head -c 3 mall-portal/src/main/resources/lua/seckill-grab.lua | od -An -tx1     
 docker exec mall-mysql sh -c 'mysql -uroot -p1234 -N -e "select min(stock) from mall.pms_sku_stock"'
 docker exec mall-mysql sh -c 'mysql -uroot -p1234 -N -e "select order_sn,order_type,status from mall.oms_order where order_type=1 order by id desc limit 3"'
 # ⑤ 超时取消：TTL 到期后订单转 4、余量回补、order 缓存删除、bought field 保留
-docker exec mall-redis redis-cli -p 6379 keys 'mall-swarm:seckill:*'
+docker exec mall-redis redis-cli -p 6379 keys 'mall-dev:seckill:*'   # ⚠️ 前缀是 mall-dev 不是 mall-swarm，写错必查不到东西
+# 同前缀下另有 mall-search 写入的热搜键：mall-dev:search:hotwords（ZSET）、mall-dev:search:hotword:dedup:*（见 docs/api/search.md §6）
 # ⑥ 限流（需先按 docs/backend/observability.md §3.2 下发 count=1 的 QPS 规则）
 for i in $(seq 1 8); do curl -s -m 10 -o /dev/null -w "%{http_code} " localhost:8085/seckill/sessions & done; wait   # 期望 1×200 + 7×429
 ```

@@ -41,5 +41,5 @@
 | [seckill.md](seckill.md) | 秒杀 C 端 + 管理端预热/余量/校对 | ✅ 已按代码实测 |
 | comment.md | 评价提交/列表/审核 | ⬜ 待补 |
 | payment-refund.md | 支付回调、落账幂等、退款 | ⬜ 待补 |
-| search.md | ES 检索、高亮、热搜词 | ⬜ 待补（阶段五） |
+| [search.md](search.md) | ES 检索、高亮、热搜词 | ✅ 检索/分词/高亮（Q3）与热搜词/防刷（Q3b §6）均已实测 |
 | member-order.md | 登录、地址、下单、订单列表/详情 | ⬜ 待补（存量接口多，按需补） |
