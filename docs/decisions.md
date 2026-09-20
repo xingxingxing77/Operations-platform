@@ -130,11 +130,13 @@
 **被否的两条**：① 把主查询改成 `function_score.query = bool.should[...]` —— 实测命中数虽同为 3，分值却从 `17.0/17.0/17.0` 变成 `56.4/6.92/6.92`（**相关度回归**），而且高亮**依然没出来**；② 用 `highlight.query` —— ES 8.12 直接拒：`[highlight] unknown field [query]`，合法字段只有 per-field 的 `highlight_query`。
 **代价**：高亮用的 DSL 与主查询是两份，将来改检索字段要同时改两处。可接受——排序/召回行为不该为显示效果被动。
 
-## D26 `search_analyzer` 靠「DELETE /pms + importAll」落地，接受索引从 110 收敛到 20
+## D26 `search_analyzer` 靠「DELETE /pms + importAll」重建索引生效
 **为什么**：`@Field(searchAnalyzer=...)` 只参与**建索引时**的 mapping 生成，对已存在的 `pms` 无效 → 唯一低成本路径是删索引后重导（`spring-data-elasticsearch` 5.5.11 的 `Field.searchAnalyzer()` 实测**未标** `@Deprecated`，源码 `annotations/Field.java:78`，所以不必走「关自动建索引 + 手工 PUT mapping」那条腿）。
-**决定与代价**：`DELETE /pms` → `POST /esProduct/importAll`，索引从**陈旧的 110 条**收敛为 **20 条**。这 20 条才是真库口径：`EsProductDao.xml:41` 过滤 `delete_status = 0 and publish_status = 1`，MySQL 实测 `total=38 / published=20`。也就是说旧索引里一直混着未发布与已删商品，**收敛是修正而非损失**。
+**代价**：`pms` 需先 `DELETE` 再全量重导，期间搜索不可用（本仓 `importAll` 实测约 1s 内完成，20 个商品）。
+**⚠️ 顺带钉死一个会被反复误读的数字**：`GET /_cat/indices` 的 `docs.count`（以及 `_stats` 的 `docs.count`）是 **Lucene 文档数**，`attrValueList` 映射成 `nested` 后**每个属性值都是一个隐藏的父文档之外的文档**。本轮实测：`docs.count=110` = **20 个商品（父文档）+ 90 个 nested 子文档**（nested 聚合 `value_count` 实测 90），而 `_count` 与 `match_all` 都是 **20**。所以「索引里有 110 个商品」是错的，重导前后 `docs.count` 与 `store.size`（36.6kb）**完全一致** → 索引内容未变，不存在所谓「从 110 收敛到 20」。
+**商品口径**（这条仍然成立且重要）：`importAll` 实际导入的是 `EsProductDao.xml:41` 过滤 `delete_status = 0 and publish_status = 1` 后的 **20 个商品**；MySQL 实测 `pms_product total=38 / published=20` → 与索引父文档数精确相等。**未发布的 18 个商品搜不到**，这决定了 Q4 前端可见的商品集。
 **回滚**：数据源仍是 MySQL，随时重放 `importAll`，无需备份。
-**推翻条件**：若业务要求「未发布商品也能被搜到」，那是 `EsProductDao.xml` 过滤条件的问题，不该靠陈旧索引凑数。
+**推翻条件**：若业务要求「未发布商品也能被搜到」，那是 `EsProductDao.xml` 过滤条件的问题，不该改索引来凑数。
 
 ---
 

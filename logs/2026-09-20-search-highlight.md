@@ -70,19 +70,33 @@ GET /mall-search/esProduct/search?keyword=小米旗舰&pageSize=3
 ```
 **未验边界**：① 前端渲染（`<rich-text>`）属 Q4，本轮没碰 app 仓；② 分页/排序参数与高亮的组合只抽了 `pageSize=3` 一种；③ `highlightName` 在无命中词时**缺省不出现**（不是空串），前端要按可缺省字段处理。
 
-## 4. 索引数据口径修正：importAll 是 20 条，不是 110 条【取证完成，属队列陈述错误】
+## 4. 「110 docs」到底是什么：一次我自己踩下的指标误读【先误判、后自我证伪，结论已改】
 
-**现象**：`POST /esProduct/importAll` 返回 `data=20`，`_count` 也是 20 —— 而队列与计划文档都写「实测 110 docs 可全量重放」。
+**现象**：`POST :8081/esProduct/importAll` 返回 `data=20`、`GET /pms/_count` = 20，而队列与计划文档都写「实测 110 docs 可全量重放」；同时 `GET /_cat/indices` 在重导**前后**都显示 `pms 110`。
 
-**排查过程**：
+**排查过程（第一回合，结论是错的）**：
 ```
 EsProductDao.xml:41 → where delete_status = 0 and publish_status = 1
-MySQL: select concat('total=',count(*),' published=',sum(publish_status=1 and delete_status=0)) from mall.pms_product;
-       → total=38 published=20
+MySQL: total=38  published=20     ← 与 importAll 返回值精确相等
 ```
-**根因**：110 是**旧索引里的陈旧数据**（含未发布/已删商品），不是 importAll 的可重放条数；`published=20` 与 importAll 返回值精确相等 → DAO 过滤条件就是唯一口径。
-**解决方案**：以代码/DB 为准，队列里那条「110 docs」标注为漂移并更正；结论写进 `docs/api/search.md` §3 与 **D26**（含代价与推翻条件）。
-**解决后效果**：索引收敛到 20 条已发布商品，检索/推荐/聚合三个接口判据全过。**这是修正不是损失**，但会改变可见商品集（Q4 前端搜索只会在 20 条里出结果），需要提前让业务知道。
+我当时据此判定：旧的 110 条是「含未发布/已删商品的陈旧残留，重导即收敛」，还把它写进了 D26 与队列漂移。
+
+**排查过程（收尾复核时自己推翻了自己）**：收口前例行复跑运行态判据，发现 `_cat/indices` 仍是 `pms 110`，而 `_count` 是 20 —— 两个数对不上，且**重导前后 `store.size` 一模一样是 36.6kb、`docs.count` 一模一样是 110**。内容若真从 110 收敛到 20，段大小不可能不变。于是查 `_stats` 并做 nested 计数：
+```
+GET /pms/_count                       → 20
+GET /pms/_search match_all            → total 20
+GET /pms/_stats/docs                  → docs.count = 110, deleted = 0
+GET /pms/_doc/1|2|5                   → 不存在（说明没有旧商品残留）
+GET /pms/_search {aggs:{child_docs:{nested:attrValueList, aggs:{cnt:value_count}}}}
+                                      → 90
+20（父文档）+ 90（nested 子文档）= 110  ← 与 _stats / _cat 精确相等
+```
+**根因**：`attrValueList` 在 `EsProduct.java` 里是 `@Field(type=FieldType.Nested)`，ES 把**每个嵌套属性值索引成一个隐藏的 Lucene 子文档**。`_cat/indices` 与 `_stats` 的 `docs.count` 是 **Lucene 文档数**，不是商品数。所以「110」从来就不是 110 个商品，而是 **20 个商品 + 90 个属性子文档** —— 旧索引和新索引的这个数相等，恰恰说明**内容完全没变**。我上一段把它读成「陈旧数据被收敛」，是拿错指标做的推理，**该结论作废**。
+
+**解决方案**：把 D26 与 `docs/api/search.md` §3 的说法改成实测口径，并显式写下这条防坑说明（`docs.count` ≠ 商品数，要数商品用 `_count`）。队列漂移 ① 与计划文档 §12 的对应陈述同步改正。
+
+**解决后效果**：**唯一成立的口径**是 —— `importAll` 导入 **20 个商品**（`publish_status=1 and delete_status=0`，MySQL `total=38/published=20` 精确对齐），**18 个未发布商品搜不到**；这才是对 Q4 前端有实际影响的约束（可见商品集只有 20 条），与「索引陈旧」无关。
+**遗留**：旧索引被我在确认口径前 `DELETE` 了，因此**无法再对旧索引做一次 `_count` 复核**；但「重导前后 `docs.count`+`store.size` 完全一致 + 老 id 全部不存在」两条已足以否定「110 个商品」的说法。教训照实记：**别拿 `_cat` 的行数当业务条数**，也别在拿到两个互相矛盾的数时就先把叙事写进文档。
 
 ## 5. 非代码问题（环境与工具造成的假异常）【不是代码问题】
 
@@ -109,5 +123,6 @@ MySQL: select concat('total=',count(*),' published=',sum(publish_status=1 and de
 
 ## 相关提交
 
-- `mall-dev`：见本轮单条提交（代码：`EsProduct.java` searchAnalyzer、`EsProductVO.java` 新增、`EsProductServiceImpl.java` 高亮；文档：`docs/api/search.md` 新增 + `docs/README.md` / `docs/architecture.md` / `docs/decisions.md`(D25/D26) 同步；`document/es/` spike 三件套 + 本日志）。
-- 前端 `mall-app-web`：本轮零改动（搜索面接线属 Q4）。
+- `mall-dev` **`dab73fc`** `feat(search): 阶段五检索侧落地，ES 分词与商品名高亮实测跑通（队列 Q3）` —— 12 个文件、+336/-9：代码三处（`EsProduct.java` searchAnalyzer、新增 `EsProductVO.java`、`EsProductServiceImpl.java` 高亮回填）+ `document/es/` spike 三件套 + 入库文档（`docs/api/search.md` 新增、`docs/README.md`、`docs/architecture.md`、`docs/decisions.md` D25/D26）+ 本日志。
+- 紧随其后的 `mall-dev` 更正提交：改掉本日志 §4 记录的那处**假结论**（把 `_cat/indices` 的 Lucene 文档数 110 当商品数、据此写「重导后收敛到 20」），同步修 `docs/decisions.md` D26、`docs/api/search.md` §3、`logs/README.md` 索引行，并记入队列漂移 ① 与变更日志 17:1x 那条自纠。**代码零改动**（更正只涉及文档与 plan）。
+- 前端 `mall-app-web` / `mall-admin-web`：本轮**零改动**（搜索面接线属 Q4）。

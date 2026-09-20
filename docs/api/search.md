@@ -48,7 +48,7 @@ GET /mall-search/esProduct/search?keyword=小米旗舰&pageSize=3
 - 三个可检索字段 `name`/`subTitle`/`keywords` 的 mapping 实测为 `{'type':'text','analyzer':'ik_max_word','search_analyzer':'ik_smart'}`（`GET /pms/_mapping/field/name,subTitle,keywords`），来源是实体注解 `domain/EsProduct.java:31,33,35`。
 - 检索侧确实走 `ik_smart` 的**行为证据**：同一查询串 `小米旗舰手机壳`，钉 `analyzer=ik_max_word` 得 9 命中，不钉（走 mapping 默认）得 7 命中 → 生效的分析器不是 `ik_max_word`。
 - **`search_analyzer` 只在重建索引时才落地**：mapping 属性不会因改注解而更新到已存在的索引上，必须先 `DELETE /pms` 再 `POST /esProduct/importAll`（代价与判据见 `docs/decisions.md` **D26**）。
-- 索引数据口径：`importAll` 走 `EsProductDao.xml:41` 的 `where delete_status = 0 and publish_status = 1` → MySQL 实测 `total=38 / published=20` → 导入 **20** 条。此前索引里的 110 条是含未发布/已删商品的陈旧残留，**已在本次重导中收敛**（详见队列漂移记录）。
+- 索引数据口径：`importAll` 走 `EsProductDao.xml:41` 的 `where delete_status = 0 and publish_status = 1` → MySQL 实测 `total=38 / published=20` → 索引里是 **20 个商品**（`GET /pms/_count` 与 `match_all` 都得 20）。⚠️ 别看 `GET /_cat/indices` 的 `docs.count=110` 就以为有 110 个商品 —— 那是 **Lucene 文档数**，`attrValueList` 是 `nested`，实测 = 20 父 + **90 个 nested 子文档**（nested 聚合 `value_count` = 90）。重导前后 `docs.count` 与 `store.size` 完全一致 → 索引内容未变（细节见 `docs/decisions.md` **D26**）。
 
 ## 4. 高亮实现约束（非显而易见）
 
