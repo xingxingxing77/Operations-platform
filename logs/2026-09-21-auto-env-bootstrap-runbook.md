@@ -56,11 +56,21 @@ docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' mall-* milk-tea-*  
 4. ⚠️ **我上一轮的错误框架**：我把「谁启动环境」当成 A/B 选择题推回给用户，其实正确答案就是作业自己做——用户一句话点破了。教训：**能自动化的运维步骤应该写进作业，而不是每天早上等人手动准备**。
 5. ⚠️ 同时补一条：本轮按记忆里刚出现的陷阱（`qoder_cron update` 不带 `expiresAt` 会把它重置成 ~10h 默认，导致作业静默停摆），改配置时把 `schedule` + `expiresAt:null` 一起回传，并**回读** `nextRunAt`/`expiresAt` 核对，没只看 `success:true`。
 
-## 4. 环境快照与残留（00:3x）
+## 4. 环境快照与残留（**00:46 已按用户要求全部关闭**）
 
-- **在跑**：容器 `mall-nacos`/`mall-redis`/`mall-mysql`/`mall-rabbitmq`/`mall-es`（全 healthy）；JVM `mall-gateway`:8201=**PID 16860**、`mall-portal`:8085=**PID 10432**（都是我 00:22 起的，明早的作业会复用或按阶段重启）。
-- **被我停掉且未恢复**：`milk-tea-redis`、`milk-tea-mysql`（隔壁项目，数据在 volume 里，`docker start milk-tea-redis milk-tea-mysql` 即回）；`mall-mongo`、`zipkin`、`sentinel-dashboard`、`mall-minio` 保持停着（当前阶段不需要）。
-- `mall-search`:8081 **未起**（BUG-B1 不需要；到 BUG-B5 或 Q4 复验时再按 runbook §1 起）。
-- `mall-mysql` 里仍有 scratch 库 `mall_t0`（78 表、无业务写入）。
-- 热搜键 `mall-dev:search:hotwords` 里是真实搜索产生的词。
-- 明早 10:00 作业第一轮会读到 `cursor: BUG-B0` → B0 已判定完，应推进 **BUG-B1**；最小服务集正好就是现在这套（nacos/redis/mysql/rabbitmq + gateway/portal），**不需要 mongo、es、search**。
+用户指示「跑一遍后记得关闭，明天开启自动化任务再启动」→ 按 runbook §3.1 的关闭序列执行并验证：
+
+```
+00:46:53  停 JVM：先 netstat 反查 PID（16860 gateway / 10432 portal），
+          Get-Process 核对 StartTime = 00:22:55 / 00:22:59 确认是本轮我起的 → Stop-Process
+00:46:57  docker stop mall-nacos mall-redis mall-mysql mall-rabbitmq mall-es
+00:47     docker desktop stop → ✓ Stopping Docker Desktop
+验证      docker ps 空；无 *docker* 进程；netstat 查 6380/3307/8201/8085 → 0 条监听
+```
+
+- **明早 10:00 作业第一轮要从零起环境**，按 `docs/operations/runbook.md` §1（Docker Desktop 在 `E:\Docker`）→ §4 的 B1 最小集（nacos/redis/mysql/rabbitmq + gateway/portal，**不需要** mongo/es/search/admin）→ §2 健康门禁过了再动代码。
+- ✅ 一个附带好处：`docker stop` 会把这些容器标成**用户显式停止**，Docker Desktop 下次启动**不会**自动拉起它们 → 明早是作业按顺序主动起，**不会再出现 §0 那种"谁先起谁抢端口"的随机性**。
+- ⚠️ **`milk-tea-redis`/`milk-tea-mysql` 仍停在"被我们腾端口"的状态**（00:21 为解端口冲突停的，未恢复）。要回去：`docker start milk-tea-redis milk-tea-mysql`。**永久解法仍待用户拍板**（`error/2026-09-21-阶段0前-mall与milk-tea抢宿主端口6380-3307.md` §5）。作业已被明确禁止自行停其他项目容器，遇到冲突会停下问人。
+- 其余保持停着：`mall-mongo`、`zipkin`、`sentinel-dashboard`、`mall-minio`；`mall-search`:8081 未起（B1 不需要）。
+- `mall-mysql` 里仍有 scratch 库 `mall_t0`（78 表、无业务写入）；热搜键 `mall-dev:search:hotwords` 里是真实搜索产生的词。
+- 队列 `cursor: BUG-B1`（B0 三项已判定，Q-04 挂到 B2）；明早第一轮直接进 B1 的 8 个任务。

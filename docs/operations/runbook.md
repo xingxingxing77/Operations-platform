@@ -66,13 +66,35 @@ curl -s -m 15 -o /dev/null -w 'http=%{http_code}\n' localhost:8201/mall-search/e
 
 ⚠️ `MSYS_NO_PATHCONV=1` **只能内联给 curl 用**，与 `mvn` 同条命令会让 java 拿不到 classpath（报「找不到主类 Launcher」，看着像 OOM 但不是）。
 
-## 3. 停止纪律
+## 3. 停止纪律与关闭序列
+
+### 3.1 一轮跑完的关闭序列（2026-09-21 00:46 实测，`✓ Stopping Docker Desktop`、0 残留进程、端口全释放）
+
+```bash
+# ① 停 JVM（先按端口反查 PID，确认是自己起的）
+netstat -ano -p tcp | grep LISTENING | grep -E ":8201|:8085|:8081"      # 取 PID
+powershell -NoProfile -Command 'Get-Process -Id <PID> | Select Id,ProcessName,StartTime'   # 核对确实是本轮起的 java
+powershell -NoProfile -Command 'Stop-Process -Id <PID...> -Force'
+
+# ② 停容器（只停本轮为任务起的，按 runbook §4 的最小集）
+docker stop mall-nacos mall-redis mall-mysql mall-rabbitmq mall-es
+
+# ③ 干净停 Docker Desktop（不要用 taskkill 杀 Electron，会留脏 VM）
+docker desktop stop
+
+# ④ 验证：端口全释放、无 docker 进程
+netstat -ano -p tcp | grep -cE ":6380|:3307|:8201|:8085"     # 期望 0
+```
+
+`docker stop` 的容器数据在 volume 里，`docker start` 即回；但注意 **`docker stop` 会把 `unless-stopped` 标记为"用户显式停止"**，下次 Docker Desktop 启动**不会**自动拉起它们 —— 这正是让第二天环境可重现的关键（否则又会撞上 §0 的抢端口）。
+
+### 3.2 纪律
 
 - 🔴 **只停自己起的进程**。停任何 JVM 前先 `netstat -ano -p tcp | grep LISTENING | grep :<端口>` 反查 PID，再确认该 PID 的 `StartTime` 在自己这轮之内 —— 直接按记忆里的 PID 杀会误杀（本机已因此把网关杀过一次）。
 - `TaskStop` / 终止 `mvn spring-boot:run`、`npm run dev:h5` 的**包装器不会杀掉 java / node 子进程**，端口仍被占；要停必须按端口反查 PID 后 `Stop-Process`。
 - ⚠️ **杀掉别的会话起的 JVM 会通过「后台任务失败」通知把那个冷会话唤醒**，它会带着过期认知回来改共享文件（`plan/automation-queue.md` 已发生过一次）。
-- 容器用 `docker stop`（数据在 volume 里，`docker start` 即回），比杀 JVM 安全。
-- 收尾要在日志里写明**留了什么在跑、PID 多少、怎么重启**。
+- 收尾要在日志里写明**留了什么在跑、PID 多少、怎么重启**；全停就明确写「环境已全停，下一轮按 §1 从零起」。
+- **隔壁项目的容器**（`milk-tea-*` 等）：若因 §0 抢端口被停，要么恢复原状、要么在日志与 `error/` 里写清"停在什么状态、谁该负责恢复"，不要默默留着。
 
 ## 4. 各阶段的最小服务集（16GB 硬约束，别多开）
 
