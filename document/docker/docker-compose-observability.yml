@@ -16,3 +16,16 @@ services:
       - JAVA_OPTS=-Xmx512m
       - STORAGE_TYPE=mem #重启即空，只用于开发期看链路；要留久改 STORAGE_TYPE=mysql 指向 3307 上的独立库 zipkin
     restart: unless-stopped
+
+  # 实测可拉：docker.1ms.run/bladex/sentinel-dashboard:1.8.9（530MB），
+  # 客户端版本 1.8.9 与之对齐；默认账号 sentinel/sentinel，UI 在 :8858。
+  sentinel-dashboard:
+    image: bladex/sentinel-dashboard:1.8.9
+    container_name: sentinel-dashboard
+    profiles: ["flow"]
+    ports:
+      - "8858:8858"
+    environment:
+      # 开发机内存紧张，限堆启动；仅够看实时监控与推规则
+      - JAVA_OPTS=-Xms128m -Xmx256m
+    restart: unless-stopped

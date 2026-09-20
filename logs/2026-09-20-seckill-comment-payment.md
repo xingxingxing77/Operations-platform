@@ -139,3 +139,14 @@ mall-app-web master：`1befcf4`、`12917b3`。
   3. 两个模块加 `management.tracing.sampling.probability=1.0`、`management.zipkin.tracing.endpoint`、`logging.pattern.level`（带 traceId/spanId）。日志配置无需动 `mall-common/logback-spring.xml`，它 include 的是 Boot defaults。
 - **效果（实测）**：`/api/v2/services` → `["mall-gateway","mall-portal"]`；portal 日志出现 `[mall-portal,6aaf6eff8a1accbf…,e1c38c85…]`；造 6 次请求后 `/api/v2/dependencies?endTs=…&lookback=…` → `[{"parent":"mall-gateway","child":"mall-portal","callCount":6}]`，即跨服务链路连续。**退化路径不再需要**；Sentinel 的 dashboard 仍缺（同类镜像问题，下一步同样用镜像站试 `docker.1ms.run/bldos/sentinel-dashboard` 之类）。
 - **我自己写错的两条探测命令**（不是产品问题，但浪费时间）：① 从网关启动日志里 grep 32 位 traceId —— 启动期没有 trace 上下文，`%X{traceId:-}` 输出空，取到空串导致后面 URL 拼成 `/api/v2/traces/` 报 JSON 解析错；② `/api/v2/dependencies` 少了必填的 `endTs`。判据应以 Zipkin 的 services/dependencies 为准，不要从启动日志反查。
+
+## 16. Sentinel dashboard「三路全断、拿不到镜像」也被推翻
+
+- **时间**：2026-09-20 05:3x ~ 05:5x。
+- **现象/旧结论**：记忆里写 `sentinel-dashboard` 阿里云 Maven 404 + 无镜像 + GitHub 不通 → 只能走「无 dashboard」的 spike 判据。
+- **排查**：先用 `docker manifest inspect` 探四个候选名，全部非 0 退出（124 超时 / 1 not found）——**这个探测方式本身不可靠**：上一条记录里 zipkin 的 `manifest inspect` 同样超时，但 `docker pull` 成功。于是直接 `docker pull docker.1ms.run/bladex/sentinel-dashboard:1.8.9`：第一次 420s 超时（所有层 `Download complete`，卡在解压），第二次给满 600s → `pull_exit=0`，530MB。
+- **根因**：两个独立错误叠加 —— ① 把「Docker Hub 直连域名不可达」当成「拿不到任何镜像」；② 用 `manifest inspect` 判存在性 + 给 `docker pull` 的超时太短（解压 500MB 层需要几分钟，124 不代表失败）。
+- **解决方案**：`docker tag` 回短名 `bladex/sentinel-dashboard:1.8.9`，以 `-Xms128m -Xmx256m` 起在 8858，并把它作为 profile 化服务写进 `document/docker/docker-compose-observability.yml`（不改上游那份 compose）。
+- **效果（实测）**：`root=200`；`/version` → `{"success":true,...,"data":"1.8.9"}`（与我们客户端 1.8.9 对齐）；`/api/cluster/server/info` 返回 success。**结论变更**：Sentinel 不再只能走「无 dashboard」判据，观测面可用；剩下的是 mall-portal 侧接入（依赖 + Nacos 规则数据源 + 限流验证）尚未做。
+- **两条踩坑复现记录**：① `curl -w "/ http=%{http_code}\n"` 里的 `/` 与 `\n` 被 MSYS 改写成 `F:/Git/` 和 `/n`，必须 `export MSYS_NO_PATHCONV=1` 且避免以 `/` 开头的参数；② 探测 dashboard 时我猜 `/index.html` 得 404，其实根路径 `/` 就是 200——先看日志再判服务状态，别猜路径。
+- **顺带发现并处置**：起 dashboard 后 `docker ps` 少了一个容器 —— `mall-redis` 约一小时前被 Docker 以 `Exited (255)` 回收（内存压力），portal `/actuator/health` 因此 DOWN、Sa-Token 会话所在库消失。`docker start mall-redis` 后恢复 healthy，会员登录与匿名会场接口重新 200，Zipkin 仍有 `["mall-gateway","mall-portal"]`。**教训**：这台机器上每加一个常驻容器都可能挤掉已有容器，加完必须回头 `docker ps` 核对全清单。
