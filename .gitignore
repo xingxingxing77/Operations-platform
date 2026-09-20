@@ -12,3 +12,5 @@ target/
 
 # 本地工作计划文档，不入库 #
 plan/
+# 本地临时文件（运行中服务的 stdout/stderr、探针脚本），不入库
+.qoder-tmp/
