@@ -1,0 +1,6 @@
+{"index":{"_index":"pms-spike","_id":"1"}}
+{"id":1,"brandId":6,"brandName":"小米","productCategoryId":21,"productCategoryName":"手机","name":"小米14 Ultra 旗舰手机 徕卡光学镜头","subTitle":"小米官方旗舰店正品","keywords":"小米 旗舰 手机 徕卡","price":6499.00,"sale":100,"newStatus":1,"recommandStatus":0,"stock":50,"promotionType":0,"sort":0,"attrValueList":[{"id":1,"productAttributeId":29,"value":"5G","name":"网络","type":1}]}
+{"index":{"_index":"pms-spike","_id":"2"}}
+{"id":2,"brandId":6,"brandName":"小米","productCategoryId":21,"productCategoryName":"手机","name":"红米K70 Pro 旗舰手机 2K直屏","subTitle":"Redmi 旗舰新品","keywords":"红米 旗舰 手机","price":3299.00,"sale":200,"newStatus":1,"recommandStatus":0,"stock":80,"promotionType":0,"sort":0,"attrValueList":[{"id":2,"productAttributeId":29,"value":"5G","name":"网络","type":1}]}
+{"index":{"_index":"pms-spike","_id":"3"}}
+{"id":3,"brandId":3,"brandName":"华为","productCategoryId":21,"productCategoryName":"手机","name":"华为Mate60 Pro 旗舰手机 昆仑玻璃","subTitle":"华为官方旗舰店","keywords":"华为 旗舰 手机","price":6999.00,"sale":300,"newStatus":1,"recommandStatus":0,"stock":30,"promotionType":0,"sort":0,"attrValueList":[{"id":3,"productAttributeId":29,"value":"4G","name":"网络","type":1}]}

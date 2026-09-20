@@ -77,12 +77,13 @@ JVM 进程
 | `mall-redis` | **6380** | 7 | 容器内仍 6379；`redis.database=mall-swarm` 是**字符串 key 前缀**，不是 db index |
 | `mall-rabbitmq` | **5673**（管理台 15673） | 3.9.11 | vhost `/mall`，账号 mall/mall；延迟靠 **TTL + DLX**，非 RocketMQ |
 | `mall-nacos` | 8848 | **v3.0.3** | 配置真值源 |
-| `mall-es` | 9200 | 8.12.0 + analysis-ik | **当前未运行**；`_analyze(ik_smart)` 与高亮已实测可用 |
+| `mall-es` | 9200 | 8.12.0 + analysis-ik | **Q3 本轮已起**（`mall-es-ik:8.12.0` 本地镜像，未拉新）；`pms` 检索+高亮实测通过（`docs/api/search.md`）。⚠️ Java 侧 `elasticsearch-java` **全仓 pom 无显式声明**，版本由 BOM/`spring-boot-starter-data-elasticsearch` 传递决定，本地仓库只有 `8.18.8` 一份 → 生效 8.18.8，与 8.12.0 服务端同 major（实测兼容，见 `docs/api/search.md` §5） |
 | `mall-mongo` / `mall-minio` | — | — | mongo **本轮已起**（14:12 左右，为拿 `health=UP` 判据）；minio 仍停。mongo 停着时 portal `/actuator/health` 的 mongo 组件会走 30s server-selection 超时才 DOWN，`curl -m 10` 探它拿到 `http=000` —— 是环境不是回归 |
 | `zipkin` | 9411 | 3 | 内存存储，重启即空（阶段四引入） |
 | `sentinel-dashboard` | 8858 | 1.8.9 | 已纳入编排（提交 `8d7a66e`），纠正了「拿不到」的旧结论。⚠️ 接入后**客户端**会在宿主监听 **8719**（`netstat` 实测由 mall-portal 持有），那是**无鉴权**的 HTTP 命令接口（下发规则/查指标都能调）；容器化或跨网段部署前必须限制其可达范围 |
 
-**宿主 JVM 真值（2026-09-20 14:20）**：`mall-gateway`:8201、`mall-portal`:8085（+ 8719 命令端口）在跑；`mall-admin`:8080 **未起**。两者都由 `mvn -o -pl <模块> spring-boot:run` 拉起（进程特征：`java -XX:TieredStopAtLevel=1 -cp @...spring-boot-*.argfile com.dev.mall.<模块>.Mall<模块>Application`）。
+**宿主 JVM 真值（2026-09-20 17:0x，Q3 本轮）**：`mall-gateway`:8201、`mall-portal`:8085（+ 8719 命令端口）、**`mall-search`:8081** 在跑；`mall-admin`:8080 **未起**。三者都由 `mvn -o -pl <模块> spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m"` 拉起（进程特征：`java -XX:TieredStopAtLevel=1 -cp @...spring-boot-*.argfile com.dev.mall.<模块>.Mall<模块>Application`）。
+⚠️ **本轮的显式取舍**：为给 ES(~0.9GB)+mall-search 腾内存，`docker stop zipkin sentinel-dashboard` 是**故意的**，不是容器被回收；17:0x 实测可用内存已从 3690MB 降到约 2GB，所以**没有**按队列提示复活 zipkin（复活会挤掉搜索链路的前置）。要复现 Q1 的 Sentinel 四条判据时执行：`docker start zipkin sentinel-dashboard && docker stop mall-es`。
 
 **内存约束**：本机 16GB，3 个 JVM + 一次前端打包必 OOM；内存紧张时 **Docker 会静默回收容器**（`mall-redis` 曾被回收成 `Exited(255)`，Sa-Token 会话随之消失）。每起/停一个容器都要回头核对 `docker ps` 全清单。
 

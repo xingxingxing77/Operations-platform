@@ -11,15 +11,21 @@ import co.elastic.clients.util.ObjectBuilder;
 import com.dev.mall.search.dao.EsProductDao;
 import com.dev.mall.search.domain.EsProduct;
 import com.dev.mall.search.domain.EsProductRelatedInfo;
+import com.dev.mall.search.domain.EsProductVO;
 import com.dev.mall.search.repository.EsProductRepository;
 import com.dev.mall.search.service.EsProductService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.*;
 import org.springframework.data.elasticsearch.client.elc.*;
 import org.springframework.data.elasticsearch.core.SearchHit;
 import org.springframework.data.elasticsearch.core.SearchHits;
+import org.springframework.data.elasticsearch.core.query.HighlightQuery;
+import org.springframework.data.elasticsearch.core.query.highlight.Highlight;
+import org.springframework.data.elasticsearch.core.query.highlight.HighlightField;
+import org.springframework.data.elasticsearch.core.query.highlight.HighlightFieldParameters;
 import org.springframework.stereotype.Service;
 import org.springframework.util.CollectionUtils;
 
@@ -146,13 +152,36 @@ public class EsProductServiceImpl implements EsProductService {
         }
         //按相关度
         nativeQueryBuilder.withSort(Sort.by(Sort.Order.desc("_score")));
+        //主查询是 function_score 且只带 functions-as-filter，顶层没有 query，高亮器取不到检索词，
+        //所以必须给 name 字段单独指定 highlightQuery（document/es 五步 spike 实测）
+        if (StrUtil.isNotEmpty(keyword)) {
+            HighlightFieldParameters highlightFieldParameters = HighlightFieldParameters.builder()
+                    .withHighlightQuery(new NativeQuery(QueryBuilders.multiMatch(builder -> builder
+                            .query(keyword)
+                            .fields("name", "subTitle", "keywords"))))
+                    .build();
+            nativeQueryBuilder.withHighlightQuery(new HighlightQuery(
+                    new Highlight(List.of(new HighlightField("name", highlightFieldParameters))),
+                    EsProduct.class));
+        }
         NativeQuery nativeQuery = nativeQueryBuilder.build();
         LOGGER.info("DSL:{}", nativeQuery.getQuery().toString());
         SearchHits<EsProduct> searchHits = elasticsearchTemplate.search(nativeQuery, EsProduct.class);
         if(searchHits.getTotalHits()<=0){
             return new PageImpl<>(ListUtil.empty(),pageable,0);
         }
-        List<EsProduct> searchProductList = searchHits.stream().map(SearchHit::getContent).collect(Collectors.toList());
+        //高亮片段回填到 VO，不污染 @Document 实体
+        List<EsProduct> searchProductList = searchHits.stream()
+                .map(searchHit -> {
+                    EsProductVO productVO = new EsProductVO();
+                    BeanUtils.copyProperties(searchHit.getContent(), productVO);
+                    List<String> highlightFragments = searchHit.getHighlightField("name");
+                    if (!highlightFragments.isEmpty()) {
+                        productVO.setHighlightName(highlightFragments.get(0));
+                    }
+                    return (EsProduct) productVO;
+                })
+                .collect(Collectors.toList());
         return new PageImpl<>(searchProductList,pageable,searchHits.getTotalHits());
     }
 

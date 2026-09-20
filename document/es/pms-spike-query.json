@@ -1,0 +1,27 @@
+{
+  "from": 0,
+  "size": 3,
+  "query": {
+    "function_score": {
+      "functions": [
+        { "filter": { "match": { "name": { "query": "小米旗舰" } } }, "weight": 10.0 },
+        { "filter": { "match": { "subTitle": { "query": "小米旗舰" } } }, "weight": 5.0 },
+        { "filter": { "match": { "keywords": { "query": "小米旗舰" } } }, "weight": 2.0 }
+      ],
+      "score_mode": "sum",
+      "min_score": 2.0
+    }
+  },
+  "highlight": {
+    "pre_tags": ["<em>"],
+    "post_tags": ["</em>"],
+    "fields": {
+      "name": {
+        "highlight_query": {
+          "multi_match": { "query": "小米旗舰", "fields": ["name", "subTitle", "keywords"] }
+        }
+      }
+    }
+  },
+  "sort": [{ "_score": "desc" }]
+}

@@ -124,6 +124,18 @@
 **为什么要「登录时也清一次」**（非显而易见）：只在登出清，则**已经**存了明文的老客户端要等一次登出才会干净，而用户可能永不点登出 → 登录路径顺手 `removeStorageSync` 这两个 key，让残留在这台设备下次登录时即消失。实测见 `docs/security-review.md`。
 **落点**：`mall-app-web` 提交于 `src/stores/member.ts`（登录写 token + 清残留、登出全清）与 `src/pages/public/login.vue`（`username`/`password` 两个 ref 初值改空串）。
 
+## D25 搜索高亮走 per-field `highlight_query`，不动主查询形状
+**现象**（`document/es` 五步 spike 实测，2026-09-20 17:0x）：给 `_search` 加 `highlight` 后**命中数正常、分值正常，但整块 `highlight` 静默消失**，不报错。根因是综合搜索的主查询为 `function_score` 且只带 `functions[].filter`、**顶层没有 query**（`EsProductServiceImpl.search()` 原有形状）→ 高亮器取不到任何检索词。
+**决定**：主查询一字不改，只在 `name` 字段上挂 per-field `highlight_query`（`multi_match` over `name/subTitle/keywords`）。实测分值与改动前完全一致（`max_score=17.0` 前后相同），片段正确：`<em>小米</em>14 Ultra <em>旗舰</em>手机`。
+**被否的两条**：① 把主查询改成 `function_score.query = bool.should[...]` —— 实测命中数虽同为 3，分值却从 `17.0/17.0/17.0` 变成 `56.4/6.92/6.92`（**相关度回归**），而且高亮**依然没出来**；② 用 `highlight.query` —— ES 8.12 直接拒：`[highlight] unknown field [query]`，合法字段只有 per-field 的 `highlight_query`。
+**代价**：高亮用的 DSL 与主查询是两份，将来改检索字段要同时改两处。可接受——排序/召回行为不该为显示效果被动。
+
+## D26 `search_analyzer` 靠「DELETE /pms + importAll」落地，接受索引从 110 收敛到 20
+**为什么**：`@Field(searchAnalyzer=...)` 只参与**建索引时**的 mapping 生成，对已存在的 `pms` 无效 → 唯一低成本路径是删索引后重导（`spring-data-elasticsearch` 5.5.11 的 `Field.searchAnalyzer()` 实测**未标** `@Deprecated`，源码 `annotations/Field.java:78`，所以不必走「关自动建索引 + 手工 PUT mapping」那条腿）。
+**决定与代价**：`DELETE /pms` → `POST /esProduct/importAll`，索引从**陈旧的 110 条**收敛为 **20 条**。这 20 条才是真库口径：`EsProductDao.xml:41` 过滤 `delete_status = 0 and publish_status = 1`，MySQL 实测 `total=38 / published=20`。也就是说旧索引里一直混着未发布与已删商品，**收敛是修正而非损失**。
+**回滚**：数据源仍是 MySQL，随时重放 `importAll`，无需备份。
+**推翻条件**：若业务要求「未发布商品也能被搜到」，那是 `EsProductDao.xml` 过滤条件的问题，不该靠陈旧索引凑数。
+
 ---
 
 ## 已知未做 / 未验（不是遗漏，是排期与依赖）
@@ -136,7 +148,8 @@
 | 「忘记密码」流程 | 后端有接口、无短信通道 | 产品决定是否做 |
 | CORS 生产收敛 | 开发期不动 | `GlobalCorsConfig.java:21-25` 是 `allowedOriginPattern("*") + allowCredentials(true)`，**比字面 `*` + 凭据更该收**；上线前必须换显式白名单（域名清单待运维给）。另：Nacos 侧 gateway 配置是否另有 `globalcors` **尚未核实**（验证时服务停摆，curl 空输出被误记为 0） |
 | 普通下单库存 TOCTOU | 不改 | 见 `database/schema-changes.md` 已知历史问题 |
-| 阶段五搜索、阶段六集成测试 | 未开工 | 队列 Q3/Q5 |
+| 阶段五 搜索 | 检索+高亮**已实测**（D25/D26、`docs/api/search.md`）；热搜词与防刷**未做** | 队列 **Q3b**（`mall-search` 目前不引 Redis，见 `mall-search/pom.xml:23-29` 的 exclusion） |
+| 阶段六 集成测试 | 未开工 | 队列 Q5 |
 | 秒杀价/库存/限购数值 | 代定值 | 待业务认可（`document/sql/seed-seckill-relation.sql`） |
 | H5 / 后台的 **429 提示分支** | 未做 | Sentinel 已能拦（已实测），但前端仍只按 `code` 判分支 → 见 D18；补在 Q4/Q8 的前端面里 |
 | Sentinel 生产阈值取值 | 未定 | spike 只用 `count=1` 证明能力，真实 QPS 上限属业务口径 |

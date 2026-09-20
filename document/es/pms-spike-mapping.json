@@ -1,0 +1,54 @@
+{
+  "settings": {
+    "index": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0
+    }
+  },
+  "mappings": {
+    "properties": {
+      "id": { "type": "long" },
+      "productSn": { "type": "keyword" },
+      "brandId": { "type": "long" },
+      "brandName": { "type": "keyword" },
+      "productCategoryId": { "type": "long" },
+      "productCategoryName": { "type": "keyword" },
+      "pic": {
+        "type": "text",
+        "fields": { "keyword": { "type": "keyword", "ignore_above": 256 } }
+      },
+      "name": {
+        "type": "text",
+        "analyzer": "ik_max_word",
+        "search_analyzer": "ik_smart"
+      },
+      "subTitle": {
+        "type": "text",
+        "analyzer": "ik_max_word",
+        "search_analyzer": "ik_smart"
+      },
+      "keywords": {
+        "type": "text",
+        "analyzer": "ik_max_word",
+        "search_analyzer": "ik_smart"
+      },
+      "price": { "type": "double" },
+      "sale": { "type": "long" },
+      "newStatus": { "type": "long" },
+      "recommandStatus": { "type": "long" },
+      "stock": { "type": "long" },
+      "promotionType": { "type": "long" },
+      "sort": { "type": "long" },
+      "attrValueList": {
+        "type": "nested",
+        "properties": {
+          "id": { "type": "long" },
+          "productAttributeId": { "type": "long" },
+          "value": { "type": "keyword" },
+          "name": { "type": "keyword" },
+          "type": { "type": "long" }
+        }
+      }
+    }
+  }
+}
