@@ -91,7 +91,7 @@ spike 三件套（五步跑绿才动业务代码，命令与断言在 `logs/2026
 
 ### 6.3 防刷口径与一条实测纠正
 
-⚠️ **`X-Forwarded-For` 在本链路不可信，客户端 IP 只能取 `request.getRemoteAddr()`**。原方案（含 `plan/handoff-2026-09-20-q3b.md` §3）判断「取 XFF 最后一跳是网关追加的那跳，客户端伪造不了」—— **本轮实测证伪**：`mall-gateway/src/main/resources/application.yml` 里没有任何 `forwarded`/`trusted-proxies` 配置（`grep -n -i "forwarded|trusted" ` → 0 命中），Spring Cloud Gateway 2025.0.2 要求对端命中 `spring.cloud.gateway.trusted-proxies` 才会追加 XFF，因此客户端自带的头被**原样透传**：
+⚠️ **`X-Forwarded-For` 在本链路不可信，客户端 IP 只能取 `request.getRemoteAddr()`**。原方案（含 `plan/2026-09-20-会话交接-Q3b热搜词.md` §3）判断「取 XFF 最后一跳是网关追加的那跳，客户端伪造不了」—— **本轮实测证伪**：`mall-gateway/src/main/resources/application.yml` 里没有任何 `forwarded`/`trusted-proxies` 配置（`grep -n -i "forwarded|trusted" ` → 0 命中），Spring Cloud Gateway 2025.0.2 要求对端命中 `spring.cloud.gateway.trusted-proxies` 才会追加 XFF，因此客户端自带的头被**原样透传**：
 
 ```
 带 -H "X-Forwarded-For: 8.8.8.8, 9.9.9.9" 调 /mall-search/esProduct/search?keyword=伪造测试词

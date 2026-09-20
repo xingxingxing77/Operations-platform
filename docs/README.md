@@ -29,7 +29,7 @@
 | [frontend/app.md](frontend/app.md) | C 端 `mall-app-web`：命令、接口基址、搜索双源链路、坑 | 🟡 **Q4 搜索链路已按实测写**（含两条接口基址与验证陷阱）；目录约定与其余页面状态机仍待补（Q8） |
 | [frontend/admin.md](frontend/admin.md) | 后台 `mall-admin-web`：菜单由 `ums_menu` 控制等 | ⬜ 待补 |
 | [testing.md](testing.md) | 测试门禁（unit vs `@Tag("integration")`）、回归网覆盖矩阵 | 🟡 **Q5 的 T0 容器冒烟门禁已跑通并按实测写**（镜像/tag、命令细节、5.7 dump 灌 8.0 的可行性结论）；B6 与并发/支付用例仍待补 |
-| [operations/runbook.md](operations/runbook.md) | 起停顺序、健康门禁、Nacos 发布约定、内存预算、功能开关回滚 | ⬜ 待补（`plan/env-run-baseline.md` 是可用的底稿） |
+| [operations/runbook.md](operations/runbook.md) | 起停顺序、健康门禁、Nacos 发布约定、内存预算、功能开关回滚 | ⬜ 待补（`plan/2026-09-19-运行基线与环境处置.md` 是可用的底稿） |
 | [security-review.md](security-review.md) | 越权/资损面清单与当前防护落点（幂等归属校验、退货金额封顶、CORS 待收敛） | ✅ 凭据面已实测（**Q2**）；其余 7 面条目已建但标「本轮未复验」，归 **Q8** 逐条判定 |
 
 ---

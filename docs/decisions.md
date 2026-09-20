@@ -139,7 +139,7 @@
 **推翻条件**：若业务要求「未发布商品也能被搜到」，那是 `EsProductDao.xml` 过滤条件的问题，不该改索引来凑数。
 
 ## D27 热搜防刷的客户端标识只取 `getRemoteAddr()`，不解析 `X-Forwarded-For`
-**背景**：Q3b 原方案（`plan/handoff-2026-09-20-q3b.md` §3）判定「XFF 取**最后一跳**是网关追加的那跳，客户端伪造不了」，我按它写了 `resolveClientIp`。**实现后实测证伪**，故改。
+**背景**：Q3b 原方案（`plan/2026-09-20-会话交接-Q3b热搜词.md` §3）判定「XFF 取**最后一跳**是网关追加的那跳，客户端伪造不了」，我按它写了 `resolveClientIp`。**实现后实测证伪**，故改。
 **为什么**：`mall-gateway` 里没有任何 forwarded 相关配置（`grep -n -i "forwarded|trusted" mall-gateway/src/main/resources/application.yml` → 0 命中），Spring Cloud Gateway 2025.0.2 要求请求对端命中 `spring.cloud.gateway.trusted-proxies` 才会追加 XFF → 客户端自带的头被**原样透传**，最后一跳仍由攻击者决定。而防刷闸门 `setIfAbsent(dedupKey)` 的键里嵌的正是这个 IP，于是每请求换一个 XFF 值就能拿到全新去重桶，加分不受限制。
 **实测证据**（带 `-H "X-Forwarded-For: 8.8.8.8, 9.9.9.9"` 经网关 `:8201` 搜 `伪造测试词`，改前/改后各跑一次）：
 - 改前 → `mall-dev:search:hotword:dedup:9.9.9.9:伪造测试词`

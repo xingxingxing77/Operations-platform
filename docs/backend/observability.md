@@ -22,7 +22,7 @@
 
 ## 3. Sentinel（本轮接入，四条判据全过）
 
-**结论：纳入本期，未降级 Resilience4j。** 判据逐条证据见 `plan/Sentinel-spike-结论.md`（该文件在 `plan/`，不入 git；本节是它的入库摘要）。
+**结论：纳入本期，未降级 Resilience4j。** 判据逐条证据见 `plan/2026-09-20-可观测性Sentinel限流spike结论.md`（该文件在 `plan/`，不入 git；本节是它的入库摘要）。
 
 | 判据 | 结果 |
 |---|---|

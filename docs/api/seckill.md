@@ -94,7 +94,7 @@ Lua 脚本：`mall-portal/src/main/resources/lua/seckill-grab.lua`，四步顺�
 | 5 | 限流验收命令写 `POST :8201/mall-portal/seckill/order` + `Bearer $TOKEN` | 资源名是 **MVC 原始路径 `/seckill/grab`**（不含网关前缀）。验限流可直连 `:8085`（portal **没有**登录拦截器，鉴权只在网关），带不带 token 都能拿到 429 判据 |
 | 6 | 限流返回「按本仓响应壳」 | Sentinel 命中返回真 **HTTP 429** + `text/plain` `Blocked by Sentinel (flow limiting)`，未包装（取舍见 `docs/decisions.md` D18） |
 
-## 8. 验收命令（可直接跑，环境需按 `plan/env-run-baseline.md` 起好）
+## 8. 验收命令（可直接跑，环境需按 `plan/2026-09-19-运行基线与环境处置.md` 起好）
 
 ```bash
 export MSYS_NO_PATHCONV=1
