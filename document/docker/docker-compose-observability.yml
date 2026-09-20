@@ -1,0 +1,18 @@
+# 观测栈编排（阶段四）。刻意与 docker-compose-env.yml 分开：
+# 那份是上游 Linux 模板（宿主路径与端口都跟实跑不一致），本机不可直接 up。
+# 依赖前提：镜像通过镜像站前缀拉取后 re-tag，Docker Hub 直连在本机不可达。
+#   docker pull docker.1ms.run/openzipkin/zipkin:3
+#   docker tag  docker.1ms.run/openzipkin/zipkin:3 openzipkin/zipkin:3
+# 起：docker compose -f docker-compose-observability.yml --profile trace up -d
+services:
+  zipkin:
+    image: openzipkin/zipkin:3
+    container_name: mall-zipkin
+    profiles: ["trace"]
+    ports:
+      - "9411:9411"
+    environment:
+      # 16GB 开发机上必须限堆，否则和其它 JVM 抢内存（实测 3 JVM + 打包就 OOM）
+      - JAVA_OPTS=-Xmx512m
+      - STORAGE_TYPE=mem #重启即空，只用于开发期看链路；要留久改 STORAGE_TYPE=mysql 指向 3307 上的独立库 zipkin
+    restart: unless-stopped

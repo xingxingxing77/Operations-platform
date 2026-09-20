@@ -15,6 +15,15 @@
     </parent>
 
     <dependencies>
+        <!--链路追踪：网关不接则 gateway→portal 第一跳断链-->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-tracing-bridge-brave</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.zipkin.reporter2</groupId>
+            <artifactId>zipkin-reporter-brave</artifactId>
+        </dependency>
         <dependency>
             <groupId>com.dev.mall</groupId>
             <artifactId>mall-common</artifactId>

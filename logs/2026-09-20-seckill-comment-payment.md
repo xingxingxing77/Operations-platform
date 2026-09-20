@@ -125,3 +125,17 @@ mall-app-web master：`1befcf4`、`12917b3`。
 - 数据改动（有意保留）：活动 14 日期窗口 → 2026-09-01~12-31；relation 41 行秒杀字段已按 §3 的规则补值；新表 `oms_seckill_purchase`、`oms_seckill_stock_audit`；`pms_comment` 加 `member_id`/`order_item_id`；`oms_order_return_apply` 加 3 列。
 - 测试残留：订单 82/83/84（秒杀，均已取消）、订单 86（已支付）+ 其退货申请 27（`refund_status=2`）、商品 26 的评价 1 条、后台账号 `devadmin`（role 5 超管）、预热审计 3 行。`mall.sql` 自带的订单 73（SKU201 `lock_stock=1`）**不是**我们的残留，未动。
 - 未推送：`dev` 领先 `origin/dev` 若干笔（00:26 期间有人 push 过一次，远端已到 `481d66f`）；按用户指示推送不由我管。
+
+## 15. 阶段四：「Docker Hub 不可达所以拿不到观测镜像」这条结论被推翻
+
+- **时间**：2026-09-20 04:5x ~ 05:2x（+08:00，取自 zipkin 容器 uptime 与服务启动日志）。
+- **现象**：按记忆与计划 §2.7/§3.4 的判断，Zipkin 镜像本地没有、Docker Hub 直连不可达 → 阶段四只能走「只留 traceparent + 日志 traceId」的退化路径。
+- **排查**：`docker manifest inspect openzipkin/zipkin:3` 超时（exit 124，确实不可达）；但本机 milk-tea 等栈一直在用 `docker.1ms.run/...` 前缀 → 说明**不是没有镜像通道，而是直连域名被挡**。改试 `docker pull docker.1ms.run/openzipkin/zipkin:3`。
+- **第一次尝试的坑**：300s 超时被 `timeout` 打断（exit 124），日志里层已全部 `Download complete`，只差解压 → 不要据此判定失败。第二次给足 480s 直接成功（393MB）。
+- **根因**：把「registry-1.docker.io 不可达」当成了「拉不到任何镜像」，规划时没试镜像站前缀。**结论要改**：拉镜像先试 `docker.1ms.run/<org>/<image>:<tag>`，成功后 `docker tag` 回短名，配置里仍写短名。
+- **解决方案**：
+  1. `docker tag docker.1ms.run/openzipkin/zipkin:3 openzipkin/zipkin:3`，用 `-Xmx512m` 起容器（9411），并新增 `document/docker/docker-compose-observability.yml`（profile 化，只含 zipkin，不动上游那份 compose）。
+  2. mall-gateway 与 mall-portal 各加 `micrometer-tracing-bridge-brave` + `zipkin-reporter-brave`（版本由 Boot 3.5 BOM 管；离线 `-o` 编译通过，说明传递依赖全在本地仓库）。**网关必须一起加**，否则 gateway→portal 第一跳就断链。
+  3. 两个模块加 `management.tracing.sampling.probability=1.0`、`management.zipkin.tracing.endpoint`、`logging.pattern.level`（带 traceId/spanId）。日志配置无需动 `mall-common/logback-spring.xml`，它 include 的是 Boot defaults。
+- **效果（实测）**：`/api/v2/services` → `["mall-gateway","mall-portal"]`；portal 日志出现 `[mall-portal,6aaf6eff8a1accbf…,e1c38c85…]`；造 6 次请求后 `/api/v2/dependencies?endTs=…&lookback=…` → `[{"parent":"mall-gateway","child":"mall-portal","callCount":6}]`，即跨服务链路连续。**退化路径不再需要**；Sentinel 的 dashboard 仍缺（同类镜像问题，下一步同样用镜像站试 `docker.1ms.run/bldos/sentinel-dashboard` 之类）。
+- **我自己写错的两条探测命令**（不是产品问题，但浪费时间）：① 从网关启动日志里 grep 32 位 traceId —— 启动期没有 trace 上下文，`%X{traceId:-}` 输出空，取到空串导致后面 URL 拼成 `/api/v2/traces/` 报 JSON 解析错；② `/api/v2/dependencies` 少了必填的 `endTs`。判据应以 Zipkin 的 services/dependencies 为准，不要从启动日志反查。
