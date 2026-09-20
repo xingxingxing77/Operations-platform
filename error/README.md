@@ -11,3 +11,4 @@
 | 文件 | 阶段 | 状态 |
 |---|---|---|
 | `2026-09-20-Q5前-mp-weixin-appLaunch-timeout.md` | 阶段五/六之间（Q4 跨端补验） | ✅ 已解决（21:4x）：根因是 appid 不匹配 + IDE 编译缓存不失效 + `uni build` 默认 production 模式；**并实测出小程序 `rich-text` 不支持中文斜体**，高亮可辨性已改由颜色承担 |
+| `2026-09-21-阶段0前-mall与milk-tea抢宿主端口6380-3307.md` | 阶段 0 缺陷处置开工前（为自动化配「自启环境」时发现） | 🟡 **临时解掉，永久解法待用户拍板**：隔壁项目 `milk-tea-*` 与 `mall-redis`/`mall-mysql` 声明了同一对宿主端口，`unless-stopped` 下谁先起谁赢 → mall 侧 `docker start` 报 `port is already allocated`。本轮停掉占用方后全链路已验证可用；三选一方案与推荐见该文件 §5 |
