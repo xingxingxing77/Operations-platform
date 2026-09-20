@@ -42,8 +42,8 @@ spring.cloud.sentinel:
 
 ### 3.1 使用方必须知道的四条
 
-1. **拦截响应不是本仓的响应壳。** Sentinel 返回真 **HTTP 429** + `text/plain` 的 `Blocked by Sentinel (flow limiting)`；本仓业务响应一律 HTTP 200 + body `code`。→ 客户端**只按 HTTP status 判 429，绝不解析其 body**（`docs/api/README.md` 已记）。H5/后台的「请求过于频繁」提示分支**尚未做**，登记在 D23 的代价里。
-2. **规则不持久，两侧都会丢。** 客户端重启后：从客户端读 `/v1/flow/rules` → `[]`，从 dashboard 内存仓库读 `/v2/flow/rules?app=mall-portal` → **也是 `[]`**。所以当前这套**只够开发和演示**，生产要接持久规则源（`spring.cloud.sentinel.datasource.flow.nacos.*` + 已缓存的 `sentinel-datasource-nacos:1.8.9`）。用户已授权的 Nacos 发布范围只有 6 组新增键（`seckill.*` / `alipay.guard.*` / `alipay.refund.enabled` / `management.tracing.*`+`management.zipkin.tracing.endpoint` / `logging.pattern.level` / `spring.rabbitmq.listener.simple.*`），**`spring.cloud.sentinel.*` 不在其中** → 要发得先取得授权，见 D22。
+1. **拦截响应不是本仓的响应壳。** Sentinel 返回真 **HTTP 429** + `text/plain` 的 `Blocked by Sentinel (flow limiting)`；本仓业务响应一律 HTTP 200 + body `code`。→ 客户端**只按 HTTP status 判 429，绝不解析其 body**（`docs/api/README.md` 已记）。H5/后台的「请求过于频繁」提示分支**尚未做**，登记在 D18 的代价里。
+2. **规则不持久，两侧都会丢。** 客户端重启后：从客户端读 `/v1/flow/rules` → `[]`，从 dashboard 内存仓库读 `/v2/flow/rules?app=mall-portal` → **也是 `[]`**。所以当前这套**只够开发和演示**，生产要接持久规则源（`spring.cloud.sentinel.datasource.flow.nacos.*` + 已缓存的 `sentinel-datasource-nacos:1.8.9`）。**授权已覆盖（2026-09-20 订正）**：用户授权的 Nacos 发布范围是 **7 组**新增键（`seckill.*` / `alipay.guard.*` / `alipay.refund.enabled` / `management.tracing.*`+`management.zipkin.tracing.endpoint` / `logging.pattern.level` / `spring.rabbitmq.listener.simple.*` / **`spring.cloud.sentinel.*`**，见 `plan/automation-queue.md` 铁律 5 与 D22）→ 规则持久化现在是**已授权、未排期**，不再是缺授权；本期仍未接，见 D17。
 3. **资源名就是 MVC 原始路径**（`/seckill/grab`、`/seckill/sessions`），不带网关前缀。经网关访问 `:8201/mall-portal/seckill/sessions` 命中的是同一个资源，已实测。
 4. **8719 是无鉴权 HTTP 接口**，宿主上 `LISTENING`（`netstat` 实测）。规则下发、指标查询都能直接调。容器化/跨网段部署前必须限制该端口的可达范围，否则限流开关外泄。
 
@@ -69,6 +69,6 @@ dashboard 镜像：`bladex/sentinel-dashboard:1.8.9`（`docker.1ms.run` 前缀�
 |---|---|
 | 网关层 Sentinel（`sentinel-spring-cloud-gateway-v6x-adapter` + `GatewayFlowRule`） | 未做，计划 C3 决策另立任务 |
 | `mall-admin`/`mall-search` 等模块接入 | 未做（`mall-admin` 当前没起，无实测条件） |
-| Nacos 持久规则源 | 未做。用户已授权发布的是 6 组新增键，`spring.cloud.sentinel.*` 与规则 dataId 均**不在范围内** → 需再次确认（见 D22） |
+| Nacos 持久规则源 | 未做（**已授权、未排期**）。`spring.cloud.sentinel.*` 已在用户授权的 7 组新增键内（D22），发布前把 diff 写进 `logs/` 并按四条硬条件执行即可；本期仍未接（D17） |
 | Prometheus / Grafana | 未装（无面板需求，actuator + Spring Boot Admin 已覆盖，见 D10） |
 | 生产阈值取值（`count` 该给多少） | 未定，属业务口径，与秒杀价/库存/限购数值同一批待用户拍板 |

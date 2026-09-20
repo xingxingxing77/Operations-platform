@@ -75,12 +75,13 @@
 ## D16 管理端预热 UI 降级 P2，但后端 CAS + 审计**不豁免**
 **为什么**：本期运营用 curl 驱动预热与余量查询即可；但预热防护是后端职责，UI 只是操作员的第二道保险，不能因为不做页面就省防护。
 
-## D22 Sentinel 规则本期只用 dashboard 内存态下发，不接 Nacos 规则源
-**为什么**：拿 spike 判据只需「能动态下发并立即生效」，dashboard → 客户端 8719 这条链路已足够；而接 `spring.cloud.sentinel.datasource.flow.nacos.*` 要**发布 Nacos 配置** —— 用户 2026-09-20 的授权（队列 B5 / 铁律 5）只覆盖 `seckill.*`、`alipay.guard.*`、`alipay.refund.enabled`、`management.tracing.*`+`management.zipkin.tracing.endpoint`、`logging.pattern.level`、`spring.rabbitmq.listener.simple.*` 这 **6 组新增键**，`spring.cloud.sentinel.*` **不在其中** → 仍属禁止范围，须另行确认（发布版必须纯 ASCII 无注释）。
+## D17 Sentinel 规则本期只用 dashboard 内存态下发，不接 Nacos 规则源
+**为什么**：拿 spike 判据只需「能动态下发并立即生效」，dashboard → 客户端 8719 这条链路已足够；接 `spring.cloud.sentinel.datasource.flow.nacos.*` 要**发布 Nacos 配置**。
+**授权状态已变（2026-09-20 订正）**：本条初稿写的理由是「`spring.cloud.sentinel.*` 不在授权范围内，须另行确认」——该陈述**已被推翻**：用户 2026-09-20 的授权范围是 **7 组**新增键，第 7 组正是 `spring.cloud.sentinel.*`，且明写「不接就谈不上生产可用」（`plan/automation-queue.md` 铁律 5；本文件 D22）。所以本期不接的原因**不再是缺授权，而是没排期** —— 发布动作本身已可直接执行，四条硬条件照 D22 走。
 **代价（已实测）**：规则**完全不持久**。客户端重启后，从客户端读 `/v1/flow/rules?app=mall-portal&...` 与从 dashboard 内存仓库读 `/v2/flow/rules?app=mall-portal` **双双返回 `[]`** → 每次重启都得重新下发；dashboard 自己重启同样丢。所以这套只够开发与演示。
-**何时推翻**：任一环境需要常驻限流、需要规则审计或版本回退时，必须接持久规则源（Nacos 优先，`sentinel-datasource-nacos:1.8.9` 本地仓库已有）。届时把 `application.yml` 里的 dashboard 段保留（观测面）+ 增加 `ds.flow.nacos.*`，并把规则 dataId 一起纳入 `config/` 镜像。
+**何时推翻**：任一环境需要常驻限流、需要规则审计或版本回退时即接 Nacos 规则源（`sentinel-datasource-nacos:1.8.9` 本地仓库已有，授权已覆盖）；届时把 `application.yml` 里的 dashboard 段保留（观测面）+ 增加 `ds.flow.nacos.*`，并把规则 dataId 一起纳入 `config/` 镜像。
 
-## D23 限流响应保留原生 HTTP 429，不包装成本仓的 `200 + code` 壳
+## D18 限流响应保留原生 HTTP 429，不包装成本仓的 `200 + code` 壳
 **为什么**：包装成 HTTP 200 会让「被限流」在传输层看起来像成功，客户端只能靠解析文案 `Blocked by Sentinel (flow limiting)` 判断 —— 那是把语义建立在一条随时会变的字符串上。保留 429，客户端按 status 判定即可，网关也不需改写。
 **代价**：本仓响应约定出现唯一例外（`docs/api/README.md` 已记「429 不保证是 JSON，绝不解析 body」）；**H5 与后台的 429 提示分支尚未写**，被限流的用户当前看到的是未处理错误。
 **何时推翻**：如果未来要求「所有响应必须同壳」（例如统一网关计费/审计中间件按 body 判定），再实现自定义 `BlockExceptionHandler` 输出 `{"code":42901,...}` 并同步改文档与前端。
@@ -117,6 +118,12 @@
 **补模型路径与取舍**：① 真 cross-encoder —— `hf-mirror.com` 实测可达（`BAAI/bge-reranker-v2-m3/resolve/main/config.json` → 307 重定向），下载到 Python sidecar 用 sentence-transformers CPU 推理，**推荐**，但 16GB 机器要选 base 版或 int8 并单独测内存；② 用已在的 qwen2.5-7B 做 listwise 重排 —— 零下载，但 top-20 是数秒~分钟级，**只能用于带缓存的热门查询，不能进热路径**；③ 靠 Ollama 跑 rerank —— **排除**（404 已证）。
 **接缝定在 A2 内部**，将来换实现不动调用方，所以本期不为它预建抽象层。
 
+## D24 H5 前端不存明文凭据，登录页放弃自动填充
+**为什么**：`memberLogin()` 原先把 `username`/`password` 原样 `setStorageSync`（旧代码 `src/stores/member.ts:30-31`），登录页再回读填进输入框 → 任何能读 localStorage 的东西（同源 XSS、浏览器扩展、共用设备）都直接拿到**可复用的口令**，而不是拿到一个会过期的 token。token 本身已在 `Authorization` 头里携带，回读账号密码对功能零收益。
+**代价**：登录页不再帮用户填账号密码（要手输）。这是有意取舍，不是回归。
+**为什么要「登录时也清一次」**（非显而易见）：只在登出清，则**已经**存了明文的老客户端要等一次登出才会干净，而用户可能永不点登出 → 登录路径顺手 `removeStorageSync` 这两个 key，让残留在这台设备下次登录时即消失。实测见 `docs/security-review.md`。
+**落点**：`mall-app-web` 提交于 `src/stores/member.ts`（登录写 token + 清残留、登出全清）与 `src/pages/public/login.vue`（`username`/`password` 两个 ref 初值改空串）。
+
 ---
 
 ## 已知未做 / 未验（不是遗漏，是排期与依赖）
@@ -131,6 +138,6 @@
 | 普通下单库存 TOCTOU | 不改 | 见 `database/schema-changes.md` 已知历史问题 |
 | 阶段五搜索、阶段六集成测试 | 未开工 | 队列 Q3/Q5 |
 | 秒杀价/库存/限购数值 | 代定值 | 待业务认可（`document/sql/seed-seckill-relation.sql`） |
-| H5 / 后台的 **429 提示分支** | 未做 | Sentinel 已能拦（已实测），但前端仍只按 `code` 判分支 → 见 D23；补在 Q4/Q8 的前端面里 |
+| H5 / 后台的 **429 提示分支** | 未做 | Sentinel 已能拦（已实测），但前端仍只按 `code` 判分支 → 见 D18；补在 Q4/Q8 的前端面里 |
 | Sentinel 生产阈值取值 | 未定 | spike 只用 `count=1` 证明能力，真实 QPS 上限属业务口径 |
 | 未登录**直连** `:8085/seckill/grab` 返回 HTTP 500 | 未修（既有缺陷，非 Sentinel 引入） | 全仓无 `@RestControllerAdvice`，`NotLoginException` 直接从 `StpMemberUtil.getSession:474` ← `UmsMemberServiceImpl.getCurrentMember:126` 抛出。走网关时被 `SaReactorFilter` 先拦成 `code:401`，只在绕过网关时暴露 |

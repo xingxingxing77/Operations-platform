@@ -22,7 +22,7 @@
 | [api/payment-refund.md](api/payment-refund.md) | 支付回调、落账幂等、退款 | ⬜ 待补（阶段三已交付，属**补写**） |
 | [api/search.md](api/search.md) | ES 检索、高亮、热搜词 | ⬜ 待补，归队列 **Q3/Q4** |
 | [database/schema-changes.md](database/schema-changes.md) | DDL 台账：脚本、执行状态、回滚 | ✅ 已按实测写 |
-| [decisions.md](decisions.md) | 决策台账（ADR）：为什么这么做，代价是什么 | ✅ 已有 18 条 |
+| [decisions.md](decisions.md) | 决策台账（ADR）：为什么这么做，代价是什么 | ✅ 已有 24 条（D1–D24 连续，撞号已修） |
 | [backend/auth-satoken.md](backend/auth-satoken.md) | 会员/后台双登录态、`StpMemberUtil` vs `StpUtil`、token 头与前缀 | ⬜ 待补 |
 | [backend/mq-queues.md](backend/mq-queues.md) | 队列拓扑、per-message TTL 与 DLX、两条链路序列化差异、消费端容器配置 | ✅ 已按实测写（Q1） |
 | [backend/observability.md](backend/observability.md) | Trace/Zipkin/Sentinel 接入现状与判据 | ✅ 已按实测写（Q1，含 Sentinel 四条判据证据） |
@@ -30,7 +30,7 @@
 | [frontend/admin.md](frontend/admin.md) | 后台 `mall-admin-web`：菜单由 `ums_menu` 控制等 | ⬜ 待补 |
 | [testing.md](testing.md) | 测试门禁（unit vs `@Tag("integration")`）、回归网覆盖矩阵 | ⬜ 待补，归 **Q5** |
 | [operations/runbook.md](operations/runbook.md) | 起停顺序、健康门禁、Nacos 发布约定、内存预算、功能开关回滚 | ⬜ 待补（`plan/env-run-baseline.md` 是可用的底稿） |
-| [security-review.md](security-review.md) | 越权/资损面清单与当前防护落点（幂等归属校验、退货金额封顶、CORS 待收敛） | ⬜ 待补，**优先级高** |
+| [security-review.md](security-review.md) | 越权/资损面清单与当前防护落点（幂等归属校验、退货金额封顶、CORS 待收敛） | ✅ 凭据面已实测（**Q2**）；其余 7 面条目已建但标「本轮未复验」，归 **Q8** 逐条判定 |
 
 ---
 

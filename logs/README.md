@@ -15,3 +15,4 @@
 | `2026-09-20-seckill-comment-payment.md` | 阶段一秒杀、阶段二评价、阶段三支付退款、阶段七评价前端，及其全部排查过程 |
 | `2026-09-20-automation-and-docs.md` | 自动化开发闭环与 `docs/` 入库文档约定的建立；进度叙述与 git 漂移的取证；查出的 4 处文档/代码漂移；本轮自纠（虚假时间戳、提示词笔误） |
 | `2026-09-20-sentinel-observability.md` | 队列 Q1：mall-portal 接入 Sentinel（四条判据实测）、health 首查超时的真因、dashboard HTTP API 真实形态、规则不持久取证、未登录直连 grab 返 500 的既有缺陷、后台启动被回收与并发会话撞车的自纠 |
+| `2026-09-20-frontend-credential-residue.md` | 队列 Q2：H5 把账号与明文密码驻留 localStorage 的取证与修复（build:h5 + 真实登录/登出往返断言）；顺带查出并修掉的 `docs/decisions.md` D22/D23 撞号与 D17/D18 空洞、以及「Nacos 授权只 6 组」的过期陈述；三类非代码问题（面板 hidden 挡可信点击、shadow DOM 选择器空、15:01 锁交接窗口） |

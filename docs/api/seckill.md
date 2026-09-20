@@ -92,7 +92,7 @@ Lua 脚本：`mall-portal/src/main/resources/lua/seckill-grab.lua`，四步顺�
 | 3 | Redis 前缀硬编码 `mall-swarm:` | 由 `SeckillKeyUtil` 单点拼，命名空间取配置 `redis.database` |
 | 4 | 时间窗在 Lua 内判 | 在 **Java 侧** `SeckillWindow` 判（返回 `-4`），Lua 内无时间判定 |
 | 5 | 限流验收命令写 `POST :8201/mall-portal/seckill/order` + `Bearer $TOKEN` | 资源名是 **MVC 原始路径 `/seckill/grab`**（不含网关前缀）。验限流可直连 `:8085`（portal **没有**登录拦截器，鉴权只在网关），带不带 token 都能拿到 429 判据 |
-| 6 | 限流返回「按本仓响应壳」 | Sentinel 命中返回真 **HTTP 429** + `text/plain` `Blocked by Sentinel (flow limiting)`，未包装（取舍见 `docs/decisions.md` D23） |
+| 6 | 限流返回「按本仓响应壳」 | Sentinel 命中返回真 **HTTP 429** + `text/plain` `Blocked by Sentinel (flow limiting)`，未包装（取舍见 `docs/decisions.md` D18） |
 
 ## 8. 验收命令（可直接跑，环境需按 `plan/env-run-baseline.md` 起好）
 
@@ -114,4 +114,4 @@ docker exec mall-redis redis-cli -p 6379 keys 'mall-swarm:seckill:*'
 for i in $(seq 1 8); do curl -s -m 10 -o /dev/null -w "%{http_code} " localhost:8085/seckill/sessions & done; wait   # 期望 1×200 + 7×429
 ```
 
-**已知未验**：真实支付宝通道（密钥为 `your appId` 占位）；秒杀价/场次库存/限购数值（`×0.9、每场 100 件、每人 1 件`）是代定值，待业务认可，见 `document/sql/seed-seckill-relation.sql`；**限流阈值同样是代定值**（spike 只用 `count=1` 证明能力），且当前规则不持久（客户端或 dashboard 重启即失效，见 D22）。
+**已知未验**：真实支付宝通道（密钥为 `your appId` 占位）；秒杀价/场次库存/限购数值（`×0.9、每场 100 件、每人 1 件`）是代定值，待业务认可，见 `document/sql/seed-seckill-relation.sql`；**限流阈值同样是代定值**（spike 只用 `count=1` 证明能力），且当前规则不持久（客户端或 dashboard 重启即失效，见 D17）。
