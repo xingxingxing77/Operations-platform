@@ -42,6 +42,14 @@ docker start mall-redis mall-mysql
 
 ⚠️ **这是跨项目动作**：停的是另一个项目的容器。自动化作业在未经用户长期授权前，**遇到该冲突要把情况写进 `error/` 并停下问用户**，不许静默停掉别人的服务（详见 §5）。永久解法三条：① ✅ **把三台 `milk-tea-*` 的 restart policy 改成 `no`（2026-09-21 13:3x 用户已执行）** —— 治的是「自愈拉起抢端口」这一半；② 未做：把 milk-tea 或 mall 改宿主端口（mall 侧代价最大，6380/3307/8848 在 Nacos 与各 yml 里写死）；③ 未做：给两个项目划不同的 Docker 网络/实例。只要有人手工 `docker start milk-tea-*`，冲突仍会当场复发。
 
+## 0.1 本机另一个端口邻居：原生 RabbitMQ 占着宿主 5672（2026-09-21 17:0x 实测）
+
+`docker desktop stop` 之后 `netstat -ano -p tcp | grep LISTENING | grep :5672` 仍有 1 行，PID 属于 **`erl`（Erlang）进程** → 这台机器装了**原生 RabbitMQ**，与 Docker 里的 `mall-rabbitmq`（宿主 **5673** → 容器 5672）并存。
+
+- 🔴 **坑在哪**：`mall-portal`/`mall-admin` 的**本地** `application.yml` 写的是 `spring.rabbitmq.port: 5672`（portal `application.yml:43`），实际生效值来自 Nacos 覆盖成 5673；一旦 Nacos 那份覆盖缺失或有人按本地 yml 直跑，消息就会发到**原生那个 broker**，而你在容器上查队列深度 —— 表现为「消息发了但队列永远是 0」。
+- **怎么证实例身份**（B1/B3 用的办法）：发一条已知订单，然后 `docker exec mall-rabbitmq rabbitmqctl -p /mall list_queues name messages` 看对应 TTL 队列深度是否 +1；只 +1 才说明链路真的接在容器上。
+- 我**没有**停这个 `erl`（不是本轮起的进程，处置权在用户）。若它与 mall 抢 5672/15672 之类端口，按 §0 的纪律先问再动。
+
 ## 1. 启动顺序（实测于 00:14–00:24）
 
 ```bash
