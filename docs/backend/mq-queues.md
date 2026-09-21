@@ -23,7 +23,7 @@ RabbitMQ 原生无延迟队列，这里用**只有 TTL、没有消费者的延�
 - 队列上**没有** `x-message-ttl`；延迟由每条消息的 `expiration` 指定 → `SeckillCancelSender.java:30` `properties.setExpiration(String.valueOf(delayMs))`。
 - `delayMs` 取 `seckill.order-overtime-ms`（`application.yml:98`，当前 **900000 = 15min**；代码默认值同 `SeckillProperties.java:17`）。投递点：`SeckillTradeService.java:253`。
 - 好处：改 TTL 不需重建队列（队列级 `x-message-ttl` 建后不可改）。
-- ⚠️ 推理，未验：per-message TTL 的过期回收由队头驱动，同一队列混投**不同**延迟值时会出现队头阻塞（后面的短延迟消息要等队头到期）。当前同队列只有一档延迟 → 不显现。要支持多档延迟：换 `rabbitmq_delayed_message_exchange` 插件，或按档分队列。
+- ✅ **已实测（2026-09-21，普通订单队列）**：per-message TTL 的过期回收由**队头**驱动，同一队列混投不同延迟值会出现队头阻塞。复现：`normal_order_overtime` 从 120 分钟改成 1 分钟（`oms_order_setting`，经 `sendDelayMessageCancelOrder` 换算成 60s 的 `expiration`）后，新发的 60s 消息排在队列里已有的 120min 消息**后面 → 85 秒后仍未到期、订单状态不变**；`rabbitmqctl -p /mall purge_queue mall.order.cancel.ttl` 清空后重测才拿到正确行为。影响面：秒杀队列同队列只有一档延迟（900000ms）故不显现，但只要有人调 `normal_order_overtime`（或将来做多档延迟）就会重现。要支持多档延迟：换 `rabbitmq_delayed_message_exchange` 插件，或按档分队列。
 
 ## 3. 序列化：两条队列**故意不一致**（改动前必读）
 
@@ -60,3 +60,13 @@ spring.rabbitmq.listener.simple:
 1. DLX/TTL 等**队列参数建后不可改**：改 `QueueEnum` 里的名字或映射，必须先手工删旧队列再启动，否则 Spring 声明期报 `PRECONDITION_FAILED` 并让应用启动失败。⚠️ 未验（本轮未做删队列实验）。
 2. 无 `x-delayed-message` 插件，延迟精度受队头轮询与 broker 停止窗口影响。
 3. 主队列未配 DLX，耗尽即丢（见 §4）。
+
+## 7. 普通订单取消的投递/消费契约（2026-09-21 BUG-B1 变更后）
+
+| 环节 | 现在的形状 | 证据 |
+|---|---|---|
+| 投递时机 | `generateOrder` **在事务内**，但延时消息改由 `TransactionSynchronization.afterCommit` 投递 → **下单失败回滚时不留指向不存在订单的取消消息** | `OmsPortalOrderServiceImpl.java:250-255`；实测：清空 TTL 队列后「失败下单」队列 0→0 且 `lock_stock` 0→0，「成功下单」队列 0→1 且 `lock_stock` +数量 |
+| 为什么不用 `@TransactionalEventListener` | `:249` 的 `sendDelayMessageCancelOrder(order.getId())` 是**自调用**，注解式事件在自调用上不经代理而不生效；且事件方案要新造 record+listener+publisher 三个构件 | 同上交接文件 §6.4，本轮按定档实现 |
+| 第二个投递口 | 会员主动 `POST /order/cancelOrder` → 跨 bean 调用，`checkOrderOwner` 之后直接发（不经 afterCommit，因为这里没有外层事务） | `OmsPortalOrderController.java:52-53` |
+| 消费入口 | `CancelOrderReceiver.java:22` 调 `cancelOrder(orderId, **null**)` —— **系统语义，不按会员过滤**。消费线程没有请求上下文，走 1 参版本会先进 `checkOrderOwner` → `getCurrentMember()` → `userDto.getId()` **NPE**，重试 3 次后消息丢失 | 实测回归护栏：`overtime` 调 1 分钟后投递，85 秒内消费完成（订单 93 → status 4、`lock_stock` 归 0、TTL 队列排空）→ 证明「两层归属校验」没有把超时取消路径改死 |
+| 载荷 | 仍是 Java 原生序列化的裸 `Long`（§3） | 本轮未改消息格式，只改调用签名 |

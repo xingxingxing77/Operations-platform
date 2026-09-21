@@ -49,6 +49,13 @@ public interface OmsPortalOrderService {
     void cancelOrder(Long orderId);
 
     /**
+     * 取消订单。memberId 非空时把它并进查询条件（HTTP 入口按当前会员取消），
+     * 为 null 时保持系统语义（MQ 消费线程没有请求上下文，不能去取当前会员）
+     */
+    @Transactional
+    void cancelOrder(Long orderId, Long memberId);
+
+    /**
      * 发送延迟消息取消订单
      */
     void sendDelayMessageCancelOrder(Long orderId);

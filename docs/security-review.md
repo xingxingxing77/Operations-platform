@@ -49,9 +49,32 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 | 幂等命中返回他人订单（换号串单） | 已防：命中必须比对 `record.memberId == 当前 memberId` | `docs/decisions.md` D4 |
 | 退货金额/商品由客户端决定 | 已防：金额与商品服务端封顶 + `getItem` 判空 | `docs/decisions.md`（阶段三加固 6 项）、`docs/api/payment-refund.md`（⬜ 待补） |
 | 退款触发权在会员侧 | **未防**（现挂 C 端 `POST /mall-portal/returnApply/{id}/refund`，`OmsPortalOrderReturnApplyController.java:46-48`），靠归属+状态+`alipay.refund.enabled` 三重限制兜 | D20、队列 Q9 |
-| **全站超时订单取消**的触发权在会员侧（🆕 `T-41`，2026-09-21 13:0x 读码新查出） | **未防**。定时器 `OrderTimeOutCancelTask.java:13` 是 **`//@Component`（被注释）→ 该类不是 bean、`@Scheduled` 永不自己跑**，于是 `cancelTimeOutOrder()` 的**唯一活入口**是会员接口 `POST /mall-portal/order/cancelTimeOutOrder`（`OmsPortalOrderController.java:56-61`）→ **任意登录会员即可触发全站级写**：`ServiceImpl:283-310` 扫全站超时单 → `:297` 一次性把所有人的单置 4 → 循环 `:300` 解锁库存 / `:302` 放券 / `:304-307` 退积分。且**无 `@Transactional`**、`:305-306` 对 `memberService.getById(...)` 的结果**不判空即取 `getIntegration()`** → 中途 NPE 会留下「状态已 4、库存/券/积分未返还」的**不可自愈半更新**。⚠️ 读码结论，**未实测**（环境阻塞） | 队列 BUG-B1、`plan/2026-09-21-会话交接-BUG-B1越权与资损实施.md` §6.1；修法三选一**待用户定口径**（与下一条同形） |
-| `paySuccess` 是**免付开关**（`T-05` 定性已更正，2026-09-21 实测） | **未防，但不是越权**：`OmsPortalOrderController.java:51` **早已调 `checkOrderOwner`** → 越权面不成立；真缺陷是**已登录会员对自己待付订单免付即置已支付并真实扣库存**（`ServiceImpl:266-281`，`:279 updateSkuStock`）。⚠️ 且**不能直接下线**：`mall-app-web/src/apis/order.ts:75-81` + `src/pages/money/pay.vue:41,100-104` 在 `VITE_USE_ALIPAY!=='true'` 时拿它当支付主路径（支付宝沙箱凭据仍未到位）→ 下线即断 dev 全部支付。修法**待用户二选一**（推荐按 profile 门控） | 同上交接文件 §3-T-05、队列 BUG-B1 |
+| **全站超时订单取消**的触发权在会员侧（`T-41`） | **已防（2026-09-21 实测）**：整条映射改为只在 `mall.order.dev-endpoints.enabled=true` 时注册（生产默认 false → 实测 HTTP 404），并补 `@Transactional` + 会员判空。杀伤面已实测复现过：改前 A 调一次该接口就把 B 的待付订单置 4 | §3 第 9 行、D30 |
+| `paySuccess` 是**免付开关**（`T-05` 定性已更正） | **已防（2026-09-21 实测）**：与 `T-41` 同一道门控（dev 才注册）；`checkOrderOwner` 保留，非本人调用实测 `code:500 订单不属于当前会员`。真支付宝回调走 `AlipayServiceImpl:101,152` 的 `paySuccessByOrderSn`，不经过这条映射 | §3 第 5 行、D30 |
 | 免登录验证码接口可被无限刷 | **未防**（`UmsMemberCacheServiceImpl.setAuthCode():50-53` 无频次限制、无图形验证，且 `/sso/getAuthCode`、`/sso/updatePassword` 免登录） | D21、队列 Q10 |
 | CORS `allowedOriginPattern("*") + allowCredentials(true)` | **未防**（开发期容忍，上线前必须换显式白名单）；Nacos 侧是否另有 `globalcors` 尚未核实 | `GlobalCorsConfig.java:21-25`，D 表「已知未做」段 |
 | Sentinel 命令端口 8719 无鉴权 | **未防**（宿主 `LISTENING`，规则下发/指标查询可直接调；容器化前必须限可达范围） | `docs/backend/observability.md` §3.1 第 4 条 |
 | 未登录**直连** `:8085/seckill/grab` 返回 HTTP 500 | **未修**（既有缺陷：`mall-common/.../GlobalExceptionHandler.java:15` 确有 `@ControllerAdvice`，但只兜 `ApiException`/两类校验异常，**不含 `NotLoginException`**；走网关时被 `SaReactorFilter` 先拦成 `code:401`，只在绕过网关时暴露） | `docs/decisions.md` 「已知未做」表末行（含 2026-09-21 对「全仓无 Advice」这一旧错表述的更正取证） |
+
+---
+
+## 3. 阶段 0 · BUG-B1 越权与资损（九条）—— 已防（2026-09-21 13:4x~14:3x 全链路实测）
+
+**测试条件**：`nacos/redis/mysql/rabbitmq/mongo` 五容器 + `mall-gateway:8201` + `mall-portal:8085`；两个本轮注册的会员 A=`b1probea`(id 12) / B=`b1probeb`(id 13)；所有请求经网关发，判据只看 body `code`（本仓未登录/业务失败都是 HTTP 200 + `code`，见 [api/README.md](api/README.md)）。
+**断言形态**：归属拒绝实测为 **HTTP 200 + `code:500` + 断言文本**（`Asserts.fail` → `ApiException` → `GlobalExceptionHandler:19` 兜住），不是 401/403。
+
+| # | 缺陷与改前实测 | 修法（文件:行号） | 改后实测 |
+|---|---|---|---|
+| T-01 | `detail(Long)` 只按主键查、全程无比对 → **A 读 B 的订单 88 实测返回 `code:200` 且 `memberId=13`**；订单不存在时返回字段全 null 的空明细仍报成功 | `OmsPortalOrderServiceImpl.java:439-441` 入口先 `checkOrderOwner(orderId)` | A 读 B 单 → `code:500 订单不属于当前会员`；读自己 → 200；读 999999 → `code:500 订单不存在` |
+| T-02 | `cancelOrder(Long)` 查询条件无 memberId → **A 取消 B 的待付订单 88 实测成功（status 0→4，B 的库存被 A 释放）** | `:325-330`（1 参 = HTTP 语义：先校验归属再带 memberId 委托）+ `:332-370`（2 参重载，memberId 并进条件）；`CancelOrderReceiver.java:22` 改调 `(orderId, null)` | A 取消 B 单 → `code:500`；B 取消自己 → 200；A 取消自己 → 200 且 `lock_stock` 归还 |
+| T-03 | `POST /order/cancelOrder` 不校验归属就投延时取消消息 → **A 投 B 的订单 90 实测 `code:200` 且队列 +1** | `OmsPortalOrderController.java:52` 投递前 `checkOrderOwner`；第二层是 T-02 的 memberId 过滤（消费端兜底） | A 投 B 单 → `code:500` 且 TTL 队列深度不变；A 投自己 → 200 且队列 +1 |
+| T-04 | 下单主流程跨 6 处写。🔴 **原定性「无事务」被实测推翻**：`@Transactional` 只写在接口 `OmsPortalOrderService.java:24,42,48` 上，**实测确实生效**（锁库存后抛异常 → `lock_stock` 回到原值）→ 真风险是「保证只挂在接口注解上，换代理方式即静默失效」 | 注解显式落到实现类 `:98,:292,:325,:332`；`:250-255` 把 MQ 投递移到 `afterCommit` | 清空 TTL 队列后对照：失败下单 → `lock(101)` 0→0 且队列 0→0；成功下单 → `lock` 0→8（=数量）且队列 0→1 |
+| T-05 | 会员对自己待付订单调 `/order/paySuccess` 即免付置已支付并真实扣库存（**不是越权**，`Controller` 早有 `checkOrderOwner`） | 整条映射移入 `OmsPortalOrderDevOpsController.java:24`（`@ConditionalOnProperty(mall.order.dev-endpoints.enabled)`），基线 `application.yml` 默认 false、`application-dev.yml` 才 true | dev 开：本人调 → 200「支付成功」+ `stock` 100→99、`lock` 归 0；B 调 A 单 → `code:500`。开关关（重启实测）→ **HTTP 404**，其余会员接口全部正常 |
+| T-06 | `updateAttr` 按主键软删（WHERE 无 memberId）且**硬编码 `return 1`** → **A 用 B 的 cartItemId 实测把 B 的行置 `delete_status=1`，前端还收「成功」** | `OmsCartItemServiceImpl.java:118-134`：条件更新带 `memberId`+`delete_status=0`，0 行则不新增并 `return 0` | A 改 B 的项 → `code:500 操作失败` 且 B 行 `delete_status` 仍 0；A 改自己 → 200 且原行置 1 |
+| T-07 | `delete(List<String>)` 无 memberId 条件 + `return ids.size()`。🔴 **实测出更严重的第三面**：库里 `_id` 是 ObjectId，而它拿只带 String id 的壳实体去删 → **一条也删不掉**（A 自己的记录也剩着），却回 `data:2` 谎报成功 | `MemberReadHistoryServiceImpl.java:48-68` 改 `MongoTemplate` 按 `_id(ObjectId)+memberId` 删，返回 `DeleteResult.getDeletedCount()`；用**集合名**重载绕开 `@Id` 的 String 类型转换 | A 删 B 的 4 条 → `code:500` 且 B 全部仍在；A 删「自己 1 条 + B 1 条」→ `code:200 data:1`，只有自己的消失；非法 id → `code:500` 不崩栈 |
+| T-08 | `originalPrice.divide(totalAmount, HALF_EVEN)` 不带 scale → 商只保留被除数 2 位小数。**除零不可达**（全仓 `price=0` 的 sku 为 0 条，`full_price=0.00` 只让「选档」恒匹配，不影响被除数）；真害是**分摊少给**：三件 649/699/649 满 1000 减 120 → 实测合计 **118.80**（缺 1.20 元） | `OmsPromotionServiceImpl.java:86` 加 `totalAmount!=0` 保护、`:96` 显式 `scale=6`；同族第二处 `OmsPortalOrderServiceImpl.java:696-703`（优惠券分摊，无 0 保护）一并补 | 同一车三项重测：38.99844+42.003+38.99844 = **119.99988**（残差 1.2e-4 元，落库 2dp 归整）。除零分支**不可构造**（需 0 价 sku）→ 该支只有代码路径证据 |
+| T-41 | 定时器 `OrderTimeOutCancelTask.java:13` 是 `//@Component` → 全站超时取消的**唯一活入口是会员接口**。🔴 **实测复现杀伤面**：A 调一次 `/order/cancelTimeOutOrder`，**B 的待付订单 92 被一并置 4**；且 SQL `getTimeOutOrders`（`PortalOrderDao.xml:29-47`）不按 `order_type` 过滤 → 秒杀待付单也在扫描范围内 | 与 T-05 同道门控（`OmsPortalOrderDevOpsController.java:39-44`）+ 实现类 `@Transactional`（`:292`）+ 会员判空（`:316`） | dev 开：200「操作成功」；开关关：**HTTP 404**；NPE 面（会员缺失）为静态修，**未实测** |
+
+**三条与交接文件不符的实测更正**（交接蓝图 `plan/2026-09-21-会话交接-BUG-B1越权与资损实施.md` 的 §3-T-04/§3-T-07/§3-T-08/§6.3 以本节为准）：① T-04「无事务」不成立，是「只在接口上声明」；② T-07 现状不是能删他人，而是一条都删不掉；③ T-08 除零不可达，真害是分摊少给 1.20 元，且第二处除法在 `:696` 而非积分分摊 `:159`（`:154` 的判断确实在除法之前，挡得住）。
+**MQ 回归护栏（防止把 T-02 修成改死系统路径）**：`overtime` 临时调 1 分钟 → 会员自己的单投递 → 85 秒后实测 `mall.order.cancel` 消费完成（订单 93 → status 4、`lock_stock` 归 0、TTL 队列排空），消费端走 `(orderId, null)` 系统语义不受归属校验影响。⚠️ 顺带实测到一条运维事实：**同队列里 120 分钟 TTL 的消息会堵在队首，后面 60 秒的消息不到期**（RabbitMQ 只对队首做 TTL 到期）→ 见 `error/2026-09-21-BUG-B1后-mall订单取消链路.md` §2。
+**未固化的部分**：以上断言是 curl/HTTP 黑盒证据，**尚未固化成 MockMvc 用例**（Q5-B6 负责），第二层 memberId 过滤（绕过 HTTP 直调）无对外入口，只有代码证据。

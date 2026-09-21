@@ -35,7 +35,12 @@ docker stop milk-tea-redis milk-tea-mysql      # 只是停，不动数据；要�
 docker start mall-redis mall-mysql
 ```
 
-⚠️ **这是跨项目动作**：停的是另一个项目的容器。自动化作业在未经用户长期授权前，**遇到该冲突要把情况写进 `error/` 并停下问用户**，不许静默停掉别人的服务（详见 §5）。永久解法（任选其一，需用户拍板）：把 milk-tea 两个容器改宿主端口 / 把它们的 restart policy 改成 `no` / 把 mall 的 6380、3307 换掉（代价最大，Nacos 与各 yml 里都写死了）。
+⚠️ 上面这两条**只覆盖 redis+mysql**，12:0x 第二次复发时实测 `milk-tea-nacos` 也占住 8848/9848/8850 → 完整处置是三台，见 `error/2026-09-21-阶段0前-mall与milk-tea抢宿主端口6380-3307.md` §6.3。
+
+**✅ 2026-09-21 13:3x 已由用户执行永久解的第一半**：三台 `milk-tea-*` 全部 `docker stop` + `docker update --restart=no`。`docker inspect` 实测读数为 `milk-tea-redis/mysql/nacos = restart=no, state=exited`，而 `mall-redis/mysql/nacos = restart=unless-stopped` → **Docker Desktop 下次启动时 mall 会先抢到端口**，本轮 `docker start mall-nacos mall-redis mall-mysql mall-rabbitmq mall-mongo` 一次成功、五台全部 `(healthy)`（25 秒内）。
+🔴 **恢复责任在用户**：隔壁项目要用时得由用户 `docker update --restart=unless-stopped milk-tea-* && docker start milk-tea-*`，届时 mall 侧会反过来抢不到端口 —— 两个项目不能同时跑中间件。作业仍不得擅自停别人的容器（§5）。
+
+⚠️ **这是跨项目动作**：停的是另一个项目的容器。自动化作业在未经用户长期授权前，**遇到该冲突要把情况写进 `error/` 并停下问用户**，不许静默停掉别人的服务（详见 §5）。永久解法三条：① ✅ **把三台 `milk-tea-*` 的 restart policy 改成 `no`（2026-09-21 13:3x 用户已执行）** —— 治的是「自愈拉起抢端口」这一半；② 未做：把 milk-tea 或 mall 改宿主端口（mall 侧代价最大，6380/3307/8848 在 Nacos 与各 yml 里写死）；③ 未做：给两个项目划不同的 Docker 网络/实例。只要有人手工 `docker start milk-tea-*`，冲突仍会当场复发。
 
 ## 1. 启动顺序（实测于 00:14–00:24）
 
@@ -112,8 +117,23 @@ netstat -ano -p tcp | grep -cE ":6380|:3307|:8201|:8085"     # 期望 0
 | BUG-B6 日志与观测 | nacos, redis, mysql | gateway, portal | 其余 |
 | Q5 集成测试 | **只需 Docker 引擎**（Testcontainers 自起容器） | 无（测试自己起上下文） | 业务 JVM 与 6 个业务容器都可停 |
 
-- `mall-mongo`、`zipkin`、`sentinel-dashboard`、`mall-minio` **默认不起**（mongo 目前没有任何阶段需要它）。
+- `mall-mongo` **只在有 Mongo 载体的阶段起**：BUG-B1（T-07 浏览记录）已实测必需，`mall-minio`、`zipkin`、`sentinel-dashboard` 仍默认不起。
 - 全开（6 容器 + 3 JVM）实测吃掉约 2.6GB（容器侧）+ 3×512MB 堆，留给 Docker Desktop/IDE/浏览器的余量很小 → **宁少勿多**。
+
+### 4.1 BUG-B1 轮的实测补充（2026-09-21 13:4x~14:3x）
+
+- **启动耗时**：五台容器 `docker start` 后 25 秒内全部 `(healthy)`；gateway 与 portal 各一次起成功（portal 三次重启分别为 11.413s / 12.776s 启动完成）。本轮 portal 重启 3 次的原因依次是：改完码验证 → 换 Mongo 删除的调用重载 → 关掉 dev 端点开关验 404。**同类「改一批验一批」的改动要按 §2.5 的纪律合并成一次重启**，本轮第 2 次重启其实可以省掉（是我先把判据脚本写错导致的）。
+- **`mall-mongo` 里只有 legacy `mongo` shell**：`docker exec mall-mongo mongosh ...` → `executable file not found in $PATH`；要用 `docker exec mall-mongo mongo --quiet --eval '...'`。库名 `mall-port`（`application.yml:31-34`），集合名是 **`memberReadHistory`**（Spring Data 默认取类名首字母小写，不是 snake_case）→ 数文档前先 `getCollectionNames()`，别按 MySQL 习惯猜表名。
+- **查 RabbitMQ 队列必须带 vhost 且关掉 MSYS 路径改写**：portal 用的是 `/mall` vhost，而 Git Bash 会把 `-p /mall` 改写成 `-p F:/Git/mall` → 查的是默认 vhost，深度读数与业务侧看到的不是同一个队列。正确姿势：
+  ```bash
+  export MSYS_NO_PATHCONV=1
+  docker exec mall-rabbitmq rabbitmqctl -p /mall list_queues name messages
+  docker exec mall-rabbitmq rabbitmqctl -p /mall purge_queue mall.order.cancel.ttl   # 需要干净对照时
+  ```
+  为什么要 purge：见 `docs/backend/mq-queues.md` §2 —— 同队列混投不同 TTL 会队首阻塞，不清空就测不出 60 秒档的到期。
+- **`oms_order_setting.normal_order_overtime` 是驱动超时链路的最短路径**（单位分钟，默认 120）：它同时决定 `sendDelayMessageCancelOrder` 的延迟时长与 `cancelTimeOutOrder` 的扫描窗口。**调小之后必须改回 120**，否则任何一次 dev 端点调用都会关掉全站待付单。本轮已实测恢复为 120。
+- **判据脚本发列表参数要 `doseq=True`**：`urllib.parse.urlencode({'ids': ['a','b']})` 不开 `doseq` 会发出 `ids=['a', 'b']`（整个列表被 `str()` 成一个字符串）→ 服务端收到一个非法值，表现为「代码没生效」。本轮 T-07 就是先被这个坑误判一次才去改 `remove()` 的重载。
+- **测试数据留档**：会员 `b1probea`(id 12) / `b1probeb`(id 13)，口令 `Probe123`，注册走 `/sso/getAuthCode` + `/sso/register`（dev 回显验证码）。他们的订单 87~94、购物车与浏览记录**保留未清理**（供 B2/B4 复用双会员场景），库存侧净变化是 `pms_sku_stock.id=101` 的 `stock 100→99`（一笔模拟支付）。
 
 ## 5. 自动化作业的处置边界
 

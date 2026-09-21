@@ -73,3 +73,23 @@ portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例�
 3. `PaymentCallbackIT`（同一回调两次只扣一次库存）。
 
 ⚠️ 记着两条既有约束：**禁止 `@AutoConfigureTestDatabase`**（会用内嵌库顶掉容器数据源，测试白跑）；并发用例**直调 Service 并显式传 memberId**（`StpMemberUtil` 依赖请求上下文，测试线程里没有）。
+
+## 6. BUG-B1 的九条断言目前是黑盒证据（Q5-B6 负责固化）
+
+2026-09-21 实测通过的判据全部走「网关 + 双会员 token」的 HTTP 黑盒，**没有一条进回归网**。逐条判据与取证见 `logs/2026-09-21-BUG-B1-实现与实测.md` 与 `security-review.md` §3。B6 落地时按这张表补用例：
+
+| 待固化用例 | 预期形态 |
+|---|---|
+| `GET /order/detail/{B的订单}` 用 A 的 token | HTTP 200 + `code:500` + `订单不属于当前会员` |
+| `GET /order/detail/{不存在的 id}` | `code:500` + `订单不存在`（**不再是字段全 null 的空明细 + 200**） |
+| `POST /order/cancelUserOrder` A 取消 B 的单 | `code:500` 且 B 的单 `status` 不变 |
+| `POST /order/cancelOrder`（投延时消息）A 投 B 的单 | `code:500` 且**没有产生消息**（黑盒已验队列深度不变） |
+| `POST /cart/update/attr` A 用 B 的 cartItemId | `code:500 操作失败` 且 B 的行 `delete_status` 仍 0 |
+| `POST /member/readHistory/delete` A 传 B 的记录 id | `code:500` 且 B 的文档仍在；混合传「自己 1 条 + 他人 1 条」→ `data:1` |
+| `POST /order/paySuccess`、`/order/cancelTimeOutOrder` 在 `mall.order.dev-endpoints.enabled=false` 时 | **HTTP 404**（映射不存在）；true 时本人可调通 |
+| 满减三件 649/699/649（商品 28，满 1000 减 120） | `sum(reduceAmount×quantity)` = 120.00（允许 1e-4 级残差；改前是 118.80） |
+
+两点给 B6 省时间：
+- **`@Scheduled` 的干扰面**：portal 里活的定时任务只有 `SeckillPreheatTask` 的三个（`:40,:62,:69`）。`OrderTimeOutCancelTask.java:13` 的 `@Component` 是注释掉的 → **它不是 bean，10 分钟一次的全站扫描不会在测试上下文里自己跑**。§5.1 说的「三个 `@Scheduled` 扫描间隔」指前者。
+- **`cancelOrder` 的第二层（memberId 过滤）没有对外入口**，黑盒只能验到第一层；这一层必须由单测直调 Service 才算覆盖。
+- 门禁读数：本轮改动后 `mvn -o test` 仍是 **20 条全绿**（mall-portal 16 + mall-search 4），签名改动未碰坏既有用例。

@@ -152,3 +152,6 @@ sa-token:
 mall:
   member:
     auth-code-echo: false #打开后 /sso/getAuthCode 会把验证码直接返回给调用方；仅本地演示（无短信网关）开启
+  order:
+    dev-endpoints:
+      enabled: false #模拟支付(/order/paySuccess)与全站超时取消(/order/cancelTimeOutOrder)只在联调环境注册，见 application-dev.yml

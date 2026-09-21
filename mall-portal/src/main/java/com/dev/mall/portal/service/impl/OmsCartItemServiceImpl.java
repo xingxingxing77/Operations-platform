@@ -116,15 +116,22 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
 
     @Override
     public int updateAttr(OmsCartItem cartItem) {
-        //删除原购物车信息
+        //删除原购物车信息：必须带上归属条件，否则任何会员都能把别人的购物车项置为已删除
+        UmsMember currentMember = memberService.getCurrentMember();
         OmsCartItem updateCart = new OmsCartItem();
-        updateCart.setId(cartItem.getId());
         updateCart.setModifyDate(new Date());
         updateCart.setDeleteStatus(1);
-        cartItemMapper.updateByPrimaryKeySelective(updateCart);
+        OmsCartItemExample example = new OmsCartItemExample();
+        example.createCriteria().andIdEqualTo(cartItem.getId())
+                .andMemberIdEqualTo(currentMember.getId()).andDeleteStatusEqualTo(0);
+        int count = cartItemMapper.updateByExampleSelective(updateCart, example);
+        if (count == 0) {
+            //不是本人的购物车项：既不新增，也不返回成功（控制器按 count>0 判定）
+            return 0;
+        }
         cartItem.setId(null);
         add(cartItem);
-        return 1;
+        return count;
     }
 
     @Override

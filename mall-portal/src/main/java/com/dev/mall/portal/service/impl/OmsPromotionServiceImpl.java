@@ -82,7 +82,8 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
                 //满减
                 BigDecimal totalAmount= getCartItemAmount(itemList,promotionProductList);
                 PmsProductFullReduction fullReduction = getProductFullReduction(totalAmount,promotionProduct.getProductFullReductionList());
-                if(fullReduction!=null){
+                //总价为 0 时不能进除法；scale 必须显式给出，否则商只保留被除数的小数位，分摊合计会小于满减额
+                if(fullReduction!=null && totalAmount.compareTo(BigDecimal.ZERO)!=0){
                     for (OmsCartItem item : itemList) {
                         CartPromotionItem cartPromotionItem = new CartPromotionItem();
                         BeanUtils.copyProperties(item,cartPromotionItem);
@@ -91,7 +92,7 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
                         //(商品原价/总价)*满减金额
                         PmsSkuStock skuStock= getOriginalPrice(promotionProduct, item.getProductSkuId());
                         BigDecimal originalPrice = skuStock.getPrice();
-                        BigDecimal reduceAmount = originalPrice.divide(totalAmount,RoundingMode.HALF_EVEN).multiply(fullReduction.getReducePrice());
+                        BigDecimal reduceAmount = originalPrice.divide(totalAmount,6, RoundingMode.HALF_EVEN).multiply(fullReduction.getReducePrice());
                         cartPromotionItem.setReduceAmount(reduceAmount);
                         cartPromotionItem.setRealStock(skuStock.getStock()-skuStock.getLockStock());
                         cartPromotionItem.setIntegration(promotionProduct.getGiftPoint());

@@ -44,27 +44,12 @@ public class OmsPortalOrderController {
         return CommonResult.success(result, "下单成功");
     }
 
-    @Operation(summary = "用户支付成功的回调")
-    @RequestMapping(value = "/paySuccess", method = RequestMethod.POST)
-    @ResponseBody
-    public CommonResult paySuccess(@RequestParam Long orderId,@RequestParam Integer payType) {
-        portalOrderService.checkOrderOwner(orderId);
-        Integer count = portalOrderService.paySuccess(orderId,payType);
-        return CommonResult.success(count, "支付成功");
-    }
-
-    @Operation(summary = "自动取消超时订单")
-    @RequestMapping(value = "/cancelTimeOutOrder", method = RequestMethod.POST)
-    @ResponseBody
-    public CommonResult cancelTimeOutOrder() {
-        portalOrderService.cancelTimeOutOrder();
-        return CommonResult.success(null);
-    }
-
     @Operation(summary = "取消单个超时订单")
     @RequestMapping(value = "/cancelOrder", method = RequestMethod.POST)
     @ResponseBody
     public CommonResult cancelOrder(Long orderId) {
+        //不校验归属的话，任何会员都能把他人待付订单投进延时取消队列
+        portalOrderService.checkOrderOwner(orderId);
         portalOrderService.sendDelayMessageCancelOrder(orderId);
         return CommonResult.success(null);
     }

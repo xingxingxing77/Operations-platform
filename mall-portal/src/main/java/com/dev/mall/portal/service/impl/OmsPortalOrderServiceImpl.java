@@ -18,6 +18,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.CollectionUtils;
 
 import java.math.BigDecimal;
@@ -93,6 +95,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     @Override
+    @Transactional
     public Map<String, Object> generateOrder(OrderParam orderParam) {
         List<OmsOrderItem> orderItemList = new ArrayList<>();
         //校验收货地址
@@ -243,8 +246,13 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         }
         //删除购物车中的下单商品
         deleteCartItemList(cartPromotionItemList, currentMember);
-        //发送延迟消息取消订单
-        sendDelayMessageCancelOrder(order.getId());
+        //超时取消消息必须在事务提交后投递：本方法在事务内，若在提交前发送，回滚后会留下一条指向不存在订单的取消消息
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                sendDelayMessageCancelOrder(order.getId());
+            }
+        });
         Map<String, Object> result = new HashMap<>();
         result.put("order", order);
         result.put("orderItemList", orderItemList);
@@ -281,6 +289,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     @Override
+    @Transactional
     public Integer cancelTimeOutOrder() {
         Integer count=0;
         OmsOrderSetting orderSetting = orderSettingMapper.selectByPrimaryKey(1L);
@@ -303,17 +312,32 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             //返还使用积分
             if (timeOutOrder.getUseIntegration() != null) {
                 UmsMember member = memberService.getById(timeOutOrder.getMemberId());
-                memberService.updateIntegration(timeOutOrder.getMemberId(), member.getIntegration() + timeOutOrder.getUseIntegration());
+                //会员已不存在时无法退分，跳过而不是让整批超时取消挂在一条脏数据上
+                if (member != null && member.getIntegration() != null) {
+                    memberService.updateIntegration(timeOutOrder.getMemberId(), member.getIntegration() + timeOutOrder.getUseIntegration());
+                }
             }
         }
         return timeOutOrders.size();
     }
 
     @Override
+    @Transactional
     public void cancelOrder(Long orderId) {
-        //查询未付款的取消订单
+        checkOrderOwner(orderId);
+        cancelOrder(orderId, memberService.getCurrentMember().getId());
+    }
+
+    @Override
+    @Transactional
+    public void cancelOrder(Long orderId, Long memberId) {
+        //查询未付款的取消订单；memberId 非空时按归属过滤，为 null 表示系统（MQ 超时取消）发起
         OmsOrderExample example = new OmsOrderExample();
-        example.createCriteria().andIdEqualTo(orderId).andStatusEqualTo(0).andDeleteStatusEqualTo(0);
+        OmsOrderExample.Criteria criteria = example.createCriteria()
+                .andIdEqualTo(orderId).andStatusEqualTo(0).andDeleteStatusEqualTo(0);
+        if (memberId != null) {
+            criteria.andMemberIdEqualTo(memberId);
+        }
         List<OmsOrder> cancelOrderList = orderMapper.selectByExample(example);
         if (CollectionUtils.isEmpty(cancelOrderList)) {
             return;
@@ -335,7 +359,10 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             //返还使用积分
             if (cancelOrder.getUseIntegration() != null) {
                 UmsMember member = memberService.getById(cancelOrder.getMemberId());
-                memberService.updateIntegration(cancelOrder.getMemberId(), member.getIntegration() + cancelOrder.getUseIntegration());
+                //会员已不存在时无法退分；此处抛 NPE 会让消费线程重试后把取消消息送进死信，等于订单没被取消
+                if (member != null && member.getIntegration() != null) {
+                    memberService.updateIntegration(cancelOrder.getMemberId(), member.getIntegration() + cancelOrder.getUseIntegration());
+                }
             }
         }
     }
@@ -410,6 +437,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
 
     @Override
     public OmsOrderDetail detail(Long orderId) {
+        //顺带解决「订单不存在时返回字段全 null 的空明细还报成功」：checkOrderOwner 会把不存在判成失败
+        checkOrderOwner(orderId);
         OmsOrder omsOrder = orderMapper.selectByPrimaryKey(orderId);
         OmsOrderItemExample example = new OmsOrderItemExample();
         example.createCriteria().andOrderIdEqualTo(orderId);
@@ -667,8 +696,9 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     private void calcPerCouponAmount(List<OmsOrderItem> orderItemList, SmsCoupon coupon) {
         BigDecimal totalAmount = calcTotalAmount(orderItemList);
         for (OmsOrderItem orderItem : orderItemList) {
-            //(商品价格/可用商品总价)*优惠券面额
-            BigDecimal couponAmount = orderItem.getProductPrice().divide(totalAmount, 3, RoundingMode.HALF_EVEN).multiply(coupon.getAmount());
+            //(商品价格/可用商品总价)*优惠券面额；总价为 0 时不分摊，否则除零会抛 ArithmeticException
+            BigDecimal couponAmount = totalAmount.compareTo(BigDecimal.ZERO) == 0 ? new BigDecimal(0)
+                    : orderItem.getProductPrice().divide(totalAmount, 3, RoundingMode.HALF_EVEN).multiply(coupon.getAmount());
             orderItem.setCouponAmount(couponAmount);
         }
     }
