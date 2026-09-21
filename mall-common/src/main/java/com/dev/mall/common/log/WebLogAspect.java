@@ -88,17 +88,45 @@ public class WebLogAspect {
         return request.getRemoteAddr();
     }
 
-    private Set<String> sensitiveKeys() {
-        if (StrUtil.isBlank(extraSensitiveKeys)) {
-            return WebLogSanitizer.DEFAULT_EXACT_KEYS;
+    /**
+     * 🔴 T-44：这些 URI 的**响应体**里带「一次性凭据」，而它的键名是通用的 {@code data} ⇒ 不能把 {@code data} 整体加进敏感键
+     * （会把所有列表/详情接口的响应都遮掉）。所以按 URI 精确放行一条规则：命中就把 {@code data} 当敏感键遮掉。
+     * 现网唯一命中者是 {@code /sso/getAuthCode}（{@code mall.member.auth-code-echo=true} 时把验证码回显在 data 里，
+     * 2026-09-22 统一步验 Ⓒ 实测到「手机号 + 当次有效验证码」明文同在一行日志里）。
+     */
+    @Value("${mall.log.mask-data-result-uris:/sso/getAuthCode}")
+    private String maskDataResultUris;
+
+    /** 纯函数，便于不带容器单测：URI 命中清单（逗号分隔、忽略大小写与前后空白）时返回 true */
+    static boolean echoesCredentialInData(String uri, String configuredUris) {
+        if (uri == null || configuredUris == null || configuredUris.isBlank()) {
+            return false;
         }
-        Set<String> keys = new java.util.HashSet<>(WebLogSanitizer.DEFAULT_EXACT_KEYS);
-        for (String extra : extraSensitiveKeys.split(",")) {
-            if (StrUtil.isNotBlank(extra)) {
-                keys.add(extra.trim().toLowerCase(java.util.Locale.ROOT));
+        for (String configured : configuredUris.split(",")) {
+            String c = configured.trim();
+            if (!c.isEmpty() && uri.equalsIgnoreCase(c)) {
+                return true;
             }
         }
-        return keys;
+        return false;
+    }
+
+    private Set<String> sensitiveKeys(String uri) {
+        Set<String> keys = null;
+        if (StrUtil.isNotBlank(extraSensitiveKeys)) {
+            keys = new java.util.HashSet<>(WebLogSanitizer.DEFAULT_EXACT_KEYS);
+            for (String extra : extraSensitiveKeys.split(",")) {
+                if (StrUtil.isNotBlank(extra)) {
+                    keys.add(extra.trim().toLowerCase(java.util.Locale.ROOT));
+                }
+            }
+        }
+        // T-44：按 URI 追加一条「data 也要遮」，默认表本身不动
+        if (echoesCredentialInData(uri, maskDataResultUris)) {
+            keys = keys == null ? new java.util.HashSet<>(WebLogSanitizer.DEFAULT_EXACT_KEYS) : keys;
+            keys.add("data");
+        }
+        return keys == null ? WebLogSanitizer.DEFAULT_EXACT_KEYS : keys;
     }
 
     @Around("webLog()")
@@ -123,7 +151,9 @@ public class WebLogAspect {
         }
         long endTime = System.currentTimeMillis();
         String urlStr = request.getRequestURL().toString();
-        Set<String> sensitiveKeys = sensitiveKeys();
+        //T-44：脱敏键要按 URI 定，所以先把 URI 取出来（原来在下面才 setUri，遮不住 getAuthCode 的 data）
+        String uri = request.getRequestURI();
+        Set<String> sensitiveKeys = sensitiveKeys(uri);
         webLog.setBasePath(StrUtil.removeSuffix(urlStr, URLUtil.url(urlStr).getPath()));
         webLog.setIp(resolveClientIp(request, trustForwardedFor));
         webLog.setMethod(request.getMethod());
@@ -136,7 +166,7 @@ public class WebLogAspect {
         }
         webLog.setSpendTime((int) (endTime - startTime));
         webLog.setStartTime(startTime);
-        webLog.setUri(request.getRequestURI());
+        webLog.setUri(uri);
         webLog.setUrl(urlStr);
         Map<String,Object> logMap = new HashMap<>();
         logMap.put("url",webLog.getUrl());

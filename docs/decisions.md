@@ -261,6 +261,8 @@
 ---
 
 ## D39 异常兜底只加「外部依赖失败」一族；搜索开日志但关响应体；root 降到 INFO 但显式保住 SQL
+> ✅🔴 **2026-09-22 04:0x 实测收口 + 一处更正（缺陷 `T-43`）**：本决策的「逐类登记」确实漏了超时族 —— 停中间件容器有两种形态：**JVM 刚建连时是 `RedisConnectionFailureException`（拒连，原本就在清单里）**、**长连接在场时是 `QueryTimeoutException`（超时，原本不在）** ⇒ 只补一种必然再漏一次。修法就是在本决策的框架内加一类：`@ExceptionHandler(... , TransientDataAccessResourceException.class)`，**仍然不加 catch-all**（新单测反向断言 `DataIntegrityViolationException`/`NonTransientDataAccessResourceException` 不在清单里，坏 SQL 不被洗成「服务暂时不可用」）。实测：停 redis 后两个接口都回到 `HTTP 200 + code:500 服务暂时不可用，请稍后重试`，纯 DB 接口不受影响，advice 有 `外部依赖不可用 type=` 日志。🔴 同时更正本文件与统一步验 Ⓒ 里那句「起了容器不立刻自愈（20~60 秒）」：**不成立** —— 本次 `docker start mall-redis` 后 12s 就 `code:200 获取验证码成功`，中间几次 500 的真实原因是 **60s 发送频控**（T-26 那条业务规则），我把「被频控」误读成了「未自愈」。
+
 > ✅ **2026-09-22 00:0x 统一步验 Ⓒ 实测追加（不改本决策，但补上一条被证实的漏口与一条被保住的语义）**：① **「不给 `Exception` 加 catch-all」的代价实测出来了** —— 停掉 `mall-redis` 后 `/sso/getAuthCode` 与 `/sso/login` 都是**裸 `HTTP 500` + Boot 原生 error body**，实际抛的是 `io.lettuce.core.RedisCommandTimeoutException`（`docker stop` ⇒ 端口黑洞 ⇒ 超时而不是拒连），不在 `GlobalExceptionHandler:43-44` 登记的三个类里 ⇒ 判据 `T-40附带` **不通过**，登记 **`T-43`** 等口径。② **「保留 404 语义」这一半被实测保住了**：同一 JVM 里 `mall.order.dev-endpoints.enabled=false` 时 `POST /order/paySuccess` 仍是 **`HTTP 404`**（没被接成 `200+code:500`），阳性对照 `/sso/login` 仍 `code:200`。③ 掩码半边实测：今天的日志里 `password`/`token`/`tokenHead` 明文 **0 次**、掩码形态在位（改前对照：09-20 的 portal 日志 13 条密码全是明文）；**漏的是 `getAuthCode` 响应 `data` 上的裸串**（验证码与手机号同行）⇒ 登记 **`T-44`**。取证 `logs/2026-09-22-统一步验-B6日志观测与兜底.md` §2.3/§2.6/§2.7。
 
 **用户 2026-09-21 20:2x 三件一起拍 b，并说「按推荐的做」**。三条的共同点是都有一条会咬人的耦合，先记下证据。

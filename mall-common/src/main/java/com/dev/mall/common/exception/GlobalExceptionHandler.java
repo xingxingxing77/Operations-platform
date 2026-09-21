@@ -5,6 +5,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.annotation.Order;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.validation.BindException;
 import org.springframework.validation.BindingResult;
@@ -38,10 +39,16 @@ public class GlobalExceptionHandler {
      * 🔴 **没有加 catch-all**：404/405/400 由 Spring 自己发，保留 HTTP 语义
      * （否则 B1 已实测的「dev 端点门控关掉时 paySuccess 返回 HTTP 404」会被改成 200+code），
      * 逐类登记见 docs/decisions.md D39。
+     *
+     * 🔴 `TransientDataAccessResourceException` 是 2026-09-22 统一步验 Ⓒ 实测补进来的（缺陷 T-43）：
+     * 停掉 redis **容器**时 Docker 仍占着发布端口，SYN 被黑洞而不是 RST，Lettuce 走的是「命令超时」
+     * （`QueryTimeoutException`，即本类的子类）而不是「连接失败」⇒ 原来那三类一个都不匹配，
+     * 判据 `T-40附带` 当时实测到的是裸 `HTTP 500` + Boot error body。
+     * 故意**不**收 `InvalidDataAccessResourceUsageException`（坏 SQL/语法也在那一支里），免得把真 bug 洗成「服务暂时不可用」。
      */
     @ResponseBody
     @ExceptionHandler({DataAccessResourceFailureException.class, RedisConnectionFailureException.class,
-            ResourceAccessException.class})
+            ResourceAccessException.class, TransientDataAccessResourceException.class})
     public CommonResult handleDependencyFailure(Exception e) {
         LOGGER.error("外部依赖不可用 type={}", e.getClass().getName(), e);
         return CommonResult.failed(DEPENDENCY_DOWN_MESSAGE);

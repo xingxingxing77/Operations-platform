@@ -237,14 +237,13 @@ class SeckillConcurrencyIT {
     }
 
     /**
-     * 🔴 这条用例的一半是**复现缺陷**，不是验收：跨零点场次的「第二天凌晨段」被判成 NOT_STARTED。
-     * 一手位置 {@code SeckillWindow.java:37-48} —— {@code startAt(now)} 永远取「{@code now} 所在那一天」的 startHms，
-     * 所以 22:00~02:00 的场次在 01:30 算出的开场时刻是**今天 22:00**，{@code statusAt} 于是走 {@code isBefore(startAt)} 分支。
-     * B3 修的是「当晚 23:30 不再被当成 ENDED」（第一个断言，绿）；第二天凌晨那半没修 ⇒ 登记净新增缺陷，
-     * **别把这条绿读成「跨零点已防」**。
+     * 跨零点场次（22:00~02:00）两边都要在进行中：当晚 23:30 是 B3 修的那半，**次日 01:30 是 T-45 修的那半**。
+     * 🔴 本条断言在 03:3x 由「钉住缺陷现状（{@code NOT_STARTED}）」**翻成验收** —— 修法在
+     * {@code SeckillWindow.startAt}：跨零点场次若 {@code now} 的时分落在 {@code [00:00, end]} 内，开场时刻回退一天。
+     * 同一个判定的纯函数版已进 JVM 单测（{@code SeckillContractTest.crossMidnightTailStaysInProgress}），不依赖容器。
      */
     @Test
-    @DisplayName("跨零点场次：当晚 23:30 进行中（B3 回归）；次日 01:30 却判 NOT_STARTED（钉住现状 = 缺陷复现，不是验收）")
+    @DisplayName("跨零点场次：当晚 23:30 与次日 01:30 都在进行中（B3 + T-45 两边的回归闸门）")
     void windowAcrossMidnight() throws Exception {
         exec("UPDATE sms_flash_promotion_session SET start_time = '22:00:00', end_time = '02:00:00' WHERE id = " + SESSION_ID);
         var window = sessionService.window(SESSION_ID);
@@ -264,9 +263,10 @@ class SeckillConcurrencyIT {
         nextMorning.set(java.util.Calendar.MINUTE, 30);
         nextMorning.set(java.util.Calendar.SECOND, 0);
         assertThat(sessionService.sessionStatus(window, nextMorning.getTime(), false))
-                .as("次日 01:30 真实业务态是进行中，当前实现按「今天 22:00 才开场」判 ⇒ 钉住现状")
-                .isEqualTo("NOT_STARTED");
-        assertThat(window.inWindow(nextMorning.getTime())).isFalse();
+                .as("次日 01:30 属于前一天开的那一场 ⇒ 进行中（T-45 已修，修之前这里拿到 NOT_STARTED）")
+                .isEqualTo("IN_PROGRESS");
+        assertThat(window.inWindow(nextMorning.getTime())).isTrue();
+        assertThat(window.secondsToEnd(nextMorning.getTime())).isBetween(1L, 3600L);
     }
 
 

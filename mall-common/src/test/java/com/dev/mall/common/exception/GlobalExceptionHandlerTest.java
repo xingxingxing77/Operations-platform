@@ -3,7 +3,16 @@ package com.dev.mall.common.exception;
 import com.dev.mall.common.api.CommonResult;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.dao.TransientDataAccessResourceException;
 import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.dao.NonTransientDataAccessResourceException;
+
+import java.util.Arrays;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -38,6 +47,36 @@ class GlobalExceptionHandlerTest {
         assertFalse(r.getMessage().contains("jdbc"), r.getMessage());
         assertFalse(r.getMessage().contains("10.0.0.7"), r.getMessage());
         assertFalse(r.getMessage().contains("password"), r.getMessage());
+    }
+
+    @Test
+    void redisCommandTimeoutIsCoveredByTheAddedFamily() {
+        // 🔴 T-43 的直接回归：停掉 redis 容器时 Docker 仍占着发布端口 ⇒ Lettuce 走命令超时而不是拒连，
+        // 改前 QueryTimeoutException 不在那三类清单里，判据实测到的是裸 HTTP 500 + Boot error body
+        CommonResult r = advice.handleDependencyFailure(
+                new QueryTimeoutException("Redis command timed out"));
+
+        assertEquals(500, r.getCode());
+        assertEquals("服务暂时不可用，请稍后重试", r.getMessage());
+        assertFalse(r.getMessage().toLowerCase().contains("redis"), r.getMessage());
+    }
+
+    @Test
+    void adviceRegistersTheTimeoutFamilyButNotBadSql() throws Exception {
+        // 反射钉住「登记了哪些类」：漏一类就会在生产里又变回裸 500，而单测看不出来
+        var ann = GlobalExceptionHandler.class
+                .getMethod("handleDependencyFailure", Exception.class)
+                .getAnnotation(ExceptionHandler.class);
+        List<Class<?>> handled = Arrays.asList(ann.value());
+
+        assertTrue(handled.contains(DataAccessResourceFailureException.class), handled.toString());
+        assertTrue(handled.contains(RedisConnectionFailureException.class), handled.toString());
+        assertTrue(handled.contains(ResourceAccessException.class), handled.toString());
+        assertTrue(handled.contains(TransientDataAccessResourceException.class), handled.toString());
+        // 反向断言：坏 SQL / 数据完整性问题不能被洗成「服务暂时不可用」——那会把真 bug 藏起来
+        assertFalse(handled.contains(NonTransientDataAccessResourceException.class), handled.toString());
+        assertFalse(handled.contains(DataIntegrityViolationException.class), handled.toString());
+        assertFalse(handled.contains(Exception.class), handled.toString());
     }
 
     @Test

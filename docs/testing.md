@@ -261,3 +261,13 @@ B4 是第一批按 `deferred-batch-verify` 交付的批次（**零服务零容�
    🔴 **03:0x 实测推翻了我自己写在上一版里的解法**：`RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()))` + `StpMemberUtil.login()` 直接抛 `SaTokenContextException: SaTokenContext 上下文尚未初始化`（栈：`StpLogic.login:464 → setTokenValueToStorage:224 → SaHolder.getStorage → SaTokenContextForThreadLocalStaff.getModelBox:73`）—— 本项目 sa-token 装的是 **`SaTokenContextForThreadLocal`**，它的上下文由 web 过滤器建立，**`RequestContextHolder` 不是它的上下文来源**。⇒ 唯一没被证伪的路径是**让请求真走一遍 `DispatcherServlet`**（`@AutoConfigureMockMvc` 的 `perform()` 会初始化 sa-token 上下文），即 A/B/E 改写成「每线程一次 MockMvc 打 `/seckill/pass` + `/seckill/grab`」，口令用 `document/sql/mall.sql:2740` 那枚种子 BCrypt 串。取证 `error/2026-09-22-Q5e轮-sa-token上下文不是RequestContextHolder.md`。
 
 **读数**：`SeckillConcurrencyIT` 8/8 **连跑 3 次**（02:22 / 02:26 / 02:26）；五类合并一趟 `Tests run: 35, Failures: 0, Errors: 0`；`mvn -o test` 逐模块 **15/2/10/16 = 43**、BUILD SUCCESS、IT 类零出现；`ryuk|testcontainers` 残留 0（隔 20s 再数）。**本轮零生产代码改动**，取证 `logs/2026-09-22-Q5集成测试-服务级门禁与跨零点现状.md`。
+
+## 16. 门禁基线 43 → **50**（2026-09-22 04:0x，三件缺陷收口时新增 7 条）
+
+| 模块 | 改前 | 改后 | 新增的 7 条 |
+|---|---|---|---|
+| mall-common | 15 | **19** | `GlobalExceptionHandlerTest` +2（`QueryTimeoutException` 被接住、反射钉住登记清单的正反例）｜`WebLogSanitizerTest` +2（`echoesCredentialInData` 的精确匹配正反例、`data` 只在被声明为敏感时遮且必须返回新树） |
+| mall-portal | 16 | **19** | `SeckillContractTest` +3（跨零点次日段 `IN_PROGRESS`、`secondsToEnd` 在尾巴里是真实余量、非跨零点场次逐字不变） |
+| admin / search | 2 / 10 | 不变 | — |
+
+IT 侧另有一条语义翻面：`SeckillConcurrencyIT.windowAcrossMidnight` 从「钉住缺陷现状（`NOT_STARTED`）」改成「验收（`IN_PROGRESS`）」——**它就是 `T-45` 的回归闸门**，将来把 `startAt` 改回去会立刻红。读数：`mvn -o test` = **19 + 2 + 10 + 19 = 50 全绿**（03:52），六类合并一趟 `Tests run: 35, Failures: 0, Errors: 0`（04:00，改完 mall-common 之后重跑）。取证 `logs/2026-09-22-Q5集成测试f-三件缺陷收口.md`。

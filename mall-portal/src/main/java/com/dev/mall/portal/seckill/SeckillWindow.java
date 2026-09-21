@@ -32,10 +32,21 @@ public class SeckillWindow {
     }
 
     /**
-     * 今天的开场时刻。场次只带 HH:mm:ss，没有日期，所以「今天」取自被判断的那个时刻
+     * 开场时刻。场次只带 HH:mm:ss、没有日期，所以日期取自被判断的那个时刻。
+     *
+     * 🔴 跨零点场次（{@code end < start}，如 22:00~02:00）的「次日尾巴」——{@code now} 的时分落在 {@code [00:00, end]} 内——
+     * 属于**前一天开的那一场**，所以开场时刻要回退一天；否则 01:30 会算出「今天 22:00 开场」而判成未开始，
+     * 整段凌晨可售卖时间对会员不可用（领证与抢单都被门禁挡掉）。这条规则就是缺陷 T-45 的修法。
+     * 非跨零点场次（含 {@code end == start} 的退化配置）行为逐字不变。
      */
     public LocalDateTime startAt(Date now) {
-        return toLocalDateTime(now).toLocalDate().atTime(LocalTime.parse(startHms));
+        LocalDateTime current = toLocalDateTime(now);
+        LocalTime start = LocalTime.parse(startHms);
+        LocalTime end = LocalTime.parse(endHms);
+        if (end.isBefore(start) && !current.toLocalTime().isAfter(end)) {
+            return current.toLocalDate().minusDays(1).atTime(start);
+        }
+        return current.toLocalDate().atTime(start);
     }
 
     /**

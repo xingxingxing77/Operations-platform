@@ -75,6 +75,8 @@ dashboard 镜像：`bladex/sentinel-dashboard:1.8.9`（`docker.1ms.run` 前缀�
 
 ## 6. 结构化请求日志（`WebLogAspect`）与凭据脱敏 —— ✅ 2026-09-22 00:0x 统一步验 Ⓒ 已实测（`T-38`/`T-37`/`T-39` 与搜索侧四条成立；`T-40附带` 不通过 ⇒ `T-43`；覆盖面缺口 ⇒ `T-44`）
 
+> ✅ **2026-09-22 03:5x 收口 `T-44`**：新增配置 `mall.log.mask-data-result-uris`（默认 `/sso/getAuthCode`）——命中该 URI 时把响应体的 `data` 也当敏感键遮成 `******`，**不改默认敏感键表**（否则所有接口的 `data` 都会被遮）。纯函数侧两条单测在 `WebLogSanitizerTest`，行为侧实测见上面 §9 的对应行。
+
 **谁在记**：`mall-common/log/WebLogAspect`（`@Order(1)`）以 `@Around` 包住控制器方法，把 `WebLog`（url/uri/method/**ip**/耗时/入参/返回值/`@Operation.summary`）以 INFO 级写出，并用 `Markers.appendEntries` 把同名字段带进 logstash 结构化字段。
 **切点形状**（决定"哪些接口有日志"，非显而易见）：
 

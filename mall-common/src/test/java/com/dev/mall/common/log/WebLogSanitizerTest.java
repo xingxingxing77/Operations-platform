@@ -20,6 +20,38 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class WebLogSanitizerTest {
 
+    // ── T-44：/sso/getAuthCode 的响应 data 里是「当次有效验证码」，明文落盘等价于把改密凭据写进日志 ──
+
+    @Test
+    void credentialEchoUriMatchesExactlyAndIgnoringCase() {
+        assertTrue(WebLogAspect.echoesCredentialInData("/sso/getAuthCode", "/sso/getAuthCode"));
+        assertTrue(WebLogAspect.echoesCredentialInData("/Sso/GetAuthCode", " /sso/getauthcode , /other "));
+        assertFalse(WebLogAspect.echoesCredentialInData("/sso/login", "/sso/getAuthCode"),
+                "只有回显验证码的那条 URI 需要遮 data，/sso/login 的响应键名本来就是 token/tokenHead");
+        assertFalse(WebLogAspect.echoesCredentialInData("/mall-portal/sso/getAuthCode", "/sso/getAuthCode"),
+                "全路径相等匹配，不做后缀猜测");
+        assertFalse(WebLogAspect.echoesCredentialInData(null, "/sso/getAuthCode"));
+        assertFalse(WebLogAspect.echoesCredentialInData("/sso/getAuthCode", ""), "清单为空即整体关闭");
+    }
+
+    @Test
+    void dataKeyIsMaskedOnlyWhenPresentedAsSensitive() {
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("code", 200);
+        resp.put("message", "获取验证码成功");
+        resp.put("data", "555615");
+
+        Map<String, Object> plain = (Map<String, Object>) WebLogSanitizer.mask(resp,
+                WebLogSanitizer.DEFAULT_EXACT_KEYS, 2000);
+        assertEquals("555615", plain.get("data"), "默认表不含 data ⇒ 其它接口的响应不能被遮掉");
+
+        Map<String, Object> masked = (Map<String, Object>) WebLogSanitizer.mask(resp,
+                Set.of("data"), 2000);
+        assertEquals(WebLogSanitizer.MASKED, masked.get("data"));
+        assertEquals(200, masked.get("code"), "同级非敏感字段不受影响");
+        assertEquals("555615", resp.get("data"), "必须返回新树，不能就地改响应对象");
+    }
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> asMap(Object value) {
         return (Map<String, Object>) value;
