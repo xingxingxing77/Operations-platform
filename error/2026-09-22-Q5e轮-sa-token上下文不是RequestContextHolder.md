@@ -55,3 +55,10 @@ cn.dev33.satoken.exception.SaTokenContextException: SaTokenContext 上下文尚�
 
 1. 编译期踩到**同名类两个包**：`com.dev.mall.util.StpMemberUtil`（mall-gateway）≠ `com.dev.mall.portal.util.StpMemberUtil`（mall-portal）。写测试时按 portal 的 import。
 2. 加完 3 条新用例后原 8 条仍 8/8 绿（`Failures: 0`，只有 3 个 ERROR）⇒ `@AfterEach` 号段清理没有互相污染，接线失败与夹具无关。
+
+## ✅ 2026-09-22 04:1x 已解决（Q5-g），但解法不是本文 §3 猜的那两条
+
+- 走的是**第 3 条路径**：既然 sa-token 的上下文只由 web 过滤器建立，那就**让请求真走一遍 `DispatcherServlet`** —— `@AutoConfigureMockMvc` + `POST /sso/login`（hutool `BCrypt` 现算口令，不猜种子 hash）取 token → 带 `Authorization: Bearer` 打 `/seckill/pass`、`/seckill/grab`。A/B/E 三条进网、整条命令连跑 3 次全绿（04:18/04:20/04:21），六类合跑 38/38。
+- **没有**动 `SaManager`，也没有给「当前会员」留生产接缝（两条被否的方案保持被否）。
+- 顺带三条实测语义（都写进了用例注释，避免以后有人把它们当 bug 或当契约）：①并发失败方拿到 `FAILED/-1` 而非 `SOLD_OUT/-1`（`fromLua` 的映射取决于进 Lua 前读到的余量）；②同 token 并发第二单是 `NO_PASS/-2`（通行证 `GETDEL` 一次性消费先于限购与唯一键）；③`applyTimeoutCancel` 的闸门是 `markCancelled(idempotencyKey)` —— 消息里漏传该键时第一次取消就返回 false。
+- 🔴 另记一次自己的收尾错：本轮第一次跑 IT 直接 11 条全 `Could not find a valid Docker environment`，因为上一轮我按 §3.1 停了 Docker Desktop 而本轮开工没起。⇒ 起 IT 前先 `docker version` 确认引擎在。

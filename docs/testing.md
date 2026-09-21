@@ -1,6 +1,6 @@
 # 测试门禁与回归网（阶段六）
 
-> 状态：**T0 容器冒烟门禁已跑通**（2026-09-20 20:13，`ContainerSmokeIT` 4/4 全绿，32.26s）；**Q5-a 已把守卫 SQL 与 `@Transactional` 回滚语义收进网**（2026-09-22 00:43~00:5x，10 条，命令级连跑 3 次全绿，见 §12）；B6 MockMvc 链路、秒杀并发 A~H、支付回调幂等**尚未开始**。
+> 状态：**T0 容器冒烟门禁已跑通**（2026-09-20 20:13，`ContainerSmokeIT` 4/4 全绿，32.26s）；**Q5-a 已把守卫 SQL 与 `@Transactional` 回滚语义收进网**（2026-09-22 00:43~00:5x，10 条，命令级连跑 3 次全绿，见 §12）；B6 MockMvc 链路 ✅（Q5-b）、秒杀服务级并发 A/B/E ✅（Q5-d + Q5-g，IT 网内 34 条）、支付回调幂等 🟡（机制侧在网、服务侧两次回调仍欠）。
 > 位置：`mall-portal/src/test/java/com/dev/mall/portal/it/`，夹具脚本直接用仓库里的 `document/sql/*.sql`，**不复制一份进 test resources**。
 
 ## 1. 两层门禁的划分（默认命令必须还能离线裸跑）
@@ -78,7 +78,7 @@ portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例�
    ③ 三个 `@Scheduled` 只把间隔推到 1 小时（`fixedDelay` 的首次执行仍会发生，但它只扫容器库，不影响断言）；监听容器用 `auto-startup=false`；
    ④ 新暴露一条硬约束：**测试包里带 `@Configuration` 的类会被生产组件扫描吃掉**（`scanBasePackages = "com.dev.mall"` 连 `target/test-classes` 一起扫）⇒ 见 §13 末尾与 `error/2026-09-22-Q5b轮-测试配置被生产扫描吃进去.md`。
 2. `SeckillConcurrencyIT` 用例 A~H，**连续 3 次全绿**才算过。
-    🟡 **2026-09-22 Q5-d：第一段 8 条已进网**（服务层门禁与回显：通行证 / 数量 / 幂等键 / 会员态 / 限购回显含 `cancelled=1` 仍 `-3` / 窗口两态 / 跨零点 / 预热重入），**整条命令连跑 3 次 8/8**、五类合并 35/35、默认门禁仍 43。🔴 剩下的 A/B/E（Lua 真并发 + 写单 + 超时消息）卡在**测试线程内没有 sa-token 请求上下文**（`getItem` → `getCurrentMember()`），接线方案见 `error/2026-09-22-Q5d轮-跨零点次日段与测试会员态.md` §2；同时钉住一处缺陷现状 = **`T-45`**（跨零点场次次日凌晨被判 `NOT_STARTED`，`SeckillWindow.java:37-48` 的 `startAt` 不做「已过午夜回退一天」）。
+    🟡 **2026-09-22 Q5-d：第一段 8 条已进网**（服务层门禁与回显：通行证 / 数量 / 幂等键 / 会员态 / 限购回显含 `cancelled=1` 仍 `-3` / 窗口两态 / 跨零点 / 预热重入），**整条命令连跑 3 次 8/8**、五类合并 35/35、默认门禁 43（04:0x 起为 50）；✅ **04:1x A/B/E 也进网**（MockMvc 分发，见 §17）⇒ 本条步骤 3 只剩 `seckill.enabled=false` 那一格。🔴 剩下的 A/B/E（Lua 真并发 + 写单 + 超时消息）卡在**测试线程内没有 sa-token 请求上下文**（`getItem` → `getCurrentMember()`），接线方案见 `error/2026-09-22-Q5d轮-跨零点次日段与测试会员态.md` §2；同时钉住一处缺陷现状 = **`T-45`**（跨零点场次次日凌晨被判 `NOT_STARTED`，`SeckillWindow.java:37-48` 的 `startAt` 不做「已过午夜回退一天」）。
 3. `PaymentCallbackIT`（同一回调两次只扣一次库存）。
 
 ⚠️ 记着两条既有约束：**禁止 `@AutoConfigureTestDatabase`**（会用内嵌库顶掉容器数据源，测试白跑）；并发用例**直调 Service 并显式传 memberId**（`StpMemberUtil` 依赖请求上下文，测试线程里没有）。
@@ -258,7 +258,7 @@ B4 是第一批按 `deferred-batch-verify` 交付的批次（**零服务零容�
 
 1. 🔴 **「换号段」不等于隔离**：`SeckillGuardIT` 的收尾断言是号段级全局（`SELECT COUNT(*) FROM pms_sku_stock WHERE id >= 980000` 必须为 0），99 万段也在里面 ⇒ 新增 IT 类**必须自带 `@AfterEach` 逐表删除**（实测不删会让它那 8 条因新类残留全红）。别去放宽那条守卫——它是防自己污染 `countOccupied` 的。
 2. 🔴 **服务级真并发要先解决「测试线程里的会员态」**：`grab` 的 `getItem(addressId)` → `getCurrentMember()` → `StpMemberUtil.getSession()` 依赖请求上下文；「把 memberId 显式传进 Service」只覆盖 `grab` 自己的参数，覆盖不到地址查询。
-   🔴 **03:0x 实测推翻了我自己写在上一版里的解法**：`RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()))` + `StpMemberUtil.login()` 直接抛 `SaTokenContextException: SaTokenContext 上下文尚未初始化`（栈：`StpLogic.login:464 → setTokenValueToStorage:224 → SaHolder.getStorage → SaTokenContextForThreadLocalStaff.getModelBox:73`）—— 本项目 sa-token 装的是 **`SaTokenContextForThreadLocal`**，它的上下文由 web 过滤器建立，**`RequestContextHolder` 不是它的上下文来源**。⇒ 唯一没被证伪的路径是**让请求真走一遍 `DispatcherServlet`**（`@AutoConfigureMockMvc` 的 `perform()` 会初始化 sa-token 上下文），即 A/B/E 改写成「每线程一次 MockMvc 打 `/seckill/pass` + `/seckill/grab`」，口令用 `document/sql/mall.sql:2740` 那枚种子 BCrypt 串。取证 `error/2026-09-22-Q5e轮-sa-token上下文不是RequestContextHolder.md`。
+   🔴 **03:0x 实测推翻了我自己写在上一版里的解法**：`RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()))` + `StpMemberUtil.login()` 直接抛 `SaTokenContextException: SaTokenContext 上下文尚未初始化`（栈：`StpLogic.login:464 → setTokenValueToStorage:224 → SaHolder.getStorage → SaTokenContextForThreadLocalStaff.getModelBox:73`）—— 本项目 sa-token 装的是 **`SaTokenContextForThreadLocal`**，它的上下文由 web 过滤器建立，**`RequestContextHolder` 不是它的上下文来源**。⇒ 唯一没被证伪的路径是**让请求真走一遍 `DispatcherServlet`**（`@AutoConfigureMockMvc` 的 `perform()` 会初始化 sa-token 上下文），即 A/B/E 改写成「每线程一次 MockMvc 打 `/seckill/pass` + `/seckill/grab`」。✅ **04:1x 已按这条路进网**（口令不猜种子 hash，改用 hutool `BCrypt.hashpw` 现算随机串），取证 `error/2026-09-22-Q5e轮-sa-token上下文不是RequestContextHolder.md` 的「已解决」段与本文件 §17。
 
 **读数**：`SeckillConcurrencyIT` 8/8 **连跑 3 次**（02:22 / 02:26 / 02:26）；五类合并一趟 `Tests run: 35, Failures: 0, Errors: 0`；`mvn -o test` 逐模块 **15/2/10/16 = 43**、BUILD SUCCESS、IT 类零出现；`ryuk|testcontainers` 残留 0（隔 20s 再数）。**本轮零生产代码改动**，取证 `logs/2026-09-22-Q5集成测试-服务级门禁与跨零点现状.md`。
 
@@ -271,3 +271,16 @@ B4 是第一批按 `deferred-batch-verify` 交付的批次（**零服务零容�
 | admin / search | 2 / 10 | 不变 | — |
 
 IT 侧另有一条语义翻面：`SeckillConcurrencyIT.windowAcrossMidnight` 从「钉住缺陷现状（`NOT_STARTED`）」改成「验收（`IN_PROGRESS`）」——**它就是 `T-45` 的回归闸门**，将来把 `startAt` 改回去会立刻红。读数：`mvn -o test` = **19 + 2 + 10 + 19 = 50 全绿**（03:52），六类合并一趟 `Tests run: 35, Failures: 0, Errors: 0`（04:00，改完 mall-common 之后重跑）。取证 `logs/2026-09-22-Q5集成测试f-三件缺陷收口.md`。
+
+## 17. Q5-g：服务级真并发 A/B/E 进网（2026-09-22 04:1x~04:2x，`SeckillConcurrencyIT` 8 → 11 条，IT 网内 31 → **34**）
+
+| # | 判据 | 实测读数 |
+|---|---|---|
+| A | 场次量 3，6 个会员各持通行证经 MockMvc **真并发**抢 | **恰好 3 个 `SUCCESS/1`** + `oms_seckill_purchase` 3 行 + Redis 余量 **0**；🔴 失败方是 `FAILED/-1` 而非 `SOLD_OUT/-1` —— `fromLua()` 只在「进 Lua 前读到的余量已归零」时才给 SOLD_OUT ⇒ **只按码断，不把状态名当契约** |
+| B | 同一枚 token 并发两单 | 只 1 个 SUCCESS、purchase **恰好 1 行**；🔴 第二单是 `NO_PASS/-2` —— 通行证在 Lua 里 `GETDEL` 一次性消费，**先于限购回显与唯一键**；`LIMITED/-3` 那层由 Q5-c/Q5-d 的库侧与直调用例钉住（两层各测各的） |
+| E | `handleTimeoutCancel` 连打两次 | 第一次 `true` + 余量回到 3 + `cancelled=1`；**第二次 `false` 且余量不再变** ⇒ 闸门是 `markCancelled(idempotencyKey)`；🔴 消息里漏传该键时**第一次就会 false**（本轮踩过） |
+
+**接线口径**：`@AutoConfigureMockMvc` → `POST /sso/login`（form 参数；口令由 hutool `BCrypt.hashpw` 现算，**不猜种子 hash 的明文**）→ 带 `Authorization: Bearer <token>` 打 `POST /seckill/pass`、`POST /seckill/grab`；
+**禁止 mock `UmsMemberService`**（否则「地址归属校验」这条被测语义变成假的）。sa-token 上下文只能由 web 过滤器建立这件事见 §15 的更正段。
+**读数**：11 条**整条命令连跑 3 次**全绿（04:18 / 04:20 / 04:21）；六类合并一趟 **38/38**（04:22，= IT 网内 34 + `ContainerSmokeIT` 4）；默认 `mvn -o test` **50 全绿**（本轮零生产代码改动）；`ryuk|testcontainers` 残留 0。
+**仍在网外**：MQ 投递→消费端真实回补（`auto-startup=false`，且 `T-18` DLX 在运维手上）、`seckill.enabled=false` 门禁分支、Redis 额度 CAS（移交项）。取证 `logs/2026-09-22-Q5集成测试g-服务级并发进网.md`。

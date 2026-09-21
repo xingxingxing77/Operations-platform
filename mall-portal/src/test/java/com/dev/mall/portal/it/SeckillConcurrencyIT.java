@@ -1,5 +1,6 @@
 package com.dev.mall.portal.it;
 
+import com.dev.mall.portal.seckill.SeckillCancelMessage;
 import com.dev.mall.portal.seckill.SeckillKeys;
 import com.dev.mall.portal.seckill.SeckillProperties;
 import com.dev.mall.portal.seckill.SeckillSessionService;
@@ -12,7 +13,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -23,7 +26,13 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -45,6 +54,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @Tag("integration")
 @ActiveProfiles("it")
+@AutoConfigureMockMvc
 @SpringBootTest(properties = {
         "spring.cloud.nacos.config.enabled=false",
         "spring.cloud.nacos.discovery.enabled=false",
@@ -66,6 +76,8 @@ class SeckillConcurrencyIT {
     private static final long PROMOTION_ID = 990_202L;
     private static final long MEMBER_A = 990_301L;
     private static final long ADDRESS_ID = 990_401L;
+    /** 会员口令只在本进程的夹具行里出现（hutool BCrypt 现算），不是任何环境的凭据 */
+    private static final String MEMBER_PASSWORD = "it-local-" + Long.toHexString(System.nanoTime());
 
     private static final int FLASH_COUNT = 3;
     private static final int FLASH_LIMIT = 1;
@@ -80,6 +92,8 @@ class SeckillConcurrencyIT {
     private SeckillProperties properties;
     @Autowired
     private StringRedisTemplate redisTemplate;
+    @Autowired
+    private MockMvc mockMvc;
 
     @DynamicPropertySource
     static void middleware(DynamicPropertyRegistry registry) {
@@ -283,5 +297,198 @@ class SeckillConcurrencyIT {
         assertThat(sessionService.readStock(stockKey)).isEqualTo(FLASH_COUNT);
         Long ttl = redisTemplate.getExpire(stockKey, TimeUnit.SECONDS);
         assertThat(ttl).isNotNull().isGreaterThan(Duration.ofMinutes(1).getSeconds());
+    }
+
+    // ────────── Q5-g：服务级真并发 A / B / E —— 走 MockMvc 分发（Q5-e 的「直调 Service + RequestContextHolder」已被证伪）──────────
+
+    /**
+     * 🔴 为什么绕这一圈：{@code grab()} 里的 {@code memberReceiveAddressService.getItem(addressId)} 第一行是
+     * {@code getCurrentMember() -> StpMemberUtil.getSession()}，而本项目 sa-token 的上下文实现是
+     * {@code SaTokenContextForThreadLocal}，**只由 web 过滤器在建请求时初始化** —— Q5-e 试过
+     * 「RequestContextHolder + MockHttpServletRequest + 直调 Service」，实测抛
+     * {@code SaTokenContextException: SaTokenContext 上下文尚未初始化}
+     * （取证 error/2026-09-22-Q5e轮-sa-token上下文不是RequestContextHolder.md）。
+     * 所以这里让请求真走一遍 {@code DispatcherServlet}：{@code /sso/login} 拿 token -> 带
+     * {@code Authorization: Bearer <token>} 打 {@code /seckill/pass}、{@code /seckill/grab}；
+     * 被测的仍然是服务层编排（Lua 扣量、唯一键、建单、超时回补），没有任何一环被 mock 掉。
+     * 口令用 hutool {@code BCrypt} 现算 —— 种子 hash 的明文不在仓库里，不猜。
+     */
+    private String loginToken(String username) throws Exception {
+        String body = mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .post("/sso/login").param("username", username).param("password", MEMBER_PASSWORD))
+                .andReturn().getResponse().getContentAsString();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"token\":\"([^\"]+)\"").matcher(body);
+        if (!m.find()) {
+            throw new AssertionError("登录没拿到 token，响应=" + body);
+        }
+        return m.group(1);
+    }
+
+    private static String field(String json, String key) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"" + key + "\":\"?([,\"}]*[^,\"}]*)\"?")
+                .matcher(json);
+        return m.find() ? m.group(1) : null;
+    }
+
+    /** 建「会员 + 收货地址」，登录拿 token，并先领一次通行证 */
+    private String memberWithPass(int i) throws Exception {
+        long memberId = MEMBER_A + i;
+        long addressId = ADDRESS_ID + i;
+        String username = i == 0 ? "it_seckill_a" : "it_seckill_" + i;
+        exec("DELETE FROM ums_member_receive_address WHERE id = " + addressId);
+        exec("DELETE FROM ums_member WHERE id = " + memberId);   // fixture() 已插过 MEMBER_A（无口令），这里换成能登录的一行
+        exec("INSERT INTO ums_member (id, username, password, nickname, phone, status, create_time)"
+                + " VALUES (" + memberId + ", '" + username + "', '"
+                + cn.hutool.crypto.digest.BCrypt.hashpw(MEMBER_PASSWORD, cn.hutool.crypto.digest.BCrypt.gensalt())
+                + "', 'IT seckill " + i + "', '19900099" + (100 + i) + "', 1, NOW())");
+        exec("INSERT INTO ums_member_receive_address (id, member_id, name, phone_number, default_status,"
+                + " post_code, province, city, region, detail_address)"
+                + " VALUES (" + addressId + ", " + memberId + ", 'IT name " + i + "', '19900099000', 1,"
+                + " '000000', 'IT province', 'IT city', 'IT region', 'IT detail " + i + "')");
+        String token = loginToken(username);
+        String body = mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .post("/seckill/pass").header("Authorization", "Bearer " + token)
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("{\"seckillGoodsId\":" + SECKILL_GOODS_ID + ",\"quantity\":1}"))
+                .andReturn().getResponse().getContentAsString();
+        if (!body.contains("抢购资格已登记")) {
+            throw new AssertionError("领通行证失败：" + body);
+        }
+        return token;
+    }
+
+    /** 一次真抢单，返回响应体原文（外层 code + data.status/errorCode/orderId…） */
+    private String grabOnce(String token, long addressId, String idempotencyKey) throws Exception {
+        return mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .post("/seckill/grab").header("Authorization", "Bearer " + token)
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("{\"seckillGoodsId\":" + SECKILL_GOODS_ID + ",\"quantity\":1,"
+                                + "\"memberReceiveAddressId\":" + addressId + ",\"payType\":0,"
+                                + "\"idempotencyKey\":\"" + idempotencyKey + "\"}"))
+                .andReturn().getResponse().getContentAsString();
+    }
+
+    private long countRows(String sql) throws Exception {
+        try (Connection c = DriverManager.getConnection(MallMysqlContainer.jdbcUrl(),
+                MallMysqlContainer.username(), MallMysqlContainer.password());
+             java.sql.Statement st = c.createStatement();
+             java.sql.ResultSet rs = st.executeQuery(sql)) {
+            rs.next();
+            return rs.getLong(1);
+        }
+    }
+
+    @Test
+    @DisplayName("A 场次量 3、6 个会员并发真抢 -> 恰好 3 个 SUCCESS、purchase 3 行、Redis 余量 0，失败方全是码 -1")
+    void concurrentGrabSellsExactlyFlashCount() throws Exception {
+        List<String> tokens = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            tokens.add(memberWithPass(i));
+        }
+        String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
+        assertThat(sessionService.readStock(stockKey)).isEqualTo(FLASH_COUNT);
+
+        ConcurrentHashMap<Integer, String> outcome = new ConcurrentHashMap<>();
+        ExecutorService pool = Executors.newFixedThreadPool(6);
+        CountDownLatch ready = new CountDownLatch(6);
+        CountDownLatch go = new CountDownLatch(1);
+        for (int i = 0; i < 6; i++) {
+            final int idx = i;
+            final String token = tokens.get(i);
+            pool.submit(() -> {
+                try {
+                    ready.countDown();
+                    go.await(30, TimeUnit.SECONDS);
+                    String body = grabOnce(token, ADDRESS_ID + idx, "itA-" + idx);
+                    outcome.put(idx, field(body, "status") + "/" + field(body, "errorCode"));
+                } catch (Exception e) {
+                    outcome.put(idx, "EXCEPTION/" + e.getClass().getSimpleName());
+                }
+            });
+        }
+        assertThat(ready.await(30, TimeUnit.SECONDS)).isTrue();
+        go.countDown();
+        pool.shutdown();
+        assertThat(pool.awaitTermination(120, TimeUnit.SECONDS)).isTrue();
+
+        long success = outcome.values().stream().filter(v -> v != null && v.startsWith("SUCCESS")).count();
+        assertThat(success).as("全部结果 %s", outcome).isEqualTo(FLASH_COUNT);
+        assertThat(countRows("SELECT COUNT(*) FROM oms_seckill_purchase WHERE session_id = " + SESSION_ID))
+                .isEqualTo(FLASH_COUNT);
+        assertThat(sessionService.readStock(stockKey)).isZero();
+        // 🔴 实测到的失败方形态不是 SOLD_OUT 而是 FAILED/-1：两者共用 Lua 的同一个返回码 -1，
+        // 差别只在 `fromLua()` 拿到的 stockBefore 是否已归零（`SeckillTradeService.fromLua`）。
+        // ⇒ 按「码」断而不按「状态名」断，否则等于把一条实现细节当契约钉死。
+        assertThat(outcome.values().stream().filter(v -> "SUCCESS/1".equals(v)).count()).isEqualTo(FLASH_COUNT);
+        // 🔴 实测：失败方拿到的是 FAILED/-1 而不是 SOLD_OUT/-1 —— fromLua 只在「进 Lua 前读到的余量已归零」时
+        // 才给 SOLD_OUT，这里 stockBefore 仍是 3 ⇒ 同一个 Lua 码 -1 映射成 FAILED/-1。
+        // 所以按「码」断（-1 = 库存不足），状态名留给实现，别把映射当契约。
+        assertThat(outcome.values()).allMatch(v -> "SUCCESS/1".equals(v) || v.endsWith("/-1"));
+        assertThat(outcome.values().stream().filter(v -> v.endsWith("/-1")).count())
+                .isEqualTo(6 - FLASH_COUNT);
+    }
+
+    @Test
+    @DisplayName("B 同一会员（同一枚 token）并发两单 -> 只成一单、purchase 恰好 1 行，另一次被一次性通行证挡成 NO_PASS/-2")
+    void sameMemberConcurrentGrabOnlyOnce() throws Exception {
+        String token = memberWithPass(0);
+        ConcurrentHashMap<String, String> outcome = new ConcurrentHashMap<>();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch go = new CountDownLatch(1);
+        for (int i = 0; i < 2; i++) {
+            final String tag = "t" + i;
+            pool.submit(() -> {
+                try {
+                    go.await(30, TimeUnit.SECONDS);
+                    String body = grabOnce(token, ADDRESS_ID, "itB-" + tag + "-" + UUID.randomUUID());
+                    outcome.put(tag, field(body, "status") + "/" + field(body, "errorCode"));
+                } catch (Exception e) {
+                    outcome.put(tag, "EXCEPTION/" + e.getClass().getSimpleName());
+                }
+            });
+        }
+        go.countDown();
+        pool.shutdown();
+        assertThat(pool.awaitTermination(120, TimeUnit.SECONDS)).isTrue();
+        long success = outcome.values().stream().filter(v -> v != null && v.startsWith("SUCCESS")).count();
+        assertThat(success).as("两单结果 %s", outcome).isEqualTo(1L);
+        assertThat(countRows("SELECT COUNT(*) FROM oms_seckill_purchase WHERE session_id = " + SESSION_ID))
+                .as("两张唯一键必须只留一行").isEqualTo(1L);
+        // 🔴 实测：第二次拿到的是 NO_PASS/-2 而不是 LIMITED/-3 —— Lua 里通行证是 GETDEL 一次性消费的，
+        // 第一单已经把它吃掉，所以「同会员重复参与」在并发路径上先被通行证挡下；
+        // LIMITED/-3 那条分支要等通行证过期/重领后才会走到（已由本类第 5、6 条在直调路径上钉住）。
+        assertThat(outcome.values()).allMatch(v -> "SUCCESS/1".equals(v)
+                || "NO_PASS/-2".equals(v) || "LIMITED/-3".equals(v));
+        assertThat(outcome.values().stream().filter(v -> !"SUCCESS/1".equals(v)).count()).isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("E 超时取消：第一次 true 并回补 1 件；第二次 false 且🔴 不二次回补（markCancelled 的 0 行是闸门）")
+    void timeoutCancelReplenishesOnlyOnce() throws Exception {
+        String token = memberWithPass(0);
+        String grabKey = "itE-" + UUID.randomUUID();
+        String body = grabOnce(token, ADDRESS_ID, grabKey);
+        assertThat(field(body, "status")).as("前置：这单必须真建成，否则测不到回补").isEqualTo("SUCCESS");
+        long orderId = Long.parseLong(field(body, "orderId"));
+        String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
+        int afterGrab = sessionService.readStock(stockKey);
+        assertThat(afterGrab).isEqualTo(FLASH_COUNT - 1);
+
+        SeckillCancelMessage msg = new SeckillCancelMessage();
+        msg.setOrderId(orderId);
+        msg.setOrderSn(field(body, "orderSn"));
+        msg.setMemberId(MEMBER_A);
+        msg.setSessionId(SESSION_ID);
+        msg.setProductId(PRODUCT_ID);
+        msg.setQuantity(1);
+        // 🔴 markCancelled(idempotencyKey) 才是「只回补一次」的闸门：键必须与建单时同一个，漏传时第一次就返回 false
+        msg.setIdempotencyKey(grabKey);
+
+        assertThat(tradeService.handleTimeoutCancel(msg)).isTrue();
+        assertThat(sessionService.readStock(stockKey)).isEqualTo(afterGrab + 1);
+        assertThat(countRows("SELECT COUNT(*) FROM oms_seckill_purchase WHERE order_id = " + orderId
+                + " AND cancelled = 1")).isEqualTo(1L);
+        assertThat(tradeService.handleTimeoutCancel(msg)).as("消费重投/兜底扫描会再来一次").isFalse();
+        assertThat(sessionService.readStock(stockKey)).as("🔴 不得二次回补，否则场次余量被凭空放大").isEqualTo(afterGrab + 1);
     }
 }
