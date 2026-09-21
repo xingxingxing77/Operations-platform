@@ -87,3 +87,30 @@ netstat -ano -p tcp | grep LISTENING | grep -E ":8848|:9848|:6380|:3307" → 四
 | 队列回写 | `plan/automation-queue.md`：状态头 `last_result: blocked-env-port-conflict`、cursor 仍 `BUG-B1`、顶部漂移段新增一条、变更日志追加 |
 
 **下一轮起点**：用户解掉端口 → 按交接 §4 的顺序一次写完八条 → 起 gateway+portal 跑 §3 的验收。**不要重读总计划第零部分再判一遍**（§1 三条前提已改正）。
+
+---
+
+## 6. 13:0x 追加：同一 prompt 二次注入本会话 → 判重后只做「未完成的收尾」；阻塞仍未解 → 改做第二次静态复核
+
+- **判重结果**：`date` 实测 13:00:20，`git log --oneline -2` 顶部仍是本轮自己的 `a019ce9`、`git status --short` 只有 `?? .workbuddy/`（不是我建的）、`plan/.automation.lock` 已不存在 → **上一轮六件套已完整收口**，同一份 prompt 再次注入**同一个仍在跑的会话**（正是铁律 16 记过的「merged 模式下看起来像不断重试」）。→ 本轮**不重读文档、不重做已改文件**，只复核「阻塞是否已解」。
+- **阻塞未解（实测）**：`docker ps -a` → `milk-tea-redis/milk-tea-mysql/milk-tea-nacos` 仍 `Up 59 minutes` 并持有 6380/3307/8848/9848/8850，`mall-redis/mall-mysql/mall-nacos` 仍 `Exited`。按「绝不允许绕过验证继续改代码」→ **BUG-B1 继续 blocked，八条一行代码没写**。
+- 另：本轮把 `mall-rabbitmq`（唯一不冲突那台）起过又 `docker stop` 停回，避免 16GB 机器空占内存。
+
+### 6.1 新查出 `T-41`：任意登录会员可触发**全站**超时订单取消 🔴P0
+
+- 链条：**`OrderTimeOutCancelTask.java:13` 是 `//@Component`（被注释掉）** → 该类不是 bean → `:23` 的 `@Scheduled(cron = "0 0/10 * ? * ?")` **永远不会自己跑** → `grep -rn "cancelTimeOutOrder"` 剩下的唯一活入口是 **`OmsPortalOrderController.java:56-61` 的 `POST /mall-portal/order/cancelTimeOutOrder`**。
+- 后果（`OmsPortalOrderServiceImpl:283-310`）：扫全站超时单 → `:297 updateOrderStatus(ids,4)` 一次把**所有人**的单置 4 → 循环里 `:300` 解锁库存 / `:302` 放券 / `:304-307` 退积分；**无 `@Transactional`**，且 `:305-306` 对 `getById(...)` 的结果不判空就取 `getIntegration()` → 中途 NPE 即留下「状态已 4、库存/券/积分未退」的**不可自愈半更新**（比 T-02 更宽，因为它一次动全站）。
+- **归类**：与 `T-05` 同形（系统/运维动作挂在会员接口上）→ 建议并入 BUG-B1，口径与 T-05 **一并请用户拍板**。无条件要补的两件：`@Transactional` + 判空。⚠️ **全部读码结论，未实测**。
+
+### 6.2 收紧三条边界（原本「下一轮要先查」的，本轮查完）
+
+1. **`@Transactional` 不修超卖**（T-04 定性收口）：`lockStock` **不走 XML**，是 `selectByPrimaryKey` → `setLockStock(读到的值 + quantity)` → `updateByPrimaryKeySelective` 的**读-改-写绝对值赋值**；而 `hasStock` 判的 `realStock` 又来自同请求内 `OmsPromotionServiceImpl:73/96` 的快照。⇒ 加事务只保证「不留库存已锁无订单」，**并发丢失更新仍在 → `T-24`（BUG-B4）独立成立**，交付时**不许写成"下单库存已一致"**。
+2. **`afterCommit` 选型定档**：`sendDelayMessageCancelOrder(order.getId())`（`:247`）是**自调用**，任何事务同步注解放它身上都会被代理漏掉 → 用 `TransactionSynchronizationManager.registerSynchronization(...)`，不新造 record + listener + publisher 三个构件。
+3. **T-07 确切签名**：`MemberReadHistoryRepository` 现在只有 `findByMemberIdOrderByCreateTimeDesc` 与 `deleteAllByMemberId` 两个派生方法 → 按同款命名加 `long deleteAllByMemberIdAndIdIn(Long, List<String>)`；⚠️ 它是否真返回删除条数**必须实测**（不返回就退回「先查再删」）。
+   - 附带防遗漏（不属 B1）：`PortalOrderDao.xml:50-67 updateSkuStock` 与 `:77-89 releaseSkuStockLock` 都是正确的**相对更新**写法，但 `WHERE` 只有 `id IN (...)`、**无 `stock >= qty` 守卫** → 并发可把 `stock`/`lock_stock` 写成负数 → 归 T-24 / Q5 的 `PaymentCallbackIT`。
+
+### 6.3 本轮自纠（三处凭印象，全部被自己的命令当场打回）
+
+1. 我准备引用「portal 本来就有 `DateLogAspect` 切面先例」（来源是队列对 `docs/testing.md` §5.1 的转述）→ `find . -name "DateLogAspect.java"` **零命中**，`grep -rl "@Aspect"` 全仓只有 `mall-common/.../log/WebLogAspect.java` 一个。**从文档转述来的"先例"不算证据。** 反向结论也值得记：`WebLogAspect` 是唯一切面且 portal/admin 扫 `com.dev.mall` 会装配它 → `T-37`/`T-38` 的前提交切面确实作用在 portal 上，别以为 portal 没日志切面。
+2. 我看到 `OrderTimeOutCancelTask:23` 的 `@Scheduled` 就把它当活任务，正要把「10 分钟一次的并发扫描会干扰 B1 判据」写成验证注意事项 → 读到 `:13` 的 `//@Component` 才知道类根本没进容器。**若没纠正就会漏掉 T-41**（恰因定时器是死的，全站取消才只剩会员接口这一个入口）。提炼：**看到 `@Scheduled`/`@Async`/`@Transactional` 先确认宿主类是不是 bean**。
+3. 一次白跑：按 `id="updateLockStock"` 去 `PortalOrderDao.xml` 找 SQL —— **该 id 不存在**（该文件的 `<update>` 只有 `updateSkuStock`/`updateOrderStatus`/`releaseSkuStockLock` 三个）。规则：**写「某 SQL 在哪」之前先 `grep -n "<update id=\|<select id="` 列全量，别猜 id**（与 §2.1 的 `updateLockStock` 假设是同一个错的两半）。
