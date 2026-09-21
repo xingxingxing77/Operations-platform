@@ -47,7 +47,7 @@ import javax.sql.DataSource;
  * 这样「注解写在实现类方法上还能不能生效」这件事本身就是被测对象（B1 的 T-04 修法就是这个口径）。
  */
 @EnableTransactionManagement(proxyTargetClass = true)
-@MapperScan({"com.dev.mall.mapper", "com.dev.mall.portal.dao"})
+@MapperScan({"com.dev.mall.mapper", "com.dev.mall.portal.dao", "com.dev.mall.portal.seckill"})
 class GuardSqlTestConfig {
 
     /** 队列 Q5 指定的并发档位：hikari 32，够 20 线程抢同一条 SKU */

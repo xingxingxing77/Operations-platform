@@ -213,3 +213,29 @@ B4 是第一批按 `deferred-batch-verify` 交付的批次（**零服务零容�
 
 **这一层测不到的（别以为五条覆盖到了）**：经网关的 401/403 与网关侧 GBK/429 形状（`mall-gateway` 是反应式，没有 servlet 上下文）、
 秒杀侧 `lockSeckillStock` 与并发 A~H（步骤 3）、服务级两次支付回调（步骤 4），以及 §6 那张表里其余八条 B1 判据。
+
+## 14. Q5-c：秒杀侧守卫与幂等口径进网（2026-09-22，`SeckillGuardIT` 8 条，IT 网累计 23 条）
+
+只依赖一台容器 MySQL（不起 Redis/MQ），逐条对着 `SeckillDao.xml` 的 SQL 语义：
+
+| # | 语句 | 判据 | 对照/为什么不算自欺 |
+|---|---|---|---|
+| 1 | `lockSeckillStock` | `stock=5/lock=0` 上 20 线程各抢 1 → **恰好 5 行、`stock` 不动、`lock_stock=5`**（内部 3 轮） | 同一行同一句先测出 5 次放行，再断其余 0 行 ⇒ 排除「0 行是因为行不存在」 |
+| 2 | 同上守卫 | `>=` 语义：剩 3 买 3 放行；剩 3 买 4 → 0 行且 `lock_stock` **不留部分扣减** | 两个方向都在同一条用例里 |
+| 3 | `releaseSeckillStock` | `AND lock_stock >= count` ⇒ 4→2→0 两次放行，**第 3 次 0 行且不停写成负数** | 🔴 这道闸**普通侧的 `releaseSkuStockLock` 没有**（`T-24附带` 有意未改）。将来动普通侧释放时容易把两边抄平，这条就是参照物 |
+| 4 | `cancelSeckillOrder` | status CAS：待付款可关（1 行、`status→4`）、重复取消 0 行、**已付单关不掉** | 已付单那一档是阳性对照（同批次两个订单，只差 `status`） |
+| 5 | `markCancelled` + `insertPurchase` | 同一 `idempotency_key` 第一次 1 行、**第二次 0 行**（否则库存被回补两次）、不存在的 key 0 行；`useGeneratedKeys` 真回填主键 | 三条分开断，回填为 0 会立刻暴露 |
+| 6 | `countOccupied` | 只算 `cancelled=0`：两件里取消一件 → 从 2 变 **1**；没买过的商品 → 0 | G 用例（取消回补后 `reconcile` 不回退）的 DB 前提；排除「用 `IS NOT NULL` 糊过去」 |
+| 7 | `uk_member_session_product` / `uk_seckill_idempotency_key` | 重复插同 `(member,session,product)` → `DuplicateKeyException`；复用别人的幂等键 → `DuplicateKeyException` | 🔴 见下面那条现状 |
+| 8 | `selectUnpaidExpired` | 前推 20 分钟的未付秒杀单被扫到；刚创建的、已付款的**都不被扫到** | 断言用具体 order id 的 `contains/doesNotContain`，不依赖列表长度 ⇒ 不会撞种子数据 |
+
+🔴 **一条对 `T-19` 有直接影响的实测现状**（`T-19` 在用户手上，本轮只登记不实施）：把上一单 `markCancelled`（`cancelled=1`）之后，
+同一 `(member_id, session_id, product_id)` **再插一条仍被 `uk_member_session_product` 拒** —— 表级唯一键与 `cancelled` 标志无关。
+⇒ 「取消后放开重买」不是改一处业务判断就够：要么改键（**属 DDL，需用户授权 + DBA 评审**），要么把已取消行做成软删/归档（数据模型变更）。
+可复跑证据 = 第 7 条的第三个断言。
+
+**边界（照实记）**：本类**不碰 Redis 与场次额度** —— B3 查出的「全链路没有任何一处校验 Redis 值 ≤ 场次量」与额度 CAS 都是移交项，
+测成「已防」就是自欺；A~H 的服务级并发（Redis 令牌、`SeckillServiceImpl` 编排、`-3` 返回码、预热重入）仍待做。
+**扫描面调平**：`GuardSqlTestConfig` 的 `@MapperScan` 已补齐 `com.dev.mall.portal.seckill`，与生产 `MyBatisConfig.java:12` 逐字一致
+——测试上下文比生产窄会造出「只属于测试的绿」。
+**读数**：`SeckillGuardIT` 首跑 8/8（32.28s）；四个 IT 类同一次 mvn **连跑 3 次 23/23**（01:32~01:34）；`mvn -o test` 逐模块 **15/2/10/16=43**、IT 类零出现；回收判据 0（**隔 20s 再数**）。
