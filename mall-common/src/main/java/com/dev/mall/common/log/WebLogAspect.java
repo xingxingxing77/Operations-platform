@@ -57,6 +57,12 @@ public class WebLogAspect {
     /** 追加的精确敏感键名（逗号分隔），默认表见 WebLogSanitizer */
     @Value("${mall.log.sensitive-keys:}")
     private String extraSensitiveKeys;
+    /**
+     * 是否把响应体写进日志。搜索/列表这类大响应应关掉：截断只省"写出去的大小"，
+     * 省不掉 toJsonLike 把整棵对象树序列化出来的 CPU 与内存
+     */
+    @Value("${mall.log.log-result:true}")
+    private boolean logResult;
 
     /**
      * 实测：`getRemoteUser()` 在没有容器级认证时恒为 null（T-37），日志里的 ip 字段一直是空的。
@@ -115,7 +121,9 @@ public class WebLogAspect {
         //改前是全量原样落盘 ⇒ 只能在这里过一遍脱敏 + 截断，且必须返回新树（不能就地改响应对象）
         webLog.setParameter(WebLogSanitizer.mask(WebLogSanitizer.toJsonLike(getParameter(method, joinPoint.getArgs())),
                 sensitiveKeys, maxValueChars));
-        webLog.setResult(WebLogSanitizer.mask(WebLogSanitizer.toJsonLike(result), sensitiveKeys, maxValueChars));
+        if (logResult) {
+            webLog.setResult(WebLogSanitizer.mask(WebLogSanitizer.toJsonLike(result), sensitiveKeys, maxValueChars));
+        }
         webLog.setSpendTime((int) (endTime - startTime));
         webLog.setStartTime(startTime);
         webLog.setUri(request.getRequestURI());

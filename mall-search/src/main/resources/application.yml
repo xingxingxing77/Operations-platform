@@ -51,6 +51,11 @@ mall:
   web:
     max-page-size: 100 #列表接口 pageSize 上界，由 mall-common 的 RequestParamGuardInterceptor 统一拦
     max-batch-ids: 200 #?ids= 批量操作单次条数上界
+  log:
+    log-result: false #🔴 搜索响应是整页文档，序列化整棵树不值当；只记入参与耗时
+    trust-forwarded-for: false #打开前必须先给网关配 trusted-proxies（D27）
+    max-value-chars: 1000 #入参里的关键词之类，比 portal 再收一点
+    sensitive-keys: ''
 management:
   endpoints:
     web:

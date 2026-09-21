@@ -89,9 +89,11 @@ execution(public * com.dev.mall.controller.*.*(..))            // mall-admin
 | 落盘点 | `logback-spring.xml` 的 `FILE_DEBUG`（`:20-40`）与 `FILE_ERROR`（`:42-62`）滚动到 `${LOG_FILE_PATH}/{debug,error}/<app>-<date>-<i>.log`；root level 是 **DEBUG**（`:190`、`:211`）。所以「入日志」= 真的写进磁盘，不是只进 stdout |
 | `ip` 字段改前恒空 | 改前取 `request.getRemoteUser()`（容器级认证主体名，本仓是 Sa-Token 应用态鉴权，容器层没有 Principal）→ 现改 `resolveClientIp()`：**默认只信 `getRemoteAddr()`**；`X-Forwarded-For` 只在 `mall.log.trust-forwarded-for=true` 时取第一跳（与 D27 同一条教训：网关没配 `trusted-proxies` 时客户端头原样透传） |
 | 凭据脱敏 | `WebLogSanitizer.mask()` 递归入参与响应，命中敏感键写 `******`；判定 = **精确表 + 子串表**双闸（`password`/`authcode`/`token`/`tokenhead`/`secret*`/`accesskey*`/`sign(ature)`/`credential`… + `userPassword`/`refreshToken` 这类派生命名）。**返回新树**，就地改写会把 token 从响应里抹掉变成业务故障 |
-| 截断 | 字符串值统一截到 `mall.log.max-value-chars`（默认 2000），尾部标 `...(truncated,N)`，防大响应（搜索结果页）撑爆文件 |
+| 截断 | 字符串值统一截到 `mall.log.max-value-chars`（默认 2000），尾部标 `...(truncated,N)`，防大响应（搜索结果页）撑爆文件。**注意**：它只截"写出去的字符串"，**不省序列化的开销** ⇒ 大响应域该关的是下面这条 |
+| 响应体开关 | `mall.log.log-result`（portal/admin 默认 `true`；**mall-search 置 `false`**）⇒ 只记入参与耗时。搜索返回整页文档，`toJsonLike` 要把整棵对象树转出来才谈得上截断，开着不值当（D39） |
 | 非 HTTP 线程守卫 | `RequestContextHolder` 为 null 时直接放行不记（放宽切点后必需：同包还有 `@RabbitListener` 与 `@Scheduled` 类） |
-| `mall-search` **没有这套日志** | 它只扫 `com.dev.mall.search` ⇒ 不实例化 `WebLogAspect`。开不开属日志策略决定，已交用户（`error/2026-09-21-BUG-B6后-未兜底异常与搜索侧无日志.md` §4） |
+| `mall-search` 现在**有**请求日志 | 2026-09-21 D39 起：`MallSearchApplication` 用 `@Import({RequestParamGuardConfig.class, WebLogAspect.class})` 接上（它只扫 `com.dev.mall.search`，不 import 就拿不到 mall-common 的 Bean） |
+| 级别 | `logback-spring.xml` 两处 `<root>`（`:190` logstash 分支、`:211` 本地分支）**已降到 INFO**，但显式保留 `<logger name="com.dev.mall" level="DEBUG"/>` —— 🔴 **MyBatis 的 SQL 日志走 mapper 接口所在包的 logger（`com.dev.mall.mapper.*`）**，只降 root 会连 SQL 一起干掉，那正是排障最需要的东西。临时提级不必重启：`/actuator/loggers/com.dev.mall` POST 改级别（该端点在暴露清单里；它的匿名写权限收掉与否属 B2 移交件） |
 
 **异常兜底现状（T-40 只补了一半，故意的）**：`NotLoginException`→`code:401`、`NotPermissionException`→`code:403` 落在 `mall-portal/config/PortalSaTokenExceptionHandler` 与 `mall-admin/config/AdminSaTokenExceptionHandler`（各 `@Order(0)`，因为 mall-common 的 `GlobalExceptionHandler` 无 `@Order` = LOWEST_PRECEDENCE；sa-token 不在 mall-common 的依赖里，公共 advice 写不了这两个 handler）。
 🔴 **没有给 `Exception` 加 catch-all**：那会把 `NoResourceFoundException`/`HttpRequestMethodNotSupportedException` 一并接成 `HTTP 200 + code:500`，直接推翻 B1 已实测的「dev 端点关闭时 `paySuccess` 返回 HTTP 404」，并让 405/400 失去语义 ⇒ 逐类登记属对外契约决定，已交用户。

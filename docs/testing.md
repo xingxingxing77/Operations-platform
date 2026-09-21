@@ -7,7 +7,7 @@
 
 | 层 | 命令 | 依赖 | 现状 |
 |----|------|------|------|
-| 纯单测（默认） | `mvn -o test` | 无 | **40 条**全绿（`mall-common` 12 + `mall-admin` 2 + `mall-search` 10 + `mall-portal` 16；2026-09-21 BUG-B6 后）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
+| 纯单测（默认） | `mvn -o test` | 无 | **43 条**全绿（`mall-common` 15 + `mall-admin` 2 + `mall-search` 10 + `mall-portal` 16；2026-09-21 D39 后）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
 | 集成测试 | `mvn -o -pl mall-portal -am -Dtest=<类名> -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false test` | Docker + 本地镜像 | T0 已绿 |
 
 ⚠️ 两个命令细节，漏了会白跑一轮：

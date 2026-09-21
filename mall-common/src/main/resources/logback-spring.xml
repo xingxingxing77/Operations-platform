@@ -187,7 +187,7 @@
                 </encoder>
             </appender>
 
-            <root level="DEBUG">
+            <root level="INFO">
                 <appender-ref ref="LOG_STASH_DEBUG"/>
                 <appender-ref ref="LOG_STASH_ERROR"/>
             </root>
@@ -208,7 +208,13 @@
     <logger name="org.hibernate.validator" level="INFO"/>
     <logger name="com.alibaba.nacos.client.naming" level="INFO"/>
 
-    <root level="DEBUG">
+    <!-- 业务与 SQL 日志留在 DEBUG：MyBatis 的 SQL 走 mapper 接口所在包的 logger，
+         root 收到 INFO 后如果不补这一条，排障时就读不到语句了（2026-09-21 日志降噪时的关键耦合）。
+         这里不挂 appender-ref，交给 root 的 CONSOLE/FILE_DEBUG，避免双写 -->
+    <logger name="com.dev.mall" level="DEBUG"/>
+    <logger name="com.dev.mall.common.log.WebLogAspect" level="INFO"/>
+
+    <root level="INFO">
         <appender-ref ref="CONSOLE"/>
         <appender-ref ref="FILE_DEBUG"/>
         <appender-ref ref="FILE_ERROR"/>

@@ -251,6 +251,28 @@
 
 ---
 
+## D39 异常兜底只加「外部依赖失败」一族；搜索开日志但关响应体；root 降到 INFO 但显式保住 SQL
+**用户 2026-09-21 20:2x 三件一起拍 b，并说「按推荐的做」**。三条的共同点是都有一条会咬人的耦合，先记下证据。
+
+**1）异常兜底：只加 `DataAccessResourceFailureException`/`RedisConnectionFailureException`/`ResourceAccessException` 三类。**
+- **为什么不再宽**：加 catch-all 会把 404/405/400 一起接成 `HTTP 200 + code:500`，**直接推翻 B1 已实测的「dev 门控关掉时 `paySuccess` 返回 HTTP 404」**，并让监控/重试/CDN 失去状态码。逐类登记才是可收敛的形状。
+- **为什么这三类值得现在加**（新取证，它改变了 D37 里我对收益的判断）：C 端 `mall-app-web/src/utils/http.ts:98` 是**先判 `statusCode` 是否 2xx、再判 `body.code`**，非 2xx 分支读的是 `res.data.message`，而 Boot 3 默认 `server.error.include-message=never` ⇒ **真 500 时用户只看到「请求错误」，我们也拿不到上下文**。所以转成 body 码不是语义洁癖，是把"出错有原因"这条捞回来。
+- **同时不给 `e.getMessage()`**：那条里是 `jdbc:mysql://…?password=…` 这类信息，正是要防的外泄面（网关侧 B2 同处理）。固定文案「服务暂时不可用，请稍后重试」+ `LOGGER.error` 带全栈。
+- advice 加了 `@Order(100)`，portal/admin 的 SaToken advice 是 `@Order(0)` ⇒ 专用响应仍先匹配，将来加更宽 handler 时不会抢错。
+- **✅ 三条单测**（`GlobalExceptionHandlerTest`）：三类转 `code:500` + 固定文案、断文案里不含 `jdbc`/内网 IP/`password`、**反向断言 `ApiException` 的既有形态没被改坏**。
+
+**2）`mall-search` 开请求日志，但 `mall.log.log-result=false`。**
+它此前一条应用日志都没有（切面在 `com.dev.mall.common.log`，而启动类只扫 `com.dev.mall.search`），现在用 `@Import({RequestParamGuardConfig.class, WebLogAspect.class})` 接上。
+**为什么必须同时能关响应体**：搜索返回整页文档，`WebLogSanitizer.toJsonLike()` 会把**整棵对象树序列化出来**，而 `max-value-chars` 只截断"写出去的字符串"——**省不了序列化本身的 CPU/内存**。所以新增 `log-result` 开关（portal/admin 默认 true 不改行为，搜索侧置 false），代价是搜索侧日志没有"当时返回了什么"这一项，需要时开开关重启即可。
+
+**3）`logback-spring.xml` 两处 `<root level="DEBUG">`（`:190` logstash 分支、`:211` 本地分支）降到 INFO，但显式加 `<logger name="com.dev.mall" level="DEBUG"/>`。**
+- **关键耦合**：MyBatis 的 SQL 日志走的是 **mapper 接口所在包**的 logger（`com.dev.mall.mapper.*`），只降 root 会**顺手把 SQL 日志干掉** —— 而 B1~B3 几轮排障全靠它。所以两条一起改。
+- 本地分支那条 logger **不挂 appender-ref**（交给 root 的 CONSOLE/FILE_DEBUG），否则同一条日志会被双写。
+- 生产取向（root 与 `com.dev.mall` 都 INFO）留到上线前一起切；届时要一并收掉 `loggers` 端点的匿名写权限（B2 移交件）。
+
+
+---
+
 ## 已知未做 / 未验（不是遗漏，是排期与依赖）
 
 | 项 | 状态 | 卡在哪 |
