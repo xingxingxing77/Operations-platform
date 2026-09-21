@@ -105,6 +105,7 @@
 **实测依据**：`UmsMemberCacheServiceImpl.setAuthCode()`（`:50-53`）只有 `redisService.set(key, authCode, REDIS_EXPIRE_AUTH_CODE)`，**无频次限制、无图形验证**；而 `/mall-portal/sso/getAuthCode` 与 `/sso/updatePassword` 都在免登录侧（`UmsMemberController.java:78-91`）→ 任意手机号可被无限次写入并覆盖，既是 Redis 打爆面也是骚扰面，且验证码可被爆破。
 **收紧做法**：手机号维度 60s 一次 + 当日上限；`updatePassword` 加失败次数上限与锁定窗口。dev 的 `auth-code-echo` 保持按 profile 门控，生产不回显。
 **落点**：队列 Q10。
+**✅ 已落地（2026-09-21 BUG-B4，🟡 行为判据未实测）**：上面「收紧做法」四条全部实现（`SecureRandom` + 60s 间隔 + 滚动 24h 上限 + 失败计数作废，另加「校验成功即一次性消费」这一条当时没写的），配置键与 Redis 键形态见 **D34** 与 `docs/architecture.md`；API 契约变更写进 `docs/api/member-order.md` §5。仍然没有图形验证，也仍然没有 IP 维度限频（要先定 `trusted-proxies`，见 D27）。
 
 ## D22 Nacos 发布改为「按范围授权」，不再逐次确认
 **为什么改**：逐次确认会让每一轮改配置都卡住（阶段四～六有大量配置项要落地），而真正的风险不是「发布」这个动作，是**发布带中文注释的内容**与**覆盖既有键**。
@@ -182,6 +183,24 @@
 
 ---
 
+## D33 分页与批量入参的上下界收在 `mall-common` 一处拦截器，不在 29 个 `startPage` 调用点各补
+**为什么**：`T-29`/`T-30` 的面是「所有列表与批量接口」，逐个补会产生两种失败：新接口必然漏（`PageHelper.startPage` 全仓 29 处，`@RequestParam("ids")` 约 14 处），以及同一个约束在 service 与 controller 两处漂移成两套阈值。读码还纠正了任务单的一个前提：`pageNum`/`pageSize` 的 `@RequestParam` **全仓零条缺 `defaultValue`** ⇒ 这里没有拆箱 NPE，只有「无界」这一件事，值得一个单点。
+**落法**：`mall-common/web/RequestParamGuardInterceptor`（`pageSize∈[1,max-page-size]`、`pageNum≥1`、`ids` 按 **token 数** 计）+ `RequestParamGuardConfig` 注册。选拦截器而不是 Filter/AOP 的理由：它要的是「绑定前的原始 query/form 参数」，`getParameterValues` 恰好够用，且不需要每个服务各装一份切面。生效范围由**包扫描**决定：`mall-admin`（启动类在 `com.dev.mall`）与 `mall-portal`（`scanBasePackages="com.dev.mall"`）都吃到，`mall-search` 只扫 `com.dev.mall.search` ⇒ **不吃**。拒绝形态沿用本仓约定：HTTP 200 + body `code:404`（`CommonResult.validateFailed`），且**显式按 UTF-8 写字节**（B2 实测过网关在 GBK 环境下把中文打成乱码）。
+**代价（三条）**：① 后台若要一次操作 >200 条会被拒（含 `product/deleteBatch`、`role/delete` 等），阈值可调（`mall.web.max-batch-ids`）但**默认值是我方代定、用户 18:3x 追认**；② 只看名为 `pageSize`/`pageNum`/`ids` 的参数，将来若有接口叫 `size`/`limit` 需显式扩展；③ 它对 JSON body 里的分页字段无能为力（本仓 `@RequestBody` 收实体的接口不走这两个参数名）⇒ 不是通用防护，只是这一族入参的闸门。
+**推翻条件**：出现「合法需求就是单次上千条」的后台批量（则改成分批/异步任务而非放宽阈值），或决定把网关侧统一限流（Sentinel 参数流）接上取代它。
+
+## D34 并发额度、限领、库存释放三处统一用「带守卫的条件 SQL」收口，并**明确否决两条 DDL**
+**为什么**：B4 里三个问题看起来都需要新机制，实际都能压到一条语句上：
+- `T-24` 下单锁定是绝对值读-改-写 ⇒ 抄秒杀那条**实测有效**的守卫写法（`SeckillDao.xml` 的 `AND stock - lock_stock >= #{count}`），由 InnoDB 行锁串行化。
+- `T-27` 领券限领：上一轮我把它登记成「需给 `sms_coupon_history` 加唯一约束（DDL 待批）」。用户让「按推荐的做」之后重审：**该约束会改坏正常业务** —— `per_limit` 语义是「每人可领 N 张」，`(coupon_id, member_id)` 唯一索引会让 N>1 的券领不到第二张。正确形状是把判定与写入合进一条 `INSERT ... SELECT ... FROM (SELECT COUNT(*) ...) AS quota WHERE perLimit IS NULL OR claimed < perLimit`（派生表绕开 MySQL 同表 insert+select 限制）。
+- `T-24/T-25` 的重复释放：上一轮登记成「需新增释放记录表」。重审后：**订单状态本身就是天然的幂等键** ⇒ `cancelOrder` 的更新改成 `updateByExampleSelective(status=4, id AND status=0 AND delete_status=0)` 条件更新，0 行即不释放；配合 `cancelTimeOutOrder` 的逐单 `expectStatus=0`，两条释放路径现在都在 CAS 之后，且与支付侧 `markPaidById`（早已带 `AND status = 0`）**对称**了。
+**没做的另一半（照实）**：`updateSkuStock`/`releaseSkuStockLock` 的 WHERE **仍无** `stock >= qty` / `lock_stock >= qty` 守卫。故意不加的理由：加了会把「重复释放」从**静默写成负数**变成**静默跳过**，两者都掩盖问题，而调用方已被上面的 CAS 挡住 ⇒ 守卫只剩防御纵深价值，等统一步验用真实读数判它有没有必要。
+**代价**：① 限领判定从 Java 移到 SQL，`add()` 少了一次 `countByExample` 但错误文案变粗（「已经领完或不在领取时间范围内」覆盖三种原因）；② CAS 之后重复取消请求得到的是**静默无操作**而非报错（前端二次点「取消」看不出差别）；③ MySQL 必须是 5.7 语法（`docker-compose-env.yml:4`）⇒ UPSERT 用 `VALUES()`，别抄 8.0.19+ 的行别名。
+**推翻条件**：统一步验若测出「同一订单被释放两次」仍存在（说明还有第三条释放入口），则回到释放记录表方案；若业务确认 `per_limit` 恒为 1，唯一索引可考虑但本仓数据并非如此。
+
+
+---
+
 ## 已知未做 / 未验（不是遗漏，是排期与依赖）
 
 | 项 | 状态 | 卡在哪 |
@@ -191,7 +210,10 @@
 | 评价图片上传 | 未做 | H5 侧无可用上传通道（只有 admin 有 minio 上传） |
 | 「忘记密码」流程 | 后端有接口、无短信通道 | 产品决定是否做 |
 | CORS 生产收敛 | 开发期不动 | `GlobalCorsConfig.java:21-25` 是 `allowedOriginPattern("*") + allowCredentials(true)`，**比字面 `*` + 凭据更该收**；上线前必须换显式白名单（域名清单待运维给）。另：Nacos 侧 gateway 配置是否另有 `globalcors` **尚未核实**（验证时服务停摆，curl 空输出被误记为 0） |
-| 普通下单库存 TOCTOU | 不改 | 见 `database/schema-changes.md` 已知历史问题 |
+| 普通下单库存 TOCTOU | 🟡 **已修未实测**（2026-09-21 BUG-B4 / D34） | `lockStock` 已从「读-改-写绝对值」改成 `lockSkuStock`（`AND stock - lock_stock >= #{count}`，0 行即失败）。**判据没跑过**（本批零服务零容器）→ 并发对照实验在 `plan/automation-queue.md` 统一步验清单 B4 第一行。另一半（`updateSkuStock`/`releaseSkuStockLock` 的 WHERE 守卫）故意没加，理由见 D34 |
+| `PmsProductServiceImpl.update` 无 `@Transactional` | 未做（B4 净新增缺陷的半个修法） | 本批只把 SKU 归属/取值校验提到第一个写操作之前（`validateSkuStockUpdate`），避免「校验失败时八张关系表已被 `deleteByExample` 清空」。加事务会连带影响 `relateAndInsertList` 的反射异常包装，需单独一轮 |
+| 后台是否有「直接改 `lock_stock`」的能力 | 待定（用户口径） | 现在两条路径都不接受调用方提交值：`/sku/update/{pid}` 的 UPSERT 不更新该列，商品更新路径显式 `setLockStock(null)`（锁定库存只归下单/支付/取消链路）。若运维确有「人工纠正锁定数」的需求，应单开一个带审计的端点而不是放开这两条 |
+| `getCurrentMember()` 共享入口未收敛 | 有意不做（B3「别踩⑤」+ B4 自纠回退过一次） | 匿名到达时仍会在 `userDto.getId()` NPE 成裸 500。根因归 `T-40`（兜底缺 `NotLoginException`）与 T-13 暴露面，改法要先有全量回归网（Q5） |
 | 阶段五 搜索 | 检索+高亮**已实测**（D25/D26）；热搜词与防刷**已实测**（D27、`docs/api/search.md` §6，队列 Q3b 已交付） | — |
 | 热搜的**每客户端粒度** | 未做 | 去重桶只能取到网关这一个 IP（见 D27）。要先在 `mall-gateway` 配 `spring.cloud.gateway.trusted-proxies` 让它追加真实跳，再回 `SearchHotwordServiceImpl` 改解析 XFF 最后一跳 |
 | 阶段六 集成测试 | 未开工 | 队列 Q5 |

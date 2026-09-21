@@ -21,7 +21,7 @@
 | [api/comment.md](api/comment.md) | 评价：C 端提交/列表 + 管理端审核 | ⬜ 待补（阶段二已交付，属**补写**） |
 | [api/payment-refund.md](api/payment-refund.md) | 支付回调、落账幂等、退款 | ⬜ 待补（阶段三已交付，属**补写**） |
 | [api/search.md](api/search.md) | ES 检索、高亮、热搜词 | ✅ 检索/分词/高亮 **Q3**、热搜词与防刷 **Q3b**（§6 + D27）均已实测；**前端渲染与双源链路已按 Q4 接通**（见 [frontend/app.md](frontend/app.md) + D28） |
-| [api/member-order.md](api/member-order.md) | 会员订单域：下单/订单/购物车/浏览记录接口的**归属校验落点**、两条 dev 专用端点的开关、促销分摊口径 | ✅ **阶段 0 · BUG-B1 九条按 2026-09-21 真链路实测写**（含 Mongo 载体与 ObjectId 坑） |
+| [api/member-order.md](api/member-order.md) | 会员订单域：下单/订单/购物车/浏览记录接口的**归属校验落点**、两条 dev 专用端点的开关、促销分摊口径、**§5 验证码限频与领券/入参上下界的契约变化** | ✅ **阶段 0 · BUG-B1 九条按 2026-09-21 真链路实测写**（含 Mongo 载体与 ObjectId 坑）；🟡 §5 是 BUG-B4 的**代码证据**，未实测 |
 | [database/schema-changes.md](database/schema-changes.md) | DDL 台账：脚本、执行状态、回滚 | ✅ 已按实测写 |
 | [decisions.md](decisions.md) | 决策台账（ADR）：为什么这么做，代价是什么 | ✅ 已有 32 条（D1–D32 连续）；🆕 **D30** 免付支付/全站超时取消改门控、**D31** 网关权限层与 CORS/actuator 收口、**D32** 秒杀时间窗与余量校准收敛（含「活动额度可被写大」「无 DLX」两条代价） |
 | [backend/auth-satoken.md](backend/auth-satoken.md) | 会员/后台双登录态、网关 filter 七步顺序与权限层**作用域**、token 真实形态与信任边界、鉴权失败响应形态、CORS | ✅ **按 BUG-B2 实测写**（改前/改后读数在 security-review §4） |

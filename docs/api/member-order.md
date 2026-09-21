@@ -69,3 +69,39 @@
   - 除零分支**当前种子数据不可达**（`select ... where price=0` 全仓 0 条 sku；`pms_product_full_reduction` 的 19 条 `full_price=0.00` 只让「选档」恒匹配，不影响除数）→ 这一条只有代码路径证据。
 - 优惠券分摊同族第二处：`OmsPortalOrderServiceImpl.java:696-703`（`calcPerCouponAmount`），总价为 0 时该行分摊取 0 而不是除零。
 - 积分分摊 `:159` **不是**缺陷点：`:154` 的 `integrationAmount==0 → Asserts.fail` 在除法之前，`totalAmount=0` 时根本进不到循环（交接蓝图把它列为第二处是错的，见 `plan/` 交接文件 §3-T-08 的更正）。
+
+## 5. 会员验证码、领券与入参上下界（BUG-B4 带来的契约变化）
+
+🟡 **本节全部只有代码证据，没有跑过黑盒**（B4 按 `deferred-batch-verify` 交付，零服务零容器）。判据清单在 `plan/automation-queue.md` 的「统一步验清单 · B4」。
+
+### 5.1 `GET /sso/getAuthCode?telephone=`（免登录）
+
+| 情形 | 返回（HTTP 200 + body） |
+|---|---|
+| 同一手机号 <60s 内第二次 | `code:500` + `验证码发送过于频繁，请稍后再试` |
+| 滚动 24h 内第 11 次 | `code:500` + `该手机号获取验证码已达当日上限` |
+| `telephone` 为空 | `code:500` + `请输入手机号` |
+| 正常 | `code:200`；是否回显验证码仍由 `mall.member.auth-code-echo` 决定（默认 false，**dev 才 true**） |
+
+- 阈值键：`mall.member.auth-code-send-interval-seconds`(60) / `auth-code-daily-limit`(10) / `auth-code-max-verify-fail`(5)，都有 `@Value` 默认值 ⇒ 不配也跑。
+- Redis 键形态：`mall-dev:ums:authCode:{sendInterval|sendDaily|verifyFail}:<telephone>`（与验证码本体 `mall-dev:ums:authCode:<telephone>` 同前缀不同段）。
+- ⚠️ **「当日」是滚动 24 小时（从第一次发送起算），不是自然日** —— 前端文案若要写「今日」需对齐这个语义。
+
+### 5.2 `POST /sso/register` / `POST /sso/updatePassword` 的验证码语义变了
+
+1. **一次性消费**：校验通过后立即删除该手机号的验证码 ⇒ 同一个码不能用第二次（改前可在 90s 有效期内反复用）。
+2. **失败计数作废**：同一手机号累计错 5 次（窗口 = 验证码 TTL 90s）后该码作废，必须重新取码 ⇒ 前端「重试提交」的循环次数被封顶。
+3. 成功/失败的响应形态不变（仍 `code:500` + `验证码错误`），**没有新增 429/403 分支** ⇒ 前端不需要改，但把「验证码错误」当可无限重试的实现应改成「N 次后引导用户重新获取」。
+
+### 5.3 `POST /coupon/add/{couponId}`（会员主动领券）
+
+- 名额扣减与领取历史写入合并在**一个事务**里，顺序是「先原子扣名额（`count > 0` + 三个时间窗守卫）→ 再按限领额度插历史」，两步任一拿 0 行即整体失败。
+- ⚠️ **文案合并**：改前的「优惠券已经领完了」/「优惠券还没到领取时间」/「您已经领取过该优惠券」三种失败里，前两种现在统一成 **`优惠券已经领完或不在领取时间范围内`**（数据库条件判定，服务端不再区分是哪一个条件失败）。「未到领取时间」在 Java 侧的预检查仍保留原文案，故两条路径都可能命中。
+- 限领（`per_limit`）判定改由 SQL 完成 ⇒ **并发下同一会员不会再领到超出 `per_limit` 张**；`per_limit` 为 NULL 视为不限领（与改前一致）。
+
+### 5.4 分页与批量入参的上下界（一处拦截器，`mall-portal` 与 `mall-admin` 同时生效）
+
+- `pageSize` 不在 `[1,100]`、`pageNum < 1`、`ids` 的 **token 数** > 200 ⇒ `HTTP 200` + `{"code":404,"message":"..."}`（`CommonResult.validateFailed`），`Content-Type` 显式带 `charset=UTF-8`。
+- `ids` 两种形态都算：`ids=1&ids=2` 与 `ids=1,2`（后者 Spring 会绑成多个元素，只数参数个数会被绕过）。
+- 参数**不存在**时不拦（各接口的 `@RequestParam(required=false, defaultValue=...)` 自己决定默认值）；非数字的 `pageSize` 也不由拦截器报错，留给 Spring 绑定。
+- ⚠️ `mall-search` 的接口**不经过**这道拦截器（它只扫自己的包）。

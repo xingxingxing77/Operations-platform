@@ -343,9 +343,14 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         }
         OmsOrder cancelOrder = cancelOrderList.get(0);
         if (cancelOrder != null) {
-            //修改订单状态为取消
-            cancelOrder.setStatus(4);
-            orderMapper.updateByPrimaryKeySelective(cancelOrder);
+            //修改订单状态为取消：做成 status 0→4 的条件更新，用它本身当释放闸门。
+            //并发取消/取消与支付回调同时到达时只有一次能拿到 1 行，其余必须跳过下面的库存/券/积分释放，
+            //这样就不需要额外的「释放记录表」
+            OmsOrder cancelRecord = new OmsOrder();
+            cancelRecord.setStatus(4);
+            if (orderMapper.updateByExampleSelective(cancelRecord, example) == 0) {
+                return;
+            }
             OmsOrderItemExample orderItemExample = new OmsOrderItemExample();
             orderItemExample.createCriteria().andOrderIdEqualTo(orderId);
             List<OmsOrderItem> orderItemList = orderItemMapper.selectByExample(orderItemExample);

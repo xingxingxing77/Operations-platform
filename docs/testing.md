@@ -7,7 +7,7 @@
 
 | 层 | 命令 | 依赖 | 现状 |
 |----|------|------|------|
-| 纯单测（默认） | `mvn -o test` | 无 | **20 条**全绿（mall-search 4 + mall-portal 16）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
+| 纯单测（默认） | `mvn -o test` | 无 | **26 条**全绿（`mall-common` 6 + `mall-search` 4 + `mall-portal` 16；2026-09-21 BUG-B4 后）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
 | 集成测试 | `mvn -o -pl mall-portal -am -Dtest=<类名> -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false test` | Docker + 本地镜像 | T0 已绿 |
 
 ⚠️ 两个命令细节，漏了会白跑一轮：
@@ -105,3 +105,14 @@ portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例�
 | 网关异常不外泄 | 需要制造内部异常（本轮是停 Redis / 塞一个非 JSON 值进规则表） | 测试里用假 `RedisTemplate` 抛 `RedisConnectionFailureException` 更可控；**不要为了测试去停共享容器** |
 
 另记两条实测事实给后人省事：① 后台 token 是 **HS256 JWT**（`{"loginType","loginId","rnStr"}`），但校验仍要服务端会话存在 → 只签一个 JWT 过不了鉴权（实测 401）；② 网关的 401/403 响应体字符集取决于 `file.encoding`（不带 `-Dfile.encoding=UTF-8` 的 Windows 上测 JSON 会踩 GBK）。
+
+## 9. BUG-B4：唯一进了回归网的是入参守卫，其余七条没有（18:2x~18:4x）
+
+B4 是第一批按 `deferred-batch-verify` 交付的批次（**零服务零容器**，门禁只到编译 + 纯单测），所以它的「已固化」范围天生窄：
+
+| 已进回归网（6 条，`mall-common` 首个测试类） | 未进（其余七条全部） |
+|---|---|
+| `RequestParamGuardInterceptorTest`：正常分页放行 / `pageSize` 越界返回 `code:404` 且 `Content-Type` 带 UTF-8 / `pageNum<1` 被拒 / **逗号拼串 `ids` 按 token 计数** / 重复参数 `ids` 计数 / 非数字 `pageSize` 交回 Spring 绑定 | `lockSkuStock` 与 `decreaseCount` 的**守卫 SQL**（要真 MySQL；`AND stock - lock_stock >= #{count}` 是本轮唯一有实测样板的写法，样板本身在秒杀侧也没进单测）；`updateOrderStatus` 的 `expectStatus` 与「0 行不释放」；`cancelOrder` 的状态 CAS；验证码三个计数键与一次性消费（要 Redis）；`INSERT ... SELECT ... FROM (SELECT COUNT(*) ...) AS quota` 的限领原子性；本轮新改的全部判空点 |
+
+**为什么没顺手补**：这几条的判定全在 SQL 条件与 Redis/事务时序上，用 Mockito 假 `RedisService` 只能断到「调了哪个方法」，断不到「守卫是否真的挡住」——那种断言写出来是**给自己看的绿**，与统一步验要的真实读数冲突。统一步验清单（`plan/automation-queue.md`）已把每条的夹具、命令、预期形态写好。
+**并发类判据的位置**：两个会员同时下单/同时领券这类断言**不该进单测**（本机 16GB、且共享 MySQL 上做并发会互相污染），留在统一步验用 curl 并发 + SQL 读数做，Q5 再考虑 Testcontainers。

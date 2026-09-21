@@ -59,30 +59,17 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
         if(coupon.getEnableTime()!=null && now.before(coupon.getEnableTime())){
             Asserts.fail("优惠券还没到领取时间");
         }
-        //判断用户领取的优惠券数量是否超过限制
-        SmsCouponHistoryExample couponHistoryExample = new SmsCouponHistoryExample();
-        couponHistoryExample.createCriteria().andCouponIdEqualTo(couponId).andMemberIdEqualTo(currentMember.getId());
-        long count = couponHistoryMapper.countByExample(couponHistoryExample);
-        Integer perLimit = coupon.getPerLimit();
-        if(perLimit!=null && count>=perLimit){
-            Asserts.fail("您已经领取过该优惠券");
-        }
+        //限领张数不在这里查：countByExample 判的是同请求快照，并发下两人都能查到 0 张，
+        //真正的闸门是下面那条 INSERT ... SELECT（见 insertHistoryIfQuotaLeft）
         //名额由数据库原子扣减：上面的 count 检查在并发下只是参考，0 行即被别人抢走
         if (couponDao.decreaseCount(couponId) == 0) {
             Asserts.fail("优惠券已经领完或不在领取时间范围内");
         }
-        //生成领取优惠券历史
-        SmsCouponHistory couponHistory = new SmsCouponHistory();
-        couponHistory.setCouponId(couponId);
-        couponHistory.setCouponCode(generateCouponCode(currentMember.getId()));
-        couponHistory.setCreateTime(now);
-        couponHistory.setMemberId(currentMember.getId());
-        couponHistory.setMemberNickname(currentMember.getNickname());
-        //主动领取
-        couponHistory.setGetType(1);
-        //未使用
-        couponHistory.setUseStatus(0);
-        couponHistoryMapper.insert(couponHistory);
+        //限领张数与领取记录在同一条 INSERT ... SELECT 里完成，避免「两人并发各查到 count=0 而都领到」
+        if (couponDao.insertHistoryIfQuotaLeft(couponId, currentMember.getId(),
+                generateCouponCode(currentMember.getId()), currentMember.getNickname(), coupon.getPerLimit()) == 0) {
+            Asserts.fail("您已经领取过该优惠券");
+        }
     }
 
     /**

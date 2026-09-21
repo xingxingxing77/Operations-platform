@@ -13,4 +13,18 @@
           AND (start_time IS NULL OR start_time &lt;= NOW())
           AND (end_time IS NULL OR end_time > NOW())
     </update>
+
+    <!-- 限领判定与写入合到一条语句：派生表 quota 让 MySQL 允许在同一条 INSERT 里
+         统计同一张表（否则报 You can't specify target table），从而不需要给
+         (coupon_id, member_id) 加唯一约束——那个约束会让 perLimit>1 的券领不到第二张 -->
+    <insert id="insertHistoryIfQuotaLeft">
+        INSERT INTO sms_coupon_history
+            (coupon_id, member_id, coupon_code, member_nickname, get_type, use_status, create_time)
+        SELECT #{couponId}, #{memberId}, #{couponCode}, #{memberNickname}, 1, 0, NOW()
+        FROM (SELECT COUNT(*) AS claimed
+              FROM sms_coupon_history
+              WHERE coupon_id = #{couponId} AND member_id = #{memberId}) AS quota
+        WHERE #{perLimit} IS NULL
+           OR quota.claimed &lt; #{perLimit}
+    </insert>
 </mapper>
