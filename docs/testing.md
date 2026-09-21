@@ -1,6 +1,6 @@
 # 测试门禁与回归网（阶段六）
 
-> 状态：**T0 容器冒烟门禁已跑通**（2026-09-20 20:13，`ContainerSmokeIT` 4/4 全绿，32.26s）；B6 MockMvc 链路、秒杀并发 A~H、支付回调幂等**尚未开始**。
+> 状态：**T0 容器冒烟门禁已跑通**（2026-09-20 20:13，`ContainerSmokeIT` 4/4 全绿，32.26s）；**Q5-a 已把守卫 SQL 与 `@Transactional` 回滚语义收进网**（2026-09-22 00:43~00:5x，10 条，命令级连跑 3 次全绿，见 §12）；B6 MockMvc 链路、秒杀并发 A~H、支付回调幂等**尚未开始**。
 > 位置：`mall-portal/src/test/java/com/dev/mall/portal/it/`，夹具脚本直接用仓库里的 `document/sql/*.sql`，**不复制一份进 test resources**。
 
 ## 1. 两层门禁的划分（默认命令必须还能离线裸跑）
@@ -8,11 +8,12 @@
 | 层 | 命令 | 依赖 | 现状 |
 |----|------|------|------|
 | 纯单测（默认） | `mvn -o test` | 无 | **43 条**全绿（`mall-common` 15 + `mall-admin` 2 + `mall-search` 10 + `mall-portal` 16；2026-09-21 D39 后）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
-| 集成测试 | `mvn -o -pl mall-portal -am -Dtest=<类名> -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false test` | Docker + 本地镜像 | T0 已绿 |
+| 集成测试 | `mvn -o -pl mall-portal -am -Dtest=<类名> -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false test` | Docker + 本地镜像 | T0 已绿；**Q5-a 的 10 条守卫/事务用例已绿（2026-09-22，连跑 3 次，单轮 30~35s）**，见 §12 |
 
 ⚠️ 两个命令细节，漏了会白跑一轮：
 - **`-Dtest.excludedGroups=` 必须显式清空**，否则打了 `@Tag("integration")` 的用例被静默过滤，表现为 `Tests run: 0` 而不是失败。
 - **`-am` 会带上 mall-common/mall-mbg**，那里没有同名测试 → 必须加 `-Dsurefire.failIfNoSpecifiedTests=false`，否则在 mall-common 就 `BUILD FAILURE`（实测踩过）。
+- 🔴 **`PortalProductDaoTests` 不是 Q5 可复用的底子**（2026-09-22 实测，交接文件那句已按实况改正）：它是裸 `@SpringBootTest`（`PortalProductDaoTests.java:17-18`，没有任何 properties），数据源要靠 Nacos 下发的 `mall-portal-dev.yaml` 才拼得出来 ⇒ 在「只起 Docker 引擎、不起业务 JVM、**不得把测试实例注册进共享 Nacos**」的口径下它起不来。Q5 的用例一律自带上下文，见 §12。
 
 ## 2. 镜像与构件：为什么只能用标准短名
 
@@ -68,6 +69,8 @@ portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例�
 
 ## 5. 尚未落地（下一步按队列顺序，不许改序）
 
+✅ **2026-09-22 先插一条改序完成的事**：用户点名要收的 §9「未进回归网」主体（守卫 SQL + `@Transactional` 回滚）**已进网**，命令与判据形状见 §12。下面三条顺序不变，仍然不许改。
+
 1. **B6**：Controller→Service 的 MockMvc 链路用例（`401` / 参数非法 / `SUCCESS` / `429` 各一条）。这一层才第一次真正让 portal 上下文对着容器起来，届时要在测试 profile 里处理：`spring.rabbitmq.virtual-host=/`、`spring.cloud.nacos.discovery.enabled=false`（**不能把测试实例注册进共享 Nacos**）、`redis.database` 换成测试专用命名空间、`seckill.order-overtime-ms` 缩到 1.5s、hikari 32、listener concurrency 4~8，以及**把三个 `@Scheduled` 扫描间隔推到不会干扰断言的量级**（`fixedDelay` 首次执行在启动后就会发生，光调大间隔挡不住第一次）。
 2. `SeckillConcurrencyIT` 用例 A~H，**连续 3 次全绿**才算过。
 3. `PaymentCallbackIT`（同一回调两次只扣一次库存）。
@@ -117,6 +120,7 @@ B4 是第一批按 `deferred-batch-verify` 交付的批次（**零服务零容�
 **为什么没顺手补**：这几条的判定全在 SQL 条件与 Redis/事务时序上，用 Mockito 假 `RedisService` 只能断到「调了哪个方法」，断不到「守卫是否真的挡住」——那种断言写出来是**给自己看的绿**，与统一步验要的真实读数冲突。统一步验清单（`plan/automation-queue.md`）已把每条的夹具、命令、预期形态写好。
 **并发类判据的位置**：两个会员同时下单/同时领券这类断言**不该进单测**（本机 16GB、且共享 MySQL 上做并发会互相污染），留在统一步验用 curl 并发 + SQL 读数做，Q5 再考虑 Testcontainers。
 > ✅ **2026-09-21 23:1x 追加（统一步验第二轮的读数状态）**：`decreaseCount`（`count>0` + 三时间窗）与 `insertHistoryIfQuotaLeft`（派生表 `claimed < per_limit`）两条守卫 SQL **已有真 MySQL + 真并发的黑盒读数**（三次连跑全绿、`count 10→9` 证明失败方扣减被 `@Transactional` 回滚撤销），取证在 `logs/2026-09-21-统一步验-领券原子性与T40直连.md` §2.4。但**它们仍不在回归网里** —— 上面「未进」那一栏的结论不变，这六条 JVM 内断言仍是 B4 唯一的自动化覆盖。
+> ✅ **2026-09-22 Q5-a 翻面（上一句里「仍不在回归网里」到期作废）**：`decreaseCount` 与 `insertHistoryIfQuotaLeft` 两条守卫 SQL、`@Transactional` 回滚语义、`lockSkuStock` 的剩余库存守卫、`updateOrderStatus` 的 `expectStatus` 条件，现在都有真 MySQL（Testcontainers）断言兜着 —— `CouponGuardIT` 6 条 + `OrderStockGuardIT` 4 条，见 §12。**仍不在网里**：验证码三个计数键与一次性消费（要 Redis）、`T-24附带` 的无守卫释放/扣减（未修，**故意不测成「期望写出负数」**）、以及本轮新改的其余判空点。
 
 ## 10. BUG-B5 新增的 8 条判据（2026-09-21 18:5x，全在 JVM 内，不碰 ES/Redis/MinIO）
 
@@ -144,3 +148,32 @@ B4 是第一批按 `deferred-batch-verify` 交付的批次（**零服务零容�
 
 **局限要说清**：以上证明的是「脱敏函数正确」，**不证明**「日志文件里真的没有凭据」—— 后者要在统一步验里对真文件 grep（清单 B6 第一条）。别拿单测绿了当"凭据不落盘已交付"。
 **`T-37` 的断言强度**：`assertNull(request.getRemoteUser())` 是在 `MockHttpServletRequest` 上断的，真容器（Tomcat 无 Principal）下的形态仍需统一步验从实际日志行确认。
+
+## 12. Q5-a：守卫 SQL 与事务回滚进网（2026-09-22，10 条，命令级连跑 3 次全绿）
+
+四个新文件全在 `mall-portal/src/test/java/com/dev/mall/portal/it/`，**零生产代码改动**：
+
+| 文件 | 职责 | 为什么是这个形状 |
+|---|---|---|
+| `MallMysqlContainer` | JVM 内**单例** `mysql:8.0` + 四份仓库 SQL 灌一次 + 表数≠**78** 即失败 | 单例 = 同一次 mvn 里多个 IT 类共用一台库（16GB 硬约束）；整脚本一次发出 + 排空多结果集（§3.2 那条：按 `;` 切会切断含分号的中文商品描述）；**夹具与回读一律走裸 JDBC**，断言不经过被测的 MyBatis 映射 |
+| `GuardSqlTestConfig` | 最小 Spring 上下文：Hikari **32** + 生产同款 mapper 扫描面（`MyBatisConfig.java:12`）与 `mapper-locations`（`application.yml:54-57`）+ `@EnableTransactionManagement(proxyTargetClass=true)` | 不起 `MallPortalApplication` ⇒ nacos/Redis 会话/RabbitMQ/sa-token 全不在网里，而**守卫 SQL、真映射、真事务代理**三样是真的。`proxyTargetClass=true` 与 Boot 默认一致，让「注解写在实现类方法上是否生效」本身成为被测对象（B1 的 T-04 修法就是这个口径）。唯一替身是 `UmsMemberService.getCurrentMember()`：按 ThreadLocal 给身份，走的是 §5 早定档的「直调 Service 并显式传 memberId」 |
+| `CouponGuardIT`（6 条） | `T-27` + `T-27附带` | 见下表 |
+| `OrderStockGuardIT`（4 条） | `T-24` + `T-25` + 支付侧库存口径 | 断言落在 DAO 而不是 `generateOrder`：守卫在 SQL 里（`PortalOrderDao.xml:71-76`），走整条下单链路要把购物车/促销/订单落库/MQ 全拖进来 = 步骤 2 的活 |
+
+每条判据的实测形状（`mvn -o -pl mall-portal test -Dtest=CouponGuardIT,OrderStockGuardIT -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false`，3 次都是 10/10；两个并发用例内部各再连跑 3 轮 ⇒ 并发场景共 9 次）：
+
+| 用例 | 钉住的行为 | 阳性对照在哪 |
+|---|---|---|
+| `decreaseCountOnlyPassesCouponsWithinAllFourGates` | `count>0` + enable/start/end 三窗；被挡下的券余额不被改动 | 末尾一条同形状窗口内券 `decreaseCount` 返回 1、`count` 5→4 |
+| `decreaseCountTreatsNullReceiveCountAsZero` | `receive_count` 是 `COALESCE(...,0)+1`，NULL 不是写回 NULL | 该档自身即反例档（写成 `receive_count+1` 就会得 NULL） |
+| `insertHistoryIfQuotaLeftEnforcesPerLimitPerMember` | `per_limit`=1/2/NULL 三档的限领判定 | `per_limit=1` 拒第二次之后**换会员仍放行**（否则 WHERE 变成全局判定 = 限领改成了限量）；NULL 档三次都放行 |
+| `concurrentClaimsNeverOversellTheLastCoupon` | `count=1` 两会员并发各领 1 张 → 恰好 1 成功、`count` 落 0 **不为负**、`receive_count`=1、history 1 行 | 同测试内成功方必须存在（`successCount==1`），否则「两边都失败」也会得到 count=0 的假绿 |
+| `failedClaimRollsBackItsOwnQuotaDecrement` | `count=10/per_limit=1` 同一会员并发两次 `add()` → 1 成功，**最终 `count=9` 而非 8** | 失败文案必须恰为「您已经领取过该优惠券」：若是「已经领完」就说明扣减根本没发生、这条回滚断言会变假绿。再配 `unlimitedCouponAllowsTwoSequentialClaims...`（两次都提交的顺序两领实测 `count` 10→**8**）⇒ 9 只可能来自回滚 |
+| `lockSkuStockNeverLetsConcurrentOrdersOversell` | `stock=5/lock=0` 上 20 线程各锁 1 件 → 恰好 5 行返回 1、`stock` 不动、`lock_stock=5`、夹具段无负数 | 「20 个线程都要有返回」+「行数总和恰等于 5」（防线程被吞造成假绿） |
+| `lockSkuStockGuardComparesRemainingStockInclusively` | 守卫是 `>=` 不是 `>`：剩 3 买 3 放行；剩 3 买 4 零行且**不留部分扣减** | 同一行先放行一次（1 行）再拒一次，两档都在 |
+| `updateSkuStockDeductsStockAndReleasesLockOnPayment` | 「下单只加 `lock_stock`、支付才扣 `stock`」的口径（`stock` 10→8、`lock_stock` 3→1） | 同一条语句里两个 CASE 各自可核对 |
+| `updateOrderStatusOnlyRewritesWhenExpectedStatusMatches` | `expectStatus` CAS：首次 0→1 一行、**重复回调 0 行**、已付单不被超时取消覆盖、不存在的 id 0 行 | `expectStatus=null` 无条件改（后台批量用的这一档）必须仍 1 行 |
+| `unlimitedCouponAllowsTwoSequentialClaimsBySameMember` | `per_limit=NULL` = 不限领，同一个人顺序两领都要成功（测成拒就是改错） | 上一条的对照 |
+
+**三条边界照实记**：① `releaseSkuStockLock` / `updateSkuStock` 的「无 WHERE 守卫」**故意没测** —— 那是 B4 有意未改的 `T-24附带`（释放有两个入口，加守卫会把「重复释放静默写负」变成「静默跳过」，须与 `paymentIdempotentGuard` 一起设计），把它断成「期望写出负数」等于把缺陷固化成需求；② 秒杀侧 `lockSeckillStock` 未进网（步骤 3，`@MapperScan` 那时要加 `com.dev.mall.portal.seckill`）；③ 单例容器是 **JVM 内**粒度，将来若给 surefire 开并行执行，`negativeLockRows()` 这类「按 id 段统计全表」的断言要改成按类前缀隔离（见 `error/2026-09-22-Q5a轮-等用户口径的两项与测试底座起点.md` §3②）。
+**默认门禁不受影响**：两条 `mvn -o test` 都仍是 **43 条**（新用例带 `@Tag("integration")`，`pom.xml:34` → surefire `:339` 生效）。**回收判据**：`docker ps -a --format '{{.Names}}' | grep -ciE "ryuk|testcontainers"` 跑完实测 **0**。
