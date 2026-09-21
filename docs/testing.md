@@ -116,6 +116,7 @@ B4 是第一批按 `deferred-batch-verify` 交付的批次（**零服务零容�
 
 **为什么没顺手补**：这几条的判定全在 SQL 条件与 Redis/事务时序上，用 Mockito 假 `RedisService` 只能断到「调了哪个方法」，断不到「守卫是否真的挡住」——那种断言写出来是**给自己看的绿**，与统一步验要的真实读数冲突。统一步验清单（`plan/automation-queue.md`）已把每条的夹具、命令、预期形态写好。
 **并发类判据的位置**：两个会员同时下单/同时领券这类断言**不该进单测**（本机 16GB、且共享 MySQL 上做并发会互相污染），留在统一步验用 curl 并发 + SQL 读数做，Q5 再考虑 Testcontainers。
+> ✅ **2026-09-21 23:1x 追加（统一步验第二轮的读数状态）**：`decreaseCount`（`count>0` + 三时间窗）与 `insertHistoryIfQuotaLeft`（派生表 `claimed < per_limit`）两条守卫 SQL **已有真 MySQL + 真并发的黑盒读数**（三次连跑全绿、`count 10→9` 证明失败方扣减被 `@Transactional` 回滚撤销），取证在 `logs/2026-09-21-统一步验-领券原子性与T40直连.md` §2.4。但**它们仍不在回归网里** —— 上面「未进」那一栏的结论不变，这六条 JVM 内断言仍是 B4 唯一的自动化覆盖。
 
 ## 10. BUG-B5 新增的 8 条判据（2026-09-21 18:5x，全在 JVM 内，不碰 ES/Redis/MinIO）
 
