@@ -257,6 +257,7 @@ B4 是第一批按 `deferred-batch-verify` 交付的批次（**零服务零容�
 **两条给下一轮省时间的实测约束**：
 
 1. 🔴 **「换号段」不等于隔离**：`SeckillGuardIT` 的收尾断言是号段级全局（`SELECT COUNT(*) FROM pms_sku_stock WHERE id >= 980000` 必须为 0），99 万段也在里面 ⇒ 新增 IT 类**必须自带 `@AfterEach` 逐表删除**（实测不删会让它那 8 条因新类残留全红）。别去放宽那条守卫——它是防自己污染 `countOccupied` 的。
-2. 🔴 **服务级真并发要先解决「测试线程里的会员态」**：`grab` 的 `getItem(addressId)` → `getCurrentMember()` → `StpMemberUtil.getSession()` 依赖请求上下文；「把 memberId 显式传进 Service」只覆盖 `grab` 自己的参数，覆盖不到地址查询。方案见 `error/2026-09-22-Q5d轮-跨零点次日段与测试会员态.md` §2。
+2. 🔴 **服务级真并发要先解决「测试线程里的会员态」**：`grab` 的 `getItem(addressId)` → `getCurrentMember()` → `StpMemberUtil.getSession()` 依赖请求上下文；「把 memberId 显式传进 Service」只覆盖 `grab` 自己的参数，覆盖不到地址查询。
+   🔴 **03:0x 实测推翻了我自己写在上一版里的解法**：`RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()))` + `StpMemberUtil.login()` 直接抛 `SaTokenContextException: SaTokenContext 上下文尚未初始化`（栈：`StpLogic.login:464 → setTokenValueToStorage:224 → SaHolder.getStorage → SaTokenContextForThreadLocalStaff.getModelBox:73`）—— 本项目 sa-token 装的是 **`SaTokenContextForThreadLocal`**，它的上下文由 web 过滤器建立，**`RequestContextHolder` 不是它的上下文来源**。⇒ 唯一没被证伪的路径是**让请求真走一遍 `DispatcherServlet`**（`@AutoConfigureMockMvc` 的 `perform()` 会初始化 sa-token 上下文），即 A/B/E 改写成「每线程一次 MockMvc 打 `/seckill/pass` + `/seckill/grab`」，口令用 `document/sql/mall.sql:2740` 那枚种子 BCrypt 串。取证 `error/2026-09-22-Q5e轮-sa-token上下文不是RequestContextHolder.md`。
 
 **读数**：`SeckillConcurrencyIT` 8/8 **连跑 3 次**（02:22 / 02:26 / 02:26）；五类合并一趟 `Tests run: 35, Failures: 0, Errors: 0`；`mvn -o test` 逐模块 **15/2/10/16 = 43**、BUILD SUCCESS、IT 类零出现；`ryuk|testcontainers` 残留 0（隔 20s 再数）。**本轮零生产代码改动**，取证 `logs/2026-09-22-Q5集成测试-服务级门禁与跨零点现状.md`。
