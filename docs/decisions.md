@@ -232,6 +232,25 @@
 
 ---
 
+## D38 JWT 签名密钥外置到 Nacos/环境变量：三处必须同步、双密钥灰度**不支持**，所以走"低峰一次性轮换"
+**用户 2026-09-21 19:4x 拍板 b**：「企业级安全基线：硬编码密钥 = 高危漏洞，无论当前是否可被直接利用；JWT 密钥是皇冠密钥，一旦泄露无法靠改密码止损」。同时**明确不选 c（清 git 历史）**，理由与我一致：强推破坏所有本地仓库与 CI 缓存，且已泄露的密钥可能早被镜像/爬虫抓走，**作废比删除有效**。
+
+**取证出来的两条硬约束（都影响方案能不能照原样落地）**：
+1. 🔴 **这把密钥被三个服务共用**，改就必须三处一起改：`mall-admin/.../application.yml:115`、`mall-portal/.../application.yml:149`，以及 **`mall-gateway`** —— 网关在 `com.dev.mall.util.StpMemberUtil:47` 也装了 `StpLogicJwtForSimple`，`SaTokenConfig.java:61` 用它 `checkLogin()`，**但网关仓库 yml 里没有 `jwt-secret-key`** ⇒ 它的密钥只能来自 Nacos 的 mall-gateway 配置。**三处不一致 = 网关与服务互相验不过签名 = 全站 401**，所以轮换前必须先只读核对 Nacos 上三份配置的现状。
+2. 🔴 **sa-token 1.42.0 不支持双密钥并行验签**（读 `sa-token-jwt-1.42.0-sources.jar` 实证：`StpLogicJwtForSimple.jwtSecretKey()` 只取 `getConfigOrGlobal().getJwtSecretKey()` 这**一个**字符串，为空则 `SaJwtException("请配置jwt秘钥")`；`createTokenValue`/`getExtra` 全走它）⇒ 「新密钥 + 旧密钥双验证跑 24 小时」这条**要么自写一个 StpLogic 子类覆盖签名/验签为"先新后旧"（约几十行 + 一个开关），要么放弃**。本仓建议**放弃双密钥**，改按用户自己列的另两条：低峰期执行 + **主动清会话**（`StpUtil.logoutByLoginId` 或清 Redis `satoken*` 键），因为反正一次轮换就把旧 token 全作废，双密钥窗口的收益远小于多出来的复杂度。
+3. 顺带确认：yml 里写的是 `token-style: uuid`，但两服务都装了 JWT Simple 的 StpLogic ⇒ **实际签发的是 HS256 JWT**（B2 实测：本地用仓库常量算出的签名与服务端字节级一致）。**别被 `token-style` 那行误导成"密钥没用"**。
+
+**Nacos 侧的加密与权限（用户要点第 1 条）现实约束**：Nacos OSS 版**没有内置配置加密**，`KMS` 属云厂商托管版；要靠 Jasypt 就得引 `jasypt-spring-boot-starter` 并解决"**主密钥从哪来**"（仍是环境变量/KMS，问题只是上移一层）。所以本机的落地形状是：**真值只在 Nacos（Nacos 自身要开鉴权 + 审计），仓库里永远只留 `${SA_TOKEN_JWT_SECRET}` 占位符**。Nacos 的 `nacos.core.auth.enabled` 与只读账号隔离属运维项，本机现状未核实 ⇒ 记在待办里。
+
+**防再次提交（已做）**：`document/sh/secret-scan.sh` + `.git/hooks/pre-commit`（只扫会被运行时读到的 `yml/properties/java/xml/sh/ts/js`，**不扫 docs/logs/error**，否则等于惩罚写取证记录）。已两轮实测：全仓扫出**恰好那两行**（阳性对照）；植入假密钥后 `git commit` 被拦且没有产生提交。误报修过一次（`ACCESS_KEY_SECRET` 判据最初会命中 `OssConfig` 的**字段名**，改成必须跟字面量赋值）。应急放行 `QODER_SECRET_SCAN_SKIP=1`，用了就要在 `logs/` 写原因。CI 侧扫描（truffleHog/gitleaks）**待接入**：本仓库当前没有任何 `.github/workflows`，且 GitHub 443 间歇不通。
+
+**执行顺序（不能在无 Nacos 的会话里做）**：起 Nacos → 现场 `openssl rand -base64 64` 生成（**不落任何文件、不进对话记录**，直接写进 Nacos）→ 三处 dataId 同步该键 → 仓库 yml 改占位符（**无默认值**，让它 fail-loud 而不是回落到某个常量）→ 低峰重启三服务 → 判据：新登录可用、**旧 token 一律 401** → 全员重新登录公告。⚠️ 反序就是全站宕机：yml 先改而 Nacos 没配 ⇒ `jwtSecretKey()` 直接抛异常，登录接口 500。
+
+**90 天轮换 / 变更审计 / 提前公告**属运维日历与流程，代码侧无需改动，已登记为运维项。
+
+
+---
+
 ## 已知未做 / 未验（不是遗漏，是排期与依赖）
 
 | 项 | 状态 | 卡在哪 |

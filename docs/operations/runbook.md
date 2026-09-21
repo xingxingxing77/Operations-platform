@@ -165,7 +165,23 @@ netstat -ano -p tcp | grep -cE ":6380|:3307|:8201|:8085"     # 期望 0
 2. Docker Desktop 起不来 / 引擎轮询超时 → 记录 `docker version` 原始报错；
 3. 健康门禁任一条不过 → 记录命令与输出，不要"绕过验证继续改代码"。
 
-## 6. 相关
+## 6. JWT 签名密钥轮换窗口（🟡 已拍板未执行，2026-09-21 19:4x；细则与取证见 `docs/decisions.md` **D38**）
+
+**为什么必须是一个"窗口"而不是随手一次改动**：这把密钥有**三个使用方**（admin yml、portal yml、Nacos 里的 mall-gateway 配置），不同步＝网关与服务互相验不过签名＝**全站 401**。且仓库 yml 一旦改成无默认值的占位符，**Nacos 没配好就起服务 = 登录接口直接抛「请配置jwt秘钥」**。
+
+顺序（每步都要留读数，别跳步）：
+1. 起 Nacos（§1 的容器段），**只读核对**三处现状：`mall-gateway.yml`、`mall-admin.yml`、`mall-portal.yml` 里 `sa-token.jwt-secret-key` 各自是什么、以谁为准。
+2. 生成真值：`openssl rand -base64 64`。**只写进 Nacos，不落任何文件、不贴进对话/日志/提交信息**。
+3. 按 D22 四条硬条件发布三个 dataId（一次一个、diff 原文写进 `logs/`、纯 ASCII、记下历史版本号）。
+4. 仓库侧把 `mall-admin/.../application.yml:115`、`mall-portal/.../application.yml:149` 改成 `jwt-secret-key: ${SA_TOKEN_JWT_SECRET}`（**不给默认值**，宁可 fail-loud）。
+5. 低峰重启 gateway → admin → portal（B4/B6 改过 mall-common，本轮顺带满足"`install` 后重启全部下游"）。
+6. 判据：① 新登录成功；② **轮换前拿到的旧 token 一律 `code:401`**；③ 经网关访问 `/mall-portal/**` 与 `/mall-admin/**` 都能过（证明三处一致）。
+7. 主动清会话（不等自然过期）：清 Redis 的 `satoken*` 键（键前缀实测口径见 §1），并提前公告需重新登录。
+8. 回退：任一判据不过 → Nacos 回退到第 3 步记下的历史版本号，重启三服务，再排查。
+
+**已装好的防回归**：`document/sh/secret-scan.sh`（pre-commit，只扫代码/配置，不扫 docs/logs/error），应急放行 `QODER_SECRET_SCAN_SKIP=1` 后必须在 `logs/` 写原因。CI 侧扫描待接（本仓目前无 `.github/workflows`，且 GitHub 443 间歇不通）。
+
+## 7. 相关
 
 - 决策：`docs/decisions.md` D27（热搜 IP 口径）、D28（搜索双源）、D29（高亮可辨性用颜色）
 - 测试门禁与镜像 tag 约束：`docs/testing.md`

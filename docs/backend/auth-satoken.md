@@ -37,6 +37,7 @@
 
 - 后台 token 实测是 **HS256 JWT**：header `{"typ":"JWT","alg":"HS256"}`，payload `{"loginType":"login","loginId":1,"rnStr":"…"}` —— 尽管 `application.yml` 里 `token-style: uuid`。
 - 签名密钥是仓库常量 `sa-token.jwt-secret-key: sa-secret-key123`（`mall-admin/.../application.yml:115`、`mall-portal/.../application.yml:149`）：**用它在本地算出的签名与服务端签发的 token 字节级一致**。
+  ⚠️ **2026-09-21 19:4x 状态更新（未执行，已拍板）**：该常量已判为「硬编码高危凭据」，用户批准**外置到 Nacos/环境变量**（`docs/decisions.md` **D38**）。两条必读事实：① **这把密钥有三处使用方** —— admin yml、portal yml，以及 **mall-gateway**（它在 `com.dev.mall.util.StpMemberUtil:47` 同样装了 `StpLogicJwtForSimple`，`SaTokenConfig.java:61` 用它 `checkLogin()`，但网关仓库 yml 里没有这个键 ⇒ 真值来自 Nacos）；**三处不同步 = 全站 401**。② **sa-token 1.42.0 不支持双密钥并行验签**（源码里 `jwtSecretKey()` 只读单个配置值），所以"双跑 24 小时"这条不成立，改走"低峰 + 主动清 Redis 会话"。轮换步骤在 `docs/operations/runbook.md` §6。
 - 🔴 但**持有密钥不等于能冒充身份**（三种做法实测全 `code:401`）：新签一个 `loginId=1` 的 token / 把已有 token 的 `loginId` 改 999 重签 / 去掉 `rnStr` —— 都要求服务端存在对应会话。所以密钥明文入仓是**必须换但不紧急**的问题（`decisions.md` T-15 行）；轮换与清 git 历史属不可逆动作，需用户授权。
 
 ## 4. 鉴权失败长什么样（判据必读）
