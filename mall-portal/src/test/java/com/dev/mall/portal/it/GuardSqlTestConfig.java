@@ -7,7 +7,6 @@ import com.dev.mall.portal.service.impl.UmsMemberCouponServiceImpl;
 import org.mybatis.spring.annotation.MapperScan;
 import org.mockito.Mockito;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -36,10 +35,17 @@ import javax.sql.DataSource;
  * 测试线程没有请求上下文（docs/testing.md §5 定的就是「直调 Service 并显式传 memberId」这条路），
  * 所以这里按线程给身份；<b>领券的两道闸门（{@code decreaseCount} 守卫与 {@code @Transactional} 回滚）全是真的</b>。
  *
+/**
+ * 🔴 **刻意不写 `@Configuration`**：本类在 `com.dev.mall.portal.it` 包下，而 {@code MallPortalApplication} 的
+ * {@code scanBasePackages = "com.dev.mall"} 连 target/test-classes 一起扫 ⇒ 带上 `@Configuration`（它是 `@Component`
+ * 的派生注解）就会让这份测试配置被**生产上下文**吃进去，`@SpringBootTest` 起 portal 时撞上
+ * 「No qualifying bean of type UmsMemberService: found 2: umsMemberServiceImpl, umsMemberService」
+ * （实测：`PortalHttpChainIT` 第一次就是这么死的）。`@SpringJUnitConfig` 显式列出的类按 lite 配置类处理，
+ * `@Bean`/`@MapperScan`/`@EnableTransactionManagement` 照常生效，不需要那个注解。
+ *
  * 事务代理用 CGLIB（{@code proxyTargetClass = true}），与 Boot 默认一致，
  * 这样「注解写在实现类方法上还能不能生效」这件事本身就是被测对象（B1 的 T-04 修法就是这个口径）。
  */
-@Configuration(proxyBeanMethods = false)
 @EnableTransactionManagement(proxyTargetClass = true)
 @MapperScan({"com.dev.mall.mapper", "com.dev.mall.portal.dao"})
 class GuardSqlTestConfig {

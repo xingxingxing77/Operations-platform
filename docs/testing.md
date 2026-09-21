@@ -72,12 +72,21 @@ portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例�
 ✅ **2026-09-22 先插一条改序完成的事**：用户点名要收的 §9「未进回归网」主体（守卫 SQL + `@Transactional` 回滚）**已进网**，命令与判据形状见 §12。下面三条顺序不变，仍然不许改。
 
 1. **B6**：Controller→Service 的 MockMvc 链路用例（`401` / 参数非法 / `SUCCESS` / `429` 各一条）。这一层才第一次真正让 portal 上下文对着容器起来，届时要在测试 profile 里处理：`spring.rabbitmq.virtual-host=/`、`spring.cloud.nacos.discovery.enabled=false`（**不能把测试实例注册进共享 Nacos**）、`redis.database` 换成测试专用命名空间、`seckill.order-overtime-ms` 缩到 1.5s、hikari 32、listener concurrency 4~8，以及**把三个 `@Scheduled` 扫描间隔推到不会干扰断言的量级**（`fixedDelay` 首次执行在启动后就会发生，光调大间隔挡不住第一次）。
+   ✅ **2026-09-22 Q5-b 已完成**（`PortalHttpChainIT` 5 条，逐条判据与阳性对照见 §13）。上面这张清单的**实际落法**与写它时的预想有两处不同，照实记：
+   ① **profile 是换掉而不是叠上去** —— `application-dev.yml:12` 的 `spring.config.import: nacos:...` **没有 `optional:` 前缀**，所以 `@ActiveProfiles("it")` 让 dev 那套文件根本不参与（比 `discovery.enabled=false` 更彻底，且不需要新建任何 `application-it.yml`）；
+   ② `seckill.order-overtime-ms`/hikari 32/listener 并发 4~8 **这一项用不上**（本类只发 HTTP 请求、不起并发、不跑超时链路）—— 它们留给步骤 3；
+   ③ 三个 `@Scheduled` 只把间隔推到 1 小时（`fixedDelay` 的首次执行仍会发生，但它只扫容器库，不影响断言）；监听容器用 `auto-startup=false`；
+   ④ 新暴露一条硬约束：**测试包里带 `@Configuration` 的类会被生产组件扫描吃掉**（`scanBasePackages = "com.dev.mall"` 连 `target/test-classes` 一起扫）⇒ 见 §13 末尾与 `error/2026-09-22-Q5b轮-测试配置被生产扫描吃进去.md`。
 2. `SeckillConcurrencyIT` 用例 A~H，**连续 3 次全绿**才算过。
 3. `PaymentCallbackIT`（同一回调两次只扣一次库存）。
 
 ⚠️ 记着两条既有约束：**禁止 `@AutoConfigureTestDatabase`**（会用内嵌库顶掉容器数据源，测试白跑）；并发用例**直调 Service 并显式传 memberId**（`StpMemberUtil` 依赖请求上下文，测试线程里没有）。
 
 ## 6. BUG-B1 的九条断言目前是黑盒证据（Q5-B6 负责固化）
+
+> ✅ **2026-09-22 更新这张表的固化进度**：下面八行里 **`paySuccess`/`cancelTimeOutOrder` 在 dev 端点关掉时 HTTP 404** 这一条已进网（`PortalHttpChainIT` 第 5 条，见 §13），
+> 其余七条（归属断言三条、`cart/update/attr` 越权、`readHistory` 删除归属、满减分摊 120.00、`/order/detail` 不存在即失败）**仍在网外** ——
+> 它们要双会员夹具与 sa-token 会话，属步骤 3/4 的活；**别把这五条的绿当成这张表清了**。
 
 2026-09-21 实测通过的判据全部走「网关 + 双会员 token」的 HTTP 黑盒，**没有一条进回归网**。逐条判据与取证见 `logs/2026-09-21-BUG-B1-实现与实测.md` 与 `security-review.md` §3。B6 落地时按这张表补用例：
 
@@ -177,3 +186,30 @@ B4 是第一批按 `deferred-batch-verify` 交付的批次（**零服务零容�
 
 **三条边界照实记**：① `releaseSkuStockLock` / `updateSkuStock` 的「无 WHERE 守卫」**故意没测** —— 那是 B4 有意未改的 `T-24附带`（释放有两个入口，加守卫会把「重复释放静默写负」变成「静默跳过」，须与 `paymentIdempotentGuard` 一起设计），把它断成「期望写出负数」等于把缺陷固化成需求；② 秒杀侧 `lockSeckillStock` 未进网（步骤 3，`@MapperScan` 那时要加 `com.dev.mall.portal.seckill`）；③ 单例容器是 **JVM 内**粒度，将来若给 surefire 开并行执行，`negativeLockRows()` 这类「按 id 段统计全表」的断言要改成按类前缀隔离（见 `error/2026-09-22-Q5a轮-等用户口径的两项与测试底座起点.md` §3②）。
 **默认门禁不受影响**：两条 `mvn -o test` 都仍是 **43 条**（新用例带 `@Tag("integration")`，`pom.xml:34` → surefire `:339` 生效）。**回收判据**：`docker ps -a --format '{{.Names}}' | grep -ciE "ryuk|testcontainers"` 跑完实测 **0**。
+
+## 13. Q5-b：HTTP 链路五条进网（2026-09-22，`PortalHttpChainIT`，三个 IT 类同一次 mvn 连跑 3 次 15/15）
+
+**这一层第一次让 portal 的真 servlet 上下文对着容器起来**，把「响应形态约定」写成断言 —— 以前 B1/B2/B4 的 18 条判据全靠 curl，改坏了 CI 不会红。
+
+| # | 判据 | 断言形态 | 阳性对照 |
+|---|---|---|---|
+| 1 | `T-40` portal 侧：无会员会话不能是裸 HTTP 500 | `POST /member/coupon/add/{id}` 匿名 → `HTTP 200` + `$.code == 401`（`PortalSaTokenExceptionHandler.java:24-25`） | 同上下文里 `GET /seckill/sessions` → `200 + code:200` |
+| 2 | `T-29` 分页上界守卫**在真链路里注册生效** | `GET /seckill/sessions?pageSize=100000` → `200 + code:404` + `Content-Type` 含 `UTF-8` | 同路径 `pageSize=20` → `200 + code:200` |
+| 3 | SUCCESS 全链路往返（HTTP→Service→DAO→容器库） | 只有本测试插入的 `sms_flash_promotion_session` id=970001 那一行读得回来：`$.data[?(@.sessionId==970001)].name == 'IT-SESSION'` | `listSessions()` 无过滤（`SeckillSessionService.java:54-70`）⇒ 断言自身即对照 |
+| 4 | `D18` 限流**不包装** | 装 `FlowRule("/seckill/sessions", QPS, count=0)` 后 → **真 `HTTP 429`** + `text/plain` 含 `Blocked by Sentinel` | 撤规则（`loadRules(空)`）后同一请求立刻回 `200 + code:200` ⇒ 429 确实来自规则 |
+| 5 | `B1` 回归：dev 端点未注册时是 404，不是被兜底接成 `200 + code:500` | `POST /order/paySuccess`（`mall.order.dev-endpoints.enabled=false`）→ **`HTTP 404`** | `GET /seckill/sessions` → `200` |
+
+上下文的四条口径（每条都是实测出来的，不是设计出来的）：
+① `@ActiveProfiles("it")` —— `application-dev.yml:12` 的 nacos `config.import` **无 `optional:` 前缀**，dev 文件一参与就必须连 Nacos（也不需要新建任何 `application-it.yml`，覆盖全走 `properties` + `@DynamicPropertySource`）；
+② `SA_TOKEN_JWT_SECRET` 由 `@DynamicPropertySource` 给 `"it-transient-" + UUID.randomUUID()` —— 仓库里那行刻意无默认值（fail-loud，D38），**测试不得往仓库落任何像凭据的字面量**；
+③ Rabbit 用容器默认 vhost `/` + `username/password = guest`（新容器没有共享实例上的 `mall` 用户与 vhost），监听容器 `auto-startup=false`，`@Scheduled` 三个间隔推到 1 小时（`fixedDelay` 首次执行仍会发生，但它只扫容器库，不影响断言）；
+④ 中间件三台走 `PortalItMiddleware`（JVM 内单例，MySQL 复用 §12 那个 holder），**Mongo 不起**：portal 的 Mongo 是懒连接，后台监控线程每几秒报一次 `Connection refused` 属**预期噪声**，与断言无关。
+
+🔴 **给后人的硬约束**：`com.dev.mall` 这棵包树下的测试类**不要带 `@Configuration`**。
+`MallPortalApplication` 的 `scanBasePackages = "com.dev.mall"` 会把 `target/test-classes` 一起扫，
+带 stereotype 注解的测试配置会进**生产上下文**（实测报 `No qualifying bean of type UmsMemberService: found 2: umsMemberServiceImpl, umsMemberService`）；
+`@SpringJUnitConfig` 显式列出的类按 lite 配置类处理，`@Bean`/`@MapperScan`/`@EnableTransactionManagement` 一样生效（本轮改完 Q5-a 那 10 条仍全绿，这一点是跑出来的）。
+这与统一步验修过的「servlet bean 打死反应式网关」（D40）是**同一个病的两个方向**。
+
+**这一层测不到的（别以为五条覆盖到了）**：经网关的 401/403 与网关侧 GBK/429 形状（`mall-gateway` 是反应式，没有 servlet 上下文）、
+秒杀侧 `lockSeckillStock` 与并发 A~H（步骤 3）、服务级两次支付回调（步骤 4），以及 §6 那张表里其余八条 B1 判据。
