@@ -78,6 +78,7 @@ portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例�
    ③ 三个 `@Scheduled` 只把间隔推到 1 小时（`fixedDelay` 的首次执行仍会发生，但它只扫容器库，不影响断言）；监听容器用 `auto-startup=false`；
    ④ 新暴露一条硬约束：**测试包里带 `@Configuration` 的类会被生产组件扫描吃掉**（`scanBasePackages = "com.dev.mall"` 连 `target/test-classes` 一起扫）⇒ 见 §13 末尾与 `error/2026-09-22-Q5b轮-测试配置被生产扫描吃进去.md`。
 2. `SeckillConcurrencyIT` 用例 A~H，**连续 3 次全绿**才算过。
+    🟡 **2026-09-22 Q5-d：第一段 8 条已进网**（服务层门禁与回显：通行证 / 数量 / 幂等键 / 会员态 / 限购回显含 `cancelled=1` 仍 `-3` / 窗口两态 / 跨零点 / 预热重入），**整条命令连跑 3 次 8/8**、五类合并 35/35、默认门禁仍 43。🔴 剩下的 A/B/E（Lua 真并发 + 写单 + 超时消息）卡在**测试线程内没有 sa-token 请求上下文**（`getItem` → `getCurrentMember()`），接线方案见 `error/2026-09-22-Q5d轮-跨零点次日段与测试会员态.md` §2；同时钉住一处缺陷现状 = **`T-45`**（跨零点场次次日凌晨被判 `NOT_STARTED`，`SeckillWindow.java:37-48` 的 `startAt` 不做「已过午夜回退一天」）。
 3. `PaymentCallbackIT`（同一回调两次只扣一次库存）。
 
 ⚠️ 记着两条既有约束：**禁止 `@AutoConfigureTestDatabase`**（会用内嵌库顶掉容器数据源，测试白跑）；并发用例**直调 Service 并显式传 memberId**（`StpMemberUtil` 依赖请求上下文，测试线程里没有）。
@@ -239,3 +240,23 @@ B4 是第一批按 `deferred-batch-verify` 交付的批次（**零服务零容�
 **扫描面调平**：`GuardSqlTestConfig` 的 `@MapperScan` 已补齐 `com.dev.mall.portal.seckill`，与生产 `MyBatisConfig.java:12` 逐字一致
 ——测试上下文比生产窄会造出「只属于测试的绿」。
 **读数**：`SeckillGuardIT` 首跑 8/8（32.28s）；四个 IT 类同一次 mvn **连跑 3 次 23/23**（01:32~01:34）；`mvn -o test` 逐模块 **15/2/10/16=43**、IT 类零出现；回收判据 0（**隔 20s 再数**）。
+
+## 15. Q5-d：秒杀服务层门禁进网 + 一处跨零点现状被钉住（2026-09-22 02:0x~02:2x，`SeckillConcurrencyIT` 8 条，IT 网内累计 31 条）
+
+| # | 判据（断的是服务层返回码/文案，不是 HTTP） | 对照 |
+|---|---|---|
+| 1 | `issuePass(null, …)` → 「请先登录后再领取抢购资格」且 **pass 键与 stock 键都不建**；给 memberId → 「抢购资格已登记」+ `expireSeconds=60` + pass 键 TTL ∈ (0,60] + **stock 键 = 场次量 3** | 同一用例内先负后正 |
+| 2 | `grab` 数量 `null/0/2` → `FAILED/-5`，文案同时含「购买数量非法」与「限购 1 件」 | 断完三条回读 Redis 确认没被写 |
+| 3 | 幂等键 `null` / 全空白 / 65 字符 → 三条都「缺少幂等键」 | 64 是 `idempotency_key` 列宽，不是风格 |
+| 4 | `memberId=null` → 「请先登录后再参与本场秒杀」；不存在的会员号 → 「会员不存在」 | 两条分支不同（后者真查库） |
+| 5 | 已有 `oms_seckill_purchase` → `LIMITED/-3 本场已参与过` 且**回显原单** `orderId`/`orderSn` | 回显为 0/null 会立刻暴露 |
+| 6 | 🔴 记录 `cancelled=1` 后**仍是 `LIMITED/-3`** ⇒ `selectPurchase` 的 WHERE 不看 `cancelled`（`SeckillDao.xml:66-82`）⇒ **`T-19` 的服务侧现状**（与库侧 `uk_member_session_product` 一致） | 与第 5 条同用例两轮，只差 `cancelled` |
+| 7 | 窗口两态：未来一小时 → `NOT_STARTED/-4 本场尚未开始`；已过去 → `ENDED/-4 本场秒杀已结束` | 两条共用 `statusAt` |
+| 8 | 跨零点 + 预热重入：22:00~02:00 当晚 23:30 = `IN_PROGRESS`（B3 回归绿）；🔴 次日 01:30 = `NOT_STARTED` ⇒ **钉住缺陷 `T-45` 现状，不是验收**；`ensureStock` 连调三次余量恒 3、TTL > 60s | 两个方向都在同一条里 |
+
+**两条给下一轮省时间的实测约束**：
+
+1. 🔴 **「换号段」不等于隔离**：`SeckillGuardIT` 的收尾断言是号段级全局（`SELECT COUNT(*) FROM pms_sku_stock WHERE id >= 980000` 必须为 0），99 万段也在里面 ⇒ 新增 IT 类**必须自带 `@AfterEach` 逐表删除**（实测不删会让它那 8 条因新类残留全红）。别去放宽那条守卫——它是防自己污染 `countOccupied` 的。
+2. 🔴 **服务级真并发要先解决「测试线程里的会员态」**：`grab` 的 `getItem(addressId)` → `getCurrentMember()` → `StpMemberUtil.getSession()` 依赖请求上下文；「把 memberId 显式传进 Service」只覆盖 `grab` 自己的参数，覆盖不到地址查询。方案见 `error/2026-09-22-Q5d轮-跨零点次日段与测试会员态.md` §2。
+
+**读数**：`SeckillConcurrencyIT` 8/8 **连跑 3 次**（02:22 / 02:26 / 02:26）；五类合并一趟 `Tests run: 35, Failures: 0, Errors: 0`；`mvn -o test` 逐模块 **15/2/10/16 = 43**、BUILD SUCCESS、IT 类零出现；`ryuk|testcontainers` 残留 0（隔 20s 再数）。**本轮零生产代码改动**，取证 `logs/2026-09-22-Q5集成测试-服务级门禁与跨零点现状.md`。
