@@ -1,6 +1,6 @@
 # 测试门禁与回归网（阶段六）
 
-> 状态：**T0 容器冒烟门禁已跑通**（2026-09-20 20:13，`ContainerSmokeIT` 4/4 全绿，32.26s）；**Q5-a 已把守卫 SQL 与 `@Transactional` 回滚语义收进网**（2026-09-22 00:43~00:5x，10 条，命令级连跑 3 次全绿，见 §12）；B6 MockMvc 链路 ✅（Q5-b）、秒杀服务级并发 A/B/E ✅（Q5-d + Q5-g）、**支付回调幂等的服务级判据 ✅（Q5-h，2026-09-22 04:40~05:2x，见 §18）**、`seckill.enabled=false` 开关格 ✅（同一轮）⇒ **IT 网内 38 条、八类合跑 42/42**。🔴 Q5 步骤 3 点名的 **G（取消回补后 `reconcile` 不回退）仍在网外** ⇒ Q5 不算收口。
+> 状态：**T0 容器冒烟门禁已跑通**（2026-09-20 20:13，`ContainerSmokeIT` 4/4 全绿，32.26s）；**Q5-a 已把守卫 SQL 与 `@Transactional` 回滚语义收进网**（2026-09-22 00:43~00:5x，10 条，见 §12）；B6 MockMvc 链路 ✅（Q5-b）、秒杀服务级并发 A/B/E ✅（Q5-d + Q5-g）、支付回调幂等的服务级判据 ✅（Q5-h，§18）、`seckill.enabled=false` 开关格 ✅（Q5-h）、**`reconcile` 不回退（G）✅（Q5-i，§19）**⇒ **IT 网内 39 条、八类合跑 43/43、默认门禁 50**，**Q5 四个步骤全部进网并已在队列勾上「完成」**。⚠️ **勾上不等于全测**：MQ 真实投递→消费端回补、Redis 活动额度 CAS（移交项）、`releaseSkuStockLock`/`updateSkuStock` 无 WHERE 守卫（B4 有意未改）三块仍在网外。
 > 位置：`mall-portal/src/test/java/com/dev/mall/portal/it/`，夹具脚本直接用仓库里的 `document/sql/*.sql`，**不复制一份进 test resources**。
 
 ## 1. 两层门禁的划分（默认命令必须还能离线裸跑）
@@ -8,7 +8,7 @@
 | 层 | 命令 | 依赖 | 现状 |
 |----|------|------|------|
 | 纯单测（默认） | `mvn -o test` | 无 | **50 条**全绿（`mall-common` 19 + `mall-admin` 2 + `mall-search` 10 + `mall-portal` 19；2026-09-22 04:0x 起，见 §16）。最近一次：**05:23:40~05:23:52 实测 50 全绿且 IT 零渗入**（Q5-h）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
-| 集成测试 | `mvn -o -pl mall-portal -am -Dtest=<类名> -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false test` | Docker + 本地镜像 | **网内 38 条 / 八类合跑 42/42**（2026-09-22 05:19:02~05:20:31）：Q5-a 10 + Q5-b 5 + Q5-c 8 + Q5-d/g 11 + **Q5-h 4**，另有 `ContainerSmokeIT` 4。🔴 **合跑必须给 forked JVM 限内存**（命令见 §18 末），否则跑到最后一类会崩且**表现为读数少一类而不是失败** |
+| 集成测试 | `mvn -o -pl mall-portal -am -Dtest=<类名> -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false test` | Docker + 本地镜像 | **网内 39 条 / 八类合跑 43/43**（2026-09-22 05:51:20~05:52:46）：Q5-a 10 + Q5-b 5 + Q5-c 8 + **Q5-d/g/i 12** + Q5-h 4，另有 `ContainerSmokeIT` 4。🔴 **合跑必须给 forked JVM 限内存**（命令见 §18 末），否则跑到最后一类会崩且**表现为读数少一类而不是失败** |
 
 ⚠️ 两个命令细节，漏了会白跑一轮：
 - **`-Dtest.excludedGroups=` 必须显式清空**，否则打了 `@Tag("integration")` 的用例被静默过滤，表现为 `Tests run: 0` 而不是失败。
@@ -79,7 +79,7 @@ portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例�
    ④ 新暴露一条硬约束：**测试包里带 `@Configuration` 的类会被生产组件扫描吃掉**（`scanBasePackages = "com.dev.mall"` 连 `target/test-classes` 一起扫）⇒ 见 §13 末尾与 `error/2026-09-22-Q5b轮-测试配置被生产扫描吃进去.md`。
 2. `SeckillConcurrencyIT` 用例 A~H，**连续 3 次全绿**才算过。
     🟡 **2026-09-22 Q5-d：第一段 8 条已进网**（服务层门禁与回显：通行证 / 数量 / 幂等键 / 会员态 / 限购回显含 `cancelled=1` 仍 `-3` / 窗口两态 / 跨零点 / 预热重入），**整条命令连跑 3 次 8/8**、五类合并 35/35；✅ **04:1x A/B/E 也进网**（MockMvc 分发，见 §17）⇒ 会员态这一卡点已被解掉（**旧记录里那句「剩下的 A/B/E 卡在测试线程没有 sa-token 上下文」到 Q5-g 已不成立，保留只为脉络**：唯一没被证伪的路径就是让请求真走一遍 `DispatcherServlet`，`RequestContextHolder` 那条已实测否决，见 §15 更正段与 `error/2026-09-22-Q5e轮-sa-token上下文不是RequestContextHolder.md`）。同时钉住一处缺陷现状 = **`T-45`**（跨零点场次次日凌晨被判 `NOT_STARTED`，`SeckillWindow.java:37-48`），✅ 已于 04:0x 修好并把该条断言翻成验收（`4f52f1e`，见 §16）。
-    ✅ **Q5-h（05:2x）本条只剩的两格里的一格已补**：`seckill.enabled=false` ⇒ `grab` 第一行返回 `FAILED/-5 秒杀未开启` 且四个秒杀键都不建（`SeckillDisabledIT`，§18 第 4 行）。🔴 **本条仍欠 1 格 = G（取消回补后 `reconcile` 不回退，`SeckillSessionService.java:197`）**，补上它 A~H 才算齐、Q5 才能勾「完成」。
+    ✅ **Q5-h（05:2x）补上开关格**：`seckill.enabled=false` ⇒ `grab` 第一行 `FAILED/-5 秒杀未开启`、四个秒杀键都不建（`SeckillDisabledIT`，§18 第 4 行）。✅ **Q5-i（05:4x~05:5x）最后一格 G 也补上了**：取消回补后 `reconcile` 不回退（§19）⇒ **步骤 3 点名的 F/G/H 三条与服务级 A/B/E 三条全进网，A~H 齐**，本条与整个 Q5 一起在队列勾完成。🔴 但 `reconcileActive()` 这个 `@Scheduled` **入口**本身没测（测试里推到 1 小时，测的是 `reconcile(sessionId)` 函数本体）。
 3. `PaymentCallbackIT`（同一回调两次只扣一次库存）。✅ **Q5-h 已完成（2026-09-22 04:40~05:2x，3 条，见 §18）**：顺序两打一扣 + 并发两打一扣 + 超时扫描不扫已付单。
 
 ⚠️ 记着两条既有约束：**禁止 `@AutoConfigureTestDatabase`**（会用内嵌库顶掉容器数据源，测试白跑）；并发用例**直调 Service 并显式传 memberId**（`StpMemberUtil` 依赖请求上下文，测试线程里没有）。
@@ -329,3 +329,35 @@ mvn -o -pl mall-portal test "-Dtest=*IT" -Dtest.excludedGroups= -Dsurefire.failI
 **仍在网外**（别把 §18 的四条当成这些的替身）：MQ 投递→消费端真实回补（监听容器 `auto-startup=false`，`T-18` DLX 在运维手上）、
 **G 用例：取消回补后 `reconcile` 不回退**、Redis 活动额度 CAS（移交项）、`releaseSkuStockLock`/`updateSkuStock` 的无 WHERE 守卫（B4 有意未改，故意不写成期望为负）。
 取证 `logs/2026-09-22-Q5集成测试h-支付回调幂等进网.md`、`error/2026-09-22-Q5h轮-嵌套TestPropertySource不改属性.md`。
+
+
+## 19. Q5-i：`reconcile` 不回退（G 用例）进网，Q5 四个步骤收齐（2026-09-22 05:4x~05:5x，`SeckillConcurrencyIT` 11 → **12 条**，IT 网内 38 → **39**）
+
+被测的是秒杀余量的**校对兜底**：`SeckillSessionService.reconcile(Long):197`（口径见同文件 `:193-196` 与 `:155` ——
+「目标余量 = 场次总量 − 未取消的已购量，按差值调整而不是回写总量」），调用方 `SeckillPreheatTask.reconcileActive():70`。
+B3 把 `ensureStock` 改成与它同口径之后，这条兜底一直没有自动化断言。
+
+| 档 | 判据 | 实测读数 |
+|---|---|---|
+| ① | 建单成功后（Redis 余量 2、`countOccupied` 1）跑 `reconcile(sid)` | `adjusted == 0`，余量仍是 2（不改动、也不顺手回涨成场次量） |
+| ② | 🔴 **阳性对照**：把余量凭空写成 `9` 再跑 | `adjusted == 1`，余量被按 DB 收回 **2**；日志原文 `秒杀库存校对 sessionId:990001 productId:990101 redis:9 -> target:2` |
+| ③ | `handleTimeoutCancel`（带 `idempotencyKey`）回补到 3 之后再跑 | `adjusted == 0` 且余量**停在 3 不回退**；连跑第二次仍 `0`/3。🔴 若 `countOccupied` 忘了排除 `cancelled=1`，这里会被打回 2 = **同一件货二次扣减**，正是 G 要拦的形状 |
+
+**前置（两条都会被漏掉，漏了整段空转）**
+
+1. `reconcile` 第一行取 `currentPromotion()`（`:72-81`，条件 `status=1` 且今天落在 `start_date~end_date`，**不带 `ORDER BY` 的 `get(0)`）——
+   库里唯一那条种子活动是 `mall.sql:1907` 的 `2022-11-09 ~ 2023-12-31`（已过期），所以夹具必须自己插一条当天在场的活动，
+   并把 `sms_flash_promotion_product_relation.flash_promotion_id` 指过去；本类活动列名是 **`title`**（不是 `name`）。
+2. 🔴 **日期一律由 JVM 算再拼字面量**（`LocalDate.now()` / `plusDays(1)`）。**容器时区是 UTC**：
+   05:46（北京）时 SQL 侧的 `CURRENT_DATE` 还是 **09-21**，与 `currentPromotion()` 用的 JVM 日期差一天 ⇒
+   `end_date >= today` 不成立 → 活动取不到 → `reconcile` 直接 `return 0`，而三条否定式断言**当时全部通过**。
+   这一条是被 ② 档（阳性对照）当场拽红的（`expected: 1 but was: 0`）⇒ **「断言什么都没发生」的判据必须配一档「同样的输入下它确实会发生」**。
+
+**读数**：12/12 **整条命令连跑 3 次全绿**（05:48:37 / 05:49:25 / 05:50:14）；八类合跑 **43/43**（05:51:20~05:52:46）；
+`mvn -o test` **50**（05:53:17~05:53:29）；回收残留 0；**零生产代码改动**。
+⚠️ 覆盖面照实记：测的是 `reconcile(sessionId)` **函数本体**；`reconcileActive()` 这个 `@Scheduled` 入口在测试上下文里被推到 1 小时，**定时链路真跑一次校对没测**。
+
+**Q5 至此四个步骤全进网**（T0 4 + MockMvc 5 + 秒杀 DB 侧 8 + 秒杀服务级 12 + 开关格 1 + 支付回调 3 = IT 网内 39）。
+仍在网外、别当成已测：MQ 真实投递→消费端回补（`auto-startup=false`，`T-18` DLX 在运维手上）、Redis 活动额度 CAS（移交项）、
+`releaseSkuStockLock`/`updateSkuStock` 无 WHERE 守卫（B4 有意未改，故意不写成期望为负）、`T-19` 取消后放开重买（需 DDL 授权）。
+取证 `logs/2026-09-22-Q5集成测试i-reconcile不回退与Q5收口.md`、`error/2026-09-22-Q5h轮-嵌套TestPropertySource不改属性.md` §4。

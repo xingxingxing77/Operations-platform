@@ -143,3 +143,32 @@ mvn -o -pl mall-portal test "-Dtest=*IT" -Dtest.excludedGroups= -Dsurefire.failI
 
 **需要谁做什么**：不需要。但**下一棒的合跑必须带这条 argLine**（已写进队列 `next_run_hint`），
 并且要记得：`-Dtest` 的**多类分隔符只认逗号**，写成 `-Dtest=A+B` 会 0 条测试仍 `BUILD SUCCESS`（本轮差点据此交假绿）。
+
+---
+
+## 4. ✅ 追加（同一会话的第二个单位 Q5-i，05:42~05:48）：日期夹具被容器时区打成空转
+
+**现象**：G 用例（取消回补后 `reconcile` 不回退）第一次跑是 `Unknown column 'name'`（我的笔误，真列名 `title`，DDL `mall.sql` 里 `sms_flash_promotion` 只有 `id/title/start_date/end_date/status/create_time`）；
+改成 `title` 之后第二次跑，**阳性对照那档当场变红**：
+
+```
+[ERROR] SeckillConcurrencyIT.reconcileAfterTimeoutCancelDoesNotRollBackTheReplenish:530
+[阳性对照：有偏差时必须报出调整条数] expected: 1  but was: 0
+```
+
+**已排除的原因（含实测命令与输出）**
+
+1. **不是 `reconcile` 实现坏了**：第三次跑（日期改对之后）同一条日志打出
+   `秒杀库存校对 sessionId:990001 productId:990101 redis:9 -> target:2` 且 12/12 全绿 ⇒ 函数本身按 DB 差值校准是对的。
+2. **不是属性/上下文问题**（本轮 12 条里其它 11 条一直绿）。
+3. **真因 = 容器时区 UTC 与 JVM +08 差一天**：`SeckillSessionService.currentPromotion()（:72-81）` 用的是
+   `LocalDate.now()`（JVM 侧，05:46 北京 = 09-22），而我第一版把 `start_date/end_date` 写成 SQL 的 `CURRENT_DATE`
+   （容器侧 = 09-21）⇒ `end_date >= today` 不成立 ⇒ `currentPromotion()` 返回 **null** ⇒ `reconcile` 第一道 `return 0`。
+   `document/sql/mall.sql:1907` 唯一那条种子活动是 `2022-11-09 ~ 2023-12-31`（早就过期），所以库里当时没有任何「当天在场」的活动。
+
+**为什么这一条值得单独立段**：断言的是「`adjusted` 必须为 0 / 数值不动」这种**否定式**判据 —— 空转时它**照样全绿**。
+本轮是「凭空把余量写成 9，校对必须收回 2」这一档阳性对照把它拽红的。⇒ 铁律「反证类判据必须带阳性对照」在这里救了一次。
+
+**✅ 已解决**：2026-09-22 05:47（同一会话）。根因 = 容器 UTC vs JVM +08；修法 = **日期一律由 JVM 算好再拼字面量**
+（`java.time.LocalDate.now()` 与 `plusDays(1)`，并且 end 多给一天避开跑到跨日边界的假红），不用 SQL 侧的 `CURRENT_DATE`/`NOW()` 造日期判据。
+提交见本轮 Q5-i 那条。`docs/testing.md` §19 与本文件 §4 互为引证。

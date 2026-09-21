@@ -120,6 +120,7 @@ class SeckillConcurrencyIT {
     @AfterEach
     void removeFixtures() throws Exception {
         exec("DELETE FROM oms_seckill_purchase WHERE session_id = " + SESSION_ID);
+        exec("DELETE FROM sms_flash_promotion WHERE id = " + PROMOTION_ID);
         // 🔴 A/B/E 三条是**经真 HTTP 建单**的，`oms_order` 里会留下 grab 生成的订单：按本类自己的会员号段删干净。
         // 不删的后果不是脏数据而已，而是**顺序依赖**：任何同类先跑并把 oms_order 的 AUTO_INCREMENT 顶过 980000
         // （本轮是 PaymentCallbackIT 显式插 995_101~104 造成的），SeckillGuardIT 那条号段级全局守卫
@@ -496,5 +497,65 @@ class SeckillConcurrencyIT {
                 + " AND cancelled = 1")).isEqualTo(1L);
         assertThat(tradeService.handleTimeoutCancel(msg)).as("消费重投/兜底扫描会再来一次").isFalse();
         assertThat(sessionService.readStock(stockKey)).as("🔴 不得二次回补，否则场次余量被凭空放大").isEqualTo(afterGrab + 1);
+    }
+
+    /**
+     * Q5 步骤 3 点名的最后一格 **G：取消回补之后，{@code reconcile} 不得把回补的那件又扣回去**
+     * （{@code SeckillSessionService.reconcile(Long):197}，口径 = 场次总量 − 未取消已占用，见同文件 {@code :155}/{@code :193-196} 注释）。
+     *
+     * 🔴 两个不做就会白测的点：
+     * ① {@code reconcile} 第一行取 {@code currentPromotion()}（`status=1` 且今天落在 {@code start_date~end_date} 的**第一条**），
+     *    而种子活动全是 2017~2022 ⇒ **不插一条当天的活动，它直接 {@code return 0}**，断「没改动」就成了假绿；
+     * ② 所以②档先做**阳性对照**：把余量凭空写成 9（B3 查出的「活动额度无人看守」形状），
+     *    {@code reconcile} 必须报 {@code adjusted=1} 并把它按 DB 收回真实可售量 —— 有这个正向，
+     *    ①③ 两档的 {@code adjusted=0} 才说明「账本真对」而不是「函数根本没跑」。
+     */
+    @Test
+    @DisplayName("G 取消回补后跑 reconcile：一致时 adjusted=0 且数值不动；阳性对照=凭空写 9 会被收回；🔴 回补后不得回退成场次量-1")
+    void reconcileAfterTimeoutCancelDoesNotRollBackTheReplenish() throws Exception {
+        // 🔴 日期必须由 **JVM** 算：容器时区是 UTC，写 SQL 的 `CURRENT_DATE` 在北京时间凌晨会得到「昨天」
+        // （本轮实测 05:46 插的行 start/end 都成 09-21，而 currentPromotion() 用的是 JVM 的 LocalDate.now()=09-22
+        // ⇒ end_date >= today 不成立 ⇒ 活动取不到、reconcile 整段空转）。end 多给一天，避开跑到跨日边界时的假红。
+        java.time.LocalDate today = java.time.LocalDate.now();
+        exec("INSERT INTO sms_flash_promotion (id, title, start_date, end_date, status, create_time)"
+                + " VALUES (" + PROMOTION_ID + ", 'IT-promotion', '" + today + "', '" + today.plusDays(1) + "', 1, NOW())");
+        var promo = sessionService.currentPromotion();
+        assertThat(promo).as("前置：reconcile 只校对 currentPromotion() 名下的场次，取不到活动就是整段空转").isNotNull();
+        assertThat(promo.getId()).as("前置：currentPromotion() 是不带 ORDER BY 的 get(0)，必须就是本条夹具插的那枚活动")
+                .isEqualTo(PROMOTION_ID);
+        String token = memberWithPass(0);
+        String grabKey = "itG-" + UUID.randomUUID();
+        String body = grabOnce(token, ADDRESS_ID, grabKey);
+        assertThat(field(body, "status")).as("前置：这单必须真建成，否则后面全是空转").isEqualTo("SUCCESS");
+        long orderId = Long.parseLong(field(body, "orderId"));
+        String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
+        assertThat(sessionService.readStock(stockKey)).isEqualTo(FLASH_COUNT - 1);
+
+        assertThat(sessionService.reconcile(SESSION_ID)).as("Redis 与 DB 一致时不该改动任何键").isZero();
+        assertThat(sessionService.readStock(stockKey)).as("也不得顺手回涨").isEqualTo(FLASH_COUNT - 1);
+
+        redisTemplate.opsForValue().set(stockKey, "9");
+        assertThat(sessionService.reconcile(SESSION_ID)).as("阳性对照：有偏差时必须报出调整条数").isEqualTo(1);
+        assertThat(sessionService.readStock(stockKey)).as("按 DB 差值收回真实可售量，而不是回写成场次量")
+                .isEqualTo(FLASH_COUNT - 1);
+        assertThat(sessionService.reconcile(SESSION_ID)).as("连跑第二次必须幂等").isZero();
+
+        SeckillCancelMessage msg = new SeckillCancelMessage();
+        msg.setOrderId(orderId);
+        msg.setOrderSn(field(body, "orderSn"));
+        msg.setMemberId(MEMBER_A);
+        msg.setSessionId(SESSION_ID);
+        msg.setProductId(PRODUCT_ID);
+        msg.setQuantity(1);
+        msg.setIdempotencyKey(grabKey);
+        assertThat(tradeService.handleTimeoutCancel(msg)).isTrue();
+        assertThat(sessionService.readStock(stockKey)).as("回补到场次量").isEqualTo(FLASH_COUNT);
+
+        assertThat(sessionService.reconcile(SESSION_ID))
+                .as("🔴 回补后 reconcile 不该再改动 —— 若 countOccupied 忘了排除 cancelled=1，这里会被打回 "
+                        + (FLASH_COUNT - 1) + "，等于对同一件货二次扣减").isZero();
+        assertThat(sessionService.readStock(stockKey)).isEqualTo(FLASH_COUNT);
+        assertThat(sessionService.reconcile(SESSION_ID)).as("反复校对稳定").isZero();
+        assertThat(sessionService.readStock(stockKey)).isEqualTo(FLASH_COUNT);
     }
 }
