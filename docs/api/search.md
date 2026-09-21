@@ -120,7 +120,7 @@ spike 三件套（五步跑绿才动业务代码，命令与断言在 `logs/2026
 - ⚠️ **热搜无过期/无时间窗**：ZSET 只按 Top N 裁剪，不减分，所以老词会长期挂着。要做「近 7 天热榜」得换成按日分桶，本项未涉及。
 - **受控测试前有一次杂散写入**（`小米` score=2）。**已定案**：写入者是一个 16:40 起的自动化会话，它被**自身 `mvn spring-boot:run` 后台任务失败的通知**唤醒（那个 JVM 被另一会话当作残留进程停掉了），醒来后对同一词做了**经网关 + 直连 `:8081`** 两次探测 → 两个来源地址各占一个 60s 去重桶 = 2 分。机制已复现（同一词一次经网关一次直连 → `score=2`，键分别落 `192.168.100.1` 与 `127.0.0.1`）。全过程见 `logs/2026-09-20-frontend-search-es.md` §7.3。40 秒空载对照确认无持续外部写入，受控数据不受影响。
 
-## 7. BUG-B5 带来的变更（2026-09-21 18:3x~18:5x）—— 🟡 静态修复，行为未实测
+## 7. BUG-B5 带来的变更（2026-09-21 18:3x~18:5x 改码 → **23:30~23:46 统一步验已实测**）—— ✅ 行为判据已跑出真实读数（下表是代码事实，读数在 §7.3）
 
 本批**零 JVM、零容器**，所以本节只有代码事实；判据在 `plan/automation-queue.md` 的「统一步验清单 · B5」。取证全文见 `logs/2026-09-21-BUG-B5-搜索与热搜-静态修复.md`。
 
@@ -135,10 +135,27 @@ spike 三件套（五步跑绿才动业务代码，命令与断言在 `logs/2026
 ### 7.1 三条「没改」和它们的理由
 
 1. **`OssServiceImpl.policy()` 回显 `AccessKeyId` 不改** —— 任务单把它写成「回显 AK」的缺陷，但 PostObject 签名协议本来就要求前端带 `AccessKeyId` + `policy` + `signature`，`SecretKey` 不出服务端（`OssServiceImpl.java:76`）。照任务单动手会改坏上传协议。真缺的是 policy 条件里没有 content-type / key 后缀约束，那属上传策略设计，登记未做。
-2. **ES 与 DB 的同步链路不做** —— `grep` 证明 mall-admin 完全不通知 mall-search。补它是功能开发（要定被调方鉴权形态：Feign 走直连、不经网关，等于把敞口从"直连端口"扩到"服务间调用"），不是缺陷修复。口径已递给用户，见 `error/…B5后…` §4。
+2. **ES 与 DB 的同步链路不做** —— `grep` 证明 mall-admin 完全不通知 mall-search。**2026-09-21 23:4x 已复现**：`UPDATE pms_product SET price=3789.00 WHERE id=26` 之后 ES 文档与 `search/simple` 仍返回 `3788.0`（缺口是行为事实，不是推断）。补它是功能开发（要定被调方鉴权形态：Feign 走直连、不经网关，等于把敞口从"直连端口"扩到"服务间调用"），不是缺陷修复。口径已递给用户，见 `error/…B5后…` §4。
 3. **热搜的「按会员限频」做不了** —— mall-search 没有 sa-token 依赖，`record()` 拿到的只有 IP；而经网关的匿名流量共用网关那一个地址（D27）。任何"按客户端"的配额在这个前提下都是假粒度，真正的修法前置是网关配 `trusted-proxies`。
 
 ### 7.2 鉴权面的准确表述（别把两件事混成一件）
+
+### 7.3 统一步验实测读数与三条「调用方必须知道」的事实（2026-09-21 23:30~23:46，环境 es+minio+gateway+search+admin）
+
+| 判据 | 读数 |
+|---|---|
+| `T-32` 分批 | `POST /esProduct/importAll` → `code:200 data=20`；`search.import.batch-size` **默认 200 ⇒ 20 条商品只会打 1 条进度日志**，本轮用 `-Dsearch.import.batch-size=5` 强制切批拿到 **4 条** `5/id=30 → 10/35 → 15/40 → 20/45`（`afterId` 单调）；`-Xmx256m` 下 0 OOM、0 条 `ERROR`；ES 父文档 `count=20` = DB 已发布商品数 20 |
+| 属性完整性 | `attrValueList` 长度 vs `pms_product_attribute_value` 行数：**26=5/5、30=6/6（第一批最后一个）、31=6/6（第二批第一个）、45=5/5** ⇒ 「按商品切批、不对 join 结果加 LIMIT」成立 |
+| `T-34` 高亮 | 商品名改 `XSSPROBE<script>alert(1)</script>TAIL` 重建后：`highlightName` = `<em>XSSPROBE</em>&lt;script&gt;alert(1)&lt;/script&gt;TAIL`。🔴 **同一响应体里 `name` 字段仍是原文裸 `<script>`** ⇒ **前端只渲染 `highlightName`**（`mall-app-web/src/pages/product/list.vue:52-54` + `utils/highlight.ts` 已是这么做的，但真机 DOM 未实测）|
+| `T-35` 动词 | `GET /esProduct/delete/26` → **HTTP 405**（Boot 原生 error body，不是 `CommonResult` —— mall-search 不扫 `com.dev.mall`，与 §87 的「刻意不扩扫描面」一致）；`POST` 同路径 → `code:200` 且 `found:false`；文档已恢复 |
+| `T-36` 上传 | 带后台 token：真 PNG → `code:200` 且对象键是 `20260921/<服务端 UUID>.png`（客户端名只回显在 `name`）；`evil.html` → `code:404 只允许上传图片（jpg/png/gif/bmp/webp）`；multipart filename `../../evil.png`+合法 PNG 内容 → 键仍带日期前缀、URL 无 `..`、容器内 `find / -name 'evil*'` **0 命中**；`delete objectName=../x/y` → `code:404 objectName 不合法`；**匿名经网关 → `code:401`** |
+| `B4覆盖` 守卫 | `pageSize=100000/101` → `code:404 pageSize 必须在 1~100 之间`、`pageNum=0` → `code:404 pageNum 必须从 1 开始`、`pageSize=20` → `code:200 list=20`；`POST /delete/batch?ids=`（逗号 201 个）→ `code:404 单次批量操作最多 200 条`；**3 个不存在的 id** 穿过守卫（`code:200`）且 ES 仍 20 篇 |
+
+三条给调用方的硬事实：
+
+1. **`/minio/delete` 对不存在的对象也返回 `code:200`**（S3 语义）⇒ 「删掉了」不能看响应，只能列桶回读。
+2. **`importAll` 的批大小是配置项 `search.import.batch-size`（默认 200），不是常量** ⇒ 目录上万时才会出现多条进度日志；用它做判据要么调小配置，要么承认「一批到底」也是正确形态。
+3. **热搜配额是 per-(clientIp) 一个窗口 20 个「不同的词」**（`max-words-per-window`），跑防刷判据时**先清 `mall-dev:search:hotword:dedup:quota:<ip>` 再测形态过滤**，否则「词被拒」是配额假阴性（本轮第一次就踩了这个）。
 
 - **走网关**：`/mall-search/**` 除 `search/**`、`recommend/**` 外都要求**后台登录态**（`SaTokenConfig.java:66`），会员 token 也不行 ⇒ 任务单的「接口无鉴权」**不成立**。
 - **绕过网关**：mall-search 自身不做任何鉴权。2026-09-20 那次杂散写入已经实测过**直连 `127.0.0.1:8081` 可读**（`score=2` 的成因，见 §6.5），但**写侧（`importAll`/`delete`）从未实测**。入站规则是按端口逐个配的（B2 的 Q-04：admin `0.0.0.0:8080` 在听、portal 被防火墙挡住），所以 8081 对外是否可达属未知 ⇒ 统一步验必测项，处置随 T-13 一起定。
