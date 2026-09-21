@@ -99,7 +99,7 @@ curl -s -m 15 -o /dev/null -w 'http=%{http_code}\n' localhost:8201/mall-search/e
 
 ## 3. 停止纪律与关闭序列
 
-### 3.1 一轮跑完的关闭序列（2026-09-21 00:46 实测，`✓ Stopping Docker Desktop`、0 残留进程、端口全释放）
+### 3.1 一轮跑完的关闭序列（2026-09-21 00:46 实测过；⚠️ 那次连 `docker desktop stop` 一起做了，**2026-09-22 04:4x 起这一步作废**，见下面 ③）
 
 ```bash
 # ① 停 JVM（先按端口反查 PID，确认是自己起的）
@@ -110,11 +110,14 @@ powershell -NoProfile -Command 'Stop-Process -Id <PID...> -Force'
 # ② 停容器（只停本轮为任务起的，按 runbook §4 的最小集）
 docker stop mall-nacos mall-redis mall-mysql mall-rabbitmq mall-es
 
-# ③ 干净停 Docker Desktop（不要用 taskkill 杀 Electron，会留脏 VM）
-docker desktop stop
+# ③ 🔴 **不停 Docker Desktop 本体**（2026-09-22 04:4x 用户明令，旧稿的 `docker desktop stop` 作废）
+#    这台机器的同一个 Docker 里还跑着**别的项目**的容器（`milk-tea-*`、`langfuse-*`、`codeharness-*` 等），
+#    停引擎等于把它们一起停掉 = 越界。收口做到 ② 为止：只停本轮自己起的那几台，**引擎留着**。
+#    要清 VM 由用户自己决定；任何情况都不要 `taskkill` 杀 Electron（会留脏 VM），也不要 `docker system prune`。
 
-# ④ 验证：端口全释放、无 docker 进程
-netstat -ano -p tcp | grep -cE ":6380|:3307|:8201|:8085"     # 期望 0
+# ④ 验证：mall 自己的端口全释放、自己起的容器都已 Exited（别人在跑的容器不算残留）
+netstat -ano -p tcp | grep -cE ":6380|:3307|:8201|:8085|:8080|:9200"     # 期望 0
+docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期望 0（只剩别人的容器）
 ```
 
 `docker stop` 的容器数据在 volume 里，`docker start` 即回；但注意 **`docker stop` 会把 `unless-stopped` 标记为"用户显式停止"**，下次 Docker Desktop 启动**不会**自动拉起它们 —— 这正是让第二天环境可重现的关键（否则又会撞上 §0 的抢端口）。
@@ -123,6 +126,7 @@ netstat -ano -p tcp | grep -cE ":6380|:3307|:8201|:8085"     # 期望 0
 
 - 🔴 **`mvn -o install -pl mall-common,mall-mbg` 必须在下游 JVM 全部停掉之后跑**（2026-09-21 统一步验实测）：Windows 下替换 `~/.m2` 里的 jar 会让**在跑的** JVM 已开的句柄对"尚未加载过的类"取不到条目 —— 表现为启动期加载的类（`WebLogAspect`）还在、运行期第一次懒加载的新类（`WebLogSanitizer`）抛 `ClassNotFoundException`，打出的接口是裸 HTTP 500，**看着像代码坏了其实是文件句柄**。正确顺序：**停下游 → install → 起**。
 - 🔴 **网关能起来的前提是两处 `@ConditionalOnWebApplication(type=SERVLET)`**（`WebLogAspect`、`RequestParamGuardConfig`，2026-09-21 实测）：网关启动类在 `com.dev.mall` 包下且 pom 依赖 mall-common，**组件扫描会把 common 里带 `HttpServletRequest` 签名的 bean 吃进来**，WebFlux 侧没有 jakarta.servlet → 装配期 `getDeclaredMethods()` 急切解析签名 → `NoClassDefFoundError` 启动即失败。**别为了"看起来更干净"把这两个注解摘掉**；要给 mall-common 加新的 servlet 相关 bean，一律带同样的条件注解（`grep -rln "jakarta.servlet" mall-common/src/main/java` 就是这份清单）。
+- 🔴 **只停自己起的进程与容器；Docker Desktop 本体不许停**（04:4x 用户明令：同一个 daemon 上跑着别的项目的容器，停引擎 = 把别人的服务一起干掉）。同理不许 `docker system prune`、不许重启引擎、不许改别人容器的 restart policy。
 - 🔴 **只停自己起的进程**。停任何 JVM 前先 `netstat -ano -p tcp | grep LISTENING | grep :<端口>` 反查 PID，再确认该 PID 的 `StartTime` 在自己这轮之内 —— 直接按记忆里的 PID 杀会误杀（本机已因此把网关杀过一次）。
 - `TaskStop` / 终止 `mvn spring-boot:run`、`npm run dev:h5` 的**包装器不会杀掉 java / node 子进程**，端口仍被占；要停必须按端口反查 PID 后 `Stop-Process`。
 - ⚠️ **杀掉别的会话起的 JVM 会通过「后台任务失败」通知把那个冷会话唤醒**，它会带着过期认知回来改共享文件（`plan/automation-queue.md` 已发生过一次）。
