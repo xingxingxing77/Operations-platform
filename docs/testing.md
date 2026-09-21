@@ -93,3 +93,15 @@ portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例�
 - **`@Scheduled` 的干扰面**：portal 里活的定时任务只有 `SeckillPreheatTask` 的三个（`:40,:62,:69`）。`OrderTimeOutCancelTask.java:13` 的 `@Component` 是注释掉的 → **它不是 bean，10 分钟一次的全站扫描不会在测试上下文里自己跑**。§5.1 说的「三个 `@Scheduled` 扫描间隔」指前者。
 - **`cancelOrder` 的第二层（memberId 过滤）没有对外入口**，黑盒只能验到第一层；这一层必须由单测直调 Service 才算覆盖。
 - 门禁读数：本轮改动后 `mvn -o test` 仍是 **20 条全绿**（mall-portal 16 + mall-search 4），签名改动未碰坏既有用例。
+
+## 8. BUG-B2 的判据同样只有黑盒证据（16:0x 实测）
+
+七条 + Q-04 的改前/改后读数全在 `security-review.md` §4，全部走 curl/HTTP。**要固化成回归用例时，下面三条必须先在测试 profile 里解决**：
+
+| 判据 | 固化障碍 | 处置建议 |
+|---|---|---|
+| 权限层「未登记路径」边界（含 deny 开关） | 断言依赖 Redis 里 `auth:pathResourceMap` 的**内容与条数**（现网 31 条，来自 MySQL `ums_resource`） | 测试上下文自己建 2 条资源（一条登记、一条不登记），别依赖共享 Redis 的现存表；跑完删掉 |
+| 规则重建无空窗 | 判据是「轮询 `hlen` 全程 > 0」，本质是时序断言，MockMvc 里不稳定 | 改成断言 `UmsResourceServiceImpl` 的**调用顺序**（用假 RedisService 记录调用序列：hGetAll → hSetAll → hDel，**不得出现先 del**）。这类"顺序断言"比时间轮询可靠 |
+| 网关异常不外泄 | 需要制造内部异常（本轮是停 Redis / 塞一个非 JSON 值进规则表） | 测试里用假 `RedisTemplate` 抛 `RedisConnectionFailureException` 更可控；**不要为了测试去停共享容器** |
+
+另记两条实测事实给后人省事：① 后台 token 是 **HS256 JWT**（`{"loginType","loginId","rnStr"}`），但校验仍要服务端会话存在 → 只签一个 JWT 过不了鉴权（实测 401）；② 网关的 401/403 响应体字符集取决于 `file.encoding`（不带 `-Dfile.encoding=UTF-8` 的 Windows 上测 JSON 会踩 GBK）。

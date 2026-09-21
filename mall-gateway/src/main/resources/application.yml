@@ -53,6 +53,11 @@ spring:
       port: 6379
       host: localhost
       password:
+mall:
+  cors:
+    allowed-origin-patterns: http://localhost:*,http://127.0.0.1:* #通配来源 + allowCredentials 等于任意站点可带凭证读接口；生产在 Nacos 换成运营给的域名清单
+  auth:
+    deny-admin-path-without-rule: false #true 时未登记进 ums_resource 的 /mall-admin/** 路径直接 403；后台 165 个方法级路径目前只登记了 31 条资源，先补齐登记再开
 secure:
   ignore:
     urls: #配置白名单路径
@@ -94,7 +99,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: '*' #暴露Actuator的监控端点
+        include: health,info,metrics,loggers,threaddump #Boot Admin 采集所需；实测 '*' 时 env/configprops/beans/mappings 全部匿名可读，已收
   endpoint:
     health:
       show-details: always #显示健康的详细信息

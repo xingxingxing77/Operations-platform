@@ -31,13 +31,15 @@
 - 路由是**逐服务硬编码**（`mall-gateway/src/main/resources/application.yml`，`spring.cloud.gateway.routes`，每条都带 `StripPrefix=1`）。→ 新增一个服务必须改这份配置，且生效副本在 Nacos。
 - 会员鉴权用 `StpMemberUtil`（loginType=`memberLogin`，JWT simple 模式）；`StpUtil` 读的是**管理员**态，业务代码里用错会拿到后台身份。
 - token 头实测：`sa-token.token-name=Authorization` + `token-prefix=Bearer`（`mall-portal/src/main/resources/application.yml`）→ 必须 `-H "Authorization: Bearer <token>"`。
+- 🔴 **网关错误响应的字节编码依赖 JVM 默认字符集**：Sa-Token 1.42.0 的 `SaReactorOperateUtil.writeResult` 调的是不带字符集的 `String.getBytes()`（javap 实测），而 `file.encoding` 在本机（Java 17 + 中文 Windows）是 **GBK** → 实测 `Content-Type: application/json; charset=utf-8` 配 GBK 字节，严格 UTF-8 客户端解不出来。**启动 gateway 必须带 `-Dfile.encoding=UTF-8`**（Linux 容器下默认即 UTF-8，所以这是本机/任何 GBK 环境才会现形的问题）。见 runbook §1。
+- **CORS 与权限收紧开关已配置化**（B2）：`mall.cors.allowed-origin-patterns`（默认 `http://localhost:*,http://127.0.0.1:*`，改前是 `*` + `allowCredentials(true)` = 任意站点可带凭证读接口）、`mall.auth.deny-admin-path-without-rule`（默认 false，见 `decisions.md` D31）。两者都在 `mall-gateway/src/main/resources/application.yml`，Nacos 可覆盖。
 - **未登录返回 HTTP 200 + body `{"code":401}`**（`ResultCode.java:7-11`：SUCCESS=200）。所有验收判据用 `jq .code`，`curl -i` 看状态码在本仓没有意义。唯一例外是 Sentinel 拦截，返回真 HTTP 429。
 
 ### 白名单现状（`mall-gateway/.../application.yml` 的 `secure.ignore.urls`，实测全文）
 
 ```
 /doc.html  /v3/api-docs/swagger-config  /*/v3/api-docs[/default]  /*/swagger-ui/**  /webjars/**  /favicon.ico
-/actuator/**                        # Boot Admin 匿名采集；配套关掉 env/configprops 的 show-values
+/actuator/**                        # Boot Admin 匿名采集；🔴 2026-09-21 B2 起各服务的 management.endpoints.web.exposure.include 已从 '*' 收成 health,info,metrics,loggers,threaddump（实测改前 env/configprops/mappings/beans 全部匿名 200）
 /mall-auth/**
 /mall-search/esProduct/search/**    # 只放行只读检索，importAll/create/delete 需登录
 /mall-search/esProduct/recommend/**

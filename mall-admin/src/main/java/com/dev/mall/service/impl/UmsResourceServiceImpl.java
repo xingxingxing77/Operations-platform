@@ -81,8 +81,14 @@ public class UmsResourceServiceImpl implements UmsResourceService {
         for (UmsResource resource : resourceList) {
             pathResourceMap.put("/"+applicationName+resource.getUrl(),resource.getId()+":"+resource.getName());
         }
-        redisService.del(AuthConstant.PATH_RESOURCE_MAP);
+        // 先覆盖写、再删多余 field：原来「先 del 再 hSetAll」的中间窗口里规则表是空的，那一刻所有已登记路径都不做权限校验
+        Map<Object, Object> oldRules = redisService.hGetAll(AuthConstant.PATH_RESOURCE_MAP);
         redisService.hSetAll(AuthConstant.PATH_RESOURCE_MAP, pathResourceMap);
+        List<Object> staleKeys = new ArrayList<>(oldRules.keySet());
+        staleKeys.removeAll(pathResourceMap.keySet());
+        if (!staleKeys.isEmpty()) {
+            redisService.hDel(AuthConstant.PATH_RESOURCE_MAP, staleKeys.toArray());
+        }
         return pathResourceMap;
 
     }

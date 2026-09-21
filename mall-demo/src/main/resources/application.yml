@@ -20,14 +20,14 @@ management:
   endpoints:
     web:
       exposure:
-        include: '*' #暴露Actuator的监控端点
+        include: health,info,metrics,loggers,threaddump #Boot Admin 采集所需；实测 '*' 时 env/configprops/beans/mappings 全部匿名可读，已收
   endpoint:
     health:
       show-details: always #显示健康的详细信息
     env:
-      show-values: never #端点保持对 Boot Admin 开放，但口令等值以****呈现
+      show-values: never #值一律遮蔽。env 已从上面的 web 暴露清单收掉，这条是 Nacos 侧临时放开时的兜底
     configprops:
-      show-values: never #同上，避免 /actuator/configprops 回显数据源与中间件凭据
+      show-values: never #同上，configprops 同样已从暴露清单收掉
     info:
       access: read-only
 springdoc:

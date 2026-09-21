@@ -52,7 +52,7 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 | **全站超时订单取消**的触发权在会员侧（`T-41`） | **已防（2026-09-21 实测）**：整条映射改为只在 `mall.order.dev-endpoints.enabled=true` 时注册（生产默认 false → 实测 HTTP 404），并补 `@Transactional` + 会员判空。杀伤面已实测复现过：改前 A 调一次该接口就把 B 的待付订单置 4 | §3 第 9 行、D30 |
 | `paySuccess` 是**免付开关**（`T-05` 定性已更正） | **已防（2026-09-21 实测）**：与 `T-41` 同一道门控（dev 才注册）；`checkOrderOwner` 保留，非本人调用实测 `code:500 订单不属于当前会员`。真支付宝回调走 `AlipayServiceImpl:101,152` 的 `paySuccessByOrderSn`，不经过这条映射 | §3 第 5 行、D30 |
 | 免登录验证码接口可被无限刷 | **未防**（`UmsMemberCacheServiceImpl.setAuthCode():50-53` 无频次限制、无图形验证，且 `/sso/getAuthCode`、`/sso/updatePassword` 免登录） | D21、队列 Q10 |
-| CORS `allowedOriginPattern("*") + allowCredentials(true)` | **未防**（开发期容忍，上线前必须换显式白名单）；Nacos 侧是否另有 `globalcors` 尚未核实 | `GlobalCorsConfig.java:21-25`，D 表「已知未做」段 |
+| CORS 任意源 + 带凭证 | **已防（2026-09-21 实测）**：来源清单改为配置项 `mall.cors.allowed-origin-patterns`（默认只放开 `http://localhost:*`、`http://127.0.0.1:*`），实测非白名单 Origin 不再拿到 ACAO | §4 第 4 行、D31 |
 | Sentinel 命令端口 8719 无鉴权 | **未防**（宿主 `LISTENING`，规则下发/指标查询可直接调；容器化前必须限可达范围） | `docs/backend/observability.md` §3.1 第 4 条 |
 | 未登录**直连** `:8085/seckill/grab` 返回 HTTP 500 | **未修**（既有缺陷：`mall-common/.../GlobalExceptionHandler.java:15` 确有 `@ControllerAdvice`，但只兜 `ApiException`/两类校验异常，**不含 `NotLoginException`**；走网关时被 `SaReactorFilter` 先拦成 `code:401`，只在绕过网关时暴露） | `docs/decisions.md` 「已知未做」表末行（含 2026-09-21 对「全仓无 Advice」这一旧错表述的更正取证） |
 
@@ -78,3 +78,31 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 **三条与交接文件不符的实测更正**（交接蓝图 `plan/2026-09-21-会话交接-BUG-B1越权与资损实施.md` 的 §3-T-04/§3-T-07/§3-T-08/§6.3 以本节为准）：① T-04「无事务」不成立，是「只在接口上声明」；② T-07 现状不是能删他人，而是一条都删不掉；③ T-08 除零不可达，真害是分摊少给 1.20 元，且第二处除法在 `:696` 而非积分分摊 `:159`（`:154` 的判断确实在除法之前，挡得住）。
 **MQ 回归护栏（防止把 T-02 修成改死系统路径）**：`overtime` 临时调 1 分钟 → 会员自己的单投递 → 85 秒后实测 `mall.order.cancel` 消费完成（订单 93 → status 4、`lock_stock` 归 0、TTL 队列排空），消费端走 `(orderId, null)` 系统语义不受归属校验影响。⚠️ 顺带实测到一条运维事实：**同队列里 120 分钟 TTL 的消息会堵在队首，后面 60 秒的消息不到期**（RabbitMQ 只对队首做 TTL 到期）→ 见 `error/2026-09-21-BUG-B1后-mall订单取消链路.md` §2。
 **未固化的部分**：以上断言是 curl/HTTP 黑盒证据，**尚未固化成 MockMvc 用例**（Q5-B6 负责），第二层 memberId 过滤（绕过 HTTP 直调）无对外入口，只有代码证据。
+
+---
+
+## 4. 阶段 0 · BUG-B2 鉴权与凭据（七条 + Q-04）—— 2026-09-21 15:3x~16:2x 实测
+
+**测试条件**：`nacos/redis/mysql` 三容器 + `gateway:8201` + `portal:8085` + `admin:8080`（都带 `-Dfile.encoding=UTF-8`）。后台账号：超管 `test`(id 1，角色 5 = 全部 31 条资源)；本轮另建过一个**零角色**账号做对照，用完已删。
+🔴 **七条里有四条的二手定性被实测改写**（T-09/T-12/T-15 + Q-04），照原话交付会得出错误结论。
+
+| # | 二手断言 | 实测定性 | 修法（`文件:行号`） | 判据（改前 → 改后） |
+|---|---|---|---|---|
+| T-09 | 「网关权限 fail-open：Redis 无规则即全放行」🔴P0 | **表述不准，但缺陷为真、且比原文更可控**：登录层每条路由前缀都强制（无 token 一律 `code:401`）；权限层只对**已登记进 `ums_resource`** 的路径生效。实测缺口不是「一片空白」而是**精确 6 条**（165 个后台方法级路径 vs 31 条 `/**` 规则）：`/mall-admin/comment/list`、`/comment/{id}/status`、`/aliyun/oss/policy`、`/aliyun/osscallback`、`/minio/upload`、`/minio/delete` | `SaTokenConfig.java` 新增开关 `mall.auth.deny-admin-path-without-rule`（基线 false）：为 true 时未登记的 `/mall-admin/**` 抛 `NotPermissionException` → 403 | 零角色账号：`/comment/list` **200 拿到真实评价数据 → 403**（开关闭→保持 200，现状不断功能）；`/brand/list` 一直是 403「没有相关权限」（规则存在，本来就把得住）；超管两条都 200（无回归） |
+| T-10 | 「权限源强转 NPE」🟡P1 | 成立：`StpInterfaceImpl.java:23` 取 `(UserDto) StpUtil.getSession().get(STP_ADMIN_INFO)` 后**直接解引用**，键缺失即 NPE，经网关 error 分支变成 500 | `:23-28` 判空后返回 `Collections.emptyList()`，按「无权限」正常走 403 | ⚠️ **未实测**：要触发得让会话里没有 `STP_ADMIN_INFO`，正常登录流程必然写入它 → 只有代码证据 |
+| T-11 | 「网关异常信息外泄」🟡P1 | **成立并已实测**：`SaTokenConfig` 的兜底分支把 `e.getMessage()` 原样返回 | 改固定文案「服务处理异常」+ 细节只进 `log.warn`（带 uri） | 带超管 token 停掉 `mall-redis` → 改前响应体 **`{"code":500,"message":"Redis command timed out"}`**（把依赖组件与故障状态吐给调用方）→ 改后 **`{"code":500,"message":"服务处理异常"}`**。另一条独立触发：我往规则表塞了一个非 JSON 值（Jackson 反序列化炸）也回「服务处理异常」 |
+| T-12 | 「CORS 任意源带凭证 **+ 双 ACAO 头**」🔴P0 | **前半成立、后半不成立**：`allowedOriginPattern("*") + allowCredentials(true)` 实测把 `Origin: http://evil.example` 原样回显并附 `Access-Control-Allow-Credentials: true` = 任意站点可带凭证读接口；**双 ACAO 头没有出现过**（错误路径只有一个手写的 `*`，成功路径只有 CorsWebFilter 的一个） | `GlobalCorsConfig.java` 来源清单改读 `mall.cors.allowed-origin-patterns`（默认 `http://localhost:*,http://127.0.0.1:*`）；`SaTokenConfig` 去掉手写 `Access-Control-Allow-Origin: *` | 改前 evil.example → `ACAO=http://evil.example` + `ACAC=true`；改后 evil.example → **无 ACAO**，`http://localhost:5174`/`http://127.0.0.1:8080` → 照常回显 + `ACAC=true`（H5/后台 dev 不受影响） |
+| T-13 / Q-04 | 「admin 业务层零鉴权，待判绑定地址」 | **两条都成立**：`grep -rn "@SaCheckPermission" mall-admin/src/main/java` → **0 命中**（后台鉴权单点在网关）；admin 实测绑 `0.0.0.0:8080`，且 `http://192.168.1.13:8080/actuator/health` 与 `http://192.168.100.1:8080/...` **都返回 200（不带任何 token）** → 局域网可绕过网关直连后台服务 | 未改代码（正确处置是部署面：`server.address` 绑 127.0.0.1 / 容器网络隔离 / 主机防火墙，都要业务与运维认） | 本轮实测到 `:8085`（portal）同样绑 `0.0.0.0` 但经 LAN 地址连不通 → **暴露面实际由 Windows 防火墙规则决定，不由应用决定**。⚠️ 所以「portal 挡得住」不是结论，生产（Linux/容器）没有这层默认拦阻 |
+| T-14 | 「规则加载清空 MAP / 启动硬依赖 Redis」🟡P1 | 两条都成立：`UmsResourceServiceImpl.java:84-85` 是 `del` 后 `hSetAll`，**中间规则表是空的**（那一刻已登记路径也不做权限校验）；运行期确实硬依赖 Redis（见 T-11 那条实验），但失败方向是**拒绝**不是放行 | 改成「先覆盖写 → 再删多余 field」，只用最现有的 `hGetAll/hSetAll/hDel`，不新增 RedisService 方法 | 用应用自己的接口做周期实验：`/resource/create` → `/resource/delete/{id}` 期间以 5ms 间隔轮询 `hlen auth:pathResourceMap` → **最小值 31（全程 >0）**、探针 field 已消失、表回到 31；**改前等价实验**（手工 `del` 后再写）轮询到 **`hlen 最小=0`** ⇒ 空窗真实存在 |
+| T-15 | 「明文密钥与硬编码 JWT secret」🔴P0 | **降级为「必须换但不紧急」**。清单：`sa-token.jwt-secret-key: sa-secret-key123`（`mall-admin/.../application.yml:115`、`mall-portal/.../application.yml:149`）、数据源 `password: root`（admin:14 / portal:20 / search:14 / demo:14）、RabbitMQ `password: mall`（portal:46）、Druid 监控台 `login-password: druid`（admin:23 / portal:29 / search:23）。Nacos 里另有 3 处真口令（只读核对，未发布） | **未改代码**：轮换密钥与清 git 历史是不可逆动作，按队列禁止清单先问用户 | 🔴 已实测：后台 token 是 **HS256 JWT**（`{"typ":"JWT"},{"loginType":"login","loginId":1,"rnStr":…}`，尽管 yml 写 `token-style: uuid`），且**仓库常量确实是签名密钥**（我本地算出的签名与服务端签发的字节级一致）。⚠️ 但**离线伪造不成功**：用该密钥新签一个 `loginId=1` 的 token → `code:401`；把已有 token 的 `loginId` 改成 999 重签 → `code:401`；去掉 `rnStr` → `code:401` ⇒ 运行时还要求服务端会话存在，**单靠这把密钥不能冒充管理员** |
+
+### 本轮顺带查出的两条（不在 40 项清单里）
+
+1. 🔴 **网关错误响应的中文字节 = 平台默认字符集**。Sa-Token `SaReactorOperateUtil.writeResult` 调不带字符集的 `String.getBytes()`（`javap` 实测），本机 `file.encoding=GBK`（Java 17 + 中文 Windows）→ 响应头声明 `charset=utf-8` 但字节是 GBK，**改前**所有 401/403 的 message 严格 UTF-8 客户端解析必炸（我自己两次把它当成判据工具的错）。加 `-Dfile.encoding=UTF-8` 启动后实测恢复正常。⇒ 已写进 runbook §1 的启动命令；Linux 容器默认为 UTF-8 故 prod 不受影响，但**别把这条当环境噪音**，任何 Windows/GBK 环境跑后台都会复现。
+2. 🟡 **`/mall-admin/minio/upload` 在网关白名单里**（免登录可上传），同时它又落在 T-09 的 6 条未登记缺口里 → 打开 deny 开关也**不会**收掉它（白名单在权限层之前）。这是 B5 `T-36`（上传无校验）的同一条路径，处置时两处要一起看。
+
+### 未固化与未验（诚实清单）
+
+- 上面每一条判据都是 curl/HTTP 黑盒证据，**没有进回归网**（B1 的九条同样欠着，一起挂 Q5-B6）。
+- T-10 的 NPE 分支未实测（构造需绕过登录流程写坏会话）。
+- 打开 `deny-admin-path-without-rule` 的**前置条件**是先补 `ums_resource` 登记（6 条）+ 给角色绑定，本轮**没有**代做（属业务数据播种，且我实测到开关在规则表被清空时会把超管也挡在门外 —— 见 T-14 那条实验里的 `code:403`）。

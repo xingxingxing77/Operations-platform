@@ -6,6 +6,7 @@ import com.dev.mall.common.constant.AuthConstant;
 import com.dev.mall.common.dto.UserDto;
 import org.springframework.stereotype.Component;
 
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -21,6 +22,10 @@ public class StpInterfaceImpl implements StpInterface {
         if(StpUtil.getLoginType().equals(loginType)){
             //后台用户需返回
             UserDto userdto = (UserDto) StpUtil.getSession().get(AuthConstant.STP_ADMIN_INFO);
+            //取不到用户信息时按「无任何权限」处理，让它走正常的 403 而不是抛 NPE 变成 500
+            if (userdto == null || userdto.getPermissionList() == null) {
+                return Collections.emptyList();
+            }
             return userdto.getPermissionList();
         }else{
             //前台用户无需返回

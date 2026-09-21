@@ -23,15 +23,15 @@
 | [api/search.md](api/search.md) | ES 检索、高亮、热搜词 | ✅ 检索/分词/高亮 **Q3**、热搜词与防刷 **Q3b**（§6 + D27）均已实测；**前端渲染与双源链路已按 Q4 接通**（见 [frontend/app.md](frontend/app.md) + D28） |
 | [api/member-order.md](api/member-order.md) | 会员订单域：下单/订单/购物车/浏览记录接口的**归属校验落点**、两条 dev 专用端点的开关、促销分摊口径 | ✅ **阶段 0 · BUG-B1 九条按 2026-09-21 真链路实测写**（含 Mongo 载体与 ObjectId 坑） |
 | [database/schema-changes.md](database/schema-changes.md) | DDL 台账：脚本、执行状态、回滚 | ✅ 已按实测写 |
-| [decisions.md](decisions.md) | 决策台账（ADR）：为什么这么做，代价是什么 | ✅ 已有 30 条（D1–D30 连续，撞号已修）；🆕 **D30** = 免付支付与全站超时取消改配置门控（含「prod 因此没有超时取消入口」这条代价） |
-| [backend/auth-satoken.md](backend/auth-satoken.md) | 会员/后台双登录态、`StpMemberUtil` vs `StpUtil`、token 头与前缀 | ⬜ 待补 |
+| [decisions.md](decisions.md) | 决策台账（ADR）：为什么这么做，代价是什么 | ✅ 已有 31 条（D1–D31 连续）；🆕 **D30** 免付支付与全站超时取消改配置门控（含 prod 无超时取消入口的代价）、**D31** 网关权限层默认保持现网可用 + 收紧开关 + CORS/actuator 收口 |
+| [backend/auth-satoken.md](backend/auth-satoken.md) | 会员/后台双登录态、网关 filter 七步顺序与权限层**作用域**、token 真实形态与信任边界、鉴权失败响应形态、CORS | ✅ **按 BUG-B2 实测写**（改前/改后读数在 security-review §4） |
 | [backend/mq-queues.md](backend/mq-queues.md) | 队列拓扑、per-message TTL 与 DLX、两条链路序列化差异、消费端容器配置 | ✅ 已按实测写（Q1）；🆕 **§7 普通订单取消的投递/消费契约**（afterCommit 投递 + `cancelOrder(orderId, null)` 系统语义，2026-09-21 实测），§2 的队首阻塞由「推理」升级为**已实测** |
 | [backend/observability.md](backend/observability.md) | Trace/Zipkin/Sentinel 接入现状与判据 | ✅ 已按实测写（Q1，含 Sentinel 四条判据证据） |
 | [frontend/app.md](frontend/app.md) | C 端 `mall-app-web`：命令、接口基址、搜索双源链路、坑 | 🟡 **Q4 搜索链路已按实测写**（含两条接口基址与验证陷阱）；目录约定与其余页面状态机仍待补（Q8） |
 | [frontend/admin.md](frontend/admin.md) | 后台 `mall-admin-web`：菜单由 `ums_menu` 控制等 | ⬜ 待补 |
-| [testing.md](testing.md) | 测试门禁（unit vs `@Tag("integration")`）、回归网覆盖矩阵 | 🟡 **Q5 的 T0 容器冒烟门禁已跑通并按实测写**（镜像/tag、命令细节、5.7 dump 灌 8.0 的可行性结论）；§6 已列出 **BUG-B1 九条待固化成 MockMvc 的判据表**（含 `@Scheduled` 干扰面的实测更正），B6 与并发/支付用例仍待补 |
+| [testing.md](testing.md) | 测试门禁（unit vs `@Tag("integration")`）、回归网覆盖矩阵 | 🟡 **Q5 的 T0 容器冒烟门禁已跑通并按实测写**；§6 = BUG-B1 九条待固化判据；🆕 §8 = BUG-B2 七条判据的固化障碍（含「顺序断言优于时间轮询」）；B6 与并发/支付用例仍待补 |
 | [operations/runbook.md](operations/runbook.md) | 起停顺序、健康门禁、Nacos 发布约定、内存预算、功能开关回滚 | 🟡 **§1~§4 已按 2026-09-21 00:14–00:24 实测写**（Docker Desktop 真实路径在 E 盘、各阶段最小服务集、启动耗时、回收判据）；§0 的端口冲突（冲突面实测是 **3 台** `milk-tea-*`）已由用户执行 `restart=no` 半永久处置，读数与恢复责任写在 §0；🆕 **§4.1 BUG-B1 轮补充**：mongo 只有 legacy shell、`rabbitmqctl` 必须 `-p /mall` + `MSYS_NO_PATHCONV`、`purge_queue` 拿干净对照、`normal_order_overtime` 的双向影响、测试会员留档。Nacos 发布细则仍待补 |
-| [security-review.md](security-review.md) | 越权/资损面清单与当前防护落点（幂等归属校验、退货金额封顶、CORS 待收敛） | ✅ 凭据面已实测（**Q2**）；🆕 **§3 = 阶段 0 · BUG-B1 九条（T-01~T-08 + T-41）改前缺陷实测 + 改后判据**，全部真链路验过；§2 表内其余条目仍标「本轮未复验」归 **Q8** |
+| [security-review.md](security-review.md) | 越权/资损面清单与当前防护落点 | ✅ 凭据面已实测（**Q2**）；**§3 = BUG-B1 九条**、🆕 **§4 = BUG-B2 七条 + Q-04**（含四条被实测改写的二手定性、两条清单外新发现），全部真链路验过；§2 表内其余条目仍标「本轮未复验」归 **Q8** |
 
 ---
 

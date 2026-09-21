@@ -52,6 +52,8 @@ public class UmsAdminController {
         if (umsAdmin == null) {
             return CommonResult.failed();
         }
+        //不把 BCrypt 口令哈希回显进响应体（dev 开着自助注册时实测会整条带出来）
+        umsAdmin.setPassword(null);
         return CommonResult.success(umsAdmin);
     }
 

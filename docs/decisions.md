@@ -166,6 +166,13 @@
 **代价（三条）**：① 🔴 生产环境这两条实测 **HTTP 404**（映射根本不存在）→ **超时订单取消在 prod 没有任何入口**：定时器是死的、HTTP 入口被门控，待付订单会长期占着 `pms_sku_stock.lock_stock`。这是本条**明确留给业务/运维的未决项**（恢复 `@Component` 定时器、或按 Q9 口径做成带独立凭据的内部接口），不是「已彻底解决」。② dev 联调支付流程依赖这个键，谁删掉 `application-dev.yml` 那行，H5 非支付宝分支就静默变 404。③ 真支付宝回调**不受影响** —— `AlipayServiceImpl.java:101,152` 走 `paySuccessByOrderSn` → Service 层 `paySuccess`，不经过这条映射（已读码确认，防止误判门控把生产支付也关了）。
 **推翻条件**：支付宝沙箱凭据到位、或业务确认生产不需要模拟支付 → 直接删掉这个控制器而不是留着开关；若改走「内部接口 + 独立凭据」（Q9 口径），本条作废并按那条重记。
 
+## D31 网关权限层：默认保持现网可用，收紧留给配置开关 + 先补 `ums_resource` 登记
+**为什么**：`BUG-B2` 的 `T-09` 实测下来，「fail-open」不是全链路开着的洞 —— 登录层每条路由前缀都强制，缺的是**权限层只覆盖登记进 `ums_resource` 的路径**，缺口精确到 **6 条**（`comment/list`、`comment/{id}/status`、`aliyun/oss/policy`、`aliyun/osscallback`、`minio/upload`、`minio/delete`）。把「未登记即 403」直接改成默认行为，看着更严，实际会（a）让这 6 条对应的功能在补齐登记前对所有账号不可用，（b）让运维侧一次误操作（规则表被清空）从「瞬时放行」变成「瞬时全站拒绝」—— 本轮就实测到这一步：`deny=true` 期间我手工 `del` 了规则表，**连超管的 `/mall-admin/brand/list` 都变 403**，而重建入口本身也在 `/mall-admin/**` 里，只能靠重启网关退回默认策略才恢复。
+**落法**：加开关 `mall.auth.deny-admin-path-without-rule`，**基线 false**（保持现网行为，不加静默拦截）；同时把权限表重建改成「先覆盖写再删陈旧 field」（`UmsResourceServiceImpl`），消除 `del → hSetAll` 之间的空窗 —— 这才是那 6 条之外真正会瞬时放大权限的问题。CORS 同批改成配置项（`mall.cors.allowed-origin-patterns`，默认只本机），actuator 暴露清单从 `'*'` 收成 `health,info,metrics,loggers,threaddump`。
+**代价**：① 那 6 条在开关打开前仍对**任意已登录后台账号**放行（含零权限账号，已实测拿到评价数据）；② 开关打开后功能可用性依赖 `ums_resource` 数据的完整性，且规则表一旦被清空会从「静默放行」变成「全站 403」，所以**恢复入口不能也在被它保护的路径里**（现网确实如此，见本条「为什么」末）；③ `show-values: never` 的注释语义变了（env 端点已不暴露，这条只对 Nacos 侧临时放开时兜底）。
+**推翻条件**：补完 6 条 `ums_resource` 登记并给角色绑定后，把基线改成 true（这是数据播种 + 业务确认，需用户/运维认可）；若决定给后台加业务层 `@SaCheckPermission`（纵深，`T-13` 的根治方向），本条的开关只是过渡态。
+
+
 ---
 
 ## 已知未做 / 未验（不是遗漏，是排期与依赖）
@@ -189,3 +196,7 @@
 | `cancelOrder` 第二层（memberId 过滤）**只有代码证据** | 未实测 | 该层是给「绕过 HTTP 直调 Service」兜底的，本仓没有任何对外入口能传 memberId → 只能等 Q5-B6 的 MockMvc/单测固化。本轮九条断言全部是 curl 黑盒证据，**一条都还没进回归网** |
 | 事务注解**仍有一半只在接口上** | 部分收口 | 本轮把 `generateOrder`（`OmsPortalOrderServiceImpl.java:98`）、`cancelTimeOutOrder`（`:292`）、`cancelOrder` 两个签名（`:325`/`:332`）显式落到实现类（实测证明接口注解确实生效过：锁库存后抛异常 `lock_stock` 回滚）。但 `OmsPortalOrderService.java:24,30,42,48,79` 的接口注解**没删** —— 摘掉会连带影响 `paySuccessByOrderSn`（实现类 `:468` **没有**注解，全靠接口 `:79` 那条）。要收干净得先给 `paySuccessByOrderSn` 补实现类注解，再统一摘接口注解 |
 | 老取消队列混用不同 TTL 会**队首阻塞** | 未处置（既有设计） | `mall.order.cancel.ttl` 只有 `x-dead-letter-*` 参数、无队列级 TTL，消息 TTL 逐条设（`CancelOrderSender.java:28`）。RabbitMQ **只对队首判到期** → 实测把 `normal_order_overtime` 从 120 分钟改成 1 分钟时，新的 60s 消息排在旧的 120min 消息后面**迟迟不到期**（本轮靠 `purge_queue` 才拿到干净对照）。生产若允许改超时时长，就会重现这个现象 |
+| 后台服务的**网络暴露面**（`T-13`） | 未处置（属部署面） | 实测 admin 绑 `0.0.0.0:8080`，经 `192.168.1.13`/`192.168.100.1` 直连 `/actuator/health` 均 200（无 token）；portal 同绑但被 Windows 防火墙挡住 → **暴露与否当前由主机防火墙决定，不由应用决定**。根治要 `server.address=127.0.0.1` 或容器网络隔离/防火墙规则，需运维认（业务层 `@SaCheckPermission` 全仓 0 处，是另一条更重的路） |
+| **sa-token 明文密钥**（`T-15` 清单） | 未轮换 | 实测仓库常量 `sa-secret-key123` **确实是后台 JWT 的 HS256 签名密钥**（本地算出的签名与服务端签发一致），但离线伪造/篡改 `loginId`/去 `rnStr` 三种做法**全部 `code:401`**（运行时要求服务端会话存在）⇒ 不可紧急。轮换 + 从 git 历史清除属不可逆动作，等用户授权；清单与证据见 `security-review.md` §4 T-15 行 |
+| `deny-admin-path-without-rule` 打开的**前置** | 未做 | 需先补 6 条 `ums_resource` 登记 + 角色绑定（业务数据播种），且要考虑「规则表被清空时超管也被挡、重建入口本身在 `/mall-admin/**` 内」这个自锁问题。本轮实测到 `hlen` 最小=0 的空窗来自旧的 `del→hSetAll`，代码已修，但**运维手工删表**仍会复现 403 |
+| 网关错误响应体的字符集 | 已按启动参数处置 | Sa-Token `SaReactorOperateUtil.writeResult` 用不带字符集的 `String.getBytes()`（javap 实测）⇒ 依赖 `file.encoding`。dev 启动必须带 `-Dfile.encoding=UTF-8`（runbook §1）。若将来要彻底不依赖启动参数，得替换掉 Sa-Token 的写出路径（自己写 UTF-8 字节），本轮没做 |

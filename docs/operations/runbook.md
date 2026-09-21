@@ -56,10 +56,24 @@ docker start mall-nacos mall-redis mall-mysql mall-rabbitmq mall-es
 
 # ③ JVM（模块目录内跑，端口 8201/8085/8081 分别对应 gateway/portal/search）
 cd E:\java-agent\mall-dev
-mvn -o -pl mall-gateway spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m"
-mvn -o -pl mall-portal  spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m"
-mvn -o -pl mall-search  spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m"
+#    🔴 jvmArguments 里必须带 -Dfile.encoding=UTF-8：Sa-Token 写响应体用的是不带字符集的
+#    String.getBytes()（javap 实测），本机 file.encoding=GBK → 网关 401/403 的中文 message 会变 GBK 字节
+mvn -o -pl mall-gateway spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"
+mvn -o -pl mall-portal  spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"
+mvn -o -pl mall-search  spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"
+mvn -o -pl mall-admin   spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"   # 8080，B2 起纳入常用集
 ```
+
+### 1.1 一个会静默毁掉启动的坑（2026-09-21 16:0x 自纠）
+
+`export MSYS_NO_PATHCONV=1` **绝不能出现在与 `mvn` 同一条命令（或同一 shell 会话）里** —— 它会让 mvn 自己的 java 进程拿不到 classpath，日志里只有一行「错误: 找不到主类 org.codehaus.plexus.classworlds.launcher.Launcher」，看着像依赖坏了/OOM，实际是路径改写。本轮就这么把网关弄死过一次。需要它的是 `curl`/`redis-cli -p /mall` 这类参数，**逐条内联**：`MSYS_NO_PATHCONV=1 curl ...`。
+
+### 1.2 权限规则表的健康检查（B2 起每次起 gateway 后跑一次）
+
+```bash
+docker exec mall-redis redis-cli -p 6379 hlen auth:pathResourceMap    # 期望 31；=0 说明规则表空了
+```
+=0 时若 `mall.auth.deny-admin-path-without-rule=true`，**连超管与重建入口本身都会 403**（实测），只能靠重启网关退回 false 再 `GET /mall-admin/resource/initPathResourceMap` 恢复。
 
 **实测耗时**：gateway `Started MallGatewayApplication in 14.744 seconds`、portal `in 13.629 seconds`；三个 JVM 可并行起（互不依赖，只依赖 nacos/容器已在跑）。
 
