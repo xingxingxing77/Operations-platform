@@ -128,7 +128,20 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 **未固化**：本轮判据仍是 curl + `redis-cli`/`mysql` 黑盒，`SeckillContractTest` 的 4 条单测未覆盖窗口/TTL（`mvn -o test` 仍 20 条全绿）。
 **测试数据**：秒杀订单 95（A，已被兜底取消）、96（B，待付，15 分钟后会被兜底扫掉）；`bought` Hash 里 A→商品 41、B→商品 42 的占用**保留**（清了会掩盖限购事实，需要重置请手工删键）；场次 5 的时间**已恢复** 16:00~18:00。
 
-## 6. 阶段 0 · BUG-B4 健壮性（八条 + 净新增两条）—— 🟡 2026-09-21 17:3x~18:4x **静态修复，行为未实测**
+## 6. 阶段 0 · BUG-B4 健壮性（八条 + 净新增两条）—— ✅ 2026-09-21 21:2x~21:5x **统一步验轮已实测 8/10**（`T-27`/`T-27附带` 两条留下一轮）
+
+> **本轮实测读数（环境：nacos+redis+mysql+rabbitmq 容器 + gateway/portal/admin JVM，都带 `-Dfile.encoding=UTF-8`；完整过程 `logs/2026-09-21-统一步验-环境与B4.md` §4，判据级数字在 `plan/automation-queue.md` 的「B4 本轮读数」表）**：
+> `T-24` ✅ 并发抢 `stock=1` → 恰好 1 成功、失败方 `code:500 库存不足，无法下单：probe-sku101`、`lock_stock 0→1` 无负数 ｜
+> `T-25` ✅ 已付单（`overtime=1` + `create_time` 前推 30 分钟）过 `cancelTimeOutOrder` 后 **status 保持 1**、`stock/lock` 不变 ｜
+> `T-25附带` ✅ 并发两次 `cancelUserOrder` 都 `code:200`、`lock_stock` **只回退一次**（1→0）｜
+> `T-26` ✅ 四步全中（`sendInterval` TTL=60、播种 `sendDaily=10` 后第 11 次被拒、错 5 次后**正确码仍失败** + portal `验证码连续校验失败 5 次，已作废`）｜
+> `T-28` ✅ 三条（`status` 缺/null → `code:500 处理状态不能为空`；`status=abc`/空串 → **HTTP 400 而非 NPE**；会员 `status=NULL` → `该账号已被禁用！`）+ `grep -c NullPointerException` 在 portal2/admin2/gateway4 **全 0** ｜
+> `T-29` ✅ `100000/0/101` 三档与 `pageNum=0` 全 `code:404`、对照 `pageSize=20` → `code:200 list=20`、`charset=UTF-8` 中文不乱码 ｜
+> `T-30` ✅ 逗号拼 201 与重复参数 201 **都**被挡（`code:404 单次批量操作最多 200 条`）｜
+> `T-31` ✅ 五条非法入参 body 失败且 **DB 逐字节未变**；**关键回归过了**：`lock_stock=2` 时正常改价 → `lock_stock` 仍 2、`promotion_price` 仍 2500.00（`REPLACE INTO` 时代的两个毁数据点没复发）。
+> ⚠️ **三条照实记的偏差**：① `T-28①`/`T-30` 两条判据点名的端点（`/order/return/apply/updateStatus/{id}`、`/mall-admin/product/deleteBatch`）**在仓库里不存在**，真实落点是 `returnApply/update/status/{id}` 与 `brand/delete/batch` ⇒ 判据成立但**引文要改**；② `T-25` 的「返回值不把该单计入」**不可观测**（`OmsPortalOrderDevOpsController:41-44` 丢掉 service 返回值），本轮以 DB 状态为准；③ 🔴 跑 `T-31` 附带那条（`/product/update/{id}` 同一条 `lock_stock` 断言）时**造成了一次真实数据损坏** —— `lock_stock` 断言本身 ✅，但 `PmsProductServiceImpl.update()` 的先删后插把未列出的 3 个 SKU / 5 条属性值 / 1 条满减 / 2 条阶梯删掉了，已按 `document/sql/mall.sql` 原文字节级恢复并回读核对 ⇒ **净新增 `T-42`（未修，见 §9 台账）**，取证 `error/2026-09-21-统一步验轮-数据损坏与两条启动阻塞.md`。
+
+
 
 **本批条件与前几批不同**：按用户 17:2x 指示（`verification_mode: deferred-batch-verify`），B4 **零 JVM、零容器**，所以本节**没有任何黑盒读数**，只有读码定性与代码层事实。全部判据（含夹具与预期形态）在 `plan/automation-queue.md` 的「统一步验清单 · B4」表里，跑完才允许把本节改成「已防」。
 两道门禁的真实读数：`mvn -o -pl mall-common,mall-portal,mall-admin -am compile` 无错；`mvn -o test` **26 条全绿**（`mall-common` 6 / `mall-search` 4 / `mall-portal` 16，18:38 复跑）——基线由 20 涨到 26，新增的 6 条是 `mall-common` 史上第一批测试。
@@ -177,4 +190,12 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 | T-39 | 切面漏掉秒杀 Controller 💭P3 | **成立**：切点要求 `.controller.` 那一段，而秒杀在 `com.dev.mall.portal.seckill`。**净新增发现**：同包有 `SeckillCancelReceiver`(`@RabbitListener`) 与 `SeckillPreheatTask`(`@Scheduled`) ⇒ 若只把切点放宽成 `seckill.*.*(..)`，非 HTTP 线程会进 `doAround` 并在 `attributes.getRequest()` 上 **NPE**（改前对该假设无任何判空） | 切点只补 `seckill.*Controller.*` **+** 同时加 `RequestContextHolder == null` 守卫（前者防今天、后者防明天）；删掉两个空方法体的 `@Before`/`@AfterReturning` | ⬜ 待统一步验看秒杀接口是否出现在日志里 |
 | T-40 | 兜底缺 `NotLoginException` **与未知异常** 🟡P2 | 前半成立（B3 已实测直连 `:8085` 未登录是裸 500）。后半**有意不做** | 只补前半：portal/admin 各一个 `@ControllerAdvice @Order(0)`（sa-token 不在 mall-common 依赖里，公共 advice 写不了；common 的那个无 `@Order`=LOWEST 故必须显式排序）把 `NotLoginException`→`code:401`、`NotPermissionException`→`code:403`。**不加 `Exception` catch-all**：它会把 `NoResourceFoundException`/`HttpRequestMethodNotSupportedException` 接成 `HTTP 200 + code:500` ⇒ **直接推翻 B1 已实测的「门控关掉时 HTTP 404」**，而 Boot 3 默认 error body 不含异常信息（`server.error.include-message=never`，此条为配置事实、未在本仓实测）⇒ 真 500 时**用户与日志都拿不到原因** ⇒ 改为**逐类登记**（D39）：mall-common 另加 `@Order(100)` 的 `DataAccessResourceFailureException`/`RedisConnectionFailureException`/`ResourceAccessException` → 固定文案「服务暂时不可用」（**不回显 `e.getMessage()`**，那条里就是连接串）+ `LOGGER.error` 全栈；✅ 3 条单测钉住（含「文案不含 `jdbc`/内网 IP/`password`」与「`ApiException` 形态未被改坏」两条反向断言）。**仍不加 catch-all**（理由同上，404/405 语义要留） | ⬜ 未登录形态与依赖失败形态均需实测；catch-all 的决定已收敛为"逐类登记" |
 
-**断网面（不掩饰）**：脱敏表是**穷举式**的，新增一个叫 `passCode` 的字段就会漏网 ⇒ 更稳的形状是给凭据字段加注解（`@SensitiveField`）或规定「凭据只进专用 DTO」，本批未做。`mall-search` 至今**没有请求日志切面**（只扫自己的包），开不开属日志策略，交用户。
+**断网面（不掩饰）**：脱敏表是**穷举式**的，新增一个叫 `passCode` 的字段就会漏网 ⇒ 更稳的形状是给凭据字段加注解（`@SensitiveField`）或规定「凭据只进专用 DTO」，本批未做。`mall-search` 至今**没有请求日志切面**（只扫自己的包），开不开属日志策略，交用户。**2026-09-21 统一步验轮的更正**：mall-search 已在 B5 用 `@Import` 接上切面（⑦ 拍板=开日志关响应体），该句过期；B6 六条判据仍 ⬜（只测到「未登录转 `HTTP 200 + code:401`」这一半，且是靠 ③ 的清会话顺带证到的）。
+
+## 9. 统一步验轮净新增（不在原 40 项任务单里）
+
+| 项 | 定性与一手读数 | 状态 |
+|---|---|---|
+| `T-42` 后台商品更新的「先删后插」会静默删除未列出的子表行 | `PmsProductServiceImpl.update()`（**无 `@Transactional`**）对 `skuStockList` / `productAttributeValueList` / `fullReductionList` / `ladderList` 逐个 handler 都是「按 `productId` 先 delete 再按 payload insert」⇒ **调用方只提交部分行 = 删掉其余行，而响应仍是 `code:200 操作成功`**。一手证据（2026-09-21 21:3x 本轮亲手触发）：`POST :8201/mall-admin/product/update/27` 带 `{id,brandId,stock,skuStockList:[sku101]}` → 回读 `select group_concat(id) from pms_sku_stock where product_id=27` = **`101`**（98/99/100 消失）、属性值 5→**0**、满减 1→**0**、阶梯 2→**0**、`pms_sku_stock` 全表 96→**93** | 🔴 **未修**（判据与两种修法在 `plan/automation-queue.md` 的 `BUG-T-42` 项与 `error/2026-09-21-统一步验轮-数据损坏与两条启动阻塞.md` §3.1）。**数据已按 `document/sql/mall.sql` 原文字节级恢复并回读核对**（含 98 的 `stock=85` 保留损坏前值、`lock_stock=-24/-8` 两条证据行未动）。与 B4 的 `T-31`（跨商品改写、`validateSkuStockUpdate`）同族但**不是同一件事**：B4 收的是"改写别人的行"，这条是"删掉没提交的行" |
+| `dev` 端点丢掉 service 返回值 | `OmsPortalOrderDevOpsController:41-44` 的 `cancelTimeOutOrder` 恒 `CommonResult.success(null)`，而 B4 已把 service 改成返回「真关掉几条」⇒ **队列里"返回值不把该单计入"这条判据不可观测**（本轮改用 DB `status` 读数替代，`T-25` 仍 ✅）。修法是一行，但属 dev-only 端点的行为变更 | 🟡 待认可，未做 |
+| mall-common 的 servlet 专用 bean 打死反应式网关 | 两处（`WebLogAspect.resolveClientIp(HttpServletRequest,boolean)` = B6 新增、`RequestParamGuardInterceptor` = B4 新增）在装配期被 `getDeclaredMethods()` 急切解析签名 → `NoClassDefFoundError: jakarta/servlet/http/HttpServletRequest`，**`-am compile` 与纯单测都测不出来** | ✅ 已修并实测（两处 `@ConditionalOnWebApplication(SERVLET)`；网关 12.009s / 14.242s 两次启动成功）。纪律已写进 `docs/operations/runbook.md` §3.2 |

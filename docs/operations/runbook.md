@@ -121,6 +121,8 @@ netstat -ano -p tcp | grep -cE ":6380|:3307|:8201|:8085"     # 期望 0
 
 ### 3.2 纪律
 
+- 🔴 **`mvn -o install -pl mall-common,mall-mbg` 必须在下游 JVM 全部停掉之后跑**（2026-09-21 统一步验实测）：Windows 下替换 `~/.m2` 里的 jar 会让**在跑的** JVM 已开的句柄对"尚未加载过的类"取不到条目 —— 表现为启动期加载的类（`WebLogAspect`）还在、运行期第一次懒加载的新类（`WebLogSanitizer`）抛 `ClassNotFoundException`，打出的接口是裸 HTTP 500，**看着像代码坏了其实是文件句柄**。正确顺序：**停下游 → install → 起**。
+- 🔴 **网关能起来的前提是两处 `@ConditionalOnWebApplication(type=SERVLET)`**（`WebLogAspect`、`RequestParamGuardConfig`，2026-09-21 实测）：网关启动类在 `com.dev.mall` 包下且 pom 依赖 mall-common，**组件扫描会把 common 里带 `HttpServletRequest` 签名的 bean 吃进来**，WebFlux 侧没有 jakarta.servlet → 装配期 `getDeclaredMethods()` 急切解析签名 → `NoClassDefFoundError` 启动即失败。**别为了"看起来更干净"把这两个注解摘掉**；要给 mall-common 加新的 servlet 相关 bean，一律带同样的条件注解（`grep -rln "jakarta.servlet" mall-common/src/main/java` 就是这份清单）。
 - 🔴 **只停自己起的进程**。停任何 JVM 前先 `netstat -ano -p tcp | grep LISTENING | grep :<端口>` 反查 PID，再确认该 PID 的 `StartTime` 在自己这轮之内 —— 直接按记忆里的 PID 杀会误杀（本机已因此把网关杀过一次）。
 - `TaskStop` / 终止 `mvn spring-boot:run`、`npm run dev:h5` 的**包装器不会杀掉 java / node 子进程**，端口仍被占；要停必须按端口反查 PID 后 `Stop-Process`。
 - ⚠️ **杀掉别的会话起的 JVM 会通过「后台任务失败」通知把那个冷会话唤醒**，它会带着过期认知回来改共享文件（`plan/automation-queue.md` 已发生过一次）。
@@ -165,7 +167,13 @@ netstat -ano -p tcp | grep -cE ":6380|:3307|:8201|:8085"     # 期望 0
 2. Docker Desktop 起不来 / 引擎轮询超时 → 记录 `docker version` 原始报错；
 3. 健康门禁任一条不过 → 记录命令与输出，不要"绕过验证继续改代码"。
 
-## 6. JWT 签名密钥轮换窗口（🟡 已拍板未执行，2026-09-21 19:4x；细则与取证见 `docs/decisions.md` **D38**）
+## 6. JWT 签名密钥轮换窗口（✅ **已于 2026-09-21 21:1x~21:2x 执行完毕**，取证 `logs/2026-09-21-统一步验-环境与B4.md` §3；细则与取证见 `docs/decisions.md` **D38**）
+
+> ⚠️ **本节原有两条前提被本轮实测推翻，先改这里再照做**（原文保留在下面以便对照）：
+> 1. **「三处不同步 = 全站 401」不成立**。实况是：网关**从来没配** `sa-token.jwt-secret-key`（`mall-gateway/application.yml` 的 `sa-token` 段无此键、Nacos 四个 dataId `grep jwt-secret-key` → 0 命中），而改前测「会员/后台 token × 直连/经网关」四种走法**全部 `code:200`**。三处同步**照做**（语义一致性，且将来换 `Stateless` 模式才不埋雷），但不要按"不做就全站故障"的口径描述风险。
+> 2. **「换密钥 ⇒ 旧 token 失效」不成立，所以步骤 7 是必需而不是建议**。实测：轮换前签发的那枚 token 在换密钥**之后**仍 `code:200`（直连与经网关各一次）；清掉 52 个 `Authorization:*` 会话键后同一枚才变 `HTTP 200 + code:401 暂未登录或token已经过期`。根因：`StpLogicJwtForSimple`（Simple 模式）下 token 串实质是 **Redis 会话的键**（键名实测 `Authorization:memberLogin:token:<jwt>` / `Authorization:login:token:<jwt>`，**不是** `satoken*`），签名不参与登录判定 ⇒ **判据② 的正确形态 = 「清会话后一律 401」**。同族第二证据见 `docs/security-review.md` 的 T-15（离线伪造三种做法全 401）。
+> 3. **Nacos v3.0.3 的两条读回陷阱**（本轮踩实）：① 发布后 `GET /nacos/v1/cs/configs` **读回的是旧内容**（md5 与改前逐字节相同）⇒ 发布判据只能看各服务日志的 `Refresh keys changed: [sa-token.jwt-secret-key]` + 容器内 `wc -c /home/nacos/data/tenant-config-data/public/DEFAULT_GROUP/<dataId>`；② `v1/cs/history` → 410、`v3/console/*` → 404、`v3/admin/*` → 403（`NACOS_AUTH_ENABLE=false` 也没有 console 用户）⇒ **拿不到"历史版本号"**，D22 第三条以「本机快照 + md5 + 重发快照」替代。
+> 4. ✅ 本轮执行结果：真值只进 Nacos 三个 dataId（`mall-{gateway,admin,portal}-dev.yaml`，追加纯 ASCII 的 `sa-token.jwt-secret-key`，回读三处 sha256 指纹一致、长度 96）；仓库两处已改成 `${SA_TOKEN_JWT_SECRET}`（**无默认值 = Nacos 缺失即启动失败**）⇒ **本地起 admin/portal 不再需要任何环境变量，但离线/无 Nacos 环境起不来是设计行为**，别去补默认值。
 
 **为什么必须是一个"窗口"而不是随手一次改动**：这把密钥有**三个使用方**（admin yml、portal yml、Nacos 里的 mall-gateway 配置），不同步＝网关与服务互相验不过签名＝**全站 401**。且仓库 yml 一旦改成无默认值的占位符，**Nacos 没配好就起服务 = 登录接口直接抛「请配置jwt秘钥」**。
 

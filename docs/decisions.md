@@ -248,6 +248,15 @@
 
 **90 天轮换 / 变更审计 / 提前公告**属运维日历与流程，代码侧无需改动，已登记为运维项。
 
+### ✅ D38 落地读数（2026-09-21 21:1x~21:2x 统一步验轮执行，两处前提被实测修正）
+
+八步全部走完并留读数（逐条在 `logs/2026-09-21-统一步验-环境与B4.md` §3.2），但**本 D 的判断要按实测改写三条**：
+
+1. **「三处使用方」的真实形状是「两处配了、一处根本没配」**：`grep -rn "jwt-secret-key" --include=*.yml` → 只有 admin:115 与 portal:149；网关 `sa-token` 段（`application.yml:124-147`）**没有**这个键，Nacos 四个 dataId 也 `grep` 不到。而**改前**测「会员/后台 token × 直连/经网关」四种走法全部 `code:200` ⇒ **「不同步 = 全站 401」这条风险描述不成立**。同步仍然要做（语义一致 + 为将来换 `Stateless` 铺路），只是别按 P0 全站故障记账。
+2. **「换密钥 ⇒ 旧 token 失效」不成立 ⇒ 步骤 7 的主动清会话从"建议"变"必需"**：轮换前签发的那枚 token 换密钥后**仍 `code:200`**；清掉 52 个 `Authorization:*` 键后同一枚才 `HTTP 200 + code:401 暂未登录或token已经过期`，重新登录又 `code:200`。根因：`StpLogicJwtForSimple` 下 token 串实质是 **Redis 会话的键**（键名实测 `Authorization:memberLogin:token:<jwt>`，无 `satoken` 前缀）⇒ **签名不参与登录判定**。这与 B2 的「持仓库常量离线伪造三种做法全 401」是**同族两条证据**：在这套配置下 JWT 密钥**不是登录承重件**。⚠️ 由此引出一条**新口径**（交用户）：要不要改用 `StpLogicJwtForJwt`/`Stateless` 让密钥承重？不换的话"轮换密钥"的实际收益 = 让**旧会话**失效（等价于清 Redis），而不是让**伪造能力**失效。
+3. **执行结果与两条 D22 例外**：真值 `secrets.token_hex(48)`（96 字符纯 ASCII，**未落文件/未进对话/未进提交**，只留指纹 `4d8badb60499` 供三处交叉核对）→ 发布 `mall-{gateway,admin,portal}-dev.yaml`（各 `post=http200 true`，三个服务日志同时刻 `Refresh keys changed: [sa-token.jwt-secret-key]`）→ 仓库两处改 `${SA_TOKEN_JWT_SECRET}`（**无默认值**）→ 重启三服务（gateway 14.242s）→ 判据「新登录可用 + 四种走法全通」✅。⚠️ **「记下可回退的历史版本号」这台 Nacos 做不到**（`v1/cs/history` → 410、`v3/console/*` → 404、`v3/admin/*` → 403），已用「发布前本机快照 + md5（`c49fb00d0b11`/`aa4df3c20fa5`/`d7695c4a0e08`）+ 重发快照即回退」替代；且 **v1 `GET /cs/configs` 发布后读回的是旧内容**，发布判据不能靠读回。
+4. **代价（要认）**：现在起 `mall-admin`/`mall-portal` **必须有 Nacos 才起得来**（离线 `mvn spring-boot:run` 或 CI 不带配置中心会启动失败）。这是刻意的 fail-loud；真需要离线就用 `SA_TOKEN_JWT_SECRET` 环境变量注入，**不要给 yml 补默认值**。
+
 
 ---
 
@@ -269,6 +278,22 @@
 - **关键耦合**：MyBatis 的 SQL 日志走的是 **mapper 接口所在包**的 logger（`com.dev.mall.mapper.*`），只降 root 会**顺手把 SQL 日志干掉** —— 而 B1~B3 几轮排障全靠它。所以两条一起改。
 - 本地分支那条 logger **不挂 appender-ref**（交给 root 的 CONSOLE/FILE_DEBUG），否则同一条日志会被双写。
 - 生产取向（root 与 `com.dev.mall` 都 INFO）留到上线前一起切；届时要一并收掉 `loggers` 端点的匿名写权限（B2 移交件）。
+
+---
+
+## D40 mall-common 里"只在 servlet 栈有意义"的 bean 一律加 `@ConditionalOnWebApplication(SERVLET)`，不靠调用方小心
+
+**来源**：2026-09-21 统一步验轮第一次真起服务，`mall-gateway` 连炸两次同一个 `NoClassDefFoundError`（取证 `logs/2026-09-21-统一步验-环境与B4.md` §2）。
+
+**根因（不是依赖问题）**：`MallGatewayApplication` 在 `com.dev.mall` 包下、pom 依赖 mall-common（只 exclude 了 `spring-boot-starter-web`/`data-redis`）⇒ **组件扫描会把 common 里带 `HttpServletRequest` 签名的 bean 一起吃进来**；而 AspectJ 的 `AspectMetadata` 与 Spring 的 bean 内省都在**装配期**调 `Class.getDeclaredMethods()`，这会**急切解析方法签名里的类型**，WebFlux 侧没有 `jakarta.servlet` ⇒ 启动即失败。两个炸点分别是 **B6 为「IP 取值可单测」新加的** `WebLogAspect.resolveClientIp(HttpServletRequest, boolean)` 与 **B4 新加的** `RequestParamGuardInterceptor`（`HandlerInterceptor` 的签名里必然有 servlet 类型，改不掉）。
+
+**为什么选"条件注解"而不是别的三种**：
+- 改签名绕开反射（把参数拆成 `String remoteAddr, String xff`）：能让网关起来，但**下次谁再往 common 加一个 servlet 类型的方法签名就再炸一次**，且失去"可单测"这个收益。
+- 让网关 `excludeFilters` 掉这两个类：把"谁扫了谁"的规则散落到每个下游，比现状更难推理。
+- 干脆扩 `MallGatewayApplication` 的扫描范围到 `com.dev.mall.gateway`：动的是一条既有全局约定（B1 已实测过"扫不扫 common"决定 advice 是否生效），风险面比收益大。
+- ✅ 条件注解把语义写在类头上：**「按 HTTP 请求记日志的切面 / 按 MVC 拦截器做的入参守卫，只存在于 servlet 栈」**，一劳永逸且不需要下游知道。
+
+**代价与后续**：① 网关侧永远不会有这条切面/守卫（本来也不该有，它是 WebFlux），若将来要给网关做请求日志得走 `GlobalFilter` 另写一套；② **对靠 `@Import` 接入的 `mall-search`，条件注解是否被求值尚未实测** ⇒ 判据落在统一步验清单 `B4覆盖` 那一行（`GET :8081/esProduct/search/simple?pageSize=100000` → `code:404`），跑不出来就得换注册点；③ 🔴 **推翻一条 deferred 模式的隐含假设**：「`-am compile` 过 + 纯单测绿」= 安全 —— 实际上编译期**看不出扫描面问题**，所以 `mvn -o test` 43 全绿的那几批里藏着一条会让网关起不来的改动。**任何改 `mall-common` 的批次，收口至少要起一次网关**（已写进 `docs/operations/runbook.md` §3.2）。
 
 
 ---

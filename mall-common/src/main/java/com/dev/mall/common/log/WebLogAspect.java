@@ -13,6 +13,7 @@ import org.aspectj.lang.annotation.*;
 import org.aspectj.lang.reflect.MethodSignature;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.core.annotation.Order;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -33,9 +34,18 @@ import java.util.Set;
 
 /**
  * 统一日志处理切面
+ *
+ * ⚠️ 必须限定在 **servlet** 型 Web 应用里注册：本类的 {@link #resolveClientIp} 签名带了
+ * {@code HttpServletRequest}，而 AspectJ 在装配 advisor 时会用 {@code Class.getDeclaredMethods()}
+ * **急切解析全部方法签名的类型** —— 反应式服务（mall-gateway，WebFlux，classpath 无 jakarta.servlet）
+ * 一旦把它扫成 bean，启动即 {@code NoClassDefFoundError: jakarta/servlet/http/HttpServletRequest}
+ * （2026-09-21 统一步验实测：网关起不来，栈见 {@code logs/2026-09-21-统一步验-环境与B4.md} §1）。
+ * 这个签名是 BUG-B6 为「IP 取值可单测」引入的，B6 那轮零 JVM 所以没暴露 ⇒ 用条件注解把语义写明：
+ * 「按 HTTP 请求记日志的切面只存在于 servlet 栈」，而不是去绕开反射。
  */
 @Aspect
 @Component
+@ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 @Order(1)
 public class WebLogAspect {
     private static final Logger LOGGER = LoggerFactory.getLogger(WebLogAspect.class);

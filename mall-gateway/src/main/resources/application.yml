@@ -87,7 +87,10 @@ secure:
       - "/mall-admin/admin/register"
       # /mall-admin/minio/upload 原先在白名单里 = 任意匿名者可往公开只读桶里写对象（T-36）。
       # 后台上传本来就在登录态下使用，去掉白名单不影响正常功能。
-      # ⚠️ 生效副本在 Nacos 的 mall-gateway 配置里，这条删除要同步过去才在运行时生效（属既有键修改，需批准）
+      # ✅ 2026-09-21 统一步验实测：这条删除**不需要**同步 Nacos —— Nacos 的 mall-gateway-dev.yaml 里从来没有
+      #    secure.ignore.urls 这一段（只读核对：该 dataId 232 字节，只有 spring.data.redis / logging / logstash；
+      #    `grep -r 'minio/upload' /home/nacos/data/` → 0 命中），仓库这份 yml 就是运行时白名单的唯一真值。
+      #    行为判据：匿名 POST :8201/mall-admin/minio/upload → HTTP 200 + body code:401（改前是可匿名上传）。
 logging:
   pattern:
     level: "%5p [${spring.application.name:},%X{traceId:-},%X{spanId:-}]"

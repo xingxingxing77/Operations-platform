@@ -145,8 +145,10 @@ sa-token:
   is-read-header: true
   # token前缀
   token-prefix: Bearer
-  # jwt秘钥
-  jwt-secret-key: sa-secret-key123
+  # jwt秘钥 —— 🔴 真值只存在于 Nacos（`mall-portal-dev.yaml` / `mall-admin-dev.yaml` / `mall-gateway-dev.yaml`，2026-09-21 用户拍板 ③ 选 b）。
+  # 会员端与后台端必须同一把钥匙：网关侧 `StpMemberUtil` 也装 `StpLogicJwtForSimple`，三处不同步就是登录态互不认。
+  # 刻意**不给默认值**：Nacos 缺失时启动即失败（fail-loud）。顺序：先发 Nacos 再改本行（反序登录抛「请配置jwt秘钥」）。见 runbook §6、D38。
+  jwt-secret-key: ${SA_TOKEN_JWT_SECRET}
   # 是否打印banner
   is-print: false
 mall:
