@@ -27,9 +27,17 @@ public interface PortalOrderDao {
     List<OmsOrderDetail> getTimeOutOrders(@Param("minute") Integer minute);
 
     /**
-     * 批量修改订单状态
+     * 带剩余库存守卫地锁定单个 SKU 库存。
+     * 返回 0 表示库存已被别的请求抢走，调用方必须失败而不是继续下单。
      */
-    int updateOrderStatus(@Param("ids") List<Long> ids,@Param("status") Integer status);
+    int lockSkuStock(@Param("skuId") Long skuId, @Param("count") Integer count);
+
+    /**
+     * 批量修改订单状态。expectStatus 非空时只在当前状态匹配时才改，
+     * 用于避开「超时取消」与「并发支付」互相覆盖。
+     */
+    int updateOrderStatus(@Param("ids") List<Long> ids,@Param("status") Integer status,
+                          @Param("expectStatus") Integer expectStatus);
 
     /**
      * 解除取消订单的库存锁定

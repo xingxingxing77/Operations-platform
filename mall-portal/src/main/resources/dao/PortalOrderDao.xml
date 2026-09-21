@@ -66,6 +66,15 @@
             #{item.productSkuId}
         </foreach>
     </update>
+    <!-- 带守卫的相对锁定：并发下单时由 InnoDB 行锁串行化，剩余库存不足则 0 行，
+         避免「读-改-写」把 lock_stock 写成别人的绝对值、或超卖 -->
+    <update id="lockSkuStock">
+        UPDATE pms_sku_stock
+        SET lock_stock = lock_stock + #{count}
+        WHERE id = #{skuId}
+          AND stock - lock_stock >= #{count}
+    </update>
+
     <update id="updateOrderStatus">
         update oms_order
         set status=#{status}
@@ -73,6 +82,9 @@
         <foreach collection="ids" item="id" separator="," open="(" close=")">
             #{id}
         </foreach>
+        <if test="expectStatus != null">
+            and status = #{expectStatus}
+        </if>
     </update>
     <update id="releaseSkuStockLock">
         UPDATE pms_sku_stock

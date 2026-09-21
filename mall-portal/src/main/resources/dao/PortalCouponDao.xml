@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.portal.dao.PortalCouponDao">
+    <!-- 相对更新 + 剩余名额守卫：并发领券时由 InnoDB 行锁串行化，
+         避免「查出来 count=1 → 两个人各自写回 0」把券超发出去 -->
+    <update id="decreaseCount">
+        UPDATE sms_coupon
+        SET count = count - 1,
+            receive_count = COALESCE(receive_count, 0) + 1
+        WHERE id = #{couponId}
+          AND count > 0
+          AND (enable_time IS NULL OR enable_time &lt;= NOW())
+          AND (start_time IS NULL OR start_time &lt;= NOW())
+          AND (end_time IS NULL OR end_time > NOW())
+    </update>
+</mapper>

@@ -1,14 +1,19 @@
 package com.dev.mall.service.impl;
 
+import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.dao.PmsSkuStockDao;
+import com.dev.mall.mapper.PmsProductMapper;
 import com.dev.mall.mapper.PmsSkuStockMapper;
+import com.dev.mall.model.PmsProduct;
 import com.dev.mall.model.PmsSkuStock;
 import com.dev.mall.model.PmsSkuStockExample;
 import com.dev.mall.service.PmsSkuStockService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 /**
@@ -16,10 +21,14 @@ import java.util.List;
  */
 @Service
 public class PmsSkuStockServiceImpl implements PmsSkuStockService {
+    private static final int MAX_SKU_PER_UPDATE = 100;
+
     @Autowired
     private PmsSkuStockMapper skuStockMapper;
     @Autowired
     private PmsSkuStockDao skuStockDao;
+    @Autowired
+    private PmsProductMapper productMapper;
 
     @Override
     public List<PmsSkuStock> getList(Long pid, String keyword) {
@@ -33,6 +42,45 @@ public class PmsSkuStockServiceImpl implements PmsSkuStockService {
 
     @Override
     public int update(Long pid, List<PmsSkuStock> skuStockList) {
-        return skuStockDao.replaceList(skuStockList);
+        // /sku/update/{pid} 的 pid 原本完全不参与校验，提交任何 id 都会被改写，
+        // 且 REPLACE 语义下连别的产品、别的 SKU 都能覆盖掉，所以先做归属与取值校验再落库
+        if (CollectionUtils.isEmpty(skuStockList)) {
+            Asserts.fail("没有需要更新的 SKU");
+        }
+        if (skuStockList.size() > MAX_SKU_PER_UPDATE) {
+            Asserts.fail("单次更新的 SKU 数量过多，上限 " + MAX_SKU_PER_UPDATE + " 条");
+        }
+        PmsProduct product = productMapper.selectByPrimaryKey(pid);
+        if (product == null || Integer.valueOf(1).equals(product.getDeleteStatus())) {
+            Asserts.fail("商品不存在或已删除");
+        }
+        for (PmsSkuStock skuStock : skuStockList) {
+            if (skuStock == null || skuStock.getId() == null) {
+                Asserts.fail("SKU id 不能为空");
+            }
+            PmsSkuStock exist = skuStockMapper.selectByPrimaryKey(skuStock.getId());
+            if (exist == null) {
+                Asserts.fail("SKU 不存在：" + skuStock.getId());
+            }
+            if (!pid.equals(exist.getProductId())) {
+                Asserts.fail("SKU " + skuStock.getId() + " 不属于商品 " + pid);
+            }
+            if (skuStock.getSkuCode() == null || skuStock.getSkuCode().trim().isEmpty()) {
+                Asserts.fail("SKU 编码不能为空");
+            }
+            if (skuStock.getPrice() == null || skuStock.getPrice().compareTo(BigDecimal.ZERO) <= 0) {
+                Asserts.fail("售价必须大于 0：" + skuStock.getSkuCode());
+            }
+            if (skuStock.getStock() == null || skuStock.getStock() < 0) {
+                Asserts.fail("库存不能为负：" + skuStock.getSkuCode());
+            }
+            Integer lockStock = exist.getLockStock();
+            if (lockStock != null && skuStock.getStock() < lockStock) {
+                Asserts.fail("库存不能小于已锁定数量 " + lockStock + "：" + skuStock.getSkuCode());
+            }
+            // productId 由服务端决定，不接受调用方提交值
+            skuStock.setProductId(pid);
+        }
+        return skuStockDao.updateList(skuStockList);
     }
 }

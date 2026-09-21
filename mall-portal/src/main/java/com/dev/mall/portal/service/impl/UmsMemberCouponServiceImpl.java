@@ -4,6 +4,7 @@ import cn.hutool.core.collection.CollUtil;
 import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.mapper.*;
 import com.dev.mall.model.*;
+import com.dev.mall.portal.dao.PortalCouponDao;
 import com.dev.mall.portal.dao.SmsCouponHistoryDao;
 import com.dev.mall.portal.domain.CartPromotionItem;
 import com.dev.mall.portal.domain.SmsCouponHistoryDetail;
@@ -11,12 +12,13 @@ import com.dev.mall.portal.service.UmsMemberCouponService;
 import com.dev.mall.portal.service.UmsMemberService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
-import java.util.Random;
 import java.util.stream.Collectors;
 
 /**
@@ -24,6 +26,7 @@ import java.util.stream.Collectors;
  */
 @Service
 public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
+    private static final SecureRandom COUPON_CODE_RANDOM = new SecureRandom();
     @Autowired
     private UmsMemberService memberService;
     @Autowired
@@ -33,12 +36,15 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
     @Autowired
     private SmsCouponHistoryDao couponHistoryDao;
     @Autowired
+    private PortalCouponDao couponDao;
+    @Autowired
     private SmsCouponProductRelationMapper couponProductRelationMapper;
     @Autowired
     private SmsCouponProductCategoryRelationMapper couponProductCategoryRelationMapper;
     @Autowired
     private PmsProductMapper productMapper;
     @Override
+    @Transactional
     public void add(Long couponId) {
         UmsMember currentMember = memberService.getCurrentMember();
         //获取优惠券信息，判断数量
@@ -46,19 +52,24 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
         if(coupon==null){
             Asserts.fail("优惠券不存在");
         }
-        if(coupon.getCount()<=0){
+        if(coupon.getCount()==null || coupon.getCount()<=0){
             Asserts.fail("优惠券已经领完了");
         }
         Date now = new Date();
-        if(now.before(coupon.getEnableTime())){
+        if(coupon.getEnableTime()!=null && now.before(coupon.getEnableTime())){
             Asserts.fail("优惠券还没到领取时间");
         }
         //判断用户领取的优惠券数量是否超过限制
         SmsCouponHistoryExample couponHistoryExample = new SmsCouponHistoryExample();
         couponHistoryExample.createCriteria().andCouponIdEqualTo(couponId).andMemberIdEqualTo(currentMember.getId());
         long count = couponHistoryMapper.countByExample(couponHistoryExample);
-        if(count>=coupon.getPerLimit()){
+        Integer perLimit = coupon.getPerLimit();
+        if(perLimit!=null && count>=perLimit){
             Asserts.fail("您已经领取过该优惠券");
+        }
+        //名额由数据库原子扣减：上面的 count 检查在并发下只是参考，0 行即被别人抢走
+        if (couponDao.decreaseCount(couponId) == 0) {
+            Asserts.fail("优惠券已经领完或不在领取时间范围内");
         }
         //生成领取优惠券历史
         SmsCouponHistory couponHistory = new SmsCouponHistory();
@@ -72,10 +83,6 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
         //未使用
         couponHistory.setUseStatus(0);
         couponHistoryMapper.insert(couponHistory);
-        //修改优惠券表的数量、领取数量
-        coupon.setCount(coupon.getCount()-1);
-        coupon.setReceiveCount(coupon.getReceiveCount()==null?1:coupon.getReceiveCount()+1);
-        couponMapper.updateByPrimaryKey(coupon);
     }
 
     /**
@@ -87,7 +94,7 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
         String timeMillisStr = currentTimeMillis.toString();
         sb.append(timeMillisStr.substring(timeMillisStr.length() - 8));
         for (int i = 0; i < 4; i++) {
-            sb.append(new Random().nextInt(10));
+            sb.append(COUPON_CODE_RANDOM.nextInt(10));
         }
         String memberIdStr = memberId.toString();
         if (memberIdStr.length() <= 4) {
@@ -123,7 +130,7 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
             Integer useType = couponHistoryDetail.getCoupon().getUseType();
             BigDecimal minPoint = couponHistoryDetail.getCoupon().getMinPoint();
             Date endTime = couponHistoryDetail.getCoupon().getEndTime();
-            if(useType.equals(0)){
+            if(Integer.valueOf(0).equals(useType)){
                 //0->全场通用
                 //判断是否满足优惠起点
                 //计算购物车商品的总价
@@ -133,7 +140,7 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
                 }else{
                     disableList.add(couponHistoryDetail);
                 }
-            }else if(useType.equals(1)){
+            }else if(Integer.valueOf(1).equals(useType)){
                 //1->指定分类
                 //计算指定分类商品的总价
                 List<Long> productCategoryIds = new ArrayList<>();
@@ -146,7 +153,7 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
                 }else{
                     disableList.add(couponHistoryDetail);
                 }
-            }else if(useType.equals(2)){
+            }else if(Integer.valueOf(2).equals(useType)){
                 //2->指定商品
                 //计算指定商品的总价
                 List<Long> productIds = new ArrayList<>();

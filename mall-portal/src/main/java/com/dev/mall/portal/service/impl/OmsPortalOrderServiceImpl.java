@@ -44,8 +44,6 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     @Autowired
     private UmsIntegrationConsumeSettingMapper integrationConsumeSettingMapper;
     @Autowired
-    private PmsSkuStockMapper skuStockMapper;
-    @Autowired
     private SmsCouponHistoryDao couponHistoryDao;
     @Autowired
     private OmsOrderMapper orderMapper;
@@ -298,13 +296,14 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         if (CollectionUtils.isEmpty(timeOutOrders)) {
             return count;
         }
-        //修改订单状态为交易取消
-        List<Long> ids = new ArrayList<>();
+        //逐单条件取消：只有仍处于「待付款」的订单才允许被关闭。
+        //批量无条件置 4 会覆盖并发支付的回调结果——付了钱的单被取消，而库存/券/积分又被释放一遍
+        int cancelled = 0;
         for (OmsOrderDetail timeOutOrder : timeOutOrders) {
-            ids.add(timeOutOrder.getId());
-        }
-        portalOrderDao.updateOrderStatus(ids, 4);
-        for (OmsOrderDetail timeOutOrder : timeOutOrders) {
+            if (portalOrderDao.updateOrderStatus(Collections.singletonList(timeOutOrder.getId()), 4, 0) == 0) {
+                continue;
+            }
+            cancelled++;
             //解除订单商品库存锁定
             portalOrderDao.releaseSkuStockLock(timeOutOrder.getOrderItemList());
             //修改优惠券使用状态
@@ -318,7 +317,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
                 }
             }
         }
-        return timeOutOrders.size();
+        return cancelled;
     }
 
     @Override
@@ -379,11 +378,17 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     @Override
     public void confirmReceiveOrder(Long orderId) {
         UmsMember member = memberService.getCurrentMember();
+        if (member == null) {
+            Asserts.fail("请先登录");
+        }
         OmsOrder order = orderMapper.selectByPrimaryKey(orderId);
+        if (order == null || Integer.valueOf(1).equals(order.getDeleteStatus())) {
+            Asserts.fail("订单不存在");
+        }
         if(!member.getId().equals(order.getMemberId())){
             Asserts.fail("不能确认他人订单！");
         }
-        if(order.getStatus()!=2){
+        if(!Integer.valueOf(2).equals(order.getStatus())){
             Asserts.fail("该订单还未发货！");
         }
         order.setStatus(3);
@@ -394,7 +399,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
 
     @Override
     public CommonPage<OmsOrderDetail> list(Integer status, Integer pageNum, Integer pageSize) {
-        if(status==-1){
+        if(Integer.valueOf(-1).equals(status)){
             status = null;
         }
         UmsMember member = memberService.getCurrentMember();
@@ -452,11 +457,18 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     @Override
     public void deleteOrder(Long orderId) {
         UmsMember member = memberService.getCurrentMember();
+        if (member == null) {
+            Asserts.fail("请先登录");
+        }
         OmsOrder order = orderMapper.selectByPrimaryKey(orderId);
+        if (order == null) {
+            Asserts.fail("订单不存在");
+        }
         if(!member.getId().equals(order.getMemberId())){
             Asserts.fail("不能删除他人订单！");
         }
-        if(order.getStatus()==3||order.getStatus()==4){
+        Integer status = order.getStatus();
+        if(Integer.valueOf(3).equals(status)||Integer.valueOf(4).equals(status)){
             order.setDeleteStatus(1);
             orderMapper.updateByPrimaryKey(order);
         }else{
@@ -772,9 +784,16 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
      */
     private void lockStock(List<CartPromotionItem> cartPromotionItemList) {
         for (CartPromotionItem cartPromotionItem : cartPromotionItemList) {
-            PmsSkuStock skuStock = skuStockMapper.selectByPrimaryKey(cartPromotionItem.getProductSkuId());
-            skuStock.setLockStock(skuStock.getLockStock() + cartPromotionItem.getQuantity());
-            skuStockMapper.updateByPrimaryKeySelective(skuStock);
+            Integer quantity = cartPromotionItem.getQuantity();
+            if (quantity == null || quantity <= 0) {
+                Asserts.fail("下单数量不合法");
+            }
+            // 相对更新 + 剩余库存守卫：上面的 hasStock 前置检查在并发下只是参考，
+            // 真正的判定由这条 UPDATE 的行数决定，0 行即库存被别人抢走
+            int affected = portalOrderDao.lockSkuStock(cartPromotionItem.getProductSkuId(), quantity);
+            if (affected == 0) {
+                Asserts.fail("库存不足，无法下单：" + cartPromotionItem.getProductName());
+            }
         }
     }
 

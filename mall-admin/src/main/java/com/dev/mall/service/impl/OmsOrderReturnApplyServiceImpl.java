@@ -1,6 +1,7 @@
 package com.dev.mall.service.impl;
 
 import com.github.pagehelper.PageHelper;
+import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.dao.OmsOrderReturnApplyDao;
 import com.dev.mall.dto.OmsOrderReturnApplyResult;
 import com.dev.mall.dto.OmsReturnApplyQueryParam;
@@ -40,6 +41,9 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
     @Override
     public int updateStatus(Long id, OmsUpdateStatusParam statusParam) {
         Integer status = statusParam.getStatus();
+        if (status == null) {
+            Asserts.fail("处理状态不能为空");
+        }
         OmsOrderReturnApply returnApply = new OmsOrderReturnApply();
         if(status.equals(1)){
             //确认退货

@@ -2,6 +2,7 @@ package com.dev.mall.service.impl;
 
 import cn.hutool.core.collection.CollUtil;
 import com.github.pagehelper.PageHelper;
+import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.dao.*;
 import com.dev.mall.dto.PmsProductParam;
 import com.dev.mall.dto.PmsProductQueryParam;
@@ -17,10 +18,13 @@ import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 
 import java.lang.reflect.Method;
+import java.math.BigDecimal;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
@@ -28,6 +32,7 @@ import java.util.stream.Collectors;
  */
 @Service
 public class PmsProductServiceImpl implements PmsProductService {
+    private static final int MAX_SKU_PER_PRODUCT = 100;
     private static final Logger LOGGER = LoggerFactory.getLogger(PmsProductServiceImpl.class);
     @Autowired
     private PmsProductMapper productMapper;
@@ -119,6 +124,13 @@ public class PmsProductServiceImpl implements PmsProductService {
     @Override
     public int update(Long id, PmsProductParam productParam) {
         int count;
+        //本方法没有事务包裹，八张关系表是「先删后插」的裸写序列，
+        //所以非法入参必须在第一个写操作之前拒绝，否则会留下已被清空的关系数据
+        PmsProduct dbProduct = productMapper.selectByPrimaryKey(id);
+        if (dbProduct == null || Integer.valueOf(1).equals(dbProduct.getDeleteStatus())) {
+            Asserts.fail("商品不存在或已删除");
+        }
+        validateSkuStockUpdate(id, productParam);
         //更新商品信息
         PmsProduct product = productParam;
         product.setId(id);
@@ -157,6 +169,50 @@ public class PmsProductServiceImpl implements PmsProductService {
         relateAndInsertList(prefrenceAreaProductRelationDao, productParam.getPrefrenceAreaProductRelationList(), id);
         count = 1;
         return count;
+    }
+
+    /**
+     * 商品更新前的 SKU 前置校验（与 T-31 同源）。
+     * 本方法必须在任何写操作之前调用：update() 没有事务包裹，中途抛异常会留下已被清空的关系表数据。
+     */
+    private void validateSkuStockUpdate(Long id, PmsProductParam productParam) {
+        List<PmsSkuStock> currSkuList = productParam.getSkuStockList();
+        if (CollectionUtils.isEmpty(currSkuList)) {
+            return;
+        }
+        if (currSkuList.size() > MAX_SKU_PER_PRODUCT) {
+            Asserts.fail("单个商品提交的 SKU 数量过多，上限 " + MAX_SKU_PER_PRODUCT + " 条");
+        }
+        PmsSkuStockExample example = new PmsSkuStockExample();
+        example.createCriteria().andProductIdEqualTo(id);
+        Map<Long, PmsSkuStock> oriSkuMap = new HashMap<>();
+        for (PmsSkuStock ori : skuStockMapper.selectByExample(example)) {
+            oriSkuMap.put(ori.getId(), ori);
+        }
+        for (PmsSkuStock skuStock : currSkuList) {
+            if (skuStock == null) {
+                Asserts.fail("SKU 列表存在空元素");
+            }
+            if (skuStock.getPrice() != null && skuStock.getPrice().compareTo(BigDecimal.ZERO) <= 0) {
+                Asserts.fail("售价必须大于 0：" + skuStock.getSkuCode());
+            }
+            if (skuStock.getStock() != null && skuStock.getStock() < 0) {
+                Asserts.fail("库存不能为负：" + skuStock.getSkuCode());
+            }
+            if (skuStock.getId() == null) {
+                continue;//新增 SKU 由 relateAndInsertList 统一打上本商品的 productId
+            }
+            PmsSkuStock exist = oriSkuMap.get(skuStock.getId());
+            if (exist == null) {
+                Asserts.fail("SKU " + skuStock.getId() + " 不属于商品 " + id);
+            }
+            if (skuStock.getStock() != null && exist.getLockStock() != null
+                    && skuStock.getStock() < exist.getLockStock()) {
+                Asserts.fail("库存不能小于已锁定数量 " + exist.getLockStock() + "：" + skuStock.getSkuCode());
+            }
+            //锁定库存只由下单/支付/取消链路持有，不接受调用方提交值
+            skuStock.setLockStock(null);
+        }
     }
 
     private void handleUpdateSkuStockList(Long id, PmsProductParam productParam) {

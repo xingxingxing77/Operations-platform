@@ -14,8 +14,11 @@
             #{item.spData,jdbcType=VARCHAR})
         </foreach>
     </insert>
-    <insert id="replaceList">
-        REPLACE INTO pms_sku_stock (id,product_id, sku_code, price, stock, low_stock,pic, sale, sp_data) VALUES
+    <!-- 按主键批量更新可编辑字段。不能再退回 REPLACE INTO：它等价于 DELETE + INSERT，
+         会把 lock_stock 抹回默认 0（在途订单锁定的库存凭空消失）、promotion_price 置 NULL。
+         product_id 也不在更新列里——这个接口不允许把 SKU 挪到别的商品下。 -->
+    <insert id="updateList">
+        INSERT INTO pms_sku_stock (id, product_id, sku_code, price, stock, low_stock, pic, sale, sp_data) VALUES
         <foreach collection="list" item="item" index="index" separator=",">
             (#{item.id,jdbcType=BIGINT},
             #{item.productId,jdbcType=BIGINT},
@@ -27,5 +30,13 @@
             #{item.sale,jdbcType=INTEGER},
             #{item.spData,jdbcType=VARCHAR})
         </foreach>
+        ON DUPLICATE KEY UPDATE
+            sku_code = VALUES(sku_code),
+            price = VALUES(price),
+            stock = VALUES(stock),
+            low_stock = VALUES(low_stock),
+            pic = VALUES(pic),
+            sale = VALUES(sale),
+            sp_data = VALUES(sp_data)
     </insert>
 </mapper>

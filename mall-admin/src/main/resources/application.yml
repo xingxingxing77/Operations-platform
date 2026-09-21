@@ -118,6 +118,9 @@ sa-token:
 mall:
   admin:
     register-enabled: false #/admin/register 在网关白名单里免登录，仅本地演示开启
+  web:
+    max-page-size: 100 #列表接口 pageSize 上界，由 mall-common 的 RequestParamGuardInterceptor 统一拦
+    max-batch-ids: 200 #?ids= 批量操作单次条数上界
 logstash:
   host: localhost
   enableInnerLog: true

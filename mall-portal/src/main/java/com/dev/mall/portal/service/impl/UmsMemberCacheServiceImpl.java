@@ -48,14 +48,49 @@ public class UmsMemberCacheServiceImpl implements UmsMemberCacheService {
     @CacheException
     @Override
     public void setAuthCode(String telephone, String authCode) {
-        String key = REDIS_DATABASE + ":" + REDIS_KEY_AUTH_CODE + ":" + telephone;
-        redisService.set(key, authCode, REDIS_EXPIRE_AUTH_CODE);
+        redisService.set(authCodeKey(telephone), authCode, REDIS_EXPIRE_AUTH_CODE);
     }
 
     @CacheException
     @Override
     public String getAuthCode(String telephone) {
-        String key = REDIS_DATABASE + ":" + REDIS_KEY_AUTH_CODE + ":" + telephone;
-        return (String) redisService.get(key);
+        return (String) redisService.get(authCodeKey(telephone));
+    }
+
+    @CacheException
+    @Override
+    public void delAuthCode(String telephone) {
+        redisService.del(authCodeKey(telephone));
+    }
+
+    @CacheException
+    @Override
+    public long incrAuthCodeCounter(String telephone, String counterName, long windowSeconds) {
+        String key = counterKey(telephone, counterName);
+        Long count = redisService.incr(key, 1);
+        if (count == null) {
+            return -1L;
+        }
+        Long ttl = redisService.getExpire(key);
+        // count==1 之外的补偿分支是给「incr 成功但进程在 expire 前挂掉」留的：
+        // 没有 TTL 的计数键会把该手机号永久锁死
+        if (count == 1L || (ttl != null && ttl < 0)) {
+            redisService.expire(key, windowSeconds);
+        }
+        return count;
+    }
+
+    @CacheException
+    @Override
+    public void delAuthCodeCounter(String telephone, String counterName) {
+        redisService.del(counterKey(telephone, counterName));
+    }
+
+    private String authCodeKey(String telephone) {
+        return REDIS_DATABASE + ":" + REDIS_KEY_AUTH_CODE + ":" + telephone;
+    }
+
+    private String counterKey(String telephone, String counterName) {
+        return REDIS_DATABASE + ":" + REDIS_KEY_AUTH_CODE + ":" + counterName + ":" + telephone;
     }
 }

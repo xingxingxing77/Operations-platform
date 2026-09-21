@@ -15,7 +15,8 @@ public interface PmsSkuStockDao {
     int insertList(@Param("list")List<PmsSkuStock> skuStockList);
 
     /**
-     * 批量插入或替换操作
+     * 按主键批量更新 SKU 的可编辑字段（不存在则按提交的主键插入）。
+     * 不会重写 lock_stock / promotion_price。
      */
-    int replaceList(@Param("list")List<PmsSkuStock> skuStockList);
+    int updateList(@Param("list") List<PmsSkuStock> skuStockList);
 }
