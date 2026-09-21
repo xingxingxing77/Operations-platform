@@ -165,3 +165,16 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 | T-35 | ES 与 DB 不同步 / 变更类接口用 GET 🟡P2 | 两条都成立但性质不同。不同步：`grep -rn "esProduct\|importAll\|mall-search" mall-admin/src/main/java` → **零命中**，商品增删改完全不通知 ES（D26 的「手工 importAll 重建」就是现状）。GET：`EsProductController.java:45` 的 `/delete/{id}` 确实挂 GET | `/delete/{id}` 改 POST（**全仓前端零调用点**：`grep` 两个前端仓只有 `/esProduct/search` 与 `/search/hotwords` 两条读接口）。**同步链路属功能开发不是缺陷修复** —— 补它要先定被调方鉴权形态（Feign 走直连不经网关，等于把敞口从"直连端口"扩到"服务间调用"），已把三档口径（手工/单条同步/MQ 事件）交给用户 | ⬜ 405 形态与 ES 陈旧复现待测；同步未做 |
 
 **顺带修掉的一条 B4 结论错误**：B4 把入参拦截器的覆盖面写成「admin + portal，mall-search 不吃」。本轮要给 `/search/simple?pageSize=` 与 `/delete/batch?ids=` 加上界，所以必须纠正而不是留错：`MallSearchApplication` 加 `@Import(RequestParamGuardConfig.class)`，并同步改回 `docs/architecture.md`、`docs/api/member-order.md` §5.4、`docs/decisions.md` D33 三处措辞。**没有选「扩 mall-search 的扫描包」** —— 那会连带把 mall-common 的其它自动配置一起吃进来。
+
+## 8. 阶段 0 · BUG-B6 日志与观测（四条）—— 🟡 2026-09-21 18:5x~19:1x **静态修复，行为未实测**（阶段 0 最后一批）
+
+**条件同 §6/§7**：零 JVM、零容器。门禁读数：`mvn -o -pl mall-common,mall-portal,mall-admin -am compile` 无错；`mvn -o test` **40 条全绿**（19:14，common 12 / admin 2 / search 10 / portal 16），基线 34→40。取证与自纠全文见 `logs/2026-09-21-BUG-B6-日志与观测-静态修复.md`。
+
+| # | 断言 | 一手定性 | 处置 | 验证状态 |
+|---|---|---|---|---|
+| T-38 | 请求参数与响应体全量入日志（**明文密码/验证码/token 落盘**）🔴P1 | **成立，且确证"落盘"**：`WebLogAspect:74-75`（改前）把 `@RequestBody`/`@RequestParam` 与整个响应体放进 `WebLog`，`:87` 以 INFO 写出；`logback-spring.xml` 的 `FILE_DEBUG`/`FILE_ERROR` 滚动写文件且 root level 是 DEBUG ⇒ 不是只在 stdout。命中面：`/sso/login` 的 `password`、`/sso/getAuthCode` 的 `telephone`（dev 开回显时还有验证码）、`/sso/login` 响应的 `token`/`tokenHead`、支付宝回调的 `sign` | 新 `WebLogSanitizer`：敏感键 **精确表 + 子串表**双闸 → `******`；递归且**返回新树**（不改响应对象）；字符串统一截断（`max-value-chars`=2000）。✅ 6 条纯 JVM 单测钉住（含「`code` 不误遮」「原对象不被改」两条反向断言） | ⬜ 需真日志文件 grep 断言（清单 B6） |
+| T-37 | `getRemoteUser()` 记 IP 恒为 null 🟡P1 | **成立（读码）**：那是容器级认证主体名，本仓鉴权是 Sa-Token 应用态，容器层无 Principal | `resolveClientIp(request, trustForwardedFor)`：默认 `getRemoteAddr()`；`X-Forwarded-For` 仅在显式 `mall.log.trust-forwarded-for=true` 时取第一跳（D27 同一条教训） | 🟡 单测只证到 mock 层（`assertNull(getRemoteUser())`）；真容器形态待统一步验看日志行 |
+| T-39 | 切面漏掉秒杀 Controller 💭P3 | **成立**：切点要求 `.controller.` 那一段，而秒杀在 `com.dev.mall.portal.seckill`。**净新增发现**：同包有 `SeckillCancelReceiver`(`@RabbitListener`) 与 `SeckillPreheatTask`(`@Scheduled`) ⇒ 若只把切点放宽成 `seckill.*.*(..)`，非 HTTP 线程会进 `doAround` 并在 `attributes.getRequest()` 上 **NPE**（改前对该假设无任何判空） | 切点只补 `seckill.*Controller.*` **+** 同时加 `RequestContextHolder == null` 守卫（前者防今天、后者防明天）；删掉两个空方法体的 `@Before`/`@AfterReturning` | ⬜ 待统一步验看秒杀接口是否出现在日志里 |
+| T-40 | 兜底缺 `NotLoginException` **与未知异常** 🟡P2 | 前半成立（B3 已实测直连 `:8085` 未登录是裸 500）。后半**有意不做** | 只补前半：portal/admin 各一个 `@ControllerAdvice @Order(0)`（sa-token 不在 mall-common 依赖里，公共 advice 写不了；common 的那个无 `@Order`=LOWEST 故必须显式排序）把 `NotLoginException`→`code:401`、`NotPermissionException`→`code:403`。**不加 `Exception` catch-all**：它会把 `NoResourceFoundException`/`HttpRequestMethodNotSupportedException` 接成 `HTTP 200 + code:500` ⇒ **直接推翻 B1 已实测的「门控关掉时 HTTP 404」**，而 Boot 3 默认 error body 不含异常信息（`server.error.include-message=never`，此条为配置事实、未在本仓实测）⇒ 逐类登记属对外契约，已交用户 | ⬜ 未登录形态需实测；catch-all 的决定挂在 `error/…B6后…` §4 |
+
+**断网面（不掩饰）**：脱敏表是**穷举式**的，新增一个叫 `passCode` 的字段就会漏网 ⇒ 更稳的形状是给凭据字段加注解（`@SensitiveField`）或规定「凭据只进专用 DTO」，本批未做。`mall-search` 至今**没有请求日志切面**（只扫自己的包），开不开属日志策略，交用户。

@@ -7,7 +7,7 @@
 
 | 层 | 命令 | 依赖 | 现状 |
 |----|------|------|------|
-| 纯单测（默认） | `mvn -o test` | 无 | **34 条**全绿（`mall-common` 6 + `mall-admin` 2 + `mall-search` 10 + `mall-portal` 16；2026-09-21 BUG-B5 后）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
+| 纯单测（默认） | `mvn -o test` | 无 | **40 条**全绿（`mall-common` 12 + `mall-admin` 2 + `mall-search` 10 + `mall-portal` 16；2026-09-21 BUG-B6 后）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
 | 集成测试 | `mvn -o -pl mall-portal -am -Dtest=<类名> -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false test` | Docker + 本地镜像 | T0 已绿 |
 
 ⚠️ 两个命令细节，漏了会白跑一轮：
@@ -127,3 +127,19 @@ B4 是第一批按 `deferred-batch-verify` 交付的批次（**零服务零容�
 
 **为什么这批能写而 B4 大部分不能写**：本轮的判定形状恰好都是「输入 → 纯函数输出」（消毒、准入过滤、文件名消毒、魔数判定），不依赖中间件；B4 那七条的判定在 SQL 条件与事务时序上，Mockito 只能断"调了哪个方法"、断不到"守卫是否真挡住"。
 **一个仓储事实**：`mall-admin` 的旧测试在 `src/test/com/dev/mall/PmsDaoTests.java`（**缺 `java` 层**）⇒ Maven 从不编译它，所以本轮之前 `mall-admin` 的有效测试数是 0。新测试放标准目录 `src/test/java/...` 后该模块才出现 2 条计数。**别把旧目录"顺手挪进来"** —— `PmsDaoTests` 是要连 MySQL 的（会打破"默认命令必须能离线裸跑"这条门禁），要留就留在那儿，或改成带 `@Tag("integration")` 后单独跑。
+
+## 11. BUG-B6：日志脱敏是四批里最该被断言的一类（2026-09-21 19:1x，基线 34→40）
+
+`WebLogSanitizerTest` 6 条（`mall-common`，纯 JVM）钉的是这些：
+
+| 断言 | 为什么必须有 |
+|---|---|
+| 精确键（`password`/`authCode`）与派生命名（`userPassword`/`refreshToken`）都被遮 | 只遮 `password` 的黑名单式做法，加一个新字段名就漏，且漏了**没人会知道** |
+| **业务 `code` 不被误遮** | 反向断言：子串表里有 `token`，一旦把 `code` 也遮掉，日志里就再也分不清成功失败 —— 脱敏做过头同样是事故 |
+| 嵌套 `data.token` 被遮 **且原 Map 未被改动** | 响应对象还要继续返回给调用方，就地改写会把 token 从响应里抹掉 ⇒ 变成登录故障（这是最容易写错的一处） |
+| 集合内元素也递归遮 | `@RequestBody List<...>` 这类入参不少 |
+| 截断长度与 `...(truncated,N)` 尾巴 | 大响应（搜索结果页）撑爆日志文件 |
+| `resolveClientIp` 默认不采信 `X-Forwarded-For`；并断 `getRemoteUser()` 为 null | 前者是 D27 那条教训的可执行版本；后者是**改前写法的反证**（防止有人改回去） |
+
+**局限要说清**：以上证明的是「脱敏函数正确」，**不证明**「日志文件里真的没有凭据」—— 后者要在统一步验里对真文件 grep（清单 B6 第一条）。别拿单测绿了当"凭据不落盘已交付"。
+**`T-37` 的断言强度**：`assertNull(request.getRemoteUser())` 是在 `MockHttpServletRequest` 上断的，真容器（Tomcat 无 Principal）下的形态仍需统一步验从实际日志行确认。

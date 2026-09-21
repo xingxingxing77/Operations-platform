@@ -221,6 +221,17 @@
 
 ---
 
+## D37 日志脱敏走「白名单 + 子串双闸」，并且**不给未知异常加 catch-all handler**
+**为什么**：B6 的两项都有「看起来一行代码就能收口、实际会推翻已实测判据」的陷阱。
+- **脱敏**：`WebLogAspect` 把 `@RequestBody` 与整个响应体原样写进 `WebLog`，而 `logback-spring.xml` 的 `FILE_DEBUG`/`FILE_ERROR` 是**真落盘**（root level 还是 DEBUG）⇒ `/sso/login` 的 `password`、`/sso/login` 响应的 `token`/`tokenHead`、支付宝回调的 `sign` 都在文件里。黑名单式（只遮 `password`）不够：凭据字段名散在入参、响应、回调三处。
+- **异常兜底**：`GlobalExceptionHandler`（mall-common）被 admin/portal/demo/gateway/monitor **同时扫到**。给它加 `@ExceptionHandler(Exception.class)` 会连带把 `NoResourceFoundException`、`HttpRequestMethodNotSupportedException`、`HttpMessageNotReadableException` 接成 `HTTP 200 + code:500` ⇒ **B1 已实测的「dev 端点关闭时 `paySuccess` 返回 HTTP 404」当场失效**，B5 待测的「`GET /delete/{id}` 是 405 还是 404」也失去意义；而收益有限（Boot 3 默认 error body 不含异常信息：`server.error.include-message=never` —— **此条是配置事实，未在本仓实测**）。
+**落法**：① 脱敏收在新 `WebLogSanitizer`：精确键表 + 子串表双闸（`userPassword`/`refreshToken` 这类派生命名由子串兜住）、递归且**返回新树**（就地改写会把 token 从响应里抹掉，那就不再是日志问题而是业务故障）、字符串统一截断；② `T-40` 只补前半 —— portal/admin 各一个 `@ControllerAdvice @Order(0)` 处理 `NotLoginException`/`NotPermissionException`（**为什么不放 mall-common**：sa-token 不在它的依赖里，硬加可选依赖会让"扫不扫 common"变成分叉点；mall-common 那个 advice 无 `@Order` 即 LOWEST_PRECEDENCE，所以服务侧必须显式排序才抢得到）；③ 未知异常保持容器语义，逐类登记的决定交用户。
+**代价（四条）**：① 白名单是**穷举式**的，新增一个叫 `passCode` 的字段就会漏网 —— 长期正确形状是字段级注解（`@SensitiveField`）或「凭据只进专用 DTO」，本批未做；② 子串匹配会误伤（`deviceToken` 之类也被遮），日志可用性换安全性，是**故意的**；③ `mall-search` 仍无请求日志（它只扫自己的包，切面从没在那儿实例化）——打开与否属日志策略，没顺手开是因为切面 + logstash appender 一起进来会改变该服务的日志形态；④ 404/405 保持真状态码意味着**前端只按 `code` 判分支的逻辑对这两类是失效的**（与 D18 的 429 同族问题）。
+**推翻条件**：用户要「所有异常统一 body 码」→ 那就必须同时改前端分支逻辑，并按异常类型逐类登记（404/405/400 是否保留 HTTP 语义要先定）；或字段级注解方案落地 → 替掉这张表。
+
+
+---
+
 ## 已知未做 / 未验（不是遗漏，是排期与依赖）
 
 | 项 | 状态 | 卡在哪 |
@@ -238,6 +249,10 @@
 | 匿名上传的运行时生效 | 🟡 **仓库侧已改，运行时未改** | 网关白名单里的 `/mall-admin/minio/upload` 已在 `mall-gateway/application.yml` 删除，但**生效副本在 Nacos**，该键属「既有非白名单键」不在已授权 7 组内 ⇒ 需批准同步。批准前线上仍可匿名上传 |
 | 热搜词黑名单**内容** | 接缝已留，词表为空 | `search.hotword.blocklist` 默认 `''`，只有形态过滤在跑；敏感词表要业务给 |
 | 直连 `:8081` 的**写侧**形态 | 未实测 | 读侧 2026-09-20 已实测可通（§6.5 那次杂散写入的成因）。`importAll`/`delete` 是否匿名可达取决于 OS 入站规则（B2 的 Q-04 证明这台机器是**按端口逐个配**的），随 T-13 一起定并实测 |
+| 未知异常的统一兜底（`T-40` 后半） | 有意不做（D37） | catch-all 会把 404/405/400 接成 `HTTP 200 + code:500`，直接推翻 B1 已实测的「门控关掉时 `paySuccess` 返回 HTTP 404」。要收得**逐类登记**且先定「4xx 是否保留 HTTP 语义」，属对外契约决定 ⇒ 交用户（`error/…B6后…` §4） |
+| 凭据字段级脱敏（`@SensitiveField`） | 未做 | 现在是 `WebLogSanitizer` 的穷举表 + 子串表，**新增字段名会漏网**。长期正确形状是注解或「凭据只进专用 DTO」 |
+| `mall-search` 的请求日志 | 无（现状，非本轮引入） | 它只扫 `com.dev.mall.search` ⇒ `WebLogAspect` 从未在该服务实例化。开 = `@Import` 切面配置（要先确认截断阈值够用、logstash appender 分支是否要一起开）；不开 = 至少把「搜索侧无日志」写成运维事实 ⇒ 交用户 |
+| 日志 root level `DEBUG` 与保留策略 | 未处置 | `logback-spring.xml:190,211` 是 DEBUG + portal yml `logging.level.com.dev.mall=DEBUG` ⇒ `logs/java/` 量很大。生产取向该收 INFO 并定滚动保留，属日志策略，交用户（同 D37 代价段） |
 | 阶段五 搜索 | 检索+高亮**已实测**（D25/D26）；热搜词与防刷**已实测**（D27、`docs/api/search.md` §6，队列 Q3b 已交付） | — |
 | 热搜的**每客户端粒度** | 未做 | 去重桶只能取到网关这一个 IP（见 D27）。要先在 `mall-gateway` 配 `spring.cloud.gateway.trusted-proxies` 让它追加真实跳，再回 `SearchHotwordServiceImpl` 改解析 XFF 最后一跳 |
 | 阶段六 集成测试 | 未开工 | 队列 Q5 |

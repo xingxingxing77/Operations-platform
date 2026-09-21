@@ -72,3 +72,26 @@ dashboard 镜像：`bladex/sentinel-dashboard:1.8.9`（`docker.1ms.run` 前缀�
 | Nacos 持久规则源 | 未做（**已授权、未排期**）。`spring.cloud.sentinel.*` 已在用户授权的 7 组新增键内（D22），发布前把 diff 写进 `logs/` 并按四条硬条件执行即可；本期仍未接（D17） |
 | Prometheus / Grafana | 未装（无面板需求，actuator + Spring Boot Admin 已覆盖，见 D10） |
 | 生产阈值取值（`count` 该给多少） | 未定，属业务口径，与秒杀价/库存/限购数值同一批待用户拍板 |
+
+## 6. 结构化请求日志（`WebLogAspect`）与凭据脱敏 —— 🟡 2026-09-21 BUG-B6 静态修复，行为未实测
+
+**谁在记**：`mall-common/log/WebLogAspect`（`@Order(1)`）以 `@Around` 包住控制器方法，把 `WebLog`（url/uri/method/**ip**/耗时/入参/返回值/`@Operation.summary`）以 INFO 级写出，并用 `Markers.appendEntries` 把同名字段带进 logstash 结构化字段。
+**切点形状**（决定"哪些接口有日志"，非显而易见）：
+
+```
+execution(public * com.dev.mall.controller.*.*(..))            // mall-admin
+|| execution(public * com.dev.mall.*.controller.*.*(..))        // mall-portal / mall-search 的 controller 包
+|| execution(public * com.dev.mall.portal.seckill.*Controller.*(..))   // B6 补：秒杀没有 .controller. 这一段
+```
+
+| 事实 | 说明 |
+|---|---|
+| 落盘点 | `logback-spring.xml` 的 `FILE_DEBUG`（`:20-40`）与 `FILE_ERROR`（`:42-62`）滚动到 `${LOG_FILE_PATH}/{debug,error}/<app>-<date>-<i>.log`；root level 是 **DEBUG**（`:190`、`:211`）。所以「入日志」= 真的写进磁盘，不是只进 stdout |
+| `ip` 字段改前恒空 | 改前取 `request.getRemoteUser()`（容器级认证主体名，本仓是 Sa-Token 应用态鉴权，容器层没有 Principal）→ 现改 `resolveClientIp()`：**默认只信 `getRemoteAddr()`**；`X-Forwarded-For` 只在 `mall.log.trust-forwarded-for=true` 时取第一跳（与 D27 同一条教训：网关没配 `trusted-proxies` 时客户端头原样透传） |
+| 凭据脱敏 | `WebLogSanitizer.mask()` 递归入参与响应，命中敏感键写 `******`；判定 = **精确表 + 子串表**双闸（`password`/`authcode`/`token`/`tokenhead`/`secret*`/`accesskey*`/`sign(ature)`/`credential`… + `userPassword`/`refreshToken` 这类派生命名）。**返回新树**，就地改写会把 token 从响应里抹掉变成业务故障 |
+| 截断 | 字符串值统一截到 `mall.log.max-value-chars`（默认 2000），尾部标 `...(truncated,N)`，防大响应（搜索结果页）撑爆文件 |
+| 非 HTTP 线程守卫 | `RequestContextHolder` 为 null 时直接放行不记（放宽切点后必需：同包还有 `@RabbitListener` 与 `@Scheduled` 类） |
+| `mall-search` **没有这套日志** | 它只扫 `com.dev.mall.search` ⇒ 不实例化 `WebLogAspect`。开不开属日志策略决定，已交用户（`error/2026-09-21-BUG-B6后-未兜底异常与搜索侧无日志.md` §4） |
+
+**异常兜底现状（T-40 只补了一半，故意的）**：`NotLoginException`→`code:401`、`NotPermissionException`→`code:403` 落在 `mall-portal/config/PortalSaTokenExceptionHandler` 与 `mall-admin/config/AdminSaTokenExceptionHandler`（各 `@Order(0)`，因为 mall-common 的 `GlobalExceptionHandler` 无 `@Order` = LOWEST_PRECEDENCE；sa-token 不在 mall-common 的依赖里，公共 advice 写不了这两个 handler）。
+🔴 **没有给 `Exception` 加 catch-all**：那会把 `NoResourceFoundException`/`HttpRequestMethodNotSupportedException` 一并接成 `HTTP 200 + code:500`，直接推翻 B1 已实测的「dev 端点关闭时 `paySuccess` 返回 HTTP 404」，并让 405/400 失去语义 ⇒ 逐类登记属对外契约决定，已交用户。

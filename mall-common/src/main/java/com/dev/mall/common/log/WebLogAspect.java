@@ -14,6 +14,7 @@ import org.aspectj.lang.reflect.MethodSignature;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.annotation.Order;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -28,6 +29,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 统一日志处理切面
@@ -38,16 +40,49 @@ import java.util.Map;
 public class WebLogAspect {
     private static final Logger LOGGER = LoggerFactory.getLogger(WebLogAspect.class);
 
-    @Pointcut("execution(public * com.dev.mall.controller.*.*(..))||execution(public * com.dev.mall.*.controller.*.*(..))")
+    @Pointcut("execution(public * com.dev.mall.controller.*.*(..))"
+            + "||execution(public * com.dev.mall.*.controller.*.*(..))"
+            //秒杀的 Controller 在 com.dev.mall.portal.seckill 下（没有 .controller. 这一段），
+            //原切点漏掉它；只收 *Controller 是为了不把同包的 MQ 消费端与 @Scheduled 任务卷进来
+            + "||execution(public * com.dev.mall.portal.seckill.*Controller.*(..))")
     public void webLog() {
     }
 
-    @Before("webLog()")
-    public void doBefore(JoinPoint joinPoint) throws Throwable {
+    /** true 时取 X-Forwarded-For 的第一跳。**默认必须 false**：网关没配 trusted-proxies，客户端自带什么就是什么 */
+    @Value("${mall.log.trust-forwarded-for:false}")
+    private boolean trustForwardedFor;
+    /** 单个字符串值入日志前的截断长度，防大响应（搜索结果页）把日志文件撑爆 */
+    @Value("${mall.log.max-value-chars:2000}")
+    private int maxValueChars;
+    /** 追加的精确敏感键名（逗号分隔），默认表见 WebLogSanitizer */
+    @Value("${mall.log.sensitive-keys:}")
+    private String extraSensitiveKeys;
+
+    /**
+     * 实测：`getRemoteUser()` 在没有容器级认证时恒为 null（T-37），日志里的 ip 字段一直是空的。
+     * 可信代理链没配好之前只信 servlet 层的对端地址，与 D27 同一条口径。
+     */
+    static String resolveClientIp(HttpServletRequest request, boolean trustForwardedFor) {
+        if (trustForwardedFor) {
+            String xff = request.getHeader("X-Forwarded-For");
+            if (StrUtil.isNotBlank(xff)) {
+                return xff.split(",")[0].trim();
+            }
+        }
+        return request.getRemoteAddr();
     }
 
-    @AfterReturning(value = "webLog()", returning = "ret")
-    public void doAfterReturning(Object ret) throws Throwable {
+    private Set<String> sensitiveKeys() {
+        if (StrUtil.isBlank(extraSensitiveKeys)) {
+            return WebLogSanitizer.DEFAULT_EXACT_KEYS;
+        }
+        Set<String> keys = new java.util.HashSet<>(WebLogSanitizer.DEFAULT_EXACT_KEYS);
+        for (String extra : extraSensitiveKeys.split(",")) {
+            if (StrUtil.isNotBlank(extra)) {
+                keys.add(extra.trim().toLowerCase(java.util.Locale.ROOT));
+            }
+        }
+        return keys;
     }
 
     @Around("webLog()")
@@ -55,6 +90,10 @@ public class WebLogAspect {
         long startTime = System.currentTimeMillis();
         //获取当前请求对象
         ServletRequestAttributes attributes = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
+        if (attributes == null) {
+            //放宽切点后的纵深：非 HTTP 线程（定时任务、MQ 消费端）万一走进来，不能假定有请求上下文
+            return joinPoint.proceed();
+        }
         HttpServletRequest request = attributes.getRequest();
         //记录请求信息(通过Logstash传入Elasticsearch)
         WebLog webLog = new WebLog();
@@ -68,15 +107,19 @@ public class WebLogAspect {
         }
         long endTime = System.currentTimeMillis();
         String urlStr = request.getRequestURL().toString();
+        Set<String> sensitiveKeys = sensitiveKeys();
         webLog.setBasePath(StrUtil.removeSuffix(urlStr, URLUtil.url(urlStr).getPath()));
-        webLog.setIp(request.getRemoteUser());
+        webLog.setIp(resolveClientIp(request, trustForwardedFor));
         webLog.setMethod(request.getMethod());
-        webLog.setParameter(getParameter(method, joinPoint.getArgs()));
-        webLog.setResult(result);
+        //入参与响应体都可能带凭据（/sso/login 的 password、/sso/getAuthCode 的验证码、/sso/login 响应里的 token），
+        //改前是全量原样落盘 ⇒ 只能在这里过一遍脱敏 + 截断，且必须返回新树（不能就地改响应对象）
+        webLog.setParameter(WebLogSanitizer.mask(WebLogSanitizer.toJsonLike(getParameter(method, joinPoint.getArgs())),
+                sensitiveKeys, maxValueChars));
+        webLog.setResult(WebLogSanitizer.mask(WebLogSanitizer.toJsonLike(result), sensitiveKeys, maxValueChars));
         webLog.setSpendTime((int) (endTime - startTime));
         webLog.setStartTime(startTime);
         webLog.setUri(request.getRequestURI());
-        webLog.setUrl(request.getRequestURL().toString());
+        webLog.setUrl(urlStr);
         Map<String,Object> logMap = new HashMap<>();
         logMap.put("url",webLog.getUrl());
         logMap.put("method",webLog.getMethod());
