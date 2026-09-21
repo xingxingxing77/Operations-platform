@@ -11,4 +11,4 @@
 | 文件 | 阶段 | 状态 |
 |---|---|---|
 | `2026-09-20-Q5前-mp-weixin-appLaunch-timeout.md` | 阶段五/六之间（Q4 跨端补验） | ✅ 已解决（21:4x）：根因是 appid 不匹配 + IDE 编译缓存不失效 + `uni build` 默认 production 模式；**并实测出小程序 `rich-text` 不支持中文斜体**，高亮可辨性已改由颜色承担 |
-| `2026-09-21-阶段0前-mall与milk-tea抢宿主端口6380-3307.md` | 阶段 0 缺陷处置开工前（为自动化配「自启环境」时发现） | 🟡 **临时解掉，永久解法待用户拍板**：隔壁项目 `milk-tea-*` 与 `mall-redis`/`mall-mysql` 声明了同一对宿主端口，`unless-stopped` 下谁先起谁赢 → mall 侧 `docker start` 报 `port is already allocated`。本轮停掉占用方后全链路已验证可用；三选一方案与推荐见该文件 §5 |
+| `2026-09-21-阶段0前-mall与milk-tea抢宿主端口6380-3307.md` | 阶段 0 缺陷处置开工前（为自动化配「自启环境」时发现）；**BUG-B1 开工轮第二次复发** | 🔴 **未解决 · 阻塞 BUG-B1**（2026-09-21 12:0x 由「🟡 临时解掉」退回）。隔壁项目 `milk-tea-*` 与 mall 侧声明同一批宿主端口，`unless-stopped` 下谁先起谁赢 → `docker start` 报 `port is already allocated`。⚠️ **冲突面实测是 3 台不是 2 台**：`milk-tea-nacos` 也占住 `mall-nacos` 的 8848/9848/**8850**，只解 6380/3307 仍起不来。本轮按禁止清单**未停别人的容器**，用户要执行的命令与三方案修正在 **§6**（§5 原推荐 A 漏了 nacos 那一台） |

@@ -13,6 +13,10 @@
 | `milk-tea-redis` | 另一个项目 | **6380** → 6379 ← 冲突 |
 | `mall-mysql` | 本项目 | **3307** → 3306 |
 | `milk-tea-mysql` | 另一个项目 | **3307** → 3306 ← 冲突 |
+| `mall-nacos` | 本项目 | **8848 / 9848 / 8850** |
+| `milk-tea-nacos` | 另一个项目 | **8848 / 9848 / 8850**(← `8080->8850`) ← 🔴 **三对全冲突（2026-09-21 12:0x 实测新增）** |
+
+⚠️ **冲突面是 3 台不是 2 台**：上表 nacos 那两行是 12:0x 第二次复发时实测补进来的（`docker start mall-nacos` → `Bind for 0.0.0.0:8850 failed: port is already allocated`）。第一次记录时 `mall-nacos` 恰好抢赢了，所以只看到 redis/mysql 两对。**只解 6380/3307 仍然起不来** —— nacos 是 gateway/portal 服务发现的第一依赖。取证与三方案修正见 `error/2026-09-21-阶段0前-mall与milk-tea抢宿主端口6380-3307.md` §6。
 
 **发作机理**：这些容器 restart policy 都是 `unless-stopped`。Docker Desktop 一重启，**谁先起来谁占住端口**，另一个 `docker start` 直接失败：
 
@@ -100,7 +104,7 @@ netstat -ano -p tcp | grep -cE ":6380|:3307|:8201|:8085"     # 期望 0
 
 | 阶段 | 容器 | JVM | 明确不用开 |
 |---|---|---|---|
-| BUG-B1 越权与资损（订单/购物车/会员/券） | nacos, redis, mysql, **rabbitmq**（T-03 延时取消要真实 MQ） | gateway, portal | mongo, es, search, admin |
+| BUG-B1 越权与资损（订单/购物车/会员/券） | nacos, redis, mysql, **rabbitmq**（T-03 延时取消要真实 MQ）, **mongo**（T-07 浏览记录是 `@Document`，见 `MemberReadHistory.java:10`） | gateway, portal | es, search, admin |
 | BUG-B2 鉴权与凭据 | nacos, redis, mysql | gateway, portal, **admin**(判 Q-04 绑定地址时才起) | 其余 |
 | BUG-B3 秒杀一致性 | nacos, redis, mysql, rabbitmq | gateway, portal | es, search, mongo |
 | BUG-B4 健壮性 | nacos, redis, mysql, rabbitmq | gateway, portal, admin | es, search |

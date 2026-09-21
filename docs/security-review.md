@@ -52,4 +52,4 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 | 免登录验证码接口可被无限刷 | **未防**（`UmsMemberCacheServiceImpl.setAuthCode():50-53` 无频次限制、无图形验证，且 `/sso/getAuthCode`、`/sso/updatePassword` 免登录） | D21、队列 Q10 |
 | CORS `allowedOriginPattern("*") + allowCredentials(true)` | **未防**（开发期容忍，上线前必须换显式白名单）；Nacos 侧是否另有 `globalcors` 尚未核实 | `GlobalCorsConfig.java:21-25`，D 表「已知未做」段 |
 | Sentinel 命令端口 8719 无鉴权 | **未防**（宿主 `LISTENING`，规则下发/指标查询可直接调；容器化前必须限可达范围） | `docs/backend/observability.md` §3.1 第 4 条 |
-| 未登录**直连** `:8085/seckill/grab` 返回 HTTP 500 | **未修**（既有缺陷：全仓无 `@RestControllerAdvice`；走网关时被 `SaReactorFilter` 先拦成 `code:401`） | `docs/decisions.md` 「已知未做」表末行 |
+| 未登录**直连** `:8085/seckill/grab` 返回 HTTP 500 | **未修**（既有缺陷：`mall-common/.../GlobalExceptionHandler.java:15` 确有 `@ControllerAdvice`，但只兜 `ApiException`/两类校验异常，**不含 `NotLoginException`**；走网关时被 `SaReactorFilter` 先拦成 `code:401`，只在绕过网关时暴露） | `docs/decisions.md` 「已知未做」表末行（含 2026-09-21 对「全仓无 Advice」这一旧错表述的更正取证） |
