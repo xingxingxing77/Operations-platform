@@ -73,7 +73,7 @@ dashboard 镜像：`bladex/sentinel-dashboard:1.8.9`（`docker.1ms.run` 前缀�
 | Prometheus / Grafana | 未装（无面板需求，actuator + Spring Boot Admin 已覆盖，见 D10） |
 | 生产阈值取值（`count` 该给多少） | 未定，属业务口径，与秒杀价/库存/限购数值同一批待用户拍板 |
 
-## 6. 结构化请求日志（`WebLogAspect`）与凭据脱敏 —— 🟡 2026-09-21 BUG-B6 静态修复，行为未实测
+## 6. 结构化请求日志（`WebLogAspect`）与凭据脱敏 —— ✅ 2026-09-22 00:0x 统一步验 Ⓒ 已实测（`T-38`/`T-37`/`T-39` 与搜索侧四条成立；`T-40附带` 不通过 ⇒ `T-43`；覆盖面缺口 ⇒ `T-44`）
 
 **谁在记**：`mall-common/log/WebLogAspect`（`@Order(1)`）以 `@Around` 包住控制器方法，把 `WebLog`（url/uri/method/**ip**/耗时/入参/返回值/`@Operation.summary`）以 INFO 级写出，并用 `Markers.appendEntries` 把同名字段带进 logstash 结构化字段。
 **切点形状**（决定"哪些接口有日志"，非显而易见）：

@@ -138,9 +138,12 @@ netstat -ano -p tcp | grep -cE ":6380|:3307|:8201|:8085"     # 期望 0
 | BUG-B3 秒杀一致性 | nacos, redis, mysql, rabbitmq | gateway, portal | es, search, mongo |
 | BUG-B4 健壮性 | nacos, redis, mysql, rabbitmq | gateway, portal, admin | es, search |
 | BUG-B5 搜索与热搜 | nacos, redis, mysql, **es** | gateway, search | rabbitmq, mongo, admin |
-| BUG-B6 日志与观测 | nacos, redis, mysql | gateway, portal | 其余 |
+| BUG-B6 日志与观测 | nacos, redis, mysql, **rabbitmq**（`T-39` 要看消费/定时线程不 NPE）| gateway, portal, **admin** | es, search, mongo |
+| B6 的「搜索侧日志」那条 | + **es** | + search | minio, mongo |
+| 🔴 实测补充（2026-09-22 00:0x） | **`mall-search` 启动期就强依赖 ES 可达**（`SimpleElasticsearchRepository` 构造期连不上 → `UnsatisfiedDependencyException`，`Application run failed`）⇒ 判据要 mall-search 就必须先 `docker start mall-es` 并等 `(healthy)`，**不是懒加载** | — | — |
 | Q5 集成测试 | **只需 Docker 引擎**（Testcontainers 自起容器） | 无（测试自己起上下文） | 业务 JVM 与 6 个业务容器都可停 |
 
+- 🔴 **logback 的真实落盘路径不是仓库目录**（2026-09-22 00:0x 实测）：`logback-spring.xml:13` 的 `LOG_FILE_PATH = ${LOG_FILE:-${LOG_PATH:-${LOG_TEMP:-${java.io.tmpdir:-/tmp}}}}/logs`，本机没有任何覆盖 ⇒ 文件在 `\Users\<user>\AppData\Local\Temp\logs\debug\<spring.application.name>-yyyy-MM-dd-N.log`（另有同级 `logs\error\`）。**照旧写的 `logs/java/debug/*.log` 去 grep 会恒得 0 命中** —— 那是仓库里的开发日志目录（只放 `logs/*.md`）；也别把历史轮次 shell 重定向的 `portal2.log`/`gateway4.log` 当成 logback 输出。取判据前先确认文件与 mtime：`python -c "import tempfile,glob,os;print([(os.path.basename(f),os.path.getsize(f)) for f in glob.glob(tempfile.gettempdir()+chr(47)+"logs/debug/*.log")])"`
 - `mall-mongo` **只在有 Mongo 载体的阶段起**：BUG-B1（T-07 浏览记录）已实测必需，`mall-minio`、`zipkin`、`sentinel-dashboard` 仍默认不起。
 - 全开（6 容器 + 3 JVM）实测吃掉约 2.6GB（容器侧）+ 3×512MB 堆，留给 Docker Desktop/IDE/浏览器的余量很小 → **宁少勿多**。
 
