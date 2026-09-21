@@ -11,7 +11,7 @@
             <result column="name" property="name"/>
         </collection>
     </resultMap>
-    <select id="getAllEsProductList" resultMap="esProductListMap">
+    <sql id="esProductJoinSelect">
         select
             p.id id,
             p.product_sn productSn,
@@ -39,8 +39,30 @@
         left join pms_product_attribute_value pav on p.id = pav.product_id
         left join pms_product_attribute pa on pav.product_attribute_id= pa.id
         where delete_status = 0 and publish_status = 1
+    </sql>
+    <select id="getAllEsProductList" resultMap="esProductListMap">
+        <include refid="esProductJoinSelect"/>
         <if test="id!=null">
             and p.id=#{id}
         </if>
+    </select>
+
+    <!-- 全量导入的分页驱动：只取 id，不碰属性 join -->
+    <select id="getPublishProductIdsAfter" resultType="long">
+        select p.id
+        from pms_product p
+        where p.delete_status = 0 and p.publish_status = 1 and p.id &gt; #{afterId}
+        order by p.id asc
+        limit #{limit}
+    </select>
+
+    <!-- 按整批 id 取文档：不能对上表 join 的结果直接 LIMIT，那样会按「商品×属性」的行数 cutting，
+         把同一个商品的 attrValueList 劈成两半，后写的一批把前一批覆盖成残缺文档 -->
+    <select id="getEsProductListByIds" resultMap="esProductListMap">
+        <include refid="esProductJoinSelect"/>
+        and p.id in
+        <foreach collection="ids" item="item" open="(" separator="," close=")">
+            #{item}
+        </foreach>
     </select>
 </mapper>

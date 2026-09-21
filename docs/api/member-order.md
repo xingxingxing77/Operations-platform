@@ -104,4 +104,4 @@
 - `pageSize` 不在 `[1,100]`、`pageNum < 1`、`ids` 的 **token 数** > 200 ⇒ `HTTP 200` + `{"code":404,"message":"..."}`（`CommonResult.validateFailed`），`Content-Type` 显式带 `charset=UTF-8`。
 - `ids` 两种形态都算：`ids=1&ids=2` 与 `ids=1,2`（后者 Spring 会绑成多个元素，只数参数个数会被绕过）。
 - 参数**不存在**时不拦（各接口的 `@RequestParam(required=false, defaultValue=...)` 自己决定默认值）；非数字的 `pageSize` 也不由拦截器报错，留给 Spring 绑定。
-- ⚠️ `mall-search` 的接口**不经过**这道拦截器（它只扫自己的包）。
+- 覆盖服务：`mall-portal`、`mall-admin`（包扫描自动带入）+ `mall-search`（B5 起靠 `@Import`，见 `docs/api/search.md`）。

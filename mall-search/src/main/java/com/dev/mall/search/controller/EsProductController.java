@@ -42,7 +42,9 @@ public class EsProductController {
     }
 
     @Operation(summary = "根据id删除商品")
-    @RequestMapping(value = "/delete/{id}", method = RequestMethod.GET)
+    //变更类接口不再挂 GET：GET 语义下浏览器预取、代理缓存、以及 <img src> 之类的引用都能把它当读接口触发出去，
+    //而这条会真删 ES 文档。全仓前端无任何调用点（mall-app-web 只用 /esProduct/search），改 POST 不破坏现有页面
+    @RequestMapping(value = "/delete/{id}", method = RequestMethod.POST)
     @ResponseBody
     public CommonResult<Object> delete(@PathVariable Long id) {
         esProductService.delete(id);

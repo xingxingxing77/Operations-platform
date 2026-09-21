@@ -185,7 +185,7 @@
 
 ## D33 分页与批量入参的上下界收在 `mall-common` 一处拦截器，不在 29 个 `startPage` 调用点各补
 **为什么**：`T-29`/`T-30` 的面是「所有列表与批量接口」，逐个补会产生两种失败：新接口必然漏（`PageHelper.startPage` 全仓 29 处，`@RequestParam("ids")` 约 14 处），以及同一个约束在 service 与 controller 两处漂移成两套阈值。读码还纠正了任务单的一个前提：`pageNum`/`pageSize` 的 `@RequestParam` **全仓零条缺 `defaultValue`** ⇒ 这里没有拆箱 NPE，只有「无界」这一件事，值得一个单点。
-**落法**：`mall-common/web/RequestParamGuardInterceptor`（`pageSize∈[1,max-page-size]`、`pageNum≥1`、`ids` 按 **token 数** 计）+ `RequestParamGuardConfig` 注册。选拦截器而不是 Filter/AOP 的理由：它要的是「绑定前的原始 query/form 参数」，`getParameterValues` 恰好够用，且不需要每个服务各装一份切面。生效范围由**包扫描**决定：`mall-admin`（启动类在 `com.dev.mall`）与 `mall-portal`（`scanBasePackages="com.dev.mall"`）都吃到，`mall-search` 只扫 `com.dev.mall.search` ⇒ **不吃**。拒绝形态沿用本仓约定：HTTP 200 + body `code:404`（`CommonResult.validateFailed`），且**显式按 UTF-8 写字节**（B2 实测过网关在 GBK 环境下把中文打成乱码）。
+**落法**：`mall-common/web/RequestParamGuardInterceptor`（`pageSize∈[1,max-page-size]`、`pageNum≥1`、`ids` 按 **token 数** 计）+ `RequestParamGuardConfig` 注册。选拦截器而不是 Filter/AOP 的理由：它要的是「绑定前的原始 query/form 参数」，`getParameterValues` 恰好够用，且不需要每个服务各装一份切面。生效范围由**包扫描**决定：`mall-admin`（启动类在 `com.dev.mall`）与 `mall-portal`（`scanBasePackages="com.dev.mall"`）自动吃到；`mall-search` 只扫 `com.dev.mall.search`，**2026-09-21 BUG-B5 用 `@Import(RequestParamGuardConfig.class)` 把它接上**（本条最初写的是「mall-search 不吃」，那是一条只维持了半天就被纠正的结论 —— 记在这里是为了说明：注册方式随包扫描而变，`@Import` 与"改扫描范围"两个选项里选了前者，因为扩扫描面会把 mall-search 的自动配置一起改掉）。拒绝形态沿用本仓约定：HTTP 200 + body `code:404`（`CommonResult.validateFailed`），且**显式按 UTF-8 写字节**（B2 实测过网关在 GBK 环境下把中文打成乱码）。
 **代价（三条）**：① 后台若要一次操作 >200 条会被拒（含 `product/deleteBatch`、`role/delete` 等），阈值可调（`mall.web.max-batch-ids`）但**默认值是我方代定、用户 18:3x 追认**；② 只看名为 `pageSize`/`pageNum`/`ids` 的参数，将来若有接口叫 `size`/`limit` 需显式扩展；③ 它对 JSON body 里的分页字段无能为力（本仓 `@RequestBody` 收实体的接口不走这两个参数名）⇒ 不是通用防护，只是这一族入参的闸门。
 **推翻条件**：出现「合法需求就是单次上千条」的后台批量（则改成分批/异步任务而非放宽阈值），或决定把网关侧统一限流（Sentinel 参数流）接上取代它。
 
@@ -197,6 +197,26 @@
 **没做的另一半（照实）**：`updateSkuStock`/`releaseSkuStockLock` 的 WHERE **仍无** `stock >= qty` / `lock_stock >= qty` 守卫。故意不加的理由：加了会把「重复释放」从**静默写成负数**变成**静默跳过**，两者都掩盖问题，而调用方已被上面的 CAS 挡住 ⇒ 守卫只剩防御纵深价值，等统一步验用真实读数判它有没有必要。
 **代价**：① 限领判定从 Java 移到 SQL，`add()` 少了一次 `countByExample` 但错误文案变粗（「已经领完或不在领取时间范围内」覆盖三种原因）；② CAS 之后重复取消请求得到的是**静默无操作**而非报错（前端二次点「取消」看不出差别）；③ MySQL 必须是 5.7 语法（`docker-compose-env.yml:4`）⇒ UPSERT 用 `VALUES()`，别抄 8.0.19+ 的行别名。
 **推翻条件**：统一步验若测出「同一订单被释放两次」仍存在（说明还有第三条释放入口），则回到释放记录表方案；若业务确认 `per_limit` 恒为 1，唯一索引可考虑但本仓数据并非如此。
+
+
+---
+
+## D35 热搜防刷不回退 D27，改加「每来源词数配额 + 形态过滤 + 黑名单钩子」
+**为什么**：`T-33` 的一句话定性是「热搜刷榜」。读码后：D27 那轮交付的 per-(clientIp, word) `setIfAbsent` **已经把同一个词刷到第二次封顶**（每窗口 1 分），所以「重复刷一个词」这条路早就堵了。真正还开着的是两条侧门：① **换一个不同的词**就绕开去重 ⇒ 一分钟内可以把任意多个词塞进对全体访客展示的热榜；② 任何形态的字符串都能成为展示词（URL、markup、控制字符都会原样出现在每个人的首页）。
+**落法**：`SearchHotwordServiceImpl` 三层。① `JUNK_KEYWORD`（`normalize` 内并入）拒掉 `< > " ' \ |`、控制字符、`http(s)://`、`www.`、`.com/`、`.cn/`、`javascript:`；② `search.hotword.max-words-per-window`（默认 20）配一个 `...:dedup:quota:<ip>` 计数器，窗口与去重窗口同长；③ `search.hotword.blocklist`（逗号分隔，默认空）按「包含」匹配，**词表内容由业务给，代码只留接缝**。
+**没做的两条（照实）**：① **按会员限频**做不了 —— mall-search 的 pom 里没有 sa-token，`record()` 拿到的只有 IP；② 把去重粒度改回真实客户端 IP 的前置仍是网关 `trusted-proxies`（D27 的推翻条件没变），在那之前任何"按客户端"的配额都是**假粒度**（经网关的匿名流量共用网关那一个地址）。
+**代价（三条）**：① 配额是按 IP 的，NAT/校园网出口下的正常用户会互相挤占这 20 个词；② 形态过滤会拒掉**真的**含 URL 的检索意图（这类词进热榜本来就没价值，判定是"宁滥"）；③ 正斜杠**故意不拒**（「iPhone 15/16」这种词会有），所以单看这条不是路径注入防护，上传侧的目录回溯另有 `safeName` 管（D36）。
+**推翻条件**：网关配了 `trusted-proxies` ⇒ 配额粒度自动变真实，届时把 20 这个值重新校准；或业务给出正式敏感词表 ⇒ `blocklist` 接缝填内容，不需要再改代码。
+
+## D36 上传只信文件头、对象名只由服务端生成；**OSS 的 `AccessKeyId` 不回显问题不存在**
+**为什么**：`T-36` 的原话是「OSS/MinIO 上传无校验（路径穿越、policy 回显 AK）」。取证结果与原话有两处出入：
+- **真前置缺陷是鉴权**：网关白名单里躺着 `- "/mall-admin/minio/upload"` ⇒ 匿名可往**公开只读桶**写对象（B2 当轮登记过这个双重缺口但没动）。上传校验做得再好也不改变「谁都能调」这个事实，所以先摘白名单。
+- **「policy 回显 AK」不成立**：`OssServiceImpl.policy():76` 回的是 `AccessKeyId`，这是 OSS PostObject 签名协议的必需字段（前端要带 `AccessKeyId` + `policy` + `signature`），`SecretKey` 不出服务端。**照任务单去"修"就是把上传改坏**，所以这条明确不改。
+- **对象名与类型都来自调用方**：`MinioController.upload()` 用 `日期/ + getOriginalFilename()` 拼 key ⇒ `../` 可写桶内任意路径、同名即覆盖既有对象；`contentType` 也直接取客户端声明。
+**落法**：`detectImageExtension(head)` **只看文件头魔数**（png/jpeg/gif/bmp/webp，认不出即拒）；对象名改 `日期/UUID.ext`，扩展名由判定结果给（客户端名字连参与都不参与）；`safeName()` 只用于回显给前端的名字（去目录、限字符集 `[A-Za-z0-9._-]`、截断长度）；空文件拒；`delete(objectName)` 挡 `..` 与绝对路径。
+**为什么不用扩展名/`contentType` 白名单代替魔数**：那两个都是调用方说了算的元数据，改一个文件名就是 `shell.png` 变 `.html` 的常规绕过；而本桶是**公开只读**，一旦存进 `.html`/`.svg` 就等于在自己的域下发脚本。
+**代价（四条）**：① 这个端点从此**只能传图片**（原用途就是商品图，但如果有运维拿它传过 csv/zip，会被拒 —— 需要非图片上传就单开一个带独立策略的端点）；② 魔数判定认前 12 字节，**不校验完整性也不防"头对身错"**（一个以 PNG 头开头的任意文件仍会被存下来，只是扩展名与 contentType 会谎称它是图片，浏览器按 `image/png` 渲染而不是执行 ⇒ 残余风险是"垃圾文件占桶"，不是 XSS）；③ 白名单删除**在仓库里已改、运行时未生效**，Nacos 那份副本属既有键修改，需批准同步；④ 每次上传/删除仍各建一个 `MinioClient`（既有写法，本轮没顺手改，属性能不是安全）。
+**推翻条件**：需要支持非图片附件 ⇒ 另建端点并配独立的 content-type 策略；或整体迁到阿里云 OSS 直传（`policy` 那侧再补 `content-length-range` 之外的类型条件）⇒ 本端点下线。
 
 
 ---
@@ -214,6 +234,10 @@
 | `PmsProductServiceImpl.update` 无 `@Transactional` | 未做（B4 净新增缺陷的半个修法） | 本批只把 SKU 归属/取值校验提到第一个写操作之前（`validateSkuStockUpdate`），避免「校验失败时八张关系表已被 `deleteByExample` 清空」。加事务会连带影响 `relateAndInsertList` 的反射异常包装，需单独一轮 |
 | 后台是否有「直接改 `lock_stock`」的能力 | 待定（用户口径） | 现在两条路径都不接受调用方提交值：`/sku/update/{pid}` 的 UPSERT 不更新该列，商品更新路径显式 `setLockStock(null)`（锁定库存只归下单/支付/取消链路）。若运维确有「人工纠正锁定数」的需求，应单开一个带审计的端点而不是放开这两条 |
 | `getCurrentMember()` 共享入口未收敛 | 有意不做（B3「别踩⑤」+ B4 自纠回退过一次） | 匿名到达时仍会在 `userDto.getId()` NPE 成裸 500。根因归 `T-40`（兜底缺 `NotLoginException`）与 T-13 暴露面，改法要先有全量回归网（Q5） |
+| ES 与 DB 的同步链路 | 未做（**属功能范围决定，不是缺陷修复能顺手带的**） | mall-admin 完全不通知 mall-search（`grep "esProduct\|importAll\|mall-search" mall-admin/src/main/java` → 0 命中）。三档口径待用户选：(a) 现状手工 `importAll`；(b) 写操作后同步单条 `create/delete`（**Feign 走直连不经网关** ⇒ 被调方要先有鉴权形态，否则把敞口从"直连端口"扩成"服务间调用"）；(c) MQ 事件。见 `error/…B5后…` §4 |
+| 匿名上传的运行时生效 | 🟡 **仓库侧已改，运行时未改** | 网关白名单里的 `/mall-admin/minio/upload` 已在 `mall-gateway/application.yml` 删除，但**生效副本在 Nacos**，该键属「既有非白名单键」不在已授权 7 组内 ⇒ 需批准同步。批准前线上仍可匿名上传 |
+| 热搜词黑名单**内容** | 接缝已留，词表为空 | `search.hotword.blocklist` 默认 `''`，只有形态过滤在跑；敏感词表要业务给 |
+| 直连 `:8081` 的**写侧**形态 | 未实测 | 读侧 2026-09-20 已实测可通（§6.5 那次杂散写入的成因）。`importAll`/`delete` 是否匿名可达取决于 OS 入站规则（B2 的 Q-04 证明这台机器是**按端口逐个配**的），随 T-13 一起定并实测 |
 | 阶段五 搜索 | 检索+高亮**已实测**（D25/D26）；热搜词与防刷**已实测**（D27、`docs/api/search.md` §6，队列 Q3b 已交付） | — |
 | 热搜的**每客户端粒度** | 未做 | 去重桶只能取到网关这一个 IP（见 D27）。要先在 `mall-gateway` 配 `spring.cloud.gateway.trusted-proxies` 让它追加真实跳，再回 `SearchHotwordServiceImpl` 改解析 XFF 最后一跳 |
 | 阶段六 集成测试 | 未开工 | 队列 Q5 |

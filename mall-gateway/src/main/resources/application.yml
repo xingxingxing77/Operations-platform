@@ -85,7 +85,9 @@ secure:
       - "/mall-portal/alipay/**"
       - "/mall-admin/admin/login"
       - "/mall-admin/admin/register"
-      - "/mall-admin/minio/upload"
+      # /mall-admin/minio/upload 原先在白名单里 = 任意匿名者可往公开只读桶里写对象（T-36）。
+      # 后台上传本来就在登录态下使用，去掉白名单不影响正常功能。
+      # ⚠️ 生效副本在 Nacos 的 mall-gateway 配置里，这条删除要同步过去才在运行时生效（属既有键修改，需批准）
 logging:
   pattern:
     level: "%5p [${spring.application.name:},%X{traceId:-},%X{spanId:-}]"

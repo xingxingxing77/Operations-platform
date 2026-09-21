@@ -7,7 +7,7 @@
 
 | 层 | 命令 | 依赖 | 现状 |
 |----|------|------|------|
-| 纯单测（默认） | `mvn -o test` | 无 | **26 条**全绿（`mall-common` 6 + `mall-search` 4 + `mall-portal` 16；2026-09-21 BUG-B4 后）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
+| 纯单测（默认） | `mvn -o test` | 无 | **34 条**全绿（`mall-common` 6 + `mall-admin` 2 + `mall-search` 10 + `mall-portal` 16；2026-09-21 BUG-B5 后）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
 | 集成测试 | `mvn -o -pl mall-portal -am -Dtest=<类名> -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false test` | Docker + 本地镜像 | T0 已绿 |
 
 ⚠️ 两个命令细节，漏了会白跑一轮：
@@ -116,3 +116,14 @@ B4 是第一批按 `deferred-batch-verify` 交付的批次（**零服务零容�
 
 **为什么没顺手补**：这几条的判定全在 SQL 条件与 Redis/事务时序上，用 Mockito 假 `RedisService` 只能断到「调了哪个方法」，断不到「守卫是否真的挡住」——那种断言写出来是**给自己看的绿**，与统一步验要的真实读数冲突。统一步验清单（`plan/automation-queue.md`）已把每条的夹具、命令、预期形态写好。
 **并发类判据的位置**：两个会员同时下单/同时领券这类断言**不该进单测**（本机 16GB、且共享 MySQL 上做并发会互相污染），留在统一步验用 curl 并发 + SQL 读数做，Q5 再考虑 Testcontainers。
+
+## 10. BUG-B5 新增的 8 条判据（2026-09-21 18:5x，全在 JVM 内，不碰 ES/Redis/MinIO）
+
+| 测试类 | 条数 | 钉住的行为 |
+|---|---|---|
+| `mall-search/.../EsProductHighlightSanitizeTest` | 4 | 高亮片段里**只有我们自己的 `<em>`/`</em>` 能活着到前端**：商品名里的 `<script>`、`<img onerror>`、`<em onclick=x>`、引号与 `&` 全部被转义；`null` 保持 `null` |
+| `mall-search/.../SearchHotwordPolicyTest`（原 4 条基础上新增 2 条，共 6） | +2 | 形态过滤（markup/URL/控制字符/反斜杠路径）与**边界**：正斜杠不拒、「iphone 15 手机」「小米-15」这类正常词必须仍然通过；黑名单按「包含」匹配且空表不误杀 |
+| `mall-admin/.../MinioUploadPolicyTest` | 2 | `safeName` 对 `C:\uploads\a.png`、`../../etc/passwd/a.png`、百分号编码变体、`<xss onclick=1>.png` 的输出；`detectImageExtension` 认 5 种魔数、把 html 内容/`MZ`/`PK` 三种伪装一律判 null |
+
+**为什么这批能写而 B4 大部分不能写**：本轮的判定形状恰好都是「输入 → 纯函数输出」（消毒、准入过滤、文件名消毒、魔数判定），不依赖中间件；B4 那七条的判定在 SQL 条件与事务时序上，Mockito 只能断"调了哪个方法"、断不到"守卫是否真挡住"。
+**一个仓储事实**：`mall-admin` 的旧测试在 `src/test/com/dev/mall/PmsDaoTests.java`（**缺 `java` 层**）⇒ Maven 从不编译它，所以本轮之前 `mall-admin` 的有效测试数是 0。新测试放标准目录 `src/test/java/...` 后该模块才出现 2 条计数。**别把旧目录"顺手挪进来"** —— `PmsDaoTests` 是要连 MySQL 的（会打破"默认命令必须能离线裸跑"这条门禁），要留就留在那儿，或改成带 `@Tag("integration")` 后单独跑。

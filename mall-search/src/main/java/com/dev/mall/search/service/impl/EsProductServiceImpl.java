@@ -18,6 +18,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.*;
 import org.springframework.data.elasticsearch.client.elc.*;
 import org.springframework.data.elasticsearch.core.SearchHit;
@@ -28,6 +29,7 @@ import org.springframework.data.elasticsearch.core.query.highlight.HighlightFiel
 import org.springframework.data.elasticsearch.core.query.highlight.HighlightFieldParameters;
 import org.springframework.stereotype.Service;
 import org.springframework.util.CollectionUtils;
+import org.springframework.web.util.HtmlUtils;
 
 import java.util.*;
 import java.util.function.Function;
@@ -46,17 +48,47 @@ public class EsProductServiceImpl implements EsProductService {
     private EsProductRepository productRepository;
     @Autowired
     private ElasticsearchTemplate elasticsearchTemplate;
+    /** 全量导入每批处理的「商品数」（不是 join 后的行数） */
+    @Value("${search.import.batch-size:200}")
+    private int importBatchSize;
+
+    /**
+     * ES 高亮片段里唯一允许出现的标记，是我们自己注入的 &lt;em&gt;/&lt;/em&gt;。
+     * 商品名来自后台录入，原样拼给前端等于把「后台填什么、前端解析什么」交给录入方 ——
+     * C 端只做 <em>→<span> 的字符串替换后就把整段塞进 rich-text 的 nodes，其余标签会透传。
+     * 因此先整体转义，再把我们自己的两个标签还原。
+     */
+    static String sanitizeHighlight(String fragment) {
+        if (fragment == null) {
+            return null;
+        }
+        return HtmlUtils.htmlEscape(fragment)
+                .replace("&lt;em&gt;", "<em>")
+                .replace("&lt;/em&gt;", "</em>");
+    }
     @Override
     public int importAll() {
-        List<EsProduct> esProductList = productDao.getAllEsProductList(null);
-        Iterable<EsProduct> esProductIterable = productRepository.saveAll(esProductList);
-        Iterator<EsProduct> iterator = esProductIterable.iterator();
-        int result = 0;
-        while (iterator.hasNext()) {
-            result++;
-            iterator.next();
+        // 改前是一条 SELECT 全表（还 join 属性表，行数是「商品×属性」）+ 一次 saveAll，
+        // 目录一大就直接 OOM。改成按主键升序分批：每批先只取 id，再整批取文档，
+        // 这样同一个商品的 attrValueList 不可能被切断
+        int total = 0;
+        long afterId = 0L;
+        int batchSize = importBatchSize <= 0 ? 200 : importBatchSize;
+        while (true) {
+            List<Long> ids = productDao.getPublishProductIdsAfter(afterId, batchSize);
+            if (CollectionUtils.isEmpty(ids)) {
+                break;
+            }
+            List<EsProduct> batch = productDao.getEsProductListByIds(ids);
+            productRepository.saveAll(batch);
+            total += batch.size();
+            afterId = ids.get(ids.size() - 1);
+            LOGGER.info("全量导入进度：已写入 {} 条，最后处理商品 id={}", total, afterId);
+            if (ids.size() < batchSize) {
+                break;
+            }
         }
-        return result;
+        return total;
     }
 
     @Override
@@ -177,7 +209,7 @@ public class EsProductServiceImpl implements EsProductService {
                     BeanUtils.copyProperties(searchHit.getContent(), productVO);
                     List<String> highlightFragments = searchHit.getHighlightField("name");
                     if (!highlightFragments.isEmpty()) {
-                        productVO.setHighlightName(highlightFragments.get(0));
+                        productVO.setHighlightName(sanitizeHighlight(highlightFragments.get(0)));
                     }
                     return (EsProduct) productVO;
                 })

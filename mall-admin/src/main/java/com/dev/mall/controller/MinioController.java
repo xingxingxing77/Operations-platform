@@ -18,6 +18,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.UUID;
 
 /**
  * MinIO对象存储管理
@@ -41,6 +42,21 @@ public class MinioController {
     @RequestMapping(value = "/upload", method = RequestMethod.POST)
     @ResponseBody
     public CommonResult upload(@RequestPart("file") MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            return CommonResult.validateFailed("文件为空");
+        }
+        // 类型判定只看文件头，不看客户端提交的 contentType 和文件名后缀：
+        // 两者都是调用方说了算，放过去就能把一个 .html / .svg 存进公开只读的桶里
+        String realExtension;
+        try {
+            realExtension = detectImageExtension(file.getInputStream().readNBytes(12));
+        } catch (Exception e) {
+            LOGGER.error("读取上传文件头失败 filename={}", safeName(file.getOriginalFilename()), e);
+            return CommonResult.validateFailed("文件无法解析");
+        }
+        if (realExtension == null) {
+            return CommonResult.validateFailed("只允许上传图片（jpg/png/gif/bmp/webp）");
+        }
         try {
             //创建一个MinIO的Java客户端
             MinioClient minioClient =MinioClient.builder()
@@ -60,27 +76,67 @@ public class MinioController {
                         .build();
                 minioClient.setBucketPolicy(setBucketPolicyArgs);
             }
-            String filename = file.getOriginalFilename();
+            String filename = safeName(file.getOriginalFilename());
             SimpleDateFormat sdf = new SimpleDateFormat("yyyyMMdd");
-            // 设置存储对象名称
-            String objectName = sdf.format(new Date()) + "/" + filename;
+            // 对象名由服务端生成：改前直接用 file.getOriginalFilename() 拼 key，
+            // 带 ../ 的文件名能写到桶内任意路径，同名即可覆盖别人已上传的对象
+            String objectName = sdf.format(new Date()) + "/" + UUID.randomUUID().toString().replace("-", "")
+                    + "." + realExtension;
             // 使用putObject上传一个文件到存储桶中
             PutObjectArgs putObjectArgs = PutObjectArgs.builder()
                     .bucket(BUCKET_NAME)
                     .object(objectName)
-                    .contentType(file.getContentType())
+                    .contentType("image/" + ("jpg".equals(realExtension) ? "jpeg" : realExtension))
                     .stream(file.getInputStream(), file.getSize(), ObjectWriteArgs.MIN_MULTIPART_SIZE).build();
             minioClient.putObject(putObjectArgs);
-            LOGGER.info("文件上传成功!");
+            LOGGER.info("文件上传成功 objectName:{}", objectName);
             MinioUploadDto minioUploadDto = new MinioUploadDto();
             minioUploadDto.setName(filename);
             minioUploadDto.setUrl(ENDPOINT + "/" + BUCKET_NAME + "/" + objectName);
             return CommonResult.success(minioUploadDto);
         } catch (Exception e) {
-            e.printStackTrace();
-            LOGGER.info("上传发生错误: {}！", e.getMessage());
+            LOGGER.error("MinIO 上传失败", e);
         }
         return CommonResult.failed();
+    }
+
+    /**
+     * 只留文件名部分并限制字符集：目录分隔符与 `..` 一律去掉，避免调用方指定桶内路径
+     */
+    static String safeName(String original) {
+        if (original == null) {
+            return "";
+        }
+        String base = original.replace('\\', '/');
+        base = base.substring(base.lastIndexOf('/') + 1);
+        base = base.replaceAll("[^A-Za-z0-9._-]", "");
+        return base.length() > 100 ? base.substring(base.length() - 100) : base;
+    }
+
+    /**
+     * 按文件魔数判图片类型，返回落库用的扩展名；不是识别范围内的图片则返回 null
+     */
+    static String detectImageExtension(byte[] head) {
+        if (head == null || head.length < 4) {
+            return null;
+        }
+        if ((head[0] & 0xFF) == 0x89 && head[1] == 'P' && head[2] == 'N' && head[3] == 'G') {
+            return "png";
+        }
+        if ((head[0] & 0xFF) == 0xFF && (head[1] & 0xFF) == 0xD8 && (head[2] & 0xFF) == 0xFF) {
+            return "jpg";
+        }
+        if (head[0] == 'G' && head[1] == 'I' && head[2] == 'F' && head[3] == '8') {
+            return "gif";
+        }
+        if (head[0] == 'B' && head[1] == 'M') {
+            return "bmp";
+        }
+        if (head.length >= 12 && head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F'
+                && head[8] == 'W' && head[9] == 'E' && head[10] == 'B' && head[11] == 'P') {
+            return "webp";
+        }
+        return null;
     }
 
     private BucketPolicyConfigDto createBucketPolicyConfigDto(String bucketName) {
@@ -99,6 +155,10 @@ public class MinioController {
     @RequestMapping(value = "/delete", method = RequestMethod.POST)
     @ResponseBody
     public CommonResult delete(@RequestParam("objectName") String objectName) {
+        //对象名参与拼 key，先挡掉目录回溯；上传侧已改成服务端生成 key，这里同步拒绝非本前缀形态
+        if (objectName == null || objectName.isBlank() || objectName.contains("..") || objectName.startsWith("/")) {
+            return CommonResult.validateFailed("objectName 不合法");
+        }
         try {
             MinioClient minioClient = MinioClient.builder()
                     .endpoint(ENDPOINT)
@@ -107,7 +167,7 @@ public class MinioController {
             minioClient.removeObject(RemoveObjectArgs.builder().bucket(BUCKET_NAME).object(objectName).build());
             return CommonResult.success(null);
         } catch (Exception e) {
-            e.printStackTrace();
+            LOGGER.error("MinIO 删除失败 objectName:{}", objectName, e);
         }
         return CommonResult.failed();
     }

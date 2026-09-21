@@ -7,8 +7,8 @@
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |------|------|------|------|
-| POST | `/mall-search/esProduct/importAll` | 需登录 | MySQL → ES 全量重导，返回导入条数（`:37`） |
-| GET | `/mall-search/esProduct/delete/{id}` | 需登录 | 按 id 删文档（`:45`） |
+| POST | `/mall-search/esProduct/importAll` | 需登录 | MySQL → ES 全量重导，返回导入条数（`:37`）。**B5 起按主键游标分批**，批大小 `search.import.batch-size`（默认 200），见 §7 |
+| POST | `/mall-search/esProduct/delete/{id}` | 需登录 | 按 id 删文档（`:45`）。**改前是 GET**，2026-09-21 BUG-B5 改 POST，见 §7 |
 | POST | `/mall-search/esProduct/delete/batch` | 需登录 | 批量删（`:53`） |
 | POST | `/mall-search/esProduct/create/{id}` | 需登录 | 单商品重建索引（`:61`） |
 | GET | `/mall-search/esProduct/search/simple` | 匿名 | `keyword` + 分页（`:73`），走 repository 派生查询，**无高亮**、**不计热搜** |
@@ -17,7 +17,7 @@
 | GET | `/mall-search/esProduct/recommend/{id}` | 匿名 | 按商品 id 推荐（`:119`） |
 | GET | `/mall-search/esProduct/search/relate` | 匿名 | 聚合品牌/分类/属性（`:129`） |
 
-匿名边界以配置为准：白名单只有 `/mall-search/esProduct/search/**` 与 `/mall-search/esProduct/recommend/**`（`application.yml:69-70`），其余 `/mall-search/**` 由兜底登录校验拦住（`SaTokenConfig.java:54`）。
+匿名边界以配置为准：白名单只有 `/mall-search/esProduct/search/**` 与 `/mall-search/esProduct/recommend/**`（`application.yml:74-75`），其余 `/mall-search/**` 由兜底登录校验拦住（`SaTokenConfig.java:66`，`StpUtil.checkLogin()` ⇒ 要的是**后台态**，会员 token 也过不了）。⚠️ 这道校验在网关侧，**mall-search 自己不鉴权**（pom 无 sa-token）→ 绕过网关直连 `:8081` 的形态见 §7 末与 `error/2026-09-21-BUG-B5后-ES同步与直连鉴权面.md`。
 
 > ✅ **Q3b 的命名约束已按第一条出路落地**：热搜读接口叫 `GET /esProduct/search/hotwords`，落在既有白名单 `/mall-search/esProduct/search/**` 的形状内 → **零网关改动**，匿名实测 `code:200`（不是 `code:401`，判据见第 6 节）。若当初命名成 `/esProduct/hotwords` 就会命中兜底登录校验。
 
@@ -119,3 +119,26 @@ spike 三件套（五步跑绿才动业务代码，命令与断言在 `logs/2026
 - ⚠️ **每客户端粒度未做**，卡在网关 `trusted-proxies`，见 6.3。
 - ⚠️ **热搜无过期/无时间窗**：ZSET 只按 Top N 裁剪，不减分，所以老词会长期挂着。要做「近 7 天热榜」得换成按日分桶，本项未涉及。
 - **受控测试前有一次杂散写入**（`小米` score=2）。**已定案**：写入者是一个 16:40 起的自动化会话，它被**自身 `mvn spring-boot:run` 后台任务失败的通知**唤醒（那个 JVM 被另一会话当作残留进程停掉了），醒来后对同一词做了**经网关 + 直连 `:8081`** 两次探测 → 两个来源地址各占一个 60s 去重桶 = 2 分。机制已复现（同一词一次经网关一次直连 → `score=2`，键分别落 `192.168.100.1` 与 `127.0.0.1`）。全过程见 `logs/2026-09-20-frontend-search-es.md` §7.3。40 秒空载对照确认无持续外部写入，受控数据不受影响。
+
+## 7. BUG-B5 带来的变更（2026-09-21 18:3x~18:5x）—— 🟡 静态修复，行为未实测
+
+本批**零 JVM、零容器**，所以本节只有代码事实；判据在 `plan/automation-queue.md` 的「统一步验清单 · B5」。取证全文见 `logs/2026-09-21-BUG-B5-搜索与热搜-静态修复.md`。
+
+| 变更 | 改前 | 改后 | 新键 |
+|---|---|---|---|
+| `importAll` 内存形状 | 一条 `SELECT` 全表（且 `left join` 属性表 ⇒ 行数是「商品×属性」）+ 一次 `saveAll` | 按主键游标滚动分批：`getPublishProductIdsAfter(afterId,limit)` 只取 id → `getEsProductListByIds(ids)` 整批取文档 → `saveAll`，每批打进度日志。**故意不对 join 结果加 LIMIT**：那会把同一商品的 `attrValueList` 劈开，后写的一批把前一批覆盖成残缺文档 | `search.import.batch-size`（200） |
+| 高亮片段输出 | ES 的 `<em>` 片段（内含后台录入的 `pms_product.name` 原文）**原样**放进 `highlightName` | `sanitizeHighlight()`：先 `HtmlUtils.htmlEscape` 整体转义，再只还原 `<em>`/`</em>` ⇒ 除我们自己的标签外没有任何标记能到前端（C 端 `toRichTextNodes()` 只做字符串替换后交给 `<rich-text :nodes>`） | — |
+| 热搜词准入 | 只有「非空 + 长度 ≤32 + per-(ip,word) 去重」 | 加①**形态过滤**（`JUNK_KEYWORD`：`< > " ' \ \|`、控制字符、`http(s)://`、`www.`、`.com/`、`.cn/`、`javascript:`）；②**每来源词数配额**（换词刷曾可绕开按词去重）；③**黑名单钩子**（词表内容待业务给） | `search.hotword.max-words-per-window`（20）、`search.hotword.blocklist`（空） |
+| `/delete/{id}` 动词 | `GET`（变更类操作挂 GET：预取、代理缓存、`<img src>` 引用都能把它当读接口触发） | `POST`。**全仓前端零调用点**（`grep -rn "esProduct" mall-admin-web/src mall-app-web/src` 只有两条**读**接口）⇒ 不破坏现有页面 | — |
+| 入参上下界覆盖 | mall-search 不在 `RequestParamGuardInterceptor` 生效范围内（只扫自己的包） | `MallSearchApplication` 加 `@Import(RequestParamGuardConfig.class)` ⇒ `/search/simple?pageSize=`、`/delete/batch?ids=` 现在有上界 | `mall.web.max-page-size`、`mall.web.max-batch-ids` |
+
+### 7.1 三条「没改」和它们的理由
+
+1. **`OssServiceImpl.policy()` 回显 `AccessKeyId` 不改** —— 任务单把它写成「回显 AK」的缺陷，但 PostObject 签名协议本来就要求前端带 `AccessKeyId` + `policy` + `signature`，`SecretKey` 不出服务端（`OssServiceImpl.java:76`）。照任务单动手会改坏上传协议。真缺的是 policy 条件里没有 content-type / key 后缀约束，那属上传策略设计，登记未做。
+2. **ES 与 DB 的同步链路不做** —— `grep` 证明 mall-admin 完全不通知 mall-search。补它是功能开发（要定被调方鉴权形态：Feign 走直连、不经网关，等于把敞口从"直连端口"扩到"服务间调用"），不是缺陷修复。口径已递给用户，见 `error/…B5后…` §4。
+3. **热搜的「按会员限频」做不了** —— mall-search 没有 sa-token 依赖，`record()` 拿到的只有 IP；而经网关的匿名流量共用网关那一个地址（D27）。任何"按客户端"的配额在这个前提下都是假粒度，真正的修法前置是网关配 `trusted-proxies`。
+
+### 7.2 鉴权面的准确表述（别把两件事混成一件）
+
+- **走网关**：`/mall-search/**` 除 `search/**`、`recommend/**` 外都要求**后台登录态**（`SaTokenConfig.java:66`），会员 token 也不行 ⇒ 任务单的「接口无鉴权」**不成立**。
+- **绕过网关**：mall-search 自身不做任何鉴权。2026-09-20 那次杂散写入已经实测过**直连 `127.0.0.1:8081` 可读**（`score=2` 的成因，见 §6.5），但**写侧（`importAll`/`delete`）从未实测**。入站规则是按端口逐个配的（B2 的 Q-04：admin `0.0.0.0:8080` 在听、portal 被防火墙挡住），所以 8081 对外是否可达属未知 ⇒ 统一步验必测项，处置随 T-13 一起定。

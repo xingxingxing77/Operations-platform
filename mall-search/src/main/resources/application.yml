@@ -43,6 +43,14 @@ search:
   hotword:
     top-n: 1000 # ZSET 只保留热度最高的 N 个词，超出按名次裁掉
     dedup-seconds: 60 # 同一客户端 IP 对同一词在该窗口内只加一次分（防刷）
+    max-words-per-window: 20 # 同一来源在一个窗口内最多记多少个「不同的词」；词内去重挡不住换词刷
+    blocklist: '' # 逗号分隔的词条黑名单，命中「包含」即不计分（敏感词表由业务给）
+  import:
+    batch-size: 200 # 全量导入每批处理的商品数（不是属性 join 后的行数），改前是一次 SELECT 全表
+mall:
+  web:
+    max-page-size: 100 #列表接口 pageSize 上界，由 mall-common 的 RequestParamGuardInterceptor 统一拦
+    max-batch-ids: 200 #?ids= 批量操作单次条数上界
 management:
   endpoints:
     web:

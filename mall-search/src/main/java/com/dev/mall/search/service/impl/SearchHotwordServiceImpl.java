@@ -12,8 +12,11 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * 搜索热词管理Service实现类。
@@ -27,31 +30,55 @@ public class SearchHotwordServiceImpl implements SearchHotwordService {
      * 超过该长度的词不进热搜：避免任意长串把 ZSET 撑大，也让前端「猜你想搜」拿到的词可用
      */
     static final int MAX_KEYWORD_LENGTH = 32;
+    /**
+     * 形态上就该拒掉的词：标签/URL/路径/控制字符。这些不是「搜索词」，
+     * 而且它们会被 hotwords 接口原样吐给所有访客的前端（rich-text 会解析标签）
+     */
+    static final Pattern JUNK_KEYWORD = Pattern.compile(
+            "[<>\"'\\\\|\\u0000-\\u001F\\u007F]|https?://|www\\.|\\.com/|\\.cn/|javascript:",
+            Pattern.CASE_INSENSITIVE);
 
     private final StringRedisTemplate redisTemplate;
     private final String hotwordsKey;
     private final String dedupKeyPrefix;
     private final int topN;
     private final Duration dedupWindow;
+    private final int maxWordsPerWindow;
+    private final List<String> blocklist;
 
     public SearchHotwordServiceImpl(StringRedisTemplate redisTemplate,
                                    @Value("${redis.database}") String namespace,
                                    @Value("${search.hotword.top-n}") int topN,
-                                   @Value("${search.hotword.dedup-seconds}") long dedupSeconds) {
+                                   @Value("${search.hotword.dedup-seconds}") long dedupSeconds,
+                                   @Value("${search.hotword.max-words-per-window:20}") int maxWordsPerWindow,
+                                   @Value("${search.hotword.blocklist:}") String blocklist) {
         this.redisTemplate = redisTemplate;
         this.hotwordsKey = namespace + ":search:hotwords";
         this.dedupKeyPrefix = namespace + ":search:hotword:dedup:";
         this.topN = topN;
         this.dedupWindow = Duration.ofSeconds(dedupSeconds);
+        this.maxWordsPerWindow = maxWordsPerWindow;
+        this.blocklist = Arrays.stream(blocklist.split(","))
+                .map(String::trim).filter(s -> !s.isEmpty()).toList();
     }
 
     @Override
     public void record(String keyword, String clientIp) {
         String word = normalize(keyword);
-        if (word == null) {
+        if (word == null || isBlocked(word)) {
             return;
         }
         try {
+            // 词内去重只挡「同一个词重复刷」，换 N 个不同词就能绕过，所以再叠一层每来源的词数配额
+            String quotaKey = dedupKeyPrefix + "quota:" + clientIp;
+            Long words = redisTemplate.opsForValue().increment(quotaKey);
+            if (words != null && words == 1L) {
+                redisTemplate.expire(quotaKey, dedupWindow);
+            }
+            if (words != null && words > maxWordsPerWindow) {
+                LOGGER.debug("热搜词数配额已满，忽略本次记数：clientIp={}", clientIp);
+                return;
+            }
             String dedupKey = dedupKeyPrefix + clientIp + ":" + word;
             Boolean firstInWindow = redisTemplate.opsForValue().setIfAbsent(dedupKey, "1", dedupWindow);
             if (!Boolean.TRUE.equals(firstInWindow)) {
@@ -94,7 +121,7 @@ public class SearchHotwordServiceImpl implements SearchHotwordService {
     }
 
     /**
-     * 归一化关键词：去首尾空白、把词内连续空白折成单个空格；空串或超长返回 null
+     * 归一化关键词：去首尾空白、把词内连续空白折成单个空格；空串、超长、以及形态可疑的词返回 null
      */
     static String normalize(String keyword) {
         if (keyword == null) {
@@ -104,6 +131,23 @@ public class SearchHotwordServiceImpl implements SearchHotwordService {
         if (word.isEmpty() || word.length() > MAX_KEYWORD_LENGTH) {
             return null;
         }
+        if (JUNK_KEYWORD.matcher(word).find()) {
+            return null;
+        }
         return word;
+    }
+
+    /**
+     * 词表黑名单（`search.hotword.blocklist`，逗号分隔）按「包含」匹配。
+     * 归一化管的是形态，黑名单管的是语义，两层互不替代
+     */
+    boolean isBlocked(String word) {
+        String lower = word.toLowerCase(Locale.ROOT);
+        for (String blocked : blocklist) {
+            if (lower.contains(blocked.toLowerCase(Locale.ROOT))) {
+                return true;
+            }
+        }
+        return false;
     }
 }
