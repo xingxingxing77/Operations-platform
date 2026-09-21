@@ -9,7 +9,7 @@
 |------|----------|------|------|-------------|------|
 | GET | `/mall-portal/seckill/sessions` | **免登录** | — | `List<SeckillSession>`（场次列表，供会场页切换） | `:41` |
 | GET | `/mall-portal/seckill/session/{sessionId}/goods` | **免登录** | path | `SeckillSession` + `goodsList[]`（含 `seckillGoodsId`、秒杀价、场次可售量、限购、`remainingStock`、`serverTime`） | `:48` |
-| POST | `/mall-portal/seckill/pass` | 会员登录 | `SeckillGrabParam{seckillGoodsId}` | `SeckillPassResult{pass, expireSeconds}` | `:55` |
+| POST | `/mall-portal/seckill/pass` | 会员登录 | `SeckillGrabParam{seckillGoodsId}` | `SeckillPassResult{expireSeconds, message}` —— 🔴 **自 BUG-B3 起不再回显 `pass` 值**（值从不参与校验，回显只会让它看起来像可出示的凭证），实测响应 `{"expireSeconds":60,"message":"抢购资格已登记"}` | `SeckillTradeService.issuePass` |
 | POST | `/mall-portal/seckill/grab` | 会员登录 | `SeckillGrabParam{seckillGoodsId, idempotencyKey}` | `SeckillGrabResult{status, orderId, orderSn, remainStock, errorCode, message}` | `:62` |
 | GET | `/mall-portal/seckill/mine?seckillGoodsId=` | 会员登录 | query | `SeckillMine{status, orderStatus, orderId, orderSn, payDeadline}` | `:71` |
 
@@ -43,8 +43,8 @@ Lua 脚本：`mall-portal/src/main/resources/lua/seckill-grab.lua`，四步顺�
 
 | 键 | 类型 | 语义 | TTL |
 |----|------|------|-----|
-| `{ns}:seckill:stock:{sessionId}:{productId}` | Int | 场次可售余量，预热写入 | 场次结束 + 30min |
-| `{ns}:seckill:pass:{sessionId}:{productId}:{memberId}` | String | 一次性通行证（**非认证**，防提前抢跑） | `seckill.pass-ttl-seconds`=60s |
+| `{ns}:seckill:stock:{sessionId}:{productId}` | Int | 场次可售余量 | **场次结束时刻（跨零点场次记到次日）+ 30min 缓冲**；键缺失或**值不可解析**时按「场次量 − 未取消的已占用」校准写入（`SeckillSessionService.ensureStock`/`correctRemaining`），不再裸写总量 |
+| `{ns}:seckill:pass:{sessionId}:{productId}:{memberId}` | String | 一次性资格标记（**非认证、值不外发**，防提前抢跑） | `seckill.pass-ttl-seconds`=60s |
 | `{ns}:seckill:bought:{sessionId}:{productId}` | Hash，field=memberId | 限购计数 | 随场次 |
 | `{ns}:seckill:order:{sessionId}:{productId}:{memberId}` | String(JSON) | 供 `/mine` 免查 DB | 3600s，**取消时必须删** |
 
@@ -93,6 +93,10 @@ Lua 脚本：`mall-portal/src/main/resources/lua/seckill-grab.lua`，四步顺�
 | 4 | 时间窗在 Lua 内判 | 在 **Java 侧** `SeckillWindow` 判（返回 `-4`），Lua 内无时间判定 |
 | 5 | 限流验收命令写 `POST :8201/mall-portal/seckill/order` + `Bearer $TOKEN` | 资源名是 **MVC 原始路径 `/seckill/grab`**（不含网关前缀）。验限流可直连 `:8085`（portal **没有**登录拦截器，鉴权只在网关），带不带 token 都能拿到 429 判据 |
 | 6 | 限流返回「按本仓响应壳」 | Sentinel 命中返回真 **HTTP 429** + `text/plain` `Blocked by Sentinel (flow limiting)`，未包装（取舍见 `docs/decisions.md` D18） |
+| 7 | 「时间窗按 HH:mm:ss 字符串比较即可」 | 🔴 **跨零点场次会判错**：`start>end` 时永远 NOT_STARTED，且库存键 TTL 算成负数被夹到 60 秒下限。实测（场次 5 改 16:00~00:30，真实 16:5x）：**改前 `describe` 判 `ENDED`、五个键 TTL = 58~59 秒；改后判 `IN_PROGRESS`、TTL = 29007 秒**。现在统一由 `SeckillWindow.statusAt/endAt/secondsToEnd` 折算绝对时间（`endAt` 在 `end<=start` 时加一天），全仓不再有第二份比较 |
+| 8 | 「预热/重建写总量即可」 | 会把**已售出的量还原成可抢额度**。改前实测：Redis 键过期后 `describe` 把有 1 件占用的 product 41 余量显示回 **100**；改后按差值校准显示 **99**。DB 侧 `lockSeckillStock` 有 `AND stock - lock_stock >= count` 守卫，所以**不会真超卖到普通库存之外**，失守的是**活动额度**（`flash_promotion_count`）——实测把余量灌成 9999 仍能建成订单 95 |
+| 9 | 「通行证值是一次性凭证」 | 值从不参与校验（Lua 只做 `EXISTS` + `GETDEL`），且客户端根本没回传它（`SeckillGrabParam` 无 `pass` 字段、前端 `seckillGrabAPI` 也不发）。故取消回显，语义改为「服务端按 (场次,商品,会员) 记的一次性资格标记」；`passes` 缓存变空只会让前端每次多点一次 `/seckill/pass`（幂等，实测第二次抢仍 `LIMITED`） |
+
 
 ## 8. 验收命令（可直接跑，环境需按 `plan/2026-09-19-运行基线与环境处置.md` 起好）
 
@@ -108,6 +112,10 @@ head -c 3 mall-portal/src/main/resources/lua/seckill-grab.lua | od -An -tx1     
 # ④ 库存不为负 + 秒杀单只占用 lock_stock
 docker exec mall-mysql sh -c 'mysql -uroot -p1234 -N -e "select min(stock) from mall.pms_sku_stock"'
 docker exec mall-mysql sh -c 'mysql -uroot -p1234 -N -e "select order_sn,order_type,status from mall.oms_order where order_type=1 order by id desc limit 3"'
+# ④b 跨零点与 TTL（B3 新增判据）：把某场次 end_time 改成早于 start_time，
+#     当场 describe 必须仍是 IN_PROGRESS（真值在窗口内），且 stock 键 ttl 应为「到次日 end + 30min」而不是 60
+docker exec mall-redis redis-cli -p 6379 ttl mall-dev:seckill:stock:<sessionId>:<productId>
+
 # ⑤ 超时取消：TTL 到期后订单转 4、余量回补、order 缓存删除、bought field 保留
 docker exec mall-redis redis-cli -p 6379 keys 'mall-dev:seckill:*'   # ⚠️ 前缀是 mall-dev 不是 mall-swarm，写错必查不到东西
 # 同前缀下另有 mall-search 写入的热搜键：mall-dev:search:hotwords（ZSET）、mall-dev:search:hotword:dedup:*（见 docs/api/search.md §6）

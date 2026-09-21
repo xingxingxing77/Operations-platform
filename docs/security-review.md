@@ -106,3 +106,24 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 - 上面每一条判据都是 curl/HTTP 黑盒证据，**没有进回归网**（B1 的九条同样欠着，一起挂 Q5-B6）。
 - T-10 的 NPE 分支未实测（构造需绕过登录流程写坏会话）。
 - 打开 `deny-admin-path-without-rule` 的**前置条件**是先补 `ums_resource` 登记（6 条）+ 给角色绑定，本轮**没有**代做（属业务数据播种，且我实测到开关在规则表被清空时会把超管也挡在门外 —— 见 T-14 那条实验里的 `code:403`）。
+
+---
+
+## 5. 阶段 0 · BUG-B3 秒杀一致性与资损（八条）—— 2026-09-21 16:4x~17:0x 实测
+
+**测试条件**：`nacos/redis/mysql/rabbitmq` 四容器 + gateway + portal + admin（都带 `-Dfile.encoding=UTF-8`）。用**同一个运行中的旧进程先取改前读数、再用新进程复验**，所以每条都有真对照，不是代码推定。
+🔴 八条里 **一条被推翻、两条被降级为「设计如此 + 有兜底」**。
+
+| # | 二手断言 | 实测定性 | 处置 | 改前 → 改后读数 |
+|---|---|---|---|---|
+| T-16 | 跨零点场次时间窗永远 NOT_STARTED 🔴P0 | **成立**（方向略有差别：16:00~00:30 这种「已过当前时刻」的形态判成 `ENDED`，00:05~00:30 判成 `NOT_STARTED`，同一个根因） | `SeckillWindow` 统一折算绝对时间，`end<=start` 记次日；`statusAt` 成为全仓唯一判定（`listSessions`/`describe`/`sessionStatus`/`grab`/`issuePass` 原来各写一份字符串比较） | 场次 5 改 16:00~00:30：`describe` **ENDED → IN_PROGRESS**；`grab` 不再被 `-4` 拒 |
+| T-17 | 跨零点库存键 TTL 退化 60s → 余量回涨**超卖** 🔴P0 | **前半成立、后半不成立**：TTL 确实退化；但「超卖」被 DB 守卫 `AND stock - lock_stock >= count` 挡住，失守的是**活动额度**而非普通库存 | ① TTL 走 `secondsToEnd`（跨零点为正）；② `ensureStock` 重建值从「总量」改成「总量 − 未取消已占用」，与 `reconcile` 同口径 | 键 TTL **58~59 秒 → 29007 秒**；有 1 件占用的商品重建余量 **100 → 99**；另测「Redis 灌 9999」→ 仍能建成订单 ⇒ 活动额度失守与 Redis 是否过期无关，属**独立风险**（见下「未防」行） |
+| T-23 | 回补与事务非原子 / Lua 参数异常 500 🟡P2 | **后半成立**：`readStock` 的 `Integer.parseInt` 对脏值直接抛 → **会场页整页 HTTP 500**（不是业务失败）。前半（Redis 回补在 DB 事务外）是**既有设计**，由 5 分钟一次的 `reconcile` 按差值校正，实测兜底有效 | `readStock` 容错 + `ensureStock` 按差值自愈 + Lua 内 `tonumber` 结果判空（防「attempt to compare nil」） | 把 stock 设成 `not-a-number`：`describe` **500 → 200 且余量被校准为 100**，WARN 入日志 |
+| T-22 | memberId 为 null 拼出共享键 🟡P2 | **不成立**：实测直连 `:8085/seckill/pass` 无 token 得到 **HTTP 500**（NPE 在 `UmsMemberServiceImpl.getCurrentMember()` 里，**根本走不到拼键**），`--scan "*seckill:pass:*null*"` 无结果 | 仍在 `issuePass`/`grab` 入口加 memberId 判空（纵深，覆盖其它调用方）；**真正的 500 根因未修**：属 B6 的「兜底缺 `NotLoginException`」与 B2 的 T-13 端口暴露面交叉，登记在 `error/` | 500 → 500（未变，已如实登记为「移交项」） |
+| T-21 | 通行证 pass 值从未被校验 🟡P2 | **成立**：Lua 只做 `EXISTS`+`GETDEL`，`SeckillGrabParam` 无 `pass` 字段，前端也不回传 | 取消回显值（`SeckillPassResult` 去字段），语义改为「服务端一次性资格标记」。未做「真校验」，那要跨仓改前端 | 响应 `{expireSeconds,message}`；第二次抢同一商品仍 `LIMITED`（限购与一次性未受影响） |
+| T-18 | 取消队列无 DLX，重试耗尽静默丢消息 🟡P1 | **成立但后果被兜底**：`rabbitmqctl -p /mall list_queues name arguments` 实测 `mall.seckill.cancel` = `[]`（无 `x-dead-letter-*`，`mall.order.cancel` 同样为 `[]`）；而 `sweepUnpaidExpired` 每 60s 扫一次 | **不改队列**：队列参数建后不可改，加 DLX 要新建队列 + 迁移在途消息 = 运维动作。**实测兜底有效**：把订单 95 的 `create_time` 前推 16 分钟、不发任何消息 → ≤75 秒内被扫到并 `status 0→4`、`lock_stock` 归还（195-0） | — |
+| T-19 | 取消后永久失去购买资格 🟡P1 | **现状实测成立**：A 的单被兜底取消后再抢同一商品 → `LIMITED`（`bought` Hash 有意保留 + DB 唯一索引） | **等用户口径**（要放开须同时处理 `bought` 额度返还与 DB 唯一索引，属业务规则） | — |
+| T-20 | Redis 与 DB 两套库存口径 🟡P1 | **设计如此**（Redis=热路径活动额度，DB=账务与守卫），本轮把两者的**重建口径统一成同一个 `correctRemaining`** | 文档 + 读数；另记一条**未防**：活动额度可被人为/外部写大（实测灌 9999 即建成订单 95），因为**没有任何一处校验「Redis 值 ≤ 场次量」** → 收口需要写侧 CAS（admin 已有 `seckill-stock-cas.lua`，业务侧写入路径没走它） | — |
+
+**未固化**：本轮判据仍是 curl + `redis-cli`/`mysql` 黑盒，`SeckillContractTest` 的 4 条单测未覆盖窗口/TTL（`mvn -o test` 仍 20 条全绿）。
+**测试数据**：秒杀订单 95（A，已被兜底取消）、96（B，待付，15 分钟后会被兜底扫掉）；`bought` Hash 里 A→商品 41、B→商品 42 的占用**保留**（清了会掩盖限购事实，需要重置请手工删键）；场次 5 的时间**已恢复** 16:00~18:00。

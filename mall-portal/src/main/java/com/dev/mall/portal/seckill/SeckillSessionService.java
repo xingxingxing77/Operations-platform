@@ -18,8 +18,6 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.time.ZoneId;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -65,9 +63,7 @@ public class SeckillSessionService {
             vo.setStartTime(hhmmss(session.getStartTime()));
             vo.setEndTime(hhmmss(session.getEndTime()));
             vo.setServerTime(now.getTime());
-            String current = hhmmss(now);
-            vo.setStatus(current.compareTo(vo.getStartTime()) < 0 ? "NOT_STARTED"
-                    : current.compareTo(vo.getEndTime()) <= 0 ? "IN_PROGRESS" : "ENDED");
+            vo.setStatus(new SeckillWindow(session, vo.getStartTime(), vo.getEndTime()).statusAt(now));
             result.add(vo);
         }
         return result;
@@ -129,11 +125,7 @@ public class SeckillSessionService {
         if (emptyGoods) {
             return "NOT_CONFIGURED";
         }
-        String current = hhmmss(now);
-        if (current.compareTo(window.getStartHms()) < 0) {
-            return "NOT_STARTED";
-        }
-        return current.compareTo(window.getEndHms()) <= 0 ? "IN_PROGRESS" : "ENDED";
+        return window.statusAt(now);
     }
 
     /**
@@ -145,15 +137,39 @@ public class SeckillSessionService {
         if (remaining != null) {
             return remaining;
         }
-        redisTemplate.opsForValue().setIfAbsent(stockKey, String.valueOf(goods.getFlashPromotionCount()),
-                stockTtl(window));
+        // 走到这里要么键不存在，要么值不可解析。两种情况都按「场次量 - 已占用」校准，
+        // 绝不裸写总量：否则键一过期（跨零点场次原本只有 60s）就把已售出的量还原成可抢额度
+        long calibrated = correctRemaining(goods);
+        String raw = redisTemplate.opsForValue().get(stockKey);
+        if (raw == null) {
+            redisTemplate.opsForValue().setIfAbsent(stockKey, String.valueOf(calibrated), stockTtl(window));
+        } else {
+            LOGGER.warn("秒杀余量键值不可解析，按 DB 差值校准 key:{} value:{}", stockKey, raw);
+            redisTemplate.opsForValue().set(stockKey, String.valueOf(calibrated), stockTtl(window));
+        }
         Integer afterWrite = readStock(stockKey);
-        return afterWrite == null ? goods.getFlashPromotionCount() : afterWrite;
+        return afterWrite == null ? (int) calibrated : afterWrite;
+    }
+
+    /**
+     * 可售余量 = 场次总量 - 未取消的已占用，与 reconcile 同一口径
+     */
+    private long correctRemaining(SeckillGoods goods) {
+        int occupied = seckillDao.countOccupied(goods.getSessionId(), goods.getProductId());
+        return Math.max(goods.getFlashPromotionCount() - occupied, 0);
     }
 
     public Integer readStock(String stockKey) {
         String value = redisTemplate.opsForValue().get(stockKey);
-        return value == null ? null : Integer.parseInt(value);
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            // 返回 null 让 ensureStock 去校准，而不是把脏值一路抛成会场页 500
+            return null;
+        }
     }
 
     /**
@@ -170,8 +186,7 @@ public class SeckillSessionService {
     }
 
     public Duration stockTtl(SeckillWindow window) {
-        LocalDateTime end = LocalDate.now().atTime(LocalTime.parse(window.getEndHms()));
-        long seconds = Duration.between(LocalDateTime.now(), end).getSeconds() + STOCK_TTL_BUFFER_SECONDS;
+        long seconds = window.secondsToEnd(new Date()) + STOCK_TTL_BUFFER_SECONDS;
         return Duration.ofSeconds(Math.max(seconds, 60L));
     }
 
@@ -196,8 +211,7 @@ public class SeckillSessionService {
                 ensureStock(goods, window);
                 continue;
             }
-            int occupied = seckillDao.countOccupied(sessionId, goods.getProductId());
-            int target = goods.getFlashPromotionCount() - occupied;
+            int target = (int) correctRemaining(goods);
             if (target != remaining) {
                 LOGGER.warn("秒杀库存校对 sessionId:{} productId:{} redis:{} -> target:{}",
                         sessionId, goods.getProductId(), remaining, target);

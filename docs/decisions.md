@@ -173,6 +173,13 @@
 **推翻条件**：补完 6 条 `ums_resource` 登记并给角色绑定后，把基线改成 true（这是数据播种 + 业务确认，需用户/运维认可）；若决定给后台加业务层 `@SaCheckPermission`（纵深，`T-13` 的根治方向），本条的开关只是过渡态。
 
 
+## D32 秒杀时间窗与余量校准统一到「绝对时间 + 按 DB 差值」，不动 MQ 队列与限购规则
+**为什么**：BUG-B3 八条里有三种性质完全不同的东西被混在一张任务单里 ——（a）**真缺陷**：时间窗按 `HH:mm:ss` 字符串比较，跨零点场次判错（实测 `ENDED`），库存键 TTL 算成负数被夹到 60 秒（实测 58~59），`readStock` 遇脏值把会场页打成整页 500；（b）**设计如此**：Redis 是热路径活动额度、DB `pms_sku_stock` 是账务，两边靠 `reconcile` 对齐；（c）**需要口径或运维动作**：取消后能否重买（`T-19`）、给主队列加 DLX（`T-18`）。
+**落法**：(a) 全收在 `SeckillWindow`（`statusAt/endAt/secondsToEnd`，`end<=start` 记次日）+ `SeckillSessionService`（`ensureStock`/`reconcile` 共用一个 `correctRemaining` = 场次量 − 未取消已占用；`readStock` 对脏值返回 null 让上层校准）+ `seckill-grab.lua` 的 `tonumber` 判空。**没有**顺手统一 (b) 的两套口径（那是重写链路），也**没有**做 (c) 的两件事：改队列参数要先删重建（`docs/backend/mq-queues.md` §6 第 1 条），放开限购要业务认。
+**代价（三条，都已实测）**：① `ensureStock` 的重建值不再等于 `flash_promotion_count` —— 校对窗口内（每 5 分钟）刚下单未落 `cancelled=0` 之外的量会让余量看起来「少几件」，这是**故意的**；② Redis 余量仍是可被外部写大的软额度 —— 实测灌 9999 能建成订单 95，**没有任何一处校验「值 ≤ 场次量」**，收口要业务侧写入也走 admin 那把 CAS Lua（登记在 security-review §5 T-20 行）；③ 消息丢失仍靠 60 秒兜底扫描（实测有效），**但普通订单的 `mall.order.cancel` 没有等价兜底**（它依赖的那个定时器 `@Component` 是注释掉的，见 D30 代价①）。
+**推翻条件**：业务确认「取消后可重买」→ 改成取消时返还 `bought` 额度并放开 DB 唯一索引；或决定给取消链路配真正的 DLX + 死信告警 → 需运维批准删队列重建。
+
+
 ---
 
 ## 已知未做 / 未验（不是遗漏，是排期与依赖）
@@ -200,3 +207,7 @@
 | **sa-token 明文密钥**（`T-15` 清单） | 未轮换 | 实测仓库常量 `sa-secret-key123` **确实是后台 JWT 的 HS256 签名密钥**（本地算出的签名与服务端签发一致），但离线伪造/篡改 `loginId`/去 `rnStr` 三种做法**全部 `code:401`**（运行时要求服务端会话存在）⇒ 不可紧急。轮换 + 从 git 历史清除属不可逆动作，等用户授权；清单与证据见 `security-review.md` §4 T-15 行 |
 | `deny-admin-path-without-rule` 打开的**前置** | 未做 | 需先补 6 条 `ums_resource` 登记 + 角色绑定（业务数据播种），且要考虑「规则表被清空时超管也被挡、重建入口本身在 `/mall-admin/**` 内」这个自锁问题。本轮实测到 `hlen` 最小=0 的空窗来自旧的 `del→hSetAll`，代码已修，但**运维手工删表**仍会复现 403 |
 | 网关错误响应体的字符集 | 已按启动参数处置 | Sa-Token `SaReactorOperateUtil.writeResult` 用不带字符集的 `String.getBytes()`（javap 实测）⇒ 依赖 `file.encoding`。dev 启动必须带 `-Dfile.encoding=UTF-8`（runbook §1）。若将来要彻底不依赖启动参数，得替换掉 Sa-Token 的写出路径（自己写 UTF-8 字节），本轮没做 |
+| 秒杀**活动额度可被写大**（B3 实测） | 未防 | Redis 余量键没有任何「值 ≤ `flash_promotion_count`」的校验：实测灌 9999 仍能建成订单。业务侧写入路径（`ensureStock`/`reconcile`）不走 admin 那把 `seckill-stock-cas.lua`。收口 = 让所有写侧走同一把 CAS |
+| 秒杀**主队列无 DLX**（`T-18`） | 未处置 | 实测 `mall.seckill.cancel` 与 `mall.order.cancel` 的 arguments 都是 `[]`。加 DLX 要新建队列 + 迁移在途消息（队列参数建后不可改），属运维动作。当前依赖每 60s 的 `sweepUnpaidExpired` 兜底（B3 实测有效：订单 95 零消息、≤75 秒被扫掉并归还库存） |
+| 取消后能否重买（`T-19`） | **等业务口径** | 现状实测：被取消后同一会员再抢同一商品 → `LIMITED`（`bought` Hash 保留 + DB 唯一索引）。放开要同时处理额度返还与唯一索引，不是删一行代码 |
+| 绕过网关直连服务时的 500（B3 的 T-22 残根） | 未修（跨批） | `UmsMemberServiceImpl.getCurrentMember()` 取不到会话即 NPE → 裸 500。它同时是 B6 `T-40`（兜底缺 `NotLoginException`）与 B2 `T-13`（端口暴露面）的交点，**不要在秒杀批里单独改**：`getCurrentMember` 是全仓共用入口，改成返回 null 会把 NPE 推到各调用点上 |

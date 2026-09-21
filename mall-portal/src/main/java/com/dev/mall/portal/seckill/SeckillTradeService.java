@@ -55,6 +55,11 @@ public class SeckillTradeService {
 
     public SeckillPassResult issuePass(Long memberId, Long seckillGoodsId) {
         SeckillPassResult result = new SeckillPassResult();
+        if (memberId == null) {
+            // 绕过网关直连本服务时拿不到会员态；不给它拼出 memberId=null 的共享键
+            result.setMessage("请先登录后再领取抢购资格");
+            return result;
+        }
         SeckillGoods goods = seckillDao.selectGoods(seckillGoodsId);
         if (!SeckillSessionService.isSellable(goods)) {
             result.setMessage("秒杀商品不存在或未配置完成");
@@ -66,23 +71,22 @@ public class SeckillTradeService {
             return result;
         }
         Date now = new Date();
-        String current = window.hms(now);
-        if (current.compareTo(window.getEndHms()) > 0) {
+        String status = window.statusAt(now);
+        if ("ENDED".equals(status)) {
             result.setMessage("本场秒杀已结束");
             return result;
         }
-        boolean aheadOfStart = current.compareTo(window.getStartHms()) < 0;
-        if (aheadOfStart && !window.inLeadWindow(now, properties.getPassLeadMinutes())) {
+        if ("NOT_STARTED".equals(status) && !window.inLeadWindow(now, properties.getPassLeadMinutes())) {
             result.setMessage("仅在开场前 " + properties.getPassLeadMinutes() + " 分钟内可领取通行证");
             return result;
         }
         String passKey = seckillKeys.pass(goods.getSessionId(), goods.getProductId(), memberId);
-        String pass = UUID.randomUUID().toString().replace("-", "");
-        redisTemplate.opsForValue().set(passKey, pass, Duration.ofSeconds(properties.getPassTtlSeconds()));
+        // 值本身从不参与校验（Lua 只做 EXISTS + GETDEL），所以不外发；外发会让人误以为它是可出示的凭证
+        redisTemplate.opsForValue().set(passKey, UUID.randomUUID().toString().replace("-", ""),
+                Duration.ofSeconds(properties.getPassTtlSeconds()));
         sessionService.ensureStock(goods, window);
         result.setExpireSeconds(properties.getPassTtlSeconds());
-        result.setPass(pass);
-        result.setMessage("通行证已发放");
+        result.setMessage("抢购资格已登记");
         return result;
     }
 
@@ -100,11 +104,11 @@ public class SeckillTradeService {
             return failed("秒杀场次不存在");
         }
         Date now = new Date();
-        String current = window.hms(now);
-        if (current.compareTo(window.getStartHms()) < 0) {
+        String status = window.statusAt(now);
+        if ("NOT_STARTED".equals(status)) {
             return result("NOT_STARTED", -4, "本场尚未开始");
         }
-        if (current.compareTo(window.getEndHms()) > 0) {
+        if ("ENDED".equals(status)) {
             return result("ENDED", -4, "本场秒杀已结束");
         }
         if (quantity == null || quantity < 1 || quantity > properties.getMaxQuantityPerOrder()
@@ -113,6 +117,9 @@ public class SeckillTradeService {
         }
         if (idempotencyKey == null || idempotencyKey.isBlank() || idempotencyKey.length() > 64) {
             return failed("缺少幂等键");
+        }
+        if (memberId == null) {
+            return failed("请先登录后再参与本场秒杀");
         }
         UmsMember member = memberService.getById(memberId);
         if (member == null) {
