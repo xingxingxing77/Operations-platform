@@ -120,6 +120,12 @@ class SeckillConcurrencyIT {
     @AfterEach
     void removeFixtures() throws Exception {
         exec("DELETE FROM oms_seckill_purchase WHERE session_id = " + SESSION_ID);
+        // 🔴 A/B/E 三条是**经真 HTTP 建单**的，`oms_order` 里会留下 grab 生成的订单：按本类自己的会员号段删干净。
+        // 不删的后果不是脏数据而已，而是**顺序依赖**：任何同类先跑并把 oms_order 的 AUTO_INCREMENT 顶过 980000
+        // （本轮是 PaymentCallbackIT 显式插 995_101~104 造成的），SeckillGuardIT 那条号段级全局守卫
+        // （`oms_order WHERE id >= 980000` 必须为 0）就会 8 条全红。
+        exec("DELETE FROM oms_order_item WHERE product_sku_id = " + SKU_ID);
+        exec("DELETE FROM oms_order WHERE member_id BETWEEN " + MEMBER_A + " AND " + (MEMBER_A + 9));
         exec("DELETE FROM ums_member_receive_address WHERE id = " + ADDRESS_ID);
         exec("DELETE FROM ums_member WHERE id = " + MEMBER_A);
         exec("DELETE FROM sms_flash_promotion_product_relation WHERE id = " + SECKILL_GOODS_ID);

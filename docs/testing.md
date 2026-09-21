@@ -1,14 +1,14 @@
 # 测试门禁与回归网（阶段六）
 
-> 状态：**T0 容器冒烟门禁已跑通**（2026-09-20 20:13，`ContainerSmokeIT` 4/4 全绿，32.26s）；**Q5-a 已把守卫 SQL 与 `@Transactional` 回滚语义收进网**（2026-09-22 00:43~00:5x，10 条，命令级连跑 3 次全绿，见 §12）；B6 MockMvc 链路 ✅（Q5-b）、秒杀服务级并发 A/B/E ✅（Q5-d + Q5-g，IT 网内 34 条）、支付回调幂等 🟡（机制侧在网、服务侧两次回调仍欠）。
+> 状态：**T0 容器冒烟门禁已跑通**（2026-09-20 20:13，`ContainerSmokeIT` 4/4 全绿，32.26s）；**Q5-a 已把守卫 SQL 与 `@Transactional` 回滚语义收进网**（2026-09-22 00:43~00:5x，10 条，命令级连跑 3 次全绿，见 §12）；B6 MockMvc 链路 ✅（Q5-b）、秒杀服务级并发 A/B/E ✅（Q5-d + Q5-g）、**支付回调幂等的服务级判据 ✅（Q5-h，2026-09-22 04:40~05:2x，见 §18）**、`seckill.enabled=false` 开关格 ✅（同一轮）⇒ **IT 网内 38 条、八类合跑 42/42**。🔴 Q5 步骤 3 点名的 **G（取消回补后 `reconcile` 不回退）仍在网外** ⇒ Q5 不算收口。
 > 位置：`mall-portal/src/test/java/com/dev/mall/portal/it/`，夹具脚本直接用仓库里的 `document/sql/*.sql`，**不复制一份进 test resources**。
 
 ## 1. 两层门禁的划分（默认命令必须还能离线裸跑）
 
 | 层 | 命令 | 依赖 | 现状 |
 |----|------|------|------|
-| 纯单测（默认） | `mvn -o test` | 无 | **43 条**全绿（`mall-common` 15 + `mall-admin` 2 + `mall-search` 10 + `mall-portal` 16；2026-09-21 D39 后）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
-| 集成测试 | `mvn -o -pl mall-portal -am -Dtest=<类名> -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false test` | Docker + 本地镜像 | T0 已绿；**Q5-a 的 10 条守卫/事务用例已绿（2026-09-22，连跑 3 次，单轮 30~35s）**，见 §12 |
+| 纯单测（默认） | `mvn -o test` | 无 | **50 条**全绿（`mall-common` 19 + `mall-admin` 2 + `mall-search` 10 + `mall-portal` 19；2026-09-22 04:0x 起，见 §16）。最近一次：**05:23:40~05:23:52 实测 50 全绿且 IT 零渗入**（Q5-h）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
+| 集成测试 | `mvn -o -pl mall-portal -am -Dtest=<类名> -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false test` | Docker + 本地镜像 | **网内 38 条 / 八类合跑 42/42**（2026-09-22 05:19:02~05:20:31）：Q5-a 10 + Q5-b 5 + Q5-c 8 + Q5-d/g 11 + **Q5-h 4**，另有 `ContainerSmokeIT` 4。🔴 **合跑必须给 forked JVM 限内存**（命令见 §18 末），否则跑到最后一类会崩且**表现为读数少一类而不是失败** |
 
 ⚠️ 两个命令细节，漏了会白跑一轮：
 - **`-Dtest.excludedGroups=` 必须显式清空**，否则打了 `@Tag("integration")` 的用例被静默过滤，表现为 `Tests run: 0` 而不是失败。
@@ -78,8 +78,9 @@ portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例�
    ③ 三个 `@Scheduled` 只把间隔推到 1 小时（`fixedDelay` 的首次执行仍会发生，但它只扫容器库，不影响断言）；监听容器用 `auto-startup=false`；
    ④ 新暴露一条硬约束：**测试包里带 `@Configuration` 的类会被生产组件扫描吃掉**（`scanBasePackages = "com.dev.mall"` 连 `target/test-classes` 一起扫）⇒ 见 §13 末尾与 `error/2026-09-22-Q5b轮-测试配置被生产扫描吃进去.md`。
 2. `SeckillConcurrencyIT` 用例 A~H，**连续 3 次全绿**才算过。
-    🟡 **2026-09-22 Q5-d：第一段 8 条已进网**（服务层门禁与回显：通行证 / 数量 / 幂等键 / 会员态 / 限购回显含 `cancelled=1` 仍 `-3` / 窗口两态 / 跨零点 / 预热重入），**整条命令连跑 3 次 8/8**、五类合并 35/35、默认门禁 43（04:0x 起为 50）；✅ **04:1x A/B/E 也进网**（MockMvc 分发，见 §17）⇒ 本条步骤 3 只剩 `seckill.enabled=false` 那一格。🔴 剩下的 A/B/E（Lua 真并发 + 写单 + 超时消息）卡在**测试线程内没有 sa-token 请求上下文**（`getItem` → `getCurrentMember()`），接线方案见 `error/2026-09-22-Q5d轮-跨零点次日段与测试会员态.md` §2；同时钉住一处缺陷现状 = **`T-45`**（跨零点场次次日凌晨被判 `NOT_STARTED`，`SeckillWindow.java:37-48` 的 `startAt` 不做「已过午夜回退一天」）。
-3. `PaymentCallbackIT`（同一回调两次只扣一次库存）。
+    🟡 **2026-09-22 Q5-d：第一段 8 条已进网**（服务层门禁与回显：通行证 / 数量 / 幂等键 / 会员态 / 限购回显含 `cancelled=1` 仍 `-3` / 窗口两态 / 跨零点 / 预热重入），**整条命令连跑 3 次 8/8**、五类合并 35/35；✅ **04:1x A/B/E 也进网**（MockMvc 分发，见 §17）⇒ 会员态这一卡点已被解掉（**旧记录里那句「剩下的 A/B/E 卡在测试线程没有 sa-token 上下文」到 Q5-g 已不成立，保留只为脉络**：唯一没被证伪的路径就是让请求真走一遍 `DispatcherServlet`，`RequestContextHolder` 那条已实测否决，见 §15 更正段与 `error/2026-09-22-Q5e轮-sa-token上下文不是RequestContextHolder.md`）。同时钉住一处缺陷现状 = **`T-45`**（跨零点场次次日凌晨被判 `NOT_STARTED`，`SeckillWindow.java:37-48`），✅ 已于 04:0x 修好并把该条断言翻成验收（`4f52f1e`，见 §16）。
+    ✅ **Q5-h（05:2x）本条只剩的两格里的一格已补**：`seckill.enabled=false` ⇒ `grab` 第一行返回 `FAILED/-5 秒杀未开启` 且四个秒杀键都不建（`SeckillDisabledIT`，§18 第 4 行）。🔴 **本条仍欠 1 格 = G（取消回补后 `reconcile` 不回退，`SeckillSessionService.java:197`）**，补上它 A~H 才算齐、Q5 才能勾「完成」。
+3. `PaymentCallbackIT`（同一回调两次只扣一次库存）。✅ **Q5-h 已完成（2026-09-22 04:40~05:2x，3 条，见 §18）**：顺序两打一扣 + 并发两打一扣 + 超时扫描不扫已付单。
 
 ⚠️ 记着两条既有约束：**禁止 `@AutoConfigureTestDatabase`**（会用内嵌库顶掉容器数据源，测试白跑）；并发用例**直调 Service 并显式传 memberId**（`StpMemberUtil` 依赖请求上下文，测试线程里没有）。
 
@@ -284,3 +285,47 @@ IT 侧另有一条语义翻面：`SeckillConcurrencyIT.windowAcrossMidnight` 从
 **禁止 mock `UmsMemberService`**（否则「地址归属校验」这条被测语义变成假的）。sa-token 上下文只能由 web 过滤器建立这件事见 §15 的更正段。
 **读数**：11 条**整条命令连跑 3 次**全绿（04:18 / 04:20 / 04:21）；六类合并一趟 **38/38**（04:22，= IT 网内 34 + `ContainerSmokeIT` 4）；默认 `mvn -o test` **50 全绿**（本轮零生产代码改动）；`ryuk|testcontainers` 残留 0。
 **仍在网外**：MQ 投递→消费端真实回补（`auto-startup=false`，且 `T-18` DLX 在运维手上）、`seckill.enabled=false` 门禁分支、Redis 额度 CAS（移交项）。取证 `logs/2026-09-22-Q5集成测试g-服务级并发进网.md`。
+
+
+## 18. Q5-h：支付回调幂等的服务级判据进网（2026-09-22 04:40~05:2x，`PaymentCallbackIT` 3 条 + `SeckillDisabledIT` 1 条，IT 网内 34 → **38**）
+
+四条判据全在**服务级**，一次都没接 sa-token —— `paySuccess` 与 `cancelTimeOutOrder` 都不碰 `getCurrentMember()`
+（这条边界是本轮自己读码确认的，不是沿用旧结论）：
+
+| # | 判据 | 实测读数 |
+|---|---|---|
+| 1 | `paySuccess(orderId, payType)` 顺序打两次（`OmsPortalOrderServiceImpl.java:272-287`） | 第一次 `markPaidById` CAS **1 行** ⇒ `stock 50→48`、`lock_stock 2→0`、`status→1`、`pay_type=1`；第二次带 `payType=2` ⇒ **返回 0**，`stock`/`lock_stock` **一处都不再动**、`pay_type` 仍是 1（那条 UPDATE 连行都没碰上）。🔴 断的是「只减一次 + 只释放一次」，不是「状态没变」 |
+| 2 | 同一单被**两线程同时**回调（支付宝回调 + 主动查单的真实形状） | 恰好一方返回值 > 0，最终 `stock=48`、`lock_stock=0`、`status=1`；输的一方在 `UPDATE ... WHERE status=0` 上等行锁、拿到锁时对方已提交 ⇒ 匹配 0 行。**用例内部 3 轮 + 整条命令连跑 3 次** |
+| 3 | `cancelTimeOutOrder()` 不得扫掉已支付订单（`:289-321` 逐单 `updateOrderStatus(ids,4,0)`） | 未付老单 → `status=4` 且 `lock_stock` 归还（**阳性对照**：证明扫描真跑到了这一批）；已付老单 → `status`/`lock_stock`/`pay_type` 三处**都不动**。返回值断「== 调用前落在超时窗口里的待付单数」，🔴 **不硬编码 1** —— 容器库 `oms_order` 有 65 条种子行，写死数字等于对种子数据做猜 |
+| 4 | `seckill.enabled=false` ⇒ `grab` 第一行即返回（`SeckillTradeService.java:95-97`） | `FAILED / -5 / 秒杀未开启`、`orderId` 为空、`stock`·`pass`·`bought`·`order` 四个键全 `hasKey=false`、`oms_seckill_purchase` 零行；同上下文阳性对照 = 夹具场次此刻确实 `IN_PROGRESS`（否则「场次没开」也能让这四项通过） |
+
+**夹具口径**：`oms_order` 待付款（`status=0`、`pay_type=0`、`coupon_id`/`use_integration` 留 NULL ⇒ 取消路径不碰券表与会员表，
+依据 `OmsPortalOrderServiceImpl.java:558-559`）+ `oms_order_item`（`product_sku_id` 指向自建 `pms_sku_stock`）+ 自建 `pms_product`；
+超时条用 `create_time = NOW() - INTERVAL (normal_order_overtime + 30) MINUTE`，分钟数从 `oms_order_setting` 现读（种子 = 120，`mall.sql:848`）。
+号段 **99.5 万**（`995_xxx`），`@AfterEach` 逐表删，并**自带离段自检**：
+`SELECT GROUP_CONCAT(id) FROM oms_order / pms_sku_stock WHERE id >= 980000` 必须为 `NULL`。
+
+🔴 **本轮把一条隐雷拆掉了**：`SeckillGuardIT` 的号段守卫（`oms_order WHERE id >= 980000 == 0`，`SeckillGuardIT.java:67-69`）
+原来是**顺序依赖**的 —— `SeckillConcurrencyIT` 的 A/B/E 经真 HTTP 建出来的 **5 条订单（3+1+1）从来没删**，
+只要同趟里有个类显式插过 98 万段以上的 `oms_order`（本轮 `PaymentCallbackIT` 插 `995_101~104` 把该表 AUTO_INCREMENT 顶到 995_105），
+它的 8 条就会全红且计数恒等于 5。已在 `SeckillConcurrencyIT.removeFixtures()` 里按本类会员号段补删 `oms_order`/`oms_order_item`。
+**规矩**：经 HTTP 建单的 IT 必须连订单一起删，别指望号段守卫替你兜。
+
+**读数（`date` 原文）**：新类整条命令连跑 3 次 **4/4**（04:57:20→04:58:17；05:20:56→05:21:42→05:22:29→05:23:17）；
+`SeckillConcurrencyIT` 改后 **11/11 ×3**（05:24:40 / 05:25:28 / 05:26:17）；**八类合跑 `Tests run: 42, Failures: 0, Errors: 0`**（05:19:02~05:20:31）；
+`mvn -o test` **50 全绿**（05:23:40~05:23:52）；`ryuk|testcontainers` 残留 **0**；**零生产代码改动**。
+
+**合跑必用的命令**（这台 16GB + 页面文件偏小，不限内存会在最后一类把 forked JVM 跑崩，且表现为「读数少一类」不是失败）：
+
+```
+mvn -o -pl mall-portal test "-Dtest=*IT" -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false \
+  "-DargLine=-Xmx1024m -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m -Xss512k -XX:+UseSerialGC -Dspring.test.context.cache.maxSize=1"
+```
+
+`spring.test.context.cache.maxSize` 这个名字是从 `spring-test-6.2.6.jar` 的 `ContextCacheUtils.class` 常量池读出来的（默认会把 4 枚 full-boot 上下文同时留在堆里）。
+单类跑不必带。另两条命令级事实：`-Dtest` 的多类分隔符**只认逗号**（写 `A+B` 会 0 条测试仍 `BUILD SUCCESS`）；
+`-Dtest='*IT'` 在 reactor 全局会撞上「本模块没有同名测试」⇒ 合跑用 `-pl mall-portal`。
+
+**仍在网外**（别把 §18 的四条当成这些的替身）：MQ 投递→消费端真实回补（监听容器 `auto-startup=false`，`T-18` DLX 在运维手上）、
+**G 用例：取消回补后 `reconcile` 不回退**、Redis 活动额度 CAS（移交项）、`releaseSkuStockLock`/`updateSkuStock` 的无 WHERE 守卫（B4 有意未改，故意不写成期望为负）。
+取证 `logs/2026-09-22-Q5集成测试h-支付回调幂等进网.md`、`error/2026-09-22-Q5h轮-嵌套TestPropertySource不改属性.md`。
