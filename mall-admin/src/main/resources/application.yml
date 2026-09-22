@@ -118,6 +118,8 @@ sa-token:
   # 是否打印banner
   is-print: false
 mall:
+  internal:
+    token: ${MALL_INTERNAL_TOKEN} #服务间内部凭据（D41）：与 mall-portal 同名键、同一真值，只在 Nacos/环境变量。刻意不给默认值 ⇒ 没配就起不来
   admin:
     register-enabled: false #/admin/register 在网关白名单里免登录，仅本地演示开启
   web:

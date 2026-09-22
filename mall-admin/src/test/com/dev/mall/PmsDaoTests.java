@@ -20,7 +20,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-@SpringBootTest
+@SpringBootTest(properties = "mall.internal.token=it-trans-placeholder-not-a-secret")
 public class PmsDaoTests {
     @Autowired
     private PmsMemberPriceDao memberPriceDao;

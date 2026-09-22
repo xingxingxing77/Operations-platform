@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * 前台商品查询逻辑集成测试（需真实 MySQL 与 mall.sql 演示数据）
  */
 @Tag("integration")
-@SpringBootTest
+@SpringBootTest(properties = "mall.internal.token=it-trans-placeholder-not-a-secret")
 public class PortalProductDaoTests {
     @Autowired
     private PortalProductDao portalProductDao;

@@ -46,7 +46,7 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
     }
 
     @Override
-    public RefundContext refund(Long applyId, String operatorMemberUsername) {
+    public RefundContext refund(Long applyId, String operator) {
         if (!refundEnabled) {
             Asserts.fail("退款通道未开启（alipay.refund.enabled=false），仅在配好支付宝密钥后开放");
         }
@@ -54,9 +54,10 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
         if (context == null) {
             Asserts.fail("退货申请不存在");
         }
-        if (operatorMemberUsername == null || !operatorMemberUsername.equals(context.getMemberUsername())) {
-            Asserts.fail("只能处理自己的退货申请");
-        }
+        // 2026-09-22 拍板 D-1：这里原本拿入参与 context.getMemberUsername() 比相等（「只能处理自己的退货申请」）。
+        // 发起权移到后台后，操作人是管理员用户名，与申请单上的会员名不属于同一身份模型 —— 继续比要么恒定失败，
+        // 要么退化成「调用方传谁就像谁」的假校验。身份与权限边界改由内部凭据 + 后台权限承担（D41/D42）。
+        // 原第一道防线仍在（订单/申请单必须由 selectRefundContext 查得到、状态必须是已完成、金额不得超过实付）。
         if (context.getApplyStatus() == null || context.getApplyStatus() != APPLY_FINISHED) {
             Asserts.fail("退货申请尚未处理完成，不能退款");
         }

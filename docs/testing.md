@@ -7,7 +7,7 @@
 
 | 层 | 命令 | 依赖 | 现状 |
 |----|------|------|------|
-| 纯单测（默认） | `mvn -o test` | 无 | **50 条**全绿（`mall-common` 19 + `mall-admin` 2 + `mall-search` 10 + `mall-portal` 19；2026-09-22 04:0x 起，见 §16）。最近一次：**05:23:40~05:23:52 实测 50 全绿且 IT 零渗入**（Q5-h）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
+| 纯单测（默认） | `mvn -o test` | 无 | **55 条**全绿（`mall-common` 24 + `mall-admin` 2 + `mall-search` 10 + `mall-portal` 19；2026-09-22 13:1x 起，见 §20）。最近一次：**13:20:54~13:22:0x 实测 55 全绿且 IT 零渗入**（Q9-b）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
 | 集成测试 | `mvn -o -pl mall-portal -am -Dtest=<类名> -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false test` | Docker + 本地镜像 | **网内 39 条 / 八类合跑 43/43**（2026-09-22 05:51:20~05:52:46）：Q5-a 10 + Q5-b 5 + Q5-c 8 + **Q5-d/g/i 12** + Q5-h 4，另有 `ContainerSmokeIT` 4。🔴 **合跑必须给 forked JVM 限内存**（命令见 §18 末），否则跑到最后一类会崩且**表现为读数少一类而不是失败** |
 
 ⚠️ 两个命令细节，漏了会白跑一轮：
@@ -373,3 +373,12 @@ B3 把 `ensureStock` 改成与它同口径之后，这条兜底一直没有自�
 仍在网外、别当成已测：MQ 真实投递→消费端回补（`auto-startup=false`，`T-18` DLX 在运维手上）、Redis 活动额度 CAS（移交项）、
 `releaseSkuStockLock`/`updateSkuStock` 无 WHERE 守卫（B4 有意未改，故意不写成期望为负）、`T-19` 取消后放开重买（需 DDL 授权）。
 取证 `logs/2026-09-22-Q5集成测试i-reconcile不回退与Q5收口.md`、`error/2026-09-22-Q5h轮-嵌套TestPropertySource不改属性.md` §4。
+
+## 20. Q9-b：内部凭据守卫进网（2026-09-22 13:1x~13:2x，`mall-common` 19 → **24 条**，门禁 50 → **55**）
+
+新增 `InternalAuthInterceptorTest` 5 条，**全部零服务**：
+① 正确凭据放行（**阳性对照放第一个**，否则"接口本来就不通"会伪装成"鉴权生效"）；② 缺凭据被拒且是**真 HTTP 401** + body `code:401` + UTF-8；③ 错凭据被拒；④ `null`/空串/全空白三种"没配"都在**构造期**抛 `IllegalStateException`（fail-loud 的落点）；⑤ 被拒响应体不得回显期望凭据。
+
+⚠️ 两条边界，别读成"已验完"：
+- **装配生效**只能靠起服务（`@SpringBootTest` 的上下文测试整类带 `@Tag("integration")`，`-Dtest=` 也绕不开排除），守卫是否真挂在 `/internal/**` 上留给 Q9-c 直连 `:8085` 实测。
+- ⚠️ **55 条对"删归属门"这件事是盲的**：实测 `grep -n "refund(\|svc\." AlipayRefundServiceTest.java` **无输出** —— 该测试类只测 `buildRefundTradeNo` 静态方法，全仓没有用例调用过 `refund(...)`。所以归属门的删除没有任何单测钉住，只有 Q9-c 的 HTTP 判据能覆盖（不要把这条写成"靠编译发现过"）。

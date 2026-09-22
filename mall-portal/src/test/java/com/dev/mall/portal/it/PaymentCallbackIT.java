@@ -43,6 +43,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Tag("integration")
 @ActiveProfiles("it")
 @SpringBootTest(properties = {
+        "mall.internal.token=it-trans-placeholder-not-a-secret",
         "spring.cloud.nacos.config.enabled=false",
         "spring.cloud.nacos.discovery.enabled=false",
         "spring.cloud.sentinel.eager=false",

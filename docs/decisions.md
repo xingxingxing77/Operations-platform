@@ -306,7 +306,7 @@
 
 **来源**：2026-09-22 12:09 用户拍板 D-2 选 A（`T-13` 的核心缺口，队列「12:09 用户拍板」表第一行）。
 
-**为什么必须有这条**：Q9 的验收第③条是「直连 `localhost:8085` 打内部退款接口，无凭据必须被拒」。而实测**本仓零内部凭据设施**（`grep -rln "X-Internal" 或 "internal-token" 或 "InternalAuth" 或 "RestTemplate" 或 "WebClient"` 三模块均无输出）。Feign 走服务发现**直连、不经网关** ⇒ 只靠网关白名单挡不住，`ums_menu` 藏菜单更不是接口保护（`docs/security-review.md` §10 已记）。
+**为什么必须有这条**：Q9 的验收第③条是「直连 `localhost:8085` 打内部退款接口，无凭据必须被拒」。而实测**本仓没有任何在用的内部凭据机制**（`grep -rln "X-Internal" 或 "internal-token" 或 "InternalAuth" 或 "RestTemplate" 或 "WebClient"` 三模块均无输出）。Feign 走服务发现**直连、不经网关** ⇒ 只靠网关白名单挡不住，`ums_menu` 藏菜单更不是接口保护（`docs/security-review.md` §10 已记）。
 
 **定死的规则**：内部 token 是**部署必需凭据**，任何环境都不提供默认值，缺失就显式失败（启动失败或请求失败）。反过来说，一旦允许 `internal-token: ""` 还能起来，就会滑向「配置没配 → 鉴权拿到空值 → 某处把空值当合法 → 内部接口裸奔」。禁止写死 yml（本仓已判过硬编码凭据高危），本轮也不引 mTLS 与网关签名。
 

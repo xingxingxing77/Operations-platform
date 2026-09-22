@@ -52,6 +52,8 @@ docker start mall-redis mall-mysql
 
 ## 1. 启动顺序（实测于 00:14–00:24）
 
+> 🔴 **起 servlet 服务前先备好两枚环境变量：`SA_TOKEN_JWT_SECRET` 与 `MALL_INTERNAL_TOKEN`**。前者 09-21 随 ③ 加入，后者 2026-09-22 随 D41（服务间内部凭据）加入。两枚都刻意**无默认值** ⇒ 缺任一个 admin/portal 直接起不来，这是刻意的 fail-loud，不是环境坏了，也别去补默认值。判据要**逐服务单独验一次**（先例坑：网关从来没配过 jwt 那个键，见 D38 的更正与 D41）。
+
 ```bash
 # ① Docker Desktop（安装在 E 盘，不是 C 盘！）
 powershell -NoProfile -Command 'Start-Process -FilePath "E:\Docker\Docker Desktop.exe"'

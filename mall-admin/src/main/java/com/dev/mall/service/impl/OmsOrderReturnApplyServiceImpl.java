@@ -1,11 +1,15 @@
 package com.dev.mall.service.impl;
 
 import com.github.pagehelper.PageHelper;
+import com.dev.mall.common.api.CommonResult;
+import com.dev.mall.common.api.ResultCode;
 import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.dao.OmsOrderReturnApplyDao;
 import com.dev.mall.dto.OmsOrderReturnApplyResult;
 import com.dev.mall.dto.OmsReturnApplyQueryParam;
 import com.dev.mall.dto.OmsUpdateStatusParam;
+import com.dev.mall.dto.PortalRefundResult;
+import com.dev.mall.feign.PortalRefundClient;
 import com.dev.mall.mapper.OmsOrderReturnApplyMapper;
 import com.dev.mall.model.OmsOrderReturnApply;
 import com.dev.mall.model.OmsOrderReturnApplyExample;
@@ -25,6 +29,8 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
     private OmsOrderReturnApplyDao returnApplyDao;
     @Autowired
     private OmsOrderReturnApplyMapper returnApplyMapper;
+    @Autowired
+    private PortalRefundClient portalRefundClient;
     @Override
     public List<OmsOrderReturnApply> list(OmsReturnApplyQueryParam queryParam, Integer pageSize, Integer pageNum) {
         PageHelper.startPage(pageNum,pageSize);
@@ -77,5 +83,27 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
     @Override
     public OmsOrderReturnApplyResult getItem(Long id) {
         return returnApplyDao.getDetail(id);
+    }
+
+    /**
+     * 转调 mall-portal 的内部接口执行退款。
+     *
+     * <p>不在本服务里直连支付宝，是因为通道凭据（应用私钥）只配在 portal 一处；
+     * 这里再配一份就变成两把钥匙要同步轮换（D20 的原话理由）。
+     *
+     * <p>⚠️ 本仓失败体是 {@code HTTP 200 + body code}，Feign 不会因此抛异常 ——
+     * 必须读 body 的 code 再决定返回什么。只判 HTTP 状态码的话，
+     * 「退款通道未开启」「申请未完成」都会被当成退款成功回给后台，属于最不该出现的那种假成功。
+     */
+    @Override
+    public PortalRefundResult refund(Long id, String operator) {
+        CommonResult<PortalRefundResult> result = portalRefundClient.refund(id, operator);
+        if (result == null) {
+            Asserts.fail("退款接口无响应");
+        }
+        if (result.getCode() != ResultCode.SUCCESS.getCode()) {
+            Asserts.fail(result.getMessage());
+        }
+        return result.getData();
     }
 }

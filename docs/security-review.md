@@ -48,7 +48,7 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 |----|------|----------|
 | 幂等命中返回他人订单（换号串单） | 已防：命中必须比对 `record.memberId == 当前 memberId` | `docs/decisions.md` D4 |
 | 退货金额/商品由客户端决定 | 已防：金额与商品服务端封顶 + `getItem` 判空 | `docs/decisions.md`（阶段三加固 6 项）、`docs/api/payment-refund.md`（⬜ 待补） |
-| 退款触发权在会员侧 | **未防**（现挂 C 端 `POST /mall-portal/returnApply/{id}/refund`，`OmsPortalOrderReturnApplyController.java:46-48`），靠归属+状态+`alipay.refund.enabled` 三重限制兜 | D20、队列 Q9 |
+| 退款触发权在会员侧 | 🟡 **代码已改（未起服务实测）**：C 端那条入口 2026-09-22 已删除，退款改由后台 `POST /mall-admin/returnApply/{id}/refund` 经内部接口转调；归属门同步删除（管理员名 ≠ 会员名，比了必假），限制条件变成「内部凭据 + 状态 + `alipay.refund.enabled` + 金额封顶」 | D20、D41、D42、队列 Q9 |
 | **全站超时订单取消**的触发权在会员侧（`T-41`） | **已防（2026-09-21 实测）**：整条映射改为只在 `mall.order.dev-endpoints.enabled=true` 时注册（生产默认 false → 实测 HTTP 404），并补 `@Transactional` + 会员判空。杀伤面已实测复现过：改前 A 调一次该接口就把 B 的待付订单置 4 | §3 第 9 行、D30 |
 | `paySuccess` 是**免付开关**（`T-05` 定性已更正） | **已防（2026-09-21 实测）**：与 `T-41` 同一道门控（dev 才注册）；`checkOrderOwner` 保留，非本人调用实测 `code:500 订单不属于当前会员`。真支付宝回调走 `AlipayServiceImpl:101,152` 的 `paySuccessByOrderSn`，不经过这条映射 | §3 第 5 行、D30 |
 | 免登录验证码接口可被无限刷 | 🟡 **已防（2026-09-21 BUG-B4 静态修复，**行为未实测**）**：`SecureRandom` 取代 `new Random()`；手机号维度 `60s` 间隔 + 滚动 24h `10` 次；校验失败 `5` 次即作废该码；**校验成功即一次性消费**。判据未跑（本批零服务零容器），见 §6 的 T-26 行。**残留**：以手机号为键 ⇒ 免疫 XFF，但可被用来「烧掉受害手机号当日配额」，IP 维度需先定 `trusted-proxies`（D27） | D21、队列 Q10、§6、**D34** |
@@ -232,7 +232,7 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 | 退款金额由前端控制 | `AlipayRefundServiceImpl.java:66-70`（取 `returnAmount` 且**超过订单实付即拒**）+ `PortalPaymentDao.xml:39-53`（金额与商品名一律从申请单/订单一侧读） | ✅ **已防（服务端封顶）** | 读码 + 阶段三「伪造 `memberUsername/orderSn/productPrice` 全被服务端真值覆盖」黑盒读数（§12 阶段三段） |
 | 同一笔退货申请触发两次退款（换幂等键） | `AlipayRefundServiceImpl.java:41-46`（`RF{applyId}-1` 固定号）+ `PortalPaymentDao.xml:24-31`（`WHERE ... AND refund_trade_no IS NULL`） | ✅ **已防** | 读码：先落号再调通道 ⇒ 崩溃重跑不换号；已成功则短路 `:63-65` |
 | 退款状态回写没有 CAS | `PortalPaymentDao.xml:33-37`（`updateRefundStatus` 无条件按 id 更新） | 🟡 **现状·未防**（窗口很小：幂等键一次性 + 已成功短路在前） | 只有代码证据；**未实测并发回写**。定性：不作为缺陷挂账，但列进「若做 Q9 后台化要一起收」的清单 |
-| 退款**发起权在 C 端会员手上** | `OmsPortalOrderReturnApplyController.java:45-51`（`POST /mall-portal/returnApply/{id}/refund`）+ 三重门（开关 `:37-38`、归属 `:57-59`、状态 `:60-62`） | 🟡 **部分防·改法已全部定档**（代码未动） | 队列 **Q9** 的三件在 2026-09-22 12:09 一次拍完（**D41/D42**）：C 端这条**删除**、后台经 admin→portal Feign 用**内部凭据**发起、归属门 `:57-59` **整段删**（实测 `.refund(` 全仓唯一调用点就是本行）⇒ 出钱动作的把关人从"会员本人"换成"内部凭据 + 后台权限"。契约细节在 `docs/api/payment-refund.md` §4 |
+| 退款**发起权在 C 端会员手上** | C 端 `POST /mall-portal/returnApply/{id}/refund` **已删除**；改为后台 `POST /mall-admin/returnApply/{id}/refund` → 内部接口 `/internal/returnApply/{id}/refund` + `X-Mall-Internal-Token` 守卫（缺凭据回**真 HTTP 401**）；归属门同步删除 | 🟡 **代码已改，未起服务实测**（`mvn -o test` 55 条只覆盖纯单测层） | 队列 **Q9**：三条真跑判据在 Q9-c（起 portal + admin 两个 JVM），机制与"只做一套"的约束见 D41/D42 |
 | 伪造评价人（冒充他人昵称/头像/会员身份） | `OmsPortalCommentServiceImpl.java:47-65`（`memberId`/`memberNickName`/`memberIcon`/`productName`/`productAttribute` 全服务端覆盖）+ `CommentCreateParam.java:12-15`（入参只有 4 个字段） | ✅ **已防** | 读码 + 阶段二黑盒读数（总计划 §12 阶段二段） |
 | 越权评价他人订单项 / 评价未支付订单 | `OmsPortalCommentServiceImpl.java:43-46`（`selectOrderItemForComment(orderItemId, member.getId())` 为 null 即拒，归属与支付态一条 SQL 内判完） | ✅ **已防** | 读码 + 阶段二黑盒（不存在订单项被拦） |
 | 同一订单项重复评价 | `:66-70`（`DuplicateKeyException` → 友好文案）+ `document/sql/upgrade-comment.sql:11`（**`uk_order_item` 唯一键**才是真闸门） | ✅ **已防（并发安全）** | 读码；⚠️ **未进回归网**（`docs/testing.md` §5 的网外清单里含评价域） |

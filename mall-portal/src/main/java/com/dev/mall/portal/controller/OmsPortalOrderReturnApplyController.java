@@ -1,17 +1,13 @@
 package com.dev.mall.portal.controller;
 
 import com.dev.mall.common.api.CommonResult;
-import com.dev.mall.model.UmsMember;
 import com.dev.mall.portal.domain.OmsOrderReturnApplyParam;
-import com.dev.mall.portal.service.AlipayRefundService;
 import com.dev.mall.portal.service.OmsPortalOrderReturnApplyService;
-import com.dev.mall.portal.service.UmsMemberService;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Controller;
-import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
@@ -26,10 +22,6 @@ import org.springframework.web.bind.annotation.ResponseBody;
 public class OmsPortalOrderReturnApplyController {
     @Autowired
     private OmsPortalOrderReturnApplyService returnApplyService;
-    @Autowired
-    private AlipayRefundService alipayRefundService;
-    @Autowired
-    private UmsMemberService memberService;
 
     @Operation(summary = "申请退货")
     @RequestMapping(value = "/create", method = RequestMethod.POST)
@@ -42,11 +34,17 @@ public class OmsPortalOrderReturnApplyController {
         return CommonResult.failed();
     }
 
-    @Operation(summary = "发起退款（需 alipay.refund.enabled 且申请已处理完成）")
-    @RequestMapping(value = "/{id}/refund", method = RequestMethod.POST)
-    @ResponseBody
-    public CommonResult refund(@PathVariable Long id) {
-        UmsMember member = memberService.getCurrentMember();
-        return CommonResult.success(alipayRefundService.refund(id, member == null ? null : member.getUsername()));
-    }
+    /*
+     * 2026-09-22 删除：C 端自助退款入口 {@code POST /returnApply/{id}/refund}（拍板 D-3，见 docs/decisions.md D41/D42）。
+     *
+     * 原来这里拿当前登录会员的用户名去和申请单比对，等于把「出钱」这个动作的发起权交给会员自己，
+     * 而它应当与「审核退货申请」同侧（后台）。摘除前已复测调用面：C 端仓与后台仓 grep "refund" 均 0 命中，
+     * 回归网里也没有用例打这条 HTTP 路径 ⇒ 删除不牵动基线。
+     *
+     * 恒拒（保留路径但永远返回拒绝）是另一个选项，被否的理由：留着会让后来人分不清它是否仍然有效，
+     * 反而更可能被再次接入。
+     *
+     * 现在的入口是 mall-admin 的 POST /mall-admin/returnApply/{id}/refund，
+     * 经内部接口 /internal/returnApply/{id}/refund 转调（凭据校验见 InternalAuthInterceptor）。
+     */
 }

@@ -5,8 +5,11 @@ import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.dto.OmsOrderReturnApplyResult;
 import com.dev.mall.dto.OmsReturnApplyQueryParam;
 import com.dev.mall.dto.OmsUpdateStatusParam;
+import com.dev.mall.dto.PortalRefundResult;
 import com.dev.mall.model.OmsOrderReturnApply;
+import com.dev.mall.model.UmsAdmin;
 import com.dev.mall.service.OmsOrderReturnApplyService;
+import com.dev.mall.service.UmsAdminService;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -25,6 +28,8 @@ import java.util.List;
 public class OmsOrderReturnApplyController {
     @Autowired
     private OmsOrderReturnApplyService returnApplyService;
+    @Autowired
+    private UmsAdminService adminService;
 
     @Operation(summary = "分页查询退货申请")
     @RequestMapping(value = "/list", method = RequestMethod.GET)
@@ -64,6 +69,21 @@ public class OmsOrderReturnApplyController {
             return CommonResult.success(count);
         }
         return CommonResult.failed();
+    }
+
+    /**
+     * 发起退款。退款是资损动作，发起权与「审核退货申请」同侧（都在后台），
+     * 因此 C 端会员自助退款那条入口已经摘掉（见 docs/decisions.md D41/D42 与 docs/api/payment-refund.md §4）。
+     *
+     * <p>实际执行仍在 mall-portal：通道凭据只配在那一处，这里经 Feign 内部接口转调，
+     * 且需要登录态（本服务所有接口都在 Sa-Token 后台会话之后），操作人用户名作为审计字段传过去。
+     */
+    @Operation(summary = "发起退款（需 alipay.refund.enabled 且申请已处理完成）")
+    @RequestMapping(value = "/{id}/refund", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<PortalRefundResult> refund(@PathVariable Long id) {
+        UmsAdmin admin = adminService.getCurrentAdmin();
+        return CommonResult.success(returnApplyService.refund(id, admin == null ? null : admin.getUsername()));
     }
 
 }
