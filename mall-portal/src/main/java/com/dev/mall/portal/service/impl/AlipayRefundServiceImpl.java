@@ -81,7 +81,16 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
         }
         if (context.getRefundTradeNo() == null) {
             // 先落库再调通道：这一步崩溃不会丢幂等键，也就不会出现无法撤回的重复退款
-            paymentDao.bindRefundTrade(applyId, buildRefundTradeNo(applyId, 1), amount);
+            // 🔴 T-47：条件更新影响 0 行 = 幂等键刚被别的请求抢走，此时**绝不能**再调通道。
+            // 原来这里不看返回值，于是并发下每个线程都往下走到 invokeAlipay，
+            // "防重复退款"实际只剩支付宝按 out_request_no 去重兜底，我们自己的闸门等于没关。
+            if (paymentDao.bindRefundTrade(applyId, buildRefundTradeNo(applyId, 1), amount) == 0) {
+                context = paymentDao.selectRefundContext(applyId);
+                if (context.getRefundStatus() != null && context.getRefundStatus() == REFUND_SUCCESS) {
+                    return context;
+                }
+                Asserts.fail("该退货申请的退款正在处理中，请勿重复提交");
+            }
             context = paymentDao.selectRefundContext(applyId);
         }
         invokeAlipay(context);

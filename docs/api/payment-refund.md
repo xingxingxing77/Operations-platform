@@ -91,7 +91,7 @@ WHERE id = #{orderId} AND status = 0 AND delete_status = 0
 UPDATE oms_order_return_apply SET refund_trade_no = #{refundTradeNo}, refund_amount = #{refundAmount}, refund_status = 0
 WHERE id = #{applyId} AND refund_trade_no IS NULL
 ```
-⇒ 「先落号再调通道」（`:74-77`，`bindRefundTrade` 在 `:76`）：崩在中间也不会丢幂等键，重跑读到已有 `refund_trade_no` 就不再新建。
+⇒ 「先落号再调通道」（`bindRefundTrade` 在 `:87`，整段 `:82-92`）：崩在中间也不会丢幂等键，重跑读到已有 `refund_trade_no` 就不再新建。🔴 **T-47（2026-09-22）**：这里原来不看受影响行数，于是并发下抢输的线程也会往下调通道，"幂等"实际只剩支付宝按 `out_request_no` 去重兜底；现改为 `bind == 0` 即重读上下文 —— 赢家已退成功走幂等短路，否则抛「该退货申请的退款正在处理中，请勿重复提交」，**只有抢到才调通道**（`RefundIdempotencyGateTest` 3 条钉住，含阳性对照）。
 ⚠️ 现状：`updateRefundStatus`（`PortalPaymentDao.xml:33-37`）是**无条件按 id 更新**，状态迁移的约束在调用侧与 SQL 条件（`refund_trade_no IS NULL`）上，不在这一句里。
 
 ## 5. 未验与待办清单

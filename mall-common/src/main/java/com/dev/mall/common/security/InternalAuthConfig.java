@@ -1,5 +1,7 @@
 package com.dev.mall.common.security;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
@@ -30,9 +32,16 @@ public class InternalAuthConfig {
      * {@code IllegalArgumentException: Could not resolve placeholder}，与构造器里的空白检查一起
      * 构成「没配 key 就起不来」。配了空串同样起不来。
      */
+    /**
+     * MeterRegistry 走 ObjectProvider 而不是直接注入：mall-common 对 micrometer-core 是
+     * {@code provided} 依赖（只为编译，不替下游决定运行时），所以"没有 registry"是合法状态 ——
+     * 那种情况下鉴权照做、只出 WARN 日志。把它做成必填等于让可观测性变成新的启动失败原因。
+     */
     @Bean
-    public InternalAuthInterceptor internalAuthInterceptor(@Value("${mall.internal.token}") String internalToken) {
-        return new InternalAuthInterceptor(internalToken);
+    public InternalAuthInterceptor internalAuthInterceptor(
+            @Value("${mall.internal.token}") String internalToken,
+            ObjectProvider<MeterRegistry> meterRegistryProvider) {
+        return new InternalAuthInterceptor(internalToken, meterRegistryProvider.getIfAvailable());
     }
 
     @Bean

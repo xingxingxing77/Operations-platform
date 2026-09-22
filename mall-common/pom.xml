@@ -58,6 +58,16 @@
             <groupId>org.springframework.cloud</groupId>
             <artifactId>spring-cloud-starter-loadbalancer</artifactId>
         </dependency>
+
+        <!-- 内部凭据守卫的失败计数器用（用户 2026-09-22 14:1x 批准）。
+             provided：只为 mall-common 编译；运行时由带 actuator 的服务提供 micrometer-core，
+             没带就走 WARN 日志分支（见 InternalAuthConfig 的 ObjectProvider 注释）。
+             不写 version：版本由 spring-boot-dependencies 统管，实测下游解析到 1.15.11。 -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+            <scope>provided</scope>
+        </dependency>
     </dependencies>
 
 </project>

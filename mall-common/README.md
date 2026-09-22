@@ -45,6 +45,14 @@
 
 它只扫 `com.dev.mall.search` ⇒ 需要在启动类上 `@Import(InternalAuthConfig.class)`，并在自己的 yml 里加上面那个键。**逐服务单独验一次 fail-loud**——`docs/decisions.md:255` 记着先例的坑：网关从来没配过 `sa-token.jwt-secret-key` 而四种走法全通，所以「Nacos 里有这个 dataId」不等于「服务读到了」。
 
-## 还没有的一件事（等依赖决策）
+## 被拒计数（2026-09-22 14:1x 批准，已落地）
 
-被拒次数目前**只有 WARN 日志**（`path` + `reason=missing-header|token-mismatch`，不含凭据值）。要做成 Micrometer 计数器（`mall.internal.auth.rejected`）需要把 `io.micrometer:micrometer-core` 以 `provided` 加进本模块的 pom——**这是一条新依赖，未擅自加**，决策与代价见 `docs/decisions.md` D41 末尾。
+`internal.auth.fail`（Counter），**tag 只有 `reason`**，取值就两个枚举：`missing-header`（没带头）/ `token-mismatch`（值不对）。
+被拒同时打一条 WARN：`内部接口拒绝：path=..., reason=...` —— 路径进日志不进 tag（内部路径带 `{id}`，做成 tag 会让时间序列基数无上限）。
+
+- 🔴 **凭据值绝不进指标标签、日志、异常信息**。被拒请求的 header 里是一个疑似密钥的字符串，记下来等于把"别人试过的值"扩散给所有日志读者。
+- 依赖是 `provided` 且不写 version（运行时由带 actuator 的服务提供 `micrometer-core`）；`MeterRegistry` 走 `ObjectProvider` 取，
+  **取不到就只出日志不出指标** —— 可观测性不得变成新的启动失败原因。
+- 现成可读点：`GET :8085/actuator/metrics/internal.auth.fail`（`management.endpoints.web.exposure.include` 已含 `metrics`）。
+  接 Prometheus 抓 `/actuator/prometheus` 还需要 `micrometer-registry-prometheus`（**新依赖，未加**）；
+  在那之前，告警走日志关键字 `InternalAuthInterceptor` + `401`。

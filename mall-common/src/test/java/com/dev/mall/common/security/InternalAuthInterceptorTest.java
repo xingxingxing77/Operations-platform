@@ -1,5 +1,7 @@
 package com.dev.mall.common.security;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -78,4 +80,49 @@ class InternalAuthInterceptorTest {
 
         assertFalse(response.getContentAsString().contains(TOKEN), "响应体里不得出现期望凭据");
     }
+
+    @Test
+    void eachRejectionIncrementsTheReasonTaggedCounter() throws Exception {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        InternalAuthInterceptor guarded = new InternalAuthInterceptor(TOKEN, registry);
+
+        assertFalse(guarded.preHandle(internalRequest(), new MockHttpServletResponse(), null));
+        MockHttpServletRequest wrong = internalRequest();
+        wrong.addHeader(InternalAuthInterceptor.HEADER, "wrong");
+        assertFalse(guarded.preHandle(wrong, new MockHttpServletResponse(), null));
+
+        // tag 只有 reason：路径带 {id} 不能当 tag（基数无上限），它留在 WARN 日志里
+        assertEquals(1.0, registry.get(InternalAuthInterceptor.METRIC_REJECTED).tag("reason", "missing-header").counter().count());
+        assertEquals(1.0, registry.get(InternalAuthInterceptor.METRIC_REJECTED).tag("reason", "token-mismatch").counter().count());
+    }
+
+    @Test
+    void missingMeterRegistryStillRejectsInsteadOfBreaking() throws Exception {
+        // provided 依赖的含义：下游没有 actuator 时鉴权必须照常生效，可观测性不能变成新的启动/运行失败原因
+        InternalAuthInterceptor guarded = new InternalAuthInterceptor(TOKEN, null);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        assertFalse(guarded.preHandle(internalRequest(), response, null));
+        assertEquals(401, response.getStatus());
+    }
+
+    @Test
+    void rejectedLogAndBodyNeverContainTheExpectedToken() throws Exception {
+        // 凭据值既不进响应体也不进 tag —— 只断响应体（日志侧由 reason 枚举保证，见 reject 的注释）
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        InternalAuthInterceptor guarded = new InternalAuthInterceptor(TOKEN, registry);
+        MockHttpServletRequest request = internalRequest();
+        request.addHeader(InternalAuthInterceptor.HEADER, TOKEN + "-suffix");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        guarded.preHandle(request, response, null);
+
+        String body = response.getContentAsString();
+        assertFalse(body.contains(TOKEN), body);
+        assertTrue(registry.find(InternalAuthInterceptor.METRIC_REJECTED).counter().count() > 0);
+        // tag 值只有两个固定枚举，杜绝把凭据或带 id 的路径塞进标签
+        assertEquals("[tag(reason=token-mismatch)]",
+                registry.find(InternalAuthInterceptor.METRIC_REJECTED).counter().getId().getTags().toString());
+    }
+
 }
