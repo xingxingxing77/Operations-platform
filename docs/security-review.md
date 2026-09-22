@@ -219,3 +219,23 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 | `T-44` 验证码与手机号明文落盘 🟡P2 | `getAuthCode` 那行是 `"parameter":{"telephone":"19900002222"},"result":{…,"data":"555615"}` ⇒ 手机号 + 当次有效验证码同行；`WebLogSanitizer` 按**字段名**脱敏，而验证码是响应 `data` 上的**裸字符串** ⇒ 无名可配。放大条件：`application-dev.yml:15` 的 `auth-code-echo: true`（基线 false） ⇒ dev 里能读日志的人可直接走完 `/sso/updatePassword` | ✅ **03:5x 已修并实测（按 URI 追加遮 `data`，不动默认表）** | `GET /sso/getAuthCode?telephone=19900004444` 后今天那行日志变成 `"parameter":{"telephone":"19900004444"},"result":{"code":200,"message":"获取验证码成功","data":"******"}}` ⇒ **验证码不再落盘**（响应体仍回显，dev 流程不受影响）；其它接口的 `data` 不被遮（单测两条钉住正反例） |
 | `dev` 端点丢掉 service 返回值 | `OmsPortalOrderDevOpsController:41-44` 的 `cancelTimeOutOrder` 恒 `CommonResult.success(null)`，而 B4 已把 service 改成返回「真关掉几条」⇒ **队列里"返回值不把该单计入"这条判据不可观测**（本轮改用 DB `status` 读数替代，`T-25` 仍 ✅）。修法是一行，但属 dev-only 端点的行为变更 | 🟡 待认可，未做 |
 | mall-common 的 servlet 专用 bean 打死反应式网关 | 两处（`WebLogAspect.resolveClientIp(HttpServletRequest,boolean)` = B6 新增、`RequestParamGuardInterceptor` = B4 新增）在装配期被 `getDeclaredMethods()` 急切解析签名 → `NoClassDefFoundError: jakarta/servlet/http/HttpServletRequest`，**`-am compile` 与纯单测都测不出来** | ✅ 已修并实测（两处 `@ConditionalOnWebApplication(SERVLET)`；网关 12.009s / 14.242s 两次启动成功）。纪律已写进 `docs/operations/runbook.md` §3.2 |
+
+## 10. 「出钱与评价」两条链的资损/伪造面台账（Q8 · 2026-09-22 10:0x 按读码补齐）
+
+> 与 §3（B1 九条）、§6（B4）不重复：本节只管**退款发起权、评价可伪造性**这两类，逐条给「已防 / 未防 / 未验」判定与一手落点。
+> 本轮**零运行态**（没起服务、没发一条 HTTP/SQL）⇒ 判定分两档：✅ 已进回归网（有 JVM 断言）与 ✅ 代码防（读码 + 既往黑盒），二者在「证据形态」列里分开写。
+
+| 面 | 一手落点 | 判定 | 证据形态 |
+|---|---|---|---|
+| 重复支付回调导致二次扣库存 | `PortalPaymentDao.xml:4-12,14-22`（`AND status=0 AND delete_status=0`）+ `PaymentIdempotentGuard.java:22-24` + `OmsPortalOrderServiceImpl.java:272-286` | ✅ **已防** | **已进网**：`PaymentCallbackIT` 3 条（顺序/并发/超时扫描不扫已付），`docs/testing.md` §18 |
+| 回调伪造（别的 app/卖家/金额的报文给本仓订单落账） | `AlipayCallbackVerifier.java:14-24,28-59`（7 个 `Verdict`）+ 验签在调用方 `AlipayServiceImpl.java:84-88` | ✅ **已防（金额用 `compareTo`）** | 读码 + §6 阶段三黑盒读数；🔴 **真实通道分支未验**（无沙箱密钥），见 `docs/api/payment-refund.md` §5 |
+| 退款金额由前端控制 | `AlipayRefundServiceImpl.java:66-70`（取 `returnAmount` 且**超过订单实付即拒**）+ `PortalPaymentDao.xml:39-53`（金额与商品名一律从申请单/订单一侧读） | ✅ **已防（服务端封顶）** | 读码 + 阶段三「伪造 `memberUsername/orderSn/productPrice` 全被服务端真值覆盖」黑盒读数（§12 阶段三段） |
+| 同一笔退货申请触发两次退款（换幂等键） | `AlipayRefundServiceImpl.java:41-46`（`RF{applyId}-1` 固定号）+ `PortalPaymentDao.xml:24-31`（`WHERE ... AND refund_trade_no IS NULL`） | ✅ **已防** | 读码：先落号再调通道 ⇒ 崩溃重跑不换号；已成功则短路 `:63-65` |
+| 退款状态回写没有 CAS | `PortalPaymentDao.xml:33-37`（`updateRefundStatus` 无条件按 id 更新） | 🟡 **现状·未防**（窗口很小：幂等键一次性 + 已成功短路在前） | 只有代码证据；**未实测并发回写**。定性：不作为缺陷挂账，但列进「若做 Q9 后台化要一起收」的清单 |
+| 退款**发起权在 C 端会员手上** | `OmsPortalOrderReturnApplyController.java:45-51`（`POST /mall-portal/returnApply/{id}/refund`）+ 三重门（开关 `:37-38`、归属 `:57-59`、状态 `:60-62`） | 🟡 **部分防·待办** | 队列 **Q9 已拍板「做」**（触发权移到后台，Feign 先例 `mall-auth/.../UmsMemberService.java:12`）；🔴 本轮不动 |
+| 伪造评价人（冒充他人昵称/头像/会员身份） | `OmsPortalCommentServiceImpl.java:47-65`（`memberId`/`memberNickName`/`memberIcon`/`productName`/`productAttribute` 全服务端覆盖）+ `CommentCreateParam.java:12-15`（入参只有 4 个字段） | ✅ **已防** | 读码 + 阶段二黑盒读数（总计划 §12 阶段二段） |
+| 越权评价他人订单项 / 评价未支付订单 | `OmsPortalCommentServiceImpl.java:43-46`（`selectOrderItemForComment(orderItemId, member.getId())` 为 null 即拒，归属与支付态一条 SQL 内判完） | ✅ **已防** | 读码 + 阶段二黑盒（不存在订单项被拦） |
+| 同一订单项重复评价 | `:66-70`（`DuplicateKeyException` → 友好文案）+ `document/sql/upgrade-comment.sql:11`（**`uk_order_item` 唯一键**才是真闸门） | ✅ **已防（并发安全）** | 读码；⚠️ **未进回归网**（`docs/testing.md` §5 的网外清单里含评价域） |
+| 评价正文的注入/长度面 | `CommentCreateParam.java:30-31` 只见 `content` 为裸 `String`（**无 `@Size`/无敏感词**），展示侧 `list` 直接回原文 | ⚠️ **未验** | 需要判两件事：① C 端渲染是否用 `<text>`（若是则 Vue 转义，风险只在富文本渲染处）；② 后台列表用 Element 表格默认转义 ⇒ 需要一次真机/真页验证，归**阶段七 §12** |
+| 匿名读评价的可见性 | `OmsPortalCommentServiceImpl.java:78`（只出 `show_status=1`）+ 网关白名单 `mall-gateway/src/main/resources/application.yml:82`（**只放 `comment/list/**`**，`create` 仍需登录） | ✅ **已防** | 读码 + 阶段二黑盒（下架后匿名列表归零） |
+| 后台「隐藏菜单」被当成鉴权 | 前端匹配规则 `mall-admin-web/src/stores/permission.ts:8-12,41-42,73-81` + 挂载 `src/router/guard.ts:20-27`；后端权限层只覆盖登记过的路径（`mall-gateway/.../SaTokenConfig.java:37-41,69-80`，注释：165 条路径只登记 31 条资源） | 🔴 **未防（前端隐藏≠接口保护）** | 读码 + `docs/frontend/admin.md` §3；收紧开关 `mall.auth.deny-admin-path-without-rule` 默认 false，属已移交的 **`T-13`** 口径，本轮不动 |

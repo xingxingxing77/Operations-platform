@@ -28,8 +28,8 @@
 | [backend/mq-queues.md](backend/mq-queues.md) | 队列拓扑、per-message TTL 与 DLX、两条链路序列化差异、消费端容器配置 | ✅ 已按实测写（Q1）；🆕 **§7 普通订单取消的投递/消费契约**（afterCommit 投递 + `cancelOrder(orderId, null)` 系统语义，2026-09-21 实测），§2 的队首阻塞由「推理」升级为**已实测** |
 | [backend/observability.md](backend/observability.md) | Trace/Zipkin/Sentinel 接入现状与判据 | ✅ 已按实测写（Q1，含 Sentinel 四条判据证据） |
 | [frontend/app.md](frontend/app.md) | C 端 `mall-app-web`：命令、接口基址、搜索双源链路、坑 | 🟡 **Q4 搜索链路已按实测写**（含两条接口基址与验证陷阱）；目录约定与其余页面状态机仍待补（Q8） |
-| [frontend/admin.md](frontend/admin.md) | 后台 `mall-admin-web`：菜单由 `ums_menu` 控制等 | ⬜ 待补 |
-| [testing.md](testing.md) | 测试门禁（unit vs `@Tag("integration")`）、回归网覆盖矩阵 | 🟡 **Q5 的 T0 容器冒烟门禁已跑通并按实测写**；§6 = BUG-B1 九条待固化判据；🆕 §8 = BUG-B2 七条判据的固化障碍（含「顺序断言优于时间轮询」）；B6 与并发/支付用例仍待补 |
+| [frontend/admin.md](frontend/admin.md) | 后台 `mall-admin-web`：命令、鉴权头、**菜单驱动路由的真实机制**、两仓相反的风格 | ✅ **Q8 按 2026-09-22 10:0x~10:1x 真跑 + 读码写**（`npm run type-check` exit 0、`npm run build` `✓ built in 16.76s`；🔴 新增页面必须「前端路由 `name` + `ums_menu.name` 两处同名」，机制带 `permission.ts:8-12,41-42,73-81` / `guard.ts:20-27` / `UmsAdminController.java:81`；C 端相反点：本仓 `vue-tsc` **可用**、admin 靠 unplugin 自动导入而 C 端必须显式 import）。⚠️ 未验：dev server 页面级 DOM、`npm run lint`（带 `--fix`）、菜单负向用例 |
+| [testing.md](testing.md) | 测试门禁（unit vs `@Tag("integration")`）、回归网覆盖矩阵 | ✅ **Q5 四步骤全部进网并按实测写**：IT 网内 39 条 / 八类合跑 43/43 / 默认门禁 50（§12~§19 是 Q5-a~i 的逐轮读数）；🔴 §5 末新增**「回归网外六块」表**（MQ 真投递、`@Scheduled` 真触发、网关侧、ES/MinIO、无守卫的 `updateSkuStock`、Redis 额度 CAS）⇒ **别把「勾完成」读成「全测了」**；§6 = BUG-B1 九条的固化进度（七条仍在网外） |
 | [operations/runbook.md](operations/runbook.md) | 起停顺序、健康门禁、Nacos 发布约定、内存预算、功能开关回滚 | 🟡 **§1~§4 已按 2026-09-21 00:14–00:24 实测写**（Docker Desktop 真实路径在 E 盘、各阶段最小服务集、启动耗时、回收判据）；§0 的端口冲突（冲突面实测是 **3 台** `milk-tea-*`）已由用户执行 `restart=no` 半永久处置，读数与恢复责任写在 §0；🆕 **§4.1 BUG-B1 轮补充**：mongo 只有 legacy shell、`rabbitmqctl` 必须 `-p /mall` + `MSYS_NO_PATHCONV`、`purge_queue` 拿干净对照、`normal_order_overtime` 的双向影响、测试会员留档。Nacos 发布细则仍待补 |
 | [security-review.md](security-review.md) | 越权/资损面清单与当前防护落点 | ✅ 凭据面（**Q2**）；**§3 = BUG-B1 九条**、**§4 = BUG-B2 七条 + Q-04**、🆕 **§5 = BUG-B3 八条**（每条带改前/改后实测读数）；§2 表内其余条目仍标「本轮未复验」归 **Q8** |
 
