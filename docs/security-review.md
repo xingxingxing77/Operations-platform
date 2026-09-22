@@ -256,3 +256,19 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 
 🔴 判据 2 顺带把 §8（runbook）那条纠偏**从读码升级为实测**：入库的 `pic` 确实是**绝对但 host 指向本机**的 `http://localhost:9000/...` ⇒ 换设备/换机器必图裂。修法与授权需求见 `docs/operations/runbook.md` §8。
 ⚠️ 未防/未做：桶是**公开只读**（`MinioController.java:70-77` 建桶时设 policy），所以任何被成功上传的对象都可被知道 URL 的人读取 —— 这是既定取舍（商品图对外可见），登记不改。
+
+## 12. M-REG 网外③ 网关侧端到端读数（2026-09-23 03:0x~03:1x，三条判据 + 推翻一条上批结论）
+
+> 起 `mall-nacos/mall-redis/mall-mysql/mall-rabbitmq` + `sentinel-dashboard` 五台容器 + `mall-portal`(PID 9120→23976)/`mall-gateway`(PID 24876→13704) 两枚 JVM，另起 `mall-app-web` 的 `npm run dev:h5`(PID 13768) 只为拿页面 DOM 读数。
+> 全部判据跑完即按 runbook §3.1 停净：**端口 `LISTENING` 读数 0、`docker ps` 里 `mall-*`/`sentinel*` 计数 0、引擎未动、别人容器未动**。规则不需要还原（D17：只活在被停掉的 JVM 里）。
+
+| # | 判据 | 读数 | 判定 |
+|---|---|---|---|
+| 1 | **真 HTTP 429 能透传到消费者**（`count=1,grade=1` 打在 `/seckill/sessions`） | 直连 `:8085` 8 路瞬时并发 = `5×200 + 3×429`；经网关 `:8201/mall-portal/…` 8 路 = `7×200 + 1×429`；**同一秒内串行 6 发 = `6×429`**；`count=0` 时经网关单发 = `http=429` | ✅ 限流在网关这条路上成立。**但 QPS 规则在瞬时并发下是近似的**（多线程读到同一份 pass 快照）⇒ 「N 路并发恰好 M 单」这类断言不许拿它当证据，已把这条写进 `docs/backend/observability.md` §3 表格的更正行 |
+| 2 | **网关匿名 401 拦截的响应形态** | `GET :8201/mall-admin/product/list?pageNum=1&pageSize=2`（无 token）→ `http=200` + `content-type: application/json; charset=utf-8` + body `{"code":401,"message":"暂未登录或token已经过期"}` | ✅ 本仓失败体形状（HTTP 码不携带信息，body `code` 才是判据），网关侧与业务侧同形 |
+| 3 | **CORS 来源白名单仍然成立**（`mall.cors.allowed-origin-patterns`，§2 表 T-12 那行） | 带 `Origin: http://evil.example` → **`http=403`**、响应头里**没有任何 `Access-Control-Allow-*`**；🔴 **阳性对照**：带 `Origin: http://localhost:5174` → `http=200` + `ACAO=http://localhost:5174` + `ACAC=true` | ✅ 非白名单源被拒、白名单源照常回显 ⇒ §2 那行「已防（2026-09-21 实测）」**不是陈旧结论，09-23 复核仍成立**；缺了对照就无法区分「被白名单挡」和「链路坏了」 |
+| 4 | **前端 429 分支在真页面上出得来 toast**（M1① 的最后一格） | H5 页 `http://localhost:5174/#/pages/seckill/index`（`VITE_API_BASE_URL` 指网关）在规则 `count=0` 下加载 ⇒ DOM 里唯一命中节点 `<p class="uni-simple-toast__text">人太多了，稍后再试</p>`，父链 `DIV.uni-sample-toast < UNI-TOAST.uni-fade-…`；页面同时停在「秒杀会场 / 加载中…」（`sessions` 为空数组，`http.ts` 已 `reject`） | ✅ 文案与 `mall-app-web/src/utils/http.ts:117-124` 的 `res.statusCode === 429` 分支逐字相同，且 `grep -rn "人太多了" src/` 三处命中里只有这一处会渲染成 `uni-sample-toast`（`src/apis/ai.ts:114` 是 AI 的 `statusError` 字符串、`src/pages/seckill/index.vue:273` 是按钮态文案）⇒ **归属唯一，不是别处来的文本** |
+
+⚠️ **判据 4 只到「toast 出现」这一格**：它的**自动消失没验** —— 采样时 `document.visibilityState = 'hidden'`（内置浏览器面板没开），本机已知这会节流页面定时器（`logs/2026-09-22-AI前端FA0-契约与传输探针.md` 量过 15s→34.6s），`uni.showToast` 的 hide 计时器随之不跑 ⇒ 属**环境造成的未验**，不是代码缺陷；开面板后按同一姿势可直接看到淡出。
+
+🔴 **推翻上批（09-23 02:1x）那条「环境问题」**：那批用 `curl :8719/setRules … rule=<json>` 下发、拿到 `success` 但 `getRules` 读回 `[]`，据此把 M1① 判成「卡在 dashboard↔客户端注册链路」并转 blocked。本轮同一条链一次通过，真因是**参数名叫 `data` 不叫 `rule`**（`ModifyRulesCommandHandler` 的 `@CommandMapping` desc 原文可查，取证姿势见 `docs/backend/observability.md` §3.3），而 `setRules` 对**非法 JSON 与缺参数都回 `success`** ⇒ 「返回 success」这句话当时不该被当成判据。dashboard 的 `machines.json` 注册链路本轮**仍未取到读数**（`/auth/login` 用 JSON 体被拒 `-1 Invalid username or password`，`observability.md` §3.2 早就写着要用 form），登记在 `error/2026-09-23-批1网关侧-setRules参数名与dashboard注册链路.md`。

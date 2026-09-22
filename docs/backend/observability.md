@@ -28,7 +28,7 @@
 |---|---|
 | 启动无 Bean 冲突 | ✅ `Started MallPortalApplication in 12.31 seconds`，日志 `ERROR` 0 条，`register SentinelWebInterceptor with urlPatterns: [/**]` |
 | dashboard 能看到 mall-portal 注册 | ✅ `/app/mall-portal/machines.json` → `ip 192.168.100.1, port 8719, healthy true, version 1.8.9` |
-| `count=1` QPS 规则下第 2 个并发请求被拒 | ✅ 8 并发 → 1×HTTP 200 + 7×HTTP 429；走网关同样；实时指标 `passQps=1, blockQps=7` |
+| `count=1` QPS 规则下第 2 个并发请求被拒 | ✅ 2026-09-20 记的是 8 并发 → 1×200 + 7×429。🔴 **2026-09-23 03:1x 复跑不可复现**：同一资源、同一条 `count=1,grade=1` 规则，8 路瞬时并发 = **5×200 + 3×429**（经网关那次 = **7×200 + 1×429**），而**同一秒内串行 6 发 = 6×429**、间隔 1.2s 后连发 5 次 = `200,429,429,429,429`。⇒ QPS 规则在**瞬时并发**下是近似的（多线程读到同一份 pass 快照），**串行下精确**。**要「N 路并发恰好 M 单」这种断言，得用 `grade=0`（线程数）或 DB/Redis 守卫，不许拿 QPS 规则当并发正确性证据** |
 | `/actuator/health` 仍 UP | ✅ 10 个组件全 UP（含新增 `sentinel` 组件） |
 
 配置形态（`application.yml:8-13`）：
@@ -42,7 +42,7 @@ spring.cloud.sentinel:
 
 ### 3.1 使用方必须知道的四条
 
-1. **拦截响应不是本仓的响应壳。** Sentinel 返回真 **HTTP 429** + `text/plain` 的 `Blocked by Sentinel (flow limiting)`；本仓业务响应一律 HTTP 200 + body `code`。→ 客户端**只按 HTTP status 判 429，绝不解析其 body**（`docs/api/README.md` 已记）。H5/后台的「请求过于频繁」提示分支**尚未做**，登记在 D18 的代价里。
+1. **拦截响应不是本仓的响应壳，而且**🔴 **连 `Content-Type` 都没有**。2026-09-23 03:1x 经网关抓到的完整响应头是逐字这几条：`transfer-encoding: chunked`、`Vary: Origin` / `Vary: Access-Control-Request-Method` / `Vary: Access-Control-Request-Headers`、`Date:`，**没有 `Content-Type`**（直连 `:8085` 同样没有）⇒ 本节旧稿写的「+ `text/plain`」**不成立**，那是照 Sentinel 源码里 `DefaultBlockExceptionHandler` 的默认实现推的，本机这套走的是 MVC 拦截器那条路。body 仍是纯文本 `Blocked by Sentinel (flow limiting)`（`http.client` 一手读数）。→ 客户端**只能按 HTTP status 判 429，绝不解析其 body、也不要按 `Content-Type` 判**。✅ **H5 侧提示分支已做并端到端实测**（`mall-app-web/src/utils/http.ts:117-124` 的 `res.statusCode === 429` 分支 ⇒ `uni.showToast('人太多了，稍后再试')`；页面级 DOM 读数见 `docs/security-review.md` §12）⇒ D18 代价里那条「尚未做」已兑现。
 2. **规则不持久，两侧都会丢。** 客户端重启后：从客户端读 `/v1/flow/rules` → `[]`，从 dashboard 内存仓库读 `/v2/flow/rules?app=mall-portal` → **也是 `[]`**。所以当前这套**只够开发和演示**，生产要接持久规则源（`spring.cloud.sentinel.datasource.flow.nacos.*` + 已缓存的 `sentinel-datasource-nacos:1.8.9`）。**授权已覆盖（2026-09-20 订正）**：用户授权的 Nacos 发布范围是 **7 组**新增键（`seckill.*` / `alipay.guard.*` / `alipay.refund.enabled` / `management.tracing.*`+`management.zipkin.tracing.endpoint` / `logging.pattern.level` / `spring.rabbitmq.listener.simple.*` / **`spring.cloud.sentinel.*`**，见 `plan/automation-queue.md` 铁律 5 与 D22）→ 规则持久化现在是**已授权、未排期**，不再是缺授权；本期仍未接，见 D17。
 3. **资源名就是 MVC 原始路径**（`/seckill/grab`、`/seckill/sessions`），不带网关前缀。经网关访问 `:8201/mall-portal/seckill/sessions` 命中的是同一个资源，已实测。
 4. **8719 是无鉴权 HTTP 接口**，宿主上 `LISTENING`（`netstat` 实测）。规则下发、指标查询都能直接调。容器化/跨网段部署前必须限制该端口的可达范围，否则限流开关外泄。
@@ -57,6 +57,23 @@ curl -s -b cookie.txt -X POST localhost:8858/v1/flow/rule -H 'Content-Type: appl
 ```
 
 dashboard 镜像：`bladex/sentinel-dashboard:1.8.9`（`docker.1ms.run` 前缀可拉），已 profile 化写进 `document/docker/docker-compose-observability.yml`（`--profile flow`），未改上游那份 `docker-compose-env.yml`。
+
+### 3.3 🔴 不经过 dashboard、直接对客户端下发规则（2026-09-23 03:1x 实测，**判据用这条**）
+
+上面 §3.2 那两条走 dashboard 的命令要登录态、要回连，链路长。判据只需要「规则在客户端内存里生效」，所以**打客户端自己的命令口更短也更权威**：
+
+```bash
+# 关键：参数名是 data=，不是 rule=（ModifyRulesCommandHandler 的 @CommandMapping desc 原文：
+#   "modify the rules, accept param: type={ruleType}&data={ruleJson}"，见 sentinel-transport-common-1.8.9-sources.jar）
+curl -s -X POST localhost:8719/setRules --data-urlencode "type=flow" --data-urlencode "data@rule.json"
+curl -s "localhost:8719/getRules?type=flow"        # ← 唯一可信的判据：读回必须非 []
+```
+
+三条实测纪律：
+1. **`setRules` 回 `success` 不携带任何信息** —— 参数名写错（`rule=`）、JSON 写成非法值、甚至**整个 `data` 参数缺失**，三种都回 `success`。取证：`~/logs/csp/sentinel-record.log.<date>.0` 里对应的是 `Receiving rule change (type: flow): null`，随后 `getRules` 读回 `[]`、打流量全 `200`。**⇒ 「下发成功」这句话不许当判据，只有 `getRules` 读回非空算数。**
+2. **参数名写错时静默成功**：09-23 02:1x 那批就是栽在 `rule=` 上，据此把 ① 判成了「dashboard↔客户端注册链路的环境问题」并转 blocked —— 🔴 **该结论已被本轮推翻**：客户端命令口、URL 限流上下文（`:8719/tree` 里能看到 `sentinel_spring_web_context` 下挂着 `/seckill/sessions`）、规则下发、真 429 全链路一次通过，**没有任何环境阻塞**。
+3. **规则只活在这个 JVM 进程里**（D17）⇒ 停 JVM 即消失，不需要「还原」，但也**不许把上一批的读数当本批的前提**，每批都要重新 `setRules` + 读回。
+
 
 ## 4. actuator / health 的两个实测坑
 
