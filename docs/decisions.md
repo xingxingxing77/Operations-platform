@@ -320,6 +320,10 @@
 
 🔴 顺带纠正一条判据写法：**阳性对照本身要先证明它是活的**。第一次经网关的对照拿到 503，我差点据此写"网关路由不通"——真实原因是我那时已经把 portal 停了；重起 portal 才拿到 200。跑反证之前必须先看对照是否真的通过。
 
+**2026-09-22 14:1x 用户批复与四条落地边界**：① **批准发布** `MALL_INTERNAL_TOKEN` 到 Nacos，理由「属于内部服务间凭据，与 D22 的 7 组业务配置同级」⇒ 这一枚不再逐次请示，但仍走 D22 四条硬条件；② 用户同时**确认 T-45 的修复必须保留**（`status=2` 才可退款是资损底线），除非业务方书面确认"确认退货即退款"是风控策略（如极速退款），否则不得回退，真要回退必须同步加"退货物流单号校验 + 签收回调"双保险；③ 三条 Checklist 在本机**不成立、已如实登记**：没有 prod namespace 可发（本机只有 public 下 6 个 `mall-*-dev.yaml`）、Nacos OSS 版没有内置配置加密/ KMS（见 `docs/decisions.md:243` 的实测）、「大规模 401 时降级为无鉴权 + 告警」这一条**与 D41 的 fail-loud 直接冲突**⇒ 默认不加该开关，等价做法是"改回正确值 + 重启 + 期间保持 401 并告警"，要真加必须显式、默认关闭、启动期 WARN 且带审计，需用户单独确认；④ 🔴 **轮换语义与 ③ 那把 jwt 密钥相反**：拦截器在构造期取到的 token 不是 `@RefreshScope` 对象 ⇒ **改 Nacos 里的值不生效，必须重启两侧服务**，否则 admin 会带着旧值全线 401。这条与「改密钥不会话不失效」正好是一对反例，做 runbook 时别照搬。
+
+**待决（依赖）**：被拒计数目前只有 WARN 日志；要做成 Micrometer 计数器需把 `io.micrometer:micrometer-core` 以 `provided` 加进 `mall-common`（新依赖，未擅自加；本仓 `management.endpoints.web.exposure.include` 已有 `metrics`，加完即可在 `/actuator/metrics` 看）。
+
 **代价**：① admin/portal/search 从此**必须有 Nacos 才起得来**（与 ③ 同族的刻意 fail-loud，离线 `spring-boot:run` 会失败）；② 真值不得进 git/日志/提交信息，`document/sh/secret-scan.sh` + `.git/hooks/pre-commit` 已在位；③ 内部凭据担保之后，**C 端退款接口必须同时摘掉**（D-2 与 D-3 是一对，只做一半等于开后门）。
 
 ---
