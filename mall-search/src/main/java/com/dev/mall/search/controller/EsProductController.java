@@ -21,7 +21,11 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 
 /**
- * 搜索商品管理Controller
+ * 搜索商品管理Controller —— **只有读侧**。
+ *
+ * <p>四个写端点（importAll / delete/{id} / delete/batch / create/{id}）已挪到
+ * {@link EsProductInternalController}（类级前缀 {@code /internal/esProduct}）：本类前缀 {@code /esProduct}
+ * 不在内部凭据守卫的覆盖面内，写侧留在这里等于「注册了守卫但写侧不在守的东西上」。
  */
 @Controller
 @Tag(name = "EsProductController", description = "搜索商品管理")
@@ -32,44 +36,6 @@ public class EsProductController {
 
     @Autowired
     private SearchHotwordService searchHotwordService;
-
-    @Operation(summary = "导入所有数据库中商品到ES")
-    @RequestMapping(value = "/importAll", method = RequestMethod.POST)
-    @ResponseBody
-    public CommonResult<Integer> importAllList() {
-        int count = esProductService.importAll();
-        return CommonResult.success(count);
-    }
-
-    @Operation(summary = "根据id删除商品")
-    //变更类接口不再挂 GET：GET 语义下浏览器预取、代理缓存、以及 <img src> 之类的引用都能把它当读接口触发出去，
-    //而这条会真删 ES 文档。全仓前端无任何调用点（mall-app-web 只用 /esProduct/search），改 POST 不破坏现有页面
-    @RequestMapping(value = "/delete/{id}", method = RequestMethod.POST)
-    @ResponseBody
-    public CommonResult<Object> delete(@PathVariable Long id) {
-        esProductService.delete(id);
-        return CommonResult.success(null);
-    }
-
-    @Operation(summary = "根据id批量删除商品")
-    @RequestMapping(value = "/delete/batch", method = RequestMethod.POST)
-    @ResponseBody
-    public CommonResult<Object> delete(@RequestParam("ids") List<Long> ids) {
-        esProductService.delete(ids);
-        return CommonResult.success(null);
-    }
-
-    @Operation(summary = "根据id创建商品")
-    @RequestMapping(value = "/create/{id}", method = RequestMethod.POST)
-    @ResponseBody
-    public CommonResult<EsProduct> create(@PathVariable Long id) {
-        EsProduct esProduct = esProductService.create(id);
-        if (esProduct != null) {
-            return CommonResult.success(esProduct);
-        } else {
-            return CommonResult.failed();
-        }
-    }
 
     @Operation(summary = "简单搜索")
     @RequestMapping(value = "/search/simple", method = RequestMethod.GET)

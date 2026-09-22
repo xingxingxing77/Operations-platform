@@ -48,6 +48,12 @@ search:
   import:
     batch-size: 200 # 全量导入每批处理的商品数（不是属性 join 后的行数），改前是一次 SELECT 全表
 mall:
+  internal:
+    # 内部凭据守卫（D41）读的值，与 mall-portal/mall-admin 同名键、同一真值。刻意不给默认值 ⇒ 没配就起不来，
+    # 不会悄悄变成「凭据等于空串」。⚠️ 与那两个服务有一处不同：admin/portal 的真值由各自的 Nacos dataId 下发，
+    # 而 mall-search-dev.yaml 不在本次已授权的写入范围内 ⇒ 本机起 mall-search 要给 MALL_INTERNAL_TOKEN
+    # （环境变量或 -DMALL_INTERNAL_TOKEN=…），生产要么注入该 env、要么另外批准把同名键发布进 search 的 dataId。
+    token: ${MALL_INTERNAL_TOKEN}
   web:
     max-page-size: 100 #列表接口 pageSize 上界，由 mall-common 的 RequestParamGuardInterceptor 统一拦
     max-batch-ids: 200 #?ids= 批量操作单次条数上界

@@ -298,7 +298,7 @@
 - 干脆扩 `MallGatewayApplication` 的扫描范围到 `com.dev.mall.gateway`：动的是一条既有全局约定（B1 已实测过"扫不扫 common"决定 advice 是否生效），风险面比收益大。
 - ✅ 条件注解把语义写在类头上：**「按 HTTP 请求记日志的切面 / 按 MVC 拦截器做的入参守卫，只存在于 servlet 栈」**，一劳永逸且不需要下游知道。
 
-**代价与后续**：① 网关侧永远不会有这条切面/守卫（本来也不该有，它是 WebFlux），若将来要给网关做请求日志得走 `GlobalFilter` 另写一套；② **对靠 `@Import` 接入的 `mall-search`，条件注解是否被求值尚未实测** ⇒ 判据落在统一步验清单 `B4覆盖` 那一行（`GET :8081/esProduct/search/simple?pageSize=100000` → `code:404`），跑不出来就得换注册点；③ 🔴 **推翻一条 deferred 模式的隐含假设**：「`-am compile` 过 + 纯单测绿」= 安全 —— 实际上编译期**看不出扫描面问题**，所以 `mvn -o test` 43 全绿的那几批里藏着一条会让网关起不来的改动。**任何改 `mall-common` 的批次，收口至少要起一次网关**（已写进 `docs/operations/runbook.md` §3.2）。
+**代价与后续**：① 网关侧永远不会有这条切面/守卫（本来也不该有，它是 WebFlux），若将来要给网关做请求日志得走 `GlobalFilter` 另写一套；② **对靠 `@Import` 接入的 `mall-search`，条件注解是否被求值** —— ✅ 已实测：统一步验 `B4覆盖` 那条 `GET :8081/esProduct/search/simple?pageSize=100000` → `code:404` 成立，2026-09-22 第②步再往同一条 `@Import` 里加 `InternalAuthConfig.class` 也照常装配（守卫真回 401），不必换注册点；③ 🔴 **推翻一条 deferred 模式的隐含假设**：「`-am compile` 过 + 纯单测绿」= 安全 —— 实际上编译期**看不出扫描面问题**，所以 `mvn -o test` 43 全绿的那几批里藏着一条会让网关起不来的改动。**任何改 `mall-common` 的批次，收口至少要起一次网关**（已写进 `docs/operations/runbook.md` §3.2）。
 
 
 ---
@@ -322,6 +322,8 @@
 🔴 顺带纠正一条判据写法：**阳性对照本身要先证明它是活的**。第一次经网关的对照拿到 503，我差点据此写"网关路由不通"——真实原因是我那时已经把 portal 停了；重起 portal 才拿到 200。跑反证之前必须先看对照是否真的通过。
 
 **2026-09-22 14:1x 用户批复与四条落地边界**：① **批准发布** `MALL_INTERNAL_TOKEN` 到 Nacos，理由「属于内部服务间凭据，与 D22 的 7 组业务配置同级」⇒ 这一枚不再逐次请示，但仍走 D22 四条硬条件；② 用户同时**确认 T-45 的修复必须保留**（`status=2` 才可退款是资损底线），除非业务方书面确认"确认退货即退款"是风控策略（如极速退款），否则不得回退，真要回退必须同步加"退货物流单号校验 + 签收回调"双保险；③ 三条 Checklist 在本机**不成立、已如实登记**：没有 prod namespace 可发（本机只有 public 下 6 个 `mall-*-dev.yaml`）、Nacos OSS 版没有内置配置加密/ KMS（见 `docs/decisions.md:243` 的实测）、「大规模 401 时降级为无鉴权 + 告警」这一条**与 D41 的 fail-loud 直接冲突**⇒ 默认不加该开关，等价做法是"改回正确值 + 重启 + 期间保持 401 并告警"，要真加必须显式、默认关闭、启动期 WARN 且带审计，需用户单独确认；④ 🔴 **轮换语义与 ③ 那把 jwt 密钥相反**：拦截器在构造期取到的 token 不是 `@RefreshScope` 对象 ⇒ **改 Nacos 里的值不生效，必须重启两侧服务**，否则 admin 会带着旧值全线 401。这条与「改密钥不会话不失效」正好是一对反例，做 runbook 时别照搬。
+
+**2026-09-22 17:2x 用户选定口径 A（挪前缀，不给守卫加第二条 pattern），17:3x search 侧已接上**：`MallSearchApplication` 的`@Import` 加上 `InternalAuthConfig.class`，四个 ES 写端点从 `/esProduct/*` 整体挪进新的 `EsProductInternalController`（类级前缀 `/internal/esProduct`）⇒ 与 portal 的 `/internal/returnApply/**` 共用 `PATH_PATTERN = "/internal/**"` 这一条**结构性规则**，覆盖面不靠逐端点登记（"新增内部接口只往 `/internal/` 放"这条注释的语义边界没有被扩大）。路径契约由 `EsProductInternalGuardTest` 3 条钉住（反射读注解，改回旧前缀当场 1 红 —— 阳性对照做过）。🔴 **一处与 admin/portal 不同，运维必须知道**：那两个服务的真值由各自 dataId 下发，而 `mall-search-dev.yaml` 不在已授权的 Nacos 写入范围内 ⇒ **本机起 mall-search 必须给 `MALL_INTERNAL_TOKEN`**（env 或 `-D`），不给即 `Application run failed: Could not resolve placeholder 'MALL_INTERNAL_TOKEN'`（实测，fail-loud 与另两个服务同形）。要让 search 也"零 env 起得来"，需另外批准把同名键发布进 search 的 dataId。调用面复核：`mall-admin/src/main` 与两个前端仓 `src` 对`importAll`/`esProduct/delete`/`esProduct/create` 全 **0 命中**（前端只用 `/esProduct/search*`），网关白名单也只放行`/mall-search/esProduct/search/**` ⇒ 挪路径不破坏现有调用方。
 
 **待决（依赖）**：被拒计数目前只有 WARN 日志；要做成 Micrometer 计数器需把 `io.micrometer:micrometer-core` 以 `provided` 加进 `mall-common`（新依赖，未擅自加；本仓 `management.endpoints.web.exposure.include` 已有 `metrics`，加完即可在 `/actuator/metrics` 看）。
 
@@ -362,7 +364,7 @@
 | ES 与 DB 的同步链路 | 未做（**属功能范围决定，不是缺陷修复能顺手带的**） | mall-admin 完全不通知 mall-search（`grep "esProduct\|importAll\|mall-search" mall-admin/src/main/java` → 0 命中）。三档口径待用户选：(a) 现状手工 `importAll`；(b) 写操作后同步单条 `create/delete`（**Feign 走直连不经网关** ⇒ 被调方要先有鉴权形态，否则把敞口从"直连端口"扩成"服务间调用"）；(c) MQ 事件。见 `error/…B5后…` §4 |
 | 匿名上传的运行时生效 | ✅ **仓库侧与运行时都已生效**（2026-09-21 统一步验实测） | 🔴 **旧稿那句「生效副本在 Nacos，需批准同步」是错的**：四个 dataId 只读核对 + `docker exec mall-nacos grep -ro 'minio/upload' /home/nacos/data/` → **0 命中** ⇒ 仓库 `mall-gateway/application.yml` 的 `secure.ignore.urls` 就是运行时白名单的**唯一真值**（注释已按实测改写，`application.yml:88-93`）。行为读数：匿名 `POST :8201/mall-admin/minio/upload` → `HTTP 200 + code:401 暂未登录`，阳性对照 = 同网关的匿名白名单路由 `seckill/sessions` 仍 `code:200`。取证 `logs/2026-09-21-统一步验-环境与B4.md:75-79` |
 | 热搜词黑名单**内容** | 接缝已留，词表为空 | `search.hotword.blocklist` 默认 `''`，只有形态过滤在跑；敏感词表要业务给 |
-| 直连 `:8081` 的**写侧**形态 | 未实测 | 读侧 2026-09-20 已实测可通（§6.5 那次杂散写入的成因）。`importAll`/`delete` 是否匿名可达取决于 OS 入站规则（B2 的 Q-04 证明这台机器是**按端口逐个配**的），随 T-13 一起定并实测 |
+| 直连 `:8081` 的**写侧**形态 | ✅ **已修并实测**（2026-09-22 第②步，见 D41） | 改前读侧通、写侧匿名真删得动（`T-32附带`）；改后四个写端点在 `/internal/esProduct` 下由内部凭据守卫覆盖：无凭据**真 HTTP 401**、错值 401、对值进到业务层、老路径直连四条真 404、经网关带对凭据仍 `code:401 暂未登录`。🔴 OS 入站规则仍按端口逐个配（B2 的 Q-04），**"挡得住外部"不是结论**，本步收的是"就算连上了也要凭据" |
 | 未知异常的统一兜底（`T-40` 后半） | 有意不做（D37） | catch-all 会把 404/405/400 接成 `HTTP 200 + code:500`，直接推翻 B1 已实测的「门控关掉时 `paySuccess` 返回 HTTP 404」。要收得**逐类登记**且先定「4xx 是否保留 HTTP 语义」，属对外契约决定 ⇒ 交用户（`error/…B6后…` §4） |
 | 凭据字段级脱敏（`@SensitiveField`） | 未做 | 现在是 `WebLogSanitizer` 的穷举表 + 子串表，**新增字段名会漏网**。长期正确形状是注解或「凭据只进专用 DTO」 |
 | `mall-search` 的请求日志 | 无（现状，非本轮引入） | 它只扫 `com.dev.mall.search` ⇒ `WebLogAspect` 从未在该服务实例化。开 = `@Import` 切面配置（要先确认截断阈值够用、logstash appender 分支是否要一起开）；不开 = 至少把「搜索侧无日志」写成运维事实 ⇒ 交用户 |

@@ -3,21 +3,21 @@
 > 状态：**检索与高亮已实测（2026-09-20 17:0x，队列 Q3）**；**热搜词与防刷已实测（2026-09-20 18:2x，队列 Q3b）**，见第 6 节。
 > 包路径 `com.dev.mall.search`；服务端口 **8081**，网关前缀 `/mall-search/**`（`mall-gateway/src/main/resources/application.yml:38-43`，`StripPrefix=1`）。
 
-## 1. 接口清单（实况，`controller/EsProductController.java` 类级映射 `/esProduct` 见 `:28`）
+## 1. 接口清单（实况：读侧在 `controller/EsProductController.java`，类级 `/esProduct` `:32`；🔴 写侧自 2026-09-22 起在 `controller/EsProductInternalController.java`，类级 `/internal/esProduct` `:34`）
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |------|------|------|------|
-| POST | `/mall-search/esProduct/importAll` | 需登录 | MySQL → ES 全量重导，返回导入条数（`:37`）。**B5 起按主键游标分批**，批大小 `search.import.batch-size`（默认 200），见 §7 |
-| POST | `/mall-search/esProduct/delete/{id}` | 需登录 | 按 id 删文档（`:45`）。**改前是 GET**，2026-09-21 BUG-B5 改 POST，见 §7 |
-| POST | `/mall-search/esProduct/delete/batch` | 需登录 | 批量删（`:53`） |
-| POST | `/mall-search/esProduct/create/{id}` | 需登录 | 单商品重建索引（`:61`） |
-| GET | `/mall-search/esProduct/search/simple` | 匿名 | `keyword` + 分页（`:73`），走 repository 派生查询，**无高亮**、**不计热搜** |
-| GET | `/mall-search/esProduct/search` | 匿名 | 综合搜索/筛选/排序（`:84`），**带 `highlightName`**，并在此记热搜 |
-| GET | `/mall-search/esProduct/search/hotwords` | 匿名 | 热搜词列表（`:101`），入参 `size` 默认 10，见第 6 节 |
-| GET | `/mall-search/esProduct/recommend/{id}` | 匿名 | 按商品 id 推荐（`:119`） |
-| GET | `/mall-search/esProduct/search/relate` | 匿名 | 聚合品牌/分类/属性（`:129`） |
+| POST | `/mall-search/internal/esProduct/importAll` | **内部凭据**（经网关还要后台登录态） | MySQL → ES 全量重导，返回导入条数（`EsProductInternalController.java:40`）。**B5 起按主键游标分批**，批大小 `search.import.batch-size`（默认 200），见 §7 |
+| POST | `/mall-search/internal/esProduct/delete/{id}` | 同上 | 按 id 删文档（`:49`）。改前是 GET，2026-09-21 BUG-B5 改 POST；2026-09-22 第②步挪进 `/internal/` 前缀 |
+| POST | `/mall-search/internal/esProduct/delete/batch` | 同上 | 批量删（`:57`），条数上界 `mall.web.max-batch-ids`=200 |
+| POST | `/mall-search/internal/esProduct/create/{id}` | 同上 | 单商品重建索引（`:65`） |
+| GET | `/mall-search/esProduct/search/simple` | 匿名 | `keyword` + 分页（`:41`），走 repository 派生查询，**无高亮**、**不计热搜** |
+| GET | `/mall-search/esProduct/search` | 匿名 | 综合搜索/筛选/排序（`:52`），**带 `highlightName`**，并在此记热搜 |
+| GET | `/mall-search/esProduct/search/hotwords` | 匿名 | 热搜词列表（`:69`），入参 `size` 默认 10，见第 6 节 |
+| GET | `/mall-search/esProduct/recommend/{id}` | 匿名 | 按商品 id 推荐（`:87`） |
+| GET | `/mall-search/esProduct/search/relate` | 匿名 | 聚合品牌/分类/属性（`:97`） |
 
-匿名边界以配置为准：白名单只有 `/mall-search/esProduct/search/**` 与 `/mall-search/esProduct/recommend/**`（`application.yml:74-75`），其余 `/mall-search/**` 由兜底登录校验拦住（`SaTokenConfig.java:66`，`StpUtil.checkLogin()` ⇒ 要的是**后台态**，会员 token 也过不了）。⚠️ 这道校验在网关侧，**mall-search 自己不鉴权**（pom 无 sa-token）→ 绕过网关直连 `:8081` 的形态见 §7 末与 `error/2026-09-21-BUG-B5后-ES同步与直连鉴权面.md`。
+匿名边界以配置为准：白名单只有 `/mall-search/esProduct/search/**` 与 `/mall-search/esProduct/recommend/**`（`application.yml:74-75`），其余 `/mall-search/**` 由兜底登录校验拦住（`SaTokenConfig.java:66`，`StpUtil.checkLogin()` ⇒ 要的是**后台态**，会员 token 也过不了）。⚠️ 这道校验在网关侧；**服务侧自 2026-09-22 第②步起也有鉴权了，但只覆盖 `/internal/**`**（`MallSearchApplication` 上 `@Import(InternalAuthConfig.class)`，真值键 `mall.internal.token`）⇒ 四个写端点因挂在 `/internal/esProduct` 下而要内部凭据，读端点仍在 `/esProduct` 前缀下保持匿名可直连。绕过网关直连 `:8081` 的实测形态见本节末「写侧覆盖面」与 §7 末、`error/2026-09-21-BUG-B5后-ES同步与直连鉴权面.md`。
 
 > ✅ **Q3b 的命名约束已按第一条出路落地**：热搜读接口叫 `GET /esProduct/search/hotwords`，落在既有白名单 `/mall-search/esProduct/search/**` 的形状内 → **零网关改动**，匿名实测 `code:200`（不是 `code:401`，判据见第 6 节）。若当初命名成 `/esProduct/hotwords` 就会命中兜底登录校验。
 
@@ -52,7 +52,7 @@ GET /mall-search/esProduct/search?keyword=小米旗舰&pageSize=3
 - 索引 `pms`，ES 服务端 **8.12.0**（镜像 `mall-es-ik:8.12.0`，`curl localhost:9200` → `lucene 9.9.1`），`analysis-ik` 已装（`docker exec mall-es ls plugins/analysis-ik` → `elasticsearch-analysis-ik-8.12.0.jar`）。
 - 三个可检索字段 `name`/`subTitle`/`keywords` 的 mapping 实测为 `{'type':'text','analyzer':'ik_max_word','search_analyzer':'ik_smart'}`（`GET /pms/_mapping/field/name,subTitle,keywords`），来源是实体注解 `domain/EsProduct.java:31,33,35`。
 - 检索侧确实走 `ik_smart` 的**行为证据**：同一查询串 `小米旗舰手机壳`，钉 `analyzer=ik_max_word` 得 9 命中，不钉（走 mapping 默认）得 7 命中 → 生效的分析器不是 `ik_max_word`。
-- **`search_analyzer` 只在重建索引时才落地**：mapping 属性不会因改注解而更新到已存在的索引上，必须先 `DELETE /pms` 再 `POST /esProduct/importAll`（代价与判据见 `docs/decisions.md` **D26**）。
+- **`search_analyzer` 只在重建索引时才落地**：mapping 属性不会因改注解而更新到已存在的索引上，必须先 `DELETE /pms` 再 `POST :8081/internal/esProduct/importAll`（2026-09-22 第②步起写端点带 `/internal/` 前缀且要内部凭据）（代价与判据见 `docs/decisions.md` **D26**）。
 - 索引数据口径：`importAll` 走 `EsProductDao.xml:41` 的 `where delete_status = 0 and publish_status = 1` → MySQL 实测 `total=38 / published=20` → 索引里是 **20 个商品**（`GET /pms/_count` 与 `match_all` 都得 20）。⚠️ 别看 `GET /_cat/indices` 的 `docs.count=110` 就以为有 110 个商品 —— 那是 **Lucene 文档数**，`attrValueList` 是 `nested`，实测 = 20 父 + **90 个 nested 子文档**（nested 聚合 `value_count` = 90）。重导前后 `docs.count` 与 `store.size` 完全一致 → 索引内容未变（细节见 `docs/decisions.md` **D26**）。
 
 ## 4. 高亮实现约束（非显而易见）
@@ -158,4 +158,22 @@ spike 三件套（五步跑绿才动业务代码，命令与断言在 `logs/2026
 3. **热搜配额是 per-(clientIp) 一个窗口 20 个「不同的词」**（`max-words-per-window`），跑防刷判据时**先清 `mall-dev:search:hotword:dedup:quota:<ip>` 再测形态过滤**，否则「词被拒」是配额假阴性（本轮第一次就踩了这个）。
 
 - **走网关**：`/mall-search/**` 除 `search/**`、`recommend/**` 外都要求**后台登录态**（`SaTokenConfig.java:66`），会员 token 也不行 ⇒ 任务单的「接口无鉴权」**不成立**。
-- **绕过网关**：mall-search 自身不做任何鉴权。2026-09-20 那次杂散写入已经实测过**直连 `127.0.0.1:8081` 可读**（`score=2` 的成因，见 §6.5），但**写侧（`importAll`/`delete`）从未实测**。入站规则是按端口逐个配的（B2 的 Q-04：admin `0.0.0.0:8080` 在听、portal 被防火墙挡住），所以 8081 对外是否可达属未知 ⇒ 统一步验必测项，处置随 T-13 一起定。
+- **绕过网关**：mall-search 自身不做任何鉴权。2026-09-20 那次杂散写入已经实测过**直连 `127.0.0.1:8081` 可读**（`score=2` 的成因，见 §6.5），写侧则已在 2026-09-21 统一步验实测出**当时确实敞着**（匿名 `POST /esProduct/delete/26` → `code:200` 且 `_doc/26` 回 `found:false`，真删）。🔴 **2026-09-22 第②步收掉了这个敞口**（口径由用户选定：挪前缀，不给守卫加第二条 pattern），五条读数见本节末。入站规则仍按端口逐个配（B2 的 Q-04：admin `0.0.0.0:8080` 在听、portal 被防火墙挡住）⇒ **"外部连不上"不是结论**，本步收的是"就算连上了也要凭据"。
+
+### 写侧覆盖面（2026-09-22 第②步收口，直连 `:8081` 真实读数）
+
+| 判据 | 读数 |
+|---|---|
+| 正向：带凭据 `POST :8081/internal/esProduct/create/26` | `HTTP 200` + `code:200` 且回整篇文档（`productSn":"6946605"`）⇒ **进到业务层**，守卫没误伤 |
+| 反向①：同一条不带凭据 | **真 HTTP 401** `{"code":401,"message":"缺少内部凭据"}` |
+| 反向②：同一条带错凭据 | **真 HTTP 401** `{"code":401,"message":"内部凭据无效"}`（响应不回显凭据值） |
+| 🔴 阳性对照（读侧不该被护） | `GET :8081/esProduct/search/simple?keyword=小米` → `HTTP 200 + code:200 total=6` ⇒ 上面的 401/404 不是「服务连不上」 |
+| 老路径已消失 | `POST :8081/esProduct/{importAll,delete/26,delete/batch,create/26}` 四条全 **真 HTTP 404**（Boot 原生 error body，非 `CommonResult` —— 该服务不扫 `com.dev.mall`） |
+| 同形状正向对照（新前缀确实存在） | `POST :8081/internal/esProduct/delete/batch?ids=990001`（不存在的 id）→ `code:200`，`GET /pms/_count` 前后都是 **20** ⇒ 没顺手删掉真数据 |
+| 纵深：经网关 `:8201/mall-search/internal/esProduct/create/26` | 不带用户 token 与**带对内部凭据**两种都是 `code:401 暂未登录或token已经过期` ⇒ 内部凭据不能替代登录态；这两次没让服务侧计数上涨（下一条），两条互印 |
+| 指标 | `GET :8081/actuator/metrics/internal.auth.fail` → `COUNT=2.0`，`availableTags` 只有 `reason: [missing-header, token-mismatch]`（凭据值不进 tag） |
+| 🔴 fail-loud（逐服务必验） | 不给 `MALL_INTERNAL_TOKEN` 起 mall-search → `Application run failed` + `Could not resolve placeholder 'MALL_INTERNAL_TOKEN'`，`mvn exit=1` ⇒ 与 admin/portal 同形，不会悄悄变成「凭据等于空串」 |
+
+⚠️ **一处与 admin/portal 的运维差异**：那两个服务的凭据真值由 `mall-{admin,portal}-dev.yaml` 下发（零 env 起得来），而 `mall-search-dev.yaml` 不在已授权的 Nacos 写入范围内 ⇒ **起 mall-search 必须显式给 `MALL_INTERNAL_TOKEN`**（见 `docs/operations/runbook.md` §1 与 `decisions.md` D41）。
+
+取证：`logs/2026-09-22-Q10后第2步-search写侧内部凭据守卫.md`；路径契约回归网见 `docs/testing.md` §22。

@@ -7,7 +7,7 @@
 
 | 层 | 命令 | 依赖 | 现状 |
 |----|------|------|------|
-| 纯单测（默认） | `mvn -o test` | 无 | **69 条**全绿（`mall-common` 27 + `mall-admin` 2 + `mall-search` 10 + `mall-portal` **30**；2026-09-22 16:16:33 实测，Q10 轮新增 `AuthCodeRateLimitTest` 5 条，见 §21）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
+| 纯单测（默认） | `mvn -o test` | 无 | **72 条**全绿（`mall-common` 27 + `mall-admin` 2 + `mall-search` **13** + `mall-portal` 30；2026-09-22 17:33:42 实测，第②步新增 `EsProductInternalGuardTest` 3 条，见 §22）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
 | 集成测试 | `mvn -o -pl mall-portal -am -Dtest=<类名> -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false test` | Docker + 本地镜像 | **网内 39 条 / 八类合跑 43/43**（2026-09-22 05:51:20~05:52:46）：Q5-a 10 + Q5-b 5 + Q5-c 8 + **Q5-d/g/i 12** + Q5-h 4，另有 `ContainerSmokeIT` 4。🔴 **合跑必须给 forked JVM 限内存**（命令见 §18 末），否则跑到最后一类会崩且**表现为读数少一类而不是失败** |
 
 ⚠️ 两个命令细节，漏了会白跑一轮：
@@ -400,3 +400,30 @@ B3 把 `ensureStock` 改成与它同口径之后，这条兜底一直没有自�
 
 🔴 **本轮同时更正一条写在 `docs/architecture.md:37` 的判据姿势**：作废路径会把 `verifyFail` 键**删掉**，所以「键还在不在」这一面对⑤是**反向**的（读不到才算生效）；本轮把运行态证据面改成**码键存在性 + portal 日志 `验证码连续校验失败 5 次，已作废` 两条一起看**，并**先跑"错 1~4 次码键必须仍在"这一档当阳性对照**（`.qoder-tmp/q10_j3.py`，读数 §2）。
 ⚠️ **没进网的部分照实列**：`incrAuthCodeCounter` 的 `expire` 补偿分支（要真 Redis）、真实 Redis 下 `incr` 与 `del` 的时序、以及 XFF 那条"换桶"问题 —— 后者本轮已用真请求判成**空操作**（限频键里无 IP 维度，`docs/security-review.md` T-26 行）。
+
+## 22. 第②步：ES 写侧的路径契约进网（2026-09-22 17:2x~17:4x，`mall-search` 10 → **13 条**，门禁 69 → **72**）
+
+四个会改 ES 索引的端点从 `/esProduct/*` 挪进 `EsProductInternalController`（类级 `/internal/esProduct`）之后，
+「写侧到底在不在守卫覆盖面内」这件事必须有人钉住 —— 守卫只认路径前缀，把某个写方法挪回 `/esProduct` 下是**编译期与单测都看不出**的回归。
+
+| # | 断言 | 为什么这条形状才算数 |
+|---|---|---|
+| ① | `InternalAuthInterceptor.PATH_PATTERN` 恰为 `/internal/**` | 改这一行等于扩大守卫语义（该类注释写着「新增内部接口只往 `/internal/` 放」），必须显式红 |
+| ② | **反射读注解**得出 mall-search 全部写端点（POST/PUT/DELETE/缺省 `method`），逐个必须匹配 `PATH_PATTERN`，且写端点数恰为 4 | 手写死路径字符串的断言改了注解也不会红 ⇒ 从 `@RequestMapping` 的类级 + 方法级值拼出真实路径 |
+| ③ | 读端点必须**不**匹配 `PATH_PATTERN` | 反向钉：把 `/search/simple` 之类挪进 `/internal/` 会让免登录检索变成要内部凭据，前端直接挂 |
+
+🔴 **阳性对照做过（自测不自绿）**：把 `EsProductInternalController` 的类级前缀临时改回 `/esProduct` 后重跑，`②` 当场红并列出四条
+（`EsProductInternalController#delete -> /esProduct/delete/batch` 等），改回即 3/3 绿。⚠️ 这一趟第一次跑**没红** ——
+`mvn -o -pl mall-search test` 的增量编译没识别到源文件改动（class 的 mtime 还是改前的），加 `clean` 重跑才拿到真读数。
+
+### 22.1 补账：门禁 55→58→64 两跳此前只在 `logs/` 里，本表把来源钉全（第①步查出的文档缺口）
+
+| 跳 | 新增测试类 | 落在哪个模块 | 出处 |
+|---|---|---|---|
+| 50 → 55 | `InternalAuthInterceptorTest`（守卫 5 条） | `mall-common` 19 → 24 | §20（Q9-b） |
+| 55 → 58 | `RefundStatusGateTest`（`T-45` 状态门 3 条） | `mall-portal` 19 → **22** | `logs/2026-09-22-Q9d后台按钮与T45状态门修正.md` |
+| 58 → 64 | `RefundIdempotencyGateTest`（`T-47` 3 条）+ `InternalAuthInterceptorTest` 指标 3 条 | `mall-portal` 22 → **25**、`mall-common` 24 → **27** | `logs/2026-09-22-OPS1判据核查查出T47与指标落地.md` |
+| 64 → 69 | `AuthCodeRateLimitTest`（防刷判定 5 条） | `mall-portal` 25 → **30** | §21（Q10） |
+| 69 → **72** | `EsProductInternalGuardTest` 3 条 | `mall-search` 10 → **13** | 本节 |
+
+⚠️ 计数逐模块核对过（27/2/13/30），不是只加总数：`mall-common` 的 3 条指标用例与守卫 5 条同在 `InternalAuthInterceptorTest`（现 8 条 `@Test`）。

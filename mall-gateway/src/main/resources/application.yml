@@ -71,7 +71,9 @@ secure:
       - "/webjars/**"
       - "/actuator/**" #Boot Admin 需匿名采集各服务 actuator；配套把下面 env/configprops 的 show-values 关掉
       - "/mall-auth/**"
-      - "/mall-search/esProduct/search/**" #只放行只读检索，importAll/create/delete 等写接口需登录
+      - "/mall-search/esProduct/search/**" #只放行只读检索。写侧自 2026-09-22 起挂 /internal/esProduct 前缀：
+                                           #   经网关要先过后台登录态（SaTokenConfig 的 /mall-search/** 兜底），
+                                           #   直连 mall-search 要带 X-Mall-Internal-Token（该服务的内部凭据守卫）
       - "/mall-search/esProduct/recommend/**"
       - "/mall-portal/sso/login"
       - "/mall-portal/sso/register"
