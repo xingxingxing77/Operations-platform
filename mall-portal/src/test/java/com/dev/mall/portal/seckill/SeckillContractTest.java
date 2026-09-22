@@ -1,6 +1,8 @@
 package com.dev.mall.portal.seckill;
 
 import com.dev.mall.portal.seckill.dto.SeckillGoods;
+import com.dev.mall.portal.seckill.dto.SeckillGrabResult;
+import com.dev.mall.portal.seckill.dto.SeckillPassResult;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -93,6 +95,35 @@ class SeckillContractTest {
         // 退化配置（end == start）走原路径，不回退一天
         SeckillWindow degenerate = window("00:00:00", "00:00:00");
         assertTrue(degenerate.startAt(at(0, 0)).toLocalTime().getHour() == 0);
+    }
+
+    /**
+     * 通行证语义的收口（缺陷 {@code T-21}：pass 值从未被校验，处置是「取消回显值」而不是补校验）。
+     * 🔴 这条防的是**回潮**：只要有人把 {@code pass} 类字段加回 {@link SeckillPassResult}，
+     * 服务端就又在外发一个「客户端拿去才能用」的凭据，而 Lua 侧只做 {@code EXISTS + GETDEL}、根本不校验它 ——
+     * 那等于把一次性资格降级成可转发、可留存的令牌。所以钉的是「响应 DTO 里不存在凭据形态的字段」。
+     * 阳性对照用 {@link SeckillGrabResult}：它的 {@code orderId}/{@code orderSn} 是真要回显给前端的业务字段，
+     * 同一套反射取字段必须能看到它们 —— 否则这条判据只是「过滤器写错导致的恒绿」。
+     */
+    @Test
+    void passResultCarriesNoCredentialToForward() {
+        var passFields = declaredNonSyntheticFields(SeckillPassResult.class);
+        assertEquals(java.util.Set.of("expireSeconds", "message"), passFields,
+                "通行证结果只回显倒计时与文案，T-21 的处置就是「取消回显值」");
+        assertTrue(passFields.stream().noneMatch(n -> n.toLowerCase().matches(".*(pass|token|ticket|secret|credential).*")),
+                "不能出现凭据形态的字段名，实测字段=" + passFields);
+
+        var grabFields = declaredNonSyntheticFields(SeckillGrabResult.class);
+        assertTrue(grabFields.containsAll(java.util.Set.of("orderId", "orderSn")),
+                "阳性对照：抢购结果确实在回显订单号，说明上面那条反射判据不是恒真");
+    }
+
+    /** 去掉编译期/插桩期注入的字段（{@code $jacocoData}、内部类的 {@code this$0}），只留业务声明字段 */
+    private java.util.Set<String> declaredNonSyntheticFields(Class<?> type) {
+        return java.util.Arrays.stream(type.getDeclaredFields())
+                .map(java.lang.reflect.Field::getName)
+                .filter(n -> !n.startsWith("$") && !n.startsWith("this$"))
+                .collect(java.util.stream.Collectors.toSet());
     }
 
     private SeckillWindow window(String startHms, String endHms) {

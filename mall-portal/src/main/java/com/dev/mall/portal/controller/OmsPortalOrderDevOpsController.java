@@ -39,7 +39,7 @@ public class OmsPortalOrderDevOpsController {
     @RequestMapping(value = "/cancelTimeOutOrder", method = RequestMethod.POST)
     @ResponseBody
     public CommonResult cancelTimeOutOrder() {
-        portalOrderService.cancelTimeOutOrder();
-        return CommonResult.success(null);
+        Integer count = portalOrderService.cancelTimeOutOrder();
+        return CommonResult.success(count, "已取消超时订单 " + count + " 单");
     }
 }

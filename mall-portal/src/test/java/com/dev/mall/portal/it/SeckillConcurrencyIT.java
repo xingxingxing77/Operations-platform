@@ -3,6 +3,7 @@ package com.dev.mall.portal.it;
 import com.dev.mall.portal.seckill.SeckillCancelMessage;
 import com.dev.mall.portal.seckill.SeckillKeys;
 import com.dev.mall.portal.seckill.SeckillProperties;
+import com.dev.mall.portal.seckill.SeckillQuotaCas;
 import com.dev.mall.portal.seckill.SeckillSessionService;
 import com.dev.mall.portal.seckill.SeckillTradeService;
 import com.dev.mall.portal.seckill.dto.SeckillGrabResult;
@@ -91,6 +92,8 @@ class SeckillConcurrencyIT {
     private SeckillKeys seckillKeys;
     @Autowired
     private SeckillProperties properties;
+    @Autowired
+    private SeckillQuotaCas quotaCas;
     @Autowired
     private StringRedisTemplate redisTemplate;
     @Autowired
@@ -305,6 +308,97 @@ class SeckillConcurrencyIT {
         assertThat(sessionService.readStock(stockKey)).isEqualTo(FLASH_COUNT);
         Long ttl = redisTemplate.getExpire(stockKey, TimeUnit.SECONDS);
         assertThat(ttl).isNotNull().isGreaterThan(Duration.ofMinutes(1).getSeconds());
+    }
+
+    /**
+     * 缺陷 {@code T-17} 的后半（改后读数「有 1 件占用的商品重建余量 100 → 99」）：键缺失时 {@code ensureStock} 写的是
+     * 「场次量 − 未取消已占用」，不是裸总量。现网此前只有「无占用 ⇒ 余量 = 场次量」这一格（{@code preheatReentrant}），
+     * 所以把 {@code correctRemaining} 改回裸 {@code flashPromotionCount} 当时不会有人红 —— 那正是跨零点键过期后还原成超卖额度的通路。
+     * 两个方向在同一条里：{@code cancelled=0} 算占用、{@code cancelled=1} 不算（与 {@code countOccupied} 同一口径）。
+     */
+    @Test
+    @DisplayName("键缺失的重建口径：场次量减去未取消的已占用；已取消单不算占用（T-17 的后半）")
+    void rebuildAfterKeyLossSubtractsUncancelledOccupancy() throws Exception {
+        var goods = sessionService.goods(SECKILL_GOODS_ID);
+        var window = sessionService.window(SESSION_ID);
+        String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
+
+        redisTemplate.delete(stockKey);
+        assertThat(sessionService.ensureStock(goods, window))
+                .as("阳性对照：一件都没占用时就是场次量").isEqualTo(FLASH_COUNT);
+
+        for (int cancelled : new int[]{0, 1}) {
+            exec("DELETE FROM oms_seckill_purchase WHERE session_id = " + SESSION_ID);
+            exec("INSERT INTO oms_seckill_purchase (member_id, session_id, product_id, product_sku_id,"
+                    + " order_id, order_sn, quantity, idempotency_key, cancelled, create_time)"
+                    + " VALUES (" + MEMBER_A + ", " + SESSION_ID + ", " + PRODUCT_ID + ", " + SKU_ID + ","
+                    + " 99060" + cancelled + ", 'IT-SN-006" + cancelled + "', 1, 'it-rebuild-" + cancelled + "',"
+                    + " " + cancelled + ", NOW())");
+            redisTemplate.delete(stockKey);
+            int expected = cancelled == 0 ? FLASH_COUNT - 1 : FLASH_COUNT;
+            assertThat(sessionService.ensureStock(goods, window))
+                    .as("cancelled=" + cancelled + " 的占用应当" + (cancelled == 0 ? "算" : "不算") + "额度")
+                    .isEqualTo(expected);
+            assertThat(redisTemplate.opsForValue().get(stockKey))
+                    .as("返回值与键必须一致，不能只算不写").isEqualTo(String.valueOf(expected));
+        }
+    }
+
+    /**
+     * 缺陷 {@code T-23} 的后半：脏值曾让 {@code readStock} 的 {@code Integer.parseInt} 直接抛 ⇒ 会场页整页 HTTP 500
+     * （不是业务失败，是 500）。改后「返回 null 交给 ensureStock 按 DB 差值校准」。这一格现网完全没测过 ——
+     * M0 的脏值是 {@code 9999}（可解析、只超上界），走的是钳位分支不是「不可解析」分支，替不了它。
+     */
+    @Test
+    @DisplayName("余量键被写成不可解析的脏值：读侧不抛、写侧按 DB 差值重建并带回 TTL（T-23 后半）")
+    void unparseableStockValueIsCalibratedNotThrown() throws Exception {
+        var goods = sessionService.goods(SECKILL_GOODS_ID);
+        var window = sessionService.window(SESSION_ID);
+        String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
+        exec("INSERT INTO oms_seckill_purchase (member_id, session_id, product_id, product_sku_id,"
+                + " order_id, order_sn, quantity, idempotency_key, cancelled, create_time)"
+                + " VALUES (" + MEMBER_A + ", " + SESSION_ID + ", " + PRODUCT_ID + ", " + SKU_ID + ","
+                + " 990690, 'IT-SN-00690', 1, 'it-dirty-1', 0, NOW())");
+
+        redisTemplate.opsForValue().set(stockKey, "not-a-number", Duration.ofMinutes(5));
+        assertThat(sessionService.readStock(stockKey)).as("脏值必须读成 null，不能抛 NumberFormatException").isNull();
+
+        assertThat(sessionService.ensureStock(goods, window))
+                .as("不可解析时按「场次量 − 未取消已占用」重建，而不是裸总量").isEqualTo(FLASH_COUNT - 1);
+        assertThat(sessionService.readStock(stockKey)).as("键要被重写成可解析值").isEqualTo(FLASH_COUNT - 1);
+        assertThat(redisTemplate.getExpire(stockKey, TimeUnit.SECONDS))
+                .as("重建必须带 TTL，否则成一个永不过期的额度键").isGreaterThan(Duration.ofMinutes(1).getSeconds());
+
+        redisTemplate.opsForValue().set(stockKey, "7");
+        assertThat(sessionService.readStock(stockKey)).as("阳性对照：同一条读键语句在合法值上返回数字").isEqualTo(7);
+    }
+
+    /**
+     * 缺陷 {@code T-23} 的 Lua 那一半（脚本注释：「脏值不参与任何算术，两个方向都把键留给 ensureStock/reconcile 重建，
+     * 绝不裸加裸减」）。不钉这一条，将来把 {@code tonumber} 判空「优化」掉就会在脏值上 {@code attempt to compare nil}
+     * 报错，或在脏值上裸 {@code DECR} 出一个更大的脏值。
+     */
+    @Test
+    @DisplayName("额度 CAS 遇脏值：扣减方向报「不足」且原值一字不动；合法值同句照旧扣减（T-23 Lua 判空）")
+    void casLeavesDirtyValueAloneAndStillWorksOnCleanValue() {
+        String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
+        String passKey = seckillKeys.pass(SESSION_ID, PRODUCT_ID, MEMBER_A);
+        String boughtKey = seckillKeys.bought(SESSION_ID, PRODUCT_ID);
+        redisTemplate.opsForValue().set(stockKey, "not-a-number", Duration.ofMinutes(5));
+        redisTemplate.opsForValue().set(passKey, "1", Duration.ofMinutes(5));
+        redisTemplate.delete(boughtKey);
+
+        long dirty = quotaCas.grab(redisTemplate, stockKey, passKey, boughtKey, 1, String.valueOf(MEMBER_A),
+                FLASH_LIMIT, FLASH_COUNT, Duration.ofMinutes(5).getSeconds());
+        assertThat(dirty).isEqualTo(SeckillQuotaCas.NO_STOCK);
+        assertThat(redisTemplate.opsForValue().get(stockKey)).as("不参与算术也不覆写").isEqualTo("not-a-number");
+
+        redisTemplate.opsForValue().set(stockKey, String.valueOf(FLASH_COUNT), Duration.ofMinutes(5));
+        redisTemplate.opsForValue().set(passKey, "1", Duration.ofMinutes(5));
+        long clean = quotaCas.grab(redisTemplate, stockKey, passKey, boughtKey, 1, String.valueOf(MEMBER_A),
+                FLASH_LIMIT, FLASH_COUNT, Duration.ofMinutes(5).getSeconds());
+        assertThat(clean).as("阳性对照：同一句 CAS 在合法值上照常扣减").isEqualTo(SeckillQuotaCas.OK);
+        assertThat(redisTemplate.opsForValue().get(stockKey)).isEqualTo(String.valueOf(FLASH_COUNT - 1));
     }
 
     // ────────── Q5-g：服务级真并发 A / B / E —— 走 MockMvc 分发（Q5-e 的「直调 Service + RequestContextHolder」已被证伪）──────────
