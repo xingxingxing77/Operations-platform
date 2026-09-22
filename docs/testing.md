@@ -7,7 +7,7 @@
 
 | 层 | 命令 | 依赖 | 现状 |
 |----|------|------|------|
-| 纯单测（默认） | `mvn -o test` | 无 | **64 条**全绿（`mall-common` 27 + `mall-admin` 2 + `mall-search` 10 + `mall-portal` 25；2026-09-22 13:1x 起，见 §20）。最近一次：**13:20:54~13:22:0x 实测 55 全绿且 IT 零渗入**（Q9-b）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
+| 纯单测（默认） | `mvn -o test` | 无 | **69 条**全绿（`mall-common` 27 + `mall-admin` 2 + `mall-search` 10 + `mall-portal` **30**；2026-09-22 16:16:33 实测，Q10 轮新增 `AuthCodeRateLimitTest` 5 条，见 §21）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
 | 集成测试 | `mvn -o -pl mall-portal -am -Dtest=<类名> -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false test` | Docker + 本地镜像 | **网内 39 条 / 八类合跑 43/43**（2026-09-22 05:51:20~05:52:46）：Q5-a 10 + Q5-b 5 + Q5-c 8 + **Q5-d/g/i 12** + Q5-h 4，另有 `ContainerSmokeIT` 4。🔴 **合跑必须给 forked JVM 限内存**（命令见 §18 末），否则跑到最后一类会崩且**表现为读数少一类而不是失败** |
 
 ⚠️ 两个命令细节，漏了会白跑一轮：
@@ -144,6 +144,7 @@ B4 是第一批按 `deferred-batch-verify` 交付的批次（**零服务零容�
 **并发类判据的位置**：两个会员同时下单/同时领券这类断言**不该进单测**（本机 16GB、且共享 MySQL 上做并发会互相污染），留在统一步验用 curl 并发 + SQL 读数做，Q5 再考虑 Testcontainers。
 > ✅ **2026-09-21 23:1x 追加（统一步验第二轮的读数状态）**：`decreaseCount`（`count>0` + 三时间窗）与 `insertHistoryIfQuotaLeft`（派生表 `claimed < per_limit`）两条守卫 SQL **已有真 MySQL + 真并发的黑盒读数**（三次连跑全绿、`count 10→9` 证明失败方扣减被 `@Transactional` 回滚撤销），取证在 `logs/2026-09-21-统一步验-领券原子性与T40直连.md` §2.4。但**它们仍不在回归网里** —— 上面「未进」那一栏的结论不变，这六条 JVM 内断言仍是 B4 唯一的自动化覆盖。
 > ✅ **2026-09-22 Q5-a 翻面（上一句里「仍不在回归网里」到期作废）**：`decreaseCount` 与 `insertHistoryIfQuotaLeft` 两条守卫 SQL、`@Transactional` 回滚语义、`lockSkuStock` 的剩余库存守卫、`updateOrderStatus` 的 `expectStatus` 条件，现在都有真 MySQL（Testcontainers）断言兜着 —— `CouponGuardIT` 6 条 + `OrderStockGuardIT` 4 条，见 §12。**仍不在网里**：验证码三个计数键与一次性消费（要 Redis）、`T-24附带` 的无守卫释放/扣减（未修，**故意不测成「期望写出负数」**）、以及本轮新改的其余判空点。
+> ✅ **2026-09-22 16:16 Q10 轮再翻面（上一句里「验证码三个计数键与一次性消费」那半条到期作废）**：`AuthCodeRateLimitTest` 5 条把**判定逻辑**钉进回归网 —— 首发必出 6 位码且两个计数窗口取自配置（60 / 86400）、间隔命中即拒且**一次都不发码**、当日超上限即拒（同样不发码）、命中真码立刻删码 + 删失败计数、错满 `auth-code-max-verify-fail` 即删码且计数窗口=码 TTL。⚠️ **口径要说准**：这五条是**假缓存（stub `UmsMemberCacheService`）+ 真判定**，断的是「计数值到几分时走哪个分支」，**不含 Redis 侧的原子性** —— `incrAuthCodeCounter` 的「`count==1` 或 `ttl<0` 才补 `expire`」那条补偿分支仍只有运行态读数（本轮实测 `sendInterval` TTL=**60**、键名 `mall-dev:ums:authCode:sendInterval:<phone>`），要在回归网里钉住得加一个真 Redis 的 IT，本轮没做。取证 `logs/2026-09-22-Q10找回密码防刷收口-判据重取与XFF实验.md` §2。
 
 ## 10. BUG-B5 新增的 8 条判据（2026-09-21 18:5x，全在 JVM 内，不碰 ES/Redis/MinIO）
 
@@ -382,3 +383,20 @@ B3 把 `ensureStock` 改成与它同口径之后，这条兜底一直没有自�
 ⚠️ 两条边界，别读成"已验完"：
 - **装配生效**只能靠起服务（`@SpringBootTest` 的上下文测试整类带 `@Tag("integration")`，`-Dtest=` 也绕不开排除），守卫是否真挂在 `/internal/**` 上留给 Q9-c 直连 `:8085` 实测。
 - ⚠️ **55 条对"删归属门"这件事是盲的**：实测 `grep -n "refund(\|svc\." AlipayRefundServiceTest.java` **无输出** —— 该测试类只测 `buildRefundTradeNo` 静态方法，全仓没有用例调用过 `refund(...)`。所以归属门的删除没有任何单测钉住，只有 Q9-c 的 HTTP 判据能覆盖（不要把这条写成"靠编译发现过"）。
+
+---
+
+## 21. Q10：验证码防刷的判定逻辑进网（2026-09-22 16:0x~16:16，`mall-portal` 25 → **30 条**，门禁 64 → **69**）
+
+新增 `AuthCodeRateLimitTest` 5 条，零服务。夹具是 **stub 版 `UmsMemberCacheService`**（不是 Mockito 全方法 mock）：只实现计数键读写，其余缓存方法一律 `throw`（否则"没走到分支"会被假绿掩盖 —— 与 D40 那条"判据要能抓住旧实现"同族）。钉住的五件事：
+
+| # | 断言 | 为什么值得钉 |
+|---|---|---|
+| ① | 首次取码返回 **6 位数字码**并写进缓存，且两个计数器各被走到一次、窗口值取自配置（`sendInterval`=60 / `sendDaily`=86400） | 没有这条正向，后面四条"被拒"都能被"根本没走到发码"伪装；窗口值写死在代码里也算红 |
+| ② | 间隔键 `>1` 时拒绝（文案含「频繁」）且**一次都不发码** | 否则"被频控"与"照样发出去"两种实现都能过 |
+| ③ | 当日键 `>auth-code-daily-limit` 时拒绝且**不发码**（`dailyReturn=11` / 上限 10） | 阈值语义（滚动 24h 不是自然日）唯一的 JVM 内证据 |
+| ④ | 命中真码即 `delAuthCode` + `delCounter:verifyFail`，**同一个码第二次验不过** | 不删就是同一个码在 TTL 内可反复重置密码 |
+| ⑤ | 错码累计达 `auth-code-max-verify-fail` 即删码，且失败计数窗口 = 验证码 TTL（90s） | 6 位码只有 1e6 组合，不封顶等于可穷举；窗口不同寿命会留下"码已废、计数还在"的空档 |
+
+🔴 **本轮同时更正一条写在 `docs/architecture.md:37` 的判据姿势**：作废路径会把 `verifyFail` 键**删掉**，所以「键还在不在」这一面对⑤是**反向**的（读不到才算生效）；本轮把运行态证据面改成**码键存在性 + portal 日志 `验证码连续校验失败 5 次，已作废` 两条一起看**，并**先跑"错 1~4 次码键必须仍在"这一档当阳性对照**（`.qoder-tmp/q10_j3.py`，读数 §2）。
+⚠️ **没进网的部分照实列**：`incrAuthCodeCounter` 的 `expire` 补偿分支（要真 Redis）、真实 Redis 下 `incr` 与 `del` 的时序、以及 XFF 那条"换桶"问题 —— 后者本轮已用真请求判成**空操作**（限频键里无 IP 维度，`docs/security-review.md` T-26 行）。

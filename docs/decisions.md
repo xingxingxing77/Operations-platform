@@ -105,7 +105,8 @@
 **实测依据**：`UmsMemberCacheServiceImpl.setAuthCode()`（`:50-53`）只有 `redisService.set(key, authCode, REDIS_EXPIRE_AUTH_CODE)`，**无频次限制、无图形验证**；而 `/mall-portal/sso/getAuthCode` 与 `/sso/updatePassword` 都在免登录侧（`UmsMemberController.java:78-91`）→ 任意手机号可被无限次写入并覆盖，既是 Redis 打爆面也是骚扰面，且验证码可被爆破。
 **收紧做法**：手机号维度 60s 一次 + 当日上限；`updatePassword` 加失败次数上限与锁定窗口。dev 的 `auth-code-echo` 保持按 profile 门控，生产不回显。
 **落点**：队列 Q10。
-**✅ 已落地（2026-09-21 BUG-B4，🟡 行为判据未实测）**：上面「收紧做法」四条全部实现（`SecureRandom` + 60s 间隔 + 滚动 24h 上限 + 失败计数作废，另加「校验成功即一次性消费」这一条当时没写的），配置键与 Redis 键形态见 **D34** 与 `docs/architecture.md`；API 契约变更写进 `docs/api/member-order.md` §5。仍然没有图形验证，也仍然没有 IP 维度限频（要先定 `trusted-proxies`，见 D27）。
+**✅ 已落地（2026-09-21 BUG-B4）并已实测（2026-09-22 16:1x Q10 轮）**：上面「收紧做法」四条全部实现（`SecureRandom` + 60s 间隔 + 滚动 24h 上限 + 失败计数作废，另加「校验成功即一次性消费」这一条当时没写的），配置键与 Redis 键形态见 **D34** 与 `docs/architecture.md`；API 契约变更写进 `docs/api/member-order.md` §5。运行态读数：间隔键 `3`/TTL `60`、当日第 11 次被拒、错 1~4 次码键仍在而第 5 次码键+计数键同时消失（服务端 `验证码连续校验失败 5 次，已作废`）；判定逻辑另有 5 条 JVM 单测进网（`docs/testing.md` §21，门禁 64 → **69**）。🔴 **本决策当时挂着的「要先定 `trusted-proxies` 才能做 IP 维度」这条对 Q10 本身是空操作** —— 实测伪造 `X-Forwarded-For` 不产生新计数桶（限频键里没 IP），所以三个窗口按手机号已经挡得住；仍然没有的只有 IP 维度限频与图形验证。
+🔴 **同时更正本决策「实测依据」那段的时效**：`setAuthCode` 无频次限制是 2026-09-20 的事实，Q10 排期时它已被 BUG-B4 改掉 ⇒ 队列 `### Q10` 的「要做的」三条按原文做会**把已存在的机制再实现一遍**，已在队列里登记为漂移（该轮真正缺的是证据：单测、判据③的重取、XFF 实验）。
 
 ## D22 Nacos 发布改为「按范围授权」，不再逐次确认
 **为什么改**：逐次确认会让每一轮改配置都卡住（阶段四～六有大量配置项要落地），而真正的风险不是「发布」这个动作，是**发布带中文注释的内容**与**覆盖既有键**。
