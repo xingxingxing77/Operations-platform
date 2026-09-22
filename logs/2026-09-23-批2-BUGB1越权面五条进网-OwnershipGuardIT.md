@@ -71,5 +71,5 @@
 
 - 新增（唯一代码面）：`mall-portal/src/test/java/com/dev/mall/portal/it/OwnershipGuardIT.java`（5 条断言，零生产代码改动）。
 - 本份日志 + `logs/README.md` 索引行（索引文件在别会话手里 ⇒ **只加行、不代提交**）。
-- 提交：`test(批2): BUG-B1 越权面五条判据固化进回归网（OwnershipGuardIT 5 条）` —— 只 add 本轮自己的两个文件。
-- 时间盒用量：动手 04:01:12 → 04:12:09（末次读数）= **约 11 分钟**，含收口 ≤50 分钟硬盒（04:51）剩余充足；**未跨档**（全程 C 档，没起业务服务）。
+- 提交：`a487b1d`（`git diff --cached --numstat` = 日志 75/0 + `OwnershipGuardIT.java` 267/0，secret-scan 通过）—— 只 add 本轮自己的两个文件；`logs/README.md` 只加了索引行、**不代提交**（该文件挂着别会话的 hunk）。
+- 时间盒用量：动手 04:01:12 认领 → 04:12:09 末次判据/门禁读数 = **11 分钟**，写账与提交到 04:17:34 释锁 = **16 分 22 秒**（含收口 ≤50 分钟硬盒还剩 ~34 分钟）；**未跨档**（全程 C 档，没起业务服务）。收口复核：`docker ps` 运行中容器 **0**、`tasklist` 里 `java.exe` **0**。
