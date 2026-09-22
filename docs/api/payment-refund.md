@@ -66,7 +66,22 @@ WHERE id = #{orderId} AND status = 0 AND delete_status = 0
   `mall-app-web` 与 `mall-admin-web` 两仓 `grep -rn refund src` 均 **0 命中**，回归网里没有用例打这条 HTTP 路径。
   不选"保留但恒拒"的理由：留着会让后来人分不清它是否仍然有效，反而更可能被再次接入（D42）。
 - **新增** `POST /mall-admin/returnApply/{id}/refund`（后台侧，需登录态，权限层与 `/update/status/{id}` 同一套）。
-- **新增内部接口** `POST /mall-portal/internal/returnApply/{id}/refund`（不对公网暴露；缺凭据回**真 HTTP 401**）。
+- **新增内部接口** `POST /mall-portal/internal/returnApply/{id}/refund`（不对公网暴露；缺凭据回**真 HTTP 401**）。守卫只挂在 `/internal/**` 前缀上（`InternalAuthConfig.PATH_PATTERN`），新增内部接口不必逐个登记。
+
+### 4.1 真跑读数（2026-09-22 13:4x~13:5x，起 portal:8085 + admin:8080 + gateway:8201；夹具 `oms_order_return_apply id=4`，`status=1`、`refund_trade_no` 原为 NULL）
+
+| 走法 | 结果 |
+|---|---|
+| 直连 `POST :8085/internal/returnApply/4/refund` **不带凭据** | **真 HTTP 401** + `{"code":401,"message":"缺少内部凭据"}` |
+| 同上带**错凭据** | 真 HTTP 401 + `内部凭据无效` |
+| 同上带**对凭据** | HTTP 200 + `code:500 退款通道未开启（alipay.refund.enabled=false）…` ⇒ 进到业务层，被总开关挡下 |
+| 后台 `POST :8080/returnApply/4/refund`（登录后带 token） | HTTP 200 + `code:500` 同一文案 ⇒ admin→portal Feign 确实带上了凭据且被接受 |
+| 后台同一条**不带登录态** | HTTP 200 + `code:401 暂未登录或token已经过期` |
+| 阳性对照：`GET :8085/seckill/sessions`、`GET :8080/admin/info`（带 token） | 均 200（否则"本来就不通"会伪装成"鉴权生效"） |
+| C 端旧路径 `POST :8085/returnApply/4/refund` | **真 HTTP 404**（Boot 原生体，非 CommonResult）⇒ 删除已生效 |
+| **经网关** `POST :8201/mall-portal/internal/...`（哪怕带对凭据） | HTTP 200 + `code:401 暂未登录` ⇒ 凭据不能替代登录态，内部接口经公网入口不可达 |
+
+⚠️ 两点边界：① 本轮跑完回读 `oms_order_return_apply id=4` 的 `refund_trade_no/refund_status/refund_amount` **仍是 NULL** —— 开关挡在「先落号」之前，所以**共享库没被写脏**；② 有这些读数也**不等于退款成功被验过**，`refund_status=1` 的回填要等支付宝沙箱密钥（D42 里 B1 仍等材料），在那之前成功分支一律标 ⚠️ 未验。
 
 
 

@@ -314,6 +314,12 @@
 
 **先例的真实形状与它的坑**（🔴 这条决定实施判据的写法）：`SA_TOKEN_JWT_SECRET` 那套外置**已在仓库里成立** —— `mall-admin/src/main/resources/application.yml:117` 与 `mall-portal/.../application.yml:151` 都是 `jwt-secret-key: ${SA_TOKEN_JWT_SECRET}`，🔴 **花括号里没有 `:` 默认值**（复跑 `grep -rn "SA_TOKEN_JWT_SECRET[:}]" --include=*.yml .` 只出这两行 + 两份 target 副本），所以没配环境/Nacos 就起不来。但同一轮实测发现**网关从来没配过那个键**（`docs/decisions.md:255`）而四种走法全通 ⇒ **「Nacos 里有 dataId」不等于「服务读到了」**。所以本条的判据必须是**逐服务显式配 + 每个服务单独验一次 fail-loud**，不许按配置存在推定生效。
 
+**⚠️ 「零在用的」不等于「没有候选」**（2026-09-22 就地补记；上一版这里只写了"没有在用的机制"，提交信息却声称已记候选 —— 那句是过度声明，本次补齐）：sa-token 1.42.0 自带同 Token 机制，`cn/dev33/satoken/same/SaSameUtil.class` 与 `SaSameTemplate.class`（外加 `SameTokenInvalidException`）在本地仓库的 jar 里**实测存在**，但本仓 `grep -rn "same-token|sameToken|SaSameUtil" --include=*.yml --include=*.java mall-*/src` **无命中** ⇒ 没在用。它的语义是**短时临时 token**（每次调用现取、带过期），与本条选的「静态共享密钥 + 无默认值 fail-loud」不是同一件事：临时 token 要处理取用时机与 clocks skew，而 `T-13` 的诉求是"任何服务被直连时都能拒"，静态键 + 前缀守卫更好逐服务复用。**结论仍是按 D-2=A 做**，候选记在这里，免得下一轮把"没有在用的"读成"没有可选项"、或反过来拿它推翻已拍的口径。
+
+**✅ portal 侧的逐服务读数（2026-09-22 13:4x 真跑；凭据值走本机环境变量，收口即删，不落仓库与日志）**：直连 `:8085/internal/returnApply/4/refund` —— 无凭据 **真 HTTP 401** `缺少内部凭据`、错凭据 **401** `内部凭据无效`、对凭据进到业务层（`code:500 退款通道未开启`）；C 端旧路径直连 **404**；带对凭据**经网关**打 `/mall-portal/internal/...` 仍是 `401 暂未登录` ⇒ 凭据不能替代登录态。同轮清掉 D40 那条硬账：改了 `mall-common` 之后网关照常启动（Netty 8201）。⚠️ **另两台服务自己的 `/internal/**` 守卫尚未单独验** —— admin 目前没有内部接口，search 的写侧仍挂在 `T-13`，这条"逐服务"的账没全清。
+
+🔴 顺带纠正一条判据写法：**阳性对照本身要先证明它是活的**。第一次经网关的对照拿到 503，我差点据此写"网关路由不通"——真实原因是我那时已经把 portal 停了；重起 portal 才拿到 200。跑反证之前必须先看对照是否真的通过。
+
 **代价**：① admin/portal/search 从此**必须有 Nacos 才起得来**（与 ③ 同族的刻意 fail-loud，离线 `spring-boot:run` 会失败）；② 真值不得进 git/日志/提交信息，`document/sh/secret-scan.sh` + `.git/hooks/pre-commit` 已在位；③ 内部凭据担保之后，**C 端退款接口必须同时摘掉**（D-2 与 D-3 是一对，只做一半等于开后门）。
 
 ---
