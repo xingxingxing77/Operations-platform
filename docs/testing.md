@@ -1,6 +1,6 @@
 # 测试门禁与回归网（阶段六）
 
-> 状态：**T0 容器冒烟门禁已跑通**（2026-09-20 20:13，`ContainerSmokeIT` 4/4 全绿，32.26s）；**Q5-a 已把守卫 SQL 与 `@Transactional` 回滚语义收进网**（2026-09-22 00:43~00:5x，10 条，见 §12）；B6 MockMvc 链路 ✅（Q5-b）、秒杀服务级并发 A/B/E ✅（Q5-d + Q5-g）、支付回调幂等的服务级判据 ✅（Q5-h，§18）、`seckill.enabled=false` 开关格 ✅（Q5-h）、**`reconcile` 不回退（G）✅（Q5-i，§19）**⇒ **IT 网内 39 条、八类合跑 43/43、默认门禁 50**，**Q5 四个步骤全部进网并已在队列勾上「完成」**。⚠️ **勾上不等于全测**：MQ 真实投递→消费端回补、Redis 活动额度 CAS（移交项）、`releaseSkuStockLock`/`updateSkuStock` 无 WHERE 守卫（B4 有意未改）三块仍在网外。
+> 状态：**T0 容器冒烟门禁已跑通**（2026-09-20 20:13，`ContainerSmokeIT` 4/4 全绿，32.26s）；**Q5-a 已把守卫 SQL 与 `@Transactional` 回滚语义收进网**（2026-09-22 00:43~00:5x，10 条，见 §12）；B6 MockMvc 链路 ✅（Q5-b）、秒杀服务级并发 A/B/E ✅（Q5-d + Q5-g）、支付回调幂等的服务级判据 ✅（Q5-h，§18）、`seckill.enabled=false` 开关格 ✅（Q5-h）、**`reconcile` 不回退（G）✅（Q5-i，§19）**⇒ **IT 网内 39 条、八类合跑 43/43、默认门禁 50**，**Q5 四个步骤全部进网并已在队列勾上「完成」**。⚠️ **勾上不等于全测**：网外共**六块**（MQ 真实投递→消费端回补、三个 `@Scheduled` 真触发、网关侧 401/CORS/429、ES/MinIO 链路、`releaseSkuStockLock`/`updateSkuStock` 无 WHERE 守卫（B4 有意未改）、Redis 活动额度 CAS（移交项））—— 逐条与「为什么不在网内」见 §5 末的表（Q6 于 08:0x 补齐）。
 > 位置：`mall-portal/src/test/java/com/dev/mall/portal/it/`，夹具脚本直接用仓库里的 `document/sql/*.sql`，**不复制一份进 test resources**。
 
 ## 1. 两层门禁的划分（默认命令必须还能离线裸跑）
@@ -67,7 +67,7 @@ portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例�
 
 `docker ps -a --format '{{.Names}}' | grep -ciE "ryuk|testcontainers"` **期望 0**。2026-09-20 20:14 实测为 0（ryuk 正常工作，不需要 `ryuk.disabled=true` 逃生门；真要关的话容器会泄漏，跑完必须手工 `docker rm`）。
 
-## 5. 尚未落地（下一步按队列顺序，不许改序）
+## 5. Q5 点名的三条：已全部落地（2026-09-22 05:5x 收口，下面保留原始顺序与当时的预想差异）
 
 ✅ **2026-09-22 先插一条改序完成的事**：用户点名要收的 §9「未进回归网」主体（守卫 SQL + `@Transactional` 回滚）**已进网**，命令与判据形状见 §12。下面三条顺序不变，仍然不许改。
 
@@ -82,7 +82,19 @@ portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例�
     ✅ **Q5-h（05:2x）补上开关格**：`seckill.enabled=false` ⇒ `grab` 第一行 `FAILED/-5 秒杀未开启`、四个秒杀键都不建（`SeckillDisabledIT`，§18 第 4 行）。✅ **Q5-i（05:4x~05:5x）最后一格 G 也补上了**：取消回补后 `reconcile` 不回退（§19）⇒ **步骤 3 点名的 F/G/H 三条与服务级 A/B/E 三条全进网，A~H 齐**，本条与整个 Q5 一起在队列勾完成。🔴 但 `reconcileActive()` 这个 `@Scheduled` **入口**本身没测（测试里推到 1 小时，测的是 `reconcile(sessionId)` 函数本体）。
 3. `PaymentCallbackIT`（同一回调两次只扣一次库存）。✅ **Q5-h 已完成（2026-09-22 04:40~05:2x，3 条，见 §18）**：顺序两打一扣 + 并发两打一扣 + 超时扫描不扫已付单。
 
-⚠️ 记着两条既有约束：**禁止 `@AutoConfigureTestDatabase`**（会用内嵌库顶掉容器数据源，测试白跑）；并发用例**直调 Service 并显式传 memberId**（`StpMemberUtil` 依赖请求上下文，测试线程里没有）。
+🔴 **「Q5 四个步骤收齐」不等于「全测了」—— 以下六块仍在回归网外**（Q6 回写时逐条对着 IT 类的 `@SpringBootTest` 属性与容器清单核过，别把 §5 的完成读成全覆盖）：
+
+| 网外块 | 为什么不在网内 | 现在的证据形态 |
+|---|---|---|
+| RabbitMQ 真投递 → 消费端回补（TTL 到期 / 死信 / DLX） | IT 一律 `spring.rabbitmq.listener.simple.auto-startup=false`；`SeckillConcurrencyIT` 的 E 只**直调** `handleTimeoutCancel` | 统一步验 B3 的黑盒 curl + 服务端日志 |
+| `@Scheduled` 三个扫描（预热 / 取消 / 校对）真的被触发 | IT 把三个 `*-scan-ms` 推到 3600000，只保证"不干扰断言" | 服务方法级（`reconcile`/`preheat` 各自的用例） |
+| 网关侧（8201）：401 拦截、CORS、Sentinel 真 429 | `mall-gateway` 是 WebFlux，Q5 全部起 portal 上下文，没有网关容器 | B1/B2 与阶段四的黑盒读数（`docs/security-review.md`） |
+| ES 与 MinIO 两条链路 | `PortalItMiddleware` 只起 mysql/redis/rabbitmq 三台；`mall-search` 的 10 条是纯单测 | B5 统一步验真起容器跑出的读数（未固化成断言） |
+| `releaseSkuStockLock` / `updateSkuStock` **没有 WHERE 守卫** | B4 有意未改（改它属功能语义变更，不是补测试） | 只有带守卫的那批（`decreaseCount`/`lockSeckillStock`/`markPaidById`）进了网，见 §12 |
+| Redis 活动额度 CAS | 已移交用户/运维（B3 欠账），不在我方队列 | 代码证据 + `docs/security-review.md` 登记 |
+
+⚠️ 记着两条既有约束：**禁止 `@AutoConfigureTestDatabase`**（会用内嵌库顶掉容器数据源，测试白跑）；
+🔴 **并发用例不能"直调 Service 并显式传 memberId"** —— 这句旧口径已在 2026-09-22 04:1x 被实测推翻：`grab` 链路里的 `memberReceiveAddressService.getItem()` 第一行就是 `getCurrentMember()` → `StpMemberUtil.getSession()`，而本项目装的是 `SaTokenContextForThreadLocal`，**上下文只由 web 过滤器建立**，`RequestContextHolder` 喂不进去（抛 `SaTokenContextException: SaTokenContext 上下文尚未初始化`）。正确做法 = **让请求真走一遍 `DispatcherServlet`**（`@AutoConfigureMockMvc` + `/sso/login` 取 token + `Authorization: Bearer`），样板 `SeckillConcurrencyIT`（12 条全绿）。取证：`error/2026-09-22-Q5e轮-sa-token上下文不是RequestContextHolder.md`（含 ✅ 解法段）、`docs/testing.md` §17。
 
 ## 6. BUG-B1 的九条断言目前是黑盒证据（Q5-B6 负责固化）
 
