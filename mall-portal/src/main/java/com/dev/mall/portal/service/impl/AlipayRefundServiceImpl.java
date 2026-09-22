@@ -24,8 +24,16 @@ import java.math.BigDecimal;
 @Service
 public class AlipayRefundServiceImpl implements AlipayRefundService {
     private static final Logger LOGGER = LoggerFactory.getLogger(AlipayRefundServiceImpl.class);
-    /** 退货申请状态：0->退货中；1->已完成；2->退货中关闭 */
-    private static final int APPLY_FINISHED = 1;
+    /**
+     * 退货申请状态。权威口径是建表注释（{@code document/sql/mall.sql:760}）：
+     * 0-&gt;待处理；1-&gt;退货中；2-&gt;已完成；3-&gt;已拒绝。
+     *
+     * <p>🔴 退款必须等到 <strong>2 已完成</strong>（后台确认收到退货，对应
+     * {@code OmsOrderReturnApplyServiceImpl.updateStatus} 的 {@code status==2} 分支写 {@code receiveTime}）。
+     * 这里原来写的是 1（= 退货中，货还没收到就能退钱），常量名 APPLY_FINISHED 与注释「1-&gt;已完成」也都标错，
+     * 是一道资损门判错了状态值 —— 2026-09-22 做 Q9-c 真跑、拿 {@code status=1} 的申请当夹具时才暴露，登记为 T-45。
+     */
+    private static final int APPLY_FINISHED = 2;
     /** 退款状态：1-退款成功,2-退款失败；已发起(0)由 SQL 直接写入 */
     private static final int REFUND_SUCCESS = 1;
     private static final int REFUND_FAILED = 2;

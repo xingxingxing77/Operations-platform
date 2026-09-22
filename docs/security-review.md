@@ -48,7 +48,7 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 |----|------|----------|
 | 幂等命中返回他人订单（换号串单） | 已防：命中必须比对 `record.memberId == 当前 memberId` | `docs/decisions.md` D4 |
 | 退货金额/商品由客户端决定 | 已防：金额与商品服务端封顶 + `getItem` 判空 | `docs/decisions.md`（阶段三加固 6 项）、`docs/api/payment-refund.md`（⬜ 待补） |
-| 退款触发权在会员侧 | 🟡 **代码已改（未起服务实测）**：C 端那条入口 2026-09-22 已删除，退款改由后台 `POST /mall-admin/returnApply/{id}/refund` 经内部接口转调；归属门同步删除（管理员名 ≠ 会员名，比了必假），限制条件变成「内部凭据 + 状态 + `alipay.refund.enabled` + 金额封顶」 | D20、D41、D42、队列 Q9 |
+| 退款触发权在会员侧 | 🟡 **代码已改（未起服务实测）**：C 端那条入口 2026-09-22 已删除，退款改由后台 `POST /mall-admin/returnApply/{id}/refund` 经内部接口转调；归属门同步删除（管理员名 ≠ 会员名，比了必假），限制条件变成「内部凭据 + 状态 + `alipay.refund.enabled` + 金额封顶」。🔴 同轮发现并修正 **T-45**：状态门原写 `APPLY_FINISHED=1`，而建表注释 `mall.sql:760` 里 1 是「退货中」、2 才是「已完成」⇒ 原实现允许**货还没收到就退款**，现改 2，并由 `RefundStatusGateTest` 三条钉住（status=1 被挡且未落幂等键 / status=2 过门 / 开关先于状态） | D20、D41、D42、队列 Q9 |
 | **全站超时订单取消**的触发权在会员侧（`T-41`） | **已防（2026-09-21 实测）**：整条映射改为只在 `mall.order.dev-endpoints.enabled=true` 时注册（生产默认 false → 实测 HTTP 404），并补 `@Transactional` + 会员判空。杀伤面已实测复现过：改前 A 调一次该接口就把 B 的待付订单置 4 | §3 第 9 行、D30 |
 | `paySuccess` 是**免付开关**（`T-05` 定性已更正） | **已防（2026-09-21 实测）**：与 `T-41` 同一道门控（dev 才注册）；`checkOrderOwner` 保留，非本人调用实测 `code:500 订单不属于当前会员`。真支付宝回调走 `AlipayServiceImpl:101,152` 的 `paySuccessByOrderSn`，不经过这条映射 | §3 第 5 行、D30 |
 | 免登录验证码接口可被无限刷 | 🟡 **已防（2026-09-21 BUG-B4 静态修复，**行为未实测**）**：`SecureRandom` 取代 `new Random()`；手机号维度 `60s` 间隔 + 滚动 24h `10` 次；校验失败 `5` 次即作废该码；**校验成功即一次性消费**。判据未跑（本批零服务零容器），见 §6 的 T-26 行。**残留**：以手机号为键 ⇒ 免疫 XFF，但可被用来「烧掉受害手机号当日配额」，IP 维度需先定 `trusted-proxies`（D27） | D21、队列 Q10、§6、**D34** |

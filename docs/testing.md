@@ -7,7 +7,7 @@
 
 | 层 | 命令 | 依赖 | 现状 |
 |----|------|------|------|
-| 纯单测（默认） | `mvn -o test` | 无 | **55 条**全绿（`mall-common` 24 + `mall-admin` 2 + `mall-search` 10 + `mall-portal` 19；2026-09-22 13:1x 起，见 §20）。最近一次：**13:20:54~13:22:0x 实测 55 全绿且 IT 零渗入**（Q9-b）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
+| 纯单测（默认） | `mvn -o test` | 无 | **58 条**全绿（`mall-common` 24 + `mall-admin` 2 + `mall-search` 10 + `mall-portal` 22；2026-09-22 13:1x 起，见 §20）。最近一次：**13:20:54~13:22:0x 实测 55 全绿且 IT 零渗入**（Q9-b）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
 | 集成测试 | `mvn -o -pl mall-portal -am -Dtest=<类名> -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false test` | Docker + 本地镜像 | **网内 39 条 / 八类合跑 43/43**（2026-09-22 05:51:20~05:52:46）：Q5-a 10 + Q5-b 5 + Q5-c 8 + **Q5-d/g/i 12** + Q5-h 4，另有 `ContainerSmokeIT` 4。🔴 **合跑必须给 forked JVM 限内存**（命令见 §18 末），否则跑到最后一类会崩且**表现为读数少一类而不是失败** |
 
 ⚠️ 两个命令细节，漏了会白跑一轮：
