@@ -1,0 +1,41 @@
+# 商品评价接口（C 端提交/展示 + 后台审核）
+
+> 素材来源：2026-09-22 09:0x 逐文件读码（`文件:行号` 全部当场核过）；行为侧的端到端证据属**阶段二 `8919ae5`（2026-09-20，已实测）**，本轮没有重跑接口。
+> 全仓约定：失败体是 **`HTTP 200` + body `code:500`**（`Asserts.fail` → `ApiException`），只有网关/Sentinel 拦截才是真非 2xx。
+
+## 1. 接口清单
+
+| 方法 | 路径 | 登录态 | 代码落点 |
+|---|---|---|---|
+| 提交评价 | `POST /mall-portal/comment/create` | **需要会员 token** | `mall-portal/.../controller/PortalCommentController.java:32-36`（类上映射 `:25` = `/comment`） |
+| 商品评价列表 | `GET /mall-portal/comment/list/{productId}` | **匿名可读写**（在网关白名单内） | 同文件 `:39-45`；白名单行 `mall-gateway/src/main/resources/application.yml:82` = `"/mall-portal/comment/list/**"` |
+| 后台评价分页 | `GET /mall-admin/comment/list` | 需要后台 token | `mall-admin/.../controller/AdminCommentController.java:29-36` |
+| 上/下架评价 | `POST /mall-admin/comment/{id}/status` | 需要后台 token | 同文件 `:39-44`（`showStatus` 0=不显示、1=显示） |
+
+`create` 的请求体是 JSON（`@RequestBody`），`list` 的 `pageSize` 默认 5、`pageNum` 默认 1（**1 基**，`PageHelper.startPage(pageNum, pageSize)`，`OmsPortalCommentServiceImpl.java:76`）。
+
+## 2. 入参与「不接受前端传」的字段
+
+`CommentCreateParam` 只有四个字段：`orderItemId`（`@NotNull`）、`star`（`@NotNull @Min(1) @Max(5)`）、`content`、`pics`（`List<String>`）—— `mall-portal/.../domain/CommentCreateParam.java:20-34`，类注释 `:12-15` 明写「memberId/memberNickName/memberIcon 一律服务端取，防止伪造他人评价」。
+
+落库时这些字段**全部服务端覆盖**（`OmsPortalCommentServiceImpl.java:47-65`）：`productId`、`productName`、`productAttribute` 取自订单项，`memberId`/`memberNickName`/`memberIcon` 取自登录会员，`memberIp` 取请求地址，`showStatus=1`、`readCount/replayCount/collectCouont=0`、`createTime=now`。
+⇒ **前端传任何身份字段都不会生效**，这是防「给别人的订单刷好评」的主防线。
+
+## 3. 三条校验与两层防重复
+
+1. **订单项归属 + 可评价状态**：`portalCommentDao.selectOrderItemForComment(orderItemId, member.getId())` 返回 null 即失败，文案「该订单项不可评价：不属于当前会员，或订单未支付/已取消」（`:43-46`）⇒ 归属与支付状态一条 SQL 内判完，不给「越权评价他人订单项」留缝。
+2. **应用层之外的唯一索引**：`insertSelective` 捕获 `DuplicateKeyException` → 「该订单项已评价过」（`:66-70`）。类注释 `:26-27` 把分工写死了：**应用层查重只为友好提示，真正防并发重复的是 `pms_comment.uk_order_item`**。
+3. **列表可见性**：C 端列表只出 `show_status = 1`，按 `create_time desc` 排序（`:78-79`）⇒ 后台 `/{id}/status` 置 0 后匿名列表立刻归零（阶段二实测过：下架后匿名列表归零、上架恢复）。
+
+⚠️ 一个易踩的实现细节：`content` 在 MBG 里属 **BLOB 列**，列表必须走 `selectByExampleWithBLOBs` 才带得出正文（`:80-81`）；换成 `selectByExample` 会得到「有列表但正文全空」。
+
+## 4. 表结构变更（已执行，勿重复）
+
+`document/sql/upgrade-comment.sql:7-11` 给 `pms_comment` 加 `member_id`、`order_item_id` 两列 + `idx_member_id` + **唯一键 `uk_order_item(order_item_id)`**；文件头 `:2` 记着原表 15 列且两者皆无、`:5` 是加唯一键前必须先跑的历史重复检查、`:6` 是回滚语句。
+🔴 该 DDL 属**已批准且已执行**的历史变更（阶段二），本轮不新增任何 DDL。
+
+## 5. 已知现状（不是缺陷，但会误导人）
+
+- `memberIp` 用 `request.getRemoteAddr()`（`OmsPortalCommentServiceImpl.java:85-88`）⇒ **经网关访问时这是网关的地址**，不是客户端真实 IP；要落真实 IP 需网关传 `X-Forwarded-For` 并在此处改取值口径（与 `WebLogAspect` 的 `T-37`/IP 口径同源问题，见 `docs/backend/observability.md`）。本轮只读码确认，**未实测**。
+- `pics` 目前只是「把 URL 逗号拼接存一列」（`:57-59`），**H5 侧没有可用上传通道**（阶段七待办：评价图片上传）。
+- 本模块**没有进回归网**：`docs/testing.md` §5 的 Q5 清单不含评价链路，重复评价的唯一索引防重目前只有阶段二的黑盒证据 + 代码证据。

@@ -59,3 +59,35 @@
 ## 5. CORS
 
 `GlobalCorsConfig.java:26-33`：来源清单读 `mall.cors.allowed-origin-patterns`，默认 `http://localhost:*,http://127.0.0.1:*` + `allowCredentials(true)`。改前是 `allowedOriginPattern("*")`，实测任意 Origin（如 `http://evil.example`）都会拿到回显的 ACAO + `Allow-Credentials: true` = 任意站点可带凭证读接口。**生产必须在 Nacos 的 mall-gateway 配置里换成运营给的域名清单**（`decisions.md` D31）。
+## 6. 三份 `application.yml` 的键位差异（2026-09-22 09:0x 逐文件读码，行号为当轮 `sed` 所见）
+
+| 键 | mall-portal | mall-admin | mall-gateway |
+|---|---|---|---|
+| `token-name` | `Authorization` `:129` | 同段 | `Authorization` `:129` |
+| `token-prefix` | `Bearer` `:147` | `Bearer` `:113` | `Bearer` `:149` |
+| `is-read-header` / `is-read-cookie` | `true` / `false` `:143-145` | `true` / `false` `:109-111` | `true` / `false` `:143-145` |
+| `token-style` | `uuid` `:139`（**实际发出的是 JWT**，见 §3 第 1 条实测） | `uuid` `:105` | `uuid` `:141` |
+| `timeout` | **604800 = 7 天** `:131` | **604800 = 7 天** `:97` | **2592000 = 30 天** `:131` |
+| `active-timeout` | `-1` `:133` | `-1` `:99` | `-1` `:133` |
+| `is-concurrent` / `is-share` | `true` / `false` `:135-137` | `true` / `false` `:101-103` | `true` / `false` `:135-137` |
+| `jwt-secret-key` | `${SA_TOKEN_JWT_SECRET}` 无默认值 `:151` | 同 `:117` | 🔴 **本地 resources 全文 grep `SA_TOKEN_JWT_SECRET\|jwt-secret` = 0 命中** |
+
+- 🔴 **网关没有这把钥匙是现状而不是事故**，与 §3 的实测一致（Simple 模式下签名字不参与登录判定，网关那句 `checkLogin()` 查的是 Redis 会话键）。**别把它当缺陷去「补齐」**：补齐等于把 §3 ① 已被推翻的「三处不同步 = 全站 401」重新当回事。
+- `timeout` 三条不齐全等：真正给用户发 token 的是 portal `/sso/login` 与 admin `/admin/login`，所以**登录态的实际寿命由服务侧的 604800 与 Redis 键 TTL 决定**；网关那条 2592000 只在网关自己 `login()` 时生效（本仓网关不登录任何人）。⚠️ 这条是**读码推断**，未实测「改网关 timeout 是否影响已发 token」。
+
+## 7. 服务侧只兜「异常形状」，不兜鉴权（`T-40` 的产物）
+
+| 文件 | 兜什么 | 输出 |
+|---|---|---|
+| `mall-portal/.../config/PortalSaTokenExceptionHandler.java:19-27` | `NotLoginException`（`StpMemberUtil.getSession()` 在无会员会话时抛） | `HTTP 200` + `code:401` + `log.warn` |
+| `mall-admin/.../config/AdminSaTokenExceptionHandler.java:22-35` | `NotLoginException` → `code:401`；`NotPermissionException` → `code:403` | 同上 |
+
+- 两个都是 `@ControllerAdvice` + **`@Order(0)`**，所以 `mall-common` 的 `GlobalExceptionHandler` 必须 `@Order(100)` 排在它们**之后**，否则更宽的 handler 会把专用响应抢掉（该类注释 + `docs/decisions.md` D39）。
+- 🔴 **服务侧没有任何登录拦截器**（全仓 `grep -rn "addInterceptor|SaInterceptor"` 只剩 `StpMemberUtil.checkLogin()` 的定义本身 `mall-portal/.../util/StpMemberUtil.java:333-335`，无调用方）⇒ 绕过网关直连 `:8085`/`:8080` 时**请求会真的进业务代码**，这两个 advice 只保证返回形状是 401/403 而不是裸 500。真正的收口（内部鉴权凭据/端口暴露）是 **`T-13`，已移交运维**，本轮不动。
+
+## 8. 写测试与自动化时的四条硬事实
+
+1. ✅ **会员态只能由真 HTTP 分发产生**：本项目装 `SaTokenContextForThreadLocal`，上下文由 web 过滤器建立 ⇒ `RequestContextHolder` + `MockHttpServletRequest` 会抛 `SaTokenContextException: SaTokenContext 上下文尚未初始化`（栈 `StpLogic.login:464 → setTokenValueToStorage:224 → SaHolder.getStorage → SaTokenContextForThreadLocalStaff.getModelBox:73`）。正解是 `@AutoConfigureMockMvc`，样板 `SeckillConcurrencyIT`。取证 `error/2026-09-22-Q5e轮-sa-token上下文不是RequestContextHolder.md`（含 ✅ 解法段）。
+2. ✅ **不要在测试里 `SaManager.setSaTokenContext(...)`** —— 进程级改写会污染同一 Spring 上下文的其它用例。
+3. 🔴 **同名类陷阱**：`com.dev.mall.portal.util.StpMemberUtil`（portal）≠ `com.dev.mall.util.StpMemberUtil`（**mall-gateway**），import 错直接编译失败。
+4. ✅ **`is-concurrent: true` + `is-share: false`** ⇒ 同一账号并发在线且每次登录发新 token（互不挤掉），所以并发用例是「每线程各登录一次」（A 用例 6 会员并发抢单能跑通就靠这条）。登录请求是 **form 参数不是 JSON**，响应取 `data.token` + `data.tokenHead("Bearer ")`。
