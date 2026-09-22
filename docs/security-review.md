@@ -103,8 +103,10 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 
 ### 未固化与未验（诚实清单）
 
-- 上面每一条判据都是 curl/HTTP 黑盒证据，**没有进回归网**（B1 的九条同样欠着，一起挂 Q5-B6）。
-- T-10 的 NPE 分支未实测（构造需绕过登录流程写坏会话）。
+- 上面每一条判据**当时**只有 curl/HTTP 黑盒证据。🔴 **2026-09-23 批3 起本段过期一半**：T-09/T-10/T-11/T-12/T-14 五条已进回归网（8 条断言，见 §13），
+  未进的是 **T-13/Q-04/T-15 三条** —— 它们本轮**没有代码改动**（T-13 的处置在部署面、T-15 的密钥轮换已移交），无判据可固化；B1 的九条同样欠着，一起挂 Q5-B6。
+- 🔴 T-10 的 NPE 分支当时标 ⚠️ 未实测（「要触发得让会话里没有 `STP_ADMIN_INFO`，正常登录流程必然写入它」）—— 该前提批3 已推翻：**在 JVM 内直接构造那种会话即可**，
+  现由 `GatewayAuthFilterTest#missingSessionUserInfoFallsBackToForbiddenNotNpe` 兜住（403 + 补齐权限码后放行的阳性对照）。
 - 打开 `deny-admin-path-without-rule` 的**前置条件**是先补 `ums_resource` 登记（6 条）+ 给角色绑定，本轮**没有**代做（属业务数据播种，且我实测到开关在规则表被清空时会把超管也挡在门外 —— 见 T-14 那条实验里的 `code:403`）。
 
 ---
@@ -272,3 +274,32 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 ⚠️ **判据 4 只到「toast 出现」这一格**：它的**自动消失没验** —— 采样时 `document.visibilityState = 'hidden'`（内置浏览器面板没开），本机已知这会节流页面定时器（`logs/2026-09-22-AI前端FA0-契约与传输探针.md` 量过 15s→34.6s），`uni.showToast` 的 hide 计时器随之不跑 ⇒ 属**环境造成的未验**，不是代码缺陷；开面板后按同一姿势可直接看到淡出。
 
 🔴 **推翻上批（09-23 02:1x）那条「环境问题」**：那批用 `curl :8719/setRules … rule=<json>` 下发、拿到 `success` 但 `getRules` 读回 `[]`，据此把 M1① 判成「卡在 dashboard↔客户端注册链路」并转 blocked。本轮同一条链一次通过，真因是**参数名叫 `data` 不叫 `rule`**（`ModifyRulesCommandHandler` 的 `@CommandMapping` desc 原文可查，取证姿势见 `docs/backend/observability.md` §3.3），而 `setRules` 对**非法 JSON 与缺参数都回 `success`** ⇒ 「返回 success」这句话当时不该被当成判据。dashboard 的 `machines.json` 注册链路本轮**仍未取到读数**（`/auth/login` 用 JSON 体被拒 `-1 Invalid username or password`，`observability.md` §3.2 早就写着要用 form），登记在 `error/2026-09-23-批1网关侧-setRules参数名与dashboard注册链路.md`。
+
+## 13. M-REG 批3：BUG-B2 五条改码判据进回归网（2026-09-23 05:0x~05:2x，**零容器**）
+
+> 状态头那条「B2 的权限层守卫在 admin 侧 ⇒ 要先给 admin 建 Testcontainers 基建」的接缝判断**按实测改写**：
+> T-09/T-10/T-11/T-12 四条的改动点全在 `mall-gateway`（`SaTokenConfig.java`、`component/StpInterfaceImpl.java`、`GlobalCorsConfig.java`），
+> 只有 T-14 在 admin（`UmsResourceServiceImpl.java:78-94`）。而网关那三条是 **Reactor `WebFilter`**，
+> `SaReactorFilter.filter()` 第一行自己把 exchange 写进 Sa-Token 上下文 ⇒ **用 `MockServerWebExchange` 直接驱动真过滤器即可**，
+> 既不需要 portal 同形断言、也不需要给 admin 建容器：本批 Docker 引擎在跑但**一个容器都没起**，业务 JVM 零起。
+> 规则表按 `docs/testing.md` §8 的建议自建 1 条已登记资源（不读共享 Redis 那 31 条），依赖异常用假 `RedisTemplate` 造（§8 第三条建议），没停过任何共享容器。
+
+| # | 判据 | 落点（测试方法） | 读数 | 判定 |
+|---|---|---|---|---|
+| 1 | T-09 定性：**登录层对每个后台前缀都强制** | `GatewayAuthFilterTest#registeredAdminPathStillRequiresLogin` | 无 token 打已登记路径 → 业务链未执行 + body `"code":401` | ✅ 把「fail-open」的旧表述钉成「权限层只对已登记路径生效，但登录层不漏」 |
+| 2 | T-09 现状基线：deny 开关**关闭**时未登记路径放行 | `#unregisteredPathPassesWhileDenySwitchIsOff` | `/mall-admin/comment/list`（规则表里没有）+ 有权限的会员态 → 进业务链 | ✅ 与拍板口径②同形：这是**已知未修面**，不许记成回归失败 |
+| 3 | T-09 修法：开关**打开**后未登记路径 403，且不误伤已登记路径 | `#unregisteredPathIsDeniedOnceSwitchIsOn` | 同一条路径 → `"code":403` 且不进业务；阳性对照：已登记 + 有权限仍进业务 | ✅ 开关两侧都有断言，翻开关不会无人看守 |
+| 4 | T-10：会话缺 `adminInfo` 走 403 不是 NPE→500 | `#missingSessionUserInfoFallsBackToForbiddenNotNpe` | 反证：`"code":403` 且 body 不含 `"code":500`；阳性对照：给同一 token 补上权限码后同一路径进业务 | ✅ 原判据的「未实测」标记作废（见 §4 诚实清单） |
+| 5 | T-11：鉴权链里的依赖异常不外泄 | `#dependencyFailureLeaksNothingAndTypedBranchesSurvive` | `entries()` 抛含 `jdbc:mysql://…root/pw` 的原文 → body 不含 `Redis command timed out`/`jdbc:mysql`/`root/pw`；`CommonResult.getMessage()` 恒等于固定文案「服务处理异常」且 `code=500`；`Content-Type` 含 `application/json`；错误响应**没有** `Access-Control-Allow-Origin`；阳性对照：无 token 仍 `"code":401` | ✅ 三件一起钉：不回显原文、类型分支没被固定文案吃掉、手写 ACAO 不再回来 |
+| 6 | T-12：CORS 来源清单 | `GlobalCorsConfigTest#onlyListedOriginsGetCredentialsAllowed` | `Origin: http://evil.example` 预检 → **403 + 无 ACAO**；阳性对照 `Origin: http://localhost:5174` → `ACAO` 回显该源 + `ACAC=true` 且 ACAO **只有一个值** | ✅ 与 §12 判据 3 的黑盒读数同形，现在多了 JVM 内的兜 |
+| 7 | T-14：规则重建**无空窗**（调用顺序形态） | `ResourceRebuildOrderTest#rebuildOverwritesBeforeDeletingStaleFields` | 记录到的 `RedisService` 调用序列精确等于 `hGetAll → hSetAll → hDel`（**没有** `del`）；重建结果含 `/mall-admin/brand/list` | ✅ §8 那条「时序断言在 MockMvc 里不稳」按建议改成顺序断言 |
+| 8 | T-14 阳性对照：只删多余 field | `#onlyTheStaleFieldIsRemoved` | `hDel` 的参数精确等于旧表里多出的那 1 条，**不含**仍存在的 field | ✅ 没有它，第 7 条可能只是「什么都没干」的空转 |
+
+🔴 三条**工装级**新事实（会反复浪费后人时间，取证见 `error/2026-09-23-批3网关侧零容器固化-三处工装陷阱.md`）：
+① 不起 Spring 时必须 `new SaTokenContextRegister()`，否则 core 的默认 `routeMatcher` 抛 `NotImplException` ⇒ **所有请求都被兜成 500**，看着像配置坏了；
+② 网关错误体经 `String.getBytes()`（平台默认字符集）⇒ 测试里中文断不住，**编码无关的部分**才在 body 上断（`"code":NNN`、不含敏感原文），中文在未过字符集的 `CommonResult.getMessage()` 上断；
+③ `CorsWebFilter` 的预检判据必须是**绝对 URI + 带 `Access-Control-Request-Headers`**：相对路径 mock 请求会让 `UrlBasedCorsConfigurationSource` 匹配不到 `/**`，于是**任何 origin 都 403 且无 ACAO**，反证那一半会假绿。
+
+门禁：`mvn -o test` **73 → 81 全绿**（common 27 / admin 4 / search 13 / portal 31 / **gateway 6**，05:21:15→05:21:34 BUILD SUCCESS）。
+⚠️ 未做（按 C 档 ≤8 条的批容量取舍）：T-14 的「新旧规则完全一致时不调 `hDel`」需要把 `hGetAll` 桩改成有状态；`docs/testing.md` §8 那张表的翻面受**别会话在制品**挡住（同批2 对 §6 的处置）。
+M-REG 的 BUG-B2 至此**除三条无改码项外全部进网** ⇒ 下一批 = §2.5 批4（BUG-B3 后 4 条 + `T-25`）。
