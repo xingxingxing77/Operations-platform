@@ -28,14 +28,16 @@
 
 | 码 | 含义 | 由谁产生 |
 |----|------|----------|
-| `1` | 成功 | Lua |
-| `-1` | 库存不足/未预热 | Lua（`seckill-grab.lua:6`） |
-| `-2` | 通行证缺失或已被消费 | Lua（`:4`，`EXISTS` 判后 `GETDEL`） |
-| `-3` | 超限购 | Lua（`:8`，`HGET` + `HINCRBY` 判） |
+| `1` | 扣减成功 | Lua（`seckill-quota-cas.lua` 的 `delta < 0` 方向） |
+| `-1` | 库存不足/未预热 | Lua（键不存在、钳位之后仍不够、值不可解析三种都归这一档，维持旧契约） |
+| `-2` | 通行证缺失或已被消费 | Lua（`EXISTS` 判后 `GETDEL`；🔴 **判定先于 `-1`**，所以「同会员并发第二单」实测拿到的是 `NO_PASS/-2`） |
+| `-3` | 超限购 | Lua（`HGET` + `HINCRBY` 判） |
 | `-4` | 不在场次时间窗 | **Java 前置校验**（`SeckillWindow`），不进 Lua，省一次 Redis 往返 |
 | `-5` | 参数非法（件数 ≤0、商品与场次不匹配） | **Java 前置校验** |
 
-Lua 脚本：`mall-portal/src/main/resources/lua/seckill-grab.lua`，四步顺序固定为 通行证 → 库存 → 限购 → 扣减（先扣库存再判限购会在异常路径漏库存）。`GETDEL` 需 Redis ≥6.2，实测容器 `redis:7`。
+Lua 脚本：`mall-portal/src/main/resources/lua/seckill-quota-cas.lua`（2026-09-23 M0 起，取代原 `seckill-grab.lua` 与 `SeckillGrabScript`），四步顺序照旧固定为 通行证 → 库存 → 限购 → 才写。`GETDEL` 需 Redis ≥6.2，实测容器 `redis:7`。
+🔴 **一把脚本四个方向**，靠 `ARGV[1]=delta` 变号：`<0` 入口扣减、`>0` 回补（超时取消消费端与 DB 回滚补偿）、`=0` 读侧钳位；`ARGV[2]=cap` 就是 `flash_promotion_count`。守住一条不变式——**任何一次写入之后，Redis 余量必定 ∈ [0, 场次量]**（原子区内 `if clamped > cap then clamped = cap end`）。这条以前无人看守：2026-09-22 23:5x 实测「场次量 3 + 把键写成 9999」仍能五路全建单，取证 `logs/2026-09-23-M0秒杀额度统一CAS-四条判据真跑.md` §1。
+脚本另有 `-4`（键不存在，**只可能来自回补/钳位方向**）与 `-5`（参数或值非法）两个返回值，它们**不出现在 `errorCode` 里**：`SeckillTradeService` 只把它们写成 WARN 并交给 `ensureStock`/`reconcile` 按 DB 重建。⇒ 客户端契约仍是上面四档 + Java 前置的 `-4`/`-5`，别把脚本内部码接进前端。
 
 ## 3. Redis 键（**唯一实现**：`mall-common/.../constant/SeckillKeyUtil.java`）
 
@@ -43,7 +45,7 @@ Lua 脚本：`mall-portal/src/main/resources/lua/seckill-grab.lua`，四步顺�
 
 | 键 | 类型 | 语义 | TTL |
 |----|------|------|-----|
-| `{ns}:seckill:stock:{sessionId}:{productId}` | Int | 场次可售余量 | **场次结束时刻（跨零点场次记到次日）+ 30min 缓冲**；键缺失或**值不可解析**时按「场次量 − 未取消的已占用」校准写入（`SeckillSessionService.ensureStock`/`correctRemaining`），不再裸写总量 |
+| `{ns}:seckill:stock:{sessionId}:{productId}` | Int | 场次可售余量，🔴 **值受 CAS 钳位：任何一次写入后必定 ∈ [0, 场次量]** | **场次结束时刻（跨零点场次记到次日）+ 30min 缓冲**；键缺失或**值不可解析**时按「场次量 − 未取消的已占用」校准写入（`SeckillSessionService.ensureStock`/`correctRemaining`），不再裸写总量。`ensureStock` 进门先走一次 `delta=0` 钳位：越界值被压回、**TTL 丢失也被补回**（外部裸 `SET` 会把有效期抹成 -1），值合法且带有效期时是纯读——不写也不续命 |
 | `{ns}:seckill:pass:{sessionId}:{productId}:{memberId}` | String | 一次性资格标记（**非认证、值不外发**，防提前抢跑） | `seckill.pass-ttl-seconds`=60s |
 | `{ns}:seckill:bought:{sessionId}:{productId}` | Hash，field=memberId | 限购计数 | 随场次 |
 | `{ns}:seckill:order:{sessionId}:{productId}:{memberId}` | String(JSON) | 供 `/mine` 免查 DB | 3600s，**取消时必须删** |
@@ -58,6 +60,8 @@ Lua 脚本：`mall-portal/src/main/resources/lua/seckill-grab.lua`，四步顺�
 | `QUEUE_TTL_SECKILL_CANCEL` | `mall.seckill.direct.ttl` | `mall.seckill.cancel.ttl` | `:25` |
 
 - 延迟靠 **TTL + 死信**（RabbitMQ 3.9.11，非 RocketMQ 延迟消息）。TTL = `seckill.order-overtime-ms`（默认 900000 = 15min）。
+- ⚠️ **TTL 队列只看队头**（2026-09-23 实测）：`mall.seckill.cancel.ttl` 里 5 条 15 分钟的旧消息，能把随后 3 条 20 秒的消息整段压住 ⇒ 排查「消息没被消费」第一件事是 `MSYS_NO_PATHCONV=1 docker exec mall-rabbitmq rabbitmqctl -p /mall list_queues name messages` 看清积压构成，别据此判代码坏了。⚪ 那条命令里的 `MSYS_NO_PATHCONV=1` 是必需的：Git Bash 会把 `/mall` 转成 `C:/Users/…/mall` 当 vhost 用（实测报 `Listing queues for vhost C:/Users/...`）。
+- 消费端回补（`SeckillTradeService.handleTimeoutCancel` → `replenishAfterCancel`）**与入口扣减共用同一把 CAS**，上界取 `SeckillDao.selectQuotaCeiling`（与 `countOccupied` 同一个 `session+product` 坐标）；`bought` Hash **不退还**（本场资格已用掉，`T-19` 口径），订单缓存键必须删。
 - 消息体 `SeckillCancelMessage` **显式带 `memberId`**（消费端无请求上下文），并带 `orderId/orderSn/sessionId/productId/quantity/idempotencyKey/createdAt`。
 - 发送方自管 JSON 字节（`objectMapper.writeValueAsBytes` + `amqpTemplate.send(Message)`，`SeckillCancelSender.java:31-33`），**没有**注册全局 `Jackson2JsonMessageConverter` —— 老队列 `mall.order.cancel` 用默认转换器发裸 `Long`，改全局转换器会让在途消息反序列化失败。完整拓扑（含订单链路）、per-message TTL 与消费端容器配置见 `docs/backend/mq-queues.md`。
 - 消费端 `SeckillCancelReceiver.java:19`；兜底扫描 `SeckillPreheatTask.java:62`（`@Scheduled` `seckill.cancel-sweep-ms`，补 MQ 漏投）。
@@ -87,7 +91,7 @@ Lua 脚本：`mall-portal/src/main/resources/lua/seckill-grab.lua`，四步顺�
 
 | # | 计划里写的 | 实际 |
 |---|-----------|------|
-| 1 | Lua 文件 `lua/seckill-reduce-stock.lua` | **`lua/seckill-grab.lua`** → 计划中 `head -c 3 .../seckill-reduce-stock.lua` 那条验收命令路径是错的 |
+| 1 | Lua 文件 `lua/seckill-reduce-stock.lua` | **`lua/seckill-grab.lua`** → 计划中 `head -c 3 .../seckill-reduce-stock.lua` 那条验收命令路径是错的。🔴 **2026-09-23 M0 之后该文件又变成 `lua/seckill-quota-cas.lua`**（旧脚本被统一 CAS 取代并删除），再按 `seckill-grab.lua` 找文件会找不到——注意 `target/classes/lua/` 里可能还留着旧构建副本 |
 | 2 | 下单入口 `/seckill/order` | **`/seckill/grab`**（计划正文两处不一致，验收命令按 `order` 写会 404） |
 | 3 | Redis 前缀硬编码 `mall-swarm:` | 由 `SeckillKeyUtil` 单点拼，命名空间取配置 `redis.database` → 真实值 **`mall-dev`**（计划里的 `mall-swarm` 既不是硬编码值、也不是本仓前缀） |
 | 4 | 时间窗在 Lua 内判 | 在 **Java 侧** `SeckillWindow` 判（返回 `-4`），Lua 内无时间判定 |
@@ -108,7 +112,10 @@ curl -s -X POST localhost:8201/mall-portal/seckill/grab -H 'Content-Type: applic
 # ② 会场可匿名读
 curl -s localhost:8201/mall-portal/seckill/sessions | jq .code                                                       # 期望 200
 # ③ 无 BOM
-head -c 3 mall-portal/src/main/resources/lua/seckill-grab.lua | od -An -tx1                                          # 首字节非 ef
+head -c 3 mall-portal/src/main/resources/lua/seckill-quota-cas.lua | od -An -tx1                                    # 首字节非 ef
+# ③b 额度不变式（2026-09-23 M0 新增）：把余量写成大于场次量，describe 一次就必须压回，且建单数不得超过场次量
+docker exec mall-redis redis-cli -p 6379 --no-auth-warning SET mall-dev:seckill:stock:<sid>:<pid> 9999
+curl -s localhost:8085/seckill/session/<sid>/goods | python -c 'import json,sys;print(json.load(sys.stdin)["data"]["goodsList"][0]["remainingStock"])'
 # ④ 库存不为负 + 秒杀单只占用 lock_stock
 docker exec mall-mysql sh -c 'mysql -uroot -p1234 -N -e "select min(stock) from mall.pms_sku_stock"'
 docker exec mall-mysql sh -c 'mysql -uroot -p1234 -N -e "select order_sn,order_type,status from mall.oms_order where order_type=1 order by id desc limit 3"'

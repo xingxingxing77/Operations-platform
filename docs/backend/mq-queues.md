@@ -53,6 +53,8 @@ spring.rabbitmq.listener.simple:
 
 ## 5. MQ 之外的兜底（已实测）
 
+⚠️ 消费端的**额度回补**（秒杀 `mall.seckill.cancel`）自 2026-09-23 M0 起与入口扣减**共用同一把 Lua CAS**：`SeckillTradeService.replenishAfterCancel` → `SeckillQuotaCas.replenishStock`，上界 = `flash_promotion_count`（`SeckillDao.selectQuotaCeiling`）。两条后果写在这儿：① 回补**不可能把余量抬过场次量**（改前是裸 `INCR`，实测脏值 + 三条回补会走到 10002）；② 键已过期时脚本返回 `-4`、**只告警不建键**，改前的 `INCR` 则会就地建出一个**没有 TTL 的永久键**。
+
 `SeckillPreheatTask.java:64` 每 `seckill.cancel-sweep-ms`（`application.yml:102`，60s）扫 `selectUnpaidExpired(orderOvertimeMs)`，把超时未付的秒杀单直接走取消，与 MQ 路径共用同一幂等入口 → **broker 挂了或被回收也不会永久占库存**。重复执行零变化。证据：`logs/2026-09-20-seckill-comment-payment.md`。
 
 ## 6. 已知限制

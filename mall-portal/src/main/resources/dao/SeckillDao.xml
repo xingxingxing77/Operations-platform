@@ -105,6 +105,14 @@
           AND cancelled = 0
     </select>
 
+    <!--额度上限：与 countOccupied 同一坐标（session+product），关联行被删掉时查不到即 null-->
+    <select id="selectQuotaCeiling" resultType="java.lang.Integer">
+        SELECT MAX(flash_promotion_count)
+        FROM sms_flash_promotion_product_relation
+        WHERE flash_promotion_session_id = #{sessionId}
+          AND product_id = #{productId}
+    </select>
+
     <update id="cancelSeckillOrder">
         UPDATE oms_order
         SET status = 4

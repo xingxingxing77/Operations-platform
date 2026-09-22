@@ -40,6 +40,12 @@ public interface SeckillDao {
     int countOccupied(@Param("sessionId") Long sessionId, @Param("productId") Long productId);
 
     /**
+     * 本场该商品的活动额度上限（{@code flash_promotion_count}）。
+     * 消费端回补与钳位都要用它做 CAS 的上界；关联行已被删掉时返回 null，调用方跳过回补交给校对。
+     */
+    Integer selectQuotaCeiling(@Param("sessionId") Long sessionId, @Param("productId") Long productId);
+
+    /**
      * 条件关闭：只有仍为待付款(status=0)的单才会被关掉
      */
     int cancelSeckillOrder(@Param("orderId") Long orderId);

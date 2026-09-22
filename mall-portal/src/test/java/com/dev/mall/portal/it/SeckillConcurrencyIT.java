@@ -559,4 +559,64 @@ class SeckillConcurrencyIT {
         assertThat(sessionService.reconcile(SESSION_ID)).as("反复校对稳定").isZero();
         assertThat(sessionService.readStock(stockKey)).isEqualTo(FLASH_COUNT);
     }
+
+    /**
+     * M0 · 额度的看守进网（运行时判据①的固化）。
+     * 09-21 记录「把 {@code seckill:stock:<sid>:<pid>} 写成 9999 就能超场次量建单」，
+     * 09-22 23:5x 在真服务上复现仍然成立（场次量 3 ⇒ 建出 5 单，订单 100~104，{@code lock_stock} 被真实锁掉 5）。
+     * 🔴 钳位是在 Lua 的原子区里做的，所以这里钉两点：读侧一进门就把脏值压回场次量；压回时要把 TTL 带回来
+     * （外部裸 {@code SET} 会把 TTL 清成 -1，而 {@code DECRBY}/{@code INCR} 都不管这件事）。
+     */
+    @Test
+    @DisplayName("M0 额度钳位：外部把余量写成 9999 时，ensureStock 压回场次量并带回 TTL，脏值不参与扣减")
+    void inflatedQuotaIsClampedBeforeAnyDeduction() {
+        var goods = sessionService.goods(SECKILL_GOODS_ID);
+        var window = sessionService.window(SESSION_ID);
+        String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
+        assertThat(sessionService.ensureStock(goods, window)).as("前置：正常预热就是场次量").isEqualTo(FLASH_COUNT);
+
+        redisTemplate.opsForValue().set(stockKey, "9999");
+        assertThat(sessionService.ensureStock(goods, window)).as("读侧钳回场次量").isEqualTo(FLASH_COUNT);
+        assertThat(sessionService.readStock(stockKey)).isEqualTo(FLASH_COUNT);
+        Long ttl = redisTemplate.getExpire(stockKey, TimeUnit.SECONDS);
+        assertThat(ttl).as("钳位写入必须带回 TTL，不能留一个永不过期的额度键").isNotNull().isGreaterThan(0L);
+
+        // 阳性对照：写成合法数值（但没带 TTL）时**不回涨**，只把 TTL 补回来
+        redisTemplate.opsForValue().set(stockKey, String.valueOf(FLASH_COUNT - 1));
+        assertThat(sessionService.ensureStock(goods, window)).as("钳位只往下压，不得把余量回涨成场次量").isEqualTo(FLASH_COUNT - 1);
+        assertThat(redisTemplate.getExpire(stockKey, TimeUnit.SECONDS)).as("缺 TTL 的额度键要补回有效期").isNotNull().isGreaterThan(0L);
+    }
+
+    /**
+     * M0 · 回补方向共用同一把 CAS（运行时判据③的固化）。
+     * 改前 {@code handleTimeoutCancel} 是 {@code redisTemplate.opsForValue().increment(...)}：
+     * 键被写成 9999 时回补得到 10000，键已过期时还会造出没有 TTL 的永久键。
+     */
+    @Test
+    @DisplayName("M0 回补钳位：真取消的回补与脏值同走一把 CAS ⇒ 余量停在场次量，重投不二次回补")
+    void cancelReplenishSharesTheSameCeiling() throws Exception {
+        String token = memberWithPass(0);
+        String grabKey = "itM0b-" + UUID.randomUUID();
+        String body = grabOnce(token, ADDRESS_ID, grabKey);
+        assertThat(field(body, "status")).as("前置：这单必须真建成").isEqualTo("SUCCESS");
+        long orderId = Long.parseLong(field(body, "orderId"));
+        String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
+        assertThat(sessionService.readStock(stockKey)).isEqualTo(FLASH_COUNT - 1);
+
+        redisTemplate.opsForValue().set(stockKey, "9999");
+
+        SeckillCancelMessage msg = new SeckillCancelMessage();
+        msg.setOrderId(orderId);
+        msg.setOrderSn(field(body, "orderSn"));
+        msg.setMemberId(MEMBER_A);
+        msg.setSessionId(SESSION_ID);
+        msg.setProductId(PRODUCT_ID);
+        msg.setQuantity(1);
+        msg.setIdempotencyKey(grabKey);
+
+        assertThat(tradeService.handleTimeoutCancel(msg)).isTrue();
+        assertThat(sessionService.readStock(stockKey)).as("🔴 改前这里是 10000（裸 INCR 不看上界）").isEqualTo(FLASH_COUNT);
+        assertThat(tradeService.handleTimeoutCancel(msg)).as("重投必须被 markCancelled 挡下").isFalse();
+        assertThat(sessionService.readStock(stockKey)).as("也不得二次回补").isEqualTo(FLASH_COUNT);
+    }
 }

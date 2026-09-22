@@ -47,6 +47,8 @@ public class SeckillSessionService {
     private SeckillKeys seckillKeys;
     @Autowired
     private StringRedisTemplate redisTemplate;
+    @Autowired
+    private SeckillQuotaCas quotaCas;
 
     /**
      * 会场场次切换用：列出全部场次及其相对当前时间的状态
@@ -129,11 +131,13 @@ public class SeckillSessionService {
     }
 
     /**
-     * 只在键不存在时写入。活动中绝不裸重置，否则会把已售出的量还原成超卖额度
+     * 只在键不存在时写入，键已存在时把值钳回 [0, 场次量]（钳位与扣减/回补共用同一把 CAS）。
+     * 活动中绝不裸重置，否则会把已售出的量还原成超卖额度。
      */
     public int ensureStock(SeckillGoods goods, SeckillWindow window) {
         String stockKey = seckillKeys.stock(goods.getSessionId(), goods.getProductId());
-        Integer remaining = readStock(stockKey);
+        Integer remaining = quotaCas.clamp(redisTemplate, stockKey, goods.getFlashPromotionCount(),
+                stockTtl(window).getSeconds());
         if (remaining != null) {
             return remaining;
         }

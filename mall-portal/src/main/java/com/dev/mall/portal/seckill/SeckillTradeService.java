@@ -29,6 +29,8 @@ import java.util.UUID;
 @Service
 public class SeckillTradeService {
     private static final Logger LOGGER = LoggerFactory.getLogger(SeckillTradeService.class);
+    /** 场次行已被删掉时的回补 TTL：够校对跑一轮，又不会留下长期键 */
+    private static final long REPLENISH_FALLBACK_TTL_SECONDS = 600L;
 
     @Autowired
     private SeckillProperties properties;
@@ -39,7 +41,7 @@ public class SeckillTradeService {
     @Autowired
     private SeckillSessionService sessionService;
     @Autowired
-    private SeckillGrabScript grabScript;
+    private SeckillQuotaCas quotaCas;
     @Autowired
     private SeckillOrderWriter orderWriter;
     @Autowired
@@ -138,10 +140,12 @@ public class SeckillTradeService {
         String stockKey = seckillKeys.stock(goods.getSessionId(), goods.getProductId());
         String passKey = seckillKeys.pass(goods.getSessionId(), goods.getProductId(), memberId);
         String boughtKey = seckillKeys.bought(goods.getSessionId(), goods.getProductId());
+        int cap = goods.getFlashPromotionCount();
+        long ttlSeconds = sessionService.stockTtl(window).getSeconds();
         int stockBefore = sessionService.ensureStock(goods, window);
-        long lua = grabScript.grab(redisTemplate, stockKey, passKey, boughtKey,
-                quantity, String.valueOf(memberId), goods.getFlashPromotionLimit());
-        if (lua != SeckillGrabScript.OK) {
+        long lua = quotaCas.grab(redisTemplate, stockKey, passKey, boughtKey,
+                quantity, String.valueOf(memberId), goods.getFlashPromotionLimit(), cap, ttlSeconds);
+        if (lua != SeckillQuotaCas.OK) {
             return fromLua(lua, stockBefore);
         }
 
@@ -149,13 +153,13 @@ public class SeckillTradeService {
         try {
             purchase = orderWriter.place(member, address, goods, quantity, payType, idempotencyKey);
         } catch (DuplicateKeyException e) {
-            grabScript.rollback(redisTemplate, stockKey, boughtKey, String.valueOf(memberId), quantity);
+            compensate(stockKey, passKey, boughtKey, memberId, quantity, cap, ttlSeconds);
             return result("LIMITED", -3, "本场已参与过");
         } catch (SeckillOrderWriter.StockUnavailableException e) {
-            grabScript.rollback(redisTemplate, stockKey, boughtKey, String.valueOf(memberId), quantity);
+            compensate(stockKey, passKey, boughtKey, memberId, quantity, cap, ttlSeconds);
             return result("SOLD_OUT", -1, "本场已抢完");
         } catch (RuntimeException e) {
-            grabScript.rollback(redisTemplate, stockKey, boughtKey, String.valueOf(memberId), quantity);
+            compensate(stockKey, passKey, boughtKey, memberId, quantity, cap, ttlSeconds);
             LOGGER.error("秒杀建单失败，已回退 Redis 侧扣减 memberId:{} goodsId:{}", memberId, seckillGoodsId, e);
             return failed("下单失败，请重试");
         }
@@ -228,12 +232,54 @@ public class SeckillTradeService {
         if (purchase == null) {
             return false;
         }
-        // ① 可售量回补；② bought Hash 保留（限购额度不返还）；③ 删订单缓存
-        redisTemplate.opsForValue().increment(
-                seckillKeys.stock(message.getSessionId(), message.getProductId()), message.getQuantity());
+        // ① 可售量回补（与扣减同一把 CAS，钳在 [0, 场次量]）；② bought Hash 保留（限购额度不返还）；③ 删订单缓存
+        replenishAfterCancel(message);
         redisTemplate.delete(seckillKeys.order(message.getSessionId(), message.getProductId(), message.getMemberId()));
         LOGGER.info("秒杀订单超时已取消 orderId:{} orderSn:{}", purchase.getOrderId(), purchase.getOrderSn());
         return true;
+    }
+
+    /**
+     * 超时取消之后的额度回补。上限取场次量（{@code flash_promotion_count}），
+     * 所以「反复投递 + 兜底扫描」也不会把余量抬过场次量；键已过期时脚本返回 -4，
+     * 这里只告警不裸建 —— 裸 {@code INCR} 会造出一个没有 TTL 的永久键，重建交给 ensureStock/reconcile。
+     */
+    private void replenishAfterCancel(SeckillCancelMessage message) {
+        if (message.getQuantity() == null || message.getQuantity() <= 0) {
+            LOGGER.warn("秒杀余量回补跳过：消息件数非法 sessionId:{} productId:{} quantity:{}",
+                    message.getSessionId(), message.getProductId(), message.getQuantity());
+            return;
+        }
+        Integer cap = seckillDao.selectQuotaCeiling(message.getSessionId(), message.getProductId());
+        if (cap == null) {
+            LOGGER.warn("秒杀余量回补落空：查不到该商品的本场场次量，交给校对重建 sessionId:{} productId:{} orderId:{}",
+                    message.getSessionId(), message.getProductId(), message.getOrderId());
+            return;
+        }
+        SeckillWindow window = sessionService.window(message.getSessionId());
+        long ttlSeconds = window == null ? REPLENISH_FALLBACK_TTL_SECONDS
+                : sessionService.stockTtl(window).getSeconds();
+        long after = quotaCas.replenishStock(redisTemplate,
+                seckillKeys.stock(message.getSessionId(), message.getProductId()),
+                seckillKeys.pass(message.getSessionId(), message.getProductId(), message.getMemberId()),
+                seckillKeys.bought(message.getSessionId(), message.getProductId()),
+                String.valueOf(message.getMemberId()), message.getQuantity(), cap, ttlSeconds);
+        if (after < 0) {
+            LOGGER.warn("秒杀余量回补未落：键不存在或值不可解析，交给校对重建 sessionId:{} productId:{} code:{}",
+                    message.getSessionId(), message.getProductId(), after);
+        }
+    }
+
+    /**
+     * DB 事务回滚后回退 Redis 侧已扣的量与限购件数；通行证不恢复，由用户重新领取。
+     */
+    private void compensate(String stockKey, String passKey, String boughtKey, Long memberId,
+                            int quantity, int cap, long ttlSeconds) {
+        long after = quotaCas.compensate(redisTemplate, stockKey, passKey, boughtKey,
+                String.valueOf(memberId), quantity, cap, ttlSeconds);
+        if (after < 0) {
+            LOGGER.warn("秒杀建单补偿未落：键不存在或值不可解析 memberId:{} stockKey:{} code:{}", memberId, stockKey, after);
+        }
     }
 
     private void cacheOrder(SeckillGoods goods, Long memberId, SeckillPurchase purchase) {
@@ -264,10 +310,10 @@ public class SeckillTradeService {
     }
 
     private SeckillGrabResult fromLua(long lua, int stockBefore) {
-        if (lua == SeckillGrabScript.NO_PASS) {
+        if (lua == SeckillQuotaCas.NO_PASS) {
             return result("NO_PASS", (int) lua, "抢购资格缺失或已使用，请重新领取");
         }
-        if (lua == SeckillGrabScript.OVER_LIMIT) {
+        if (lua == SeckillQuotaCas.OVER_LIMIT) {
             return result("LIMITED", (int) lua, "已达本场限购数量");
         }
         return result(stockBefore <= 0 ? "SOLD_OUT" : "FAILED", (int) lua,
