@@ -45,6 +45,15 @@ WHERE id = #{orderId} AND status = 0 AND delete_status = 0
 
 入口 **在 C 端**：`POST /mall-portal/returnApply/{id}/refund`（`OmsPortalOrderReturnApplyController.java:45-51`，`@Operation` 文案即「需 `alipay.refund.enabled` 且申请已处理完成」）。🔴 队列 **Q9 已拍板「做」**：把触发权移到后台（`mall-admin` 经 Feign 转调，先例 `mall-auth/.../UmsMemberService.java:12`），因为退款是资损动作，触发权应与「审核退货申请」同侧 —— **本轮只登记，不动它**。
 
+🔴 **2026-09-22 12:09 三件一次定完（D41/D42，本节记的是"将改成什么"，代码未动）**：
+
+- **契约**：后台 `POST /mall-admin/returnApply/{id}/refund`（与既有 `/update/status/{id}` 同风格）→ `@FeignClient("mall-portal")` 打 **`/returnApply/{id}/refund-internal`** + 头 `X-Mall-Internal-Token`。🔴 内部路径与 C 端路径**必须分开**，否则「被摘掉」与「被凭据保护」两种拒法在测试里互相遮蔽。
+- **凭据**：`X-Mall-Internal-Token` 走 env + Nacos 同名键、**无默认值、缺失 fail-loud**（先例形状 = `mall-admin/src/main/resources/application.yml:117` 与 portal `:151` 的 `${SA_TOKEN_JWT_SECRET}`，花括号内不带 `:`）。这套同时是 `T-13` 与 ES/DB 单条重建的**同一份机制**，只做一份。
+- **C 端这条对外路径：删除**（不留恒拒）。删除面已复测：app 仓与 admin 仓 `grep -rn refund src` 均 **0 命中**，回归网里无用例打它 ⇒ 基线 50 条不动。
+- **归属门的去向**：`:57-59` 那层**整段删**（`.refund(` 全仓唯一调用点就是本行入口），第二参数改语义为 operator 只记审计。⇒ 下面「五道门」里的**归属那一档自实施起消失**，改由「内部凭据 + 后台权限」担保。
+
+**⇒ 本文档的变更记录要在 Q9-b 落地那一轮同步改写**（对外少一条 `POST /mall-portal/returnApply/{id}/refund`，多一条 admin 侧入口）。
+
 `AlipayRefundServiceImpl.refund(applyId, operatorMemberUsername)`（`:49-80`）的门：
 
 | 顺序 | 门 | 落点 |
@@ -72,5 +81,5 @@ WHERE id = #{applyId} AND refund_trade_no IS NULL
 | 真实支付宝通道（验签成功分支、退款成功分支） | ⚠️ **未验**（无沙箱密钥），只有失败路径与代码证据 |
 | `order_sn` 的唯一索引 | ⚠️ 本轮未查 DDL ⇒ 不写结论 |
 | 幂等：顺序/并发/超时扫描不扫已付单 | ✅ **已进网**（`PaymentCallbackIT`，`docs/testing.md` §18） |
-| 退款入口后台化（Q9） | ⬜ 已拍板「做」，未开工 |
+| 退款入口后台化（Q9） | 🟡 **口径已全定**（D41/D42：D-1 整段删归属门、D-2 内部凭据无默认值 fail-loud、D-3 删除 C 端路径），**代码未动** ⇒ 实施与真跑判据在队列 Q9-b/Q9-c |
 | 退款成功回写 `refund_status=1` 的通道异步通知 | ⚠️ 本轮读码未见独立回调入口 ⇒ 记为「未确证」，别当已实现 |

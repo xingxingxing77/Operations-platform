@@ -302,12 +302,43 @@
 
 ---
 
+## D41 服务间调用只有**一套**内部鉴权：`X-Mall-Internal-Token`＝env + Nacos 同名键、无默认值、缺失 fail-loud；后台退款的身份边界由它承担
+
+**来源**：2026-09-22 12:09 用户拍板 D-2 选 A（`T-13` 的核心缺口，队列「12:09 用户拍板」表第一行）。
+
+**为什么必须有这条**：Q9 的验收第③条是「直连 `localhost:8085` 打内部退款接口，无凭据必须被拒」。而实测**本仓零内部凭据设施**（`grep -rln "X-Internal" 或 "internal-token" 或 "InternalAuth" 或 "RestTemplate" 或 "WebClient"` 三模块均无输出）。Feign 走服务发现**直连、不经网关** ⇒ 只靠网关白名单挡不住，`ums_menu` 藏菜单更不是接口保护（`docs/security-review.md` §10 已记）。
+
+**定死的规则**：内部 token 是**部署必需凭据**，任何环境都不提供默认值，缺失就显式失败（启动失败或请求失败）。反过来说，一旦允许 `internal-token: ""` 还能起来，就会滑向「配置没配 → 鉴权拿到空值 → 某处把空值当合法 → 内部接口裸奔」。禁止写死 yml（本仓已判过硬编码凭据高危），本轮也不引 mTLS 与网关签名。
+
+**为什么是「一套」而不是两套**：`T-13`（② 选 c：各服务自己加鉴权）与 ⑤「ES/DB 写成功后单条重建」的前置**是同一件事的两半**，分两次做必然长出两套机制。落点：portal 提供内部接口侧加 filter 校验，admin/search 作为调用方与后续被直连方各配同名键。
+
+**先例的真实形状与它的坑**（🔴 这条决定实施判据的写法）：`SA_TOKEN_JWT_SECRET` 那套外置**已在仓库里成立** —— `mall-admin/src/main/resources/application.yml:117` 与 `mall-portal/.../application.yml:151` 都是 `jwt-secret-key: ${SA_TOKEN_JWT_SECRET}`，🔴 **花括号里没有 `:` 默认值**（复跑 `grep -rn "SA_TOKEN_JWT_SECRET[:}]" --include=*.yml .` 只出这两行 + 两份 target 副本），所以没配环境/Nacos 就起不来。但同一轮实测发现**网关从来没配过那个键**（`docs/decisions.md:255`）而四种走法全通 ⇒ **「Nacos 里有 dataId」不等于「服务读到了」**。所以本条的判据必须是**逐服务显式配 + 每个服务单独验一次 fail-loud**，不许按配置存在推定生效。
+
+**代价**：① admin/portal/search 从此**必须有 Nacos 才起得来**（与 ③ 同族的刻意 fail-loud，离线 `spring-boot:run` 会失败）；② 真值不得进 git/日志/提交信息，`document/sh/secret-scan.sh` + `.git/hooks/pre-commit` 已在位；③ 内部凭据担保之后，**C 端退款接口必须同时摘掉**（D-2 与 D-3 是一对，只做一半等于开后门）。
+
+---
+
+## D42 Q9 主线之外的独立议题**明确不混入**：退款身份边界与 C 端接口删除属 Q9，其余七件各归各的排期
+
+**来源**：2026-09-22 12:09 用户拍板，原话原则是「这次只动真正决定 Q9 生产语义的东西」。
+
+**进 Q9 主线的三件**：D-1（`AlipayRefundServiceImpl.java:57-59` 整段删，第二参数改语义为 **operator 只记审计**、不参与判定；理由不是"换个字段"，而是**管理员与会员不是同一身份模型**）+ D-2（D41）+ D-3（删除 `POST /mall-portal/returnApply/{id}/refund`，不留恒拒——留着会让后来人不知道它是否有效 API）。删除的调用面已两仓复测：app 仓与 admin 仓 `refund` **0 命中**，回归网里无用例打这条路径。
+
+**不进 Q9、各归一排期的七件**：`T-19`（进 DBA 评审，**禁止自动执行 DDL**）、`T-18`（单独申请运维窗口，队列参数建后不可改）、B3 秒杀额度**统一 CAS 含消费端回补**（状态由「移交用户不许做」改为「已定、另开一轮」；入口与回补用不同语义会重新制造竞态）、`T-42`（**先选 A：事务 + 空数组不动**，diff/upsert 属新语义另开）、sa-token **暂不**换成签名承重的 JWT 模式、Nacos 容器 env 明文凭据**记风险暂不动**、dev 端点 `cancelTimeOutOrder` 丢返回值与 `docs/security-review.md:163` 的表格劈列**顺手修**。`plan3` 入口由 `auto-after-gate` 改回 `false`（四个硬条件实测一条不满足）。
+
+🔴 **`T-42` 选 A 附带的开工前置**（本轮取证加进来的，不在用户原话里）：`mall-admin-web/src/views/pms/product/components/ProductAttrDetail.vue:276-302` 显示前端在**改规格组合时会整体重算 `skuStockList`**（`:283` 先把数组置空再 concat）⇒ 「空数组不动」落地后，**「减少一个规格」不再删掉对应 SKU**，这是当前用户可见行为的改变，不是抽象的"要不要保留删 SKU 能力"。所以 T-42 那一轮第一件事是抓一次真实保存 payload，并在判据里加一档「取消一个规格 → 旧 SKU 应该怎样」的明确期望；不满足就不许勾。
+
+**代价**：Q9 期间**不许**顺手把 JWT 模式、Nacos 凭据、DLX、CAS 一起带上（这是本次拍板的核心约束）；同时 `plan3_entry:false` 意味着第三份 AI 计划不会再被门禁自动放行，要用户手动开。
+
+
+---
+
 ## 已知未做 / 未验（不是遗漏，是排期与依赖）
 
 | 项 | 状态 | 卡在哪 |
 |----|------|--------|
 | 支付宝真实通道（回调验签成功分支、真实退款） | 未验 | `config` 里是 `your appId` 占位密钥，需沙箱参数 |
-| 后台侧发起退款入口 | 现挂 C 端 `POST /mall-portal/returnApply/{id}/refund` | 后台化需给 mall-admin 配 alipay 或走 Feign |
+| 后台侧发起退款入口 | **已拍板实施中（D20 → D41/D42）**：走 admin→portal Feign + 内部凭据，C 端那条 `POST /mall-portal/returnApply/{id}/refund` **删除** | 落在队列 Q9-b/c；「给 mall-admin 配一套 alipay 密钥」这个选项已作废（D41） |
 | 评价图片上传 | 未做 | H5 侧无可用上传通道（只有 admin 有 minio 上传） |
 | 「忘记密码」流程 | 后端有接口、无短信通道 | 产品决定是否做 |
 | CORS 生产收敛 | 开发期不动 | `GlobalCorsConfig.java:21-25` 是 `allowedOriginPattern("*") + allowCredentials(true)`，**比字面 `*` + 凭据更该收**；上线前必须换显式白名单（域名清单待运维给）。另：Nacos 侧 gateway 配置是否另有 `globalcors` **尚未核实**（验证时服务停摆，curl 空输出被误记为 0） |
@@ -340,5 +371,5 @@
 | 网关错误响应体的字符集 | 已按启动参数处置 | Sa-Token `SaReactorOperateUtil.writeResult` 用不带字符集的 `String.getBytes()`（javap 实测）⇒ 依赖 `file.encoding`。dev 启动必须带 `-Dfile.encoding=UTF-8`（runbook §1）。若将来要彻底不依赖启动参数，得替换掉 Sa-Token 的写出路径（自己写 UTF-8 字节），本轮没做 |
 | 秒杀**活动额度可被写大**（B3 实测） | 未防 | Redis 余量键没有任何「值 ≤ `flash_promotion_count`」的校验：实测灌 9999 仍能建成订单。业务侧写入路径（`ensureStock`/`reconcile`）不走 admin 那把 `seckill-stock-cas.lua`。收口 = 让所有写侧走同一把 CAS |
 | 秒杀**主队列无 DLX**（`T-18`） | 未处置 | 实测 `mall.seckill.cancel` 与 `mall.order.cancel` 的 arguments 都是 `[]`。加 DLX 要新建队列 + 迁移在途消息（队列参数建后不可改），属运维动作。当前依赖每 60s 的 `sweepUnpaidExpired` 兜底（B3 实测有效：订单 95 零消息、≤75 秒被扫掉并归还库存） |
-| 取消后能否重买（`T-19`） | **等业务口径** | 现状实测：被取消后同一会员再抢同一商品 → `LIMITED`（`bought` Hash 保留 + DB 唯一索引）。放开要同时处理额度返还与唯一索引，不是删一行代码 |
+| 取消后能否重买（`T-19`） | **已拍板 A（放开）**，现**进 DBA 评审、禁止自动执行 DDL**（D42） | 现状实测：被取消后同一会员再抢同一商品 → `LIMITED`（`bought` Hash 保留 + DB 唯一索引）。放开要同时处理额度返还与唯一索引，不是删一行代码 |
 | 绕过网关直连服务时的 500（B3 的 T-22 残根） | 未修（跨批） | `UmsMemberServiceImpl.getCurrentMember()` 取不到会话即 NPE → 裸 500。它同时是 B6 `T-40`（兜底缺 `NotLoginException`）与 B2 `T-13`（端口暴露面）的交点，**不要在秒杀批里单独改**：`getCurrentMember` 是全仓共用入口，改成返回 null 会把 NPE 推到各调用点上 |
