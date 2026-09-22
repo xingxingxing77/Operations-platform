@@ -241,3 +241,18 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 | 匿名读评价的可见性 | `OmsPortalCommentServiceImpl.java:78`（只出 `show_status=1`）+ 网关白名单 `mall-gateway/src/main/resources/application.yml:82`（**只放 `comment/list/**`**，`create` 仍需登录） | ✅ **已防** | 读码 + 阶段二黑盒（下架后匿名列表归零） |
 | 后台「隐藏菜单」被当成鉴权 | 前端匹配规则 `mall-admin-web/src/stores/permission.ts:8-12,41-42,73-81` + 挂载 `src/router/guard.ts:20-27`；后端权限层只覆盖登记过的路径（`mall-gateway/.../SaTokenConfig.java:37-41,69-80`，注释：165 条路径只登记 31 条资源） | 🔴 **未防（前端隐藏≠接口保护）** | 读码 + `docs/frontend/admin.md` §3；收紧开关 `mall.auth.deny-admin-path-without-rule` 默认 false，属已移交的 **`T-13`** 口径，本轮不动 |
 | ES 索引的写侧（能整库删索引、能重写任意商品文档） | **改前**：四个 POST 写端点挂在 `/esProduct` 前缀下，而 mall-search 只扫自己的包 ⇒ mall-common 的 `InternalAuthConfig` 对它不生效，直连 `:8081` 零校验（09-21 实测 `POST /esProduct/delete/26` → `code:200` 且 `_doc/26` 回 `found:false`，见 §6 末 `T-32附带`）。**改后**：写端点整体挪进 `EsProductInternalController`（类级 `/internal/esProduct` `:34`，四方法 `:40/:49/:57/:65`）+ `@Import(InternalAuthConfig.class)` ⇒ 落在 `InternalAuthInterceptor.PATH_PATTERN`（`/internal/**`）覆盖面内 | ✅ **已防并实测**（2026-09-22 17:3x）：直连无凭据 → **真 HTTP 401**「缺少内部凭据」、错值 → 401「内部凭据无效」、对值进到业务层 `code:200`；老路径四条直连全真 404；经网关带对凭据仍 `code:401 暂未登录`（凭据≠登录态）；`internal.auth.fail` COUNT=2.0 且 tag 只有 `reason`；search 侧 fail-loud 单独验过 | 判据脚本 `.qoder-tmp/step2_judgments.py` 与 `step2_depth.py`，读数全在 `logs/2026-09-22-Q10后第2步-search写侧内部凭据守卫.md` |
+
+## 11. M1② 评价图片上传通道的端到端读数（2026-09-23 02:1x，四发全中）
+
+> 起 `mall-nacos/mall-mysql/mall-redis/mall-minio` + `mall-admin`/`mall-gateway` JVM（PID 由端口反查、与日志里的 PID 一致才杀），
+> 打完按 runbook §3 停净（端口读数 0）。**全部走网关**：`POST http://localhost:8201/mall-admin/minio/upload`，`-F file=@<夹具>`。
+
+| # | 判据 | 读数 | 判定 |
+|---|---|---|---|
+| 1 | **匿名上传必须被拒**（`T-36` 把 `minio/upload` 从网关白名单摘掉的后果） | `http=200` + body `code=401`，message「暂未登录或token已经过期」 | ✅ 已防（端到端首次实测，此前只有配置读码证据） |
+| 2 | 带后台 token + 真 PNG ⇒ 能传 | `http=200` + `code=200`，`data.url = http://localhost:9000/mall/20260923/cce44ad0…​.png`、`name=t1.png` | ✅ 通路正常（这是判据 3 的**阳性对照**：没有它，判据 3 的"被拒"可能只是链路坏了） |
+| 3 | 内容是 HTML 但**名字伪装成 .png** ⇒ 必须被拒 | `http=200` + `code=404`（`validateFailed`），message「只允许上传图片（jpg/png/gif/bmp/webp）」 | ✅ 已防，且落点是 `MinioController.java:50-58` 的**读文件头 12 字节**（不看客户端给的 `contentType`，也不看文件名） |
+| 4 | 内容是真 PNG 但名字叫 `.txt` ⇒ 应通过 | `http=200` + `code=200`，对象名仍是服务端生成的 `….png`（`name=t3.txt`） | ✅ 与 3 合起来证明"按文件头判、按服务端生成名存"，两半缺一不可 |
+
+🔴 判据 2 顺带把 §8（runbook）那条纠偏**从读码升级为实测**：入库的 `pic` 确实是**绝对但 host 指向本机**的 `http://localhost:9000/...` ⇒ 换设备/换机器必图裂。修法与授权需求见 `docs/operations/runbook.md` §8。
+⚠️ 未防/未做：桶是**公开只读**（`MinioController.java:70-77` 建桶时设 policy），所以任何被成功上传的对象都可被知道 URL 的人读取 —— 这是既定取舍（商品图对外可见），登记不改。

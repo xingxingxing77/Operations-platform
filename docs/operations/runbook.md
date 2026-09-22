@@ -222,3 +222,13 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 2. 数据层：已经以 `localhost:9000` 入库的历史 URL 要批量改写 ⇒ 这是**改业务数据的 UPDATE**，按规矩要你授权，本轮一条都没执行。
 
 ⚠️ 未验：本轮**没有起 MinIO 也没有真上传**（引擎处于 `paused`，且 09-22 00:55 前后它被连带停过一次，见队列观测行）⇒ 上表是代码与配置的静态事实，端到端"传一张图看返回"仍待服务起来后补。取证：`logs/2026-09-23-M1图片地址可达性-判据纠偏.md`。
+
+### 2.1 两条取 token 的命令形状不同（02:1x 实测踩出来的，别再猜）
+
+| 端 | 命令 | 坑 |
+|---|---|---|
+| 后台 | `curl -X POST :8201/mall-admin/admin/login -H 'Content-Type: application/json' -d '{"username":"admin","password":"macro123"}'` | 🔴 **JSON body**（`UmsAdminController.java:63 @RequestBody`）。用 `curl -d` 发 form 会得到 **HTTP 415**，不是 401 —— 形状错和凭据错要分得开。响应 `data.token` + `data.tokenHead("Bearer ")`，请求头自己拼 `Authorization: Bearer <token>` |
+| C 端 | `curl -X POST :8085/sso/login -d 'username=..&password=..'` | 🔴 **form 参数**（`@RequestParam`），发 JSON 反而不通 |
+| 口令 | 种子后台账号 `admin` 的口令实测是 `macro123`；错的口令回 **HTTP 200 + code:500**（`校验不通过` 一族），不是 401 | 循环试多个口令时**最后一次响应会覆盖前一次的输出文件** ⇒ 拿 token 的那次要单独落盘（本轮就因此二次登录才拿到） |
+
+⚠️ 参数校验类失败的 body 码是 **404** 而不是 400：`CommonResult.validateFailed(...)`（例：`MinioController.java:58` 的「只允许上传图片」实测回 `http=200 code=404`）。读判据时 **http 码与 body code 都要读**，也别把 body 404 误读成「接口不存在」。
