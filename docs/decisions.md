@@ -351,16 +351,16 @@
 | 项 | 状态 | 卡在哪 |
 |----|------|--------|
 | 支付宝真实通道（回调验签成功分支、真实退款） | 未验 | `config` 里是 `your appId` 占位密钥，需沙箱参数 |
-| 后台侧发起退款入口 | **已拍板实施中（D20 → D41/D42）**：走 admin→portal Feign + 内部凭据，C 端那条 `POST /mall-portal/returnApply/{id}/refund` **删除** | 落在队列 Q9-b/c；「给 mall-admin 配一套 alipay 密钥」这个选项已作废（D41） |
+| 后台侧发起退款入口 | ✅ **已交付并实测**（队列 Q9-b/c/d，2026-09-22 11:0x~15:4x，D20 → D41/D42）：admin `POST :8080/returnApply/{id}/refund` 经 Feign 转调 portal `/internal/returnApply/{id}/refund`，凭据头 `X-Mall-Internal-Token`（**无默认值，缺了起不来**）；C 端那条 `POST /mall-portal/returnApply/{id}/refund` **已删除** | 读数：三档凭据（无凭据**真 HTTP 401**「缺少内部凭据」/ 错值 401「内部凭据无效」/ 对值进到业务层）、C 端旧路径直连**真 404**、`T-47` 十六路并发只有 1 路到达通道、`T-45` 状态门（`APPLY_FINISHED` 1→2）、后台按钮在前端仓 `mall-admin-web 9e0cd82`（`type-check` 与 `build` 均 rc=0，🟡 **浏览器未点过**）。🔴 **只剩「退款成功态回填」半边未收**＝等支付宝沙箱密钥（`B1`），`alipay.refund.enabled` 在其前保持 `false` ⇒ 实测到的只有「进到通道并标失败」，**不等于退款成功**。「给 mall-admin 配一套 alipay 密钥」这个选项已作废（D41） |
 | 评价图片上传 | 未做 | H5 侧无可用上传通道（只有 admin 有 minio 上传） |
 | 「忘记密码」流程 | 后端有接口、无短信通道 | 产品决定是否做 |
 | CORS 生产收敛 | 开发期不动 | `GlobalCorsConfig.java:21-25` 是 `allowedOriginPattern("*") + allowCredentials(true)`，**比字面 `*` + 凭据更该收**；上线前必须换显式白名单（域名清单待运维给）。另：Nacos 侧 gateway 配置是否另有 `globalcors` **尚未核实**（验证时服务停摆，curl 空输出被误记为 0） |
-| 普通下单库存 TOCTOU | 🟡 **已修未实测**（2026-09-21 BUG-B4 / D34） | `lockStock` 已从「读-改-写绝对值」改成 `lockSkuStock`（`AND stock - lock_stock >= #{count}`，0 行即失败）。**判据没跑过**（本批零服务零容器）→ 并发对照实验在 `plan/automation-queue.md` 统一步验清单 B4 第一行。另一半（`updateSkuStock`/`releaseSkuStockLock` 的 WHERE 守卫）故意没加，理由见 D34 |
+| 普通下单库存 TOCTOU | ✅ **已修并实测**（2026-09-21 BUG-B4 / D34 改；判据读数在 2026-09-21 统一步验 Ⓐ 提交 `f9be915`，语义于 2026-09-22 Q5-a 固化进回归网 `OrderStockGuardIT`） | `lockStock` 已从「读-改-写绝对值」改成 `lockSkuStock`（`AND stock - lock_stock >= #{count}`，0 行即失败）。**实测两档**：`stock=5` 上 20 线程各锁 1 件 → 恰好 5 行、`stock` 不动、`lock_stock=5`、无负数；`>=` 边界 = 剩 3 买 3 放行、买 4 零行且**不留部分扣减**。取证 `logs/2026-09-21-统一步验-环境与B4.md`、`logs/2026-09-22-Q5集成测试-守卫SQL进网.md`、`docs/testing.md` §12。另一半（`updateSkuStock`/`releaseSkuStockLock` 的 WHERE 守卫）故意没加，理由见 D34 |
 | `PmsProductServiceImpl.update` 无 `@Transactional` | 未做（B4 净新增缺陷的半个修法） | 本批只把 SKU 归属/取值校验提到第一个写操作之前（`validateSkuStockUpdate`），避免「校验失败时八张关系表已被 `deleteByExample` 清空」。加事务会连带影响 `relateAndInsertList` 的反射异常包装，需单独一轮 |
 | 后台是否有「直接改 `lock_stock`」的能力 | 待定（用户口径） | 现在两条路径都不接受调用方提交值：`/sku/update/{pid}` 的 UPSERT 不更新该列，商品更新路径显式 `setLockStock(null)`（锁定库存只归下单/支付/取消链路）。若运维确有「人工纠正锁定数」的需求，应单开一个带审计的端点而不是放开这两条 |
 | `getCurrentMember()` 共享入口未收敛 | 有意不做（B3「别踩⑤」+ B4 自纠回退过一次） | 匿名到达时仍会在 `userDto.getId()` NPE 成裸 500。根因归 `T-40`（兜底缺 `NotLoginException`）与 T-13 暴露面，改法要先有全量回归网（Q5） |
 | ES 与 DB 的同步链路 | 未做（**属功能范围决定，不是缺陷修复能顺手带的**） | mall-admin 完全不通知 mall-search（`grep "esProduct\|importAll\|mall-search" mall-admin/src/main/java` → 0 命中）。三档口径待用户选：(a) 现状手工 `importAll`；(b) 写操作后同步单条 `create/delete`（**Feign 走直连不经网关** ⇒ 被调方要先有鉴权形态，否则把敞口从"直连端口"扩成"服务间调用"）；(c) MQ 事件。见 `error/…B5后…` §4 |
-| 匿名上传的运行时生效 | 🟡 **仓库侧已改，运行时未改** | 网关白名单里的 `/mall-admin/minio/upload` 已在 `mall-gateway/application.yml` 删除，但**生效副本在 Nacos**，该键属「既有非白名单键」不在已授权 7 组内 ⇒ 需批准同步。批准前线上仍可匿名上传 |
+| 匿名上传的运行时生效 | ✅ **仓库侧与运行时都已生效**（2026-09-21 统一步验实测） | 🔴 **旧稿那句「生效副本在 Nacos，需批准同步」是错的**：四个 dataId 只读核对 + `docker exec mall-nacos grep -ro 'minio/upload' /home/nacos/data/` → **0 命中** ⇒ 仓库 `mall-gateway/application.yml` 的 `secure.ignore.urls` 就是运行时白名单的**唯一真值**（注释已按实测改写，`application.yml:88-93`）。行为读数：匿名 `POST :8201/mall-admin/minio/upload` → `HTTP 200 + code:401 暂未登录`，阳性对照 = 同网关的匿名白名单路由 `seckill/sessions` 仍 `code:200`。取证 `logs/2026-09-21-统一步验-环境与B4.md:75-79` |
 | 热搜词黑名单**内容** | 接缝已留，词表为空 | `search.hotword.blocklist` 默认 `''`，只有形态过滤在跑；敏感词表要业务给 |
 | 直连 `:8081` 的**写侧**形态 | 未实测 | 读侧 2026-09-20 已实测可通（§6.5 那次杂散写入的成因）。`importAll`/`delete` 是否匿名可达取决于 OS 入站规则（B2 的 Q-04 证明这台机器是**按端口逐个配**的），随 T-13 一起定并实测 |
 | 未知异常的统一兜底（`T-40` 后半） | 有意不做（D37） | catch-all 会把 404/405/400 接成 `HTTP 200 + code:500`，直接推翻 B1 已实测的「门控关掉时 `paySuccess` 返回 HTTP 404」。要收得**逐类登记**且先定「4xx 是否保留 HTTP 语义」，属对外契约决定 ⇒ 交用户（`error/…B6后…` §4） |
@@ -369,7 +369,7 @@
 | 日志 root level `DEBUG` 与保留策略 | 未处置 | `logback-spring.xml:190,211` 是 DEBUG + portal yml `logging.level.com.dev.mall=DEBUG` ⇒ `logs/java/` 量很大。生产取向该收 INFO 并定滚动保留，属日志策略，交用户（同 D37 代价段） |
 | 阶段五 搜索 | 检索+高亮**已实测**（D25/D26）；热搜词与防刷**已实测**（D27、`docs/api/search.md` §6，队列 Q3b 已交付） | — |
 | 热搜的**每客户端粒度** | 未做 | 去重桶只能取到网关这一个 IP（见 D27）。要先在 `mall-gateway` 配 `spring.cloud.gateway.trusted-proxies` 让它追加真实跳，再回 `SearchHotwordServiceImpl` 改解析 XFF 最后一跳 |
-| 阶段六 集成测试 | 未开工 | 队列 Q5 |
+| 阶段六 集成测试 | ✅ **已完成并实测**（队列 Q5，2026-09-22 00:43~05:5x，提交 `9aeecc1`/`4c0c157`/`c4ea030`/`fb7d67e`/`837dd69`/`cd5fa22`/`f84d613`） | IT 网内 39 条、八类合跑 43/43（必须带限内存 argLine）、并发类整条命令连跑 3 次全绿；全程**零生产代码改动**。⚠️ **「四个步骤收齐」不等于全测**：MQ 真投递与消费端回补、三个 `@Scheduled` 真触发、网关侧 401/CORS/429、ES/MinIO 链路、`releaseSkuStockLock`/`updateSkuStock` 无 WHERE 守卫、Redis 活动额度 CAS 六块**仍在回归网外**，逐条与理由见 `docs/testing.md` §5 末 |
 | 秒杀价/库存/限购数值 | 代定值 | 待业务认可（`document/sql/seed-seckill-relation.sql`） |
 | H5 / 后台的 **429 提示分支** | 未做 | Sentinel 已能拦（已实测），但前端仍只按 `code` 判分支 → 见 D18；补在 Q4/Q8 的前端面里 |
 | Sentinel 生产阈值取值 | 未定 | spike 只用 `count=1` 证明能力，真实 QPS 上限属业务口径 |
