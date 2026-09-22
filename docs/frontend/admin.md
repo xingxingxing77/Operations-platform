@@ -13,7 +13,7 @@
 | `npm run build`（`run-p type-check "build-only {@}"`） | ✅ **exit 0，`✓ built in 16.76s`**，产物 `dist/assets/*.js`（最大 chunk `index-CPM4i1Lv.js` **532.51 kB / gzip 180.95 kB**）；vite 自己给了 500 kB 警告（两条建议：动态 `import()` 或 `manualChunks`）——**现状，不是回归** |
 | `npm run lint` | ⚠️ **本轮没跑**：脚本是 `eslint . --fix --cache`，`--fix` 会**改工作树文件**。要跑得先确认工作树干净并接受被改 |
 | `npm run dev` / `preview` | ⚠️ 本轮没起 dev server ⇒ 页面级 DOM 验证不在本文口径内（阶段七 §12 的 `T-34`/`T-36` 两条子句仍待办） |
-| 副作用 | 跑 build 会在**前端仓**生成/刷新 `dist/`（未纳入本仓提交；该仓若未 gitignore `dist/` 请自行处置，本轮不代改别人的仓） |
+| 副作用 | 跑 build 会在**前端仓**生成/刷新 `dist/`。✅ 收口后补测：该仓 `git status --short` **空输出**、`git log -1` 仍是它自己的 `2c47324`（我零 commit 零编辑），且 `dist` 就在它自己的 `.gitignore:12`（下一行 `dist-ssr`）⇒ 产物本被忽略，**零污染，无需清理** |
 
 ## 2. 接口基址与鉴权头
 
@@ -59,5 +59,5 @@
 | 页面级 DOM/交互（含登录、菜单渲染、`T-36` 上传控件） | ⚠️ **未验**：本轮没起 dev server（5173）也没开浏览器 |
 | `npm run lint` | ⚠️ 未跑（`--fix` 会改工作树） |
 | 菜单权限的**负向**用例（去掉某角色的一条 `ums_menu` 后该页面是否真进不去） | ⚠️ 未实测，只做了读码推断（§3 的匹配规则） |
-| `dist/` 是否被前端仓 gitignore | ⚠️ 本轮未查，属另一个仓的账 |
+| `dist/` 是否被前端仓 gitignore | ✅ **收口后补测：该仓 `git status` 空输出、`dist` 就在它自己的 `.gitignore:12`** ⇒ 产物本被忽略，无需清理，我也没在那个仓 commit 或改文件 |
 | 生产 env 的真实域名 | ⚠️ `.env.production:2` 是占位符，不是配置 |
