@@ -59,7 +59,7 @@
 ## 5. CORS
 
 `GlobalCorsConfig.java:26-33`：来源清单读 `mall.cors.allowed-origin-patterns`，默认 `http://localhost:*,http://127.0.0.1:*` + `allowCredentials(true)`。改前是 `allowedOriginPattern("*")`，实测任意 Origin（如 `http://evil.example`）都会拿到回显的 ACAO + `Allow-Credentials: true` = 任意站点可带凭证读接口。**生产必须在 Nacos 的 mall-gateway 配置里换成运营给的域名清单**（`decisions.md` D31）。
-## 6. 三份 `application.yml` 的键位差异（2026-09-22 09:0x 逐文件读码，行号为当轮 `sed` 所见）
+## 6. 三份 `application.yml` 的键位差异（2026-09-22 09:0x~09:1x 逐文件读码，行号为当轮 `sed` 所见）
 
 | 键 | mall-portal | mall-admin | mall-gateway |
 |---|---|---|---|
