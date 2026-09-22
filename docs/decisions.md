@@ -324,6 +324,8 @@
 
 **待决（依赖）**：被拒计数目前只有 WARN 日志；要做成 Micrometer 计数器需把 `io.micrometer:micrometer-core` 以 `provided` 加进 `mall-common`（新依赖，未擅自加；本仓 `management.endpoints.web.exposure.include` 已有 `metrics`，加完即可在 `/actuator/metrics` 看）。
 
+✅ **14:5x 已加完（用户批准后），并踩到一个只能靠真环境发现的装配坑**：`ObjectProvider<MeterRegistry>.getIfAvailable()` 在 Boot 同时注册 `compositeMeterRegistry` 与具体 registry、且都不带 `@Primary` 时**静默返回 null** —— 现象是「WARN 日志有 3 条拒绝、`/actuator/metrics/internal.auth.fail` 永远 404」，不让任何测试变红、也不影响启动。现改为**优先绑 `CompositeMeterRegistry`**（只有绑到它，计数才会同时出现在端点与各导出器上）；实测读数 `COUNT=2.0`、`availableTags` 只有 `reason` 两个枚举值、tag 内无凭据也无带 id 路径。⚠️ 单测里是手工 `new` 注册表，**盖不到装配** —— 这条只有起服务验得到，别拿"64 条全绿"当它已验。
+
 **代价**：① admin/portal/search 从此**必须有 Nacos 才起得来**（与 ③ 同族的刻意 fail-loud，离线 `spring-boot:run` 会失败）；② 真值不得进 git/日志/提交信息，`document/sh/secret-scan.sh` + `.git/hooks/pre-commit` 已在位；③ 内部凭据担保之后，**C 端退款接口必须同时摘掉**（D-2 与 D-3 是一对，只做一半等于开后门）。
 
 ---

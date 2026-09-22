@@ -1,6 +1,7 @@
 package com.dev.mall.common.security;
 
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.composite.CompositeMeterRegistry;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
@@ -41,7 +42,15 @@ public class InternalAuthConfig {
     public InternalAuthInterceptor internalAuthInterceptor(
             @Value("${mall.internal.token}") String internalToken,
             ObjectProvider<MeterRegistry> meterRegistryProvider) {
-        return new InternalAuthInterceptor(internalToken, meterRegistryProvider.getIfAvailable());
+        // 🔴 实测教训（2026-09-22 OPS-1）：Boot 会同时注册 compositeMeterRegistry 与具体 registry，
+        // 且它们都不带 @Primary ⇒ getIfAvailable() 在多候选时**静默返回 null**，
+        // 表现就是"日志有拒绝、指标永远 404"这种最难发现的失效。必须优先取 composite：
+        // 只有绑到 composite，计数器才会同时出现在 /actuator/metrics 与各导出器上。
+        MeterRegistry registry = meterRegistryProvider.orderedStream()
+                .filter(CompositeMeterRegistry.class::isInstance)
+                .findFirst()
+                .orElseGet(meterRegistryProvider::getIfAvailable);
+        return new InternalAuthInterceptor(internalToken, registry);
     }
 
     @Bean
