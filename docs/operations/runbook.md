@@ -205,3 +205,20 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 - 测试门禁与镜像 tag 约束：`docs/testing.md`
 - 配置生效链与 Nacos 发布纪律：`docs/architecture.md`
 - 未解决问题登记：`error/README.md`
+
+## 8. 图片上传后的地址可达性（M1③ 后半件查证，2026-09-23 02:0x，零服务读码）
+
+原判据写的是「图片一律**绝对地址**」—— 本轮查证：**这条字面已经满足，方向定错了**，真正会坏的是绝对地址的 host。
+
+| 分支 | 上传返回什么 | 结论 |
+|---|---|---|
+| MinIO（本地默认，`VITE_USE_OSS=false`） | `mall-admin/.../controller/MinioController.java:95` 返回 `ENDPOINT + "/" + BUCKET_NAME + "/" + objectName` ⇒ 已经是绝对 URL | ✅ 绝对；🔴 但 host 取自 `mall-admin/src/main/resources/application.yml:72` 的 **`minio.endpoint: http://localhost:9000`** |
+| OSS（`.env:6` 是占位 bucket，默认不开） | 前端拼 `host + '/' + dir + '/' + name`（`mall-admin-web/src/components/Upload/multiUpload.vue:138`），`host` 来自 `OssServiceImpl.java:81 setHost(action)` | 形式上也是绝对；本地不参与判据（占位值） |
+
+🔴 **所以症状不是"相对路径不显示"，而是"只有上传那台机器能看图"**：`pms_product.pic` 会存成 `http://localhost:9000/mall/20260923/<uuid>.jpg`，手机/另一台机器/同事浏览器一律图裂。种子数据看不出问题，因为 `document/sql/mall.sql` 里存的是公网 `http://macro-oss.oss-cn-shenzhen.aliyuncs.com/...`（本轮实测 grep 回来的原文）。
+
+**正确的修法（两件，都需要你定，我没动）**：
+1. 配置层：给 `minio.endpoint` 一个**对外可访问地址**（或加一个只用于回显的 `minio.public-endpoint`，上传仍走内网、返回给前端的 URL 用公网口）。属运维口径，与 `T-13` 的"端口暴露"是同一片地。
+2. 数据层：已经以 `localhost:9000` 入库的历史 URL 要批量改写 ⇒ 这是**改业务数据的 UPDATE**，按规矩要你授权，本轮一条都没执行。
+
+⚠️ 未验：本轮**没有起 MinIO 也没有真上传**（引擎处于 `paused`，且 09-22 00:55 前后它被连带停过一次，见队列观测行）⇒ 上表是代码与配置的静态事实，端到端"传一张图看返回"仍待服务起来后补。取证：`logs/2026-09-23-M1图片地址可达性-判据纠偏.md`。
