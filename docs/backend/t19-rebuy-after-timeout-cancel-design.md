@@ -1,8 +1,9 @@
-# `T-19` 甲档方案：超时未付取消后放开重买（纸面三件套之① · **本文件不含任何已执行的 DDL 或代码改动**）
+# `T-19` 甲档方案：超时未付取消后放开重买（纸面三件套之①）
 
-> 状态：**设计与判据形状**，等用户/DBA 执行 §4 的 DDL 后才进**批18** 实施。
+> 状态：**已实施（批18，2026-09-23 23:0x~23:2x）**。本文件 §3 的 DDL 于**本机 dev 库 `mall`** 由用户授权执行（三条 `ALTER` 全 `rc=0`）；代码与判据的落地情况见文末「批18 落地记录」。
+> 🔴 **其他环境（生产/别的库）仍未执行** —— 按 §3 顺序 + §4 回滚脚本由用户/DBA 执行；我方只执行了本机 dev。
 > 来源：用户 2026-09-23 15:5x 拍板 #1（取甲）与 #2（我方禁自动执行 DDL）；口径本身早在 `docs/decisions.md` D42 表已拍「A 放开」。
-> 取证轮 = 批13（A 档零服务，2026-09-23 17:0x），全部事实来自本仓文件与已在网 IT 的断言名，**没有跑过数据库**。
+> 取证轮 = 批13（A 档零服务，2026-09-23 17:0x），全部事实来自本仓文件与已在网 IT 的断言名；**批18 起本文件的所有读数均为实跑**。
 
 ## 1 现状（逐字现证）
 
@@ -95,10 +96,34 @@ ALTER TABLE `oms_seckill_purchase` DROP COLUMN `active_flag`;
    甲 落地后它对「超时取消」那一半**反过来**；保留它当「主动取消仍挡」的那一半，改名成
    `manualCancelStillBlocksRebuyWhileTimeoutCancelDoesNot`。**不许直接删**（删掉就没有回归覆盖了）。
 
-## 7 未验边界（照实写，别当成已核）
+## 7 未验边界（照实写，别当成已核）—— 🔴 **这是批13 当时写下的边界；批18 已逐条验过，结果见 §8**
 
 - ⚪ 本批**没连过数据库**：§3 的 DDL 文本按 5.7 语法与仓库既有实践写，**没有实跑过**；`active_flag` 虚拟列 + 唯一索引在本机镜像上的可用性属「未验」。
 - ⚪ `bought` Hash 的真实结构（memberId→quantity 还是 memberId→时间戳）本批只读到 `SeckillKeys.bought(...)` 的键名生成，
   没读 Lua 脚本正文 ⇒ **批18 动手前第一件是读 `SeckillQuotaCas` 的脚本资源文件**，别照本文件写 `HDEL`。
 - ⚪ 风控那三件（取消后重买间隔、每人每商品次数上限、同设备多账号拦截）在 D42 里是用户附加要求，**本方案不含**——
   它们需要设备指纹与时间维度，属独立一轮；现在放开只意味着「超时取消可重买」，没有频控。
+
+## 8 批18 落地记录（2026-09-23，全部为实跑读数；明细见 `logs/2026-09-23-批18-T19甲档实施-超时取消退资格与索引放开.md`）
+
+**DDL（本机 dev 库 `mall`，用户授权我执行）**
+- 执行前：`active_flag` / `uk_member_session_product_active` 全机所有库 0 命中；三条前置核对满足（MySQL `8.0.46`、查重 0 行、`cancelled` 只有 0/1 —— 实测只有 `1`）。
+- §3 三条 DDL 顺序照原样执行，全 `rc=0`；执行后 `active_flag` 是 `VIRTUAL GENERATED`、新键 4 列、旧键已删。
+- 库侧行为 5 步全中：占位仍挡 `1062` / 取消后可插 / **两条取消行不撞键** / 只允许一条活跃。⚠️ 设计稿 §3 写的「必须 <8」在实测里**不成立**：`8.0.46` 上三条 DDL 全成功（虚拟生成列上的二级唯一索引 5.7 起支持，8.0 同样支持）——那句是「按 5.7 语法写」的口径，不是能力上限，已就地更正。
+
+**代码（§5 四条全落地）**
+- §5.1 资格退还在**同一把 Lua** 里：`SeckillQuotaCas.replenishStock` 增 `boughtUndo`（脚本第 6 参数，原先超时取消传 `0`）；幂等仍靠 `markCancelled` 的 0 行闸门，脚本侧另有「退还量不超过 Hash 现值」的钳位。
+- §5.2 插入路径未动；`1062` 现在只会出现在「已有活跃行」这一种情况（= 真重复），读数不需要新增分支。
+- §5.3 开关 = `seckill.return-quota-on-timeout-cancel`（默认 `true`；关掉即回到旧口径且**不动索引**，即 §4 回滚窗口的止血手段）。
+- §5.4 口径同步：`countOccupied` 早已排除 `cancelled=1`（在网断言 `SeckillGuardIT.countOccupiedExcludesCancelledPurchases`）；`selectQuotaCeiling` 取的是场次量上限，与占用无关，未动。
+- 🆕 **§5 漏掉的一处（批18 实测发现）**：`SeckillDao.xml#selectPurchase` 旧写法既不过滤 `cancelled` 也不带 `LIMIT` ⇒ 甲档后同一会员同场次同商品会出现多行（多条取消行 + 1 条活跃行），MyBatis 会抛 `TooManyResultsException`。已改成 `AND cancelled = 0 ORDER BY id DESC LIMIT 1`（只认活跃行）。
+
+**判据（§6 五条的落点与实测）**
+1. 判据①两半：`SeckillGuardIT.timeoutCancelFreesRebuySlotWhileStillActiveRowKeepsBlocking`（库侧：取消后无活跃行 ⇒ 可插；在途仍挡）+ `SeckillConcurrencyIT.purchaseRecordBlocksRebuyEvenWhenCancelled`（服务侧翻面：`cancelled=0` 仍 `LIMITED/-3` 回显原单；`cancelled=1` 不再回 `-3`）。
+2. 判据②：`SeckillGuardIT.twoTimeoutCancelsThenRebuyStillSucceeds` —— 两次取消后第三次仍能抢（判据里写明它专杀「把 `cancelled` 塞进唯一键」）。
+3. 判据③：`SeckillConcurrencyIT.timeoutCancelReplenishesOnlyOnce` 扩了两条 —— `bought` 里该会员的计数在取消后归零、重投不二次退还（前置读数「抢到时 = 1」先钉住，否则「退掉了」与「压根没扣过」读出来一样）。
+4. 判据④：`reconcile` 那半条仍由 `SeckillConcurrencyIT` G 段覆盖（本轮未改该段）。
+5. 判据⑤ 翻面：`SeckillGuardIT.uniqueKeysBackstopDuplicatePurchaseAndIdempotency` 的第三段从「取消后重抢仍被拒」翻成「取消后同键插得进 + 仍占位的行照样挡」——按设计稿要求**保留**（没删）。
+
+**读数**：门禁 **93** 不回退；`SeckillGuardIT` **10/10**、`SeckillConcurrencyIT` **17/17**；变异两条各咬一处（`expected: null but was: …cancelled=1`、`"1" not in [null,"0"]`）。
+⚠️ **未测到的两格**：`SeckillScheduledAndMqIT`（在改动面回归半径内）与 IT 合跑 79 —— 两跑都因本机内存不足 JVM 崩，恢复后第一条命令写在批18 日志 §5。

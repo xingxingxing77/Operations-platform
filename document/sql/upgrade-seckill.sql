@@ -12,12 +12,23 @@ CREATE TABLE IF NOT EXISTS `oms_seckill_purchase` (
   `quantity` int NOT NULL COMMENT '购买数量',
   `idempotency_key` varchar(64) NOT NULL COMMENT '请求级幂等键，由前端生成',
   `cancelled` tinyint NOT NULL DEFAULT '0' COMMENT '是否已被超时取消消费端处理：0->否；1->是',
+  `active_flag` tinyint GENERATED ALWAYS AS (IF(`cancelled` = 1, NULL, 1)) VIRTUAL COMMENT '限购兜底唯一键用：NULL=已超时取消可重买，1=仍占位',
   `create_time` datetime DEFAULT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_member_session_product` (`member_id`,`session_id`,`product_id`) COMMENT '限购兜底：Redis被清库或预热竞态时防重复购买',
+  -- T-19 甲档（2026-09-23）：「超时未付取消」后可重买；主动取消/在途/已付仍占位。
+  -- 不能把 cancelled 直接塞进唯一键 —— 那样同一会员同场次只能被取消一次（第二次取消行会撞键）；
+  -- MySQL 唯一索引不约束 NULL，所以用虚拟生成列：取消行在该列上是 NULL，彼此不冲突。
+  UNIQUE KEY `uk_member_session_product_active` (`member_id`,`session_id`,`product_id`,`active_flag`) COMMENT '限购兜底：同一会员同一场次同一商品最多一条【未超时取消】的记录',
   UNIQUE KEY `uk_seckill_idempotency_key` (`idempotency_key`) COMMENT '请求级去重',
   KEY `idx_seckill_order_id` (`order_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8 COMMENT='秒杀购买记录';
+
+-- ⚠️ 上面是「新库」形状。**已经建过表的库**（dev / 生产）不适用 CREATE TABLE IF NOT EXISTS，
+-- 升级 DDL 与回滚脚本在 docs/backend/t19-rebuy-after-timeout-cancel-design.md §3 / §4（执行归用户/DBA）：
+--   ① ALTER TABLE oms_seckill_purchase ADD COLUMN active_flag tinyint GENERATED ALWAYS AS (IF(cancelled = 1, NULL, 1)) VIRTUAL ... AFTER cancelled;
+--   ② ADD UNIQUE KEY uk_member_session_product_active (member_id, session_id, product_id, active_flag);
+--   ③ DROP INDEX uk_member_session_product;   ← 顺序不能反：先建新再删旧，中间那段才是「有兜底」的窗口
+-- 本机 dev 库（mall）已于 2026-09-23 批18 由用户授权执行完三条，读数见 logs/2026-09-23-批18-*.md
 
 -- 库存预热审计（B4：preheat 必须有重入防护，且每次改写都要留痕）
 CREATE TABLE IF NOT EXISTS `oms_seckill_stock_audit` (

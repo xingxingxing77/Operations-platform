@@ -232,7 +232,8 @@ public class SeckillTradeService {
         if (purchase == null) {
             return false;
         }
-        // ① 可售量回补（与扣减同一把 CAS，钳在 [0, 场次量]）；② bought Hash 保留（限购额度不返还）；③ 删订单缓存
+        // ① 可售量回补（与扣减同一把 CAS）；② bought Hash 退还限购件数（T-19 甲档：超时取消后可重买，
+        //    可用 seckill.return-quota-on-timeout-cancel=false 一键降级回旧口径）；③ 删订单缓存
         replenishAfterCancel(message);
         redisTemplate.delete(seckillKeys.order(message.getSessionId(), message.getProductId(), message.getMemberId()));
         LOGGER.info("秒杀订单超时已取消 orderId:{} orderSn:{}", purchase.getOrderId(), purchase.getOrderSn());
@@ -259,11 +260,14 @@ public class SeckillTradeService {
         SeckillWindow window = sessionService.window(message.getSessionId());
         long ttlSeconds = window == null ? REPLENISH_FALLBACK_TTL_SECONDS
                 : sessionService.stockTtl(window).getSeconds();
+        // 甲档（T-19）：退还限购件数与回补余量在同一把 Lua 里完成，否则会出现「余量回来了但资格没回来」的中间态。
+        // 幂等闸门在调用方 —— applyTimeoutCancel 的 markCancelled 已经吃掉重复投递，到这里每单只走一次。
+        int boughtUndo = properties.isReturnQuotaOnTimeoutCancel() ? message.getQuantity() : 0;
         long after = quotaCas.replenishStock(redisTemplate,
                 seckillKeys.stock(message.getSessionId(), message.getProductId()),
                 seckillKeys.pass(message.getSessionId(), message.getProductId(), message.getMemberId()),
                 seckillKeys.bought(message.getSessionId(), message.getProductId()),
-                String.valueOf(message.getMemberId()), message.getQuantity(), cap, ttlSeconds);
+                String.valueOf(message.getMemberId()), message.getQuantity(), cap, ttlSeconds, boughtUndo);
         if (after < 0) {
             LOGGER.warn("秒杀余量回补未落：键不存在或值不可解析，交给校对重建 sessionId:{} productId:{} code:{}",
                     message.getSessionId(), message.getProductId(), after);

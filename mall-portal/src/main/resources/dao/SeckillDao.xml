@@ -63,6 +63,9 @@
         WHERE id = #{id}
     </update>
 
+    <!--T-19 甲档：只认「仍占位」的那一行（cancelled=0）。超时取消过的行 active_flag 为 NULL，
+        不再算占位 ⇒ 取消后重买时这里查不到旧行，抢购入口据此放行；多行时取最新一条（同状态在库里唯一，
+        加 LIMIT 1 是为了历史脏数据不把 MyBatis 打成 TooManyResults）-->
     <select id="selectPurchase" resultType="com.dev.mall.portal.seckill.dto.SeckillPurchase">
         SELECT id,
                member_id memberId,
@@ -79,6 +82,9 @@
         WHERE member_id = #{memberId}
           AND session_id = #{sessionId}
           AND product_id = #{productId}
+          AND cancelled = 0
+        ORDER BY id DESC
+        LIMIT 1
     </select>
 
     <select id="selectPurchaseByOrder" resultType="com.dev.mall.portal.seckill.dto.SeckillPurchase">

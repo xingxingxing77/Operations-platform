@@ -44,7 +44,7 @@ class SeckillQuotaCasTest {
         assertEquals(SeckillQuotaCas.NO_STOCK,
                 cas.grab(r.template, "stock", "pass", "bought", 1, "14", 1, 3, 900L));
         assertEquals(SeckillQuotaCas.INVALID,
-                cas.replenishStock(r.template, "stock", "pass", "bought", "14", 1, 3, 900L));
+                cas.replenishStock(r.template, "stock", "pass", "bought", "14", 1, 3, 900L, 1));
         assertEquals(SeckillQuotaCas.INVALID,
                 cas.compensate(r.template, "stock", "pass", "bought", "14", 2, 3, 900L));
         assertNull(cas.clamp(r.template, "stock", 3, 900L),
@@ -52,7 +52,8 @@ class SeckillQuotaCasTest {
 
         assertEquals(4, r.args.size());
         assertEquals(List.of("-1", "3", "14", "1", "900", "0"), r.args.get(0));
-        assertEquals(List.of("1", "3", "14", "0", "900", "0"), r.args.get(1));
+        assertEquals(List.of("1", "3", "14", "0", "900", "1"), r.args.get(1),
+                "T-19 甲档：超时取消回补必须把退还件数带进同一把脚本（第 6 个参数=1），分两次写会留下「余量回来了、资格没回来」的中间态");
         assertEquals(List.of("2", "3", "14", "0", "900", "2"), r.args.get(2));
         assertEquals(List.of("0", "3", "", "0", "900", "0"), r.args.get(3));
         // 扣减与回补共用三个键：入口与回补若各拿一套键，钳位就上不齐

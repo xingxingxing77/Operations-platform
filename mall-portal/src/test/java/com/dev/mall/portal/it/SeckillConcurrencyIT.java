@@ -226,22 +226,36 @@ class SeckillConcurrencyIT {
     }
 
     @Test
-    @DisplayName("限购回显：已有购买记录即 LIMITED/-3 并回显原单；🔴 记录被标记取消后重抢仍是 -3（T-19 的服务侧现状）")
+    @DisplayName("限购回显：仍占位的记录 ⇒ LIMITED/-3 并回显原单；🔴 超时取消过的记录不再挡（T-19 甲档，2026-09-23 翻面）")
     void purchaseRecordBlocksRebuyEvenWhenCancelled() throws Exception {
-        for (int cancelled : new int[]{0, 1}) {
-            exec("DELETE FROM oms_seckill_purchase WHERE session_id = " + SESSION_ID);
-            exec("INSERT INTO oms_seckill_purchase (member_id, session_id, product_id, product_sku_id,"
-                    + " order_id, order_sn, quantity, idempotency_key, cancelled, create_time)"
-                    + " VALUES (" + MEMBER_A + ", " + SESSION_ID + ", " + PRODUCT_ID + ", " + SKU_ID + ","
-                    + " 99050" + cancelled + ", 'IT-SN-000" + cancelled + "', 1, 'it-key-" + cancelled + "',"
-                    + " " + cancelled + ", NOW())");
-            SeckillGrabResult r = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1, 990_401L, 0,
+        // 在途（cancelled=0）：会员主动取消也落这一档 —— cancelOrder 完全不碰购买记录
+        exec("DELETE FROM oms_seckill_purchase WHERE session_id = " + SESSION_ID);
+        exec("INSERT INTO oms_seckill_purchase (member_id, session_id, product_id, product_sku_id,"
+                + " order_id, order_sn, quantity, idempotency_key, cancelled, create_time)"
+                + " VALUES (" + MEMBER_A + ", " + SESSION_ID + ", " + PRODUCT_ID + ", " + SKU_ID + ","
+                + " 990500, 'IT-SN-0000', 1, 'it-key-0', 0, NOW())");
+        SeckillGrabResult blocked = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1, 990_401L, 0,
+                "it-fresh-" + UUID.randomUUID());
+        assertThat(blocked.getStatus()).isEqualTo("LIMITED");
+        assertThat(blocked.getErrorCode()).isEqualTo(-3);
+        assertThat(blocked.getMessage()).isEqualTo("本场已参与过");
+        assertThat(blocked.getOrderId()).isEqualTo(990500L);
+        assertThat(blocked.getOrderSn()).isEqualTo("IT-SN-0000");
+
+        // 超时取消（cancelled=1）：甲档后不再算占位，服务侧必须放行。
+        // 🔴 这一半只断到「不再是 LIMITED/-3」：往下是取收货地址那一步，而直调 Service 的测试线程没有
+        // sa-token 请求上下文（本类类注释写明了这个边界）⇒ 真建单到不了本类。**「真能重买」由两处合钉**：
+        // SeckillGuardIT.timeoutCancelFreesRebuySlotWhileStillActiveRowKeepsBlocking（库侧真因：活性行没了就插得进）
+        // + 本类 E 段（bought 里的限购件数确实退了）。而翻面前，这一半拿到的就是此刻那条 LIMITED。
+        exec("UPDATE oms_seckill_purchase SET cancelled = 1 WHERE session_id = " + SESSION_ID);
+        try {
+            SeckillGrabResult released = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1, 990_401L, 0,
                     "it-fresh-" + UUID.randomUUID());
-            assertThat(r.getStatus()).as("cancelled=" + cancelled).isEqualTo("LIMITED");
-            assertThat(r.getErrorCode()).as("cancelled=" + cancelled).isEqualTo(-3);
-            assertThat(r.getMessage()).isEqualTo("本场已参与过");
-            assertThat(r.getOrderId()).isEqualTo(990500L + cancelled);
-            assertThat(r.getOrderSn()).isEqualTo("IT-SN-000" + cancelled);
+            assertThat(released.getStatus()).as("T-19 甲档：超时取消过的记录不再算占位").isNotEqualTo("LIMITED");
+            assertThat(released.getErrorCode()).as("不许再回 -3（那是「本场已参与过」）").isNotEqualTo(-3);
+        } catch (RuntimeException e) {
+            // 能走到取地址那一步，本身就说明已经过了限购闸门（限购回显在它之前就 return 了）
+            assertThat(e).isNotNull();
         }
     }
 
@@ -575,6 +589,11 @@ class SeckillConcurrencyIT {
         String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
         int afterGrab = sessionService.readStock(stockKey);
         assertThat(afterGrab).isEqualTo(FLASH_COUNT - 1);
+        // T-19 甲档的前置读数：抢到时 bought 里该会员计 1（下面两条断它被退还）——
+        // 缺这个前置，「退还成功」与「压根没扣过」在读出来是一样的
+        String boughtKey = seckillKeys.bought(SESSION_ID, PRODUCT_ID);
+        assertThat(redisTemplate.opsForHash().get(boughtKey, String.valueOf(MEMBER_A)))
+                .as("前置：抢到一件之后 bought 里该会员计 1").isEqualTo("1");
 
         SeckillCancelMessage msg = new SeckillCancelMessage();
         msg.setOrderId(orderId);
@@ -590,8 +609,14 @@ class SeckillConcurrencyIT {
         assertThat(sessionService.readStock(stockKey)).isEqualTo(afterGrab + 1);
         assertThat(countRows("SELECT COUNT(*) FROM oms_seckill_purchase WHERE order_id = " + orderId
                 + " AND cancelled = 1")).isEqualTo(1L);
+        // 🔴 T-19 甲档（判据③）：限购件数必须与余量在同一把 Lua 里退掉 —— 只退余量不退资格，
+        // 就是「抢到过、超时取消过，就永久买不了」那个洞；顺序反了（先退资格再退余量）也不行，那会留下中间态。
+        assertThat(redisTemplate.opsForHash().get(boughtKey, String.valueOf(MEMBER_A)))
+                .as("超时取消必须退还限购件数（0=计数归零，null=被 HDEL，两种都算退掉）").isIn(null, "0");
         assertThat(tradeService.handleTimeoutCancel(msg)).as("消费重投/兜底扫描会再来一次").isFalse();
         assertThat(sessionService.readStock(stockKey)).as("🔴 不得二次回补，否则场次余量被凭空放大").isEqualTo(afterGrab + 1);
+        assertThat(redisTemplate.opsForHash().get(boughtKey, String.valueOf(MEMBER_A)))
+                .as("🔴 重投也不得二次退还：退成负数等于把别的单的资格退给别人").isIn(null, "0");
     }
 
     /**

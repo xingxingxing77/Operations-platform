@@ -28,8 +28,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * 而样板本身在秒杀侧也没进单测」就是这一张网欠的账。除库存守卫外，这里还钉住四件只有黑盒读数的东西：
  * {@code releaseSeckillStock} 的重复释放守卫（portal 普通侧**没有**这道闸，秒杀侧有，别被照抄掉）、
  * {@code cancelSeckillOrder} 的 status CAS、{@code markCancelled} 的消费端幂等、
- * 以及两张唯一键（限购兜底 + 幂等键去重）—— H 用例「取消后再抢被拒」的真因就在唯一键上，
- * 与 {@code cancelled} 标志无关。
+ * 以及两张唯一键（限购兜底 + 幂等键去重）—— H 用例「取消后再抢被拒」的原真因就在限购唯一键上。
+ * 🔴 2026-09-23 批18（`T-19` 甲档）：限购键换成含虚拟生成列 {@code active_flag} 的
+ * {@code uk_member_session_product_active}，**只放开了「超时取消」那一支**（取消行在 active_flag 上为 NULL，互不冲突）；
+ * 仍占位的行（在途/已付/会员主动取消）照旧挡 —— 两半都有断言，别只读一半。
  *
  * 🔴 本类**不碰 Redis 与场次额度**：秒杀活动额度无人看守（B3 查出）与额度 CAS 都在用户手上，
  * 把它们测成「已防」就是自欺。用例只覆盖 {@code SeckillDao.xml} 里能独立成立的 SQL 语义。
@@ -157,8 +159,8 @@ class SeckillGuardIT {
 
     /**
      * 两张唯一键就是限购与去重的 DB 兜底：(member,session,product) 一行、idempotency_key 一行。
-     * 🔴 顺带钉住 H 用例的真因：**把上一单标记成已取消并不会放开限购键**，
-     * 「取消后再抢」在库里仍然被 {@code uk_member_session_product} 拒 —— 口径是否要在业务侧放开属 `T-19`（用户手上），本类只记现状。
+     * 🔴 2026-09-23 批18 **翻面**（`T-19` 甲档 DDL 落地后）：取消过的那一行不再占位 ⇒ 同键可以再插；
+     * 翻面之前这里断的是「取消后重抢仍被拒」，那是旧口径（本场资格永久用掉）。
      */
     @Test
     void uniqueKeysBackstopDuplicatePurchaseAndIdempotency() {
@@ -171,9 +173,54 @@ class SeckillGuardIT {
                 .isInstanceOf(DuplicateKeyException.class);
 
         assertThat(seckillDao.markCancelled("IT-UQ-1")).isEqualTo(1);
-        assertThatThrownBy(() -> newPurchaseOf(9_821L, 9_822L, "IT-UQ-3"))
-                .as("上一单已标记取消，重抢仍被同一个键拒（H 用例的库侧真因）")
+        SeckillPurchase rebought = newPurchase(9_821L, 9_822L, "IT-UQ-3");
+        assertThat(rebought.getId()).as("超时取消过的行不再占位 ⇒ 同键必须插得进来（甲档放开的正是这一支）").isNotNull();
+        assertThatThrownBy(() -> newPurchaseOf(9_821L, 9_822L, "IT-UQ-4"))
+                .as("放开的是「取消过的行」，不是「可以无限重买」：仍占位的那一行照样挡")
                 .isInstanceOf(DuplicateKeyException.class);
+    }
+
+    /**
+     * `T-19` 甲档判据①的库侧：**超时取消**放开重买，**仍占位的行**照旧挡。
+     * 🔴 两半都要有 —— 只断「超时取消能重买」等于没测「别的路没被顺手放开」；
+     * 会员主动取消走 {@code OmsPortalOrderServiceImpl.cancelOrder}，**根本不碰购买记录** ⇒ 它落在「仍占位」那一半。
+     */
+    @Test
+    void timeoutCancelFreesRebuySlotWhileStillActiveRowKeepsBlocking() {
+        newPurchase(9_851L, 9_852L, "IT-T19-A");
+        assertThat(seckillDao.selectPurchase(9_851L, lastSessionId, 9_852L).getIdempotencyKey())
+                .as("在途（cancelled=0）就是占位行：selectPurchase 只认活跃行").isEqualTo("IT-T19-A");
+        assertThatThrownBy(() -> newPurchaseOf(9_851L, 9_852L, "IT-T19-B"))
+                .as("没取消时重抢仍被限购键挡住").isInstanceOf(DuplicateKeyException.class);
+
+        assertThat(seckillDao.markCancelled("IT-T19-A")).isEqualTo(1);
+        assertThat(seckillDao.selectPurchase(9_851L, lastSessionId, 9_852L))
+                .as("超时取消之后没有活跃占位行 ⇒ 抢购入口据此放行（甲档的服务侧半边）").isNull();
+        SeckillPurchase again = newPurchase(9_851L, 9_852L, "IT-T19-B");
+        assertThat(again.getId()).isNotNull();
+        assertThat(seckillDao.selectPurchase(9_851L, lastSessionId, 9_852L).getIdempotencyKey())
+                .as("重买之后的活跃行是新那一条").isEqualTo("IT-T19-B");
+        assertThat(scalar("SELECT COUNT(*) FROM oms_seckill_purchase WHERE member_id = 9851 AND cancelled = 1"))
+                .as("旧行还在库里（cancelled=1），只是不再占位 —— 是放开不是抹掉").isEqualTo(1);
+    }
+
+    /**
+     * `T-19` 甲档判据②（设计稿 §6.2）：抢→超时取消 走两轮，第三次仍要能抢。
+     * 🔴 这条专杀「把 {@code cancelled} 直接塞进唯一键」那个错方案：那样第二条取消行会撞 {@code (…,1)}，本步必红。
+     */
+    @Test
+    void twoTimeoutCancelsThenRebuyStillSucceeds() {
+        newPurchase(9_861L, 9_862L, "IT-T19-C1");
+        assertThat(seckillDao.markCancelled("IT-T19-C1")).isEqualTo(1);
+        newPurchase(9_861L, 9_862L, "IT-T19-C2");
+        assertThat(seckillDao.markCancelled("IT-T19-C2")).isEqualTo(1);
+
+        SeckillPurchase third = newPurchase(9_861L, 9_862L, "IT-T19-C3");
+        assertThat(third.getId()).as("两条取消行在唯一键里都是 NULL，彼此不冲突 ⇒ 第三次仍能抢").isNotNull();
+        assertThat(scalar("SELECT COUNT(*) FROM oms_seckill_purchase WHERE member_id = 9861"))
+                .as("三行都在（两条已取消 + 一条活跃）").isEqualTo(3);
+        assertThat(seckillDao.countOccupied(lastSessionId, 9_862L))
+                .as("已占用只算活跃那一条").isEqualTo(1);
     }
 
     /** 兜底扫描的时间窗：只有超过 overtime 且仍未付的秒杀单才会被挑出来（消息丢了也不漏单的前提） */

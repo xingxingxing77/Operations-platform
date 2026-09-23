@@ -28,6 +28,11 @@ public interface SeckillDao {
 
     int bindPurchaseOrder(@Param("id") Long id, @Param("orderId") Long orderId, @Param("orderSn") String orderSn);
 
+    /**
+     * 某会员在某场次某商品上**仍占位**的那条购买记录（{@code cancelled = 0}）。
+     * 甲档（{@code T-19}）：超时取消过的行不再算占位 ⇒ 取消后重买时这里查不到旧行，抢购入口据此放行；
+     * 已有占位行时返回它，入口照旧回 {@code LIMITED} 并回显原单。
+     */
     SeckillPurchase selectPurchase(@Param("memberId") Long memberId,
                                    @Param("sessionId") Long sessionId,
                                    @Param("productId") Long productId);

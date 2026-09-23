@@ -52,13 +52,18 @@ public class SeckillQuotaCas {
 
     /**
      * 超时取消消费端的额度回补：与扣减同一把 CAS，所以「回补后再抢」与「抢完再回补」共用同一个上限，
-     * 不会把键凭空写成没有上限、没有 TTL 的形态。不退限购资格（本场资格已用掉，口径见 {@code T-19}）。
+     * 不会把键凭空写成没有上限、没有 TTL 的形态。
+     * <p>
+     * {@code boughtUndo} = 同一次原子写里退还的限购件数（{@code T-19} 甲档：超时取消要让会员能重买）。
+     * 必须是同一个 Lua 调用 —— 分两次写会出现「余量回来了但资格没回来」的中间态，那个洞就是甲档要堵的东西。
+     * 幂等由调用方闸门保证（{@code markCancelled} 的 0 行 ⇒ 同一单不会退第二次）；
+     * 脚本侧另有兜底：退还量不超过 Hash 里已有的计数。
      */
     public long replenishStock(StringRedisTemplate redis, String stockKey, String passKey, String boughtKey,
-                               String memberId, int quantity, int cap, long ttlSeconds) {
+                               String memberId, int quantity, int cap, long ttlSeconds, int boughtUndo) {
         return execute(redis, List.of(stockKey, passKey, boughtKey), INVALID,
                 String.valueOf(quantity), String.valueOf(cap), memberId, "0",
-                String.valueOf(ttlSeconds), "0");
+                String.valueOf(ttlSeconds), String.valueOf(boughtUndo));
     }
 
     /**
