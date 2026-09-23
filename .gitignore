@@ -10,8 +10,9 @@ target/
 .classpath
 .project
 
-# 本地工作计划文档，不入库 #（2026-09-23 21:1x 计划体系重组：plan/ 只放目录与分计划，非计划件移到 plan-archive/）
-plan/
+# 工作计划 2026-09-24 起入库（用户决定把项目交给其它 agent 开发 ⇒ agent 一 clone 就能看到目录与分计划）
+# 只有运行态与本地归档不入库：锁文件、plan-archive/
+plan/.automation.lock
 plan-archive/
 # 本地临时文件（运行中服务的 stdout/stderr、探针脚本），不入库
 .qoder-tmp/
