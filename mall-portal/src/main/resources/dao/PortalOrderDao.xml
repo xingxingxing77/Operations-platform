@@ -26,6 +26,12 @@
             o.id = #{orderId}
     </select>
 
+    <!-- 超时取消兜底扫描（OrderTimeOutCancelTask + dev 端点 /order/cancelTimeOutOrder 共用）。
+         🔴 IFNULL(order_type,0)=0 把它限定在普通订单：秒杀单归 SeckillPreheatTask.sweepUnpaidExpired，
+         那条路才会同时回补 Redis 余量并标 oms_seckill_purchase.cancelled。
+         旧写法不过滤 order_type ⇒ 一次全站扫描会连秒杀待付单一起置 4（`T-41` 登记的那条读码结论，
+         跨会员那半边的杀伤面 09-21 已实测）。
+         IFNULL 是为了老数据：oms_order.order_type 可空，NULL 按正常订单算。 -->
     <select id="getTimeOutOrders" resultMap="orderDetailMap">
         SELECT
             o.id,
@@ -44,6 +50,7 @@
             LEFT JOIN oms_order_item ot ON o.id = ot.order_id
         WHERE
             o.status = 0
+            AND IFNULL(o.order_type, 0) = 0
             AND o.create_time &lt; date_add(NOW(), INTERVAL -#{minute} MINUTE);
     </select>
 

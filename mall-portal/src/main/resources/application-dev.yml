@@ -16,3 +16,5 @@ mall:
   order:
     dev-endpoints:
       enabled: true #dev 才注册模拟支付与全站超时取消入口，联调的下单→支付→超时取消链路依赖它
+    timeout-cancel:
+      enabled: true #普通订单超时取消的兜底定时器：dev 也要开，否则「联调跑通的取消链路」只覆盖到消息没丢的那些单

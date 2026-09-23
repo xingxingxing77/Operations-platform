@@ -74,6 +74,9 @@ class PaymentCallbackIT {
     private static final long ORDER_BATCH_BAD = 995_106L;
     private static final long SKU_BATCH_GOOD = 995_007L;
     private static final long ORDER_BATCH_GOOD = 995_107L;
+    // 本批（兜底定时器启用）的夹具单：一条被标成秒杀单的超时待付款，用来钉「全站扫描不碰它」
+    private static final long SKU_SECKILL_TYPE = 995_008L;
+    private static final long ORDER_SECKILL_TYPE = 995_108L;
     private static final long MEMBER_ID = 995_301L;
 
     /** 一单买 2 件：扣减与释放的「一次」和「两次」在数值上必须分得开 */
@@ -104,12 +107,12 @@ class PaymentCallbackIT {
         MallMysqlContainer.update(
                 "DELETE FROM oms_order_item WHERE order_id IN (" + ORDER_CALLBACK + "," + ORDER_RACE + ","
                         + ORDER_TIMEOUT_UNPAID + "," + ORDER_TIMEOUT_PAID + "," + ORDER_MEMBER_SHORT + ","
-                        + ORDER_BATCH_BAD + "," + ORDER_BATCH_GOOD + ")",
+                        + ORDER_BATCH_BAD + "," + ORDER_BATCH_GOOD + "," + ORDER_SECKILL_TYPE + ")",
                 "DELETE FROM oms_order WHERE id IN (" + ORDER_CALLBACK + "," + ORDER_RACE + ","
                         + ORDER_TIMEOUT_UNPAID + "," + ORDER_TIMEOUT_PAID + "," + ORDER_MEMBER_SHORT + ","
-                        + ORDER_BATCH_BAD + "," + ORDER_BATCH_GOOD + ")",
+                        + ORDER_BATCH_BAD + "," + ORDER_BATCH_GOOD + "," + ORDER_SECKILL_TYPE + ")",
                 "DELETE FROM pms_sku_stock WHERE id IN (" + SKU_CALLBACK + "," + SKU_UNPAID + "," + SKU_PAID + ","
-                        + SKU_MEMBER_SHORT + "," + SKU_BATCH_BAD + "," + SKU_BATCH_GOOD + ")",
+                        + SKU_MEMBER_SHORT + "," + SKU_BATCH_BAD + "," + SKU_BATCH_GOOD + "," + SKU_SECKILL_TYPE + ")",
                 "DELETE FROM pms_product WHERE id = " + PRODUCT_ID);
         // 🔴 本类的号段自检：SeckillGuardIT 的收尾守卫是**号段级全局**断言（oms_order / pms_sku_stock 里
         // id >= 980000 必须为 0），我只删自己点名的 id 不够——留一条它就红 8 条。所以离开前自己数一遍。
@@ -173,6 +176,10 @@ class PaymentCallbackIT {
 
     private static long payType(long orderId) {
         return MallMysqlContainer.scalarLong("SELECT pay_type FROM oms_order WHERE id = " + orderId);
+    }
+
+    private static long orderType(long orderId) {
+        return MallMysqlContainer.scalarLong("SELECT order_type FROM oms_order WHERE id = " + orderId);
     }
 
     @Test
@@ -334,5 +341,49 @@ class PaymentCallbackIT {
         assertThat(orderStatus(ORDER_BATCH_GOOD)).as("同批好单不受拖累").isEqualTo(4);
         assertThat(lockStock(SKU_BATCH_GOOD)).as("好单的锁定量已归还").isZero();
         assertThat(stock(SKU_BATCH_GOOD)).as("取消不动真实库存").isEqualTo(40);
+    }
+
+    /**
+     * 本批（兜底定时器 {@code OrderTimeOutCancelTask} 从「注释掉的 @Component」改成「配置开门控」）的分工判据：
+     * 这把全站扫描<b>只扫普通订单</b>，秒杀单（{@code order_type = 1}）留给 {@code SeckillPreheatTask.sweepUnpaidExpired} ——
+     * 只有那条路会同时回补 Redis 余量并标 {@code oms_seckill_purchase.cancelled}。抢过来会留下
+     * 「订单关了、余量与限购额度都不退」的半截账，而 {@code cancelled} 仍是 0 ⇒ 校对还会把它算成已占用，
+     * 那批货就永久卖不出去（{@code T-41} 登记的面，本批把它挡在 SQL 里）。
+     *
+     * <p>🔴 阳性对照是同一次调用<b>照常</b>关掉同批的普通单：只断「秒杀单没动」时，
+     * 「扫描压根没跑起来」也会绿，等于没测。
+     *
+     * <p>⚪ 已知边界（不在本条断言范围内）：秒杀单若缺 {@code oms_seckill_purchase} 行，两把扫描都不会再碰它，
+     * 会永久占着 {@code lock_stock} ⇒ 那属于批15 的只读对账要报的形状，不是这里能兜住的。
+     */
+    @Test
+    @DisplayName("本批：超时扫描不碰 order_type=1 的秒杀单（状态与 lock_stock 都不动），同批普通单照常被关闭")
+    void timeoutCancelDoesNotSweepSeckillOrders() {
+        int overtime = (int) MallMysqlContainer.scalarLong(
+                "SELECT normal_order_overtime FROM oms_order_setting WHERE id = 1");
+        insertUnpaidOrder(ORDER_SECKILL_TYPE, SKU_SECKILL_TYPE, STOCK_BEFORE, QTY, QTY);
+        insertUnpaidOrder(ORDER_TIMEOUT_UNPAID, SKU_UNPAID, STOCK_BEFORE, QTY, QTY);
+        MallMysqlContainer.update(
+                "UPDATE oms_order SET order_type = 1, create_time = DATE_SUB(NOW(), INTERVAL "
+                        + (overtime + 30) + " MINUTE) WHERE id = " + ORDER_SECKILL_TYPE,
+                "UPDATE oms_order SET create_time = DATE_SUB(NOW(), INTERVAL " + (overtime + 30)
+                        + " MINUTE) WHERE id = " + ORDER_TIMEOUT_UNPAID);
+
+        assertThat(orderType(ORDER_SECKILL_TYPE)).as("前置：夹具真被标成秒杀单").isEqualTo(1);
+        assertThat(orderType(ORDER_TIMEOUT_UNPAID)).as("前置：对照单是普通订单").isZero();
+        long eligibleBefore = MallMysqlContainer.scalarLong("SELECT COUNT(*) FROM oms_order"
+                + " WHERE status = 0 AND IFNULL(order_type, 0) = 0"
+                + " AND create_time < DATE_SUB(NOW(), INTERVAL " + overtime + " MINUTE)");
+        assertThat(eligibleBefore).as("前置：至少含本条夹具的普通单").isGreaterThanOrEqualTo(1L);
+
+        Integer cancelled = portalOrderService.cancelTimeOutOrder();
+
+        assertThat(cancelled).as("🔴 关闭条数只数普通单：多 1 就是把它扫进来了").isEqualTo((int) eligibleBefore);
+        assertThat(orderStatus(ORDER_SECKILL_TYPE)).as("🔴 秒杀单不能被这把扫描置 4").isZero();
+        assertThat(lockStock(SKU_SECKILL_TYPE)).as("🔴 秒杀 SKU 的锁定量要留给秒杀链路归还").isEqualTo(QTY);
+        assertThat(stock(SKU_SECKILL_TYPE)).as("秒杀 SKU 的真实库存也不动").isEqualTo(STOCK_BEFORE);
+
+        assertThat(orderStatus(ORDER_TIMEOUT_UNPAID)).as("阳性对照：同一次扫描照常关掉普通单").isEqualTo(4);
+        assertThat(lockStock(SKU_UNPAID)).as("阳性对照：普通单的锁定量已归还").isZero();
     }
 }

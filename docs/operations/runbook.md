@@ -165,7 +165,7 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
   docker exec mall-rabbitmq rabbitmqctl -p /mall purge_queue mall.order.cancel.ttl   # 需要干净对照时
   ```
   为什么要 purge：见 `docs/backend/mq-queues.md` §2 —— 同队列混投不同 TTL 会队首阻塞，不清空就测不出 60 秒档的到期。
-- **`oms_order_setting.normal_order_overtime` 是驱动超时链路的最短路径**（单位分钟，默认 120）：它同时决定 `sendDelayMessageCancelOrder` 的延迟时长与 `cancelTimeOutOrder` 的扫描窗口。**调小之后必须改回 120**，否则任何一次 dev 端点调用都会关掉全站待付单。本轮已实测恢复为 120。
+- **`oms_order_setting.normal_order_overtime` 是驱动超时链路的最短路径**（单位分钟，默认 120）：它同时决定 `sendDelayMessageCancelOrder` 的延迟时长与 `cancelTimeOutOrder` 的扫描窗口。🔴 **改小之后必须改回 120**：dev/prod 的兜底定时器已开（`mall.order.timeout-cancel.enabled=true`，D47），portal 在跑就每 10 分钟真扫一轮，不必等你手动点 dev 端点。⚪ 09-23 批14 前置起**秒杀单不再被这把扫描波及**（SQL 加了 `IFNULL(o.order_type,0)=0`），调小它只会关掉普通待付单。09-21 那轮实测恢复为 120（⚪ 本批没连库，未复跑）。
 - **判据脚本发列表参数要 `doseq=True`**：`urllib.parse.urlencode({'ids': ['a','b']})` 不开 `doseq` 会发出 `ids=['a', 'b']`（整个列表被 `str()` 成一个字符串）→ 服务端收到一个非法值，表现为「代码没生效」。本轮 T-07 就是先被这个坑误判一次才去改 `remove()` 的重载。
 - **测试数据留档**：会员 `b1probea`(id 12) / `b1probeb`(id 13)，口令 `Probe123`，注册走 `/sso/getAuthCode` + `/sso/register`（dev 回显验证码）。他们的订单 87~94、购物车与浏览记录**保留未清理**（供 B2/B4 复用双会员场景），库存侧净变化是 `pms_sku_stock.id=101` 的 `stock 100→99`（一笔模拟支付）。
 

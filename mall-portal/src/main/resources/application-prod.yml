@@ -9,3 +9,8 @@ spring:
   config:
     import:
       - nacos:mall-portal-prod.yaml?refreshEnabled=true
+mall:
+  order:
+    timeout-cancel:
+      enabled: true #普通订单超时取消的兜底定时器（D30 代价① 的止血：不留「prod 无任何路径取消待付单、lock_stock 长期泄漏」这个洞）。
+      #🔴 门控是启动期求值的（该类没有 @RefreshScope）⇒ 改这个键要重启才生效，光发 Nacos 不算关掉；扫描窗口仍取 oms_order_setting.normal_order_overtime
