@@ -82,6 +82,9 @@ class RefundIdempotencyGateTest {
             c.setRefundTradeNo(null);
             c.setReturnAmount(new BigDecimal("591.05"));
             c.setOrderPayAmount(new BigDecimal("600.00"));
+            // T-48① 的单号门在状态门之后：本类测的是幂等/竞态，不是单号门，
+            // 所以夹具必须带上单号，否则 4 条会被单号门一起打死、测错东西（单号门自己的判据在 RefundStatusGateTest）
+            c.setCompanyNo("SF11-0001");
             return c;
         }
     }
@@ -133,6 +136,7 @@ class RefundIdempotencyGateTest {
         c.setReturnAmount(new BigDecimal("591.05"));
         c.setRefundAmount(new BigDecimal("591.05"));
         c.setOrderPayAmount(new BigDecimal("600.00"));
+        c.setCompanyNo("SF11-0001");   // T-48①：同 notBound()，本类不测单号门
         return c;
     }
 

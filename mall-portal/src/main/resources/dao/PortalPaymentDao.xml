@@ -46,6 +46,7 @@
                a.refund_amount   refundAmount,
                a.refund_status   refundStatus,
                a.status          applyStatus,
+               a.company_no      companyNo,
                o.pay_amount      orderPayAmount
         FROM oms_order_return_apply a
                  LEFT JOIN oms_order o ON o.id = a.order_id

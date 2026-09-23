@@ -43,7 +43,8 @@ final class SearchItMiddleware {
             .withEnv("ES_JAVA_OPTS", "-Xms512m -Xmx512m");
 
     private static final List<String> SCHEMA_SCRIPTS = List.of(
-            "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql");
+            "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
+            "upgrade-return-tracking.sql");
 
     /** 与 mall-portal 的 ContainerSmokeIT 同一条实测读数：四份 SQL 灌完 = 78 张表 */
     private static final int EXPECTED_TABLES = 78;

@@ -73,6 +73,13 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
         if (context.getRefundStatus() != null && context.getRefundStatus() == REFUND_SUCCESS) {
             return context;
         }
+        // T-48①：货得先在回程上。状态门（status==2）只说明"后台点过确认收货"，是人工动作；
+        // 退货物流单号是系统里**唯一**能证明"这单真的寄回来了"的字段 ⇒ 没有它不许出钱。
+        // 🔴 位置固定：排在"已退成功"短路之后（已退成功的申请被重复查询要照旧直接返回，不能被这道门打死）、
+        //    排在 bindRefundTrade 之前（否则落了幂等号又被挡，下次重发会撞上条件更新 0 行，被读成"正在处理中"）。
+        if (context.getCompanyNo() == null || context.getCompanyNo().isBlank()) {
+            Asserts.fail("退货物流单号为空，不能退款");
+        }
         BigDecimal amount = context.getReturnAmount();
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             Asserts.fail("退款金额非法");

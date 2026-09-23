@@ -26,6 +26,10 @@ public class OmsUpdateStatusParam {
     private String receiveNote;
     @Schema(title = "收货人")
     private String receiveMan;
+    @Schema(title = "退货快递公司（会员没填时后台补录，T-48①）")
+    private String company;
+    @Schema(title = "退货物流单号（会员没填时后台补录；退款前必须非空，T-48①）")
+    private String companyNo;
     @Schema(title = "申请状态：1->退货中；2->已完成；3->已拒绝")
     private Integer status;
 }

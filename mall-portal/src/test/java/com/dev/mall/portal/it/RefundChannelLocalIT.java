@@ -65,10 +65,14 @@ class RefundChannelLocalIT {
     private static final long APPLY_OK = 996_201L;
     private static final long APPLY_NOT_FINISHED = 996_202L;
     private static final long APPLY_OVERAMOUNT = 996_203L;
+    /** T-48①：状态已到 2 已完成，但会员/后台都没填退货物流单号 ⇒ 必须被单号门挡住 */
+    private static final long APPLY_NO_TRACKING = 996_204L;
     private static final String ORDER_SN = "IT-RF-996101";
     /** 订单实付 600.00：退款金额取 591.05（与幂等判据那份桩同一量级，且明显小于实付） */
     private static final String PAY_AMOUNT = "600.00";
     private static final String RETURN_AMOUNT = "591.05";
+    /** 退货物流单号（T-48① 的门读的就是它）；只有 APPLY_NO_TRACKING 故意留空 */
+    private static final String COMPANY_NO = "SF9961010001";
 
     @Autowired
     private AlipayRefundService refundService;
@@ -100,16 +104,17 @@ class RefundChannelLocalIT {
                         + " receiver_name, receiver_phone)"
                         + " VALUES (" + ORDER_ID + ", 7, '" + ORDER_SN + "', NOW(), 1, 1, 0, 1, 600.00, " + PAY_AMOUNT
                         + ", 0, 0, 'IT name', '19900099600')",
-                insertApply(APPLY_OK, 2, RETURN_AMOUNT),
-                insertApply(APPLY_NOT_FINISHED, 1, RETURN_AMOUNT),
-                insertApply(APPLY_OVERAMOUNT, 2, "601.00"));
+                insertApply(APPLY_OK, 2, RETURN_AMOUNT, COMPANY_NO),
+                insertApply(APPLY_NOT_FINISHED, 1, RETURN_AMOUNT, COMPANY_NO),
+                insertApply(APPLY_OVERAMOUNT, 2, "601.00", COMPANY_NO),
+                insertApply(APPLY_NO_TRACKING, 2, RETURN_AMOUNT, null));
     }
 
     @AfterEach
     void removeFixtures() {
         MallMysqlContainer.update(
                 "DELETE FROM oms_order_return_apply WHERE id IN (" + APPLY_OK + "," + APPLY_NOT_FINISHED + ","
-                        + APPLY_OVERAMOUNT + ")",
+                        + APPLY_OVERAMOUNT + "," + APPLY_NO_TRACKING + ")",
                 "DELETE FROM oms_order WHERE id = " + ORDER_ID);
         assertThat(selectString("SELECT GROUP_CONCAT(id) FROM oms_order_return_apply WHERE id >= 980000"))
                 .as("本类不得在 98 万段以上留退货申请残留").isNull();
@@ -117,11 +122,17 @@ class RefundChannelLocalIT {
                 .as("本类不得在 98 万段以上留订单残留").isNull();
     }
 
-    private static String insertApply(long id, int status, String returnAmount) {
+    /**
+     * 🔴 前三条夹具都带上 {@link #COMPANY_NO}：这样「状态门 / 金额门」两条失败用例的归因才唯一 ——
+     * 否则它们也会被新的单号门挡住，报出来的是「物流单号为空」，判据就变成测错东西了。
+     * 单号门自己那一档用 {@link #APPLY_NO_TRACKING}（状态 2、单号留空）。
+     */
+    private static String insertApply(long id, int status, String returnAmount, String companyNo) {
         return "INSERT INTO oms_order_return_apply (id, order_id, order_sn, create_time, member_username,"
-                + " return_amount, status, product_name, product_count, reason)"
+                + " return_amount, status, product_name, product_count, reason, company_no)"
                 + " VALUES (" + id + ", " + ORDER_ID + ", '" + ORDER_SN + "', NOW(), 'it-refund-member',"
-                + " " + returnAmount + ", " + status + ", 'IT-refund-probe', 1, 'IT fixture')";
+                + " " + returnAmount + ", " + status + ", 'IT-refund-probe', 1, 'IT fixture', "
+                + (companyNo == null ? "NULL" : "'" + companyNo + "'") + ")";
     }
 
     private static String selectString(String sql) {
@@ -237,5 +248,30 @@ class RefundChannelLocalIT {
         assertThat(selectString("SELECT refund_trade_no FROM oms_order_return_apply WHERE id = " + APPLY_OVERAMOUNT))
                 .isNull();
         assertThat(channel.refundCalls() - callsBefore).as("金额门在通道之前").isZero();
+    }
+
+    /**
+     * T-48① 的单号门（这一条是本类新加的，也是唯一能证明 {@code selectRefundContext} 真把
+     * {@code company_no} 读进上下文的一条 —— 单测那边 DAO 是手写桩，读不出映射漏了列）。
+     *
+     * <p>夹具 {@link #APPLY_NO_TRACKING} 状态已经是 2 已完成、金额也合法，唯一缺的就是单号：
+     * ⇒ 必须抛「物流单号为空」，且**不落幂等号、不调通道**（落了号下次重发会被读成「正在处理中」）。
+     * 阳性对照是同批的 {@code stubChannelExecutesRefundAndWritesBackTradeNoAndStatus}（夹具只差这一列，它能过）。
+     */
+    @Test
+    @DisplayName("T-48①：状态已完成但退货物流单号为空 ⇒ 抛「物流单号为空」，不落号不调通道")
+    void missingTrackingNumberIsRejectedEvenWhenApprovalFinished() {
+        int callsBefore = channel.refundCalls();
+        assertThat(selectString("SELECT company_no FROM oms_order_return_apply WHERE id = " + APPLY_NO_TRACKING))
+                .as("前置：夹具这一列确实是 NULL").isNull();
+
+        assertThatThrownBy(() -> refundService.refund(APPLY_NO_TRACKING, "it-admin"))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("物流单号为空");
+
+        assertThat(selectString("SELECT refund_trade_no FROM oms_order_return_apply WHERE id = " + APPLY_NO_TRACKING))
+                .as("🔴 被单号门挡住的一方不能先把幂等号占上").isNull();
+        assertThat(refundStatus(APPLY_NO_TRACKING)).as("没写过状态").isEqualTo(-1);
+        assertThat(channel.refundCalls()).as("也没调过通道").isEqualTo(callsBefore);
     }
 }

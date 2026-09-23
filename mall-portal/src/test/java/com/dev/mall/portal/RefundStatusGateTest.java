@@ -155,4 +155,53 @@ class RefundStatusGateTest {
         assertTrue(e.getMessage().contains("alipay.refund.enabled"), e.getMessage());
         assertEquals(0, dao.bindings, "通道没开时连状态都不该去读、更不该落号");
     }
+
+    // ---------------- T-48①：退款前「退货物流单号非空」这道门 ----------------
+    // 三条一起才成网：① 挡得住（空/空白串）② 阳性对照（有单号能一路走到通道）③ 顺序（不许挡在幂等短路前面）。
+
+    @Test
+    void emptyTrackingNumberIsRejectedBeforeBindingIdempotencyKey() {
+        // null 与空白串两半都要挡：只判 null 的实现会放过"填了一串空格"
+        for (String blank : new String[]{null, "   "}) {
+            RefundContext c = ctx(2, null);
+            c.setCompanyNo(blank);
+            StubDao dao = new StubDao(c);
+            RecordingChannel channel = new RecordingChannel();
+
+            ApiException e = assertThrows(ApiException.class, () -> service(dao, channel).refund(4L, "test"),
+                    "单号为 " + (blank == null ? "null" : "空白串") + " 时必须挡");
+            assertTrue(e.getMessage().contains("物流单号"), e.getMessage());
+            assertEquals(0, dao.bindings, "被单号门挡住时不该已经落退款单号（否则下次重发会被读成「正在处理中」）");
+            assertEquals(0, channel.refundCalls(), "🔴 被单号门挡住的一方一次都不许调通道");
+        }
+    }
+
+    @Test
+    void trackingNumberPresentReachesTheChannel() {
+        // 阳性对照：填了单号 ⇒ 落号恰好 1 次、通道恰好被叫 1 次。
+        // 缺这一半，上面那条"被挡"可能只是整条链路本来就坏
+        RefundContext c = ctx(2, null);
+        c.setCompanyNo("SF1234567890");
+        StubDao dao = new StubDao(c);
+        RecordingChannel channel = new RecordingChannel();
+
+        service(dao, channel).refund(4L, "test");
+
+        assertEquals(1, dao.bindings, "有单号时必须落到幂等键");
+        assertEquals(1, channel.refundCalls(), "有单号时通道必须被调一次");
+    }
+
+    @Test
+    void alreadyRefundedShortCircuitIsNotBlockedByTrackingGate() {
+        // 顺序：单号门排在"已退成功"短路之后 ⇒ 已退成功的申请再查一次不能被这道门打死。
+        // 后来人把 if 挪到 refund() 第一行，这条就红
+        RefundContext refunded = ctx(2, 1);
+        refunded.setCompanyNo(null);
+        StubDao dao = new StubDao(refunded);
+        RecordingChannel channel = new RecordingChannel();
+
+        assertSame(refunded, service(dao, channel).refund(4L, "test"));
+        assertEquals(0, dao.bindings, "短路返回时不该重新落号");
+        assertEquals(0, channel.refundCalls(), "已退成功走幂等短路，不得再调通道");
+    }
 }

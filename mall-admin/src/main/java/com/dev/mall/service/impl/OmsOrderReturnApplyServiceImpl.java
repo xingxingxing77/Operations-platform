@@ -67,6 +67,11 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
             returnApply.setReceiveTime(new Date());
             returnApply.setReceiveMan(statusParam.getReceiveMan());
             returnApply.setReceiveNote(statusParam.getReceiveNote());
+            // T-48①：这里是「会员没填单号」的补录口（会员填的口在 C 端 POST /returnApply/{id}/express）。
+            // 🔴 只作补录 —— 队列口径明确不许把「后台手工点一下已签收」当成第二道证据的全部，
+            //    所以这里的值只写库，不做任何「填了就放行退款」的额外语义：退款门读的是同一列。
+            returnApply.setCompany(statusParam.getCompany());
+            returnApply.setCompanyNo(statusParam.getCompanyNo());
         }else if(status.equals(3)){
             //拒绝退货
             returnApply.setId(id);

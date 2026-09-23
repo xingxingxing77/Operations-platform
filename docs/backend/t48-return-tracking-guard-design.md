@@ -1,10 +1,15 @@
 # `T-48` 甲档方案：退款前置再加一道「退货已寄回」的证据（纸面三件套之②）
 
-> 状态：**纸面方案（批19，2026-09-23 23:4x）—— 零生产代码改动、零 DDL 执行**。执行权在用户/DBA。
+> 状态：**已实施**（2026-09-24 00:1x，用户明确授权）。
+> - ✅ **DDL 已执行：仅本机 dev 库 `mall`**（§3 的两列，`rc=0`）。🔴 **生产/其他环境仍未执行**，执行权归用户/DBA。
+> - ✅ **代码已落地**：`RefundContext.companyNo` + `selectRefundContext` 加列 + `AlipayRefundServiceImpl` 的守卫（§4.1）、
+>   C 端 `POST /returnApply/{id}/express`（§4.2a）、后台 `OmsUpdateStatusParam.companyNo` 补录（§4.2b）、
+>   `mall-mbg` 手工 5 处、新增 `document/sql/upgrade-return-tracking.sql`、四个 IT 夹具的 `SCHEMA_SCRIPTS` 各加一份。
+> - ✅ **判据**：§6 的 3 条进网（`RefundStatusGateTest` 3→6）+ 一条端到端 IT（`RefundChannelLocalIT` 6→7，唯一能证 `selectRefundContext` 真把列读进上下文的）；变异 M1/M2 各咬一条。
+> - 读数：门禁 **93 → 96**、IT 合跑 **79 → 80**。
 > 来源：用户 2026-09-22 14:1x 批复 `T-45` 修复时点名要求「退货物流单号校验 + 物流签收状态回调确认」双重保障；
 > 用户 2026-09-23 15:5x 拍板 ⑦：**只做①「退货物流单号非空」，②「签收确认」交运维流程、不进代码**。
-> 🔴 **批19 开工第一动作现证：① 的前提在本仓不成立** —— 退货申请表**没有**物流单号列（三处读数见 §2）⇒
-> 本文件 = **建列方案 + 回滚脚本 + 判据形状**，与 `docs/backend/t19-rebuy-after-timeout-cancel-design.md` 同款做法。
+> 🔴 **批19 开工第一动作现证：① 的前提在本仓不成立** —— 退货申请表**没有**物流单号列（三处读数见 §2）。
 > ⚠️ 队列与 `plan/03-前端两仓-H5与后台.md:44` 里「本仓有 `company_no`」那句转述**来自上游 mall 项目、对本仓不成立**（§2）。
 
 ## 1 现状（逐字现证）
@@ -48,7 +53,8 @@ ALTER TABLE `oms_order_return_apply`
 ```
 
 🔴 **三条前置核对**：
-1. **两列都必须可空**：历史行（本机 dev 库 13 行）没有回程单号，`NOT NULL` 会直接失败；「非空」是**退款那一刻**的约束，不是表约束。
+1. **两列都必须可空**：历史行没有回程单号（实测本机 dev 库 **22 行**；仓库 `mall.sql` 的种子是 **21 行**），
+   `NOT NULL` 会直接失败；「非空」是**退款那一刻**的约束，不是表约束。
 2. **不加索引、不加唯一键、不加生成列**：这个门是**单行读后判空**，不参与任何查询条件 ⇒ 零索引改动也就**没有回滚窗口**（对照 `T-19` 那种「索引退不干净」的窗口）。
 3. **执行前先确认列不存在**（幂等）：
    `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='mall' AND table_name='oms_order_return_apply' AND column_name IN ('company','company_no');` ⇒ 期望 **0**。

@@ -86,6 +86,12 @@ public class OmsOrderReturnApply implements Serializable {
     @Schema(title = "收货备注")
     private String receiveNote;
 
+    @Schema(title = "退货快递公司（会员寄回时填）")
+    private String company;
+
+    @Schema(title = "退货物流单号（会员寄回时填；退款前必须非空）")
+    private String companyNo;
+
     private static final long serialVersionUID = 1L;
 
     public Long getId() {
@@ -304,6 +310,22 @@ public class OmsOrderReturnApply implements Serializable {
         this.receiveNote = receiveNote;
     }
 
+    public String getCompany() {
+        return company;
+    }
+
+    public void setCompany(String company) {
+        this.company = company;
+    }
+
+    public String getCompanyNo() {
+        return companyNo;
+    }
+
+    public void setCompanyNo(String companyNo) {
+        this.companyNo = companyNo;
+    }
+
     @Override
     public String toString() {
         StringBuilder sb = new StringBuilder();
@@ -337,6 +359,8 @@ public class OmsOrderReturnApply implements Serializable {
         sb.append(", receiveMan=").append(receiveMan);
         sb.append(", receiveTime=").append(receiveTime);
         sb.append(", receiveNote=").append(receiveNote);
+        sb.append(", company=").append(company);
+        sb.append(", companyNo=").append(companyNo);
         sb.append(", serialVersionUID=").append(serialVersionUID);
         sb.append("]");
         return sb.toString();

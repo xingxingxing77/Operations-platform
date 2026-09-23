@@ -21,4 +21,9 @@ public class RefundContext {
     private Integer refundStatus;
     private Integer applyStatus;
     private BigDecimal orderPayAmount;
+    /**
+     * 退货物流单号（`oms_order_return_apply.company_no`）。
+     * 🔴 T-48①：退款前必须非空 —— 它是「货已经在回程上」的唯一系统证据。
+     */
+    private String companyNo;
 }

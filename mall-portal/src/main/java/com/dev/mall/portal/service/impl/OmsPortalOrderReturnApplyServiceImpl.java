@@ -11,6 +11,7 @@ import com.dev.mall.model.OmsOrderReturnApply;
 import com.dev.mall.model.OmsOrderReturnApplyExample;
 import com.dev.mall.model.UmsMember;
 import com.dev.mall.portal.domain.OmsOrderReturnApplyParam;
+import com.dev.mall.portal.domain.OmsOrderReturnExpressParam;
 import com.dev.mall.portal.service.OmsPortalOrderReturnApplyService;
 import com.dev.mall.portal.service.UmsMemberService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,6 +32,8 @@ import java.util.List;
 public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderReturnApplyService {
     /** 退货申请状态：0->退货中；1->已完成；2->退货中关闭 */
     private static final int APPLY_CLOSED = 2;
+    /** 建表口径（{@code document/sql/mall.sql:760}）：0->待处理；1->退货中；2->已完成；3->已拒绝 */
+    private static final int APPLY_IN_PROGRESS = 1;
 
     @Autowired
     private OmsOrderReturnApplyMapper returnApplyMapper;
@@ -85,6 +88,35 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
         realApply.setStatus(0);
         realApply.setCreateTime(new Date());
         return returnApplyMapper.insert(realApply);
+    }
+
+    /**
+     * T-48①：会员寄回后填快递公司与单号。三条校验照 {@link #create} 同款 ——
+     * 归属取登录态比对（不接受前端传会员名）、状态必须是 1 退货中（0 还没批、2 已完成、3 已拒绝都不该再填）、
+     * 单号必须非空白（空白串等于没填，退款门那边读出来也是「没有」）。
+     */
+    @Override
+    @Transactional
+    public int updateExpress(Long applyId, OmsOrderReturnExpressParam param) {
+        if (applyId == null) {
+            Asserts.fail("退货申请不存在");
+        }
+        if (param == null || param.getCompanyNo() == null || param.getCompanyNo().isBlank()) {
+            Asserts.fail("退货物流单号不能为空");
+        }
+        UmsMember member = memberService.getCurrentMember();
+        OmsOrderReturnApply apply = returnApplyMapper.selectByPrimaryKey(applyId);
+        if (apply == null || !member.getUsername().equals(apply.getMemberUsername())) {
+            Asserts.fail("退货申请不存在或不属于当前会员");
+        }
+        if (apply.getStatus() == null || apply.getStatus() != APPLY_IN_PROGRESS) {
+            Asserts.fail("只有退货中的申请可以填写寄回单号");
+        }
+        OmsOrderReturnApply update = new OmsOrderReturnApply();
+        update.setId(applyId);
+        update.setCompany(param.getCompany());
+        update.setCompanyNo(param.getCompanyNo().trim());
+        return returnApplyMapper.updateByPrimaryKeySelective(update);
     }
 
     /**

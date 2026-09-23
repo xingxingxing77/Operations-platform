@@ -102,7 +102,8 @@ class ContainerSmokeIT {
     @Test
     void repositorySchemaLoadsIntoMysql8() throws Exception {
         try (Connection c = driverConnect(); Statement s = c.createStatement()) {
-            for (String file : List.of("mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql")) {
+            for (String file : List.of("mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
+                    "upgrade-return-tracking.sql")) {
                 executeScript(s, readSql(file));
             }
             assertThat(tableCount(s)).isEqualTo(78);

@@ -2,12 +2,14 @@ package com.dev.mall.portal.controller;
 
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.portal.domain.OmsOrderReturnApplyParam;
+import com.dev.mall.portal.domain.OmsOrderReturnExpressParam;
 import com.dev.mall.portal.service.OmsPortalOrderReturnApplyService;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Controller;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
@@ -28,6 +30,21 @@ public class OmsPortalOrderReturnApplyController {
     @ResponseBody
     public CommonResult create(@RequestBody OmsOrderReturnApplyParam returnApply) {
         int count = returnApplyService.create(returnApply);
+        if (count > 0) {
+            return CommonResult.success(count);
+        }
+        return CommonResult.failed();
+    }
+
+    /**
+     * T-48①：会员寄回后填快递公司与物流单号。
+     * 填上它，后台才允许对这条申请发起退款（`AlipayRefundServiceImpl.refund` 的那道门读的就是这个字段）。
+     */
+    @Operation(summary = "填写退货寄回的物流信息（T-48①：退款前必须非空）")
+    @RequestMapping(value = "/{id}/express", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult updateExpress(@PathVariable Long id, @RequestBody OmsOrderReturnExpressParam param) {
+        int count = returnApplyService.updateExpress(id, param);
         if (count > 0) {
             return CommonResult.success(count);
         }

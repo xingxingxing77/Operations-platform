@@ -50,7 +50,8 @@ final class AdminItMiddleware {
             .waitingFor(Wait.forHttp("/minio/health/live").forPort(9000).forStatusCode(200));
 
     private static final List<String> SCHEMA_SCRIPTS = List.of(
-            "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql");
+            "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
+            "upgrade-return-tracking.sql");
 
     /** 与 mall-portal 的 ContainerSmokeIT、mall-search 的 SearchItMiddleware 同一条实测读数：四份 SQL 灌完 = 78 张表 */
     private static final int EXPECTED_TABLES = 78;

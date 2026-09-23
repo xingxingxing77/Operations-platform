@@ -26,7 +26,8 @@ import java.util.List;
 final class MallMysqlContainer {
 
     static final List<String> SCHEMA_SCRIPTS = List.of(
-            "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql");
+            "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
+            "upgrade-return-tracking.sql");
 
     /** T0 实测读数：MySQL 5.7 的 dump + 三份 upgrade 灌进 mysql:8.0 = 78 张表 */
     private static final int EXPECTED_TABLES = 78;
