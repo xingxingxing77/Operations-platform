@@ -128,4 +128,8 @@
 
 ⚠️ **`reason` 服务端不校验**（现证：`OmsOrderReturnApplyParam.java` 零 `@NotBlank`、控制器 `:31` 无 `@Valid`）⇒ 「必填」目前是**前端守卫**（空则 toast「请填写退货原因」，不发请求）。要后端也守，属改语义，未做。
 
-🟡 **判据 4（端到端）未实测**：真提交一行落库 / 重复提交被拒 / 删行回读，需要 MySQL + portal 在场，见 `plan/automation-queue.md` 的 `next_run_hint` 与本批日志 `logs/2026-09-24-批23-M2b4三件接线与端到端那格留档.md`。同批另外两件：「查看物流」置灰 + toast「暂未接入物流查询」（**按钮仍可点**，`disabled` 属性会把 click 吃掉）、「评价商品」跳第一个订单项（`canComment` 为假给 toast）——⚠️「该 item 未评价」客户端读不到（`OmsOrderItem` 无评价标记、`apis/comment.ts` 只有 list/create），判重在 `OmsPortalCommentServiceImpl:69`。
+✅ **判据 4（端到端）已实测（09-24 06:0x，真起真停：4 容器 + `mall-portal`/`mall-gateway` 两枚 JVM + node `dev:h5`）**：① 只发那 8 个键 ⇒ `http=200 body_code=200`，库里 `status=0`、`return_amount` 等于订单项实付（探针里 2999.00 / H5 真点那笔 649.00）、`member_username` 取登录态；② 同 item 再发一次 ⇒ `http=200 body_code=500` +「该商品已提交过退货申请」（UI 上 toast 同句、表单不关）；③ **变异证明**：故意把 `productCount=999`/`returnAmount=0.03`/`productPrice=0.01`/`status=1`/`memberUsername=attacker`/`orderSn=FORGED-SN`/`productName|productBrand=FORGED-*` 一起塞进请求体 ⇒ 读回库里**逐个仍是服务端值、毒化值命中 0** ⇒ 上面那句「金额与快照一律服务端覆盖」是被证明的，不是自述；④ 阳性对照：少传或乱传 `orderId` ⇒ `http=200 body_code=500` +「订单不存在或不属于当前会员」。跑完删掉自造行并回读 `count(*)` 复原（22→24→22）。
+
+🔴 **前端入口的状态门（与后端口径不一致，实测查出来的）**：H5 的「申请售后」/「评价商品」两键只在 `order.status === 3`（交易完成）渲染、「查看物流」/「确认收货」只在 `status === 2` 渲染（`mall-app-web/src/pages/order/orderDetail.vue:112-124` 的 `v-if`），而**后端 `create()` 允许 1/2/3** ⇒ `status=1`（已支付未发货）的订单在 H5 上**没有申请售后的入口**，只能走 HTTP。该缺口不是本轮引入的，已在 `plan/08` 卡批23 与队列状态头登记**等拍板**（放开前端 or 收紧后端，本批未改代码）。
+
+⚪ 读数取证：`logs/2026-09-24-批23-判据4端到端与H5真点.md`；可复跑工装 `.qoder-tmp/b23-e2e.py`（16 条断言，rc 0 = PASS）。
