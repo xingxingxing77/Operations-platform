@@ -1,5 +1,6 @@
 package com.dev.mall.model;
 
+import com.dev.mall.common.log.SensitiveField;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.io.Serializable;
 import java.util.Date;
@@ -13,6 +14,7 @@ public class UmsMember implements Serializable {
     private String username;
 
     @Schema(title = "密码")
+    @SensitiveField
     private String password;
 
     @Schema(title = "昵称")

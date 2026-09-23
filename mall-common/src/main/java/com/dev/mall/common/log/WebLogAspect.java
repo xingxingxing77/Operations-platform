@@ -154,6 +154,16 @@ public class WebLogAspect {
         //T-44：脱敏键要按 URI 定，所以先把 URI 取出来（原来在下面才 setUri，遮不住 getAuthCode 的 data）
         String uri = request.getRequestURI();
         Set<String> sensitiveKeys = sensitiveKeys(uri);
+        // 拍板 #10：字段级 @SensitiveField —— 从本次请求的**实参**与**响应**对象图里收集被标注的字段名，
+        // 并进敏感键集合。这样新增一个凭据字段只要在 DTO 上标一下，不必再改 WebLogSanitizer 的名字表。
+        // 🔴 与名字表并存：/sso/login 的入参是 @RequestParam、响应是 Map（token/tokenHead），没有可标注的字段。
+        Set<String> annotated = WebLogSanitizer.annotatedSensitiveKeys(joinPoint.getArgs());
+        annotated.addAll(WebLogSanitizer.annotatedSensitiveKeys(result));
+        if (!annotated.isEmpty()) {
+            // sensitiveKeys(uri) 可能直接返回不可变的 DEFAULT_EXACT_KEYS，必须先拷贝
+            sensitiveKeys = new java.util.HashSet<>(sensitiveKeys);
+            sensitiveKeys.addAll(annotated);
+        }
         webLog.setBasePath(StrUtil.removeSuffix(urlStr, URLUtil.url(urlStr).getPath()));
         webLog.setIp(resolveClientIp(request, trustForwardedFor));
         webLog.setMethod(request.getMethod());

@@ -1,5 +1,6 @@
 package com.dev.mall.dto;
 
+import com.dev.mall.common.log.SensitiveField;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
 import lombok.Setter;
@@ -18,6 +19,7 @@ public class UmsAdminParam {
     private String username;
     @Schema(title = "密码", required = true)
     @NotEmpty
+    @SensitiveField
     private String password;
     @Schema(title = "用户头像")
     private String icon;

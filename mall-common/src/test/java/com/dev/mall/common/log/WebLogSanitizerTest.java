@@ -1,5 +1,6 @@
 package com.dev.mall.common.log;
 
+import com.dev.mall.common.api.CommonResult;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 
@@ -156,5 +157,77 @@ class WebLogSanitizerTest {
         public String getPassword() {
             return password;
         }
+    }
+
+    // ─────────────── 拍板 #10：字段级 @SensitiveField ───────────────
+    // 三条一起才成网：① 标注字段即使名字不在任何内置表里也被遮 ② 同对象的未标注字段不受影响 ③ 名字表没被注解顶掉。
+
+    /** 探针：{@code smsCode} 这个名字**不在** DEFAULT_EXACT_KEYS、也不含 SUBSTR_KEYS 的任何子串 */
+    public static class AnnotatedProbe {
+        private final String username;
+        @SensitiveField
+        private final String smsCode;
+
+        public AnnotatedProbe(String username, String smsCode) {
+            this.username = username;
+            this.smsCode = smsCode;
+        }
+
+        public String getUsername() {
+            return username;
+        }
+
+        public String getSmsCode() {
+            return smsCode;
+        }
+    }
+
+    @Test
+    void annotatedFieldIsMaskedEvenThoughNameIsInNoBuiltinTable() {
+        // 前置：名字表确实不认识 smsCode（否则这条判据测的还是名字表，不是注解）
+        assertFalse(WebLogSanitizer.isSensitive("smsCode", WebLogSanitizer.DEFAULT_EXACT_KEYS),
+                "前置：smsCode 必须不在内置表里，否则这条判据恒真");
+
+        // 🔴 故意套一层 CommonResult：真实响应都是它包的，而 T 在运行期已被擦除 ——
+        //    只有按运行时对象递归才拿得到里面那个 DTO 的注解（扫类结构会停在这一层）。
+        // 🔴 再套一层 Object[]：切面传进来的是 joinPoint.getArgs()，本身就是数组
+        //    （数组若被当普通类型跳过，整棵参数树就白扫了 —— 这个顺序坑本轮真踩过）。
+        Object[] args = {CommonResult.success(new AnnotatedProbe("alice", "123456"))};
+        CommonResult<?> wrapped = (CommonResult<?>) args[0];
+        Set<String> annotated = WebLogSanitizer.annotatedSensitiveKeys(args);
+        assertTrue(annotated.contains("smscode"), "注解字段名要能从 Object[]→CommonResult→DTO 的对象图里被收集到，实际=" + annotated);
+
+        Set<String> keys = new java.util.HashSet<>(WebLogSanitizer.DEFAULT_EXACT_KEYS);
+        keys.addAll(annotated);
+        Map<String, Object> masked = asMap(WebLogSanitizer.mask(WebLogSanitizer.toJsonLike(wrapped), keys, 2000));
+        assertEquals(WebLogSanitizer.MASKED, asMap(masked.get("data")).get("smsCode"),
+                "标了 @SensitiveField 的字段必须被遮，与字段名无关");
+    }
+
+    @Test
+    void unannotatedSiblingFieldStaysPlain() {
+        // 阳性对照：同一对象里没标注的字段不能被一起遮掉（否则「全遮」也能让上面那条变绿）
+        CommonResult<?> wrapped = CommonResult.success(new AnnotatedProbe("alice", "123456"));
+        Set<String> keys = new java.util.HashSet<>(WebLogSanitizer.DEFAULT_EXACT_KEYS);
+        keys.addAll(WebLogSanitizer.annotatedSensitiveKeys(wrapped));
+
+        Map<String, Object> masked = asMap(WebLogSanitizer.mask(WebLogSanitizer.toJsonLike(wrapped), keys, 2000));
+        assertEquals("alice", asMap(masked.get("data")).get("username"), "未标注的同级字段要原样保留");
+    }
+
+    @Test
+    void annotatedKeysDoNotReplaceBuiltinTableForMapPayloads() {
+        // 🔴 注解替不掉名字表：/sso/login 的入参是 @RequestParam、响应是 Map（token/tokenHead），
+        //    两端都没有可标注的字段 ⇒ 从 Map 里收集到的注解键必然是空的，那一档只能靠键名匹配。
+        //    这条判据就是钉「注解上线后名字表不许被顺手删掉」。
+        Map<String, Object> loginArgs = new LinkedHashMap<>();
+        loginArgs.put("username", "b1probea");
+        loginArgs.put("password", "Probe123");
+        assertTrue(WebLogSanitizer.annotatedSensitiveKeys(loginArgs).isEmpty(),
+                "Map 形状没有字段可标注 ⇒ 收集结果必须为空（它只能靠名字表）");
+
+        Map<String, Object> masked = asMap(WebLogSanitizer.mask(loginArgs, WebLogSanitizer.DEFAULT_EXACT_KEYS, 2000));
+        assertEquals(WebLogSanitizer.MASKED, masked.get("password"), "Map 形状的登录口令仍必须被名字表遮住");
+        assertEquals("b1probea", masked.get("username"));
     }
 }

@@ -1,5 +1,6 @@
 package com.dev.mall.auth.domain;
 
+import com.dev.mall.common.log.SensitiveField;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotEmpty;
 import lombok.Data;
@@ -16,5 +17,6 @@ public class UmsAdminLoginParam {
     private String username;
     @NotEmpty
     @Schema(title = "密码", required = true)
+    @SensitiveField
     private String password;
 }
