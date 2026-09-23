@@ -92,4 +92,4 @@ docker ps --format '{{.Names}}' | grep -c mall-  → 0        # 收口读数
 
 ## 相关提交号
 
-（本批 mall-dev 侧提交见 `git log --oneline -1`，收口后回填在本行）
+mall-dev 第一枚 = **`b7cc6ec`**（`docs(批8): MinIO 回显 host 的端到端半边结案——三条真读数 + 一处自我降级`，含 `docs/operations/runbook.md` + `docs/frontend/admin.md` + 本日志）；第二枚只补这一行真实提交号（先例：批6 的 `3e6ee22` 补 `99c71d8`）。🔴 **未 push**（禁令）。
