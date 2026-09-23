@@ -108,3 +108,24 @@
 - `ids` 两种形态都算：`ids=1&ids=2` 与 `ids=1,2`（后者 Spring 会绑成多个元素，只数参数个数会被绕过）。
 - 参数**不存在**时不拦（各接口的 `@RequestParam(required=false, defaultValue=...)` 自己决定默认值）；非数字的 `pageSize` 也不由拦截器报错，留给 Spring 绑定。
 - 覆盖服务：`mall-portal`、`mall-admin`（包扫描自动带入）+ `mall-search`（B5 起靠 `@Import`，见 `docs/api/search.md`）。
+
+
+## 6. C 端「申请售后」入口（`POST /returnApply/create`）—— 批23 接线后的真实契约
+
+**入口形状**（`mall-app-web`，09-24 批23 第一棒）：订单详情页 `orderDetail.vue` 在 `order.status === 3` 那组按钮里，「申请售后」开**同页内联填单层**，选订单项 + 填四项后提交；**没有新路由、没有新页面、零新依赖**。
+
+**请求体只有 8 个键**（`src/types/order.d.ts` 的 `OmsOrderReturnApplyPayload` 用 `Pick` 把它钉成类型，多传在编译期就过不去）：
+
+| 键 | 为什么必须由前端给 |
+|---|---|
+| `orderId` | 后端按主键取订单，再比 `member_id` 与 `delete_status`（`OmsPortalOrderReturnApplyServiceImpl:50-54`） |
+| `productId` + `productAttr` | 定位退的是哪一行。`productAttr` 要传订单项的**原始 JSON 串**（`matchOrderItem` 走 `andProductAttrEqualTo` 精确匹配，见 `:120-128`）——传格式化后的「颜色:红;」会判成「规格不匹配」 |
+| `reason`（必填）/`description`/`proofPics`/`returnName`/`returnPhone` | 人填的四项。`proofPics` 暂时恒传空串：C 端没有接凭证上传（上传端点在 admin 侧），留空不影响建单 |
+
+🔴 **金额与快照一律服务端覆盖**（`:68-89`）：`orderSn`/`memberUsername`/`productName`/`productPic`/`productBrand`/`productCount`/`productPrice`/`productRealPrice` 全部从**订单与订单项**重写，`returnAmount` 走 `refundAmountOf(orderItem, order)`、`status` 恒 `0`（待处理）。⇒ 前端传了也没用，所以**类型里根本不给**。
+
+**服务端已有的四道门**（都在同一个 `@Transactional` 里，`create()`）：归属与 `deleteStatus`、状态只允许 **1/2/3**、同商品「该商品已提交过退货申请」去重（`status != 2` 的历史行都算）、订单项匹配。失败体是 **`HTTP 200 + body code:500`** 加对应文案。
+
+⚠️ **`reason` 服务端不校验**（现证：`OmsOrderReturnApplyParam.java` 零 `@NotBlank`、控制器 `:31` 无 `@Valid`）⇒ 「必填」目前是**前端守卫**（空则 toast「请填写退货原因」，不发请求）。要后端也守，属改语义，未做。
+
+🟡 **判据 4（端到端）未实测**：真提交一行落库 / 重复提交被拒 / 删行回读，需要 MySQL + portal 在场，见 `plan/automation-queue.md` 的 `next_run_hint` 与本批日志 `logs/2026-09-24-批23-M2b4三件接线与端到端那格留档.md`。同批另外两件：「查看物流」置灰 + toast「暂未接入物流查询」（**按钮仍可点**，`disabled` 属性会把 click 吃掉）、「评价商品」跳第一个订单项（`canComment` 为假给 toast）——⚠️「该 item 未评价」客户端读不到（`OmsOrderItem` 无评价标记、`apis/comment.ts` 只有 list/create），判重在 `OmsPortalCommentServiceImpl:69`。
