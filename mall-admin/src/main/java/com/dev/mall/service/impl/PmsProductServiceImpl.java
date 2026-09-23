@@ -14,6 +14,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 
@@ -25,6 +26,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -122,10 +124,15 @@ public class PmsProductServiceImpl implements PmsProductService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public int update(Long id, PmsProductParam productParam) {
         int count;
-        //本方法没有事务包裹，八张关系表是「先删后插」的裸写序列，
-        //所以非法入参必须在第一个写操作之前拒绝，否则会留下已被清空的关系数据
+        //🔴 批15 实测更正（两次变异，读数以 logs/2026-09-23-批15-*.md §4 为准）：
+        //   事务**不是本批才有的** —— 接口 PmsProductService.update() 上那份 @Transactional 自 748bde5 就在，
+        //   只摘掉本行（M1）四条判据照样全绿；必须接口与本行同时摘掉（M6）才会退化成裸写序列（当场红：
+        //   expected "IT-T42-committed" / but was "IT-T42-should-not-stick"）。
+        //   那这行留着干什么：Spring 自己就不推荐"只在接口上标"（换成 CGLIB 代理或从实现类内部自调用时静默失效），
+        //   所以这里是把既有事务**显式钉在被代理的那个类上**，不是新增能力；判据的价值在"回滚有没有被钉住"这件事上。
         PmsProduct dbProduct = productMapper.selectByPrimaryKey(id);
         if (dbProduct == null || Integer.valueOf(1).equals(dbProduct.getDeleteStatus())) {
             Asserts.fail("商品不存在或已删除");
@@ -136,44 +143,92 @@ public class PmsProductServiceImpl implements PmsProductService {
         product.setId(id);
         productMapper.updateByPrimaryKeySelective(product);
         //会员价格
-        PmsMemberPriceExample pmsMemberPriceExample = new PmsMemberPriceExample();
-        pmsMemberPriceExample.createCriteria().andProductIdEqualTo(id);
-        memberPriceMapper.deleteByExample(pmsMemberPriceExample);
-        relateAndInsertList(memberPriceDao, productParam.getMemberPriceList(), id);
+        replaceOnlyWhenSubmitted("pms_member_price", id, productParam.getMemberPriceList(),
+                () -> {
+                    PmsMemberPriceExample example = new PmsMemberPriceExample();
+                    example.createCriteria().andProductIdEqualTo(id);
+                    memberPriceMapper.deleteByExample(example);
+                },
+                list -> relateAndInsertList(memberPriceDao, list, id));
         //阶梯价格
-        PmsProductLadderExample ladderExample = new PmsProductLadderExample();
-        ladderExample.createCriteria().andProductIdEqualTo(id);
-        productLadderMapper.deleteByExample(ladderExample);
-        relateAndInsertList(productLadderDao, productParam.getProductLadderList(), id);
+        replaceOnlyWhenSubmitted("pms_product_ladder", id, productParam.getProductLadderList(),
+                () -> {
+                    PmsProductLadderExample example = new PmsProductLadderExample();
+                    example.createCriteria().andProductIdEqualTo(id);
+                    productLadderMapper.deleteByExample(example);
+                },
+                list -> relateAndInsertList(productLadderDao, list, id));
         //满减价格
-        PmsProductFullReductionExample fullReductionExample = new PmsProductFullReductionExample();
-        fullReductionExample.createCriteria().andProductIdEqualTo(id);
-        productFullReductionMapper.deleteByExample(fullReductionExample);
-        relateAndInsertList(productFullReductionDao, productParam.getProductFullReductionList(), id);
+        replaceOnlyWhenSubmitted("pms_product_full_reduction", id, productParam.getProductFullReductionList(),
+                () -> {
+                    PmsProductFullReductionExample example = new PmsProductFullReductionExample();
+                    example.createCriteria().andProductIdEqualTo(id);
+                    productFullReductionMapper.deleteByExample(example);
+                },
+                list -> relateAndInsertList(productFullReductionDao, list, id));
         //修改sku库存信息
         handleUpdateSkuStockList(id, productParam);
         //修改商品参数,添加自定义商品规格
-        PmsProductAttributeValueExample productAttributeValueExample = new PmsProductAttributeValueExample();
-        productAttributeValueExample.createCriteria().andProductIdEqualTo(id);
-        productAttributeValueMapper.deleteByExample(productAttributeValueExample);
-        relateAndInsertList(productAttributeValueDao, productParam.getProductAttributeValueList(), id);
+        replaceOnlyWhenSubmitted("pms_product_attribute_value", id, productParam.getProductAttributeValueList(),
+                () -> {
+                    PmsProductAttributeValueExample example = new PmsProductAttributeValueExample();
+                    example.createCriteria().andProductIdEqualTo(id);
+                    productAttributeValueMapper.deleteByExample(example);
+                },
+                list -> relateAndInsertList(productAttributeValueDao, list, id));
         //关联专题
-        CmsSubjectProductRelationExample subjectProductRelationExample = new CmsSubjectProductRelationExample();
-        subjectProductRelationExample.createCriteria().andProductIdEqualTo(id);
-        subjectProductRelationMapper.deleteByExample(subjectProductRelationExample);
-        relateAndInsertList(subjectProductRelationDao, productParam.getSubjectProductRelationList(), id);
+        replaceOnlyWhenSubmitted("cms_subject_product_relation", id, productParam.getSubjectProductRelationList(),
+                () -> {
+                    CmsSubjectProductRelationExample example = new CmsSubjectProductRelationExample();
+                    example.createCriteria().andProductIdEqualTo(id);
+                    subjectProductRelationMapper.deleteByExample(example);
+                },
+                list -> relateAndInsertList(subjectProductRelationDao, list, id));
         //关联优选
-        CmsPrefrenceAreaProductRelationExample prefrenceAreaExample = new CmsPrefrenceAreaProductRelationExample();
-        prefrenceAreaExample.createCriteria().andProductIdEqualTo(id);
-        prefrenceAreaProductRelationMapper.deleteByExample(prefrenceAreaExample);
-        relateAndInsertList(prefrenceAreaProductRelationDao, productParam.getPrefrenceAreaProductRelationList(), id);
+        replaceOnlyWhenSubmitted("cms_prefrence_area_product_relation", id, productParam.getPrefrenceAreaProductRelationList(),
+                () -> {
+                    CmsPrefrenceAreaProductRelationExample example = new CmsPrefrenceAreaProductRelationExample();
+                    example.createCriteria().andProductIdEqualTo(id);
+                    prefrenceAreaProductRelationMapper.deleteByExample(example);
+                },
+                list -> relateAndInsertList(prefrenceAreaProductRelationDao, list, id));
         count = 1;
         return count;
     }
 
     /**
+     * {@code T-42}「只改不删」第一步：删除的范围由**调用方有没有提交这一类**决定。
+     *
+     * <p>改前这七类关系表是无条件「按 productId 全删 → 按 payload 插」，于是只带 SKU 打一次
+     * {@code /product/update/{id}}，属性值 5 条、满减 1 条、阶梯 2 条就一起清零了，而响应仍是
+     * {@code code:200 操作成功}（一手读数在 {@code docs/security-review.md} 的 T-42 行）。
+     *
+     * <p>🔴 三档语义要分清，别读成"空数组也不动"：
+     * {@code null}（这个键根本没提交）⇒ <b>整类不碰</b>；
+     * {@code []}（提交了、且是空的）⇒ <b>清空这一类</b>；
+     * 非空 ⇒ 整类替换。中间那一档必须保留，因为后台商品页删规格就是把数组删到空：
+     * {@code mall-admin-web/src/views/pms/product/components/ProductAttrDetail.vue:448-455}（splice 到 []）、
+     * {@code :404-422}（merge 前先把 productAttributeValueList 置 []），
+     * 且该页提交的是从 {@code GET /product/updateInfo/{id}} 拿回的<b>全量对象本体</b>（{@code ProductDetail.vue:87}、{@code :124}）
+     * ⇒ 正常保存永远带着这七把键，收窄只挡住"第三方/脚本少提交键"这一种形状。
+     *
+     * <p>⚪ 没有一并改的：{@code create()} 同样是多表裸写序列而无事务（新建中途失败会留下半件商品），
+     * 但它不在本批验收条款里，登记在批15 日志 §6。
+     */
+    private <T> void replaceOnlyWhenSubmitted(String tableName, Long productId, List<T> submitted,
+                                              Runnable deleteWholeClass, Consumer<List<T>> insertSubmitted) {
+        if (submitted == null) {
+            LOGGER.info("T-42 只改不删：本次提交未带 {} ⇒ 商品 {} 的该类保持原样（改前是整类清空再插）", tableName, productId);
+            return;
+        }
+        deleteWholeClass.run();
+        insertSubmitted.accept(submitted);
+    }
+
+    /**
      * 商品更新前的 SKU 前置校验（与 T-31 同源）。
-     * 本方法必须在任何写操作之前调用：update() 没有事务包裹，中途抛异常会留下已被清空的关系表数据。
+     * 仍然排在所有写操作之前：本方法跑在事务里（改坏了会整体回滚），
+     * 但"先拒非法入参"能让失败长在第一行，而不是白跑一遍写入再回滚。
      */
     private void validateSkuStockUpdate(Long id, PmsProductParam productParam) {
         List<PmsSkuStock> currSkuList = productParam.getSkuStockList();
@@ -216,9 +271,14 @@ public class PmsProductServiceImpl implements PmsProductService {
     }
 
     private void handleUpdateSkuStockList(Long id, PmsProductParam productParam) {
-        //当前的sku信息
         List<PmsSkuStock> currSkuList = productParam.getSkuStockList();
-        //当前没有sku直接删除
+        if (currSkuList == null) {
+            //🔴 T-42 第一步：没提交 skuStockList 这个键 ⇒ 该商品的 SKU 一行都不碰。
+            //改前 null 与 [] 同形，都会走到下面那条"全删"（第三方只改商品头/只带一个 SKU 的 payload 就清零 SKU）
+            LOGGER.info("T-42 只改不删：本次提交未带 skuStockList ⇒ 商品 {} 的 SKU 保持原样（改前是整商品清空）", id);
+            return;
+        }
+        //提交了但是空数组 = 后台把规格删光了，这个清空能力必须保留（ProductAttrDetail.vue:448-455 的 splice 到 []）
         if(CollUtil.isEmpty(currSkuList)){
             PmsSkuStockExample skuStockExample = new PmsSkuStockExample();
             skuStockExample.createCriteria().andProductIdEqualTo(id);
@@ -234,20 +294,25 @@ public class PmsProductServiceImpl implements PmsProductService {
         //获取需要更新的sku信息
         List<PmsSkuStock> updateSkuList = currSkuList.stream().filter(item->item.getId()!=null).collect(Collectors.toList());
         List<Long> updateSkuIds = updateSkuList.stream().map(PmsSkuStock::getId).collect(Collectors.toList());
-        //获取需要删除的sku信息
-        List<PmsSkuStock> removeSkuList = oriStuList.stream().filter(item-> !updateSkuIds.contains(item.getId())).collect(Collectors.toList());
         handleSkuStockCode(insertSkuList,id);
         handleSkuStockCode(updateSkuList,id);
         //新增sku
         if(CollUtil.isNotEmpty(insertSkuList)){
             relateAndInsertList(skuStockDao, insertSkuList, id);
         }
-        //删除sku
-        if(CollUtil.isNotEmpty(removeSkuList)){
-            List<Long> removeSkuIds = removeSkuList.stream().map(PmsSkuStock::getId).collect(Collectors.toList());
-            PmsSkuStockExample removeExample = new PmsSkuStockExample();
-            removeExample.createCriteria().andIdIn(removeSkuIds);
-            skuStockMapper.deleteByExample(removeExample);
+        //🔴 T-42 第一步：这里**不再删除**「库里在、本次没提交」的 SKU 行。
+        //旧写法把"少提交一行"当成"请删掉这一行"，于是任何只带部分 SKU 的调用（脚本、第三方、改一半前端）
+        //都会静默删掉兄弟行，而响应仍是 code:200（09-21 那手读数：商品 27 的 98/99/100 就是这么消失的）。
+        //代价说清楚：后台商品页现在**没有**"删掉某一行规格"的能力了 —— 它过去就是靠把那一行从数组里拿掉来表达的
+        //（mall-admin-web 的 ProductAttrDetail.vue:448-455 的 splice），要恢复必须加显式删除入口（批15 日志 §6 摊给用户拍）。
+        //清空整个商品的 SKU 仍然可行：提交空数组走上面那条分支，那是明确表达过的意图。
+        List<Long> retainedSkuIds = oriStuList.stream()
+                .map(PmsSkuStock::getId)
+                .filter(skuId -> !updateSkuIds.contains(skuId))
+                .collect(Collectors.toList());
+        if (!retainedSkuIds.isEmpty()) {
+            LOGGER.info("T-42 只改不删：商品 {} 本次未提交 {} 条 SKU（id:{}），已保留；改前会把它们删掉",
+                    id, retainedSkuIds.size(), retainedSkuIds);
         }
         //修改sku
         if(CollUtil.isNotEmpty(updateSkuList)){

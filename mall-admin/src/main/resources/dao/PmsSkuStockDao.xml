@@ -39,4 +39,25 @@
             sale = VALUES(sale),
             sp_data = VALUES(sp_data)
     </insert>
+    <!-- 🔴 只读对账（批15 拍板 #5）：可售量 = stock - lock_stock ⇒ lock_stock 为负、或可售量为负，都是账面已坏。
+         本仓刻意**不给后台「直接改锁定库存」的写入口**（那等于把 T-24/T-31 重新请回来），
+         所以这里只有一条 SELECT：让人看见，不负责清洗 —— 种子库 sku 98 的 -24、sku 102 的 -8 是改前无守卫 SQL 的一手证据。
+         IFNULL 不可省：这两列可空，NULL 参与比较会把整行藏掉（三值逻辑），而"读不出来"正是对账接口最坏的失效。 -->
+    <select id="selectStockAnomalies" resultType="com.dev.mall.dto.StockAnomalyRow">
+        SELECT id                                          AS skuId,
+               product_id                                  AS productId,
+               sku_code                                    AS skuCode,
+               stock                                       AS stock,
+               IFNULL(lock_stock, 0)                       AS lockStock,
+               IFNULL(stock, 0) - IFNULL(lock_stock, 0)    AS sellable,
+               TRIM(TRAILING ',' FROM CONCAT(
+                       IF(IFNULL(lock_stock, 0) &lt; 0, 'negative_lock,', ''),
+                       IF(IFNULL(stock, 0) - IFNULL(lock_stock, 0) &lt; 0, 'negative_sellable', '')
+                   ))                                      AS anomaly
+        FROM pms_sku_stock
+        WHERE IFNULL(lock_stock, 0) &lt; 0
+           OR IFNULL(stock, 0) - IFNULL(lock_stock, 0) &lt; 0
+        ORDER BY id
+        LIMIT #{limit}
+    </select>
 </mapper>

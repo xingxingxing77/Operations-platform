@@ -2,6 +2,7 @@ package com.dev.mall.service.impl;
 
 import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.dao.PmsSkuStockDao;
+import com.dev.mall.dto.StockAnomalyRow;
 import com.dev.mall.mapper.PmsProductMapper;
 import com.dev.mall.mapper.PmsSkuStockMapper;
 import com.dev.mall.model.PmsProduct;
@@ -22,6 +23,8 @@ import java.util.List;
 @Service
 public class PmsSkuStockServiceImpl implements PmsSkuStockService {
     private static final int MAX_SKU_PER_UPDATE = 100;
+    /** 只读对账接口的单次行数上界（巡检用，不是导出用） */
+    private static final int MAX_ANOMALY_ROWS = 200;
 
     @Autowired
     private PmsSkuStockMapper skuStockMapper;
@@ -82,5 +85,16 @@ public class PmsSkuStockServiceImpl implements PmsSkuStockService {
             skuStock.setProductId(pid);
         }
         return skuStockDao.updateList(skuStockList);
+    }
+
+    /**
+     * 只读对账。🔴 这里没有、也不该有"顺手把 lock_stock 改对"的写方法 ——
+     * 锁定库存只由下单/支付/取消链路持有（那三处已有守卫），后台拿到改写能力等于把 T-24/T-31 重新请回来。
+     * limit 有上界：这个接口是给巡检用的，不是给全表导出的。
+     */
+    @Override
+    public List<StockAnomalyRow> anomalies(int limit) {
+        int capped = limit <= 0 ? MAX_ANOMALY_ROWS : Math.min(limit, MAX_ANOMALY_ROWS);
+        return skuStockDao.selectStockAnomalies(capped);
     }
 }

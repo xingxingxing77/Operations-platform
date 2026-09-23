@@ -115,6 +115,14 @@ final class AdminItMiddleware {
         return "http://" + MINIO.getHost() + ":" + MINIO.getMappedPort(9000);
     }
 
+    /**
+     * 夹具用的裸连接（与 mall-portal 的 {@code MallMysqlContainer.connect()} 同一形状）：
+     * 建/删夹具与回读断言都走它，<b>不经被测映射</b> —— 否则「代码坏了」与「夹具坏了」会互相顶罪。
+     */
+    static Connection connect() throws SQLException {
+        return DriverManager.getConnection(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
+    }
+
     private static String readSql(String name) throws IOException {
         Path dir = null;
         for (Path candidate : List.of(Paths.get("..", "document", "sql"), Paths.get("document", "sql"))) {
