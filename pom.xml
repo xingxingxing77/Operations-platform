@@ -32,7 +32,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <test.excludedGroups>integration</test.excludedGroups>
-        <docker.host>http://192.168.3.101:2375</docker.host>
+        <docker.host>npipe:////./pipe/docker_engine</docker.host>
         <docker.maven.plugin.version>0.45.1</docker.maven.plugin.version>
         <java.version>17</java.version>
         <spring-boot.version>3.5.14</spring-boot.version>
