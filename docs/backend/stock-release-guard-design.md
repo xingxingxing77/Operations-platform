@@ -1,8 +1,10 @@
-# 库存释放与扣减的 SQL 守卫设计（M-REG 网外⑤ · 只出设计、未实施）
+# 库存释放与扣减的 SQL 守卫（M-REG 网外⑤）—— ✅ **已按「丙」实施（2026-09-23 批11）**
 
-> 状态：**设计稿，等拍板**。批9（2026-09-23 13:0x，A 档零服务）产出，本文件**不含任何代码改动**。
-> 为什么只出设计：给已有语句加 WHERE 守卫 = 功能语义变更（把「静默写负数」改成「拒绝取消」），按驱动器规则的 (乙) 档要先过用户口径；
-> 加上 `T-24附带` 当初就是**有意未改**（`docs/testing.md:201` 记着顾虑），所以这里连一列 DDL 都不碰。
+> 状态：**已落地**（用户 09-23 14:4x 拍板取丙、15:5x 复确认「按推荐的做」；实施轮 = 批11 手工会话 16:1x~16:4x）。
+> 本文件先作为设计稿出（批9），下面 §1~§4 的取证与判据形状**全部沿用**，实际改动与判据落点见 §6。
+> 为什么当时只出设计：给已有语句加 WHERE 守卫 = 功能语义变更（把「静默写负数」改成「拒绝取消/回滚」），
+> 且 `T-24附带` 当初就是**有意未改**（顾虑已在本文件 §2 被现证推翻：重复释放根本不成立）。
+
 
 ## 1 三条语句的现状（逐字对照 `mall-portal/src/main/resources/dao/PortalOrderDao.xml`）
 
@@ -62,8 +64,34 @@
 4. `timeOutCancelOneBadOrderDoesNotBlockTheBatch`（只有 丙 拆成逐单事务之后才存在）：同批两单，一单 `lock_stock` 不足 ⇒ 坏的单仍 `status=0`、好的单正常取消。
    🔴 这条是 丙 与「推翻条件」的分界，**跑不绿就说明 丙 选错了**，应回到 乙。
 
-## 5 本文件的边界（下一轮别借机做的事）
+## 5 实施时留下的边界（批11 照此执行，一条都没越）
 
-- 不改 `PortalOrderDao.xml`、不改 `OmsPortalOrderServiceImpl.java`、不加列、不清 `pms_sku_stock` 的脏值（`-24`/`-8` 是一手证据）。
-- `T-42`（后台 `product/update` 部分 payload 静默删行）与本片地**无关**，别混作「更新类守卫」一起改。
-- 秒杀侧额度早收进 Lua CAS（`docs/decisions.md` D44），本文件讲的是**普通订单**的 `pms_sku_stock`，两边不要互相引用成「已覆盖」。
+- ❌ 不加列、不清 `pms_sku_stock` 的脏值（`-24`/`-8` 是一手证据，仍留给「只读对账」那条批15 的件处理）。
+- ❌ `T-42`（后台 `product/update` 部分 payload 静默删行）与本片地**无关**，没有混作「更新类守卫」一起改。
+- ❌ 秒杀侧额度早已收进 Lua CAS（`docs/decisions.md` D44），本文件讲的是**普通订单**的 `pms_sku_stock`，两边不互相引用成「已覆盖」。
+- ✅ 顺手清了 §2.5 记的那口同片地小口子：`SeckillOrderWriter` 的 `releaseSeckillStock` 不再吞受影响行数。
+
+## 6 批11 的 as-built（改了什么、怎么验的、与 §3/§4 的差）
+
+| 项 | 落地 |
+|---|---|
+| SQL | `PortalOrderDao.xml` 的 `releaseSkuStockLock` 与 `updateSkuStock` 从「多行 CASE + `id IN(...)`」改成**按 (skuId, qty) 单行**，守卫分别是 `AND lock_stock >= #{count}` 与 `AND stock >= #{count} AND lock_stock >= #{count}`；`PortalOrderDao.java` 两个签名跟着改成 `(Long skuId, Integer count)` |
+| 调用方 | `OmsPortalOrderServiceImpl` 新增三个私有方法：`deductSkuStockForPayment`（逐行扣、任一行 0 行 ⇒ 抛 ⇒ 整单回滚）、`releaseSkuStockLockOrRollBack` / `releaseSkuStockLockOrLogOnly`（同一个带 `rollbackOnShortfall` 的核，两档处置） |
+| **与 §3 丙 的差**（照实记） | §3 只按「入口是不是系统发起」分档，实施时**改成按「有没有重试者」分档**：会员主动取消与超时扫描 ⇒ 抛回滚（前者用户可重试、后者下一轮扫描还会挑到它）；MQ 消费端 ⇒ 只记 ERROR 不回滚 —— 因为本仓取消队列**没有 DLX**（`T-18` 已移交运维），抛出去会让一条**永久不成立**的消息被无限重投成热循环，那比一个可对账的账面偏差更糟 |
+| 逐单事务 | `cancelTimeOutOrder` 保留外层 `@Transactional`（接口上本来也有），每单跑在 `TransactionTemplate` + `PROPAGATION_REQUIRES_NEW` 里，`RuntimeException` 在循环内 catch ⇒ **坏单只回滚自己**，同批好单照常取消（§3 丙 那一档真正的改动面） |
+
+**判据与读数**（§4 备好的四条形状全部落地，其中 1、2 合并成一条）：
+`OrderStockGuardIT.releaseGuardRejectsMoreThanWhatIsLocked`（0 行 + 列不动 + 阳性对照 + 全段无负值）、
+`updateSkuStockGuardRejectsInsufficientStockOrLock`（stock / lock_stock 两道守卫各一档 + 阳性对照）、
+`PaymentCallbackIT.memberCancelRollsBackWholeOrderWhenReleaseGuardRejects`（抛 ⇒ 状态 CAS 一起退回 0）、
+`PaymentCallbackIT.oneBadOrderDoesNotBlockTheTimeoutBatch`（= §4 的第 4 条，丙 与推翻条件的分界，**跑绿了 ⇒ 丙 成立**）。
+读数：两 IT 类连三跑 `Tests run: 11, F:0, E:0`（16:2x/16:3x/16:3x）⇒ 类内 OrderStockGuardIT 4→6、PaymentCallbackIT 3→5；
+🔴 **合跑三模块 66/66**（`COMBINED_EXIT=0`，03:27，16:37）⇒ **IT 基线自本批 62 → 66**；默认门禁 **84 不回退**（15.407 s，16:39:59）。
+**变异证明**：把 `releaseSkuStockLock` 的 `AND lock_stock >= #{count}` 摘掉 ⇒ 当场三条红
+（`releaseGuardRejectsMoreThanWhatIsLocked:114` + `memberCancelRollsBack…:300` + `oneBadOrder…`，`.qoder-tmp/b11-mutation.log`、`MUT_EXIT=1`），
+`cp` 还原后 md5 与备份一致（`5014f0a0aefd93bfb4c41e186c60f17d`）、`MUTATED` 字样 0 处 ⇒ 变异没留下。
+取证日志 `logs/2026-09-23-批11网外⑤丙档实施-逐行守卫与逐单事务.md`。
+
+**行为变化要告诉接口使用者**：会员主动取消遇到账实不符时，现在拿到的是一次失败（`IllegalStateException` ⇒ 本仓失败体
+`HTTP 200 + body code:500`）而订单仍是待付款，而不是「取消成功但库存被写成负数」。这是本次改动的**目的**，不是回归。
+
