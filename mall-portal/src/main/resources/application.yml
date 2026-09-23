@@ -165,6 +165,8 @@ mall:
     timeout-cancel:
       enabled: false #普通订单超时取消的兜底定时器；dev/prod 各自置 true。IT 走的是这份基线 ⇒ 断言中途不会有第三条路径在扫全站
       cron: "0 0/10 * ? * ?" #每 10 分钟一轮；只扫普通订单（order_type 0/NULL），秒杀单归 SeckillPreheatTask 的 60 秒扫描
+  refund:
+    channel: alipay #退款通道：alipay=真通道（需 alipay.refund.enabled + 三样凭据，缺任一即 fail-loud）；local=本地桩，只给 dev 跑链路形状用
   web:
     max-page-size: 100 #列表接口 pageSize 上界，由 mall-common 的 RequestParamGuardInterceptor 统一拦
     max-batch-ids: 200 #?ids= 批量操作单次条数上界

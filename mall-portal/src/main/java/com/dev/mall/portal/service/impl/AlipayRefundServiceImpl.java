@@ -1,25 +1,28 @@
 package com.dev.mall.portal.service.impl;
 
-import com.alibaba.fastjson.JSONObject;
-import com.alipay.api.AlipayClient;
-import com.alipay.api.request.AlipayTradeRefundRequest;
-import com.alipay.api.response.AlipayTradeRefundResponse;
 import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.portal.dao.PortalPaymentDao;
 import com.dev.mall.portal.domain.RefundContext;
 import com.dev.mall.portal.service.AlipayRefundService;
+import com.dev.mall.portal.service.refund.RefundChannel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 
 /**
- * 支付宝退款实现。
- * 退款单号一旦落库就永不更换：支付宝以 out_request_no 做幂等键，
- * 换号重发等于二次退款；同一单号重发最多被通道当成同一笔请求，不会重复退钱。
+ * 退款编排：状态门 + 幂等号 + 结果回写，**怎么把钱退出去**这件事整个交给 {@link RefundChannel}。
+ *
+ * <p>这层不变的规则（一条都不许挪进通道实现）：
+ * 退款单号一旦落库就永不更换 —— 支付宝以 {@code out_request_no} 做幂等键，换号重发等于二次退款；
+ * 🔴 先落库再调通道（{@link PortalPaymentDao#bindRefundTrade} 的条件更新），进程崩在中间也不会丢幂等键；
+ * T-47：抢到号（受影响行数 1）才允许走到通道，抢输的一方一次都不许调。
+ *
+ * <p>通道选择由 {@code mall.refund.channel} 决定（{@code alipay} 默认 / {@code local} 桩），
+ * 原来那个「{@code alipay.refund.enabled=false} 就直接 fail」的总开关跟着搬进了 {@code AlipayRefundChannel}
+ * ⇒ 本服务不再关心用的是哪条通道，只关心「它说可用吗」（{@link RefundChannel#ensureUsable()} 排在所有业务校验之前）。
  */
 @Service
 public class AlipayRefundServiceImpl implements AlipayRefundService {
@@ -34,16 +37,15 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
      * 是一道资损门判错了状态值 —— 2026-09-22 做 Q9-c 真跑、拿 {@code status=1} 的申请当夹具时才暴露，登记为 T-45。
      */
     private static final int APPLY_FINISHED = 2;
-    /** 退款状态：1-退款成功,2-退款失败；已发起(0)由 SQL 直接写入 */
+    /** 退款状态：0-已发起（由 SQL 直接写入）,1-退款成功,2-退款失败 */
+    private static final int REFUND_INITIATED = 0;
     private static final int REFUND_SUCCESS = 1;
     private static final int REFUND_FAILED = 2;
 
     @Autowired
     private PortalPaymentDao paymentDao;
     @Autowired
-    private AlipayClient alipayClient;
-    @Value("${alipay.refund.enabled:false}")
-    private boolean refundEnabled;
+    private RefundChannel refundChannel;
 
     /**
      * 规则 RF{orderReturnApplyId}-{序号}。当前实现只用 1 号，
@@ -55,9 +57,8 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
 
     @Override
     public RefundContext refund(Long applyId, String operator) {
-        if (!refundEnabled) {
-            Asserts.fail("退款通道未开启（alipay.refund.enabled=false），仅在配好支付宝密钥后开放");
-        }
+        // 顺序不能反：通道没开时先报「环境问题」，否则会把没配密钥说成业务没审批完
+        refundChannel.ensureUsable();
         RefundContext context = paymentDao.selectRefundContext(applyId);
         if (context == null) {
             Asserts.fail("退货申请不存在");
@@ -92,37 +93,43 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
                 Asserts.fail("该退货申请的退款正在处理中，请勿重复提交");
             }
             context = paymentDao.selectRefundContext(applyId);
+        } else if (context.getRefundStatus() != null && context.getRefundStatus() == REFUND_INITIATED) {
+            // 查单兜底：号已经落库、状态却还停在「已发起」= 上一次崩在「请求已发出、响应未写回」那个窗口。
+            // 先问通道一句再决定，别直接重发；通道说「说不清」(null) 时才落到下面的重发（同一枚幂等号）。
+            Boolean refunded = refundChannel.queryRefunded(context);
+            if (Boolean.TRUE.equals(refunded)) {
+                paymentDao.updateRefundStatus(applyId, REFUND_SUCCESS);
+                LOGGER.warn("退款结果由查单兜底回填（未重发通道）applyId:{} refundTradeNo:{} channel:{}",
+                        applyId, context.getRefundTradeNo(), refundChannel.name());
+                return paymentDao.selectRefundContext(applyId);
+            }
+            LOGGER.info("退款查单未确认，按原幂等号重发 applyId:{} refundTradeNo:{} 通道回答:{} channel:{}",
+                    applyId, context.getRefundTradeNo(), refunded, refundChannel.name());
         }
-        invokeAlipay(context);
+        invokeChannel(context);
         return paymentDao.selectRefundContext(applyId);
     }
 
-    private void invokeAlipay(RefundContext context) {
-        AlipayTradeRefundRequest request = new AlipayTradeRefundRequest();
-        JSONObject bizContent = new JSONObject();
-        bizContent.put("out_trade_no", context.getOrderSn());
-        bizContent.put("out_request_no", context.getRefundTradeNo());
-        bizContent.put("refund_amount", context.getRefundAmount().toPlainString());
-        request.setBizContent(bizContent.toString());
+    /**
+     * 走到通道 ⇒ 成功写 1、明确失败与结果未知都写 2。
+     * ⚪ 实测占位密钥会抛被 RuntimeException 包装的 InvalidKeyException，
+     * 所以这里 catch 的是 {@code RuntimeException} 而不是 SDK 异常类型（历史坑，注释留在原处）。
+     */
+    private void invokeChannel(RefundContext context) {
+        boolean refunded;
         try {
-            AlipayTradeRefundResponse response = alipayClient.execute(request);
-            if (response.isSuccess()) {
-                paymentDao.updateRefundStatus(context.getApplyId(), REFUND_SUCCESS);
-                LOGGER.info("支付宝退款成功 applyId:{} refundTradeNo:{} fundChange:{}",
-                        context.getApplyId(), context.getRefundTradeNo(), response.getFundChange());
-            } else {
-                paymentDao.updateRefundStatus(context.getApplyId(), REFUND_FAILED);
-                LOGGER.error("支付宝退款失败 applyId:{} refundTradeNo:{} code:{} msg:{}",
-                        context.getApplyId(), context.getRefundTradeNo(), response.getCode(), response.getMsg());
-            }
-        } catch (Exception e) {
+            refunded = refundChannel.refund(context);
+        } catch (RuntimeException e) {
             // 通道异常时结果未知：标记 2-失败交给运营重查重发。
-            // 单号绝不更换，重发在支付宝侧仍是同一笔退款请求，不会二次退钱。
-            // 实测占位密钥会抛被 RuntimeException 包装的 InvalidKeyException，
-            // 只捕获 AlipayApiException 会漏成原始 500 且退款态永久停在 0。
-            paymentDao.updateRefundStatus(context.getApplyId(), REFUND_FAILED);
-            LOGGER.error("调用支付宝退款异常 applyId:{} refundTradeNo:{} 异常类型:{}",
-                    context.getApplyId(), context.getRefundTradeNo(), e.getClass().getName(), e);
+            // 单号绝不更换，重发在支付宝侧仍是同一笔退款请求，不会二次退钱
+            refunded = false;
+            LOGGER.error("调用退款通道异常 applyId:{} refundTradeNo:{} 通道:{} 异常类型:{}",
+                    context.getApplyId(), context.getRefundTradeNo(), refundChannel.name(), e.getClass().getName(), e);
+        }
+        paymentDao.updateRefundStatus(context.getApplyId(), refunded ? REFUND_SUCCESS : REFUND_FAILED);
+        if (!refunded) {
+            LOGGER.error("退款未成功，已标 2-失败待重发 applyId:{} refundTradeNo:{} 通道:{}",
+                    context.getApplyId(), context.getRefundTradeNo(), refundChannel.name());
         }
     }
 }

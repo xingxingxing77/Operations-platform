@@ -4,6 +4,7 @@ import com.dev.mall.common.exception.ApiException;
 import com.dev.mall.portal.dao.PortalPaymentDao;
 import com.dev.mall.portal.domain.RefundContext;
 import com.dev.mall.portal.service.impl.AlipayRefundServiceImpl;
+import com.dev.mall.portal.service.refund.RefundChannel;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -21,8 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 防重复退款只剩支付宝侧按 {@code out_request_no} 去重兜底。
  *
  * <p>两条用例互为对照：桩返回 0 行（抢输）必须被挡且**不许走到通道**；
- * 桩返回 1 行（抢赢）必须走到通道 —— 这里用"没注入 alipayClient 所以会 NPE"来证明真走到了，
- * 否则"没调通道"和"根本没执行到那一步"就分不清了。
+ * 桩返回 1 行（抢赢）必须走到通道 —— 批14 抽接缝之后，"到没到通道"直接读 {@link CountingChannel#refundCalls}
+ * （改前是靠"没注入 alipayClient 所以 NPE"间接推定的）。
  */
 class RefundIdempotencyGateTest {
 
@@ -54,7 +55,12 @@ class RefundIdempotencyGateTest {
             return bindRows;
         }
 
-        /** 只有真走到通道并失败时才会被调（invokeAlipay 的 catch 分支）⇒ 它就是"到没到通道"的读数 */
+        /** 直接进入「号已在库里」的状态：模拟上一次请求崩在写回终态之前 */
+        void boundAlready() {
+            bound = true;
+        }
+
+        /** 只有真走到通道并失败时才会被调 ⇒ 它就是"到没到通道 + 落成什么状态"的读数 */
         @Override
         public int updateRefundStatus(Long applyId, Integer refundStatus) {
             channelFailures++;
@@ -80,10 +86,41 @@ class RefundIdempotencyGateTest {
         }
     }
 
-    private static AlipayRefundServiceImpl service(PortalPaymentDao dao) {
+    /**
+     * 通道桩：一旦被调就抛（= 结果未知，等价于真通道那边「占位密钥抛 InvalidKeyException」那一档）。
+     * 🔴 计数就是证据，不用异常类型当判据（历史上 catch(Exception) 把 NPE 吞掉过，见注释）。
+     */
+    private static final class CountingChannel implements RefundChannel {
+        private int refundCalls;
+        private int queryCalls;
+
+        @Override
+        public String name() {
+            return "counting";
+        }
+
+        @Override
+        public void ensureUsable() {
+            // 通道可用，让流程往下走
+        }
+
+        @Override
+        public boolean refund(RefundContext context) {
+            refundCalls++;
+            throw new IllegalStateException("通道桩：模拟调用异常（结果未知）");
+        }
+
+        @Override
+        public Boolean queryRefunded(RefundContext context) {
+            queryCalls++;
+            return null;
+        }
+    }
+
+    private static AlipayRefundServiceImpl service(PortalPaymentDao dao, RefundChannel channel) {
         AlipayRefundServiceImpl svc = new AlipayRefundServiceImpl();
         ReflectionTestUtils.setField(svc, "paymentDao", dao);
-        ReflectionTestUtils.setField(svc, "refundEnabled", true);
+        ReflectionTestUtils.setField(svc, "refundChannel", channel);
         return svc;
     }
 
@@ -103,9 +140,13 @@ class RefundIdempotencyGateTest {
     void losingTheBindRaceMustNotReachTheChannel() {
         // 抢输：条件更新 0 行、赢家状态还是「已发起(0)」⇒ 必须拒，且**一次都不许走到通道**
         StubDao dao = new StubDao(0, boundByOther(0));
-        ApiException e = assertThrows(ApiException.class, () -> service(dao).refund(11L, "test"));
+        CountingChannel channel = new CountingChannel();
+
+        ApiException e = assertThrows(ApiException.class, () -> service(dao, channel).refund(11L, "test"));
         assertTrue(e.getMessage().contains("重复提交"), e.getMessage());
-        assertEquals(0, dao.channelFailures, "抢输的一方不得调通道（T-47 的全部要点）");
+        assertEquals(0, channel.refundCalls, "抢输的一方不得调通道（T-47 的全部要点）");
+        assertEquals(0, channel.queryCalls, "抢输的一方也不得去查单（号不是它的）");
+        assertEquals(0, dao.channelFailures, "抢输的一方不得写任何退款状态");
     }
 
     @Test
@@ -113,20 +154,37 @@ class RefundIdempotencyGateTest {
         // 抢输但赢家已退成功(1) ⇒ 走幂等短路，返回上下文而不是再退一次
         RefundContext done = boundByOther(1);
         StubDao dao = new StubDao(0, done);
-        RefundContext result = service(dao).refund(11L, "test");
+        CountingChannel channel = new CountingChannel();
+
+        RefundContext result = service(dao, channel).refund(11L, "test");
         assertEquals("RF11-1", result.getRefundTradeNo());
-        assertEquals(0, dao.channelFailures, "赢家已退成功 ⇒ 走幂等短路，不得重复调通道");
+        assertEquals(0, channel.refundCalls, "赢家已退成功 ⇒ 走幂等短路，不得重复调通道");
+        assertEquals(0, dao.channelFailures, "短路一支都不许写库（把 1 改回 2 就是资损方向的账面破坏）");
     }
 
     @Test
     void winningTheBindRaceDoesReachTheChannel() {
-        // 阳性对照：抢赢（1 行）必须继续走到通道。alipayClient 故意没注入 ⇒ 走到 :108 就抛，
-        // 而 invokeAlipay 的 catch 会把它标成"退款失败(2)"落库 —— 所以 statusUpdates/lastRefundStatus
-        // 就是"到没到通道"的可见证据。没有这条，上面两条"没调通道"可能只是根本没执行到那里。
-        // ⚠️ 别用 assertThrows(NPE) 当判据：catch(Exception) 会把 NPE 吞掉（本轮就是这么踩的）。
+        // 阳性对照：抢赢（1 行）必须继续走到通道。通道桩一被调就抛 ⇒
+        // 服务按「结果未知」标成 2-失败、幂等号不换（重发仍是同一笔 out_request_no）
         StubDao dao = new StubDao(1, boundByOther(0));
-        service(dao).refund(11L, "test");
-        assertEquals(1, dao.channelFailures, "抢赢的一方必须走到通道（并被标记失败）");
+        CountingChannel channel = new CountingChannel();
+
+        service(dao, channel).refund(11L, "test");
+        assertEquals(1, channel.refundCalls, "抢赢的一方必须走到通道");
+        assertEquals(1, dao.channelFailures, "通道异常必须落一次状态");
         assertEquals(2, dao.lastRefundStatus, "通道异常应标成 2-失败，且幂等号不换");
+    }
+
+    @Test
+    void unknownResultIsAskedByQueryBeforeBeingResent() {
+        // 批14 查单兜底：号已落、状态还是 0（崩在「已发出、未写回」窗口）⇒ 先问通道一句，再决定重发
+        StubDao dao = new StubDao(1, boundByOther(0));
+        dao.boundAlready();                     // 走「号已在库里」那一支，不进 bindRefundTrade
+        CountingChannel channel = new CountingChannel();
+
+        service(dao, channel).refund(11L, "test");
+        assertEquals(1, channel.queryCalls, "结果未知必须先查单，不能直接重发");
+        assertEquals(1, channel.refundCalls, "通道回答「说不清」(null) ⇒ 按原幂等号重发一次");
+        assertEquals(2, dao.lastRefundStatus, "重发仍失败 ⇒ 落 2，号不换");
     }
 }

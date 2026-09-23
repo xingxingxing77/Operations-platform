@@ -50,15 +50,17 @@ WHERE id = #{orderId} AND status = 0 AND delete_status = 0
 `PortalRefundFeignConfig` 统一注入，不在每个方法上手写；Feign 走 Nacos 服务发现**直连提供者、不经网关**
 ⇒ 网关的登录态与白名单在这条链上全部不适用，凭据就是唯一的身份来源（机制见 D41）。
 
-`AlipayRefundServiceImpl.refund(applyId, operator)` 的门序（`:49` 起，行号是 2026-09-22 改后现状）：
+`AlipayRefundServiceImpl.refund(applyId, operator)` 的门序（`:59` 起，行号是 2026-09-23 批14 抽出 `RefundChannel` 接缝后的现状；改前那份是 09-22 的 `:49` 起）：
 
 | 顺序 | 门 | 落点 |
 |---|---|---|
-| ① | 总开关 `alipay.refund.enabled`（**默认 false**，`:37-38`） | `:50-52` 未开即失败，文案带开关名 |
-| ② | 申请存在 | `:53-56`，`selectRefundContext` 为 null 即失败 |
-| ③ | 申请状态必须是 **2 已完成**（`APPLY_FINISHED=2`） | `:61-63`。🔴 原值是 1，而 1 在 `mall.sql:760` 里是「退货中」⇒ 门判错状态、货未收回即可退款，2026-09-22 修正并登记 **T-45**；两侧口径由 `RefundStatusGateTest` 钉住 |
-| ④ | 已退成功直接返回上下文（**不再调通道**） | `:64-66` |
-| ⑤ | 金额：`returnAmount` 非空且 `> 0`，且**不得超过订单实付 `pay_amount`** | `:67-73`，服务端封顶，不信前端金额 |
+| ① | 总开关 `alipay.refund.enabled`（**默认 false**）——🔴 批14 起它**不住在服务里了**，改由所选通道自己答：`RefundChannel.ensureUsable()` | 服务侧 `:61` 第一行调用；实现在 `AlipayRefundChannel:42-46`（未开即失败，文案带开关名）。选到 `local` 桩时这一步恒通过 ⇒ 顺序判据由 `RefundStatusGateTest.switchIsCheckedBeforeStatus` 用**真通道 bean**钉住 |
+| ② | 申请存在 | `:62-65`，`selectRefundContext` 为 null 即失败 |
+| ③ | 申请状态必须是 **2 已完成**（`APPLY_FINISHED=2`） | `:70-72`。🔴 原值是 1，而 1 在 `mall.sql:760` 里是「退货中」⇒ 门判错状态、货未收回即可退款，2026-09-22 修正并登记 **T-45**；两侧口径由 `RefundStatusGateTest` 钉住 |
+| ④ | 已退成功直接返回上下文（**不再调通道**） | `:73-75` |
+| ⑤ | 金额：`returnAmount` 非空且 `> 0`，且**不得超过订单实付 `pay_amount`** | `:77-82`，服务端封顶，不信前端金额 |
+| ⑤′ | 🔴 **批14 新增**：号已在库、状态却仍是「已发起(0)」⇒ 先问通道一句 `queryRefunded` 再决定，问到 `TRUE` 只回填状态、**一次都不重发** | `:96-108`（答 `FALSE`/`null` 才按**原幂等号**重发）。钉它的是 `RefundChannelLocalIT.unknownResultIsResolvedByQueryInsteadOfResending`（🔴 变异证明：把那句查单换成 `null` ⇒ 当场红 `expected: 1 / but was: 0`）|
+| ⑥ | 幂等号先落库再调通道 + T-47「抢到号（1 行）才允许走到通道」 | `:83-95`（`bindRefundTrade` 的 `WHERE refund_trade_no IS NULL`），`RefundIdempotencyGateTest` |
 | 已删 | ~~归属：操作者用户名必须等于申请单的 `member_username`~~ | 原 `:57-59` **整段删除**（拍板 D-1）。管理员名与会员名不是同一身份模型：继续比要么恒定失败，要么退化成"调用方传谁就像谁"的假校验。身份与权限边界改由「内部凭据 + 后台权限」承担，`operator` 只作审计字段 |
 
 **契约变更记录**：
@@ -94,12 +96,18 @@ WHERE id = #{applyId} AND refund_trade_no IS NULL
 ⇒ 「先落号再调通道」（`bindRefundTrade` 在 `:87`，整段 `:82-92`）：崩在中间也不会丢幂等键，重跑读到已有 `refund_trade_no` 就不再新建。🔴 **T-47（2026-09-22）**：这里原来不看受影响行数，于是并发下抢输的线程也会往下调通道，"幂等"实际只剩支付宝按 `out_request_no` 去重兜底；现改为 `bind == 0` 即重读上下文 —— 赢家已退成功走幂等短路，否则抛「该退货申请的退款正在处理中，请勿重复提交」，**只有抢到才调通道**（`RefundIdempotencyGateTest` 3 条钉住，含阳性对照）。
 ⚠️ 现状：`updateRefundStatus`（`PortalPaymentDao.xml:33-37`）是**无条件按 id 更新**，状态迁移的约束在调用侧与 SQL 条件（`refund_trade_no IS NULL`）上，不在这一句里。
 
+⚠️ **这张表是 09-22 的读数，今天不再可复现**：那时没有 `mall.refund.channel` 这个键，dev 也只有真通道一条路 ⇒ 「带对凭据」停在总开关。
+批14 之后 `application-dev.yml` 配的是 `local` ⇒ 同样四步走法今天会**进到链路并真回填 `refund_status=1`（🔴 钱没动）**。
+要在 dev 复现当年那行「被总开关挡下」，得显式把通道切回 `alipay`。
+
 ## 5. 未验与待办清单
 
 | 项 | 状态 |
 |---|---|
-| 真实支付宝通道（验签成功分支、退款成功分支） | ⚠️ **未验**（无沙箱密钥），只有失败路径与代码证据 |
+| 真实支付宝通道（验签成功分支、退款成功分支） | ⚠️ **未验**（无沙箱密钥），只有失败路径与代码证据。🔴 **批14 不许它被勾掉**：本批抽的是接缝，`local` 桩的成功是它自己答应的，一条真通道读数都没有；真通道的退款查询（`alipay.trade.fastpay.refund.query`）也没接——`AlipayRefundChannel.queryRefunded` 恒 `null` 是**刻意**的（没有一手返回形状就不写分支） |
 | `order_sn` 的唯一索引 | ⚠️ 本轮未查 DDL ⇒ 不写结论 |
 | 幂等：顺序/并发/超时扫描不扫已付单 | ✅ **已进网**（`PaymentCallbackIT`，`docs/testing.md` §18） |
 | 退款入口后台化（Q9） | 🟡 **代码已改完，未起服务实测**：C 端入口删除、后台入口 + Feign 转调、内部凭据守卫（无默认值 fail-loud）都已落地；`mvn -o test` 55 条只覆盖纯单测层 ⇒ 三条真跑判据（后台正向 / 会员打旧路径 404 / 直连 `:8085` 无凭据被拒）要等 Q9-c 起 portal + admin 两个 JVM |
-| 退款成功回写 `refund_status=1` 的通道异步通知 | ⚠️ 本轮读码未见独立回调入口 ⇒ 记为「未确证」，别当已实现 |
+| 退款成功回写 `refund_status=1` 的通道异步通知 | ⚠️ 本轮读码未见独立回调入口 ⇒ 记为「未确证」，别当已实现。⇒ 所以「请求已发出、响应未写回」那个窗口现在只有**重入时先查单**这一条补账路（`⑤′`），而它对真通道恒答 `null` |
+| 退款链路的**形状**（号规则 / 回填 / 不重发 / 两道资损门） | ✅ **09-23 批14 进网**：`RefundChannelLocalIT` 6 条（真 MySQL + `local` 桩 + `@SpringBootTest`）+ `RefundChannelSelectionTest` 3 条（prod 拿不到桩）+ 两份 refund 单测换证据形状。🔴 交账口径：这些绿证明的是**我方代码**，桩的读数一律标「通道未验」 |
+| `updateRefundStatus` 无状态守卫（`WHERE id=?`） | ⚪ 现证登记（批14）：与 `T-42` 同族的「先写再说」形状。本批的查单分支只从状态 0 进入，不构成回退面，但这扇门本身没有闸门 ⇒ 留给统一处置 |
