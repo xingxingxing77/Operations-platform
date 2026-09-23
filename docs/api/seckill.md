@@ -102,7 +102,7 @@ Lua 脚本：`mall-portal/src/main/resources/lua/seckill-quota-cas.lua`（2026-0
 | 9 | 「通行证值是一次性凭证」 | 值从不参与校验（Lua 只做 `EXISTS` + `GETDEL`），且客户端根本没回传它（`SeckillGrabParam` 无 `pass` 字段、前端 `seckillGrabAPI` 也不发）。故取消回显，语义改为「服务端按 (场次,商品,会员) 记的一次性资格标记」；`passes` 缓存变空只会让前端每次多点一次 `/seckill/pass`（幂等，实测第二次抢仍 `LIMITED`） |
 
 
-## 8. 验收命令（可直接跑，环境需按 `plan/2026-09-19-运行基线与环境处置.md` 起好）
+## 8. 验收命令（可直接跑，环境需按 `plan-archive/support/2026-09-19-运行基线与环境处置.md` 起好）
 
 ```bash
 export MSYS_NO_PATHCONV=1
