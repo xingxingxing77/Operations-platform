@@ -65,6 +65,19 @@
             <groupId>de.codecentric</groupId>
             <artifactId>spring-boot-admin-starter-client</artifactId>
         </dependency>
+
+        <!-- M-REG 网外④ 的 MinIO 半边：回显 host 固化成断言（MinioUploadEchoIT）。版本由 spring-boot-dependencies 统一管理；
+             镜像只能写本地已有的标准短名（mysql:8.0 / redis:7 / minio/minio:RELEASE.2025-03-12T18-04-18Z），本机 Docker Hub 直连不通 -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>mysql</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
     <build>
         <plugins>

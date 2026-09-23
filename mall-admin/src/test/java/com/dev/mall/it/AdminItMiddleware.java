@@ -1,0 +1,132 @@
+package com.dev.mall.it;
+
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.List;
+
+/**
+ * 上传链路用例要起的三样中间件：MySQL（含 mall.sql 夹具，Druid {@code initial-size=5} 是启动期 eager，绕不开）
+ * + Redis（sa-token 会话）+ MinIO（被回显的那个对象存储）。
+ *
+ * <p>JVM 内单例 —— 一次 mvn 只起一套，与 {@code mall-portal} 的 {@code PortalItMiddleware}、
+ * {@code mall-search} 的 {@code SearchItMiddleware} 同一形状。
+ *
+ * <p>🔴 镜像必须写本地已有的标准短名：本机 Docker Hub 直连不通，写成不存在的 tag 会当场触发拉取并失败。
+ *
+ * <p>🔴 MinIO 镜像<b>没有 HEALTHCHECK</b>（09-23 批8 实测：共享 {@code mall-minio} 的 {@code docker inspect} 健康字段是空串），
+ * 所以这里的就绪判据是一次真 HTTP 请求而不是容器健康状态 —— 打的是它自己的 {@code /minio/health/live}。
+ *
+ * <p>🔴 这些容器与共享的 mall-mysql / mall-redis / mall-minio 无关：dump 里每张表都带 DROP TABLE IF EXISTS，
+ * 跑在共享库上会清掉业务数据；桶也是容器里新建的，所以不需要还原、也没有可还原的账。
+ */
+final class AdminItMiddleware {
+
+    private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
+            .withDatabaseName("mall_admin_it")
+            .withUsername("mall_it")
+            .withPassword("mall_it")
+            // 整份 dump 一次发出，语句边界交给服务端解析：按 ';' 自己切会切断含分号的中文商品描述
+            .withUrlParam("allowMultiQueries", "true");
+
+    private static final GenericContainer<?> REDIS = new GenericContainer<>("redis:7").withExposedPorts(6379);
+
+    private static final GenericContainer<?> MINIO = new GenericContainer<>("minio/minio:RELEASE.2025-03-12T18-04-18Z")
+            .withExposedPorts(9000)
+            .withEnv("MINIO_ROOT_USER", "minioadmin")
+            .withEnv("MINIO_ROOT_PASSWORD", "minioadmin")
+            .withCommand("server /data")
+            .waitingFor(Wait.forHttp("/minio/health/live").forPort(9000).forStatusCode(200));
+
+    private static final List<String> SCHEMA_SCRIPTS = List.of(
+            "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql");
+
+    /** 与 mall-portal 的 ContainerSmokeIT、mall-search 的 SearchItMiddleware 同一条实测读数：四份 SQL 灌完 = 78 张表 */
+    private static final int EXPECTED_TABLES = 78;
+
+    private static volatile boolean started;
+
+    private AdminItMiddleware() {
+    }
+
+    static synchronized void start() {
+        if (started) {
+            return;
+        }
+        MYSQL.start();
+        try (Connection c = DriverManager.getConnection(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
+             Statement s = c.createStatement()) {
+            for (String script : SCHEMA_SCRIPTS) {
+                s.execute(readSql(script));
+                while (s.getMoreResults() || s.getUpdateCount() != -1) {
+                    // 排空多结果集
+                }
+            }
+            int tables;
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()")) {
+                rs.next();
+                tables = rs.getInt(1);
+            }
+            if (tables != EXPECTED_TABLES) {
+                throw new IllegalStateException("灌完 " + SCHEMA_SCRIPTS + " 后表数应为 " + EXPECTED_TABLES + "，实测 " + tables);
+            }
+        } catch (SQLException | IOException e) {
+            throw new IllegalStateException("集成测试库初始化失败：" + e.getMessage(), e);
+        }
+        REDIS.start();
+        MINIO.start();
+        started = true;
+    }
+
+    static String jdbcUrl() {
+        return MYSQL.getJdbcUrl();
+    }
+
+    static String username() {
+        return MYSQL.getUsername();
+    }
+
+    static String password() {
+        return MYSQL.getPassword();
+    }
+
+    static String redisHost() {
+        return REDIS.getHost();
+    }
+
+    static int redisPort() {
+        return REDIS.getMappedPort(6379);
+    }
+
+    /** 形如 http://localhost:49182 —— 注入给 {@code minio.endpoint}，断的就是回显串的 host 跟着它走 */
+    static String minioEndpoint() {
+        return "http://" + MINIO.getHost() + ":" + MINIO.getMappedPort(9000);
+    }
+
+    private static String readSql(String name) throws IOException {
+        Path dir = null;
+        for (Path candidate : List.of(Paths.get("..", "document", "sql"), Paths.get("document", "sql"))) {
+            if (Files.isDirectory(candidate)) {
+                dir = candidate;
+                break;
+            }
+        }
+        if (dir == null) {
+            throw new IOException("找不到 document/sql 目录（surefire 的工作目录是模块目录还是仓库根？）");
+        }
+        // 🔴 必须显式 UTF-8：本机 JVM 默认字符集是 GBK，直接读会把中文灌成乱码
+        return Files.readString(dir.resolve(name), StandardCharsets.UTF_8);
+    }
+}
