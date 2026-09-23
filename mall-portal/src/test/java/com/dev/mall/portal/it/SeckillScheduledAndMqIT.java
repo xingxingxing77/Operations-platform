@@ -11,10 +11,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.amqp.core.AmqpTemplate;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
+import org.springframework.amqp.core.QueueInformation;
+import org.springframework.amqp.rabbit.core.RabbitAdmin;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import com.dev.mall.portal.seckill.SeckillCancelSender;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -50,7 +53,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * </ul>
  * 因为监听器真在跑，超时取消那条投的是消费队列本身（{@code mall.seckill.cancel}），消费端走
  * {@code SeckillCancelReceiver} → {@code handleTimeoutCancel} 的钳位回补。
- * 🔴 「生产发送器 → TTL 队列 → 到期死信」那一跳在本类的实测里<b>不通</b>，原因未定位，见下面第一条判据的注释。
+ * 🔴 「生产发送器 → TTL 队列 → 到期死信」那一跳<b>已在网里</b>（{@code ttlDelayMessageReachesConsumerOnceItIsHeadOfQueue}）：
+ * 批7 报「不通、原因未定位」，批10 用 {@code AmqpAdmin.getQueueInfo} 判掉了「没声明」那条分叉，
+ * 真因是每次建单都往同一枚 TTL 队列投 15 分钟的延迟消息、而 per-message TTL 只在队首生效 ⇒ 夹具要先 purge。
  *
  * <p>夹具一律 994 万段（场次 994001 全天进行中 / 994002 开场前两分钟，商品 994101，SKU 994102，
  * 关联行 994201·994202，活动 994203，会员 994301~994310，地址 994401~994410）。
@@ -89,6 +94,8 @@ class SeckillScheduledAndMqIT {
     private static final int FLASH_COUNT = 3;
     private static final int PREHEAT_COUNT = 5;
     private static final long AWAIT_MS = 15_000L;
+    private static final String CANCEL_QUEUE = "mall.seckill.cancel";
+    private static final String TTL_QUEUE = "mall.seckill.cancel.ttl";
 
     @Autowired
     private SeckillKeys seckillKeys;
@@ -96,6 +103,10 @@ class SeckillScheduledAndMqIT {
     private SeckillSessionService sessionService;
     @Autowired
     private AmqpTemplate amqpTemplate;
+    @Autowired
+    private RabbitAdmin rabbitAdmin;
+    @Autowired
+    private SeckillCancelSender cancelSender;
     @Autowired
     private ObjectMapper objectMapper;
     @Autowired
@@ -165,11 +176,10 @@ class SeckillScheduledAndMqIT {
      * 网外①：真投递 → 消费端回补（M0 之前只有黑盒 curl 读数）。消费用<b>真监听容器</b>
      * （{@code auto-startup=true}），回补走生产编排 {@code handleTimeoutCancel} 的钳位路径。
      *
-     * <p>🔴 投的是消费队列本身，**不经 TTL→死信那一跳** —— 那一跳在本类的实测里不通
-     * （{@code SeckillCancelSender} 投 {@code mall.seckill.cancel.ttl} 等 300 毫秒到期，15 秒内余量不动，
-     * 而同一趟直投 {@code mall.seckill.cancel} 立刻回补），真服务侧 B3 已跑通过整链，所以这是
-     * **Testcontainers 环境的拓扑差异、未定位**，取证与下一步见 {@code error/2026-09-23-批7-IT里TTL死信那一跳不通.md}
-     * 与 {@code docs/testing.md} §4 网外表①行。
+     * <p>🔴 投的是消费队列本身，**不经 TTL→死信那一跳** —— 那一跳另有独立判据
+     * （{@code ttlDelayMessageReachesConsumerOnceItIsHeadOfQueue}，批10 进网并已定性批7 的「不通」＝队首被
+     * 15 分钟的在途延迟消息挡住，取证 {@code error/2026-09-23-批7-IT里TTL死信不通与本批两处臆造读数.md}
+     * 与 {@code docs/testing.md} §4 网外表①行）。
      *
      * <p>🔴 三处会假绿的点：a) 建单必须真成功，否则消息打在空单上，{@code applyTimeoutCancel} 第一行就返回
      * null，「余量没变」看起来像缺陷而不是像没测；b) 消息里的 {@code idempotencyKey} 必须是建单那一枚，
@@ -181,7 +191,9 @@ class SeckillScheduledAndMqIT {
     void realDeliveryReplenishesQuotaThroughConsumer() throws Exception {
         Grabbed order = grab(0);
         String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
-        assertThat(sessionService.readStock(stockKey)).as("前置：建单后应扣到 场次量-1").isEqualTo(FLASH_COUNT - 1);
+        // 等收敛而不是抓某一瞬：本 profile 下 reconcile 每 200ms 覆盖一次键，抢在 grab 提交前跑的那次会按 DB 真值写回 3
+        assertThat(awaitStock(stockKey, FLASH_COUNT - 1))
+                .as("前置：建单后应扣到 场次量-1（一直等不到即扣减没落地）").isTrue();
 
         MessageProperties props = new MessageProperties();
         props.setContentType(MessageProperties.CONTENT_TYPE_JSON);
@@ -233,7 +245,98 @@ class SeckillScheduledAndMqIT {
         assertThat(awaitStock(stockKey, FLASH_COUNT)).as("reconcileActive() 没被调度则一直是 9").isTrue();
     }
 
+    /**
+     * 网外②-取消扫描（{@code T-49} 定性轮）：🔴 <b>只断终态，一个中间态都不读</b>。
+     *
+     * <p>批7 那一版把前置写成「建单后立刻 {@code readStock} 必须等于 场次量-1」，third/fourth 两跑读出 3
+     * 而 first/second 两跑读出 2 ⇒ 本轮把那一句降级成<b>每 20 毫秒采样、只打印不断言</b>的探针，
+     * 改成断两件事：① 钳位上界（采样窗口内余量从不超过场次量，M0/D44 的保证）；
+     * ② 校对<b>收敛</b>到 DB 真值 场次量-1（用 {@code awaitStock} 等，而不是抓某一瞬）。
+     * 然后回拨 {@code create_time} 50 分钟（&gt; {@code seckill.order-overtime-ms} 默认 900000 毫秒 = 15 分钟），
+     * 让 {@code sweepUnpaidExpired()} 自己挑到它，只等 {@code cancelled=1} / {@code status=4} / 余量回场次量。
+     */
+    @Test
+    @DisplayName("M-REG② 取消扫描真被触发：回拨 create_time 后只断终态（cancelled=1 / status=4 / 余量回场次量）")
+    void scheduledCancelSweepCancelsExpiredOrderByTerminalStateOnly() throws Exception {
+        Grabbed order = grab(0);
+        String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
+
+        int maxSeen = Integer.MIN_VALUE;
+        StringBuilder samples = new StringBuilder();
+        long sampleUntil = System.currentTimeMillis() + 600L;
+        while (System.currentTimeMillis() < sampleUntil) {
+            Integer sampled = sessionService.readStock(stockKey);
+            maxSeen = Math.max(maxSeen, sampled == null ? -1 : sampled);
+            samples.append(sampled).append(' ');
+            Thread.sleep(20L);
+        }
+        System.out.println("T-49-PROBE grab 后 20ms×600ms 余量采样 max=" + maxSeen + " 序列=" + samples);
+        assertThat(maxSeen).as("钳位上界：余量在采样窗口内不许超过场次量").isLessThanOrEqualTo(FLASH_COUNT);
+        assertThat(awaitStock(stockKey, FLASH_COUNT - 1)).as("校对应收敛到 DB 真值 场次量-1").isTrue();
+
+        exec("UPDATE oms_order SET create_time = NOW() - INTERVAL 50 MINUTE WHERE id = " + order.orderId());
+        assertThat(awaitPurchaseCancelled(order.orderId(), AWAIT_MS))
+                .as("sweepUnpaidExpired() 没被调度则 cancelled 一直是 0").isTrue();
+        assertThat(count("SELECT COUNT(*) FROM oms_order WHERE id = " + order.orderId() + " AND status = 4"))
+                .as("cancelSeckillOrder 的守卫是 status=0 AND delete_status=0").isEqualTo(1L);
+        assertThat(awaitStock(stockKey, FLASH_COUNT)).as("取消回补后余量应回到场次量").isTrue();
+    }
+
+    /**
+     * 网外① 的 TTL→死信那一跳（批10 定性轮）：🔴 批7 那句「不通、原因未定位」的两条分叉已被读数判掉 ——
+     * {@code AmqpAdmin.getQueueInfo}（队列不存在时返回 null，见 {@code RabbitAdmin} 源码
+     * {@code catch (Exception e) { return null; }}）实测 TTL 队列<b>已声明</b>，所以<b>不是</b>
+     * 「消息打到没队列的 exchange 被静默丢弃」。真因是 <b>per-message TTL 只在队首生效</b>：
+     * 每一次真建单都会往同一枚 TTL 队列投一条 {@code seckill.order-overtime-ms}（默认 900000 毫秒 = 15 分钟）
+     * 的延迟消息，本类前几条判据的那几条就是队首，300 毫秒那条排在它们后面 ⇒ 15 秒窗口内到期不了。
+     * 一手读数（首跑 {@code .qoder-tmp/it-b10-first.log}）：投递前 {@code messages=3 consumers=0}、
+     * 投递后 {@code messages=4}，同一趟消费队列 {@code consumers=1}。
+     *
+     * <p>所以判据的形状是：<b>先 {@code purgeQueue} 把队首让出来，再投 300 毫秒那条</b> ⇒ 它就在队首，
+     * 到期即经 {@code x-dead-letter-exchange=mall.seckill.direct} 转到消费端。TTL 队列
+     * {@code consumers=0} ⇒ 消息离开它的唯一途径就是到期转死信，这条断言不是恒真。
+     * ⚠️ purge 只作用于本轮 Testcontainers 自起的空实例，不改拓扑、不动别人的容器。
+     */
+    @Test
+    @DisplayName("M-REG① TTL→死信那一跳进网：先 purge 让出队首，300ms 延迟消息到期后由消费端回补")
+    void ttlDelayMessageReachesConsumerOnceItIsHeadOfQueue() throws Exception {
+        Grabbed order = grab(0);
+        String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
+        QueueInformation beforePurge = rabbitAdmin.getQueueInfo(TTL_QUEUE);
+        assertThat(beforePurge).as("分支①「TTL 队列没被声明」排除：它由 RabbitAdmin 声明出来了").isNotNull();
+        System.out.println("TTL-PROBE 未 purge 时 " + TTL_QUEUE + " => " + describe(beforePurge)
+                + " | " + CANCEL_QUEUE + " => " + describe(rabbitAdmin.getQueueInfo(CANCEL_QUEUE)));
+
+        rabbitAdmin.purgeQueue(TTL_QUEUE, false);
+        assertThat(rabbitAdmin.getQueueInfo(TTL_QUEUE).getMessageCount())
+                .as("purge 之后队首要空，否则 300 毫秒那条仍排在长 TTL 后面").isZero();
+
+        cancelSender.sendDelayCancel(order.message(), 300L);
+        assertThat(awaitPurchaseCancelled(order.orderId(), AWAIT_MS))
+                .as("队首 300ms 到期后没经死信到达消费端（TTL 队列读数 "
+                        + describe(rabbitAdmin.getQueueInfo(TTL_QUEUE)) + "）").isTrue();
+        assertThat(awaitStock(stockKey, FLASH_COUNT)).as("死信那一跳的回补应把余量抬回场次量").isTrue();
+    }
+
     // ────────── 夹具与探针 ──────────
+
+    private static String describe(QueueInformation info) {
+        return info == null ? "null(未声明)"
+                : "messages=" + info.getMessageCount() + " consumers=" + info.getConsumerCount();
+    }
+
+    /** 轮询等取消终态：扫描与消费都在别的线程上，没有同步点可等 */
+    private boolean awaitPurchaseCancelled(long orderId, long timeoutMs) throws Exception {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            if (count("SELECT COUNT(*) FROM oms_seckill_purchase WHERE order_id = " + orderId
+                    + " AND cancelled = 1") == 1L) {
+                return true;
+            }
+            Thread.sleep(100L);
+        }
+        return false;
+    }
 
     private record Grabbed(long orderId, String orderSn, SeckillCancelMessage message) {
     }
