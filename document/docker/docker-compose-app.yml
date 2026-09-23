@@ -1,92 +1,59 @@
-# mall-dev 应用容器编排（把 6 个服务打成镜像跑）
+# mall-dev 应用容器编排（把 6 个服务打成镜像跑）—— Windows / 本机口径
 #
-# 🔴 现状说明（2026-09-24）：本文件**未按本机实跑改**，且与现在的 prod 配置**不兼容**，动它前先读这段：
-#   · 四份 `config/*/mall-*-prod.yaml` 已本地化成 `localhost:<宿主端口>`（本机直跑 JVM 的口径）⇒
-#     **容器里的 localhost 是容器自己**，按本文件跑起来会连不上中间件。
-#   · 下面 `external_links: mysql:db` / `nacos-registry:nacos-registry` 是**上游 compose 的服务名**，
-#     与本机实际容器名（`mall-mysql`/`mall-redis`/`mall-rabbitmq`/`mall-es`/`mall-mongo`/`mall-nacos`）不一致。
-#   · `/mydata/app/**` 是 Linux 服务器路径约定，Windows 上会被当成 `E:\mydata\...`。
-#   ⇒ 本机日常开发**不用这份**：按 `docs/operations/runbook.md` §1~§3 走「容器只跑中间件 + JVM 直跑」。
-#     要真用它，先把 prod 配置的 host 改回服务名（或给这些服务加 `network_mode: host`）再改下面的 links。
-version: '3'
+# 🔴 与「容器只跑中间件 + JVM 直跑」的区别：这份是**把应用本身也放进容器**的跑法。
+#
+# 口径（2026-09-24 改，原版是上游的 Linux 服务器口径）：
+#   · **network_mode: host** —— Docker Desktop 实测可用（容器内 `127.0.0.1:3307` 直连宿主映射的 mall-mysql）。
+#     这样与四份 `config/*/mall-*-prod.yaml` 的 `localhost:<宿主端口>` 口径天然一致，不需要 external_links。
+#     ⚠️ host 模式下 `ports:` 无效（端口直接由容器内的 server.port 决定），所以下面不再写 ports。
+#   · 日志落盘：prod 配置写的是 `logging.file.path: /var/logs` ⇒ 把 Windows 目录挂到容器的 `/var/logs`。
+#     路径按本机 Docker 数据盘（E:）放，**不要**挂进仓库的 `logs/`（那是 git 跟踪的目录，会被应用日志写脏）。
+#   · 去掉上游的 `/etc/localtime:/etc/localtime` 挂载（Windows 上没有这个路径），时区靠 `TZ` 环境变量。
+#
+# 前置：镜像由 `mvn package` 构建（fabric8 docker-maven-plugin，`pom.xml` 的 `docker.host` 已指本机 npipe）；
+#       中间件先按 `docker-compose-env.yml` 起好。
+# 用法：docker compose -f document/docker/docker-compose-app.yml up -d
+name: mall-dev-app
+
+x-app-defaults: &app-defaults
+  network_mode: host
+  environment:
+    TZ: Asia/Shanghai
+
 services:
   mall-admin:
+    <<: *app-defaults
     image: mall/mall-admin:1.0-SNAPSHOT
     container_name: mall-admin
-    ports:
-      - 8080:8080
     volumes:
-      - /mydata/app/mall-admin/logs:/var/logs
-      - /etc/localtime:/etc/localtime
-    environment:
-      - 'TZ="Asia/Shanghai"'
-    external_links:
-      - mysql:db #可以用db这个域名访问mysql服务
-      - nacos-registry:nacos-registry #可以用nacos-registry这个域名访问nacos服务
+      - E:/mydata/app/mall-admin/logs:/var/logs
   mall-search:
+    <<: *app-defaults
     image: mall/mall-search:1.0-SNAPSHOT
     container_name: mall-search
-    ports:
-      - 8081:8081
     volumes:
-      - /mydata/app/mall-search/logs:/var/logs
-      - /etc/localtime:/etc/localtime
-    environment:
-      - 'TZ="Asia/Shanghai"'
-    external_links:
-      - elasticsearch:es #可以用es这个域名访问elasticsearch服务
-      - mysql:db #可以用db这个域名访问mysql服务
-      - nacos-registry:nacos-registry #可以用nacos-registry这个域名访问nacos服务
+      - E:/mydata/app/mall-search/logs:/var/logs
   mall-portal:
+    <<: *app-defaults
     image: mall/mall-portal:1.0-SNAPSHOT
     container_name: mall-portal
-    ports:
-      - 8085:8085
     volumes:
-      - /mydata/app/mall-portal/logs:/var/logs
-      - /etc/localtime:/etc/localtime
-    environment:
-      - 'TZ="Asia/Shanghai"'
-    external_links:
-      - redis:redis #可以用redis这个域名访问redis服务
-      - mongo:mongo #可以用mongo这个域名访问mongo服务
-      - mysql:db #可以用db这个域名访问mysql服务
-      - rabbitmq:rabbit #可以用rabbit这个域名访问rabbitmq服务
-      - nacos-registry:nacos-registry #可以用nacos-registry这个域名访问nacos服务
+      - E:/mydata/app/mall-portal/logs:/var/logs
   mall-auth:
+    <<: *app-defaults
     image: mall/mall-auth:1.0-SNAPSHOT
     container_name: mall-auth
-    ports:
-      - 8401:8401
     volumes:
-      - /mydata/app/mall-auth/logs:/var/logs
-      - /etc/localtime:/etc/localtime
-    environment:
-      - 'TZ="Asia/Shanghai"'
-    external_links:
-      - nacos-registry:nacos-registry #可以用nacos-registry这个域名访问nacos服务
+      - E:/mydata/app/mall-auth/logs:/var/logs
   mall-gateway:
+    <<: *app-defaults
     image: mall/mall-gateway:1.0-SNAPSHOT
     container_name: mall-gateway
-    ports:
-      - 8201:8201
     volumes:
-      - /mydata/app/mall-gateway/logs:/var/logs
-      - /etc/localtime:/etc/localtime
-    environment:
-      - 'TZ="Asia/Shanghai"'
-    external_links:
-      - redis:redis #可以用redis这个域名访问redis服务
-      - nacos-registry:nacos-registry #可以用nacos-registry这个域名访问nacos服务
+      - E:/mydata/app/mall-gateway/logs:/var/logs
   mall-monitor:
+    <<: *app-defaults
     image: mall/mall-monitor:1.0-SNAPSHOT
     container_name: mall-monitor
-    ports:
-      - 8101:8101
     volumes:
-      - /mydata/app/mall-monitor/logs:/var/logs
-      - /etc/localtime:/etc/localtime
-    environment:
-      - 'TZ="Asia/Shanghai"'
-    external_links:
-      - nacos-registry:nacos-registry #可以用nacos-registry这个域名访问nacos服务
+      - E:/mydata/app/mall-monitor/logs:/var/logs
