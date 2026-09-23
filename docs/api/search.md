@@ -177,3 +177,26 @@ spike 三件套（五步跑绿才动业务代码，命令与断言在 `logs/2026
 ⚠️ **一处与 admin/portal 的运维差异**：那两个服务的凭据真值由 `mall-{admin,portal}-dev.yaml` 下发（零 env 起得来），而 `mall-search-dev.yaml` 不在已授权的 Nacos 写入范围内 ⇒ **起 mall-search 必须显式给 `MALL_INTERNAL_TOKEN`**（见 `docs/operations/runbook.md` §1 与 `decisions.md` D41）。
 
 取证：`logs/2026-09-22-Q10后第2步-search写侧内部凭据守卫.md`；路径契约回归网见 `docs/testing.md` §22。
+
+### ES 链路断言进回归网（2026-09-23 11:0x~11:2x，真 ES + 真 MySQL，零共享库接触）
+
+B5 那批只有 curl 黑盒读数的两条，本批固化成 `SearchEsChainIT`（`mall-search/src/test/java/com/dev/mall/search/it/`）——
+中间件由 Testcontainers 自起（独立 `mysql:8.0` 灌 `document/sql/` 四份 SQL + `mall-es-ik:8.12.0`），
+**不打任何 SQL 到共享 mall 库，也不起共享 `mall-es`**。ES 必须用带 IK 插件的镜像：`EsProduct.java:31` 的
+`analyzer = ik_max_word` 在无插件的官方镜像上建索引即 400。
+
+| 断言 | 断什么 | 本批读数 |
+|---|---|---|
+| `batchedImportCoversEveryPublishedProductAndKeepsAttrValuesWhole`（`T-32`） | `batch-size=5` 下 `importAll()` 的返回条数 = 库里 `delete_status=0 AND publish_status=1` 的条数、`repository.count()` 同值；再取「属性值最多」的那个商品，断 ES 文档的 `attrValueList` 条数 = 库里 `COUNT(DISTINCT pav.id)` | 首批 `getPublishProductIdsAfter(0,5)` 恰 5 个 id 且升序；进度日志 `已写入 5/10/15/20 条`（四批），末批 `Total: 0` 正常收敛 |
+| `serverSideHighlightEscapesNameTagsAndKeepsOnlyEmMarkers`（`T-34` 服务端半边） | 容器库里把商品名写成带 `<script>alert(1)</script>` 的串 → `create(id)` → `search("耳机",…)`，断这条**真被命中**（阳性对照，防「没搜到所以没标签」的假绿）、`highlightName` 含 `<em>`、不含裸 `<script>`、含 `&lt;script&gt;` | 单跑 `Tests run: 2, Failures: 0, Errors: 0`（45.89s，`.qoder-tmp/it-b9-search.log`） |
+
+🔴 **变异证明做过**：把 `sanitizeHighlight` 的 `HtmlUtils.htmlEscape` 摘掉 ⇒ 第二条当场 `Failures: 1`（`.qoder-tmp/it-b9-mutation2.log`），
+字节级还原后 `git diff --stat -- mall-search/src/main/` 为空 ⇒ 生产代码一行未改，本批只加测试与依赖。
+
+复跑命令（IT 带 `@Tag("integration")`，默认门禁不跑它）：
+
+```
+mvn -o -pl mall-search test "-Dtest=SearchEsChainIT" "-Dtest.excludedGroups=" "-Dsurefire.failIfNoSpecifiedTests=false"
+```
+
+现行真数（2026-09-23 11:19~11:21 实跑）：`-pl mall-portal,mall-search -Dtest=*IT` 合跑 **58/58**、默认门禁 **84** 不回退。

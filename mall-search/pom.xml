@@ -42,6 +42,19 @@
             <groupId>de.codecentric</groupId>
             <artifactId>spring-boot-admin-starter-client</artifactId>
         </dependency>
+
+        <!-- M-REG 网外④：ES 链路固化成断言（SearchEsChainIT）。版本由 spring-boot-dependencies 统一管理；
+             镜像只能写本地已有的标准短名（mysql:8.0 / mall-es-ik:8.12.0），本机 Docker Hub 直连不通 -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>mysql</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
