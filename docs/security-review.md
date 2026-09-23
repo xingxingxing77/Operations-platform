@@ -210,7 +210,7 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 
 **顺带修掉的一条 B4 结论错误**：B4 把入参拦截器的覆盖面写成「admin + portal，mall-search 不吃」。本轮要给 `/search/simple?pageSize=` 与 `/delete/batch?ids=` 加上界，所以必须纠正而不是留错：`MallSearchApplication` 加 `@Import(RequestParamGuardConfig.class)`，并同步改回 `docs/architecture.md`、`docs/api/member-order.md` §5.4、`docs/decisions.md` D33 三处措辞。**没有选「扩 mall-search 的扫描包」** —— 那会连带把 mall-common 的其它自动配置一起吃进来。
 
-## 8. 阶段 0 · BUG-B6 日志与观测（四条）—— ✅ 2026-09-21 18:5x~19:1x 静态修复 → **2026-09-22 00:0x 统一步验 Ⓒ 已跑出行为读数**（阶段 0 最后一批；`T-40附带` **判据不通过** ⇒ 净新增 `T-43`，`T-38` 覆盖面缺口 ⇒ `T-44`，都在 §9）
+## 8. 阶段 0 · BUG-B6 日志与观测（四条）—— ✅ 2026-09-21 18:5x~19:1x 静态修复 → **2026-09-22 00:0x 统一步验 Ⓒ 已跑出行为读数**（阶段 0 最后一批；`T-40附带` **当时判据不通过** ⇒ 净新增 `T-43`，🔴 **同日 03:5x 已修并实测，见本节末 §9 与 `docs/decisions.md:265` —— 现在读到「不通过」只描述 00:0x 那一次读数，不是现状**；`T-38` 覆盖面缺口 ⇒ `T-44`，都在 §9）
 
 **条件同 §6/§7**：零 JVM、零容器。门禁读数：`mvn -o -pl mall-common,mall-portal,mall-admin -am compile` 无错；`mvn -o test` **40 条全绿**（19:14，common 12 / admin 2 / search 10 / portal 16），基线 34→40。取证与自纠全文见 `logs/2026-09-21-BUG-B6-日志与观测-静态修复.md`。
 

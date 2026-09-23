@@ -90,7 +90,7 @@ curl -s "localhost:8719/getRules?type=flow"        # ← 唯一可信的判据�
 | Prometheus / Grafana | 未装（无面板需求，actuator + Spring Boot Admin 已覆盖，见 D10） |
 | 生产阈值取值（`count` 该给多少） | 未定，属业务口径，与秒杀价/库存/限购数值同一批待用户拍板 |
 
-## 6. 结构化请求日志（`WebLogAspect`）与凭据脱敏 —— ✅ 2026-09-22 00:0x 统一步验 Ⓒ 已实测（`T-38`/`T-37`/`T-39` 与搜索侧四条成立；`T-40附带` 不通过 ⇒ `T-43`；覆盖面缺口 ⇒ `T-44`）
+## 6. 结构化请求日志（`WebLogAspect`）与凭据脱敏 —— ✅ 2026-09-22 00:0x 统一步验 Ⓒ 已实测（`T-38`/`T-37`/`T-39` 与搜索侧四条成立；`T-40附带` 不通过 ⇒ `T-43` 🔴 **该缺口已于同日 03:5x 修并实测，别再按「不通过」读这一节**：`GlobalExceptionHandler.java:50-51` 收 `DataAccessResourceFailureException`/`TransientDataAccessResourceException`/`RedisConnectionFailureException`/`ResourceAccessException` 一族回 `HTTP 200 + code:500 + 固定文案`，取证见 `docs/decisions.md:265`；覆盖面缺口 ⇒ `T-44`）
 
 > ✅ **2026-09-22 03:5x 收口 `T-44`**：新增配置 `mall.log.mask-data-result-uris`（默认 `/sso/getAuthCode`）——命中该 URI 时把响应体的 `data` 也当敏感键遮成 `******`，**不改默认敏感键表**（否则所有接口的 `data` 都会被遮）。纯函数侧两条单测在 `WebLogSanitizerTest`，行为侧实测见上面 §9 的对应行。
 
