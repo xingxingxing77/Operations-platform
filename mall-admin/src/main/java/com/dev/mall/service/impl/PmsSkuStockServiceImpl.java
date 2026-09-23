@@ -97,4 +97,43 @@ public class PmsSkuStockServiceImpl implements PmsSkuStockService {
         int capped = limit <= 0 ? MAX_ANOMALY_ROWS : Math.min(limit, MAX_ANOMALY_ROWS);
         return skuStockDao.selectStockAnomalies(capped);
     }
+
+    /**
+     * 批22 · 显式删除单条 SKU。守卫分两处，各管各的失效：
+     * <ul>
+     *   <li>商品存在性在删之前查（{@code deleteStatus} 的形状与 {@link #update} 一致，别新造一套）；</li>
+     *   <li>「属于该商品」与「账面不许删」写在 DELETE 的 WHERE 里（见 Dao 注释），
+     *       所以判定与删除是同一句话 —— 先 SELECT 再 DELETE 的话，两句之间下单把货锁上，
+     *       删掉的就是在途订单的货，那正是本条判据要挡的资损。</li>
+     * </ul>
+     * 删到 0 行才回读一次归类原因：调用方拿到的是「为什么没删」，不是一句「删除失败」。
+     */
+    @Override
+    public int deleteSku(Long pid, Long skuId) {
+        PmsProduct product = productMapper.selectByPrimaryKey(pid);
+        if (product == null || Integer.valueOf(1).equals(product.getDeleteStatus())) {
+            Asserts.fail("商品不存在或已删除");
+        }
+        if (skuId == null) {
+            Asserts.fail("SKU id 不能为空");
+        }
+        int deleted = skuStockDao.deleteByIdIfIdle(skuId, pid);
+        if (deleted > 0) {
+            return deleted;
+        }
+        PmsSkuStock exist = skuStockMapper.selectByPrimaryKey(skuId);
+        String reason;
+        if (exist == null) {
+            reason = "SKU 不存在或已被并发删除：" + skuId;
+        } else if (!pid.equals(exist.getProductId())) {
+            reason = "SKU " + skuId + " 不属于商品 " + pid;
+        } else {
+            Integer lockStock = exist.getLockStock();
+            reason = lockStock != null && lockStock > 0
+                    ? "该 SKU 仍有锁定库存 " + lockStock + "（在途订单占用），不能删除：" + exist.getSkuCode()
+                    : "该 SKU 账面异常（lock_stock=" + lockStock + "），这类行由只读对账点名，本入口不删：" + exist.getSkuCode();
+        }
+        Asserts.fail(reason);
+        return deleted;
+    }
 }

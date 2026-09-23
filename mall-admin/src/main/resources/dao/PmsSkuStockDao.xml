@@ -60,4 +60,14 @@
         ORDER BY id
         LIMIT #{limit}
     </select>
+    <!-- 批22 · 显式删除单条 SKU。守卫必须在 WHERE 里（见 Dao 注释：先查再删会给并发下单留窗口）。
+         IFNULL 不可省：lock_stock 可空，NULL = 没人在锁货，按 0 处理才允许删；
+         三值逻辑下漏掉 IFNULL 会让 NULL 行**静默删不掉**，那是要误报成「删除失败」的。
+         product_id 同句校验：不匹配的 id 一律删不掉，跨商品点名在此结构性失效。 -->
+    <delete id="deleteByIdIfIdle">
+        DELETE FROM pms_sku_stock
+        WHERE id = #{id}
+          AND product_id = #{pid}
+          AND IFNULL(lock_stock, 0) = 0
+    </delete>
 </mapper>

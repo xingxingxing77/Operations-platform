@@ -59,5 +59,14 @@
 | 页面级 DOM/交互（含登录、菜单渲染、`T-36` 上传控件） | ⚠️ **未验**：本轮没起 dev server（5173）也没开浏览器 |
 | `npm run lint` | ⚠️ 未跑（`--fix` 会改工作树） |
 | 菜单权限的**负向**用例（去掉某角色的一条 `ums_menu` 后该页面是否真进不去） | ⚠️ 未实测，只做了读码推断（§3 的匹配规则） |
+
+## 6. 商品页「删除规格」= 点名调端点（批22，2026-09-24）
+
+`ProductAttrDetail.vue` 的 `handleRemoveProductSku` 不再是纯本地 `splice`：
+
+- 行已有 `id`（已入库）⇒ `await productDeleteSkuAPI(pid, skuId)`（`apis/product.ts` 新增，打 `DELETE /sku/delete/{pid}/{skuId}`），**成功之后**才 `splice`；被后端拒（在途锁定 / 账面异常）时列表保持原样，提示由 `utils/http.ts` 的响应拦截器统一弹（后端给的是「为什么没删」那句话）。
+- 行没有 `id`（本次新增、还没保存过的规格）或商品本身没有 `id`（新建商品页）⇒ 没有远端行可删，直接本地摘掉。
+- 为什么必须改：后端自批15 起把「提交里少一行 SKU」判成「这一行不碰」，旧写法会表现成「提示保存成功、规格还在」。契约与守卫见 [api/product-admin.md](../api/product-admin.md)。
+- 读数：`npm run type-check`（`vue-tsc --build`）退出 0、无 error 输出；⚠️ 未起 `:5173` 真点（本仓无 proxy，真点要打网关 8201 才有后端）。
 | `dist/` 是否被前端仓 gitignore | ✅ **收口后补测：该仓 `git status` 空输出、`dist` 就在它自己的 `.gitignore:12`** ⇒ 产物本被忽略，无需清理，我也没在那个仓 commit 或改文件 |
 | 生产 env 的真实域名 | ⚠️ `.env.production:2` 是占位符，不是配置 |
