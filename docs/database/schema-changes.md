@@ -12,6 +12,7 @@
 | 4 | `document/sql/upgrade-payment.sql` | `oms_order_return_apply` 增列 | `refund_trade_no VARCHAR(64)`、`refund_amount DECIMAL(10,2)`、`refund_status TINYINT(0 已发起/1 成功/2 失败)`、`UNIQUE KEY uk_refund_trade_no`（`:6-10`） | ✅ 阶段三 | `DROP INDEX uk_refund_trade_no, DROP COLUMN ...`（列均可空，老代码不感知） |
 | 5 | `document/sql/seed-seckill-relation.sql` | `sms_flash_promotion_product_relation` 种子数据 | 秒杀价/场次可售量/限购（**代定值，待业务认可**） | ✅ 演示环境 | 按 `id` 删行 |
 | 6 | — | `mall.sql` | 全量基线（MySQL **5.7** 风格导出） | 现库已存在 | ⚠️ **导入 MySQL 8.0 容器未验证**，是阶段六最高风险项；失败则改「dump 本地 3307 现库」或手工最小 schema |
+| 7 | 待出（方案见 `docs/backend/t48-return-tracking-guard-design.md` §3） | `oms_order_return_apply` 增列（`T-48`①） | `company VARCHAR(64) NULL`、`company_no VARCHAR(64) NULL`（两列追加在表尾，**不加索引/唯一键/生成列**） | ⏳ **未执行**（批19 出纸面；执行权归用户/DBA） | `DROP COLUMN company_no, DROP COLUMN company`；🔴 先回滚代码里的守卫与 `selectRefundContext` 再删列 |
 
 ## 建表/改表约定
 
