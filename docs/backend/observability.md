@@ -94,6 +94,8 @@ curl -s "localhost:8719/getRules?type=flow"        # ← 唯一可信的判据�
 
 > ✅ **2026-09-22 03:5x 收口 `T-44`**：新增配置 `mall.log.mask-data-result-uris`（默认 `/sso/getAuthCode`）——命中该 URI 时把响应体的 `data` 也当敏感键遮成 `******`，**不改默认敏感键表**（否则所有接口的 `data` 都会被遮）。纯函数侧两条单测在 `WebLogSanitizerTest`，行为侧实测见上面 §9 的对应行。
 
+> ✅ **2026-09-23 批17（拍板 #8/#9「日志两件」）**：① `mall-search` 请求日志**只 controller 层**——`MallSearchApplication` 已挂 `@Import(WebLogAspect.class)`（D39），切点（见下）只收三层 controller 包 + `*Controller` 后缀，同包的 `@RabbitListener`/`@Scheduled` 类靠「`RequestContextHolder` 为 null 时放行」拦住；**不进 logstash**——Nacos dataId `mall-search-dev.yaml` 的 `logstash.enableInnerLog: false` ⇒ 不建 logstash appender，只落本地文件。② `logs/java/` **保留策略**：`SizeAndTimeBasedRollingPolicy` **按大小滚动**（`LOG_FILE_MAX_SIZE`，默认 10MB）+ `maxHistory` **留 7 天**（`LOG_FILE_MAX_HISTORY` 默认值 **30 → 7**，改的是 `mall-common/logback-spring.xml` 两处 `FILE_DEBUG`/`FILE_ERROR`）。🔴 `maxHistory` 是 **logback 自身属性**（读配置时解析），Nacos 下发不了 ⇒ 本批**没有 Nacos 发布动作**，不适用 D22 四条硬条件。判据 `LogbackRetentionConfigTest`（common，2 条）用 Boot 的 `LogbackLoggingSystem` 加载真实 `logback-spring.xml` 读回生效值，变异证明：改回 30 / 放宽切点各咬一条，还原后 2/2 绿。
+
 **谁在记**：`mall-common/log/WebLogAspect`（`@Order(1)`）以 `@Around` 包住控制器方法，把 `WebLog`（url/uri/method/**ip**/耗时/入参/返回值/`@Operation.summary`）以 INFO 级写出，并用 `Markers.appendEntries` 把同名字段带进 logstash 结构化字段。
 **切点形状**（决定"哪些接口有日志"，非显而易见）：
 
@@ -105,7 +107,8 @@ execution(public * com.dev.mall.controller.*.*(..))            // mall-admin
 
 | 事实 | 说明 |
 |---|---|
-| 落盘点 | `logback-spring.xml` 的 `FILE_DEBUG`（`:20-40`）与 `FILE_ERROR`（`:42-62`）滚动到 `${LOG_FILE_PATH}/{debug,error}/<app>-<date>-<i>.log`；root level 是 **DEBUG**（`:190`、`:211`）。所以「入日志」= 真的写进磁盘，不是只进 stdout |
+| 落盘点 | `logback-spring.xml` 的 `FILE_DEBUG`（`:20-40`）与 `FILE_ERROR`（`:42-62`）滚动到 `${LOG_FILE_PATH}/{debug,error}/<app>-<date>-<i>.log`；root level 已降 **INFO**（`:190`、`:211`），显式保留 `com.dev.mall=DEBUG`（同下面「级别」行）。所以「入日志」= 真的写进磁盘，不是只进 stdout |
+| 保留与滚动 | 同上两处 `rollingPolicy` 是 `SizeAndTimeBasedRollingPolicy`：**按大小滚动** `maxFileSize=${LOG_FILE_MAX_SIZE:-10MB}` + **留 7 天** `maxHistory=${LOG_FILE_MAX_HISTORY:-7}`（2026-09-23 批17 拍板 #9，改前默认 30）。这两个是 logback 属性，只认系统属性/环境变量，**不能从 Nacos 下发**（要改默认值就改 `logback-spring.xml`） |
 | `ip` 字段改前恒空 | 改前取 `request.getRemoteUser()`（容器级认证主体名，本仓是 Sa-Token 应用态鉴权，容器层没有 Principal）→ 现改 `resolveClientIp()`：**默认只信 `getRemoteAddr()`**；`X-Forwarded-For` 只在 `mall.log.trust-forwarded-for=true` 时取第一跳（与 D27 同一条教训：网关没配 `trusted-proxies` 时客户端头原样透传） |
 | 凭据脱敏 | `WebLogSanitizer.mask()` 递归入参与响应，命中敏感键写 `******`；判定 = **精确表 + 子串表**双闸（`password`/`authcode`/`token`/`tokenhead`/`secret*`/`accesskey*`/`sign(ature)`/`credential`… + `userPassword`/`refreshToken` 这类派生命名）。**返回新树**，就地改写会把 token 从响应里抹掉变成业务故障 |
 | 截断 | 字符串值统一截到 `mall.log.max-value-chars`（默认 2000），尾部标 `...(truncated,N)`，防大响应（搜索结果页）撑爆文件。**注意**：它只截"写出去的字符串"，**不省序列化的开销** ⇒ 大响应域该关的是下面这条 |
