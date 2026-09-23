@@ -221,7 +221,20 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 1. 配置层：给 `minio.endpoint` 一个**对外可访问地址**（或加一个只用于回显的 `minio.public-endpoint`，上传仍走内网、返回给前端的 URL 用公网口）。属运维口径，与 `T-13` 的"端口暴露"是同一片地。
 2. 数据层：已经以 `localhost:9000` 入库的历史 URL 要批量改写 ⇒ 这是**改业务数据的 UPDATE**，按规矩要你授权，本轮一条都没执行。
 
-⚠️ 未验：本轮**没有起 MinIO 也没有真上传**（引擎处于 `paused`，且 09-22 00:55 前后它被连带停过一次，见队列观测行）⇒ 上表是代码与配置的静态事实，端到端"传一张图看返回"仍待服务起来后补。取证：`logs/2026-09-23-M1图片地址可达性-判据纠偏.md`。
+⚠️ **旧稿那句「本轮没有起 MinIO 也没有真上传」已被推翻**（写于 02:0x 的零服务读码轮，当时引擎 `paused`）：上传通道的端到端读数其实已有两发 —— M1②（`logs/2026-09-23-M1-②上传通道端到端与①复跑失败.md:15`，经网关）与本节下面的批8（直连 admin）。取证全文：`logs/2026-09-23-批8-MinIO回显host端到端与ES半边留档.md`。
+
+✅ **批8 真读数（2026-09-23 10:13~10:15 `date` 实测；环境 = `mall-nacos/mall-mysql/mall-redis/mall-minio` 四容器 + `mall-admin` 一枚 JVM（`-Xmx512m -Dfile.encoding=UTF-8`，PID 9448 由 8080 端口反查、`tasklist` 确认是 java.exe 才杀），收口已按 §3.1 停净）**：
+
+| 判据 | 读数 |
+|---|---|
+| 真上传（75 字节 PNG，带后台 token 打 `POST :8080/minio/upload`） | `http=200 + code=200`，`data.url = http://localhost:9000/mall/20260923/e61a9f9de3d249728a68c9b3a868c577.png`、`name = b8-probe.png` ⇒ 对象键 = **服务端日期 + 32 位 UUID**，客户端名只进回显 |
+| 上表那句「只有上传那台机器能看图」的**成立半边** | `GET` 那个 URL：`http=200 bytes=75 type=image/png`，`cmp` 与上传件**逐字节相同** ⇒ 对象没坏，坏的只是 URL 里的 host |
+| 🔴 **新增：定性修法的一条事实** | 同一对象键把 host 换成本机局域网地址 ⇒ `GET http://192.168.100.1:9000/mall/20260923/e61a…png` 同样 `http=200 bytes=75 image/png` ⇒ **MinIO 本身在 LAN 上可达**，"图裂"是**回显串取了 `minio.endpoint` 的 host**，不是端口/部署问题 |
+| 清账 | 该探针对象经容器内 `mc rm` 删除后 `GET` 回 `http=404`；`mc alias` 同步 `remove`，桶内只剩前几轮的 2 个对象（未动） |
+
+⇒ **上面「正确的修法」第 1 条要按此更正**：`minio.public-endpoint`（只用于回显、上传仍走内网）**不需要动 MinIO 部署，也就不属于运维口径** ⇒ 与 `T-13` 的端口暴露面**不是同一片地**（旧稿那句判错了）。第 2 条（历史 URL 批量改写 = 改业务数据的 `UPDATE`）不变，仍要授权。
+
+⚠️ **仍未验的半边**：以上全是**黑盒读数**，MinIO 与 ES 两条链路**都还没固化成断言**（`docs/testing.md` 网外表④）。原因不是"没做出来"而是"进网要另起一套夹具"：`mall-search/pom.xml` 里**零 testcontainers 依赖**（`grep -n testcontainers mall-search/pom.xml` → 无输出，批8 实测），且 search 的 Spring 上下文启动期同时强依赖 **ES + MySQL**（`mall-search/src/main/resources/application.yml:11 datasource`、`:34-35 elasticsearch.uris`，Druid `initial-size=5` 连不上即起不来）⇒ 一条断言要三台容器 + 关掉 Nacos 发现与配置导入 + `mall.internal.token` 走属性覆盖。配方已写进 `plan/2026-09-23-会话交接-批8已收口-下批取ES断言.md`。
 
 ### 2.1 两条取 token 的命令形状不同（02:1x 实测踩出来的，别再猜）
 

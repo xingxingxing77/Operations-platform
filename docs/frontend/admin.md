@@ -19,7 +19,7 @@
 
 - **基址来自 env**：`src/utils/http.ts:8` `baseURL: import.meta.env.VITE_BASE_SERVER_URL`；值见 `.env:2` 与 `.env.development:2` = **`http://localhost:8201/mall-admin`**，文件里的注释就是理由：「统一走网关（8080 直连会绕过鉴权）」。`.env.production:2` 是占位域名 `https://admin-api.your-domain.com` ⇒ **上线前必须换**，别当配置真值读。
 - **token 的拼法**：登录响应 `res.data.tokenHead + res.data.token` 直接拼成一个字符串存起来（`src/stores/user.ts:22`），请求时 **原样塞进 `Authorization` 头**（`src/utils/http.ts:19`）。⇒ 与 C 端不同：这里**没有**在前端再补 `"Bearer "` 前缀的空间，前缀已经烤在存下来的串里。后端侧口径见 `docs/backend/auth-satoken.md` §2（`token-name: Authorization` + `token-prefix: Bearer`）。
-- **上传**：`.env:4` `VITE_USE_OSS = false`（默认走 MinIO），`.env:6` 的 bucket 是**占位值**，`.env:8` `VITE_MINIO_UPLOAD_URL = /minio/upload`。MinIO 上传端点在后台白名单里（见 `docs/architecture.md` 的白名单段），`/minio/upload` 走不到权限层。
+- **上传**：`.env:4` `VITE_USE_OSS = false`（默认走 MinIO），`.env:6` 的 bucket 是**占位值**，`.env:8` `VITE_MINIO_UPLOAD_URL = /minio/upload`。🔴 **旧稿那句「MinIO 上传端点在后台白名单里、走不到权限层」已过期**：`T-36` 已把 `/mall-admin/minio/upload` 从网关白名单摘掉，实测 `mall-gateway/src/main/resources/application.yml:90-95` 只剩注释、且匿名经网关上传回 `HTTP 200 + code:401`（取证 `logs/2026-09-21-统一步验-环境与B4.md:75-79`、`docs/security-review.md` 的 `T-36` 段）⇒ **上传控件必须带后台态**，不带就是 401。另：MinIO 分支返回的是**指向本机的绝对 URL**（`http://localhost:9000/...`，`docs/operations/runbook.md` §8，2026-09-23 批8 端到端实测），换台机器看图会裂，属回显 host 不是权限问题。
 
 ## 3. 🔴 菜单驱动路由的真实机制（`ums_menu` 是唯一开关）
 
