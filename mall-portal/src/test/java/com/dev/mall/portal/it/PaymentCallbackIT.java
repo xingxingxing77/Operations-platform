@@ -20,6 +20,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Q5 步骤 4：支付回调的**服务级**幂等进回归网。钉两件事 ——
@@ -66,6 +67,13 @@ class PaymentCallbackIT {
     private static final long ORDER_RACE = 995_102L;
     private static final long ORDER_TIMEOUT_UNPAID = 995_103L;
     private static final long ORDER_TIMEOUT_PAID = 995_104L;
+    // 批11（网外⑤ 丙档）的三条夹具单：一单测「会员取消遇账实不符要回滚」，两单测「同批里坏单不拖累好单」
+    private static final long SKU_MEMBER_SHORT = 995_005L;
+    private static final long ORDER_MEMBER_SHORT = 995_105L;
+    private static final long SKU_BATCH_BAD = 995_006L;
+    private static final long ORDER_BATCH_BAD = 995_106L;
+    private static final long SKU_BATCH_GOOD = 995_007L;
+    private static final long ORDER_BATCH_GOOD = 995_107L;
     private static final long MEMBER_ID = 995_301L;
 
     /** 一单买 2 件：扣减与释放的「一次」和「两次」在数值上必须分得开 */
@@ -95,10 +103,13 @@ class PaymentCallbackIT {
     void removeFixtures() {
         MallMysqlContainer.update(
                 "DELETE FROM oms_order_item WHERE order_id IN (" + ORDER_CALLBACK + "," + ORDER_RACE + ","
-                        + ORDER_TIMEOUT_UNPAID + "," + ORDER_TIMEOUT_PAID + ")",
+                        + ORDER_TIMEOUT_UNPAID + "," + ORDER_TIMEOUT_PAID + "," + ORDER_MEMBER_SHORT + ","
+                        + ORDER_BATCH_BAD + "," + ORDER_BATCH_GOOD + ")",
                 "DELETE FROM oms_order WHERE id IN (" + ORDER_CALLBACK + "," + ORDER_RACE + ","
-                        + ORDER_TIMEOUT_UNPAID + "," + ORDER_TIMEOUT_PAID + ")",
-                "DELETE FROM pms_sku_stock WHERE id IN (" + SKU_CALLBACK + "," + SKU_UNPAID + "," + SKU_PAID + ")",
+                        + ORDER_TIMEOUT_UNPAID + "," + ORDER_TIMEOUT_PAID + "," + ORDER_MEMBER_SHORT + ","
+                        + ORDER_BATCH_BAD + "," + ORDER_BATCH_GOOD + ")",
+                "DELETE FROM pms_sku_stock WHERE id IN (" + SKU_CALLBACK + "," + SKU_UNPAID + "," + SKU_PAID + ","
+                        + SKU_MEMBER_SHORT + "," + SKU_BATCH_BAD + "," + SKU_BATCH_GOOD + ")",
                 "DELETE FROM pms_product WHERE id = " + PRODUCT_ID);
         // 🔴 本类的号段自检：SeckillGuardIT 的收尾守卫是**号段级全局**断言（oms_order / pms_sku_stock 里
         // id >= 980000 必须为 0），我只删自己点名的 id 不够——留一条它就红 8 条。所以离开前自己数一遍。
@@ -269,5 +280,59 @@ class PaymentCallbackIT {
         assertThat(lockStock(SKU_PAID)).as("🔴 已支付单的锁定量不能被再释放一遍").isEqualTo(3);
         assertThat(stock(SKU_PAID)).isEqualTo(40);
         assertThat(payType(ORDER_TIMEOUT_PAID)).as("支付方式保持原样，没被覆盖成取消态").isEqualTo(1);
+    }
+
+    /**
+     * 批11 网外⑤ 丙档 · 服务级判据①：会员主动取消时若「要释放的量根本不在这行上」（夹具造的是订单写着 2 件、
+     * SKU 上 {@code lock_stock=0} 的形状），守卫给 0 行 ⇒ 抛 ⇒ <b>整单回滚</b>。
+     *
+     * <p>🔴 回滚的价值全在「状态 CAS 也一起退回」：只回滚库存不回滚状态，就会留下一条
+     * {@code status=4 但锁定量没归还} 的单 —— 那正是老写法写负数的起点。
+     * 阳性对照用同一套代码走「量够」那一档，缺了它「抛异常」可能只是夹具坏了。
+     */
+    @Test
+    @DisplayName("批11丙① 会员取消遇账实不符：抛 + 整单回滚（状态退回待付、不写负），阳性对照量够就照常取消")
+    void memberCancelRollsBackWholeOrderWhenReleaseGuardRejects() {
+        insertUnpaidOrder(ORDER_MEMBER_SHORT, SKU_MEMBER_SHORT, STOCK_BEFORE, 0, QTY);
+        assertThat(orderStatus(ORDER_MEMBER_SHORT)).as("前置：待付款").isZero();
+        assertThat(lockStock(SKU_MEMBER_SHORT)).as("前置：这行一件都没锁").isZero();
+
+        assertThatThrownBy(() -> portalOrderService.cancelOrder(ORDER_MEMBER_SHORT, MEMBER_ID))
+                .as("守卫挡住 0 行 ⇒ 必须抛（可重试的入口选择回滚而不是静默跳过）")
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("释放库存锁定被守卫挡住");
+
+        assertThat(orderStatus(ORDER_MEMBER_SHORT)).as("🔴 状态 CAS 随事务退回 0，不许留下「已取消但库存没归还」").isZero();
+        assertThat(lockStock(SKU_MEMBER_SHORT)).as("🔴 不能被写成 -" + QTY).isZero();
+        assertThat(stock(SKU_MEMBER_SHORT)).as("取消路径不许碰真实库存").isEqualTo(STOCK_BEFORE);
+
+        insertUnpaidOrder(ORDER_TIMEOUT_UNPAID, SKU_UNPAID, STOCK_BEFORE, QTY, QTY);
+        portalOrderService.cancelOrder(ORDER_TIMEOUT_UNPAID, MEMBER_ID);
+        assertThat(orderStatus(ORDER_TIMEOUT_UNPAID)).as("阳性对照：量够 ⇒ 同一套代码正常取消并置 4").isEqualTo(4);
+        assertThat(lockStock(SKU_UNPAID)).as("阳性对照：锁定量按件归还").isZero();
+    }
+
+    /**
+     * 批11 网外⑤ 丙档 · 服务级判据④：这条是<b>丙 与「推翻条件」的分界</b> ——
+     * 超时扫描现在<b>每单一个独立事务</b>（{@code REQUIRES_NEW}），所以同批里一条账实不符的坏单
+     * 只回滚它自己，其余好单照常取消。跑不绿就说明丙 选错了，该回到「跳过 + 落一张待人工处理的表」。
+     */
+    @Test
+    @DisplayName("批11丙④ 逐单事务：同批两单，坏的单仍待付款、好的单照常取消（坏单不拖累同批）")
+    void oneBadOrderDoesNotBlockTheTimeoutBatch() {
+        int overtime = (int) MallMysqlContainer.scalarLong(
+                "SELECT normal_order_overtime FROM oms_order_setting WHERE id = 1");
+        insertUnpaidOrder(ORDER_BATCH_BAD, SKU_BATCH_BAD, STOCK_BEFORE, 0, QTY);
+        insertUnpaidOrder(ORDER_BATCH_GOOD, SKU_BATCH_GOOD, 40, QTY, QTY);
+        MallMysqlContainer.update("UPDATE oms_order SET create_time = DATE_SUB(NOW(), INTERVAL "
+                + (overtime + 30) + " MINUTE) WHERE id IN (" + ORDER_BATCH_BAD + "," + ORDER_BATCH_GOOD + ")");
+
+        portalOrderService.cancelTimeOutOrder();
+
+        assertThat(orderStatus(ORDER_BATCH_BAD)).as("🔴 坏单不能被置 4 —— 它一件库存都没归还").isZero();
+        assertThat(lockStock(SKU_BATCH_BAD)).as("坏单的 SKU 不能被写成负数").isZero();
+        assertThat(orderStatus(ORDER_BATCH_GOOD)).as("同批好单不受拖累").isEqualTo(4);
+        assertThat(lockStock(SKU_BATCH_GOOD)).as("好单的锁定量已归还").isZero();
+        assertThat(stock(SKU_BATCH_GOOD)).as("取消不动真实库存").isEqualTo(40);
     }
 }

@@ -47,24 +47,16 @@
             AND o.create_time &lt; date_add(NOW(), INTERVAL -#{minute} MINUTE);
     </select>
 
+    <!-- 丙档：支付实扣按单个 SKU 一行一条，带 stock 与 lock_stock 两道下限守卫。
+         原写法是多行 CASE + id IN(...)：既没有下限（能把 stock/lock_stock 写成负数 = 凭空多出可卖量，方向是超卖），
+         也看不出「哪一行没改」。返回 0 行即账面量不符，由调用方决定回滚还是记错。 -->
     <update id="updateSkuStock">
         UPDATE pms_sku_stock
-        SET
-            stock = CASE id
-            <foreach collection="itemList" item="item">
-              WHEN #{item.productSkuId} THEN stock - #{item.productQuantity}
-            </foreach>
-            END,
-            lock_stock = CASE id
-            <foreach collection="itemList" item="item">
-              WHEN #{item.productSkuId} THEN lock_stock - #{item.productQuantity}
-            </foreach>
-            END
-        WHERE
-            id IN
-        <foreach collection="itemList" item="item" separator="," open="(" close=")">
-            #{item.productSkuId}
-        </foreach>
+        SET stock = stock - #{count},
+            lock_stock = lock_stock - #{count}
+        WHERE id = #{skuId}
+          AND stock >= #{count}
+          AND lock_stock >= #{count}
     </update>
     <!-- 带守卫的相对锁定：并发下单时由 InnoDB 行锁串行化，剩余库存不足则 0 行，
          避免「读-改-写」把 lock_stock 写成别人的绝对值、或超卖 -->
@@ -86,18 +78,14 @@
             and status = #{expectStatus}
         </if>
     </update>
+    <!-- 丙档：释放锁定同样逐行 + 守卫（形状与已实测的 lockSkuStock 对称、与秒杀侧
+         SeckillDao.releaseSeckillStock 同一条）。订单状态 CAS 已经挡住了「同一单释放两次」，
+         所以这里挡的是「要释放的量根本不在这行上」（后台改过库存、手工修过数据、SKU 被删）。
+         0 行 ⇒ 调用方抛回滚，宁可这单暂时没取消（超时扫描下一轮还会再来），也不留一个负数 -->
     <update id="releaseSkuStockLock">
         UPDATE pms_sku_stock
-        SET
-        lock_stock = CASE id
-        <foreach collection="itemList" item="item">
-            WHEN #{item.productSkuId} THEN lock_stock - #{item.productQuantity}
-        </foreach>
-        END
-        WHERE
-        id IN
-        <foreach collection="itemList" item="item" separator="," open="(" close=")">
-            #{item.productSkuId}
-        </foreach>
+        SET lock_stock = lock_stock - #{count}
+        WHERE id = #{skuId}
+          AND lock_stock >= #{count}
     </update>
 </mapper>

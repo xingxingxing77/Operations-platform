@@ -14,12 +14,17 @@ import com.dev.mall.portal.dao.PortalOrderItemDao;
 import com.dev.mall.portal.dao.SmsCouponHistoryDao;
 import com.dev.mall.portal.domain.*;
 import com.dev.mall.portal.service.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.CollectionUtils;
 
 import java.math.BigDecimal;
@@ -59,6 +64,10 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     private String REDIS_DATABASE;
     @Autowired
     private PortalOrderDao portalOrderDao;
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(OmsPortalOrderServiceImpl.class);
     @Autowired
     private PaymentIdempotentGuard paymentIdempotentGuard;
     @Autowired
@@ -282,8 +291,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         if (orderDetail == null) {
             return 0;
         }
-        int count = portalOrderDao.updateSkuStock(orderDetail.getOrderItemList());
-        return count;
+        deductSkuStockForPayment(orderDetail.getOrderItemList(), orderId);
+        return orderDetail.getOrderItemList().size();
     }
 
     @Override
@@ -298,26 +307,46 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         }
         //逐单条件取消：只有仍处于「待付款」的订单才允许被关闭。
         //批量无条件置 4 会覆盖并发支付的回调结果——付了钱的单被取消，而库存/券/积分又被释放一遍
+        //🔴 丙档要求每单一个独立事务：一单账实不符只回滚它自己（下一轮扫描还会再来），
+        //   整批共用一个事务的话，一单脏数据会把同批所有好单一起顶回去
+        TransactionTemplate perOrderTx = new TransactionTemplate(transactionManager);
+        perOrderTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         int cancelled = 0;
         for (OmsOrderDetail timeOutOrder : timeOutOrders) {
-            if (portalOrderDao.updateOrderStatus(Collections.singletonList(timeOutOrder.getId()), 4, 0) == 0) {
-                continue;
-            }
-            cancelled++;
-            //解除订单商品库存锁定
-            portalOrderDao.releaseSkuStockLock(timeOutOrder.getOrderItemList());
-            //修改优惠券使用状态
-            updateCouponStatus(timeOutOrder.getCouponId(), timeOutOrder.getMemberId(), 0);
-            //返还使用积分
-            if (timeOutOrder.getUseIntegration() != null) {
-                UmsMember member = memberService.getById(timeOutOrder.getMemberId());
-                //会员已不存在时无法退分，跳过而不是让整批超时取消挂在一条脏数据上
-                if (member != null && member.getIntegration() != null) {
-                    memberService.updateIntegration(timeOutOrder.getMemberId(), member.getIntegration() + timeOutOrder.getUseIntegration());
+            try {
+                if (Boolean.TRUE.equals(perOrderTx.execute(status -> cancelOneTimeOutOrder(timeOutOrder)))) {
+                    cancelled++;
                 }
+            } catch (RuntimeException e) {
+                // 这一单已经随 REQUIRES_NEW 回滚、留在待付款等下一轮扫描；🔴 不许让它中断同批其余订单
+                LOGGER.error("超时取消单条失败已回滚 orderId:" + timeOutOrder.getId() + " 原因:" + e.getMessage(), e);
             }
         }
         return cancelled;
+    }
+
+    /**
+     * 单个超时单的取消，跑在 {@code cancelTimeOutOrder} 外层事务之外的独立事务里。
+     *
+     * @return false 表示这一单没动它（状态 CAS 拿到 0 行 = 已被并发支付或已被取消）
+     */
+    private boolean cancelOneTimeOutOrder(OmsOrderDetail timeOutOrder) {
+        if (portalOrderDao.updateOrderStatus(Collections.singletonList(timeOutOrder.getId()), 4, 0) == 0) {
+            return false;
+        }
+        //解除订单商品库存锁定：账实不符 ⇒ 抛 ⇒ 该单回滚（扫描下一轮还会挑到它），不拖累同批
+        releaseSkuStockLockOrRollBack(timeOutOrder.getOrderItemList(), timeOutOrder.getId());
+        //修改优惠券使用状态
+        updateCouponStatus(timeOutOrder.getCouponId(), timeOutOrder.getMemberId(), 0);
+        //返还使用积分
+        if (timeOutOrder.getUseIntegration() != null) {
+            UmsMember member = memberService.getById(timeOutOrder.getMemberId());
+            //会员已不存在时无法退分，跳过而不是让整批超时取消挂在一条脏数据上
+            if (member != null && member.getIntegration() != null) {
+                memberService.updateIntegration(timeOutOrder.getMemberId(), member.getIntegration() + timeOutOrder.getUseIntegration());
+            }
+        }
+        return true;
     }
 
     @Override
@@ -354,9 +383,14 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             OmsOrderItemExample orderItemExample = new OmsOrderItemExample();
             orderItemExample.createCriteria().andOrderIdEqualTo(orderId);
             List<OmsOrderItem> orderItemList = orderItemMapper.selectByExample(orderItemExample);
-            //解除订单商品库存锁定
+            //解除订单商品库存锁定。memberId 非空 = 会员在界面上点取消（可重试）⇒ 账实不符要整单回滚；
+            //为 null = 只有系统发起（MQ 消费端 CancelOrderReceiver）⇒ 不回滚，见 releaseSkuStockLockOrLogOnly 的理由
             if (!CollectionUtils.isEmpty(orderItemList)) {
-                portalOrderDao.releaseSkuStockLock(orderItemList);
+                if (memberId == null) {
+                    releaseSkuStockLockOrLogOnly(orderItemList, orderId);
+                } else {
+                    releaseSkuStockLockOrRollBack(orderItemList, orderId);
+                }
             }
             //修改优惠券使用状态
             updateCouponStatus(cancelOrder.getCouponId(), cancelOrder.getMemberId(), 0);
@@ -369,6 +403,69 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
                 }
             }
         }
+    }
+
+    /**
+     * 支付实扣：逐行按 {@code (skuId, qty)} 带 {@code stock >= qty AND lock_stock >= qty} 守卫扣减。
+     *
+     * <p>任一行拿到 0 行就抛 ⇒ 本方法所在事务整体回滚，连幂等闸门那次 {@code status 0→1} 一起退回，
+     * 于是「订单显示已付但库存没扣」这种账实分离不可能留下来，而回调方重试时还能成。
+     */
+    private void deductSkuStockForPayment(List<OmsOrderItem> itemList, Long orderId) {
+        if (CollectionUtils.isEmpty(itemList)) {
+            return;
+        }
+        for (OmsOrderItem item : itemList) {
+            if (portalOrderDao.updateSkuStock(item.getProductSkuId(), item.getProductQuantity()) == 0) {
+                throw new IllegalStateException("支付扣减被库存守卫挡住，账面量不足 orderId:" + orderId
+                        + " skuId:" + item.getProductSkuId() + " qty:" + item.getProductQuantity());
+            }
+        }
+    }
+
+    /**
+     * 取消释放：逐行按 {@code (skuId, qty)} 带 {@code lock_stock >= qty} 守卫回退锁定量。
+     *
+     * <p>守卫挡的不是「同一单释放两次」—— 那已经被三个入口各自的订单状态 CAS 挡住了；挡的是
+     * <b>要释放的量根本不在这行上</b>（后台改过库存、手工修过数据、SKU 被删、老数据遗留）。
+     * 没有守卫时老写法会把 {@code lock_stock} 写成负数，而可卖量 = {@code stock - lock_stock} ⇒ 负数等于凭空多出库存，方向是超卖。
+     *
+     * <p>0 行之后的处置按<b>入口</b>分两档，见 {@link #releaseSkuStockLockOrRollBack} 与
+     * {@link #releaseSkuStockLockOrLogOnly}：能重试的入口（会员、超时扫描）抛回滚，重投会热循环的入口（MQ）只记错。
+     */
+    private void releaseSkuStockLock(List<OmsOrderItem> itemList, Long orderId, boolean rollbackOnShortfall) {
+        if (CollectionUtils.isEmpty(itemList)) {
+            return;
+        }
+        for (OmsOrderItem item : itemList) {
+            if (portalOrderDao.releaseSkuStockLock(item.getProductSkuId(), item.getProductQuantity()) == 0) {
+                String detail = "释放库存锁定被守卫挡住 orderId:" + orderId
+                        + " skuId:" + item.getProductSkuId() + " qty:" + item.getProductQuantity();
+                if (!rollbackOnShortfall) {
+                    LOGGER.error(detail + "（MQ 路径不回滚，账面偏差留给对账）");
+                    continue;
+                }
+                throw new IllegalStateException(detail + "（整单回滚，订单仍是待付款，下一轮还能重来）");
+            }
+        }
+    }
+
+    /**
+     * 会员主动取消与超时扫描用：账实不符 ⇒ 抛 ⇒ 整单回滚。
+     * 这两个入口都有重试者（会员可以再点一次、扫描每轮还会挑到它），所以回滚是安全的，
+     * 换来的是「{@code status=4} 一定意味着锁定量真的归还了」这条不变式不被破坏。
+     */
+    private void releaseSkuStockLockOrRollBack(List<OmsOrderItem> itemList, Long orderId) {
+        releaseSkuStockLock(itemList, orderId, true);
+    }
+
+    /**
+     * MQ 消费线程用：不回滚。🔴 本仓取消队列<b>没有 DLX</b>（{@code T-18} 已移交运维），
+     * 在消费线程里抛异常会让这条<b>永久</b>不成立的消息被无限重投成热循环，那比一个可对账的账面偏差更糟；
+     * 而这一路径的兜底本来就是超时扫描（它会按上一档处理）。
+     */
+    private void releaseSkuStockLockOrLogOnly(List<OmsOrderItem> itemList, Long orderId) {
+        releaseSkuStockLock(itemList, orderId, false);
     }
 
     @Override

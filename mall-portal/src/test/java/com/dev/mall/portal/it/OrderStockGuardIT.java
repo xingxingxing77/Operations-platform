@@ -1,6 +1,5 @@
 package com.dev.mall.portal.it;
 
-import com.dev.mall.model.OmsOrderItem;
 import com.dev.mall.portal.dao.PortalOrderDao;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
@@ -26,9 +25,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 而走整条下单链路要把购物车、促销、订单落库与 MQ 全拖进上下文 —— 那是 Q5 步骤 2「MockMvc 链路」的活。
  * 这一层先钉住「守卫挡住/放行」与「下单只加 lock_stock、支付才扣 stock」的口径。
  *
- * ⚠️ 本类**不覆盖** {@code releaseSkuStockLock} 与 {@code updateSkuStock} 的「无 WHERE 守卫」：
- * 那是 B4 有意未改的一条（释放有两个入口，加守卫会把「重复释放静默写负」变成「静默跳过」，
- * 须与 paymentIdempotentGuard 一起设计，见队列 T-24附带）。不要把它测成「期望为负」来固化缺陷。
+ * ✅ 本类**同时覆盖** {@code releaseSkuStockLock} 与 {@code updateSkuStock} 的守卫（批11，网外⑤「丙」档落地）：
+ * 两条语句从「多行 CASE + {@code id IN(...)}」改成<b>按 (skuId, qty) 单行 + 下限守卫</b>，
+ * 于是「账面量不够」从「静默把 {@code lock_stock} 写成负数（= 凭空多出可卖量，超卖方向）」变成「0 行、由调用方决定回滚」。
+ * 服务级的两档处置（会员/扫描抛回滚、MQ 只记错）在 {@code PaymentCallbackIT}，本类只钉 SQL 形状。
  */
 @Tag("integration")
 @SpringJUnitConfig(GuardSqlTestConfig.class)
@@ -93,13 +93,58 @@ class OrderStockGuardIT {
         assertThat(lockStockOf(oneShort)).as("0 行时不能留下部分扣减").isEqualTo(7);
     }
 
-    /** 支付时的一条 CASE 相对更新：同一批 item 里 stock 与 lock_stock 各自按件数变化 */
+    /** 支付时的一条带守卫相对更新：同一行 stock 与 lock_stock 一起按件数变化 */
     @Test
     void updateSkuStockDeductsStockAndReleasesLockOnPayment() {
         long skuId = newSku(10, 3);
-        assertThat(orderDao.updateSkuStock(List.of(orderItem(skuId, 2)))).as("一条 item 改一行").isEqualTo(1);
+        assertThat(orderDao.updateSkuStock(skuId, 2)).as("一条 item 改一行").isEqualTo(1);
         assertThat(stockOf(skuId)).as("支付才扣 stock：10-2").isEqualTo(8);
         assertThat(lockStockOf(skuId)).as("同时回退 lock_stock：3-2").isEqualTo(1);
+    }
+
+    /**
+     * 丙档释放守卫（网外⑤ 的第 1、2 条判据合并成一条）：守卫挡住时<b>行数 0 且列不变</b>，绝不写负。
+     *
+     * <p>🔴 同形状配<b>阳性对照</b>（{@code lock_stock=2} 释放 1 件必须放行）—— 少了那半边，
+     * 「0 行」完全可能是夹具没插对或映射坏了，而不是守卫在起作用。
+     */
+    @Test
+    void releaseGuardRejectsMoreThanWhatIsLocked() {
+        long empty = newSku(10, 0);
+        assertThat(orderDao.releaseSkuStockLock(empty, 1)).as("一行没锁却要释放 1 件 ⇒ 0 行").isZero();
+        assertThat(lockStockOf(empty)).as("🔴 0 行时不能被写成 -1（老写法就在这里造出负 lock = 超卖）").isZero();
+
+        long oneShort = newSku(10, 1);
+        assertThat(orderDao.releaseSkuStockLock(oneShort, 2)).as("只锁了 1 件要释放 2 件 ⇒ 0 行").isZero();
+        assertThat(lockStockOf(oneShort)).as("0 行必须一个字都不动").isEqualTo(1);
+
+        long enough = newSku(10, 2);
+        assertThat(orderDao.releaseSkuStockLock(enough, 1)).as("阳性对照：锁得住就该放行").isEqualTo(1);
+        assertThat(lockStockOf(enough)).as("相对更新 2-1，不是绝对值覆盖").isEqualTo(1);
+
+        assertThat(negativeLockRows()).as("跑完这一批，96 万段不得出现负的 lock_stock").isZero();
+    }
+
+    /**
+     * 支付扣减守卫（网外⑤ 的第 3 条 SQL 侧）：{@code stock} 与 {@code lock_stock} 两道下限，
+     * 任一不过就<b>整行不动</b> —— 老写法是两列各自一条 CASE，会出现「扣了 stock 却没回退 lock」这种半截账。
+     */
+    @Test
+    void updateSkuStockGuardRejectsInsufficientStockOrLock() {
+        long stockShort = newSku(1, 3);
+        assertThat(orderDao.updateSkuStock(stockShort, 2)).as("stock=1 要扣 2 件 ⇒ 0 行").isZero();
+        assertThat(stockOf(stockShort)).as("0 行不能留下部分扣减").isEqualTo(1);
+        assertThat(lockStockOf(stockShort)).as("两列同一条语句，任一守卫不过整行不动").isEqualTo(3);
+
+        long lockShort = newSku(50, 1);
+        assertThat(orderDao.updateSkuStock(lockShort, 2)).as("lock_stock=1 要扣 2 件 ⇒ 0 行").isZero();
+        assertThat(stockOf(lockShort)).as("🔴 不能只扣 stock 而不回退 lock").isEqualTo(50);
+
+        long ok = newSku(5, 2);
+        assertThat(orderDao.updateSkuStock(ok, 2)).as("阳性对照：两列都够就放行").isEqualTo(1);
+        assertThat(stockOf(ok)).as("5-2").isEqualTo(3);
+        assertThat(lockStockOf(ok)).as("2-2").isZero();
+        assertThat(negativeLockRows()).as("全段不得出现负值").isZero();
     }
 
     /**
@@ -143,13 +188,6 @@ class OrderStockGuardIT {
         } finally {
             pool.shutdownNow();
         }
-    }
-
-    private OmsOrderItem orderItem(long skuId, int quantity) {
-        OmsOrderItem item = new OmsOrderItem();
-        item.setProductSkuId(skuId);
-        item.setProductQuantity(quantity);
-        return item;
     }
 
     private long newSku(int stock, int lockStock) {

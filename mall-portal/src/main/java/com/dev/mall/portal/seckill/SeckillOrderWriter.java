@@ -76,8 +76,12 @@ public class SeckillOrderWriter {
             throw new IllegalStateException("订单状态并发变更，回滚取消标记 orderId=" + order.getId());
         }
         SeckillPurchase purchase = seckillDao.selectPurchaseByOrder(order.getId());
-        if (purchase != null) {
-            seckillDao.releaseSeckillStock(purchase.getProductSkuId(), purchase.getQuantity());
+        if (purchase != null && seckillDao.releaseSeckillStock(purchase.getProductSkuId(), purchase.getQuantity()) == 0) {
+            // 守卫是 lock_stock >= qty ⇒ 0 行就是「要归还的量根本不在这行上」。同方法的 :74 那一档是抛（订单状态并发变更，
+            // 重投有机会成功），这里反过来只记错：本方法跑在 MQ 消费线程上而取消队列没有 DLX（T-18 已移交运维），
+            // 抛出去会让这条消息被无限重投成热循环；账面偏差交给 lock_stock 对账处理。
+            LOGGER.error("秒杀库存回退被守卫挡住，不重试 orderId:{} skuId:{} qty:{}", order.getId(),
+                    purchase.getProductSkuId(), purchase.getQuantity());
         }
         return purchase;
     }

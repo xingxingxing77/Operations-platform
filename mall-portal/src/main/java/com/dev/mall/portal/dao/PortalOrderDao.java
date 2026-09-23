@@ -16,9 +16,11 @@ public interface PortalOrderDao {
     OmsOrderDetail getDetail(@Param("orderId") Long orderId);
 
     /**
-     * 修改 pms_sku_stock表的锁定库存及真实库存
+     * 支付实扣：按**单个 SKU** 一行一条，同时扣 {@code stock} 与回退 {@code lock_stock}。
+     * 返回 0 行表示账面量不够扣（{@code stock} 或 {@code lock_stock} 低于本行的量），调用方必须当作失败处理，
+     * 不许把 0 行当成功 —— 多行 CASE 的老写法就是在这里既看不出哪行没改、又能把两列写成负数。
      */
-    int updateSkuStock(@Param("itemList") List<OmsOrderItem> orderItemList);
+    int updateSkuStock(@Param("skuId") Long skuId, @Param("count") Integer count);
 
     /**
      * 获取超时订单
@@ -40,8 +42,11 @@ public interface PortalOrderDao {
                           @Param("expectStatus") Integer expectStatus);
 
     /**
-     * 解除取消订单的库存锁定
+     * 带 {@code lock_stock >= count} 守卫地释放**单个 SKU** 的锁定库存。
+     * 返回 0 行 = 要释放的量根本不在这行上（后台改过库存、手工修过数据、SKU 被删、老数据遗留）。
+     * 订单状态 CAS 已经保证「同一单不会释放两次」，所以这一行的守卫只挡账实不符 ——
+     * 没有它时老写法会把 {@code lock_stock} 写成负数，而可卖量 = {@code stock - lock_stock} ⇒ 负数等于凭空多出库存（超卖方向）。
      */
-    int releaseSkuStockLock(@Param("itemList") List<OmsOrderItem> orderItemList);
+    int releaseSkuStockLock(@Param("skuId") Long skuId, @Param("count") Integer count);
 
 }
