@@ -52,7 +52,7 @@
 ## 5. 命令模板（照抄，别自己发明）
 
 ```bash
-# 默认门禁（不含 @Tag("integration") 的 IT；基线 91 条全绿 = common 27 + admin 4 + search 13 + portal 41 + gateway 6）
+# 默认门禁（不含 @Tag("integration") 的 IT；基线 99 条全绿 = common 32 + admin 4 + search 13 + portal 44 + gateway 6，09-24 04:3x 实跑 14.994 s）
 mvn -o test
 
 # IT：单类（把 -Dtest= 换成类名）
@@ -80,7 +80,7 @@ mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excluded
 2. **变异证明**：新写的断言要把被测那处守卫摘掉/改坏重跑一次——**仍全绿说明断言恒真**。⚠️ 本仓两次现证：一条只断"值没变"的判据在摘掉 `@Transactional` 后照样全绿（因为"库里没动"与"这条链路压根没写进库"读出来一样）；一条"红了两处"的预期本身是错的（JUnit 一个方法在第一条断言就抛）。
 3. **证据落盘**：报任何读数之前先 `ls -la` + 看 `target/surefire-reports/` 有没有对应报告文件。⚠️ 曾把一份**磁盘上不存在**的日志的读数当实测结果汇报过。
 4. **三分法写进日志**：✅ 已实测（一手读数）｜🟡 已修未实测（并写"恢复后第一条命令"）｜⚪ 非代码问题。归因强度不得超过证据，收口时**敢降级自己上一轮写下的结论**。
-5. **基线不回退**：门禁 **93** / IT 合跑 **79** / 前端 `npm run lint` 0 errors。新判据进来后数字只许涨，且涨了要写清为什么。
+5. **基线不回退**：门禁 **99** / IT 合跑 **79** / 前端 `npm run lint` 0 errors。新判据进来后数字只许涨，且涨了要写清为什么。
 
 **收口六件套（缺一不算收口）**：① 队列状态头回写（`cursor` 前移、旧 `last_run`/`last_result` **改名存档**不覆盖）；② `logs/` 一份五段日志（真实 `date` 时间，`# 现象 / 排查过程 / 交付物 / 一手读数 / 三分法`）+ `logs/README.md` 索引行；③ 逐文件 `git add` 自己的改动 + 一条中文 conventional commit（**不 push**）；④ `docs/` 同步被改到的行为面（`docs/README.md` 是索引）；⑤ 环境停净 + 日志里写重启方式；⑥ 删 `plan/.automation.lock`（锁格式：`session/batch/taken/renewed/note`；>90 分钟不刷会被当僵尸锁抢走；🔴 上下文见底要交棒时**先删锁**再写交接）。
 

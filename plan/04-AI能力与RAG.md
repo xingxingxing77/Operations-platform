@@ -41,7 +41,7 @@
 | 语料面 | 表 | 种子数据 | 子系统现状 | 缺什么 |
 |---|---|---|---|---|
 | 商品 | `pms_product` | **38 行**（入 ES 的是 `publish_status=1` 的 **20 条**，`docs/api/search.md:56`） | 完整（admin CRUD + `importAll` 分批已实测 T-32） | **只缺量** |
-| FAQ / 政策 | `cms_help`（`title` varchar(100) + `content` **text** + `category_id` + `show_status`） | **0 行** | MBG 层有（`CmsHelpMapper`），🔴 **admin 侧 Controller/Service 零、后台页零**（对照 `CmsSubjectController` 是有的） | **三缺**：CRUD + 页面 + 内容 |
+| FAQ / 政策 | `cms_help`（`title` varchar(100) + `content` **text** + `category_id` + `show_status`） | **0 行** | MBG 层有（`CmsHelpMapper`），🔴 **admin 侧 Controller/Service 零、后台页零**（对照 `CmsSubjectController` 是有的） | 🔴 **09-24 04:4x 由「三缺」改「两缺 + 一待清洗」**：CRUD + 后台页仍零；**内容半边已到手**（12 条按 §7 放行，落库前必改 6 条）⇒ 缺的是**落库工装不是文案** |
 | 评价 | `pms_comment` | **0 行** | portal 写路径在（`PortalCommentController` + `OmsPortalCommentServiceImpl`）；聚合表 `pms_comment_ai_aspect` 已按 v2.5 推荐②立项 | **只缺数据** |
 
 🔴 **这张表是本节全部结论的地基**：v1 稿设计的 `BM25 top-50 + kNN top-50`，在今天可检的语料上是 **20 + 0 + 0 条** —— top-50 等于全库召回再排一次序。**「RAG 做到什么程度」这个问题被数据面压住了**，不补数据面，检索链路配到多深都无法证伪。
@@ -100,4 +100,4 @@
 
 1. 🔴 **「零计费」口径作废**：§6 末行与 `Plan-humun.md` §15 那句「本机全走 Ollama，无外部 API 依赖 ⇒ **不做按 Agent 分账**（没有对账对象）」被"接入云端"直接推翻 —— **现在有对账对象了** ⇒ 按能力/按 Agent 的成本分账从"否决"升为 **M7 验收项**。
 2. **D23 状态翻面**：它的前提是「rerank 缺模型 ⇒ 交付 RRF + 默认恒等实现」。缺模型这一条现在有两条解（本地 cross-encoder / 云端 listwise），**恒等实现不再是终态**；D48 记此变更，D23 原文不删（它是当时的真实读数）。
-3. **FAQ 内容生产是档 A 欠账**（只有你能定）：`cms_help` 表和字段都能用，但**政策/售后文案谁来写、写几条**不是代码问题 —— 已登记 §5 档 A。后台 CRUD + seed 数据**属"只缺我方实现"**，排进 A2.0，不占你的口径。
+3. ~~**FAQ 内容生产是档 A 欠账**（只有你能定）~~ 🔴 **09-24 04:4x 本条整条作废（旧稿原文附后，一字未删）**：**12 条文案已在 09-23 18:4x 回收并按 §7 判决放行主体** ⇒ 内容生产这件事**不再卡在你手上**，本项已从 `plan/05` 档 A 出账。🔴 **A2.0 的欠账口径随之改写 = 「语料已到手，缺落库工装」**：① 规格文件 §7「落库前必改清单」6 条落完；② 新文件 `document/sql/upgrade-cms-help.sql`（只有 INSERT、零 DDL）；③ `MallMysqlContainer:29`／`AdminItMiddleware:53`／`SearchItMiddleware:46`／`ContainerSmokeIT:105` **四份**独立清单各点名一行（🔴 旧稿写「三处」已被 §7 现证推翻）；④ admin 侧 `CmsHelpController`/`CmsHelpService`（现零）+ 后台页；⑤ 切块 + embed + upsert。｜旧稿：3. **FAQ 内容生产是档 A 欠账**（只有你能定）：`cms_help` 表和字段都能用，但**政策/售后文案谁来写、写几条**不是代码问题 —— 已登记 §5 档 A。后台 CRUD + seed 数据**属"只缺我方实现"**，排进 A2.0，不占你的口径。
