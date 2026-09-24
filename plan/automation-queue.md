@@ -407,6 +407,12 @@ next_run_hint__b23_second_half_ARCHIVED_0924_061x: 🔴 **下一批 = 批23 剩�
 plan3_entry: false   # 🔴 2026-09-22 12:09 用户拍板：取消自动进入 plan3，改为 Q9/Q10/门禁完成后人工排期（改前实测四个硬条件一条都不满足：Q9/Q10 未勾、门禁作业 aabbb1a6 关着 ⇒ plan-archive/designs/REVIEW-ai-plan-v3-gate.md 不存在）。要恢复自动衔接就把本行改回 auto-after-gate，见铁律 17
 runtime_mode: cloud-middleware-plus-ssh-tunnel   # 🔴 2026-09-24 18:5x E5 落地（新会话先读这条，否则会照旧去 docker start 本机中间件）：6 件中间件常驻云机、本机只跑 JVM，访问走 ~/.ssh/config 的 mallcloud 七条 LocalForward ⇒ 仓库 22 处 localhost 未改一行。开工第一条命令 `ssh -fN mallcloud`，复证 `curl -s localhost:9200` + `ssh mallcloud docker ps`（六件 healthy）。三条硬约束：① 隧道与本机 mall-* 容器抢端口（3307/6380/5673/8848/9848/9200/27017），要起本机那套必须先停隧道；② IT 仍用本机 Docker，⛔ 不许改连云库；③ 出向预算 15 GB（入向免费、出向收费，禁 docker save 回传）。详见 AGENTS.md §3.9、docs/operations/cloud-middleware.md、logs/2026-09-24-环境线E5-*.md。MinIO 仍在本机。
 runtime_data_parity: dev-db-synced-2026-09-24-18-5x   # 云机库=dev 库（12 关键表行数全等、tables=79、脏值 sku98=-24/sku102=-8 完好）；Nacos 六份 dataId 逐字节一致；ES 索引 pms=110 docs 且中文检索 keyword=手机 命中 total=5 ⇒ 搜索类判据可跑。⚠️ 一条独立发现：pms_member_price 云机 80 / 本机 77 ⇒ 本机 dev 库被删过 3 行，与搬运无关，待查。
+middleware_set: cloud-7-local-minio   # 🔴 云机常驻**七件**（mysql/redis/rabbitmq/nacos/es/mongo **+ zipkin**，2026-09-24 20:1x 加）+ 本机一枚 MinIO。
+#   用户 09-24 20:4x~20:5x 明令「**不要关闭他们**」⇒ 这七件是**常驻基础设施**，收口时**不再执行 `docker stop`**（区别于 09-24 之前"容器用完即停"的旧口径），
+#   要停只有两种理由：改 compose 参数（`compose up -d` recreate，本轮端口收窄就是这么做的）或用户明说。
+baseline_gate: 117   # ✅ 09-24 18:3x 实跑 `mvn -o test` BUILD SUCCESS / 18.432 s = common 32 + admin 22 + search 13 + portal 44 + gateway 6（沿革 99→106 批21、106→117 批25）；`AGENTS.md` §5/§6 与 `plan/README` §3 已同步为 117
+baseline_it_combined: 88   # ✅ 09-24 18:59~19:12 三模块合跑 BUILD SUCCESS / 12:59 min / F=E=0 = admin 14 + search 2 + portal 72；两法交叉（reactor 汇总 与 surefire 逐类求和都 88）。🔴 命令必带 §5 的限内存 argLine，且 ⛔ 23:50~23:59 不跑（`T-50`）
+e6_gate: THREE-PRECONDITIONS-UNCLOSED   # 「应用 JVM 要不要搬上云机」= `plan/07` 批次 **E6**，用户 09-24 20:4x~20:5x 定死三道前置，齐了才谈：① **完全测试**（E5 剩的两格：真下单链路端到端 + 「本机到底释放多少」同条件前后对照）② **确认云机还有余量**（现测 available 3316 MiB、六件 used 4205，见 `docs/operations/cloud-middleware.md` §11/§13）③ **本机空载 `avail` 三档阈值**（`plan/07` §4.4：≥5 GiB 裁掉 E6／4~5 只搬 gateway／<4 先查谁占着）。⇒ 三条**都没交**，E6 不许开工、也不许重开选型讨论
 plan3_source: plan/04-AI能力与RAG.md（原总纲第三部分/M4 门禁与红线、§6.5 RAG 定稿；2026-09-23 21:1x 拆分，原稿在 plan-archive/support/）
 plan3_queue: （未创建）门禁作业从没产出过这个文件 ⇒ 切入 plan3 的唯一开关就是上面的 `plan3_entry`，由人工翻；🔴 2026-09-23 21:1x 核对该键时发现它指向一个不存在的文件（**在本次重组之前就已如此**），别再去找它
 ```
