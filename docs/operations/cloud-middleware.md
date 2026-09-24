@@ -142,6 +142,24 @@ docker exec mall-nacos curl -s localhost:8848/nacos/v1/console/health/readiness
 python -c "import socket;[print(p,socket.connect_ex(('127.0.0.1',p))) for p in (3307,6380,5673,8848,9848,9200,27017,9411)]"
 ```
 
+### 5.2 只跑一条命令时，**别**让 ssh 再顺手起一遍隧道（09-24 23:0x 现证）
+
+`~/.ssh/config` 里那八条 `LocalForward` 对**每一条** `ssh mallcloud <cmd>` 都会先试着绑一遍口。隧道已在跑时，八行 `bind [127.0.0.1]:3307: Address already in use` 会**混进读数里**（本轮把它当"查询失败"排了两次才认出是噪声）。加一条就好：
+
+```bash
+ssh -o ClearAllForwardings=yes mallcloud 'sudo docker exec -i mall-mysql sh -c ...'
+```
+
+配套的取云机库读数姿势（口令**不进命令行、不出本机、不进对话**）：SQL 走 **stdin**，口令只在容器内展开——
+
+```bash
+echo "select count(*) from mall.pms_es_sync_fail_log" | \
+  ssh -o ClearAllForwardings=yes mallcloud \
+  'sudo docker exec -i mall-mysql sh -c '\''exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -B --default-character-set=utf8mb4'\'''
+```
+
+⚠️ 三个都会假绿/假故障的写法本轮全踩过一遍：① 把 SQL 拼进 `-e "..."` 再套两层引号 ⇒ 口令被吃掉，回 `ERROR 1045 (using password: NO/YES)`；② 在工装里加 `2>/dev/null` ⇒ 报错被吞成"空读数"，看着像"没有行"（同 §11 那条本机十一次自纠里的同族坑）；③ 判"表里 0 行"时必须**同一条通道先跑一句 `select 'ok-1'`** 拿阳性对照，否则"工具坏了"和"真的没数据"分不开。
+
 ## 6. 判据：证明 `mem_limit` 与内部参数**真的进了容器**（只读一次不算判据）
 
 | 回读 | 期望 | 不达标说明 |

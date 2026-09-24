@@ -249,3 +249,5 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 | 口令 | 种子后台账号 `admin` 的口令实测是 `macro123`；错的口令回 **HTTP 200 + code:500**（`校验不通过` 一族），不是 401 | 循环试多个口令时**最后一次响应会覆盖前一次的输出文件** ⇒ 拿 token 的那次要单独落盘（本轮就因此二次登录才拿到） |
 
 ⚠️ 参数校验类失败的 body 码是 **404** 而不是 400：`CommonResult.validateFailed(...)`（例：`MinioController.java:58` 的「只允许上传图片」实测回 `http=200 code=404`）。读判据时 **http 码与 body code 都要读**，也别把 body 404 误读成「接口不存在」。
+
+🔴 **2026-09-24 23:03 复证：上表那行「`macro123` 与库里的 BCrypt 不匹配」已经不成立，别照着它去改口令。** 现证 `POST http://localhost:8080/admin/login`（**直连，不经网关**）发 JSON `{"username":"admin","password":"macro123"}` ⇒ `http=200 code=200 操作成功` + `data.token` 183 字符。19:4x 那次的读数没写它打的哪个口，而这行的命令模板是 `:8201/mall-admin/admin/login`（经网关）；本轮是**直连 :8080** ⇒ 两个观测点不同形，**是"可能不同因"而不是已证**（没去复现网关那条，也没反推谁错）。留下可复用的判据形状只有一条：**form = 415 / JSON = 200 进业务**，形状错与凭据错分得开。

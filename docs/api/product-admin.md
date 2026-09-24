@@ -88,3 +88,24 @@
 - 🔴 **旁账不许带倒主链路**：`queue_full` 那条的写入发生在**业务线程**上（拒绝回调就跑在调用方线程），所以整个落账包在 `try/catch` 里 —— 表没建、库挂了，最差退化成本批之前的"只告警"。
 - **为什么不做成定时自动重放**：丢刷新的两个触发条件（重启、一次改上千商品）都是**事件**而不是**周期**，自动重放只会引入一条没人看的定时链路；判据与代价记 D54 代价段。
 - **判据与变异**：`ProductIndexSyncServiceTest` 批24 新增 7 条 + `EsSyncFailLogIT` 5 条（真表：列名↔字段、累加语义、销账范围、去重取数、守卫）。变异 **M-C**（摘 mapper XML `bumpPending` 的 `AND status='PENDING'`）⇒ IT 一条红；**M-D**（`executor.execute` 改回 `submit`）⇒ 单测两条红（拒绝回调拿不到商品 id）。取证 `logs/2026-09-24-批24-ES同步失败账与重放.md`。
+
+### 7.1 ✅ 真服务端到端（2026-09-24 23:0x）
+
+批24 那五条 IT 是 `MockMvc` + Testcontainers 真表 ⇒ **表是真的，但 search 那一跳不是真进程间的 HTTP**；这一格补的就是那一跳，外加端点走真 socket、真 `X-Mall-Internal-Token`。
+
+**形态：不停任何人的服务。** 本机那四枚（gateway :8201 / portal :8085 / admin :8080 / search :8081）是并发会话在跑的，停不得 ⇒ 改为**另起一枚 admin**：`--server.port=18080 --spring.cloud.nacos.discovery.enabled=false`。这一枚解析不到 `mall-search`，同步**必然**失败；已在跑的 :8080 那枚可达，充当"故障恢复之后"的重放方。目标商品 `id=27`（SQL 现证：0 条会员价、4 条 sku、上架未删）；触发用 `POST /product/update/recommendStatus` 而**不是** `/product/update/{id}` —— 后者是先删后插语义，最小 payload 会静默删掉兄弟行。
+
+| 步骤 | 一手读数 |
+|---|---|
+| 阴性对照：:8080 置 `recommendStatus=0`（search 可达） | `http=200 code=200 data=1`；DB `recommand_status=0`；ES `pms/_doc/27.recommandStatus=0`；**失败账 0 行** ⇒ 成功路径不落账（这条不跑，"落账"就恒真是噪声） |
+| 落账：:18080 置回 1（search 不可达） | 业务写照样提交（DB=1）、**ES 停在 0** = 真偏差；30 s 后 `PENDING=1`：`product_id=27 reason=give_up action=index attempts=4`，`last_error=ServiceUnavailable: [503] during [POST] to [http://mall-search/internal/esProduct/create/27]` |
+| 读账：`GET .../failures?status=PENDING` | `http=200` + 1 行（凭据是 Nacos `mall-admin-dev.yaml` 的 `mall.internal.token`，64 字符，不进仓库不进对话） |
+| 重放：`POST :8080/.../replay?limit=20` | 返回 `{pendingProducts:1, enqueued:1, stillPending:1}` ⇒ 🔴 **`stillPending` 是入队那一刻的读数，实测确认不是终态**；8 s 后 `PENDING=0 / RESOLVED=1`、`replay_time=23:05:07`、**ES 回到 1 = 与 DB 一致** |
+| 🔴 变异：在**不可达**那枚上 replay | 行仍 `PENDING`、`attempts` 4→**8**、不新增行 ⇒ 证明 replay 真去打了 search，不是"盖章已解决" |
+| 同一条欠账再失败一次 | `attempts` 8→**12**，仍然**只有一条**行 ⇒ `bumpPending` 的先 UPDATE 再 INSERT 在真表上成立 |
+
+两条纸面没有、本轮才有的运维口径：
+1. 🔴 **重放必须挑「search 可达」的那枚实例调**。账在共享库里，但执行的是**被调实例自己的**线程池与自己的服务发现 —— 在解析不到 search 的实例上 replay，只会把 `attempts` 越滚越大（实测 4→8），且响应码照样 200。
+2. **API 参数名 `recommendStatus` 与 DB 列名 `recommand_status` 不同形**：拼成列名得到 `http=400` + Spring 默认错误体（不是 `CommonResult`），别读成"鉴权失败"。
+
+留下的账面：云机 `pms_es_sync_fail_log` 有 **2 条 `RESOLVED`**（都是商品 27，`attempts` 4 与 12）⇒ 按设计**行不删**，那是"什么时候欠过、欠几次"的历史；`PENDING=0`。商品 27 的 DB 与 ES 都已回到开工值（`recommand_status=1`、`price=2699.00`、`pms.price` 全程未动）。
