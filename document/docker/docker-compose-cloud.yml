@@ -157,7 +157,7 @@ services:
     mem_limit: 2048m
     environment:
       discovery.type: single-node
-      xpack.security.enabled: "false"   # 同上：无公网入口 + 隧道；开鉴权属 T-15
+      xpack.security.enabled: "false"   # 同上：无公网入口 + 隧道；开鉴权属 T-51（不是 T-13/T-15，那是另外两件事）
       ES_JAVA_OPTS: -Xms768m -Xmx768m
       TZ: Asia/Shanghai
     ports:
