@@ -1,0 +1,201 @@
+# mall-dev 云机中间件宿主编排（6 件，目标机 4 vCPU / 8 GiB）
+#
+# 🔴 这份**不是** `docker-compose-env.yml` 的副本：那条文件是「本机 16GB + Docker Desktop / VM 7.65 GiB」口径，
+#    这份是「云机 8 GiB 常驻中间件」口径。差别全在两处：
+#    ① 每件都带 `mem_limit` **且**带自己的内存参数（只写 limit 不写参数 = 服务仍按整台 8 G 算缓存，见下）；
+#    ② 凭据一律 `${VAR:?必须显式注入}`（**无默认值**）⇒ 忘了设就直接拒绝启动，不给"仓库里带弱口令"的机会。
+#
+# 🔴 为什么必须成对写：2026-09-24 本机实测两条公式（`plan/07` §1.2）——
+#    mongo 的 WiredTiger 缓存 = (VM−1)×0.5、RabbitMQ 高水位 = 0.4×VM。
+#    8 GiB 机器上它俩会自算出 3.5 G + 3.2 G，**光这两件就想吃光整台机器**，而空载 RSS 只有 200 MiB 量级。
+#
+# 用法与前置见 `docs/operations/cloud-middleware.md`（目录布局、ES 镜像怎么传、起停顺序、SSH 隧道、数据迁移）。
+# 内存底账：六件 limit 合计 4.77 G + OS/Docker ≈1.0 G = **5.8 G / 8 GiB**，余 2.2 G 缓冲。
+#
+# 🔴 端口写的是**本机宿主口径**（3307/6380/5673/…）而不是中间件默认端口 ——
+#    这样本机的 SSH 隧道做一对一转发即可，`config/` 与 `application*.yml` 里那 22 处 `localhost:<port>` 一个都不用改。
+name: mall-cloud
+
+x-log-limits: &log-limits            # 🔴 40 GiB 盘最常见的死法：容器 json 日志不限大小
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: mall-mysql
+    restart: unless-stopped
+    mem_limit: 1024m
+    # 默认 innodb_buffer_pool_size=128M 是"能用"，显式给 512M 是"好用"；两者都远小于 limit ⇒ 不会互踩
+    command: >-
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
+      --innodb-buffer-pool-size=512M
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set it in /opt/mall/.env, never commit it}
+      MYSQL_DATABASE: mall
+      TZ: Asia/Shanghai
+    ports:
+      - "3307:3306"          # 本机口径：mall-dev 的 jdbc 串写的是 3307
+    volumes:
+      # 🔴 这 5 份只在**空数据卷首启**执行一次。已有数据的卷 recreate ⇒ 不跑，也不会清空
+      - ${MALL_SQL_DIR:-../sql}/mall.sql:/docker-entrypoint-initdb.d/mall.sql:ro
+      - ${MALL_SQL_DIR:-../sql}/upgrade-comment.sql:/docker-entrypoint-initdb.d/upgrade-comment.sql:ro
+      - ${MALL_SQL_DIR:-../sql}/upgrade-payment.sql:/docker-entrypoint-initdb.d/upgrade-payment.sql:ro
+      - ${MALL_SQL_DIR:-../sql}/upgrade-return-tracking.sql:/docker-entrypoint-initdb.d/upgrade-return-tracking.sql:ro
+      - ${MALL_SQL_DIR:-../sql}/upgrade-seckill.sql:/docker-entrypoint-initdb.d/upgrade-seckill.sql:ro
+      # 🔴 第六份：批24 的 `pms_es_sync_fail_log`（`6cc8ad8`）没进任何 initdb 清单 ⇒ 空库首启只得 78 张表，
+      #    而 IT 夹具与判据口径是 **79**（`docs/testing.md:181`）。本机 env.yml 同样缺，已一并补上。
+      #    容器内按文件名字母序执行，所以它排在 upgrade-comment 之后、upgrade_payment 之前，无需调整本清单顺序。
+      - ${MALL_SQL_DIR:-../sql}/upgrade-es-sync-fail.sql:/docker-entrypoint-initdb.d/upgrade-es-sync-fail.sql:ro
+      # 文件名前缀 zz- 是**必须的**：这份是 UPDATE（join pms_product 补秒杀价/限购），
+      # 而 initdb 按**文件名字母序**执行 ⇒ 若叫 seed-... 会排在所有 upgrade- 之前，建表都还没完成。
+      - ${MALL_SQL_DIR:-../sql}/seed-seckill-relation.sql:/docker-entrypoint-initdb.d/zz-seed-seckill-relation.sql:ro
+      - mysql-data:/var/lib/mysql          # 🔴 不挂这个卷 ⇒ 数据在容器可写层，compose rm 一次就全清
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    logging: *log-limits
+
+  redis:
+    image: redis:7
+    container_name: mall-redis
+    restart: unless-stopped
+    mem_limit: 384m
+    # allkeys-lru：本机口径没配过期策略，云上内存只有 256 M ⇒ 不给它淘汰路径就会 OOM
+    command: redis-server --appendonly yes --maxmemory 200mb --maxmemory-policy allkeys-lru
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      - "6380:6379"          # 本机 6379 常被别的项目占，mall-dev 用 6380（runbook §0）
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    logging: *log-limits
+
+  rabbitmq:
+    image: rabbitmq:3.9.11-management
+    container_name: mall-rabbitmq
+    restart: unless-stopped
+    mem_limit: 1024m
+    environment:
+      TZ: Asia/Shanghai
+      # 🔴 2026-09-24 17:0x 云机实测：`RABBITMQ_VM_MEMORY_HIGH_WATERMARK` 这个环境变量在 3.9.11 上**直接被拒绝**
+      #    （`error: RABBITMQ_VM_MEMORY_HIGH_WATERMARK is set but deprecated` ⇒ ExitCode=1 崩溃重启循环）。
+      #    绝对水位必须走配置文件，见下面挂载的 conf/rabbitmq.conf（`vm_memory_high_watermark.absolute = 500MB`）。
+      # user/vhost 只在首次建库时生效；云上从零起，所以这三个键**必须给全**（本机那套是手工建的，见 env.yml:63）
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?set it}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?set it}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST:-/mall}   # vhost 不是凭据，给默认值
+    volumes:
+      - ./conf/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - rabbitmq-data:/var/lib/rabbitmq    # 无此卷 ⇒ recreate 后 mall 用户与 /mall vhost 消失
+    ports:
+      - "5673:5672"          # 本机 5672 被原生 RabbitMQ(erl) 占着 ⇒ 宿主口径是 5673
+      - "15673:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+    logging: *log-limits
+
+  nacos:
+    image: nacos/nacos-server:v3.0.3
+    container_name: mall-nacos
+    restart: unless-stopped
+    mem_limit: 1152m          # 本机空载实测 RSS 759 MiB（堆 512m 之外的部分是堆外）⇒ 896 只留 137 M，2026-09-24 拉到 1152
+    environment:
+      MODE: standalone
+      PREFER_HOST_MODE: ip
+      # ⚠️ 关闭鉴权是刻意的开发口径。**前提是这台机没有公网入口 + 走 SSH 隧道**；
+      #    要开鉴权属 `T-15`（已移交运维），不在 E5 范围。
+      NACOS_AUTH_ENABLE: "false"
+      # 🔴 2026-09-24 17:0x 云机实测：v3.0.3 的镜像启动脚本**即使 auth 关闭也强制要求这个键**，
+      #    否则 `env NACOS_AUTH_TOKEN must be set with Base64 String.` ⇒ ExitCode=255 崩溃重启循环。
+      #    关闭鉴权时它不参与校验，但缺了就起不来 ⇒ 值放 .env（Base64），**不写进本文件、不回显**。
+      NACOS_AUTH_TOKEN: ${NACOS_AUTH_TOKEN:?set a Base64 string in .env}
+      # 🔴 链式要求（17:2x 现证）：补了 TOKEN 它接着报 `env NACOS_AUTH_IDENTITY_KEY must be set.` ⇒ 两把都要给
+      NACOS_AUTH_IDENTITY_KEY: ${NACOS_AUTH_IDENTITY_KEY:?set it in .env}
+      NACOS_AUTH_IDENTITY_VALUE: ${NACOS_AUTH_IDENTITY_VALUE:?set it in .env}
+      JVM_XMS: 256m
+      JVM_XMX: 512m
+      TZ: Asia/Shanghai
+    ports:
+      - "8848:8848"
+      - "9848:9848"          # 🔴 gRPC：客户端 2.x 必用。漏了它/漏了隧道这条 ⇒ 症状是「拉取配置超时」而不是报错
+      - "8850:8080"
+    volumes:
+      - nacos-data:/home/nacos/data          # 六个 dataId 的落点；空卷首启会自建目录结构
+    healthcheck:
+      # 🔴 2026-09-24 17:52 云机实测：v3.0.3 上 `/nacos/v1/console/health/readiness` 返回 **410 Gone**
+      #    ⇒ 沿用 env.yml 的老路径会让一个"已经 started successfully"的 nacos 永远显示 unhealthy（假阴性）。
+      #    实测 200 的是下面这个（`/nacos/` 与 `/nacos/index.html` 也是 200）。
+      test: ["CMD", "curl", "-f", "http://localhost:8848/nacos/v1/ns/operator/metrics"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+    logging: *log-limits
+
+  elasticsearch:
+    image: mall-es-ik:8.12.0   # 🔴 自建镜像（8.12.0 + IK），Hub 拉不到 ⇒ 必须 docker save/load 传上来
+    container_name: mall-es
+    restart: unless-stopped
+    # 🔴 1.5 G 是**纸面值，实测被打穿**：2026-09-24 17:0x 云机空载 `memory.current=1215328256` = 1.215 GiB
+    #    ⇒ 只剩 320 MB 就给索引增长，一次 importAll + 段合并就会撞 cgroup。提到 1792 M（堆仍 768m）。
+    mem_limit: 2048m
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"   # 同上：无公网入口 + 隧道；开鉴权属 T-15
+      ES_JAVA_OPTS: -Xms768m -Xmx768m
+      TZ: Asia/Shanghai
+    ports:
+      - "9200:9200"
+    # 🔴 原本这份没配 healthcheck ⇒ `docker ps` 只显示 "Up"，判"ES 到没起"只能靠容器内 curl（17:5x 踩过：
+    #    另一件容器的端口在 `ss` 上是 docker-proxy 在听，看着像起了其实没起）。补一条最廉价的绿色检查。
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health >/dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+      start_period: 40s
+    volumes:
+      - es-data:/usr/share/elasticsearch/data   # 索引可由 importAll 重建，但重建要 20 分钟级，别裸奔
+    logging: *log-limits
+
+  mongo:
+    image: mongo:4
+    container_name: mall-mongo
+    restart: unless-stopped
+    mem_limit: 768m
+    # 🔴 不写这条 ⇒ WiredTiger 缓存自算成 (8−1)×0.5 = 3.5 G，直接超机器上限（本机实测 3406 MiB）
+    command: --wiredTigerCacheSizeGB 0.25
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongo", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+    logging: *log-limits
+
+  # ⛔ MinIO **故意不在这里**：`config/` 里 prod 口径本来就是 OSS（endpoint: oss-cn-shenzhen.aliyuncs.com +
+  #    回调 :8201/mall-admin/aliyun/oss/callback），MinIO 只是本机没有 OSS 时的替身 ⇒ 它继续跑在本机（实测 RSS 225 MiB）。
+
+# 命名卷（compose _down_ 不删；`docker compose down -v` 才会删）
+volumes:
+  mysql-data:
+  rabbitmq-data:
+  nacos-data:
+  es-data:
+  mongo-data:

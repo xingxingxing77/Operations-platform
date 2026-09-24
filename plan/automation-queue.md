@@ -405,6 +405,8 @@ next_run_hint__b23_second_half_ARCHIVED_0924_061x: 🔴 **下一批 = 批23 剩�
 # === 第三份计划入口（2026-09-20 15:36 用户指示：两份计划完成并验收后自动开启）===
 # auto-after-gate = 收口门禁判「可开工」即自动切入 plan3；true = 无条件立即放行；false = 按住不动
 plan3_entry: false   # 🔴 2026-09-22 12:09 用户拍板：取消自动进入 plan3，改为 Q9/Q10/门禁完成后人工排期（改前实测四个硬条件一条都不满足：Q9/Q10 未勾、门禁作业 aabbb1a6 关着 ⇒ plan-archive/designs/REVIEW-ai-plan-v3-gate.md 不存在）。要恢复自动衔接就把本行改回 auto-after-gate，见铁律 17
+runtime_mode: cloud-middleware-plus-ssh-tunnel   # 🔴 2026-09-24 18:5x E5 落地（新会话先读这条，否则会照旧去 docker start 本机中间件）：6 件中间件常驻云机、本机只跑 JVM，访问走 ~/.ssh/config 的 mallcloud 七条 LocalForward ⇒ 仓库 22 处 localhost 未改一行。开工第一条命令 `ssh -fN mallcloud`，复证 `curl -s localhost:9200` + `ssh mallcloud docker ps`（六件 healthy）。三条硬约束：① 隧道与本机 mall-* 容器抢端口（3307/6380/5673/8848/9848/9200/27017），要起本机那套必须先停隧道；② IT 仍用本机 Docker，⛔ 不许改连云库；③ 出向预算 15 GB（入向免费、出向收费，禁 docker save 回传）。详见 AGENTS.md §3.9、docs/operations/cloud-middleware.md、logs/2026-09-24-环境线E5-*.md。MinIO 仍在本机。
+runtime_data_parity: dev-db-synced-2026-09-24-18-5x   # 云机库=dev 库（12 关键表行数全等、tables=79、脏值 sku98=-24/sku102=-8 完好）；Nacos 六份 dataId 逐字节一致；ES 索引 pms=110 docs 且中文检索 keyword=手机 命中 total=5 ⇒ 搜索类判据可跑。⚠️ 一条独立发现：pms_member_price 云机 80 / 本机 77 ⇒ 本机 dev 库被删过 3 行，与搬运无关，待查。
 plan3_source: plan/04-AI能力与RAG.md（原总纲第三部分/M4 门禁与红线、§6.5 RAG 定稿；2026-09-23 21:1x 拆分，原稿在 plan-archive/support/）
 plan3_queue: （未创建）门禁作业从没产出过这个文件 ⇒ 切入 plan3 的唯一开关就是上面的 `plan3_entry`，由人工翻；🔴 2026-09-23 21:1x 核对该键时发现它指向一个不存在的文件（**在本次重组之前就已如此**），别再去找它
 ```

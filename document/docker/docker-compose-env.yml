@@ -12,14 +12,23 @@
 #
 # 口令：一律走 `${VAR:-默认值}` —— 默认值是**本机 dev 的一次性口令**（runbook §1 已公开记录），
 #      换环境时用环境变量覆盖，不要改这个文件。
+# 🔴 2026-09-24 18:5x 起默认形态已切到「云机中间件 + 本机 SSH 隧道」（见 `AGENTS.md` §3.9）。
+#    本文件只在"确实要在本机起这套旧容器"时用；那时必须先停隧道，否则 3307/6380/5673/8848/9848/9200/27017
+#    全与隧道抢端口。下面七段 mem_limit 按本机 VM 上限 7.65 GiB 折算，合计 5.12 GiB。
+#    ⚠️ 本批只改文件：**未 recreate ⇒ 运行态不生效**（判据与回退见 plan/07 §4、logs/2026-09-24-环境线E5-*.md §7）。
 name: mall-dev
 
 services:
   mysql:
     image: mysql:8.0
     container_name: mall-mysql
+    mem_limit: 768m
     restart: unless-stopped
-    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    # 显式给 buffer pool（默认 128M 是"猜"）；与 mem_limit 留足余量 ⇒ 不互踩
+    command: >-
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
+      --innodb-buffer-pool-size=512M
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-1234}
       MYSQL_DATABASE: mall
@@ -33,6 +42,10 @@ services:
       - ../sql/upgrade-payment.sql:/docker-entrypoint-initdb.d/upgrade-payment.sql:ro
       - ../sql/upgrade-return-tracking.sql:/docker-entrypoint-initdb.d/upgrade-return-tracking.sql:ro
       - ../sql/upgrade-seckill.sql:/docker-entrypoint-initdb.d/upgrade-seckill.sql:ro
+      # 🔴 2026-09-24 17:2x 云机现证出来的缺口：批24 的 `upgrade-es-sync-fail.sql`（提交 `6cc8ad8`）一直没进这份清单
+      #    ⇒ 任何"删卷重建 mysql"都会得到 78 张表的库，而 IT 夹具与判据口径是 **79**（`docs/testing.md:181`）。
+      #    容器内按文件名**字母序**执行，这份会排在 upgrade-comment 之后 ⇒ 无需调整下面的顺序。
+      - ../sql/upgrade-es-sync-fail.sql:/docker-entrypoint-initdb.d/upgrade-es-sync-fail.sql:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p${MYSQL_ROOT_PASSWORD:-1234}"]
       interval: 10s
@@ -42,8 +55,9 @@ services:
   redis:
     image: redis:7
     container_name: mall-redis
+    mem_limit: 256m
     restart: unless-stopped
-    command: redis-server --appendonly yes
+    command: redis-server --appendonly yes --maxmemory 200mb --maxmemory-policy allkeys-lru
     environment:
       TZ: Asia/Shanghai
     ports:
@@ -57,6 +71,9 @@ services:
   rabbitmq:
     image: rabbitmq:3.9.11-management
     container_name: mall-rabbitmq
+    mem_limit: 768m
+    volumes:
+      - ./conf/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro   # 🔴 高水位不能用 env（3.9.11 拒绝）
     restart: unless-stopped
     environment:
       TZ: Asia/Shanghai
@@ -77,6 +94,7 @@ services:
   nacos:
     image: nacos/nacos-server:v3.0.3
     container_name: mall-nacos
+    mem_limit: 896m   # 空载实测 RSS 759 MiB（堆 512m 之外是堆外）
     restart: unless-stopped
     environment:
       MODE: standalone
@@ -98,6 +116,7 @@ services:
   elasticsearch:
     image: mall-es-ik:8.12.0   # 🔴 本地自建镜像（ES 8.12.0 + IK 分词器），Docker Hub 拉不到；
     container_name: mall-es       #    新机器要基于 elasticsearch:8.12.0 装 IK 后 build，否则建索引会 400
+    mem_limit: 1536m  # 实测 anon 1.2 GiB 为主（file 仅 23 MiB）⇒ 不是 page cache 虚高
     restart: unless-stopped
     environment:
       discovery.type: single-node
@@ -110,6 +129,9 @@ services:
   mongo:
     image: mongo:4
     container_name: mall-mongo
+    mem_limit: 640m
+    # 🔴 不写这条 ⇒ WiredTiger 自算 (VM−1)×0.5 = 3.33 GiB（本机 7.65 G VM 上实测 3406 MiB）
+    command: --wiredTigerCacheSizeGB 0.25
     restart: unless-stopped
     environment:
       TZ: Asia/Shanghai
@@ -119,6 +141,7 @@ services:
   minio:
     image: minio/minio:RELEASE.2025-03-12T18-04-18Z
     container_name: mall-minio
+    mem_limit: 384m
     restart: unless-stopped
     command: server /data --console-address ":9001"
     environment:

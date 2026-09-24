@@ -42,6 +42,31 @@
 - 端口/容器/口令的现状**看 `docs/operations/runbook.md`**（宿主端口与项目冲突、milk-tea 抢端口、原生 RabbitMQ 占 5672 等都在那），本文件不复制数字以免漂移。真实口令只在 Nacos / 环境变量 ⇒ **绝不写进文件、对话或提交信息**；仓库里出现的是 `CHANGE_ME` / `${SA_TOKEN_JWT_SECRET}` 这类无默认值占位，**别"好心补默认值"**（缺配置起不来是刻意的 fail-loud）。
 - Docker Desktop 在 **`E:\Docker`**（不在 C 盘）。
 
+## 3.9 🔴 运行时形态（2026-09-24 18:5x 起：E 线 E0~E5 已落地）
+
+**中间件不再跑在本机。** 6 件（mysql / redis / rabbitmq / nacos / elasticsearch / mongo）常驻一台云机，
+本机只跑 JVM、前端和按需起的 Docker；访问方式是**一条 SSH 隧道**——
+`~/.ssh/config` 里的 `mallcloud` 用七条 `LocalForward` 按**宿主端口同号**转发，
+所以 `config/` 与 `application*.yml` 里那 22 处 `localhost:<port>` **一行都没有改**。
+MinIO 仍留在本机（prod 口径本来就是 OSS，MinIO 只是本机替身）。
+
+- **开工第一条命令**：`ssh -fN mallcloud`（幂等；报 `Address already in use` 就说明隧道已经在跑，别重复起）。
+  复证两条：`curl -s localhost:9200` 要回 JSON（`version.number = 8.12.0`）、`ssh mallcloud docker ps` 要见六件 `(healthy)`。
+- 🔴 **隧道与本机旧中间件容器互斥**：本机 `docker start mall-mysql` 会因 **3307 已被 ssh 占着** 起不来
+  （18:4x 做数据对账时就是「先停隧道 → 起本机 mysql → 用完停掉 → 复原隧道」）。
+  确实要用本机那套旧容器，必须先杀隧道：**用 `tasklist /fi "IMAGENAME eq ssh.exe"` 拿真 pid**
+  ——⚠️ `netstat` 报的 pid 可能是已死父进程的失效归属，按它杀会杀错或杀不掉（本会话栽过一次，误杀了正在服务的隧道）。
+- 🔴 **本机 `mall-*` 那套旧容器的数据不再更新**，一切判据以**云机库**为准（云机库已与 dev 库逐表对齐，见下）。
+- **IT 仍必须用本机 Docker**（Testcontainers 在「跑测试那台机器」上自起容器），`mvn -o test` 门禁零服务不受影响；
+  ⛔ 不许把 IT 改去连云机库（`docs/testing.md:143`：共享 MySQL 做并发判据会互相污染）。
+- **别在云机上出性能/并发/P99 读数**（u1 是共享算力池，有抖动）。
+- 🔴 **出向流量预算 15 GB**：`入向免费、出向收费` ⇒ 往云机灌（镜像、SQL、代码、apt 装包）随便做；
+  从云机取必须先压缩或在云机侧筛完只回读数；**⛔ 禁止 `docker save` 云机镜像回本机**（一趟 2.12 GB = 预算 14%）。
+  计量口径：`ssh mallcloud cat /sys/class/net/eth0/statistics/tx_bytes`（字节数，除以 1048576 得 MB）。
+  隧道侧已开 `Compression yes`：实测单次 API 请求出向从 29,730 字节降到 1,599 字节（**18.6 倍**）。
+- 细节、判据与踩坑：`docs/operations/cloud-middleware.md`；本轮一手读数：`logs/2026-09-24-环境线E5-云机中间件宿主跑通与本机内存回收.md`；
+  计划与批次沿革：`plan/07-环境线-中间件宿主外置与本机内存回收.md`。
+
 ## 4. Agent 上下文预算（这条最容易栽）
 
 - **一次只做一批**。队列文件 1000+ 行、500KB 量级：只读**状态头**（`grep -n "^mode:\|^cursor:\|^last_run:\|^last_result:\|^next_run_hint:" plan/automation-queue.md` 拿到行号，读那 ~130 行）+ `plan/08-任务卡.md` 里对应那一张卡 + `plan/0X` 相关那一份分计划。**不要 `cat` 全文。**
@@ -52,7 +77,7 @@
 ## 5. 命令模板（照抄，别自己发明）
 
 ```bash
-# 默认门禁（不含 @Tag("integration") 的 IT；基线 106 条全绿 = common 32 + admin 11 + search 13 + portal 44 + gateway 6，09-24 08:28 实跑 14.375 s）
+# 默认门禁（不含 @Tag("integration") 的 IT；基线 117 条全绿 = common 32 + admin 22 + search 13 + portal 44 + gateway 6，09-24 18:3x 实跑 BUILD SUCCESS / 18.432 s（沿革：99→106 批21、106→117 批25 把 admin 11→22；取证 `logs/2026-09-24-环境线E5-云机中间件宿主跑通与本机内存回收.md`））
 mvn -o test
 
 # IT：单类（把 -Dtest= 换成类名）
@@ -60,7 +85,7 @@ mvn -o -pl mall-portal test "-Dtest=PaymentCallbackIT" "-Dtest.excludedGroups=" 
   "-Dsurefire.failIfNoSpecifiedTests=false" \
   "-DargLine=-Xmx1024m -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m -Xss512k -XX:+UseSerialGC -Dspring.test.context.cache.maxSize=1 -Dfile.encoding=UTF-8"
 
-# IT 合跑（三模块，基线 83 = admin 9 + search 2 + portal 72；09-24 12:11 实跑 BUILD SUCCESS / 09:21 min / F=E=0）—— 上面的 argLine 必须带
+# IT 合跑（三模块，基线 88 = admin 14 + search 2 + portal 72；09-24 18:59~19:12 实跑 BUILD SUCCESS / 12:59 min / F=E=0，两法交叉：reactor 汇总与 surefire 逐类求和都是 88）—— 上面的 argLine 必须带
 #   🔴 别在 23:50~23:59 之间跑合跑：`SeckillConcurrencyIT.windowGate` 拿固定时刻 23:50:00~23:59:59 当「未来场次」，
 #      那 10 分钟内窗口会判成 IN_PROGRESS 而必红（异常是 SaTokenContext 未初始化，与真实缺陷无关）。已登记 T-50
 mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excludedGroups=" \
@@ -80,7 +105,7 @@ mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excluded
 2. **变异证明**：新写的断言要把被测那处守卫摘掉/改坏重跑一次——**仍全绿说明断言恒真**。⚠️ 本仓两次现证：一条只断"值没变"的判据在摘掉 `@Transactional` 后照样全绿（因为"库里没动"与"这条链路压根没写进库"读出来一样）；一条"红了两处"的预期本身是错的（JUnit 一个方法在第一条断言就抛）。
 3. **证据落盘**：报任何读数之前先 `ls -la` + 看 `target/surefire-reports/` 有没有对应报告文件。⚠️ 曾把一份**磁盘上不存在**的日志的读数当实测结果汇报过。
 4. **三分法写进日志**：✅ 已实测（一手读数）｜🟡 已修未实测（并写"恢复后第一条命令"）｜⚪ 非代码问题。归因强度不得超过证据，收口时**敢降级自己上一轮写下的结论**。
-5. **基线不回退**：门禁 **106**（09-24 批21 由 99 上调：admin 4→11 新增 `ProductIndexSyncServiceTest`）/ IT 合跑 **83**（09-24 12:11 三模块复跑现证：账面 79 迟了两批 —— 批22 `SkuDeleteGuardIT` +3、`123d9f6` 的 `RefundChannelLocalIT` 6→7，取证 `logs/2026-09-24-见底自停第5轮-IT合跑复跑83与三格基线定稿.md`）/ 前端 `npm run lint` 0 errors。新判据进来后数字只许涨，且涨了要写清为什么。
+5. **基线不回退**：门禁 **117**（99→106 批21 新增 `ProductIndexSyncServiceTest`；106→117 批25 把 admin 11→22）/ IT 合跑 **88**（09-24 18:59~19:12 三模块复跑现证；83→88 的 +5 就是批24 的 `EsSyncFailLogIT` 5/5，取证 `logs/2026-09-24-环境线E5-云机中间件宿主跑通与本机内存回收.md` §9）/ 前端 `npm run lint` 0 errors。新判据进来后数字只许涨，且涨了要写清为什么。
 
 **收口六件套（缺一不算收口）**：① 队列状态头回写（`cursor` 前移、旧 `last_run`/`last_result` **改名存档**不覆盖）；② `logs/` 一份五段日志（真实 `date` 时间，`# 现象 / 排查过程 / 交付物 / 一手读数 / 三分法`）+ `logs/README.md` 索引行；③ 逐文件 `git add` 自己的改动 + 一条中文 conventional commit（**不 push**）；④ `docs/` 同步被改到的行为面（`docs/README.md` 是索引）；⑤ 环境停净 + 日志里写重启方式；⑥ 删 `plan/.automation.lock`（锁格式：`session/batch/taken/renewed/note`；>90 分钟不刷会被当僵尸锁抢走；🔴 上下文见底要交棒时**先删锁**再写交接）。
 

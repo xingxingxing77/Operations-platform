@@ -153,6 +153,8 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 - 🔴 **logback 的真实落盘路径不是仓库目录**（2026-09-22 00:0x 实测）：`logback-spring.xml:13` 的 `LOG_FILE_PATH = ${LOG_FILE:-${LOG_PATH:-${LOG_TEMP:-${java.io.tmpdir:-/tmp}}}}/logs`，本机没有任何覆盖 ⇒ 文件在 `\Users\<user>\AppData\Local\Temp\logs\debug\<spring.application.name>-yyyy-MM-dd-N.log`（另有同级 `logs\error\`）。**照旧写的 `logs/java/debug/*.log` 去 grep 会恒得 0 命中** —— 那是仓库里的开发日志目录（只放 `logs/*.md`）；也别把历史轮次 shell 重定向的 `portal2.log`/`gateway4.log` 当成 logback 输出。取判据前先确认文件与 mtime：`python -c "import tempfile,glob,os;print([(os.path.basename(f),os.path.getsize(f)) for f in glob.glob(tempfile.gettempdir()+chr(47)+"logs/debug/*.log")])"`
 - `mall-mongo` **只在有 Mongo 载体的阶段起**：BUG-B1（T-07 浏览记录）已实测必需，`mall-minio`、`zipkin`、`sentinel-dashboard` 仍默认不起。
 - 全开（6 容器 + 3 JVM）实测吃掉约 2.6GB（容器侧）+ 3×512MB 堆，留给 Docker Desktop/IDE/浏览器的余量很小 → **宁少勿多**。
+- 🔴 **2026-09-24 18:5x 起的默认形态不在本表里**：6 件中间件常驻云机 + 本机 SSH 隧道（本机 `mall-*` 常驻数 = 0）⇒ 见 `AGENTS.md` §3.9 与 `docs/operations/cloud-middleware.md`。**本表只在"确实要在本机起那套旧容器"时适用**，而且那时必须先停隧道（3307/6380/5673/8848/9848/9200/27017 与隧道抢端口）。
+- 云机侧逐件空载 RSS 一手实测（8 GiB 机器，六件全起、含限额）：合计 used **3961 MiB**、`avail 3560 MiB`、`swap 在用量 120 K`；本机侧同口径实测：7 件全开 **2.79 GiB**、`vmmemWSL` 空载 **0.90 GiB** ⇒ 上限不是占用。
 
 ### 4.1 BUG-B1 轮的实测补充（2026-09-21 13:4x~14:3x）
 
