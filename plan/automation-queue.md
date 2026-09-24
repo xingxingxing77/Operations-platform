@@ -412,7 +412,7 @@ middleware_set: cloud-7-local-minio   # 🔴 云机常驻**七件**（mysql/redi
 #   要停只有两种理由：改 compose 参数（`compose up -d` recreate，本轮端口收窄就是这么做的）或用户明说。
 baseline_gate: 117   # ✅ 09-24 18:3x 实跑 `mvn -o test` BUILD SUCCESS / 18.432 s = common 32 + admin 22 + search 13 + portal 44 + gateway 6（沿革 99→106 批21、106→117 批25）；`AGENTS.md` §5/§6 与 `plan/README` §3 已同步为 117
 baseline_it_combined: 88   # ✅ 09-24 18:59~19:12 三模块合跑 BUILD SUCCESS / 12:59 min / F=E=0 = admin 14 + search 2 + portal 72；两法交叉（reactor 汇总 与 surefire 逐类求和都 88）。🔴 命令必带 §5 的限内存 argLine，且 ⛔ 23:50~23:59 不跑（`T-50`）
-e6_gate: THREE-PRECONDITIONS-UNCLOSED   # 「应用 JVM 要不要搬上云机」= `plan/07` 批次 **E6**，用户 09-24 20:4x~20:5x 定死三道前置，齐了才谈：① **完全测试**：真下单链路端到端 **✅ 已实测**（21:22:48 发单 → 21:30:09 被 cron 扫成 status=4、lock_stock 0→1→0、脏值完好、清理回到 86，取证日志 §13）；剩最后一格 =「本机到底释放多少」的同条件前后对照② **确认云机还有余量**（现测 available 3316 MiB、六件 used 4205，见 `docs/operations/cloud-middleware.md` §11/§13）③ **本机空载 `avail` 三档阈值**（`plan/07` §4.4：≥5 GiB 裁掉 E6／4~5 只搬 gateway／<4 先查谁占着）。⇒ **当前进度：② 已交（云机 available 3331 MiB，有余量）；① 只差"释放量前后对照"一格；③ 本机从未空载量过（21:0x 实测 java.exe=8 时 avail 3.04 GiB）** ⇒ 三条未齐，E6 不许开工、也不许重开选型讨论
+e6_gate: CLOSED-REJECTED-BY-USER   # 🔴 2026-09-24 21:4x 用户终裁「**不需要搬了**」⇒ E6（应用 JVM 上云）**关闭**，不再等前置读数、不再重开选型。判据依据当场量得：近 30 天提交改动的文件数 portal **209** / admin 87 / common 40 / search 38 / gateway 21 ⇒ 常改的模块上云 = 每天多付 build→scp→重启的往返 + 丢断点 + 日志改走出向；E5 之后本机已不卡在这上面。三道前置的存档进度（供日后重议）：①真下单链路 ✅ 已实测 ②云机余量 ✅ available 3331 MiB ③本机空载 avail ✗ 从未量过（21:0x 有人时 3.04 GiB）
 plan3_source: plan/04-AI能力与RAG.md（原总纲第三部分/M4 门禁与红线、§6.5 RAG 定稿；2026-09-23 21:1x 拆分，原稿在 plan-archive/support/）
 plan3_queue: （未创建）门禁作业从没产出过这个文件 ⇒ 切入 plan3 的唯一开关就是上面的 `plan3_entry`，由人工翻；🔴 2026-09-23 21:1x 核对该键时发现它指向一个不存在的文件（**在本次重组之前就已如此**），别再去找它
 ```
