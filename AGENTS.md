@@ -32,7 +32,7 @@
 - ⛔ **任何 DDL**（`ALTER`/`CREATE INDEX`/建列）——需要改表结构的（如 `T-19` 那条虚拟列唯一索引）只出**纸面方案 + 回滚脚本**，执行权在用户/DBA。
 - ⛔ `git push`、`git reset --hard`、`clean -fd`、`checkout -- `别人的改动、`--no-verify` 跳钩子。
 - ⛔ 清洗 `pms_sku_stock` 的脏值 `lock_stock=-24`（sku 98）/ `-8`（sku 102）——它们是改前无守卫 SQL 的**一手证据**，靠只读对账接口暴露。
-- ⛔ 借机执行已移交运维的 `T-13`（端口暴露面）/ `T-15`（密钥轮换）/ `T-18`（队列 DLX，队列参数建后不可改）。
+- ⛔ 借机执行已移交运维的 ~~`T-13`~~ / `T-15`（密钥轮换）/ `T-18`（队列 DLX，队列参数建后不可改）。🔴 **`T-13` 已由用户 2026-09-25 00:4x 撤销移交**：代码面（admin 登录守卫）批28 已实施（`mall-admin` 的 `AdminAuthWebConfig`，判据读数待验证方）；**端口绑定/防火墙那半仍在部署面**，不借机做。
 - ⛔ 动别人的东西：`git add -A`/`.`（必须**逐文件**点名，工作区常年挂着别的会话的未提交行）、`plan/`、`logs/`、`error/` 里**历史行的旧路径与旧数字不改**（那是当时的事实）、`docs/decisions.md` 等共享台账**只做带唯一锚点的定点替换**、写新决策前 `grep -n "^## D"` 重新数号（撞过一次 `D48`）。
 - ⛔ 停/重启 Docker 引擎、`docker system prune`、动非本项目的容器（`milk-tea-*`/`langfuse-*`/`codeharness-*`/原生 `erl`）。只停自己起的。
 - ⛔ ES↔DB 同步（排到批21 之前不许做）、`plan3_entry: false` ⇒ M4 AI 那条线不开工、**小程序（mp-weixin）已裁出范围**（不是暂缓：不排判据、不起微信 IDE、不补不删 `enableChunked` 分支）。

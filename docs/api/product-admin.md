@@ -8,7 +8,7 @@
 | 路由 | 谁调 | 鉴权 |
 |---|---|---|
 | `DELETE /internal/product/{pid}/sku/{skuId}` | 服务间 / 运维 / 自动化 | `X-Mall-Internal-Token`（mall-common 的 `InternalAuthConfig` 对 `/internal/**` 统一拦截，缺/错凭据 = **HTTP 401**） |
-| `DELETE /sku/delete/{pid}/{skuId}` | 后台页面（`mall-admin-web` 商品页删除按钮） | 与 `/sku/update/{pid}` **同一档**：admin 自身没有登录鉴权（`T-13` 既有未修项） |
+| `DELETE /sku/delete/{pid}/{skuId}` | 后台页面（`mall-admin-web` 商品页删除按钮） | ✅ **09-25 批28 起已收口**：admin 自身接上登录守卫（`AdminAuthWebConfig`：直连端口匿名 ⇒ 真 HTTP 401，D52 代价① 的归属解法）。~~与 `/sku/update/{pid}` **同一档**：admin 自身没有登录鉴权（`T-13` 既有未修项）~~ —— 旧口径存档，判据读数待验证方 |
 
 两条都进 `PmsSkuStockService.deleteSku(pid, skuId)`（`PmsSkuStockServiceImpl.java:101-136`），守卫只有一份实现 —— 换一条路**不能**绕过判定。
 浏览器不可能拿到内部凭据（后台前端的既有口径：`mall-admin-web/src/apis/returnApply.ts:47`），所以页面走的是第二条；这条不是"新造的匿名写入口类别"，它替代的是页面上本来就在发的 `/sku/update` 匿名写。

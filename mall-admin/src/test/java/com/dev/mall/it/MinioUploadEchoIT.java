@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
@@ -42,8 +43,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>上下文口径同 {@code mall-portal} 的 {@code PortalHttpChainIT}：profile 用 {@code it} 绕开
  * {@code application-dev.yml:12} 那条<b>没有 optional: 前缀</b>的 {@code spring.config.import: nacos:}；
  * {@code sa-token.jwt-secret-key} 与 {@code mall.internal.token} 都刻意无默认值（fail-loud，D38/D41）⇒ 给临时占位串，
- * 不落任何像凭据的字面量进仓库。admin 侧没有登录拦截器（{@code T-13} 的「各服务自己没加鉴权」= 已知未修，不是本轮回归失败），
- * 所以这条上传判据可以匿名打。
+ * 不落任何像凭据的字面量进仓库。🔴 批28（T-13 代码面）起 admin 有了登录拦截器：本类靠 {@code AdminItAuthSeam}
+ * （类级 {@code @Import}）给每个请求补一个真会话 ⇒ 这条上传判据在<b>已登录态</b>下打，业务语义与改前匿名打的一致。
+ * 鉴权本身的判据在 {@code AdminAuthGuardIT}，别混进来。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -55,6 +57,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "minio.bucketName=" + MinioUploadEchoIT.BUCKET,
 })
 @AutoConfigureMockMvc
+@Import(AdminItAuthSeam.class) // 批28 登录 seam：本类请求默认带已登录 token（业务判据不受鉴权改动影响）
 class MinioUploadEchoIT {
 
     /** 桶名也刻意不沿用仓库默认 {@code mall}：回显 URL 的路径段必须跟着 {@code minio.bucketName} 走 */
