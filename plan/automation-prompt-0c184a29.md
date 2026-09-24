@@ -8,6 +8,12 @@
 
 ---
 
+> 🔴 **2026-09-24 10:0x（见底自停第 3 轮）就地同步三处，只改「未来会话会照着干活」的那几句，上面 dated 段里的旧数字是当时的事实、不动**：
+> ① **门禁基线 99 → 106**（本文件「按批次起停」表 C 档那格与「门禁基线」那条同步；106 = common 32 / admin 11 / search 13 / portal 44 / gateway 6，本轮实跑 `BUILD SUCCESS` / 15.113 s）。批21 起就涨了 7 条，本文件此前只在 04:5x 那段里记着 99 ⇒ 下一轮若照 99 报数就是错口径。
+> ② **停用能力第 4 次现证没有**（`mcp_list` 对 `cron`/`schedule`/`job`/`automation` **各 0 条**；09-20、09-22、09-24 09:0x 同结论）⇒ 「见底即自停」在**执行会话里做不到**，只能打印指令 + 请用户在**手工会话或 Automations 面板**关。别改成写 DB 来「模拟停用」。
+> ③ **作业正文与磁盘规则已对账一致**：本轮从 `main.sqlite`（只读）读到 `0c184a29` 的 `prompt` 字段 = 2,445 字符 / 4,753 字节 / sha256 前 16 位 `5faafcab4271d801`，与本会话收到的 17 行正文**逐行一致**，且第 0 步指向本文件 ⇒ 兜底降级路径没有触发，`2e3ce30` 那次「去掉带旧数字的兜底段」确实推进去了。
+
+
 > 🔴 **2026-09-24 04:5x 由纸面轮做「重开自动化前的口径同步」**（用户 09-23 14:3x 令改回手动 → 09-24 04:5x 令重开）。三类过期口径逐条审完并就地改掉，**本节优先于下文所有旧数字**：
 > ① **数字基线**：门禁 73 → **99**（common 32 / admin 4 / search 13 / portal 44 / gateway 6，09-24 04:3x 实跑 `BUILD SUCCESS` / 14.994 s）；IT 合跑账面 **79 未复跑**（`123d9f6` 动过 `RefundChannelLocalIT` ⇒ 只许涨）。
 > ② **禁令清单**：`error/` 全线停用（09-22 22:1x 用户令，欠账改记 `logs/` + 状态头）；Nacos 边界由 **D50** 解除组数上限（四条操作规程照旧）；`plan/` 已入库（`8a909e8`）⇒ 改 plan 要逐文件 add、有 git 回退手段；🆕 **「并入即改卡」**（见「取批的入口」节）。
@@ -34,7 +40,7 @@
 |---|---|---|---|
 | **A 零服务** | 不起 Docker、不起 JVM、不起 node | 3–4 个零服务小项（读码 / 文档 / 静态判据；实测 M1③后半件 1 件 = 11 分钟） | 纯文档件不要求跑门禁，但 `docs/` 必须同步 |
 | **B 前端工装** | 只起 node（H5 `dev:h5 :5174` / admin `:5173`，🔴 **两仓都无 proxy**；只有 AI 链路判据才另起 mock `:8099`）（零 JVM 零容器） | H5 的 W1–W4 四条共用一个工装 ⇒ 一批做完，外加顺手 A 档件 | 停自己起的两枚 node，日志记 `?v=` 串 |
-| **C IT 档** | 只起 Docker 引擎，中间件由 Testcontainers 自起 | **≤8 条新断言** + 八类合跑一次 + 门禁 99 不回退 | 合跑必带限内存 argLine（不带会在最后一类崩，**表现为读数少一类而不是失败**） |
+| **C IT 档** | 只起 Docker 引擎，中间件由 Testcontainers 自起 | **≤8 条新断言** + 八类合跑一次 + 门禁 106 不回退 | 合跑必带限内存 argLine（不带会在最后一类崩，**表现为读数少一类而不是失败**） |
 | **D 服务档** | 4 容器（nacos/redis/mysql/rabbitmq）+ 1–2 枚 JVM | **≤3 条端到端判据**（同一接缝的多条子判据算一条）；🔴 **凡含真并发或真投 MQ 的，一条即满批** | 逐表还原自造数据、按 runbook §3.1 停净并写重启方式 |
 | **E 全家档** | D + ES / MinIO / mall-search | **独占一批，不许挂第二件**（16GB 天花板；search 启动期强依赖 ES，且必须 env 注 `MALL_INTERNAL_TOKEN`，它的 dataId 里没有这个键） | 同上，另记 ES 索引与 MinIO 桶里自己造的测试对象并清掉 |
 
@@ -101,7 +107,7 @@
 - 统一步验期间**允许改代码的唯一情形**：判据跑出了本轮新暴露的缺陷 ⇒ 另开队列项并标来源（已产生 `T-42`）。🔴 **`T-42`（`product/update` 部分 payload 静默删行）不在步验轮里做**，它是改代码、且修法选型要看用户口径。
 - **BUG-B0 已判定完毕，不要重做**：Q-01 退货金额已封顶（`AlipayRefundServiceImpl.java:71`）、Q-02 `withSort` 是追加不是覆盖（字节码已证，**排序没坏、不要修**）、Q-03 无未受控面、Q-04 admin 绑 `0.0.0.0`（T-13 已升 P0 并移交用户）。
 - **只认证据**：失败体几乎都是 `HTTP 200 + body code:500/404`（HTTP 码本身不携带信息）⇒ 每条判据**同时读 http 码与 body code**；本机**没有 jq** ⇒ 一律 `python -c` + `PYTHONIOENCODING=utf-8`；`urllib.parse.urlencode` 传列表要 `doseq=True`；**反证类判据必须带阳性对照**；对"更新类"端点做判据时 payload 要么**全量**要么用不存在的 id，且**跑完立刻回读 DB**（本轮就是拿最小 payload 打 `product/update/27` 触发了 T-42 的删行）。
-- **门禁基线**：`mvn -o test` **99 条全绿**（common 32 / admin 4 / search 13 / portal 44 / gateway 6；09-24 04:3x 实跑 14.994 s。旧读数：common 27 / admin 2 / search 13 / portal 31；2026-09-23 00:24:12→00:24:24 实测，**整跑 12 秒**；M0 那轮由 72 上调，`docs/testing.md` §16/§23） —— 低于这个数就是改坏了。⚠️ **IT 条数一律以本轮实跑为准**：台账里的 39 / 43 / 46 是各时刻旧读数，别当现行基线；八类合跑必须带限内存 argLine（不带会在最后一类崩，表现是读数少一类而不是失败），`-Dtest=A,B` 分隔符只认逗号。依赖中间件的测试打 `@Tag("integration")`，跑它们要 `-Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false`。并发类用例必须**连续 3 次全绿**。
+- **门禁基线**：`mvn -o test` **106 条全绿**（common 32 / admin 11 / search 13 / portal 44 / gateway 6；09-24 10:0x 实跑 `BUILD SUCCESS` / 15.113 s，取证 `.qoder-tmp/s3-gate.log`。旧读数：99 条 = admin 4，09-24 04:3x 实跑 14.994 s —— 批21 由 99 上调到 106，`docs/testing.md` §30；更早 common 27 / admin 2 / search 13 / portal 31，09-23 00:24:12→00:24:24 实测整跑 12 秒；M0 那轮由 72 上调，`docs/testing.md` §16/§23） —— 低于这个数就是改坏了。⚠️ **IT 条数一律以本轮实跑为准**：台账里的 39 / 43 / 46 是各时刻旧读数，别当现行基线；八类合跑必须带限内存 argLine（不带会在最后一类崩，表现是读数少一类而不是失败），`-Dtest=A,B` 分隔符只认逗号。依赖中间件的测试打 `@Tag("integration")`，跑它们要 `-Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false`。并发类用例必须**连续 3 次全绿**。
 - **已拍板、不要再问用户**（原文与细节在队列「2026-09-21 19:3x 用户拍板」表）：① Nacos 删 `/mall-admin/minio/upload` 白名单（**已执行，实测判为空操作** —— Nacos 里没有白名单副本）；② `T-13` = 各服务自己加鉴权 ⇒ 步验里「直连 `:8081` 匿名可写」**必然测出敞着 = 已知未修，不得记成回归失败**；③ JWT 密钥外置（**已执行**：真值只在 Nacos 三个 dataId，仓库是 `${SA_TOKEN_JWT_SECRET}` 无默认值 = fail-loud，**别去仓库/日志找明文**）；④ `T-19` 取消后放开重买（**本轮按现状 `LIMITED` 测**，放开逻辑与 DDL 留下一轮）；⑤ ES 同步 = 写成功后单条重建 + 内部鉴权为硬前置；⑥⑦⑧ 已落地。②⑤ 的内部鉴权排在统一步验**之后独立开轮**。
 - **已移交用户/运维的项不许借机偷偷做**：`T-13` 端口暴露、`T-18` 删队列加 DLX、`T-19` 放开、ES/DB 同步 —— 它们进不了"修完"的口径。🔴 **`B3` 秒杀额度 CAS 不在此列**：用户 2026-09-22 12:09 已授权并要求单开一轮，它就是 M0（总纲 §2/§3）；但 M0 那一轮**不许顺手做 `T-18`（DLX）**，也不许把改动塞进 Q9 主线（D42 各归各的排期）。
 - Git Bash 坑：`MSYS_NO_PATHCONV=1` **只内联给单条 curl，绝不能与 mvn 同条命令**（会让 java 拿不到 classpath，报得像 OOM）；含中文的 `curl -d` 会按 GBK 发出 ⇒ 写 UTF-8 文件再 `--data-binary @文件`；PowerShell 命令外层用单引号。包路径是 `com.dev.mall`。
@@ -162,7 +168,7 @@
 - **B 停摆保护**：连续 **3 轮零进展**（没有新判据跑出读数、也没有新提交）→ 状态头置 **`mode: halted`** 并写清卡在哪一件（等授权 / 等材料 / 环境问题）。
 
 **执行顺序（在六件套之后，不许提前）**
-1. `qoder_cron action=list` 枚举全部作业，挑出 `executionScope.cwd` = `E:\java-agent\mall-dev` 的那些（至少含本作业 `0c184a29-…` 与门禁作业 `aabbb1a6-…`）；
+1. `qoder_cron action=list` 枚举全部作业，挑出 `executionScope.cwd` = `E:\java-agent\mall-dev` 的那些（🔴 09-24 10:0x 现证：本项目共 3 条，**只有 1 条还 armed** = 本作业 `0c184a29-…`（`enabled=1`、`next_run_at` = 下一个整点）；门禁作业 `aabbb1a6-…` 早已 `enabled=0` + `pause_reason=manual` + `next_run_at=null`（末次跑 09-20 17:45:29），`92f29968-…`（接力棒实测）`enabled=0` 且 `deleted_at` 已置 ⇒ 旧措辞「至少含本作业与门禁作业两条」是过期口径，别照着它数。核对口径可只读 `AppData/Roaming/com.qodercn.app.stable/main.sqlite` 的表 `scheduled_tasks`（🔴 **只读**：`sqlite3.connect('file:…?mode=ro')`；改它 = 绕过面板停用，禁止）；
 2. 对**每一条**执行 `action=disable`；
 3. **再 `action=list` 回读**，逐条核对 `enabled:false` 且 `nextRunAt:null` —— 🔴 **不许只看接口返回 success 就当停了**（本项目 09-20 出过"提前写下已 disable 但实际没关"的事故）；
 4. 把「已停用 N 条 + 每条 jobId + 回读读数」写进三处：最后一份 `logs/` 的"解决后效果"段、`plan/` 交接文件、队列「变更日志」；汇报里也占一行。
