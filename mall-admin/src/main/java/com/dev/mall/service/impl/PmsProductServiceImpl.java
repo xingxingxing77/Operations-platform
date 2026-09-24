@@ -400,7 +400,11 @@ public class PmsProductServiceImpl implements PmsProductService {
         record.setRecommandStatus(recommendStatus);
         PmsProductExample example = new PmsProductExample();
         example.createCriteria().andIdIn(ids);
-        return productMapper.updateByExampleSelective(record, example);
+        int count = productMapper.updateByExampleSelective(record, example);
+        //批25：`recommand_status` 是 ES 文档里的字段（`mall-search:EsProductDao.xml:28` 取的正是它），
+        //   不挂钩就是后台标了首页推荐、前台按推荐排序搜不到。本方法没有 @Transactional ⇒ 走当场分支。
+        productIndexSyncService.refreshAfterCommit(ids);
+        return count;
     }
 
     @Override
@@ -409,7 +413,10 @@ public class PmsProductServiceImpl implements PmsProductService {
         record.setNewStatus(newStatus);
         PmsProductExample example = new PmsProductExample();
         example.createCriteria().andIdIn(ids);
-        return productMapper.updateByExampleSelective(record, example);
+        int count = productMapper.updateByExampleSelective(record, example);
+        //批25：同上，`new_status` 也在 ES 文档里（`EsProductDao.xml:27`）。
+        productIndexSyncService.refreshAfterCommit(ids);
+        return count;
     }
 
     @Override
