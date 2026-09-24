@@ -2,6 +2,9 @@ package com.dev.mall.service.impl;
 
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.ResultCode;
+import com.dev.mall.dao.EsSyncFailLogDao;
+import com.dev.mall.dto.EsSyncFailRow;
+import com.dev.mall.dto.EsSyncReplayResult;
 import com.dev.mall.feign.SearchIndexClient;
 import com.dev.mall.mapper.PmsProductMapper;
 import com.dev.mall.model.PmsProduct;
@@ -24,7 +27,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 商品写成功后刷单条 ES 文档（批21 乙档；为什么不做成定时全量、为什么不落失败表见 D53）。
+ * 商品写成功后刷单条 ES 文档（批21 乙档；为什么不做成定时全量见 D53）。
  *
  * <p>三件要一起看的设计约束：
  * <ol>
@@ -38,6 +41,11 @@ import java.util.concurrent.TimeUnit;
  *   <li><b>任何失败都不许回到业务线程</b>：重试到上限只写日志与指标。同步是<strong>尽力</strong>的，
  *       业务写才是既成事实 —— 这是乙档与「失败回滚业务」那条线的分界。</li>
  * </ol>
+ *
+ * <p>🔴 批24 把「尽力」补成「尽力且<strong>可追溯</strong>」：四个失败出口（放弃 / 队列满 / 任务抛异常 /
+ * 停机残留）各写一行 {@code pms_es_sync_fail_log}，任一商品刷成功就把它名下 PENDING 销账 ⇒
+ * 「ES 现在欠谁一次刷新」变成一条可对账的读数，而不是一句只能翻日志的告警。
+ * 落表本身也在 try/catch 里 ⇒ <strong>旁账坏了不许把主链路带倒</strong>（D54）。
  */
 @Service
 public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
@@ -51,14 +59,26 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
     static final String ACTION_REMOVE = "remove";
     static final String ACTION_DROPPED = "dropped";
 
-    /** 待处理队列上界：单线程 + 200 条，够吸收一次后台批量编辑；再满就丢弃并告警，不阻塞写。 */
+    /** 失败账的四种成因（{@code pms_es_sync_fail_log.fail_reason}，不用 ENUM）。 */
+    static final String REASON_GIVE_UP = "give_up";
+    static final String REASON_QUEUE_FULL = "queue_full";
+    static final String REASON_TASK_ERROR = "task_error";
+    static final String REASON_SHUTDOWN = "shutdown";
+    static final String STATUS_PENDING = "PENDING";
+
+    /** 待处理队列上界：单线程 + 200 条，够吸收一次后台批量编辑；再满就丢弃并记一笔账，不阻塞写。 */
     static final int QUEUE_CAPACITY = 200;
+
+    /** 重放一次最多带多少个商品（端点没传 limit 时的默认）：防一次误操作把 200 的队列全占了。 */
+    static final int DEFAULT_REPLAY_LIMIT = 50;
 
     /** 重试 3 次、退避 1s/5s/15s（拍板 #14 ②）⇒ 最坏 4 发 21 秒，都在独立线程上。 */
     private static final long[] DEFAULT_BACKOFF_MS = {1000L, 5000L, 15000L};
 
     private final SearchIndexClient searchIndexClient;
     private final PmsProductMapper productMapper;
+    /** 🔴 批24 新增。构造期注入 = Spring 会先销毁本 bean 再销毁这个 mapper ⇒ {@code @PreDestroy} 里那条停机账还写得进去。 */
+    private final EsSyncFailLogDao failLogDao;
     /** 可为 null：没带 actuator 的服务或纯单测拿不到 MeterRegistry ⇒ 照旧同步，只是不出指标。 */
     private final MeterRegistry meterRegistry;
     private final boolean enabled;
@@ -67,12 +87,17 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
     /** 包内可改：判据要跑得快，单测把它设成 0。 */
     private volatile long[] retryBackoffMs = DEFAULT_BACKOFF_MS;
 
+    /** 同上：停机时给待刷任务留多少秒收尾。生产是 5 秒，单测设 0 才能当场拿到"没跑完的那批"。 */
+    private volatile long awaitTerminationSeconds = 5L;
+
     public ProductIndexSyncServiceImpl(SearchIndexClient searchIndexClient,
                                       PmsProductMapper productMapper,
+                                      EsSyncFailLogDao failLogDao,
                                       ObjectProvider<MeterRegistry> meterRegistryProvider,
                                       @Value("${mall.search.index-sync.enabled:true}") boolean enabled) {
         this.searchIndexClient = searchIndexClient;
         this.productMapper = productMapper;
+        this.failLogDao = failLogDao;
         this.enabled = enabled;
         // 🔴 必须优先取 composite：Boot 同时注册 composite 与具体 registry 且都不带 @Primary，
         // getIfAvailable() 在多候选时静默返回 null ⇒ "日志有失败、指标永远查不到"（同 InternalAuthConfig 的实测教训）。
@@ -88,8 +113,16 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
                     return thread;
                 },
                 (runnable, pool) -> {
+                    // 🔴 丢的那一条现在会落账（批21 只有一行 error 日志 ⇒ 事后没人知道丢了谁）。
+                    //    取不到 productId 只可能是"塞进池子的不是 IndexTask"，那正是 submit() 的包装陷阱（见 refreshAfterCommit）。
                     count(ACTION_DROPPED);
-                    LOGGER.error("ES 同步队列已满（容量 {}），本次刷新已丢弃、业务写不受影响 ⇒ 兜底：POST /internal/esProduct/importAll",
+                    Long dropped = runnable instanceof IndexTask task ? task.productId : null;
+                    if (dropped != null) {
+                        recordFailure(dropped, REASON_QUEUE_FULL, null,
+                                "待处理队列已满（容量 " + QUEUE_CAPACITY + "），刷新被丢弃");
+                    }
+                    LOGGER.error("ES 同步队列已满（容量 {}），本次刷新已丢弃、业务写不受影响 ⇒ 已落失败账，"
+                                    + "可查 GET /internal/product/index-sync/failures，或 POST .../replay 重放；全量兜底仍是 importAll",
                             QUEUE_CAPACITY);
                 });
     }
@@ -103,15 +136,45 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
             LOGGER.debug("ES 单条同步已被开关关闭（mall.search.index-sync.enabled=false），跳过 productId={}", productId);
             return;
         }
-        runAfterCommit(() -> executor.submit(() -> {
+        runAfterCommit(() -> submit(new IndexTask(productId)));
+    }
+
+    /**
+     * 🔴 必须用 {@code execute} 而不是 {@code submit}：{@code submit} 会把 Runnable 包成 FutureTask 再交给池，
+     * 于是队列满时的拒绝回调拿到的是 FutureTask，<strong>读不到是哪个商品被丢</strong> —— 那条账就只能记成"丢了 1 条"。
+     * 本类不取 Future（异步、且异常已在任务内吞掉），换 execute 没有任何损失。
+     */
+    private void submit(IndexTask task) {
+        executor.execute(task);
+    }
+
+    @Override
+    public List<EsSyncFailRow> listFailures(String status, int limit) {
+        return failLogDao.selectRecent(status, limit);
+    }
+
+    /**
+     * 重放 = 把还欠着的商品<strong>重新入队</strong>，不在本请求线程里逐条等（最坏 4 发 21 秒 × N 会把端点拖成分钟级）。
+     * 跑成功的那条由 {@link #syncOne} 自己销账 ⇒ 端点只报"入队了多少、当前还欠多少"，运维复查 failures 就是终态读数。
+     */
+    @Override
+    public EsSyncReplayResult replayPending(int limit) {
+        int capped = limit <= 0 ? DEFAULT_REPLAY_LIMIT : Math.min(limit, QUEUE_CAPACITY);
+        List<Long> pending = failLogDao.selectPendingProductIds(capped);
+        int enqueued = 0;
+        for (Long productId : pending) {
             try {
-                syncOne(productId);
+                submit(new IndexTask(productId));
+                enqueued++;
             } catch (RuntimeException e) {
-                // 兜底护栏：同步这条链路任何时候都不许把异常送回业务线程或干掉执行器线程。
-                count(ACTION_INDEX);
-                LOGGER.error("ES 同步任务异常退出（业务写不受影响）：productId={}", productId, e);
+                // 队列满会被拒绝处理器吞掉并记 queue_full 账；走到这里的是别的意外，账仍是 PENDING。
+                LOGGER.error("ES 失败账重放入队失败：productId={} 仍记为 PENDING", productId, e);
             }
-        }));
+        }
+        int stillPending = failLogDao.countByStatus(STATUS_PENDING);
+        LOGGER.warn("ES 失败账重放：取到 {} 个欠账商品、入队 {} 个，当前仍欠 {} 条 ⇒ 稍后用 GET /internal/product/index-sync/failures 复查",
+                pending.size(), enqueued, stillPending);
+        return new EsSyncReplayResult(pending.size(), enqueued, stillPending);
     }
 
     @Override
@@ -170,6 +233,8 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
                     if (attempt > 1) {
                         LOGGER.warn("ES 同步第 {} 次尝试成功：productId={}, action={}", attempt, productId, action);
                     }
+                    // 销账：这一篇文档现在是新的 ⇒ 该商品名下所有欠账一并结清（哪怕欠账是别的写路径留下的）。
+                    resolveQuietly(productId);
                     return true;
                 }
                 lastError = result == null ? "空响应"
@@ -182,8 +247,9 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
         }
 
         count(action);
+        recordFailure(productId, REASON_GIVE_UP, action, lastError);
         LOGGER.error("ES 同步放弃（商品 {} 已提交、业务不回滚）：action={}, 已试 {} 次, 最后错误={} "
-                + "⇒ 兜底：带内部凭据调 POST /internal/esProduct/importAll，或重放本条 create/delete",
+                + "⇒ 已落失败账：POST /internal/product/index-sync/replay 重放本条，或带内部凭据调 POST /internal/esProduct/importAll",
                 productId, action, attempts, lastError);
         return false;
     }
@@ -206,18 +272,96 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
         }
     }
 
+    /**
+     * 记一笔欠账。<strong>先 UPDATE 再 INSERT</strong> ⇒ 同一商品反复失败只累加 {@code attempts}，
+     * 不会每重放一次多一行（表不被撑大，运维面也一直指向同一个问题）。
+     *
+     * <p>🔴 整段包在 try/catch 里，而且这是本类唯一一处<strong>可能被业务线程执行</strong>的 DB 写
+     * （队列满的拒绝回调就跑在调 {@code refreshAfterCommit} 的那个线程上）⇒ 旁账写不进去时
+     * 只许降级成一行日志，绝不许把商品编辑带倒。判据 4 钉的就是这条护栏。
+     */
+    void recordFailure(Long productId, String reason, String attemptedAction, String lastError) {
+        if (productId == null) {
+            return;
+        }
+        try {
+            String error = truncate(lastError);
+            int attempts = REASON_GIVE_UP.equals(reason) ? retryBackoffMs.length + 1 : 1;
+            if (failLogDao.bumpPending(productId, reason, attemptedAction, error, attempts) == 0) {
+                failLogDao.insertFailure(productId, reason, attemptedAction, error, attempts);
+            }
+        } catch (RuntimeException e) {
+            LOGGER.error("写 ES 同步失败账时又坏了（业务写不受影响）：productId={}, reason={}", productId, reason, e);
+        }
+    }
+
+    /** 刷成功 ⇒ 该商品的欠账全部结清。同上，异常一律就地吞。 */
+    void resolveQuietly(Long productId) {
+        try {
+            int resolved = failLogDao.resolveByProduct(productId);
+            if (resolved > 0) {
+                LOGGER.warn("ES 同步成功并销账：productId={}, 结清 {} 条欠账", productId, resolved);
+            }
+        } catch (RuntimeException e) {
+            LOGGER.error("ES 同步已成功但销账失败（下次对账会多看到一条 PENDING）：productId={}", productId, e);
+        }
+    }
+
+    /** {@code last_error} 列宽 512；Feign 的异常链可能远超，超长会整条 INSERT 失败 ⇒ 在写之前就截。 */
+    private static String truncate(String text) {
+        if (text == null) {
+            return null;
+        }
+        return text.length() <= 512 ? text : text.substring(0, 509) + "...";
+    }
+
+    /**
+     * 一个待刷任务。<strong>必须是池认识的普通 Runnable</strong>：拒绝回调与停机残留都靠把它认出来才能说出"丢的是哪个商品"，
+     * 这就是 {@link #submit} 用 execute 而不用 submit 的原因。
+     */
+    private final class IndexTask implements Runnable {
+        private final long productId;
+
+        IndexTask(long productId) {
+            this.productId = productId;
+        }
+
+        @Override
+        public void run() {
+            try {
+                syncOne(productId);
+            } catch (RuntimeException e) {
+                // 兜底护栏：同步这条链路任何时候都不许把异常送回业务线程或干掉执行器线程。
+                count(ACTION_INDEX);
+                recordFailure(productId, REASON_TASK_ERROR, null, e.getClass().getSimpleName() + ": " + e.getMessage());
+                LOGGER.error("ES 同步任务异常退出（业务写不受影响）：productId={}", productId, e);
+            }
+        }
+    }
+
     void setRetryBackoffMs(long[] backoffMs) {
         this.retryBackoffMs = backoffMs == null || backoffMs.length == 0
                 ? DEFAULT_BACKOFF_MS : backoffMs.clone();
+    }
+
+    void setAwaitTerminationSeconds(long seconds) {
+        this.awaitTerminationSeconds = seconds;
     }
 
     @PreDestroy
     public void shutdown() {
         executor.shutdown();
         try {
-            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+            if (!executor.awaitTermination(awaitTerminationSeconds, TimeUnit.SECONDS)) {
                 List<Runnable> pending = executor.shutdownNow();
-                LOGGER.warn("ES 同步线程池停机时未跑完，丢弃 {} 条待刷任务（兜底靠 importAll）", pending.size());
+                // 批21 的代价①原文：「进程重启时队列里没跑完的刷新会丢，且没有失败表可补」⇒ 现在逐条落账，重启后 replay 补回。
+                for (Runnable runnable : pending) {
+                    if (runnable instanceof IndexTask task) {
+                        recordFailure(task.productId, REASON_SHUTDOWN, null, "停机时队列里未跑完的待刷任务");
+                    }
+                }
+                LOGGER.warn("ES 同步线程池停机时未跑完，{} 条待刷任务已落失败账（重启后调 POST /internal/product/index-sync/replay 补）",
+                        pending.size());
             }
         } catch (InterruptedException e) {
             executor.shutdownNow();

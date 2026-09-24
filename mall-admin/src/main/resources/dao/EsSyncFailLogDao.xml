@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+    ES 单条同步失败账（批24）。🔴 这张表是**旁账**：所有写入都不在业务事务里，也不许抛回业务线程
+    （调用方 ProductIndexSyncServiceImpl 一律包 try/catch），所以这里的语句只追求「能记就记」，
+    不追求原子性 —— 并发下同一商品极端情况可能插出两条 PENDING，重放按 DISTINCT 取，无害。
+-->
+<mapper namespace="com.dev.mall.dao.EsSyncFailLogDao">
+
+    <resultMap id="failRowMap" type="com.dev.mall.dto.EsSyncFailRow">
+        <id column="id" property="id"/>
+        <result column="product_id" property="productId"/>
+        <result column="fail_reason" property="failReason"/>
+        <result column="attempted_action" property="attemptedAction"/>
+        <result column="attempts" property="attempts"/>
+        <result column="last_error" property="lastError"/>
+        <result column="status" property="status"/>
+        <result column="replay_time" property="replayTime"/>
+        <result column="create_time" property="createTime"/>
+    </resultMap>
+
+    <sql id="allColumns">
+        id, product_id, fail_reason, attempted_action, attempts, last_error, status, replay_time, create_time
+    </sql>
+
+    <!-- 已有 PENDING 行就累加，不再插新行：一商品一条账，反复重放不把表撑大。 -->
+    <update id="bumpPending">
+        UPDATE pms_es_sync_fail_log
+        SET attempts = attempts + #{attempts},
+            fail_reason = #{failReason},
+            attempted_action = #{attemptedAction},
+            last_error = #{lastError}
+        WHERE product_id = #{productId}
+          AND status = 'PENDING'
+    </update>
+
+    <insert id="insertFailure">
+        INSERT INTO pms_es_sync_fail_log
+            (product_id, fail_reason, attempted_action, attempts, last_error, status)
+        VALUES
+            (#{productId}, #{failReason}, #{attemptedAction}, #{attempts}, #{lastError}, 'PENDING')
+    </insert>
+
+    <!-- 刷成功即销账：标 RESOLVED 而不删行（保留「什么时候欠过、欠了几次」的账）。 -->
+    <update id="resolveByProduct">
+        UPDATE pms_es_sync_fail_log
+        SET status = 'RESOLVED',
+            replay_time = NOW()
+        WHERE product_id = #{productId}
+          AND status = 'PENDING'
+    </update>
+
+    <select id="selectPendingProductIds" resultType="long">
+        SELECT product_id
+        FROM pms_es_sync_fail_log
+        WHERE status = 'PENDING'
+        GROUP BY product_id
+        ORDER BY MAX(id) DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="selectRecent" resultMap="failRowMap">
+        SELECT
+        <include refid="allColumns"/>
+        FROM pms_es_sync_fail_log
+        <where>
+            <if test="status != null">status = #{status}</if>
+        </where>
+        ORDER BY id DESC
+        LIMIT #{limit}
+    </select>
+    <select id="countByStatus" resultType="int">
+        SELECT COUNT(*) FROM pms_es_sync_fail_log
+        <where>
+            <if test="status != null">status = #{status}</if>
+        </where>
+    </select>
+</mapper>

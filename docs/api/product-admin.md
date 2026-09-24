@@ -67,7 +67,24 @@
 | `updateRecommendStatus` / `updateNewStatus` / `updateVerifyStatus` | ⛔ 没挂钩（D53 代价 ③，已知缺口） | 靠手工 `importAll` 兜底 |
 
 - **调用方是 mall-admin 不是页面**：走 Feign + 服务发现，🔴 不经网关，带 `X-Mall-Internal-Token`（`SearchIndexFeignConfig` 注入，值只在 Nacos/环境变量，仓库里是 `${MALL_INTERNAL_TOKEN}`）。**这条凭据绝不进前端产物**（D52 同一条理由）。
-- **失败语义**：重试共 4 发、退避 1s/5s/15s；仍失败 ⇒ `LOGGER.error` + 计数 `product.index.sync.fail{action=index\|remove\|dropped}`，**业务写不回滚、不报错**（本批实测：停掉 mall-search 后改价仍 `HTTP 200 + code 200`、DB 落了新值、ES 保持旧值）。
-- **开关**：`mall.search.index-sync.enabled`（默认 `true`）；`false` ⇒ 退回改前行为（只写 DB）。
-- **兜底不变**：`POST :8081/internal/esProduct/importAll`（要带内部凭据）仍是全量收口手段；队列丢弃、进程重启丢任务都靠它。
-- **判据**：`ProductIndexSyncServiceTest` 7 条（afterCommit 时机 / 下架软删走删除 / 失败体 `code:500` 与传输异常各重试 4 发后放弃 / 中途成功即停 / 关档不发调用），两处变异各咬一条；E 档端到端读数见 `logs/2026-09-24-批21-ES单条同步乙档.md`。
+- **失败语义**：重试共 4 发、退避 1s/5s/15s；仍失败 ⇒ `LOGGER.error` + 计数 `product.index.sync.fail{action=index\|remove\|dropped}` + **落一行 `pms_es_sync_fail_log`（`status=PENDING`）**，**业务写不回滚、不报错**（本批实测：停掉 mall-search 后改价仍 `HTTP 200 + code 200`、DB 落了新值、ES 保持旧值）。
+- **开关**：`mall.search.index-sync.enabled`（默认 `true`）；`false` ⇒ 退回改前行为（只写 DB）。🔴 开关**只关"自动刷"**，§7 那条运维重放照旧走得通（批24 单测钉住）。
+- **兜底**：`POST :8081/internal/esProduct/importAll`（要带内部凭据）仍是全量收口手段；批24 起「队列满丢弃」「停机时队列里没跑完」也各落账 ⇒ 可以用 §7 逐条补，不必每次拉全量。
+- **判据**：`ProductIndexSyncServiceTest` 14 条（afterCommit 时机 / 下架软删走删除 / 失败体 `code:500` 与传输异常各重试 4 发后放弃 / 中途成功即停 / 关档不发调用 / 批24 新增七条见 §7），两处变异各咬一条；E 档端到端读数见 `logs/2026-09-24-批21-ES单条同步乙档.md`。
+
+## 7. ES 同步失败账与重放（批24，取舍见 [decisions.md D54](../decisions.md)）
+
+表 `pms_es_sync_fail_log`（`document/sql/upgrade-es-sync-fail.sql`，台账 `docs/database/schema-changes.md` 第 8 行）。
+一句话：**「ES 现在欠谁一次刷新」从一句日志变成一张可对账的表**。
+
+| 路由 | 谁调 | 鉴权 | 语义 |
+|---|---|---|---|
+| `GET /internal/product/index-sync/failures?status=&limit=` | 运维 / 巡检 / 自动化 | `X-Mall-Internal-Token` | 读失败账。`status` 只认 `PENDING`/`RESOLVED`，**拼错一律归一成"不限状态"**（拿它当条件就是静默查空）；`limit` 上界 200 |
+| `POST /internal/product/index-sync/replay?limit=` | 运维 | 同上 | 把 PENDING 的商品**重新入队**（异步，最坏 4 发 21 s 不在请求线程里等）。返回 `{pendingProducts, enqueued, stillPending}` = 入队那一刻的读数，**不是终态**；销账由刷成功那一刻自己做 |
+
+- **落账的四个出口**：`give_up`（重试到上限）/ `queue_full`（队列满被丢弃）/ `task_error`（任务自己抛）/ `shutdown`（停机时队列里的残留）。
+- **一个商品最多一条 PENDING**：先 `UPDATE` 命中就不 `INSERT` ⇒ 反复重放不把表撑大；`RESOLVED` 是历史，不再被累加。
+- **销账范围**：某商品刷成功 ⇒ 它名下 PENDING 全部标 `RESOLVED`（`replay_time` 落时刻），**行不删**（留"什么时候欠过、欠几次"）。
+- 🔴 **旁账不许带倒主链路**：`queue_full` 那条的写入发生在**业务线程**上（拒绝回调就跑在调用方线程），所以整个落账包在 `try/catch` 里 —— 表没建、库挂了，最差退化成本批之前的"只告警"。
+- **为什么不做成定时自动重放**：丢刷新的两个触发条件（重启、一次改上千商品）都是**事件**而不是**周期**，自动重放只会引入一条没人看的定时链路；判据与代价记 D54 代价段。
+- **判据与变异**：`ProductIndexSyncServiceTest` 批24 新增 7 条 + `EsSyncFailLogIT` 5 条（真表：列名↔字段、累加语义、销账范围、去重取数、守卫）。变异 **M-C**（摘 mapper XML `bumpPending` 的 `AND status='PENDING'`）⇒ IT 一条红；**M-D**（`executor.execute` 改回 `submit`）⇒ 单测两条红（拒绝回调拿不到商品 id）。取证 `logs/2026-09-24-批24-ES同步失败账与重放.md`。

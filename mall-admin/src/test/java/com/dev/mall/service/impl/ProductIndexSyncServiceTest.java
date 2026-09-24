@@ -1,6 +1,9 @@
 package com.dev.mall.service.impl;
 
 import com.dev.mall.common.api.CommonResult;
+import com.dev.mall.dao.EsSyncFailLogDao;
+import com.dev.mall.dto.EsSyncFailRow;
+import com.dev.mall.dto.EsSyncReplayResult;
 import com.dev.mall.mapper.PmsProductMapper;
 import com.dev.mall.model.PmsProduct;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -16,6 +19,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
+
+import static com.dev.mall.service.impl.ProductIndexSyncServiceImpl.QUEUE_CAPACITY;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -38,6 +43,7 @@ class ProductIndexSyncServiceTest {
 
     private final FakeClient client = new FakeClient();
     private final PmsProductMapper productMapper = mock(PmsProductMapper.class);
+    private final FakeFailLogDao failLog = new FakeFailLogDao();
 
     // ==================== 判据 2①：注册时机 ≠ 执行时机 ====================
 
@@ -148,7 +154,137 @@ class ProductIndexSyncServiceTest {
         assertThat(client.calls).containsExactly("reindex:31");
     }
 
+    // ==================== 判据 3（批24）：刷不动要留下「ES 欠谁一次刷新」的账 ====================
+
+    @Test
+    @DisplayName("重试到上限放弃 ⇒ 落一条 give_up 账（带商品 id、带判过的动作、attempts=4），而不只是一行日志")
+    void giveUpWritesAnAuditableRow() {
+        client.alwaysFailWithBodyCode = true;
+        givenProduct(41L, 1, 0);
+        ProductIndexSyncServiceImpl service = newService(true);
+
+        assertThat(service.syncOne(41L)).isFalse();
+
+        assertThat(failLog.entries()).containsExactly("insert:41:give_up:index:4");
+        assertThat(failLog.resolved).as("没刷成功不许销任何人的账").isEmpty();
+    }
+
+    @Test
+    @DisplayName("同一商品反复失败只累加次数、不新增行（先 UPDATE 后 INSERT）；反复重放不会把表撑大")
+    void repeatedFailureAccumulatesInsteadOfInsertingAnotherRow() {
+        client.alwaysFailWithBodyCode = true;
+        givenProduct(42L, 1, 0);
+        ProductIndexSyncServiceImpl service = newService(true);
+
+        assertThat(service.syncOne(42L)).isFalse();
+        assertThat(service.syncOne(42L)).isFalse();
+
+        assertThat(failLog.entries()).containsExactly("insert:42:give_up:index:4", "bump:42:give_up:index:8");
+        assertThat(failLog.pendingSize()).as("两个商品之外的欠账数：同一商品始终一条").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("阳性对照：刷成功 ⇒ 该商品名下 PENDING 一并销账；失败路径（上一条）一条都不销")
+    void successClearsTheOutstandingRows() {
+        givenProduct(43L, 1, 0);
+        ProductIndexSyncServiceImpl service = newService(true);
+
+        failLog.seedPending(43L);
+        assertThat(service.syncOne(43L)).isTrue();
+
+        assertThat(failLog.resolved).containsExactly(43L);
+        assertThat(failLog.pendingSize()).isZero();
+    }
+
+    @Test
+    @DisplayName("队列满被丢弃的那条 ⇒ 账上带得上<strong>是哪个商品</strong>（改回 submit() 就只剩一个 FutureTask，取不到 id）")
+    void queueFullDropKeepsTheProductId() throws Exception {
+        ProductIndexSyncServiceImpl service = newService(true);
+        client.gate = new CountDownLatch(1);
+        try {
+            for (int i = 0; i < QUEUE_PROBES; i++) {
+                service.refreshAfterCommit(1000L + i);
+            }
+            assertThat(client.awaitWorkerTaken()).as("先让那枚独苗线程卡在任务里，队列才塞得满").isTrue();
+        } finally {
+            client.gate.countDown();
+        }
+
+        List<String> dropped = failLog.entries().stream().filter(e -> e.contains(":queue_full:")).toList();
+        assertThat(dropped).as("队列容量 200，塞 " + QUEUE_PROBES + " 条必然有丢弃").isNotEmpty();
+        for (String entry : dropped) {
+            long id = Long.parseLong(entry.split(":")[1]);
+            assertThat(id).as("每条丢弃账都要能归到某个商品：" + entry)
+                    .isBetween(1000L, 1000L + QUEUE_PROBES - 1);
+        }
+    }
+
+    @Test
+    @DisplayName("停机时队列里没跑完的任务 ⇒ 逐条落 shutdown 账（这条就是批21 代价①「重启会丢」的落点）")
+    void shutdownRecordsEveryLeftoverTask() throws Exception {
+        ProductIndexSyncServiceImpl service = newService(true);
+        service.setAwaitTerminationSeconds(0L);
+        client.gate = new CountDownLatch(1);
+        try {
+            service.refreshAfterCommit(501L);
+            assertThat(client.awaitWorkerTaken()).as("501 已在跑，502/503 还得留在队列里").isTrue();
+            service.refreshAfterCommit(502L);
+            service.refreshAfterCommit(503L);
+            service.shutdown();
+        } finally {
+            client.gate.countDown();
+        }
+
+        assertThat(failLog.entriesOfReason("shutdown"))
+                .as("恰好是当时没跑完的那两个商品")
+                .containsExactly("insert:502:shutdown:null:1", "insert:503:shutdown:null:1");
+    }
+
+    @Test
+    @DisplayName("失败账本身写不进（表没建 / 库挂了）⇒ 业务线程与同步线程都不许被带倒")
+    void brokenFailLedgerNeverBreaksTheBusinessWrite() throws Exception {
+        failLog.poison = true;
+        client.alwaysFailWithBodyCode = true;
+        givenProduct(61L, 1, 0);
+        ProductIndexSyncServiceImpl service = newService(true);
+
+        assertThat(service.syncOne(61L)).as("落账炸了也只降级成日志，放弃与否的返回值不变").isFalse();
+
+        client.gate = new CountDownLatch(1);
+        try {
+            service.refreshAfterCommit(62L);
+            assertThat(client.awaitWorkerTaken()).isTrue();
+            for (int i = 0; i < QUEUE_PROBES; i++) {
+                service.refreshAfterCommit(2000L + i);
+            }
+        } finally {
+            client.gate.countDown();
+        }
+        assertThat(failLog.writeAttempts).as("确实动过笔，只是写不进（表不存在）").isGreaterThan(0);
+    }
+
+    @Test
+    @DisplayName("重放 = 把欠账商品重新入队；🔴 开关关掉只关「自动刷」，运维手工重放照旧走得通")
+    void replayReEnqueuesPendingProductsEvenWhenTheSwitchIsOff() throws Exception {
+        ProductIndexSyncServiceImpl service = newService(false);
+        givenProduct(71L, 1, 0);
+        givenProduct(72L, 1, 0);
+        failLog.pendingToServe = List.of(71L, 72L);
+
+        EsSyncReplayResult result = service.replayPending(50);
+
+        assertThat(result.pendingProducts()).isEqualTo(2);
+        assertThat(result.enqueued()).isEqualTo(2);
+        assertThat(client.awaitCalls(2)).as("重放是异步的：端点只负责入队").isTrue();
+        assertThat(client.calls).containsExactly("reindex:71", "reindex:72");
+        assertThat(result.stillPending()).as("读数只报入队那一刻的欠账，销账由刷成功那一刻自己做")
+                .isGreaterThanOrEqualTo(0);
+    }
+
     // ==================== 夹具 ====================
+
+    /** 队列容量 200 + 1 枚在跑 ⇒ 塞到这个数必然触发拒绝路径，又不至于让单测慢。 */
+    private static final int QUEUE_PROBES = QUEUE_CAPACITY + 5;
 
     private void givenProduct(long id, int publishStatus, int deleteStatus) {
         PmsProduct product = new PmsProduct();
@@ -160,7 +296,7 @@ class ProductIndexSyncServiceTest {
 
     private ProductIndexSyncServiceImpl newService(boolean enabled) {
         ProductIndexSyncServiceImpl service = new ProductIndexSyncServiceImpl(
-                client, productMapper, registries(client.meter), enabled);
+                client, productMapper, failLog, registries(client.meter), enabled);
         service.setRetryBackoffMs(new long[]{0L, 0L, 0L});
         return service;
     }
@@ -203,9 +339,28 @@ class ProductIndexSyncServiceTest {
         boolean transportThrows;
         boolean alwaysFailWithBodyCode;
         int failuresRemaining;
+        /** 设了就代表「卡在发送前」：用来把那枚单线程占住，好把待处理队列塞满。 */
+        volatile CountDownLatch gate;
+        /** gate 生效时，任务一被线程取走就 countDown ⇒ 测试据此判断"独苗线程已占住"（不能等 calls，那条要等 gate 放开）。 */
+        final CountDownLatch workerTaken = new CountDownLatch(1);
 
         boolean awaitAnyCall() throws InterruptedException {
             return firstCall.await(5, TimeUnit.SECONDS) && !calls.isEmpty();
+        }
+
+        boolean awaitWorkerTaken() throws InterruptedException {
+            return workerTaken.await(5, TimeUnit.SECONDS);
+        }
+
+        boolean awaitCalls(int n) throws InterruptedException {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (System.nanoTime() < deadline) {
+                if (calls.size() >= n) {
+                    return true;
+                }
+                Thread.sleep(5L);
+            }
+            return calls.size() >= n;
         }
 
         double failureCount() {
@@ -224,6 +379,15 @@ class ProductIndexSyncServiceTest {
         }
 
         private CommonResult<Object> record(String op, Long id) {
+            CountDownLatch block = gate;
+            if (block != null) {
+                workerTaken.countDown();
+                try {
+                    block.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             calls.add(op + ":" + id);
             firstCall.countDown();
             if (transportThrows) {
@@ -237,6 +401,102 @@ class ProductIndexSyncServiceTest {
                 return CommonResult.failed("模拟前几发失败");
             }
             return CommonResult.success(null);
+        }
+    }
+
+    /**
+     * 失败账的内存替身。<strong>故意做成有状态的</strong>：批24 那条「先 UPDATE 命中就不 INSERT」的语义
+     * 只有让 {@code bumpPending} 真返回影响行数才测得出来 —— 返回常量的假对象会让"反复失败不新增行"这条恒真。
+     */
+    private static final class FakeFailLogDao implements EsSyncFailLogDao {
+
+        final List<String> ledger = new CopyOnWriteArrayList<>();
+        final List<Long> resolved = new CopyOnWriteArrayList<>();
+        final List<Long> pendingIds = new CopyOnWriteArrayList<>();
+        /** 重放取哪几个商品由测试指定（真库里这来自 {@code SELECT ... GROUP BY product_id}）。 */
+        List<Long> pendingToServe = List.of();
+        boolean poison;
+        /** 三个写方法（bump / insert / resolve）各计一次 ⇒ "确实动过笔"，与"写没写进去"是两件事。 */
+        int writeAttempts;
+
+        List<String> entries() {
+            return List.copyOf(ledger);
+        }
+
+        List<String> entriesOfReason(String reason) {
+            return ledger.stream().filter(e -> e.contains(":" + reason + ":")).toList();
+        }
+
+        int pendingSize() {
+            return pendingIds.size();
+        }
+
+        void seedPending(long productId) {
+            pendingIds.add(productId);
+        }
+
+        private void check() {
+            writeAttempts++;
+            if (poison) {
+                throw new RuntimeException("模拟失败账写不进去：Table 'mall.pms_es_sync_fail_log' doesn't exist");
+            }
+        }
+
+        @Override
+        public int bumpPending(Long productId, String failReason, String attemptedAction, String lastError, int attempts) {
+            check();
+            if (!pendingIds.contains(productId)) {
+                return 0;
+            }
+            int total = totalAttemptsOf(productId) + attempts;
+            ledger.add("bump:" + productId + ":" + failReason + ":" + attemptedAction + ":" + total);
+            return 1;
+        }
+
+        @Override
+        public int insertFailure(Long productId, String failReason, String attemptedAction, String lastError, int attempts) {
+            check();
+            pendingIds.add(productId);
+            ledger.add("insert:" + productId + ":" + failReason + ":" + attemptedAction + ":" + attempts);
+            return 1;
+        }
+
+        @Override
+        public int resolveByProduct(Long productId) {
+            check();
+            int removed = 0;
+            while (pendingIds.remove(productId)) {
+                removed++;
+            }
+            if (removed > 0) {
+                resolved.add(productId);
+            }
+            return removed;
+        }
+
+        @Override
+        public List<Long> selectPendingProductIds(int limit) {
+            return pendingToServe.stream().limit(limit).toList();
+        }
+
+        @Override
+        public List<EsSyncFailRow> selectRecent(String status, int limit) {
+            return List.of();
+        }
+
+        @Override
+        public int countByStatus(String status) {
+            return "PENDING".equals(status) ? pendingIds.size() : 0;
+        }
+
+        private int totalAttemptsOf(Long productId) {
+            for (int i = ledger.size() - 1; i >= 0; i--) {
+                String[] parts = ledger.get(i).split(":");
+                if (parts[1].equals(String.valueOf(productId))) {
+                    return Integer.parseInt(parts[parts.length - 1]);
+                }
+            }
+            return 0;
         }
     }
 }

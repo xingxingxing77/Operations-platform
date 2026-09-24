@@ -51,10 +51,14 @@ final class AdminItMiddleware {
 
     private static final List<String> SCHEMA_SCRIPTS = List.of(
             "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
-            "upgrade-return-tracking.sql");
+            "upgrade-return-tracking.sql", "upgrade-es-sync-fail.sql");
 
-    /** 与 mall-portal 的 ContainerSmokeIT、mall-search 的 SearchItMiddleware 同一条实测读数：四份 SQL 灌完 = 78 张表 */
-    private static final int EXPECTED_TABLES = 78;
+    /**
+     * 与 mall-portal 的 ContainerSmokeIT、mall-search 的 SearchItMiddleware 同一条实测读数：那份夹具是四份 SQL 灌完 = 78 张表。
+     * 🔴 admin 多一份（批24 的 {@code upgrade-es-sync-fail.sql}）⇒ 本模块 79。<strong>别"顺手统一"成 79</strong>：
+     * 另两个模块不写这张表，把三处改成同一个数就是拿断言去迁就当假设定。
+     */
+    private static final int EXPECTED_TABLES = 79;
 
     private static volatile boolean started;
 
