@@ -35,7 +35,7 @@
 |---|---|---|---|
 | **A 零服务** | 不起 Docker / JVM / node | 门禁 `mvn -o test` 14.7~22.7 s | 无需停 |
 | **B 前端工装** | 只起 node（dev:h5 :5174 / admin :5173，两仓都**无 proxy**） | 构建 30~60 s | 停自己起的 node |
-| **C IT 档（主力）** | **只起 Docker 引擎**，中间件由 Testcontainers 自起自收（ryuk） | 单 IT 类 33~46 s；三模块合跑 **3:18~6:32 min** | 合跑必带限内存 argLine（§5），不带会在容器起来前就 OOM |
+| **C IT 档（主力）** | **只起 Docker 引擎**，中间件由 Testcontainers 自起自收（ryuk） | 单 IT 类 33~46 s；三模块合跑 **3:18~9:21 min**（09-24 12:11 复跑 = 09:21，瓶颈是 admin 两类各等 ≈183 s 的 fork JVM 收尾，见 §5） | 合跑必带限内存 argLine（§5），不带会在容器起来前就 OOM |
 | **D 服务档** | 4 容器（nacos/mysql/redis/rabbitmq）+ **≤2 枚 JVM** | 每枚 JVM 启动 30~45 s；🔴 3 枚 JVM 同时起就没法再打包（`mvn install` 会失败） | 按 `docs/operations/runbook.md` §3.1 停净（端口反查 PID → 确认 `StartTime` 在本轮内 → 才 `Stop-Process`），**并在日志写"留了什么在跑、PID、怎么重启"** |
 | **E 全家档** | D + ES / MinIO / mall-search | **独占一批，不许挂第二件**（search 启动期强依赖 ES，还得 env 注入 `MALL_INTERNAL_TOKEN`） | 同 D |
 
@@ -60,7 +60,7 @@ mvn -o -pl mall-portal test "-Dtest=PaymentCallbackIT" "-Dtest.excludedGroups=" 
   "-Dsurefire.failIfNoSpecifiedTests=false" \
   "-DargLine=-Xmx1024m -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m -Xss512k -XX:+UseSerialGC -Dspring.test.context.cache.maxSize=1 -Dfile.encoding=UTF-8"
 
-# IT 合跑（三模块，基线 79 = admin 6 + search 2 + portal 71）—— 上面的 argLine 必须带
+# IT 合跑（三模块，基线 83 = admin 9 + search 2 + portal 72；09-24 12:11 实跑 BUILD SUCCESS / 09:21 min / F=E=0）—— 上面的 argLine 必须带
 #   🔴 别在 23:50~23:59 之间跑合跑：`SeckillConcurrencyIT.windowGate` 拿固定时刻 23:50:00~23:59:59 当「未来场次」，
 #      那 10 分钟内窗口会判成 IN_PROGRESS 而必红（异常是 SaTokenContext 未初始化，与真实缺陷无关）。已登记 T-50
 mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excludedGroups=" \
@@ -80,7 +80,7 @@ mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excluded
 2. **变异证明**：新写的断言要把被测那处守卫摘掉/改坏重跑一次——**仍全绿说明断言恒真**。⚠️ 本仓两次现证：一条只断"值没变"的判据在摘掉 `@Transactional` 后照样全绿（因为"库里没动"与"这条链路压根没写进库"读出来一样）；一条"红了两处"的预期本身是错的（JUnit 一个方法在第一条断言就抛）。
 3. **证据落盘**：报任何读数之前先 `ls -la` + 看 `target/surefire-reports/` 有没有对应报告文件。⚠️ 曾把一份**磁盘上不存在**的日志的读数当实测结果汇报过。
 4. **三分法写进日志**：✅ 已实测（一手读数）｜🟡 已修未实测（并写"恢复后第一条命令"）｜⚪ 非代码问题。归因强度不得超过证据，收口时**敢降级自己上一轮写下的结论**。
-5. **基线不回退**：门禁 **106**（09-24 批21 由 99 上调：admin 4→11 新增 `ProductIndexSyncServiceTest`）/ IT 合跑 **79** / 前端 `npm run lint` 0 errors。新判据进来后数字只许涨，且涨了要写清为什么。
+5. **基线不回退**：门禁 **106**（09-24 批21 由 99 上调：admin 4→11 新增 `ProductIndexSyncServiceTest`）/ IT 合跑 **83**（09-24 12:11 三模块复跑现证：账面 79 迟了两批 —— 批22 `SkuDeleteGuardIT` +3、`123d9f6` 的 `RefundChannelLocalIT` 6→7，取证 `logs/2026-09-24-见底自停第5轮-IT合跑复跑83与三格基线定稿.md`）/ 前端 `npm run lint` 0 errors。新判据进来后数字只许涨，且涨了要写清为什么。
 
 **收口六件套（缺一不算收口）**：① 队列状态头回写（`cursor` 前移、旧 `last_run`/`last_result` **改名存档**不覆盖）；② `logs/` 一份五段日志（真实 `date` 时间，`# 现象 / 排查过程 / 交付物 / 一手读数 / 三分法`）+ `logs/README.md` 索引行；③ 逐文件 `git add` 自己的改动 + 一条中文 conventional commit（**不 push**）；④ `docs/` 同步被改到的行为面（`docs/README.md` 是索引）；⑤ 环境停净 + 日志里写重启方式；⑥ 删 `plan/.automation.lock`（锁格式：`session/batch/taken/renewed/note`；>90 分钟不刷会被当僵尸锁抢走；🔴 上下文见底要交棒时**先删锁**再写交接）。
 
