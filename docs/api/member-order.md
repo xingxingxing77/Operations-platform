@@ -112,7 +112,7 @@
 
 ## 6. C 端「申请售后」入口（`POST /returnApply/create`）—— 批23 接线后的真实契约
 
-**入口形状**（`mall-app-web`，09-24 批23 第一棒）：订单详情页 `orderDetail.vue` 在 `order.status === 3` 那组按钮里，「申请售后」开**同页内联填单层**，选订单项 + 填四项后提交；**没有新路由、没有新页面、零新依赖**。
+**入口形状**（`mall-app-web`，09-24 批23 第一棒接线；批26 扩到 `status=1`）：订单详情页 `orderDetail.vue` 在 `order.status === 3` 与 `order.status === 1` 两组按钮里均有「申请售后」，开**同页内联填单层**，选订单项 + 填四项后提交；**没有新路由、没有新页面、零新依赖**。
 
 **请求体只有 8 个键**（`src/types/order.d.ts` 的 `OmsOrderReturnApplyPayload` 用 `Pick` 把它钉成类型，多传在编译期就过不去）：
 
@@ -130,6 +130,6 @@
 
 ✅ **判据 4（端到端）已实测（09-24 06:0x，真起真停：4 容器 + `mall-portal`/`mall-gateway` 两枚 JVM + node `dev:h5`）**：① 只发那 8 个键 ⇒ `http=200 body_code=200`，库里 `status=0`、`return_amount` 等于订单项实付（探针里 2999.00 / H5 真点那笔 649.00）、`member_username` 取登录态；② 同 item 再发一次 ⇒ `http=200 body_code=500` +「该商品已提交过退货申请」（UI 上 toast 同句、表单不关）；③ **变异证明**：故意把 `productCount=999`/`returnAmount=0.03`/`productPrice=0.01`/`status=1`/`memberUsername=attacker`/`orderSn=FORGED-SN`/`productName|productBrand=FORGED-*` 一起塞进请求体 ⇒ 读回库里**逐个仍是服务端值、毒化值命中 0** ⇒ 上面那句「金额与快照一律服务端覆盖」是被证明的，不是自述；④ 阳性对照：少传或乱传 `orderId` ⇒ `http=200 body_code=500` +「订单不存在或不属于当前会员」。跑完删掉自造行并回读 `count(*)` 复原（22→24→22）。
 
-🔴 **前端入口的状态门（与后端口径不一致，实测查出来的）**：H5 的「申请售后」/「评价商品」两键只在 `order.status === 3`（交易完成）渲染、「查看物流」/「确认收货」只在 `status === 2` 渲染（`mall-app-web/src/pages/order/orderDetail.vue:112-124` 的 `v-if`），而**后端 `create()` 允许 1/2/3** ⇒ `status=1`（已支付未发货）的订单在 H5 上**没有申请售后的入口**，只能走 HTTP。该缺口不是本轮引入的，已在 `plan/08` 卡批23 与队列状态头登记**等拍板**（放开前端 or 收紧后端，本批未改代码）。
+✅ **前端入口的状态门（09-24 批26 已与后端对齐；本批复跑真点已验）**：批23 实测到的缺口 —— H5「申请售后」只在 `order.status === 3` 渲染（`orderDetail.vue:112-124` 的 `v-if`），而**后端 `create()` 允许 1/2/3** ⇒ `status=1`（已支付未发货）在 H5 上**没有入口** —— 已按用户 09-24 14:1x 第③条裁决「按推荐＝与后端对齐」放开：`orderDetail.vue` 新增 `v-if="order.status === 1"` 那组，**只放「申请售后」**（复用同一个 `openReturnForm`，不给「取消订单」——货没发要退也得走售后那条有归属校验/去重/服务端覆盖的路；另仓提交 `307b472`）。**真点一手读数（09-24 23:3x，orderId=89 status=1，member 12 的现成待发货单，未改订单任何列）**：页面渲染「申请售后」→ 点击打开同一个 `.return-form`（退货原因/问题描述/退货人姓名/退货人电话 4 字段 + 商品项默认选中）→ 提交实发 `POST http://localhost:8201/mall-portal/returnApply/create`，体**恰 8 键、与 status=3 那条逐键一致**（无金额/快照/状态）→ 库内新增 `id=33 status=0 return_amount=2999.00 product_count=1 member_username=b1probea`（金额与服务端取值仍是服务端算的）→ 跑完删行、回读 `count(*)` 22→23→22 复原。**阴性对照**：同页打开 `status=4` 的订单 93（reload 后）⇒ `.footer` 整块不渲染、无该按钮 ⇒ 断言不恒真。
 
 ⚪ 读数取证：`logs/2026-09-24-批23-判据4端到端与H5真点.md`；可复跑工装 `.qoder-tmp/b23-e2e.py`（16 条断言，rc 0 = PASS）。
