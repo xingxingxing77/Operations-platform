@@ -1,4 +1,4 @@
-# mall-dev 云机中间件宿主编排（6 件，目标机 4 vCPU / 8 GiB）
+# mall-dev 云机中间件宿主编排（6 件中间件 + 1 件 zipkin，目标机 4 vCPU / 8 GiB）
 #
 # 🔴 这份**不是** `docker-compose-env.yml` 的副本：那条文件是「本机 16GB + Docker Desktop / VM 7.65 GiB」口径，
 #    这份是「云机 8 GiB 常驻中间件」口径。差别全在两处：
@@ -10,8 +10,13 @@
 #    8 GiB 机器上它俩会自算出 3.5 G + 3.2 G，**光这两件就想吃光整台机器**，而空载 RSS 只有 200 MiB 量级。
 #
 # 用法与前置见 `docs/operations/cloud-middleware.md`（目录布局、ES 镜像怎么传、起停顺序、SSH 隧道、数据迁移）。
-# 内存底账：六件 limit 合计 4.77 G + OS/Docker ≈1.0 G = **5.8 G / 8 GiB**，余 2.2 G 缓冲。
+# 内存底账：七件 limit 合计 **7040 MiB = 6.875 GiB / 总 7521 MiB**（六件 6400 + zipkin 640）；
+#    🔴 limit 是天花板不是占用 —— 09-24 19:5x 实测六件全 healthy 时 `free -m` used **3954**、available **3566**，
+#    20:1x 加 zipkin 后 used **4205**、zipkin 实占 **211.5 MiB**（见 cloud-middleware.md §11/§13）。
 #
+# 🔴 2026-09-24 19:5x 起：全部发布端口加 `127.0.0.1:` 前缀 ⇒ 只绑云机回环，不对内网/公网开放。
+#    本机 SSH 隧道的远端端点本来就是 127.0.0.1 ⇒ 功能零影响；把"安全组配错就裸奔"这个面消掉。
+#    🔴 这**不等于**六件有了鉴权（nacos/ES/redis 全无口令）⇒ 那条记账在 `plan/05` 档 B 的 **`T-51`**，不并号进 `T-13`/`T-15`。
 # 🔴 端口写的是**本机宿主口径**（3307/6380/5673/…）而不是中间件默认端口 ——
 #    这样本机的 SSH 隧道做一对一转发即可，`config/` 与 `application*.yml` 里那 22 处 `localhost:<port>` 一个都不用改。
 name: mall-cloud
@@ -38,7 +43,7 @@ services:
       MYSQL_DATABASE: mall
       TZ: Asia/Shanghai
     ports:
-      - "3307:3306"          # 本机口径：mall-dev 的 jdbc 串写的是 3307
+      - "127.0.0.1:3307:3306"          # 本机口径：mall-dev 的 jdbc 串写的是 3307
     volumes:
       # 🔴 这 5 份只在**空数据卷首启**执行一次。已有数据的卷 recreate ⇒ 不跑，也不会清空
       - ${MALL_SQL_DIR:-../sql}/mall.sql:/docker-entrypoint-initdb.d/mall.sql:ro
@@ -71,7 +76,7 @@ services:
     environment:
       TZ: Asia/Shanghai
     ports:
-      - "6380:6379"          # 本机 6379 常被别的项目占，mall-dev 用 6380（runbook §0）
+      - "127.0.0.1:6380:6379"          # 本机 6379 常被别的项目占，mall-dev 用 6380（runbook §0）
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -97,8 +102,8 @@ services:
       - ./conf/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
       - rabbitmq-data:/var/lib/rabbitmq    # 无此卷 ⇒ recreate 后 mall 用户与 /mall vhost 消失
     ports:
-      - "5673:5672"          # 本机 5672 被原生 RabbitMQ(erl) 占着 ⇒ 宿主口径是 5673
-      - "15673:15672"
+      - "127.0.0.1:5673:5672"          # 本机 5672 被原生 RabbitMQ(erl) 占着 ⇒ 宿主口径是 5673
+      - "127.0.0.1:15673:15672"
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 15s
@@ -128,9 +133,9 @@ services:
       JVM_XMX: 512m
       TZ: Asia/Shanghai
     ports:
-      - "8848:8848"
-      - "9848:9848"          # 🔴 gRPC：客户端 2.x 必用。漏了它/漏了隧道这条 ⇒ 症状是「拉取配置超时」而不是报错
-      - "8850:8080"
+      - "127.0.0.1:8848:8848"
+      - "127.0.0.1:9848:9848"          # 🔴 gRPC：客户端 2.x 必用。漏了它/漏了隧道这条 ⇒ 症状是「拉取配置超时」而不是报错
+      - "127.0.0.1:8850:8080"
     volumes:
       - nacos-data:/home/nacos/data          # 六个 dataId 的落点；空卷首启会自建目录结构
     healthcheck:
@@ -156,7 +161,7 @@ services:
       ES_JAVA_OPTS: -Xms768m -Xmx768m
       TZ: Asia/Shanghai
     ports:
-      - "9200:9200"
+      - "127.0.0.1:9200:9200"
     # 🔴 原本这份没配 healthcheck ⇒ `docker ps` 只显示 "Up"，判"ES 到没起"只能靠容器内 curl（17:5x 踩过：
     #    另一件容器的端口在 `ss` 上是 docker-proxy 在听，看着像起了其实没起）。补一条最廉价的绿色检查。
     healthcheck:
@@ -179,11 +184,34 @@ services:
     environment:
       TZ: Asia/Shanghai
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     volumes:
       - mongo-data:/data/db
     healthcheck:
       test: ["CMD", "mongo", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+    logging: *log-limits
+
+  # zipkin：链路追踪收集端。仓库里 `mall-gateway` 与 `mall-portal` 两个 pom 已引 `zipkin-reporter-brave`，
+  #   两处 application.yml 已写 `management.zipkin.tracing.endpoint: http://localhost:9411/api/v2/spans`
+  #   + `sampling.probability: 1.0`（gateway:100-104 / portal:62-66）⇒ 没有它，这两个服务的 span 一直在静默丢弃。
+  #   🔴 端口仍按宿主口径同号（9411）⇒ 隧道加一条 `LocalForward 9411` 即可，**两个 yml 一个字都不用改**。
+  #   存储用镜像默认的 `memory`（不落盘）⇒ 云机重启/重建即清空，这是 dev 可接受的：要留档的是 `logs/java/` 不是 span。
+  zipkin:
+    image: openzipkin/zipkin:3
+    container_name: mall-zipkin
+    restart: unless-stopped
+    mem_limit: 640m
+    environment:
+      TZ: Asia/Shanghai
+      # 🔴 给 limit 必须同时给堆：不给 -Xmx 则默认堆 = 容器可见内存的 25%，而 zipkin 的 span 全在堆里
+      JAVA_OPTS: -Xms192m -Xmx320m -XX:MaxMetaspaceSize=112m -XX:+UseSerialGC
+    ports:
+      - "127.0.0.1:9411:9411"
+    healthcheck:
+      test: ["CMD", "sh", "-c", "wget -q -O /dev/null http://localhost:9411/api/v2/services || exit 1"]
       interval: 15s
       timeout: 10s
       retries: 12

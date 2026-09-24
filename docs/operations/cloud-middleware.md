@@ -121,14 +121,17 @@ Host mallcloud
   LocalForward 9848  127.0.0.1:9848      # 🔴 Nacos gRPC，漏了=「拉取配置超时」
   LocalForward 9200  127.0.0.1:9200
   LocalForward 27017 127.0.0.1:27017
+  LocalForward 9411  127.0.0.1:9411      # 2026-09-24 20:1x 第 8 条：zipkin（gateway:104 / portal:66 的 endpoint 就是它）
 ```
 `ssh -N mallcloud` 挂在单独一个终端里（`-N` = 不开 shell，只转发）。
 
 🔴 **新会话开工第一条命令就是它**（幂等：报 `Address already in use` 就说明隧道已在跑，别重复起）。
-复证两条：`curl -s localhost:9200` 回 JSON（`8.12.0`）、`ssh mallcloud docker ps` 见六件 `(healthy)`。
-⚠️ **隧道与本机那套旧 `mall-*` 容器抢同一批端口**（3307/6380/5673/8848/9848/9200/27017）：
-要用本机旧容器必须先停隧道，**取 pid 用 `tasklist /fi "IMAGENAME eq ssh.exe"`**——
-`netstat` 报的 pid 可能是已死父进程的失效归属，按它杀会杀错或杀不掉（本会话就误杀过一次活隧道）。
+复证两条：`curl -s localhost:9200` 回 JSON（`8.12.0`）、`ssh mallcloud docker ps` 见七件（六件中间件 + `mall-zipkin`）`(healthy)`。
+⚠️ **隧道与本机那套旧 `mall-*` 容器抢同一批端口**（3307/6380/5673/8848/9848/9200/27017/9411）：
+要用本机旧容器必须先停隧道，**取 pid 用 `tasklist | grep -i ssh.exe`**——
+🔴 **`tasklist /fi "IMAGENAME eq ssh.exe"` 在本机会返回空**（2026-09-24 20:1x 现证：过滤器没匹配上，而 `tasklist | grep -i ssh` 明明列出了那个 pid）
+⇒ **带 `/fi` 的"空输出"不是"没有进程"的证据**，必须用不带过滤器的形态交叉一遍再下结论（本会话就是拿这条假空去判"没人用隧道"，
+结果在**另一个会话的 8 枚 `java.exe` 正在连接时**重启了共享隧道；后果可控——见 §11 的恢复证据，但这一步的顺序错了）。
 🔴 **一切判据以云机库为准**：本机旧容器里的数据不再更新（dev 库已在 18:5x 单向同步到云机，含手工判据数据）。
 
 ### 5.1 现证隧道通（不通就别往下走，往下全是假故障）
@@ -136,7 +139,7 @@ Host mallcloud
 ```bash
 MSYS_NO_PATHCONV=1 curl -s localhost:9200 | head -5          # 期望 version.number = 8.12.0
 docker exec mall-nacos curl -s localhost:8848/nacos/v1/console/health/readiness
-python -c "import socket;[print(p,socket.connect_ex(('127.0.0.1',p))) for p in (3307,6380,5673,8848,9848,9200,27017)]"
+python -c "import socket;[print(p,socket.connect_ex(('127.0.0.1',p))) for p in (3307,6380,5673,8848,9848,9200,27017,9411)]"
 ```
 
 ## 6. 判据：证明 `mem_limit` 与内部参数**真的进了容器**（只读一次不算判据）
@@ -172,9 +175,23 @@ SELECT id, lock_stock FROM pms_sku_stock WHERE id IN (98,102);              -- �
 
 ## 9. 安全边界（🔴 归属别人，别顺手办）
 
-- 这台机**不分配公网入方向端口**（安全组只放 22）。当前 compose 里 `NACOS_AUTH_ENABLE=false`、ES `xpack.security.enabled=false`、Redis 无 `requirepass`、RabbitMQ 走 `mall/mall` ⇒ 任何公网入口等于把数据库挂到网上。
-- 开鉴权 = **`T-15` 密钥轮换/凭据治理**、端口暴露面 = **`T-13`** —— 两者 `AGENTS.md` §2 明令**已移交运维，E 线不执行**，本文件只登记为前置。
+- 🔴 **2026-09-24 20:2x 现证，本文件先前那句"安全组只放 22、不分配公网入方向端口"是错的**：这台机是**带宝塔面板的镜像**，
+  主机侧常驻 `BT-Panel:0.0.0.0:8888` + `nginx:0.0.0.0:80 / 0.0.0.0:888(phpmyadmin)` + **原生 `mysqld:*:3306 / *:33060`**（`systemctl` 里的 `mysqld.service`、`BT-FirewallServices.service`、`site_total.service` 都在跑）。
+  从本机直连公网 IP 的实测：`22` 可达、**`8888` TCP 可连（HTTP 请求被对端重置）**、`80/888/3306/33060` 与全部容器端口**超时不通**（安全组未放行）。
+  ⇒ 结论两半：**① 七件中间件对外不通（既因只绑 `127.0.0.1`、也因安全组没放行）；② 但"这台机只有 22 开着"这个前提不成立**，8888 是公网可连的面板入口。
+  那条不是我起的、也不是 E 线范围（⛔ 我不动别人的服务）⇒ **交回用户/运维处置**（改端口、加面板安全入口、或直接卸面板）。
+- 七件发布端口已收进回环：`docker-compose-cloud.yml` 全部 `published` 写成 `127.0.0.1:<宿主端口>`，重建后 `docker ps` 七行全带 `127.0.0.1:` 前缀。
+  🔴 **核对命令必须按"归属"列判，别按"行里有没有 127.0.0.1"判**（我第一版判据就是把两者混了，读出来"非回环 = 0"是假的）：
+
+  ```bash
+  ssh mallcloud 'sudo ss -lntp | tail -n +2 | awk "{print \$4}" | grep -v "^127\." | sort -u'
+  # 期望只剩：0.0.0.0:22 / [::]:22（sshd，故意开）+ 主机侧那三行宝塔的（80/888/8888）+ 原生 mysqld 3306/33060
+  # 🔴 中间件的宿主端口（3307/6380/5673/8848/9848/9200/27017/9411/15673/8850）一个都不该出现在这张表里
+  ```
+- 六件中间件**仍然零鉴权**（`NACOS_AUTH_ENABLE=false`、ES `xpack.security.enabled=false`、Redis 无 `requirepass`、RabbitMQ `mall/mall`、MySQL 弱口令）⇒
+  这条**既不属 `T-13`（那是 admin 本机 `0.0.0.0:8080`）也不属 `T-15`（JWT 密钥轮换）**，已单独立号 **`T-51`** 记在 `plan/05` 档 B；E 线不执行，只登记。
 - 口令只活在 `/opt/mall/.env`（`chmod 600`）与本机 `.ssh/config`，**绝不进仓库、对话、提交信息**。
+
 
 ## 10. 这台机**不能承担**的读数（写死，防假故障）
 
@@ -197,8 +214,10 @@ SELECT id, lock_stock FROM pms_sku_stock WHERE id IN (98,102);              -- �
 | 9 | 本机停中间件 | ✅ 本机 `mall-*` running = 0（只剩按需）；🟡 "释放 2.1~3.2 G" 只量到**过程值**（本机 avail 2.75 GB 时 portal+mvn 在跑），未做同条件前后对照 |
 | 10 | IT | ⬜ 未跑（要本机按需起 Docker，见 `AGENTS.md` §5 的限内存 argLine） |
 
-🔴 **未做/待办**：ES healthcheck、redis 回读、真下单链路、IT 复跑回写基线、云机 17 个匿名卷残留清理（需授权）、
-portal 往 `localhost:9411` 发 Zipkin span 刷 `ConnectException`（正解是关 tracing 而不是起 zipkin）、本轮七处仓库改动仍未提交（并发会话在跑批25）。
+🔴 **未做/待办**：ES healthcheck、redis 回读、真下单链路、IT 复跑回写基线、云机 17 个匿名卷残留清理（需授权）、本轮七处仓库改动仍未提交（并发会话在跑批25）。
+✅ 其中「portal 往 `localhost:9411` 发 span 刷 `ConnectException`」这条已在 20:1x 结案，**方向改了**：当时我写的"正解是关 tracing"被实测推翻
+——多一个 `mall-zipkin` 只占 **212 MiB 云内存**、出向 0 字节（span 是本机→云机＝入向），换来的是 gateway/portal **已声明却没处可发**的链路真能看，
+所以起服务比改 yml 关掉更划算（做法与判据见 §13）。
 
 ## 12. 🔴 出向流量纪律（用户 2026-09-24 硬约束：云机**出方向按流量计费，严重禁止浪费**）
 
@@ -240,6 +259,41 @@ ssh mallcloud 'awk -v t="$(cat /sys/class/net/eth0/statistics/tx_bytes)" \
   -v r="$(cat /sys/class/net/eth0/statistics/rx_bytes)" "BEGIN{printf \"出向 %.1f MB / 入向 %.1f MB\n\", t/1048576, r/1048576}"'
 ```
 
-⛔ 顺带一条同源约束：**观测件不要搬上云机**。Zipkin 的 span 上报是持续出向/入向流量，而本机 portal 现在就在往 `localhost:9411` 发 span 并刷 `ConnectException`（17:5x 实测）——正解是把 tracing 关掉，而不是把 zipkin 起起来。
+⛔ 顺带一条同源约束：**大流量观测件不要搬上云机**（日志采集、指标拉取这类"云机往外吐"的持续出向流才是问题）。
+🔴 本会话先前在这里写过「zipkin 也别上云，正解是把 tracing 关掉」——**那条的论据是错的**：span 是**本机→云机**方向＝**入向**，
+按 §12 的口径根本不进 15 GB 预算；把它当成出向成本算，是我把方向记反的一次。zipkin 的实际落法与读数见 §13。
+
+## 13. zipkin 链路追踪（2026-09-24 20:0x~20:2x 加装并现证，第 7 件）
+
+**为什么仓库里"已经需要它"**：`mall-gateway/pom.xml:24` 与 `mall-portal/pom.xml:27` 都引了 `zipkin-reporter-brave`，
+`mall-gateway/src/main/resources/application.yml:100-104` 与 `mall-portal/.../application.yml:62-66` 写了
+`endpoint: http://localhost:9411/api/v2/spans` + `sampling.probability: 1.0` ⇒ 没有收集端时这两个服务的 span 一直在静默丢弃。
+
+**落法（三点，全部与"零改仓库配置"同构）**：
+1. compose 加 `zipkin` 服务：`mem_limit: 640m` + `JAVA_OPTS=-Xms192m -Xmx320m -XX:MaxMetaspaceSize=112m -XX:+UseSerialGC`（🔴 只给 limit 不给 `-Xmx` = 默认堆按容器可见内存 25% 算，等于白给）；
+   存储用镜像默认的 `memory`（**不落盘**，云机重建即清空 —— dev 要留档的是 `logs/java/`，不是 span）。
+2. 端口按**宿主同号**写 `127.0.0.1:9411:9411` ⇒ 隧道只需加第 8 条 `LocalForward 9411`，**两个 yml 一个字不改**。
+3. 镜像走 `docker.m.daocloud.io/openzipkin/zipkin:3` 拉完 retag（155 MiB，**入向不计费**）。
+
+**一手读数（20:1x~20:2x）**：
+
+| 项 | 读数 |
+|---|---|
+| 容器 | `healthy`、`restarts=0`、`OOMKilled=false`、`docker stats` 实占 **211.5 MiB / 640 MiB** |
+| 云机内存 | `free -m` used **3954 → 4205**、available **3566 → 3316**（⇒ 第 7 件的净代价 = 251 MiB） |
+| limit 合计 | 七件 **7040 MiB**（= 6.875 GiB）／总 7521 MiB —— 🔴 这是**天花板不是占用**（见 [[本文件 §6]]） |
+| 本机侧 | 隧道复证 **8/8 口 `connect_ex=0`**；`POST /api/v2/spans` → **202**；`GET /api/v2/services` → `["mall-portal","probe-service"]` |
+| 真 span（不是探针造的） | 近 60 min 按 `serviceName=mall-portal` 查到 **7 条**，span 名含 `task seckill-preheat-task.preheat-upcoming` ×3、`sweep-unpaid-expired` ×3、`http get /actuator/health` ⇒ **本机 JVM → 隧道 → 云机 zipkin 整条通** |
+
+🔴 **Zipkin 3 的查询 API 路径与 2.x 不同**（我按 2.x 的路径连打四次 404 才现证）：
+
+```bash
+curl -s "http://localhost:9411/api/v2/traces?serviceName=mall-portal&endTs=$(date +%s%3N)&lookback=3600000&limit=20"   # 列表：/api/v2/traces
+curl -s "http://localhost:9411/api/v2/trace/5da4485850ee4318"                                                          # 按 id：/api/v2/trace/{id}（单数）
+curl -s "http://localhost:9411/api/traces?limit=10"                                                                    # ← 2.x 路径，v3 回 404
+```
+⚠️ 阳性对照一条：合成 span 的 `timestamp` 我写成了 **2025**-09-24 的微秒值 ⇒ 它进了 `/api/v2/services` 名单、按 id 取回 200，
+但按 `serviceName` + 默认时间窗查是 `[]` ——**"查不到"不等于"没收下"**，先看窗口再看写入。
+
 
 
