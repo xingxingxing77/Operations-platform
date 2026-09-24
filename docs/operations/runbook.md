@@ -244,7 +244,7 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 
 | 端 | 命令 | 坑 |
 |---|---|---|
-| 后台 | `curl -X POST :8201/mall-admin/admin/login -H 'Content-Type: application/json' -d '{"username":"admin","password":"macro123"}'` | 🔴 **JSON body**（`UmsAdminController.java:63 @RequestBody`）。用 `curl -d` 发 form 会得到 **HTTP 415**，不是 401 —— 形状错和凭据错要分得开。响应 `data.token` + `data.tokenHead("Bearer ")`，请求头自己拼 `Authorization: Bearer <token>` |
+| 后台 | `curl -X POST :8201/mall-admin/admin/login -H 'Content-Type: application/json' -d '{"username":"admin","password":"macro123"}'` | 🔴 **JSON body**（`UmsAdminController.java:63 @RequestBody`）。用 `curl -d` 发 form 会得到 **HTTP 415**，不是 401 —— 形状错和凭据错要分得开。响应 `data.token` + `data.tokenHead("Bearer ")`，请求头自己拼 `Authorization: Bearer <token>`。⚠️ **09-24 19:4x 云机形态下现证**：形状判据成立（同路径发 form = **415**、发 JSON = HTTP 200 进业务逻辑），但**这一行写的口令值与库里的 BCrypt 不匹配** —— 返回 `{"code":500,"message":"密码不正确！"}`；查 `ums_admin.admin` 的散列是标准 `$2a$`、60 字符、`status=1` ⇒ 不是 `$2A$` 前缀兼容问题，就是口令值本身过期。**取真值以本机 dev 库为准，别照抄本行的 `macro123`。** |
 | C 端 | `curl -X POST :8085/sso/login -d 'username=..&password=..'` | 🔴 **form 参数**（`@RequestParam`），发 JSON 反而不通 |
 | 口令 | 种子后台账号 `admin` 的口令实测是 `macro123`；错的口令回 **HTTP 200 + code:500**（`校验不通过` 一族），不是 401 | 循环试多个口令时**最后一次响应会覆盖前一次的输出文件** ⇒ 拿 token 的那次要单独落盘（本轮就因此二次登录才拿到） |
 
