@@ -135,7 +135,7 @@ spike 三件套（五步跑绿才动业务代码，命令与断言在 `logs/2026
 ### 7.1 三条「没改」和它们的理由
 
 1. **`OssServiceImpl.policy()` 回显 `AccessKeyId` 不改** —— 任务单把它写成「回显 AK」的缺陷，但 PostObject 签名协议本来就要求前端带 `AccessKeyId` + `policy` + `signature`，`SecretKey` 不出服务端（`OssServiceImpl.java:76`）。照任务单动手会改坏上传协议。真缺的是 policy 条件里没有 content-type / key 后缀约束，那属上传策略设计，登记未做。
-2. **ES 与 DB 的同步链路不做** —— `grep` 证明 mall-admin 完全不通知 mall-search。**2026-09-21 23:4x 已复现**：`UPDATE pms_product SET price=3789.00 WHERE id=26` 之后 ES 文档与 `search/simple` 仍返回 `3788.0`（缺口是行为事实，不是推断）。补它是功能开发（要定被调方鉴权形态：Feign 走直连、不经网关，等于把敞口从"直连端口"扩到"服务间调用"），不是缺陷修复。口径已递给用户，见 `error/…B5后…` §4。
+2. **ES 与 DB 的同步链路** —— 🔴 **09-24 批21 已改口：这条不再成立**（乙档「商品写成功后异步刷单条」落地，见 [decisions.md D53](../decisions.md)）。**改前事实留档**：当时 `grep` 证明 mall-admin 完全不通知 mall-search，**2026-09-21 23:4x 已复现**：`UPDATE pms_product SET price=3789.00 WHERE id=26` 之后 ES 文档与 `search/simple` 仍返回 `3788.0`（缺口是行为事实，不是推断）。补它是功能开发（要定被调方鉴权形态：Feign 走直连、不经网关，等于把敞口从"直连端口"扩到"服务间调用"），不是缺陷修复。口径已递给用户，见 `error/…B5后…` §4。**改后现证（09-24 08:2x E 档真起，admin:8080 + search:8081 + ES:9200）**：直连 SQL 把 26 号改成 `3789.00` ⇒ ES 仍是 `3788.0`（漂移对照，说明"跟着变"不是恒真）；经 `POST /product/update/26` 改 `3790.00` ⇒ ES 1s 内变 `3790.0`；`/product/update/publishStatus?ids=26&publishStatus=0` ⇒ **文档从 ES 消失**（下架这一支必须 admin 侧判，`create(id)` 对下架商品只回 `data:null` 且不删旧文档）；再上架 ⇒ 文档回来。停掉 mall-search 再改价 ⇒ 业务写仍 `code:200`、DB 落了 `3791.00`、ES 保持旧值、admin 日志 4 条重试 + 1 条「ES 同步放弃」= **失败只告警不回滚**。
 3. **热搜的「按会员限频」做不了** —— mall-search 没有 sa-token 依赖，`record()` 拿到的只有 IP；而经网关的匿名流量共用网关那一个地址（D27）。任何"按客户端"的配额在这个前提下都是假粒度，真正的修法前置是网关配 `trusted-proxies`。
 
 ### 7.2 鉴权面的准确表述（别把两件事混成一件）

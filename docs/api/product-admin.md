@@ -53,3 +53,21 @@
 - ⚠️ 浏览器真点一次删除按钮（含被拒时的 toast 文案与"列表不摘行"）：本轮只跑了 `npm run type-check`（退出 0），没起 `:5173`。
 - ⚠️ 经网关 `:8201/mall-admin/...` 的真 HTTP 读数：判据走的是 MockMvc 上下文内分发 + 真 MySQL（Testcontainers）。
 - ⚪ 并发下单撞删除的窗口：WHERE 守卫在结构上排除了它，但本轮没有真并发用例（16GB 档不支持再起一轮 D 档）。
+
+---
+
+## 6. 商品写成功后的 ES 单条刷新（批21 乙档，机制与取舍见 [decisions.md D53](../decisions.md)）
+
+| 写口 | 会不会刷 ES | 刷成什么 |
+|---|---|---|
+| `POST /product/update/{id}` | ✅ 事务**提交之后**（afterCommit） | 该行 `delete_status=0 且 publish_status=1` ⇒ `POST /internal/esProduct/create/{id}`；否则 ⇒ `POST /internal/esProduct/delete/{id}` |
+| `POST /product/create` | ✅ | 同上（新建未发布的商品会走删除那一支，幂等） |
+| `POST /product/update/publishStatus`（批量上下架） | ✅ 逐个 id | 下架 ⇒ **删文档**；上架 ⇒ 重建 |
+| `POST /product/update/deleteStatus`（批量软删） | ✅ 逐个 id | 同上 |
+| `updateRecommendStatus` / `updateNewStatus` / `updateVerifyStatus` | ⛔ 没挂钩（D53 代价 ③，已知缺口） | 靠手工 `importAll` 兜底 |
+
+- **调用方是 mall-admin 不是页面**：走 Feign + 服务发现，🔴 不经网关，带 `X-Mall-Internal-Token`（`SearchIndexFeignConfig` 注入，值只在 Nacos/环境变量，仓库里是 `${MALL_INTERNAL_TOKEN}`）。**这条凭据绝不进前端产物**（D52 同一条理由）。
+- **失败语义**：重试共 4 发、退避 1s/5s/15s；仍失败 ⇒ `LOGGER.error` + 计数 `product.index.sync.fail{action=index\|remove\|dropped}`，**业务写不回滚、不报错**（本批实测：停掉 mall-search 后改价仍 `HTTP 200 + code 200`、DB 落了新值、ES 保持旧值）。
+- **开关**：`mall.search.index-sync.enabled`（默认 `true`）；`false` ⇒ 退回改前行为（只写 DB）。
+- **兜底不变**：`POST :8081/internal/esProduct/importAll`（要带内部凭据）仍是全量收口手段；队列丢弃、进程重启丢任务都靠它。
+- **判据**：`ProductIndexSyncServiceTest` 7 条（afterCommit 时机 / 下架软删走删除 / 失败体 `code:500` 与传输异常各重试 4 发后放弃 / 中途成功即停 / 关档不发调用），两处变异各咬一条；E 档端到端读数见 `logs/2026-09-24-批21-ES单条同步乙档.md`。

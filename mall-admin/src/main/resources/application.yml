@@ -122,6 +122,10 @@ mall:
     token: ${MALL_INTERNAL_TOKEN} #服务间内部凭据（D41）：与 mall-portal 同名键、同一真值，只在 Nacos/环境变量。刻意不给默认值 ⇒ 没配就起不来
   admin:
     register-enabled: false #/admin/register 在网关白名单里免登录，仅本地演示开启
+  search:
+    index-sync:
+      enabled: true #批21 乙档：商品写成功后异步刷单条 ES 文档（D53）。false ⇒ 退回"只写 DB"，全量兜底仍是手工 POST /internal/esProduct/importAll
+      #重试 3 次、退避 1s/5s/15s（写死在 ProductIndexSyncServiceImpl，不是配置项）；刷失败只告警+计数 product.index.sync.fail，不回滚业务写
   web:
     max-page-size: 100 #列表接口 pageSize 上界，由 mall-common 的 RequestParamGuardInterceptor 统一拦
     max-batch-ids: 200 #?ids= 批量操作单次条数上界

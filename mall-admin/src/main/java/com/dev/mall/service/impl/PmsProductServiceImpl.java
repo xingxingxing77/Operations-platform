@@ -10,6 +10,7 @@ import com.dev.mall.dto.PmsProductResult;
 import com.dev.mall.mapper.*;
 import com.dev.mall.model.*;
 import com.dev.mall.service.PmsProductService;
+import com.dev.mall.service.ProductIndexSyncService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -70,6 +71,9 @@ public class PmsProductServiceImpl implements PmsProductService {
     private PmsProductDao productDao;
     @Autowired
     private PmsProductVertifyRecordDao productVertifyRecordDao;
+    /** 批21 乙档：商品写成功后刷单条 ES 文档（只告警、不回滚业务，见 ProductIndexSyncService 的类注释）。 */
+    @Autowired
+    private ProductIndexSyncService productIndexSyncService;
 
     @Override
     public int create(PmsProductParam productParam) {
@@ -97,6 +101,8 @@ public class PmsProductServiceImpl implements PmsProductService {
         //关联优选
         relateAndInsertList(prefrenceAreaProductRelationDao, productParam.getPrefrenceAreaProductRelationList(), productId);
         count = 1;
+        //批21：新建也要刷 —— 未发布的商品在这里会走"从 ES 删文档"那一支（此刻本没有文档，删是幂等的）
+        productIndexSyncService.refreshAfterCommit(productId);
         return count;
     }
 
@@ -193,6 +199,9 @@ public class PmsProductServiceImpl implements PmsProductService {
                 },
                 list -> relateAndInsertList(prefrenceAreaProductRelationDao, list, id));
         count = 1;
+        //批21：注册在 afterCommit —— 本方法返回时才提交（代理在 PmsProductController.java:53 那一层），
+        //   所以这里不能直接发 Feign：那会读到未提交行，且回滚的写也会去建索引。
+        productIndexSyncService.refreshAfterCommit(id);
         return count;
     }
 
@@ -378,7 +387,11 @@ public class PmsProductServiceImpl implements PmsProductService {
         record.setPublishStatus(publishStatus);
         PmsProductExample example = new PmsProductExample();
         example.createCriteria().andIdIn(ids);
-        return productMapper.updateByExampleSelective(record, example);
+        int count = productMapper.updateByExampleSelective(record, example);
+        //批21：上下架是 ES 侧最看得见的一条 —— search 的取数 SQL 带 publish_status=1，
+        //   不挂钩就是"后台已下架、前台还搜得到"。本方法没有 @Transactional，走 runAfterCommit 的当场分支。
+        productIndexSyncService.refreshAfterCommit(ids);
+        return count;
     }
 
     @Override
@@ -405,7 +418,10 @@ public class PmsProductServiceImpl implements PmsProductService {
         record.setDeleteStatus(deleteStatus);
         PmsProductExample example = new PmsProductExample();
         example.createCriteria().andIdIn(ids);
-        return productMapper.updateByExampleSelective(record, example);
+        int count = productMapper.updateByExampleSelective(record, example);
+        //批21：软删同理，文档必须跟着走
+        productIndexSyncService.refreshAfterCommit(ids);
+        return count;
     }
 
     @Override
