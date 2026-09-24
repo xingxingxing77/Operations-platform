@@ -295,5 +295,20 @@ curl -s "http://localhost:9411/api/traces?limit=10"                             
 ⚠️ 阳性对照一条：合成 span 的 `timestamp` 我写成了 **2025**-09-24 的微秒值 ⇒ 它进了 `/api/v2/services` 名单、按 id 取回 200，
 但按 `serviceName` + 默认时间窗查是 `[]` ——**"查不到"不等于"没收下"**，先看窗口再看写入。
 
+### 13.1 跨服务链路现证 + 🔴 覆盖面只有 2/4（2026-09-24 21:0x，全程只读）
 
+```bash
+curl -s -o /dev/null -w '%{http_code} %{size_download}
+' localhost:8201/mall-portal/home/content
+curl -s "localhost:9411/api/v2/traces?serviceName=mall-portal&endTs=$(date +%s%3N)&lookback=3600000&limit=50" | head -c 200
+curl -s "localhost:9411/api/v2/trace/<traceId>"        # 看这一条 trace 里有几个服务
+```
 
+- ✅ **一条 traceId 跨了两个进程**：`mall-gateway:http get` → `mall-gateway:http get` → `mall-portal:http get /home/content`（3 个 span）
+  ⇒ traceId 经 Spring Cloud Gateway 传到了下游，**不是各说各话**。这就是"网关侧 span 从没实测"那条 🟡 的勾销证据。
+- 🔴 **`mall-search` / `mall-admin` 恒零 span**（本轮给 search 打过 200 请求之后仍然 0/0）。成因不在环境侧，两查即定：
+  `grep -l zipkin-reporter-brave mall-*/pom.xml` 与 `grep -l tracing mall-*/src/main/resources/*.yml` **都只列出 gateway、portal**。
+  ⇒ 要全栈可追得给这两枚补同一段依赖 + 配置（**功能面决定，E 线不顺手塞**）。
+- ⚠️ 判"某服务没埋点"之前先看它有没有别的 span：本轮 portal 近 1 h 有 **50 条 trace**，绝大多数是 `task seckill-preheat-task.*`
+  这类**并发会话实例在跑的定时任务** ⇒ 也正是**此刻不能造测试单**的原因：TTL 到点会被**别人那个实例**扫走，归属不是我的
+  （取证 `logs/2026-09-24-环境线E5-云机中间件宿主跑通与本机内存回收.md` §12）。
