@@ -1,6 +1,7 @@
 # C 端前端 `mall-app-web`（uni-app + Vue3 + Vite）
 
 > 状态：**搜索链路已按 Q4 接通并实测**（2026-09-20 18:4x–18:5x，H5）。其余页面状态机与目录约定仍属 **Q8** 补写范围。
+> 🔴 **验收面只有 H5**（用户 2026-09-22 22:1x：「以后开发不用管小程序，只做 web 端」）。本文里所有 `mp-weixin` 相关小节（§4 末两行、§5.1、§6 相应条）是**已停止补验的历史实测证据**，保留只为解释当年为什么那样写代码，**不再据它们排任何工作**；口径见 `plan/README.md（原总纲 v2.10，已按节拆成 plan/01~06 六份分计划）` §8。
 > 仓库位置 `E:\java-agent\mall-app-web`，**独立 git 仓、独立提交**，分支 `master`。
 
 ## 1. 命令与验证口径
@@ -78,3 +79,75 @@ H5 是 **hash 路由**：页面地址形如 `http://localhost:5174/#/pages/produ
 - ⚠️ 商品图依赖外部 `macro-oss.oss-cn-shenzhen.aliyuncs.com`，实测 200 是走了公网；离线/内网环境图片会缺，不影响本节判据。
 - 「猜你想搜」目前**只展示词、不展示热度数值**，也不区分用户是否登录；`score` 字段已在类型里但页面没用。
 - 其余页面（首页、商详、购物车、订单、秒杀、评价）的组件树与状态机文档仍属 **Q8**。
+
+## 7. M1 前端两件（2026-09-23 01:2x~01:3x，`mall-app-web`）
+
+### 7.1 真 HTTP 429 的提示分支（M1①）
+
+`src/utils/http.ts` 的非 2xx 分支原先只读 `(res.data as CommonResult).message || '请求错误'`，而 **Sentinel 拦截返回的是真 429 + 纯文本**（本仓 `200+code` 约定的唯一例外，`docs/backend/observability.md` 与 D18 都定死**不许把后端改成 200 壳**）⇒ 用户看到的永远是「请求错误」。
+现按状态码单独分支：文案 **「人太多了，稍后再试」**、**不解析 body**、**不自动重试**，口径与仓内既有实现 `src/apis/ai.ts` 的 `statusError`（那句注释写着「429 只按 status 判、不解析 body（与秒杀限流同口径，且不自动重试）」）完全一致。
+
+| 判据 | 状态 |
+|---|---|
+| `npm run build:h5` | ✅ **exit 0，`DONE Build complete.`**（01:30:11，日志 `.qoder-tmp/app-build-m1b.log`） |
+| 真限流下的端到端表现 | ⚠️ **未实测**：要起 gateway + portal 且**现场推一条 Sentinel 规则**（D17 记着规则不持久，重启即清零）。复跑命令：`curl -i "http://localhost:8201/mall-portal/search?keyword=小米"` 连打 8 次，期望 **1×200 + 7×429**，再在 H5 页面上看 toast 文案是否为「人太多了，稍后再试」 |
+
+### 7.2 搜索高亮的第二道白名单（M1③ 的 `T-34` 子句）
+
+`src/utils/highlight.ts` 原来只做 `<em>`→`<span>` 替换，**其余标签原样透传**进 `<rich-text :nodes>`。后端 `sanitizeHighlight`（`mall-search/.../EsProductServiceImpl.java:61-68`，整体 `htmlEscape` 后只还原 `<em>`）确实挡住了，但那道注释本身就点明了前端的透传口子 ⇒ 安全性押在"服务端永不出回归"上。
+现改为**在浏览器侧再走一次白名单**，且刻意用"删除"而不是"转义"：
+
+1. `<em 任意属性>` 与 `</em >` 先规范化成精确的 `<em>`/`</em>`（**摘属性而不是删标签**——直接删带属性的 `<em>` 会让配对的 `</em>` 变成悬空 `</span>`，这个缺陷是我第一版实测时自己的用例抓出来的）；
+2. 其余活动标签一律删除；
+3. 再 `<em>`→`<span style="font-style:italic;color:#f63c41">`。
+
+🔴 为什么不用转义：后端已经把 `&` 转成 `&amp;`，前端再转一层会变成 `&amp;amp;`，商品名里的 `&` 会显示成字面量 `&amp;`。这条**做了阳性对照**（用例 `红米&amp;Pro <em>旗舰</em>` ⇒ 必须保住 `&amp;` 且不出现 `&amp;amp;`）。
+
+**实测（真跑模块本体，不是复制正则）**：`node --experimental-strip-types .qoder-tmp/check_highlight.mjs` ⇒ **ALL GREEN 8 条**（01:30 前），含 `script`/`img onerror`/`<a href=javascript:>`/带属性 `em`/`<iframe>` 五类注入、`<em>` 正常成 span、`&` 实体阳性对照、空值返回 `undefined`；脚本内另有一条**全局结构断言**：输出里 `<span` 与 `</span>` 数量必须相等（防悬空闭标签）。
+⚠️ **仍未验**：页面级 DOM（真机上 `rich-text` 实际生成的节点树）与 `T-34` 的另一半「图片一律绝对地址」——种子数据的 `pms_product.pic` 实测是**绝对 http 地址**（`document/sql/mall.sql` 内 `http://macro-oss.oss-cn-shenzhen.aliyuncs.com/...`），但后台 MinIO 上传后入库的形态本轮没查 ⇒ 留在 M1 尾巴上。
+
+### 7.3 真 4xx / 5xx 的提示分支（2026-09-23 批16）
+
+`src/utils/http.ts` 在 429 之外补了三条**按真实状态码**判断的分支（后端口径：D37 代价段③ + 拍板 #7「未知异常不统一转 body 码」⇒ 404/405 **保持真状态码**，响应体是 Boot 原生 error body，**没有 `code`/`message`**）：
+
+| 状态 | 文案 | 为什么要单独一条 |
+|---|---|---|
+| 404 | 「接口不存在（404）」 | 路径写错、dev 端点被门控关掉（实测：`paySuccess` 关掉即 HTTP 404，`docs/api/member-order.md` 键表）都会落这里；读 body 只会得到通用「请求错误」 |
+| 405 | 「请求方法不允许（405）」 | 实测形状：`GET /esProduct/delete/26` ⇒ HTTP 405（`docs/api/search.md`） |
+| ≥500 | 有 body 文案就用它（依赖不可用那一族给「服务暂时不可用，请稍后重试」，D39），没有才用「服务异常，请稍后再试」 | 与**网络层失败**分开：5xx = 服务端答了话，网络失败（断连/超时）走 `fail(err)` 的「网络错误，换个网络试试」（重试/降级提示） |
+
+**一手读数（08-换工装：本地 http 服务真返回状态码 + esbuild 打出真模块 bundle 供 node import，`.qoder-tmp/b16-http-probe.mjs`）**：
+
+| 用例 | 改前 | 改后 |
+|---|---|---|
+| 200+code:200（阳性对照） | resolve，payload `{"code":200,"message":"操作成功","data":{"id":7,"name":"ok-item"}}` | **同一个 payload**（改前改后逐字节一致） |
+| 真 404 / 真 405（Boot 原生体） | `请求错误`（通用，读不出区别） | `接口不存在（404）` / `请求方法不允许（405）` |
+| 真 500 无文案 / 有文案 | `请求错误` / `服务暂时不可用，请稍后重试` | `服务异常，请稍后再试` / `服务暂时不可用，请稍后重试` |
+| 网络层失败（端口没人听 / 真超时） | `网络错误，换个网络试试` | 同（**未变**，证明没被 5xx 分支抢走） |
+| 真 429 纯文本 | `人太多了，稍后再试` | 同（回归） |
+| `HTTP 200 + body code:500`（批11 形状） | 后端文案原样透出（`释放库存锁定被守卫挡住…订单仍是待付款…`） | 同（**批11 那条 app 侧分支本来就在 2xx 判 `code` 的那一支里**，本轮实测确认，不是新缺的活） |
+
+**合计**：改前 **6/9**（三条红）→ 改后 **9/9**；改前那三条红同时充当**变异证明**（新断言在旧代码上不是恒真）。
+构建门：`npm run build:h5` exit 0 + `DONE Build complete.`，产物 `assets/http.DIKTltCz.js` 里三条新文案各命中 1 次；`npm run lint -- --no-fix` ⇒ **0 errors / 56 warnings**（与批12 基线一致；🔴 用 `--no-fix` 是因为本仓有第二个写手，`--fix` 会去动他的文件）。
+
+⚠️ **本轮未做**：浏览器网络面板里的真页面复跑（批5 W1~W4 / 批6 D-1）—— 改动面证明不在回退半径内（唯一改动文件 `src/utils/http.ts`，而 AI 链路走 `src/apis/ai.ts` 的全局 `fetch`，**不经** `http.ts`），但要拿页面读数仍需 mock `:8099` + `dev:h5` + 真点击。
+
+## AI 前端（C 端）现状 · 2026-09-23 批12 起已入仓
+
+🔴 之前整套 AI 前端是**未跟踪在制品**（批5/批6 因此只能把改动留在工作树、把 diff 抄进交接文档漂流），
+用户 09-23 15:5x 拍板 #2 给了「按文件分批提交」的许可 ⇒ 批12 分四批入仓：
+`575e7c4`（`tools/` 三份工装 + `.eslintrc.cjs`/`.eslintignore`）、
+`eda5510`（`src/apis/ai.ts`、`src/utils/ai-sse.ts`、`src/types/ai.d.ts`、`src/composables/useAiChat.ts`）、
+`7302b6c`（`src/pages/ai/chat.vue` + `ai-ask-bar`/`ai-bubble`/`ai-card-product` 三组件）、
+`649386d`（`pages.json` 注册路由、`env.d.ts`、三份 `.env` 的 `VITE_API_AI_BASE_URL`、商详「问一问」、
+`set.vue` 的 AI 偏好清除、`member.ts` 换号清 `ai:sessionId`）。
+
+**两条实现口径**（改前端时要一起想起来）：
+- `utils/ai-sse.ts` 的 `CARD_KINDS` **不含 `order`** —— 未知 `kind` 一律降级成 `note` 文本，不猜结构（D-1，批6 实测出「有载荷无渲染」）。
+- `composables/useAiChat.ts` 的「空气泡不留台」由 `isEmptyAnswer(m)` 谓词统一，**`onFinish` 与 `handleCancel` 共用**（D-4：
+  原来只挂 `onFinish`，取消那一轮会留一个 `length===0` 的框永久在台面上）。`pages/ai/chat.vue:39` 绑的就是 `handleCancel`。
+
+**门禁**：构建只认 `npm run build:h5`（该仓 `npm run tsc` 本身坏了），且 🔴 vite 吞模板编译错**仍 exit 0** ⇒ 必须
+`grep` 输出里的 `error` 并排除 Sass `DEPRECATION WARNING`；`npm run lint` 自批12 起是真判据（配置进仓了），现状 0 errors / 56 warnings。
+⚠️ 该仓**存在并发写手**（批12 现证 16:51:37 另有 8 项被改，含 `tools/ai-mp-probe.mjs`）⇒ 动它之前先 `git status`。
+

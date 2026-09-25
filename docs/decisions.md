@@ -110,7 +110,7 @@
 
 ## D22 Nacos 发布改为「按范围授权」，不再逐次确认
 **为什么改**：逐次确认会让每一轮改配置都卡住（阶段四～六有大量配置项要落地），而真正的风险不是「发布」这个动作，是**发布带中文注释的内容**与**覆盖既有键**。
-**授权范围（7 组新增键）**：`seckill.*`、`alipay.guard.*`、`alipay.refund.enabled`、`management.tracing.*` + `management.zipkin.tracing.endpoint`、`logging.pattern.level`、`spring.rabbitmq.listener.simple.*`、`spring.cloud.sentinel.*`（最后一组用于收口 D17 的「规则不持久」）。
+**授权范围（7 组新增键）**：`seckill.*`、`alipay.guard.*`、`alipay.refund.enabled`、`management.tracing.*` + `management.zipkin.tracing.endpoint`、`logging.pattern.level`、`spring.rabbitmq.listener.simple.*`、`spring.cloud.sentinel.*`（最后一组用于收口 D17 的「规则不持久」）。（🔴 **2026-09-23 15:5x 扩到 8 组**：新增 `mall.internal.token` 一组，用于让 `mall-search` 不再靠 env 起服务 —— 用户拍板 #11；发布仍须走本条下面那**四条硬条件**，且判据不许用 v1 `GET /cs/configs` 读回，见 D22 末与 `logs/2026-09-21-统一步验-环境与B4.md` §3⑤）
 **四条硬条件**：一次一个 dataId 且发布前把 diff 写进 `logs/`；内容**纯 ASCII 无注释**；记下可回退的历史版本号；发布后判据 `MalformedInputException` 增量为 0 且出现 `Refresh keys changed: [...]`。
 **仍在禁止内**：整份覆盖导入（仓库 `config/` 已脱敏成 `CHANGE_ME`，覆盖即打断环境）、改数据源/账号/密码、改上述之外的既有键。
 
@@ -141,7 +141,7 @@
 **推翻条件**：若业务要求「未发布商品也能被搜到」，那是 `EsProductDao.xml` 过滤条件的问题，不该改索引来凑数。
 
 ## D27 热搜防刷的客户端标识只取 `getRemoteAddr()`，不解析 `X-Forwarded-For`
-**背景**：Q3b 原方案（`plan/2026-09-20-会话交接-Q3b热搜词.md` §3）判定「XFF 取**最后一跳**是网关追加的那跳，客户端伪造不了」，我按它写了 `resolveClientIp`。**实现后实测证伪**，故改。
+**背景**：Q3b 原方案（`plan-archive/handoff/2026-09-20-会话交接-Q3b热搜词.md` §3）判定「XFF 取**最后一跳**是网关追加的那跳，客户端伪造不了」，我按它写了 `resolveClientIp`。**实现后实测证伪**，故改。
 **为什么**：`mall-gateway` 里没有任何 forwarded 相关配置（`grep -n -i "forwarded|trusted" mall-gateway/src/main/resources/application.yml` → 0 命中），Spring Cloud Gateway 2025.0.2 要求请求对端命中 `spring.cloud.gateway.trusted-proxies` 才会追加 XFF → 客户端自带的头被**原样透传**，最后一跳仍由攻击者决定。而防刷闸门 `setIfAbsent(dedupKey)` 的键里嵌的正是这个 IP，于是每请求换一个 XFF 值就能拿到全新去重桶，加分不受限制。
 **实测证据**（带 `-H "X-Forwarded-For: 8.8.8.8, 9.9.9.9"` 经网关 `:8201` 搜 `伪造测试词`，改前/改后各跑一次）：
 - 改前 → `mall-dev:search:hotword:dedup:9.9.9.9:伪造测试词`
@@ -178,7 +178,7 @@
 ## D32 秒杀时间窗与余量校准统一到「绝对时间 + 按 DB 差值」，不动 MQ 队列与限购规则
 **为什么**：BUG-B3 八条里有三种性质完全不同的东西被混在一张任务单里 ——（a）**真缺陷**：时间窗按 `HH:mm:ss` 字符串比较，跨零点场次判错（实测 `ENDED`），库存键 TTL 算成负数被夹到 60 秒（实测 58~59），`readStock` 遇脏值把会场页打成整页 500；（b）**设计如此**：Redis 是热路径活动额度、DB `pms_sku_stock` 是账务，两边靠 `reconcile` 对齐；（c）**需要口径或运维动作**：取消后能否重买（`T-19`）、给主队列加 DLX（`T-18`）。
 **落法**：(a) 全收在 `SeckillWindow`（`statusAt/endAt/secondsToEnd`，`end<=start` 记次日）+ `SeckillSessionService`（`ensureStock`/`reconcile` 共用一个 `correctRemaining` = 场次量 − 未取消已占用；`readStock` 对脏值返回 null 让上层校准）+ `seckill-grab.lua` 的 `tonumber` 判空。**没有**顺手统一 (b) 的两套口径（那是重写链路），也**没有**做 (c) 的两件事：改队列参数要先删重建（`docs/backend/mq-queues.md` §6 第 1 条），放开限购要业务认。
-**代价（三条，都已实测）**：① `ensureStock` 的重建值不再等于 `flash_promotion_count` —— 校对窗口内（每 5 分钟）刚下单未落 `cancelled=0` 之外的量会让余量看起来「少几件」，这是**故意的**；② Redis 余量仍是可被外部写大的软额度 —— 实测灌 9999 能建成订单 95，**没有任何一处校验「值 ≤ 场次量」**，收口要业务侧写入也走 admin 那把 CAS Lua（登记在 security-review §5 T-20 行）；③ 消息丢失仍靠 60 秒兜底扫描（实测有效），**但普通订单的 `mall.order.cancel` 没有等价兜底**（它依赖的那个定时器 `@Component` 是注释掉的，见 D30 代价①）。
+**代价（三条，都已实测）**：① `ensureStock` 的重建值不再等于 `flash_promotion_count` —— 校对窗口内（每 5 分钟）刚下单未落 `cancelled=0` 之外的量会让余量看起来「少几件」，这是**故意的**；② Redis 余量仍是可被外部写大的软额度 —— 实测灌 9999 能建成订单 95，**没有任何一处校验「值 ≤ 场次量」**，收口要业务侧写入也走 admin 那把 CAS Lua（登记在 security-review §5 T-20 行）；③ 消息丢失仍靠 60 秒兜底扫描（实测有效），普通订单那半边**从 09-23 批14 前置起也有兜底**（`OrderTimeOutCancelTask` 改配置开门控，见 **D47**；改前它依赖的 `@Component` 是注释掉的）。
 **推翻条件**：业务确认「取消后可重买」→ 改成取消时返还 `bought` 额度并放开 DB 唯一索引；或决定给取消链路配真正的 DLX + 死信告警 → 需运维批准删队列重建。
 
 
@@ -333,6 +333,8 @@
 
 ---
 
+> 🔴 **2026-09-23 14:4x 用户裁定（拍板 ④）**：OPS-1 那份回滚 Checklist 里「出现大规模 401 时把服务降级为**无鉴权但记录告警**」那一条**不加**——它与本段的 fail-loud 是同一个滑坡的两端（宁可 401 也不裸奔）。加这道开关等于新增一种鉴权语义，真要走到那一步得单开一条 D 号重议，不在实现轮里顺手做。
+
 ## D42 Q9 主线之外的独立议题**明确不混入**：退款身份边界与 C 端接口删除属 Q9，其余七件各归各的排期
 
 **来源**：2026-09-22 12:09 用户拍板，原话原则是「这次只动真正决定 Q9 生产语义的东西」。
@@ -358,7 +360,7 @@
 | 「忘记密码」流程 | 后端有接口、无短信通道 | 产品决定是否做 |
 | CORS 生产收敛 | 开发期不动 | `GlobalCorsConfig.java:21-25` 是 `allowedOriginPattern("*") + allowCredentials(true)`，**比字面 `*` + 凭据更该收**；上线前必须换显式白名单（域名清单待运维给）。另：Nacos 侧 gateway 配置是否另有 `globalcors` **尚未核实**（验证时服务停摆，curl 空输出被误记为 0） |
 | 普通下单库存 TOCTOU | ✅ **已修并实测**（2026-09-21 BUG-B4 / D34 改；判据读数在 2026-09-21 统一步验 Ⓐ 提交 `f9be915`，语义于 2026-09-22 Q5-a 固化进回归网 `OrderStockGuardIT`） | `lockStock` 已从「读-改-写绝对值」改成 `lockSkuStock`（`AND stock - lock_stock >= #{count}`，0 行即失败）。**实测两档**：`stock=5` 上 20 线程各锁 1 件 → 恰好 5 行、`stock` 不动、`lock_stock=5`、无负数；`>=` 边界 = 剩 3 买 3 放行、买 4 零行且**不留部分扣减**。取证 `logs/2026-09-21-统一步验-环境与B4.md`、`logs/2026-09-22-Q5集成测试-守卫SQL进网.md`、`docs/testing.md` §12。另一半（`updateSkuStock`/`releaseSkuStockLock` 的 WHERE 守卫）故意没加，理由见 D34 |
-| `PmsProductServiceImpl.update` 无 `@Transactional` | 未做（B4 净新增缺陷的半个修法） | 本批只把 SKU 归属/取值校验提到第一个写操作之前（`validateSkuStockUpdate`），避免「校验失败时八张关系表已被 `deleteByExample` 清空」。加事务会连带影响 `relateAndInsertList` 的反射异常包装，需单独一轮 |
+| 🔴 **本行原口径被批15 变异判掉**：`PmsProductServiceImpl.update` "无 `@Transactional`" **不成立** —— 接口 `PmsProductService.update():31` 自导入提交 748bde5 就挂着它（只摘实现类那行 = 四条判据全绿；接口与实现两份同时摘 = 回滚判据当场红） | 批15 已做（**改判为"把既有事务显式钉到被代理的类上"，不是新增能力**）＋ T-42 第一步与只读对账，见 **D51** | 本批只把 SKU 归属/取值校验提到第一个写操作之前（`validateSkuStockUpdate`），避免「校验失败时八张关系表已被 `deleteByExample` 清空」。加事务会连带影响 `relateAndInsertList` 的反射异常包装，需单独一轮 |
 | 后台是否有「直接改 `lock_stock`」的能力 | 待定（用户口径） | 现在两条路径都不接受调用方提交值：`/sku/update/{pid}` 的 UPSERT 不更新该列，商品更新路径显式 `setLockStock(null)`（锁定库存只归下单/支付/取消链路）。若运维确有「人工纠正锁定数」的需求，应单开一个带审计的端点而不是放开这两条 |
 | `getCurrentMember()` 共享入口未收敛 | 有意不做（B3「别踩⑤」+ B4 自纠回退过一次） | 匿名到达时仍会在 `userDto.getId()` NPE 成裸 500。根因归 `T-40`（兜底缺 `NotLoginException`）与 T-13 暴露面，改法要先有全量回归网（Q5） |
 | ES 与 DB 的同步链路 | 未做（**属功能范围决定，不是缺陷修复能顺手带的**） | mall-admin 完全不通知 mall-search（`grep "esProduct\|importAll\|mall-search" mall-admin/src/main/java` → 0 命中）。三档口径待用户选：(a) 现状手工 `importAll`；(b) 写操作后同步单条 `create/delete`（**Feign 走直连不经网关** ⇒ 被调方要先有鉴权形态，否则把敞口从"直连端口"扩成"服务间调用"）；(c) MQ 事件。见 `error/…B5后…` §4 |
@@ -366,17 +368,17 @@
 | 热搜词黑名单**内容** | 接缝已留，词表为空 | `search.hotword.blocklist` 默认 `''`，只有形态过滤在跑；敏感词表要业务给 |
 | 直连 `:8081` 的**写侧**形态 | ✅ **已修并实测**（2026-09-22 第②步，见 D41） | 改前读侧通、写侧匿名真删得动（`T-32附带`）；改后四个写端点在 `/internal/esProduct` 下由内部凭据守卫覆盖：无凭据**真 HTTP 401**、错值 401、对值进到业务层、老路径直连四条真 404、经网关带对凭据仍 `code:401 暂未登录`。🔴 OS 入站规则仍按端口逐个配（B2 的 Q-04），**"挡得住外部"不是结论**，本步收的是"就算连上了也要凭据" |
 | 未知异常的统一兜底（`T-40` 后半） | 有意不做（D37） | catch-all 会把 404/405/400 接成 `HTTP 200 + code:500`，直接推翻 B1 已实测的「门控关掉时 `paySuccess` 返回 HTTP 404」。要收得**逐类登记**且先定「4xx 是否保留 HTTP 语义」，属对外契约决定 ⇒ 交用户（`error/…B6后…` §4） |
-| 凭据字段级脱敏（`@SensitiveField`） | 未做 | 现在是 `WebLogSanitizer` 的穷举表 + 子串表，**新增字段名会漏网**。长期正确形状是注解或「凭据只进专用 DTO」 |
-| `mall-search` 的请求日志 | 无（现状，非本轮引入） | 它只扫 `com.dev.mall.search` ⇒ `WebLogAspect` 从未在该服务实例化。开 = `@Import` 切面配置（要先确认截断阈值够用、logstash appender 分支是否要一起开）；不开 = 至少把「搜索侧无日志」写成运维事实 ⇒ 交用户 |
-| 日志 root level `DEBUG` 与保留策略 | 未处置 | `logback-spring.xml:190,211` 是 DEBUG + portal yml `logging.level.com.dev.mall=DEBUG` ⇒ `logs/java/` 量很大。生产取向该收 INFO 并定滚动保留，属日志策略，交用户（同 D37 代价段） |
+| 凭据字段级脱敏（`@SensitiveField`） | ✅ **已实施（2026-09-24 批19 剩余半边，提交 `007cc2b`：11 文件 +248，其中 3 条断言进 `WebLogSanitizerTest`）** | 字段级注解 `@SensitiveField`：被标注字段一律遮成 `******`、**与字段名无关** ⇒ 新叫 `smsCode`/`idCardNo` 的凭据字段只需在 DTO 上标一下，不必再改名字表。🔴 **与穷举表并存、不替代**（`/sso/login` 两端 Map 形状无可标注字段），补表口 `mall.log.sensitive-keys` 照旧。⚠️ 未实测 = 真实 HTTP 请求日志行（判据只到单测层）；批19 那棒缺的五段日志已由 09-24 09:0x 见底轮补记 `logs/2026-09-24-见底自停第2轮-停用能力仍缺失与批19补记.md` |
+| `mall-search` 的请求日志 | ✅ **已实施（D39 于 2026-09-21；批17 复核取证）** | 它只扫 `com.dev.mall.search` ⇒ 当时 `WebLogAspect` 从未在该服务实例化。D39 已用 `@Import({RequestParamGuardConfig.class, WebLogAspect.class})` 接上；**批17 复核**：切点只收 `*Controller` 后缀（同包 `@RabbitListener`/`@Scheduled` 线程不进），`mall.log.log-result=false`（只记入参与耗时，搜索整页文档不值当），Nacos dataId `mall-search-dev.yaml` 的 `logstash.enableInnerLog: false` ⇒ **不进 logstash**、只落本地文件 |
+| 日志 root level `DEBUG` 与保留策略 | ✅ **已实施（2026-09-23 批17）** | `logback-spring.xml:190,211` 原为 DEBUG + portal yml `logging.level.com.dev.mall=DEBUG` ⇒ `logs/java/` 量很大。生产取向该收 INFO 并定滚动保留，属日志策略 ⇒ **2026-09-23 15:5x 已拍：按大小滚动 + 留 7 天**（拍板 #9，实施 = 批17）。**批17 落地**：root 已降 INFO 且保留 `com.dev.mall` DEBUG（不动日志面）；`mall-common/logback-spring.xml` 两处 `maxHistory` 默认 **30 → 7**（`SizeAndTimeBasedRollingPolicy` 按大小滚动本来就满足，`LOG_FILE_MAX_SIZE:-10MB`）；`maxHistory` 是 logback 自身属性 ⇒ **Nacos 下发不了、本批无发布动作**；判据 `LogbackRetentionConfigTest`（common 2 条，变异证明通过），默认门禁 **91 → 93** |
 | 阶段五 搜索 | 检索+高亮**已实测**（D25/D26）；热搜词与防刷**已实测**（D27、`docs/api/search.md` §6，队列 Q3b 已交付） | — |
 | 热搜的**每客户端粒度** | 未做 | 去重桶只能取到网关这一个 IP（见 D27）。要先在 `mall-gateway` 配 `spring.cloud.gateway.trusted-proxies` 让它追加真实跳，再回 `SearchHotwordServiceImpl` 改解析 XFF 最后一跳 |
 | 阶段六 集成测试 | ✅ **已完成并实测**（队列 Q5，2026-09-22 00:43~05:5x，提交 `9aeecc1`/`4c0c157`/`c4ea030`/`fb7d67e`/`837dd69`/`cd5fa22`/`f84d613`） | IT 网内 39 条、八类合跑 43/43（必须带限内存 argLine）、并发类整条命令连跑 3 次全绿；全程**零生产代码改动**。⚠️ **「四个步骤收齐」不等于全测**：MQ 真投递与消费端回补、三个 `@Scheduled` 真触发、网关侧 401/CORS/429、ES/MinIO 链路、`releaseSkuStockLock`/`updateSkuStock` 无 WHERE 守卫、Redis 活动额度 CAS 六块**仍在回归网外**，逐条与理由见 `docs/testing.md` §5 末 |
-| 秒杀价/库存/限购数值 | 代定值 | 待业务认可（`document/sql/seed-seckill-relation.sql`） |
+| 秒杀价/库存/限购数值 | 代定值 | ✅ **已拍「维持代定基线」**（促销价×0.9、每场 100 件、每人 1 件，作产品确认前默认；见 D19 与队列 09-21 拍板表 B2）|
 | H5 / 后台的 **429 提示分支** | 未做 | Sentinel 已能拦（已实测），但前端仍只按 `code` 判分支 → 见 D18；补在 Q4/Q8 的前端面里 |
 | Sentinel 生产阈值取值 | 未定 | spike 只用 `count=1` 证明能力，真实 QPS 上限属业务口径 |
 | 未登录**直连** `:8085/seckill/grab` 返回 HTTP 500 | 未修（既有缺陷，非 Sentinel 引入） | ⚠️ **旧版本这里写「全仓无 `@RestControllerAdvice`」是错的**（2026-09-21 12:0x 实测更正）：`mall-common/src/main/java/com/dev/mall/common/exception/GlobalExceptionHandler.java:15` 确有 `@ControllerAdvice`，且 `MallPortalApplication.java:10` 的 `@SpringBootApplication(scanBasePackages = "com.dev.mall")` 让它**在 mall-portal 里生效**（`mall-admin` 启动类在 `com.dev.mall` 包下同理；`mall-search` 在 `com.dev.mall.search` + 裸注解 → **不生效**，与 `docs/api/search.md:87` 刻意不扩扫描面互证）。但它只兜 `ApiException` / `MethodArgumentNotValidException` / `BindException` 三类（`:19,28,42`），**`NotLoginException` 不在内** → 它从 `StpMemberUtil.getSession:474` ← `UmsMemberServiceImpl.getCurrentMember:126` 裸抛成 500。走网关时被 `SaReactorFilter` 先拦成 `code:401`，只在绕过网关时暴露。**净缺陷应表述为「兜底缺 NotLoginException 与未知异常」，不是「无兜底」→ 归 T-40（BUG-B6）** |
-| 生产环境的**超时订单取消入口** | 无（D30 代价①，2026-09-21 新出现） | 门控后 prod 里 `/order/cancelTimeOutOrder` 实测 404、`OrderTimeOutCancelTask.java:13` 的 `@Component` 又是注释掉的 → 待付订单会**长期占着 `lock_stock`**。需业务/运维二选一：恢复定时器（portal 一起就开始每 10 分钟扫全站，行为变化要认）或按 Q9 做成带独立凭据的内部接口。定时器 `@Scheduled` 的 `:23` 与 SQL `PortalOrderDao.xml:29-47`（**不按 `order_type` 过滤 → 秒杀待付单也在范围内**）已实测/读码定位 |
+| 生产环境的**超时订单取消入口** | ✅ **已恢复（09-23 批14 前置，D47）** | 门控后 prod 里 `/order/cancelTimeOutOrder` 实测 404、`OrderTimeOutCancelTask.java:13` 的 `@Component` 又是注释掉的 → 待付订单会**长期占着 `lock_stock`**。二选一里选了①：定时器改**配置开门控**回来（`mall.order.timeout-cancel.enabled`，dev/prod 各置 true），并给 SQL 加 `IFNULL(o.order_type,0)=0` 把秒杀单让给 `SeckillPreheatTask` 那把 60 秒扫描。原判据「**不按 `order_type` 过滤 → 秒杀待付单也在范围内」已翻面成断言（`PaymentCallbackIT.timeoutCancelDoesNotSweepSeckillOrders`，变异证明摘掉守卫当场红）|
 | `cancelOrder` 第二层（memberId 过滤）**只有代码证据** | 未实测 | 该层是给「绕过 HTTP 直调 Service」兜底的，本仓没有任何对外入口能传 memberId → 只能等 Q5-B6 的 MockMvc/单测固化。本轮九条断言全部是 curl 黑盒证据，**一条都还没进回归网** |
 | 事务注解**仍有一半只在接口上** | 部分收口 | 本轮把 `generateOrder`（`OmsPortalOrderServiceImpl.java:98`）、`cancelTimeOutOrder`（`:292`）、`cancelOrder` 两个签名（`:325`/`:332`）显式落到实现类（实测证明接口注解确实生效过：锁库存后抛异常 `lock_stock` 回滚）。但 `OmsPortalOrderService.java:24,30,42,48,79` 的接口注解**没删** —— 摘掉会连带影响 `paySuccessByOrderSn`（实现类 `:468` **没有**注解，全靠接口 `:79` 那条）。要收干净得先给 `paySuccessByOrderSn` 补实现类注解，再统一摘接口注解 |
 | 老取消队列混用不同 TTL 会**队首阻塞** | 未处置（既有设计） | `mall.order.cancel.ttl` 只有 `x-dead-letter-*` 参数、无队列级 TTL，消息 TTL 逐条设（`CancelOrderSender.java:28`）。RabbitMQ **只对队首判到期** → 实测把 `normal_order_overtime` 从 120 分钟改成 1 分钟时，新的 60s 消息排在旧的 120min 消息后面**迟迟不到期**（本轮靠 `purge_queue` 才拿到干净对照）。生产若允许改超时时长，就会重现这个现象 |
@@ -384,7 +386,325 @@
 | **sa-token 明文密钥**（`T-15` 清单） | 未轮换 | 实测仓库常量 `sa-secret-key123` **确实是后台 JWT 的 HS256 签名密钥**（本地算出的签名与服务端签发一致），但离线伪造/篡改 `loginId`/去 `rnStr` 三种做法**全部 `code:401`**（运行时要求服务端会话存在）⇒ 不可紧急。轮换 + 从 git 历史清除属不可逆动作，等用户授权；清单与证据见 `security-review.md` §4 T-15 行 |
 | `deny-admin-path-without-rule` 打开的**前置** | 未做 | 需先补 6 条 `ums_resource` 登记 + 角色绑定（业务数据播种），且要考虑「规则表被清空时超管也被挡、重建入口本身在 `/mall-admin/**` 内」这个自锁问题。本轮实测到 `hlen` 最小=0 的空窗来自旧的 `del→hSetAll`，代码已修，但**运维手工删表**仍会复现 403 |
 | 网关错误响应体的字符集 | 已按启动参数处置 | Sa-Token `SaReactorOperateUtil.writeResult` 用不带字符集的 `String.getBytes()`（javap 实测）⇒ 依赖 `file.encoding`。dev 启动必须带 `-Dfile.encoding=UTF-8`（runbook §1）。若将来要彻底不依赖启动参数，得替换掉 Sa-Token 的写出路径（自己写 UTF-8 字节），本轮没做 |
-| 秒杀**活动额度可被写大**（B3 实测） | 未防 | Redis 余量键没有任何「值 ≤ `flash_promotion_count`」的校验：实测灌 9999 仍能建成订单。业务侧写入路径（`ensureStock`/`reconcile`）不走 admin 那把 `seckill-stock-cas.lua`。收口 = 让所有写侧走同一把 CAS |
+| 秒杀**活动额度可被写大**（B3 实测） | ✅ **已防（M0，2026-09-23 真跑）** | 见 **D44**：portal 新增 `lua/seckill-quota-cas.lua`，扣减/回补/补偿/钳位四个方向共用一把脚本并钳在 [0, 场次量]。改前复现：场次量 3 + 写 9999 ⇒ 五路全 SUCCESS、建单 5（订单 100~104）；改后：`describe` 一次压回 3、五路只成交 3、脏值 + 真 MQ 回补之后余量停在 3 |
 | 秒杀**主队列无 DLX**（`T-18`） | 未处置 | 实测 `mall.seckill.cancel` 与 `mall.order.cancel` 的 arguments 都是 `[]`。加 DLX 要新建队列 + 迁移在途消息（队列参数建后不可改），属运维动作。当前依赖每 60s 的 `sweepUnpaidExpired` 兜底（B3 实测有效：订单 95 零消息、≤75 秒被扫掉并归还库存） |
-| 取消后能否重买（`T-19`） | **已拍板 A（放开）**，现**进 DBA 评审、禁止自动执行 DDL**（D42） | 现状实测：被取消后同一会员再抢同一商品 → `LIMITED`（`bought` Hash 保留 + DB 唯一索引）。放开要同时处理额度返还与唯一索引，不是删一行代码 |
+| 取消后能否重买（`T-19`） | ✅ **已实施（批18，2026-09-23 23:0x）** —— 甲档 = 只放开「超时未付取消」：退 `bought` 限购件数（与余量回补同一把 Lua）+ 唯一索引换含虚拟生成列 `active_flag` 的版本 + 开关 `seckill.return-quota-on-timeout-cancel`（一键降级，不动索引）。🔴 **本机 dev 库 DDL 由用户授权我执行；其他环境（生产等）仍待用户/DBA 执行**（D42） | 旧现状实测：被取消后同一会员再抢同一商品 → `LIMITED`（`bought` Hash 保留 + 纯键唯一索引）。落地后读数：`SeckillGuardIT` 8→**10/10**、`SeckillConcurrencyIT` **17/17**、门禁 **93** 不回退、变异两条各咬一处；「主动取消仍占位」那一半零改动保留。明细 `logs/2026-09-23-批18-T19甲档实施-超时取消退资格与索引放开.md` |
 | 绕过网关直连服务时的 500（B3 的 T-22 残根） | 未修（跨批） | `UmsMemberServiceImpl.getCurrentMember()` 取不到会话即 NPE → 裸 500。它同时是 B6 `T-40`（兜底缺 `NotLoginException`）与 B2 `T-13`（端口暴露面）的交点，**不要在秒杀批里单独改**：`getCurrentMember` 是全仓共用入口，改成返回 null 会把 NPE 推到各调用点上 |
+
+## D43 AI 计划（总纲第三部分）架构裁决：单进程单图、记忆归会员域、前端按载荷切；A2A／注册中心／三层记忆全否决
+
+**来源**：2026-09-22 16:4x~17:4x 讨论轮。用户手上另有两份外部 agent 提案（① Supervisor + HandoffContext + A2A 协议 + Nacos Agent 注册中心；② 三层记忆：State 字段 + Redis `user_hints` + PG 长期画像）。用户 17:3x 就前端三条拍板：**URL 前缀 `StripPrefix=1` 且服务内不带 `/ai`**、**真流式为契约、伪流式为降级路径**、**C 端入口＝独立对话页 +「我的」金刚区 + 商详「问一问」带上下文**。
+
+**七条裁决（写进正文，不留在聊天里）**：
+
+1. **Agent 间不通信，只共图**。7 个 Agent 同在 mall-ai 一个 FastAPI 进程，协作＝顶层 `StateGraph` + 子图 + `Command(goto=)`。禁 Agent 间 HTTP/RPC、禁注册中心、**禁把「当前活跃 Agent」存在 Python 对象字段里**（那是重启即失忆、多 worker 即错乱的进程内状态），它必须是 State 字段。
+2. **A2A 不采用**。同进程套 JSON-RPC 只加序列化与超时面；其 `input-required` 与 LangGraph interrupt 是同一件事的两种真相，必漂移；且它要第四种凭据并在链路中途改 scope——**签发端在 Java**，Python 自签即破 §3.1。触发条件写死：出现第二个需独立扩缩的 Python 进程、或接第三方 Agent 时再谈。
+3. **Nacos Agent 注册中心不采用**。§二 把 `nacos-sdk-python` 锁「仅配置读取」，注册即越界；本机无 prod namespace（仅 public 下 6 个 `mall-*-dev.yaml`）；OSS Nacos 无加密/KMS ⇒ 含 `url` 的 Agent Card 明文可写 = 流量可被任意改址（SSRF）。**且 D41 已实测内部凭据不可热更**（改 Nacos 值须重启两侧），"能力热更新 + 凭据要重启"半新半旧就是 401 风暴的成因。
+4. **交接契约进 State**：`current_agent` / `hop_count` / `agent_path` / `pending_topic`，**普通字段不得下划线前缀**（Pydantic v2 下前导下划线是私有属性、根本不进 checkpoint——这恰好废掉附件方案唯一的卖点）。防环判据 `next_agent in agent_path`（只看倒数第二个抓不到 A→B→C→A）；`hop_count>=2` 停止移交。**改道也走 resume 通道**，不开第二条状态通道；其前提是「未消费 interrupt 时重新 invoke 的行为」，列为 A1 探针判据，**不在文档里断言**。
+5. **记忆两层，各有唯一真相**：会话内＝checkpoint（`thread_id={memberId}:{sessionId}`，全图**一套 State schema**，字段前缀分 Agent，不按 Agent 拆 thread）；跨会话＝**会员域**（`ums_member_statistics_info` / `ums_member_tag` / Mongo 浏览收藏历史，**唯一新增** `ums_member_ai_preference`）。三层记忆方案否决：`cross_session_hints` 进 State 会被固化进每个快照重放（陈旧画像永生）、Redis 在本仓可回收不能当真相、「会话结束时异步写」在本项目**没有可靠信号**（SSE 只有 disconnect，断连≠结束）。采纳它三条：降级为空画像、不存敏感项、提供自助清除。
+6. **鉴权双要素**：`/internal/member/profile` 须同时验 `X-Mall-Internal-Token` **和** 该会员 aiTicket，`member_id` 只从票取、**参数不参与授权判定**（形状照 `MemberReadHistoryServiceImpl.java:63` 既有约束）。被否决的形态是外部方案里的 `DELETE /ai/memory/{memberId}`——那正是 BUG-B1 那轮定性的横向越权面。
+7. **前端按载荷切、不按 Agent 切**：四类事件 `delta`/`card`/`ask`/`done|error`；加第 8 个 Agent 不改前端一行。**否决** Zustand/react-window/`EventSource`（两前端是 Vue3+pinia；`EventSource` 不能带自定义头 ⇒ aiTicket 送不出去，且本仓要编 `mp-weixin`）、否决复用**并不存在**的 `<ProductCard>`/`<OrderItem>`、否决 `poll`/`human-fallback` 第二端点（本仓无工单子系统，属"真没子系统"那一档，要做先立后端需求）。
+
+**落点与不做的三件**：本裁决只改计划文本（批 A＝§3.4 与 S1–S5 共 12 处；批 B＝§九 前端补章 + 前缀全文统一），**不进队列、不建 `automation-queue-plan3.md`、不改状态头**——`plan3_entry: false` 是用户 09-22 12:09 亲手关的，不用创建文件替它开门。工期 22–28 → **29–35 人日**（+1 §3.4、+6.3 §九）。
+**批 3 追加（17:5x，前端取证轮）**：为写 §九 的详细设计，实读 `mall-app-web` / `mall-admin-web` 两仓 + 后端接口与表的存在性，**推翻三条我自己上一轮写进 §九 的话**：① 「B 端三面板挂进已有页面的操作列」不成立——admin-web 没有评价管理页（`src/views/` 无 comment、`src/apis/` 零调用），`ums_risk_event` 表根本不存在，三者都是新建页（FA4 1.5→**2.5 人日**，§九 合计 6.3→**7.3**，总工期 29–35→**30–36**）；② 「新页面不插 `ums_menu` 就看不到」机理不准——真分支在 `stores/permission.ts:28-30,42`，**`hidden: true` 且无记录 = 可访问 URL 但不进侧栏**（`orderDetail` 即此形状），所以本期走「隐藏路由 + 页面内入口」，零 `ums_menu` 改动的结论不变、依据换了；③ 计划 A5 写的 `PmsCommentController.java` 不存在，实为 `AdminCommentController`（`GET /comment/list` + `POST /comment/{id}/status` 现成可复用）。
+
+**新增一条由前端反推出的后端契约（进 §3.2）**：Text-to-SQL 的「越权拒绝」必须 `HTTP 200 + code:200 + data.status='REJECTED' + reason/auditId`，**不能 `code:500`**——`mall-admin-web/src/utils/http.ts:29-38` 对 `code!==200` 一律弹红 toast 并 reject，调用方按既有约定不再弹（`views/oms/apply/index.vue:117-119`），照 500 返就等于把「明确拒绝 + 审计留痕」压成一条 toast。这是「体验缺陷不能当安全特性」的同族：**渲染不出来 = 审计对用户不可见**。
+
+**风格定稿的两条取舍**：C 端**不新增任何色值**——AI 气泡用白底 + `#ebeef5` 描边、身份色用现成链接蓝 `$font-color-spec #4399fc`、用户气泡用现成浅底 `$page-color-light #f8f6fc`（**不用主色 `#fa436a`，那在本仓语义已经是「价格」**）；B 端锁 Element 默认蓝 `#409eff` 语义色，**禁止把 C 端主色带进后台**（`$customColor:#27ba9b` 全仓零引用，也别拿它当 AI 色）。
+
+**请求层三条实况已写进设计文档**：`http.ts:20` 默认 **10 秒超时**（LLM 一轮常超）、`:27-30` 的 `Authorization` **不带 `Bearer `** ⇒ AI 通道改用 `X-AI-Ticket` 独立头避免两套凭据互相覆盖、`http()` 只认 `data.code===200` ⇒ 流式与换票**不能走 `http()`**；且拦截器只挂 `uni.request/uploadFile`，H5 `fetch` 绕过、mp-weixin `enableChunked` 会被污染 ⇒ 探针多出一格。
+
+**落点**：`plan/04a-AI前端详细设计.md`（原名 `plan/04a-AI前端详细设计.md`；§九 只留红线与索引，冲突以该文档为准并回写）；§九 与归档同步订正，归档现 **37637 字节 / 500 行 / sha256 前 16 位 `9db5dafed50e1ede`**，总纲尾部校验表已重算。仍零代码、零容器、未提交、未动队列。
+
+## D44 秒杀活动额度的**所有写侧**收进同一把 Lua CAS（含消费端回补），而不是「再加一处校验」
+
+**来源**：用户 2026-09-22 12:09 授权、要求单开一轮（当时记在 **D42** 的「不进 Q9、各归一排期」清单里）；
+实施轮 = 2026-09-22 23:40 ~ 09-23 00:3x，取证 `logs/2026-09-23-M0秒杀额度统一CAS-四条判据真跑.md`。
+
+**为什么不是「在 `grab` 前加一句 `if remaining > count`」**：这条状态有**五条**触碰路径
+（`ensureStock` 读、Lua 扣、`rollback` 补偿、`handleTimeoutCancel` 回补、`reconcile` 校准），
+Java 侧各处判一遍就是五个「读→判→写」的竞态窗口 —— 与 B4 那次「`update` 里先删后插」同族：
+守卫写在调用方，就等于没有守卫。收口口径因此是**唯一写入口 + 一条不变式**：
+`mall-portal/src/main/resources/lua/seckill-quota-cas.lua`，`delta` 变号区分四个方向，
+原子区内 `clamped = min(cur, cap)`、回补再 `min(after, cap)` ⇒ **任何一次写入后余量 ∈ [0, 场次量]**。
+
+**入口与回补必须同一套语义**（用户原话的理由，本轮实测坐实）：只钳扣减的话，
+把键写成 9999 之后**取消回补**会走成 10002/10003（旧代码是 `opsForValue().increment`），
+洞从回补侧重新打开。⇒ 判据③的附加档专门测这一条，读数：真 MQ 三条回补之后余量 = 3（场次量）。
+
+**顺带修掉两条同族缺陷**（都不额外扩面，因为是同一段代码）：
+① 旧 `INCR` 在键已过期时会**就地建出一个没有 TTL 的永久键** ⇒ 新脚本非扣减方向遇到缺键返回 `-4` 只告警，
+由 `ensureStock`/`reconcile` 按 DB 差值带 TTL 重建；读侧钳位（`delta=0`）在 TTL 丢失时也补写一次把有效期带回。
+② 旧 `rollback` 是 Java 侧两条独立命令（`increment` + `HINCRBY`）⇒ 现在额度与限购件数在**同一次原子写**里退还，
+并加了「退还不得超过 Hash 里已有计数」的下界，补偿重投不会把限购计数写成负数。
+
+**代价**：① 每次 `describe`/`issuePass` 多一次 Lua `EVAL`（值合法且带 TTL 时是纯读，不写）；
+② `SET ... EX` 取代 `DECRBY` ⇒ 每次扣减会把 TTL 重刷成「场次结束 + 30min」，键的有效期不再等于首次预热的长度；
+③ 同一份不变式现在**两把脚本各写一遍**（admin 的 `seckill-stock-cas.lua` 带 `expected`、本轮这把带方向与上界）——
+合并成一把是重构题，M0 的判据是「入口与回补同一套」，没顺手做；
+④ 🔴 **`reconcile` 保持原样**（Java 侧「读 → 比 → `SET`」）：它的目标值是 DB 真值、天然 ≤ 场次量，
+不承担上界职责，而它的 `adjusted` 计数被 Q5-i 的 G 用例三条断言钉着 —— 换写法等于重做那三条。
+残余风险照实说：`readStock` 与 `SET` 之间若有一次并发扣减，校对可能把那一件短暂打回偏高，但值仍 ≤ 场次量。
+
+**什么情况下推翻**：① 若把 Redis 余量降级成「只读缓存」、扣减全部以 DB 为准（`error/2026-09-21-BUG-B3后-….md` §4
+里那档「大改」），这把脚本整体作废；② 若要合并 admin 与 portal 两把脚本（同一份不变式两处实现被判定不可接受时）；
+③ 若 `T-19` 放开「取消后可重买」，`bought` 退还口径要跟着改（现在只有 DB 回滚补偿退，超时取消**不退**）。
+⚠️ **2026-09-23 15:5x 状态更新**：`T-19` 已拍「甲 = 只放开超时未付取消 + 退 `bought`」⇒ 本条推翻条件**已被触发**，
+落地在**批18**（前置是那条 DDL 由用户/DBA 手工执行）；届时本段的钳位口径与 `SeckillGuardIT#7` 断言要一起改。
+
+## D46 sa-token **维持 Simple 模式**（不切「让签名承重」的 JWT／Stateless），并把这条待办正式结掉
+
+**来源**：用户 2026-09-23 16:1x「都按推荐的做」——这件在仓库里悬了两天（`D42` 的「不进 Q9、各归一排期七件」之一，
+`:348` 那句「Q9 期间不许顺手把 JWT 模式带上」就是它没定的证据），且**是我这轮扫漏项时才补摊给用户的**（第 16 件）。
+
+**为什么不切**（四条现证，全部可复跑）：
+1. `docs/backend/auth-satoken.md:43` 与 D38 执行轮实测：`StpLogicJwtForSimple` 下 **token 串的签名不参与登录判定**，
+   它实质是 Redis 会话的**键名**（实测形如 `Authorization:memberLogin:token:<jwt>`，无 `satoken` 前缀）；
+2. 「持明文密钥可伪造管理员身份」已被 B2 轮**实测否决**（离线新签 / 改 `loginId` 重签 / 去 `rnStr` 三种做法全 `code:401`）
+   ⇒ 换模式买不到「防伪」，那本来就不是 Simple 的洞；
+3. 换模式**反而削弱吊销能力**：签名承重后会话不再依赖 Redis ⇒ 要主动踢人得**另建黑名单**，而我方唯一会话真相源就是那台 Redis；
+4. 该拿的安全收益**已经拿到**：三处 `SA_TOKEN_JWT_SECRET` 已外置成无默认值的 `${...}`（D38），缺配置即启动失败（fail-loud）。
+
+**代价（要认）**：① 「轮换密钥 ⇒ 旧 token 失效」**永远不成立**，吊销只有**主动清 Redis 会话键**这一条路
+（runbook §6 步骤 7 已因此从"建议"升为"必需"，实测清 52 个键后四条走法全 `code:401`）；② dev 环境每次换密钥都要重新登录；
+③ 无状态可伸缩性没有拿到 —— 但本部署是**单机 + 单 Redis 会话源**，那点收益是纸面的。
+
+**什么情况下推翻**：出现**多实例共享会话**或**跨服务无 Redis 直传身份**的真实诉求（那时要么切 JWT、要么引入集中式 introspection），
+或者安全基线改判「必须让签名承重」。⇒ 真要走到那一步**单开一条 D 号重议**，本条不静默作废。
+**同族提醒**：本条与「未知异常不统一转 body 码（`decisions.md` D37 代价段③ + 拍板 #7）」形状相同 —— 都是**不换语义、把改动推到消费侧**。
+
+**证据**：`logs/2026-09-21-统一步验-环境与B4.md` §3（两条前提被实测推翻的全文）、`docs/operations/runbook.md` §6、
+`docs/backend/auth-satoken.md` §6~§8；本条为纯决策记录，**零代码改动**。
+
+## D47 普通订单的超时取消兜底**启用**，并与秒杀扫描按 `order_type` 分工（门控取代注释）
+
+**为什么**：`T-18` 变更单 §C 末段把这件事写成了 DLX 的前置——「不做 DLX 就只兜住秒杀、普通订单丢消息无人补」，
+而它从 09-21（D30 代价①）挂到 09-23 没摊开过。用户 09-23 17:1x 拍「要开」。第二层理由不是"有没有兜底"而是**兜底的形式**：
+改前那把是「注释掉的 `@Component`」⇒ 既不可配置、也不可测（`docs/testing.md` 甚至把它当测试隔离前提写成"它不是 bean"）。
+
+**落法**：① `OrderTimeOutCancelTask` = `@Component` + `@ConditionalOnProperty(mall.order.timeout-cancel.enabled)`，
+cron 改 `${mall.order.timeout-cancel.cron:0 0/10 * ? * ?}`；② `application.yml` 基线 **false**、`application-dev.yml`/`application-prod.yml` 各置 **true**；
+③ `PortalOrderDao.xml` 的 `getTimeOutOrders` 加 `AND IFNULL(o.order_type, 0) = 0`。
+
+**为什么基线 false 而不是默认开**：`@ActiveProfiles("it")` 的 IT 只吃得到 `application.yml` ⇒ 断言中途不会有第三条路径在扫全站
+（这是**沿用**改前的实际效果，只是从"注解被注释"换成"配置"）；代价说清楚：**prod 忘配这一行 = 兜底不在场**，
+所以它出现在两份 profile 文件里且带注释，并被 `OrderTimeOutCancelTaskGateTest` 三条单测钉住（true 有 bean / 不配没 bean / 显式 false 没 bean）。
+⚠️ 门控是**启动期**求值的（该类没有 `@RefreshScope`）⇒ 光发 Nacos 不算关掉，改了要重启。
+
+**为什么必须同时加 `order_type` 过滤（而不是"开了就完事"）**：秒杀单有它自己那把 60 秒扫描（`sweepUnpaidExpired`），
+只有那条路会**同时**回补 Redis 余量、归还 `pms_sku_stock.lock_stock`、标 `oms_seckill_purchase.cancelled`。
+让十分钟这把全站扫描去抢秒杀单，留下的是「订单置 4、库存归还了，但 Redis 余量不退且 `cancelled` 仍为 0」⇒
+`reconcile` 的 `countOccupied` 继续把它算成已占用 ⇒ **那批货在本场次里永久卖不出去**，比不扫更难收拾（这就是 `T-41` 登记的面）。
+
+**代价/边界（要认）**：① portal 一起就每 10 分钟扫全站普通单，dev 联调把 `normal_order_overtime` 调小会被这把扫描真吃掉
+（`runbook.md:168` 那句"只有 dev 端点调用才会"已翻面）；② 多实例同开靠批11 已在网的逐单 `status 0→4` CAS，**没起双实例实测**；
+③ **新登记的孤儿形状**：秒杀单若缺 `oms_seckill_purchase` 行，两把扫描都漏它（那把 JOIN 购买记录、这把过滤掉 `order_type=1`）
+⇒ 归批15 的只读对账报出来，不在这里兜；④ 「`@Scheduled` 真被触发」这一格本批只测到 bean 存在性 + 服务直调，**没起 JVM 等过一轮 cron**。
+
+**什么情况下推翻**：`T-18` 的 DLX 落地且普通订单的取消消息也接了同一套死信 ⇒ 这把十分钟扫描从"唯一兜底"降级为"第二道"，
+可考虑把间隔推大；或业务改判"prod 默认必须开"⇒ 把基线换成 true 并给 IT 显式置 false。
+
+**证据**：`logs/2026-09-23-批14前置-普通订单超时取消兜底启用-门控与秒杀分工.md`（一手读数：门禁 84→**87**、
+`PaymentCallbackIT` **6/6 三跑**、🔴 变异证明摘掉守卫**只有新增那条红**、IT 合跑 66→**67**；以及一条**我方自伤的更正**：我曾把一个用户没说过的类名登记成"用户点名的第二个要求"（作废说明在其 §2.5/§5.1/§6）。
+
+## D48 rerank **补，但分两层**：热路径只许本地 cross-encoder，云端 LLM 重排留在非热路径
+
+
+
+**为什么**：D23 当年的裁定是「本机没有 rerank 模型 ⇒ 先交付 RRF、`rerank()` 留恒等实现」，它的前提是**拿不到模型**，
+不是"恒等实现是终态"。用户 09-23 17:4x 给出云端通道（`POST https://api.stepfun.com/v1/responses`、模型 `step-3.5-flash`）
+并拍「rerank 要补、选企业级的选择」⇒ **前提翻面**，D23 原文不删（它是当时的真实读数），本条记变更。
+
+**决定（两层）**：
+- **L1 热路径 = 本地 cross-encoder** `bge-reranker-v2-m3`（base 或 int8，Python sidecar + sentence-transformers CPU 推理），
+  走 D23 已实测可达的 `hf-mirror.com`。这是唯一能进 `aiSearch` 同步链路的形态。
+- **L2 精排增强 = 云端 `step-3.5-flash` listwise**，**只**给 A4 最终推荐（top-k ≤ 10）与 A5 摘要；带并发闸 ≤ 5、
+  token 日预算闸、超时/429 熔断 ⇒ **回落 L1**。
+- **embedding 不换云端**：换模型 = 三张向量索引全量重刷，且新旧向量不可混检。
+- 端点与模型名进 `app/config.py`；🔴 **密钥只入 Nacos**，且是**新增的一组 dataId** ⇒ 触 D22 授权范围（现 8 组），动手前要点名问。
+
+**为什么"企业级"不等于"用云端模型"**（三条，都是可数的）：① 计费面不可控 —— 本机历史实测同类思考型模型一句问答
+¥0.12–0.27、**thinking 计入 completion** 且 `max_token` 不生效，而搜索是 QPS 面不是会话面；② 该通道**并发上限 5**
+⇒ 进搜索热路径必然 429，而 429 之后的行为是"回落 BM25"，等于**rerank 从未生效**，"已补 rerank"只剩纸面结论；
+③ 外部 API 不可用时搜索必须还能答（A2 判据 5 明确要测 429 那一格，不是只测超时）。
+
+**代价与边界（要认）**：① L1 是**新增常驻内存**，与 bge-m3(1.2GB) + qwen2.5-7B-Q4(4.7GB) 同时驻留，对着 15.8GB 与
+「起 4 容器后 free **2.67GB**」算 ⇒ 总账进 A1 探针⑦，不达标就砍，**砍的顺序是先不驻 qwen2.5**（对话本来就在接云端）；
+② CPU 推理的**实际对数不是 50 而是 ≈90–100**（两路各 top-50 融合去重后才进 cross-encoder），P99 未实测 ⇒
+不达标就把进入精排的 N 截到 20（RRF 之后截），**不许拿"应该够快"过判据**；用户 18:0x 转来的 bi-encoder→cross-encoder
+参考稿与本条**同形**，但它那句"数量已经很少、Cross-Encoder 可在可接受时间内完成"是**按 GPU/托管 API 算的账**
+⇒ 只借它的**分工**（阶段一求不漏、阶段二求准，阈值只放精排之后），不借它的**耗时结论**；
+③ 权重下载只测到 `config.json` 307 可达（D23），**整仓体积与权重拉取没测过**；④ 云端一起计费，
+「本机零计费 ⇒ 否决按 Agent 分账」这条否决**作废** ⇒ 成本分账升为 M7 验收项；⑤ 🔴 这把 key 已在对话里**明文出现一次**，
+按基线视同泄露：接入前**作废重发**，不做"清 git 历史"那种伪处置，我方也不把它写进任何仓库文件。
+
+**什么情况下推翻**：① 探针实测 StepFun **有原生 rerank 端点** ⇒ L2 的 listwise 整段作废、直接调它（这一步现在没证据，
+不猜）；② L1 的内存与 P99 **双双不达标** ⇒ 退成"只对 cache-miss 的热门 query 重排"，那它就从"企业级基线"降级为
+"增强项"，要重新拍，不许静默降级后继续按本条报成绩。
+
+**证据**：设计定稿在 `plan/04-AI能力与RAG.md`（原总纲 v2.10 §6.5，2026-09-23 21:1x 拆分；沿革见 `plan/README.md` §8）。本轮一手读数是
+`document/sql/mall.sql` 精确反引号表名计数：**`pms_product` 38 行 / `cms_help` 0 行 / `pms_comment` 0 行**，
+加 `docs/api/search.md:56` 的「入 ES 已发布 20 条」⇒ **可检语料 20+0+0**，这是本条与 D23 都必须认的地基。
+🔴 云端四格（`/v1/responses` 请求形状、`usage` 是否含 thinking、并发 429 形状、单价）**全部未实测**，
+排在 A1 探针⑥；跑之前先报单价再问。
+
+## D49 退款**通道接缝** `RefundChannel` + `local` 桩：链路先跑通，🔴 但读数一律标「通道未验」
+
+**为什么**：三样支付宝凭据没配（用户 09-22 拍板 #3 明令「先不配、先把业务跑通」），而 `alipay.refund.enabled=false`
+那道总开关原本焊在编排服务的第一行 ⇒ 它挡掉的是**整条链路**，「回填成功态」「查单」这些形状从来没有能断言的入口。
+
+**落法**：① 接缝 `service/refund/RefundChannel`（四件事：`name` / `ensureUsable` / `refund` / `queryRefunded`）；
+② 真通道 `AlipayRefundChannel`（`mall.refund.channel=alipay`，`matchIfMissing=true` ⇒ **默认就是它**），总开关搬进去；
+③ 桩 `LocalStubRefundChannel`（只在 `=local` 时存在，仅 `application-dev.yml` 这么配）；
+④ 顺带补上**查单兜底**：号已在库而状态仍是「已发起(0)」时先问通道一句，答 `TRUE` 就只回填、不重发。
+
+**取舍里最重要的一条**：真通道的 `queryRefunded` **恒返回 `null`**（= 说不清），因为支付宝的退款查询是另一个接口、
+本仓没有凭据也就没有一手返回形状 ⇒ **没有读数的分支不写**，宁可让这条链路在真通道上退化成「按原幂等号重发」。
+第二重要的一条：桩对没收过的号也答 `null` 而不是 `TRUE` —— 桩可以假成功，但**不许假称「我问过、它说没有」**。
+
+**代价（要认）**：① dev 下点一次「退款」会把 `refund_status` 写成 1 而钱没动 ⇒ 每次调用打 `【通道未验】` warn + 计数，
+且**prod 不改配置拿不到这枚 bean**（`RefundChannelSelectionTest` 钉的就是反向那两条）；
+② `docs/api/payment-refund.md` §4.1 那张 09-22 的真跑表**今天不可复现**（那时没有 `mall.refund.channel`），已在原文标出；
+③ 「真实支付宝通道退款成功」仍然未验，本批一条真通道读数都没有 ⇒ 末表那行不许勾；
+④ 桩的记忆是进程内的（重启失忆），⚪ 不是对账能力；
+⑤ `updateRefundStatus` 仍是 `WHERE id=?` 无状态守卫（现证登记，留给后续统一处置）。
+
+**什么情况下推翻**：三样凭据到位 ⇒ 把 dev 的 `channel` 切回 `alipay` 并接上 `fastpay.refund.query`（那时有了一手返回形状，
+查单分支才允许写真实现）；或运营改判「退款必须由通道异步通知驱动」⇒ 本条的查单那一半要重做（现证：本仓没有退款回调入口）。
+
+**证据**：`logs/2026-09-23-批14-退款通道接缝与local桩-通道未验与一份不存在的日志.md`（一手读数：门禁 **91**、
+`RefundChannelLocalIT` **6/6 两跑**、🔴 变异证明 `[查单被问了恰好一次] expected: 1 / but was: 0`、IT 合跑 **73**；
+以及一条方法论自伤——曾把一份**磁盘上不存在**的日志的读数当成实测结果汇报，重做后才拿到真数）。
+
+## D50(Nacos 配置免请示) Nacos 配置改动（含**新增 dataId**）**免逐次请示**，并把「密钥作废」从开工前置里撤掉
+
+> 🔴 **编号说明**：本条初稿写 `D49`，落档时发现**并发会话已在同一文件写了 `## D49 退款通道接缝`**（批14，`manual-session` 18:0x~18:2x）⇒ 按本仓先例（`T-45` 撞号用引用别名、v2.6 修订行撞号由后写者改号）：**先落的那条不动，本条改成 D50 并带别名引用**。今后引用本条请写 `D50(Nacos 配置免请示)`。
+
+**为什么**：用户 2026-09-23 18:1x 三条批复里的第二、第三条。原话：「第二个你就直接用我给你的就好了」「**不要再担心第三类事情了，直接允许你怎么做，以后都不用问我**」。
+"第三类事情"指的是我登记成"卡在你手上"的那一档 —— 其中一条是 **`mall-ai` 的 Nacos dataId 不存在、而 D22 把可改范围圈在 8 组内**，我此前把它写成"没授权就 blocked"。他判的是：**这道授权以后不再问**。
+
+**授权范围（照字面理解，不外推）**：
+- ✅ 新建/修改 Nacos **dataId 与其键值**（首个用例：`mall-ai` 那组，放云端 base_url / 模型名 / 密钥三键）⇒ 不再需要"给范围我才能做"；D22 的 8 组上限随之**不再是硬门**。
+- ✅ 云端凭据**直接使用**他给的那把：不再把"去 StepFun 控制台作废重发"当任何一步的前置，也不再重复提醒它明文出现过。
+- 🚫 **不覆盖**：任何 DDL（§5 档 A 末尾"不许借机偷偷做"那条原样有效）、破坏性 git 操作与推送（仍等下令）、`mall.sql` 之外的库结构改动、以及"改数据源/账号/密码"这类会打断现网环境的既有禁区。这条授权是**配置层**的，不是通用的。
+
+**照旧的纪律（这些是操作规程，不是权限，别当束缚来申请豁免）**：一次只动一个 dataId；发布前把 **diff 写进 `logs/`**；内容纯 ASCII 无注释；记下**可回退的历史版本号**；发布后判据 = `MalformedBoxInputException`（实为 `MalformedInputException`）增量为 0 且出现 `Refresh keys changed: [...]`。🔴 以及 D49 **不改变** §8 末条：**真实密钥值绝不进仓库文件**，只进 Nacos / 环境变量。
+
+**什么情况下推翻**：他某次为一条具体配置改动说"这个别动"—— 按单条生效，不自动收回整条授权；或引入正式环境的多环境配置流程（届时改成按 dataId 分级授权）。
+
+**证据**：`logs/2026-09-23-纸面轮-RAG档位定稿-语料底账20+0+0与四格拍板.md` §8（三条批复的落档）；`plan/README.md（原总纲 v2.10，已按节拆成 plan/01~06 六份分计划）` §5 档 A 的 `RAG-1`/`RAG-2` 两行已按本轮改写、§9 记 v2.8。D22 原文（7→8 组那段）**不删**，本条记它的上限被解除。
+
+## D51 后台商品编辑：`T-42`「只改不删」第一步 + `lock_stock` **只读**对账（🔴 并把"无事务"这条前提改判）
+
+**为什么**：09-21 统一步验轮亲手造出来的损坏（`POST /product/update/27` 只带一个 SKU ⇒ 属性值 5→0、满减 1→0、
+阶梯 2→0、SKU 4 行→1 行，而响应是 `code:200 操作成功`）当时只回灌了数据、**代码一行没改**。
+另一件是移交件①「后台要不要能直接改锁定库存」——用户 09-22 拍板 #5 给的是**不给**。
+
+**取证决定的分档**（`decisions.md:346` 给这一轮定的开工前置：先抓真实 payload）：
+`mall-admin-web` 提交的是 `GET /product/updateInfo/{id}` 拿回的对象本体，七个子表键**恒在**，
+页面清空送的是 `[]`，删一行规格是 `ProductAttrDetail.vue:448-455` 的 `splice`。
+⇒ 所以 `null`（没提交这一类）与 `[]`（明确清空）**必须分档**：只收前者，后者是后台正在用的能力，
+一起关掉就是拿功能换账面（判据②专门钉这一档）。
+
+**落法**：① 六类关系表走 `replaceOnlyWhenSubmitted`（`null` ⇒ 整类不碰 + INFO；`[]`/非空 ⇒ 原语义）；
+② SKU 那支额外**去掉「未提交的行全部 delete」**（改为保留 + INFO 记 id）；
+③ 实现类 `update()` 上把 `@Transactional(rollbackFor = Exception.class)` 显式写出来（见下面的改判）；
+④ 只读对账：`selectStockAnomalies`（`lock_stock<0` 或 `stock-lock_stock<0`，两列都 `IFNULL`）+
+`GET /internal/stock/anomalies` —— 放 `/internal/` 是因为 admin 没有登录鉴权（`T-13` 未修）而
+`InternalAuthConfig` 对 `/internal/**` 统一要内部凭据 ⇒ **不需要"记得给每个新端点加守卫"**。这是 mall-admin 第一个内部接口。
+
+**🔴 本条自带一处改判（计划前提被实测判掉）**：拍板 #4 的原文是「`update()` 无事务 ⇒ 补 `@Transactional`」。
+现证接口 `PmsProductService.update():31` 一直有它；M1（只摘实现类那行）四条判据全绿，
+M6（接口 + 实现同时摘）回滚判据当场红（`expected: "IT-T42-committed" / but was: "IT-T42-should-not-stick"`）。
+⇒ "改前无事务、中途失败留下半截现场"不成立；那一行的作用改成**把既有事务显式钉在会被代理的类上**
+（只在接口上标是 Spring 自己都不推荐、换代理模式/内部自调用会静默失效的写法）。
+同族第二次犯（第一次是 `security-review.md:71` 的 `T-04`）⇒ **看到注解先证明它在生效**，别把"实现类上没有"读成"没有事务"。
+
+**代价 / 边界（要认）**：① 后台"删掉某一行规格"不再删除对应 SKU（过去就靠少提交那一行）⇒ 要么加显式删除入口（甲，推荐），
+要么运营用"删到 `[]` 再重建"的笨办法，**这条口径在用户手上**，不拍就停在现状；
+② 只读接口不清洗数据：种子库 `sku 98 lock_stock=-24`、`sku 102 -8` 是改前无守卫 SQL 的一手证据，保留；
+③ `create()` 同样只在接口上有事务，本批按"不扩范围"只登记不改；
+④ 未实测：浏览器里真点一次后台保存、以及该接口经网关的真 HTTP 读数（判据走的是 MockMvc 上下文内分发 + 真 MySQL）。
+
+**口径已定（09-23 20:3x 用户「按推荐的做」）= 甲**：上面代价①那条功能缺口的归属解法已立项为**总纲批22** —— `DELETE /internal/product/{pid}/sku/{id}`（走批15 建好的 `/internal/**` 内部凭据守卫、只删点名那一行、该 SKU 仍有 `lock_stock>0` 就拒）+ `mall-admin-web` 删除按钮改为显式调用它。🔴 **本批只是规划**：用户 21:0x 令「先计入总计划、等指令再行动」⇒ 批22 未开工、零代码；真落地时**另记一条 D 号**（不静默改本条），且必须与批15 的判据①②同批翻面 —— "少提交不删"与"显式说删"两条语义不许互相覆盖。**判据①②会一直把当前形状钉住**，改语义必须连判据一起改，不许静默换档。
+
+**证据**：`logs/2026-09-23-批15-后台商品编辑只改不删与只读对账-前提被变异判掉.md`
+（一手读数：门禁 **91 不回退**、`ProductUpdateGuardIT` **4/4**、IT 合跑 **73→77**、变异 M2/M3/M4/M5 各咬一条 + M1/M6 那对比对）。
+
+---
+
+## D52(SKU 显式删除) 批22 落地「明确说删」：一条内部路由 + 一条页面路由**共用同一段守卫**，并在 WHERE 里判定而不是先查再删
+
+**选了哪档（甲 = 按推荐直接实施，待追认）**：卡与批次表写的是「加 `DELETE /internal/product/{pid}/sku/{id}` + 前端删按钮显式调**这个**端点」。开工即现证后半句**做不到**：`/internal/**` 由 `X-Mall-Internal-Token` 守（`InternalAuthInterceptor.PATH_PATTERN`），那是服务间密钥，放进前端产物=把内部凭据发给浏览器，且后台仓自己的 `apis/returnApply.ts:47` 已写着「前端不需要也不可能知道内部凭据」。
+⇒ 交付**两条路由、一份守卫**：`DELETE /internal/product/{pid}/sku/{skuId}`（内部/运维，按卡原文）+ `DELETE /sku/delete/{pid}/{skuId}`（页面走的），两者都进 `PmsSkuStockService.deleteSku()`；守卫（归属 + 账面）写在 `PmsSkuStockDao.deleteByIdIfIdle` 的 **DELETE 的 WHERE** 里，靠受影响行数判别。
+
+**为什么不选另两档**：① 只给内部路由 ⇒ 页面那半边静默掉出范围（批16 就是这么翻车的）；② 把 token 发给前端 ⇒ 违反「凭据不进产物」，比现状更坏；③ 让页面走未守卫的自建删除 ⇒ 复制 `T-42` 那类无守卫 SQL，正是一手证据行 `sku 98 -24` 的来历。
+
+**为什么判定在 WHERE 里**：「先 SELECT 校验、再 DELETE」两句之间有并发下单把货锁上的窗口，删掉的就是在途订单的货 —— 与 portal 的 `releaseSkuStockLock`（`lock_stock >= qty` 写在 SQL 里 + 看受影响行数）同一形状。归类原因只在**删到 0 行**时回读一次，所以错误信息照样精确到四类，成功路径不多一跳查询。
+
+**代价**：① 页面那条是**匿名可写**的删行入口 —— 但它替掉的是页面上本来就在发的匿名写 `/sku/update/{pid}`，没有新增暴露面**类别**；永久解法属于已移交用户的 `T-13`（各服务自己加鉴权），本批不借机做；② `lock_stock < 0` 的账面异常行也被拒 ⇒ 后台删不掉自己造出来的坏账，这是**故意的**（那类行归只读对账点名，随手删等于销毁证据）；③ `IFNULL(lock_stock,0)=0` 让 NULL 行**允许**删，口径是「NULL = 没人在锁货」，与 `>0` 拒、「坏账面」拒并不冲突。
+
+**什么时候推翻**：`T-13` 收口时若 admin 加了登录鉴权 ⇒ 页面那条可以并进 `/internal/` 或改带用户态；若产品要「后台能删坏账行」⇒ 那要先给对账接口配一个受审计的处置入口，不是放宽本条守卫。
+
+**证据**：`logs/2026-09-24-批22-SKU显式删除端点与前端点名调用.md`（一手读数：`SkuDeleteGuardIT` **3/3** 32.87 s、变异 M-A 摘锁定守卫 ⇒ 判据2+判据3 红、M-B 摘归属 ⇒ 判据1 红、门禁 **99** 不回退 13.73 s、`npm run type-check` 退出 0）；契约 [api/product-admin.md](api/product-admin.md)。
+
+---
+
+## D53(ES↔DB 单条同步) 批21 落地乙档「商品写成功后异步刷那一篇文档」——🔴 「该建还是该删」判在 admin 侧，失败只告警不回滚业务
+
+**选了哪档**：拍板 #14 的 **(b) 档**（写操作后同步单条），不是 (a)「维持手工 `importAll`」、也不是 (c)「引 MQ / 定时全量」。落点：`mall-admin` 新增 `SearchIndexClient`（Feign 打 mall-search **已有**的两条内部写端点）+ `ProductIndexSyncServiceImpl`（afterCommit 登记 ⇒ 独立线程 ⇒ 读回**已提交**那一行 ⇒ 判「该不该在 ES 里」⇒ `create` 或 `delete` ⇒ 失败退避 1s/5s/15s 共 4 发 ⇒ 只 `LOGGER.error` + 计数 `product.index.sync.fail`）。挂钩四个写口：`update()`、`create()`、`updatePublishStatus()`、`updateDeleteStatus()`；开关 `mall.search.index-sync.enabled`（默认 true）。
+
+**为什么不在 search 新开端点**：`EsProductInternalGuardTest.java:54` 把「会改索引的端点恰为 4 条」钉成断言；更要紧的是每多一条写端点就多一处要凭据的面（`docs/architecture.md` 写侧守卫口径）。复用现成的 `POST /internal/esProduct/create/{id}` + `/delete/{id}` ⇒ 零新增面、零 DDL、零 Nacos 写入。
+
+**为什么判定必须在调用方**（这条是本批真正的技术内容）：search 侧 `create(id)` 的取数 SQL 带 `publish_status = 1 and delete_status = 0`（`EsProductDao.xml:41`）⇒ 下架/软删的商品查不出行，它返回 `code:200 + data:null` **并把旧文档留在 ES 里**。拿它当「同步」用就是「后台下架成功、前台还搜得到」，且响应体看不出来。
+
+**代价**（明写，不当隐藏债）：
+1. 不引新队列 ⇒ 进程重启时队列里没跑完的刷新**会丢**，且没有失败表可补（🔴 已被 D54 闭合，09-24 批24：`pms_es_sync_fail_log` 建表 + 停机残留逐条落账 + 端点重放）（拍板 #14 ② 要的 `es_sync_fail_log` 是建表 = DDL，被本批「零 DDL」口径挡在外面）⇒ 兜底仍是手工 `POST /internal/esProduct/importAll`。
+2. 单线程 + 队列上界 200，满了丢弃并告警（已被 D54 闭合：丢弃不再只告警，落 `fail_reason=queue_full` 的账，可逐条重放） ⇒ 一次改上千商品会丢一部分刷新，同样靠 `importAll` 收口。
+3. `updateRecommendStatus` / `updateNewStatus` / `updateVerifyStatus` **没挂钩**（🔴 已被批25 解掉，09-24 15:0x：两个该挂的已挂；**第三个不该挂**——`verify_status` 根本不在 ES 取数 SQL 里，依据与判据见 `mall-admin` 的 `ProductIndexHookCoverageTest`） ⇒ `recommand_status`、`new_status` 会漂 = **已知缺口**，登记不做（不是"已做完"）。
+4. 异步 ⇒ 毫秒级窗口内前台仍能搜到旧值（本批实测同步在 1s 内落地）。
+
+**什么时候推翻**：① 产品要"编辑后立刻全站一致" ⇒ 改成同步等回执或 binlog 订阅；② 要"失败可补偿/可审计" ⇒ 先批 DDL 建失败表；③ `T-13` 收口后 admin↔search 这一跳并入网关统一鉴权 ⇒ 凭据注入点（`SearchIndexFeignConfig`）要一起挪；④ 中间件搬云后 search 不再是本机直连 ⇒ 超时与重试参数要重估。
+
+**证据**：`logs/2026-09-24-批21-ES单条同步乙档.md`。一手读数：E 档真起（4 容器 + admin:8080 + search:8081 + ES:9200）端到端 **10/10**、search 不可达反向对照 **4/4**（`db=3791.00 / es 保持 3788.0 / 业务仍 code:200 / 日志 warn×4 + 放弃×1`）；变异 M-A（把「该删」判成恒真）⇒ 单测「下架三种都走删除」红、M-B（摘 afterCommit）⇒ 单测「提交前不碰 ES」红，**两处咬的是不同判据**；门禁 **99 → 106**（admin 4→11，`BUILD SUCCESS` 14.375 s）。契约见 [api/product-admin.md](api/product-admin.md) §6。
+
+---
+
+## D54(ES 同步失败账) 批24 把「尽力同步」补成「尽力**且可追溯**」：四个失败出口各落一行账，销账由刷成功那一刻自己做
+
+**选了哪档（甲 = 按推荐直接实施；用户 09-24 14:1x 三条裁决里的第 ①② 条）**：D53 把「刷不动」处理成"只告警 + 指标 + 靠手工 `importAll`"，
+代价①②当时是**明写但不解决**。本轮用户口径是「①要找到解决方案、②建表给你权限」⇒ 解法取**旁账表 + 运维重放端点**：
+`pms_es_sync_fail_log`（`document/sql/upgrade-es-sync-fail.sql`，已在本机 dev 库执行）+
+`GET /internal/product/index-sync/failures` 与 `POST .../replay`（都落在既有 `/internal/**` 守卫后面，不新造一套鉴权）。
+
+**为什么是这四个出口**：`give_up`（重试到上限）/ `queue_full`（队列满被丢弃）/ `task_error`（任务自己抛）/ `shutdown`（停机时队列里的残留）。
+只有 `give_up` 是"重试完还是失败"，另外三个都是**根本没执行**——批21 只给第一个留了指标，后三个连商品 id 都没留下（丢弃与残留尤其：连"丢了谁"都不知道）。
+🔴 其中 `shutdown` 这一条才是 D53 代价① 那句"进程重启会丢"的正解：`shutdownNow()` 返回的正是没跑完的那批任务，逐条落账 ⇒ 重启后一次 `replay` 补完。
+
+**为什么不选另三档**：① 只做「失败落表、不做重放」⇒ 看得见补不了，运维仍然只能拉全量 `importAll`；
+② 加一条 `@Scheduled` 自动重放 ⇒ 丢刷新的两个触发条件（重启、一次改上千商品）都是**事件不是周期**，定时链路没人看就是噪声，
+且要给"search 长时间不可达"再加一层熔断；③ 把失败写进业务事务（失败即回滚商品写）⇒ 直接推翻 D53 那条"同步是尽力的、业务写才是既成事实"的分界。
+
+**两处形状上的硬约束（不写出来下次一定被改回去）**：
+1. 投任务必须用 `executor.execute(task)` 而不是 `submit(task)`：`submit` 会把 Runnable 包成 `FutureTask`，
+   拒绝回调拿到的就是包装壳，**读不到是哪个商品被丢** ⇒ 那条账退化成"丢了 1 条"。变异 M-D 就是改这一句，单测两条当场红。
+2. 落账包在 `try/catch` 里不是"防御性编程"：`queue_full` 的写入发生在**业务线程**上（拒绝回调跑在调用方线程），
+   表没建 / 库挂了如果抛出去，就是**一次后台商品编辑失败**。摘掉 try/catch ⇒ 「旁账写不进不许带倒主链路」那条单测红。
+
+**代价**（明写）：
+1. 每次刷成功多一条 `UPDATE ... WHERE product_id=? AND status='PENDING'`（有 `idx_product_status` 兜住，且常态是 0 行）。
+   选它是因为"只在重放时销账"会让失败账长期虚高——后续任何一次正常写成功都可能已经把该商品刷对了。
+2. 表是**旁账、非事务**：极端并发下同一商品可能同时插出两条 PENDING（重放按 DISTINCT 取，无害）；
+   表没有自动回收，`RESOLVED` 的历史行一直留着（审计优先），要按窗口清理得另开判据。
+3. 停机那条账依赖 Spring 的销毁顺序（本 bean 构造期依赖 mapper ⇒ 先销毁本 bean）。这只在"依赖图成立"时有效，
+   没做额外保证；写不进去就退化成日志一行。
+4. `replay` 是异步的 ⇒ 端点返回的是**入队那一刻**的读数，不是终态；要看结果得再读一次 `failures`。
+
+**什么时候推翻**：① 商品量级或批量编辑频次上来，队列 200 常年打满 ⇒ 该改成"入队即合并同商品"或引真正的持久队列（`T-18` 那条 DLX 议题一并算）；
+② 要"编辑后全站一致" ⇒ 回 D53 推翻条件①（同步等回执 / binlog 订阅），这张表就只留审计价值；
+③ 中间件搬云落地 ⇒ `failures`/`replay` 的调用面要从本机改走带凭据的内网通道（见 `plan/05` 的搬云评估四条阻断项）。
+
+**证据**：`logs/2026-09-24-批24-ES同步失败账与重放.md`。一手读数：默认门禁 106→**113**（BUILD SUCCESS / 22.236 s）；
+`EsSyncFailLogIT` **5/5**（37.73 s 首跑）；admin 四张 IT **14/14**（10:19 min，夹具表数 78→79 之后另外三类都没红）；
+变异 **M-C**（摘 mapper `bumpPending` 的 `AND status='PENDING'`）⇒ IT 一条红、**M-D**（`execute`→`submit`）⇒ 单测两条红，两次都逐字节还原读回。
+⚪ 未实测：真表在**运行中的 admin 进程**里跑一次端到端（search 不可达 → 落账 → replay → 销账），要 D/E 档环境，排到批24 之后的第一次真起服务那批。

@@ -1,6 +1,6 @@
 # 测试门禁与回归网（阶段六）
 
-> 状态：**T0 容器冒烟门禁已跑通**（2026-09-20 20:13，`ContainerSmokeIT` 4/4 全绿，32.26s）；**Q5-a 已把守卫 SQL 与 `@Transactional` 回滚语义收进网**（2026-09-22 00:43~00:5x，10 条，见 §12）；B6 MockMvc 链路 ✅（Q5-b）、秒杀服务级并发 A/B/E ✅（Q5-d + Q5-g）、支付回调幂等的服务级判据 ✅（Q5-h，§18）、`seckill.enabled=false` 开关格 ✅（Q5-h）、**`reconcile` 不回退（G）✅（Q5-i，§19）**⇒ **IT 网内 39 条、八类合跑 43/43、默认门禁 50**，**Q5 四个步骤全部进网并已在队列勾上「完成」**。⚠️ **勾上不等于全测**：网外共**六块**（MQ 真实投递→消费端回补、三个 `@Scheduled` 真触发、网关侧 401/CORS/429、ES/MinIO 链路、`releaseSkuStockLock`/`updateSkuStock` 无 WHERE 守卫（B4 有意未改）、Redis 活动额度 CAS（移交项））—— 逐条与「为什么不在网内」见 §5 末的表（Q6 于 08:0x 补齐）。
+> 状态：**T0 容器冒烟门禁已跑通**（2026-09-20 20:13，`ContainerSmokeIT` 4/4 全绿，32.26s）；**Q5-a 已把守卫 SQL 与 `@Transactional` 回滚语义收进网**（2026-09-22 00:43~00:5x，10 条，见 §12）；B6 MockMvc 链路 ✅（Q5-b）、秒杀服务级并发 A/B/E ✅（Q5-d + Q5-g）、支付回调幂等的服务级判据 ✅（Q5-h，§18）、`seckill.enabled=false` 开关格 ✅（Q5-h）、**`reconcile` 不回退（G）✅（Q5-i，§19）**⇒ **IT 网内 39 条、八类合跑 43/43、默认门禁 50**（⚠️ 这三个数是 **2026-09-22 05:5x Q5 收口时**的历史读数，照抄会误判：**现行门禁 = 72**（§1 表，17:33:42 实测）；IT 按注解现算 46 条/8 类但**未实跑确认** ⇒ 以 M0 收口实跑的新值为准，口径与逐类明细见 `plan/automation-queue.md` 状态头 `next_run_hint`），**Q5 四个步骤全部进网并已在队列勾上「完成」**。⚠️ **勾上不等于全测**：网外共**六块**（MQ 真实投递→消费端回补、三个 `@Scheduled` 真触发、网关侧 401/CORS/429、ES/MinIO 链路、`releaseSkuStockLock`/`updateSkuStock` 无 WHERE 守卫（B4 有意未改）、Redis 活动额度 CAS（移交项））—— 逐条与「为什么不在网内」见 §5 末的表（Q6 于 08:0x 补齐）。
 > 位置：`mall-portal/src/test/java/com/dev/mall/portal/it/`，夹具脚本直接用仓库里的 `document/sql/*.sql`，**不复制一份进 test resources**。
 
 ## 1. 两层门禁的划分（默认命令必须还能离线裸跑）
@@ -20,7 +20,6 @@
 本机 **Docker Hub 直连不通**（镜像站 `docker.1ms.run` 前缀可用，但测试不该依赖网络），所以镜像 tag 必须与本地已有的一致：
 
 | 用途 | 必须写的 tag | 本地是否已有 | 写错的后果 |
-|------|--------------|--------------|------------|
 | MySQL | `mysql:8.0` | ✅ | 写 `mysql:8.4` 等 → 当场触发拉取 → 失败 |
 | Redis | **`redis:7`** | ✅ | **`redis:7.2` 本地没有**（只有 `redis:7` 与 `redis:7-alpine`）→ 拉取失败。且 `redis:7` 与在跑的 `mall-redis` 同版本，满足「测试镜像=运行环境版本」 |
 | RabbitMQ | `rabbitmq:3.9.11-management` | ✅ | 同上 |
@@ -82,16 +81,16 @@ portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例�
     ✅ **Q5-h（05:2x）补上开关格**：`seckill.enabled=false` ⇒ `grab` 第一行 `FAILED/-5 秒杀未开启`、四个秒杀键都不建（`SeckillDisabledIT`，§18 第 4 行）。✅ **Q5-i（05:4x~05:5x）最后一格 G 也补上了**：取消回补后 `reconcile` 不回退（§19）⇒ **步骤 3 点名的 F/G/H 三条与服务级 A/B/E 三条全进网，A~H 齐**，本条与整个 Q5 一起在队列勾完成。🔴 但 `reconcileActive()` 这个 `@Scheduled` **入口**本身没测（测试里推到 1 小时，测的是 `reconcile(sessionId)` 函数本体）。
 3. `PaymentCallbackIT`（同一回调两次只扣一次库存）。✅ **Q5-h 已完成（2026-09-22 04:40~05:2x，3 条，见 §18）**：顺序两打一扣 + 并发两打一扣 + 超时扫描不扫已付单。
 
-🔴 **「Q5 四个步骤收齐」不等于「全测了」—— 以下六块仍在回归网外**（Q6 回写时逐条对着 IT 类的 `@SpringBootTest` 属性与容器清单核过，别把 §5 的完成读成全覆盖）：
+> 🔴 **2026-09-23 批10 之后这张表的账**：六块里 **①②④⑥ 四块已进网**，③ 网关侧走的是「零容器直驱真 `WebFilter`」那条路（批3 的 `SaTokenConfig`/`StpInterfaceImpl`/`GlobalCorsConfig` 六条断言，见 §12 与 `docs/security-review.md` §12），⑤ `releaseSkuStockLock`/`updateSkuStock` ✅ **批11 已进网（丙）** ⇒ **六块里只剩已移交运维的 `T-18` 那一跳在网外**（只出过定性读数，不改拓扑）。下面每一行的「为什么不在网内」都已按当批读数改写，**别把本表读成「Q5 四步收齐 = 全测了」**：
 
 | 网外块 | 为什么不在网内 | 现在的证据形态 |
 |---|---|---|
-| RabbitMQ 真投递 → 消费端回补（TTL 到期 / 死信 / DLX） | IT 一律 `spring.rabbitmq.listener.simple.auto-startup=false`；`SeckillConcurrencyIT` 的 E 只**直调** `handleTimeoutCancel` | 统一步验 B3 的黑盒 curl + 服务端日志 |
-| `@Scheduled` 三个扫描（预热 / 取消 / 校对）真的被触发 | IT 把三个 `*-scan-ms` 推到 3600000，只保证"不干扰断言" | 服务方法级（`reconcile`/`preheat` 各自的用例） |
+| RabbitMQ 真投递 → 消费端回补（TTL 到期 / 死信 / DLX） | ✅ **两半都已进网（2026-09-23 批7 直投半边、批10 TTL 半边）**：`SeckillScheduledAndMqIT` 置 `auto-startup=true`，① `realDeliveryReplenishesQuotaThroughConsumer` 直投消费队列 `mall.seckill.cancel`⇒ 真监听容器把余量抬回场次量并置 `cancelled=1` / `oms_order.status=4`；② `ttlDelayMessageReachesConsumerOnceItIsHeadOfQueue` 用生产发送器投 `mall.seckill.cancel.ttl`，🔴 **先 `purgeQueue` 让出队首**再投 300 毫秒那条 ⇒ 到期经 `x-dead-letter-exchange=mall.seckill.direct` 真到消费端。**批7 那句「不通、原因未定位」已由读数判掉**：`AmqpAdmin.getQueueInfo` 现证 TTL 队列**已声明**（非 null）且 `consumers=0`，真因是 **per-message TTL 只在队首生效**（前面判据投的 900000ms 消息堆在队首），不是「消息打在没队列的 exchange 被丢弃」。🔴 **拓扑一字未动** —— `mall.seckill.dlx` 无 owner 属**已移交的 `T-18`**，本行只出定性读数 `mall.seckill.cancel.ttl => messages=3 consumers=0 \| mall.seckill.cancel => messages=0 consumers=1`（三趟逐字相同） | ✅ **已固化**：五条断言（含批10 两条），单跑 5/5 × 六趟 + 合跑在 `62/62` 内（15:02:13）；取证 `logs/2026-09-23-批10手动收口-崩溃槽半截IT与时序假红的前置断言.md` |
+| `@Scheduled` 三个扫描（预热 / 取消 / 校对）真的被触发 | ✅ **三格已收齐（2026-09-23 批10 补上最后一格）**：预热与校对两条批7 就在网内（键「不存在」→场次量；脏写 9 → 按 DB 收回，各带阳性对照）；🔴 **取消扫描 `T-49` 已于批10 从零写并连续三跑 5/5** —— `scheduledCancelSweepCancelsExpiredOrderByTerminalStateOnly`：回拨 `oms_order.create_time` 50 分钟后 `sweepUnpaidExpired()` 自己挑到它，**只断终态**（`cancelled=1` / `status=4` / 余量回场次量），中间态降级成 `awaitStock` 等收敛 + 20ms 采样打印（批7 那版把「读得到 2 件」写成快照前置 ⇒ 时序假红的源头）。**同批修掉的老病灶**：`realDeliveryReplenishesQuotaThroughConsumer:194` 的前置同样是快照读中间态 —— 单跑三趟侥幸绿、**合跑档红一次**（`*-scan-ms=200` 下 `reconcileActive()` 每 200ms 按 DB 真值覆盖键，抢在订单行可见前那次写回 3）⇒ 已改成 await 收敛 | ✅ **已固化**：三个扫描全在网内；⚠️ **教训留档**：判「快照读中间态」这类形状错时必须**扫全类全仓**，批10 当时只修了自己新写的那处，同形的另一处到批10 手动复跑才被抓出来（扫面命令见队列 `next_run_hint` ②） |
 | 网关侧（8201）：401 拦截、CORS、Sentinel 真 429 | `mall-gateway` 是 WebFlux，Q5 全部起 portal 上下文，没有网关容器 | B1/B2 与阶段四的黑盒读数（`docs/security-review.md`） |
-| ES 与 MinIO 两条链路 | `PortalItMiddleware` 只起 mysql/redis/rabbitmq 三台；`mall-search` 的 10 条是纯单测 | B5 统一步验真起容器跑出的读数（未固化成断言） |
-| `releaseSkuStockLock` / `updateSkuStock` **没有 WHERE 守卫** | B4 有意未改（改它属功能语义变更，不是补测试） | 只有带守卫的那批（`decreaseCount`/`lockSeckillStock`/`markPaidById`）进了网，见 §12 |
-| Redis 活动额度 CAS | 已移交用户/运维（B3 欠账），不在我方队列 | 代码证据 + `docs/security-review.md` 登记 |
+| ES 与 MinIO 两条链路 | ✅ **ES 半边已进网（2026-09-23 11:0x~11:2x，批8 的剩余半边）**：`mall-search/pom.xml` 加了 `org.testcontainers` 的 `junit-jupiter` + `mysql`（批8 现证那里零命中 ⇒ 是新增不是复用），新增 `mall-search/src/test/java/com/dev/mall/search/it/SearchEsChainIT.java`（2 条，`@Tag("integration")` + `@ActiveProfiles("it")`）与 `SearchItMiddleware`（独立 `mysql:8.0` 灌四份 SQL 并校验 78 张表 + `mall-es-ik:8.12.0`；`@DynamicPropertySource` 覆盖数据源、`spring.elasticsearch.uris`、`mall.internal.token`、`search.import.batch-size=5`）。🔴 ES 必须用 ik 镜像不是官方镜像：`EsProduct.java:31` 声明 `analyzer = ik_max_word`，无插件的镜像建索引即 400。✅ **MinIO 半边也已进网（2026-09-23 12:04~12:2x 的「批8 最后一件」）**：`mall-admin/pom.xml` 同样零 testcontainers（本批现证）⇒ 新加 `junit-jupiter` + `mysql` 两条 test 依赖，新增 `AdminItMiddleware`（`mysql:8.0` 灌四份 SQL 校验 78 表 + `redis:7` + `minio/minio:RELEASE.2025-03-12T18-04-18Z`，🔴 该镜像无 HEALTHCHECK ⇒ 就绪判据是 `Wait.forHttp("/minio/health/live")` 不是容器健康状态）与 `MinioUploadEchoIT` 2 条：① `minio.endpoint` 用 `@DynamicPropertySource` 注入成**容器随机映射地址**（实测 `http://localhost:49715`）⇒ 断 `data.url` 的 host:port 跟着配置走、对象名形状 `yyyyMMdd/32hex.png`、客户端报 `text/plain` 而扩展名仍是 `png`；② JVM 内真 `GET` 那个回显 URL ⇒ `200` + `image/png` + 与上传件逐字节相同（= 首建桶那段匿名只读策略真被应用，同时是①的阳性对照）。🔴 **变异证明**：把 `MinioController.java:95` 的 `ENDPOINT` 换成硬编码 `http://localhost:9000` ⇒ ①当场 `Failures: 1`（`.qoder-tmp/it-b10-mutation.log`），`cp` 还原后 md5 与改前一致 ⇒ 生产代码一行未改。读数：单类 **2/2（35.94 秒，12:09:40→12:10:54）**、🔴 **合跑三模块 60/60**（admin 2 + search 2 + portal 56，12:13:28→12:17:01 ⇒ 本行下面那句「58/58」作废，那是上一批不含 admin 的数）、默认门禁 **84** 不回退（12:17:30→12:17:47）；它的端到端读数批8 已取全三条 ⇒ 那条断言是「把读数搬进 JVM」而不是重跑一遍 | ✅ **合跑与门禁真数（本批实跑，别再引用旧的 53）**：`mvn -o -pl mall-portal,mall-search test "-Dtest=*IT"` 带 §5 末那条限内存 argLine，11:19:12→11:21:33 **58/58 全绿**（mall-search 2 条 + mall-portal 十类 56 条，含批7 的 `SeckillScheduledAndMqIT` 3 条）；默认门禁 `mvn -o test` **84** 不变（27/4/13/34/6，11:21:35→11:21:51，`BUILD SUCCESS`）⇒ 新 IT 没渗进默认网。🔴 **变异证明**：把 `EsProductServiceImpl.sanitizeHighlight` 里的 `HtmlUtils.htmlEscape` 摘掉 ⇒ 高亮那条当场 `Tests run: 1, Failures: 1`（`.qoder-tmp/it-b9-mutation2.log`），字节级还原后 `git diff --stat -- mall-search/src/main/` 为空 |
+| ~~`releaseSkuStockLock` / `updateSkuStock` **没有 WHERE 守卫**~~ ⇒ ✅ **2026-09-23 批11 已进网（丙档实施）** | 用户 09-23 14:4x 拍板取**丙**（`docs/backend/stock-release-guard-design.md` §3），批11 落地：两条语句从「多行 CASE + `id IN(...)`」改成**按 (skuId, qty) 单行 + 下限守卫**（`lock_stock >= qty` / `stock >= qty AND lock_stock >= qty`），调用方逐行拿受影响行数 ⇒ 0 行按**有没有重试者**分两档：会员主动取消与超时扫描抛回滚（后者每单 `REQUIRES_NEW`，坏单不拖累同批），MQ 消费端只记 ERROR （本仓取消队列没有 DLX = 已移交的 `T-18`，抛出会让永久不成立的消息热循环） | ✅ **四条断言在网**：`OrderStockGuardIT.releaseGuardRejectsMoreThanWhatIsLocked` + `updateSkuStockGuardRejectsInsufficientStockOrLock`（各带阳性对照）、`PaymentCallbackIT.memberCancelRollsBackWholeOrderWhenReleaseGuardRejects`（状态 CAS 一起退回 0）、`oneBadOrderDoesNotBlockTheTimeoutBatch`（丙 与推翻条件的分界，跑绿 ⇒ 丙 成立）。**变异证明**：摘掉释放守卫 ⇒ 当场三条红（`.qoder-tmp/b11-mutation.log`），还原后 md5 与备份一致。读数：两连类连三跑 11/11、🔴 **合跑三模块 66/66**（admin 2 + search 2 + portal 62，16:37:26 ⇒ IT 基线 62→66）、默认门禁 **84** 不回退。取证 `logs/2026-09-23-批11网外⑤丙档实施-逐行守卫与逐单事务.md` |
+| ~~Redis 活动额度 CAS~~ ⇒ ✅ **2026-09-23 已进网（M0）** | 原先「已移交、不在我方队列」，用户 09-22 12:09 授权后单开一轮 （D42 → D44） | `SeckillConcurrencyIT.inflatedQuotaIsClampedBeforeAnyDeduction` + `cancelReplenishSharesTheSameCeiling` 两条（脏值钳位 + TTL 带回 + 不回涨的阳性对照；真取消回补停在场次量、重投不二次回补）。🔴 同表的「RabbitMQ 真投递 → 消费端回补」那一行**仍在网外**（IT 一律 `auto-startup=false`），M0 只是把它跑成了黑盒读数（见 §23③） |
 
 ⚠️ 记着两条既有约束：**禁止 `@AutoConfigureTestDatabase`**（会用内嵌库顶掉容器数据源，测试白跑）；
 🔴 **并发用例不能"直调 Service 并显式传 memberId"** —— 这句旧口径已在 2026-09-22 04:1x 被实测推翻：`grab` 链路里的 `memberReceiveAddressService.getItem()` 第一行就是 `getCurrentMember()` → `StpMemberUtil.getSession()`，而本项目装的是 `SaTokenContextForThreadLocal`，**上下文只由 web 过滤器建立**，`RequestContextHolder` 喂不进去（抛 `SaTokenContextException: SaTokenContext 上下文尚未初始化`）。正确做法 = **让请求真走一遍 `DispatcherServlet`**（`@AutoConfigureMockMvc` + `/sso/login` 取 token + `Authorization: Bearer`），样板 `SeckillConcurrencyIT`（12 条全绿）。取证：`error/2026-09-22-Q5e轮-sa-token上下文不是RequestContextHolder.md`（含 ✅ 解法段）、`docs/testing.md` §17。
@@ -116,7 +115,7 @@ portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例�
 | 满减三件 649/699/649（商品 28，满 1000 减 120） | `sum(reduceAmount×quantity)` = 120.00（允许 1e-4 级残差；改前是 118.80） |
 
 两点给 B6 省时间：
-- **`@Scheduled` 的干扰面**：portal 里活的定时任务只有 `SeckillPreheatTask` 的三个（`:40,:62,:69`）。`OrderTimeOutCancelTask.java:13` 的 `@Component` 是注释掉的 → **它不是 bean，10 分钟一次的全站扫描不会在测试上下文里自己跑**。§5.1 说的「三个 `@Scheduled` 扫描间隔」指前者。
+- **`@Scheduled` 的干扰面**：portal 里活的定时任务只有 `SeckillPreheatTask` 的三个（`:40,:62,:69`）。`OrderTimeOutCancelTask` 现在由配置门控（`mall.order.timeout-cancel.enabled`，`application.yml` 基线 false、dev/prod 各自 true）→ IT 用 `@ActiveProfiles("it")` 只吃得到基线 ⇒ **它仍然不是 bean，10 分钟一次的全站扫描不会在测试上下文里自己跑**（09-23 批14 前置之前是靠注释掉的 `@Component` 达成同一效果，那个不可配置）。§5.1 说的「三个 `@Scheduled` 扫描间隔」指前者。
 - **`cancelOrder` 的第二层（memberId 过滤）没有对外入口**，黑盒只能验到第一层；这一层必须由单测直调 Service 才算覆盖。
 - 门禁读数：本轮改动后 `mvn -o test` 仍是 **20 条全绿**（mall-portal 16 + mall-search 4），签名改动未碰坏既有用例。
 
@@ -425,5 +424,90 @@ B3 把 `ensureStock` 改成与它同口径之后，这条兜底一直没有自�
 | 58 → 64 | `RefundIdempotencyGateTest`（`T-47` 3 条）+ `InternalAuthInterceptorTest` 指标 3 条 | `mall-portal` 22 → **25**、`mall-common` 24 → **27** | `logs/2026-09-22-OPS1判据核查查出T47与指标落地.md` |
 | 64 → 69 | `AuthCodeRateLimitTest`（防刷判定 5 条） | `mall-portal` 25 → **30** | §21（Q10） |
 | 69 → **72** | `EsProductInternalGuardTest` 3 条 | `mall-search` 10 → **13** | 本节 |
+| 72 → **73** | `SeckillQuotaCasTest` 2 条，另删掉 1 条指向已删脚本的旧契约用例 | `mall-portal` 30 → **31** | §23 |
 
 ⚠️ 计数逐模块核对过（27/2/13/30），不是只加总数：`mall-common` 的 3 条指标用例与守卫 5 条同在 `InternalAuthInterceptorTest`（现 8 条 `@Test`）。
+
+## 23. M0：秒杀活动额度的统一 CAS 进网 + 四条判据真跑（2026-09-22 23:40 ~ 09-23 00:3x，`mall-portal` 30 → **31 条**，门禁 72 → **73**）
+
+**改了什么**：`lua/seckill-grab.lua` + `SeckillGrabScript` 删除，换成 `lua/seckill-quota-cas.lua` + `SeckillQuotaCas`
+（扣减 / 回补 / 补偿 / 钳位四方向同一把，不变式 = 任何一次写入后余量 ∈ [0, 场次量]）；
+`SeckillTradeService.handleTimeoutCancel` 的裸 `increment` 与 `rollback` 的读-改-写一并换掉；
+新增 SQL `SeckillDao.selectQuotaCeiling`。生产代码四个文件 + 一把脚本，见提交（本轮 `last_result` 有号）。
+
+**单测 +2 −1**：新增 `SeckillQuotaCasTest` 2 条（① 调用面契约：四种写侧同一把脚本、只差 `delta` 变号、
+参数顺序与「脚本无返回值 ⇒ 降级成失败码」；② 脚本文本不变式：无 BOM、`GETDEL`/`HINCRBY` 在位、
+两条钳位语句在位、**不得出现裸 `call('INCR`/`call('DECR`**）。
+删掉 `SeckillContractTest.grabScriptIsBomFreeAndDoesPassStockLimitAtomically` —— 它验的是**已不存在的文件**，
+其覆盖面被新类的第 ② 条完整吃掉（还多了一条 TTL 带回）。⇒ portal 30 → 31、门禁 72 → **73**。
+
+**IT 网内 +2**（M-REG 网外六块的第 ⑥ 块随本轮收掉）：`SeckillConcurrencyIT` 12 → **14 条**：
+`inflatedQuotaIsClampedBeforeAnyDeduction`（写 9999 ⇒ `ensureStock` 压回场次量 + TTL 带回；
+阳性对照 = 写成合法值时**不回涨**但补有效期）、
+`cancelReplenishSharesTheSameCeiling`（脏值 + 真取消回补 ⇒ 停在 `FLASH_COUNT`，🔴 改前形态是 10000；重投不二次回补）。
+
+**读数（`date` 原文，全部真跑）**：
+`mvn -o test` **73 全绿**（27/2/13/31，00:24:12→00:24:24）；
+IT 八类合跑 **`Tests run: 45, Failures: 0, Errors: 0`**（00:18:39→00:20:31，带限内存 argLine）；
+`SeckillConcurrencyIT` 整条命令**连跑 3 次 14/14**（00:20:49 / 00:21:51 / 00:22:49）；
+ryuk/testcontainers 残留 **0**。
+
+🔴 **顺带把一条推算换成实跑**：状态头 `next_run_hint` 里「IT 八类现算 46 条」的 `ContainerSmokeIT=5`、`SeckillDisabledIT=3`
+两项与实跑不符（**4** 与 **1**）⇒ 46 从来不是跑出来的数，已按 45 更正。旧数链：39（Q5-i 网内）→ 42/43（同批合跑）→ 本轮 45。
+
+✅ **这一行在批9（2026-09-23 13:0x，A 档零服务）翻面了 —— 断言已经进网**：`RabbitMQ 真投递 → 消费端回补` 由批7 新增的
+`mall-portal/src/test/java/com/dev/mall/portal/it/SeckillScheduledAndMqIT.java` 吃掉，格名
+`realDeliveryReplenishesQuotaThroughConsumer`（HEAD `:181`），该类把监听容器**打开**跑
+（`:69` `spring.rabbitmq.listener.simple.auto-startup=true`，🔴 其余 IT 仍是 `false` ⇒ 「IT 一律关着监听器」这句到此作废），
+直投 `mall.seckill.cancel` 后断言回补 1 件 + `purchase.cancelled=1` + `oms_order.status=4`。
+**本批没有重跑它**（A 档不起服务）；可查证的最新一次绿 = 批8 末的三模块合跑
+（`.qoder-tmp/it-b10-combined.log:2544` `Tests run: 3, Failures: 0, Errors: 0, Skipped: 0 … in SeckillScheduledAndMqIT`，12:16:56）。
+M0 那轮的黑盒读数照实留在下面当历史，别再拿它当「断言缺失」的证据：
+三条 `delayMs=20000` 的日志 + 三行「秒杀订单超时已取消」+ `purchase.cancelled=1` + `oms_order.status=4` + `pms_sku_stock.lock_stock` 归零。
+
+🔴 **但别把本节读成 M-REG 全清**，网外只剩三块：① `TTL → 死信`那一跳（批7 现证监听容器活着、缺口在 TTL→DLX 链路本身，
+`mall.seckill.dlx` 无 owner 属**已移交用户的 `T-18`** ⇒ IT 里不补）；② 超时**取消扫描**那条断言（`T-49`，批7 之后不在 HEAD 里，要从零写）；
+③ 本条 `releaseSkuStockLock` / `updateSkuStock` 无 WHERE 守卫 ⇒ **设计稿已出**（`docs/backend/stock-release-guard-design.md`，
+推荐「逐行守卫 + 0 行就抛」，零 DDL），🔴 **实施属功能语义变更、等拍板**，故这条仍是 ⬜。
+
+**M0 四条判据的验收命令**（夹具：`sms_flash_promotion_session` + `sms_flash_promotion_product_relation`，
+场次量 3 / `limit` 1 / 跨零点 22:00~02:00；探测会员走 `/sso/register`）：
+
+```bash
+docker start mall-nacos mall-redis mall-rabbitmq mall-mysql
+mvn -o -pl mall-portal spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8 \
+  -Dseckill.reconcile-scan-ms=3600000 -Dseckill.order-overtime-ms=20000 -Dseckill.cancel-sweep-ms=3600000"
+# 判据①：SET 9999 → describe 一次即压回 3；五路 grab 只成交 3（建单数 ≤ 场次量）
+# 判据②：正常余量 3 → 2 精确 −1；未领通行证那一路仍 NO_PASS/-2 且余量不动
+# 判据③：5 路并发恰好 3 单 → 真 MQ 到期回补 →「9999 + 回补」余量仍是 3 → 落单方再抢后有效占用 ≤ 3
+mvn -o -pl mall-portal test "-Dtest=*IT" -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false \
+  "-DargLine=-Xmx1024m -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m -Xss512k -XX:+UseSerialGC -Dspring.test.context.cache.maxSize=1"
+```
+
+---
+
+## 30. 基线 99 → **106**（2026-09-24 08:2x 批21）
+
+- 默认门禁 `mvn -o test`：**106 条全绿 / `BUILD SUCCESS` / 14.375 s**（08:28:14 实测）。逐模块 common **32** / mbg 0 / admin **11**（原 4，+7）/ search **13** / portal **44** / gateway **6**。
+- 新增的 7 条全在 `mall-admin/src/test/java/com/dev/mall/service/impl/ProductIndexSyncServiceTest.java`，钉的是 ES 单条同步的形状：提交前一次都不碰 ES（阳性对照 = 不在事务里就当场排队）、下架/软删/行不存在 ⇒ 走 `delete` 而不是 `create`、本仓失败体 `HTTP 200 + code:500` 与传输异常都算失败且共 4 发后放弃、中途成功即停、开关关掉一条调用都不发。
+- 🔴 变异证明（两处咬不同判据）：M-A 把「该不该在 ES 里」判成恒真 ⇒ `unpublishedProductsLoseTheDocumentInsteadOfBeingReindexed` 红；M-B 把 afterCommit 注册改成注册即执行 ⇒ `transactionDefersTheSyncUntilAfterCommit` 红。还原后 `Tests run: 7, Failures: 0` 且文件 sha256 与变异前一致（`b9597d1d…`）。
+- 🟡 IT 合跑账面仍是 **79**（本批没跑合跑，批22 的 +3 与更早的欠账一起挂着）；⛔ 23:50~23:59 不跑合跑（`T-50`）。
+- 🔴 本批另有一层**在测试之外**的证据：E 档真起 4 容器 + admin + search + ES 的端到端 10 条 + 反向对照 4 条（`.qoder-tmp/b21-e2e.py`、`b21-failpath.py` 各 rc 0）。IT/单测拿不到的「真跨服务」那一半在这里。
+## 31. 基线 106 → **113**（2026-09-24 14:2x~14:5x 批24：ES 同步失败账与重放）
+
+- 默认门禁 `mvn -o test`：**113 条全绿 / `BUILD SUCCESS` / 22.236 s**。逐模块 common **32** / mbg 0 / admin **18**（原 11，+7）/ search **13** / portal **44** / gateway **6**。
+- 新增 7 条全在 `ProductIndexSyncServiceTest`，钉的是「什么时候该往失败账上动笔」：`give_up` 落账带商品 id 与判过的动作 / 反复失败只累加不新增行 / 刷成功才销账（阳性对照）/ 队列满那条**带得上是哪个商品** / 停机残留逐条落账 / **旁账写不进不许带倒业务线程** / 重放在开关关掉时照样走得通。
+- 新增 `EsSyncFailLogIT` 5 条（真表，C 档）：列名↔`resultMap` 逐列读出、累加语义、销账范围与幂等、`selectPendingProductIds` 的去重+倒序+limit、两个端点的内部凭据守卫。**这条是必需的**——单测用的是内存替身，mapper XML 列名写错一个字母只会让字段静默变 null，门禁一条都不会红。
+- 🔴 变异证明（两处咬不同层）：**M-C** 摘掉 mapper `bumpPending` 的 `AND status='PENDING'` ⇒ IT `repeatedFailureAccumulatesOnThePendingRowOnly` 红（`expected: 0 but was: 1`）；**M-D** 把 `executor.execute(task)` 改回 `submit(task)` ⇒ 单测 `queueFullDropKeepsTheProductId` 与 `shutdownRecordsEveryLeftoverTask` **两条**红。两次都逐字节还原并读回核对（`.qoder-tmp/b24-mutate.py`）。
+- 🟡 IT 合跑账面：**预计 83 → 88**（admin 9→14）。本轮只跑了 admin 单模块四张 IT（**14/14 / 10:19 min**，含夹具表数 78→79 之后另外三类没红），**三模块合跑未复跑** ⇒ 按铁律只标 🟡。恢复后第一条命令：
+  `mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excludedGroups=" "-Dsurefire.failIfNoSpecifiedTests=false" "-DargLine=<AGENTS.md §5 那份限内存 argLine>"`
+- ⚪ 非代码问题（记账防重提）：`.qoder-tmp/b24-mutate.py` 第一版用 `subprocess.call(["mvn", ...])` 直接 `FileNotFoundError`——本机 shell=False 只补 `.exe` 不查 `PATHEXT`，必须写 `mvn.cmd`。**后果更值得记**：异常发生在还原之前，变异态的 mapper 留在盘上没人还原，是 `git diff --numstat` + 逐字节比对才发现的 ⇒ 变异工装从此必须把还原放进 `finally`。
+## 32. 基线 113 → **117**（2026-09-24 15:0x 批25：D53 代价③ 挂钩 + 文档字段守卫）
+
+- 默认门禁 `mvn -o test`：**117 条全绿 / BUILD SUCCESS / 26.967 s**（common 32 / admin **22**（+4）/ search 13 / portal 44 / gateway 6）。
+- 新增 `ProductIndexHookCoverageTest` 4 条：`updateRecommendStatus`/`updateNewStatus` 各登记一次同步（含"受影响行数不被同步掺手"）；
+  **阴性对照** `updateVerifyStatus` 不许挂（依据：`mall-search:EsProductDao.xml` 不取 `p.verify_status`，🔴 将来加进文档这条就红并逼补钩）；老路径上下架/软删各挂一次没被带掉。
+- 🔴 一条**工装结论**（防下一个会话重走）：本类最初想做"扫源码数花括号切方法"的结构判据，现证**不成立**——
+  注释/字符串里的 `{` 会带偏计数（实测把 `updateVerifyStatus` 切成 4531 字的胖方法），于是"所有写口都挂了"是恒真读出来的。判据形状改成行为断言。
+- 变异 **M-E**（摘掉 recommand 那句挂钩）⇒ 只红 `recommendStatusWriteRegistersSync`（`Wanted but not invoked`）；还原逐字节相同。
+- 🟡 未实测：后台真点"推荐/新品"后 ES 文档值跟着变（要 D/E 档）；三模块 IT 合跑仍未复跑（命令同 §31）。
