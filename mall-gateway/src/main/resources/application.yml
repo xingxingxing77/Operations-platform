@@ -78,6 +78,10 @@ secure:
       - "/mall-portal/sso/login"
       - "/mall-portal/sso/register"
       - "/mall-portal/sso/getAuthCode"
+      # 09-25 23:1x 用户批准：忘记密码两步必须匿名可达（PC 的 /login/forgot 页在登录前就要能提交）。
+      # 只放这两条；改密口 /sso/password/update 仍要求会员登录态。反枚举文案已在服务端合一，见 06 §10 第 2 步。
+      - "/mall-portal/sso/password/reset/request"
+      - "/mall-portal/sso/password/reset/confirm"
       - "/mall-portal/home/**"
       - "/mall-portal/seckill/session/**" #只放行只读会场数据，pass/grab/mine 需会员登录
       - "/mall-portal/seckill/sessions"
