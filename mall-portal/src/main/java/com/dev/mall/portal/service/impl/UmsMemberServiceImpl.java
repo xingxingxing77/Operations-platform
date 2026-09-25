@@ -12,9 +12,11 @@ import com.dev.mall.model.UmsMember;
 import com.dev.mall.model.UmsMemberExample;
 import com.dev.mall.model.UmsMemberLevel;
 import com.dev.mall.model.UmsMemberLevelExample;
+import com.dev.mall.portal.constant.AuthCodeScene;
 import com.dev.mall.portal.dto.MemberPasswordUpdateParam;
 import com.dev.mall.portal.service.UmsMemberCacheService;
 import com.dev.mall.portal.service.UmsMemberService;
+import com.dev.mall.portal.util.AuthCodeDigest;
 import com.dev.mall.portal.util.StpMemberUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -76,8 +78,8 @@ public class UmsMemberServiceImpl implements UmsMemberService {
 
     @Override
     public void register(String username, String password, String telephone, String authCode) {
-        //验证验证码
-        if(!verifyAuthCode(authCode,telephone)){
+        //验证验证码（注册场景；H5 打 /sso/getAuthCode 不传 scene ⇒ 默认就是这个场景）
+        if(!verifyAuthCode(authCode,telephone,AuthCodeScene.REGISTER)){
             Asserts.fail("验证码错误");
         }
         //查询是否已有该用户
@@ -107,17 +109,18 @@ public class UmsMemberServiceImpl implements UmsMemberService {
     }
 
     @Override
-    public String generateAuthCode(String telephone) {
+    public String generateAuthCode(String telephone, String scene) {
         if (StrUtil.isEmpty(telephone)) {
             Asserts.fail("请输入手机号");
         }
+        String codeScene = AuthCodeScene.normalize(scene);
         //先卡最小间隔：incr 后不为 1 说明窗口内已经取过码
-        long intervalCount = memberCacheService.incrAuthCodeCounter(telephone,
+        long intervalCount = memberCacheService.incrAuthCodeCounter(telephone, codeScene,
                 AUTH_CODE_COUNTER_INTERVAL, authCodeSendIntervalSeconds);
         if (intervalCount > 1) {
             Asserts.fail("验证码发送过于频繁，请稍后再试");
         }
-        long dailyCount = memberCacheService.incrAuthCodeCounter(telephone,
+        long dailyCount = memberCacheService.incrAuthCodeCounter(telephone, codeScene,
                 AUTH_CODE_COUNTER_DAILY, AUTH_CODE_DAILY_WINDOW_SECONDS);
         if (dailyCount > authCodeDailyLimit) {
             Asserts.fail("该手机号获取验证码已达当日上限");
@@ -126,8 +129,10 @@ public class UmsMemberServiceImpl implements UmsMemberService {
         for(int i=0;i<6;i++){
             sb.append(AUTH_CODE_RANDOM.nextInt(10));
         }
-        memberCacheService.setAuthCode(telephone,sb.toString());
-        return sb.toString();
+        String plainCode = sb.toString();
+        // 🔴 存摘要不存明文：任何能读 Redis 的位置（日志、监控、被入侵的从库）都不该拿到可用的码
+        memberCacheService.setAuthCode(telephone, codeScene, AuthCodeDigest.of(plainCode, telephone, codeScene));
+        return plainCode;
     }
 
     @Override
@@ -156,6 +161,10 @@ public class UmsMemberServiceImpl implements UmsMemberService {
         record.setPassword(BCrypt.hashpw(newPassword));
         memberMapper.updateByPrimaryKeySelective(record);
         memberCacheService.delMember(member.getId());
+        // 06 §4：改密之后，这个人手上"上一次的验证码"也不该还能用 ⇒ 全场景在途凭据一次清掉
+        if (StrUtil.isNotEmpty(member.getPhone())) {
+            memberCacheService.delAuthCodeAllScenes(member.getPhone());
+        }
         int revoked = revokeSessions(member.getId(), Boolean.TRUE.equals(param.getKeepCurrentSession()));
         LOGGER.info("event=member_password_changed member_id={} scene=A result=success session_revoked={}",
                 member.getId(), revoked);
@@ -287,27 +296,24 @@ public class UmsMemberServiceImpl implements UmsMemberService {
         StpMemberUtil.logout();
     }
 
-    //对输入的验证码进行校验
-    private boolean verifyAuthCode(String authCode, String telephone){
+    //对输入的验证码进行校验（批29 第二步：三参 —— 码 / 手机号 / 场景）
+    private boolean verifyAuthCode(String authCode, String telephone, String scene){
         if(StringUtils.isEmpty(authCode) || StringUtils.isEmpty(telephone)){
             return false;
         }
-        String realAuthCode = memberCacheService.getAuthCode(telephone);
-        if (realAuthCode == null) {
-            return false;
-        }
-        if (authCode.equals(realAuthCode)) {
-            //一次性消费：不删的话同一个码在有效期内可反复用于重置密码
-            memberCacheService.delAuthCode(telephone);
-            memberCacheService.delAuthCodeCounter(telephone, AUTH_CODE_COUNTER_FAIL);
+        String codeScene = AuthCodeScene.normalize(scene);
+        // 🔴 比较与删除在 Redis 侧一次做完（Lua CAS）：不是"先 GET 再 DEL"，后者在并发下能让同一个码消费两次
+        if (memberCacheService.consumeAuthCode(telephone, codeScene,
+                AuthCodeDigest.of(authCode, telephone, codeScene))) {
+            memberCacheService.delAuthCodeCounter(telephone, codeScene, AUTH_CODE_COUNTER_FAIL);
             return true;
         }
-        long failCount = memberCacheService.incrAuthCodeCounter(telephone,
+        long failCount = memberCacheService.incrAuthCodeCounter(telephone, codeScene,
                 AUTH_CODE_COUNTER_FAIL, AUTH_CODE_EXPIRE_SECONDS);
         if (failCount >= authCodeMaxVerifyFail) {
-            //6 位数字只有 1e6 种组合，不限失败次数就能在 90s 有效期内跑完
-            memberCacheService.delAuthCode(telephone);
-            memberCacheService.delAuthCodeCounter(telephone, AUTH_CODE_COUNTER_FAIL);
+            //6 位数字只有 1e6 种组合，不限失败次数就能在有效期内跑完
+            memberCacheService.delAuthCode(telephone, codeScene);
+            memberCacheService.delAuthCodeCounter(telephone, codeScene, AUTH_CODE_COUNTER_FAIL);
             LOGGER.warn("验证码连续校验失败 {} 次，已作废该验证码 telephone:{}", failCount, telephone);
         }
         return false;

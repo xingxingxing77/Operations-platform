@@ -4,18 +4,40 @@ import com.dev.mall.common.annotation.CacheException;
 import com.dev.mall.common.service.RedisService;
 import com.dev.mall.mapper.UmsMemberMapper;
 import com.dev.mall.model.UmsMember;
+import com.dev.mall.portal.constant.AuthCodeScene;
 import com.dev.mall.portal.service.UmsMemberCacheService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Service;
+
+import java.time.Duration;
+import java.util.List;
 
 /**
  * UmsMemberCacheService实现类
  */
 @Service
 public class UmsMemberCacheServiceImpl implements UmsMemberCacheService {
+    /**
+     * 一次性消费的原子动作：比较与删除必须在 Redis 侧一次做完。
+     * 🔴 用「先 GET 再 DEL」的话，同一个码可以在并发下被消费两次（两条请求都读到、都判通过、都改成密码）。
+     */
+    private static final RedisScript<Long> CONSUME_IF_MATCHES = new DefaultRedisScript<>(
+            "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
+            Long.class);
+
     @Autowired
     private RedisService redisService;
+    /**
+     * 验证码这条路单独走 {@link StringRedisTemplate}：值是 SHA-256 的十六进制<b>裸串</b>，
+     * 而 {@code RedisService} 那套模板的 value 序列化器是 Jackson（会加引号），
+     * Lua 里比较的是 Redis 侧的原始字节 ⇒ 存与比必须同一个模板。秒杀额度 CAS 用的是同一个模板（{@code SeckillQuotaCas}）。
+     */
+    @Autowired
+    private StringRedisTemplate stringRedisTemplate;
     @Value("${redis.database}")
     private String REDIS_DATABASE;
     @Value("${redis.expire.common}")
@@ -47,26 +69,36 @@ public class UmsMemberCacheServiceImpl implements UmsMemberCacheService {
 
     @CacheException
     @Override
-    public void setAuthCode(String telephone, String authCode) {
-        redisService.set(authCodeKey(telephone), authCode, REDIS_EXPIRE_AUTH_CODE);
+    public void setAuthCode(String telephone, String scene, String codeHash) {
+        stringRedisTemplate.opsForValue().set(authCodeKey(telephone, scene), codeHash,
+                Duration.ofSeconds(REDIS_EXPIRE_AUTH_CODE));
     }
 
     @CacheException
     @Override
-    public String getAuthCode(String telephone) {
-        return (String) redisService.get(authCodeKey(telephone));
+    public boolean consumeAuthCode(String telephone, String scene, String codeHash) {
+        Long deleted = stringRedisTemplate.execute(CONSUME_IF_MATCHES, List.of(authCodeKey(telephone, scene)), codeHash);
+        return deleted != null && deleted > 0L;
     }
 
     @CacheException
     @Override
-    public void delAuthCode(String telephone) {
-        redisService.del(authCodeKey(telephone));
+    public void delAuthCode(String telephone, String scene) {
+        stringRedisTemplate.delete(authCodeKey(telephone, scene));
     }
 
     @CacheException
     @Override
-    public long incrAuthCodeCounter(String telephone, String counterName, long windowSeconds) {
-        String key = counterKey(telephone, counterName);
+    public void delAuthCodeAllScenes(String telephone) {
+        for (String scene : List.of(AuthCodeScene.REGISTER, AuthCodeScene.PWD_RESET)) {
+            stringRedisTemplate.delete(authCodeKey(telephone, scene));
+        }
+    }
+
+    @CacheException
+    @Override
+    public long incrAuthCodeCounter(String telephone, String scene, String counterName, long windowSeconds) {
+        String key = counterKey(telephone, scene, counterName);
         Long count = redisService.incr(key, 1);
         if (count == null) {
             return -1L;
@@ -82,15 +114,16 @@ public class UmsMemberCacheServiceImpl implements UmsMemberCacheService {
 
     @CacheException
     @Override
-    public void delAuthCodeCounter(String telephone, String counterName) {
-        redisService.del(counterKey(telephone, counterName));
+    public void delAuthCodeCounter(String telephone, String scene, String counterName) {
+        redisService.del(counterKey(telephone, scene, counterName));
     }
 
-    private String authCodeKey(String telephone) {
-        return REDIS_DATABASE + ":" + REDIS_KEY_AUTH_CODE + ":" + telephone;
+    /** 🔴 键里带 scene ⇒ 两个场景的码互不通用（批29 第二步 C-4）。 */
+    private String authCodeKey(String telephone, String scene) {
+        return REDIS_DATABASE + ":" + REDIS_KEY_AUTH_CODE + ":" + scene + ":" + telephone;
     }
 
-    private String counterKey(String telephone, String counterName) {
-        return REDIS_DATABASE + ":" + REDIS_KEY_AUTH_CODE + ":" + counterName + ":" + telephone;
+    private String counterKey(String telephone, String scene, String counterName) {
+        return REDIS_DATABASE + ":" + REDIS_KEY_AUTH_CODE + ":" + counterName + ":" + scene + ":" + telephone;
     }
 }

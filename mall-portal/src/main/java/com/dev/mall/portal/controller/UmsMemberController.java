@@ -78,8 +78,11 @@ public class UmsMemberController {
     @Operation(summary = "获取验证码")
     @RequestMapping(value = "/getAuthCode", method = RequestMethod.GET)
     @ResponseBody
-    public CommonResult getAuthCode(@RequestParam String telephone) {
-        String authCode = memberService.generateAuthCode(telephone);
+    public CommonResult getAuthCode(@RequestParam String telephone,
+                                    @RequestParam(required = false) String scene) {
+        // 批29 第二步 C-4：scene 分键（register | pwd-reset）。🔴 参数可选且默认 register —— H5 现在不传它，
+        // 做成必填会把线上注册流程当场打死。
+        String authCode = memberService.generateAuthCode(telephone, scene);
         if (authCodeEcho) {
             return CommonResult.success(authCode, "获取验证码成功");
         }

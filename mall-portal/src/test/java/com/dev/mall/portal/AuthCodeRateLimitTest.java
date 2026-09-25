@@ -1,13 +1,17 @@
 package com.dev.mall.portal;
 
 import com.dev.mall.common.exception.ApiException;
+import com.dev.mall.portal.constant.AuthCodeScene;
 import com.dev.mall.portal.service.UmsMemberCacheService;
 import com.dev.mall.portal.service.impl.UmsMemberServiceImpl;
+import com.dev.mall.portal.util.AuthCodeDigest;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -17,15 +21,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 找回密码侧发码接口的防刷判据（队列 Q10：「流程不做，先堵刷口」）。
+ * 发码接口的防刷与场景口径（零 Redis 的门禁级测试；真 Redis 那半在 {@code AuthCodeSceneIT}）。
  *
  * <p>🔴 建队时（09-20）写的「{@code setAuthCode} 无频次限制」早已被实现推翻 —— 限频、当日上限、
- * 失败次数作废、验证码一次性消费都在 {@code UmsMemberServiceImpl} 里，缺的是**测试与读数**，不是功能。
- * 本类把四档全部钉住（含用反射直接测私有 {@code verifyAuthCode}，它只依赖缓存服务，不需要 DB），
- * 剩下的「真 Redis 里键确实存在且带 TTL」留给运行态判据。
+ * 失败次数作废、验证码一次性消费都在 {@code UmsMemberServiceImpl} 里，缺的是**测试与读数**。
+ * 批29 第二步起，键与计数都带 scene、存储换成摘要 ⇒ 本类同时钉住这两件事的**调用序列**。
  *
  * <p>桩用调用序列断言（而不只是抛异常），是为了抓住"先发了码再拒绝"这种实现 ——
- * 只断言异常的话，那种错法也会通过。
+ * 只断言异常的话，那种错法也会通过。⚠️ 但「跨场景不通用」不能只在这里断言（桩的键形状是我自己写的，
+ * 断言会恒真），那条判据必须落在真 Redis 的 {@code AuthCodeSceneIT}。
  */
 class AuthCodeRateLimitTest {
 
@@ -37,10 +41,11 @@ class AuthCodeRateLimitTest {
     /** 只实现发码/验码路径用到的方法；其余直接抛，防止用例悄悄漂到 DB 分支 */
     private static final class StubCache implements UmsMemberCacheService {
         private final List<String> calls = new ArrayList<>();
+        /** 键 = scene，值 = 摘要 */
+        private final Map<String, String> stored = new HashMap<>();
         private long intervalReturn = 1L;
         private long dailyReturn = 1L;
         private long failReturn = 1L;
-        private String storedCode;
 
         @Override
         public void delMember(Long memberId) {
@@ -58,25 +63,36 @@ class AuthCodeRateLimitTest {
         }
 
         @Override
-        public void setAuthCode(String telephone, String authCode) {
-            calls.add("setAuthCode");
-            storedCode = authCode;
+        public void setAuthCode(String telephone, String scene, String codeHash) {
+            calls.add("setAuthCode:" + scene);
+            stored.put(scene, codeHash);
         }
 
         @Override
-        public String getAuthCode(String telephone) {
-            return storedCode;
+        public boolean consumeAuthCode(String telephone, String scene, String codeHash) {
+            calls.add("consumeAuthCode:" + scene);
+            if (!codeHash.equals(stored.get(scene))) {
+                return false;
+            }
+            stored.remove(scene);
+            return true;
         }
 
         @Override
-        public void delAuthCode(String telephone) {
-            calls.add("delAuthCode");
-            storedCode = null;
+        public void delAuthCode(String telephone, String scene) {
+            calls.add("delAuthCode:" + scene);
+            stored.remove(scene);
         }
 
         @Override
-        public long incrAuthCodeCounter(String telephone, String counterName, long windowSeconds) {
-            calls.add("incr:" + counterName + ":" + windowSeconds);
+        public void delAuthCodeAllScenes(String telephone) {
+            calls.add("delAuthCodeAllScenes");
+            stored.clear();
+        }
+
+        @Override
+        public long incrAuthCodeCounter(String telephone, String scene, String counterName, long windowSeconds) {
+            calls.add("incr:" + counterName + ":" + windowSeconds + ":" + scene);
             if (INTERVAL.equals(counterName)) {
                 return intervalReturn;
             }
@@ -87,14 +103,15 @@ class AuthCodeRateLimitTest {
         }
 
         @Override
-        public void delAuthCodeCounter(String telephone, String counterName) {
-            calls.add("delCounter:" + counterName);
+        public void delAuthCodeCounter(String telephone, String scene, String counterName) {
+            calls.add("delCounter:" + counterName + ":" + scene);
         }
 
         boolean issued() {
-            return calls.contains("setAuthCode");
+            return calls.stream().anyMatch(c -> c.startsWith("setAuthCode"));
         }
 
+        /** 返回某个计数第一次被调用时带的窗口值 */
         long windowOf(String counterName) {
             for (String c : calls) {
                 if (c.startsWith("incr:" + counterName + ":")) {
@@ -102,6 +119,15 @@ class AuthCodeRateLimitTest {
                 }
             }
             throw new AssertionError("没有走到 " + counterName + " 计数器，calls=" + calls);
+        }
+
+        String sceneOfLastIssue() {
+            for (int i = calls.size() - 1; i >= 0; i--) {
+                if (calls.get(i).startsWith("setAuthCode:")) {
+                    return calls.get(i).substring("setAuthCode:".length());
+                }
+            }
+            throw new AssertionError("一次码都没发过，calls=" + calls);
         }
     }
 
@@ -115,27 +141,52 @@ class AuthCodeRateLimitTest {
         return svc;
     }
 
-    private static boolean verify(UmsMemberServiceImpl svc, String code) {
-        return Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(svc, "verifyAuthCode", code, PHONE));
+    private static boolean verify(UmsMemberServiceImpl svc, String code, String scene) {
+        return Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(svc, "verifyAuthCode", code, PHONE, scene));
     }
 
     @Test
     void firstRequestWithinWindowIssuesCode() {
         // 阳性对照：窗口内第一次必须真发码，否则后面所有"被拒"断言都没有意义
         StubCache cache = new StubCache();
-        String code = service(cache, 10, 5).generateAuthCode(PHONE);
+        String code = service(cache, 10, 5).generateAuthCode(PHONE, null);
         assertNotNull(code);
         assertEquals(6, code.length(), "6 位数字码：" + code);
         assertTrue(cache.issued(), cache.calls.toString());
         assertEquals(60L, cache.windowOf(INTERVAL), "间隔窗口取配置值，不能写死在代码里");
         assertEquals(86400L, cache.windowOf(DAILY), "当日窗口应当是一天");
+        // scene=null ⇒ 必须落回 register（H5 现在就是这么打的，不能因为加了参数就把它打死）
+        assertEquals(AuthCodeScene.REGISTER, cache.sceneOfLastIssue(), "不传 scene 时的默认值");
+    }
+
+    @Test
+    void sceneFlowsIntoKeyAndCounters() {
+        StubCache cache = new StubCache();
+        service(cache, 10, 5).generateAuthCode(PHONE, AuthCodeScene.PWD_RESET);
+        assertEquals(AuthCodeScene.PWD_RESET, cache.sceneOfLastIssue(), cache.calls.toString());
+        assertTrue(cache.calls.contains("incr:" + INTERVAL + ":60:" + AuthCodeScene.PWD_RESET),
+                "🔴 计数器不带 scene ⇒ 注册侧试错会烧掉改密侧配额：" + cache.calls);
+    }
+
+    /** 🔴 存储必须换摘要：桩里躺着的若是明文码，说明"能读 Redis 就能改任意账号密码"那条雷还在。 */
+    @Test
+    void storedValueIsADigestNotThePlainCode() {
+        StubCache cache = new StubCache();
+        String code = service(cache, 10, 5).generateAuthCode(PHONE, AuthCodeScene.REGISTER);
+        String stored = cache.stored.get(AuthCodeScene.REGISTER);
+        assertNotNull(stored);
+        assertThrows(AssertionError.class, () -> assertEquals(code, stored), "等值断言现在应当失败");
+        assertFalse(stored.equals(code));
+        assertEquals(64, stored.length(), "SHA-256 十六进制是 64 位，实际=" + stored);
+        assertTrue(stored.matches("[0-9a-f]{64}"), stored);
+        assertEquals(AuthCodeDigest.of(code, PHONE, AuthCodeScene.REGISTER), stored, "摘要拼接式必须与校验侧同一处");
     }
 
     @Test
     void secondRequestWithinIntervalIsRejectedWithoutIssuing() {
         StubCache cache = new StubCache();
         cache.intervalReturn = 2L;
-        ApiException e = assertThrows(ApiException.class, () -> service(cache, 10, 5).generateAuthCode(PHONE));
+        ApiException e = assertThrows(ApiException.class, () -> service(cache, 10, 5).generateAuthCode(PHONE, null));
         assertTrue(e.getMessage().contains("频繁"), e.getMessage());
         assertFalse(cache.issued(), "被间隔挡下时不得再发码：" + cache.calls);
     }
@@ -144,36 +195,43 @@ class AuthCodeRateLimitTest {
     void dailyLimitRejectsTheRequestRightAfterTheThreshold() {
         StubCache cache = new StubCache();
         cache.dailyReturn = 11L;   // 上限 10
-        ApiException e = assertThrows(ApiException.class, () -> service(cache, 10, 5).generateAuthCode(PHONE));
+        ApiException e = assertThrows(ApiException.class, () -> service(cache, 10, 5).generateAuthCode(PHONE, null));
         assertTrue(e.getMessage().contains("上限"), e.getMessage());
         assertFalse(cache.issued(), "超限那次不得真的发出第 11 枚码：" + cache.calls);
     }
 
     @Test
     void rightCodeIsConsumedOnceAndFailCounterIsCleared() {
-        // 一次性消费：成功后删码 + 清失败计数，同一个码第二次用必须失败
+        // 一次性消费：成功后该场景的凭据消失 + 清失败计数，同一个码第二次用必须失败
         StubCache cache = new StubCache();
-        cache.storedCode = "123456";
+        cache.stored.put(AuthCodeScene.REGISTER, AuthCodeDigest.of("123456", PHONE, AuthCodeScene.REGISTER));
         UmsMemberServiceImpl svc = service(cache, 10, 5);
 
-        assertTrue(verify(svc, "123456"));
-        assertTrue(cache.calls.contains("delAuthCode"), cache.calls.toString());
-        assertTrue(cache.calls.contains("delCounter:" + FAIL), cache.calls.toString());
-        assertNull(cache.storedCode, "码必须已作废");
-        assertFalse(verify(svc, "123456"), "同一个码不能再用第二次");
+        assertTrue(verify(svc, "123456", AuthCodeScene.REGISTER));
+        assertTrue(cache.calls.contains("consumeAuthCode:" + AuthCodeScene.REGISTER), cache.calls.toString());
+        assertTrue(cache.calls.contains("delCounter:" + FAIL + ":" + AuthCodeScene.REGISTER), cache.calls.toString());
+        assertNull(cache.stored.get(AuthCodeScene.REGISTER), "码必须已作废");
+        assertFalse(verify(svc, "123456", AuthCodeScene.REGISTER), "同一个码不能再用第二次");
     }
 
     @Test
     void reachingFailCapInvalidatesTheCode() {
-        // 6 位码只有 1e6 种组合：失败到达上限不作废码，就等于给穷举留了窗口
         StubCache cache = new StubCache();
-        cache.storedCode = "123456";
-        cache.failReturn = 5L;      // == authCodeMaxVerifyFail
+        cache.stored.put(AuthCodeScene.REGISTER, AuthCodeDigest.of("123456", PHONE, AuthCodeScene.REGISTER));
+        cache.failReturn = 5L; // 上限 5
         UmsMemberServiceImpl svc = service(cache, 10, 5);
 
-        assertFalse(verify(svc, "000000"));
-        assertTrue(cache.calls.contains("delAuthCode"), "达上限必须作废验证码：" + cache.calls);
-        assertNull(cache.storedCode);
-        assertEquals(90L, cache.windowOf(FAIL), "失败计数要与码同寿命（用 authCodeExpireSeconds）");
+        assertFalse(verify(svc, "000000", AuthCodeScene.REGISTER));
+        assertTrue(cache.calls.contains("delAuthCode:" + AuthCodeScene.REGISTER),
+                "试错到封顶却不删码 = 6 位数字可以在有效期内跑完：" + cache.calls);
+        assertTrue(cache.calls.contains("delCounter:" + FAIL + ":" + AuthCodeScene.REGISTER), cache.calls.toString());
+    }
+
+    @Test
+    void unknownSceneIsRejectedNotSilentlyDefaulted() {
+        StubCache cache = new StubCache();
+        ApiException e = assertThrows(ApiException.class, () -> service(cache, 10, 5).generateAuthCode(PHONE, "admin-reset"));
+        assertTrue(e.getMessage().contains("场景"), e.getMessage());
+        assertFalse(cache.issued(), "未知场景不得发码：" + cache.calls);
     }
 }

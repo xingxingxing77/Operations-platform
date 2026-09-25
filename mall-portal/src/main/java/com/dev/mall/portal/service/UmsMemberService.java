@@ -26,9 +26,12 @@ public interface UmsMemberService {
     void register(String username, String password, String telephone, String authCode);
 
     /**
-     * 生成验证码
+     * 生成验证码（批29 第二步起带场景）。
+     *
+     * @param scene {@code register} | {@code pwd-reset}；null/空按 {@code register}（H5 现在不传，必须照旧能跑）
+     * @return 明文码<b>只给本地回显/日志通道用</b>，Redis 里存的是摘要
      */
-    String generateAuthCode(String telephone);
+    String generateAuthCode(String telephone, String scene);
 
     /**
      * 已登录改密（批29 甲组 C-1）。被改账号**只从会话取**，入参里没有手机号可自报。

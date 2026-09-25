@@ -75,7 +75,7 @@
 
 ✅ **本节判据已跑过黑盒**（分两次）：验证码三档限频与作废语义 = 2026-09-21 21:5x 首验 + **2026-09-22 16:1x 重取**（读数：间隔键 `3`/TTL `60`、当日第 11 次被拒、错 1~4 次码键仍在而第 5 次码键+计数键同时消失、伪造 `X-Forwarded-For` 不换桶）；分页/批量入参上下界 = 同轮 `T-29`/`T-30` 四条全中。取证 `logs/2026-09-22-Q10找回密码防刷收口-判据重取与XFF实验.md` §2 与 `logs/2026-09-21-统一步验-环境与B4.md` §4。
 
-### 5.1 `GET /sso/getAuthCode?telephone=`（免登录）
+### 5.1 `GET /sso/getAuthCode?telephone=[&scene=]`（免登录）
 
 | 情形 | 返回（HTTP 200 + body） |
 |---|---|
@@ -85,14 +85,14 @@
 | 正常 | `code:200`；是否回显验证码仍由 `mall.member.auth-code-echo` 决定（默认 false，**dev 才 true**） |
 
 - 阈值键：`mall.member.auth-code-send-interval-seconds`(60) / `auth-code-daily-limit`(10) / `auth-code-max-verify-fail`(5)，都有 `@Value` 默认值 ⇒ 不配也跑。
-- Redis 键形态：`mall-dev:ums:authCode:{sendInterval|sendDaily|verifyFail}:<telephone>`（与验证码本体 `mall-dev:ums:authCode:<telephone>` 同前缀不同段）。
+- Redis 键形态（🔴 批29 第二步起**一律带 scene 段**）：验证码本体 `mall-dev:ums:authCode:<scene>:<telephone>`，计数器 `mall-dev:ums:authCode:{sendInterval|sendDaily|verifyFail}:<scene>:<telephone>`。`scene ∈ {register, pwd-reset}`，🔴 **不传 = `register`**（H5 现在就是这么打的，做成必填会当场打死注册流程）。两个场景的码与配额**物理分开**：否则「申请注册」拿到的码可以喂给改密（混淆代理），且注册侧试错会烧掉改密侧配额。
 - ⚠️ **「当日」是滚动 24 小时（从第一次发送起算），不是自然日** —— 前端文案若要写「今日」需对齐这个语义。
 
 ### 5.2 `POST /sso/register` 的验证码语义变了（同段原本的 `POST /sso/updatePassword` 已于批29 D-1 删除）
 
 > 🔴 **09-25 批29 D-1**：`/sso/updatePassword` 已从路由上删除、**不留兼容层**（删前现证 H5 仓 `grep -rn updatePassword mall-app-web/src` → 0 命中、PC 仓只在引导态文案里提到它）。它不合格有三条：入参是客户端自报 `telephone`、验证码没有投递通道却被当成唯一的门、改完不踢会话。已登录改密走 §5.5；本节下面那两条语义**现在只随 `register` 路径生效**（`verifyAuthCode` 仍被 `register` 调）。
 
-1. **一次性消费**：校验通过后立即删除该手机号的验证码 ⇒ 同一个码不能用第二次（改前可在 90s 有效期内反复用）。
+1. **一次性消费**：比较与删除在 **Redis 侧一次做完**（Lua `GET==ARGV → DEL`），同一个码不能用第二次。🔴 不是「先 GET 再 DEL」—— 那种写法在并发下能让两个请求都读到同一个码、都判通过。⚠️ 存储自批29 第二步起是 `SHA-256(code\ntelephone\nscene)` **摘要而不是明文码**（`util/AuthCodeDigest`）：任何能读 Redis 的位置（日志采集、监控、被入侵的从库）都不该拿到可用的码。⇒ 部署那一刻 Redis 里旧的明文键不再被读，等于在途码全部作废（dev 无影响，上线需知会）。
 2. **失败计数作废**：同一手机号累计错 5 次（窗口 = 验证码 TTL 90s）后该码作废，必须重新取码 ⇒ 前端「重试提交」的循环次数被封顶。
 3. 成功/失败的响应形态不变（仍 `code:500` + `验证码错误`），**没有新增 429/403 分支** ⇒ 前端不需要改，但把「验证码错误」当可无限重试的实现应改成「N 次后引导用户重新获取」。
 
@@ -133,6 +133,12 @@
 ### 5.7 登录失败文案合一（批30 N-9 · 反枚举）
 
 `找不到该用户！` 与 `密码不正确！` 合并为同一句 **`用户名或密码错误`**（改前这条口是用户名枚举器）。内部日志仍分得清（`reason=no_such_user|bad_password`，不牺牲可观测性）。🔴 `该账号已被禁用！` **保留**：状态门排在密码校验之后，只有拿对凭据的人才看到它 ⇒ 不新增存在性泄露。
+
+### 5.8 改密/找回时的在途凭据作废（批29 第二步补的 J6 那半格）
+
+`POST /sso/password/update` 成功路径上除了清会话，还会 `delAuthCodeAllScenes(phone)` ⇒ 攻击者即使骗发过一次验证码，**上一轮拿到的码在这次改密之后也不再能用**。⛔ 这一步不能省：只踢会话不清凭据 = 换密码却留着旧钥匙。
+
+⚠️ **未做且不能现在做**：`plan/06` §9 的「IP 第二桶」（同来源对不同手机号轮着申请）—— 网关匿名流量共用一个源 IP 且 `trusted-proxies` 从未配置（`docs/api/search.md:94-102` 现证同一根因），按明文 IP 加桶会把 NAT 后的真实用户整批挡死 ⇒ 排在 `trusted-proxies` 之后，属移交件。
 
 ## 6. C 端「申请售后」入口（`POST /returnApply/create`）—— 批23 接线后的真实契约
 
