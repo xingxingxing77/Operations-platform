@@ -16,6 +16,7 @@ import com.dev.mall.portal.service.OmsPortalOrderReturnApplyService;
 import com.dev.mall.portal.service.UmsMemberService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import com.dev.mall.portal.util.MemberMediaKeys;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.CollectionUtils;
 
@@ -84,6 +85,8 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
         realApply.setReturnPhone(returnApply.getReturnPhone());
         realApply.setReason(returnApply.getReason());
         realApply.setDescription(returnApply.getDescription());
+        // 🔴 批29 乙组 Q1-c：凭证图必须是本账号从 /member/file/upload 传出来的 key（改前这串原样入库 ⇒ 传什么都收）
+        MemberMediaKeys.assertOwnedCsv(returnApply.getProofPics(), member.getId());
         realApply.setProofPics(returnApply.getProofPics());
         realApply.setStatus(0);
         realApply.setCreateTime(new Date());

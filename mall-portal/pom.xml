@@ -85,6 +85,21 @@
             <artifactId>spring-boot-admin-starter-client</artifactId>
         </dependency>
 
+        <!-- 批29 乙组 Q1-a：C 端会员态上传口（评价带图 / 退货凭证）。
+             版本由根 pom 的 dependencyManagement 管（minio 8.6.0，根 pom:54,232-234），与 mall-admin 同一份声明方式。
+             🔴 守卫不新造一套：文件头魔数与服务端命名照搬 admin 的 T-36 形状（见 portal/util/MemberMediaKeys 的注释） -->
+        <dependency>
+            <groupId>io.minio</groupId>
+            <artifactId>minio</artifactId>
+        </dependency>
+
+        <!-- 批29 乙组：C 端会员态上传口（评价带图 / 退货凭证）。版本由根 pom 的 minio.version=8.6.0 管，
+             与 mall-admin/pom.xml:41-42 同一份声明 —— 全仓此前唯一的上传实现在 admin 的 MinioController -->
+        <dependency>
+            <groupId>io.minio</groupId>
+            <artifactId>minio</artifactId>
+        </dependency>
+
         <!-- 阶段六集成测试（队列 Q5）。版本由 spring-boot-dependencies 统一管理（testcontainers 1.21.4）；
              镜像一律用本地已有的标准短名 mysql:8.0 / redis:7 / rabbitmq:3.9.11-management，
              本机 Docker Hub 直连不通，写成本地没有的 tag 会当场触发拉取并失败 -->

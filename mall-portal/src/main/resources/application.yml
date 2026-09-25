@@ -14,6 +14,10 @@ spring:
   mvc:
     pathmatch:
       matching-strategy: ant_path_matcher
+  servlet:
+    multipart:
+      max-file-size: 10MB #🔴 批29 乙组新增：portal 改前完全没有 multipart 上限（契约 Q1-b 点名的缺口），不配就吃 Spring 默认 1MB，图片上传当场 500
+      max-request-size: 12MB #整请求上限，留出 multipart 边界与字段本身的余量
   datasource:
     url: jdbc:mysql://localhost:3307/mall?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai&useSSL=false
     username: root
@@ -181,3 +185,10 @@ mall:
     trust-forwarded-for: false #🔴 打开前必须先给网关配 spring.cloud.gateway.trusted-proxies，否则日志里的 ip 由客户端自填（D27 同一条教训）
     max-value-chars: 2000 #单个字符串值入日志前的截断长度，防搜索结果页这类大响应撑爆文件
     sensitive-keys: '' #追加的精确敏感键名（逗号分隔），默认表见 WebLogSanitizer.DEFAULT_EXACT_KEYS
+minio:
+  # 🔴 批29 乙组 Q1-a：portal 改前零上传件（pom 没引 minio、yml 没这段），所以这三件（依赖 + 配置块 + Controller）是全新落，不是"复用现成 bean"。
+  #    值与 mall-admin/src/main/resources/application.yml:71-75 逐字一致（同一台本机 dev MinIO，runbook 已登记）；prod 由 Nacos 覆盖，别把真凭据写进这里。
+  endpoint: http://localhost:9000
+  bucketName: mall
+  accessKey: minioadmin
+  secretKey: minioadmin

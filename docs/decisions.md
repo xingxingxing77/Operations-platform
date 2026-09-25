@@ -745,3 +745,38 @@ token 是 2^256 ⇒ 试错封顶从"安全主力"降级成"防骚扰"，两条�
 判据 `ipChangeDoesNotBlockConfirm` 钉的就是"不拒"这个方向 —— 别看到"IP 变了还能改"就当成缺陷去加硬绑（那会挡死 NAT/网关后的真实用户）。
 
 **证据**：`logs/2026-09-25-批29第三步-短信通道与自助找回端点.md`。门禁 120→**136**；`PasswordResetFlowIT` **6/6**、`AuthCodeSceneIT` 回归 **5/5**；变异 **E**（未注册分支回"该账号不存在"）⇒ J3 与门禁 `unknownPhoneIssuesNothing` 红、**F**（Lua 摘掉 `DEL`）⇒ J5 红，读数与还原见日志。⚪ 未实测：真短信投递（通道未验）、经网关端到端（未加白名单）。
+
+---
+
+## D56(C 端上传口) 批29 乙组：上传口<b>只回对象 key</b>，真闸门放在<b>入库那一刻</b>，`T-36` 的守卫是<b>复制</b>而不是下沉
+
+**选了什么**：portal 新增 `POST /member/file/upload`（pom + `minio:` 配置块 + multipart 上限 + Controller，三件全新落——改前 portal 连 `multipart` 段都没有，全仓唯一上传实现在后台登录态后面）。
+对象名 `member/<会话 memberId>/yyyyMMdd/<UUID>.<魔数扩展名>`；回显 `{"key": …}`；
+评价 `pics[]` 与退货 `proofPics` 在 **`insert` 之前**逐元素按同一个式子校验归属。
+
+**为什么"回 key"而不是"回 URL"**：`MinioController` 那份回的是 `endpoint/bucket/object` 拼出的绝对地址，host 指本机
+（`docs/operations/runbook.md:217,232` 早已定性"只有上传那台机器能看图"）。这个串一旦被前端塞进 `pms_comment.pics`/`oms_order_return_apply.proof_pics`
+（`varchar(1000)`）就**永久留在库里**，而洗库属 DDL 级禁令 ⇒ 只要接口还回 URL，就一定会有人把它存下去。
+用户 09-25 拍的「库里只存 key、前端拼 base」是把决定权收到展示层，接口不给第二个选项。
+
+**为什么闸门放在入库而不是上传**：上传口再怎么严（魔数、命名、大小），评价/退货的入参都是**客户端自己拼的字符串列表**——
+改前 `String.join(",", pics)` 原样入库，等于任何人都能往商详页塞任意外链图/钓鱼链接。
+所以「只收图片」这件事必须由**读方拿到的那串是不是本账号刚上传出来的 key**来保证；上传口回什么反而不重要。
+🔴 这条不补，上传口就是白开（契约 Q1-c 原话）。
+
+**为什么复制而不是下沉到 `mall-common`**：`AGENTS.md` §5 要求改 `mall-common` 必须排在**下游 JVM 全停**之后（Windows 换 jar 会让在跑的进程懒加载 `ClassNotFoundException`），
+而 dev 机上 `:8085`(portal)/`:8201`(admin) 常年挂着别的会话的进程，不停别人的东西是 §2 的硬禁令。
+⇒ 两处副本（`mall-admin/.../MinioController.java:106-140` 与 `mall-portal/.../util/MemberMediaKeys.java`），
+各自注明对方存在；将来谁要合并，先排一个下游 JVM 全停的窗口。**代价照实认**：改一档魔数要记得改两处。
+
+**一条被现证推翻的前置结论**（登记，不改原文）：契约 `04` Q1-e「后台看不见退货凭证——`grep proofPics mall-admin/src/main/java` 零命中」**不成立**。
+零命中是真的，但 `OmsOrderReturnApplyResult extends OmsOrderReturnApply`（`mall-mbg` 实体本身带 `proofPics`），
+详情 SQL 是 `SELECT ra.*`（`mall-admin/src/main/resources/dao/OmsOrderReturnApplyDao.xml:56-66`）且
+`OmsOrderReturnApplyMapper.xml:26` 的 `BaseResultMap` 里有 `<result column="proof_pics" property="proofPics"/>`
+⇒ **详情接口本来就回得出来**，`grep` 字段名这种"没搜到就是没有"的判法在继承 + `SELECT *` 的形状下必然假报。
+真正缺的是 `getList` 那条列表 SQL 只选 8 列（不含 `proof_pics`）——但审核看凭证是在详情页，不为列表补。
+⚪ 结论：Q1-e 这条**不写码**，只把判法记进教训（要判"读不读得到"，看 resultMap 与 SQL 选择列，不看字段名搜索）。
+
+**证据**：`logs/2026-09-25-批29乙组-C端上传口与图片key白名单.md`。门禁 136→**147**；`MemberFileUploadIT` **3/3**（真 MinIO，statObject 回读字节数一致，对象用完逐枚删除、清理失败 0 次）；
+变异 **G**（摘掉两处入库守卫）⇒ 3 红 3 绿（红的是"外链该拒"与"别人的 key 该拒"，绿的是两条阳性对照——这才是有效变异）。
+🟡 未跑：三模块 IT 合跑（23:50~23:59 `SeckillConcurrencyIT.windowGate` 禁令 + 本机可用内存只剩 2.07 GiB）⇒ IT 现证基线仍 **115**，「115+3=118」是推算不是读数。

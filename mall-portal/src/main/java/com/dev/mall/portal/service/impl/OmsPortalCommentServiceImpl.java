@@ -11,6 +11,7 @@ import com.dev.mall.portal.domain.CommentCreateParam;
 import com.dev.mall.portal.domain.CommentOrderItem;
 import com.dev.mall.portal.service.OmsPortalCommentService;
 import com.dev.mall.portal.service.UmsMemberService;
+import com.dev.mall.portal.util.MemberMediaKeys;
 import com.github.pagehelper.PageHelper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
@@ -55,6 +56,9 @@ public class OmsPortalCommentServiceImpl implements OmsPortalCommentService {
         comment.setStar(param.getStar());
         comment.setContent(param.getContent());
         if (param.getPics() != null && !param.getPics().isEmpty()) {
+            // 🔴 批29 乙组 Q1-c（不补这道，上传口等于白开）：改前这里就是 String.join 原样入库，
+            // 元素塞什么存什么 ⇒ 商详页能被塞进任意外链图/钓鱼链接。现在只收本账号上传出来的对象 key。
+            MemberMediaKeys.assertOwnedKeys(param.getPics(), member.getId());
             comment.setPics(String.join(",", param.getPics()));
         }
         comment.setMemberIp(currentIp());

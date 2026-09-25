@@ -196,3 +196,27 @@
 ✅ **前端入口的状态门（09-24 批26 已与后端对齐；本批复跑真点已验）**：批23 实测到的缺口 —— H5「申请售后」只在 `order.status === 3` 渲染（`orderDetail.vue:112-124` 的 `v-if`），而**后端 `create()` 允许 1/2/3** ⇒ `status=1`（已支付未发货）在 H5 上**没有入口** —— 已按用户 09-24 14:1x 第③条裁决「按推荐＝与后端对齐」放开：`orderDetail.vue` 新增 `v-if="order.status === 1"` 那组，**只放「申请售后」**（复用同一个 `openReturnForm`，不给「取消订单」——货没发要退也得走售后那条有归属校验/去重/服务端覆盖的路；另仓提交 `307b472`）。**真点一手读数（09-24 23:3x，orderId=89 status=1，member 12 的现成待发货单，未改订单任何列）**：页面渲染「申请售后」→ 点击打开同一个 `.return-form`（退货原因/问题描述/退货人姓名/退货人电话 4 字段 + 商品项默认选中）→ 提交实发 `POST http://localhost:8201/mall-portal/returnApply/create`，体**恰 8 键、与 status=3 那条逐键一致**（无金额/快照/状态）→ 库内新增 `id=33 status=0 return_amount=2999.00 product_count=1 member_username=b1probea`（金额与服务端取值仍是服务端算的）→ 跑完删行、回读 `count(*)` 22→23→22 复原。**阴性对照**：同页打开 `status=4` 的订单 93（reload 后）⇒ `.footer` 整块不渲染、无该按钮 ⇒ 断言不恒真。
 
 ⚪ 读数取证：`logs/2026-09-24-批23-判据4端到端与H5真点.md`；可复跑工装 `.qoder-tmp/b23-e2e.py`（16 条断言，rc 0 = PASS）。
+
+### 5.11 C 端图片上传口 `POST /member/file/upload`（批29 乙组 Q1-a~Q1-d）
+
+会员态、`multipart/form-data`、字段名固定 `file`。**返回体只含对象 key**：
+
+```json
+{"code":200,"message":"操作成功","data":{"key":"member/997601/20260925/cffec60b….png"}}
+```
+
+| 情形 | 返回（HTTP 都是 200，读 body 的 `code`） |
+|---|---|
+| 未登录/token 失效 | `code:401`（portal 无拦截器，由 `getCurrentMember()` 抛未登录；经网关时 `/member/**` 本来就不在免登录名单 ⇒ **零新增放行**） |
+| 空文件 | `code:404`（`validateFailed`）+ `文件为空` |
+| 魔数不是 png/jpg/gif/bmp/webp | `code:404` + `只允许上传图片（jpg/png/gif/bmp/webp）` |
+| 文件头读不出来 | `code:404` + `文件无法解析` |
+| MinIO 写失败 | `code:500` + `图片上传失败，请稍后重试`（不透传 MinIO 异常文本，里面带 endpoint 与桶名） |
+
+- 🔴 **为什么不回 URL**：后台那份 `MinioUploadDto` 回的是 `endpoint/bucket/object` 拼出来的绝对地址，host 指向本机 ⇒ 一旦被前端原样塞进 `pics`/`proofPics`，毒 host 就永久写进 `varchar(1000)`，换环境打不开且清不掉（洗库属 DDL 级禁令）。用户 09-25 拍的形态是 **库里只存 key、展示端拼 base**（前端仓 `04` Q1-f 待接线）。
+- 🔴 **入库侧的白名单才是真闸门**（Q1-c）：`POST /comment/create` 的 `pics[]` 与 `POST /returnApply/create` 的 `proofPics` 在写库前逐元素校验必须形如
+  `member/<当前会话 memberId>/yyyyMMdd/<32位十六进制>.<五档扩展名>` —— 任意外链、绝对路径、`..`、大写扩展名、带查询串、**别人的 key** 一律整批拒
+  （`code:500` + `图片地址不合法：只允许引用本账号上传的图片`；被拒时 `insert` 一次都不发生）。改前这两处是 `String.join(",", pics)` / 直接透传，**塞什么存什么**。
+- ⚠️ 大小闸门只有 Spring 的 `spring.servlet.multipart.max-file-size: 10MB`（portal 改前**没有这段配置** ⇒ 默认 1MB 且无人知道）+ `max-request-size: 12MB`；MinIO 这半边代码里没有额外字节数校验（契约 Q1-b 原话）。
+- ⚪ portal 不建桶、不动桶策略（那是 `mall-admin/.../MinioController.java:66-78` 的既有行为，且现网策略是手工活）。
+- 判据落点：`MemberMediaKeysTest`(5) 纯规则、`MemberMediaGuardWiringTest`(6) 证明守卫接在 insert 之前、`MemberFileUploadIT`(3) 真 MinIO 落盘与回显形状。
