@@ -70,6 +70,7 @@ aliyun:
       prefix: mall/images/ # 上传文件夹路径前缀
 minio:
   endpoint: http://localhost:9000 #MinIO服务所在地址
+  public-endpoint: #🔴 批30 N-10：只改「回显给前端的 host」，上传/删除仍走上面那个内网 endpoint。留空=沿用 endpoint（dev 行为不变）；prod 填对外可达的媒体域名，别把 localhost 写进新上传的回显
   bucketName: mall #存储桶名称
   accessKey: minioadmin #访问的key
   secretKey: minioadmin #访问的秘钥

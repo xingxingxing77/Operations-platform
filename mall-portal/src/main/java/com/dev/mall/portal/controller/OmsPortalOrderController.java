@@ -39,9 +39,22 @@ public class OmsPortalOrderController {
     @Operation(summary = "根据购物车信息生成订单")
     @RequestMapping(value = "/generateOrder", method = RequestMethod.POST)
     @ResponseBody
-    public CommonResult generateOrder(@RequestBody OrderParam orderParam) {
-        Map<String, Object> result = portalOrderService.generateOrder(orderParam);
+    public CommonResult generateOrder(@RequestBody OrderParam orderParam,
+                                      @RequestHeader(value = "X-Mall-Order-Idem", required = false) String idempotencyKey) {
+        // 批30 N-7：请求头可空。没带 = 与改前行为逐字一致（H5 现在就不带），带 = 同人同键 120s 内只成一单
+        Map<String, Object> result = portalOrderService.generateOrder(orderParam, idempotencyKey);
         return CommonResult.success(result, "下单成功");
+    }
+
+    /**
+     * 批30 N-6：结算试算。🔴 这是<b>新开端点</b>，没去改 {@code generateConfirmOrder} 的既有形状（H5 在打它），
+     * 也没把金额算法在两处各写一遍——两个端点共用 {@code calcAmountOf} 那一段。
+     */
+    @Operation(summary = "结算试算（含优惠券与积分抵扣后的应付）")
+    @RequestMapping(value = "/calcAmount", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<com.dev.mall.portal.domain.OrderAmountVo> calcAmount(@RequestBody OrderParam orderParam) {
+        return CommonResult.success(portalOrderService.calcAmount(orderParam));
     }
 
     @Operation(summary = "取消单个超时订单")

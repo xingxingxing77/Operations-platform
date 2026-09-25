@@ -19,10 +19,21 @@ public interface OmsPortalOrderService {
     ConfirmOrderResult generateConfirmOrder(List<Long> cartIds);
 
     /**
-     * 根据提交信息生成订单
+     * 根据提交信息生成订单。
+     *
+     * @param idempotencyKey 请求头 {@code X-Mall-Order-Idem} 的原值；{@code null}/空白 = 不启用幂等
+     *                       （H5 现在就不带，行为与改前逐字一致）。带键时同一个人 + 同一个键 120 s 内
+     *                       只生成一单，重复请求返回 {@code {orderId: 首单id, duplicated: true}}。
      */
     @Transactional
-    Map<String, Object> generateOrder(OrderParam orderParam);
+    Map<String, Object> generateOrder(OrderParam orderParam, String idempotencyKey);
+
+    /**
+     * 结算试算（批30 N-6）：吃 {@code couponId}/{@code useIntegration}，返回<b>含券与积分抵扣</b>的应付。
+     * 🔴 与下单共用同一段计算 ⇒ 这里的 payAmount 与下单后 {@code oms_order.pay_amount} 逐分相等。
+     * ⚪ 只读库、不锁库存、不生成订单；但库存守卫共用 ⇒ 库存不足时试算也给同一条失败（不留两套口径）。
+     */
+    com.dev.mall.portal.domain.OrderAmountVo calcAmount(OrderParam orderParam);
 
     /**
      * 支付成功后的回调

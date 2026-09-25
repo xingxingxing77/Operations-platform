@@ -71,6 +71,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     @Autowired
     private PaymentIdempotentGuard paymentIdempotentGuard;
     @Autowired
+    private OrderSubmitIdempotentGuard submitIdempotentGuard;
+    @Autowired
     private OmsOrderSettingMapper orderSettingMapper;
     @Autowired
     private OmsOrderItemMapper orderItemMapper;
@@ -103,15 +105,128 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
 
     @Override
     @Transactional
-    public Map<String, Object> generateOrder(OrderParam orderParam) {
-        List<OmsOrderItem> orderItemList = new ArrayList<>();
+    public Map<String, Object> generateOrder(OrderParam orderParam, String idempotencyKey) {
         //校验收货地址
         if(orderParam.getMemberReceiveAddressId()==null){
             Asserts.fail("请选择收货地址！");
         }
         //获取购物车及优惠信息
         UmsMember currentMember = memberService.getCurrentMember();
+        // 🔴 批30 N-7：下单幂等门。刻意排在<b>任何写之前</b>（锁库存、券状态变更、扣积分都在后面），
+        // 重复请求拿回首单 id 直接返回；没带请求头时 claim 返回 null ⇒ 行为与改前一致（H5 现在就不带）。
+        OrderSubmitIdempotentGuard.Claim claim = submitIdempotentGuard.tryClaim(idempotencyKey, currentMember.getId());
+        if (claim != null) {
+            if (claim.inFlight()) {
+                Asserts.fail("订单正在处理中，请勿重复提交");
+            }
+            if (claim.duplicate()) {
+                Map<String, Object> duplicated = new HashMap<>();
+                duplicated.put("orderId", claim.existingOrderId());
+                duplicated.put("duplicated", Boolean.TRUE);
+                return duplicated;
+            }
+        }
         List<CartPromotionItem> cartPromotionItemList = cartItemService.listPromotion(currentMember.getId(), orderParam.getCartIds());
+        // 🔴 批30 N-6：摊派与金额全部走共用段（试算口 calcAmount 调的是同一个方法）
+        ComputedOrder computed = calcAmountOf(cartPromotionItemList, orderParam, currentMember);
+        List<OmsOrderItem> orderItemList = computed.orderItemList();
+        OmsOrder order = computed.order();
+        //进行库存锁定
+        lockStock(cartPromotionItemList);
+        //转化为订单信息并插入数据库
+        order.setMemberId(currentMember.getId());
+        order.setCreateTime(new Date());
+        order.setMemberUsername(currentMember.getUsername());
+        // 批30 N-5：买家留言落库（列早就在 oms_order.note，改前这段赋值不存在）
+        String note = orderParam.getNote();
+        if (note != null) {
+            String trimmed = note.trim();
+            if (trimmed.length() > 500) {
+                Asserts.fail("给商家留言不能超过 500 字");
+            }
+            order.setNote(trimmed.isEmpty() ? null : trimmed);
+        }
+        //支付方式：0->未支付；1->支付宝；2->微信
+        order.setPayType(orderParam.getPayType());
+        //订单来源：0->PC订单；1->app订单
+        order.setSourceType(1);
+        //订单状态：0->待付款；1->待发货；2->已发货；3->已完成；4->已关闭；5->无效订单
+        order.setStatus(0);
+        //订单类型：0->正常订单；1->秒杀订单
+        order.setOrderType(0);
+        //收货人信息：姓名、电话、邮编、地址
+        UmsMemberReceiveAddress address = memberReceiveAddressService.getItem(orderParam.getMemberReceiveAddressId());
+        order.setReceiverName(address.getName());
+        order.setReceiverPhone(address.getPhoneNumber());
+        order.setReceiverPostCode(address.getPostCode());
+        order.setReceiverProvince(address.getProvince());
+        order.setReceiverCity(address.getCity());
+        order.setReceiverRegion(address.getRegion());
+        order.setReceiverDetailAddress(address.getDetailAddress());
+        //0->未确认；1->已确认
+        order.setConfirmStatus(0);
+        order.setDeleteStatus(0);
+        //计算赠送积分
+        order.setIntegration(calcGifIntegration(orderItemList));
+        //计算赠送成长值
+        order.setGrowth(calcGiftGrowth(orderItemList));
+        //生成订单号
+        order.setOrderSn(generateOrderSn(order));
+        //设置自动收货天数
+        List<OmsOrderSetting> orderSettings = orderSettingMapper.selectByExample(new OmsOrderSettingExample());
+        if(CollUtil.isNotEmpty(orderSettings)){
+            order.setAutoConfirmDay(orderSettings.get(0).getConfirmOvertime());
+        }
+        // TODO: 2018/9/3 bill_*,delivery_*
+        //插入order表和order_item表
+        orderMapper.insert(order);
+        // 🔴 幂等键与首单 id 绑定：后续同键请求据此"回首单"，而不是再生成一单
+        submitIdempotentGuard.rememberOrderId(idempotencyKey, currentMember.getId(), order.getId());
+        for (OmsOrderItem orderItem : orderItemList) {
+            orderItem.setOrderId(order.getId());
+            orderItem.setOrderSn(order.getOrderSn());
+        }
+        orderItemDao.insertList(orderItemList);
+        //如使用优惠券更新优惠券使用状态
+        if (orderParam.getCouponId() != null) {
+            updateCouponStatus(orderParam.getCouponId(), currentMember.getId(), 1);
+        }
+        //如使用积分需要扣除积分
+        if (orderParam.getUseIntegration() != null) {
+            order.setUseIntegration(orderParam.getUseIntegration());
+            if(currentMember.getIntegration()==null){
+                currentMember.setIntegration(0);
+            }
+            memberService.updateIntegration(currentMember.getId(), currentMember.getIntegration() - orderParam.getUseIntegration());
+        }
+        //删除购物车中的下单商品
+        deleteCartItemList(cartPromotionItemList, currentMember);
+        //超时取消消息必须在事务提交后投递：本方法在事务内，若在提交前发送，回滚后会留下一条指向不存在订单的取消消息
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                sendDelayMessageCancelOrder(order.getId());
+            }
+        });
+        Map<String, Object> result = new HashMap<>();
+        result.put("order", order);
+        result.put("orderItemList", orderItemList);
+        return result;
+    }
+    /**
+     * 下单与试算<b>共用的同一段计算</b>（批30 N-6）：购物车 → orderItem → 券分摊 → 积分分摊 → 实付 → 金额装配。
+     *
+     * <p>🔴 为什么要抽出来：改前这段算术只存在于 {@code generateOrder} 里，而结算页读的
+     * {@code generateConfirmOrder} 走的是另一套（{@code payAmount = total − promotion}，<b>不减券不减积分</b>）
+     * ⇒ 「结算页显示的应付不是最终应付」是结构问题不是笔误，两处各写一遍一定漂（契约 G-11/P-19 同一条根因）。
+     * 抽成一段之后，「试算的 payAmount 与下单后 oms_order.pay_amount 逐分相等」是<b>结构保证</b>。
+     *
+     * <p>⚪ 只读库（券详情、积分规则），不写库；库存守卫也共用 ⇒ 不会出现"试算通过、下单报库存不足"的两套口径。
+     */
+    private ComputedOrder calcAmountOf(List<CartPromotionItem> cartPromotionItemList,
+                                       OrderParam orderParam,
+                                       UmsMember currentMember) {
+        List<OmsOrderItem> orderItemList = new ArrayList<>();
         for (CartPromotionItem cartPromotionItem : cartPromotionItemList) {
             //生成下单商品信息
             OmsOrderItem orderItem = new OmsOrderItem();
@@ -173,8 +288,6 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         }
         //计算order_item的实付金额
         handleRealAmount(orderItemList);
-        //进行库存锁定
-        lockStock(cartPromotionItemList);
         //根据商品合计、运费、活动优惠、优惠券、积分计算应付金额
         OmsOrder order = new OmsOrder();
         order.setDiscountAmount(new BigDecimal(0));
@@ -196,84 +309,29 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             order.setIntegrationAmount(calcIntegrationAmount(orderItemList));
         }
         order.setPayAmount(calcPayAmount(order));
-        //转化为订单信息并插入数据库
-        order.setMemberId(currentMember.getId());
-        order.setCreateTime(new Date());
-        order.setMemberUsername(currentMember.getUsername());
-        // 批30 N-5：买家留言落库（列早就在 oms_order.note，改前这段赋值不存在）
-        String note = orderParam.getNote();
-        if (note != null) {
-            String trimmed = note.trim();
-            if (trimmed.length() > 500) {
-                Asserts.fail("给商家留言不能超过 500 字");
-            }
-            order.setNote(trimmed.isEmpty() ? null : trimmed);
-        }
-        //支付方式：0->未支付；1->支付宝；2->微信
-        order.setPayType(orderParam.getPayType());
-        //订单来源：0->PC订单；1->app订单
-        order.setSourceType(1);
-        //订单状态：0->待付款；1->待发货；2->已发货；3->已完成；4->已关闭；5->无效订单
-        order.setStatus(0);
-        //订单类型：0->正常订单；1->秒杀订单
-        order.setOrderType(0);
-        //收货人信息：姓名、电话、邮编、地址
-        UmsMemberReceiveAddress address = memberReceiveAddressService.getItem(orderParam.getMemberReceiveAddressId());
-        order.setReceiverName(address.getName());
-        order.setReceiverPhone(address.getPhoneNumber());
-        order.setReceiverPostCode(address.getPostCode());
-        order.setReceiverProvince(address.getProvince());
-        order.setReceiverCity(address.getCity());
-        order.setReceiverRegion(address.getRegion());
-        order.setReceiverDetailAddress(address.getDetailAddress());
-        //0->未确认；1->已确认
-        order.setConfirmStatus(0);
-        order.setDeleteStatus(0);
-        //计算赠送积分
-        order.setIntegration(calcGifIntegration(orderItemList));
-        //计算赠送成长值
-        order.setGrowth(calcGiftGrowth(orderItemList));
-        //生成订单号
-        order.setOrderSn(generateOrderSn(order));
-        //设置自动收货天数
-        List<OmsOrderSetting> orderSettings = orderSettingMapper.selectByExample(new OmsOrderSettingExample());
-        if(CollUtil.isNotEmpty(orderSettings)){
-            order.setAutoConfirmDay(orderSettings.get(0).getConfirmOvertime());
-        }
-        // TODO: 2018/9/3 bill_*,delivery_*
-        //插入order表和order_item表
-        orderMapper.insert(order);
-        for (OmsOrderItem orderItem : orderItemList) {
-            orderItem.setOrderId(order.getId());
-            orderItem.setOrderSn(order.getOrderSn());
-        }
-        orderItemDao.insertList(orderItemList);
-        //如使用优惠券更新优惠券使用状态
-        if (orderParam.getCouponId() != null) {
-            updateCouponStatus(orderParam.getCouponId(), currentMember.getId(), 1);
-        }
-        //如使用积分需要扣除积分
-        if (orderParam.getUseIntegration() != null) {
-            order.setUseIntegration(orderParam.getUseIntegration());
-            if(currentMember.getIntegration()==null){
-                currentMember.setIntegration(0);
-            }
-            memberService.updateIntegration(currentMember.getId(), currentMember.getIntegration() - orderParam.getUseIntegration());
-        }
-        //删除购物车中的下单商品
-        deleteCartItemList(cartPromotionItemList, currentMember);
-        //超时取消消息必须在事务提交后投递：本方法在事务内，若在提交前发送，回滚后会留下一条指向不存在订单的取消消息
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                sendDelayMessageCancelOrder(order.getId());
-            }
-        });
-        Map<String, Object> result = new HashMap<>();
-        result.put("order", order);
-        result.put("orderItemList", orderItemList);
-        return result;
+        return new ComputedOrder(orderItemList, order);
     }
+
+    @Override
+    public com.dev.mall.portal.domain.OrderAmountVo calcAmount(OrderParam orderParam) {
+        // 批30 N-6：试算口。购物车 id 走 body 里的 cartIds（与 generateOrder 同源），身份只从会话取
+        UmsMember currentMember = memberService.getCurrentMember();
+        if (orderParam == null || orderParam.getCartIds() == null || orderParam.getCartIds().isEmpty()) {
+            Asserts.fail("请选择要结算的商品");
+        }
+        List<CartPromotionItem> cartPromotionItemList = cartItemService.listPromotion(currentMember.getId(), orderParam.getCartIds());
+        OmsOrder order = calcAmountOf(cartPromotionItemList, orderParam, currentMember).order();
+        com.dev.mall.portal.domain.OrderAmountVo vo = new com.dev.mall.portal.domain.OrderAmountVo();
+        vo.setTotalAmount(order.getTotalAmount());
+        vo.setFreightAmount(order.getFreightAmount());
+        vo.setPromotionAmount(order.getPromotionAmount());
+        vo.setCouponAmount(order.getCouponAmount());
+        vo.setIntegrationAmount(order.getIntegrationAmount());
+        vo.setIntegration(order.getIntegration());
+        vo.setPayAmount(order.getPayAmount());
+        return vo;
+    }
+
 
     @Override
     public void checkOrderOwner(Long orderId) {

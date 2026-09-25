@@ -232,3 +232,37 @@
 | N-5 | `OrderParam` 新增 `note` | 要 | `oms_order.note varchar(500)` 列本来就在，改前 `grep setNote` 在下单实现 0 命中 ⇒ 结算页"给商家留言"只能隐藏。现在 trim 后落库；>500 字符直接拒（`给商家留言不能超过 500 字`），不让 MySQL 1406 冒成一条 500 |
 
 🔴 五条的"挂哪一段"是设计的一部分：N-2 要匿名可读 ⇒ 挂 `/product/**`（已放行）；N-1/N-3/N-4 天然要登录 ⇒ 挂 `/member|/returnApply|/order/**`（不在白名单，靠会话归属守）⇒ **本批没有动过 `secure.ignore.urls` 一行**。
+
+## 8. 批30 P1：结算试算、下单幂等、媒体回显 host（09-26 01:2x）
+
+### 8.1 `POST /order/calcAmount`（会员态，N-6）
+
+请求体与 `generateOrder` 同源（`OrderParam`：`cartIds` + `couponId` + `useIntegration`；`memberReceiveAddressId` 可不填）。
+响应 `data` 是 `OrderAmountVo`：`totalAmount / freightAmount / promotionAmount / couponAmount / integrationAmount / integration / payAmount`。
+
+- 🔴 **它与下单共用同一段计算**（`OmsPortalOrderServiceImpl#calcAmountOf`：建订单项 → 券分摊 → 积分分摊 → 实付 → 金额装配）。
+  改前是两套：结算页读的 `generateConfirmOrder` 只算 `total − promotion`，券和积分**只在下单那一刻才算**
+  ⇒ "结算页显示的应付不是最终应付"是结构问题。现在 `payAmount` 与下单后 `oms_order.pay_amount` **逐分相等**（判据③，IT 现证）。
+- ⚪ 只读库：不锁库存、不生成订单、不改券状态。但**库存守卫共用** ⇒ 库存不足时试算和下单给同一条失败（`库存不足，无法下单`），不留两套口径。
+- ⚠️ 金额是未舍入的计算值（实测 `integrationAmount` 回 `2.00000` 而落库是 `2.00`）⇒ **比较金额要用数值，不要比字符串**。
+- 积分规则取自 `ums_integration_consume_setting` id=1（种子 `100/50/100/1` = 100 积分抵 1 元、单笔上限 50%、最小使用单位 100、可与券同用）。
+
+### 8.2 下单幂等 `X-Mall-Order-Idem`（N-7）
+
+| 情形 | 结果 |
+|---|---|
+| 不带请求头 | 行为与改前**逐字一致**（两次请求 = 两单）⇒ H5 现状不被打破 |
+| 带键、首次 | 正常下单；订单 id 写回该键（TTL `mall.order.idem-ttl-seconds`=120 s） |
+| 带键、重复（首单已完成） | `code:200` + `data = {"orderId": <首单 id>, "duplicated": true}` ⇒ **不再走购物车/库存/券任何一步** |
+| 带键、重复（首单还在处理中） | `code:500` + `订单正在处理中，请勿重复提交`（不编造订单号） |
+| 键不合形（非 8~64 位 `[A-Za-z0-9_-]`） | `code:500` + `幂等键不合法…`，且**校验排在任何写之前** ⇒ 零订单、零 Redis 键 |
+
+- 键形态：`mall-dev:order:idem:<memberId>:<客户端键>`。🔴 带 memberId 是必需的：否则两个人用同一个字符串当键，后者会拿到前者的订单 id。
+- ⛔ **不加数据库唯一索引**（那是 DDL，§2 禁令）。⇒ 这枚闸门是**尽力而为**：挡"用户连点/前端重发"，
+  不承诺两个进程真并发在同一毫秒各成一单的情况——要彻底堵只有唯一索引。这条与支付侧 `PaymentIdempotentGuard`（靠条件 UPDATE 影响行数）的区别写在类注释里。
+
+### 8.3 `minio.public-endpoint`（N-10，后台那份）
+
+`mall-admin` 的上传回显 host 现在由 `minio.public-endpoint` 控制；**留空 = 沿用 `minio.endpoint`**（dev 行为不变）。
+上传/删除本身仍走内网 `endpoint`。⚪ 历史数据里那 493 处 `localhost:9000` 属 `UPDATE` 业务数据（要授权），本批不动；
+新上传的回显从此受这个键控制。portal 那份（批29 乙组）本来就只回对象 key，不受影响。

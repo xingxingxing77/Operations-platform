@@ -1,0 +1,325 @@
+package com.dev.mall.portal.it;
+
+import cn.hutool.crypto.digest.BCrypt;
+import com.dev.mall.portal.service.OrderSubmitIdempotentGuard;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+
+/**
+ * 批30 P1 的两条硬判据（契约 {@code mall-agent-web/plan/pc/PC-01} N-6/N-7 + 母仓卡·批30 判据 ③④）：
+ * <b>试算与下单逐分相等</b>、<b>同键连点两次只生成一单，换键必须两单</b>。
+ *
+ * <p>🔴 为什么必须真下单：判据③断的是"两个端点算出来的钱一样"，判据④断的是"挡的是键不是手速"。
+ * 两者在 mock 层都恒真 —— 只有真走一遍 {@code /order/generateOrder} 并回读 {@code oms_order} 才算数。
+ *
+ * <p>🔴 夹具纪律（本仓 §2 的硬约束）：商品/ sku 用 {@code product 36 / sku 163}，
+ * 一是 {@code promotion_type = 0}（避开已知缺陷 G-13：单品促销路径要求 sku 有 promotion_price，否则 NPE），
+ * 二是<b>不是</b>被保护的两条一手证据行（{@code pms_sku_stock} id=98/102 的 {@code lock_stock=-24/-8}）——
+ * 下单会 {@code lockSkuStock} 真改库存，碰它们就等于毁证据。
+ */
+@Tag("integration")
+@ActiveProfiles("it")
+@SpringBootTest(properties = {
+        "mall.internal.token=it-b30p1-placeholder-not-a-secret",
+        "spring.cloud.nacos.config.enabled=false",
+        "spring.cloud.nacos.discovery.enabled=false",
+        "spring.cloud.sentinel.eager=false",
+        "spring.rabbitmq.listener.simple.auto-startup=false",
+        "management.tracing.enabled=false",
+        "seckill.preheat-scan-ms=3600000",
+        "seckill.cancel-sweep-ms=3600000",
+        "seckill.reconcile-scan-ms=3600000",
+})
+@AutoConfigureMockMvc
+class OrderCalcAndIdempotencyIT {
+
+    private static final String TEST_ONLY_JWT_SECRET = "it-b30p1-" + UUID.randomUUID();
+    private static final long MEMBER_ID = 997_801L;
+    private static final String USERNAME = "it_p1_user";
+    private static final String PASSWORD = "it-p1-" + Long.toHexString(System.nanoTime());
+    private static final long ADDRESS_ID = 997801L;
+    private static final long PRODUCT_ID = 36L;
+    private static final long SKU_ID = 163L;
+    /** 每条用例一枚新购物车行（下单会把用过的购物车行删掉） */
+    private final java.util.List<Long> cartIds = new java.util.ArrayList<>();
+    private final java.util.List<String> idemKeys = new java.util.ArrayList<>();
+    private int cartSeq = 997810;
+
+    @Autowired
+    private MockMvc mockMvc;
+    @Autowired
+    private org.springframework.data.redis.core.StringRedisTemplate redis;
+    @Value("${redis.database}")
+    private String redisDatabase;
+
+    @DynamicPropertySource
+    static void middleware(DynamicPropertyRegistry registry) {
+        PortalItMiddleware.start();
+        registry.add("spring.datasource.url", MallMysqlContainer::jdbcUrl);
+        registry.add("spring.datasource.username", MallMysqlContainer::username);
+        registry.add("spring.datasource.password", MallMysqlContainer::password);
+        registry.add("spring.data.redis.host", PortalItMiddleware::redisHost);
+        registry.add("spring.data.redis.port", () -> String.valueOf(PortalItMiddleware.redisPort()));
+        registry.add("spring.rabbitmq.host", PortalItMiddleware::rabbitHost);
+        registry.add("spring.rabbitmq.port", () -> String.valueOf(PortalItMiddleware.rabbitPort()));
+        registry.add("spring.rabbitmq.username", PortalItMiddleware::rabbitUsername);
+        registry.add("spring.rabbitmq.password", PortalItMiddleware::rabbitPassword);
+        registry.add("spring.rabbitmq.virtual-host", () -> "/");
+        registry.add("SA_TOKEN_JWT_SECRET", () -> TEST_ONLY_JWT_SECRET);
+    }
+
+    @BeforeEach
+    void fixtures() {
+        removeAll();
+        MallMysqlContainer.update(
+                "INSERT INTO ums_member (id, username, password, nickname, phone, status, member_level_id, growth, integration, create_time)"
+                        + " VALUES (" + MEMBER_ID + ", '" + USERNAME + "', '" + BCrypt.hashpw(PASSWORD, BCrypt.gensalt())
+                        + "', '" + USERNAME + "', '199000997801', 1, 1, 0, 1000, NOW())",
+                // 现证列清单（document/sql/mall.sql 的 ums_member_receive_address）：没有 create_time 这一列
+                "INSERT INTO ums_member_receive_address (id, member_id, name, phone_number, default_status, province,"
+                        + " city, region, detail_address, post_code)"
+                        + " VALUES (" + ADDRESS_ID + ", " + MEMBER_ID + ", 'IT 收件人', '199000997801', 1,"
+                        + " '北京', '北京市', '朝阳区', 'IT 路 1 号', '100000')");
+    }
+
+    @AfterEach
+    void cleanup() {
+        removeAll();
+        for (String key : idemKeys) {
+            redis.delete(redisDatabase + ":order:idem:" + MEMBER_ID + ":" + key);
+        }
+        idemKeys.clear();
+    }
+
+    private void removeAll() {
+        MallMysqlContainer.update(
+                "DELETE FROM oms_order_item WHERE order_id IN (SELECT id FROM oms_order WHERE member_id = " + MEMBER_ID + ")",
+                "DELETE FROM oms_order WHERE member_id = " + MEMBER_ID,
+                "DELETE FROM oms_cart_item WHERE member_id = " + MEMBER_ID,
+                "DELETE FROM ums_member_receive_address WHERE member_id = " + MEMBER_ID,
+                "DELETE FROM ums_member WHERE id = " + MEMBER_ID);
+        cartIds.clear();
+    }
+
+    /** 新购物车行（下单后会被删，所以每一步都要新的一枚） */
+    private long newCart() {
+        long id = cartSeq++;
+        cartIds.add(id);
+        // 购物车行的商品字段一律从库里 SELECT 出来，不手抄：手抄会漏列（本类第一版就是这么红的 ——
+        // oms_cart_item 没有 product_price 这一列，促销计算读的是 price + sku 那边）
+        MallMysqlContainer.update("INSERT INTO oms_cart_item (id, member_id, product_id, product_sku_id, quantity,"
+                + " price, product_pic, product_name, product_sub_title, product_sku_code, member_nickname,"
+                + " create_date, delete_status, product_category_id, product_brand, product_sn, product_attr)"
+                + " SELECT " + id + ", " + MEMBER_ID + ", p.id, s.id, 1, s.price, p.pic, p.name, p.sub_title,"
+                + " s.sku_code, 'it_p1', NOW(), 0, p.product_category_id, p.brand_name, p.product_sn, s.sp_data"
+                + " FROM pms_product p JOIN pms_sku_stock s ON s.product_id = p.id WHERE s.id = " + SKU_ID);
+        return id;
+    }
+
+    private String body(long cartId, Long couponId, Integer useIntegration) {
+        return "{\"cartIds\":[" + cartId + "],\"memberReceiveAddressId\":" + ADDRESS_ID
+                + ",\"payType\":0"
+                + (couponId == null ? "" : ",\"couponId\":" + couponId)
+                + (useIntegration == null ? "" : ",\"useIntegration\":" + useIntegration) + "}";
+    }
+
+    private String token() throws Exception {
+        String out = mockMvc.perform(post("/sso/login").param("username", USERNAME).param("password", PASSWORD))
+                .andReturn().getResponse().getContentAsString();
+        Matcher m = Pattern.compile("\"token\":\"([^\"]+)\"").matcher(out);
+        assertThat(m.find()).as("登录没拿到 token，响应=%s", out).isTrue();
+        return m.group(1);
+    }
+
+    private MvcResult calcAmount(String token, String json) throws Exception {
+        return mockMvc.perform(post("/order/calcAmount").header("Authorization", "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON).content(json)).andReturn();
+    }
+
+    private MvcResult generateOrder(String token, String json, String idemKey) throws Exception {
+        var builder = post("/order/generateOrder").header("Authorization", "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON).content(json);
+        if (idemKey != null) {
+            idemKeys.add(idemKey);
+            builder = builder.header("X-Mall-Order-Idem", idemKey);
+        }
+        return mockMvc.perform(builder).andReturn();
+    }
+
+    private static String codeOf(MvcResult r) throws Exception {
+        Matcher m = Pattern.compile("\"code\":(\\d+)").matcher(r.getResponse().getContentAsString());
+        return m.find() ? m.group(1) : "NO-CODE:" + r.getResponse().getContentAsString();
+    }
+
+    private static String jsonField(MvcResult r, String name) throws Exception {
+        Matcher m = Pattern.compile("\"" + name + "\":(\"[^\"]*\"|[0-9.]+|true|false|null)")
+                .matcher(r.getResponse().getContentAsString());
+        return m.find() ? m.group(1).replace("\"", "") : null;
+    }
+
+    /** 裸 JDBC 回读，不经过被测的 MyBatis 映射 */
+    private static String queryScalar(String sql) throws Exception {
+        try (Connection c = MallMysqlContainer.connect();
+             Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(sql)) {
+            return rs.next() ? rs.getString(1) : null;
+        }
+    }
+
+    private String payAmountOfOrder(long orderId) throws Exception {
+        return queryScalar("SELECT CAST(pay_amount AS CHAR) FROM oms_order WHERE id=" + orderId);
+    }
+
+    /**
+     * 下单回执里的订单 id 走 {@code orderSn} 反查。
+     * 🔴 不去 JSON 里抓 {@code "id"}：回执是 {@code {order:{...}, orderItemList:[...]}}，而 HashMap 的序列化顺序
+     * 不保证 ⇒ "第一个 id 就是订单 id" 是猜的；orderSn 是唯一且字段名不撞，反查才是稳的。
+     */
+    private long orderIdOf(MvcResult r) throws Exception {
+        String sn = jsonField(r, "orderSn");
+        assertThat(sn).as("回执里没有 orderSn，响应=%s", r.getResponse().getContentAsString()).isNotNull();
+        return Long.parseLong(queryScalar("SELECT id FROM oms_order WHERE order_sn='" + sn + "'"));
+    }
+
+    private int orderCount() throws Exception {
+        return Integer.parseInt(queryScalar("SELECT COUNT(*) FROM oms_order WHERE member_id=" + MEMBER_ID));
+    }
+
+    // ===== 判据③：试算与下单<b>逐分相等</b> =====
+    @Test
+    @DisplayName("N-6 判据③：calcAmount.payAmount 与下单后 oms_order.pay_amount 逐分相等（且这一单真有积分抵扣）")
+    void previewAmountEqualsStoredOrderAmount() throws Exception {
+        String token = token();
+        long cart = newCart();
+        // 🔴 必须带一笔真实抵扣：本类第一版是"无券无积分"，那种夹具下「试算==下单」恒真 ——
+        //    把券/积分从试算里摘掉（变异 J）它照样全绿。积分规则种子：100 积分抵 1 元、单笔上限 50%、
+        //    最小使用单位 100（ums_integration_consume_setting id=1 = 100/50/100/1）⇒ 用 200 积分抵 2.00 元。
+        String json = body(cart, null, 200);
+
+        MvcResult preview = calcAmount(token, json);
+        assertThat(codeOf(preview)).as("试算失败，响应=%s", preview.getResponse().getContentAsString()).isEqualTo("200");
+        String previewPay = jsonField(preview, "payAmount");
+        String cartPrice = queryScalar("SELECT CAST(price AS CHAR) FROM oms_cart_item WHERE id=" + cart);
+        assertThat(new java.math.BigDecimal(previewPay))
+                .as("🔴 反恒真前置：抵扣必须真的发生（否则相等断言没对象）")
+                .isLessThan(new java.math.BigDecimal(cartPrice));
+        // 🔴 金额一律按数值比：试算出来的是未舍入的计算值（这里实测是 2.00000），落库才按 decimal(10,2)
+        assertThat(new java.math.BigDecimal(jsonField(preview, "integrationAmount")))
+                .as("抵扣额（100 积分 = 1 元 ⇒ 200 积分抵 2 元）").isEqualByComparingTo("2");
+        assertThat(jsonField(preview, "integration")).as("实际抵掉的积分数").isEqualTo("200");
+
+        MvcResult placed = generateOrder(token, json, "it-p1-eq-0001");
+        assertThat(codeOf(placed)).as("下单失败，响应=%s", placed.getResponse().getContentAsString()).isEqualTo("200");
+        assertSameMoney(payAmountOfOrder(orderIdOf(placed)), previewPay);
+    }
+
+    /** 逐分相等：比的是金额数值（落库按 decimal(10,2) 舍入，试算是未舍入的计算值 ⇒ 不能比字符串） */
+    private static void assertSameMoney(String fromDb, String fromPreview) {
+        assertThat(new java.math.BigDecimal(fromDb).setScale(2, java.math.RoundingMode.HALF_UP))
+                .as("🔴 试算与下单不同源就会漂（改前正是两套算法：结算页只算 total − promotion）")
+                .isEqualByComparingTo(new java.math.BigDecimal(fromPreview).setScale(2, java.math.RoundingMode.HALF_UP));
+    }
+
+    // ===== 判据④：同键只一单，换键才两单 =====
+    @Test
+    @DisplayName("N-7 判据④：同一 idem 键连点两次只生成一单并回首单 id；换一个键才生成第二单（证明挡的是键不是手速）")
+    void sameKeyYieldsOneOrderAndAnotherKeyYieldsTwo() throws Exception {
+        String token = token();
+        long cart = newCart();
+        String json = body(cart, null, null);
+
+        MvcResult first = generateOrder(token, json, "it-p1-idem-0001");
+        assertThat(codeOf(first)).as("首单失败，响应=%s", first.getResponse().getContentAsString()).isEqualTo("200");
+        long firstId = orderIdOf(first);
+        assertThat(orderCount()).as("前置：首单确实落库了").isEqualTo(1);
+
+        // 第二次：同键。购物车行已被首单消费掉 ⇒ 如果幂等门没挡住，这一发会因为空车而失败；
+        // 正确形状是"回首单 id + duplicated"，根本不走到购物车
+        MvcResult second = generateOrder(token, json, "it-p1-idem-0001");
+        assertThat(codeOf(second)).as("重复请求应当是成功回执而不是报错，响应=%s", second.getResponse().getContentAsString())
+                .isEqualTo("200");
+        assertThat(jsonField(second, "duplicated")).isEqualTo("true");
+        assertThat(jsonField(second, "orderId")).isEqualTo(String.valueOf(firstId));
+        assertThat(orderCount()).as("🔴 同键两次生成两单 = 幂等门没生效").isEqualTo(1);
+
+        // 换一个键 + 新购物车行 ⇒ 必须生成第二单
+        MvcResult third = generateOrder(token, body(newCart(), null, null), "it-p1-idem-0002");
+        assertThat(codeOf(third)).as("换键被拒说明挡的是键之外的东西，响应=%s", third.getResponse().getContentAsString())
+                .isEqualTo("200");
+        assertThat(jsonField(third, "duplicated")).isNull();
+        assertThat(orderIdOf(third)).as("换键必须是一枚新单").isNotEqualTo(firstId);
+        assertThat(orderCount()).as("换键后应当有两单").isEqualTo(2);
+    }
+
+    // ===== 不带请求头 = 与改前逐字一致（H5 现在就不带）=====
+    @Test
+    @DisplayName("N-7 兼容性：不带 X-Mall-Order-Idem 时不启用幂等，两次请求各成一单（H5 现状的形状）")
+    void absentHeaderKeepsOldBehaviour() throws Exception {
+        String token = token();
+        assertThat(codeOf(generateOrder(token, body(newCart(), null, null), null))).isEqualTo("200");
+        MvcResult second = generateOrder(token, body(newCart(), null, null), null);
+        assertThat(codeOf(second)).as("没带键就被拒 = 把新特性变成了旧客户端的破坏性变更").isEqualTo("200");
+        assertThat(jsonField(second, "duplicated")).isNull();
+        assertThat(orderCount()).isEqualTo(2);
+    }
+
+    // ===== 键清洗：这个串会直接拼进 Redis key =====
+    @Test
+    @DisplayName("N-7 键清洗：非法字符/过短的 idem 键被拒，且一单都不生成（脏值不进 Redis 键）")
+    void dirtyIdempotencyKeyIsRejectedWithoutPlacingOrder() throws Exception {
+        String token = token();
+        for (String bad : new String[]{"bad key with spaces", "../etc/passwd", "短", "a".repeat(120)}) {
+            MvcResult r = generateOrder(token, body(newCart(), null, null), bad);
+            assertThat(codeOf(r)).as("非法键竟然被接受：" + bad + "，响应=" + r.getResponse().getContentAsString())
+                    .isEqualTo("500");
+            assertThat(r.getResponse().getContentAsString()).contains("幂等键不合法");
+        }
+        assertThat(orderCount()).as("🔴 校验必须排在任何写之前：脏键请求不该留下订单").isZero();
+        assertThat(redis.keys(redisDatabase + ":order:idem:" + MEMBER_ID + ":*"))
+                .as("也不该留下幂等键").isEmpty();
+    }
+
+    // ===== 库存守卫共用：试算与下单同一口径 =====
+    @Test
+    @DisplayName("N-6 共用段的副作用面：库存不足时试算与下单给同一条失败（不留两套口径）")
+    void insufficientStockFailsIdenticallyOnBothPaths() throws Exception {
+        String token = token();
+        long cart = newCart();
+        // 把这枚 sku 的可用库存压成 0（改的是本容器的克隆库，不是云机 dev 库，也不是禁改的 98/102 两行）
+        String originalStock = queryScalar("SELECT CAST(stock AS CHAR) FROM pms_sku_stock WHERE id=" + SKU_ID);
+        String json = body(cart, null, null);
+        try {
+            MallMysqlContainer.update("UPDATE pms_sku_stock SET stock = lock_stock WHERE id=" + SKU_ID);
+            String preview = calcAmount(token, json).getResponse().getContentAsString();
+            String placed = generateOrder(token, json, "it-p1-stock-0001").getResponse().getContentAsString();
+            assertThat(preview).as("试算没给出库存失败").contains("库存不足");
+            assertThat(placed).as("两条路径的口径不一致 = 共用段被绕开了").contains("库存不足");
+        } finally {
+            // 🔴 容器是跨测试类共用的单例：不还原这一行，后面每条用例都会撞"库存不足"变成假红
+            MallMysqlContainer.update("UPDATE pms_sku_stock SET stock = " + originalStock + " WHERE id=" + SKU_ID);
+        }
+    }
+}

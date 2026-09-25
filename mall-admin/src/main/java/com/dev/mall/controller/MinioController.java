@@ -31,6 +31,14 @@ public class MinioController {
     private static final Logger LOGGER = LoggerFactory.getLogger(MinioController.class);
     @Value("${minio.endpoint}")
     private String ENDPOINT;
+    /**
+     * 批30 N-10：只影响<b>回显</b>的 host，上传仍走内网 {@code endpoint}。
+     * 留空 ⇒ 沿用 endpoint（dev 行为不变）。历史上这个 host 被写进过业务数据
+     * （{@code pms_product.pic}、ES 文档、详情 HTML 里 493 处 {@code localhost:9000}），
+     * 换环境就打不开且属于 {@code UPDATE} 业务数据（要授权）⇒ 从此处起新上传的回显才受这个键控制。
+     */
+    @Value("${minio.public-endpoint:}")
+    private String PUBLIC_ENDPOINT;
     @Value("${minio.bucketName}")
     private String BUCKET_NAME;
     @Value("${minio.accessKey}")
@@ -92,7 +100,9 @@ public class MinioController {
             LOGGER.info("文件上传成功 objectName:{}", objectName);
             MinioUploadDto minioUploadDto = new MinioUploadDto();
             minioUploadDto.setName(filename);
-            minioUploadDto.setUrl(ENDPOINT + "/" + BUCKET_NAME + "/" + objectName);
+            // 批30 N-10：回显 host 可由 public-endpoint 覆盖（上传路径仍用内网 endpoint）
+            String displayBase = (PUBLIC_ENDPOINT == null || PUBLIC_ENDPOINT.isBlank()) ? ENDPOINT : PUBLIC_ENDPOINT.trim();
+            minioUploadDto.setUrl(displayBase + "/" + BUCKET_NAME + "/" + objectName);
             return CommonResult.success(minioUploadDto);
         } catch (Exception e) {
             LOGGER.error("MinIO 上传失败", e);
