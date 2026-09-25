@@ -95,4 +95,15 @@
         WHERE id = #{skuId}
           AND lock_stock >= #{count}
     </update>
+
+    <!-- 批30 N-4：订单角标一次问完。状态字典取自 oms_order.status 的建表注释
+         （0待付款 1待发货 2已发货 3已完成 4已关闭 5无效订单）⇒ 5 与已删除的单一律不数。 -->
+    <select id="countByStatus" resultType="com.dev.mall.portal.domain.OrderStatusCountRow">
+        SELECT status AS status, COUNT(*) AS cnt
+        FROM oms_order
+        WHERE member_id = #{memberId}
+          AND delete_status = 0
+          AND status IN (0, 1, 2, 3, 4)
+        GROUP BY status
+    </select>
 </mapper>

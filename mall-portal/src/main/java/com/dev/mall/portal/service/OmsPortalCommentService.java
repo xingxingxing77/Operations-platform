@@ -18,4 +18,10 @@ public interface OmsPortalCommentService {
      * 按商品分页查看已通过审核的评价
      */
     CommonPage<PmsComment> list(Long productId, Integer pageSize, Integer pageNum);
+
+    /**
+     * 商品评价聚合（批30 N-2）：条数 / 均分 / 好评率 / 带图数，只算 {@code show_status=1}。
+     * 🔴 没有可展示评价时回 {@code null} 而不是 0（契约判据⑦：0 分与"没人评过"是两回事）。
+     */
+    com.dev.mall.portal.domain.CommentSummary summary(Long productId);
 }

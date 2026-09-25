@@ -71,6 +71,13 @@ public interface OmsPortalOrderService {
     CommonPage<OmsOrderDetail> list(Integer status, Integer pageNum, Integer pageSize);
 
     /**
+     * 订单角标计数（批30 N-4）：一次给回 {@code all/unpaid/unshipped/received/done/closed} 六个数。
+     * 🔴 归属只取会话会员 id；已删除的单与 status=5（无效订单）一律不数。
+     * 键的口径：unpaid=0 待付款、unshipped=1 待发货、received=2 已发货(待签收)、done=3 已完成、closed=4 已关闭。
+     */
+    java.util.Map<String, Integer> statusCount();
+
+    /**
      * 根据订单ID获取订单详情
      */
     OmsOrderDetail detail(Long orderId);

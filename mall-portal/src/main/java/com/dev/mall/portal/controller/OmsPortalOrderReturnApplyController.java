@@ -3,6 +3,7 @@ package com.dev.mall.portal.controller;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.portal.domain.OmsOrderReturnApplyParam;
 import com.dev.mall.portal.domain.OmsOrderReturnExpressParam;
+import com.dev.mall.portal.domain.PortalReturnApplyItem;
 import com.dev.mall.portal.service.OmsPortalOrderReturnApplyService;
 
 import io.swagger.v3.oas.annotations.Operation;
@@ -13,6 +14,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 
 /**
@@ -34,6 +36,26 @@ public class OmsPortalOrderReturnApplyController {
             return CommonResult.success(count);
         }
         return CommonResult.failed();
+    }
+
+    /**
+     * 批30 N-3：我的售后列表。挂在 {@code /returnApply/**}（要登录段）⇒ 零新增网关放行；
+     * 归属只认会话里的会员名，入参里没有 memberUsername 可自报。
+     */
+    @Operation(summary = "我的售后列表（不含 returnPhone）")
+    @RequestMapping(value = "/list", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<com.dev.mall.common.api.CommonPage<PortalReturnApplyItem>> list(
+            @RequestParam(value = "pageSize", defaultValue = "5") Integer pageSize,
+            @RequestParam(value = "pageNum", defaultValue = "1") Integer pageNum) {
+        return CommonResult.success(returnApplyService.list(pageSize, pageNum));
+    }
+
+    @Operation(summary = "退货申请详情（带凭证对象 key；越权读不到）")
+    @RequestMapping(value = "/detail/{id}", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<PortalReturnApplyItem> detail(@PathVariable Long id) {
+        return CommonResult.success(returnApplyService.detail(id));
     }
 
     /**

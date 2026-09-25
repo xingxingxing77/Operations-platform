@@ -1,5 +1,6 @@
 package com.dev.mall.portal.service.impl;
 
+import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.mapper.OmsOrderItemMapper;
 import com.dev.mall.mapper.OmsOrderMapper;
@@ -12,8 +13,10 @@ import com.dev.mall.model.OmsOrderReturnApplyExample;
 import com.dev.mall.model.UmsMember;
 import com.dev.mall.portal.domain.OmsOrderReturnApplyParam;
 import com.dev.mall.portal.domain.OmsOrderReturnExpressParam;
+import com.dev.mall.portal.domain.PortalReturnApplyItem;
 import com.dev.mall.portal.service.OmsPortalOrderReturnApplyService;
 import com.dev.mall.portal.service.UmsMemberService;
+import com.github.pagehelper.PageHelper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import com.dev.mall.portal.util.MemberMediaKeys;
@@ -21,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.CollectionUtils;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 
@@ -91,6 +95,73 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
         realApply.setStatus(0);
         realApply.setCreateTime(new Date());
         return returnApplyMapper.insert(realApply);
+    }
+
+    @Override
+    public CommonPage<PortalReturnApplyItem> list(Integer pageSize, Integer pageNum) {
+        UmsMember member = memberService.getCurrentMember();
+        PageHelper.startPage(pageNum, pageSize);
+        OmsOrderReturnApplyExample example = new OmsOrderReturnApplyExample();
+        // 🔴 按会话里的会员名过滤：这张表没有 member_id（零 DDL 前提下只有这一条路），
+        // 而 username 来自会话不是客户端自报 ⇒ 和 create/updateExpress 同一条归属纪律
+        example.createCriteria().andMemberUsernameEqualTo(member.getUsername());
+        example.setOrderByClause("create_time desc");
+        List<OmsOrderReturnApply> rows = returnApplyMapper.selectByExample(example);
+        CommonPage<OmsOrderReturnApply> rawPage = CommonPage.restPage(rows);
+        CommonPage<PortalReturnApplyItem> page = new CommonPage<>();
+        page.setPageNum(rawPage.getPageNum());
+        page.setPageSize(rawPage.getPageSize());
+        page.setTotal(rawPage.getTotal());
+        page.setTotalPage(rawPage.getTotalPage());
+        List<PortalReturnApplyItem> items = new ArrayList<>();
+        for (OmsOrderReturnApply row : rows) {
+            items.add(toItem(row, false));
+        }
+        page.setList(items);
+        return page;
+    }
+
+    @Override
+    public PortalReturnApplyItem detail(Long id) {
+        UmsMember member = memberService.getCurrentMember();
+        OmsOrderReturnApply row = returnApplyMapper.selectByPrimaryKey(id);
+        if (row == null || !member.getUsername().equals(row.getMemberUsername())) {
+            // 与订单详情那条口同款失败体：不存在的 id 与别人的 id 都拒，不回一份"字段全 null 的空壳"
+            Asserts.fail("退货申请不存在或不属于当前会员");
+        }
+        return toItem(row, true);
+    }
+
+    /**
+     * 实体 → 投影 VO。🔴 这里<b>故意逐字段列出来</b>而不是 BeanUtils.copy：实体里有
+     * {@code returnPhone}（寄回联系电话，契约点名要裁）与 {@code memberUsername} 这类不该整体回显的列。
+     *
+     * @param withDetail true=详情（多 description / proofPics / 公司收货地址 / 物流单号）
+     */
+    private static PortalReturnApplyItem toItem(OmsOrderReturnApply row, boolean withDetail) {
+        PortalReturnApplyItem item = new PortalReturnApplyItem();
+        item.setId(row.getId());
+        item.setOrderId(row.getOrderId());
+        item.setOrderSn(row.getOrderSn());
+        item.setProductId(row.getProductId());
+        item.setProductName(row.getProductName());
+        item.setProductAttr(row.getProductAttr());
+        item.setProductPic(row.getProductPic());
+        item.setProductCount(row.getProductCount());
+        item.setReturnAmount(row.getReturnAmount());
+        item.setReason(row.getReason());
+        item.setStatus(row.getStatus());
+        item.setReturnName(row.getReturnName());
+        item.setCompany(row.getCompany());
+        item.setCompanyNo(row.getCompanyNo());
+        item.setCreateTime(row.getCreateTime());
+        item.setHandleTime(row.getHandleTime());
+        if (withDetail) {
+            item.setDescription(row.getDescription());
+            item.setProofPics(row.getProofPics());
+            item.setCompanyAddressId(row.getCompanyAddressId());
+        }
+        return item;
     }
 
     /**

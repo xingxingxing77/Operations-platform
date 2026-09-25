@@ -66,6 +66,14 @@ public interface UmsMemberService {
     UmsMember getCurrentMemberForDisplay();
 
     /**
+     * 当前会员的等级与权益（批30 N-1）。身份只从会话取，入参里没有 memberId 可自报。
+     *
+     * <p>「下一档」的口径写死在这里，别让前端猜：取严格高于 {@code max(本档门槛, 我的成长值)} 的最小一档；
+     * 已到顶回 {@code null}（不是 0 —— 0 会被渲染成"再涨 0 点就升级"）。
+     */
+    com.dev.mall.portal.domain.MemberLevelVo getCurrentLevel();
+
+    /**
      * 获取当前登录会员
      */
     UmsMember getCurrentMember();

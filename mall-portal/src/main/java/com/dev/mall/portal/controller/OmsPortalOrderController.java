@@ -66,6 +66,17 @@ public class OmsPortalOrderController {
         return CommonResult.success(orderPage);
     }
 
+    /**
+     * 批30 N-4：订单角标一次问完（前端原来的兜底是打 5 次 {@code /list?status=N&pageSize=1} 取 total）。
+     * 挂 {@code /order/**}（要登录段）⇒ 零新增网关放行。
+     */
+    @Operation(summary = "按状态统计当前会员的订单数（all/unpaid/unshipped/received/done/closed）")
+    @RequestMapping(value = "/statusCount", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<java.util.Map<String, Integer>> statusCount() {
+        return CommonResult.success(portalOrderService.statusCount());
+    }
+
     @Operation(summary = "根据ID获取订单详情")
     @RequestMapping(value = "/detail/{orderId}", method = RequestMethod.GET)
     @ResponseBody

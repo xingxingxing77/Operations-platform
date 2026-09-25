@@ -27,6 +27,16 @@ public class PmsPortalProductController {
 
     @Autowired
     private PmsPortalProductService portalProductService;
+    @Autowired
+    private com.dev.mall.portal.service.OmsPortalCommentService commentService;
+
+    @Operation(summary = "商品评价聚合（条数/均分/好评率/带图数）；没有评价时 data 为 null 而不是 0")
+    @RequestMapping(value = "/commentSummary/{productId}", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<com.dev.mall.portal.domain.CommentSummary> commentSummary(@PathVariable Long productId) {
+        // 批30 N-2：故意挂在 /product/**（网关已匿名放行这一段）⇒ 零新增放行
+        return CommonResult.success(commentService.summary(productId));
+    }
 
     @Operation(summary = "综合搜索、筛选、排序")
     @Parameter(name = "sort", description = "排序字段:0->按相关度；1->按新品；2->按销量；3->价格从低到高；4->价格从高到低",

@@ -200,6 +200,15 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         order.setMemberId(currentMember.getId());
         order.setCreateTime(new Date());
         order.setMemberUsername(currentMember.getUsername());
+        // 批30 N-5：买家留言落库（列早就在 oms_order.note，改前这段赋值不存在）
+        String note = orderParam.getNote();
+        if (note != null) {
+            String trimmed = note.trim();
+            if (trimmed.length() > 500) {
+                Asserts.fail("给商家留言不能超过 500 字");
+            }
+            order.setNote(trimmed.isEmpty() ? null : trimmed);
+        }
         //支付方式：0->未支付；1->支付宝；2->微信
         order.setPayType(orderParam.getPayType());
         //订单来源：0->PC订单；1->app订单
@@ -497,6 +506,40 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         order.setConfirmStatus(1);
         order.setReceiveTime(new Date());
         orderMapper.updateByPrimaryKey(order);
+    }
+
+    @Override
+    public java.util.Map<String, Integer> statusCount() {
+        UmsMember member = memberService.getCurrentMember();
+        // 键的顺序与前端 tab 一致；缺档补 0（这里 0 是真的"没有单"，与 N-2 的 null 语义不同）
+        java.util.Map<String, Integer> buckets = new java.util.LinkedHashMap<>();
+        buckets.put("unpaid", 0);
+        buckets.put("unshipped", 0);
+        buckets.put("received", 0);
+        buckets.put("done", 0);
+        buckets.put("closed", 0);
+        int all = 0;
+        for (com.dev.mall.portal.domain.OrderStatusCountRow row : portalOrderDao.countByStatus(member.getId())) {
+            Integer status = row.getStatus();
+            Integer cnt = row.getCnt() == null ? 0 : row.getCnt();
+            if (status == null) {
+                continue;
+            }
+            all += cnt;
+            switch (status) {
+                case 0 -> buckets.put("unpaid", cnt);
+                case 1 -> buckets.put("unshipped", cnt);
+                case 2 -> buckets.put("received", cnt);
+                case 3 -> buckets.put("done", cnt);
+                case 4 -> buckets.put("closed", cnt);
+                // status=5（无效订单）与 >5 的脏值不进任何一档，也不进 all（SQL 已过滤，这里是第二道）
+                default -> all -= cnt;
+            }
+        }
+        java.util.Map<String, Integer> result = new java.util.LinkedHashMap<>();
+        result.put("all", all);
+        result.putAll(buckets);
+        return result;
     }
 
     @Override

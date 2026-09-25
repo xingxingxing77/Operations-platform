@@ -16,4 +16,10 @@ public interface PortalCommentDao {
                                                @Param("memberId") Long memberId);
 
     int countByOrderItem(@Param("orderItemId") Long orderItemId);
+
+    /**
+     * 评价聚合（批30 N-2）。🔴 只算 {@code show_status = 1} 那部分；
+     * 没有可展示评价时 {@code commentCount} 为 0，由服务层翻成「回 null」（契约判据⑦：无数据不许读成 0 分差评）。
+     */
+    com.dev.mall.portal.domain.CommentSummary selectSummary(@Param("productId") Long productId);
 }

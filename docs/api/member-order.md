@@ -220,3 +220,15 @@
 - ⚠️ 大小闸门只有 Spring 的 `spring.servlet.multipart.max-file-size: 10MB`（portal 改前**没有这段配置** ⇒ 默认 1MB 且无人知道）+ `max-request-size: 12MB`；MinIO 这半边代码里没有额外字节数校验（契约 Q1-b 原话）。
 - ⚪ portal 不建桶、不动桶策略（那是 `mall-admin/.../MinioController.java:66-78` 的既有行为，且现网策略是手工活）。
 - 判据落点：`MemberMediaKeysTest`(5) 纯规则、`MemberMediaGuardWiringTest`(6) 证明守卫接在 insert 之前、`MemberFileUploadIT`(3) 真 MinIO 落盘与回显形状。
+
+## 7. 批30 P0 五条读取口（09-26 00:3x 落地，全部零 DDL、零新增网关放行）
+
+| # | 端点 | 登录 | 关键口径（🔴 都是"读的人会被误导"的那处） |
+|---|---|---|---|
+| N-1 | `GET /member/level/current` | 要 | 等级、成长值、六项权益布尔、下一档名与门槛。**「下一档」= 严格高于 `max(本档门槛, 我的成长值)` 的最小档**；已到顶回 `null`（不是 0——0 会被渲染成"再涨 0 点就升级"）。种子是 普通 1 / 黄金 1000 / 白金 5000 / 钻石 15000 ⇒ 成长值 300 的黄金会员，下一档是**白金**而不是自己当前档 |
+| N-2 | `GET /product/commentSummary/{productId}` | **不要**（挂已放行的 `/product/**`） | 只算 `show_status = 1`。`avgStar` = `ROUND(AVG(star),1)`；`goodRate` = `star>=4 占比 × 100`（0~100 的百分数，1 位小数）；`picCount` 数 `pics` 非 NULL 且非空串。🔴 **没有可展示评价时 `data` 整个为 null**，不回 `commentCount:0`+`avgStar:0`——那会被前端读成"0 分差评"（契约判据⑦） |
+| N-3 | `GET /returnApply/list`、`GET /returnApply/detail/{id}` | 要 | 归属按**会话里的会员名**过滤（`oms_order_return_apply` 没有 `member_id` 列，零 DDL 前提下只有这一条路）。投影 VO `PortalReturnApplyItem` **不含 `returnPhone`**，且列表必须带 `orderId/orderSn/productName/returnAmount/reason`（⚪ 后台那条 `admin/returnApply/list` 的投影不回这几列，09-25 22:0x 现证 23/23 行为 null ⇒ C 端不许照抄）。越权与不存在的 id 同一句 `退货申请不存在或不属于当前会员`。`company`/`companyNo` 是**会员寄回**用的物流公司/单号（T-48①），不是后台填的收货地址；收货地址 v1 只回 `companyAddressId` |
+| N-4 | `GET /order/statusCount` | 要 | 一条 `GROUP BY status` 问完六键 `all/unpaid/unshipped/received/done/closed`（替代前端打 5 次 `list?pageSize=1` 取 total 的兜底）。状态字典按建表注释：0 待付款 / 1 待发货 / 2 已发货 / 3 已完成 / 4 已关闭 / **5 无效订单**；只数 `delete_status = 0` 且 `status IN (0..4)` ⇒ status=5 与已删除的单一律不进 `all`。⚪ 这里的 `0` 是"真的没单"，与 N-2 的 null 语义不同 |
+| N-5 | `OrderParam` 新增 `note` | 要 | `oms_order.note varchar(500)` 列本来就在，改前 `grep setNote` 在下单实现 0 命中 ⇒ 结算页"给商家留言"只能隐藏。现在 trim 后落库；>500 字符直接拒（`给商家留言不能超过 500 字`），不让 MySQL 1406 冒成一条 500 |
+
+🔴 五条的"挂哪一段"是设计的一部分：N-2 要匿名可读 ⇒ 挂 `/product/**`（已放行）；N-1/N-3/N-4 天然要登录 ⇒ 挂 `/member|/returnApply|/order/**`（不在白名单，靠会话归属守）⇒ **本批没有动过 `secure.ignore.urls` 一行**。

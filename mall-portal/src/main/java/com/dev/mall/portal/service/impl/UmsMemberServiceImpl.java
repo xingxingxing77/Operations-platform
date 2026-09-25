@@ -15,6 +15,7 @@ import com.dev.mall.model.UmsMemberLevelExample;
 import com.dev.mall.portal.constant.AuthCodeScene;
 import com.dev.mall.portal.dto.MemberPasswordResetConfirmParam;
 import com.dev.mall.portal.dto.MemberPasswordUpdateParam;
+import com.dev.mall.portal.domain.MemberLevelVo;
 import com.dev.mall.portal.service.UmsMemberCacheService;
 import com.dev.mall.portal.service.UmsMemberService;
 import com.dev.mall.portal.service.sms.SmsChannel;
@@ -386,6 +387,58 @@ public class UmsMemberServiceImpl implements UmsMemberService {
             memberCacheService.setMember(member);
             return member;
         }
+    }
+
+    @Override
+    public MemberLevelVo getCurrentLevel() {
+        UmsMember member = getCurrentMember();
+        int growth = member.getGrowth() == null ? 0 : member.getGrowth();
+        // 会员没有档位（种子/旧数据里 member_level_id 可能为 null）⇒ 退回 default_status=1 那一档
+        UmsMemberLevel current = member.getMemberLevelId() == null
+                ? null : memberLevelMapper.selectByPrimaryKey(member.getMemberLevelId());
+        if (current == null) {
+            UmsMemberLevelExample defaultExample = new UmsMemberLevelExample();
+            defaultExample.createCriteria().andDefaultStatusEqualTo(1);
+            List<UmsMemberLevel> defaults = memberLevelMapper.selectByExample(defaultExample);
+            current = CollectionUtils.isEmpty(defaults) ? null : defaults.get(0);
+        }
+        if (current == null) {
+            // 这是配置缺失（ums_member_level 被清空），不是"这个会员碰巧没等级"
+            Asserts.fail("会员等级未配置，请联系管理员");
+        }
+        // 🔴 「下一档」= 严格高于 max(本档门槛, 我的成长值) 的最小一档。两个数都要比：
+        // 只比成长值会出现"下一档就是自己当前档"（后台先给了高档、成长值还没涨上去的种子正是这种），
+        // 只比本档门槛会出现 toNext 为负数（成长值早已超本档）。
+        int threshold = Math.max(growth, current.getGrowthPoint() == null ? 0 : current.getGrowthPoint());
+        UmsMemberLevelExample nextExample = new UmsMemberLevelExample();
+        nextExample.createCriteria().andGrowthPointGreaterThan(threshold);
+        nextExample.setOrderByClause("growth_point asc");
+        List<UmsMemberLevel> nexts = memberLevelMapper.selectByExample(nextExample);
+        UmsMemberLevel next = CollectionUtils.isEmpty(nexts) ? null : nexts.get(0);
+
+        MemberLevelVo vo = new MemberLevelVo();
+        vo.setLevelId(current.getId());
+        vo.setLevelName(current.getName());
+        vo.setGrowth(growth);
+        vo.setLevelGrowthPoint(current.getGrowthPoint());
+        vo.setFreeFreightPoint(current.getFreeFreightPoint());
+        vo.setCommentGrowthPoint(current.getCommentGrowthPoint());
+        vo.setPriviledgeFreeFreight(toBool(current.getPriviledgeFreeFreight()));
+        vo.setPriviledgeSignIn(toBool(current.getPriviledgeSignIn()));
+        vo.setPriviledgeComment(toBool(current.getPriviledgeComment()));
+        vo.setPriviledgeMemberPrice(toBool(current.getPriviledgeMemberPrice()));
+        vo.setPriviledgePromotion(toBool(current.getPriviledgePromotion()));
+        vo.setPriviledgeBirthday(toBool(current.getPriviledgeBirthday()));
+        if (next != null) {
+            vo.setNextLevelName(next.getName());
+            vo.setNextLevelGrowthPoint(next.getGrowthPoint());
+            vo.setGrowthToNext(next.getGrowthPoint() - growth);
+        }
+        return vo;
+    }
+
+    private static Boolean toBool(Integer flag) {
+        return flag != null && flag == 1;
     }
 
     @Override

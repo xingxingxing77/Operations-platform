@@ -9,6 +9,7 @@ import com.dev.mall.model.UmsMember;
 import com.dev.mall.portal.dao.PortalCommentDao;
 import com.dev.mall.portal.domain.CommentCreateParam;
 import com.dev.mall.portal.domain.CommentOrderItem;
+import com.dev.mall.portal.domain.CommentSummary;
 import com.dev.mall.portal.service.OmsPortalCommentService;
 import com.dev.mall.portal.service.UmsMemberService;
 import com.dev.mall.portal.util.MemberMediaKeys;
@@ -73,6 +74,17 @@ public class OmsPortalCommentServiceImpl implements OmsPortalCommentService {
             Asserts.fail("该订单项已评价过");
         }
         return comment;
+    }
+
+    @Override
+    public CommentSummary summary(Long productId) {
+        CommentSummary row = portalCommentDao.selectSummary(productId);
+        // 🔴 聚合在"零行"时仍会回来一行（COUNT(*)=0、其余列为 NULL）⇒ 必须按条数翻成 null，
+        // 否则前端拿到 avgStar=null/0 会渲染成"0 分差评"（判据⑦）
+        if (row == null || row.getCommentCount() == null || row.getCommentCount() == 0) {
+            return null;
+        }
+        return row;
     }
 
     @Override

@@ -35,6 +35,13 @@ public interface PortalOrderDao {
     int lockSkuStock(@Param("skuId") Long skuId, @Param("count") Integer count);
 
     /**
+     * 订单角标计数（批30 N-4）：一条 {@code GROUP BY status} 问完，替代前端打 5 次
+     * {@code list?status=N&pageSize=1} 取 total 的兜底。
+     * 只数 {@code delete_status=0} 且 {@code status IN (0..4)} 的（5=无效订单不算任何一档，也不进 all）。
+     */
+    java.util.List<com.dev.mall.portal.domain.OrderStatusCountRow> countByStatus(@Param("memberId") Long memberId);
+
+    /**
      * 批量修改订单状态。expectStatus 非空时只在当前状态匹配时才改，
      * 用于避开「超时取消」与「并发支付」互相覆盖。
      */

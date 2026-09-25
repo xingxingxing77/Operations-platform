@@ -26,4 +26,17 @@
         FROM pms_comment
         WHERE order_item_id = #{orderItemId}
     </select>
+
+    <!-- 批30 N-2：评价聚合。🔴 只算 show_status=1；口径（avgStar 0.1 位、goodRate=star>=4 占比×100、picCount=pics 非空）
+         写在 domain/CommentSummary 的类注释里，两处必须一起改。 -->
+    <select id="selectSummary" resultType="com.dev.mall.portal.domain.CommentSummary">
+        SELECT COUNT(*)                                                          AS commentCount,
+               ROUND(AVG(star), 1)                                               AS avgStar,
+               ROUND(SUM(CASE WHEN star >= 4 THEN 1 ELSE 0 END) * 100.0 / COUNT(*), 1) AS goodRate,
+               SUM(CASE WHEN pics IS NOT NULL AND pics &lt;&gt; '' THEN 1 ELSE 0 END)  AS picCount,
+               MAX(create_time)                                                  AS latestCreateTime
+        FROM pms_comment
+        WHERE product_id = #{productId}
+          AND show_status = 1
+    </select>
 </mapper>
