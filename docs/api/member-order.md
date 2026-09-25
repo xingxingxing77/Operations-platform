@@ -142,8 +142,8 @@
 ### 5.9 找回密码两条匿名口 `POST /sso/password/reset/request` 与 `/reset/confirm`（批29 第三步 C-2/C-3）
 
 🔴 **当前状态 = 「已实现未开启」**：端点、凭据模型、反枚举、通道抽象都已落码并跑过 IT，但
-① 通道基线是 `disabled` ⇒ 打 C-2 得到的是「短信通道未配置」这条明确失败，
-② 两条口**没进网关免登录白名单**（那是第 4 步，与真凭据同时做）⇒ 经网关打它们是 `code:401`。
+① 通道基线是 `disabled` ⇒ 打 C-2 得到的是「短信通道未配置」这条明确失败（真短信凭据属外部件，用户 09-25 20:3x 终裁先不采购）。
+⚪ 白名单那半**已翻面**（09-25 23:1x 用户点名批准、提交 `b902df9`）：`secure.ignore.urls` 现在已含 `/mall-portal/sso/password/reset/request` 与 `/confirm`，而改密口 `/sso/password/update` **不在**放行名单（仍要会员登录态）⇒ 挡着「能用」的只剩上面那一条通道。🔴 同一提交另现证一条口径：**gateway 这份白名单只在仓库 `application.yml` 里**，云机 Nacos 的 `mall-gateway-dev.yaml` 没有 `secure.ignore.urls` ⇒ 本仓「仓库 + Nacos 两处同改」的老规矩对 gateway 不成立（该现证出自 `b902df9`，**本会话未复验**，只登记出处）。
 **既不许读成「自助找回可用」，也不许读成「这条没做」。**
 
 | 端点 | 入参（`@RequestBody`） | 出参 | 口径 |
