@@ -59,4 +59,25 @@ public interface UmsMemberCacheService {
 
     /** 清零配额计数，例如校验成功后放行下一次失败重新计数 */
     void delAuthCodeCounter(String telephone, String scene, String counterName);
+
+    /**
+     * 存自助找回的一次性凭据（批29 第三步 C-2）。🔴 <b>值里只有 token 的摘要</b>，明文 token 只出现在
+     * 交给 {@code SmsChannel} 投递的那一次（06 §3「Redis 里只存其哈希」）。
+     *
+     * @param tokenRecord 已经拼好的值：token 摘要、memberId、发起侧 ipHash 三段以竖线分隔（顺序不可改，
+     *                    Lua 按摘要的定长 64 位切它）
+     * @param ttlSeconds  有效期，契约上限 15 分钟（配置 {@code mall.member.reset-token-ttl-seconds}）
+     */
+    void setResetToken(String telephone, String tokenRecord, long ttlSeconds);
+
+    /**
+     * 一次性消费 reset 凭据：比较摘要与删除<b>在 Redis 侧一次做完</b>（Lua），改的就是「同一个 token 用两次」。
+     *
+     * @param tokenHash 提交上来的明文 token 的摘要（比对只在这一层做，服务侧拿不到存储值）
+     * @return 命中则返回 {@code <memberId>|<ipHash>} 并<b>已作废该凭据</b>；不命中或已过期返回 {@code null}
+     */
+    String consumeResetToken(String telephone, String tokenHash);
+
+    /** 作废该手机号在途的 reset 凭据（改密成功/试错封顶/A 链路改完密之后都要清，06 §4） */
+    void delResetToken(String telephone);
 }

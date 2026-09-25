@@ -91,8 +91,11 @@ public class WebLogAspect {
     /**
      * 🔴 T-44：这些 URI 的**响应体**里带「一次性凭据」，而它的键名是通用的 {@code data} ⇒ 不能把 {@code data} 整体加进敏感键
      * （会把所有列表/详情接口的响应都遮掉）。所以按 URI 精确放行一条规则：命中就把 {@code data} 当敏感键遮掉。
-     * 现网唯一命中者是 {@code /sso/getAuthCode}（{@code mall.member.auth-code-echo=true} 时把验证码回显在 data 里，
+     * 建这条规则时命中者是 {@code /sso/getAuthCode}（{@code mall.member.auth-code-echo=true} 时把验证码回显在 data 里，
      * 2026-09-22 统一步验 Ⓒ 实测到「手机号 + 当次有效验证码」明文同在一行日志里）。
+     * 🔴 批29 第三步把 {@code auth-code-echo} 整个废掉（凭据不再进响应体）⇒ 这条规则如今遮的是一个<b>已经空掉的形状</b>，
+     * 留着作纵深防御：将来若有新口把凭据塞进 {@code data}，配置里加一个 URI 就能挡，不必再动切面。
+     * 找回链路（C-2/C-3）不依赖这条 —— 它的凭据字段叫 {@code resetToken}，由 {@code token} 子串规则自动遮。
      */
     @Value("${mall.log.mask-data-result-uris:/sso/getAuthCode}")
     private String maskDataResultUris;

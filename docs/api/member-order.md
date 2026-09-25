@@ -82,7 +82,8 @@
 | 同一手机号 <60s 内第二次 | `code:500` + `验证码发送过于频繁，请稍后再试` |
 | 滚动 24h 内第 11 次 | `code:500` + `该手机号获取验证码已达当日上限` |
 | `telephone` 为空 | `code:500` + `请输入手机号` |
-| 正常 | `code:200`；是否回显验证码仍由 `mall.member.auth-code-echo` 决定（默认 false，**dev 才 true**） |
+| 通道不可用（`mall.sms.channel=disabled`，基线即此） | `code:500` + `短信通道未配置（mall.sms.channel=disabled）…` ⇒ 🔴 **不再"假装已发送"**，也不再烧配额（检查排在计数之前） |
+| 正常 | `code:200` + `验证码已发送至该手机号`，`data:null`。🔴 **响应体里永远没有验证码** —— `mall.member.auth-code-echo` 已于批29 第三步整个废掉（键也没了），开发取码走 `mall.sms.channel=logging` 的日志行 |
 
 - 阈值键：`mall.member.auth-code-send-interval-seconds`(60) / `auth-code-daily-limit`(10) / `auth-code-max-verify-fail`(5)，都有 `@Value` 默认值 ⇒ 不配也跑。
 - Redis 键形态（🔴 批29 第二步起**一律带 scene 段**）：验证码本体 `mall-dev:ums:authCode:<scene>:<telephone>`，计数器 `mall-dev:ums:authCode:{sendInterval|sendDaily|verifyFail}:<scene>:<telephone>`。`scene ∈ {register, pwd-reset}`，🔴 **不传 = `register`**（H5 现在就是这么打的，做成必填会当场打死注册流程）。两个场景的码与配额**物理分开**：否则「申请注册」拿到的码可以喂给改密（混淆代理），且注册侧试错会烧掉改密侧配额。
@@ -136,7 +137,39 @@
 
 ### 5.8 改密/找回时的在途凭据作废（批29 第二步补的 J6 那半格）
 
-`POST /sso/password/update` 成功路径上除了清会话，还会 `delAuthCodeAllScenes(phone)` ⇒ 攻击者即使骗发过一次验证码，**上一轮拿到的码在这次改密之后也不再能用**。⛔ 这一步不能省：只踢会话不清凭据 = 换密码却留着旧钥匙。
+`POST /sso/password/update` 成功路径上除了清会话，还会 `delAuthCodeAllScenes(phone)` + `delResetToken(phone)`（后者批29 第三步补）⇒ 攻击者即使骗发过一次验证码或骗到一枚找回 token，**上一轮的凭据在这次改密之后都不再能用**。⛔ 这一步不能省：只踢会话不清凭据 = 换密码却留着旧钥匙。判据：`PasswordResetFlowIT.loggedInPasswordChangeRevokesInFlightResetToken`。
+
+### 5.9 找回密码两条匿名口 `POST /sso/password/reset/request` 与 `/reset/confirm`（批29 第三步 C-2/C-3）
+
+🔴 **当前状态 = 「已实现未开启」**：端点、凭据模型、反枚举、通道抽象都已落码并跑过 IT，但
+① 通道基线是 `disabled` ⇒ 打 C-2 得到的是「短信通道未配置」这条明确失败，
+② 两条口**没进网关免登录白名单**（那是第 4 步，与真凭据同时做）⇒ 经网关打它们是 `code:401`。
+**既不许读成「自助找回可用」，也不许读成「这条没做」。**
+
+| 端点 | 入参（`@RequestBody`） | 出参 | 口径 |
+|---|---|---|---|
+| C-2 `/sso/password/reset/request` | `{telephone}` | `code:200` + `若该手机号已注册，重置凭据已发送` | 🔴 **手机号存在与否，响应逐字节相同**（判据 J3）。差异只进内部日志（`event=member_password_reset_requested result=no_such_member\|issued`）。未注册的号：不产凭据、不投递、但**同样吃掉该号自己的间隔/当日配额**（否则配额差异又变成枚举面） |
+| C-3 `/sso/password/reset/confirm` | `{telephone, resetToken, newPassword}` | `code:200` + `密码重置成功，请用新密码登录` | 失败一律同一句 `重置凭据无效或已过期，请重新申请`（不区分「没这号 / token 错 / 已过期 / 号与凭据不匹配」）。⚠️ 字段叫 **`resetToken`** 而不是契约表里的 `code`：`code` 是 `CommonResult` 的通用响应键、进不了日志消毒器的敏感表，而 `token` 在子串规则里 ⇒ 改名是**由构造保证「凭据不落日志」**（契约回写已登记） |
+
+凭据模型（06 §3，判据 J5 的 B 链路那半）：
+- `SecureRandom(32B)` → **base64url 无填充 43 字符**；Redis 里只存 `SHA-256(token)`，值形如 `<64 位摘要>|<memberId>|<ipHash>`，TTL = `mall.member.reset-token-ttl-seconds`(900s，契约上限 15 分钟)。
+- 键：`mall-dev:ums:authCode:reset:<telephone>` ⇒ **一个号同时只有一枚在途凭据**，重新申请即覆盖。
+- 消费 = Lua 里「比对前 64 位摘要 + 删除 + 返回后半段」**一次做完**（与第二步的验证码消费同一套 `GETDEL` 语义，不是读后删）。
+- 试错封顶：`resetTokenFail` 计数器（🔴 **单独一档**，不与 6 位码的 `verifyFail` 共用，否则降级路径的试错会烧掉找回配额）累计 5 次即作废该凭据并清零。
+- 弱绑定：`ipHash = SHA-256(clientIp)` 前 16 位，**只审计不拒**（现状 `trusted-proxies` 未配置、匿名流量共用源 IP ⇒ 硬绑会挡死真实用户；判据 `ipChangeDoesNotBlockConfirm` 钉住「不拒」这个方向，别反过来改成拒）。
+- 成功之后：改库 → 清会员缓存 → 清两场景验证码 → **全端登出**（`revokeSessions(id, false)`，无「保留当前设备」这一档，因为这条链路本来就没有会话）→ `event=member_password_changed member_id=… scene=B session_revoked=…`。⚪ 这条路径上**不再**多删一次 token：删除只由那次 Lua 原子消费做（多补一句 Java 侧 `delResetToken` 会让 J5「不能用两次」的断言恒真 —— 变异 F 就是这么被抓出来的）。
+
+⛔ 明确没做的两件：① 没有把 C-2/C-3 加进网关白名单（顺序见 06 §10，先加白名单再落守卫就是开着洞上线）；② **没有**给 6 位短信码留一条能走通找回的路 —— `getAuthCode?scene=pwd-reset` 那枚码在找回链路上是 J4 的反面对照物，正式凭据只有 token（两条改密门并存正是 D-1 要消掉的东西）。
+
+### 5.10 短信通道三档 `mall.sms.channel`（批29 第三步，接缝形状照抄 §退款通道 `RefundChannel`）
+
+| 值 | 实现 | 装配条件 | 用途 |
+|---|---|---|---|
+| `disabled` | `DisabledSmsChannel` | 基线（`application.yml` 写死 + `matchIfMissing=true`） | 能力缺席时**明确失败**，不静默假装发送 |
+| `logging` | `LoggingSmsChannel` | 只有 `application-dev.yml`（与 IT 的属性）会配 | 凭据进日志不进接口：`【通道未验】logging 短信通道生效 … credential=` |
+| `aliyun` | `AliyunSmsChannel` | 显式配 | 凭据门（四项缺一即拒）+ 重试 3 次指数退避 + 连续 5 趟失败降级。**投递本体是占位**：仓里没有 dysmsapi SDK、离线也拉不进，手写签名又没有可信测试向量 ⇒ 第 4 步接真通道时替换 `invokeSend` 一个方法 |
+
+🔴 三枚实现由同一个属性互斥装配，**默认档是 `disabled`** ⇒ 生产不改配置就拿不到「把凭据打进日志」那枚（判据 `SmsChannelSelectionTest.defaultsToDisabled`，与退款侧 `RefundChannelSelectionTest` 同一条理由）。
 
 ⚠️ **未做且不能现在做**：`plan/06` §9 的「IP 第二桶」（同来源对不同手机号轮着申请）—— 网关匿名流量共用一个源 IP 且 `trusted-proxies` 从未配置（`docs/api/search.md:94-102` 现证同一根因），按明文 IP 加桶会把 NAT 后的真实用户整批挡死 ⇒ 排在 `trusted-proxies` 之后，属移交件。
 

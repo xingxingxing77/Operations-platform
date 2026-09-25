@@ -13,10 +13,13 @@ import com.dev.mall.model.UmsMemberExample;
 import com.dev.mall.model.UmsMemberLevel;
 import com.dev.mall.model.UmsMemberLevelExample;
 import com.dev.mall.portal.constant.AuthCodeScene;
+import com.dev.mall.portal.dto.MemberPasswordResetConfirmParam;
 import com.dev.mall.portal.dto.MemberPasswordUpdateParam;
 import com.dev.mall.portal.service.UmsMemberCacheService;
 import com.dev.mall.portal.service.UmsMemberService;
+import com.dev.mall.portal.service.sms.SmsChannel;
 import com.dev.mall.portal.util.AuthCodeDigest;
+import com.dev.mall.portal.util.ResetTokenDigest;
 import com.dev.mall.portal.util.StpMemberUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,8 +30,10 @@ import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 
 import java.security.SecureRandom;
+import java.util.Base64;
 import java.util.Date;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * 会员管理Service实现类
@@ -38,17 +43,31 @@ public class UmsMemberServiceImpl implements UmsMemberService {
     private static final Logger LOGGER = LoggerFactory.getLogger(UmsMemberServiceImpl.class);
     /** 验证码是纯数字，必须用 CSPRNG：new Random() 的序列可由观测到的少量输出推测 */
     private static final SecureRandom AUTH_CODE_RANDOM = new SecureRandom();
+    /** reset token 的字节数 = 256bit（06 §3「推荐形态」：不可枚举，所以不靠「错 N 次」兜底） */
+    private static final int RESET_TOKEN_BYTES = 32;
     private static final String AUTH_CODE_COUNTER_INTERVAL = "sendInterval";
     private static final String AUTH_CODE_COUNTER_DAILY = "sendDaily";
     private static final String AUTH_CODE_COUNTER_FAIL = "verifyFail";
+    /** token 试错计数<b>单独一档</b>，不与 6 位码的 verifyFail 共用 ⇒ 降级路径的试错烧不掉找回的配额 */
+    private static final String AUTH_CODE_COUNTER_TOKEN_FAIL = "resetTokenFail";
     /** 当日配额用滚动窗口实现（从第一次发送起算 24h），不是自然日 */
     private static final long AUTH_CODE_DAILY_WINDOW_SECONDS = 24 * 60 * 60L;
+    /** 手机号必须是 11 位数字：这条校验同时是<b>Redis 键的输入清洗</b>（键里会拼进这个串） */
+    private static final Pattern TELEPHONE = Pattern.compile("\\d{11}");
+    /**
+     * C-3 的<b>唯一</b>失败文案：号不存在、token 不对、token 过期、号与凭据不匹配都回这一句。
+     * 🔴 每多一条区分性文案，就多一个枚举面（06 §5）。
+     */
+    private static final String RESET_FAILURE_MESSAGE = "重置凭据无效或已过期，请重新申请";
     @Autowired
     private UmsMemberMapper memberMapper;
     @Autowired
     private UmsMemberLevelMapper memberLevelMapper;
     @Autowired
     private UmsMemberCacheService memberCacheService;
+    /** 投递能力由通道回答，不住在服务里（06 §6，形状照抄 {@code service/refund/RefundChannel}） */
+    @Autowired
+    private SmsChannel smsChannel;
     @Value("${redis.key.authCode}")
     private String REDIS_KEY_PREFIX_AUTH_CODE;
     @Value("${redis.expire.authCode}")
@@ -59,6 +78,9 @@ public class UmsMemberServiceImpl implements UmsMemberService {
     private int authCodeDailyLimit;
     @Value("${mall.member.auth-code-max-verify-fail:5}")
     private int authCodeMaxVerifyFail;
+    /** 找回凭据有效期，契约上限 15 分钟（06 §3「改密凭据 ≤15min」） */
+    @Value("${mall.member.reset-token-ttl-seconds:900}")
+    private long resetTokenTtlSeconds;
 
     @Override
     public UmsMember getByUsername(String username) {
@@ -109,11 +131,11 @@ public class UmsMemberServiceImpl implements UmsMemberService {
     }
 
     @Override
-    public String generateAuthCode(String telephone, String scene) {
-        if (StrUtil.isEmpty(telephone)) {
-            Asserts.fail("请输入手机号");
-        }
-        String codeScene = AuthCodeScene.normalize(scene);
+    public void sendAuthCode(String telephone, String scene) {
+        String codeScene = requireTelephoneAndScene(telephone, scene);
+        // 🔴 通道能力排在配额计数之前：否则通道没配时每次点击都在烧这台号当日那 10 次发码机会
+        //（与退款侧 RefundStatusGateTest.switchIsCheckedBeforeStatus 同一条根因）
+        smsChannel.ensureUsable();
         //先卡最小间隔：incr 后不为 1 说明窗口内已经取过码
         long intervalCount = memberCacheService.incrAuthCodeCounter(telephone, codeScene,
                 AUTH_CODE_COUNTER_INTERVAL, authCodeSendIntervalSeconds);
@@ -132,7 +154,121 @@ public class UmsMemberServiceImpl implements UmsMemberService {
         String plainCode = sb.toString();
         // 🔴 存摘要不存明文：任何能读 Redis 的位置（日志、监控、被入侵的从库）都不该拿到可用的码
         memberCacheService.setAuthCode(telephone, codeScene, AuthCodeDigest.of(plainCode, telephone, codeScene));
-        return plainCode;
+        // 明文码的唯一出口是通道（dev 走 LoggingSmsChannel 打日志）。🔴 不再返回给 controller，
+        // 那个返回值就是 auth-code-echo 那颗雷的喂口（06 §6）
+        smsChannel.send(telephone, codeScene, plainCode);
+    }
+
+    @Override
+    public void requestPasswordReset(String telephone, String clientIp) {
+        requireTelephone(telephone);
+        // J7：通道缺席 ⇒ 明确失败，且<b>不发码、不产凭据、不烧配额</b>（不是静默成功）
+        smsChannel.ensureUsable();
+        long intervalCount = memberCacheService.incrAuthCodeCounter(telephone, AuthCodeScene.PWD_RESET,
+                AUTH_CODE_COUNTER_INTERVAL, authCodeSendIntervalSeconds);
+        if (intervalCount > 1) {
+            Asserts.fail("找回请求过于频繁，请稍后再试");
+        }
+        long dailyCount = memberCacheService.incrAuthCodeCounter(telephone, AuthCodeScene.PWD_RESET,
+                AUTH_CODE_COUNTER_DAILY, AUTH_CODE_DAILY_WINDOW_SECONDS);
+        if (dailyCount > authCodeDailyLimit) {
+            Asserts.fail("该手机号今日找回次数已达上限");
+        }
+        UmsMember member = getByTelephone(telephone);
+        if (member == null) {
+            // 🔴 反枚举（J3）：这台号没注册也是「成功」。原因只进内部日志，绝不进响应体（06 §5）
+            LOGGER.warn("event=member_password_reset_requested result=no_such_member telephone_suffix={}",
+                    telephone.substring(telephone.length() - 4));
+            return;
+        }
+        byte[] tokenBytes = new byte[RESET_TOKEN_BYTES];
+        AUTH_CODE_RANDOM.nextBytes(tokenBytes);
+        // base64url 无填充：256bit ⇒ 43 个字符，能安全放进链接与短信正文，不会被 URL 编码改掉
+        String plainToken = Base64.getUrlEncoder().withoutPadding().encodeToString(tokenBytes);
+        String ipHash = ResetTokenDigest.ofClientIp(clientIp);
+        // 一个号同时只有一枚在途凭据（键按手机号派生 ⇒ 重新申请即覆盖旧的）
+        memberCacheService.setResetToken(telephone,
+                ResetTokenDigest.ofToken(plainToken) + "|" + member.getId() + "|" + ipHash, resetTokenTtlSeconds);
+        smsChannel.send(telephone, AuthCodeScene.PWD_RESET, plainToken);
+        LOGGER.info("event=member_password_reset_requested result=issued member_id={} scene=B token_ttl_seconds={}",
+                member.getId(), resetTokenTtlSeconds);
+    }
+
+    @Override
+    public void confirmPasswordReset(MemberPasswordResetConfirmParam param, String clientIp) {
+        String telephone = param == null ? null : param.getTelephone();
+        String plainToken = param == null ? null : param.getResetToken();
+        String newPassword = param == null ? null : param.getNewPassword();
+        requireTelephone(telephone);
+        if (StrUtil.isEmpty(plainToken) || StrUtil.isEmpty(newPassword)) {
+            Asserts.fail(RESET_FAILURE_MESSAGE);
+        }
+        String consumed = memberCacheService.consumeResetToken(telephone, ResetTokenDigest.ofToken(plainToken));
+        if (consumed == null) {
+            long failCount = memberCacheService.incrAuthCodeCounter(telephone, AuthCodeScene.PWD_RESET,
+                    AUTH_CODE_COUNTER_TOKEN_FAIL, AUTH_CODE_EXPIRE_SECONDS);
+            if (failCount >= authCodeMaxVerifyFail) {
+                // 封顶即作废在途凭据并清零计数（下次申请是全新的一枚）
+                memberCacheService.delResetToken(telephone);
+                memberCacheService.delAuthCodeCounter(telephone, AuthCodeScene.PWD_RESET, AUTH_CODE_COUNTER_TOKEN_FAIL);
+                LOGGER.warn("event=member_password_reset_confirm result=token_invalidated_after_fail_caps telephone_suffix={}",
+                        telephone.substring(telephone.length() - 4));
+            }
+            Asserts.fail(RESET_FAILURE_MESSAGE);
+        }
+        // 值形如 `<64 位摘要>|<memberId>|<ipHash>`，consume 时已在 Redis 侧原子删掉 ⇒ 到这里摘要那段已经被切掉，
+        // 剩两部分：parts[0]=memberId、parts[1]=ipHash
+        String[] parts = consumed.split("\\|");
+        boolean shapeOk = parts.length == 2 && parts[0].matches("\\d+");
+        UmsMember member = shapeOk ? getById(Long.valueOf(parts[0])) : null;
+        if (member == null || !telephone.equals(member.getPhone())) {
+            // 凭据指向的账号与提交的手机号不一致（改过绑定的号、或值被人为改坏）⇒ 同一句失败文案
+            LOGGER.warn("event=member_password_reset_confirm result=token_account_mismatch telephone_suffix={}",
+                    telephone.substring(telephone.length() - 4));
+            Asserts.fail(RESET_FAILURE_MESSAGE);
+        }
+        // 🔴 弱绑定（06 §3）：IP 变了<b>不拒</b>。现状网关匿名流量共用一个源 IP、`trusted-proxies` 从未配置
+        //（同 §9 第二桶判定不做的那条根因）⇒ 按明文 IP 硬绑会把真实用户整批挡死。只留一条 warn 供事后审计。
+        if (!parts[1].equals(ResetTokenDigest.ofClientIp(clientIp))) {
+            LOGGER.warn("event=member_password_reset_confirm result=ip_hash_mismatch member_id={} issued_ip_hash={} current_ip_hash={}",
+                    member.getId(), parts[1], ResetTokenDigest.ofClientIp(clientIp));
+        }
+        checkNewPassword(newPassword, null, member);
+        UmsMember record = new UmsMember();
+        record.setId(member.getId());
+        record.setPassword(BCrypt.hashpw(newPassword));
+        memberMapper.updateByPrimaryKeySelective(record);
+        memberCacheService.delMember(member.getId());
+        // 06 §4：B 链路改完密，其它在途凭据（两个场景的 6 位码）一并清掉。
+        // ⛔ 这里**不再**多删一次 reset token —— token 的删除只由上面那次 Lua 消费做（原子的那一步）。
+        // 多补一句 `delResetToken` 看着更保险，实际效果是把 J5「同一枚凭据不能用两次」的判据遮掉：
+        // 就算 Lua 只比较不删，第二次喂同一个 token 也会因为这条 Java 侧删除而失败 ⇒ 断言恒真。
+        memberCacheService.delAuthCodeAllScenes(telephone);
+        memberCacheService.delAuthCodeCounter(telephone, AuthCodeScene.PWD_RESET, AUTH_CODE_COUNTER_TOKEN_FAIL);
+        int revoked = revokeSessions(member.getId(), false);
+        LOGGER.info("event=member_password_changed member_id={} scene=B result=success session_revoked={} channel={}",
+                member.getId(), revoked, smsChannel.name());
+    }
+
+    /** C-2/C-3 与发码共用的入参清洗：空、非 11 位数字都当场拒（这条校验同时守住 Redis 键，不做 trim 以免键漂移） */
+    private void requireTelephone(String telephone) {
+        if (telephone == null || !TELEPHONE.matcher(telephone).matches()) {
+            Asserts.fail("请输入正确的手机号");
+        }
+    }
+
+    private String requireTelephoneAndScene(String telephone, String scene) {
+        if (StrUtil.isEmpty(telephone)) {
+            Asserts.fail("请输入手机号");
+        }
+        return AuthCodeScene.normalize(scene);
+    }
+
+    private UmsMember getByTelephone(String telephone) {
+        UmsMemberExample example = new UmsMemberExample();
+        example.createCriteria().andPhoneEqualTo(telephone);
+        List<UmsMember> members = memberMapper.selectByExample(example);
+        return CollectionUtils.isEmpty(members) ? null : members.get(0);
     }
 
     @Override
@@ -161,9 +297,10 @@ public class UmsMemberServiceImpl implements UmsMemberService {
         record.setPassword(BCrypt.hashpw(newPassword));
         memberMapper.updateByPrimaryKeySelective(record);
         memberCacheService.delMember(member.getId());
-        // 06 §4：改密之后，这个人手上"上一次的验证码"也不该还能用 ⇒ 全场景在途凭据一次清掉
+        // 06 §4：改密之后，这个人手上"上一次的验证码"与"在途的找回凭据"都不该还能用
         if (StrUtil.isNotEmpty(member.getPhone())) {
             memberCacheService.delAuthCodeAllScenes(member.getPhone());
+            memberCacheService.delResetToken(member.getPhone());
         }
         int revoked = revokeSessions(member.getId(), Boolean.TRUE.equals(param.getKeepCurrentSession()));
         LOGGER.info("event=member_password_changed member_id={} scene=A result=success session_revoked={}",
@@ -173,6 +310,9 @@ public class UmsMemberServiceImpl implements UmsMemberService {
     /**
      * 口令强度（06 §7 的下限四条）。🔴 明确**不做**在线泄露口令库查询（HIBP 之类）：
      * 那是外部依赖 + 要把口令前缀出网，属「引入新风险换不确定收益」。
+     *
+     * @param oldPassword A 链路传旧密码明文（「不能与旧密码相同」这条才有意义）；B 链路没有旧密码，传 {@code null}
+     *                    ⇒ 该条自动不适用（{@code equals(null)} 恒假），强度另三条照查
      */
     private void checkNewPassword(String newPassword, String oldPassword, UmsMember member) {
         if (newPassword.length() < 8) {

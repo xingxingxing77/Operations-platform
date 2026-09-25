@@ -2,11 +2,14 @@ package com.dev.mall.portal.controller;
 
 import cn.dev33.satoken.stp.SaTokenInfo;
 import com.dev.mall.common.api.CommonResult;
+import com.dev.mall.portal.dto.MemberPasswordResetConfirmParam;
+import com.dev.mall.portal.dto.MemberPasswordResetRequestParam;
 import com.dev.mall.portal.dto.MemberPasswordUpdateParam;
 import com.dev.mall.portal.service.UmsMemberService;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Controller;
@@ -30,8 +33,6 @@ public class UmsMemberController {
     private UmsMemberService memberService;
     @Value("${sa-token.token-prefix}")
     private String tokenHead;
-    @Value("${mall.member.auth-code-echo:false}")
-    private boolean authCodeEcho;
 
     @Operation(summary = "会员注册")
     @RequestMapping(value = "/register", method = RequestMethod.POST)
@@ -82,11 +83,30 @@ public class UmsMemberController {
                                     @RequestParam(required = false) String scene) {
         // 批29 第二步 C-4：scene 分键（register | pwd-reset）。🔴 参数可选且默认 register —— H5 现在不传它，
         // 做成必填会把线上注册流程当场打死。
-        String authCode = memberService.generateAuthCode(telephone, scene);
-        if (authCodeEcho) {
-            return CommonResult.success(authCode, "获取验证码成功");
-        }
-        return CommonResult.success(null, "验证码已生成，未开启回显（本地演示需设 mall.member.auth-code-echo=true）");
+        // 批29 第三步：🔴 废掉 auth-code-echo。这个响应体里永远不会再出现验证码（把凭据印进 HTTP 响应
+        // 就是 06 §0.2 那颗雷的引信），开发取码改走 mall.sms.channel=logging 的日志口子。
+        memberService.sendAuthCode(telephone, scene);
+        return CommonResult.success(null, "验证码已发送至该手机号");
+    }
+
+    @Operation(summary = "找回密码 · 第一步：申请重置凭据（匿名，反枚举）")
+    @RequestMapping(value = "/password/reset/request", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult resetPasswordRequest(@RequestBody MemberPasswordResetRequestParam param,
+                                             HttpServletRequest request) {
+        memberService.requestPasswordReset(param == null ? null : param.getTelephone(), request.getRemoteAddr());
+        // 🔴 这句话与手机号是否已注册<b>无关</b>（判据 J3：两个分支响应体逐字节相同）。
+        // 不许在这里加"该账号不存在"之类的区分性文案 —— 那是把这条匿名口变成账号枚举器。
+        return CommonResult.success(null, "若该手机号已注册，重置凭据已发送");
+    }
+
+    @Operation(summary = "找回密码 · 第二步：提交重置凭据与新密码（匿名）")
+    @RequestMapping(value = "/password/reset/confirm", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult resetPasswordConfirm(@RequestBody MemberPasswordResetConfirmParam param,
+                                             HttpServletRequest request) {
+        memberService.confirmPasswordReset(param, request.getRemoteAddr());
+        return CommonResult.success(null, "密码重置成功，请用新密码登录");
     }
 
     @Operation(summary = "修改密码（已登录，取会话身份）")

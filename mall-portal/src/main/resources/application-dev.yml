@@ -11,8 +11,10 @@ spring:
     import:
       - nacos:mall-portal-dev.yaml?refreshEnabled=true
 mall:
-  member:
-    auth-code-echo: true #本地无短信网关，dev 下回显验证码才能走完注册/改密流程
+  #🔴 批29 第三步废掉了原来这里的 mall.member.auth-code-echo：验证码不再回显进 HTTP 响应体（那颗雷的引信）。
+  #   dev 取码改看下面的 logging 通道
+  sms:
+    channel: logging #dev 专用：凭据（6 位码 / 找回 token）只打进日志，不进接口。日志行 `【通道未验】logging 短信通道生效 ... credential=`
   order:
     dev-endpoints:
       enabled: true #dev 才注册模拟支付与全站超时取消入口，联调的下单→支付→超时取消链路依赖它

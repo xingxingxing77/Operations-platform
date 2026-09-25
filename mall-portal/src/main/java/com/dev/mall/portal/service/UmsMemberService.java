@@ -2,6 +2,7 @@ package com.dev.mall.portal.service;
 
 import cn.dev33.satoken.stp.SaTokenInfo;
 import com.dev.mall.model.UmsMember;
+import com.dev.mall.portal.dto.MemberPasswordResetConfirmParam;
 import com.dev.mall.portal.dto.MemberPasswordUpdateParam;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,12 +27,14 @@ public interface UmsMemberService {
     void register(String username, String password, String telephone, String authCode);
 
     /**
-     * 生成验证码（批29 第二步起带场景）。
+     * 生成 6 位验证码、<b>按场景存摘要</b>后<b>交给短信通道投递</b>（批29 第二步带 scene；第三步接上通道）。
+     *
+     * <p>🔴 返回值不再是明文码（改成 void）是本批刻意破的一次形状：改前控制器拿着明文码去回显，
+     * 那颗雷（{@code mall.member.auth-code-echo}）就是被这个返回值喂出来的。凭据只许进通道，不许回 caller。
      *
      * @param scene {@code register} | {@code pwd-reset}；null/空按 {@code register}（H5 现在不传，必须照旧能跑）
-     * @return 明文码<b>只给本地回显/日志通道用</b>，Redis 里存的是摘要
      */
-    String generateAuthCode(String telephone, String scene);
+    void sendAuthCode(String telephone, String scene);
 
     /**
      * 已登录改密（批29 甲组 C-1）。被改账号**只从会话取**，入参里没有手机号可自报。
@@ -39,6 +42,23 @@ public interface UmsMemberService {
      */
     @Transactional
     void updatePassword(MemberPasswordUpdateParam param);
+
+    /**
+     * 找回密码第一步（批29 第三步 C-2）：产一枚 256bit 一次性 token、只存摘要、交通道投递。
+     *
+     * <p>🔴 <b>手机号存不存在都正常返回</b>，不抛异常也不区分文案（06 §5 / 判据 J3）：
+     * 「该账号不存在」这句话本身就是账号枚举器。差异只进内部日志。
+     *
+     * @param clientIp 仅用于弱绑定审计（落库前已取摘要，明文 IP 不进 Redis）
+     */
+    void requestPasswordReset(String telephone, String clientIp);
+
+    /**
+     * 找回密码第二步（批29 第三步 C-3）：消费 token → 改密 → 全端登出 → 清在途凭据。
+     * 失败原因（号不存在 / token 不对 / 已过期）在响应层面<b>合一成一句</b>，内部日志仍分得清。
+     */
+    @Transactional
+    void confirmPasswordReset(MemberPasswordResetConfirmParam param, String clientIp);
 
     /**
      * 给回显用的当前会员信息（批30 N-8）：与 {@link #getCurrentMember()} 同形状，但**不含密码散列**。

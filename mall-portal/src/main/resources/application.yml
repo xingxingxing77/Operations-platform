@@ -155,10 +155,10 @@ mall:
   internal:
     token: ${MALL_INTERNAL_TOKEN} #服务间内部凭据（D41）：真值只在 Nacos/环境变量。刻意不给默认值 ⇒ 没配就起不来，不会悄悄变成「凭据等于空串」
   member:
-    auth-code-echo: false #打开后 /sso/getAuthCode 会把验证码直接返回给调用方；仅本地演示（无短信网关）开启
     auth-code-send-interval-seconds: 60 #同一手机号两次取码的最小间隔
     auth-code-daily-limit: 10 #同一手机号滚动 24h 内最多发码次数
-    auth-code-max-verify-fail: 5 #验证码累计校验失败达到该次数即作废，防止 6 位数字被穷举
+    auth-code-max-verify-fail: 5 #验证码累计校验失败达到该次数即作废，防止 6 位数字被穷举；也管 reset token 的试错封顶
+    reset-token-ttl-seconds: 900 #找回密码一次性凭据的有效期（15 分钟，契约 06 §3 的上限）
   order:
     dev-endpoints:
       enabled: false #模拟支付(/order/paySuccess)与全站超时取消(/order/cancelTimeOutOrder)只在联调环境注册，见 application-dev.yml
@@ -167,6 +167,13 @@ mall:
       cron: "0 0/10 * ? * ?" #每 10 分钟一轮；只扫普通订单（order_type 0/NULL），秒杀单归 SeckillPreheatTask 的 60 秒扫描
   refund:
     channel: alipay #退款通道：alipay=真通道（需 alipay.refund.enabled + 三样凭据，缺任一即 fail-loud）；local=本地桩，只给 dev 跑链路形状用
+  sms:
+    channel: disabled #🔴 基线故意「未开通」：注册验证码与自助找回的投递通道。disabled=端点在但明确失败（不静默假装已发送）；logging=本地通道，凭据只进日志（application-dev.yml 用）；aliyun=真通道，四项凭据到位后配（06 §10 第 4 步）
+    aliyun:
+      access-key-id: #真值只在 Nacos/环境变量，禁入库（同 alipay 三样凭据口径）。留空 ⇒ ensureUsable() 直接拒
+      access-key-secret:
+      sign-name:
+      template-code:
   web:
     max-page-size: 100 #列表接口 pageSize 上界，由 mall-common 的 RequestParamGuardInterceptor 统一拦
     max-batch-ids: 200 #?ids= 批量操作单次条数上界

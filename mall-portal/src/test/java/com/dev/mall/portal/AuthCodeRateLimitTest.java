@@ -1,9 +1,11 @@
 package com.dev.mall.portal;
 
 import com.dev.mall.common.exception.ApiException;
+import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.portal.constant.AuthCodeScene;
 import com.dev.mall.portal.service.UmsMemberCacheService;
 import com.dev.mall.portal.service.impl.UmsMemberServiceImpl;
+import com.dev.mall.portal.service.sms.SmsChannel;
 import com.dev.mall.portal.util.AuthCodeDigest;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -38,9 +40,47 @@ class AuthCodeRateLimitTest {
     private static final String DAILY = "sendDaily";
     private static final String FAIL = "verifyFail";
 
+    /**
+     * 通道桩。<b>与 {@link StubCache} 共用同一条 {@code calls} 序列</b> —— 这是为了能断「通道检查排在
+     * 配额计数之前」（J7 的那半），分两条列表就证不了顺序。
+     */
+    private static final class RecordingChannel implements SmsChannel {
+        private final List<String> calls;
+        private final Map<String, String> lastByScene = new HashMap<>();
+        private boolean usable = true;
+
+        RecordingChannel(List<String> calls) {
+            this.calls = calls;
+        }
+
+        @Override
+        public String name() {
+            return "recording";
+        }
+
+        @Override
+        public void ensureUsable() {
+            calls.add("ensureUsable");
+            if (!usable) {
+                Asserts.fail("短信通道未配置");
+            }
+        }
+
+        @Override
+        public void send(String telephone, String scene, String credential) {
+            calls.add("send:" + scene + ":" + telephone);
+            lastByScene.put(scene, credential);
+        }
+
+        String lastCredential(String scene) {
+            return lastByScene.get(scene);
+        }
+    }
+
     /** 只实现发码/验码路径用到的方法；其余直接抛，防止用例悄悄漂到 DB 分支 */
     private static final class StubCache implements UmsMemberCacheService {
         private final List<String> calls = new ArrayList<>();
+        private final RecordingChannel channel = new RecordingChannel(calls);
         /** 键 = scene，值 = 摘要 */
         private final Map<String, String> stored = new HashMap<>();
         private long intervalReturn = 1L;
@@ -107,6 +147,43 @@ class AuthCodeRateLimitTest {
             calls.add("delCounter:" + counterName + ":" + scene);
         }
 
+        // ===== 批29 第三步：一次性 reset 凭据（键按手机号派生，一枚在途） =====
+        /** 存的是「摘要|memberId|ipHash」整串；消费掉即移除 */
+        private final Map<String, String> resetTokens = new HashMap<>();
+        private final List<String> resetTokenTtls = new ArrayList<>();
+
+        @Override
+        public void setResetToken(String telephone, String tokenRecord, long ttlSeconds) {
+            calls.add("setResetToken:" + telephone);
+            resetTokenTtls.add(String.valueOf(ttlSeconds));
+            resetTokens.put(telephone, tokenRecord);
+        }
+
+        @Override
+        public String consumeResetToken(String telephone, String tokenHash) {
+            calls.add("consumeResetToken:" + telephone);
+            String stored = resetTokens.get(telephone);
+            if (stored == null || !stored.startsWith(tokenHash + "|")) {
+                return null; // 🔴 摘要不匹配时绝不能删：否则猜错一次就把人家有效的凭据搞没了
+            }
+            resetTokens.remove(telephone);
+            return stored.substring(tokenHash.length() + 1);
+        }
+
+        @Override
+        public void delResetToken(String telephone) {
+            calls.add("delResetToken:" + telephone);
+            resetTokens.remove(telephone);
+        }
+
+        boolean hasResetToken(String telephone) {
+            return resetTokens.containsKey(telephone);
+        }
+
+        String resetTokenTtl() {
+            return resetTokenTtls.isEmpty() ? null : resetTokenTtls.get(resetTokenTtls.size() - 1);
+        }
+
         boolean issued() {
             return calls.stream().anyMatch(c -> c.startsWith("setAuthCode"));
         }
@@ -134,9 +211,11 @@ class AuthCodeRateLimitTest {
     private static UmsMemberServiceImpl service(StubCache cache, int dailyLimit, int maxFail) {
         UmsMemberServiceImpl svc = new UmsMemberServiceImpl();
         ReflectionTestUtils.setField(svc, "memberCacheService", cache);
+        ReflectionTestUtils.setField(svc, "smsChannel", cache.channel);
         ReflectionTestUtils.setField(svc, "authCodeSendIntervalSeconds", 60L);
         ReflectionTestUtils.setField(svc, "authCodeDailyLimit", dailyLimit);
         ReflectionTestUtils.setField(svc, "authCodeMaxVerifyFail", maxFail);
+        ReflectionTestUtils.setField(svc, "resetTokenTtlSeconds", 900L);
         ReflectionTestUtils.setField(svc, "AUTH_CODE_EXPIRE_SECONDS", 90L); // 字段就是全大写（源码 :51-52）
         return svc;
     }
@@ -149,8 +228,9 @@ class AuthCodeRateLimitTest {
     void firstRequestWithinWindowIssuesCode() {
         // 阳性对照：窗口内第一次必须真发码，否则后面所有"被拒"断言都没有意义
         StubCache cache = new StubCache();
-        String code = service(cache, 10, 5).generateAuthCode(PHONE, null);
-        assertNotNull(code);
+        service(cache, 10, 5).sendAuthCode(PHONE, null);
+        String code = cache.channel.lastCredential(AuthCodeScene.REGISTER);
+        assertNotNull(code, "通道没收到码 ⇒ 这条链路压根没投递，后面的断言都是空的");
         assertEquals(6, code.length(), "6 位数字码：" + code);
         assertTrue(cache.issued(), cache.calls.toString());
         assertEquals(60L, cache.windowOf(INTERVAL), "间隔窗口取配置值，不能写死在代码里");
@@ -159,10 +239,25 @@ class AuthCodeRateLimitTest {
         assertEquals(AuthCodeScene.REGISTER, cache.sceneOfLastIssue(), "不传 scene 时的默认值");
     }
 
+    /**
+     * 🔴 J7 的门禁那半：通道缺席时<b>明确失败</b>，而且<b>排在配额之前</b> ——
+     * 顺序错了的话，运营还没配通道，用户每点一次就在烧当日那 10 次机会（且第 11 次会变成「已达上限」这种误导性失败）。
+     */
+    @Test
+    void channelIsCheckedBeforeQuota() {
+        StubCache cache = new StubCache();
+        cache.channel.usable = false;
+        ApiException e = assertThrows(ApiException.class, () -> service(cache, 10, 5).sendAuthCode(PHONE, null));
+        assertTrue(e.getMessage().contains("通道"), e.getMessage());
+        assertFalse(cache.issued(), "通道不可用时不得发码：" + cache.calls);
+        assertFalse(cache.calls.stream().anyMatch(c -> c.startsWith("incr:")),
+                "🔴 撞通道墙之前就已经 incr ⇒ 配额被一个根本没发出去的请求烧掉：" + cache.calls);
+    }
+
     @Test
     void sceneFlowsIntoKeyAndCounters() {
         StubCache cache = new StubCache();
-        service(cache, 10, 5).generateAuthCode(PHONE, AuthCodeScene.PWD_RESET);
+        service(cache, 10, 5).sendAuthCode(PHONE, AuthCodeScene.PWD_RESET);
         assertEquals(AuthCodeScene.PWD_RESET, cache.sceneOfLastIssue(), cache.calls.toString());
         assertTrue(cache.calls.contains("incr:" + INTERVAL + ":60:" + AuthCodeScene.PWD_RESET),
                 "🔴 计数器不带 scene ⇒ 注册侧试错会烧掉改密侧配额：" + cache.calls);
@@ -172,7 +267,8 @@ class AuthCodeRateLimitTest {
     @Test
     void storedValueIsADigestNotThePlainCode() {
         StubCache cache = new StubCache();
-        String code = service(cache, 10, 5).generateAuthCode(PHONE, AuthCodeScene.REGISTER);
+        service(cache, 10, 5).sendAuthCode(PHONE, AuthCodeScene.REGISTER);
+        String code = cache.channel.lastCredential(AuthCodeScene.REGISTER);
         String stored = cache.stored.get(AuthCodeScene.REGISTER);
         assertNotNull(stored);
         assertThrows(AssertionError.class, () -> assertEquals(code, stored), "等值断言现在应当失败");
@@ -186,7 +282,7 @@ class AuthCodeRateLimitTest {
     void secondRequestWithinIntervalIsRejectedWithoutIssuing() {
         StubCache cache = new StubCache();
         cache.intervalReturn = 2L;
-        ApiException e = assertThrows(ApiException.class, () -> service(cache, 10, 5).generateAuthCode(PHONE, null));
+        ApiException e = assertThrows(ApiException.class, () -> service(cache, 10, 5).sendAuthCode(PHONE, null));
         assertTrue(e.getMessage().contains("频繁"), e.getMessage());
         assertFalse(cache.issued(), "被间隔挡下时不得再发码：" + cache.calls);
     }
@@ -195,7 +291,7 @@ class AuthCodeRateLimitTest {
     void dailyLimitRejectsTheRequestRightAfterTheThreshold() {
         StubCache cache = new StubCache();
         cache.dailyReturn = 11L;   // 上限 10
-        ApiException e = assertThrows(ApiException.class, () -> service(cache, 10, 5).generateAuthCode(PHONE, null));
+        ApiException e = assertThrows(ApiException.class, () -> service(cache, 10, 5).sendAuthCode(PHONE, null));
         assertTrue(e.getMessage().contains("上限"), e.getMessage());
         assertFalse(cache.issued(), "超限那次不得真的发出第 11 枚码：" + cache.calls);
     }
@@ -230,7 +326,7 @@ class AuthCodeRateLimitTest {
     @Test
     void unknownSceneIsRejectedNotSilentlyDefaulted() {
         StubCache cache = new StubCache();
-        ApiException e = assertThrows(ApiException.class, () -> service(cache, 10, 5).generateAuthCode(PHONE, "admin-reset"));
+        ApiException e = assertThrows(ApiException.class, () -> service(cache, 10, 5).sendAuthCode(PHONE, "admin-reset"));
         assertTrue(e.getMessage().contains("场景"), e.getMessage());
         assertFalse(cache.issued(), "未知场景不得发码：" + cache.calls);
     }

@@ -708,3 +708,40 @@ M6（接口 + 实现同时摘）回滚判据当场红（`expected: "IT-T42-commi
 `EsSyncFailLogIT` **5/5**（37.73 s 首跑）；admin 四张 IT **14/14**（10:19 min，夹具表数 78→79 之后另外三类都没红）；
 变异 **M-C**（摘 mapper `bumpPending` 的 `AND status='PENDING'`）⇒ IT 一条红、**M-D**（`execute`→`submit`）⇒ 单测两条红，两次都逐字节还原读回。
 ⚪ 未实测：真表在**运行中的 admin 进程**里跑一次端到端（search 不可达 → 落账 → replay → 销账），要 D/E 档环境，排到批24 之后的第一次真起服务那批。
+
+---
+
+## D55(找回凭据与短信通道) 批29 第三步：自助找回密码落成 **256bit 一次性 token**，凭据投递改走 **`SmsChannel` 三档**，并把 **`auth-code-echo` 整个废掉**（🔴 台账只能是「已实现未开启」）
+
+**选了什么**：C-2 `POST /sso/password/reset/request` + C-3 `/reset/confirm` 两条匿名口落码；凭据不是 6 位短信码而是
+`SecureRandom(32B)`→base64url 43 字符，Redis 里只存 `SHA-256(token)`（值 `<摘要>|<memberId>|<ipHash>`，TTL 900s），
+消费用 Lua「比对前 64 位 + 删 + 返回后半段」**一次做完**；通道抽象 `SmsChannel`（`aliyun`/`logging`/`disabled` 三枚互斥实现，
+基线 `mall.sms.channel=disabled`）；`mall.member.auth-code-echo` 从代码与两份 yml 里删除。顺序按契约 `06` §10 走到第 3 步。
+
+**为什么 token 而不是复用第二步那套 6 位码**：6 位码的空间只有 10^6，安全性完全压在"错 5 次作废"这一档上，
+而"找回"是**匿名口**（谁都能拿别人的手机号试），把它和"注册"共用一种凭据、一个键前缀，就是把弱信任根塞进强信任操作（`06` §1 那句话）。
+token 是 2^256 ⇒ 试错封顶从"安全主力"降级成"防骚扰"，两条链路即便将来共用投递通道也不互相开门。
+
+**为什么 `auth-code-echo` 是删掉而不是关掉**：它的问题是**形状**不是取值 —— 只要"凭据能出现在 HTTP 响应里"这条路存在，
+`/sso/getAuthCode` 就是一个"谁打到谁就能改这个号密码"的口（`06` §0.2 第四行那颗雷，`docs/security-review.md` 的 `T-44` 是它的日志面）。
+所以这次连 `UmsMemberService.generateAuthCode` 的**返回值**一起去掉（改 `void sendAuthCode`）：
+控制器拿不到明文码，将来就没有"顺手回显一下"的余地。开发取码改走 `logging` 通道（凭据进日志、不进接口）。
+
+**为什么不照 §6 那句「仅 dev profile 可装配」用 `@Profile("dev")`**：本仓的互斥装配惯例是**属性门**（`LocalStubRefundChannel` 就是
+`mall.refund.channel=local`），而且基线 `application.yml` 已经把 `spring.profiles.active` 写成 `dev` ⇒ 拿 profile 当门等于
+"忘了改 profile 就默认开着"（同一理由见 D 关于 dev-endpoints 的那条）。属性门更硬：**prod/compose 不改配置就拿不到 `logging`**。
+
+**两处硬约束（不写出来下次一定被改回去）**：
+1. C-3 的凭据字段叫 **`resetToken`** 而不是契约表里的 `code` —— 日志消毒器按**字段名**遮（`WebLogSanitizer` 的 `token` 在子串表里，
+   而 `code` 是 `CommonResult` 的通用响应键、加进去会把所有接口的 `code:200` 一起遮掉）。改名是"由构造保证凭据不落日志"，
+   不是命名偏好；契约回写已登记（`docs/api/member-order.md` §5.9）。
+2. `ensureUsable()` 必须排在**配额计数之前**（与退款侧 `RefundStatusGateTest.switchIsCheckedBeforeStatus` 同一条根因）：
+   顺序反了的话，通道没配期间用户每点一次就在烧自己那 10 次/日的配额，第 11 次会读成"已达上限"这种误导性失败。
+
+**明确没做（不是漏了）**：① 没把 C-2/C-3 加进网关免登录白名单、没配真短信凭据 ⇒ **第 4 步**，与 `06` §10 一致；
+② `AliyunSmsChannel.invokeSend` 是**占位**——仓里没有 dysmsapi SDK（`~/.m2` 现证只有 oss/ecs/kms/ram/sts/core）、离线拉不进，
+而手写 RPC 签名**没有可信测试向量**（自己写期望值＝恒真断言）⇒ 宁可不写；重试 3 次退避与"连续 5 趟失败降级"这两件是真的、可测并已测；
+③ `06` §9 的 IP 第二桶照第二步的判定不做；④ **弱绑定是刻意的**：`ipHash` 不匹配只 warn 不拒，
+判据 `ipChangeDoesNotBlockConfirm` 钉的就是"不拒"这个方向 —— 别看到"IP 变了还能改"就当成缺陷去加硬绑（那会挡死 NAT/网关后的真实用户）。
+
+**证据**：`logs/2026-09-25-批29第三步-短信通道与自助找回端点.md`。门禁 120→**136**；`PasswordResetFlowIT` **6/6**、`AuthCodeSceneIT` 回归 **5/5**；变异 **E**（未注册分支回"该账号不存在"）⇒ J3 与门禁 `unknownPhoneIssuesNothing` 红、**F**（Lua 摘掉 `DEL`）⇒ J5 红，读数与还原见日志。⚪ 未实测：真短信投递（通道未验）、经网关端到端（未加白名单）。

@@ -3,6 +3,7 @@ package com.dev.mall.portal.it;
 import com.dev.mall.portal.constant.AuthCodeScene;
 import com.dev.mall.portal.service.UmsMemberCacheService;
 import com.dev.mall.portal.service.UmsMemberService;
+import com.dev.mall.portal.service.sms.LoggingSmsChannel;
 import com.dev.mall.portal.util.AuthCodeDigest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
@@ -48,8 +49,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
         "spring.cloud.sentinel.eager=false",
         "spring.rabbitmq.listener.simple.auto-startup=false",
         "management.tracing.enabled=false",
-        // 本类要拿码去走注册流程 ⇒ 必须开回显（真短信通道属第三步；06 §6 定的是最终要废掉这个开关）
-        "mall.member.auth-code-echo=true",
+        // 🔴 第三步起凭据不回显：开发/判据拿码走 logging 通道（06 §6 废掉 auth-code-echo 的替身）
+        "mall.sms.channel=logging",
         "seckill.preheat-scan-ms=3600000",
         "seckill.cancel-sweep-ms=3600000",
         "seckill.reconcile-scan-ms=3600000",
@@ -78,6 +79,8 @@ class AuthCodeSceneIT {
     private UmsMemberCacheService cacheService;
     @Autowired
     private StringRedisTemplate redis;
+    @Autowired
+    private LoggingSmsChannel loggingSmsChannel;
     @Value("${redis.database}")
     private String redisDatabase;
     @Value("${redis.key.authCode}")
@@ -106,15 +109,24 @@ class AuthCodeSceneIT {
         return phone;
     }
 
-    /** 取一枚新场景的码（走真 HTTP ⇒ 顺带钉住 controller 的 scene 参数接线） */
+    /**
+     * 取一枚新场景的码：走真 HTTP（顺带钉 controller 的 scene 接线），码从 {@link LoggingSmsChannel} 那一侧取。
+     *
+     * <p>🔴 这个「只能从通道取」本身就是第三步的判据：改前是 {@code mall.member.auth-code-echo} 把码印进
+     * 响应体 {@code data}，谁打到这个口谁就能改任意账号密码（06 §0.2 那颗雷）。现在断两件事 ——
+     * 响应体里<b>永远不该出现 6 位数字</b>，而通道<b>确实收到了</b>那枚码。
+     */
     private String fetchCode(String phone, String scene) throws Exception {
         String url = scene == null
                 ? "/sso/getAuthCode?telephone=" + phone
                 : "/sso/getAuthCode?telephone=" + phone + "&scene=" + scene;
         String body = mockMvc.perform(get(url)).andReturn().getResponse().getContentAsString();
-        Matcher m = Pattern.compile("\"data\":\"(\\d{6})\"").matcher(body);
-        assertThat(m.find()).as("没拿到回显的 6 位码（phone=%s, scene=%s），响应=%s", phone, scene, body).isTrue();
-        return m.group(1);
+        assertThat(body).as("🔴 响应体里出现 6 位数字 = auth-code-echo 那颗雷又回来了").doesNotContainPattern("\\d{6}");
+        String expectScene = scene == null ? AuthCodeScene.REGISTER : scene;
+        String code = loggingSmsChannel.lastCredential(expectScene);
+        assertThat(code).as("通道没收到码（phone=%s, scene=%s），响应=%s", phone, scene, body).isNotNull();
+        loggingSmsChannel.forget(); // 一次一条：后面的断言只能拿到<b>这次</b>取的码，不会拿到上一步残留的
+        return code;
     }
 
     private String register(String phone, String code) throws Exception {

@@ -29,6 +29,20 @@ public class UmsMemberCacheServiceImpl implements UmsMemberCacheService {
             "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end",
             Long.class);
 
+    /**
+     * reset 凭据的一次性消费：值的前 64 位是 token 摘要（{@code ResetTokenDigest.ofToken} 的定长），
+     * 命中则<b>在同一条脚本里删掉</b>并返回后半段（{@code memberId|ipHash}）。
+     * 🔴 定长切值而不是按分隔符找：摘要长度由 SHA-256 决定，改它等于换存储格式（要走数据迁移，不许顺手改）。
+     */
+    private static final RedisScript<String> CONSUME_RESET_TOKEN = new DefaultRedisScript<>(
+            "local v = redis.call('GET', KEYS[1])\n"
+                    + "if v and string.sub(v, 1, 64) == ARGV[1] then\n"
+                    + "  redis.call('DEL', KEYS[1])\n"
+                    + "  return string.sub(v, 66)\n"
+                    + "end\n"
+                    + "return nil",
+            String.class);
+
     @Autowired
     private RedisService redisService;
     /**
@@ -121,6 +135,32 @@ public class UmsMemberCacheServiceImpl implements UmsMemberCacheService {
     /** 🔴 键里带 scene ⇒ 两个场景的码互不通用（批29 第二步 C-4）。 */
     private String authCodeKey(String telephone, String scene) {
         return REDIS_DATABASE + ":" + REDIS_KEY_AUTH_CODE + ":" + scene + ":" + telephone;
+    }
+
+    @CacheException
+    @Override
+    public void setResetToken(String telephone, String tokenRecord, long ttlSeconds) {
+        stringRedisTemplate.opsForValue().set(resetTokenKey(telephone), tokenRecord, Duration.ofSeconds(ttlSeconds));
+    }
+
+    @CacheException
+    @Override
+    public String consumeResetToken(String telephone, String tokenHash) {
+        return stringRedisTemplate.execute(CONSUME_RESET_TOKEN, List.of(resetTokenKey(telephone)), tokenHash);
+    }
+
+    @CacheException
+    @Override
+    public void delResetToken(String telephone) {
+        stringRedisTemplate.delete(resetTokenKey(telephone));
+    }
+
+    /**
+     * 一个手机号<b>同时只有一枚在途 reset 凭据</b>：键按手机号派生，重新申请即覆盖旧的
+     * （06 §3「错 5 次作废」也要能一步做到，靠的就是这个键唯一）。
+     */
+    private String resetTokenKey(String telephone) {
+        return REDIS_DATABASE + ":" + REDIS_KEY_AUTH_CODE + ":reset:" + telephone;
     }
 
     private String counterKey(String telephone, String scene, String counterName) {
