@@ -511,30 +511,24 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     @Override
     public java.util.Map<String, Integer> statusCount() {
         UmsMember member = memberService.getCurrentMember();
-        // 键的顺序与前端 tab 一致；缺档补 0（这里 0 是真的"没有单"，与 N-2 的 null 语义不同）
+        // 键的顺序与前端 tab 一致；缺档补 0（这里的 0 是"真的没单"，与 N-2 无评价回 null 是两种语义）
         java.util.Map<String, Integer> buckets = new java.util.LinkedHashMap<>();
         buckets.put("unpaid", 0);
         buckets.put("unshipped", 0);
         buckets.put("received", 0);
         buckets.put("done", 0);
         buckets.put("closed", 0);
+        java.util.Map<Integer, String> keyByStatus = java.util.Map.of(
+                0, "unpaid", 1, "unshipped", 2, "received", 3, "done", 4, "closed");
         int all = 0;
         for (com.dev.mall.portal.domain.OrderStatusCountRow row : portalOrderDao.countByStatus(member.getId())) {
-            Integer status = row.getStatus();
-            Integer cnt = row.getCnt() == null ? 0 : row.getCnt();
-            if (status == null) {
-                continue;
+            String key = row.getStatus() == null ? null : keyByStatus.get(row.getStatus());
+            if (key == null) {
+                continue; // SQL 已按 status IN (0..4) 过滤，这里只是第二道：脏值不进任何一档、也不进 all
             }
+            int cnt = row.getCnt() == null ? 0 : row.getCnt();
+            buckets.put(key, cnt);
             all += cnt;
-            switch (status) {
-                case 0 -> buckets.put("unpaid", cnt);
-                case 1 -> buckets.put("unshipped", cnt);
-                case 2 -> buckets.put("received", cnt);
-                case 3 -> buckets.put("done", cnt);
-                case 4 -> buckets.put("closed", cnt);
-                // status=5（无效订单）与 >5 的脏值不进任何一档，也不进 all（SQL 已过滤，这里是第二道）
-                default -> all -= cnt;
-            }
         }
         java.util.Map<String, Integer> result = new java.util.LinkedHashMap<>();
         result.put("all", all);
