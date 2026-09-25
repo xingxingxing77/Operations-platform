@@ -2,6 +2,7 @@ package com.dev.mall.portal.service;
 
 import cn.dev33.satoken.stp.SaTokenInfo;
 import com.dev.mall.model.UmsMember;
+import com.dev.mall.portal.dto.MemberPasswordUpdateParam;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -30,10 +31,16 @@ public interface UmsMemberService {
     String generateAuthCode(String telephone);
 
     /**
-     * 修改密码
+     * 已登录改密（批29 甲组 C-1）。被改账号**只从会话取**，入参里没有手机号可自报。
+     * 成功会作废该会员的登录会话（{@code keepCurrentSession=true} 时保留当前设备）。
      */
     @Transactional
-    void updatePassword(String telephone, String password, String authCode);
+    void updatePassword(MemberPasswordUpdateParam param);
+
+    /**
+     * 给回显用的当前会员信息（批30 N-8）：与 {@link #getCurrentMember()} 同形状，但**不含密码散列**。
+     */
+    UmsMember getCurrentMemberForDisplay();
 
     /**
      * 获取当前登录会员

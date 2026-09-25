@@ -12,6 +12,7 @@ import com.dev.mall.model.UmsMember;
 import com.dev.mall.model.UmsMemberExample;
 import com.dev.mall.model.UmsMemberLevel;
 import com.dev.mall.model.UmsMemberLevelExample;
+import com.dev.mall.portal.dto.MemberPasswordUpdateParam;
 import com.dev.mall.portal.service.UmsMemberCacheService;
 import com.dev.mall.portal.service.UmsMemberService;
 import com.dev.mall.portal.util.StpMemberUtil;
@@ -130,21 +131,95 @@ public class UmsMemberServiceImpl implements UmsMemberService {
     }
 
     @Override
-    public void updatePassword(String telephone, String password, String authCode) {
-        UmsMemberExample example = new UmsMemberExample();
-        example.createCriteria().andPhoneEqualTo(telephone);
-        List<UmsMember> memberList = memberMapper.selectByExample(example);
-        if(CollectionUtils.isEmpty(memberList)){
-            Asserts.fail("该账号不存在");
+    public void updatePassword(MemberPasswordUpdateParam param) {
+        String oldPassword = param == null ? null : param.getOldPassword();
+        String newPassword = param == null ? null : param.getNewPassword();
+        if (StrUtil.isEmpty(oldPassword) || StrUtil.isEmpty(newPassword)) {
+            Asserts.fail("旧密码与新密码都不能为空");
         }
-        //验证验证码
-        if(!verifyAuthCode(authCode,telephone)){
-            Asserts.fail("验证码错误");
+        // 身份只从会话取 —— 入参里没有 telephone/memberId 可自报（契约 06 §2 C-1，判据 J2）
+        UmsMember sessionMember = getCurrentMember();
+        // 旧密码比对以库里的散列为准，不吃 Redis 里那份带散列的会员缓存
+        UmsMember member = getById(sessionMember.getId());
+        if (member == null) {
+            Asserts.fail("登录会员不存在，请重新登录");
         }
-        UmsMember umsMember = memberList.get(0);
-        umsMember.setPassword(BCrypt.hashpw(password));
-        memberMapper.updateByPrimaryKeySelective(umsMember);
-        memberCacheService.delMember(umsMember.getId());
+        if (!BCrypt.checkpw(oldPassword, member.getPassword())) {
+            // 失败也要一条审计（06 §8：改密成功与失败各一条，用于事后看撞库）
+            LOGGER.warn("event=member_password_changed member_id={} scene=A result=old_password_mismatch", member.getId());
+            Asserts.fail("旧密码不正确");
+        }
+        checkNewPassword(newPassword, oldPassword, member);
+        // 只更新 password 一列（updateByPrimaryKeySelective），不整行覆盖 ⇒ 不会碰兄弟字段
+        UmsMember record = new UmsMember();
+        record.setId(member.getId());
+        record.setPassword(BCrypt.hashpw(newPassword));
+        memberMapper.updateByPrimaryKeySelective(record);
+        memberCacheService.delMember(member.getId());
+        int revoked = revokeSessions(member.getId(), Boolean.TRUE.equals(param.getKeepCurrentSession()));
+        LOGGER.info("event=member_password_changed member_id={} scene=A result=success session_revoked={}",
+                member.getId(), revoked);
+    }
+
+    /**
+     * 口令强度（06 §7 的下限四条）。🔴 明确**不做**在线泄露口令库查询（HIBP 之类）：
+     * 那是外部依赖 + 要把口令前缀出网，属「引入新风险换不确定收益」。
+     */
+    private void checkNewPassword(String newPassword, String oldPassword, UmsMember member) {
+        if (newPassword.length() < 8) {
+            Asserts.fail("新密码至少 8 位");
+        }
+        if (newPassword.chars().allMatch(Character::isDigit)) {
+            Asserts.fail("新密码不能是纯数字");
+        }
+        String username = member.getUsername();
+        String phone = member.getPhone();
+        // 比的是明文旧密码；`member.getPassword()` 是 BCrypt 散列，拿明文去 equals 它恒为假
+        if (newPassword.equals(oldPassword)
+                || (StrUtil.isNotEmpty(username) && (newPassword.equals(username) || newPassword.contains(username)))
+                || (StrUtil.isNotEmpty(phone) && (newPassword.equals(phone) || newPassword.contains(phone)))) {
+            Asserts.fail("新密码不能与旧密码相同，也不能等于或包含用户名/手机号");
+        }
+    }
+
+    /**
+     * 作废会话（06 §4）。改密不踢会话等于「改了密码等于没改」——旧 token 在 7 天有效期内照样能用。
+     *
+     * <p>🔴 为什么必须显式清会话：sa-token 用的是 {@code StpLogicJwtForSimple}（{@link StpMemberUtil}），
+     * 签名不参与登录判定 ⇒ 换密钥不会让已发 token 失效，唯一有效动作就是清会话（阶段 0 实测过并推翻过我早先的判断）。
+     *
+     * @return 被作废的会话条数，进审计日志
+     */
+    private int revokeSessions(Long memberId, boolean keepCurrentSession) {
+        List<String> tokens = StpMemberUtil.getTokenValueListByLoginId(memberId);
+        if (CollectionUtils.isEmpty(tokens)) {
+            return 0;
+        }
+        if (!keepCurrentSession) {
+            int count = tokens.size();
+            StpMemberUtil.logout(memberId);
+            return count;
+        }
+        String current = StpMemberUtil.getTokenValue();
+        int count = 0;
+        for (String token : tokens) {
+            if (token.equals(current)) {
+                continue;
+            }
+            StpMemberUtil.logoutByTokenValue(token);
+            count++;
+        }
+        return count;
+    }
+
+    @Override
+    public UmsMember getCurrentMemberForDisplay() {
+        UmsMember member = getCurrentMember();
+        // 批30 N-8：BCrypt 散列此前随 /sso/info 整份回显进浏览器。置 null 而不是建 VO，是因为
+        // portal 的 ObjectMapper 是 Include.NON_NULL（config/JacksonConfig.java:29）⇒ 这个键整条消失，
+        // 而 18 个字段的 VO 只会与实体漂移。改的是**本次反序列化出来的副本**，不动 Redis 里那份。
+        member.setPassword(null);
+        return member;
     }
 
     @Override
@@ -179,12 +254,13 @@ public class UmsMemberServiceImpl implements UmsMemberService {
             Asserts.fail("用户名或密码不能为空！");
         }
         UmsMember member = getByUsername(username);
-        if(member==null){
-            Asserts.fail("找不到该用户！");
+        // 批30 N-9 反枚举：「账号不存在」与「密码不正确」必须同一句文案，否则这条口就是手机号/用户名的枚举器。
+        // 内部日志仍分得清原因（别把可观测性一起抹平）。
+        if (member == null || !BCrypt.checkpw(password, member.getPassword())) {
+            LOGGER.warn("会员登录失败 username={} reason={}", username, member == null ? "no_such_user" : "bad_password");
+            Asserts.fail("用户名或密码错误");
         }
-        if (!BCrypt.checkpw(password, member.getPassword())) {
-            Asserts.fail("密码不正确！");
-        }
+        // 状态门放在密码校验之后 ⇒ 只有拿对凭据的人才看到「已禁用」，它不构成额外的存在性泄露
         if(!Integer.valueOf(1).equals(member.getStatus())){
             Asserts.fail("该账号已被禁用！");
         }

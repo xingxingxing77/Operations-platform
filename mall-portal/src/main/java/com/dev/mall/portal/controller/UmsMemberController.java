@@ -2,7 +2,7 @@ package com.dev.mall.portal.controller;
 
 import cn.dev33.satoken.stp.SaTokenInfo;
 import com.dev.mall.common.api.CommonResult;
-import com.dev.mall.model.UmsMember;
+import com.dev.mall.portal.dto.MemberPasswordUpdateParam;
 import com.dev.mall.portal.service.UmsMemberService;
 
 import io.swagger.v3.oas.annotations.Operation;
@@ -10,6 +10,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Controller;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -62,8 +63,8 @@ public class UmsMemberController {
     @RequestMapping(value = "/info", method = RequestMethod.GET)
     @ResponseBody
     public CommonResult info() {
-        UmsMember member = memberService.getCurrentMember();
-        return CommonResult.success(member);
+        // 批30 N-8：不再直接 return 实体 —— 那样 BCrypt 散列会整份回显进浏览器
+        return CommonResult.success(memberService.getCurrentMemberForDisplay());
     }
 
     @Operation(summary = "登出功能")
@@ -85,13 +86,13 @@ public class UmsMemberController {
         return CommonResult.success(null, "验证码已生成，未开启回显（本地演示需设 mall.member.auth-code-echo=true）");
     }
 
-    @Operation(summary = "修改密码")
-    @RequestMapping(value = "/updatePassword", method = RequestMethod.POST)
+    @Operation(summary = "修改密码（已登录，取会话身份）")
+    @RequestMapping(value = "/password/update", method = RequestMethod.POST)
     @ResponseBody
-    public CommonResult updatePassword(@RequestParam String telephone,
-                                 @RequestParam String password,
-                                 @RequestParam String authCode) {
-        memberService.updatePassword(telephone,password,authCode);
-        return CommonResult.success(null,"密码修改成功");
+    public CommonResult updatePassword(@RequestBody MemberPasswordUpdateParam param) {
+        // 批29 甲组 C-1 取代旧的 /sso/updatePassword（D-1 删除，不留兼容层）。
+        // 旧口三处不合格：入参是客户端自报 telephone、验证码没有投递通道却被当成唯一的门、改完不踢会话。
+        memberService.updatePassword(param);
+        return CommonResult.success(null, "密码修改成功，请用新密码重新登录");
     }
 }

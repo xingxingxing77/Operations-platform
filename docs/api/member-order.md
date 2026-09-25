@@ -88,7 +88,9 @@
 - Redis 键形态：`mall-dev:ums:authCode:{sendInterval|sendDaily|verifyFail}:<telephone>`（与验证码本体 `mall-dev:ums:authCode:<telephone>` 同前缀不同段）。
 - ⚠️ **「当日」是滚动 24 小时（从第一次发送起算），不是自然日** —— 前端文案若要写「今日」需对齐这个语义。
 
-### 5.2 `POST /sso/register` / `POST /sso/updatePassword` 的验证码语义变了
+### 5.2 `POST /sso/register` 的验证码语义变了（同段原本的 `POST /sso/updatePassword` 已于批29 D-1 删除）
+
+> 🔴 **09-25 批29 D-1**：`/sso/updatePassword` 已从路由上删除、**不留兼容层**（删前现证 H5 仓 `grep -rn updatePassword mall-app-web/src` → 0 命中、PC 仓只在引导态文案里提到它）。它不合格有三条：入参是客户端自报 `telephone`、验证码没有投递通道却被当成唯一的门、改完不踢会话。已登录改密走 §5.5；本节下面那两条语义**现在只随 `register` 路径生效**（`verifyAuthCode` 仍被 `register` 调）。
 
 1. **一次性消费**：校验通过后立即删除该手机号的验证码 ⇒ 同一个码不能用第二次（改前可在 90s 有效期内反复用）。
 2. **失败计数作废**：同一手机号累计错 5 次（窗口 = 验证码 TTL 90s）后该码作废，必须重新取码 ⇒ 前端「重试提交」的循环次数被封顶。
@@ -109,6 +111,28 @@
 - 参数**不存在**时不拦（各接口的 `@RequestParam(required=false, defaultValue=...)` 自己决定默认值）；非数字的 `pageSize` 也不由拦截器报错，留给 Spring 绑定。
 - 覆盖服务：`mall-portal`、`mall-admin`（包扫描自动带入）+ `mall-search`（B5 起靠 `@Import`，见 `docs/api/search.md`）。
 
+
+### 5.5 已登录改密 `POST /sso/password/update`（批29 甲组 C-1）
+契约与判据正文在前端仓 `E:\java-agent\mall-agent-web\plan\06` §2/§4/§7/§11（J1/J2/J6）。
+
+| 项 | 现值 |
+|---|---|
+| 登录 | **要**（会员态）。身份只从会话取 ⇒ 入参里**没有** `telephone`/`memberId`，多传被 Jackson 丢掉（不是报错，更不是照改） |
+| 入参 | `@RequestBody {oldPassword, newPassword, keepCurrentSession?}` |
+| 成功 | `code:200` + `密码修改成功，请用新密码重新登录`；只 `updateByPrimaryKeySelective` 写 `password` 一列 |
+| 会话作废 | 默认 `keepCurrentSession=false` ⇒ `StpMemberUtil.logout(memberId)` **全端登出**；`true` ⇒ 按 `getTokenValueListByLoginId` 逐条 `logoutByTokenValue`，**保留当前这条**。🔴 必须显式清会话：`StpLogicJwtForSimple` 下签名不承重，换密钥不会让已发 token 失效（阶段 0 实测） |
+| 强度下限（06 §7） | ≥8 位；不得纯数字；不得等于旧密码、不得等于或包含用户名/手机号。**不做** HIBP 之类在线泄露库查询（外部依赖 + 口令前缀出网 = 引入新风险换不确定收益） |
+| 失败 | `code:500` + `旧密码不正确` / `新密码至少 8 位` / ...；🔴 任何失败**都不改库、也不踢会话**（失败就下线 = 给撞库者一个 DoS 开关） |
+| 审计 | `event=member_password_changed member_id= scene=A result=... session_revoked=N`（成功 info / 失败 warn），走既有 logback 管道；⛔ 不建表（DDL 禁令） |
+| 读数 | `MemberPasswordGuardIT` **9/9**（37.08 s 首跑 / 35.83 s 还原复跑）；变异 A 摘掉 `revokeSessions` ⇒ J1+J6 两条共 **3 红**，变异 B 摘掉回显裁剪 ⇒ N-8 **1 红**；`logs/2026-09-25-批29甲组-会员改密与登录反枚举.md` |
+
+### 5.6 `GET /sso/info` 不再回显口令散列（批30 N-8）
+
+改前 `return CommonResult.success(member)` 直接把 `UmsMember` 实体回给浏览器 ⇒ **BCrypt 散列整份进浏览器**（`UmsMember.java:18` 无 `@JsonIgnore`）。现在走 `getCurrentMemberForDisplay()`：把副本的 `password` 置 null，而 portal 的 `ObjectMapper` 是 `Include.NON_NULL`（`config/JacksonConfig.java:29`）⇒ **这个键整条消失**，不必建 18 字段的 VO 与实体长期漂移。⚠️ 未做（登记）：`06` §2 C-1 那句「手机号脱敏」——自己的号回显给自己的前端是填单要用，脱敏会直接把结算页打断，待定口径。
+
+### 5.7 登录失败文案合一（批30 N-9 · 反枚举）
+
+`找不到该用户！` 与 `密码不正确！` 合并为同一句 **`用户名或密码错误`**（改前这条口是用户名枚举器）。内部日志仍分得清（`reason=no_such_user|bad_password`，不牺牲可观测性）。🔴 `该账号已被禁用！` **保留**：状态门排在密码校验之后，只有拿对凭据的人才看到它 ⇒ 不新增存在性泄露。
 
 ## 6. C 端「申请售后」入口（`POST /returnApply/create`）—— 批23 接线后的真实契约
 
