@@ -134,6 +134,23 @@ Host mallcloud
 结果在**另一个会话的 8 枚 `java.exe` 正在连接时**重启了共享隧道；后果可控——见 §11 的恢复证据，但这一步的顺序错了）。
 🔴 **一切判据以云机库为准**：本机旧容器里的数据不再更新（dev 库已在 18:5x 单向同步到云机，含手工判据数据）。
 
+### 5.0 🔴 隧道起不来的三条判据（09-25 15:4x 现证，别再从零猜）
+
+```bash
+ssh -fN mallcloud                       # ① 起（幂等）
+python - <<'PY'                          # ② 八口逐个量（不要用 /fi 那类会假返回空的读法）
+import socket
+print([p for p in (3307,6380,5673,8848,9848,9200,27017,9411) if socket.socket().connect_ex(('127.0.0.1',p))==0])
+PY
+netstat -ano -p tcp | grep LISTENING | grep ":6380"   # ③ 有冲突时看占用者 pid，再用 tasklist 认身份
+```
+
+| 症状原文 | 真因 | 处置 |
+|---|---|---|
+| `ssh: connect to host <IP> port 22: **Connection timed out**` | **不是服务没起，是包被丢弃** ⇒ 云厂商安全组的**来源 IP 白名单没命中**（本机出口 IP 变了）。09-25 15:4x 一手：出口 IP = `120.85.125.254`，同时 22 与 8888 **一起超时**（昨天 15:3x 前两者都是 `connect_ex=0`）⇒ 两条都靠同一条白名单，故 IP 一变全断 | 去控制台把安全组 22 端口的授权对象改成**当前出口 IP/32**（⛔ 不要图省事改成 `0.0.0.0/0`：那六件中间件**没有口令**，这道口子就是唯一的门，`T-51` 已按"已知并接受"归档） |
+| `Connection refused` | 对端在但没人听（服务未起） | 看 `ssh mallcloud sudo docker ps`；⚠️ 隧道活着时对远端的探测也会回 refused，别混 |
+| 七口通、**唯独 6380 不是我的** | 本机 `langfuse-langfuse-redis-1` 也发布在 `127.0.0.1:6380` ⇒ ssh 那条转发**静默绑不上**（默认 `ExitOnForwardFailure=no`），而 mall 的服务照样连得上——**连到的是别人的 redis**，症状是 `-NOAUTH Authentication required.` 而不是"隧道坏了" | 🔴 这是**假故障**：先 `netstat` 认 6380 的 pid（本次 = `com.docker.backend.exe` pid 17052 → `docker ps` 见 `langfuse-redis-1`）。要么停掉那套非本项目容器（**需用户点头**，§2 不许我动别人的），要么改它的发布端口；⛔ 别把隧道的 6380 挪号——那会破"宿主同号 ⇒ 22 处 `localhost` 零改动"这个支点 |
+
 ### 5.1 现证隧道通（不通就别往下走，往下全是假故障）
 
 ```bash
