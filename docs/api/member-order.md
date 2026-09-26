@@ -203,6 +203,17 @@
 
 ⚪ 读数取证：`logs/2026-09-24-批23-判据4端到端与H5真点.md`；可复跑工装 `.qoder-tmp/b23-e2e.py`（16 条断言，rc 0 = PASS）。
 
+🔴 **后台到底看不看得见 `proofPics`（09-26 现证，推翻 PC 前端仓登记的那条 `Q1-e`）**：
+| 端点 | SQL 选择列 | 实测响应里的 `proofPics` |
+|---|---|---|
+| `GET /mall-admin/returnApply/{id}`（详情） | `SELECT ra.*` + `BaseResultMap`（第 26 行就映射了 `proof_pics`） | **有值**，就是入库那串 key |
+| `GET /mall-admin/returnApply/list`（列表） | `OmsOrderReturnApplyDao.xml` 的 `getList` 只选 8 列 | **值为 `null`**（列表本来不打算显示凭证缩略图） |
+
+⚠️ 两条方法学，都比结论有用：① **判"某字段读不读得到"不能 grep 字段名**——`OmsOrderReturnApplyResult extends OmsOrderReturnApply` +
+`SELECT ra.*` 这种组合下，字段名在 Java/XML 里零命中是必然的（登记 `Q1-e` 就是这么误判的）；② **也不能只看响应里"键在不在"**——
+Jackson 会把整个 bean 的 30 个字段都序列化出来，未投影的那些一律 `null` ⇒ 判据必须比**值**。
+⇒ 结论：`Q1-e` 不成立，后台处理退货时看得见凭证，**本项无需改后端**；PC 侧要显示凭证仍需自己按 `VITE_MEDIA_BASE` 拼 key（同 §5.11 的 Q1-d 口径）。
+
 ### 5.11 C 端图片上传口 `POST /member/file/upload`（批29 乙组 Q1-a~Q1-d）
 
 会员态、`multipart/form-data`、字段名固定 `file`。**返回体只含对象 key**：
@@ -223,6 +234,14 @@
 - 🔴 **入库侧的白名单才是真闸门**（Q1-c）：`POST /comment/create` 的 `pics[]` 与 `POST /returnApply/create` 的 `proofPics` 在写库前逐元素校验必须形如
   `member/<当前会话 memberId>/yyyyMMdd/<32位十六进制>.<五档扩展名>` —— 任意外链、绝对路径、`..`、大写扩展名、带查询串、**别人的 key** 一律整批拒
   （`code:500` + `图片地址不合法：只允许引用本账号上传的图片`；被拒时 `insert` 一次都不发生）。改前这两处是 `String.join(",", pics)` / 直接透传，**塞什么存什么**。
+- 🔴 **张数没有上限，但"合计长度"有（09-26 补的第二道门）**：`pms_comment.pics` 与 `oms_order_return_apply.proof_pics` 都是
+  `varchar(1000)`（`document/sql/mall.sql:771,935`），而库里 `sql_mode` 带 `STRICT_TRANS_TABLES`（现读 `@@sql_mode`）⇒ 超长**不是截断，是抛错**。
+  改前实测：20 枚**形状完全合法**的 key（join 后 1119 字符）打 `POST /comment/create` ⇒ `HTTP 500` 且 **body 全空**
+  （`DataIntegrityViolationException` 不在 `GlobalExceptionHandler` 的映射表里，那里刻意不加 catch-all，见 D39）——
+  用户视角是"提交评价转圈报错"，谁也不知道为什么。
+  改后同一发：`HTTP 200 + code:500 + "图片数量过多：合计 1119 字符，超过 1000 上限，请减少张数后重新提交"`，且一行都不落库。
+  ⚪ 守卫落在 `MemberMediaKeys.assertOwnedKeys` 的末尾（两条写口共用），**故意不另设"最多 N 张"常数**：
+  张数上限是列宽除以 key 长度算出来的（当前形态一条 57 字符 ⇒ 17 张）；要放宽只能改列宽 = DDL，不在我方权限内（§2 禁令）。
 - ⚠️ 大小闸门只有 Spring 的 `spring.servlet.multipart.max-file-size: 10MB`（portal 改前**没有这段配置** ⇒ 默认 1MB 且无人知道）+ `max-request-size: 12MB`；MinIO 这半边代码里没有额外字节数校验（契约 Q1-b 原话）。
 - ⚪ portal 不建桶、不动桶策略（那是 `mall-admin/.../MinioController.java:66-78` 的既有行为，且现网策略是手工活）。
 - 判据落点：`MemberMediaKeysTest`(5) 纯规则、`MemberMediaGuardWiringTest`(6) 证明守卫接在 insert 之前、`MemberFileUploadIT`(3) 真 MinIO 落盘与回显形状。
