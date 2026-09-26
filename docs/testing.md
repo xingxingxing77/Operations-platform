@@ -511,3 +511,21 @@ mvn -o -pl mall-portal test "-Dtest=*IT" -Dtest.excludedGroups= -Dsurefire.failI
   注释/字符串里的 `{` 会带偏计数（实测把 `updateVerifyStatus` 切成 4531 字的胖方法），于是"所有写口都挂了"是恒真读出来的。判据形状改成行为断言。
 - 变异 **M-E**（摘掉 recommand 那句挂钩）⇒ 只红 `recommendStatusWriteRegistersSync`（`Wanted but not invoked`）；还原逐字节相同。
 - 🟡 未实测：后台真点"推荐/新品"后 ES 文档值跟着变（要 D/E 档）；三模块 IT 合跑仍未复跑（命令同 §31）。
+
+## 33. 券抵扣判据进网 + 一次对「相等类判据」的验尸（2026-09-26 17:1x~17:3x，批30 P1 欠账结清）
+
+`mall-portal` 的 `OrderCalcAndIdempotencyIT` 从 **5 条 → 7 条**（生产代码零改动，门禁仍 150；IT 合跑现证 132，本批 +2 条 ⇒ 134 待复跑）。
+
+- **为什么批30 P1 当时只测了积分没测券**：种子券 `sms_coupon` 27~31 的 `end_time` 全在 2022 年（`document/sql/mall.sql:1804-1808`），
+  而 `UmsMemberCouponServiceImpl.listCart()` 三条分支都要 `now.before(endTime)` ⇒ 恒假 ⇒ `getUseCoupon()` 返回 null ⇒ `Asserts.fail("该优惠券不可用")`（`OmsPortalOrderServiceImpl.java:263-264`）。
+  ⇒ **判据必须自己铺"此刻可用"的券**，别指望种子数据。本类铺的券固定落 `id 997901~997999` 段、按段删，种子券一行不碰。
+- **时间窗给 `NOW() ± 30 DAY`**：容器 UTC、JVM +08（§本仓老坑），几小时的窗口会被时区 skew 判成过期而假红。
+- **两条新判据断的是绝对值，不只是"两边相等"**：`couponAmount == 面额`、`payAmount == total − 面额`、落库 `oms_order.coupon_amount == 10.00`、
+  `sms_coupon_history.use_status` 0→1；指定商品券那一支**两个方向都测**（关联指向车内商品 ⇒ 出面额；关联指向别的商品 ⇒ `code:500` + 零订单 + 券未被消耗）。
+- 🔴 **验尸结论（比判据本身更该记住）**：批30 P1 把试算与下单收进同一段共用计算之后，「`calcAmount.payAmount` 与 `oms_order.pay_amount` 逐分相等」这条判据
+  **对"券分摊算错"这类缺陷不再敏感** —— 变异 N（`calcPerCouponAmount` 里 `multiply(coupon.getAmount())` → `multiply(new BigDecimal(0))`）让两条路径**一起**错，
+  相等关系照样成立。实测读数是：**恰好 2 红（两条新判据，都是 `expected: 10.00 but was: 0.000`）、既有 5 条全绿**。
+  ⇒ 共用段一旦成型，**"A==B" 类判据要配一条绝对值判据**才有牙；这正是 D58 那条（相等类判据在退化夹具下恒真）的推广形态。
+  ⚠️ 口径分级：「相等那一格在 N 下会不会红」本趟**没观察到**（JUnit 在同一条用例第一条断言就抛）⇒ 那条按推断写，不算读数；
+  要拿它当读数就得单开一条"只断相等"的用例，而**故意留恒真断言进回归网是坏事，所以没加**。
+- ⚪ 真下单会改 `pms_sku_stock.lock_stock`，但改的是 **Testcontainers 那枚临时库** ⇒ 共享库零写入；§2 禁改的 sku 98/102 两条证据行照旧没进任何夹具。

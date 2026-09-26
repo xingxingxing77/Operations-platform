@@ -67,6 +67,8 @@ class OrderCalcAndIdempotencyIT {
     private final java.util.List<Long> cartIds = new java.util.ArrayList<>();
     private final java.util.List<String> idemKeys = new java.util.ArrayList<>();
     private int cartSeq = 997810;
+    /** 本类自铺的券一律落在 997901~997999 这段，删除时按段删，绝不碰种子券 27~31 */
+    private int couponSeq = 997901;
 
     @Autowired
     private MockMvc mockMvc;
@@ -120,7 +122,11 @@ class OrderCalcAndIdempotencyIT {
                 "DELETE FROM oms_order WHERE member_id = " + MEMBER_ID,
                 "DELETE FROM oms_cart_item WHERE member_id = " + MEMBER_ID,
                 "DELETE FROM ums_member_receive_address WHERE member_id = " + MEMBER_ID,
-                "DELETE FROM ums_member WHERE id = " + MEMBER_ID);
+                "DELETE FROM ums_member WHERE id = " + MEMBER_ID,
+                // 🔴 券的清理必须排在会员之后、且按 id 段删：种子券 27~31 与别的会员的领取记录一行都不许碰
+                "DELETE FROM sms_coupon_history WHERE member_id = " + MEMBER_ID,
+                "DELETE FROM sms_coupon_product_relation WHERE coupon_id BETWEEN 997901 AND 997999",
+                "DELETE FROM sms_coupon WHERE id BETWEEN 997901 AND 997999");
         cartIds.clear();
     }
 
@@ -137,6 +143,37 @@ class OrderCalcAndIdempotencyIT {
                 + " s.sku_code, 'it_p1', NOW(), 0, p.product_category_id, p.brand_name, p.product_sn, s.sp_data"
                 + " FROM pms_product p JOIN pms_sku_stock s ON s.product_id = p.id WHERE s.id = " + SKU_ID);
         return id;
+    }
+
+    /**
+     * 铺一张「此刻可用」的券 + 一条本人的未使用领取记录。
+     * 种子券 27~31 的 end_time 全在 2023 年 ⇒ {@code now.before(endTime)} 恒假 ⇒ 一条都用不了，
+     * 这就是批30 P1 当时只能拿积分、拿不到券读数的原因。
+     *
+     * @param useType   0 全场通用 / 2 指定商品（走 sms_coupon_product_relation）
+     * @param productId useType=2 时关联的商品 id；null = 不写关联行
+     */
+    private long newCoupon(int useType, String amount, String minPoint, Long productId) {
+        long id = couponSeq++;
+        MallMysqlContainer.update(
+                "INSERT INTO sms_coupon (id, type, name, platform, count, amount, per_limit, min_point,"
+                        + " start_time, end_time, use_type, note, publish_count, use_count, receive_count, enable_time)"
+                        // 时间窗给 ±30 天：容器是 UTC、JVM 是 +08，只差 8 小时的窗口会被时区 skew 判成过期（假红）
+                        + " VALUES (" + id + ", 0, 'IT 券 " + useType + "', 0, 10, " + amount + ", 1, " + minPoint + ","
+                        + " NOW() - INTERVAL 30 DAY, NOW() + INTERVAL 30 DAY, " + useType + ", 'it', 10, 0, 0, NOW())",
+                "INSERT INTO sms_coupon_history (coupon_id, member_id, coupon_code, member_nickname, get_type,"
+                        + " create_time, use_status) VALUES (" + id + ", " + MEMBER_ID + ", 'IT" + id + "', 'it_p1', 1, NOW(), 0)");
+        if (productId != null) {
+            MallMysqlContainer.update("INSERT INTO sms_coupon_product_relation (coupon_id, product_id, product_name, product_sn)"
+                    + " VALUES (" + id + ", " + productId + ", 'IT 关联商品', 'it-sn')");
+        }
+        return id;
+    }
+
+    /** 领取记录的使用状态：0 未使用 / 1 已使用（下单会把券置成 1） */
+    private String couponUseStatus(long couponId) throws Exception {
+        return queryScalar("SELECT use_status FROM sms_coupon_history WHERE coupon_id=" + couponId
+                + " AND member_id=" + MEMBER_ID);
     }
 
     private String body(long cartId, Long couponId, Integer useIntegration) {
@@ -241,6 +278,63 @@ class OrderCalcAndIdempotencyIT {
         assertThat(new java.math.BigDecimal(fromDb).setScale(2, java.math.RoundingMode.HALF_UP))
                 .as("🔴 试算与下单不同源就会漂（改前正是两套算法：结算页只算 total − promotion）")
                 .isEqualByComparingTo(new java.math.BigDecimal(fromPreview).setScale(2, java.math.RoundingMode.HALF_UP));
+    }
+
+    // ===== 批30 P1 欠账：券抵扣端到端（判据③的券分支）=====
+    @Test
+    @DisplayName("N-6 判据③-券（全场通用券）：couponAmount 恰等于面额、试算与下单逐分相等、落库 coupon_id/use_status 都对")
+    void wholeOrderCouponIsAllocatedAndBothPathsAgree() throws Exception {
+        String token = token();
+        long cart = newCart();
+        long coupon = newCoupon(0, "10.00", "0.00", null);
+        String json = body(cart, coupon, null);
+        java.math.BigDecimal total = new java.math.BigDecimal(
+                queryScalar("SELECT CAST(price AS CHAR) FROM oms_cart_item WHERE id=" + cart));
+
+        MvcResult preview = calcAmount(token, json);
+        assertThat(codeOf(preview)).as("试算失败，响应=%s", preview.getResponse().getContentAsString()).isEqualTo("200");
+        // 🔴 绝对值断言，不是「两边相等」：共用段一旦把券分摊摘掉，相等照样成立（同 2.00000 那次恒真），
+        //    只有「券必须真的减掉 10 元」这种断言能红。
+        assertThat(new java.math.BigDecimal(jsonField(preview, "couponAmount")))
+                .as("券分摊结果必须等于面额 10.00").isEqualByComparingTo("10.00");
+        assertThat(new java.math.BigDecimal(jsonField(preview, "payAmount")))
+                .as("payAmount = 总额 − 券面额").isEqualByComparingTo(total.subtract(new java.math.BigDecimal("10.00")));
+        assertThat(new java.math.BigDecimal(jsonField(preview, "payAmount")))
+                .as("🔴 反恒真前置：这一单必须真被券减了钱").isLessThan(total);
+
+        MvcResult placed = generateOrder(token, json, "it-p1-coupon-all-01");
+        assertThat(codeOf(placed)).as("下单失败，响应=%s", placed.getResponse().getContentAsString()).isEqualTo("200");
+        long orderId = orderIdOf(placed);
+        assertSameMoney(payAmountOfOrder(orderId), jsonField(preview, "payAmount"));
+        assertThat(new java.math.BigDecimal(queryScalar(
+                "SELECT CAST(coupon_amount AS CHAR) FROM oms_order WHERE id=" + orderId)))
+                .as("落库的 coupon_amount 也必须就是面额").isEqualByComparingTo("10.00");
+        assertThat(queryScalar("SELECT CAST(coupon_id AS CHAR) FROM oms_order WHERE id=" + orderId))
+                .as("订单要记得用的是哪张券").isEqualTo(String.valueOf(coupon));
+        assertThat(couponUseStatus(coupon)).as("券必须被真消耗掉（use_status 0→1）").isEqualTo("1");
+    }
+
+    @Test
+    @DisplayName("N-6 判据③-券（指定商品券，走 product_relation）：关联命中车里那个商品 ⇒ 与全场券同形状；关联指到别的商品 ⇒ 明确拒且不吃券")
+    void productScopedCouponReadsTheRelationTableBothWays() throws Exception {
+        String token = token();
+        // ① 阳性对照：关联行指向车里那个商品 ⇒ 可用，减 10 元
+        long cartA = newCart();
+        long couponOk = newCoupon(2, "10.00", "0.00", PRODUCT_ID);
+        MvcResult ok = calcAmount(token, body(cartA, couponOk, null));
+        assertThat(codeOf(ok)).as("响应=%s", ok.getResponse().getContentAsString()).isEqualTo("200");
+        assertThat(new java.math.BigDecimal(jsonField(ok, "couponAmount")))
+                .as("指定商品券也得减出面额").isEqualByComparingTo("10.00");
+
+        // ② 阴性对照：形状完全一样，只把关联行指到**另一个商品** ⇒ 券不可用（不是"静默当 0 元券"）
+        long cartB = newCart();
+        long couponBad = newCoupon(2, "10.00", "0.00", PRODUCT_ID + 500L);
+        MvcResult bad = calcAmount(token, body(cartB, couponBad, null));
+        String badBody = bad.getResponse().getContentAsString();
+        assertThat(codeOf(bad)).as("关联不匹配的券竟然可用，响应=%s", badBody).isEqualTo("500");
+        assertThat(badBody).as("要指得出原因是券不可用").contains("该优惠券不可用");
+        assertThat(orderCount()).as("拒单这一趟一单都不许生成").isZero();
+        assertThat(couponUseStatus(couponBad)).as("被拒的那张券不许被消耗").isEqualTo("0");
     }
 
     // ===== 判据④：同键只一单，换键才两单 =====
