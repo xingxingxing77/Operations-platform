@@ -334,3 +334,25 @@ M-REG 的 BUG-B2 至此**除三条无改码项外全部进网** ⇒ 下一批 = 
 
 门禁：`mvn -o test` **150 → 165 全绿**（common 32 / admin 22 / search 13+3 / portal 77+9 / **gateway 6+3**；demo、monitor 恒 0）。变异复核：order 改成 `+1` ⇒ 网关三条新用例全红（"401 带 ACAO"那条红在 ACAO 为 null，正是改前的形状）；摘掉 `@Import` 里的 advice ⇒ search 那条红；撤掉降级分流与 null 规格守卫 ⇒ portal 六条红，且报出的 NPE 文本就是改前那两条（`promotionProduct is null → getPromotionType()`、`skuStock is null → getPrice()`）。
 运行时环境：本轮起过 `mall-portal`(PID 5300)/`mall-gateway`(PID 7240)/`mall-search`(PID 31244)，按端口反查 PID + 核 `StartTime` 认身份后停净；云机中间件走既有 SSH 隧道，未新建未重启。
+
+---
+
+## 15. 凭据会不会进日志：/sso/login 两发的现证与一条口径限定（2026-09-26 23:3x，批34）
+
+来料是 PC 前端仓登记的 P-26（口令走 query）。修法落在**发起侧**（后端零改动，见该仓 `logs/2026-09-26-P26口令不再进URL-*.md`），
+但"服务端到底有没有把口令抄进日志"这一问归本仓回答——它一直是「待现证」，挂着就等于没结论。
+
+两条读数（起 portal + gateway 各一枚，口令只在脚本内从 `docs/operations/runbook.md:172` 现读，不打印、不落文件）：
+
+| 面 | form body 那一发 | query 那一发 | 工装 |
+|---|---|---|---|
+| 结果 | `code:200` + 拿到 token | `code:200` + 拿到 token | `.qoder-tmp/b34-gwlogface.py` ⇒ 证明 `@RequestParam` 两种绑定都吃，改协议不是必需 |
+| 应用日志（`mall-portal` 的 DEBUG/INFO 新行） | 不含口令值 | 不含口令值 | `.qoder-tmp/b34-logface.py`：按"本轮新增字节里搜口令值"判，只打印出现/不出现 |
+| 网关日志 | 新增 **0 行** | 新增 **0 行** | 这份配置的 gateway 根本不记 URI，所以两种发法都不落 |
+
+🔴 **口径限定**（别把这条读数读成"日志面安全"）：证的是**当前这份 dev 配置**不落。
+query 版的真实暴露面是**客户端侧**——URL 会进浏览器网络面板、历史、`Referer`，以及任何将来被打开的 access log；
+form body 版只进 body。⇒ 结论是「发起侧别发 query」，而不是「服务端日志可以放心」。
+
+⚪ 顺带一条：应用日志里**会**出现账号名（`WebLogAspect` 那类 DEBUG/INFO 行），这是用户标识不是凭据，本批不动、也不当成缺陷。
+如果哪天要做"日志脱敏"，起点是把账号名与手机号一并纳入 `@SensitiveField` 那套（批19 的 `007cc2b` 还欠着五段日志）。
