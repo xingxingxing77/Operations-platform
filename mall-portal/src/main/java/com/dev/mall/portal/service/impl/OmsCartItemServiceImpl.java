@@ -7,6 +7,7 @@ import com.dev.mall.mapper.PmsProductMapper;
 import com.dev.mall.mapper.PmsSkuStockMapper;
 import com.dev.mall.model.OmsCartItem;
 import com.dev.mall.model.OmsCartItemExample;
+import com.dev.mall.model.PmsProduct;
 import com.dev.mall.model.PmsSkuStock;
 import com.dev.mall.model.UmsMember;
 import com.dev.mall.portal.dao.PortalProductDao;
@@ -19,6 +20,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.CollectionUtils;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
@@ -46,7 +48,9 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
     public int add(OmsCartItem cartItem) {
         int count;
         UmsMember currentMember =memberService.getCurrentMember();
-        requireProductExists(cartItem);
+        CartSnapshot snapshot = loadVerifiedSnapshot(cartItem);
+        // P-25：body 里那些价格/身份列先换成服务端从库里读出来的那一份，再谈落库
+        applyServerSnapshot(cartItem, snapshot);
         cartItem.setMemberId(currentMember.getId());
         cartItem.setMemberNickname(currentMember.getNickname());
         cartItem.setDeleteStatus(0);
@@ -55,6 +59,8 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
             cartItem.setCreateDate(new Date());
             count = cartItemMapper.insert(cartItem);
         } else {
+            // 合并分支写回的是**旧行对象**（只把数量加上来），这次提交的快照进不了库；
+            // 那一行在它自己那次 insert 时已经过 applyServerSnapshot ⇒ 没有"客户端价格趁虚入库"的第二条路。
             cartItem.setModifyDate(new Date());
             existCartItem.setQuantity(existCartItem.getQuantity() + cartItem.getQuantity());
             count = cartItemMapper.updateByPrimaryKey(existCartItem);
@@ -63,7 +69,8 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
     }
 
     /**
-     * P-29：写侧核一遍入参指向的商品/规格真的在。
+     * P-29：写侧核一遍入参指向的商品/规格真的在；顺带把取到的两行带出来给 {@link #applyServerSnapshot} 用
+     * （分两步写就要查两遍同一张表，而这两列值必须来自**同一次**读取，否则并发改价时会拿到错位的两份）。
      *
      * <p>改前 {@link #add} 拿 {@code productId} 直接插行，任何数字都能插进去 —— 后果不在这一发 200，
      * 而在读侧：那条悬空行会让 {@code /cart/list/promotion} 查不到商品而整页 500（{@code OmsPromotionServiceImpl}
@@ -73,21 +80,71 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
      * 故意不核 {@code delete_status}/{@code publish_status} —— 那是「能不能下单」的口径，归下单链路，
      * 本卡要堵的只是「一个错入参把购物车页打死」。
      */
-    private void requireProductExists(OmsCartItem cartItem) {
+    private CartSnapshot loadVerifiedSnapshot(OmsCartItem cartItem) {
         Long productId = cartItem.getProductId();
         if (productId == null) {
             Asserts.fail("请选择商品");
         }
-        if (productMapper.selectByPrimaryKey(productId) == null) {
+        PmsProduct product = productMapper.selectByPrimaryKey(productId);
+        if (product == null) {
             Asserts.fail("商品不存在");
         }
+        PmsSkuStock sku = null;
         Long productSkuId = cartItem.getProductSkuId();
         if (productSkuId != null) {
-            PmsSkuStock skuStock = skuStockMapper.selectByPrimaryKey(productSkuId);
-            if (skuStock == null || !productId.equals(skuStock.getProductId())) {
+            sku = skuStockMapper.selectByPrimaryKey(productSkuId);
+            if (sku == null || !productId.equals(sku.getProductId())) {
                 Asserts.fail("商品规格不存在");
             }
         }
+        return new CartSnapshot(product, sku);
+    }
+
+    /**
+     * P-25：加购与换规格（{@link #updateAttr} 内部走的就是 {@link #add}）这两条写口的价格与身份列一律由服务端回填，
+     * 客户端那份只代表"我要加这一件"这个意图。
+     *
+     * <p>改前 {@code POST /cart/add} 收的是 {@code @RequestBody OmsCartItem}，除 memberId 等三列外原样入库
+     * ⇒ 09-26 22:3x 现证（{@code .qoder-tmp/b33-p25-probe.py before}）：规格 99（现价 2999.00）提交
+     * {@code price=0.01} 之后库里那一行是 {@code price=0.01}、{@code product_name='客户端瞎写的商品名'}、
+     * {@code product_category_id=1}（真值 19）、{@code product_sku_code='CLIENT-SKU-CODE'}，
+     * 拿它去 {@code /order/calcAmount} 得 {@code totalAmount=0.01 payAmount=0.01}。
+     * 🔴 危害不止"一分钱买手机"：{@code productCategoryId} 是<b>分类券判定</b>用的键
+     * （{@code SmsCouponProductCategoryRelation}），能改成任何分类就等于让这一行去蹭它不该蹭的券 ——
+     * 那才是把 {@code payAmount} 做成负数的来路（{@code 04} 里那条 -199.99 的读数走的正是这一步）。
+     *
+     * <p>覆盖是<b>无条件</b>的：不做"库里是 NULL 就留着客户端那份"那种兜底，那等于把洞留在最坏的一支上。
+     * 现网依据（09-26 只读盘点，{@code .qoder-tmp/b33-null-census.py}）：{@code pms_product} 38 行的
+     * name/pic/sub_title/brand_name/product_sn/product_category_id/price <b>全部零 NULL</b>；
+     * {@code pms_sku_stock} 96 行的 price/sku_code 零 NULL，唯 {@code sku.pic} 有 54/96 为 NULL
+     * ⇒ 只有图这一列单独走「规格图空则用商品图」，这是数据形态决定的，不是给它开的后门。
+     * 真出现两张表都没价的商品（现网 0 行）就宁可拒掉这次加购，也不让客户端那个数字进库。
+     *
+     * <p>{@code productAttr} 故意不覆盖：那是买家勾选的规格描述串（{@code "颜色:白色;内存:64G"}），
+     * 服务端没有可派生的等价物，且它不参与金额与券判定。
+     */
+    private void applyServerSnapshot(OmsCartItem cartItem, CartSnapshot snapshot) {
+        PmsProduct product = snapshot.product();
+        PmsSkuStock sku = snapshot.sku();
+        BigDecimal serverPrice = sku != null && sku.getPrice() != null ? sku.getPrice() : product.getPrice();
+        if (serverPrice == null) {
+            Asserts.fail("商品价格未设置，暂时无法加入购物车");
+        }
+        cartItem.setPrice(serverPrice);
+        cartItem.setProductName(product.getName());
+        cartItem.setProductSubTitle(product.getSubTitle());
+        cartItem.setProductCategoryId(product.getProductCategoryId());
+        cartItem.setProductBrand(product.getBrandName());
+        cartItem.setProductSn(product.getProductSn());
+        cartItem.setProductPic(sku == null || sku.getPic() == null || sku.getPic().isBlank()
+                ? product.getPic() : sku.getPic());
+        if (sku != null) {
+            cartItem.setProductSkuCode(sku.getSkuCode());
+        }
+    }
+
+    /** 这次加购能用到的服务端事实：商品行必在，规格行只在入参带了 {@code productSkuId} 时才有 */
+    private record CartSnapshot(PmsProduct product, PmsSkuStock sku) {
     }
 
     /**

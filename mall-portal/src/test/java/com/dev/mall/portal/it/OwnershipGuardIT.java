@@ -66,6 +66,11 @@ class OwnershipGuardIT {
     private static final long ORDER_OF_A = 997_101L;
     private static final long ORDER_OF_B = 997_102L;
     private static final long CART_OF_A = 997_201L;
+    /** 🔴 批31 的 P-29 之后，光插 oms_cart_item 已经不够：那条 updateAttr 会走 add，而 add 要
+     *  {@code pms_product} 与 {@code pms_sku_stock} 两行真在；批33 的 P-25 再要求规格带价。
+     *  ⇒ 旧夹具一直在"写口不核存在性"这个前提下才是绿的，那条判据属于恒真的假绿。 */
+    private static final long PRODUCT_FIXTURE = 997_001L;
+    private static final String SKU_PRICE_FIXTURE = "198.00";
     private static final long CART_OF_B = 997_202L;
     private static final long ORDER_THAT_DOES_NOT_EXIST = 997_999L;
     private static final String TTL_QUEUE = "mall.order.cancel.ttl";
@@ -104,6 +109,9 @@ class OwnershipGuardIT {
                 memberSql(MEMBER_B, "it_owner_b", "IT owner B", "19900099702"),
                 orderSql(ORDER_OF_A, MEMBER_A),
                 orderSql(ORDER_OF_B, MEMBER_B),
+                productSql(),
+                skuSql(CART_OF_A),
+                skuSql(CART_OF_B),
                 cartSql(CART_OF_A, MEMBER_A),
                 cartSql(CART_OF_B, MEMBER_B));
     }
@@ -116,6 +124,8 @@ class OwnershipGuardIT {
                         + " OR member_id IN (" + MEMBER_A + "," + MEMBER_B + ")",
                 "DELETE FROM oms_cart_item WHERE id IN (" + CART_OF_A + "," + CART_OF_B + ")"
                         + " OR member_id IN (" + MEMBER_A + "," + MEMBER_B + ")",
+                "DELETE FROM pms_sku_stock WHERE product_id = " + PRODUCT_FIXTURE,
+                "DELETE FROM pms_product WHERE id = " + PRODUCT_FIXTURE,
                 "DELETE FROM ums_member WHERE id IN (" + MEMBER_A + "," + MEMBER_B + ")");
     }
 
@@ -134,10 +144,25 @@ class OwnershipGuardIT {
                 + " 1, 198.00, 198.00, 0, 0, 'IT name', '19900099700')";
     }
 
+    /** 现读建表段：pms_product 只有 id/name 是 NOT NULL、pms_sku_stock 只有 id/sku_code 是 ⇒ 夹具不造多余形状 */
+    private static String productSql() {
+        return "INSERT INTO pms_product (id, name, product_sn, sub_title, pic, price, product_category_id,"
+                + " brand_name, delete_status, publish_status)"
+                + " VALUES (" + PRODUCT_FIXTURE + ", 'IT-owner-product', 'IT-SN-1', 'it fixture sub',"
+                + " 'http://localhost:9000/mall/it-product.jpg', " + SKU_PRICE_FIXTURE + ", 19, 'IT 品牌', 0, 1)";
+    }
+
+    /** 规格 id 直接复用购物车行 id（旧夹具里的 product_sku_id 就是它）⇒ 两条车行各有自己的规格 */
+    private static String skuSql(long id) {
+        return "INSERT INTO pms_sku_stock (id, product_id, sku_code, price, stock, lock_stock, pic)"
+                + " VALUES (" + id + ", " + PRODUCT_FIXTURE + ", 'IT-SKU-" + id + "', " + SKU_PRICE_FIXTURE
+                + ", 50, 0, 'http://localhost:9000/mall/it-sku.jpg')";
+    }
+
     private static String cartSql(long id, long memberId) {
         return "INSERT INTO oms_cart_item (id, member_id, product_id, product_sku_id, quantity, price,"
                 + " product_name, product_sub_title, delete_status, create_date)"
-                + " VALUES (" + id + ", " + memberId + ", 997001, " + id + ", 1, 198.00,"
+                + " VALUES (" + id + ", " + memberId + ", " + PRODUCT_FIXTURE + ", " + id + ", 1, 198.00,"
                 + " 'IT-owner-probe', 'it fixture', 0, NOW())";
     }
 
@@ -235,7 +260,7 @@ class OwnershipGuardIT {
 
         mockMvc.perform(post("/cart/update/attr").header("Authorization", "Bearer " + tokenA)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"id\":" + CART_OF_B + ",\"productId\":997001,\"productSkuId\":" + CART_OF_B
+                        .content("{\"id\":" + CART_OF_B + ",\"productId\":" + PRODUCT_FIXTURE + ",\"productSkuId\":" + CART_OF_B
                                 + ",\"quantity\":1,\"price\":198.00,\"productAttr\":\"IT-attr-foreign\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(500));
@@ -243,15 +268,28 @@ class OwnershipGuardIT {
 
         mockMvc.perform(post("/cart/update/attr").header("Authorization", "Bearer " + tokenB)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"id\":" + CART_OF_B + ",\"productId\":997001,\"productSkuId\":" + CART_OF_B
-                                + ",\"quantity\":1,\"price\":198.00,\"productAttr\":\"IT-attr-owner\"}"))
+                        .content("{\"id\":" + CART_OF_B + ",\"productId\":" + PRODUCT_FIXTURE + ",\"productSkuId\":" + CART_OF_B
+                                + ",\"quantity\":1,\"price\":0.01,\"productAttr\":\"IT-attr-owner\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         assertThat(cartDeleteStatus(CART_OF_B)).as("正向对照：本人改规格会把原行置为已删除再新增").isEqualTo(1L);
+        // 🔴 P-25：同一次请求里客户端故意把 price 压成 0.01，而 add 的写侧回填必须让它落规格价 ——
+        //    这一条在旧夹具（两端都写 198.00）下是恒真的，所以 payload 里那个 0.01 才是这条判据的牙。
+        assertThat(cartPriceOfNewRow(MEMBER_B, CART_OF_B))
+                .as("换规格那条新行的价格必须来自 pms_sku_stock，不是请求体里那个 0.01")
+                .isEqualByComparingTo(SKU_PRICE_FIXTURE);
     }
 
     private long orderStatus(long orderId) {
         return MallMysqlContainer.scalarLong("SELECT status FROM oms_order WHERE id = " + orderId);
+    }
+
+    /** 新行的主键是自动增的，按"会员 + 规格 + 活行"取价比按 id 猜稳 */
+    private java.math.BigDecimal cartPriceOfNewRow(long memberId, long skuId) {
+        String raw = MallMysqlContainer.scalarString("SELECT price FROM oms_cart_item"
+                + " WHERE member_id = " + memberId + " AND product_sku_id = " + skuId
+                + " AND delete_status = 0");
+        return raw == null ? null : new java.math.BigDecimal(raw);
     }
 
     private long cartDeleteStatus(long cartItemId) {

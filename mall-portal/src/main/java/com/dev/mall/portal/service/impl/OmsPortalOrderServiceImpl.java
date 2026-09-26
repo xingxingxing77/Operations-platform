@@ -791,6 +791,24 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
 
     /**
      * 计算订单应付金额
+     *
+     * <p>P-25 的第二条（负数闸）。为什么必须在<b>这一处</b>：它是试算与下单共用的唯一收口
+     * （{@link #calcAmountOf} 只在这里给 {@code payAmount} 赋值，{@code /order/calcAmount} 与
+     * {@code generateOrder} 都从那里过），在它下游再判就等于把同一件事写两遍。
+     *
+     * <p>负数为什么真能出来（两条独立事实，09-26 现读）：
+     * ① 券的<b>使用门槛是有的</b>，但它是 {@code sms_coupon.min_point}，比在
+     * {@code UmsMemberCouponServiceImpl.listCart:118-151}（{@code totalAmount.subtract(minPoint) >= 0}），
+     * 管的是"够不够资格用这张券"；<b>没有任何一处管"减完之后不许是负数"</b> ⇒
+     * 一张 {@code min_point=0}（无门槛）而面额高于本单总额的券，式子直接走到负的那一侧。
+     * ② 改前 {@code totalAmount} 还能被客户端压小（第一条，已在 {@code OmsCartItemServiceImpl} 修），
+     * 于是 {@code 04} 里那条 {@code totalAmount=0.01 / payAmount=-199.99} 的读数一路畅通。
+     * 第一条堵住②之后，负数只剩①这一种因 ⇒ 这里按异常报出去，而不是把一张负额订单写进库
+     * （那会让后面每一步对账都对着一个不可能的数）。
+     *
+     * <p>🔴 本闸只保证"负金额的单子出不了这道门"。两件事没在这里顺手改：无门槛券该不该在试算阶段就判不可用
+     * （以及文案）、{@code listCart} 那三处比较用的 {@code .intValue()} 会把小数截掉（20.6 与 20.5 比成相等），
+     * 两条都已另登缺口。
      */
     private BigDecimal calcPayAmount(OmsOrder order) {
         //总金额+运费-促销优惠-优惠券优惠-积分抵扣
@@ -799,6 +817,9 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
                 .subtract(order.getPromotionAmount())
                 .subtract(order.getCouponAmount())
                 .subtract(order.getIntegrationAmount());
+        if (payAmount.compareTo(BigDecimal.ZERO) < 0) {
+            Asserts.fail("本单优惠后金额为负数，优惠与订单金额不匹配，请重新结算");
+        }
         return payAmount;
     }
 

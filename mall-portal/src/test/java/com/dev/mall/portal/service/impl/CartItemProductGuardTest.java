@@ -48,8 +48,19 @@ class CartItemProductGuardTest {
         ReflectionTestUtils.setField(service, "skuStockMapper", skuStockMapper);
         ReflectionTestUtils.setField(service, "memberService", memberService);
         when(memberService.getCurrentMember()).thenReturn(member());
+        // 🔴 这两枚桩必须带价：批32 之后写口会用库里的 price/productName/... 覆盖提交的那份（P-25），
+        //    而「两张表都没价就拒」这条分支在 {@code CartItemServerPriceTest} 里单独钉 —— 本卡测的是存在性，
+        //    不该顺带把"没价"这种事混进来当噪声。
         when(productMapper.selectByPrimaryKey(anyLong()))
-                .thenAnswer(inv -> existingProductId.equals(inv.getArgument(0)) ? new PmsProduct() : null);
+                .thenAnswer(inv -> {
+                    if (!existingProductId.equals(inv.getArgument(0))) {
+                        return null;
+                    }
+                    PmsProduct product = new PmsProduct();
+                    product.setPrice(new BigDecimal("2699.00"));
+                    product.setProductCategoryId(19L);
+                    return product;
+                });
         when(skuStockMapper.selectByPrimaryKey(anyLong())).thenAnswer(inv -> {
             if (!existingSkuId.equals(inv.getArgument(0))) {
                 return null;
@@ -57,6 +68,7 @@ class CartItemProductGuardTest {
             PmsSkuStock skuStock = new PmsSkuStock();
             skuStock.setId(existingSkuId);
             skuStock.setProductId(skuOwnerProductId);
+            skuStock.setPrice(new BigDecimal("2999.00"));
             return skuStock;
         });
         when(cartItemMapper.insert(any(OmsCartItem.class))).thenReturn(1);
@@ -117,6 +129,7 @@ class CartItemProductGuardTest {
         PmsProduct existing = new PmsProduct();
         existing.setDeleteStatus(1);
         existing.setPublishStatus(0);
+        existing.setPrice(new BigDecimal("2699.00"));   // 这条覆盖掉了带价的桩，所以价要自己补上（P-25 之后没价就拒）
         when(productMapper.selectByPrimaryKey(30L)).thenReturn(existing);
 
         assertThat(service.add(request(30L, null))).isEqualTo(1);

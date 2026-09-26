@@ -113,6 +113,19 @@ final class MallMysqlContainer {
         }
     }
 
+    /**
+     * 与 {@link #scalarLong} 的差别只在"没有结果行"：这里回 null，让调用方的断言去报"那一行根本不存在"，
+     * 而不是让工装先抛一个把判据盖掉的异常。
+     */
+    static String scalarString(String sql) {
+        try (Connection c = connect(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(sql)) {
+            return rs.next() ? rs.getString(1) : null;
+        } catch (SQLException e) {
+            throw new IllegalStateException("回读失败: " + e.getMessage(), e);
+        }
+    }
+
     private static String readSql(String name) throws IOException {
         Path dir = null;
         for (Path candidate : List.of(Paths.get("..", "document", "sql"), Paths.get("document", "sql"))) {
