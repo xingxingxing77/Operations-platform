@@ -313,29 +313,29 @@ class PortalReadEndpointsIT {
         String hi = java.math.BigDecimal.valueOf(hiCents).movePointLeft(2).toPlainString();
 
         // ① 阳性对照：不带新区间时，条数就是全量 ⇒ 证明 H5 现有打法不受影响，也证明后面的「变少」是真筛了
-        String base = getJson("/product/search?pageNum=1&pageSize=500", null);
+        String base = getJson("/product/search?pageNum=1&pageSize=100", null);
         assertThat(codeOf(base)).as("响应=%s", base).isEqualTo("200");
         assertThat(field(base, "total")).as("不带区间 = 全量").isEqualTo(String.valueOf(totalAll));
 
         // ② 闭区间 [lo,lo]
-        String atLo = getJson("/product/search?pageNum=1&pageSize=500&minPrice=" + lo + "&maxPrice=" + lo, null);
+        String atLo = getJson("/product/search?pageNum=1&pageSize=100&minPrice=" + lo + "&maxPrice=" + lo, null);
         assertThat(codeOf(atLo)).as("响应=%s", atLo).isEqualTo("200");
         assertThat(field(atLo, "total")).as("区间 [lo,lo] 的条数 = DB 现算").isEqualTo(String.valueOf(countAtLo));
         assertThat(countAtLo).as("🔴 阳性对照：这一档必须真的比全量少，否则 ② 是恒真断言").isLessThan(totalAll);
 
         // ③ 半开区间 [hi, +∞)：只给下界
-        String fromHi = getJson("/product/search?pageNum=1&pageSize=500&minPrice=" + hi, null);
+        String fromHi = getJson("/product/search?pageNum=1&pageSize=100&minPrice=" + hi, null);
         assertThat(field(fromHi, "total")).as("只给下界即半开，条数 = DB 现算").isEqualTo(String.valueOf(countFromHi));
 
         // ④ 区间高于一切 ⇒ 0 条且 code 仍是 200（空结果是业务态，不是错误）
-        String empty = getJson("/product/search?pageNum=1&pageSize=500&minPrice="
+        String empty = getJson("/product/search?pageNum=1&pageSize=100&minPrice="
                 + new java.math.BigDecimal(hi).add(new java.math.BigDecimal("0.01")).toPlainString(), null);
         assertThat(codeOf(empty)).as("响应=%s", empty).isEqualTo("200");
         assertThat(field(empty, "total")).as("下界高过最贵商品就该 0 条").isEqualTo("0");
 
         // ⑤ 参数守卫：min>max 与负价一律拒（静默当空结果会把「填反了」藏成「没货」）
         for (String bad : new String[]{"minPrice=" + hi + "&maxPrice=" + lo, "minPrice=-1"}) {
-            String body = getJson("/product/search?pageNum=1&pageSize=500&" + bad, null);
+            String body = getJson("/product/search?pageNum=1&pageSize=100&" + bad, null);
             assertThat(codeOf(body)).as(bad + " 竟然没被拒，响应=%s", body).isEqualTo("500");
             assertThat(body).as("失败文案要指得出是区间的问题").contains("价格区间不合法");
         }

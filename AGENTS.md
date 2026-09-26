@@ -92,15 +92,15 @@ MinIO 仍留在本机（prod 口径本来就是 OSS，MinIO 只是本机替身�
 ## 5. 命令模板（照抄，别自己发明）
 
 ```bash
-# 默认门禁（不含 @Tag("integration") 的 IT；基线 117 条全绿 = common 32 + admin 22 + search 13 + portal 44 + gateway 6，09-24 18:3x 实跑 BUILD SUCCESS / 18.432 s（沿革：99→106 批21、106→117 批25 把 admin 11→22；取证 `logs/2026-09-24-环境线E5-云机中间件宿主跑通与本机内存回收.md`））
+# 默认门禁（不含 @Tag("integration") 的 IT；基线 150 条全绿 = common 32 + admin 22 + search 13 + portal 77 + gateway 6，09-26 15:38 实跑 BUILD SUCCESS / 29.156 s（沿革：106→117 批25 把 admin 11→22；117→120 批29 第二步；120→136 批29 第三步；136→147 批29 乙组；147→150 批30 P2 新增 MemberCollectionAddShapeTest；取证 `logs/2026-09-26-批30P2-价格区间收藏区分与默认地址.md` §4））
 mvn -o test
 
 # IT：单类（把 -Dtest= 换成类名）
 mvn -o -pl mall-portal test "-Dtest=PaymentCallbackIT" "-Dtest.excludedGroups=" \
   "-Dsurefire.failIfNoSpecifiedTests=false" \
-  "-DargLine=-Xmx1024m -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m -Xss512k -XX:+UseSerialGC -Dspring.test.context.cache.maxSize=1 -Dfile.encoding=UTF-8"
+  "-DargLine=-Xmx1024m -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m -Xss512k -XX:+UseSerialGC -Dspring.test.context.cache.maxSize=1 -Djdk.attach.allowAttachSelf=true -Dfile.encoding=UTF-8"
 
-# IT 合跑（三模块，基线 88 = admin 14 + search 2 + portal 72；09-24 18:59~19:12 实跑 BUILD SUCCESS / 12:59 min / F=E=0，两法交叉：reactor 汇总与 surefire 逐类求和都是 88）—— 上面的 argLine 必须带
+# IT 合跑（三模块，基线 132 = admin 21 + search 3 + portal 108；09-26 16:29~16:48 实跑 BUILD SUCCESS / 18:27 min / F=E=0，两法交叉：reactor 各模块「Results:」段与 surefire `TEST-*IT.xml` 逐类求和都是 132；沿革 88→95 批28、95→115 批29 第三步、115→118→124 批30 P0、124→129 批30 P1、129→132 批30 P2 三条新 IT —— 取证 `logs/2026-09-26-批30P2-价格区间收藏区分与默认地址.md` §6.3）—— 上面的 argLine 必须带
 #   🔴 别在 23:50~23:59 之间跑合跑：`SeckillConcurrencyIT.windowGate` 拿固定时刻 23:50:00~23:59:59 当「未来场次」，
 #      那 10 分钟内窗口会判成 IN_PROGRESS 而必红（异常是 SaTokenContext 未初始化，与真实缺陷无关）。已登记 T-50
 mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excludedGroups=" \
@@ -122,7 +122,8 @@ mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excluded
 2. **变异证明**：新写的断言要把被测那处守卫摘掉/改坏重跑一次——**仍全绿说明断言恒真**。⚠️ 本仓两次现证：一条只断"值没变"的判据在摘掉 `@Transactional` 后照样全绿（因为"库里没动"与"这条链路压根没写进库"读出来一样）；一条"红了两处"的预期本身是错的（JUnit 一个方法在第一条断言就抛）。
 3. **证据落盘**：报任何读数之前先 `ls -la` + 看 `target/surefire-reports/` 有没有对应报告文件。⚠️ 曾把一份**磁盘上不存在**的日志的读数当实测结果汇报过。
 4. **三分法写进日志**：✅ 已实测（一手读数）｜🟡 已修未实测（并写"恢复后第一条命令"）｜⚪ 非代码问题。归因强度不得超过证据，收口时**敢降级自己上一轮写下的结论**。
-5. **基线不回退**：门禁 **117**（99→106 批21 新增 `ProductIndexSyncServiceTest`；106→117 批25 把 admin 11→22）/ IT 合跑 **88**（09-24 18:59~19:12 三模块复跑现证；83→88 的 +5 就是批24 的 `EsSyncFailLogIT` 5/5，取证 `logs/2026-09-24-环境线E5-云机中间件宿主跑通与本机内存回收.md` §9）/ 前端 `npm run lint` 0 errors。新判据进来后数字只许涨，且涨了要写清为什么。
+5. **基线不回退**：门禁 **150**（沿革 99→106 批21、106→117 批25、117→120→136→147→150 批29~批30 P2）/ IT 合跑 **132**（09-26 16:29~16:48 三模块现证 = admin 21 + search 3 + portal 108，18:27 min，F=E=0；沿革 88→95→115→118→124→129→132）/ 前端 `npm run lint` 0 errors。新判据进来后数字只许涨，且涨了要写清为什么。
+   ⚠️ **低内存档位**：本机提交可用只剩 ~2 GiB 时，把上面 argLine 的 `-Xmx1024m -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m` 换成 **`-Xmx448m -XX:MaxMetaspaceSize=224m -XX:ReservedCodeCacheSize=32m`**（09-26 现证：这档在单类、两模块、三模块合跑里都跑得动）；`-Xmx768m` 档在提交可用 1.6~2 GiB 时会 fork 不起来。🔴 `-Djdk.attach.allowAttachSelf=true` **一个都不能少**，漏了有 5 条 Mockito 用例假红。
 
 **收口六件套（缺一不算收口）**：① 队列状态头回写（`cursor` 前移、旧 `last_run`/`last_result` **改名存档**不覆盖）；② `logs/` 一份五段日志（真实 `date` 时间，`# 现象 / 排查过程 / 交付物 / 一手读数 / 三分法`）+ `logs/README.md` 索引行；③ 逐文件 `git add` 自己的改动 + 一条中文 conventional commit（**不 push**）；④ `docs/` 同步被改到的行为面（`docs/README.md` 是索引）；⑤ 环境停净 + 日志里写重启方式；⑥ 删 `plan/.automation.lock`（锁格式：`session/batch/taken/renewed/note`；>90 分钟不刷会被当僵尸锁抢走；🔴 上下文见底要交棒时**先删锁**再写交接）。
 
@@ -140,3 +141,5 @@ mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excluded
 - 本机没有 `jq`；`grep -c` 在中文路径/多模式下会给假计数 ⇒ 判据脚本用 Python，并交叉验证。
 - 看到 `@Scheduled`/`@Async`/`@Transactional` 先确认宿主类是不是 bean、注解在接口上还是实现上（本仓两次因此误判过："定时器不跑" 与 "update 无事务"）。
 - 判据"全部没红 / 输出为空"时，第一动作是怀疑自己的工装（`git status` + 读回文件 + `wc -c` 日志），不是宣布通过。
+- 🔴 **判 Docker 死活别用 `docker info --format "{{.Server.Version}}"`** —— `docker info` 的模板对象里没有 `.Server.Version` 这个字段，引擎**健康时它也照样报** `can't evaluate field Server in type system.dockerInfo`（09-26 16:2x 在 27.5.1 活着的时候现证）。有效的两条：`docker version --format '{{.Server.Version}}'` 或 `docker info | grep "Server Version"`；而「死没死」的真信号是 `error during connect ... open //./pipe/dockerDesktopLinuxEngine` 这一行**在不在**，别把它和上面那条模板错混成一锅（混了就永远判"起不来"）。
+- ⚠️ IT 夹具里"一页装得下全量"的写法会被自家入参守卫挡：`RequestParamGuardInterceptor` 对 `pageSize` 上界是 **100**（`T-29`/D33 的已实测行为），发 `pageSize=500` 拿到的是 `code:404 pageSize 必须在 1~100 之间`。判据要比的是 `CommonPage` 的 `total`（与 pageSize 无关），把 pageSize 想到 500 是夹具错、不是守卫错。

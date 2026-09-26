@@ -269,11 +269,13 @@
 
 ## 9. 批30 P2 三件：价格区间、收藏可区分、默认地址（09-26 15:2x~15:5x，全部零 DDL、零新增网关放行）
 
-🔴 **本节实测到的只有两格**：① 门禁 `mvn -o test` **150 全绿**（09-26 15:38，29.156 s，逐模块 common 32 / admin 22 / search 13 / portal 77 / gateway 6，F=E=0）；
-② §9.2 那条端点的**变异证明**（15:5x，A 档零服务：注入改前形状 ⇒ 3 条里恰好 1 条红，还原复跑 ⇒ 3/3 绿）。
-下面三条行为判据的 IT（`PortalReadEndpointsIT` +2、`SearchEsChainIT` +1）**已写未跑** —— 本机 Docker Desktop 引擎起不来
-（两次 `start` 后 `com.docker.backend.exe` 自行退出，`docker info` 全程报 `dockerDesktopLinuxEngine` 管道不存在），
-Testcontainers 无法自起 ⇒ 三条一律记 🟡，恢复后的第一条命令与三把变异登记在 `plan/automation-queue.md` 的 `next_run_hint`。
+🔴 **本节三格都有真读数**（两趟，读数出处 `logs/2026-09-26-批30P2-价格区间收藏区分与默认地址.md` §4 与 §6）：
+① 门禁 `mvn -o test` **150 全绿**（09-26 15:38，29.156 s，逐模块 common 32 / admin 22 / search 13 / portal 77 / gateway 6，F=E=0）；
+② §9.2 那条端点的**变异 M**（15:5x，A 档零服务：注入改前形状 ⇒ 3 条里恰好 1 条红，还原复跑 ⇒ 3/3 绿）；
+③ 🔴 **N-11 / N-13 的行为判据已真跑**（16:2x~16:5x，C 档 Testcontainers 真 ES + 真 MySQL + 真 Redis）：
+   `PortalReadEndpointsIT` **8/8**、`SearchEsChainIT` **3/3**，并进**三模块 IT 合跑真数 132 全绿**（admin 21 + search 3 + portal 108，18:27 min，F=E=0）；
+   变异 **L**（摘 portal 两行 `criteria.andPrice*`）与 **K**（摘 ES 侧 `hasMin||hasMax` 那道 range）各**恰好咬一条**（两条读数同为「期望筛后条数、实得未筛的 20」）。
+   ⚠️ 第一趟跑出来 portal 红过一条，根因是**判据自己发了非法入参** `pageSize=500`（本仓 `RequestParamGuardInterceptor` 的上界是 100，`T-29`/D33 的既定行为）⇒ 改夹具为 `pageSize=100`，守卫一行没动。
 
 ### 9.1 `minPrice` / `maxPrice`（N-11，两条 search 同语义）
 
