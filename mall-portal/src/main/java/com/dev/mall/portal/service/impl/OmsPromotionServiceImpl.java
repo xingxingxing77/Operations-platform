@@ -36,7 +36,10 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
         for (Map.Entry<Long, List<OmsCartItem>> entry : productCartMap.entrySet()) {
             Long productId = entry.getKey();
             PromotionProduct promotionProduct = getPromotionProductById(productId, promotionProductList);
-            List<OmsCartItem> itemList = entry.getValue();
+            List<OmsCartItem> itemList = splitOffUnusable(entry.getValue(), promotionProduct, cartPromotionItemList);
+            if (itemList.isEmpty()) {
+                continue;
+            }
             Integer promotionType = promotionProduct.getPromotionType();
             if (promotionType == 1) {
                 //单品促销
@@ -108,6 +111,55 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
             }
         }
         return cartPromotionItemList;
+    }
+
+    /**
+     * P-22-a：把「这一行算不出促销」的行从主流程里摘出去，其余照常计算。
+     *
+     * <p>改前两处会一路 NPE 成 HTTP 500：商品行查不到（被硬删，或购物车里存着 {@code product_id} 对不上任何商品的悬空行），
+     * 以及商品在、但这行的 SKU 已被删／或 {@code product_sku_id} 为 null。症状是整页购物车打不开 ——
+     * 用户连能正常结算的另一半都看不到。
+     *
+     * <p>🔴 摘出的行必须仍然出现在结果里（见 {@link #addAsUnavailable}）：静默丢掉等于把「500」换成「购物车数量和结算数量对不上」，
+     * 那是更难查的一种账不平。
+     */
+    private List<OmsCartItem> splitOffUnusable(List<OmsCartItem> itemList, PromotionProduct promotionProduct,
+                                               List<CartPromotionItem> cartPromotionItemList) {
+        if (promotionProduct == null) {
+            addAsUnavailable(itemList, cartPromotionItemList, "商品已失效");
+            return new ArrayList<>();
+        }
+        // 只有按 SKU 定价算优惠的那三类（单品促销/打折/满减）会去取 SKU 价格；promotionType 为 0 走「无优惠」那条，
+        // 它本来就容得下没有规格的行（handleNoReduce 判了 skuStock 为空），不必给人家扣一顶「失效」的帽子。
+        Integer promotionType = promotionProduct.getPromotionType();
+        if (promotionType == null || (promotionType != 1 && promotionType != 3 && promotionType != 4)) {
+            return itemList;
+        }
+        List<OmsCartItem> usable = new ArrayList<>();
+        List<OmsCartItem> unusable = new ArrayList<>();
+        for (OmsCartItem item : itemList) {
+            if (getOriginalPrice(promotionProduct, item.getProductSkuId()) == null) {
+                unusable.add(item);
+            } else {
+                usable.add(item);
+            }
+        }
+        addAsUnavailable(unusable, cartPromotionItemList, "规格已失效");
+        return usable;
+    }
+
+    /**
+     * 降级行沿用加入购物车那一刻存下的快照（{@code oms_cart_item} 上的 price/productName/productPic/quantity），
+     * 优惠记 0；🔴 库存不填 —— {@code realStock} 是「库存−锁定」算出来的，商品都查不到了就没资格报数（留 null）。
+     */
+    private void addAsUnavailable(List<OmsCartItem> itemList, List<CartPromotionItem> cartPromotionItemList, String message) {
+        for (OmsCartItem item : itemList) {
+            CartPromotionItem cartPromotionItem = new CartPromotionItem();
+            BeanUtils.copyProperties(item, cartPromotionItem);
+            cartPromotionItem.setPromotionMessage(message);
+            cartPromotionItem.setReduceAmount(new BigDecimal(0));
+            cartPromotionItemList.add(cartPromotionItem);
+        }
     }
 
     /**
@@ -252,6 +304,10 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
      * 获取商品的原价
      */
     private PmsSkuStock getOriginalPrice(PromotionProduct promotionProduct, Long productSkuId) {
+        // 没带规格的购物车行（SPU 级）无从按 SKU 定价 ⇒ 按「查不到」处理，别让 equals 先炸
+        if (productSkuId == null) {
+            return null;
+        }
         for (PmsSkuStock skuStock : promotionProduct.getSkuStockList()) {
             if (productSkuId.equals(skuStock.getId())) {
                 return skuStock;

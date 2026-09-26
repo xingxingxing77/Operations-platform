@@ -1,9 +1,13 @@
 package com.dev.mall.portal.service.impl;
 
 import cn.hutool.core.collection.CollUtil;
+import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.mapper.OmsCartItemMapper;
+import com.dev.mall.mapper.PmsProductMapper;
+import com.dev.mall.mapper.PmsSkuStockMapper;
 import com.dev.mall.model.OmsCartItem;
 import com.dev.mall.model.OmsCartItemExample;
+import com.dev.mall.model.PmsSkuStock;
 import com.dev.mall.model.UmsMember;
 import com.dev.mall.portal.dao.PortalProductDao;
 import com.dev.mall.portal.domain.CartProduct;
@@ -30,6 +34,10 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
     @Autowired
     private PortalProductDao productDao;
     @Autowired
+    private PmsProductMapper productMapper;
+    @Autowired
+    private PmsSkuStockMapper skuStockMapper;
+    @Autowired
     private OmsPromotionService promotionService;
     @Autowired
     private UmsMemberService memberService;
@@ -38,6 +46,7 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
     public int add(OmsCartItem cartItem) {
         int count;
         UmsMember currentMember =memberService.getCurrentMember();
+        requireProductExists(cartItem);
         cartItem.setMemberId(currentMember.getId());
         cartItem.setMemberNickname(currentMember.getNickname());
         cartItem.setDeleteStatus(0);
@@ -51,6 +60,34 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
             count = cartItemMapper.updateByPrimaryKey(existCartItem);
         }
         return count;
+    }
+
+    /**
+     * P-29：写侧核一遍入参指向的商品/规格真的在。
+     *
+     * <p>改前 {@link #add} 拿 {@code productId} 直接插行，任何数字都能插进去 —— 后果不在这一发 200，
+     * 而在读侧：那条悬空行会让 {@code /cart/list/promotion} 查不到商品而整页 500（{@code OmsPromotionServiceImpl}
+     * 里 P-22-a 那两处 NPE），等于「一个错入参能把这个会员的购物车页长期打死」。写侧挡一道比读侧替它兜便宜。
+     *
+     * <p>只核两件事：商品行在不在；带规格时该规格是不是属于这个商品（不核就会串商品）。
+     * 故意不核 {@code delete_status}/{@code publish_status} —— 那是「能不能下单」的口径，归下单链路，
+     * 本卡要堵的只是「一个错入参把购物车页打死」。
+     */
+    private void requireProductExists(OmsCartItem cartItem) {
+        Long productId = cartItem.getProductId();
+        if (productId == null) {
+            Asserts.fail("请选择商品");
+        }
+        if (productMapper.selectByPrimaryKey(productId) == null) {
+            Asserts.fail("商品不存在");
+        }
+        Long productSkuId = cartItem.getProductSkuId();
+        if (productSkuId != null) {
+            PmsSkuStock skuStock = skuStockMapper.selectByPrimaryKey(productSkuId);
+            if (skuStock == null || !productId.equals(skuStock.getProductId())) {
+                Asserts.fail("商品规格不存在");
+            }
+        }
     }
 
     /**

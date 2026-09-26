@@ -14,11 +14,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import org.springframework.core.annotation.AnnotationAwareOrderComparator;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.cors.reactive.CorsWebFilter;
+import org.springframework.web.server.WebFilter;
 import org.springframework.web.server.WebFilterChain;
 import reactor.core.publisher.Mono;
 
@@ -209,7 +212,7 @@ class GatewayAuthFilterTest {
         assertThat(fixed.getMessage()).isEqualTo("服务处理异常");
         assertThat(fixed.getCode()).isEqualTo(500L);
         assertThat(exchange.getResponse().getHeaders().getFirst("Content-Type")).contains("application/json");
-        // T-12 的后半：错误响应上不该再有手写的 Access-Control-Allow-Origin
+        // T-12 的后半：错误响应上不该再有**手写**的 Access-Control-Allow-Origin（P-24 改的是过滤器顺序，见下面那组用例）
         assertThat(exchange.getResponse().getHeaders().get("Access-Control-Allow-Origin")).isNull();
 
         // 阳性对照：同一套 error 处理里 401 分支不能被固定文案吃掉
@@ -227,5 +230,70 @@ class GatewayAuthFilterTest {
         } finally {
             SaReactorSyncHolder.clearContext();
         }
+    }
+
+    // ---------- P-24：CORS 过滤器要排在鉴权过滤器之前 ----------
+    // 上面那组用例是**单拿鉴权过滤器**跑的，所以 213 行断言「错误响应没有 ACAO」在改前改后都是绿的；
+    // 这里补的是两者**串成链**之后的形状：鉴权失败时 SaReactorFilter 自己 writeWith 写响应、不再往下走 chain
+    //（SaReactorFilter.java:140-142），CORS 过滤器只要排在它后面就永远得不到执行 ⇒ 401 响应体浏览器读不到。
+
+    private CorsWebFilter corsFilter() {
+        GlobalCorsConfig config = new GlobalCorsConfig();
+        ReflectionTestUtils.setField(config, "allowedOriginPatterns",
+                new ArrayList<>(List.of("http://localhost:*", "http://127.0.0.1:*")));
+        return config.corsFilter();
+    }
+
+    /** 按 WebFlux 装配过滤器时用的同一个排序器排好后串链，跑一次真实请求 */
+    private MockServerWebExchange throughOrderedChain(String path, String origin) {
+        MockServerHttpRequest.BaseBuilder<?> request = MockServerHttpRequest.get("http://localhost:8080" + path);
+        if (origin != null) {
+            request = request.header("Origin", origin);
+        }
+        MockServerWebExchange exchange = MockServerWebExchange.from(request.build());
+        List<WebFilter> ordered = new ArrayList<>(List.of(corsFilter(), filter));
+        AnnotationAwareOrderComparator.sort(ordered);
+        WebFilterChain chain = e -> e.getResponse().setComplete();
+        for (int i = ordered.size() - 1; i >= 0; i--) {
+            WebFilter current = ordered.get(i);
+            WebFilterChain downstream = chain;
+            chain = e -> current.filter(e, downstream);
+        }
+        chain.filter(exchange).block();
+        return exchange;
+    }
+
+    @Test
+    @DisplayName("P-24 判据①：按 WebFlux 的排序器排，CORS 过滤器落在鉴权过滤器之前")
+    void corsFilterSortsBeforeTheAuthFilter() {
+        List<WebFilter> ordered = new ArrayList<>(List.of(corsFilter(), filter));
+        AnnotationAwareOrderComparator.sort(ordered);
+        assertThat(ordered.get(0)).isInstanceOf(CorsWebFilter.class);
+        assertThat(ordered.get(1)).isSameAs(filter);
+    }
+
+    @Test
+    @DisplayName("P-24 判据②：串成链后，未登录的 401 响应体上带着唯一一枚 ACAO")
+    void unauthorizedResponseBodyIsReadableCrossOrigin() {
+        MockServerWebExchange exchange = throughOrderedChain(REGISTERED, "http://localhost:5175");
+        // 🔴 阳性对照：可读性修好了不等于鉴权放开了 —— 401 必须还在
+        assertThat(exchange.getResponse().getBodyAsString().block()).contains("\"code\":401");
+        assertThat(exchange.getResponse().getHeaders().get("Access-Control-Allow-Origin")).hasSize(1);
+        assertThat(exchange.getResponse().getHeaders().getFirst("Access-Control-Allow-Origin")).isEqualTo("http://localhost:5175");
+        assertThat(exchange.getResponse().getHeaders().getFirst("Access-Control-Allow-Credentials")).isEqualTo("true");
+    }
+
+    @Test
+    @DisplayName("P-24 判据③反证：清单外 Origin 依旧拿不到 ACAO；不带 Origin 的服务端调用照旧进鉴权")
+    void unlistedOriginGetsNoAcaoAndServerToServerCallIsUnchanged() {
+        MockServerWebExchange evil = throughOrderedChain(REGISTERED, "http://evil.example");
+        assertThat(evil.getResponse().getHeaders().get("Access-Control-Allow-Origin")).isNull();
+        // 排在前面带来的行为变化：清单外来源在 CORS 这一层就被 403，不再先撞鉴权回 401。
+        // 两条支路浏览器都读不到内容，安全性不变；带 Origin 的只有浏览器，所以服务端调用与 IT 不受影响。
+        assertThat(evil.getResponse().getStatusCode().value()).isEqualTo(403);
+
+        MockServerWebExchange noOrigin = throughOrderedChain(REGISTERED, null);
+        assertThat(noOrigin.getResponse().getHeaders().get("Access-Control-Allow-Origin")).isNull();
+        assertThat(noOrigin.getResponse().getBodyAsString().block()).contains("\"code\":401");
     }
 }
