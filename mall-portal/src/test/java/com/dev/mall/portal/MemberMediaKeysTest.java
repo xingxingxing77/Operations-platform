@@ -112,4 +112,29 @@ class MemberMediaKeysTest {
                 .isInstanceOf(ApiException.class);
         assertThatCode(() -> MemberMediaKeys.assertOwnedCsv(own + "," + own, MEMBER_ID)).doesNotThrowAnyException();
     }
+
+    /**
+     * 张数/长度这一道（09-26 现证的现象：20 枚<b>合法</b> key 打 /comment/create 得到 {@code HTTP 500 + 空 body}，
+     * 因为 {@code STRICT_TRANS_TABLES} 下 MySQL 抛 "Data too long"，而那类异常刻意不进 {@code GlobalExceptionHandler}）。
+     * 上限不写常数、由列宽推出来：一条 key 57 字符 ⇒ 17 条 = 985 字符（过），18 条 = 1043 字符（拒）。
+     */
+    @Test
+    @DisplayName("超长由列宽（varchar(1000)）挡在入库前：17 张过、18 张拒，且报的是「数量过多」不是「不合法」")
+    void overLongKeyListIsRejectedBeforeItHitsTheColumn() {
+        List<String> seventeen = new java.util.ArrayList<>();
+        for (int i = 0; i < 17; i++) {
+            seventeen.add(MemberMediaKeys.objectName(MEMBER_ID, "png"));
+        }
+        assertThat(MemberMediaKeys.storedChars(seventeen))
+                .as("单条 57 字符 + 16 个逗号，离 1000 还差 15 ⇒ 这条是「17 张能过」的资格证明")
+                .isEqualTo(17 * 57 + 16);
+        assertThatCode(() -> MemberMediaKeys.assertOwnedKeys(seventeen, MEMBER_ID)).doesNotThrowAnyException();
+
+        List<String> eighteen = new java.util.ArrayList<>(seventeen);
+        eighteen.add(MemberMediaKeys.objectName(MEMBER_ID, "png"));
+        assertThatThrownBy(() -> MemberMediaKeys.assertOwnedKeys(eighteen, MEMBER_ID))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("图片数量过多")
+                .hasMessageContaining(String.valueOf(MemberMediaKeys.MAX_STORED_CHARS));
+    }
 }

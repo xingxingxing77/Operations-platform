@@ -34,6 +34,8 @@ public final class MemberMediaKeys {
             "^member/(\\d{1,19})/(\\d{4})(\\d{2})(\\d{2})/([0-9a-f]{32})\\.(png|jpg|gif|bmp|webp)$");
     /** 与 {@link #KEY} 里扩展名那一组保持一致；魔数认不出时兜底用 */
     private static final List<String> ALLOWED_EXTENSIONS = List.of("png", "jpg", "gif", "bmp", "webp");
+    /** 落库列的宽度：{@code pms_comment.pics} 与 {@code oms_order_return_apply.proof_pics} 都是 varchar(1000) */
+    public static final int MAX_STORED_CHARS = 1000;
 
     private MemberMediaKeys() {
     }
@@ -77,6 +79,36 @@ public final class MemberMediaKeys {
                 Asserts.fail("图片地址不合法：只允许引用本账号上传的图片");
             }
         }
+        assertFitsStoredColumn(keys);
+    }
+
+    /**
+     * 合计长度守卫。列宽是事实：{@code oms_order_return_apply.proof_pics} 与 {@code pms_comment.pics}
+     * 都是 {@code varchar(1000)}（{@code document/sql/mall.sql:771,935} 现证），
+     * 而库里 {@code sql_mode} 带 {@code STRICT_TRANS_TABLES}（09-26 现读 {@code @@sql_mode}）⇒ 超长不是被截断，是抛错。
+     *
+     * <p>🔴 改前实测：20 枚<b>形状完全合法</b>的 key（join 后 1119 字符）打 {@code POST /comment/create}，
+     * 拿到的是 {@code HTTP 500} 且 <b>body 全空</b>——连 {@code code} 都没有，因为
+     * {@code DataIntegrityViolationException} 不在 {@code GlobalExceptionHandler} 的映射表里（那里刻意不加 catch-all，D39）。
+     * 用户视角就是"提交评价转圈然后报错"，且不知道为什么。
+     *
+     * <p>这里故意<b>不另设"最多 N 张"这个常数</b>：张数上限是列宽除以 key 长度算出来的（当前形态一条 55 字符 ⇒ 17 张），
+     * 再往前挪只能改列宽 = DDL，不在我方权限内（{@code AGENTS.md} §2）。前端那两道 5/3 是产品口径，不是这道门。
+     */
+    private static void assertFitsStoredColumn(List<String> keys) {
+        int storedChars = storedChars(keys);
+        if (storedChars > MAX_STORED_CHARS) {
+            Asserts.fail("图片数量过多：合计 " + storedChars + " 字符，超过 " + MAX_STORED_CHARS
+                    + " 上限，请减少张数后重新提交");
+        }
+    }
+
+    /** 落库那一串的实际长度（{@code String.join(",", keys)} 的长度）；判据要能自己算一遍，别抄我以为的数 */
+    public static int storedChars(List<String> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return 0;
+        }
+        return keys.stream().mapToInt(String::length).sum() + keys.size() - 1;
     }
 
     /** 扩展名白名单（给判据用：确认 KEY 那个式子没有把五档写漏） */
