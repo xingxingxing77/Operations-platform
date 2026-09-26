@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * M-REG 网外④的 ES 半边：把统一步验 B5 只有 curl 读数的两条判据固化进 JVM。
@@ -106,7 +107,7 @@ class SearchEsChainIT {
         EsProduct indexed = esProductService.create(targetId);
         assertThat(indexed).as("create 把该行写进了 ES").isNotNull();
 
-        Page<EsProduct> page = esProductService.search("耳机", null, null, 0, 5, 0);
+        Page<EsProduct> page = esProductService.search("耳机", null, null, 0, 5, 0, null, null);
         EsProduct hit = page.getContent().stream().filter(p -> targetId.equals(p.getId())).findFirst().orElse(null);
         assertThat(hit).as("阳性对照：关键词必须命中这条文档，否则「没有 <script>」只是因为没搜到").isNotNull();
 
@@ -114,5 +115,90 @@ class SearchEsChainIT {
         assertThat(highlightName).as("高亮片段带回了 <em> 标记").contains("<em>");
         assertThat(highlightName).doesNotContain("<script>").doesNotContain("alert(1)<");
         assertThat(highlightName).as("其余标签整体转义后回显").contains("&lt;script&gt;");
+    }
+
+    /**
+     * 批30 N-11（ES 半边）。这条只能对着真 ES 测：
+     * 区间子句写错形态（字段没映射成数值、range 落在 filter 外、term 与 range 各写一次 withFilter 互相覆盖）
+     * 在单测里全都看不出来，读数只会是「0 命中」。
+     *
+     * <p>口径：预期值一律从<b>同一台容器库</b>现算，不写死价格；
+     * 🔴 每条区间断言都配一条「不带区间」的阳性对照，否则「命中数相等」可能是两边都为零。
+     */
+    @Test
+    @DisplayName("批30 N-11：闭区间/半开区间/全区间与 DB 口径逐条相等，且与品牌 term 挂在同一个 bool 里同时生效")
+    void priceRangeFilterMatchesDbCountAndComposesWithBrandTerm() {
+        long published = SearchItMiddleware.scalarLong("SELECT COUNT(*) FROM pms_product WHERE " + PUBLISHED_WHERE);
+        assertThat(esProductService.importAll())
+                .as("前置：本用例自己灌全量（不依赖方法执行顺序），条数 = 库里已发布数").isEqualTo((int) published);
+
+        long loCents = SearchItMiddleware.scalarLong(
+                "SELECT CAST(MIN(price) * 100 AS SIGNED) FROM pms_product WHERE " + PUBLISHED_WHERE);
+        long hiCents = SearchItMiddleware.scalarLong(
+                "SELECT CAST(MAX(price) * 100 AS SIGNED) FROM pms_product WHERE " + PUBLISHED_WHERE);
+        assertThat(hiCents).as("⚪ 种子价必须拉开，否则区间筛不出东西，整条判据会假绿").isGreaterThan(loCents);
+        java.math.BigDecimal lo = java.math.BigDecimal.valueOf(loCents).movePointLeft(2);
+        java.math.BigDecimal hi = java.math.BigDecimal.valueOf(hiCents).movePointLeft(2);
+        long countAtLo = SearchItMiddleware.scalarLong(
+                "SELECT COUNT(*) FROM pms_product WHERE " + PUBLISHED_WHERE + " AND CAST(price * 100 AS SIGNED) = " + loCents);
+        long countAtHi = SearchItMiddleware.scalarLong(
+                "SELECT COUNT(*) FROM pms_product WHERE " + PUBLISHED_WHERE + " AND CAST(price * 100 AS SIGNED) = " + hiCents);
+
+        // ① 最窄闭区间 [lo,lo]
+        Page<EsProduct> onlyLo = esProductService.search(null, null, null, 0, 100, 0, lo, lo);
+        assertThat(onlyLo.getTotalElements()).as("区间 [lo,lo] 命中数 = DB 里这一档的条数（" + lo + "）").isEqualTo(countAtLo);
+        onlyLo.getContent().forEach(p ->
+                assertThat(p.getPrice()).as("命中价必须落在区间内").isEqualByComparingTo(lo));
+
+        // ② 半开区间 [hi, +∞)
+        Page<EsProduct> fromHi = esProductService.search(null, null, null, 0, 100, 0, hi, null);
+        assertThat(fromHi.getTotalElements()).as("只给下界就是半开区间，命中数 = DB 里最贵那一档").isEqualTo(countAtHi);
+        fromHi.getContent().forEach(p ->
+                assertThat(p.getPrice()).as("命中价不得低于下界").isGreaterThanOrEqualTo(hi));
+
+        // ③ 全区间不丢条（阳性对照：区间放到最大应当等于不带区间）
+        assertThat(esProductService.search(null, null, null, 0, 100, 0, lo, hi).getTotalElements())
+                .as("最宽区间不筛掉任何东西").isEqualTo(published);
+
+        // ④ 🔴 与品牌 term 的合并：改前各写一次 withFilter 的话，后一次会把前一次整条覆盖掉
+        // 挑一个「同品牌下有多种价」的品牌，这样「加了区间必然变少」是构造出来的，不靠运气
+        Long multiPriceBrand = Long.valueOf(SearchItMiddleware.scalarString(
+                "SELECT brand_id FROM pms_product WHERE " + PUBLISHED_WHERE + " AND brand_id IS NOT NULL"
+                        + " GROUP BY brand_id HAVING COUNT(DISTINCT price) > 1 ORDER BY COUNT(*) DESC, brand_id ASC LIMIT 1"));
+        long brandMinCents = SearchItMiddleware.scalarLong(
+                "SELECT CAST(MIN(price) * 100 AS SIGNED) FROM pms_product WHERE " + PUBLISHED_WHERE
+                        + " AND brand_id = " + multiPriceBrand);
+        java.math.BigDecimal brandMin = java.math.BigDecimal.valueOf(brandMinCents).movePointLeft(2);
+        long expectBoth = SearchItMiddleware.scalarLong(
+                "SELECT COUNT(*) FROM pms_product WHERE " + PUBLISHED_WHERE + " AND brand_id = " + multiPriceBrand
+                        + " AND CAST(price * 100 AS SIGNED) = " + brandMinCents);
+        Page<EsProduct> brandOnly = esProductService.search(null, multiPriceBrand, null, 0, 100, 0, null, null);
+        assertThat(brandOnly.getTotalElements())
+                .as("只带品牌的命中数 = DB 同品牌已发布数（先证明请求真发对了）").isEqualTo(
+                        SearchItMiddleware.scalarLong("SELECT COUNT(*) FROM pms_product WHERE " + PUBLISHED_WHERE
+                                + " AND brand_id = " + multiPriceBrand));
+        Page<EsProduct> brandAndRange = esProductService.search(null, multiPriceBrand, null, 0, 100, 0, brandMin, brandMin);
+        assertThat(brandAndRange.getTotalElements())
+                .as("品牌 " + multiPriceBrand + " + 区间 [min,min] 的命中数 = DB 同条件计数").isEqualTo(expectBoth);
+        assertThat(brandOnly.getTotalElements())
+                .as("🔴 阳性对照：带区间必须真的比只带品牌少，否则 ④ 是恒真断言").isGreaterThan(expectBoth);
+        brandAndRange.getContent().forEach(p -> {
+            assertThat(p.getBrandId()).as("加了区间之后 term 条件不许失效").isEqualTo(multiPriceBrand);
+            assertThat(p.getPrice()).as("加了品牌之后 range 条件不许失效").isEqualByComparingTo(brandMin);
+        });
+
+        // ⑤ 空区间是正常业务态（0 命中，不是报错）
+        assertThat(esProductService.search(null, null, null, 0, 100, 0,
+                hi.add(new java.math.BigDecimal("0.01")), null).getTotalElements())
+                .as("下界高过最贵的商品就该 0 命中").isZero();
+
+        // ⑥ 参数守卫：反区间与负价一律拒（不是静默当空结果）
+        assertThatThrownBy(() -> esProductService.search(null, null, null, 0, 5, 0, hi, lo))
+                .isInstanceOf(com.dev.mall.common.exception.ApiException.class)
+                .hasMessageContaining("价格区间不合法");
+        assertThatThrownBy(() -> esProductService.search(null, null, null, 0, 5, 0,
+                new java.math.BigDecimal("-1"), null))
+                .isInstanceOf(com.dev.mall.common.exception.ApiException.class)
+                .hasMessageContaining("价格区间不合法");
     }
 }

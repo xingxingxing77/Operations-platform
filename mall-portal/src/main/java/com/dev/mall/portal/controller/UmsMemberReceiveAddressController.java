@@ -63,6 +63,13 @@ public class UmsMemberReceiveAddressController {
         return CommonResult.success(addressList);
     }
 
+    @Operation(summary = "获取默认收货地址（批30 N-13；没有默认地址回 data=null 且 code=200）")
+    @RequestMapping(value = "/default", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<UmsMemberReceiveAddress> getDefault() {
+        return CommonResult.success(memberReceiveAddressService.getDefault());
+    }
+
     @Operation(summary = "获取收货地址详情")
     @RequestMapping(value = "/{id}", method = RequestMethod.GET)
     @ResponseBody

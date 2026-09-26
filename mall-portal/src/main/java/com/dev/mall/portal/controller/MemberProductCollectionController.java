@@ -27,13 +27,12 @@ public class MemberProductCollectionController {
     @Operation(summary = "添加商品收藏")
     @RequestMapping(value = "/add", method = RequestMethod.POST)
     @ResponseBody
-    public CommonResult add(@RequestBody MemberProductCollection productCollection) {
+    public CommonResult<Integer> add(@RequestBody MemberProductCollection productCollection) {
         int count = memberCollectionService.add(productCollection);
-        if (count > 0) {
-            return CommonResult.success(count);
-        } else {
-            return CommonResult.failed();
-        }
+        // 批30 N-12：改前「早已收藏」走 CommonResult.failed()（code:500，且 message 是通用的「操作失败」），
+        // 前端只能把一种正常业务态当系统故障弹提示。现在两条都是 code:200，用 data=1/0 区分结果，
+        // 措辞由前端定；🔴 这是 H5 在打的端点，行为变更已登记 docs/api/member-order.md。
+        return CommonResult.success(count, count > 0 ? "收藏成功" : "该商品早已收藏");
     }
 
     @Operation(summary = "删除收藏商品")

@@ -25,6 +25,8 @@
 
 入参：`keyword`、`brandId`、`productCategoryId`、`pageNum`（默认 0）、`pageSize`（默认 5）、`sort`（0 相关度 / 1 新品 / 2 销量 / 3 价升 / 4 价降）。
 
+🔴 **批30 N-11 新增两个可选入参 `minPrice` / `maxPrice`**（单位是元，`BigDecimal`）：给了就按 `price` **闭区间**筛，只给一端就是**半开区间**；两者都不给 = 不设价格条件（H5 与既有打法零影响）。守卫：负数、或 `minPrice > maxPrice` ⇒ `Asserts.fail("价格区间不合法")` → 本仓失败体（`code:500` + 该文案），**不是**静默回空列表。区间与 `brandId`/`productCategoryId` 挂在**同一个 bool** 里 —— `EsProductServiceImpl` 改前是各调一次 `withFilter`，后一次会把前一次整条覆盖，所以这里不许再拆回去。portal 侧同语义见 `docs/api/portal-product.md`。
+
 ⚠️ **`pageNum` 是 0 基**，与 portal 侧 PageHelper 那套 1 基相反（同一份 `CommonPage` 返回体里 `pageNum` 也是 0 基：`CommonPage.restPage(Page)` 取 `page.getNumber()`）。实测 `keyword=小米&pageSize=6` 时 `pageNum=0` 得 6 条、`pageNum=1` 得 `total=6` 但 `list=[]` —— 前端直接沿用 1 基就会「第一页空列表」，换算落在 `mall-app-web/src/apis/product.ts` 的 `searchEsProductListAPI`。
 
 消费方（Q4 已接通）：结果页 `mall-app-web/src/pages/product/list.vue` **只在有关键词时**调本接口，纯分类浏览仍走 `mall-portal` 的 `/product/search`；搜索页 `src/pages/product/search.vue` 的「猜你想搜」调下面第 6 节的热搜接口。

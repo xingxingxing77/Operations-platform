@@ -266,3 +266,51 @@
 `mall-admin` 的上传回显 host 现在由 `minio.public-endpoint` 控制；**留空 = 沿用 `minio.endpoint`**（dev 行为不变）。
 上传/删除本身仍走内网 `endpoint`。⚪ 历史数据里那 493 处 `localhost:9000` 属 `UPDATE` 业务数据（要授权），本批不动；
 新上传的回显从此受这个键控制。portal 那份（批29 乙组）本来就只回对象 key，不受影响。
+
+## 9. 批30 P2 三件：价格区间、收藏可区分、默认地址（09-26 15:2x~15:5x，全部零 DDL、零新增网关放行）
+
+🔴 **本节实测到的只有两格**：① 门禁 `mvn -o test` **150 全绿**（09-26 15:38，29.156 s，逐模块 common 32 / admin 22 / search 13 / portal 77 / gateway 6，F=E=0）；
+② §9.2 那条端点的**变异证明**（15:5x，A 档零服务：注入改前形状 ⇒ 3 条里恰好 1 条红，还原复跑 ⇒ 3/3 绿）。
+下面三条行为判据的 IT（`PortalReadEndpointsIT` +2、`SearchEsChainIT` +1）**已写未跑** —— 本机 Docker Desktop 引擎起不来
+（两次 `start` 后 `com.docker.backend.exe` 自行退出，`docker info` 全程报 `dockerDesktopLinuxEngine` 管道不存在），
+Testcontainers 无法自起 ⇒ 三条一律记 🟡，恢复后的第一条命令与三把变异登记在 `plan/automation-queue.md` 的 `next_run_hint`。
+
+### 9.1 `minPrice` / `maxPrice`（N-11，两条 search 同语义）
+
+| 端点 | 形状 |
+|---|---|
+| `GET /mall-portal/product/search` | 新增两个**可选**参数，`BigDecimal`，单位元；`price` **闭区间**，只给一端 = 半开区间 |
+| `GET /mall-search/esProduct/search` | 同上（ES 侧 `range` 打在 `price` 上）；与 `brandId`/`productCategoryId` 合进**同一个 bool** 之后再 `withFilter` |
+
+- 守卫：任一端为负、或 `minPrice > maxPrice` ⇒ `Asserts.fail("价格区间不合法")` → 本仓失败体（`code:500` + 该文案）。
+  ⛔ **不许退化成"静默空集"**：填反了和"真没货"对前端是两件事。
+- 🔴 ES 侧为什么必须合并成一个 bool：`NativeQueryBuilder.withFilter` 是**赋值**语义，连调两次后一次会把前一次整条顶掉
+  ⇒ 改前"品牌 + 价格"同时给的时候，先给的那个条件静默失效。回归判据因此配一条阳性对照「带区间必须比只带品牌少」，
+  否则那条断言在两种条件下都成立（恒真）。
+- ⚪ 两端分页基数仍不一致（portal 1 基 / ES 0 基，见 `docs/api/search.md` §2），新增参数不改变这一点。
+
+### 9.2 `POST /member/productCollection/add` 的返回体变了（N-12）
+
+| 情形 | 改前 | 改后 |
+|---|---|---|
+| 首次收藏 | `code:200` `data:1` | `code:200` `data:1` `message:"收藏成功"` |
+| 早已收藏 | 🔴 `code:500` `message:"操作失败"`（通用失败体） | `code:200` `data:0` `message:"该商品早已收藏"` |
+
+- 服务层 `MemberCollectionServiceImpl.add` 一直回 1/0（Mongo 里查得到就不写），**把信息丢掉的是控制器**。
+- ⚠️ 调用方影响（🔴 这是 H5 在打的端点）：以前靠 `code !== 200` 判失败的写法，现在重复收藏会走成功分支。
+  要区分只看 `data`：`1` = 新增，`0` = 早就收藏过。两个前端仓的接线未改，
+  现状是把 `code:500` 弹成"收藏失败"提示 ⇒ 这一格属 🟡 未联调。
+- 存储是 MongoDB ⇒ 本批三条断言跑在**零容器**的控制器单测里（`MemberCollectionAddShapeTest`，mock 掉 service），
+  真 Mongo 往返不在本节读数内。
+
+### 9.3 `GET /member/address/default`（N-13）
+
+- 回当前会话会员 `default_status = 1` 的那一条；🔴 **没有默认地址回 `data = null` + `code:200`**（"没设默认"是业务态，不是错误），
+  匿名打仍是 `code:401`。
+- 多行 `default_status = 1` 时按 `id` **升序**取第一条 —— 排序不是装饰：
+  `POST /member/address/add` **不清旧默认值**（只有 `update` 清），所以库里可以合法地存在多条默认行，
+  不排序则"取哪一条"由执行计划决定。挡这个的正解是含虚拟列的唯一索引 = **DDL，本仓禁做**，
+  故读取侧只保证确定性；`add` 要不要跟着 `update` 一起清旧默认属**行为变更**，等用户点头。
+- ⚠️ 路由优先级：同一个类里挂着 `GET /{id}`，字面段 `/default` 靠 `PathPattern` 的特异度胜出。
+  这条**读码推不出来**，所以判据挂在真 MVC 上：若落进 `/{id}`，`"default"` 转 `Long` 会失败并回 `code:500`，
+  绝不可能带出默认地址那一行 ⇒ "200 + 那一行"本身就含了阴性对照。

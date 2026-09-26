@@ -66,6 +66,10 @@ class PortalReadEndpointsIT {
     private static final long ORDER_B1 = 997_724L;
     private static final long APPLY_A = 997_731L;
     private static final long APPLY_B = 997_732L;
+    /** 批30 P2 N-13 的地址夹具：A 一条默认 + 一条非默认；B 只有非默认（用来验「没设默认」回 null） */
+    private static final long ADDR_A_DEFAULT = 997_741L;
+    private static final long ADDR_A_PLAIN = 997_742L;
+    private static final long ADDR_B_PLAIN = 997_743L;
 
     @Autowired
     private MockMvc mockMvc;
@@ -103,7 +107,10 @@ class PortalReadEndpointsIT {
                 orderSql(ORDER_A_DEL, MEMBER_A, "it_pc_a", 1, 1),             // 已删除：不许计数
                 orderSql(ORDER_B1, MEMBER_B, "it_pc_b", 2, 0),
                 applySql(APPLY_A, MEMBER_A, "it_pc_a", 1),
-                applySql(APPLY_B, MEMBER_B, "it_pc_b", 0));
+                applySql(APPLY_B, MEMBER_B, "it_pc_b", 0),
+                addressSql(ADDR_A_DEFAULT, MEMBER_A, "IT默认收货人", 1),
+                addressSql(ADDR_A_PLAIN, MEMBER_A, "IT普通收货人", 0),
+                addressSql(ADDR_B_PLAIN, MEMBER_B, "IT别人的收货人", 0));
         cacheService.delMember(MEMBER_A);
         cacheService.delMember(MEMBER_B);
     }
@@ -116,6 +123,8 @@ class PortalReadEndpointsIT {
                         + ORDER_A_DEL + "," + ORDER_B1 + ")",
                 "DELETE FROM oms_order WHERE id IN (" + ORDER_A1 + "," + ORDER_A2 + "," + ORDER_A_DEL + "," + ORDER_B1 + ")",
                 "DELETE FROM oms_order_return_apply WHERE id IN (" + APPLY_A + "," + APPLY_B + ")",
+                "DELETE FROM ums_member_receive_address WHERE id IN (" + ADDR_A_DEFAULT + "," + ADDR_A_PLAIN
+                        + "," + ADDR_B_PLAIN + ")",
                 "DELETE FROM ums_member WHERE id IN (" + MEMBER_A + "," + MEMBER_B + ")");
     }
 
@@ -148,6 +157,13 @@ class PortalReadEndpointsIT {
                 + " VALUES (" + id + ", " + (id - 10) + ", " + PRODUCT + ", 'IT-B30-APPLY-" + id + "', NOW(), '"
                 + username + "', 'IT probe product', 1, 198.00, 198.00, 198.00, 'IT name', '19900000001',"
                 + " '质量问题', '角被压坏', 'member/" + memberId + "/20260926/cc.png', " + status + ", NULL)";
+    }
+
+    /** 🔴 这张表没有 create_time 列，电话列叫 phone_number、区列叫 region（照 mall.sql:2833-2845 抄，别按习惯编） */
+    private static String addressSql(long id, long memberId, String name, int defaultStatus) {
+        return "INSERT INTO ums_member_receive_address (id, member_id, name, phone_number, default_status, post_code,"
+                + " province, city, region, detail_address) VALUES (" + id + ", " + memberId + ", '" + name
+                + "', '199000000" + (id % 100) + "', " + defaultStatus + ", '200000', 'IT省', 'IT市', 'IT区', 'IT街道1号')";
     }
 
     private String token(String username) throws Exception {
@@ -270,10 +286,81 @@ class PortalReadEndpointsIT {
     @DisplayName("判据②：不带 token 打 N-1/N-3/N-4 拿到的是 HTTP 200 + body code:401（本仓失败体），而不是数据")
     void anonymousReadsOfMemberScopedEndpointsAreRefused() throws Exception {
         for (String url : new String[]{"/member/level/current", "/returnApply/list?pageSize=10&pageNum=1",
-                "/returnApply/detail/" + APPLY_A, "/order/statusCount"}) {
+                "/returnApply/detail/" + APPLY_A, "/order/statusCount", "/member/address/default"}) {
             String body = getJson(url, null);
             assertThat(codeOf(body)).as(url + " 匿名竟然读到了东西，响应=%s", body).isEqualTo("401");
-            assertThat(body).doesNotContain("普通会员").doesNotContain("IT-B30");
+            assertThat(body).doesNotContain("普通会员").doesNotContain("IT-B30").doesNotContain("IT默认收货人");
         }
+    }
+
+    // ===== 批30 P2 · N-11 价格区间（DB 半边；ES 半边在 SearchEsChainIT）=====
+    @Test
+    @DisplayName("批30 N-11：/product/search 的区间命中数与 DB 现算逐条相等；不给参数=全量（阳性对照）；反区间/负价被拒")
+    void portalSearchPriceRangeMatchesDbCount() throws Exception {
+        long totalAll = MallMysqlContainer.scalarLong("SELECT COUNT(*) FROM pms_product WHERE delete_status = 0");
+        long loCents = MallMysqlContainer.scalarLong(
+                "SELECT CAST(MIN(price) * 100 AS SIGNED) FROM pms_product WHERE delete_status = 0");
+        long hiCents = MallMysqlContainer.scalarLong(
+                "SELECT CAST(MAX(price) * 100 AS SIGNED) FROM pms_product WHERE delete_status = 0");
+        long countAtLo = MallMysqlContainer.scalarLong(
+                "SELECT COUNT(*) FROM pms_product WHERE delete_status = 0 AND CAST(price * 100 AS SIGNED) = " + loCents);
+        long countFromHi = MallMysqlContainer.scalarLong(
+                "SELECT COUNT(*) FROM pms_product WHERE delete_status = 0 AND CAST(price * 100 AS SIGNED) >= " + hiCents);
+        assertThat(totalAll).as("⚪ 种子商品数，为 0 说明夹具漂了").isPositive();
+        assertThat(hiCents).as("⚪ 种子价必须拉得开，否则区间筛不出差别，下面的判据全是假绿").isGreaterThan(loCents);
+
+        String lo = java.math.BigDecimal.valueOf(loCents).movePointLeft(2).toPlainString();
+        String hi = java.math.BigDecimal.valueOf(hiCents).movePointLeft(2).toPlainString();
+
+        // ① 阳性对照：不带新区间时，条数就是全量 ⇒ 证明 H5 现有打法不受影响，也证明后面的「变少」是真筛了
+        String base = getJson("/product/search?pageNum=1&pageSize=500", null);
+        assertThat(codeOf(base)).as("响应=%s", base).isEqualTo("200");
+        assertThat(field(base, "total")).as("不带区间 = 全量").isEqualTo(String.valueOf(totalAll));
+
+        // ② 闭区间 [lo,lo]
+        String atLo = getJson("/product/search?pageNum=1&pageSize=500&minPrice=" + lo + "&maxPrice=" + lo, null);
+        assertThat(codeOf(atLo)).as("响应=%s", atLo).isEqualTo("200");
+        assertThat(field(atLo, "total")).as("区间 [lo,lo] 的条数 = DB 现算").isEqualTo(String.valueOf(countAtLo));
+        assertThat(countAtLo).as("🔴 阳性对照：这一档必须真的比全量少，否则 ② 是恒真断言").isLessThan(totalAll);
+
+        // ③ 半开区间 [hi, +∞)：只给下界
+        String fromHi = getJson("/product/search?pageNum=1&pageSize=500&minPrice=" + hi, null);
+        assertThat(field(fromHi, "total")).as("只给下界即半开，条数 = DB 现算").isEqualTo(String.valueOf(countFromHi));
+
+        // ④ 区间高于一切 ⇒ 0 条且 code 仍是 200（空结果是业务态，不是错误）
+        String empty = getJson("/product/search?pageNum=1&pageSize=500&minPrice="
+                + new java.math.BigDecimal(hi).add(new java.math.BigDecimal("0.01")).toPlainString(), null);
+        assertThat(codeOf(empty)).as("响应=%s", empty).isEqualTo("200");
+        assertThat(field(empty, "total")).as("下界高过最贵商品就该 0 条").isEqualTo("0");
+
+        // ⑤ 参数守卫：min>max 与负价一律拒（静默当空结果会把「填反了」藏成「没货」）
+        for (String bad : new String[]{"minPrice=" + hi + "&maxPrice=" + lo, "minPrice=-1"}) {
+            String body = getJson("/product/search?pageNum=1&pageSize=500&" + bad, null);
+            assertThat(codeOf(body)).as(bad + " 竟然没被拒，响应=%s", body).isEqualTo("500");
+            assertThat(body).as("失败文案要指得出是区间的问题").contains("价格区间不合法");
+        }
+    }
+
+    // ===== 批30 P2 · N-13 默认地址读取口 =====
+    @Test
+    @DisplayName("批30 N-13：/member/address/default 取的是当前会员 default_status=1 那条；没设默认的会员回 data 里没有地址；字面段抢得过 /{id}")
+    void defaultAddressIsOwnMemberDefaultAndRouteBeatsIdPattern() throws Exception {
+        String body = getJson("/member/address/default", token("it_pc_a"));
+        assertThat(codeOf(body)).as("响应=%s", body).isEqualTo("200");
+        assertThat(field(body, "id")).as("拿到的必须是 A 自己那条默认地址").isEqualTo(String.valueOf(ADDR_A_DEFAULT));
+        assertThat(body).contains("IT默认收货人").contains("\"defaultStatus\":1");
+        assertThat(body).as("🔴 普通那条不许被当成默认").doesNotContain(String.valueOf(ADDR_A_PLAIN));
+
+        // 🔴 路由优先级：这条是本批唯一「读码推不出来」的判据 —— 若 /default 落进 /{id}，
+        // "default" 转 Long 会失败并回 500，绝不可能带上 IT默认收货人 这段文本
+        String byId = getJson("/member/address/" + ADDR_A_PLAIN, token("it_pc_a"));
+        assertThat(codeOf(byId)).as("字面段没抢走 /{id}，按 id 仍读得到普通地址，响应=%s", byId).isEqualTo("200");
+        assertThat(field(byId, "id")).isEqualTo(String.valueOf(ADDR_A_PLAIN));
+
+        // 越权阴性：B 只有非默认地址 ⇒ 不能读到 A 的默认行
+        String bodyB = getJson("/member/address/default", token("it_pc_b"));
+        assertThat(codeOf(bodyB)).as("响应=%s", bodyB).isEqualTo("200");
+        assertThat(bodyB).doesNotContain("IT默认收货人").doesNotContain(String.valueOf(ADDR_A_DEFAULT));
+        assertThat(field(bodyB, "id")).as("没设默认 ⇒ data 里不该有地址对象").isNull();
     }
 }

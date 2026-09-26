@@ -18,6 +18,7 @@ import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.*;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.math.BigDecimal;
 import java.util.List;
 
 /**
@@ -49,6 +50,8 @@ public class EsProductController {
 
     @Operation(summary = "综合搜索、筛选、排序")
     @Parameter(name = "sort", description = "排序字段:0->按相关度；1->按新品；2->按销量；3->价格从低到高；4->价格从高到低", in = ParameterIn.QUERY, schema = @Schema(type = "integer",defaultValue = "0",allowableValues = {"0","1","2","3","4"}))
+    @Parameter(name = "minPrice", description = "批30 N-11：价格区间下界（含），只给一端即半开区间", in = ParameterIn.QUERY, schema = @Schema(type = "number"))
+    @Parameter(name = "maxPrice", description = "批30 N-11：价格区间上界（含）", in = ParameterIn.QUERY, schema = @Schema(type = "number"))
     @RequestMapping(value = "/search", method = RequestMethod.GET)
     @ResponseBody
     public CommonResult<CommonPage<EsProduct>> search(@RequestParam(required = false) String keyword,
@@ -57,8 +60,10 @@ public class EsProductController {
                                                       @RequestParam(required = false, defaultValue = "0") Integer pageNum,
                                                       @RequestParam(required = false, defaultValue = "5") Integer pageSize,
                                                       @RequestParam(required = false, defaultValue = "0") Integer sort,
+                                                      @RequestParam(required = false) BigDecimal minPrice,
+                                                      @RequestParam(required = false) BigDecimal maxPrice,
                                                       HttpServletRequest request) {
-        Page<EsProduct> esProductPage = esProductService.search(keyword, brandId, productCategoryId, pageNum, pageSize, sort);
+        Page<EsProduct> esProductPage = esProductService.search(keyword, brandId, productCategoryId, pageNum, pageSize, sort, minPrice, maxPrice);
         //只记综合搜索，/search/simple 不记，否则前端一次搜索会被计两次
         searchHotwordService.record(keyword, resolveClientIp(request));
         return CommonResult.success(CommonPage.restPage(esProductPage));

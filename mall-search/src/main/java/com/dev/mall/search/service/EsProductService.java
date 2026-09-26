@@ -38,7 +38,14 @@ public interface EsProductService {
     /**
      * 根据关键字搜索名称或者副标题复合查询
      */
-    Page<EsProduct> search(String keyword, Long brandId, Long productCategoryId, Integer pageNum, Integer pageSize,Integer sort);
+    /**
+     * 综合搜索（批30 N-11 加价格区间）。
+     *
+     * @param minPrice/maxPrice 可空；给就按 {@code price} 闭区间筛（ES range），与 portal 那条 DB 搜索同语义。
+     *                          区间反了或带负数直接拒，不返回空列表。
+     */
+    Page<EsProduct> search(String keyword, Long brandId, Long productCategoryId, Integer pageNum, Integer pageSize,
+                           Integer sort, java.math.BigDecimal minPrice, java.math.BigDecimal maxPrice);
 
     /**
      * 根据商品id推荐相关商品

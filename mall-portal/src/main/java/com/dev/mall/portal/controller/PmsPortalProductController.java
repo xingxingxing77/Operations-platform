@@ -48,8 +48,11 @@ public class PmsPortalProductController {
                                                        @RequestParam(required = false) Long productCategoryId,
                                                        @RequestParam(required = false, defaultValue = "0") Integer pageNum,
                                                        @RequestParam(required = false, defaultValue = "5") Integer pageSize,
-                                                       @RequestParam(required = false, defaultValue = "0") Integer sort) {
-        List<PmsProduct> productList = portalProductService.search(keyword, brandId, productCategoryId, pageNum, pageSize, sort);
+                                                       @RequestParam(required = false, defaultValue = "0") Integer sort,
+                                                       @RequestParam(required = false) java.math.BigDecimal minPrice,
+                                                       @RequestParam(required = false) java.math.BigDecimal maxPrice) {
+        // 批30 N-11：两个新参数都是可选 ⇒ H5 现有的打法不受影响
+        List<PmsProduct> productList = portalProductService.search(keyword, brandId, productCategoryId, pageNum, pageSize, sort, minPrice, maxPrice);
         return CommonResult.success(CommonPage.restPage(productList));
     }
 

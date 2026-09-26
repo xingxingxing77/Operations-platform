@@ -74,4 +74,22 @@ public class UmsMemberReceiveAddressServiceImpl implements UmsMemberReceiveAddre
         }
         return null;
     }
+
+    /**
+     * 批30 N-13：默认地址读取口。按 {@code defaultStatus=1} 筛当前会员的行，
+     * 排序固定 id 升序取第一条 —— 不排序的话「取哪一条」由 MySQL 的执行计划决定，
+     * 同一份数据两次请求可能回不同地址（历史脏数据可有多行 defaultStatus=1）。
+     */
+    @Override
+    public UmsMemberReceiveAddress getDefault() {
+        UmsMember currentMember = memberService.getCurrentMember();
+        UmsMemberReceiveAddressExample example = new UmsMemberReceiveAddressExample();
+        example.createCriteria().andMemberIdEqualTo(currentMember.getId()).andDefaultStatusEqualTo(1);
+        example.setOrderByClause("id ASC");
+        List<UmsMemberReceiveAddress> addressList = addressMapper.selectByExample(example);
+        if (!CollectionUtils.isEmpty(addressList)) {
+            return addressList.get(0);
+        }
+        return null;
+    }
 }

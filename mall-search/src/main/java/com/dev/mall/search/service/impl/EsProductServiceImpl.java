@@ -8,6 +8,7 @@ import co.elastic.clients.elasticsearch._types.aggregations.Aggregation;
 import co.elastic.clients.elasticsearch._types.query_dsl.*;
 import co.elastic.clients.elasticsearch._types.query_dsl.QueryBuilders;
 import co.elastic.clients.util.ObjectBuilder;
+import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.search.dao.EsProductDao;
 import com.dev.mall.search.domain.EsProduct;
 import com.dev.mall.search.domain.EsProductRelatedInfo;
@@ -31,6 +32,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.CollectionUtils;
 import org.springframework.web.util.HtmlUtils;
 
+import java.math.BigDecimal;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -127,19 +129,44 @@ public class EsProductServiceImpl implements EsProductService {
     }
 
     @Override
-    public Page<EsProduct> search(String keyword, Long brandId, Long productCategoryId, Integer pageNum, Integer pageSize,Integer sort) {
+    public Page<EsProduct> search(String keyword, Long brandId, Long productCategoryId, Integer pageNum, Integer pageSize,
+                                  Integer sort, BigDecimal minPrice, BigDecimal maxPrice) {
+        if (minPrice != null && minPrice.signum() < 0) {
+            Asserts.fail("价格区间不合法");
+        }
+        if (maxPrice != null && maxPrice.signum() < 0) {
+            Asserts.fail("价格区间不合法");
+        }
+        if (minPrice != null && maxPrice != null && minPrice.compareTo(maxPrice) > 0) {
+            Asserts.fail("价格区间不合法");
+        }
         Pageable pageable = PageRequest.of(pageNum, pageSize);
         NativeQueryBuilder nativeQueryBuilder = new NativeQueryBuilder();
         //分页
         nativeQueryBuilder.withPageable(pageable);
-        //过滤
-        if (brandId != null || productCategoryId != null) {
+        //过滤：品牌/分类/价格区间合进同一个 bool（🔴 不能各写一次 withFilter —— 后者会覆盖前者）
+        final boolean hasMin = minPrice != null;
+        final boolean hasMax = maxPrice != null;
+        if (brandId != null || productCategoryId != null || hasMin || hasMax) {
             Query boolQuery = QueryBuilders.bool(builder -> {
                 if (brandId != null) {
                     builder.must(QueryBuilders.term(b -> b.field("brandId").value(brandId)));
                 }
                 if (productCategoryId != null) {
                     builder.must(QueryBuilders.term(b -> b.field("productCategoryId").value(productCategoryId)));
+                }
+                if (hasMin || hasMax) {
+                    // 批30 N-11：只给一端就是半开区间，与 portal 那条 DB 搜索同语义
+                    builder.must(QueryBuilders.range(b -> b.number(n -> {
+                        n.field("price");
+                        if (hasMin) {
+                            n.gte(minPrice.doubleValue());
+                        }
+                        if (hasMax) {
+                            n.lte(maxPrice.doubleValue());
+                        }
+                        return n;
+                    })));
                 }
                 return builder;
             });
