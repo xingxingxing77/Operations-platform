@@ -50,14 +50,43 @@
 
 | 接口 | 归属校验 | 备注 |
 |---|---|---|
-| `POST /cart/add` | 服务端覆写 `memberId`（`OmsCartItemServiceImpl.java:50`）+ 🔴 09-26 起核商品/规格真存在（`requireProductExists`，`:49,76-91`） | 所以不存在「往别人车里塞商品」；也不存在「往车里插一条指向空气的行」——那行的代价见 §4 末条 |
-| `POST /cart/update/attr` | ✅ 本轮补：条件更新带 `memberId` + `delete_status=0`，0 行则不新增并返回 0（`:118-134`） | 改前按主键软删且**硬编码 `return 1`** → 越权失败也报成功 |
+| `POST /cart/add` | 服务端覆写 `memberId` + 🔴 核商品/规格真存在 + 🔴 **价格与身份列由服务端回填**（`OmsCartItemServiceImpl.java:48`→`loadVerifiedSnapshot:83`→`applyServerSnapshot:126`） | 所以不存在「往别人车里塞商品」，不存在「插一条指向空气的行」（代价见 §4 末条），也**不存在「客户端自己定价格」**（见 §2.1） |
+| `POST /cart/update/attr` | ✅ 条件更新带 `memberId` + `delete_status=0`，0 行则不新增并返回 0（`:212`）；🔴 它内部走的就是 `add` ⇒ 价格回填这条写口共用（`OmsCartItemServiceImplTest` 之外，`OwnershipGuardIT` 第 5 条按真 HTTP 钉住） | 改前按主键软删且**硬编码 `return 1`** → 越权失败也报成功；改前那次提交的 `price` 也会原样入库 |
 | `POST /cart/delete`、`/cart/clear`、`/cart/update/quantity` | 已有 memberId 条件（`:104-110`、`:94-101`、`:131-137`） | — |
 | `GET /cart/list/promotion` | 按当前会员取 | 满减分摊的计算口径见 §4；🔴 算不出优惠的行按 §4 末条**降级返回**，不再整页 500 |
 
 🔴 **`/cart/add` 的三种拒绝**（09-26 实测，全是 `HTTP 200` + 业务壳，不是 HTTP 4xx）：没带 `productId` ⇒ `"请选择商品"`；商品行不存在 ⇒ `"商品不存在"`；带了 `productSkuId` 但该规格不存在**或不挂在这个商品下** ⇒ `"商品规格不存在"`。
 ⚪ 故意**不**核 `delete_status`/`publish_status`：那是「能不能下单」的口径，归下单链路；本条要堵的只是「一个错入参把这个会员的购物车页长期打死」。
 
+### 2.1 车行的价格与身份列归服务端（批33 P-25，09-26 22:3x~23:0x 一手读数）
+
+`POST /cart/add` 收的是 `@RequestBody OmsCartItem`，改前除 `memberId`/`memberNickname`/`deleteStatus` 三列外**原样入库**，
+于是"客户端给多少就是多少"。真发一发的两端对照（同一发请求、同一工装 `.qoder-tmp/b33-p25-probe.py`，规格 99 现价 2999.00）：
+
+| 库里那一行 | 改前（`before`） | 改后（`after`） |
+|---|---|---|
+| `price` | `0.01`（= 客户端给的） | `2999.00`（= 规格现价） |
+| `product_name` | `客户端瞎写的商品名` | `小米8 全面屏游戏智能手机 6GB+64GB 黑色 全网通4G 双卡双待` |
+| `product_category_id` | `1`（客户端给的；真值 19） | `19` |
+| `product_sku_code` | `CLIENT-SKU-CODE` | `201808270027002` |
+| `/order/calcAmount` 的 `totalAmount` | `0.01` | `2999.0` |
+
+🔴 **危害不止"一分钱买手机"**：`product_category_id` 是分类券判定用的键（`SmsCouponProductCategoryRelation`），
+能改成任何分类就等于让这一行去蹭它不该蹭的券 —— 台账里那条 `payAmount=-199.99` 走的正是「压小总价 + 蹭一张面额大于总价的券」这两步。
+
+口径三条（前端要按这个写契约，别猜）：
+
+- **覆盖是无条件的**：不做「库里为 NULL 就留着客户端那份」这种兜底，那等于把洞留在最坏的一支上。
+  现读依据（`pms_product` 38 行的 name/pic/sub_title/brand_name/product_sn/product_category_id/price 全部零 NULL；
+  `pms_sku_stock` 96 行的 price/sku_code 零 NULL）⇒ 覆盖成 NULL 这种事在现网不会发生。
+  唯 `pms_sku_stock.pic` 有 54/96 为 NULL，所以那一列单独走「规格图空则用商品图」——这是数据形态决定的，不是后门。
+- **两张表都没价就拒**：回 `HTTP 200` + `code:500` + `"商品价格未设置，暂时无法加入购物车"`（现网 0 行会命中，写它只是不留兜底路径）。
+- **`productAttr` 与 `quantity` 仍归客户端**：前者是买家勾选的规格描述串（服务端无可派生等价物），后者本来就是意图；
+  两条都不参与金额与券判定。⚪ 除这两列以外别再往 `/cart/add` 的 body 里塞业务字段并指望它生效。
+
+⚠️ 一条**语义**要认：入库的仍是「加购那一刻的服务端价」，不是每次读购物车都重算 ——
+商品改价后老车行仍显示旧价（无促销那条分支 `OmsPromotionServiceImpl.handleNoReduce` 用的是车行快照），
+这是价格快照设计，不是漏洞；本批只把「快照的来源」从客户端换成了服务端。要改成"实时跟价"得先定口径，不在本批。
 ## 3. 浏览记录（`/member/readHistory`，载体是 Mongo）
 
 - 集合 `mall-port.memberReadHistory`，`_id` 是 **ObjectId**、`memberId` 是 **NumberLong**（`domain/MemberReadHistory.java:12-17` 是 `@Document` + `@Id String id`）。
@@ -269,6 +298,7 @@ Jackson 会把整个 bean 的 30 个字段都序列化出来，未投影的那�
   改前是两套：结算页读的 `generateConfirmOrder` 只算 `total − promotion`，券和积分**只在下单那一刻才算**
   ⇒ "结算页显示的应付不是最终应付"是结构问题。现在 `payAmount` 与下单后 `oms_order.pay_amount` **逐分相等**（判据③，IT 现证）。
 - ⚪ 只读库：不锁库存、不生成订单、不改券状态。但**库存守卫共用** ⇒ 库存不足时试算和下单给同一条失败（`库存不足，无法下单`），不留两套口径。
+- 🔴 **`payAmount` 算成负数会被直接拒**（批33 P-25 第二条）：`OmsPortalOrderServiceImpl.calcPayAmount:813` 是试算与下单共用的唯一收口，负数 ⇒ `HTTP 200` + `code:500` + `"本单优惠后金额为负数，优惠与订单金额不匹配，请重新结算"`，两种优惠叠出负数也一样（`OrderPayAmountFloorTest` 四条，含"正好 0"这条边界——0 元单不是异常）。⚠️ 券的**门槛是有的**，但那是 `sms_coupon.min_point`，比在 `UmsMemberCouponServiceImpl.listCart:118-151`，管的是"够不够资格用这张券"；而"减完不许为负"改前无人负责 ⇒ 本闸补的是这半格。另记：那三处比较用 `.intValue()` 把小数截掉（20.60 减 20.90 判成 0 ⇒ 够格），是另一条待办，见 D60。
 - ⚠️ 金额是未舍入的计算值（实测 `integrationAmount` 回 `2.00000` 而落库是 `2.00`）⇒ **比较金额要用数值，不要比字符串**。
 - 积分规则取自 `ums_integration_consume_setting` id=1（种子 `100/50/100/1` = 100 积分抵 1 元、单笔上限 50%、最小使用单位 100、可与券同用）。
 
