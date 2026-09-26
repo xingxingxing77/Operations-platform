@@ -315,3 +315,22 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 门禁：`mvn -o test` **73 → 81 全绿**（common 27 / admin 4 / search 13 / portal 31 / **gateway 6**，05:21:15→05:21:34 BUILD SUCCESS）。
 ⚠️ 未做（按 C 档 ≤8 条的批容量取舍）：T-14 的「新旧规则完全一致时不调 `hDel`」需要把 `hGetAll` 桩改成有状态；`docs/testing.md` §8 那张表的翻面受**别会话在制品**挡住（同批2 对 §6 的处置）。
 M-REG 的 BUG-B2 至此**除三条无改码项外全部进网** ⇒ 下一批 = §2.5 批4（BUG-B3 后 4 条 + `T-25`）。
+
+## 14. P-24 修复的安全复核（2026-09-26 20:1x~20:3x，改的是网关）
+
+**授权来源**：用户 09-26 令「你可以修改后端，都交给你开发」⇒ 本轮后端开发权在本会话（平时归 TraeWork，见 `AGENTS.md` §0 分工条）。
+
+**改了什么**：`GlobalCorsConfig` 把 CORS 过滤器的顺序显式设成 `SaTokenConsts.ASSEMBLY_ORDER - 1`（=-101），让它跑在鉴权过滤器（-100）之前。动机是可用性缺陷不是安全缺陷：鉴权失败响应缺 `Access-Control-Allow-Origin` ⇒ 浏览器吞成 "Network Error"，PC 前端把「会话过期」读成「网关挂了」。
+
+| # | 复核判据 | 读数 | 判定 |
+|---|---|---|---|
+| 1 | **来源清单没有被扩大** | 配置仍只读 `mall.cors.allowed-origin-patterns`，默认两个本机 pattern，`allowCredentials(true)` 不变；`SaTokenConfig` 的错误分支**仍然一枚 ACAO 都不手写**（`GatewayAuthFilterTest` 那条「不再有手写 ACAO」的断言照旧绿） | ✅ D31/T-12 那道防依旧成立，本轮没动清单语义 |
+| 2 | **清单外的源能不能因此读到东西** | `Origin: http://evil.example` 打需登录口 → **无 `Access-Control-Allow-*`**（现在是 CORS 层的 403 空 body，改前是鉴权层的 401 体）；JVM 内同形断言在 `GatewayAuthFilterTest#unlistedOriginGetsNoAcaoAndServerToServerCallIsUnchanged` | ✅ 未防面没有扩大；变的只是"谁先拒"，两条支路浏览器都读不到内容 |
+| 3 | **新增可读面里有什么** | 白名单内的本机 dev server 现在能读到 ③④⑤ 三支的 body：`{"code":401,"message":"暂未登录或token已经过期"}`、`{"code":403,"message":"没有相关权限"}`、`{"code":500,"message":"服务处理异常"}` | ✅ 三类失败体只有 code + 固定文案，**不含** `e.getMessage()`（B2 那轮的 T-11 回归网在挡，测试里连三个敏感串都断过不许出现） |
+| 4 | **鉴权有没有被"顺手放开"** | 阳性对照三处：五发黑盒里 ③④⑤ 的 `code` 仍是 401/401/401；无 `Origin` 的服务端调用仍回 401；JVM 内那条 401 断言与 ACAO 断言写在同一条用例里 | ✅ 「修可读性」与「放行」是两件事，且都有反证 |
+| 5 | **双 ACAO 头**（B2 那轮否掉的二手断言，这次是真实风险点） | 五发 + 预检各支 `Access-Control-Allow-Origin` **枚数都 = 1**（探针按 `get_all` 数枚数，不是 `get` 取首个） | ✅ 只有一处产出（`OrderedCorsWebFilter`），网关代理下游时也没叠第二枚 ⇒ 下游服务都不自己发 CORS 头 |
+
+🔴 一条**留给后人的判断依据**：本次刻意选"改过滤器顺序"而不是"在 `handleException` 里补头"。后者只治 `NotLoginException`/`NotPermissionException` 那一支，治不到 `BackResultException`（`SaReactorFilter.java:137-139` 同样短路写响应）和将来任何在鉴权里短路的分支，而且会把来源清单复制成两份 ⇒ 两份清单不一致就是新的 T-12。
+
+门禁：`mvn -o test` **150 → 165 全绿**（common 32 / admin 22 / search 13+3 / portal 77+9 / **gateway 6+3**；demo、monitor 恒 0）。变异复核：order 改成 `+1` ⇒ 网关三条新用例全红（"401 带 ACAO"那条红在 ACAO 为 null，正是改前的形状）；摘掉 `@Import` 里的 advice ⇒ search 那条红；撤掉降级分流与 null 规格守卫 ⇒ portal 六条红，且报出的 NPE 文本就是改前那两条（`promotionProduct is null → getPromotionType()`、`skuStock is null → getPrice()`）。
+运行时环境：本轮起过 `mall-portal`(PID 5300)/`mall-gateway`(PID 7240)/`mall-search`(PID 31244)，按端口反查 PID + 核 `StartTime` 认身份后停净；云机中间件走既有 SSH 隧道，未新建未重启。

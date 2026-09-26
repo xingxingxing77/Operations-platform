@@ -50,10 +50,13 @@
 
 | 接口 | 归属校验 | 备注 |
 |---|---|---|
-| `POST /cart/add` | 服务端覆写 `memberId`（`OmsCartItemServiceImpl.java:41`） | 所以不存在「往别人车里塞商品」 |
+| `POST /cart/add` | 服务端覆写 `memberId`（`OmsCartItemServiceImpl.java:50`）+ 🔴 09-26 起核商品/规格真存在（`requireProductExists`，`:49,76-91`） | 所以不存在「往别人车里塞商品」；也不存在「往车里插一条指向空气的行」——那行的代价见 §4 末条 |
 | `POST /cart/update/attr` | ✅ 本轮补：条件更新带 `memberId` + `delete_status=0`，0 行则不新增并返回 0（`:118-134`） | 改前按主键软删且**硬编码 `return 1`** → 越权失败也报成功 |
 | `POST /cart/delete`、`/cart/clear`、`/cart/update/quantity` | 已有 memberId 条件（`:104-110`、`:94-101`、`:131-137`） | — |
-| `GET /cart/list/promotion` | 按当前会员取 | 满减分摊的计算口径见 §4 |
+| `GET /cart/list/promotion` | 按当前会员取 | 满减分摊的计算口径见 §4；🔴 算不出优惠的行按 §4 末条**降级返回**，不再整页 500 |
+
+🔴 **`/cart/add` 的三种拒绝**（09-26 实测，全是 `HTTP 200` + 业务壳，不是 HTTP 4xx）：没带 `productId` ⇒ `"请选择商品"`；商品行不存在 ⇒ `"商品不存在"`；带了 `productSkuId` 但该规格不存在**或不挂在这个商品下** ⇒ `"商品规格不存在"`。
+⚪ 故意**不**核 `delete_status`/`publish_status`：那是「能不能下单」的口径，归下单链路；本条要堵的只是「一个错入参把这个会员的购物车页长期打死」。
 
 ## 3. 浏览记录（`/member/readHistory`，载体是 Mongo）
 
@@ -65,7 +68,10 @@
 
 ## 4. 促销分摊口径（T-08）
 
-- 满减（`promotionType==4`）分摊：`OmsPromotionServiceImpl.java:86` 要求 `totalAmount != 0`，`:96` 用 **显式 `divide(totalAmount, 6, HALF_EVEN)`**。
+- 🔴 **算不出优惠的行按「降级」返回，不再整页 500**（09-26，`OmsPromotionServiceImpl.java:39,126-152`）。三种形状会走到这条路：① 商品行压根查不到（被硬删，或历史遗留的 `product_id` 悬空行）⇒ 该组全部按 `promotionMessage:"商品已失效"`；② 商品在但这行的 SKU 被删 ⇒ 只摘这一条，`"规格已失效"`，同组其它行照算促销；③ 这行没带 `productSkuId` 且所在组是无优惠组 ⇒ 维持 `"无优惠"`（`getOriginalPrice` 现在对 null 规格回 null，`:306-310`）。
+  - 降级行**仍然出现在列表里**，字段沿用加入购物车那一刻存下的快照（`price/productName/productPic/quantity`），`reduceAmount:0`；🔴 `realStock` 回 `null` —— 那个数是「库存 − 锁定」算出来的，商品都查不到了就没资格报数。
+  - 一手读数（09-26 联调，会员 id 12）：插一条 `product_id=999997` 的行后 `GET /cart/list/promotion` 回 `HTTP 200 code:200`、两条里我这行 `{"promotionMessage":"商品已失效","price":199.0,"reduceAmount":0,"realStock":null}`，同车那条真商品的行不受影响；改前同一条请求是 `HTTP 500`（`promotionProduct.getPromotionType()` 的 NPE）。
+- 满减（`promotionType==4`）分摊：`OmsPromotionServiceImpl.java:89` 要求 `totalAmount != 0`，`:98` 用 **显式 `divide(totalAmount, 6, HALF_EVEN)`**（09-26 因插入降级分流而漂移的两处行号，已按现值改过）。
   - **为什么必须显式 scale**：不带 scale 的 `divide(divisor, RoundingMode)` 重载，商的 scale 取**被除数**的 scale（价格只有 2 位）→ 比例被截到 2 位。实测三件 649/699/649 满 1000 减 120：改前合计 **118.80**（少给 1.20 元），改后 **119.99988**。
   - 除零分支**当前种子数据不可达**（`select ... where price=0` 全仓 0 条 sku；`pms_product_full_reduction` 的 19 条 `full_price=0.00` 只让「选档」恒匹配，不影响除数）→ 这一条只有代码路径证据。
 - 优惠券分摊同族第二处：`OmsPortalOrderServiceImpl.java:696-703`（`calcPerCouponAmount`），总价为 0 时该行分摊取 0 而不是除零。

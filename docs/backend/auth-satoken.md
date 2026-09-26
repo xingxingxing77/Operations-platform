@@ -4,6 +4,12 @@
 
 ## 1. 一次请求在网关里的顺序
 
+🔴 **第 0 步：CORS 过滤器排在鉴权之前**（`GlobalCorsConfig.java:42,54-64`，order = `SaTokenConsts.ASSEMBLY_ORDER - 1 = -101`）。这不是风格问题：
+`CorsWebFilter` 自己不实现 `Ordered` ⇒ 默认落到 `LOWEST_PRECEDENCE`，而 `SaReactorFilter` 是 `@Order(-100)` 且**捕获鉴权异常后自己 `writeWith` 写响应、不再往下走 chain**（`SaReactorFilter.java:140-142`，源码已核）——
+于是 401/403/「服务处理异常」三类响应体上**永远没有 `Access-Control-Allow-Origin`**，浏览器把它吞成 "Network Error"，前端分不清「会话过期」和「网关挂了」。这就是 P-24，09-26 修。
+副作用一条（安全含义不变）：清单外的 Origin 现在在 CORS 这一层就被 403，不再先撞鉴权回 401 —— 两条支路浏览器都读不到内容。
+⚪ 不带 `Origin` 的服务端调用（curl、IT、服务互调）完全不受影响：`DefaultCorsProcessor` 对非 CORS 请求直接放行（`process()` 开头 `CorsUtils.isCorsRequest` 判 false 就 return）。
+
 `mall-gateway/src/main/java/com/dev/mall/config/SaTokenConfig.java` 注册 `SaReactorFilter`：
 
 | 步骤 | 代码位置 | 行为 |
@@ -56,9 +62,15 @@
 
 ⚠️ 这些响应的**字节编码取决于 JVM 的 `file.encoding`**（Sa-Token 写响应用了不带字符集的 `String.getBytes()`）→ 启动必须带 `-Dfile.encoding=UTF-8`，见 [runbook.md §1](../operations/runbook.md)。
 
+🔴 **三类失败响应带不带 CORS 头**（09-26 现证，改前四发对照见 `mall-agent-web/plan/03 §0.3`）：带 `Origin: http://localhost:5175` 打网关，① 匿名白名单口、② 带 token 的正常口、③ 无 token 的 401、④ 会员 token 打未白名单的 `/mall-search/**`、⑤ 坏 token 的 401 —— **五支全部回且只回一枚** `Access-Control-Allow-Origin: http://localhost:5175` + `Access-Control-Allow-Credentials: true`，预检（带 `Access-Control-Request-Headers: authorization`）另带回 `Allow-Methods: POST` 与 `Allow-Headers`。清单外 Origin（`http://evil.example`）**依旧拿不到任何 `Access-Control-Allow-*`**（现在是 CORS 层的 403，空 body）。
+
 ## 5. CORS
 
-`GlobalCorsConfig.java:26-33`：来源清单读 `mall.cors.allowed-origin-patterns`，默认 `http://localhost:*,http://127.0.0.1:*` + `allowCredentials(true)`。改前是 `allowedOriginPattern("*")`，实测任意 Origin（如 `http://evil.example`）都会拿到回显的 ACAO + `Allow-Credentials: true` = 任意站点可带凭证读接口。**生产必须在 Nacos 的 mall-gateway 配置里换成运营给的域名清单**（`decisions.md` D31）。
+`GlobalCorsConfig.java:29-36`：来源清单读 `mall.cors.allowed-origin-patterns`，默认 `http://localhost:*,http://127.0.0.1:*` + `allowCredentials(true)`（09-26 因文件头新增三个 import，这段从 `:26-33` 漂到 `:29-36`；其它文档里仍写旧行号的，以这里为准）。改前是 `allowedOriginPattern("*")`，实测任意 Origin（如 `http://evil.example`）都会拿到回显的 ACAO + `Allow-Credentials: true` = 任意站点可带凭证读接口。**生产必须在 Nacos 的 mall-gateway 配置里换成运营给的域名清单**（`decisions.md` D31）。
+
+🔴 口径两条，别在下一轮被"顺手优化"掉：
+1. **来源清单只此一份**（`CorsConfiguration`）——错误响应上的 ACAO 也由它算，不是在 `SaTokenConfig` 里手写。`SaTokenConfig.java:100-104` 那条注释挡的就是"手写一个 `*`"：既与带凭证模式冲突，又会叠出第二枚 ACAO。
+2. **要放开的是过滤器顺序，不是响应头**。把 ACAO 手写到 `handleException` 里能治 401 那一支，但治不到 `BackResultException` 那支、也治不到将来任何在鉴权里短路写响应的分支；改顺序（§0 步）是一次覆盖所有支路的做法。回归面：`GatewayAuthFilterTest` 那三条 P-24 用例（排序器落位 / 401 带唯一 ACAO / 清单外与无 Origin 两个反证）。
 ## 6. 三份 `application.yml` 的键位差异（2026-09-22 09:0x~09:1x 逐文件读码，行号为当轮 `sed` 所见）
 
 | 键 | mall-portal | mall-admin | mall-gateway |

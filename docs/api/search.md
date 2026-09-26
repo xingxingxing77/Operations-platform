@@ -25,7 +25,7 @@
 
 入参：`keyword`、`brandId`、`productCategoryId`、`pageNum`（默认 0）、`pageSize`（默认 5）、`sort`（0 相关度 / 1 新品 / 2 销量 / 3 价升 / 4 价降）。
 
-🔴 **批30 N-11 新增两个可选入参 `minPrice` / `maxPrice`**（单位是元，`BigDecimal`）：给了就按 `price` **闭区间**筛，只给一端就是**半开区间**；两者都不给 = 不设价格条件（H5 与既有打法零影响）。守卫：负数、或 `minPrice > maxPrice` ⇒ `Asserts.fail("价格区间不合法")` → 本仓失败体（`code:500` + 该文案），**不是**静默回空列表。区间与 `brandId`/`productCategoryId` 挂在**同一个 bool** 里 —— `EsProductServiceImpl` 改前是各调一次 `withFilter`，后一次会把前一次整条覆盖，所以这里不许再拆回去。portal 侧同语义见 `docs/api/portal-product.md`。
+🔴 **批30 N-11 新增两个可选入参 `minPrice` / `maxPrice`**（单位是元，`BigDecimal`）：给了就按 `price` **闭区间**筛，只给一端就是**半开区间**；两者都不给 = 不设价格条件（H5 与既有打法零影响）。守卫：负数、或 `minPrice > maxPrice` ⇒ `Asserts.fail("价格区间不合法")` → 本仓失败体（`code:500` + 该文案），**不是**静默回空列表。🔴 **这句在 09-26 之前是假的**：本模块的启动类只扫 `com.dev.mall.search`，`mall-common` 那枚 `GlobalExceptionHandler` 从来没被登记 ⇒ `ApiException` 一路裸抛成 `HTTP 500` + Boot 白标体（`{"timestamp":...,"status":500}`），前端读不到 `message`，「区间写反」和「ES 挂了」长得一模一样。09-26 把它加进 `MallSearchApplication.java:23` 的 `@Import` 清单，现证：直连 `:8081` 与经网关 `:8201` 都回 `HTTP 200 + code:500 + "价格区间不合法"`，同一条口给合法区间仍是 `code:200 条数=5`（不是口坏了）。区间与 `brandId`/`productCategoryId` 挂在**同一个 bool** 里 —— `EsProductServiceImpl` 改前是各调一次 `withFilter`，后一次会把前一次整条覆盖，所以这里不许再拆回去。portal 侧同语义见 `docs/api/portal-product.md`。
 
 ⚠️ **`pageNum` 是 0 基**，与 portal 侧 PageHelper 那套 1 基相反（同一份 `CommonPage` 返回体里 `pageNum` 也是 0 基：`CommonPage.restPage(Page)` 取 `page.getNumber()`）。实测 `keyword=小米&pageSize=6` 时 `pageNum=0` 得 6 条、`pageNum=1` 得 `total=6` 但 `list=[]` —— 前端直接沿用 1 基就会「第一页空列表」，换算落在 `mall-app-web/src/apis/product.ts` 的 `searchEsProductListAPI`。
 

@@ -833,3 +833,43 @@ Redis `SETNX` 挡得住连点与前端重发（真实场景），挡不住两个
 **证据**：`logs/2026-09-26-批30P1-试算与下单幂等.md`。门禁 **147 不回退**；`OrderCalcAndIdempotencyIT` **5/5**（真 MySQL + 真 Redis + 真下单）；
 变异 **J**（试算退回 `total − promotion`）⇒ 被"反恒真前置"当场抓住（`100.00 not less than 100.00`）；三模块合跑真数见日志与队列。
 判据④现证：同键两次 ⇒ `COUNT(oms_order)=1` 且第二次回 `duplicated:true` + 首单 id；换键 ⇒ 两单。
+
+## D59(网关与购物车四处前端登记缺口的落法) 批31 前端交接轮：修「顺序」和「登记」，不修「补头」和「加宽扫描」
+
+**来料**：四条全是 PC 前端仓（`E:\java-agent\mall-agent-web`）读出来并点名交给后端的缺口 —— P-24（鉴权失败响应缺 CORS 头）、
+P-28（mall-search 没有全局异常处理器）、P-29（`cart/add` 不核商品存在）、P-22-a（`cart/list/promotion` 遇算不出的行整页 500）。
+授权来源：用户 09-26 令「你可以修改后端，都交给你开发」。
+
+**P-24 选「给 `CorsWebFilter` 一个排在鉴权之前的 order」，否掉两条更好写的路**。
+① 在 `SaTokenConfig.handleException` 里手写 ACAO：只治 `NotLoginException`/`NotPermissionException` 那一支，
+   治不到 `BackResultException`（`SaReactorFilter.java:137-139` 同样短路写响应），而且把来源清单复制成两份 —— 两份不一致就是新的 T-12。
+   B2 那轮删掉手写 `*` 是对的，本轮没有把它请回来。
+② 把 `scanBasePackages`/全局 CORS 换成网关自带 `globalcors`：改的是"谁写头"这个归属，收益不如一行 order 清楚。
+落法：`GlobalCorsConfig.OrderedCorsWebFilter` 继承 `CorsWebFilter` 实现 `Ordered`，order = `SaTokenConsts.ASSEMBLY_ORDER - 1`
+（引用常量而不是写死 -101，sa-token 改数时不会静默失效）。⚠️ 行为变化一条：清单外 Origin 现在在 CORS 层就被 403，不再先撞鉴权回 401。
+
+**P-28 选「往启动类那串 `@Import` 里加一枚 `GlobalExceptionHandler`」，否掉「把扫描扩到 `com.dev.mall`」**。
+mall-search 刻意只扫 `com.dev.mall.search`（同一行注释里已经写了三条为什么需要显式 import）；扩扫描会把 common 里
+所有 `@Component`/`@ControllerAdvice` 一并拉进来，那是"为了修一个形状而放弃对覆盖面知情"。
+本模块的业务校验走 `Asserts.fail` ⇒ `ApiException`，恰好在那枚 advice 的映射表里 ⇒ 一行登记就换回全站统一的
+`HTTP 200 + code:500 + message`。**没有加 catch-all**（D39 那条口径继续有效）：404/405/400 仍由 Spring 自己发。
+
+**P-29 选「写侧只核存在性」，明确不核上架/删除标记。**
+`cart/add` 的三种拒绝：没带 `productId` ⇒ "请选择商品"；商品行不存在 ⇒ "商品不存在"；规格不存在或**不挂在这个商品下** ⇒ "商品规格不存在"。
+🔴 这一条的价值不在响应好不好看，在于它掐断了"一个错入参把这个会员的购物车页长期打死"这条路（悬空行的代价由 P-22-a 承担）。
+不核 `delete_status`/`publish_status` 是**范围裁剪不是遗漏**：那是"能不能下单"的口径，归下单链路，本卡要堵的只有"指向空气的行"。
+⚪ 如果将来要收紧，先证明下单链路今天对同一行是接受还是拒绝，别两头各定一套。
+
+**P-22-a 选「按行降级，行必须还在列表里」，否掉两条。**
+① 丢弃算不出的行：把 500 换成"购物车数量与结算数量对不上"，更难查。
+② 读侧不判空、由 P-29 保证库里没有悬空行：库里**已经**有（历史行、以及商品被硬删这条与购物车无关的生命周期），
+   而且"读侧的健壮性依赖写侧永远正确"这种前提在 dev 库上直接被现证否掉了（本轮就是靠手工插一行复现的）。
+降级行沿用加入购物车那一刻的快照（`price/productName/productPic/quantity`）、`reduceAmount:0`、`promotionMessage:"商品已失效"|"规格已失效"`；
+🔴 `realStock` 回 `null` 而不是 0 —— 那个数是"库存 − 锁定"算出来的，商品查不到就没资格报数（同 D57「无数据回 null 不回 0」）。
+`getOriginalPrice` 顺手对 `productSkuId == null` 回 null：那不是防御性编程，是不让 `equals` 在 SPU 级行上先炸。
+
+**证据与门禁**：`logs/2026-09-26-前端交接轮-网关与购物车四条修复.md`。`mvn -o test` **150 → 165 全绿**
+（gateway 6→9、search 13→16、portal 77→86）。四组变异各自当场红：order 改 `+1` / 摘 `@Import` / 撤存在性校验 / 撤降级分流与 null 守卫，
+其中降级那组红字报的就是改前两条 NPE 原文。运行时读数（起 gateway+portal+search，云机中间件走既有 SSH 隧道）：
+③④⑤ 三支 401/403 都带**且只带一枚** ACAO；`/esProduct/search?minPrice=100&maxPrice=10` 经网关回 `code:500 "价格区间不合法"`；
+悬空行那一车回 `code:200` 且我这行是"商品已失效"、同车真商品行不受影响；探针数据按 id 删净并回读到基线集合（`COUNT(*)=0`）。
