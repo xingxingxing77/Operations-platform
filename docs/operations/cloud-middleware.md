@@ -149,6 +149,7 @@ netstat -ano -p tcp | grep LISTENING | grep ":6380"   # ③ 有冲突时看占�
 |---|---|---|
 | `ssh: connect to host <IP> port 22: **Connection timed out**` | **不是服务没起，是包被丢弃** ⇒ 云厂商安全组的**来源 IP 白名单没命中**（本机出口 IP 变了）。09-25 15:4x 一手：出口 IP = `120.85.125.254`，同时 22 与 8888 **一起超时**（昨天 15:3x 前两者都是 `connect_ex=0`）⇒ 两条都靠同一条白名单，故 IP 一变全断 | 去控制台把安全组 22 端口的授权对象改成**当前出口 IP/32**（⛔ 不要图省事改成 `0.0.0.0/0`：那六件中间件**没有口令**，这道口子就是唯一的门，`T-51` 已按"已知并接受"归档） |
 | `Connection refused` | 对端在但没人听（服务未起） | 看 `ssh mallcloud sudo docker ps`；⚠️ 隧道活着时对远端的探测也会回 refused，别混 |
+| `Could not request local forwarding.` 出现在**已经有一条隧道在跑**的时候 | 🔴 这是**正常警告不是故障**：第二条 ssh 想再绑一遍同一批本地口，发现被第一条占了 ⇒ 前面的转发照旧可用，别去杀进程 | 看到它就别再起第二条；判"隧道好不好"看 §5.1 那三条（ES 出 JSON、redis 回 `+PONG`、nacos 读回 1067 字节），不看 ssh 有没有吐字 |
 | 七口通、**唯独 6380 不是我的** | 本机 `langfuse-langfuse-redis-1` 也发布在 `127.0.0.1:6380` ⇒ ssh 那条转发**静默绑不上**（默认 `ExitOnForwardFailure=no`），而 mall 的服务照样连得上——**连到的是别人的 redis**，症状是 `-NOAUTH Authentication required.` 而不是"隧道坏了" | 🔴 这是**假故障**：先 `netstat` 认 6380 的 pid（本次 = `com.docker.backend.exe` pid 17052 → `docker ps` 见 `langfuse-redis-1`）。要么停掉那套非本项目容器（**需用户点头**，§2 不许我动别人的），要么改它的发布端口；⛔ 别把隧道的 6380 挪号——那会破"宿主同号 ⇒ 22 处 `localhost` 零改动"这个支点 |
 
 ### 5.1 现证隧道通（不通就别往下走，往下全是假故障）
