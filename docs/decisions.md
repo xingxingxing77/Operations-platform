@@ -1011,3 +1011,12 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 
 **证据与门禁**：`logs/2026-09-27-满减选档同族截断-批38.md`。`mvn -o test` **198 → 202 全绿**（24.610 s；portal 119→123，+4 条 `CartFullReductionThresholdTest`）。
 三发变异：H1 选档退回截断 ⇒ 1 红；H2 排序退回截断 ⇒ 1 红；H3 `>=`→`>` ⇒ 3 红（含那条整数回归一起红，说明整数行为确实被钉住了）。
+## D64(跨仓台账核的一条更正) 批46 只读复量：`D43` ① 那两句今天都不成立 —— 后台评价管理页已经存在
+
+**读数**（09-27 23:4x~23:5x，全部只读：未起任何服务、未跑门禁、未改一行代码；后端本仓 HEAD `0ac3a78`）：
+- 后台前端 `E:\java-agent\mall-admin-web`（HEAD `bc5d416`）：`src/views/pms/comment/index.vue` **在**；`src/router/index.ts:46-48` 挂 `path`/`name = comment`；`src/apis/comment.ts:9,21` = `getCommentListAPI` 与 `commentUpdateShowStatusAPI`。
+- 后端本仓：`mall-admin/.../controller/AdminCommentController.java:22,29,39` = `GET /comment/list`（可按 `productId` 与展示态过滤）加 `POST /comment/{id}/status`（改 `showStatus`）。🔴 这三样 **`D43` ③ 当时已经写着"现成可复用"** ⇒ 被 `D43` ① 误判的只有"**页面**"那一层，不是"口"。
+- 现库（云机 `mall` 库，经 `.qoder-tmp/cloud-sql.ps1`）：`show tables` = **79 张**；`pms_service`、`ums_risk_event`、`ums_area` 各 **0 命中**；阳性对照 = 同一次输出里 `pms_*` **19** 与 `ums_*` **25** 张，且 `like '%area%'` 能出 2 张 `cms_prefrence_area*`（证明 LIKE 形状在工作）⇒ **三条"表不存在"全部为真**，只是过去只靠 `document/sql/mall.sql` 的 grep 撑着，那是旁证不是现库。
+- 同库两条计数：`sms_coupon` = 6 行，其中 `enable_time<=NOW()<end_time` 的 **1 行**（id 39，09-25 15:31:59 自建探针券）⇒ 前端仓 `PC-03` 那句「种子券在 2018 年、系统里没有任何有效券」两处都错（真值 `2022-11-08` → `2023-11-30`）；`oms_order_return_apply` = **22 行、MAX(id)=34、MIN(id)=4**。🔴 **`oms_return_apply` 这个表名在库里不存在**（直接 `ERROR 1146`）—— 前端仓交接件里那条复测配方带着这个错名，已当场改；这是"名字靠猜"本仓第 N+1 次现证。
+
+**为什么单独记一条**：`D43` 是 AI 平台那一期的估工依据 —— FA4 从 1.5 加到 **2.5 人日** 靠的就是「三样都是新建页」这一句。今天**评价管理页这一样不再成立** ⇒ 那加价里属于它的那一半前提没了（另两样：`ums_risk_event` 表与其余面板，本轮**未复量**，不许顺手一起退）。⚪ 本条**不改 D43 原文**（那是当时的事实），只在此挂更正 —— 这也是 §6 第 6 条细化成四档之后第一个抓出来的东西：**跨仓核台账时，一句"没有"要问到哪一层工件为止**。
