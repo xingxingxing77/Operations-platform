@@ -938,3 +938,29 @@ M4 撤负数闸 ⇒ 2 红。运行时同一发投毒请求改前/改后两端读
 **证据与门禁**：`logs/2026-09-27-购物车失效三态分区-P22b-后端半边.md`。`mvn -o test` **178 → 185 全绿**（portal 99→106；+7 条全在 `CartPromotionUnavailableTest`，11 条）。
 五发变异各咬一道：M1 下架判定失效 ⇒ 1 红；M2 库存边界 `<` 改 `<=` ⇒ 1 红（新加的"刚好买得起"那行才有牙）；M3 `pricedBySku` 恒真 ⇒ 1 红（批31 那条"别扣帽子"）；
 M4 撤 `continue` 出口的打标 ⇒ 2 红（本轮真缺陷的保险丝）；M5 把 null 当已删除 ⇒ 2 红。运行时四态读数（含 `AVAILABLE`）在 `docs/api/member-order.md` §4。
+
+## D61(券门槛逐值比) 批36 P-30：截断的代价不是"带小数的门槛"，是**门槛下方整段 1 元**；两处半句一起换、老语义一支不许翻
+
+**背景**：`UmsMemberCouponServiceImpl.listCart` 三处 `totalAmount.subtract(minPoint).intValue() >= 0`。
+登记时（批33 顺手抓的）把它描述成"20.60 减 20.90 判成够格"，读起来像**只有带小数的门槛才有事**。
+
+**本轮现证纠正了这条归因**：`sms_coupon` 全表 6 张券的 `min_point` 是 `100/1000/4000/2000/500/1`，**全是整数、NULL 0 张**
+⇒ 问题不在门槛带不带小数，而在 `intValue()` 是**向零截断**：任何门槛 `m` 下面 `m-1 < T < m` 这一整段都被判成够格（`99.50` 对 `100` 一样误判）。
+⇒ 结论：**登记一条缺陷时那句"举例"不能被写成"触发条件"**，否则下一轮会照例子去筛数据、筛出"没有这种券"就以为没事。
+
+**决定**：
+1. 三处比较收进一个 `reachesMinPoint(totalAmount, minPoint)`，用 `compareTo`。
+2. 🔴 `minPoint == null` 当"没设门槛"**放行**，不是拒绝也不是抛：老写法在 null 上是 `subtract(null)` 的 NPE ⇒ 整页 500。
+   现网 6 张全非 NULL，这一支是防御 —— 但后台建券漏填确实会静默落 NULL（本仓在 `publishCount`/`enableTime` 上踩过一次），所以留着。
+3. 指定分类/指定商品那两支各带半句 `totalAmount.intValue() > 0`（分类内 `0.50` 元被当成"没有钱"）⇒ 一起换成 `compareTo(ZERO) > 0`。
+   🔴 同时**保住**"分类内 0 元仍不可用"这条老语义（判据⑥），别把"该券不适用这一车"翻成"能用"。
+4. ⛔ **不顺手改同族的满减选档**（`OmsPromotionServiceImpl.getProductFullReduction:237` 同一个截断）：它动的是商品展示价与实付，
+   不属券资格，且改它会改变一部分商品的促销档位 ⇒ 登记成待拍项交用户裁（本轮已写进 `next_run_hint` 与 `docs/api/member-order.md` §4 末）。
+
+**为什么这条不需要前端配合**：`/member/coupon/list/cart/{type}` 的 `type` 语义（0 不可用 / 1 可用）没变，PC 只是会看到"可用券"变少。
+🔴 而**门槛与试算同源**这件事本轮现证：`OmsPortalOrderServiceImpl:980` 的 `getUseCoupon` 调的就是同一个 `listCart(…,1)`
+⇒ 改前 UI 可以把一张不达标的券显示成"可用"、用户勾上后试算回别的错；改后两处一致（都回 `该优惠券不可用`）。
+
+**证据与门禁**：`logs/2026-09-27-券门槛逐值比-P30.md`。`mvn -o test` **185 → 193 全绿**（22.732 s；portal 106→114，+8 条新 `CouponMinPointThresholdTest`）。
+五发变异各咬一道：N1 退回截断 ⇒ 3 红；N2 `>=`→`>` ⇒ 3 红；N3 null 判不可用 ⇒ 1 红；N4 分类那半句退回 `intValue()>0` ⇒ 1 红；N5 撤 null 检查 ⇒ 1 红。
+运行时两端读数（T=0.50 / 门槛 1.00）：改前 `type=1=[39]`、改后 `type=1=[] type=2=[39]`；夹具按 id 删净并回读到基线集合。

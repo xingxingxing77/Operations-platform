@@ -122,7 +122,7 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
                 //判断是否满足优惠起点
                 //计算购物车商品的总价
                 BigDecimal totalAmount = calcTotalAmount(cartItemList);
-                if(now.before(endTime)&&totalAmount.subtract(minPoint).intValue()>=0){
+                if(now.before(endTime)&&reachesMinPoint(totalAmount,minPoint)){
                     enableList.add(couponHistoryDetail);
                 }else{
                     disableList.add(couponHistoryDetail);
@@ -135,7 +135,7 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
                     productCategoryIds.add(categoryRelation.getProductCategoryId());
                 }
                 BigDecimal totalAmount = calcTotalAmountByproductCategoryId(cartItemList,productCategoryIds);
-                if(now.before(endTime)&&totalAmount.intValue()>0&&totalAmount.subtract(minPoint).intValue()>=0){
+                if(now.before(endTime)&&totalAmount.compareTo(BigDecimal.ZERO)>0&&reachesMinPoint(totalAmount,minPoint)){
                     enableList.add(couponHistoryDetail);
                 }else{
                     disableList.add(couponHistoryDetail);
@@ -148,7 +148,7 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
                     productIds.add(productRelation.getProductId());
                 }
                 BigDecimal totalAmount = calcTotalAmountByProductId(cartItemList,productIds);
-                if(now.before(endTime)&&totalAmount.intValue()>0&&totalAmount.subtract(minPoint).intValue()>=0){
+                if(now.before(endTime)&&totalAmount.compareTo(BigDecimal.ZERO)>0&&reachesMinPoint(totalAmount,minPoint)){
                     enableList.add(couponHistoryDetail);
                 }else{
                     disableList.add(couponHistoryDetail);
@@ -160,6 +160,25 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
         }else{
             return disableList;
         }
+    }
+
+    /**
+     * P-30：这一车的金额够不够券的使用门槛。
+     *
+     * <p>🔴 老写法是 {@code totalAmount.subtract(minPoint).intValue() >= 0}。{@code intValue()} 是**向零截断**，
+     * 不是四舍五入也不是比较：{@code 0.50 − 1.00 = -0.50} 被截成 {@code 0} ⇒ 判成够格。
+     * 所以误判面不是"门槛带小数的那几张券"，而是**任何券的门槛下方不足 1 元那一整段**（现网 6 张券门槛全是整数，一样中招）。
+     * 现在用 {@link BigDecimal#compareTo} 逐值比。
+     *
+     * <p>⚪ {@code minPoint} 为 null 当作"没设门槛"放行：现网 6 张券全非 NULL，这一支是防御 ——
+     * 但后台建券时漏填是真的会落 NULL（本仓踩过 {@code publishCount}/{@code enableTime} 静默落 NULL 那次），
+     * 而老写法在 null 上是 {@code subtract(null)} 的 NPE ⇒ 整个结算页 500，那比"多放行一张"严重。
+     */
+    private boolean reachesMinPoint(BigDecimal totalAmount, BigDecimal minPoint) {
+        if (minPoint == null) {
+            return true;
+        }
+        return totalAmount.compareTo(minPoint) >= 0;
     }
 
     @Override

@@ -304,7 +304,20 @@ Jackson 会把整个 bean 的 30 个字段都序列化出来，未投影的那�
   改前是两套：结算页读的 `generateConfirmOrder` 只算 `total − promotion`，券和积分**只在下单那一刻才算**
   ⇒ "结算页显示的应付不是最终应付"是结构问题。现在 `payAmount` 与下单后 `oms_order.pay_amount` **逐分相等**（判据③，IT 现证）。
 - ⚪ 只读库：不锁库存、不生成订单、不改券状态。但**库存守卫共用** ⇒ 库存不足时试算和下单给同一条失败（`库存不足，无法下单`），不留两套口径。
-- 🔴 **`payAmount` 算成负数会被直接拒**（批33 P-25 第二条）：`OmsPortalOrderServiceImpl.calcPayAmount:813` 是试算与下单共用的唯一收口，负数 ⇒ `HTTP 200` + `code:500` + `"本单优惠后金额为负数，优惠与订单金额不匹配，请重新结算"`，两种优惠叠出负数也一样（`OrderPayAmountFloorTest` 四条，含"正好 0"这条边界——0 元单不是异常）。⚠️ 券的**门槛是有的**，但那是 `sms_coupon.min_point`，比在 `UmsMemberCouponServiceImpl.listCart:118-151`，管的是"够不够资格用这张券"；而"减完不许为负"改前无人负责 ⇒ 本闸补的是这半格。另记：那三处比较用 `.intValue()` 把小数截掉（20.60 减 20.90 判成 0 ⇒ 够格），是另一条待办，见 D60。
+- 🔴 **`payAmount` 算成负数会被直接拒**（批33 P-25 第二条）：`OmsPortalOrderServiceImpl.calcPayAmount:813` 是试算与下单共用的唯一收口，负数 ⇒ `HTTP 200` + `code:500` + `"本单优惠后金额为负数，优惠与订单金额不匹配，请重新结算"`，两种优惠叠出负数也一样（`OrderPayAmountFloorTest` 四条，含"正好 0"这条边界——0 元单不是异常）。⚠️ 券的**门槛是有的**，但那是 `sms_coupon.min_point`，比在 `UmsMemberCouponServiceImpl.listCart:118-151`，管的是"够不够资格用这张券"；而"减完不许为负"改前无人负责 ⇒ 本闸补的是这半格。
+- 🔴 **门槛比较已改成逐值比（批36 P-30，09-27）**：老写法 `totalAmount.subtract(minPoint).intValue() >= 0` 里 `intValue()` 是**向零截断**，
+  所以误判面不是"带小数的门槛"，而是**任何门槛下方不足 1 元那一整段**（现网 6 张券 `min_point` 全是整数：`27=100 / 28=1000 / 29=4000 / 30=2000 / 31=500 / 39=1`，`NULL` 0 张，一样中招）。
+  现在收进 `reachesMinPoint()` 用 `compareTo`；`minPoint` 为 null 当"没设门槛"放行（老写法在 null 上是 `subtract(null)` 的 NPE ⇒ 整页 500，那比多放行一张严重得多）。
+  指定分类/指定商品那两支还各有半句 `totalAmount.intValue() > 0`（分类内 0.50 元被当成"没有钱"）⇒ 同步换成 `compareTo(BigDecimal.ZERO) > 0`，
+  🔴 而"分类内 0 元仍判不可用"这条老语义没翻面（判据⑥钉着）。
+  - **消费端后果**：`/member/coupon/list/cart/{type}` 的 `type=1`（可用）会变少 —— 一部分券从"可用"挪进"不可用"。这是用户 09-26 裁决过的可接受结果（"差 3 毛也算够"不该成立）。
+  - 一手两端读数（探针号 member 12，合成商品 0.50 元 ×1 ⇒ T=0.50，持券 39 门槛 1.00）：**改前** `type=1=[39]`、`type=2=[]`（0.50 对 1.00 判成够格）；
+    **改后** `type=1=[]`、`type=2=[39]`。试算那处 `POST /order/calcAmount {couponId:39, cartIds:[…]}` 改后回 `code:500 该优惠券不可用`
+    （`OmsPortalOrderServiceImpl:980` 的 `getUseCoupon` 走的正是同一个 `listCart(…,1)` ⇒ 门槛与试算同源，不会两处各判一套）；不带券那回 `code:200 totalAmount=0.5 payAmount=0.5` 是阳性对照。
+    ⚪ 一句**推断**（没量到改前的试算读数，代码已改）：改前这一发不会走到"该优惠券不可用"，而会走到批33 那道负额闸 —— 要量就把变异 N1 装回去重启 portal 一次。
+  - 夹具按 id 删净并回读：`oms_cart_item` member12 回到基线集合 `[142,160..166]`（含软删）、合成商品/sku `900003` 计数 0、`sms_coupon`/`sms_coupon_history` 仍 6/18 条、券 39 的领取记录 `use_status=0` 未动、`pms_sku_stock` 98/102 逐字未动。
+  - ⚠️ **同族另有一处本轮没改**：`OmsPromotionServiceImpl.getProductFullReduction:237` 的满减选档也是 `.subtract(fullPrice).intValue() >= 0`（满 199.90 减 20 那种门槛同样差不到 1 元就误判）。
+    它属"促销选档"不属券门槛，改它会动一部分商品的展示价 ⇒ 登记成待拍项，别顺手改。
 - ⚠️ 金额是未舍入的计算值（实测 `integrationAmount` 回 `2.00000` 而落库是 `2.00`）⇒ **比较金额要用数值，不要比字符串**。
 - 积分规则取自 `ums_integration_consume_setting` id=1（种子 `100/50/100/1` = 100 积分抵 1 元、单笔上限 50%、最小使用单位 100、可与券同用）。
 

@@ -1,0 +1,140 @@
+package com.dev.mall.portal.service.impl;
+
+import com.dev.mall.model.SmsCoupon;
+import com.dev.mall.model.UmsMember;
+import com.dev.mall.portal.dao.SmsCouponHistoryDao;
+import com.dev.mall.portal.domain.CartPromotionItem;
+import com.dev.mall.portal.domain.SmsCouponHistoryDetail;
+import com.dev.mall.model.SmsCouponProductCategoryRelation;
+import com.dev.mall.portal.service.UmsMemberService;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.math.BigDecimal;
+import java.util.Date;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * P-30：券的使用门槛比较不许截小数。
+ *
+ * <p>老写法 {@code totalAmount.subtract(minPoint).intValue() >= 0} 里 {@code intValue()} 是**向零截断**：
+ * {@code 0.50 − 1.00 = -0.50} 截成 {@code 0} ⇒ 判成够格。误判面不是「带小数的门槛」，
+ * 而是**任何门槛下方不足 1 元那一整段**（判据④就是钉这句：现网 6 张券门槛全是整数，一样中招）。
+ *
+ * <p>零容器：只 stub 两条 dao/service，纯逻辑。运行时两端读数（改前 type=1 含券 39 / 改后不含）记在日志与 docs。
+ */
+class CouponMinPointThresholdTest {
+
+    private final UmsMemberService memberService = mock(UmsMemberService.class);
+    private final SmsCouponHistoryDao couponHistoryDao = mock(SmsCouponHistoryDao.class);
+    private final UmsMemberCouponServiceImpl service = new UmsMemberCouponServiceImpl();
+
+    private List<SmsCouponHistoryDetail> listCart(List<CartPromotionItem> cart, Integer type, SmsCouponHistoryDetail... details) {
+        ReflectionTestUtils.setField(service, "memberService", memberService);
+        ReflectionTestUtils.setField(service, "couponHistoryDao", couponHistoryDao);
+        UmsMember member = new UmsMember();
+        member.setId(12L);
+        when(memberService.getCurrentMember()).thenReturn(member);
+        when(couponHistoryDao.getDetailList(anyLong())).thenReturn(List.of(details));
+        return service.listCart(cart, type);
+    }
+
+    /** 有效期给 ±30 天：判据只关门槛，别让时间那一半掺和进来（也避开容器 UTC / JVM +08 那族坑） */
+    private SmsCouponHistoryDetail coupon(int useType, String minPoint) {
+        SmsCoupon c = new SmsCoupon();
+        c.setId(77L);
+        c.setUseType(useType);
+        c.setMinPoint(minPoint == null ? null : new BigDecimal(minPoint));
+        c.setEndTime(new Date(System.currentTimeMillis() + 30L * 24 * 3600 * 1000));
+        SmsCouponHistoryDetail detail = new SmsCouponHistoryDetail();
+        detail.setCoupon(c);
+        return detail;
+    }
+
+    private SmsCouponHistoryDetail categoryCoupon(int useType, String minPoint, long categoryId) {
+        SmsCouponHistoryDetail detail = coupon(useType, minPoint);
+        SmsCouponProductCategoryRelation rel = new SmsCouponProductCategoryRelation();
+        rel.setProductCategoryId(categoryId);
+        detail.setCategoryRelationList(List.of(rel));
+        return detail;
+    }
+
+    private CartPromotionItem item(String price, int quantity, Long categoryId) {
+        CartPromotionItem item = new CartPromotionItem();
+        item.setId(1L);
+        item.setProductId(26L);
+        item.setProductCategoryId(categoryId);
+        item.setPrice(new BigDecimal(price));
+        item.setReduceAmount(BigDecimal.ZERO);
+        item.setQuantity(quantity);
+        return item;
+    }
+
+    private boolean enabled(SmsCouponHistoryDetail detail, List<CartPromotionItem> cart) {
+        return listCart(cart, 1, detail).contains(detail);
+    }
+
+    @Test
+    @DisplayName("P-30 判据①：0.50 的车对 1.00 的门槛不再算够格（老写法这里必判可用）")
+    void halfYuanCartNoLongerClearsOneYuanThreshold() {
+        SmsCouponHistoryDetail c = coupon(0, "1.00");
+        List<CartPromotionItem> cart = List.of(item("0.50", 1, 3L));
+
+        assertThat(enabled(c, cart)).as("截断把 -0.50 变成 0 ⇒ 判够格，这正是前端口径里「可用券」虚高的来源").isFalse();
+        assertThat(listCart(cart, 2, c)).as("同一张券必须落到不可用那一堆，不许凭空消失").containsExactly(c);
+    }
+
+    @Test
+    @DisplayName("P-30 判据②：门槛恰好等于总额算够格（>= 那侧不能被改成 >）")
+    void exactlyAtThresholdIsEnabled() {
+        assertThat(enabled(coupon(0, "1.00"), List.of(item("1.00", 1, 3L)))).isTrue();
+    }
+
+    @Test
+    @DisplayName("P-30 判据③：差一分就是差一分")
+    void oneCentShortIsDisabled() {
+        assertThat(enabled(coupon(0, "1.00"), List.of(item("0.99", 1, 3L)))).isFalse();
+    }
+
+    @Test
+    @DisplayName("P-30 判据④：整数门槛同样有这一整段误判面（99.50 对 100.00）—— 现网 6 张券门槛全是整数")
+    void integerThresholdsHaveTheSameOneYuanWindow() {
+        assertThat(enabled(coupon(0, "100.00"), List.of(item("99.50", 1, 3L)))).as("99.50×1=99.50 < 100 ⇒ 不可用；老写法 (99.50−100).intValue()=0 ⇒ 可用").isFalse();
+        assertThat(enabled(coupon(0, "100.00"), List.of(item("50.00", 2, 3L)))).as("50.00×2=100.00 恰好等于门槛 ⇒ 可用（>= 那侧）").isTrue();
+    }
+
+    @Test
+    @DisplayName("P-30 判据⑤：指定分类券——分类内 0.50 元是「有钱」，老那半句 totalAmount.intValue()>0 会把它判死")
+    void categoryBranchTreatsSubYuanAmountAsMoney() {
+        SmsCouponHistoryDetail c = categoryCoupon(1, "0.50", 3L);
+        assertThat(enabled(c, List.of(item("0.50", 1, 3L)))).isTrue();
+    }
+
+    @Test
+    @DisplayName("P-30 判据⑥：指定分类券——车里没有该分类的货（分类内 0 元）仍判不可用（这条老语义不许翻面）")
+    void categoryBranchStillRejectsEmptyCategory() {
+        SmsCouponHistoryDetail c = categoryCoupon(1, "0.00", 9L);
+        assertThat(enabled(c, List.of(item("50.00", 1, 3L)))).isFalse();
+    }
+
+    @Test
+    @DisplayName("P-30 判据⑦：门槛为 null 当「没设门槛」放行，且不再 NPE 把整页打成 500")
+    void nullThresholdPassesInsteadOfBlowingUp() {
+        SmsCouponHistoryDetail c = coupon(0, null);
+        assertThat(enabled(c, List.of(item("0.01", 1, 3L)))).isTrue();
+    }
+
+    @Test
+    @DisplayName("P-30 判据⑧：过期券仍不可用（改门槛那半句不许顺手把时间那半改松）")
+    void expiredCouponStaysDisabled() {
+        SmsCouponHistoryDetail c = coupon(0, "0.00");
+        c.getCoupon().setEndTime(new Date(System.currentTimeMillis() - 1000));
+        assertThat(enabled(c, List.of(item("100.00", 1, 3L)))).isFalse();
+    }
+}
