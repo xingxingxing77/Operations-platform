@@ -102,7 +102,7 @@ mvn -o -pl mall-portal test "-Dtest=PaymentCallbackIT" "-Dtest.excludedGroups=" 
   "-Dsurefire.failIfNoSpecifiedTests=false" \
   "-DargLine=-Xmx1024m -XX:MaxMetaspaceSize=320m -XX:ReservedCodeCacheSize=96m -Xss512k -XX:+UseSerialGC -Dspring.test.context.cache.maxSize=1 -Djdk.attach.allowAttachSelf=true -Dfile.encoding=UTF-8"
 
-# IT 合跑（三模块，基线 135 = admin 21 + search 3 + portal 111；09-27 22:24:49~22:42:22 实跑 BUILD SUCCESS / **墙钟 17 分 33 秒** / F=E=skip=0，两法交叉：reactor 各模块汇总行与 surefire `TEST-*IT.xml` 逐类求和都 = 135（23 个类）；沿革 88→95 批28、95→115 批29 第三步、115→118→124 批30 P0、124→129 批30 P1、129→132 批30 P2、132→134 批33、134→135 批44（+1 = 批37 那条 `offShelfProductCannotBeOrdered`） —— 取证 `logs/2026-09-27-批44-IT合跑真数135与反向结论硬口径.md` 与 `logs/2026-09-27-三模块IT合跑真数与门禁复跑.md`）—— 上面的 argLine 必须带
+# IT 合跑（三模块，基线 135 = admin 21 + search 3 + portal 111；09-27 22:24:49~22:42:22 实跑 BUILD SUCCESS / **墙钟 17 分 33 秒** / F=E=skip=0，🔴 第二次现证 09-28 01:08:13~01:24:52 = 135 且 `Total time: 16:38 min`（同一枚代码、两法交叉相等）⇒ 成本按 **17±1 分钟** 记，两法交叉：reactor 各模块汇总行与 surefire `TEST-*IT.xml` 逐类求和都 = 135（23 个类）；沿革 88→95 批28、95→115 批29 第三步、115→118→124 批30 P0、124→129 批30 P1、129→132 批30 P2、132→134 批33、134→135 批44（+1 = 批37 那条 `offShelfProductCannotBeOrdered`） —— 取证 `logs/2026-09-27-批44-IT合跑真数135与反向结论硬口径.md` 与 `logs/2026-09-27-三模块IT合跑真数与门禁复跑.md`）—— 上面的 argLine 必须带
 #   🔴 **合跑成本不是 60~90 分钟**（那句推算已被本轮现证推翻）：185~189 s 只有 admin 那 4 枚类（`EsSyncFailLogIT`/`MinioUploadEchoIT`/`ProductUpdateGuardIT`/`SkuDeleteGuardIT`，各自新建 Spring context），portal 的 17 个类多在 1.5~43 s ⇒ 拿最慢那几枚乘类数会把成本夸大三倍
 #   🔴 别在 23:50~23:59 之间跑合跑：`SeckillConcurrencyIT.windowGate` 拿固定时刻 23:50:00~23:59:59 当「未来场次」，
 #      那 10 分钟内窗口会判成 IN_PROGRESS 而必红（异常是 SaTokenContext 未初始化，与真实缺陷无关）。已登记 T-50
