@@ -37,5 +37,5 @@
 ## 5. 已知现状（不是缺陷，但会误导人）
 
 - `memberIp` 用 `request.getRemoteAddr()`（`OmsPortalCommentServiceImpl.java:85-88`）⇒ **经网关访问时这是网关的地址**，不是客户端真实 IP；要落真实 IP 需网关传 `X-Forwarded-For` 并在此处改取值口径（与 `WebLogAspect` 的 `T-37`/IP 口径同源问题，见 `docs/backend/observability.md`）。本轮只读码确认，**未实测**。
-- `pics` 目前只是「把 URL 逗号拼接存一列」（`:57-59`），**H5 侧没有可用上传通道**（阶段七待办：评价图片上传）。
+- 🔴 **批53 更正本行两处过期口径**（旧句原文照留，按 `AGENTS.md` §6 第 6 条分档给依据）：`pics` 存的**不是 URL、是对象 key**，逗号拼接一列 —— 源码级现证 `OmsPortalCommentServiceImpl.java:59-63`（先过 `MemberMediaKeys.assertOwnedKeys(param.getPics(), member.getId())`：只收本账号从 `/member/file/upload` 传出来的 key，外链/别人的 key/带查询串的 URL 全拒，再 `String.join(",", ...)` 入库）；现库级现证（09-28 03:2x，**云机库 `mall`** 一条只读聚合 `select`）：`pms_comment` 共 **4** 行 = 空 1 / `http%` 全 URL **1** / `member/%` 新 key **2** / 其它形态 0 ⇒ **两种形态并存**，展示侧必须兜「key 拼 host / 已是绝对地址原样 / 历史 host 前缀改写」。🔴 而「**H5 侧没有可用上传通道**」这句已作废：C 端会员态上传口早在后端批29 乙组落地（`mall-portal/.../MemberFileController.java:43` = `POST /member/file/upload`，只回 key），第三个前端仓 `mall-agent-web` 已消费（`src/apis/member.ts:112-115`）⇒ 缺的一直是**前端接线**，不是后端口；连带现证一处真缺陷：H5 展示侧 `mall-app-web/src/components/comment-section.vue:28` 把 `pics.split(",")` 直接当 `:src` ⇒ **库里那 2 行 key 今天在 H5 是图裂的**（该更正记在 `docs/decisions.md` D66）。旧句：「`pics` 目前只是『把 URL 逗号拼接存一列』（`:57-59`），H5 侧没有可用上传通道（阶段七待办：评价图片上传）。」
 - 本模块**没有进回归网**：`docs/testing.md` §5 的 Q5 清单不含评价链路，重复评价的唯一索引防重目前只有阶段二的黑盒证据 + 代码证据。

@@ -876,7 +876,9 @@ mall-search 刻意只扫 `com.dev.mall.search`（同一行注释里已经写了�
 
 ---
 
-## D60 · 购物车那一行的价格归服务端，负额单在唯一收口被拒（批33，09-26 22:3x~23:1x）
+## D60(价格归服务端) · 购物车那一行的价格归服务端，负额单在唯一收口被拒（批33，09-26 22:3x~23:1x）
+
+🔴 **批53 撞号别名（沿用 `plan/05` 档 C 里 `T-45` 的先例：不改号、不碰已发布历史）** —— 本号与 `:914` 的 `D60(购物车「能不能买」收成枚举列)`（批35）**重号**：`grep -c "^## D60" docs/decisions.md` 现证 = 2，而队列里 7 处引用散在 `cursor__archived_*`/`last_result__archived_*` 等**历史行**（§2 不许改）。所以两条都不改号，只各挂括号别名；**今后引用必须写 `D60(价格归服务端)` 或 `D60(可用性列)`，裸写 `D60` 视为未定指代。**
 
 **背景**：PC 前端仓 `plan/04` 登记的 P-25 —— `POST /cart/add` 收的是整个 `OmsCartItem`，除归属三列外原样入库，
 所以"这一件多少钱"是客户端说了算，并且这个数一路进到订单金额与**分类券判定**（`product_category_id` 同样是客户端给的）。
@@ -1039,3 +1041,15 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 
 **门禁与 IT**：`MemberProfileUpdateIT` 七发全绿（Testcontainers 本机，41~52 s）；四发后端变异 M1~M4 各咬一道（M3 表现为 Error 而非 Failure，正是"交给 MySQL 会抛看不懂错"的实证）；
 三模块 IT 合跑真数记在 `logs/2026-09-28-批54-*.md`（上一枪 135，本批 +7 ⇒ 以现跑为准，不写推算）。
+
+## D66(评价图片这一族的两条过期口径与一处真缺陷) 批53：库里存的是 key 不是 URL，而"H5 没有上传通道"那句已作废
+
+**更正对象**：`D42` 表里那行「评价图片上传｜未做｜H5 侧无可用上传通道（只有 admin 有 minio 上传）」（`docs/decisions.md:359`）与 `docs/api/comment.md:40` 同一句。本条**不改写 `D42` 原文**（那是当时发布过的账），按 `D64` 更正 `D43 ①` 的同一种做法另立本条。**证据分档**（`AGENTS.md` §6 第 6 条）：
+
+- **源码级**（只依赖 revision）：HEAD `529b6f1` 现读 —— `mall-portal/.../MemberFileController.java:43` 是 C 端会员态上传口（批29 乙组），  `OmsPortalCommentServiceImpl.java:59-63` 先 `MemberMediaKeys.assertOwnedKeys(...)` 再 `String.join(",", param.getPics())` ⇒ **入库的是对象 key**（形如 `member/<id>/yyyyMMdd/<32hex>.<ext>`），外链/别人的 key/带查询串的 URL 全被拒。
+- **现库级**（写明是哪一枚库）：09-28 03:2x 对**云机库 `mall`** 跑一条只读聚合 —— `pms_comment` 共 4 行 = `pics` 空 1 / `http%` 1 / `member/%` **2** / 其它 0。  同形状阳性对照就是那 1 行 `http%`（旧形态仍在库里可读）⇒ 结论：**两种形态并存**，不是"全量已迁移"。⚠️ 本条不是拿 `document/sql/mall.sql` 的 dump 数的（那不算现库读数）。
+- **仓内级**：`mall-agent-web` 已在消费该口（`src/apis/member.ts:112-115`、`src/components/common/ImagePicker.vue:32`、展示侧 `src/utils/media.ts` 的 `mediaUrl/splitMedia`）；  `mall-app-web` 全仓 `grep minio\|member/file/upload` **0 命中**，`src/pages/comment/publish.vue:23` 仍写「目前没有可用的上传接口，先只支持文字评价」⇒ 那句是**过期前提**。
+
+**本条带出的真缺陷（不是口径问题，是用户可见故障）**：`mall-app-web/src/components/comment-section.vue:24-31` 把 `item.pics` 逗号切开后**直接当 `:src`** ⇒ 现库那 2 行 key 在 H5 渲染成相对路径，**从批29 乙组落库那天起就是裂的**（旧数据是全 URL 所以从没暴露）。⇒ 展示侧三仓统一按 PC 的 `utils/media.ts` 语义兜三档：key 拼 `VITE_MEDIA_BASE`、已是绝对地址原样、历史 `localhost:9000` 前缀按 legacy 规则改写；**缺 base 时不许静默出空图**。
+
+**裁决面**：本条只更正口径与登记缺陷，不改任何 API 形状（`pics` 继续存 key = 批29 乙组 Q1-c 与 P-4 终裁「库里只存对象 key」，不许为了前端省事回退成存 URL）。修复落在批53-2（H5 接线 + 展示侧 helper）与批53-3（admin 评价面板图片列）。

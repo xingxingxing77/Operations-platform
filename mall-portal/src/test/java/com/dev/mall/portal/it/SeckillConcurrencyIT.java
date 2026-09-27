@@ -26,7 +26,9 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.Time;
 import java.time.Duration;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -262,13 +264,30 @@ class SeckillConcurrencyIT {
     @Test
     @DisplayName("窗口门禁：开场前的单被 NOT_STARTED(-4)、结束后的被 ENDED(-4)，都走 statusAt 同一处判定")
     void windowGate() throws Exception {
-        exec("UPDATE sms_flash_promotion_session SET start_time = '23:50:00', end_time = '23:59:59' WHERE id = " + SESSION_ID);
+        // 🔴 T-50：那两列是 **TIME、没有日期**（`document/sql/mall.sql:2002-2003`「每日开始/结束时间」），
+        //    旧夹具拿固定钟点 23:50:00~23:59:59 当「未来场次」⇒ 真钟一旦落进那 10 分钟，场次判成
+        //    IN_PROGRESS，红的是 `SaTokenContext` 未初始化，与真实缺陷无关（AGENTS §5 因此加了「23:5x 不跑合跑」）。
+        //    现改成相对当前时刻取窗；前置条件判**回绕**（加减完还得更晚/更早），不发一个绕到错日期的窗口，
+        //    也不拍一个"距午夜留 60 秒"的保守量 —— 那种量不可观察，变异会存活（批53 现证过一次）。
+        LocalTime now = LocalTime.now().withNano(0);
+        LocalTime futureStart = now.plusSeconds(60);
+        assertThat(futureStart)
+                .as("前置：未来窗要落在今天之内才有效（TIME 列无日期）⇒ 现在是 " + now
+                        + "，23:59:00 之后 `now+60s` 会绕回前一天，这一格请换个时刻重跑，这是夹具的表达能力边界不是产品缺陷")
+                .isAfter(now);
+        exec("UPDATE sms_flash_promotion_session SET start_time = '" + SeckillSessionService.hhmmss(Time.valueOf(futureStart)) + "', end_time = '23:59:59' WHERE id = " + SESSION_ID);
         SeckillGrabResult future = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1, 990_401L, 0, "it-" + UUID.randomUUID());
         assertThat(future.getStatus()).isEqualTo("NOT_STARTED");
         assertThat(future.getErrorCode()).isEqualTo(-4);
         assertThat(future.getMessage()).isEqualTo("本场尚未开始");
 
-        exec("UPDATE sms_flash_promotion_session SET start_time = '00:00:00', end_time = '00:00:01' WHERE id = " + SESSION_ID);
+        LocalTime pastEnd = now.minusSeconds(15);
+        assertThat(pastEnd)
+                .as("前置：已收窗同样要在今天之内 ⇒ 现在是 " + now
+                        + "，00:00:15 之前 `now-15s` 会绕回前一天 23:59:xx（那种钟点写进库会被判成跨零点场次），换个时刻重跑")
+                .isBefore(now);
+        exec("UPDATE sms_flash_promotion_session SET start_time = '00:00:00', end_time = '" + SeckillSessionService.hhmmss(Time.valueOf(pastEnd)) + "' WHERE id = " + SESSION_ID);
+        assertThat(pastEnd).as("前置：收场时刻必须严格早于当前时刻 " + now).isBefore(now);
         SeckillGrabResult past = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1, 990_401L, 0, "it-" + UUID.randomUUID());
         assertThat(past.getStatus()).isEqualTo("ENDED");
         assertThat(past.getErrorCode()).isEqualTo(-4);
