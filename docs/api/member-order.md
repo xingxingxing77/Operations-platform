@@ -105,7 +105,16 @@
   - 🔴 **只贴标签，不改金额**：上面那套促销/分摊算法一字未动，所以「下架」的行照样带 `单品促销` 与 `reduceAmount` —— 消费端（PC 购物车）要**不给小计、不进结算参数**。`promotionMessage` 说的是促销怎么算的，**不能拿来分区**。
   - 判定收在 `OmsPromotionServiceImpl.availabilityOf`（`pricedBySku()` 与批31 的降级分流共用同一个促销类型口径，否则会出现「金额按可用算、标签说规格已失效」）；`PortalProductDao.xml#getPromotionProductList` 为此多带 `p.publish_status`、`p.delete_status` 两列（🔴 仍然**不是**过滤条件 —— 查询面不变，只是把状态交给调用方判）。
   - 一手读数（09-27 16:4x，member 12，四行合成夹具）：`qty=987/realStock=487` ⇒ `STOCK_SHORT`；`publish_status=0` 的合成商品 ⇒ `PRODUCT_OFF_SHELF`；商品在而它指向的 sku 已删 ⇒ `SKU_GONE` + `promotionMessage:"规格已失效"` + `realStock:null`；正常行 ⇒ `AVAILABLE`。夹具按 id 删净并回读（车行集合回到基线、合成商品与 sku 计数 0、`pms_sku_stock` 98/102 逐字未动）。
-  ⚪ **这条结的是"看得见"，不是"挡得住"**：`OmsPortalOrderServiceImpl` 里 `publishStatus`/`delete_status` 两个关键词各 grep 一遍都零命中（阳性对照：同一把 grep 在 `HomeDao.xml:45,58` 命中 `AND p.publish_status = 1`），而 `OmsCartItemServiceImpl.java:80` 明写"故意不核，那是下单链路的口径" ⇒ **两边互相等**：直接改 URL 或打接口仍能把下架行的 `cartIds` 送进 `generateOrder`。要堵得在下单链路上核（前端仓登记为 P-31，未拍未做）。
+  ✅ **那"挡住"的一半也已落（批37 P-31，09-27 18:2x）**：下单与试算共用的 `calcAmountOf` 开头加了 `assertAllSellable(cartPromotionItemList)`，
+  任一行 `availability != AVAILABLE` ⇒ 整单 `Asserts.fail`，文案点名是哪几件、为什么（`有 2 件商品暂时不能下单：甲（商品已下架）、乙（商品规格已变更）。请先在购物车里删除或换规格`）。
+  三条口径：① **判据不重算** —— 直接消费批35 打好的那一列，两处各判迟早漂（G-11/P-19 那族根因）；
+  ② **整单拒、不静默跳行** —— 下单是写，少一行就是少一件货还照收别的钱（批31 同一条理由）；
+  ③ **`availability == null` 放行** —— 没证据不下结论（旧构建/裸列表那条路不会被误伤）。
+  🔴 守卫刻意**不挂在** `generateConfirmOrder`（那是读接口，结算页要能打开看到是哪一行不能买，H5/PC 都靠它渲染）⇒ 拒发生在试算与下单两处。
+  一手读数（`OrderCalcAndIdempotencyIT.offShelfProductCannotBeOrdered`，Testcontainers 真 MySQL + 真 HTTP，60.68 s / 8 条全绿）：
+  自铺 `publish_status=0` 的商品（前置断言现证这一列真是 0）→ 试算回 `商品已下架`、`generateOrder` 回同一句且**点名商品名**、
+  `oms_order` 行数**零新增**、`oms_order_item WHERE product_id=该商品` = 0；🔴 阳性对照：同一会员的正常行照旧 `code:200` 下得了单（+1 单）⇒ 不是守卫过宽。
+  变异 G1（撤掉那句调用）⇒ **只有这条 IT 红**（单测测的是那句话本身，测不到它有没有被挂上）⇒ 这条 IT 不是装饰。
 - 满减（`promotionType==4`）分摊：`OmsPromotionServiceImpl.java:89` 要求 `totalAmount != 0`，`:98` 用 **显式 `divide(totalAmount, 6, HALF_EVEN)`**（09-26 因插入降级分流而漂移的两处行号，已按现值改过）。
   - **为什么必须显式 scale**：不带 scale 的 `divide(divisor, RoundingMode)` 重载，商的 scale 取**被除数**的 scale（价格只有 2 位）→ 比例被截到 2 位。实测三件 649/699/649 满 1000 减 120：改前合计 **118.80**（少给 1.20 元），改后 **119.99988**。
   - 除零分支**当前种子数据不可达**（`select ... where price=0` 全仓 0 条 sku；`pms_product_full_reduction` 的 19 条 `full_price=0.00` 只让「选档」恒匹配，不影响除数）→ 这一条只有代码路径证据。

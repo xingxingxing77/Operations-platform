@@ -222,10 +222,13 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
      * 抽成一段之后，「试算的 payAmount 与下单后 oms_order.pay_amount 逐分相等」是<b>结构保证</b>。
      *
      * <p>⚪ 只读库（券详情、积分规则），不写库；库存守卫也共用 ⇒ 不会出现"试算通过、下单报库存不足"的两套口径。
+     * 🔴 P-31 的「这一车能不能买」同样收在这一句里（{@link #assertAllSellable}）—— 守卫写在 {@code generateOrder} 里
+     * 就会漏掉试算口，写在两处迟早漂成两套口径。
      */
     private ComputedOrder calcAmountOf(List<CartPromotionItem> cartPromotionItemList,
                                        OrderParam orderParam,
                                        UmsMember currentMember) {
+        assertAllSellable(cartPromotionItemList);
         List<OmsOrderItem> orderItemList = new ArrayList<>();
         for (CartPromotionItem cartPromotionItem : cartPromotionItemList) {
             //生成下单商品信息
@@ -330,6 +333,31 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         vo.setIntegration(order.getIntegration());
         vo.setPayAmount(order.getPayAmount());
         return vo;
+    }
+
+    /**
+     * P-31：这一车里有不可买的行就整单拒掉，并点名是哪一行、为什么。
+     *
+     * <p>🔴 判据不在这儿重算 —— 直接用 {@code listPromotion} 已经打好的 {@code availability}（批35 的枚举列，
+     * 由 {@code OmsPromotionServiceImpl.availabilityOf} 一处判定）。在这儿再判一遍就是两套口径，迟早漂。
+     *
+     * <p>🔴 为什么是"整单拒"而不是"跳过那一行"：批31 定过的老规矩 —— 静默丢行等于把「500」换成
+     * 「购物车数量和结算数量对不上」，那是更难查的一种账不平；而下单是<b>写</b>，少一行就是少一件货、还照收别的钱。
+     *
+     * <p>⚪ 这一列可能整个是 {@code null}（促销口挂了走裸列表那条路不会到这里；这里是 {@code listPromotion} 之后，
+     * 所以正常都有值）。判不出来就不下结论：只有明确的非 {@code AVAILABLE} 才拦。
+     */
+    private void assertAllSellable(List<CartPromotionItem> cartPromotionItemList) {
+        List<String> blocked = new ArrayList<>();
+        for (CartPromotionItem item : cartPromotionItemList) {
+            CartItemAvailability availability = item.getAvailability();
+            if (availability != null && availability != CartItemAvailability.AVAILABLE) {
+                blocked.add(item.getProductName() + "（" + availability.getReason() + "）");
+            }
+        }
+        if (!blocked.isEmpty()) {
+            Asserts.fail("有 " + blocked.size() + " 件商品暂时不能下单：" + String.join("、", blocked) + "。请先在购物车里删除或换规格");
+        }
     }
 
 

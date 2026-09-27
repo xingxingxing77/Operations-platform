@@ -15,13 +15,28 @@ package com.dev.mall.portal.domain;
  */
 public enum CartItemAvailability {
     /** 正常可买 */
-    AVAILABLE,
+    AVAILABLE("可以购买"),
     /** 商品查不到（硬删或 {@code product_id} 悬空）、或后台已删除（{@code delete_status=1}） */
-    PRODUCT_GONE,
+    PRODUCT_GONE("商品已失效或已被删除"),
     /** 商品已下架（{@code publish_status=0}） */
-    PRODUCT_OFF_SHELF,
+    PRODUCT_OFF_SHELF("商品已下架"),
     /** 规格已变更或被删（这行指向的 sku 在该商品下找不到） */
-    SKU_GONE,
+    SKU_GONE("商品规格已变更"),
     /** 库存不足（真实库存 = 库存 − 锁定，小于这一行的数量） */
-    STOCK_SHORT
+    STOCK_SHORT("库存不足");
+
+    /**
+     * 只给<b>服务端错误文案</b>用（P-31 的下单闸门要点名"哪一行为什么不能买"）。
+     * 🔴 接口响应里回的是枚举名，前端自己出话（前端仓 `mall-agent-web` 的 `src/utils/cart-state.ts`）——
+     * 这句话改了不影响前端，反之前端改措辞也不必发版后端。
+     */
+    private final String reason;
+
+    CartItemAvailability(String reason) {
+        this.reason = reason;
+    }
+
+    public String getReason() {
+        return reason;
+    }
 }

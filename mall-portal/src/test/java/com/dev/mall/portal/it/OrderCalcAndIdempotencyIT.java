@@ -63,6 +63,9 @@ class OrderCalcAndIdempotencyIT {
     private static final long ADDRESS_ID = 997801L;
     private static final long PRODUCT_ID = 36L;
     private static final long SKU_ID = 163L;
+    /** P-31：本类自铺的"已下架商品"落在这段 id，删除按段删，绝不碰种子商品 */
+    private static final long OFFSHELF_PRODUCT_ID = 997960L;
+    private static final long OFFSHELF_SKU_ID = 997961L;
     /** 每条用例一枚新购物车行（下单会把用过的购物车行删掉） */
     private final java.util.List<Long> cartIds = new java.util.ArrayList<>();
     private final java.util.List<String> idemKeys = new java.util.ArrayList<>();
@@ -126,12 +129,19 @@ class OrderCalcAndIdempotencyIT {
                 // 🔴 券的清理必须排在会员之后、且按 id 段删：种子券 27~31 与别的会员的领取记录一行都不许碰
                 "DELETE FROM sms_coupon_history WHERE member_id = " + MEMBER_ID,
                 "DELETE FROM sms_coupon_product_relation WHERE coupon_id BETWEEN 997901 AND 997999",
-                "DELETE FROM sms_coupon WHERE id BETWEEN 997901 AND 997999");
+                "DELETE FROM sms_coupon WHERE id BETWEEN 997901 AND 997999",
+                // P-31 的合成商品同样按段删（997960~997979 这段是本类的，种子商品一行不碰）
+                "DELETE FROM pms_sku_stock WHERE id BETWEEN 997960 AND 997979",
+                "DELETE FROM pms_product WHERE id BETWEEN 997960 AND 997979");
         cartIds.clear();
     }
 
     /** 新购物车行（下单后会被删，所以每一步都要新的一枚） */
     private long newCart() {
+        return newCartFor(SKU_ID);
+    }
+
+    private long newCartFor(long skuId) {
         long id = cartSeq++;
         cartIds.add(id);
         // 购物车行的商品字段一律从库里 SELECT 出来，不手抄：手抄会漏列（本类第一版就是这么红的 ——
@@ -141,7 +151,7 @@ class OrderCalcAndIdempotencyIT {
                 + " create_date, delete_status, product_category_id, product_brand, product_sn, product_attr)"
                 + " SELECT " + id + ", " + MEMBER_ID + ", p.id, s.id, 1, s.price, p.pic, p.name, p.sub_title,"
                 + " s.sku_code, 'it_p1', NOW(), 0, p.product_category_id, p.brand_name, p.product_sn, s.sp_data"
-                + " FROM pms_product p JOIN pms_sku_stock s ON s.product_id = p.id WHERE s.id = " + SKU_ID);
+                + " FROM pms_product p JOIN pms_sku_stock s ON s.product_id = p.id WHERE s.id = " + skuId);
         return id;
     }
 
@@ -415,5 +425,40 @@ class OrderCalcAndIdempotencyIT {
             // 🔴 容器是跨测试类共用的单例：不还原这一行，后面每条用例都会撞"库存不足"变成假红
             MallMysqlContainer.update("UPDATE pms_sku_stock SET stock = " + originalStock + " WHERE id=" + SKU_ID);
         }
+    }
+
+    // ===== P-31：车里有不可买的行 ⇒ 试算与下单同一句话拒，且一行都不写 =====
+    @Test
+    @DisplayName("P-31 判据：已下架商品进不了下单链路（试算与下单同口径、拒后 oms_order 零新增、正常行不受影响）")
+    void offShelfProductCannotBeOrdered() throws Exception {
+        String token = token();
+        // 自铺一枚"已下架"的商品（publish_status=0、delete_status=0）+ 一条 sku；商品行照 IT 既有最小列形状 SELECT 出来，不手抄
+        MallMysqlContainer.update(
+                "INSERT INTO pms_product (id, name, product_sn, sub_title, price, stock, promotion_type, publish_status,"
+                        + " delete_status, product_category_id, brand_id, brand_name)"
+                        + " SELECT " + OFFSHELF_PRODUCT_ID + ", 'IT-P31-offshelf', 'IT-P31-SN', 'it', price, stock, 0, 0, 0,"
+                        + " product_category_id, brand_id, brand_name FROM pms_product WHERE id = " + PRODUCT_ID,
+                "INSERT INTO pms_sku_stock (id, product_id, sku_code, price, stock, lock_stock)"
+                        + " VALUES (" + OFFSHELF_SKU_ID + ", " + OFFSHELF_PRODUCT_ID + ", 'IT-P31-SKU', 9.90, 10, 0)");
+        assertThat(queryScalar("SELECT CAST(publish_status AS CHAR) FROM pms_product WHERE id=" + OFFSHELF_PRODUCT_ID))
+                .as("前置不成立就别谈判据：这枚商品必须是下架态").isEqualTo("0");
+
+        long offCart = newCartFor(OFFSHELF_SKU_ID);
+        long goodCart = newCart();
+        int before = orderCount();
+
+        String preview = calcAmount(token, body(offCart, null, null)).getResponse().getContentAsString();
+        assertThat(preview).as("试算就该拒（批35 只是标记，本批要真挡得住）").contains("商品已下架");
+
+        String placed = generateOrder(token, body(offCart, null, null), "it-p31-offshelf").getResponse().getContentAsString();
+        assertThat(placed).contains("IT-P31-offshelf").contains("商品已下架");
+        assertThat(orderCount()).as("🔴 守卫排在任何写之前：拒了就不该留下订单").isEqualTo(before);
+        assertThat(queryScalar("SELECT CAST(COUNT(*) AS CHAR) FROM oms_order_item WHERE product_id=" + OFFSHELF_PRODUCT_ID))
+                .as("也不能留下订单项").isEqualTo("0");
+
+        // 阳性对照：同一台会员的正常行照旧下得了单 ⇒ 不是守卫过宽把链路一起关掉
+        String ok = generateOrder(token, body(goodCart, null, null), "it-p31-normal").getResponse().getContentAsString();
+        assertThat(ok).as("阳性对照红 ⇒ 是守卫过宽，不是它生效").contains("\"code\":200");
+        assertThat(orderCount()).isEqualTo(before + 1);
     }
 }
