@@ -282,11 +282,14 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
         fullReductionList.sort(new Comparator<PmsProductFullReduction>() {
             @Override
             public int compare(PmsProductFullReduction o1, PmsProductFullReduction o2) {
-                return o2.getFullPrice().subtract(o1.getFullPrice()).intValue();
+                //P-30 同族：改前是 `.subtract(...).intValue()`，两档相差不足 1 元时被截成"相等"⇒ 排序不动，
+                // 下游那个"取第一个满足的档"就会按插入顺序取到**低档**（用户少减钱）。compareTo 才是逐值比。
+                return o2.getFullPrice().compareTo(o1.getFullPrice());
             }
         });
         for(PmsProductFullReduction fullReduction:fullReductionList){
-            if(totalAmount.subtract(fullReduction.getFullPrice()).intValue()>=0){
+            //🔴 同上：`totalAmount.subtract(fullPrice).intValue() >= 0` 是向零截断 ⇒ 差不到 1 元也算满足该档
+            if(totalAmount.compareTo(fullReduction.getFullPrice())>=0){
                 return fullReduction;
             }
         }

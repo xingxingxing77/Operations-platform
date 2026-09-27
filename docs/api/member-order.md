@@ -325,8 +325,12 @@ Jackson 会把整个 bean 的 30 个字段都序列化出来，未投影的那�
     （`OmsPortalOrderServiceImpl:980` 的 `getUseCoupon` 走的正是同一个 `listCart(…,1)` ⇒ 门槛与试算同源，不会两处各判一套）；不带券那回 `code:200 totalAmount=0.5 payAmount=0.5` 是阳性对照。
     ⚪ 一句**推断**（没量到改前的试算读数，代码已改）：改前这一发不会走到"该优惠券不可用"，而会走到批33 那道负额闸 —— 要量就把变异 N1 装回去重启 portal 一次。
   - 夹具按 id 删净并回读：`oms_cart_item` member12 回到基线集合 `[142,160..166]`（含软删）、合成商品/sku `900003` 计数 0、`sms_coupon`/`sms_coupon_history` 仍 6/18 条、券 39 的领取记录 `use_status=0` 未动、`pms_sku_stock` 98/102 逐字未动。
-  - ⚠️ **同族另有一处本轮没改**：`OmsPromotionServiceImpl.getProductFullReduction:237` 的满减选档也是 `.subtract(fullPrice).intValue() >= 0`（满 199.90 减 20 那种门槛同样差不到 1 元就误判）。
-    它属"促销选档"不属券门槛，改它会动一部分商品的展示价 ⇒ 登记成待拍项，别顺手改。
+  - ✅ **同族那处也已改（批38，09-27 19:1x）**：`OmsPromotionServiceImpl.getProductFullReduction` 两处一起换成 `compareTo` ——
+    ① 选档判定 `.subtract(fullPrice).intValue() >= 0`（差不到 1 元也算满足该档）；② **排序比较器**同样带截断（两档相差不足 1 元被截成"相等"⇒ 稳定排序不动 ⇒ 下游"取第一个满足的档"按插入顺序选到**低档**，用户少减钱）。
+    🔴 **现网可达性照实说**：09-27 只读现证 `pms_product_full_reduction` 36 档 `full_price` **全是整数**、`pms_sku_stock` 96 个价与 `pms_product` 20 个价也**全是整数**
+    ⇒ 整数减整数不产生小数 ⇒ **本批改完没有任何一件商品的档位或实付发生变化**，它是**潜在修正**（后台把价格/档位填成两位小数是合法输入，一旦带小数误判面就是"档下方不足 1 元"那一整段）。
+    判据因此用**带小数的夹具**（钉代码不钉数据）：`CartFullReductionThresholdTest` 4 条 + 三发变异（H1 选档退回截断 ⇒ 1 红、H2 排序退回截断 ⇒ 1 红、H3 `>=`→`>` ⇒ 3 红）。
+    ⚪ 同文件 `getProductLadder`（打折按件数）比的是整数 `count`，**没有这个毛病**，本批未动。
 - ⚠️ 金额是未舍入的计算值（实测 `integrationAmount` 回 `2.00000` 而落库是 `2.00`）⇒ **比较金额要用数值，不要比字符串**。
 - 积分规则取自 `ums_integration_consume_setting` id=1（种子 `100/50/100/1` = 100 积分抵 1 元、单笔上限 50%、最小使用单位 100、可与券同用）。
 
