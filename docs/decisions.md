@@ -1053,3 +1053,19 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 **本条带出的真缺陷（不是口径问题，是用户可见故障）**：`mall-app-web/src/components/comment-section.vue:24-31` 把 `item.pics` 逗号切开后**直接当 `:src`** ⇒ 现库那 2 行 key 在 H5 渲染成相对路径，**从批29 乙组落库那天起就是裂的**（旧数据是全 URL 所以从没暴露）。⇒ 展示侧三仓统一按 PC 的 `utils/media.ts` 语义兜三档：key 拼 `VITE_MEDIA_BASE`、已是绝对地址原样、历史 `localhost:9000` 前缀按 legacy 规则改写；**缺 base 时不许静默出空图**。
 
 **裁决面**：本条只更正口径与登记缺陷，不改任何 API 形状（`pics` 继续存 key = 批29 乙组 Q1-c 与 P-4 终裁「库里只存对象 key」，不许为了前端省事回退成存 URL）。修复落在批53-2（H5 接线 + 展示侧 helper）与批53-3（admin 评价面板图片列）。
+## D67(客户端自报的来源位) 批55：`sourceType` 走 body 而不走请求头，且「不传 = 保持旧值」
+
+**背景**：`OmsPortalOrderServiceImpl.java:152` 写死 `setSourceType(1)`，而 admin 侧的过滤（`OmsOrderQueryParam.java:22` + `OmsOrderDao.xml:21`）
+与 admin-web 的下拉（`index.vue:100,338`）都是现成的 ⇒ 那条筛选自打有 portal 就一直筛出零行。
+
+**三条取舍**：
+1. **走 body 的可选字段，不走自定义请求头**。本站是跨源的（`localhost:5175 → 网关 :8201`）⇒ 加一个 `X-Mall-Source` 就要动网关 CORS 的
+   `Access-Control-Allow-Headers`，为一条统计位扩大放行面不值（现读 portal 只认 `X-Mall-Order-Idem` 一条自定义头）。
+2. 🔴 **不传 = 保持 1，而不是"未知归成 0"**。这条改的是"能不能分开"，不是默认值 ⇒ H5 与任何没改的调用方行为逐字不变。
+   判据②专门钉它（是兼容性的阳性对照，不是走过场）。
+3. **脏值拒，不悄悄归档**。"分不清"和"分错"是两种病，后者更难查 ⇒ 只认 0/1，别的 `Asserts.fail` 且守卫排在任何写之前（库里零新增）。
+
+**代价与边界（写下来免得日后被当成安全属性）**：值由客户端自报、服务端不判真伪 ⇒ 这是**统计口径不是安全边界**，
+不许拿它做风控或权限依据；并且它与 `generateOrderSn`（`:727` 的 `%02d`）耦合 ⇒ **PC 单编号第 9~10 位是 `00`**，
+按编号内容做判据的地方要认这条。🟡 同族第二处 `seckill/SeckillOrderWriter.java:122` 本轮没改（避开另一枚会话正在动的 `seckill/` 包），
+登记成前端仓 `plan/04` 的 **P-18b** ⇒ 秒杀的 PC 单今天仍被标成 app。
