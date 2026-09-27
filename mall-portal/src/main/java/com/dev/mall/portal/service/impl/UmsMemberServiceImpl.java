@@ -15,10 +15,12 @@ import com.dev.mall.model.UmsMemberLevelExample;
 import com.dev.mall.portal.constant.AuthCodeScene;
 import com.dev.mall.portal.dto.MemberPasswordResetConfirmParam;
 import com.dev.mall.portal.dto.MemberPasswordUpdateParam;
+import com.dev.mall.portal.dto.MemberProfileUpdateParam;
 import com.dev.mall.portal.domain.MemberLevelVo;
 import com.dev.mall.portal.service.UmsMemberCacheService;
 import com.dev.mall.portal.service.UmsMemberService;
 import com.dev.mall.portal.service.sms.SmsChannel;
+import com.dev.mall.portal.util.MemberMediaKeys;
 import com.dev.mall.portal.util.AuthCodeDigest;
 import com.dev.mall.portal.util.ResetTokenDigest;
 import com.dev.mall.portal.util.StpMemberUtil;
@@ -31,6 +33,11 @@ import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 
 import java.security.SecureRandom;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Date;
 import java.util.List;
@@ -55,6 +62,13 @@ public class UmsMemberServiceImpl implements UmsMemberService {
     private static final long AUTH_CODE_DAILY_WINDOW_SECONDS = 24 * 60 * 60L;
     /** 手机号必须是 11 位数字：这条校验同时是<b>Redis 键的输入清洗</b>（键里会拼进这个串） */
     private static final Pattern TELEPHONE = Pattern.compile("\\d{11}");
+    /** 资料编辑的列宽（09-28 批54 现读 information_schema：nickname/city 64、job 100、signature 200、icon 500） */
+    private static final int NICKNAME_MAX = 64;
+    private static final int CITY_MAX = 64;
+    private static final int JOB_MAX = 100;
+    private static final int SIGNATURE_MAX = 200;
+    private static final int ICON_MAX = 500;
+    private static final DateTimeFormatter BIRTHDAY_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
     /**
      * C-3 的<b>唯一</b>失败文案：号不存在、token 不对、token 过期、号与凭据不匹配都回这一句。
      * 🔴 每多一条区分性文案，就多一个枚举面（06 §5）。
@@ -370,6 +384,102 @@ public class UmsMemberServiceImpl implements UmsMemberService {
         // 而 18 个字段的 VO 只会与实体漂移。改的是**本次反序列化出来的副本**，不动 Redis 里那份。
         member.setPassword(null);
         return member;
+    }
+
+    @Override
+    public void updateProfile(MemberProfileUpdateParam param) {
+        if (param == null) {
+            Asserts.fail("没有要修改的资料项");
+        }
+        // 身份只从会话取：入参里没有 memberId，被改的就是当前登录者（与改密口同一套纪律）
+        UmsMember session = getCurrentMember();
+        UmsMember member = getById(session.getId());
+        if (member == null) {
+            Asserts.fail("登录会员不存在，请重新登录");
+        }
+        List<String> fields = new ArrayList<>();
+        UmsMember record = new UmsMember();
+        record.setId(member.getId());
+
+        if (param.getNickname() != null) {
+            String v = param.getNickname().trim();
+            if (v.isEmpty()) {
+                Asserts.fail("昵称不能为空");
+            }
+            assertMaxLength("昵称", v, NICKNAME_MAX);
+            record.setNickname(v);
+            fields.add("nickname");
+        }
+        if (param.getIcon() != null) {
+            String v = param.getIcon().trim();
+            // 🔴 与评价 pics、退货 proofPics 同一道闸：只收本账号上传出来的 key，外链/别人的 key/带查询串的 URL 全拒。
+            // 清空头像刻意不做（传空串被拒而不是清掉）——误清一次用户没法自己恢复，要开这一格先定产品口径。
+            if (!MemberMediaKeys.isOwnedKey(v, member.getId())) {
+                Asserts.fail("头像地址不合法：只允许引用本账号上传的图片");
+            }
+            assertMaxLength("头像地址", v, ICON_MAX);
+            record.setIcon(v);
+            fields.add("icon");
+        }
+        if (param.getGender() != null) {
+            int g = param.getGender();
+            // 值域取自 information_schema 的列注释：0->未知；1->男；2->女
+            if (g < 0 || g > 2) {
+                Asserts.fail("性别只能是 0（未知）、1（男）、2（女）");
+            }
+            record.setGender(g);
+            fields.add("gender");
+        }
+        if (param.getBirthday() != null) {
+            String v = param.getBirthday().trim();
+            LocalDate day;
+            try {
+                day = LocalDate.parse(v, BIRTHDAY_FORMAT);
+            } catch (DateTimeParseException e) {
+                Asserts.fail("生日格式不对，要 yyyy-MM-dd");
+                return;
+            }
+            if (day.isAfter(LocalDate.now())) {
+                Asserts.fail("生日不能晚于今天");
+            }
+            record.setBirthday(Date.from(day.atStartOfDay(ZoneId.systemDefault()).toInstant()));
+            fields.add("birthday");
+        }
+        if (param.getCity() != null) {
+            String v = param.getCity().trim();
+            assertMaxLength("所在城市", v, CITY_MAX);
+            record.setCity(v);
+            fields.add("city");
+        }
+        if (param.getJob() != null) {
+            String v = param.getJob().trim();
+            assertMaxLength("职业", v, JOB_MAX);
+            record.setJob(v);
+            fields.add("job");
+        }
+        if (param.getPersonalizedSignature() != null) {
+            String v = param.getPersonalizedSignature().trim();
+            assertMaxLength("个性签名", v, SIGNATURE_MAX);
+            record.setPersonalizedSignature(v);
+            fields.add("personalizedSignature");
+        }
+
+        if (fields.isEmpty()) {
+            Asserts.fail("没有要修改的资料项");
+        }
+        // 只更新传了的那几列（selective）⇒ 没传的兄弟列不动，身份与权益列更是压根没有入口
+        memberMapper.updateByPrimaryKeySelective(record);
+        // 缓存里那份 member 带 password ⇒ 必须失效，否则 /sso/info 会继续回旧值若干秒
+        memberCacheService.delMember(member.getId());
+        // 审计只记"改了哪几个字段名"，不记值（值里是个人数据；同 §8 的口径：能查"谁改了什么"，不新建表 = 不触 DDL）
+        LOGGER.info("event=member_profile_updated member_id={} fields={}", member.getId(), fields);
+    }
+
+    /** 超长必须先自己判：库里 sql_mode 带 STRICT_TRANS_TABLES ⇒ 交给 MySQL 只会抛一个用户看不懂错。 */
+    private static void assertMaxLength(String label, String value, int max) {
+        if (value.length() > max) {
+            Asserts.fail(label + "最长 " + max + " 字符，当前 " + value.length() + " 字符");
+        }
     }
 
     @Override

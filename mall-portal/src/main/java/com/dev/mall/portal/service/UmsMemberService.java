@@ -4,6 +4,7 @@ import cn.dev33.satoken.stp.SaTokenInfo;
 import com.dev.mall.model.UmsMember;
 import com.dev.mall.portal.dto.MemberPasswordResetConfirmParam;
 import com.dev.mall.portal.dto.MemberPasswordUpdateParam;
+import com.dev.mall.portal.dto.MemberProfileUpdateParam;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -64,6 +65,15 @@ public interface UmsMemberService {
      * 给回显用的当前会员信息（批30 N-8）：与 {@link #getCurrentMember()} 同形状，但**不含密码散列**。
      */
     UmsMember getCurrentMemberForDisplay();
+
+    /**
+     * 会员资料编辑（前端仓 `E:\java-agent\mall-agent-web\plan\04` 的 <b>P-20</b>，09-28 批54）。
+     *
+     * <p>🔴 只认 {@code MemberProfileUpdateParam} 那七个字段；身份与权益列（{@code username}/{@code phone}/
+     * {@code password}/{@code status}/{@code memberLevelId}/{@code integration}/{@code growth}/{@code sourceType}）
+     * <b>没有入参位置</b>，被改账号也只从会话取（入参里不许有 {@code memberId}）。
+     */
+    void updateProfile(MemberProfileUpdateParam param);
 
     /**
      * 当前会员的等级与权益（批30 N-1）。身份只从会话取，入参里没有 memberId 可自报。

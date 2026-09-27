@@ -403,3 +403,29 @@ Jackson 会把整个 bean 的 30 个字段都序列化出来，未投影的那�
 - ⚠️ 路由优先级：同一个类里挂着 `GET /{id}`，字面段 `/default` 靠 `PathPattern` 的特异度胜出。
   这条**读码推不出来**，所以判据挂在真 MVC 上：若落进 `/{id}`，`"default"` 转 `Long` 会失败并回 `code:500`，
   绝不可能带出默认地址那一行 ⇒ "200 + 那一行"本身就含了阴性对照。
+## 10. 批54：会员资料编辑口 `POST /sso/profile/update`（前端仓 `plan/04` 的 **P-20**，09-28 02:0x，零 DDL、零新增网关放行）
+
+**形状**：`@RequestBody MemberProfileUpdateParam` ⇒ 七个可编辑列，**全部可选，不传 = 不改这一列**：
+`nickname`(≤64)｜`icon`(对象 key)｜`gender`(0/1/2)｜`birthday`(严格 `yyyy-MM-dd`，不许晚于今天)｜`city`(≤64)｜`job`(≤100)｜`personalizedSignature`(≤200)。
+成功回 `CommonResult.success(getCurrentMemberForDisplay(), "资料已更新")` —— 走的是 §5.6 那份裁过 `password` 的投影，前端拿到即可刷新，不用再打一次 `/sso/info`
+（⚪ PC 端实现选的是"保存成功后再走一次 `auth.fetchMember()`"，理由是刷新只留一条路径、不在两处各写一份投影解析；两种都对，别再新增第三种）。
+🔴 **但 `birthday` 那一列的回包形状有个坑（前端仓登记为 P-33，本仓未修）**：库里是 DATE 列，实体用 `java.util.Date` 装它且没有 `@JsonFormat`
+⇒ 回的是**带时区的 datetime 串**（09-28 面板现证：库里 `1990-05-06` ⇒ 回 `"1990-05-05T15:00:00.000+00:00"`，1986~1991 中国夏令时把偏移撑成 +09），
+**入站收 `yyyy-MM-dd`、出站却不原样回那一天** ⇒ 消费方要么按本地日归一（PC 端 `dateText()` 这么挡的，只在浏览器与服务端同 tz 时成立），要么等本仓把这一列投成 `yyyy-MM-dd`。
+
+**四道闸（每条都有判据，见 `mall-portal/src/test/java/com/dev/mall/portal/it/MemberProfileUpdateIT.java` 七发）**：
+1. 🔴 **身份与权益列没有入参位置**——DTO 里压根没有 `phone`/`password`/`status`/`memberLevelId`/`integration`/`growth`/`sourceType` 的 setter，
+   多传的被 Jackson 丢掉（`FAIL_ON_UNKNOWN_PROPERTIES` 默认关）；被改的账号只从会话取（`getCurrentMember().getId()`），入参里也没有 `memberId`。
+   J2 同时断"B 那一行逐字未变"与"A 的 phone/积分/状态/等级/来源未变"，两头都堵。
+2. 🔴 **`icon` 复用评价/退货那道归属守卫**（`MemberMediaKeys.isOwnedKey`）：只收 `member/<自己的 id>/yyyyMMdd/<32hex>.<五档扩展名>`，
+   外链、别人的 key、目录回溯、带查询串的 URL 五形全拒，且文案点名规则（J4 成对跑：合法 key 必须能过）。
+   ⚠️ 与 §5.11 的入库白名单同源 ⇒ 两处要一起改记得这两个调用点（`grep MemberMediaKeys`）。
+3. **超长自己先判**：库里 `sql_mode` 带 `STRICT_TRANS_TABLES`，交给 MySQL 只会抛一个 `DataIntegrityViolation`（用户看不懂、`GlobalExceptionHandler` 刻意不接 catch-all，D39）
+   ⇒ 服务端按列宽（`information_schema` 现读）先拒并给出「昵称最长 64 字符，当前 65 字符」这种话（J5；变异 M3 撤掉断言后确实变成 Error 而不是 Failure，坐实了这句）。
+4. **写完必失效会员缓存**（`memberCacheService.delMember`）：Redis 里那份 `UmsMember` 是**带散列**的，不失效会让 `/sso/info` 与本次响应继续回旧值（变异 M4 当场被 J1 抓到）。
+
+**审计**：`LOGGER.info("event=member_profile_updated member_id={} fields={}")` —— 只记**改了哪几个字段名**，不记值（值里是个人数据）；
+🔴 不落表：`ums_risk_event` 现库不存在（09-28 批49 现证），建表 = 触 DDL 禁令（`AGENTS.md` §2），执行权在用户/DBA。
+
+⚪ **刻意没做的两格**（都归产品裁决，不是漏实现）：① 清空头像——传空串被拒而不是清掉，误清一次用户自己恢复不了；
+② 用户名/手机号变更——涉及登录凭据与找回通道的重绑定，不是"资料编辑"。

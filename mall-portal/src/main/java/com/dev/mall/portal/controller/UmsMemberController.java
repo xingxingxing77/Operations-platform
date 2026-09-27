@@ -5,6 +5,7 @@ import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.portal.dto.MemberPasswordResetConfirmParam;
 import com.dev.mall.portal.dto.MemberPasswordResetRequestParam;
 import com.dev.mall.portal.dto.MemberPasswordUpdateParam;
+import com.dev.mall.portal.dto.MemberProfileUpdateParam;
 import com.dev.mall.portal.service.UmsMemberService;
 
 import io.swagger.v3.oas.annotations.Operation;
@@ -117,5 +118,16 @@ public class UmsMemberController {
         // 旧口三处不合格：入参是客户端自报 telephone、验证码没有投递通道却被当成唯一的门、改完不踢会话。
         memberService.updatePassword(param);
         return CommonResult.success(null, "密码修改成功，请用新密码重新登录");
+    }
+
+    @Operation(summary = "编辑会员资料（已登录，只认七个字段）")
+    @RequestMapping(value = "/profile/update", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult updateProfile(@RequestBody MemberProfileUpdateParam param) {
+        // 前端仓 P-20：这条口以前不存在 ⇒ 「头像/昵称改不了」是后端欠账不是前端没做（`04` §P-20）。
+        // 挂 /sso/** 且不在网关免登录名单里 ⇒ 天然要会员登录态，身份只从会话取。
+        memberService.updateProfile(param);
+        // 回读走带 N-8 裁字段的那份投影：改完立刻能在前端刷新，且 password 键不会回来了
+        return CommonResult.success(memberService.getCurrentMemberForDisplay(), "资料已更新");
     }
 }
