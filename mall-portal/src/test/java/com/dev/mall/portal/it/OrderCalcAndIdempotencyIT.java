@@ -461,4 +461,55 @@ class OrderCalcAndIdempotencyIT {
         assertThat(ok).as("阳性对照红 ⇒ 是守卫过宽，不是它生效").contains("\"code\":200");
         assertThat(orderCount()).isEqualTo(before + 1);
     }
+
+    // ===== 批55 P-18：订单来源不再写死 1（PC 单与 H5 单在库里终于分得开，后台那个「来源」下拉也不再永远筛空）=====
+
+    /** 只多一个可选键的下单体（其余字段与 body() 逐字相同 ⇒ 三条判据之间唯一的自变量就是 sourceType） */
+    private String bodyWithSource(long cartId, Integer sourceType) {
+        return "{\"cartIds\":[" + cartId + "],\"memberReceiveAddressId\":" + ADDRESS_ID
+                + ",\"payType\":0"
+                + (sourceType == null ? "" : ",\"sourceType\":" + sourceType) + "}";
+    }
+
+    @Test
+    @DisplayName("P-18 判据①：声明 sourceType=0 ⇒ 库里那一列是 0，且 orderSn 第 9~10 位（平台位）跟着成 00")
+    void pcOrderStoresSourceTypeZeroAndSnPlatformDigitFollows() throws Exception {
+        String token = token();
+        long cart = newCart();
+        MvcResult placed = generateOrder(token, bodyWithSource(cart, 0), "it-p18-pc-0001");
+        assertThat(codeOf(placed)).as("下单失败，响应=%s", placed.getResponse().getContentAsString()).isEqualTo("200");
+        long id = orderIdOf(placed);
+        assertThat(queryScalar("SELECT source_type FROM oms_order WHERE id=" + id))
+                .as("🔴 库里仍是 1 = 这一列还是写死的，改前正是如此").isEqualTo("0");
+        String sn = jsonField(placed, "orderSn");
+        assertThat(sn).as("回执里没有 orderSn").isNotNull();
+        assertThat(sn).as("编号形状：8 位日期 + 2 位来源 + 2 位支付 + ≥6 位自增").hasSizeGreaterThanOrEqualTo(18);
+        assertThat(sn.substring(8, 10)).as("平台位取自 source_type（generateOrderSn 的那两个 %02d）").isEqualTo("00");
+    }
+
+    @Test
+    @DisplayName("P-18 判据②：不传 sourceType ⇒ 仍是 1（H5 与没改的调用方逐字不变），平台位 01")
+    void absentSourceTypeKeepsLegacyAppValue() throws Exception {
+        String token = token();
+        long cart = newCart();
+        MvcResult placed = generateOrder(token, bodyWithSource(cart, null), "it-p18-legacy-001");
+        assertThat(codeOf(placed)).as("不传必须照样下得了单，响应=%s", placed.getResponse().getContentAsString()).isEqualTo("200");
+        long id = orderIdOf(placed);
+        assertThat(queryScalar("SELECT source_type FROM oms_order WHERE id=" + id))
+                .as("🔴 这条是兼容性的阳性对照：默认值一动，H5 的单就换档了").isEqualTo("1");
+        assertThat(jsonField(placed, "orderSn").substring(8, 10)).isEqualTo("01");
+    }
+
+    @Test
+    @DisplayName("P-18 判据③：sourceType 传 7 ⇒ 拒并给可读文案，且 oms_order 零新增（不悄悄归成某一档）")
+    void unknownSourceTypeIsRejectedRatherThanCoerced() throws Exception {
+        String token = token();
+        long cart = newCart();
+        int before = orderCount();
+        MvcResult r = generateOrder(token, bodyWithSource(cart, 7), "it-p18-bad-0001");
+        assertThat(codeOf(r)).as("脏值要拒，响应=%s", r.getResponse().getContentAsString()).isNotEqualTo("200");
+        assertThat(r.getResponse().getContentAsString())
+                .as("文案要能看出是来源这一项错了").contains("订单来源只能是 0（PC）或 1（app）");
+        assertThat(orderCount()).as("🔴 拒了就不该留下订单（守卫排在任何写之前）").isEqualTo(before);
+    }
 }

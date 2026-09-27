@@ -46,6 +46,24 @@
 
 ⚠️ **第二层（memberId 过滤）没有对外入口，只有代码证据** —— 它是给「绕过 HTTP 直调 Service」兜底的，等 Q5-B6 用单测固化。
 
+### 1.3 订单来源位 `sourceType`（批55 P-18，09-28 03:2x，零 DDL）
+
+`POST /order/generateOrder` 的 `OrderParam` 多一个**可选** `sourceType`（语义沿用列注释：`0->PC订单 / 1->app订单`）。改前三处事实：
+`OmsPortalOrderServiceImpl.java:152` 写死 `setSourceType(1)` ⇒ ① PC 单与 H5 单在库里长得一样；② 后台那条过滤（`OmsOrderQueryParam.java:22` + `OmsOrderDao.xml:21`）
+与 admin-web 的「来源」下拉（`views/oms/order/index.vue:100,338`）**自打有 portal 就一直筛不出 PC 单** —— 不是筛错，是那列压根没有 0。
+
+四条口径：
+1. 🔴 **不传 = 仍然是 1**。这条改的是"能不能分开"，不是"默认值"⇒ H5 与任何没改的调用方行为逐字不变（判据②专门钉这个，它是兼容性的阳性对照）。
+2. **只认 0/1**，别的值 `Asserts.fail("订单来源只能是 0（PC）或 1（app）")` ⇒ `HTTP 200 + code:500`，且守卫排在任何写之前（库里零新增，判据③）。
+   ⚪ 为什么不"未知就归成 0"：悄悄改写等于把"分不清"变成"分错"，后者更难查。
+3. ⚠️ **它是统计口径，不是安全边界**：值由客户端自报，服务端不做真伪判断（要判来源得靠 UA/凭据那一层，本仓没有）。拿它做风控或权限依据是误用。
+4. 🔴 **与 orderSn 有耦合**：`generateOrderSn`（`:727`）的第 9~10 位就是这一列（`%02d`）⇒ **PC 单编号平台位是 `00`**、不传仍是 `01`。
+   现证全仓 IT 里 `orderSn` 只有"反查订单 id"与"列表要含这一字段"两类用法，没有按编号内容做判据的 ⇒ 平台位变化不撞既有判据（`OrderCalcAndIdempotencyIT` 11 条全绿）。
+
+判据：`OrderCalcAndIdempotencyIT` P-18①②③（8→11 条 / 60.04 s / F=E=skip=0）+ 三把变异 K1（默认档翻成 0）/ K2（撤掉脏值那一支）/ K3（退回写死 1）。
+🟡 **同族第二处没改**：`seckill/SeckillOrderWriter.java:122` 仍写死 1 ⇒ **秒杀的 PC 单还是被标成 app**（登记为前端仓 `plan/04` 的 **P-18b**，
+本轮刻意避开另一枚会话正在改的 `seckill/` 包）。
+
 ## 2. 购物车（`/cart`）
 
 | 接口 | 归属校验 | 备注 |

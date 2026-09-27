@@ -148,8 +148,9 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         }
         //支付方式：0->未支付；1->支付宝；2->微信
         order.setPayType(orderParam.getPayType());
-        //订单来源：0->PC订单；1->app订单
-        order.setSourceType(1);
+        //订单来源：0->PC订单；1->app订单 —— 🔴 批55 P-18：这一行以前写死 1 ⇒ PC 单与 H5 单在库里不可区分，
+        //而后台那个「来源」下拉（OmsOrderQueryParam.sourceType + OmsOrderDao.xml 的过滤）自打有 portal 就一直筛不出 PC 单。
+        order.setSourceType(normalizeSourceType(orderParam.getSourceType()));
         //订单状态：0->待付款；1->待发货；2->已发货；3->已完成；4->已关闭；5->无效订单
         order.setStatus(0);
         //订单类型：0->正常订单；1->秒杀订单
@@ -713,6 +714,21 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             OmsOrder order = orderList.get(0);
             paySuccess(order.getId(),payType);
         }
+    }
+
+    /**
+     * 批55 P-18：订单来源的归一。<b>不传（null）保持历史值 1</b> ⇒ H5 与任何没改的调用方行为逐字不变，这条改动只加信息；
+     * 🔴 传了别的值就拒，不悄悄归成某一档 —— "分不清"和"分错"是两种病，后者更难查。
+     * 与 {@link #generateOrderSn} 有耦合：orderSn 的第 9~10 位就是这一列（{@code %02d}），所以 PC 单的编号平台位是 00。
+     */
+    private static Integer normalizeSourceType(Integer raw) {
+        if (raw == null) {
+            return 1;
+        }
+        if (raw != 0 && raw != 1) {
+            Asserts.fail("订单来源只能是 0（PC）或 1（app）");
+        }
+        return raw;
     }
 
     /**

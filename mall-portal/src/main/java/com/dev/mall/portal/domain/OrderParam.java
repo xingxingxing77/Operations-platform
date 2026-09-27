@@ -29,4 +29,13 @@ public class OrderParam {
      */
     @Schema(title = "给商家留言（可空，最长 500 字）")
     private String note;
+    /**
+     * 批55 P-18：订单来源。列与语义都是现成的（{@code oms_order.source_type}，{@code 0->PC / 1->app}），
+     * 后台也早就有按来源筛单的下拉（{@code mall-admin/.../OmsOrderQueryParam.java:22} + {@code OmsOrderDao.xml:21}、
+     * {@code mall-admin-web/.../oms/order/index.vue:100}）——但 portal 一直写死 1，那个下拉选「PC订单」永远空。
+     * 🔴 <b>不传 = 保持 1</b>：H5 与任何没改的调用方行为逐字不变（这条改动只加信息，不改既有语义）；
+     * 传了只认 0/1，别的值直接拒而不是悄悄归成某一档（数据分不清就回到改前的病）。
+     */
+    @Schema(title = "订单来源（可空：不传=app；只认 0=PC / 1=app）")
+    private Integer sourceType;
 }
