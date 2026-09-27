@@ -47,6 +47,8 @@
             p.id,
             p.`name`,
             p.promotion_type,
+            p.publish_status,
+            p.delete_status,
             p.gift_growth,
             p.gift_point,
             sku.id sku_id,

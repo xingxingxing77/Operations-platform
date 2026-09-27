@@ -5,6 +5,7 @@ import com.dev.mall.model.PmsProductFullReduction;
 import com.dev.mall.model.PmsProductLadder;
 import com.dev.mall.model.PmsSkuStock;
 import com.dev.mall.portal.dao.PortalProductDao;
+import com.dev.mall.portal.domain.CartItemAvailability;
 import com.dev.mall.portal.domain.CartPromotionItem;
 import com.dev.mall.portal.domain.PromotionProduct;
 import com.dev.mall.portal.service.OmsPromotionService;
@@ -36,8 +37,11 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
         for (Map.Entry<Long, List<OmsCartItem>> entry : productCartMap.entrySet()) {
             Long productId = entry.getKey();
             PromotionProduct promotionProduct = getPromotionProductById(productId, promotionProductList);
+            int from = cartPromotionItemList.size();
             List<OmsCartItem> itemList = splitOffUnusable(entry.getValue(), promotionProduct, cartPromotionItemList);
             if (itemList.isEmpty()) {
+                // 整组都被摘出去时也要打标：这条 continue 曾经把降级行的 availability 全留在 null（P-22-b 单测抓到的）
+                stampAvailability(cartPromotionItemList, from, promotionProduct);
                 continue;
             }
             Integer promotionType = promotionProduct.getPromotionType();
@@ -109,6 +113,8 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
                 //无优惠
                 handleNoReduce(cartPromotionItemList, itemList,promotionProduct);
             }
+            //P-22-b：这一组产出的行统一打「能不能买」，只贴标签，不改上面任何金额
+            stampAvailability(cartPromotionItemList, from, promotionProduct);
         }
         return cartPromotionItemList;
     }
@@ -131,8 +137,7 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
         }
         // 只有按 SKU 定价算优惠的那三类（单品促销/打折/满减）会去取 SKU 价格；promotionType 为 0 走「无优惠」那条，
         // 它本来就容得下没有规格的行（handleNoReduce 判了 skuStock 为空），不必给人家扣一顶「失效」的帽子。
-        Integer promotionType = promotionProduct.getPromotionType();
-        if (promotionType == null || (promotionType != 1 && promotionType != 3 && promotionType != 4)) {
+        if (!pricedBySku(promotionProduct)) {
             return itemList;
         }
         List<OmsCartItem> usable = new ArrayList<>();
@@ -160,6 +165,53 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
             cartPromotionItem.setReduceAmount(new BigDecimal(0));
             cartPromotionItemList.add(cartPromotionItem);
         }
+    }
+
+    /**
+     * 给本组这一轮新产出的行打状态。🔴 两处出口都要过（整组被摘出去时那条 {@code continue} 也要），
+     * 漏一处就是「降级行带着 null 状态回到前端」——前端只能当它正常行，比不分区还糟。
+     */
+    private void stampAvailability(List<CartPromotionItem> cartPromotionItemList, int from, PromotionProduct promotionProduct) {
+        for (int i = from; i < cartPromotionItemList.size(); i++) {
+            CartPromotionItem row = cartPromotionItemList.get(i);
+            row.setAvailability(availabilityOf(row, promotionProduct));
+        }
+    }
+
+    /**
+     * P-22-b：这一行到底能不能买。只贴标签，上面那套金额算法一行都不改（改了就会撞回批31 钉的「降级行仍按快照计价」）。
+     *
+     * <p>🔴 判不出来的一律回 {@link CartItemAvailability#AVAILABLE}：{@code publish_status}/{@code delete_status}/{@code realStock}
+     * 读不到是「没有这个证据」，不是「它坏了」—— 凭 null 判失效会把一整車好行赶进失效区。
+     */
+    private CartItemAvailability availabilityOf(CartPromotionItem row, PromotionProduct promotionProduct) {
+        if (promotionProduct == null) {
+            return CartItemAvailability.PRODUCT_GONE;
+        }
+        if (Integer.valueOf(1).equals(promotionProduct.getDeleteStatus())) {
+            return CartItemAvailability.PRODUCT_GONE;
+        }
+        if (Integer.valueOf(0).equals(promotionProduct.getPublishStatus())) {
+            return CartItemAvailability.PRODUCT_OFF_SHELF;
+        }
+        if (pricedBySku(promotionProduct) && getOriginalPrice(promotionProduct, row.getProductSkuId()) == null) {
+            return CartItemAvailability.SKU_GONE;
+        }
+        Integer realStock = row.getRealStock();
+        Integer quantity = row.getQuantity();
+        if (realStock != null && quantity != null && realStock < quantity) {
+            return CartItemAvailability.STOCK_SHORT;
+        }
+        return CartItemAvailability.AVAILABLE;
+    }
+
+    /**
+     * 「按 SKU 定价算优惠」= 单品促销(1)/打折(3)/满减(4)。
+     * 🔴 批31 的降级判定与 P-22-b 的状态判定必须共用这一个口径，否则会出现「金额按可用算、标签说规格已失效」这种自己打自己的车。
+     */
+    private boolean pricedBySku(PromotionProduct promotionProduct) {
+        Integer promotionType = promotionProduct.getPromotionType();
+        return promotionType != null && (promotionType == 1 || promotionType == 3 || promotionType == 4);
     }
 
     /**

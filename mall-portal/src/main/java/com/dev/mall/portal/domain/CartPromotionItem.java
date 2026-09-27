@@ -18,6 +18,17 @@ public class CartPromotionItem extends OmsCartItem{
     private Integer integration;
     //购买商品赠送成长值
     private Integer growth;
+    //P-22-b：这一行能不能买（前端按它分区，promotionMessage 只管促销文案，两者不是一回事）
+    private CartItemAvailability availability;
+
+    public CartItemAvailability getAvailability() {
+        return availability;
+    }
+
+    public void setAvailability(CartItemAvailability availability) {
+        this.availability = availability;
+    }
+
     public String getPromotionMessage() {
         return promotionMessage;
     }

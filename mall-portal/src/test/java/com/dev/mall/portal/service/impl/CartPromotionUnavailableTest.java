@@ -3,6 +3,7 @@ package com.dev.mall.portal.service.impl;
 import com.dev.mall.model.OmsCartItem;
 import com.dev.mall.model.PmsSkuStock;
 import com.dev.mall.portal.dao.PortalProductDao;
+import com.dev.mall.portal.domain.CartItemAvailability;
 import com.dev.mall.portal.domain.CartPromotionItem;
 import com.dev.mall.portal.domain.PromotionProduct;
 import org.junit.jupiter.api.DisplayName;
@@ -25,6 +26,11 @@ import static org.mockito.Mockito.when;
  * {@code GET /cart/list/promotion} 直接 500 —— 根因是 {@code OmsPromotionServiceImpl} 里
  * {@code getPromotionProductById} 查不到就回 null，紧接着 {@code promotionProduct.getPromotionType()} 解引用它。
  * 同族的还有「商品在、SKU 被删了」和「这行压根没带规格」两处。
+ *
+ * <p>P-22-b 在这一堆之上加的是「为什么不行」那一枚枚举（{@code availability}）：判据①~⑦ 钉三态各归各位、
+ * 优先级、边界（刚好买得起）、以及「读不到状态列不许判失效」；🔴 判据⑥ 同时是批31 那条老约束的保险丝
+ * —— 打标这件事一旦漏了某条出口（本轮现证：整组被摘出去时那条 {@code continue} 就漏过，降级行带着 null 回前端），
+ * 这一条当场红。
  *
  * <p>零容器：促销计算只依赖 {@link PortalProductDao} 那一条查询，把它 stub 掉就能钉纯逻辑；
  * 真库往返在 IT 档另跑。
@@ -138,5 +144,116 @@ class CartPromotionUnavailableTest {
 
         assertThat(messagesOf(result)).containsExactly("无优惠");
         assertThat(result.get(0).getReduceAmount()).isEqualByComparingTo("0");
+        assertThat(result.get(0).getAvailability()).as("批31 那句「别给人家扣失效帽子」现在有了机器可查的落点").isEqualTo(CartItemAvailability.AVAILABLE);
+    }
+
+    /* ────────────────────────────── P-22-b：三态分区要有的那一枚枚举列 ────────────────────────────── */
+
+    private PromotionProduct product(long id, int promotionType, Integer publishStatus, Integer deleteStatus, PmsSkuStock... skus) {
+        PromotionProduct product = product(id, promotionType, skus);
+        product.setPublishStatus(publishStatus);
+        product.setDeleteStatus(deleteStatus);
+        return product;
+    }
+
+    private List<CartItemAvailability> statesOf(List<CartPromotionItem> items) {
+        List<CartItemAvailability> states = new ArrayList<>();
+        for (CartPromotionItem item : items) {
+            states.add(item.getAvailability());
+        }
+        return states;
+    }
+
+    @Test
+    @DisplayName("P-22-b 判据①：三态各归各位，且好行仍是 AVAILABLE（分区靠这枚枚举，不靠 promotionMessage 猜）")
+    void threeKindsOfUnusableRowGetTheirOwnState() {
+        OmsCartItem tooMany = item(5L, 30L, 31L, "100.00");
+        tooMany.setQuantity(999); // 真实库存只有 10−4=6 ⇒ 库存不足
+
+        List<CartPromotionItem> result = calc(List.of(
+                item(1L, 30L, 31L, "100.00"),      // 好行
+                item(2L, 999999L, 888888L, "199.00"), // 商品查不到
+                tooMany),
+                List.of(
+                        product(30L, 1, 1, 0, sku(31L, "100.00", "80.00")),
+                        product(50L, 0, 0, 0, sku(51L, "60.00", "60.00")),  // 已下架
+                        product(60L, 1, 1, 1, sku(61L, "70.00", "70.00")))); // 后台已删除
+
+        assertThat(statesOf(result)).containsExactlyInAnyOrder(
+                CartItemAvailability.AVAILABLE, CartItemAvailability.PRODUCT_GONE, CartItemAvailability.STOCK_SHORT);
+        assertThat(rowOf(result, 1L).getAvailability()).isEqualTo(CartItemAvailability.AVAILABLE);
+        assertThat(rowOf(result, 1L).getReduceAmount()).as("好行照算单品促销：原价 100 − 促销价 80").isEqualByComparingTo("20.00");
+        assertThat(rowOf(result, 2L).getAvailability()).isEqualTo(CartItemAvailability.PRODUCT_GONE);
+    }
+
+    @Test
+    @DisplayName("P-22-b 判据②：已下架的行落到 OFF_SHELF，且批31 的金额一字不改（标签只是标签）")
+    void offShelfRowIsLabelledWithoutTouchingItsMoney() {
+        List<CartPromotionItem> result = calc(List.of(item(1L, 30L, 31L, "100.00")),
+                List.of(product(30L, 1, 0, 0, sku(31L, "100.00", "80.00"))));
+
+        CartPromotionItem row = rowOf(result, 1L);
+        assertThat(row.getAvailability()).isEqualTo(CartItemAvailability.PRODUCT_OFF_SHELF);
+        assertThat(row.getPromotionMessage()).as("促销文案照旧 —— 分区看 availability，不看它").isEqualTo("单品促销");
+        assertThat(row.getReduceAmount()).isEqualByComparingTo("20.00");
+        assertThat(row.getRealStock()).isEqualTo(6);
+    }
+
+    @Test
+    @DisplayName("P-22-b 判据③：后台删除（delete_status=1）算「商品不可用」，且优先级高于下架")
+    void softDeletedProductIsGoneNotMerelyOffShelf() {
+        List<CartPromotionItem> result = calc(List.of(item(1L, 30L, 31L, "100.00"), item(2L, 30L, 32L, "100.00")),
+                List.of(product(30L, 1, 0, 1, sku(31L, "100.00", "80.00"), sku(32L, "100.00", "80.00"))));
+
+        assertThat(statesOf(result)).containsExactly(CartItemAvailability.PRODUCT_GONE, CartItemAvailability.PRODUCT_GONE);
+    }
+
+    @Test
+    @DisplayName("P-22-b 判据④：规格被删的那一行判 SKU_GONE，同组另一行仍是 AVAILABLE")
+    void missingSkuIsLabelledPerRowNotPerGroup() {
+        List<CartPromotionItem> result = calc(List.of(item(1L, 30L, 31L, "100.00"), item(2L, 30L, 99L, "100.00")),
+                List.of(product(30L, 1, 1, 0, sku(31L, "100.00", "80.00"))));
+
+        assertThat(rowOf(result, 2L).getAvailability()).isEqualTo(CartItemAvailability.SKU_GONE);
+        assertThat(rowOf(result, 1L).getAvailability()).isEqualTo(CartItemAvailability.AVAILABLE);
+        assertThat(rowOf(result, 2L).getPromotionMessage()).as("批31 的降级文案与这枚标签必须指同一件事").isEqualTo("规格已失效");
+    }
+
+    @Test
+    @DisplayName("P-22-b 判据⑤：状态列读不到（null）时宁可回 AVAILABLE —— null 不是证据，是「没证据」")
+    void unknownStatusColumnsMustNotBeReadAsUnusable() {
+        List<CartPromotionItem> result = calc(List.of(item(1L, 30L, 31L, "100.00")),
+                List.of(product(30L, 1, (Integer) null, (Integer) null, sku(31L, "100.00", "80.00"))));
+
+        assertThat(rowOf(result, 1L).getAvailability()).isEqualTo(CartItemAvailability.AVAILABLE);
+    }
+
+    @Test
+    @DisplayName("P-22-b 判据⑥：降级行不许凭空消失（批31 那条老约束在有新标签之后仍然成立）")
+    void labelledRowsAreStillAllInTheList() {
+        List<CartPromotionItem> result = calc(List.of(
+                item(1L, 999999L, 888888L, "199.00"),
+                item(2L, 30L, 99L, "100.00"),
+                item(3L, 30L, 31L, "100.00")),
+                List.of(product(30L, 1, 1, 0, sku(31L, "100.00", "80.00"))));
+
+        assertThat(result).as("三行进三行出：静默丢掉会把「500」换成「购物车数量和结算数量对不上」").hasSize(3);
+        assertThat(statesOf(result)).containsExactlyInAnyOrder(
+                CartItemAvailability.PRODUCT_GONE, CartItemAvailability.SKU_GONE, CartItemAvailability.AVAILABLE);
+    }
+
+    @Test
+    @DisplayName("P-22-b 判据⑦：刚好买得起（quantity == 真实库存）不算库存不足 —— 边界那侧要有行才测得出比较符写反")
+    void exactlyEnoughStockIsNotShort() {
+        OmsCartItem exact = item(1L, 30L, 31L, "100.00");
+        exact.setQuantity(6); // 夹具：stock 10 − lock 4 = 6
+
+        List<CartPromotionItem> result = calc(List.of(exact),
+                List.of(product(30L, 1, 1, 0, sku(31L, "100.00", "80.00"))));
+
+        assertThat(rowOf(result, 1L).getRealStock()).isEqualTo(6);
+        assertThat(rowOf(result, 1L).getAvailability())
+                .as("把判据写成 realStock <= quantity 会把这行赶进失效区（变异已现证它真的会红）")
+                .isEqualTo(CartItemAvailability.AVAILABLE);
     }
 }
