@@ -1,0 +1,14 @@
+# mall-ai 依赖（批66 建的最小面）
+# 版本下限按 §6.6.2 的探针清单 pin 在读数上：langgraph 1.2.x / checkpoint-sqlite 3.1.1 / langchain-openai 1.5.x
+# 本批只用到下面这些；Langfuse 按 D68 排在批69，这里刻意不装。
+fastapi>=0.141,<0.142
+uvicorn[standard]>=0.54,<0.55
+httpx>=0.28,<0.29
+PyJWT>=2.15,<2.16
+openai>=3.19,<3.20
+langgraph>=1.2,<1.3
+langgraph-checkpoint-sqlite>=3.1,<3.2
+langchain-openai>=1.5,<1.6
+PyYAML>=6.0,<7
+pytest>=9.1,<9.2
+pytest-asyncio>=1.4,<1.5

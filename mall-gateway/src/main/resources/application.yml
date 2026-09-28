@@ -47,6 +47,20 @@ spring:
                 - Path=/mall-demo/**
               filters:
                 - StripPrefix=1
+            # 批66-3：AI 侧车（Python，端口 8000）。🔴 必须是**静态** uri —— nacos-sdk-python 只读配置、
+            # 不注册服务（D43 裁决 3），所以 lb://mall-ai 永远解析不到实例，写上去就是 503。
+            # metadata.response-timeout 是 B-F5 要求「显式配置并实测长连接不被掐」的那一格：
+            # 不给这一行就吃全局默认（全局没配 = 不设上限），给了它才有一个可证伪的数可以摘掉重跑。
+            # 值按「一轮真流式对话」的最坏时长给（60 s），只挂在这条路由上，不影响其余五条。
+            - id: mall-ai
+              uri: http://127.0.0.1:8000
+              predicates:
+                - Path=/mall-ai/**
+              filters:
+                - StripPrefix=1
+              metadata:
+                response-timeout: 60000
+                connect-timeout: 5000
   data:
     redis:
       database: 0

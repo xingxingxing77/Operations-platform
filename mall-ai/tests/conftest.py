@@ -1,0 +1,120 @@
+"""pytest 夹具：不连 Nacos、不连 mall-portal、不打真模型，也能把这几格的判据点着。
+
+三个接缝都在启动期注入：
+- `load_settings` → 假 Settings（判据⑥⑦里「三键缺一就起不来」有一条**真 Nacos** 的读数，走 E2E，不在本文件）
+- `app.state.http` → `httpx.MockTransport` 扮 mall-portal 的 `/internal/ai/ticket/verify`
+- `LlmStream.stream_text` → 脚本化的 token 序列
+
+刻意走真实的 `ticket.verify_ticket()` 与真实的 `main.chat_stream()`，只把最外层 IO 换掉：
+直接调函数就测不到「状态码 / 响应头 / 帧序」这三件本批判据真正要的东西。
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+
+import httpx
+import pytest
+
+from app import main as app_main
+from app.config import Settings
+
+INTERNAL_TOKEN = "pytest-internal-token"
+LLM_KEY = "pytest-llm-key-0123456789"
+GOOD_TICKET = "pytest-ticket"
+SESSION_ID = "pytest-session"
+
+
+def make_settings() -> Settings:
+    return Settings(
+        llm_base_url="http://llm.invalid/v1",
+        llm_model="pytest-model",
+        llm_api_key=LLM_KEY,
+        internal_token=INTERNAL_TOKEN,
+        portal_base_url="http://portal.invalid",
+    )
+
+
+def portal_transport(*, valid: bool = True, expired: bool = False, member_id: int = 997_611,
+                     session_id: str = SESSION_ID, unreachable: bool = False) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if unreachable:
+            raise httpx.ConnectError("portal down", request=request)
+        assert request.url.path == "/internal/ai/ticket/verify"
+        assert request.headers.get("x-mall-internal-token") == INTERNAL_TOKEN
+        ticket = json.loads(request.content).get("ticket")
+        if not valid or not ticket:
+            return httpx.Response(200, json={"code": 200, "data": {"valid": False, "expired": expired,
+                                                                   "memberId": None, "sessionId": None,
+                                                                   "scope": None, "expiresIn": 0}})
+        return httpx.Response(200, json={"code": 200, "data": {"valid": True, "expired": False,
+                                                               "memberId": member_id, "sessionId": session_id,
+                                                               "scope": ["chat"], "expiresIn": 299}})
+
+    return httpx.MockTransport(handler)
+
+
+def install_llm(monkeypatch, pieces: tuple[str, ...] = ("你", "好", "，我是 AI 助手"),
+                fail_at_start: bool = False) -> None:
+    """把 `stream_text` 换成脚本化输出；`fail_at_start=True` 用来量「首 token 就失败」那一档降级。"""
+
+    async def fake_stream(self, messages) -> AsyncIterator[str]:
+        if fail_at_start:
+            raise RuntimeError("simulated upstream failure")
+        for piece in pieces:
+            yield piece
+
+    monkeypatch.setattr(app_main.LlmStream, "stream_text", fake_stream)
+
+
+@pytest.fixture
+def build_app(monkeypatch):
+    def _build(*, valid: bool = True, expired: bool = False, unreachable: bool = False,
+               pieces: tuple[str, ...] = ("你", "好", "，我是 AI 助手"), fail_at_start: bool = False):
+        monkeypatch.setattr(app_main, "load_settings", lambda: make_settings())
+        install_llm(monkeypatch, pieces=pieces, fail_at_start=fail_at_start)
+        settings = make_settings()
+        app_main.app.state.settings = settings
+        app_main.app.state.llm = app_main.LlmStream(settings)
+        app_main.app.state.http = httpx.AsyncClient(
+            transport=portal_transport(valid=valid, expired=expired, unreachable=unreachable))
+        return app_main.app
+
+    return _build
+
+
+async def open_stream(app: object, *, ticket: str | None = GOOD_TICKET,
+                      content: str = "推荐一副 500 元以内的耳机",
+                      session_id: str | None = SESSION_ID) -> tuple[int, dict, str]:
+    """真走 ASGI 一次，返回 (status, headers, 全文)。全文是原始 SSE 文本，不做任何预处理。"""
+    headers = {"content-type": "application/json"}
+    if ticket:
+        headers["X-AI-Ticket"] = ticket
+    payload: dict[str, object] = {"content": content}
+    if session_id is not None:
+        payload["sessionId"] = session_id
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ai.invalid") as c:
+        async with c.stream("POST", "/chat/stream", headers=headers, json=payload) as resp:
+            body = ""
+            async for chunk in resp.aiter_bytes():
+                body += chunk.decode("utf-8", errors="replace")
+            return resp.status_code, dict(resp.headers), body
+
+
+def parse_frames(raw: str) -> list[tuple[str, dict]]:
+    """按前端 `ai-sse.ts` 的口径切帧：帧之间空行分隔，帧内 `event:` + `data:` 两行。"""
+    out: list[tuple[str, dict]] = []
+    for block in raw.split("\n\n"):
+        block = block.strip("\n")
+        if not block:
+            continue
+        name = data = None
+        for line in block.split("\n"):
+            if line.startswith("event:"):
+                name = line[len("event:"):].strip()
+            elif line.startswith("data:"):
+                data = line[len("data:"):].strip()
+        if name and data:
+            out.append((name, json.loads(data)))
+    return out

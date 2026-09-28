@@ -16,3 +16,7 @@ plan/.automation.lock
 plan-archive/
 # 本地临时文件（运行中服务的 stdout/stderr、探针脚本），不入库
 .qoder-tmp/
+# mall-ai（D68 第 1 条裁定的配套三件）：虚拟环境、会话快照、字节码
+mall-ai/.venv/
+mall-ai/**/__pycache__/
+mall-ai/**/checkpoints*.sqlite

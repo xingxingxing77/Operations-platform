@@ -1,0 +1,199 @@
+"""mall-ai 侧车进程（批66-1 骨架）。
+
+一个进程、一个对话入口（D43 裁决 1/4：路由知识不许复制进 Java 或浏览器）。本批只交
+「能收流」那一半：SSE 四类帧编码 + 票校验 + 真流式 + 断连侧实测；State/checkpoint/
+redact/prompt boundary 在批70。
+
+启动顺序是刻意的 fail-loud：先读 Nacos，读不到就抛，服务不起 ⇒ 判据⑥⑦量的正是这一段。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from contextlib import asynccontextmanager
+from uuid import uuid4
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.config import load_settings
+from app.frames import ask, card, delta, done
+from app.llm import LlmStream
+from app.ticket import Grant, PortalUnreachable, TicketRejected, verify_ticket
+
+LOGGER = logging.getLogger("mall-ai")
+
+# 🔴 显式配 handler：Python 的 lastResort handler 只把 WARNING+ 打到 stderr，
+# 而 D68 第 3 条要的是「自生成 traceId 同写日志」——那行是 INFO（帧数/首字延迟/断连位）。
+# 本批第一枪就栽过：ai.log 里只有「票被拒」「首 token 失败」两条 WARNING，三条 INFO 全丢，
+# 判据③ 拿不到读数。pytest 的 caplog 会自带 handler，所以单测挡住了这个错。
+logging.basicConfig(level=logging.INFO,
+                    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+                    datefmt="%H:%M:%S")
+
+SYSTEM_PROMPT = "你是 mall 商城的 AI 助手。只用中文简短回答；没有依据时直说不知道，不要编造商品与价格。"
+
+# 前端 textarea 的 maxlength 就是 500（详细设计 §2.5），服务端取同一个上限而不是更松，
+# 否则「前端拦得住」会变成唯一的守卫
+MAX_CONTENT_CHARS = 500
+
+TICKET_EXPIRED_CODE = 40101  # B-F2：真 HTTP 401 + 这个码 = 票过期 ⇒ 前端只重换票，不登出
+PORTAL_UNREACHABLE_CODE = 50300  # 刻意不复用 401：让前端把「部署断了」误读成「票过期」会引发无限重换
+
+
+class ChatBody(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    session_id: str | None = Field(default=None, alias="sessionId")
+    content: str = Field(alias="content", min_length=1, max_length=MAX_CONTENT_CHARS)
+    resume: str | None = None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = load_settings()
+    app.state.settings = settings
+    app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=3.0))
+    app.state.llm = LlmStream(settings)
+    LOGGER.info("mall-ai 就绪 %s", settings.fingerprint())
+    try:
+        yield
+    finally:
+        await app.state.http.aclose()
+
+
+app = FastAPI(title="mall-ai", lifespan=lifespan)
+
+
+def _request_id(request: Request) -> str:
+    return request.headers.get("X-Request-Id") or uuid4().hex
+
+
+@app.get("/health")
+def health(request: Request) -> JSONResponse:
+    return JSONResponse({
+        "code": 200,
+        "message": "success",
+        "data": {**request.app.state.settings.fingerprint(), "requestId": _request_id(request)},
+    })
+
+
+def _reject_ticket(reason: str, trace_id: str) -> JSONResponse:
+    # 401 在这一条通道上只有「票要重换」一个含义（B-F2），所以四种票问题都收敛到 40101
+    LOGGER.warning("trace_id=%s 票被拒 reason=%s", trace_id, reason)
+    return JSONResponse(
+        status_code=401,
+        content={"code": TICKET_EXPIRED_CODE, "message": "AI 票不可用，请重新换票", "data": None},
+        headers={"X-Trace-Id": trace_id},
+    )
+
+
+@app.post("/chat/stream", response_model=None)
+async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | JSONResponse:
+    state = request.app.state
+    trace_id = uuid4().hex
+    request_id = _request_id(request)
+    started = time.monotonic()
+
+    try:
+        grant = await verify_ticket(state.http, state.settings.portal_base_url, state.settings.internal_token,
+                                    request.headers.get("X-AI-Ticket") or "")
+    except TicketRejected as e:
+        return _reject_ticket(e.reason, trace_id)
+    except PortalUnreachable as e:
+        LOGGER.error("trace_id=%s 问不到 mall-ai 的票根：%s", trace_id, e)
+        return JSONResponse(
+            status_code=503,
+            content={"code": PORTAL_UNREACHABLE_CODE, "message": "AI 服务暂不可用，请稍后重试", "data": None},
+            headers={"X-Trace-Id": trace_id},
+        )
+
+    # 🔴 服务端权威：thread 只由票里的 sessionId 决定。前端 body 里那位只用来对账，
+    # 不一致时以票为准并留一行读数（客户端永远没有「替别人/替另一个会话挑 thread」这条路）
+    if body.session_id and body.session_id != grant.session_id:
+        LOGGER.warning("trace_id=%s body.sessionId 与票不一致，按票为准 body=%s ticket=%s",
+                       trace_id, body.session_id, grant.session_id)
+    thread_id = f"{grant.member_id}:{grant.session_id}"
+    LOGGER.info("trace_id=%s request_id=%s thread=%s scope=%s 开始流式", trace_id, request_id, thread_id, grant.scope)
+
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": body.content},
+    ]
+
+    # 先把首 token 拿在手里再决定响应头：X-AI-Fallback（B-F6 与 done.aiFallback 同义）必须在头里，
+    # 而头一旦随第一帧发出就改不了了。首 token 失败 ⇒ 这一条降级链在头里就交代清楚。
+    agen = state.llm.stream_text(messages)
+    first_piece: str | None = None
+    preflight_error: Exception | None = None
+    try:
+        first_piece = await anext(agen)
+    except StopAsyncIteration:
+        pass
+    except Exception as e:  # 网络/配额/未配置都归到降级，不把它变成 500
+        preflight_error = e
+    first_token_ms = int((time.monotonic() - started) * 1000)
+
+    fallback_at_headers = preflight_error is not None
+    if preflight_error is not None:
+        LOGGER.warning("trace_id=%s 首 token 失败 ⇒ 降级：%s: %s", trace_id,
+                       type(preflight_error).__name__, preflight_error)
+
+    async def event_stream():
+        frames = 0
+        ai_fallback = fallback_at_headers
+        disconnected = False
+        try:
+            if preflight_error is not None:
+                # 首 token 就失败：头里的 X-AI-Fallback 已经是 true，这里只补帧（B-F6 两边同义）
+                yield delta("AI 现在不可用，先按普通搜索用着，稍后再试。")
+                yield done("fallback", True, trace_id)
+                return
+            if first_piece is not None:
+                frames += 1
+                yield delta(first_piece)
+            async for piece in agen:
+                # 保留这一格轮询是为了「客户端优雅关闭（FIN）而任务没被取消」那种形状；
+                # 承重的仍是上面那档 CancelledError（探针⑥ 的 RST 读数里轮询没触发）
+                if await request.is_disconnected():
+                    disconnected = True
+                    break
+                frames += 1
+                yield delta(piece)
+            if not disconnected:
+                yield done("stop", ai_fallback, trace_id)
+        except asyncio.CancelledError:
+            # 🔴 探针⑥（p6_disconnect.py）现证：客户端 RST 之后，uvicorn 走的是**任务取消**这条通道，
+            # `await request.is_disconnected()` 轮询在那次读数里从没触发（is_disconnected_at=-1）。
+            # CancelledError 继承自 BaseException 而不是 Exception，所以它必须单列一档，
+            # 否则下面那档接不住，日志里就看不见「是客户端走的、不是模型断的」。
+            # 人不在了，done 帧发不出去也不补发 —— 靠 finally 的那行 disconnect=true 落账。
+            disconnected = True
+            raise
+        except Exception as e:
+            # 中途断：头已经随第一帧发出去了，补不了 X-AI-Fallback，只能在 done 帧里交代
+            # （这是响应头时序的表达能力边界，不是缺陷；批70 的心跳帧会把它挪到头之后）
+            LOGGER.error("trace_id=%s 流中途异常：%s: %s", trace_id, type(e).__name__, e)
+            if not disconnected:
+                yield done("error", True, trace_id)
+        finally:
+            await agen.aclose()
+            LOGGER.info("trace_id=%s frames=%d first_token_ms=%d total_ms=%d disconnect=%s",
+                        trace_id, frames, first_token_ms, int((time.monotonic() - started) * 1000), disconnected)
+
+    headers = {
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",  # 本机无反向代理 ⇒ 这一行是空操作，留着是给 prod 的 nginx 看的（§8.1 待验 3）
+        "X-Trace-Id": trace_id,
+        "X-Request-Id": request_id,
+    }
+    if fallback_at_headers:
+        headers["X-AI-Fallback"] = "true"
+    return StreamingResponse(event_stream(), media_type="text/event-stream", headers=headers)
+
+
+__all__ = ["app", "ask", "card", "ChatBody"]

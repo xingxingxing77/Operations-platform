@@ -1,0 +1,39 @@
+"""云端 LLM 的流式封装（批66-1）。
+
+🔴 只用 `chat.completions` 这条已确证可用的形状。§6.5 定稿里写的
+`POST https://api.stepfun.com/v1/responses` **还没实测**（那是 A1 探针④，花钱那两道之一），
+「不许照文档假设写码」这条纪律在这里生效：探针④出读数之前不切端点。
+
+客户端在启动期建一次、挂在 `app.state` 上，请求内不再现建现关。
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Sequence
+
+from openai import AsyncOpenAI
+from httpx import Timeout
+
+from app.config import Settings
+
+# 一轮对话的最长等待：连接 3 s 内建不起来就是部署问题，别挂着；首 token 之后的停顿按 60 s 算
+DEFAULT_TIMEOUT = Timeout(60.0, connect=3.0)
+
+
+class LlmStream:
+    def __init__(self, settings: Settings, timeout: Timeout = DEFAULT_TIMEOUT) -> None:
+        self._model = settings.llm_model
+        self._client = AsyncOpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key, timeout=timeout)
+
+    async def stream_text(self, messages: Sequence[dict[str, str]]) -> AsyncIterator[str]:
+        stream = await self._client.chat.completions.create(model=self._model, messages=list(messages), stream=True)
+        try:
+            async for chunk in stream:
+                choices = getattr(chunk, "choices", None)
+                if not choices:
+                    continue
+                piece = getattr(choices[0].delta, "content", None)
+                if piece:
+                    yield piece
+        finally:
+            await stream.close()
