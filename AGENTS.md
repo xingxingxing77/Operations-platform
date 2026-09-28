@@ -38,7 +38,7 @@
 - ⛔ 借机执行已移交运维的 ~~`T-13`~~ / `T-15`（密钥轮换）/ `T-18`（队列 DLX，队列参数建后不可改）。🔴 **`T-13` 已由用户 2026-09-25 00:4x 撤销移交**：代码面（admin 登录守卫）批28 已实施（`mall-admin` 的 `AdminAuthWebConfig`，判据读数待验证方）；**端口绑定/防火墙那半仍在部署面**，不借机做。
 - ⛔ 动别人的东西：`git add -A`/`.`（必须**逐文件**点名，工作区常年挂着别的会话的未提交行）、`plan/`、`logs/`、`error/` 里**历史行的旧路径与旧数字不改**（那是当时的事实）、`docs/decisions.md` 等共享台账**只做带唯一锚点的定点替换**、写新决策前 `grep -n "^## D"` 重新数号（撞过一次 `D48`）。
 - ⛔ 停/重启 Docker 引擎、`docker system prune`、动非本项目的容器（`milk-tea-*`/`langfuse-*`/`codeharness-*`/原生 `erl`）。只停自己起的。
-- ⛔ ES↔DB 同步（排到批21 之前不许做）、`plan3_entry: false` ⇒ M4 AI 那条线不开工、**小程序（mp-weixin）已裁出范围**（不是暂缓：不排判据、不起微信 IDE、不补不删 `enableChunked` 分支）。
+- ⛔ ~~ES↔DB 同步（排到批21 之前不许做）~~ ⇒ 🔴 **批58 更正：这条已随批21/批24 结掉，不再是 live 禁令**（乙案异步刷单文档 = D53/D54；失败账新表 `pms_es_sync_fail_log` 见 `docs/database/schema-changes.md` 第 8 行；成对写实测 110 含 nested/20 根，记在 `plan/07` 与 `docs/operations/cloud-middleware.md`）。**仍然禁的是"借机执行"**：任何同步类改动要单独成批、带判据，不许塞进别的事里顺手做。同一行其余两条照旧生效：`plan3_entry: false` ⇒ M4 AI 那条线不开工、**小程序（mp-weixin）已裁出范围**（不是暂缓：不排判据、不起微信 IDE、不补不删 `enableChunked` 分支）。
 - ⛔ 支付宝三样凭据先不配、`alipay.refund.enabled` 保持 `false`（退款链路用 `local` 桩跑形状，读数一律标「通道未验」）。
 
 ## 3. 机器内存预算（16GB 是硬天花板，实测过炸点）
