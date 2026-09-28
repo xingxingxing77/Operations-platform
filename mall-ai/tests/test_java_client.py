@@ -1,0 +1,108 @@
+"""批70-2 的离线判据：5 个只读接口的形状 + timeout/重试/fallback 三档。
+
+真调（起 mall-portal/mall-search 打真 HTTP）是本批剩余半边，**不在**这份单测里冒充。
+这份测的是：路径与查询参数拼得对、重试次数对、三档 fallback 各在哪一档。
+"""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from app.java_client import FallbackLevel, JavaClient
+
+PORTAL = "http://portal.invalid"
+SEARCH = "http://search.invalid"
+
+
+class Recorder:
+    """记下每次请求，便于断路径/参数/次数。"""
+
+    def __init__(self, *, fail_times: int = 0, business_code: int = 200) -> None:
+        self.calls: list[httpx.Request] = []
+        self.fail_times = fail_times
+        self.business_code = business_code
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.calls.append(request)
+        if len(self.calls) <= self.fail_times:
+            raise httpx.ConnectError("boom", request=request)
+        return httpx.Response(200, json={"code": self.business_code, "message": "success",
+                                         "data": {"total": 3, "list": [{"id": 1}]}})
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handler)
+
+
+def client(rec: Recorder, *, search: str | None = SEARCH, attempts: int = 3) -> JavaClient:
+    return JavaClient(httpx.AsyncClient(transport=rec.transport()), PORTAL, search, attempts=attempts)
+
+
+async def test_all_five_readonly_tools_hit_the_right_path():
+    rec = Recorder()
+    jc = client(rec)
+    results = [
+        await jc.product_search("耳机", page_num=1, page_size=5, min_price="100", max_price="500"),
+        await jc.product_categories(),
+        await jc.product_detail(26),
+        await jc.es_search("耳机"),
+        await jc.es_recommend(26),
+    ]
+    assert [r.ok for r in results] == [True] * 5
+    assert all(r.fallback is FallbackLevel.NONE for r in results)
+    assert results[0].total == 3
+    paths = [c.url.path for c in rec.calls]
+    assert paths == ["/product/search", "/product/categoryTreeList", "/product/detail/26",
+                     "/esProduct/search", "/esProduct/recommend/26"]
+    assert rec.calls[0].url.params["minPrice"] == "100"
+    assert rec.calls[0].url.params["keyword"] == "耳机"
+    assert rec.calls[3].url.host == "search.invalid", "ES 两个接口必须打到 search 那台"
+
+
+async def test_retry_then_success_is_not_a_fallback():
+    rec = Recorder(fail_times=2)
+    result = await client(rec).product_categories()
+    assert result.ok is True
+    assert result.fallback is FallbackLevel.NONE
+    assert len(rec.calls) == 3, "tenacity 该在第 3 次成功"
+
+
+async def test_exhausted_retries_are_partial_not_full():
+    rec = Recorder(fail_times=99)
+    result = await client(rec, attempts=3).product_categories()
+    assert result.ok is False
+    assert result.fallback is FallbackLevel.PARTIAL
+    assert len(rec.calls) == 3
+    assert result.detail
+
+
+async def test_missing_search_base_url_is_full_fallback_without_any_call():
+    """没配 search-base-url ⇒ 通道级降级（FULL），且**一次都不发**（重试变不出地址来）。"""
+    rec = Recorder()
+    result = await client(rec, search=None).es_search("耳机")
+    assert result.ok is False
+    assert result.fallback is FallbackLevel.FULL
+    assert rec.calls == []
+
+
+async def test_business_code_not_200_is_partial_and_not_retried():
+    rec = Recorder(business_code=404)
+    result = await client(rec).product_detail(26)
+    assert result.ok is False
+    assert result.fallback is FallbackLevel.PARTIAL
+    assert len(rec.calls) == 1, "业务码不对重试也改不了结论 ⇒ 不重试"
+
+
+@pytest.mark.parametrize("tool", ["product_search", "product_categories", "product_detail", "es_search", "es_recommend"])
+async def test_every_tool_passes_an_explicit_timeout(tool):
+    """卡上「每个出站调用带 timeout」：五个口一个都不能漏（用真实请求上的 timeout 值断言）。"""
+    seen: list[object] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.extensions.get("timeout"))
+        return httpx.Response(200, json={"code": 200, "data": {}})
+
+    jc = JavaClient(httpx.AsyncClient(transport=httpx.MockTransport(handler)), PORTAL, SEARCH)
+    args = {"product_detail": (26,), "es_recommend": (26,), "product_categories": ()}.get(tool, ("耳机",))
+    await getattr(jc, tool)(*args)
+    assert seen and seen[0] is not None, f"{tool} 出站调用缺 timeout"

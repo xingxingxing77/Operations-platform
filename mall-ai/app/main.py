@@ -22,7 +22,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import load_settings
 from app.frames import ask, card, delta, done
+from app.java_client import JavaClient
 from app.llm import LlmStream
+from app.security.auth import SCOPE_CHAT, Auditor, ScopeDenied, require_scope
+from app.security.prompt_boundary import wrap_user_data
 from app.ticket import Grant, PortalUnreachable, TicketRejected, verify_ticket
 
 LOGGER = logging.getLogger("mall-ai")
@@ -43,6 +46,7 @@ MAX_CONTENT_CHARS = 500
 
 TICKET_EXPIRED_CODE = 40101  # B-F2：真 HTTP 401 + 这个码 = 票过期 ⇒ 前端只重换票，不登出
 PORTAL_UNREACHABLE_CODE = 50300  # 刻意不复用 401：让前端把「部署断了」误读成「票过期」会引发无限重换
+SCOPE_DENIED_CODE = 40301  # 批70 判据②：scope 不足是 403，**不是** 401（重换票也换不来权限）
 
 
 class ChatBody(BaseModel):
@@ -59,6 +63,8 @@ async def lifespan(app: FastAPI):
     app.state.settings = settings
     app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=3.0))
     app.state.llm = LlmStream(settings)
+    # 只读通道（批70-2）：5 个只读接口的出口。客户端复用上一条 http（判据⑦：不在请求内现建现关）。
+    app.state.java = JavaClient(app.state.http, settings.portal_base_url, settings.search_base_url)
     LOGGER.info("mall-ai 就绪 %s", settings.fingerprint())
     try:
         yield
@@ -112,6 +118,18 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
             headers={"X-Trace-Id": trace_id},
         )
 
+    # 批70-1 判据②：权限只按票上的 scope 判（D43 裁决 4），不足 ⇒ 403 + 审计留痕。
+    # 用 403 而不是 401 —— 401 在本通道已被 B-F2 锁死成「重换票」，而 scope 不足重换也没用。
+    auditor = Auditor()
+    try:
+        require_scope(grant, SCOPE_CHAT, auditor)
+    except ScopeDenied:
+        return JSONResponse(
+            status_code=403,
+            content={"code": SCOPE_DENIED_CODE, "message": "当前票不含该能力", "data": None},
+            headers={"X-Trace-Id": trace_id},
+        )
+
     # 🔴 服务端权威：thread 只由票里的 sessionId 决定。前端 body 里那位只用来对账，
     # 不一致时以票为准并留一行读数（客户端永远没有「替别人/替另一个会话挑 thread」这条路）
     if body.session_id and body.session_id != grant.session_id:
@@ -126,7 +144,8 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": body.content},
+        # 批70-1 判据④：不可信输入包进 <user_data>（尖括号已转义，用户塞 </user_data> 也出不去边界）
+        {"role": "user", "content": wrap_user_data(body.content)},
     ]
 
     # 先把首 token 拿在手里再决定响应头：X-AI-Fallback（B-F6 与 done.aiFallback 同义）必须在头里，

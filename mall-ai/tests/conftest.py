@@ -37,7 +37,8 @@ def make_settings() -> Settings:
 
 
 def portal_transport(*, valid: bool = True, expired: bool = False, member_id: int = 997_611,
-                     session_id: str = SESSION_ID, unreachable: bool = False) -> httpx.MockTransport:
+                     session_id: str = SESSION_ID, unreachable: bool = False,
+                     scope: tuple[str, ...] = ("chat",)) -> httpx.MockTransport:
     def handler(request: httpx.Request) -> httpx.Response:
         if unreachable:
             raise httpx.ConnectError("portal down", request=request)
@@ -50,7 +51,7 @@ def portal_transport(*, valid: bool = True, expired: bool = False, member_id: in
                                                                    "scope": None, "expiresIn": 0}})
         return httpx.Response(200, json={"code": 200, "data": {"valid": True, "expired": False,
                                                                "memberId": member_id, "sessionId": session_id,
-                                                               "scope": ["chat"], "expiresIn": 299}})
+                                                               "scope": list(scope), "expiresIn": 299}})
 
     return httpx.MockTransport(handler)
 
@@ -71,14 +72,15 @@ def install_llm(monkeypatch, pieces: tuple[str, ...] = ("你", "好", "，我是
 @pytest.fixture
 def build_app(monkeypatch):
     def _build(*, valid: bool = True, expired: bool = False, unreachable: bool = False,
-               pieces: tuple[str, ...] = ("你", "好", "，我是 AI 助手"), fail_at_start: bool = False):
+               pieces: tuple[str, ...] = ("你", "好", "，我是 AI 助手"), fail_at_start: bool = False,
+               scope: tuple[str, ...] = ("chat",)):
         monkeypatch.setattr(app_main, "load_settings", lambda: make_settings())
         install_llm(monkeypatch, pieces=pieces, fail_at_start=fail_at_start)
         settings = make_settings()
         app_main.app.state.settings = settings
         app_main.app.state.llm = app_main.LlmStream(settings)
         app_main.app.state.http = httpx.AsyncClient(
-            transport=portal_transport(valid=valid, expired=expired, unreachable=unreachable))
+            transport=portal_transport(valid=valid, expired=expired, unreachable=unreachable, scope=scope))
         return app_main.app
 
     return _build

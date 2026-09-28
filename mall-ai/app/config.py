@@ -33,6 +33,15 @@ REQUIRED_KEYS = (
     "mall.ai.portal.base-url",
 )
 
+# 🔴 批70 起的两个**可选**键 —— 刻意不进 REQUIRED_KEYS，理由写死在这里：
+# 批66 已现证「配齐五键 ⇒ 服务起得来」，把它们改成必填会让那格回归（服务直接起不来）。
+# 取值缺失时是**能力降级**而不是启动失败：没 search-base-url ⇒ java_client 的两个 ES 接口走 FULL 降级；
+# 没 ticket-secret ⇒ 票仍走批66 的回源校验那条路。等 Nacos 发布完再考虑收成必填。
+OPTIONAL_KEYS = (
+    "mall.ai.search.base-url",
+    "mall.ai.ticket.secret",
+)
+
 
 class ConfigError(RuntimeError):
     """配置缺失/不可读。只在启动期抛出，运行期不 catch。"""
@@ -46,6 +55,9 @@ class Settings:
     internal_token: str
     portal_base_url: str
     data_id: str = DATA_ID
+    # 可选（见 OPTIONAL_KEYS）：缺省 = 对应能力降级，不是启动失败
+    search_base_url: str | None = None
+    ticket_secret: str | None = None
 
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
@@ -53,8 +65,10 @@ class Settings:
             "llmBaseHost": _host(self.llm_base_url),
             "llmModel": self.llm_model,
             "portalBaseHost": _host(self.portal_base_url),
+            "searchBaseHost": _host(self.search_base_url) if self.search_base_url else "unset",
             "apiKeyLength": str(len(self.llm_api_key)),
             "internalTokenLength": str(len(self.internal_token)),
+            "ticketSecretSet": "Y" if self.ticket_secret else "N",
             "dataId": self.data_id,
         }
 
@@ -85,6 +99,13 @@ def fetch_raw_config(addr: str = NACOS_ADDR, group: str = NACOS_GROUP, data_id: 
     return resp.text
 
 
+def _optional(tree: object, dotted: str) -> str | None:
+    """可选键：缺/空都回 None（**不当**成缺键，也不给默认值）。"""
+    value = _dig(tree, dotted)
+    text = str(value).strip() if value else ""
+    return text or None
+
+
 def parse_config(text: str) -> Settings:
     try:
         tree = yaml.safe_load(text)
@@ -99,6 +120,8 @@ def parse_config(text: str) -> Settings:
         llm_api_key=str(_dig(tree, "mall.ai.llm.api-key")).strip(),
         internal_token=str(_dig(tree, "mall.ai.internal.token")).strip(),
         portal_base_url=str(_dig(tree, "mall.ai.portal.base-url")).rstrip(),
+        search_base_url=_optional(tree, "mall.ai.search.base-url"),
+        ticket_secret=_optional(tree, "mall.ai.ticket.secret"),
     )
 
 

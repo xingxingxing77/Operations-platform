@@ -4,6 +4,7 @@
 fastapi>=0.141,<0.142
 uvicorn[standard]>=0.54,<0.55
 httpx>=0.28,<0.29
+tenacity>=9,<10
 PyJWT>=2.15,<2.16
 openai>=3.19,<3.20
 langgraph>=1.2,<1.3

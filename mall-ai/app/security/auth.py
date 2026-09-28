@@ -1,0 +1,57 @@
+"""scope 门 + 审计留痕（批70-1 判据②）。
+
+口径（D43 裁决 4）：权限**只按票上的 scope 判**，不按 Agent、不按接口路径分权。
+scope 不含所需权限 ⇒ 明确拒绝（:class:`ScopeDenied`）**并且**留一条审计记录 ——
+判据②要的是这两件同时成立，不是只抛异常。
+
+审计不落表（本仓无 AI 审计表、建表触 DDL 禁令），落成**结构化日志行**；
+:class:`Auditor` 同时把记录收进内存列表，好让判据不必去解析日志文本。
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+
+from app.security.ai_ticket import Claims
+
+LOGGER = logging.getLogger("mall-ai.audit")
+
+# 对话通道需要的权限串。契约里 scope 是数组，目前只有这一个取值（FA0 冻结）。
+SCOPE_CHAT = "chat"
+
+
+class ScopeDenied(Exception):
+    def __init__(self, needed: str, granted: tuple[str, ...]) -> None:
+        super().__init__(f"scope {needed!r} not granted: {granted!r}")
+        self.needed = needed
+        self.granted = granted
+
+
+@dataclass
+class Auditor:
+    """一条审计 = 一次判定。``records`` 供判据直接读，``emit`` 同时进日志。"""
+
+    records: list[dict[str, object]] = field(default_factory=list)
+
+    def emit(self, event: str, **fields: object) -> None:
+        record: dict[str, object] = {"event": event, **fields}
+        self.records.append(record)
+        LOGGER.info("audit %s", " ".join(f"{k}={v}" for k, v in record.items()))
+
+    def denied(self, needed: str, claims: Claims, **extra: object) -> None:
+        # 🔴 只记 memberId 与会话号，不记票本体（票在有效期里等于凭据）
+        self.emit("scope.denied", needed=needed, memberId=claims.member_id,
+                  sessionId=claims.session_id, scope=list(claims.scope), **extra)
+
+
+def require_scope(claims: Claims, needed: str, auditor: Auditor | None = None) -> None:
+    """含则放行；不含则记审计 + 抛 :class:`ScopeDenied`。"""
+    if needed in claims.scope:
+        if auditor is not None:
+            auditor.emit("scope.granted", needed=needed, memberId=claims.member_id,
+                         sessionId=claims.session_id)
+        return
+    if auditor is not None:
+        auditor.denied(needed, claims)
+    raise ScopeDenied(needed, claims.scope)

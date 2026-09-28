@@ -13,3 +13,11 @@ mall:
       token: CHANGE_ME   # 与 mall-portal-dev.yaml / mall-admin-dev.yaml 的 mall.internal.token 同值（D41）
     portal:
       base-url: http://127.0.0.1:8085
+    # 🔴 批70 的两个**可选键**（app/config.py 的 OPTIONAL_KEYS，刻意不进 REQUIRED_KEYS：
+    # 批66 已现证「配齐五键 ⇒ 服务起得来」，改成必填会让那格回归）。
+    # ⛔ 尚未发布进 Nacos ⇒ 现值下二者都没生效。发布前**不要**把它们取消注释成 CHANGE_ME：
+    #    `CHANGE_ME` 是真值（非空）⇒ search_base_url 会变成一个假地址、反而从"未配置降级"变成"请求失败"。
+    # search:
+    #   base-url: http://127.0.0.1:8081   # mall-search 基址；缺 ⇒ ES 两个只读口走 FULL 降级
+    # ticket:
+    #   secret: CHANGE_ME                  # 自签票密钥（≥32 字节）；缺 ⇒ 票仍走批66 的回源校验
