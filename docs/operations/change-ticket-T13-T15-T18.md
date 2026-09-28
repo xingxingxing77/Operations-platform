@@ -31,6 +31,16 @@
 | 4 | **清会话**：`redis-cli -p 6380 --scan --pattern 'Authorization:*'` 逐个删（键形如 `Authorization:memberLogin:token:<jwt>`、`Authorization:login:token:<jwt>`，⚠️ **没有 `satoken` 前缀**） | 清后四条走法全 `HTTP 200 + body code:401`「暂未登录或token已经过期」；重新登录又 `200`。⚪ 09-21 那轮清了 52 个键 | **不可回退**（会话丢了，用户要重登）⇒ 这一步必须放在低峰窗口 |
 | 5 | 仓库面核对：`grep -rn "sa-secret-key123" --include=*.yml --include=*.java .` 必须**零命中**（已外置成 `${SA_TOKEN_JWT_SECRET}` 无默认值） | 零命中；且离线 `mvn spring-boot:run`（不配 Nacos）会启动失败 = 刻意的 fail-loud | 见 D38 代价段：这是有意的，别加默认值「方便」回去 |
 
+
+#### ✅ 批63 实测读数（2026-09-28 18:3x~18:4x，dev 演练，第 1~3+5 步做完并逐字复原，第 4 步未做）
+- 实例身份（运行时级三时刻）：发 1 portal PID 21028 @18:32:16 / gateway PID 34928 @18:32:16；发 2（绑新密钥）portal PID 26176 @18:35:32 / gateway PID 28768 @18:35:30；发 3（复原后）portal PID 29516 @18:36:58 / gateway PID 11960 @18:36:56。每枚启动 14~16 s。
+- 步骤 1（内存生成）：`openssl rand -hex 48` ⇒ 96 字符纯 ASCII，指纹前 6 位 `0e2fe0`，**全值不落文件、不进对话、不进提交信息**。
+- 步骤 2（发布三个 dataId）：三枚 `jwt-secret-key:` 行**改前 md5 全等 = 8cdf0b7feed0** ⇒ D38 那句"三处交叉核对同一指纹"在 09-28 复证成立；发布后**等 16 秒**再回读，三份 `cmp` 逐字 == 新内容（🔴 这条等待是批62 学到的纪律：回执 `true` 之后紧接的 GET 会读到旧值）。
+- 步骤 3（重启才生效）+ 本单原来那句"光发布不重启等于没换"现在有读数：换新密钥**未重启**时旧 token 打 `GET :8201/mall-portal/cart/list` = `code:200`；**重启后仍旧 token = `code:200`**、新登录 `code:200`、新 token `code:200`。
+- 🔴 **本批最重要的一条**：D46 那句"换密钥 ≠ 踢人"在**现行栈**（云机中间件 + 三枚 dataId 都带键）上复证成立 ⇒ **本单第 4 步（清 `Authorization:*` 会话键）是唯一能真正让旧 token 失效的动作**，它不可回退 ⇒ 必须低峰窗口 + 用户点头。
+- 对照配齐：不带 token = `code:401 暂未登录或token已经过期`；把新签发 token 末三位改坏 = `code:401` ⇒ 上面那些 200 不是"恒通过"。
+- 步骤 5（仓库面）：`grep -rn "sa-secret-key123" --include=*.yml --include=*.java .` ⇒ **0 命中**（占位符 `${SA_TOKEN_JWT_SECRET}` 形态，别补默认值）。
+- 复原：三份 dataId 现读 md5 = `a4f074b8c6ee / f2317791e910 / 7a8da512c85a` 与改前**逐字相等**，重启后三格回到原读数 ⇒ dev 环境无残留；`/root/b63` 已删并 root 复证。取证 `logs/2026-09-28-批63-T15密钥轮换第1-3-5步演练与D46复证.md`。
 **风险**：dev 环境所有登录态会被清掉（含两个前端仓要重登）；生产做这件事必须配「执行前公告 + 低峰窗口」。
 
 ## C. `T-18` 秒杀取消队列没有 DLX
