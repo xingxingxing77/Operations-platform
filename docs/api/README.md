@@ -44,3 +44,4 @@
 | payment-refund.md | 支付回调、落账幂等、退款 | ⬜ 待补 |
 | [search.md](search.md) | ES 检索、高亮、热搜词、**§7 BUG-B5 变更（分批导入/高亮消毒/热搜配额/`delete` 改 POST）** | ✅ 检索/分词/高亮（Q3）与热搜词/防刷（Q3b §6）均已实测；🟡 **§7 是 BUG-B5 的代码事实，行为未实测** |
 | [member-order.md](member-order.md) | 下单、订单列表/详情/取消、购物车、浏览记录、促销分摊、**§5 验证码/领券/分页批量入参的契约** | ✅ **归属校验与 BUG-B1 九条按 2026-09-21 实测**；✅ §5（BUG-B4）**已黑盒实测**（验证码三档 09-21/09-22 两轮读数 + XFF 不换桶实验、分页批量 `T-29`/`T-30`、领券原子性有 `CouponGuardIT`）；登录/地址只列了鉴权前提，细目按需再补 |
+| [ai.md](ai.md) | **AI 通道（批66）**：换票 `POST /member/ai/ticket`、对话流 `POST /mall-ai/chat/stream`（SSE 四类帧）、内部校验 `/internal/ai/ticket/verify`；错误判别表、网关静态路由与白名单读数、Nacos 五键与 fail-loud | ✅ 批66 代码已落 + 三条后端判据已实测（文中 §6）；🟡 真流式三格与 H5 W1~W4 待验证方复跑（模型 key 被 StepFun 回 401，外部件） |

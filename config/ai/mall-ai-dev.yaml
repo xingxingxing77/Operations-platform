@@ -1,0 +1,13 @@
+# mall-ai 侧车的仓库副本（批66-4）。🔴 已脱敏：真值只保存在 Nacos dataId `mall-ai-dev.yaml`
+# （DEFAULT_GROUP）与本机 .qoder-tmp/（gitignored），绝不入库、不进对话、不进提交信息。
+# 缺任一键 ⇒ 服务按 fail-loud 起不来（mall-ai/app/config.py 的 REQUIRED_KEYS，刻意不给默认值）。
+mall:
+  ai:
+    llm:
+      base-url: https://api.stepfun.com/v1
+      model: step-3.5-flash
+      api-key: CHANGE_ME   # 真值在 Nacos；本行是占位，不许补默认值
+    internal:
+      token: CHANGE_ME   # 与 mall-portal-dev.yaml / mall-admin-dev.yaml 的 mall.internal.token 同值（D41）
+    portal:
+      base-url: http://127.0.0.1:8085

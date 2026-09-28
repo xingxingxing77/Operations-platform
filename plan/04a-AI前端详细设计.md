@@ -272,8 +272,8 @@ export function createAiEventParser(): (chunkText: string) => AiEvent[]
 |---|---|---|
 | 1 | ❌ 未跑 | safe-area 留白要真机/有头面板，本轮 `take_screenshot` 被面板 hidden 挡住 |
 | 2 | ⚠️ 半（🔴 本行 2026-09-23 批5 按代码实况改写，旧稿「**小程序端未实现 `enableChunked`**，第一版直接按伪流式落」**与代码相反、已作废** = M2b 的 D-3） | 实况 = **真分块已实现**：`mall-app-web/src/apis/ai.ts:223` `enableChunked: true`；`:260-266` 先探测 `typeof chunkCapable.onChunkReceived === 'function'` 才挂帧回调，探测不到才退化成 `success` 整段到达（两条路喂同一个 `createAiEventParser`，注释在 `:182-183`；开了 `enableChunked` 后微信端 `res.data` 是 ArrayBuffer，`:78`/`:228` 已按此解码）⇒ **不要再照旧稿去"实现"一个已存在的东西**。⚠️ 但「污染」这一格**依旧没有读数**：小程序 09-22 22:1x 已裁出范围（不起微信开发者工具），按「故意不验」结案，本流只有 H5 侧有实测（见 #3） |
-| 3 | ✅ H5 半 / ❌ 网关半 | H5 `fetch` 逐帧实测通过（字数 0→43→53→86→卡片，间隔 ~300ms 与 mock 帧距同形），跨域靠 mock 回显 ACAO；**SCG 是否聚合响应体仍 `blocked-by-A1`**，且 mock 的 CORS 不能当网关会放行的证据 |
-| 4 | ❌ 未跑（`blocked-by-A1`） | 无 mall-ai、无网关路由。✅ 该格同时要把凭据口径钉死：**已裁定双头同发**（`Authorization` 给网关 + `X-AI-Ticket` 给 mall-ai），见 §4.2 的订正与实施计划 §2.2 |
+| 3 | ✅ H5 半 / 🟡 网关半 | H5 `fetch` 逐帧实测通过（字数 0→43→53→86→卡片，间隔 ~300ms 与 mock 帧距同形），跨域靠 mock 回显 ACAO；**SCG 是否聚合响应体**：批66 网关路由与整段帧序列已通（J4/J5），但「逐帧到达/不聚合」的时序读数与 66-3⑤ 同批**待真流**（被模型 key 挡）；mock 的 CORS 不能当网关会放行的证据这条照旧 |
+| 4 | ✅ **已跑（批66，2026-09-28）** | 只带 `X-AI-Ticket` 经网关 `:8201` = **放行**，答话方是 mall-ai 不是网关（J4 读数 `.qoder-tmp/b66-e2e2.out`）⇒ 双头同发里**承重头 = `X-AI-Ticket`**；`Authorization` 只在换票那一步承重。凭据口径照旧：双头同发（§4.2 订正）。读数落 `docs/api/ai.md` §4 |
 | 5 | ❌ 未跑 | 本轮零 admin 侧改动 |
 | 6 | ❌ 未跑 | 同 #2，需真机/开发者工具 |
 

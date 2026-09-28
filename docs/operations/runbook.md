@@ -74,6 +74,15 @@ mvn -o -pl mall-gateway spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m
 mvn -o -pl mall-portal  spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"
 mvn -o -pl mall-search  spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"
 mvn -o -pl mall-admin   spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"   # 8080，B2 起纳入常用集
+
+# ④ mall-ai 侧车（Python，批66；网关 /mall-ai/** → 127.0.0.1:8000）。前置：Nacos dataId `mall-ai-dev.yaml` 在位（批66 已建）。
+#    解释器显式写绝对路径（PATH 上另有 WindowsApps 转发器与 F:\anaconda 两个候选，别用裸 python 猜）。
+cd E:\java-agent\mall-dev\mall-ai
+E:\python3.13\python.exe -m venv .venv                                  # 首次
+.venv\Scripts\python.exe -m pip install -r requirements.txt            # 首次 / requirements 变更后
+.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+#    就绪判据：日志一行「mall-ai 就绪 {...}」（只报长度不报值）+ GET :8000/health 回 {"code":200,...}
+#    ⛔ 本地不写 .env：五键只从 Nacos 读（缺任一键按 fail-loud 起不来，见 docs/api/ai.md §5）
 ```
 
 ### 1.1 一个会静默毁掉启动的坑（2026-09-21 16:0x 自纠）
@@ -117,7 +126,7 @@ ssh mallcloud "sudo docker exec mall-rabbitmq rabbitmqctl -p /mall list_queues n
 
 ```bash
 # ① 停 JVM（先按端口反查 PID，确认是自己起的）
-netstat -ano -p tcp | grep LISTENING | grep -E ":8201|:8085|:8081"      # 取 PID
+netstat -ano -p tcp | grep LISTENING | grep -E ":8201|:8085|:8081|:8000"   # 取 PID（:8000 = mall-ai 侧车，批66 起同口径）
 powershell -NoProfile -Command 'Get-Process -Id <PID> | Select Id,ProcessName,StartTime'   # 核对确实是本轮起的 java
 powershell -NoProfile -Command 'Stop-Process -Id <PID...> -Force'
 
@@ -130,7 +139,7 @@ docker stop mall-nacos mall-redis mall-mysql mall-rabbitmq mall-es
 #    要清 VM 由用户自己决定；任何情况都不要 `taskkill` 杀 Electron（会留脏 VM），也不要 `docker system prune`。
 
 # ④ 验证：mall 自己的端口全释放、自己起的容器都已 Exited（别人在跑的容器不算残留）
-netstat -ano -p tcp | grep -cE ":6380|:3307|:8201|:8085|:8080|:9200"     # 期望 0
+netstat -ano -p tcp | grep -cE ":6380|:3307|:8201|:8085|:8080|:9200|:8000"     # 期望 0（含 mall-ai 侧车）
 docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期望 0（只剩别人的容器）
 ```
 

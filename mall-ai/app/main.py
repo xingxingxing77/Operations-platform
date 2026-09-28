@@ -118,7 +118,11 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
         LOGGER.warning("trace_id=%s body.sessionId 与票不一致，按票为准 body=%s ticket=%s",
                        trace_id, body.session_id, grant.session_id)
     thread_id = f"{grant.member_id}:{grant.session_id}"
-    LOGGER.info("trace_id=%s request_id=%s thread=%s scope=%s 开始流式", trace_id, request_id, thread_id, grant.scope)
+    # 🔴 收口轮（2026-09-28）补两个观察位：W2/W3 的 H5 判据要拿「resume 走了没」「首轮文本里有没有商品上下文」，
+    # 原来那行只有 thread/scope ⇒ 换成真服务后没有 mock 那份日志可对，这两格判不了。
+    # content 用 %r：换行/制表符会被转义，用户输入不会把这一行打断；dev 侧车打全文（生产化时另立口径）。
+    LOGGER.info("trace_id=%s request_id=%s thread=%s scope=%s resume=%s content=%r 开始流式",
+                trace_id, request_id, thread_id, grant.scope, "Y" if body.resume else "N", body.content)
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},

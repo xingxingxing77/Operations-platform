@@ -166,7 +166,12 @@ class AiTicketIT {
 
         assertThat(data.path("ticket").asText()).as("票必须发出来").isNotBlank();
         assertThat(data.path("expiresIn").asLong()).as("B-F1：契约钉死 300").isEqualTo(300L);
-        assertThat(data.path("scope").asText()).isEqualTo("chat");
+        // 🔴 收口轮修正（2026-09-28）：scope 是 JSON 数组，而 ArrayNode.asText() 恒回空串
+        // （ContainerNode.asText() { return ""; }，jackson-databind 2.x 源码）⇒ 原来那句
+        // isEqualTo("chat") 在真跑里必红。契约面本来就是数组（AiTicketResult.scope: string[]）。
+        assertThat(data.path("scope").isArray()).as("scope 契约是数组").isTrue();
+        assertThat(data.path("scope").size()).isEqualTo(1);
+        assertThat(data.path("scope").get(0).asText()).isEqualTo("chat");
         String sessionId = data.path("sessionId").asText();
         assertThat(sessionId).as("服务端权威 sessionId 要是个 UUID 形状").matches(UUID_RE);
 

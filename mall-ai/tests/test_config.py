@@ -1,0 +1,56 @@
+"""配置装载判据（批66-4 的判据⑦：三键缺一 ⇒ fail-loud 起不来；本文件只测 `parse_config` 这一层）。
+
+纯函数、零网络、零凭据：真进程读数（起服务、读 Nacos、`mall-ai 就绪 {apiKeyLength: 54}`）走
+验证单的 E 档，不在这份单测里冒充。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from app.config import ConfigError, parse_config
+
+GOOD = """
+mall:
+  ai:
+    llm:
+      base-url: https://api.stepfun.com/v1
+      model: step-3.5-flash
+      api-key: k
+    internal:
+      token: t
+    portal:
+      base-url: http://127.0.0.1:8085
+"""
+
+
+def test_complete_config_parses():
+    s = parse_config(GOOD)
+    assert s.llm_base_url == "https://api.stepfun.com/v1"
+    assert s.llm_model == "step-3.5-flash"
+    assert s.llm_api_key == "k"
+    assert s.internal_token == "t"
+
+
+def test_missing_key_fails_loud_and_names_it():
+    """判据⑦本体：缺键不许给默认值，要炸，且要点名缺的是哪把键。"""
+    broken = GOOD.replace("      api-key: k\n", "")
+    with pytest.raises(ConfigError) as e:
+        parse_config(broken)
+    assert "mall.ai.llm.api-key" in str(e.value), f"要点名缺哪把键，实得：{e.value}"
+
+
+def test_blank_value_counts_as_missing():
+    """空白值等价于缺键（`_dig(...)` 的 `not` 判定）——留个空串比缺键更隐蔽，一并钉住。"""
+    broken = GOOD.replace("api-key: k", "api-key: ''")
+    with pytest.raises(ConfigError) as e:
+        parse_config(broken)
+    assert "mall.ai.llm.api-key" in str(e.value)
+
+
+def test_non_yaml_fails_loud_without_leaking_content():
+    """非 YAML 也只回类型名，不把整份配置（可能含密钥）带进异常消息。"""
+    with pytest.raises(ConfigError) as e:
+        parse_config("mall: [ai\n  broken")
+    assert "YAML" in str(e.value)
+    assert "broken" not in str(e.value) or "mall" not in str(e.value).split("YAML")[0]

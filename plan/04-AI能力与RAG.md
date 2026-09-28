@@ -114,7 +114,7 @@
 | # | 查什么 | 现证读数 | 一开工意味着 |
 |---|---|---|---|
 | 1 | Java 侧换票端点（§6 冻结契约第一行） | `grep -rn "member/ai/ticket\|AiTicket" --include=*.java mall-portal/src/main` = **0 命中** | 批66 要在 `mall-portal` 新写 `POST /member/ai/ticket`（带登录态、`expiresIn:300`、服务端权威 `sessionId`、票只存内存） |
-| 2 | 网关 AI 路由 | `mall-gateway/src/main/resources/application.yml` 里无任何 `ai` 路由；白名单（`:62-93`）**不含** `/mall-ai/**` | 批66 加静态 `uri: http://127.0.0.1:8000` + `Path=/mall-ai/**` + `StripPrefix=1`（B-F4）；⚠️ 白名单不含 ⇒ **只带 `X-AI-Ticket` 的真实行为还没量过**（§8.1 待验 4 至今是 ❌），这格必须先取读数再定前端 token 装配 |
+| 2 | 网关 AI 路由 | `mall-gateway/src/main/resources/application.yml` 里无任何 `ai` 路由；白名单（`:62-93`）**不含** `/mall-ai/**` | 批66 加静态 `uri: http://127.0.0.1:8000` + `Path=/mall-ai/**` + `StripPrefix=1`（B-F4）；✅ **批66 已取读数**：只带 `X-AI-Ticket` 经网关 = **放行**（答话方是 mall-ai 不是网关）⇒ 双头同发里**承重头是 `X-AI-Ticket`**（§8.1 [待验 4] 结案；读数落 `docs/api/ai.md` §4） |
 | 3 | Nacos 配置位 | `mall-ai-dev.yaml` 与 `mall-ai.yaml` 都只回 **22 字节**（v1 API 的 not-exist 形状）| 批66 建 dataId 放三键（base_url / 模型名 / 密钥）——D50 免请示，但**密钥值要用户给**，我方不生成也不猜 |
 | 4 | 记忆红线的表 | 云机 dev 库 `information_schema.tables` 数 `ums_member_ai_preference` = **0**；库内名字含 ai 的表只有 `pms_es_sync_fail_log`；`document/sql` 里没有定义它的脚本 | 🔴 **新 DDL** ⇒ 立 **T-53**（`plan/05` 档 A）：我方只出预检/建表/验证/回滚的纸面包，执行权在用户/DBA。没这张表 D43 那条红线落不了 |
 | 5 | RAG 的语料位 | `GET localhost:9200/_cat/indices` = 只有 **pms（110 docs）** | A2.0 那件欠账（FAQ 落库工装 + admin 页 + 切块 embed）仍是**零**，且它依赖的第 4 格 CMS 表结构要不要动，等批68 现场定（🔴 不许借 RAG 塞 DDL） |
