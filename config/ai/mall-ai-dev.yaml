@@ -1,10 +1,12 @@
 # mall-ai 侧车的仓库副本（批66-4）。🔴 已脱敏：真值只保存在 Nacos dataId `mall-ai-dev.yaml`
 # （DEFAULT_GROUP）与本机 .qoder-tmp/（gitignored），绝不入库、不进对话、不进提交信息。
 # 缺任一键 ⇒ 服务按 fail-loud 起不来（mall-ai/app/config.py 的 REQUIRED_KEYS，刻意不给默认值）。
+# 🔴 09-29 用户裁定（key 三选一选 B）：这把 key 是 Step Plan 订阅档 ⇒ 基址用 /step_plan/v1
+# （StepFun 官方接入指南给 Step Plan 的基址；原 https://api.stepfun.com/v1 是旧冻结值）。
 mall:
   ai:
     llm:
-      base-url: https://api.stepfun.com/v1
+      base-url: https://api.stepfun.com/step_plan/v1
       model: step-3.5-flash
       api-key: CHANGE_ME   # 真值在 Nacos；本行是占位，不许补默认值
     internal:

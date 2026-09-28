@@ -1,8 +1,10 @@
 # AI 通道：换票 / 对话流 / 内部校验（M4 最小通路 · 批66）
 
 > 状态：**代码已落**（本仓 `98e3d85`，2026-09-28 半成品移交 + 同晚 TraeWork 收口轮）。后端三条判据已实测（§6）；
-> 🟡 **真流式三格与 H5 四条 W1~W4 的真服务复跑待验证方执行**——当前被模型侧挡住：StepFun 对该 key 回 `401 invalid_api_key`（外部件，见批66 日志 §验证单）。
-> 契约原文在 `plan/04` §6 冻结表；前端消费方 `mall-app-web/src/apis/ai.ts`、`src/utils/ai-sse.ts`（两仓同批口径）。
+> 🟡 **真流式三格与 H5 四条 W1~W4 的真服务复跑待验证方执行**——原被模型侧挡住（StepFun 对旧基址 `…/v1` 回 `401 invalid_api_key`）；
+> 🔴 **2026-09-29 用户裁定（key 三选一选 B）**：这把 key 是 **Step Plan 订阅**档 ⇒ LLM 基址改 `https://api.stepfun.com/step_plan/v1`（模型 `step-3.5-flash` 不变）。
+> 发布脚本模板、仓库副本与本行已同步；**生效与读数交验证方**（先零花费判别 `GET …/step_plan/v1/models`，过了再发布+重启+复跑）。
+> 契约原文在 `plan/04` §6 冻结表（§6.8.2 同带本裁定）；前端消费方 `mall-app-web/src/apis/ai.ts`、`src/utils/ai-sse.ts`（两仓同批口径）。
 
 ## 1. 端点一览（经网关 `:8201`）
 
@@ -50,7 +52,7 @@
 
 ## 5. 配置与运行
 
-- Nacos dataId `mall-ai-dev.yaml`（DEFAULT_GROUP）五键：`mall.ai.llm.{base-url,model,api-key}`、`mall.ai.internal.token`（与 portal/admin 同值，D41）、`mall.ai.portal.base-url`。缺任一键 ⇒ fail-loud 起不来（`app/config.py` 的 `REQUIRED_KEYS`，刻意不给默认值）；仓库脱敏副本在 `config/ai/mall-ai-dev.yaml`。
+- Nacos dataId `mall-ai-dev.yaml`（DEFAULT_GROUP）五键：`mall.ai.llm.{base-url,model,api-key}`、`mall.ai.internal.token`（与 portal/admin 同值，D41）、`mall.ai.portal.base-url`（**LLM 基址按 09-29 用户裁定 = `https://api.stepfun.com/step_plan/v1`**，见文首）。缺任一键 ⇒ fail-loud 起不来（`app/config.py` 的 `REQUIRED_KEYS`，刻意不给默认值）；仓库脱敏副本在 `config/ai/mall-ai-dev.yaml`。
 - 起停：`docs/operations/runbook.md` §1④ / §3.1（Python 侧车，`:8000`；虚拟环境 `mall-ai/.venv`，解释器显式写 `E:\python3.13\python.exe`）。
 - 单测面：`mall-ai/tests`（pytest；批66 起 15 条，收口轮 +4 条 `test_config.py`）。跑法：在 `mall-ai/` 目录内 `\.venv\Scripts\python.exe -m pytest`。
 
