@@ -56,7 +56,7 @@
 
 | 项 | 状态 |
 |---|---|
-| 页面级 DOM/交互（含登录、菜单渲染、`T-36` 上传控件） | ⚠️ **未验**：本轮没起 dev server（5173）也没开浏览器 |
+| 页面级 DOM/交互（含登录、菜单渲染、`T-36` 上传控件） | 🟡 **部分已验（批57/批58 无头 Chrome + 原生 CDP）：后台登录真点、评价管理面板逐行像素档到手**（表头 12 列含新增「评价图片」、key 行 `naturalWidth=8/1`、坏图行 `imgN=0` 且单元格显「加载失败」、空 pics 显「无图」、`?productId=1` 回 0 行做阴性对照）。菜单渲染与其余页面仍起 dev server（5173）也没开浏览器 |
 | `npm run lint` | ⚠️ 未跑（`--fix` 会改工作树） |
 | 菜单权限的**负向**用例（去掉某角色的一条 `ums_menu` 后该页面是否真进不去） | ⚠️ 未实测，只做了读码推断（§3 的匹配规则） |
 
@@ -70,3 +70,11 @@
 - 读数：`npm run type-check`（`vue-tsc --build`）退出 0、无 error 输出；⚠️ 未起 `:5173` 真点（本仓无 proxy，真点要打网关 8201 才有后端）。
 | `dist/` 是否被前端仓 gitignore | ✅ **收口后补测：该仓 `git status` 空输出、`dist` 就在它自己的 `.gitignore:12`** ⇒ 产物本被忽略，无需清理，我也没在那个仓 commit 或改文件 |
 | 生产 env 的真实域名 | ⚠️ `.env.production:2` 是占位符，不是配置 |
+
+## 批53-3/批57/批58 同步：评价管理面板的「评价图片」列
+
+- **库里是什么**：`pms_comment.pics` 是**逗号连接的对象 key**（后端 `OmsPortalCommentServiceImpl.java:59-63`：先 `MemberMediaKeys.assertOwnedKeys`，只收本账号从 `/member/file/upload` 传出来的 key，再 `String.join`）；旧种子行是全 URL ⇒ **两形态并存**。
+- **读侧口径**：`src/utils/media.ts`（`mediaUrl/splitMedia/mediaBaseConfigured`，env 键与 PC 仓同名同义：`VITE_MEDIA_BASE`、`VITE_MEDIA_LEGACY_PREFIX`）。🔴 缺 base 或仍是 `CHANGE_ME` ⇒ 判「未配置」并**给可见提示**，不许静默出空图；上传口 `VITE_MINIO_UPLOAD_URL` 本轮**没动**。
+- **面板行为**（`views/pms/comment/index.vue:106-114/159-183`）：第 4 列缩略图 44×44 + Element Plus 自带预览，三档互斥 = 有图 / 未配置媒体基址 / 无图；取不到对象时渲染「**加载失败**」（批57 现证 ⇒ 后端仓 `T-52` 因此把范围缩到只剩 H5 一处，批58 已结）。
+- **一条测量纪律**：该页在 `onMounted` 读 `route.query.productId`（`:15`），**换查询参数必须整页重挂**；不重挂会连着几次拿到同一行数据，看起来像"筛选坏了"，实际是探针自己的错（批57 现证，已写进队列 `next_run_hint`）。
+- **读数与门禁**：`node --test` 45→48、`vitest` 41→52、type-check 0、build ✓、audit pass（`cssBytes` 为工作区口径，含另一会话未提交的那 24 行 ⇒ 报数必须带口径）；提交 `9cc6987`。取证 `logs/2026-09-28-批57-*.md` §4。

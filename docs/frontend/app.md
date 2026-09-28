@@ -104,7 +104,7 @@ H5 是 **hash 路由**：页面地址形如 `http://localhost:5174/#/pages/produ
 🔴 为什么不用转义：后端已经把 `&` 转成 `&amp;`，前端再转一层会变成 `&amp;amp;`，商品名里的 `&` 会显示成字面量 `&amp;`。这条**做了阳性对照**（用例 `红米&amp;Pro <em>旗舰</em>` ⇒ 必须保住 `&amp;` 且不出现 `&amp;amp;`）。
 
 **实测（真跑模块本体，不是复制正则）**：`node --experimental-strip-types .qoder-tmp/check_highlight.mjs` ⇒ **ALL GREEN 8 条**（01:30 前），含 `script`/`img onerror`/`<a href=javascript:>`/带属性 `em`/`<iframe>` 五类注入、`<em>` 正常成 span、`&` 实体阳性对照、空值返回 `undefined`；脚本内另有一条**全局结构断言**：输出里 `<span` 与 `</span>` 数量必须相等（防悬空闭标签）。
-⚠️ **仍未验**：页面级 DOM（真机上 `rich-text` 实际生成的节点树）与 `T-34` 的另一半「图片一律绝对地址」——种子数据的 `pms_product.pic` 实测是**绝对 http 地址**（`document/sql/mall.sql` 内 `http://macro-oss.oss-cn-shenzhen.aliyuncs.com/...`），但后台 MinIO 上传后入库的形态本轮没查 ⇒ 留在 M1 尾巴上。
+⚠️ **部分已验**（批56/批58 用本机无头 Chrome + 原生 CDP，登录走应用自身表单写 storage）：登录态、商详页评价区渲染、评价图三档（好图 naturalWidth=8/1、坏图「图片加载失败」且槽位不塌、空 pics 无图）都拿到一手 DOM 读数。🔴 批58 之后**仍未验**：页面级 DOM（真机上 `rich-text` 实际生成的节点树）与 `T-34` 的另一半「图片一律绝对地址」——种子数据的 `pms_product.pic` 实测是**绝对 http 地址**（`document/sql/mall.sql` 内 `http://macro-oss.oss-cn-shenzhen.aliyuncs.com/...`），🔴 **批58 查掉了这条尾巴**：入库形态已现证为**逗号连接的对象 key**（`OmsPortalCommentServiceImpl.java:59-63` 先过 `MemberMediaKeys.assertOwnedKeys` 再 `String.join`），现库 `pms_comment` 4 行 = 空 1 / 全 URL 1（旧种子）/ `member/` key 2（新链路）⇒ 两形态并存是常态，展示侧一律走 `src/utils/media.ts` 的 `splitMedia`；后台 `minio/upload` 那条口（`MinioController.java`）回的是 `ENDPOINT + "/" + bucket + "/" + object` 形态的 URL，与会员口只回 key 不同 ⇒ 两口的返回形状别互相假设。取证 `logs/2026-09-28-批56-*.md` §4 与 `logs/2026-09-28-批58-M4之前收尾轮.md` §4。
 
 ### 7.3 真 4xx / 5xx 的提示分支（2026-09-23 批16）
 
@@ -151,3 +151,13 @@ H5 是 **hash 路由**：页面地址形如 `http://localhost:5174/#/pages/produ
 `grep` 输出里的 `error` 并排除 Sass `DEPRECATION WARNING`；`npm run lint` 自批12 起是真判据（配置进仓了），现状 0 errors / 56 warnings。
 ⚠️ 该仓**存在并发写手**（批12 现证 16:51:37 另有 8 项被改，含 `tools/ai-mp-probe.mjs`）⇒ 动它之前先 `git status`。
 
+## 批53-2/批56/批57/批58 同步：评价图片这一条链的行为契约（H5 侧）
+
+改的是行为，不是文案，所以逐条落到 `文件:行号` 与读数：
+
+- **发起侧**（`mall-app-web` `06a9679`）：选图即传 → `POST /member/file/upload`（`src/apis/member.ts:66-101`，字段名 `file`、不手设 Content-Type、走 `src/utils/http.ts:37` 既有的 `uploadFile` 拦截器带 `Authorization`）→ **提交只交裸 key**（`pages/comment/publish.vue:181`）。前端 `src/utils/upload.ts` 的五档类型/10MB/最多 5 张只是**提前拦一次省一次往返**，🔴 不是安全边界：服务端按文件头定档（现证 HTML 伪装 `.png` ⇒ `code:404 只允许上传图片（jpg/png/gif/bmp/webp）`）并自己命名（真 PNG 配 `.txt` 名 ⇒ `code:200` 且 key 落 `.png`）。
+- **展示侧**（同批 + `798c317`）：`pics` 列里**新老两种形态长期并存**（新数据 = 裸 key `member/<id>/yyyyMMdd/<32hex>.<ext>`；旧种子 = 全 URL，含只在上传那台机器可达的 `http://localhost:9000/mall/`）⇒ 一律过 `src/utils/media.ts` 的 `splitMedia`（拆串 + 拼 `VITE_MEDIA_BASE` + legacy 换 host + 去重滤空），🔴 **不许再把切开的字符串直接当 `:src`**（那正是批56 现证的图裂机制）。
+- **取不到图时**（`798c317`）：每枚图包一层 `.pic-slot`（尺寸与间距归槽位）+ `<image @error>` 按 src 记一档 + 叠一行「图片加载失败」。口径照 PC 仓批42 那条裁决：**保留占位、不谎报成无图**；行为上刻意不挂 `ds-button`/`ds-image` 的禁用档位，因为组件内会 `return` 掉点击（`components/ds/ds-button.vue:44`，契约 C4 §2.1）。
+- **订单详情三按钮**（M2b-4 收尾）：`:127` 申请售后（只发 8 个键，金额/快照/状态一律服务端覆盖）、`:143` 评价商品（跳 `comment/publish`）、`:132` 查看物流 = **视觉置灰 + 轻提示「暂未接入物流查询」**（`0de66bc`）。🔴 物流轨迹不补：本仓无轨迹查询设施，接第三方属外部件，不借这个口子引。
+- **读数**：无头 Chrome 1286×900 前后对比 —— 坏图行 before = 零 `img` 节点、无提示；after = `hasImg=false / brokenText=「图片加载失败」/ 槽位 70×70`，好图行 `naturalWidth=8/1` 不动；`npm run build:h5` exit 0 且日志 `grep -i error` 0 命中；`npx eslint` 点名文件 0 errors。全链路取证 `logs/2026-09-28-批56-*.md` §4、`logs/2026-09-28-批58-M4之前收尾轮.md` §4。
+- 🔴 **一条易踩的前提**：量渲染之前必须先证后端实例在位、登录态真建立（本批第一次量到 `slots=0`，真因是 portal 被上一轮收口停了 + 网关/admin/MinIO 不在，`token=false` + 「加载商品详情失败」才揭穿）。空输出在前置不成立时证明不了任何事。
