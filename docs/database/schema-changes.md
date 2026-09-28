@@ -17,6 +17,14 @@
 
 🔴 **批61 现库核对（2026-09-28 18:0x，只读、零 DDL）**：上表第 **1~8** 行的对象逐条打到**服务当前实际连接的云机 dev 库**（`mall-mysql` 容器 / `mall` 库 / MySQL **8.0.27** / 表数 **79**）数过，**全部已在**：第 7 行两列 `information_schema.columns` 数到 **2**（表 23 行、checksum `2598546320`）、第 1 行的唯一键已是换名后的 `uk_member_session_product_active`（四段，旧名命中 **0**）、`active_flag` 在位（`tinyint VIRTUAL GENERATED`）、第 8 行 `pms_es_sync_fail_log` 表 1/列 **10**/索引 **3**、第 5 行种子 **47** 行。⇒ **第 7、8 行「已执行」栏里那句「生产与其他环境仍未执行」现在只剩生产那一枚**；本行不修改第 7/8 行原文（那是当时那两枚本机库的历史读数），执行包与逐条判据见 `docs/operations/dba-execution-package-T48-T19.md` §5，取证 `logs/2026-09-28-批61-两件DDL的现库差集读数与dev侧结案.md`。
 
+🆕 **第 9 行（`T-53` · 批67 出包 · 2026-09-29）**：
+
+| # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
+|---|------|------|------|--------|------|
+| 9 | `document/sql/upgrade-member-ai-preference.sql` | 新表 `ums_member_ai_preference`（解 D43 第 5 条「跨会话记忆归会员域」的**唯一新增表**） | 会员 AI 跨会话偏好：`member_id`(bigint NOT NULL, **`UNIQUE KEY uk_member_id`** 一人一行) + `preferences`(**`json`，🔴 本仓首例**) + `update_time`(datetime) + `delete_status`(int 软删位)；**只有这四件**（画像列不进，包 §3.2 有可执行阴性对照）。表选项 `InnoDB` + **`utf8mb4/utf8mb4_unicode_ci`**（🔴 按本文件下面那条「新建表统一 utf8mb4」的约定，**不抄**同域既有表的遗留 `utf8`）+ `ROW_FORMAT=DYNAMIC` | ⛔ **dev 与生产都未执行**（我方只读预检：云机 dev 库表数 0 复证、零 DDL；批67 明令不写 mall-ai 代码 ⇒ **现在零代码依赖**） | `DROP TABLE IF EXISTS ums_member_ai_preference;`（🔴 先摘代码里的读/写口再删表）。执行包 `docs/operations/dba-execution-package-T53.md`，签字位空着 |
+
+🔴 **第 9 行的现库读数（批67，2026-09-29 02:4x，只读）**：云机 dev 库（`mall` / MySQL **8.0.27** / 表数 **79**）目标表数到 **0**；全 schema 同名冲突**空**；命名近邻只有 10 张既有 `ums_member*`（无偏好类）；同域兄弟表 `ums_member_statistics_info` / `ums_member_tag` **都在**；`delete_status` 在本仓共 **3** 处（`oms_cart_item`/`oms_order`/`pms_product`，**都不在 `ums_*` 域**）；全库 `data_type='json'` **零命中** ⇒ 第 9 行那列 `preferences` 是本仓第一个 `json` 列，取舍写在包 §3.2。
+
 ## 建表/改表约定
 
 - 新建表统一 `ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`。
