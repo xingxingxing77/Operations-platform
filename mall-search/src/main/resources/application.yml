@@ -50,9 +50,9 @@ search:
 mall:
   internal:
     # 内部凭据守卫（D41）读的值，与 mall-portal/mall-admin 同名键、同一真值。刻意不给默认值 ⇒ 没配就起不来，
-    # 不会悄悄变成「凭据等于空串」。⚠️ 与那两个服务有一处不同：admin/portal 的真值由各自的 Nacos dataId 下发，
-    # 而 mall-search-dev.yaml 不在本次已授权的写入范围内 ⇒ 本机起 mall-search 要给 MALL_INTERNAL_TOKEN
-    # （环境变量或 -DMALL_INTERNAL_TOKEN=…），生产要么注入该 env、要么另外批准把同名键发布进 search 的 dataId。
+    # 不会悄悄变成「凭据等于空串」。✅ 三个服务的真值现在都由各自的 Nacos dataId 下发：search 这一份 09-24 批20 补上，
+    # 09-28 批62 拿 env -u MALL_INTERNAL_TOKEN 起过一次（Started MallSearchApplication in 12.59 s）⇒ 本机不再需要注 env。
+    # 🔴 但它不是 @RefreshScope：改了 Nacos 不重启等于没换（批62 同一 URL 只换头的双向读数，见 docs/operations/runbook.md §1 末）。
     token: ${MALL_INTERNAL_TOKEN}
   web:
     max-page-size: 100 #列表接口 pageSize 上界，由 mall-common 的 RequestParamGuardInterceptor 统一拦
