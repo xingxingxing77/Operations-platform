@@ -79,3 +79,78 @@
 - **`T-51`（云机凭据/鉴权基线）已按用户 09-24 22:0x 终裁「不需要管了」标为已知并接受**，当时靠的是「中间件只绑 `127.0.0.1` + 安全组按 IP 白名单」两道，复议时点 = 这台机第一次对外提供真实服务之前。本文件**不重开这条**（细则见 `plan/05` 档 B 的 `T-51`）。
 - 本文件管的是**另一颗**：对外之后「口令/凭据明文过网」这一类。🔴 它的复议时点与 `T-51` **同一句话但不同一件事** —— 只要还是 dev 单机 + 白名单，它不响；一旦要挂公网域名，§4 那七步就是前置。
 - ⚪ 本轮（批29 丙组）**只登记，不执行**：零代码、零 yml、零 Nacos、零证书、零 DDL、零前端改动，因此也**不产生任何新的门禁/IT 读数**（门禁 150 / IT 合跑 132 的现值见 `AGENTS.md` §5-§6，本轮未重跑）。
+
+## 7. 甲档可执行模板与缺件清单（批65，2026-09-28 19:1x —— 🔴 纸面件，本批**没往那台机写过一个字**）
+
+推荐档 = **甲**（§3 表第一行：反向代理终结 TLS、后端四枚 JVM 继续只听 http）。本节把它变成"给域名和证书就能直接落"的形状，并把还缺的东西点名出来。
+
+### 7.1 落地环境先量一遍（三条现证，别照常识写路径）
+
+| 量什么 | 读数（09-28 19:1x，`ssh mallcloud` 只读） | 为什么这条决定模板怎么写 |
+|---|---|---|
+| 80/443/888 谁在听 | `0.0.0.0:80` 与 `0.0.0.0:888` 都是 **nginx**（5 个 worker，`pid 126623` 起）；**443 没有任何监听** | 反代不是"新装一个 nginx"，而是**挂进这台已有的 nginx**；443 空着 ⇒ 证书一配就是第一份 |
+| nginx 是哪个 | `master process /www/server/nginx/sbin/nginx -c /www/server/nginx/conf/nginx.conf`（**宝塔自带那套**） | 不是发行版 nginx；`/etc/nginx/` 那套惯例在这台机上不适用 |
+| vhost 往哪放 | `/etc/nginx/conf.d` **不存在**；主配 `nginx.conf:96` 是 `include /www/server/panel/vhost/nginx/*.conf;`（且 `grep -rl "listen 80"` 现证 `phpfpm_status.conf` 已在占 80 的一个 vhost） | ⇒ 投放位置只有一条：**`/www/server/panel/vhost/nginx/mall.conf`**，别去建 `/etc/nginx/conf.d`（那是凭常识发明的路径） |
+
+⚠️ 与 `T-51` 的关系：这台机的 888 面板与 80 都在 `0.0.0.0`，但**安全组按 IP 白名单挡着**（`T-51` 已按用户终裁标为「已知并接受」，本批不重开）。⇒ 本节只谈"要对公网提供 https 时怎么落"，不谈那些暴露面该不该关。
+
+### 7.2 模板（占位符**不许编真值填进仓**——照 `CHANGE_ME` 那条老规矩）
+
+```nginx
+# /www/server/panel/vhost/nginx/mall.conf —— 甲档模板（批65 出，未落机）
+# 三个占位符必须由用户给：MALL_DOMAIN / TLS_CERT_PEM / TLS_KEY_PEM
+server {
+    listen 80;
+    server_name ${MALL_DOMAIN};
+    return 301 https://$host$request_uri;          # 判据 J2
+}
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${MALL_DOMAIN};
+    ssl_certificate     ${TLS_CERT_PEM};
+    ssl_certificate_key ${TLS_KEY_PEM};            # 判据 J1
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 20m;                      # 判据 J5：后台/评价图上传不被 413 挡
+    location / {
+        proxy_pass http://127.0.0.1:8201;          # 唯一上游＝网关；后端四枚不改
+        proxy_set_header Host              $host;
+        proxy_set_header X-Forwarded-Proto $scheme;  # 🔴 必带：§5 那六处回显与跳转依赖它
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_http_version 1.1;
+        proxy_set_header Connection        "";
+        proxy_read_timeout 60s;
+    }
+    # 媒体地址（§5 第 2 行）二选一，不在本模板里替你决定：
+    #  a) prod 口径本来就是 OSS ⇒ 这里什么都不加，minio.public-endpoint 保持空
+    #  b) 要拿这台机的 MinIO 对外 ⇒ 加 location /mall/ { proxy_pass http://127.0.0.1:9000/; }
+    #     并同步 minio.public-endpoint=https://${MALL_DOMAIN}/mall 与三个前端仓的 VITE_MEDIA_*
+}
+```
+
+### 7.3 应用侧只剩两件（§5 那张表里真属于"改代码/改配置"的两行）
+
+| # | 位置 | 改成什么形状 | 判据 |
+|---|---|---|---|
+| 1 | `mall-gateway/src/main/resources/application.yml:57-58`（CORS allowed origins，现值 `http://localhost:*,http://127.0.0.1:*`） | **追加** `https://${MALL_DOMAIN}`（🔴 两处同改：这份 yml 与它在 Nacos 的 `mall-gateway-dev.yaml`，只改 yml 会被 Nacos 覆盖） | 从一个 `https://MALL_DOMAIN` 的页面发跨源请求，预检与实际请求都 200；不带该 origin 的源仍被拒（阴性对照） |
+| 2 | §5 表里那六处回显/回调（`aliyun.oss.callback`、`minio.public-endpoint`、zipkin×2、monitor 的 nacos、三前端仓 `.env*`） | 全部由 `http://localhost:…` 改成 https 对外址或由 §7.2 的 `X-Forwarded-Proto` 代偿；`zipkin/nacos` 那两处在同机内网**可留 localhost**（§4 第 6 步口径） | 起一单走真回调路径（支付宝/ OSS 回调）在 https 域名下能落库；`VITE_MEDIA_*` 拼出的地址在浏览器里 `naturalWidth>0` |
+
+### 7.4 上线前判据（J1~J6，全过才算"甲档落完"）
+
+| # | 命令/动作 | 期望 |
+|---|---|---|
+| J1 | `curl -sI https://${MALL_DOMAIN}/mall-portal/seckill/sessions` | `HTTP/2 200`，且 `openssl s_client -connect ${MALL_DOMAIN}:443` 的 `notAfter` 未过期、链完整 |
+| J2 | `curl -sI http://${MALL_DOMAIN}/...` | `301` 且 `Location` 是 `https://` |
+| J3 | 后台登录 + C 端下单各走一遍 https | 全 200；网关→Nacos 发现→服务这条链不因 scheme 变化而断 |
+| J4 | 任一处依赖 scheme 的跳转（如支付回跳）落在 https | URL 前缀是 `https://`；若回落成 http ⇒ `X-Forwarded-Proto` 没传到或后端没吃 |
+| J5 | 后台传一张 >1MB 的商品图 | 不返回 413（`client_max_body_size` 生效）；🔴 413 是 nginx 层的，不是应用层 |
+| J6 | 跨源：`Origin: https://MALL_DOMAIN` | CORS 通过；换个没登记的 origin 仍被拒（**这条必须配阳性对照**，否则 200 可能来自缓存或同源） |
+
+### 7.5 🔴 缺件清单（四件，全在用户手上，我方一项都变不出来）
+
+1. **域名**（+ DNS 指到这台机 `8.138.204.116` 的公网 IP，且安全组要放行 443）——没有它 §7.2/7.3 里所有 `${MALL_DOMAIN}` 都填不了，⛔ 我不编。
+2. **证书形态**：云盾签发的一对 pem/key，还是用 Let's Encrypt（那要加一条续期任务与 80 端口的 ACME 挑战路径，模板得改）。
+3. **80 要不要强跳 https**（模板默认要；宝塔面板自己占 80 的站点若共存，`server_name` 冲突要当场定谁优先）。
+4. **媒体那格选 a 还是 b**（OSS 还是把这台机的 MinIO 对外）——选 b 会连带 `minio.public-endpoint` 与三个前端仓 `.env` 五处，等于多一轮改动。
+
+⚪ 本批**没做的**：没往云机写任何 nginx 配置、没重载 nginx、没改任何 yml/Nacos、没造域名也没编证书 ⇒ 因此**不产生任何新读数**（J1~J6 一条都没跑，它们现在是"待执行判据"不是"实测结果"）。零代码、零凭据、零 DDL。
