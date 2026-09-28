@@ -44,7 +44,9 @@ final class SearchItMiddleware {
 
     private static final List<String> SCHEMA_SCRIPTS = List.of(
             "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
-            "upgrade-return-tracking.sql");
+            "upgrade-return-tracking.sql",
+            // 🔴 批68：FAQ 语料（只 INSERT，零 DDL ⇒ 表数仍 78）
+            "upgrade-cms-help.sql");
 
     /** 与 mall-portal 的 ContainerSmokeIT 同一条实测读数：四份 SQL 灌完 = 78 张表 */
     private static final int EXPECTED_TABLES = 78;

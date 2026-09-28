@@ -103,7 +103,7 @@ class ContainerSmokeIT {
     void repositorySchemaLoadsIntoMysql8() throws Exception {
         try (Connection c = driverConnect(); Statement s = c.createStatement()) {
             for (String file : List.of("mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
-                    "upgrade-return-tracking.sql")) {
+                    "upgrade-return-tracking.sql", "upgrade-cms-help.sql")) {
                 executeScript(s, readSql(file));
             }
             assertThat(tableCount(s)).isEqualTo(78);
@@ -111,6 +111,12 @@ class ContainerSmokeIT {
                     "sms_flash_promotion_product_relation", "oms_seckill_purchase", "oms_seckill_stock_audit")) {
                 assertThat(hasTable(s, t)).as("表 %s 应存在", t).isTrue();
             }
+            // 🔴 批68：FAQ 语料只 INSERT、不建表 ⇒ 表数不变（78），但 内容 必须真灌进来 ——
+            //    不点名 upgrade-cms-help.sql 的后果正是「dev 有 FAQ、IT 库没有」而那条 faq 召回看着像通过（规格 §5）。
+            assertThat(countOf(s, "SELECT COUNT(*) FROM cms_help_category")).as("FAQ 分类").isEqualTo(5);
+            assertThat(countOf(s, "SELECT COUNT(*) FROM cms_help WHERE show_status = 1")).as("FAQ 展示中条目").isEqualTo(16);
+            assertThat(countOf(s, "SELECT COUNT(*) FROM cms_help_category WHERE help_count IS NULL"))
+                    .as("help_count 回填（不应留 NULL）").isZero();
         }
     }
 
@@ -151,6 +157,13 @@ class ContainerSmokeIT {
     private static int tableCount(Statement s) throws Exception {
         try (ResultSet rs = s.executeQuery(
                 "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()")) {
+            rs.next();
+            return rs.getInt(1);
+        }
+    }
+
+    private static int countOf(Statement s, String sql) throws Exception {
+        try (ResultSet rs = s.executeQuery(sql)) {
             rs.next();
             return rs.getInt(1);
         }

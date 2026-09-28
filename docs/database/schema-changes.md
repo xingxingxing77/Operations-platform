@@ -25,6 +25,14 @@
 
 🔴 **第 9 行的现库读数（批67，2026-09-29 02:4x，只读）**：云机 dev 库（`mall` / MySQL **8.0.27** / 表数 **79**）目标表数到 **0**；全 schema 同名冲突**空**；命名近邻只有 10 张既有 `ums_member*`（无偏好类）；同域兄弟表 `ums_member_statistics_info` / `ums_member_tag` **都在**；`delete_status` 在本仓共 **3** 处（`oms_cart_item`/`oms_order`/`pms_product`，**都不在 `ums_*` 域**）；全库 `data_type='json'` **零命中** ⇒ 第 9 行那列 `preferences` 是本仓第一个 `json` 列，取舍写在包 §3.2。
 
+🆕 **第 10 行（批68 · A2.0 落库工装 · 2026-09-29）**：
+
+| # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
+|---|------|------|------|--------|------|
+| 10 | `document/sql/upgrade-cms-help.sql` | `cms_help_category`（5 分类）+ `cms_help`（16 条 FAQ）**种子数据** | **零 DDL、零改表**：两表早已在 `document/sql/mall.sql`（`:24`/`:44`）建好 ⇒ 本脚本只 `INSERT` 分类与条目、再 `UPDATE cms_help_category.help_count` 回填（不手写死）。🔴 语料来源见下条：**本轮生成、待业务复核** | ⛔ **dev 与生产库都未执行**（我方只出脚本）。IT 侧已由四份夹具清单点名（`MallMysqlContainer` / `AdminItMiddleware` / `SearchItMiddleware` / `ContainerSmokeIT`）随容器装载 | 文件末 §4 已带注释形态的 `DELETE`（删分类 1~5 与条目 1~16）——两张表播种前都是 **0 行**，回滚即回到 0 |
+
+🔴 **第 10 行的语料来源与状态（批68 照实记）**：规格 `plan-archive/designs/2026-09-23-RAG-1-FAQ语料填表规格.md` §7 里说的「12 条文案主体可留」对应的**原回收件不在盘上**（2026-09-29 全仓 `grep` 关键词 0 命中；该规格文件本身只有生成指令 §1 与判决 §7，正文一行都没有）⇒ 本轮据 §1「本仓已实现的事实」表**生成** 16 条并落 §7 必改清单（分钟数具体化 120/60、秒杀中性、退款写「申请售后」、评价入口真表述），**未落任何本仓不具备的能力词**（无理由/上门取件/一键/秒到账/追评/转赠/自助改地址）。⛔ 业务若给正式文案，整份替换即可（表结构不动）。取证 `logs/2026-09-29-批68-A2.0落库工装与FAQ语料生成与四夹具点名.md`。
+
 ## 建表/改表约定
 
 - 新建表统一 `ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`。

@@ -27,7 +27,9 @@ final class MallMysqlContainer {
 
     static final List<String> SCHEMA_SCRIPTS = List.of(
             "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
-            "upgrade-return-tracking.sql");
+            "upgrade-return-tracking.sql",
+            // 🔴 批68：FAQ 语料（只 INSERT cms_help/cms_help_category，零 DDL ⇒ 不改表数）
+            "upgrade-cms-help.sql");
 
     /** T0 实测读数：MySQL 5.7 的 dump + 三份 upgrade 灌进 mysql:8.0 = 78 张表 */
     private static final int EXPECTED_TABLES = 78;
