@@ -71,6 +71,13 @@ SELECT id, company, company_no FROM oms_order_return_apply ORDER BY id LIMIT 1;
 SELECT a.company_no FROM oms_order_return_apply a WHERE a.id = 1;   -- 允许空结果集，不允许报错
 ```
 
+🔴 **一条运维细节（批60 用真容器现证，别照着报错文字反推成"只缺一列"）**：未迁移库上 MySQL 只报**第一个**找不到的列 ——
+- 走 MBG `Base_Column_List` 的读法报 `Unknown column 'company' in 'field list'`（列清单里 `company` 排在前面）；
+- 带别名的退款门那条报 `Unknown column 'a.company_no' in 'field list'`。
+所以生产上真报哪一列取决于语句的列序，**看到 `company` 不要以为 `company_no` 是好的**。
+
+✅ **这条风险现在已经能在门禁里被看见**：批60 新增负向夹具 `mall-portal/src/test/java/com/dev/mall/portal/it/UnmigratedSchemaGuardIT.java`（5 条判据）——它起一台**只灌 `mall.sql` + 除 `upgrade-return-tracking.sql` 之外全部脚本**的临时容器，拿**从 mapper XML 现读的产品 SQL**（不手抄）打到两台库上比对：未迁移必报缺列、已迁移必须过，另配"不点那两列的语句在未迁移库上照过"的正向对照。两发变异都有牙：把那份迁移脚本补进负向夹具 ⇒ 同时红 3 条；让正向对照去点那两列 ⇒ 红 1 条。**该类不执行任何 DDL**（§2）。
+
 ### 1.5 回滚（🔴 顺序是硬要求）
 
 ```sql

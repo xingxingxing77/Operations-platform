@@ -126,7 +126,8 @@ final class MallMysqlContainer {
         }
     }
 
-    private static String readSql(String name) throws IOException {
+    /** 🔴 批60：从 private 收成包内可见 —— 负向夹具（{@link UnmigratedSchemaGuardIT}）要读同一批脚本，不复制第二份路径逻辑。 */
+    static String readSql(String name) throws IOException {
         Path dir = null;
         for (Path candidate : List.of(Paths.get("..", "document", "sql"), Paths.get("document", "sql"))) {
             if (Files.isDirectory(candidate)) {

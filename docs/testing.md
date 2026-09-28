@@ -8,7 +8,7 @@
 | 层 | 命令 | 依赖 | 现状 |
 |----|------|------|------|
 | 纯单测（默认） | `mvn -o test` | 无 | 🔴 **205 条**全绿（09-28 03:1x 实跑 BUILD SUCCESS / 30.256 s，逐模块 `mall-common` 32 + `mall-admin` 22 + `mall-search` **16** + `mall-portal` **126** + `mall-gateway` **9**，F=E=skip=0；本行此前一直写「72 条」= 2026-09-22 17:33:42 的历史读数，且**从未把 `mall-gateway` 这个模块列进这张表**，差 130 条 ⇒ 批52 翻面，旧数链保留在此：72（09-22）→ 99 → 106 → 117 → 120 → 136 → 147 → 150 → 165 → 166 → 178 → 185 → 193 → 198 → 202（批38）→ **205**（批53-1，+3 = `SeckillWindowRelativeFixtureTest`）。现行真值同时看 `AGENTS.md` §5/§6 与队列 `baseline_gate`）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |
-| 集成测试 | `mvn -o -pl mall-portal -am -Dtest=<类名> -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false test` | Docker + 本地镜像 | 🔴 **网内 142 条 / 24 枚 IT 类**（`mall-admin` 21 + `mall-search` 3 + `mall-portal` 118；09-27 22:24:49~22:42:22、09-28 01:08:13~01:24:52、09-28 02:23:41~02:41:39 三次现证，F=E=skip=0，墙钟 **17 分 33 秒** / `Total time 16:38 min` / **18.0 分钟** ⇒ 合跑成本按 **17~18 分钟** 记，命令与限内存 argLine 见 `AGENTS.md` §5）。本行旧数「网内 39 条 / 八类合跑 43/43」是 2026-09-22 05:51:20~05:52:46 的历史读数，差 **+103 条 / +16 类** ⇒ 批52 起翻面、批54 续到 142；135→142 的 +7 是批54 新建的 `MemberProfileUpdateIT`。🔴 **合跑必须给 forked JVM 限内存**（命令见 §18 末），否则跑到最后一类会崩且**表现为读数少一类而不是失败**；⛔ 23:50~23:59 不跑合跑（`SeckillConcurrencyIT.windowGate` 拿固定时刻当未来场次 ⇒ 那 10 分钟必假红，登记在 `T-50`）⇒ 🔴 **批53-1 已修并撤销该限制**：`windowGate` 改相对当前时刻取窗（未来 `[now+60s, 23:59:59]`、已收 `[00:00:00, now-15s]`）+ 前置断言判**回绕**；残余边界仅 `23:59:00~23:59:59` 与 `00:00:00~00:00:15` 两段，撞上时前置当场写明「换时刻重跑（TIME 列无日期）」，不再报成产品缺陷。不依赖墙钟的三判据在 `SeckillWindowRelativeFixtureTest`，三发变异 M1/M2/M3 各有牙 |
+| 集成测试 | `mvn -o -pl mall-portal -am -Dtest=<类名> -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false test` | Docker + 本地镜像 | 🔴 **网内 150 条 / 25 枚 IT 类**（`mall-admin` 21 + `mall-search` 3 + `mall-portal` **126**；09-27 22:24:49~22:42:22、09-28 01:08:13~01:24:52、09-28 02:23:41~02:41:39 三次现证，F=E=skip=0，墙钟 **17 分 33 秒** / `Total time 16:38 min` / **18.0 分钟** ⇒ 合跑成本按 **17~18 分钟** 记，命令与限内存 argLine 见 `AGENTS.md` §5）。本行旧数「网内 39 条 / 八类合跑 43/43」是 2026-09-22 05:51:20~05:52:46 的历史读数，差 **+103 条 / +16 类** ⇒ 批52 起翻面、批54 续到 142；135→142 的 +7 是批54 新建的 `MemberProfileUpdateIT`；🔴 **09-28 16:2x~17:1x 第四枪 = 150 / 25 类**（三模块墙钟 `Total time 17:58 min` + portal 复跑 03:19，F=E=S=0，两法交叉 150=150：admin 21 + search 3 + portal **126**）⇒ +8 分两笔不同归属：批60 的未迁移形态负向夹具 `UnmigratedSchemaGuardIT` **+5**、另一会话批55 把 `OrderCalcAndIdempotencyIT` 8→11 = **+3**，两笔不许并成一笔记在一家账上。⚪ 第一枪那一发 `MemberFileUploadIT` 红是**环境因**（本机 `mall-minio` 被停回 Exited），起回后单类 3/3、portal 126 全绿 ⇒ 见 §34。🔴 **合跑必须给 forked JVM 限内存**（命令见 §18 末），否则跑到最后一类会崩且**表现为读数少一类而不是失败**；⛔ 23:50~23:59 不跑合跑（`SeckillConcurrencyIT.windowGate` 拿固定时刻当未来场次 ⇒ 那 10 分钟必假红，登记在 `T-50`）⇒ 🔴 **批53-1 已修并撤销该限制**：`windowGate` 改相对当前时刻取窗（未来 `[now+60s, 23:59:59]`、已收 `[00:00:00, now-15s]`）+ 前置断言判**回绕**；残余边界仅 `23:59:00~23:59:59` 与 `00:00:00~00:00:15` 两段，撞上时前置当场写明「换时刻重跑（TIME 列无日期）」，不再报成产品缺陷。不依赖墙钟的三判据在 `SeckillWindowRelativeFixtureTest`，三发变异 M1/M2/M3 各有牙 |
 
 ⚠️ 两个命令细节，漏了会白跑一轮：
 - **`-Dtest.excludedGroups=` 必须显式清空**，否则打了 `@Tag("integration")` 的用例被静默过滤，表现为 `Tests run: 0` 而不是失败。
@@ -529,3 +529,20 @@ mvn -o -pl mall-portal test "-Dtest=*IT" -Dtest.excludedGroups= -Dsurefire.failI
   ⚠️ 口径分级：「相等那一格在 N 下会不会红」本趟**没观察到**（JUnit 在同一条用例第一条断言就抛）⇒ 那条按推断写，不算读数；
   要拿它当读数就得单开一条"只断相等"的用例，而**故意留恒真断言进回归网是坏事，所以没加**。
 - ⚪ 真下单会改 `pms_sku_stock.lock_stock`，但改的是 **Testcontainers 那枚临时库** ⇒ 共享库零写入；§2 禁改的 sku 98/102 两条证据行照旧没进任何夹具。
+
+## 34. 未迁移形态的负向夹具（批60，`UnmigratedSchemaGuardIT` 5 条）
+
+🔴 编号说明：§24~§29 是历史空号（现最大号是 §33），本段按单调续 **§34**、不去占空号 —— 免得日后有人拿"24"去对旧引用。
+🔴 **它补的是测试基线的一个盲点**：共享夹具 `MallMysqlContainer.SCHEMA_SCRIPTS` 一直把 `document/sql/upgrade-return-tracking.sql` 灌进去，所以「MBG `Base_Column_List` 末尾那两列在真库里不存在」这件事**在 142 条 IT 全绿的情况下完全看不见**（半径见 `docs/operations/dba-execution-package-T48-T19.md` §1.1）。
+
+| 判据 | 形状 | 读数 |
+|---|---|---|
+| 前置自证 | 未迁移库两列数到 0、已迁移库数到 **2**、两库的 `refund_status` 都是 1 ⇒ 证明检测法测得出"已迁移"，不是只会数 0 | ✅ |
+| 主判据两枚 | 从 classpath 上的 mapper XML **现读**产品 SQL（`Base_Column_List` 与 `selectRefundContext`，不手抄）：未迁移库必报 `Unknown column`、已迁移库必须过 ⇒ 唯一变量是那份迁移脚本 | ✅ |
+| 正向对照 | 不点那两列的语句（后台列表形状）在未迁移库照过 ⇒ 半径钉在"列清单"而不是"整表不可用" | ✅ |
+| 边界自证 | 本类零 DDL（§2）：迁移脚本只当文本核对（两列追加 + 回滚段 + `ALGORITHM=INSTANT` + 硬顺序字样） | ✅ |
+
+- 单跑：`-Dtest=UnmigratedSchemaGuardIT` **5/5 绿 / BUILD SUCCESS**；两发变异 M1（把迁移脚本塞进负向夹具）红 **3** 条、M2（让正向对照去点那两列）红 **1** 条，均逐字节还原后复跑 5/5 绿。
+- 🔴 一条读数纠正了三处断言写法：未迁移库上 MySQL **只报第一个缺列** —— 走列清单报 `Unknown column 'company'`，带别名那条报 `Unknown column 'a.company_no'`；断言要钉"缺列 + 指向这两列之一"，钉死列名会把真实故障判成断言坏。
+- ⚠️ 运维提醒（本轮踩实）：**本机 `mall-minio` 是 C 端上传 IT 的依赖**，收口时别把它"归位"关掉 —— 关掉后 `MemberFileUploadIT` 会以 `code:500 图片上传失败，请稍后重试` 的形式**伪装成测试失败**（服务端的拒绝行为是对的，错在环境）。要停的是自己起的 JVM/node。
+
