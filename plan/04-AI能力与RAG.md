@@ -101,3 +101,36 @@
 1. 🔴 **「零计费」口径作废**：§6 末行与 `Plan-humun.md` §15 那句「本机全走 Ollama，无外部 API 依赖 ⇒ **不做按 Agent 分账**（没有对账对象）」被"接入云端"直接推翻 —— **现在有对账对象了** ⇒ 按能力/按 Agent 的成本分账从"否决"升为 **M7 验收项**。
 2. **D23 状态翻面**：它的前提是「rerank 缺模型 ⇒ 交付 RRF + 默认恒等实现」。缺模型这一条现在有两条解（本地 cross-encoder / 云端 listwise），**恒等实现不再是终态**；D48 记此变更，D23 原文不删（它是当时的真实读数）。
 3. ~~**FAQ 内容生产是档 A 欠账**（只有你能定）~~ 🔴 **09-24 04:4x 本条整条作废（旧稿原文附后，一字未删）**：**12 条文案已在 09-23 18:4x 回收并按 §7 判决放行主体** ⇒ 内容生产这件事**不再卡在你手上**，本项已从 `plan/05` 档 A 出账。🔴 **A2.0 的欠账口径随之改写 = 「语料已到手，缺落库工装」**：① 规格文件 §7「落库前必改清单」6 条落完；② 新文件 `document/sql/upgrade-cms-help.sql`（只有 INSERT、零 DDL）；③ `MallMysqlContainer:29`／`AdminItMiddleware:53`／`SearchItMiddleware:46`／`ContainerSmokeIT:105` **四份**独立清单各点名一行（🔴 旧稿写「三处」已被 §7 现证推翻）；④ admin 侧 `CmsHelpController`/`CmsHelpService`（现零）+ 后台页；⑤ 切块 + embed + upsert。｜旧稿：3. **FAQ 内容生产是档 A 欠账**（只有你能定）：`cms_help` 表和字段都能用，但**政策/售后文案谁来写、写几条**不是代码问题 —— 已登记 §5 档 A。后台 CRUD + seed 数据**属"只缺我方实现"**，排进 A2.0，不占你的口径。
+
+---
+
+## 6.6 M4 前置底账（2026-09-28 现查 · 🔴 门仍是 `false`，本节只回答"一开工要面对什么"）
+
+> 三条裁定已进 `docs/decisions.md` **D68**：落点＝本仓 `mall-ai/`（不进根 pom 的 modules）、**Langfuse 排到最后**、`done.traceId` 临时由服务端自生成（字段不动）。本节是**读数底账**，不是新决策。
+
+### 6.6.1 现状五条（全部一手，2026-09-28 量）
+
+| # | 查什么 | 现证读数 | 一开工意味着 |
+|---|---|---|---|
+| 1 | Java 侧换票端点（§6 冻结契约第一行） | `grep -rn "member/ai/ticket\|AiTicket" --include=*.java mall-portal/src/main` = **0 命中** | 批66 要在 `mall-portal` 新写 `POST /member/ai/ticket`（带登录态、`expiresIn:300`、服务端权威 `sessionId`、票只存内存） |
+| 2 | 网关 AI 路由 | `mall-gateway/src/main/resources/application.yml` 里无任何 `ai` 路由；白名单（`:62-93`）**不含** `/mall-ai/**` | 批66 加静态 `uri: http://127.0.0.1:8000` + `Path=/mall-ai/**` + `StripPrefix=1`（B-F4）；⚠️ 白名单不含 ⇒ **只带 `X-AI-Ticket` 的真实行为还没量过**（§8.1 待验 4 至今是 ❌），这格必须先取读数再定前端 token 装配 |
+| 3 | Nacos 配置位 | `mall-ai-dev.yaml` 与 `mall-ai.yaml` 都只回 **22 字节**（v1 API 的 not-exist 形状）| 批66 建 dataId 放三键（base_url / 模型名 / 密钥）——D50 免请示，但**密钥值要用户给**，我方不生成也不猜 |
+| 4 | 记忆红线的表 | 云机 dev 库 `information_schema.tables` 数 `ums_member_ai_preference` = **0**；库内名字含 ai 的表只有 `pms_es_sync_fail_log`；`document/sql` 里没有定义它的脚本 | 🔴 **新 DDL** ⇒ 立 **T-53**（`plan/05` 档 A）：我方只出预检/建表/验证/回滚的纸面包，执行权在用户/DBA。没这张表 D43 那条红线落不了 |
+| 5 | RAG 的语料位 | `GET localhost:9200/_cat/indices` = 只有 **pms（110 docs）** | A2.0 那件欠账（FAQ 落库工装 + admin 页 + 切块 embed）仍是**零**，且它依赖的第 4 格 CMS 表结构要不要动，等批68 现场定（🔴 不许借 RAG 塞 DDL） |
+
+### 6.6.2 A1 探针：七道里六道能跑，第七道按 D68 推迟
+
+- 执行体就位：`Python 3.13.15`（`E:\python3.13`）、`pip 26.2.1`；两条源直测都通 —— `pypi.org/simple/langgraph/` 与清华源都 **http=200** ⇒ "装不上包"不是借口。
+- 可跑六道：① checkpoint-sqlite 3.1.1 × LangGraph 1.2.x 兼容性；② OpenAI SDK × langchain-openai 1.5.1；④ `/v1/responses` 请求/响应形状与 `usage` 是否含 thinking 内部迭代；⑤ StepFun 有无原生流式（SSE 帧形态）；⑥ `req.on(close)` vs `res.on(close)`（B-F8，实测过只有后者触发，要在真 FastAPI 上复量一次）+ 卡片绝对地址那条（B-F3）。
+- 🟡 **推迟一道**：③ Langfuse 4.15.4 的 `@observe` 导入路径 —— 按 D68 进**批69**（最后）。⇒ 前期出问题时只有日志 + 自生成 traceId 可追，这条要写进每一批的三分法，别当成"探针全过了"。
+
+### 6.6.3 开工顺序（等用户下令，四批，卡已挂在 `plan/08`）
+
+| 批 | 内容 | 判据上限 | 为什么这个次序 |
+|---|---|---|---|
+| **批66** | mall-ai 骨架（FastAPI + `/chat/stream` 的 SSE 帧 + 双头鉴权）+ `mall-portal` 换票端点 + 网关静态路由 + `mall-ai-dev.yaml` dataId | ≤**7** 条（H5 端到端四条 W1~W4 从 mock 换成真服务 + 三条后端判据） | 先打通**最小通路**：没服务本体时 A2.0 的 embed 没处接，W1~W4 也一直在拿 mock 交差 |
+| **批67** | **T-53 纸面 DDL 包**（`ums_member_ai_preference` 建表 + 预检 + 回滚 + 会员自助清除的验收形状）＋ 记忆红线两条读数（画像不入 checkpoint、Redis 只当可丢缓存）| ≤**5** 条，全纸面 | D43 的红线没表就落不了；但**我方一条 SQL 都不执行**（§2），出包即交 |
+| **批68** | RAG：A2.0 落库工装（`document/sql/upgrade-cms-help.sql` + 四份 IT 夹具清单各加一行 + admin 侧 `CmsHelpController/Service` + 后台页 + 切块 embed）+ 六条 RAG 判据 | ≤**8** 条 | 语料表与 embed 通道要在服务能跑之后接，且这一步会真花钱（embedding 调用） |
+| **批69** | 🟡 **Langfuse 与全链路复测（最后，用户明令）**：启动 `E:\langfuse` 那六枚**别人的容器前先要一句授权**；接 `@observe`、把自生成 traceId 换成关联键、重跑探针③ | ≤**6** 条 | 用户原话「等所有服务和功能都完成再测试」 |
+
+⚠️ 两条硬约束照旧：M4 任一批都要 **E 档独占**（现可用内存 5.13 G 的实测口径，ES/mongo/search/JVM/AI 服务不能和别的事并批）；模型调用花真钱且要**总量闸**（发数上限 + 单发 max_token + 每发后再判，记忆里那条 76 字输入烧出 ¥1.73 的教训）。
