@@ -173,3 +173,25 @@ ALTER TABLE `oms_seckill_purchase` DROP COLUMN `active_flag`;
 |---|---|---|---|---|---|---|
 | `T-48①` | | | | | | |
 | `T-19` | | | | | | |
+
+---
+
+## 5. 已核环境的现库读数（批61，2026-09-28 18:0x，**全只读、零 DDL**）
+
+🔴 **实例身份先钉住**（`AGENTS.md` §6 第 6 条：反向结论必须带身份）：本节所有读数量在**云机那枚 `mall-mysql` 容器里的 `mall` 库**上，它就是 09-24 18:5x 之后四枚服务实际连着的那枚库（经 `mallcloud` 隧道的 `localhost:3307`）。版本 `SELECT VERSION()` = **8.0.27**、`mall` 库表数 **79**。⚠️ 本文 §1.2/§2.6 里那句「本机 dev 实测 MySQL `8.0.46`」**不是这枚库**，是 09-24 之前那套本机容器库（`AGENTS.md` §3.9：本机 `mall-*` 旧容器数据已不再更新）⇒ 两处版本号并存是对的，别当成矛盾。
+
+| 预检项 | 命令（原文照 §1.2 / §2.2） | 云机 dev 库读数 | 判读 |
+|---|---|---|---|
+| `T-48①` ①「两列是否已在」 | `information_schema.columns … column_name IN (company,company_no)` | **2** | 🔴 **非 0 ⇒ 这枚库已迁过，按 §1.2 括注直接跳到 §1.4 验证**，不再执行 1.3 |
+| `T-48①` ② 版本能力 | `SELECT VERSION()` | `8.0.27` | ≥ 8.0.12 ⇒ 真要执行时 `ALGORITHM=INSTANT` 可用（本库用不上） |
+| `T-48①` ③ 基线留底 | `COUNT(*)` / `CHECKSUM TABLE` | 23 行 / `2598546320` | 供生产执行前后比对；⚠️ 与 §7 台账里本机那两枚（22 行 `2694049927`、`mall_t0` 21 行 `416225462`）**是三枚不同实例的不同读数**，不许互相覆盖 |
+| `T-19` ② 索引名与列序 | `information_schema.STATISTICS` | `uk_member_session_product_active`（NON_UNIQUE=0，四段 `member_id→session_id→product_id→active_flag`）；**旧名 `uk_member_session_product` 命中 0** | ⇒ 换索引这件事在这枚库上**已完成**，§2.3 那条「先建新再删旧」无需重做 |
+| `T-19` ③ 重复行预检 | `… WHERE cancelled <> 1 GROUP BY 1,2,3 HAVING c>1` | **0 行** | 建唯一索引的前提在场（本库已建成，等于二次确认） |
+| `T-19` ④ 生成列 | `information_schema.columns … active_flag` | **1**（`tinyint` / `VIRTUAL GENERATED`）；表 6 行、其中 `cancelled=1` **5** 行、`active_flag IS NULL` **5** 行 | 生成列语义逐字对得上（取消行 `active_flag` 为 NULL ⇒ 不占唯一键） |
+
+### 5.1 顺手把整个结构变更台账核了一遍（不止这两件）
+
+把 `docs/database/schema-changes.md` 的 8 行逐条打到这枚云机 dev 库上数对象（只读）：`oms_seckill_purchase` 1 表/旧唯一键 0、`oms_seckill_stock_audit` 1 表 + `idx_seckill_audit_goods` 1、`pms_comment` 两列 2 + `uk_order_item`/`idx_member_id` 都在、`oms_order_return_apply` 退款三列 3 + `uk_refund_trade_no` 1、秒杀场次种子 **47** 行、`pms_es_sync_fail_log` 表 1 / **10** 列 / **3** 索引。⇒ **dev 侧八条全在迁后形态，无欠账**。
+
+🔴 **本节的实际用处 = 把差集钉小**：这两件 DDL（以及台账第 7、8 行）在**我方能够着的任何环境里都已经执行完**，剩下的唯一一段是**生产库与任何其它环境**，而那一侧我方无访问权 ⇒ 本包的 §1/§2 从「待执行」降格为**「待递送」**：DBA 只需按 §1.2/§2.2 在**目标环境**跑那三条预检，非 0 就说明那枚库也早迁过、直接跳验证；为 0 才走 §1.3/§2.3。
+⚪ 本节不改动 §1.3/§2.3 的任何 SQL 原文，也不改动 §4 签字位（那栏只有执行者能填）。取证日志 `logs/2026-09-28-批61-两件DDL的现库差集读数与dev侧结案.md`。
