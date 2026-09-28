@@ -58,6 +58,18 @@
 | 3 | 迁移在途消息：**停生产端发送 → 排空旧队列（消费者跑完，`messages=0`）→ 删旧队列 → 按第 2 步参数重建 → 恢复发送**。窗口内取消链路会短暂不通，🔴 必须有超时扫描兜底在场（`sweepUnpaidExpired` 每 60 秒那一档，见 D30 代价段） | 排空前 `messages` 归 0 才允许删队列；重建后打一条真取消 ⇒ 消费端回补 + `cancelled=1`；再故意制造一次消费失败 ⇒ 消息落进 `mall.seckill.cancel.dlq` 而不是无限重投 | 若第 3 步中断：旧队列已删、新队列已建 ⇒ **只能继续往前**（恢复发送 + 靠扫描兜底），这栏写「无干净回退」是有意的 |
 | 4 | 补一条告警：`dlq` 深度 > 0 要能看见（现在只有 `logs/`，没有告警链路 = 企业级基线里「异步链路要重试+告警+降级」那条欠账） | 有可执行的读数入口（哪怕是 `rabbitmqctl list_queues` 的一条巡检命令 + 文档化阈值） | 只读巡检，无需回退 |
 
+### C.1 ✅ 批64 已把 dev 云机这一格做完（2026-09-28 18:4x~18:5x）—— 生产照这一节做，读数就是判据形状
+
+- **迁移前现状（现读）**：`mall.seckill.cancel` messages=0、consumers=0、**arguments = `[]`**；exchange 只有 `mall.seckill.direct`/`mall.seckill.direct.ttl` ——种子 SQL 里那个 `mall.seckill.dlx` 在真拓扑里**根本不存在**（批7 的"全仓无 owner"这条在 broker 侧复证）。
+- **第 2 步（代码声明）落地**：`QueueEnum.QUEUE_SECKILL_CANCEL_DLX`（exchange `mall.seckill.dlx` / queue `mall.seckill.cancel.dlq` / rk `mall.seckill.cancel.failed`）+ `seckillCancelQueue()` 换成带 `x-dead-letter-*` 的 `QueueBuilder`。
+- 🔴 **第 3 步最重要的一个纠正（我先前写错了，被读数推翻）**：在**未迁移**的队列上启动新代码，**服务照样起来、消费端照样挂上**——现证 `Started MallPortalApplication in 26.013 s`、`mall.seckill.cancel` consumers=1 而 arguments 仍是 `[]`，只有 `RabbitAdmin` 的声明连续报 `PRECONDITION_FAILED - inequivalent arg 'x-dead-letter-exchange'`（同一轮 **5 次**）。⇒ 危害形态是「**死信接线静默不存在**」，不是"起不来"——服务看着完全健康，所以比启动失败更容易漏。本单第 2 步原先那句"启动会失败"按此更正。
+- ⚠️ **还有一个连带的坑（同一轮现证）**：那一轮排在其后的声明会被跳过——第一次迁完出现 `dlq` 建出来了而 **dlx→dlq 绑定缺失**；把队列删掉后**再重启一次让整轮声明跑完**（`PRECONDITION_FAILED` 计数归 **0**）绑定才补齐。⇒ 交付判据不能只看队列在不在，要看**绑定 + 一次真投递**。
+- **第 3 步执行序列（照做即可）**：先证 `messages=0`（本例就是 0，不是排空出来的）⇒ `rabbitmqctl -p /mall delete_queue mall.seckill.cancel`（回执 `Queue was successfully deleted with 0 messages`）⇒ 起服务由声明重建 ⇒ 需要时再重启一次补绑定。
+- **迁移后现读（三条都在）**：`mall.seckill.cancel` arguments = `[{x-dead-letter-exchange, mall.seckill.dlx}, {x-dead-letter-routing-key, mall.seckill.cancel.failed}]`、consumers=1、messages=0；`mall.seckill.dlx`(direct) 存在；绑定 `mall.seckill.dlx → mall.seckill.cancel.dlq (rk mall.seckill.cancel.failed)` 在 `list_bindings` 里可见。
+- **端到端接线证明（第 3 步的"判据"本体）**：`rabbitmqadmin -V /mall publish exchange=mall.seckill.dlx routing_key=mall.seckill.cancel.failed payload={...}` ⇒ `dlq` 深度 **1**；再用 `rabbitmqadmin get queue=mall.seckill.cancel.dlq ackmode=ack_requeue_false` 把它取出来，回显的 `exchange=mall.seckill.dlx / routing_key=mall.seckill.cancel.failed` 与 payload 逐字对上 ⇒ 路由真在跑，不是"队列建了个空壳"。验完 `purge_queue` 归零（现读 dlq messages=0）。
+- 第 4 步（告警）落成的形状：**巡检命令 + 阈值口径**写进 `docs/operations/runbook.md` §2.1；⚪ 没接监控链路，这条不许写成"已告警"。
+- ⚪ **本批没做的两件事**：① 消费端抛业务异常 ⇒ 重试耗尽 ⇒ 落 dlq 这**整条真实故障路径**没造（要 contrived 一条会抛的单；现证的是接线与参数，Spring 默认 3 次重试后 reject 不重投属既有行为）；② `mall.order.cancel` 那条老队列**同形但没动**（它的 DLX 缺不缺归下一次评估，本批不扩范围）。复跑判据：`mvn -o -pl mall-portal test -Dtest=SeckillScheduledAndMqIT`（批64 现证 5/5 绿，且日志里 PRECONDITION_FAILED 计数 0）。
+
 **风险与边界**：⚠️ 第 3 步是**运维动作**不是代码改动，我方不代跑也不借机偷偷做（队列拓扑一改，全仓 `@RabbitListener` 的绑定期望值都要复跑）。
 ✅ **原先写在这里的那个前置已经满足**（09-23 批14 前置，用户拍「开」⇒ **D47**）：普通订单的兜底定时器 `OrderTimeOutCancelTask`
 从「注释掉的 `@Component`」换成配置开门控，`application-dev.yml`/`application-prod.yml` 都置 `mall.order.timeout-cancel.enabled=true`，

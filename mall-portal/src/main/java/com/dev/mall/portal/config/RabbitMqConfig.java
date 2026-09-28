@@ -91,9 +91,57 @@ public class RabbitMqConfig {
                 .build();
     }
 
+    /**
+     * 秒杀取消消费队列的**死信交换机**（T-18）。
+     * 🔴 它不是装饰：这条队列中过一条毒消息就会被静默丢弃或热循环，因为没有下一个去处。
+     * 本仓的种子 SQL 里 {@code mall.seckill.dlx} 一直没有 owner（批7 现证全仓零命中），这份声明就是那个 owner。
+     */
+    @Bean
+    DirectExchange seckillDlx() {
+        return (DirectExchange) ExchangeBuilder
+                .directExchange(QueueEnum.QUEUE_SECKILL_CANCEL_DLX.getExchange())
+                .durable(true)
+                .build();
+    }
+
+    /**
+     * 死信落地的队列 —— 故意**不挂消费者**：一有人消费就等于把死信悄悄清掉，深度再也看不见。
+     * 巡检读数是 {@code rabbitmqctl -p /mall list_queues name messages} 里这一行的 messages>0（阈值与命令见 docs/operations/runbook.md）。
+     */
+    @Bean
+    public Queue seckillCancelDlq() {
+        return QueueBuilder
+                .durable(QueueEnum.QUEUE_SECKILL_CANCEL_DLX.getName())
+                .build();
+    }
+
+    @Bean
+    Binding seckillCancelDlqBinding(DirectExchange seckillDlx, Queue seckillCancelDlq) {
+        return BindingBuilder
+                .bind(seckillCancelDlq)
+                .to(seckillDlx)
+                .with(QueueEnum.QUEUE_SECKILL_CANCEL_DLX.getRouteKey());
+    }
+
+    /**
+     * 秒杀取消消费队列。
+     * 🔴 带 {@code x-dead-letter-*} 参数，而<b>队列参数建后不可改</b>（D42）。批64 在 dev 云机现证它的失效形态：
+     * 在已存在且无这些参数的队列上启动，服务<b>照样启动成功</b>（{@code Started MallPortalApplication in 26.013 s}）、
+     * 消费端<b>照样挂上去</b>（{@code mall.seckill.cancel} consumers=1、args 仍是 {@code []}），
+     * 只有 {@code RabbitAdmin} 的声明连续报 {@code PRECONDITION_FAILED - inequivalent arg 'x-dead-letter-exchange'}（同一轮 5 次）
+     * ——⇒ 危害是<b>死信接线静默不存在</b>，不是起不来；服务看着完全健康，所以比启动失败更容易漏。
+     * 更阴的是那一轮排在其后的声明会被跳过：批64 就遇到 {@code dlq} 建出来了而 {@code dlx→dlq} 绑定缺失，
+     * 重启让整轮声明跑完（{@code PRECONDITION_FAILED} 计数 0）才补齐。
+     * ⇒ 迁移只能「先证 {@code messages=0} → 删旧队列 → 由本声明重建」，顺序与读数见
+     * {@code docs/operations/change-ticket-T13-T15-T18.md} §C 第 3 步（dev 云机已按此迁完并验过死信真落地）。
+     */
     @Bean
     public Queue seckillCancelQueue() {
-        return new Queue(QueueEnum.QUEUE_SECKILL_CANCEL.getName());
+        return QueueBuilder
+                .durable(QueueEnum.QUEUE_SECKILL_CANCEL.getName())
+                .withArgument("x-dead-letter-exchange", QueueEnum.QUEUE_SECKILL_CANCEL_DLX.getExchange())
+                .withArgument("x-dead-letter-routing-key", QueueEnum.QUEUE_SECKILL_CANCEL_DLX.getRouteKey())
+                .build();
     }
 
     @Bean

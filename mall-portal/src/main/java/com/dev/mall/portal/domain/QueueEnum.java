@@ -22,7 +22,12 @@ public enum QueueEnum {
     /**
      * 秒杀订单超时取消延迟队列
      */
-    QUEUE_TTL_SECKILL_CANCEL("mall.seckill.direct.ttl", "mall.seckill.cancel.ttl", "mall.seckill.cancel.ttl");
+    QUEUE_TTL_SECKILL_CANCEL("mall.seckill.direct.ttl", "mall.seckill.cancel.ttl", "mall.seckill.cancel.ttl"),
+    /**
+     * 秒杀取消消费队列的**死信**三件套：交换机 {@code mall.seckill.dlx} + 队列 {@code mall.seckill.cancel.dlq}
+     * + 路由键 {@code mall.seckill.cancel.failed}。消费端重试耗尽后消息落这里，而不是被静默丢弃或热循环。
+     */
+    QUEUE_SECKILL_CANCEL_DLX("mall.seckill.dlx", "mall.seckill.cancel.dlq", "mall.seckill.cancel.failed");
 
     /**
      * 交换名称

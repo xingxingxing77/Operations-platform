@@ -101,6 +101,16 @@ curl -s -m 15 -o /dev/null -w 'http=%{http_code}\n' localhost:8201/mall-search/e
 
 ⚠️ `MSYS_NO_PATHCONV=1` **只能内联给 curl 用**，与 `mvn` 同条命令会让 java 拿不到 classpath（报「找不到主类 Launcher」，看着像 OOM 但不是）。
 
+
+### 2.1 死信队列巡检（批64 新增 —— `T-18` 补上 DLX 之后，告警面就是这一条命令）
+
+```bash
+# 云机形态（服务连的是那台）：
+ssh mallcloud "sudo docker exec mall-rabbitmq rabbitmqctl -p /mall list_queues name messages consumers arguments"
+```
+
+🔴 期望值（批64 于 09-28 18:5x 迁完的 dev 云机现值，逐条读出来的）：`mall.seckill.cancel` 的 arguments = `[{x-dead-letter-exchange, mall.seckill.dlx}, {x-dead-letter-routing-key, mall.seckill.cancel.failed}]`、`consumers=1`（说明消费端挂在带死信参数的队列上）；`mall.seckill.cancel.dlq` 存在且 `consumers=0` —— ⚠️ **故意不挂消费者**：一挂就等于把死信悄悄吃掉，深度再也看不见。`mall.seckill.cancel.ttl` 的参数不变（它仍指向业务 exchange，那是延迟投递不是死信）。
+阈值口径：**`dlq` 的 messages > 0 就是要人看**。本仓**没有告警链路**（没接 Prometheus/Alertmanager），所以这条命令就是全部的"告警面"——账面到此为止写「有读数入口」，不许写成「已接告警」；接进监控属运维窗口的事，登记在 `plan/05` 档 B。
 ## 3. 停止纪律与关闭序列
 
 ### 3.1 一轮跑完的关闭序列（2026-09-21 00:46 实测过；⚠️ 那次连 `docker desktop stop` 一起做了，**2026-09-22 04:4x 起这一步作废**，见下面 ③）
