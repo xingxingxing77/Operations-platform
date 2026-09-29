@@ -20,6 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.analysis.comment_analysis import CommentAnalyzer, AnalysisUnavailable
 from app.config import load_settings
 from app.frames import ask, card, delta, done
 from app.java_client import JavaClient
@@ -111,6 +112,9 @@ async def lifespan(app: FastAPI):
     #    2026-09-29 in-situ 现证：同一请求 trust_env=True 得 502/len0，False 得 200/len1137。
     app.state.llm = LlmStream(settings)
     # FA3：洞察这一跳的生成器。两个闸（单发 token 上限，缺省 800 / 单次等待上限，缺省 8s）从配置读 —— 800 那一档是端到端现证的（200 会被思考型模型的推理吃光 ⇒ 静默回空）。
+    # A5：评价分析器（与洞察同一个 LLM 客户端；两个闸缺省 800 / 12s）
+    app.state.analyzer = CommentAnalyzer(app.state.llm, max_tokens=settings.analysis_max_tokens,
+                                         timeout_seconds=settings.analysis_timeout_seconds)
     app.state.insight = InsightWriter(app.state.llm, max_tokens=settings.insight_max_tokens,
                                       timeout_seconds=settings.insight_timeout_seconds)
     # 只读通道（批70-2）：5 个只读接口的出口。客户端复用上一条 http（判据⑦：不在请求内现建现关）。
@@ -329,6 +333,52 @@ def _insight_body(text: str, generated: bool, reason: str, trace_id: str,
                                   "hitsUsed": min(len(body.hits), MAX_HITS)}},
                         headers=headers)
 
+
+
+class CommentAnalysisBody(BaseModel):
+    """`POST /analysis/comment` 的请求体（调用方是 mall-portal 的**服务间**调用）。"""
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    comment_id: int = Field(alias="commentId", gt=0)
+    product_id: int | None = Field(default=None, alias="productId")
+    product_name: str = Field(default="", alias="productName", max_length=200)
+    content: str = Field(min_length=1, max_length=500)
+    star: int | None = Field(default=None, ge=1, le=5)
+
+
+@app.post("/analysis/comment", response_model=None)
+async def analyze_comment(request: Request, body: CommentAnalysisBody) -> JSONResponse:
+    """A5 第一片：一条评价 → 结构化结论（sentiment / quality / aspects / keywords）。
+
+    - 🔴 **入站鉴权是内部凭据**（`X-Mall-Internal-Token`，D41 同一枚）：调用方是 mall-portal 的
+      afterCommit 触发器，**不是**浏览器；⛔ 这里没有 C 端入口（评价分析不该被会员直接驱动花费）。
+    - 🔴 **解析不出合规结构 / 模型不可用 ⇒ 200 + `analyzed=false` + reason**，由调用方决定不写回
+      （⛔ 不许拿中性值去顶 —— 那等于把"没分析成"写成"分析结果是中性"）。
+    - 返回体带 `model`，便于回写时记 `ai_model`（M7 分账要按模型对账）。
+    """
+    state = request.app.state
+    trace_id = uuid4().hex
+    if request.headers.get("X-Mall-Internal-Token") != state.settings.internal_token:
+        # 与 mall-search 的内部守卫同形：不回显凭据值，也不说"你猜对了没有"
+        return JSONResponse({"code": 401, "message": "缺少内部凭据", "data": None},
+                            status_code=401, headers={"X-Trace-Id": trace_id})
+    try:
+        got = await state.analyzer.analyze(body.content, body.product_name)
+    except AnalysisUnavailable as e:
+        LOGGER.warning("trace_id=%s 评价分析不可用：%s（comment_id=%s）", trace_id, str(e)[:120], body.comment_id)
+        return JSONResponse({"code": 200, "message": "success",
+                             "data": {"analyzed": False, "reason": f"model-{e}", "commentId": body.comment_id,
+                                      "traceId": trace_id}},
+                            headers={"X-AI-Fallback": "true", "X-Trace-Id": trace_id})
+    LOGGER.info("trace_id=%s 评价分析 comment_id=%s analyzed=%s sentiment=%s quality=%s aspects=%d keywords=%d usage=%s",
+                trace_id, body.comment_id, got.analyzed, got.sentiment, got.quality, len(got.aspects),
+                len(got.keywords), getattr(state.llm, "last_usage", None))
+    return JSONResponse({"code": 200, "message": "success",
+                         "data": {"analyzed": got.analyzed, "sentiment": got.sentiment, "quality": got.quality,
+                                  "aspects": got.aspects, "keywords": got.keywords,
+                                  "model": state.settings.llm_model, "reason": got.reason,
+                                  "commentId": body.comment_id, "traceId": trace_id}},
+                        headers={"X-Trace-Id": trace_id})
 
 
 @app.post("/chat/stream", response_model=None)

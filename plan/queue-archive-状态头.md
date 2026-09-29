@@ -951,3 +951,22 @@ next_run_hint: 🔴 **下一段按这个序**：① **A5 评价智能分析（�
 # ↳ comment 面轮搬出
 self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
 ```
+
+## 11. A5 第一片轮（2026-09-29 23:0x）搬走的六把键
+
+> 键名就是它当时的键；正文一字未改。`mode` / `self_stop` 本轮没改值（仍成立），按协议一并留档。
+
+```text
+# ↳ A5 第一片轮搬出
+mode: staged-execution          # 🔴 **2026-09-29 20:2x 计划体系卫生轮翻面**（旧值 `halted` 的正文已逐字追加到 `plan/queue-archive-状态头.md` §3，本文件不再用 `*_archived_*` 键存档）。**为什么现在敢翻（一手读数，不是推断）**：`halted` 那段自述的唯一卡点是「作业 `0c184a29` 仍 `enabled=1`、执行会话内没有排程工具、停用只能由用户做」—— 而**用户已经做了**：`main.sqlite::scheduled_tasks` 只读现证 `enabled=0` / `pause_reason=manual` / `next_run=null` / `updated_at=2026-09-24 14:12:34`（工装 `.qoder-tmp/s3-jobs.py`，20:0x 复跑）。⇒ 卡点于 09-24 14:12 消解，只是没人勾账（同一批 `self_stop` 也一起结案）。🔴 **本键不是每小时槽的开关**：那把开关是作业的 `enabled`（现值 0）；本键只决定「领批开发」还是「只做观测」。现行分工 = `AGENTS.md` §0（09-29 17:0x D70 单一开发方）⇒ 接手那棒会话自己领批、自己验证。
+# ↳ A5 第一片轮搬出
+cursor: 🔴 **2026-09-29 22:3x~22:5x ⑤-4 的 comment 面已交 ⇒ 判据⑤-4「三条写路径」与判据⑤-3「三张面」都齐了**（portal 加内部只读口 + 作业第三张面 + 块级差集抽共用；零 DDL、只本地提交）。读者要点：① **comment 面落码**：`comment_face.py`（索引/mapping/切块/指纹单一定义，`FACES['comment']` 也读它）、portal `GET /internal/comment/for-index`（`/internal/**` 既有内部凭据）、`run_comment_tick`；并把「块级差集 + embed + 删除」抽成 **faq/comment 共用 `align_chunks`**；② **真读数**：建索引 4 条/4 块/4.26s → 增量 0；**真发一条评价（会员态，`POST /comment/create`）⇒ 块 24.7s 出现**（≤1 分钟成立）、删除 18.3s/31.4s 消失、还原 4→5→4；**`corpus=comment` 检索 hits=5（bm25=[6] / knn=[6,5,1,3,10]）** ⇒ ⑤-3 三张面齐、顺带现证两路不同路；③ 🔴 **现场真缺陷已修**：三面串行且不各自兜错 ⇒ `faq` 面源连不上时**排在后面的 comment 面永远轮不到**（一张面坏掉静默拖停另一张）⇒ `run_faces` 逐面兜错 + `tolerate_failures`；④ 两条既有判据按新事实更新（FACES 2→3 张面；「未知语料」样本从 `comment` 换成 `no-such-face`，否则它悄悄不再测未知面）；⑤ ⚠️ 工装坑：按解释器路径认作业会**误杀同解释器的 mall-ai** ⇒ 认 PID 要认到端口/命令行，且 venv Python 是启动器+子进程成对；⑥ 基线：pytest **145→152**、门禁 **217 不回退**。取证 `logs/2026-09-29-批71第八段-comment面增量对齐与评价写路径.md`；机制读数 `docs/api/search.md` §9.2
+# ↳ A5 第一片轮搬出
+last_run: 2026-09-29T22:3x~22:5x      # 会话（**⑤-4 comment 面 · C 档：portal + mall-ai + 对齐作业** · 零 DDL）：读码更正（第三张面属 A2.1 不是 A5；写口早在位、缺的是全量读口）⇒ portal 内部只读口 + `comment_face.py` + 作业第三张面 + 抽 `align_chunks`；pytest 145→152；门禁 217；真链路：建索引 4/4/4.26s、真发一条评价 24.7s 进向量、删除 18.3s/31.4s、还原 4→5→4；`corpus=comment` hits=5（两路不同路）。🔴 现场抓到「一面失败饿死后面的面」并修；⚠️ 停服务时按解释器路径误杀 mall-ai（探针断了一截、补删了探针评价）⇒ 已记纪律。
+# ↳ A5 第一片轮搬出
+last_result: batch71-seg8-comment-face-alignment-and-review-write-path-pytest-145-to-152 # ⑤-4 三条写路径齐、⑤-3 三张面齐；# 修「一面失败饿死其余面」；# 门禁 217 不回退
+# ↳ A5 第一片轮搬出
+next_run_hint: 🔴 **下一段按这个序**：① **A5 评价智能分析（批75，待立项）** —— 第三张面已落 ⇒ 它现在只差「提交 → MQ/异步 → Python 分析 → 回写 `ai_*` 列 + pros/cons 聚合」（表 `pms_comment_ai_aspect` 与那六列 DDL 早已在库）；② 三张面的**常驻对齐归属**（`jobs/embedding_job.py --interval` 谁拉起：进程管理器 / systemd / cron，**仍未定** —— 现在有三面了，这件事更该定）；③ 别名表残留（`app.retrieval` 那侧只剩 in-situ 一格）；④ 三条待你点头：**insight 客户端要不要 `max_retries=0`**、**⑤-6 的「分数阈值」要不要做**、**「真压 StepFun 限流拿真 429」**（≈¥1，打第三方限流器）；⑤ 小项：AI 路径的 `list` 不带 `highlightName`。🔴 **读法照卫生轮**：一条命令取 6 把键 + `baseline_*`；⛔ 收口别在队列里新建 `*_archived_*` 键（本轮六把在归档文件的 §10）
+# ↳ A5 第一片轮搬出
+self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
+```

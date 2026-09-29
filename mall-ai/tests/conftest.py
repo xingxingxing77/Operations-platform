@@ -82,6 +82,10 @@ def build_app(monkeypatch):
         app_main.app.state.settings = settings
         app_main.app.state.llm = app_main.LlmStream(settings)
         # FA3：洞察生成器与 lifespan 里同形（夹具不走 lifespan，少这一行 /retrieval/insight 会 AttributeError）
+        # A5：分析器（同样与 lifespan 同形）
+        app_main.app.state.analyzer = app_main.CommentAnalyzer(
+            app_main.app.state.llm, max_tokens=settings.analysis_max_tokens,
+            timeout_seconds=settings.analysis_timeout_seconds)
         app_main.app.state.insight = app_main.InsightWriter(
             app_main.app.state.llm, max_tokens=settings.insight_max_tokens,
             timeout_seconds=settings.insight_timeout_seconds)

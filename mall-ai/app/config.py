@@ -54,6 +54,9 @@ OPTIONAL_KEYS = (
     # A2.1 faq 面：对齐作业读 FAQ 语料的内部只读口（admin 的 `/internal/help/faq`）。
     # 缺省 = faq 面跳过（商品面照常），⛔ 不许因此起不来。
     "mall.ai.admin.base-url",
+    # A5 评价分析：单发 token 上限与单次等待上限（闸，缺省即默认值 800 / 12s）
+    "mall.ai.analysis.max-tokens",
+    "mall.ai.analysis.timeout-seconds",
 )
 
 
@@ -85,6 +88,9 @@ class Settings:
     insight_timeout_seconds: float = 8.0
     # faq 面源（admin 内部口）的基址；缺省 None = 该面跳过
     admin_base_url: str | None = None
+    # A5：评价分析的两个闸（与 insight 同口径：是上限不是花销）
+    analysis_max_tokens: int = 1200
+    analysis_timeout_seconds: float = 12.0
 
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
@@ -169,6 +175,8 @@ def parse_config(text: str) -> Settings:
         insight_max_tokens=_int_or(tree, "mall.ai.insight.max-tokens", 800),
         insight_timeout_seconds=_float_or(tree, "mall.ai.insight.timeout-seconds", 8.0),
         admin_base_url=_optional(tree, "mall.ai.admin.base-url"),
+        analysis_max_tokens=_int_or(tree, "mall.ai.analysis.max-tokens", 1200),
+        analysis_timeout_seconds=_float_or(tree, "mall.ai.analysis.timeout-seconds", 12.0),
     )
 
 

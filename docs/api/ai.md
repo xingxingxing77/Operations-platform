@@ -186,3 +186,33 @@
 2. 🟠 **判据⑤-6 的「top-1 分数低于阈值」这一半没有承载体**：`hits` 里的 `score` 是 **RRF 融合分**（`Σ 1/(k+rank)`，名次导出来的量），
    **不是相似度**，拿它当阈值没有语义；真要做需要检索层把 kNN/BM25 的原始分带出来，且得先有**可标定**的语料
    （现库已上架商品 20 条，任何阈值都是拍的）⇒ 本轮只做「命中 0 条」这一半，阈值那半登记为**卡与实况冲突**，见 `plan/08` FA3 卡。
+
+
+## 10. 评价智能分析 `POST /analysis/comment`（A5 · 2026-09-29 22:4x 落码并实测 · 第一片）
+
+把一条评价正文交给模型，产出**结构化且有界**的结论。调用方是 mall-portal 的提交触发器（服务间），⛔ 不是浏览器。
+
+- **鉴权**：`X-Mall-Internal-Token`（D41 同一枚）。🔴 这是 mall-ai **第一个入站内部口**（此前内部凭据只用于它**出向**回源问票）——
+  评价分析会花钱，不能由会员直接驱动 ⇒ 缺/错凭据一律 **真 HTTP 401**（`{"code":401,"message":"缺少内部凭据"}`，不回显凭据值）。
+- **入参**：`{commentId(>0), productId?, productName?(≤200), content(1..500), star?(1..5)}`
+- **出参**：`{analyzed, sentiment, quality, aspects[{aspect,polarity}], keywords[], model, reason, commentId, traceId}`
+- 🔴 **三条口径**（每条都有机器可验的形状，`mall-ai/tests/test_comment_analysis.py` 14 条）：
+
+| # | 口径 | 形状 |
+|---|---|---|
+| 1 | **不编** | `keywords` 每一项必须**在原文里逐字出现**（否则丢弃）；`aspect` 必须落在**白名单**（`ASPECTS`，10 项，代定待业务复核 —— 聚合表按 aspect 分组，自由抽取会把聚合面撑爆）；`sentiment` 必须是三值之一 |
+| 2 | **没分析成 ≠ 中性** | 解析不出合规结构（无 JSON / 非对象 / sentiment 不在取值面 / quality 非数）一律 200 + `analyzed=false` + `reason`，⛔ 不拿默认值顶 |
+| 3 | **一次调用 + 两个闸** | 单发 `max-tokens` 缺省 **1200**、单次等待缺省 12 s；模型不可用（429/超时/空 content）⇒ 200 + `X-AI-Fallback: true` + `analyzed=false` |
+
+- `ai_quality` 语义：模型判的「这条评价有多少信息量」1~5（超界夹取）—— **代定**，与 aspect 白名单同一份「待业务复核」清单。
+
+**一手读数（2026-09-29 22:49）**
+
+| 格 | 读数 |
+|---|---|
+| 阳性对照：不带内部凭据 | **HTTP 401**、`{"code":401,"message":"缺少内部凭据"}`（零花费） |
+| 真分析一条**活库评价**（id=6「端到端验收：做工与物流都符合描述」） | HTTP 200 / **6.0 s** / `analyzed=true`、`sentiment=positive`、`quality=4`、`aspects=[质量:positive, 物流:positive]`（全在白名单）、`keywords=[做工, 物流, 符合描述]` ⇒ **三个都在原文里逐字命中**、`model=step-3.5-flash` |
+| 用量 | `prompt 229 / completion 521 / total 750` ⇒ 单发上限由 800 抬到 **1200**（结构化 JSON 比一句洞察长得多，800 只剩 279 余量、稍长的评价会撞上限 ⇒ 静默回空） |
+
+⚠️ **仍是半件**：Java 侧「提交后触发 + 回写 `ai_*` 六列」与「商品维度 pros/cons 聚合（`pms_comment_ai_aspect`）」**尚未落** ——
+⇒ 现在这个口**没有生产调用方**（只有探针），见 `plan/08` 的 A5 卡与队列 `next_run_hint` 第 ① 条。
