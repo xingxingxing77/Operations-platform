@@ -14,7 +14,6 @@
 | 6 | — | `mall.sql` | 全量基线（MySQL **5.7** 风格导出） | 现库已存在 | ⚠️ **导入 MySQL 8.0 容器未验证**，是阶段六最高风险项；失败则改「dump 本地 3307 现库」或手工最小 schema |
 | 7 | `document/sql/upgrade-return-tracking.sql` | `oms_order_return_apply` 增列（`T-48`①） | `company VARCHAR(64) NULL`、`company_no VARCHAR(64) NULL`（两列追加在表尾，**不加索引/唯一键/生成列**） | ✅ **本机两个可达库都已执行**：`mall`（dev，2026-09-24 00:1x）与 `mall_t0`（T0 冒烟库，00:5x）—— 均用户明确授权我方执行。🔴 **真·生产在别的机器上、我方够不着**，那一侧仍未执行，归用户/DBA。证据（两库同形）：执行前 `information_schema` 两列 0 命中、`mall` 22 行/`mall_t0` 21 行；执行后两列 `varchar(64)` `is_nullable=YES`、行数与 `CHECKSUM`（`mall` 2694049927 / `mall_t0` 416225462）**逐字未变**、事务内「写值→ROLLBACK」回读正确（MySQL `8.0.46`，表尾追加走 INSTANT） | `DROP COLUMN company_no, DROP COLUMN company`；🔴 先回滚代码里的守卫与 `selectRefundContext` 再删列 |
 | 8 | `document/sql/upgrade-es-sync-fail.sql` | 新表 `pms_es_sync_fail_log`（批24，解 D53 代价①②） | 商品 ES 刷新的**失败账**：`product_id` + `fail_reason`(give_up/queue_full/task_error/shutdown) + `attempts` + `last_error` + `status`(PENDING/RESOLVED) + `replay_time`；两个二级索引 `idx_status_create` / `idx_product_status`；**不改任何老表** | ✅ **仅本机 dev 库 `mall`**（2026-09-24 14:2x，用户明确授权我方执行；`CREATE` 幂等复跑 + `ALTER ADD KEY` 全 rc=0，回读 10 列 / 3 索引，库内表数 78→79）。🔴 生产与其他环境仍未执行，归用户/DBA | `DROP TABLE IF EXISTS pms_es_sync_fail_log;`（🔴 先回滚代码里那三处落表调用；写入全在 try/catch 内，反序也只是刷一行日志）。执行器与读数见 `logs/2026-09-24-批24-ES同步失败账与重放.md` |
-| 9 | `document/sql/upgrade-member-ai-preference.sql` | 新表 `ums_member_ai_preference`（T-53 / D43 第 5 条） | 会员 AI 跨会话偏好：`member_id` 唯一键 + `preferences json` + `update_time` + `delete_status` 软删位，共 5 列；🔴 无画像列（§3.2 阴性对照 = 0 命中） | ✅ **已执行 2026-09-29 17:3x**（云机 dev 库；执行权按 **D71** 当次移交；执行前全库备份 gzip 62,798 B / 解压 386,259 B / 79 条 CREATE，执行后 `total_tables=80`） | `DROP TABLE ums_member_ai_preference`（包内 §4，当前零代码依赖 ⇒ 可直接删） |
 
 🔴 **批61 现库核对（2026-09-28 18:0x，只读、零 DDL）**：上表第 **1~8** 行的对象逐条打到**服务当前实际连接的云机 dev 库**（`mall-mysql` 容器 / `mall` 库 / MySQL **8.0.27** / 表数 **79**）数过，**全部已在**：第 7 行两列 `information_schema.columns` 数到 **2**（表 23 行、checksum `2598546320`）、第 1 行的唯一键已是换名后的 `uk_member_session_product_active`（四段，旧名命中 **0**）、`active_flag` 在位（`tinyint VIRTUAL GENERATED`）、第 8 行 `pms_es_sync_fail_log` 表 1/列 **10**/索引 **3**、第 5 行种子 **47** 行。⇒ **第 7、8 行「已执行」栏里那句「生产与其他环境仍未执行」现在只剩生产那一枚**；本行不修改第 7/8 行原文（那是当时那两枚本机库的历史读数），执行包与逐条判据见 `docs/operations/dba-execution-package-T48-T19.md` §5，取证 `logs/2026-09-28-批61-两件DDL的现库差集读数与dev侧结案.md`。
 
@@ -22,7 +21,7 @@
 
 | # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
 |---|------|------|------|--------|------|
-| 9 | `document/sql/upgrade-member-ai-preference.sql` | 新表 `ums_member_ai_preference`（解 D43 第 5 条「跨会话记忆归会员域」的**唯一新增表**） | 会员 AI 跨会话偏好：`member_id`(bigint NOT NULL, **`UNIQUE KEY uk_member_id`** 一人一行) + `preferences`(**`json`，🔴 本仓首例**) + `update_time`(datetime) + `delete_status`(int 软删位)；**只有这四件**（画像列不进，包 §3.2 有可执行阴性对照）。表选项 `InnoDB` + **`utf8mb4/utf8mb4_unicode_ci`**（🔴 按本文件下面那条「新建表统一 utf8mb4」的约定，**不抄**同域既有表的遗留 `utf8`）+ `ROW_FORMAT=DYNAMIC` | ⛔ **dev 与生产都未执行**（我方只读预检：云机 dev 库表数 0 复证、零 DDL；批67 明令不写 mall-ai 代码 ⇒ **现在零代码依赖**） | `DROP TABLE IF EXISTS ums_member_ai_preference;`（🔴 先摘代码里的读/写口再删表）。执行包 `docs/operations/dba-execution-package-T53.md`，签字位空着 |
+| 9 | `document/sql/upgrade-member-ai-preference.sql` | 新表 `ums_member_ai_preference`（解 D43 第 5 条「跨会话记忆归会员域」的**唯一新增表**） | 会员 AI 跨会话偏好：`member_id`(bigint NOT NULL, **`UNIQUE KEY uk_member_id`** 一人一行) + `preferences`(**`json`，🔴 本仓首例**) + `update_time`(datetime) + `delete_status`(int 软删位)；**只有这四件**（画像列不进，包 §3.2 有可执行阴性对照）。表选项 `InnoDB` + **`utf8mb4/utf8mb4_unicode_ci`**（🔴 按本文件下面那条「新建表统一 utf8mb4」的约定，**不抄**同域既有表的遗留 `utf8`）+ `ROW_FORMAT=DYNAMIC` | ✅ **已执行 2026-09-29 17:3x（dev 库）**——用户当次令执行 DDL ⇒ **D71**；执行前全库备份 gzip 62,798 B / 解压 386,259 B / 79 条 CREATE；执行后 `col_count=5`、画像列 `COUNT(*)=0`、`uk_member_id` non_unique=0、`rows=0`、dev 库基表数 79→80；🔴 **生产库未执行**（本轮授权只到 dev 那枚） | `DROP TABLE IF EXISTS ums_member_ai_preference;`（🔴 先摘代码里的读/写口再删表）。执行包 `docs/operations/dba-execution-package-T53.md`，签字位已于 09-29 17:3x 填毕（包 §6） |
 
 🔴 **第 9 行的现库读数（批67，2026-09-29 02:4x，只读）**：云机 dev 库（`mall` / MySQL **8.0.27** / 表数 **79**）目标表数到 **0**；全 schema 同名冲突**空**；命名近邻只有 10 张既有 `ums_member*`（无偏好类）；同域兄弟表 `ums_member_statistics_info` / `ums_member_tag` **都在**；`delete_status` 在本仓共 **3** 处（`oms_cart_item`/`oms_order`/`pms_product`，**都不在 `ums_*` 域**）；全库 `data_type='json'` **零命中** ⇒ 第 9 行那列 `preferences` 是本仓第一个 `json` 列，取舍写在包 §3.2。
 
@@ -33,6 +32,19 @@
 | 10 | `document/sql/upgrade-cms-help.sql` | `cms_help_category`（5 分类）+ `cms_help`（16 条 FAQ）**种子数据** | **零 DDL、零改表**：两表早已在 `document/sql/mall.sql`（`:24`/`:44`）建好 ⇒ 本脚本只 `INSERT` 分类与条目、再 `UPDATE cms_help_category.help_count` 回填（不手写死）。🔴 语料来源见下条：**本轮生成、待业务复核** | ⛔ **dev 与生产库都未执行**（我方只出脚本）。IT 侧已由四份夹具清单点名（`MallMysqlContainer` / `AdminItMiddleware` / `SearchItMiddleware` / `ContainerSmokeIT`）随容器装载 | 文件末 §4 已带注释形态的 `DELETE`（删分类 1~5 与条目 1~16）——两张表播种前都是 **0 行**，回滚即回到 0 |
 
 🔴 **第 10 行的语料来源与状态（批68 照实记）**：规格 `plan-archive/designs/2026-09-23-RAG-1-FAQ语料填表规格.md` §7 里说的「12 条文案主体可留」对应的**原回收件不在盘上**（2026-09-29 全仓 `grep` 关键词 0 命中；该规格文件本身只有生成指令 §1 与判决 §7，正文一行都没有）⇒ 本轮据 §1「本仓已实现的事实」表**生成** 16 条并落 §7 必改清单（分钟数具体化 120/60、秒杀中性、退款写「申请售后」、评价入口真表述），**未落任何本仓不具备的能力词**（无理由/上门取件/一键/秒到账/追评/转赠/自助改地址）。⛔ 业务若给正式文案，整份替换即可（表结构不动）。取证 `logs/2026-09-29-批68-A2.0落库工装与FAQ语料生成与四夹具点名.md`。
+
+🆕 **第 11~14 行（DDL 第二波 · `T-54`~`T-57` · 09-29 17:4x 出包并执行 · 🔴 形态是「代定待认可」）**：
+
+| # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
+|---|------|------|------|--------|------|
+| 11 | `document/sql/upgrade-t54.sql` | `pms_comment` 增六列（A5 回写面） | `ai_sentiment` varchar(16)｜`ai_aspects` json｜`ai_keywords` varchar(255)｜`ai_quality` int｜`ai_model` varchar(64)｜`ai_analyze_time` datetime，🔴 **全可空默认 NULL** ⇒ 老代码不感知（照本台账「只加不删」那条） | ✅ **已执行 09-29 17:4x**：列数 17→23、老列 17 根根在位、新列被写值的行 = 0、行数 4 == 执行前备份里那 4 行 | `ALTER TABLE pms_comment DROP COLUMN` 那六列（包内 §4，当前零代码依赖） |
+| 12 | `document/sql/upgrade-t55.sql` | 新表 `pms_comment_ai_aspect` | 评价按 **aspect 维度**的聚合面（§6.5 ①「不按单条」）：7 列 + `UNIQUE KEY uk_product_aspect(product_id,aspect)`；敏感列命中 0；utf8mb4_unicode_ci | ✅ **已执行 09-29 17:4x** | `DROP TABLE pms_comment_ai_aspect`（⚠️ 要先摘第 14 行那片视图） |
+| 13 | `document/sql/upgrade-t56.sql` | 新表 `ums_risk_event` | A6.1 风控事件面：11 列 + `idx_member_time`/`idx_type_time`；🔴 无 `ENUM`（照约定）、凭据类列名命中 0 | ✅ **已执行 09-29 17:4x** | `DROP TABLE ums_risk_event` |
+| 14 | `document/sql/upgrade-t57.sql` | 视图 `v_ai_product_overview`、`v_ai_comment_aspect` | A6.1 白名单**最小两片**：商品概览 8 列（带 `delete_status=0 AND publish_status=1` 闸门）+ aspect 聚合 6 列；🔴 脱敏黑名单的**可执行形式** = 视图暴露列里 member/nick/phone/icon/ip/content 命中 **0** | ✅ **已执行 09-29 17:4x**：视图 2 片、暴露列合计 14、视图行数 20 == 基表口径 20（交叉相等） | `DROP VIEW` 两片，**顺序与建法相反**（先视图后第 12 行那张表） |
+
+🔴 **第 11~14 行的形态来源与边界（照实记，别当成 A5/A6.1 的定稿）**：全仓 `grep` 现证这四件**没有任何列清单**（A5 只有一句「回写 `ai_*` 列」、A6.1 只有一句「`v_ai_*` 白名单」），⇒ 列名/取值域是本会话按 §6.5 ①、A5/A6.1 的用途**反推代定**，用户在 D71 里把执行权当次交给我。A5/A6.1 立项后若判据要别的形状，按各包 §4 回滚再改（当前零代码依赖 ⇒ 回滚无感）。视图的列名**逐条现查**自 `information_schema`（⛔ 没凭记忆造列）。
+
+⚠️ **这两波共同留下的一条待办（不是缺陷，是排期）**：新列/新表/视图**没进那四份 IT 夹具清单**（`MallMysqlContainer`/`AdminItMiddleware`/`SearchItMiddleware`/`ContainerSmokeIT`），因为现在没有任何 Java/Python 代码引用它们；A5/A6.1 落码时要照批68 的先例**逐份点名**，否则那边的 IT 会在容器库里查不到列（容器库 ≠ 云机 dev 库，两波 DDL 只动了后者）。
 
 ## 建表/改表约定
 
