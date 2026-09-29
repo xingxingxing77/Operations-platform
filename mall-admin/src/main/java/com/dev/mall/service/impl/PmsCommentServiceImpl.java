@@ -2,9 +2,10 @@ package com.dev.mall.service.impl;
 
 import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.dao.PmsCommentAiAspectDao;
+import com.dev.mall.dao.PmsCommentAiListDao;
+import com.dev.mall.dto.PmsCommentWithAi;
 import com.dev.mall.mapper.PmsCommentMapper;
 import com.dev.mall.model.PmsComment;
-import com.dev.mall.model.PmsCommentExample;
 import com.dev.mall.service.PmsCommentService;
 import com.github.pagehelper.PageHelper;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,19 +27,16 @@ public class PmsCommentServiceImpl implements PmsCommentService {
     @Autowired
     private PmsCommentAiAspectDao commentAiAspectDao;
 
+    @Autowired
+    private PmsCommentAiListDao commentAiListDao;
+
     @Override
-    public CommonPage<PmsComment> list(Long productId, Integer showStatus, Integer pageSize, Integer pageNum) {
+    public CommonPage<PmsCommentWithAi> list(Long productId, Integer showStatus, Integer pageSize, Integer pageNum) {
         PageHelper.startPage(pageNum, pageSize);
-        PmsCommentExample example = new PmsCommentExample();
-        PmsCommentExample.Criteria criteria = example.createCriteria();
-        if (productId != null) {
-            criteria.andProductIdEqualTo(productId);
-        }
-        if (showStatus != null) {
-            criteria.andShowStatusEqualTo(showStatus);
-        }
-        example.setOrderByClause("create_time desc");
-        List<PmsComment> list = commentMapper.selectByExampleWithBLOBs(example);
+        // 🔴 过滤与排序与原来那条 MBG 查询（selectByExampleWithBLOBs + create_time desc）逐字一致，
+        //    只是换成手写 DAO 以便多带 A5 的六列（MBG 的 PmsComment 没有 T-54 那六列）。
+        //    ⛔ 本批只多带列：不加过滤、不改排序、不动分页口径。
+        List<PmsCommentWithAi> list = commentAiListDao.selectListWithAi(productId, showStatus);
         return CommonPage.restPage(list);
     }
 

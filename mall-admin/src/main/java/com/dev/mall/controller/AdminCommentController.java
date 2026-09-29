@@ -2,7 +2,9 @@ package com.dev.mall.controller;
 
 import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
-import com.dev.mall.model.PmsComment;
+import com.dev.mall.common.api.ResultCode;
+import com.dev.mall.dto.PmsCommentWithAi;
+import com.dev.mall.service.CommentAiReanalysisService;
 import com.dev.mall.service.PmsCommentService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -14,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -28,13 +31,16 @@ public class AdminCommentController {
     @Autowired
     private PmsCommentService commentService;
 
-    @Operation(summary = "分页查询评价")
+    @Autowired
+    private CommentAiReanalysisService commentAiReanalysisService;
+
+    @Operation(summary = "分页查询评价（含 A5 的六列分析结果）")
     @RequestMapping(value = "/list", method = RequestMethod.GET)
     @ResponseBody
-    public CommonResult<CommonPage<PmsComment>> list(@RequestParam(required = false) Long productId,
-                                                     @RequestParam(required = false) Integer showStatus,
-                                                     @RequestParam(value = "pageSize", defaultValue = "5") Integer pageSize,
-                                                     @RequestParam(value = "pageNum", defaultValue = "1") Integer pageNum) {
+    public CommonResult<CommonPage<PmsCommentWithAi>> list(@RequestParam(required = false) Long productId,
+                                                           @RequestParam(required = false) Integer showStatus,
+                                                           @RequestParam(value = "pageSize", defaultValue = "5") Integer pageSize,
+                                                           @RequestParam(value = "pageNum", defaultValue = "1") Integer pageNum) {
         return CommonResult.success(commentService.list(productId, showStatus, pageSize, pageNum));
     }
 
@@ -55,5 +61,35 @@ public class AdminCommentController {
     @ResponseBody
     public CommonResult<List<Map<String, Object>>> aiAspect(@RequestParam Long productId) {
         return CommonResult.success(commentService.aiAspects(productId));
+    }
+
+    /**
+     * 触发一次评价 AI 重分析（**异步代理**，FA4 面板的"重分析"按钮打这条）。
+     *
+     * <p>三条边界钉在这里：
+     * <ul>
+     *   <li>路径 {@code /comment/{id}/ai-reanalyze} —— 落在 {@code AdminAuthWebConfig} 的 {@code /**}
+     *       之下（三条白名单不含它）⇒ **要后台登录态**；⛔ 它不是 {@code /internal/**}（那条挂的是
+     *       内部凭据、服务间用），也⛔ 不进网关白名单。</li>
+     *   <li>浏览器**永远拿不到** {@code X-Mall-Internal-Token}：那一跳是服务端 Feign 干的
+     *       （{@code PortalCommentAiClient} 复用 {@code PortalRefundFeignConfig} 注入）。</li>
+     *   <li>返回值是「**已受理**」不是分析结果 —— 分析要跑 28~50 s，结果落在列表的 {@code ai_*} 六列上，
+     *       前端靠轮询列表看它翻没翻（⛔ 别拿这条接口的 200 当"分析成功"）。</li>
+     * </ul>
+     */
+    @Operation(summary = "提交一条评价的 AI 重分析（异步；回的是已受理，不是分析结果）")
+    @RequestMapping(value = "/{id}/ai-reanalyze", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> aiReanalyze(@PathVariable Long id) {
+        boolean accepted = commentAiReanalysisService.submit(id);
+        if (!accepted) {
+            // 未受理就是未受理：⛔ 不许回一个"成功"让前端以为排上了（队列满 = 没花任何钱、也没跑）
+            return CommonResult.failed(ResultCode.FAILED, "重分析队列已满，请稍后重试");
+        }
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("commentId", id);
+        data.put("accepted", true);
+        data.put("status", "submitted");
+        return CommonResult.success(data);
     }
 }

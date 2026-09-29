@@ -53,7 +53,12 @@ final class AdminItMiddleware {
             "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
             "upgrade-return-tracking.sql", "upgrade-es-sync-fail.sql",
             // 🔴 批68：FAQ 语料（只 INSERT，零 DDL ⇒ 本模块表数仍 79）
-            "upgrade-cms-help.sql");
+            "upgrade-cms-help.sql",
+            // 🔴 批76a：`pms_comment` 的 T-54 六列（`ai_sentiment` 一族）。加它的理由是**夹具要与现库同形**：
+            //    云机 dev 库按 D71 已执行过这份 DDL，而本批新写的列表查询直接 SELECT 那六列 ——
+            //    夹具里没有它们，新 DAO 的 SQL 会在真 MySQL 上报 Unknown column（那是夹具缺件，不是代码病）。
+            //    只加列、不建表 ⇒ EXPECTED_TABLES 仍 79。
+            "upgrade-t54.sql");
 
     /**
      * 与 mall-portal 的 ContainerSmokeIT、mall-search 的 SearchItMiddleware 同一条实测读数：那份夹具是四份 SQL 灌完 = 78 张表。

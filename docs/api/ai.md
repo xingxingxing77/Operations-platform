@@ -245,8 +245,11 @@
 | `POST /internal/comment/{id}/reanalyze` | mall-portal（直连 `:8085`） | `X-Mall-Internal-Token`（D41） | 200 + `{commentId, analyzed, reason, productId}`；缺/错凭据 **真 401** |
 | `GET /comment/ai-aspect?productId=` | mall-admin（直连 `:8080`） | **后台登录态**（`/comment/**` 不在白名单内） | 200 + `[{aspect, positiveCount, negativeCount, sampleCount, updateTime}]`（按 `sample_count` 降序） |
 
-- 🔴 **重分析口是同步的**：一次调用等一个完整模型往返（当前读超时 50 s），⛔ 不是给用户路径用的 ——
-  它是运维/巡检口，与 ES 失败账重放同性质。**它复用提交触发的同一条链**（取数 → 调分析口 → 回写六列 → 重算聚合），
+- 🔴 **重分析口是同步的**：一次调用等一个完整模型往返（当前读超时 50 s），**它本身仍是运维/巡检口**
+  （与 ES 失败账重放同性质）—— **用户路径不许直接打它**。🔴 **2026-09-30 批76a 翻面**：后台页面要触发重分析时，
+  走的是 **mall-admin 的异步代理** `POST /comment/{id}/ai-reanalyze`（带后台登录态，由服务端转调本口）；
+  本条内部口**保持不变**（只给服务端/运维，`X-Mall-Internal-Token` 不出服务器）。详见 §12。
+  **它复用提交触发的同一条链**（取数 → 调分析口 → 回写六列 → 重算聚合），
   所以「同一条重复分析 = 覆盖」不是承诺而是结构：聚合是**按商品重算**的，没有累加那一步。
 - 🔴 **没配 `mall.ai.base-url` ⇒ `analyzed=false` + `reason=disabled`，且 DAO 一次都不碰**（功能未开不等于会去写）。
 - 🔴 **读口只读**：后台没有任何写 `pms_comment_ai_aspect` 的路径，写侧唯一来源是 portal 的 `recomputeAspects`。
@@ -315,3 +318,50 @@ L2 不可用（429 / 超时 / 5xx / 形状不对 / 闸拦住）⇒ **回落成�
 
 ⚠️ 末两格走的是**真的 `main.chat_stream` handler + 真的对话图**（ASGI 内进程，票/portal 走 `MockTransport`），
 **不是**四进程活体栈。取证：`logs/2026-09-30-批72-L2云端listwise精排.md`。
+
+## 12. FA4 跨仓前置（批76a · 2026-09-30）：评价列表带 `ai_*` 六列 + 后台**异步**重分析代理
+
+D74 裁「FA4 本轮只做**评价 AI 分析**面板」，而那面板在 admin 仓落地时卡在两处**跨仓前置**上（都在 mall-dev 侧）。
+本批把这两件补齐；面板本身的执行单位仍在 admin 仓 `plan/phases/P5-cross-repo-ai-pages.md`（其 §5.1 的熔断已按本批解除）。
+
+### 12.1 评价列表现在带 A5 的六列
+
+`GET /comment/list?productId=&showStatus=&pageSize=&pageNum=`（mall-admin，后台登录态）的结果类从
+`PmsComment` 换成 **`PmsCommentWithAi`**（`PmsCommentWithAi extends PmsComment`）。
+
+- **只多带列**：原有字段（`productName`/`content`/`star`/`showStatus`/`createTime`…）一个不少、名字不变；
+  过滤与排序也**逐字不变**（`product_id` / `show_status` / `create_time desc`）。
+- 新增六个：`aiSentiment` / `aiAspects` / `aiKeywords` / `aiQuality` / `aiModel` / `aiAnalyzeTime`。
+- 🔴 **null 有两种语义，前端据此分三态**：
+  | 形态 | 含义 |
+  |---|---|
+  | `aiAnalyzeTime == null` | **还没分析过** |
+  | `aiAnalyzeTime != null` 且 `aiSentiment == null` | **分析过但没分析成**（429/超时/内容不合规，回写只落了时间）|
+  | 两者都有值 | 分析正常 |
+  ⛔ 不许把中间那态渲染成"中性"（那是 A5 判据挡的那件事）。
+- 🔴 **时间列的 JSON 形状（一手读数，2026-09-30 IT 现证）**：`aiAnalyzeTime` / `createTime` 都序列化成
+  **ISO-8601 UTC 带偏移**，例：库里 `2026-09-30 01:02:03`（本地 GMT+8）⇒ JSON 里是 `"2026-09-29T17:02:03.000+00:00"`。
+  **不是**本地时间串、也不是 epoch 数字 ⇒ 前端要显示本地时间必须自己转（⛔ 别把这串直接当"北京时间"渲染）。
+  ⚠️ 这是本仓既有行为（`createTime` 一直如此），不是本批引入的。
+- 为什么不用 MBG 的 `selectByExampleWithBLOBs`：MBG 的 `PmsComment` **没有 T-54 那六列**（生成物，不许手改）
+  ⇒ 手写 DAO `PmsCommentAiListDao`（列名逐个起别名，因为 mall-admin **没开** `map-underscore-to-camel-case`）。
+
+### 12.2 重分析代理（用户路径走这枚，内部口不变）
+
+| 端点 | 鉴权 | 形状 |
+|---|---|---|
+| `POST /comment/{id}/ai-reanalyze` | **后台登录态**（`AdminAuthWebConfig` 的 `/**`；白名单三条不含它） | 200 + `{commentId, accepted:true, status:"submitted"}`；队列满 ⇒ 200 + `code:500` + `重分析队列已满，请稍后重试`（`accepted` 那一格**如实反映"没排上"**） |
+
+- 🔴 **异步**：控制器只把任务丢进服务端单线程 + 有界队列（容量 32，daemon 线程），**提交即返回**；
+  真正的 28~50 s 在后台跑，结果落在列表那六列上 ⇒ 前端靠**轮询列表**看它翻没翻。
+- 🔴 **凭据不出服务器**：浏览器打的是 mall-admin；转调 portal `/internal/comment/{id}/reanalyze` 由
+  `PortalCommentAiClient`（Feign）在服务端完成，`X-Mall-Internal-Token` 由 `PortalRefundFeignConfig` 注入。
+  ⛔ 浏览器侧产物里**没有**这个头（§12.3 有读数）。
+- ⛔ 它**不进** `/internal/**`、⛔ **不进**网关白名单；`/internal/comment/{id}/reanalyze` 那条口**一个字没改**（仍是运维/服务端口）。
+
+### 12.3 一手读数（2026-09-30）
+
+| 格 | 读数 |
+|---|---|
+| 浏览器侧产物 grep `Mall-Internal-Token` | admin 仓 `src/` **1 命中，且是注释**（`src/apis/returnApply.ts:47` 说明"前端不需要也不可能知道"）；构建产物 `dist/` **0 命中** |
+| 阳性对照：后端侧确实带得上 | `PortalRefundFeignConfig` 的拦截器被单测直接调用 ⇒ 模板上真出现 `X-Mall-Internal-Token` 头（`PortalCommentAiClientWiringTest`）|

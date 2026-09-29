@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.dao.PmsCommentAiListDao">
+
+    <!--
+      后台评价列表 = MBG 那条 selectByExampleWithBLOBs 的等价查询 + A5 的六列。
+      🔴 每一列都显式起别名：mall-admin 没开 map-underscore-to-camel-case，不别名 productId
+         这类驼峰属性全是 null（portal 侧同一条教训，见 PortalCommentAiDao.xml 的注释）。
+      过滤/排序与 MBG 那条**逐字一致**（product_id / show_status / create_time desc）——
+      本批只多带列。
+    -->
+    <select id="selectListWithAi" resultType="com.dev.mall.dto.PmsCommentWithAi">
+        SELECT c.id                AS id,
+               c.product_id        AS productId,
+               c.member_id         AS memberId,
+               c.order_item_id     AS orderItemId,
+               c.member_nick_name  AS memberNickName,
+               c.product_name      AS productName,
+               c.star              AS star,
+               c.member_ip         AS memberIp,
+               c.create_time       AS createTime,
+               c.show_status       AS showStatus,
+               c.product_attribute AS productAttribute,
+               c.collect_couont    AS collectCouont,
+               c.read_count        AS readCount,
+               c.pics              AS pics,
+               c.member_icon       AS memberIcon,
+               c.replay_count      AS replayCount,
+               c.content           AS content,
+               c.ai_sentiment      AS aiSentiment,
+               c.ai_aspects        AS aiAspects,
+               c.ai_keywords       AS aiKeywords,
+               c.ai_quality        AS aiQuality,
+               c.ai_model          AS aiModel,
+               c.ai_analyze_time   AS aiAnalyzeTime
+        FROM pms_comment c
+        <where>
+            <if test="productId != null">
+                AND c.product_id = #{productId}
+            </if>
+            <if test="showStatus != null">
+                AND c.show_status = #{showStatus}
+            </if>
+        </where>
+        ORDER BY c.create_time DESC
+    </select>
+</mapper>
