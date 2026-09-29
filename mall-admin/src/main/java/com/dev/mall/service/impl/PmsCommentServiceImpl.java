@@ -1,6 +1,7 @@
 package com.dev.mall.service.impl;
 
 import com.dev.mall.common.api.CommonPage;
+import com.dev.mall.dao.PmsCommentAiAspectDao;
 import com.dev.mall.mapper.PmsCommentMapper;
 import com.dev.mall.model.PmsComment;
 import com.dev.mall.model.PmsCommentExample;
@@ -9,7 +10,9 @@ import com.github.pagehelper.PageHelper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 商品评价审核管理Service实现
@@ -19,6 +22,9 @@ public class PmsCommentServiceImpl implements PmsCommentService {
 
     @Autowired
     private PmsCommentMapper commentMapper;
+
+    @Autowired
+    private PmsCommentAiAspectDao commentAiAspectDao;
 
     @Override
     public CommonPage<PmsComment> list(Long productId, Integer showStatus, Integer pageSize, Integer pageNum) {
@@ -42,5 +48,13 @@ public class PmsCommentServiceImpl implements PmsCommentService {
         comment.setId(id);
         comment.setShowStatus(showStatus);
         return commentMapper.updateByPrimaryKeySelective(comment);
+    }
+
+    @Override
+    public List<Map<String, Object>> aiAspects(Long productId) {
+        if (productId == null) {
+            return Collections.emptyList();
+        }
+        return commentAiAspectDao.selectByProduct(productId);
     }
 }

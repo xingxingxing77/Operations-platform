@@ -14,6 +14,9 @@ import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 
+import java.util.List;
+import java.util.Map;
+
 /**
  * 商品评价审核管理Controller
  */
@@ -41,5 +44,16 @@ public class AdminCommentController {
     public CommonResult updateStatus(@PathVariable Long id, @RequestParam Integer showStatus) {
         commentService.updateShowStatus(id, showStatus);
         return CommonResult.success(null);
+    }
+
+    /**
+     * A5 的商品维度聚合读口（pros/cons 计数），FA4 面板用。
+     * 数据由 mall-portal 侧按商品**重算**后写入，本口只读 —— 后台没有任何写它的路径。
+     */
+    @Operation(summary = "商品维度的评价分析聚合（pros/cons 计数）")
+    @RequestMapping(value = "/ai-aspect", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<List<Map<String, Object>>> aiAspect(@RequestParam Long productId) {
+        return CommonResult.success(commentService.aiAspects(productId));
     }
 }

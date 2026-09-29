@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.dao.PmsCommentAiAspectDao">
+
+    <!-- 排序按 sample_count 降序：面板上先看"被提得最多"的维度；同票数按 aspect 定序，保证同一份数据每次读到的顺序一样 -->
+    <select id="selectByProduct" resultType="java.util.Map">
+        SELECT aspect                AS aspect,
+               positive_count        AS positiveCount,
+               negative_count        AS negativeCount,
+               sample_count          AS sampleCount,
+               update_time           AS updateTime
+        FROM pms_comment_ai_aspect
+        WHERE product_id = #{productId}
+        ORDER BY sample_count DESC, aspect ASC
+    </select>
+</mapper>

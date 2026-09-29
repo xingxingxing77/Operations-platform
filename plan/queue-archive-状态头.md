@@ -989,3 +989,22 @@ next_run_hint: 🔴 **下一段按这个序**：① **A5 第二片（卡已挂 `
 # ↳ A5 第二片轮搬出
 self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
 ```
+
+## 13. 批75 收尾轮（2026-09-29 23:5x）搬走的六把键
+
+> 键名就是它当时的键；正文一字未改。`mode` / `self_stop` 本轮没改值（仍成立），按协议一并留档。
+
+```text
+# ↳ 批75 收尾轮搬出
+mode: staged-execution          # 🔴 **2026-09-29 20:2x 计划体系卫生轮翻面**（旧值 `halted` 的正文已逐字追加到 `plan/queue-archive-状态头.md` §3，本文件不再用 `*_archived_*` 键存档）。**为什么现在敢翻（一手读数，不是推断）**：`halted` 那段自述的唯一卡点是「作业 `0c184a29` 仍 `enabled=1`、执行会话内没有排程工具、停用只能由用户做」—— 而**用户已经做了**：`main.sqlite::scheduled_tasks` 只读现证 `enabled=0` / `pause_reason=manual` / `next_run=null` / `updated_at=2026-09-24 14:12:34`（工装 `.qoder-tmp/s3-jobs.py`，20:0x 复跑）。⇒ 卡点于 09-24 14:12 消解，只是没人勾账（同一批 `self_stop` 也一起结案）。🔴 **本键不是每小时槽的开关**：那把开关是作业的 `enabled`（现值 0）；本键只决定「领批开发」还是「只做观测」。现行分工 = `AGENTS.md` §0（09-29 17:0x D70 单一开发方）⇒ 接手那棒会话自己领批、自己验证。
+# ↳ 批75 收尾轮搬出
+cursor: 🔴 **2026-09-29 22:5x~23:4x A5 第二片已交 ⇒ 「评价提交 → 异步分析 → 回写六列 + 重算聚合」端到端打通**（portal 加手写 DAO/XML + afterCommit 触发 + 有界线程池；零 DDL、只本地提交）。读者要点：① **真读数**：提交 **0.12/0.08 s** 不被拖住（判据⑥）、两条同商品评价 **40.2 s** 内写齐六列（判据①）、聚合 `价格 1/1/2`/`包装 1/0/1`/`物流 1/1/2` ⇒ **采样数 2 不是 3/4**（判据⑤：重算是重算、没退化成累加）、三次失败**都只记日志、六列保持 NULL**（判据③）；② 🔴 **四个缺陷当批修**：`selectForAnalysis` 没起别名 ⇒ `productName=null` ⇒ **422**；DAO `@Param("aspects")` 与 XML `#{aspectsJson}` **名字不一致** ⇒ `MyBatisSystemException`（**旧日志只记类名 ⇒ 白瞎一轮**，已改成记根因类名+消息）；**分析半数回空**（直接量原始流现证：这个 prompt 让思考型模型推理 **3626~3807 字 ≈2000 tokens**、答案只要 ~200 字 ⇒ 单发上限 2000→**4000**）；并发两发被内层 12s 误判 ⇒ 内层 30→**45s**、Java 读 20→**50s**；③ ⚪ 触发源按 **D53/D54** 走 afterCommit + 异步 HTTP，**不是**卡面的 MQ（冲突已登记）；④ 🟡 剩：判据④活体读数（要「重分析」口）、聚合并发边界、`pms_comment_ai_aspect` 读口（FA4 要用）；⑤ 基线：门禁 **217 / 20.108 s**、pytest **166**（本批零 Java 判据/零 Python 判据）。⚠️ **两处环境事故**：遗留的 **Maven 包装 JVM 会自己再拉起 app JVM** 抢 8085 ⇒ 探针**打在旧实例上白跑两轮**（起服务后必须核对「日志 PID == 监听 PID」）；**隧道半死**（端口挂在一个已消失的 PID 上、流量不通而云机可达）⇒ 按 §3.9 停隧道进程再 `ssh -fN mallcloud`（首次 kex abort，重试即成）。取证 `logs/2026-09-29-A5第二片-提交后触发与回写与聚合端到端.md`；契约 `docs/api/ai.md` §10.1；卡 `plan/08` 批75
+# ↳ 批75 收尾轮搬出
+last_run: 2026-09-29T22:5x~23:4x      # 会话（**A5 第二片 · C 档：portal + mall-ai** · 零 DDL）：写 DAO/XML + afterCommit 触发 + 聚合重算；pytest 166、门禁 217；端到端两条真评价（0.12s 提交 / 40.2s 写齐 / 聚合采样数 2 / 还原归位）。🔴 四个缺陷先红后修（422 别名、@Param 名字不一致、半数回空=推理吃光预算、内层超时太紧）——其中第二个因为**日志只记类名**白瞎一轮，已顺手补根因日志。⚠️ 环境两次翻车：遗留 Maven 包装 JVM 再拉起 app JVM 抢端口（探针打旧实例）＋ 隧道半死（修法记档）。
+# ↳ 批75 收尾轮搬出
+last_result: a5-seg2-comment-create-trigger-writeback-and-aspect-recompute-e2e # 判据①③⑤⑥ 真读数；# 四个缺陷当批修；# 门禁 217 / pytest 166 不回退
+# ↳ 批75 收尾轮搬出
+next_run_hint: 🔴 **下一段按这个序**：① **A5 收尾**：加一个**重分析口**（建议 `POST /internal/comment/{id}/reanalyze`，运维/巡检用）⇒ 判据④「重复分析=覆盖不翻倍」才有活体读数；顺手给 `pms_comment_ai_aspect` 加只读口（FA4 面板要用）；② **批72（A2.2 rerank 两层 + 探针⑦ 内存总账）** —— 顺序表里的下一批，卡已挂，会花真钱（先装总量闸）；③ 三张向量面 + A5 的**常驻归属**（`--interval` 谁拉起、失败账要不要建，仍未定）；④ 别名表残留；⑤ 三条待你点头：**insight 客户端要不要 `max_retries=0`**、**⑤-6 的「分数阈值」要不要做**、**「真压 StepFun 限流拿真 429」**（≈¥1）；⑥ 小项：AI 路径的 `list` 不带 `highlightName`。🔴 **读法照卫生轮**：一条命令取 6 把键 + `baseline_*`；⛔ 收口别在队列里新建 `*_archived_*` 键（本轮六把在归档文件的 §12）
+# ↳ 批75 收尾轮搬出
+self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
+```

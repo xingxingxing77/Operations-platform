@@ -122,13 +122,31 @@ public class CommentAiService {
         }
     }
 
+    /**
+     * **同步**重跑一条评价的分析（取值路径与提交触发完全同一条）：取数 → 调分析口 → 回写六列 → 重算聚合。
+     *
+     * <p>为什么要这个口：提交时的触发是异步的（`afterCommit` + 线程池），跑完什么都不回；
+     * 而"同一条评价重复分析 = 覆盖、不产生重复计数"（判据④）需要有人**当场**把链跑一遍并看到结果 ——
+     * 运维/巡检与 ES 失败账重放同性质。⚠️ 它是同步的，一次调用最长等一个分析往返（当前 50 s）。
+     */
+    public AnalyzeOutcome reanalyze(Long commentId) {
+        if (restClient == null) {
+            return new AnalyzeOutcome(false, "disabled", null);
+        }
+        return analyzeOne(commentId);
+    }
+
+    /** 一次分析的结果；异步路径忽略它，重分析口用它回报。 */
+    public record AnalyzeOutcome(boolean analyzed, String reason, Long productId) {
+    }
+
     /** 取一条评价 → 调分析口 → 写回。任何失败都只落日志与 metric。 */
-    void analyzeOne(Long commentId) {
+    AnalyzeOutcome analyzeOne(Long commentId) {
         try {
             PmsComment comment = commentAiDao.selectForAnalysis(commentId);
             if (comment == null || comment.getContent() == null || comment.getContent().isBlank()) {
                 LOGGER.info("comment_id={} 取不到可分析的正文，跳过", commentId);
-                return;
+                return new AnalyzeOutcome(false, "no-content", comment == null ? null : comment.getProductId());
             }
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("commentId", commentId);
@@ -148,7 +166,7 @@ public class CommentAiService {
             if (!data.path("analyzed").asBoolean(false)) {
                 // 🔴 判据③：没分析成**不写**（六列保持 NULL），只留一行可对账的日志
                 LOGGER.warn("comment_id={} 未分析成（reason={}）⇒ 不写回", commentId, data.path("reason").asText("?"));
-                return;
+                return new AnalyzeOutcome(false, data.path("reason").asText("?"), comment.getProductId());
             }
             int rows = commentAiDao.updateCommentAi(commentId,
                     data.path("sentiment").asText(""),
@@ -163,8 +181,10 @@ public class CommentAiService {
             if (comment.getProductId() != null) {
                 recomputeAspects(comment.getProductId());
             }
+            return new AnalyzeOutcome(true, null, comment.getProductId());
         } catch (RestClientResponseException e) {
             LOGGER.warn("comment_id={} 分析口回 HTTP {} ⇒ 不写回", commentId, e.getStatusCode().value());
+            return new AnalyzeOutcome(false, "http-" + e.getStatusCode().value(), null);
         } catch (Exception e) {  // noqa: 连不上/超时/形状不对都不许回到业务线程
             // 🔴 2026-09-29 现证：原来只记最外层类名（`MyBatisSystemException`）⇒ 一线分不出是 SQL 语法、
             //    JSON 列、还是 MyBatis 的空参数（JdbcType OTHER）问题 —— 与 AiSearchService 那处同一教训。
@@ -174,6 +194,7 @@ public class CommentAiService {
             }
             LOGGER.warn("comment_id={} 分析失败（{}/{}: {}）⇒ 不写回", commentId,
                     e.getClass().getSimpleName(), root.getClass().getSimpleName(), truncate(root.getMessage()));
+            return new AnalyzeOutcome(false, e.getClass().getSimpleName(), null);
         }
     }
 
