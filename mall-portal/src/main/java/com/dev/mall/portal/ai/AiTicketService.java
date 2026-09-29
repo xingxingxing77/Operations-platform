@@ -30,8 +30,17 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class AiTicketService {
 
-    /** 票的作用域：批66 只有对话这一档；画像只读等要新增 scope 时在此登记。 */
+    /** 票的作用域：批66 只有对话这一档；M4 A2 起再加检索这一档（画像只读等要新增 scope 时在此登记）。 */
     public static final String SCOPE_CHAT = "chat";
+    /**
+     * 检索口（mall-search 的 {@code GET /aiSearch} → mall-ai 的 {@code POST /retrieval/search}）要的那一档。
+     * 🔴 与 {@code chat} 分开是 mall-ai 侧的既定口径（{@code app/security/auth.py} 注释：单独一个 scope 而不是复用 chat）；
+     * 换票口**一次发两条**：同一枚票既能对话也能检索，scope 的分离点仍在消费侧（mall-ai 逐个口判）。
+     */
+    public static final String SCOPE_SEARCH = "search";
+
+    /** 一枚票同时带两档：数组是契约里冻结的形态（{@code AiTicketResult.scope: string[]}），加值是**追加**不是改写。 */
+    private static final List<String> ISSUED_SCOPE = List.of(SCOPE_CHAT, SCOPE_SEARCH);
 
     private static final Logger LOGGER = LoggerFactory.getLogger(AiTicketService.class);
     private static final int TICKET_BYTES = 16;
@@ -51,9 +60,9 @@ public class AiTicketService {
         sweepExpired(now);
         String ticket = newOpaqueValue();
         String sessionId = UUID.randomUUID().toString();
-        grants.put(ticket, new Grant(memberId, sessionId, List.of(SCOPE_CHAT), now + ttlSeconds * 1000L));
-        LOGGER.info("AI 换票 member_id={} session_id={} ttl={}s 在发票数={}", memberId, sessionId, ttlSeconds, grants.size());
-        return new AiTicket(ticket, ttlSeconds, sessionId, List.of(SCOPE_CHAT));
+        grants.put(ticket, new Grant(memberId, sessionId, ISSUED_SCOPE, now + ttlSeconds * 1000L));
+        LOGGER.info("AI 换票 member_id={} session_id={} ttl={}s scope={} 在发票数={}", memberId, sessionId, ttlSeconds, ISSUED_SCOPE, grants.size());
+        return new AiTicket(ticket, ttlSeconds, sessionId, ISSUED_SCOPE);
     }
 
     /** 校验：查不到 / 已过期都返回 {@code valid=false}，且区别 expired 这一位给前端分岔用。 */

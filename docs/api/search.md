@@ -210,3 +210,64 @@ mvn -o -pl mall-search test "-Dtest=SearchEsChainIT" "-Dtest.excludedGroups=" "-
 ```
 
 现行真数（2026-09-23 11:19~11:21 实跑）：`-pl mall-portal,mall-search -Dtest=*IT` 合跑 **58/58**、默认门禁 **84** 不回退。
+
+
+## 8. `GET /aiSearch` —— AI 混合检索口（M4 A2.1 · 2026-09-29 落码并实测）
+
+> 代码：`controller/AiSearchController.java`（类级根路径，**不在** `/esProduct` 下）+ `service/AiSearchService.java`。
+> 网关白名单：`/mall-search/aiSearch`（`mall-gateway/src/main/resources/application.yml`）—— **匿名可达是刻意的**。
+
+- **契约**：`GET /aiSearch?query=<非空>&corpus=product|faq|comment&pageNum=1&pageSize=10`，
+  可选请求头 `X-AI-Ticket`（会员从 `POST /mall-portal/member/ai/ticket` 换，**M4 A2 起该票的 scope 是 `["chat","search"]`**，见 `docs/api/ai.md` §1）。
+- **返回**：`CommonResult<AiSearchResult>`，`data{fallback, reason, traceId, corpus, insight, hits[], list[], total, pageNum, pageSize}`。
+  降级时**另带响应头** `X-AI-Fallback: true`（头与字段同义、同时给）。`insight` **恒为 null**（判据⑤-6 之前不许编）。
+- 🔴 **永不 5xx**（D72 同形口径）：票没带 / mall-ai 连不上 / mall-ai 自己降级 / 上游 4xx·5xx / 响应形状不认识
+  —— 五种都回落本机 BM25 并回 **HTTP 200**。`reason` 取值（前端据此分辨要不要重新换票）：
+
+| reason | 含义 | 谁产生的 |
+|---|---|---|
+| `not-configured` | 未配 `mall.ai.base-url` ⇒ AI 检索能力未开 | 本服务 |
+| `ticket-missing` | 调用方没带票（**不发上游请求**，省一次必然 401 的 RTT） | 本服务 |
+| `upstream-unreachable` | 连不上 / 超时 / 响应不是 JSON | 本服务 |
+| `upstream-http-401` / `-403` / `-4xx`·`-5xx` | 上游回了错误状态（401=票坏了、403=scope 不足） | 本服务 |
+| `upstream-bad-shape` | 上游 200 但既无 `fallback` 位也无 `hits` 数组 | 本服务 |
+| `upstream:<原话>` | mall-ai 自己降级，理由**原样透传**（实测取值 `search-unavailable`） | mall-ai |
+| `;no-local-fallback-for-corpus` | 后缀：`corpus≠product` 时本机没有可回落的索引 ⇒ 空 list（⛔ 不拿商品顶 FAQ） | 本服务 |
+
+### 8.1 🔴 两条与既有接口**不同**的语义（都有一手读数）
+
+1. **pageNum 是 1 基**，本口在服务层做 `pageNum-1`。
+   起因是实测出来的坑：`EsProductServiceImpl#search` 把 pageNum 直接喂 `PageRequest.of(pageNum,…)`（**0 基**），
+   而 `RequestParamGuardInterceptor` 又拒显式传 0 ⇒ 在 `/esProduct/search` 上「0 基首页」**只能靠不传该参数表达**
+   （2026-09-29 实测：不带 pageNum → `pageNum=0, ids=[28,33,40]`；`pageNum=0` → `code:404 pageNum 必须从 1 开始`；
+   `pageNum=1` → `pageNum=1, ids=[27,34,39]`，即**第二页**）。`/aiSearch` 不再复制这个坑。
+   ⚠️ 由此暴露一条**跨仓待办**：`mall-app-web/src/apis/product.ts:47` 的 `pageNum: Math.max((pageNum||1)-1, 0)`
+   会让**首页发 `pageNum=0`**，而 :8081 实测该值被守卫拒（`code:404`）⇒ H5 的 ES 搜索首页很可能拿不到结果。
+   本批**没跑 H5 页面确认**（前端未起）⇒ 只登记，未修，不声称。
+2. **回落路径的排序不稳定**：同一 query 两次调用、同一页，BM25 给回的 id 顺序会变
+   （实测 `[28,33,40]` vs `[33,27,28]`，两条都是 0 基第 0 页）——ES 侧同分无语义裁定。
+   ⇒ 判据⑤-2 的「排序逐位相同」只覆盖 **AI 路径**（那里的同分由 `fusion.py` 按 doc_id 升序裁定），
+   ⛔ 别把这条写成覆盖 BM25 回落。
+
+### 8.2 一手读数（2026-09-29 21:0x~21:2x，本机 mall-search:8081 + mall-ai:8000 + 云机 ES:9200）
+
+| # | 输入 | HTTP | `X-AI-Fallback` | `fallback` / `reason` | 列表 |
+|---|---|---|---|---|---|
+| P1 | 无票，`query=小米` | 200 | `true` | true / `ticket-missing` | BM25 `total=6` |
+| P2 | 票签名错（三段 JWT 形状） | 200 | `true` | true / `upstream-http-401` | BM25 `total=6` |
+| P3 | 合法 `search` 票，`query=500 以内的耳机` | 200 | **无** | false / null | AI 路径 `hits=5`、`list=[44,28,41,37,42]` |
+| P4 | 只有 `chat` 票 | 200 | `true` | true / `upstream-http-403` | BM25 `total=6` ⇒ **scope 门在本跳是真拦** |
+| P5 | `corpus=faq` + 合法票 | 200 | `true` | true / `upstream:search-unavailable;no-local-fallback-for-corpus` | 空（诚实结果） |
+| P6/P7 | `pageNum=1` / `=2`，`pageSize=3` | 200 | `true` | true / `ticket-missing` | `[33,27,28]` / `[40,34,39]` ⇒ 1 基换算对 |
+| P8 | **mall-ai 进程不在** + 任意票 | 200 | `true` | true / `upstream-unreachable` | BM25 `total=6` |
+| P9 | 起回 mall-ai 后同一请求 | 200 | **无** | false / null | AI 路径，top-5 与 P3 **逐位相同**（第二次读数） |
+
+- 探针 `.qoder-tmp/b75-e2e.py`（票用 mall-ai 自己的 config 从 Nacos 取密钥后自签，**不打印密钥/票本体**）。
+- 🔴 **P3/P9 的前置**：ES 里必须有 `ai_product_vector`（由 `jobs/embedding_job.py --once` 建，20 条向量 / 8.71 s）。
+  该索引在批71 第三段与 ⑤-4 轮的"清场"里被删过 ⇒ 删掉它 `/aiSearch` 的 AI 路径**恒回落**。
+  本批**把它留在位**（它是 A2 的真实索引、不是探针残留；删了它 AI 路径就死）——
+  要清掉用 `DELETE http://127.0.0.1:9200/ai_product_vector`。⚠️ 谁负责常驻对齐（`--interval`）**仍未定**，见 `plan/08` 批71 状态块。
+- ⛔ **未跑**：断本地 Ollama 那一格（Ollama 是别人的进程，AGENTS §2 不许停它；它与 P5 收敛到同一个
+  `SearchUnavailable` ⇒ 同一形状已有读数）；**「断云端 + 真 429」这一格在现行架构里没有承载体** ——
+  检索热路径零 generation（§6.5 ④ 的 LLM 改写已移出、rerank 的 L2 云端只服务 A4/A5），
+  `/retrieval/search` 根本不发云端请求 ⇒ 该格应改归 `aiInsight`（⑤-6/FA3）或批72 的 L2。

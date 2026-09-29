@@ -89,6 +89,9 @@ secure:
                                            #   经网关要先过后台登录态（SaTokenConfig 的 /mall-search/** 兜底），
                                            #   直连 mall-search 要带 X-Mall-Internal-Token（该服务的内部凭据守卫）
       - "/mall-search/esProduct/recommend/**"
+      - "/mall-search/aiSearch" #M4 A2：C 端搜索页的 AI 检索口（判据⑤-5）。匿名可达是**刻意的** ——
+                                #   无票/无能力时它回落 BM25 并回 HTTP 200 + X-AI-Fallback: true，不是 401；
+                                #   要 AI 路径才需要可选的 X-AI-Ticket（scope 含 search），票由 /mall-portal/member/ai/ticket 换。
       - "/mall-portal/sso/login"
       - "/mall-portal/sso/register"
       - "/mall-portal/sso/getAuthCode"

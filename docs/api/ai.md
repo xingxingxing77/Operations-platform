@@ -9,7 +9,7 @@
 
 | # | 路径 | 鉴权 | 入参 → 出参 |
 |---|---|---|---|
-| 1 | `POST /mall-portal/member/ai/ticket` | 会员登录态 | **无入参**。`data{ticket, expiresIn:300, sessionId, scope:["chat"]}` |
+| 1 | `POST /mall-portal/member/ai/ticket` | 会员登录态 | **无入参**。`data{ticket, expiresIn:300, sessionId, scope:["chat","search"]}`（🔴 2026-09-29 M4 A2 起 `search` 是**追加**的第二档，逐位断言在 `AiTicketIT` J2；数组形态本身是 FA0 冻结的） |
 | 2 | `POST /mall-portal/internal/ai/ticket/verify` | `X-Mall-Internal-Token`（D41） | `{ticket}` → `data{valid, expired, memberId, sessionId, scope, expiresIn}` |
 | 3 | `POST /mall-ai/chat/stream` | `X-AI-Ticket`（mall-ai 侧：内存记账 + 回源校验） | `{sessionId?, content(1..500), resume?}` → SSE（§2） |
 

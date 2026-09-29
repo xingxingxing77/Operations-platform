@@ -48,6 +48,13 @@ search:
   import:
     batch-size: 200 # 全量导入每批处理的商品数（不是属性 join 后的行数），改前是一次 SELECT 全表
 mall:
+  ai:
+    # M4 A2.1：AI 检索口要转发的那一侧（mall-ai）。空串 = 能力未开 ⇒ /aiSearch 恒回落 BM25（不是起不来）。
+    # 🔴 直连形态，不走网关：网关那条路由（/mall-ai/** → 127.0.0.1:8000）只给浏览器用，服务间多跳一层只多一层鉴权。
+    base-url: http://127.0.0.1:8000
+    search:
+      connect-timeout-ms: 500 # 连不上就立刻回落，不让搜索页等
+      read-timeout-ms: 3000 # 冷启动第一次 embed 会慢；超时按失败处理 ⇒ 回落 BM25（判据⑤-5 的形状）
   internal:
     # 内部凭据守卫（D41）读的值，与 mall-portal/mall-admin 同名键、同一真值。刻意不给默认值 ⇒ 没配就起不来，
     # 不会悄悄变成「凭据等于空串」。✅ 三个服务的真值现在都由各自的 Nacos dataId 下发：search 这一份 09-24 批20 补上，
