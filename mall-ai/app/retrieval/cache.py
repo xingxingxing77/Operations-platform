@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 DEFAULT_TTL_SECONDS = 600.0
 
@@ -31,6 +31,18 @@ class QueryCache:
             return item[1]
         self.misses += 1
         value = fill()
+        self._items[key] = (now + self.ttl, value)
+        return value
+
+    async def aget_or_fill(self, key: str, afill: Callable[[], Awaitable[Any]]) -> Any:
+        """`get_or_fill` 的异步版（检索链路本身是 async，同步版会把协程当值存进去）。"""
+        now = self._clock()
+        item = self._items.get(key)
+        if item is not None and item[0] > now:
+            self.hits += 1
+            return item[1]
+        self.misses += 1
+        value = await afill()
         self._items[key] = (now + self.ttl, value)
         return value
 

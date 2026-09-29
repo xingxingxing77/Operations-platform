@@ -1,0 +1,104 @@
+"""A2.1 混合召回（ES 双路 + 客户端 RRF）。
+
+🔴 两路各发一次**独立请求**再在应用里融合，是因为服务端没有 retriever（批71 探针⑤ 现证：
+`retriever.rrf` 与只含 `standard` 的形状同报 `Unknown key for a START_OBJECT in [retriever]`）。
+`num_candidates ≥ 10 × top-k`（卡上硬要求）在 `_knn` 里断言，不靠调用方自觉。
+阶段一**不设任何分数下限**（卡原文）⇒ 分数只用于排序与「证据不足」判断。
+"""
+
+from __future__ import annotations
+
+import httpx
+
+INDEX = 'ai_product_vector'
+
+MAPPING = {
+    'mappings': {
+        'properties': {
+            'product_id': {'type': 'long'},
+            'name': {'type': 'text', 'analyzer': 'ik_max_word', 'search_analyzer': 'ik_smart'},
+            'sub_title': {'type': 'text', 'analyzer': 'ik_max_word', 'search_analyzer': 'ik_smart'},
+            'keywords': {'type': 'text', 'analyzer': 'ik_max_word', 'search_analyzer': 'ik_smart'},
+            'category_name': {'type': 'keyword'},
+            'price': {'type': 'scaled_float', 'scaling_factor': 100},
+            'publish_status': {'type': 'integer'},
+            'delete_status': {'type': 'integer'},
+            'vec': {'type': 'dense_vector', 'dims': 1024, 'similarity': 'cosine',
+                    'index': True, 'index_options': {'type': 'int8_hnsw', 'm': 16, 'ef_construction': 100}},
+        }
+    }
+}
+
+
+class EsError(RuntimeError):
+    pass
+
+
+class EsHybrid:
+    def __init__(self, client: httpx.AsyncClient, base_url: str, index: str = INDEX,
+                 rrf_k: int = 60, top_k: int = 50) -> None:
+        self._client = client
+        self._base = base_url.rstrip('/')
+        self.index = index
+        self.rrf_k = rrf_k
+        self.top_k = top_k
+
+    async def _call(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
+        resp = await self._client.request(method, f'{self._base}{path}', json=body, timeout=60.0)
+        try:
+            return resp.status_code, resp.json()
+        except Exception:  # noqa: BLE001 - ES 的错误体偶尔不是 JSON
+            return resp.status_code, {'raw': resp.text[:300]}
+
+    async def ensure_index(self) -> dict:
+        """幂等建索引：已存在就只回读 mapping，不重建（重建会丢已 embed 的向量）。"""
+        code, _ = await self._call('GET', f'/{self.index}')
+        if code == 200:
+            return {'created': False, 'status': code}
+        code, body = await self._call('PUT', f'/{self.index}', MAPPING)
+        if code != 200:
+            raise EsError(f'建索引失败 HTTP {code}：{str(body)[:200]}')
+        return {'created': True, 'status': code}
+
+    async def drop_index(self) -> int:
+        code, _ = await self._call('DELETE', f'/{self.index}')
+        return code
+
+    async def upsert(self, product_id: int, doc: dict) -> int:
+        code, _ = await self._call('PUT', f'/{self.index}/_doc/{product_id}?refresh=true', doc)
+        return code
+
+    async def count(self) -> int:
+        code, body = await self._call('GET', f'/{self.index}/_count')
+        if code != 200:
+            raise EsError(f'数文档失败 HTTP {code}：{str(body)[:160]}')
+        return int(body.get('count', -1))
+
+    async def bm25(self, text: str, size: int | None = None) -> list[int]:
+        code, body = await self._call('POST', f'/{self.index}/_search', {
+            'size': size or self.top_k,
+            '_source': ['product_id'],
+            'query': {'bool': {
+                'filter': [{'term': {'publish_status': 1}}, {'term': {'delete_status': 0}}],
+                'should': [{'multi_match': {'query': text,
+                                            'fields': ['name^3', 'sub_title^2', 'keywords^2', 'category_name']}}],
+                'minimum_should_match': 1}},
+        })
+        if code != 200:
+            raise EsError(f'BM25 路失败 HTTP {code}：{str(body)[:200]}')
+        return [int(h['_source']['product_id']) for h in body['hits']['hits']]
+
+    async def knn(self, vector: list[float], k: int | None = None,
+                  num_candidates: int | None = None) -> list[int]:
+        k = k or self.top_k
+        nc = num_candidates or max(k * 10, k)          # 🔴 卡上硬要求 ≥ 10 × top-k
+        if nc < 10 * k:
+            raise EsError(f'num_candidates={nc} 低于 10×top_k({k}) ⇒ 召回余量没生效')
+        code, body = await self._call('POST', f'/{self.index}/_search', {
+            'size': k,
+            '_source': ['product_id'],
+            'knn': {'field': 'vec', 'query_vector': vector, 'k': k, 'num_candidates': nc},
+        })
+        if code != 200:
+            raise EsError(f'kNN 路失败 HTTP {code}：{str(body)[:200]}')
+        return [int(h['_source']['product_id']) for h in body['hits']['hits']]

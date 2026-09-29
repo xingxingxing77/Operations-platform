@@ -179,27 +179,59 @@ def test_rrf_keeps_documents_that_only_one_path_recalled():
 
 
 # ---------- 🔴 热路径零 LLM / 零网络（源码级 + 阳性对照） ----------
-
+# 两条守卫分管两件事，别混成一条：
+#   A) **规则层**（归一/融合/缓存）不许碰网络与模型 —— 它是每条 query 都走的热路径；
+#   B) **整个包**不许出现 generation 客户端（openai/langchain/`app.llm`）—— §6.5 ④ 的原话是「零 LLM 调用」，
+#      而 bge-m3 的 embedding 与 ES 的检索请求**都不是 generation**（本地、零花费），把它们一起挡掉就是守卫过宽。
 RETRIEVAL_DIR = Path(__file__).resolve().parent.parent / 'app' / 'retrieval'
-FORBIDDEN = ('httpx', 'openai', 'AsyncClient', 'from app.llm', 'import app.llm')
+HOT_PATH_FILES = ('normalize.py', 'fusion.py', 'cache.py')
+NETWORK_TOKENS = ('httpx', 'openai', 'AsyncClient', 'from app.llm', 'import app.llm')
+GENERATION_TOKENS = ('openai', 'ChatOpenAI', 'langchain_openai', 'from app.llm', 'import app.llm')
 
 
-def _hits_in(under: Path) -> list[str]:
+def _tokens_in(paths, tokens) -> list[str]:
     found = []
-    for path in sorted(under.rglob('*.py')):
+    for path in sorted(paths):
         tree = ast.parse(path.read_text(encoding='utf-8'))
         imported = {alias.name.split('.')[0]
                     for node in ast.walk(tree) if isinstance(node, (ast.Import, ast.ImportFrom))
                     for alias in node.names}
         text = path.read_text(encoding='utf-8')
-        found += [f'{path.name}:{token}' for token in FORBIDDEN
+        found += [f'{path.name}:{token}' for token in tokens
                   if token in imported or token in text]
     return found
 
 
-def test_positive_control_the_scanner_can_see_a_model_client():
-    assert _hits_in(RETRIEVAL_DIR.parent) , '扫描器谓词恒假，后面的"0 命中"就是假绿'
+def _all_py(under: Path) -> list[Path]:
+    return list(under.rglob('*.py'))
 
 
-def test_retrieval_package_touches_no_llm_or_http_client():
-    assert _hits_in(RETRIEVAL_DIR) == []
+def test_positive_control_scanners_can_see_both_kinds():
+    """两条扫描器都必须能在一枚已知有罪的文件上抓到东西，否则"0 命中"是假绿。"""
+    app_dir = RETRIEVAL_DIR.parent
+    assert _tokens_in(_all_py(app_dir), NETWORK_TOKENS), '网络扫描器谓词恒假'
+    assert _tokens_in(_all_py(app_dir), GENERATION_TOKENS), 'generation 扫描器谓词恒假'
+
+
+def test_hot_path_rule_layer_touches_no_network_or_model():
+    files = [RETRIEVAL_DIR / name for name in HOT_PATH_FILES]
+    assert _tokens_in(files, NETWORK_TOKENS) == []
+
+
+def test_retrieval_package_has_no_generation_client():
+    """embedding/ES 传输允许，**生成模型**不许进热路径（§6.5 ④ 的 LLM 改写已移到 A4）。"""
+    assert _tokens_in(_all_py(RETRIEVAL_DIR), GENERATION_TOKENS) == []
+
+
+async def test_async_cache_variant_awaits_and_reuses():
+    """`aget_or_fill` 必须**真的 await**（同步版会把协程当值存进去 = 静默假绿）。"""
+    cache = QueryCache()
+    calls = []
+
+    async def fill():
+        calls.append(1)
+        return ['sku-9']
+
+    assert await cache.aget_or_fill('k', fill) == ['sku-9']
+    assert await cache.aget_or_fill('k', fill) == ['sku-9']
+    assert len(calls) == 1 and (cache.hits, cache.misses) == (1, 1)
