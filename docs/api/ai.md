@@ -12,6 +12,8 @@
 | 1 | `POST /mall-portal/member/ai/ticket` | 会员登录态 | **无入参**。`data{ticket, expiresIn:300, sessionId, scope:["chat","search"]}`（🔴 2026-09-29 M4 A2 起 `search` 是**追加**的第二档，逐位断言在 `AiTicketIT` J2；数组形态本身是 FA0 冻结的） |
 | 2 | `POST /mall-portal/internal/ai/ticket/verify` | `X-Mall-Internal-Token`（D41） | `{ticket}` → `data{valid, expired, memberId, sessionId, scope, expiresIn}` |
 | 3 | `POST /mall-ai/chat/stream` | `X-AI-Ticket`（mall-ai 侧：内存记账 + 回源校验） | `{sessionId?, content(1..500), resume?}` → SSE（§2） |
+| 4 | `POST /mall-ai/retrieval/search` | `X-AI-Ticket`（**scope 要 `search`**） | `{query(1..200), corpus}` → `{hits[], rrfK, numCandidates, cacheKey, cacheHit, …}`；下游不可用 ⇒ 200 + `X-AI-Fallback`（§8） |
+| 5 | `POST /mall-ai/retrieval/insight` | `X-AI-Ticket`（**scope 要 `search`**） | `{query(1..200), corpus, hits[{name, price?}] ≤10}` → `{text, generated, reason, traceId, corpus, hitsUsed}`（§9） |
 
 三条硬口径（与契约逐字对齐）：
 
@@ -128,3 +130,39 @@
 **热路径零 LLM 的证据分两半，别混**：本批只交付了**源码级**那一半（`app/retrieval/` 整包 AST 扫描 `httpx`/`openai`/`AsyncClient`/`app.llm` = 0 命中，且同一条扫描器在 `app/` 上有非空命中作阳性对照）；🟡 **运行时那半（热路径零 generation span）要等批69 Langfuse 才量得到**，现在不许称已实测。
 
 **读数**：`mall-ai` pytest **79 passed / 2.21 s**（基线 49 ⇒ +30）；变异 5 发（M1 缓存键退回原始 query ⇒ 红 4、M2 摘价格抽取 ⇒ 红 15、M3 摘两字词保护 ⇒ 红 1、M4 摘同分裁定 ⇒ 红 1、M5 归一层引 httpx ⇒ 红 1），逐字节还原后复跑仍 79。取证 `logs/2026-09-29-批71-第二段-A2.3归一层与客户端RRF.md`。
+
+## 9. AI 洞察 `POST /retrieval/insight`（FA3 · 2026-09-29 落码并实测）
+
+搜索页那句「AI 洞察」的生成口。**独立端点**，⛔ 不并进 `/retrieval/search` —— 检索链路必须零 generation
+（判据⑤-1 与 §6.5 ④ 的 D 定稿）：洞察是自己的 span、自己的超时、自己的降级，坏了不影响结果列表。
+
+- **入参**：`{query(1..200), corpus(product|faq|comment), hits:[{name, price?}]}`。`hits` 是**调用方已经渲染的那批结果**
+  （条数上限 10、单条名称截 100 字）；这一跳不再检索一次（省一次 embedding + ES，且洞察描述的就是屏幕上那份清单）。
+- **出参**：`{text, generated, reason, traceId, corpus, hitsUsed}`。`generated` 是关键位：
+  `true` = 模型真生成的；`false` = 固定话术（含「证据不足」与「降级」两档，靠 `reason` 分）。
+- `reason` 取值：`no-evidence`（命中 0 条）/ `ticket-channel-unreachable` / `model-<异常类名>`（例：`model-RateLimitError`）。
+
+三条口径（每条都有机器可验的形状，`mall-ai/tests/test_insight.py` 14 条）：
+
+| # | 口径 | 形状 |
+|---|---|---|
+| 1 | 🔴 **证据不足不编**（判据⑤-6） | `hits` 为空（或无一条有名字）⇒ 200 + 固定话术 + `generated=false/reason=no-evidence`，**一次 LLM 都不发**。⚠️ 这一档**不带** `X-AI-Fallback` —— 它不是降级，是「按设计不生成」（前端两种显示就此分开） |
+| 2 | 🔴 **模型不可用 ⇒ 降级**（D73 那格「云端 429」的落点） | 429 / 超时（默认 8 s）/ 5xx / **空 content** ⇒ 200 + `X-AI-Fallback: true` + 固定话术 + `reason` 带异常类名，⛔ 不是 5xx |
+| 3 | **prompt 边界** | 查询与商品名都是调用方给的内容 ⇒ 一律进 `<user_data>`（尖括号已转义）；清单**条数与长度都封顶**（不封顶 = 把 prompt 预算交给调用方） |
+
+**一手读数（2026-09-29 21:3x~21:4x）**
+
+| 格 | 读数 |
+|---|---|
+| 真云端一发（`hits`=3 条真商品） | `generated=true`、`text` = 「这批商品均为小米品牌数码消费产品，涵盖手机、电视两类品类。」、`usage` = prompt 225 / completion 140 / total **365** |
+| 空清单 | `generated=false/reason=no-evidence` + 固定话术；mall-ai 日志里**只有 1 次** `POST https://api.stepfun.com/v1/chat/completions`（那是上面那一发的）⇒ **这一格真的零上游调用** |
+| **真 HTTP 429** over the wire（本地桩回 429 + 真 openai SDK + 真 `LlmStream`） | `InsightUnavailable(RateLimitError)` ⇒ 端点收敛成 200 + `X-AI-Fallback: true` + 固定话术；🔴 **阳性对照**：同一桩切 200 就正常生成 |
+| pytest | **125 → 139**（+14）；六发变异逐发有牙、逐字节还原后复跑 14/14 绿 |
+
+⚠️ **两条要记住的实况**：
+1. 🔴 **openai SDK 对 429 默认自动重试 ⇒ 上游看到 3 次请求**（探针实测：一次 `write()` 触发 3 次 `POST /v1/chat/completions`）。
+   即「一次用户可见的 429」在账单与对方限流计数上算 **3 次**；要 fail-fast 得把客户端的 `max_retries` 调 0（**未改**：
+   它是 chat 与 insight 共用的客户端，改它同时改变对话通道的语义 ⇒ 属单独决策）。
+2. 🟠 **判据⑤-6 的「top-1 分数低于阈值」这一半没有承载体**：`hits` 里的 `score` 是 **RRF 融合分**（`Σ 1/(k+rank)`，名次导出来的量），
+   **不是相似度**，拿它当阈值没有语义；真要做需要检索层把 kNN/BM25 的原始分带出来，且得先有**可标定**的语料
+   （现库已上架商品 20 条，任何阈值都是拍的）⇒ 本轮只做「命中 0 条」这一半，阈值那半登记为**卡与实况冲突**，见 `plan/08` FA3 卡。

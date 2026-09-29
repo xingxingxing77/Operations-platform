@@ -170,7 +170,8 @@ class AiSearchServiceTest {
         assertThat(result.getHits()).extracting("id").containsExactly(45L, 30L);
         assertThat(result.getList()).extracting("id").as("list 顺序 = 命中顺序").containsExactly(45L, 30L);
         assertThat(result.getTotal()).isEqualTo(2);
-        assertThat(result.getInsight()).as("🔴 ⑤-6 之前 insight 恒 null，不许拿商品标题冒充结论").isNull();
+        // 🔴 insight 不在这里：FA3 把它做成了**独立端点**（mall-ai `POST /retrieval/insight`），
+        //    本口不含该字段（留一个恒 null 的字段会被误读成「这里支持洞察」）⇒ 断言随之删除。
         // 阳性对照：请求真发出去了，且票与检索式逐字对
         assertThat(upstreamCalls.get()).isEqualTo(1);
         assertThat(seenTickets).containsExactly("ticket-abc");

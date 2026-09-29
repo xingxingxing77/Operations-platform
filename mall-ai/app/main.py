@@ -23,6 +23,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.config import load_settings
 from app.frames import ask, card, delta, done
 from app.java_client import JavaClient
+# 🔴 必须别名：本文件下方另有一个同名常量 FALLBACK_TEXT（对话降级话术）⇒ 不别名会被它盖掉，
+#    洞察降级就会说出「按普通搜索用着」那句对话话术（本轮由判据先红后修抓到）。
+from app.insight import FALLBACK_TEXT as INSIGHT_FALLBACK_TEXT
+from app.insight import MAX_HITS, InsightUnavailable, InsightWriter
 from app.llm import LlmStream
 from app.retrieval.service import HybridSearch, SearchUnavailable
 from app.security.auth import SCOPE_CHAT, SCOPE_SEARCH, Auditor, ScopeDenied, require_scope
@@ -106,6 +110,9 @@ async def lifespan(app: FastAPI):
     #    127.0.0.1:9200/8848 这类**本机隧道**的请求也丢进代理 ⇒ 代理回 502 空体，看起来像 ES 挂了。
     #    2026-09-29 in-situ 现证：同一请求 trust_env=True 得 502/len0，False 得 200/len1137。
     app.state.llm = LlmStream(settings)
+    # FA3：洞察这一跳的生成器。两个闸（单发 token 上限 / 单次等待上限）从配置读，缺省走代码默认。
+    app.state.insight = InsightWriter(app.state.llm, max_tokens=settings.insight_max_tokens,
+                                      timeout_seconds=settings.insight_timeout_seconds)
     # 只读通道（批70-2）：5 个只读接口的出口。客户端复用上一条 http（判据⑦：不在请求内现建现关）。
     app.state.java = JavaClient(app.state.http, settings.portal_base_url, settings.search_base_url)
     # 批71 第四段：混合检索装配层。🔴 `mall.ai.es.base-url` 是**可选键** —— 没配就不建这层，
@@ -189,6 +196,20 @@ def _degraded_stream(request_id: str, trace_id: str) -> StreamingResponse:
     )
 
 
+class InsightBody(BaseModel):
+    """`/retrieval/insight` 的请求体。
+
+    `hits` 是**调用方已经渲染的那批结果**（`[{name, price?}]`，条数上限 `MAX_HITS`）：
+    这一跳不再检索一次 —— 省一次 embedding + ES，且保证洞察描述的就是用户屏幕上那份清单。
+    ⛔ 空 `hits` 不是错误，而是「证据不足」这条判据的触发位（见 `app/insight.py`）。
+    """
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    query: str = Field(min_length=1, max_length=200)
+    corpus: str = Field(default='product', max_length=16)
+    hits: list[dict] = Field(default_factory=list, max_length=MAX_HITS)
+
+
 @app.post("/retrieval/search", response_model=None)
 async def retrieval_search(request: Request, body: SearchBody):
     """A2 检索能力口（**非对话口**，D43 裁决 4 只管对话入口，这条不受"不得按 Agent 拆"的限制）。
@@ -242,6 +263,72 @@ async def retrieval_search(request: Request, body: SearchBody):
                 len(result['hits']), ticket_via)
     return JSONResponse({"code": 200, "message": "success", "data": result},
                         headers={"X-Trace-Id": trace_id})
+
+
+@app.post("/retrieval/insight", response_model=None)
+async def retrieval_insight(request: Request, body: InsightBody) -> JSONResponse:
+    """FA3 搜索面的 AI 洞察（判据⑤-6 + D73 那格「云端 429」的落点）。
+
+    三条口径（每条都有机器可验的形状，见 `tests/test_insight.py`）：
+    - 🔴 **独立端点**：`/retrieval/search` 那条链路必须零 generation（判据⑤-1）⇒ 洞察是**另一跳**，
+      带自己的超时与降级；它坏了不影响结果列表。
+    - 🔴 **证据不足不编**：`hits` 为空 ⇒ 200 + 固定话术 + `generated=false/reason=no-evidence`，
+      **一次 LLM 都不发**。⚠️ 这一档**不带** `X-AI-Fallback` 头 —— 它不是"下游不可用"，
+      而是"按设计不生成"，前端两种显示（普通文案 / 降级标识）就此分开。
+    - 🔴 **模型不可用**（429 / 超时 / 5xx / 空 content）⇒ 200 + `X-AI-Fallback: true` + 固定话术 +
+      `reason=model-<类型名>`（那一位就是 429 的可见位），⛔ 不是 5xx。
+    """
+    state = request.app.state
+    trace_id = uuid4().hex
+    fallback_headers = {"X-AI-Fallback": "true", "X-Trace-Id": trace_id}
+
+    try:
+        grant, ticket_via = await resolve_ticket(
+            state.settings.ticket_secret, state.http, state.settings.portal_base_url,
+            state.settings.internal_token, request.headers.get("X-AI-Ticket") or "")
+    except TicketRejected as e:
+        return _reject_ticket(e.reason, trace_id)
+    except PortalUnreachable as e:
+        # 与检索口同形：票通道断 ⇒ 降级（不是 401，也不是 5xx）
+        LOGGER.warning("trace_id=%s 洞察口：票通道不可用（%s）⇒ 对外降级", trace_id, type(e).__name__)
+        return _insight_body(INSIGHT_FALLBACK_TEXT, False, "ticket-channel-unreachable", trace_id, body, fallback_headers)
+
+    try:
+        require_scope(grant, SCOPE_SEARCH, Auditor())
+    except ScopeDenied:
+        return JSONResponse({"code": SCOPE_DENIED_CODE, "message": "当前票不含该能力", "data": None},
+                            status_code=403, headers={"X-Trace-Id": trace_id})
+
+    try:
+        insight = await state.insight.write(body.query, body.hits)
+    except InsightUnavailable as e:
+        LOGGER.warning("trace_id=%s 洞察生成不可用：%s", trace_id, str(e)[:120])
+        return _insight_body(INSIGHT_FALLBACK_TEXT, False, f"model-{e}", trace_id, body, fallback_headers)
+
+    headers = {"X-Trace-Id": trace_id}
+    if not insight.generated and insight.reason == "no-evidence":
+        # 证据不足是**正常结果**（没有 X-AI-Fallback），只把原因带回给前端
+        LOGGER.info("trace_id=%s 洞察跳过生成（证据不足）corpus=%s hits=0 ticket_via=%s", trace_id, body.corpus, ticket_via)
+    else:
+        LOGGER.info("trace_id=%s 洞察生成 corpus=%s hits=%d usage=%s ticket_via=%s",
+                    trace_id, body.corpus, len(body.hits), getattr(state.llm, "last_usage", None), ticket_via)
+    return JSONResponse({"code": 200, "message": "success",
+                         "data": {"text": insight.text, "generated": insight.generated,
+                                  "reason": insight.reason, "traceId": trace_id,
+                                  "corpus": body.corpus, "hitsUsed": min(len(body.hits), MAX_HITS)}},
+                        headers=headers)
+
+
+def _insight_body(text: str, generated: bool, reason: str, trace_id: str,
+                  body: InsightBody, headers: dict[str, str]) -> JSONResponse:
+    """降级那一支的统一返回（固定话术 + `X-AI-Fallback`）。抽出来是为了四支降级**逐字同形**，
+    少一个字段就是少一条前端判据。"""
+    return JSONResponse({"code": 200, "message": "success",
+                         "data": {"text": text, "generated": generated, "reason": reason,
+                                  "traceId": trace_id, "corpus": body.corpus,
+                                  "hitsUsed": min(len(body.hits), MAX_HITS)}},
+                        headers=headers)
+
 
 
 @app.post("/chat/stream", response_model=None)

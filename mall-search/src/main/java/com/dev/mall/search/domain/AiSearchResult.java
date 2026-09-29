@@ -31,9 +31,6 @@ public class AiSearchResult {
     @Schema(title = "corpus", description = "实际检索的语料面")
     private String corpus;
 
-    @Schema(title = "insight", description = "AI 结论一句话。🔴 本批恒 null —— ⑤-6/FA3 之前不许编，见判据⑤-6")
-    private String insight;
-
     @Schema(title = "hits", description = "mall-ai 原始命中（RRF 分）；fallback=true 时为空数组")
     private List<AiHit> hits;
 
@@ -77,14 +74,6 @@ public class AiSearchResult {
 
     public void setCorpus(String corpus) {
         this.corpus = corpus;
-    }
-
-    public String getInsight() {
-        return insight;
-    }
-
-    public void setInsight(String insight) {
-        this.insight = insight;
     }
 
     public List<AiHit> getHits() {

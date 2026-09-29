@@ -60,7 +60,9 @@ def install_llm(monkeypatch, pieces: tuple[str, ...] = ("你", "好", "，我是
                 fail_at_start: bool = False) -> None:
     """把 `stream_text` 换成脚本化输出；`fail_at_start=True` 用来量「首 token 就失败」那一档降级。"""
 
-    async def fake_stream(self, messages) -> AsyncIterator[str]:
+    # 🔴 签名必须与 `LlmStream.stream_text(messages, max_tokens=None)` 一致：
+    # FA3 的洞察会带 max_tokens 调它，少这个形参会让「生成成功」那一档静默走成降级（本轮先红后修）。
+    async def fake_stream(self, messages, max_tokens=None) -> AsyncIterator[str]:
         if fail_at_start:
             raise RuntimeError("simulated upstream failure")
         for piece in pieces:
@@ -79,6 +81,10 @@ def build_app(monkeypatch):
         settings = make_settings()
         app_main.app.state.settings = settings
         app_main.app.state.llm = app_main.LlmStream(settings)
+        # FA3：洞察生成器与 lifespan 里同形（夹具不走 lifespan，少这一行 /retrieval/insight 会 AttributeError）
+        app_main.app.state.insight = app_main.InsightWriter(
+            app_main.app.state.llm, max_tokens=settings.insight_max_tokens,
+            timeout_seconds=settings.insight_timeout_seconds)
         app_main.app.state.http = httpx.AsyncClient(
             transport=portal_transport(valid=valid, expired=expired, unreachable=unreachable, scope=scope))
         return app_main.app

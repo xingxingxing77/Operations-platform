@@ -47,6 +47,10 @@ OPTIONAL_KEYS = (
     "mall.ai.retrieval.rrf-k",
     "mall.ai.retrieval.top-k",
     "mall.ai.retrieval.lexicon",
+    # FA3：洞察这一跳的单发上限与等待上限。缺省走代码默认（200 / 8s）—— 它们是**闸**不是密钥，
+    # 给默认值是刻意的：没配也得有一道天花板，否则一次 76 字输入能烧出离谱的账（本仓现证过）。
+    "mall.ai.insight.max-tokens",
+    "mall.ai.insight.timeout-seconds",
 )
 
 
@@ -73,6 +77,9 @@ class Settings:
     # 别名表 alias→canonical。🔴 两条硬规矩：canonical 必须是真类目名（不发明类目），
     # alias 词面必须是真实中文写法（本轮取自真商品名里出现过的词）；表的**内容**是代定待业务复核。
     retrieval_lexicon: dict[str, str] = field(default_factory=dict)
+    # FA3 洞察：单发 token 上限 + 单次等待上限（秒）。两者都是「闸」，缺省即用这两个值。
+    insight_max_tokens: int = 200
+    insight_timeout_seconds: float = 8.0
 
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
@@ -154,7 +161,20 @@ def parse_config(text: str) -> Settings:
         retrieval_lexicon=_lexicon_or(tree, "mall.ai.retrieval.lexicon"),
         recall_top_k=_int_or(tree, "mall.ai.retrieval.top-k", 5),
         ticket_secret=_optional(tree, "mall.ai.ticket.secret"),
+        insight_max_tokens=_int_or(tree, "mall.ai.insight.max-tokens", 200),
+        insight_timeout_seconds=_float_or(tree, "mall.ai.insight.timeout-seconds", 8.0),
     )
+
+
+def _float_or(tree: object, dotted: str, default: float) -> float:
+    """可选数值键：缺/空/不是数 ⇒ 默认值（与 `_int_or` 同口径；闸类配置宁可回默认也不 fail-loud）。"""
+    value = _optional(tree, dotted)
+    if value is None:
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
 
 
 def _int_or(tree: object, dotted: str, default: int) -> int:
