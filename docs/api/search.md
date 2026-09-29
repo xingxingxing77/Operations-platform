@@ -27,7 +27,9 @@
 
 🔴 **批30 N-11 新增两个可选入参 `minPrice` / `maxPrice`**（单位是元，`BigDecimal`）：给了就按 `price` **闭区间**筛，只给一端就是**半开区间**；两者都不给 = 不设价格条件（H5 与既有打法零影响）。守卫：负数、或 `minPrice > maxPrice` ⇒ `Asserts.fail("价格区间不合法")` → 本仓失败体（`code:500` + 该文案），**不是**静默回空列表。🔴 **这句在 09-26 之前是假的**：本模块的启动类只扫 `com.dev.mall.search`，`mall-common` 那枚 `GlobalExceptionHandler` 从来没被登记 ⇒ `ApiException` 一路裸抛成 `HTTP 500` + Boot 白标体（`{"timestamp":...,"status":500}`），前端读不到 `message`，「区间写反」和「ES 挂了」长得一模一样。09-26 把它加进 `MallSearchApplication.java:23` 的 `@Import` 清单，现证：直连 `:8081` 与经网关 `:8201` 都回 `HTTP 200 + code:500 + "价格区间不合法"`，同一条口给合法区间仍是 `code:200 条数=5`（不是口坏了）。区间与 `brandId`/`productCategoryId` 挂在**同一个 bool** 里 —— `EsProductServiceImpl` 改前是各调一次 `withFilter`，后一次会把前一次整条覆盖，所以这里不许再拆回去。portal 侧同语义见 `docs/api/portal-product.md`。
 
-⚠️ **`pageNum` 是 0 基**，与 portal 侧 PageHelper 那套 1 基相反（同一份 `CommonPage` 返回体里 `pageNum` 也是 0 基：`CommonPage.restPage(Page)` 取 `page.getNumber()`）。实测 `keyword=小米&pageSize=6` 时 `pageNum=0` 得 6 条、`pageNum=1` 得 `total=6` 但 `list=[]` —— 前端直接沿用 1 基就会「第一页空列表」，换算落在 `mall-app-web/src/apis/product.ts` 的 `searchEsProductListAPI`。
+⚠️ **`pageNum` 是 0 基**，与 portal 侧 PageHelper 那套 1 基相反（同一份 `CommonPage` 返回体里 `pageNum` 也是 0 基：`CommonPage.restPage(Page)` 取 `page.getNumber()`）。实测 `keyword=小米&pageSize=6` 时 ~~`pageNum=0` 得 6 条~~、`pageNum=1` 得 `total=6` 但 `list=[]` —— 前端直接沿用 1 基就会「第一页空列表」，换算落在 `mall-app-web/src/apis/product.ts` 的 `searchEsProductListAPI`。
+
+🔴 **2026-09-29 批70 更正（读到本句先读这里）**：上面那句「`pageNum=0` 得 6 条」**已随 T-29 入参守卫（`RequestParamGuardInterceptor:41`）失效** —— 该守卫拒任何**显式** `pageNum < 1`（`code:404 pageNum 必须从 1 开始`，HTTP 200）。批70 真调两读数（`:8081`）：显式 `pageNum=0&keyword=小米&pageSize=6` ⇒ `code:404`、list 0 条；**省掉 pageNum**（控制器默认 0）⇒ `code:200 total=6 list=6`。⇒ 现状是「0 基语义 + 守卫要 1 起」并存，**第一页只能省参发**；`AI` 侧 `JavaClient.es_search` 已按此收口（1 ⇒ 省参、n≥2 ⇒ 发 n−1）。⚠️ H5 的 `searchEsProductListAPI` 现仍按 −1 换算发 `pageNum=0`（第一页），**该形状会被守卫拒** —— 这是批70 登记的跨仓缺陷（修法要两端同批：把 ES 口收成 1 基 + 前端去掉 −1），取证与两半读数见 `logs/2026-09-29-批70-剩余半边-判据五六与两个可选键.md`。
 
 消费方（Q4 已接通）：结果页 `mall-app-web/src/pages/product/list.vue` **只在有关键词时**调本接口，纯分类浏览仍走 `mall-portal` 的 `/product/search`；搜索页 `src/pages/product/search.vue` 的「猜你想搜」调下面第 6 节的热搜接口。
 

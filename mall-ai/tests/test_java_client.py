@@ -59,6 +59,22 @@ async def test_all_five_readonly_tools_hit_the_right_path():
     assert rec.calls[3].url.host == "search.invalid", "ES 两个接口必须打到 search 那台"
 
 
+async def test_es_search_first_page_omits_page_num_and_later_pages_send_zero_based():
+    """批70 判据⑤ 真调暴露的形状差：该口 pageNum 是 0 基，而 T-29 守卫拒**显式** pageNum<1。
+
+    真调现证（`:8081`）：发 `pageNum=1` ⇒ `total=2 / list=[]`（其实是第 2 页）；**省参** ⇒ 6 条。
+    ⇒ 第一页在这条口上只能省参，第 n 页发 0 基下标 n-1。
+    """
+    rec = Recorder()
+    jc = client(rec)
+    await jc.es_search("小米")
+    await jc.es_search("小米", page_num=2)
+    first, second = rec.calls[0], rec.calls[1]
+    assert "pageNum" not in first.url.params, "第一页必须省 pageNum（显式 0 会被守卫拒）"
+    assert second.url.params["pageNum"] == "1", "第 n 页发 0 基下标 n-1"
+    assert first.url.params["pageSize"] == "5"
+
+
 async def test_retry_then_success_is_not_a_fallback():
     rec = Recorder(fail_times=2)
     result = await client(rec).product_categories()

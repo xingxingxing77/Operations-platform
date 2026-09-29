@@ -45,8 +45,9 @@ SYSTEM_PROMPT = "你是 mall 商城的 AI 助手。只用中文简短回答；�
 MAX_CONTENT_CHARS = 500
 
 TICKET_EXPIRED_CODE = 40101  # B-F2：真 HTTP 401 + 这个码 = 票过期 ⇒ 前端只重换票，不登出
-PORTAL_UNREACHABLE_CODE = 50300  # 刻意不复用 401：让前端把「部署断了」误读成「票过期」会引发无限重换
 SCOPE_DENIED_CODE = 40301  # 批70 判据②：scope 不足是 403，**不是** 401（重换票也换不来权限）
+# 批70-③：降级话术只有一份 —— 模型断（首 token 失败）与 Java 通道断（票根问不到）同一条文案
+FALLBACK_TEXT = "AI 现在不可用，先按普通搜索用着，稍后再试。"
 
 
 class ChatBody(BaseModel):
@@ -98,6 +99,38 @@ def _reject_ticket(reason: str, trace_id: str) -> JSONResponse:
     )
 
 
+def _stream_headers(request_id: str, trace_id: str, *, fallback: bool = False) -> dict[str, str]:
+    headers = {
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",  # 本机无反向代理 ⇒ 这一行是空操作，留着是给 prod 的 nginx 看的（§8.1 待验 3）
+        "X-Trace-Id": trace_id,
+        "X-Request-Id": request_id,
+    }
+    if fallback:
+        headers["X-AI-Fallback"] = "true"  # B-F6：与 done.aiFallback 同义
+    return headers
+
+
+def _degraded_stream(request_id: str, trace_id: str) -> StreamingResponse:
+    """下游不可用时的统一降级形状（批70-③）：200 + `X-AI-Fallback: true` + `delta(话术)` + `done(fallback)`。
+
+    两条下游断（模型首 token 失败 / Java 票根问不到）走同一条对外形状 —— A1 验收原文那句
+    「不是 500」的落点。原「503 + code:50300」一档按实测撤掉：FA0 冻结契约（`plan/04` §6
+    错误判别行）里没有它，前端对 503 只有一句通用「AI 服务异常（503）」（`apis/ai.ts`），
+    而 200+fallback 是 B-F6 的一等公民（渲染成「正常气泡 + 降级标识」）。运维面靠 ERROR/WARN 日志留痕。
+    """
+
+    async def stream():
+        yield delta(FALLBACK_TEXT)
+        yield done("fallback", True, trace_id)
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers=_stream_headers(request_id, trace_id, fallback=True),
+    )
+
+
 @app.post("/chat/stream", response_model=None)
 async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | JSONResponse:
     state = request.app.state
@@ -111,12 +144,12 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
     except TicketRejected as e:
         return _reject_ticket(e.reason, trace_id)
     except PortalUnreachable as e:
-        LOGGER.error("trace_id=%s 问不到 mall-ai 的票根：%s", trace_id, e)
-        return JSONResponse(
-            status_code=503,
-            content={"code": PORTAL_UNREACHABLE_CODE, "message": "AI 服务暂不可用，请稍后重试", "data": None},
-            headers={"X-Trace-Id": trace_id},
-        )
+        # 批70-③：Java 通道断（票根问不到）不再是 503 —— 前端面对 503 只做「稍后重试」、
+        # 不渲染降级标识，而这条通路的正确语义是「**通道不可用 ⇒ 降级**」，与模型断同一形状：
+        # HTTP 200 + `X-AI-Fallback: true` + `delta(话术)` + `done(finishReason=fallback)`。
+        # 原来那句「不能让前端把部署断了误读成票过期」仍然成立 —— 换的是降级，不是换 401。
+        LOGGER.warning("trace_id=%s Java 通道不可用（%s）⇒ 对外降级", trace_id, type(e).__name__)
+        return _degraded_stream(request_id, trace_id)
 
     # 批70-1 判据②：权限只按票上的 scope 判（D43 裁决 4），不足 ⇒ 403 + 审计留痕。
     # 用 403 而不是 401 —— 401 在本通道已被 B-F2 锁死成「重换票」，而 scope 不足重换也没用。
@@ -173,7 +206,7 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
         try:
             if preflight_error is not None:
                 # 首 token 就失败：头里的 X-AI-Fallback 已经是 true，这里只补帧（B-F6 两边同义）
-                yield delta("AI 现在不可用，先按普通搜索用着，稍后再试。")
+                yield delta(FALLBACK_TEXT)
                 yield done("fallback", True, trace_id)
                 return
             if first_piece is not None:
@@ -208,14 +241,7 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
             LOGGER.info("trace_id=%s frames=%d first_token_ms=%d total_ms=%d disconnect=%s",
                         trace_id, frames, first_token_ms, int((time.monotonic() - started) * 1000), disconnected)
 
-    headers = {
-        "Cache-Control": "no-cache",
-        "X-Accel-Buffering": "no",  # 本机无反向代理 ⇒ 这一行是空操作，留着是给 prod 的 nginx 看的（§8.1 待验 3）
-        "X-Trace-Id": trace_id,
-        "X-Request-Id": request_id,
-    }
-    if fallback_at_headers:
-        headers["X-AI-Fallback"] = "true"
+    headers = _stream_headers(request_id, trace_id, fallback=fallback_at_headers)
     return StreamingResponse(event_stream(), media_type="text/event-stream", headers=headers)
 
 

@@ -91,8 +91,15 @@ class JavaClient:
         return await self._get("product_detail", self._portal, f"/product/detail/{int(product_id)}", None)
 
     async def es_search(self, keyword: str, *, page_num: int = 1, page_size: int = 5) -> ReadResult:
-        return await self._get("es_search", self._search, "/esProduct/search",
-                               {"keyword": keyword, "pageNum": page_num, "pageSize": page_size})
+        # 🔴 这个口的 pageNum 是 **0 基**（`EsProductController:57` 把入参直传 `PageRequest.of(pageNum,…)`），
+        # 而平台入参守卫（T-29）要求**显式** pageNum ≥ 1 ⇒ 第一页在这条口上只能**不带该参数**发
+        # （控制器默认 0 = 0 基的第一页）。批70 判据⑤ 真调现证：发 pageNum=1 会拿到 total=2 / list=[]，
+        # 即第 2 页（`docs/api/search.md:29` 与 `docs/frontend/app.md:46` 两处旧读数同形）。
+        # 本方法按 1 基收口：1 ⇒ 省参；n≥2 ⇒ 发 n-1（0 基里第 n 页的下标就是 n-1）。
+        params: dict[str, object] = {"keyword": keyword, "pageSize": page_size}
+        if page_num > 1:
+            params["pageNum"] = page_num - 1
+        return await self._get("es_search", self._search, "/esProduct/search", params)
 
     async def es_recommend(self, product_id: int) -> ReadResult:
         return await self._get("es_recommend", self._search, f"/esProduct/recommend/{int(product_id)}", None)

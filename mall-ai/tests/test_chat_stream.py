@@ -28,11 +28,21 @@ async def test_expired_ticket_is_401_with_40101(build_app):
     assert status == 401 and '"code":40101' in body.replace(" ", "")
 
 
-async def test_portal_unreachable_is_not_401(build_app):
-    """🔴 这条是 401 语义的阴性对照：Java 侧问不到时若也回 401，前端会当成票过期而无限重换票。"""
-    status, _, body = await open_stream(build_app(unreachable=True))
-    assert status == 503, f"部署故障要 503，不能伪装成凭据问题，实得 {status}：{body!r}"
+async def test_portal_unreachable_degrades_not_401(build_app):
+    """🔴 批70-③：Java 通道断 ⇒ **不是 401**（否则前端会当成票过期而无限重换票），
+    也不是 500/503 —— 与模型断同一条降级形状：HTTP 200 + X-AI-Fallback + delta + done(fallback)。
+
+    真调两读数（改前/改后）见 `logs/2026-09-29-批70-剩余半边-判据五六与两个可选键.md`：
+    改前 `503 + code:50300`，改后 `200 + X-AI-Fallback: true + done(finishReason=fallback)`。
+    """
+    status, headers, body = await open_stream(build_app(unreachable=True))
+    assert status == 200, f"通道断要降级（200+fallback），实得 {status}：{body!r}"
     assert '"code":40101' not in body.replace(" ", "")
+    assert headers.get("x-ai-fallback") == "true"
+    frames = parse_frames(body)
+    assert [name for name, _ in frames] == ["delta", "done"], frames
+    assert frames[-1][1]["aiFallback"] is True
+    assert frames[-1][1]["finishReason"] == "fallback"
 
 
 async def test_happy_path_frames_end_with_done(build_app):

@@ -36,10 +36,11 @@
 | 形状 | 含义 | 前端动作 |
 |---|---|---|
 | 真 HTTP 401 + `code:40101` | 票缺失 / 过期 / 不认识 | 重换票重发一次，**不登出**（B-F2：本条通道的 401 不表达别的语义） |
-| 真 HTTP 503 + `code:50300` | mall-ai 回源问不到 mall-portal（部署断） | 提示稍后重试；**不许当票过期**（否则无限重换） |
 | 真 429 | Sentinel 限流 | 只看 HTTP status，不解析 body、不重试 |
 | HTTP 200 + `code!=200` | 业务失败 | 轻提示 |
-| HTTP 200 + `done.aiFallback=true`（响应头 `X-AI-Fallback: true`） | 上游模型不可用 ⇒ 降级话术 | 正常气泡 + 降级标识（B-F6：两处同义） |
+| HTTP 200 + `done.aiFallback=true`（响应头 `X-AI-Fallback: true`） | **下游不可用** ⇒ 降级话术（模型首 token 失败 / Java 票根问不到，两条同形） | 正常气泡 + 降级标识（B-F6：两处同义） |
+
+🔴 **2026-09-29 批70 更正：原「真 HTTP 503 + `code:50300`（部署断）」一档已撤**（改前/改后两读数见 `logs/2026-09-29-批70-剩余半边-判据五六与两个可选键.md`）：Java 通道不可用（`POST /internal/ai/ticket/verify` 问不到）改成**降级**——改前真调是 `503 + code:50300`（前端只渲染一句通用「AI 服务异常（503）」，`mall-app-web/src/apis/ai.ts` 现证），改后是 `200 + X-AI-Fallback: true + delta + done(finishReason=fallback)`。两条理由：① FA0 冻结契约（`plan/04` §6 错误判别行）里没有 50300 这一档，而 200+fallback 是 B-F6 的一等公民；② A1 验收原文就是「下游不可用 ⇒ HTTP 200，不是 500」。原义「**不许**把部署断伪装成票过期（401）」不变；运维面靠 mall-ai 侧一条带 traceId 的 WARNING 留痕。
 
 🔴 换票口未登录是**另一档**：经网关与直连都回 **HTTP 200 + body `code:401`**「暂未登录或token已经过期」——全站会员口同形（T-40；`docs/security-review.md:282` 现证「网关侧与业务侧同形」）。**不是**真 HTTP 401；真 401 只出现在 `/mall-ai/**`（B-F2）与 `/internal/**`（D41）。
 
@@ -52,7 +53,7 @@
 ## 5. 配置与运行
 
 - Nacos dataId `mall-ai-dev.yaml`（DEFAULT_GROUP）五键：`mall.ai.llm.{base-url,model,api-key}`、`mall.ai.internal.token`（与 portal/admin 同值，D41）、`mall.ai.portal.base-url`（**LLM 基址按 09-29 用户裁定 = `https://api.stepfun.com/step_plan/v1`**，见文首）。缺任一键 ⇒ fail-loud 起不来（`app/config.py` 的 `REQUIRED_KEYS`，刻意不给默认值）；仓库脱敏副本在 `config/ai/mall-ai-dev.yaml`。
-- 🔴 **批70 起另有两个「可选键」**（`app/config.py` 的 `OPTIONAL_KEYS`，**刻意不进必填**：批66 已现证「配齐五键 ⇒ 服务起得来」，改成必填会让那格回归）：`mall.ai.search.base-url`（mall-search 基址，缺 ⇒ `java_client` 的两个 ES 只读口走 FULL 降级）与 `mall.ai.ticket.secret`（自签票密钥，缺 ⇒ 票仍走批66 的回源校验）。⛔ **尚未发布进 Nacos** ⇒ 现值下二者都没生效（这是本批剩余半边之一）。
+- 🔴 **批70 起另有两个「可选键」**（`app/config.py` 的 `OPTIONAL_KEYS`，**刻意不进必填**：批66 已现证「配齐五键 ⇒ 服务起得来」，改成必填会让那格回归）：`mall.ai.search.base-url`（mall-search 基址，缺 ⇒ `java_client` 的两个 ES 只读口走 FULL 降级）与 `mall.ai.ticket.secret`（自签票密钥，缺 ⇒ 票仍走批66 的回源校验）。✅ **2026-09-29 已发布并回读**：`search.base-url = http://127.0.0.1:8081`、`ticket.secret` 64 字节（值零落盘：只在发布进程内存里生成，仓库/日志/快照三处都不留；回读只打长度与 md5 前 6）；五枚旧键逐值不变、延后 18 s 回读 `READBACK MATCH`。
 - 起停：`docs/operations/runbook.md` §1④ / §3.1（Python 侧车，`:8000`；虚拟环境 `mall-ai/.venv`，解释器显式写 `E:\python3.13\python.exe`）。
 - 单测面：`mall-ai/tests`（pytest；批66 起 15 条，收口轮 +4 条 `test_config.py`）。跑法：在 `mall-ai/` 目录内 `\.venv\Scripts\python.exe -m pytest`。
 
@@ -94,4 +95,9 @@
 
 **探针④ 一手读数（langgraph interrupt 的重放行为）**：同一 thread 有未消费 interrupt 时，**不带 `resume` 再 invoke ⇒ 节点被重放、产生一个新的 `interrupt.id`，而 `hop_count` 仍是 0**（节点的 return 在 resume 之后才提交）；只有带 `Command(resume=...)` 才走完。⇒ A4 的追问**不能靠"再调一次"推进**，`ask` 帧的 `retryCount` 也不能指望节点自身累积（interrupt 期间它的状态没落盘）。读数：`A interrupts=1 hop=0` / `B interrupts=1 hop=0 但 interrupt.id 由 6d28f6… 变 d14fab…` / `C interrupts=0 hop=1`。
 
-**判据现状（批70）**：①②③④ 全 ✅（单测 + 三发变异各有牙，见 `logs/2026-09-29-批70-*.md` §4）、⑦ ✅（源码扫描 + 阳性对照）、⑧ ✅（SQLite 往返 + RedisSaver grep + 探针④）；**⑤⑥ 🟡 未做** = 需起 mall-portal/mall-search 真调一次 + 降级那一枪（本批剩余半边，另附 Nacos 两个可选键的发布）。
+**判据现状（批70，2026-09-29 终态）**：①②③④ ✅（单测 + 三发变异各有牙）、⑦ ✅（源码扫描 + 阳性对照）、⑧ ✅（SQLite 往返 + RedisSaver grep + 探针④）、**⑤ ✅**（五口真调：`product_search`(华为,total=1) / `categoryTreeList`(6 类) / `product_detail(26)` / `es_search`(小米,total=6) / `es_recommend(26,total=8)，全为 http 200 + body `code:200`；对照：不存在 id 的 `product_detail` ⇒ **HTTP 500**、`es_recommend` ⇒ `code:200 total=0`）、**⑥ ✅**（Java 通道断 ⇒ 200 + `X-AI-Fallback: true` + `done(finishReason=fallback)`；改前 503 + `code:50300`）。详解与读数：`logs/2026-09-29-批70-剩余半边-判据五六与两个可选键.md`。
+
+🔴 **判据⑤ 真调顺带抓出的三处形状差**（登记，不改变本批三件的范围）：
+1. **`/esProduct/search` 的 `pageNum` 是 0 基**（`EsProductController:57` 直传 `PageRequest.of(pageNum,…)`），而 T-29 守卫要求**显式** pageNum ≥ 1 ⇒ 「第一页」只能**不带该参数**发（控制器默认 0）。批70 第一半的 `JavaClient.es_search` 发的是 `pageNum=1`（其实取到第 2 页，真调回 `total=2 / list=[]`）⇒ **本批已修**（1 基收口：1 ⇒ 省参、n≥2 ⇒ 发 n−1）+ 新增单测一条；门禁不涉 Java。
+2. 🔴 **H5 关键词搜索第一页当前会被守卫拒**（🟡 合成结论：前端源码 `mall-app-web/src/apis/product.ts:47` 第一页实发 `pageNum = page-1 = 0`，而本批实测显式 0 ⇒ `code:404 pageNum 必须从 1 开始`、省参 ⇒ 6 条；两半都带实例身份，未起 H5 做端到端）。修法要两端同批（把 ES 口收成 1 基 + 前端去掉 −1），已登记队列 hint，**不在批70 范围**。
+3. **`/product/detail/{不存在 id}` 是 HTTP 500**（Boot 原生错误体，无 `code` 字段），不是卡/交接件里写的「200 + 业务 code:404」——源码级根因 `PmsPortalProductServiceImpl:107` 对 `product == null` 调 `getBrandId()`；`JavaClient` 侧按 `PARTIAL` 降级不抛（真调读数同上）。
