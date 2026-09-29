@@ -101,3 +101,22 @@
 1. **`/esProduct/search` 的 `pageNum` 是 0 基**（`EsProductController:57` 直传 `PageRequest.of(pageNum,…)`），而 T-29 守卫要求**显式** pageNum ≥ 1 ⇒ 「第一页」只能**不带该参数**发（控制器默认 0）。批70 第一半的 `JavaClient.es_search` 发的是 `pageNum=1`（其实取到第 2 页，真调回 `total=2 / list=[]`）⇒ **本批已修**（1 基收口：1 ⇒ 省参、n≥2 ⇒ 发 n−1）+ 新增单测一条；门禁不涉 Java。
 2. 🔴 **H5 关键词搜索第一页当前会被守卫拒**（🟡 合成结论：前端源码 `mall-app-web/src/apis/product.ts:47` 第一页实发 `pageNum = page-1 = 0`，而本批实测显式 0 ⇒ `code:404 pageNum 必须从 1 开始`、省参 ⇒ 6 条；两半都带实例身份，未起 H5 做端到端）。修法要两端同批（把 ES 口收成 1 基 + 前端去掉 −1），已登记队列 hint，**不在批70 范围**。
 3. **`/product/detail/{不存在 id}` 是 HTTP 500**（Boot 原生错误体，无 `code` 字段），不是卡/交接件里写的「200 + 业务 code:404」——源码级根因 `PmsPortalProductServiceImpl:107` 对 `product == null` 调 `getBrandId()`；`JavaClient` 侧按 `PARTIAL` 降级不抛（真调读数同上）。
+
+## 8. 检索归一层与客户端 RRF（批71 第二段 · 2026-09-29 17:2x~17:5x 落码）
+
+落点 `mall-ai/app/retrieval/`（三枚文件，纯离线、零网络）：
+
+| 文件 | 职责 | 边界（明文，不是缺陷） |
+|---|---|---|
+| `normalize.py` | §6.5 ④ 的规则化归一：全半角（NFKC）与大小写折叠、价格表达式抽成 `price_min/price_max`、类目词表 alias→canonical、停用短语与词块首尾语气词剥离 | 价格只解**带方向**的写法（以内/以下/之内/以上/≤/≥/不超过/至少/区间/预算 X），`500 左右` 不解释；中文数字只解规范写法（`三百`、`一千二百`、`5百`、`2万`），口语省略式 `一千二` 会解成 1002；两字词块不剥语气词（`目的` 保住），代价是词中的 `的` 留在 key 里 |
+| `fusion.py` | 客户端 RRF：`score = Σ 1/(k+rank)`，rank 从 1 起，**同分按 doc_id 升序裁定** | k 由调用方传（默认 60），真接检索时从配置读并打日志（§6.5 ⑤-2） |
+| `cache.py` | 进程内 TTL 缓存，默认 600 s；键**只吃 `NormalizedQuery.cache_key()`** | ⛔ 不引 Redis：检索结果可从 ES 重算，连"表是真相"那条 D43 口径都不涉及；`fill` 抛异常时不写缓存（免得把故障钉住 10 分钟） |
+
+🔴 **缓存键的承重**：`cache_key()` 是 `sha1(canonical)`，`canonical` = `归一后文本 | 类目 | price_min | price_max`。
+退回 `sha1(原始 query)` 会让「500 以内的耳机」与「≤五百的耳麦」打不中同一项，归一就白做 —— 变异 M1 现证这一退回会红 4 条判据。
+
+🔴 **为什么融合在客户端**：本仓云机那枚 ES 8.12.0 **没有服务端 `retriever`**（批71 探针⑤：`retriever.rrf` 与只含 `standard` 的形状同报 `Unknown key for a START_OBJECT in [retriever]`，同索引普通 `query` 回 200 作阳性对照）⇒ BM25 与 kNN 各发一次独立请求，融合在这层做。详见 `docs/api/search.md` §3 与 `logs/2026-09-29-批71-第一段-分工翻面落档与探针⑤结案.md`。
+
+**热路径零 LLM 的证据分两半，别混**：本批只交付了**源码级**那一半（`app/retrieval/` 整包 AST 扫描 `httpx`/`openai`/`AsyncClient`/`app.llm` = 0 命中，且同一条扫描器在 `app/` 上有非空命中作阳性对照）；🟡 **运行时那半（热路径零 generation span）要等批69 Langfuse 才量得到**，现在不许称已实测。
+
+**读数**：`mall-ai` pytest **79 passed / 2.21 s**（基线 49 ⇒ +30）；变异 5 发（M1 缓存键退回原始 query ⇒ 红 4、M2 摘价格抽取 ⇒ 红 15、M3 摘两字词保护 ⇒ 红 1、M4 摘同分裁定 ⇒ 红 1、M5 归一层引 httpx ⇒ 红 1），逐字节还原后复跑仍 79。取证 `logs/2026-09-29-批71-第二段-A2.3归一层与客户端RRF.md`。
