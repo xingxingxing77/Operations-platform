@@ -33,6 +33,9 @@ from app.retrieval.faq_face import FAQ_INDEX, FAQ_MAPPING
 from app.retrieval.faq_face import chunk_all as faq_chunk_all
 from app.retrieval.faq_face import fetch_faq_rows
 from app.retrieval.faq_face import src_hash as faq_src_hash
+from app.retrieval.comment_face import COMMENT_INDEX, COMMENT_MAPPING
+from app.retrieval.comment_face import chunk_all as comment_chunk_all
+from app.retrieval.comment_face import fetch_comment_rows
 
 log = logging.getLogger('embedding_job')
 
@@ -57,6 +60,12 @@ class TickResult:
     faq_embedded: int = 0
     faq_deleted: int = 0
     faq_unchanged: int = 0
+    # comment 面（A2.1 第三张面）
+    comment_rows: int = 0
+    comment_docs: int = 0
+    comment_embedded: int = 0
+    comment_deleted: int = 0
+    comment_unchanged: int = 0
 
 
 async def _es_get(client: httpx.AsyncClient, base: str, path: str, body: dict | None = None,
@@ -155,9 +164,9 @@ async def run_tick(settings: Settings, *, dry_run: bool = False, es: str | None 
     return res
 
 
-async def fetch_faq_state(client: httpx.AsyncClient, es: str, index: str = FAQ_INDEX) -> dict[str, str]:
-    """faq 面的向量现状：键是**块级文档 id**（`{faq_id}-{chunk_no}`），值是块指纹。
-    ⚠️ 索引不存在回 404 ⇒ 空态（下一段会建索引），与商品面同口径。"""
+async def fetch_chunk_state(client: httpx.AsyncClient, es: str, index: str) -> dict[str, str]:
+    """**块级**面的向量现状：键 = 文档 id（`{行 id}-{块号}`），值 = 块指纹。
+    faq / comment 两面共用（它们只差索引名与源）。⚠️ 索引不存在回 404 ⇒ 空态（下一段会建索引）。"""
     code, body = await _es_get(client, es, f'/{index}/_search',
                                {'size': 1000, 'seq_no_primary_term': False, '_source': ['src_hash'],
                                 'query': {'match_all': {}}}, method='POST')
@@ -165,11 +174,37 @@ async def fetch_faq_state(client: httpx.AsyncClient, es: str, index: str = FAQ_I
         return {}
     if code != 200:
         raise RuntimeError(f'读 {index} 失败 HTTP {code}：{json.dumps(body, ensure_ascii=False)[:160]}')
-    out: dict[str, str] = {}
-    for h in body['hits']['hits']:
-        s = h.get('_source') or {}
-        out[str(h['_id'])] = s.get('src_hash') or ''
-    return out
+    return {str(h['_id']): ((h.get('_source') or {}).get('src_hash') or '') for h in body['hits']['hits']}
+
+
+async def align_chunks(client: httpx.AsyncClient, es: str, ollama: str, index: str, mapping: dict,
+                       chunks: list[dict]) -> tuple[int, int, int, int]:
+    """把 `chunks`（每条带 `doc_id` / `src_hash` / `doc` / `embed_text`）对齐到 `index`。
+
+    返回 `(vector_docs_before, embedded, deleted, unchanged)`。
+    🔴 只 embed **变过的**：`have.get(doc_id) != src_hash` 才算要刷；多出来的删掉。
+    faq 与 comment 两面共用这一份 —— 三张面里已经有两张是"块级 + HTTP 源"，再抄一遍就是给漂开留位置。
+    """
+    have = await fetch_chunk_state(client, es, index)
+    want = {c['doc_id']: c['src_hash'] for c in chunks}
+    need = [c for c in chunks if have.get(c['doc_id']) != want[c['doc_id']]]
+    gone = [d for d in sorted(have) if d not in want]
+    if not have and want:
+        code, body = await _es_get(client, es, f'/{index}', mapping, method='PUT')
+        log.info('建索引 %s -> HTTP %d %s', index, code, str(body)[:80])
+    embedder = Embedder(client, ollama)
+    for c in need:
+        doc = dict(c['doc'])
+        doc['vec'] = await embedder.embed(c['embed_text'])
+        doc['src_hash'] = c['src_hash']
+        code, _ = await _es_get(client, es, f'/{index}/_doc/{c["doc_id"]}?refresh=true', doc, method='PUT')
+        if code not in (200, 201):
+            raise RuntimeError(f'upsert {index} 块 {c["doc_id"]} 失败 HTTP {code}')
+    for d in gone:
+        code, _ = await _es_get(client, es, f'/{index}/_doc/{d}?refresh=true', None, method='DELETE')
+        if code not in (200, 404):
+            raise RuntimeError(f'删除 {index} 块 {d} 失败 HTTP {code}')
+    return len(have), len(need), len(gone), len(want) - len(need)
 
 
 async def run_faq_tick(settings: Settings, *, dry_run: bool = False, es: str | None = None,
@@ -195,37 +230,21 @@ async def run_faq_tick(settings: Settings, *, dry_run: bool = False, es: str | N
         return res
     async with httpx.AsyncClient(trust_env=False) as client:
         rows = await fetch_faq_rows(client, base_admin, settings.internal_token)
-        chunks = faq_chunk_all(rows)
-        want = {c['doc_id']: faq_src_hash(c['title'], c['chunk_text']) for c in chunks}
-        have = await fetch_faq_state(client, base_es, index)
-        res.faq_rows, res.faq_docs = len(rows), len(have)
-        need = [c for c in chunks if have.get(c['doc_id']) != want[c['doc_id']]]
-        gone = [d for d in sorted(have) if d not in want]
-        res.faq_embedded, res.faq_deleted = len(need), len(gone)
-        res.faq_unchanged = len(want) - len(need)
+        chunks = _faq_chunks(rows)
         if dry_run:
+            have = await fetch_chunk_state(client, base_es, index)
+            res.faq_rows, res.faq_docs = len(rows), len(have)
+            res.faq_embedded = sum(1 for c in chunks if have.get(c['doc_id']) != c['src_hash'])
+            res.faq_deleted = sum(1 for d in have if d not in {c['doc_id'] for c in chunks})
+            res.faq_unchanged = len(chunks) - res.faq_embedded
             log.info('DRY-RUN faq rows=%d chunks=%d vector=%d 待embed=%d 待删=%d 未变=%d',
-                     res.faq_rows, len(want), res.faq_docs, res.faq_embedded, res.faq_deleted, res.faq_unchanged)
+                     res.faq_rows, len(chunks), res.faq_docs, res.faq_embedded, res.faq_deleted, res.faq_unchanged)
             res.seconds = round(time.monotonic() - t0, 2)
             return res
-
-        if not have and want:
-            code, body = await _es_get(client, base_es, f'/{index}', FAQ_MAPPING, method='PUT')
-            log.info('建索引 %s -> HTTP %d %s', index, code, str(body)[:80])
-
-        embedder = Embedder(client, base_ollama)
-        for c in need:
-            vector = await embedder.embed(c['embed_text'])
-            doc = {'faq_id': c['faq_id'], 'chunk_no': c['chunk_no'], 'category': c['category'],
-                   'title': c['title'], 'chunk_text': c['chunk_text'], 'vec': vector,
-                   'src_hash': want[c['doc_id']]}
-            code, _ = await _es_get(client, base_es, f'/{index}/_doc/{c["doc_id"]}?refresh=true', doc, method='PUT')
-            if code not in (200, 201):
-                raise RuntimeError(f'upsert FAQ 块 {c["doc_id"]} 失败 HTTP {code}')
-        for d in gone:
-            code, _ = await _es_get(client, base_es, f'/{index}/_doc/{d}?refresh=true', None, method='DELETE')
-            if code not in (200, 404):
-                raise RuntimeError(f'删除 FAQ 块 {d} 失败 HTTP {code}')
+        before, embedded, deleted, unchanged = await align_chunks(client, base_es, base_ollama, index,
+                                                                  FAQ_MAPPING, chunks)
+        res.faq_rows, res.faq_docs = len(rows), before
+    res.faq_embedded, res.faq_deleted, res.faq_unchanged = embedded, deleted, unchanged
     res.seconds = round(time.monotonic() - t0, 2)
     log.info('faq tick 完成 rows=%d chunks=%d vector=%d embedded=%d deleted=%d unchanged=%d 用时=%ss',
              res.faq_rows, res.faq_unchanged + res.faq_embedded, res.faq_docs, res.faq_embedded,
@@ -233,13 +252,84 @@ async def run_faq_tick(settings: Settings, *, dry_run: bool = False, es: str | N
     return res
 
 
-async def run_faces(face: str, settings: Settings, *, dry_run: bool = False) -> list[TickResult]:
-    """按 `--face` 跑对应的面。两个面**各自独立**：一面抛异常由循环统一兜住，不影响下一趟。"""
+def _faq_chunks(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把 faq 的源行折成对齐核心要的形状（`doc` 是要写进 ES 的字段，`embed_text` 是喂模型的文本）。"""
+    return [{'doc_id': c['doc_id'], 'src_hash': faq_src_hash(c['title'], c['chunk_text']),
+             'embed_text': c['embed_text'],
+             'doc': {'faq_id': c['faq_id'], 'chunk_no': c['chunk_no'], 'category': c['category'],
+                     'title': c['title'], 'chunk_text': c['chunk_text']}}
+            for c in faq_chunk_all(rows)]
+
+
+def _comment_chunks(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{'doc_id': c['doc_id'], 'src_hash': c['src_hash'], 'embed_text': c['embed_text'],
+             'doc': {'comment_id': c['comment_id'], 'chunk_no': c['chunk_no'],
+                     'product_id': c['product_id'], 'product_name': c['product_name'],
+                     'content': c['content'], 'star': c['star']}}
+            for c in comment_chunk_all(rows)]
+
+
+async def run_comment_tick(settings: Settings, *, dry_run: bool = False, es: str | None = None,
+                           ollama: str | None = None, portal_base: str | None = None,
+                           index: str = COMMENT_INDEX) -> TickResult:
+    """comment 面一趟对齐：portal 内部口取全量可见评价 → 一条一块 → 与 `ai_comment_vector` 比差集。
+
+    与 faq 面同形（源是服务间 HTTP 口、块级增量共用 `align_chunks`），差别只在**切块口径**：
+    一条评价一块（正文短，拆段反而把一句话切碎）。
+    """
+    t0 = time.monotonic()
+    res = TickResult(dry_run=dry_run)
+    base_es = es or settings.es_base_url
+    base_ollama = ollama or settings.ollama_base_url
+    base_portal = portal_base or settings.portal_base_url
+    if not base_es or not base_ollama:
+        raise RuntimeError('缺 mall.ai.es.base-url 或 mall.ai.es.ollama-base-url ⇒ 对齐作业跑不了')
+    async with httpx.AsyncClient(trust_env=False) as client:
+        rows = await fetch_comment_rows(client, base_portal, settings.internal_token)
+        chunks = _comment_chunks(rows)
+        if dry_run:
+            have = await fetch_chunk_state(client, base_es, index)
+            res.comment_rows, res.comment_docs = len(rows), len(have)
+            res.comment_embedded = sum(1 for c in chunks if have.get(c['doc_id']) != c['src_hash'])
+            res.comment_deleted = sum(1 for d in have if d not in {c['doc_id'] for c in chunks})
+            res.comment_unchanged = len(chunks) - res.comment_embedded
+            log.info('DRY-RUN comment rows=%d chunks=%d vector=%d 待embed=%d 待删=%d 未变=%d',
+                     res.comment_rows, len(chunks), res.comment_docs, res.comment_embedded,
+                     res.comment_deleted, res.comment_unchanged)
+            res.seconds = round(time.monotonic() - t0, 2)
+            return res
+        before, embedded, deleted, unchanged = await align_chunks(client, base_es, base_ollama, index,
+                                                                  COMMENT_MAPPING, chunks)
+    res.comment_rows, res.comment_docs = len(rows), before
+    res.comment_embedded, res.comment_deleted, res.comment_unchanged = embedded, deleted, unchanged
+    res.seconds = round(time.monotonic() - t0, 2)
+    log.info('comment tick 完成 rows=%d chunks=%d vector=%d embedded=%d deleted=%d unchanged=%d 用时=%ss',
+             res.comment_rows, res.comment_unchanged + res.comment_embedded, res.comment_docs,
+             res.comment_embedded, res.comment_deleted, res.comment_unchanged, res.seconds)
+    return res
+
+
+async def run_faces(face: str, settings: Settings, *, dry_run: bool = False,
+                     tolerate_failures: bool = False) -> list[TickResult]:
+    """按 `--face` 跑对应的面。
+
+    🔴 **一面失败不许饿死后面的面**（2026-09-29 现场抓到）：原先三面串行且不各自兜错，
+    于是 `faq` 面配错/连不上（例如 admin 没起）时它会每趟都抛，而排在它**后面**的 `comment` 面
+    **永远轮不到** —— 一张面坏掉把另一张面静默拖停，这种故障从日志上看只是另一条"某面失败"，很难归因。
+
+    `tolerate_failures`：常驻循环传 True（坏一面照常跑其余面，与本文件"单趟失败不许拖死循环"同口径）；
+    一次性的测量/干跑传 False ⇒ **失败要看得见**（CLI 非零退出），别把"没跑成"当成"跑过了"。
+    """
     out: list[TickResult] = []
-    if face in ('all', 'product'):
-        out.append(await run_tick(settings, dry_run=dry_run))
-    if face in ('all', 'faq'):
-        out.append(await run_faq_tick(settings, dry_run=dry_run))
+    for name, fn in (('product', run_tick), ('faq', run_faq_tick), ('comment', run_comment_tick)):
+        if face not in ('all', name):
+            continue
+        try:
+            out.append(await fn(settings, dry_run=dry_run))
+        except Exception as e:  # noqa: BLE001 —— 见上：一面坏不拖其余面
+            if not tolerate_failures:
+                raise
+            log.error('%s 面这一趟失败：%s: %s', name, type(e).__name__, str(e)[:200])
     return out
 
 
@@ -247,7 +337,7 @@ async def loop(interval: float, once: bool = False, face: str = 'all') -> None:
     settings = load_settings()
     while True:
         try:
-            await run_faces(face, settings)
+            await run_faces(face, settings, tolerate_failures=True)
         except Exception as e:  # noqa: BLE001 单趟失败不许拖死常驻循环
             log.error('tick 失败：%s: %s', type(e).__name__, str(e)[:200])
         if once:
@@ -256,11 +346,14 @@ async def loop(interval: float, once: bool = False, face: str = 'all') -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description='向量索引增量对齐（product: pms→ai_product_vector；faq: cms_help→ai_faq_vector）')
+    ap = argparse.ArgumentParser(
+        description='向量索引增量对齐（product: pms→ai_product_vector；faq: cms_help→ai_faq_vector；'
+                    'comment: pms_comment→ai_comment_vector）')
     ap.add_argument('--interval', type=float, default=30.0, help='秒。判据⑤-4 要求 ≤60')
     ap.add_argument('--once', action='store_true', help='只跑一趟（测量用）')
     ap.add_argument('--dry-run', action='store_true')
-    ap.add_argument('--face', choices=['all', 'product', 'faq'], default='all', help='跑哪张面（默认两张都跑）')
+    ap.add_argument('--face', choices=['all', 'product', 'faq', 'comment'], default='all',
+                    help='跑哪张面（默认三张都跑）')
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s %(message)s')
     if args.dry_run:

@@ -118,7 +118,7 @@ async def test_faq_face_targets_its_own_index_and_id_field():
     out = await svc.search('退款要多久', 'faq')
     assert any('/ai_faq_vector/_search' in p for p, _ in rec.requests), 'faq 面不许打到商品索引'
     assert out['hits'][0]['id'] == 11
-    assert set(FACES) == {'product', 'faq'}
+    assert set(FACES) == {'product', 'faq', 'comment'}   # A2.1 三张面（comment 面 2026-09-29 落码）
 
 
 # ---------- 归一 + 缓存端到端 ----------
@@ -152,7 +152,9 @@ async def test_unknown_corpus_is_value_error_not_fallback():
     rec = Recorder()
     svc = _service(rec)
     with pytest.raises(ValueError):
-        await svc.search('耳机', 'comment')              # comment 面还没建 ⇒ 用法错，不许悄悄回空
+        # ⚠️ 2026-09-29：这条原先拿 comment 当「未知语料」，而 comment 面已落码 ⇒ 样本换成真不存在的面，
+        #    否则它就悄悄不再测「未知面」这件事了（同名不同义的假绿）
+        await svc.search('耳机', 'no-such-face')          # 未知面 ⇒ 用法错，不许悄悄回空
     assert rec.requests == []                            # 且**不该发出任何请求**
 
 

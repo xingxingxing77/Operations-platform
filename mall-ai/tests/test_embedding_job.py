@@ -40,6 +40,13 @@ class FakeEs:
         self.faq_delete_calls = 0
         self.faq_created = 0
         self.faq_unreachable = False
+        # comment 面
+        self.comment_rows: list[dict] = []
+        self.comment_index: dict[str, dict] = {}
+        self.comment_put_calls = 0
+        self.comment_delete_calls = 0
+        self.comment_created = 0
+        self.comment_unreachable = False
 
     def transport(self) -> httpx.MockTransport:
         def handle(req: httpx.Request) -> httpx.Response:
@@ -92,6 +99,30 @@ class FakeEs:
                     return httpx.Response(200, json={'result': 'deleted'})
             if method == 'PUT' and path.rstrip('/') == '/ai_faq_vector':
                 self.faq_created += 1
+                return httpx.Response(200, json={'acknowledged': True})
+            # ===== comment 面（A2.1 第三张面）=====
+            if path == '/internal/comment/for-index':
+                if self.comment_unreachable:
+                    return httpx.Response(500, json={'code': 500, 'message': 'boom'})
+                return httpx.Response(200, json={'code': 200, 'message': 'success', 'data': list(self.comment_rows)})
+            if path.startswith('/ai_comment_vector/_search'):
+                if not self.comment_index and not self.comment_created:
+                    return httpx.Response(404, json={'error': 'index_not_found'})
+                return httpx.Response(200, json={'hits': {'hits': [
+                    {'_id': doc_id, '_source': {'src_hash': d['src_hash']}}
+                    for doc_id, d in sorted(self.comment_index.items())]}})
+            if path.startswith('/ai_comment_vector/_doc/'):
+                doc_id = path.rsplit('/', 1)[1]
+                if method == 'PUT':
+                    self.comment_put_calls += 1
+                    self.comment_index[doc_id] = json.loads(req.content.decode())
+                    return httpx.Response(201, json={'result': 'created'})
+                if method == 'DELETE':
+                    self.comment_delete_calls += 1
+                    self.comment_index.pop(doc_id, None)
+                    return httpx.Response(200, json={'result': 'deleted'})
+            if method == 'PUT' and path.rstrip('/') == '/ai_comment_vector':
+                self.comment_created += 1
                 return httpx.Response(200, json={'acknowledged': True})
             raise AssertionError(f'未预期的请求 {method} {path}')
         return httpx.MockTransport(handle)
@@ -238,3 +269,87 @@ async def test_faq_source_error_fails_loud(env):
     with pytest.raises(RuntimeError) as e:
         await job.run_faq_tick(_faq_settings())
     assert 'FAQ 源失败' in str(e.value) or 'HTTP 503' in str(e.value), str(e.value)
+
+
+# ===== comment 面（A2.1 第三张面：pms_comment → ai_comment_vector）=====
+
+COMMENT_ROWS = [
+    {'id': 5, 'productId': 41, 'productName': 'Redmi K50', 'content': '续航很顶，重度用一天还剩 30%。', 'star': 5},
+    {'id': 6, 'productId': 26, 'productName': 'HUAWEI P20', 'content': '做工与物流都符合描述。', 'star': 5},
+]
+
+
+async def test_comment_first_tick_builds_index_one_doc_per_comment(env):
+    env.comment_rows = [dict(r) for r in COMMENT_ROWS]
+    res = await job.run_comment_tick(_faq_settings(None))
+
+    assert (res.comment_rows, res.comment_embedded, res.comment_deleted, res.comment_unchanged) == (2, 2, 0, 0)
+    assert env.comment_created == 1, "索引不存在时要建一次"
+    assert sorted(env.comment_index) == ['5-0', '6-0'], f"一条评论一块：{sorted(env.comment_index)}"
+    assert env.embed_calls == 2
+    doc = env.comment_index['5-0']
+    assert doc['content'].startswith('续航很顶') and doc['product_name'] == 'Redmi K50' and doc['star'] == 5
+
+
+async def test_comment_second_tick_embeds_nothing(env):
+    env.comment_rows = [dict(r) for r in COMMENT_ROWS]
+    await job.run_comment_tick(_faq_settings(None))
+    before = env.embed_calls
+    res = await job.run_comment_tick(_faq_settings(None))
+
+    assert (res.comment_embedded, res.comment_unchanged) == (0, 2)
+    assert env.embed_calls == before
+
+
+async def test_comment_edit_reembeds_only_that_doc(env):
+    env.comment_rows = [dict(r) for r in COMMENT_ROWS]
+    await job.run_comment_tick(_faq_settings(None))
+    before = env.embed_calls
+    env.comment_rows[0]['content'] = '续航很顶，重度用一天还剩 10%（改过）。'
+    res = await job.run_comment_tick(_faq_settings(None))
+
+    assert (res.comment_embedded, res.comment_unchanged) == (1, 1)
+    assert env.embed_calls == before + 1
+
+
+async def test_comment_blanked_content_deletes_its_doc(env):
+    """正文被清空（或整条被删）⇒ 它在向量索引里必须消失，⛔ 不许留脏向量。"""
+    env.comment_rows = [dict(r) for r in COMMENT_ROWS]
+    await job.run_comment_tick(_faq_settings(None))
+    env.comment_rows = [dict(COMMENT_ROWS[1])]
+    res = await job.run_comment_tick(_faq_settings(None))
+
+    assert res.comment_deleted == 1
+    assert sorted(env.comment_index) == ['6-0']
+
+
+async def test_comment_source_error_fails_loud(env):
+    """源口 500 ⇒ 抛（那一趟明确失败），⛔ 不许静默当成没有评价（那会把整面清空）。"""
+    env.comment_rows = [dict(r) for r in COMMENT_ROWS]
+    env.comment_unreachable = True
+    with pytest.raises(RuntimeError) as e:
+        await job.run_comment_tick(_faq_settings(None))
+    assert '评价源失败' in str(e.value) or 'HTTP 500' in str(e.value), str(e.value)
+
+
+async def test_comment_face_runs_alongside_the_other_two(env):
+    """三张面各跑各的：`--face all` 时不互相干扰（商品面/faq 面的计数各自独立）。"""
+    env.faq_rows = [dict(r) for r in FAQ_ROWS]
+    env.comment_rows = [dict(r) for r in COMMENT_ROWS]
+    outs = await job.run_faces('all', _faq_settings())
+
+    assert len(outs) == 3, f"应有商品/faq/comment 三趟：{len(outs)}"
+    assert outs[1].faq_embedded == 3 and outs[2].comment_embedded == 2
+
+
+async def test_one_broken_face_does_not_starve_the_others(env):
+    """🔴 现场抓到的那条：faq 面连不上源时，排在它后面的 comment 面**仍要跑**。
+    原写法三面串行且不兜错 ⇒ faq 每趟抛异常 ⇒ comment 永远轮不到（一张面坏掉静默拖停另一张）。"""
+    env.faq_rows = [dict(r) for r in FAQ_ROWS]
+    env.faq_unreachable = True
+    env.comment_rows = [dict(r) for r in COMMENT_ROWS]
+    outs = await job.run_faces('all', _faq_settings(), tolerate_failures=True)
+
+    assert [o.comment_embedded for o in outs if o.comment_rows] == [2], 'faq 失败不该饿死 comment 面'
+    with pytest.raises(RuntimeError):
+        await job.run_faces('all', _faq_settings())      # 一次性测量档：失败要看得见

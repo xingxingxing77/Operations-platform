@@ -77,6 +77,15 @@ public class OmsPortalCommentServiceImpl implements OmsPortalCommentService {
     }
 
     @Override
+    public List<PmsComment> listForIndex() {
+        PmsCommentExample example = new PmsCommentExample();
+        example.createCriteria().andShowStatusEqualTo(1);
+        example.setOrderByClause("id asc");
+        // content 在 BLOB 列 ⇒ 必须 WithBLOBs，否则正文取不出来（切块就成空块）
+        return commentMapper.selectByExampleWithBLOBs(example);
+    }
+
+    @Override
     public CommentSummary summary(Long productId) {
         CommentSummary row = portalCommentDao.selectSummary(productId);
         // 🔴 聚合在"零行"时仍会回来一行（COUNT(*)=0、其余列为 NULL）⇒ 必须按条数翻成 null，

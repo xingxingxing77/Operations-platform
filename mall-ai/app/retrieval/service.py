@@ -16,7 +16,8 @@ import httpx
 from app.retrieval.cache import QueryCache
 from app.retrieval.embedding import Embedder, EmbeddingError
 from app.retrieval.es_hybrid import EsError, EsHybrid
-from app.retrieval.faq_face import FAQ_INDEX  # 索引名单一来源（对齐作业也读它，别抄第二遍）
+from app.retrieval.comment_face import COMMENT_INDEX  # 索引名单一来源（对齐作业也读它，别抄第二遍）
+from app.retrieval.faq_face import FAQ_INDEX
 from app.retrieval.fusion import rrf_merge
 from app.retrieval.normalize import normalize_query
 
@@ -40,6 +41,10 @@ FACES: dict[str, Face] = {
                     [{'term': {'publish_status': 1}}, {'term': {'delete_status': 0}}]),
     'faq': Face('faq', FAQ_INDEX, 'faq_id',
                 ['title^3', 'chunk_text^2', 'category'], []),
+    # 评价面（A2.1 第三张面）：检索字段是正文与商品名 —— 用户问"这个手机续航怎么样"时，
+    # 命中的应该是**评价正文**，所以 content 权重最高
+    'comment': Face('comment', COMMENT_INDEX, 'comment_id',
+                    ['content^3', 'product_name'], []),
 }
 
 

@@ -288,7 +288,7 @@ mvn -o -pl mall-search test "-Dtest=SearchEsChainIT" "-Dtest.excludedGroups=" "-
   `/retrieval/search` 根本不发云端请求 ⇒ 该格应改归 `aiInsight`（⑤-6/FA3）或批72 的 L2。
 
 
-## 9. 向量索引的两张面：对齐链实测（2026-09-29 22:0x / 22:2x）
+## 9. 向量索引的三张面：对齐链实测（2026-09-29 22:0x / 22:2x / 22:35）
 
 三段，各管一段，**同步是"尽力"的**（下游坏了不回滚业务写，失败落 `pms_es_sync_fail_log`，见 D53/D54）：
 
@@ -309,4 +309,29 @@ mvn -o -pl mall-search test "-Dtest=SearchEsChainIT" "-Dtest.excludedGroups=" "-
 🔴 保护行 `pms_sku_stock` 98/102 的 `stock/lock_stock` = **85/-24** 与 **99/-8**（脏值完好、未触碰）、
 失败账里 id=27 的两行是 **2026-09-24 的旧记录且 `status=RESOLVED`**（本次两次写都没造新行）。
 
-✅ **faq 面已覆盖（见 §9.1）**。⚠️ 只剩 `pms_comment` 那一条没得测（面不存在，见 §9.1 末）。
+✅ **faq 面与 comment 面都已覆盖（见 §9.1 / §9.2）** ⇒ 判据⑤-4 的「三条写路径各测一次」**三条都有真读数**。
+
+
+### 9.2 comment 面：`pms_comment` → `ai_comment_vector`（2026-09-29 22:35 实测）
+
+| 段 | 是什么 |
+|---|---|
+| 写口（触发） | `POST /mall-portal/comment/create`（会员登录态；只认**自己的、订单状态 ∈ {1,2,3} 且未删除**的订单项） |
+| 源 | 🔴 `GET /mall-portal/internal/comment/for-index`（`InternalCommentController`，要 `X-Mall-Internal-Token`）⇒ 全部 `show_status=1` 的评价（含正文） |
+| 为什么不用 C 端那个口 | `GET /comment/list/{productId}` 是**按商品**分的、且面向匿名用户，当全量源既慢又语义不对 |
+| 切块 | **一条评价一块**（正文是短文本，拆段反而把一句话切碎）；文档 id = `{评价 id}-0`，指纹 = `sha1(product_name ＋ content)` |
+| 索引 | `ai_comment_vector`（单一定义在 `mall-ai/app/retrieval/comment_face.py`；`FACES['comment']` 也读它） |
+
+**一手读数**（作业 `--interval 30 --face all`；源是**活库**）
+
+| 动作 | 读数 |
+|---|---|
+| 首趟建索引 | `rows=4 chunks=4 vector=0 embedded=4` / **4.26 s** |
+| 第二趟（增量） | `embedded=0 unchanged=4` / **0.24 s** |
+| **真发一条评价**（会员 `b1probea` 在 order_item 133 上，`code:200`；`pms_comment` 4→5） | 它的那一块出现于 **24.7 s** 后的下一趟 ⇒ 判据⑤-4「增量 ≤1 分钟」**在 comment 面成立** |
+| **检索面第三张面** | `POST /retrieval/search` `corpus=comment` ⇒ HTTP 200、`hits=5`（`bm25=[6]`、`knn=[6,5,1,3,10]`）⇒ 判据⑤-3「三张面各召得回」**三张齐**；顺带现证**两路真的不同路**（⑦-② 的那条形状） |
+| 还原（按 id 删掉那条探针评价） | `pms_comment` 5→**4**；它的块在 **18.3 s / 31.4 s**（两次）后从索引消失 |
+
+🔴 **现场抓到的一个真缺陷（已修）**：三张面原先**串行且不各自兜错** ⇒ `faq` 面连不上源（例如 admin 没起）时它每趟都抛，
+排在它**后面**的 `comment` 面**永远轮不到** —— 一张面坏掉把另一张面静默拖停，日志上只留一句「某面失败」，很难归因。
+修法：`run_faces` 逐面兜错（常驻循环 `tolerate_failures=True`；一次性测量档 False ⇒ 失败要看得见、CLI 非零退出）。

@@ -932,3 +932,22 @@ next_run_hint: 🔴 **下一段按这个序**：① **给对齐作业加 faq / c
 # ↳ faq 面轮搬出
 self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
 ```
+
+## 10. comment 面轮（2026-09-29 22:5x）搬走的六把键
+
+> 键名就是它当时的键；正文一字未改。`mode` / `self_stop` 本轮没改值（仍成立），按协议一并留档。
+
+```text
+# ↳ comment 面轮搬出
+mode: staged-execution          # 🔴 **2026-09-29 20:2x 计划体系卫生轮翻面**（旧值 `halted` 的正文已逐字追加到 `plan/queue-archive-状态头.md` §3，本文件不再用 `*_archived_*` 键存档）。**为什么现在敢翻（一手读数，不是推断）**：`halted` 那段自述的唯一卡点是「作业 `0c184a29` 仍 `enabled=1`、执行会话内没有排程工具、停用只能由用户做」—— 而**用户已经做了**：`main.sqlite::scheduled_tasks` 只读现证 `enabled=0` / `pause_reason=manual` / `next_run=null` / `updated_at=2026-09-24 14:12:34`（工装 `.qoder-tmp/s3-jobs.py`，20:0x 复跑）。⇒ 卡点于 09-24 14:12 消解，只是没人勾账（同一批 `self_stop` 也一起结案）。🔴 **本键不是每小时槽的开关**：那把开关是作业的 `enabled`（现值 0）；本键只决定「领批开发」还是「只做观测」。现行分工 = `AGENTS.md` §0（09-29 17:0x D70 单一开发方）⇒ 接手那棒会话自己领批、自己验证。
+# ↳ comment 面轮搬出
+cursor: 🔴 **2026-09-29 22:1x~22:4x ⑤-4 的 faq 面已交 ⇒ 判据⑤-4 两条写路径有真读数、第三条卡在「面不存在」**（作业扩成两面 + admin 加内部只读口；零 DDL、只本地提交）。读者要点：① **faq 面落码**：`jobs/embedding_job.py` 加 `run_faq_tick`/`--face`（商品面 `run_tick` 签名未动 ⇒ 既有判据一条没改）、新增 `app/retrieval/faq_face.py`（索引名/mapping/切块/指纹的**单一定义**，`FACES['faq']` 也读它）、admin 侧 `GET /internal/help/faq`（`FaqIndexRow`，类目名服务端解析，走 `/internal/**` 既有内部凭据）；② **真读数**：首趟建索引 `16 条/48 块/10.71s` → 第二趟 `embedded=0`（增量）；**新建一条 FAQ 两块 24.3s（复测 15.2s）出现** ⇒ ≤1 分钟成立；**改一段只重刷一块**（`embedded=1 unchanged=49`）；删除 30.5s 清空；还原 16→17→16、终态 48 docs；③ 🔴 **可达性网抓到真问题当批修**：新模块只被 `jobs/` 引用被判「新增死代码」⇒ 修法是**接线**（`FACES['faq']` 读单一定义）不是登记债；④ 我的判据写错一处（`faq_docs` 是「本轮读到的向量数」）也当批改了判据；⑤ 配置：Nacos 行级 patch `mall.ai.admin.base-url`（18→19 叶、回读 MATCH）；⑥ ⛔ **第三条写路径 `pms_comment` 没有面**（`FACES` 只有 product/faq）⇒ 归 A5/批75，已登记；⑦ 基线：pytest **139→145**、门禁 **217 不回退**。取证 `logs/2026-09-29-批71第七段-faq面增量对齐与cms_help写路径.md`；机制读数 `docs/api/search.md` §9.1
+# ↳ comment 面轮搬出
+last_run: 2026-09-29T22:1x~22:4x      # 会话（**⑤-4 faq 面 · C 档：mall-admin 一枚 JVM + 作业一枚进程** · 零 DDL）：先读码（发现 `CmsHelp*` **其实已在位**、而作业**没有活的 FAQ 源**）⇒ 补 admin 内部只读口 + `faq_face.py` 单一定义 + 作业 faq 面；pytest 139→145；可达性网判新模块死代码 ⇒ 用接线修；Nacos 行级 patch（断言三条 + MATCH）；真链路五格（建索引/增量/新建 24.3s/改一段只刷一块/删除 30.5s）+ 还原。⚠️ 「改一段」第一版是空读数（删除抢在 tick 前）⇒ 重测，原读数不撤、按更正记。收口停 JVM 与作业，ES 终态 48/20/110。
+# ↳ comment 面轮搬出
+last_result: batch71-seg7-faq-face-alignment-and-cms-help-write-path-pytest-139-to-145 # 判据⑤-4 第二条写路径有真读数（24.3s / 块级增量）；# 第三条 pms_comment 无面 ⇒ 归 A5；# 可达性网接线修；# 门禁 217 不回退
+# ↳ comment 面轮搬出
+next_run_hint: 🔴 **下一段按这个序**：① **A5 评价智能分析（批75，待立项）** —— 它同时是判据⑤-4 第三条写路径（`pms_comment`）的**前置**（评论面要有索引与切块，才谈得上「改了评论要 ≤1 分钟进向量」）；② `ai_product_vector` / `ai_faq_vector` 的**常驻对齐归属**（`--interval` 谁拉起：进程管理器 / systemd / cron，**仍未定**）；③ 别名表残留（`app.retrieval` 那侧只剩 in-situ 一格）；④ 三条待你点头：**insight 客户端要不要 `max_retries=0`**、**⑤-6 的「分数阈值」要不要做**、**「真压 StepFun 限流拿真 429」**（≈¥1，打第三方限流器）；⑤ 小项：AI 路径的 `list` 不带 `highlightName`。🔴 **读法照卫生轮**：一条命令取 6 把键 + `baseline_*`；⛔ 收口别在队列里新建 `*_archived_*` 键（本轮六把在归档文件的 §9）
+# ↳ comment 面轮搬出
+self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
+```
