@@ -19,15 +19,15 @@ APP_DIR = Path(__file__).resolve().parent.parent / 'app'
 
 # 未接线的模块 → (归属, 一句话原因)。删条目 = 该模块已接上或已删除，必须同步。
 DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
-    'app.state': ('批73/74', 'LangGraph 状态与交接三字段；`/chat/stream` 骨架还没接图，接上即清账'),
-    'app.checkpoint': ('批73/74', 'AsyncSqliteSaver 装配同上（批70 交付时就是"件已就位、无人调用"）'),
     'app.security.redact': ('批73 或独立小批', '日志打码与只读泄漏检测；现在 main.py 直接 LOGGER，未过 redact'),
+# 🔴 2026-09-30 清账记录（批73 A3）：`app.state` 与 `app.checkpoint` **已接线** ⇒ 从表里删除。
+#    `app.state` 经 `app/agents/cs.py` 的 `MallState` 接进主干；`app.checkpoint` 由 `main.lifespan`
+#    用 `open_checkpoint()` 装配、再把 saver 交给 `build_graph(checkpointer=...)`。
+#    ⚠️ 删的时候这条判据**当场红过一次**（"已接线却没清账"那一头，报的正是这两枚）—— 与批71 那次同形，
+#    机制有效：接上了不清账一样红。
 # 🔴 2026-09-29 19:1x 清账记录：批71 第四段把 `app.retrieval.*` 五枚（normalize/fusion/cache/embedding/es_hybrid）
 #    经 `service.py` + `/retrieval/search` 接进主干 ⇒ 这五条债已从表里删除。
 #    删之前这条判据**当场红过一次**（"接上了没清账也红"那一头），正是它证明机制有效。
-# 🔴 2026-09-29 19:1x 清账：批71 第四段把 `app.retrieval.*` 五枚（normalize/fusion/cache/embedding/es_hybrid）
-#    经 `service.py` + `main.py` 的 `/retrieval/search` 接进了主干 ⇒ 这五条债已从表里删除（删的时候这条判据当场红过一次，
-#    正是它证明机制有效）。剩下的三条归批73/74 与日志面。
 }
 
 

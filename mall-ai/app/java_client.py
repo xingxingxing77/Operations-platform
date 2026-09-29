@@ -67,10 +67,11 @@ class JavaUnavailable(Exception):
 
 class JavaClient:
     def __init__(self, http: httpx.AsyncClient, portal_base_url: str, search_base_url: str | None = None, *,
-                 attempts: int = DEFAULT_ATTEMPTS) -> None:
+                 internal_token: str = "", attempts: int = DEFAULT_ATTEMPTS) -> None:
         self._http = http
         self._portal = portal_base_url.rstrip("/")
         self._search = (search_base_url or "").rstrip("/")
+        self._internal = internal_token
         self._attempts = attempts
 
     # —— 5 个只读接口 ——
@@ -104,11 +105,28 @@ class JavaClient:
     async def es_recommend(self, product_id: int) -> ReadResult:
         return await self._get("es_recommend", self._search, f"/esProduct/recommend/{int(product_id)}", None)
 
-    async def _get(self, tool: str, base_url: str, path: str, params: Mapping[str, object] | None) -> ReadResult:
+    async def order_query(self, member_id: int, *, status: int = -1, page_num: int = 1,
+                          page_size: int = 5) -> ReadResult:
+        """按会员读订单（A3 智能客服）。
+
+        🔴 `member_id` **只能来自票**（`grant.member_id`），⛔ 绝不许来自用户输入或请求体 ——
+        否则这条口就变成"谁都能查别人订单"了（`plan/08` 批74 判据里那条越权对照测的就是它）。
+        走 `/internal/**` ⇒ 必须带内部凭据（本类的 `internal_token`）。
+        """
+        return await self._get("order_query", self._portal, "/internal/order/query",
+                               {"memberId": int(member_id), "status": status,
+                                "pageNum": page_num, "pageSize": page_size}, internal=True)
+
+    async def _get(self, tool: str, base_url: str, path: str, params: Mapping[str, object] | None,
+                   internal: bool = False) -> ReadResult:
         if not base_url:
             # 通道没配 ⇒ 整链降级，不重试（重试也变不出地址来）
             return ReadResult(tool, ok=False, fallback=FallbackLevel.FULL, detail="base-url-not-configured")
+        if internal and not self._internal:
+            # 内部口没配凭据 ⇒ 与"通道没配"同档：这条工具查不到，但不把整链拖垮
+            return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL, detail="internal-token-not-configured")
         url = f"{base_url}{path}"
+        headers = {"X-Mall-Internal-Token": self._internal} if internal else None
         try:
             async for attempt in AsyncRetrying(
                     stop=stop_after_attempt(self._attempts),
@@ -116,7 +134,7 @@ class JavaClient:
                     retry=retry_if_exception_type(httpx.HTTPError),
                     reraise=True):
                 with attempt:
-                    resp = await self._http.get(url, params=params, timeout=READ_TIMEOUT)
+                    resp = await self._http.get(url, params=params, timeout=READ_TIMEOUT, headers=headers)
                     resp.raise_for_status()
                     body = resp.json()
         except httpx.HTTPError as e:

@@ -1,0 +1,190 @@
+"""A3 智能客服图的判据（全部离线：java / search 都是替身，不打任何服务）。
+
+四条线各自有牙：
+  ① 顶层分类（唯一一处 `classify`，判据⑥）；
+  ② 政策类**必须**走 faq 取原文，查不到 ⇒ 固定话术且**零生成**（判据⑤ + 阴性对照）；
+  ③ 订单类走只读口，`member_id` 只从 state（票）来，且第二轮能靠 `thread_id` 关联上一单（判据②）；
+  ④ 图的路由路径（`agent_path`）可审计。
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+from langgraph.checkpoint.memory import MemorySaver
+
+from app.agents.cs import (INTENT_CHITCHAT, INTENT_ORDER, INTENT_POLICY, NOT_FOUND_PHRASE, build_graph,
+                           classify)
+from app.java_client import FallbackLevel, ReadResult
+from app.retrieval.service import SearchUnavailable
+from app.state import new_state
+from app.tools.faq_tools import REASON_NO_EVIDENCE, has_evidence, search_policy
+from app.tools.order_tools import recent_orders
+
+APP = Path(__file__).resolve().parents[1] / "app"
+
+ORDER_NEW = {"orderSn": "SN-NEW", "status": 2, "statusText": "已发货", "payAmount": 99.0,
+             "createTime": "2026-09-29 10:00:00", "deliveryTime": "2026-09-29 18:00:00",
+             "receiveTime": None, "items": ["蓝牙耳机 x1"]}
+ORDER_OLD = {"orderSn": "SN-OLD", "status": 3, "statusText": "已完成", "payAmount": 19.9,
+             "createTime": "2026-09-01 09:00:00", "deliveryTime": "2026-09-02 09:00:00",
+             "receiveTime": "2026-09-05 09:00:00", "items": ["手机壳 x2"]}
+
+
+class StubJava:
+    def __init__(self, orders=None, fallback=FallbackLevel.NONE):
+        self.orders = orders or []
+        self.fallback = fallback
+        self.calls: list[tuple] = []
+
+    async def order_query(self, member_id, *, status=-1, page_num=1, page_size=5):
+        self.calls.append((member_id, status, page_num, page_size))
+        if self.fallback is not FallbackLevel.NONE:
+            return ReadResult("order_query", ok=False, fallback=self.fallback, detail="stub")
+        return ReadResult("order_query", ok=True, data={"list": self.orders, "total": len(self.orders)})
+
+
+class StubSearch:
+    def __init__(self, hits=None, raise_unavailable=False):
+        self.hits = hits or []
+        self.raise_unavailable = raise_unavailable
+
+    async def search_texts(self, query, corpus="faq", *, top_k=None):
+        if self.raise_unavailable:
+            raise SearchUnavailable("stub ES down")
+        return self.hits
+
+
+# ---------- ① 顶层分类：全仓唯一一处 ----------
+
+@pytest.mark.parametrize("text,intent,rule", [
+    ("我的订单怎么还没到？", INTENT_ORDER, "order-self"),
+    ("上次那个订单呢", INTENT_ORDER, "order-refer"),
+    ("下单后多久发货", INTENT_POLICY, "policy-shipping"),
+    ("你们有以旧换新的政策吗", INTENT_POLICY, "policy-explicit"),
+    ("这个多少钱", "PRODUCT", "product-lookup"),
+    ("你好呀", INTENT_CHITCHAT, "default"),
+])
+def test_classify_rule_table(text, intent, rule):
+    assert classify(text) == (intent, rule)
+
+
+def test_only_one_classify_call_site_in_app_source():
+    """判据⑥：客服内部**不再二次分类** ⇒ 全仓的 `classify(` 调用点只能有一处（在 `classify_node` 里）。
+
+    ⛔ 不数"字符串出现次数"：`route_after_classify` 的函数名、以及注释里引用的 `grep -c "classify("` 都不是调用
+    （本轮第一版就踩了：注释里的那处被数进来了）。这里只认**赋值/返回形状**的调用点 `= classify(` / `return classify(`。
+    """
+    call_sites, definitions = [], []
+    for path in APP.rglob("*.py"):
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            rel = path.relative_to(APP).as_posix()
+            if re.search(r"^\s*def classify\(", line):
+                definitions.append(f"{rel}:{lineno}")
+            elif re.search(r"(?:return|=)\s*classify\(", line):
+                call_sites.append(f"{rel}:{lineno}")
+    # 定义只有一处、调用点也只有一处，且**都必须**在客服图那个模块里
+    assert len(definitions) == 1 and definitions[0].startswith("agents/cs.py"), f"分类器出现第二份定义：{definitions}"
+    assert len(call_sites) == 1 and call_sites[0].startswith("agents/cs.py"), \
+        f"意图分类出现了第二个调用点（这会变成两套分类器）：{call_sites}"
+
+
+# ---------- ② 政策类：原文 / 查不到 ----------
+
+async def test_policy_hit_returns_corpus_text_verbatim():
+    text = "下单后多久发货：付款后 48 小时内发出，节假日顺延。"
+    out = await search_policy(StubSearch([{"id": 7, "score": 0.03, "text": text}]), "下单后多久发货")
+    assert out["hit"] is True and out["text"] == text and out["faqId"] == 7
+
+
+async def test_policy_negative_control_no_evidence_is_not_a_hit():
+    """阴性对照的**第一道**：命中了一条 FAQ，但那条里没有一个字跟用户问的重合 ⇒ 不算有据。
+
+    🔴 为什么必须有这一道：faq 面 BM25 是 `minimum_should_match: 1` ⇒ 只要命中一个词就返回结果，
+    "查不到"在 ES 那侧几乎不会以零命中的形式出现。
+    """
+    hits = [{"id": 9, "score": 0.01, "text": "优惠券怎么用，能不能叠加：下单时自动抵扣。"}]
+    out = await search_policy(StubSearch(hits), "你们有以旧换新的政策吗")
+    assert out["hit"] is False and out["text"] == "" and out["reason"] == REASON_NO_EVIDENCE
+
+
+def test_evidence_gate_is_term_overlap_not_score():
+    assert has_evidence("下单后多久发货", "下单后多久发货：付款后 48 小时内发出") is True
+    assert has_evidence("你们有以旧换新的政策吗", "优惠券怎么用，能不能叠加：下单时自动抵扣") is False
+
+
+async def test_policy_search_unavailable_degrades():
+    out = await search_policy(StubSearch(raise_unavailable=True), "下单后多久发货")
+    assert out["hit"] is False and out["text"] == "" and "search-unavailable" in out["reason"]
+
+
+async def test_policy_miss_plans_fixed_phrase_and_never_calls_llm():
+    """判据⑤ 的阴性对照（**第二道**，也是端到端那一层）：库里没有 ⇒ 固定话术、零生成。"""
+    graph = build_graph(StubJava(), StubSearch([{"id": 9, "score": 0.01, "text": "优惠券怎么用。"}]))
+    out = await graph.ainvoke({"user_text": "你们有以旧换新的政策吗", "member_id": 12, "agent_path": []})
+    assert out["replies"] == [["fixed", NOT_FOUND_PHRASE]]
+    assert out["finish_reason"] == "policy-not-found"
+    assert out["agent_path"] == ["classify", "policy", "reply"]
+
+
+# ---------- ③ 订单类 ----------
+
+async def test_order_node_reads_member_from_state_and_renders_facts():
+    java = StubJava([ORDER_NEW, ORDER_OLD])
+    out = await recent_orders(java, 12, text="我的订单怎么还没到？")
+    assert java.calls == [(12, -1, 1, 5)]                 # 🔴 member_id 来自参数（上层只从票取）
+    assert out["hit"] is True and out["orderSn"] == "SN-NEW"
+    assert "SN-NEW" in out["text"] and "已发货" in out["text"] and "蓝牙耳机 x1" in out["text"]
+
+
+async def test_second_turn_resolves_previous_order_sn():
+    """判据②：这一轮没主动查单（"上次那个订单呢"）⇒ 用上一轮真查到过的那一单，而不是最新那单。"""
+    java = StubJava([ORDER_NEW, ORDER_OLD])
+    out = await recent_orders(java, 12, last_order_sn="SN-OLD", text="上次那个订单呢")
+    assert out["orderSn"] == "SN-OLD" and "SN-OLD" in out["text"]
+    assert "已完成" in out["text"]
+    assert out["reused"] is True and "上一轮提到的那一单" in out["text"]   # 关联这件事本身要在依据里说清楚
+
+
+async def test_order_tool_degrades_when_channel_unavailable():
+    out = await recent_orders(StubJava([], fallback=FallbackLevel.FULL), 12, text="我的订单")
+    assert out["hit"] is False and out["text"] == "" and "order_query" in out["reason"]
+    no_member = await recent_orders(StubJava([ORDER_NEW]), None, text="我的订单")
+    assert no_member["reason"] == "no-channel"
+
+
+async def test_order_node_keeps_last_order_sn_in_state():
+    graph = build_graph(StubJava([ORDER_NEW, ORDER_OLD]), StubSearch())
+    out = await graph.ainvoke({"user_text": "我的订单怎么还没到？", "member_id": 12, "agent_path": []})
+    assert out["last_order_sn"] == "SN-NEW"
+    assert out["finish_reason"] == "order-grounded"
+    assert out["grounding"]["source"] == "order" and out["grounding"]["hit"] is True
+
+
+async def test_checkpointer_carries_previous_order_across_turns():
+    """判据② 的落盘那一半：同一个 `thread_id` 的下一轮能读回上一轮的 `last_order_sn`。"""
+    graph = build_graph(StubJava([ORDER_NEW, ORDER_OLD]), StubSearch(), checkpointer=MemorySaver())
+    cfg = {"configurable": {"thread_id": "12:sess-1"}}
+    await graph.ainvoke({"user_text": "我的订单怎么还没到？", "member_id": 12, "agent_path": []}, config=cfg)
+    second = await graph.ainvoke({"user_text": "上次那个订单呢", "member_id": 12, "agent_path": []}, config=cfg)
+    assert second["last_order_sn"] == "SN-NEW"
+    assert "SN-OLD" not in (second["grounding"].get("text") or "")   # 两单都在，但选的是上一轮那一单
+    # `agent_path` 是**每轮**的读数（⛔ 不是往恢复出来的那份后面累加）
+    assert second["agent_path"] == ["classify", "order", "reply"]
+
+
+# ---------- ④ 路由路径可审计 ----------
+
+async def test_chitchat_path_carries_no_grounding_and_uses_llm():
+    graph = build_graph(StubJava(), StubSearch())
+    out = await graph.ainvoke({"user_text": "你好呀", "member_id": 12, "agent_path": []})
+    assert out["agent_path"] == ["classify", "chitchat", "reply"]
+    assert out["replies"][0][0] == "llm" and out["grounding"]["hit"] is False
+
+
+def test_new_state_has_no_collaborator_fields():
+    """🔴 State 会进 SQLite 快照 ⇒ 里面**不能**有不可序列化的东西（httpx 客户端）。"""
+    state = new_state(thread_id="12:s", member_id=12, session_id="s")
+    assert not any(isinstance(v, object) and type(v).__module__.startswith("httpx") for v in state.values())

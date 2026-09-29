@@ -31,6 +31,15 @@ class MallState(TypedDict, total=False):
     pending_topic: str | None      # 交出去但还没被消费的话题；有值 = 该转场
     hop_count: int                 # 已交接次数；超上限直接收尾，防两个 Agent 互踢
     agent_path: list[str]          # 走过的节点序列，供审计与「同一 traceId 两侧对齐」
+    # —— A3 智能客服（批73）——
+    # 🔴 只加字段、不改上面任何一条：这三个都是"这一轮算出来的东西"，不是路由状态。
+    intent: str                    # 顶层分类结果（ORDER_INQUIRY / POLICY / PRODUCT / CHITCHAT）
+    intent_rule: str               # 命中的规则名 —— 判据⑦ 的「意图分类读数」就是它
+    grounding: dict                # 交给最终渲染的**依据**：{source, text, hit, orderSn?}
+    last_order_sn: str             # 上一轮真查到过的单号（判据②：靠 thread_id 恢复并关联）
+    user_text: str                 # 这一轮用户说的话（⛔ 不读 messages 历史：那会引入"哪句算这一轮"的歧义）
+    replies: list                  # 回复**计划**：[["verbatim"|"fixed"|"llm", 文本]]，真正吐字的是 SSE 流
+    finish_reason: str             # 与 `done.finishReason` 对齐的收尾原因
 
 
 def new_state(*, thread_id: str, member_id: int, session_id: str,

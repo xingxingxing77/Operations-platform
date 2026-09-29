@@ -82,6 +82,20 @@ class HybridSearch:
             raise ValueError(f'未知语料面 {corpus!r}，可选 {sorted(FACES)}')
         return face
 
+    async def search_texts(self, raw_query: str, corpus: str = 'faq', *, top_k: int | None = None) -> list[dict]:
+        """检索并**把命中的原文一起带回来**（A3 客服要拿 `cms_help` 那行原文答政策问题）。
+
+        为什么不让调用方自己再取一次：调用方拿不到"哪个字段是正文"（`Face.rerank_fields`）这个内部约定，
+        复刻一遍就会长出第二份知识 —— 与 `FACES` 单一来源那条同因。
+        """
+        face = self.face(corpus)
+        out = await self.search(raw_query, corpus, top_k=top_k)
+        ids = [h['id'] for h in out['hits']]
+        if not ids:
+            return []
+        texts = await self._es[face.key].fetch_texts(ids, face.rerank_fields)
+        return [{**hit, 'text': texts.get(hit['id'], '')} for hit in out['hits']]
+
     async def search(self, raw_query: str, corpus: str = 'product', *, top_k: int | None = None) -> dict:
         face = self.face(corpus)                       # ValueError ⇒ 调用方翻 400，这是用法错不是故障
         k = top_k or self.top_k

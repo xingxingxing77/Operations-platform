@@ -29,6 +29,12 @@ public interface OmsPortalOrderService {
     Map<String, Object> generateOrder(OrderParam orderParam, String idempotencyKey);
 
     /**
+     * 按**显式会员 id** 列订单（A3 智能客服的只读口用；C 端那条走登录态，见实现类）。
+     * 🔴 不做授权：保护来自 `/internal/**` 的内部凭据，调用方必须用**票里解出来的** memberId。
+     */
+    CommonPage<OmsOrderDetail> listForMember(Long memberId, Integer status, Integer pageNum, Integer pageSize);
+
+    /**
      * 结算试算（批30 N-6）：吃 {@code couponId}/{@code useIntegration}，返回<b>含券与积分抵扣</b>的应付。
      * 🔴 与下单共用同一段计算 ⇒ 这里的 payAmount 与下单后 {@code oms_order.pay_amount} 逐分相等。
      * ⚪ 只读库、不锁库存、不生成订单；但库存守卫共用 ⇒ 库存不足时试算也给同一条失败（不留两套口径）。

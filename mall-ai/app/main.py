@@ -31,6 +31,8 @@ from app.insight import MAX_HITS, InsightUnavailable, InsightWriter
 from app.llm import LlmStream
 from app.retrieval.service import HybridSearch, SearchUnavailable
 from app.retrieval.rerank import CrossEncoderReranker
+from app.agents.cs import build_graph
+from app.checkpoint import open_checkpoint
 from app.security.auth import SCOPE_CHAT, SCOPE_SEARCH, Auditor, ScopeDenied, require_scope
 from app.security.prompt_boundary import wrap_user_data
 from app.ticket import Grant, PortalUnreachable, TicketRejected, resolve_ticket
@@ -46,6 +48,19 @@ logging.basicConfig(level=logging.INFO,
                     datefmt="%H:%M:%S")
 
 SYSTEM_PROMPT = "你是 mall 商城的 AI 助手。只用中文简短回答；没有依据时直说不知道，不要编造商品与价格。"
+
+
+def _grounding_block(grounding: dict) -> str:
+    """把客服图给的**依据**塞进 system prompt。
+
+    🔴 两条：① 有据才塞 —— 没据时塞一句"本轮没有依据"反而是在教模型往那个方向编；
+    ② 依据是**业务事实/库内原文**（订单事实行、`cms_help` 那行），所以紧跟着一句"只依据以上依据回答"。
+    """
+    text = (grounding or {}).get("text") or ""
+    if not text:
+        return ""
+    return ("\n\n【本轮依据】\n" + text +
+            "\n只依据以上依据回答；依据里没有的信息直说不知道，不要补充你没看到的政策、时间或金额。")
 
 # 前端 textarea 的 maxlength 就是 500（详细设计 §2.5），服务端取同一个上限而不是更松，
 # 否则「前端拦得住」会变成唯一的守卫
@@ -119,7 +134,9 @@ async def lifespan(app: FastAPI):
     app.state.insight = InsightWriter(app.state.llm, max_tokens=settings.insight_max_tokens,
                                       timeout_seconds=settings.insight_timeout_seconds)
     # 只读通道（批70-2）：5 个只读接口的出口。客户端复用上一条 http（判据⑦：不在请求内现建现关）。
-    app.state.java = JavaClient(app.state.http, settings.portal_base_url, settings.search_base_url)
+    # 批73：内部口（如 `/internal/order/query`）要走内部凭据 ⇒ 把 token 一起交给它。
+    app.state.java = JavaClient(app.state.http, settings.portal_base_url, settings.search_base_url,
+                                internal_token=settings.internal_token)
     # 批71 第四段：混合检索装配层。🔴 `mall.ai.es.base-url` 是**可选键** —— 没配就不建这层，
     # /retrieval/search 直接回"能力未配置"的降级形状（200 + fallback），⛔ 不许因此起不来（批66 判据⑥）。
     app.state.search = None
@@ -144,10 +161,16 @@ async def lifespan(app: FastAPI):
                     settings.rerank_base_url or '未配（按 RRF 排序）', settings.rerank_candidates)
     else:
         LOGGER.warning('未配 mall.ai.es.base-url ⇒ /retrieval/search 走降级（服务照常起）')
+    # 批73 A3：客服图。🔴 checkpointer 用 SQLite（⛔ 不用 Redis：那上面是 Sa-Token 的会话态，
+    # 一次误 FLUSHDB 会把登录态与对话态一起杀掉，见 app/checkpoint.py）。判据② 靠它按 thread_id 恢复。
+    app.state.checkpoint_cm = open_checkpoint()
+    app.state.cs_graph = build_graph(app.state.java, app.state.search,
+                                     checkpointer=await app.state.checkpoint_cm.__aenter__())
     LOGGER.info("mall-ai 就绪 %s", settings.fingerprint())
     try:
         yield
     finally:
+        await app.state.checkpoint_cm.__aexit__(None, None, None)
         await app.state.http.aclose()
 
 
@@ -435,8 +458,31 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
     LOGGER.info("trace_id=%s request_id=%s thread=%s scope=%s ticket_via=%s resume=%s content=%r 开始流式",
                 trace_id, request_id, thread_id, grant.scope, ticket_via, "Y" if body.resume else "N", body.content)
 
+    # —— A3（批73）：先跑客服图拿**路由 + 依据**，再决定这一轮怎么渲染 ——
+    # 🔴 member_id 只从票来（`grant.member_id`）；⛔ 绝不从 body 里取（那是越权的入口）。
+    cs = await state.cs_graph.ainvoke(
+        {"user_text": body.content, "thread_id": thread_id, "member_id": grant.member_id,
+         "session_id": grant.session_id, "scope": tuple(grant.scope)},
+        config={"configurable": {"thread_id": thread_id}})
+    plan = (cs.get("replies") or [["llm", ""]])[0]
+    plan_kind, plan_text = (plan[0], plan[1] if len(plan) > 1 else "")
+    grounding = cs.get("grounding") or {}
+    # 判据⑦：意图分类的读数就落这一行（intent + 命中的规则名 + 依据来源 + 有没有据）
+    LOGGER.info("trace_id=%s intent=%s rule=%s source=%s hit=%s plan=%s finish=%s path=%s", trace_id,
+                cs.get("intent"), cs.get("intent_rule"), grounding.get("source"), grounding.get("hit"),
+                plan_kind, cs.get("finish_reason"), ">".join(cs.get("agent_path") or []))
+
+    if plan_kind in ("fixed", "verbatim"):
+        # 零生成两档：政策命中 ⇒ 回**库里那行原文**；政策零命中 ⇒ 固定话术。
+        # ⛔ 这一档完全不碰 LLM —— 判据⑤ 的阴性对照（"编一条库里没有的政策"）就断在这里。
+        async def plain_stream():
+            yield delta(plan_text)
+            yield done(cs.get("finish_reason") or "stop", False, trace_id)
+        return StreamingResponse(plain_stream(), media_type="text/event-stream",
+                                 headers=_stream_headers(request_id, trace_id, fallback=False))
+
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": SYSTEM_PROMPT + _grounding_block(grounding)},
         # 批70-1 判据④：不可信输入包进 <user_data>（尖括号已转义，用户塞 </user_data> 也出不去边界）
         {"role": "user", "content": wrap_user_data(body.content)},
     ]

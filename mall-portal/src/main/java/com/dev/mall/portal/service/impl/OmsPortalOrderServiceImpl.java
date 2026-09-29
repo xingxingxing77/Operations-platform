@@ -625,15 +625,32 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
 
     @Override
     public CommonPage<OmsOrderDetail> list(Integer status, Integer pageNum, Integer pageSize) {
+        UmsMember member = memberService.getCurrentMember();
+        return listForMember(member.getId(), status, pageNum, pageSize);
+    }
+
+    /**
+     * 按**显式会员 id** 列订单（A3 智能客服的只读口用）。
+     *
+     * <p>与 C 端 {@code list} 的差别**只有一处**：会员从参数来而不是从登录态来 —— 内部凭据通道
+     * （mall-ai → portal）没有会员登录态，所以只能这样。行为（过滤、分页、明细装配）逐字相同。
+     *
+     * <p>🔴 本方法**自己不做授权**：它的保护是 `/internal/**` 那道内部凭据（D41）。调用方（mall-ai）
+     * 必须用**票里解出来的** memberId 调它 —— ⛔ 绝不许把用户请求里的 member_id 直传到这里。
+     */
+    @Override
+    public CommonPage<OmsOrderDetail> listForMember(Long memberId, Integer status, Integer pageNum, Integer pageSize) {
+        if (memberId == null) {
+            Asserts.fail("memberId 不能为空");
+        }
         if(Integer.valueOf(-1).equals(status)){
             status = null;
         }
-        UmsMember member = memberService.getCurrentMember();
         PageHelper.startPage(pageNum,pageSize);
         OmsOrderExample orderExample = new OmsOrderExample();
         OmsOrderExample.Criteria criteria = orderExample.createCriteria();
         criteria.andDeleteStatusEqualTo(0)
-                .andMemberIdEqualTo(member.getId());
+                .andMemberIdEqualTo(memberId);
         if(status!=null){
             criteria.andStatusEqualTo(status);
         }
