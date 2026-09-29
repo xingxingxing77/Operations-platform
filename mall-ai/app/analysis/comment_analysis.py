@@ -64,7 +64,13 @@ class CommentAnalyzer:
     # 🔴 默认 1200 不是拍的：真读一片（2026-09-29）一次分析用了 **completion 521 / total 750** ——
     #    结构化 JSON 比一句洞察长得多，800 只剩 279 的余量，稍长的评价就会撞上限 ⇒ **静默回空 content** ⇒ 判降级。
     #    ⚠️ 它是**上限**不是花销（只对真生成的 token 计费），调大只是把「静默回空」换成「分析得完整一点」。
-    def __init__(self, llm: object, *, max_tokens: int = 1200, timeout_seconds: float = 12.0) -> None:
+    # 🔴 单发上限 **4000**（一手读数逼出来的，别再往下调）：直接量原始流 —— 这个 prompt 让思考型模型
+    #    推理 **3626~3807 字（≈2000 tokens）**，而 JSON 答案只要 ~200 字。上限 2000 时 `content=0` 且
+    #    `completion_tokens` 恰好撞满上限（推理吃光预算 ⇒ 静默回空）；4000 才留得下答案余量。
+    #    ⚠️ 它是**上限**不是花销，但 A5 的**单条成本由推理主导**（每次约 2200 tokens 里九成是推理）。
+    # 🔴 等待上限 45s：4000 上限下实测约 16~25s，给足余量。
+    #    这是后台作业、不是用户面前的请求，等久一点比丢掉分析划算；外层的 Java 读超时（35s）更大 ⇒ 内层先决断。
+    def __init__(self, llm: object, *, max_tokens: int = 4000, timeout_seconds: float = 45.0) -> None:
         self._llm = llm
         self._max_tokens = max_tokens
         self._timeout = timeout_seconds

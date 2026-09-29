@@ -11,6 +11,7 @@ import com.dev.mall.portal.domain.CommentCreateParam;
 import com.dev.mall.portal.domain.CommentOrderItem;
 import com.dev.mall.portal.domain.CommentSummary;
 import com.dev.mall.portal.service.OmsPortalCommentService;
+import com.dev.mall.portal.service.CommentAiService;
 import com.dev.mall.portal.service.UmsMemberService;
 import com.dev.mall.portal.util.MemberMediaKeys;
 import com.github.pagehelper.PageHelper;
@@ -37,6 +38,8 @@ public class OmsPortalCommentServiceImpl implements OmsPortalCommentService {
     private PortalCommentDao portalCommentDao;
     @Autowired
     private UmsMemberService memberService;
+    @Autowired
+    private CommentAiService commentAiService;
 
     @Override
     @Transactional
@@ -73,6 +76,8 @@ public class OmsPortalCommentServiceImpl implements OmsPortalCommentService {
         } catch (DuplicateKeyException e) {
             Asserts.fail("该订单项已评价过");
         }
+        // A5：**提交之后**排队做分析（不阻塞本次提交；失败只留日志/计数，六列保持 NULL）
+        commentAiService.analyzeAfterCommit(comment);
         return comment;
     }
 

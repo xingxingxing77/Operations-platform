@@ -214,5 +214,22 @@
 | 真分析一条**活库评价**（id=6「端到端验收：做工与物流都符合描述」） | HTTP 200 / **6.0 s** / `analyzed=true`、`sentiment=positive`、`quality=4`、`aspects=[质量:positive, 物流:positive]`（全在白名单）、`keywords=[做工, 物流, 符合描述]` ⇒ **三个都在原文里逐字命中**、`model=step-3.5-flash` |
 | 用量 | `prompt 229 / completion 521 / total 750` ⇒ 单发上限由 800 抬到 **1200**（结构化 JSON 比一句洞察长得多，800 只剩 279 余量、稍长的评价会撞上限 ⇒ 静默回空） |
 
-⚠️ **仍是半件**：Java 侧「提交后触发 + 回写 `ai_*` 六列」与「商品维度 pros/cons 聚合（`pms_comment_ai_aspect`）」**尚未落** ——
-⇒ 现在这个口**没有生产调用方**（只有探针），见 `plan/08` 的 A5 卡与队列 `next_run_hint` 第 ① 条。
+### 10.1 第二片：提交后触发 + 回写六列 + 聚合（2026-09-29 23:3x 实测）
+
+调用方是 **mall-portal 的 afterCommit 触发器**（`CommentAiService`，有界线程池）：评价提交照常返回，分析在提交之后跑。
+🔴 本片按 **D53/D54 那条「afterCommit + 异步 HTTP」**落地，**不是**卡面写的 MQ（冲突已登记）。
+
+| 格 | 读数 |
+|---|---|
+| 提交耗时（判据⑥） | **0.12 s / 0.08 s** ⇒ 不被分析拖住 |
+| 回写（判据①） | 两条同商品评价都在 **40.2 s** 内写齐；`ai_sentiment` / `ai_aspects`（白名单内 JSON）/ `ai_keywords`（逐字来自原文）/ `ai_quality` / `ai_model=step-3.5-flash` / `ai_analyze_time` 全部有值 |
+| 聚合（判据⑤） | `价格 1/1/2`、`包装 1/0/1`、`物流 1/1/2` ⇒ 每条评价各算一票（**采样数 2 不是 3/4** = 重算没退化成累加） |
+| 降级（判据③） | 本批三次失败（422 / MyBatis / empty-generation）**都只记日志、六列保持 NULL**，没写脏数据 |
+| 还原 | `pms_comment` 回 4 条、`pms_comment_ai_aspect` 回 **0 行**、六列非空 **0 行** |
+
+⚠️ **四个当批修掉的缺陷**（都先红后修）：① `selectForAnalysis` 没起别名而 portal **不开**下划线转驼峰 ⇒ `productName=null` ⇒ mall-ai 入参是 `str` ⇒ **422**；
+② DAO 的 `@Param("aspects")` 与 XML 的 `#{aspectsJson}` **名字不一致** ⇒ `MyBatisSystemException`（旧日志只记类名，白瞎一轮；现已改成记根因类名+消息）；
+③ 分析**半数回空**：直接量原始流现证这个 prompt 让思考型模型推理 **3626~3807 字（≈2000 tokens）**、答案只要 ~200 字 ⇒ 单发上限 2000 → **4000**；
+④ 并发两发被内层 12 s 判 `model-timeout` ⇒ 内层 30 → **45 s**、Java 读超时 20 → **50 s**（外层必须大于内层）。
+
+⚠️ **仍未做**：判据④（重复分析同一条 = 覆盖不翻倍）只有按构造幂等，**要一个「重分析」口**才测得到；聚合的并发边界（同商品两条并发 ⇒ 期间可能偏小）；`pms_comment_ai_aspect` 还没有读口（FA4 面板要用）。

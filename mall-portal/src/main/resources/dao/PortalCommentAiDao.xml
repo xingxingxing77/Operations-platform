@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.portal.dao.PortalCommentAiDao">
+
+    <!--
+      A5：分析结果的六列回写（T-54）。`ai_analyze_time` 取库时间 —— 采集端与应用端时钟不一致时，
+      以库为准才不会出现"分析时间早于提交时间"这种脏读数。
+    -->
+    <!-- 分析要的那几列（正文在 BLOB 列里，MBG 的 selectByPrimaryKey 不带它） -->
+    <select id="selectForAnalysis" resultType="com.dev.mall.model.PmsComment">
+        <!-- 🔴 必须显式起别名：mall-portal **没开** `map-underscore-to-camel-case`
+             ⇒ 不别名的话 productName 会是 null，而 mall-ai 的入参是 str ⇒ 422（本轮先红后修） -->
+        SELECT id, product_id AS productId, product_name AS productName, content, star, show_status
+        FROM pms_comment WHERE id = #{id}
+    </select>
+
+    <update id="updateCommentAi">
+        UPDATE pms_comment
+        SET ai_sentiment    = #{sentiment,jdbcType=VARCHAR},
+            <!-- 🔴 参数名必须与 DAO 的 @Param("aspects") 逐字一致（本轮先红后修：写成 aspectsJson ⇒ MyBatis 报
+                 `Parameter 'aspectsJson' not found`，而旧日志只记了类名 MyBatisSystemException ⇒ 白瞎一轮） -->
+            ai_aspects      = #{aspects,jdbcType=VARCHAR},
+            ai_keywords     = #{keywords,jdbcType=VARCHAR},
+            ai_quality      = #{quality,jdbcType=INTEGER},
+            ai_model        = #{model,jdbcType=VARCHAR},
+            ai_analyze_time = NOW()
+        WHERE id = #{id}
+    </update>
+
+    <!-- 聚合原料：只取已分析的（ai_analyze_time 非空），且正文/分析列都可以为空的历史行要挡掉 -->
+    <select id="selectAnalyzedAspectsByProduct" resultType="java.util.Map">
+        SELECT id AS commentId, ai_aspects AS aspectsJson
+        FROM pms_comment
+        WHERE product_id = #{productId}
+          AND show_status = 1
+          AND ai_analyze_time IS NOT NULL
+          AND ai_aspects IS NOT NULL
+        ORDER BY id ASC
+    </select>
+
+    <insert id="upsertAspectCount">
+        INSERT INTO pms_comment_ai_aspect (product_id, aspect, positive_count, negative_count, sample_count, update_time)
+        VALUES (#{productId}, #{aspect}, #{positiveCount}, #{negativeCount}, #{sampleCount}, NOW())
+        ON DUPLICATE KEY UPDATE positive_count = VALUES(positive_count),
+                                negative_count = VALUES(negative_count),
+                                sample_count   = VALUES(sample_count),
+                                update_time    = NOW()
+    </insert>
+
+    <!-- 清场：该商品下已经不存在的 aspect 行要删掉，否则旧维度会永远挂在聚合面上 -->
+    <delete id="deleteAspectsNotIn">
+        DELETE FROM pms_comment_ai_aspect
+        WHERE product_id = #{productId}
+        <if test="aspects != null and aspects.size() > 0">
+            AND aspect NOT IN
+            <foreach collection="aspects" item="a" open="(" separator="," close=")">#{a}</foreach>
+        </if>
+    </delete>
+</mapper>

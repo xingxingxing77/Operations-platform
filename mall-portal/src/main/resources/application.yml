@@ -160,6 +160,13 @@ mall:
     token: ${MALL_INTERNAL_TOKEN} #服务间内部凭据（D41）：真值只在 Nacos/环境变量。刻意不给默认值 ⇒ 没配就起不来，不会悄悄变成「凭据等于空串」
   ai:
     ticket-ttl-seconds: 300 #批66-2 短期票有效期。契约（plan/04 §6 冻结表）把 expiresIn 钉死在 300，改这一行=改契约，要两端同批
+    # A5：评价分析口（mall-ai）的基址。空串 = 该功能未开（评价提交照常、六列保持 NULL），⛔ 不是起不来
+    base-url: http://127.0.0.1:8000
+    comment-analysis:
+      connect-timeout-ms: 500
+      # 真读数：一次分析 6.0s（思考型模型的推理占大头）⇒ 读超时给 20s；超时按失败处理、不写回
+      read-timeout-ms: 50000 #外层必须**大于**内层的 45s，否则内层那句「model-timeout」永远来不及判
+      queue-size: 200 #有界队列：满了就跳过这一条（六列保持 NULL 是诚实的），⛔ 不无限堆积
   member:
     auth-code-send-interval-seconds: 60 #同一手机号两次取码的最小间隔
     auth-code-daily-limit: 10 #同一手机号滚动 24h 内最多发码次数

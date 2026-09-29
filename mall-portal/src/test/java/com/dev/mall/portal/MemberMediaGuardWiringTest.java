@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import com.dev.mall.portal.service.CommentAiService;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
@@ -78,6 +79,9 @@ class MemberMediaGuardWiringTest {
             ReflectionTestUtils.setField(service, "memberService", memberService);
             ReflectionTestUtils.setField(service, "portalCommentDao", dao);
             ReflectionTestUtils.setField(service, "commentMapper", commentMapper);
+            // A5：评价提交后会触发分析 ⇒ 这个单测只关心「图片 key 守卫」，给一个什么都不做的替身
+            // （production 里它是 Spring 注入的真 bean；⛔ 不给生产代码加防身判空来迁就测试）
+            ReflectionTestUtils.setField(service, "commentAiService", new CommentAiService(null, "", "", 1, 1, 1));
             return service;
         }
 

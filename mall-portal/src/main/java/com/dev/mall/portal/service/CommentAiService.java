@@ -1,0 +1,272 @@
+package com.dev.mall.portal.service;
+
+import com.dev.mall.model.PmsComment;
+import com.dev.mall.portal.dao.PortalCommentAiDao;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * A5 第二片：**评价提交之后**调 mall-ai 做分析，并把结果回写 `pms_comment` 的六列（T-54）+ 重算商品维度聚合（T-55）。
+ *
+ * <p>四条设计约束（与 A5 卡的判据一一对应）：
+ * <ol>
+ *   <li><b>提交之后才动手</b>：分析要读已提交的评价行，而且**评价提交本身不该被模型拖住**
+ *       （判据⑥）⇒ 挂 {@code afterCommit} + 有界线程池，评价接口照常 200。</li>
+ *   <li><b>不写"没分析成"</b>（判据③）：只有在响应 `analyzed=true` 时才回写；模型不可用/解析不合规的响应
+ *       （`analyzed=false`）**只记日志与计数**，六列保持 NULL —— "没分析成"和"分析结果是中性"在数据上必须能分开。</li>
+ *   <li><b>幂等</b>（判据④）：回写是按主键 UPDATE；聚合是**按商品重算**（读该商品全部已分析行再 upsert），
+ *       ⛔ 不做增量累加 —— 否则重复分析同一条会重复计数。</li>
+ *   <li><b>分析不给用户看的东西兜底</b>：失败只落日志与 metric，⛔ 不抛回业务线程（与 ES 同步那条乙案同分寸）。</li>
+ * </ol>
+ *
+ * <p>⚠️ 触发源：本类走的是**D53/D54 那条「afterCommit + 异步 HTTP」**，不是卡面写的 MQ（见 A5 卡的冲突登记）。
+ */
+@Service
+public class CommentAiService {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(CommentAiService.class);
+
+    /** 失败计数指标名；tag 只有 stage，基数有上界（comment_id 留在日志里）。 */
+    static final String METRIC_FAILED = "comment.ai.analyze.fail";
+    private static final int KEYWORDS_MAX_CHARS = 200;
+    private static final int ASPECT_RECOMPUTE_LIMIT = 500;
+
+    private final PortalCommentAiDao commentAiDao;
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    /** 配了 base-url 才有客户端；没配 = 这功能没开（⛔ 不是起不来，评价提交照常）。 */
+    private final RestClient restClient;
+    private final String internalToken;
+    private final ExecutorService pool;
+    private final AtomicLong submitted = new AtomicLong();
+    private final AtomicLong written = new AtomicLong();
+
+    public CommentAiService(PortalCommentAiDao commentAiDao,
+                            @Value("${mall.ai.base-url:}") String baseUrl,
+                            @Value("${mall.internal.token:}") String internalToken,
+                            @Value("${mall.ai.comment-analysis.connect-timeout-ms:500}") int connectTimeoutMs,
+                            @Value("${mall.ai.comment-analysis.read-timeout-ms:20000}") int readTimeoutMs,
+                            @Value("${mall.ai.comment-analysis.queue-size:200}") int queueSize) {
+        this.commentAiDao = commentAiDao;
+        this.internalToken = internalToken;
+        this.pool = new ThreadPoolExecutor(1, 2, 60L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(queueSize), r -> {
+            Thread t = new Thread(r, "comment-ai-analyze");
+            t.setDaemon(true);
+            return t;
+        }, new ThreadPoolExecutor.AbortPolicy());
+        if (baseUrl == null || baseUrl.isBlank()) {
+            this.restClient = null;
+            LOGGER.warn("未配 mall.ai.base-url ⇒ 评价分析功能未开（评价提交照常，六列保持 NULL）");
+        } else {
+            SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+            factory.setConnectTimeout(connectTimeoutMs);
+            factory.setReadTimeout(readTimeoutMs);
+            this.restClient = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
+            LOGGER.info("评价分析口就绪 base_url={} connect={}ms read={}ms queue={}",
+                    baseUrl, connectTimeoutMs, readTimeoutMs, queueSize);
+        }
+    }
+
+    /**
+     * 在**事务提交之后**把这条评价排进分析队列。调用方（评价提交）不等待分析结果。
+     * 没有事务上下文时（例如单测直调）立即排队 —— 与 ES 同步那条"尽力"口径一致。
+     */
+    public void analyzeAfterCommit(PmsComment comment) {
+        if (restClient == null || comment == null || comment.getId() == null) {
+            return;
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            final Long commentId = comment.getId();
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    submit(commentId);
+                }
+            });
+        } else {
+            submit(comment.getId());
+        }
+    }
+
+    private void submit(Long commentId) {
+        try {
+            submitted.incrementAndGet();
+            pool.execute(() -> analyzeOne(commentId));
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            // 有界队列满了：这条评价这次不分析（下次它被重新提交时还有机会；六列保持 NULL 是诚实的）
+            LOGGER.warn("评价分析队列已满，跳过 comment_id={}（已提交 {} 条）", commentId, submitted.get());
+        }
+    }
+
+    /** 取一条评价 → 调分析口 → 写回。任何失败都只落日志与 metric。 */
+    void analyzeOne(Long commentId) {
+        try {
+            PmsComment comment = commentAiDao.selectForAnalysis(commentId);
+            if (comment == null || comment.getContent() == null || comment.getContent().isBlank()) {
+                LOGGER.info("comment_id={} 取不到可分析的正文，跳过", commentId);
+                return;
+            }
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("commentId", commentId);
+            body.put("productId", comment.getProductId());
+            body.put("productName", comment.getProductName());
+            body.put("content", comment.getContent());
+            body.put("star", comment.getStar());
+
+            ResponseEntity<String> response = restClient.post()
+                    .uri("/analysis/comment")
+                    .header("X-Mall-Internal-Token", internalToken)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve()
+                    .toEntity(String.class);
+            JsonNode data = objectMapper.readTree(response.getBody() == null ? "{}" : response.getBody()).path("data");
+            if (!data.path("analyzed").asBoolean(false)) {
+                // 🔴 判据③：没分析成**不写**（六列保持 NULL），只留一行可对账的日志
+                LOGGER.warn("comment_id={} 未分析成（reason={}）⇒ 不写回", commentId, data.path("reason").asText("?"));
+                return;
+            }
+            int rows = commentAiDao.updateCommentAi(commentId,
+                    data.path("sentiment").asText(""),
+                    toAspectsJson(data.path("aspects")),
+                    joinKeywords(data.path("keywords")),
+                    data.path("quality").isInt() ? data.path("quality").asInt() : null,
+                    data.path("model").asText(""));
+            written.incrementAndGet();
+            LOGGER.info("comment_id={} 分析已回写（rows={} sentiment={} aspects={} keywords={}）",
+                    commentId, rows, data.path("sentiment").asText(""), data.path("aspects").size(),
+                    data.path("keywords").size());
+            if (comment.getProductId() != null) {
+                recomputeAspects(comment.getProductId());
+            }
+        } catch (RestClientResponseException e) {
+            LOGGER.warn("comment_id={} 分析口回 HTTP {} ⇒ 不写回", commentId, e.getStatusCode().value());
+        } catch (Exception e) {  // noqa: 连不上/超时/形状不对都不许回到业务线程
+            // 🔴 2026-09-29 现证：原来只记最外层类名（`MyBatisSystemException`）⇒ 一线分不出是 SQL 语法、
+            //    JSON 列、还是 MyBatis 的空参数（JdbcType OTHER）问题 —— 与 AiSearchService 那处同一教训。
+            Throwable root = e;
+            while (root.getCause() != null && root.getCause() != root) {
+                root = root.getCause();
+            }
+            LOGGER.warn("comment_id={} 分析失败（{}/{}: {}）⇒ 不写回", commentId,
+                    e.getClass().getSimpleName(), root.getClass().getSimpleName(), truncate(root.getMessage()));
+        }
+    }
+
+    /**
+     * 商品维度的 pros/cons 聚合：**按商品重算**（判据⑤）。
+     *
+     * <p>重算而不是累加的理由：同一条评价可以被重复分析（改正文后重跑），累加会把同一票算两遍；
+     * 重算的输入永远是"该商品当前全部已分析行"，天然幂等。
+     * ⚠️ 已知边界：两个线程同时分析**同一商品**的两条评价时，可能出现"各自按部分状态重算、后者胜"⇒
+     * 期间读到的计数可能偏小；下一次任意一条该商品评价被分析时会自动纠正。要彻底消掉得按 product_id 串行化。
+     */
+    void recomputeAspects(Long productId) {
+        List<Map<String, Object>> rows = commentAiDao.selectAnalyzedAspectsByProduct(productId);
+        Map<String, int[]> counts = new HashMap<>();   // aspect -> [positive, negative, sample]
+        for (Map<String, Object> row : rows) {
+            Object raw = row.get("aspectsJson");
+            if (raw == null) {
+                continue;
+            }
+            JsonNode aspects;
+            try {
+                aspects = objectMapper.readTree(String.valueOf(raw));
+            } catch (Exception e) {
+                LOGGER.warn("product_id={} 的 ai_aspects 不是合法 JSON ⇒ 该行不计入聚合", productId);
+                continue;
+            }
+            for (JsonNode item : aspects) {
+                String aspect = item.path("aspect").asText("");
+                String polarity = item.path("polarity").asText("");
+                if (aspect.isEmpty()) {
+                    continue;
+                }
+                int[] cell = counts.computeIfAbsent(aspect, k -> new int[3]);
+                if ("positive".equals(polarity)) {
+                    cell[0]++;
+                } else if ("negative".equals(polarity)) {
+                    cell[1]++;
+                }
+                cell[2]++;
+            }
+        }
+        for (Map.Entry<String, int[]> e : counts.entrySet()) {
+            commentAiDao.upsertAspectCount(productId, e.getKey(), e.getValue()[0], e.getValue()[1], e.getValue()[2]);
+        }
+        commentAiDao.deleteAspectsNotIn(productId, new ArrayList<>(counts.keySet()));
+        LOGGER.info("product_id={} 聚合已重算：aspects={} 源行={}", productId, counts.size(), rows.size());
+    }
+
+    private String truncate(String text) {
+        if (text == null) {
+            return "null";
+        }
+        return text.length() > 300 ? text.substring(0, 300) : text;
+    }
+
+    private String toAspectsJson(JsonNode aspects) {
+        return aspects == null || !aspects.isArray() ? "[]" : aspects.toString();
+    }
+
+    private String joinKeywords(JsonNode keywords) {
+        if (keywords == null || !keywords.isArray()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (JsonNode k : keywords) {
+            if (sb.length() > 0) {
+                sb.append(',');
+            }
+            sb.append(k.asText(""));
+        }
+        String joined = sb.toString();
+        return joined.length() > KEYWORDS_MAX_CHARS ? joined.substring(0, KEYWORDS_MAX_CHARS) : joined;
+    }
+
+    /** 只用于判据：提交过几条、真正回写过几条。 */
+    public long submittedCount() {
+        return submitted.get();
+    }
+
+    public long writtenCount() {
+        return written.get();
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        pool.shutdown();
+        try {
+            if (!pool.awaitTermination(5, TimeUnit.SECONDS)) {
+                pool.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            pool.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+    }
+}
