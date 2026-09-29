@@ -19,6 +19,8 @@ MAPPING = {
             'name': {'type': 'text', 'analyzer': 'ik_max_word', 'search_analyzer': 'ik_smart'},
             'sub_title': {'type': 'text', 'analyzer': 'ik_max_word', 'search_analyzer': 'ik_smart'},
             'keywords': {'type': 'text', 'analyzer': 'ik_max_word', 'search_analyzer': 'ik_smart'},
+            # 源字段指纹：`jobs/embedding_job.py` 靠它判断「这条要不要重 embed」（🔴 只 embed 变化集）
+            'src_hash': {'type': 'keyword'},
             'category_name': {'type': 'keyword'},
             'price': {'type': 'scaled_float', 'scaling_factor': 100},
             'publish_status': {'type': 'integer'},
