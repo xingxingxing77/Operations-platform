@@ -199,8 +199,12 @@ async def test_compound_word_is_split_and_category_goes_back_into_bm25_query():
     out = await svc.search('500 以内的蓝牙耳机', 'product')
     bm25_body = [b for p_, b in rec.requests if p_.endswith('/_search') and 'knn' not in b][0]
     matcher = bm25_body['query']['bool']['should'][0]['multi_match']
+    # 缓存键里是规范类目，检索式里是**字面词**（两件事分开；把规范词塞进检索式会把字面召回打掉）
     assert matcher['query'] == '蓝牙 耳机', matcher['query']
     assert out['normalized'] == '蓝牙|耳机||500.0'
+    import hashlib
+    # 键 = 归一后的 sha1（🔴 不是字面词、也不是整个原始串）；格式 corpus|sha1hex
+    assert out['cacheKey'] == f'product|{hashlib.sha1(out["normalized"].encode()).hexdigest()}'
 
 
 async def test_no_category_vocab_degrades_to_raw_query_not_crash():
@@ -231,6 +235,8 @@ async def test_category_with_latin_letters_still_splits_after_case_folding():
     svc = HybridSearch(client, 'http://es.test', 'http://ollama.test',
                        categories=['T恤', '男鞋'], top_k=5)
     out = await svc.search('短袖T恤男', 'product')
-    assert 'T恤' in out['normalized'], out['normalized']          # 类目被认出来了
+    assert 'T恤' in out['normalized'], out['normalized']          # 规范类目进缓存键
     bm25_body = [b for p_, b in rec.requests if p_.endswith('/_search') and 'knn' not in b][0]
-    assert 'T恤' in bm25_body['query']['bool']['should'][0]['multi_match']['query']
+    # 检索式拿的是**折叠后的字面词** `t恤`（ES 里存的就是这个词面），不是规范名
+    assert 't恤' in bm25_body['query']['bool']['should'][0]['multi_match']['query'], \
+        bm25_body['query']['bool']['should'][0]['multi_match']['query']

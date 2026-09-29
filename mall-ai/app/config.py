@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 import yaml
@@ -46,6 +46,7 @@ OPTIONAL_KEYS = (
     "mall.ai.es.ollama-base-url",
     "mall.ai.retrieval.rrf-k",
     "mall.ai.retrieval.top-k",
+    "mall.ai.retrieval.lexicon",
 )
 
 
@@ -69,6 +70,9 @@ class Settings:
     # 判据⑤-2 要的是「RRF 常数 k 从配置读并打日志」⇒ 这两个数不许写死在代码里
     rrf_k: int = 60
     recall_top_k: int = 5
+    # 别名表 alias→canonical。🔴 两条硬规矩：canonical 必须是真类目名（不发明类目），
+    # alias 词面必须是真实中文写法（本轮取自真商品名里出现过的词）；表的**内容**是代定待业务复核。
+    retrieval_lexicon: dict[str, str] = field(default_factory=dict)
 
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
@@ -81,6 +85,7 @@ class Settings:
             "ollamaBaseHost": _host(self.ollama_base_url) if self.ollama_base_url else "unset",
             "rrfK": str(self.rrf_k),
             "recallTopK": str(self.recall_top_k),
+            "lexiconSize": str(len(self.retrieval_lexicon)),
             "apiKeyLength": str(len(self.llm_api_key)),
             "internalTokenLength": str(len(self.internal_token)),
             "ticketSecretSet": "Y" if self.ticket_secret else "N",
@@ -146,6 +151,7 @@ def parse_config(text: str) -> Settings:
         es_base_url=_optional(tree, "mall.ai.es.base-url"),
         ollama_base_url=_optional(tree, "mall.ai.es.ollama-base-url"),
         rrf_k=_int_or(tree, "mall.ai.retrieval.rrf-k", 60),
+        retrieval_lexicon=_lexicon_or(tree, "mall.ai.retrieval.lexicon"),
         recall_top_k=_int_or(tree, "mall.ai.retrieval.top-k", 5),
         ticket_secret=_optional(tree, "mall.ai.ticket.secret"),
     )
@@ -161,6 +167,26 @@ def _int_or(tree: object, dotted: str, default: int) -> int:
         return int(raw)
     except ValueError:
         raise ConfigError(f'{dotted} 不是整数：{raw!r}') from None
+
+
+def _lexicon_or(tree: object, dotted: str) -> dict[str, str]:
+    """别名表：缺省 = 空表（能力降级）；有值则必须是 str→str 映射，形状不对当场报错。
+
+    🔴 键值是**语言词面**不是凭据 ⇒ 可以进 Nacos、长度可以进日志；⛔ 但不许在代码里硬编码一张表。
+    """
+    node = _dig(tree, dotted)
+    if node is None:
+        return {}
+    if not isinstance(node, dict):
+        raise ConfigError(f'{dotted} 必须是 alias: canonical 的映射，实际是 {type(node).__name__}')
+    out: dict[str, str] = {}
+    for alias, canonical in node.items():
+        if not isinstance(alias, str) or not isinstance(canonical, str):
+            raise ConfigError(f'{dotted} 里有非字符串项：{alias!r}')
+        if not alias.strip() or not canonical.strip():
+            raise ConfigError(f'{dotted} 里有空键或空值：{alias!r}')
+        out[alias.strip()] = canonical.strip()
+    return out
 
 
 def load_settings() -> Settings:

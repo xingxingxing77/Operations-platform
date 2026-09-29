@@ -84,6 +84,9 @@ class NormalizedQuery:
     price_min: float | None = None
     price_max: float | None = None
     categories: tuple[str, ...] = ()
+    # 🔴 被别名/类目表抽走的**字面词**（折叠后的原词面）。它们参与 BM25 检索式，但⛔ 不参与 cache key ——
+    #    参与键的是 `categories`（规范词），否则「智能手机」与「移动电话」又会因词面不同而打不中同一项。
+    recalled: tuple[str, ...] = ()
     raw: str = ''                  # 只带出去做日志，不参与 cache key
 
     def canonical(self) -> str:
@@ -140,12 +143,15 @@ def normalize_query(raw: str, lexicon: dict[str, str] | None = None,
     for term in set(lexicon or ()) | set(categories or ()):
         if term:
             folded.setdefault(_width_fold(term), (lexicon or {}).get(term, term))
+    surface: list[str] = []
     for f in sorted(folded, key=len, reverse=True):
         if f in text:
             text = text.replace(f, ' ')
             canonical = folded[f]
             if canonical not in found:
                 found.append(canonical)
+            if f not in surface:
+                surface.append(f)        # 字面词进 BM25，规范词进缓存键：两件事分开
     categories = found
 
     for phrase in STOP_PHRASES:
@@ -163,4 +169,5 @@ def normalize_query(raw: str, lexicon: dict[str, str] | None = None,
 
     return NormalizedQuery(text=' '.join(sorted(blocks)),
                            price_min=price_min, price_max=price_max,
-                           categories=tuple(sorted(categories)), raw=raw)
+                           categories=tuple(sorted(categories)),
+                           recalled=tuple(sorted(surface)), raw=raw)

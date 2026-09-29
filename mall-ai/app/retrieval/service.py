@@ -71,9 +71,10 @@ class HybridSearch:
         face = self.face(corpus)                       # ValueError ⇒ 调用方翻 400，这是用法错不是故障
         k = top_k or self.top_k
         normalized = normalize_query(raw_query, self._lexicon, self._categories)
-        # 🔴 BM25 的检索式 = 残余词 + 类目规范词（只拿残余词的话，「蓝牙耳机」拆完只剩「蓝牙」，
-        #    类目那一路的信息就丢了）；全空才回原始串
-        search_text = ' '.join(x for x in [normalized.text, *normalized.categories] if x) or raw_query
+        # 🔴 BM25 的检索式 = 残余词 + **被抽走的字面词**，⛔ 不放规范类目名。
+        #    两条各管一件事：缓存键按规范词（`categories`）归并同义，检索式按字面词保住 ES 的字面召回。
+        #    反例（我上一版的写法）：把 `T恤` 换成类目 `服装` 去搜，字面上那件衣服就再也搜不到。
+        search_text = ' '.join(x for x in [normalized.text, *normalized.recalled] if x) or raw_query
         key = f'{corpus}|{normalized.cache_key()}'
 
         async def fill() -> dict:

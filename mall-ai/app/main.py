@@ -118,9 +118,10 @@ async def lifespan(app: FastAPI):
         categories = await _load_categories(app.state.java)
         app.state.search = HybridSearch(app.state.http, settings.es_base_url, settings.ollama_base_url,
                                         rrf_k=settings.rrf_k, top_k=settings.recall_top_k,
-                                        categories=categories)
-        LOGGER.info('检索层已装配：es=%s rrf_k=%d top_k=%d 类目词表=%d 条',
-                    settings.es_base_url, settings.rrf_k, settings.recall_top_k, len(categories))
+                                        categories=categories, lexicon=settings.retrieval_lexicon)
+        LOGGER.info('检索层已装配：es=%s rrf_k=%d top_k=%d 类目词表=%d 条 别名表=%d 条',
+                    settings.es_base_url, settings.rrf_k, settings.recall_top_k, len(categories),
+                    len(settings.retrieval_lexicon))
     else:
         LOGGER.warning('未配 mall.ai.es.base-url ⇒ /retrieval/search 走降级（服务照常起）')
     LOGGER.info("mall-ai 就绪 %s", settings.fingerprint())

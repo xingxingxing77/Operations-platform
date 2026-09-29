@@ -54,3 +54,49 @@ def test_non_yaml_fails_loud_without_leaking_content():
         parse_config("mall: [ai\n  broken")
     assert "YAML" in str(e.value)
     assert "broken" not in str(e.value) or "mall" not in str(e.value).split("YAML")[0]
+
+
+# ---------- 别名表（`mall.ai.retrieval.lexicon`）的形状守卫 ----------
+
+_LEX_BASE = """
+mall:
+  ai:
+    llm:
+      base-url: https://api.stepfun.com/v1
+      model: step-3.5-flash
+      api-key: k
+    internal:
+      token: t
+    portal:
+      base-url: http://127.0.0.1:8085
+"""
+
+
+def test_lexicon_absent_means_empty_dict_not_crash():
+    s = parse_config(_LEX_BASE)
+    assert s.retrieval_lexicon == {}
+    assert s.fingerprint()['lexiconSize'] == '0'
+
+
+def test_lexicon_parsed_as_str_to_str():
+    s = parse_config(_LEX_BASE + """    retrieval:
+      lexicon:
+        智能手机: 手机通讯
+        短袖: T恤
+""")
+    assert s.retrieval_lexicon == {'智能手机': '手机通讯', '短袖': 'T恤'}
+    assert s.fingerprint()['lexiconSize'] == '2'
+
+
+def test_lexicon_wrong_shape_is_config_error():
+    """形状不对要 fail-loud：写成列表/带空值都不能悄悄当成"没有别名表"。"""
+    with pytest.raises(ConfigError):
+        parse_config(_LEX_BASE + """    retrieval:
+      lexicon:
+        - 智能手机
+""")
+    with pytest.raises(ConfigError):
+        parse_config(_LEX_BASE + """    retrieval:
+      lexicon:
+        智能手机: "   "
+""")
