@@ -59,6 +59,12 @@ GET /mall-search/esProduct/search?keyword=小米旗舰&pageSize=3
 - **`search_analyzer` 只在重建索引时才落地**：mapping 属性不会因改注解而更新到已存在的索引上，必须先 `DELETE /pms` 再 `POST :8081/internal/esProduct/importAll`（2026-09-22 第②步起写端点带 `/internal/` 前缀且要内部凭据）（代价与判据见 `docs/decisions.md` **D26**）。
 - 索引数据口径：`importAll` 走 `EsProductDao.xml:41` 的 `where delete_status = 0 and publish_status = 1` → MySQL 实测 `total=38 / published=20` → 索引里是 **20 个商品**（`GET /pms/_count` 与 `match_all` 都得 20）。⚠️ 别看 `GET /_cat/indices` 的 `docs.count=110` 就以为有 110 个商品 —— 那是 **Lucene 文档数**，`attrValueList` 是 `nested`，实测 = 20 父 + **90 个 nested 子文档**（nested 聚合 `value_count` = 90）。重导前后 `docs.count` 与 `store.size` 完全一致 → 索引内容未变（细节见 `docs/decisions.md` **D26**）。
 
+- 🔴 **批71 探针⑤ 实测（2026-09-29 17:1x，ES 8.12.0 服务端 = 云机那枚，一手读数在 `logs/2026-09-29-批71-第一段-分工翻面落档与探针⑤结案.md` §4）**：
+  - `dense_vector` 的 **`index_options.type=int8_hnsw` 可用**：`dims=1024` + `similarity=cosine` 建索引 `http=200`，`GET /<idx>/_mapping` 回读到的就是 `int8_hnsw`（服务端没静默降级成 `hnsw`），在该索引上跑 kNN `http=200` 正常出命中 ⇒ A2.1 的向量索引 mapping 照 `int8_hnsw` 写。
+  - **`num_candidates=500` 接受**（`http=200`）。⚠️ 这条只证明参数上界，**不证明召回单调性** —— 探针语料只有 5 条，⑦-① 那条要在真商品索引上测。
+  - **服务端没有 RRF retriever，而且缺的比 `rrf` 更大**：顶层 `retriever` 键本身不被解析（`parsing_exception: Unknown key for a START_OBJECT in [retriever]`），`retriever.rrf` 与只含 `standard` 的 `retriever` **同一条错、同一列**；同索引同字段的普通 `query` 请求 `http=200` 作阳性对照。⇒ 不是许可或特性开关挡路（`_license` = `basic`，而 `telemetry.feature.technical_preview.enabled` 这个设置在这枚 build 上 `not recognized`）。
+  - **设计后果**：A2.1 的 BM25 + kNN 融合**必须落在客户端**（两次独立请求 + 应用内 RRF）。`plan/04` §6.5 那张表原本写的也是「客户端 RRF」，但当时的理由是猜测，现在换成了实测的唯一路线。
+
 ## 4. 高亮实现约束（非显而易见）
 
 主查询是 `function_score` 且只有 `functions[].filter`、**顶层没有 query** → ES 高亮器拿不到检索词，整块 `highlight` 会**静默丢失**（不报错、命中数正常、就是没有片段）。修法：给字段单独指定 `highlight_query`。Java 侧落点是 `EsProductServiceImpl.search(...)` 里的 `HighlightFieldParameters.builder().withHighlightQuery(new NativeQuery(QueryBuilders.multiMatch(...)))`。取舍与被否方案见 `docs/decisions.md` **D25**。
