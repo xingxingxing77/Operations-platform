@@ -101,9 +101,15 @@ def build_app(monkeypatch):
 
 
 async def open_stream(app: object, *, ticket: str | None = GOOD_TICKET,
-                      content: str = "推荐一副 500 元以内的耳机",
+                      content: str = "你好呀",
                       session_id: str | None = SESSION_ID) -> tuple[int, dict, str]:
-    """真走 ASGI 一次，返回 (status, headers, 全文)。全文是原始 SSE 文本，不做任何预处理。"""
+    """真走 ASGI 一次，返回 (status, headers, 全文)。全文是原始 SSE 文本，不做任何预处理。
+
+    🔴 默认话术从「推荐一副 500 元以内的耳机」改成**中性一句**（批74）：那句现在会被对话图
+    正确路由到 A4 的导购分支（抽槽位 → 追问 / 出卡片），于是不再走"纯 LLM 流"——
+    那正是新行为，不是回归。本文件的判据是**SSE 帧形状**（delta×N + done、降级位、threadId），
+    要它保持可断言，夹具就用一句不触发任何子节点的闲聊；A4 导购另在 `tests/test_cs_graph.py` 判。
+    """
     headers = {"content-type": "application/json"}
     if ticket:
         headers["X-AI-Ticket"] = ticket

@@ -82,19 +82,30 @@ class HybridSearch:
             raise ValueError(f'未知语料面 {corpus!r}，可选 {sorted(FACES)}')
         return face
 
-    async def search_texts(self, raw_query: str, corpus: str = 'faq', *, top_k: int | None = None) -> list[dict]:
+    async def search_texts(self, raw_query: str, corpus: str = 'faq', *, top_k: int | None = None,
+                           meta_fields: list[str] | None = None) -> list[dict]:
         """检索并**把命中的原文一起带回来**（A3 客服要拿 `cms_help` 那行原文答政策问题）。
 
         为什么不让调用方自己再取一次：调用方拿不到"哪个字段是正文"（`Face.rerank_fields`）这个内部约定，
         复刻一遍就会长出第二份知识 —— 与 `FACES` 单一来源那条同因。
+
+        `meta_fields` 是要**另外带出的元数据**（如商品面的 `price`）：它们**不并进** `text`
+        （并进去会污染精排与原文），而是放在 `hit['meta']` 里 —— A4 的卡片靠它筛预算。
         """
         face = self.face(corpus)
         out = await self.search(raw_query, corpus, top_k=top_k)
         ids = [h['id'] for h in out['hits']]
         if not ids:
             return []
-        texts = await self._es[face.key].fetch_texts(ids, face.rerank_fields)
-        return [{**hit, 'text': texts.get(hit['id'], '')} for hit in out['hits']]
+        extra = list(meta_fields or [])
+        raw = await self._es[face.key].fetch_fields(ids, [*face.rerank_fields, *extra])
+        hits = []
+        for hit in out['hits']:
+            fields = raw.get(hit['id'], {})
+            hits.append({**hit,
+                         'text': ' '.join(str(fields.get(f) or '') for f in face.rerank_fields).strip(),
+                         'meta': {f: fields.get(f) for f in extra}})
+        return hits
 
     async def search(self, raw_query: str, corpus: str = 'product', *, top_k: int | None = None) -> dict:
         face = self.face(corpus)                       # ValueError ⇒ 调用方翻 400，这是用法错不是故障

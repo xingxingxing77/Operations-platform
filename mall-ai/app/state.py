@@ -38,8 +38,13 @@ class MallState(TypedDict, total=False):
     grounding: dict                # 交给最终渲染的**依据**：{source, text, hit, orderSn?}
     last_order_sn: str             # 上一轮真查到过的单号（判据②：靠 thread_id 恢复并关联）
     user_text: str                 # 这一轮用户说的话（⛔ 不读 messages 历史：那会引入"哪句算这一轮"的歧义）
-    replies: list                  # 回复**计划**：[["verbatim"|"fixed"|"llm", 文本]]，真正吐字的是 SSE 流
+    replies: list                  # 回复**计划**：[["verbatim"|"fixed"|"llm"|"ask"|"card"|"sink", 载荷]]，真正吐字的是 SSE 流
     finish_reason: str             # 与 `done.finishReason` 对齐的收尾原因
+    # —— A4 购物助手（批74）——
+    # 🔴 这三个都**不是**画像：追问次数、上一轮候选价、降级位。画像值走运行期 sink，⛔ 不进这里（判据⑦）。
+    ask_retry: int                 # 已经追问过几次（上限 5）
+    last_prices: list              # 上一轮推荐的候选价（「太贵了」靠它算新上限）
+    degraded: bool                 # 这一轮有没有降级（如画像读超时）⇒ 对外要带 X-AI-Fallback
 
 
 def new_state(*, thread_id: str, member_id: int, session_id: str,

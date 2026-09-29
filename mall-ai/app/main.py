@@ -33,6 +33,7 @@ from app.retrieval.service import HybridSearch, SearchUnavailable
 from app.retrieval.rerank import CrossEncoderReranker
 from app.agents.cs import build_graph
 from app.checkpoint import open_checkpoint
+from app.memory.preference import PreferenceStore
 from app.security.auth import SCOPE_CHAT, SCOPE_SEARCH, Auditor, ScopeDenied, require_scope
 from app.security.prompt_boundary import wrap_user_data
 from app.ticket import Grant, PortalUnreachable, TicketRejected, resolve_ticket
@@ -164,7 +165,10 @@ async def lifespan(app: FastAPI):
     # 批73 A3：客服图。🔴 checkpointer 用 SQLite（⛔ 不用 Redis：那上面是 Sa-Token 的会话态，
     # 一次误 FLUSHDB 会把登录态与对话态一起杀掉，见 app/checkpoint.py）。判据② 靠它按 thread_id 恢复。
     app.state.checkpoint_cm = open_checkpoint()
-    app.state.cs_graph = build_graph(app.state.java, app.state.search,
+    # A4/§3.4：记忆接缝（读/写会员 AI 跨会话偏好，走 portal 的内部口）。
+    # 🔴 表是真相；读超时/通道断 ⇒ 这一轮回"无画像"并标降级，⛔ 不翻 500。
+    app.state.memory = PreferenceStore(app.state.java)
+    app.state.cs_graph = build_graph(app.state.java, app.state.search, app.state.memory,
                                      checkpointer=await app.state.checkpoint_cm.__aenter__())
     LOGGER.info("mall-ai 就绪 %s", settings.fingerprint())
     try:
@@ -458,31 +462,56 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
     LOGGER.info("trace_id=%s request_id=%s thread=%s scope=%s ticket_via=%s resume=%s content=%r 开始流式",
                 trace_id, request_id, thread_id, grant.scope, ticket_via, "Y" if body.resume else "N", body.content)
 
-    # —— A3（批73）：先跑客服图拿**路由 + 依据**，再决定这一轮怎么渲染 ——
+    # —— A3/A4：先跑对话图拿**路由 + 依据 + 帧**，再决定这一轮怎么渲染 ——
     # 🔴 member_id 只从票来（`grant.member_id`）；⛔ 绝不从 body 里取（那是越权的入口）。
+    # 🔴 `sink` 走**运行期 configurable** 而不是 state：A4 的 ask/card 载荷含用户偏好值，
+    #    而 state 会被 SQLite 落盘 —— §3.4 红线要求画像不进快照（判据⑦ 用哨兵串在库里查 0 命中）。
+    sink: dict = {}
     cs = await state.cs_graph.ainvoke(
         {"user_text": body.content, "thread_id": thread_id, "member_id": grant.member_id,
          "session_id": grant.session_id, "scope": tuple(grant.scope)},
-        config={"configurable": {"thread_id": thread_id}})
-    plan = (cs.get("replies") or [["llm", ""]])[0]
-    plan_kind, plan_text = (plan[0], plan[1] if len(plan) > 1 else "")
+        config={"configurable": {"thread_id": thread_id, "sink": sink}})
+    plan = cs.get("replies") or [["llm", {"text": ""}]]
     grounding = cs.get("grounding") or {}
-    # 判据⑦：意图分类的读数就落这一行（intent + 命中的规则名 + 依据来源 + 有没有据）
-    LOGGER.info("trace_id=%s intent=%s rule=%s source=%s hit=%s plan=%s finish=%s path=%s", trace_id,
-                cs.get("intent"), cs.get("intent_rule"), grounding.get("source"), grounding.get("hit"),
-                plan_kind, cs.get("finish_reason"), ">".join(cs.get("agent_path") or []))
+    pre_frames, llm_grounding, wants_llm = [], "", False
+    for kind, payload in plan:
+        payload = payload or {}
+        if kind == "llm":
+            wants_llm, llm_grounding = True, payload.get("text", "")
+        elif kind in ("verbatim", "fixed"):
+            pre_frames.append(delta(payload.get("text", "")))
+        elif kind == "sink":
+            for item in sink.get("frames") or []:
+                which = item.get("frame")
+                if which == "ask":
+                    pre_frames.append(ask(item.get("question", ""), item.get("collected"),
+                                          item.get("options"), item.get("retryCount")))
+                elif which == "card":
+                    pre_frames.append(card(item.get("kind", "product"), item.get("items") or [],
+                                           item.get("note"), item.get("preferenceHint")))
+                elif which == "llm":
+                    wants_llm, llm_grounding = True, item.get("text", "")
+        else:
+            LOGGER.warning("trace_id=%s 未知的回复计划类型 %r（忽略）", trace_id, kind)
+    degraded = bool(cs.get("degraded")) or bool(sink.get("degraded"))
+    finish_reason = cs.get("finish_reason") or "stop"
+    # 判据⑦：意图分类的读数就落这一行（intent + 命中的规则名 + 依据来源 + 有没有据 + 追问次数 + 降级位）
+    LOGGER.info("trace_id=%s intent=%s rule=%s source=%s hit=%s plan=%s finish=%s retry=%s degraded=%s path=%s",
+                trace_id, cs.get("intent"), cs.get("intent_rule"), grounding.get("source"), grounding.get("hit"),
+                "+".join(kind for kind, _ in plan), finish_reason, cs.get("ask_retry"), degraded,
+                ">".join(cs.get("agent_path") or []))
 
-    if plan_kind in ("fixed", "verbatim"):
-        # 零生成两档：政策命中 ⇒ 回**库里那行原文**；政策零命中 ⇒ 固定话术。
-        # ⛔ 这一档完全不碰 LLM —— 判据⑤ 的阴性对照（"编一条库里没有的政策"）就断在这里。
+    if not wants_llm:
+        # 全是现成帧（政策原文 / 固定话术 / 追问 / 卡片）⇒ **零生成**，直接发完收尾。
         async def plain_stream():
-            yield delta(plan_text)
-            yield done(cs.get("finish_reason") or "stop", False, trace_id)
+            for frame in pre_frames:
+                yield frame
+            yield done(finish_reason, degraded, trace_id)
         return StreamingResponse(plain_stream(), media_type="text/event-stream",
-                                 headers=_stream_headers(request_id, trace_id, fallback=False))
+                                 headers=_stream_headers(request_id, trace_id, fallback=degraded))
 
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT + _grounding_block(grounding)},
+        {"role": "system", "content": SYSTEM_PROMPT + _grounding_block({"text": llm_grounding})},
         # 批70-1 判据④：不可信输入包进 <user_data>（尖括号已转义，用户塞 </user_data> 也出不去边界）
         {"role": "user", "content": wrap_user_data(body.content)},
     ]
@@ -500,7 +529,7 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
         preflight_error = e
     first_token_ms = int((time.monotonic() - started) * 1000)
 
-    fallback_at_headers = preflight_error is not None
+    fallback_at_headers = preflight_error is not None or degraded
     if preflight_error is not None:
         LOGGER.warning("trace_id=%s 首 token 失败 ⇒ 降级：%s: %s", trace_id,
                        type(preflight_error).__name__, preflight_error)
@@ -510,6 +539,11 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
         ai_fallback = fallback_at_headers
         disconnected = False
         try:
+            # A4：先把图算出来的现成帧发出去（追问条 / 商品卡）。放在最前面是因为
+            # 它们**不依赖模型** —— 模型挂了也不该把已算好的候选藏起来。
+            for frame in pre_frames:
+                frames += 1
+                yield frame
             if preflight_error is not None:
                 # 首 token 就失败：头里的 X-AI-Fallback 已经是 true，这里只补帧（B-F6 两边同义）
                 yield delta(FALLBACK_TEXT)

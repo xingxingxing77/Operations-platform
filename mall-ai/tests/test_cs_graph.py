@@ -124,7 +124,7 @@ async def test_policy_miss_plans_fixed_phrase_and_never_calls_llm():
     """判据⑤ 的阴性对照（**第二道**，也是端到端那一层）：库里没有 ⇒ 固定话术、零生成。"""
     graph = build_graph(StubJava(), StubSearch([{"id": 9, "score": 0.01, "text": "优惠券怎么用。"}]))
     out = await graph.ainvoke({"user_text": "你们有以旧换新的政策吗", "member_id": 12, "agent_path": []})
-    assert out["replies"] == [["fixed", NOT_FOUND_PHRASE]]
+    assert out["replies"] == [["fixed", {"text": NOT_FOUND_PHRASE}]]
     assert out["finish_reason"] == "policy-not-found"
     assert out["agent_path"] == ["classify", "policy", "reply"]
 

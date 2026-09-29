@@ -117,6 +117,20 @@ class JavaClient:
                                {"memberId": int(member_id), "status": status,
                                 "pageNum": page_num, "pageSize": page_size}, internal=True)
 
+    async def member_ai_preference(self, member_id: int) -> ReadResult:
+        """读会员的 AI 跨会话偏好（§3.4）。🔴 `member_id` 只能来自票（`grant.member_id`）。
+
+        没有偏好 / 会员已自助清除 ⇒ **成功且 data 为空对象**（Java 侧把两种"没有"都收成空 Map）——
+        与"读不到"（`ok=False`）必须分得开：前者是正常状态，后者才要标降级。
+        """
+        return await self._get("member_ai_preference", self._portal, "/internal/ai/preference",
+                               {"memberId": int(member_id)}, internal=True)
+
+    async def member_ai_preference_write(self, member_id: int, preferences: Mapping[str, object]) -> ReadResult:
+        """写回偏好（白名单外的键由 Java 侧丢弃 —— 模型抽出来的东西不许原样落库）。"""
+        return await self._post("member_ai_preference_write", f"{self._portal}/internal/ai/preference",
+                                {"memberId": int(member_id), "preferences": dict(preferences)}, internal=True)
+
     async def _get(self, tool: str, base_url: str, path: str, params: Mapping[str, object] | None,
                    internal: bool = False) -> ReadResult:
         if not base_url:
@@ -145,3 +159,26 @@ class JavaClient:
             return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL,
                               detail=f"code={body.get('code') if isinstance(body, Mapping) else 'non-json'}")
         return ReadResult(tool, ok=True, data=body.get("data"), fallback=FallbackLevel.NONE)
+
+    async def _post(self, tool: str, url: str, body: Mapping[str, object], *,
+                    internal: bool = True) -> ReadResult:
+        """写口（目前只有偏好回写）。口径与 `_get` 一致：超时/重试/三档 fallback，⛔ 不抛给调用方。"""
+        if internal and not self._internal:
+            return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL, detail="internal-token-not-configured")
+        headers = {"X-Mall-Internal-Token": self._internal} if internal else {}
+        try:
+            async for attempt in AsyncRetrying(
+                    stop=stop_after_attempt(self._attempts),
+                    wait=wait_exponential_jitter(initial=0.05, max=0.5),
+                    retry=retry_if_exception_type(httpx.HTTPError),
+                    reraise=True):
+                with attempt:
+                    resp = await self._http.post(url, json=dict(body), timeout=READ_TIMEOUT, headers=headers)
+                    resp.raise_for_status()
+                    parsed = resp.json()
+        except httpx.HTTPError as e:
+            return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL, detail=f"{type(e).__name__}")
+        if not isinstance(parsed, Mapping) or parsed.get("code") != 200:
+            return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL,
+                              detail=f"code={parsed.get('code') if isinstance(parsed, Mapping) else 'non-json'}")
+        return ReadResult(tool, ok=True, data=parsed.get("data"), fallback=FallbackLevel.NONE)

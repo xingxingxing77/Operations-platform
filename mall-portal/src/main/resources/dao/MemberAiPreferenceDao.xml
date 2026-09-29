@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.portal.dao.MemberAiPreferenceDao">
+
+    <!-- 有效偏好只看 delete_status=0 那一侧；被清除过的行读出来是 null（= 当作"没有偏好"） -->
+    <select id="selectPreferences" resultType="java.lang.String">
+        SELECT preferences FROM ums_member_ai_preference
+        WHERE member_id = #{memberId} AND delete_status = 0
+    </select>
+
+    <!--
+      🔴 一人一行：撞 `uk_member_id` 就覆盖，并把 delete_status 复位成 0
+      （会员清除之后再产生新偏好应当重新有效）。`preferences` 是 json 列，这里收字符串，由服务层做白名单校验。
+    -->
+    <insert id="upsertPreferences">
+        INSERT INTO ums_member_ai_preference (member_id, preferences, update_time, delete_status)
+        VALUES (#{memberId}, #{preferences}, NOW(), 0)
+        ON DUPLICATE KEY UPDATE preferences = VALUES(preferences),
+                                update_time = NOW(),
+                                delete_status = 0
+    </insert>
+
+    <!-- 清除 = 置空 + 软删位（⛔ 不物理删：D43 要求"表是真相"，清除这件事本身也要留痕） -->
+    <update id="clearPreferences">
+        UPDATE ums_member_ai_preference
+        SET preferences = NULL, delete_status = 1, update_time = NOW()
+        WHERE member_id = #{memberId}
+    </update>
+</mapper>

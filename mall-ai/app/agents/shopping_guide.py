@@ -1,0 +1,167 @@
+"""A4 购物助手：抽偏好 → 判完备 → 追问 → 复用 A2 检索推荐。
+
+三条口径：
+  1. **槽位只有三件**（`budget` / `scene` / `category`），与 Java 侧白名单**逐字同一份**
+     —— 抽了别的也存不进去，所以这里就不抽别的（两处不一致会长出"抽了但存不下"的静默丢字段）。
+  2. **追问上限 5 次**（卡上原文 `retry_count<5`）：到顶就不再问，用手上的条件给结果 ——
+     ⛔ 不能让用户陷入"永远在追问"。
+  3. 「太贵了」**只动 budget**，且新上限**严格低于**上一轮推荐价的中位
+     —— 否则"重荐结果价格中位数下降"这句判据会退化成运气（同一条候选集原样返回也可能中位不变）。
+
+🔴 画像/偏好**不进 State**：本模块把抽到的槽位交给图节点当"这一轮的依据"，
+   checkpoint 里只有会话状态（追问次数这类），⛔ 没有那条哨兵值（判据⑦ 用 SQLite 查 0 命中）。
+"""
+
+from __future__ import annotations
+
+import re
+
+SLOTS = ("budget", "scene", "category")
+REQUIRED = ("budget", "scene")          # category 可选：从话里能推就推，推不出就用整句去搜
+MAX_ASK_RETRY = 5
+
+# 场景词表（与帮助中心/商品语料无关，是"用户想拿它干什么"的枚举）
+SCENE_WORDS = ("通勤", "运动", "跑步", "游戏", "办公", "学生", "旅行", "降噪", "听歌", "拍照", "轻度", "入门")
+# 品类词表（本仓商品语料里真出现过的写法）
+CATEGORY_WORDS = ("耳机", "手机", "笔记本", "平板", "电视", "鞋", "T恤", "短袖", "硬盘", "热水器", "相机")
+CHEAPER_WORDS = ("太贵", "贵了", "便宜点", "便宜一点", "超预算", "有点贵", "降点", "再低点")
+
+_BUDGET_RE = re.compile(r"(\d{2,6})\s*(?:元|块|以内|以下|左右|内)?")
+
+
+def extract(text: str, current: dict | None = None) -> dict:
+    """从这一轮话里抽槽位，**合并**到 `current` 上（不覆盖没提到的项）。"""
+    prefs = dict(current or {})
+    body = (text or "").strip()
+    money = _BUDGET_RE.search(body)
+    if money:
+        prefs["budget"] = int(money.group(1))
+    for word in SCENE_WORDS:
+        if word in body:
+            prefs["scene"] = word
+            break
+    for word in CATEGORY_WORDS:
+        if word in body:
+            prefs["category"] = word
+            break
+    return prefs
+
+
+def wants_cheaper(text: str) -> bool:
+    return any(word in (text or "") for word in CHEAPER_WORDS)
+
+
+def cheaper(prefs: dict, previous_prices: list[float]) -> dict:
+    """「太贵了」：只动 budget，且**严格低于**上一轮推荐价的中位（见模块注释口径③）。"""
+    out = dict(prefs or {})
+    base = 0.0
+    if previous_prices:
+        ordered = sorted(previous_prices)
+        base = ordered[len(ordered) // 2]
+    else:
+        base = float(out.get("budget") or 0)
+    lowered = int(base * 0.7)
+    if lowered < 1:
+        lowered = 1
+    out["budget"] = lowered
+    return out
+
+
+def missing(prefs: dict) -> list[str]:
+    """按 `REQUIRED` 的顺序回缺哪些槽位。"""
+    return [slot for slot in REQUIRED if not (prefs or {}).get(slot)]
+
+
+def question_for(slot: str) -> str:
+    return {"budget": "你的预算大概多少？", "scene": "主要用来做什么？", "category": "想买哪一类？"}.get(
+        slot, "还想确认一下：" + slot)
+
+
+def options_for(slot: str) -> list[str]:
+    return {
+        "budget": ["300 以内", "500 以内", "1000 以内"],
+        "scene": ["通勤", "运动", "游戏", "办公"],
+        "category": ["耳机", "手机", "笔记本"],
+    }.get(slot, [])
+
+
+def build_query(prefs: dict, fallback_text: str) -> str:
+    """拿槽位拼检索式；槽位一个都没有就用用户原话（⛔ 不编一个"最佳"品类出来）。"""
+    parts = [str((prefs or {}).get(slot) or "") for slot in ("scene", "category")]
+    query = " ".join(p for p in parts if p).strip()
+    return query or (fallback_text or "").strip()
+
+
+async def recommend(search, prefs: dict, *, top_k: int = 3, fallback_text: str = "") -> dict:
+    """复用 A2 的商品面检索 → 取候选（**这时还没法按预算筛**，见下）。
+
+    🔴 为什么预算筛选挪到 :func:`card_items`：向量索引 `ai_product_vector` 里**没有 `price`**
+    （本批现查：只有 name/sub_title/keywords/category_name/publish_status/delete_status/vec）——
+    在这一层"按预算筛"会拿不到价、等于没筛。所以这里只做召回，价与其余的渲染字段回源 portal。
+    """
+    if search is None:
+        return {"hit": False, "items": [], "reason": "no-search"}
+    query = build_query(prefs, fallback_text)
+    if not query:
+        return {"hit": False, "items": [], "reason": "empty-query"}
+    try:
+        hits = await search.search_texts(query, "product", top_k=max(top_k * 3, 6))
+    except Exception as e:  # noqa: BLE001 - 检索断了就回"没找到"，⛔ 不把对话打断
+        return {"hit": False, "items": [], "reason": f"search:{type(e).__name__}"}
+    return {"hit": bool(hits), "items": hits, "reason": "ok" if hits else "no-hit"}
+
+
+async def card_items(java, hits: list[dict], prefs: dict, *, limit: int = 3) -> list[dict]:
+    """把候选翻成**卡片载荷**并**在这里按预算筛**（前端要 `productId/标题/图/价/副标题` 自带，⛔ 不发二次请求）。
+
+    🔴 渲染字段不在向量索引里 ⇒ 回源 portal 的 `/product/detail/{id}`（那才是权威）。
+    取不到详情的那一条**照样出卡**（用索引里的名字、价留空）—— ⛔ 不因为一次取数失败就把候选藏起来。
+    """
+    budget = prefs.get("budget")
+    items: list[dict] = []
+    for hit in hits:
+        if len(items) >= limit:
+            break
+        detail = await _detail(java, hit["id"])
+        price = _as_price(detail.get("price"))
+        if budget is not None and price is not None and price > float(budget):
+            continue                                     # 预算真的起作用（这一句就是判据①/② 的承载体）
+        items.append({
+            "productId": hit["id"],
+            "name": detail.get("name") or hit.get("text", ""),
+            "subTitle": detail.get("subTitle") or "",
+            "price": price,
+            "pic": detail.get("pic") or "",
+            "grounded": bool(detail),
+        })
+    return items
+
+
+async def _detail(java, product_id: int) -> dict:
+    """取一件商品的渲染字段。
+
+    🔴 `/product/detail/{id}` 的载荷是 **`{"product": {...}}`**（商品字段嵌在 `product` 下，
+    不是摊在 `data` 上）。本批栽过一次：直接读 `data["price"]` 恒为 `None`，于是"按预算筛"那一段
+    **静默失效**（价格全空 ⇒ `price > budget` 永远不成立 ⇒ 什么都没筛掉），而卡片看着是好的。
+    """
+    if java is None:
+        return {}
+    try:
+        res = await java.product_detail(int(product_id))
+    except Exception:  # noqa: BLE001
+        return {}
+    if not res.ok or not isinstance(res.data, dict):
+        return {}
+    inner = res.data.get("product")
+    return inner if isinstance(inner, dict) else res.data
+
+
+def prices_of(items: list[dict]) -> list[float]:
+    return [float(it["price"]) for it in items if it.get("price") is not None]
+
+
+def _as_price(raw: object) -> float | None:
+    try:
+        return float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
