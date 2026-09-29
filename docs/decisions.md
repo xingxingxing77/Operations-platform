@@ -1141,3 +1141,22 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 **什么情况下推翻**：用户收回执行权（一句「DDL 还是只出包」）⇒ 恢复 §2 原文即可，已建的表要么留着（零代码依赖，删不删都无感）要么按包内 §4 `DROP TABLE` 回滚；两者都不需要改任何一行业务数据。
 
 **追加（同轮 17:4x~17:5x，用户令「继续」）**：四件「无可执行脚本」的改为**由开发方代定形态出包再执行** —— T-54 `pms_comment` 增六列、T-55 新表 `pms_comment_ai_aspect`、T-56 新表 `ums_risk_event`、T-57 视图 `v_ai_product_overview`/`v_ai_comment_aspect`（包在 `document/sql/upgrade-t54..t57.sql`，四段自包含）。至此 D71 那六件里 **五件已落地**，第六件（ES `ai_product_vector`）按原文「不算 DDL」仍归批71 本体。🔴 形态是**代定待认可**：A5/A6.1 立项后若判据要别的形状，按各包 §4 回滚再改（当前零代码依赖）。执行前第二次全库备份 `mall-postT53-preT54.sql.gz`（63,089 B / 解压 387,483 B / 80 条 CREATE）；净增 2 表 + 6 可空列 + 2 视图，**零行数据变更**（`pms_comment` 4 行 == 备份里 4 行，且新列被写值的行 = 0）。取证 `logs/2026-09-29-DDL执行轮第二波-T54到T57出包并落地与key仍401.md`。
+
+
+## D72(AI 帧契约两条：思考内容不外露、usage 进日志不进帧) 2026-09-29 19:1x 用户「按推荐的做」⇒ 两条我推荐的方案落地并钉成判据
+
+**背景**：模型通路轮（同日晚）现证 `step-3.5-flash` 是思考型模型 —— 同一条流里 `delta.reasoning_content` 232 字、`delta.content` 55 字，且 StepFun **末块默认带 `usage`**（不是靠 `stream_options` 要的）。当时摊了两条待拍，用户回「按推荐的做」。
+
+**选了什么**
+1. **`reasoning_content` 不外露**：`app/llm.py` 的 `stream_text` 只取 `delta.content`；`docs/api/ai.md` §2 写死这是契约不是遗漏。
+   - 为什么不选"透成单独一帧"：前端解析器（另一仓 `mall-app-web/src/utils/ai-sse.ts`）按 `EVENTS` 四类白名单分派，**四类之外的帧会被 `default` 分支静默丢掉** ⇒ 加帧是跨仓两端同批的改动，而本轮可用内存 1.43 GiB 起不动任何一端做端到端验证。
+   - 判据：`test_reasoning_content_is_never_yielded`（变异 MC「把 reasoning 也 yield」→ 红 1 条）。
+2. **`usage` 接住、进每请求一行的收尾日志、不进 SSE 帧**：`LlmStream.last_usage` + `main.py` 的 `finally` 那行并进去向 token 三数（缺值打 `-` 不打 0 冒充）。
+   - 这是 M7「按能力/按 Agent 成本分账」的**原料**（D48 之后分账从"否决"升为 M7 验收项）；聚合与告警不在这轮。
+   - 判据三条：接住 / **同实例不残留**（不残留会把上一发的花费记到这一发头上 = 分账虚增）/ 无 usage 时保持 `None`。变异 MA、MB 分别红 1、2 条。
+
+**连带的一条 operational 事实（写进契约文档）**：🔴 **`max_tokens` 对思考型模型设太小会静默回空 `content`**（推理吃满预算，HTTP 仍 200、无报错）—— 本轮 48 那一发就是空的。⇒ 装单发闸时"闸太小"和"模型没答"两种形状必须能区分，否则会把预算配置错记成后端故障。
+
+**没有推翻什么**：SSE 四类帧的白名单、`frames.py`、前端仓一行都没动；`stream_text` 签名未改（`conftest.py:69` 的 monkeypatch 面因此不受污染）。
+
+**什么情况下推翻**：产品要让后台或 A6.2 看推理文本 ⇒ 那是"**透给谁**"的新决定（不是把 C 端契约改回去），走内部接口或日志，别混进 C 端帧流；或 StepFun 哪天不再默认回 usage ⇒ 那时才需要 `stream_options.include_usage`，**并且要先实测再写码**（本轮刻意没塞这个没实测过的请求字段）。

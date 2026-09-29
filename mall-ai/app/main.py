@@ -238,8 +238,12 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                 yield done("error", True, trace_id)
         finally:
             await agen.aclose()
-            LOGGER.info("trace_id=%s frames=%d first_token_ms=%d total_ms=%d disconnect=%s",
-                        trace_id, frames, first_token_ms, int((time.monotonic() - started) * 1000), disconnected)
+            usage = state.llm.last_usage or {}
+            LOGGER.info("trace_id=%s frames=%d first_token_ms=%d total_ms=%d disconnect=%s "
+                        "prompt_tokens=%s completion_tokens=%s total_tokens=%s",
+                        trace_id, frames, first_token_ms, int((time.monotonic() - started) * 1000), disconnected,
+                        usage.get('prompt_tokens', '-'), usage.get('completion_tokens', '-'),
+                        usage.get('total_tokens', '-'))
 
     headers = _stream_headers(request_id, trace_id, fallback=fallback_at_headers)
     return StreamingResponse(event_stream(), media_type="text/event-stream", headers=headers)

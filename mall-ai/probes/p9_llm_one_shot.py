@@ -45,7 +45,7 @@ async def main() -> int:
           f'收到字符数={len(text)}')
     print(f'内容（截 60 字）={text[:60]!r}')
     print('超闸了吗 =', calls['chat'] > MAX_CALLS, '（超了本脚本会拒绝再发；这里只发一次）')
-    print('⚠️ usage 没拿到：`stream_text` 只 yield 文本、不把 usage 透出来 ⇒ 成本分账（M7 验收项）需要它，已登记为缺口')
+    print(f'生产路径接住的 usage = {llm.last_usage}（M7 分账的原料；None ⇒ 这发服务端没回或我方没接住）')
     return 0 if text else 1
 
 

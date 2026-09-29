@@ -31,6 +31,14 @@
 
 ⚠️ 批66 的骨架**只发 `delta`/`done`**：`card`/`ask` 属 A3/A4（批73/74）⇒ H5 的 chips 链（W2）在真服务上此阶段不可达（按设计，不是缺陷）。
 
+🔴 **思考内容不外露（2026-09-29 现证后定）**：`step-3.5-flash` 是思考型模型，流式响应里推理文本走 **`delta.reasoning_content`**、回答走 **`delta.content`** —— 同一条流实测 `reasoning 232 字 / content 55 字`（探针 `mall-ai/probes/p10_stream_shape.py`）。
+`app/llm.py` 的 `stream_text` **只取 `content`**，所以 `delta` 帧里永远不会出现推理文本；这是契约不是遗漏（要改成"思考中"单独一帧，得连前端 `ai-sse.ts` 的 `default` 丢帧分支一起改，属跨仓两端同批）。
+⚠️ 由此引出的 operational 事实：**`max_tokens` 对这类模型设太小会静默回空 `content`**（推理把预算吃光，HTTP 仍是 200、没有报错）—— 48 那一发就是这么"空"的，不是后端坏了。
+
+**成本分账的原料（M7 验收项）**：`stream_text` 会把末块的 `usage` 接进 `LlmStream.last_usage`，`/chat/stream` 在收尾那行日志里落
+`prompt_tokens=… completion_tokens=… total_tokens=…`（真读数一例：`19 / 61 / 80`）。🔴 **usage 不进 SSE 帧**（前端契约四类之外不收，见上面的 `EVENTS` 白名单）；按能力/按 Agent 聚合属 M7。
+
+
 ## 3. 错误判别（前端契约）
 
 | 形状 | 含义 | 前端动作 |

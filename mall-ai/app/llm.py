@@ -24,16 +24,28 @@ class LlmStream:
     def __init__(self, settings: Settings, timeout: Timeout = DEFAULT_TIMEOUT) -> None:
         self._model = settings.llm_model
         self._client = AsyncOpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key, timeout=timeout)
+        # 成本分账（M7 验收项）的原料：StepFun 在**最后一个流式块**里带 usage（探针 p10 现证），
+        # 这里顺手接住。⚠️ 单实例一份、按请求覆盖 ⇒ 侧车目前一请求一线程模型，不并发复用同一个实例。
+        self.last_usage: dict | None = None
 
     async def stream_text(self, messages: Sequence[dict[str, str]],
                           max_tokens: int | None = None) -> AsyncIterator[str]:
         """`max_tokens` 是给「花钱判据」装的单发闸 —— 思考型模型内部迭代会自己堆 token，
-        不封顶的话一条 76 字的输入也能烧出一笔离谱的账（本仓现证过一次）。"""
+        不封顶的话一条 76 字的输入也能烧出一笔离谱的账（本仓现证过一次）。
+        🔴 对思考型模型它还有另一半含义：闸设太小会**静默回空 content**（推理把预算吃光），不是报错。
+
+        🟠 只 yield `delta.content`：StepFun 的思考内容走 `delta.reasoning_content`（p10 现证同一条流里
+        reasoning 232 字 / content 55 字），**按契约不外露给 C 端**（`docs/api/ai.md` §2）。
+        """
         kwargs = {'max_tokens': max_tokens} if max_tokens else {}
+        self.last_usage = None                       # 不残留上一发的数，免得把两次花费记到一条头上
         stream = await self._client.chat.completions.create(model=self._model, messages=list(messages),
                                                             stream=True, **kwargs)
         try:
             async for chunk in stream:
+                usage = getattr(chunk, "usage", None)
+                if usage is not None:
+                    self.last_usage = _as_dict(usage)
                 choices = getattr(chunk, "choices", None)
                 if not choices:
                     continue
@@ -42,3 +54,9 @@ class LlmStream:
                     yield piece
         finally:
             await stream.close()
+
+
+def _as_dict(usage: object) -> dict:
+    if hasattr(usage, 'model_dump'):
+        return {k: v for k, v in usage.model_dump().items() if v is not None and k != 'completion_tokens_details'}
+    return dict(usage)  # type: ignore[arg-type]
