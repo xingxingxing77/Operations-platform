@@ -117,3 +117,25 @@ class EsHybrid:
         if code != 200:
             raise EsError(f'kNN 路失败 HTTP {code}：{str(body)[:200]}')
         return [int(h['_source'][self.id_field]) for h in body['hits']['hits']]
+
+    async def fetch_texts(self, ids: list[int], fields: list[str]) -> dict[int, str]:
+        """按业务主键批量取**精排用的文本**（A2.2 L1）；`fields` 由语料面各自传。
+
+        🔴 用 `terms` 查 `id_field` 而不是 `_mget`：faq/comment 面的 ES `_id` 是 chunk 键、业务主键在 `_source` 里
+        （与 `bm25`/`knn` 取 id 的姿势保持一致，少一套对不上的假设）。
+        ⛔ 取不到的行**不出现**在返回里 ⇒ 调用方按原顺序跳过它，别拿空串去精排。
+        """
+        if not ids:
+            return {}
+        code, body = await self._call('POST', f'/{self.index}/_search', {
+            'size': len(ids),
+            '_source': [self.id_field, *fields],
+            'query': {'terms': {self.id_field: ids}},
+        })
+        if code != 200:
+            raise EsError(f'取精排文本失败 HTTP {code}：{str(body)[:200]}')
+        texts: dict[int, str] = {}
+        for hit in body['hits']['hits']:
+            src = hit.get('_source') or {}
+            texts[int(src[self.id_field])] = ' '.join(str(src.get(f) or '') for f in fields).strip()
+        return texts

@@ -1,0 +1,7 @@
+# A2.2 L1 精排 sidecar 的**可选**依赖（⛔ 不要并进 mall-ai/requirements.txt）
+#   torch 走 CPU 档：python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+#   模型：BAAI/bge-reranker-v2-m3 的 config.json / model.safetensors / tokenizer* / special_tokens_map.json
+#        / sentencepiece.bpe.model 放进 rerank_server/models/（hf-mirror.com 实测可达）
+torch>=2.4,<3
+transformers>=4.44,<5
+# sidecar 自身是 FastAPI + uvicorn，直接用主服务的 venv 即可（那两个已在 requirements.txt 里）

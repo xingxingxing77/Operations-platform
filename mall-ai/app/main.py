@@ -30,6 +30,7 @@ from app.insight import FALLBACK_TEXT as INSIGHT_FALLBACK_TEXT
 from app.insight import MAX_HITS, InsightUnavailable, InsightWriter
 from app.llm import LlmStream
 from app.retrieval.service import HybridSearch, SearchUnavailable
+from app.retrieval.rerank import CrossEncoderReranker
 from app.security.auth import SCOPE_CHAT, SCOPE_SEARCH, Auditor, ScopeDenied, require_scope
 from app.security.prompt_boundary import wrap_user_data
 from app.ticket import Grant, PortalUnreachable, TicketRejected, resolve_ticket
@@ -127,12 +128,20 @@ async def lifespan(app: FastAPI):
         # 取不到就空表起步 —— 那时复合词不拆、部分措辞 BM25 会召 0，属于**看得见的能力降级**（本轮就是这么现证的），
         # ⛔ 不许拿一张硬编码小表塞进去把判据做绿。
         categories = await _load_categories(app.state.java)
+        # A2.2 L1 精排：配了 sidecar 基址才装配（⛔ 不配 = 不启用，检索照常按 RRF 排序，不是启动失败）
+        reranker = None
+        if settings.rerank_base_url:
+            reranker = CrossEncoderReranker(app.state.http, settings.rerank_base_url,
+                                            settings.internal_token,
+                                            timeout_seconds=settings.rerank_timeout_seconds)
         app.state.search = HybridSearch(app.state.http, settings.es_base_url, settings.ollama_base_url,
                                         rrf_k=settings.rrf_k, top_k=settings.recall_top_k,
-                                        categories=categories, lexicon=settings.retrieval_lexicon)
-        LOGGER.info('检索层已装配：es=%s rrf_k=%d top_k=%d 类目词表=%d 条 别名表=%d 条',
+                                        categories=categories, lexicon=settings.retrieval_lexicon,
+                                        reranker=reranker, rerank_pool=settings.rerank_candidates)
+        LOGGER.info('检索层已装配：es=%s rrf_k=%d top_k=%d 类目词表=%d 条 别名表=%d 条 精排=%s（候选池 %d）',
                     settings.es_base_url, settings.rrf_k, settings.recall_top_k, len(categories),
-                    len(settings.retrieval_lexicon))
+                    len(settings.retrieval_lexicon),
+                    settings.rerank_base_url or '未配（按 RRF 排序）', settings.rerank_candidates)
     else:
         LOGGER.warning('未配 mall.ai.es.base-url ⇒ /retrieval/search 走降级（服务照常起）')
     LOGGER.info("mall-ai 就绪 %s", settings.fingerprint())

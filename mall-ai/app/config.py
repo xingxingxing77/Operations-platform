@@ -91,6 +91,14 @@ class Settings:
     # A5：评价分析的两个闸（与 insight 同口径：是上限不是花销）
     analysis_max_tokens: int = 4000
     analysis_timeout_seconds: float = 45.0
+    # A2.2 L1 精排：sidecar 基址（🔴 缺省 None = 不启用 ⇒ 检索照常按 RRF 排序，不是启动失败）；
+    # 候选池 = 进 cross-encoder 的"融合去重后"对数上限；超时是**单次等待上限**（闸，不是花销）。
+    # 🔴 候选池默认 **20** 不是卡面写的 100：09-30 一手读数（fp32/CPU/10 线程）N=100 ⇒ P50 17.5 s、
+    #    N=20 ⇒ P50 3.5 s ⇒ 100 在热路径不可用，按卡上那句「不达标改 RRF 后截 top-20 再精排」落到 20。
+    #    ⚠️ 3.5 s 对用户可见检索仍偏慢 ⇒ 后续选项（未实施）：int8/ONNX 量化，或把 N 再收到 10。
+    rerank_base_url: str | None = None
+    rerank_candidates: int = 20
+    rerank_timeout_seconds: float = 8.0
 
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
@@ -107,6 +115,8 @@ class Settings:
             "apiKeyLength": str(len(self.llm_api_key)),
             "internalTokenLength": str(len(self.internal_token)),
             "ticketSecretSet": "Y" if self.ticket_secret else "N",
+            "rerankBaseHost": _host(self.rerank_base_url) if self.rerank_base_url else "unset",
+            "rerankCandidates": str(self.rerank_candidates),
             "dataId": self.data_id,
         }
 
@@ -177,6 +187,9 @@ def parse_config(text: str) -> Settings:
         admin_base_url=_optional(tree, "mall.ai.admin.base-url"),
         analysis_max_tokens=_int_or(tree, "mall.ai.analysis.max-tokens", 4000),
         analysis_timeout_seconds=_float_or(tree, "mall.ai.analysis.timeout-seconds", 45.0),
+        rerank_base_url=_optional(tree, "mall.ai.rerank.base-url"),
+        rerank_candidates=_int_or(tree, "mall.ai.rerank.candidates", 20),
+        rerank_timeout_seconds=_float_or(tree, "mall.ai.rerank.timeout-seconds", 8.0),
     )
 
 

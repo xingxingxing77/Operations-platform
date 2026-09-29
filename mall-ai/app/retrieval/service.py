@@ -20,6 +20,7 @@ from app.retrieval.comment_face import COMMENT_INDEX  # 索引名单一来源（
 from app.retrieval.faq_face import FAQ_INDEX
 from app.retrieval.fusion import rrf_merge
 from app.retrieval.normalize import normalize_query
+from app.retrieval.rerank import CrossEncoderReranker
 
 
 class SearchUnavailable(RuntimeError):
@@ -33,18 +34,23 @@ class Face:
     id_field: str
     fields: list[str]
     filters: list[dict]
+    # A2.2 L1：精排要的是**纯文本**，所以这里是不带宽度的字段名（`fields` 里那些 `name^3` 是给 multi_match 的）
+    rerank_fields: list[str]
 
 
 FACES: dict[str, Face] = {
     'product': Face('product', 'ai_product_vector', 'product_id',
                     ['name^3', 'sub_title^2', 'keywords^2', 'category_name'],
-                    [{'term': {'publish_status': 1}}, {'term': {'delete_status': 0}}]),
+                    [{'term': {'publish_status': 1}}, {'term': {'delete_status': 0}}],
+                    ['name', 'sub_title', 'keywords']),
     'faq': Face('faq', FAQ_INDEX, 'faq_id',
-                ['title^3', 'chunk_text^2', 'category'], []),
+                ['title^3', 'chunk_text^2', 'category'], [],
+                ['title', 'chunk_text']),
     # 评价面（A2.1 第三张面）：检索字段是正文与商品名 —— 用户问"这个手机续航怎么样"时，
     # 命中的应该是**评价正文**，所以 content 权重最高
     'comment': Face('comment', COMMENT_INDEX, 'comment_id',
-                    ['content^3', 'product_name'], []),
+                    ['content^3', 'product_name'], [],
+                    ['content', 'product_name']),
 }
 
 
@@ -52,10 +58,13 @@ class HybridSearch:
     def __init__(self, client: httpx.AsyncClient, es_base_url: str, ollama_base_url: str, *,
                  rrf_k: int = 60, top_k: int = 5, nc_factor: int = 10,
                  cache: QueryCache | None = None, lexicon: dict[str, str] | None = None,
-                 categories: list[str] | None = None) -> None:
+                 categories: list[str] | None = None,
+                 reranker: CrossEncoderReranker | None = None, rerank_pool: int = 20) -> None:
         self.rrf_k = rrf_k
         self.top_k = top_k
         self.nc_factor = nc_factor
+        self.rerank_pool = max(rerank_pool, top_k)      # 候选池不能比要交的条数还小
+        self._rerank = reranker                         # None = L1 未启用（没配 sidecar 基址）
         self._cache = cache or QueryCache()
         self._lexicon = lexicon or {}
         # 类目词表真来源 = portal 的 /product/categoryTreeList（启动期取一次）。取不到就是空表 ⇒
@@ -82,13 +91,17 @@ class HybridSearch:
         #    反例（我上一版的写法）：把 `T恤` 换成类目 `服装` 去搜，字面上那件衣服就再也搜不到。
         search_text = ' '.join(x for x in [normalized.text, *normalized.recalled] if x) or raw_query
         key = f'{corpus}|{normalized.cache_key()}'
+        # 🔴 召回宽度：**只有启用精排时才放宽**到候选池大小 —— 否则 RRF 的池子就是两路各 k 条、
+        #    去重后往往只剩 6~10 条，精排再准也只在这么小的集合里挑（本批第一版就是这么现证的：
+        #    `rerankCandidates=6`）。不启用精排时 recall == k ⇒ 与既有行为逐字相同。
+        recall = max(k, self.rerank_pool) if self._rerank is not None else k
 
         async def fill() -> dict:
             try:
-                bm25_ids = await self._es[face.key].bm25(search_text, size=k,
+                bm25_ids = await self._es[face.key].bm25(search_text, size=recall,
                                                          fields=face.fields, filters=face.filters)
                 vector = await self._embed.embed(raw_query)
-                knn_ids = await self._es[face.key].knn(vector, k=k)
+                knn_ids = await self._es[face.key].knn(vector, k=recall)
             except (EsError, EmbeddingError, httpx.HTTPError) as e:
                 raise SearchUnavailable(f'{type(e).__name__}: {str(e)[:160]}') from e
             return {'bm25_ids': bm25_ids, 'knn_ids': knn_ids}
@@ -100,7 +113,24 @@ class HybridSearch:
             raise
         cache_hit = self._cache.hits > was_hit
 
-        merged = rrf_merge([fetched['bm25_ids'], fetched['knn_ids']], k=self.rrf_k, top_n=k)
+        merged = rrf_merge([fetched['bm25_ids'], fetched['knn_ids']], k=self.rrf_k,
+                           top_n=max(k, self.rerank_pool))
+        # A2.2 L1 精排：只改顺序不改候选集；不可用就回落成 RRF 顺序（⛔ 不翻 500）
+        applied, reason, score_kind, pairs = False, None, 'rrf', 0
+        scored = dict(merged)
+        if self._rerank is not None and len(merged) > 1:
+            try:
+                texts = await self._es[face.key].fetch_texts([i for i, _ in merged], face.rerank_fields)
+                docs = [(i, texts[i]) for i, _ in merged if texts.get(i)]
+                outcome = await self._rerank.rerank(raw_query, docs, k)
+            except (EsError, httpx.HTTPError) as e:   # 取文本那一步坏了也要降级，不是让整次检索失败
+                outcome, reason = None, f'{type(e).__name__}'
+            if outcome is not None and outcome.applied:
+                pairs = len(docs)
+                merged, scored, applied, score_kind = [(i, outcome.scores[i]) for i in outcome.ids], \
+                    outcome.scores, True, 'rerank'
+            elif outcome is not None:
+                reason = outcome.reason
         return {
             'corpus': corpus,
             'queryRaw': raw_query,
@@ -109,8 +139,15 @@ class HybridSearch:
             'cacheHit': cache_hit,
             'topK': k,
             'rrfK': self.rrf_k,
-            'numCandidates': max(self.nc_factor * k, k),   # es_hybrid 里真正发给服务端的那个数
+            'numCandidates': max(self.nc_factor * recall, recall),   # es_hybrid 里真正发给服务端的那个数
             'bm25Ids': fetched['bm25_ids'],
             'knnIds': fetched['knn_ids'],
-            'hits': [{'id': i, 'score': round(s, 6)} for i, s in merged],
+            # 🔴 精排可观测三件：有没有生效 / 没生效的原因 / 候选池多大（判据② 与"熔断回落"都读这里）
+            'rerankApplied': applied,
+            'rerankReason': reason,
+            'rerankCandidates': pairs,
+            # 🔴 `score` 的含义随 `scoreKind` 变：rrf = Σ1/(k+rank)（名次导出的量，不是相似度）；
+            #    rerank = cross-encoder 的 sigmoid 分。⛔ 别拿 rrf 那档去当"分数阈值"用（FA3 判据⑤-6 的结论）。
+            'scoreKind': score_kind,
+            'hits': [{'id': i, 'score': round(scored.get(i, 0.0), 6)} for i, _ in merged[:k]],
         }

@@ -20,3 +20,4 @@ plan-archive/
 mall-ai/.venv/
 mall-ai/**/__pycache__/
 mall-ai/**/checkpoints*.sqlite
+mall-ai/rerank_server/models/
