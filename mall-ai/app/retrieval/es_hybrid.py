@@ -36,12 +36,14 @@ class EsError(RuntimeError):
 
 class EsHybrid:
     def __init__(self, client: httpx.AsyncClient, base_url: str, index: str = INDEX,
-                 rrf_k: int = 60, top_k: int = 50) -> None:
+                 rrf_k: int = 60, top_k: int = 50, id_field: str = 'product_id') -> None:
         self._client = client
         self._base = base_url.rstrip('/')
         self.index = index
         self.rrf_k = rrf_k
         self.top_k = top_k
+        # 业务主键字段名，按语料面传。🔴 故意不复用 ES 的 `_id`：faq 面的 `_id` 是 chunk 键（一条切三块）
+        self.id_field = id_field
 
     async def _call(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
         resp = await self._client.request(method, f'{self._base}{path}', json=body, timeout=60.0)
@@ -50,12 +52,15 @@ class EsHybrid:
         except Exception:  # noqa: BLE001 - ES 的错误体偶尔不是 JSON
             return resp.status_code, {'raw': resp.text[:300]}
 
-    async def ensure_index(self) -> dict:
-        """幂等建索引：已存在就只回读 mapping，不重建（重建会丢已 embed 的向量）。"""
+    async def ensure_index(self, mapping: dict | None = None) -> dict:
+        """幂等建索引：已存在就只回读状态，不重建（重建会丢已 embed 的向量）。
+
+        `mapping` 省参 = 商品面那份；`faq`/`comment` 面各自的字段不同，由调用方传整份 mappings 进来。
+        """
         code, _ = await self._call('GET', f'/{self.index}')
         if code == 200:
             return {'created': False, 'status': code}
-        code, body = await self._call('PUT', f'/{self.index}', MAPPING)
+        code, body = await self._call('PUT', f'/{self.index}', mapping or MAPPING)
         if code != 200:
             raise EsError(f'建索引失败 HTTP {code}：{str(body)[:200]}')
         return {'created': True, 'status': code}
@@ -74,19 +79,27 @@ class EsHybrid:
             raise EsError(f'数文档失败 HTTP {code}：{str(body)[:160]}')
         return int(body.get('count', -1))
 
-    async def bm25(self, text: str, size: int | None = None) -> list[int]:
+    async def bm25(self, text: str, size: int | None = None,
+                   fields: list[str] | None = None, filters: list[dict] | None = None) -> list[int]:
+        """BM25 那一路。`fields` / `filters` 由语料面各自传（商品面默认带 publish/delete 闸门）。
+
+        🔴 取的是 `_source` 里的 `self.id_field`（构造时按语料面传）——不复用 ES 的 `_id`：
+           faq 面的 `_id` 是 chunk 键（一条 FAQ 切三块），业务主键是 `faq_id`。
+        """
         code, body = await self._call('POST', f'/{self.index}/_search', {
             'size': size or self.top_k,
-            '_source': ['product_id'],
+            '_source': [self.id_field],
             'query': {'bool': {
-                'filter': [{'term': {'publish_status': 1}}, {'term': {'delete_status': 0}}],
+                'filter': filters if filters is not None else [{'term': {'publish_status': 1}},
+                                                               {'term': {'delete_status': 0}}],
                 'should': [{'multi_match': {'query': text,
-                                            'fields': ['name^3', 'sub_title^2', 'keywords^2', 'category_name']}}],
+                                            'fields': fields or ['name^3', 'sub_title^2', 'keywords^2',
+                                                                  'category_name']}}],
                 'minimum_should_match': 1}},
         })
         if code != 200:
             raise EsError(f'BM25 路失败 HTTP {code}：{str(body)[:200]}')
-        return [int(h['_source']['product_id']) for h in body['hits']['hits']]
+        return [int(h['_source'][self.id_field]) for h in body['hits']['hits']]
 
     async def knn(self, vector: list[float], k: int | None = None,
                   num_candidates: int | None = None) -> list[int]:
@@ -96,9 +109,9 @@ class EsHybrid:
             raise EsError(f'num_candidates={nc} 低于 10×top_k({k}) ⇒ 召回余量没生效')
         code, body = await self._call('POST', f'/{self.index}/_search', {
             'size': k,
-            '_source': ['product_id'],
+            '_source': [self.id_field],
             'knn': {'field': 'vec', 'query_vector': vector, 'k': k, 'num_candidates': nc},
         })
         if code != 200:
             raise EsError(f'kNN 路失败 HTTP {code}：{str(body)[:200]}')
-        return [int(h['_source']['product_id']) for h in body['hits']['hits']]
+        return [int(h['_source'][self.id_field]) for h in body['hits']['hits']]
