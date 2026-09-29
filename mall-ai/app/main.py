@@ -26,7 +26,7 @@ from app.java_client import JavaClient
 from app.llm import LlmStream
 from app.security.auth import SCOPE_CHAT, Auditor, ScopeDenied, require_scope
 from app.security.prompt_boundary import wrap_user_data
-from app.ticket import Grant, PortalUnreachable, TicketRejected, verify_ticket
+from app.ticket import Grant, PortalUnreachable, TicketRejected, resolve_ticket
 
 LOGGER = logging.getLogger("mall-ai")
 
@@ -139,8 +139,9 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
     started = time.monotonic()
 
     try:
-        grant = await verify_ticket(state.http, state.settings.portal_base_url, state.settings.internal_token,
-                                    request.headers.get("X-AI-Ticket") or "")
+        grant, ticket_via = await resolve_ticket(
+            state.settings.ticket_secret, state.http, state.settings.portal_base_url,
+            state.settings.internal_token, request.headers.get("X-AI-Ticket") or "")
     except TicketRejected as e:
         return _reject_ticket(e.reason, trace_id)
     except PortalUnreachable as e:
@@ -172,8 +173,8 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
     # 🔴 收口轮（2026-09-28）补两个观察位：W2/W3 的 H5 判据要拿「resume 走了没」「首轮文本里有没有商品上下文」，
     # 原来那行只有 thread/scope ⇒ 换成真服务后没有 mock 那份日志可对，这两格判不了。
     # content 用 %r：换行/制表符会被转义，用户输入不会把这一行打断；dev 侧车打全文（生产化时另立口径）。
-    LOGGER.info("trace_id=%s request_id=%s thread=%s scope=%s resume=%s content=%r 开始流式",
-                trace_id, request_id, thread_id, grant.scope, "Y" if body.resume else "N", body.content)
+    LOGGER.info("trace_id=%s request_id=%s thread=%s scope=%s ticket_via=%s resume=%s content=%r 开始流式",
+                trace_id, request_id, thread_id, grant.scope, ticket_via, "Y" if body.resume else "N", body.content)
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},

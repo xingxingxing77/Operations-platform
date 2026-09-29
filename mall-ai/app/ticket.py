@@ -16,6 +16,8 @@ from dataclasses import dataclass
 
 import httpx
 
+from app.security.ai_ticket import TicketError, looks_like_jwt, verify_signed_ticket
+
 
 class TicketRejected(Exception):
     """票这一侧过不去。mall-ai 只把它翻译成 401 + code:40101（B-F2：401 不再表达别的语义）。"""
@@ -63,3 +65,22 @@ async def verify_ticket(client: httpx.AsyncClient, portal_base_url: str, interna
         scope=tuple(scope) if isinstance(scope, (list, tuple)) else (str(scope),),
         expires_in=int(data.get("expiresIn") or 0),
     )
+
+
+async def resolve_ticket(secret: str | None, client: httpx.AsyncClient, portal_base_url: str,
+                         internal_token: str, ticket: str) -> tuple[Grant, str]:
+    """选路：`ticket_secret` 配了**且**票是三段 JWT ⇒ 本地验签；否则回源问 Java。
+
+    🔴 两个条件缺一不可，这是 `config.py` 那句「没 ticket-secret ⇒ 票仍走批66 的回源校验」的反面：
+    只按密钥在不在来选路，会把 Java 换发的**不透明票**送去 HMAC 验签 ⇒ 一律 401。
+    返回 `(grant, via)`，`via` 进审计日志（「这单权限是哪条通道给的」）。
+    """
+    if not ticket or not ticket.strip():
+        raise TicketRejected("missing-header")
+    if secret and looks_like_jwt(ticket):
+        try:
+            claims = verify_signed_ticket(secret, ticket)
+        except TicketError as e:
+            raise TicketRejected(f"signed-{e.reason}") from e
+        return Grant(claims.member_id, claims.session_id, claims.scope, claims.expires_in), 'signed'
+    return await verify_ticket(client, portal_base_url, internal_token, ticket), 'portal'
