@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -94,7 +95,7 @@ async def main() -> int:
         print(f'⑦-② 双向都有独有的措辞（只BM25>0 且 只kNN>0）= {both or "本轮没有 ⇒ 仍是单向"}')
         print(f'⑤-2 两次逐位相同（全部措辞）= {all(det.values())}')
 
-        r['drop'] = await es.drop_index()
+        r['drop'] = 'skipped(P_KEEP)' if os.environ.get('P_KEEP') == '1' else await es.drop_index()
         cat = await client.get(f'{ES}/_cat/indices?format=json', timeout=30.0)
         r['indices_after'] = sorted(x['index'] for x in cat.json())
         print(f'CLEANUP drop={r["drop"]} indices -> {r["indices_after"]}')

@@ -24,7 +24,8 @@ from app.config import load_settings
 from app.frames import ask, card, delta, done
 from app.java_client import JavaClient
 from app.llm import LlmStream
-from app.security.auth import SCOPE_CHAT, Auditor, ScopeDenied, require_scope
+from app.retrieval.service import HybridSearch, SearchUnavailable
+from app.security.auth import SCOPE_CHAT, SCOPE_SEARCH, Auditor, ScopeDenied, require_scope
 from app.security.prompt_boundary import wrap_user_data
 from app.ticket import Grant, PortalUnreachable, TicketRejected, resolve_ticket
 
@@ -45,7 +46,8 @@ SYSTEM_PROMPT = "你是 mall 商城的 AI 助手。只用中文简短回答；�
 MAX_CONTENT_CHARS = 500
 
 TICKET_EXPIRED_CODE = 40101  # B-F2：真 HTTP 401 + 这个码 = 票过期 ⇒ 前端只重换票，不登出
-SCOPE_DENIED_CODE = 40301  # 批70 判据②：scope 不足是 403，**不是** 401（重换票也换不来权限）
+SCOPE_DENIED_CODE = 40301
+BAD_REQUEST_CODE = 40000  # 用法错（未知语料面等），与票/权限两类码分开  # 批70 判据②：scope 不足是 403，**不是** 401（重换票也换不来权限）
 # 批70-③：降级话术只有一份 —— 模型断（首 token 失败）与 Java 通道断（票根问不到）同一条文案
 FALLBACK_TEXT = "AI 现在不可用，先按普通搜索用着，稍后再试。"
 
@@ -58,6 +60,14 @@ class ChatBody(BaseModel):
     resume: str | None = None
 
 
+class SearchBody(BaseModel):
+    """`/retrieval/search` 的请求体。`corpus` 的取值面在 `retrieval.service.FACES`，未知值回 400（不是降级）。"""
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    query: str = Field(min_length=1, max_length=200)
+    corpus: str = Field(default='product', max_length=16)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = load_settings()
@@ -66,6 +76,16 @@ async def lifespan(app: FastAPI):
     app.state.llm = LlmStream(settings)
     # 只读通道（批70-2）：5 个只读接口的出口。客户端复用上一条 http（判据⑦：不在请求内现建现关）。
     app.state.java = JavaClient(app.state.http, settings.portal_base_url, settings.search_base_url)
+    # 批71 第四段：混合检索装配层。🔴 `mall.ai.es.base-url` 是**可选键** —— 没配就不建这层，
+    # /retrieval/search 直接回"能力未配置"的降级形状（200 + fallback），⛔ 不许因此起不来（批66 判据⑥）。
+    app.state.search = None
+    if settings.es_base_url:
+        app.state.search = HybridSearch(app.state.http, settings.es_base_url, settings.ollama_base_url,
+                                        rrf_k=settings.rrf_k, top_k=settings.recall_top_k)
+        LOGGER.info('检索层已装配：es=%s rrf_k=%d top_k=%d', settings.es_base_url,
+                    settings.rrf_k, settings.recall_top_k)
+    else:
+        LOGGER.warning('未配 mall.ai.es.base-url ⇒ /retrieval/search 走降级（服务照常起）')
     LOGGER.info("mall-ai 就绪 %s", settings.fingerprint())
     try:
         yield
@@ -129,6 +149,61 @@ def _degraded_stream(request_id: str, trace_id: str) -> StreamingResponse:
         media_type="text/event-stream",
         headers=_stream_headers(request_id, trace_id, fallback=True),
     )
+
+
+@app.post("/retrieval/search", response_model=None)
+async def retrieval_search(request: Request, body: SearchBody):
+    """A2 检索能力口（**非对话口**，D43 裁决 4 只管对话入口，这条不受"不得按 Agent 拆"的限制）。
+
+    三条口径写在这里，因为它们都是本轮现证过形状的：
+    - 鉴权同 `/chat/stream`（`X-AI-Ticket`），但要的是 `search` scope，不是 `chat`；
+    - 🔴 **任何下游不可用（票通道断 / ES 挂 / embedding 挂 / 没配 es-base-url）都回 200 + `X-AI-Fallback: true` + 空 hits**，
+      与 D72、批70 那条「不是 500」同形；⛔ 不许把"检索拿不到"伪装成"你的票过期"（那是 401 的唯一含义）。
+    - 返回体带 `rrfK`/`numCandidates`/`topK`/`cacheKey`/`cacheHit` ⇒ 判据⑤-2「k 从配置读并打日志」在这里可被外部核对。
+    """
+    state = request.app.state
+    trace_id = uuid4().hex
+    fallback_headers = {"X-AI-Fallback": "true", "X-Trace-Id": trace_id}
+
+    try:
+        grant, ticket_via = await resolve_ticket(
+            state.settings.ticket_secret, state.http, state.settings.portal_base_url,
+            state.settings.internal_token, request.headers.get("X-AI-Ticket") or "")
+    except TicketRejected as e:
+        return _reject_ticket(e.reason, trace_id)
+    except PortalUnreachable as e:
+        LOGGER.warning("trace_id=%s 检索口：票通道不可用（%s）⇒ 对外降级", trace_id, type(e).__name__)
+        return JSONResponse({"code": 200, "message": "success",
+                             "data": {"fallback": True, "hits": [], "reason": "ticket-channel-unreachable"}},
+                            headers=fallback_headers)
+
+    try:
+        require_scope(grant, SCOPE_SEARCH, Auditor())
+    except ScopeDenied:
+        return JSONResponse({"code": SCOPE_DENIED_CODE, "message": "当前票不含该能力", "data": None},
+                            status_code=403)
+
+    if state.search is None:
+        LOGGER.warning("trace_id=%s 检索口：未配 mall.ai.es.base-url ⇒ 能力未开", trace_id)
+        return JSONResponse({"code": 200, "message": "success",
+                             "data": {"fallback": True, "hits": [], "reason": "not-configured"}},
+                            headers=fallback_headers)
+
+    try:
+        result = await state.search.search(body.query, body.corpus)
+    except ValueError as e:                       # 用法错（未知语料面），不是故障 ⇒ 不降级、直接 400
+        return JSONResponse({"code": BAD_REQUEST_CODE, "message": str(e)[:160], "data": None}, status_code=400)
+    except SearchUnavailable as e:
+        LOGGER.warning("trace_id=%s 检索下游不可用：%s", trace_id, str(e)[:200])
+        return JSONResponse({"code": 200, "message": "success",
+                             "data": {"fallback": True, "hits": [], "reason": "search-unavailable"}},
+                            headers=fallback_headers)
+
+    LOGGER.info("trace_id=%s 检索 corpus=%s cacheHit=%s rrfK=%d numCandidates=%d hits=%d ticket_via=%s",
+                trace_id, result['corpus'], result['cacheHit'], result['rrfK'], result['numCandidates'],
+                len(result['hits']), ticket_via)
+    return JSONResponse({"code": 200, "message": "success", "data": result},
+                        headers={"X-Trace-Id": trace_id})
 
 
 @app.post("/chat/stream", response_model=None)

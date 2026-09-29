@@ -1,0 +1,187 @@
+"""`HybridSearch` 装配层的判据：两次独立请求、`num_candidates ≥ 10×k`、缓存命中、故障收敛。
+
+全部走假传输（不打真 ES / 真 Ollama）：这里测的是**我方发出去的请求形状**与**编排**，
+真语料上的召回读数在 `probes/p8_hybrid_real.py`（商品面）与 `p11_faq_face.py`（faq 面）。
+"""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+
+from app.retrieval.service import FACES, HybridSearch, SearchUnavailable
+
+EMBED = [0.0] * 1024
+
+
+def _hits(ids: list[int]) -> dict:
+    return {'hits': {'total': {'value': len(ids)}, 'hits': [{'_id': str(i), '_source': {'product_id': i}}
+                                                            for i in ids]}}
+
+
+class Recorder:
+    """一个传输层同时扮 ES 与 Ollama，并把每次请求的 body 记下来。"""
+
+    def __init__(self, bm25_ids=(), knn_ids=(), es_status=200, embed_status=200):
+        self.requests: list[tuple[str, dict]] = []
+        self.bm25_ids, self.knn_ids = list(bm25_ids), list(knn_ids)
+        self.es_status, self.embed_status = es_status, embed_status
+        self.faces_returning = {'product': _hits(bm25_ids), 'faq': _hits(bm25_ids)}
+
+    def transport(self) -> httpx.MockTransport:
+        def handle(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode()) if request.content else {}
+            path = request.url.path
+            self.requests.append((path, body))
+            if path.endswith('/api/embeddings'):
+                if self.embed_status != 200:
+                    return httpx.Response(self.embed_status, text='ollama down')
+                return httpx.Response(200, json={'embedding': EMBED})
+            # ES 的两路都从 _search 过：带 knn 的那次回 knn_ids，否则回 bm25_ids
+            if self.es_status != 200:
+                return httpx.Response(self.es_status, text='es down')
+            if 'knn' in body:
+                ids = self.knn_ids
+                src = self.knn_ids
+            else:
+                ids = self.bm25_ids
+                src = self.bm25_ids
+            return httpx.Response(200, json={'hits': {'hits': [
+                {'_id': str(i), '_source': {('product_id' if 'product' in path else 'faq_id'): i}}
+                for i in src]}})
+        return httpx.MockTransport(handle)
+
+
+LEXICON = {'蓝牙耳机': '耳机', '耳麦': '耳机', '耳机': '耳机'}
+
+
+def _service(recorder: Recorder, **kw) -> HybridSearch:
+    client = httpx.AsyncClient(transport=recorder.transport())
+    kw.setdefault('lexicon', LEXICON)     # 不带词表的话"同义不同措辞"压根归不到一起，那条判据会假红
+    return HybridSearch(client, 'http://es.test', 'http://ollama.test', **kw)
+
+
+def _searches(recorder: Recorder) -> list[dict]:
+    return [b for p, b in recorder.requests if p.endswith('/_search')]
+
+
+# ---------- 编排与请求形状 ----------
+
+async def test_two_independent_requests_and_merge():
+    rec = Recorder(bm25_ids=[1, 2, 3], knn_ids=[3, 4])
+    svc = _service(rec, top_k=5)
+    out = await svc.search('降噪耳机', 'product')
+    searches = _searches(rec)
+    assert len(searches) == 2, '🔴 BM25 与 kNN 必须是两次独立请求（探针⑤ 现证服务端没有 retriever）'
+    assert any('knn' in b for b in searches) and any('query' in b for b in searches)
+    assert out['hits'][0]['id'] == 3                      # 两路都有的 3 号名次最好 ⇒ 融合后第一
+    assert [h['id'] for h in out['hits']] == [3, 1, 2, 4]
+    assert out['bm25Ids'] == [1, 2, 3] and out['knnIds'] == [3, 4]
+
+
+async def test_num_candidates_is_at_least_ten_times_k():
+    for k in (5, 8, 20):
+        rec = Recorder(bm25_ids=[1], knn_ids=[2])
+        svc = _service(rec, top_k=k)
+        out = await svc.search('耳机', 'product')
+        knn_body = [b for b in _searches(rec) if 'knn' in b][0]
+        assert knn_body['knn']['num_candidates'] >= 10 * k
+        assert out['numCandidates'] == knn_body['knn']['num_candidates']   # 回显的数 = 真发出去的数
+
+
+async def test_rrf_k_and_topk_are_echoed_from_config_not_hardcoded():
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    svc = _service(rec, rrf_k=42, top_k=7)
+    out = await svc.search('手机', 'product')
+    assert (out['rrfK'], out['topK']) == (42, 7)
+    score = out['hits'][0]['score']
+    # k 用在我方融合里（不进请求体），所以用**分数反证**：两路都第 1 ⇒ 2/(42+1)
+    assert score == pytest.approx(2 / 43, abs=1e-6)
+    # 🔴 硬一点：写死 60 的实现会得 2/61 = 0.032787，与上面差得远 ⇒ 这条不是恒真
+    assert abs(score - 2 / 61) > 1e-3, '分数与 rrf_k=60 无法区分 ⇒ 说明 k 没真从配置走'
+
+
+async def test_product_face_carries_publish_and_delete_filters():
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    svc = _service(rec)
+    await svc.search('耳机', 'product')
+    bm25_body = [b for b in _searches(rec) if 'knn' not in b][0]
+    filters = bm25_body['query']['bool']['filter']
+    assert {'term': {'publish_status': 1}} in filters and {'term': {'delete_status': 0}} in filters
+
+
+async def test_faq_face_targets_its_own_index_and_id_field():
+    rec = Recorder(bm25_ids=[11], knn_ids=[11])
+    svc = _service(rec)
+    out = await svc.search('退款要多久', 'faq')
+    assert any('/ai_faq_vector/_search' in p for p, _ in rec.requests), 'faq 面不许打到商品索引'
+    assert out['hits'][0]['id'] == 11
+    assert set(FACES) == {'product', 'faq'}
+
+
+# ---------- 归一 + 缓存端到端 ----------
+
+async def test_two_synonyms_cost_only_one_round_trip():
+    rec = Recorder(bm25_ids=[1, 2], knn_ids=[2, 3])
+    svc = _service(rec)
+    first = await svc.search('500 以内的蓝牙耳机', 'product')
+    after_first = len(rec.requests)
+    second = await svc.search('≤五百的耳麦', 'product')
+    assert len(rec.requests) == after_first, '🔴 命中缓存后一条下游请求都不该再发（embed 也算下游）'
+    assert first['cacheHit'] is False and second['cacheHit'] is True
+    assert first['hits'] == second['hits']
+    assert first['cacheKey'] == second['cacheKey']
+
+
+async def test_cache_key_is_over_normalized_text_not_raw():
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    svc = _service(rec)
+    out = await svc.search('500 以内的蓝牙耳机', 'product')
+    assert out['cacheKey'].startswith('product|')
+    # canonical() 的字段顺序 = 文本|类目|price_min|price_max；原始措辞（"以内"、阿拉伯/中文写法）都不参与
+    assert out['normalized'] == '|耳机||500.0'
+    import hashlib
+    assert out['cacheKey'].endswith(hashlib.sha1(out['normalized'].encode()).hexdigest())
+
+
+# ---------- 故障与用法 ----------
+
+async def test_unknown_corpus_is_value_error_not_fallback():
+    rec = Recorder()
+    svc = _service(rec)
+    with pytest.raises(ValueError):
+        await svc.search('耳机', 'comment')              # comment 面还没建 ⇒ 用法错，不许悄悄回空
+    assert rec.requests == []                            # 且**不该发出任何请求**
+
+
+async def test_es_failure_converges_to_search_unavailable():
+    rec = Recorder(es_status=503)
+    svc = _service(rec)
+    with pytest.raises(SearchUnavailable):
+        await svc.search('耳机', 'product')
+
+
+async def test_embedding_failure_converges_to_search_unavailable():
+    rec = Recorder(embed_status=500)
+    svc = _service(rec)
+    with pytest.raises(SearchUnavailable):
+        await svc.search('耳机', 'product')
+
+
+async def test_failed_search_is_not_cached():
+    """故障那一发不许进缓存 ⇒ **同一个实例**上把下游修好后，下一发必须真去问下游。
+
+    写成"换一个新 service 再试"是假判据（新实例的缓存本来就空），所以这里翻 recorder 的状态。
+    """
+    rec = Recorder(es_status=503)
+    svc = _service(rec)
+    with pytest.raises(SearchUnavailable):
+        await svc.search('耳机', 'product')
+    assert len(rec.requests) == 1                       # 只发了一次（第二路没走完就抛了）
+
+    rec.es_status = 200                                 # 下游修好，同一个实例、同一条 query
+    out = await svc.search('耳机', 'product')
+    assert out['cacheHit'] is False, '故障结果被缓存住了 ⇒ 降级会被钉死 10 分钟'
+    assert len(rec.requests) >= 3

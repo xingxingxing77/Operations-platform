@@ -22,11 +22,9 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
     'app.state': ('批73/74', 'LangGraph 状态与交接三字段；`/chat/stream` 骨架还没接图，接上即清账'),
     'app.checkpoint': ('批73/74', 'AsyncSqliteSaver 装配同上（批70 交付时就是"件已就位、无人调用"）'),
     'app.security.redact': ('批73 或独立小批', '日志打码与只读泄漏检测；现在 main.py 直接 LOGGER，未过 redact'),
-    'app.retrieval.normalize': ('批71 第四段', 'A2.3 归一层已落码并有真链路探针，但主干检索入口未建'),
-    'app.retrieval.fusion': ('批71 第四段', '客户端 RRF 同上'),
-    'app.retrieval.cache': ('批71 第四段', 'TTL 缓存同上（含 aget_or_fill）'),
-    'app.retrieval.embedding': ('批71 第四段', 'bge-m3 客户端；探针在用，主干无调用方'),
-    'app.retrieval.es_hybrid': ('批71 第四段', '双路召回与索引装配；探针在用，主干 `/aiSearch` 那侧还没建'),
+# 🔴 2026-09-29 19:1x 清账：批71 第四段把 `app.retrieval.*` 五枚（normalize/fusion/cache/embedding/es_hybrid）
+#    经 `service.py` + `main.py` 的 `/retrieval/search` 接进了主干 ⇒ 这五条债已从表里删除（删的时候这条判据当场红过一次，
+#    正是它证明机制有效）。剩下的三条归批73/74 与日志面。
 }
 
 

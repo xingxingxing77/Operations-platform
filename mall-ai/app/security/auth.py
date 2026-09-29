@@ -19,6 +19,9 @@ LOGGER = logging.getLogger("mall-ai.audit")
 
 # 对话通道需要的权限串。契约里 scope 是数组，目前只有这一个取值（FA0 冻结）。
 SCOPE_CHAT = "chat"
+# 批71 第四段：/retrieval/search 要的是这条。🔴 单独一个 scope 而不是复用 chat ——
+# 复用会把"能对话"当成"能拉全库检索结果"，那正是 D43 裁决 4 与 FA0 权限面要避免的越权面。
+SCOPE_SEARCH = "search"
 
 
 class ScopeDenied(Exception):

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -132,8 +133,8 @@ async def main() -> int:
         print(f'CACHE 同义两条措辞：结果相同={a == b} embed 只算 {len(embed_calls)} 次 '
               f'hits={cache.hits} misses={cache.misses} entries={len(cache)}')
 
-        # --- 7. 收口：删掉本探针建的索引（不留在共享 ES 上）---
-        r['cleanup_drop_http'] = await es.drop_index()
+        # --- 7. 收口：删掉本探针建的索引（不留在共享 ES 上）；P_KEEP=1 时留给 in-situ 用，用完必须手工删并回读 ---
+        r['cleanup_drop_http'] = 'skipped(P_KEEP)' if os.environ.get('P_KEEP') == '1' else await es.drop_index()
         cat = await client.get(f'{ES}/_cat/indices?format=json', timeout=30.0)
         r['indices_after_cleanup'] = sorted(x['index'] for x in cat.json())
         print(f'CLEANUP drop={r["cleanup_drop_http"]} indices -> {r["indices_after_cleanup"]}')

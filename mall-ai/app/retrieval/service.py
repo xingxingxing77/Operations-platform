@@ -1,0 +1,103 @@
+"""混合检索的装配层（A2.1 + A2.3 接进主干的那一层）。
+
+一条链路：**归一 → 缓存键 → embedding → BM25 与 kNN 两次独立请求 → 客户端 RRF → 结果**。
+🔴 三件事在这里钉死，不是散在调用方：
+  1. 缓存键只吃归一后的东西（§6.5 ④），同一意图不同措辞命中同一项；
+  2. `num_candidates ≥ 10 × top-k`（卡上硬要求），且把实际用的 `k`/`num_candidates` **随结果回显**（判据⑤-2 要"从配置读并打日志"）；
+  3. 下游（ES / embedding）任何不可用都收敛成 `SearchUnavailable` ⇒ 对外是 200 + fallback，不是 500（D72 与批70 同一形状）。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import httpx
+
+from app.retrieval.cache import QueryCache
+from app.retrieval.embedding import Embedder, EmbeddingError
+from app.retrieval.es_hybrid import EsError, EsHybrid
+from app.retrieval.fusion import rrf_merge
+from app.retrieval.normalize import normalize_query
+
+
+class SearchUnavailable(RuntimeError):
+    """ES 或 embedding 不可用。调用方翻成 200 + `X-AI-Fallback: true`。"""
+
+
+@dataclass(frozen=True)
+class Face:
+    key: str
+    index: str
+    id_field: str
+    fields: list[str]
+    filters: list[dict]
+
+
+FACES: dict[str, Face] = {
+    'product': Face('product', 'ai_product_vector', 'product_id',
+                    ['name^3', 'sub_title^2', 'keywords^2', 'category_name'],
+                    [{'term': {'publish_status': 1}}, {'term': {'delete_status': 0}}]),
+    'faq': Face('faq', 'ai_faq_vector', 'faq_id',
+                ['title^3', 'chunk_text^2', 'category'], []),
+}
+
+
+class HybridSearch:
+    def __init__(self, client: httpx.AsyncClient, es_base_url: str, ollama_base_url: str, *,
+                 rrf_k: int = 60, top_k: int = 5, nc_factor: int = 10,
+                 cache: QueryCache | None = None, lexicon: dict[str, str] | None = None) -> None:
+        self.rrf_k = rrf_k
+        self.top_k = top_k
+        self.nc_factor = nc_factor
+        self._cache = cache or QueryCache()
+        self._lexicon = lexicon or {}
+        self._es = {face.key: EsHybrid(client, es_base_url, index=face.index,
+                                       rrf_k=rrf_k, top_k=top_k, id_field=face.id_field)
+                    for face in FACES.values()}
+        self._embed = Embedder(client, ollama_base_url)
+
+    @staticmethod
+    def face(corpus: str) -> Face:
+        face = FACES.get(corpus)
+        if face is None:
+            raise ValueError(f'未知语料面 {corpus!r}，可选 {sorted(FACES)}')
+        return face
+
+    async def search(self, raw_query: str, corpus: str = 'product', *, top_k: int | None = None) -> dict:
+        face = self.face(corpus)                       # ValueError ⇒ 调用方翻 400，这是用法错不是故障
+        k = top_k or self.top_k
+        normalized = normalize_query(raw_query, self._lexicon)
+        search_text = normalized.text or raw_query      # 价格/类目抽走之后剩下的检索词；全被抽干就回原始串
+        key = f'{corpus}|{normalized.cache_key()}'
+
+        async def fill() -> dict:
+            try:
+                bm25_ids = await self._es[face.key].bm25(search_text, size=k,
+                                                         fields=face.fields, filters=face.filters)
+                vector = await self._embed.embed(raw_query)
+                knn_ids = await self._es[face.key].knn(vector, k=k)
+            except (EsError, EmbeddingError, httpx.HTTPError) as e:
+                raise SearchUnavailable(f'{type(e).__name__}: {str(e)[:160]}') from e
+            return {'bm25_ids': bm25_ids, 'knn_ids': knn_ids}
+
+        was_hit = self._cache.hits
+        try:
+            fetched = await self._cache.aget_or_fill(key, fill)
+        except SearchUnavailable:
+            raise
+        cache_hit = self._cache.hits > was_hit
+
+        merged = rrf_merge([fetched['bm25_ids'], fetched['knn_ids']], k=self.rrf_k, top_n=k)
+        return {
+            'corpus': corpus,
+            'queryRaw': raw_query,
+            'normalized': normalized.canonical(),
+            'cacheKey': key,
+            'cacheHit': cache_hit,
+            'topK': k,
+            'rrfK': self.rrf_k,
+            'numCandidates': max(self.nc_factor * k, k),   # es_hybrid 里真正发给服务端的那个数
+            'bm25Ids': fetched['bm25_ids'],
+            'knnIds': fetched['knn_ids'],
+            'hits': [{'id': i, 'score': round(s, 6)} for i, s in merged],
+        }

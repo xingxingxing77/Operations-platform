@@ -40,6 +40,12 @@ REQUIRED_KEYS = (
 OPTIONAL_KEYS = (
     "mall.ai.search.base-url",
     "mall.ai.ticket.secret",
+    # 批71 第四段：mall-ai 侧混合检索直连 ES 的基址。同样**刻意不进 REQUIRED_KEYS** ——
+    # 缺了只是 /retrieval/search 这一格降级（200 + fallback），不许把批66 那格「配齐五键起得来」弄回退。
+    "mall.ai.es.base-url",
+    "mall.ai.es.ollama-base-url",
+    "mall.ai.retrieval.rrf-k",
+    "mall.ai.retrieval.top-k",
 )
 
 
@@ -58,6 +64,11 @@ class Settings:
     # 可选（见 OPTIONAL_KEYS）：缺省 = 对应能力降级，不是启动失败
     search_base_url: str | None = None
     ticket_secret: str | None = None
+    es_base_url: str | None = None
+    ollama_base_url: str | None = None
+    # 判据⑤-2 要的是「RRF 常数 k 从配置读并打日志」⇒ 这两个数不许写死在代码里
+    rrf_k: int = 60
+    recall_top_k: int = 5
 
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
@@ -66,6 +77,10 @@ class Settings:
             "llmModel": self.llm_model,
             "portalBaseHost": _host(self.portal_base_url),
             "searchBaseHost": _host(self.search_base_url) if self.search_base_url else "unset",
+            "esBaseHost": _host(self.es_base_url) if self.es_base_url else "unset",
+            "ollamaBaseHost": _host(self.ollama_base_url) if self.ollama_base_url else "unset",
+            "rrfK": str(self.rrf_k),
+            "recallTopK": str(self.recall_top_k),
             "apiKeyLength": str(len(self.llm_api_key)),
             "internalTokenLength": str(len(self.internal_token)),
             "ticketSecretSet": "Y" if self.ticket_secret else "N",
@@ -114,6 +129,11 @@ def parse_config(text: str) -> Settings:
     missing = [key for key in REQUIRED_KEYS if not _dig(tree, key)]
     if missing:
         raise ConfigError("mall-ai-dev.yaml 缺键（不给默认值，缺就起不来）：" + "、".join(missing))
+    es_base = _optional(tree, "mall.ai.es.base-url")
+    ollama_base = _optional(tree, "mall.ai.es.ollama-base-url")
+    if es_base and not ollama_base:
+        raise ConfigError("配了 mall.ai.es.base-url 但没配 mall.ai.es.ollama-base-url："
+                          "混合检索需要 embedding 才能跑 kNN 那一路，不给默认端口是刻意的（连不上要看得见）")
     return Settings(
         llm_base_url=str(_dig(tree, "mall.ai.llm.base-url")).rstrip(),
         llm_model=str(_dig(tree, "mall.ai.llm.model")).strip(),
@@ -121,8 +141,24 @@ def parse_config(text: str) -> Settings:
         internal_token=str(_dig(tree, "mall.ai.internal.token")).strip(),
         portal_base_url=str(_dig(tree, "mall.ai.portal.base-url")).rstrip(),
         search_base_url=_optional(tree, "mall.ai.search.base-url"),
+        es_base_url=_optional(tree, "mall.ai.es.base-url"),
+        ollama_base_url=_optional(tree, "mall.ai.es.ollama-base-url"),
+        rrf_k=_int_or(tree, "mall.ai.retrieval.rrf-k", 60),
+        recall_top_k=_int_or(tree, "mall.ai.retrieval.top-k", 5),
         ticket_secret=_optional(tree, "mall.ai.ticket.secret"),
     )
+
+
+def _int_or(tree: object, dotted: str, default: int) -> int:
+    """可选的**数值**键：缺省用 default。与凭据不同，这里给默认值不会把"配错"伪装成"能用"——
+    值本身要越界时会在装配处报错，且日志里 `rrfK`/`recallTopK` 永远打印实际生效值。"""
+    raw = _optional(tree, dotted)
+    if raw is None:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        raise ConfigError(f'{dotted} 不是整数：{raw!r}') from None
 
 
 def load_settings() -> Settings:
