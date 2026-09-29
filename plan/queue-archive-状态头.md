@@ -894,3 +894,22 @@ next_run_hint: 🔴 **下一段按这个序**：① **FA3 前端半边**（H5 `m
 # ↳ FA3 前端轮搬出
 self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
 ```
+
+## 8. ⑤-4 上游写路径轮（2026-09-29 22:2x）搬走的六把键
+
+> 键名就是它当时的键；正文一字未改。`mode` / `self_stop` 本轮没改值（仍成立），按协议一并留档。
+
+```text
+# ↳ ⑤-4 上游轮搬出
+mode: staged-execution          # 🔴 **2026-09-29 20:2x 计划体系卫生轮翻面**（旧值 `halted` 的正文已逐字追加到 `plan/queue-archive-状态头.md` §3，本文件不再用 `*_archived_*` 键存档）。**为什么现在敢翻（一手读数，不是推断）**：`halted` 那段自述的唯一卡点是「作业 `0c184a29` 仍 `enabled=1`、执行会话内没有排程工具、停用只能由用户做」—— 而**用户已经做了**：`main.sqlite::scheduled_tasks` 只读现证 `enabled=0` / `pause_reason=manual` / `next_run=null` / `updated_at=2026-09-24 14:12:34`（工装 `.qoder-tmp/s3-jobs.py`，20:0x 复跑）。⇒ 卡点于 09-24 14:12 消解，只是没人勾账（同一批 `self_stop` 也一起结案）。🔴 **本键不是每小时槽的开关**：那把开关是作业的 `enabled`（现值 0）；本键只决定「领批开发」还是「只做观测」。现行分工 = `AGENTS.md` §0（09-29 17:0x D70 单一开发方）⇒ 接手那棒会话自己领批、自己验证。
+# ↳ ⑤-4 上游轮搬出
+cursor: 🔴 **2026-09-29 21:5x~22:0x FA3 前端半边已交 ⇒ FA3 整条收口**（H5 搜索页接 AI 检索与洞察 + 回落提示；零 DDL、零 Java 行为改动（只改降级日志）、只本地提交）。读者要点：① 🔴 **路由口径**：页面只在「有关键词 + 默认排序 + 有票」时走 `/aiSearch`，其余（匿名 / 显式销量·价格排序 / 纯分类浏览）走原路且 **AI 元素一个都不出现** —— 三条理由都是实测逼出来的（`/aiSearch` 不支持 sort；匿名回落不带 `highlightName`；换票 401 = 登出跳登录）；② **端到端四格真读数**：会员 ⇒ 画出真洞察一句；**停 mall-ai** ⇒ 回落条 + 列表照常 6 件（判据⑥不拖累）；匿名 ⇒ 不换票不调 AI 口（对照格）；洞察失败 ⇒ 固定话术 + 降级样式；③ 🔴 **当批抓四个缺陷全修**，最要紧的是 **`insight` 默认 `max-tokens=200` 被思考型模型推理吃光 ⇒ `content` 回空 ⇒ 页面降级**（现场日志 `empty-generation`）⇒ 默认改 **800**；④ 另一条是 `AiSearchService` 降级日志只记最外层类名（`RestClientException`），一线分不出连不上/读超时 ⇒ 改记「最外层 + 根因 + 消息」（改后打出 `ResourceAccessException/ConnectException`）；⑤ 基线：pytest **139** 不变、门禁 **217** 不变（Java 只动日志）、H5 `build:h5` exit 0；⑥ 凭据（登录串）只落 gitignored 文件且**收口已删并证已删**。取证 `logs/2026-09-29-FA3轮-aiInsight端点与证据不足不编.md` §6
+# ↳ ⑤-4 上游轮搬出
+last_run: 2026-09-29T21:5x~22:0x      # 会话（**FA3 前端半边 · C 档：search+gateway+portal 三 JVM + mall-ai + H5 dev 同起** · 零 DDL）：先读 H5 现有 AI 通道（`apis/ai.ts` 已有换票口）⇒ 定「只在有票+默认排序+有关键词时走 AI」这条路 ⇒ 落三个文件；端到端四格（会员 / 停 mall-ai / 匿名 / 洞察失败）全部当场落盘。⚠️ 现场抓到四个缺陷：`max-tokens=200` 太小致 `empty-generation`（改 800）、降级日志丢根因（改）、两处文档缺调用方口径；⚠️ 两处工装事实：面板 viewport 0×0 ⇒ 走 `evaluate_script` 派发；同 URL 再导航是空操作 ⇒ 必须 `reload+ignoreCache`（先被旧 DOM 骗过一次）。⚠️ 本轮破例同时起 3 枚 JVM（avail 1.74 GiB，起得来），已记。凭据文件已删。
+# ↳ ⑤-4 上游轮搬出
+last_result: fa3-frontend-half-h5-wires-ai-search-and-insight-e2e-four-grids # FA3 整条收口（后端+前端）；# 四个缺陷当批修完；pytest 139 / 门禁 217 / H5 build exit 0 三条基线不回退
+# ↳ ⑤-4 上游轮搬出
+next_run_hint: 🔴 **下一段按这个序**：① **⑤-4 的上游写路径那一半**（admin 改发布状态 → `ProductIndexSyncService` 刷 `pms` → 向量索引对齐 ≤1 分钟）—— 要 JVM + 管理员登录态，是 ⑤-4 唯一挂着的判据；② `ai_product_vector` 的**常驻对齐归属**（`jobs/embedding_job.py --interval` 谁拉起：进程管理器 / systemd / cron，**未定**）；③ 别名表残留（`app.retrieval` 那侧只剩 in-situ 一格）；④ 三条待你点头：**insight 客户端要不要 `max_retries=0`**（现在一次 429 打 3 发）、**⑤-6 的「分数阈值」要不要做**（要先把 kNN/BM25 原始分从检索层带出来，且得扩语料才谈得上标定）、**「真压 StepFun 限流拿真 429」**（≈¥1，且是打第三方限流器）；⑤ 可顺手做的小项：`aiSearch` 的 `list` 目前不带 `highlightName`（AI 路径因此没有关键词高亮）—— 要不要在 Java 侧把高亮带上，属 A2.1 的增强。🔴 **读法照卫生轮**：一条命令取 6 把键 + `baseline_*`；⛔ 收口别在队列里新建 `*_archived_*` 键（本轮六把在归档文件的 §7）
+# ↳ ⑤-4 上游轮搬出
+self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
+```

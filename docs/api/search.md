@@ -286,3 +286,28 @@ mvn -o -pl mall-search test "-Dtest=SearchEsChainIT" "-Dtest.excludedGroups=" "-
   `SearchUnavailable` ⇒ 同一形状已有读数）；**「断云端 + 真 429」这一格在现行架构里没有承载体** ——
   检索热路径零 generation（§6.5 ④ 的 LLM 改写已移出、rerank 的 L2 云端只服务 A4/A5），
   `/retrieval/search` 根本不发云端请求 ⇒ 该格应改归 `aiInsight`（⑤-6/FA3）或批72 的 L2。
+
+
+## 9. 商品上下架 → ES `pms` → 向量索引 的对齐链（2026-09-29 22:0x 实测）
+
+三段，各管一段，**同步是"尽力"的**（下游坏了不回滚业务写，失败落 `pms_es_sync_fail_log`，见 D53/D54）：
+
+1. **admin 写**：`POST /mall-admin/product/update/publishStatus?ids=&publishStatus=`（`PmsProductController.java:94`）
+2. **刷 `pms`**：事务**提交之后**才动手（`ProductIndexSyncService` 的 afterCommit）——它自己判"该建还是该删"
+   （search 侧 `create(id)` 对下架/软删商品查不出行、会把旧文档留在 ES 里），发 Feign `POST /mall-search/internal/esProduct/{create|delete}/{id}`。
+3. **刷向量**：`mall-ai/jobs/embedding_job.py` 按 tick 比 `pms` ↔ `ai_product_vector`（触发源 A，见 D73）。
+
+**一手上游读数**（目标商品 id=27，作业 `--interval 30` 在跑；改前 `pms` 有文档、向量有文档）：
+
+| 动作 | `pms` 反映 | 向量索引反映 | 合计 |
+|---|---|---|---|
+| 下架（`publishStatus=0`，admin 回 `code:200 count=1`） | **0.31 s** 后文档消失 | **26.19 s** 后向量删除（一个 tick） | **26.8 s** ⇒ 判据⑤-4「增量 ≤1 分钟」**成立** |
+| 还原（`publishStatus=1`） | 0.32 s 后文档回来 | 32.76 s 后向量回来 | — |
+
+**数据安全（同批读数）**：改动只经 admin 接口、只动 `pms_product.publish_status` 一行；
+改后回读 `id=27 → publish_status=1, delete_status=0`、在架商品数 **20**（回到基线）、
+🔴 保护行 `pms_sku_stock` 98/102 的 `stock/lock_stock` = **85/-24** 与 **99/-8**（脏值完好、未触碰）、
+失败账里 id=27 的两行是 **2026-09-24 的旧记录且 `status=RESOLVED`**（本次两次写都没造新行）。
+
+⚠️ **仍未做的两个面**：`jobs/embedding_job.py` 目前**只有商品面**（`pms` ↔ `ai_product_vector`），
+卡上判据⑤-4 的另两条写路径 —— `cms_help` 新建与 `pms_comment`（走 portal API）—— **作业尚未覆盖**（属代码缺口，不是读数缺口）。
