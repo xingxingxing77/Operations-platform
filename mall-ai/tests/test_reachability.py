@@ -1,0 +1,100 @@
+"""可达性判据：治「写好了没人调」这一类病。
+
+出处：2026-09-29 侧车 in-situ 轮现证 —— 批70 的自签票验签四件在主干上是死代码，
+而当时 97 条判据**全绿**（假客户端只测被调到的函数，永远不会问"有人调它吗"）。
+⇒ 这条判据不测行为，只测一件事：**从 `app.main` 出发，走 import 图能不能到每一个模块**。
+
+🔴 白名单不是免罪金牌：它要求 `不可达集合 == 白名单键集合` **双向相等** ——
+  - 多出一个没登记的死模块 ⇒ 红（新债当场露）；
+  - 白名单里的模块被接上线了却没清账 ⇒ 也红（账不能烂在那儿）。
+每个键都写清归属批，等于把"这批欠接线"这件事变成机器可读的台账。
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parent.parent / 'app'
+
+# 未接线的模块 → (归属, 一句话原因)。删条目 = 该模块已接上或已删除，必须同步。
+DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
+    'app.state': ('批73/74', 'LangGraph 状态与交接三字段；`/chat/stream` 骨架还没接图，接上即清账'),
+    'app.checkpoint': ('批73/74', 'AsyncSqliteSaver 装配同上（批70 交付时就是"件已就位、无人调用"）'),
+    'app.security.redact': ('批73 或独立小批', '日志打码与只读泄漏检测；现在 main.py 直接 LOGGER，未过 redact'),
+    'app.retrieval.normalize': ('批71 第四段', 'A2.3 归一层已落码并有真链路探针，但主干检索入口未建'),
+    'app.retrieval.fusion': ('批71 第四段', '客户端 RRF 同上'),
+    'app.retrieval.cache': ('批71 第四段', 'TTL 缓存同上（含 aget_or_fill）'),
+    'app.retrieval.embedding': ('批71 第四段', 'bge-m3 客户端；探针在用，主干无调用方'),
+    'app.retrieval.es_hybrid': ('批71 第四段', '双路召回与索引装配；探针在用，主干 `/aiSearch` 那侧还没建'),
+}
+
+
+def _module_graph() -> dict[str, set[str]]:
+    mods: dict[str, set[str]] = {}
+    for path in sorted(APP_DIR.rglob('*.py')):
+        parts = path.relative_to(APP_DIR).with_suffix('').parts
+        name = 'app.' + '.'.join(parts)
+        edges: set[str] = set()
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+            if isinstance(node, ast.ImportFrom) and node.module and node.module.split('.')[0] == 'app':
+                edges.add(node.module)
+                edges.update(f'{node.module}.{a.name}' for a in node.names)   # from app.x import y（y 可能是子模块）
+            elif isinstance(node, ast.Import):
+                edges.update(a.name for a in node.names)
+        mods[name] = edges
+    return mods
+
+
+def _reachable(mods: dict[str, set[str]], start: str = 'app.main') -> set[str]:
+    seen: set[str] = set()
+    stack = [start]
+    while stack:
+        cur = stack.pop()
+        if cur in seen or cur not in mods:
+            continue
+        seen.add(cur)
+        for edge in mods[cur]:
+            # 逐步上溯补父包：`from app.security.auth import x` 会执行 `app.security` 这个包
+            pieces = edge.split('.')
+            for i in range(len(pieces), 1, -1):
+                ancestor = '.'.join(pieces[:i])
+                if ancestor in mods and ancestor not in seen:
+                    stack.append(ancestor)
+    return seen
+
+
+def _debt(mods: dict[str, set[str]]) -> set[str]:
+    """不可达集合，**扣掉包初始化文件**（`app/__init__.py` 这类在 import 子模块时必然被执行，算它可达）。"""
+    reach = _reachable(mods)
+    return {m for m in mods if m not in reach and not m.endswith('.__init__') and m != 'app.__init__'}
+
+
+def test_positive_control_the_walker_actually_resolves_edges():
+    """扫描器若恒回"全不可达"，后面那条相等断言会被白名单掩盖成假绿 ⇒ 先证明它能看见边。"""
+    mods = _module_graph()
+    reach = _reachable(mods)
+    for must in ('app.main', 'app.ticket', 'app.security.ai_ticket', 'app.llm', 'app.config', 'app.frames'):
+        assert must in reach, f'{must} 本该从 app.main 可达 ⇒ 扫描器或 import 图坏了'
+
+
+def test_unreachable_modules_are_exactly_the_registered_debt():
+    debt = _debt(_module_graph())
+    assert debt == set(DEBT_ALLOWLIST), (
+        f'新增死代码（未登记）：{sorted(debt - set(DEBT_ALLOWLIST))}；'
+        f'已接线却没清账：{sorted(set(DEBT_ALLOWLIST) - debt)}')
+
+
+def test_every_debt_entry_names_an_owner_batch():
+    """白名单不许写"以后再说"——每条必须指到归属批，否则等于没登记。"""
+    for module, (owner, reason) in DEBT_ALLOWLIST.items():
+        assert owner.startswith('批'), (module, owner)
+        assert len(reason) >= 8, (module, reason)
+
+
+def test_checkpoint_and_state_stay_off_the_import_path_of_the_ticket_flow():
+    """反向对照（防"顺手全局 import"把死代码变成活代码来糊这条判据）：
+    票校验那条链上不该牵进 LangGraph 状态/快照。"""
+    mods = _module_graph()
+    for module in ('app.ticket', 'app.security.ai_ticket', 'app.security.auth'):
+        assert not ({'app.state', 'app.checkpoint'} & mods[module]), module
