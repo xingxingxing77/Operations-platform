@@ -201,6 +201,13 @@ public class AiSearchService {
      * 又拒绝显式传 0（"pageNum 必须从 1 开始"）⇒ 在 HTTP 面上 0 基首页**只能靠"不传"表达**。
      * 这个口按调用方的直觉收 1 基（与前端的页码状态一致），换算收在这一个点。
      * ⚠️ 与 {@code GET /esProduct/search} 的裸语义**不同**，两者都记在 docs/api/search.md §8。
+     *
+     * <p>🔴 <b>这里必须调 8 参重载（{@code sort=0}、无 filter），不能调 3 参那个</b>（2026-09-29 实测后定稿）：
+     * 3 参重载走派生查询 {@code findByNameOrSubTitleOrKeywords}（朴素 bool/should），而 C 端搜索页走的
+     * {@code GET /esProduct/search} 是 8 参重载的 **function_score（name×10 / subTitle×5 / keywords×2、minScore 2.0）**
+     * ⇒ 两条路算分不同、排序就不同。实测（`:8081`，同 keyword 同页各连打 5 次）：8 参 → `[28,33,40]`（5/5 稳定）、
+     * 3 参 → `[33,27,28]`（5/5 稳定）—— 各自确定，但**互不相等**。降级的意义是「退回用户本来会看到的那份结果」，
+     * 所以回落必须与正常搜索**同一条查询构造器**。
      */
     private AiSearchResult localFallback(String query, String face, int pageNum, int pageSize,
                                          String reason, String traceId) {
@@ -220,7 +227,7 @@ public class AiSearchService {
             LOGGER.warn("corpus={} 无本机回落物 ⇒ 空结果 + fallback=true（reason={}）", face, result.getReason());
             return result;
         }
-        Page<EsProduct> page = esProductService.search(query, Math.max(pageNum - 1, 0), pageSize);
+        Page<EsProduct> page = esProductService.search(query, null, null, Math.max(pageNum - 1, 0), pageSize, 0, null, null);
         result.setReason(reason);
         result.setList(page.getContent());
         result.setTotal(page.getTotalElements());

@@ -27,6 +27,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -64,7 +65,8 @@ class AiSearchServiceTest {
         upstream.start();
         baseUrl = "http://127.0.0.1:" + upstream.getAddress().getPort();
         // 回落的落点：默认给一页 BM25 结果，各判据按需覆写
-        when(esProductService.search(anyString(), anyInt(), anyInt()))
+        // 回落走的是 8 参重载（sort=0、无 filter）—— 与 GET /esProduct/search 同一条查询构造器
+        when(esProductService.search(anyString(), any(), any(), anyInt(), anyInt(), anyInt(), any(), any()))
                 .thenReturn(page(product(45L, "小米蓝牙耳机"), product(30L, "T恤")));
     }
 
@@ -185,7 +187,7 @@ class AiSearchServiceTest {
         assertThat(result.getReason()).isEqualTo("ticket-missing;no-local-fallback-for-corpus");
         assertThat(result.getList()).as("⛔ 不许拿商品列表冒充 FAQ 答案").isEmpty();
         assertThat(result.getTotal()).isZero();
-        verify(esProductService, never()).search(anyString(), anyInt(), anyInt());
+        verify(esProductService, never()).search(anyString(), any(), any(), anyInt(), anyInt(), anyInt(), any(), any());
     }
 
     // ===== 7. 命中里有的 id 在 pms 里查不到（向量索引比 pms 新） =====
@@ -239,19 +241,22 @@ class AiSearchServiceTest {
 
         assertThat(result.getPageNum()).as("回显给调用方的仍是它给的 1 基页码").isEqualTo(3);
         assertThat(result.getPageSize()).isEqualTo(7);
-        verify(esProductService).search(eq("耳机"), eq(2), eq(7));
+        verify(esProductService).search(eq("耳机"), isNull(), isNull(), eq(2), eq(7), eq(0), isNull(), isNull());
     }
 
     // ===== 10b. 首页：1 ⇒ 0（这条是上面那个换算的边界） =====
     @Test
-    @DisplayName("pageNum=1 落到服务层的第 0 页（否则「首页」会变成第二页：实测 total=6 而 list 空）")
+    @DisplayName("pageNum=1 落到服务层的第 0 页，且走的是与 /esProduct/search 同一条 8 参重载")
     void firstPageMapsToZero() {
         upstreamBody = "{\"code\":200,\"message\":\"success\",\"data\":{\"fallback\":true,\"reason\":\"not-configured\",\"hits\":[]}}";
 
         AiSearchResult result = service().search("小米", "product", null, 1, 10);
 
         assertThat(result.getList()).as("阳性对照：首页必须真有内容").hasSize(2);
-        verify(esProductService).search(eq("小米"), eq(0), eq(10));
+        verify(esProductService).search(eq("小米"), isNull(), isNull(), eq(0), eq(10), eq(0), isNull(), isNull());
+        // 🔴 反向钉死：3 参重载是派生查询（朴素 bool/should），与 C 端搜索页的 function_score 算分不同
+        // ⇒ 用它会让降级后的列表顺序与正常搜索不一样（2026-09-29 实测，见 AiSearchService 的 javadoc）
+        verify(esProductService, never()).search(anyString(), anyInt(), anyInt());
     }
 
     // ===== 11. 200 但形状不认识：必须是回落，不能是「AI 路径 + 0 条」 =====
