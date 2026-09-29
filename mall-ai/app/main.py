@@ -31,6 +31,7 @@ from app.insight import MAX_HITS, InsightUnavailable, InsightWriter
 from app.llm import LlmStream
 from app.retrieval.service import HybridSearch, SearchUnavailable
 from app.retrieval.rerank import CrossEncoderReranker
+from app.retrieval.rerank_l2 import CloudListwiseReranker
 from app.agents.cs import build_graph
 from app.checkpoint import open_checkpoint
 from app.memory.preference import PreferenceStore
@@ -168,8 +169,20 @@ async def lifespan(app: FastAPI):
     # A4/§3.4：记忆接缝（读/写会员 AI 跨会话偏好，走 portal 的内部口）。
     # 🔴 表是真相；读超时/通道断 ⇒ 这一轮回"无画像"并标降级，⛔ 不翻 500。
     app.state.memory = PreferenceStore(app.state.java)
+    # A2.2 L2：云端 listwise 精排（**只**给 A4 最终推荐）。🔴 与洞察/分析器**同一枚客户端**
+    #   （`app.state.llm`）—— ⛔ 不 new 第二枚；D75 那条 `max_retries=0` 的执行**不排在本批**。
+    #   五道闸从配置读（缺省即代码默认值）：并发 / 日发数 / 日 token / 单发 / 单次等待。
+    app.state.l2 = CloudListwiseReranker(
+        app.state.llm, max_concurrency=settings.l2_max_concurrency,
+        max_calls_per_day=settings.l2_max_calls_per_day,
+        max_tokens_per_day=settings.l2_max_tokens_per_day,
+        max_tokens=settings.l2_max_tokens, timeout_seconds=settings.l2_timeout_seconds)
     app.state.cs_graph = build_graph(app.state.java, app.state.search, app.state.memory,
+                                     l2=app.state.l2,
                                      checkpointer=await app.state.checkpoint_cm.__aenter__())
+    LOGGER.info('L2 精排已装配（同一枚 llm 客户端）：并发≤%d 日发数≤%d 日token≤%d 单发≤%d 超时=%ss',
+                settings.l2_max_concurrency, settings.l2_max_calls_per_day,
+                settings.l2_max_tokens_per_day, settings.l2_max_tokens, settings.l2_timeout_seconds)
     LOGGER.info("mall-ai 就绪 %s", settings.fingerprint())
     try:
         yield

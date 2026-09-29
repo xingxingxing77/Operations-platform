@@ -57,6 +57,15 @@ OPTIONAL_KEYS = (
     # A5 评价分析：单发 token 上限与单次等待上限（闸，缺省即默认值 800 / 12s）
     "mall.ai.analysis.max-tokens",
     "mall.ai.analysis.timeout-seconds",
+    # A2.2 L2 云端 listwise 的五道闸（并发 / 日发数 / 日 token / 单发 / 单次等待）。
+    # 🔴 与 insight/analysis 同口径：它们是**闸**不是密钥 ⇒ 缺省走代码默认值，⛔ 不许因此起不来。
+    #    ⛔ 也刻意不设 "enabled" 开关：L2 的启用由"这五个键的实际取值"与接线决定，
+    #    多一个开关就多一处能与现场不一致的状态（AGENTS §1 单一来源）。
+    "mall.ai.rerank.l2.max-concurrency",
+    "mall.ai.rerank.l2.max-calls-per-day",
+    "mall.ai.rerank.l2.max-tokens-per-day",
+    "mall.ai.rerank.l2.max-tokens",
+    "mall.ai.rerank.l2.timeout-seconds",
 )
 
 
@@ -99,6 +108,14 @@ class Settings:
     rerank_base_url: str | None = None
     rerank_candidates: int = 20
     rerank_timeout_seconds: float = 8.0
+    # A2.2 L2 云端 listwise（`step-3.5-flash`，复用 `mall.ai.llm.*` 那枚客户端与端点）。
+    # 🔴 五个值都是**闸**：并发闸（在途 ≤ N，超了不发请求）/ 日发数上限 / 日 token 上限 /
+    #    单发 `max_tokens` / 单次等待上限。默认值刻意保守 —— 它们是花钱路径上唯一的天花板。
+    l2_max_concurrency: int = 5
+    l2_max_calls_per_day: int = 200
+    l2_max_tokens_per_day: int = 300_000
+    l2_max_tokens: int = 2000
+    l2_timeout_seconds: float = 12.0
 
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
@@ -117,6 +134,10 @@ class Settings:
             "ticketSecretSet": "Y" if self.ticket_secret else "N",
             "rerankBaseHost": _host(self.rerank_base_url) if self.rerank_base_url else "unset",
             "rerankCandidates": str(self.rerank_candidates),
+            "l2MaxConcurrency": str(self.l2_max_concurrency),
+            "l2MaxCallsPerDay": str(self.l2_max_calls_per_day),
+            "l2MaxTokensPerDay": str(self.l2_max_tokens_per_day),
+            "l2MaxTokens": str(self.l2_max_tokens),
             "dataId": self.data_id,
         }
 
@@ -190,6 +211,11 @@ def parse_config(text: str) -> Settings:
         rerank_base_url=_optional(tree, "mall.ai.rerank.base-url"),
         rerank_candidates=_int_or(tree, "mall.ai.rerank.candidates", 20),
         rerank_timeout_seconds=_float_or(tree, "mall.ai.rerank.timeout-seconds", 8.0),
+        l2_max_concurrency=_int_or(tree, "mall.ai.rerank.l2.max-concurrency", 5),
+        l2_max_calls_per_day=_int_or(tree, "mall.ai.rerank.l2.max-calls-per-day", 200),
+        l2_max_tokens_per_day=_int_or(tree, "mall.ai.rerank.l2.max-tokens-per-day", 300_000),
+        l2_max_tokens=_int_or(tree, "mall.ai.rerank.l2.max-tokens", 2000),
+        l2_timeout_seconds=_float_or(tree, "mall.ai.rerank.l2.timeout-seconds", 12.0),
     )
 
 

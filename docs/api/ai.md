@@ -268,3 +268,50 @@
 （形状像"守卫是对的"）⇒ 改行锚定 `(?m)^\s*token:\s*(\S+)\s*$`；② 拿「改前聚合」当基线时，
 **异步触发的另一条评价恰好落在两次 reanalyze 之间** ⇒ 第二发读数变大，看着像"翻倍" ⇒
 加两道：先轮询到「已分析行数连续 3 次相同」（异步静默）+ 用**独立重算**替代"只看聚合表"。
+
+
+## 11. A2.2 **L2 云端 listwise 精排**（批72 欠段 · 2026-09-30 01:3x~02:0x 落码并实测）
+
+🔴 **它不是一条新端点**：L2 是 **A4 购物助手最终推荐**那一步里的一个**进程内环节**
+（`app/retrieval/rerank_l2.py::CloudListwiseReranker`），**只**被 `agents/shopping_guide.py::recommend()` 调用一处。
+搜索面（`/retrieval/search`、网关 `/aiSearch`）**一次云端生成都不发** —— 这条是结构事实：
+`app/retrieval/service.py` 对 `rerank_l2` 零引用，且真发一发 `/retrieval/search` 时 `l2.stats.calls == 0`。
+
+**两层的分工**（卡面原文的落点）：**L1** = 本地 cross-encoder（`rerank_server/` sidecar）在**检索热路径**里改序；
+**L2** = 云端 `step-3.5-flash` listwise 只服务 **A4 最终推荐**（卡面还写了 A5 摘要 —— 那片**尚未建**，故今天无处可接）。
+
+**模型与端点**：`step-3.5-flash` @ `https://api.stepfun.com/v1`，**复用 `app.state.llm` 那一枚客户端**
+（与对话流 / 洞察 / 评价分析同一枚；⛔ 没有第二枚客户端）。⚠️ 该实例目前**仍吃 SDK 默认重试**
+（D75 裁决的 `max_retries=0` 执行**不在本批**，见 `docs/decisions.md` D75 的勾账行）。
+
+### 11.1 五道闸（全部可选键，缺省走代码默认值 —— 闸不是密钥，⛔ 不因此起不来）
+
+| 键 | 默认 | 含义 |
+|---|---|---|
+| `mall.ai.rerank.l2.max-concurrency` | 5 | **在途并发上限**；超了**不发请求**，直接回落（理由 `concurrency-limited`） |
+| `mall.ai.rerank.l2.max-calls-per-day` | 200 | 日发数上限 |
+| `mall.ai.rerank.l2.max-tokens-per-day` | 300000 | 日 token 上限（**每发之后再判累计** —— 发前判拦不住单发） |
+| `mall.ai.rerank.l2.max-tokens` | 2000 | **单发** `max_tokens`（上限不是花销） |
+| `mall.ai.rerank.l2.timeout-seconds` | 12 | 单次等待上限 |
+
+`/health` 的 `data` 里报**实际生效值**（`l2MaxConcurrency` / `l2MaxCallsPerDay` / `l2MaxTokensPerDay` / `l2MaxTokens`）。
+
+### 11.2 降级（B-F6 语义，⛔ 不是错误）
+
+L2 不可用（429 / 超时 / 5xx / 形状不对 / 闸拦住）⇒ **回落成上游（L1/RRF）顺序**、卡片照常出，
+这一轮由 `chat_stream` 翻成 **HTTP 200 + `X-AI-Fallback: true`**（与"画像读超时降级"同一个位）。
+掉到 L2 的候选上限 `MAX_CANDIDATES = 10`；⛔ 只改顺序、⛔ 不引入新文档、⛔ 不改条数。
+
+### 11.3 一手读数（2026-09-30 02:0x）
+
+| 格 | 读数 |
+|---|---|
+| 一发真 listwise（`applied`） | `ids` 由上游 `[101,102,103]` 变 **`[101,103,102]`**；4.07 s；`total_tokens=579` |
+| 12 并发压限流 | **7 发真 `http-429`** / 5 发成功；9.38 s；收尾 `circuit_open=true` |
+| 本批花费（总闸内） | **13 发 / 4096 tokens**（闸 = 发数 16 + 单发 1200 + 日 60000） |
+| 不在热路径（两侧读数） | `/retrieval/search` ⇒ `HTTP 200`、`hits=2`、`fallback≠true`；同刻 `l2.stats.calls == 0` |
+| 回落那一格 | `HTTP 200` + **`x-ai-fallback: true`** + 卡片仍 2 条（顺序 = 上游） |
+| 阳性对照（L2 生效） | `HTTP 200`、**无** `x-ai-fallback` 头、卡片顺序 = L2 给的 `[2,1]` |
+
+⚠️ 末两格走的是**真的 `main.chat_stream` handler + 真的对话图**（ASGI 内进程，票/portal 走 `MockTransport`），
+**不是**四进程活体栈。取证：`logs/2026-09-30-批72-L2云端listwise精排.md`。

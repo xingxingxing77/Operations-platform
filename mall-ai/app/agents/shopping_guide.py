@@ -92,12 +92,16 @@ def build_query(prefs: dict, fallback_text: str) -> str:
     return query or (fallback_text or "").strip()
 
 
-async def recommend(search, prefs: dict, *, top_k: int = 3, fallback_text: str = "") -> dict:
+async def recommend(search, prefs: dict, *, top_k: int = 3, fallback_text: str = "", l2=None) -> dict:
     """复用 A2 的商品面检索 → 取候选（**这时还没法按预算筛**，见下）。
 
     🔴 为什么预算筛选挪到 :func:`card_items`：向量索引 `ai_product_vector` 里**没有 `price`**
     （本批现查：只有 name/sub_title/keywords/category_name/publish_status/delete_status/vec）——
     在这一层"按预算筛"会拿不到价、等于没筛。所以这里只做召回，价与其余的渲染字段回源 portal。
+
+    🔴 **A2.2 L2（`l2`）是唯一一处云端精排调用点**（判据⑥ 用源码扫描自证）：
+       它只重排**这次召回出来的那几条**（≤ `MAX_CANDIDATES`），⛔ 不引入新文档、⛔ 不改条数。
+       不可用（429/超时/闸拦住）⇒ 返回 `reranked=False`，调用方保留 L1 顺序并把这一轮标降级。
     """
     if search is None:
         return {"hit": False, "items": [], "reason": "no-search"}
@@ -108,7 +112,15 @@ async def recommend(search, prefs: dict, *, top_k: int = 3, fallback_text: str =
         hits = await search.search_texts(query, "product", top_k=max(top_k * 3, 6))
     except Exception as e:  # noqa: BLE001 - 检索断了就回"没找到"，⛔ 不把对话打断
         return {"hit": False, "items": [], "reason": f"search:{type(e).__name__}"}
-    return {"hit": bool(hits), "items": hits, "reason": "ok" if hits else "no-hit"}
+    base = {"hit": bool(hits), "items": hits, "reason": "ok" if hits else "no-hit"}
+    if l2 is None or len(hits) < 2:
+        return base
+    outcome = await l2.listwise_rerank(query, [(h["id"], h.get("text", "")) for h in hits], len(hits))
+    if not outcome.applied:
+        return {**base, "reranked": False, "rerankReason": outcome.reason}
+    by_id = {h["id"]: h for h in hits}
+    return {**base, "items": [by_id[i] for i in outcome.ids if i in by_id],
+            "reranked": True, "rerankReason": None}
 
 
 async def card_items(java, hits: list[dict], prefs: dict, *, limit: int = 3) -> list[dict]:

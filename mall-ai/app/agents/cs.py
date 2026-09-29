@@ -137,8 +137,12 @@ def generate_final_reply(state: MallState) -> dict[str, Any]:
             "finish_reason": "plain-llm", "agent_path": _append(state, "reply")}
 
 
-def build_graph(java, search, memory=None, checkpointer=None):
-    """装配图。`java` / `search` / `memory` 走闭包绑定；`checkpointer` 传了才跨轮持久化。"""
+def build_graph(java, search, memory=None, checkpointer=None, l2=None):
+    """装配图。`java` / `search` / `memory` / `l2` 走闭包绑定；`checkpointer` 传了才跨轮持久化。
+
+    `l2` = A2.2 的云端 listwise 精排器（`app.retrieval.rerank_l2`）；默认 None = 不接（A4 的最终
+    推荐就停在 L1/RRF 顺序）。它是**唯一**消费 L2 的地方（判据⑥）。
+    """
     from app.agents import shopping_guide
     from app.tools.faq_tools import search_policy
     from app.tools.order_tools import recent_orders
@@ -186,11 +190,16 @@ def build_graph(java, search, memory=None, checkpointer=None):
                            "retryCount": ask_retry})
             finish, pending, note = "clarify", PENDING_SHOPPING, None
         else:
-            got = await shopping_guide.recommend(search, prefs, fallback_text=text)
+            got = await shopping_guide.recommend(search, prefs, fallback_text=text, l2=l2)
             # 🔴 卡片载荷（含价与图）在这里成形：向量索引里没有 price/pic，回源 portal 才拿得到
             items = await shopping_guide.card_items(java, got.get("items", []), prefs)
             prices = shopping_guide.prices_of(items) or list(last_prices)
             note = None if items else got.get("reason")
+            # A2.2 L2：云端精排没生效（429/超时/闸拦住）⇒ 这一轮标降级（B-F6 语义：AI 那一跳降级了），
+            # 对外由 `chat_stream` 翻成 200 + `X-AI-Fallback: true`。⛔ 不是错误，卡片照常出。
+            if got.get("reranked") is False:
+                degraded = True
+                note = note or f"rerank-{got.get('rerankReason')}"
             frames.append({"frame": "card", "kind": "product", "items": items,
                            "note": note, "preferenceHint": _hint(prefs)})
             frames.append({"frame": "llm", "text": _llm_grounding(prefs, items)})
