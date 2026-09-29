@@ -25,8 +25,13 @@ class LlmStream:
         self._model = settings.llm_model
         self._client = AsyncOpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key, timeout=timeout)
 
-    async def stream_text(self, messages: Sequence[dict[str, str]]) -> AsyncIterator[str]:
-        stream = await self._client.chat.completions.create(model=self._model, messages=list(messages), stream=True)
+    async def stream_text(self, messages: Sequence[dict[str, str]],
+                          max_tokens: int | None = None) -> AsyncIterator[str]:
+        """`max_tokens` 是给「花钱判据」装的单发闸 —— 思考型模型内部迭代会自己堆 token，
+        不封顶的话一条 76 字的输入也能烧出一笔离谱的账（本仓现证过一次）。"""
+        kwargs = {'max_tokens': max_tokens} if max_tokens else {}
+        stream = await self._client.chat.completions.create(model=self._model, messages=list(messages),
+                                                            stream=True, **kwargs)
         try:
             async for chunk in stream:
                 choices = getattr(chunk, "choices", None)
