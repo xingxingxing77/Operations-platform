@@ -45,12 +45,16 @@ FACES: dict[str, Face] = {
 class HybridSearch:
     def __init__(self, client: httpx.AsyncClient, es_base_url: str, ollama_base_url: str, *,
                  rrf_k: int = 60, top_k: int = 5, nc_factor: int = 10,
-                 cache: QueryCache | None = None, lexicon: dict[str, str] | None = None) -> None:
+                 cache: QueryCache | None = None, lexicon: dict[str, str] | None = None,
+                 categories: list[str] | None = None) -> None:
         self.rrf_k = rrf_k
         self.top_k = top_k
         self.nc_factor = nc_factor
         self._cache = cache or QueryCache()
         self._lexicon = lexicon or {}
+        # 类目词表真来源 = portal 的 /product/categoryTreeList（启动期取一次）。取不到就是空表 ⇒
+        # 复合词不拆、某些措辞 BM25 召 0，这是**能力降级**；⛔ 不许内置硬编码表去凑判据
+        self._categories = list(categories or [])
         self._es = {face.key: EsHybrid(client, es_base_url, index=face.index,
                                        rrf_k=rrf_k, top_k=top_k, id_field=face.id_field)
                     for face in FACES.values()}
@@ -66,8 +70,10 @@ class HybridSearch:
     async def search(self, raw_query: str, corpus: str = 'product', *, top_k: int | None = None) -> dict:
         face = self.face(corpus)                       # ValueError ⇒ 调用方翻 400，这是用法错不是故障
         k = top_k or self.top_k
-        normalized = normalize_query(raw_query, self._lexicon)
-        search_text = normalized.text or raw_query      # 价格/类目抽走之后剩下的检索词；全被抽干就回原始串
+        normalized = normalize_query(raw_query, self._lexicon, self._categories)
+        # 🔴 BM25 的检索式 = 残余词 + 类目规范词（只拿残余词的话，「蓝牙耳机」拆完只剩「蓝牙」，
+        #    类目那一路的信息就丢了）；全空才回原始串
+        search_text = ' '.join(x for x in [normalized.text, *normalized.categories] if x) or raw_query
         key = f'{corpus}|{normalized.cache_key()}'
 
         async def fill() -> dict:

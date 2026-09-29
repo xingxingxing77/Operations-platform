@@ -60,7 +60,7 @@ async def main() -> int:
     r['faq_rows'], r['chunks'] = len(rows), len(chunks)
     print(f'FAQ rows={len(rows)} -> chunks={len(chunks)}（按「标题+段落」切，一条 3 段）')
 
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(trust_env=False) as client:
         emb = Embedder(client, OLLAMA)
         es = EsHybrid(client, ES, index=IDX, rrf_k=60, top_k=K, id_field='faq_id')
 

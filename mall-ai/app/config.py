@@ -106,7 +106,9 @@ def fetch_raw_config(addr: str = NACOS_ADDR, group: str = NACOS_GROUP, data_id: 
     """Nacos v1 读接口。v3 的 console/admin 口要么 404 要么 403，只有 v1 可用（docs/architecture.md:75）。"""
     url = f"http://{addr}/nacos/v1/cs/configs"
     try:
-        resp = httpx.get(url, params={"dataId": data_id, "group": group}, timeout=8.0)
+        resp = httpx.get(url, params={"dataId": data_id, "group": group}, timeout=8.0, trust_env=False)
+        # 🔴 trust_env=False：httpx 默认读 Windows 系统代理，会把发给 127.0.0.1:8848（SSH 隧道）的请求丢进代理
+        #    ⇒ 回 502 空体，被误读成「Nacos 里没这个 dataId」。本轮现证两次（侧车起不来 + 探针拿 ES 502）。
     except httpx.HTTPError as e:
         raise ConfigError(f"读不到 Nacos（{addr}）：{type(e).__name__}；第一动作是确认 `ssh -fN mallcloud` 在跑") from e
     if resp.status_code != 200:

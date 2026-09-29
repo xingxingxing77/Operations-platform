@@ -68,11 +68,43 @@ class SearchBody(BaseModel):
     corpus: str = Field(default='product', max_length=16)
 
 
+async def _load_categories(java: JavaClient) -> list[str]:
+    """启动期从 `/product/categoryTreeList` 取类目名，展平成词表。失败 ⇒ 空表 + WARNING（服务照常起）。"""
+    try:
+        res = await java.product_categories()
+    except Exception as e:  # noqa: BLE001 任何取数失败都只是"词表为空"这一档降级
+        LOGGER.warning('类目词表取数失败 ⇒ 归一按空词表起步：%s: %s', type(e).__name__, str(e)[:120])
+        return []
+    data = getattr(res, 'data', None)
+    if not data:
+        LOGGER.warning('类目词表返回空（fallback=%s）⇒ 归一按空词表起步', getattr(res, 'fallback', '?'))
+        return []
+    out: list[str] = []
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            name = node.get('name')
+            if isinstance(name, str) and name.strip() and name not in out:
+                out.append(name.strip())
+            for child in node.get('children') or []:
+                walk(child)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(data)
+    return out
+
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = load_settings()
     app.state.settings = settings
-    app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=3.0))
+    app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=3.0), trust_env=False)
+    # 🔴 trust_env=False 是必需的：httpx 默认会读 Windows 系统代理（registry），把发给
+    #    127.0.0.1:9200/8848 这类**本机隧道**的请求也丢进代理 ⇒ 代理回 502 空体，看起来像 ES 挂了。
+    #    2026-09-29 in-situ 现证：同一请求 trust_env=True 得 502/len0，False 得 200/len1137。
     app.state.llm = LlmStream(settings)
     # 只读通道（批70-2）：5 个只读接口的出口。客户端复用上一条 http（判据⑦：不在请求内现建现关）。
     app.state.java = JavaClient(app.state.http, settings.portal_base_url, settings.search_base_url)
@@ -80,10 +112,15 @@ async def lifespan(app: FastAPI):
     # /retrieval/search 直接回"能力未配置"的降级形状（200 + fallback），⛔ 不许因此起不来（批66 判据⑥）。
     app.state.search = None
     if settings.es_base_url:
+        # 类目词表：从 portal 取一次树（🔴 启动期取，不进每请求 ⇒ 不是"再接一次 Java"，是装配依赖）。
+        # 取不到就空表起步 —— 那时复合词不拆、部分措辞 BM25 会召 0，属于**看得见的能力降级**（本轮就是这么现证的），
+        # ⛔ 不许拿一张硬编码小表塞进去把判据做绿。
+        categories = await _load_categories(app.state.java)
         app.state.search = HybridSearch(app.state.http, settings.es_base_url, settings.ollama_base_url,
-                                        rrf_k=settings.rrf_k, top_k=settings.recall_top_k)
-        LOGGER.info('检索层已装配：es=%s rrf_k=%d top_k=%d', settings.es_base_url,
-                    settings.rrf_k, settings.recall_top_k)
+                                        rrf_k=settings.rrf_k, top_k=settings.recall_top_k,
+                                        categories=categories)
+        LOGGER.info('检索层已装配：es=%s rrf_k=%d top_k=%d 类目词表=%d 条',
+                    settings.es_base_url, settings.rrf_k, settings.recall_top_k, len(categories))
     else:
         LOGGER.warning('未配 mall.ai.es.base-url ⇒ /retrieval/search 走降级（服务照常起）')
     LOGGER.info("mall-ai 就绪 %s", settings.fingerprint())

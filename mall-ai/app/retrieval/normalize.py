@@ -7,6 +7,7 @@
 边界（写明，别当成已完备）：
 - 价格表达式只解「带方向的写法」（以内/以下/以上/≤/≥/不超过/至少/区间）与 `预算 X`；`500 左右` 不解释。
 - 中文数字只解**规范写法**（`三百`、`一千二百`、`5百`、`2万`）；口语省略式 `一千二` 会解成 1002，不特殊处理。
+- 类目词表（`categories`）与别名表（`lexicon`）走同一趟最长匹配 ⇒ 复合词被拆成「类目 + 残余修饰词」。
 - 单字语气词只在**词块首尾**剥离，且**两字及以下的词块一律不剥** ⇒ 「目的」不会被削成「目」；代价是词中的 `的` 永远留着（「便宜的耳机」原样进 key），整块是语气词的（价格段抽完后剩下的「的」）才丢。
 """
 
@@ -103,7 +104,8 @@ def _width_fold(text: str) -> str:
     return unicodedata.normalize('NFKC', text).lower()
 
 
-def normalize_query(raw: str, lexicon: dict[str, str] | None = None) -> NormalizedQuery:
+def normalize_query(raw: str, lexicon: dict[str, str] | None = None,
+                  categories: list[str] | tuple[str, ...] | None = None) -> NormalizedQuery:
     text = _width_fold(raw or '')
     price_min: float | None = None
     price_max: float | None = None
@@ -128,14 +130,23 @@ def normalize_query(raw: str, lexicon: dict[str, str] | None = None) -> Normaliz
                 price_min = value if price_min is None else max(price_min, value)
         text = (text[:match.start()] + ' ' + text[match.end():])
 
-    categories: list[str] = []
-    if lexicon:
-        for alias in sorted(lexicon, key=len, reverse=True):   # 长词优先，避免「耳机」抢在「蓝牙耳机」前面
-            if alias and alias in text:
-                text = text.replace(alias, ' ')
-                canonical = lexicon[alias]
-                if canonical not in categories:
-                    categories.append(canonical)
+    # 词表 = 别名表 ∪ 类目名，**同一趟最长匹配** ⇒ 「蓝牙耳机」在没有该别名时，
+    # 会因类目「耳机」是它的子串而被拆成 `类目=耳机 + 残余词=蓝牙`，这正是 §6.5 ④ 要的类目词表映射。
+    found: list[str] = []
+    # 🔴 词表必须过**同一个折叠函数**再比对：`text` 已经 NFKC + 小写，而类目名是原样（`T恤`、`iPad 配件`）
+    #    ⇒ 不折叠就永远匹配不上，拆词会静默不生效（本轮 in-situ 现证：`短袖T恤男` 没被拆）。
+    #    键 = 折叠后的匹配串，值 = 要回显给下游的规范词（原样）。
+    folded: dict[str, str] = {}
+    for term in set(lexicon or ()) | set(categories or ()):
+        if term:
+            folded.setdefault(_width_fold(term), (lexicon or {}).get(term, term))
+    for f in sorted(folded, key=len, reverse=True):
+        if f in text:
+            text = text.replace(f, ' ')
+            canonical = folded[f]
+            if canonical not in found:
+                found.append(canonical)
+    categories = found
 
     for phrase in STOP_PHRASES:
         if phrase in text:

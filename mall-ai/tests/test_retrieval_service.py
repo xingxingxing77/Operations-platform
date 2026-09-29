@@ -185,3 +185,52 @@ async def test_failed_search_is_not_cached():
     out = await svc.search('耳机', 'product')
     assert out['cacheHit'] is False, '故障结果被缓存住了 ⇒ 降级会被钉死 10 分钟'
     assert len(rec.requests) >= 3
+
+
+# ---------- 类目词表拆复合词（本轮 in-situ 现证 bm25=0 之后补的） ----------
+
+async def test_compound_word_is_split_and_category_goes_back_into_bm25_query():
+    """「蓝牙耳机」在只有类目词表、没有别名表时：拆成 类目=耳机 + 残余=蓝牙，
+    🔴 而**发给 ES 的 BM25 检索式必须两个都带上** —— 只发残余词等于自己把召回打掉。"""
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    client = httpx.AsyncClient(transport=rec.transport())
+    svc = HybridSearch(client, 'http://es.test', 'http://ollama.test',
+                       categories=['耳机', '手机'], top_k=5)
+    out = await svc.search('500 以内的蓝牙耳机', 'product')
+    bm25_body = [b for p_, b in rec.requests if p_.endswith('/_search') and 'knn' not in b][0]
+    matcher = bm25_body['query']['bool']['should'][0]['multi_match']
+    assert matcher['query'] == '蓝牙 耳机', matcher['query']
+    assert out['normalized'] == '蓝牙|耳机||500.0'
+
+
+async def test_no_category_vocab_degrades_to_raw_query_not_crash():
+    """词表取不到（portal 没起）⇒ 空表起步：检索式回原始串，服务不炸、也不假装拆过词。"""
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    client = httpx.AsyncClient(transport=rec.transport())
+    svc = HybridSearch(client, 'http://es.test', 'http://ollama.test', top_k=5)
+    out = await svc.search('蓝牙耳机', 'product')
+    assert out['normalized'].startswith('蓝牙耳机|')          # 没词表 ⇒ 不拆，复合词原样进文本
+    bm25_body = [b for p_, b in rec.requests if p_.endswith('/_search') and 'knn' not in b][0]
+    assert bm25_body['query']['bool']['should'][0]['multi_match']['query'] == '蓝牙耳机'
+
+
+async def test_alias_table_still_wins_over_substring_split():
+    """有别名表时优先整词映射（`蓝牙耳机`→`耳机`，不留残余 `蓝牙`）—— 最长匹配的那条规矩不能被拆词顶掉。"""
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    client = httpx.AsyncClient(transport=rec.transport())
+    svc = HybridSearch(client, 'http://es.test', 'http://ollama.test',
+                       lexicon={'蓝牙耳机': '耳机'}, categories=['耳机'], top_k=5)
+    out = await svc.search('500 以内的蓝牙耳机', 'product')
+    assert out['normalized'] == '|耳机||500.0'
+
+async def test_category_with_latin_letters_still_splits_after_case_folding():
+    """🔴 本轮现证的缺陷：文本被 NFKC+小写折叠过，类目名没有 ⇒ 含拉丁字母的类目（`T恤`）永远匹配不上、
+    拆词静默不生效。修法 = 词表过同一个折叠函数再比对（键折叠、值原样回显）。"""
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    client = httpx.AsyncClient(transport=rec.transport())
+    svc = HybridSearch(client, 'http://es.test', 'http://ollama.test',
+                       categories=['T恤', '男鞋'], top_k=5)
+    out = await svc.search('短袖T恤男', 'product')
+    assert 'T恤' in out['normalized'], out['normalized']          # 类目被认出来了
+    bm25_body = [b for p_, b in rec.requests if p_.endswith('/_search') and 'knn' not in b][0]
+    assert 'T恤' in bm25_body['query']['bool']['should'][0]['multi_match']['query']

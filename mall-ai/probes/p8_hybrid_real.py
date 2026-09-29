@@ -31,7 +31,7 @@ OUT = Path('.qoder-tmp/p8-hybrid-real.json')
 
 async def main() -> int:
     r: dict = {}
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(trust_env=False) as client:   # 见 main.py 同处注释：系统代理会劫持本机隧道端口
         emb = Embedder(client, OLLAMA)
         es = EsHybrid(client, ES, rrf_k=60, top_k=20)
 
