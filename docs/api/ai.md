@@ -159,7 +159,27 @@
 | **真 HTTP 429** over the wire（本地桩回 429 + 真 openai SDK + 真 `LlmStream`） | `InsightUnavailable(RateLimitError)` ⇒ 端点收敛成 200 + `X-AI-Fallback: true` + 固定话术；🔴 **阳性对照**：同一桩切 200 就正常生成 |
 | pytest | **125 → 139**（+14）；六发变异逐发有牙、逐字节还原后复跑 14/14 绿 |
 
+⚠️ ****调用方与路由（H5 搜索页，2026-09-29 端到端实测）**：`mall-app-web/src/pages/product/list.vue` 只在
+**「有关键词 + 默认排序（综合）+ 拿得到票」**时才走 AI 路径（先 `GET /mall-search/aiSearch`，成功且非回落才接着 `POST /retrieval/insight`）；
+其余情况（匿名 / 显式选了销量·价格排序 / 纯分类浏览）仍走原路，**AI 元素一个都不出现**。三条理由都是实测逼出来的：
+① `/aiSearch` **不支持 `sort`**（拿它会让排序按钮失灵）；② 匿名时 `/aiSearch` 只回 BM25 回落且**不带 `highlightName`** ⇒ 白丢高亮；
+③ 换票口未登录会回 `code:401`，而 `utils/http.ts` 的 401 分支是 `memberLogout()+跳登录页` ⇒ 搜索页必须先看本地 token 再决定换不换票。
+
+| 端到端格（真浏览器 + 真四件：:5174/:8201/:8081/:8000） | 读数 |
+|---|---|
+| 会员 + mall-ai 在 | `/member/ai/ticket` 200 → `/aiSearch` 200（`fallback=false`，5 条）→ `/retrieval/insight` 200 ⇒ 页面画出「AI 洞察 这批均为小米品牌旗下的消费类数码产品，涵盖电视、手机、笔记本电脑等品类。」 |
+| **停掉 mall-ai** | `/aiSearch` 回落 ⇒ 页面显示「AI 检索暂不可用，已按普通搜索展示」（降级样式），**商品列表照常 6 件**（判据⑥：上/洞察坏了不拖累列表） |
+| 匿名（清掉 token） | **不换票、不调 `/aiSearch`**、无 `.ai-insight` 元素，走 `/esProduct/search` 且列表照常（对照格） |
+| 洞察生成失败那一次（真出现） | 页面显示固定话术「AI 洞察现在不可用，先看下面的搜索结果。」+ 降级样式 |
+
 ⚠️ **两条要记住的实况**：
+0. 🔴 **`max-tokens` 默认值是端到端现证改的：200 → 800**。200 那一档在**真商品清单**上被 `step-3.5-flash` 的推理吃光
+   ⇒ 静默回空 `content` ⇒ 判降级（页面因此显示「AI 洞察现在不可用」）。同族读数：一次 `completion=140` 够、另一次不够。
+   ⚠️ 它是**上限**不是花销（只对真生成的 token 计费），调大只是把「静默回空」换成「说得长一点」。
+   另外把 `AiSearchService` 的降级日志从「只记最外层类名」改成「最外层 + 根因类名 + 一行消息」——
+   改前只印 `RestClientException`，一线现场分不出「连不上/读超时/连接被重置」；改后同一格打出
+   `ResourceAccessException/ConnectException: Connection refused: getsockopt`。
+0. 🔴 **`max-tokens` 默认值由端到端现证改掉：200 → 800**。200 那一档在**真商品清单**上被 `step-3.5-flash` 的推理吃光 ⇒ 静默回空 `content` ⇒ 判降级（页面因此显示「AI 洞察现在不可用」）。同族读数：一次 `completion=140` 够、另一次不够。⚠️ 它是**上限**不是花销（只对真生成的 token 计费）。另外把 `AiSearchService` 的降级日志从「只记最外层类名」改成「最外层 + 根因类名 + 一行消息」——改前只印 `RestClientException`，一线现场分不出「连不上/读超时/连接被重置」；改后同一格打出 `ResourceAccessException/ConnectException: Connection refused: getsockopt`。
 1. 🔴 **openai SDK 对 429 默认自动重试 ⇒ 上游看到 3 次请求**（探针实测：一次 `write()` 触发 3 次 `POST /v1/chat/completions`）。
    即「一次用户可见的 429」在账单与对方限流计数上算 **3 次**；要 fail-fast 得把客户端的 `max_retries` 调 0（**未改**：
    它是 chat 与 insight 共用的客户端，改它同时改变对话通道的语义 ⇒ 属单独决策）。

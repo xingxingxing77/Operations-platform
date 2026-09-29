@@ -52,7 +52,11 @@ class Insight:
 
 
 class InsightWriter:
-    def __init__(self, llm: object, *, max_tokens: int = 200, timeout_seconds: float = 8.0) -> None:
+    # 🔴 `max_tokens` 默认 800 不是拍的：2026-09-29 端到端现场，200 那一档在**真商品清单**上被
+    #    `step-3.5-flash` 的推理吃光 ⇒ 静默回空 `content` ⇒ 判降级（日志里那发 `洞察生成不可用：empty-generation` 就是它）。
+    #    同族读数：一次 completion=140 tokens 够、另一次不够 ⇒ 200 是拍小了。
+    #    ⚠️ 它是**上限**不是花销：只对真生成的 token 计费，调大只是把「静默回空」换成「说得长一点」。
+    def __init__(self, llm: object, *, max_tokens: int = 800, timeout_seconds: float = 8.0) -> None:
         self._llm = llm
         self._max_tokens = max_tokens
         self._timeout = timeout_seconds

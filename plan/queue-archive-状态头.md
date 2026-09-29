@@ -875,3 +875,22 @@ next_run_hint: 🔴 **下一段按这个序**：① **⑤-6/FA3**（`aiInsight` 
 # ↳ FA3 轮搬出
 self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
 ```
+
+## 7. FA3 前端半边轮（2026-09-29 22:0x）搬走的六把键
+
+> 键名就是它当时的键；正文一字未改。`mode` / `self_stop` 本轮没改值（仍成立），按协议一并留档。
+
+```text
+# ↳ FA3 前端轮搬出
+mode: staged-execution          # 🔴 **2026-09-29 20:2x 计划体系卫生轮翻面**（旧值 `halted` 的正文已逐字追加到 `plan/queue-archive-状态头.md` §3，本文件不再用 `*_archived_*` 键存档）。**为什么现在敢翻（一手读数，不是推断）**：`halted` 那段自述的唯一卡点是「作业 `0c184a29` 仍 `enabled=1`、执行会话内没有排程工具、停用只能由用户做」—— 而**用户已经做了**：`main.sqlite::scheduled_tasks` 只读现证 `enabled=0` / `pause_reason=manual` / `next_run=null` / `updated_at=2026-09-24 14:12:34`（工装 `.qoder-tmp/s3-jobs.py`，20:0x 复跑）。⇒ 卡点于 09-24 14:12 消解，只是没人勾账（同一批 `self_stop` 也一起结案）。🔴 **本键不是每小时槽的开关**：那把开关是作业的 `enabled`（现值 0）；本键只决定「领批开发」还是「只做观测」。现行分工 = `AGENTS.md` §0（09-29 17:0x D70 单一开发方）⇒ 接手那棒会话自己领批、自己验证。
+# ↳ FA3 前端轮搬出
+cursor: 🔴 **2026-09-29 21:2x~21:5x FA3 后端半边已交**（搜索面的 AI 洞察：mall-ai 新增 `POST /retrieval/insight` + `app/insight.py`，并把 FA3 从「待立项」升成 `plan/08` 的卡；零 DDL、零 Java 行为改动、只本地提交）。读者要点：① 🔴 **洞察走独立端点，不并进 `/retrieval/search`** —— 检索链路必须零 generation（判据⑤-1/§6.5 ④），前端「先出结果、后到洞察」；② **判据⑤-6「证据不足不编」这一半有真读数**：`hits` 空 ⇒ 固定话术 + **一次 LLM 都不发**（pytest 断的是调用计数=0；真云端那轮日志里两条请求只有 1 次上游调用）；③ **D73 那格「云端 429」**：真 HTTP 429 over the wire（本地桩 + 真 openai SDK + 真 `LlmStream`）⇒ 200 + `X-AI-Fallback` + 固定话术，阳性对照正常生成；④ 🔴 **两条新实况**：openai SDK 对 429 **默认自动重试 ⇒ 上游看到 3 次请求**（钱与限流都算 3 倍，未改）、判据⑤-6 的「**top-1 分数低于阈值**」**没有承载体**（RRF 分是名次导出的量、不是相似度；20 条语料也无法标定）⇒ 登记为第 3 例卡与实况冲突；⑤ 当批修掉两个缺陷（`FALLBACK_TEXT` 同名遮蔽、夹具缺 `max_tokens` 形参）并删掉一个死字段（`AiSearchResult.insight`）；⑥ **未做**：H5 渲染那半边（`.ai-insight` + 降级标识 + 像素读数）、「真压 StepFun 限流拿真 429」（要你点头，≈¥1 且打第三方限流器）。取证 `logs/2026-09-29-FA3轮-aiInsight端点与证据不足不编.md`；卡见 `plan/08` FA3
+# ↳ FA3 前端轮搬出
+last_run: 2026-09-29T21:2x~21:5x      # 会话（**FA3 后端半边 · A 档为主、末尾 C 档起 1 枚侧车** · 零 DDL）：先侦察（`/aiSearch` 已有、`SCOPE_SEARCH` 已有、FA3 未立项、`grep aiInsight` 只命中计划本身）⇒ 定「独立端点」这条路（保 ⑤-1）⇒ 写 `app/insight.py` + 端点 + 两个可选闸键 + 14 条判据；六发变异逐发有牙、逐字节还原（`.qoder-tmp/fa3-mutate.py`）；本地 429 桩探针（`.qoder-tmp/fa3-429-probe.py`，零花费）；真云端一发（`.qoder-tmp/fa3-live.py`，usage=365）；当批修 `FALLBACK_TEXT` 同名遮蔽与夹具签名，删 `AiSearchResult.insight` 死字段后门禁复跑 217 / 24.550 s。🔴 三处自我更正/发现都当场落档：SDK 429 重试 3 次、⑤-6 阈值无承载体、洞察与结果列表互不拖累（后者留 H5 判据）
+# ↳ FA3 前端轮搬出
+last_result: fa3-insight-endpoint-backend-half-pytest-125-to-139 # 判据⑤-6「证据不足不编」+ D73「云端 429 ⇒ 降级」两格有真读数；# 洞察独立端点、`AiSearchResult.insight` 死字段删除；# 门禁 217 不退
+# ↳ FA3 前端轮搬出
+next_run_hint: 🔴 **下一段按这个序**：① **FA3 前端半边**（H5 `mall-app-web` 搜索页插 `.ai-insight` + 洞察请求带 `X-AI-Ticket` + 降级标识；判据 ④⑤⑥ —— 含「洞察慢/坏时结果列表照常」与像素/DOM 读数；起 `dev:h5` + 网关 + mall-search + mall-ai）；② **⑤-4 的上游写路径那一半**（admin 改发布 → `ProductIndexSyncService` 刷 `pms` → 向量索引对齐 ≤1 分钟），要 JVM + 管理员登录态；③ `ai_product_vector` 的**常驻对齐归属**（`jobs/embedding_job.py --interval` 谁拉起，未定）；④ 别名表残留（`app.retrieval` 那侧只剩 in-situ 一格）；⑤ 两条新增待办：**insight 客户端要不要 `max_retries=0`**（现在一次 429 打 3 发）、**⑤-6 的「分数阈值」要不要做**（要先把 kNN/BM25 原始分带出来，且得扩语料才谈得上标定）；⑥ 「真压 StepFun 限流拿真 429」需你点头（≈¥1，且是打第三方限流器）。🔴 **读法照卫生轮**：一条命令取 6 把键 + `baseline_*`；⛔ 收口别在队列里新建 `*_archived_*` 键 —— 旧值整行追加进 `plan/queue-archive-状态头.md`（本轮六把在它的 §6）
+# ↳ FA3 前端轮搬出
+self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
+```

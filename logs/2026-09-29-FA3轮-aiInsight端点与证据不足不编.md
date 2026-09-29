@@ -67,3 +67,40 @@
 - 🟡 **已落码未实测**：① FA3 的**前端半边**（H5 搜索页 `.ai-insight` 与降级标识、像素/DOM 读数）—— 判据 ④⑤⑥ 全在这半边；② 「洞察慢/坏时结果列表照常」这条端到端判据（要 H5 + 四条链一起起）。
 - ⚪ **非代码问题/待拍**：① 「真压 StepFun 限流器拿真 429」要单独开窗（≈¥1，且是在打第三方限流器）；② insight 客户端要不要 `max_retries=0`（它和 chat 共用客户端，属单独决策）；③ ⑤-6 的「分数阈值」要不要做（要先给检索层带出原始分，且得扩语料才谈得上标定）。
 - 基线：pytest **125→139**；门禁 **217**（复跑 24.550 s）；IT 合跑仍引 **150**（本批零 IT 改动）。
+
+## 6. 续（2026-09-29 21:5x~22:0x）：H5 前端半边 + 端到端四格 + 当批抓到的四个缺陷
+
+### 6.1 H5 落码与路由口径
+
+`mall-app-web`：`apis/product.ts` 加 `aiSearchProductListAPI`；`apis/ai.ts` 加 `aiInsightAPI` + `ensureAiTicketQuietly`；
+`pages/product/list.vue` 在 `.search-bar` 与 `.navbar` 之间插 `.ai-insight`（洞察一句 / 回落提示条两态）。
+
+🔴 **只在「有关键词 + 默认排序 + 有票」时走 AI 路径**，三条理由都是这一轮实测逼出来的：
+① `/aiSearch` **不支持 `sort`** ⇒ 拿它会让排序按钮失灵；② 匿名时它只回 BM25 回落且**不带 `highlightName`** ⇒ 白丢高亮；
+③ 换票口未登录回 `code:401`，而 `utils/http.ts` 的 401 分支是 `memberLogout() + 跳登录页` ⇒ 搜索页必须先看本地 token 再决定换不换票。
+
+### 6.2 端到端四格（真浏览器 + 真四件 :5174/:8201/:8081/:8000）
+
+| 格 | 读数 |
+|---|---|
+| 会员（`b1probea`，runbook 里登记的 dev 账号）+ mall-ai 在 | `/member/ai/ticket` 200 → `/aiSearch` 200 `fallback=false`（5 条）→ `/mall-ai/retrieval/insight` 200 ⇒ 页面画出「AI 洞察 这批均为小米品牌旗下的消费类数码产品，涵盖电视、手机、笔记本电脑等品类。」 |
+| **停掉 mall-ai** | `/aiSearch` 回落 ⇒ 页面「AI 检索暂不可用，已按普通搜索展示」（降级样式）+ **商品列表照常 6 件**（判据⑥：不拖累列表） |
+| 匿名（清 token） | **不换票、不调 `/aiSearch`**、无 `.ai-insight`，走 `/esProduct/search` 且列表照常（对照格） |
+| 洞察生成失败那一次（真出现） | 固定话术「AI 洞察现在不可用，先看下面的搜索结果。」+ 降级样式 |
+
+⚠️ 两处**工装**事实：① 面板 viewport 0×0（点不动）⇒ 按既有对策走 `evaluate_script` 派发（`uni.setStorageSync('token', …)`）与 `reload`；
+② 同一 URL 再导航是**空操作**（SPA 不重跑 onLoad）⇒ 必须 `type=reload, ignoreCache=true`，否则读到的是上一轮的旧 DOM（本轮先被它骗过一次）。
+
+### 6.3 🔴 当批抓到的四个缺陷（全修）
+
+1. 🔴 **`max-tokens=200` 被思考型模型的推理吃光** ⇒ `content` 回空 ⇒ 判据「空 content 当失败」生效 ⇒ 页面降级（现场日志 `洞察生成不可用：empty-generation`）。默认改 **800** 并写明理由（上限不是花销）。
+2. 🔴 **降级日志只记最外层类名**（`RestClientException`）⇒ 一线分不出「连不上 / 读超时 / 连接被重置」。改成「最外层 + 根因类名 + 一行消息」后，同一格打出 `ResourceAccessException/ConnectException: Connection refused: getsockopt`。
+3. **H5 的 `docs/api/ai.md` §9 缺"谁调它"**（调用方路由口径）⇒ 已补。
+4. **`docs/api/search.md` 的 `/aiSearch` 段落缺调用方一行** ⇒ 已补。
+
+### 6.4 环境与基线
+
+- 起过并**按 PID 停净**：mall-search(20800)、mall-gateway(3384)、mall-portal(29216，登录要用)、mall-ai(3 次重启，最后一次 4736)、H5 dev(27060)。⚠️ 本轮**一度同时起了 3 枚 JVM**（search+gateway+portal），当时 avail 1.74 GiB / load 88% —— 起得来，但 `AGENTS.md` §3 的「≤2 枚」是常态口径，本次是为端到端登录态破例，已记。
+- 🔴 **凭据**：登录串只落 `.qoder-tmp/fa3-token.txt`（gitignored），**收口已删并证其已删**（`ls` 报 No such file）。
+- **基线**：pytest 仍 **139**（改默认值未增删判据）；门禁 **217 / 23.696 s**（Java 只动日志）；H5 `build:h5` exit 0 / 0 error；`npx eslint` 三个改动文件 0 error（3 条 `no-console` 同全站形制）。
+- 留下在跑的：别人的容器/隧道、本机 Ollama、ES 上的 `ai_product_vector`（AI 路径前置）。

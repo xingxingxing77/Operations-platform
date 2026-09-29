@@ -77,8 +77,8 @@ class Settings:
     # 别名表 alias→canonical。🔴 两条硬规矩：canonical 必须是真类目名（不发明类目），
     # alias 词面必须是真实中文写法（本轮取自真商品名里出现过的词）；表的**内容**是代定待业务复核。
     retrieval_lexicon: dict[str, str] = field(default_factory=dict)
-    # FA3 洞察：单发 token 上限 + 单次等待上限（秒）。两者都是「闸」，缺省即用这两个值。
-    insight_max_tokens: int = 200
+    # FA3 洞察：单发 token 上限 + 单次等待上限（秒）。两者都是「闸」，缺省即用这两个值（800 / 8s —— 800 的理由见 `app/insight.py` 的注释）。
+    insight_max_tokens: int = 800
     insight_timeout_seconds: float = 8.0
 
     def fingerprint(self) -> dict[str, str]:
@@ -161,7 +161,7 @@ def parse_config(text: str) -> Settings:
         retrieval_lexicon=_lexicon_or(tree, "mall.ai.retrieval.lexicon"),
         recall_top_k=_int_or(tree, "mall.ai.retrieval.top-k", 5),
         ticket_secret=_optional(tree, "mall.ai.ticket.secret"),
-        insight_max_tokens=_int_or(tree, "mall.ai.insight.max-tokens", 200),
+        insight_max_tokens=_int_or(tree, "mall.ai.insight.max-tokens", 800),
         insight_timeout_seconds=_float_or(tree, "mall.ai.insight.timeout-seconds", 8.0),
     )
 

@@ -221,6 +221,7 @@ mvn -o -pl mall-search test "-Dtest=SearchEsChainIT" "-Dtest.excludedGroups=" "-
   可选请求头 `X-AI-Ticket`（会员从 `POST /mall-portal/member/ai/ticket` 换，**M4 A2 起该票的 scope 是 `["chat","search"]`**，见 `docs/api/ai.md` §1）。
 - **返回**：`CommonResult<AiSearchResult>`，`data{fallback, reason, traceId, corpus, hits[], list[], total, pageNum, pageSize}`。
   降级时**另带响应头** `X-AI-Fallback: true`（头与字段同义、同时给）。
+  **谁调它**：H5 搜索页只在「有关键词 + 默认排序 + 有票」时用它（其余情况走 `/esProduct/search`，理由见 `docs/api/ai.md` §9 的「调用方与路由」）。
   🔴 **本口不含 `insight`**（2026-09-29 FA3 收口时把上一版那个恒 null 的字段删了）：AI 洞察走**独立端点**
   `POST /mall-ai/retrieval/insight`（见 `docs/api/ai.md` §1 与 §6）—— 检索链路必须零 generation（判据⑤-1），
   洞察带自己的超时与降级，坏了不影响结果列表。⛔ 留一个永远为 null 的字段，只会让人误读成「这里支持洞察」。

@@ -131,8 +131,17 @@ public class AiSearchService {
             LOGGER.warn("trace_id={} AI 检索上游回 HTTP {} ⇒ 本机回落 BM25", traceId, e.getStatusCode().value());
             return localFallback(query, face, pageNum, pageSize, "upstream-http-" + e.getStatusCode().value(), traceId);
         } catch (Exception e) {
-            // 连不上 / 超时 / 响应不是 JSON：三类都只记类型名（消息里可能带连接串）
-            LOGGER.warn("trace_id={} AI 检索上游不可用（{}）⇒ 本机回落 BM25", traceId, e.getClass().getSimpleName());
+            // 连不上 / 超时 / 响应不是 JSON：记**最外层类名 + 根因类名 + 一行消息**。
+            // 🔴 2026-09-29 现证：原来只记最外层类名（`RestClientException`）⇒ 一线现场分不出
+            //    「连不上」「读超时」「连接被重置」三者，等于把一次真实的降级变成不可诊断。
+            //    消息里可能带 URL/端口，不带凭据，所以照记（截 200 字）。
+            Throwable root = e;
+            while (root.getCause() != null && root.getCause() != root) {
+                root = root.getCause();
+            }
+            LOGGER.warn("trace_id={} AI 检索上游不可用（{}/{}: {}）⇒ 本机回落 BM25", traceId,
+                    e.getClass().getSimpleName(), root.getClass().getSimpleName(),
+                    String.valueOf(root.getMessage()).substring(0, Math.min(200, String.valueOf(root.getMessage()).length())));
             return localFallback(query, face, pageNum, pageSize, "upstream-unreachable", traceId);
         }
     }

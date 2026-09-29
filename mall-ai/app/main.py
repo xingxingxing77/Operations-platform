@@ -110,7 +110,7 @@ async def lifespan(app: FastAPI):
     #    127.0.0.1:9200/8848 这类**本机隧道**的请求也丢进代理 ⇒ 代理回 502 空体，看起来像 ES 挂了。
     #    2026-09-29 in-situ 现证：同一请求 trust_env=True 得 502/len0，False 得 200/len1137。
     app.state.llm = LlmStream(settings)
-    # FA3：洞察这一跳的生成器。两个闸（单发 token 上限 / 单次等待上限）从配置读，缺省走代码默认。
+    # FA3：洞察这一跳的生成器。两个闸（单发 token 上限，缺省 800 / 单次等待上限，缺省 8s）从配置读 —— 800 那一档是端到端现证的（200 会被思考型模型的推理吃光 ⇒ 静默回空）。
     app.state.insight = InsightWriter(app.state.llm, max_tokens=settings.insight_max_tokens,
                                       timeout_seconds=settings.insight_timeout_seconds)
     # 只读通道（批70-2）：5 个只读接口的出口。客户端复用上一条 http（判据⑦：不在请求内现建现关）。
