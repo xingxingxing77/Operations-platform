@@ -1,5 +1,6 @@
 package com.dev.mall.service;
 
+import com.dev.mall.dto.FaqIndexRow;
 import com.dev.mall.model.CmsHelp;
 import com.dev.mall.model.CmsHelpCategory;
 
@@ -39,4 +40,11 @@ public interface CmsHelpService {
      * 删除帮助条目
      */
     int delete(Long id);
+
+    /**
+     * 🔴 **给向量索引对齐用的只读全量**（`show_status=1`，按 id 升序，不分页、不脱字段）：
+     * faq 面的源就在这。为什么不让对齐作业直接读库：Python 侧车没有 DB 驱动、也不该拿库口令；
+     * 为什么不让它调 `/help/list`：那口在后台登录态后面，而作业是服务间调用（走 `/internal/**` 的内部凭据，D41）。
+     */
+    List<FaqIndexRow> listVisibleForIndex();
 }

@@ -33,6 +33,13 @@ class FakeEs:
         self.put_calls = 0
         self.delete_calls = 0
         self.created = 0
+        # faq 面：源行（admin 内部口回的），索引按块级文档 id
+        self.faq_rows: list[dict] = []
+        self.faq_index: dict[str, dict] = {}
+        self.faq_put_calls = 0
+        self.faq_delete_calls = 0
+        self.faq_created = 0
+        self.faq_unreachable = False
 
     def transport(self) -> httpx.MockTransport:
         def handle(req: httpx.Request) -> httpx.Response:
@@ -61,6 +68,30 @@ class FakeEs:
                     return httpx.Response(200, json={'result': 'deleted'})
             if method == 'PUT' and path.rstrip('/') == '/ai_product_vector':
                 self.created += 1
+                return httpx.Response(200, json={'acknowledged': True})
+            # ===== faq 面（A2.1 第二张面）=====
+            if path == '/internal/help/faq':
+                if self.faq_unreachable:
+                    return httpx.Response(503, json={'code': 500, 'message': 'internal guard'})
+                return httpx.Response(200, json={'code': 200, 'message': 'success', 'data': list(self.faq_rows)})
+            if path.startswith('/ai_faq_vector/_search'):
+                if not self.faq_index and not self.faq_created:
+                    return httpx.Response(404, json={'error': 'index_not_found'})
+                return httpx.Response(200, json={'hits': {'hits': [
+                    {'_id': doc_id, '_source': {'src_hash': d['src_hash']}}
+                    for doc_id, d in sorted(self.faq_index.items())]}})
+            if path.startswith('/ai_faq_vector/_doc/'):
+                doc_id = path.rsplit('/', 1)[1]
+                if method == 'PUT':
+                    self.faq_put_calls += 1
+                    self.faq_index[doc_id] = json.loads(req.content.decode())
+                    return httpx.Response(201, json={'result': 'created'})
+                if method == 'DELETE':
+                    self.faq_delete_calls += 1
+                    self.faq_index.pop(doc_id, None)
+                    return httpx.Response(200, json={'result': 'deleted'})
+            if method == 'PUT' and path.rstrip('/') == '/ai_faq_vector':
+                self.faq_created += 1
                 return httpx.Response(200, json={'acknowledged': True})
             raise AssertionError(f'未预期的请求 {method} {path}')
         return httpx.MockTransport(handle)
@@ -130,3 +161,80 @@ async def test_missing_endpoints_fail_loud(monkeypatch):
     s = Settings(**{**s.__dict__, 'es_base_url': None})
     with pytest.raises(RuntimeError):
         await job.run_tick(s)
+
+
+# ===== faq 面（A2.1 第二张面：cms_help → ai_faq_vector）=====
+
+FAQ_ROWS = [
+    {'id': 7, 'category': '售后', 'title': '怎么退货', 'content': '七天无理由退货。\n超过七天请联系客服。'},
+    {'id': 8, 'category': '物流', 'title': '多久发货', 'content': '48 小时内发货。'},
+]
+
+
+def _faq_settings(admin: str | None = 'http://fake') -> Settings:
+    return Settings(llm_base_url='http://x/v1', llm_model='m', llm_api_key='k', internal_token='t',
+                    portal_base_url='http://p', es_base_url='http://fake', ollama_base_url='http://fake',
+                    admin_base_url=admin)
+
+
+async def test_faq_first_tick_builds_index_and_embeds_every_chunk(env):
+    env.faq_rows = [dict(r) for r in FAQ_ROWS]
+    res = await job.run_faq_tick(_faq_settings())
+
+    assert (res.faq_rows, res.faq_embedded, res.faq_deleted, res.faq_unchanged) == (2, 3, 0, 0)
+    assert env.faq_created == 1, "索引不存在时要建一次"
+    assert sorted(env.faq_index) == ['7-0', '7-1', '8-0'], f"块级文档 id 不对：{sorted(env.faq_index)}"
+    assert env.embed_calls == 3, "三块 ⇒ 三次 embed（切块口径变了这条会红）"
+
+
+async def test_faq_second_tick_embeds_nothing(env):
+    """🔴 增量不重刷：第二趟一次 embed 都不发（真读数，靠有状态假 ES）。"""
+    env.faq_rows = [dict(r) for r in FAQ_ROWS]
+    await job.run_faq_tick(_faq_settings())
+    before = env.embed_calls
+    res = await job.run_faq_tick(_faq_settings())
+
+    assert (res.faq_embedded, res.faq_unchanged) == (0, 3)
+    assert env.embed_calls == before, "第二趟不该再 embed"
+
+
+async def test_faq_changed_paragraph_only_reembeds_that_chunk(env):
+    """改一条 FAQ 的两段里的一段 ⇒ 只有那一块重刷（块级指纹的意义）。"""
+    env.faq_rows = [dict(r) for r in FAQ_ROWS]
+    await job.run_faq_tick(_faq_settings())
+    before = env.embed_calls
+    env.faq_rows[0]['content'] = '七天无理由退货。\n超过七天请**联系在线客服**。'
+    res = await job.run_faq_tick(_faq_settings())
+
+    assert (res.faq_embedded, res.faq_unchanged) == (1, 2), f"应只重刷一块：{res}"
+    assert env.embed_calls == before + 1
+
+
+async def test_faq_removed_row_deletes_its_chunks(env):
+    """FAQ 被删/下架（源里没了）⇒ 它的块必须从向量索引删掉，⛔ 不许留脏向量。"""
+    env.faq_rows = [dict(r) for r in FAQ_ROWS]
+    await job.run_faq_tick(_faq_settings())
+    env.faq_rows = [dict(FAQ_ROWS[1])]
+    res = await job.run_faq_tick(_faq_settings())
+
+    # faq_docs 是**本轮读到的**向量数（与商品面的 vector_docs 同义）⇒ 3 不是 1；删除后看索引状态
+    assert (res.faq_deleted, res.faq_docs) == (2, 3)
+    assert sorted(env.faq_index) == ['8-0']
+
+
+async def test_faq_face_skips_when_source_not_configured(env):
+    """⚠️ 没配 `mall.ai.admin.base-url` = 这一面没开：faq 面跳过（不抛），商品面照常 —— 与降级同形。"""
+    env.faq_rows = [dict(r) for r in FAQ_ROWS]
+    res = await job.run_faq_tick(_faq_settings(admin=None))
+
+    assert (res.faq_rows, res.faq_embedded, env.faq_created) == (0, 0, 0)
+    assert env.embed_calls == 0
+
+
+async def test_faq_source_error_fails_loud(env):
+    """源口 503 ⇒ 抛（让那一趟明确失败），⛔ 不许静默当成"没有 FAQ"（那会把整面悄悄清空）。"""
+    env.faq_rows = [dict(r) for r in FAQ_ROWS]
+    env.faq_unreachable = True
+    with pytest.raises(RuntimeError) as e:
+        await job.run_faq_tick(_faq_settings())
+    assert 'FAQ 源失败' in str(e.value) or 'HTTP 503' in str(e.value), str(e.value)

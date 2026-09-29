@@ -63,7 +63,7 @@
 ## 5. 配置与运行
 
 - Nacos dataId `mall-ai-dev.yaml`（DEFAULT_GROUP）五键：`mall.ai.llm.{base-url,model,api-key}`、`mall.ai.internal.token`（与 portal/admin 同值，D41）、`mall.ai.portal.base-url`（**LLM 基址按 09-29 用户裁定 = `https://api.stepfun.com/step_plan/v1`**，见文首）。缺任一键 ⇒ fail-loud 起不来（`app/config.py` 的 `REQUIRED_KEYS`，刻意不给默认值）；仓库脱敏副本在 `config/ai/mall-ai-dev.yaml`。
-- 🔴 **批70 起另有两个「可选键」**（`app/config.py` 的 `OPTIONAL_KEYS`，**刻意不进必填**：批66 已现证「配齐五键 ⇒ 服务起得来」，改成必填会让那格回归）：`mall.ai.search.base-url`（mall-search 基址，缺 ⇒ `java_client` 的两个 ES 只读口走 FULL 降级）与 `mall.ai.ticket.secret`（自签票密钥，缺 ⇒ 票仍走批66 的回源校验）。✅ **2026-09-29 已发布并回读**：`search.base-url = http://127.0.0.1:8081`、`ticket.secret` 64 字节（值零落盘：只在发布进程内存里生成，仓库/日志/快照三处都不留；回读只打长度与 md5 前 6）；五枚旧键逐值不变、延后 18 s 回读 `READBACK MATCH`。
+- 🔴 **批70 起另有两个「可选键」**（`app/config.py` 的 `OPTIONAL_KEYS`，**刻意不进必填**：批66 已现证「配齐五键 ⇒ 服务起得来」，改成必填会让那格回归）：`mall.ai.search.base-url`（mall-search 基址，缺 ⇒ `java_client` 的两个 ES 只读口走 FULL 降级）与 `mall.ai.ticket.secret`（自签票密钥，缺 ⇒ 票仍走批66 的回源校验）；🆕 A2.1 起另有 `mall.ai.admin.base-url`（faq 面的源口基址，缺 ⇒ **faq 面跳过、商品面照常**）。✅ **2026-09-29 已发布并回读**：`search.base-url = http://127.0.0.1:8081`、`ticket.secret` 64 字节（值零落盘：只在发布进程内存里生成，仓库/日志/快照三处都不留；回读只打长度与 md5 前 6）；五枚旧键逐值不变、延后 18 s 回读 `READBACK MATCH`。
 - 起停：`docs/operations/runbook.md` §1④ / §3.1（Python 侧车，`:8000`；虚拟环境 `mall-ai/.venv`，解释器显式写 `E:\python3.13\python.exe`）。
 - 单测面：`mall-ai/tests`（pytest；批66 起 15 条，收口轮 +4 条 `test_config.py`）。跑法：在 `mall-ai/` 目录内 `\.venv\Scripts\python.exe -m pytest`。
 

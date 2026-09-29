@@ -51,6 +51,9 @@ OPTIONAL_KEYS = (
     # 给默认值是刻意的：没配也得有一道天花板，否则一次 76 字输入能烧出离谱的账（本仓现证过）。
     "mall.ai.insight.max-tokens",
     "mall.ai.insight.timeout-seconds",
+    # A2.1 faq 面：对齐作业读 FAQ 语料的内部只读口（admin 的 `/internal/help/faq`）。
+    # 缺省 = faq 面跳过（商品面照常），⛔ 不许因此起不来。
+    "mall.ai.admin.base-url",
 )
 
 
@@ -80,6 +83,8 @@ class Settings:
     # FA3 洞察：单发 token 上限 + 单次等待上限（秒）。两者都是「闸」，缺省即用这两个值（800 / 8s —— 800 的理由见 `app/insight.py` 的注释）。
     insight_max_tokens: int = 800
     insight_timeout_seconds: float = 8.0
+    # faq 面源（admin 内部口）的基址；缺省 None = 该面跳过
+    admin_base_url: str | None = None
 
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
@@ -163,6 +168,7 @@ def parse_config(text: str) -> Settings:
         ticket_secret=_optional(tree, "mall.ai.ticket.secret"),
         insight_max_tokens=_int_or(tree, "mall.ai.insight.max-tokens", 800),
         insight_timeout_seconds=_float_or(tree, "mall.ai.insight.timeout-seconds", 8.0),
+        admin_base_url=_optional(tree, "mall.ai.admin.base-url"),
     )
 
 

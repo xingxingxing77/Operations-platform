@@ -288,7 +288,7 @@ mvn -o -pl mall-search test "-Dtest=SearchEsChainIT" "-Dtest.excludedGroups=" "-
   `/retrieval/search` 根本不发云端请求 ⇒ 该格应改归 `aiInsight`（⑤-6/FA3）或批72 的 L2。
 
 
-## 9. 商品上下架 → ES `pms` → 向量索引 的对齐链（2026-09-29 22:0x 实测）
+## 9. 向量索引的两张面：对齐链实测（2026-09-29 22:0x / 22:2x）
 
 三段，各管一段，**同步是"尽力"的**（下游坏了不回滚业务写，失败落 `pms_es_sync_fail_log`，见 D53/D54）：
 
@@ -309,5 +309,4 @@ mvn -o -pl mall-search test "-Dtest=SearchEsChainIT" "-Dtest.excludedGroups=" "-
 🔴 保护行 `pms_sku_stock` 98/102 的 `stock/lock_stock` = **85/-24** 与 **99/-8**（脏值完好、未触碰）、
 失败账里 id=27 的两行是 **2026-09-24 的旧记录且 `status=RESOLVED`**（本次两次写都没造新行）。
 
-⚠️ **仍未做的两个面**：`jobs/embedding_job.py` 目前**只有商品面**（`pms` ↔ `ai_product_vector`），
-卡上判据⑤-4 的另两条写路径 —— `cms_help` 新建与 `pms_comment`（走 portal API）—— **作业尚未覆盖**（属代码缺口，不是读数缺口）。
+✅ **faq 面已覆盖（见 §9.1）**。⚠️ 只剩 `pms_comment` 那一条没得测（面不存在，见 §9.1 末）。

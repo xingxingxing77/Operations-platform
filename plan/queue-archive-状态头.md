@@ -913,3 +913,22 @@ next_run_hint: 🔴 **下一段按这个序**：① **⑤-4 的上游写路径�
 # ↳ ⑤-4 上游轮搬出
 self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
 ```
+
+## 9. faq 面轮（2026-09-29 22:4x）搬走的六把键
+
+> 键名就是它当时的键；正文一字未改。`mode` / `self_stop` 本轮没改值（仍成立），按协议一并留档。
+
+```text
+# ↳ faq 面轮搬出
+mode: staged-execution          # 🔴 **2026-09-29 20:2x 计划体系卫生轮翻面**（旧值 `halted` 的正文已逐字追加到 `plan/queue-archive-状态头.md` §3，本文件不再用 `*_archived_*` 键存档）。**为什么现在敢翻（一手读数，不是推断）**：`halted` 那段自述的唯一卡点是「作业 `0c184a29` 仍 `enabled=1`、执行会话内没有排程工具、停用只能由用户做」—— 而**用户已经做了**：`main.sqlite::scheduled_tasks` 只读现证 `enabled=0` / `pause_reason=manual` / `next_run=null` / `updated_at=2026-09-24 14:12:34`（工装 `.qoder-tmp/s3-jobs.py`，20:0x 复跑）。⇒ 卡点于 09-24 14:12 消解，只是没人勾账（同一批 `self_stop` 也一起结案）。🔴 **本键不是每小时槽的开关**：那把开关是作业的 `enabled`（现值 0）；本键只决定「领批开发」还是「只做观测」。现行分工 = `AGENTS.md` §0（09-29 17:0x D70 单一开发方）⇒ 接手那棒会话自己领批、自己验证。
+# ↳ faq 面轮搬出
+cursor: 🔴 **2026-09-29 22:0x~22:2x ⑤-4 上游写路径已实测 ⇒ ⑤-4 的商品面整条闭环**（真调 admin 改发布状态 → 刷 `pms` → 向量对齐；两枚 JVM + 一枚作业进程，已停净；零 DDL、零代码改动、只本地提交）。读者要点：① **判据⑤-4「增量 ≤1 分钟」在商品面成立**：`pms` **0.31 s** 反映、向量 **26.19 s**（一个 30 s tick）⇒ 合计 **26.8 s**；还原 0.32 s / 32.76 s；② **数据安全逐条读回**：目标商品还原成 `publish_status=1`、在架数回 **20**、🔴 保护行 `pms_sku_stock` 98/102 = `85/-24` 与 `99/-8`（脏值完好）、失败账 id=27 两行是 **09-24 的旧 RESOLVED**（本次没造新行）；③ 凭据纪律：管理员口令从既有 gitignored 脚本、DB 口令从 Nacos dataId **程序化取出、不回显**；④ ⚠️ **仍未做**：卡上另两条写路径（`cms_help` 新建 / `pms_comment` 走 portal API）—— **对齐作业目前只有商品面**（`jobs/embedding_job.py` 硬编码 `pms` ↔ `ai_product_vector`）⇒ 属**代码缺口**不是读数缺口，要先把作业扩成多面。取证 `logs/2026-09-29-批71第六段-商品上下架到ES到向量索引的对齐实测.md`；机制与读数落在 `docs/api/search.md` §9
+# ↳ faq 面轮搬出
+last_run: 2026-09-29T22:0x~22:2x      # 会话（**⑤-4 上游写路径 · C 档两枚 JVM + 对齐作业** · 零 DDL · 零代码改动）：先读码定链路（admin publishStatus → afterCommit → Feign `/internal/esProduct/{create,delete}` → `pms` → 作业对齐向量）；管理员口令**不猜**（runbook 自己标了口径过期）⇒ 改从既有 gitignored 脚本程序化取出；探针两枚（`b54-upstream-sync.py` 轮询两个索引 / `b54-data-safety.py` 从 Nacos 取 DB 口令经 MYSQL_PWD 读四组数）；实测 0.31 s / 26.19 s / 26.8 s 与还原、保护行、失败账。只改一个商品的 publish_status 并**还原**。
+# ↳ faq 面轮搬出
+last_result: batch71-seg6-upstream-write-path-measured-admin-to-pms-to-vector-alignment-26p8s # 判据⑤-4 商品面成立；# 数据安全逐条读回；# 另两个面（cms_help/pms_comment）登记为**代码缺口**
+# ↳ faq 面轮搬出
+next_run_hint: 🔴 **下一段按这个序**：① **给对齐作业加 faq / comment 两个面**（5-4 剩下的那两条写路径）—— `cms_help` 新建 → `ai_faq_vector`（FAQ 语料 16 条已入库，索引曾被删过 ⇒ 现在没有这张索引）、`pms_comment` 走 portal API → 评论面；验收面就是判据⑤-4 的「三条写路径各测一次」补齐；② `ai_product_vector` 与 `ai_faq_vector` 的**常驻对齐归属**（`--interval` 谁拉起：进程管理器 / systemd / cron，**未定**）；③ 别名表残留（`app.retrieval` 那侧只剩 in-situ 一格）；④ 三条待你点头：**insight 客户端要不要 `max_retries=0`**（一次 429 打 3 发）、**⑤-6 的「分数阈值」要不要做**（要先给检索层带出 kNN/BM25 原始分，且得扩语料才谈得上标定）、**「真压 StepFun 限流拿真 429」**（≈¥1，且是打第三方限流器）；⑤ 小项：AI 路径的 `list` 不带 `highlightName`（要不要在 Java 侧补）。🔴 **读法照卫生轮**：一条命令取 6 把键 + `baseline_*`；⛔ 收口别在队列里新建 `*_archived_*` 键（本轮六把在归档文件的 §8）
+# ↳ faq 面轮搬出
+self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
+```
