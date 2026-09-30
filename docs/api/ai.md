@@ -327,6 +327,13 @@ L2 不可用（429 / 超时 / 5xx / 形状不对 / 闸拦住）⇒ **回落成�
 这一轮由 `chat_stream` 翻成 **HTTP 200 + `X-AI-Fallback: true`**（与"画像读超时降级"同一个位）。
 掉到 L2 的候选上限 `MAX_CANDIDATES = 10`；⛔ 只改顺序、⛔ 不引入新文档、⛔ 不改条数。
 
+🔴 **端到端读数（批80-8，2026-10-01，四件活体栈 + 经网关 6 并发）**：降级**确实**是 `200 + X-AI-Fallback: true` + **卡片照常出**，
+且卡片 `note` 会写出 L2 给的原因。**实测到的 reason 串（⛔ 别自己造第三个）**：
+- `rerank-concurrency-limited` —— **L2 内部并发闸**（并发在途 >5 ⇒ **不发请求**）；
+- `rerank-timeout` —— L2 单次等待超时（12 s）；
+- 另：**chat 首 token 失败**那条腿（上游 429）在 `done.finishReason=fallback`，与 L2 那条腿（`stop` + `degraded`）**形状不同**，别混。
+读法：同一发并发里两种都出现过；归属看 **card.note**（L2 侧）与 **done.finishReason**（流侧），⛔ 不要只看有没有降级头。
+
 ### 11.3 一手读数（2026-09-30 02:0x）
 
 | 格 | 读数 |
