@@ -574,7 +574,13 @@ public class UmsMemberServiceImpl implements UmsMemberService {
     public void addIntegrationAndGrowth(Long id, Integer integrationDelta, Integer growthDelta) {
         UmsMember current = memberMapper.selectByPrimaryKey(id);
         if (current == null) {
-            Asserts.fail("会员不存在");
+            // 🔴 **这里不许抛**（批76 回归轮改，原为 `Asserts.fail("会员不存在")`）：
+            //    本方法是 `paySuccess` 的**副作用**，而它排在 `deductSkuStockForPayment` **之前** ——
+            //    抛出去会让「订单已置为已支付」与「库存没扣」分裂，且重复回调会被幂等闸门直接挡回 0，
+            //    那一单的库存**再也补不上**（回滚无门）。
+            //    口径与同族的 `addGrowthForComment` 对齐：会员（或等级）不存在 ⇒ **空操作**，不是异常。
+            LOGGER.warn("P-23 入账跳过：会员不存在 memberId={}", id);
+            return;
         }
         UmsMember record = new UmsMember();
         record.setId(id);
