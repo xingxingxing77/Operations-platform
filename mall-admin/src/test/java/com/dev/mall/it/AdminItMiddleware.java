@@ -58,14 +58,21 @@ final class AdminItMiddleware {
             //    云机 dev 库按 D71 已执行过这份 DDL，而本批新写的列表查询直接 SELECT 那六列 ——
             //    夹具里没有它们，新 DAO 的 SQL 会在真 MySQL 上报 Unknown column（那是夹具缺件，不是代码病）。
             //    只加列、不建表 ⇒ EXPECTED_TABLES 仍 79。
-            "upgrade-t54.sql");
+            "upgrade-t54.sql",
+            // 🔴 批76（A6.1）：三份，**顺序不能换** ——
+            //    T-55 建 `pms_comment_ai_aspect` 表、T-56 建 `ums_risk_event` 表、T-57 建两片 `v_ai_*` **视图**，
+            //    而 `v_ai_comment_aspect` 是 SELECT FROM `pms_comment_ai_aspect` 的 ⇒ 少了 T-55 会在
+            //    「建视图」那一步报 Table doesn't exist（本轮就是这么红的）。
+            //    ⛔ 别以为视图不计数：tableCount 查的是 `information_schema.tables`，**视图也在里面**
+            //    ⇒ 79 + 1(T-55) + 1(T-56) + 2(视图) = **83**。（portal 侧的对应数是 78 → 79，只多 T-56 那张表。）
+            "upgrade-t55.sql", "upgrade-t56.sql", "upgrade-t57.sql");
 
     /**
      * 与 mall-portal 的 ContainerSmokeIT、mall-search 的 SearchItMiddleware 同一条实测读数：那份夹具是四份 SQL 灌完 = 78 张表。
-     * 🔴 admin 多一份（批24 的 {@code upgrade-es-sync-fail.sql}）⇒ 本模块 79。<strong>别"顺手统一"成 79</strong>：
-     * 另两个模块不写这张表，把三处改成同一个数就是拿断言去迁就当假设定。
+     * 🔴 admin 多一份（批24 的 {@code upgrade-es-sync-fail.sql}）⇒ 本模块 79；🔴 批76 再加 2 表 + 2 视图 ⇒ <b>83</b>。
+     * <strong>别"顺手统一"成一个数</strong>：三个模块各自灌什么不一样，把三处改成同一个数就是拿断言去迁就当假设定。
      */
-    private static final int EXPECTED_TABLES = 79;
+    private static final int EXPECTED_TABLES = 83;
 
     private static volatile boolean started;
 
