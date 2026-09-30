@@ -46,8 +46,15 @@ def has_evidence(query: str, text: str) -> bool:
     return bool(cjk_bigrams(query) & cjk_bigrams(text))
 
 
-async def search_policy(search: HybridSearch | None, query: str, *, top_k: int = 3) -> dict:
-    """返回 `{hit, text, faqId?, score?, reason?}`；`hit=False` 时 **text 为空**（⛔ 不编）。"""
+async def search_policy(search: HybridSearch | None, query: str, *, top_k: int = 3,
+                        rows: dict[int, str] | None = None) -> dict:
+    """返回 `{hit, text, faqId?, score?, reason?, textSource?}`；`hit=False` 时 **text 为空**（⛔ 不编）。
+
+    🔴 `rows` = `{faq_id: 整行正文}`（来自 admin `/internal/help/faq`）。给了它就**优先回整行** ——
+    向量索引是按 **chunk** 存的，命中的是片段；A3 卡的契约是拿 `cms_help` **原文**。
+    ⚠️ 证据门槛仍旧拿**片段**判（那是"检索到的东西离不离题"），⛔ 不与"回什么"混为一谈；
+    整行取不到（没配这个面 / 索引比库新）⇒ 退回片段并把 `textSource="chunk"` 带出去（可观测，不是静默降质）。
+    """
     if search is None:
         return {"hit": False, "text": "", "reason": REASON_NO_SEARCH}
     try:
@@ -58,6 +65,7 @@ async def search_policy(search: HybridSearch | None, query: str, *, top_k: int =
         return {"hit": False, "text": "", "reason": REASON_NO_HIT}
     for hit in hits:
         if has_evidence(query, hit.get("text", "")):
-            return {"hit": True, "text": hit["text"], "faqId": hit["id"], "score": hit["score"],
-                    "reason": "evidence"}
+            full = (rows or {}).get(int(hit.get("id"))) if rows else None
+            return {"hit": True, "text": full or hit["text"], "faqId": hit["id"], "score": hit["score"],
+                    "reason": "evidence", "textSource": "row" if full else "chunk"}
     return {"hit": False, "text": "", "reason": REASON_NO_EVIDENCE}

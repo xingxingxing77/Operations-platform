@@ -100,6 +100,9 @@ class JavaClient:
         self._admin = (admin_base_url or "").rstrip("/")
         self._internal = internal_token
         self._attempts = attempts
+        # FAQ 整行（`/internal/help/faq`）的短缓存：语料是 16 行、几乎不变的静态件，
+        # 每问一题都打一次 admin 太浪费；🔴 **只缓存成功**（失败不缓存 ⇒ 通道恢复后下一问立刻就好）。
+        self._faq_cache: tuple[float, "ReadResult"] | None = None
 
     # —— 5 个只读接口 ——
     async def product_search(self, keyword: str, *, page_num: int = 1, page_size: int = 5,
@@ -131,6 +134,23 @@ class JavaClient:
 
     async def es_recommend(self, product_id: int) -> ReadResult:
         return await self._get("es_recommend", self._search, f"/esProduct/recommend/{int(product_id)}", None)
+
+    async def faq_rows(self, *, ttl_seconds: float = 300.0) -> ReadResult:
+        """`GET /internal/help/faq`（admin 内部只读口）⇒ FAQ **整行**（含正文）。
+
+        🔴 为什么要有它：faq 面向量索引是按 **chunk** 存的（一条 FAQ 被切成好几片，实测「下单后多久发货」
+        1 行 161 字 ⇒ 3 片），检索命中的是**片段**。而 A3 卡的契约是「政策类问题拿 `cms_help` **原文**」
+        ⇒ 拿片段回等于只答了三分之一。这条口给的才是整行。
+        ⚠️ 它属于 A2.1 的 faq **面源**（`mall.ai.admin.base-url`），没配就整面跳过 —— 不因此起不来。
+        """
+        import time
+        now = time.monotonic()
+        if self._faq_cache is not None and now - self._faq_cache[0] < ttl_seconds:
+            return self._faq_cache[1]
+        got = await self._get("faq_rows", self._admin, "/internal/help/faq", None, internal=True)
+        if got.ok:
+            self._faq_cache = (now, got)
+        return got
 
     async def order_query(self, member_id: int, *, status: int = -1, page_num: int = 1,
                           page_size: int = 5) -> ReadResult:

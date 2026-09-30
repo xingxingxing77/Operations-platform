@@ -77,6 +77,11 @@
   + `degraded`（对外 `200 + X-AI-Fallback: true`，`finishReason=policy-channel-unavailable`）；
   **确实没有**（`no-hit` / `no-evidence`）⇒ 原「没有找到对应说明」话术、**不标降级**。
   ⚠️ 量这条判据要挑 **cache-miss** 的输入 —— 命中检索 TTL 缓存时通道故障会被**掩盖**。起法见 [runbook §1 ③.5](../operations/runbook.md)。
+- 🔴 **政策答案取的是 FAQ 的整行**（批80-6）：faq 向量索引按 **chunk** 存（同一条 FAQ 被切成数片），
+  所以检索命中后还要拿 **`GET /internal/help/faq`**（admin 内部只读口）的**整行正文**作答 ——
+  否则用户只拿到三分之一（实测那条 161 字被切成 3 片，改前答复 78 字）。`textSource` 会标 `row` / `chunk`（退回片段时是 `chunk` + 一条 WARNING）。
+  ⚠️ **Nacos 的 YAML 允许重复键、后者胜、不报错** —— 本批就撞上一次：`admin.base-url` 写了两行，
+  第二行指到 `:8011`（一个**非 HTTP** 服务）⇒ 整条取整行的路**静默降级**成片段。改配置后**必须回读并按行核对**，⛔ 别只看发布返回 `true`。
 - 起停：`docs/operations/runbook.md` §1④ / §3.1（Python 侧车，`:8000`；虚拟环境 `mall-ai/.venv`，解释器显式写 `E:\python3.13\python.exe`）。
 - 单测面：`mall-ai/tests`（pytest；批66 起 15 条，收口轮 +4 条 `test_config.py`）。跑法：在 `mall-ai/` 目录内 `\.venv\Scripts\python.exe -m pytest`。
 

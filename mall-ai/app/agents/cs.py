@@ -224,7 +224,23 @@ def build_graph(java, search, memory=None, checkpointer=None, l2=None, marketing
         return out
 
     async def policy_node(state: MallState) -> dict[str, Any]:
-        result = await search_policy(search, state.get("user_text", ""))
+        # 🔴 先把 FAQ **整行**取回来（admin `/internal/help/faq`，语料 16 行、带短缓存）：
+        #    索引里存的是**片段**，而契约要的是 `cms_help` **原文**。
+        #    ⚠️ 取不到就退回片段（并把 `textSource` 带出去）—— ⛔ 不是"那就别答了"。
+        rows = None
+        loader = getattr(java, "faq_rows", None)      # 夹具里的替身可能没有这条口
+        if loader is not None:
+            got = await loader()
+            if getattr(got, "ok", False):
+                rows = {int(r["id"]): str(r.get("content") or "")
+                        for r in (getattr(got, "data", None) or [])
+                        if isinstance(r, dict) and r.get("id") is not None} or None
+            else:
+                # 🔴 **不许静默**：取不到整行时这一问会退回片段（textSource=chunk）—— 那是
+                #    "只答了三分之一"，必须在日志里看得见（批80-6 就是靠这条才发现端点是 8011 的死配置）。
+                LOGGER.warning("FAQ 整行取不到（%s）⇒ 政策答案退回**片段**",
+                               getattr(got, "detail", "unknown"))
+        result = await search_policy(search, state.get("user_text", ""), rows=rows)
         return {"agent_path": _append(state, "policy"), "grounding": {"source": "faq", **result}}
 
     async def shop_node(state: MallState, config) -> dict[str, Any]:

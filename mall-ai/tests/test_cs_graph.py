@@ -35,10 +35,18 @@ ORDER_OLD = {"orderSn": "SN-OLD", "status": 3, "statusText": "已完成", "payAm
 
 
 class StubJava:
-    def __init__(self, orders=None, fallback=FallbackLevel.NONE):
+    def __init__(self, orders=None, fallback=FallbackLevel.NONE, faq=None):
         self.orders = orders or []
         self.fallback = fallback
+        self.faq = faq                 # `[{"id","content"}]`；None = 没有这条口（退片段）
         self.calls: list[tuple] = []
+        self.faq_calls = 0
+
+    async def faq_rows(self):
+        self.faq_calls += 1
+        if self.faq is None:
+            return ReadResult("faq_rows", ok=False, fallback=FallbackLevel.PARTIAL, detail="stub-none")
+        return ReadResult("faq_rows", ok=True, data=self.faq)
 
     async def order_query(self, member_id, *, status=-1, page_num=1, page_size=5):
         self.calls.append((member_id, status, page_num, page_size))
@@ -128,6 +136,45 @@ async def test_policy_miss_plans_fixed_phrase_and_never_calls_llm():
     assert out["replies"] == [["fixed", {"text": NOT_FOUND_PHRASE}]]
     assert out["finish_reason"] == "policy-not-found"
     assert out["agent_path"] == ["classify", "policy", "reply"]
+
+
+# ---------- ②.2 政策答案取的是**整行**，不是检索命中的那个片段（批80-6） ----------
+
+async def test_policy_answer_uses_the_whole_row_not_the_chunk():
+    """🔴 A3 卡的契约是拿 `cms_help` **原文**；而向量索引按 **chunk** 存（实测一条 FAQ 161 字被切成 3 片）
+    ⇒ 回片段等于只答了三分之一。给了 `rows` 就必须回整行，并标明来源。"""
+    chunk = "具体发货时间由商家按库存与订单情况安排"
+    whole = chunk + "，付款成功后进入待发货状态，商家发货后订单状态会更新为已发货。节假日顺延。"
+    rows = {9: whole}
+
+    out = await search_policy(StubSearch([{"id": 9, "score": 0.9, "text": chunk}]), "发货时间", rows=rows)
+
+    assert out["hit"] is True
+    assert out["text"] == whole, "要回**整行**，⛔ 不是命中的那个片段"
+    assert out["textSource"] == "row"
+    # 阳性对照：同一发不给 rows ⇒ 回的是片段（证明上一条不是"片段恰好等于整行"）
+    out2 = await search_policy(StubSearch([{"id": 9, "score": 0.9, "text": chunk}]), "发货时间")
+    assert out2["text"] == chunk and out2["textSource"] == "chunk"
+
+
+async def test_policy_falls_back_to_the_chunk_when_the_row_is_missing():
+    """索引里有、源里没有（索引比库新 / 该面没配）⇒ 退回片段，**并带 `textSource=chunk`**（可观测，⛔ 不静默）。"""
+    out = await search_policy(StubSearch([{"id": 404, "score": 0.9, "text": "发货时效说明"}]),
+                              "发货时效", rows={9: "别的整行"})
+    assert out["hit"] is True and out["text"] == "发货时效说明"
+    assert out["textSource"] == "chunk"
+
+
+async def test_policy_node_threads_the_whole_row_through_the_graph():
+    """图这一层也要接上：`java.faq_rows()` 拿到的整行走进 grounding.text。"""
+    whole = "发货时效：付款后 48 小时内发出，节假日顺延，偏远地区另加 2 天。"
+    graph = build_graph(StubJava(faq=[{"id": 9, "content": whole}]),
+                        StubSearch([{"id": 9, "score": 0.9, "text": "发货时效说明：付款后 48 小时内发出"}]))
+    out = await graph.ainvoke({"user_text": "发货时效", "member_id": 12, "agent_path": []})
+
+    assert out["finish_reason"] == "policy-verbatim"
+    assert out["replies"] == [["verbatim", {"text": whole}]]
+    assert out["grounding"]["textSource"] == "row"
 
 
 # ---------- ②.1 政策面「通道故障」与「确实没有」必须分得开（批80-5） ----------
