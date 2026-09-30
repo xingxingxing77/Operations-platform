@@ -75,6 +75,17 @@ mvn -o -pl mall-portal  spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m
 mvn -o -pl mall-search  spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"
 mvn -o -pl mall-admin   spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"   # 8080，B2 起纳入常用集
 
+# ③.5 🔴 **ollama = 本机 embedding 依赖**（2026-09-30 现证；此前本文件**整篇没有它**，是个缺口）
+#     A2.1 的混合检索有两条腿：BM25（ES）与 **kNN（要 query 的 embedding）**。embedding 走本机 ollama
+#     `/api/embeddings`、模型 `bge-m3:latest`（1024 维）；端点来自 Nacos `mall.ai.es.ollama-base-url`（现值 127.0.0.1:11434）。
+#     🔴 **它没起 ⇒ 整条检索腿抛 ConnectError ⇒ 政策题一律回「帮助中心没找到」**：
+#        `POST /mall-ai/retrieval/search` 会回 `{fallback:true, hits:[], reason:"search-unavailable"}` ——
+#        那个样子**看起来像"库里没有这条"，不像故障**（2026-09-30 我就先误判成"语料没进索引"，实际语料 48 chunk 早在）。
+#     起法（**无头**；⛔ 别用 CLI `ollama list`，实测它会拉起桌面应用）：
+#       OLLAMA_MODELS="D:\Ollama model-location" "%LOCALAPPDATA%\Programs\Ollama\ollama.exe" serve
+#     就绪判据：`GET :11434/api/tags` 回 200 且列出 `bge-m3:latest`
+#       （模型 5.5G **已在 D 盘**，别以为要下；模型目录由 env `OLLAMA_MODELS` 指过去）。
+#     取证：`logs/2026-09-30-批80-4-检索腿复活-ollama依赖.md`
 # ④ mall-ai 侧车（Python，批66；网关 /mall-ai/** → 127.0.0.1:8000）。前置：Nacos dataId `mall-ai-dev.yaml` 在位（批66 已建）。
 #    解释器显式写绝对路径（PATH 上另有 WindowsApps 转发器与 F:\anaconda 两个候选，别用裸 python 猜）。
 cd E:\java-agent\mall-dev\mall-ai
