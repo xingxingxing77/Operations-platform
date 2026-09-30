@@ -22,6 +22,10 @@ SCOPE_CHAT = "chat"
 # 批71 第四段：/retrieval/search 要的是这条。🔴 单独一个 scope 而不是复用 chat ——
 # 复用会把"能对话"当成"能拉全库检索结果"，那正是 D43 裁决 4 与 FA0 权限面要避免的越权面。
 SCOPE_SEARCH = "search"
+# 批77（A6.2）：营销建议要的是这条。🔴 与 chat **分开**是硬要求 ——
+# 会员拿着 chat 票就能让 AI 出券建议、再骗运营去点确认，那是把"能聊天"当成了"能发起营销动作"。
+# 出票侧（谁能拿到这个 scope）见 plan/08 批77 卡的「跨服务前置」段。
+SCOPE_OPERATIONS = "ai:operations"
 
 
 class ScopeDenied(Exception):

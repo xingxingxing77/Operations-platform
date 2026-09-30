@@ -29,6 +29,7 @@ from app.java_client import JavaClient
 from app.insight import FALLBACK_TEXT as INSIGHT_FALLBACK_TEXT
 from app.insight import MAX_HITS, InsightUnavailable, InsightWriter
 from app.llm import LlmStream
+from app.chains.marketing import MarketingPlanner
 from app.retrieval.service import HybridSearch, SearchUnavailable
 from app.text2sql import PlannerUnavailable, QueryShapeInvalid, Text2SqlPlanner
 from app.retrieval.rerank import CrossEncoderReranker
@@ -187,8 +188,10 @@ async def lifespan(app: FastAPI):
         max_calls_per_day=settings.l2_max_calls_per_day,
         max_tokens_per_day=settings.l2_max_tokens_per_day,
         max_tokens=settings.l2_max_tokens, timeout_seconds=settings.l2_timeout_seconds)
+    # 批77 A6.2：营销建议链（单次流水线）。同样用**快失败**那枚 —— 它也是可缺省的旁路生成。
+    app.state.marketing = MarketingPlanner(app.state.llm_no_retry)
     app.state.cs_graph = build_graph(app.state.java, app.state.search, app.state.memory,
-                                     l2=app.state.l2,
+                                     l2=app.state.l2, marketing=app.state.marketing,
                                      checkpointer=await app.state.checkpoint_cm.__aenter__())
     LOGGER.info('L2 精排已装配（同一枚 llm 客户端）：并发≤%d 日发数≤%d 日token≤%d 单发≤%d 超时=%ss',
                 settings.l2_max_concurrency, settings.l2_max_calls_per_day,
@@ -553,7 +556,9 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
     cs = await state.cs_graph.ainvoke(
         {"user_text": body.content, "thread_id": thread_id, "member_id": grant.member_id,
          "session_id": grant.session_id, "scope": tuple(grant.scope)},
-        config={"configurable": {"thread_id": thread_id, "sink": sink}})
+        # 🔴 `scopes` 也走运行期 configurable（同 `sink` 的理由：不进快照/checkpoint）。
+        #    A6.2 的权限门在 `marketing_node` 里读它 —— 顶层入口分不出意图，判不了这个。
+        config={"configurable": {"thread_id": thread_id, "sink": sink, "scopes": tuple(grant.scope or ())}})
     plan = cs.get("replies") or [["llm", {"text": ""}]]
     grounding = cs.get("grounding") or {}
     pre_frames, llm_grounding, wants_llm = [], "", False

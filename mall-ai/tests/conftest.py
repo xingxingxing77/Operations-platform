@@ -99,7 +99,10 @@ def build_app(monkeypatch):
         # 批73 A3：客服图（同样与 lifespan 同形 —— 夹具不走 lifespan，少这一行 /chat/stream 会 AttributeError）。
         # java/search 传 None：夹具里的话术走 PRODUCT 分支 ⇒ 依据为空 ⇒ **仍是"纯 LLM 流"那条路**，
         # 批66/FA2 那几条「真流式」判据的形状因此逐字不变。不传 checkpointer ⇒ 不落盘、不碰 SQLite。
-        app_main.app.state.cs_graph = app_main.build_graph(None, None)
+        # A6.2（批77）：营销建议链 —— 与 lifespan 同形，少了它 /chat/stream 走营销意图会 AttributeError
+        app_main.app.state.marketing = app_main.MarketingPlanner(app_main.app.state.llm_no_retry)
+        app_main.app.state.cs_graph = app_main.build_graph(
+            None, None, marketing=app_main.app.state.marketing)
         app_main.app.state.http = httpx.AsyncClient(
             transport=portal_transport(valid=valid, expired=expired, unreachable=unreachable, scope=scope))
         return app_main.app

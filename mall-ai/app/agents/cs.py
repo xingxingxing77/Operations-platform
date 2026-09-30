@@ -21,17 +21,23 @@ A4（批74）在这张图上加的是 `shop` 子节点：抽槽位 → 判完备
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any
 
 from langgraph.graph import END, StateGraph
 
 from app.agents import shopping_guide
+from app.chains import marketing as marketing_chain
+from app.security.auth import SCOPE_OPERATIONS
 from app.state import MallState
+
+LOGGER = logging.getLogger("mall-ai.cs")
 
 INTENT_ORDER = "ORDER_INQUIRY"
 INTENT_POLICY = "POLICY"
 INTENT_PRODUCT = "PRODUCT"
+INTENT_MARKETING = "MARKETING"
 INTENT_CHITCHAT = "CHITCHAT"
 
 PENDING_SHOPPING = "shopping"
@@ -39,6 +45,12 @@ PENDING_SHOPPING = "shopping"
 # 🔴 政策类问题里"库里查不到"时的固定话术。它必须**明确说查不到**，
 #    而不是给一句模棱两可的通用答复 —— 后者正是"编"的开始。
 NOT_FOUND_PHRASE = "这个问题我在帮助中心里没有找到对应说明，建议联系人工客服确认，我不凭猜测回答售后政策。"
+
+# A6.2：营销建议被权限门挡下时的话术。🔴 必须**说清是"没有权限"**而不是"我不太会"——
+#    运营看到的是前者（去找管理员开权限），会员看到的是"这不归你"。
+MARKETING_DENIED = "营销建议需要运营权限（本通道未获得 ai:operations 授权），我没有执行这一步。"
+# 模型侧不可用时的固定话术（同族：明说没出建议，⛔ 不拿常识凑一段）
+MARKETING_UNAVAILABLE = "这次没能生成营销建议（模型侧不可用），我没有给出任何建议，请稍后重试。"
 
 
 @dataclass(frozen=True)
@@ -70,6 +82,11 @@ RULES: tuple[Rule, ...] = (
     # 🔴 兜一档"说得出是政策、但细则不在帮助中心"的问法：只要用户明说"政策/规则/条款"，
     #    就该走 faq 检索（命中就给原文、查不到就明说查不到），⛔ 不许落到闲聊去让模型凭常识答。
     Rule(INTENT_POLICY, "policy-explicit", ("政策", "规则", "条款")),
+    # A6.2：营销建议。🔴 词表刻意只收**运营口吻**的说法 ——
+    #    会员说「有没有优惠券」是查自己的券（不该走营销），⛔ 不把「优惠券」这种通用词收进来；
+    #    真误入了也有权限门兜住（回固定话术，不是"给你讲讲营销常识"）。
+    Rule(INTENT_MARKETING, "marketing-plan", ("发券", "券策略", "营销活动", "营销方案", "促销方案",
+                                              "促销活动", "做个活动", "打折活动")),
     Rule(INTENT_PRODUCT, "product-lookup", ("有没有", "多少钱", "什么价格", "推荐", "哪个好", "哪款",
                                             "怎么样", "对比", "买什么")),
 )
@@ -104,9 +121,13 @@ def classify_node(state: MallState) -> dict[str, Any]:
 
 
 def route_after_classify(state: MallState) -> str:
-    """条件路由：按顶层意图选一个子节点。**这里不看任何其它东西**（D43：路由状态只有一个来源）。"""
+    """条件路由：按顶层意图选一个子节点。**这里不看任何其它东西**（D43：路由状态只有一个来源）。
+
+    ⚠️ 「要不要 `ai:operations`」**不在这里判** —— 权限门在 `marketing_node` 里，理由见那个函数的注释。
+    """
     return {INTENT_ORDER: "order", INTENT_POLICY: "policy",
-            INTENT_PRODUCT: "shop"}.get(state.get("intent", INTENT_CHITCHAT), "chitchat")
+            INTENT_PRODUCT: "shop", INTENT_MARKETING: "marketing"}.get(
+                state.get("intent", INTENT_CHITCHAT), "chitchat")
 
 
 def generate_final_reply(state: MallState) -> dict[str, Any]:
@@ -130,6 +151,16 @@ def generate_final_reply(state: MallState) -> dict[str, Any]:
                     "finish_reason": "policy-verbatim", "agent_path": _append(state, "reply")}
         return {"replies": [["fixed", {"text": NOT_FOUND_PHRASE}]],
                 "finish_reason": "policy-not-found", "agent_path": _append(state, "reply")}
+    if source == "marketing":
+        if hit:
+            # 帧（建议载荷）在 sink 里，同 A4 的理由
+            return {"replies": [["sink", {}]], "finish_reason": "marketing-suggest",
+                    "agent_path": _append(state, "reply")}
+        # 拒了就给**固定话术**：⛔ 不调模型、⛔ 不拿常识凑一段"营销建议"
+        denied = grounding.get("note") == "need-operations-scope"
+        return {"replies": [["fixed", {"text": MARKETING_DENIED if denied else MARKETING_UNAVAILABLE}]],
+                "finish_reason": f"marketing-{grounding.get('finish')}",
+                "agent_path": _append(state, "reply")}
     if source == "order" and hit:
         return {"replies": [["llm", {"text": grounding.get("text", "")}]],
                 "finish_reason": "order-grounded", "agent_path": _append(state, "reply")}
@@ -137,7 +168,7 @@ def generate_final_reply(state: MallState) -> dict[str, Any]:
             "finish_reason": "plain-llm", "agent_path": _append(state, "reply")}
 
 
-def build_graph(java, search, memory=None, checkpointer=None, l2=None):
+def build_graph(java, search, memory=None, checkpointer=None, l2=None, marketing=None):
     """装配图。`java` / `search` / `memory` / `l2` 走闭包绑定；`checkpointer` 传了才跨轮持久化。
 
     `l2` = A2.2 的云端 listwise 精排器（`app.retrieval.rerank_l2`）；默认 None = 不接（A4 的最终
@@ -218,18 +249,54 @@ def build_graph(java, search, memory=None, checkpointer=None, l2=None):
         return {"agent_path": _append(state, "chitchat"),
                 "grounding": {"source": "none", "hit": False, "text": ""}}
 
+    async def marketing_node(state: MallState, config) -> dict[str, Any]:
+        """A6.2 营销建议。🔴 **只出建议，一个字节都不落库** —— 落库在 Java 侧、且要运营点确认。
+
+        🔴 权限门放在**这里**而不是 `chat_stream`：顶层入口分不出意图，得等 `classify` 之后才知道
+        这一轮要不要 `ai:operations`。scope 走**运行期 configurable**（同 `sink` 的理由：不进快照/checkpoint）。
+
+        ⛔ 被拒时**零 LLM 调用、零数据访问**，回一句固定话术 —— 与 policy 的"查不到"同族：
+        明说没出建议，不许悄悄退化成"给你讲讲营销常识"（那会让运营以为建议已经出了）。
+        """
+        conf = (config or {}).get("configurable", {})
+        if SCOPE_OPERATIONS not in tuple(conf.get("scopes") or ()):
+            return {"agent_path": _append(state, "marketing"),
+                    "grounding": {"source": "marketing", "hit": False, "text": "",
+                                  "finish": "denied", "note": "need-operations-scope"}}
+        # ⚠️ 「模型/装配不可用」要标 degraded（对外翻成 200 + `X-AI-Fallback: true`，B-F6），
+        #    ⛔ 但「没权限」**不标** —— 那是策略结果不是降级（同 policy 的"查不到"）。
+        if marketing is None:
+            return {"agent_path": _append(state, "marketing"), "degraded": True,
+                    "grounding": {"source": "marketing", "hit": False, "text": "",
+                                  "finish": "unavailable", "note": "planner-not-wired"}}
+        try:
+            proposal = await marketing.plan(state.get("user_text", ""))
+        except marketing_chain.ProposalUnavailable as e:
+            LOGGER.warning("A6.2 营销建议不可用：%s", str(e)[:120])
+            return {"agent_path": _append(state, "marketing"), "degraded": True,
+                    "grounding": {"source": "marketing", "hit": False, "text": "",
+                                  "finish": "unavailable", "note": f"model-{e}"}}
+        sink = conf.get("sink")
+        if sink is not None:
+            sink["frames"] = [{"frame": "card", **marketing_chain.card_payload(proposal)},
+                              {"frame": "llm", "text": marketing_chain.MARKETING_HINT}]
+        return {"agent_path": _append(state, "marketing"),
+                "grounding": {"source": "marketing", "hit": True, "text": "",
+                              "finish": "suggest", "note": None}}
+
     graph = StateGraph(MallState)
     graph.add_node("classify", classify_node)
     graph.add_node("order", order_node)
     graph.add_node("policy", policy_node)
     graph.add_node("shop", shop_node)
+    graph.add_node("marketing", marketing_node)
     graph.add_node("chitchat", chitchat_node)
     graph.add_node("reply", generate_final_reply)
     graph.set_entry_point("classify")
     graph.add_conditional_edges("classify", route_after_classify,
                                 {"order": "order", "policy": "policy",
-                                 "shop": "shop", "chitchat": "chitchat"})
-    for node in ("order", "policy", "shop", "chitchat"):
+                                 "shop": "shop", "marketing": "marketing", "chitchat": "chitchat"})
+    for node in ("order", "policy", "shop", "marketing", "chitchat"):
         graph.add_edge(node, "reply")
     graph.add_edge("reply", END)
     return graph.compile(checkpointer=checkpointer)
