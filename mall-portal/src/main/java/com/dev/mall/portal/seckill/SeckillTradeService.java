@@ -6,6 +6,8 @@ import com.dev.mall.model.UmsMember;
 import com.dev.mall.model.UmsMemberReceiveAddress;
 import com.dev.mall.portal.service.UmsMemberReceiveAddressService;
 import com.dev.mall.portal.service.UmsMemberService;
+import com.dev.mall.portal.risk.RiskEventRecorder;
+import com.dev.mall.portal.risk.RiskRuleEngine;
 import com.dev.mall.portal.seckill.dto.SeckillGoods;
 import com.dev.mall.portal.seckill.dto.SeckillGrabResult;
 import com.dev.mall.portal.seckill.dto.SeckillMine;
@@ -55,6 +57,8 @@ public class SeckillTradeService {
     private UmsMemberReceiveAddressService memberReceiveAddressService;
     @Autowired
     private OmsOrderMapper orderMapper;
+    @Autowired
+    private RiskEventRecorder riskEventRecorder;
 
     public SeckillPassResult issuePass(Long memberId, Long seckillGoodsId) {
         SeckillPassResult result = new SeckillPassResult();
@@ -140,6 +144,18 @@ public class SeckillTradeService {
         UmsMemberReceiveAddress address = memberReceiveAddressService.getItem(addressId);
         if (address == null) {
             return failed("收货地址不存在或不属于当前会员");
+        }
+
+        // 🔴 A6.1 半 B：本地风控规则引擎。位置钉死在「所有入参门禁之后、Redis 配额 CAS 之前」——
+        //    ⛔ 不拖到建单：那时 Lua 的 GETDEL 已经把通行证吃掉了，拦下来也说不清（批78 那条教训）。
+        //    引擎是纯函数（不查库/不联网/不调模型）；命中才落一条 ums_risk_event 旁账。
+        RiskRuleEngine.Verdict verdict = RiskRuleEngine.evaluate(
+                new RiskRuleEngine.Context(member, idempotencyKey));
+        if (verdict.hit()) {
+            riskEventRecorder.recordSeckill(memberId, goods.getProductId(), verdict);
+        }
+        if (verdict.blocked()) {
+            return failed("操作被风控拦截，请稍后再试");
         }
 
         String stockKey = seckillKeys.stock(goods.getSessionId(), goods.getProductId());
