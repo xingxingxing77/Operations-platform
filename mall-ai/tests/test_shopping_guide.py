@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 from app.agents import shopping_guide as sg
-from app.agents.cs import INTENT_PRODUCT, build_graph
+from app.agents.cs import INTENT_PRODUCT, SHOP_NOT_FOUND_PHRASE, build_graph
 from app.java_client import FallbackLevel, ReadResult
 from app.memory.preference import PreferenceStore
 
@@ -76,7 +76,9 @@ class StubSearch:
 
     async def search_texts(self, query, corpus="product", *, top_k=None, meta_fields=None):
         self.queries.append(query)
-        return [{"id": i, "score": 0.5, "text": f"商品{i}", "meta": {}} for i in self.ids]
+        # 🔴 文本要**像真文档**：商品面现在有「词面重叠」闸（`recommend` 里的 `no-evidence`），
+        #    替身若回"商品100"这种与 query 零重叠的串，整条推荐都会被闸掉（本批第一版就是这么红的）。
+        return [{"id": i, "score": 0.5, "text": f"{query} 商品{i}", "meta": {}} for i in self.ids]
 
 
 def _graph(memory=None, search=None, java=None):
@@ -86,6 +88,45 @@ def _graph(memory=None, search=None, java=None):
 async def _ask(graph, text, *, sink=None, member_id=12, **extra):
     payload = {"user_text": text, "member_id": member_id, "agent_path": [], **extra}
     return await graph.ainvoke(payload, config={"configurable": {"sink": sink if sink is not None else {}}})
+
+
+# ---------- 词面重叠闸（批80-7） ----------
+# 2026-10-01 A4 活体现证：库里**没有耳机**时，kNN 仍回 5 条 ⇒ 旧逻辑照端一张卡，
+# 里面是**耐克运动鞋 + 海澜之家 T 恤**（与那条 query 词面零重叠）。⇒ 与 FA3 洞察同一把尺：不编。
+
+
+class StubSearchNoOverlap:
+    """商品面替身：回的文档与 query **词面零重叠**（模拟"库里没有，kNN 随手给几条"）。"""
+
+    def __init__(self, texts=("耐克运动鞋 男子休闲鞋", "海澜之家 短袖T恤")):
+        self.texts = list(texts)
+
+    async def search_texts(self, query, corpus="product", *, top_k=None):
+        return [{"id": 900 + i, "score": 0.02, "text": t, "meta": {}} for i, t in enumerate(self.texts)]
+
+
+async def test_zero_overlap_candidates_are_not_recommended():
+    got = await sg.recommend(StubSearchNoOverlap(), {"budget": 500, "category": "耳机", "scene": "通勤"})
+    assert got["hit"] is False and got["items"] == []
+    assert got["reason"] == "no-evidence"
+
+
+async def test_overlapping_candidates_are_kept():
+    """✅ 阳性对照：文档里有 query 的字面词 ⇒ 照常召回（证明上面那条闸的是「离题」，不是「召回」本身）。"""
+    got = await sg.recommend(StubSearchNoOverlap(("蓝牙耳机 通勤款",)), {"budget": 500, "category": "耳机"})
+    assert got["hit"] is True and len(got["items"]) == 1
+
+
+async def test_graph_answers_not_found_instead_of_showing_an_unrelated_card():
+    """图这一层：零重叠 ⇒ 回复计划是**固定话术**（零生成），⛔ 不是一张装着鞋/T 恤的卡。"""
+    graph = _graph(StubMemory(), StubSearchNoOverlap())
+    sink: dict = {}
+    out = await _ask(graph, "帮我推荐一副 500 元以内的蓝牙耳机，通勤用", sink=sink)
+
+    assert out["finish_reason"] == "shop-not-found"
+    assert out["replies"] == [["fixed", {"text": SHOP_NOT_FOUND_PHRASE}]]
+    assert not (sink.get("frames") or []), "⛔ 不许出空卡"
+    assert not out.get("degraded"), "「没找到」是正常结果，⛔ 不是降级"
 
 
 # ---------- 槽位抽取（纯函数） ----------

@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import re
 
+from app.tools.faq_tools import has_evidence
+
 SLOTS = ("budget", "scene", "category")
 REQUIRED = ("budget", "scene")          # category 可选：从话里能推就推，推不出就用整句去搜
 MAX_ASK_RETRY = 5
@@ -112,7 +114,15 @@ async def recommend(search, prefs: dict, *, top_k: int = 3, fallback_text: str =
         hits = await search.search_texts(query, "product", top_k=max(top_k * 3, 6))
     except Exception as e:  # noqa: BLE001 - 检索断了就回"没找到"，⛔ 不把对话打断
         return {"hit": False, "items": [], "reason": f"search:{type(e).__name__}"}
-    base = {"hit": bool(hits), "items": hits, "reason": "ok" if hits else "no-hit"}
+    # 🔴 D75 丙裁那一族的同一把尺（2026-10-01 A4 活体现证）：**库里没有对应的东西时，kNN 也会随手给几条**
+    #    ——问「500 元以内的蓝牙耳机（通勤）」端出的是**耐克运动鞋 + 海澜之家 T 恤**，而那条 query 与它们
+    #    **词面零重叠**。⛔ 不许把"检索有 5 条"当成"店里有这个"：命中 0 条**或词面重叠不足** ⇒ 不编。
+    if hits:
+        kept = [h for h in hits if has_evidence(query, h.get("text", ""))]
+        if not kept:
+            return {"hit": False, "items": [], "reason": "no-evidence"}
+        hits = kept
+    base = {"hit": True, "items": hits, "reason": "ok"}
     if l2 is None or len(hits) < 2:
         return base
     outcome = await l2.listwise_rerank(query, [(h["id"], h.get("text", "")) for h in hits], len(hits))

@@ -50,6 +50,9 @@ NOT_FOUND_PHRASE = "这个问题我在帮助中心里没有找到对应说明，
 #    整条 faq 通道抛 `search-unavailable`，而用户看到的话术与"确实没收录"**一模一样** ⇒ 我当场误判成"语料没进索引"。
 #    ⇒ 通道问题走这一句 + **标降级**（对外 200 + `X-AI-Fallback: true`），⛔ 不许与 `NOT_FOUND_PHRASE` 共用。
 POLICY_UNAVAILABLE_PHRASE = "帮助中心的检索通道暂时不可用，我没能查到这条说明 —— 请稍后再试，或直接联系人工客服。我不凭猜测回答售后政策。"
+# A4：**店里没有对得上的商品**时的固定话术（2026-10-01 活体现证：库里 0 耳机，kNN 仍给 5 条，
+#     A4 把耐克运动鞋 + T 恤当推荐端了出去；那条 query 与它们词面零重叠）。⛔ 不编、不出空卡。
+SHOP_NOT_FOUND_PHRASE = "店里没有找到符合这个条件的商品（我没有改动你的条件）—— 换个说法或放宽一点，我再找一次。"
 
 # A6.2：营销建议被权限门挡下时的话术。🔴 必须**说清是"没有权限"**而不是"我不太会"——
 #    运营看到的是前者（去找管理员开权限），会员看到的是"这不归你"。
@@ -165,6 +168,11 @@ def generate_final_reply(state: MallState) -> dict[str, Any]:
     grounding = state.get("grounding") or {}
     source, hit = grounding.get("source"), bool(grounding.get("hit"))
     if source == "shop":
+        if not hit:
+            # 没找到（零候选 / 词面零重叠）⇒ 固定话术、**零 LLM**（同政策"查不到"、A6.2"没权限"那族）
+            return {"replies": [["fixed", {"text": SHOP_NOT_FOUND_PHRASE}]],
+                    "finish_reason": f"shop-{grounding.get('finish') or 'not-found'}",
+                    "agent_path": _append(state, "reply")}
         # 帧（ask/card 的载荷含槽位值）在 sink 里，⛔ 不经 state
         return {"replies": [["sink", {}]], "finish_reason": grounding.get("finish", "shop"),
                 "agent_path": _append(state, "reply")}
@@ -282,18 +290,25 @@ def build_graph(java, search, memory=None, checkpointer=None, l2=None, marketing
             if got.get("reranked") is False:
                 degraded = True
                 note = note or f"rerank-{got.get('rerankReason')}"
-            frames.append({"frame": "card", "kind": "product", "items": items,
-                           "note": note, "preferenceHint": _hint(prefs)})
-            frames.append({"frame": "llm", "text": _llm_grounding(prefs, items)})
-            finish, pending = "recommend", None
+            if items:
+                frames.append({"frame": "card", "kind": "product", "items": items,
+                               "note": note, "preferenceHint": _hint(prefs)})
+                frames.append({"frame": "llm", "text": _llm_grounding(prefs, items)})
+                finish, pending = "recommend", None
+            else:
+                # 🔴 零候选 / 词面零重叠（`recommend` 回 `no-evidence`）⇒ ⛔ **不出空卡、⛔ 不进 LLM**：
+                #    交给 reply 层用固定话术说"没找到"（零生成）。判据：这一格以前会端出一张
+                #    装着不相干商品（鞋 / T 恤）的卡 —— 那是"编"的另一种长相。
+                finish, pending = "not-found", None
         if sink is not None:
             # 🔴 帧的载荷（含槽位值）走**运行期 sink**，不进 state/checkpoint
             sink["frames"] = frames
             sink["degraded"] = degraded
         out = {"agent_path": _append(state, "shop"), "ask_retry": ask_retry,
                "last_prices": prices, "pending_topic": pending, "degraded": degraded,
-               "grounding": {"source": "shop", "hit": bool(frames), "text": "", "finish": finish,
-                             "mode": "ask" if finish == "clarify" else "recommend", "note": note}}
+               "grounding": {"source": "shop", "hit": finish != "not-found", "text": "", "finish": finish,
+                             "mode": {"clarify": "ask", "recommend": "recommend"}.get(finish, "not-found"),
+                             "note": note}}
         return out
 
     async def chitchat_node(state: MallState) -> dict[str, Any]:

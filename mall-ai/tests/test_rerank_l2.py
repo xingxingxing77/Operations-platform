@@ -318,8 +318,9 @@ class _Java:
 
 class _Search:
     async def search_texts(self, query, corpus="product", *, top_k=None):
-        return [{"id": 1, "text": "耳机一", "score": 0.5, "meta": {}},
-                {"id": 2, "text": "耳机二", "score": 0.4, "meta": {}}]
+        # 同 A4 夹具：文本要与 query 有字面重叠（闸看的是这个词面），否则会被判 no-evidence
+        return [{"id": 1, "text": f"{query} 耳机一", "score": 0.5, "meta": {}},
+                {"id": 2, "text": f"{query} 耳机二", "score": 0.4, "meta": {}}]
 
 
 SHOP_TEXT = "想买个通勤用的耳机，预算 500 以内"

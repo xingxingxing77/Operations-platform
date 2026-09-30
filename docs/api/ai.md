@@ -33,6 +33,9 @@
 | event | 字段 | 说明 |
 |---|---|---|
 | `delta` | `{text}` | 增量文本 |
+🔴 **A4 在「库里没有对得上的商品」时不出卡**（批80-7）：召回候选与 query **词面零重叠** ⇒ 判 `no-evidence`，
+回**一条固定话术**（「店里没有找到符合这个条件的商品…」）且 `done.finishReason=shop-not-found`，
+⚠️ **不带 `X-AI-Fallback`**（那是正常结果，⛔ 不是降级）。口径与 FA3 洞察同族（D75 丙：词面重叠不足 ⇒ 不编）。
 | `card` | `{kind, items[], note?, preferenceHint?}` | `kind` 不在前端白名单（现值 `['product']`）⇒ 前端降级成 `note` 文本，不猜结构；`items[].pic` 必须绝对地址（B-F3）。🔴 A6.2 片1（批77-1）起 mall-ai 还能发 `marketing`（§13）⇒ 白名单要**两端同批**加 |
 | `ask` | `{question, collected?, options?, retryCount?}` | 追问；前端有「待回答的追问」时，下一条输入走 `resume` 通道 |
 | `done` | `{finishReason, aiFallback, traceId}` | 末帧；`traceId` 由 mall-ai 自生成（D68 第 3 条；批69 换成 Langfuse 关联键，字段不动） |
