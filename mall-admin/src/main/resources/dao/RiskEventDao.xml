@@ -17,4 +17,27 @@
     <select id="countByType" resultType="int">
         SELECT COUNT(*) FROM ums_risk_event WHERE event_type = #{eventType}
     </select>
+
+    <!-- 审计面读口（FA4 两面板）。🔴 每列必须显式 alias：本模块没开 map-underscore-to-camel-case，
+         不 alias 的驼峰属性全是 null —— 而且不报错（批76a 的 PmsCommentAiListDao 同一条教训）。 -->
+    <select id="selectList" resultType="com.dev.mall.dto.RiskEvent">
+        SELECT id          AS id,
+               event_type  AS eventType,
+               member_id   AS memberId,
+               order_id    AS orderId,
+               product_id  AS productId,
+               source      AS source,
+               risk_level  AS riskLevel,
+               action      AS action,
+               CAST(detail AS CHAR) AS detail,
+               create_time AS createTime,
+               handled     AS handled
+        FROM ums_risk_event
+        <where>
+            <if test="eventType != null and eventType != ''">
+                AND event_type = #{eventType}
+            </if>
+        </where>
+        ORDER BY id DESC
+    </select>
 </mapper>
