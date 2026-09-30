@@ -17,6 +17,8 @@
 | 6 | `POST /mall-admin/internal/ai/query` | `X-Mall-Internal-Token`（D41） | 🔴 **A6.1 四道闸门的执行口**。入参是**结构化查询对象**（⛔ 不是 SQL 文本）：`{view, columns[], filters[{col,op,value}], orderBy[{col,dir}], limit}`；`op` ∈ `eq\|ne\|lt\|le\|gt\|ge\|like\|in`（封闭枚举）。出参 `data{rows[], rowCount}`；**被任一道闸门拒** ⇒ `code:500` + `data{rejectedGate: 1\|2\|3\|4, reason}` 并写一条 `ums_risk_event`（`event_type='ai_text2sql'`）。⛔ 不进网关白名单，只给 mall-ai 服务间调 |
 | 7 | `POST /mall-ai/text2sql/query` | `X-Mall-Internal-Token`（D41） | `{question(1..200)}` → `data{ok, stage, sentToJava, rows?, rowCount?, rejectedGate?, reason?, query}` + `X-Trace-Id`。**三种失败分得开**：`stage=shape`（模型产的对象不合形状 ⇒ `sentToJava=false`，**根本没发往 Java**，重试无用）／`stage=gate`（Java 闸门拒，带 `rejectedGate`）／`stage=channel|planner`（通道或模型不可用 ⇒ 200 + `X-AI-Fallback: true`）｜
 
+| 8 | `GET /mall-admin/risk/event/list` | **后台登录态**（⛔ 不是 `/internal/**`） | 🔴 **A6.1 下游的读面**（FA4「SQL 拒绝态 / 审计留痕」两面板的输入）。入参 `eventType?`/`pageNum`/`pageSize` → `CommonPage<RiskEvent>`（11 列）。`eventType` 缺省 = **不限**（两面板共用这一条口，各传自己的：`ai_text2sql` / 不传）。⚠️ **读写两面的鉴权不同**：写面在 `/internal/**`（要内部凭据，服务间），读面在登录态下（给运营看）；内部凭据**进不了浏览器产物** |
+
 **A6.1 四道闸门**（批76；白名单真源在 Java 的 `AiQueryGate`）：① `v_ai_*` 视图/列白名单（两片视图合计 14 列）② 只读账号（缺配置 ⇒ 拒，⛔ 不回落主账号）③ `limit ≤ 200`（超上界**拒**而非截断）+ 语句超时 5s ④ 脱敏黑名单（列名含 `member/phone/nick/password/icon/ip/content` 即拒）。P99 增耗口径 = **四道闸门的纯开销**（用户 2026-09-30 裁定），实测 **0.0026 ms**。
 
 三条硬口径（与契约逐字对齐）：
