@@ -29,7 +29,7 @@ from langgraph.graph import END, StateGraph
 
 from app.agents import shopping_guide
 from app.chains import marketing as marketing_chain
-from app.security.auth import SCOPE_OPERATIONS
+from app.security.auth import SCOPE_OPERATIONS, is_operator_id
 from app.state import MallState
 
 LOGGER = logging.getLogger("mall-ai.cs")
@@ -51,6 +51,11 @@ NOT_FOUND_PHRASE = "这个问题我在帮助中心里没有找到对应说明，
 MARKETING_DENIED = "营销建议需要运营权限（本通道未获得 ai:operations 授权），我没有执行这一步。"
 # 模型侧不可用时的固定话术（同族：明说没出建议，⛔ 不拿常识凑一段）
 MARKETING_UNAVAILABLE = "这次没能生成营销建议（模型侧不可用），我没有给出任何建议，请稍后重试。"
+
+# 🔴 运营票走**会员域**意图时的固定话术（批77-2）。为什么要在路由层显式拒、而不是让它"自然查不到"：
+#    运营的身份是保留负段（见 `app/security/auth.py` 的 `OPERATOR_ID_MAX`），会员域的每个节点都会拿它去查会员——
+#    查到空会让运营把「这不是给你看的」读成「确实没有订单」。所以要**零数据访问**地断在这里。
+OPERATOR_MEMBER_ONLY = "这个通道只用于发起营销建议；查询会员自己的订单、政策与推荐请回到会员侧的 AI 助手。"
 
 
 @dataclass(frozen=True)
@@ -124,7 +129,12 @@ def route_after_classify(state: MallState) -> str:
     """条件路由：按顶层意图选一个子节点。**这里不看任何其它东西**（D43：路由状态只有一个来源）。
 
     ⚠️ 「要不要 `ai:operations`」**不在这里判** —— 权限门在 `marketing_node` 里，理由见那个函数的注释。
+
+    🔴 唯一的例外：**运营票**（`member_id` 落在保留负段）。它带着 `chat` 进来（否则连 `chat_stream` 都进不了），
+    但会员域那几个节点全都按 `member_id` 取数 ⇒ 运营票**只能**走营销，其余意图一律送到 `operator` 节点显式拒。
     """
+    if is_operator_id(state.get("member_id")) and state.get("intent") != INTENT_MARKETING:
+        return "member-only"
     return {INTENT_ORDER: "order", INTENT_POLICY: "policy",
             INTENT_PRODUCT: "shop", INTENT_MARKETING: "marketing"}.get(
                 state.get("intent", INTENT_CHITCHAT), "chitchat")
@@ -161,6 +171,10 @@ def generate_final_reply(state: MallState) -> dict[str, Any]:
         return {"replies": [["fixed", {"text": MARKETING_DENIED if denied else MARKETING_UNAVAILABLE}]],
                 "finish_reason": f"marketing-{grounding.get('finish')}",
                 "agent_path": _append(state, "reply")}
+    if source == "operator-only":
+        # 运营票 + 会员域意图：固定话术、**零数据访问**（`operator` 节点就没碰过任何通道）
+        return {"replies": [["fixed", {"text": OPERATOR_MEMBER_ONLY}]],
+                "finish_reason": "operator-member-only", "agent_path": _append(state, "reply")}
     if source == "order" and hit:
         return {"replies": [["llm", {"text": grounding.get("text", "")}]],
                 "finish_reason": "order-grounded", "agent_path": _append(state, "reply")}
@@ -249,6 +263,14 @@ def build_graph(java, search, memory=None, checkpointer=None, l2=None, marketing
         return {"agent_path": _append(state, "chitchat"),
                 "grounding": {"source": "none", "hit": False, "text": ""}}
 
+    async def operator_node(state: MallState) -> dict[str, Any]:
+        """运营票走会员域意图的**显式**拒（批77-2）。理由见 `OPERATOR_MEMBER_ONLY` 的注释。
+
+        ⛔ 这个节点**不碰任何通道**（不查 java、不查检索、不调模型）—— "零数据访问"是它的全部价值。
+        """
+        return {"agent_path": _append(state, "operator"),
+                "grounding": {"source": "operator-only", "hit": False, "text": ""}}
+
     async def marketing_node(state: MallState, config) -> dict[str, Any]:
         """A6.2 营销建议。🔴 **只出建议，一个字节都不落库** —— 落库在 Java 侧、且要运营点确认。
 
@@ -291,12 +313,14 @@ def build_graph(java, search, memory=None, checkpointer=None, l2=None, marketing
     graph.add_node("shop", shop_node)
     graph.add_node("marketing", marketing_node)
     graph.add_node("chitchat", chitchat_node)
+    graph.add_node("operator", operator_node)
     graph.add_node("reply", generate_final_reply)
     graph.set_entry_point("classify")
     graph.add_conditional_edges("classify", route_after_classify,
                                 {"order": "order", "policy": "policy",
-                                 "shop": "shop", "marketing": "marketing", "chitchat": "chitchat"})
-    for node in ("order", "policy", "shop", "marketing", "chitchat"):
+                                 "shop": "shop", "marketing": "marketing", "chitchat": "chitchat",
+                                 "member-only": "operator"})
+    for node in ("order", "policy", "shop", "marketing", "chitchat", "operator"):
         graph.add_edge(node, "reply")
     graph.add_edge("reply", END)
     return graph.compile(checkpointer=checkpointer)

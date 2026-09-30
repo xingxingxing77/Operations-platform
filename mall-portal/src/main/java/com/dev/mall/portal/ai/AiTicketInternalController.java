@@ -32,4 +32,23 @@ public class AiTicketInternalController {
     public CommonResult<AiTicketVerification> verify(@RequestBody AiTicketVerifyParam param) {
         return CommonResult.success(aiTicketService.verify(param == null ? null : param.ticket()));
     }
+
+    /**
+     * 换发**运营票**（批77-2）。调用方是 mall-admin 的换票口 —— 它先验后台登录态与 `ai:operations` 权限，
+     * 验过了才带 `X-Mall-Internal-Token` 打这里（形状照 {@code PortalCommentAiClient} 那条：内部凭据
+     * 只能待在服务端，⛔ 不进浏览器）。
+     *
+     * <p>⚠️ 这一口的信任级别与同目录其它 `/internal/**` 一样：**持内部凭据者可代任意 adminId 换票**。
+     * 之所以能接受，是因为内部凭据本身就是服务间凭据（D41），且**签票端仍然只有这一处** ——
+     * 换票的授权判定（登录态 + 权限）在 mall-admin 侧做，本口只负责按运营那档 scope 签。
+     */
+    @Operation(summary = "换发运营 AI 短期票（内部接口：需 X-Mall-Internal-Token）")
+    @RequestMapping(value = "/operator", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<AiTicket> operator(@RequestBody AiTicketOperatorParam param) {
+        if (param == null || param.adminId() == null) {
+            return CommonResult.failed("adminId 必填");
+        }
+        return CommonResult.success(aiTicketService.issueForOperator(param.adminId()));
+    }
 }

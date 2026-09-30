@@ -75,7 +75,7 @@ def install_llm(monkeypatch, pieces: tuple[str, ...] = ("你", "好", "，我是
 def build_app(monkeypatch):
     def _build(*, valid: bool = True, expired: bool = False, unreachable: bool = False,
                pieces: tuple[str, ...] = ("你", "好", "，我是 AI 助手"), fail_at_start: bool = False,
-               scope: tuple[str, ...] = ("chat",)):
+               scope: tuple[str, ...] = ("chat",), member_id: int = 997_611):
         monkeypatch.setattr(app_main, "load_settings", lambda: make_settings())
         install_llm(monkeypatch, pieces=pieces, fail_at_start=fail_at_start)
         settings = make_settings()
@@ -104,7 +104,8 @@ def build_app(monkeypatch):
         app_main.app.state.cs_graph = app_main.build_graph(
             None, None, marketing=app_main.app.state.marketing)
         app_main.app.state.http = httpx.AsyncClient(
-            transport=portal_transport(valid=valid, expired=expired, unreachable=unreachable, scope=scope))
+            transport=portal_transport(valid=valid, expired=expired, unreachable=unreachable,
+                                       scope=scope, member_id=member_id))
         return app_main.app
 
     return _build

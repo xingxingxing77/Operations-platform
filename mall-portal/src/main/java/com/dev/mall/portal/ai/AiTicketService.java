@@ -42,6 +42,18 @@ public class AiTicketService {
     /** 一枚票同时带两档：数组是契约里冻结的形态（{@code AiTicketResult.scope: string[]}），加值是**追加**不是改写。 */
     private static final List<String> ISSUED_SCOPE = List.of(SCOPE_CHAT, SCOPE_SEARCH);
 
+    /**
+     * A6.2 营销那条的钥匙（批77-2）。🔴 与 {@code chat} **分开**是硬要求：
+     * 会员拿着 chat 票就能让 AI 出券建议、再骗运营去点确认，那是把"能聊天"当成了"能发起营销动作"。
+     */
+    public static final String SCOPE_OPERATIONS = "ai:operations";
+
+    /**
+     * 运营票的两档：{@code chat} 让它能进 {@code /chat/stream}（与会员共用同一条流入口），
+     * {@code ai:operations} 才是营销节点的门。⛔ **不给 {@code search}** —— 检索口是给会员逛商品用的。
+     */
+    private static final List<String> OPERATOR_SCOPE = List.of(SCOPE_CHAT, SCOPE_OPERATIONS);
+
     private static final Logger LOGGER = LoggerFactory.getLogger(AiTicketService.class);
     private static final int TICKET_BYTES = 16;
 
@@ -63,6 +75,32 @@ public class AiTicketService {
         grants.put(ticket, new Grant(memberId, sessionId, ISSUED_SCOPE, now + ttlSeconds * 1000L));
         LOGGER.info("AI 换票 member_id={} session_id={} ttl={}s scope={} 在发票数={}", memberId, sessionId, ttlSeconds, ISSUED_SCOPE, grants.size());
         return new AiTicket(ticket, ttlSeconds, sessionId, ISSUED_SCOPE);
+    }
+
+    /**
+     * 运营换票（批77-2）。**只有运营能拿到 `ai:operations`**，而运营是 `ums_admin` —— 他的登录态在
+     * mall-admin，不在会员体系里，所以这条路从 mall-admin 的换票口走进来（见 `plan/08` 批77 卡）。
+     *
+     * <p>🔴 票里**没有独立的运营字段**：`memberId` 用**保留负段** `-adminId`。会员 id 是自增主键、恒正，
+     * 负段与会员不可能撞；而失败方向是安全的 —— 万一 mall-ai 哪处漏了会员域守卫，拿 `-3` 去查会员
+     * 只会查到空，不会查到别人的数据（mall-ai 侧同名口径在 {@code app/security/auth.py}）。
+     *
+     * <p>⛔ 入参不许为负：{@code -(-3) = 3} 会把这张票变成**一张带 `ai:operations` 的会员票** ——
+     * 那正是这条链最该防的越权形状，所以这里显式挡住，而不是"相信调用方"。
+     */
+    public AiTicket issueForOperator(long adminId) {
+        if (adminId <= 0) {
+            throw new IllegalArgumentException("adminId 必须为正：保留负段是运营票的标记，⛔ 不许由调用方指定");
+        }
+        long now = System.currentTimeMillis();
+        sweepExpired(now);
+        String ticket = newOpaqueValue();
+        String sessionId = UUID.randomUUID().toString();
+        long subject = -adminId;
+        grants.put(ticket, new Grant(subject, sessionId, OPERATOR_SCOPE, now + ttlSeconds * 1000L));
+        LOGGER.info("AI 换票(运营) admin_id={} subject={} session_id={} ttl={}s scope={} 在发票数={}",
+                adminId, subject, sessionId, ttlSeconds, OPERATOR_SCOPE, grants.size());
+        return new AiTicket(ticket, ttlSeconds, sessionId, OPERATOR_SCOPE);
     }
 
     /** 校验：查不到 / 已过期都返回 {@code valid=false}，且区别 expired 这一位给前端分岔用。 */

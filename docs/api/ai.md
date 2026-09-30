@@ -381,4 +381,19 @@ D74 裁「FA4 本轮只做**评价 AI 分析**面板」，而那面板在 admin 
 - **出参有界且可机检**（`app/chains/marketing.py`，单次流水线；⛔ 归 `chains/` 不归 `agents/` —— 它没有多轮对话状态）：`{name, discountKind, amount|percent, minPoint, days(1~365), scopeProductId, rationale}`；每个字段过范围，**不合规整条作废**（⛔ 不取「能用的那半」：运营看到的话术与落库的数必须是同一组）；用 `days` 而不是绝对日期（⛔ 别让模型编日期），时间窗由 Java 侧按「现在」算；`rationale` 只做展示。
 - **卡片**：`card.kind="marketing"` + `card.note`（= `MARKETING_HINT`「以上是建议，我没有改动任何数据…」）。🔴 `note` **不走 `llm` 帧** —— 那句安全说明不许被模型改写。载荷里**不含任何落库字段**（时间窗、库表列名）。
 - **一手读数（2026-09-30 22:0x）**：pytest **264→286**（+22 = `tests/test_marketing.py`；本会话 22:2x 复跑同值 `286 passed / 5.09 s`）；变异「摘掉权限门」⇒ **红 1** 后逐字节还原（`grep MUTANT` 零命中）；**十三个违规形状**逐条整条作废；券名 `<script>` 类字符被削且 ≤32；权限门两侧（给 ⇒ 帧里出券名与「确认」；不给 ⇒ 出「缺哪个权限」且**券名一个字节都不出现**）；降级 ⇒ 固定话术 + `X-AI-Fallback: true`（**权限拒绝那一发不带这个头**）。
-- 🔴 **未收口**：**片2**（Java `AiMarketingController`：运营**点确认之后**才落库，走**现有**营销接口，⛔ 不新建写口；前端回传字段一律不信、服务端自己重建 payload）与**片3**（admin 确认 UI）均**未做**。硬前置 = **运营拿不到带 `ai:operations` 的票**：`X-AI-Ticket` 只由**会员登录态** `POST /mall-portal/member/ai/ticket` 签发（`AiTicketService.ISSUED_SCOPE` 现值 `[chat, search]`），而运营是 `ums_admin`。两条路 = (a) 给 admin 加出票口（跨三处）/ (b) 改走 Java→Python 非对话调用，**归用户裁**。⇒ 在那之前只有**合成 grant** 的读数，⛔ 不许写成「端到端通了」。
+- **运营票（批77-2，(a2) 裁决）**：运营是 `ums_admin`，登录态不在会员体系里 ⇒ 走 **mall-admin 的换票口**，
+  由它验后台登录态与 `ai:operations` 权限后**转调** `POST /internal/ai/ticket/operator`（带 `X-Mall-Internal-Token`）。
+  ⇒ **签票端仍然只有 mall-portal 一处**（密钥面不扩散）。
+  - 🔴 **票语义（冻结）**：运营身份 = `sub` 落在**保留负段** `-adminId`（会员 id 自增恒正 ⇒ 撞不上；
+    失败方向安全 —— 漏守卫时拿 `-3` 查会员只会查到空）。判定唯一处 = `app/security/auth.py:is_operator_id`。
+    运营票 scope = `[chat, ai:operations]`（`chat` 才能进 `/chat/stream`；⛔ **不给 `search`**）。
+  - 🔴 **运营票只能走营销**：会员域那几个节点（订单/政策/导购）都按 `member_id` 取数 ⇒
+    `route_after_classify` 对运营票只放 `MARKETING`，其余送 `operator` 节点回固定话术且**零数据访问**。
+    ⛔ 不靠「拿负号去查会员、查到空」自然拒 —— 运营会把「这不是给你看的」读成「确实没有」。
+  - ⛔ **入参不许为负**：`-(-3) = 3` 会签出一张「**带 `ai:operations` 的会员票**」（越权形状），
+    `AiTicketService.issueForOperator` 显式拒 `adminId <= 0`。
+  - 一手读数：pytest **286→290**、门禁 **265→269**；两发变异各有牙；两条阳性对照（会员票行为逐字不变）。
+- 🔴 **未收口**：**admin 换票口**（⇒ 真运营今天仍拿不到票）、**片2**（Java `AiMarketingController`：运营**点确认之后**才落库，
+  走**现有**营销接口，⛔ 不新建写口；前端回传字段一律不信、服务端自己重建 payload）与**片3**（admin 确认 UI）均**未做**。
+  ⇒ 在那之前只有**合成 grant** 的读数，⛔ 不许写成「端到端通了」。⚠️ 下一片第一件：查 `ai:operations` 这条
+  `ums_resource` **在不在库里**（不在就是另一件外部件，⛔ 不许为让判据变绿去插它）。

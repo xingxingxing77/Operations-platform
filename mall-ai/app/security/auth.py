@@ -27,6 +27,20 @@ SCOPE_SEARCH = "search"
 # 出票侧（谁能拿到这个 scope）见 plan/08 批77 卡的「跨服务前置」段。
 SCOPE_OPERATIONS = "ai:operations"
 
+#: 运营票在票里**没有独立字段**：`sub` 仍是整数，**负号段保留给运营**（`sub = -adminId`）。
+#: 选它而不是给 `Claims` 加一个 `operator_id`，两条理由：① 会员 id 是自增主键、恒正，负段与会员不可能撞；
+#: ② **失败方向安全** —— 万一哪处漏了会员域守卫，拿 `-3` 去查会员只会查到空，不会查到别人的数据。
+#: 🔴 判定只此一处（:func:`is_operator_id`），⛔ 别在别处再写一遍 `< 0`。
+OPERATOR_ID_MAX = -1
+
+
+def is_operator_id(member_id: int | None) -> bool:
+    """票上的 `sub` 落在保留负段 ⇒ 这是**运营票**，不是会员票。
+
+    ⚠️ `None` 不算运营（那是"票里压根没有身份"，属于坏票，该在验票那层就被挡掉）。
+    """
+    return member_id is not None and member_id <= OPERATOR_ID_MAX
+
 
 class ScopeDenied(Exception):
     def __init__(self, needed: str, granted: tuple[str, ...]) -> None:
