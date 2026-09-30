@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Sequence
 
 from openai import AsyncOpenAI
-from httpx import Timeout
+from httpx import AsyncClient, Timeout
 
 from app.config import Settings
 
@@ -21,9 +21,25 @@ DEFAULT_TIMEOUT = Timeout(60.0, connect=3.0)
 
 
 class LlmStream:
-    def __init__(self, settings: Settings, timeout: Timeout = DEFAULT_TIMEOUT) -> None:
+    def __init__(self, settings: Settings, timeout: Timeout = DEFAULT_TIMEOUT,
+                 max_retries: int | None = None, http_client: AsyncClient | None = None) -> None:
+        """`max_retries` = **这一枚客户端自己的重试策略**（D75 裁决一）：
+
+        - `None`（默认）⇒ 吃 SDK 默认（`max_retries=2` ⇒ 一次用户可见的 429 在 StepFun 侧**算 3 发**）。
+          ⛔ 这是**用户盯屏的流式**该有的行为：一遇 429 就断给用户看，比多打两枪更坏。
+        - `0` ⇒ **快失败**：一次 429 就是一发，立刻走各自的降级（200 + fallback）。
+          给「可缺省的旁路生成」（洞察 / 评价分析 / L2 精排）用 —— 它们慢一拍不会伤到谁，
+          但把重试次数转嫁给用户等待时间、还让限流计数与账单读数是失真的（`plan/08` 那发 429 实测算了 3 次）。
+
+        `http_client` 只为**单测**留的接缝：不传就由 SDK 自己建连接池（生产路径一字不变）。
+        """
         self._model = settings.llm_model
-        self._client = AsyncOpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key, timeout=timeout)
+        extra: dict = {"http_client": http_client} if http_client is not None else {}
+        if max_retries is not None:
+            extra["max_retries"] = max_retries
+        self._client = AsyncOpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key,
+                                   timeout=timeout, **extra)
+        self.max_retries = max_retries       # 只读回显（装配处与判据读它，⛔ 不从 SDK 内部挖）
         # 成本分账（M7 验收项）的原料：StepFun 在**最后一个流式块**里带 usage（探针 p10 现证），
         # 这里顺手接住。⚠️ 单实例一份、按请求覆盖 ⇒ 侧车目前一请求一线程模型，不并发复用同一个实例。
         self.last_usage: dict | None = None

@@ -1103,3 +1103,22 @@ next_run_hint: 🔴 **下一段按这个序**：① **A6.1（Text-to-SQL 与风�
 # ↳ 批76a 轮搬出
 self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
 ```
+
+## 19. 批77（IT 合跑 + D75 落码）轮（2026-09-30 17:xx）搬走的六把键
+
+> 键名就是它当时的键；正文一字未改。`mode` / `self_stop` 本轮没改值（仍成立），按协议一并留档。
+
+```text
+# ↳ 批77 轮搬出
+mode: staged-execution          # 🔴 **2026-09-29 20:2x 计划体系卫生轮翻面**（旧值 `halted` 的正文已逐字追加到 `plan/queue-archive-状态头.md` §3，本文件不再用 `*_archived_*` 键存档）。**为什么现在敢翻（一手读数，不是推断）**：`halted` 那段自述的唯一卡点是「作业 `0c184a29` 仍 `enabled=1`、执行会话内没有排程工具、停用只能由用户做」—— 而**用户已经做了**：`main.sqlite::scheduled_tasks` 只读现证 `enabled=0` / `pause_reason=manual` / `next_run=null` / `updated_at=2026-09-24 14:12:34`（工装 `.qoder-tmp/s3-jobs.py`，20:0x 复跑）。⇒ 卡点于 09-24 14:12 消解，只是没人勾账（同一批 `self_stop` 也一起结案）。🔴 **本键不是每小时槽的开关**：那把开关是作业的 `enabled`（现值 0）；本键只决定「领批开发」还是「只做观测」。现行分工 = `AGENTS.md` §0（09-29 17:0x D70 单一开发方）⇒ 接手那棒会话自己领批、自己验证。
+# ↳ 批77 轮搬出
+cursor: 🔴 **2026-09-30 01:4x~02:1x 批76a（FA4 跨仓前置：评价列表带 `ai_*` 六列 + 后台异步重分析代理）已交**（零 DDL、只本地提交）。读者要点：① **列表**：`GET /comment/list` 的结果类换成 `PmsCommentWithAi`（`extends PmsComment`）⇒ 多带 `aiSentiment/aiAspects/aiKeywords/aiQuality/aiModel/aiAnalyzeTime`，**只多带列**（老字段一个不少、过滤与排序逐字不变）；🔴 **null 分三态**（时间为空=未分析；有值但结论空=**分析过没分析成**）。② **代理**：`POST /comment/{id}/ai-reanalyze` 走**后台登录态**（`/**` 覆盖、白名单不含它），⛔ 不进 `/internal/**`、⛔ 不进网关白名单；服务端用 `PortalCommentAiClient`（Feign，复用 `PortalRefundFeignConfig` 注入 `X-Mall-Internal-Token`）转调 portal 的 `/internal/comment/{id}/reanalyze`，**提交即返回**（单线程 + 有界队列 32，后台跑那 28~50 s）。③ 基线：门禁 **234 → 242**（admin 22→30）、pytest 仍 **240**、admin 单模块 IT **21 → 25**。④ 🟡 未做：合跑真数未取（`baseline_it_combined` 仍是 150，admin 那一档已漂）。取证 `logs/2026-09-30-批76a-FA4跨仓前置-六列与异步代理.md`
+# ↳ 批77 轮搬出
+last_run: 2026-09-30T01:4x~02:1x      # 会话（**批76a · FA4 跨仓前置** · C 档：mall-admin 单模块 IT · 零 DDL）：Java 半件（`PmsCommentAiListDao` + `PmsCommentWithAi` + `PortalCommentAiClient` + `CommentAiReanalysisServiceImpl` + 控制器两条）+ 台账（`plan/08` 批76a 卡、`plan/04` §6.7 A5/FA4 归属、`docs/api/ai.md` §10.2 翻面 + §12、admin 仓 P5 §5.1/§7 解除登记）；8 条新判据（3 单测类 + 1 IT 类）
+# ↳ 批77 轮搬出
+last_result: batch76a-fa4-cross-repo-prereq-comment-ai-columns-and-async-proxy_gate-234-to-242_adminit-21-to-25 # 判据①~⑥ 有读数；# 合跑真数未取（baseline_it_combined 仍 150，admin 档已漂）
+# ↳ 批77 轮搬出
+next_run_hint: 🔴 **下一段按这个序**：① **A6.1（Text-to-SQL 与风控，暂定批76，开工前先出卡）** / **FA4 面板本身在 admin 仓**（其 P5 §5.1 熔断已由批76a 解除 ⇒ 只剩前端把按钮接上 + 画六列三态）；② **A6.2（营销 Agent，暂定批77，开工前先裁形态）**；③ **M7（评估与 CI，暂定批78）**；④ **批69（Langfuse 收官，位次钉死最后）**；⑤ 批72 的 CPU 延迟未达标 ⇒ int8/ONNX 量化或 N=10（数在 `plan/08` 批72 卡）；⑥ 批72-L2 的两条 🟡：A5 的调用点（等它的「摘要」片建起来）、四进程活体栈的端到端降级头；⑦ **批76a 的 🟡**：IT 合跑真数要重取（admin 已 21→25，合跑那 150 是三模块的旧读数）；⑧ A3 的两条 🟡（kill-mall-ai 的 H5 面 / 票过期时序）+ 政策答案取整行原文（要接 admin `/internal/help/faq`）；⑨ 批74 的两条 🟡：判据⑥ 的端到端形态（要一个可控慢的画像口）、卡片图靠回源 detail（要免回源就得给向量索引加 pic/price）；⑩ FA5/FA4 的**前端**两档仍在前端仓；⑪ 三张向量面 + A5/A3 的**常驻归属**（`--interval` 谁拉起、失败账要不要建，仍未定）；⑫ 别名表残留；⑬ 🔴 **已裁（D75）**：insight/分析类路径 `max_retries=0`（chat 流式保持 SDK 默认）、⑤-6 不做分数阈值改判；**执行排在 L2 之后单独成批**；⑭ 小项：AI 路径的 `list` 不带 `highlightName`。🔴 **读法照卫生轮**：一条命令取 6 把键 + `baseline_*`；⛔ 收口别在队列里新建 `*_archived_*` 键
+# ↳ 批77 轮搬出
+self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
+```

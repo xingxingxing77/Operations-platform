@@ -140,15 +140,16 @@
   （条数上限 10、单条名称截 100 字）；这一跳不再检索一次（省一次 embedding + ES，且洞察描述的就是屏幕上那份清单）。
 - **出参**：`{text, generated, reason, traceId, corpus, hitsUsed}`。`generated` 是关键位：
   `true` = 模型真生成的；`false` = 固定话术（含「证据不足」与「降级」两档，靠 `reason` 分）。
-- `reason` 取值：`no-evidence`（命中 0 条）/ `ticket-channel-unreachable` / `model-<异常类名>`（例：`model-RateLimitError`）。
+- `reason` 取值：`no-evidence`（命中 0 条，**或**命中但词面重叠证据不足）/ `ticket-channel-unreachable` / `model-<异常类名>`（例：`model-RateLimitError`）。
 
-三条口径（每条都有机器可验的形状，`mall-ai/tests/test_insight.py` 14 条）：
+三条口径（每条都有机器可验的形状，`mall-ai/tests/test_insight.py` + `test_llm_retry_policy.py`）：
 
 | # | 口径 | 形状 |
 |---|---|---|
-| 1 | 🔴 **证据不足不编**（判据⑤-6） | `hits` 为空（或无一条有名字）⇒ 200 + 固定话术 + `generated=false/reason=no-evidence`，**一次 LLM 都不发**。⚠️ 这一档**不带** `X-AI-Fallback` —— 它不是降级，是「按设计不生成」（前端两种显示就此分开） |
+| 1 | 🔴 **证据不足不编**（判据⑤-6 · **D75 裁决二改判版**） | `hits` 为空（或无一条有名字），**或**查询与任一候选名之间**无 CJK 2-gram 重叠** ⇒ 200 + 固定话术 + `generated=false/reason=no-evidence`，**一次 LLM 都不发**。⚠️ 这一档**不带** `X-AI-Fallback` —— 它不是降级，是「按设计不生成」（前端两种显示就此分开）。⚠️ 查询里**没有中文**时这条规则判不了重叠 ⇒ **不据此拦**（否则纯英文查询会被静默判成"证据不足"） |
 | 2 | 🔴 **模型不可用 ⇒ 降级**（D73 那格「云端 429」的落点） | 429 / 超时（默认 8 s）/ 5xx / **空 content** ⇒ 200 + `X-AI-Fallback: true` + 固定话术 + `reason` 带异常类名，⛔ 不是 5xx |
 | 3 | **prompt 边界** | 查询与商品名都是调用方给的内容 ⇒ 一律进 `<user_data>`（尖括号已转义）；清单**条数与长度都封顶**（不封顶 = 把 prompt 预算交给调用方） |
+| 4 | 🔴 **快失败：429 只往上打 1 发**（D75 裁决一，2026-09-30 执行） | 这一跳用的是 `app.state.llm_no_retry`（`max_retries=0`）⇒ 429 就是 1 发，立刻走第 2 行那条降级。⛔ **chat 流式那一路仍是 SDK 默认重试**（用户盯屏的路径一遇 429 就断比多打两枪更坏）。判据数的是 **transport 上收到几发**（默认 3 / 快失败 1），⛔ 不拿"返回得快"当证据 |
 
 **一手读数（2026-09-29 21:3x~21:4x）**
 
@@ -202,7 +203,7 @@
 |---|---|---|
 | 1 | **不编** | `keywords` 每一项必须**在原文里逐字出现**（否则丢弃）；`aspect` 必须落在**白名单**（`ASPECTS`，10 项，代定待业务复核 —— 聚合表按 aspect 分组，自由抽取会把聚合面撑爆）；`sentiment` 必须是三值之一 |
 | 2 | **没分析成 ≠ 中性** | 解析不出合规结构（无 JSON / 非对象 / sentiment 不在取值面 / quality 非数）一律 200 + `analyzed=false` + `reason`，⛔ 不拿默认值顶 |
-| 3 | **一次调用 + 两个闸** | 单发 `max-tokens` 缺省 **1200**、单次等待缺省 12 s；模型不可用（429/超时/空 content）⇒ 200 + `X-AI-Fallback: true` + `analyzed=false` |
+| 3 | **一次调用 + 两个闸** | 单发 `max-tokens` 缺省 **1200**、单次等待缺省 12 s；模型不可用（429/超时/空 content）⇒ 200 + `X-AI-Fallback: true` + `analyzed=false`。🔴 **429 只往上打 1 发**（D75 裁决一，2026-09-30 执行）：这一跳用 `app.state.llm_no_retry`（`max_retries=0`），与洞察、L2 精排**同一枚**；⛔ chat 流式那一路仍是 SDK 默认 |
 
 - `ai_quality` 语义：模型判的「这条评价有多少信息量」1~5（超界夹取）—— **代定**，与 aspect 白名单同一份「待业务复核」清单。
 

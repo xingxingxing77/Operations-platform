@@ -11,8 +11,13 @@
 
 ⛔ **不许**在这里做「按分数阈值判证据不足」：RRF 融合分是名次导出的量（`Σ 1/(k+rank)`），**不是相似度**，
 拿它当阈值没有语义；真要做需要检索层把 kNN/BM25 的原始分带出来，且得先有可标定的语料
-（现库已上架商品 20 条，任何阈值都是拍的）。⇒ 本轮只做「命中 0 条」这一半，阈值那半登记为
-「卡上写法与实况冲突」，见 `logs/2026-09-29-FA3轮-*.md`。
+（现库已上架商品 20 条，任何阈值都是拍的）。
+
+🔴 **2026-09-30 D75 裁决二把它改判成「证据门槛」**：判据⑤-6 从此定形为
+**「命中 0 条，或词面重叠证据不足 ⇒ 不编」**（不做分数阈值）。规则与 A3 政策面**同一份**
+（`app/tools/faq_tools.py` 的 `has_evidence` / `cjk_bigrams`，⛔ 不抄第二遍）：
+查询的任一 CJK 2-gram 出现在任一候选商品名里才算有据 —— 命中 1 条但跟查询毫无字面关系时，
+模型只能凭常识编，那正是这条红线要挡的形状。
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ import asyncio
 from dataclasses import dataclass
 
 from app.security.prompt_boundary import wrap_user_data
+from app.tools.faq_tools import cjk_bigrams, has_evidence
 
 #: 命中 0 条时的固定话术（判据⑤-6 的「输出固定话术、不生成推荐理由」）。
 NO_EVIDENCE_TEXT = "没有找到匹配的商品，换个说法或放宽条件再试试。"
@@ -68,6 +74,10 @@ class InsightWriter:
         if not listing:
             # 🔴 判据⑤-6 的牙：这一支必须**一次 LLM 都不发**（测试用「调用计数 = 0」咬）。
             return Insight(NO_EVIDENCE_TEXT, False, "no-evidence")
+        if not _has_word_overlap(query, hits):
+            # 🔴 D75 裁决二：命中条数不为 0 也**可能**证据不足 —— 只要查询与候选名之间没有词面重叠。
+            #    与上面同一支（同一个 reason、同一句固定话术），因为对用户而言它们是同一件事：「我编不出有据的话」。
+            return Insight(NO_EVIDENCE_TEXT, False, "no-evidence")
 
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -96,6 +106,17 @@ class InsightWriter:
         async for piece in self._llm.stream_text(messages, max_tokens=self._max_tokens):
             pieces.append(piece)
         return "".join(pieces)
+
+
+def _has_word_overlap(query: str, hits: list[dict]) -> bool:
+    """查询与任一候选商品名之间有 CJK 2-gram 重叠 ⇒ 有据（规则与 A3 政策面**同一份**）。
+
+    ⚠️ 查询里没有中文（bigram 集为空）⇒ 这条规则**判不了**重叠，此时**不据此拦**、照旧按命中条数走：
+       否则一句纯英文/纯数字的查询会被静默判成"证据不足" —— 那是把一条语言相关的规则错用成通用闸。
+    """
+    if not cjk_bigrams(query):
+        return True
+    return any(has_evidence(query, str(hit.get("name") or "")) for hit in hits if isinstance(hit, dict))
 
 
 def _listing(hits: list[dict]) -> str:

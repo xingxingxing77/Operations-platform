@@ -81,14 +81,19 @@ def build_app(monkeypatch):
         settings = make_settings()
         app_main.app.state.settings = settings
         app_main.app.state.llm = app_main.LlmStream(settings)
+        # 🔴 D75 裁决一：装配处有**两枚**客户端（chat 走默认重试 / 旁路生成走 max_retries=0），
+        #    夹具与 lifespan 同形 —— 少这一行，`/retrieval/insight` 与 `/analysis/comment` 会 AttributeError。
+        app_main.app.state.llm_no_retry = app_main.LlmStream(settings, max_retries=0)
         # FA3：洞察生成器与 lifespan 里同形（夹具不走 lifespan，少这一行 /retrieval/insight 会 AttributeError）
-        # A5：分析器（同样与 lifespan 同形）
+        # A5：分析器（同样与 lifespan 同形；两者都用**快失败**那一枚）
         app_main.app.state.analyzer = app_main.CommentAnalyzer(
-            app_main.app.state.llm, max_tokens=settings.analysis_max_tokens,
+            app_main.app.state.llm_no_retry, max_tokens=settings.analysis_max_tokens,
             timeout_seconds=settings.analysis_timeout_seconds)
         app_main.app.state.insight = app_main.InsightWriter(
-            app_main.app.state.llm, max_tokens=settings.insight_max_tokens,
+            app_main.app.state.llm_no_retry, max_tokens=settings.insight_max_tokens,
             timeout_seconds=settings.insight_timeout_seconds)
+        # A2.2 L2：同样与 lifespan 同形 —— D75 之后它也该拿**快失败**那一枚（判据② 要断装配归属）
+        app_main.app.state.l2 = app_main.CloudListwiseReranker(app_main.app.state.llm_no_retry)
         # 批73 A3：客服图（同样与 lifespan 同形 —— 夹具不走 lifespan，少这一行 /chat/stream 会 AttributeError）。
         # java/search 传 None：夹具里的话术走 PRODUCT 分支 ⇒ 依据为空 ⇒ **仍是"纯 LLM 流"那条路**，
         # 批66/FA2 那几条「真流式」判据的形状因此逐字不变。不传 checkpointer ⇒ 不落盘、不碰 SQLite。

@@ -21,9 +21,14 @@ REASON_NO_EVIDENCE = "no-evidence"
 REASON_UNAVAILABLE = "search-unavailable"
 
 
-def _cjk_bigrams(text: str) -> set[str]:
+def cjk_bigrams(text: str) -> set[str]:
     """取连续中文片段的 2-gram。为什么不分词：本模块不该再引一套分词器（ik 在 ES 那侧），
-    bigram 是**足够**的证据粒度 —— 它只用来回答"命中文本里到底有没有出现用户问的那几个字"。"""
+    bigram 是**足够**的证据粒度 —— 它只用来回答"命中文本里到底有没有出现用户问的那几个字"。
+
+    🔴 公开（原 `_cjk_bigrams`，2026-09-30 D75 执行轮改名）：FA3 的洞察证据门槛
+    （`app/insight.py`）用的是**同一条**词面重叠规则 ⇒ 两处不许各写一份。
+    ⚠️ 只有中文才有 bigram：纯 ASCII 文本回空集 —— 调用方要自己决定"判不了时算不算有据"。
+    """
     grams: set[str] = set()
     run: list[str] = []
     for ch in text or "":
@@ -38,7 +43,7 @@ def _cjk_bigrams(text: str) -> set[str]:
 
 def has_evidence(query: str, text: str) -> bool:
     """查询的任一 2-gram 出现在命中文本里 ⇒ 算有据。"""
-    return bool(_cjk_bigrams(query) & _cjk_bigrams(text))
+    return bool(cjk_bigrams(query) & cjk_bigrams(text))
 
 
 async def search_policy(search: HybridSearch | None, query: str, *, top_k: int = 3) -> dict:

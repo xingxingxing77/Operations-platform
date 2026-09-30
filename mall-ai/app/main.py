@@ -129,11 +129,16 @@ async def lifespan(app: FastAPI):
     #    127.0.0.1:9200/8848 这类**本机隧道**的请求也丢进代理 ⇒ 代理回 502 空体，看起来像 ES 挂了。
     #    2026-09-29 in-situ 现证：同一请求 trust_env=True 得 502/len0，False 得 200/len1137。
     app.state.llm = LlmStream(settings)
+    # 🔴 D75 裁决一（2026-09-30 执行）：**两枚客户端，两种重试策略**。
+    #    `llm` = 用户盯屏的流式（chat）⇒ 保留 SDK 默认重试（一遇 429 就断给用户看，比多打两枪更坏）；
+    #    `llm_no_retry` = 可缺省的旁路生成（洞察 / 评价分析 / L2 精排）⇒ `max_retries=0` **快失败**，
+    #    一次 429 就是一发，立刻走各自的降级（200 + fallback）。⛔ 别把 chat 那一路也改成 0。
+    app.state.llm_no_retry = LlmStream(settings, max_retries=0)
     # FA3：洞察这一跳的生成器。两个闸（单发 token 上限，缺省 800 / 单次等待上限，缺省 8s）从配置读 —— 800 那一档是端到端现证的（200 会被思考型模型的推理吃光 ⇒ 静默回空）。
-    # A5：评价分析器（与洞察同一个 LLM 客户端；两个闸缺省 800 / 12s）
-    app.state.analyzer = CommentAnalyzer(app.state.llm, max_tokens=settings.analysis_max_tokens,
+    # A5：评价分析器（与洞察用**同一枚快失败客户端**；两个闸缺省 800 / 12s）
+    app.state.analyzer = CommentAnalyzer(app.state.llm_no_retry, max_tokens=settings.analysis_max_tokens,
                                          timeout_seconds=settings.analysis_timeout_seconds)
-    app.state.insight = InsightWriter(app.state.llm, max_tokens=settings.insight_max_tokens,
+    app.state.insight = InsightWriter(app.state.llm_no_retry, max_tokens=settings.insight_max_tokens,
                                       timeout_seconds=settings.insight_timeout_seconds)
     # 只读通道（批70-2）：5 个只读接口的出口。客户端复用上一条 http（判据⑦：不在请求内现建现关）。
     # 批73：内部口（如 `/internal/order/query`）要走内部凭据 ⇒ 把 token 一起交给它。
@@ -169,11 +174,11 @@ async def lifespan(app: FastAPI):
     # A4/§3.4：记忆接缝（读/写会员 AI 跨会话偏好，走 portal 的内部口）。
     # 🔴 表是真相；读超时/通道断 ⇒ 这一轮回"无画像"并标降级，⛔ 不翻 500。
     app.state.memory = PreferenceStore(app.state.java)
-    # A2.2 L2：云端 listwise 精排（**只**给 A4 最终推荐）。🔴 与洞察/分析器**同一枚客户端**
-    #   （`app.state.llm`）—— ⛔ 不 new 第二枚；D75 那条 `max_retries=0` 的执行**不排在本批**。
+    # A2.2 L2：云端 listwise 精排（**只**给 A4 最终推荐）。🔴 与洞察/分析器**共用同一枚快失败客户端**
+    #   （`app.state.llm_no_retry`，D75 裁决一已执行 ⇒ 这里从 `llm` 换成它）。
     #   五道闸从配置读（缺省即代码默认值）：并发 / 日发数 / 日 token / 单发 / 单次等待。
     app.state.l2 = CloudListwiseReranker(
-        app.state.llm, max_concurrency=settings.l2_max_concurrency,
+        app.state.llm_no_retry, max_concurrency=settings.l2_max_concurrency,
         max_calls_per_day=settings.l2_max_calls_per_day,
         max_tokens_per_day=settings.l2_max_tokens_per_day,
         max_tokens=settings.l2_max_tokens, timeout_seconds=settings.l2_timeout_seconds)
@@ -364,7 +369,7 @@ async def retrieval_insight(request: Request, body: InsightBody) -> JSONResponse
         LOGGER.info("trace_id=%s 洞察跳过生成（证据不足）corpus=%s hits=0 ticket_via=%s", trace_id, body.corpus, ticket_via)
     else:
         LOGGER.info("trace_id=%s 洞察生成 corpus=%s hits=%d usage=%s ticket_via=%s",
-                    trace_id, body.corpus, len(body.hits), getattr(state.llm, "last_usage", None), ticket_via)
+                    trace_id, body.corpus, len(body.hits), getattr(state.llm_no_retry, "last_usage", None), ticket_via)
     return JSONResponse({"code": 200, "message": "success",
                          "data": {"text": insight.text, "generated": insight.generated,
                                   "reason": insight.reason, "traceId": trace_id,
@@ -421,7 +426,7 @@ async def analyze_comment(request: Request, body: CommentAnalysisBody) -> JSONRe
                             headers={"X-AI-Fallback": "true", "X-Trace-Id": trace_id})
     LOGGER.info("trace_id=%s 评价分析 comment_id=%s analyzed=%s sentiment=%s quality=%s aspects=%d keywords=%d usage=%s",
                 trace_id, body.comment_id, got.analyzed, got.sentiment, got.quality, len(got.aspects),
-                len(got.keywords), getattr(state.llm, "last_usage", None))
+                len(got.keywords), getattr(state.llm_no_retry, "last_usage", None))
     return JSONResponse({"code": 200, "message": "success",
                          "data": {"analyzed": got.analyzed, "sentiment": got.sentiment, "quality": got.quality,
                                   "aspects": got.aspects, "keywords": got.keywords,
