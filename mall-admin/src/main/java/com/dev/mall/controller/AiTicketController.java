@@ -2,6 +2,7 @@ package com.dev.mall.controller;
 
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.dto.UserDto;
+import com.dev.mall.component.AiOperationsPermission;
 import com.dev.mall.dto.AiTicketOperatorRequest;
 import com.dev.mall.feign.PortalAiTicketClient;
 import com.dev.mall.service.UmsAdminService;
@@ -14,7 +15,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.ResponseBody;
 
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -40,13 +40,6 @@ import java.util.Map;
 @RequestMapping("/ai")
 public class AiTicketController {
 
-    /**
-     * 允许换发运营票的后台权限名（{@code ums_resource.name}）。
-     * 🔴 只放**已有**的营销模块资源；加名字要同时确认它在库里且绑到了运营角色上。
-     */
-    public static final List<String> OPERATIONS_PERMISSION_NAMES =
-            List.of("优惠券管理", "限时购活动管理");
-
     @Autowired
     private UmsAdminService umsAdminService;
     @Autowired
@@ -60,32 +53,9 @@ public class AiTicketController {
         if (user == null || user.getId() == null) {
             return CommonResult.failed("未取到后台登录态");
         }
-        if (!hasOperationsPermission(user)) {
-            return CommonResult.failed("当前账号没有营销权限（" + String.join(" / ", OPERATIONS_PERMISSION_NAMES)
-                    + "），不能换发运营 AI 票");
+        if (!AiOperationsPermission.granted(user)) {
+            return CommonResult.failed(AiOperationsPermission.denyMessage());
         }
         return portalAiTicketClient.operator(new AiTicketOperatorRequest(user.getId()));
-    }
-
-    /**
-     * 权限串形如 {@code "13:优惠券管理"}（{@code UmsAdminServiceImpl:109} 的拼法），取冒号后面的**名字**部分比。
-     * 名字两侧可能有空格（种子里 id 9 那条就叫 {@code " 订单退货申请管理"}）⇒ {@code trim}。
-     */
-    static boolean hasOperationsPermission(UserDto user) {
-        List<String> permissions = user == null ? null : user.getPermissionList();
-        if (permissions == null || permissions.isEmpty()) {
-            return false;
-        }
-        for (String raw : permissions) {
-            if (raw == null) {
-                continue;
-            }
-            int colon = raw.indexOf(':');
-            String name = (colon < 0 ? raw : raw.substring(colon + 1)).trim();
-            if (OPERATIONS_PERMISSION_NAMES.contains(name)) {
-                return true;
-            }
-        }
-        return false;
     }
 }

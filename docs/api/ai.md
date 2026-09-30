@@ -399,7 +399,20 @@ D74 裁「FA4 本轮只做**评价 AI 分析**面板」，而那面板在 admin 
   **和 scope 串形状不同** ⇒ 由 mall-admin 把资源名**映射**成 scope（种子里营销模块已有 id 13「优惠券管理」/ id 15「限时购活动管理」，
   ⇒ ⛔ 不新增 `ums_resource` 行）。口径 = **手上能建券/建活动，才允许让 AI 出建议**。
   失败关闭三段（无会话 / 权限列表空 / 无命中）⇒ 拒且**零转调**；⚠️ 权限串是**登录时**写进会话的 ⇒ 改绑角色后要重新登录。
-- 🔴 **未收口**：**片2**（Java `AiMarketingController`：运营**点确认之后**才落库，走**现有**营销接口，⛔ 不新建写口；
-  前端回传字段一律不信、服务端自己重建 payload）与**片3**（admin 确认 UI，**在 admin 前端仓**）均**未做**。
-  ⚠️ 另两条 🟡：**现库未查**（运营角色有没有绑 id 13/15 —— 只读过种子 dump，没连现库；没绑则这条口会**正确地拒**，
-  要办的是加绑定而非放行）；**端到端那一跳**未跑（要起 JVM 档真换票 → `/chat/stream` 出 `card.kind=marketing`）。
+- **落库口已交（批77-4，片2）**：`POST /mall-admin/ai/marketing/confirm` —— 后台登录态 + 同一个 `AiOperationsPermission` 门，
+  然后由 `MarketingCouponBuilder` **服务端重建** `SmsCouponParam`（请求体逐字段重校验，⛔ 不信浏览器），
+  最后调**现有**的 `SmsCouponService.create`（⚠️ 那个方法不写关系表会 NPE，所以 `useType` 必须显式给；本类给 0=全场通用）。
+  🔴 **只支持「满减 + 全场通用」**：`discountKind=1`（折扣）与 `scopeProductId`（限定商品）**明确拒**。
+  ⚠️ 依据是一条本批查出的**事实**：`sms_coupon.type` 是**券的种类**（0 全场赠券/1 会员赠券/2 购物赠券/3 注册赠券，
+  `document/sql/mall.sql:1781`），**不是满减/折扣**；全仓只有 `OmsPortalOrderServiceImpl.calcPerCouponAmount:988`
+  拿 `coupon.getAmount()` 按比例分摊 ⇒ **券只有满减语义，折扣没有落库位**。
+  ⇒ ⛔ 把"折扣"写成 `type=1` 会**静默建出一张会员赠券**（形状合法、语义全错、不报错），所以宁可拒。
+  ⚠️ 另：`publishCount` 与 `enableTime` 必须**显式**填（漏填会静默落 NULL，本仓踩过）；
+  `enable_time = now` 的语义是"立刻可领"（`PortalCouponDao.xml:12`）。
+- 🔴 **未收口（只剩一片）**：**片3**（admin 确认 UI）**在 admin 前端仓**。
+  🟡 另三条：**端到端未跑**（要 JVM 档：后台登录态真 confirm → 券入库 → C 端能领能抵）；**结构判据未加**
+  （"`/ai/**` 落后台登录态、⛔ 不在 `/internal/**`"目前是**现证**不是断言）；**现库未查**
+  （运营角色有没有绑 `ums_resource` id 13/15 —— 只读过种子 dump，没连现库；没绑则换票/落库都会**正确地拒**，
+  要办的是加绑定而不是放行）。
+  🔴 **缺口待裁**：AI 仍可建议折扣券而券表没有折扣语义 ⇒ 要么**收窄建议形态**（mall-ai 去掉 percent 那档），
+  要么**扩券模型**（触 DDL，归用户/DBA）。

@@ -32,7 +32,12 @@ MAX_NAME = 32
 MAX_RATIONALE = 200
 MAX_QUESTION_CHARS = 200
 
-#: 折扣类型：与 `sms_coupon.type` 同义（0=满减按 `amount`／1=折扣按 `percent`）
+#: 建议的两种形态：0 = 满减（按 `amount`）／1 = 折扣（按 `percent`）。
+#: 🔴 **这不是 `sms_coupon.type`** —— 那一列是**券的种类**（0 全场赠券／1 会员赠券／2 购物赠券／3 注册赠券），
+#: 与本字段无关。（批77-1 这里写成"与 `sms_coupon.type` 同义"是**误读**，批77-4 落库时才照出来，就地更正。）
+#: ⚠️ 由此还有一条硬事实：本仓的券**只有满减语义**（`OmsPortalOrderServiceImpl.calcPerCouponAmount`
+#: 拿 `amount` 按比例分摊），**折扣券在 `sms_coupon` 里没有落库位** ⇒ 落库那条链（Java 的
+#: `MarketingCouponBuilder`）对 `discountKind=1` **明确拒**，而不是错映射成 `type=1`（那会静默建出一张会员赠券）。
 DISCOUNT_AMOUNT = 0
 DISCOUNT_PERCENT = 1
 
