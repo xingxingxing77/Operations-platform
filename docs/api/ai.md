@@ -410,9 +410,15 @@ D74 裁「FA4 本轮只做**评价 AI 分析**面板」，而那面板在 admin 
   ⚠️ 另：`publishCount` 与 `enableTime` 必须**显式**填（漏填会静默落 NULL，本仓踩过）；
   `enable_time = now` 的语义是"立刻可领"（`PortalCouponDao.xml:12`）。
 - 🔴 **未收口（只剩一片）**：**片3**（admin 确认 UI）**在 admin 前端仓**。
-  🟡 另两条：**端到端未跑**（要 JVM 档：后台登录态真 confirm → 券入库 → C 端能领能抵）；**网关白名单**那半仍只有现证
-  （`secure.ignore.urls` 不含 `/ai/**`）—— ⚠️ 而"落后台登录态、⛔ 不在 `/internal/**`"这半**已由断言钉住**
-  （批77-5：`AiEndpointsShapeTest`）。
+  ✅ **端到端两段已实测（批77-7，真 HTTP，2 枚 JVM）**：① 换票链 —— 匿名打 `/ai/ticket` ⇒ **真 401**；
+  超管登录后换票 ⇒ 200 + `scope:["chat","ai:operations"]`（**无 `search`**）；portal 回源校验 ⇒ `valid:true` / **`memberId:-1`**
+  （admin id=1 的保留负段）/ `expiresIn:299`；两条对照（不存在的票 / 不带内部凭据 ⇒ 401）。② 落库口 —— 匿名 ⇒ 真 401；
+  `confirm` ⇒ `couponId` 且读回行逐字段对（`type=0`/`use_type=0`/`per_limit=1`/`publish_count=5`/**`enable_time` 非 NULL**/
+  时间窗 = now→now+3 天/`note` 写死）；折扣券 ⇒ `code:500`「没有折扣语义」**且零新增行**。
+  🟡 **仍未跑的是"AI 那条腿"**（`/chat/stream` 出 `card.kind=marketing` → 运营看图点确认）：要**片3 的确认 UI**
+  ＋真模型调用（还压着 `401 invalid_api_key` 那条外部件）⇒ ⛔ 不许写成"整条产品链通了"。
+  ⚠️ **网关白名单**那半仍只有**现证**（`secure.ignore.urls` 不含 `/ai/**`）；而"落后台登录态、⛔ 不在 `/internal/**`"
+  这半**已由断言钉住**（批77-5：`AiEndpointsShapeTest`）。
   ✅ **现库前置已结清（批77-6，只读探针）**：资源 13「优惠券管理」/ 15「限时购活动管理」都在，
   且**都只绑给角色 5「超级管理员」**（商品/订单管理员没有）⇒ 换票/落库**今天就行**，但只对超管账号
   （`test`/`admin`/`macro`/`devadmin`）。⚪ 库里**没有专门的营销运营角色** ⇒ 要单独一个营销角色的话，
