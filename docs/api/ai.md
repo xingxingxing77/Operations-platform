@@ -33,7 +33,7 @@
 | event | 字段 | 说明 |
 |---|---|---|
 | `delta` | `{text}` | 增量文本 |
-| `card` | `{kind, items[], note?, preferenceHint?}` | `kind` 不在前端白名单（现值 `['product']`）⇒ 前端降级成 `note` 文本，不猜结构；`items[].pic` 必须绝对地址（B-F3） |
+| `card` | `{kind, items[], note?, preferenceHint?}` | `kind` 不在前端白名单（现值 `['product']`）⇒ 前端降级成 `note` 文本，不猜结构；`items[].pic` 必须绝对地址（B-F3）。🔴 A6.2 片1（批77-1）起 mall-ai 还能发 `marketing`（§13）⇒ 白名单要**两端同批**加 |
 | `ask` | `{question, collected?, options?, retryCount?}` | 追问；前端有「待回答的追问」时，下一条输入走 `resume` 通道 |
 | `done` | `{finishReason, aiFallback, traceId}` | 末帧；`traceId` 由 mall-ai 自生成（D68 第 3 条；批69 换成 Langfuse 关联键，字段不动） |
 
@@ -372,3 +372,13 @@ D74 裁「FA4 本轮只做**评价 AI 分析**面板」，而那面板在 admin 
 |---|---|
 | 浏览器侧产物 grep `Mall-Internal-Token` | admin 仓 `src/` **1 命中，且是注释**（`src/apis/returnApply.ts:47` 说明"前端不需要也不可能知道"）；构建产物 `dist/` **0 命中** |
 | 阳性对照：后端侧确实带得上 | `PortalRefundFeignConfig` 的拦截器被单测直接调用 ⇒ 模板上真出现 `X-Mall-Internal-Token` 头（`PortalCommentAiClientWiringTest`）|
+
+## 13. A6.2 **营销建议**（批77-1 · 2026-09-30 22:0x 落码并实测 · **mall-ai 半边，整批未完**）
+
+- **通道不变、零新入口**：营销建议走**既有的** `POST /chat/stream` —— 顶层图里多一个 `marketing` 节点，⛔ 不是新端点（用户 2026-09-30 裁「做，走唯一对话入口」）。
+- **新意图 `MARKETING`**（`app/agents/cs.py`）：词表只收**运营口吻**（发券/券策略/营销活动/促销方案…）。⛔ **不吞会员的「有没有优惠券」** —— 那句是查自己的券，归 `PRODUCT`（吞了会让会员被无端拒）。
+- **新 scope `ai:operations`**（`app/security/auth.py`），与 `chat` 分开：**能聊天 ≠ 能发起营销动作**。🔴 权限门在**节点里**（顶层入口那时还没分类，判不出这一轮要不要），scope 走**运行期 `configurable`**（同 `sink` 的理由：不进快照/checkpoint）。被拒 ⇒ **零 LLM 调用、零数据访问** + 固定话术（说清缺哪个权限），且**不标降级**（策略结果，同 policy 的「查不到」）。
+- **出参有界且可机检**（`app/chains/marketing.py`，单次流水线；⛔ 归 `chains/` 不归 `agents/` —— 它没有多轮对话状态）：`{name, discountKind, amount|percent, minPoint, days(1~365), scopeProductId, rationale}`；每个字段过范围，**不合规整条作废**（⛔ 不取「能用的那半」：运营看到的话术与落库的数必须是同一组）；用 `days` 而不是绝对日期（⛔ 别让模型编日期），时间窗由 Java 侧按「现在」算；`rationale` 只做展示。
+- **卡片**：`card.kind="marketing"` + `card.note`（= `MARKETING_HINT`「以上是建议，我没有改动任何数据…」）。🔴 `note` **不走 `llm` 帧** —— 那句安全说明不许被模型改写。载荷里**不含任何落库字段**（时间窗、库表列名）。
+- **一手读数（2026-09-30 22:0x）**：pytest **264→286**（+22 = `tests/test_marketing.py`；本会话 22:2x 复跑同值 `286 passed / 5.09 s`）；变异「摘掉权限门」⇒ **红 1** 后逐字节还原（`grep MUTANT` 零命中）；**十三个违规形状**逐条整条作废；券名 `<script>` 类字符被削且 ≤32；权限门两侧（给 ⇒ 帧里出券名与「确认」；不给 ⇒ 出「缺哪个权限」且**券名一个字节都不出现**）；降级 ⇒ 固定话术 + `X-AI-Fallback: true`（**权限拒绝那一发不带这个头**）。
+- 🔴 **未收口**：**片2**（Java `AiMarketingController`：运营**点确认之后**才落库，走**现有**营销接口，⛔ 不新建写口；前端回传字段一律不信、服务端自己重建 payload）与**片3**（admin 确认 UI）均**未做**。硬前置 = **运营拿不到带 `ai:operations` 的票**：`X-AI-Ticket` 只由**会员登录态** `POST /mall-portal/member/ai/ticket` 签发（`AiTicketService.ISSUED_SCOPE` 现值 `[chat, search]`），而运营是 `ums_admin`。两条路 = (a) 给 admin 加出票口（跨三处）/ (b) 改走 Java→Python 非对话调用，**归用户裁**。⇒ 在那之前只有**合成 grant** 的读数，⛔ 不许写成「端到端通了」。
