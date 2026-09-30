@@ -24,6 +24,13 @@
 
 `IN_FLIGHT` 的成因（`SeckillTradeService.java:167,184,189`）：`bought` Hash 在 Lua 内写、早于 DB 提交 → 存在「Hash 已真、订单未落库」的反向窗口。此时**必须**返回 `IN_FLIGHT` 让前端退避重读，**不得**判成「没抢到」。
 
+**批76（A6.1 半 B）在 `/grab` 上新增的一道本地风控闸门**：位置 = **入参门禁与会员态校验之后**、
+**幂等/地址查询与 Redis 配额 CAS 之前**。命中 `block` 档 ⇒ 返回 `FAILED / -5` + 文案「操作被风控拦截，请稍后再试」，
+并写一条 `ums_risk_event`（`event_type='seckill'`、`detail.rule` 记规则码）。两条规则：
+`MEMBER_DISABLED`（`ums_member.status != 1` ⇒ block / 风险级 2）、`IDEMPOTENCY_KEY_SHAPE`
+（幂等键字符集不在 `[A-Za-z0-9_-]` ⇒ **observe 只留痕、不改判**）。引擎是**纯函数**（⛔ 不查库/不联网/不调模型），
+⛔ 位置不许往后挪：`GETDEL` 在 CAS 里，晚一步通行证就被吃掉了（`SeckillConcurrencyIT` 有一条**顺序契约**判据钉着）。
+
 ## 2. 错误码归属
 
 | 码 | 含义 | 由谁产生 |
