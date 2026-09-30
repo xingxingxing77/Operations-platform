@@ -64,7 +64,7 @@ public class SeckillController {
     public CommonResult<SeckillGrabResult> grab(@RequestBody SeckillGrabParam param) {
         return CommonResult.success(tradeService.grab(currentMemberId(), param.getSeckillGoodsId(),
                 param.getQuantity(), param.getMemberReceiveAddressId(), param.getPayType(),
-                param.getIdempotencyKey()));
+                param.getIdempotencyKey(), param.getSourceType()));
     }
 
     @Operation(summary = "查询我的秒杀结果")

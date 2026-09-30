@@ -146,7 +146,7 @@ class SeckillDisabledIT {
         String orderKey = seckillKeys.order(SESSION_ID, PRODUCT_ID, MEMBER_A);
 
         SeckillGrabResult r = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1, ADDRESS_ID, 0,
-                "it-disabled-" + UUID.randomUUID());
+                "it-disabled-" + UUID.randomUUID(), null);
 
         assertThat(r.getStatus()).isEqualTo("FAILED");
         assertThat(r.getErrorCode()).isEqualTo(-5);

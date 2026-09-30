@@ -1122,3 +1122,22 @@ next_run_hint: 🔴 **下一段按这个序**：① **A6.1（Text-to-SQL 与风�
 # ↳ 批77 轮搬出
 self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
 ```
+
+## 20. 批78（P-18b）轮（2026-09-30 18:xx）搬走的六把键
+
+> 键名就是它当时的键；正文一字未改。`mode` / `self_stop` 本轮没改值（仍成立），按协议一并留档。
+
+```text
+# ↳ 批78 轮搬出
+mode: staged-execution          # 🔴 **2026-09-29 20:2x 计划体系卫生轮翻面**（旧值 `halted` 的正文已逐字追加到 `plan/queue-archive-状态头.md` §3，本文件不再用 `*_archived_*` 键存档）。**为什么现在敢翻（一手读数，不是推断）**：`halted` 那段自述的唯一卡点是「作业 `0c184a29` 仍 `enabled=1`、执行会话内没有排程工具、停用只能由用户做」—— 而**用户已经做了**：`main.sqlite::scheduled_tasks` 只读现证 `enabled=0` / `pause_reason=manual` / `next_run=null` / `updated_at=2026-09-24 14:12:34`（工装 `.qoder-tmp/s3-jobs.py`，20:0x 复跑）。⇒ 卡点于 09-24 14:12 消解，只是没人勾账（同一批 `self_stop` 也一起结案）。🔴 **本键不是每小时槽的开关**：那把开关是作业的 `enabled`（现值 0）；本键只决定「领批开发」还是「只做观测」。现行分工 = `AGENTS.md` §0（09-29 17:0x D70 单一开发方）⇒ 接手那棒会话自己领批、自己验证。
+# ↳ 批78 轮搬出
+cursor: 🔴 **2026-09-30 16:4x~17:xx 批77（IT 合跑取真数 + D75 两条落码）已交**（零 DDL、只本地提交）。读者要点：① **三模块 IT 合跑真数已取**：Σ **159**（admin 25 + search 3 + portal 131），墙钟 **22:13 min**，两法交叉相等（reactor 汇总 vs surefire XML 逐类求和）；② **D75 裁决一落地**：`LlmStream` 参数化 `max_retries`（+ 单测用的 `http_client` 接缝），`main.lifespan` 起**两枚客户端** —— `app.state.llm`（**chat 流式**，SDK 默认重试）与 `app.state.llm_no_retry`（`max_retries=0`，给**洞察 / 评价分析 / L2 精排**三处）；读数：429 上游**默认 3 发 / 快失败 1 发**（断的是 transport 收几发，⛔ 不是「返回得快」）。③ **D75 裁决二落地**：⑤-6 从「命中 0 条」扩成「命中 0 条 **或词面零重叠** ⇒ 不编」，规则复用 A3 那份 （`faq_tools.cjk_bigrams`/`has_evidence`，原 `_cjk_bigrams` 改名公开）；⚠️ 查询无中文时判不了重叠 ⇒ **不据此拦**（边界写进实现）。④ 基线：pytest **240 → 247**、门禁见 `baseline_gate`。⑤ 🟡 未做：D75 裁决一里 chat 那一路**刻意保持默认**（不是欠账，是裁决原文）。取证 `logs/2026-09-30-批77-IT合跑与D75落码.md`
+# ↳ 批78 轮搬出
+last_run: 2026-09-30T16:4x~17:xx      # 会话（**批77 · IT 合跑 + D75 落码** · C 档起 Docker 引擎 + A 档 pytest · 零 DDL）：① 三模块合跑取真数（含一次起跑重复事故，见日志 §4.7）；② mall-ai 半件（`llm.py` 参数化 + `main.py` 两枚客户端 + `insight.py` 证据门槛 + `faq_tools` 规则公开 + 6+1 条新判据）；台账（`plan/08` 卡·D75-执行、`docs/decisions.md` D75 勾账、`docs/api/ai.md` §9/§10）
+# ↳ 批78 轮搬出
+last_result: batch77-it-combined-159_and-d75-execution_fastfail-no-retry-and-evidence-gate_pytest-240-to-247 # 判据①~⑤ 有读数、两发变异各有牙（M1 max_retries 失效 / M2 摘证据门槛）
+# ↳ 批78 轮搬出
+next_run_hint: 🔴 **下一段按这个序**：① **A6.1（Text-to-SQL 与风控，暂定批76，开工前先出卡）** / **FA4 面板本身在 admin 仓**（其 P5 §5.1 熔断已由批76a 解除 ⇒ 只剩前端把按钮接上 + 画六列三态）；② **A6.2（营销 Agent，暂定批77，开工前先裁形态）**；③ **M7（评估与 CI，暂定批78）**；④ **批69（Langfuse 收官，位次钉死最后）**；⑤ 批72 的 CPU 延迟未达标 ⇒ int8/ONNX 量化或 N=10（数在 `plan/08` 批72 卡）；⑥ 批72-L2 的两条 🟡：A5 的调用点（等它的「摘要」片建起来）、四进程活体栈的端到端降级头；⑦ A3 的两条 🟡（kill-mall-ai 的 H5 面 / 票过期时序）+ 政策答案取整行原文（要接 admin `/internal/help/faq`）；⑧ 批74 的两条 🟡：判据⑥ 的端到端形态（要一个可控慢的画像口）、卡片图靠回源 detail（要免回源就得给向量索引加 pic/price）；⑨ FA5/FA4 的**前端**两档仍在前端仓；⑩ 三张向量面 + A5/A3 的**常驻归属**（`--interval` 谁拉起、失败账要不要建，仍未定）；⑪ 别名表残留；⑫ 小项：AI 路径的 `list` 不带 `highlightName`。🔴 **读法照卫生轮**：一条命令取 6 把键 + `baseline_*`；⛔ 收口别在队列里新建 `*_archived_*` 键
+# ↳ 批78 轮搬出
+self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
+```

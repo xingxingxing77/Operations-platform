@@ -11,6 +11,7 @@ import com.dev.mall.portal.seckill.dto.SeckillGrabResult;
 import com.dev.mall.portal.seckill.dto.SeckillMine;
 import com.dev.mall.portal.seckill.dto.SeckillPassResult;
 import com.dev.mall.portal.seckill.dto.SeckillPurchase;
+import com.dev.mall.portal.util.OrderSourceType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -93,7 +94,7 @@ public class SeckillTradeService {
     }
 
     public SeckillGrabResult grab(Long memberId, Long seckillGoodsId, Integer quantity,
-                                  Long addressId, Integer payType, String idempotencyKey) {
+                                  Long addressId, Integer payType, String idempotencyKey, Integer sourceType) {
         if (!properties.isEnabled()) {
             return failed("秒杀未开启");
         }
@@ -120,6 +121,10 @@ public class SeckillTradeService {
         if (idempotencyKey == null || idempotencyKey.isBlank() || idempotencyKey.length() > 64) {
             return failed("缺少幂等键");
         }
+        // 🔴 P-18b/D67 口径 3「脏值拒，且守卫排在任何写之前」：来源位在这里就归一（脏值当场抛），
+        //    ⛔ 不能拖到 buildOrder —— 那已经是 Redis 配额 CAS 与 purchase 落库之后了。
+        //    归一实现与普通下单**同一份**（`OrderSourceType`）；写侧那一处保留自校验，两处都只调它。
+        OrderSourceType.normalize(sourceType);
         if (memberId == null) {
             return failed("请先登录后再参与本场秒杀");
         }
@@ -151,7 +156,7 @@ public class SeckillTradeService {
 
         SeckillPurchase purchase;
         try {
-            purchase = orderWriter.place(member, address, goods, quantity, payType, idempotencyKey);
+            purchase = orderWriter.place(member, address, goods, quantity, payType, idempotencyKey, sourceType);
         } catch (DuplicateKeyException e) {
             compensate(stockKey, passKey, boughtKey, memberId, quantity, cap, ttlSeconds);
             return result("LIMITED", -3, "本场已参与过");

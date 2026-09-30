@@ -11,6 +11,7 @@ import com.dev.mall.common.service.RedisService;
 import com.dev.mall.portal.dao.PortalOrderItemDao;
 import com.dev.mall.portal.seckill.dto.SeckillGoods;
 import com.dev.mall.portal.seckill.dto.SeckillPurchase;
+import com.dev.mall.portal.util.OrderSourceType;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -88,7 +89,7 @@ public class SeckillOrderWriter {
 
     @Transactional
     public SeckillPurchase place(UmsMember member, UmsMemberReceiveAddress address, SeckillGoods goods,
-                                 int quantity, Integer payType, String idempotencyKey) {
+                                 int quantity, Integer payType, String idempotencyKey, Integer sourceType) {
         SeckillPurchase purchase = new SeckillPurchase();
         purchase.setMemberId(member.getId());
         purchase.setSessionId(goods.getSessionId());
@@ -102,7 +103,7 @@ public class SeckillOrderWriter {
             throw new StockUnavailableException();
         }
 
-        OmsOrder order = buildOrder(member, address, goods, quantity, payType);
+        OmsOrder order = buildOrder(member, address, goods, quantity, payType, sourceType);
         orderMapper.insert(order);
         orderItemDao.insertList(List.of(buildItem(order, goods, quantity)));
         seckillDao.bindPurchaseOrder(purchase.getId(), order.getId(), order.getOrderSn());
@@ -112,14 +113,17 @@ public class SeckillOrderWriter {
     }
 
     private OmsOrder buildOrder(UmsMember member, UmsMemberReceiveAddress address, SeckillGoods goods,
-                                int quantity, Integer payType) {
+                                int quantity, Integer payType, Integer sourceType) {
         BigDecimal total = goods.getFlashPromotionPrice().multiply(BigDecimal.valueOf(quantity));
         OmsOrder order = new OmsOrder();
         order.setMemberId(member.getId());
         order.setMemberUsername(member.getUsername());
         order.setCreateTime(new Date());
         order.setPayType(payType == null ? 0 : payType);
-        order.setSourceType(1);
+        //订单来源：0->PC订单；1->app订单 —— 🔴 P-18b（2026-09-30）：这一行以前写死 1，
+        // 于是 PC/H5 抢到的单在库里一律被标成 app，后台那个「来源」下拉永远筛不出秒杀 PC 单。
+        // 口径与普通下单**同一份**（D67：走 body 可选入参、不传保持历史默认 1、脏值拒），⛔ 不各写一套。
+        order.setSourceType(OrderSourceType.normalize(sourceType));
         order.setStatus(0);
         order.setOrderType(1);
         order.setTotalAmount(total);

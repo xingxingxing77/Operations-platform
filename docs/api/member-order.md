@@ -46,9 +46,11 @@
 
 ⚠️ **第二层（memberId 过滤）没有对外入口，只有代码证据** —— 它是给「绕过 HTTP 直调 Service」兜底的，等 Q5-B6 用单测固化。
 
-### 1.3 订单来源位 `sourceType`（批55 P-18，09-28 03:2x，零 DDL）
+### 1.3 订单来源位 `sourceType`（批55 P-18 + **P-18b 秒杀那条也接上**，09-30，零 DDL）
 
-`POST /order/generateOrder` 的 `OrderParam` 多一个**可选** `sourceType`（语义沿用列注释：`0->PC订单 / 1->app订单`）。改前三处事实：
+**两个下单口都吃这个入参**（口径**同一份**，实现 = `portal/util/OrderSourceType.normalize`）：
+`POST /order/generateOrder` 的 `OrderParam` 与 **`POST /seckill/grab` 的 `SeckillGrabParam`** 各多一个**可选** `sourceType`
+（语义沿用列注释：`0->PC订单 / 1->app订单`）。改前三处事实：
 `OmsPortalOrderServiceImpl.java:152` 写死 `setSourceType(1)` ⇒ ① PC 单与 H5 单在库里长得一样；② 后台那条过滤（`OmsOrderQueryParam.java:22` + `OmsOrderDao.xml:21`）
 与 admin-web 的「来源」下拉（`views/oms/order/index.vue:100,338`）**自打有 portal 就一直筛不出 PC 单** —— 不是筛错，是那列压根没有 0。
 
@@ -63,6 +65,13 @@
 判据：`OrderCalcAndIdempotencyIT` P-18①②③（8→11 条 / 60.04 s / F=E=skip=0）+ 三把变异 K1（默认档翻成 0）/ K2（撤掉脏值那一支）/ K3（退回写死 1）。
 🟡 **同族第二处没改**：`seckill/SeckillOrderWriter.java:122` 仍写死 1 ⇒ **秒杀的 PC 单还是被标成 app**（登记为前端仓 `plan/04` 的 **P-18b**，
 本轮刻意避开另一枚会话正在改的 `seckill/` 包）。
+
+🔴 **2026-09-30 翻面（P-18b 已交）**：上面那句的前提**已不成立** —— `SeckillOrderWriter.buildOrder` 不再写死，
+改吃 `SeckillGrabParam.sourceType`（入参链 `SeckillController.grab` → `SeckillTradeService.grab` → `place/buildOrder`），
+归一实现与普通下单**同一份**（`portal/util/OrderSourceType`）。
+两条口的三条口径（不传=1 / 只认 0/1 / 守卫在任何写之前）**逐条相同**；秒杀侧的守卫刻意放在 `grab` 的入参门禁里，
+⛔ 不拖到 `buildOrder`（那时 Redis 配额 CAS 与 purchase 落库都已经发生了）。
+判据见 `SeckillConcurrencyIT` 的 `p18b*` 三条（真 HTTP 真链路：带 0 落 0 / 不传落 1 / 脏值拒且库里零新增）。
 
 ## 2. 购物车（`/cart`）
 

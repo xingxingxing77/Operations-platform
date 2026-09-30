@@ -200,7 +200,7 @@ class SeckillConcurrencyIT {
         String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
         for (Integer q : new Integer[]{null, 0, 2}) {
             SeckillGrabResult r = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, q,
-                    990_401L, 0, "it-" + UUID.randomUUID());
+                    990_401L, 0, "it-" + UUID.randomUUID(), null);
             assertThat(r.getStatus()).isEqualTo("FAILED");
             assertThat(r.getErrorCode()).isEqualTo(-5);
             assertThat(r.getMessage()).contains("购买数量非法").contains("限购 " + FLASH_LIMIT + " 件");
@@ -212,7 +212,7 @@ class SeckillConcurrencyIT {
     @DisplayName("幂等键门禁：null/空白/超 64 字符三种形态都被拒（长度是列宽，不是风格问题）")
     void idempotencyKeyGate() {
         for (String bad : new String[]{null, "   ", "x".repeat(65)}) {
-            SeckillGrabResult r = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1, 990_401L, 0, bad);
+            SeckillGrabResult r = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1, 990_401L, 0, bad, null);
             assertThat(r.getStatus()).isEqualTo("FAILED");
             assertThat(r.getMessage()).isEqualTo("缺少幂等键");
         }
@@ -221,10 +221,47 @@ class SeckillConcurrencyIT {
     @Test
     @DisplayName("会员态门禁：memberId 为 null 与「会员不存在」是两条不同分支（后者必须查库，不能一并当成未登录）")
     void memberGate() {
-        SeckillGrabResult anon = tradeService.grab(null, SECKILL_GOODS_ID, 1, 990_401L, 0, "it-" + UUID.randomUUID());
+        SeckillGrabResult anon = tradeService.grab(null, SECKILL_GOODS_ID, 1, 990_401L, 0, "it-" + UUID.randomUUID(), null);
         assertThat(anon.getMessage()).isEqualTo("请先登录后再参与本场秒杀");
-        SeckillGrabResult ghost = tradeService.grab(999_999L, SECKILL_GOODS_ID, 1, 990_401L, 0, "it-" + UUID.randomUUID());
+        SeckillGrabResult ghost = tradeService.grab(999_999L, SECKILL_GOODS_ID, 1, 990_401L, 0, "it-" + UUID.randomUUID(), null);
         assertThat(ghost.getMessage()).isEqualTo("会员不存在");
+    }
+
+    // ===== P-18b：秒杀建单也要吃来源位入参（口径与普通下单同一份，D67）=====
+
+    @Test
+    @DisplayName("P-18b①：带 sourceType=0 抢中 ⇒ oms_order.source_type=0（PC 单不再被标成 app）")
+    void p18bSourceTypeZeroIsPersisted() throws Exception {
+        String token = memberWithPass(0);
+        String body = grabOnce(token, ADDRESS_ID, "it-p18b-" + UUID.randomUUID(), ",\"sourceType\":0");
+
+        // 前置：真抢中（否则下面读到的可能是"没下单"而不是"来源位错了"）
+        assertThat(field(body, "status")).isEqualTo("SUCCESS");
+        assertThat(latestOrderSourceType(MEMBER_A)).isEqualTo(0);
+    }
+
+    @Test
+    @DisplayName("P-18b②：不传 sourceType ⇒ 行为逐字不变（仍落历史默认 1）")
+    void p18bAbsentSourceTypeKeepsLegacyDefault() throws Exception {
+        String token = memberWithPass(0);
+        String body = grabOnce(token, ADDRESS_ID, "it-p18b-" + UUID.randomUUID(), "");
+
+        assertThat(field(body, "status")).isEqualTo("SUCCESS");
+        assertThat(latestOrderSourceType(MEMBER_A)).as("没传就是没传，⛔ 不许顺手把默认也改了").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("P-18b③：非法 sourceType ⇒ 被拒且人话点名，且库里零新增订单（守卫排在任何写之前）")
+    void p18bIllegalSourceTypeIsRejected() throws Exception {
+        String token = memberWithPass(0);
+        String body = grabOnce(token, ADDRESS_ID, "it-p18b-" + UUID.randomUUID(), ",\"sourceType\":9");
+
+        assertThat(body).contains("订单来源只能是 0（PC）或 1（app）");
+        assertThat(latestOrderSourceType(MEMBER_A)).as("脏值不许落库").isNull();
+        // 🔴 「守卫排在任何写之前」的承载体：CAS 成功会 `GETDEL` 掉通行证（`seckill-quota-cas.lua:62`）
+        //    ⇒ 通行证**还在** = 那一发根本没走到 CAS（也就没消耗配额）。把守卫挪到 `buildOrder` 这条断言必红。
+        assertThat(redisTemplate.hasKey(seckillKeys.pass(SESSION_ID, PRODUCT_ID, MEMBER_A)))
+                .as("脏值不该消耗通行证（守卫必须在 CAS 之前）").isTrue();
     }
 
     @Test
@@ -237,7 +274,7 @@ class SeckillConcurrencyIT {
                 + " VALUES (" + MEMBER_A + ", " + SESSION_ID + ", " + PRODUCT_ID + ", " + SKU_ID + ","
                 + " 990500, 'IT-SN-0000', 1, 'it-key-0', 0, NOW())");
         SeckillGrabResult blocked = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1, 990_401L, 0,
-                "it-fresh-" + UUID.randomUUID());
+                "it-fresh-" + UUID.randomUUID(), null);
         assertThat(blocked.getStatus()).isEqualTo("LIMITED");
         assertThat(blocked.getErrorCode()).isEqualTo(-3);
         assertThat(blocked.getMessage()).isEqualTo("本场已参与过");
@@ -252,7 +289,7 @@ class SeckillConcurrencyIT {
         exec("UPDATE oms_seckill_purchase SET cancelled = 1 WHERE session_id = " + SESSION_ID);
         try {
             SeckillGrabResult released = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1, 990_401L, 0,
-                    "it-fresh-" + UUID.randomUUID());
+                    "it-fresh-" + UUID.randomUUID(), null);
             assertThat(released.getStatus()).as("T-19 甲档：超时取消过的记录不再算占位").isNotEqualTo("LIMITED");
             assertThat(released.getErrorCode()).as("不许再回 -3（那是「本场已参与过」）").isNotEqualTo(-3);
         } catch (RuntimeException e) {
@@ -276,7 +313,7 @@ class SeckillConcurrencyIT {
                         + "，23:59:00 之后 `now+60s` 会绕回前一天，这一格请换个时刻重跑，这是夹具的表达能力边界不是产品缺陷")
                 .isAfter(now);
         exec("UPDATE sms_flash_promotion_session SET start_time = '" + SeckillSessionService.hhmmss(Time.valueOf(futureStart)) + "', end_time = '23:59:59' WHERE id = " + SESSION_ID);
-        SeckillGrabResult future = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1, 990_401L, 0, "it-" + UUID.randomUUID());
+        SeckillGrabResult future = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1, 990_401L, 0, "it-" + UUID.randomUUID(), null);
         assertThat(future.getStatus()).isEqualTo("NOT_STARTED");
         assertThat(future.getErrorCode()).isEqualTo(-4);
         assertThat(future.getMessage()).isEqualTo("本场尚未开始");
@@ -288,7 +325,7 @@ class SeckillConcurrencyIT {
                 .isBefore(now);
         exec("UPDATE sms_flash_promotion_session SET start_time = '00:00:00', end_time = '" + SeckillSessionService.hhmmss(Time.valueOf(pastEnd)) + "' WHERE id = " + SESSION_ID);
         assertThat(pastEnd).as("前置：收场时刻必须严格早于当前时刻 " + now).isBefore(now);
-        SeckillGrabResult past = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1, 990_401L, 0, "it-" + UUID.randomUUID());
+        SeckillGrabResult past = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1, 990_401L, 0, "it-" + UUID.randomUUID(), null);
         assertThat(past.getStatus()).isEqualTo("ENDED");
         assertThat(past.getErrorCode()).isEqualTo(-4);
         assertThat(past.getMessage()).isEqualTo("本场秒杀已结束");
@@ -494,13 +531,33 @@ class SeckillConcurrencyIT {
 
     /** 一次真抢单，返回响应体原文（外层 code + data.status/errorCode/orderId…） */
     private String grabOnce(String token, long addressId, String idempotencyKey) throws Exception {
+        return grabOnce(token, addressId, idempotencyKey, "");
+    }
+
+    /**
+     * P-18b：同上，但把 `sourceField` 原样拼进 body ⇒ 一个方法覆盖「带值 / 不传 / 传脏值」三种。
+     * 例：`""`（不传）、`,\"sourceType\":0`、`,\"sourceType\":9`。
+     */
+    private String grabOnce(String token, long addressId, String idempotencyKey, String sourceField)
+            throws Exception {
         return mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
                         .post("/seckill/grab").header("Authorization", "Bearer " + token)
                         .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
                         .content("{\"seckillGoodsId\":" + SECKILL_GOODS_ID + ",\"quantity\":1,"
                                 + "\"memberReceiveAddressId\":" + addressId + ",\"payType\":0,"
-                                + "\"idempotencyKey\":\"" + idempotencyKey + "\"}"))
+                                + "\"idempotencyKey\":\"" + idempotencyKey + "\"" + sourceField + "}"))
                 .andReturn().getResponse().getContentAsString();
+    }
+
+    /** P-18b：该会员**最近一条**订单的来源位（裸 JDBC 读，与被测映射互不背书）；无订单回 null。 */
+    private Integer latestOrderSourceType(long memberId) throws Exception {
+        try (Connection c = DriverManager.getConnection(MallMysqlContainer.jdbcUrl(),
+                MallMysqlContainer.username(), MallMysqlContainer.password());
+             java.sql.Statement st = c.createStatement();
+             java.sql.ResultSet rs = st.executeQuery(
+                     "SELECT source_type FROM oms_order WHERE member_id = " + memberId + " ORDER BY id DESC LIMIT 1")) {
+            return rs.next() ? rs.getInt(1) : null;
+        }
     }
 
     private long countRows(String sql) throws Exception {
