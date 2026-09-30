@@ -15,7 +15,8 @@ from pathlib import Path
 import pytest
 from langgraph.checkpoint.memory import MemorySaver
 
-from app.agents.cs import (INTENT_CHITCHAT, INTENT_ORDER, INTENT_POLICY, NOT_FOUND_PHRASE, build_graph,
+from app.agents.cs import (INTENT_CHITCHAT, INTENT_ORDER, INTENT_POLICY, NOT_FOUND_PHRASE,
+                            POLICY_UNAVAILABLE_PHRASE, build_graph,
                            classify)
 from app.java_client import FallbackLevel, ReadResult
 from app.retrieval.service import SearchUnavailable
@@ -127,6 +128,42 @@ async def test_policy_miss_plans_fixed_phrase_and_never_calls_llm():
     assert out["replies"] == [["fixed", {"text": NOT_FOUND_PHRASE}]]
     assert out["finish_reason"] == "policy-not-found"
     assert out["agent_path"] == ["classify", "policy", "reply"]
+
+
+# ---------- ②.1 政策面「通道故障」与「确实没有」必须分得开（批80-5） ----------
+
+async def test_policy_channel_unavailable_gets_its_own_line_and_is_marked_degraded():
+    """🔴 通道故障 ≠ 库里没有：话术分开 **且** 标降级。
+
+    起因是批80-4：检索腿的 embedding 依赖（ollama）没起 ⇒ 整条 faq 通道抛 `search-unavailable`，
+    而用户看到的话术与"确实没收录"**一模一样** ⇒ 我当场把它误判成"语料没进索引"。
+    """
+    graph = build_graph(StubJava(), StubSearch(raise_unavailable=True))
+    out = await graph.ainvoke({"user_text": "下单后多久发货", "member_id": 12, "agent_path": []})
+
+    assert out["finish_reason"] == "policy-channel-unavailable"
+    assert out["replies"] == [["fixed", {"text": POLICY_UNAVAILABLE_PHRASE}]]
+    assert out["replies"][0][1]["text"] != NOT_FOUND_PHRASE, "⛔ 不许与「确实没有」共用同一句"
+    assert out["degraded"] is True, "通道故障要标降级（对外翻成 200 + X-AI-Fallback，B-F6）"
+
+
+async def test_policy_face_not_wired_is_also_a_channel_problem():
+    """政策面**根本没接上**（`search is None`）也属通道类 —— 它同样不是"库里没有"。"""
+    graph = build_graph(StubJava(), None)
+    out = await graph.ainvoke({"user_text": "下单后多久发货", "member_id": 12, "agent_path": []})
+
+    assert out["finish_reason"] == "policy-channel-unavailable"
+    assert out["degraded"] is True
+
+
+async def test_policy_true_miss_stays_not_found_and_is_not_degraded():
+    """✅ 阳性对照：**真零命中**（候选有、词面重叠不足）仍旧那句话术，且⛔ **不**标降级 —— 它是策略结果。"""
+    graph = build_graph(StubJava(), StubSearch([{"id": 9, "score": 0.01, "text": "优惠券怎么用。"}]))
+    out = await graph.ainvoke({"user_text": "下单后多久发货", "member_id": 12, "agent_path": []})
+
+    assert out["finish_reason"] == "policy-not-found"
+    assert out["replies"] == [["fixed", {"text": NOT_FOUND_PHRASE}]]
+    assert not out.get("degraded"), "真零命中不算降级"
 
 
 # ---------- ③ 订单类 ----------

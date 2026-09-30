@@ -30,6 +30,7 @@ from langgraph.graph import END, StateGraph
 from app.agents import shopping_guide
 from app.chains import marketing as marketing_chain
 from app.security.auth import SCOPE_OPERATIONS, is_operator_id
+from app.tools.faq_tools import REASON_NO_SEARCH, REASON_UNAVAILABLE
 from app.state import MallState
 
 LOGGER = logging.getLogger("mall-ai.cs")
@@ -45,6 +46,10 @@ PENDING_SHOPPING = "shopping"
 # 🔴 政策类问题里"库里查不到"时的固定话术。它必须**明确说查不到**，
 #    而不是给一句模棱两可的通用答复 —— 后者正是"编"的开始。
 NOT_FOUND_PHRASE = "这个问题我在帮助中心里没有找到对应说明，建议联系人工客服确认，我不凭猜测回答售后政策。"
+# 🔴 批80-5：**通道故障**与"库里确实没有"必须分开说。起因是批80-4 —— 检索腿的 embedding 依赖（ollama）没起，
+#    整条 faq 通道抛 `search-unavailable`，而用户看到的话术与"确实没收录"**一模一样** ⇒ 我当场误判成"语料没进索引"。
+#    ⇒ 通道问题走这一句 + **标降级**（对外 200 + `X-AI-Fallback: true`），⛔ 不许与 `NOT_FOUND_PHRASE` 共用。
+POLICY_UNAVAILABLE_PHRASE = "帮助中心的检索通道暂时不可用，我没能查到这条说明 —— 请稍后再试，或直接联系人工客服。我不凭猜测回答售后政策。"
 
 # A6.2：营销建议被权限门挡下时的话术。🔴 必须**说清是"没有权限"**而不是"我不太会"——
 #    运营看到的是前者（去找管理员开权限），会员看到的是"这不归你"。
@@ -167,6 +172,14 @@ def generate_final_reply(state: MallState) -> dict[str, Any]:
         if hit:
             return {"replies": [["verbatim", {"text": grounding.get("text", "")}]],
                     "finish_reason": "policy-verbatim", "agent_path": _append(state, "reply")}
+        reason = str(grounding.get("reason") or "")
+        if reason == REASON_NO_SEARCH or reason.startswith(REASON_UNAVAILABLE):
+            # 🔴 通道类（没接上 / 不可用）⇒ 单独话术 + **标降级**。判据两条：话术不许与 NOT_FOUND 相同、
+            #    degraded 必须为 True（对外翻成 200 + `X-AI-Fallback: true`，B-F6）。
+            return {"replies": [["fixed", {"text": POLICY_UNAVAILABLE_PHRASE}]],
+                    "degraded": True, "finish_reason": "policy-channel-unavailable",
+                    "agent_path": _append(state, "reply")}
+        # `no-hit` / `no-evidence` = **确实没有**（策略结果，⛔ 不算降级）：保持原话术
         return {"replies": [["fixed", {"text": NOT_FOUND_PHRASE}]],
                 "finish_reason": "policy-not-found", "agent_path": _append(state, "reply")}
     if source == "marketing":

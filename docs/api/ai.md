@@ -73,7 +73,10 @@
 - 🔴 **检索腿的运行时依赖：本机 ollama**（2026-09-30 现证）。A2.1 的混合检索有两路 —— BM25（ES）与 **kNN（要 query 的 embedding）**；
   embedding 打 `mall.ai.es.ollama-base-url`（现值 `127.0.0.1:11434`）的 `/api/embeddings`、模型 `bge-m3:latest`（1024 维）。
   ⛔ **它没起 ⇒ 政策题一律回「帮助中心没找到」**（`/retrieval/search` 回 `{fallback:true, hits:[], reason:"search-unavailable"}`）——
-  ⚠️ **那个样子与「库里确实没有这条」对用户是一样的**，别拿它当"语料缺失"的证据。起法见 [runbook §1 ③.5](../operations/runbook.md)。
+  ✅ **自批80-5 起这两种失败已能分辨**：**通道类**（`no-search` / `search-unavailable`）⇒ 单独话术「帮助中心的检索通道暂时不可用…」
+  + `degraded`（对外 `200 + X-AI-Fallback: true`，`finishReason=policy-channel-unavailable`）；
+  **确实没有**（`no-hit` / `no-evidence`）⇒ 原「没有找到对应说明」话术、**不标降级**。
+  ⚠️ 量这条判据要挑 **cache-miss** 的输入 —— 命中检索 TTL 缓存时通道故障会被**掩盖**。起法见 [runbook §1 ③.5](../operations/runbook.md)。
 - 起停：`docs/operations/runbook.md` §1④ / §3.1（Python 侧车，`:8000`；虚拟环境 `mall-ai/.venv`，解释器显式写 `E:\python3.13\python.exe`）。
 - 单测面：`mall-ai/tests`（pytest；批66 起 15 条，收口轮 +4 条 `test_config.py`）。跑法：在 `mall-ai/` 目录内 `\.venv\Scripts\python.exe -m pytest`。
 
