@@ -8,6 +8,8 @@ import com.dev.mall.portal.seckill.SeckillSessionService;
 import com.dev.mall.portal.seckill.SeckillTradeService;
 import com.dev.mall.portal.seckill.dto.SeckillGrabResult;
 import com.dev.mall.portal.seckill.dto.SeckillPassResult;
+
+import cn.dev33.satoken.exception.SaTokenContextException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -25,7 +27,12 @@ import org.springframework.test.context.DynamicPropertySource;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.sql.Statement;
 import java.sql.Time;
 import java.time.Duration;
 import java.time.LocalTime;
@@ -39,6 +46,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Q5 步骤 3「服务级并发用例」的**第一段**：只覆盖 {@code SeckillTradeService} 里**在取收货地址之前**就能到达的编排分支
@@ -142,6 +150,8 @@ class SeckillConcurrencyIT {
         redisTemplate.delete(seckillKeys.stock(SESSION_ID, PRODUCT_ID));
         redisTemplate.delete(seckillKeys.pass(SESSION_ID, PRODUCT_ID, MEMBER_A));
         redisTemplate.delete(seckillKeys.bought(SESSION_ID, PRODUCT_ID));
+        // A6.1 半 B（批76）：只删**本类夹具商品**名下的旁账行，⛔ 不碰别人写的行
+        exec("DELETE FROM ums_risk_event WHERE event_type='seckill' AND product_id = " + PRODUCT_ID);
     }
 
     @BeforeEach
@@ -225,6 +235,108 @@ class SeckillConcurrencyIT {
         assertThat(anon.getMessage()).isEqualTo("请先登录后再参与本场秒杀");
         SeckillGrabResult ghost = tradeService.grab(999_999L, SECKILL_GOODS_ID, 1, 990_401L, 0, "it-" + UUID.randomUUID(), null);
         assertThat(ghost.getMessage()).isEqualTo("会员不存在");
+    }
+
+    // ===== A6.1 半 B：本地风控规则引擎（批76）。三条覆盖 拦 / 只观察 / 不命中 三态 =====
+    //
+    // 🔴 判据⑦ 的原话是「命中 ⇒ grab 被拦且**通行证未被消费**」。要证"未被消费"就得证"拦在 CAS 之前"，
+    //    而 CAS 在地址查询之后、地址查询要 sa-token 会话（直调 Service 的测试线程没有）⇒
+    //    **回的是哪一句文案**就是那件事的可执行形式：回风控那句 = 拦在地址之前 = 必然在 CAS 之前。
+    //    ⛔ 光断"通行证还在"是恒真的（地址那步过不去时它本来就不会被吃），所以这里断的是文案 + 旁账。
+
+    @Test
+    @DisplayName("风控①：禁用会员被拦 —— 回的是风控那句（即拦在地址查询之前），且旁账记一行 block")
+    void riskGateBlocksDisabledMemberBeforeAnyQuery() throws Exception {
+        exec("UPDATE ums_member SET status = 0 WHERE id = " + MEMBER_A);
+        String passKey = seckillKeys.pass(SESSION_ID, PRODUCT_ID, MEMBER_A);
+        redisTemplate.opsForValue().set(passKey, "it-pass", Duration.ofSeconds(60));
+        int before = riskRows().size();
+
+        SeckillGrabResult r = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1,
+                ADDRESS_ID, 0, "it-" + UUID.randomUUID(), null);
+
+        assertThat(r.getStatus()).isEqualTo("FAILED");
+        assertThat(r.getMessage())
+                .as("必须是风控那句 —— 若是「收货地址不存在…」就说明拦在地址之后，也就可能在 CAS 之后")
+                .isEqualTo("操作被风控拦截，请稍后再试");
+        assertThat(riskRows()).hasSize(before + 1).contains("block|MEMBER_DISABLED");
+        assertThat(redisTemplate.hasKey(passKey)).as("通行证原封不动").isTrue();
+    }
+
+    @Test
+    @DisplayName("风控②：幂等键形态可疑**只观察不拦** —— 确实越过了闸门（走到地址那步），旁账记一行 observe")
+    void riskGateObservesButDoesNotBlock() throws Exception {
+        int before = riskRows().size();
+
+        // 长度门过得去（非空、≤64），只是字符集不在 [A-Za-z0-9_-] 里 ⇒ 命中 observe 档
+        //
+        // ⚠️ 这里**不是**在断言异常：直调 Service 的测试线程没有 sa-token 会话，只要**越过了风控点**
+        //    就必然栽在地址那一步（`SaTokenContext` 未初始化，见本类类注释）。所以这条异常恰恰是
+        //    「没被拦」的证据 —— 被拦的话会**正常返回**一个带"风控"字样的结果。
+        assertThatThrownBy(() -> tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1,
+                ADDRESS_ID, 0, "odd key!", null))
+                .as("observe 档不许改判 ⇒ 照常往下走")
+                .isInstanceOf(SaTokenContextException.class);
+        assertThat(riskRows()).hasSize(before + 1).contains("observe|IDEMPOTENCY_KEY_SHAPE");
+    }
+
+    @Test
+    @DisplayName("风控③（阳性对照）：一条规则都没命中 ⇒ 旁账**一行都不写**（+1 是命中来的，不是打这个口就记）")
+    void riskGateWritesNothingWhenNoRuleHits() throws Exception {
+        int before = riskRows().size();
+
+        assertThatThrownBy(() -> tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1,
+                ADDRESS_ID, 0, "it-" + UUID.randomUUID(), null))
+                .isInstanceOf(SaTokenContextException.class);
+
+        assertThat(riskRows()).hasSize(before);
+    }
+
+    @Test
+    @DisplayName("风控④（顺序契约）：风控点必须在 Redis 配额 CAS **之前** —— 不然拦下来时通行证已被 GETDEL 吃掉")
+    void riskGateSitsBeforeTheQuotaCas() throws Exception {
+        // 上面三条证的是"被拦"，"拦在 CAS 之前"要靠**源码顺序**钉 —— 因为 CAS 在地址查询之后，
+        // 而地址那步在直调 Service 的测试线程里到不了（拿不到会话）。所以这里读源码比行号。
+        List<String> lines = Files.readAllLines(Paths.get(
+                "src/main/java/com/dev/mall/portal/seckill/SeckillTradeService.java"), StandardCharsets.UTF_8);
+        // 🔴 锚点必须是**整道闸门的最后一处**，不能只看 `evaluate(` 那一行：
+        //    第一版就只钉了求值点，变异「把留痕与拦截挪到 CAS 之后」照样全绿（求值还在前面）
+        //    ⇒ 那是**恒真断言**。改成取 {求值 / 留痕 / 拦截} 三处行号的**最大值**。
+        int lastGateLine = -1;
+        int cas = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i);
+            if (line.contains("RiskRuleEngine.evaluate(")
+                    || line.contains("riskEventRecorder.recordSeckill(")
+                    || line.contains("verdict.blocked()")) {
+                lastGateLine = i;
+            }
+            if (cas < 0 && line.contains("quotaCas.grab(")) {
+                cas = i;
+            }
+        }
+        assertThat(lastGateLine).as("风控的三处都要找得到").isGreaterThan(0);
+        assertThat(cas).as("CAS 调用点必须找得到").isGreaterThan(0);
+        assertThat(lastGateLine)
+                .as("风控的最后一处都必须在 CAS 之前（GETDEL 在 CAS 里，晚一步通行证就没了）")
+                .isLessThan(cas);
+    }
+
+    /** 旁账里属于**本类夹具商品**的行，形如 `动作|规则码`。按 product_id 收窄 ⇒ 不去数别人的行。 */
+    private static List<String> riskRows() throws SQLException {
+        List<String> out = new ArrayList<>();
+        try (Connection c = DriverManager.getConnection(MallMysqlContainer.jdbcUrl(),
+                MallMysqlContainer.username(), MallMysqlContainer.password());
+             Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(
+                     "SELECT CONCAT(action,'|',JSON_UNQUOTE(JSON_EXTRACT(detail,'$.rule')))"
+                             + " FROM ums_risk_event WHERE event_type='seckill' AND product_id=" + PRODUCT_ID
+                             + " ORDER BY id")) {
+            while (rs.next()) {
+                out.add(rs.getString(1));
+            }
+        }
+        return out;
     }
 
     // ===== P-18b：秒杀建单也要吃来源位入参（口径与普通下单同一份，D67）=====

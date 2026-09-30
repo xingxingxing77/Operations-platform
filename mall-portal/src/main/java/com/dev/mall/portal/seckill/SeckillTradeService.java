@@ -136,18 +136,10 @@ public class SeckillTradeService {
         if (member == null) {
             return failed("会员不存在");
         }
-        // B8：幂等键命中别人已用过的记录时不能返回他人订单，直接按新请求继续走唯一索引判定
-        SeckillPurchase existing = seckillDao.selectPurchase(memberId, goods.getSessionId(), goods.getProductId());
-        if (existing != null && memberId.equals(existing.getMemberId())) {
-            return limited(existing);
-        }
-        UmsMemberReceiveAddress address = memberReceiveAddressService.getItem(addressId);
-        if (address == null) {
-            return failed("收货地址不存在或不属于当前会员");
-        }
-
-        // 🔴 A6.1 半 B：本地风控规则引擎。位置钉死在「所有入参门禁之后、Redis 配额 CAS 之前」——
-        //    ⛔ 不拖到建单：那时 Lua 的 GETDEL 已经把通行证吃掉了，拦下来也说不清（批78 那条教训）。
+        // 🔴 A6.1 半 B：本地风控规则引擎。位置 = 「入参门禁 + 会员态校验**之后**、任何业务查询（幂等/地址）
+        //    与 Redis 配额 CAS **之前**」。两个理由：
+        //    ① 不该下单的人**越早拦越省** —— 拦在这儿，连"他有没有下过单""地址存不存在"都不用查；
+        //    ② ⛔ 绝不能拖到建单：那时 Lua 的 GETDEL 已经把通行证吃掉了，拦下来也说不清（批78 那条教训）。
         //    引擎是纯函数（不查库/不联网/不调模型）；命中才落一条 ums_risk_event 旁账。
         RiskRuleEngine.Verdict verdict = RiskRuleEngine.evaluate(
                 new RiskRuleEngine.Context(member, idempotencyKey));
@@ -156,6 +148,15 @@ public class SeckillTradeService {
         }
         if (verdict.blocked()) {
             return failed("操作被风控拦截，请稍后再试");
+        }
+        // B8：幂等键命中别人已用过的记录时不能返回他人订单，直接按新请求继续走唯一索引判定
+        SeckillPurchase existing = seckillDao.selectPurchase(memberId, goods.getSessionId(), goods.getProductId());
+        if (existing != null && memberId.equals(existing.getMemberId())) {
+            return limited(existing);
+        }
+        UmsMemberReceiveAddress address = memberReceiveAddressService.getItem(addressId);
+        if (address == null) {
+            return failed("收货地址不存在或不属于当前会员");
         }
 
         String stockKey = seckillKeys.stock(goods.getSessionId(), goods.getProductId());

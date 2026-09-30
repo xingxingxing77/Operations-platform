@@ -29,10 +29,14 @@ final class MallMysqlContainer {
             "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
             "upgrade-return-tracking.sql",
             // 🔴 批68：FAQ 语料（只 INSERT cms_help/cms_help_category，零 DDL ⇒ 不改表数）
-            "upgrade-cms-help.sql");
+            "upgrade-cms-help.sql",
+            // 🔴 批76（A6.1 半 B）：`ums_risk_event`（T-56）—— 秒杀风控引擎命中后要写它，
+            //    夹具里没有这张表 ⇒ 那几条 IT 会在 INSERT 上报 Table doesn't exist（那是夹具缺件，不是代码病）。
+            //    ⚠️ admin 侧另有一份同名的清单，那边还要 T-55/T-57（视图）⇒ 那边的数是 83，⛔ 别把两处统一。
+            "upgrade-t56.sql");
 
-    /** T0 实测读数：MySQL 5.7 的 dump + 三份 upgrade 灌进 mysql:8.0 = 78 张表 */
-    private static final int EXPECTED_TABLES = 78;
+    /** T0 实测读数：MySQL 5.7 的 dump + 若干 upgrade 灌进 mysql:8.0 = 78 张表；🔴 批76 加 T-56 那张表 ⇒ <b>79</b> */
+    private static final int EXPECTED_TABLES = 79;
 
     private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
             .withDatabaseName("mall_it")
