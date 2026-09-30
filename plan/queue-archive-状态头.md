@@ -1141,3 +1141,23 @@ next_run_hint: 🔴 **下一段按这个序**：① **A6.1（Text-to-SQL 与风�
 # ↳ 批78 轮搬出
 self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
 ```
+
+## 21. 批79（P-23）轮（2026-09-30 19:2x 清障轮）搬走的六把键
+
+> 键名就是它当时的键；正文一字未改。本轮的搬出动作由**清障轮**补做 ——
+> 批79 的 `4c91e8e`（19:13:33）落码后那条会话就停了，队列键当时没回写。
+
+```text
+# ↳ 批79 轮搬出
+mode: staged-execution          # 🔴 **2026-09-29 20:2x 计划体系卫生轮翻面**（旧值 `halted` 的正文已逐字追加到 `plan/queue-archive-状态头.md` §3，本文件不再用 `*_archived_*` 键存档）。**为什么现在敢翻（一手读数，不是推断）**：`halted` 那段自述的唯一卡点是「作业 `0c184a29` 仍 `enabled=1`、执行会话内没有排程工具、停用只能由用户做」—— 而**用户已经做了**：`main.sqlite::scheduled_tasks` 只读现证 `enabled=0` / `pause_reason=manual` / `next_run=null` / `updated_at=2026-09-24 14:12:34`（工装 `.qoder-tmp/s3-jobs.py`，20:0x 复跑）。⇒ 卡点于 09-24 14:12 消解，只是没人勾账（同一批 `self_stop` 也一起结案）。🔴 **本键不是每小时槽的开关**：那把开关是作业的 `enabled`（现值 0）；本键只决定「领批开发」还是「只做观测」。现行分工 = `AGENTS.md` §0（09-29 17:0x D70 单一开发方）⇒ 接手那棒会话自己领批、自己验证。
+# ↳ 批79 轮搬出
+cursor: 🔴 **2026-09-30 17:44~18:52 批78（P-18b：秒杀建单的来源位接上 D67 那套入参）已交**（零 DDL、只本地提交）。读者要点：① **缺陷**：`SeckillOrderWriter.buildOrder` 原写死 `setSourceType(1)` ⇒ PC/H5 抢的秒杀单在库里一律标成 app、后台「来源」下拉永远筛不出秒杀 PC 单（批55 P-18 只接了普通下单那条）。② **修法**：照 D67（body 可选入参 / 不传 = 保持旧默认 1 / 脏值拒），归一实现**抽成一份共享** （new `mall-portal/.../portal/util/OrderSourceType.normalize`，普通下单与秒杀共用，⛔ 不各写一套）。③ 🔴 **守卫位置**：放在 `grab` 的入参门禁（早于 Redis 配额 CAS 与任何写）—— ⛔ 不拖到 `buildOrder`，那时 `GETDEL` 已把通行证吃掉；这条有**承载体**（脏值那发过后通行证仍在）。④ **签名变更**：`SeckillTradeService.grab` 多一个参数 ⇒ 全仓 IT **9 处**调用点跟着改（`SeckillDisabledIT` 那处是 `test-compile` 才暴露的）。⑤ 基线：三模块 IT 合跑 **162**（admin 25 + search 3 + portal 134，墙钟 23:22 min）；门禁 BUILD SUCCESS / 35.021 s / 242。⑥ 🟡 台账一处不一致（照实记）：本仓 `plan/` 里**没有** P-18 行 —— 它在**前端仓 PC 的 `plan/04`**；按用户令「不碰前端仓任何文件」**没去代改**，改在本仓 `plan/05` 档 C 立了可寻址的归属行。取证 `logs/2026-09-30-批78-P18b-秒杀来源位接上D67入参.md`
+# ↳ 批79 轮搬出
+last_run: 2026-09-30T17:44~18:52      # 会话（**批78 · P-18b 秒杀来源位** · C 档：mall-portal 单类 + 三模块合跑 · 零 DDL）：Java 半件（new `OrderSourceType` 共享归一 + `SeckillGrabParam.sourceType` + 控制器/服务/写侧一路带下去 + 守卫提前）；9 处既有 IT 调用点跟签名；三条新判据挂进 `SeckillConcurrencyIT`（真 HTTP + 裸 JDBC）；台账（`plan/08` 卡·P-18b、`plan/05` 档 C 归属行、`docs/api/member-order.md` §1.3 翻面）
+# ↳ 批79 轮搬出
+last_result: batch78-p18b-seckill-source-type-joins-d67-input_gate-242_it-162 # 判据①②③ 有真读数、三发变异各有牙（M1 写死 / M2 不传改 0 / M3 守卫挪位）
+# ↳ 批79 轮搬出
+next_run_hint: 🔴 **⓪ 新（09-30 18:5x，D76）：P-23 会员积分/成长值入账已定形（入账时点＝`paySuccess`，⛔ 不做自动升档、秒杀单不入账、评价随提交即时入账）⇒ 但它 🟡 待用户追认，且 `plan/08` 里还没有它的卡 ⇒ 开工先出卡并弹"追认"这一条，⛔ 未追认就写码。** 🔴 **下一段按这个序**：① **A6.1（Text-to-SQL 与风控，暂定批76，开工前先出卡）** / ~~**FA4 面板本身在 admin 仓**（其 P5 §5.1 熔断已由批76a 解除 ⇒ 只剩前端把按钮接上 + 画六列三态）~~ ⇒ 🔴 **09-30 18:5x 按前端仓现证过期**：admin 批㊵（`eb95675`）已接上重分析按钮 + 六列三态、批㊶（`c353b00`）已在**真后端**点验四格并清掉残留（`e6f6350`）⇒ FA4 在本仓侧只剩"两格等 A6.1"与那条 `ai_aspects` 纸面 DDL（见 D76 连带更正）；② **A6.2（营销 Agent，暂定批77，开工前先裁形态）**；③ **M7（评估与 CI，暂定批78 ⇒ 🔴 号已被 P-18b 占用（`195b118`，卡名「批78-P-18b」）；18:5x 现证 P-23 那一棒又自标「批79」（见工作树注释）⇒ M7 连让两档，记作批80；领号前先数现值**）；④ **批69（Langfuse 收官，位次钉死最后）**；⑤ 批72 的 CPU 延迟未达标 ⇒ int8/ONNX 量化或 N=10（数在 `plan/08` 批72 卡）；⑥ 批72-L2 的两条 🟡：A5 的调用点（等它的「摘要」片建起来）、四进程活体栈的端到端降级头；⑦ A3 的两条 🟡（kill-mall-ai 的 H5 面 / 票过期时序）+ 政策答案取整行原文（要接 admin `/internal/help/faq`）；⑧ 批74 的两条 🟡：判据⑥ 的端到端形态（要一个可控慢的画像口）、卡片图靠回源 detail（要免回源就得给向量索引加 pic/price）；⑨ FA5/FA4 的**前端**两档仍在前端仓；⑩ 三张向量面 + A5/A3 的**常驻归属**（`--interval` 谁拉起、失败账要不要建，仍未定）；⑪ 别名表残留；⑫ 小项：AI 路径的 `list` 不带 `highlightName`。🔴 **读法照卫生轮**：一条命令取 6 把键 + `baseline_*`；⛔ 收口别在队列里新建 `*_archived_*` 键
+# ↳ 批79 轮搬出
+self_stop: ✅ **已停用并结案（2026-09-29 20:2x 卫生轮，一手读数）** —— 作业 `0c184a29-21ae-438f-bf16-36eada04bf71` 现值 `enabled=0` / `pause_reason=manual` / `deleted_at=null` / `next_run=null` / `running=null` / `task_revision=21` / **`updated_at=2026-09-24 14:12:34`**（= 用户手动 disable 的时刻，比「见底自停第 7 轮」那份 14:0x 读数只晚 12 分钟）；`last_run=2026-09-24 14:00:00 completed dur=663s`、`runlog_rows=44`。另两条 `aabbb1a6` / `92f2968` 早已 `enabled=0` ⇒ **三条全停，零待办**。取法（要复证就跑）：`PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/s3-jobs.py`（只读 `main.sqlite`，不写字段）。⛔ 不要再自行重开这条作业 —— 现行分工是 `AGENTS.md` §0 的单一开发方手工会话，重开与否归用户。
+```
