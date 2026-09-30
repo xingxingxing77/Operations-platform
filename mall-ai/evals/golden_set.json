@@ -35,7 +35,7 @@
     {"id": "policy-refund-how-to", "check": "intent", "text": "我想退款", "expect": {"intent": "POLICY", "rule": "policy-after-sale"}},
     {"id": "policy-usage-coupon", "check": "intent", "text": "优惠券怎么用",
      "expect": {"intent": "POLICY", "rule": "policy-usage"},
-     "note": "批80-3 修：帮助中心语料里**有**这条（`tests/test_cs_graph.py` 拿「优惠券怎么用。」当 faq 语料）。⛔ 修法是加「怎么用」这类**用法问法**，⛔ 不是加「优惠券」（那会把「有没有优惠券」抢成 POLICY）。"},
+     "note": "批80-3 修（只修**路由**）：改用「怎么用」这类**用法问法**归 policy，⛔ 不是加「优惠券」（那会把「有没有优惠券」抢成 POLICY）。⚠️ 更正一条我自己先写错的：`tests/test_cs_graph.py` 里的「优惠券怎么用。」是**测试替身**、不是库里的语料；种子 `document/sql/upgrade-cms-help.sql` 里含「优惠券」的行有 7 条（`grep -c`），但**当前检索 0 命中** ⇒ 现在这一问会回「帮助中心没找到」（见日志 §活体读数）。"},
     {"id": "policy-usage-product-boundary", "check": "intent", "text": "这个怎么用",
      "expect": {"intent": "POLICY", "rule": "policy-usage"},
      "note": "**已知边界（刻意）**：商品用法问题也落 policy ⇒ 帮中零命中时给「帮助中心没找到」+ 零 LLM，⛔ 不让模型凭常识编（A3 卡口径：宁可说没查到）。"},
