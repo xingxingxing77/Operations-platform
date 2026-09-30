@@ -30,6 +30,7 @@ from app.insight import FALLBACK_TEXT as INSIGHT_FALLBACK_TEXT
 from app.insight import MAX_HITS, InsightUnavailable, InsightWriter
 from app.llm import LlmStream
 from app.retrieval.service import HybridSearch, SearchUnavailable
+from app.text2sql import PlannerUnavailable, QueryShapeInvalid, Text2SqlPlanner
 from app.retrieval.rerank import CrossEncoderReranker
 from app.retrieval.rerank_l2 import CloudListwiseReranker
 from app.agents.cs import build_graph
@@ -143,7 +144,11 @@ async def lifespan(app: FastAPI):
     # 只读通道（批70-2）：5 个只读接口的出口。客户端复用上一条 http（判据⑦：不在请求内现建现关）。
     # 批73：内部口（如 `/internal/order/query`）要走内部凭据 ⇒ 把 token 一起交给它。
     app.state.java = JavaClient(app.state.http, settings.portal_base_url, settings.search_base_url,
+                                admin_base_url=settings.admin_base_url,
                                 internal_token=settings.internal_token)
+    # A6.1：Text-to-SQL 的规划半件。⚠️ 用**快失败**那枚（与洞察/评价分析同一个理由：
+    # 它也是可缺省的旁路生成，429 一发就降级，别攥着用户等重试）。
+    app.state.text2sql = Text2SqlPlanner(app.state.llm_no_retry)
     # 批71 第四段：混合检索装配层。🔴 `mall.ai.es.base-url` 是**可选键** —— 没配就不建这层，
     # /retrieval/search 直接回"能力未配置"的降级形状（200 + fallback），⛔ 不许因此起不来（批66 判据⑥）。
     app.state.search = None
@@ -432,6 +437,66 @@ async def analyze_comment(request: Request, body: CommentAnalysisBody) -> JSONRe
                                   "aspects": got.aspects, "keywords": got.keywords,
                                   "model": state.settings.llm_model, "reason": got.reason,
                                   "commentId": body.comment_id, "traceId": trace_id}},
+                        headers={"X-Trace-Id": trace_id})
+
+
+class Text2SqlBody(BaseModel):
+    """`POST /text2sql/query` 的请求体（调用方是服务间，⛔ 无浏览器入口）。"""
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    question: str = Field(min_length=1, max_length=200)
+
+
+@app.post("/text2sql/query", response_model=None)
+async def text2sql_query(request: Request, body: Text2SqlBody) -> JSONResponse:
+    """A6.1：自然语言 → 结构化查询对象 → 过 Java 侧四道闸门 → 回行集。
+
+    🔴 **鉴权是内部凭据**（`X-Mall-Internal-Token`，D41 同一枚）：这条口会读到 `v_ai_*` 视图，
+    ⛔ 不给 C 端入口（同 `/analysis/comment` 的理由）。
+
+    🔴 **形状不合格的三种失败要分得开**（调用方据此决定要不要重试）：
+    - `shape`：模型产的对象不合形状 ⇒ **根本没发往 Java**（`sentToJava=false`）⇒ 重试无用；
+    - `gate`：Java 侧闸门拒（带 `rejectedGate`）⇒ 同样是"这个对象不行"，重试无用；
+    - 通道/模型不可用：`X-AI-Fallback: true` ⇒ 这一发不是"对象不行"，换个时刻可能就好了。
+    """
+    state = request.app.state
+    trace_id = uuid4().hex
+    if request.headers.get("X-Mall-Internal-Token") != state.settings.internal_token:
+        return JSONResponse({"code": 401, "message": "缺少内部凭据", "data": None},
+                            status_code=401, headers={"X-Trace-Id": trace_id})
+
+    try:
+        query = await state.text2sql.plan(body.question)
+    except QueryShapeInvalid as e:
+        # 🔴 本地就拦下了 —— 判据⑥ 的那条「畸形对象 ⇒ Java 侧 ums_risk_event 零新增」看的就是这个分支
+        LOGGER.warning("trace_id=%s text2sql 形状不合格：%s", trace_id, str(e)[:120])
+        return JSONResponse({"code": 200, "message": "success",
+                             "data": {"ok": False, "stage": "shape", "sentToJava": False,
+                                      "reason": str(e)[:200], "traceId": trace_id}},
+                            headers={"X-AI-Fallback": "true", "X-Trace-Id": trace_id})
+    except PlannerUnavailable as e:
+        LOGGER.warning("trace_id=%s text2sql 规划器不可用：%s", trace_id, str(e)[:120])
+        return JSONResponse({"code": 200, "message": "success",
+                             "data": {"ok": False, "stage": "planner", "sentToJava": False,
+                                      "reason": f"planner-{e}", "traceId": trace_id}},
+                            headers={"X-AI-Fallback": "true", "X-Trace-Id": trace_id})
+
+    got = await state.java.ai_query(query.model_dump(by_alias=True))
+    if not got.ok:
+        LOGGER.warning("trace_id=%s text2sql 被拒/不可用 gate=%s detail=%s",
+                       trace_id, got.rejected_gate, got.detail)
+        return JSONResponse({"code": 200, "message": "success",
+                             "data": {"ok": False, "stage": "gate" if got.rejected_gate is not None else "channel",
+                                      "sentToJava": got.attempted, "rejectedGate": got.rejected_gate,
+                                      "reason": got.reason or got.detail, "query": query.model_dump(by_alias=True),
+                                      "traceId": trace_id}},
+                            headers={"X-AI-Fallback": "true", "X-Trace-Id": trace_id})
+
+    LOGGER.info("trace_id=%s text2sql view=%s rows=%d", trace_id, query.view, got.row_count)
+    return JSONResponse({"code": 200, "message": "success",
+                         "data": {"ok": True, "stage": "done", "sentToJava": True,
+                                  "rows": got.rows, "rowCount": got.row_count,
+                                  "query": query.model_dump(by_alias=True), "traceId": trace_id}},
                         headers={"X-Trace-Id": trace_id})
 
 

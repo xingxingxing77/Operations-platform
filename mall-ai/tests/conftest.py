@@ -94,6 +94,8 @@ def build_app(monkeypatch):
             timeout_seconds=settings.insight_timeout_seconds)
         # A2.2 L2：同样与 lifespan 同形 —— D75 之后它也该拿**快失败**那一枚（判据② 要断装配归属）
         app_main.app.state.l2 = app_main.CloudListwiseReranker(app_main.app.state.llm_no_retry)
+        # A6.1：Text-to-SQL 规划器（与 lifespan 同形 —— 夹具不走 lifespan，少了它 /text2sql/query 会 AttributeError）
+        app_main.app.state.text2sql = app_main.Text2SqlPlanner(app_main.app.state.llm_no_retry)
         # 批73 A3：客服图（同样与 lifespan 同形 —— 夹具不走 lifespan，少这一行 /chat/stream 会 AttributeError）。
         # java/search 传 None：夹具里的话术走 PRODUCT 分支 ⇒ 依据为空 ⇒ **仍是"纯 LLM 流"那条路**，
         # 批66/FA2 那几条「真流式」判据的形状因此逐字不变。不传 checkpointer ⇒ 不落盘、不碰 SQLite。

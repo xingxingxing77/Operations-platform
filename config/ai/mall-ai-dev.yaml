@@ -21,3 +21,9 @@ mall:
     #   base-url: http://127.0.0.1:8081   # mall-search 基址；缺 ⇒ ES 两个只读口走 FULL 降级
     # ticket:
     #   secret: CHANGE_ME                  # 自签票密钥（≥32 字节）；缺 ⇒ 票仍走批66 的回源校验
+    # 🆕 A6.1 的四道闸门在 mall-admin（`POST /internal/ai/query`）⇒ 这是它的基址（同样可选键）。
+    #    ⛔ 未发布进 Nacos ⇒ 缺失时 /text2sql/query 走通道级降级（`admin-base-url-not-configured`），
+    #    不是启动失败。⚠️ 配套的 `mall.ai.query.readonly-*` 三键在 **mall-admin-dev.yaml**，
+    #    且需要先在库里建只读用户（属用户/DBA 的活，见 plan/04 外部件第 7 件）。
+    # admin:
+    #   base-url: http://127.0.0.1:8080

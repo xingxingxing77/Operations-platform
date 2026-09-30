@@ -26,7 +26,7 @@ fallback 三档的划分依据是"谁坏了"，不是"错了几次"：
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 import httpx
@@ -34,6 +34,10 @@ from tenacity import AsyncRetrying, retry_if_exception_type, stop_after_attempt,
 
 # 单个只读调用的超时：比 LLM 那 60 s 短得多 —— 只读接口慢过 5 s 就该降级，别把用户挂在那儿
 READ_TIMEOUT = httpx.Timeout(5.0, connect=2.0)
+# 🔴 A6.1 结构化查询的**客户端超时必须比 Java 侧的语句超时(5s)长**：否则先到的是客户端的
+#    通用超时，「闸门③拒了」就永远报不出来（看到一个网络错，看不出是超时）。
+#    Java 侧 `AiQueryGate.QUERY_TIMEOUT_SECONDS = 5` ⇒ 这里给 8 s，留 3 s 传输余量。
+QUERY_TIMEOUT = httpx.Timeout(8.0, connect=2.0)
 DEFAULT_ATTEMPTS = 3
 
 
@@ -61,16 +65,39 @@ class ReadResult:
         return None
 
 
+@dataclass(frozen=True)
+class AiQueryResult:
+    """A6.1 结构化查询的结果 —— **带闸门原因**。
+
+    🔴 为什么不复用 `ReadResult`：Java 侧被闸门拒时回的是 `code=500 + data{rejectedGate,reason}`，
+    而 `_get/_post` 的 `code != 200` 分支把 body 拍平成 `detail="code=500"` ⇒ **拒绝原因就丢了**。
+    而「被闸门拒」与「服务坏了」必须分得开：前者重试无用（模型产的对象不合规）、后者才有意义。
+    """
+
+    ok: bool
+    rows: list = field(default_factory=list)
+    row_count: int = 0
+    rejected_gate: int | None = None
+    reason: str | None = None
+    detail: str = ""
+    fallback: FallbackLevel = FallbackLevel.NONE
+    #: 是否**真的发出过**请求。🔴 「通道没配/凭据没配」这两支是提前返回、一个包都没发，
+    #: 与「发了但被拒」在审计上是两件事 —— 判据里那条「畸形对象根本不发往 Java」就靠它。
+    attempted: bool = False
+
+
 class JavaUnavailable(Exception):
     """通道级不可用（没配 base-url）。工具级失败走 ReadResult(fallback=PARTIAL)，不抛这个。"""
 
 
 class JavaClient:
     def __init__(self, http: httpx.AsyncClient, portal_base_url: str, search_base_url: str | None = None, *,
+                 admin_base_url: str | None = None,
                  internal_token: str = "", attempts: int = DEFAULT_ATTEMPTS) -> None:
         self._http = http
         self._portal = portal_base_url.rstrip("/")
         self._search = (search_base_url or "").rstrip("/")
+        self._admin = (admin_base_url or "").rstrip("/")
         self._internal = internal_token
         self._attempts = attempts
 
@@ -130,6 +157,51 @@ class JavaClient:
         """写回偏好（白名单外的键由 Java 侧丢弃 —— 模型抽出来的东西不许原样落库）。"""
         return await self._post("member_ai_preference_write", f"{self._portal}/internal/ai/preference",
                                 {"memberId": int(member_id), "preferences": dict(preferences)}, internal=True)
+
+    async def ai_query(self, query: Mapping[str, object]) -> AiQueryResult:
+        """A6.1：把**结构化查询对象**交给 admin 侧的四道闸门执行（`POST /internal/ai/query`）。
+
+        ⛔ `query` 里不许出现 SQL 文本 —— 形状由 `app.text2sql` 先本地校验过才发到这儿，
+        列名/视图名的白名单在 Java 侧（单一真源，本文件不复制那份名单）。
+        """
+        if not self._admin:
+            # 通道没配 ⇒ 整链降级（与 _get 的 base-url 分支同档）
+            return AiQueryResult(ok=False, fallback=FallbackLevel.FULL, detail="admin-base-url-not-configured")
+        if not self._internal:
+            return AiQueryResult(ok=False, fallback=FallbackLevel.PARTIAL,
+                                 detail="internal-token-not-configured")
+        url = f"{self._admin}/internal/ai/query"
+        headers = {"X-Mall-Internal-Token": self._internal}
+        attempted = False
+        try:
+            async for attempt in AsyncRetrying(
+                    stop=stop_after_attempt(self._attempts),
+                    wait=wait_exponential_jitter(initial=0.05, max=0.5),
+                    retry=retry_if_exception_type(httpx.HTTPError),
+                    reraise=True):
+                with attempt:
+                    attempted = True
+                    resp = await self._http.post(url, json=dict(query), timeout=QUERY_TIMEOUT, headers=headers)
+                    resp.raise_for_status()
+                    body = resp.json()
+        except httpx.HTTPError as e:
+            return AiQueryResult(ok=False, fallback=FallbackLevel.PARTIAL,
+                                 detail=type(e).__name__, attempted=attempted)
+        if not isinstance(body, Mapping):
+            return AiQueryResult(ok=False, fallback=FallbackLevel.PARTIAL,
+                                 detail="non-json", attempted=attempted)
+        data = body.get("data")
+        if body.get("code") != 200:
+            gate = data.get("rejectedGate") if isinstance(data, Mapping) else None
+            reason = data.get("reason") if isinstance(data, Mapping) else None
+            return AiQueryResult(ok=False, fallback=FallbackLevel.PARTIAL,
+                                 rejected_gate=gate if isinstance(gate, int) else None,
+                                 reason=reason if isinstance(reason, str) else None,
+                                 detail=f"code={body.get('code')}", attempted=attempted)
+        rows = data.get("rows") if isinstance(data, Mapping) else None
+        count = data.get("rowCount") if isinstance(data, Mapping) else None
+        return AiQueryResult(ok=True, rows=list(rows or []), row_count=int(count or 0),
+                             fallback=FallbackLevel.NONE, attempted=attempted)
 
     async def _get(self, tool: str, base_url: str, path: str, params: Mapping[str, object] | None,
                    internal: bool = False) -> ReadResult:
