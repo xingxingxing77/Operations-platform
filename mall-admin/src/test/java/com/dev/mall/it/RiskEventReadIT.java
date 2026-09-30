@@ -129,6 +129,21 @@ class RiskEventReadIT {
     }
 
     @Test
+    @DisplayName("handled 过滤：首页那条「未处理风控事件」计数用的就是它（不传 = 不限）")
+    void filtersByHandled() throws Exception {
+        try (Connection c = conn(); Statement s = c.createStatement()) {
+            s.executeUpdate("UPDATE ums_risk_event SET handled = 1 WHERE product_id = " + PRODUCT_ID
+                    + " AND event_type = 'seckill'");
+        }
+        assertThat(list(null, null, 1, 10).path("total").asInt()).as("不传 = 不限").isEqualTo(3);
+        assertThat(list(null, 0, 1, 10).path("total").asInt()).as("未处理").isEqualTo(2);
+        assertThat(list(null, 1, 1, 10).path("total").asInt()).as("已处理").isEqualTo(1);
+        // 两个筛选是 **AND**（同时给 eventType 与 handled）
+        assertThat(list("ai_text2sql", 0, 1, 10).path("total").asInt()).isEqualTo(2);
+        assertThat(list("seckill", 0, 1, 10).path("total").asInt()).as("那条已被置成已处理").isZero();
+    }
+
+    @Test
     @DisplayName("鉴权面：读口走**后台登录态**（200），换个 /internal 前缀则浏览器走不通（401）、内部凭据下也没有这条路（404）")
     void readEndpointLivesBehindTheAdminLoginNotTheInternalPrefix() throws Exception {
         // 正面：/risk/event/list 在后台登录态下 200（登录态由 AdminItAuthSeam 提供）
@@ -150,8 +165,13 @@ class RiskEventReadIT {
     // ------------------------------------------------------------------ helpers
 
     private JsonNode list(String eventType, int pageNum, int pageSize) throws Exception {
+        return list(eventType, null, pageNum, pageSize);
+    }
+
+    private JsonNode list(String eventType, Integer handled, int pageNum, int pageSize) throws Exception {
         String url = "/risk/event/list?pageNum=" + pageNum + "&pageSize=" + pageSize
-                + (eventType == null ? "" : "&eventType=" + eventType);
+                + (eventType == null ? "" : "&eventType=" + eventType)
+                + (handled == null ? "" : "&handled=" + handled);
         MvcResult res = mockMvc.perform(get(url)).andReturn();
         assertThat(res.getResponse().getStatus()).isEqualTo(200);
         JsonNode body = objectMapper.readTree(res.getResponse().getContentAsString());

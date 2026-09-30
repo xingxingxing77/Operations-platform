@@ -37,6 +37,9 @@
             <if test="eventType != null and eventType != ''">
                 AND event_type = #{eventType}
             </if>
+            <if test="handled != null">
+                AND handled = #{handled}
+            </if>
         </where>
         ORDER BY id DESC
     </select>

@@ -22,8 +22,11 @@ public interface RiskEventDao {
 
     /**
      * 审计面分页取事件（批76：FA4「SQL 拒绝态 / 审计留痕」两面板的读口）。
-     * 🔴 走 {@code PageHelper}（调用方先 {@code startPage}）；{@code eventType} 传 null = 不限类型。
+     * 🔴 走 {@code PageHelper}（调用方先 {@code startPage}）；两个筛选项都传 null = 不限。
      * 🔴 每列都显式起别名 —— mall-admin 没开 {@code map-underscore-to-camel-case}，不别名一律静默成 null。
+     *
+     * @param eventType 事件类型；null/"" = 不限
+     * @param handled   处理位；null = 不限（首页「未处理风控事件」那条计数用 {@code 0}）
      */
-    List<RiskEvent> selectList(@Param("eventType") String eventType);
+    List<RiskEvent> selectList(@Param("eventType") String eventType, @Param("handled") Integer handled);
 }

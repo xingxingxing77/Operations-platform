@@ -22,8 +22,8 @@ public class RiskEventServiceImpl implements RiskEventService {
     private RiskEventDao riskEventDao;
 
     @Override
-    public List<RiskEvent> list(String eventType, Integer pageNum, Integer pageSize) {
+    public List<RiskEvent> list(String eventType, Integer handled, Integer pageNum, Integer pageSize) {
         PageHelper.startPage(pageNum, pageSize);
-        return riskEventDao.selectList(eventType);
+        return riskEventDao.selectList(eventType, handled);
     }
 }

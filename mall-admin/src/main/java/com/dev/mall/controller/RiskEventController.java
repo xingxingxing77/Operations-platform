@@ -34,14 +34,15 @@ public class RiskEventController {
     @Autowired
     private RiskEventService riskEventService;
 
-    @Operation(summary = "分页取风控事件；eventType 传 null/空 = 不限类型")
+    @Operation(summary = "分页取风控事件；eventType / handled 不传 = 不限")
     @RequestMapping(value = "/event/list", method = RequestMethod.GET)
     @ResponseBody
     public CommonResult<CommonPage<RiskEvent>> list(
             @RequestParam(value = "eventType", required = false) String eventType,
+            @RequestParam(value = "handled", required = false) Integer handled,
             @RequestParam(value = "pageNum", defaultValue = "1") Integer pageNum,
             @RequestParam(value = "pageSize", defaultValue = "10") Integer pageSize) {
-        List<RiskEvent> list = riskEventService.list(eventType, pageNum, pageSize);
+        List<RiskEvent> list = riskEventService.list(eventType, handled, pageNum, pageSize);
         return CommonResult.success(CommonPage.restPage(list));
     }
 }

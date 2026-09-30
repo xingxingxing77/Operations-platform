@@ -15,6 +15,7 @@ public interface RiskEventService {
      * 分页取事件。
      *
      * @param eventType 事件类型；{@code null}/{@code ""} = 不限（两面板共用这一条口，各自传自己的类型）
+     * @param handled   处理位；{@code null} = 不限（首页「未处理风控事件」那条计数用 {@code 0}）
      */
-    List<RiskEvent> list(String eventType, Integer pageNum, Integer pageSize);
+    List<RiskEvent> list(String eventType, Integer handled, Integer pageNum, Integer pageSize);
 }
