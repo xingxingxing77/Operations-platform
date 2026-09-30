@@ -241,6 +241,11 @@ public class UmsAdminServiceImpl implements UmsAdminService {
     }
 
     @Override
+    public UserDto getCurrentUserDto() {
+        return (UserDto) StpUtil.getSession().get(AuthConstant.STP_ADMIN_INFO);
+    }
+
+    @Override
     public UmsAdmin getCurrentAdmin() {
         UserDto userDto = (UserDto) StpUtil.getSession().get(AuthConstant.STP_ADMIN_INFO);
         UmsAdmin admin = adminCacheService.getAdmin(userDto.getId());
