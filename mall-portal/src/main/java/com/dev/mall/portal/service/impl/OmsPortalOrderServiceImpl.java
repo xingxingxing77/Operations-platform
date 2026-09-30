@@ -388,6 +388,11 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         if (orderDetail == null) {
             return 0;
         }
+        // P-23（2026-09-30 批79）：支付成功是**入账时点** —— 把本单挣到的积分与成长值写回会员。
+        // 🔴 幂等靠上面那道闸门（重复回调在 markPaidById 就返回 0 了，走不到这里）；⛔ 不在这里再查一遍。
+        // 未支付单（下单后不付/取消/超时）永远不会经过这一行 ⇒ 没有可回收的账。
+        memberService.addIntegrationAndGrowth(orderDetail.getMemberId(),
+                orderDetail.getIntegration(), orderDetail.getGrowth());
         deductSkuStockForPayment(orderDetail.getOrderItemList(), orderId);
         return orderDetail.getOrderItemList().size();
     }

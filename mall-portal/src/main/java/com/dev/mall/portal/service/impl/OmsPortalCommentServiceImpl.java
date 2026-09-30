@@ -76,6 +76,9 @@ public class OmsPortalCommentServiceImpl implements OmsPortalCommentService {
         } catch (DuplicateKeyException e) {
             Asserts.fail("该订单项已评价过");
         }
+        // P-23（2026-09-30 批79）：评价得成长值（等级特权 priviledge_comment 那条承诺）。
+        // 🔴 幂等由上面那条唯一键给：同一订单项重放会在 insert 抛 DuplicateKey ⇒ 整事务回滚 ⇒ 这行根本走不到。
+        memberService.rewardGrowthForComment(member.getId());
         // A5：**提交之后**排队做分析（不阻塞本次提交；失败只留日志/计数，六列保持 NULL）
         commentAiService.analyzeAfterCommit(comment);
         return comment;

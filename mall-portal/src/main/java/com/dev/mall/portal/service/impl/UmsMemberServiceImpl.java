@@ -560,6 +560,61 @@ public class UmsMemberServiceImpl implements UmsMemberService {
         memberCacheService.delMember(id);
     }
 
+    /**
+     * P-23（2026-09-30 批79）：支付成功时把本单**挣到**的积分与成长值写回 {@code ums_member}。
+     *
+     * <p>🔴 幂等**不在这一层**做 —— 唯一闸门是 {@code paySuccess} 的 {@code paymentIdempotentGuard}
+     * （只有把订单从「待付款」改成「已支付」的那一次调用能通过）；本方法只被它放行的那一次调用，
+     * 重复回调走不到这里。⛔ 别在这里再加第二道"查过没有"的闸（两道闸会互相掩盖：红了分不清哪一道）。
+     *
+     * <p>⚠️ 秒杀单不入账：{@code SeckillOrderWriter} 建单写 {@code integration=0 / growth=0}
+     * （既有设计选择，见卡·P-23 的边界），传进来是两笔 0 ⇒ 不动。**刻意不判分支**，⛔ 不给秒杀单开第二条路。
+     */
+    @Override
+    public void addIntegrationAndGrowth(Long id, Integer integrationDelta, Integer growthDelta) {
+        UmsMember current = memberMapper.selectByPrimaryKey(id);
+        if (current == null) {
+            Asserts.fail("会员不存在");
+        }
+        UmsMember record = new UmsMember();
+        record.setId(id);
+        record.setIntegration(zeroIfNull(current.getIntegration()) + zeroIfNull(integrationDelta));
+        record.setGrowth(zeroIfNull(current.getGrowth()) + zeroIfNull(growthDelta));
+        memberMapper.updateByPrimaryKeySelective(record);
+        memberCacheService.delMember(id);
+    }
+
+    /**
+     * P-23：评价得成长值 —— 受 {@code ums_member_level.priviledge_comment}（「是否有评论获奖励特权」）门控，
+     * 额度取本档的 {@code comment_growth_point}（列注释「每次评价获取的成长值」，种子 `mall.sql:2775` 黄金会员 = 5）。
+     *
+     * <p>🔴 额度**数据驱动**、⛔ 不是写死的常量：{@code ums_member_level} 本来就有这一列。
+     * （另一条候选来源 {@code ums_member_task} 在种子里**一行都没有**，`mall.sql:2933` 段为空 ⇒ 用不了。）
+     *
+     * @return 实际入账的成长值（0 = 该档不享此特权 / 额度为 0 / 会员或等级不存在）
+     */
+    @Override
+    public int rewardGrowthForComment(Long memberId) {
+        UmsMember member = memberMapper.selectByPrimaryKey(memberId);
+        if (member == null || member.getMemberLevelId() == null) {
+            return 0;
+        }
+        UmsMemberLevel level = memberLevelMapper.selectByPrimaryKey(member.getMemberLevelId());
+        if (level == null || !Boolean.TRUE.equals(toBool(level.getPriviledgeComment()))) {
+            return 0;
+        }
+        int reward = zeroIfNull(level.getCommentGrowthPoint());
+        if (reward == 0) {
+            return 0;
+        }
+        addIntegrationAndGrowth(memberId, 0, reward);
+        return reward;
+    }
+
+    private static int zeroIfNull(Integer v) {
+        return v == null ? 0 : v;
+    }
+
     @Override
     public SaTokenInfo login(String username, String password) {
         if(StrUtil.isEmpty(username)||StrUtil.isEmpty(password)){

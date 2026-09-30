@@ -94,6 +94,22 @@ public interface UmsMemberService {
     void updateIntegration(Long id,Integer integration);
 
     /**
+     * P-23（2026-09-30 批79）：**赚**的那一侧 —— 一次事务里同时加积分与成长值。
+     *
+     * <p>🔴 幂等不在这一层：唯一闸门是 {@code paySuccess} 的 {@code paymentIdempotentGuard}
+     * （只有把订单从「待付款」改成「已支付」的那一次调用能通过）。
+     */
+    void addIntegrationAndGrowth(Long id, Integer integrationDelta, Integer growthDelta);
+
+    /**
+     * P-23：评价得成长值，受 {@code ums_member_level.priviledge_comment} 门控；
+     * 同一评价的幂等由 {@code pms_comment} 的 order_item_id 唯一键给（重放会 DuplicateKey 整事务回滚）。
+     *
+     * @return 实际入账的成长值（0 = 该会员等级不享此特权 / 会员或等级不存在）
+     */
+    int rewardGrowthForComment(Long memberId);
+
+    /**
      * 登录后获取token
      */
     SaTokenInfo login(String username, String password);

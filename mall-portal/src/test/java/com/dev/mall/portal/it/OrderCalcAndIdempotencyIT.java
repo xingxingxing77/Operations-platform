@@ -52,6 +52,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
         "seckill.preheat-scan-ms=3600000",
         "seckill.cancel-sweep-ms=3600000",
         "seckill.reconcile-scan-ms=3600000",
+        // P-23（批79）：/order/paySuccess 属于 dev-only 运维口，默认不注册映射
+        "mall.order.dev-endpoints.enabled=true",
 })
 @AutoConfigureMockMvc
 class OrderCalcAndIdempotencyIT {
@@ -132,7 +134,10 @@ class OrderCalcAndIdempotencyIT {
                 "DELETE FROM sms_coupon WHERE id BETWEEN 997901 AND 997999",
                 // P-31 的合成商品同样按段删（997960~997979 这段是本类的，种子商品一行不碰）
                 "DELETE FROM pms_sku_stock WHERE id BETWEEN 997960 AND 997979",
-                "DELETE FROM pms_product WHERE id BETWEEN 997960 AND 997979");
+                "DELETE FROM pms_product WHERE id BETWEEN 997960 AND 997979",
+                // P-23（批79）：本类把种子商品 36 的赠送值抬起来跑入账判据 ⇒ 每轮复位回种子值 0/0
+                // （对没改它的用例等价：种子本来就是 0/0，已由"入账前 = 0"那条前置断言现证）
+                "UPDATE pms_product SET gift_growth = 0, gift_point = 0 WHERE id = " + PRODUCT_ID);
         cartIds.clear();
     }
 
@@ -511,5 +516,89 @@ class OrderCalcAndIdempotencyIT {
         assertThat(r.getResponse().getContentAsString())
                 .as("文案要能看出是来源这一项错了").contains("订单来源只能是 0（PC）或 1（app）");
         assertThat(orderCount()).as("🔴 拒了就不该留下订单（守卫排在任何写之前）").isEqualTo(before);
+    }
+
+    // ===== 判据 P-23（批79）：支付成功入账积分/成长值 =====
+
+    /** 裸 JDBC 读会员两列（⛔ 不走 /sso/info：那一路是从 Redis 整份实体读的，会读到缓存旧值） */
+    private String memberIntegration() throws Exception {
+        return queryScalar("SELECT CAST(integration AS CHAR) FROM ums_member WHERE id=" + MEMBER_ID);
+    }
+
+    /**
+     * P-23 夹具：把 SKU 163 所属商品的「赠送成长值 / 赠送积分」抬到非 0。
+     * 🔴 不抬就是**恒真判据**：种子 `pms_product` 这两列 = 0/0（本类第一条跑出来的实测：
+     * 下单后 `oms_order.integration = 0`）⇒ 入账 +0 = 没变，判据永远绿。复位在 {@link #removeAll()}。
+     */
+    private void makeOrderEarnable() {
+        MallMysqlContainer.update("UPDATE pms_product SET gift_growth = 3, gift_point = 7 WHERE id = " + PRODUCT_ID);
+    }
+
+    private String memberGrowth() throws Exception {
+        return queryScalar("SELECT CAST(growth AS CHAR) FROM ums_member WHERE id=" + MEMBER_ID);
+    }
+
+    private MvcResult paySuccess(String token, long orderId) throws Exception {
+        return mockMvc.perform(post("/order/paySuccess").header("Authorization", "Bearer " + token)
+                .param("orderId", String.valueOf(orderId)).param("payType", "0")).andReturn();
+    }
+
+    /** 下单并把回执里的 orderId 拿出来；返回 {orderId} */
+    private long placeOneOrder(String token) throws Exception {
+        long cart = newCart();
+        MvcResult placed = generateOrder(token, body(cart, null, null), UUID.randomUUID().toString());
+        assertThat(codeOf(placed)).as("下单失败，响应=%s", placed.getResponse().getContentAsString()).isEqualTo("200");
+        return orderIdOf(placed);
+    }
+
+    @Test
+    @DisplayName("P-23 ①：支付成功 ⇒ ums_member 两列各按本单可得值增加（逐值比；⛔ 不是断「变大了」）")
+    void paymentSuccessCreditsEarnedIntegrationAndGrowth() throws Exception {
+        String token = token();
+        makeOrderEarnable();
+        long orderId = placeOneOrder(token);
+        String earnedIntegration = queryScalar("SELECT CAST(integration AS CHAR) FROM oms_order WHERE id=" + orderId);
+        String earnedGrowth = queryScalar("SELECT CAST(growth AS CHAR) FROM oms_order WHERE id=" + orderId);
+        // 前置：本单确实有可赚的量（否则这条判据恒真 —— 加 0 也是"没变"）
+        assertThat(Integer.parseInt(earnedIntegration)).as("夹具没铺出可赚的积分 ⇒ 判据恒真").isGreaterThan(0);
+        assertThat(Integer.parseInt(earnedGrowth)).as("夹具没铺出可赚的成长值 ⇒ 判据恒真").isGreaterThan(0);
+        assertThat(memberIntegration()).as("未支付前不该动").isEqualTo("1000");
+        assertThat(memberGrowth()).as("未支付前不该动").isEqualTo("0");
+
+        assertThat(codeOf(paySuccess(token, orderId))).as("模拟支付失败").isEqualTo("200");
+
+        assertThat(memberIntegration()).isEqualTo(String.valueOf(1000 + Integer.parseInt(earnedIntegration)));
+        assertThat(memberGrowth()).isEqualTo(earnedGrowth);
+    }
+
+    @Test
+    @DisplayName("P-23 ②：连调两次 paySuccess ⇒ 只入一次账（阳性对照：第一次确实加了）")
+    void repeatedPaymentCreditsEarnedAmountOnlyOnce() throws Exception {
+        String token = token();
+        makeOrderEarnable();
+        long orderId = placeOneOrder(token);
+        String earnedIntegration = queryScalar("SELECT CAST(integration AS CHAR) FROM oms_order WHERE id=" + orderId);
+
+        assertThat(codeOf(paySuccess(token, orderId))).as("第一次支付").isEqualTo("200");
+        String afterFirstIntegration = memberIntegration();
+        String afterFirstGrowth = memberGrowth();
+        // 阳性对照：第一次必须真的加了，否则下面"第二次没变"恒真
+        assertThat(afterFirstIntegration).isEqualTo(String.valueOf(1000 + Integer.parseInt(earnedIntegration)));
+        assertThat(Integer.parseInt(afterFirstGrowth)).isGreaterThan(0);
+
+        assertThat(codeOf(paySuccess(token, orderId))).as("重复回调仍回 200（幂等闸门回 0 行）").isEqualTo("200");
+
+        assertThat(memberIntegration()).as("⚡幂等：第二次不许再加").isEqualTo(afterFirstIntegration);
+        assertThat(memberGrowth()).as("⚡幂等：第二次不许再加").isEqualTo(afterFirstGrowth);
+    }
+
+    @Test
+    @DisplayName("P-23 ③：下单后不支付 ⇒ 两列一分不动（入账时点是支付成功，不是下单）")
+    void unpaidOrderCreditsNothing() throws Exception {
+        String token = token();
+        makeOrderEarnable();
+        placeOneOrder(token);
+        assertThat(memberIntegration()).isEqualTo("1000");
+        assertThat(memberGrowth()).isEqualTo("0");
     }
 }

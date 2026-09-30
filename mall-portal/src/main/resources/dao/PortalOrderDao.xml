@@ -13,6 +13,7 @@
             o.order_sn,
             o.coupon_id,
             o.integration,
+            o.growth,
             o.member_id,
             ot.id ot_id,
             ot.product_name ot_product_name,
