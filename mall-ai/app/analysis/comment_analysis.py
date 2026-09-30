@@ -20,6 +20,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.cost import record_usage
 from app.security.prompt_boundary import wrap_user_data
 
 #: aspect 白名单（**代定待业务复核**）：聚合表 `pms_comment_ai_aspect` 按它分组，
@@ -99,6 +100,7 @@ class CommentAnalyzer:
         pieces: list[str] = []
         async for piece in self._llm.stream_text(messages, max_tokens=self._max_tokens):
             pieces.append(piece)
+        record_usage("comment_analysis", self._llm)   # M7 成本分账
         return ''.join(pieces)
 
 

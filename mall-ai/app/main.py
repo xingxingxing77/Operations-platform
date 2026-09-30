@@ -37,6 +37,7 @@ from app.retrieval.rerank_l2 import CloudListwiseReranker
 from app.agents.cs import build_graph
 from app.checkpoint import open_checkpoint
 from app.memory.preference import PreferenceStore
+from app.cost import LEDGER, record_usage
 from app.security.auth import SCOPE_CHAT, SCOPE_SEARCH, Auditor, ScopeDenied, require_scope
 from app.security.prompt_boundary import wrap_user_data
 from app.ticket import Grant, PortalUnreachable, TicketRejected, resolve_ticket
@@ -180,6 +181,9 @@ async def lifespan(app: FastAPI):
     # A4/§3.4：记忆接缝（读/写会员 AI 跨会话偏好，走 portal 的内部口）。
     # 🔴 表是真相；读超时/通道断 ⇒ 这一轮回"无画像"并标降级，⛔ 不翻 500。
     app.state.memory = PreferenceStore(app.state.java)
+    # M7 成本分账：把告警线装进账（0 = 关闭）。记账本身在各调用点，这里只负责把线接上。
+    LEDGER.configure(max_total_tokens=settings.ai_cost_alert_total_tokens,
+                     max_calls_per_capability=settings.ai_cost_alert_calls_per_capability)
     # A2.2 L2：云端 listwise 精排（**只**给 A4 最终推荐）。🔴 与洞察/分析器**共用同一枚快失败客户端**
     #   （`app.state.llm_no_retry`，D75 裁决一已执行 ⇒ 这里从 `llm` 换成它）。
     #   五道闸从配置读（缺省即代码默认值）：并发 / 日发数 / 日 token / 单发 / 单次等待。
@@ -666,6 +670,7 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                 yield done("error", True, trace_id)
         finally:
             await agen.aclose()
+            record_usage("chat", state.llm)   # M7 成本分账（⛔ 必须在这 —— usage 在最后一块才到）
             usage = state.llm.last_usage or {}
             LOGGER.info("trace_id=%s frames=%d first_token_ms=%d total_ms=%d disconnect=%s "
                         "prompt_tokens=%s completion_tokens=%s total_tokens=%s",

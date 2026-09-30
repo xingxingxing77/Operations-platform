@@ -21,6 +21,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from app.cost import record_usage
 from app.security.prompt_boundary import wrap_user_data
 
 #: 可查视图与它们的暴露列（🔴 Java 侧 `AiQueryGate.VIEW_COLUMNS` 的提示词副本，见模块注释）。
@@ -161,4 +162,5 @@ class Text2SqlPlanner:
         pieces: list[str] = []
         async for piece in self._llm.stream_text(messages, max_tokens=self._max_tokens):
             pieces.append(piece)
+        record_usage("text2sql", self._llm)   # M7 成本分账
         return ''.join(pieces)

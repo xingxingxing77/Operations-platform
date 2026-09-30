@@ -25,6 +25,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 
+from app.cost import record_usage
 from app.retrieval.rerank import RerankOutcome
 from app.security.prompt_boundary import wrap_user_data
 
@@ -158,6 +159,7 @@ class CloudListwiseReranker:
         usage = getattr(self._llm, 'last_usage', None) or {}
         # 🔴 每发之后再判累计：这一行就是"发前判拦不住单发"那半边的承载体
         self._tokens_today += int(usage.get('total_tokens') or 0)
+        record_usage("rerank_l2", self._llm)   # M7 成本分账
         return ''.join(pieces)
 
 

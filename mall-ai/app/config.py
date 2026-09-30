@@ -116,6 +116,9 @@ class Settings:
     l2_max_tokens_per_day: int = 300_000
     l2_max_tokens: int = 2000
     l2_timeout_seconds: float = 12.0
+    # M7 成本分账的告警线（**0 = 关闭**）。⛔ 不是密钥、缺省不影响启动；到线只打 WARNING，不做硬闸。
+    ai_cost_alert_total_tokens: int = 0
+    ai_cost_alert_calls_per_capability: int = 0
 
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
@@ -138,6 +141,8 @@ class Settings:
             "l2MaxCallsPerDay": str(self.l2_max_calls_per_day),
             "l2MaxTokensPerDay": str(self.l2_max_tokens_per_day),
             "l2MaxTokens": str(self.l2_max_tokens),
+            "aiCostAlertTotalTokens": str(self.ai_cost_alert_total_tokens),
+            "aiCostAlertCallsPerCapability": str(self.ai_cost_alert_calls_per_capability),
             "dataId": self.data_id,
         }
 

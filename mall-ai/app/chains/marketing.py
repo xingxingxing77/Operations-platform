@@ -20,6 +20,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.cost import record_usage
 from app.security.prompt_boundary import wrap_user_data
 
 #: 卡片类型。⚠️ 前端（H5/admin）有 `card.kind` 白名单 —— 新增 kind 要**两端同批**改，
@@ -192,6 +193,7 @@ class MarketingPlanner:
         pieces: list[str] = []
         async for piece in self._llm.stream_text(messages, max_tokens=self._max_tokens):
             pieces.append(piece)
+        record_usage("marketing", self._llm)   # M7 成本分账
         return "".join(pieces)
 
 

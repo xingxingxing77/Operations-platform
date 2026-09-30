@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 
+from app.cost import record_usage
 from app.security.prompt_boundary import wrap_user_data
 from app.tools.faq_tools import cjk_bigrams, has_evidence
 
@@ -105,6 +106,7 @@ class InsightWriter:
         pieces: list[str] = []
         async for piece in self._llm.stream_text(messages, max_tokens=self._max_tokens):
             pieces.append(piece)
+        record_usage("insight", self._llm)   # M7 成本分账
         return "".join(pieces)
 
 

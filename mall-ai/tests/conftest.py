@@ -57,7 +57,7 @@ def portal_transport(*, valid: bool = True, expired: bool = False, member_id: in
 
 
 def install_llm(monkeypatch, pieces: tuple[str, ...] = ("你", "好", "，我是 AI 助手"),
-                fail_at_start: bool = False) -> None:
+                fail_at_start: bool = False, usage: dict | None = None) -> None:
     """把 `stream_text` 换成脚本化输出；`fail_at_start=True` 用来量「首 token 就失败」那一档降级。"""
 
     # 🔴 签名必须与 `LlmStream.stream_text(messages, max_tokens=None)` 一致：
@@ -67,6 +67,9 @@ def install_llm(monkeypatch, pieces: tuple[str, ...] = ("你", "好", "，我是
             raise RuntimeError("simulated upstream failure")
         for piece in pieces:
             yield piece
+        # M7 成本分账的判据要它：**给**才设（缺省仍不设 ⇒ 既有用例的"没有 usage"那一档不受影响）
+        if usage is not None:
+            self.last_usage = usage
 
     monkeypatch.setattr(app_main.LlmStream, "stream_text", fake_stream)
 
@@ -75,9 +78,10 @@ def install_llm(monkeypatch, pieces: tuple[str, ...] = ("你", "好", "，我是
 def build_app(monkeypatch):
     def _build(*, valid: bool = True, expired: bool = False, unreachable: bool = False,
                pieces: tuple[str, ...] = ("你", "好", "，我是 AI 助手"), fail_at_start: bool = False,
-               scope: tuple[str, ...] = ("chat",), member_id: int = 997_611):
+               scope: tuple[str, ...] = ("chat",), member_id: int = 997_611,
+               usage: dict | None = None):
         monkeypatch.setattr(app_main, "load_settings", lambda: make_settings())
-        install_llm(monkeypatch, pieces=pieces, fail_at_start=fail_at_start)
+        install_llm(monkeypatch, pieces=pieces, fail_at_start=fail_at_start, usage=usage)
         settings = make_settings()
         app_main.app.state.settings = settings
         app_main.app.state.llm = app_main.LlmStream(settings)
