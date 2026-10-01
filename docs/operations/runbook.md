@@ -94,6 +94,17 @@ E:\python3.13\python.exe -m venv .venv                                  # 首次
 .venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 #    就绪判据：日志一行「mall-ai 就绪 {...}」（只报长度不报值）+ GET :8000/health 回 {"code":200,...}
 #    ⛔ 本地不写 .env：五键只从 Nacos 读（缺任一键按 fail-loud 起不来，见 docs/api/ai.md §5）
+#
+# ④.5 🔴 **L1 精排 sidecar**（`rerank_server/`，批72 落码 / 批72-补 加 int8 量化档）—— 本文件此前**整篇没有它**，是个缺口
+#     它与 ④ 的 :8000 **不是一个进程**：单独一个端口（缺省 **8011**），单独一份 `requirements.txt`（torch CPU 档，⛔ 不并进主 requirements）。
+#     主服务只在配了 `mall.ai.rerank.base-url` 时才会调它（缺省**不启用**，检索照走 RRF）；不起它也不会把检索弄坏。
+#       cd E:\java-agent\mall-dev\mall-ai
+#       .venv\Scripts\python.exe -m pip install -r rerank_server\requirements.txt        # 首次（会拉 torch CPU 档，较大）
+#       .venv\Scripts\python.exe -m uvicorn rerank_server.server:app --host 127.0.0.1 --port 8011
+#     就绪判据：GET :8011/health 回 {"code":200,...}；🔴 **模型在首次 /rerank 才装载**（fp32 装载 6~10 s，int8 再 +3 s）
+#     🔴 模型目录 `rerank_server/models/` 是 **gitignored**（2.27 GB，不进仓库）；目录不在 ⇒ /rerank 回 **503**
+#     🔴 量化档 `MALL_RERANK_QUANTIZE`：**缺省 int8**（2.07× 加速），`none` = 旧的 fp32 ⇒ 读数与代价见 `docs/api/ai.md` §14
+#     ⚠️ 它是会吃 CPU 的口，`/rerank` 缺 `X-Mall-Internal-Token` ⇒ **真 401**（不能匿名驱动）；收口按 §3.2 只停自己起的
 ```
 
 ### 1.1 一个会静默毁掉启动的坑（2026-09-21 16:0x 自纠）

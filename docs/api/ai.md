@@ -457,3 +457,45 @@ D74 裁「FA4 本轮只做**评价 AI 分析**面板」，而那面板在 admin 
   得由用户/DBA 新建角色并绑 13/15（数据面，⛔ 我方不插种子数据）。
   🔴 **缺口待裁**：AI 仍可建议折扣券而券表没有折扣语义 ⇒ 要么**收窄建议形态**（mall-ai 去掉 percent 那档），
   要么**扩券模型**（触 DDL，归用户/DBA）。
+
+
+## 14. A2.2 **L1 本地精排 sidecar 的 int8 量化档**（批72-补 · 2026-10-01 落码并实测）
+
+🔴 **为什么有这一节**：L1（`rerank_server/`，批72 落码）的延迟一直是卡上那条未达标项
+（`plan/08` 批72 卡原文：「N=20 的 3.5 s 对用户可见检索仍偏慢 ⇒ int8/ONNX 量化或 N=10（未实施）」）。
+本节把这条**结掉**，并把它的代价一起写明 —— 它是**改分数量级**的一档，不是纯提速。
+
+**怎么装（零新依赖）**：`torch.ao.quantization.quantize_dynamic(model, {torch.nn.Linear}, dtype=torch.qint8)`。
+⛔ **没有引 `onnxruntime`/`optimum`**（那要新依赖 + 一次 2.27 GB 模型的导出），torch 已是 sidecar 本来的可选依赖。
+
+| env `MALL_RERANK_QUANTIZE` | 含义 |
+|---|---|
+| 缺省 / `int8` | 载入后做动态量化（**缺省档 = 当前行为**） |
+| `none` | 逐字走原来的 fp32（逃生门 / 对照档） |
+| 其它值 | **当场 `ValueError`，sidecar 起不来**（fail-loud，与主服务「缺配置起不来」同口径） |
+
+🔴 **量化失败一律回落 fp32 并打 WARNING**，失败原因从 `/health` 的 `quantizeError` 可见 ——
+⛔ 绝不因为一个档位把 sidecar 弄成 500。`torch.ao.quantization` 在 torch 里**已有 deprecation 警告**（迁 `torchao`），
+所以这条回落不是防呆，是**防将来那个版本**。
+
+**一手读数（2026-10-01，同一枚 sidecar 代码跑两档、走真 HTTP；真商品语料 20 条；`tookMs` = 服务端计时）**：
+
+| 档 | `/rerank` N=20 P50 | min~max | `/health` | 匿名请求 |
+|---|---|---|---|---|
+| `int8` | **1738 ms** | 1637~1885 | `quantizeMode=int8` / `quantized=true` | **401** |
+| `none`（fp32） | **3598 ms** | 3458~3683 | `quantizeMode=none` / `quantized=false` | **401** |
+
+⇒ **加速 2.07×**。离线 bench（同批语料、不走 HTTP）同向：fp32 **3819 ms** → int8 **1737 ms**（2.20×）；
+N=10 int8 **853 ms**、N=5 int8 **380 ms**（帧内 tokenize 只占 1~2 ms ⇒ 时间**全在前向**，不是 max_length/分词的账）。
+
+🔴 **代价（必须一起读，⛔ 不许只抄上面那张表）**：int8 改的是**分数**，不只是速度。同一发（N=20）上
+**top-1 相同、top-5 的集合相同**，但**近分项内部会换位**：Spearman **0.976**、最大位移 **3 位**、分数最大差 **0.061**。
+这一发里被换位的都是分数极低（0.07~0.17）的近分项 ⇒ **未见相关性层面的退化，但也没有 ground truth，
+因此 ⛔ 不许写成「质量不变」**。要逐字复现旧行为：`MALL_RERANK_QUANTIZE=none`。
+
+⚠️ **残留（别把本节读成"延迟达标"）**：1.7 s 对用户可见检索**仍然偏慢**（本档只砍掉一半）。
+下一个杠杆是 **ONNX Runtime**（要引 `onnxruntime`/`optimum` 并做一次导出，属**另立一步**），
+或把候选池 N=20 降到 10（那是**召回宽度**的取舍，卡上原来就把 20 定成默认，⛔ 不顺手改）。
+
+**基线**：`baseline_mallai_pytest` **348 → 353**（+5 = 新建 `tests/test_rerank_server_config.py`：档位缺省/规整/未知值 fail-loud/模块常量一致/`/health` 暴露；两次变异各有牙）。
+⛔ **Java 侧零改动** ⇒ 门禁与 IT 合跑未复跑。取证：`logs/2026-10-01-批72补-L1精排int8量化.md`。
