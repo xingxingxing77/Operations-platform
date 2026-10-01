@@ -239,6 +239,12 @@ mvn -o -pl mall-search test "-Dtest=SearchEsChainIT" "-Dtest.excludedGroups=" "-
   ⛔ 本仓未改前端仓那个文件，只记事实）。
   取证：`logs/2026-10-01-批72补2-AI检索展开带高亮.md`（真 ES 的 `SearchEsChainIT` 4/4，含"换查不到的词就无高亮"的阳性对照；
   §6 追记 = 契约层补验与变异）。
+  🔴 **像素层已实测（批72-补8 · 2026-10-01 20:5x，真浏览器）**：H5 `dev:h5` + gateway/portal/search 三 JVM + `mall-ai` + `ollama` 全起，
+  `b1probea` 登录后搜「小米」⇒ 走 `/aiSearch`（网络读数 `GET /mall-search/aiSearch?query=小米&…` **200**；页面出现「AI 洞察」条 = `useAiSearch` 为真）。
+  **DOM 读数**：5 张卡片标题全是 `UNI-RICH-TEXT`，内含 `<span style="font-style:italic; color: rgb(246,60,65)">小米</span>`
+  （`utils/highlight.ts` 的 `<em>`→`<span>` 产物）；**阳性对照**：分类浏览（`?sid=19` → portal MySQL 那条腿，无 `highlightName`）
+  同一位置渲染成 `UNI-TEXT`、**红色 span 数 = 0** ⇒ 两分支确实按 `v-if="item.highlightName"` 分流、不恒真。
+  截图 `.qoder-tmp/b88/h5-aisearch-pixel.png`；⇒ §159 那句「真机 DOM 未实测」**在 `/aiSearch` 这条上已闭环**。
 - 🔴 **永不 5xx**（D72 同形口径）：票没带 / mall-ai 连不上 / mall-ai 自己降级 / 上游 4xx·5xx / 响应形状不认识
   —— 五种都回落本机 BM25 并回 **HTTP 200**。`reason` 取值（前端据此分辨要不要重新换票）：
 
