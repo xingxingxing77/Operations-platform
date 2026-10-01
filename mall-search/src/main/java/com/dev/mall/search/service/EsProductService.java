@@ -2,6 +2,7 @@ package com.dev.mall.search.service;
 
 import com.dev.mall.search.domain.EsProduct;
 import com.dev.mall.search.domain.EsProductRelatedInfo;
+import com.dev.mall.search.domain.EsProductVO;
 import org.springframework.data.domain.Page;
 
 import java.util.List;
@@ -46,6 +47,17 @@ public interface EsProductService {
      */
     Page<EsProduct> search(String keyword, Long brandId, Long productCategoryId, Integer pageNum, Integer pageSize,
                            Integer sort, java.math.BigDecimal minPrice, java.math.BigDecimal maxPrice);
+
+    /**
+     * 按给定 id 取商品文档，并**带上与 {@link #search} 同构的 name 高亮片段**（批72-补；AI 检索那条路展开商品用）。
+     *
+     * <p>为什么不能各家自己拼：高亮片段是**分析器**的产物（IK 分词 + 同义/大小写折叠），
+     * 在 Java 侧拿 {@code query} 去 {@code name} 里做字符串替换**必然**与 `/esProduct/search` 不一致
+     * （那正是 2026-09-29 实测里两条查询构造器给出不同结果的同族风险）。所以这里与搜索口共用同一段构造。
+     *
+     * <p>返回顺序**不保证**（ES 不按入参顺序回），查不到的 id 也不会出现 ⇒ 调用方按自己的顺序重排并跳过缺口。
+     */
+    List<EsProductVO> highlightByIds(List<Long> ids, String keyword);
 
     /**
      * 根据商品id推荐相关商品

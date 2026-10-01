@@ -211,18 +211,7 @@ public class EsProductServiceImpl implements EsProductService {
         }
         //按相关度
         nativeQueryBuilder.withSort(Sort.by(Sort.Order.desc("_score")));
-        //主查询是 function_score 且只带 functions-as-filter，顶层没有 query，高亮器取不到检索词，
-        //所以必须给 name 字段单独指定 highlightQuery（document/es 五步 spike 实测）
-        if (StrUtil.isNotEmpty(keyword)) {
-            HighlightFieldParameters highlightFieldParameters = HighlightFieldParameters.builder()
-                    .withHighlightQuery(new NativeQuery(QueryBuilders.multiMatch(builder -> builder
-                            .query(keyword)
-                            .fields("name", "subTitle", "keywords"))))
-                    .build();
-            nativeQueryBuilder.withHighlightQuery(new HighlightQuery(
-                    new Highlight(List.of(new HighlightField("name", highlightFieldParameters))),
-                    EsProduct.class));
-        }
+        withNameHighlight(nativeQueryBuilder, keyword);
         NativeQuery nativeQuery = nativeQueryBuilder.build();
         LOGGER.info("DSL:{}", nativeQuery.getQuery().toString());
         SearchHits<EsProduct> searchHits = elasticsearchTemplate.search(nativeQuery, EsProduct.class);
@@ -230,18 +219,67 @@ public class EsProductServiceImpl implements EsProductService {
             return new PageImpl<>(ListUtil.empty(),pageable,0);
         }
         //高亮片段回填到 VO，不污染 @Document 实体
-        List<EsProduct> searchProductList = searchHits.stream()
-                .map(searchHit -> {
-                    EsProductVO productVO = new EsProductVO();
-                    BeanUtils.copyProperties(searchHit.getContent(), productVO);
-                    List<String> highlightFragments = searchHit.getHighlightField("name");
-                    if (!highlightFragments.isEmpty()) {
-                        productVO.setHighlightName(sanitizeHighlight(highlightFragments.get(0)));
-                    }
-                    return (EsProduct) productVO;
-                })
-                .collect(Collectors.toList());
+        List<EsProduct> searchProductList = new ArrayList<>(searchHits.getSearchHits().size());
+        for (SearchHit<EsProduct> searchHit : searchHits) {
+            searchProductList.add(toVoWithHighlight(searchHit));
+        }
         return new PageImpl<>(searchProductList,pageable,searchHits.getTotalHits());
+    }
+
+    @Override
+    public List<EsProductVO> highlightByIds(List<Long> ids, String keyword) {
+        if (CollectionUtils.isEmpty(ids)) {
+            return ListUtil.empty();
+        }
+        NativeQueryBuilder nativeQueryBuilder = new NativeQueryBuilder();
+        // 只按 id 取这批文档：用与 term 同族的 should-of-terms（⛔ 不拿 match 去猜 —— 这里要的是"就是这几条"）
+        List<Query> idClauses = new ArrayList<>(ids.size());
+        for (Long id : ids) {
+            idClauses.add(QueryBuilders.term(b -> b.field("id").value(id)));
+        }
+        nativeQueryBuilder.withQuery(QueryBuilders.bool(b -> b.should(idClauses).minimumShouldMatch("1")));
+        nativeQueryBuilder.withPageable(PageRequest.of(0, ids.size()));
+        // 🔴 与 /esProduct/search **同一段**高亮构造（抽成 withNameHighlight）：
+        //    两处各写一份的话，改了一处另一处会静默不一致（本仓两条查询构造器给不同结果踩过一次）
+        withNameHighlight(nativeQueryBuilder, keyword);
+        SearchHits<EsProduct> hits = elasticsearchTemplate.search(nativeQueryBuilder.build(), EsProduct.class);
+        List<EsProductVO> vos = new ArrayList<>(hits.getSearchHits().size());
+        for (SearchHit<EsProduct> hit : hits) {
+            vos.add(toVoWithHighlight(hit));
+        }
+        return vos;
+    }
+
+    /**
+     * 名称高亮：给 {@code name} 字段单独指定 {@code highlightQuery}。
+     *
+     * <p>为什么必须单独指定：主查询是 function_score 且只带 functions-as-filter，**顶层没有 query**，
+     * 高亮器取不到检索词（document/es 五步 spike 实测）。
+     * 🔴 这段被 {@link #search} 与 {@link #highlightByIds} 共用 —— 两处各写一份就会静默漂移。
+     */
+    private static void withNameHighlight(NativeQueryBuilder nativeQueryBuilder, String keyword) {
+        if (StrUtil.isEmpty(keyword)) {
+            return;
+        }
+        HighlightFieldParameters highlightFieldParameters = HighlightFieldParameters.builder()
+                .withHighlightQuery(new NativeQuery(QueryBuilders.multiMatch(builder -> builder
+                        .query(keyword)
+                        .fields("name", "subTitle", "keywords"))))
+                .build();
+        nativeQueryBuilder.withHighlightQuery(new HighlightQuery(
+                new Highlight(List.of(new HighlightField("name", highlightFieldParameters))),
+                EsProduct.class));
+    }
+
+    /** 命中 → 带高亮片段的 VO（`sanitizeHighlight` 是**唯一**允许 `<em>` 透过来的口）。 */
+    private static EsProductVO toVoWithHighlight(SearchHit<EsProduct> searchHit) {
+        EsProductVO productVO = new EsProductVO();
+        BeanUtils.copyProperties(searchHit.getContent(), productVO);
+        List<String> highlightFragments = searchHit.getHighlightField("name");
+        if (!highlightFragments.isEmpty()) {
+            productVO.setHighlightName(sanitizeHighlight(highlightFragments.get(0)));
+        }
+        return productVO;
     }
 
     @Override

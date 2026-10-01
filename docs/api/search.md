@@ -225,6 +225,14 @@ mvn -o -pl mall-search test "-Dtest=SearchEsChainIT" "-Dtest.excludedGroups=" "-
   🔴 **本口不含 `insight`**（2026-09-29 FA3 收口时把上一版那个恒 null 的字段删了）：AI 洞察走**独立端点**
   `POST /mall-ai/retrieval/insight`（见 `docs/api/ai.md` §1 与 §6）—— 检索链路必须零 generation（判据⑤-1），
   洞察带自己的超时与降级，坏了不影响结果列表。⛔ 留一个永远为 null 的字段，只会让人误读成「这里支持洞察」。
+- 🔴 **`list[]` 的元素现在带 `highlightName`**（批72-补 · 2026-10-01）—— 与 `/esProduct/search` **同构**。
+  改之前 AI 路径只用 `findById` 取裸文档 ⇒ **同一个搜索页：匿名走 BM25 有高亮、登录带票走 AI 路径没高亮**，
+  差别取决于走了哪条路。现在展开商品走 `EsProductService#highlightByIds`：
+  **同一段** ES 高亮构造（与搜索口共用 `withNameHighlight`，⛔ 不在 Java 侧拿 `query` 去 `name` 里做替换 ——
+  高亮是 IK 分析器的产物，Java 侧拼必然与真实搜索不一致）。
+  🔴 **没有多一跳**：仍是一次 ES 查询（把 `findAllById` 换成 `terms + highlight` 的 `NativeQuery`），
+  顺序仍以**命中顺序**为准（ES 不保证按入参顺序回）。词不在文档里 ⇒ `highlightName` 为 `null`，前端回退用 `name`。
+  取证：`logs/2026-10-01-批72补2-AI检索展开带高亮.md`（真 ES 的 `SearchEsChainIT` 4/4，含"换查不到的词就无高亮"的阳性对照）。
 - 🔴 **永不 5xx**（D72 同形口径）：票没带 / mall-ai 连不上 / mall-ai 自己降级 / 上游 4xx·5xx / 响应形状不认识
   —— 五种都回落本机 BM25 并回 **HTTP 200**。`reason` 取值（前端据此分辨要不要重新换票）：
 

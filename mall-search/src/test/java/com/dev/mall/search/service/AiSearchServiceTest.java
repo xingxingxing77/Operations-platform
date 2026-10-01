@@ -2,7 +2,7 @@ package com.dev.mall.search.service;
 
 import com.dev.mall.search.domain.AiSearchResult;
 import com.dev.mall.search.domain.EsProduct;
-import com.dev.mall.search.repository.EsProductRepository;
+import com.dev.mall.search.domain.EsProductVO;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -46,7 +46,6 @@ import static org.mockito.Mockito.when;
 class AiSearchServiceTest {
 
     private final EsProductService esProductService = mock(EsProductService.class);
-    private final EsProductRepository productRepository = mock(EsProductRepository.class);
 
     private HttpServer upstream;
     private String baseUrl;
@@ -90,7 +89,7 @@ class AiSearchServiceTest {
     }
 
     private AiSearchService service() {
-        return new AiSearchService(esProductService, productRepository, baseUrl, 500, 3000);
+        return new AiSearchService(esProductService, baseUrl, 500, 3000);
     }
 
     // ===== 1. 没票：回落，且**一次上游请求都不发** =====
@@ -114,7 +113,7 @@ class AiSearchServiceTest {
         try (ServerSocket socket = new ServerSocket(0)) {
             deadPort = socket.getLocalPort();
         }
-        AiSearchService service = new AiSearchService(esProductService, productRepository,
+        AiSearchService service = new AiSearchService(esProductService,
                 "http://127.0.0.1:" + deadPort, 300, 300);
 
         AiSearchResult result = service.search("耳机", "product", "ticket-abc", 1, 10);
@@ -160,8 +159,9 @@ class AiSearchServiceTest {
         upstreamBody = "{\"code\":200,\"message\":\"success\",\"data\":{\"corpus\":\"product\",\"cacheHit\":false,"
                 + "\"topK\":5,\"rrfK\":60,\"numCandidates\":50,"
                 + "\"hits\":[{\"id\":45,\"score\":0.9},{\"id\":30,\"score\":0.5}]}}";
-        // 故意乱序返回，证明 list 的顺序来自 hits 而不是仓库
-        when(productRepository.findAllById(any())).thenReturn(List.of(product(30L, "T恤"), product(45L, "小米蓝牙耳机")));
+        // 故意乱序返回，证明 list 的顺序来自 hits 而不是这次查询
+        when(esProductService.highlightByIds(any(), any())).thenReturn(List.of(
+                vo(30L, "T恤", null), vo(45L, "小米蓝牙耳机", "<em>小米</em>蓝牙耳机")));
 
         AiSearchResult result = service().search("500 以内的耳机", "product", "ticket-abc", 1, 10);
 
@@ -169,6 +169,10 @@ class AiSearchServiceTest {
         assertThat(result.getReason()).isNull();
         assertThat(result.getHits()).extracting("id").containsExactly(45L, 30L);
         assertThat(result.getList()).extracting("id").as("list 顺序 = 命中顺序").containsExactly(45L, 30L);
+        assertThat(result.getList()).extracting("highlightName").as("批72-补：AI 路径也要带高亮（与 /esProduct/search 同构）")
+                .containsExactly("<em>小米</em>蓝牙耳机", null);
+        assertThat(result.getList()).extracting("name").as("高亮为空时前端回退用 name ⇒ 裸 name 必须还在")
+                .containsExactly("小米蓝牙耳机", "T恤");
         assertThat(result.getTotal()).isEqualTo(2);
         // 🔴 insight 不在这里：FA3 把它做成了**独立端点**（mall-ai `POST /retrieval/insight`），
         //    本口不含该字段（留一个恒 null 的字段会被误读成「这里支持洞察」）⇒ 断言随之删除。
@@ -196,7 +200,7 @@ class AiSearchServiceTest {
     @DisplayName("命中的 id 在 pms 里查不到 ⇒ 跳过该条而不是给 null（下架未对齐的症状要能被看见）")
     void missingHitInPmsIsSkipped() {
         upstreamBody = "{\"code\":200,\"message\":\"success\",\"data\":{\"hits\":[{\"id\":45,\"score\":0.9},{\"id\":999,\"score\":0.1}]}}";
-        when(productRepository.findAllById(any())).thenReturn(List.of(product(45L, "小米蓝牙耳机")));
+        when(esProductService.highlightByIds(any(), any())).thenReturn(List.of(vo(45L, "小米蓝牙耳机", null)));
 
         AiSearchResult result = service().search("耳机", "product", "ticket-abc", 1, 10);
 
@@ -205,11 +209,23 @@ class AiSearchServiceTest {
         assertThat(result.getHits()).as("hits 是上游原文，照旧两条").hasSize(2);
     }
 
+    // ===== 7b. 高亮只在 name 上与搜索口同构（批72-补） =====
+    @Test
+    @DisplayName("高亮由 EsProductService 给（⛔ 不在 Java 侧拿 query 拼）⇒ 检索式原样传给了它")
+    void highlightQueryIsHandedToTheSearchServiceVerbatim() {
+        upstreamBody = "{\"code\":200,\"message\":\"success\",\"data\":{\"hits\":[{\"id\":45,\"score\":0.9}]}}";
+        when(esProductService.highlightByIds(any(), any())).thenReturn(List.of(vo(45L, "小米蓝牙耳机", null)));
+
+        service().search("小米 蓝牙", "product", "ticket-abc", 1, 10);
+
+        verify(esProductService).highlightByIds(eq(List.of(45L)), eq("小米 蓝牙"));
+    }
+
     // ===== 8. 未配 base-url：能力未开，不是故障 =====
     @Test
     @DisplayName("mall.ai.base-url 为空 ⇒ 恒回落（reason=not-configured），不尝试发请求")
     void notConfiguredFallsBack() {
-        AiSearchService service = new AiSearchService(esProductService, productRepository, "", 500, 3000);
+        AiSearchService service = new AiSearchService(esProductService, "", 500, 3000);
 
         AiSearchResult result = service.search("耳机", "product", "ticket-abc", 1, 10);
 
@@ -281,6 +297,15 @@ class AiSearchServiceTest {
         EsProduct product = new EsProduct();
         product.setId(id);
         product.setName(name);
+        return product;
+    }
+
+    /** AI 路径展开出来的是 VO（多一个 highlightName）—— 夹具按真类型造，别用 EsProduct 顶。 */
+    private static EsProductVO vo(Long id, String name, String highlightName) {
+        EsProductVO product = new EsProductVO();
+        product.setId(id);
+        product.setName(name);
+        product.setHighlightName(highlightName);
         return product;
     }
 }

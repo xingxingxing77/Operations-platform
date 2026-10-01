@@ -3,7 +3,7 @@ package com.dev.mall.search.service;
 import com.dev.mall.search.domain.AiHit;
 import com.dev.mall.search.domain.AiSearchResult;
 import com.dev.mall.search.domain.EsProduct;
-import com.dev.mall.search.repository.EsProductRepository;
+import com.dev.mall.search.domain.EsProductVO;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -54,19 +54,16 @@ public class AiSearchService {
     private static final Logger LOGGER = LoggerFactory.getLogger(AiSearchService.class);
 
     private final EsProductService esProductService;
-    private final EsProductRepository productRepository;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /** 配了 base-url 才有这个客户端；没配 = 「AI 检索能力未开」，恒回落（⛔ 不是起不来）。 */
     private final RestClient restClient;
 
     public AiSearchService(EsProductService esProductService,
-                           EsProductRepository productRepository,
                            @Value("${mall.ai.base-url:}") String baseUrl,
                            @Value("${mall.ai.search.connect-timeout-ms:500}") int connectTimeoutMs,
                            @Value("${mall.ai.search.read-timeout-ms:3000}") int readTimeoutMs) {
         this.esProductService = esProductService;
-        this.productRepository = productRepository;
         if (baseUrl == null || baseUrl.isBlank()) {
             this.restClient = null;
             LOGGER.warn("未配 mall.ai.base-url ⇒ /aiSearch 恒回落 BM25（能力未开，不是故障）");
@@ -125,7 +122,7 @@ public class AiSearchService {
             }
             LOGGER.info("trace_id={} AI 检索命中 corpus={} hits={} rrfK={} numCandidates={}",
                     traceId, face, hits.size(), data.path("rrfK").asInt(0), data.path("numCandidates").asInt(0));
-            return aiResult(face, hits, traceId, pageNum, pageSize);
+            return aiResult(face, hits, query, traceId, pageNum, pageSize);
         } catch (RestClientResponseException e) {
             // 4xx/5xx 都收进来：401/403 是票的问题、422 是长度、5xx 是它自己坏了 —— 都不该让搜索页失败
             LOGGER.warn("trace_id={} AI 检索上游回 HTTP {} ⇒ 本机回落 BM25", traceId, e.getStatusCode().value());
@@ -146,7 +143,8 @@ public class AiSearchService {
         }
     }
 
-    private AiSearchResult aiResult(String face, List<AiHit> hits, String traceId, int pageNum, int pageSize) {
+    private AiSearchResult aiResult(String face, List<AiHit> hits, String query, String traceId,
+                                    int pageNum, int pageSize) {
         AiSearchResult result = new AiSearchResult();
         result.setFallback(false);
         result.setCorpus(face);
@@ -155,18 +153,31 @@ public class AiSearchService {
         result.setTotal(hits.size());
         result.setPageNum(pageNum);
         result.setPageSize(pageSize);
-        result.setList(CORPUS_PRODUCT.equals(face) ? expandProducts(hits, traceId) : List.of());
+        result.setList(CORPUS_PRODUCT.equals(face) ? expandProducts(hits, query, traceId) : List.of());
         return result;
     }
 
-    /** 按命中顺序展开商品。库里查不到的命中**跳过并告警** —— 那是「向量索引比 pms 新」的症状（下架未对齐）。 */
-    private List<EsProduct> expandProducts(List<AiHit> hits, String traceId) {
+    /**
+     * 按命中顺序展开商品。库里查不到的命中**跳过并告警** —— 那是「向量索引比 pms 新」的症状（下架未对齐）。
+     *
+     * <p>🔴 <b>展开时带上与 {@code /esProduct/search} 同构的 {@code highlightName}</b>（批72-补）：AI 路径原先只用
+     * {@code findById} 取裸文档 ⇒ 同一个搜索页，**匿名走 BM25 有高亮、登录带票走 AI 路径没高亮**，
+     * 取决于走哪条路。高亮由 {@code EsProductService#highlightByIds} 用**同一段** ES 构造给出，
+     * ⛔ 不在 Java 侧拿 query 去 name 里做替换 —— 那会与真实高亮（IK 分词）不一致。
+     *
+     * <p>顺序仍以**命中顺序**为准（ES 不保证按入参顺序回）。
+     */
+    private List<EsProduct> expandProducts(List<AiHit> hits, String query, String traceId) {
         List<Long> ids = hits.stream().map(AiHit::getId).filter(Objects::nonNull).toList();
         if (ids.isEmpty()) {
             return List.of();
         }
         Map<Long, EsProduct> byId = new HashMap<>();
-        productRepository.findAllById(ids).forEach(product -> byId.put(product.getId(), product));
+        for (EsProductVO vo : esProductService.highlightByIds(ids, query)) {
+            if (vo != null && vo.getId() != null) {
+                byId.put(vo.getId(), vo);
+            }
+        }
         List<EsProduct> ordered = new ArrayList<>(ids.size());
         List<Long> missing = new ArrayList<>();
         for (Long id : ids) {

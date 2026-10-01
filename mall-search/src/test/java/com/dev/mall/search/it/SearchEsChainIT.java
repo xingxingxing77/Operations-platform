@@ -118,6 +118,37 @@ class SearchEsChainIT {
     }
 
     /**
+     * 批72-补：`/aiSearch` 那条路展开商品走的就是 {@link EsProductService#highlightByIds}。
+     * 它以前用裸 `findAllById` ⇒ 同一个搜索页，匿名走 BM25 有高亮、登录带票走 AI 路径没高亮。
+     *
+     * <p>只能对真 ES 测：高亮是**分析器**产物，Java 侧拼不出来。所以这里同时钉
+     * ① 给到的 id 真取回、② 关键词在文档里就有 `<em>`、③ **换一个查不到的词就没有高亮**
+     * —— 第 ③ 条是前两条的阳性对照，否则「高亮非空」可能恒真。
+     */
+    @Test
+    @DisplayName("批72-补：highlightByIds 对给定 id 真回高亮，且词不在文档里时不回（AI 检索展开商品走它）")
+    void highlightByIdsReturnsHighlightFromRealEs() {
+        Long targetId = Long.valueOf(SearchItMiddleware.scalarString(
+                "SELECT id FROM pms_product WHERE " + PUBLISHED_WHERE + " ORDER BY id ASC LIMIT 1"));
+        SearchItMiddleware.update("UPDATE pms_product SET name = '自动化测试跑步耳机<script>alert(1)</script>'"
+                + " WHERE id = " + targetId);
+        esProductService.create(targetId);
+
+        List<EsProductVO> hits = esProductService.highlightByIds(List.of(targetId), "耳机");
+        assertThat(hits).as("阳性对照：给到的 id 必须真取回来").hasSize(1);
+        assertThat(hits.get(0).getId()).isEqualTo(targetId);
+        String highlightName = hits.get(0).getHighlightName();
+        assertThat(highlightName).as("真 ES 的高亮真带到了 VO 上").isNotNull().contains("<em>");
+        assertThat(highlightName).as("清洗仍然生效（复用 sanitizeHighlight，与搜索口同一段）")
+                .contains("&lt;script&gt;").doesNotContain("<script>");
+
+        List<EsProductVO> none = esProductService.highlightByIds(List.of(targetId), "完全不相关的词xyz");
+        assertThat(none).as("id 仍在 ⇒ 文档照取回").hasSize(1);
+        assertThat(none.get(0).getHighlightName())
+                .as("词不在文档里 ⇒ highlightName 必须为 null（否则上面那条是恒真）").isNull();
+    }
+
+    /**
      * 批30 N-11（ES 半边）。这条只能对着真 ES 测：
      * 区间子句写错形态（字段没映射成数值、range 落在 filter 外、term 与 range 各写一次 withFilter 互相覆盖）
      * 在单测里全都看不出来，读数只会是「0 命中」。

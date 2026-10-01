@@ -34,7 +34,14 @@ public class AiSearchResult {
     @Schema(title = "hits", description = "mall-ai 原始命中（RRF 分）；fallback=true 时为空数组")
     private List<AiHit> hits;
 
-    @Schema(title = "list", description = "corpus=product 时按命中顺序展开的商品")
+    /**
+     * corpus=product 时按命中顺序展开的商品。🔴 元素的实际类型是 {@link EsProductVO}
+     * （多带一个 {@code highlightName}）—— 与 {@code /esProduct/search} 同一套做法：
+     * 高亮只回填到 VO、不污染 {@code @Document} 实体，靠 Jackson 按**运行期类型**序列化把它带出去。
+     * 声明成 {@code List<EsProduct>} 是为了让 AI 路径与回落路径能共用这一个字段
+     * （回落那条走的是 {@code Page<EsProduct>}，里面装的也是 VO）。
+     */
+    @Schema(title = "list", description = "corpus=product 时按命中顺序展开的商品（含 highlightName，与 /esProduct/search 同构）")
     private List<EsProduct> list;
 
     @Schema(title = "total", description = "本条路径命中的总条数（AI 路径 = hits 条数；回落 = BM25 的 total）")
