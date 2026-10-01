@@ -104,6 +104,7 @@ E:\python3.13\python.exe -m venv .venv                                  # 首次
 #     就绪判据：GET :8011/health 回 {"code":200,...}；🔴 **模型在首次 /rerank 才装载**（fp32 装载 6~10 s，int8 再 +3 s）
 #     🔴 模型目录 `rerank_server/models/` 是 **gitignored**（2.27 GB，不进仓库）；目录不在 ⇒ /rerank 回 **503**
 #     🔴 量化档 `MALL_RERANK_QUANTIZE`：**缺省 int8**（2.07× 加速），`none` = 旧的 fp32 ⇒ 读数与代价见 `docs/api/ai.md` §14
+#     🔴 候选池 `mall.ai.rerank.candidates` **代码缺省 10**（批72-补4 由 20 收到 10，拿召回宽度换延迟）⇒ 见 `docs/api/ai.md` §14.1
 #     ⚠️ 它是会吃 CPU 的口，`/rerank` 缺 `X-Mall-Internal-Token` ⇒ **真 401**（不能匿名驱动）；收口按 §3.2 只停自己起的
 ```
 

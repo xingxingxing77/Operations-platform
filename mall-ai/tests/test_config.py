@@ -56,6 +56,22 @@ def test_non_yaml_fails_loud_without_leaking_content():
     assert "broken" not in str(e.value) or "mall" not in str(e.value).split("YAML")[0]
 
 
+# ---------- 精排候选池缺省（A2.2 L1：批72-补4 把缺省 20 收到 10，拿召回宽度换延迟）----------
+
+def test_rerank_candidates_default_is_ten():
+    """缺省必须是 10。这不是"顺手改的数"：20 → 10 是显式取舍（N 与延迟近似线性）。"""
+    s = parse_config(GOOD)
+    assert s.rerank_candidates == 10
+    assert s.fingerprint()['rerankCandidates'] == '10'
+
+
+def test_rerank_candidates_read_from_config_not_hardcoded():
+    """阳性对照：配了就得用配的。缺了这条，上面那条对"缺省"的断言可能是恒真的假读数。"""
+    s = parse_config(GOOD + "    rerank:\n      candidates: 30\n")
+    assert s.rerank_candidates == 30
+    assert s.fingerprint()['rerankCandidates'] == '30'
+
+
 # ---------- 别名表（`mall.ai.retrieval.lexicon`）的形状守卫 ----------
 
 _LEX_BASE = """

@@ -59,7 +59,7 @@ class HybridSearch:
                  rrf_k: int = 60, top_k: int = 5, nc_factor: int = 10,
                  cache: QueryCache | None = None, lexicon: dict[str, str] | None = None,
                  categories: list[str] | None = None,
-                 reranker: CrossEncoderReranker | None = None, rerank_pool: int = 20) -> None:
+                 reranker: CrossEncoderReranker | None = None, rerank_pool: int = 10) -> None:
         self.rrf_k = rrf_k
         self.top_k = top_k
         self.nc_factor = nc_factor

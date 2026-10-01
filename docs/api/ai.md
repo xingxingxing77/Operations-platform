@@ -493,9 +493,25 @@ N=10 int8 **853 ms**、N=5 int8 **380 ms**（帧内 tokenize 只占 1~2 ms ⇒ �
 这一发里被换位的都是分数极低（0.07~0.17）的近分项 ⇒ **未见相关性层面的退化，但也没有 ground truth，
 因此 ⛔ 不许写成「质量不变」**。要逐字复现旧行为：`MALL_RERANK_QUANTIZE=none`。
 
-⚠️ **残留（别把本节读成"延迟达标"）**：1.7 s 对用户可见检索**仍然偏慢**（本档只砍掉一半）。
-下一个杠杆是 **ONNX Runtime**（要引 `onnxruntime`/`optimum` 并做一次导出，属**另立一步**），
-或把候选池 N=20 降到 10（那是**召回宽度**的取舍，卡上原来就把 20 定成默认，⛔ 不顺手改）。
+### 14.1 候选池缺省 **20 → 10**（批72-补4 · 2026-10-01）
 
-**基线**：`baseline_mallai_pytest` **348 → 353**（+5 = 新建 `tests/test_rerank_server_config.py`：档位缺省/规整/未知值 fail-loud/模块常量一致/`/health` 暴露；两次变异各有牙）。
-⛔ **Java 侧零改动** ⇒ 门禁与 IT 合跑未复跑。取证：`logs/2026-10-01-批72补-L1精排int8量化.md`。
+🔴 **为什么动它**：N=20 int8 仍是 **1.7 s**，对用户可见检索偏慢。N 与延迟**近似线性**（fp32 一手读数
+N=20/50/100 ⇒ 3.5/8.7/17.5 s），所以把候选池对半砍是**最省事**的那一档（零新依赖、一个配置键）。
+
+- **改了哪两处**（⛔ 两处必须是同一个数）：`app/config.py` 的 `Settings.rerank_candidates` 缺省与
+  `parse_config` 的 `_int_or(..., "mall.ai.rerank.candidates", 10)`；`app/retrieval/service.py` 的
+  `HybridSearch(rerank_pool=10)` 构造缺省（接线 `main.py` 一直是从 config 传的，prod 值以 config 为准）。
+- **延迟读数**：**int8 N=10 = 853 ms**（离线；同批同模型，见上表）。🔴 **本批（批72-补4）未重跑** ——
+  内存 commit 可用仅 **2.44 GiB**，装不下 2.27 GB 的 fp32 权重（与批72-补 记的"装不下"同条件）；
+  可引的交叉验证：离线 N=20（1737.5 ms）↔ 真 HTTP N=20（1738 ms）**相差 <1 ms** ⇒ HTTP N=10 ≈ 853 ms。
+- 🔴 **代价 = 召回宽度**：启用精排时 `recall = max(k, rerank_pool)` ⇒ 池子从 **20 收到 10**，
+  RRF 排 11 名之后的文档**不再进 cross-encoder**。**损失幅度没有量化**（要相关性标注集才能给数）。
+- **可逆**：Nacos `mall.ai.rerank.candidates=20` 即回旧宽度（代码缺省只在没配该键时生效）。
+
+⚠️ **残留（别把本节读成"延迟达标"）**：N=10 int8 约 **0.85 s**，仍不是即时。剩下的唯一杠杆是
+**ONNX Runtime**（要引 `onnxruntime`/`optimum` 并做一次导出，属**另立一步**）；再往下就是继续砍 N（召回收更多）。
+
+**基线**：`baseline_mallai_pytest` **348 → 353**（批72-补：`tests/test_rerank_server_config.py` +5）→ **357**
+（批72-补4：+4 = 候选池缺省 10 的两条契约判据 + 构造缺省 + 召回宽度真读数；四发变异逐条归位）。
+⛔ **Java 侧零改动** ⇒ 门禁与 IT 合跑未复跑。取证：`logs/2026-10-01-批72补-L1精排int8量化.md`、
+`logs/2026-10-01-批72补4-降N候选池.md`。

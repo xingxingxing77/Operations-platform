@@ -91,6 +91,13 @@ async def test_num_candidates_is_at_least_ten_times_k():
         assert out['numCandidates'] == knn_body['knn']['num_candidates']   # 回显的数 = 真发出去的数
 
 
+def test_default_rerank_pool_is_ten():
+    """批72-补4：构造缺省的候选池也是 10（与 `Settings.rerank_candidates` 缺省同一个数 —— ⛔ 两处不许不一致，
+    否则"不传参的调用方"会静默拿到旧宽度）。这里只钉构造缺省，接线（main.py 从 config 传）在那边。"""
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    assert _service(rec).rerank_pool == 10
+
+
 async def test_rrf_k_and_topk_are_echoed_from_config_not_hardcoded():
     rec = Recorder(bm25_ids=[1], knn_ids=[1])
     svc = _service(rec, rrf_k=42, top_k=7)
