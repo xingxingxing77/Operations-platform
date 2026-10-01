@@ -89,6 +89,8 @@
 
 判据：`OrderCalcAndIdempotencyIT` **15** 条（14→15：新增 `cancellingOrderClearsCouponOrderBinding`；原券用例补两条挂单断言）
 + 两把变异 M1（核销那支传 `null,null` ⇒ 两条挂单断言红）/ M2（改回 `...Selective` ⇒ 退券那条红在 `expected: null, but was: "<orderId>"`）。
+✅ **真链路活体**（本机 portal `:8085` + 云机库）：下单后 `sms_coupon_history` = `use_status=1 | order_id=178 | order_sn=202610010100000001`
+（与 `oms_order` 那行逐字同），取消后 = `0 | NULL | NULL`；探针行已清、`pms_sku_stock` id 98/102 证据行未动。
 ⚠️ 三模块 IT 合跑本轮未取数 ⇒ 合计由 **171 推算 172**（`portal 141→142` 是本类实测的单类增量，不是合跑读数）。
 
 ## 2. 购物车（`/cart`）
