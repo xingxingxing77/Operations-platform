@@ -216,7 +216,52 @@ class AiQueryGateAuditIT {
         JsonNode gate = data.path("rejectedGate");
         out.put("gate", gate.isMissingNode() || gate.isNull() ? -1 : gate.asInt());
         out.put("rowCount", data.path("rowCount").isMissingNode() ? null : data.path("rowCount").asInt());
+        JsonNode reason = data.path("reason");
+        out.put("reason", reason.isMissingNode() || reason.isNull() ? null : reason.asText());
         return out;
+    }
+
+    /**
+     * 🔴 **判据④ 的「5s 超时」那一格**（2026-10-01 批103）。
+     *
+     * <p>为什么之前造不出来：闸门只放白名单视图 + `limit ≤ 200` ⇒ 正常查询**永远很快**。
+     * 本用例的办法是**临时把白名单里那片视图换成"每行都要烧 CPU"的定义** —— `BENCHMARK(N, …)` 让
+     * 「只取 5 行」不再是「快」的理由（`LIMIT 5` 救不了它），于是 5s 到点由 JDBC 的
+     * {@code setQueryTimeout(5)} 掐断 ⇒ 端点把它映射成 **`rejectedGate=3` + reason 含「超时」**。
+     *
+     * <p>🔴 视图定义在 `finally` 里**逐字还原**（`SHOW CREATE VIEW` 取原文再写回）—— 本类别的用例还要用它取真行。
+     * ⚠️ 若某次运行里 MySQL 拒绝「视图里放 `BENCHMARK`」，本用例会红且**视图仍被还原**；那一格就该老实标 🟡（⛔ 不硬凑）。
+     */
+    @Test
+    void slowStatementHitsTheFiveSecondTimeout() throws Exception {
+        assertThat(rows()).as("前置：夹具已清干净").isZero();
+        String original = showCreateView("v_ai_product_overview");
+        try {
+            try (Connection c = AdminItMiddleware.connect(); Statement s = c.createStatement()) {
+                s.executeUpdate("CREATE OR REPLACE VIEW v_ai_product_overview AS "
+                        + "SELECT BENCHMARK(300000000, MD5('x')) AS product_id");
+            }
+            Map<String, Object> r = callAndRows(
+                    "{\"view\":\"v_ai_product_overview\",\"columns\":[\"product_id\"],\"limit\":5}");
+            assertThat(r.get("gate")).as("超时在端点上映射成闸门③").isEqualTo(3);
+            assertThat((String) r.get("reason")).as("要与「limit 超上界」那条区分开").contains("超时");
+            assertThat(rows()).as("超时同样是拒绝 ⇒ 留痕恰好 +1").isEqualTo(1);
+        } finally {
+            try (Connection c = AdminItMiddleware.connect(); Statement s = c.createStatement()) {
+                // 🔴 必须 `OR REPLACE` —— `SHOW CREATE VIEW` 回的是 `CREATE ALGORITHM=… VIEW …`，
+                //    直接执行会报 `Table 'v_ai_product_overview' already exists`（第一版就是这么红的，
+                //    而且**还原失败会把下一个用例拖红**：它拿到的还是那张慢视图 ⇒ 也超时）。
+                s.executeUpdate(original.replaceFirst("(?i)^CREATE\\s+", "CREATE OR REPLACE "));
+            }
+        }
+    }
+
+    private String showCreateView(String view) throws SQLException {
+        try (Connection c = AdminItMiddleware.connect(); Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery("SHOW CREATE VIEW " + view)) {
+            assertThat(rs.next()).as("视图应在夹具里（upgrade-t57.sql 建的）").isTrue();
+            return rs.getString("Create View");
+        }
     }
 
     @Test
