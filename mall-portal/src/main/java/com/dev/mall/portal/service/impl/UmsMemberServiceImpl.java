@@ -1,5 +1,6 @@
 package com.dev.mall.portal.service.impl;
 
+import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.stp.SaTokenInfo;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.crypto.digest.BCrypt;
@@ -485,6 +486,11 @@ public class UmsMemberServiceImpl implements UmsMemberService {
     @Override
     public UmsMember getCurrentMember() {
         UserDto userDto = (UserDto) StpMemberUtil.getSession().get(AuthConstant.STP_MEMBER_INFO);
+        if (userDto == null) {
+            // T-22：票仍有效但会话里没有会员信息（会话被清 / 换过库）时，旧代码在下一行 userDto.getId() 抛 NPE ⇒ 裸 HTTP 500。
+            // 归到「未登录」口径，抛 NotLoginException，由 PortalSaTokenExceptionHandler 转 HTTP 200 + code:401（批104）。
+            throw new NotLoginException("会话缺少会员信息", StpMemberUtil.getLoginType(), NotLoginException.INVALID_TOKEN);
+        }
         UmsMember member = memberCacheService.getMember(userDto.getId());
         if(member!=null){
             return member;
