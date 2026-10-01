@@ -68,8 +68,10 @@ docker start mall-nacos mall-redis mall-mysql mall-rabbitmq mall-es
 
 # ③ JVM（模块目录内跑，端口 8201/8085/8081 分别对应 gateway/portal/search）
 cd E:\java-agent\mall-dev
-#    🔴 jvmArguments 里必须带 -Dfile.encoding=UTF-8：Sa-Token 写响应体用的是不带字符集的
-#    String.getBytes()（javap 实测），本机 file.encoding=GBK → 网关 401/403 的中文 message 会变 GBK 字节
+#    🔴 jvmArguments 里带 -Dfile.encoding=UTF-8：Sa-Token 写响应体用的是不带字符集的
+#    String.getBytes()（javap 实测），本机 file.encoding=GBK → 中文 message 会变 GBK 字节。
+#    ⚠️ 2026-10-01 批86 起**网关这一支已从代码面修掉**（P-34：body 的非 ASCII 先转义成反斜杠-u，
+#    字节与平台编码无关）⇒ 该参数对网关 401/403 不再是必需；其它舱面（日志文件等）仍按本仓纪律带上
 mvn -o -pl mall-gateway spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"
 mvn -o -pl mall-portal  spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"
 mvn -o -pl mall-search  spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"

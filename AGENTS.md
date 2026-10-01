@@ -115,7 +115,7 @@ mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excluded
 ```
 - 🔴 `-Dtest.excludedGroups=` 必须带 `test.` 前缀；门禁别用 `-q`（会把统计信息一起吞掉）。
 - 改过 `mall-common` / `mall-mbg` ⇒ `mvn -o install -pl mall-common,mall-mbg` **必须排在下游 JVM 全部停掉之后**（Windows 换 jar 会让在跑的 JVM 懒加载 `ClassNotFoundException`，看着像代码坏了）。
-- 所有 JVM 带 `-Dfile.encoding=UTF-8`（否则网关 401/403 响应体是 GBK 字节）。
+- 所有 JVM 带 `-Dfile.encoding=UTF-8`（🔴 2026-10-01 批86 起，**网关 401/403 那一支已从代码面修掉**（P-34：`SaTokenConfig` 把 body 的非 ASCII 先转义成反斜杠-u，字节与平台编码无关），该参数对网关不再必需；其余舱面（日志文件等）仍按此纪律带上）。
 - `MSYS_NO_PATHCONV=1` 只内联给单条 `curl`，**绝不能与 mvn 同条命令**（java 拿不到 classpath，报得像 OOM 但不是）。
 - 前端：`npm run build:h5` 才是构建门（该仓 `npm run tsc` 本身是坏的）；🔴 vite 吞模板编译错还 `exit 0` ⇒ 必须 `grep` 输出里的 `error`；路由是 hash 模式。
 

@@ -5,6 +5,7 @@ import cn.dev33.satoken.reactor.context.SaReactorSyncHolder;
 import cn.dev33.satoken.reactor.filter.SaReactorFilter;
 import cn.dev33.satoken.reactor.spring.SaTokenContextRegister;
 import cn.dev33.satoken.stp.StpUtil;
+import cn.hutool.json.JSONUtil;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.constant.AuthConstant;
 import com.dev.mall.common.dto.UserDto;
@@ -207,10 +208,11 @@ class GatewayAuthFilterTest {
         MockServerWebExchange exchange = (MockServerWebExchange) result[2];
         assertThat((Boolean) result[0]).isFalse();
         assertThat(body).doesNotContain("Redis command timed out").doesNotContain("jdbc:mysql").doesNotContain("root/pw");
-        // 写进响应流的字节走平台默认字符集（本机 GBK），所以中文文案只在这里断，不在 body 上断
-        CommonResult<?> fixed = (CommonResult<?>) runWithError(new RuntimeException("内部依赖炸了：连接串 jdbc:mysql://x"));
-        assertThat(fixed.getMessage()).isEqualTo("服务处理异常");
-        assertThat(fixed.getCode()).isEqualTo(500L);
+        // 🔴 P-34 起：error 处理返回的是**已把非 ASCII 转义过的 JSON 串**（不再是 CommonResult 对象）
+        // ⇒ 中文文案可以逐字断（改前那句「字节走平台默认字符集，所以不断中文」正是本条要修的东西）
+        String fixed = (String) runWithError(new RuntimeException("内部依赖炸了：连接串 jdbc:mysql://x"));
+        assertThat(fixed).contains("\"code\":500");
+        assertThat(JSONUtil.parseObj(fixed).getStr("message")).isEqualTo("服务处理异常");
         assertThat(exchange.getResponse().getHeaders().getFirst("Content-Type")).contains("application/json");
         // T-12 的后半：错误响应上不该再有**手写**的 Access-Control-Allow-Origin（P-24 改的是过滤器顺序，见下面那组用例）
         assertThat(exchange.getResponse().getHeaders().get("Access-Control-Allow-Origin")).isNull();
@@ -221,7 +223,7 @@ class GatewayAuthFilterTest {
         assertThat((String) unauthorized[1]).contains("\"code\":401");
     }
 
-    /** 直接调过滤器上那枚真实的 error 处理函数，拿未过字符集的原始对象做断言 */
+    /** 直接调过滤器上那枚真实的 error 处理函数，取它返回的**已转义 JSON 串**做断言（P-34 起返回 String） */
     private Object runWithError(Throwable throwable) {
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get(REGISTERED).build());
         SaReactorSyncHolder.setContext(exchange);
@@ -230,6 +232,31 @@ class GatewayAuthFilterTest {
         } finally {
             SaReactorSyncHolder.clearContext();
         }
+    }
+
+    @Test
+    @DisplayName("P-34：鉴权错误体与 JVM 默认编码解耦 —— 非 ASCII 全转义，字节在 GBK/UTF-8 下逐字节相同")
+    void errorBodyIsAsciiEscapedSoPlatformCharsetCannotMojibakeIt() {
+        // 前置阳性对照：文案本身确实是中文 —— 否则「转义」这条判据在纯英文文案下无意义（空判据）
+        assertThat(CommonResult.unauthorized(null).getMessage()).contains("暂");
+        assertThat(CommonResult.failed("服务处理异常").getMessage()).contains("服务");
+
+        // ① 未知异常分支：体必须是**纯 ASCII** —— 这才是 P-34 的核心（平台编码从此影响不了字节）
+        String unknown = (String) runWithError(new RuntimeException("内部依赖炸了"));
+        assertThat(unknown).matches("\\A[\\x00-\\x7F]*\\z");
+        assertThat(JSONUtil.parseObj(unknown).getStr("message")).isEqualTo("服务处理异常");
+
+        // ② 401 分支：Sa-Token 那句中文字面量转义后仍能逐字取回（改前它落在 GBK 字节上，客户端解成 U+FFFD）
+        dependencyFailure = null;
+        String unauthorized = (String) drive(REGISTERED, null)[1];
+        assertThat(unauthorized).matches("\\A[\\x00-\\x7F]*\\z");
+        assertThat(JSONUtil.parseObj(unauthorized).getLong("code")).isEqualTo(401L);
+        assertThat(JSONUtil.parseObj(unauthorized).getStr("message"))
+                .isEqualTo(CommonResult.unauthorized(null).getMessage());
+
+        // ③ 阴性对照：ASCII 不许被过度转义（否则 body 白胖、可读性白丢）
+        assertThat(SaTokenConfig.asciiEscaped("{\"code\":401,\"message\":\"ok\"}"))
+                .isEqualTo("{\"code\":401,\"message\":\"ok\"}");
     }
 
     // ---------- P-24：CORS 过滤器要排在鉴权过滤器之前 ----------

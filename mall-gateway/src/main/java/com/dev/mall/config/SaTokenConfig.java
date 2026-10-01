@@ -93,24 +93,50 @@ public class SaTokenConfig {
     }
 
     /**
-     * 自定义异常处理
+     * 自定义异常处理。
+     *
+     * 🔴 **P-34**：本方法返回的字符串最终由 Sa-Token 落地 ——
+     * `sa-token-reactor-spring-boot3-starter:1.42.0` 的 `SaReactorOperateUtil.writeResult()` 那行是
+     * `bufferFactory().wrap(result.getBytes())`，**`getBytes()` 不带 charset = 取 JVM 默认编码**
+     * （本机 zh-CN Windows 上是 GBK）⇒ 响应头声明 `charset=utf-8`、字节却是 GBK，
+     * 客户端按 utf-8 解就得到 U+FFFD 乱码。之前只是靠「所有 JVM 都带 `-Dfile.encoding=UTF-8`」这一条运行纪律掩盖着。
+     * 本仓**不给上游库打补丁** ⇒ 这里**把非 ASCII 一律转义成 JSON 的反斜杠-u 转义形式**：JSON 的语法字符全是 ASCII，
+     * 转义只会落在字符串内部（语义、解析结果都不变），而 ASCII 字节在 GBK 与 UTF-8 下**逐字节相同**
+     * ⇒ 从此与 JVM 默认编码无关。
      */
-    private CommonResult handleException(Throwable e) {
-        //设置错误返回格式为JSON
+    private String handleException(Throwable e) {
         // 跨域响应头只由 GlobalCorsConfig 的 CorsWebFilter 决定：这里再手写一个 Access-Control-Allow-Origin: *
         // 既与「带凭证」的 CORS 模式冲突，也会在错误响应上叠出第二个 ACAO 头
         SaHolder.getResponse()
                 .setHeader("Content-Type", "application/json; charset=utf-8")
                 .setHeader("Cache-Control", "no-cache");
         if (e instanceof NotLoginException) {
-            return CommonResult.unauthorized(null);
+            return asciiEscaped(CommonResult.unauthorized(null).toString());
         }
         if (e instanceof NotPermissionException) {
-            return CommonResult.forbidden(null);
+            return asciiEscaped(CommonResult.forbidden(null).toString());
         }
         // 未知异常只回固定文案：e.getMessage() 会把内部实现细节（连接串、SQL、依赖组件版本等）直接吐给调用方
         log.warn("网关鉴权处理异常 uri={}", safeRequestPath(), e);
-        return CommonResult.failed("服务处理异常");
+        return asciiEscaped(CommonResult.failed("服务处理异常").toString());
+    }
+
+    /**
+     * 把 JSON 文本里的非 ASCII 字符转义成 JSON 的反斜杠-u 形式（JSON 规范允许、解析结果逐字不变），
+     * 使输出字节序列与平台默认编码无关 —— 起因与取值理由见 {@link #handleException}。
+     * 代理对（非 BMP）逐半转义仍是合法 JSON，两个半区拼回去就是原字符。
+     */
+    static String asciiEscaped(String json) {
+                StringBuilder sb = new StringBuilder(json.length() + 16);
+        for (int i = 0; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (c < 0x80) {
+                sb.append(c);
+            } else {
+                sb.append(String.format("\\u%04x", (int) c));
+            }
+        }
+        return sb.toString();
     }
 
     private String safeRequestPath() {

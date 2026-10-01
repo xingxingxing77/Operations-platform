@@ -98,7 +98,7 @@ username = "test"   password 为明文、长度 6、前缀 "12"
 
 ### 本轮顺带查出的两条（不在 40 项清单里）
 
-1. 🔴 **网关错误响应的中文字节 = 平台默认字符集**。Sa-Token `SaReactorOperateUtil.writeResult` 调不带字符集的 `String.getBytes()`（`javap` 实测），本机 `file.encoding=GBK`（Java 17 + 中文 Windows）→ 响应头声明 `charset=utf-8` 但字节是 GBK，**改前**所有 401/403 的 message 严格 UTF-8 客户端解析必炸（我自己两次把它当成判据工具的错）。加 `-Dfile.encoding=UTF-8` 启动后实测恢复正常。⇒ 已写进 runbook §1 的启动命令；Linux 容器默认为 UTF-8 故 prod 不受影响，但**别把这条当环境噪音**，任何 Windows/GBK 环境跑后台都会复现。
+1. 🔴 **网关错误响应的中文字节 = 平台默认字符集**。Sa-Token `SaReactorOperateUtil.writeResult` 调不带字符集的 `String.getBytes()`（`javap` 实测），本机 `file.encoding=GBK`（Java 17 + 中文 Windows）→ 响应头声明 `charset=utf-8` 但字节是 GBK，**改前**所有 401/403 的 message 严格 UTF-8 客户端解析必炸（我自己两次把它当成判据工具的错）。加 `-Dfile.encoding=UTF-8` 启动后实测恢复正常。⇒ 已写进 runbook §1 的启动命令；Linux 容器默认为 UTF-8 故 prod 不受影响，但**别把这条当环境噪音**，任何 Windows/GBK 环境跑后台都会复现。🔴 **2026-10-01 批86 已从代码面修掉（= PC 仓登记的 `P-34`）**：`mall-gateway/SaTokenConfig.handleException` 现在把非 ASCII **一律转义成 JSON 的反斜杠-u 形式**再交给 Sa-Token（`writeResult` 那个 `getBytes()` 于是影响不到字节）⇒ **不再依赖 `-Dfile.encoding=UTF-8` 这条运行纪律**。一手读数（**故意不带**该参数启动）：响应体 84 字节且**纯 ASCII**（`{"code":401,"message":"\u6682\u672a\u767b\u5f55\u6216token\u5df2\u7ecf\u8fc7\u671f"}`，解析回原中文）；变异（把转义摘掉）⇒ 立刻退回 48 字节 GBK（`d4 dd ce b4 …`）。
 2. 🟡 **`/mall-admin/minio/upload` 在网关白名单里**（免登录可上传），同时它又落在 T-09 的 6 条未登记缺口里 → 打开 deny 开关也**不会**收掉它（白名单在权限层之前）。这是 B5 `T-36`（上传无校验）的同一条路径，处置时两处要一起看。
 
 ### 未固化与未验（诚实清单）
