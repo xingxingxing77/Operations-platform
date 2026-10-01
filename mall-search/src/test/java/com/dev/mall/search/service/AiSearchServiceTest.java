@@ -3,6 +3,7 @@ package com.dev.mall.search.service;
 import com.dev.mall.search.domain.AiSearchResult;
 import com.dev.mall.search.domain.EsProduct;
 import com.dev.mall.search.domain.EsProductVO;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -287,6 +288,42 @@ class AiSearchServiceTest {
         assertThat(result.isFallback()).isTrue();
         assertThat(result.getReason()).isEqualTo("upstream-bad-shape");
         assertThat(result.getList()).as("阳性对照：BM25 那页真被取回来了").hasSize(2);
+    }
+
+    // ===== 12. 契约层：**序列化之后** list[] 里真的有 highlightName =====
+    //
+    // 🔴 为什么单独钉这两条：「Java 对象上有这个字段」≠「HTTP 响应里有这个字段」。
+    //    `AiSearchResult.list` 声明的是 `List<EsProduct>`，高亮在子类 `EsProductVO` 上 ——
+    //    只有 Jackson 按**运行期类型**序列化，前端才拿得到。前端 `mall-app-web/src/pages/product/list.vue:74`
+    //    是 `v-if="item.highlightName"`，拿不到就静默回退成 `name`（页面照常、高亮消失 = 最像"没事"的失败）。
+    @Test
+    @DisplayName("契约层：AI 路径序列化后 list[] 带 highlightName（声明的是 List<EsProduct>，靠运行期类型带出去）")
+    void serializedAiListCarriesHighlightName() throws Exception {
+        upstreamBody = "{\"code\":200,\"message\":\"success\",\"data\":{\"hits\":[{\"id\":45,\"score\":0.9}]}}";
+        when(esProductService.highlightByIds(any(), any()))
+                .thenReturn(List.of(vo(45L, "小米蓝牙耳机", "<em>小米</em>蓝牙耳机")));
+
+        AiSearchResult result = service().search("小米", "product", "ticket-abc", 1, 10);
+        String json = new ObjectMapper().writeValueAsString(result);
+
+        assertThat(json).as("list[] 的元素必须把 highlightName 带进 JSON，否则前端只能回退用 name")
+                .contains("\"highlightName\":\"<em>小米</em>蓝牙耳机\"");
+        assertThat(json).as("阳性对照：同一条的裸 name 也在 ⇒ 这段 JSON 确实是那条商品，不是空壳")
+                .contains("\"name\":\"小米蓝牙耳机\"");
+    }
+
+    @Test
+    @DisplayName("契约层：回落路径的 list[] 同样带 highlightName（前端那条「回落不带高亮」的注释已过期）")
+    void serializedFallbackListCarriesHighlightName() throws Exception {
+        when(esProductService.search(anyString(), any(), any(), anyInt(), anyInt(), anyInt(), any(), any()))
+                .thenReturn(page(vo(45L, "小米蓝牙耳机", "<em>小米</em>蓝牙耳机")));
+
+        AiSearchResult result = service().search("小米", "product", null, 1, 10);   // 没票 ⇒ 回落
+
+        assertThat(result.isFallback()).isTrue();
+        assertThat(new ObjectMapper().writeValueAsString(result))
+                .as("回落那条走的是 Page<EsProduct>（里面装的也是 VO）⇒ 同样要带出去")
+                .contains("\"highlightName\":\"<em>小米</em>蓝牙耳机\"");
     }
 
     private static Page<EsProduct> page(EsProduct... products) {

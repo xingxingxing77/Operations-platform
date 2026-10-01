@@ -232,7 +232,13 @@ mvn -o -pl mall-search test "-Dtest=SearchEsChainIT" "-Dtest.excludedGroups=" "-
   高亮是 IK 分析器的产物，Java 侧拼必然与真实搜索不一致）。
   🔴 **没有多一跳**：仍是一次 ES 查询（把 `findAllById` 换成 `terms + highlight` 的 `NativeQuery`），
   顺序仍以**命中顺序**为准（ES 不保证按入参顺序回）。词不在文档里 ⇒ `highlightName` 为 `null`，前端回退用 `name`。
-  取证：`logs/2026-10-01-批72补2-AI检索展开带高亮.md`（真 ES 的 `SearchEsChainIT` 4/4，含"换查不到的词就无高亮"的阳性对照）。
+  🔴 **契约层的两条判据（必须一起读）**：`list` 声明的是 `List<EsProduct>` 而高亮在子类 `EsProductVO` 上 ⇒
+  **只有 Jackson 按运行期类型序列化，前端才拿得到**（前端是 `v-if="item.highlightName"`，拿不到就静默回退成 `name`、
+  页面照常但高亮没了）。所以另有两条**真序列化**判据钉住：AI 路径与**回落路径**的 `list[]` 在 JSON 里都真的带 `highlightName`
+  （🔴 回落那条一直是 VO ⇒ `mall-app-web/src/pages/product/list.vue:233` 那句「回落不带高亮」是**过期注释**，
+  ⛔ 本仓未改前端仓那个文件，只记事实）。
+  取证：`logs/2026-10-01-批72补2-AI检索展开带高亮.md`（真 ES 的 `SearchEsChainIT` 4/4，含"换查不到的词就无高亮"的阳性对照；
+  §6 追记 = 契约层补验与变异）。
 - 🔴 **永不 5xx**（D72 同形口径）：票没带 / mall-ai 连不上 / mall-ai 自己降级 / 上游 4xx·5xx / 响应形状不认识
   —— 五种都回落本机 BM25 并回 **HTTP 200**。`reason` 取值（前端据此分辨要不要重新换票）：
 
