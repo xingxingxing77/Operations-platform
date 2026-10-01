@@ -106,6 +106,22 @@ E:\python3.13\python.exe -m venv .venv                                  # 首次
 #     🔴 量化档 `MALL_RERANK_QUANTIZE`：**缺省 int8**（2.07× 加速），`none` = 旧的 fp32 ⇒ 读数与代价见 `docs/api/ai.md` §14
 #     🔴 候选池 `mall.ai.rerank.candidates` **代码缺省 10**（批72-补4 由 20 收到 10，拿召回宽度换延迟）⇒ 见 `docs/api/ai.md` §14.1
 #     ⚠️ 它是会吃 CPU 的口，`/rerank` 缺 `X-Mall-Internal-Token` ⇒ **真 401**（不能匿名驱动）；收口按 §3.2 只停自己起的
+#
+# ④.6 🔴 **向量面对齐作业**（`jobs/embedding_job.py`，批71 落码；**常驻形态＝乙 / 失败账＝Ⅰ**，见 `docs/decisions.md` **D77**）—— 本文件此前也没有这件
+#     三张面：product（`pms`→`ai_product_vector`）/ faq（admin 内部口→`ai_faq_vector`）/ comment（`pms_comment`→`ai_comment_vector`）；一趟 tick 补缺、刷变、删多（只 embed 变化集）。
+#     🔴 它是**独立常驻进程**（⛔ 不挂进 `app/main.py` 的 lifespan）：由进程管理器守护，生产 Linux 用 systemd、本机 Windows 用 NSSM；与 ④ 的 :8000 **不是一个进程**。
+#     起法（dev，前台/手工；🔴 cwd 必须是 mall-ai，入口是**模块**不是脚本）：
+#       cd E:\java-agent\mall-dev\mall-ai
+#       .venv\Scripts\python.exe -m jobs.embedding_job --interval 30 --face all
+#     判据⑤-4 要求「增量 ≤1 分钟」⇒ interval 必须 ≤60（缺省 30）；`--face {all|product|faq|comment}` 选面、`--once` 只跑一趟、`--dry-run` 不写索引只报该补/该刷/该删。
+#     巡检：真读数看日志里的 `embedded=/unchanged=` 与三张索引的 `_count`；先跑 `--dry-run` 看不写的那一版。
+#     systemd（生产**模板**，⛔ 本仓不代部署；路径按现场填；⛔ 凭据不写进 unit —— 仍只从 Nacos 读）：
+#       [Service]
+#       WorkingDirectory=/opt/mall/mall-ai
+#       ExecStart=/opt/mall/mall-ai/.venv/bin/python -m jobs.embedding_job --interval 30 --face all
+#       Restart=always
+#       RestartSec=10
+#     ⚠️ **失败账先不建**（D77 取 Ⅰ）：对齐失败只进日志、靠重跑自愈；确需追溯再走 DDL 纸面（`plan/05` `T-58`）。
 ```
 
 ### 1.1 一个会静默毁掉启动的坑（2026-09-21 16:0x 自纠）
