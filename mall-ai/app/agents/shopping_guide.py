@@ -22,6 +22,10 @@ SLOTS = ("budget", "scene", "category")
 REQUIRED = ("budget", "scene")          # category 可选：从话里能推就推，推不出就用整句去搜
 MAX_ASK_RETRY = 5
 
+# 卡片渲染字段：随命中的 `meta` 从向量索引带回来（`ai_product_vector` 里那四列），
+# ⇒ 常规路径**零回源** `/product/detail`。源 = `pms` 索引，与 `jobs/embedding_job.py` 落的那几列同名。
+CARD_FIELDS = ["price", "pic", "name", "sub_title"]
+
 # 场景词表（与帮助中心/商品语料无关，是"用户想拿它干什么"的枚举）
 SCENE_WORDS = ("通勤", "运动", "跑步", "游戏", "办公", "学生", "旅行", "降噪", "听歌", "拍照", "轻度", "入门")
 # 品类词表（本仓商品语料里真出现过的写法）
@@ -97,9 +101,9 @@ def build_query(prefs: dict, fallback_text: str) -> str:
 async def recommend(search, prefs: dict, *, top_k: int = 3, fallback_text: str = "", l2=None) -> dict:
     """复用 A2 的商品面检索 → 取候选（**这时还没法按预算筛**，见下）。
 
-    🔴 为什么预算筛选挪到 :func:`card_items`：向量索引 `ai_product_vector` 里**没有 `price`**
-    （本批现查：只有 name/sub_title/keywords/category_name/publish_status/delete_status/vec）——
-    在这一层"按预算筛"会拿不到价、等于没筛。所以这里只做召回，价与其余的渲染字段回源 portal。
+    🔴 为什么预算筛选挪到 :func:`card_items`：这一层只做召回，**按预算筛要拿到价**，而价与渲染字段
+    随命中的 `meta` 一起回来（`meta_fields=CARD_FIELDS`）—— 所以筛在 :func:`card_items`。
+    （改前索引里没有 `price/pic` ⇒ 只能回源 portal；现已随 `pms` 源一起落进索引，见 `jobs/embedding_job.py`。）
 
     🔴 **A2.2 L2（`l2`）是唯一一处云端精排调用点**（判据⑥ 用源码扫描自证）：
        它只重排**这次召回出来的那几条**（≤ `MAX_CANDIDATES`），⛔ 不引入新文档、⛔ 不改条数。
@@ -111,7 +115,10 @@ async def recommend(search, prefs: dict, *, top_k: int = 3, fallback_text: str =
     if not query:
         return {"hit": False, "items": [], "reason": "empty-query"}
     try:
-        hits = await search.search_texts(query, "product", top_k=max(top_k * 3, 6))
+        # 🔴 `meta_fields`：卡片要的渲染字段随命中一起带回来（**不再回源** `/product/detail`）。
+        #    只带 `price/pic/name/sub_title`，它们**不并进** `text` ⇒ 不污染精排与词面闸。
+        hits = await search.search_texts(query, "product", top_k=max(top_k * 3, 6),
+                                        meta_fields=CARD_FIELDS)
     except Exception as e:  # noqa: BLE001 - 检索断了就回"没找到"，⛔ 不把对话打断
         return {"hit": False, "items": [], "reason": f"search:{type(e).__name__}"}
     # 🔴 D75 丙裁那一族的同一把尺（2026-10-01 A4 活体现证）：**库里没有对应的东西时，kNN 也会随手给几条**
@@ -136,7 +143,9 @@ async def recommend(search, prefs: dict, *, top_k: int = 3, fallback_text: str =
 async def card_items(java, hits: list[dict], prefs: dict, *, limit: int = 3) -> list[dict]:
     """把候选翻成**卡片载荷**并**在这里按预算筛**（前端要 `productId/标题/图/价/副标题` 自带，⛔ 不发二次请求）。
 
-    🔴 渲染字段不在向量索引里 ⇒ 回源 portal 的 `/product/detail/{id}`（那才是权威）。
+    🔴 渲染字段的**首选来源是命中自带的 `meta`**（`recommend` 用 `meta_fields` 从向量索引带回来的
+    `price/pic/name/sub_title`）⇒ 常规路径**零回源**。索引里没有这几列（存量文档、别的语料面）时
+    才回源 portal 的 `/product/detail/{id}`（那才是权威），行为与改前逐字相同。
     取不到详情的那一条**照样出卡**（用索引里的名字、价留空）—— ⛔ 不因为一次取数失败就把候选藏起来。
     """
     budget = prefs.get("budget")
@@ -144,17 +153,28 @@ async def card_items(java, hits: list[dict], prefs: dict, *, limit: int = 3) -> 
     for hit in hits:
         if len(items) >= limit:
             break
-        detail = await _detail(java, hit["id"])
-        price = _as_price(detail.get("price"))
+        meta = hit.get("meta") or {}
+        price = _as_price(meta.get("price"))
+        name = meta.get("name") or ""
+        sub_title = meta.get("sub_title") or ""
+        pic = meta.get("pic") or ""
+        grounded = price is not None and bool(name)
+        if not grounded:                                 # 索引里没带出来 ⇒ 回源（改前的老路）
+            detail = await _detail(java, hit["id"])
+            price = _as_price(detail.get("price"))
+            name = detail.get("name") or name
+            sub_title = detail.get("subTitle") or sub_title
+            pic = detail.get("pic") or pic
+            grounded = bool(detail)
         if budget is not None and price is not None and price > float(budget):
             continue                                     # 预算真的起作用（这一句就是判据①/② 的承载体）
         items.append({
             "productId": hit["id"],
-            "name": detail.get("name") or hit.get("text", ""),
-            "subTitle": detail.get("subTitle") or "",
+            "name": name or hit.get("text", ""),
+            "subTitle": sub_title,
             "price": price,
-            "pic": detail.get("pic") or "",
-            "grounded": bool(detail),
+            "pic": pic,
+            "grounded": grounded,
         })
     return items
 

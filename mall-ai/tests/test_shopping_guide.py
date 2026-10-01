@@ -40,7 +40,8 @@ class StubMemory:
 
 class StubJava:
     """订单路径不需要真数；商品详情替身给的是**卡片渲染字段**（价/图/名/副标题）。
-    🔴 这份字段在真环境里只有 portal 的 `/product/detail/{id}` 有 —— 向量索引里没有 price/pic。
+    🔴 这份字段现在有**两条**来源：向量索引的 `meta`（首选）与 portal 的 `/product/detail/{id}`（兜底）。
+    替身只模拟后者 ⇒ 「零回源」那条判据靠 `detail_calls` 为空来断（见下面 `StubSearchWithMeta`）。
     """
 
     def __init__(self, detail_missing_for=()):
@@ -101,7 +102,7 @@ class StubSearchNoOverlap:
     def __init__(self, texts=("耐克运动鞋 男子休闲鞋", "海澜之家 短袖T恤")):
         self.texts = list(texts)
 
-    async def search_texts(self, query, corpus="product", *, top_k=None):
+    async def search_texts(self, query, corpus="product", *, top_k=None, meta_fields=None):
         return [{"id": 900 + i, "score": 0.02, "text": t, "meta": {}} for i, t in enumerate(self.texts)]
 
 
@@ -349,6 +350,60 @@ async def test_card_items_respects_the_limit():
     items = await sg.card_items(StubJava(), [{"id": i, "text": f"商品{i}"} for i in range(100, 110)],
                                 {}, limit=3)
     assert len(items) == 3
+
+
+# ---------- 卡片渲染字段随索引回来 ⇒ 零回源（2026-10-01） ----------
+
+class StubSearchWithMeta:
+    """商品面替身：命中自带 `meta`（`recommend` 用 `meta_fields` 从向量索引带回来的那四列）。"""
+
+    def __init__(self, ids=(100, 101, 102, 103)):
+        self.ids = list(ids)
+        self.prices = {i: PRICES[k] for k, i in enumerate(self.ids)}
+        self.meta_fields_seen = None
+
+    async def search_texts(self, query, corpus="product", *, top_k=None, meta_fields=None):
+        self.meta_fields_seen = meta_fields
+        return [{"id": i, "score": 0.5, "text": f"{query} 商品{i}",
+                 "meta": {"price": self.prices[i], "name": f"商品{i}", "sub_title": f"副标题{i}",
+                          "pic": f"pic{i}.jpg"}}
+                for i in self.ids]
+
+
+async def test_card_items_uses_index_meta_and_never_calls_the_portal():
+    """🔴 主判据：渲染字段随索引带回 ⇒ **一次都不回源**（`detail_calls` 为空是硬读数）。"""
+    java = StubJava()
+    hits = await StubSearchWithMeta().search_texts("耳机", "product")
+    items = await sg.card_items(java, hits, {"budget": 500})
+    assert java.detail_calls == []                                    # ⛔ 零回源
+    assert [it["price"] for it in items] == [120.0, 280.0, 460.0]     # 980 被预算筛掉
+    assert items[0]["name"] == "商品100" and items[0]["subTitle"] == "副标题100"
+    assert items[0]["pic"] == "pic100.jpg" and items[0]["grounded"] is True
+
+
+async def test_card_items_from_index_meta_alone_still_filters_by_budget():
+    """索引那条路也要真筛预算（价从 `meta` 来，不是从回源来）。"""
+    java = StubJava()
+    hits = await StubSearchWithMeta().search_texts("耳机", "product")
+    items = await sg.card_items(java, hits, {"budget": 460})
+    assert [it["price"] for it in items] == [120.0, 280.0, 460.0]
+    assert java.detail_calls == []
+
+
+async def test_card_items_falls_back_to_the_portal_when_index_lacks_the_fields():
+    """阳性对照：命中没带 `meta`（存量文档 / 别的语料面）⇒ 老路照走，**回源那一次必须真发生**。"""
+    java = StubJava()
+    items = await sg.card_items(java, [{"id": 100, "text": "商品100"}], {"budget": 500})
+    assert java.detail_calls == [100]
+    assert items[0]["price"] == 120.0 and items[0]["pic"] == "pic100.jpg"
+
+
+async def test_recommend_asks_for_the_card_fields_in_meta():
+    """口径：`recommend` 必须显式请求那四列 —— 漏了就静默退回"整页回源"（读数=回源次数变多）。"""
+    s = StubSearchWithMeta()
+    out = await sg.recommend(s, {"budget": 500, "scene": "通勤", "category": "耳机"})
+    assert out["hit"] is True
+    assert s.meta_fields_seen == sg.CARD_FIELDS
 
 
 async def test_recommend_without_search_degrades():

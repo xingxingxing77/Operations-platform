@@ -317,7 +317,7 @@ class _Java:
 
 
 class _Search:
-    async def search_texts(self, query, corpus="product", *, top_k=None):
+    async def search_texts(self, query, corpus="product", *, top_k=None, meta_fields=None):
         # 同 A4 夹具：文本要与 query 有字面重叠（闸看的是这个词面），否则会被判 no-evidence
         return [{"id": 1, "text": f"{query} 耳机一", "score": 0.5, "meta": {}},
                 {"id": 2, "text": f"{query} 耳机二", "score": 0.4, "meta": {}}]

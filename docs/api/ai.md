@@ -122,6 +122,12 @@
 
 每个出站调用：**显式 `httpx.Timeout(5.0, connect=2.0)`** + **tenacity 3 次指数退避重试**；fallback 三档按"谁坏了"分 —— `NONE`（成功）/ `PARTIAL`（单工具重试耗尽 ⇒ 调用方跳过它、整链继续）/ `FULL`（通道级：没配 base-url ⇒ 整链降级，变成 `X-AI-Fallback: true` + `done.finishReason=fallback`）。httpx 客户端由 `app.state` 注入，**请求内不许现建现关**（`tests/test_no_adhoc_http_client.py` 会扫）。
 
+🔴 **A4 卡片不再固定回源第 3 条那条口**（2026-10-01，批84）：`ai_product_vector` 的文档现已带 `price`/`pic`
+（源 = `pms` 索引的同名列，`jobs/embedding_job.py` 落进 doc；存量文档由同一趟作业**就地 `_update` 补齐**
+—— 只补这两个字段、**不重算向量**，所以不花 embedding 的钱）。A4 用 `search_texts(..., meta_fields=CARD_FIELDS)`
+把它们随命中带回，常规路径**零 `/product/detail`**；索引里没有这几列时（存量文档 / 别的语料面）才退回 `/product/detail/{id}`。
+真读数（含"零回源"的阳性对照）见 `logs/2026-10-01-批84-A4卡片免回源-向量索引补pic与price.md`。
+
 **安全四件 `app/security/`**：`ai_ticket`（自签短期 JWT，HS256，claims = `sub/sid/scope/iat/exp/jti`；验签失败/过期分别收敛成 `bad-signature`/`expired`）、`auth`（scope 门 + 审计留痕）、`redact`（出站帧脱敏名单 + 泄漏检测器）、`prompt_boundary`（用户输入包 `<user_data>` 并**转义尖括号**）。
 
 **新的错误判别（第 4 条）**：票的 `scope` 不含 `chat` ⇒ **HTTP 403 + `code:40301`**（**不是** 401 —— 401 在这条通道已被 B-F2 锁死成"重换票"，而 scope 不足重换也换不来权限）。

@@ -23,6 +23,8 @@ MAPPING = {
             'src_hash': {'type': 'keyword'},
             'category_name': {'type': 'keyword'},
             'price': {'type': 'scaled_float', 'scaling_factor': 100},
+            # 卡片渲染字段：只存不索引（A4 的卡片要它，见 `shopping_guide.card_items`）
+            'pic': {'type': 'keyword', 'index': False},
             'publish_status': {'type': 'integer'},
             'delete_status': {'type': 'integer'},
             'vec': {'type': 'dense_vector', 'dims': 1024, 'similarity': 'cosine',

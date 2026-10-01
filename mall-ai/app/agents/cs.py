@@ -281,7 +281,7 @@ def build_graph(java, search, memory=None, checkpointer=None, l2=None, marketing
             finish, pending, note = "clarify", PENDING_SHOPPING, None
         else:
             got = await shopping_guide.recommend(search, prefs, fallback_text=text, l2=l2)
-            # 🔴 卡片载荷（含价与图）在这里成形：向量索引里没有 price/pic，回源 portal 才拿得到
+            # 🔴 卡片载荷（含价与图）在这里成形：渲染字段随命中的 `meta` 从向量索引带回来，常规路径零回源
             items = await shopping_guide.card_items(java, got.get("items", []), prefs)
             prices = shopping_guide.prices_of(items) or list(last_prices)
             note = None if items else got.get("reason")

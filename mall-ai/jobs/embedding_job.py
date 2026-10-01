@@ -52,6 +52,8 @@ class TickResult:
     embedded: int = 0
     deleted: int = 0
     unchanged: int = 0
+    # 就地补齐的卡片渲染字段条数（`price`/`pic`，不重算向量）
+    payload_filled: int = 0
     seconds: float = 0.0
     dry_run: bool = False
     # faq 面（A2.1 的第二张面）：源是 admin 的内部只读口，块级增量与商品面同形
@@ -80,17 +82,19 @@ async def _es_get(client: httpx.AsyncClient, base: str, path: str, body: dict | 
 async def fetch_pms(client: httpx.AsyncClient, es: str, size: int = 100) -> dict[int, dict[str, str]]:
     """商品面源 = `pms` 索引（只含上架未删的 20 来条，远小于 size ⇒ 单页够）。"""
     code, body = await _es_get(client, es, '/pms/_search',
-                               {'size': size, '_source': ['id', 'name', 'subTitle', 'keywords'],
+                               {'size': size, '_source': ['id', 'name', 'subTitle', 'keywords', 'price', 'pic'],
                                 'query': {'match_all': {}}, 'sort': [{'id': 'asc'}]})
     if code != 200:
         raise RuntimeError(f'读 pms 失败 HTTP {code}：{json.dumps(body, ensure_ascii=False)[:160]}')
-    out: dict[int, dict[str, str]] = {}
+    out: dict[int, dict[str, Any]] = {}
     for h in body['hits']['hits']:
         s = h.get('_source') or {}
         if s.get('id') is None:
             continue
         out[int(s['id'])] = {'name': s.get('name') or '', 'sub_title': s.get('subTitle') or '',
-                             'keywords': s.get('keywords') or ''}
+                             'keywords': s.get('keywords') or '',
+                             # 🔴 卡片渲染字段：随文档一起落，A4 就不用回源 `/product/detail` 了
+                             'price': s.get('price'), 'pic': s.get('pic') or ''}
     return out
 
 
@@ -107,6 +111,25 @@ async def fetch_vector_state(client: httpx.AsyncClient, es: str, index: str) -> 
         s = h.get('_source') or {}
         if s.get('product_id') is not None:
             out[int(s['product_id'])] = s.get('src_hash') or ''
+    return out
+
+
+async def fetch_vector_payload(client: httpx.AsyncClient, es: str, index: str) -> dict[int, dict]:
+    """向量索引里**已有的卡片渲染字段**（`price`/`pic`）。用来做「就地补 payload」：
+    这两个字段不进 `src_hash` ⇒ 存量文档不会被 `need` 挑中重新 embed，得单独 `_update` 一次（⛔ 不重算向量）。"""
+    code, body = await _es_get(client, es, f'/{index}/_search',
+                               {'size': 1000, 'seq_no_primary_term': False,
+                                '_source': ['product_id', 'price', 'pic'],
+                                'query': {'match_all': {}}}, method='POST')
+    if code == 404:
+        return {}
+    if code != 200:
+        raise RuntimeError(f'读 {index} payload 失败 HTTP {code}：{json.dumps(body, ensure_ascii=False)[:160]}')
+    out: dict[int, dict] = {}
+    for h in body['hits']['hits']:
+        s = h.get('_source') or {}
+        if s.get('product_id') is not None:
+            out[int(s['product_id'])] = {'price': s.get('price'), 'pic': s.get('pic')}
     return out
 
 
@@ -141,6 +164,21 @@ async def run_tick(settings: Settings, *, dry_run: bool = False, es: str | None 
             code, body = await _es_get(client, base_es, f'/{index}', MAPPING, method='PUT')
             log.info('建索引 %s -> HTTP %d %s', index, code, str(body)[:80])
 
+        # 卡片渲染字段的就地补齐（只 `_update` 这两个字段，⛔ 不动向量 —— 所以不花 embed 的钱）
+        have_payload = await fetch_vector_payload(client, base_es, index)
+        for pid in sorted(pms):
+            if pid not in vec:
+                continue
+            cur, want = have_payload.get(pid) or {}, pms[pid]
+            if cur.get('price') == want.get('price') and (cur.get('pic') or '') == (want.get('pic') or ''):
+                continue
+            code, body = await _es_get(client, base_es, f'/{index}/_update/{pid}?refresh=true',
+                                       {'doc': {'price': want.get('price'), 'pic': want.get('pic') or ''}},
+                                       method='POST')
+            if code not in (200, 201):
+                raise RuntimeError(f'补 payload 商品 {pid} 失败 HTTP {code}：{json.dumps(body, ensure_ascii=False)[:120]}')
+            res.payload_filled += 1
+
         embedder = Embedder(client, base_ollama)
         for pid in need:
             f = pms[pid]
@@ -149,6 +187,7 @@ async def run_tick(settings: Settings, *, dry_run: bool = False, es: str | None 
             doc = {'product_id': pid, 'name': f['name'], 'sub_title': f['sub_title'],
                    'keywords': f['keywords'], 'category_name': '', 'publish_status': 1,
                    'delete_status': 0, 'vec': vector,
+                   'price': f.get('price'), 'pic': f.get('pic') or '',
                    'src_hash': src_hash(f['name'], f['sub_title'], f['keywords'])}
             code, _ = await _es_get(client, base_es, f'/{index}/_doc/{pid}?refresh=true', doc, method='PUT')  # noqa: E501
             if code not in (200, 201):
@@ -159,8 +198,9 @@ async def run_tick(settings: Settings, *, dry_run: bool = False, es: str | None 
             if code not in (200, 404):
                 raise RuntimeError(f'删除商品 {pid} 失败 HTTP {code}')
     res.seconds = round(time.monotonic() - t0, 2)
-    log.info('tick 完成 pms=%d vector=%d embedded=%d deleted=%d unchanged=%d 用时=%ss',
-             res.pms_docs, res.vector_docs, res.embedded, res.deleted, res.unchanged, res.seconds)
+    log.info('tick 完成 pms=%d vector=%d embedded=%d deleted=%d unchanged=%d payload=%d 用时=%ss',
+             res.pms_docs, res.vector_docs, res.embedded, res.deleted, res.unchanged,
+             res.payload_filled, res.seconds)
     return res
 
 
