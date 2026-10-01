@@ -18,11 +18,14 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -62,6 +65,13 @@ class AiQueryGateAuditIT {
     private static final String TOKEN = "it-b76-ai-query-placeholder-not-a-secret";
     private static final String URL = "/internal/ai/query";
 
+    // 🔴 闸门② 的只读账号：**本类自己在容器里建一个**（`CREATE USER` + 只授 SELECT）。理由：
+    //    产品面的只读账号是部署件（归用户/DBA，卡上也这么写照），但**容器是夹具自己的东西** ——
+    //    没有它，「闸门②过了会怎样」（判据④ 的放行格 / 判据⑤ 的「放行 ⇒ 不增行」阳性对照）永远造不出来，
+    //    那两格只能一直是 🟡。夹具名带 `it_` 前缀，且这些容器是一次性的（run 完即回收）。
+    private static final String READONLY_USER = "it_ai_ro";
+    private static final String READONLY_PASSWORD = "it-ai-ro-" + UUID.randomUUID();
+
     @Autowired
     private MockMvc mockMvc;
 
@@ -71,12 +81,53 @@ class AiQueryGateAuditIT {
     @DynamicPropertySource
     static void middleware(DynamicPropertyRegistry registry) {
         AdminItMiddleware.start();
+        // 🔴 建只读账号必须排在 `start()` **之后** —— 容器没起时 `getMappedPort()` 会抛
+        //    「Mapped port can only be obtained after the container is started」（第一版写成 @BeforeAll 就是这么红的）。
+        provisionReadOnlyAccount();
         registry.add("spring.datasource.url", AdminItMiddleware::jdbcUrl);
         registry.add("spring.datasource.username", AdminItMiddleware::username);
         registry.add("spring.datasource.password", AdminItMiddleware::password);
         registry.add("spring.data.redis.host", AdminItMiddleware::redisHost);
         registry.add("spring.data.redis.port", () -> String.valueOf(AdminItMiddleware.redisPort()));
         registry.add("SA_TOKEN_JWT_SECRET", () -> TEST_ONLY_JWT_SECRET);
+        // 闸门②（只读账号）：指到**同一个容器**，但用本类自己建的只读账号 —— 主数据源一个字节不碰。
+        registry.add("mall.ai.query.readonly-url", AdminItMiddleware::jdbcUrl);
+        registry.add("mall.ai.query.readonly-username", () -> READONLY_USER);
+        registry.add("mall.ai.query.readonly-password", () -> READONLY_PASSWORD);
+    }
+
+    /**
+     * 在夹具容器里建只读账号（幂等）—— 这是**夹具的自建件**，产品面的只读账号仍归用户/DBA。
+     * 授权面只给 `SELECT`，且限定在夹具当前库上（`DATABASE()`）。
+     */
+    /**
+     * 用 **root** 建只读账号 —— 夹具里的 app 账号（`mall_it`）**没有 `CREATE USER` 权限**（第一版拿它建，
+     * 报 `Access denied; you need … the CREATE USER privilege(s)`）。root 口令由 Testcontainers 的
+     * `MySQLContainer` 定，不同版本取值不同 ⇒ 这里按候选表试，⛔ 不因为试不通就退回"用主账号当只读账号"
+     * （那等于把闸门②做成不存在）。
+     */
+    private static void provisionReadOnlyAccount() {
+        SQLException last = null;
+        for (String rootPw : List.of("test", "mall_it")) {
+            try (Connection c = DriverManager.getConnection(AdminItMiddleware.jdbcUrl(), "root", rootPw);
+                 Statement s = c.createStatement()) {
+                String schema = "mall_admin_it";
+                try (ResultSet rs = s.executeQuery("SELECT DATABASE()")) {
+                    if (rs.next() && rs.getString(1) != null) {
+                        schema = rs.getString(1);
+                    }
+                }
+                s.executeUpdate("CREATE USER IF NOT EXISTS '" + READONLY_USER + "'@'%' IDENTIFIED BY '"
+                        + READONLY_PASSWORD + "'");
+                s.executeUpdate("GRANT SELECT ON `" + schema + "`.* TO '" + READONLY_USER + "'@'%'");
+                s.executeUpdate("FLUSH PRIVILEGES");
+                return;
+            } catch (SQLException e) {
+                last = e;
+            }
+        }
+        throw new IllegalStateException("夹具里建只读账号失败（root 两个候选口令都试过）："
+                + (last == null ? "?" : last.getMessage()), last);
     }
 
     @BeforeEach
@@ -93,17 +144,17 @@ class AiQueryGateAuditIT {
     void everyRejectedGateWritesExactlyOneRow() throws Exception {
         assertThat(rows()).as("前置：夹具已清干净").isZero();
 
-        // 四道闸门各一发。闸门②必然拒（只读账号未配）—— 这一格恰好也把"没配就不回落主账号"量到了。
+        // 🔴 2026-10-01 批102 起：闸门②**已有只读账号**（本类在夹具容器里自建）⇒ 它不再「必然拒」。
+        //    所以这里只发**会拒**的三道（①③④）；「闸门②过了会怎样」移到下面两个用例去量（判据④ 的放行格 + 判据⑤ 的阳性对照）。
         int[] gates = {
                 callAndGate("{\"view\":\"pms_member\",\"columns\":[\"id\"],\"limit\":5}"),          // ① 视图不在白名单
-                callAndGate("{\"view\":\"v_ai_product_overview\",\"columns\":[\"product_id\"],\"limit\":5}"), // ② 只读账号未配
                 callAndGate("{\"view\":\"v_ai_product_overview\",\"columns\":[\"product_id\"],\"limit\":201}"), // ③ limit 超上界
                 callAndGate("{\"view\":\"v_ai_product_overview\",\"columns\":[\"member_phone\"],\"limit\":5}"), // ④ 脱敏黑名单
         };
 
-        assertThat(gates).as("四发各自的 rejectedGate（逐发点名，不是「有个数就行」）")
-                .containsExactly(1, 2, 3, 4);
-        assertThat(rows()).as("每一发拒绝恰好一行").isEqualTo(4);
+        assertThat(gates).as("三发各自的 rejectedGate（逐发点名，不是「有个数就行」）")
+                .containsExactly(1, 3, 4);
+        assertThat(rows()).as("每一发拒绝恰好一行").isEqualTo(3);
 
         // 留痕的形状：类型/来源/处置，以及 detail 里记的是**规则**不是原始输入
         List<String> detail = queryStrings(
@@ -111,7 +162,6 @@ class AiQueryGateAuditIT {
                         + "FROM ums_risk_event WHERE event_type='ai_text2sql' ORDER BY id");
         assertThat(detail).containsExactly(
                 "ai_text2sql|mall-ai|block|1",
-                "ai_text2sql|mall-ai|block|2",
                 "ai_text2sql|mall-ai|block|3",
                 "ai_text2sql|mall-ai|block|4");
 
@@ -122,11 +172,51 @@ class AiQueryGateAuditIT {
         //    将来谁往 detail 里多塞一个键（比如 rawQuestion），这条会立刻红。
         List<String> details = queryStrings(
                 "SELECT CAST(detail AS CHAR) FROM ums_risk_event WHERE event_type='ai_text2sql' ORDER BY id");
-        assertThat(details).hasSize(4).allSatisfy(d -> {
+        assertThat(details).hasSize(3).allSatisfy(d -> {
             List<String> names = new ArrayList<>();
             objectMapper.readTree(d).fieldNames().forEachRemaining(names::add);
             assertThat(names).containsExactlyInAnyOrder("gate", "reason", "view");
         });
+    }
+
+    /**
+     * 🔴 **判据④ 的放行那两格**（2026-10-01 批102 补齐）：闸门② 有了只读账号之后，
+     * 「合法对象放行」与「`limit=200` **正好上界**放行」才第一次有承载体 —— 这两格此前一直标 🟡。
+     * 同一条也顺手把**判据⑤ 缺的那半阳性对照**（「放行 ⇒ `ums_risk_event` 不增行」）量到了。
+     */
+    @Test
+    void whitelistedQueryPassesGateTwoAndReturnsRows() throws Exception {
+        assertThat(rows()).as("前置：夹具已清干净").isZero();
+
+        Map<String, Object> ok = callAndRows("{\"view\":\"v_ai_product_overview\",\"columns\":[\"product_id\"],\"limit\":5}");
+        assertThat(ok.get("gate")).as("闸门②过了 ⇒ 不该再回 rejectedGate").isEqualTo(-1);
+        assertThat((Integer) ok.get("rowCount")).as("真从视图取回行（视图由夹具的 upgrade-t57.sql 建）").isNotNull();
+        assertThat(rows()).as("🔴 判据⑤ 的阳性对照：**放行 ⇒ 不增行**").isZero();
+
+        // 判据④ 的另一半：`limit` **正好** 上界 200 ⇒ 放行（⛔ 不是截断到 200、也不是拒）
+        Map<String, Object> atBound = callAndRows("{\"view\":\"v_ai_product_overview\",\"columns\":[\"product_id\"],\"limit\":200}");
+        assertThat(atBound.get("gate")).as("limit=200 是**上界**，必须放行").isEqualTo(-1);
+        assertThat(rows()).as("放行不发留痕").isZero();
+
+        // 🔴 阳性对照（防「两条都被放行」这种恒真）：201 与 200 只差 1 ⇒ 必须拒在闸门③
+        assertThat(callAndGate("{\"view\":\"v_ai_product_overview\",\"columns\":[\"product_id\"],\"limit\":201}"))
+                .as("如果 201 也被放行 ⇒ 上界根本没在跑").isEqualTo(3);
+        assertThat(rows()).as("这一发拒了 ⇒ 恰好 +1").isEqualTo(1);
+    }
+
+    /** 发一发查询，回 `{gate, rowCount}`：`gate` = `rejectedGate`（没被拒时 -1）。 */
+    private Map<String, Object> callAndRows(String json) throws Exception {
+        MvcResult res = mockMvc.perform(post(URL)
+                .contentType(MediaType.APPLICATION_JSON)
+                .header("X-Mall-Internal-Token", TOKEN)
+                .content(json)).andReturn();
+        assertThat(res.getResponse().getStatus()).isEqualTo(200);
+        JsonNode data = objectMapper.readTree(res.getResponse().getContentAsString()).path("data");
+        Map<String, Object> out = new LinkedHashMap<>();
+        JsonNode gate = data.path("rejectedGate");
+        out.put("gate", gate.isMissingNode() || gate.isNull() ? -1 : gate.asInt());
+        out.put("rowCount", data.path("rowCount").isMissingNode() ? null : data.path("rowCount").asInt());
+        return out;
     }
 
     @Test
