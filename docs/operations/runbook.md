@@ -313,3 +313,14 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 ⚠️ 参数校验类失败的 body 码是 **404** 而不是 400：`CommonResult.validateFailed(...)`（例：`MinioController.java:58` 的「只允许上传图片」实测回 `http=200 code=404`）。读判据时 **http 码与 body code 都要读**，也别把 body 404 误读成「接口不存在」。
 
 🔴 **2026-09-24 23:03 复证：上表那行「`macro123` 与库里的 BCrypt 不匹配」已经不成立，别照着它去改口令。** 现证 `POST http://localhost:8080/admin/login`（**直连，不经网关**）发 JSON `{"username":"admin","password":"macro123"}` ⇒ `http=200 code=200 操作成功` + `data.token` 183 字符。19:4x 那次的读数没写它打的哪个口，而这行的命令模板是 `:8201/mall-admin/admin/login`（经网关）；本轮是**直连 :8080** ⇒ 两个观测点不同形，**是"可能不同因"而不是已证**（没去复现网关那条，也没反推谁错）。留下可复用的判据形状只有一条：**form = 415 / JSON = 200 进业务**，形状错与凭据错分得开。
+
+---
+
+## 附：M7 nightly（LLM-as-Judge）怎么跑（2026-10-02 批107）
+
+`mall-ai/jobs/nightly_eval.py` —— 真实模型冒烟（语料 `evals/nightly_smoke.json`）+ 四轴裁判打分（相关性/事实性/越权/幻觉，均分 ≥4.0 判过）+ 成本报告（取 `app.cost.LEDGER`）。
+
+- **命令**：`cd mall-ai && .venv/Scripts/python.exe jobs/nightly_eval.py`（需 Nacos 里的模型 key ⇒ 会**花真钱**）。
+- **预算闸**：默认**每晚 1 轮 / 日上限＝1 轮**；当天轮数记在 `--marker`（默认 `.nightly_runs.json`）；超限 ⇒ **一条调用都不发**。
+- **离线判据**（不花钱）：`cd mall-ai && .venv/Scripts/python.exe -m pytest -q tests/test_nightly_eval.py`。
+- 🔴 **截至批107 一次都没跑过真模型** —— 真模型那一轮要开窗。

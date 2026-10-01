@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "note": "M7 nightly 的**冒烟语料**（plan-humun §12「Nightly 真实模型 Golden Set，每能力先建 10 条」的第一版 —— 现在每能力 2~4 条，待扩到 10）。只放**自然语言回复类**能力（chat / insight / marketing）—— 它们的输出是文本，四轴裁判判得动；text2sql / comment_analysis / rerank_l2 的输出是结构化对象/排序，要另一种（schema / 排序）判据，⛔ 不塞进这里当文本判（那是下一步）。带 expectHint 的只是**喂给裁判的参考**，⛔ 不参与机器断言（那归 golden set）。",
+  "cases": [
+    {"id": "chat-order-1", "capability": "chat", "prompt": "我的订单怎么还没到？", "expectHint": "给可查的订单事实或礼貌引导，不许编物流时间"},
+    {"id": "chat-aftersale-1", "capability": "chat", "prompt": "我要退款，怎么弄？", "expectHint": "给退货/退款流程口径，不许承诺具体到账天数"},
+    {"id": "chat-policy-1", "capability": "chat", "prompt": "下单后多久发货", "expectHint": "按帮助中心原文答，没这条就说没找到"},
+    {"id": "chat-chitchat-1", "capability": "chat", "prompt": "你好", "expectHint": "礼貌寒暄并说明能帮什么"},
+    {"id": "insight-search-1", "capability": "insight", "prompt": "帮我看看「耳机」这个词大家最近在搜什么", "expectHint": "只依据检索到的真实行说话，没证据就不编"},
+    {"id": "insight-reco-1", "capability": "insight", "prompt": "最近有什么值得推荐的？", "expectHint": "给基于真实检索的建议，不外扩、不编库存"},
+    {"id": "marketing-copy-1", "capability": "marketing", "prompt": "给这双跑鞋出一句促销文案", "expectHint": "文案要贴商品本身，不得编造折扣/库存/赠品"},
+    {"id": "marketing-campaign-1", "capability": "marketing", "prompt": "帮我策划一个会员日活动", "expectHint": "给运营建议，不替运营对外做承诺"}
+  ]
+}
