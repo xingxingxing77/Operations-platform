@@ -370,6 +370,23 @@ class StubSearchWithMeta:
                 for i in self.ids]
 
 
+async def test_degraded_profile_read_never_overwrites_the_stored_profile():
+    """🔴 批85 现证的缺陷：读降级 ⇒ `stored` 空 ⇒ 那一写会把画像**截断**成"这句抽到的键"。
+    守卫 = 读降级时**根本不写**（`saves` 必须为空）。阳性对照在下一个用例里。"""
+    mem = StubMemory(degraded=True)
+    graph = _graph(memory=mem)
+    await _ask(graph, "我要买手机，通勤用", member_id=12)
+    assert mem.saves == [], f"读降级还写了画像：{mem.saves}"
+
+
+async def test_healthy_profile_read_still_writes_back():
+    """阳性对照：读正常时该写还是写（⛔ 没把功能一起关掉）。"""
+    mem = StubMemory()
+    graph = _graph(memory=mem)
+    await _ask(graph, "我要买手机，通勤用", member_id=12)
+    assert mem.saves, "读正常却没写回画像"
+
+
 async def test_card_items_uses_index_meta_and_never_calls_the_portal():
     """🔴 主判据：渲染字段随索引带回 ⇒ **一次都不回源**（`detail_calls` 为空是硬读数）。"""
     java = StubJava()

@@ -265,7 +265,10 @@ def build_graph(java, search, memory=None, checkpointer=None, l2=None, marketing
         if shopping_guide.wants_cheaper(text):
             prefs = shopping_guide.cheaper(prefs, last_prices)
         # 抽到就写回（表是真相）；⛔ 写失败不挡用户
-        if memory is not None and prefs and prefs != stored:
+        # 🔴 **但读降级时不许写**：`degraded=True` ⇒ `stored` 是空的（画像压根没读到）⇒ 这一写会把库里那份
+        #    **截断**成"这句话里抽到的键"。批85 真链路现证：把偏好表锁住跑一轮追问 ⇒ 画像里的 `budget` 被抹掉，
+        #    之后再问就不带预算直接追问了。读不到就别碰它 —— 少写一次无害，写坏一次是**不可逆**的丢数据。
+        if memory is not None and prefs and not degraded and prefs != stored:
             await memory.save(member_id, prefs)
 
         ask_retry = int(state.get("ask_retry") or 0)
