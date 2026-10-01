@@ -244,6 +244,11 @@ mvn -o -pl mall-search test "-Dtest=SearchEsChainIT" "-Dtest.excludedGroups=" "-
   **DOM 读数**：5 张卡片标题全是 `UNI-RICH-TEXT`，内含 `<span style="font-style:italic; color: rgb(246,60,65)">小米</span>`
   （`utils/highlight.ts` 的 `<em>`→`<span>` 产物）；**阳性对照**：分类浏览（`?sid=19` → portal MySQL 那条腿，无 `highlightName`）
   同一位置渲染成 `UNI-TEXT`、**红色 span 数 = 0** ⇒ 两分支确实按 `v-if="item.highlightName"` 分流、不恒真。
+  🔴 **回落路也量了（批72-补9 · 2026-10-01 21:1x）**：同样起 gateway/portal/search + `dev:h5` 但**不起 `mall-ai`** ⇒ `/aiSearch` 必回落。
+  DOM 仍是 6 卡全 `UNI-RICH-TEXT` + 红 span「小米」；**归属证据** = 提示条文本「**AI 检索暂不可用，已按普通搜索展示**」
+  （它只在 `aiFallback=true` 时出现，而 `aiFallback` 只由 `/aiSearch` 响应的 `fallback` 赋值、ES 那支恒 `false`）⇒ 走的确是该口且 `fallback=true`。
+  两条路卡序不同（本批 vs 补8 的 34/33/28/39/27）⇒ 不同源。截图 `.qoder-tmp/b88/h5-aisearch-fallback-pixel.png`。
+  ⛔ 第三条腿（`/esProduct/search`，匿名或显式排序）没单独量像素 —— 服务端高亮有 `T-34`、渲染组件与前两路同一个，**故意不重复**。
   截图 `.qoder-tmp/b88/h5-aisearch-pixel.png`；⇒ §159 那句「真机 DOM 未实测」**在 `/aiSearch` 这条上已闭环**。
 - 🔴 **永不 5xx**（D72 同形口径）：票没带 / mall-ai 连不上 / mall-ai 自己降级 / 上游 4xx·5xx / 响应形状不认识
   —— 五种都回落本机 BM25 并回 **HTTP 200**。`reason` 取值（前端据此分辨要不要重新换票）：
