@@ -35,7 +35,7 @@
 - 真支付宝回调**不走这两条**：`AlipayServiceImpl.java:101,152` → `paySuccessByOrderSn` → Service `paySuccess`，门控不影响生产支付。
 - 🔴 **`cancelTimeOutOrder` 的 `data` 自 2026-09-23 批4 起是「本轮真关掉的单数」**（改前恒 `null`，因为控制器把服务层返回值丢了）：`code:200 + data=N + message="已取消超时订单 N 单"`，`N=0` 也照实回 `0`（不是 `null`）。⚠️ 该响应体形状**只由零容器单测 `OmsPortalOrderDevOpsControllerTest`（两条）钉住，HTTP 端到端半边本轮未复测**（要起 portal 且开 `mall.order.dev-endpoints.enabled`，本批是零 JVM 的 C 档）。
 - 前端 `mall-app-web/src/pages/money/pay.vue:41,100-104` 在 `VITE_USE_ALIPAY!=='true'` 时依赖 `/order/paySuccess` → **联调必须用 dev 配置起 portal**。
-- 🔴 门控的代价：prod 里超时取消**没有任何入口**（定时器 `OrderTimeOutCancelTask.java:13` 的 `@Component` 是注释掉的），登记在 `../decisions.md` 的「已知未做」表。
+- 🔴 **门控的代价（2026-10-01 批104 更正：这一格已不是"没有任何入口"）**：`dev-endpoints` 门控只关掉 **HTTP 入口** —— `/order/paySuccess`、`/order/cancelTimeOutOrder` 在 prod 是 404（`mall.order.dev-endpoints.enabled` 基线 `false`）；但**超时取消的兜底定时器在 prod 是开的**：`OrderTimeOutCancelTask` 的 `@Component` 已由「注释掉」换成配置门控（`@ConditionalOnProperty(mall.order.timeout-cancel.enabled)`），`application-prod.yml:15` = `true`（**D47**／2026-09-23 批14 前置）。~~prod 里超时取消没有任何入口（`OrderTimeOutCancelTask.java:13` 的 `@Component` 是注释掉的）~~ 旧口径存档 —— 那是 2026-09-21 `dev-endpoints` 门控刚落地时的账，`D47` 当晚已补；详情见 `../decisions.md` `D30` 代价①（现带更正）与「已知未做」表。
 
 ### 1.2 取消订单的两层归属与 MQ 语义
 

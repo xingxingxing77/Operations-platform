@@ -499,7 +499,7 @@ mvn -o -pl mall-portal test "-Dtest=*IT" -Dtest.excludedGroups= -Dsurefire.failI
 - 新增 7 条全在 `ProductIndexSyncServiceTest`，钉的是「什么时候该往失败账上动笔」：`give_up` 落账带商品 id 与判过的动作 / 反复失败只累加不新增行 / 刷成功才销账（阳性对照）/ 队列满那条**带得上是哪个商品** / 停机残留逐条落账 / **旁账写不进不许带倒业务线程** / 重放在开关关掉时照样走得通。
 - 新增 `EsSyncFailLogIT` 5 条（真表，C 档）：列名↔`resultMap` 逐列读出、累加语义、销账范围与幂等、`selectPendingProductIds` 的去重+倒序+limit、两个端点的内部凭据守卫。**这条是必需的**——单测用的是内存替身，mapper XML 列名写错一个字母只会让字段静默变 null，门禁一条都不会红。
 - 🔴 变异证明（两处咬不同层）：**M-C** 摘掉 mapper `bumpPending` 的 `AND status='PENDING'` ⇒ IT `repeatedFailureAccumulatesOnThePendingRowOnly` 红（`expected: 0 but was: 1`）；**M-D** 把 `executor.execute(task)` 改回 `submit(task)` ⇒ 单测 `queueFullDropKeepsTheProductId` 与 `shutdownRecordsEveryLeftoverTask` **两条**红。两次都逐字节还原并读回核对（`.qoder-tmp/b24-mutate.py`）。
-- 🟡 IT 合跑账面：**预计 83 → 88**（admin 9→14）。本轮只跑了 admin 单模块四张 IT（**14/14 / 10:19 min**，含夹具表数 78→79 之后另外三类没红），**三模块合跑未复跑** ⇒ 按铁律只标 🟡。恢复后第一条命令：
+- 🟡 IT 合跑账面：**预计 83 → 88**（admin 9→14）。本轮只跑了 admin 单模块四张 IT（**14/14 / 10:19 min**，含夹具表数 78→79 之后另外三类没红），**三模块合跑未复跑** ⇒ 按铁律只标 🟡。🔴 **2026-10-01 批104 补记：这句「三模块合跑未复跑」早已结清** —— 合跑自批60 起多次复跑，**现值只认队列 `baseline_it_combined`**。恢复后第一条命令：
   `mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excludedGroups=" "-Dsurefire.failIfNoSpecifiedTests=false" "-DargLine=<AGENTS.md §5 那份限内存 argLine>"`
 - ⚪ 非代码问题（记账防重提）：`.qoder-tmp/b24-mutate.py` 第一版用 `subprocess.call(["mvn", ...])` 直接 `FileNotFoundError`——本机 shell=False 只补 `.exe` 不查 `PATHEXT`，必须写 `mvn.cmd`。**后果更值得记**：异常发生在还原之前，变异态的 mapper 留在盘上没人还原，是 `git diff --numstat` + 逐字节比对才发现的 ⇒ 变异工装从此必须把还原放进 `finally`。
 ## 32. 基线 113 → **117**（2026-09-24 15:0x 批25：D53 代价③ 挂钩 + 文档字段守卫）
@@ -510,7 +510,7 @@ mvn -o -pl mall-portal test "-Dtest=*IT" -Dtest.excludedGroups= -Dsurefire.failI
 - 🔴 一条**工装结论**（防下一个会话重走）：本类最初想做"扫源码数花括号切方法"的结构判据，现证**不成立**——
   注释/字符串里的 `{` 会带偏计数（实测把 `updateVerifyStatus` 切成 4531 字的胖方法），于是"所有写口都挂了"是恒真读出来的。判据形状改成行为断言。
 - 变异 **M-E**（摘掉 recommand 那句挂钩）⇒ 只红 `recommendStatusWriteRegistersSync`（`Wanted but not invoked`）；还原逐字节相同。
-- 🟡 未实测：后台真点"推荐/新品"后 ES 文档值跟着变（要 D/E 档）；三模块 IT 合跑仍未复跑（命令同 §31）。
+- 🟡 未实测：后台真点"推荐/新品"后 ES 文档值跟着变（要 D/E 档）；三模块 IT 合跑仍未复跑（命令同 §31）。🔴 **2026-10-01 批104 补记：后半句「合跑仍未复跑」早已结清**（合跑现值只认队列 `baseline_it_combined`）；**前半句「后台真点后 ES 值跟着变」仍缺 D/E 档读数**，照旧挂。
 
 ## 33. 券抵扣判据进网 + 一次对「相等类判据」的验尸（2026-09-26 17:1x~17:3x，批30 P1 欠账结清）
 

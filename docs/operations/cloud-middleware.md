@@ -256,7 +256,7 @@ SELECT id, lock_stock FROM pms_sku_stock WHERE id IN (98,102);              -- �
 | 9 | 本机停中间件 | ✅ 本机 `mall-*` running = 0（只剩按需）；🟡 "释放 2.1~3.2 G" 只量到**过程值**（本机 avail 2.75 GB 时 portal+mvn 在跑），未做同条件前后对照 |
 | 10 | IT | ⬜ 未跑（要本机按需起 Docker，见 `AGENTS.md` §5 的限内存 argLine） |
 
-🔴 **未做/待办**：ES healthcheck、redis 回读、真下单链路、IT 复跑回写基线、云机 17 个匿名卷残留清理（需授权）、本轮七处仓库改动仍未提交（并发会话在跑批25）。
+🔴 **未做/待办**：ES healthcheck、redis 回读、真下单链路、IT 复跑回写基线（🔴 **2026-10-01 批104 补记：已结清** —— IT 合跑自批60 起多轮复跑并回写，**现值只认队列 `baseline_it_combined`**）、云机 17 个匿名卷残留清理（需授权）、本轮七处仓库改动仍未提交（并发会话在跑批25——这是 2026-09-24 当时的账）。
 ✅ 其中「portal 往 `localhost:9411` 发 span 刷 `ConnectException`」这条已在 20:1x 结案，**方向改了**：当时我写的"正解是关 tracing"被实测推翻
 ——多一个 `mall-zipkin` 只占 **212 MiB 云内存**、出向 0 字节（span 是本机→云机＝入向），换来的是 gateway/portal **已声明却没处可发**的链路真能看，
 所以起服务比改 yml 关掉更划算（做法与判据见 §13）。

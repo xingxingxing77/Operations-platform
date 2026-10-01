@@ -165,7 +165,7 @@
 ## D30 免付支付与全站超时取消改成「配置门控」，不用 `@Profile`
 **为什么**：`T-05`（`POST /order/paySuccess`，本人对自己待付订单不付钱即置已支付 + 真实扣库存）与 `T-41`（`POST /order/cancelTimeOutOrder`，定时器 `OrderTimeOutCancelTask.java:13` 是 `//@Component` → 这条会员接口成了全站超时取消的**唯一活入口**）是同一个形状：**系统/运维级写操作挂在已登录会员接口上**。两者都不能直接下线——前端 `mall-app-web/src/pages/money/pay.vue:41,100-104` 在 `VITE_USE_ALIPAY!=='true'` 时就是拿 `paySuccess` 当支付主路径（支付宝沙箱凭据仍未到位，见下表「支付宝真实通道」），下线即断掉 dev 全部下单-支付链路；`cancelTimeOutOrder` 则是联调超时取消的唯一驱动手段。用户 2026-09-21 在三个口径里选了「两者都门控」。
 **落法**：两条映射整体移进 `mall-portal/.../controller/OmsPortalOrderDevOpsController.java`（`:24` 的 `@ConditionalOnProperty(name = "mall.order.dev-endpoints.enabled", havingValue = "true")`），基线 `application.yml` 写 `false`、只有 `application-dev.yml` 写 `true`；**路径不变**故网关路由与 Sa-Token 白名单零改动。**没有用 `@Profile("dev")`**：基线 `application.yml:6-7` 就把 `spring.profiles.active` 写死成 `dev`，用 profile 做门等于「忘了改 profile 就默认开着」；开关键与本仓既有惯例（`alipay.refund.enabled`、`mall.member.auth-code-echo`）一致 —— **默认关，要开必须显式写**。
-**代价（三条）**：① 🔴 生产环境这两条实测 **HTTP 404**（映射根本不存在）→ **超时订单取消在 prod 没有任何入口**：定时器是死的、HTTP 入口被门控，待付订单会长期占着 `pms_sku_stock.lock_stock`。这是本条**明确留给业务/运维的未决项**（恢复 `@Component` 定时器、或按 Q9 口径做成带独立凭据的内部接口），不是「已彻底解决」。② dev 联调支付流程依赖这个键，谁删掉 `application-dev.yml` 那行，H5 非支付宝分支就静默变 404。③ 真支付宝回调**不受影响** —— `AlipayServiceImpl.java:101,152` 走 `paySuccessByOrderSn` → Service 层 `paySuccess`，不经过这条映射（已读码确认，防止误判门控把生产支付也关了）。
+**代价（三条）**：① 🔴 生产环境这两条**HTTP 入口**实测 **HTTP 404**（映射根本不存在）。🔴 **2026-10-01 批104 更正：「超时订单取消在 prod 没有任何入口」已不成立** —— 定时器当晚就由 **D47**（2026-09-23 批14 前置）从「`@Component` 被注释掉」换成配置门控（`@ConditionalOnProperty(mall.order.timeout-cancel.enabled)`），`application-prod.yml:15` = `true` ⇒ **prod 有兜底定时器在跑**（扫描 SQL 另加 `IFNULL(o.order_type,0)=0` 把秒杀单让给 `SeckillPreheatTask`）。~~超时订单取消在 prod 没有任何入口：定时器是死的、HTTP 入口被门控，待付订单会长期占着 `pms_sku_stock.lock_stock`。这是本条明确留给业务/运维的未决项（恢复 `@Component` 定时器、或按 Q9 口径做成带独立凭据的内部接口），不是「已彻底解决」。~~ **（原文存档；该未决项已由 D47 闭合，见「已知未做」表 `T-41` 行与 D47）**。② dev 联调支付流程依赖这个键，谁删掉 `application-dev.yml` 那行，H5 非支付宝分支就静默变 404。③ 真支付宝回调**不受影响** —— `AlipayServiceImpl.java:101,152` 走 `paySuccessByOrderSn` → Service 层 `paySuccess`，不经过这条映射（已读码确认，防止误判门控把生产支付也关了）。
 **推翻条件**：支付宝沙箱凭据到位、或业务确认生产不需要模拟支付 → 直接删掉这个控制器而不是留着开关；若改走「内部接口 + 独立凭据」（Q9 口径），本条作废并按那条重记。
 
 ## D31 网关权限层：默认保持现网可用，收紧留给配置开关 + 先补 `ums_resource` 登记
@@ -317,7 +317,7 @@
 
 **⚠️ 「零在用的」不等于「没有候选」**（2026-09-22 就地补记；上一版这里只写了"没有在用的机制"，提交信息却声称已记候选 —— 那句是过度声明，本次补齐）：sa-token 1.42.0 自带同 Token 机制，`cn/dev33/satoken/same/SaSameUtil.class` 与 `SaSameTemplate.class`（外加 `SameTokenInvalidException`）在本地仓库的 jar 里**实测存在**，但本仓 `grep -rn "same-token|sameToken|SaSameUtil" --include=*.yml --include=*.java mall-*/src` **无命中** ⇒ 没在用。它的语义是**短时临时 token**（每次调用现取、带过期），与本条选的「静态共享密钥 + 无默认值 fail-loud」不是同一件事：临时 token 要处理取用时机与 clocks skew，而 `T-13` 的诉求是"任何服务被直连时都能拒"，静态键 + 前缀守卫更好逐服务复用。**结论仍是按 D-2=A 做**，候选记在这里，免得下一轮把"没有在用的"读成"没有可选项"、或反过来拿它推翻已拍的口径。
 
-**✅ portal 侧的逐服务读数（2026-09-22 13:4x 真跑；凭据值走本机环境变量，收口即删，不落仓库与日志）**：直连 `:8085/internal/returnApply/4/refund` —— 无凭据 **真 HTTP 401** `缺少内部凭据`、错凭据 **401** `内部凭据无效`、对凭据进到业务层（`code:500 退款通道未开启`）；C 端旧路径直连 **404**；带对凭据**经网关**打 `/mall-portal/internal/...` 仍是 `401 暂未登录` ⇒ 凭据不能替代登录态。同轮清掉 D40 那条硬账：改了 `mall-common` 之后网关照常启动（Netty 8201）。⚠️ **另两台服务自己的 `/internal/**` 守卫尚未单独验** —— admin 目前没有内部接口，search 的写侧仍挂在 `T-13`，这条"逐服务"的账没全清。
+**✅ portal 侧的逐服务读数（2026-09-22 13:4x 真跑；凭据值走本机环境变量，收口即删，不落仓库与日志）**：直连 `:8085/internal/returnApply/4/refund` —— 无凭据 **真 HTTP 401** `缺少内部凭据`、错凭据 **401** `内部凭据无效`、对凭据进到业务层（`code:500 退款通道未开启`）；C 端旧路径直连 **404**；带对凭据**经网关**打 `/mall-portal/internal/...` 仍是 `401 暂未登录` ⇒ 凭据不能替代登录态。同轮清掉 D40 那条硬账：改了 `mall-common` 之后网关照常启动（Netty 8201）。⚠️ **2026-10-01 批104 更正**：~~admin 目前没有内部接口~~ 已不成立 —— admin 现有**五个** `/internal/` 控制器（`InternalProductIndexSyncController`（`/internal/product/index-sync/failures|replay`）、`InternalProductSkuController`（`DELETE /internal/product/{pid}/sku/{skuId}`）、`StockReconcileController`（`/internal/stock`）、`InternalAiQueryController`（`/internal/ai`）、`InternalHelpController`（`/internal/help`）），都由 mall-common `InternalAuthConfig` 要 `X-Mall-Internal-Token`（🔴 但这些口各自的 HTTP 端到端守卫**仍未单独验** —— 本行"逐服务账没全清"的结论不变）。另两台服务自己的 `/internal/**` 守卫尚未单独验 —— search 的写侧仍挂在 `T-13`，这条"逐服务"的账没全清。
 
 🔴 顺带纠正一条判据写法：**阳性对照本身要先证明它是活的**。第一次经网关的对照拿到 503，我差点据此写"网关路由不通"——真实原因是我那时已经把 portal 停了；重起 portal 才拿到 200。跑反证之前必须先看对照是否真的通过。
 
@@ -610,8 +610,8 @@ cron 改 `${mall.order.timeout-cancel.cron:0 0/10 * ? * ?}`；② `application.y
 ② SKU 那支额外**去掉「未提交的行全部 delete」**（改为保留 + INFO 记 id）；
 ③ 实现类 `update()` 上把 `@Transactional(rollbackFor = Exception.class)` 显式写出来（见下面的改判）；
 ④ 只读对账：`selectStockAnomalies`（`lock_stock<0` 或 `stock-lock_stock<0`，两列都 `IFNULL`）+
-`GET /internal/stock/anomalies` —— 放 `/internal/` 是因为 admin 没有登录鉴权（`T-13` 未修）而
-`InternalAuthConfig` 对 `/internal/**` 统一要内部凭据 ⇒ **不需要"记得给每个新端点加守卫"**。这是 mall-admin 第一个内部接口。
+`GET /internal/stock/anomalies` —— 放 `/internal/` 是因为 ~~admin 没有登录鉴权（`T-13` 未修）~~ 而
+`InternalAuthConfig` 对 `/internal/**` 统一要内部凭据 ⇒ **不需要"记得给每个新端点加守卫"**。这是 mall-admin 第一个内部接口。🔴 **2026-10-01 批104 更正**：「admin 没有登录鉴权」这句已过期 —— **2026-09-25 批28**（`logs/2026-09-25-批28-admin鉴权实施.md`）起 admin 自身接了登录守卫 `AdminAuthWebConfig`（直连端口匿名 ⇒ 真 HTTP 401，是 `D52` 代价① 的归属解法；实施批28）。**但把只读对账口放 `/internal/` 的结论不变**：`/internal/**` 的 `X-Mall-Internal-Token` 守卫（mall-common `InternalAuthConfig`）与后台登录态是两层，`AdminAuthWebConfig:57-61` 现证其白名单里就含 `/internal/**`（刻意不叠登录态）。
 
 **🔴 本条自带一处改判（计划前提被实测判掉）**：拍板 #4 的原文是「`update()` 无事务 ⇒ 补 `@Transactional`」。
 现证接口 `PmsProductService.update():31` 一直有它；M1（只摘实现类那行）四条判据全绿，
