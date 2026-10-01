@@ -21,6 +21,13 @@ import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.ResponseBody;
 import org.springframework.web.multipart.MultipartFile;
 
+import javax.imageio.ImageIO;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+
 /**
  * C 端会员图片上传（批29 乙组 Q1-a/Q1-b）。给「评价带图」与「退货凭证」用，此前全仓唯一的上传实现是后台的
  * {@code mall-admin/.../MinioController.java}，而它挂在后台登录态后面 ⇒ 顾客根本传不了图。
@@ -42,6 +49,10 @@ import org.springframework.web.multipart.MultipartFile;
 @RequestMapping("/member/file")
 public class MemberFileController {
     private static final Logger LOGGER = LoggerFactory.getLogger(MemberFileController.class);
+
+    /** 缩略图变体尺寸：沿用库内既有先例 `!cc_350x449`（`docs/frontend/app.md`「媒体缩略图变体」节，批92 取证）。 */
+    private static final int THUMB_W = 350;
+    private static final int THUMB_H = 449;
 
     @Autowired
     private UmsMemberService memberService;
@@ -80,19 +91,61 @@ public class MemberFileController {
                     .endpoint(endpoint)
                     .credentials(accessKey, secretKey)
                     .build();
+            byte[] content = file.getBytes();
+            String contentType = "image/" + ("jpg".equals(realExtension) ? "jpeg" : realExtension);
             minioClient.putObject(PutObjectArgs.builder()
                     .bucket(bucketName)
                     .object(objectName)
-                    .contentType("image/" + ("jpg".equals(realExtension) ? "jpeg" : realExtension))
-                    .stream(file.getInputStream(), file.getSize(), ObjectWriteArgs.MIN_MULTIPART_SIZE)
+                    .contentType(contentType)
+                    .stream(new ByteArrayInputStream(content), content.length, ObjectWriteArgs.MIN_MULTIPART_SIZE)
                     .build());
-            LOGGER.info("event=member_file_uploaded member_id={} key={} bytes={}",
-                    member.getId(), objectName, file.getSize());
+            // 缩略图变体（P-10 同族，用户 2026-10-02 拍板取 (a)）：MinIO 不做按需处理 ⇒ 上传时另存一份，
+            // 键沿用库内先例 `!cc_<w>x<h>.<ext>`。尽力而为：解不了的格式（如 webp）只是不产出变体，不影响原图。
+            String thumbKey = null;
+            byte[] thumb = coverCrop(content, realExtension, THUMB_W, THUMB_H);
+            if (thumb != null) {
+                thumbKey = objectName + "!cc_" + THUMB_W + "x" + THUMB_H + "." + realExtension;
+                minioClient.putObject(PutObjectArgs.builder()
+                        .bucket(bucketName)
+                        .object(thumbKey)
+                        .contentType(contentType)
+                        .stream(new ByteArrayInputStream(thumb), thumb.length, ObjectWriteArgs.MIN_MULTIPART_SIZE)
+                        .build());
+            }
+            LOGGER.info("event=member_file_uploaded member_id={} key={} bytes={} thumb={}",
+                    member.getId(), objectName, content.length, thumbKey != null);
             return CommonResult.success(new MemberUploadDto(objectName));
         } catch (Exception e) {
             // 不往前端透传 MinIO 的异常文本（里面带 endpoint 与桶名）
             LOGGER.error("C 端上传失败 member_id={} key={} 异常类型:{}", member.getId(), objectName, e.getClass().getName(), e);
             return CommonResult.failed("图片上传失败，请稍后重试");
+        }
+    }
+
+    /** 缩略图变体：缩放至覆盖 w×h 后居中裁剪（与库内 `!cc_` 先例同为定尺寸对象）；读/写不了的格式返回 null。 */
+    private static byte[] coverCrop(byte[] src, String ext, int w, int h) {
+        try {
+            BufferedImage img = ImageIO.read(new ByteArrayInputStream(src));
+            if (img == null) {
+                return null;
+            }
+            double scale = Math.max((double) w / img.getWidth(), (double) h / img.getHeight());
+            int sw = Math.max(w, (int) Math.ceil(img.getWidth() * scale));
+            int sh = Math.max(h, (int) Math.ceil(img.getHeight() * scale));
+            BufferedImage scaled = new BufferedImage(sw, sh, BufferedImage.TYPE_INT_RGB);
+            Graphics2D g = scaled.createGraphics();
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            g.drawImage(img, 0, 0, sw, sh, null);
+            g.dispose();
+            BufferedImage out = scaled.getSubimage((sw - w) / 2, (sh - h) / 2, w, h);
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            if (!ImageIO.write(out, ext, bos)) {
+                return null;
+            }
+            return bos.toByteArray();
+        } catch (Exception e) {
+            LOGGER.warn("缩略图生成失败（跳过变体，不影响原图）ext={} 异常类型:{}", ext, e.getClass().getName());
+            return null;
         }
     }
 }
