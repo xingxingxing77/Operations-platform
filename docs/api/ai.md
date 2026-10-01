@@ -156,6 +156,12 @@
 🔴 **缓存键的承重**：`cache_key()` 是 `sha1(canonical)`，`canonical` = `归一后文本 | 类目 | price_min | price_max`。
 退回 `sha1(原始 query)` 会让「500 以内的耳机」与「≤五百的耳麦」打不中同一项，归一就白做 —— 变异 M1 现证这一退回会红 4 条判据。
 
+🔴 **别名表（`mall.ai.retrieval.lexicon`）的操作契约**（批72-补5 补记：此前只散在 09-29 的 `logs/` 里，`docs` 这层没有）：
+- **只在 Nacos 配**，代码里 ⛔ 不硬编码。`app/config.py` 用 `_lexicon_or` 解析：非 `alias: canonical` 映射（列表 / 含空值）⇒ `ConfigError` 起不来；**缺省 = 空表 = 能力降级**（不是启动失败），⛔ 不进 `REQUIRED_KEYS`。
+- **两条取材规矩**：① canonical 必须是**真类目名**（发布前用类目树守卫核，防"编类目"）；② alias 词面必须是**真实写法**（能在 `pms_product.name` 找到影子）。内容性质 = **代定待业务复核** ⇒ 复核不过就整片替换 Nacos 那几行，**代码零改动**。
+- 🔴 **两条分工（弄反即把字面召回打掉）**：**字面词**（被抽走的 alias / 类目词面）进 BM25 检索式；**规范词**（canonical）**只**进缓存键。判据：`test_alias_path_pins_surface_to_bm25_and_canonical_to_cache_key`（别名路径 · 批72-补5 补）+ `test_category_with_latin_letters_still_splits_after_case_folding`（类目路径）。
+- **现库读数**（2026-10-01 20:4x，只读 Nacos）：dev 的 `mall-ai-dev.yaml` 含 7 条映射 —— `智能手机|移动电话|手机 → 手机通讯`、`笔记本电脑 → 笔记本`、`平板 → 平板电脑`、`短袖T恤|短袖 → T恤`；⛔ 不含「耳机」一族（类目树无该节点、库里无该商品 ⇒ 收了就是编造）。🔴 真值以 Nacos 现值为准，本行只是某时刻的读数。
+
 🔴 **为什么融合在客户端**：本仓云机那枚 ES 8.12.0 **没有服务端 `retriever`**（批71 探针⑤：`retriever.rrf` 与只含 `standard` 的形状同报 `Unknown key for a START_OBJECT in [retriever]`，同索引普通 `query` 回 200 作阳性对照）⇒ BM25 与 kNN 各发一次独立请求，融合在这层做。详见 `docs/api/search.md` §3 与 `logs/2026-09-29-批71-第一段-分工翻面落档与探针⑤结案.md`。
 
 **热路径零 LLM 的证据分两半，别混**：本批只交付了**源码级**那一半（`app/retrieval/` 整包 AST 扫描 `httpx`/`openai`/`AsyncClient`/`app.llm` = 0 命中，且同一条扫描器在 `app/` 上有非空命中作阳性对照）；🟡 **运行时那半（热路径零 generation span）要等批69 Langfuse 才量得到**，现在不许称已实测。

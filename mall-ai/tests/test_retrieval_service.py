@@ -236,6 +236,31 @@ async def test_alias_table_still_wins_over_substring_split():
     out = await svc.search('500 以内的蓝牙耳机', 'product')
     assert out['normalized'] == '|耳机||500.0'
 
+
+async def test_alias_path_pins_surface_to_bm25_and_canonical_to_cache_key():
+    """⑪ 别名表残留：别名路径的「字面词 / 规范词」分工**单独**钉一条 ——
+    此前这条对子只有**类目**路径有（下面 `T恤` 那条），别名路径没人钉 ⇒ 谁把两者弄反都无人拦。
+
+    映射 `智能手机 → 手机通讯`（规范词取真类目名）：发给 ES 的 BM25 检索式必须是**字面词 `智能手机`**
+    （ES 索引里存的就是这个词面），⛔ 不是规范词 `手机通讯`；缓存键则**只吃规范词**。
+    把规范词塞进检索式 = 09-29 定稿前那个"自己把字面召回想掉"的错。
+    """
+    import hashlib
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    client = httpx.AsyncClient(transport=rec.transport())
+    svc = HybridSearch(client, 'http://es.test', 'http://ollama.test',
+                       lexicon={'智能手机': '手机通讯'}, top_k=5)
+    out = await svc.search('智能手机', 'product')
+    body = [b for p_, b in rec.requests if p_.endswith('/_search') and 'knn' not in b][0]
+    matcher = body['query']['bool']['should'][0]['multi_match']
+    # 字面词进检索式；规范词**不**进（它只该出现在缓存键侧）
+    assert matcher['query'] == '智能手机', matcher['query']
+    assert '手机通讯' not in matcher['query'], matcher['query']
+    # 缓存键侧：只有规范词，没有字面词
+    assert out['normalized'] == '|手机通讯||', out['normalized']
+    assert out['cacheKey'] == f'product|{hashlib.sha1(out["normalized"].encode()).hexdigest()}'
+
+
 async def test_category_with_latin_letters_still_splits_after_case_folding():
     """🔴 本轮现证的缺陷：文本被 NFKC+小写折叠过，类目名没有 ⇒ 含拉丁字母的类目（`T恤`）永远匹配不上、
     拆词静默不生效。修法 = 词表过同一个折叠函数再比对（键折叠、值原样回显）。"""
