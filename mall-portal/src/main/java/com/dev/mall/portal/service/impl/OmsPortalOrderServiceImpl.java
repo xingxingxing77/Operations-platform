@@ -189,9 +189,9 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             orderItem.setOrderSn(order.getOrderSn());
         }
         orderItemDao.insertList(orderItemList);
-        //如使用优惠券更新优惠券使用状态
+        //如使用优惠券更新优惠券使用状态（P-36：核销时把券挂到这一单上，会员侧「用在哪单」才有值）
         if (orderParam.getCouponId() != null) {
-            updateCouponStatus(orderParam.getCouponId(), currentMember.getId(), 1);
+            updateCouponStatus(orderParam.getCouponId(), currentMember.getId(), 1, order.getId(), order.getOrderSn());
         }
         //如使用积分需要扣除积分
         if (orderParam.getUseIntegration() != null) {
@@ -438,8 +438,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         }
         //解除订单商品库存锁定：账实不符 ⇒ 抛 ⇒ 该单回滚（扫描下一轮还会挑到它），不拖累同批
         releaseSkuStockLockOrRollBack(timeOutOrder.getOrderItemList(), timeOutOrder.getId());
-        //修改优惠券使用状态
-        updateCouponStatus(timeOutOrder.getCouponId(), timeOutOrder.getMemberId(), 0);
+        //修改优惠券使用状态（P-36：退券两支传 null ⇒ 把 order_id/order_sn 清回 NULL，别挂着这张已关闭的单）
+        updateCouponStatus(timeOutOrder.getCouponId(), timeOutOrder.getMemberId(), 0, null, null);
         //返还使用积分
         if (timeOutOrder.getUseIntegration() != null) {
             UmsMember member = memberService.getById(timeOutOrder.getMemberId());
@@ -494,8 +494,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
                     releaseSkuStockLockOrRollBack(orderItemList, orderId);
                 }
             }
-            //修改优惠券使用状态
-            updateCouponStatus(cancelOrder.getCouponId(), cancelOrder.getMemberId(), 0);
+            //修改优惠券使用状态（P-36：退券两支传 null ⇒ 把 order_id/order_sn 清回 NULL）
+            updateCouponStatus(cancelOrder.getCouponId(), cancelOrder.getMemberId(), 0, null, null);
             //返还使用积分
             if (cancelOrder.getUseIntegration() != null) {
                 UmsMember member = memberService.getById(cancelOrder.getMemberId());
@@ -803,8 +803,10 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
      * @param couponId  优惠券id
      * @param memberId  会员id
      * @param useStatus 0->未使用；1->已使用
+     * @param orderId   核销时挂上的订单id；退券（useStatus=0）传 null
+     * @param orderSn   核销时挂上的订单号；退券（useStatus=0）传 null
      */
-    private void updateCouponStatus(Long couponId, Long memberId, Integer useStatus) {
+    private void updateCouponStatus(Long couponId, Long memberId, Integer useStatus, Long orderId, String orderSn) {
         if (couponId == null) return;
         //查询第一张优惠券
         SmsCouponHistoryExample example = new SmsCouponHistoryExample();
@@ -815,7 +817,11 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             SmsCouponHistory couponHistory = couponHistoryList.get(0);
             couponHistory.setUseTime(new Date());
             couponHistory.setUseStatus(useStatus);
-            couponHistoryMapper.updateByPrimaryKeySelective(couponHistory);
+            // P-36：核销把券挂到这一单；退券时这两列必须清回 NULL，否则「用在哪单」会一直挂着已关闭的单。
+            // 🔴 必须用 updateByPrimaryKey 而非 ...Selective —— 后者跳过 null 字段，清不掉这两列。
+            couponHistory.setOrderId(orderId);
+            couponHistory.setOrderSn(orderSn);
+            couponHistoryMapper.updateByPrimaryKey(couponHistory);
         }
     }
 

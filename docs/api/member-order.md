@@ -73,6 +73,24 @@
 ⛔ 不拖到 `buildOrder`（那时 Redis 配额 CAS 与 purchase 落库都已经发生了）。
 判据见 `SeckillConcurrencyIT` 的 `p18b*` 三条（真 HTTP 真链路：带 0 落 0 / 不传落 1 / 脏值拒且库里零新增）。
 
+### 1.4 券核销的订单绑定（批81 P-36，2026-10-01，零 DDL）
+
+`sms_coupon_history.order_id` / `order_sn` 两列一直存在，但 `updateCouponStatus`（`OmsPortalOrderServiceImpl.java:807`）
+改前只写 `use_time` / `use_status` ⇒ 券被订单核销后**不知道用在哪一单**：`/member/coupon/listHistory` 回的
+`orderId` / `orderSn` 两键恒为 `null`，会员侧「领取记录」里已经画好的「用在哪单」那一格**永不渲染**（列是死的）。
+
+现行为三条：
+
+1. **核销**（建单成功后 `:194`）把 `order_id` / `order_sn` 写成这一单的值（订单对象在手：`order.getId()` / `order.getOrderSn()`）。
+2. **退券**两支（超时取消 `:442`、会员取消 `:498`）传 `null` ⇒ 两列**清回 NULL**。不清更坏：它会把一张
+   已取消的单当成"用在哪单"画出来。
+3. 🔴 实现必须用 `updateByPrimaryKey`，⛔ **不能**用 `updateByPrimaryKeySelective` —— 后者"非空才写"，
+   传 `null` 等于这一列**不更新**，退券根本清不掉（变异 M2 专门钉这支）。
+
+判据：`OrderCalcAndIdempotencyIT` **15** 条（14→15：新增 `cancellingOrderClearsCouponOrderBinding`；原券用例补两条挂单断言）
++ 两把变异 M1（核销那支传 `null,null` ⇒ 两条挂单断言红）/ M2（改回 `...Selective` ⇒ 退券那条红在 `expected: null, but was: "<orderId>"`）。
+⚠️ 三模块 IT 合跑本轮未取数 ⇒ 合计由 **171 推算 172**（`portal 141→142` 是本类实测的单类增量，不是合跑读数）。
+
 ## 2. 购物车（`/cart`）
 
 | 接口 | 归属校验 | 备注 |

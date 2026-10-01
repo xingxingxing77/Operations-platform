@@ -327,6 +327,43 @@ class OrderCalcAndIdempotencyIT {
         assertThat(queryScalar("SELECT CAST(coupon_id AS CHAR) FROM oms_order WHERE id=" + orderId))
                 .as("订单要记得用的是哪张券").isEqualTo(String.valueOf(coupon));
         assertThat(couponUseStatus(coupon)).as("券必须被真消耗掉（use_status 0→1）").isEqualTo("1");
+        // P-36：核销时必须把券挂到这一单上（原来是 NULL ⇒ 会员侧「领取记录·用在哪单」列永远显示 —）
+        assertThat(queryScalar("SELECT CAST(order_id AS CHAR) FROM sms_coupon_history WHERE coupon_id=" + coupon
+                + " AND member_id=" + MEMBER_ID))
+                .as("P-36：核销后领取记录要记得用在哪单").isEqualTo(String.valueOf(orderId));
+        assertThat(queryScalar("SELECT order_sn FROM sms_coupon_history WHERE coupon_id=" + coupon
+                + " AND member_id=" + MEMBER_ID))
+                .as("P-36：订单号要与订单表那一行逐字相同")
+                .isEqualTo(queryScalar("SELECT order_sn FROM oms_order WHERE id=" + orderId));
+    }
+
+    @Test
+    @DisplayName("P-36 判据：会员取消订单（退券）必须把券上的 order_id/order_sn 清回 NULL，否则「用在哪单」会一直挂着这张已关闭的单")
+    void cancellingOrderClearsCouponOrderBinding() throws Exception {
+        String token = token();
+        long cart = newCart();
+        long coupon = newCoupon(0, "10.00", "0.00", null);
+
+        MvcResult placed = generateOrder(token, body(cart, coupon, null), "it-p36-cancel-01");
+        assertThat(codeOf(placed)).as("下单失败，响应=%s", placed.getResponse().getContentAsString()).isEqualTo("200");
+        long orderId = orderIdOf(placed);
+        // 反恒真前置：先证这一轮确实挂上了（否则"清回 NULL"可能只是它本来就没写）
+        assertThat(couponUseStatus(coupon)).as("前置：券要先被核销").isEqualTo("1");
+        assertThat(queryScalar("SELECT CAST(order_id AS CHAR) FROM sms_coupon_history WHERE coupon_id=" + coupon
+                + " AND member_id=" + MEMBER_ID))
+                .as("前置：退券之前这一列必须是有值的").isEqualTo(String.valueOf(orderId));
+
+        MvcResult cancelled = mockMvc.perform(post("/order/cancelUserOrder").header("Authorization", "Bearer " + token)
+                .param("orderId", String.valueOf(orderId))).andReturn();
+        assertThat(codeOf(cancelled)).as("取消失败，响应=%s", cancelled.getResponse().getContentAsString()).isEqualTo("200");
+
+        assertThat(couponUseStatus(coupon)).as("退券后 use_status 回 0").isEqualTo("0");
+        assertThat(queryScalar("SELECT order_id FROM sms_coupon_history WHERE coupon_id=" + coupon
+                + " AND member_id=" + MEMBER_ID))
+                .as("🔴 退券必须把 order_id 清回 NULL").isNull();
+        assertThat(queryScalar("SELECT order_sn FROM sms_coupon_history WHERE coupon_id=" + coupon
+                + " AND member_id=" + MEMBER_ID))
+                .as("🔴 退券必须把 order_sn 清回 NULL").isNull();
     }
 
     @Test
