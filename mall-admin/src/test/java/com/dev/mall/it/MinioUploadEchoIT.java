@@ -14,6 +14,12 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
+import javax.imageio.ImageIO;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -140,6 +146,39 @@ class MinioUploadEchoIT {
                 .andExpect(jsonPath("$.code").value(200))
                 .andReturn().getResponse().getContentAsString();
         return JsonPath.read(body, "$.data.url");
+    }
+
+    @Test
+    void uploadAlsoStoresThumbnailVariantAtCcKey() throws Exception {
+        // 缩略图变体 (a)（2026-10-02 批108）：后台上传口与会员口同口径 —— 上传时另存 `!cc_350x449.<ext>`。
+        // 用**真图**（可解码）：伪图那条走 best-effort 不产出变体，测不到这条。
+        byte[] src = realPng(700, 900);
+        String body = mockMvc.perform(multipart("/minio/upload")
+                        .file(new MockMultipartFile("file", "big.png", MediaType.IMAGE_PNG_VALUE, src)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString();
+        String url = JsonPath.read(body, "$.data.url");
+
+        HttpResponse<byte[]> fetched = HttpClient.newHttpClient().send(
+                HttpRequest.newBuilder(URI.create(url + "!cc_350x449.png")).timeout(Duration.ofSeconds(20)).GET().build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(fetched.statusCode()).as("变体对象匿名可读（桶策略）：%s!cc_350x449.png", url).isEqualTo(200);
+        BufferedImage decoded = ImageIO.read(new ByteArrayInputStream(fetched.body()));
+        assertThat(decoded).as("变体对象读不出图（可能根本没写）").isNotNull();
+        assertThat(decoded.getWidth()).isEqualTo(350);
+        assertThat(decoded.getHeight()).isEqualTo(449);
+    }
+
+    private static byte[] realPng(int w, int h) throws Exception {
+        BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = img.createGraphics();
+        g.setColor(Color.BLUE);
+        g.fillRect(0, 0, w, h);
+        g.dispose();
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        ImageIO.write(img, "png", bos);
+        return bos.toByteArray();
     }
 
     private static byte[] probePng() {

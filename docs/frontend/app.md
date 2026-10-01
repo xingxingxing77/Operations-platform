@@ -181,6 +181,6 @@ H5 是 **hash 路由**：页面地址形如 `http://localhost:5174/#/pages/produ
 - 所以 mall-dev 侧只有两条路：**(a) 上传时多存一份**（服务端出变体，要引图像处理/加一步）；**(b) 不做缩略图**（现状：搬原图）。
 - 数据里**已有 (a) 的先例** ⇒ 若选 (a)，键沿用 `!cc_<w>x<h>.<ext>` 与现有数据同构，不会长出第二套命名。
 
-🔴 **2026-10-02 批106 已交付 (a)**（用户拍板取 (a)、尺寸 350×449）：会员上传口 `MemberFileController.upload` 上传时**另存一份** `!cc_350x449.<ext>` 变体（键 = `<原key>!cc_350x449.<ext>`），实现用 **JDK `javax.imageio`**（⛔ 不引新依赖；缩放至覆盖 350×449 后居中裁剪），**尽力而为**（webp 等 JDK 写不了的格式 ⇒ 只不产出变体、不影响原图）。判据 `MemberThumbnailVariantIT` 2 条（真图 ⇒ 变体解出来 350×449；伪图 ⇒ 不产出）+ 一发变异（跳过变体写入 ⇒ 恰好 1 红）有牙。⚠️ **admin 上传口 `MinioController`（商品图）尚未同改**（登记在队列 `next_run_hint`）。
+🔴 **2026-10-02 批106 已交付 (a)**（用户拍板取 (a)、尺寸 350×449）：会员上传口 `MemberFileController.upload` 上传时**另存一份** `!cc_350x449.<ext>` 变体（键 = `<原key>!cc_350x449.<ext>`），实现用 **JDK `javax.imageio`**（⛔ 不引新依赖；缩放至覆盖 350×449 后居中裁剪），**尽力而为**（webp 等 JDK 写不了的格式 ⇒ 只不产出变体、不影响原图）。判据 `MemberThumbnailVariantIT` 2 条（真图 ⇒ 变体解出来 350×449；伪图 ⇒ 不产出）+ 一发变异（跳过变体写入 ⇒ 恰好 1 红）有牙。✅ **2026-10-02 批108 已补 admin 上传口**：逻辑抽到共享类 `mall-common/.../common/util/ImageThumbnails`（`variantKey` + `coverCrop`），`MinioController`（商品图）与会员口同口径另存变体（判据 `MinioUploadEchoIT` 3/3，变异有牙）⇒ **两个上传口都齐了**。
 
 ⚠️ 一条只读观察（**不是缺陷**）：`id=30/31` 的 `pic` 指向"只有缩略图"的对象 —— 谁把后缀剥掉去取原图，这两张会 404。

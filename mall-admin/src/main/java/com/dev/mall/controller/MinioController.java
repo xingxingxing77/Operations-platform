@@ -3,6 +3,7 @@ package com.dev.mall.controller;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.json.JSONUtil;
 import com.dev.mall.common.api.CommonResult;
+import com.dev.mall.common.util.ImageThumbnails;
 import com.dev.mall.dto.BucketPolicyConfigDto;
 import com.dev.mall.dto.MinioUploadDto;
 import io.minio.*;
@@ -16,6 +17,7 @@ import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.ByteArrayInputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.UUID;
@@ -29,6 +31,10 @@ import java.util.UUID;
 public class MinioController {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(MinioController.class);
+
+    /** 缩略图变体尺寸：与会员上传口同口径（`!cc_350x449`，见 `docs/frontend/app.md`）。 */
+    private static final int THUMB_W = 350;
+    private static final int THUMB_H = 449;
     @Value("${minio.endpoint}")
     private String ENDPOINT;
     /**
@@ -91,13 +97,26 @@ public class MinioController {
             String objectName = sdf.format(new Date()) + "/" + UUID.randomUUID().toString().replace("-", "")
                     + "." + realExtension;
             // 使用putObject上传一个文件到存储桶中
+            byte[] content = file.getBytes();
+            String contentType = "image/" + ("jpg".equals(realExtension) ? "jpeg" : realExtension);
             PutObjectArgs putObjectArgs = PutObjectArgs.builder()
                     .bucket(BUCKET_NAME)
                     .object(objectName)
-                    .contentType("image/" + ("jpg".equals(realExtension) ? "jpeg" : realExtension))
-                    .stream(file.getInputStream(), file.getSize(), ObjectWriteArgs.MIN_MULTIPART_SIZE).build();
+                    .contentType(contentType)
+                    .stream(new ByteArrayInputStream(content), content.length, ObjectWriteArgs.MIN_MULTIPART_SIZE).build();
             minioClient.putObject(putObjectArgs);
-            LOGGER.info("文件上传成功 objectName:{}", objectName);
+            // 缩略图变体（与会员上传口同口径；MinIO 不做按需处理 ⇒ 上传时另存一份）。
+            // 尽力而为：解不了的格式只是不产出变体，不影响原图。
+            byte[] thumb = ImageThumbnails.coverCrop(content, realExtension, THUMB_W, THUMB_H);
+            if (thumb != null) {
+                minioClient.putObject(PutObjectArgs.builder()
+                        .bucket(BUCKET_NAME)
+                        .object(ImageThumbnails.variantKey(objectName, THUMB_W, THUMB_H, realExtension))
+                        .contentType(contentType)
+                        .stream(new ByteArrayInputStream(thumb), thumb.length, ObjectWriteArgs.MIN_MULTIPART_SIZE)
+                        .build());
+            }
+            LOGGER.info("文件上传成功 objectName:{} thumb={}", objectName, thumb != null);
             MinioUploadDto minioUploadDto = new MinioUploadDto();
             minioUploadDto.setName(filename);
             // 批30 N-10：回显 host 可由 public-endpoint 覆盖（上传路径仍用内网 endpoint）
