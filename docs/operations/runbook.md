@@ -279,7 +279,7 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 | MinIO（本地默认，`VITE_USE_OSS=false`） | `mall-admin/.../controller/MinioController.java:95` 返回 `ENDPOINT + "/" + BUCKET_NAME + "/" + objectName` ⇒ 已经是绝对 URL | ✅ 绝对；🔴 但 host 取自 `mall-admin/src/main/resources/application.yml:72` 的 **`minio.endpoint: http://localhost:9000`** |
 | OSS（`.env:6` 是占位 bucket，默认不开） | 前端拼 `host + '/' + dir + '/' + name`（`mall-admin-web/src/components/Upload/multiUpload.vue:138`），`host` 来自 `OssServiceImpl.java:81 setHost(action)` | 形式上也是绝对；本地不参与判据（占位值） |
 
-🔴 **所以症状不是"相对路径不显示"，而是"只有上传那台机器能看图"**：`pms_product.pic` 会存成 `http://localhost:9000/mall/20260923/<uuid>.jpg`，手机/另一台机器/同事浏览器一律图裂。种子数据看不出问题，因为 `document/sql/mall.sql` 里存的是公网 `http://macro-oss.oss-cn-shenzhen.aliyuncs.com/...`（本轮实测 grep 回来的原文）。
+🔴 **所以症状不是"相对路径不显示"，而是"只有上传那台机器能看图"**：`pms_product.pic` 会存成 `http://localhost:9000/mall/20260923/<uuid>.jpg`，手机/另一台机器/同事浏览器一律图裂。🔴 **2026-10-01 批91 更正 —— 这句已过期**：现读 `document/sql/mall.sql` 里 **`macro-oss` 0 次、`localhost:9000` 493 次**（dump mtime 09-24 晚于本文成稿）⇒ **种子数据同样是 `localhost:9000`**，下面那句「种子存的是公网 OSS」作废。更正稿来自 PC 仓 `plan/pc/PC-05-P10-历史媒体URL批量改写方案（纸面·待授权）.md` §2.3（它当时因本文件在别人 WIP 里而没敢改）。**（原文存照）** ~~种子数据看不出问题，因为 `document/sql/mall.sql` 里存的是公网 `http://macro-oss.oss-cn-shenzhen.aliyuncs.com/...`（本轮实测 grep 回来的原文）。~~
 
 **正确的修法（两件，都需要你定，我没动）**：
 1. 配置层：给 `minio.endpoint` 一个**对外可访问地址**（或加一个只用于回显的 `minio.public-endpoint`，上传仍走内网、返回给前端的 URL 用公网口）。属运维口径，与 `T-13` 的"端口暴露"是同一片地。
