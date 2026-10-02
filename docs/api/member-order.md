@@ -456,7 +456,7 @@ Jackson 会把整个 bean 的 30 个字段都序列化出来，未投影的那�
 `nickname`(≤64)｜`icon`(对象 key)｜`gender`(0/1/2)｜`birthday`(严格 `yyyy-MM-dd`，不许晚于今天)｜`city`(≤64)｜`job`(≤100)｜`personalizedSignature`(≤200)。
 成功回 `CommonResult.success(getCurrentMemberForDisplay(), "资料已更新")` —— 走的是 §5.6 那份裁过 `password` 的投影，前端拿到即可刷新，不用再打一次 `/sso/info`
 （⚪ PC 端实现选的是"保存成功后再走一次 `auth.fetchMember()`"，理由是刷新只留一条路径、不在两处各写一份投影解析；两种都对，别再新增第三种）。
-🔴 **但 `birthday` 那一列的回包形状有个坑（前端仓登记为 P-33，本仓未修）**：库里是 DATE 列，实体用 `java.util.Date` 装它且没有 `@JsonFormat`
+✅ **2026-10-02 批109 已修**（`UmsMember.birthday` 加 `@JsonFormat(pattern="yyyy-MM-dd", timezone="Asia/Shanghai")`，**IANA** 时区才认 1986~1991 的 +09 夏令时；固定 `GMT+8` 会把 1990-05-06 算成 05-05）⇒ `/sso/info` 出**纯日期** `yyyy-MM-dd`。判据 `UmsMemberBirthdayJsonTest` 2/2 + 变异 2/2 红。**（以下为改前形状的原文存档）** 🔴 **改前：`birthday` 那一列的回包形状有个坑（前端仓登记为 P-33）**：库里是 DATE 列，实体用 `java.util.Date` 装它且没有 `@JsonFormat`
 ⇒ 回的是**带时区的 datetime 串**（09-28 面板现证：库里 `1990-05-06` ⇒ 回 `"1990-05-05T15:00:00.000+00:00"`，1986~1991 中国夏令时把偏移撑成 +09），
 **入站收 `yyyy-MM-dd`、出站却不原样回那一天** ⇒ 消费方要么按本地日归一（PC 端 `dateText()` 这么挡的，只在浏览器与服务端同 tz 时成立），要么等本仓把这一列投成 `yyyy-MM-dd`。
 

@@ -1,6 +1,7 @@
 package com.dev.mall.model;
 
 import com.dev.mall.common.log.SensitiveField;
+import com.fasterxml.jackson.annotation.JsonFormat;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.io.Serializable;
 import java.util.Date;
@@ -36,6 +37,10 @@ public class UmsMember implements Serializable {
     private Integer gender;
 
     @Schema(title = "生日")
+    // P-33：DATE 列，但 java.util.Date 默认被投成带时区的 datetime 串（`1990-05-05T15:00:00.000+00:00`）⇒
+    // 前端 `input[type=date]` 判非法、换时区还会漂一天。这里按**日期**序列化。
+    // 🔴 用 IANA 时区 `Asia/Shanghai`（不是 `GMT+8`）：1986~1991 中国夏令时偏移 +09，固定 +8 会把 1990-05-06 算成 05-05。
+    @JsonFormat(pattern = "yyyy-MM-dd", timezone = "Asia/Shanghai")
     private Date birthday;
 
     @Schema(title = "所做城市")
