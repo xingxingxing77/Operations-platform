@@ -101,6 +101,7 @@ portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例�
 > 其余七条（归属断言三条、`cart/update/attr` 越权、`readHistory` 删除归属、满减分摊 120.00、`/order/detail` 不存在即失败）**仍在网外** ——
 > 它们要双会员夹具与 sa-token 会话，属步骤 3/4 的活；**别把这五条的绿当成这张表清了**。
 > 🔴 **2026-10-02 批122 补记：上面「其余七条仍在网外」已过期** —— 八行里 **五条早已进网**：`OwnershipGuardIT`（**批2 `a487b1d`**「BUG-B1 越权面五条判据固化进回归网，IT 网内 45→50」）覆盖「订单详情越权 / 不存在 id / `cancelUserOrder` 越权 / 延时取消消息 / `cart/update/attr`」；加 §13 的 404 那条 = **六条在网**。**仍在网外只剩两条**：`readHistory` 删除归属、满减分摊 120.00（2026-10-02 全仓 `src/test` grep `readHistory` / `reduceAmount` **零命中**；`CartFullReductionThresholdTest` 只覆盖「**选档** = 120.00」的单测口径，不是那条**分摊求和**的 IT）。
+> 🔴 **2026-10-02 批123 再更新：满减分摊那一条已固化** —— `CartFullReductionAllocationTest`（**A 档零服务**：真 `calcCartPromotion` + 桩 `PortalProductDao`）判据①「三件 649/699/649 满 1000 减 120 ⇒ Σ(reduceAmount×quantity)=120.00」（实测 119.99988，容差 1e-3）+ 判据② 阴性对照（单件 199 ⇒ 逐件 0 + 「无优惠」）；**变异**：`divide(totalAmount,6,…)` 改回 `2` ⇒ **恰好红 1 且实测值 = 118.80**（与历史黑盒读数逐字相符）。门禁 **306 → 308**。⇒ **现在只剩 `readHistory` 删除归属一条在网外** —— 它要 **Mongo 容器 + 双会员夹具**（现有 `PortalItMiddleware` 只有 MySQL/Redis/RabbitMQ），需新中间件，另立一批。取证 `logs/2026-10-02-批123-满减分摊固化进回归网.md`。
 
 2026-09-21 实测通过的判据全部走「网关 + 双会员 token」的 HTTP 黑盒，**没有一条进回归网**。逐条判据与取证见 `logs/2026-09-21-BUG-B1-实现与实测.md` 与 `security-review.md` §3。B6 落地时按这张表补用例：
 
