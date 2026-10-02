@@ -300,58 +300,8 @@ SELECT id, lock_stock FROM pms_sku_stock WHERE id IN (98,102);              -- �
 ```bash
 ssh mallcloud 'awk -v t="$(cat /sys/class/net/eth0/statistics/tx_bytes)" \
   -v r="$(cat /sys/class/net/eth0/statistics/rx_bytes)" "BEGIN{printf \"出向 %.1f MB / 入向 %.1f MB\n\", t/1048576, r/1048576}"'
-```
 
-⛔ 顺带一条同源约束：**大流量观测件不要搬上云机**（日志采集、指标拉取这类"云机往外吐"的持续出向流才是问题）。
-🔴 本会话先前在这里写过「zipkin 也别上云，正解是把 tracing 关掉」——**那条的论据是错的**：span 是**本机→云机**方向＝**入向**，
-按 §12 的口径根本不进 15 GB 预算；把它当成出向成本算，是我把方向记反的一次。zipkin 的实际落法与读数见 §13。
-
-## 13. zipkin 链路追踪（2026-09-24 20:0x~20:2x 加装并现证，第 7 件）
-
-**为什么仓库里"已经需要它"**：`mall-gateway/pom.xml:24` 与 `mall-portal/pom.xml:27` 都引了 `zipkin-reporter-brave`，
-`mall-gateway/src/main/resources/application.yml:100-104` 与 `mall-portal/.../application.yml:62-66` 写了
-`endpoint: http://localhost:9411/api/v2/spans` + `sampling.probability: 1.0` ⇒ 没有收集端时这两个服务的 span 一直在静默丢弃。
-
-**落法（三点，全部与"零改仓库配置"同构）**：
-1. compose 加 `zipkin` 服务：`mem_limit: 640m` + `JAVA_OPTS=-Xms192m -Xmx320m -XX:MaxMetaspaceSize=112m -XX:+UseSerialGC`（🔴 只给 limit 不给 `-Xmx` = 默认堆按容器可见内存 25% 算，等于白给）；
-   存储用镜像默认的 `memory`（**不落盘**，云机重建即清空 —— dev 要留档的是 `logs/java/`，不是 span）。
-2. 端口按**宿主同号**写 `127.0.0.1:9411:9411` ⇒ 隧道只需加第 8 条 `LocalForward 9411`，**两个 yml 一个字不改**。
-3. 镜像走 `docker.m.daocloud.io/openzipkin/zipkin:3` 拉完 retag（155 MiB，**入向不计费**）。
-
-**一手读数（20:1x~20:2x）**：
-
-| 项 | 读数 |
-|---|---|
-| 容器 | `healthy`、`restarts=0`、`OOMKilled=false`、`docker stats` 实占 **211.5 MiB / 640 MiB** |
-| 云机内存 | `free -m` used **3954 → 4205**、available **3566 → 3316**（⇒ 第 7 件的净代价 = 251 MiB） |
-| limit 合计 | 七件 **7040 MiB**（= 6.875 GiB）／总 7521 MiB —— 🔴 这是**天花板不是占用**（见 [[本文件 §6]]） |
-| 本机侧 | 隧道复证 **8/8 口 `connect_ex=0`**；`POST /api/v2/spans` → **202**；`GET /api/v2/services` → `["mall-portal","probe-service"]` |
-| 真 span（不是探针造的） | 近 60 min 按 `serviceName=mall-portal` 查到 **7 条**，span 名含 `task seckill-preheat-task.preheat-upcoming` ×3、`sweep-unpaid-expired` ×3、`http get /actuator/health` ⇒ **本机 JVM → 隧道 → 云机 zipkin 整条通** |
-
-🔴 **Zipkin 3 的查询 API 路径与 2.x 不同**（我按 2.x 的路径连打四次 404 才现证）：
-
-```bash
-curl -s "http://localhost:9411/api/v2/traces?serviceName=mall-portal&endTs=$(date +%s%3N)&lookback=3600000&limit=20"   # 列表：/api/v2/traces
-curl -s "http://localhost:9411/api/v2/trace/5da4485850ee4318"                                                          # 按 id：/api/v2/trace/{id}（单数）
-curl -s "http://localhost:9411/api/traces?limit=10"                                                                    # ← 2.x 路径，v3 回 404
-```
-⚠️ 阳性对照一条：合成 span 的 `timestamp` 我写成了 **2025**-09-24 的微秒值 ⇒ 它进了 `/api/v2/services` 名单、按 id 取回 200，
-但按 `serviceName` + 默认时间窗查是 `[]` ——**"查不到"不等于"没收下"**，先看窗口再看写入。
-
-### 13.1 跨服务链路现证 + 🔴 覆盖面只有 2/4（2026-09-24 21:0x，全程只读）
-
-```bash
-curl -s -o /dev/null -w '%{http_code} %{size_download}
-' localhost:8201/mall-portal/home/content
-curl -s "localhost:9411/api/v2/traces?serviceName=mall-portal&endTs=$(date +%s%3N)&lookback=3600000&limit=50" | head -c 200
-curl -s "localhost:9411/api/v2/trace/<traceId>"        # 看这一条 trace 里有几个服务
-```
-
-- ✅ **一条 traceId 跨了两个进程**：`mall-gateway:http get` → `mall-gateway:http get` → `mall-portal:http get /home/content`（3 个 span）
-  ⇒ traceId 经 Spring Cloud Gateway 传到了下游，**不是各说各话**。这就是"网关侧 span 从没实测"那条 🟡 的勾销证据。
-- 🔴 **`mall-search` / `mall-admin` 恒零 span**（本轮给 search 打过 200 请求之后仍然 0/0）。成因不在环境侧，两查即定：
-  `grep -l zipkin-reporter-brave mall-*/pom.xml` 与 `grep -l tracing mall-*/src/main/resources/*.yml` **都只列出 gateway、portal**。
-  ⇒ 要全栈可追得给这两枚补同一段依赖 + 配置（**功能面决定，E 线不顺手塞**）。
-- ⚠️ 判"某服务没埋点"之前先看它有没有别的 span：本轮 portal 近 1 h 有 **50 条 trace**，绝大多数是 `task seckill-preheat-task.*`
-  这类**并发会话实例在跑的定时任务** ⇒ 也正是**此刻不能造测试单**的原因：TTL 到点会被**别人那个实例**扫走，归属不是我的
-  （取证 `logs/2026-09-24-环境线E5-云机中间件宿主跑通与本机内存回收.md` §12）。
+🔴 **10-02 更正这条的口径**：`tx_bytes` = 网卡总发送，**含阿里云内网（`100.100.0.0/16`：HBR 备份客户端 / 云盾 / 元数据）**。
+   现值 10,613 MB，但同期按会话算的真实外发只有百 MB 量级 ⇒ 差额来自 09-25 起在跑的**云备份计划**（`/opt/alibabacloud/hbrclient/logs/backup_plan-*.log`），
+   不是业务流量。**预算只看控制台公网指标**；本命令留着只用于看趋势与"有没有异常增长"。
+   ⚠️ 顺带排除一条：宝塔那个 `52 13 * * *` 的 cron 是 `acme_v2.py --renew_v2=1`（证书续期检查），字节量可忽略，不是流量源。
