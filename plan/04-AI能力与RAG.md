@@ -166,6 +166,7 @@
 | **FA5** | 「按你确认过的偏好」说明条 + 会员自助清除入口 | 0.3 | ✅ **后端已交（批74）**：`GET /member/ai/preference`（读）+ `POST /member/ai/preference/clear`（软删）；卡片/追问帧里的 `preferenceHint` 由**服务端**给。🟡 前端两档页面仍在前端仓 | — | 🟡 前端未动 |
 
 - 🔴 **2026-10-02 批107：M7 的 nightly 框架已落** —— `mall-ai/jobs/nightly_eval.py`（预算闸 + 四轴 LLM-as-Judge + 成本报告 + 真模型入口）+ `mall-ai/evals/nightly_smoke.json` 8 条；14 条离线判据、`pytest 358→372`、变异有牙。⇒ 表里 M7 行「只剩花钱那半」现在**只剩开窗跑真模型那一轮**（用户已给预算口径：每晚 1 轮 / 日上限＝1 轮 / 超限即停+告警）。 ✅ **2026-10-02 批111：真模型那一轮已跑**（mean 4.34 过）；两条待接：~~nightly 未进 app 成本账~~（✅ **批112 已接**：出答案那发记该条能力、裁判那发记**单独一档 `judge`**；pytest 372→376、变异恰好红 2）、~~smoke 只覆盖 3 类能力~~（✅ **批113 已接**：新建 `evals/nightly_structured.json` + `run_structured` **三段机器判据** —— `text2sql`/`comment_analysis`/`rerank_l2` **逐条走产品链**（planner/analyzer/listwise reranker），schema/排序逐条硬判；pytest 376→384、两发变异各有牙）。
+- 🔴 **2026-10-02 批121：自然语言段也接了产品图** —— `natural_answerers`：chat → **对话图**（`build_graph` + 文本面投影）、insight → **产品检索 + `InsightWriter`**、marketing → **A6.2 `MarketingPlanner`**；`main()` 改走产品 `lifespan`（⛔ 不再自建裸模型入口），新增 `--member-id`；语料 `nightly_smoke.json` v2 按产品能力塑形；pytest **399→407**、变异三发 3/2/1 红。⇒ M7 只剩**开窗真跑**（要 **Java 栈 + ES + ollama** 且会花真钱，等用户点）。取证 `logs/2026-10-02-批121-M7自然语言段接产品图.md`。
 - **合计口径**：A 系列 25 人日（A2 已由 3 拆成四件 5）+ §3.4 接缝 1 + FA 7.3 ⇒ 计划 **33~39 人日（含预留）**。抽取轮不改这个数，只是把它落到「哪一批做哪一块」。
 - ⚠️ **`plan3_entry` 已于本轮翻成 `true`**（见 §6.8 与 `docs/decisions.md` **D69**）⇒ 本节起，「未开工」不再由门解释，只由「待立项」与「卡在哪」解释。
 - 🔴 **一条防静默掉出的规矩（批16 那笔账换来的）**：收口时**必须回本表勾一次归属**——凡本轮动过的单位还写着「待立项」，就要在同批把它升成 `plan/08` 的卡；只改本表不改卡 = 该件没有任何环节会执行 = 视同未立项。

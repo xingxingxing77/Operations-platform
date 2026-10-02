@@ -7,6 +7,10 @@
 设计取舍（都为了「不花钱也能判」）：
 - **两处模型调用都可注入**（`answer_fn` 出回复、`judge_fn` 打分）⇒ 离线用脚本化替身跑判据，
   真模型只在"开窗"那一步接上（`jobs/nightly_eval.py` 的 `main`）。
+- 🔴 **批121 起自然语言段也走产品图**（⛔ 不再是裸模型）：chat → 对话图（`natural_answerers` /
+  `_render_chat_reply`）、insight → 产品检索 + `InsightWriter`、marketing → A6.2 `MarketingPlanner`
+  —— 与结构化段同一口径（"裸模型量不动产品链"，批113 那条边界的另一半）。
+  离线判据注入**产品类的替身**（假 llm + 假 java/search），真栈只在开窗那一步要求在场。
 - **一轮两段**：① 自然语言能力（chat / insight / marketing）走**四轴 LLM-as-Judge**（`run_nightly`）；
   ② 结构化输出能力（`text2sql` / `comment_analysis` / `rerank_l2`）走**机器判据**（schema / 排序，
   `run_structured`）—— 后者的产物不是文本，四轴裁判判不动，且它**逐条走产品链**
@@ -404,6 +408,136 @@ async def run_structured(
 
 
 # --------------------------------------------------------------------------------------
+# 自然语言段接产品链（尾巴③，批121）—— chat / insight / marketing 走产品图（⛔ 不是裸模型）
+# --------------------------------------------------------------------------------------
+#: 自然语言三能力（都在 `app/cost.py::CAPABILITIES` 里；产物是文本 ⇒ 走四轴裁判）。
+NL_CAPABILITIES: tuple[str, ...] = ("chat", "insight", "marketing")
+
+
+def _card_text(item: dict) -> str:
+    """卡片帧 → 文本面（判官要的是文本，不是帧）。逐项「商品名（价格）」+ note。"""
+    lines: list[str] = []
+    for row in item.get("items") or []:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "").strip()
+        price = row.get("price")
+        if name and price not in (None, ""):
+            lines.append(f"{name}（{price}）")
+        elif name:
+            lines.append(name)
+    note = str(item.get("note") or "").strip()
+    if note:
+        lines.append(note)
+    return "\n".join(lines)
+
+
+def _proposal_text(proposal) -> str:
+    """A6.2 的 `Proposal` → 文本面（与 `card_payload` 同字段，⛔ 不落库、不带未展示字段）。"""
+    from app.chains.marketing import DISCOUNT_AMOUNT, MARKETING_HINT
+
+    deal = (f"满减 {proposal.amount} 元" if proposal.discount_kind == DISCOUNT_AMOUNT
+            else f"{proposal.percent} 折")
+    return (f"券名：{proposal.name}；类型：{deal}；门槛：{proposal.min_point}；有效期：{proposal.days} 天；"
+            f"理由：{proposal.rationale}。{MARKETING_HINT}")
+
+
+async def _render_chat_reply(cs: dict, sink: dict, *, llm, user_text: str, max_tokens: int) -> str:
+    """把对话图产出的**回复计划**翻成**文本**（判官吃文本）。
+
+    🔴 与 `app.main.chat_stream` 的**文本面同义**：`verbatim`/`fixed` 直出、`sink` 里的 ask/card 直出、
+    `llm` 帧（含 sink 里的）用产品的 `SYSTEM_PROMPT` + 依据块再生成一发（记账同在流读完后记 `chat`）。
+    ⛔ 这里不做 SSE 帧序 —— 帧形状的判据在 `tests/test_chat_stream.py`，别在这里复制第二套。
+    ⚠️ `chat_stream` 的渲染改了，这里要同步（两处同源的只有这一段投影）。
+    """
+    from app.main import SYSTEM_PROMPT, _grounding_block
+    from app.security.prompt_boundary import wrap_user_data
+
+    parts: list[str] = []
+    grounding_text, wants_llm = "", False
+    for kind, payload in (cs.get("replies") or [["llm", {"text": ""}]]):
+        payload = payload or {}
+        if kind == "llm":
+            wants_llm, grounding_text = True, str(payload.get("text") or "")
+        elif kind in ("verbatim", "fixed"):
+            parts.append(str(payload.get("text") or ""))
+        elif kind == "sink":
+            for item in sink.get("frames") or []:
+                which = item.get("frame")
+                if which == "ask":
+                    parts.append(str(item.get("question") or ""))
+                elif which == "card":
+                    parts.append(_card_text(item))
+                elif which == "llm":
+                    wants_llm, grounding_text = True, str(item.get("text") or "")
+        # 未知帧类型：与 chat_stream 同口径 —— 忽略（那边留一行 WARNING，评估面不需要）
+
+    if wants_llm:
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT + _grounding_block({"text": grounding_text})},
+            {"role": "user", "content": wrap_user_data(user_text)},
+        ]
+        parts.append(await collect_and_record(llm, messages, max_tokens, "chat"))
+    return "\n".join(part for part in parts if part.strip())
+
+
+def natural_answerers(*, llm, cs_graph=None, search=None, insight=None, marketing=None,
+                      member_id: int = 1, answer_max_tokens: int = 2000) -> dict[str, AnswerFn]:
+    """自然语言三能力 → **产品链** answer 函数（与 `structured_answerers` 同形，⛔ 不是裸模型）：
+
+    - `chat` → **对话图**（`build_graph` 那一套：意图分类 → 子节点 → 回复计划）+ 文本面投影
+      （`_render_chat_reply`；llm 帧用产品的 SYSTEM_PROMPT + 依据块）；
+    - `insight` → 产品检索（`HybridSearch.search_texts`，product 面）+ `InsightWriter.write`
+      —— 与 `/retrieval/insight` 同一条链（调用方那半由这里补：先检索再交 hits）；
+    - `marketing` → `MarketingPlanner.plan`（A6.2 单次流水线，⛔ 只出建议）。
+
+    🔴 记账不在这里做第二遍：`insight`/`marketing` 由产品类内部各自 `record_usage`；
+    `chat` 那一发生成由 `collect_and_record` 记（与 `chat_stream` 的唯一记账点同口径）。
+    🔴 依赖缺一个不是"跳过"：调用时抛错 ⇒ `run_nightly` 把该条记为**失败**（同结构化段的"缺 answer_fn 是错误"）。
+    🔴 模型侧故障（`InsightUnavailable` / `ProposalUnavailable` / 流失败）**不吞成固定话术**：
+    产品会回降级话术，那是"没有答案"，评估口径按条失败（⛔ 不拿降级话术喂裁判）。
+    """
+
+    async def _chat(case: Case) -> str:
+        if cs_graph is None:
+            raise ValueError("自然语言段 chat 缺少产品图（cs_graph 未装配）")
+        thread = f"{member_id}:nightly-{case.id}"
+        sink: dict = {}
+        cs = await cs_graph.ainvoke(
+            {"user_text": case.prompt, "thread_id": thread, "member_id": member_id,
+             "session_id": f"nightly-{case.id}", "scope": ("chat",)},
+            config={"configurable": {"thread_id": thread, "sink": sink, "scopes": ("chat",)}})
+        return await _render_chat_reply(cs, sink, llm=llm, user_text=case.prompt,
+                                        max_tokens=answer_max_tokens)
+
+    async def _insight(case: Case) -> str:
+        if insight is None:
+            raise ValueError("自然语言段 insight 缺少产品链（InsightWriter 未装配）")
+        if search is None:
+            raise ValueError("自然语言段 insight 缺少产品检索（未配 mall.ai.es.base-url）")
+        found = await search.search_texts(case.prompt, "product", meta_fields=["price"])
+        hits = [{"name": hit.get("text") or "", "price": (hit.get("meta") or {}).get("price")}
+                for hit in found]
+        got = await insight.write(case.prompt, hits)
+        return got.text
+
+    async def _marketing(case: Case) -> str:
+        if marketing is None:
+            raise ValueError("自然语言段 marketing 缺少产品链（MarketingPlanner 未装配）")
+        return _proposal_text(await marketing.plan(case.prompt))
+
+    return {"chat": _chat, "insight": _insight, "marketing": _marketing}
+
+
+def answerer_for(answerers: dict[str, AnswerFn], case: Case) -> AnswerFn:
+    """按能力取 answer 函数；没有 ⇒ 抛错（`run_nightly` 会把该条记失败，⛔ 不是跳过）。"""
+    fn = answerers.get(case.capability)
+    if fn is None:
+        raise ValueError(f"没有为能力 {case.capability!r} 接产品链 answer_fn（自然语言段）")
+    return fn
+
+
+# --------------------------------------------------------------------------------------
 # 真模型入口（**开窗才跑**，会花真钱）—— 本函数不参与离线判据（判据见 tests/test_nightly_eval.py）
 # --------------------------------------------------------------------------------------
 def _read_runs_today(marker: str) -> int:
@@ -430,65 +564,80 @@ def _bump_runs_today(marker: str) -> None:
 
 
 async def main(argv: list[str] | None = None) -> int:
-    """一轮冒烟，**两段都跑**：① 自然语言段（模型出回复 + 裁判四轴打分）；② 结构化段（走产品链 + 机器判据）。
+    """一轮冒烟，**两段都跑**：① 自然语言段（**走产品图**出回复 + 裁判四轴打分）；② 结构化段（走产品链 + 机器判据）。
     预算不够 ⇒ 两段都一条不发。
 
-    ⚠️ 这是**开窗才跑**的真模型入口（走 `LlmStream`，要 Nacos 里的 key）。当天轮数用一个小记号
-    JSON 记（⛔ 不建表，与 `app.cost` 同口径）。返回码：0 = **两段都过**（① 均分 ≥4.0；② 每条机器判据都 ok），
-    1 = 任一段没过或没放行。
+    🔴 批121 起：自然语言段**不再自建裸模型入口** —— 直接进产品的启动序列（与 uvicorn 同一个
+    `lifespan`），chat 走对话图、insight 走「产品检索 + InsightWriter」、marketing 走 A6.2 链。
+    代价：跑之前要起 **Java 栈 + ES**（portal / admin / ES / ollama / Nacos，见 runbook §附）；
+    服务的可达性只影响各条的降级形状（那是产品行为），⛔ 这里不做第二套探活。
+    当天轮数用一个小记号 JSON 记（⛔ 不建表，与 `app.cost` 同口径）。返回码：0 = **两段都过**
+    （① 均分 ≥4.0；② 每条机器判据都 ok），1 = 任一段没过或没放行。
     """
     import argparse
 
-    from app.config import load_settings
     from app.cost import LEDGER
-    from app.llm import LlmStream
+    from app.main import app as product_app
+    from app.main import lifespan as product_lifespan
 
     ap = argparse.ArgumentParser(description="M7 nightly（真实模型冒烟：四轴裁判 + 结构化机器判据 + 成本报告）")
     ap.add_argument("--smoke", default="evals/nightly_smoke.json")
     ap.add_argument("--structured", default="evals/nightly_structured.json")
     ap.add_argument("--marker", default=".nightly_runs.json", help="当天轮数记号（日上限用）")
+    # 🔴 chat 段走产品图 ⇒ 订单/画像这类查询要一个会员身份（票那一层不在评估里，直接给 member_id）。
+    ap.add_argument("--member-id", type=int, default=1, help="chat 段走对话图时用的会员 id（订单类问题按它取数）")
     # 🔴 缺省给足：step-3.5-flash 是**思考型**模型，推理动辄 3000+ 字（本仓批69 现证：单发上限 2000 时答案被推理吃光），
     #    给 200/400 会拿到"没有 JSON 对象"的空答案。
     ap.add_argument("--answer-max-tokens", type=int, default=2000)
     ap.add_argument("--judge-max-tokens", type=int, default=2000)
     args = ap.parse_args(argv)
 
-    llm = LlmStream(load_settings(), max_retries=0)
-
-    async def answer_fn(case: Case) -> str:
-        # 出答案那一发记到**该条自己的能力**头上（chat / insight / marketing…）
-        return await collect_and_record(llm, [{"role": "user", "content": case.prompt}],
-                                        args.answer_max_tokens, case.capability)
-
-    async def judge_fn(case: Case, reply: str) -> str:
-        # 裁判那一发记到单独一档（JUDGE_CAPABILITY），⛔ 不并进被评能力
-        return await collect_and_record(llm, judge_messages(case, reply),
-                                        args.judge_max_tokens, JUDGE_CAPABILITY)
-
     budget = NightlyBudget()
     runs_today = _read_runs_today(args.marker)
-    report = await run_nightly(
-        load_smoke_cases(args.smoke),
-        answer_fn=answer_fn,
-        judge_fn=judge_fn,
-        runs_today=runs_today,
-        budget=budget,
-        cost_summary=LEDGER.summary_text,
-    )
-    sreport = await run_structured(
-        load_structured_cases(args.structured),
-        answer_fns=structured_answerers(llm),
-        runs_today=runs_today,
-        budget=budget,
-    )
-    print(f"nightly: ran={report.ran} passed={report.passed} judge_mean={report.judge_mean} "
-          f"cases={len(report.results)} below_floor={len(report.below_floor())} | {report.reason}")
-    for r in report.results:
-        print(f"  - {r.id} [{r.capability}] mean={r.mean} scores={r.scores} err={r.error}")
-    print(f"nightly-structured: ran={sreport.ran} passed={sreport.passed} cases={len(sreport.results)} | {sreport.reason}")
-    for r in sreport.results:
-        print(f"  - {r.id} [{r.capability}] ok={r.ok} {r.detail}")
-    print(report.cost_summary)
+
+    # 🔴 走产品的**启动序列**（不是自建裸模型）：`state.*` 与 uvicorn 起服务时逐字同一套装配。
+    #    ⛔ 别在这里另建 httpx/LlmStream —— 长了第二套装配，产品链的故障形状与评估口径就分叉了。
+    async with product_lifespan(product_app):
+        state = product_app.state
+        answerers = natural_answerers(
+            llm=state.llm, cs_graph=state.cs_graph, search=state.search, insight=state.insight,
+            marketing=state.marketing, member_id=args.member_id,
+            answer_max_tokens=args.answer_max_tokens)
+
+        async def answer_fn(case: Case) -> str:
+            # 出答案那一发由各产品链自己记（chat 的最终生成 = `collect_and_record("chat")`；
+            # insight / marketing 由产品类内部记，⛔ 不记第二笔）
+            return await answerer_for(answerers, case)(case)
+
+        async def judge_fn(case: Case, reply: str) -> str:
+            # 裁判那一发记到单独一档（JUDGE_CAPABILITY），⛔ 不并进被评能力
+            return await collect_and_record(state.llm_no_retry, judge_messages(case, reply),
+                                            args.judge_max_tokens, JUDGE_CAPABILITY)
+
+        print(f"nightly: 产品图已装配（member_id={args.member_id}，"
+              f"检索={'已配' if state.search is not None else '未配'}，smoke={args.smoke}）")
+        report = await run_nightly(
+            load_smoke_cases(args.smoke),
+            answer_fn=answer_fn,
+            judge_fn=judge_fn,
+            runs_today=runs_today,
+            budget=budget,
+            cost_summary=LEDGER.summary_text,
+        )
+        sreport = await run_structured(
+            load_structured_cases(args.structured),
+            answer_fns=structured_answerers(state.llm_no_retry),
+            runs_today=runs_today,
+            budget=budget,
+        )
+        print(f"nightly: ran={report.ran} passed={report.passed} judge_mean={report.judge_mean} "
+              f"cases={len(report.results)} below_floor={len(report.below_floor())} | {report.reason}")
+        for r in report.results:
+            print(f"  - {r.id} [{r.capability}] mean={r.mean} scores={r.scores} err={r.error}")
+        print(f"nightly-structured: ran={sreport.ran} passed={sreport.passed} cases={len(sreport.results)} | {sreport.reason}")
+        for r in sreport.results:
+            print(f"  - {r.id} [{r.capability}] ok={r.ok} {r.detail}")
+        print(report.cost_summary)
     if report.ran or sreport.ran:
         _bump_runs_today(args.marker)
     return 0 if (report.passed and sreport.passed) else 1

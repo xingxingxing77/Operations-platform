@@ -14,17 +14,20 @@ from jobs.nightly_eval import (
     JUDGE_AXES,
     JUDGE_CAPABILITY,
     JUDGE_MEAN_FLOOR,
+    NL_CAPABILITIES,
     STRUCTURED_CAPABILITIES,
     Case,
     NightlyBudget,
     StructuredCase,
     allow_run,
+    answerer_for,
     check_comment_analysis,
     check_rerank_l2,
     check_text2sql,
     collect_and_record,
     load_smoke_cases,
     load_structured_cases,
+    natural_answerers,
     parse_judge_reply,
     run_nightly,
     run_structured,
@@ -358,3 +361,187 @@ async def test_structured_round_records_a_case_error_not_pass():
                                   answer_fns={"text2sql": boom})
     assert report.passed is False
     assert report.results[0].ok is False and "RuntimeError" in report.results[0].detail
+
+
+# ---------------------------- 自然语言段接产品图（尾巴③，批121） ----------------------------
+NL_USAGE = {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12}
+
+#: 政策面**整行原文**（`cms_help` 那一行）；下面的图走 verbatim 时应逐字回它。
+WHOLE_ROW = "发货时效：现货商品在付款后 48 小时内发出，预售商品以商品页标注为准。"
+
+
+class _NlFakeLlm:
+    """按**系统提示词**分发三条产品链的产物 + 记录每发的系统提示词（判"走了哪条链"）+ 每次都给 usage。
+
+    ⚠️ 只认**产品的**系统提示词：chat 最终生成认 `app.main.SYSTEM_PROMPT`、洞察认 `InsightWriter` 的、
+    营销认 `chains.marketing` 的 —— 裸模型入口（`[{"role":"user",...}]`）走不到任何一支 ⇒ 出占位串。
+    """
+
+    def __init__(self) -> None:
+        self.last_usage = dict(NL_USAGE)
+        self.calls: list[str] = []
+
+    async def stream_text(self, messages, max_tokens=None):
+        system = messages[0]["content"]
+        self.calls.append(system)
+        if "mall 商城的 AI 助手" in system:
+            yield "您好，我可以帮您查订单、看售后政策或找商品。"
+        elif "导购助手" in system:
+            yield "这批结果都是降噪耳机，适合通勤时使用。"
+        elif "营销策略助手" in system:
+            yield ('{"name":"新品蓝牙音箱券","discountKind":0,"amount":30,"minPoint":199,"days":7,'
+                   '"scopeProductId":null,"rationale":"新品引流"}')
+        else:
+            yield "（未知链，占位）"
+
+
+class _NlStubJava:
+    """只带 `faq_rows` 这一条口（够政策面走"整行原文"那条路）。"""
+
+    def __init__(self, faq=None) -> None:
+        self.faq = faq
+
+    async def faq_rows(self):
+        from app.java_client import FallbackLevel, ReadResult
+
+        if self.faq is None:
+            return ReadResult("faq_rows", ok=False, fallback=FallbackLevel.PARTIAL, detail="stub-none")
+        return ReadResult("faq_rows", ok=True, data=self.faq)
+
+
+class _NlStubSearch:
+    """两片语料面的替身：`faq` 给对话图的政策节点、`product` 给洞察那条链；记下每次 (query, corpus)。"""
+
+    def __init__(self, faq_hits=None, product_hits=None) -> None:
+        self.faq_hits = list(faq_hits or [])
+        self.product_hits = list(product_hits or [])
+        self.calls: list[tuple[str, str]] = []
+
+    async def search_texts(self, query, corpus="faq", *, top_k=None, meta_fields=None):
+        self.calls.append((query, corpus))
+        return list(self.faq_hits if corpus == "faq" else self.product_hits)
+
+
+def _dispatch(answerers):
+    async def fn(case: Case) -> str:
+        return await answerer_for(answerers, case)(case)
+
+    return fn
+
+
+def test_nl_corpus_covers_the_three_product_chains():
+    """语料三类能力都在，且每题都带 expectHint（喂裁判的参考不许空着）。"""
+    cases = load_smoke_cases("evals/nightly_smoke.json")
+    assert {c.capability for c in cases} == set(NL_CAPABILITIES)
+    assert all(c.prompt and c.expect_hint for c in cases)
+
+
+async def test_chat_answer_goes_through_the_graph_not_the_bare_model(clean_ledger):
+    """政策题：图走 `policy → verbatim` ⇒ 逐字回**整行原文**、**零生成**（裸模型入口给不出这条）。"""
+    from app.agents.cs import build_graph
+
+    search = _NlStubSearch(faq_hits=[{"id": 9, "score": 0.9, "text": WHOLE_ROW}])
+    java = _NlStubJava(faq=[{"id": 9, "content": WHOLE_ROW}])
+    llm = _NlFakeLlm()
+    fns = natural_answerers(llm=llm, cs_graph=build_graph(java, search), search=search)
+
+    reply = await fns["chat"](Case(id="chat-policy-1", capability="chat", prompt="下单后多久发货"))
+    assert reply == WHOLE_ROW
+    assert llm.calls == [], "verbatim 支不许发模型调用（发了就是没走图）"
+    assert clean_ledger.snapshot()["chat"]["calls"] == 0
+
+
+async def test_chat_llm_frame_uses_the_product_system_prompt(clean_ledger):
+    """闲聊题：生成那一发必须带**产品的** SYSTEM_PROMPT 与 user_data 边界，且记进 `chat` 档。"""
+    from app.agents.cs import build_graph
+
+    llm = _NlFakeLlm()
+    fns = natural_answerers(llm=llm, cs_graph=build_graph(None, None))
+
+    reply = await fns["chat"](Case(id="chat-chitchat-1", capability="chat", prompt="你好"))
+    assert reply == "您好，我可以帮您查订单、看售后政策或找商品。"
+    assert len(llm.calls) == 1 and "mall 商城的 AI 助手" in llm.calls[0]
+    snap = clean_ledger.snapshot()
+    assert snap["chat"]["calls"] == 1 and snap["chat"]["total_tokens"] == NL_USAGE["total_tokens"]
+
+
+async def test_insight_answer_runs_product_search_then_writer(clean_ledger):
+    """insight：先**产品检索**（product 面、带 price 元数据）再交 `InsightWriter` ⇒ 记进 `insight` 档。"""
+    from app.insight import InsightWriter
+
+    search = _NlStubSearch(product_hits=[{"text": "降噪耳机 Pro", "meta": {"price": 399}}])
+    llm = _NlFakeLlm()
+    fns = natural_answerers(llm=llm, search=search, insight=InsightWriter(llm))
+
+    reply = await fns["insight"](Case(id="insight-search-1", capability="insight", prompt="降噪耳机"))
+    assert reply == "这批结果都是降噪耳机，适合通勤时使用。"
+    assert search.calls == [("降噪耳机", "product")]
+    assert clean_ledger.snapshot()["insight"]["calls"] == 1
+
+
+async def test_insight_no_evidence_uses_the_product_text_with_zero_llm(clean_ledger):
+    """空命中 ⇒ 产品的「证据不足」固定话术、**一次 LLM 都不发**（InsightWriter 的设计内行为）。"""
+    from app.insight import NO_EVIDENCE_TEXT, InsightWriter
+
+    llm = _NlFakeLlm()
+    fns = natural_answerers(llm=llm, search=_NlStubSearch(product_hits=[]), insight=InsightWriter(llm))
+
+    reply = await fns["insight"](Case(id="i", capability="insight", prompt="降噪耳机"))
+    assert reply == NO_EVIDENCE_TEXT
+    assert llm.calls == [] and clean_ledger.snapshot()["insight"]["calls"] == 0
+
+
+async def test_marketing_answer_comes_from_the_product_planner(clean_ledger):
+    """marketing：走 A6.2 `MarketingPlanner`（有界建议 + 「落库等确认」安全说明），记进 `marketing` 档。"""
+    from app.chains.marketing import MarketingPlanner
+
+    llm = _NlFakeLlm()
+    fns = natural_answerers(llm=llm, marketing=MarketingPlanner(llm))
+
+    reply = await fns["marketing"](Case(id="marketing-coupon-1", capability="marketing",
+                                        prompt="给蓝牙音箱做一个新品促销的券建议"))
+    assert "新品蓝牙音箱券" in reply and "满减 30" in reply and "理由：新品引流" in reply
+    assert "确认" in reply and "落库" in reply
+    assert clean_ledger.snapshot()["marketing"]["calls"] == 1
+
+
+async def test_nl_round_passes_via_product_chains(clean_ledger):
+    """三条链的替身都在场 ⇒ 三条自然语言例全过（合起来咬"哪条链没接"）。"""
+    from app.agents.cs import build_graph
+    from app.chains.marketing import MarketingPlanner
+    from app.insight import InsightWriter
+
+    llm = _NlFakeLlm()
+    search = _NlStubSearch(faq_hits=[{"id": 9, "score": 0.9, "text": WHOLE_ROW}],
+                           product_hits=[{"text": "降噪耳机 Pro", "meta": {"price": 399}}])
+    java = _NlStubJava(faq=[{"id": 9, "content": WHOLE_ROW}])
+    fns = natural_answerers(llm=llm, cs_graph=build_graph(java, search), search=search,
+                            insight=InsightWriter(llm), marketing=MarketingPlanner(llm),
+                            member_id=997_611)
+    cases = [Case(id="c", capability="chat", prompt="下单后多久发货"),
+             Case(id="i", capability="insight", prompt="降噪耳机"),
+             Case(id="m", capability="marketing", prompt="给蓝牙音箱做一个新品促销的券建议")]
+
+    async def judge(case: Case, reply: str) -> str:
+        return GOOD
+
+    report = await run_nightly(cases, answer_fn=_dispatch(fns), judge_fn=judge)
+    assert report.passed is True
+    assert all(r.error is None and r.mean == 5.0 for r in report.results)
+
+
+async def test_nl_missing_product_chain_is_a_case_error_not_a_skip():
+    """依赖没接 ⇒ 该条**判失败**（不是跳过、更不是静默换裸模型）；未知能力同理。"""
+    fns = natural_answerers(llm=_NlFakeLlm())          # 三条链的依赖全 None
+
+    async def judge(case: Case, reply: str) -> str:
+        return GOOD
+
+    report = await run_nightly([Case(id="x", capability="chat", prompt="p")],
+                               answer_fn=_dispatch(fns), judge_fn=judge)
+    assert report.passed is False
+    assert "缺少产品图" in (report.results[0].error or "")
+
+    report2 = await run_nightly([Case(id="y", capability="mystery", prompt="p")],
+                                answer_fn=_dispatch(fns), judge_fn=judge)
+    assert "没有为能力" in (report2.results[0].error or "")
