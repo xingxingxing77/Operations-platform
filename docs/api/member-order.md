@@ -14,7 +14,7 @@
 | 接口 | 鉴权前提 | 归属校验落点 | 备注 |
 |---|---|---|---|
 | `POST /order/generateConfirmOrder` | 会员登录 | 服务端按当前会员取购物车（`ServiceImpl:74-95`） | — |
-| `POST /order/generateOrder` | 会员登录 | 购物车按 `currentMember.getId()` 取（`:107`） | **整体在一个事务里**（`:98`），跨 `lockStock`/`insert`/`insertList`/券/积分/删购物车 6 处写；实测失败时全部回滚 |
+| `POST /order/generateOrder` | 会员登录 | 购物车按 `currentMember.getId()` 取（`:107`） | **整体在一个事务里**（`:98`），跨 `lockStock`/`insert`/`insertList`/券/积分/删购物车 6 处写；实测失败时全部回滚。🔴 **批114（2026-10-02）修**：`use_integration` 现在 insert **前**落库 —— 改前只在 insert 后 set（只改内存）⇒ 该列恒 NULL，取消/超时两条退分分支读 DB 恒为 null，**会员下单用掉的积分取消后永不退还**；判据 `OrderCalcAndIdempotencyIT.usedIntegrationIsPersistedAndRefundedOnCancel`（含变异：摘掉即红） |
 | `GET /order/list` | 会员登录 | `criteria.andMemberIdEqualTo(member.getId())`（`:404-405`） | — |
 | `GET /order/detail/{orderId}` | 会员登录 | ✅ 本轮补：入口先 `checkOrderOwner`（`:441`） | 改前 A 可读 B 的订单；改后不存在/非本人都是 `code:500` |
 | `POST /order/cancelUserOrder` | 会员登录 | ✅ 本轮补：Service `cancelOrder(Long)` 内先校验归属再带 memberId 取消（`:325-330`） | 改前 A 能把 B 的待付单置 4 |

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -139,6 +140,24 @@ class AdminAuthGuardIT {
         assertThat(result.getResponse().getStatus())
                 .as("探针/编排要用；除它以外的 actuator 端点收口后需要登录态（见 AdminAuthWebConfig 类注释）")
                 .isNotEqualTo(401);
+    }
+
+    // ===== 判据 4d（批A · 2026-10-02 审查修复）=====
+    @Test
+    @DisplayName("判据4d（批A）：匿名 POST /actuator/loggers ⇒ 不可写（唯一写面已从 web exposure 摘掉）")
+    void anonymousActuatorLoggersIsNotWritable() throws Exception {
+        // 🔴 批A 一手读数（本类探针跑出后固化，见 logs/2026-10-02-*）：
+        //    GET /actuator/info => 200、GET /actuator/metrics => 200（MVC HandlerInterceptor 覆盖不到 actuator；
+        //    与 javap 证据一致：Boot 的 WebMvcEndpointManagementContextConfiguration 不给端点映射挂用户拦截器）；
+        //    POST /actuator/loggers（已从 exposure 摘掉、端点不存在）=> 401（经 /error 兜底被登录守卫接住）。
+        //    本判据钉的是安全性质：匿名不许拿到 200（能改日志级别）。
+        MvcResult result = mockMvc.perform(post("/actuator/loggers/com.dev.mall")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"configuredLevel\":\"TRACE\"}"))
+                .andReturn();
+        assertThat(result.getResponse().getStatus())
+                .as("改前匿名可写（200，能把日志级别改成 TRACE）；401/404 都是「不可写」的合格形状")
+                .isIn(401, 404);
     }
 
     // ===== 判据 5 =====

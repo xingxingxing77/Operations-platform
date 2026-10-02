@@ -158,6 +158,11 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         order.setOrderType(0);
         //收货人信息：姓名、电话、邮编、地址
         UmsMemberReceiveAddress address = memberReceiveAddressService.getItem(orderParam.getMemberReceiveAddressId());
+        if (address == null) {
+            // 🔴 批A（审查修复）：getItem 按「当前会员」过滤，传不存在/不属于本人的地址 id 时返回 null，
+            //    改前下一行 address.getName() 直接 NPE ⇒ 裸 HTTP 500（无兜底）。归到可读的业务失败。
+            Asserts.fail("收货地址不存在，请重新选择");
+        }
         order.setReceiverName(address.getName());
         order.setReceiverPhone(address.getPhoneNumber());
         order.setReceiverPostCode(address.getPostCode());
@@ -180,6 +185,12 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             order.setAutoConfirmDay(orderSettings.get(0).getConfirmOvertime());
         }
         // TODO: 2018/9/3 bill_*,delivery_*
+        // 🔴 批A（审查修复）：use_integration 必须在 insert **之前**落到订单对象上。改前只在 insert 之后 set（只改内存），
+        //    oms_order.use_integration 恒 NULL ⇒ 取消（cancelOrder:500）与超时（cancelOneTimeOutOrder:444）两条退分分支
+        //    读 DB 值恒为 null，会员下单用掉的积分取消后永不退还（扣分那半 :202 是真落库的）。
+        if (orderParam.getUseIntegration() != null) {
+            order.setUseIntegration(orderParam.getUseIntegration());
+        }
         //插入order表和order_item表
         orderMapper.insert(order);
         // 🔴 幂等键与首单 id 绑定：后续同键请求据此"回首单"，而不是再生成一单
@@ -193,9 +204,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         if (orderParam.getCouponId() != null) {
             updateCouponStatus(orderParam.getCouponId(), currentMember.getId(), 1, order.getId(), order.getOrderSn());
         }
-        //如使用积分需要扣除积分
+        //如使用积分需要扣除积分（🔴 批A：setUseIntegration 已提到 insert 前，这里只扣分）
         if (orderParam.getUseIntegration() != null) {
-            order.setUseIntegration(orderParam.getUseIntegration());
             if(currentMember.getIntegration()==null){
                 currentMember.setIntegration(0);
             }

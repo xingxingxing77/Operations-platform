@@ -40,7 +40,15 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics,loggers,threaddump #Boot Admin 采集所需；实测 '*' 时 env/configprops/beans/mappings 全部匿名可读，已收
+        include: health,info,metrics,threaddump #Boot Admin 采集所需；实测 '*' 时 env/configprops/beans/mappings 全部匿名可读，已收
+        # 🔴 批A（2026-10-02 审查修复）：loggers 从清单摘掉 —— 它是唯一写面（POST 可改各 logger 级别）。
+        #    批A 一手读数（AdminAuthGuardIT 判据4d + javap 证据）：MVC HandlerInterceptor 不覆盖 actuator
+        #    （GET /actuator/info 与 /actuator/metrics 匿名 200；Boot 的 WebMvcEndpointManagementContextConfiguration
+        #    不给端点映射挂用户拦截器）⇒ "除 health 外未列入白名单"并不等于"要登录"。摘掉暴露面后
+        #    匿名 POST /actuator/loggers 读到 401（经 /error 兜底），不是 200。
+        #    其余只读端点（info/metrics/threaddump）匿名可达仍未处置，与 Boot Admin 采集「带 token 还是白名单」
+        #    一起待用户/运维定（批28 已记，批A 实测定案）。
+        #    若将来恢复 loggers：必须连带证明它已被登录守卫覆盖（一条匿名 POST 打到 401，不是 200）。
   endpoint:
     health:
       show-details: always #显示健康的详细信息

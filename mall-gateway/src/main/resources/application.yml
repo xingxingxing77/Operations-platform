@@ -83,7 +83,8 @@ secure:
       - "/webjars/**"
       - "/favicon.ico"
       - "/webjars/**"
-      - "/actuator/**" #Boot Admin 需匿名采集各服务 actuator；配套把下面 env/configprops 的 show-values 关掉
+      - "/actuator/**" #Boot Admin 需匿名采集各服务 actuator；⚠️ 批A（2026-10-02）实测口径更正：本白名单只管"进不进鉴权函数"，
+                          #   而鉴权函数对未匹配服务前缀的路径是穿透 ⇒ 真正管住读面的只有上面的 exposure 清单（写面 loggers 已摘）。
       - "/mall-auth/**"
       - "/mall-search/esProduct/search/**" #只放行只读检索。写侧自 2026-09-22 起挂 /internal/esProduct 前缀：
                                            #   经网关要先过后台登录态（SaTokenConfig 的 /mall-search/** 兜底），
@@ -127,7 +128,11 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics,loggers,threaddump #Boot Admin 采集所需；实测 '*' 时 env/configprops/beans/mappings 全部匿名可读，已收
+        include: health,info,metrics,threaddump #Boot Admin 采集所需；实测 '*' 时 env/configprops/beans/mappings 全部匿名可读，已收
+        # 🔴 批A（2026-10-02 审查修复）：loggers 从清单摘掉 —— 网关白名单对 /actuator/** 是穿透语义
+        #    （SaTokenConfig 只对 /mall-portal、/mall-admin、/mall-search、/mall-demo 前缀做登录校验，其余路径无规则即放行；
+        #    本文件的白名单只管"进不进鉴权函数"）⇒ 改前匿名 POST 可改网关日志级别。摘掉后该端点不存在。
+        #    其余只读端点（info/metrics/threaddump）匿名可达的登录口径同 mall-admin 的注（待用户/运维与 Boot Admin 采集一起定）。
   endpoint:
     health:
       show-details: always #显示健康的详细信息

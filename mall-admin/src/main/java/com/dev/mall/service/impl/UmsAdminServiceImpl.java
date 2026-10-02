@@ -1,5 +1,6 @@
 package com.dev.mall.service.impl;
 
+import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.stp.SaTokenInfo;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.core.collection.CollUtil;
@@ -163,6 +164,10 @@ public class UmsAdminServiceImpl implements UmsAdminService {
     public int update(Long id, UmsAdmin admin) {
         admin.setId(id);
         UmsAdmin rawAdmin = adminMapper.selectByPrimaryKey(id);
+        if (rawAdmin == null) {
+            // 🔴 批A（审查修复）：id 不存在时改前下一行 rawAdmin.getPassword() 抛 NPE ⇒ 裸 HTTP 500
+            Asserts.fail("用户不存在");
+        }
         if(rawAdmin.getPassword().equals(admin.getPassword())){
             //与原加密密码相同的不需要修改
             admin.setPassword(null);
@@ -248,6 +253,12 @@ public class UmsAdminServiceImpl implements UmsAdminService {
     @Override
     public UmsAdmin getCurrentAdmin() {
         UserDto userDto = (UserDto) StpUtil.getSession().get(AuthConstant.STP_ADMIN_INFO);
+        if (userDto == null) {
+            // 🔴 批A（审查修复，T-22 同族 admin 半边）：票仍有效但会话里没有 adminInfo（会话被清/换过库）时，
+            //    改前下一行 userDto.getId() 抛 NPE ⇒ 裸 HTTP 500。归到「未登录」口径，
+            //    由 AdminSaTokenExceptionHandler 转 HTTP 200 + code:401（与批105 会员侧同一修法）。
+            throw new NotLoginException("会话缺少后台用户信息", StpUtil.getLoginType(), NotLoginException.INVALID_TOKEN);
+        }
         UmsAdmin admin = adminCacheService.getAdmin(userDto.getId());
         if (admin == null) {
             admin = adminMapper.selectByPrimaryKey(userDto.getId());
@@ -259,6 +270,10 @@ public class UmsAdminServiceImpl implements UmsAdminService {
     public void logout() {
         //先清空缓存
         UserDto userDto = (UserDto) StpUtil.getSession().get(AuthConstant.STP_ADMIN_INFO);
+        if (userDto == null) {
+            // 🔴 批A（审查修复）：同 getCurrentAdmin 的口径 —— 缺 adminInfo 时改前 userDto.getId() NPE 裸 500
+            throw new NotLoginException("会话缺少后台用户信息", StpUtil.getLoginType(), NotLoginException.INVALID_TOKEN);
+        }
         adminCacheService.delAdmin(userDto.getId());
         //再调用sa-token的登出方法
         StpUtil.logout();

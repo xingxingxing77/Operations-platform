@@ -79,6 +79,9 @@ class OrderCalcAndIdempotencyIT {
     private MockMvc mockMvc;
     @Autowired
     private org.springframework.data.redis.core.StringRedisTemplate redis;
+    /** 批A：会员缓存可能在别的用例里留下旧实体（缓存读优先于 DB）⇒ 本类新用例起手先删它，读到本用例的 fixture */
+    @Autowired
+    private com.dev.mall.portal.service.UmsMemberCacheService memberCacheService;
     @Value("${redis.database}")
     private String redisDatabase;
 
@@ -637,5 +640,54 @@ class OrderCalcAndIdempotencyIT {
         placeOneOrder(token);
         assertThat(memberIntegration()).isEqualTo("1000");
         assertThat(memberGrowth()).isEqualTo("0");
+    }
+
+    // ===== 批A（2026-10-02 审查修复）：P0 用掉的积分必须落库 + 取消退分 =====
+
+    @Test
+    @DisplayName("批A-P0：下单用积分 ⇒ oms_order.use_integration 必须落库（改前恒 NULL）；会员取消后按原额退回")
+    void usedIntegrationIsPersistedAndRefundedOnCancel() throws Exception {
+        // 反夹具串味：当前会员是「缓存读优先」（getCurrentMember 命中缓存就不回库）⇒
+        // 别的用例 paySuccess 入账后可能把旧实体重新缓存进来，不清它这一条会读到 1007 而不是 fixture 的 1000
+        memberCacheService.delMember(MEMBER_ID);
+        String token = token();
+        long cart = newCart();
+        // 200 积分 = 2 元（种子规则 100 积分/1 元、单笔上限 50%，与判据③同款夹具）
+        String json = body(cart, null, 200);
+
+        MvcResult placed = generateOrder(token, json, "it-bA-integration-01");
+        assertThat(codeOf(placed)).as("下单失败，响应=%s", placed.getResponse().getContentAsString()).isEqualTo("200");
+        long orderId = orderIdOf(placed);
+
+        // 反恒真前置：分真的被扣了（1000 → 800），否则"退回"无从谈起
+        assertThat(memberIntegration()).as("前置：下单必须真扣分").isEqualTo("800");
+        // 核心断言：订单行必须记住用了多少积分（改前这一格恒 NULL ⇒ 两条退分分支永不执行）
+        assertThat(queryScalar("SELECT CAST(use_integration AS CHAR) FROM oms_order WHERE id=" + orderId))
+                .as("🔴 改前 use_integration 恒 NULL（setter 排在 insert 之后，只改内存）：取消/超时退分分支恒不生效")
+                .isEqualTo("200");
+
+        // 会员取消（/order/cancelUserOrder ⇒ cancelOrder(orderId, memberId) 那条：退库存 + 退券 + 退积分）
+        MvcResult cancelled = mockMvc.perform(post("/order/cancelUserOrder").header("Authorization", "Bearer " + token)
+                .param("orderId", String.valueOf(orderId))).andReturn();
+        assertThat(codeOf(cancelled)).as("取消失败，响应=%s", cancelled.getResponse().getContentAsString()).isEqualTo("200");
+        assertThat(queryScalar("SELECT CAST(status AS CHAR) FROM oms_order WHERE id=" + orderId)).isEqualTo("4");
+        // 退回后：800 → 1000
+        assertThat(memberIntegration()).as("取消后积分必须回到原额（改前这条恒不成立：退分分支根本没进）").isEqualTo("1000");
+    }
+
+    @Test
+    @DisplayName("批A-P1：收货地址不存在/不属于本人 ⇒ HTTP 200 + 业务失败（改前 NPE 裸 500）")
+    void unknownAddressIsRejectedGracefullyNot500() throws Exception {
+        String token = token();
+        long cart = newCart();
+        String json = "{\"cartIds\":[" + cart + "],\"memberReceiveAddressId\":998899,\"payType\":0}";
+
+        MvcResult r = generateOrder(token, json, null);
+
+        assertThat(r.getResponse().getStatus())
+                .as("改前这里是 NPE 裸抛（等价 HTTP 500 白标体）；改后必须落在同一层业务失败壳里")
+                .isEqualTo(200);
+        assertThat(codeOf(r)).as("失败码走既有 Asserts.fail 口径（code 500），不是白标 500").isEqualTo("500");
+        assertThat(r.getResponse().getContentAsString()).contains("收货地址不存在");
     }
 }
