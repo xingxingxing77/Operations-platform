@@ -102,7 +102,7 @@ portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例�
 > 它们要双会员夹具与 sa-token 会话，属步骤 3/4 的活；**别把这五条的绿当成这张表清了**。
 > 🔴 **2026-10-02 批122 补记：上面「其余七条仍在网外」已过期** —— 八行里 **五条早已进网**：`OwnershipGuardIT`（**批2 `a487b1d`**「BUG-B1 越权面五条判据固化进回归网，IT 网内 45→50」）覆盖「订单详情越权 / 不存在 id / `cancelUserOrder` 越权 / 延时取消消息 / `cart/update/attr`」；加 §13 的 404 那条 = **六条在网**。**仍在网外只剩两条**：`readHistory` 删除归属、满减分摊 120.00（2026-10-02 全仓 `src/test` grep `readHistory` / `reduceAmount` **零命中**；`CartFullReductionThresholdTest` 只覆盖「**选档** = 120.00」的单测口径，不是那条**分摊求和**的 IT）。
 > 🔴 **2026-10-02 批123 再更新：满减分摊那一条已固化** —— `CartFullReductionAllocationTest`（**A 档零服务**：真 `calcCartPromotion` + 桩 `PortalProductDao`）判据①「三件 649/699/649 满 1000 减 120 ⇒ Σ(reduceAmount×quantity)=120.00」（实测 119.99988，容差 1e-3）+ 判据② 阴性对照（单件 199 ⇒ 逐件 0 + 「无优惠」）；**变异**：`divide(totalAmount,6,…)` 改回 `2` ⇒ **恰好红 1 且实测值 = 118.80**（与历史黑盒读数逐字相符）。门禁 **306 → 308**。⇒ **现在只剩 `readHistory` 删除归属一条在网外** —— 它要 **Mongo 容器 + 双会员夹具**（现有 `PortalItMiddleware` 只有 MySQL/Redis/RabbitMQ），需新中间件，另立一批。取证 `logs/2026-10-02-批123-满减分摊固化进回归网.md`。
-> 🔴 **2026-10-02 批124：最后一条也落网 —— 表内 8 行全部在网**。`readHistory` 删除归属 = 新 IT `ReadHistoryOwnershipIT`（**真 `mongo:4` 容器 + 双会员真 HTTP**）：反证「A 只传 B 的 id ⇒ `code:500` 且双方文档都在」/ 正向对照「A 删自己的 ⇒ `200 + data:1` 且真删」/ 混合「[自己, 他人] ⇒ `data:1` 只删自己那条」；**变异**：摘掉 `MemberReadHistoryServiceImpl:65` 的 `and("memberId")` 守卫 ⇒ **恰好红 2（反证 + 混合）、正向对照仍绿**；还原 MD5 `A731AC61B06BCD31E62B18D6EEA091B4` 逐字节；单类 **3/3 × 两跑**（72.29 s / 46.50 s）；默认门禁 **308 不回退**。⚠️ **但本节末那条备注还没清**：「`cancelOrder` 第二层（memberId 过滤）**必须由单测直调 Service 才算覆盖**」—— 2026-10-02 现查测试树仍只有 HTTP 级引用、无直调 Service 用例，照旧挂着（可作下一批 A 档小件）。取证 `logs/2026-10-02-批124-readHistory归属固化与Mongo中间件.md`。
+> 🔴 **2026-10-02 批124：最后一条也落网 —— 表内 8 行全部在网**。`readHistory` 删除归属 = 新 IT `ReadHistoryOwnershipIT`（**真 `mongo:4` 容器 + 双会员真 HTTP**）：反证「A 只传 B 的 id ⇒ `code:500` 且双方文档都在」/ 正向对照「A 删自己的 ⇒ `200 + data:1` 且真删」/ 混合「[自己, 他人] ⇒ `data:1` 只删自己那条」；**变异**：摘掉 `MemberReadHistoryServiceImpl:65` 的 `and("memberId")` 守卫 ⇒ **恰好红 2（反证 + 混合）、正向对照仍绿**；还原 MD5 `A731AC61B06BCD31E62B18D6EEA091B4` 逐字节；单类 **3/3 × 两跑**（72.29 s / 46.50 s）；默认门禁 **308 不回退**。⚠️ **但本节末那条备注在 2026-10-02 批125 也已清** —— 新增 `CancelOrderMemberFilterTest`（**A 档零服务**：真 `OmsPortalOrderServiceImpl` + 桩三 DAO，**直调二参签名**）3 条：① 显式传 memberId=999 ⇒ 必须并进 `OmsOrderExample`（`member_id =` 条件在、值=传入值）；② 配对对照：memberId=null（MQ/系统路径）⇒ 不加 `member_id`；③ 查询空集 ⇒ 提前返回零动作 + 正向对照（命中 ⇒ 只尝试状态 CAS 到 4、0 行即收手）。**变异两发**：摘 `andMemberIdEqualTo` 恰好红 ①、去 `!= null` 分支恰好红 ②；两轮均 MD5 `5887C6B5CE93C56A1F6DF1E8D66F9427` 逐字节还原；门禁 308→**311**。取证 `logs/2026-10-02-批125-cancelOrder第二层归属过滤单测.md`。
 
 2026-09-21 实测通过的判据全部走「网关 + 双会员 token」的 HTTP 黑盒，**没有一条进回归网**。逐条判据与取证见 `logs/2026-09-21-BUG-B1-实现与实测.md` 与 `security-review.md` §3。B6 落地时按这张表补用例：
 
@@ -119,7 +119,7 @@ portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例�
 
 两点给 B6 省时间：
 - **`@Scheduled` 的干扰面**：portal 里活的定时任务只有 `SeckillPreheatTask` 的三个（`:40,:62,:69`）。`OrderTimeOutCancelTask` 现在由配置门控（`mall.order.timeout-cancel.enabled`，`application.yml` 基线 false、dev/prod 各自 true）→ IT 用 `@ActiveProfiles("it")` 只吃得到基线 ⇒ **它仍然不是 bean，10 分钟一次的全站扫描不会在测试上下文里自己跑**（09-23 批14 前置之前是靠注释掉的 `@Component` 达成同一效果，那个不可配置）。§5.1 说的「三个 `@Scheduled` 扫描间隔」指前者。
-- **`cancelOrder` 的第二层（memberId 过滤）没有对外入口**，黑盒只能验到第一层；这一层必须由单测直调 Service 才算覆盖。
+- **`cancelOrder` 的第二层（memberId 过滤）没有对外入口**，黑盒只能验到第一层；这一层必须由单测直调 Service 才算覆盖。✅ **2026-10-02 批125 已覆盖**：`CancelOrderMemberFilterTest` 3 条直调二参签名（判据与两发变异见 §6 表后批125 更新）。
 - 门禁读数：本轮改动后 `mvn -o test` 仍是 **20 条全绿**（mall-portal 16 + mall-search 4），签名改动未碰坏既有用例。
 
 ## 8. BUG-B2 的判据同样只有黑盒证据（16:0x 实测）
