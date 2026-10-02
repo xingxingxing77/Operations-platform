@@ -47,6 +47,13 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
     @Override
     public int add(OmsCartItem cartItem) {
         int count;
+        // 🔴 批115（审查修复）：数量先自证。改前不校验 ⇒ 首次插入可落 quantity=NULL 的脏行，
+        // 合并分支（下方 existCartItem.getQuantity() + cartItem.getQuantity()）对 null 直接拆箱 NPE；
+        // 0/负数则写出一条「0 件/负件」的购物车行，读侧（券分摊 new BigDecimal(quantity)）跟着烂。
+        Integer quantity = cartItem.getQuantity();
+        if (quantity == null || quantity <= 0) {
+            Asserts.fail("购买数量必须大于 0");
+        }
         UmsMember currentMember =memberService.getCurrentMember();
         CartSnapshot snapshot = loadVerifiedSnapshot(cartItem);
         // P-25：body 里那些价格/身份列先换成服务端从库里读出来的那一份，再谈落库

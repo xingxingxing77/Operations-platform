@@ -69,6 +69,18 @@ class SearchErrorShellTest {
     }
 
     @Test
+    @DisplayName("批115：深翻页（pageNum×pageSize 超 ES 结果窗口）也走业务失败壳，不是裸 500")
+    void deepPageComesBackAsBusinessShell() throws Exception {
+        MockMvc mockMvc = MockMvcBuilders.standaloneSetup(controller())
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+        mockMvc.perform(get(BAD_RANGE).param("pageNum", "101").param("pageSize", "100"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(500))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("翻页过深")));
+    }
+
+    @Test
     @DisplayName("P-28 落点：advice 在启动类的 @Import 清单里（本模块不扫 com.dev.mall，漏登记就不生效）")
     void searchAppImportsTheGlobalExceptionHandler() {
         Import imported = MallSearchApplication.class.getAnnotation(Import.class);

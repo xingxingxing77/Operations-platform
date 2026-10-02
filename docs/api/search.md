@@ -159,13 +159,14 @@ spike 三件套（五步跑绿才动业务代码，命令与断言在 `logs/2026
 | `T-34` 高亮 | 商品名改 `XSSPROBE<script>alert(1)</script>TAIL` 重建后：`highlightName` = `<em>XSSPROBE</em>&lt;script&gt;alert(1)&lt;/script&gt;TAIL`。🔴 **同一响应体里 `name` 字段仍是原文裸 `<script>`** ⇒ **前端只渲染 `highlightName`**（`mall-app-web/src/pages/product/list.vue:52-54` + `utils/highlight.ts` 已是这么做的，但真机 DOM 未实测）|
 | `T-35` 动词 | `GET /esProduct/delete/26` → **HTTP 405**（Boot 原生 error body，不是 `CommonResult` —— mall-search 不扫 `com.dev.mall`，与 §87 的「刻意不扩扫描面」一致）；`POST` 同路径 → `code:200` 且 `found:false`；文档已恢复 |
 | `T-36` 上传 | 带后台 token：真 PNG → `code:200` 且对象键是 `20260921/<服务端 UUID>.png`（客户端名只回显在 `name`）；`evil.html` → `code:404 只允许上传图片（jpg/png/gif/bmp/webp）`；multipart filename `../../evil.png`+合法 PNG 内容 → 键仍带日期前缀、URL 无 `..`、容器内 `find / -name 'evil*'` **0 命中**；`delete objectName=../x/y` → `code:404 objectName 不合法`；**匿名经网关 → `code:401`** |
-| `B4覆盖` 守卫 | `pageSize=100000/101` → `code:404 pageSize 必须在 1~100 之间`、`pageNum=0` → `code:404 pageNum 必须从 1 开始`、`pageSize=20` → `code:200 list=20`；`POST /delete/batch?ids=`（逗号 201 个）→ `code:404 单次批量操作最多 200 条`；**3 个不存在的 id** 穿过守卫（`code:200`）且 ES 仍 20 篇 |
+| `B4覆盖` 守卫 | `pageSize=100000/101` → `code:404 pageSize 必须在 1~100 之间`、`pageNum=0` → `code:404 pageNum 必须从 1 开始`、`pageSize=20` → `code:200 list=20`；`POST /delete/batch?ids=`（逗号 201 个）→ `code:404 单次批量操作最多 200 条`；**3 个不存在的 id** 穿过守卫（`code:200`）且 ES 仍 20 篇。🔴 **批115 补**：`pageNum` 本身无上界 ⇒ `pageNum×pageSize`（即 ES 的 `from+size`）超 `max_result_window=10000` 时改前是 ES 侧 `search_phase_execution_exception` 一路裸成 HTTP 500；现在三个入口（3 参/8 参 search、recommend）共用 `guardedPageable`，前置转 `code:500 翻页过深：最多只能取前 10000 条`（HTTP 200），**边界 `from+size==10000` 仍放行**（真 ES 实测） |
 
-三条给调用方的硬事实：
+四条给调用方的硬事实：
 
 1. **`/minio/delete` 对不存在的对象也返回 `code:200`**（S3 语义）⇒ 「删掉了」不能看响应，只能列桶回读。
 2. **`importAll` 的批大小是配置项 `search.import.batch-size`（默认 200），不是常量** ⇒ 目录上万时才会出现多条进度日志；用它做判据要么调小配置，要么承认「一批到底」也是正确形态。
 3. **热搜配额是 per-(clientIp) 一个窗口 20 个「不同的词」**（`max-words-per-window`），跑防刷判据时**先清 `mall-dev:search:hotword:dedup:quota:<ip>` 再测形态过滤**，否则「词被拒」是配额假阴性（本轮第一次就踩了这个）。
+4. 🔴 **配额键的 TTL 是「首设 + 补偿」**（批115）：`incr` 后若发现键没有 TTL（`ttl<0`，即「incr 成功但 expire 前失败/进程挂掉」的残留）会补设 `dedup-seconds`；TTL 正常时**不**续期 —— 别把固定窗口读成"每来一次就续期的滑动窗口"。
 
 - **走网关**：`/mall-search/**` 除 `search/**`、`recommend/**` 外都要求**后台登录态**（`SaTokenConfig.java:66`），会员 token 也不行 ⇒ 任务单的「接口无鉴权」**不成立**。
 - **绕过网关**：mall-search 自身不做任何鉴权。2026-09-20 那次杂散写入已经实测过**直连 `127.0.0.1:8081` 可读**（`score=2` 的成因，见 §6.5），写侧则已在 2026-09-21 统一步验实测出**当时确实敞着**（匿名 `POST /esProduct/delete/26` → `code:200` 且 `_doc/26` 回 `found:false`，真删）。🔴 **2026-09-22 第②步收掉了这个敞口**（口径由用户选定：挪前缀，不给守卫加第二条 pattern），五条读数见本节末。入站规则仍按端口逐个配（B2 的 Q-04：admin `0.0.0.0:8080` 在听、portal 被防火墙挡住）⇒ **"外部连不上"不是结论**，本步收的是"就算连上了也要凭据"。

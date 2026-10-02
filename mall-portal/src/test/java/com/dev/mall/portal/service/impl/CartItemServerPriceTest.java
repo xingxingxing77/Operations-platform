@@ -243,4 +243,28 @@ class CartItemServerPriceTest {
         assertThat(written.getPrice()).as("🔴 这一支写回的是旧行，本次提交的 0.01 无处可进").isEqualByComparingTo(DB_SKU_PRICE);
         assertThat(written.getProductName()).isEqualTo("小米8 全面屏游戏智能手机");
     }
+
+    @Test
+    @DisplayName("批115：数量为 null/0/负 ⇒ 拒掉这次加购且一行不落（改前 null 在合并分支拆箱 NPE、0/负 写脏行）")
+    void nonPositiveQuantityIsRejectedBeforeAnyWrite() {
+        OmsCartItemServiceImpl service = wired(DB_SKU_PRICE, null, DB_PRODUCT_PRICE);
+
+        OmsCartItem nullQty = poisonedRequest();
+        nullQty.setQuantity(null);
+        assertThatThrownBy(() -> service.add(nullQty))
+                .as("null 数量：改前首次插入会落 NULL 脏行、合并分支则拆箱 NPE").isInstanceOf(ApiException.class)
+                .hasMessage("购买数量必须大于 0");
+
+        OmsCartItem zeroQty = poisonedRequest();
+        zeroQty.setQuantity(0);
+        assertThatThrownBy(() -> service.add(zeroQty)).isInstanceOf(ApiException.class).hasMessage("购买数量必须大于 0");
+
+        OmsCartItem negativeQty = poisonedRequest();
+        negativeQty.setQuantity(-3);
+        assertThatThrownBy(() -> service.add(negativeQty)).isInstanceOf(ApiException.class).hasMessage("购买数量必须大于 0");
+
+        OmsCartItemMapper mapper = (OmsCartItemMapper) ReflectionTestUtils.getField(service, "cartItemMapper");
+        verify(mapper, never()).insert(any(OmsCartItem.class));
+        verify(mapper, never()).updateByPrimaryKey(any(OmsCartItem.class));
+    }
 }

@@ -194,12 +194,17 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
         }
         //获取指定分类优惠券
         PmsProduct product = productMapper.selectByPrimaryKey(productId);
-        SmsCouponProductCategoryRelationExample cpcrExample = new SmsCouponProductCategoryRelationExample();
-        cpcrExample.createCriteria().andProductCategoryIdEqualTo(product.getProductCategoryId());
-        List<SmsCouponProductCategoryRelation> cpcrList = couponProductCategoryRelationMapper.selectByExample(cpcrExample);
-        if(CollUtil.isNotEmpty(cpcrList)){
-            List<Long> couponIds = cpcrList.stream().map(SmsCouponProductCategoryRelation::getCouponId).collect(Collectors.toList());
-            allCouponIds.addAll(couponIds);
+        // 🔴 批115（审查修复）：商品不存在/已删时改前下一行 product.getProductCategoryId() 裸 NPE
+        //（GET /member/coupon/listByProduct/{不存在id} ⇒ HTTP 500）⇒ 拿不到商品就只跳过「分类券」这一支，
+        // 商品关联券（上面那支）与后续流程照常。
+        if (product != null) {
+            SmsCouponProductCategoryRelationExample cpcrExample = new SmsCouponProductCategoryRelationExample();
+            cpcrExample.createCriteria().andProductCategoryIdEqualTo(product.getProductCategoryId());
+            List<SmsCouponProductCategoryRelation> cpcrList = couponProductCategoryRelationMapper.selectByExample(cpcrExample);
+            if(CollUtil.isNotEmpty(cpcrList)){
+                List<Long> couponIds = cpcrList.stream().map(SmsCouponProductCategoryRelation::getCouponId).collect(Collectors.toList());
+                allCouponIds.addAll(couponIds);
+            }
         }
         if(CollUtil.isEmpty(allCouponIds)){
             return new ArrayList<>();

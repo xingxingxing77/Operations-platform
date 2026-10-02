@@ -6,7 +6,9 @@ spring:
   security: # 配置登录用户名和密码
     user:
       name: macro
-      password: 123456
+      # 🔴 批115（审查修复）：口令改环境注入、**无默认值**（fail-loud；改前这里是硬编码的 123456，
+      # SecuritySecureConfig 里还另有一份）。要起本模块先给：MALL_MONITOR_ADMIN_PASSWORD=<口令>
+      password: ${MALL_MONITOR_ADMIN_PASSWORD}
   boot:  # 不显示admin-server的监控信息
     admin:
       discovery:

@@ -232,4 +232,19 @@ class SearchEsChainIT {
                 .isInstanceOf(com.dev.mall.common.exception.ApiException.class)
                 .hasMessageContaining("价格区间不合法");
     }
+
+    @Test
+    @DisplayName("批115：真 ES 放行线 —— from+size==10000 边界放行、超窗口转业务失败（改前是 ES 自己抛的裸 500）")
+    void deepPageGuardMatchesRealEsWindow() {
+        // 保证索引在位（本类用例执行顺序不定；importAll 幂等，与本类另一条同款用法）
+        esProductService.importAll();
+
+        // 边界：from=9900 + size=100 = 10000 ⇒ 真实 ES 的放行线，必须能返回（哪怕内容为空页）
+        assertThat(esProductService.search("手机", 99, 100)).as("from+size==10000 落在 ES 放行线上").isNotNull();
+
+        // 越界：from=10100 + size=100 = 10200 ⇒ 改前 ES 抛 Result window is too large（裸 500），改后业务失败
+        assertThatThrownBy(() -> esProductService.search("手机", 101, 100))
+                .isInstanceOf(com.dev.mall.common.exception.ApiException.class)
+                .hasMessageContaining("翻页过深");
+    }
 }

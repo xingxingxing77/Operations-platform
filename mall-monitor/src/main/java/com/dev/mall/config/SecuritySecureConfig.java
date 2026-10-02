@@ -73,8 +73,12 @@ public class SecuritySecureConfig {
 
     @Bean
     public InMemoryUserDetailsManager userDetailsService(PasswordEncoder passwordEncoder) {
-        UserDetails user = User.withUsername("macro")
-                .password(passwordEncoder.encode("123456"))
+        // 🔴 批115（审查修复）：口令/用户名不再硬编码（改前这里是 `macro` / `123456` 一份、
+        // application.yml 的 spring.security.user 里还各有一份）——统一从 SecurityProperties 读，
+        // 而 yml 里的口令是 `${MALL_MONITOR_ADMIN_PASSWORD}` 且**无默认值**（照 mall.internal.token 的
+        // fail-loud 口径：缺配置起不来，而不是悄悄用一个人人皆知的默认口令）。
+        UserDetails user = User.withUsername(security.getUser().getName())
+                .password(passwordEncoder.encode(security.getUser().getPassword()))
                 .roles("USER")
                 .build();
         return new InMemoryUserDetailsManager(user);

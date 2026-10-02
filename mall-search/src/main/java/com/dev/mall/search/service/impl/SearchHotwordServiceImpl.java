@@ -72,8 +72,15 @@ public class SearchHotwordServiceImpl implements SearchHotwordService {
             // 词内去重只挡「同一个词重复刷」，换 N 个不同词就能绕过，所以再叠一层每来源的词数配额
             String quotaKey = dedupKeyPrefix + "quota:" + clientIp;
             Long words = redisTemplate.opsForValue().increment(quotaKey);
-            if (words != null && words == 1L) {
-                redisTemplate.expire(quotaKey, dedupWindow);
+            if (words != null) {
+                // 🔴 批115（审查修复）：照 T-26（`UmsMemberCacheServiceImpl#incrAuthCodeCounter:120-125`）的补偿口径 ——
+                // 「incr 成功但 expire 前失败/进程挂掉」会留下永久无 TTL 的键，把该来源的配额窗口永久占死；
+                // 所以 ttl<0（无过期）时补一次 expire。count==1 的常规路径不变，TTL 正常时也不再重复设置
+                //（避免把固定窗口写成「每来一次就续期」的滑动窗口）。
+                Long ttl = redisTemplate.getExpire(quotaKey);
+                if (words == 1L || (ttl != null && ttl < 0)) {
+                    redisTemplate.expire(quotaKey, dedupWindow);
+                }
             }
             if (words != null && words > maxWordsPerWindow) {
                 LOGGER.debug("热搜词数配额已满，忽略本次记数：clientIp={}", clientIp);

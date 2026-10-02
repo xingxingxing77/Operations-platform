@@ -44,6 +44,9 @@ import java.util.stream.Collectors;
 @Service
 public class EsProductServiceImpl implements EsProductService {
     private static final Logger LOGGER = LoggerFactory.getLogger(EsProductServiceImpl.class);
+
+    /** ES 结果窗口（{@code index.max_result_window} 默认值）—— {@link #guardedPageable} 的放行线 */
+    static final long ES_MAX_RESULT_WINDOW = 10_000L;
     @Autowired
     private EsProductDao productDao;
     @Autowired
@@ -122,9 +125,27 @@ public class EsProductServiceImpl implements EsProductService {
         }
     }
 
+    /**
+     * 🔴 批115（审查修复）：ES 结果窗口守卫 —— {@code index.max_result_window} 默认 10000，{@code from+size}
+     * 超了 ES 直接报错；而本模块的入参守卫只限了 {@code pageSize≤100}、{@code pageNum} 无上界，
+     * 于是匿名 {@code GET /esProduct/search?pageSize=100&pageNum=101} 会一路裸抛成 HTTP 500 白标体
+     * （{@code /aiSearch} 的回落走同一入口，一并受保护）。此处提前给业务失败壳
+     * （HTTP 200 + code:500 + 人话），边界留在 {@code from+size == 10000} 上（真实 ES 的放行线）。
+     */
+    static Pageable guardedPageable(Integer pageNum, Integer pageSize) {
+        long from = (long) pageNum * pageSize;
+        if (from + pageSize > ES_MAX_RESULT_WINDOW) {
+            Asserts.fail("翻页过深：最多只能取前 " + ES_MAX_RESULT_WINDOW + " 条");
+        }
+        return PageRequest.of(pageNum, pageSize);
+    }
+
+    /**
+     * 搜索商品
+     */
     @Override
     public Page<EsProduct> search(String keyword, Integer pageNum, Integer pageSize) {
-        Pageable pageable = PageRequest.of(pageNum, pageSize);
+        Pageable pageable = guardedPageable(pageNum, pageSize);
         return productRepository.findByNameOrSubTitleOrKeywords(keyword, keyword, keyword, pageable);
     }
 
@@ -140,7 +161,7 @@ public class EsProductServiceImpl implements EsProductService {
         if (minPrice != null && maxPrice != null && minPrice.compareTo(maxPrice) > 0) {
             Asserts.fail("价格区间不合法");
         }
-        Pageable pageable = PageRequest.of(pageNum, pageSize);
+        Pageable pageable = guardedPageable(pageNum, pageSize);
         NativeQueryBuilder nativeQueryBuilder = new NativeQueryBuilder();
         //分页
         nativeQueryBuilder.withPageable(pageable);
@@ -284,7 +305,7 @@ public class EsProductServiceImpl implements EsProductService {
 
     @Override
     public Page<EsProduct> recommend(Long id, Integer pageNum, Integer pageSize) {
-        Pageable pageable = PageRequest.of(pageNum, pageSize);
+        Pageable pageable = guardedPageable(pageNum, pageSize);
         List<EsProduct> esProductList = productDao.getAllEsProductList(id);
         if (esProductList.size() > 0) {
             EsProduct esProduct = esProductList.get(0);
