@@ -142,6 +142,21 @@ def test_extract_merges_without_clobbering():
     assert prefs == {"category": "耳机", "budget": 500}
 
 
+def test_extract_does_not_treat_a_bare_number_as_budget():
+    """🔴 批116：后缀可选（且整段可选）的旧正则把「iPhone 15」「2024 年」里的裸数字也抽成预算
+    ⇒ 追问闭环会拿它当预算去筛价（把用户随口提到的型号/年份当成钱数）。"""
+    assert "budget" not in sg.extract("iPhone 15 怎么样")
+    assert "budget" not in sg.extract("2024 年出的新款")
+
+
+def test_extract_still_reads_money_marked_budgets():
+    """阳性对照：两条备选（钱字在前 / 钱后缀在后）都必须照抽 —— ⛔ 不是把预算识别一起关掉。"""
+    assert sg.extract("预算 500")["budget"] == 500
+    assert sg.extract("预算是 800 的耳机")["budget"] == 800
+    assert sg.extract("300 以内")["budget"] == 300
+    assert sg.extract("800 块钱左右")["budget"] == 800
+
+
 def test_cheaper_only_touches_budget_and_lands_below_previous_median():
     out = sg.cheaper({"budget": 1000, "scene": "通勤", "category": "耳机"}, [120.0, 280.0, 460.0])
     assert out["scene"] == "通勤" and out["category"] == "耳机"          # ②：只动 budget

@@ -18,15 +18,18 @@ SEARCH = "http://search.invalid"
 class Recorder:
     """记下每次请求，便于断路径/参数/次数。"""
 
-    def __init__(self, *, fail_times: int = 0, business_code: int = 200) -> None:
+    def __init__(self, *, fail_times: int = 0, business_code: int = 200, http_status: int = 200) -> None:
         self.calls: list[httpx.Request] = []
         self.fail_times = fail_times
         self.business_code = business_code
+        self.http_status = http_status
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request)
         if len(self.calls) <= self.fail_times:
             raise httpx.ConnectError("boom", request=request)
+        if self.http_status != 200:
+            return httpx.Response(self.http_status, json={"code": 500, "message": "boom"})
         return httpx.Response(200, json={"code": self.business_code, "message": "success",
                                          "data": {"total": 3, "list": [{"id": 1}]}})
 
@@ -107,6 +110,75 @@ async def test_business_code_not_200_is_partial_and_not_retried():
     assert result.ok is False
     assert result.fallback is FallbackLevel.PARTIAL
     assert len(rec.calls) == 1, "业务码不对重试也改不了结论 ⇒ 不重试"
+
+
+# ---------- 批116：4xx 不重试 / 非 JSON 不抛 ----------
+
+
+async def test_4xx_is_not_retried():
+    """🔴 旧重试条件是 `httpx.HTTPError`，把 4xx（`HTTPStatusError ⊂ HTTPError`）也吞进去 ⇒
+    确定性拒绝被白白重打 3 发。守卫 = 只重试 `TransportError` ⇒ 一发即收。"""
+    rec = Recorder(http_status=404)
+    result = await client(rec).product_detail(26)
+    assert result.ok is False and result.fallback is FallbackLevel.PARTIAL
+    assert len(rec.calls) == 1, f"4xx 不该重试，实际发了 {len(rec.calls)} 发"
+    assert "HTTPStatusError" in result.detail
+
+
+async def test_transport_error_is_still_retried():
+    """阳性对照：连不上（`ConnectError ⊂ TransportError`）照旧重试满 3 发 —— ⛔ 没把重试一起关掉。"""
+    rec = Recorder(fail_times=2)
+    result = await client(rec).product_detail(26)
+    assert result.ok is True and len(rec.calls) == 3
+
+
+async def test_non_json_body_is_partial_instead_of_raising():
+    """🔴 旧写法 `resp.json()` 的 ValueError 逃出 `except httpx.HTTPError`（JSONDecodeError ⊄ HTTPError）
+    ⇒ 抛给调用方，违反「三档 fallback ⛔不抛」契约。"""
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, text="<html>not json</html>",
+                              headers={"content-type": "text/html"})
+
+    jc = JavaClient(httpx.AsyncClient(transport=httpx.MockTransport(handler)), PORTAL, SEARCH)
+    got = await jc.product_categories()
+    assert got.ok is False and got.fallback is FallbackLevel.PARTIAL and got.detail == "non-json"
+    assert len(calls) == 1, "解析失败不是传输错误 ⇒ 不该重试"
+
+
+async def test_post_and_ai_query_non_json_are_partial_too():
+    """另两条通道（偏好写口 / A6.1 结构化查询）与 `_get` 同口径：解析失败收敛成 PARTIAL，⛔ 不抛。"""
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, text="nope", headers={"content-type": "text/plain"})
+
+    jc = JavaClient(httpx.AsyncClient(transport=httpx.MockTransport(handler)), PORTAL, SEARCH,
+                    admin_base_url="http://admin.invalid", internal_token="t")
+    wrote = await jc.member_ai_preference_write(12, {"budget": 500})
+    assert wrote.ok is False and wrote.fallback is FallbackLevel.PARTIAL and wrote.detail == "non-json"
+
+    asked = await jc.ai_query({"view": "v_ai_product_sales"})
+    assert asked.ok is False and asked.fallback is FallbackLevel.PARTIAL and asked.detail == "non-json"
+    assert asked.attempted is True, "真发过请求（attempted 是审计口径）"
+    assert len(calls) == 2, "两条口各一发，解析失败都不重试"
+
+
+async def test_ai_query_4xx_is_not_retried():
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(400, json={"code": 400, "message": "gate rejected"})
+
+    jc = JavaClient(httpx.AsyncClient(transport=httpx.MockTransport(handler)), PORTAL, SEARCH,
+                    admin_base_url="http://admin.invalid", internal_token="t")
+    got = await jc.ai_query({"view": "v_ai_product_sales"})
+    assert got.ok is False and got.fallback is FallbackLevel.PARTIAL
+    assert len(calls) == 1, f"4xx 不该重试，实际发了 {len(calls)} 发"
 
 
 @pytest.mark.parametrize("tool", ["product_search", "product_categories", "product_detail", "es_search", "es_recommend"])

@@ -107,10 +107,12 @@ E:\python3.13\python.exe -m venv .venv                                  # 首次
 #     🔴 模型目录 `rerank_server/models/` 是 **gitignored**（2.27 GB，不进仓库）；目录不在 ⇒ /rerank 回 **503**
 #     🔴 量化档 `MALL_RERANK_QUANTIZE`：**缺省 int8**（2.07× 加速），`none` = 旧的 fp32 ⇒ 读数与代价见 `docs/api/ai.md` §14
 #     🔴 候选池 `mall.ai.rerank.candidates` **代码缺省 10**（批72-补4 由 20 收到 10，拿召回宽度换延迟）⇒ 见 `docs/api/ai.md` §14.1
-#     ⚠️ 它是会吃 CPU 的口，`/rerank` 缺 `X-Mall-Internal-Token` ⇒ **真 401**（不能匿名驱动）；收口按 §3.2 只停自己起的
+#     ⚠️ 它是会吃 CPU 的口，`/rerank` 缺/错 `X-Mall-Internal-Token` ⇒ **真 401**（不能匿名驱动）；
+#       🔴 起它时**必须配 `MALL_INTERNAL_TOKEN`**（与主服务同一枚）：**未配置 ⇒ /rerank 一律 503（fail-closed）**，⛔ 不匿名服务（批116 修，改前是 fail-open）；收口按 §3.2 只停自己起的
 #
 # ④.6 🔴 **向量面对齐作业**（`jobs/embedding_job.py`，批71 落码；**常驻形态＝乙 / 失败账＝Ⅰ**，见 `docs/decisions.md` **D77**）—— 本文件此前也没有这件
 #     三张面：product（`pms`→`ai_product_vector`）/ faq（admin 内部口→`ai_faq_vector`）/ comment（`pms_comment`→`ai_comment_vector`）；一趟 tick 补缺、刷变、删多（只 embed 变化集）。
+#     🔴 读侧**分页拉全量**（批116）：改前单页截断会把"没读到的那批"当已下架 ⇒ 把有效向量**真删**（语料超一页即触发）。
 #     🔴 它是**独立常驻进程**（⛔ 不挂进 `app/main.py` 的 lifespan）：由进程管理器守护，生产 Linux 用 systemd、本机 Windows 用 NSSM；与 ④ 的 :8000 **不是一个进程**。
 #     起法（dev，前台/手工；🔴 cwd 必须是 mall-ai，入口是**模块**不是脚本）：
 #       cd E:\java-agent\mall-dev\mall-ai

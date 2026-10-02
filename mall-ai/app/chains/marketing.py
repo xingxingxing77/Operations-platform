@@ -133,9 +133,10 @@ def _validate(payload: dict[str, Any]) -> Proposal:
         percent = _num(payload.get("percent"), PERCENT_MIN, PERCENT_MAX, "percent")
         amount = None
 
-    min_point = _num(payload.get("minPoint", 0), MINPOINT_MIN, MINPOINT_MAX, "minPoint")
-    if isinstance(payload.get("minPoint"), type(None)):
-        min_point = 0.0
+    # 🔴 null 与缺省同档 ⇒ 0：旧写法先 `_num(payload.get("minPoint", 0))` —— key 在但值是 null 时拿到
+    # 的是 None，`_num` 先抛 ⇒ 下面那行 `isinstance(..., NoneType)` 的"null→0"分支**永远不可达**（批116 修）。
+    raw_min = payload.get("minPoint")
+    min_point = 0.0 if raw_min is None else _num(raw_min, MINPOINT_MIN, MINPOINT_MAX, "minPoint")
 
     days_raw = payload.get("days")
     if not isinstance(days_raw, int) or isinstance(days_raw, bool):

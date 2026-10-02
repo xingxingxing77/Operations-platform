@@ -72,6 +72,24 @@ def test_shape_violations_kill_the_whole_proposal(bad: str) -> None:
         parse_proposal(bad)
 
 
+def test_min_point_null_means_zero() -> None:
+    """🔴 批116：key 在但值是 null 时，旧写法 `_num(payload.get("minPoint", 0))` 先拿到 None 并抛
+    ⇒ 紧跟其后的"null→0"分支**永远不可达**（死代码）。守卫 = null 与缺省同档 ⇒ 0。"""
+    got = parse_proposal(json.dumps({
+        "name": "无门槛券", "discountKind": 0, "amount": 10,
+        "minPoint": None, "days": 7, "rationale": "x",
+    }))
+    assert got.min_point == 0.0
+
+
+def test_min_point_absent_still_defaults_to_zero() -> None:
+    """阳性对照：整键缺省也是 0（⛔ 没把缺省一起弄丢）。"""
+    got = parse_proposal(json.dumps({
+        "name": "无门槛券", "discountKind": 0, "amount": 10, "days": 7, "rationale": "x",
+    }))
+    assert got.min_point == 0.0
+
+
 def test_name_is_sanitized_and_capped() -> None:
     got = parse_proposal(json.dumps({
         "name": "满减券<script>alert(1)</script>" + "长" * 60, "discountKind": 0,

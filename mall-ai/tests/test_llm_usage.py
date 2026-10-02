@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -97,6 +98,81 @@ async def test_stream_with_no_usage_keeps_last_usage_none_on_fresh_instance():
     async for _ in llm.stream_text([{'role': 'user', 'content': 'z'}]):
         pass
     assert llm.last_usage is None
+
+
+# ---------- 并发隔离（批116） ----------
+
+
+async def test_concurrent_streams_do_not_bleed_usage_across_tasks():
+    """🔴 同一枚 `LlmStream` 被并发请求共用（`app.state.llm` 全进程一枚）⇒ usage 必须**按任务隔离**。
+
+    旧写法把 usage 存在普通实例字段上：B 的写入会覆盖 A 的，A 收尾时读到的是 **B 的账**（串账）。
+    交错是**排定**的（事件门），⛔ 不靠 sleep 撞运气：
+    ① A 先走（写出自己的 usage）→ ② B 才开始（写出自己的 usage）→ ③ A 才收尾读账。
+    在这个顺序下旧码必红：A 读到的会是 B 的 7/8/15。
+    """
+    llm = LlmStream(_settings())
+    ev_a_written = asyncio.Event()      # A 的 usage 已随块发出
+    ev_b_written = asyncio.Event()      # B 的流已收尾（它的 usage 写入在此前已发生）
+
+    class AStream:
+        def __init__(self):
+            self._queue = [_content('a1'), _with_usage(1, 1, 2)]
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if self._queue:
+                chunk = self._queue.pop(0)
+                if not self._queue:                     # 正在发的是"最后一个块"（usage 块）
+                    ev_a_written.set()
+                return chunk
+            await ev_b_written.wait()                   # 🔴 A 的收尾**压在 B 写完之后**（这就是串账窗口）
+            raise StopAsyncIteration
+
+        async def close(self):
+            pass
+
+    class BStream:
+        def __init__(self):
+            self._queue = [_content('b1'), _with_usage(7, 8, 15)]
+            self._started = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self._started:                       # 🔴 首取就等（⛔ 不是"等空了再等"——那会让 b1 抢跑）
+                self._started = True
+                await ev_a_written.wait()               # B 等 A 先把 usage 写出来才开始
+            if self._queue:
+                return self._queue.pop(0)
+            ev_b_written.set()
+            raise StopAsyncIteration
+
+        async def close(self):
+            pass
+
+    class Completions:
+        def __init__(self):
+            self._streams = [AStream(), BStream()]
+
+        async def create(self, **kwargs):
+            return self._streams.pop(0)
+
+    llm._client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
+    seen: dict[str, dict | None] = {}
+
+    async def run(tag: str) -> None:
+        async for _ in llm.stream_text([{'role': 'user', 'content': tag}]):
+            pass
+        seen[tag] = llm.last_usage
+
+    await asyncio.gather(run('a'), run('b'))            # 同一枚实例、两条并发任务
+    assert seen['a'] == {'prompt_tokens': 1, 'completion_tokens': 1, 'total_tokens': 2}, \
+        f"A 读到了别人的账：{seen['a']}"
+    assert seen['b'] == {'prompt_tokens': 7, 'completion_tokens': 8, 'total_tokens': 15}
 
 
 # ---------- reasoning_content 不外露 ----------

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
+from contextvars import ContextVar
 
 from openai import AsyncOpenAI
 from httpx import AsyncClient, Timeout
@@ -41,8 +42,21 @@ class LlmStream:
                                    timeout=timeout, **extra)
         self.max_retries = max_retries       # 只读回显（装配处与判据读它，⛔ 不从 SDK 内部挖）
         # 成本分账（M7 验收项）的原料：StepFun 在**最后一个流式块**里带 usage（探针 p10 现证），
-        # 这里顺手接住。⚠️ 单实例一份、按请求覆盖 ⇒ 侧车目前一请求一线程模型，不并发复用同一个实例。
-        self.last_usage: dict | None = None
+        # 这里顺手接住。🔴 存放位置是**每实例一个 ContextVar**，⛔ 不是普通实例字段：同一枚实例被
+        # 并发请求共用（`app.state.llm` 全进程一枚）时，普通字段下两条流互相覆盖 ⇒ usage 记到别人头上
+        # （串账）。ContextVar 按任务隔离 ⇒ 各自读到自己那一发；读点（cost/rerank_l2/main）一行不改（批116 修）。
+        self._usage_var: ContextVar[dict | None] = ContextVar(f"llm_last_usage_{id(self)}", default=None)
+
+    @property
+    def last_usage(self) -> dict | None:
+        """最近一发（**本任务**）的 usage；这一发还没走完 / 服务端没回 ⇒ `None`。"""
+        return self._usage_var.get()
+
+    @last_usage.setter
+    def last_usage(self, value: dict | None) -> None:
+        """写点：流内部按任务写。留 setter 是为了让"模拟流式块"的替身与生产同形
+        （`tests/conftest.py` 的 `install_llm` 用 `self.last_usage = usage` 喂 usage）。"""
+        self._usage_var.set(value)
 
     async def stream_text(self, messages: Sequence[dict[str, str]],
                           max_tokens: int | None = None) -> AsyncIterator[str]:

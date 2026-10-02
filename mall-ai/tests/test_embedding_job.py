@@ -48,6 +48,13 @@ class FakeEs:
         self.comment_created = 0
         self.comment_unreachable = False
 
+    @staticmethod
+    def _page(req: httpx.Request, hits: list[dict]) -> httpx.Response:
+        """照真 ES 的口径按 `from/size` 切片 —— ⛔ 不做切片的话分页路径测不出来（会无限翻页）。"""
+        body = json.loads(req.content.decode() or '{}')
+        start, size = int(body.get('from') or 0), int(body.get('size') or 10)
+        return httpx.Response(200, json={'hits': {'hits': hits[start:start + size]}})
+
     def transport(self) -> httpx.MockTransport:
         def handle(req: httpx.Request) -> httpx.Response:
             path, method = req.url.path, req.method
@@ -55,14 +62,14 @@ class FakeEs:
                 self.embed_calls += 1
                 return httpx.Response(200, json={'embedding': [0.5] * 1024})
             if path == '/pms/_search':
-                return httpx.Response(200, json={'hits': {'hits': [
+                return self._page(req, [
                     {'_source': {'id': pid, 'name': f['name'], 'subTitle': f['subTitle'], 'keywords': f['keywords']}}
-                    for pid, f in sorted(self.pms.items())]}})
+                    for pid, f in sorted(self.pms.items())])
             if path.startswith('/ai_product_vector/_search'):
                 if not self.index and not self.created:
                     return httpx.Response(404, json={'error': 'index_not_found'})
-                return httpx.Response(200, json={'hits': {'hits': [
-                    {'_source': {'product_id': pid, 'src_hash': d['src_hash']}} for pid, d in sorted(self.index.items())]}})
+                return self._page(req, [
+                    {'_source': {'product_id': pid, 'src_hash': d['src_hash']}} for pid, d in sorted(self.index.items())])
             if path.startswith('/ai_product_vector/_doc/'):
                 pid = int(path.rsplit('/', 1)[1])
                 if method == 'PUT':
@@ -84,9 +91,9 @@ class FakeEs:
             if path.startswith('/ai_faq_vector/_search'):
                 if not self.faq_index and not self.faq_created:
                     return httpx.Response(404, json={'error': 'index_not_found'})
-                return httpx.Response(200, json={'hits': {'hits': [
+                return self._page(req, [
                     {'_id': doc_id, '_source': {'src_hash': d['src_hash']}}
-                    for doc_id, d in sorted(self.faq_index.items())]}})
+                    for doc_id, d in sorted(self.faq_index.items())])
             if path.startswith('/ai_faq_vector/_doc/'):
                 doc_id = path.rsplit('/', 1)[1]
                 if method == 'PUT':
@@ -108,9 +115,9 @@ class FakeEs:
             if path.startswith('/ai_comment_vector/_search'):
                 if not self.comment_index and not self.comment_created:
                     return httpx.Response(404, json={'error': 'index_not_found'})
-                return httpx.Response(200, json={'hits': {'hits': [
+                return self._page(req, [
                     {'_id': doc_id, '_source': {'src_hash': d['src_hash']}}
-                    for doc_id, d in sorted(self.comment_index.items())]}})
+                    for doc_id, d in sorted(self.comment_index.items())])
             if path.startswith('/ai_comment_vector/_doc/'):
                 doc_id = path.rsplit('/', 1)[1]
                 if method == 'PUT':
@@ -192,6 +199,59 @@ async def test_missing_endpoints_fail_loud(monkeypatch):
     s = Settings(**{**s.__dict__, 'es_base_url': None})
     with pytest.raises(RuntimeError):
         await job.run_tick(s)
+
+
+# ===== 批116：分页拉全量（⛔ 单页截断会把有效行当"下架"真删） =====
+
+
+async def test_search_readers_page_through_when_page_size_is_smaller_than_corpus(env, monkeypatch):
+    """把页大小压到 2（假 ES 照 `from/size` 切片）逼出**循环本身**：
+    商品面、向量状态面两条读路径都要翻页拉到 5 条，第二趟 0 重刷 0 误删。"""
+    monkeypatch.setattr(job, '_SEARCH_PAGE', 2)
+    env.pms = {i: {'name': f'商品{i}', 'subTitle': f'副{i}', 'keywords': f'k{i}'} for i in range(1, 6)}
+
+    first = await _tick(env)
+    assert (first.pms_docs, first.embedded, first.deleted) == (5, 5, 0)
+    assert sorted(env.index) == [1, 2, 3, 4, 5]
+
+    env.embed_calls = env.put_calls = env.delete_calls = 0
+    second = await _tick(env)
+    assert (second.to_embed, second.deleted) == (0, 0), f'向量状态面没读全：{second}'
+    assert env.delete_calls == 0 and env.embed_calls == 0
+    assert sorted(env.index) == [1, 2, 3, 4, 5]
+
+
+async def test_more_than_one_page_of_products_never_deletes_valid_vectors(env):
+    """🔴 被审出来的那一支（批116）：单页 size=100 的旧写法下，低 id 新品入列会把高 id 商品**挤出首页**
+    ⇒ 首页里"没有"它们 ⇒ `gone` 把它们当"下架"**真删**（有效向量被清掉）。
+
+    语料 100 条起步（旧单页刚好装满），第二趟前面插进 99 条新品（共 199）。守卫 = 拉全量后 0 删除；
+    旧码在这条上会删掉 101~199 共 99 条有效向量（本仓变异现证）。
+    """
+    env.pms = {i: {'name': f'商品{i}', 'subTitle': '', 'keywords': f'k{i}'} for i in range(100, 200)}
+    await _tick(env)
+    assert len(env.index) == 100
+
+    env.delete_calls = env.embed_calls = 0
+    env.pms = {i: {'name': f'商品{i}', 'subTitle': '', 'keywords': f'k{i}'} for i in range(1, 200)}
+    second = await _tick(env)
+    assert second.deleted == 0 and env.delete_calls == 0, f'有效向量被当"下架"删了：{second}'
+    assert second.embedded == 99, '新入列的 99 条该被补上（正确行为）'
+    assert sorted(env.index) == list(range(1, 200))
+
+
+async def test_comment_chunk_state_reads_past_one_thousand(env):
+    """块级面同族：comment 一条评价一块，**超过旧单页 1000** 时单页读法漏读 ⇒ 那些块被当"待重刷"。
+    语料 1001 条：第一趟全量 embed；第二趟守卫 = 0 重刷（旧码会重刷最后那 1 块，变异现证）。"""
+    env.comment_rows = [{'id': i, 'productId': 26, 'productName': 'P', 'content': f'评价{i}', 'star': 5}
+                        for i in range(1, 1002)]
+    first = await job.run_comment_tick(_faq_settings(None))
+    assert first.comment_embedded == 1001 and len(env.comment_index) == 1001
+
+    before = env.embed_calls
+    second = await job.run_comment_tick(_faq_settings(None))
+    assert (second.comment_embedded, second.comment_deleted) == (0, 0), f'块状态没读全：{second}'
+    assert env.embed_calls == before
 
 
 # ===== faq 面（A2.1 第二张面：cms_help → ai_faq_vector）=====

@@ -79,15 +79,48 @@ async def _es_get(client: httpx.AsyncClient, base: str, path: str, body: dict | 
         return r.status_code, {'raw': r.text[:200]}
 
 
-async def fetch_pms(client: httpx.AsyncClient, es: str, size: int = 100) -> dict[int, dict[str, str]]:
-    """商品面源 = `pms` 索引（只含上架未删的 20 来条，远小于 size ⇒ 单页够）。"""
-    code, body = await _es_get(client, es, '/pms/_search',
-                               {'size': size, '_source': ['id', 'name', 'subTitle', 'keywords', 'price', 'pic'],
-                                'query': {'match_all': {}}, 'sort': [{'id': 'asc'}]})
+#: 单页拉取条数。判据用 monkeypatch 把它压小来逼出分页路径（假 ES 会照 `from/size` 切片）。
+_SEARCH_PAGE = 500
+#: `from/size` 的窗口上限（ES 默认 `index.max_result_window`）。宁可 fail-loud，⛔ 不许静默截断。
+_MAX_RESULT_WINDOW = 10000
+
+
+async def _search_all(client: httpx.AsyncClient, es: str, index: str, body: dict,
+                      page_size: int | None = None) -> tuple[int, list[dict[str, Any]]]:
+    """分页拉全量（`from/size` 循环）。返回 `(第一页 HTTP 码, 全部 hits)`；非 200 时 hits 是半成品。
+
+    🔴 为什么必须分页（批116 修）：单页写法在语料超过一页时被**静默截断** —— 对商品面这不是
+    "少读几条"，而是把下一页才存在的有效行当成"已下架"，把它们的向量**真删**（`gone` 那支）。
+    超过窗口上限 ⇒ 抛（静默截断比报错危险得多；量真到那个级别改 search_after 再拉）。
+    """
+    page_size = page_size or _SEARCH_PAGE
+    hits: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        if offset + page_size > _MAX_RESULT_WINDOW:
+            raise RuntimeError(f'{index} 超过 {_MAX_RESULT_WINDOW} 条 ⇒ from/size 窗口上限，需改 search_after')
+        code, got = await _es_get(client, es, f'/{index}/_search',
+                                  {**body, 'from': offset, 'size': page_size}, method='POST')
+        if code != 200:
+            return code, hits
+        page = ((got.get('hits') or {}).get('hits')) or []
+        hits.extend(page)
+        if len(page) < page_size:
+            return code, hits
+        offset += page_size
+
+
+async def fetch_pms(client: httpx.AsyncClient, es: str, size: int | None = None) -> dict[int, dict[str, str]]:
+    """商品面源 = `pms` 索引。🔴 分页拉全量：单页的旧写法在语料超过一页时，会把**下一页才有的商品**
+    当成"下架"删掉它们的有效向量（真删，批116 修）。"""
+    code, hits = await _search_all(client, es, 'pms',
+                                   {'_source': ['id', 'name', 'subTitle', 'keywords', 'price', 'pic'],
+                                    'query': {'match_all': {}}, 'sort': [{'id': 'asc'}]},
+                                   page_size=size)
     if code != 200:
-        raise RuntimeError(f'读 pms 失败 HTTP {code}：{json.dumps(body, ensure_ascii=False)[:160]}')
+        raise RuntimeError(f'读 pms 失败 HTTP {code}（已读 {len(hits)} 条）')
     out: dict[int, dict[str, Any]] = {}
-    for h in body['hits']['hits']:
+    for h in hits:
         s = h.get('_source') or {}
         if s.get('id') is None:
             continue
@@ -99,15 +132,15 @@ async def fetch_pms(client: httpx.AsyncClient, es: str, size: int = 100) -> dict
 
 
 async def fetch_vector_state(client: httpx.AsyncClient, es: str, index: str) -> dict[int, str]:
-    code, body = await _es_get(client, es, f'/{index}/_search',
-                              {'size': 1000, 'seq_no_primary_term': False, '_source': ['product_id', 'src_hash'],
-                               'query': {'match_all': {}}}, method='POST')
+    code, hits = await _search_all(client, es, index,
+                                   {'seq_no_primary_term': False, '_source': ['product_id', 'src_hash'],
+                                    'query': {'match_all': {}}})
     if code == 404:                       # 索引还没建过 ⇒ 空态，下一段会建
         return {}
     if code != 200:
-        raise RuntimeError(f'读 {index} 失败 HTTP {code}：{json.dumps(body, ensure_ascii=False)[:160]}')
+        raise RuntimeError(f'读 {index} 失败 HTTP {code}（已读 {len(hits)} 条）')
     out: dict[int, str] = {}
-    for h in body['hits']['hits']:
+    for h in hits:
         s = h.get('_source') or {}
         if s.get('product_id') is not None:
             out[int(s['product_id'])] = s.get('src_hash') or ''
@@ -117,16 +150,15 @@ async def fetch_vector_state(client: httpx.AsyncClient, es: str, index: str) -> 
 async def fetch_vector_payload(client: httpx.AsyncClient, es: str, index: str) -> dict[int, dict]:
     """向量索引里**已有的卡片渲染字段**（`price`/`pic`）。用来做「就地补 payload」：
     这两个字段不进 `src_hash` ⇒ 存量文档不会被 `need` 挑中重新 embed，得单独 `_update` 一次（⛔ 不重算向量）。"""
-    code, body = await _es_get(client, es, f'/{index}/_search',
-                               {'size': 1000, 'seq_no_primary_term': False,
-                                '_source': ['product_id', 'price', 'pic'],
-                                'query': {'match_all': {}}}, method='POST')
+    code, hits = await _search_all(client, es, index,
+                                   {'seq_no_primary_term': False, '_source': ['product_id', 'price', 'pic'],
+                                    'query': {'match_all': {}}})
     if code == 404:
         return {}
     if code != 200:
-        raise RuntimeError(f'读 {index} payload 失败 HTTP {code}：{json.dumps(body, ensure_ascii=False)[:160]}')
+        raise RuntimeError(f'读 {index} payload 失败 HTTP {code}（已读 {len(hits)} 条）')
     out: dict[int, dict] = {}
-    for h in body['hits']['hits']:
+    for h in hits:
         s = h.get('_source') or {}
         if s.get('product_id') is not None:
             out[int(s['product_id'])] = {'price': s.get('price'), 'pic': s.get('pic')}
@@ -206,15 +238,16 @@ async def run_tick(settings: Settings, *, dry_run: bool = False, es: str | None 
 
 async def fetch_chunk_state(client: httpx.AsyncClient, es: str, index: str) -> dict[str, str]:
     """**块级**面的向量现状：键 = 文档 id（`{行 id}-{块号}`），值 = 块指纹。
-    faq / comment 两面共用（它们只差索引名与源）。⚠️ 索引不存在回 404 ⇒ 空态（下一段会建索引）。"""
-    code, body = await _es_get(client, es, f'/{index}/_search',
-                               {'size': 1000, 'seq_no_primary_term': False, '_source': ['src_hash'],
-                                'query': {'match_all': {}}}, method='POST')
+    faq / comment 两面共用（它们只差索引名与源）。⚠️ 索引不存在回 404 ⇒ 空态（下一段会建索引）。
+    🔴 分页拉全量（批116 修）：comment 面一条评价一块，语料过千时单页会漏读 ⇒ `gone` 误判。"""
+    code, hits = await _search_all(client, es, index,
+                                   {'seq_no_primary_term': False, '_source': ['src_hash'],
+                                    'query': {'match_all': {}}})
     if code == 404:
         return {}
     if code != 200:
-        raise RuntimeError(f'读 {index} 失败 HTTP {code}：{json.dumps(body, ensure_ascii=False)[:160]}')
-    return {str(h['_id']): ((h.get('_source') or {}).get('src_hash') or '') for h in body['hits']['hits']}
+        raise RuntimeError(f'读 {index} 失败 HTTP {code}（已读 {len(hits)} 条）')
+    return {str(h['_id']): ((h.get('_source') or {}).get('src_hash') or '') for h in hits}
 
 
 async def align_chunks(client: httpx.AsyncClient, es: str, ollama: str, index: str, mapping: dict,

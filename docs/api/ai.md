@@ -48,6 +48,7 @@
 
 **成本分账的原料（M7 验收项）**：`stream_text` 会把末块的 `usage` 接进 `LlmStream.last_usage`，`/chat/stream` 在收尾那行日志里落
 `prompt_tokens=… completion_tokens=… total_tokens=…`（真读数一例：`19 / 61 / 80`）。🔴 **usage 不进 SSE 帧**（前端契约四类之外不收，见上面的 `EVENTS` 白名单）；按能力/按 Agent 聚合属 M7。
+🔴 **它按任务隔离**（批116：每实例一枚 `ContextVar`，不是普通实例字段）：同一枚客户端并发服务多条流时，各自读到自己那一发的数 —— ⛔ 不会把别人的账记到自己头上（普通字段下会串账）。
 
 
 🔴 **票过期时序（批80-9 三态真读数）**：TTL **300 s 是契约冻结值**（`mall-portal/application.yml:162`，改它要两端同批 ⇒ ⛔ 不做"调低再忘了还原"的事）——
@@ -120,7 +121,7 @@
 | 4 | GET | `/esProduct/search` | `EsProductController:55` |
 | 5 | GET | `/esProduct/recommend/{id}` | 同上 `:92` |
 
-每个出站调用：**显式 `httpx.Timeout(5.0, connect=2.0)`** + **tenacity 3 次指数退避重试**；fallback 三档按"谁坏了"分 —— `NONE`（成功）/ `PARTIAL`（单工具重试耗尽 ⇒ 调用方跳过它、整链继续）/ `FULL`（通道级：没配 base-url ⇒ 整链降级，变成 `X-AI-Fallback: true` + `done.finishReason=fallback`）。httpx 客户端由 `app.state` 注入，**请求内不许现建现关**（`tests/test_no_adhoc_http_client.py` 会扫）。
+每个出站调用：**显式 `httpx.Timeout(5.0, connect=2.0)`** + **tenacity 3 次指数退避重试**（🔴 批116 起只重试**传输类**错误 —— 4xx 是确定性结论、重打改变不了它；`resp.json()` 的解析失败也收敛成 `PARTIAL(non-json)`，⛔ 不抛给调用方）；fallback 三档按"谁坏了"分 —— `NONE`（成功）/ `PARTIAL`（单工具重试耗尽 ⇒ 调用方跳过它、整链继续）/ `FULL`（通道级：没配 base-url ⇒ 整链降级，变成 `X-AI-Fallback: true` + `done.finishReason=fallback`）。httpx 客户端由 `app.state` 注入，**请求内不许现建现关**（`tests/test_no_adhoc_http_client.py` 会扫）。
 
 🔴 **A4 卡片不再固定回源第 3 条那条口**（2026-10-01，批84）：`ai_product_vector` 的文档现已带 `price`/`pic`
 （源 = `pms` 索引的同名列，`jobs/embedding_job.py` 落进 doc；存量文档由同一趟作业**就地 `_update` 补齐**

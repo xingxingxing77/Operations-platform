@@ -10,6 +10,10 @@
     .venv\\Scripts\\python.exe -m uvicorn rerank_server.server:app --host 127.0.0.1 --port 8011
 依赖：`pip install -r rerank_server/requirements.txt`（torch CPU 档 + transformers）。
 
+🔴 **必须配 `MALL_INTERNAL_TOKEN`**（与主服务同一枚，主服务经 `X-Mall-Internal-Token` 发过来）：
+   没配 ⇒ `/rerank` 一律 503（**fail-closed**，⛔ 不做匿名服务）。旧写法 `if INTERNAL_TOKEN and …`
+   在未配置时把守卫整段跳过 ⇒ 任何本机进程都能匿名驱动这个吃 CPU 的口（批116 修）。
+
 🔴 **量化档（`MALL_RERANK_QUANTIZE`，缺省 `int8`）**：2026-10-01 批72-补 实测把 fp32 换成
    **持久化权重 int8 动态量化**（`torch.ao.quantization.quantize_dynamic` 只量 `nn.Linear`）后，
    同一批真商品语料上 **N=20 P50 3819 ms → 1737 ms（2.20×）**，且排名不变（top-5 全同、top-1 同）。
@@ -101,7 +105,11 @@ def health() -> dict:
 @app.post("/rerank")
 def rerank(req: RerankRequest, x_mall_internal_token: str = Header(default="")) -> dict:
     # 与主服务的内部口同口径：缺/错凭据一律真 401（这是会吃 CPU 的口，不能匿名驱动）
-    if INTERNAL_TOKEN and x_mall_internal_token != INTERNAL_TOKEN:
+    if not INTERNAL_TOKEN:
+        # 🔴 fail-closed：**没配凭据就不服务**（旧写法 `if INTERNAL_TOKEN and …` 在未配置时
+        #    守卫整段跳过 ⇒ 匿名可调）。退回 503 而不是 200，调用方按非 200 走熔断回落（rerank.py:74）。
+        raise HTTPException(status_code=503, detail="内部凭据未配置（MALL_INTERNAL_TOKEN）⇒ 拒绝服务")
+    if x_mall_internal_token != INTERNAL_TOKEN:
         raise HTTPException(status_code=401, detail="缺少内部凭据")
     if not MODEL_DIR.exists():
         raise HTTPException(status_code=503, detail=f"模型目录不存在：{MODEL_DIR}")

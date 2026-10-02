@@ -50,3 +50,34 @@ def test_health_exposes_quantize_mode_and_state():
     assert body["code"] == 200
     assert body["quantizeMode"] == rs.QUANTIZE_MODE
     assert "quantized" in body and "quantizeError" in body
+
+
+# ---------- 批116：未配凭据 = fail-closed（⛔ 不匿名服务） ----------
+
+
+def test_missing_token_fails_closed(monkeypatch, tmp_path):
+    """🔴 旧写法 `if INTERNAL_TOKEN and x != token` 在**未配置**时把守卫整段跳过 ⇒ 匿名可调这个
+    会吃 CPU 的口。守卫 = 没配就 503（调用方按非 200 走熔断回落，rerank.py:74）。
+
+    `MODEL_DIR` 钉到不存在的路径：让"过没过守卫"与"模型在不在"两档 503 分得开 ——
+    不钉的话旧码会真的去 `_load()`（变异跑时本机在 torch 里硬崩过，0xC0000005）。"""
+    monkeypatch.setattr(rs, "INTERNAL_TOKEN", "")
+    monkeypatch.setattr(rs, "MODEL_DIR", tmp_path / "not-there")
+    resp = TestClient(rs.app).post("/rerank", json={"query": "q", "documents": ["a"]})
+    assert resp.status_code == 503, f"未配凭据还敢服务：{resp.status_code}"
+    assert "凭据" in resp.json()["detail"], f"这一发是被模型目录挡的（守卫没生效）：{resp.json()}"
+
+
+def test_wrong_token_401_and_correct_token_passes_the_guard(monkeypatch, tmp_path):
+    """配了凭据 ⇒ 缺/错一律 401；凭据对 ⇒ 过守卫，落在下一道"模型目录不存在"的 503
+    （两档分开断，证明 401 不是恒真）。"""
+    monkeypatch.setattr(rs, "INTERNAL_TOKEN", "sekrit")
+    monkeypatch.setattr(rs, "MODEL_DIR", tmp_path / "not-there")
+    client = TestClient(rs.app)
+    assert client.post("/rerank", json={"query": "q", "documents": ["a"]}).status_code == 401, \
+        "缺凭据却进了模型路径"
+    assert client.post("/rerank", json={"query": "q", "documents": ["a"]},
+                       headers={"X-Mall-Internal-Token": "wrong"}).status_code == 401
+    ok = client.post("/rerank", json={"query": "q", "documents": ["a"]},
+                     headers={"X-Mall-Internal-Token": "sekrit"})
+    assert ok.status_code == 503 and "模型目录" in ok.json()["detail"]

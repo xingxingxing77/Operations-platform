@@ -197,7 +197,9 @@ class JavaClient:
             async for attempt in AsyncRetrying(
                     stop=stop_after_attempt(self._attempts),
                     wait=wait_exponential_jitter(initial=0.05, max=0.5),
-                    retry=retry_if_exception_type(httpx.HTTPError),
+                    # 🔴 只重试**传输类**错误（连不上/超时…）：旧条件 `httpx.HTTPError` 把 4xx 也包了
+                    # （HTTPStatusError ⊂ HTTPError）⇒ 确定性拒绝被白白重打 3 发（批116 修）。
+                    retry=retry_if_exception_type(httpx.TransportError),
                     reraise=True):
                 with attempt:
                     attempted = True
@@ -207,6 +209,11 @@ class JavaClient:
         except httpx.HTTPError as e:
             return AiQueryResult(ok=False, fallback=FallbackLevel.PARTIAL,
                                  detail=type(e).__name__, attempted=attempted)
+        except ValueError:
+            # `resp.json()` 解析失败（JSONDecodeError ⊂ ValueError）——旧写法让它**逃出** except HTTPError，
+            # 违反「三档 fallback ⛔不抛」契约；与下面 `non-json` 同档（批116 修）。
+            return AiQueryResult(ok=False, fallback=FallbackLevel.PARTIAL,
+                                 detail="non-json", attempted=attempted)
         if not isinstance(body, Mapping):
             return AiQueryResult(ok=False, fallback=FallbackLevel.PARTIAL,
                                  detail="non-json", attempted=attempted)
@@ -237,7 +244,8 @@ class JavaClient:
             async for attempt in AsyncRetrying(
                     stop=stop_after_attempt(self._attempts),
                     wait=wait_exponential_jitter(initial=0.05, max=0.5),
-                    retry=retry_if_exception_type(httpx.HTTPError),
+                    # 🔴 只重试**传输类**错误（4xx 是确定性结论，重打改变不了它）——批116 修
+                    retry=retry_if_exception_type(httpx.TransportError),
                     reraise=True):
                 with attempt:
                     resp = await self._http.get(url, params=params, timeout=READ_TIMEOUT, headers=headers)
@@ -246,6 +254,10 @@ class JavaClient:
         except httpx.HTTPError as e:
             return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL,
                               detail=f"{type(e).__name__}")
+        except ValueError:
+            # `resp.json()` 解析失败：旧写法让它逃出 except（JSONDecodeError ⊄ HTTPError）⇒ 抛给调用方，
+            # 违反「三档 fallback ⛔不抛」契约（批116 修）。
+            return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL, detail="non-json")
         if not isinstance(body, Mapping) or body.get("code") != 200:
             # 200 但业务码不是 200：也算这一格查不到，但不重试（重试改不了业务结论）
             return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL,
@@ -262,7 +274,7 @@ class JavaClient:
             async for attempt in AsyncRetrying(
                     stop=stop_after_attempt(self._attempts),
                     wait=wait_exponential_jitter(initial=0.05, max=0.5),
-                    retry=retry_if_exception_type(httpx.HTTPError),
+                    retry=retry_if_exception_type(httpx.TransportError),   # 同 `_get`：4xx 不重试（批116 修）
                     reraise=True):
                 with attempt:
                     resp = await self._http.post(url, json=dict(body), timeout=READ_TIMEOUT, headers=headers)
@@ -270,6 +282,9 @@ class JavaClient:
                     parsed = resp.json()
         except httpx.HTTPError as e:
             return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL, detail=f"{type(e).__name__}")
+        except ValueError:
+            # 同 `_get`：解析失败收敛成 PARTIAL，⛔ 不抛（批116 修）
+            return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL, detail="non-json")
         if not isinstance(parsed, Mapping) or parsed.get("code") != 200:
             return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL,
                               detail=f"code={parsed.get('code') if isinstance(parsed, Mapping) else 'non-json'}")

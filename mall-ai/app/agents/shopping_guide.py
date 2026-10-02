@@ -32,7 +32,12 @@ SCENE_WORDS = ("通勤", "运动", "跑步", "游戏", "办公", "学生", "旅�
 CATEGORY_WORDS = ("耳机", "手机", "笔记本", "平板", "电视", "鞋", "T恤", "短袖", "硬盘", "热水器", "相机")
 CHEAPER_WORDS = ("太贵", "贵了", "便宜点", "便宜一点", "超预算", "有点贵", "降点", "再低点")
 
-_BUDGET_RE = re.compile(r"(\d{2,6})\s*(?:元|块|以内|以下|左右|内)?")
+# 🔴 预算必须带**钱的口径**才认（批116 修）：旧式 `(\d{2,6})\s*(?:元|块|以内|左右|内)?` 的后缀整段可选，
+#    于是「iPhone 15」「2024 年」里的裸数字都会被抽成预算（追问闭环会拿它去筛价）。两条备选：
+#    ① 钱字在前：「预算/价位/价格/不超过/控制在/¥/￥」后跟数字；② 数字在前，后面**必须**跟钱的后缀。
+_BUDGET_RE = re.compile(
+    r"(?:预算|价位|价格|不超过|控制在|¥|￥)\s*(?:是|为|大概|大约|约|在)?\s*(\d{2,6})"
+    r"|(\d{2,6})\s*(?:元|块钱|块|以内|以下|左右|内)")   # 后缀与旧版对齐（少一个 = 静默少抽一档）
 
 
 def extract(text: str, current: dict | None = None) -> dict:
@@ -41,7 +46,7 @@ def extract(text: str, current: dict | None = None) -> dict:
     body = (text or "").strip()
     money = _BUDGET_RE.search(body)
     if money:
-        prefs["budget"] = int(money.group(1))
+        prefs["budget"] = int(money.group(1) or money.group(2))    # 两备选各自的分组，⛔ 别混
     for word in SCENE_WORDS:
         if word in body:
             prefs["scene"] = word
