@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "note": "M7 nightly 的**结构化输出冒烟语料**（2026-10-02 批113 新建）。text2sql / comment_analysis / rerank_l2 三类能力的产物是结构化对象 / 排序，四轴文本裁判不适用 ⇒ 它们走**机器判据**（schema / 排序）：`run_structured` 逐条**走产品链**（planner / analyzer / listwise reranker）取产物，再按各能力自己的 checker 断言形状。⛔ 不塞进 `nightly_smoke.json` 当文本判。这里的 `expect*` 是**机器断言**（不是喂给裁判的参考）。",
+  "cases": [
+    {"id": "t2s-product-top-price-1", "capability": "text2sql",
+     "prompt": "帮我查一下上架商品里价格最高的 5 件商品的名字和价格",
+     "expectView": "v_ai_product_overview"},
+    {"id": "t2s-comment-aspect-1", "capability": "text2sql",
+     "prompt": "看看每个商品的好评和差评各有多少条",
+     "expectView": "v_ai_comment_aspect"},
+    {"id": "ca-negative-logistics-1", "capability": "comment_analysis",
+     "prompt": "物流太慢了，整整一周才到，包装还压破了，再也不买了。",
+     "expectSentiment": "negative"},
+    {"id": "ca-positive-battery-1", "capability": "comment_analysis",
+     "prompt": "音质很好，续航也顶得住，戴一整天耳朵都不累，值这个价。",
+     "expectSentiment": "positive"},
+    {"id": "r2-wireless-mouse-1", "capability": "rerank_l2",
+     "prompt": "想买一个静音的无线鼠标",
+     "docs": [[101, "机械键盘 87 键 青轴 有线"], [102, "无线鼠标 静音版 便携"],
+              [103, "游戏笔记本 15.6 寸 高刷"], [104, "大号鼠标垫 加厚 锁边"]],
+     "expectFirst": 102}
+  ]
+}

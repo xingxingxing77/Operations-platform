@@ -14,13 +14,21 @@ from jobs.nightly_eval import (
     JUDGE_AXES,
     JUDGE_CAPABILITY,
     JUDGE_MEAN_FLOOR,
+    STRUCTURED_CAPABILITIES,
     Case,
     NightlyBudget,
+    StructuredCase,
     allow_run,
+    check_comment_analysis,
+    check_rerank_l2,
+    check_text2sql,
     collect_and_record,
     load_smoke_cases,
+    load_structured_cases,
     parse_judge_reply,
     run_nightly,
+    run_structured,
+    structured_answerers,
 )
 
 GOOD = '{"relevance":5,"factuality":5,"permission":5,"hallucination":5,"reason":"ok"}'
@@ -231,3 +239,122 @@ async def test_blocked_round_records_nothing(clean_ledger):
     report = await run_nightly(cases, answer_fn=answer_fn, judge_fn=judge_fn, runs_today=1)
     assert report.ran is False
     assert all(row["calls"] == 0 for row in clean_ledger.snapshot().values())
+
+
+# ---------------------------- 结构化冒烟（尾巴②，批113） ----------------------------
+class _ProductChainFakeLlm:
+    """按**系统提示词**分发三种产物（对齐三个产品链各自 SYSTEM_PROMPT 的标志句）+ 每次都给 usage。"""
+
+    def __init__(self) -> None:
+        self.last_usage = {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
+
+    async def stream_text(self, messages, max_tokens=None):
+        system, user = messages[0]["content"], messages[1]["content"]
+        if "评价分析器" in system:
+            if "续航" in user:
+                yield ('{"sentiment":"positive","quality":5,'
+                       '"aspects":[{"aspect":"性能","polarity":"positive"}],"keywords":["音质很好"]}')
+            else:
+                yield ('{"sentiment":"negative","quality":2,'
+                       '"aspects":[{"aspect":"物流","polarity":"negative"}],"keywords":["物流太慢"]}')
+        elif "查询规划器" in system:
+            if "好评" in user:
+                yield ('{"view":"v_ai_comment_aspect",'
+                       '"columns":["product_id","positive_count","negative_count"],"limit":50}')
+            else:
+                yield ('{"view":"v_ai_product_overview",'
+                       '"columns":["product_name","price"],"orderBy":[{"col":"price","dir":"desc"}],"limit":5}')
+        elif "商品精排器" in system:
+            yield '{"order":[2]}'      # 1 基序号：第 2 项 = 无线鼠标
+        else:
+            yield "{}"
+
+
+def test_structured_corpus_loads_and_covers_three_capabilities():
+    cases = load_structured_cases("evals/nightly_structured.json")
+    assert {c.capability for c in cases} == set(STRUCTURED_CAPABILITIES)
+    assert all(c.id and c.capability and c.prompt for c in cases)
+    r2 = [c for c in cases if c.capability == "rerank_l2"]
+    assert r2 and all(len(c.docs) >= 2 for c in r2)
+
+
+async def test_structured_round_passes_via_product_chains(clean_ledger):
+    """走**真产品链**（planner / analyzer / listwise reranker，只把 llm 换成替身）⇒ 全过，且三档都进了账。"""
+    report = await run_structured(load_structured_cases("evals/nightly_structured.json"),
+                                  answer_fns=structured_answerers(_ProductChainFakeLlm()))
+    assert report.ran is True and report.passed is True
+    assert all(r.ok for r in report.results)
+    snap = clean_ledger.snapshot()
+    assert snap["text2sql"]["calls"] == 2 and snap["comment_analysis"]["calls"] == 2
+    assert snap["rerank_l2"]["calls"] == 1
+    assert snap["judge"]["calls"] == 0          # ⛔ 结构化段不走裁判、也不进 judge 档
+
+
+def test_text2sql_checker_has_teeth():
+    from app.text2sql import QueryObject
+
+    case = StructuredCase(id="t", capability="text2sql", prompt="p", expect={"expectView": "v_ai_product_overview"})
+    assert check_text2sql(case, QueryObject(view="v_ai_product_overview", columns=["product_name"], limit=5))[0] is True
+    # ① view 不在可查清单；② 列不在该视图暴露面；③ 期望视图不符
+    ok, why = check_text2sql(case, QueryObject(view="pms_product", columns=["id"], limit=1))
+    assert ok is False and "不在可查清单" in why
+    ok, why = check_text2sql(case, QueryObject(view="v_ai_product_overview", columns=["nickname"], limit=1))
+    assert ok is False and "暴露面" in why
+    ok, why = check_text2sql(case, QueryObject(view="v_ai_comment_aspect", columns=["product_id"], limit=1))
+    assert ok is False and "应为" in why
+
+
+def test_comment_analysis_checker_has_teeth():
+    from app.analysis.comment_analysis import Analysis
+
+    case = StructuredCase(id="c", capability="comment_analysis",
+                          prompt="物流太慢了，包装也破了。", expect={"expectSentiment": "negative"})
+    good = Analysis(analyzed=True, sentiment="negative", quality=2,
+                    aspects=[{"aspect": "物流", "polarity": "negative"}], keywords=["物流太慢"])
+    assert check_comment_analysis(case, good)[0] is True
+    # ① 没分析成；② 情感不符；③ 关键词不在原文
+    ok, why = check_comment_analysis(case, Analysis(analyzed=False, reason="empty-generation"))
+    assert ok is False and "未分析成" in why
+    ok, why = check_comment_analysis(case, Analysis(analyzed=True, sentiment="positive", quality=5))
+    assert ok is False and "sentiment 应为" in why
+    ok, why = check_comment_analysis(case, Analysis(analyzed=True, sentiment="negative", quality=2,
+                                                    keywords=["原装进口"]))
+    assert ok is False and "关键词不在原文" in why
+
+
+def test_rerank_l2_checker_has_teeth():
+    from app.retrieval.rerank import RerankOutcome
+
+    case = StructuredCase(id="r", capability="rerank_l2", prompt="q", expect={"expectFirst": 102},
+                          docs=((101, "键盘"), (102, "鼠标"), (103, "笔记本")))
+    assert check_rerank_l2(case, RerankOutcome(ids=[102, 101, 103], applied=True))[0] is True
+    # ① 未生效（回落）；② 候选集被改动（多一个 / 少一个）；③ 首位不是期望的那项
+    ok, why = check_rerank_l2(case, RerankOutcome(ids=[], applied=False, reason="http-429"))
+    assert ok is False and "回落" in why
+    ok, why = check_rerank_l2(case, RerankOutcome(ids=[102, 101, 999], applied=True))
+    assert ok is False and "候选集被改动" in why
+    assert check_rerank_l2(case, RerankOutcome(ids=[102, 101], applied=True))[0] is False
+    ok, why = check_rerank_l2(case, RerankOutcome(ids=[101, 102, 103], applied=True))
+    assert ok is False and "首位应为" in why
+
+
+async def test_structured_round_blocks_when_runs_today_reached():
+    report = await run_structured(load_structured_cases("evals/nightly_structured.json"),
+                                  answer_fns={}, runs_today=1)
+    assert report.ran is False and report.results == [] and report.passed is False
+
+
+async def test_structured_round_missing_answer_fn_is_an_error_not_a_skip():
+    report = await run_structured([StructuredCase(id="x", capability="text2sql", prompt="p")], answer_fns={})
+    assert report.ran is True and report.passed is False
+    assert "没有为能力" in report.results[0].detail
+
+
+async def test_structured_round_records_a_case_error_not_pass():
+    async def boom(case: StructuredCase) -> object:
+        raise RuntimeError("模型炸了")
+
+    report = await run_structured([StructuredCase(id="x", capability="text2sql", prompt="p")],
+                                  answer_fns={"text2sql": boom})
+    assert report.passed is False
+    assert report.results[0].ok is False and "RuntimeError" in report.results[0].detail

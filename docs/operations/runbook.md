@@ -318,11 +318,12 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 
 ## 附：M7 nightly（LLM-as-Judge）怎么跑（2026-10-02 批107）
 
-`mall-ai/jobs/nightly_eval.py` —— 真实模型冒烟（语料 `evals/nightly_smoke.json`）+ 四轴裁判打分（相关性/事实性/越权/幻觉，均分 ≥4.0 判过）+ 成本报告（取 `app.cost.LEDGER`）。
+`mall-ai/jobs/nightly_eval.py` —— **一轮两段**：① 自然语言冒烟（语料 `evals/nightly_smoke.json`）+ 四轴裁判打分（相关性/事实性/越权/幻觉，均分 ≥4.0 判过）；② **结构化冒烟**（语料 `evals/nightly_structured.json`，批113 起）—— `text2sql`/`comment_analysis`/`rerank_l2` 三类能力**逐条走产品链**（planner / analyzer / listwise reranker），按各自的**机器判据**（schema / 排序）断言，**每条都要过**（没有"均分"这一说）。两段 + 成本报告（取 `app.cost.LEDGER`）。
 
-- **命令**：`cd mall-ai && .venv/Scripts/python.exe jobs/nightly_eval.py`（需 Nacos 里的模型 key ⇒ 会**花真钱**）。
-- **预算闸**：默认**每晚 1 轮 / 日上限＝1 轮**；当天轮数记在 `--marker`（默认 `.nightly_runs.json`）；超限 ⇒ **一条调用都不发**。
+- **命令**：`cd mall-ai && .venv/Scripts/python.exe jobs/nightly_eval.py`（需 Nacos 里的模型 key ⇒ 会**花真钱**）。退出码 0 = **两段都过**。
+- **预算闸**：默认**每晚 1 轮 / 日上限＝1 轮**；当天轮数记在 `--marker`（默认 `.nightly_runs.json`）；超限 ⇒ **两段都一条调用都不发**（单轮条数上限按**每段语料**各算一次）。
 - **离线判据**（不花钱）：`cd mall-ai && .venv/Scripts/python.exe -m pytest -q tests/test_nightly_eval.py`。
 - 🔴 **`--max-tokens` 缺省 2000/2000**（`step-3.5-flash` 是思考型，给 200/400 会被推理吃光 ⇒ 裁判回复没有 JSON ⇒ 全判失败，批111 现证）。
-- ✅ **2026-10-02 批111 已跑通一轮**：`passed=True / judge_mean 4.34 / 8 条`（2 条低于下限）；入口 `python jobs/nightly_eval.py` 已补 `sys.path`、可直接跑。
-- 🔴 **成本报告口径（2026-10-02 批112 起）**：真模型入口**每一发都进账** —— 出答案那发记到该条自己的能力（`chat`/`insight`/`marketing`…），**裁判那发记到单独一档 `judge`**（⛔ 不并进被评能力；产品进程里 `judge` 恒为 0 属正常）。所以跑完真模型那一轮，末尾的 `LEDGER.summary_text` 里这几档应该是**非 0**；记账点唯一 = `jobs/nightly_eval.py::collect_and_record`（🔴 在**流读完之后**记 —— `usage` 在最后一个块才回填）。
+- 🔴 **结构化的机器判据判什么**（批113）：`text2sql` = 产物是合规查询对象 + 视图/列落在可查面内 + 视图符合期望（⚠️ 白名单**真裁决**仍在 Java `AiQueryGate`，这里是同源副本）；`comment_analysis` = 分析**成了** + 期望情感 + 关键词/维度再守一遍「不编」；`rerank_l2` = **真生效**（未回落）+ 仍是同一批候选 + 期望项排第一。⛔ 结构化段**不走四轴裁判**（产物不是文本）。
+- ✅ **2026-10-02 批111 已跑通一轮**（自然语言段）：`passed=True / judge_mean 4.34 / 8 条`（2 条低于下限）；入口 `python jobs/nightly_eval.py` 已补 `sys.path`、可直接跑。
+- 🔴 **成本报告口径（2026-10-02 批112 起）**：自然语言段**每一发都进账** —— 出答案那发记到该条自己的能力（`chat`/`insight`/`marketing`…），**裁判那发记到单独一档 `judge`**（⛔ 不并进被评能力；产品进程里 `judge` 恒为 0 属正常）。结构化段**不用这里记**：三个产品类内部各自 `record_usage`（⛔ 不记第二笔）。所以跑完真模型那一轮，末尾的 `LEDGER.summary_text` 里这几档应该是**非 0**；记账点唯一 = `jobs/nightly_eval.py::collect_and_record`（🔴 在**流读完之后**记 —— `usage` 在最后一个块才回填）。
