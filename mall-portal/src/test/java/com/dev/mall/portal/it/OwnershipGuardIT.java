@@ -242,13 +242,20 @@ class OwnershipGuardIT {
                         .header("Authorization", "Bearer " + tokenA))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(500));
+        // 🔴 批126：反证侧先给「万一真被发出的消息」留一点可见时间再断深度不变 —— 原写法紧贴请求即读，
+        //    若入队可见时延恰好在毫秒级，非法消息会在这一侧假绿（同源问题的另一面）。
+        Thread.sleep(300);
         assertThat(ttlQueueDepth()).as("越权请求不得产生延时消息").isEqualTo(before);
 
         mockMvc.perform(post("/order/cancelOrder").param("orderId", String.valueOf(ORDER_OF_A))
                         .header("Authorization", "Bearer " + tokenA))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
-        assertThat(ttlQueueDepth()).as("正向对照：本人投递必须真的进队列").isEqualTo(before + 1);
+        // 🔴 批126 实测：投递成功只代表「帧已写出」，broker 入队与下一次 depth 读数之间存在实现时延
+        //    （本批 3 跑 2 红，红点均为此条：发布日志在、紧贴读数仍少 1）⇒ 正向断言改为有界轮询。
+        //    等不到 before+1 才红 —— 消息真丢了/真发重了都仍然红，不再把毫秒级可见时延误报成缺投递。
+        long depth = awaitTtlQueueDepth(before + 1);
+        assertThat(depth).as("正向对照：本人投递必须真的进队列").isEqualTo(before + 1);
     }
 
     /** §6 行 5：A 用 B 的购物车行 id 改规格必须是 code:500，且 B 的行 delete_status 仍为 0 */
@@ -294,6 +301,20 @@ class OwnershipGuardIT {
 
     private long cartDeleteStatus(long cartItemId) {
         return MallMysqlContainer.scalarLong("SELECT delete_status FROM oms_cart_item WHERE id = " + cartItemId);
+    }
+
+    /**
+     * 批126：有界轮询等队列深度到期望值（最多 5 s、步长 100 ms），返回最后一次读数由调用方断言。
+     * 适用于「发布刚发生」的正向断言；反证侧不用它（反证要的是"没变"，等待不改变结论、只降低假绿）。
+     */
+    private long awaitTtlQueueDepth(long expected) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 5_000;
+        long depth = ttlQueueDepth();
+        while (depth != expected && System.currentTimeMillis() < deadline) {
+            Thread.sleep(100);
+            depth = ttlQueueDepth();
+        }
+        return depth;
     }
 
     /** {@code queue.op} 查询只读队列深度；首次调用会经 Spring 的连接把 {@code RabbitMqConfig} 声明的队列建出来 */
