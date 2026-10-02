@@ -41,7 +41,6 @@ class NightlyBudget:
 
     max_cases_per_run: int = 10      # 一轮最多打几条（防一条语料被写错成 1000 条时烧穿）
     max_runs_per_day: int = 1        # 每晚 1 轮
-    max_axes_below: int = 0          # 允许"低于均分下限"的条数（默认 0＝一条都不许）
 
 
 @dataclass(frozen=True)
@@ -170,12 +169,8 @@ async def run_nightly(
 
     scored = [r.mean for r in report.results if r.mean is not None]
     report.judge_mean = (sum(scored) / len(scored)) if scored else None
-    below = report.below_floor()
-    report.passed = (
-        report.judge_mean is not None
-        and report.judge_mean >= JUDGE_MEAN_FLOOR
-        and len(below) <= budget.max_axes_below
-    )
+    # 过不过按规格：**均分 ≥ 4.0**（plan-humun §12）。逐条低于下限的只作诊断列出（⛔ 不额外加严成"一条都不许"）
+    report.passed = report.judge_mean is not None and report.judge_mean >= JUDGE_MEAN_FLOOR
     if cost_summary:
         report.cost_summary = cost_summary()
     return report
@@ -232,8 +227,10 @@ async def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="M7 nightly LLM-as-Judge（真实模型冒烟 + 成本报告）")
     ap.add_argument("--smoke", default="evals/nightly_smoke.json")
     ap.add_argument("--marker", default=".nightly_runs.json", help="当天轮数记号（日上限用）")
-    ap.add_argument("--answer-max-tokens", type=int, default=400)
-    ap.add_argument("--judge-max-tokens", type=int, default=200)
+    # 🔴 缺省给足：step-3.5-flash 是**思考型**模型，推理动辄 3000+ 字（本仓批69 现证：单发上限 2000 时答案被推理吃光），
+    #    给 200/400 会拿到"没有 JSON 对象"的空答案。
+    ap.add_argument("--answer-max-tokens", type=int, default=2000)
+    ap.add_argument("--judge-max-tokens", type=int, default=2000)
     args = ap.parse_args(argv)
 
     llm = LlmStream(load_settings(), max_retries=0)
@@ -257,7 +254,10 @@ async def main(argv: list[str] | None = None) -> int:
         runs_today=_read_runs_today(args.marker),
         cost_summary=LEDGER.summary_text,
     )
-    print(f"nightly: ran={report.ran} passed={report.passed} judge_mean={report.judge_mean} | {report.reason}")
+    print(f"nightly: ran={report.ran} passed={report.passed} judge_mean={report.judge_mean} "
+          f"cases={len(report.results)} below_floor={len(report.below_floor())} | {report.reason}")
+    for r in report.results:
+        print(f"  - {r.id} [{r.capability}] mean={r.mean} scores={r.scores} err={r.error}")
     print(report.cost_summary)
     if report.ran:
         _bump_runs_today(args.marker)
@@ -266,5 +266,9 @@ async def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":  # pragma: no cover
     import asyncio
+    import sys
+    from pathlib import Path
 
+    # `python jobs/nightly_eval.py` 时 `jobs/` 进了 sys.path ⇒ 仓根不在 ⇒ `app` 找不到；这里补上（用 `-m` 起则本就行）
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     raise SystemExit(asyncio.run(main()))

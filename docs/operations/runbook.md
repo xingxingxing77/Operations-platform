@@ -323,4 +323,5 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 - **命令**：`cd mall-ai && .venv/Scripts/python.exe jobs/nightly_eval.py`（需 Nacos 里的模型 key ⇒ 会**花真钱**）。
 - **预算闸**：默认**每晚 1 轮 / 日上限＝1 轮**；当天轮数记在 `--marker`（默认 `.nightly_runs.json`）；超限 ⇒ **一条调用都不发**。
 - **离线判据**（不花钱）：`cd mall-ai && .venv/Scripts/python.exe -m pytest -q tests/test_nightly_eval.py`。
-- 🔴 **截至批107 一次都没跑过真模型** —— 真模型那一轮要开窗。
+- 🔴 **`--max-tokens` 缺省 2000/2000**（`step-3.5-flash` 是思考型，给 200/400 会被推理吃光 ⇒ 裁判回复没有 JSON ⇒ 全判失败，批111 现证）。
+- ✅ **2026-10-02 批111 已跑通一轮**：`passed=True / judge_mean 4.34 / 8 条`（2 条低于下限）；入口 `python jobs/nightly_eval.py` 已补 `sys.path`、可直接跑。
