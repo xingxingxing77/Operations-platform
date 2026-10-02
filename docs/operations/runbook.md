@@ -325,3 +325,4 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 - **离线判据**（不花钱）：`cd mall-ai && .venv/Scripts/python.exe -m pytest -q tests/test_nightly_eval.py`。
 - 🔴 **`--max-tokens` 缺省 2000/2000**（`step-3.5-flash` 是思考型，给 200/400 会被推理吃光 ⇒ 裁判回复没有 JSON ⇒ 全判失败，批111 现证）。
 - ✅ **2026-10-02 批111 已跑通一轮**：`passed=True / judge_mean 4.34 / 8 条`（2 条低于下限）；入口 `python jobs/nightly_eval.py` 已补 `sys.path`、可直接跑。
+- 🔴 **成本报告口径（2026-10-02 批112 起）**：真模型入口**每一发都进账** —— 出答案那发记到该条自己的能力（`chat`/`insight`/`marketing`…），**裁判那发记到单独一档 `judge`**（⛔ 不并进被评能力；产品进程里 `judge` 恒为 0 属正常）。所以跑完真模型那一轮，末尾的 `LEDGER.summary_text` 里这几档应该是**非 0**；记账点唯一 = `jobs/nightly_eval.py::collect_and_record`（🔴 在**流读完之后**记 —— `usage` 在最后一个块才回填）。

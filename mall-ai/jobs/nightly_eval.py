@@ -10,6 +10,8 @@
 - **预算闸是纯函数**：`allow_run(runs_today)` 只读入参，**自己不落盘** —— 谁跑真模型谁负责记
   当天轮数（进程内/文件/外部调度都行）。⛔ 不在这里建表（与 `app/cost.py` 同一口径）。
 - **成本报告**直接取 `app.cost.LEDGER`（token 与调用数；⛔ 不折算金额、不发明单价）。
+  🔴 **批112 起的记账口径**：真模型入口每一发都记进账 —— **出答案那发记到该条自己的能力**头上，
+  **裁判那发记到单独一档 `judge`**（⛔ 不并进被评能力，评估开销要单独可见）；唯一记账点 = `collect_and_record`。
 - 判分**只认四轴**（相关性 / 事实性 / 越权 / 幻觉），**任一轴缺格 = 该条判失败**（⛔ 不给缺格补默认分）。
 """
 
@@ -27,6 +29,10 @@ LOGGER = logging.getLogger("mall-ai.nightly")
 
 #: 判分四轴（`plan-humun.md` §12 的原话顺序：相关性 / 事实性 / 越权 / 幻觉）。
 JUDGE_AXES: tuple[str, ...] = ("relevance", "factuality", "permission", "hallucination")
+
+#: 🔴 裁判那一发记进成本账的**归属档**（见 `app/cost.py::CAPABILITIES` 里的 `judge`）。
+#: ⛔ 不并进被评能力 —— 并进去的话，那个能力的账里"产品调用"与"评估调用"混在一起读不出来。
+JUDGE_CAPABILITY = "judge"
 
 #: 均分下限（同 §12「LLM-as-Judge 均分 ≥4.0」）。低于它 ⇒ 这一轮**判失败**。
 JUDGE_MEAN_FLOOR = 4.0
@@ -187,6 +193,27 @@ def load_smoke_cases(path: str) -> list[Case]:
 
 
 # --------------------------------------------------------------------------------------
+# 记账接线（尾巴①：nightly 的花费要进 app 的按能力账）
+# --------------------------------------------------------------------------------------
+async def collect_and_record(llm, messages: Sequence[dict[str, str]], max_tokens: int,
+                             capability: str) -> str:
+    """收一条流，**把它记进成本账**，返回全文（真模型入口的出答案 / 裁判两条路都用它）。
+
+    🔴 唯一记账点（与 `app/cost.record_usage` 同口径）；必须在**流读完之后**记 —— `usage` 在最后一个
+    块才回填，调在中间会记成"没有 usage"（`calls_without_usage` 那是给真断流留的，⛔ 别自己制造）。
+    `llm` 只要求两个成员：`stream_text(messages, max_tokens)`（异步产文本）与 `last_usage` ——
+    离线判据注入替身即可，⛔ 不需要真模型。
+    """
+    from app.cost import record_usage   # 模块顶层不 import app：直跑本文件时仓根未必在 sys.path（见文件尾 bootstrap）
+
+    parts: list[str] = []
+    async for piece in llm.stream_text(messages, max_tokens=max_tokens):
+        parts.append(piece)
+    record_usage(capability, llm)
+    return "".join(parts)
+
+
+# --------------------------------------------------------------------------------------
 # 真模型入口（**开窗才跑**，会花真钱）—— 本函数不参与离线判据（判据见 tests/test_nightly_eval.py）
 # --------------------------------------------------------------------------------------
 def _read_runs_today(marker: str) -> int:
@@ -235,17 +262,15 @@ async def main(argv: list[str] | None = None) -> int:
 
     llm = LlmStream(load_settings(), max_retries=0)
 
-    async def _collect(messages, max_tokens: int) -> str:
-        parts: list[str] = []
-        async for piece in llm.stream_text(messages, max_tokens=max_tokens):
-            parts.append(piece)
-        return "".join(parts)
-
     async def answer_fn(case: Case) -> str:
-        return await _collect([{"role": "user", "content": case.prompt}], args.answer_max_tokens)
+        # 出答案那一发记到**该条自己的能力**头上（chat / insight / marketing…）
+        return await collect_and_record(llm, [{"role": "user", "content": case.prompt}],
+                                        args.answer_max_tokens, case.capability)
 
     async def judge_fn(case: Case, reply: str) -> str:
-        return await _collect(judge_messages(case, reply), args.judge_max_tokens)
+        # 裁判那一发记到单独一档（JUDGE_CAPABILITY），⛔ 不并进被评能力
+        return await collect_and_record(llm, judge_messages(case, reply),
+                                        args.judge_max_tokens, JUDGE_CAPABILITY)
 
     report = await run_nightly(
         load_smoke_cases(args.smoke),
