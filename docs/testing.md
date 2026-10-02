@@ -134,6 +134,8 @@ portal 主配置是 `spring.rabbitmq.virtual-host: /mall`（那是共享实例�
 
 另记两条实测事实给后人省事：① 后台 token 是 **HS256 JWT**（`{"loginType","loginId","rnStr"}`），但校验仍要服务端会话存在 → 只签一个 JWT 过不了鉴权（实测 401）；② 网关的 401/403 响应体字符集取决于 `file.encoding`（不带 `-Dfile.encoding=UTF-8` 的 Windows 上测 JSON 会踩 GBK）。
 
+🔴 **2026-10-03 批128 更新：本节三条『固化障碍』已全部清（处置建议均已执行，仓内级现证）** —— ① 「未登记路径」边界 ⇒ `GatewayAuthFilterTest`（批3）**自建规则表**跑 deny 开关**两态**（关：未登记放行 / 开：`403` 且已登记路径不受影响，各带阳性对照），不再依赖共享 Redis 的 31 条；② 「规则重建无空窗」⇒ 按本节建议改成**调用顺序断言**：`ResourceRebuildOrderTest`（`mall-admin`）钉「`hGetAll → hSetAll → hDel`、全路径不得出现先 `del`」；③ 「网关异常不外泄」⇒ `GatewayAuthFilterTest` 的 T-11 用假 `RedisTemplate` 抛异常：固定文案、响应体不含 `e.getMessage()`。另：本节末『两条实测事实』的第 ② 条已由 **P-34（批86）** 从代码面修掉 —— 401/403 错误体现为**纯 ASCII 转义 JSON**，字节与平台编码解耦（`GatewayAuthFilterTest.errorBodyIsAsciiEscapedSoPlatformCharsetCannotMojibakeIt` 有判据）。上述类持续在网：`mall-gateway` 10 条在默认门禁（批125 = **311**）、`mall-admin` 侧在批126 三模块合跑（**195 / 34 类**）内，最新为绿（该枪唯一 1 红 = `OwnershipGuardIT` 时序竞态，已修复复验）。
+
 ## 9. BUG-B4：唯一进了回归网的是入参守卫，其余七条没有（18:2x~18:4x）
 
 B4 是第一批按 `deferred-batch-verify` 交付的批次（**零服务零容器**，门禁只到编译 + 纯单测），所以它的「已固化」范围天生窄：
@@ -147,6 +149,7 @@ B4 是第一批按 `deferred-batch-verify` 交付的批次（**零服务零容�
 > ✅ **2026-09-21 23:1x 追加（统一步验第二轮的读数状态）**：`decreaseCount`（`count>0` + 三时间窗）与 `insertHistoryIfQuotaLeft`（派生表 `claimed < per_limit`）两条守卫 SQL **已有真 MySQL + 真并发的黑盒读数**（三次连跑全绿、`count 10→9` 证明失败方扣减被 `@Transactional` 回滚撤销），取证在 `logs/2026-09-21-统一步验-领券原子性与T40直连.md` §2.4。但**它们仍不在回归网里** —— 上面「未进」那一栏的结论不变，这六条 JVM 内断言仍是 B4 唯一的自动化覆盖。
 > ✅ **2026-09-22 Q5-a 翻面（上一句里「仍不在回归网里」到期作废）**：`decreaseCount` 与 `insertHistoryIfQuotaLeft` 两条守卫 SQL、`@Transactional` 回滚语义、`lockSkuStock` 的剩余库存守卫、`updateOrderStatus` 的 `expectStatus` 条件，现在都有真 MySQL（Testcontainers）断言兜着 —— `CouponGuardIT` 6 条 + `OrderStockGuardIT` 4 条，见 §12。**仍不在网里**：验证码三个计数键与一次性消费（要 Redis）、`T-24附带` 的无守卫释放/扣减（未修，**故意不测成「期望写出负数」**）、以及本轮新改的其余判空点。
 > ✅ **2026-09-22 16:16 Q10 轮再翻面（上一句里「验证码三个计数键与一次性消费」那半条到期作废）**：`AuthCodeRateLimitTest` 5 条把**判定逻辑**钉进回归网 —— 首发必出 6 位码且两个计数窗口取自配置（60 / 86400）、间隔命中即拒且**一次都不发码**、当日超上限即拒（同样不发码）、命中真码立刻删码 + 删失败计数、错满 `auth-code-max-verify-fail` 即删码且计数窗口=码 TTL。⚠️ **口径要说准**：这五条是**假缓存（stub `UmsMemberCacheService`）+ 真判定**，断的是「计数值到几分时走哪个分支」，**不含 Redis 侧的原子性** —— `incrAuthCodeCounter` 的「`count==1` 或 `ttl<0` 才补 `expire`」那条补偿分支仍只有运行态读数（本轮实测 `sendInterval` TTL=**60**、键名 `mall-dev:ums:authCode:sendInterval:<phone>`），要在回归网里钉住得加一个真 Redis 的 IT，本轮没做。取证 `logs/2026-09-22-Q10找回密码防刷收口-判据重取与XFF实验.md` §2。
+> 🔴 **2026-10-03 批128 更新（本节收口）：『未进』栏两项已清，且 Q10 注点名的那条细分支本批补进网** —— ① **验证码三个计数键与一次性消费** ⇒ 批29 第二步（09-25）已进网：`AuthCodeSceneIT`（真 `redis:7`：场景隔离 / 摘要存储 / 一次消费 / 频控按场景分桶 / 默认档兼容）+ `AuthCodeRateLimitTest`（门禁级调用序列）；② **`T-24附带`（无守卫释放/扣减）** ⇒ 批11 补守卫（`releaseSkuStockLock`/`updateSkuStock` 改按 `(skuId, qty)` 单行 + 下限守卫；`OrderStockGuardIT` 同时覆盖），『故意不测期望写负数』口径作废；③ 🔴 **上面 Q10 注点名「仍只有运行态读数」的 `incrAuthCodeCounter` expire 补偿分支，本批补上**：`AuthCodeSceneIT` 新增 **2 条真 Redis 判据** —— 判据①（`count==1` 首次自增必带窗口 TTL：间隔键 ∈ (0,60]、日窗键 ∈ (0,86400]）+ 判据②（手工造「值 5、无 TTL」残留键 ⇒ 下次自增必补回 TTL）；**变异两发各有牙**：整块 `expire` 摘掉 ⇒ 恰好红 2（两条新判据）、只摘 `ttl<0` 补偿子句 ⇒ 恰好红 1（判据②）；还原 MD5 `91BD8252A4058E579484C8254A5E26F6` 逐字节、复跑 **7/7 绿**（原 5 + 新 2）⇒ `baseline_it_combined` 195 → **197 推算**（待下次合跑校准）。仅『本轮新改的其余判空点』属当时未列清单的历史类别、无法逐点追溯（后续批次单测/IT 按类别覆盖）。取证 `logs/2026-10-03-批128-testing第8第9节余项复核与计数键TTL补网.md`。
 
 ## 10. BUG-B5 新增的 8 条判据（2026-09-21 18:5x，全在 JVM 内，不碰 ES/Redis/MinIO）
 

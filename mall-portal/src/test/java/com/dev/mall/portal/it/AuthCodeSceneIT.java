@@ -237,4 +237,44 @@ class AuthCodeSceneIT {
                 .as("不传 scene 时必须写进 register 键，否则 H5 注册当场死").isTrue();
         assertThat(register(phone, code)).doesNotContain("验证码错误");
     }
+
+    // ===== 批128：计数键的 TTL（补齐 Q10 注点名的那条细分支：`incrAuthCodeCounter` 的 expire 补偿）=====
+
+    /** 与 `UmsMemberCacheServiceImpl.counterKey` 逐字同形：库名:authCode:计数名:场景:手机号 */
+    private String counterKeyOf(String phone, String scene, String counterName) {
+        return redisDatabase + ":" + redisKeyAuthCode + ":" + counterName + ":" + scene + ":" + phone;
+    }
+
+    @Test
+    @DisplayName("批128 判据①：首次自增的计数键必须带上窗口 TTL（count==1 分支的 expire 真执行）")
+    void firstIncrementGivesCounterAWindowTtl() throws Exception {
+        String phone = freshPhone();
+        fetchCode(phone, AuthCodeScene.REGISTER);
+
+        Long intervalTtl = redis.getExpire(counterKeyOf(phone, AuthCodeScene.REGISTER, "sendInterval"));
+        assertThat(intervalTtl)
+                .as("🔴 计数键没 TTL = 这台手机号被永久锁死（此后每次取码都被判『过于频繁』）；ttl=%s", intervalTtl)
+                .isNotNull().isGreaterThan(0L).isLessThanOrEqualTo(60L);
+        Long dailyTtl = redis.getExpire(counterKeyOf(phone, AuthCodeScene.REGISTER, "sendDaily"));
+        assertThat(dailyTtl)
+                .as("日窗计数键同理（窗口 86400）；ttl=%s", dailyTtl)
+                .isNotNull().isGreaterThan(0L).isLessThanOrEqualTo(86_400L);
+    }
+
+    @Test
+    @DisplayName("批128 判据②：已存在但无 TTL 的计数键（incr 成功、expire 前挂掉的残留形态）必须在下次自增时补回 TTL")
+    void ttlLessCounterGetsRecompensatedOnNextIncrement() {
+        String phone = freshPhone();
+        String key = counterKeyOf(phone, AuthCodeScene.REGISTER, "sendInterval");
+        // 手工造「incr 成功但 expire 没执行」的残留：键在、值 >1、无 TTL
+        redis.opsForValue().set(key, "5");
+        assertThat(redis.getExpire(key)).as("前置：残留键确实无 TTL（-1）").isEqualTo(-1L);
+
+        cacheService.incrAuthCodeCounter(phone, AuthCodeScene.REGISTER, "sendInterval", 60);
+
+        Long ttl = redis.getExpire(key);
+        assertThat(ttl)
+                .as("🔴 补偿分支（ttl<0 补 expire）没执行 = 残留键永远无 TTL，该手机号永久锁死；ttl=%s", ttl)
+                .isNotNull().isGreaterThan(0L).isLessThanOrEqualTo(60L);
+    }
 }
