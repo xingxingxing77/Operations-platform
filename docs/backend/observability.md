@@ -119,3 +119,50 @@ execution(public * com.dev.mall.controller.*.*(..))            // mall-admin
 
 **异常兜底现状（T-40 只补了一半，故意的）**：`NotLoginException`→`code:401`、`NotPermissionException`→`code:403` 落在 `mall-portal/config/PortalSaTokenExceptionHandler` 与 `mall-admin/config/AdminSaTokenExceptionHandler`（各 `@Order(0)`，因为 mall-common 的 `GlobalExceptionHandler` 无 `@Order` = LOWEST_PRECEDENCE；sa-token 不在 mall-common 的依赖里，公共 advice 写不了这两个 handler）。
 🔴 **没有给 `Exception` 加 catch-all**：那会把 `NoResourceFoundException`/`HttpRequestMethodNotSupportedException` 一并接成 `HTTP 200 + code:500`，直接推翻 B1 已实测的「dev 端点关闭时 `paySuccess` 返回 HTTP 404」，并让 405/400 失去语义 ⇒ 逐类登记属对外契约决定，已交用户。
+
+
+## 7. mall-ai 侧车的 trace 上报（Langfuse）—— 批132（乙）已落机制，观测面**默认关闭**
+
+Java 侧那套是 Micrometer→Zipkin（§1~§2）；Python 侧车这一侧走 **Langfuse**（D68 第 2 条把它排到最后）。
+批132 落的是**机制**（不依赖任何服务、离线可验），真起栈与 UI 读数属甲（见 `plan/09` §2.1 第 7 行）。
+
+| 面 | 现在接在哪 | 没配会怎样 |
+|---|---|---|
+| 装配 | `main.lifespan` → `app.state.langfuse = build_client(settings)` | 🔴 三键缺任一 ⇒ `build_client` 回 **None** ⇒ 观测面整格关闭，**对话链路照常**（⛔ 不是启动失败：那三键刻意不进 `REQUIRED_KEYS`，否则批66 现证的「配齐五键起得来」会回归） |
+| 调用点 | `main.py` 的 `/chat/stream` 两处收尾（`event_stream` 的 `finally` + 零生成的 `plain_stream`），全仓唯一出口 | 摘掉调用点 ⇒ 判据⑦ 当场红（M5 实测） |
+| 桥接件 | `mall-ai/app/langfuse_report.py`（`TRACE_ID_SHAPE` / `build_client` / `report_turn`） | `report_turn` **永不抛出**；未配 ⇒ 零发 |
+| 配置键 | Nacos `mall-ai-dev.yaml`：`mall.ai.langfuse.{host,public-key,secret-key}`（在 `config.py` 的 `OPTIONAL_KEYS`） | dev **现在没配** —— 三件要等甲在 Langfuse 里给 mall-dev 建好独立 project 才拿得到；⛔ 不进仓库、不进日志（`fingerprint()` 只报 host 与「齐不齐」） |
+
+### 7.1 探针③ 的读数（2026-10-03 21:0x 实测，`langfuse==4.15.4`，本机 venv）
+
+卡·批69 那句「A1 探针③ = `Langfuse 4.15.4` 的 `@observe` 导入路径」从 09-28 推迟到今天才有读数：
+
+- ❌ `from langfuse.decorators import observe` ⇒ **`ModuleNotFoundError`**（v2 那条路在 4.x 里已经不存在）
+- ✅ `from langfuse import observe` ⇒ 可用
+- `langfuse.create_trace_id` **顶层没有**；`Langfuse.create_trace_id(*, seed=None)` 在**类上**，同 seed 出同 id（确定性）
+- 🔴 `Langfuse` 类上**没有** `start_span` / `start_as_current_span` / `update_current_trace` —— v4 的入口叫 **`start_observation`**，
+  返回的 observation 才有 `.update()` / `.end()` / `.trace_id`。⇒ ⛔ 别照 v2/v3 的教程抄，v4 内部也动过面。
+
+**trace id 的形状是硬约束**（这条决定了 D68 第 3 条能不能成立）：必须是 **32 位小写十六进制**。两发对拍实测：
+
+| 送进去的 id | SDK 行为 | 后果 |
+|---|---|---|
+| `uuid4().hex`（32 hex，= 现在 `done.traceId` 的形状） | `observation.trace_id` **逐字等于**传入值 | ✅ 关联键成立，⛔ **不需要改 traceId 的生成方式**，契约字段一个字符没动 |
+| `str(uuid4())`（36 位带连字符） | WARN `not a valid 32 lowercase hex … **Ignoring trace ID**`（关 tracing 的那条路径上直接 `ValueError`） | 🔴 **静默另起一条 trace** ⇒ 日志里那个 trace_id 与 UI 里那条再也对不上，而且**不报错** |
+
+⇒ 所以守门必须写在**递出去之前**（`TRACE_ID_SHAPE`），⛔ 不能指望 SDK 拒 —— 它"拒"的方式是当作没这回事。
+
+### 7.2 副作用的分寸（为什么落点在 `finally`、为什么永不抛出）
+
+- 🔴 `report_turn` 里那圈 `try/except` 不是装饰：M2 把 `except Exception` 收窄成 `except ValueError` 之后，
+  替身客户端抛的 `RuntimeError` 就**外抛到请求路径上**了（判据⑤ 当场红）。与批79「入账不许打断主流程」同族 ——
+  观测面挂了就是挂了，对话该成的还得成。
+- 落点在 `finally`：探针⑥ 现证客户端 RST 走的是**任务取消**那条通道（`CancelledError`，`is_disconnected()` 轮询不触发），
+  `done` 帧发不出去也要留这一笔，否则"用户走了"与"模型断了"两种形状在 trace 里分不开。
+- ⚠️ **零生成那一支刻意不报 `usage`**：`state.llm.last_usage` 是**应用级可变量**，而那一轮压根没打模型 ⇒
+  读它会把**上一轮**的 token 记到这一轮头上。宁可缺这一格，也不要一条假的成本读数。
+- ⚠️ **本批只落 turn 级节点**（输入 + 帧数/时延/usage/降级位），⛔ 没有回复全文：聊天那条流是逐块 yield 的、
+  仓里没有累计全文的变量，为造 trace 去热路径上加 accumulator 属于反向发明。生成级子 span 与
+  「`usage` 含 thinking 内部迭代」那一格属甲 —— 要有真 UI 反馈才定得出形状。
+
+判据 7 条与变异 5 发的对应关系见 `docs/testing.md` §37。取证 `logs/2026-10-03-批132-乙-langfuse关联键.md`。

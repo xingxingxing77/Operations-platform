@@ -19,7 +19,13 @@ APP_DIR = Path(__file__).resolve().parent.parent / 'app'
 
 # 未接线的模块 → (归属, 一句话原因)。删条目 = 该模块已接上或已删除，必须同步。
 DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
-    'app.security.redact': ('批73 或独立小批', '日志打码与只读泄漏检测；现在 main.py 直接 LOGGER，未过 redact'),
+# 🔴 2026-10-03 批132（乙）清账记录：`app.security.redact` **已接线** ⇒ 从表里删除。
+#    路径 = `app.main` → `app.langfuse_report` → `security.redact.redact()`，用在 trace metadata 出门前
+#    （判据⑥ 钉的就是这一格：表内凭据键不许顺着 trace 流出去）。
+#    ⚠️ **只清了"可达"这一头，另一头仍欠**：那条债的原句是「日志打码——现在 main.py 直接 LOGGER」，
+#    即**请求日志侧**至今没走 redact（`docs/security-review.md` 末段「把账号名与手机号纳入
+#    @SensitiveField 那套」那笔账还在）。本表是 import 图的二值判定，表达不了"接了一半"⇒
+#    删条目 ≠ 那格交付，别把它当"日志脱敏做完了"读。
 # 🔴 2026-09-30 清账记录（批73 A3）：`app.state` 与 `app.checkpoint` **已接线** ⇒ 从表里删除。
 #    `app.state` 经 `app/agents/cs.py` 的 `MallState` 接进主干；`app.checkpoint` 由 `main.lifespan`
 #    用 `open_checkpoint()` 装配、再把 saver 交给 `build_graph(checkpointer=...)`。

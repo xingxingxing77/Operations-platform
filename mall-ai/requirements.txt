@@ -1,6 +1,6 @@
 # mall-ai 依赖（批66 建的最小面）
 # 版本下限按 §6.6.2 的探针清单 pin 在读数上：langgraph 1.2.x / checkpoint-sqlite 3.1.1 / langchain-openai 1.5.x
-# 本批只用到下面这些；Langfuse 按 D68 排在批69，这里刻意不装。
+# 本批只用到下面这些；Langfuse 按 D68 排在批69 —— 批132（乙）已装客户端面（观测面，非服务本体）。
 fastapi>=0.141,<0.142
 uvicorn[standard]>=0.54,<0.55
 httpx>=0.28,<0.29
@@ -13,3 +13,8 @@ langchain-openai>=1.5,<1.6
 PyYAML>=6.0,<7
 pytest>=9.1,<9.2
 pytest-asyncio>=1.4,<1.5
+# 批132（乙）：trace 上报的观测面。pin 在**实测过的那一发**上（探针③ 的读数就来自 4.15.4：
+# `from langfuse.decorators import observe` 已 ModuleNotFoundError、只有顶层 `observe` 可用，
+# 且 trace id 形状是 32 位小写十六进制）⇒ ⛔ 别说升就升，v4 内 API 面已经动过（类上没有 start_span）。
+# 🔴 它是**可选能力**：没配 mall.ai.langfuse.* 三键时 build_client 回 None，装了这个包也不上报。
+langfuse>=4.15.4,<4.16

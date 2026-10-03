@@ -24,6 +24,7 @@ from app.analysis.comment_analysis import CommentAnalyzer, AnalysisUnavailable
 from app.config import load_settings
 from app.frames import ask, card, delta, done
 from app.java_client import JavaClient
+from app.langfuse_report import build_client, report_turn
 # 🔴 必须别名：本文件下方另有一个同名常量 FALLBACK_TEXT（对话降级话术）⇒ 不别名会被它盖掉，
 #    洞察降级就会说出「按普通搜索用着」那句对话话术（本轮由判据先红后修抓到）。
 from app.insight import FALLBACK_TEXT as INSIGHT_FALLBACK_TEXT
@@ -137,6 +138,13 @@ async def lifespan(app: FastAPI):
     #    `llm_no_retry` = 可缺省的旁路生成（洞察 / 评价分析 / L2 精排）⇒ `max_retries=0` **快失败**，
     #    一次 429 就是一发，立刻走各自的降级（200 + fallback）。⛔ 别把 chat 那一路也改成 0。
     app.state.llm_no_retry = LlmStream(settings, max_retries=0)
+    # 批132（乙）：Langfuse trace 上报的客户端。🔴 三键缺任一 = 整格关闭（None），
+    # 对话链路照常 —— ⛔ 观测面不是启动条件（配齐五键起得来那格不许回归）。
+    # 关联键就是下面各接口自生成的 `trace_id`（D68 第 3 条：不改字段、只让它两边同指一条链）。
+    app.state.langfuse = build_client(settings)
+    LOGGER.info("Langfuse 观测面=%s host=%s（缺三键即关闭，不影响对话）",
+                "开" if app.state.langfuse else "关",
+                (settings.langfuse_host or "-"))
     # FA3：洞察这一跳的生成器。两个闸（单发 token 上限，缺省 800 / 单次等待上限，缺省 8s）从配置读 —— 800 那一档是端到端现证的（200 会被思考型模型的推理吃光 ⇒ 静默回空）。
     # A5：评价分析器（与洞察用**同一枚快失败客户端**；两个闸缺省 800 / 12s）
     app.state.analyzer = CommentAnalyzer(app.state.llm_no_retry, max_tokens=settings.analysis_max_tokens,
@@ -546,6 +554,19 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
         LOGGER.warning("trace_id=%s body.sessionId 与票不一致，按票为准 body=%s ticket=%s",
                        trace_id, body.session_id, grant.session_id)
     thread_id = f"{grant.member_id}:{grant.session_id}"
+
+    # 批132（乙）：这一轮的 trace 上报。🔴 关联键 = 上面那个 `trace_id` 原样（D68 第 3 条：
+    # 契约 `done.traceId` 不改字段，只让它与 Langfuse UI 里那条 trace 同指一个 id）。
+    # ⛔ 不在这条路上加任何必答项：观测面没配就整格关闭、SDK 抛错也只记日志（见 app/langfuse_report.py）。
+    def _report(frames_n: int, disconnect: bool, *, first_ms: int | None = None,
+                usage: dict | None = None, fallback: bool = False, finish: str | None = None) -> None:
+        report_turn(
+            getattr(state, "langfuse", None), trace_id=trace_id, name="chat-turn",
+            input_text=body.content,
+            metadata={"endpoint": "/chat/stream", "threadId": thread_id, "frames": frames_n,
+                      "finishReason": finish, "aiFallback": fallback, "disconnected": disconnect,
+                      "firstTokenMs": first_ms, "totalMs": int((time.monotonic() - started) * 1000),
+                      "usage": usage or {}})
     # 🔴 收口轮（2026-09-28）补两个观察位：W2/W3 的 H5 判据要拿「resume 走了没」「首轮文本里有没有商品上下文」，
     # 原来那行只有 thread/scope ⇒ 换成真服务后没有 mock 那份日志可对，这两格判不了。
     # content 用 %r：换行/制表符会被转义，用户输入不会把这一行打断；dev 侧车打全文（生产化时另立口径）。
@@ -599,6 +620,9 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
             for frame in pre_frames:
                 yield frame
             yield done(finish_reason, degraded, trace_id)
+            # ⛔ 这一路**不报 usage**：`state.llm.last_usage` 是应用级可变量，零生成的轮次没打模型，
+            # 读它会上一轮的 token 记到这一轮头上（宁可缺这一格，也不要一条假的成本读数）。
+            _report(len(pre_frames) + 1, False, fallback=degraded, finish=finish_reason)
         return StreamingResponse(plain_stream(), media_type="text/event-stream",
                                  headers=_stream_headers(request_id, trace_id, fallback=degraded))
 
@@ -677,6 +701,11 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                         trace_id, frames, first_token_ms, int((time.monotonic() - started) * 1000), disconnected,
                         usage.get('prompt_tokens', '-'), usage.get('completion_tokens', '-'),
                         usage.get('total_tokens', '-'))
+            # 批132（乙）：这一行报完紧接着把同一批读数落成 trace 节点 —— ⛔ 关联键用的就是
+            # 上面那行日志里的 trace_id（原样、不再生成一个），UI 与日志因此指同一条链。
+            # 落点是 finally：客户端 RST 走的是任务取消那条通道，done 帧发不出去也要留这一笔。
+            _report(frames, disconnected, first_ms=first_token_ms, usage=usage,
+                    fallback=ai_fallback)
 
     headers = _stream_headers(request_id, trace_id, fallback=fallback_at_headers)
     return StreamingResponse(event_stream(), media_type="text/event-stream", headers=headers)

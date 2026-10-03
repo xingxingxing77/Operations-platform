@@ -1,0 +1,206 @@
+"""批132（乙）判据：`trace_id` 与 Langfuse trace 的**关联键**（全离线，⛔ 不发任何网络请求）。
+
+D68 第 3 条要的是「契约 `done.traceId` 不改字段、只换生产者……接上 Langfuse 时用同一个 id 做关联键」。
+这一格的可验点不在"UI 里看不看得见"（那要甲：起 langfuse + 建 project），而在下面六条 ——
+它们全是**不依赖服务**就能证的，而且每一条都对应一个本轮实测到的失效形状：
+
+1. 关联键**原样**递给 SDK（日志里那个 id == trace 的 id，中间不再生成第二个）；
+2. 🔴 形状守门：`langfuse==4.15.4` 收到 36 位带连字符的 id 时报的是
+   「not a valid 32 lowercase hex … **Ignoring trace ID**」⇒ 它是**静默另起一条 trace**，
+   不是报错。所以"两边指同一条链"这件事只能自己守，⛔ 不能指望 SDK 拒。
+3. 未配三键 ⇒ 不构造客户端、上报零调用（**能力关闭**，不是启动失败）；
+4. 配齐三键 ⇒ 恰好构造一次；
+5. SDK 抛异常 ⇒ 上报失败**不许**改变对话结果（与批79「副作用不许打断主流程」同族）；
+6. metadata 出门前过 `redact()` ⇒ `security/redact.py` 表内那些凭据键不打出去，表外的业务词照原文
+   （第一版我拿表外的 `ticket` 当靶子，那格是**假判据** —— 见该条正文）。
+
+探针③ 的读数（同批实测，记进 `docs/backend/observability.md` §7.1）：4.15.4 里
+`from langfuse.decorators import observe` ⇒ **ModuleNotFoundError**，`from langfuse import observe` ⇒ 可用。
+"""
+
+from __future__ import annotations
+
+import logging
+from uuid import uuid4
+
+import pytest
+
+from conftest import open_stream, parse_frames
+
+from app.config import parse_config
+from app.langfuse_report import TRACE_ID_SHAPE, build_client, report_turn
+
+GOOD = """
+mall:
+  ai:
+    llm:
+      base-url: https://api.stepfun.com/v1
+      model: m
+      api-key: k
+    internal:
+      token: t
+    portal:
+      base-url: http://127.0.0.1:8085
+"""
+
+LANGFUSE_ON = GOOD + """    langfuse:
+      host: http://127.0.0.1:3000
+      public-key: pk-lf-1
+      secret-key: sk-lf-1
+"""
+
+# SDK 认的 trace id 形状（实测：uuid4().hex 原样被接受、observation.trace_id 逐字相等）
+TID = "c35aecce733f4f9491f24942d9e36b4f"
+
+
+class RecordingClient:
+    """替身：记下每一次 start_observation 的入参，⛔ 不发网络。"""
+
+    def __init__(self, raises: Exception | None = None):
+        self.calls: list[dict] = []
+        self.updated: list[dict] = []
+        self.ended = 0
+        self.raises = raises
+
+    def start_observation(self, **kwargs):
+        if self.raises is not None:
+            raise self.raises
+        self.calls.append(kwargs)
+        outer = self
+
+        class Span:
+            trace_id = (kwargs.get("trace_context") or {}).get("trace_id")
+
+            def update(self, **kw):
+                outer.updated.append(kw)
+
+            def end(self, **kw):
+                outer.ended += 1
+
+        return Span()
+
+
+def test_1_correlation_key_is_passed_verbatim():
+    """判据① 关联键原样：SDK 收到的 trace_id == 我们日志/帧里那个，一个字符都不许多或少。"""
+    c = RecordingClient()
+    assert report_turn(c, trace_id=TID, name="chat-turn", input_text="有没有降噪的耳机",
+                       metadata={"frames": 3}) is True
+    assert len(c.calls) == 1
+    # 🔴 断的是**传进去的那枚上下文里的 id**，不是"客户端里有个 id"——后者对"SDK 自己另生成一个"照样绿
+    assert c.calls[0]["trace_context"]["trace_id"] == TID
+    assert c.calls[0]["name"] == "chat-turn"
+    assert c.ended == 1, "开了不结 = trace 永远不落盘"
+
+
+def test_2_malformed_id_is_refused_before_the_sdk():
+    """判据② 形状守门（阳性对照：同一个 client，合法 id 照发）。
+
+    不守这格的后果不是报错，是**静默分家**：SDK 会 Ignoring trace ID 然后自己起一条，
+    日志里的 trace_id 与 UI 里的 trace 再也对不上，而这批判据① 那条会红在"两边同指一条链"上。
+    """
+    c = RecordingClient()
+    hyphenated = str(uuid4())          # 36 位带连字符 —— SDK 实测会"忽略并另起"
+    assert TRACE_ID_SHAPE.match(hyphenated) is None
+    assert report_turn(c, trace_id=hyphenated, name="chat-turn", input_text="x") is False
+    assert c.calls == [], "非法形状不许递给 SDK"
+
+    assert report_turn(c, trace_id=TID, name="chat-turn", input_text="x") is True   # 阳性对照
+    assert len(c.calls) == 1
+
+
+def test_3_unconfigured_means_no_client_and_no_send():
+    """判据③ 未配三键 ⇒ 不构造、零上报，且**配置本身照常解析**（服务起得来那格不许回归）。
+
+    反证类断言（"没上报"）不配正向对照就等于没测 —— 正向对照在判据④。
+    """
+    s = parse_config(GOOD)             # 一个 langfuse 键都没有
+    assert s.langfuse_host is None and s.langfuse_public_key is None
+    assert build_client(s) is None
+    c = RecordingClient()
+    assert report_turn(None, trace_id=TID, name="chat-turn", input_text="x", metadata={"a": 1}) is False
+    assert c.calls == []
+    assert s.fingerprint()["langfuseKeysSet"] == "N"
+
+
+def test_4_all_three_keys_build_exactly_one_client(monkeypatch):
+    """判据④ 阳性对照：三键齐 ⇒ 构造一次，且 host/两把 key 都送到构造函数里。"""
+    built: list[dict] = []
+
+    class FakeLangfuse:
+        def __init__(self, **kwargs):
+            built.append(kwargs)
+
+    import langfuse
+    monkeypatch.setattr(langfuse, "Langfuse", FakeLangfuse, raising=False)
+
+    s = parse_config(LANGFUSE_ON)
+    client = build_client(s)
+    assert len(built) == 1 and client is not None
+    assert built[0]["host"] == "http://127.0.0.1:3000"
+    assert built[0]["public_key"] == "pk-lf-1" and built[0]["secret_key"] == "sk-lf-1"
+    assert s.fingerprint()["langfuseKeysSet"] == "Y"
+    assert s.fingerprint()["langfuseBaseHost"] == "127.0.0.1:3000"
+    # 🔴 指纹里不许出现 key 的值或长度（新增的观测面按这条口径，不沿用旧的 apiKeyLength 写法）
+    blob = repr(s.fingerprint())
+    assert "pk-lf-1" not in blob and "sk-lf-1" not in blob
+
+
+def test_5_sdk_failure_does_not_break_the_turn(caplog):
+    """判据⑤ 副作用不许打断主流程：SDK 炸了，report_turn 只记一行 WARNING、返回 False、不抛。"""
+    boom = RuntimeError("clickhouse 没起")
+    c = RecordingClient(raises=boom)
+    with caplog.at_level(logging.WARNING):
+        assert report_turn(c, trace_id=TID, name="chat-turn", input_text="x") is False
+    assert "Langfuse 上报失败" in caplog.text
+    assert TID in caplog.text, "失败行必须带着那个 trace_id，否则事后追不到是哪一轮"
+
+
+def test_6_metadata_is_redacted_before_leaving():
+    """判据⑥ 出门脱敏：metadata 过 `security/redact.py` 那道表再递给 SDK。
+
+    🔴 键名照 redact **实际的清单**来（`apikey/internaltoken/secret/password/authorization/...`），
+    ⛔ 不是我想象的那份 —— 第一版我拿 `ticket` 试，它不在表里、照样原文出去，那格其实是假判据。
+    顺带钉住 `token` 那档歧义口径：它既当凭据键也当业务词（优惠券/分享 token），只在值像长凭据串时打码。
+    """
+    c = RecordingClient()
+    report_turn(c, trace_id=TID, name="chat-turn", input_text="x",
+                metadata={"internalToken": "tok-" + "x" * 24, "secret": "s" * 22,
+                          "frames": 3, "token": "free-shipping"})
+    assert len(c.updated) == 1
+    sent = c.updated[0]["metadata"]
+    assert sent["internalToken"] == "[已脱敏]" and sent["secret"] == "[已脱敏]"
+    assert sent["token"] == "free-shipping", "短业务词不许被打码（否则 trace 里读不出用了哪张券）"
+    assert sent["frames"] == 3, "脱敏不许顺手把正常读数一起洗掉"
+    blob = repr(sent)
+    assert "xxx" not in blob and "ssss" not in blob
+
+
+
+async def test_7_the_real_turn_reports_under_the_frames_own_trace_id(build_app):
+    """判据⑦ 接线（本批的重头）：走**真流路**一轮，`done` 帧里那个 traceId 必须就是递给 SDK 的 id。
+
+    前六条测的都是桥接件本身 —— 桥接件写对了但**没人调**，账面照样全绿。这不是假想：
+    批70 的自签票验签四件就曾在主干上是死代码而 97 条判据全绿（`tests/test_reachability.py` 的由来）。
+    所以这条不测形状，只测一件事：`/chat/stream` 真的把这一轮交给了这个关联键。
+    🔴 它同时是「同一 traceId 在日志与 UI 两边指同一条链」的**离线那一半**；UI 那一半属甲（要真起 Langfuse）。
+    """
+    app = build_app(pieces=("你", "好", "，我是 AI 助手"))
+    spy = RecordingClient()
+    app.state.langfuse = spy                      # 夹具里没有这一格（生产由 lifespan 装配）
+
+    status, headers, body = await open_stream(app)
+    assert status == 200, body
+    frames = parse_frames(body)
+    assert frames[-1][0] == "done", frames
+    trace_in_frame = frames[-1][1]["traceId"]     # D68 第 3 条：契约字段不动
+
+    assert len(spy.calls) == 1, "一轮对话只该有一条 trace 节点，重复/漏发要当场露"
+    # 🔴 断的是"帧里那个 == 递给 SDK 的那个"，不是"SDK 收到了一个 32-hex"——后者对"另生成一个"照样绿
+    assert spy.calls[0]["trace_context"]["trace_id"] == trace_in_frame
+    assert spy.calls[0]["trace_context"]["trace_id"] == headers.get("x-trace-id")
+    assert spy.ended == 1, "开了不结 = 这一轮永远不会落进 Langfuse"
+    # 零生成那一路（没有打模型）不许把上一轮的 token 记到这一轮头上
+    assert spy.calls[0]["name"] == "chat-turn"
+
+if __name__ == "__main__":                     # noqa: 只给手工单跑用
+    raise SystemExit(pytest.main([__file__, "-q"]))

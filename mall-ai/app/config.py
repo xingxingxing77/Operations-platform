@@ -66,6 +66,13 @@ OPTIONAL_KEYS = (
     "mall.ai.rerank.l2.max-tokens-per-day",
     "mall.ai.rerank.l2.max-tokens",
     "mall.ai.rerank.l2.timeout-seconds",
+    # 批132（乙）：Langfuse trace 上报的那三件。🔴 同样**刻意不进 REQUIRED_KEYS** ——
+    # 缺了只是观测面关闭（`app/langfuse_report.py` 的 build_client 回 None），对话链路照常；
+    # 把它们改成必填会让批66 现证的「配齐五键 ⇒ 服务起得来」那格回归。
+    # 密钥类走 Nacos、⛔ 不进 .env 也不进日志（`fingerprint()` 只报 host 与「齐不齐」）。
+    "mall.ai.langfuse.host",
+    "mall.ai.langfuse.public-key",
+    "mall.ai.langfuse.secret-key",
 )
 
 
@@ -119,6 +126,12 @@ class Settings:
     # M7 成本分账的告警线（**0 = 关闭**）。⛔ 不是密钥、缺省不影响启动；到线只打 WARNING，不做硬闸。
     ai_cost_alert_total_tokens: int = 0
     ai_cost_alert_calls_per_capability: int = 0
+    # 批132（乙）Langfuse trace 上报三件（见 OPTIONAL_KEYS 那段注释）。
+    # 🔴 三个都齐才构造客户端；缺任一 = 观测面关闭，⛔ 不是启动失败、也不是"上报失败"。
+    # 关联键不是这里配的：`done.traceId` 与日志里的 `trace_id=` 就是 trace id 本身（D68 第 3 条）。
+    langfuse_host: str | None = None
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: str | None = None
 
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
@@ -143,6 +156,11 @@ class Settings:
             "l2MaxTokens": str(self.l2_max_tokens),
             "aiCostAlertTotalTokens": str(self.ai_cost_alert_total_tokens),
             "aiCostAlertCallsPerCapability": str(self.ai_cost_alert_calls_per_capability),
+            # 批132：观测面开没开只报「三键齐不齐 + host」，⛔ key 的长度与值都不印
+            #（与上面 apiKeyLength 那格不同口径 —— 那是一把内部 token 的历史写法，新增的面按这条来）。
+            "langfuseBaseHost": _host(self.langfuse_host) if self.langfuse_host else "unset",
+            "langfuseKeysSet": "Y" if (self.langfuse_host and self.langfuse_public_key
+                                        and self.langfuse_secret_key) else "N",
             "dataId": self.data_id,
         }
 
@@ -221,6 +239,9 @@ def parse_config(text: str) -> Settings:
         l2_max_tokens_per_day=_int_or(tree, "mall.ai.rerank.l2.max-tokens-per-day", 300_000),
         l2_max_tokens=_int_or(tree, "mall.ai.rerank.l2.max-tokens", 2000),
         l2_timeout_seconds=_float_or(tree, "mall.ai.rerank.l2.timeout-seconds", 12.0),
+        langfuse_host=_optional(tree, "mall.ai.langfuse.host"),
+        langfuse_public_key=_optional(tree, "mall.ai.langfuse.public-key"),
+        langfuse_secret_key=_optional(tree, "mall.ai.langfuse.secret-key"),
     )
 
 

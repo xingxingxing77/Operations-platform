@@ -586,3 +586,32 @@ mvn -o -pl mall-portal test "-Dtest=*IT" -Dtest.excludedGroups= -Dsurefire.failI
 - 回归半径现查（改的是响应字段、必须查谁在读它）：portal 内 `getCurrentMemberForDisplay()` 只有两个出口（`UmsMemberController:70` 与 `:132` 资料更新回执）；`MemberProfileUpdateParam` **不收 `phone`**（7 个字段里没有）⇒ 不存在「前端把打码串回填进库」这条路。IT 侧四枚读 `/sso/info` 的类里 `phone` 全是**夹具入参**、无一处断言响应里的号。
 - 基线：默认门禁 **319 / 37.859 s** 不回退；`baseline_it_combined` 批129 那档 **198 推算** 再 **+1 ⇒ 199 推算**（本条是**改已有类的方法数**、类数仍 34）。取证 `logs/2026-10-03-批130-ssoinfo手机号遮罩.md`。
 
+
+
+## 37. mall-ai 侧 Langfuse 关联键的七条判据（批132（乙），pytest 407 → **414**）
+
+🔴 这批的特殊之处：**服务一个都没起**（Langfuse 六枚仍 Exited、没碰 `E:\langfuse`、没起 JVM）。
+所以判据必须全部离线可跑，而"离线"能证的边界要写清楚 —— 它能证**机制与接线**，证不了 **UI 里看得见**。
+
+| 判据 | 形状 | 变异 | 读数 |
+|---|---|---|---|
+| ① 关联键原样递给 SDK | `spy.calls[0]['trace_context']['trace_id'] == TID`（断的是**递出去那枚上下文里的 id**，⛔ 不是"客户端里有个 id"——后者对"SDK 另生成一个"照样绿） | **M3**：不传 `trace_context` 让 SDK 自生成 ⇒ 红在① | ✅ `1 failed, 6 passed` |
+| ② 形状守门 | 36 位带连字符 ⇒ 返回 False 且 **`c.calls == []`**（没递给 SDK）；阳性对照：同一个 client 换个合法 32-hex 照发 | **M1**：摘掉 `TRACE_ID_SHAPE` 那道守卫 ⇒ 红在② | ✅ `1 failed, 5 passed`（其余 5 条照绿） |
+| ③ 未配三键 = 能力关闭 | `parse_config(GOOD)`（一个 langfuse 键都没有）⇒ `build_client` 回 None ⇒ `report_turn` 零发；且 `fingerprint()` 里 `langfuseKeysSet=N`（**配置照常解析** ⇒ 批66「配齐五键起得来」那格不回退） | 与④ 互为正反 | ✅ |
+| ④ 配齐三键 = 恰好构造一次 | monkeypatch `langfuse.Langfuse` 成哨兵，数构造次数 == 1 且 host/两把 key 都送到构造函数；🔴 顺带断 `repr(fingerprint())` 里**不含** key 的值 | 与③ 互为正反 | ✅ |
+| ⑤ SDK 炸了不许打断对话 | 替身 `start_observation` 抛 `RuntimeError` ⇒ `report_turn` 返回 False、**不外抛**，WARNING 里带着那个 trace_id | **M2**：`except Exception` 收窄成 `except ValueError` ⇒ `RuntimeError` 外抛到请求路径上，红在⑤ | ✅ `1 failed, 5 passed` |
+| ⑥ metadata 出门前过 `redact()` | 表内凭据键（`internalToken`/`secret`）变 `[已脱敏]`；`token` 那档歧义口径钉住：短业务词**不许**被打码（否则 trace 里读不出用了哪张券）；正常读数 `frames` 不能被顺手洗掉 | **M4**：`metadata=redact(...)` 改成裸传 ⇒ 红在⑥ | ✅ `1 failed, 5 passed` |
+| 🔴 ⑦ **接线**（本批重头） | 走**真流路**一轮（`build_app` + `open_stream` 真过 ASGI），拿 `done` 帧里的 `traceId` 与 SDK 收到的 `trace_context['trace_id']`、响应头 `x-trace-id` **三方逐字相等**；且一轮只发一条、`.end()` 恰好一次 | **M5**：摘掉 `main.py` 里的调用点 ⇒ **只红在⑦**（其余 6 条全绿） | ✅ `1 failed, 6 passed` |
+
+- 🔴 **为什么必须有⑦**：前六条测的都是桥接件本身，**桥接件写对了但没人调，账面照样全绿** ——
+  这不是假想：批70 的自签票验签四件就曾在主干上是死代码而 97 条判据全绿（`tests/test_reachability.py` 就是这么立起来的）。
+  M5 摘掉调用点只红⑦、不红别的，正说明这条是**唯一在测接线**的那条。
+- ⚠️ **⑦ 只覆盖离线那一半**：三方相等证的是"日志/契约帧/递给 SDK 的是同一个 id"，
+  而"Langfuse UI 里那条 trace 真能打开"要有服务端 + project + key（属甲）。⛔ 别把⑦读成"批69 已收官"。
+- 顺带清了一笔 reachability 账：`app.security.redact` 原本挂在「未接线」白名单里，本批经
+  `langfuse_report` 把它接进主干 ⇒ 按该表的规矩删除条目，⚠️ **但只清了"可达"这一头** ——
+  原句里的「日志打码没走 redact」那一半仍欠（`tests/test_reachability.py` 注释里写明，别当"日志脱敏做完了"读）。
+- 全量：`mall-ai/.venv/Scripts/python.exe -m pytest -q` ⇒ **414 passed / 8.43 s**（407 基线 + 7 条新判据，零回归）。
+  五发变异均逐字节还原：`langfuse_report.py` MD5 `bf84e72a6402c929ae5d548b044554cb`、`app/main.py` MD5 `c89fa91a26d328112cc7d81a0c572db3`（脚本内 `md5()==BASE` 断言，不是肉眼看 diff）。
+- Java 侧三条基线本批**不动**：没有改一行 Java，`baseline_gate` 仍 **319**、`baseline_it_combined` 仍 **199 推算**（本批 +0 —— 新判据全在 pytest 那一侧）。
+- 取证 `logs/2026-10-03-批132-乙-langfuse关联键.md`；机制与探针③ 读数见 `docs/backend/observability.md` §7。
