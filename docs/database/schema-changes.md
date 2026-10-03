@@ -21,9 +21,16 @@
 
 | # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
 |---|------|------|------|--------|------|
-| 9 | `document/sql/upgrade-member-ai-preference.sql` | 新表 `ums_member_ai_preference`（解 D43 第 5 条「跨会话记忆归会员域」的**唯一新增表**） | 会员 AI 跨会话偏好：`member_id`(bigint NOT NULL, **`UNIQUE KEY uk_member_id`** 一人一行) + `preferences`(**`json`，🔴 本仓首例**) + `update_time`(datetime) + `delete_status`(int 软删位)；**只有这四件**（画像列不进，包 §3.2 有可执行阴性对照）。表选项 `InnoDB` + **`utf8mb4/utf8mb4_unicode_ci`**（🔴 按本文件下面那条「新建表统一 utf8mb4」的约定，**不抄**同域既有表的遗留 `utf8`）+ `ROW_FORMAT=DYNAMIC` | ✅ **已执行 2026-09-29 17:3x（dev 库）**——用户当次令执行 DDL ⇒ **D71**；执行前全库备份 gzip 62,798 B / 解压 386,259 B / 79 条 CREATE；执行后 `col_count=5`、画像列 `COUNT(*)=0`、`uk_member_id` non_unique=0、`rows=0`、dev 库基表数 79→80；🔴 **生产库未执行**（本轮授权只到 dev 那枚） | `DROP TABLE IF EXISTS ums_member_ai_preference;`（🔴 先摘代码里的读/写口再删表）。执行包 `docs/operations/dba-execution-package-T53.md`，签字位已于 09-29 17:3x 填毕（包 §6） |
+| 9 | `document/sql/upgrade-member-ai-preference.sql` | 新表 `ums_member_ai_preference`（解 D43 第 5 条「跨会话记忆归会员域」的**唯一新增表**） | 会员 AI 跨会话偏好：`member_id`(bigint NOT NULL, **`UNIQUE KEY uk_member_id`** 一人一行) + `preferences`(**`json`，🔴 本仓首例**) + `update_time`(datetime) + `delete_status`(int 软删位)；**只有这四件**（画像列不进，包 §3.2 有可执行阴性对照）。表选项 `InnoDB` + **`utf8mb4/utf8mb4_unicode_ci`**（🔴 按本文件下面那条「新建表统一 utf8mb4」的约定，**不抄**同域既有表的遗留 `utf8`）+ `ROW_FORMAT=DYNAMIC` | ✅ **已执行 2026-09-29 17:3x（dev 库）**——用户当次令执行 DDL ⇒ **D71**；执行前全库备份 gzip 62,798 B / 解压 386,259 B / 79 条 CREATE；执行后 `col_count=5`、画像列 `COUNT(*)=0`、`uk_member_id` non_unique=0、`rows=0`、dev 库基表数 79→80；🔴 **生产库未执行**（本轮授权只到 dev 那枚） | `DROP TABLE IF EXISTS ums_member_ai_preference;`（🔴 先摘代码里的读/写口再删表）。执行包 `docs/operations/dba-execution-package-T53.md`，签字位已于 09-29 17:3x 填毕（包 §6）。🔴 **10-04 批141 复核：包里 §4「零依赖期，直接执行下面两句」那句话今天已经不成立** —— 代码侧依赖六处（`MemberAiPreferenceDao.(java/xml)` 三条语句、`MemberAiPreferenceServiceImpl`、`/member/ai/preference` 与 `/internal/ai/preference` 两个 Controller、`mall-ai/app/memory/preference.py`），活库现证 `T53_table=1`、`T53_rows=3` ⇒ 包里 §4 已就地改成现证依赖清单与今天的执行口径（先摘代码再删表、留底按有真数据做），§4.1 那条「期望不命中任何 mapper/service」的阴性对照标为**已过期**执行包 `docs/operations/dba-execution-package-T53.md`，签字位已于 09-29 17:3x 填毕（包 §6） |
 
 🔴 **第 9 行的现库读数（批67，2026-09-29 02:4x，只读）**：云机 dev 库（`mall` / MySQL **8.0.27** / 表数 **79**）目标表数到 **0**；全 schema 同名冲突**空**；命名近邻只有 10 张既有 `ums_member*`（无偏好类）；同域兄弟表 `ums_member_statistics_info` / `ums_member_tag` **都在**；`delete_status` 在本仓共 **3** 处（`oms_cart_item`/`oms_order`/`pms_product`，**都不在 `ums_*` 域**）；全库 `data_type='json'` **零命中** ⇒ 第 9 行那列 `preferences` 是本仓第一个 `json` 列，取舍写在包 §3.2。
+
+🆕 **第 9 行的 IT 夹具那半（10-04 批142）**：这张表的建表段被**单独抽成** `document/sql/it-fixture-member-ai-preference.sql`
+（🔴 只给 Testcontainers 那台一次性库，⛔ 不对任何真实库执行）。为什么不直接挂 DBA 包本体：
+那包 §4 回滚段带 `DROP TABLE IF EXISTS`，而 `MallMysqlContainer` 的表数断言是**灌完全部脚本之后**才数的 ⇒
+整包挂进去会「建 → 80、删 → 79」，**夹具自检照样全绿而表根本不在**。
+⇒ `SCHEMA_SCRIPTS` 加那枚夹具脚本、`EXPECTED_TABLES` **79 → 80**，并由 `MemberAiPreferenceIT.dbaPackageAndFixtureAreAPairedCopy()`
+逐字比对两处建表段（改一边就红）。⚠️ `AdminItMiddleware` 那份清单（现读 83）**不需要同步** —— 这张表只有 portal 的代码在用。
 
 🆕 **第 10 行（批68 · A2.0 落库工装 · 2026-09-29）**：
 

@@ -33,10 +33,16 @@ final class MallMysqlContainer {
             // 🔴 批76（A6.1 半 B）：`ums_risk_event`（T-56）—— 秒杀风控引擎命中后要写它，
             //    夹具里没有这张表 ⇒ 那几条 IT 会在 INSERT 上报 Table doesn't exist（那是夹具缺件，不是代码病）。
             //    ⚠️ admin 侧另有一份同名的清单，那边还要 T-55/T-57（视图）⇒ 那边的数是 83，⛔ 别把两处统一。
-            "upgrade-t56.sql");
+            "upgrade-t56.sql",
+            // 🔴 批142：T-53 那张 `ums_member_ai_preference` 的**建表段单独抽出来的夹具脚本**。
+            //    ⛔ 不能把 DBA 包 `upgrade-member-ai-preference.sql` 直接挂进来 —— 它 §4 回滚段带
+            //    `DROP TABLE IF EXISTS`，而本类的表数断言在**灌完全部脚本之后**才数 ⇒ 会"建 80 删 79"、
+            //    断言照样绿而表不在（10-04 批141 现证，记 `plan/06` §12）。
+            "it-fixture-member-ai-preference.sql");
 
-    /** T0 实测读数：MySQL 5.7 的 dump + 若干 upgrade 灌进 mysql:8.0 = 78 张表；🔴 批76 加 T-56 那张表 ⇒ <b>79</b> */
-    private static final int EXPECTED_TABLES = 79;
+    /** T0 实测读数：MySQL 5.7 的 dump + 若干 upgrade 灌进 mysql:8.0 = 78 张表；🔴 批76 加 T-56 那张表 ⇒ **79**；
+     *  🔴 批142 加 T-53 那张表（抽出来的建表段夹具）⇒ **80** */
+    private static final int EXPECTED_TABLES = 80;
 
     private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
             .withDatabaseName("mall_it")

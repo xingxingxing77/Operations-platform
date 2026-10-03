@@ -1,8 +1,10 @@
 package com.dev.mall.portal.it;
 
 import com.dev.mall.model.UmsMember;
+import com.dev.mall.portal.service.MemberAiPreferenceService;
 import com.dev.mall.portal.service.UmsMemberCouponService;
 import com.dev.mall.portal.service.UmsMemberService;
+import com.dev.mall.portal.service.impl.MemberAiPreferenceServiceImpl;
 import com.dev.mall.portal.service.impl.UmsMemberCouponServiceImpl;
 import org.mybatis.spring.annotation.MapperScan;
 import org.mockito.Mockito;
@@ -98,6 +100,16 @@ class GuardSqlTestConfig {
     @Bean
     UmsMemberCouponService umsMemberCouponService() {
         return new UmsMemberCouponServiceImpl();
+    }
+
+    /**
+     * 🔴 批142：会员 AI 偏好（T-53 那张表）的活体判据要真 DAO + 真 MySQL，但不要 sa-token/Redis/MQ，
+     * 所以挂进这枚最小上下文。⛔ 别改成 mock —— 本批那几条判据量的就是 `uk_member_id` 的 upsert、
+     * `delete_status` 的读写两侧与 json 列，mock 出来的都是桩的形状。
+     */
+    @Bean
+    MemberAiPreferenceService memberAiPreferenceService() {
+        return new MemberAiPreferenceServiceImpl();
     }
 
     /** 测试线程的「当前会员」，替代真实现里的 sa-token 会话读取 */

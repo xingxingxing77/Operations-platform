@@ -712,3 +712,39 @@ mvn -o -pl mall-portal test "-Dtest=*IT" -Dtest.excludedGroups= -Dsurefire.failI
 - ⚪ **顺带发现、⛔ 不自拍**：`oms_order.member_username` 在注销后仍是原登录名（会员行那侧已变 `deleted_<id>`）——
   要不要一起遮是产品/隐私口径，且与「订单必须可追溯」拉扯（同一行 `member_id` 是刻意保留的，判据就钉着「不许改写」）
   ⇒ 登记 `plan/09` §2.1 等拍。取证 `logs/2026-10-04-批137-订单只脱敏不删活体判据.md`。
+## 43. 会员 AI 偏好的六条活体判据（批142，新建 `MemberAiPreferenceIT` 6 条；夹具补表 + 一处变异存活）
+
+T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的是「服务把什么交给 DAO」。本批钉的是三件桩断不到的事：
+**索引**（一人一行）、**两条 SQL 的两端**（读侧过滤 / 再写复位）、**空写不覆盖**。
+
+| # | 判据 | 变异（`MemberAiPreferenceDao.xml` = DAO / `MemberAiPreferenceServiceImpl.java` = SVC） | 读数 |
+|---|---|---|---|
+| ① | 第二次写**行数仍是 1** + 覆盖不是合并 + `JSON_VALID=1` + 别人的写不改我的行 | **M3**（DAO）upsert 退成纯 `INSERT` ⇒ 撞 `uk_member_id` 抛错，红 **2 条**（`:87` 与 `:124`） | ✅ |
+| ② | 清除留痕（行在 / `delete_status=1` / `preferences IS NULL`）→ 读口回空 → 再写**复位**成有效 | **M1**（DAO）摘掉读口 `AND delete_status = 0` ⇒ 红 `:121`；**M2**（DAO）摘掉 `ON DUPLICATE … delete_status = 0` ⇒ 红 `:125` | ✅ |
+| ③ | 全被拒的那次写⛔不许把已有偏好覆盖成空 | **M4**（SVC）`if (kept.isEmpty())` → `if (false)` ⇒ 红 `:141` | ✅ |
+| ④ | 白名单是唯一入口（三枚正键落库，`phone`/`nickname`/`gender` 连 json 列都不出现） | **M5**（SVC）`if (!WHITELIST.containsKey(key))` → `if (false)` ⇒ 红 **2 条**（`:138` 与 `:152`，③ 也被牵红：敏感键进了库就把"不覆盖"那条一起打穿） | ✅ |
+| ⑤ | 一个会员的清除不许连坐另一个会员的行 | **M6**（DAO）`clearPreferences` 的 `WHERE member_id = #{memberId}` → `WHERE member_id IS NOT NULL` ⇒ 红 `:166`（B 的行被连坐成软删） | ✅ |
+| ⑥ | 🔴 夹具脚本与 DBA 包 §2 的建表段**逐字成对**（空白折叠后比） | **M7**（DBA 包）只把 `bigint(20)` 改成 `bigint(19)` ⇒ 红在 `dbaPackageAndFixtureAreAPairedCopy`（⚠️ 这条改的是**纸面包**、⛔ 不对任何库执行） | ✅ |
+
+🔴 **本批最值钱的一条：M1 第一发是「变异存活」的** —— 摘掉读口那句 `AND delete_status = 0`，6 条**全绿**。
+原因：清除那步已经把 `preferences` 置成 `NULL`，所以"读回空"这条断言**光靠值就恒真**，SQL 里那句过滤摘没摘它看不见。
+补法不是加断言字数，而是**自己造脏行**：`UPDATE … SET preferences = CAST('{"scene":"脏行…"}' AS JSON), delete_status = 1`，
+🔴 先断"库里那份确实非空"（否则新增那条又会恒真），再断读口回空 ⇒ M1 重跑才红在 `:121`。
+⇒ 这条与既有纪律「反证类断言必须配同形状阳性对照」是同一族，但形状更新：**"值为 NULL 所以读不到"和"过滤掉了所以读不到"在断言上长一样**，必须造出"值非空但已软删"的行才能把两者分开。
+
+- 夹具那半：`document/sql/it-fixture-member-ai-preference.sql`（**抽自 DBA 包 §2，⛔ 整包不能挂进夹具** —— §4 回滚段带 `DROP TABLE IF EXISTS`，
+  而表数在灌完全部脚本后才数 ⇒ 建 80 删 79、自检全绿而表不在；现证与陷阱记 `plan/06` §12）；
+  `MallMysqlContainer.SCHEMA_SCRIPTS` 加该脚本、`EXPECTED_TABLES` **79 → 80**。⚠️ `AdminItMiddleware`（现读 83）**不需要同步**，那张表只有 portal 在用。
+- 读数：基线（补脏行断言之前）`6/6 / 25.57 s`；补完 `6/6 / 22.44 s`；七发变异后复跑 `6/6 / 24.35 s`（`.qoder-tmp/b142-it-restored.log`，报告在盘）；
+  🔴 **七发变异全部有牙、存活 0 发** —— 唯一要说清的一格：**M1 第一发曾存活**（那时判据还没有"脏行"那一步），
+  补完判据后同一发变异红在 `:121` ⇒ 记的是"判据补过"，⛔ 不是"变异一直有牙"。
+  `MemberAiPreferenceDao.xml` MD5 `20fbf7275156b8298f615a6096ab005a`、`MemberAiPreferenceServiceImpl.java` MD5 `c6d503605b1ad3c3918041d9a4c129e3`、
+  DBA 包 `upgrade-member-ai-preference.sql` MD5 `c2ea8c840a325b0192869a5b03bc2806` —— 三份都在各自变异后逐字还原（脚本内 `assert md5()==BASE`），
+  `git diff --stat` 对 `mall-portal/src/main` 与 `document/sql` 收口时**只剩批141 那次注释更正**（本批对源码零改动）；
+  默认门禁 `32+0+68+37+174+0+10 = **321**` / BUILD SUCCESS / 27.914 s（`.qoder-tmp/b142-gate.log`）⇒ 不回退（新类带 `@Tag("integration")` 只进 IT 档）。
+- `baseline_it_combined` **205 真数 → 211 推算**（+6 条；🔴 **类数 35 → 36** —— 本批是新建类，合跑读数要按 36 枚类对）。
+- ⚪ 仍欠：判据⑤ 未单发变异；`/member/ai/preference` 四条端点的**真 HTTP 端到端**（登录态、内部凭据、票解出的 memberId 才回写）
+  本批走的是「真 MySQL + 真 DAO + 真 Service」那一档，`@SpringJUnitConfig` 最小上下文里没有 sa-token 会话 ⇒ 端点级归 `PortalHttpChainIT` 那一族，另立。
+- 文档面同步：`docs/api/ai.md` **§15**（🔴 这四条端点此前在 `docs/` **零命中**，`grep -rn "ai/preference" docs/` = 0 ⇒ 批74 交付时漏了行为面文档，本节是补写的）、
+  `docs/database/schema-changes.md` 第 9 行（IT 夹具段 + 批141 那条"§4 零依赖期已过期"的更正）、`docs/README.md` 的 `api/ai.md` 索引行（此前只点到 §14）。
+- 取证 `logs/2026-10-04-批142-会员AI偏好IT夹具与六条判据.md`。

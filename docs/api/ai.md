@@ -533,3 +533,66 @@ N=20/50/100 ⇒ 3.5/8.7/17.5 s），所以把候选池对半砍是**最省事**�
 （批72-补4：+4 = 候选池缺省 10 的两条契约判据 + 构造缺省 + 召回宽度真读数；四发变异逐条归位）。
 ⛔ **Java 侧零改动** ⇒ 门禁与 IT 合跑未复跑。取证：`logs/2026-10-01-批72补-L1精排int8量化.md`、
 `logs/2026-10-01-批72补4-降N候选池.md`。
+
+---
+
+## 15. 会员 AI 跨会话偏好（FA5 · T-53 表）—— 端点契约（🔴 文档欠账由批142 补，判据同批进网）
+
+⚠️ **先记一条流程账**：这四条端点与那张表早在批74（09-30）就交付了，但**在 `docs/` 里零命中**
+（10-04 批142 现证：`grep -rn "ai/preference" docs/` = **0**）⇒ 交付时只落了代码与桩测，没同步行为面文档，
+违反 `AGENTS.md` §6 收口六件套第 ④ 条。**本节是补写的**，⛔ 不做追溯修饰。（同族第二例：`/sso/member/cancel` 由批135 补 §11。）
+
+### 15.1 四条端点与各自的边界
+
+| 端点 | 鉴权 | `memberId` 从哪来 | 语义 |
+|---|---|---|---|
+| `GET /member/ai/preference` | 会员登录态（挂 `/member/**`，网关免登录名单里没有它） | 🔴 **请求里根本没有 memberId 字段**，只从会话 `getCurrentMember().getId()` 取 | 读当前会员的偏好；**没有行 / 已清除 / 库里不是合法 JSON** 三种都回**空对象** |
+| `POST /member/ai/preference/clear` | 同上 | 同上 | 会员自助清除 ⇒ **软删 + 置空**，回 `data = {"cleared": <行数>}`；⛔ 不物理删（D43 要「清除这件事本身留痕」） |
+| `GET /internal/ai/preference?memberId=` | `X-Mall-Internal-Token`（`InternalAuthConfig`，D41） | 🔴 **参数**，但唯一正确用法是 mall-ai **从票里解出 memberId 再传** | 同上 |
+| `POST /internal/ai/preference` | 同上 | 同上（body 里 `memberId` 必填，缺 ⇒ `code:500 memberId 不能为空`） | 写偏好（白名单外的键被丢弃） |
+
+🔴 **两条半边是同一条边界**：会员侧「不给 memberId 这个字段」与内部侧「memberId 必须由票解出」——
+后者没有登录态可依赖，所以靠**调用方纪律 + 内部凭据**兜；⛔ 绝不许把用户请求里的 member_id 直传进内部口
+（这条越权对照在批74 的桩测判据④ 里，落点 `InternalAiPreferenceController` 的类注释）。
+
+### 15.2 三条服务口径（`MemberAiPreferenceServiceImpl` 类注释，逐条有判据）
+
+1. **白名单只有三枚**：`budget`（正整数）、`scene`（≤32 字文本）、`category`（≤32 字文本）。
+   其余键**丢弃并打一行日志** —— 这个 JSON 是**模型抽出来的**，不设白名单就是让模型往持久化存储写自由文本。
+2. **空值 = 去掉这个键**（传 `{"scene": null}` 不是存一个 null），否则「用户改了口径」与「这一项没抽到」在读侧分不开。
+3. **读侧不区分「没有行」与「已清除」**，都回空 Map —— 对调用方语义一样，⛔ 别让上层去猜。
+
+⚠️ 另有一条容易忽略的写侧规则：**这次一个键都没留下 ⇒ 不写库**（服务里 `kept.isEmpty()` 提前返回）。
+🔴 它是「全被拒的那次写不许把已有偏好覆盖成空」的唯一防线 —— 摘掉它，模型一次乱抽就会把会员的真实偏好清空。
+
+### 15.3 存储形状（零 DDL 变更；表由 T-53 建，见 `docs/database/schema-changes.md` 第 9 行）
+
+`ums_member_ai_preference`：`member_id` 上有 **`UNIQUE KEY uk_member_id`（一人一行靠的是这条索引，不是 Java 里的 if）**，
+`preferences` 是 **`json` 列（本仓首例）**，`delete_status` 是软删位。
+三条 SQL 的语义：写 = `INSERT … ON DUPLICATE KEY UPDATE preferences = VALUES(preferences), update_time = NOW(), delete_status = 0`
+（🔴 覆盖不是合并：第二次没给的键会消失；`delete_status = 0` 那句是「清除后再产生偏好要重新有效」）；
+读 = `SELECT preferences … WHERE member_id = ? AND delete_status = 0`；清除 = `UPDATE … SET preferences = NULL, delete_status = 1`。
+
+### 15.4 判据（批142 进网：`MemberAiPreferenceIT` 6 条，真 MySQL）
+
+此前只有两枚 Mockito 桩（`AiPreferenceGuardTest`、`MemberAiPreferenceWhitelistTest`），它们断的是「服务把什么交给 DAO」，
+⛔ 上面三件真正会坏的事一件都断不到（索引、两条 SQL 的两端、空写不覆盖）。本批 6 条 + 变异 7 发的逐发读数见（🔴 其中 M1 第一发**存活**，补了脏行夹具才有牙）见
+`docs/testing.md` §43 与 `logs/2026-10-04-批142-*.md`：
+
+| # | 判据 | 钉住的是 |
+|---|---|---|
+| ① | `secondWriteOverwritesTheSameRowRatherThanMergingIntoIt` | 第二次写**行数仍是 1**（`uk_member_id` 真存在）+ 覆盖不是合并 + 库里是合法 JSON + 别人的写不改我的行 |
+| ② | `clearKeepsTheRowAndHidesItFromReadWhileTheNextWriteReEnablesIt` | 清除留痕（行在、`delete_status=1`、`preferences IS NULL`）→ 读口回空 → 再写**复位**成有效并读得到 |
+| ③ | `aWriteWhereEverythingIsRejectedLeavesTheExistingRowUntouched` | 全被拒那次写**不覆盖**已有偏好，且敏感键一次都没进库 |
+| ④ | `onlyWhitelistedKeysEverReachTheRow` | 白名单是唯一入口：三枚正键落库，`phone`/`nickname`/`gender` 连 json 列里都不出现 |
+| ⑤ | `oneMembersClearCannotTouchAnotherMembersRow` | 清除按 `member_id` 隔离，B 的行不许被连坐 |
+| ⑥ | `dbaPackageAndFixtureAreAPairedCopy` | 🔴 IT 夹具那段建表脚本与 **DBA 包 §2 逐字成对**（改一边就红）—— 否则判据会跑在一张与生产**不同形**的表上 |
+
+### 15.5 IT 夹具那条陷阱（为什么不是把 DBA 包直接挂进清单）
+
+`document/sql/upgrade-member-ai-preference.sql` 是**给人分段执行的作业单**：§1 前置核对 → §2 建表 → §3 验证 →
+🔴 **§4 回滚带 `DROP TABLE IF EXISTS`**。而 `MallMysqlContainer` 的表数断言在**灌完全部脚本之后**才数 ⇒
+整包挂进去会得到「建 → 80、删 → 79」：**断言照样绿、表却不在**（10-04 批141 现证，记 `plan/06` §12）。
+⇒ 本批把 §2 的建表段抽成 `document/sql/it-fixture-member-ai-preference.sql`（只给夹具，⛔ 不对任何真实库执行），
+`SCHEMA_SCRIPTS` 加它、`EXPECTED_TABLES` **79 → 80**，并由判据⑥ 钉住两处成对。
+⚠️ admin 侧那份清单（`AdminItMiddleware`，现读 83）不需要同步 —— 那张表只有 portal 的代码在用。
