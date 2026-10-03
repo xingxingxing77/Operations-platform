@@ -481,3 +481,44 @@ Jackson 会把整个 bean 的 30 个字段都序列化出来，未投影的那�
 
 ⚪ **刻意没做的两格**（都归产品裁决，不是漏实现）：① 清空头像——传空串被拒而不是清掉，误清一次用户自己恢复不了；
 ② 用户名/手机号变更——涉及登录凭据与找回通道的重绑定，不是"资料编辑"。
+
+## 11. 会员自助注销 `POST /sso/member/cancel`（前端仓 `plan/04` 的 **P-35**，10-03 交付，零 DDL、零新增网关放行）
+
+🔴 **这一节是 10-03 批135 补写的**：端点在 `docs/` 里此前**零命中**（`grep -rn "sso/member/cancel" docs/` 空），
+也就是交付时只落了 `logs/` 与队列，没同步行为面文档 —— 违反收口六件套第 ④ 条，按实记一句，不做追溯修饰。
+
+**契约**：入参只有 `password` + `confirm`（`MemberCancelParam`），🔴 **没有 `memberId` 可自报** —— 被注销的账号
+只从会话取（`getCurrentMember().getId()`），与 §5.5 改密口、§10 资料口同一套纪律，多传字段被 Jackson 丢掉而不是照办。
+挂在 `/sso/**` 且不在网关免登录名单 ⇒ 天然要会员登录态。回执 `code:200` + `data:null` + 文案「账号已注销，所有登录会话已失效」。
+
+**确认强度**：已登录 + 口令 BCrypt 再校验 + 显式 `confirm=true`。🔴 短信通道基线是 `mall.sms.channel=disabled`
+（§5.10：`DisabledSmsChannel` 明确失败、不假装发送；开发取码走 dev profile 的 `logging` 档日志行，见 §5.1）
+⇒ 注销链路上**没有** SMS 二次确认，这是用户口径下用 `confirm` 顶替的（`MemberCancelParam` 类注释写明），不是漏实现。
+
+**级联四步（`UmsMemberServiceImpl.cancelMember`，按序）**：
+1. **随号删**：购物车行、收货地址、商品收藏、浏览历史（这两枚在 **Mongo**）、`sms_coupon_history`；
+2. **订单保留不删**（财务/售后凭据），只把收件人姓名/电话/详细地址改成占位（`maskOrderReceiverInfo`）；
+3. **会员行软删 + 匿名化**：`username → deleted_<id>`、`nickname` 占位、`icon/signature → NULL`、
+   🔴 `phone → NULL`（**不能置空串**：`phone` 上有唯一索引，多个空串会撞键，而 NULL 不参与唯一性）、
+   `password` 换成 CSPRNG 随机散列（⛔ 不是置 null —— 要让之后的 `checkpw` 走正常失败分支而不是抛异常）、`status=0`；
+   ⚠️ 这里用 `updateByPrimaryKey`（整行）而不是 selective，因为 selective 会**跳过 null 列**、`phone` 就清不掉；
+4. **缓存失效 + 踢全部会话**（`revokeSessions(memberId, false)`，不保留当前会话）。
+
+🔴 **券名额回退的方向语义（`PortalCouponDao.rollbackCountsOnHistoryDelete`）**：领取是 `count-1 / receive_count+1`
+（`count` = **剩余名额**），所以回退必须 `count+1 / receive_count-1`。
+⚠️ 这条方向此前**只有源码对照、没有活体判据**（P-35 收口时自己标的 🟡；批130 复核正是抓到 `count` 被误写成 `-1` 的真 bug）。
+10-03 批135 把它转成活体判据：`CouponGuardIT.cancelRollbackExactlyCancelsAClaimAndKeepsQuotaSumInvariant`
+（**往返恒等** + `count + receive_count` **之和不变**）与 `cancelRollbackClampsAtZeroAndSkipsRowsWithNothingToReturn`
+（`GREATEST` 夹逼不为负 + 两列都 0 的空行不写，后面紧跟一条 `receive_count>0` 要放行的阳性对照）。
+活库同步量过（云机 `mall` 库，10-03 23:5x 复测，只读 SQL `.qoder-tmp/b135-quota-live*.sql`）：`sms_coupon_history`
+共 **18** 行、**17** 行挂在现存 6 张券上，**逐券** `receive_count` == 该券历史行数（不等者 **0** 张）、
+6 张券全满足 `publish_count == count + receive_count`（不等者 **0** 张），且落在 `receive_count=0` 或 `count=0` 的券上的历史行 = **0**
+⇒ 不存在"注销给已回收完的券凭空抬出一格名额"的活账，该不变量现进网。⚠️ 唯一 1 行游离（`id=65` → 已不存在的券 `38`）：
+注销它时那条回退 UPDATE 命中 **0 行**、不报错也不写脏数据 —— 正是 `WHERE id = #{couponId}` 这个形状决定的（那是**种子遗留行，本批不删**，属 DML 决定，登记见日志 §5）。
+
+**判据**：`MemberCancelTest` 8 条（确认位/口令空/口令错/无登录态四发"拒且**一张表都不动**"，
+口令对才软删+匿名化、订单只脱敏不删、随号数据各删一次且券按每条历史各回退一次、缓存失效+踢全部会话）
++ `CouponGuardIT` 10-03 新增 2 条（上面那段回退方向，真 MySQL）。
+
+⚪ **仍欠（照实记，别当已交付）**：① 前端页在 **PC 仓**（跨仓，本仓不代做）；② 收藏/浏览历史的删除
+只有单测里对 repository 的调用断言，**没有 Mongo 活体判据**（要 Mongo 容器 + 双会员夹具，另立一批）。

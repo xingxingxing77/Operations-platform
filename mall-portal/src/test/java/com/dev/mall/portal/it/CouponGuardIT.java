@@ -95,6 +95,71 @@ class CouponGuardIT {
         assertThat(receiveCountOf(couponId)).isEqualTo(1);
     }
 
+
+    /**
+     * 批135（补批130 留下的 🟡）：P-35 注销回退那条 SQL 的**方向**以前只有源码对照，没有活体判据。
+     *
+     * <p>🔴 为什么单断"两列都变过"不够：方向写反（当年复核真抓到 {@code count} 被误写成 {@code -1}）时
+     * 两列照样"变了"，只有<b>往返恒等</b>与<b>两者之和不变</b>能把它照出来 ——
+     * 领取是 {@code count-1 / receive_count+1}，回退必须逐字抵消，
+     * 任何一列方向错都会让 {@code count + receive_count} 之和移动 ±2。
+     *
+     * <p>这条不变量在 dev 活库上现证过（10-03 23:5x 复测，云机 {@code mall} 库，只读 SQL 见
+     * {@code .qoder-tmp/b135-quota-live*.sql}）：{@code sms_coupon_history} 共 <b>18</b> 行、其中 <b>17</b> 行挂在现存 6 张券上，
+     * <b>逐券</b> {@code receive_count == 该券的历史行数}（不等者 <b>0</b> 张），且 6 张券全部满足
+     * {@code publish_count == count + receive_count}（不等者 <b>0</b> 张）；落在"所属券 {@code receive_count=0}"或
+     * "{@code count=0}"上的历史行也是 <b>0</b> ⇒ 不存在"回退给已回收完的券凭空抬一格名额"的活账。
+     * ⚠️ 唯一那 1 行游离（{@code id=65} 指向已不存在的券 {@code 38}）：注销它时那条回退 UPDATE 会命中 <b>0 行</b>、
+     * 不报错也不写脏数据，正是 {@code WHERE id = #{couponId}} 这个形状决定的。
+     * 下面那条<b>两列之和不变</b>的断言钉的是"领+退"这一对的<b>相对</b>不变量；⛔ 别拿它去比 {@code publish_count}——
+     * 夹具的 {@code publish_count} 固定 100 而初值 {@code count=5 / receive_count=0}，与活库那种种子自洽行不同形。
+     */
+    @Test
+    void cancelRollbackExactlyCancelsAClaimAndKeepsQuotaSumInvariant() {
+        long couponId = newCoupon(5, 10);
+        assertThat(countOf(couponId)).as("前置：初值要钉死，否则'回到原值'没有参照").isEqualTo(5);
+        assertThat(receiveCountOf(couponId)).as("夹具的 receive_count 起点是 0").isZero();
+        long sumBefore = countOf(couponId) + receiveCountOf(couponId);
+
+        assertThat(couponDao.decreaseCount(couponId)).as("前置：领取要真扣一行").isEqualTo(1);
+        assertThat(countOf(couponId)).as("领取 ⇒ count 是【减】").isEqualTo(4);
+        assertThat(receiveCountOf(couponId)).as("领取 ⇒ receive_count 是【加】").isEqualTo(1);
+
+        assertThat(couponDao.rollbackCountsOnHistoryDelete(couponId)).as("回退要真写一行").isEqualTo(1);
+        // 🔴 往返恒等：写反的话这里落 3/2，而"两列都变过"那种断言会照样绿
+        assertThat(countOf(couponId)).as("回退后 count 逐字回到初值（方向反了会差 2）").isEqualTo(5);
+        assertThat(receiveCountOf(couponId)).as("回退后 receive_count 逐字回到初值").isZero();
+        assertThat(countOf(couponId) + receiveCountOf(couponId))
+                .as("名额总量不变：领一张再退一张 ⇒ ⛔ 既不多出一格、也不少掉一格").isEqualTo(sumBefore);
+    }
+
+    /**
+     * 回退语句的两个边界：{@code GREATEST} 夹逼（不许出负）与 WHERE 守卫（两列都 0 的空行不写）。
+     * 🔴 每条反向断言后面都跟一条同形状的阳性对照 —— 否则"0 行"这种结果
+     * 既可能是守卫正确，也可能是守卫被写成恒假（本仓 §6 的"数到 0 是最像结论的假绿"）。
+     */
+    @Test
+    void cancelRollbackClampsAtZeroAndSkipsRowsWithNothingToReturn() {
+        // ① 夹逼：receive_count 起点就是 0（seed 行常见），回退时 ⛔ 不许写成 -1，而同一条语句里 count 仍 +1
+        long zeroed = newCoupon(3, 10);
+        assertThat(couponDao.rollbackCountsOnHistoryDelete(zeroed)).as("count>0 ⇒ 守卫放行").isEqualTo(1);
+        assertThat(receiveCountOf(zeroed)).as("GREATEST 夹逼：出现 -1 就是脏数据").isZero();
+        assertThat(countOf(zeroed)).as("同一条语句的 count 仍要归还一格").isEqualTo(4);
+
+        // ② 两列都为 0 ⇒ 不写（写了就等于给回收完的券凭空抬出名额）
+        long empty = newCoupon(0, 10);
+        assertThat(couponDao.rollbackCountsOnHistoryDelete(empty)).as("两列都 0 ⇒ 0 行").isZero();
+        assertThat(countOf(empty)).as("空行的 count 不许被抬成 1").isZero();
+
+        // 阳性对照：count=0 但 receive_count=1 的券必须放行 ⇒ 上面那个"0 行"是守卫生效，不是恒假
+        long soldOut = newCoupon(1, 10);
+        assertThat(couponDao.decreaseCount(soldOut)).as("前置：领到售罄").isEqualTo(1);
+        assertThat(countOf(soldOut)).as("前置：count 落 0").isZero();
+        assertThat(couponDao.rollbackCountsOnHistoryDelete(soldOut)).as("receive_count>0 ⇒ 要放行").isEqualTo(1);
+        assertThat(countOf(soldOut)).as("售罄券回退一格 ⇒ 重新可领").isEqualTo(1);
+        assertThat(receiveCountOf(soldOut)).as("receive_count 回到 0 而不是 -1").isZero();
+    }
+
     /**
      * insertHistoryIfQuotaLeft 的限领语义：per_limit=1/2/NULL 三档，外加「换个人还能领」的对照，
      * 防止派生表的 WHERE 被写成全局判定（那样 per_limit 就变成了整张券的总量）。

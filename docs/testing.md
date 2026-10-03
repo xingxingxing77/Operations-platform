@@ -637,3 +637,27 @@ mvn -o -pl mall-portal test "-Dtest=*IT" -Dtest.excludedGroups= -Dsurefire.failI
   把 M1 留在源码里，靠 `grep -c MUTANT` 抓到 ⇒ 第二版改 `shutil.which('mvn.cmd')` + `try/finally`。
   这条与 [[feedback-mutation-harness-discipline]] 同族：**还原必须是 finally，不能是脚本的最后一行**。
 - 取证 `logs/2026-10-03-批133-A5聚合按商品串行化.md`；行为面文档 `docs/api/ai.md` §10.2 末结案段。
+
+## 39. P-35 券名额回退方向的活体判据（批135，`CouponGuardIT` 6 → **8 条**）
+
+补的是批130 自己留下的 🟡：那条回退 SQL 的**方向**只有源码对照（复核时正是抓到 `count` 被误写成 `-1` 才改对的），
+⛔ 一旦有人再手滑把方向写反，回归网里没有一条会红。
+
+| 判据 | 形状 | 变异 | 读数 |
+|---|---|---|---|
+| ① 往返恒等 + 之和不变 | 领一张（`count-1 / receive_count+1`）再退一张 ⇒ 两列**逐字回到初值**，且 `count + receive_count` 的和不变 | **M1** 把回退的 `count` 写成 `-1`（重演当年那个真 bug）⇒ **红两条**（①` :125` 与 ②`:142`） | ✅ |
+| ② 夹逼与空行守卫 | `receive_count` 起点 0 ⇒ 回退后仍为 **0 不许变 -1**（同一条语句里 `count` 仍 +1）；两列都 0 ⇒ **0 行**、`count` 不被凭空抬成 1；🔴 后跟一条"售罄券（`count=0/receive_count=1`）必须放行"的阳性对照 | **M2** 摘掉 `GREATEST` ⇒ 红在 ② 的 `:141`（出现 -1） | ✅ |
+
+- 🔴 **为什么"两列都变过"不够**：方向写反时两列照样"变了"，只有**往返恒等/两列之和不变**这种数学不变量能照出来；
+  这也是本仓「相等类判据必须先证明这一单真的有钱可减」那条（D58）在配额面上的同款。
+- ✅ 顺带做了一件文档欠账：`POST /sso/member/cancel` 此前在 `docs/` **零命中**（交付时只落了 `logs/` 与队列，
+  违反收口六件套第 ④ 条）⇒ 补 `docs/api/member-order.md` §11（契约 / 确认强度 / 级联四步 / 回退方向语义 / 仍欠两格），
+  并在该节写明"这是 10-03 补写的"，⛔ 不做追溯修饰。
+- 环境：C 档（Docker 引擎 + Testcontainers 自起自收），`CouponGuardIT` 单类 **8/8 绿 / 23.37 s**；
+  默认门禁 **321 不回退**（新判据带 `@Tag("integration")`，只进 IT 档）；`baseline_it_combined` **199 → 201 推算**
+  （+2 = 本批两条，类数仍 34 —— 加的是已有类的方法）。
+- 变异两发均 `finally` 还原并断言 MD5 一致（`PortalCouponDao.xml` = `ae8627c1ef0a3aa7dd91b46214e2f5dd`）。
+  ⚠️ 一处自记：中途读到 `target/classes` 里那份副本与源码 MD5 不同，一度以为"副本被变异污染"——
+  实为**我取值时序错**（那一次 `md5sum` 跑在 `mvn` 之前，target 还是变异趟留下的），复跑后 `cmp` 逐字节相同
+  ⇒ 与 #72「环境读数要带采样时刻」同族，报"被污染"前先确认取的是哪一刻。
+- 取证 `logs/2026-10-03-批135-P35券回退方向活体判据.md`。
