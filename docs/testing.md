@@ -615,3 +615,25 @@ mvn -o -pl mall-portal test "-Dtest=*IT" -Dtest.excludedGroups= -Dsurefire.failI
   五发变异均逐字节还原：`langfuse_report.py` MD5 `bf84e72a6402c929ae5d548b044554cb`、`app/main.py` MD5 `c89fa91a26d328112cc7d81a0c572db3`（脚本内 `md5()==BASE` 断言，不是肉眼看 diff）。
 - Java 侧三条基线本批**不动**：没有改一行 Java，`baseline_gate` 仍 **319**、`baseline_it_combined` 仍 **199 推算**（本批 +0 —— 新判据全在 pytest 那一侧）。
 - 取证 `logs/2026-10-03-批132-乙-langfuse关联键.md`；机制与探针③ 读数见 `docs/backend/observability.md` §7。
+
+## 38. A5 聚合按 `product_id` 串行化进网（批133，门禁 **319 → 321**）
+
+🔴 这批不测"聚合算得对不对"（那在批75 已测），只测**临界区的排他性**，而且两条是一对：
+
+| 判据 | 形状 | 变异 | 读数 |
+|---|---|---|---|
+| ① 同商品必须串行 | 桩 DAO 记在飞并发；两条线程先到 `CyclicBarrier(2)`（🔴 这是"争抢真发生过"的自证，没到齐就判这条是空的）再各跑一次 `recomputeAspects(27)` ⇒ 断 **最大在飞 == 1**，且两条都走完 select→upsert→delete | **M1** 摘掉 `synchronized` ⇒ 红在①，现场日志 `rec-27\|27\|select, rec-27\|27\|select`（同商品两次读叠着）、在飞数 **2** | ✅ |
+| ② 不同商品必须照样并行 | 同样两条线程、两个商品（27 / 28，不同条带）⇒ 断 **最大在飞 == 2** | **M2** 条带锁换成一把全局锁 ⇒ 红在② | ✅ |
+
+- 🔴 **② 不是锦上添花，是给① 兜底的**：只测① 的话，"上一把全局大锁"这种过度修法也能全绿 ——
+  它把并发问题换成吞吐问题（整台机器的评价分析串成一条队），而①照样"看起来对"。
+- ⚠️ 为什么这条缺陷值得单独一批：卡面与 `docs/api/ai.md` 原话写的是「期间偏小、下次分析自动纠正」，
+  后半句**不成立** —— `deleteAspectsNotIn` 会让后写者拿着旧读视图把前者刚补上的 aspect **删掉** ⇒ **永久偏低**，
+  而"再来一条"在 dev 里很可能永远不来。⇒ 归到「发现问题先修复再继续开发」，不当设计取舍挂着。
+- 环境：A 档零服务（纯 JVM + Mockito 桩，不连库、不发网络、不起 Docker）；`mvn -o test` **321 / 56.885 s** 全绿。
+- 还原与残留：`CommentAiService.java` MD5 `687f09cd9e35f2520b9af630ee8c7490` 两发变异后 `finally` 内断言一致；全仓 `MUTANT` 残留 **0**。
+- 边界照实说：条带锁覆盖的是**本机单进程**内的真实并发；跨实例要 DB 侧手段（`FOR UPDATE` / 把重算包进事务），那是另一批。
+- 🔴 工装自伤一条：变异脚本第一版**崩在写盘之后、还原之前**（`subprocess` 不查 PATHEXT ⇒ `mvn` 找不到），
+  把 M1 留在源码里，靠 `grep -c MUTANT` 抓到 ⇒ 第二版改 `shutil.which('mvn.cmd')` + `try/finally`。
+  这条与 [[feedback-mutation-harness-discipline]] 同族：**还原必须是 finally，不能是脚本的最后一行**。
+- 取证 `logs/2026-10-03-批133-A5聚合按商品串行化.md`；行为面文档 `docs/api/ai.md` §10.2 末结案段。

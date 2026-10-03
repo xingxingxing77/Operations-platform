@@ -53,6 +53,20 @@ public class CommentAiService {
     static final String METRIC_FAILED = "comment.ai.analyze.fail";
     private static final int KEYWORDS_MAX_CHARS = 200;
     private static final int ASPECT_RECOMPUTE_LIMIT = 500;
+    /**
+     * 🔴 批133：按 `product_id` 的**条带锁**，固定 64 枚。
+     * 刻意不是"每个商品一把放 Map 里"——那是无界增长（商品数只涨不回收）；
+     * 条带撞车（两个商品落到同一把）只会让二者短暂互斥，⛔ 不会出错，也不会把不同商品全串起来。
+     */
+    private final Object[] aspectLocks = stripedLocks(64);
+
+    private static Object[] stripedLocks(int stripes) {
+        Object[] locks = new Object[stripes];
+        for (int i = 0; i < stripes; i++) {
+            locks[i] = new Object();
+        }
+        return locks;
+    }
 
     private final PortalCommentAiDao commentAiDao;
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -203,10 +217,30 @@ public class CommentAiService {
      *
      * <p>重算而不是累加的理由：同一条评价可以被重复分析（改正文后重跑），累加会把同一票算两遍；
      * 重算的输入永远是"该商品当前全部已分析行"，天然幂等。
-     * ⚠️ 已知边界：两个线程同时分析**同一商品**的两条评价时，可能出现"各自按部分状态重算、后者胜"⇒
-     * 期间读到的计数可能偏小；下一次任意一条该商品评价被分析时会自动纠正。要彻底消掉得按 product_id 串行化。
+     *
+     * <p>🔴 **批133：同商品的临界区必须串行**（这条从"已知边界"升成"已修"）。原来那段
+     * 「两个线程同时分析同一商品的两条评价 ⇒ 期间读到的计数可能偏小；下一次任意一条该商品
+     * 评价被分析时会自动纠正」的**后半句是错的**：偏小不是"期间"状态，而是**永久**状态 ——
+     * 谁最后写谁赢，而后写者可能拿着前者提交之前的旧读视图（这段是逐条 upsert、整段无事务）。
+     * 而"再来一条才会纠"在 dev 里很可能永远不来。触发面也不止线程池：
+     * {@link #reanalyze(Long)} 走的是 **HTTP 请求线程**（`InternalCommentController`），
+     * 与池里那条（core=1/**max=2**）天然可以并发 ⇒ 运维点一次"重分析"就能撞上。
+     *
+     * <p>⛔ 不加分布式锁：本机 portal 是单进程（云机上跑的是中间件，不是 JVM），
+     * 条带锁覆盖的就是全部真实并发；要跨实例得换 DB 侧（`SELECT … FOR UPDATE` 或把重算包进事务），
+     * 那是另一批、另一套判据。条带数固定 64 ⇒ 不同商品**照常并行**（判据② 钉这一格，
+     * 否则"上一把全局大锁"这种过度修法也能变异存活）。
      */
     void recomputeAspects(Long productId) {
+        if (productId == null) {
+            return;
+        }
+        synchronized (aspectLocks[Math.floorMod(productId, aspectLocks.length)]) {
+            recomputeLocked(productId);
+        }
+    }
+
+    private void recomputeLocked(Long productId) {
         List<Map<String, Object>> rows = commentAiDao.selectAnalyzedAspectsByProduct(productId);
         Map<String, int[]> counts = new HashMap<>();   // aspect -> [positive, negative, sample]
         for (Map<String, Object> row : rows) {
