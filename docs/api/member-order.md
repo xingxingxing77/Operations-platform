@@ -403,7 +403,7 @@ Jackson 会把整个 bean 的 30 个字段都序列化出来，未投影的那�
 ### 8.3 `minio.public-endpoint`（N-10，后台那份）
 
 `mall-admin` 的上传回显 host 现在由 `minio.public-endpoint` 控制；**留空 = 沿用 `minio.endpoint`**（dev 行为不变）。
-上传/删除本身仍走内网 `endpoint`。⚪ 历史数据里那 493 处 `localhost:9000` 属 `UPDATE` 业务数据（要授权），本批不动；
+上传/删除本身仍走内网 `endpoint`。✅ **历史数据里的 `localhost:9000` 已于 2026-10-03 批131 归一**（D78；用户 19:4x「② 你可以自己确定」⇒ 定值 `http://localhost:9000/mall`）——🔴 活库现读是 **433 行 / 543 处**（那句 493 是 **seed dump 口径**，差 50 处 = 后来新增的车行/订单行），实际写集 **14 行**（`ums_admin.icon` 5 / `ums_member.icon` 2 / `pms_product.detail_html` 1 / `pms_product.detail_mobile_html` 6）：把 `https://localhost:9000`（实测 `code=000`，MinIO 的 9000 只发 HTTP）与协议相对 `//localhost:9000`（78 处，换机即裂）收成已实测可用那一种；后置两不变量 = 非目标写法归 0 且**总处数 543 前后不变**。备份留云机 `~/backups/mall.pre-p10-20261003200354.sql`。⚠️ **dev 库里 `localhost` 这个 host 本身仍在串里**（环境事实，不是残留缺陷）⇒ 换机器看图仍裂，要真断开得先有媒体域+TLS+OSS 那一跳；细则见 `docs/operations/runbook.md` §8「批131」段。
 新上传的回显从此受这个键控制。portal 那份（批29 乙组）本来就只回对象 key，不受影响。
 
 ## 9. 批30 P2 三件：价格区间、收藏可区分、默认地址（09-26 15:2x~15:5x，全部零 DDL、零新增网关放行）

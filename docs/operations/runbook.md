@@ -304,6 +304,35 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 
 当年"没做出来"的原因照实留着（它会反复出现）：**进网要另起一套夹具** —— `mall-search`/`mall-admin` 的 pom 原本**零 testcontainers 依赖**（两枚 pom 各自 `grep -n testcontainers` 现证零命中），且两侧上下文启动期都吃 **Druid `initial-size=5` 的 MySQL**（search 另加强依赖 ES，admin 另需 Redis 存 sa-token 会话 + 关 Nacos 发现与配置导入 + 覆盖 `mall.internal.token`/`SA_TOKEN_JWT_SECRET`）⇒ 一条断言 = 三台容器。配方见 `mall-admin/src/test/java/com/dev/mall/it/AdminItMiddleware.java`（与 `SearchItMiddleware` 同形状：`mysql:8.0` 灌四份 SQL 校验 78 表）。⚠️ 镜像只能写本地已有的标准短名（本机 Docker Hub 直连不通），且 `minio/minio` **没有 HEALTHCHECK** ⇒ 就绪判据用 `Wait.forHttp("/minio/health/live")` 而不是容器健康状态。
 
+### 🔴 批131（2026-10-03 20:0x）：上面那两件里的**第 2 件已执行**（② 由用户 19:4x 授权「你可以自己确定」⇒ 定值归接手会话）
+
+**执行前只重量了一遍活库**（⛔ 没拿 dump 的 493 当读数，那是 §2.5 明确警告过的）：
+
+| 口径 | 活库现读 | dump（种子）口径 |
+|---|---|---|
+| 命中行 | **433 行 / 15 列** | —— |
+| 命中处 | **543 处** | 493 处（差 50 = 后来新产生的车行/订单行，`oms_cart_item` 116 vs 96、`oms_order_item` 123 vs 94） |
+| 三种写法 | `http://` **458** ｜ `https://` **7** ｜协议相对 `//` **78** | 408 ｜ 7 ｜ 78 |
+
+**定值 = `http://localhost:9000/mall`（归一，不是迁域）**，理由：`https://localhost:9000` 实测**今天就是裂的**（MinIO 的 9000 口只发 HTTP：同一条串 `https` 形式 `code=000` 连不上、`http` 形式 `code=200`）；协议相对那 78 处只在"上传那台机器 + http 页面"下碰巧能出图。⇒ 本机 MinIO 就是 dev 的真源，把三种写法**收成已实测可用那一种**，比编一个媒体域诚实（⛔ 不编真域名是 §2 与 PC 纸面方案 §8-3 都写着的）。
+
+🔴 **PC 纸面方案 §4.3 的三 pass 顺序在本定值下是破坏性的**（这是执行时抓到的，不是事后诸葛亮）：那个模板成立的前提是 `@B` **不含** `localhost`。一旦 `@B = http://localhost:9000/mall`，第 ③ pass 的 needle `//localhost:9000/mall` **就是目标串自己的子串** ⇒ 照原样跑会把**已经是目标形状的 419 行**改成 `http:http://localhost:9000/mall`。⇒ 实际执行的 pass ③ 带左邻锚点 `="//localhost:9000/mall` → `="http://localhost:9000/mall`；**锚点覆盖率当场量到 100%**（`detail_html` 27/27、`detail_mobile_html` 51/51，合计 78 = 协议相对总数，两条路交叉相等）。
+
+**写集与读数**（备份 = 云机 `~/backups/mall.pre-p10-20261003200354.sql`，194,533 B、MD5 `69cab7041f69c5a84a16c1b05ae7531b`，且现证备份里含改前串；⛔ 没取回本机 = 不占出向预算）：
+
+| 语句 | 表.列 | 改的行 | 与预测是否一致 |
+|---|---|---|---|
+| ① | `ums_admin.icon` | 5 | ✅ pre-check `rows_to_change=5` |
+| ① | `ums_member.icon` | 2 | ✅ =2 |
+| ③ | `pms_product.detail_html` | 1 | ✅ =1 |
+| ③ | `pms_product.detail_mobile_html` | 6 | ✅ =6 |
+| —— | **合计** | **14 行**（事务内 4 条，`COMMIT` 前三类废串自查 `http:http` / `https:http` / `:////` 全 **0**） | 预测 14 = 实改 14 |
+
+**后置校验**（两条不变量，一条都不许偏）：**15 列的 `https` 与 `//` 全部归 0**、`rows_any` 仍 **433**、`occ_http` 合计仍 **543**（= 改前 458 + 85，**处数一分不增不减**）。端到端正证：取库里两条真串打 MinIO ⇒ `code=200`（icon 50,622 B / 富文本首图 27,068 B）；改前同一 icon 的 `https` 形式 = `code=000`。
+**ES 不需要重建（量出来的，不是推的）**：`pms` 索引 20/20 文档的 `pic` 本来就全是 `http://localhost:9000`（`pms_product.pic` 那 37 行 `rows_to_change=0`，本批一列没动）⇒ 纸面方案 §4.6 那条 `importAll` 前置**今天不构成动作**；将来若改了 `pms_product.pic`，那一跳仍是必做。
+**③ 是否同步填 prod `.env` 的 `VITE_MEDIA_BASE` = 不填**（保持 `CHANGE_ME` fail-loud）：本次定值是**dev 专用 host**，把它写进 prod 配置就是错的；纸面方案 §3 那条「@B 与 prod 的 `VITE_MEDIA_BASE` 必须同值」在 dev/prod 是**两套库**的前提下按环境各自成立。
+⚠️ **dev 库这 14 行的 `localhost` 仍在串里** ⇒ 换机器看图依旧裂，那是**环境事实**不是缺陷残留；要真断开 localhost 依赖，得先有媒体域 + TLS + OSS 那一跳（属运维，见 `docs/operations/tls-termination-handover.md` 同一片地）。
+
 ### 2.1 两条取 token 的命令形状不同（02:1x 实测踩出来的，别再猜）
 
 | 端 | 命令 | 坑 |
