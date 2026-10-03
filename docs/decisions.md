@@ -771,7 +771,7 @@ token 是 2^256 ⇒ 试错封顶从"安全主力"降级成"防骚扰"，两条�
 
 **一条被现证推翻的前置结论**（登记，不改原文）：契约 `04` Q1-e「后台看不见退货凭证——`grep proofPics mall-admin/src/main/java` 零命中」**不成立**。
 零命中是真的，但 `OmsOrderReturnApplyResult extends OmsOrderReturnApply`（`mall-mbg` 实体本身带 `proofPics`），
-详情 SQL 是 `SELECT ra.*`（`mall-admin/src/main/resources/dao/OmsOrderReturnApplyDao.xml:56-66`）且
+详情 SQL 是 `SELECT ra.*`（`mall-admin/src/main/resources/dao/OmsOrderReturnApplyDao.xml:44-58`，🔴 行号 10-04 批139 复核更正：原写 :56-66 越界 —— 该文件只有 58 行，`getDetail` 那段在 :44-58）且
 `OmsOrderReturnApplyMapper.xml:26` 的 `BaseResultMap` 里有 `<result column="proof_pics" property="proofPics"/>`
 ⇒ **详情接口本来就回得出来**，`grep` 字段名这种"没搜到就是没有"的判法在继承 + `SELECT *` 的形状下必然假报。
 真正缺的是 `getList` 那条列表 SQL 只选 8 列（不含 `proof_pics`）——但审核看凭证是在详情页，不为列表补。
