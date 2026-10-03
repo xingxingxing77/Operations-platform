@@ -226,7 +226,12 @@
 
 ### 5.6 `GET /sso/info` 不再回显口令散列（批30 N-8）
 
-改前 `return CommonResult.success(member)` 直接把 `UmsMember` 实体回给浏览器 ⇒ **BCrypt 散列整份进浏览器**（`UmsMember.java:18` 无 `@JsonIgnore`）。现在走 `getCurrentMemberForDisplay()`：把副本的 `password` 置 null，而 portal 的 `ObjectMapper` 是 `Include.NON_NULL`（`config/JacksonConfig.java:29`）⇒ **这个键整条消失**，不必建 18 字段的 VO 与实体长期漂移。⚠️ 未做（登记）：`06` §2 C-1 那句「手机号脱敏」——自己的号回显给自己的前端是填单要用，脱敏会直接把结算页打断，待定口径。
+改前 `return CommonResult.success(member)` 直接把 `UmsMember` 实体回给浏览器 ⇒ **BCrypt 散列整份进浏览器**（`UmsMember.java:18` 无 `@JsonIgnore`）。现在走 `getCurrentMemberForDisplay()`：把副本的 `password` 置 null，而 portal 的 `ObjectMapper` 是 `Include.NON_NULL`（`config/JacksonConfig.java:29`）⇒ **这个键整条消失**，不必建 18 字段的 VO 与实体长期漂移。
+
+🔴 **`06` §2 C-1 那句「手机号脱敏」已于 2026-10-03 批130 结案，用户拍的档 = 只遮中间四位**：同一处、同一分寸再加一条 —— `phone` 在**展示副本**上被 `StrUtil.hide(phone, 3, 7)` 遮 ⇒ 11 位号出来是 `199****9751`。
+⛔ 遮罩只落在这里：`getCurrentMember()`／会话／库里仍是完整号，注册查重、找回密码按号定位、P-35 注销拿到的都是原值（判据带「库里逐字未变」的阳性对照，M3 变异正是拿这条打的）。
+⚠️ 当年那句「脱敏会直接把结算页打断」的两个前端仓现证**都不成立**：PC 会员页 `ProfileView.vue:16` 本来就在前端调 `phoneMask()`（与本档形状逐字同 ⇒ 双遮幂等），而结算页取的是**收货地址**的 `phoneNumber`（`ums_member_receive_address`，另一张表）；H5 仓 `createOrder.vue:10` 同样取 `currentAddress.phoneNumber`、全仓对会员 `phone` 零引用。⇒ 服务端遮这一层不切断任何填单路径。
+判据 `MemberBirthdayShapeIT.memberPhoneIsMaskedOnDisplayCopyOnly`（真 HTTP + 裸 JDBC 回读；三发变异 M1 摘遮罩 / M2 改位置 / M3 回写库 ⇒ 各红一条不同断言，见 `docs/testing.md` §36）。
 
 ### 5.7 登录失败文案合一（批30 N-9 · 反枚举）
 

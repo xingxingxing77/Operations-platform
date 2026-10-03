@@ -446,6 +446,15 @@ public class UmsMemberServiceImpl implements UmsMemberService {
         // portal 的 ObjectMapper 是 Include.NON_NULL（config/JacksonConfig.java:29）⇒ 这个键整条消失，
         // 而 18 个字段的 VO 只会与实体漂移。改的是**本次反序列化出来的副本**，不动 Redis 里那份。
         member.setPassword(null);
+        // 用户 2026-10-03 拍「只遮中间四位」（原 `06` §2 C-1 那条待拍口径）：手机号同样只遮在**展示副本**上，
+        // 手法与上面 password 同一处、同一分寸 —— ⛔ 不碰 getCurrentMember()／会话／库，
+        // 注册、找回密码（按手机号定位）、P-35 注销拿到的仍是完整号。
+        // 遮第 4~7 位 ⇒ 11 位手机号出来是 `199****9751`，与前端 `phoneMask` 逐字同形（双遮幂等）。
+        // 空串与 null 原样保留：hutool 的 hide 对空白返回 null，直接调会把 "" 变成 null（序列化形状就变了）。
+        String phone = member.getPhone();
+        if (StrUtil.isNotEmpty(phone)) {
+            member.setPhone(StrUtil.hide(phone, 3, 7));
+        }
         return member;
     }
 
