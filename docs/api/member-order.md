@@ -518,7 +518,15 @@ Jackson 会把整个 bean 的 30 个字段都序列化出来，未投影的那�
 
 **判据**：`MemberCancelTest` 8 条（确认位/口令空/口令错/无登录态四发"拒且**一张表都不动**"，
 口令对才软删+匿名化、订单只脱敏不删、随号数据各删一次且券按每条历史各回退一次、缓存失效+踢全部会话）
-+ `CouponGuardIT` 10-03 新增 2 条（上面那段回退方向，真 MySQL）。
++ `CouponGuardIT` 10-03 新增 2 条（上面那段回退方向，真 MySQL）
++ 🔴 `MemberCancelCascadeIT` 3 条（10-04 批136，真 MySQL + 真 Mongo + 真 HTTP 登录态）：
+① Mongo 两集合按人清零且对照会员一条不少；② MySQL 三张表按人删干净 + **券名额每条历史各回退一次**
+（A 两条历史 ⇒ `count` 5→7、`receive_count` 3→1；只 +1 就是循环写成了"整次注销回退一次"）；
+③ **第二个注销者也必须成** —— 这条量的就是上面那句「`phone` 置 NULL 而不是空串，因为 `idx_phone` 是唯一索引」：
+变异把 `setPhone(null)` 改成 `setPhone("")` 后，第二发注销在真库上抛
+`DuplicateKeyException: Duplicate entry '' for key 'ums_member.idx_phone'`（原文 `.qoder-tmp/b136-m4-detail.txt`），
+⛔ 桩测永远撞不到这个键。
 
-⚪ **仍欠（照实记，别当已交付）**：① 前端页在 **PC 仓**（跨仓，本仓不代做）；② 收藏/浏览历史的删除
-只有单测里对 repository 的调用断言，**没有 Mongo 活体判据**（要 Mongo 容器 + 双会员夹具，另立一批）。
+⚪ **仍欠（照实记，别当已交付）**：① 前端页在 **PC 仓**（跨仓，本仓不代做）；
+② ~~收藏/浏览历史的删除没有 Mongo 活体判据~~ ⇒ ✅ **10-04 批136 已补**（上面 ③ 条，`MemberCancelCascadeIT`）；
+③ 订单脱敏那一步（`maskOrderReceiverInfo`）在 IT 里**没有断**（要铺真订单 + 订单项，另立一批）。

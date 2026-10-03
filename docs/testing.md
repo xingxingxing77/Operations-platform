@@ -661,3 +661,29 @@ mvn -o -pl mall-portal test "-Dtest=*IT" -Dtest.excludedGroups= -Dsurefire.failI
   实为**我取值时序错**（那一次 `md5sum` 跑在 `mvn` 之前，target 还是变异趟留下的），复跑后 `cmp` 逐字节相同
   ⇒ 与 #72「环境读数要带采样时刻」同族，报"被污染"前先确认取的是哪一刻。
 - 取证 `logs/2026-10-03-批135-P35券回退方向活体判据.md`。
+## 40. P-35 注销级联的 Mongo 两格与 `phone` 唯一索引进活体判据（批136，新建 `MemberCancelCascadeIT` 3 条）
+
+补的是批135 收口时自己挂的那格 ⚪：`MemberCancelTest` 是 Mockito 桩，它断的是「服务**调了** `deleteAllByMemberId`」，
+⛔ 断不到「Mongo 里那两批文档**真没了**」；同理「`phone` 置 NULL 是为了不撞 `idx_phone` 唯一索引」这句在桩测里**永远不会撞**。
+
+| 判据 | 形状 | 变异（改的是 `UmsMemberServiceImpl` 本体） | 读数 |
+|---|---|---|---|
+| ① Mongo 两集合按人清零 | 起手断言 A 有 `2+2` 条、B 有 `1+1` 条（🔴 **前置不成立就不许谈"清零"**）⇒ 真 HTTP 登录 A 后 `POST /sso/member/cancel` `code:200` ⇒ A 两集合归 **0**、B 两条**原样** | **M1** 摘掉收藏那行 ⇒ 红 `:260`（A 的收藏还剩 2 条）；**M2** 摘掉浏览历史那行 ⇒ 红 `:259` | ✅ 各红 1 条 |
+| ② MySQL 三张表 + 券名额**每条历史各一次** | A 的 `oms_cart_item`/`ums_member_receive_address`/`sms_coupon_history` 归 0，B 各 1 条不许连坐；券 `count` **5→7**、`receive_count` **3→1** | **M3** 把 `for (… : histories)` 改成 `histories.subList(0, 1)`（= 整次注销只回退一次）⇒ 红在 `count` 那条（`:285`，读到 6） | ✅ 红 1 条 |
+| ③ 第二个注销者不许撞唯一索引 | A、B 各自真登录、各自 `confirm=true` 注销 ⇒ 两发都必须 `code:200`；两行 `phone IS NULL` + `username = deleted_<id>` + `status=0` | **M4** `member.setPhone(null)` → `setPhone("")` ⇒ 第二发抛 `DuplicateKeyException: Duplicate entry '' for key 'ums_member.idx_phone'`（`Errors: 1`，原文 `.qoder-tmp/b136-m4-detail.txt`；⚠️ 它是**抛栈**不是优雅 `code:500`，且事务回滚 ⇒ 没留下半匿名化的行） | ✅ 红 1 条 |
+
+- 🔴 **为什么这条只能上活体**：`idx_phone` 是 `document/sql/mall.sql:2734` 的真唯一索引，IT 容器灌的就是这份 dump ⇒
+  「置 NULL 而不是置空串」这句服务注释第一次拿到**会红的尺子**；⛔ 任何 mock 版都测不到键冲突。
+- 🔴 **集合名不许自己写字符串**：两枚都走 `mongoTemplate.getCollectionName(实体.class)`，与生产那侧同源，
+  实体改名时判据跟着动（`ReadHistoryOwnershipIT` 立的规矩，本类沿用）。
+- 夹具号段 997_6xx（会员）/ 970_6xx（券）/ 997_002（商品）—— 与 `ReadHistoryOwnershipIT`（997_4xx）、
+  `CouponGuardIT`（95 万段）不撞；`@AfterEach` **双端清**（Mongo 按 `memberId`、MySQL 按 `coupon_id`/`member_id`）。
+- ⚠️ 两处夹具列名踩过：`ums_member_receive_address` **没有** `create_time` 列（到 `detail_address` 为止）、
+  `oms_cart_item` 的数量列是 `quantity`/`price`/`create_date` 而不是 `product_quantity`/`create_time` ⇒ 列名以 dump 为准，别照别的表惯有的写法加。
+- 环境：C 档 + 本类自带 Mongo（`mongo:4` = 本机已有镜像的标准短名，本机 Docker Hub 直连不通）。
+  单类 **3/3 绿 / 40.80 s**（还原后复跑，`.qoder-tmp/b136-it-restored.log`）；变异四发各红在**不同断言**，
+  `UmsMemberServiceImpl.java` MD5 `73e0a5234ff7332d2dd7096d763a5835` 四度恒等 + 逐字还原。
+- 默认门禁 **321 不回退**（`32+0+68+37+174+0+10` / BUILD SUCCESS / 23.725 s，`.qoder-tmp/b136-gate.log`；新类带 `@Tag("integration")` 只进 IT 档）；
+  `baseline_it_combined` **201 推算 → 204 推算**（+3 = 本批三发；**类数 34 → 35** —— 这次是新类，⛔ 别只加条数忘了加类数）。
+- ⚪ 仍欠：`maskOrderReceiverInfo` 那一步没断（要铺真订单 + 订单项）；P-35 前端页在 **PC 仓**。
+- 取证 `logs/2026-10-04-批136-P35注销级联Mongo与唯一索引活体判据.md`。
