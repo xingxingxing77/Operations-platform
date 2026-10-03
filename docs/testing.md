@@ -687,3 +687,28 @@ mvn -o -pl mall-portal test "-Dtest=*IT" -Dtest.excludedGroups= -Dsurefire.failI
   `baseline_it_combined` **201 推算 → 204 推算**（+3 = 本批三发；**类数 34 → 35** —— 这次是新类，⛔ 别只加条数忘了加类数）。
 - ⚪ 仍欠：`maskOrderReceiverInfo` 那一步没断（要铺真订单 + 订单项）；P-35 前端页在 **PC 仓**。
 - 取证 `logs/2026-10-04-批136-P35注销级联Mongo与唯一索引活体判据.md`。
+## 41. 订单「只脱敏不删」进活体判据（批137，`MemberCancelCascadeIT` 3 → **4 条**）
+
+批136 收口时登记的那格欠账（`maskOrderReceiverInfo` 只有桩测）。桩测那句 `verify(orderMapper).updateByExampleSelective(any, any)`
+断不到两件事：**订单行还在不在**、**WHERE 有没有连坐到别人**。
+
+| 判据 | 形状 | 变异（改 `UmsMemberServiceImpl` 本体） | 读数 |
+|---|---|---|---|
+| 订单与订单项保留不删 | 起手先断 A 的收件人三格是**原值**（⛔ 别拿「根本没铺」当「脱敏成功」）⇒ 注销 A ⇒ `COUNT(oms_order)=1`、`COUNT(oms_order_item)=1`、`delete_status=0`、`member_id` 未改写 | **M6** `updateByExampleSelective` → `deleteByExample` ⇒ 红在 `:348`「注销不许删订单行」 | ✅ |
+| 收件人三格落占位 | 「已注销」、「`00000000000`」、「已注销」（服务里 `ORDER_MASK_*` 三枚契约值） | **M5** 摘掉整步 `maskOrderReceiverInfo(memberId);` ⇒ 红在 `:360` | ✅ |
+| 归属只到本人 | 🔴 阳性对照：B 的三格**原样** | **M7** `andMemberIdEqualTo(memberId)` → `andMemberIdGreaterThan(0L)` ⇒ 红在 `:367`「B 的收件人姓名不许被连坐」 | ✅ |
+
+- 🔴 **本批最有价值的一条方法：断言顺序属于判据，不属于排版。** 初稿把「三格变占位」排在「订单行仍在」之前 ——
+  JUnit 一个方法只抛第一条，那种顺序下 M6 会先在「占位」那条红（订单被删 ⇒ `scalarString` 回 `null`），
+  **真正要抓的「不许删」永远读不到** ⇒ 改成「保留不删」四条在前。重排前后两发基线（都是 `4/4`）都留档，
+  因为前一发的读数不代表最终判据形状。
+- 夹具形状对着 dump 现证过：`oms_order` 只有 `member_id` 与 `delete_status` 是 NOT NULL、`order_sn` 上**没有**唯一索引；
+  ⚠️ `oms_order_item` **没有 `create_time` 列**（列到 `product_attr` 为止）⇒ 订单项用
+  `INSERT … SELECT id, order_sn FROM oms_order WHERE member_id IN (A,B)` 跟着订单铺，
+  清理按 `order_sn='ITMC<memberId>'` 配对（⛔ 不依赖 AUTO_INCREMENT）。
+- 读数：基线（重排后）`Tests run: 4, Failures: 0 / 45.30 s`；三发变异后复跑 `4/4 / 40.58 s`（报告在盘）；
+  `UmsMemberServiceImpl.java` MD5 `73e0a5234ff7332d2dd7096d763a5835` **五度恒等** + `git diff --stat` 0 行；
+  门禁 **321 不回退**（BUILD SUCCESS / 23.970 s）；`baseline_it_combined` **204 → 205 推算**（+1 条，**类数仍 35**）。
+- ⚪ **顺带发现、⛔ 不自拍**：`oms_order.member_username` 在注销后仍是原登录名（会员行那侧已变 `deleted_<id>`）——
+  要不要一起遮是产品/隐私口径，且与「订单必须可追溯」拉扯（同一行 `member_id` 是刻意保留的，判据就钉着「不许改写」）
+  ⇒ 登记 `plan/09` §2.1 等拍。取证 `logs/2026-10-04-批137-订单只脱敏不删活体判据.md`。

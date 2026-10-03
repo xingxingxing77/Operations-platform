@@ -37,13 +37,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *
  * <p>此前 {@code MemberCancelTest} 是 Mockito 桩：它断的是「服务调了 {@code deleteAllByMemberId}」，
  * ⛔ 断不到「Mongo 里那两批文档真没了」——直连 repository 的写法（服务注释里记着：绕开那两个 service 是为了不断循环依赖）
- * 一旦集合名/字段映射对不上，桩测照样绿。本类把三条真链路量齐：
+ * 一旦集合名/字段映射对不上，桩测照样绿。本类把四条真链路量齐（④ 由批137 补）：
  * <ol>
  *   <li><b>Mongo 两集合</b>：注销者的浏览记录与收藏<b>清零</b>，对照会员的一条不许少；</li>
  *   <li><b>MySQL 三张表 + 券名额</b>：车行/地址/券历史按人删干净，且回退是<b>每条历史各一次</b>
  *       （两条历史 ⇒ {@code count} 只 +1 就是循环写错，桩测里这条是 verify 次数、活库里才是真数）；</li>
  *   <li><b>{@code phone} 唯一索引</b>：第二个注销者也必须成功 —— 服务里那句「置 NULL 而不是置空串，
- *       因为 {@code idx_phone} 是唯一索引、多个空串会撞键」只有在真 MySQL 上才测得到（桩测永远不会撞）。</li>
+ *       因为 {@code idx_phone} 是唯一索引、多个空串会撞键」只有在真 MySQL 上才测得到（桩测永远不会撞）；</li>
+ *   <li><b>订单只脱敏不删</b>：收件人三格落占位，而订单行与订单项<b>必须还在</b>、{@code delete_status} 仍是 0、
+ *       {@code member_id} 不许改写 —— 只断"三格变了"不够，整行被删时三格读回来是 null，照样能让那条断言红得不是地方。</li>
  * </ol>
  *
  * <p>工装照 {@code ReadHistoryOwnershipIT}：Mongo 由本类自带（{@code mongo:4} = 本机已有镜像的标准短名，
@@ -130,7 +132,13 @@ class MemberCancelCascadeIT {
                 cartSql(MEMBER_A, 2),
                 cartSql(MEMBER_B, 1),
                 addressSql(MEMBER_A, 2),
-                addressSql(MEMBER_B, 1));
+                addressSql(MEMBER_B, 1),
+                orderSql(MEMBER_A, "it_mc_a", "IT-收件人-A", "13900099761", "IT-地址-A"),
+                orderSql(MEMBER_B, "it_mc_b", "IT-收件人-B", "13900099762", "IT-地址-B"),
+                // 订单项跟着各自的订单（判据要断"订单行与订单项都不许删"）。⚠️ 这张表**没有 create_time 列**（dump 到 product_attr 为止）
+                "INSERT INTO oms_order_item (order_id, order_sn, product_id, product_name, product_quantity) "
+                        + "SELECT id, order_sn, " + PRODUCT_ID + ", 'it-cancel-item', 1"
+                        + " FROM oms_order WHERE member_id IN (" + MEMBER_A + "," + MEMBER_B + ")");
         insertHistory(MEMBER_A, 2);
         insertHistory(MEMBER_B, 1);
         insertCollection(MEMBER_A, 2);
@@ -146,6 +154,9 @@ class MemberCancelCascadeIT {
                 "DELETE FROM sms_coupon WHERE id = " + COUPON_ID,
                 "DELETE FROM oms_cart_item WHERE member_id IN (" + MEMBER_A + "," + MEMBER_B + ")",
                 "DELETE FROM ums_member_receive_address WHERE member_id IN (" + MEMBER_A + "," + MEMBER_B + ")",
+                // 订单项要先删（它靠 order_id 挂在订单上）
+                "DELETE FROM oms_order_item WHERE order_sn IN ('ITMC" + MEMBER_A + "','ITMC" + MEMBER_B + "')",
+                "DELETE FROM oms_order WHERE member_id IN (" + MEMBER_A + "," + MEMBER_B + ")",
                 "DELETE FROM ums_member WHERE id IN (" + MEMBER_A + "," + MEMBER_B + ")");
     }
 
@@ -183,6 +194,19 @@ class MemberCancelCascadeIT {
                     .append(", '000000', '省', '市', '区', 'it-detail')");
         }
         return sb.toString();
+    }
+
+    /**
+     * 订单夹具。🔴 dump 里这张表只有 `member_id` 与 `delete_status` 是 NOT NULL（其余都有默认值），
+     * `order_sn` 铺固定串 {@code ITMC<memberId>} —— 订单项靠它配对删除，⛔ 不依赖 AUTO_INCREMENT。
+     */
+    private static String orderSql(long memberId, String username, String receiverName, String receiverPhone,
+                                   String detailAddress) {
+        return "INSERT INTO oms_order (member_id, order_sn, create_time, member_username, total_amount,"
+                + " pay_amount, status, pay_type, source_type, delete_status,"
+                + " receiver_name, receiver_phone, receiver_detail_address)"
+                + " VALUES (" + memberId + ", 'ITMC" + memberId + "', NOW(), '" + username + "', 198.00, 198.00,"
+                + " 3, 0, 1, 0, '" + receiverName + "', '" + receiverPhone + "', '" + detailAddress + "')";
     }
 
     /** 🔴 原始 Document（与 {@code ReadHistoryOwnershipIT} 同因：服务那侧的映射按实体走，夹具要的是集合里真有） */
@@ -304,5 +328,49 @@ class MemberCancelCascadeIT {
             assertThat(MallMysqlContainer.scalarLong("SELECT status FROM ums_member WHERE id = " + id))
                     .as("会员 " + id + " 要停用").isZero();
         }
+    }
+
+    /** 批136 收口时登记的那格欠账（`maskOrderReceiverInfo` 只有桩测）在批137 补上 */
+    @Test
+    @DisplayName("订单只脱敏不删除：A 的订单行与订单项都必须留着，收件人三格落占位，B 的三格一个字不动")
+    void cancelMasksOrderReceiverInfoButKeepsTheOrderRows() throws Exception {
+        // 🔴 前置：三格起手都是真值，否则"变成占位"可能只是"根本没铺"
+        assertThat(orderField(MEMBER_A, "receiver_name")).as("A 的收件人起手是原值").isEqualTo("IT-收件人-A");
+        assertThat(orderField(MEMBER_A, "receiver_phone")).as("A 的电话起手是原值").isEqualTo("13900099761");
+        assertThat(orderField(MEMBER_A, "receiver_detail_address")).as("A 的地址起手是原值").isEqualTo("IT-地址-A");
+
+        assertThat(cancel("it_mc_a")).isEqualTo(200);
+
+        // 🔴 保留不删排在最前：订单是财务/售后凭据。⚠️ 顺序有意义 —— 若把"三格变占位"排前面，
+        //    整行被删时 scalarString 回 null 会先在占位那条红，"不许删订单"这个真语义就永远读不到了（JUnit 一个方法只抛第一条）
+        assertThat(MallMysqlContainer.scalarLong(
+                "SELECT COUNT(*) FROM oms_order WHERE member_id = " + MEMBER_A))
+                .as("注销不许删订单行").isEqualTo(1);
+        assertThat(MallMysqlContainer.scalarLong(
+                "SELECT COUNT(*) FROM oms_order_item WHERE order_sn = 'ITMC" + MEMBER_A + "'"))
+                .as("注销不许删订单项").isEqualTo(1);
+        assertThat(MallMysqlContainer.scalarLong(
+                "SELECT delete_status FROM oms_order WHERE member_id = " + MEMBER_A))
+                .as("delete_status 必须仍是 0（不是拿软删位冒充脱敏）").isZero();
+        assertThat(MallMysqlContainer.scalarLong(
+                "SELECT COUNT(*) FROM oms_order WHERE order_sn = 'ITMC" + MEMBER_A + "' AND member_id = " + MEMBER_A))
+                .as("订单上的 member_id 不许改写（注销后仍要能对上那个人）").isEqualTo(1);
+
+        assertThat(orderField(MEMBER_A, "receiver_name"))
+                .as("收件人姓名要落到占位（服务里的 ORDER_MASK_NAME）").isEqualTo("已注销");
+        assertThat(orderField(MEMBER_A, "receiver_phone"))
+                .as("电话要落到占位（ORDER_MASK_PHONE）").isEqualTo("00000000000");
+        assertThat(orderField(MEMBER_A, "receiver_detail_address"))
+                .as("详细地址要落到占位（ORDER_MASK_ADDRESS）").isEqualTo("已注销");
+
+        // 🔴 阳性对照：B 的三格原样 —— maskOrderReceiverInfo 的 WHERE 是按 member_id 的 selective 更新，写丢就全员连坐
+        assertThat(orderField(MEMBER_B, "receiver_name")).as("B 的收件人姓名不许被连坐").isEqualTo("IT-收件人-B");
+        assertThat(orderField(MEMBER_B, "receiver_phone")).as("B 的电话不许被连坐").isEqualTo("13900099762");
+        assertThat(orderField(MEMBER_B, "receiver_detail_address")).as("B 的地址不许被连坐").isEqualTo("IT-地址-B");
+    }
+
+    private String orderField(long memberId, String column) {
+        return MallMysqlContainer.scalarString(
+                "SELECT " + column + " FROM oms_order WHERE member_id = " + memberId);
     }
 }
