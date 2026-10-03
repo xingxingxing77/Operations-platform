@@ -7,17 +7,33 @@ import cn.hutool.crypto.digest.BCrypt;
 import com.dev.mall.common.constant.AuthConstant;
 import com.dev.mall.common.dto.UserDto;
 import com.dev.mall.common.exception.Asserts;
+import com.dev.mall.mapper.OmsCartItemMapper;
+import com.dev.mall.mapper.OmsOrderItemMapper;
+import com.dev.mall.mapper.OmsOrderMapper;
+import com.dev.mall.mapper.SmsCouponHistoryMapper;
 import com.dev.mall.mapper.UmsMemberLevelMapper;
 import com.dev.mall.mapper.UmsMemberMapper;
+import com.dev.mall.mapper.UmsMemberReceiveAddressMapper;
+import com.dev.mall.model.OmsCartItemExample;
+import com.dev.mall.model.OmsOrder;
+import com.dev.mall.model.OmsOrderExample;
+import com.dev.mall.model.SmsCouponHistory;
+import com.dev.mall.model.SmsCouponHistoryExample;
 import com.dev.mall.model.UmsMember;
 import com.dev.mall.model.UmsMemberExample;
 import com.dev.mall.model.UmsMemberLevel;
 import com.dev.mall.model.UmsMemberLevelExample;
+import com.dev.mall.model.UmsMemberReceiveAddressExample;
 import com.dev.mall.portal.constant.AuthCodeScene;
+import com.dev.mall.portal.dao.PortalCouponDao;
+import com.dev.mall.portal.dto.MemberCancelParam;
 import com.dev.mall.portal.dto.MemberPasswordResetConfirmParam;
 import com.dev.mall.portal.dto.MemberPasswordUpdateParam;
 import com.dev.mall.portal.dto.MemberProfileUpdateParam;
 import com.dev.mall.portal.domain.MemberLevelVo;
+import com.dev.mall.portal.repository.MemberProductCollectionRepository;
+import com.dev.mall.portal.repository.MemberReadHistoryRepository;
+import com.dev.mall.portal.service.MemberSessionRevoker;
 import com.dev.mall.portal.service.UmsMemberCacheService;
 import com.dev.mall.portal.service.UmsMemberService;
 import com.dev.mall.portal.service.sms.SmsChannel;
@@ -84,6 +100,52 @@ public class UmsMemberServiceImpl implements UmsMemberService {
     /** 投递能力由通道回答，不住在服务里（06 §6，形状照抄 {@code service/refund/RefundChannel}） */
     @Autowired
     private SmsChannel smsChannel;
+
+    // ===== P-35 会员自助注销所需的协作方 =====
+    /** 订单：保留不删，只把会员侧收件人信息脱敏 */
+    @Autowired
+    private OmsOrderMapper orderMapper;
+    /** 订单项：保留不删且不改（无 PII）。持有引用是为让「订单项未被触碰」这条判据在 A 档可测 */
+    @Autowired
+    private OmsOrderItemMapper orderItemMapper;
+    /** 购物车项：随号删除 */
+    @Autowired
+    private OmsCartItemMapper cartItemMapper;
+    /** 收货地址：随号删除 */
+    @Autowired
+    private UmsMemberReceiveAddressMapper memberReceiveAddressMapper;
+    /** 优惠券领取记录：随号删除（删前先回退券名额） */
+    @Autowired
+    private SmsCouponHistoryMapper couponHistoryMapper;
+    /** 券名额回退（带守卫的 UPDATE） */
+    @Autowired
+    private PortalCouponDao portalCouponDao;
+    /** 商品收藏（Mongo）：随号删除 */
+    @Autowired
+    private MemberProductCollectionRepository productCollectionRepository;
+    /** 浏览历史（Mongo）：随号删除 */
+    @Autowired
+    private MemberReadHistoryRepository readHistoryRepository;
+    /** 会话作废的可注入缝（P-35：把 sa-token 静态调用收成接口，便于 A 档断言；生产语义未改） */
+    @Autowired
+    private MemberSessionRevoker sessionRevoker;
+
+    /** 注销后 username 重写前缀：改成 {@code deleted_<id>}（唯一索引仍满足，原用户名不再可登录） */
+    private static final String CANCELLED_USERNAME_PREFIX = "deleted_";
+    /** 会员昵称脱敏占位 */
+    private static final String CANCELLED_NICKNAME = "已注销";
+    /** 订单收件人信息脱敏占位（用户口径给的三值） */
+    private static final String ORDER_MASK_NAME = "已注销";
+    private static final String ORDER_MASK_PHONE = "00000000000";
+    private static final String ORDER_MASK_ADDRESS = "已注销";
+    /**
+     * 🔴 软删的落点：{@code ums_member} <b>没有</b> {@code delete_status} 列（information_schema 现读证实）
+     * ⇒ 软删只能落到 {@code status}。本仓 {@code status} 语义是「0->禁用 / 1->启用」（列注释），
+     * 登录闸门 {@code login()} 也只在 {@code status != 1} 时拒登录 ⇒ 真正「禁用」要写 <b>0</b>。
+     * ⚠️ 用户口径文本写的是「置 1（禁用）」，与列语义相反：此处按「禁用」这一意图落 0，
+     * 已在交付报告里明写；若要改成字面 1，只需改这一处常量。
+     */
+    private static final int CANCELLED_STATUS_DISABLED = 0;
     @Value("${redis.key.authCode}")
     private String REDIS_KEY_PREFIX_AUTH_CODE;
     @Value("${redis.expire.authCode}")
@@ -356,22 +418,22 @@ public class UmsMemberServiceImpl implements UmsMemberService {
      * @return 被作废的会话条数，进审计日志
      */
     private int revokeSessions(Long memberId, boolean keepCurrentSession) {
-        List<String> tokens = StpMemberUtil.getTokenValueListByLoginId(memberId);
+        List<String> tokens = sessionRevoker.tokensOf(memberId);
         if (CollectionUtils.isEmpty(tokens)) {
             return 0;
         }
         if (!keepCurrentSession) {
             int count = tokens.size();
-            StpMemberUtil.logout(memberId);
+            sessionRevoker.revokeAll(memberId);
             return count;
         }
-        String current = StpMemberUtil.getTokenValue();
+        String current = sessionRevoker.currentToken();
         int count = 0;
         for (String token : tokens) {
             if (token.equals(current)) {
                 continue;
             }
-            StpMemberUtil.logoutByTokenValue(token);
+            sessionRevoker.revokeByToken(token);
             count++;
         }
         return count;
@@ -474,6 +536,103 @@ public class UmsMemberServiceImpl implements UmsMemberService {
         memberCacheService.delMember(member.getId());
         // 审计只记"改了哪几个字段名"，不记值（值里是个人数据；同 §8 的口径：能查"谁改了什么"，不新建表 = 不触 DDL）
         LOGGER.info("event=member_profile_updated member_id={} fields={}", member.getId(), fields);
+    }
+
+    @Override
+    public void cancelMember(MemberCancelParam param) {
+        // 确认强度①：显式确认（短信通道未配 ⇒ 用请求体的 confirm=true 代替 SMS 二次确认）
+        if (param == null || !Boolean.TRUE.equals(param.getConfirm())) {
+            Asserts.fail("请确认注销账号");
+        }
+        // 确认强度②：口令必填
+        if (StrUtil.isEmpty(param.getPassword())) {
+            Asserts.fail("请输入密码以确认注销");
+        }
+        // 身份只从会话取 —— 入参里没有 memberId 可自报（与改密/资料口同一套纪律）
+        UmsMember sessionMember = getCurrentMember();
+        UmsMember member = getById(sessionMember.getId());
+        if (member == null) {
+            Asserts.fail("登录会员不存在，请重新登录");
+        }
+        Long memberId = member.getId();
+        // 确认强度③：口令再校验（比对库里散列）。错了就拒，且不动任何表（判据的阳性对照）。
+        if (StrUtil.isEmpty(member.getPassword()) || !BCrypt.checkpw(param.getPassword(), member.getPassword())) {
+            LOGGER.warn("event=member_cancelled member_id={} result=password_mismatch", memberId);
+            Asserts.fail("密码不正确");
+        }
+        // ① 随号删除（删券历史前先回退券名额）
+        purgeMemberOwnedData(memberId);
+        // ② 订单/订单项保留不删，仅脱敏会员侧收件人信息
+        maskOrderReceiverInfo(memberId);
+        // ③ 会员行软删 + PII 匿名化
+        anonymizeAndDisableMember(member);
+        // ④ 缓存失效 + 踢掉该会员全部会话（false = 不保留当前会话）
+        memberCacheService.delMember(memberId);
+        int revoked = revokeSessions(memberId, false);
+        LOGGER.info("event=member_cancelled member_id={} result=success session_revoked={}", memberId, revoked);
+    }
+
+    /** 随号删除：购物车项、收货地址、商品收藏、浏览历史、优惠券领取记录（删券历史前回退券名额）。 */
+    private void purgeMemberOwnedData(Long memberId) {
+        OmsCartItemExample cartExample = new OmsCartItemExample();
+        cartExample.createCriteria().andMemberIdEqualTo(memberId);
+        cartItemMapper.deleteByExample(cartExample);
+
+        UmsMemberReceiveAddressExample addressExample = new UmsMemberReceiveAddressExample();
+        addressExample.createCriteria().andMemberIdEqualTo(memberId);
+        memberReceiveAddressMapper.deleteByExample(addressExample);
+
+        // 收藏与浏览历史在 Mongo。⚠️ 这里直连 repository（不经 MemberCollectionService / MemberReadHistoryService）：
+        // 那两个 service 反向依赖 UmsMemberService，走它们会形成循环依赖。
+        productCollectionRepository.deleteAllByMemberId(memberId);
+        readHistoryRepository.deleteAllByMemberId(memberId);
+
+        // 🔴 券历史：每删一条就回退对应 sms_coupon 的名额（带守卫的 UPDATE，绝不减成负数），再整批删历史
+        SmsCouponHistoryExample historyExample = new SmsCouponHistoryExample();
+        historyExample.createCriteria().andMemberIdEqualTo(memberId);
+        List<SmsCouponHistory> histories = couponHistoryMapper.selectByExample(historyExample);
+        if (!CollectionUtils.isEmpty(histories)) {
+            for (SmsCouponHistory history : histories) {
+                if (history.getCouponId() != null) {
+                    portalCouponDao.rollbackCountsOnHistoryDelete(history.getCouponId());
+                }
+            }
+        }
+        couponHistoryMapper.deleteByExample(historyExample);
+    }
+
+    /** 订单与订单项保留不删（财务/售后凭据），只把会员侧收件人信息（姓名/电话/详细地址）脱敏。 */
+    private void maskOrderReceiverInfo(Long memberId) {
+        OmsOrder masked = new OmsOrder();
+        masked.setReceiverName(ORDER_MASK_NAME);
+        masked.setReceiverPhone(ORDER_MASK_PHONE);
+        masked.setReceiverDetailAddress(ORDER_MASK_ADDRESS);
+        OmsOrderExample example = new OmsOrderExample();
+        example.createCriteria().andMemberIdEqualTo(memberId);
+        orderMapper.updateByExampleSelective(masked, example);
+    }
+
+    /** 会员行软删 + 匿名化：username 改写、手机号/头像/昵称/签名/密码散列 置空或占位。 */
+    private void anonymizeAndDisableMember(UmsMember member) {
+        // 🔴 用 updateByPrimaryKey（整行）而不是 selective：phone 要落成 NULL，而 selective 会跳过 null 列。
+        // 实体是 selectByPrimaryKey 出来的，其余列原样回写，值不变。
+        member.setUsername(CANCELLED_USERNAME_PREFIX + member.getId());
+        // 手机号置 NULL（不能置空串）：phone 上有唯一索引，多个空串会撞唯一键，而 NULL 不参与唯一性
+        member.setPhone(null);
+        member.setIcon(null);
+        member.setNickname(CANCELLED_NICKNAME);
+        member.setPersonalizedSignature(null);
+        // 密码散列占位成随机不可用值（不是 null）：让之后的 checkpw 走正常失败分支而不是抛异常
+        member.setPassword(BCrypt.hashpw(randomPasswordPlaceholder()));
+        member.setStatus(CANCELLED_STATUS_DISABLED);
+        memberMapper.updateByPrimaryKey(member);
+    }
+
+    /** 注销占位口令：CSPRNG 16 字节 base64url，只是让 password 列躺一个永不可用的散列。 */
+    private static String randomPasswordPlaceholder() {
+        byte[] bytes = new byte[16];
+        AUTH_CODE_RANDOM.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
     /** 超长必须先自己判：库里 sql_mode 带 STRICT_TRANS_TABLES ⇒ 交给 MySQL 只会抛一个用户看不懂错。 */

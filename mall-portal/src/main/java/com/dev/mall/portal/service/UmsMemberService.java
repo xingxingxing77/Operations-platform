@@ -2,6 +2,7 @@ package com.dev.mall.portal.service;
 
 import cn.dev33.satoken.stp.SaTokenInfo;
 import com.dev.mall.model.UmsMember;
+import com.dev.mall.portal.dto.MemberCancelParam;
 import com.dev.mall.portal.dto.MemberPasswordResetConfirmParam;
 import com.dev.mall.portal.dto.MemberPasswordUpdateParam;
 import com.dev.mall.portal.dto.MemberProfileUpdateParam;
@@ -74,6 +75,16 @@ public interface UmsMemberService {
      * <b>没有入参位置</b>，被改账号也只从会话取（入参里不许有 {@code memberId}）。
      */
     void updateProfile(MemberProfileUpdateParam param);
+
+    /**
+     * 会员自助注销（产品卡 <b>P-35</b>）。已登录 + 口令再校验 + 显式确认，成功会作废该会员全部会话。
+     *
+     * <p>口径（用户已拍）：订单与订单项<b>保留不删</b>（财务/售后凭据），仅把会员侧收件人信息脱敏；
+     * 购物车项/收货地址/商品收藏/浏览历史/优惠券领取记录<b>随号删除</b>；删券历史时回退券名额；
+     * 会员行<b>软删</b>（{@code status} 置禁用）并匿名化 PII。🔴 被注销账号只从会话取，入参里没有 memberId。
+     */
+    @Transactional
+    void cancelMember(MemberCancelParam param);
 
     /**
      * 当前会员的等级与权益（批30 N-1）。身份只从会话取，入参里没有 memberId 可自报。

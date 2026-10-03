@@ -2,6 +2,7 @@ package com.dev.mall.portal.controller;
 
 import cn.dev33.satoken.stp.SaTokenInfo;
 import com.dev.mall.common.api.CommonResult;
+import com.dev.mall.portal.dto.MemberCancelParam;
 import com.dev.mall.portal.dto.MemberPasswordResetConfirmParam;
 import com.dev.mall.portal.dto.MemberPasswordResetRequestParam;
 import com.dev.mall.portal.dto.MemberPasswordUpdateParam;
@@ -129,5 +130,15 @@ public class UmsMemberController {
         memberService.updateProfile(param);
         // 回读走带 N-8 裁字段的那份投影：改完立刻能在前端刷新，且 password 键不会回来了
         return CommonResult.success(memberService.getCurrentMemberForDisplay(), "资料已更新");
+    }
+
+    @Operation(summary = "会员自助注销（已登录，口令再校验 + 显式确认）")
+    @RequestMapping(value = "/member/cancel", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult cancelMember(@RequestBody MemberCancelParam param) {
+        // 前端仓 P-35：挂 /sso/** 且不在网关免登录名单里 ⇒ 天然要会员登录态，身份只从会话取
+        //（入参 MemberCancelParam 里没有 memberId 可自报）。成功后该会员全部会话已作废。
+        memberService.cancelMember(param);
+        return CommonResult.success(null, "账号已注销，所有登录会话已失效");
     }
 }

@@ -27,4 +27,16 @@
         WHERE #{perLimit} IS NULL
            OR quota.claimed &lt; #{perLimit}
     </insert>
+
+    <!-- 注销回退（P-35）：删一条 sms_coupon_history ⇒ 归还该次领取占的名额。
+         🔴 方向必须与 decreaseCount **相反**：领取时 `count-1 / receive_count+1`（count=剩余名额，见 decreaseCount 与售罄判 `count<=0`）
+         ⇒ 回退是 `count+1 / receive_count-1`。⚠️ 别把 count 也写成 -1 —— 那是"越删越少"，本批复核时抓出来过。
+         receive_count 带 GREATEST 夹逼（不为负）；count 是加、不会为负。WHERE 守卫让「两列都已为 0」的空行不写。 -->
+    <update id="rollbackCountsOnHistoryDelete">
+        UPDATE sms_coupon
+        SET receive_count = GREATEST(COALESCE(receive_count, 0) - 1, 0),
+            count = COALESCE(count, 0) + 1
+        WHERE id = #{couponId}
+          AND (COALESCE(receive_count, 0) > 0 OR COALESCE(count, 0) > 0)
+    </update>
 </mapper>

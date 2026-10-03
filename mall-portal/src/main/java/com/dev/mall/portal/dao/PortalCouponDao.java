@@ -22,4 +22,13 @@ public interface PortalCouponDao {
                                  @Param("couponCode") String couponCode,
                                  @Param("memberNickname") String memberNickname,
                                  @Param("perLimit") Integer perLimit);
+
+    /**
+     * 会员自助注销（P-35）：回退一张随号删除的领取记录所占的券名额。
+     * 每删一条 {@code sms_coupon_history} 调一次 ⇒ {@code receive_count} 与 {@code count} 各 -1。
+     *
+     * <p>🔴 带状态守卫：用 {@code GREATEST(..., 0)} 夹逼，<b>绝不把计数减成负数</b>；
+     * 两列都已为 0 的行不写（{@code WHERE} 守卫）。返回受影响行数供审计。
+     */
+    int rollbackCountsOnHistoryDelete(@Param("couponId") Long couponId);
 }
