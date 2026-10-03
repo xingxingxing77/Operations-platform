@@ -642,6 +642,60 @@ class OrderCalcAndIdempotencyIT {
         assertThat(memberGrowth()).isEqualTo("0");
     }
 
+    // ===== G-9（2026-10-03 批129）：挣分 → 花分 的**首尾链**（P-23 那三条只证了前半段） =====
+
+    /**
+     * 🔴 这条要证的不是"积分能不能花"（批A-P0 已证：夹具那 1000 分能抵 2 元、取消能退回），
+     * 而是<b>产品路径挣到的分，下一单当场就花得掉</b>。
+     *
+     * <p>为什么必须单独一条：`@BeforeEach` 给会员种了 1000 分 ⇒ 在那种夹具下"能抵扣"永远证明不了分从哪来。
+     * PC 仓据此写下过一条反向结论（`mall-agent-web/plan/04` §202：「会员积分除了直连改库以外没有第二条增长路径」、
+     * §231：「支付完就能用积分抵扣下一单这条链路目前不成立」）—— 批79 落了支付入账之后，
+     * 这条结论<b>只剩"没人真跑过"</b>，而"只剩没跑过"的结论不能靠推理翻面，必须有一条读数。
+     *
+     * <p>把外部来源断干净之后，余额只可能是本链第一单挣的：<b>0 → +earned → −earned = 0</b>。
+     */
+    @Test
+    @DisplayName("G-9：会员积分从 0 起 ⇒ 支付挣到的分能被下一单真抵掉钱（⛔ 不靠夹具塞分）")
+    void integrationEarnedByPaymentIsSpendableOnTheNextOrder() throws Exception {
+        // 会员是「缓存读优先」（getCurrentMember 命中缓存就不回库）⇒ 起手清一次，别读到上一条用例的旧实体
+        memberCacheService.delMember(MEMBER_ID);
+        String token = token();
+        MallMysqlContainer.update("UPDATE ums_member SET integration = 0 WHERE id = " + MEMBER_ID);
+        memberCacheService.delMember(MEMBER_ID);
+        assertThat(memberIntegration()).as("前置：起手必须 0 分（否则抵扣成立证明不了分从哪来）").isEqualTo("0");
+
+        // 第一单：不带抵扣 → 支付 → 挣分。gift_point 抬到 200（≥ 最小使用单位 useUnit=100，
+        // 且与批A-P0 那发「200 分抵 2.00 元」同档，落在 50% 上限内）；复位在 removeAll()
+        MallMysqlContainer.update("UPDATE pms_product SET gift_growth = 3, gift_point = 200 WHERE id = " + PRODUCT_ID);
+        long earnOrderId = placeOneOrder(token);
+        String earned = queryScalar("SELECT CAST(integration AS CHAR) FROM oms_order WHERE id=" + earnOrderId);
+        assertThat(Integer.parseInt(earned)).as("前置：这一单没挣到可抵扣的量 ⇒ 下面的判据恒真").isGreaterThanOrEqualTo(100);
+        assertThat(codeOf(paySuccess(token, earnOrderId))).as("模拟支付失败").isEqualTo("200");
+        // 阳性对照：挣的分确实进了会员账（P-23 那条链在这儿必须是通的，否则下一句的"能花"无从谈起）
+        assertThat(memberIntegration()).as("支付入账没发生（P-23 那条链断了）").isEqualTo(earned);
+
+        // 第二单：把**同一批分**花掉
+        long cart = newCart();
+        MvcResult spent = generateOrder(token, body(cart, null, Integer.parseInt(earned)),
+                java.util.UUID.randomUUID().toString());
+        assertThat(codeOf(spent)).as("次单下单被拒 ⇒「支付完就能用积分抵扣下一单」这条链今天仍不成立，响应=%s",
+                spent.getResponse().getContentAsString()).isEqualTo("200");
+        long spentOrderId = orderIdOf(spent);
+
+        assertThat(queryScalar("SELECT CAST(use_integration AS CHAR) FROM oms_order WHERE id=" + spentOrderId))
+                .as("次单用的积分必须 = 第一单挣的那笔").isEqualTo(earned);
+        assertThat(new java.math.BigDecimal(queryScalar(
+                "SELECT CAST(integration_amount AS CHAR) FROM oms_order WHERE id=" + spentOrderId)))
+                .as("100 分 = 1 元 ⇒ 抵掉的必须是真钱").isEqualByComparingTo(
+                new java.math.BigDecimal(earned).divide(new java.math.BigDecimal("100"), 2, java.math.RoundingMode.HALF_EVEN));
+        assertThat(new java.math.BigDecimal(payAmountOfOrder(spentOrderId)))
+                .as("抵扣必须落到应付金额上（应付 < 商品合计）").isLessThan(
+                new java.math.BigDecimal(queryScalar("SELECT CAST(total_amount AS CHAR) FROM oms_order WHERE id=" + spentOrderId)));
+        // 🔴 归零是这条判据的收口：起点 0、挣 earned、花 earned ⇒ 余额只能回到 0，中间没有任何外部注分
+        assertThat(memberIntegration()).as("花完必须归 0（分全程来自第一单）").isEqualTo("0");
+    }
+
     // ===== 批A（2026-10-02 审查修复）：P0 用掉的积分必须落库 + 取消退分 =====
 
     @Test

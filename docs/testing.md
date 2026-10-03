@@ -552,3 +552,22 @@ mvn -o -pl mall-portal test "-Dtest=*IT" -Dtest.excludedGroups= -Dsurefire.failI
 - 🔴 一条读数纠正了三处断言写法：未迁移库上 MySQL **只报第一个缺列** —— 走列清单报 `Unknown column 'company'`，带别名那条报 `Unknown column 'a.company_no'`；断言要钉"缺列 + 指向这两列之一"，钉死列名会把真实故障判成断言坏。
 - ⚠️ 运维提醒（本轮踩实）：**本机 `mall-minio` 是 C 端上传 IT 的依赖**，收口时别把它"归位"关掉 —— 关掉后 `MemberFileUploadIT` 会以 `code:500 图片上传失败，请稍后重试` 的形式**伪装成测试失败**（服务端的拒绝行为是对的，错在环境）。要停的是自己起的 JVM/node。
 
+## 35. 积分「挣 → 花」首尾链进网（批129，`OrderCalcAndIdempotencyIT` 17 → **18 条**）
+
+🔴 **为什么两半各自绿还不够**：批79 的 P-23 三条判据证的是「支付会把本单挣的分写进会员账」（只到"挣"），批114 的 `usedIntegrationIsPersistedAndRefundedOnCancel` 证的是「**有分**的前提下能抵、能退」（起点是 `@BeforeEach` 种进库的 1000 分）。两半之间那一格——**次单能不能当场花掉刚刚挣到的分**——七批以来没有任何读数。PC 仓那条反向结论（`mall-agent-web/plan/04` §202「会员积分除了直连改库以外没有第二条增长路径」、§231「支付完就能用积分抵扣下一单这条链路目前不成立」）正是卡在"没人真跑过"，⛔ 不能靠推理翻面 ⇒ 本批把它跑成读数。
+
+| 判据 | 形状 | 读数 |
+|---|---|---|
+| 起手清零 | 把会员积分从夹具的 1000 改回 **0** 并清缓存 ⇒ 断掉一切外部注分来源，此后余额只可能是本链第一单挣的 | ✅ 数到 `0` |
+| 反恒真前置 | 第一单落库的 `oms_order.integration` 必须 ≥ 最小使用门槛（`useUnit=100`）⇒ 铺不出可抵的量，下面全是恒真 | ✅ 挣到 **200** |
+| 阳性对照（挣） | 支付后裸 JDBC 读会员余额 == 本单挣的（⛔ 不走 `/sso/info`：那条从 Redis 整份实体读，会读到缓存旧值） | ✅ `0 → 200` |
+| 核心（花） | 同一 token、次单 `useIntegration=200` ⇒ `code:200` + `use_integration` 落库 == 200 + `integration_amount` == 2.00（100 分 = 1 元）+ `pay_amount < total_amount` | ✅ 四条齐 |
+| 归零收口 | 花完余额回到 **0** —— 起点 0、挣 200、花 200，全程无注分 ⇒ 这条才是"首尾链"的钉，不是"余额变大了" | ✅ 回到 `0` |
+
+- **变异两发各有牙**（都只跑那一发方法，`Tests run: 1` 先证它真被执行，⛔ 不拿 `BUILD SUCCESS` 当"跑过"）：
+  - **M1** 摘掉 `paySuccess` 里的 `addIntegrationAndGrowth(...)` 两行 ⇒ 红在**阳性对照**那格（`expected: "200"`，会员余额仍是 `0`）。
+  - **M2** 摘掉 `addIntegrationAndGrowth` 末尾的 `memberCacheService.delMember(id)` ⇒ 红在**次单下单**那格，回执原文 `{"code":500,"message":"积分不可用"}`。
+  - 两发均逐字节还原：`OmsPortalOrderServiceImpl` MD5 `5887c6b5ce93c56a1f6df1e8d66f9427`、`UmsMemberServiceImpl` MD5 `10058df807b9675b82e806ce2ea0dc53`，全仓 `MUTANT` 残留 **0** 文件 ⇒ 还原后复跑整类 **18/18 绿 / 62.10 s / BUILD SUCCESS**。
+- 🔴 **M2 的收获比"这条判据有牙"更大**：它的失效点不在扣分的数学，而在**缓存失效**。会员实体是「缓存读优先」（`getCurrentMember` 命中缓存就不回库）⇒ 入账写了库但没清缓存，下单读到的还是 0 分，于是"支付完能抵下一单"在**数据上成立、在行为上不成立**，且失败面是一条 `code:500 积分不可用` 的用户可见拒绝。凡写会员账的副作用都要连带失效会员缓存，这条纪律现在有了判据兜着（先前只散落在批30 N-8 与 `:535` 的注释里）。
+- 基线：默认门禁 `mvn -o test` **319 / 29.480 s** 不回退（生产代码零净改动，新判据带 `@Tag("integration")` 只进 IT 档）；`baseline_it_combined` **197 → 198 推算**（+1 = 本条），下一次三模块合跑校准。取证 `logs/2026-10-03-批129-G9积分首尾链端到端.md`。
+

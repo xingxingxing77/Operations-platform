@@ -29,9 +29,10 @@ WHERE id = #{orderId} AND status = 0 AND delete_status = 0
 ```
 `markPaidByOrderSn`（`:4-12`，按 `order_sn` 同形状）。Java 侧只是把「影响行数 > 0」翻译成语义：`PaymentIdempotentGuard.java:22-24`。
 
-`OmsPortalOrderServiceImpl.paySuccess(...)`（`:272-286`，`@Transactional`）的因果链：
+`OmsPortalOrderServiceImpl.paySuccess(...)`（`:389-408`，`@Transactional`）的因果链：
 1. 闸门返回 false（第二次回调）⇒ **立刻 `return 0`**，`getDetail`/`updateSkuStock` 根本不执行 ⇒ `pms_sku_stock.stock` 只减一次、`lock_stock` 只释放一次；
 2. 闸门返回 true 才 `portalOrderDao.updateSkuStock(orderDetail.getOrderItemList())`（恢复锁定库存并扣真实库存）。
+3. 🔴 同一次放行还会**入账积分与成长值**（P-23／批79，`:404-405` 调 `addIntegrationAndGrowth`），且这条副作用**必须连带失效会员缓存**：会员实体是「缓存读优先」，写了库不清缓存 ⇒ 下一单 `getCurrentMember` 仍读到旧分，`getUseIntegrationAmount` 判 `积分不可用`，用户看到的是一条 `code:500` 的拒绝而不是"没到账"。判据 `OrderCalcAndIdempotencyIT.integrationEarnedByPaymentIsSpendableOnTheNextOrder`（`docs/testing.md` §35，两发变异分别钉住"入账"与"失效"这两步）。
 另有 `paySuccessByOrderSn(orderSn, payType)`（`:484-496`）：先用 `status=0 AND delete_status=0` 查单，查不到就什么都不做（所以「已支付」的单被再次回调不会走第二条路径扣库存）。
 ⚠️ 现状：这里 `orderList.get(0)` 取第一条，依赖 `order_sn` 的唯一性（本轮未查该列的索引定义 ⇒ **未验**）。
 **已进网**：顺序两打一扣、并发两路一扣、`cancelTimeOutOrder` 不扫已付单 —— `docs/testing.md` §18。
