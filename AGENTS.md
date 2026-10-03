@@ -45,7 +45,7 @@
 |---|---|---|---|
 | **A 零服务** | 不起 Docker / JVM / node | 门禁 `mvn -o test` 14.7~22.7 s | 无需停 |
 | **B 前端工装** | 只起 node（dev:h5 :5174 / admin :5173，两仓都**无 proxy**） | 构建 30~60 s | 停自己起的 node |
-| **C IT 档（主力）** | **只起 Docker 引擎**，中间件由 Testcontainers 自起自收（ryuk） | 单 IT 类 33~46 s；三模块合跑 **3:18~9:21 min**（09-24 12:11 复跑 = 09:21，瓶颈是 admin 两类各等 ≈183 s 的 fork JVM 收尾，见 §5） | 合跑必带限内存 argLine（§5），不带会在容器起来前就 OOM；🔴 **IT 依赖本机 `mall-minio` 在位**（09-28 批60 现证：把它"归位"到 Exited 后 `MemberFileUploadIT` 以 `code:500 图片上传失败，请稍后重试` **伪装成测试失败** —— 服务端拒绝是对的、错在环境）⇒ 收口只停**自己起的** JVM/node，必需容器不停 |
+| **C IT 档（主力）** | **只起 Docker 引擎**，中间件由 Testcontainers 自起自收（ryuk） | 单 IT 类 33~46 s；🔴 **三模块合跑按 ~30 分钟记**（现值与逐枪读数只认队列 `baseline_it_combined` 与 `docs/testing.md` §1，本行旧数「3:18~9:21 min」是 09-24 12:11 那一刻类数还少时的读数 ⇒ 已过期，10-04 批138 复核时更正）；瓶颈仍是 admin 那几枚类各等 ≈183 s 的 fork JVM 收尾（见 §5） | 合跑必带限内存 argLine（§5），不带会在容器起来前就 OOM；🔴 **IT 依赖本机 `mall-minio` 在位**（09-28 批60 现证：把它"归位"到 Exited 后 `MemberFileUploadIT` 以 `code:500 图片上传失败，请稍后重试` **伪装成测试失败** —— 服务端拒绝是对的、错在环境）⇒ 收口只停**自己起的** JVM/node，必需容器不停 |
 | **D 服务档** | 4 容器（nacos/mysql/redis/rabbitmq）+ **≤2 枚 JVM** | 每枚 JVM 启动 30~45 s；🔴 3 枚 JVM 同时起就没法再打包（`mvn install` 会失败） | 按 `docs/operations/runbook.md` §3.1 停净（端口反查 PID → 确认 `StartTime` 在本轮内 → 才 `Stop-Process`），**并在日志写"留了什么在跑、PID、怎么重启"** |
 | **E 全家档** | D + ES / MinIO / mall-search | **独占一批，不许挂第二件**（search 启动期强依赖 ES，还得 env 注入 `MALL_INTERNAL_TOKEN`） | 同 D |
 
