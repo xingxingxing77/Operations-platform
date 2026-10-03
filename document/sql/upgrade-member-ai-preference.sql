@@ -152,10 +152,25 @@ UPDATE ums_member_ai_preference
 -- 🔴 顺序：**先回滚代码，再删表**。理由：落码后读取侧会按本表 SELECT（3.6 形状），
 --    先删表会让读口当场抛错；而先摘掉代码里的读/写口，表在着没人碰，删表才是无感的。
 --    本包出包时（批67）**尚无任何代码依赖本表**（批67 明令不写 mall-ai 代码，也不接记忆功能）
---    ⇒ 现在这一枚是"零依赖期"，直接执行下面两句即可。
+--    ⇒ 那时是"零依赖期"，可以直接执行下面两句。
+--
+-- 🔴⛔ **10-04 批141 现证：那句话在今天已经不成立 —— 照它执行会删掉生产在读的表。**
+--    代码侧依赖已经落地（现读三处，全在 src/main）：
+--      · mall-portal/src/main/resources/dao/MemberAiPreferenceDao.xml 三条语句都打本表
+--        （selectPreferences 的 SELECT、upsertPreferences 的 INSERT…ON DUPLICATE、clearPreferences 的 UPDATE）；
+--      · MemberAiPreferenceServiceImpl 调它；MemberAiPreferenceController（/member/ai/preference）与
+--        InternalAiPreferenceController（/internal/ai/preference）把这两条口对外挂着；
+--      · mall-ai/app/memory/preference.py 读写同一张表。
+--    活库侧（10-04 02:2x 只读现证，云机 mall 库）：T53_table=1、T53_rows=3 —— 表里已有真实行，
+--    下面那句 DROP TABLE 是**连数据一起消失**。
+--    ⇒ 今天的执行口径：① ⛔ 不许"直接执行 4.2"；② 必须先按本包 §4 自己那条顺序规则
+--       **先摘代码里的读/写口并部署**，再回来删表；③ 留底要按现在有 3 行真数据来做（⛔ 别再按 rows=0 走）。
 
 -- 4.1 确认无代码依赖（人工核对项，不是 SQL）：全仓 `grep -rn "ums_member_ai_preference" --include=*.java --include=*.xml --include=*.py`
---     期望：只命中 SQL/文档，不命中任何 mapper / service / 视图。
+--     期望（出包时）：只命中 SQL/文档，不命中任何 mapper / service / 视图。
+--     🔴 10-04 批141 更正：这个阴性对照**今天必然翻红** —— 它会命中 MemberAiPreferenceDao(.java/.xml)、
+--        MemberAiPreferenceServiceImpl、两个 Controller 与 mall-ai 的 memory/preference.py。
+--        ⛔ 那不是你查错了，是依赖已经落地 ⇒ 本节的回滚前提不再成立。
 
 -- 4.2 删表（⚠️ 数据一并消失；执行前若已有真实行，先 `SELECT COUNT(*)` 留底）
 -- SELECT COUNT(*) FROM ums_member_ai_preference;   -- 留底
