@@ -366,12 +366,19 @@ M1 摘锁后的现场日志直接现证了那个竞态：`rec-27|27|select, rec-
 M8 是靠 ③ 里那句 `submittedCount()` 阳性对照才打得红的——没那句它就是**存活**的，见日志 §4）。
 门禁 `mvn -o test` = **360 / BUILD SUCCESS / 34.788 s**（逐模块 `32+0+95+37+186+0+10`；portal 179→186 = 新七条）。
 
-🟡 **没测到的一格（诚实交代，⛔ 不许当成已交付）**：上面那四条 `WHERE` 与 `AND ai_analyze_time IS NULL` 是 **SQL**，
-而七条判据用的是 mock DAO ⇒ 「盖章只盖 NULL 行」「隐藏的不进候选」「静默窗口生效」「LIMIT 与升序」这四条语义本身**没有判据**。
-工装已就位并核过三点：`GuardSqlTestConfig` 的 `classpath:dao/*.xml` 会加载真 mapper；
-`document/sql/upgrade-t54.sql` 的 §4 回滚是注释态、整份零 `DROP TABLE`、且它是 ALTER 不新增表（`EXPECTED_TABLES=80` 不动）；
-portal 侧只有 `PortalReadEndpointsIT` 写 `pms_comment`，用的是显式列清单 ⇒ 加可空列不影响它。
-⇒ 下一批把它挂进 `MallMysqlContainer.SCHEMA_SCRIPTS` 再补一枚 IT（恢复后第一条命令在 `logs/2026-10-05-批166-*.md` §5）。
+🔴 **批167 把批166 欠的那格补上了**（`CommentAiSweepSqlIT`，真 MySQL + 真 mapper，C 档单类 40.5 s / **7 条全绿**）：
+候选 SQL 与盖章 SQL 的**语义本身**现在有判据了 —— ①盖章只作用在没盖过的行（返回 1、时间非空、**五列仍全 NULL**，且重复盖章 = 零作用）
+②**已分析过的行绝不被覆盖**（返回 0，`ai_analyze_time` 逐字等于改前那个字面量）③隐藏的不进候选（反向对照：只把 `show_status` 改回 1 就必须出现）
+④静默窗口真的在挡（同一行只挪截点：`now−60s` 挡住、推到未来必须放行）⑤`create_time` 为 NULL 的行不进候选
+⑥终态盖章确实把行摘出候选集（抹掉章就回来）⑦`LIMIT` 与 `id` 升序都在生效（返回集合必须升序，且 `limit=2` 恰是全量的前两个）。
+**变异六发打在 XML 上**：X1 摘 `AND ai_analyze_time IS NULL`→红 2 条｜X2 摘 `show_status=1`→③红｜X3 摘窗口比较→④红｜
+X5 排序反成 DESC→⑦红｜X6 `LIMIT` 写死→⑦红｜**X4 摘 `AND create_time IS NOT NULL` → 七条全绿（存活）**
+⇒ 那句是**冗余**（`NULL < #{before}` 本身就是 NULL，那种行早被窗口条件挡住），**已删**，判据⑤ 改成钉 NULL 比较语义本身。
+⚠️ 这一批还现证一条夹具纪律：判据④ 第一次**假红**，因为"刚提交"那行是用 DB 的 `NOW()` 灌的（容器 UTC）而截点是 JVM 的 `+08:00`
+⇒ 时间比较类判据必须两侧同源，详见 `docs/testing.md` §57。
+
+⚪ **仍然没有的一格**：本批是 IT 档，⛔ 没起真链路 ⇒「云机 dev 库里现在有几条候选」「打开开关后每小时花多少钱」仍无读数；
+那两格要等运维决定要不要把 `enabled` 打开时一起量（而那个决定的前置答案是批165 的失败账，见 `docs/decisions.md` **D79**）。
 
 
 ## 11. A2.2 **L2 云端 listwise 精排**（批72 欠段 · 2026-09-30 01:3x~02:0x 落码并实测）

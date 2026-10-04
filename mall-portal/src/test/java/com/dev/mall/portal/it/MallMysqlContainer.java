@@ -34,6 +34,12 @@ final class MallMysqlContainer {
             //    夹具里没有这张表 ⇒ 那几条 IT 会在 INSERT 上报 Table doesn't exist（那是夹具缺件，不是代码病）。
             //    ⚠️ admin 侧另有一份同名的清单，那边还要 T-55/T-57（视图）⇒ 那边的数是 83，⛔ 别把两处统一。
             "upgrade-t56.sql",
+            // 🔴 批167：**T-54 那六列**（`pms_comment` 的 A5 回写面：`ai_sentiment/ai_aspects/ai_keywords/ai_quality/ai_model/ai_analyze_time`）。
+            //    挂它不是为了跑业务链，而是批166 的补扫**候选 SQL 与盖章 SQL 就钉在 `ai_analyze_time` 上** ——
+            //    夹具库里没这六列 ⇒ 那条 `WHERE ai_analyze_time IS NULL` 在容器里连"能不能执行"都没被测过（只被 mock 测过）。
+            //    ⛔ 别改挂 `upgrade-t54.sql` 之外的 T-5x 包：这份脚本 §1/§3 是只读 SELECT、§2 是唯一有副作用的一段、
+            //    §4 回滚**保持注释态**，整份零 `DROP TABLE` ⇒ 表数不变（它是 ALTER），所以 `EXPECTED_TABLES` 照旧。
+            "upgrade-t54.sql",
             // 🔴 批142：T-53 那张 `ums_member_ai_preference` 的**建表段单独抽出来的夹具脚本**。
             //    ⛔ 不能把 DBA 包 `upgrade-member-ai-preference.sql` 直接挂进来 —— 它 §4 回滚段带
             //    `DROP TABLE IF EXISTS`，而本类的表数断言在**灌完全部脚本之后**才数 ⇒ 会"建 80 删 79"、
