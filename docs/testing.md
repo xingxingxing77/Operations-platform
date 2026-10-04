@@ -878,3 +878,13 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
 - **基线影响**：IT 侧**不动** —— 没新建 IT 类、也没加新 `@Test`（只在既有方法里加断言）⇒ `baseline_it_combined` 仍 **222 真数**（批155 读数），本批无需合跑。
 - **环境**：C 档 —— Docker 引擎 27.5.1（§2 禁停）+ `mall-minio` Up；IT 的 `ALTER/DROP` 只打在 `AdminItMiddleware` 起的测试容器上；跑前清过 `surefire-reports/`；🔴 跑前确认**真仓 `mall-mbg` jar 是新的**（批155 的教训）。
 - 取证 `logs/2026-10-04-批156-折扣券守卫下沉与后台链覆盖.md`。
+
+## 51. 折扣券「两条腿」守卫 + 后台折扣读侧回显（批158，新建 `SmsCouponTwoLeggedGuardTest` 7 条 + IT 既有两半各加格）
+
+- **治的缺陷形状**：一条线**看起来已收口**（批152~156），但不变量「折扣券 `amount=NULL`、满减券 `discount=NULL`」只在**其中一个写入方**（AI builder）里成立 ⇒ 「两条腿」的券可以经**改券**造出来：固定列清单的 `updateByPrimaryKey` 无条件写 `amount`，而守卫式补写只在「传了折扣」时才动 `discount` ⇒ 两列同时非空；钱路 `couponBenefit` 优先认 `discount` ⇒ **界面显示减 50、实际按八五折算，不报错、旧判据一条都不红**。
+- **判据（7 条单测 + 2 枚 IT 半）**：`mall-admin` `SmsCouponTwoLeggedGuardTest` ①拒在 `insert` 之前（`verify(never())`）②拒在 `updateByPrimaryKey` 之前 ③只改名字 ⇒ **零额外 SQL** 且 `discount` 不动 ④未迁移库 ⇒ ⛔ 一次都不引用该列 ⑤`amount=0` 不算"声明满减"（不误拦）⑥列在 ⇒ `list` 回显 ⑦未迁移 ⇒ `getItem` 回 NULL 且不查该列。IT `AiMarketingDiscountWriteIT`（⛔ 无新 `@Test` ⇒ IT 条数不动）：未迁移半加「后台读口回 NULL 而不是 `Unknown column`」，迁移半加「`getItem/list` 真回显 `discount=9.00`」+「照**今日表单形状**（送 `amount=50, discount=null`）改那张折扣券 ⇒ 被拒，且库里 `discount` 仍 9.00、`amount` 仍 NULL」+ 阳性对照「同券只改名字 ⇒ 放行且不清 `discount`、改名本身真生效」。
+- 🔴 **变异七发 / 十一跑，存活 0**（变异台先跑基线自证：单测 7/7 rc=0、IT 2/2 / 37.35 s）：M1/M2 摘两枚守卫、M3 摘回显、M4 摘**读侧**探列、M6 摘**写侧**探列、M5 把 `amount≤0` 那格放宽成只判 null ⇒ 恰好红⑤；**M7 只摘「读库里现值」那一半 ⇒ 单测② + IT 迁移半红** ⇒ 守卫的真承重是**去问库里现值**（今日的后台表单压根不携带 `discount`，只判入参的浅守卫拦不住任何东西）。
+- **读数**：单测 **7/7**（1.804 s）；IT **2/2**（36.31 s）；**门禁 337 → 344**（admin 84→91 / `BUILD SUCCESS` / 33.710 s / `32+0+91+37+174+0+10` 求和自证）；还原两文件 `MD5=a773c5e3…`/`f8dc7e42…` 逐字 + `MUTANT` 残留 0；`baseline_it_combined` 仍 **222 真数**。
+- ⚠️ **未覆盖的一格（写进台账不粉饰）**：IT 直调 service（照批156 形制），⛔ 没量过 `SmsCouponController` 出去的**那份 HTTP JSON 现在多了一格 `discount`** ⇒ 标 🟡，归跨仓展示面那一批第一次覆盖。
+- 🔴 **可复用口径（升格成纪律，适用面比本批大）**：**立完一条不变量，要当场问「违反这条不变量的路径上，有没有一条判据会红？」—— 没有 ⇒ 那条不变量只是注释。** 两个"各自全绿"的半边（能不能写进这一列 / 钱路认不认这一列）之间那一格最容易漏，因为它不产生任何异常。与 §50（靠"结果为零"反证要先问有没有事务抹掉痕迹）、§35（值没变 ≠ 没写）同族。
+- 取证 `logs/2026-10-04-批158-折扣券两条腿守卫与后台折扣回显.md`、纸面 `docs/backend/ai-marketing-discount-change-order.md` §8.6。

@@ -4,6 +4,7 @@ import com.dev.mall.component.AiMarketingCouponWriter;
 import com.dev.mall.component.MarketingCouponBuilder;
 import com.dev.mall.dto.AiMarketingConfirmRequest;
 import com.dev.mall.dto.SmsCouponParam;
+import com.dev.mall.model.SmsCoupon;
 import com.dev.mall.service.SmsCouponService;
 
 import org.junit.jupiter.api.AfterEach;
@@ -25,9 +26,12 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.Date;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -43,7 +47,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   <li><b>迁移后</b>：折扣**真落进 discount 列**、且 {@code amount} 是 **NULL**；
  *       同库同链路上**满减券照旧**（{@code amount} 落值、{@code discount} 保持 NULL）= 阳性对照。</li>
  * </ol>
- * 夹具一律用 {@code IT-} 前缀的券名、建完即删，不碰种子券 27~31。
+ * 🔴 批158 在同两半里各加了三格（⛔ 没新增 {@code @Test} 方法 ⇒ IT 基线条数不动）：未迁移库上后台读口
+ * 必须「回 NULL 而不是 {@code Unknown column}」；迁移后 {@code getItem}/{@code list} 要**回显折扣**、
+ * 「给折扣券填抵扣金额」要在写之前被拒且库里一格都不许多、而"只改名字"这种编辑照旧放行且不清折扣。
+ * <p>夹具一律用 {@code IT-} 前缀的券名、建完即删，不碰种子券 27~31。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -184,6 +191,18 @@ class AiMarketingDiscountWriteIT {
         assertTrue(e2.getMessage().contains("discount 列"),
                 "后台手工建折扣券也必须拒在同一句话上，实得：" + e2.getMessage());
         assertEquals(0, itCouponCount(), "🔴 后台链被拒之后同样零新增");
+
+        // 🔴 批158：未迁移形态安全 —— 后台**读口**（list/getItem）现在要回显 discount，但那条 SQL 只在
+        //   「探明列存在」之后才走；把这一列塞进 Base_Column_List / resultMap 的写法会让下面两次查询
+        //   直接 Unknown column ⇒ 这一格钉的是「回显没有把未迁移库打崩」+「回不来时是 NULL 而不是报错」
+        SmsCouponParam plain = MarketingCouponBuilder.build(amountRequest("50"), new Date());
+        couponWriter.write(plain);
+        SmsCouponParam echoed = couponService.getItem(plain.getId());
+        assertNull(echoed.getDiscount(), "未迁移库上 getItem 必须回 NULL（⛔ 不许 Unknown column）");
+        assertEquals("50.00", echoed.getAmount().toPlainString(), "满减券本身照旧读得回来（阳性对照）");
+        List<SmsCoupon> listed = couponService.list(IT_NAME_PREFIX, null, 10, 1);
+        assertEquals(1, listed.size(), "前置：列表里就该有这一张夹具券");
+        assertNull(listed.get(0).getDiscount(), "未迁移库上 list 同样必须回 NULL");
     }
 
     // ===== 第二半：迁移后 =====
@@ -235,7 +254,52 @@ class AiMarketingDiscountWriteIT {
                     "🔴 后台手工建的折扣券也必须真落进 discount 列（改前这里恒 NULL = 静默丢折扣）");
             assertEquals("1", queryScalar("SELECT amount IS NULL FROM sms_coupon WHERE id = " + manualId),
                     "手工折扣券的 amount 必须留 NULL");
-            assertEquals(3, itCouponCount(), "三发都应落库：AI 折扣 1 + 满减 1 + 后台手工折扣 1");
+
+            // ④ 🔴 批158：后台读口的**守卫式回显** —— 改前这一列既不在 Base_Column_List、也没进 getItem 的
+            //    resultMap ⇒ 后台根本看不见"这张券是折扣券"（读回来是 amount=NULL、discount=NULL 的怪券），
+            //    而那正是 ⑤ 那个静默算错钱的前提之一
+            SmsCouponParam detail = couponService.getItem(manualId);
+            assertEquals("9.00", detail.getDiscount().toPlainString(),
+                    "🔴 迁移后 getItem 必须把折扣带回来（改前恒 NULL = 后台看不见折扣券）");
+            assertNull(detail.getAmount(), "回显不许顺手把 amount 也填上（两类券各占一列）");
+            SmsCoupon listed = null;
+            for (SmsCoupon c : couponService.list(IT_NAME_PREFIX, null, 10, 1)) {
+                if (manualId == c.getId()) {
+                    listed = c;
+                }
+            }
+            assertNotNull(listed, "前置：后台列表里必须看得见那张夹具券");
+            assertEquals("9.00", listed.getDiscount().toPlainString(), "🔴 列表也要回显折扣（后台列表才是运营看的地方）");
+
+            // ⑤ 🔴 批158 的缺陷本体（活体）：今天的后台表单**不携带** discount ⇒ 提交回来就是
+            //    「amount=50, discount=null」，而库里现值是折扣券 ⇒ 改前 updateByPrimaryKey 无条件把 amount 写进去、
+            //    discount 原样留着 = 两条腿并存；钱路 couponBenefit 优先认 discount ⇒ 界面显示"减 50"、实际按九折算，
+            //    不报任何错。现在必须在 update **之前**拒，且库里一格都不许多。
+            SmsCouponParam conversion = couponService.getItem(manualId);
+            conversion.setDiscount(null); // ← 照今日表单的形状：这一格它压根不送
+            conversion.setAmount(new BigDecimal("50"));
+            IllegalStateException e3 = assertThrows(IllegalStateException.class,
+                    () -> couponService.update(manualId, conversion));
+            assertTrue(e3.getMessage().contains("已经在按折扣算钱"),
+                    "拒要说清抵扣金额为什么不会生效，实得：" + e3.getMessage());
+            assertEquals("9.00", queryScalar("SELECT CAST(discount AS CHAR) FROM sms_coupon WHERE id = " + manualId),
+                    "被拒之后折扣不许被动");
+            assertEquals("1", queryScalar("SELECT amount IS NULL FROM sms_coupon WHERE id = " + manualId),
+                    "🔴 被拒之后 amount 必须仍是 NULL（拒在 update 之前，⛔ 不许留下改了一半的券）");
+
+            // ⑥ 阳性对照：**同一张折扣券**只是改名字（表单没填抵扣金额）⇒ 必须放行，而且放行时折扣一格都不许被清
+            //    （静默清 = 运营改一次名字就把一张八五折券变成了满减券，那是另一个方向的同款错钱）
+            SmsCouponParam rename = couponService.getItem(manualId);
+            rename.setAmount(null);
+            rename.setDiscount(null);
+            rename.setName(IT_NAME_PREFIX + "改名");
+            assertEquals(1, couponService.update(manualId, rename), "改名字这种编辑不许被拦");
+            assertEquals("9.00", queryScalar("SELECT CAST(discount AS CHAR) FROM sms_coupon WHERE id = " + manualId),
+                    "🔴 放行也不许把折扣清掉（批156 那句「本批不做清空折扣」的口径守住）");
+            assertEquals(IT_NAME_PREFIX + "改名", queryScalar("SELECT name FROM sms_coupon WHERE id = " + manualId),
+                    "改名本身要真生效（否则这条阳性对照是恒真的）");
+
+            assertEquals(3, itCouponCount(), "三发都应落库：AI 折扣 1 + 满减 1 + 后台手工折扣 1（改名不新增）");
         } finally {
             deleteItCoupons();
             if (added && discountColumnCount() == 1) {

@@ -164,3 +164,29 @@ ALTER TABLE `sms_coupon` DROP COLUMN `discount`;
 **判据与读数**（批156）：单测 `SmsCouponDiscountWriteGuardTest` **4 条**（🔴 拒在 insert **之前**：`verify(insert, never())` / 满减券**连探列都不发生** / 列在 ⇒ 建完按 id 补写 / 补写 0 行 ⇒ 抛）；IT `AiMarketingDiscountWriteIT` **2/2**（未迁移半加了"后台链同样被拒且零新增"，迁移半加了"后台手工建折扣券真落进 `discount` 且 `amount=NULL`"）。**变异三发**：M1 摘守卫 ⇒ 单测 + IT 两层红；M2 摘补写 ⇒ 两层红；**M3 把守卫挪到 insert 之后（顺序变异）⇒ 只有单测红、IT 仍绿** —— 🔴 因为 IT 有事务回滚兜底（异常照样抛、行照样零），**"拒在 insert 之前"这条性质只有单测能证**。
 **门禁 333 → 337**（admin 80→84）。
 
+### 8.6 已落：**「两条腿的券」写侧守卫 + 后台折扣读侧回显**（2026-10-04 批158）
+
+§8.5 那句「⛔ 本批不做"清空折扣"那一支」当时只记了**裁决**（要表单先有显式语义），没记下它留下的**那一格洞**：改券这条路**没有任何守卫**。本批把它读干净并补上 —— 这不是展示面问题，**是静默算错钱**。
+
+**形状**（一手出处逐条核过）：
+
+| 事实 | 出处 | 后果 |
+|---|---|---|
+| 钱路**优先认 `discount`** | `OmsPortalOrderServiceImpl.java:1023-1029`（`discount == null` 才落到 `amount`） | `amount` 与 `discount` 同时非空时，**`amount` 被静默忽略** |
+| 改券**无条件写 `amount`**、**只在传了折扣时写 `discount`** | `SmsCouponServiceImpl.update:98-101` → `SmsCouponMapper.xml:410-416`（固定列清单）+ `SmsCouponDiscountWriter.applyAfterWrite:45-48` | 给折扣券填上抵扣金额 ⇒ **两条腿**造出来 |
+| 后台读口**看不见 `discount`** | `SmsCouponMapper.xml:82-83`（`Base_Column_List` 不含）+ `SmsCouponDao.xml:4-12`（`getItem` 虽 `SELECT c.*`，resultMap `extends BaseResultMap` 而后者没有那一格映射） | 运营看不出这张券是哪种 ⇒ 既显示不出折扣，也谈不上"显式改回满减" |
+
+⇒ 界面上"减 50"、实际按八五折，⛔ 不抛不红 —— 批153~156 那六发 IT 与九发单测钉的都是「能不能落进 discount」「钱路认不认 discount」，**没有一条钉「两列不许同时非空」**。
+
+**落点**：
+
+| 落点 | 形态 |
+|---|---|
+| `SmsCouponDiscountWriter.assertSingleKind(id, amount, discount)` | 排在 `insert`/`updateByPrimaryKey` **之前**。四步：`amount` 空或 ≤0 ⇒ 放行且**零额外 SQL**；`amount>0` 且这次也传了 `discount` ⇒ 当场拒（零 SQL）；建券（`id==null`）⇒ 新行折扣恒 NULL ⇒ 放行；**未迁移库**（探列 = 0）⇒ 现值不可能是折扣券且⛔ 不许引用该列 ⇒ 放行；否则**读库里现值**，非空即拒。🔴 处置是**响亮拒绝**，⛔ 不是"没传就清"（今日表单不携带 `discount` ⇒ 清 = 改一次名字把八五折券变满减券，另一个方向的同款错钱） |
+| `SmsCouponDiscountDao.selectDiscounts(ids)`(+XML) | 只 `SELECT id, discount`。配方照抄 §8.4 批154 portal 那侧的**守卫式读口**：⛔ 不走 `Base_Column_List`、不进 `getItem` 的 resultMap（那两处每次券查询都跑 ⇒ 未迁移库 `Unknown column`） |
+| `SmsCouponServiceImpl.list/getItem` | 🆕 私有 `fillDiscounts(...)`：先探列 → 列在才按 id 批取 → 填回对象 ⇒ 后台**第一次看得见**这张券是折扣券 |
+
+**判据与读数**（批158）：单测 `SmsCouponTwoLeggedGuardTest` **7/7**（1.804 s）；IT `AiMarketingDiscountWriteIT` **2/2**（36.31 s，未迁移半加"读口回 NULL 而非 `Unknown column`"，迁移半加"回显 9.00 / 照今日表单形状改券被拒且**库里一格都不许多** / 阳性对照：只改名字放行且不清折扣"）。🔴 **变异七发 / 十一跑，存活 0**，其中 **M7（只摘"读库里现值"那一半）⇒ 单测② + IT 迁移半红** ⇒ 真承重是**去问库里现值**，不是"调用方别自送两条腿"。**门禁 337 → 344**（admin 84→91）；IT 侧无新类/新方法 ⇒ `baseline_it_combined` 仍 **222 真数**。
+
+⛔ **仍未做（口径不变，但形状变了）**：**"把折扣券改回满减"依然需要一个显式的前端控件**才能落地 —— 区别在于：改前它是**静默错钱**，现在它是**被拒 + 一句说清原因的话**；而读侧已经把 `discount` 回显出来了 ⇒ 跨仓展示面那一批（`logs/2026-10-04-跨仓提示词-折扣券展示面.md`）现在**有条件**做这个控件（表单送出 `discount=null + amount>0` 才第一次真正等于"我要改成满减"）。
+

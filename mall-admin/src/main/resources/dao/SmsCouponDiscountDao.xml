@@ -22,4 +22,19 @@
         WHERE id = #{id,jdbcType=BIGINT}
     </update>
 
+    <!--
+        批158 · 守卫式读口（配方 = 批154 mall-portal 的 SmsCouponDiscountDao.selectDiscounts）。
+        🔴 只 SELECT id + discount 两格：不走 Base_Column_List、不走 getItem 的 resultMap，
+           那两处都在「每一次券查询」上执行 ⇒ 未迁移库（这一列还不存在）会 Unknown column。
+        调用链保证「先 countDiscountColumn() 探明列在，才走这一句」。
+    -->
+    <select id="selectDiscounts" resultType="com.dev.mall.model.SmsCoupon">
+        SELECT id AS id, discount AS discount
+        FROM sms_coupon
+        WHERE id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </select>
+
 </mapper>
