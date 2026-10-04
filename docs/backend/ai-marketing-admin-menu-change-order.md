@@ -53,3 +53,15 @@ DELETE FROM `ums_menu` WHERE `name` = 'aiMarketing';
 1. 超管登录后台 → 「营销」下出现「AI 营销助手」且图标非空；
 2. 点进去能打开路由（`name === 'aiMarketing'` 命中 ⇒ 不再被 permission store 拦下）；
 3. 权限面：**不给某角色**挂这行时，该角色看不到（属 `ums_role_menu_relation` 的事，不在本单）。
+
+---
+
+## 6. 执行记录（✅ §2 的 INSERT 已于 2026-10-04 19:15 执行）
+
+- **授权**：用户 2026-10-04 19:1x 明确授权（原话见 `docs/database/schema-changes.md` 第 15 行前的授权引文）。
+- **执行**：云机 dev 库 `mall` 执行 §2 的 `INSERT INTO ums_menu (...)`；执行前备份 `~/backups/mall.pre-b147.sql.gz`。
+- **回读**：`id=28 / parent_id=12 / title=AI 营销助手 / level=1 / sort=5 / name=aiMarketing / icon=product-list / hidden=0`。
+- 🔴 **§3 的图标两处偏离**：纸面写的 `icon='ai-marketing'` 在 `mall-admin-web/src/icons/svg/` **不存在**（现读 42 枚零命中）⇒ 照 §3 自己的建议改用**已存在的 `product-list`**（该仓三个 AI 页路由用的就是它）；要换成专属图标，须前端仓先新增 `ai-marketing.svg` 再改这一列。
+- ⚠️ **§2 的另一个偏差**：现库同层兄弟（id 13~20）`sort` **全为 0**，而本单给 `sort=5` ⇒ 本行排最后（可接受，未改）。
+- **仍未做**：角色绑定（`ums_role_menu_relation` —— 哪些角色能看这页，属权限裁决，§4 明写不在本单）。
+- 执行台账：`docs/database/schema-changes.md`「第 15~16 行」段末的 DML 记录。取证 `logs/2026-10-04-批147-三件DB变更执行.md`。

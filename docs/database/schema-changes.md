@@ -53,6 +53,22 @@
 
 ⚠️ **这两波共同留下的一条待办（不是缺陷，是排期）**：新列/新表/视图**没进那四份 IT 夹具清单**（`MallMysqlContainer`/`AdminItMiddleware`/`SearchItMiddleware`/`ContainerSmokeIT`），因为现在没有任何 Java/Python 代码引用它们；A5/A6.1 落码时要照批68 的先例**逐份点名**，否则那边的 IT 会在容器库里查不到列（容器库 ≠ 云机 dev 库，两波 DDL 只动了后者）。
 
+🆕 **第 15~16 行 + 一条 DML（批147 · 用户 2026-10-04 19:1x 明确授权执行 · 云机 dev 库 `mall`）**：
+
+> 授权原文（用户当日消息）：「等 DBA·运维 菜单行、折扣列 DDL、`ai_aspects` 列注释、缩略图 backfill、订单日报端点，**你可以完成这些**」⇒ 本批执行其中的 ① `ai_aspects` 列注释 ② 菜单行 ③ 折扣列。
+> 🔴 **执行前已备份**（承「执行 DDL 前先备份」）：云机 `~/backups/mall.pre-b147.sql.gz`（**3,580 B** / sha256 `774f5532f18630e3942cfdd853344d02c80858b90e9c0df90d98a2fff02af791`；含 `pms_comment`/`ums_menu`/`sms_coupon` 三表 dump）。
+> 🔴 **执行后测试**：`mvn -o test` = **321 / BUILD SUCCESS / 27.584 s**（零代码改动、无回退）；`SmsCouponMapper.xml:82` 的 `Base_Column_List` 是**显式列清单**（非 `select *`）⇒ 新增列对既有 mapper **惰性**。
+
+| # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
+|---|------|------|------|--------|------|
+| 15 | 纸面件 `docs/backend/ai-marketing-discount-change-order.md` §2 的 SQL 原文 | `sms_coupon` 增列 | `discount decimal(4,2) NULL DEFAULT NULL COMMENT '折扣（1.00~9.90，8.50 表示八五折）；NULL = 非折扣券（按 amount 满减）' AFTER amount` | ✅ **已执行 2026-10-04 19:15（云机 dev 库 `mall` / MySQL 8.0.27）**：回读 `decimal(4,2)` / `is_nullable=YES` / 注释逐字；存量行 `discount IS NOT NULL` = **0**（原样未动） | 先 `SELECT COUNT(*) FROM sms_coupon WHERE discount IS NOT NULL`（期望 0）⇒ 才 `ALTER TABLE sms_coupon DROP COLUMN discount`（纸面 §3；⚠️ 一旦已发折扣券则**不可无条件回滚**） |
+| 16 | `document/sql/upgrade-t54.sql:24` 那句注释的现库更正（批141 §12 登记项） | `pms_comment.ai_aspects` 改列注释 | `MODIFY COLUMN ai_aspects json NULL COMMENT 'AI 抽取的维度对象数组（每项 aspect/polarity 两键，如 aspect=物流 polarity=positive）；不存评价原文'`（**只改注释，类型/可空性不变**） | ✅ **已执行 2026-10-04 19:14（云机 dev 库 `mall`）**：回读注释逐字等于新值；类型仍 `json` / `is_nullable=YES` | `MODIFY COLUMN ai_aspects json NULL COMMENT 'AI 抽取的维度词数组，如 ["续航","降噪"]；不存评价原文'`（回滚到旧注释） |
+
+**同一批的一条 DML（不是 DDL，登记在此以免散落）**：`ums_menu` 插一行「AI 营销助手」入口（纸面件 `docs/backend/ai-marketing-admin-menu-change-order.md` §2）—— `parent_id=12`（营销 root）、`name='aiMarketing'`（🔴 必须**逐字等于**前端路由名）、`level=1`、`hidden=0`；**已执行 2026-10-04 19:15**，回读 `id=28 / level=1 / sort=5 / icon=product-list / hidden=0`。
+🔴 **两处对纸面的偏离，说白**：① 纸面写的 `icon='ai-marketing'` 在 `mall-admin-web/src/icons/svg/` **不存在**（现读 42 枚图标里零命中）⇒ 照纸面自己的建议「复用已有一个图标名」改用 **`product-list`**（该仓三个 AI 页路由用的就是它）；② 纸面给 `sort=5` 而现库同层兄弟（id 13~20）**sort 全为 0** ⇒ 按纸面执行（本行排最后，可接受）。
+回滚：`DELETE FROM ums_menu WHERE name='aiMarketing'`。
+⚠️ **两张纸面件各自的「代码侧改动清单」仍未做**（折扣列：`mall-mbg`/`mall-admin`/`mall-portal` 五处 + 展示面；菜单行：角色绑定 `ums_role_menu_relation`）⇒ 本批只落"表结构 / 种子那一格"，**折扣券这条链今天仍走不通**（`MarketingCouponBuilder` 仍拒 `kind=1`）。
+
 ## 建表/改表约定
 
 - 新建表统一 `ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`。

@@ -76,3 +76,13 @@ ALTER TABLE `sms_coupon` DROP COLUMN `discount`;
 - 折扣边界（`1.00` 表示不打折、`9.90` 表示一折）要在**双侧**校验：mall-ai 的 `parse_proposal` 与 Java 的
   `MarketingCouponBuilder` 用**同一套界**，Java 是权威。
 - `discount` 与 `min_point` 的组合语义（折扣券要不要门槛）本单不替业务定，只在实现时按"两者独立生效"处理并写清。
+
+---
+
+## 7. 执行记录（✅ §2 的 DDL 已于 2026-10-04 19:15 执行）
+
+- **授权**：用户 2026-10-04 19:1x 明确授权（原话见 `docs/database/schema-changes.md` 第 15 行的授权引文）。
+- **执行**：云机 dev 库 `mall`（MySQL 8.0.27）执行 §2 那条 `ALTER TABLE sms_coupon ADD COLUMN discount ...`；执行前备份 `~/backups/mall.pre-b147.sql.gz`（sha256 `774f5532…af791`）。
+- **回读**：`decimal(4,2)` / `is_nullable=YES` / 注释逐字 = 设计值；`SELECT COUNT(*) FROM sms_coupon WHERE discount IS NOT NULL` = **0**（存量行未动）。
+- 🔴 **§4 那五项代码侧改动仍未做**（`mall-mbg` 生成件 5 处 / `MarketingCouponBuilder` 放开 `kind=1` / 钱路 `calcPerCouponAmount` 分岔 / 展示面 / 台账）⇒ **折扣券这条链今天仍走不通**（`kind=1` 仍被正确拒）；按 §4 与 §6「单独成批、带判据」。
+- 执行台账：`docs/database/schema-changes.md` 第 15 行。取证 `logs/2026-10-04-批147-三件DB变更执行.md`。
