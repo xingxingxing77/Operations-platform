@@ -193,6 +193,34 @@ public class CommentAiService {
         return queued;
     }
 
+    /**
+     * 批170 · 通知 mall-ai 让某商品的 A5 摘要缓存立即作废（{@code POST /analysis/summary/invalidate}）。
+     *
+     * <p>🔴 只做**旁账**：整段包 try，任何异常（连不上 / 非 2xx / 超时）只落一行 warn。
+     * 理由与批166 的盖章同族 —— 分析已经成功、六列已经写回，这时候摘要过期失败**不能**把这条链变成失败；
+     * 最坏结果是摘要在 TTL（1 h）后自然过期，那是一个可接受的降级，不是一次事故。
+     *
+     * <p>⚠️ 早退那一行是**字面守卫**（不是判据能观察到的行为）：删掉它的话，功能关着时每条评价都会
+     * 白抛一次 NPE 再被 catch 吞掉 —— 结果一样，但日志被刷脏、且每次都白跑一趟异常路径。
+     * 判据钉的是「这一行在 try 之前存在」，理由写在 {@code CommentAiSummaryInvalidateTest} 里（同 §57 那条「结构上测不出就只能退字面守卫」的口径）。
+     */
+    void invalidateSummary(Long productId) {
+        if (restClient == null) {
+            return;
+        }
+        try {
+            restClient.post()
+                    .uri("/analysis/summary/invalidate")
+                    .header("X-Mall-Internal-Token", internalToken)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(java.util.Map.of("productId", productId))
+                    .retrieve()
+                    .toEntity(String.class);
+        } catch (Exception e) {  // noqa: 作废失败只记日志，⛔ 不许冒到已经成功的分析结果上
+            LOGGER.warn("product_id={} 摘要缓存作废失败（摘要会等 TTL 自然过期）：{}", productId, e.getClass().getSimpleName());
+        }
+    }
+
     /** 取一条评价 → 调分析口 → 写回。任何失败都只落日志与 metric。 */
     AnalyzeOutcome analyzeOne(Long commentId) {
         try {
@@ -241,6 +269,10 @@ public class CommentAiService {
                     data.path("keywords").size());
             if (comment.getProductId() != null) {
                 recomputeAspects(comment.getProductId());
+                // 批170 · 结论变了 ⇒ 该商品的 A5 摘要必须立即过期（⛔ 不许让摘要停在旧结论上直到 TTL）。
+                //         这是**旁账**：失败只记日志，⛔ 不许把已经成功的分析带回失败（AGENTS「副作用不许打断主流程」，
+                //         与批166 那格终态盖章同一处置）。调用点在 productId 非空的分支内 ⇒ 这里不需要再造一个 null 守卫。
+                invalidateSummary(comment.getProductId());
             }
             return new AnalyzeOutcome(true, null, comment.getProductId());
         } catch (RestClientResponseException e) {

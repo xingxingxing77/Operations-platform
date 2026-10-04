@@ -408,8 +408,10 @@ X5 排序反成 DESC→⑦红｜X6 `LIMIT` 写死→⑦红｜**X4 摘 `AND creat
      ⇒ 用既有 `QueryCache`，TTL 1 h（`mall.ai.summary.cache-ttl-seconds`）。
   ② 草案 §3 建议 `GET /ai/summary/{productId}` —— 本批定 **`POST /analysis/summary`**（与 `/analysis/comment` 同形：
      聚合结果在请求体里，GET 塞不下；调用方是服务端，⛔ 不给 C 端直挂）。
-- 🟡 **本批没做的一格**：portal 侧「分析完成 → 调 `invalidate`」的接线（草案 §4 的失效半）。现在的能力是「会缓存 + 有作废口」，
-  ⛔ 不是「新评价自动让摘要过期」⇒ 记在下面日志的三分法里。
+- ✅ **失效接线已由批170 补上**：portal 在**分析成功回写之后**调 `POST /analysis/summary/invalidate`（`CommentAiService.invalidateSummary`）。
+  🔴 那一跳是**旁账**：整段包 try，作废失败只落一行 warn，⛔ 不许把已经成功的分析带回失败 —— 最坏结果是摘要等 TTL（1 h）自然过期。
+  调用点必须在「回写 + 计数 + 聚合重算」**全部之后**（顺序判据把三处相关动作都取 max 当锚点，只钉开头那行会被"挪后半段"的变异存活）。
+  判据 `CommentAiSummaryInvalidateTest` 三条 + 变异三发（M1 收窄 catch、M2 把作废提前、M3 把守卫挪进 try）各有牙。
 
 **读数（✅ 一手，2026-10-05 02:3x）**：`tests/test_summary.py` **13 passed / 0.26 s**；全量 `pytest -q` = **427 passed / 7.98 s**（上一档 414 ⇒ **+13 全部来自新文件**）；
 变异七发 S1~S7 **全部被打红、存活 0、坏刀无**，两枚被变异文件 `还原核 md5==True`。零 DDL、零真模型调用（判据走假 LLM 桩）。
