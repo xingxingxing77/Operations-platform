@@ -744,4 +744,101 @@ class OrderCalcAndIdempotencyIT {
         assertThat(codeOf(r)).as("失败码走既有 Asserts.fail 口径（code 500），不是白标 500").isEqualTo("500");
         assertThat(r.getResponse().getContentAsString()).contains("收货地址不存在");
     }
+
+    // ===== N-5（批30 P0 五件之一）：买家留言落库 —— 批151 补活体判据 =====
+    // 🔴 为什么现在才补：批30 P0 交码时这条只写到 🟡「落库真点未实测」（当时的理由是 IT 里没有
+    //    非保护区 sku 夹具），此后 9 天零判据 —— `plan/08` 那条 🟡 由批150 台账复核判为真开口。
+    //    本类的真下单夹具（product 36 / sku 163）+ 裸 JDBC 回读正好能把它钉死。
+
+    /** N-5：把一段 Java 字符串转成 JSON 字面量（只转义反斜杠与双引号，够本类用） */
+    private static String jsonString(String raw) {
+        return "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    /** N-5：带买家留言的下单体（券/积分都不带 ⇒ 与既有夹具同款，只多一个 note 键） */
+    private String bodyWithNote(long cartId, String noteJsonLiteral) {
+        return "{\"cartIds\":[" + cartId + "],\"memberReceiveAddressId\":" + ADDRESS_ID
+                + ",\"payType\":0,\"note\":" + noteJsonLiteral + "}";
+    }
+
+    /** N-5：订单行上的买家留言（裸 JDBC 回读，NULL 原样回 null） */
+    private String noteOfOrder(long orderId) throws Exception {
+        return queryScalar("SELECT note FROM oms_order WHERE id=" + orderId);
+    }
+
+    @Test
+    @DisplayName("N-5 判据①：带留言下单 ⇒ oms_order.note 落库且是 trim 后的值（改前那行 setNote 不存在 ⇒ 恒 null）")
+    void buyerNoteIsPersistedTrimmedOnTheOrderRow() throws Exception {
+        String token = token();
+        long cart = newCart();
+        // 首尾故意带空白：既证「落库了」，也证「落的是 trim 后的值」
+        String json = bodyWithNote(cart, jsonString("  IT 留言：请在工作日送达  "));
+
+        MvcResult placed = generateOrder(token, json, null);
+        assertThat(codeOf(placed)).as("下单失败，响应=%s", placed.getResponse().getContentAsString()).isEqualTo("200");
+        long orderId = orderIdOf(placed);
+        // 🔴 反恒真前置：这一单真落库了（orderSn 能反查到 id）——否则「note 读到 null」与
+        //    「订单压根没建」在断言上长一样（本仓踩过的形状）
+        assertThat(queryScalar("SELECT CAST(pay_amount AS CHAR) FROM oms_order WHERE id=" + orderId))
+                .as("前置：订单行必须真在库里").isNotNull();
+
+        assertThat(noteOfOrder(orderId))
+                .as("🔴 `OmsPortalOrderServiceImpl:148` 那行 setNote 被摘掉时这里必须红（变异 M1）")
+                .isEqualTo("IT 留言：请在工作日送达");
+    }
+
+    @Test
+    @DisplayName("N-5 判据②：不传 note（H5 现状形状）与只传空白 ⇒ 列都是 NULL，且同上下文阳性对照必须落库")
+    void absentOrBlankBuyerNoteStaysNull() throws Exception {
+        String token = token();
+        // ① 不传 note 键：与 H5 现在的下单体逐字相同的形状（兼容性那一格）
+        long cart1 = newCart();
+        MvcResult r1 = generateOrder(token, body(cart1, null, null), null);
+        assertThat(codeOf(r1)).as("下单失败，响应=%s", r1.getResponse().getContentAsString()).isEqualTo("200");
+        long id1 = orderIdOf(r1);
+        // ② 只传空白：必须归一成 NULL，而不是把空白/空串写进列
+        long cart2 = newCart();
+        MvcResult r2 = generateOrder(token, bodyWithNote(cart2, jsonString("   ")), null);
+        assertThat(codeOf(r2)).as("下单失败，响应=%s", r2.getResponse().getContentAsString()).isEqualTo("200");
+        long id2 = orderIdOf(r2);
+        // ③ 阳性对照：同一方法、同一上下文里带内容的留言必须落库 ⇒ 证「写口」本身是活的
+        //    （没有这一发，「读到 NULL」既可能是归一、也可能是整条链路没写）
+        long cart3 = newCart();
+        MvcResult r3 = generateOrder(token, bodyWithNote(cart3, jsonString("对照")), null);
+        assertThat(codeOf(r3)).as("下单失败，响应=%s", r3.getResponse().getContentAsString()).isEqualTo("200");
+        long id3 = orderIdOf(r3);
+        assertThat(noteOfOrder(id3)).as("阳性对照：带内容的留言在同一上下文里确实落库").isEqualTo("对照");
+
+        // `IS NULL` 直接问库（不是拿空串当没写：'' 与 NULL 在这一列是两回事）
+        assertThat(queryScalar("SELECT note IS NULL FROM oms_order WHERE id=" + id1))
+                .as("不传 note ⇒ 列必须是 NULL").isEqualTo("1");
+        assertThat(queryScalar("SELECT note IS NULL FROM oms_order WHERE id=" + id2))
+                .as("🔴 纯空白必须归一成 NULL（`trimmed.isEmpty() ? null : trimmed` 那个三元被改成只留 trimmed 时这里必须红，变异 M2）")
+                .isEqualTo("1");
+    }
+
+    @Test
+    @DisplayName("N-5 判据③：501 字被明确拒且零新增；500 字（列宽边界）放行并逐字落库")
+    void overlongBuyerNoteIsRejectedAtTheColumnBoundary() throws Exception {
+        String token = token();
+        // ① 501 字：必须是可读的业务失败，不是 MySQL 1406 冒成的一条白标 500
+        long cart1 = newCart();
+        MvcResult rejected = generateOrder(token, bodyWithNote(cart1, jsonString("a".repeat(501))), null);
+        assertThat(rejected.getResponse().getStatus()).as("业务失败也要落在 HTTP 200 的壳里").isEqualTo(200);
+        assertThat(codeOf(rejected)).as("超长留言走 Asserts.fail（code 500 + 中文文案），不是 1406").isEqualTo("500");
+        assertThat(rejected.getResponse().getContentAsString()).contains("给商家留言不能超过 500 字");
+        assertThat(orderCount()).as("被拒的请求不许留下任何订单行").isEqualTo(0);
+
+        // ② 阳性对照 = 边界的另一侧：正好 500 字必须放行（没有这一发，把守卫写成 `> 0` 也全绿；
+        //    把上界写成 `> 501` 时这一发会红 = 变异 M3）
+        String exact = "b".repeat(500);
+        long cart2 = newCart();
+        MvcResult ok = generateOrder(token, bodyWithNote(cart2, jsonString(exact)), null);
+        assertThat(codeOf(ok)).as("500 字是 varchar(500) 的边界，必须放行，响应=%s",
+                ok.getResponse().getContentAsString()).isEqualTo("200");
+        long okId = orderIdOf(ok);
+        assertThat(queryScalar("SELECT CHAR_LENGTH(note) FROM oms_order WHERE id=" + okId))
+                .as("落库长度必须正好 500（既证明放行的是边界值、也证明没被截断）").isEqualTo("500");
+        assertThat(noteOfOrder(okId)).isEqualTo(exact);
+    }
 }

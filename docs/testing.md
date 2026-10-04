@@ -792,3 +792,24 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
 - **环境**：C 档 —— 本机 Docker 引擎 **27.5.1**（批143 起、`AGENTS.md` §2 禁停/重启 ⇒ 未停）+ `mall-minio` Up（IT 依赖，§34 教训）；无其它会话 java/mvn 在跑。
 - **成本**：本枪墙钟 **32:36** ⇒ 「~30 分钟」这一档现**六次坐实**（30:35 / 31:11 / 31:21 / 32:36 …）。⚠️ 报墙钟要带口径：reactor `Total time` 与宿主墙钟差几十秒（不含 fork JVM 启动）。
 - 取证 `logs/2026-10-04-批144-三模块IT合跑真数校准.md`。
+
+## 46. N-5 买家留言「落库真点」进网（批151，`OrderCalcAndIdempotencyIT` 18 → **21 条**；零 DDL、零生产代码改动）
+
+来源 = 批150 台账复核量出的真开口：`OrderParam.note` 的写口 **9 天零判据**（测试树 115 个 `*.java` 里 `setNote\(|getNote\(` **大小写敏感只 2 命中**，且都是营销券桩测；小写整词 `note` 只 2 命中，且都是夹具 INSERT 的列名 `ums_admin.note` / `sms_coupon.note`）。批30 P0 当年留 🟡 的理由是"IT 里没有非保护区 sku 夹具"，而**这个理由今天不成立** —— 本类自铺购物车行（`newCart()` 从库 `SELECT` 出商品/规格字段），不碰 `pms_sku_stock` 98/102 那两条证据行。
+
+- **命令**（单类，AGENTS §5；本机内存紧 ⇒ 用 448m 档）：
+  `mvn -o -pl mall-portal test "-Dtest=OrderCalcAndIdempotencyIT" "-Dtest.excludedGroups=" "-Dsurefire.failIfNoSpecifiedTests=false" "-DargLine=-Xmx448m -XX:MaxMetaspaceSize=224m -XX:ReservedCodeCacheSize=32m -Xss512k -XX:+UseSerialGC -Dspring.test.context.cache.maxSize=1 -Djdk.attach.allowAttachSelf=true -Dfile.encoding=UTF-8"`（日志 `.qoder-tmp/b151-it-first.log`）
+- **三条判据**（都靠裸 JDBC 回读，不经过被测的 MyBatis 映射）：
+  1. `buyerNoteIsPersistedTrimmedOnTheOrderRow`：留言首尾带空白 ⇒ 列里是 **trim 后**的值；反恒真前置 = `orderSn` 反查到 id + `pay_amount` 非空（防"读到 null"与"订单没建"同形）。
+  2. `absentOrBlankBuyerNoteStaysNull`：**不传 `note`**（H5 现状形状）与**只传纯空白** ⇒ `SELECT note IS NULL` = 1；**同方法阳性对照** = 第三个订单带内容必落库。
+  3. `overlongBuyerNoteIsRejectedAtTheColumnBoundary`：**501 字** ⇒ HTTP 200 壳里 `code:500` + 「给商家留言不能超过 500 字」+ `oms_order` **零新增**；**边界另一侧**：**500 字**放行且 `CHAR_LENGTH(note)` 正好 500。
+- **读数**：`Tests run: 21, Failures: 0, Errors: 0, Skipped: 0` / **81.51 s** / `BUILD SUCCESS` / `Total time 01:35 min` / `MVN_EXIT=0`；surefire 报告 `TEST-com.dev.mall.portal.it.OrderCalcAndIdempotencyIT.xml` **462,685 B**（`tests="21" failures="0" errors="0" skipped="0" time="81.512"`）+ `.txt` 摘要 351 B。
+- 🔴 **变异三发，各红在不同判据**（都打在 `mall-portal/src/main/.../OmsPortalOrderServiceImpl.java` 上，`finally` 还原）：
+  - **M1** 摘掉 `:148` 的 `order.setNote(trimmed.isEmpty() ? null : trimmed);` ⇒ **Failures: 3**（判据①②③ 全红）；
+  - **M2** 三元改成只留 `trimmed` ⇒ **Failures: 1**（恰好判据②；①③ 仍绿 ⇒ 与 M1 独立）；
+  - **M3** `trimmed.length() > 500` → `> 501` ⇒ **Errors: 1**（判据③）：501 字被放行后 MySQL 打回 `Data truncation: Data too long for column 'note' at row 1`（`DataIntegrityViolationException`）⇒ **正是这道守卫要挡的形状**（不是白标 500）。
+  - 还原三证：`MD5=5887C6B5CE93C56A1F6DF1E8D66F9427`（改前 = 改后）、`MUTANT` 残留 **0**、`git diff --numstat -- mall-portal/src/main` **空**。
+- **门禁**：`mvn -o test` = **324 / `BUILD SUCCESS` / 44.229 s**（`32+0+71+37+174+0+10`，脚本求和自证 = 324）⇒ 不回退（本批只改 IT 类，非 IT 档件数不变是预期）。
+- ⚠️ **IT 合跑本批没跑**（成本 ~32 min、时间盒已到）⇒ `baseline_it_combined` **215 → 216 是推算**，下一枪校准（命令见 `plan/08` 卡·批151 与日志 §5）。
+- **环境**：C 档 —— Docker 引擎 27.5.1（批143 起在位，§2 禁停）+ `mall-minio` Up（IT 依赖）；别人的 4 个 java 一个没碰；起/停服务 0。
+- 取证 `logs/2026-10-04-批151-N5买家留言落库活体判据.md`。
