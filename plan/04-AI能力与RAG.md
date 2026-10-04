@@ -169,7 +169,13 @@
 - 🔴 **2026-10-02 批121：自然语言段也接了产品图** —— `natural_answerers`：chat → **对话图**（`build_graph` + 文本面投影）、insight → **产品检索 + `InsightWriter`**、marketing → **A6.2 `MarketingPlanner`**；`main()` 改走产品 `lifespan`（⛔ 不再自建裸模型入口），新增 `--member-id`；语料 `nightly_smoke.json` v2 按产品能力塑形；pytest **399→407**、变异三发 3/2/1 红。⇒ M7 只剩**开窗真跑**（要 **Java 栈 + ES + ollama** 且会花真钱，等用户点）。取证 `logs/2026-10-02-批121-M7自然语言段接产品图.md`。
 - **合计口径**：A 系列 25 人日（A2 已由 3 拆成四件 5）+ §3.4 接缝 1 + FA 7.3 ⇒ 计划 **33~39 人日（含预留）**。抽取轮不改这个数，只是把它落到「哪一批做哪一块」。
 - ⚠️ **`plan3_entry` 已于本轮翻成 `true`**（见 §6.8 与 `docs/decisions.md` **D69**）⇒ 本节起，「未开工」不再由门解释，只由「待立项」与「卡在哪」解释。
-- 🔴 **一条防静默掉出的规矩（批16 那笔账换来的）**：收口时**必须回本表勾一次归属**——凡本轮动过的单位还写着「待立项」，就要在同批把它升成 `plan/08` 的卡；只改本表不改卡 = 该件没有任何环节会执行 = 视同未立项。
+- 🔴 **一条防静默掉出的规矩（批16 那笔账换来的）**
+† **批164 复核（2026-10-05）—— 上面这张表有三行是陈的，本表是「唯一一张 M4 台账」所以必须就地标出来**（表格正文按 §2 不动，用注记更正）：
+- **A2.1 / A2.2 / A5 / A6.1 / M7 那几行的「部分落地」口径**：`plan/08` 卡区 22 条余量标记逐条复证后，A2.1 的 ES mapping+建索引+`embedding_job.py`+BM25/kNN+`/aiSearch`+失败回退**五格全交**（`es_hybrid.py:15-35,59-70`、`jobs/embedding_job.py:32-38`、`AiSearchController.java:44` + `AiSearchService.java:250`）；A2.2 的 **L2 云端 listwise 整段也全交**（`rerank_l2.py:56,97,119,130,172`，并发闸 = in-flight 计数不是 Semaphore，接线只给 A4：`main.py:198`→`cs.py:286`→`shopping_guide.py:138-145`，真 429 见 `logs/2026-09-30-批72-L2云端listwise精排.md:60-67`）。
+- **FA4 行「⬜ 待立项，随 A6.1」❌ 作废**：D74 已裁 **B 档 = 只做评价分析面板**，而后端两格都在盘（`AdminCommentController.java:60` 的 `GET /comment/ai-aspect` + `:81` 的 `POST /comment/{id}/ai-reanalyze` 代理，Feign `PortalCommentAiClient.java:34`）⇒ **剩的不是立项而是 admin 仓的形状**（跨仓，该仓 `plan/status.md` 是自己的真值）。
+- **FA2 行「🟡 已落码、四条判据从没点过」应改判 ⚪**：H5（`mall-app-web`）已**裁出范围**（不是暂缓，AGENTS §2 / `plan/09` §2.2 第 9 行）⇒ 不排判据、不起微信 IDE，这条不该再以 🟡 挂着。
+- 🔴 **本轮新暴露的两条真空**（都卡在授权不在工装）：① **AI 评论分析无失败账**（`git grep -i "ai_analyze_fail|analyze_fail|comment_ai_fail"` = 0 命中，失败只 log+metric：`CommentAiService.java:53,209`）⇒ 与 ES 同步链不同形（那条有 `pms_es_sync_fail_log` + 重放），补齐**要建表 = DDL** ⇒ 只能纸面方案 + 回滚，且要不要建归用户；② **自签票接进票链**仍未做（portal 还签不透明票 `AiTicketService.java:70-77`；mall-ai 侧 HS256 已就绪但 `ticket_secret` 默认 `None`、`sign_ticket` 零生产调用方）⇒ 跨服务一步，要口径。
+：收口时**必须回本表勾一次归属**——凡本轮动过的单位还写着「待立项」，就要在同批把它升成 `plan/08` 的卡；只改本表不改卡 = 该件没有任何环节会执行 = 视同未立项。
 
 ## 6.8 M4 执行顺序、开门登记与外部件（2026-09-28 20:1x）
 
