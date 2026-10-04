@@ -748,3 +748,31 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
 - 文档面同步：`docs/api/ai.md` **§15**（🔴 这四条端点此前在 `docs/` **零命中**，`grep -rn "ai/preference" docs/` = 0 ⇒ 批74 交付时漏了行为面文档，本节是补写的）、
   `docs/database/schema-changes.md` 第 9 行（IT 夹具段 + 批141 那条"§4 零依赖期已过期"的更正）、`docs/README.md` 的 `api/ai.md` 索引行（此前只点到 §14）。
 - 取证 `logs/2026-10-04-批142-会员AI偏好IT夹具与六条判据.md`。
+
+## 44. AI 偏好四条端点的真 HTTP 端到端（批143，新建 `MemberAiPreferenceHttpIT` 4 条）
+
+关批142 §43 末尾那格 ⚪：端点级真 HTTP。批142 到的是「真 MySQL + 真 DAO + 真 Service」，
+`@SpringJUnitConfig` 最小上下文里**没有 sa-token 会话**，三条只有 HTTP 面才成立的事断不到。本批用 `AiTicketIT` 同款形状
+（`@SpringBootTest` + `@AutoConfigureMockMvc` + 真 `/sso/login` 登录态 + `X-Mall-Internal-Token`），夹具 997_71x 段。
+
+| # | 判据 | 变异 | 读数 |
+|---|---|---|---|
+| ① | 会员口匿名 ⇒ `HTTP 200 + body code:401`（阳性对照：带登录 ⇒ 200）；内部口缺/错凭据 ⇒ **真 HTTP 401**（阳性对照：带凭据 ⇒ 200） | **M3**（Controller 读口忽略会话、固定会员 A）⇒ 红 `:173`（匿名 code 期望 401 实得 200） | ✅ |
+| ② | 会员口读的是自己那一行；塞别人的 `memberId` **参数**仍读到自己（身份只从会话取） | **M4**（Controller 读口固定会员 B）⇒ 红 `:199`（expected 1000 but was 999） | ✅ |
+| ③ | A 的自助清除只清 A，B 那一行原样（阳性对照） | **M2**（DAO `clearPreferences` 的 `WHERE member_id = #{memberId}` → `WHERE 1=1`）⇒ 红 `:218`（`cleared` expected 1 but was 2） | ✅ |
+| ④ | 内部口写只落白名单键（`phone`/`nickname` 不进返回、不进库），读回与落库一致 | **M1**（SVC 摘掉 `if (!WHITELIST.containsKey(key))` 判断）⇒ 红 `:234`（敏感键出现在返回里） | ✅ |
+
+🔴 **本批两条工装纪律**（都是当场抓到的）：
+1. **还原生产文件后若靠 Maven 增量编译，必须先 touch 源文件** —— `Copy-Item` 保留备份的旧 `LastWriteTime`，
+   源比 class 旧 ⇒ 编译器跳过重编 ⇒ 跑的还是**上一个变异体**。首发 M2 因此多红了一条判据④（假牙），
+   `(Get-Item …).LastWriteTime = Get-Date` 后重跑 ⇒ 只红判据③，干净。
+2. **判据② 的牙是 M4 给的，不是 M3** —— M3 固定成会员 A，而判据② 恰好也以 A 登录 ⇒ 判据② 在 M3 下仍绿；
+   必须换成固定成 B 才把它打死。⛔ 不许拿"某个变异红了就算这条有牙"糊过去。
+
+- 读数：基线 `4/4 / 52.75 s` → 四发变异各红在该判据（M2 首发见上，重跑 `b143-m2b.log` 只红 `:218`）→ 还原后终选 `4/4 / 52.12 s / BUILD SUCCESS`（`.qoder-tmp/b143-final.log`）。
+  三份被变异文件 MD5 `C6D503605B1AD3C3918041D9A4C129E3`（SVC）/ `20FBF7275156B8298F615A6096AB005A`（DAO）/ `2653CE1C063EF6FD50521F8631A6C295`（Controller）逐字还原，`git diff mal-portal/src/main mall-common/src/main` **空**。
+  默认门禁 `32+0+68+37+174+0+10 = **321**` / BUILD SUCCESS / 37.318 s ⇒ 不回退。
+- `baseline_it_combined` **211 推算 → 215 推算**（+4 条；**类数 36 → 37**）。
+- ⚪ 边界：判据① 的**内部凭据那半**守卫在 `mall-common` 的 `InternalAuthInterceptor`（`/internal/**` 前缀级），
+  本批**没有**为它单独发变异（改 mall-common 要 install + 重启下游）⇒ 其牙登记为既有 `AiTicketIT` J5 的**前缀级**证明，本批只延伸覆盖面。
+- 取证 `logs/2026-10-04-批143-AI偏好四条端点真HTTP端到端.md`。

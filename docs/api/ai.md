@@ -596,3 +596,18 @@ N=20/50/100 ⇒ 3.5/8.7/17.5 s），所以把候选池对半砍是**最省事**�
 ⇒ 本批把 §2 的建表段抽成 `document/sql/it-fixture-member-ai-preference.sql`（只给夹具，⛔ 不对任何真实库执行），
 `SCHEMA_SCRIPTS` 加它、`EXPECTED_TABLES` **79 → 80**，并由判据⑥ 钉住两处成对。
 ⚠️ admin 侧那份清单（`AdminItMiddleware`，现读 83）不需要同步 —— 那张表只有 portal 的代码在用。
+
+### 15.6 真 HTTP 端的判据（批143 补；§15.4 那六条只到 service 层）
+
+§15.4 的 `MemberAiPreferenceIT` 是「真 MySQL + 真 DAO + 真 Service」那一档（`@SpringJUnitConfig` 最小上下文里没有 sa-token 会话），
+所以 §15.1 那两条鉴权边界与「身份只从会话取」当时**都没进网**。批143 用 `AiTicketIT` 同款真 HTTP 夹具补上 `MemberAiPreferenceHttpIT` 4 条：
+
+| 契约 | 判据读数 | 钉住的是 |
+|---|---|---|
+| 会员口匿名 ⇒ 本仓口径 `HTTP 200 + body code:401`（T-40） | 判据① `:173` | 会员口真挂登录态守卫（阳性对照：带登录 ⇒ 200） |
+| 内部口缺 / 错 `X-Mall-Internal-Token` ⇒ **真 HTTP 401**（D41） | 判据① | `InternalAuthInterceptor` 的 `/internal/**` 守卫覆盖到此路径（阳性对照：带凭据 ⇒ 200） |
+| 会员口**只**读/清会话里那位，请求里没有 memberId 位置 | 判据② `:199`、判据③ `:218` | 塞别人的 `memberId` 参数仍读到自己；清除不连坐（修法见 `docs/testing.md` §44） |
+| 内部口写受白名单约束（`phone`/`nickname` 不进返回、不进库） | 判据④ `:234` | 白名单在 HTTP 面同样成立（与 §15.2 口径① 同源） |
+
+🔴 边界：内部凭据那一格的守卫在 **mall-common**，批143 未为它单独发变异（改 mall-common 要 `install` + 重启下游），
+其牙登记为既有 `AiTicketIT` J5 的**前缀级**证明。逐发读数见 `logs/2026-10-04-批143-AI偏好四条端点真HTTP端到端.md` 与 `docs/testing.md` §44。
