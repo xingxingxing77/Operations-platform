@@ -101,6 +101,35 @@ WHERE id = #{applyId} AND refund_trade_no IS NULL
 批14 之后 `application-dev.yml` 配的是 `local` ⇒ 同样四步走法今天会**进到链路并真回填 `refund_status=1`（🔴 钱没动）**。
 要在 dev 复现当年那行「被总开关挡下」，得显式把通道切回 `alipay`。
 
+## 4.5 退款与券/积分：现状是**不退券**（批168 立的明文口径 + 判据）
+
+**口径（现状，不是建议）**：一笔退款从受理到钱走完，⛔ **一个券字段都不动**；而**取消/超时**那一支是退券的。
+两条链在"券"这件事上不对称，这是**事实描述**，是不是缺陷归业务拍（本批没改语义，只把现状钉成判据）。
+
+| 这一支 | 干了什么 | 证据 |
+|---|---|---|
+| 退款（`AlipayRefundServiceImpl` + `PortalPaymentDao.xml:24-37`） | 只写 `oms_order_return_apply` 的 `refund_trade_no`/`refund_amount`/`refund_status`；`selectRefundContext` 是显式列清单，上下文里**没有券** | 🔴 现证：退款链 6 个写库落点逐文件搜 `coupon/券/use_status/integration/积分` = **7 个文件逐文件 0 命中**（口径：`grep -icE 'coupon|券|use_status|integration|积分'` 的**出现次数**，Python 复核同数）；阳性对照 = 同一 pattern 在 `OmsPortalOrderServiceImpl.java` **300 处 / 184 行** |
+| 取消 / 超时（`OmsPortalOrderServiceImpl.java:452`、`:508`） | 调 `updateCouponStatus(...,0,null,null)`（实现 `:819-836`）⇒ `sms_coupon_history.use_status` 回 0、`order_id`/`order_sn` 清回 NULL | 已进网：`OrderCalcAndIdempotencyIT` 的 P-36 判据（本仓既有） |
+
+**判据（✅ 已实测，本批新增）**：`RefundChannelLocalIT.successfulRefundLeavesTheUsedCouponUntouched` ——
+铺一张券 + 一条**正被本单占用**的领取记录（`use_status=1` 且 `order_id` 指向这张单，与取消那支的查找条件同形状），
+走完退款到成功 ⇒ 断言 ① `use_status` 仍 1 ② `order_id` 仍等本单 ③ `order_sn` 不变 ④ 券模板 `use_count` 不回退；
+🔴 **阳性对照两半**：券行必须先被证"真存在真占用"（否则"没变"可以是"没铺"），且退款自己那两列必须**真的变了**
+（`refund_status` NULL→1、幂等号 `RF{applyId}-1` 落库）—— 缺后一半，"券没动"就什么都证明不了。
+读数：本类 `Tests run: 8, Failures: 0`（改前 7 条 + 本批 1 条）；变异两发 **R1**（让退款顺手把 `use_status` 改 0）与
+**R2**（让退款顺手清 `order_id/order_sn`）各红在对应那格 ⇒ 判据有牙。
+
+**如果哪天要改成"退款也退券"**（登记实现要点，⛔ 本批不做）：
+1. 落点是 `AlipayRefundServiceImpl.java:136` 之后（`refunded==true` 才退），🔴 但 `:108` 那条**查单兜底成功**的路径不经过 `:136`
+   ⇒ 两处要合进同一个 `settle(applyId, 1)`，否则兜底那一格漏退。
+2. ⛔ **不能直接复用取消那支**：`updateCouponStatus` 的守卫（`:824`）按 `(member_id, coupon_id, use_status)` 取 `get(0)`、
+   **不按 `order_id` 过滤** ⇒ 同券多张在用时（`per_limit > 1`，见 `docs/decisions.md` **D34**）会误清"另一张正在用的行"。
+   要按 `apply.order_id` 精确回退。
+3. 幂等窗口：退券写在 `:136` 之后而进程崩在其前 ⇒ 重放被幂等挡回、券**永不退**（漏退）；写在前 ⇒ `refund_status` 仍是 0，
+   会走 `:103` 的重发分支**退第二次**。⇒ 这件事必须和退款幂等一起设计，⛔ 不是加一行调用。
+4. 同族未决：积分（`use_integration`）同样零退还 —— 那是 **D76/P-23** 那条「入账时点」的下游，一并拍。
+
+
 ## 5. 未验与待办清单
 
 | 项 | 状态 |
@@ -111,4 +140,5 @@ WHERE id = #{applyId} AND refund_trade_no IS NULL
 | 退款入口后台化（Q9） | 🟡 **代码已改完，未起服务实测**：C 端入口删除、后台入口 + Feign 转调、内部凭据守卫（无默认值 fail-loud）都已落地；`mvn -o test` 55 条只覆盖纯单测层 ⇒ 三条真跑判据（后台正向 / 会员打旧路径 404 / 直连 `:8085` 无凭据被拒）要等 Q9-c 起 portal + admin 两个 JVM |
 | 退款成功回写 `refund_status=1` 的通道异步通知 | ⚠️ 本轮读码未见独立回调入口 ⇒ 记为「未确证」，别当已实现。⇒ 所以「请求已发出、响应未写回」那个窗口现在只有**重入时先查单**这一条补账路（`⑤′`），而它对真通道恒答 `null` |
 | 退款链路的**形状**（号规则 / 回填 / 不重发 / 两道资损门） | ✅ **09-23 批14 进网**：`RefundChannelLocalIT` 6 条（真 MySQL + `local` 桩 + `@SpringBootTest`）+ `RefundChannelSelectionTest` 3 条（prod 拿不到桩）+ 两份 refund 单测换证据形状。🔴 交账口径：这些绿证明的是**我方代码**，桩的读数一律标「通道未验」 |
+| 退款与券：**不退券** 是现状还是缺陷 | 🟡 **口径已立、判据已进网（批168，§4.5）；「要不要改成退券」归用户拍**（实现四要点已登记在 §4.5） |
 | `updateRefundStatus` 无状态守卫（`WHERE id=?`） | ⚪ 现证登记（批14）：与 `T-42` 同族的「先写再说」形状。本批的查单分支只从状态 0 进入，不构成回退面，但这扇门本身没有闸门 ⇒ 留给统一处置 |

@@ -73,6 +73,8 @@ class RefundChannelLocalIT {
     private static final String RETURN_AMOUNT = "591.05";
     /** 退货物流单号（T-48① 的门读的就是它）；只有 APPLY_NO_TRACKING 故意留空 */
     private static final String COMPANY_NO = "SF9961010001";
+    /** 批168 券夹具的号（本类号段 99.6 万内，⛔ 不与申请号 996_2xx 与订单 996_101 撞）。 */
+    private static final long COUPON_ID = 996_301L;
 
     @Autowired
     private AlipayRefundService refundService;
@@ -115,7 +117,10 @@ class RefundChannelLocalIT {
         MallMysqlContainer.update(
                 "DELETE FROM oms_order_return_apply WHERE id IN (" + APPLY_OK + "," + APPLY_NOT_FINISHED + ","
                         + APPLY_OVERAMOUNT + "," + APPLY_NO_TRACKING + ")",
-                "DELETE FROM oms_order WHERE id = " + ORDER_ID);
+                "DELETE FROM oms_order WHERE id = " + ORDER_ID,
+                // 批168：券夹具只在需要它的那一格里铺，清场一律删净（⛔ 不留到别的类去读）
+                "DELETE FROM sms_coupon_history WHERE coupon_id = " + COUPON_ID,
+                "DELETE FROM sms_coupon WHERE id = " + COUPON_ID);
         assertThat(selectString("SELECT GROUP_CONCAT(id) FROM oms_order_return_apply WHERE id >= 980000"))
                 .as("本类不得在 98 万段以上留退货申请残留").isNull();
         assertThat(selectString("SELECT GROUP_CONCAT(id) FROM oms_order WHERE id >= 980000"))
@@ -273,5 +278,60 @@ class RefundChannelLocalIT {
                 .as("🔴 被单号门挡住的一方不能先把幂等号占上").isNull();
         assertThat(refundStatus(APPLY_NO_TRACKING)).as("没写过状态").isEqualTo(-1);
         assertThat(channel.refundCalls()).as("也没调过通道").isEqualTo(callsBefore);
+    }
+
+    /**
+     * 批168 · 把「退款**不退券**」从"没人写过"变成"有判据钉着的现状"。
+     *
+     * <p>为什么是钉现状而不是改行为：退款链的六个写库落点<b>零碰券</b>（本批现证——
+     * {@code AlipayRefundServiceImpl} 只写 {@code oms_order_return_apply} 的
+     * {@code refund_trade_no}/{@code refund_status}/{@code refund_amount}，{@code PortalPaymentDao.xml:24-37}
+     * 也只 UPDATE 这一张表），而取消/超时那一支在 {@code OmsPortalOrderServiceImpl.java:452/508} 调
+     * {@code updateCouponStatus(...,0,null,null)}（实现 :819-836）<b>是退券的</b>。
+     * ⇒ 「两边该不该一致」是业务裁决（⛔ 不归我拍），但"今天到底是什么行为"必须是<b>读数</b>，不是翻会滚掉的日志。
+     *
+     * <p>🔴 反恒真的两半（缺任何一半这条都不算测到）：① 前置证<b>券真被这张单占着</b>
+     * （否则"没变"可以是"没铺"或"铺在别的单上"）；② 退款自己那两列必须<b>真的变了</b>
+     * （{@code refund_status} NULL→1、幂等号回填）——它排除的是"这一轮退款压根没执行"那个混淆，
+     * ⛔ 光看券没动，什么也证明不了。
+     */
+    @Test
+    @DisplayName("批168 口径判据：退款跑到成功 ⇒ ⛔ 券与领取记录逐列不动（use_status 仍 1、order_id/order_sn 仍挂这张单），而退款自己那两列确实变了")
+    void successfulRefundLeavesTheUsedCouponUntouched() {
+        MallMysqlContainer.update(
+                "INSERT INTO sms_coupon (id, type, name, platform, count, amount, per_limit, min_point,"
+                        + " start_time, end_time, use_type, note, publish_count, use_count, receive_count, enable_time)"
+                        + " VALUES (" + COUPON_ID + ", 0, 'IT-B168 满减券', 0, 10, 10.00, 1, 0,"
+                        + " NOW() - INTERVAL 30 DAY, NOW() + INTERVAL 30 DAY, 0, 'it-b168', 10, 1, 1, NOW())",
+                "INSERT INTO sms_coupon_history (coupon_id, member_id, coupon_code, member_nickname, get_type,"
+                        + " create_time, use_status, order_id, order_sn)"
+                        + " VALUES (" + COUPON_ID + ", 7, 'ITB168-1', 'it-refund-member', 1, NOW(), 1,"
+                        + " " + ORDER_ID + ", '" + ORDER_SN + "')",
+                "UPDATE oms_order SET coupon_id = " + COUPON_ID + " WHERE id = " + ORDER_ID);
+
+        // 🔴 反恒真前置：券正被本单占用（use_status=1 且 order_id 指向这张单）
+        assertThat(MallMysqlContainer.scalarLong("SELECT COUNT(*) FROM sms_coupon_history"
+                + " WHERE coupon_id = " + COUPON_ID + " AND use_status = 1 AND order_id = " + ORDER_ID))
+                .as("前置：这张券必须正处于「被本单占用」的状态").isEqualTo(1L);
+        long useCountBefore = MallMysqlContainer.scalarLong(
+                "SELECT use_count FROM sms_coupon WHERE id = " + COUPON_ID);
+
+        refundService.refund(APPLY_OK, "it-admin");
+
+        // 🔴 阳性对照：这一轮退款确实走到了成功回填（否则下面那四条"券没动"全是假证据）
+        assertThat(refundStatus(APPLY_OK)).as("阳性对照：refund_status 从 NULL 走到 1").isEqualTo(1);
+        assertThat(selectString("SELECT refund_trade_no FROM oms_order_return_apply WHERE id = " + APPLY_OK))
+                .as("阳性对照：幂等号真的落库了").isEqualTo("RF" + APPLY_OK + "-1");
+
+        // 现状（= 本批写进 docs 的明文口径）：退款不动券
+        assertThat(MallMysqlContainer.scalarLong(
+                "SELECT use_status FROM sms_coupon_history WHERE coupon_id = " + COUPON_ID))
+                .as("口径：退款完成后券仍是「已使用」").isEqualTo(1L);
+        assertThat(selectString("SELECT CAST(order_id AS CHAR) FROM sms_coupon_history WHERE coupon_id = " + COUPON_ID))
+                .as("券上记的占用订单不被清理（与取消/超时那一支相反）").isEqualTo(String.valueOf(ORDER_ID));
+        assertThat(selectString("SELECT order_sn FROM sms_coupon_history WHERE coupon_id = " + COUPON_ID))
+                .as("order_sn 同样不动").isEqualTo(ORDER_SN);
+        assertThat(MallMysqlContainer.scalarLong("SELECT use_count FROM sms_coupon WHERE id = " + COUPON_ID))
+                .as("券模板的 use_count 也不回退").isEqualTo(useCountBefore);
     }
 }
