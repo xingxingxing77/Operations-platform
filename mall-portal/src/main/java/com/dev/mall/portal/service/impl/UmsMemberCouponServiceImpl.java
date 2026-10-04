@@ -5,8 +5,10 @@ import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.mapper.*;
 import com.dev.mall.model.*;
 import com.dev.mall.portal.dao.PortalCouponDao;
+import com.dev.mall.portal.dao.SmsCouponDiscountDao;
 import com.dev.mall.portal.dao.SmsCouponHistoryDao;
 import com.dev.mall.portal.domain.CartPromotionItem;
+import com.dev.mall.portal.domain.SmsCouponDiscountRow;
 import com.dev.mall.portal.domain.SmsCouponHistoryDetail;
 import com.dev.mall.portal.service.UmsMemberCouponService;
 import com.dev.mall.portal.service.UmsMemberService;
@@ -43,6 +45,8 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
     private SmsCouponProductCategoryRelationMapper couponProductCategoryRelationMapper;
     @Autowired
     private PmsProductMapper productMapper;
+    @Autowired
+    private SmsCouponDiscountDao smsCouponDiscountDao;
     @Override
     @Transactional
     public void add(Long couponId) {
@@ -104,12 +108,51 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
         return couponHistoryMapper.selectByExample(couponHistoryExample);
     }
 
+    /**
+     * 批154 · 折扣券的**读侧**（守卫式）：把 {@code sms_coupon.discount} 填进每张券里，钱路才看得见折扣。
+     *
+     * <p>🔴 为什么是"守卫式"而不是把 {@code c.discount} 加进 {@code getDetailList} 的列清单：那条 SQL
+     * **无条件**执行，而这一列**不是所有库都有**（变更单 §2 的 DDL 只在云机 dev 库执行过）⇒ 加进去等于
+     * 未迁移库上每一次 {@code listCart} 都 {@code Unknown column}。这里先探列，列不在就**一次都不引用**它
+     * （未迁移库上老行为逐字不变）。
+     *
+     * <p>成本：命中时多一条 {@code information_schema} 计数 + 一条按 id 的批查（券数量级 = 会员手上的券）。
+     */
+    private void fillDiscounts(List<SmsCouponHistoryDetail> details) {
+        if (CollUtil.isEmpty(details)) {
+            return;
+        }
+        if (smsCouponDiscountDao.countDiscountColumn() == 0) {
+            return;
+        }
+        List<Long> ids = new ArrayList<>();
+        for (SmsCouponHistoryDetail detail : details) {
+            if (detail.getCoupon() != null && detail.getCoupon().getId() != null) {
+                ids.add(detail.getCoupon().getId());
+            }
+        }
+        if (ids.isEmpty()) {
+            return;
+        }
+        java.util.Map<Long, BigDecimal> discountById = new java.util.HashMap<>();
+        for (SmsCouponDiscountRow row : smsCouponDiscountDao.selectDiscounts(ids)) {
+            discountById.put(row.getCouponId(), row.getDiscount());
+        }
+        for (SmsCouponHistoryDetail detail : details) {
+            if (detail.getCoupon() != null) {
+                detail.getCoupon().setDiscount(discountById.get(detail.getCoupon().getId()));
+            }
+        }
+    }
+
     @Override
     public List<SmsCouponHistoryDetail> listCart(List<CartPromotionItem> cartItemList, Integer type) {
         UmsMember currentMember = memberService.getCurrentMember();
         Date now = new Date();
         //获取该用户所有优惠券
         List<SmsCouponHistoryDetail> allList = couponHistoryDao.getDetailList(currentMember.getId());
+        // 批154：折扣券的**读侧**（守卫式）—— 折扣值在 sms_coupon.discount 上，钱路要从这里看见它
+        fillDiscounts(allList);
         //根据优惠券使用类型来判断优惠券是否可用
         List<SmsCouponHistoryDetail> enableList = new ArrayList<>();
         List<SmsCouponHistoryDetail> disableList = new ArrayList<>();

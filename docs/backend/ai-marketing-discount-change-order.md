@@ -131,3 +131,21 @@ ALTER TABLE `sms_coupon` DROP COLUMN `discount`;
 
 ⛔ **仍未做**：§4 第 3 项（钱路 `calcPerCouponAmount` 分岔 —— 还要连**读侧 + IT 夹具 + 未迁移形态守卫**）与第 4 项（展示面，跨两仓）。⇒ **今天折扣券能落库了，但 C 端结算仍按满减算**（`amount` 为 NULL ⇒ 抵扣 0）⇒ 链还是不通，只是缺口从"写口"挪到了"钱路"。
 
+### 8.4 已落：§4 第 3 项（**钱路分岔 + 读侧守卫**，2026-10-05 批154）
+
+| 落点 | 形态 | 为什么 |
+|---|---|---|
+| `OmsPortalOrderServiceImpl.calcPerCouponAmount` | 抽出 `couponBenefit(totalAmount, coupon)`：`discount == null`（满减）⇒ `amount`（**逐字不变**）；`discount != null`（折扣）⇒ `总价 × (1 − discount/10)`，`.setScale(2, HALF_EVEN)`；两列皆 null（旧脏数据）⇒ 0，⛔ 不抛。**比例那一步（`divide(...,3,HALF_EVEN)`）原样不动** | 分摊口径不变 ⇒ 分摊之和 == 券优惠总额；折扣用 `movePointLeft(1)` 而不是 `divide(TEN)`（除以 10 只是移小数点，前者无 scale 异常面） |
+| 🆕 `mall-portal/.../dao/SmsCouponDiscountDao`(+XML) | `countDiscountColumn()`（查 `information_schema`，**不引用该列**）+ `selectDiscounts(ids)` ⇒ 该列在 portal **只在这一个文件里被引用** | 与批153 的写口同形：先探列，列不在**一次都不引用**它（⛔ 不能把 `c.discount` 加进 `SmsCouponHistoryDao.getDetailList`：那条 SQL 无条件执行 ⇒ 未迁移库上每一次 `listCart` 都 `Unknown column`） |
+| `UmsMemberCouponServiceImpl.listCart` | 取到 `allList` 后调 `fillDiscounts(allList)`：探列 → 列在才按券 id 批取折扣 → 填进 `detail.coupon.discount` | 钱路的券正是从这里来的（`generateOrder`/`calcAmount`/确认页共用）⇒ 单一落点让三处都看得见折扣 |
+
+**判据与读数**（批154）：
+
+- 🆕 **IT `OrderDiscountCouponIT` 2/2**（真 MySQL + 真 Redis + 真下单，53.02 s）：
+  1. **未迁移库**（列不在）：满减券下单 `coupon_amount = 10.00` **逐字不变**，且券列表响应里**不出现 `discount` 字段**（出现即说明有路径引用了这一列）；
+  2. **迁移后**（测试容器 `ALTER TABLE … ADD COLUMN discount`）：折扣券 8.50 ⇒ `coupon_amount == 总价 × 0.15`、`pay_amount == 总价 − 券额`、**`SUM(oms_order_item.coupon_amount × 数量) == oms_order.coupon_amount`**（分摊自证）；同库同链路**满减券照旧 == 面额**（阳性对照）；收尾 `DROP COLUMN` 还原形态。
+- 🔴 **变异四发各红在不同判据**：M1 把折扣分支改成不可达 ⇒ 迁移那半红；**M2 `discount/10` 写成 `discount`**（纸面 §5 点名的那发）⇒ 迁移那半红；**M3 关掉读侧探列守卫 ⇒ 未迁移那半红（`Unknown column`）**；M4 摘掉 `fillDiscounts` 调用 ⇒ 迁移那半红。
+- **门禁**：**333 不回退**（复跑读数见批154 日志）。
+
+⛔ **仍未做**：§4 第 4 项（展示面：券列表/订单详情显示「八五折」而不是 `¥0.00`）—— 跨 portal / admin 两个前端仓，属**跨仓件**（本仓把 `discount` 带出来了，前端怎么显示是那两仓自己的判据）。
+

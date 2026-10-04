@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+    批154 · sms_coupon.discount 的守卫式读口（纸面 docs/backend/ai-marketing-discount-change-order.md §8.2）。
+    🔴 这一列在 mall-portal 只在本文件里被引用，而且调用链保证「先探列存在、再读」——
+       未迁移库（还没执行 §2 那条 DDL 的库）上不许有任何路径引用它。
+    🔴 countDiscountColumn 查 information_schema，**不引用 discount 列本身** ⇒ 它自己就是未迁移形态安全的。
+-->
+<mapper namespace="com.dev.mall.portal.dao.SmsCouponDiscountDao">
+
+    <select id="countDiscountColumn" resultType="int">
+        SELECT COUNT(*)
+        FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'sms_coupon'
+          AND COLUMN_NAME = 'discount'
+    </select>
+
+    <select id="selectDiscounts" resultType="com.dev.mall.portal.domain.SmsCouponDiscountRow">
+        SELECT id AS couponId, discount AS discount
+        FROM sms_coupon
+        WHERE id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </select>
+
+</mapper>

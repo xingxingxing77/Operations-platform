@@ -998,12 +998,35 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
      */
     private void calcPerCouponAmount(List<OmsOrderItem> orderItemList, SmsCoupon coupon) {
         BigDecimal totalAmount = calcTotalAmount(orderItemList);
+        // 批154：券优惠总额按「有没有折扣位」分岔（满减那条逐字不变）
+        BigDecimal benefit = couponBenefit(totalAmount, coupon);
         for (OmsOrderItem orderItem : orderItemList) {
-            //(商品价格/可用商品总价)*优惠券面额；总价为 0 时不分摊，否则除零会抛 ArithmeticException
+            //(商品价格/可用商品总价)*券优惠总额；总价为 0 时不分摊，否则除零会抛 ArithmeticException
             BigDecimal couponAmount = totalAmount.compareTo(BigDecimal.ZERO) == 0 ? new BigDecimal(0)
-                    : orderItem.getProductPrice().divide(totalAmount, 3, RoundingMode.HALF_EVEN).multiply(coupon.getAmount());
+                    : orderItem.getProductPrice().divide(totalAmount, 3, RoundingMode.HALF_EVEN).multiply(benefit);
             orderItem.setCouponAmount(couponAmount);
         }
+    }
+
+    /**
+     * 券能减多少（批154 分岔；口径唯一落点 = {@code docs/backend/ai-marketing-discount-change-order.md} §2 口径 1）。
+     *
+     * <ul>
+     *   <li><b>满减券</b>（{@code discount == null}）⇒ {@code amount} —— 与改前**逐字相同**；
+     *       两个都为 null（旧脏数据）⇒ 0，⛔ 不抛（改前这里会 NPE，是顺手收掉的边界）。</li>
+     *   <li><b>折扣券</b>（{@code discount != null}）⇒ {@code 可用商品总价 × (1 − discount/10)}，
+     *       {@code discount} 是「折」：{@code 8.50} = 八五折 ⇒ 减 15%。定标 2 位、**HALF_EVEN**
+     *       （与上面比例那一步同一舍入口径）。界 {@code 1.00~9.90} 由落库侧（admin 的 builder）保证，
+     *       这里只做算术 ⇒ 取值域内 {@code 0.01 ≤ 系数 ≤ 0.90}，优惠**永不超总价**。</li>
+     * </ul>
+     */
+    private static BigDecimal couponBenefit(BigDecimal totalAmount, SmsCoupon coupon) {
+        BigDecimal discount = coupon.getDiscount();
+        if (discount == null) {
+            return coupon.getAmount() == null ? BigDecimal.ZERO : coupon.getAmount();
+        }
+        BigDecimal factor = BigDecimal.ONE.subtract(discount.movePointLeft(1));
+        return totalAmount.multiply(factor).setScale(2, RoundingMode.HALF_EVEN);
     }
 
     /**

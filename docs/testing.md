@@ -830,3 +830,20 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
 - 🔴 **本批落的是"写口"不是"钱路"**：折扣券**能落库了**，但 `calcPerCouponAmount` 仍只认 `amount` ⇒ 折扣券在 C 端结算里抵扣 **0** ⇒ **链仍不通**，缺口挪到 §4 第 3 项（钱路 + 读侧 + IT 夹具）与第 4 项（展示面，跨两仓）。⛔ 不许读成"折扣券能用了"。
 - **环境**：C 档 —— Docker 引擎 27.5.1（批143 起在位，§2 禁停）+ `mall-minio` Up；IT 的 `ALTER TABLE` 只打在 `AdminItMiddleware` 起的测试容器上、收尾 `DROP COLUMN` 还原；⛔ 没碰云机 dev 库、没往 `document/sql/mall.sql` 加这一列。
 - 取证 `logs/2026-10-05-批153-折扣券写口与守卫式落库.md`。
+
+## 48. 折扣券**钱路**：`calcPerCouponAmount` 分岔 + 守卫式读侧（批154，新建 `OrderDiscountCouponIT` 2 条）
+
+来料 = 纸面 `docs/backend/ai-marketing-discount-change-order.md` §4 第 3 项 + §8.2/§8.3。🔴 三条前置一个都不能省：**读侧**（钱路要看得见折扣）、**IT 夹具**（列要在测试库里真加上）、**未迁移形态守卫**（列不在时不许引用它）。
+
+- **命令**：`mvn -o -pl mall-portal -am test "-Dtest=OrderDiscountCouponIT" "-Dtest.excludedGroups=" "-Dsurefire.failIfNoSpecifiedTests=false" "-DargLine=…"`（448m 档）；🔴 **跑前先清 `mall-portal/target/surefire-reports/`** —— 否则会把上一枪（含变异跑）的旧报告当本枪读数读（本批踩过，见日志 §5 ⚪②）。
+- **钱路口径**（唯一落点 = 纸面 §2 口径 1）：`couponBenefit(totalAmount, coupon)` —— 满减（`discount == null`）⇒ `amount`（**逐字不变**）；折扣 ⇒ `总价 × (1 − discount/10)`，**定标 2 位 HALF_EVEN**，`discount/10` 用 `movePointLeft(1)`；两列皆 null（旧脏数据）⇒ 0 不抛。比例那一步 `divide(...,3,HALF_EVEN)` 原样不动 ⇒ 分摊之和 == 券优惠总额。
+- **读侧守卫**：新 `SmsCouponDiscountDao`（portal，`countDiscountColumn()` 查 `information_schema` + `selectDiscounts(ids)`）+ `UmsMemberCouponServiceImpl.listCart` 里的 `fillDiscounts(allList)`。⛔ 不能把 `c.discount` 加进 `SmsCouponHistoryDao.getDetailList`（那条 SQL 无条件执行 ⇒ 未迁移库上每次 `listCart` 都 `Unknown column`）。
+- **判据（`OrderDiscountCouponIT` 2/2 / 53.02 s，真 MySQL+Redis+真下单）**：
+  1. `unmigratedLibraryKeepsAmountCouponsVerbatimAndNeverTouchesTheColumn`（`@Order(1)`）：列不在 ⇒ 满减券 `coupon_amount = 10.00` 逐字不变 + 券列表响应**不出现** `discount` 字段（出现 = 有路径引用了这一列）。
+  2. `discountCouponDeductsByPercentAndAllocatesAcrossItems`（`@Order(2)`）：容器里 `ALTER TABLE sms_coupon ADD COLUMN discount`（收尾 `DROP COLUMN`）⇒ 折扣券 8.50 ⇒ 券额 == `总价 × 0.15`、实付 == `总价 − 券额`、**`SUM(oms_order_item.coupon_amount × 数量) == oms_order.coupon_amount`**；满减券照旧 == 面额（阳性对照）。
+- 🔴 **变异四发各红在不同判据**：M1 折扣分支不可达 ⇒ 迁移半红；**M2 `discount/10` 写成 `discount`**（纸面点名那发）⇒ 迁移半红；**M3 关掉读侧探列守卫 ⇒ 未迁移半红（`Unknown column`）**；M4 摘掉 `fillDiscounts` 调用 ⇒ 迁移半红。还原两文件 MD5（`4c0492cd…` / `32f1ed31…`）逐字 + `MUTANT` 残留 0。
+- 🔴 **门禁第一跑红（8 条 ERROR）**：`CouponMinPointThresholdTest` 是**手搓**的 service 单测（`ReflectionTestUtils` 注字段、不起 Spring）⇒ 新加的 `smsCouponDiscountDao` 是 null ⇒ 8 条 NPE。**修法 = 补一个 stub 成 0（未迁移形态）的 mock**，⛔ 不给生产码加 null 兜底。修后门禁 **333 不回退**（`F=0 E=0` / `BUILD SUCCESS` / 44.265 s / `32+0+80+37+174+0+10` 求和自证）。
+  ⇒ **教训（落 `AGENTS.md` §8 同族）**：**给"被手搓构造的类"加新依赖后，先 grep `new XxxServiceImpl()` / `ReflectionTestUtils.setField` 找同类单测**，再跑门禁。
+- ⚠️ **IT 合跑本批没跑** ⇒ `baseline_it_combined` **218 → 220 是推算**（类数 38→39），下一枪校准。
+- **环境**：C 档 —— Docker 引擎 27.5.1（§2 禁停）+ `mall-minio` Up；IT 的 `ALTER/DROP` 只打在 `PortalItMiddleware` 起的测试容器上；⛔ 没碰云机 dev 库、没往 `document/sql/mall.sql` 加这一列。
+- 取证 `logs/2026-10-05-批154-折扣券钱路分岔与守卫式读侧.md`。

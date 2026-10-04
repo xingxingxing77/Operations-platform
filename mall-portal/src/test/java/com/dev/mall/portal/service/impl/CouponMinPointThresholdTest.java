@@ -2,6 +2,7 @@ package com.dev.mall.portal.service.impl;
 
 import com.dev.mall.model.SmsCoupon;
 import com.dev.mall.model.UmsMember;
+import com.dev.mall.portal.dao.SmsCouponDiscountDao;
 import com.dev.mall.portal.dao.SmsCouponHistoryDao;
 import com.dev.mall.portal.domain.CartPromotionItem;
 import com.dev.mall.portal.domain.SmsCouponHistoryDetail;
@@ -33,11 +34,19 @@ class CouponMinPointThresholdTest {
 
     private final UmsMemberService memberService = mock(UmsMemberService.class);
     private final SmsCouponHistoryDao couponHistoryDao = mock(SmsCouponHistoryDao.class);
+    /**
+     * 批154：{@code listCart} 里多了一步"折扣券读侧"（守卫式）。
+     * 🔴 这里 stub 成 **0 = 列不在**（未迁移形态）—— 正是本类关心的形态：纯门槛逻辑，读侧直接返回，
+     * 既不碰 {@code discount} 列、也不改本类任何一条断言。
+     */
+    private final SmsCouponDiscountDao smsCouponDiscountDao = mock(SmsCouponDiscountDao.class);
     private final UmsMemberCouponServiceImpl service = new UmsMemberCouponServiceImpl();
 
     private List<SmsCouponHistoryDetail> listCart(List<CartPromotionItem> cart, Integer type, SmsCouponHistoryDetail... details) {
         ReflectionTestUtils.setField(service, "memberService", memberService);
         ReflectionTestUtils.setField(service, "couponHistoryDao", couponHistoryDao);
+        ReflectionTestUtils.setField(service, "smsCouponDiscountDao", smsCouponDiscountDao);
+        when(smsCouponDiscountDao.countDiscountColumn()).thenReturn(0);
         UmsMember member = new UmsMember();
         member.setId(12L);
         when(memberService.getCurrentMember()).thenReturn(member);

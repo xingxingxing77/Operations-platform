@@ -485,10 +485,14 @@ D74 裁「FA4 本轮只做**评价 AI 分析**面板」，而那面板在 admin 
   判据 `SmsCouponDiscountGeneratedShapeTest` **4 条** + 五发变异各咬一条）；**批153 落 §4 第 2 项**
   （builder 放开 `kind=1` + 双侧界 + 新 `SmsCouponDiscountDao`/`AiMarketingCouponWriter` 的守卫式写口；
   单测 21 条 + IT 2/2 + 四发变异各红；门禁 328→**334**）。
-  ⇒ **今天的真实现状**：折扣券**已经能落库**（列在的库上），但 **C 端结算仍按满减算**（折扣券 `amount` 为 NULL ⇒ 抵扣 0）
-  ⇒ 链**仍不通**，缺口从"写口"挪到了 **§4 第 3 项钱路**（`calcPerCouponAmount` 分岔）与第 4 项展示面。
-  🔴 **钱路那一批动手前必读该件 §8.2/§8.3**：admin 建券走的是**固定列清单**的 `insert`（`SmsCouponServiceImpl:42`）
-  ＝无条件引用 ⇒ 折扣列只许在**条件式**语句与守卫式写口里出现；钱路还要连**读侧 + IT 夹具 + 未迁移形态守卫**一起做。
+  ⇒ **今天的真实现状（2026-10-05 批154 再更正）**：折扣券**已经能落库、C 端结算也认它了** ——
+  `calcPerCouponAmount` 按「有没有折扣位」分岔（满减 = `amount` 逐字不变；折扣 = `总价 × (1 − discount/10)`，
+  定标 2 位 HALF_EVEN），读侧走**守卫式**取列（`SmsCouponDiscountDao` 先探 `information_schema`）；
+  判据 `OrderDiscountCouponIT` **2/2**（未迁移库：满减券逐字不变 + 响应不出现 `discount`；迁移后：券额 = 总价×15%、
+  **分摊之和 == 券额**、实付 == 总价 − 券额、满减券照旧作阳性对照）。⛔ **仍未做的只剩 §4 第 4 项展示面**
+  （券列表/订单详情显示「八五折」而不是 `¥0.00`）—— 那是 **portal / admin 两个前端仓**的活（后端已把 `discount` 带出来）。
+  🔴 **前端接之前必读该件 §8.2~§8.4**：`discount` 与 `amount` 是**互斥的两列**（NULL 区分两类券），
+  前端 ⛔ 不许只读 `amount` 当"券额"（折扣券的 `amount` 是 NULL ⇒ 会渲染成 `¥0.00`）。
 
 
 ## 14. A2.2 **L1 本地精排 sidecar 的 int8 量化档**（批72-补 · 2026-10-01 落码并实测）
