@@ -257,7 +257,20 @@ class OrderDiscountCouponIT {
         assertTrue(!listed.getResponse().getContentAsString().contains("discount"),
                 "🔴 未迁移库里响应体不许出现 discount 字段（出现 = 有路径引用了这一列）");
 
-        // ② 满减券下单：券额 == 面额，逐字不变
+        // ② 🔴 批161：C 端「我的券」这条读口是本批新接的 —— 未迁移库上它同样⛔ 不许引用该列
+        //    （`getCouponList` 走 `SELECT c.*` + BaseResultMap，一旦把 discount 写进那份映射，
+        //     未迁移库上**每一次查我的券**都会 Unknown column）
+        //    ⚠️ 必须在下单**之前**读：下单会把这张券的 use_status 改成 1 ⇒ 它就不在未使用列表里了
+        //       （第一版我把这格放在下单之后，读到的是 data:[] —— 那是夹具时序错，不是产品缺陷）
+        MvcResult mine = mockMvc.perform(get("/member/coupon/list").param("useStatus", "0")
+                .header("Authorization", "Bearer " + token)).andReturn();
+        assertEquals("200", codeOf(mine), "未迁移库上「我的券」必须照常 200，响应=" + mine.getResponse().getContentAsString());
+        String mineBody = mine.getResponse().getContentAsString();
+        assertTrue(mineBody.contains("IT-B154 满减券"), "阳性对照：那张满减券得在未使用列表里，响应=" + mineBody);
+        assertTrue(!mineBody.contains("discount"),
+                "🔴 未迁移库上响应不许出现 discount（出现 = 有路径引用了这一列）");
+
+        // ③ 满减券下单：券额 == 面额，逐字不变
         long cartId = newCart();
         MvcResult placed = generateOrder(token, body(cartId, couponId));
         assertEquals("200", codeOf(placed), "下单失败，响应=" + placed.getResponse().getContentAsString());
@@ -310,6 +323,21 @@ class OrderDiscountCouponIT {
             long orderId2 = orderIdOf(placed2);
             assertEquals("10.00", money("coupon_amount", orderId2),
                     "满减券的券额必须仍等于面额（分岔不许碰满减那一支）");
+
+            // ③ 🔴 批161：C 端「我的券」读口把折扣带出来 —— 这一格证的是**映射层前提**，桩测证不到：
+            //    `getCouponList` 虽然 `SELECT c.*`，但 resultMap 是 `SmsCouponMapper.BaseResultMap`
+            //    （批152 刻意没往里加 discount）⇒ 改前这一页拿到的折扣**恒缺**，顾客把八五折券看成 0 元券。
+            //    用一张**未使用**的新折扣券（前面那两张都被 generateOrder 消费掉了 ⇒ use_status=1 不在这个列表里）
+            newDiscountCoupon("7.00");
+            MvcResult mine = mockMvc.perform(get("/member/coupon/list").param("useStatus", "0")
+                    .header("Authorization", "Bearer " + token)).andReturn();
+            assertEquals("200", codeOf(mine), "我的券列表失败，响应=" + mine.getResponse().getContentAsString());
+            String mineBody = mine.getResponse().getContentAsString();
+            assertTrue(mineBody.contains("IT-B154 折扣券"), "阳性对照：这张折扣券得在列表里，响应=" + mineBody);
+            Matcher discountMatched = Pattern.compile("\"discount\":\\s*([0-9.]+)").matcher(mineBody);
+            assertTrue(discountMatched.find(),
+                    "🔴 响应里必须有 discount 的值（改前 resultMap 不映射这一列 ⇒ portal 的 NON_NULL 口径下整格都不出现），响应=" + mineBody);
+            assertEquals("7.00", discountMatched.group(1), "折扣值必须是库里那一格");
         } finally {
             removeAll();
             if (added && discountColumnCount() == 1) {

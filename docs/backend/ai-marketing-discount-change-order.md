@@ -237,3 +237,20 @@ ALTER TABLE `sms_coupon` DROP COLUMN `discount`;
 
 ⛔ **仍然没实测、且卡在授权那一步**：**值为非空的 `discount` 在真 HTTP 响应里长什么样** —— 现库一张折扣券都没有，要测必须先往**共享 dev 库**写一行 = **DML（另一次授权）**，或改在测试实例上做。
 ⇒ IT 侧早已在真库真容器证到这一格的**服务层+库层**形状（`discount=9.00` + `amount IS NULL`，§8.6），所以缺的只是 HTTP 序列化那一层，风险面低；跨仓展示面那批按上表口径（**字段恒在、值可为 null**）开工，不需要等这一格。
+
+### 8.9 已落：**C 端「可领券」读口的折扣回显**（2026-10-04 批161 · 零 DDL）—— 含一条被自家变异台推翻的前提
+
+§8.6 给 admin 侧补了折扣回显之后，同一个形状去扫 C 端，先判"两条读口都缺"，**其中一条是误判**，现录以免后来者重踩：
+
+| 读口 | SQL 形状 | 批初判断 | 现证 |
+|---|---|---|---|
+| `GET /member/coupon/list`（我的券）| `SmsCouponHistoryDao.xml` 的 `getCouponList` = **`SELECT c.*`** + `resultMap=BaseResultMap` | 「resultMap 没映射 discount ⇒ 恒 NULL ⇒ 要补」 | 🔴 **错**：MyBatis 默认 `autoMappingBehavior=PARTIAL`（本仓无任何配置改过）会把 resultMap 未显式映射的列**自动映射**进 `SmsCoupon.discount` ⇒ 迁移库里这一格本来就带得回来。**证据 = 摘掉填充调用后 IT 仍 2/2 绿**（变异 M1 存活） |
+| `GET /member/coupon/listByProduct/{id}`（商品页可领券）| `couponMapper.selectByExample` ⇒ **`Base_Column_List`**（批152 刻意不含该列）| 「SQL 没这列 ⇒ 恒 NULL ⇒ 要补」 | ✅ **对**：列不在结果集里，自动映射无从谈起 ⇒ **本批唯一真实修复** |
+
+**为什么这条误判值得进文档**：它的后果是**白加两条 SQL**（每次查"我的券"探一次 `information_schema` + 批取一次），而且一旦加了，判据就会把"这一格靠自动映射"这件事**永久隐去**——下一位再把 `getCouponList` 改成显式列清单时，就没人知道那一格是谁在维持的。⇒ 处置：`list()` **不加**，源码注释写明理由，判据① 反过来钉「⛔ 不许多查」（变异 M1' 加回去 ⇒ 判据红）。
+
+**交付**（`mall-portal`）：🆕 `fillCouponsDiscount(List<SmsCoupon>)` = 探列 + 批取 + 回填的**唯一落点**（把批154 给 `listCart` 写的那份收进来，`fillDiscounts` 改为委托）；接进 `listByProduct`；`CouponListByProductGuardTest` **预防性**补注 `smsCouponDiscountDao` 并 stub 成 0（未迁移形态），⛔ 不给生产码加 null 兜底。
+
+**读数**：新单测 `MemberCouponDiscountReadTest` **5/5**；既有 `CouponListByProductGuardTest` **2/2** 不回退；IT `OrderDiscountCouponIT` **2/2**（两半各加一格「我的券」，无新 `@Test` ⇒ IT 条数不动）；🔴 **第一轮变异 5 发 → 2 发存活（前提错 / 死代码，均已按处置删除并反写判据）；第二轮重建锚点 5 发 → 存活 0**；**门禁 348 → 353**（portal 174→179）；`baseline_it_combined` 仍 **222**。
+
+🔴 **可复用口径（详见 `docs/testing.md` §54）**：判"某一列读不读得回来"要按 **SQL 实际返回哪些列**论 —— `SELECT c.*` + 未声明列 = 自动映射照旧生效；只有**显式列清单**（`Base_Column_List`、`getDetailList` 那种逐列别名）才真的会缺列。这条判断⛔ 不能只靠读 resultMap 下结论，必须由真 MyBatis 的 IT 或变异存活来定。

@@ -7,6 +7,7 @@ import com.dev.mall.mapper.SmsCouponProductRelationMapper;
 import com.dev.mall.model.PmsProduct;
 import com.dev.mall.model.SmsCoupon;
 import com.dev.mall.model.SmsCouponProductRelation;
+import com.dev.mall.portal.dao.SmsCouponDiscountDao;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -34,6 +35,8 @@ class CouponListByProductGuardTest {
     private final SmsCouponProductCategoryRelationMapper categoryMapper = mock(SmsCouponProductCategoryRelationMapper.class);
     private final PmsProductMapper productMapper = mock(PmsProductMapper.class);
     private final SmsCouponMapper couponMapper = mock(SmsCouponMapper.class);
+    /** 批161：{@code listByProduct} 末尾多了守卫式回显 ⇒ 必须注上，否则本类那条阳性对照直接 NPE（批154 踩过同形自伤）。 */
+    private final SmsCouponDiscountDao discountDao = mock(SmsCouponDiscountDao.class);
     private final UmsMemberCouponServiceImpl service = new UmsMemberCouponServiceImpl();
 
     private void wire() {
@@ -41,6 +44,9 @@ class CouponListByProductGuardTest {
         ReflectionTestUtils.setField(service, "couponProductCategoryRelationMapper", categoryMapper);
         ReflectionTestUtils.setField(service, "productMapper", productMapper);
         ReflectionTestUtils.setField(service, "couponMapper", couponMapper);
+        ReflectionTestUtils.setField(service, "smsCouponDiscountDao", discountDao);
+        // 🔴 stub 成 0 = 「未迁移形态」⇒ 探列即返回、一次都不引用该列 ⇒ 本批之前的行为逐字不变（⛔ 不给生产码加 null 兜底）
+        when(discountDao.countDiscountColumn()).thenReturn(0);
         when(relationMapper.selectByExample(any())).thenReturn(List.of());
         when(categoryMapper.selectByExample(any())).thenReturn(List.of());
     }

@@ -928,3 +928,19 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
 - **零写入怎么证**：探针前后各取一次只读计数（`count(*)`、`discount IS NOT NULL`、按夹具前缀 `name LIKE 'B160%'`）⇒ **三个数逐字不变**才算"真没写"，
   ⛔ 别只靠"我猜守卫在前面所以不会写"。取证 `logs/2026-10-04-批160-真HTTP那一格活体与零写入复核.md`。
 
+## 54. 「resultMap 没显式映射」≠「拿不到值」：两条存活变异换来的口径（批161，新建 `MemberCouponDiscountReadTest` 5 条）
+
+- **事实**：MyBatis 默认 `autoMappingBehavior=PARTIAL`（本仓 `grep autoMapping|map-underscore` 只有注释命中，⛔ 无配置改动）⇒ `resultMap` 里**没有显式映射**的列，只要**结果集里有这一列**且目标类有同名属性，就会被**自动映射**。
+  ⇒ 对 `SELECT c.*` 这类整表返回的 SQL（本仓例：`SmsCouponHistoryDao.getCouponList`），批152 不把 `discount` 加进 `BaseResultMap` **并不导致读不到值**。
+  真正会缺列的是**显式列清单**：`SmsCouponMapper.Base_Column_List`（`selectByExample` 用它）与 `getDetailList`（逐列别名）—— 那两处才是批154/批161 需要守卫式回显的地方。
+- **这条事实是怎么被发现的（比结论更值得记）**：批161 第一版给「我的券」也加了守卫式回显，判据全绿；变异台打 M1「摘掉 `list()` 里那道调用」时 —— 🔴 **单测① 红，但 `OrderDiscountCouponIT` 仍 2/2 绿**。
+  IT 绿说明**真 MyBatis + 真库**下那一格本来就有值 ⇒ 生产里那段调用不可观察 ⇒ 属「存活三类」里的第二类（该支不可观察）⇒ **删代码**，并把判据① 反写成「这条⛔ 不许多查」（再配 M1'「加回去 ⇒ ① 红」让新判据有牙）。
+  同批另一发 M4「摘掉 `CollUtil.isEmpty` 早退 ⇒ 判据仍绿」是同一族：**那行是死代码，删**，判据改钉同行真承重的 `withId.isEmpty()`（M4' 摘它 ⇒ ④ 红）。
+- **口径三条**：
+  1. 判「某列读不读得回来」**按 SQL 实际返回哪些列论**，⛔ 不要按 resultMap 有没有写那格推断；
+  2. 这类推断只能由**真 MyBatis 的 IT** 或**变异存活**来定 —— 桩测（mock DAO）对此**完全无声**，它连自动映射这一层都不经过；
+  3. 变异存活不是失败，是**发现式**：本批两条存活各自换到一处删除 + 一处判据反写；⛔ 别把存活解释成"判据够多了少这一条无所谓"。
+- **同批三次工装/夹具错（都没进结论，列出来当代价清单）**：① `-Dtest=A+B` 当分隔符 ⇒ surefire **零命中却 `BUILD SUCCESS`**，信号是**一条 `Tests run` 都没打**（分隔符要用逗号）；② 判据④ 把关联表 stub 成空表 ⇒ `listByProduct` 在 `:252` 提前 `return new ArrayList<>()` ⇒ 断言读空表 = **恒真假绿**，补 `assertEquals(2, out.size())` 前置；③ IT 新增格放在下单**之后** ⇒ 券已被 `use_status=1` 消费、`useStatus=0` 列表读到 `data:[]`（夹具时序错，不是产品缺陷）。
+- **读数**：新单测 **5/5**；既有 `CouponListByProductGuardTest` **2/2** 不回退；IT **2/2**（53.37 s，两半各加一格，无新 `@Test` ⇒ 条数不动；生产码改完**重跑再 2/2**）；🔴 第二轮变异 **5 发 / 存活 0**；还原 `MD5=5e1fc134dc25c8d39cf02d3c46803fd4` 逐字；**门禁 348 → 353**（portal 174→179 / 42.452 s / `32+0+95+37+179+0+10`）；`baseline_it_combined` 仍 **222 真数**。
+- 取证 `logs/2026-10-04-批161-可领券折扣回显与两条存活变异推翻前提.md`、纸面 §8.9。
+

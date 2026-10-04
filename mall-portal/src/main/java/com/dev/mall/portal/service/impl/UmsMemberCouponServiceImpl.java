@@ -20,7 +20,9 @@ import java.math.BigDecimal;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
@@ -110,38 +112,59 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
 
     /**
      * 批154 · 折扣券的**读侧**（守卫式）：把 {@code sms_coupon.discount} 填进每张券里，钱路才看得见折扣。
-     *
-     * <p>🔴 为什么是"守卫式"而不是把 {@code c.discount} 加进 {@code getDetailList} 的列清单：那条 SQL
-     * **无条件**执行，而这一列**不是所有库都有**（变更单 §2 的 DDL 只在云机 dev 库执行过）⇒ 加进去等于
-     * 未迁移库上每一次 {@code listCart} 都 {@code Unknown column}。这里先探列，列不在就**一次都不引用**它
-     * （未迁移库上老行为逐字不变）。
-     *
-     * <p>成本：命中时多一条 {@code information_schema} 计数 + 一条按 id 的批查（券数量级 = 会员手上的券）。
+     * 🔴 批161：探测与填充那套只留 {@link #fillCouponsDiscount} 一份实现，本方法只负责从明细里把券取出来
+     * （C 端一共**三条**券读口要看得见折扣，两份并存的探列口径迟早漂）。
      */
     private void fillDiscounts(List<SmsCouponHistoryDetail> details) {
         if (CollUtil.isEmpty(details)) {
             return;
         }
-        if (smsCouponDiscountDao.countDiscountColumn() == 0) {
+        List<SmsCoupon> coupons = new ArrayList<>();
+        for (SmsCouponHistoryDetail detail : details) {
+            if (detail.getCoupon() != null) {
+                coupons.add(detail.getCoupon());
+            }
+        }
+        fillCouponsDiscount(coupons);
+    }
+
+    /**
+     * 批161 · 券对象列表的折扣**守卫式回显**（唯一落点；配方 = 批154 + 批158 admin 那侧同一形状）。
+     *
+     * <p>🔴 为什么不能在 SQL 层补：{@code discount} 既不在 {@code SmsCouponMapper.Base_Column_List}
+     * 也没进 {@code BaseResultMap}（批152 刻意留的 —— 那两处**每次券查询都执行**，加进去 ⇒ 未迁移库上
+     * 每一次券列表都 {@code Unknown column}）。⇒ 只能先探列（查 {@code information_schema}，不引用该列本身），
+     * 列在才按 id 批取、再填回对象。
+     *
+     * <p>🔴 批161 补的是被漏掉的那两条读口：会员「我的券」{@code /member/coupon/list} 与商品详情「可领券」
+     * {@code /member/coupon/listByProduct/{id}} —— 批154 只给了购物车那条，而钱路之外的**展示**同样要看得见折扣：
+     * 折扣券在 {@code sms_coupon} 上 {@code amount} 恒为 NULL（批153 的不变量），⛔ 前端只读 {@code amount}
+     * 就会把一张八五折券显示成"0 元券"。
+     *
+     * <p>⚠️ 未迁移库上老行为逐字不变：探列返回 0 就**一次都不引用**该列。空列表连探列都不发生。
+     */
+    private void fillCouponsDiscount(List<SmsCoupon> coupons) {
+        List<SmsCoupon> withId = new ArrayList<>();
+        for (SmsCoupon coupon : coupons) {
+            if (coupon != null && coupon.getId() != null) {
+                withId.add(coupon);
+            }
+        }
+        // 🔴 这一格才是承重（M4 存活现证：前面再放一个 CollUtil.isEmpty 早退是死代码，摘掉它判据照样红 ⇒ 已删）：
+        //     空表 / 全空 id ⇒ 连探列都不发生；未迁移库（探列=0）⇒ ⛔ 一次都不引用该列
+        if (withId.isEmpty() || smsCouponDiscountDao.countDiscountColumn() == 0) {
             return;
         }
         List<Long> ids = new ArrayList<>();
-        for (SmsCouponHistoryDetail detail : details) {
-            if (detail.getCoupon() != null && detail.getCoupon().getId() != null) {
-                ids.add(detail.getCoupon().getId());
-            }
+        for (SmsCoupon coupon : withId) {
+            ids.add(coupon.getId());
         }
-        if (ids.isEmpty()) {
-            return;
-        }
-        java.util.Map<Long, BigDecimal> discountById = new java.util.HashMap<>();
+        Map<Long, BigDecimal> discountById = new HashMap<>();
         for (SmsCouponDiscountRow row : smsCouponDiscountDao.selectDiscounts(ids)) {
             discountById.put(row.getCouponId(), row.getDiscount());
         }
-        for (SmsCouponHistoryDetail detail : details) {
-            if (detail.getCoupon() != null) {
-                detail.getCoupon().setDiscount(discountById.get(detail.getCoupon().getId()));
-            }
+        for (SmsCoupon coupon : withId) {
+            coupon.setDiscount(discountById.get(coupon.getId()));
         }
     }
 
@@ -262,13 +285,22 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
                 .andStartTimeLessThan(new Date())
                 .andUseTypeNotEqualTo(0)
                 .andIdIn(allCouponIds));
-        return couponMapper.selectByExample(couponExample);
+        List<SmsCoupon> coupons = couponMapper.selectByExample(couponExample);
+        // 🔴 批161：商品详情页「可领券」同理 —— selectByExample 走 Base_Column_List（不含 discount）⇒ 改前恒 NULL，
+        //     而折扣券的 amount 本来就是 NULL（批153 的不变量）⇒ 顾客在这一页看到的是"0 元券"
+        fillCouponsDiscount(coupons);
+        return coupons;
     }
 
     @Override
     public List<SmsCoupon> list(Integer useStatus) {
         UmsMember member = memberService.getCurrentMember();
-        return couponHistoryDao.getCouponList(member.getId(),useStatus);
+        // 🔴 批161 原判据「这条也要回显」被自家变异台**推翻**了：getCouponList 是 `SELECT c.*`，
+        //     而 MyBatis 默认 autoMappingBehavior=PARTIAL ⇒ resultMap 里没显式映射的列会**自动映射**进
+        //     SmsCoupon.discount ⇒ 迁移库里这一格本来就带得回来（IT 摘掉 fillCouponsDiscount 仍 2/2 绿 = 现证）。
+        //     ⇒ 这里⛔ 不加守卫式回显：加了就是**每次查我的券多两条 SQL 而行为一字不变**（M1 存活那一发换来的结论）。
+        //     真缺这一格的只有 listByProduct（走 Base_Column_List，SQL 里压根没这列）与 getDetailList（显式列清单）两条。
+        return couponHistoryDao.getCouponList(member.getId(), useStatus);
     }
 
     private BigDecimal calcTotalAmount(List<CartPromotionItem> cartItemList) {
