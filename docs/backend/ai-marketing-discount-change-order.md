@@ -190,3 +190,34 @@ ALTER TABLE `sms_coupon` DROP COLUMN `discount`;
 
 ⛔ **仍未做（口径不变，但形状变了）**：**"把折扣券改回满减"依然需要一个显式的前端控件**才能落地 —— 区别在于：改前它是**静默错钱**，现在它是**被拒 + 一句说清原因的话**；而读侧已经把 `discount` 回显出来了 ⇒ 跨仓展示面那一批（`logs/2026-10-04-跨仓提示词-折扣券展示面.md`）现在**有条件**做这个控件（表单送出 `discount=null + amount>0` 才第一次真正等于"我要改成满减"）。
 
+### 8.7 已落：**守卫那句「原话」现在真能递到运营眼前**（admin 券控制器的异常出口，2026-10-04 批159）
+
+§8.5/§8.6 各留了一句「消息常量唯一落点 / 话要说清缺什么、去哪儿办」，但**后台那条链的控制器当年没接**：
+`SmsCouponController.add/update` 直接调 service，而 `GlobalExceptionHandler` **刻意没有 catch-all**
+（该文件 `:39-47` 原文：「**没有加 catch-all**：404/405/400 由 Spring 自己发，保留 HTTP 语义」+「故意**不**收
+`InvalidDataAccessResourceUsageException`…免得把真 bug 洗成『服务暂时不可用』」）⇒ `IllegalStateException` 一路裸抛成
+`HTTP 500`，而 Boot 默认 `include-message=never` ⇒ 响应体里 `message` 是**空的**。
+守卫本身是对的（数据确实没写错，IT 证过），但**那句为运营写的话只响亮在日志里**。
+
+🔴 修法照**既有口径**而不是发明新形状：AI 那条链当年就接了（`AiMarketingController:71-76`，批153 落）
+⇒ 本批给后台两个方法各补同一道 `catch (IllegalStateException e) → CommonResult.failed(e.getMessage())`；
+⛔ **只接 `IllegalStateException`**（放宽成 `Exception` = 把真 bug 洗成 `code:500 操作失败`，正是上面那条既有口径要避免的），
+⛔ **不动 `GlobalExceptionHandler`**。判据④ 专门钉这条边界，变异 M4（放宽成 `Exception`）确实红在它。
+
+**读数**（批159，A 档零服务）：新单测 `SmsCouponControllerRejectMessageTest` **4/4**（1.227 s）；🔴 **变异四发 / 存活 0**
+（M1 create 丢原话→①、M2 update 丢原话→②、M3 create 压根不接→① `Errors:1`（异常真穿透）、M4 放宽成 `Exception`→④）；
+**门禁 344 → 348**（admin 91→95 / 32.451 s）；本批零 IT 改动 ⇒ `baseline_it_combined` 仍 **222 真数**。
+
+**顺带结掉的两格账面**：
+
+1. 🔴 **现库没有历史「两条腿」脏行**（批158 只挡住了以后，这半句当时没有读数）—— 经 `.qoder-tmp/cloud-sql.ps1` 只读问云机 `mall` 库：
+   `discount` 列在否 = **1**、`sms_coupon` 总行数 = **6**、`amount IS NOT NULL` = **6**（🔴 这就是阳性对照：同形状能回数，
+   所以下面的 0 不是"WHERE 写错了"）、`discount IS NOT NULL` = **0**、两列同时非空 = **0** ⇒ ⛔ **不欠一次性数据修复**；
+   同时也意味着**现库一张折扣券都没有** ⇒ §8.6 那句「后台看不见折扣券」在生产数据上还没真发生过。
+2. ✅ **跨仓展示面可以直接按「字段恒在、值可为 null」写**：`mall-admin` 本地 `application*.yml` 与 Nacos 侧
+   `config/admin/mall-admin-dev.yaml`/`-prod.yaml` **两处都零 `jackson` 配置** ⇒ Boot 默认序列化 ⇒ `discount` 这一格
+   **为 null 也会出现在 JSON 里**（静态口径；运行时那一格仍属 🟡，见下）。
+
+⛔ **仍未实测（写明卡在哪一步，不是"忘了"）**：真 `HTTP` 那两格要起 `mall-admin`（D 档），而**值非空**那一支还必须先往**共享 dev 库**
+写一张折扣券 = **DML，另一次授权**（§2 口径：DML 不是本会话能自拍的）。⇒ 归"用户放行起服务 + 允许造夹具数据"那一轮，或归跨仓展示面那批在**测试实例**上做。
+

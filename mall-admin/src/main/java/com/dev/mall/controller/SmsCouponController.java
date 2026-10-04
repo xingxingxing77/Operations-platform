@@ -27,7 +27,15 @@ public class SmsCouponController {
     @RequestMapping(value = "/create", method = RequestMethod.POST)
     @ResponseBody
     public CommonResult add(@RequestBody SmsCouponParam couponParam) {
-        int count = couponService.create(couponParam);
+        int count;
+        try {
+            count = couponService.create(couponParam);
+        } catch (IllegalStateException e) {
+            // 🔴 批159：守卫的拒绝（列不在 / 两条腿）把话**原样带出去** —— 形状照 AiMarketingController:73-75。
+            //     不加这一层，运营拿到的是裸 HTTP 500 而 message 在 Boot 默认 include-message=never 下是空的
+            //     ⇒ 批156/158 那句"说清缺什么、去哪儿办"只响亮在日志里（⛔ 不做 catch-all，见 GlobalExceptionHandler:39）
+            return CommonResult.failed(e.getMessage());
+        }
         if(count>0){
             return CommonResult.success(count);
         }
@@ -49,7 +57,13 @@ public class SmsCouponController {
     @RequestMapping(value = "/update/{id}", method = RequestMethod.POST)
     @ResponseBody
     public CommonResult update(@PathVariable Long id,@RequestBody SmsCouponParam couponParam) {
-        int count = couponService.update(id,couponParam);
+        int count;
+        try {
+            count = couponService.update(id, couponParam);
+        } catch (IllegalStateException e) {
+            // 🔴 批159：同 create 一道（批158 那条「两条腿」的拒就发生在这里）
+            return CommonResult.failed(e.getMessage());
+        }
         if(count>0){
             return CommonResult.success(count);
         }

@@ -888,3 +888,27 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
 - ⚠️ **未覆盖的一格（写进台账不粉饰）**：IT 直调 service（照批156 形制），⛔ 没量过 `SmsCouponController` 出去的**那份 HTTP JSON 现在多了一格 `discount`** ⇒ 标 🟡，归跨仓展示面那一批第一次覆盖。
 - 🔴 **可复用口径（升格成纪律，适用面比本批大）**：**立完一条不变量，要当场问「违反这条不变量的路径上，有没有一条判据会红？」—— 没有 ⇒ 那条不变量只是注释。** 两个"各自全绿"的半边（能不能写进这一列 / 钱路认不认这一列）之间那一格最容易漏，因为它不产生任何异常。与 §50（靠"结果为零"反证要先问有没有事务抹掉痕迹）、§35（值没变 ≠ 没写）同族。
 - 取证 `logs/2026-10-04-批158-折扣券两条腿守卫与后台折扣回显.md`、纸面 `docs/backend/ai-marketing-discount-change-order.md` §8.6。
+
+## 52. 守卫的「原话」出口：控制器只接 `IllegalStateException`（批159，新建 `SmsCouponControllerRejectMessageTest` 4 条 · A 档零服务）
+
+- **为什么这条要单独立节**：批156/158 把守卫做到"数据不会写错"之后，界面上**仍然拿不到那句解释** ——
+  `SmsCouponController.add/update` 不接异常，而 `GlobalExceptionHandler` **刻意没有 catch-all**（`:39-47` 原文，为保 404/405/400 的
+  HTTP 语义、且故意不收坏 SQL 那一支）⇒ `IllegalStateException` 裸抛成 `HTTP 500`，Boot 默认 `include-message=never` ⇒ **message 为空**。
+  🔴 **守卫越正确，越没人发现话没送到**：数据没写错 ⇒ 任何断言都不红。这是 §51 那条纪律（"立完不变量要当场问违反它的路径上有没有判据会红"）
+  在**出口那一侧**的同族漏格。
+- **形状照既有口径，不发明**：AI 那条链当年就在控制器接并原样带出（`AiMarketingController:71-76`，批153）⇒ 本批给后台两个方法各补同一道，
+  ⛔ 不放宽成 `Exception`、⛔ 不动全局 advice。
+- **判据 4 条**：① `code:500` + message 含 `discount 列` **且**含那份件的号；② "两条腿"的原话两条子句都在；
+  ③ 🔴 **阳性对照**：正常建/改仍 `code:200`、`data=1`（否则①②可能恒真）；④ 🔴 **反向边界**：`IllegalArgumentException` 与 `RuntimeException`
+  **必须照样穿透**（`assertThrows`）—— 这条是把"只接一种异常"从注释变成有牙的东西。
+- 🔴 **变异四发 / 存活 0**（基线自证先行 `4/4 rc=0`）：M1 create 丢原话→①(`F=1`)、M2 update 丢原话→②(`F=1`)、
+  M3 create 压根不接→①(**`E=1`**，异常真穿透)、**M4 两处 catch 放宽成 `Exception`→④(`F=1`)**。
+  锚点自证：`return CommonResult.failed(e.getMessage());` 与 `} catch (IllegalStateException e) {` **各命中 2 次**
+  （create/update 正文逐字相同）⇒ 按"第几处"切并要求 `count==2`，⛔ 不用行号猜。还原 `MD5=ebb3ecfc0f1673723681f73c9ee9fc31` 逐字 + `MUTANT` 残留 0。
+- **读数**：单测 **4/4**（1.227 s）；**门禁 344 → 348**（admin 91→95 / `BUILD SUCCESS` / 32.451 s / `32+0+95+37+174+0+10` 求和自证）；
+  零 IT 改动 ⇒ `baseline_it_combined` 仍 **222 真数**。
+- ⚪ **一条工装自伤（照实记，教训进 `AGENTS.md` §8 同族）**：现库对账第一次我写了 `WHERE deleted=1` ⇒ `ERROR 1054 Unknown column 'deleted'`
+  （`sms_coupon` 无软删列，是把别表形状套过来的臆造列名）⇒ **该格作废、没写进结论**，改用「列在否 / 总行数 / `amount` 非空」三条阳性对照。
+  🔴 一般化：**报"库里没有"之前，先让同形状的查询回数一次。**
+- 取证 `logs/2026-10-04-批159-券控制器异常出口与现库两条腿对账.md`、纸面 §8.7。
+
