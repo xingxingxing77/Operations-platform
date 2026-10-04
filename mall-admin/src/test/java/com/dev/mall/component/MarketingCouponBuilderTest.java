@@ -10,6 +10,7 @@ import java.util.Date;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -19,9 +20,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>两条主线：
  * <ol>
  *   <li>**每个字段都重校验**（⛔ 不信浏览器）：越界一律拒；</li>
- *   <li>🔴 **语义不支持的形状明确拒**：{@code discountKind=1}（折扣）与 {@code scopeProductId}（限定商品）
- *       —— 前者若被错映射成 {@code type=1} 会静默建出一张**会员赠券**（券表没有折扣语义）；
- *       后者要写关系表，本版不做。</li>
+ *   <li>🔴 **两类券各占一列**（批153）：满减写 {@code amount}、折扣写 {@code discount}（单位「折」，界 {@code 1.00~9.90}），
+ *       另一列必须 **NULL**；⛔ 折扣不许被映射成 {@code type=1}（那是**会员赠券**）。</li>
+ *   <li>🔴 **仍明确拒的形状**：{@code scopeProductId}（限定商品）—— 要写关系表，本版不做。</li>
  * </ol>
  *
  * <p>外加一条**防空填**：{@code publishCount}/{@code enableTime} 漏填会静默落 NULL（本仓踩过），
@@ -78,12 +79,52 @@ class MarketingCouponBuilderTest {
     }
 
     @Test
-    void percentKindIsRejectedInsteadOfBeingMisMappedOntoType() {
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-                () -> MarketingCouponBuilder.build(request("八五折券", 1, null, "0", 7, null, 10), NOW));
+    void discountCouponCarriesPercentAndLeavesAmountNull() {
+        // 批153：kind=1（折扣）起支持 —— 8.50 = 八五折，界内
+        AiMarketingConfirmRequest req = new AiMarketingConfirmRequest("八五折券", 1, null,
+                new BigDecimal("8.50"), new BigDecimal("0"), 7, null, 10);
 
-        assertTrue(e.getMessage().contains("没有折扣语义"),
-                "要断「语义不支持」这句原话；⛔ 别只断「满减」—— amount 必填那条报错里也含「满减」，断宽了会恒真：" + e.getMessage());
+        SmsCouponParam param = MarketingCouponBuilder.build(req, NOW);
+
+        assertEquals(0, new BigDecimal("8.50").compareTo(param.getDiscount()), "percent 原样进 discount（单位：折）");
+        assertNull(param.getAmount(), "🔴 折扣券的 amount 必须是 NULL（NULL 才是「非满减券」的判据）");
+        assertEquals(0, param.getType(), "⛔ 折扣不许写成 type=1（那是「会员赠券」）");
+        assertEquals(0, param.getUseType());
+    }
+
+    @Test
+    void discountBoundsAreCheckedOnBothSides() {
+        // 边界内：1.00（不打折）与 9.90（一折）都要放行
+        assertEquals(0, new BigDecimal("1.00").compareTo(
+                MarketingCouponBuilder.build(discount("1.00"), NOW).getDiscount()));
+        assertEquals(0, new BigDecimal("9.90").compareTo(
+                MarketingCouponBuilder.build(discount("9.90"), NOW).getDiscount()));
+
+        // 边界外：两侧各一条反证（⛔ 只校一侧 = 另一半随便传）
+        assertTrue(assertThrows(IllegalArgumentException.class,
+                () -> MarketingCouponBuilder.build(discount("0.99"), NOW)).getMessage().contains("percent"),
+                "0.99 必须被拒，且报错要点名 percent");
+        assertTrue(assertThrows(IllegalArgumentException.class,
+                () -> MarketingCouponBuilder.build(discount("9.91"), NOW)).getMessage().contains("percent"),
+                "9.91 必须被拒");
+        // 漏填 percent（amount 给了也不算数 —— 折扣券不看 amount）
+        assertTrue(assertThrows(IllegalArgumentException.class,
+                () -> MarketingCouponBuilder.build(request("折扣券", 1, "50", "0", 7, null, 10), NOW))
+                .getMessage().contains("percent"),
+                "kind=1 但没给 percent ⇒ 必须拒（⛔ 不许拿 amount 顶上）");
+    }
+
+    private static AiMarketingConfirmRequest discount(String percent) {
+        return new AiMarketingConfirmRequest("折扣券", 1, null, new BigDecimal(percent),
+                new BigDecimal("0"), 7, null, 10);
+    }
+
+    @Test
+    void scopedProductCouponIsStillRejected() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> MarketingCouponBuilder.build(request("限定商品券", 0, "50", "0", 7, 26L, 10), NOW));
+
+        assertTrue(e.getMessage().contains("全场通用"), e.getMessage());
     }
 
     @Test

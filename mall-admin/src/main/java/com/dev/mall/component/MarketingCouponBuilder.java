@@ -14,13 +14,14 @@ import java.util.regex.Pattern;
  * 每一项都重校验（界与 mall-ai 的 {@code parse_proposal} 同一套，Java 侧是**权威**），
  * 然后由本类**自己拼** {@code SmsCouponParam}，⛔ 不把请求体当券直接插。
  *
- * <p>🔴 **本类只支持"满减 + 全场通用"**，另两种形状**明确拒**而不是错映射：
+ * <p>🔴 **本类支持"满减 / 折扣 + 全场通用"**；另外那种形状**明确拒**而不是错映射：
  * <ul>
- *   <li>{@code discountKind=1}（折扣）：{@code sms_coupon} **没有折扣语义** ——
- *       {@code OmsPortalOrderServiceImpl.calcPerCouponAmount} 拿 {@code amount} 按比例分摊，
- *       那是满减；而 {@code sms_coupon.type} 是**券的种类**（0 全场赠券/1 会员赠券/2 购物赠券/3 注册赠券），
- *       ⛔ 把"折扣"写成 {@code type=1} 会静默建出一张**会员赠券**（`app/chains/marketing.py` 里那条
- *       "与 sms_coupon.type 同义"的注释是误读，批77-4 已就地更正）。</li>
+ *   <li>{@code discountKind=0}（满减）：写 {@code amount}（{@code discount} 留 NULL）。</li>
+ *   <li>{@code discountKind=1}（折扣）：🔴 **批153 起支持** —— 写 {@code discount}（单位取「折」：{@code 8.50} = 八五折，
+ *       与 mall-ai 的 {@code percent} 同口径，界 {@code 1.00~9.90}），{@code amount} **留 NULL**。
+ *       落库要靠 {@link AiMarketingCouponWriter} 的**守卫式写口**：列不在（未迁移库）⇒ 在建券**之前**明确拒。
+ *       ⛔ 不许把"折扣"写成 {@code sms_coupon.type=1} —— 那是**券的种类**（0 全场赠券/1 会员赠券/2 购物赠券/3 注册赠券），
+ *       写了会静默建出一张**会员赠券**（`app/chains/marketing.py` 里那条"与 sms_coupon.type 同义"的注释是误读，批77-4 已就地更正）。</li>
  *   <li>{@code scopeProductId}（限定商品）：要写 {@code sms_coupon_product_relation}，
  *       本版不做 ⇒ 拒，让运营去后台直接建。</li>
  * </ul>
@@ -48,6 +49,12 @@ public final class MarketingCouponBuilder {
     private static final int NAME_MAX = 32;
     private static final BigDecimal AMOUNT_MIN = new BigDecimal("1");
     private static final BigDecimal AMOUNT_MAX = new BigDecimal("10000");
+    /**
+     * 折扣的界（批153）：{@code 1.00} = 不打折 / {@code 9.90} = 一折，与 mall-ai 的 {@code percent} **同一套**，
+     * 计算式 = {@code 优惠金额 = 可用商品总价 × (1 − discount / 10)}。双侧都校（⛔ 不放单侧）。
+     */
+    private static final BigDecimal DISCOUNT_MIN = new BigDecimal("1.00");
+    private static final BigDecimal DISCOUNT_MAX = new BigDecimal("9.90");
     private static final BigDecimal MIN_POINT_MIN = BigDecimal.ZERO;
     private static final BigDecimal MIN_POINT_MAX = new BigDecimal("1000000");
     private static final int DAYS_MIN = 1;
@@ -84,14 +91,16 @@ public final class MarketingCouponBuilder {
         if (kind == null) {
             throw new IllegalArgumentException("discountKind 必填");
         }
-        if (kind == KIND_PERCENT) {
-            throw new IllegalArgumentException(
-                    "本版只支持满减券（discountKind=0）：券表没有折扣语义，折扣券请在后台直接建");
-        }
-        if (kind != KIND_AMOUNT) {
+        if (kind != KIND_AMOUNT && kind != KIND_PERCENT) {
             throw new IllegalArgumentException("discountKind 只能是 0（满减）或 1（折扣）");
         }
-        requireRange(request.amount(), AMOUNT_MIN, AMOUNT_MAX, "amount（满减金额）");
+        // 批153：kind=1 起支持 —— 校验的是 percent（「折」口径），amount 那一栏**不看也不用**
+        boolean discountCoupon = kind == KIND_PERCENT;
+        if (discountCoupon) {
+            requireRange(request.percent(), DISCOUNT_MIN, DISCOUNT_MAX, "percent（折扣，8.50 = 八五折）");
+        } else {
+            requireRange(request.amount(), AMOUNT_MIN, AMOUNT_MAX, "amount（满减金额）");
+        }
         BigDecimal minPoint = request.minPoint() == null ? BigDecimal.ZERO : request.minPoint();
         requireRange(minPoint, MIN_POINT_MIN, MIN_POINT_MAX, "minPoint（使用门槛）");
         requireRange(request.days(), DAYS_MIN, DAYS_MAX, "days（有效天数）");
@@ -104,7 +113,11 @@ public final class MarketingCouponBuilder {
         param.setName(name);
         param.setType(COUPON_TYPE_ALL_GIFT);
         param.setPlatform(PLATFORM_ALL);
-        param.setAmount(request.amount());
+        // 🔴 两类券各占一列、另一列必须为 NULL（纸面 §2 口径 2：用 NULL 区分两类券，不加判别列）
+        param.setAmount(discountCoupon ? null : request.amount());
+        if (discountCoupon) {
+            param.setDiscount(request.percent());
+        }
         param.setMinPoint(minPoint);
         param.setUseType(USE_TYPE_ALL);
         param.setPerLimit(PER_LIMIT);

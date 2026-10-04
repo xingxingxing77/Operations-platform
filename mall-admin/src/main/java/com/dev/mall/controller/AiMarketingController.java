@@ -2,11 +2,11 @@ package com.dev.mall.controller;
 
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.dto.UserDto;
+import com.dev.mall.component.AiMarketingCouponWriter;
 import com.dev.mall.component.AiOperationsPermission;
 import com.dev.mall.component.MarketingCouponBuilder;
 import com.dev.mall.dto.AiMarketingConfirmRequest;
 import com.dev.mall.dto.SmsCouponParam;
-import com.dev.mall.service.SmsCouponService;
 import com.dev.mall.service.UmsAdminService;
 
 import io.swagger.v3.oas.annotations.Operation;
@@ -31,10 +31,13 @@ import java.util.Map;
  *       身份（{@code adminId}）只从会话取，⛔ 请求体里压根没有这个字段。</li>
  *   <li>**营销权限**（{@link AiOperationsPermission}，与换票口**同一处**判定）。</li>
  *   <li>**服务端重建 payload**（{@link MarketingCouponBuilder}）：请求体逐字段重校验，
- *       ⛔ 不信浏览器；折扣/限定商品这两类本版**明确拒**，不做错映射。</li>
+ *       ⛔ 不信浏览器；限定商品那一类本版**明确拒**，不做错映射。</li>
  * </ol>
  *
- * <p>⛔ 不新建写口：落库走**现有**的 {@link SmsCouponService#create}（与后台 {@code POST /coupon/create} 同一条链）。
+ * <p>⛔ 不新建写口：落库走 {@link AiMarketingCouponWriter}（内部调**现有**的
+ * {@code SmsCouponService#create}，与后台 {@code POST /coupon/create} 同一条链）；
+ * 🔴 批153 起 `discountKind=1`（折扣）**支持**，折扣列靠该 writer 的**守卫式写口**落
+ * （列不在 ⇒ 建券之前就拒）。
  * ⛔ {@code rationale} 不进任何落库字段（备注由 builder 写死）。
  */
 @Controller
@@ -45,7 +48,7 @@ public class AiMarketingController {
     @Autowired
     private UmsAdminService umsAdminService;
     @Autowired
-    private SmsCouponService couponService;
+    private AiMarketingCouponWriter couponWriter;
 
     @Operation(summary = "确认落库一条 AI 营销建议（需后台登录态 + 营销权限；服务端重建券参数）")
     @RequestMapping(value = "/confirm", method = RequestMethod.POST)
@@ -65,9 +68,11 @@ public class AiMarketingController {
             // 重校验失败：把原因原样带出去（那条话是给运营看的），⛔ 不落任何东西
             return CommonResult.failed(e.getMessage());
         }
-        int count = couponService.create(param);
-        if (count <= 0) {
-            return CommonResult.failed("优惠券没落库成功（影响行数为 0）");
+        try {
+            couponWriter.write(param);
+        } catch (IllegalStateException e) {
+            // 🔴 批153：守卫式写口的拒绝（列不在 / 影响行数 0）也原样带出去 —— 那条话写清了缺什么、去哪儿办
+            return CommonResult.failed(e.getMessage());
         }
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("couponId", param.getId());

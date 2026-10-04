@@ -450,12 +450,17 @@ D74 裁「FA4 本轮只做**评价 AI 分析**面板」，而那面板在 admin 
   失败关闭三段（无会话 / 权限列表空 / 无命中）⇒ 拒且**零转调**；⚠️ 权限串是**登录时**写进会话的 ⇒ 改绑角色后要重新登录。
 - **落库口已交（批77-4，片2）**：`POST /mall-admin/ai/marketing/confirm` —— 后台登录态 + 同一个 `AiOperationsPermission` 门，
   然后由 `MarketingCouponBuilder` **服务端重建** `SmsCouponParam`（请求体逐字段重校验，⛔ 不信浏览器），
-  最后调**现有**的 `SmsCouponService.create`（⚠️ 那个方法不写关系表会 NPE，所以 `useType` 必须显式给；本类给 0=全场通用）。
-  🔴 **只支持「满减 + 全场通用」**：`discountKind=1`（折扣）与 `scopeProductId`（限定商品）**明确拒**。
-  ⚠️ 依据是一条本批查出的**事实**：`sms_coupon.type` 是**券的种类**（0 全场赠券/1 会员赠券/2 购物赠券/3 注册赠券，
-  `document/sql/mall.sql:1781`），**不是满减/折扣**；全仓只有 `OmsPortalOrderServiceImpl.calcPerCouponAmount:988`
-  拿 `coupon.getAmount()` 按比例分摊 ⇒ **券只有满减语义，折扣没有落库位**。
-  ⇒ ⛔ 把"折扣"写成 `type=1` 会**静默建出一张会员赠券**（形状合法、语义全错、不报错），所以宁可拒。
+  最后经**守卫式写口** `AiMarketingCouponWriter` 落库（内部才调**现有**的 `SmsCouponService.create`；
+  ⚠️ 那个方法不写关系表会 NPE，所以 `useType` 必须显式给；本类给 0=全场通用）。
+  🔴 **支持「满减 / 折扣 + 全场通用」两档（🔴 2026-10-04 批153 更正：`discountKind=1` 起支持）**：
+  `kind=0` 写 `amount`；`kind=1` 写 `discount`（单位「折」：`8.50` = 八五折，界 `1.00~9.90` 双侧校），
+  **另一列必须 NULL**。仍**明确拒**的只有 `scopeProductId`（限定商品 —— 要写关系表，本版不做）。
+  ⚠️ 一条**没变**的事实：`sms_coupon.type` 是**券的种类**（0 全场赠券/1 会员赠券/2 购物赠券/3 注册赠券，
+  `document/sql/mall.sql:1781`），**不是满减/折扣** ⇒ ⛔ 把"折扣"写成 `type=1` 会**静默建出一张会员赠券**。
+  🔴 **落库要过守卫**：`sms_coupon.discount` 不是所有库都有（变更单 §2 的 DDL 只在云机 dev 库执行过）⇒
+  折扣券**先探列**（`information_schema`，不引用该列），列不在 ⇒ **在建券之前**拒、文案指到该执行哪份件；
+  未迁移库上券表**零新增**（⛔ 不留 `amount=NULL, discount=NULL` 的空壳券）。判据 `AiMarketingDiscountWriteIT` **2/2**
+  （两半：未迁移拒 + 迁移后折扣真落库、满减照旧）。
   ⚠️ 另：`publishCount` 与 `enableTime` 必须**显式**填（漏填会静默落 NULL，本仓踩过）；
   `enable_time = now` 的语义是"立刻可领"（`PortalCouponDao.xml:12`）。
 - 🔴 **未收口（只剩一片）**：**片3**（admin 确认 UI）**在 admin 前端仓**。
@@ -463,7 +468,8 @@ D74 裁「FA4 本轮只做**评价 AI 分析**面板」，而那面板在 admin 
   超管登录后换票 ⇒ 200 + `scope:["chat","ai:operations"]`（**无 `search`**）；portal 回源校验 ⇒ `valid:true` / **`memberId:-1`**
   （admin id=1 的保留负段）/ `expiresIn:299`；两条对照（不存在的票 / 不带内部凭据 ⇒ 401）。② 落库口 —— 匿名 ⇒ 真 401；
   `confirm` ⇒ `couponId` 且读回行逐字段对（`type=0`/`use_type=0`/`per_limit=1`/`publish_count=5`/**`enable_time` 非 NULL**/
-  时间窗 = now→now+3 天/`note` 写死）；折扣券 ⇒ `code:500`「没有折扣语义」**且零新增行**。
+  时间窗 = now→now+3 天/`note` 写死）。⚠️ 那一段里「折扣券 ⇒ `code:500`『没有折扣语义』且零新增行」是**批77-7 当时的读数**，
+  批153 起**已翻面**（kind=1 支持）—— 今天同样的请求会**落库**（前提是那个库有 `discount` 列，否则被守卫拒、仍是零新增）。
   🟡 **仍未跑的是"AI 那条腿"**（`/chat/stream` 出 `card.kind=marketing` → 运营看图点确认）：要**片3 的确认 UI**
   ＋真模型调用（还压着 `401 invalid_api_key` 那条外部件）⇒ ⛔ 不许写成"整条产品链通了"。
   ⚠️ **网关白名单**那半仍只有**现证**（`secure.ignore.urls` 不含 `/ai/**`）；而"落后台登录态、⛔ 不在 `/internal/**`"
@@ -472,15 +478,17 @@ D74 裁「FA4 本轮只做**评价 AI 分析**面板」，而那面板在 admin 
   且**都只绑给角色 5「超级管理员」**（商品/订单管理员没有）⇒ 换票/落库**今天就行**，但只对超管账号
   （`test`/`admin`/`macro`/`devadmin`）。⚪ 库里**没有专门的营销运营角色** ⇒ 要单独一个营销角色的话，
   得由用户/DBA 新建角色并绑 13/15（数据面，⛔ 我方不插种子数据）。
-  🔴 **缺口待裁 ⇒ 已裁、且部分落地（2026-10-04 批152 更正；上文那两句"没有落库位/归用户-DBA"已过期）**：
+  🔴 **缺口待裁 ⇒ 已裁、且写到第 2 项（2026-10-04 批152/153 更正；上文那两句"没有落库位/归用户-DBA"已过期）**：
   用户 19:1x 授权执行了变更单 §2 的 DDL（`sms_coupon.discount decimal(4,2)`，云机 dev 库已回读类型/可空/注释），
-  纸面 = `docs/backend/ai-marketing-discount-change-order.md`；**批152 已落该件 §4 第 1 项**（`mall-mbg` 生成件：
+  纸面 = `docs/backend/ai-marketing-discount-change-order.md`；**批152 落 §4 第 1 项**（`mall-mbg` 生成件：
   `SmsCoupon.discount` 字段 + `SmsCouponExample` criteria + `SmsCouponMapper.xml` 的**两个条件式分支**；
-  判据 `SmsCouponDiscountGeneratedShapeTest` **4 条** + 五发变异各咬一条）。
-  ⇒ **今天的真实现状**：列在库里、生成件也认它，但 `MarketingCouponBuilder` 仍**明确拒 `kind=1`**（那一行没动）
-  ⇒ 折扣券这条链**仍走不通**，而且已经不是"没有落库位"，是**"写口与钱路还没改"**（§4 第 2/3/4 项）。
-  🔴 **动手前必读该件 §8.2**：admin 建券走的是**固定列清单**的 `insert`（`SmsCouponServiceImpl:42`）＝无条件引用
-  ⇒ 光同步生成件会让折扣**静默丢掉**，要配「守卫式写口」；钱路那批还要连**读侧 + IT 夹具 + 未迁移形态守卫**一起做。
+  判据 `SmsCouponDiscountGeneratedShapeTest` **4 条** + 五发变异各咬一条）；**批153 落 §4 第 2 项**
+  （builder 放开 `kind=1` + 双侧界 + 新 `SmsCouponDiscountDao`/`AiMarketingCouponWriter` 的守卫式写口；
+  单测 21 条 + IT 2/2 + 四发变异各红；门禁 328→**334**）。
+  ⇒ **今天的真实现状**：折扣券**已经能落库**（列在的库上），但 **C 端结算仍按满减算**（折扣券 `amount` 为 NULL ⇒ 抵扣 0）
+  ⇒ 链**仍不通**，缺口从"写口"挪到了 **§4 第 3 项钱路**（`calcPerCouponAmount` 分岔）与第 4 项展示面。
+  🔴 **钱路那一批动手前必读该件 §8.2/§8.3**：admin 建券走的是**固定列清单**的 `insert`（`SmsCouponServiceImpl:42`）
+  ＝无条件引用 ⇒ 折扣列只许在**条件式**语句与守卫式写口里出现；钱路还要连**读侧 + IT 夹具 + 未迁移形态守卫**一起做。
 
 
 ## 14. A2.2 **L1 本地精排 sidecar 的 int8 量化档**（批72-补 · 2026-10-01 落码并实测）

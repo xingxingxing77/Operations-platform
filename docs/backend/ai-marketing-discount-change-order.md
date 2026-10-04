@@ -111,3 +111,23 @@ ALTER TABLE `sms_coupon` DROP COLUMN `discount`;
 3. **§4 第 3 项（钱路）的前置也不止一行代码**：折扣值要能被钱路看见 ⇒ 读侧也得动（券详情走的是 `Base_Column_List` 那条 `selectByExample`/`selectByPrimaryKey`，看不到新列）⇒ 钱路那一批要连**读口 + IT 夹具（给 Testcontainers 的库补这一列，形制照 `it-fixture-member-ai-preference.sql`）+ 未迁移形态守卫**一起做，⛔ 不是"改一行乘法"。
 4. **展示面（§4 第 4 项）**跨两仓：后端把 `discount` 带出来是一件事，后台券表单/券列表与 C 端券列表怎么显示「八五折」是另一件事（前端仓自己的判据）。
 
+### 8.3 已落：§4 第 2 项（`MarketingCouponBuilder` 放开 `kind=1` + **守卫式写口**，2026-10-04 批153）
+
+按 §8.2 **甲案**落地（⛔ 没走乙案：不动既有满减写路径）：
+
+| 落点 | 形态 | 为什么 |
+|---|---|---|
+| `MarketingCouponBuilder` | `kind=1` **不再拒**：校验 `percent` ∈ `[1.00, 9.90]`（双侧），`param.setDiscount(percent)`、`param.setAmount(null)` | 「折」口径与 mall-ai 的 `percent` 同一套；两类券**各占一列**，另一列必须 NULL（口径 2） |
+| `SmsCouponDiscountDao`（新，手写 DAO + XML） | `countDiscountColumn()`（查 `information_schema`，**不引用该列**）+ `updateDiscount(id, discount)` | 这一列**只在这一个文件里被引用**，且只在探明列存在之后 |
+| `AiMarketingCouponWriter`（新，`@Component` + `@Transactional`） | ① 折扣券先探列，列不在 ⇒ **在建券之前**抛（文案点到"执行本单 §2 的 DDL"）；② 调既有 `SmsCouponService.create`（满减行为逐字不变）；③ 折扣券再补写那一列，影响行数 0 也抛 | 整段一个事务 ⇒ 第 ③ 步失败不留半成品；⛔ 不建 `amount=NULL, discount=NULL` 的空壳券 |
+| `AiMarketingController` | `couponService.create` 换成 `couponWriter.write`；`IllegalStateException` 原样带出（运营看得懂缺什么） | 三道门（登录态 / 营销权限 / 服务端重建）一条没动 |
+
+**判据与读数**（批153）：
+
+- 单测 **21 条**（`MarketingCouponBuilderTest` 6→**9**：折扣落 `discount` 且 `amount` NULL / 双侧界（1.00、9.90 放行；0.99、9.91、漏填 percent 拒）/ 限定商品仍拒；`AiMarketingControllerTest` 5→**8**：折扣券进写口的列归属 + 界外拒 + 缺列文案原样出；`SmsCouponDiscountGeneratedShapeTest` 4 条不动）。
+- **IT `AiMarketingDiscountWriteIT` 2/2**（真 MySQL，47.11 s）：① **未迁移库**（本仓 `mall.sql` 就是这一形态）⇒ 折扣券被明确拒 + **券表零新增**；② 测试容器里 `ALTER TABLE ... ADD COLUMN discount` 后 ⇒ 折扣**真落进 `discount` 列**（`8.50`）、`amount` 为 **NULL**、`type=0`，且同链路**满减券照旧**（`amount=50.00`、`discount` 保持 NULL）= 阳性对照；收尾 `DROP COLUMN` 把库还原成未迁移形态。
+- **变异四发各红在不同判据**：M1 关掉探列守卫 ⇒ 未迁移那一半红（先建券、后补列失败会留空壳券）；M2 摘掉 `updateDiscount` 调用 ⇒ 迁移那一半红；M3 把 `percent` 错映射到 `amount` ⇒ 3 红（builder ×2 + controller ×1）；M4 把上界放到 `99.90` ⇒ 2 红（双侧界那条 + controller 界外拒那条）。
+- **门禁 328 → 334**（admin 75→81）。
+
+⛔ **仍未做**：§4 第 3 项（钱路 `calcPerCouponAmount` 分岔 —— 还要连**读侧 + IT 夹具 + 未迁移形态守卫**）与第 4 项（展示面，跨两仓）。⇒ **今天折扣券能落库了，但 C 端结算仍按满减算**（`amount` 为 NULL ⇒ 抵扣 0）⇒ 链还是不通，只是缺口从"写口"挪到了"钱路"。
+

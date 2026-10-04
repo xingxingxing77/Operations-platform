@@ -813,3 +813,20 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
 - ⚠️ **IT 合跑本批没跑**（成本 ~32 min、时间盒已到）⇒ `baseline_it_combined` **215 → 216 是推算**，下一枪校准（命令见 `plan/08` 卡·批151 与日志 §5）。
 - **环境**：C 档 —— Docker 引擎 27.5.1（批143 起在位，§2 禁停）+ `mall-minio` Up（IT 依赖）；别人的 4 个 java 一个没碰；起/停服务 0。
 - 取证 `logs/2026-10-04-批151-N5买家留言落库活体判据.md`。
+
+## 47. 折扣券写口：守卫式落库 + 未迁移形态两半（批153，单测 6→9 / 5→8，新建 `AiMarketingDiscountWriteIT` 2 条）
+
+来料 = 纸面 `docs/backend/ai-marketing-discount-change-order.md` §4 第 2 项 + §8.2 甲案。🔴 核心约束：`sms_coupon.discount` **不是所有库都有**，而 admin 建券走的是 MBG **固定列清单**的 `insert`（`SmsCouponServiceImpl:42`）＝**无条件引用** ⇒ 折扣只能走**守卫式写口**。
+
+- **命令**：单测 `mvn -o -pl mall-admin -am test "-Dtest=MarketingCouponBuilderTest,AiMarketingControllerTest,SmsCouponDiscountGeneratedShapeTest" "-Dtest.excludedGroups=" "-Dsurefire.failIfNoSpecifiedTests=false" "-DargLine=…"`；IT `-Dtest=AiMarketingDiscountWriteIT`（同 argLine，448m 档）。
+- **写口三层**（`AiMarketingCouponWriter`，`@Transactional(rollbackFor = Exception.class)`）：① 折扣券**先探列**（`SmsCouponDiscountDao.countDiscountColumn()` 查 `information_schema`，**不引用该列本身**），列不在 ⇒ **在建券之前**抛（文案点到"执行变更单 §2 的 DDL"）；② 调**既有** `SmsCouponService.create`（满减行为逐字不变）；③ 折扣券补写那一列（`UPDATE sms_coupon SET discount = …`，影响行数 0 也抛）。
+- **判据（活体，`AiMarketingDiscountWriteIT` 2/2 / 47.11 s）**：
+  1. `unmigratedLibraryRejectsDiscountCouponBeforeCreatingAnything`（`@Order(1)`）：前置断言列**不在**（本仓 `mall.sql` 就是这一形态）⇒ `write` 抛 `IllegalStateException` + 文案含「discount 列」与变更单文件名 + 🔴 **券表零新增**（先建后补失败会留 `amount=NULL, discount=NULL` 的空壳券）。
+  2. `migratedLibraryPersistsDiscountAndKeepsAmountCouponsUnchanged`（`@Order(2)`）：测试容器里 `ALTER TABLE sms_coupon ADD COLUMN discount decimal(4,2) NULL`（收尾 `DROP COLUMN` 还原）⇒ 折扣券落库后裸 JDBC 回读 **`discount=8.50` / `amount IS NULL` / `type=0`**；同链路的**满减券照旧**（`amount=50.00`、`discount IS NULL`）= **阳性对照**。
+- **单测**：`MarketingCouponBuilderTest` 6→**9**（折扣落 `discount` 且 `amount` NULL / 双侧界 1.00、9.90 放行 + 0.99、9.91、漏填 `percent` 拒 / 限定商品仍拒 —— 🔴 旧的那条「折扣券必须被拒」**本批已删**，它现在是错的）；`AiMarketingControllerTest` 5→**8**（协作方换成写口；折扣券进写口的**列归属**；界外拒；**缺列文案原样穿透**）。
+- 🔴 **变异四发各红在不同判据**：M1 关掉探列守卫 ⇒ 未迁移那一半红；M2 摘掉 `updateDiscount` 调用 ⇒ 迁移那一半红；M3 `percent` 错映射到 `amount` ⇒ **3 红**（builder ×2 + controller ×1）；M4 上界放到 `99.90` ⇒ **2 红**（双侧界 + 界外拒）。还原两文件 MD5 逐字 + `MUTANT` 残留 0。
+- **门禁**：**328 → 333**（admin 75→80）/ `BUILD SUCCESS` / **34.596 s** / `32+0+80+37+174+0+10` 求和自证。
+- ⚠️ **IT 合跑本批没跑** ⇒ `baseline_it_combined` **216 → 218 是推算**（类数 37→38），下一枪校准。
+- 🔴 **本批落的是"写口"不是"钱路"**：折扣券**能落库了**，但 `calcPerCouponAmount` 仍只认 `amount` ⇒ 折扣券在 C 端结算里抵扣 **0** ⇒ **链仍不通**，缺口挪到 §4 第 3 项（钱路 + 读侧 + IT 夹具）与第 4 项（展示面，跨两仓）。⛔ 不许读成"折扣券能用了"。
+- **环境**：C 档 —— Docker 引擎 27.5.1（批143 起在位，§2 禁停）+ `mall-minio` Up；IT 的 `ALTER TABLE` 只打在 `AdminItMiddleware` 起的测试容器上、收尾 `DROP COLUMN` 还原；⛔ 没碰云机 dev 库、没往 `document/sql/mall.sql` 加这一列。
+- 取证 `logs/2026-10-05-批153-折扣券写口与守卫式落库.md`。
