@@ -154,12 +154,59 @@ public class CommentAiService {
     public record AnalyzeOutcome(boolean analyzed, String reason, Long productId) {
     }
 
+    /**
+     * 批166 · **自愈补扫**：把"从没成功试过"的评价重新排进分析队列（由 `CommentAiSweepTask` 定时叫一次）。
+     *
+     * <p>🔴 为什么要有它（也为什么**不**建失败账表）：改前分析失败是彻底静默的 —— 三处失败点
+     * （线程池满 / mall-ai 回非 2xx / 连不上·超时）都只 `log + metric`，那条评价此后再没人管，
+     * 于是"分析失败"与"分析完但没抽出维度"在库里长得一模一样。批165 为此出了一份**纸面**建表单，但用户 10-01
+     * 在 **D77** 已经给过一把尺：「可重算的失败先不建账，重跑即自愈；账只留给业务写必须落账的那类」。
+     * 补扫直接满足那条尺，而且比账多做一件事：它**真的重试**，账只是记录。
+     *
+     * <p>候选口径见 `PortalCommentAiDao.selectNeverAttemptedIds`（`ai_analyze_time IS NULL` + 过了静默窗口）；
+     * 🔴 失败**不盖章** ⇒ 下一轮还会被捞到（这就是自愈），只有终态（无正文）才盖章。
+     * 排队走既有的 `submit()` ⇒ 复用那个有界池的背压：池满就是这轮没排上，评价仍留在候选集，⛔ 不另造队列。
+     *
+     * @param batch         一轮最多排几条（由调用方 {@code CommentAiSweepTask} 从配置读，⛔ 不放构造子：
+     *                      那会打红五处手搓构造 {@code new CommentAiService(...)} 的既有测试 —— 批154 同形自伤）
+     * @param quietPeriodMs "多旧算过期"：给 `afterCommit` 那条正常路径留余量，⛔ 不抢刚提交的评价
+     * @return 这一轮实际排进队列的条数（0 = 没有候选，或这功能没配 base-url）
+     */
+    public int requeueUnanalyzed(int batch, long quietPeriodMs) {
+        if (restClient == null || batch <= 0) {
+            // 没配 base-url = 这功能关着：⛔ 不许空跑打库、更不许把一堆评价刷成"试过但没结果"
+            return 0;
+        }
+        java.util.Date before = new java.util.Date(System.currentTimeMillis() - quietPeriodMs);
+        java.util.List<Long> ids = commentAiDao.selectNeverAttemptedIds(before, batch);
+        int queued = 0;
+        for (Long id : ids) {
+            if (id == null) {
+                continue;
+            }
+            submit(id);
+            queued++;
+        }
+        if (queued > 0) {
+            LOGGER.info("评价分析补扫：排队 {} 条（静默窗口 {}ms，单轮上限 {} 条）", queued, quietPeriodMs, batch);
+        }
+        return queued;
+    }
+
     /** 取一条评价 → 调分析口 → 写回。任何失败都只落日志与 metric。 */
     AnalyzeOutcome analyzeOne(Long commentId) {
         try {
             PmsComment comment = commentAiDao.selectForAnalysis(commentId);
             if (comment == null || comment.getContent() == null || comment.getContent().isBlank()) {
                 LOGGER.info("comment_id={} 取不到可分析的正文，跳过", commentId);
+                // 🔴 批166：这一支是**终态**（正文不会自己长出来）⇒ 盖 `ai_analyze_time` 把它从"从没试过"里摘出去，
+                //     否则补扫每一轮都会重新捞它、白打一次链路。⛔ 只盖时间不写五列 ⇒ 聚合口（要求
+                //     `ai_aspects IS NOT NULL`）不会因此吃到空行；盖章本身失败也不许把分析链带崩（§副作用不许打断主流程）
+                try {
+                    commentAiDao.markAttempt(commentId);
+                } catch (Exception e) {
+                    LOGGER.warn("comment_id={} 终态盖章失败（下一轮补扫还会试）：{}", commentId, e.getClass().getSimpleName());
+                }
                 return new AnalyzeOutcome(false, "no-content", comment == null ? null : comment.getProductId());
             }
             Map<String, Object> body = new LinkedHashMap<>();

@@ -24,6 +24,22 @@ public interface PortalCommentAiDao {
     PmsComment selectForAnalysis(@Param("id") Long id);
 
     /**
+     * 批166 · **终态盖章**：把"这条评价压根没法分析"（取不到正文）从"从没试过"里分出来。
+     *
+     * <p>🔴 只盖 `ai_analyze_time`、⛔ 不碰其余五列 —— 沿用 `PmsCommentWithAi.java:16-17` 已写下的两档语义：
+     * 空 = 从没试过（补扫会重试），有值但 `ai_sentiment` 空 = 试过但没结果（终态，不再重试）。
+     * 聚合口要求 `ai_aspects IS NOT NULL` ⇒ 这种行不会被当成"分析出来的结果"。
+     * 带 `AND ai_analyze_time IS NULL` ⇒ 重复调用是零作用（幂等），也不会覆盖一次真正分析成功的时间。
+     */
+    int markAttempt(@Param("id") Long id);
+
+    /**
+     * 批166 · 补扫候选：`ai_analyze_time IS NULL` 且已过静默窗口（`before`）的**展示中**评价（`show_status = 1`），id 升序取 `limit` 条。
+     * 🔴 老账先补（升序）—— 否则一条持续有流量的库里，失败的评价会被新流量永远挤在后面。
+     */
+    List<Long> selectNeverAttemptedIds(@Param("before") java.util.Date before, @Param("limit") int limit);
+
+    /**
      * 覆盖写一条评价的分析结果。`ai_analyze_time` 用库时间（不是应用时钟）。
      * 🔴 **幂等**：按主键 UPDATE，重复分析同一条就是覆盖同一行，不产生重复计数。
      */

@@ -27,6 +27,30 @@
         WHERE id = #{id}
     </update>
 
+    <!-- 🔴 批166 · 终态盖章：**只**在"这条评价压根没法分析"（取不到正文）时盖 `ai_analyze_time`。
+         语义沿用 `PmsCommentWithAi.java:16-17` 已经写下的两档：
+           空 = 从没试过（⇒ 会被补扫重试）；有值但 `ai_sentiment` 为空 = 试过但没结果（终态，不再重试）。
+         ⛔ 不碰其余五列 ⇒ 聚合口（`selectAnalyzedAspectsByProduct` 要求 `ai_aspects IS NOT NULL`）不会因此收到空行。 -->
+    <update id="markAttempt">
+        UPDATE pms_comment
+        SET ai_analyze_time = NOW()
+        WHERE id = #{id}
+          AND ai_analyze_time IS NULL
+    </update>
+
+    <!-- 🔴 批166 · 补扫候选：从没成功试过、且过了静默窗口的评价（窗口是给 afterCommit 那条正常路径留的余量，
+         免得刚提交的评价被两条链同时抢）。id 升序 ⇒ 老账先补，不会因为新流量饿死。 -->
+    <select id="selectNeverAttemptedIds" resultType="java.lang.Long">
+        SELECT id
+        FROM pms_comment
+        WHERE ai_analyze_time IS NULL
+          AND show_status = 1
+          AND create_time IS NOT NULL
+          AND create_time &lt; #{before,jdbcType=TIMESTAMP}
+        ORDER BY id ASC
+        LIMIT #{limit}
+    </select>
+
     <!-- 聚合原料：只取已分析的（ai_analyze_time 非空），且正文/分析列都可以为空的历史行要挡掉 -->
     <select id="selectAnalyzedAspectsByProduct" resultType="java.util.Map">
         SELECT id AS commentId, ai_aspects AS aspectsJson

@@ -321,6 +321,58 @@ M1 摘锁后的现场日志直接现证了那个竞态：`rec-27|27|select, rec-
 **异步触发的另一条评价恰好落在两次 reanalyze 之间** ⇒ 第二发读数变大，看着像"翻倍" ⇒
 加两道：先轮询到「已分析行数连续 3 次相同」（异步静默）+ 用**独立重算**替代"只看聚合表"。
 
+### 10.3 第四片：失败**自愈补扫**（批166 · 2026-10-05 落码 · ⛔ 零 DDL · 🔴 缺省是关）
+
+治的是「没人再管」：分析链三处失败点（池满 / mall-ai 回非 2xx / 连不上·超时）只 `log + metric`
+（`CommentAiService.java:42` 自己写着「失败只落日志与 metric」），那条评价此后没人碰 ⇒ 运维界面上
+「分析失败」与「分析完但没抽出维度」**不可区分**（与 `docs/testing.md` §54 同族）。
+批165 为这件事出了纸面建表单（`docs/backend/comment-ai-fail-log-change-order.md`），但 `docs/decisions.md` **D77**
+早给过一把尺：「**可重算的**失败先不建账，重跑一趟即自愈；账只留给『业务写必须落账』那一类」⇒ 本批按那把尺做补扫：
+⛔ 不建表、⛔ 不动 DDL，而且补扫比台账多做一件事 —— **它真的重试**。
+
+**分档用的是已有的两列语义（零新列）**：
+
+| 这一行的状态 | `ai_analyze_time` | 补扫怎么处理 | 钉住它的判据 |
+|---|---|---|---|
+| 从没试过（提交时池满、mall-ai 当时不可达、进程重启丢在有界队列里） | NULL | **每轮重新排队**（这就是自愈） | 判据③ |
+| 试过但失败（非 2xx / 连不上 / `analyzed=false`） | NULL（失败分支刻意不写回，`:227-230`） | 同上 ⇒ **会反复重试**（见下面「缺省是关」） | 判据② + 变异 M2 |
+| 终态：取不到可分析的正文（评价行不在 / 正文空白） | 批166 起盖 `markAttempt` | 摘出候选集（正文不会自己长出来，重试是白花一次链路） | 判据① + 变异 M1 |
+| 分析成功 | `updateCommentAi` 写 `NOW()` | 摘出候选集 | 批75 已验 |
+
+- 🔴 **盖章只盖时间，两半各有理由**：`UPDATE pms_comment SET ai_analyze_time = NOW() WHERE id = ? AND ai_analyze_time IS NULL`
+  （`PortalCommentAiDao.xml:34-39`）—— `AND ai_analyze_time IS NULL` 保证**绝不覆盖真实分析时间**；
+  只盖这一列 ⇒ 聚合口要求的 `ai_aspects IS NOT NULL` 不会因此吃到空行。
+  对外形状落在 `PmsCommentWithAi.java:16-17` **已定义**的第三态「分析过但没分析成」里 ⇒ FA4 面板不必改口径（只是那一格多了一个来源：正文取不到）。
+- 🔴 **盖章这一步自己炸了不许把分析链带崩**（「副作用不许打断主流程」）⇒ 它单独包一层 try（判据⑥ + 变异 M5）。
+- **候选口径**（`PortalCommentAiDao.xml:43-52`）：`ai_analyze_time IS NULL AND show_status = 1 AND create_time IS NOT NULL
+  AND create_time < now - quiet-period`，按 `id ASC` 取 `batch-size` 条（升序 ⇒ 老账先补，不会被新流量饿死）。
+  排队走**既有的** `submit()`（`CommentAiService.java:175-194`）⇒ 复用那枚有界池的背压：池满就是这轮没排上，
+  评价仍留在候选集，⛔ 不另造队列。宿主 `CommentAiSweepTask.java:61` 用 `fixedDelay`（上一轮没排完不叠趟），
+  调度开关在 `portal/config/SpringTaskConfig.java:10`（`@EnableScheduling`，与订单超时取消同一套）。
+
+**配置**（`mall-portal/src/main/resources/application.yml:172-176`；同一组缺省也写进 `CommentAiSweepTask.java:47-49` 的 `@Value`）：
+`enabled: false`｜`interval-ms: 300000`｜`batch-size: 20`｜`quiet-period-ms: 300000`。
+
+🔴 **为什么缺省是「关」而不是「开」**：每一发补扫都是**付费的模型往返**（现读数 单发 6.0 s / 750 tokens，§10.1），
+而"没配上"的那批候选（老数据、mall-ai 曾不可达）**每轮都会被重新捞、失败也不盖章** ⇒ 只要没有失败账，
+就没有"重试到第几次算完"的依据。所以开与不开归运维拍：`mall.ai.comment-sweep.enabled=true` 才跑，
+出事把它关掉是最便宜的止损。**残余（如实登记）**：一条因**确定性原因**失败的评价（内容不合规、模型恒空）
+在打开期间会被**每轮重试**，钱与 429 都算在账上 —— 那正是批165 那张失败账要解决的事，两件事各自独立成立。
+
+**判据与读数（✅ 一手，2026-10-05 01:1x，A 档零服务）**：`CommentAiSweepTest` 七条 ——
+①终态盖章但不写结论 ②连不上**不**盖章 ③按窗口与上限取候选**且真的排进池** ④没配 base-url ⇒ 零动作连候选都不查
+⑤`batch<=0` 止损 ⑥盖章炸了不带崩主流程 ⑦那道开关与兜底。
+九发变异 **0 存活**（M1~M9 各红在不同那格；M8「只数候选不排队」与 M9「排队但不计数」专打③，
+M8 是靠 ③ 里那句 `submittedCount()` 阳性对照才打得红的——没那句它就是**存活**的，见日志 §4）。
+门禁 `mvn -o test` = **360 / BUILD SUCCESS / 34.788 s**（逐模块 `32+0+95+37+186+0+10`；portal 179→186 = 新七条）。
+
+🟡 **没测到的一格（诚实交代，⛔ 不许当成已交付）**：上面那四条 `WHERE` 与 `AND ai_analyze_time IS NULL` 是 **SQL**，
+而七条判据用的是 mock DAO ⇒ 「盖章只盖 NULL 行」「隐藏的不进候选」「静默窗口生效」「LIMIT 与升序」这四条语义本身**没有判据**。
+工装已就位并核过三点：`GuardSqlTestConfig` 的 `classpath:dao/*.xml` 会加载真 mapper；
+`document/sql/upgrade-t54.sql` 的 §4 回滚是注释态、整份零 `DROP TABLE`、且它是 ALTER 不新增表（`EXPECTED_TABLES=80` 不动）；
+portal 侧只有 `PortalReadEndpointsIT` 写 `pms_comment`，用的是显式列清单 ⇒ 加可空列不影响它。
+⇒ 下一批把它挂进 `MallMysqlContainer.SCHEMA_SCRIPTS` 再补一枚 IT（恢复后第一条命令在 `logs/2026-10-05-批166-*.md` §5）。
+
 
 ## 11. A2.2 **L2 云端 listwise 精排**（批72 欠段 · 2026-09-30 01:3x~02:0x 落码并实测）
 
