@@ -151,6 +151,14 @@
       <if test="amount != null">
         amount,
       </if>
+      <!-- 🔴 批152 手写补列：sms_coupon.discount（「AI 营销建议」折扣券）。
+           ⚠️ 只许出现在 **条件式** 语句里（insertSelective / updateByPrimaryKeySelective 的 <if>）：
+           本列不是所有库都有（变更单 §2 的 DDL 只在云机 dev 库执行过），而 Base_Column_List 与固定列清单的
+           insert / updateByPrimaryKey 是**无条件**引用的 ⇒ 那三处一旦出现 discount，未迁移库上每一次
+           券查询/建券都会以 Unknown column 失败。结构判据见 SmsCouponDiscountGeneratedShapeTest。 -->
+      <if test="discount != null">
+        discount,
+      </if>
       <if test="perLimit != null">
         per_limit,
       </if>
@@ -203,6 +211,10 @@
       </if>
       <if test="amount != null">
         #{amount,jdbcType=DECIMAL},
+      </if>
+      <!-- 批152：discount 的取值分支（条件式，理由见本文件 insertSelective 列清单处那条注释） -->
+      <if test="discount != null">
+        #{discount,jdbcType=DECIMAL},
       </if>
       <if test="perLimit != null">
         #{perLimit,jdbcType=INTEGER},
@@ -351,6 +363,10 @@
       </if>
       <if test="amount != null">
         amount = #{amount,jdbcType=DECIMAL},
+      </if>
+      <!-- 批152：discount 的更新分支（条件式；⛔ 固定列清单的 updateByPrimaryKey 里不许加） -->
+      <if test="discount != null">
+        discount = #{discount,jdbcType=DECIMAL},
       </if>
       <if test="perLimit != null">
         per_limit = #{perLimit,jdbcType=INTEGER},

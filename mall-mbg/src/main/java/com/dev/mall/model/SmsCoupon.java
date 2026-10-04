@@ -22,6 +22,19 @@ public class SmsCoupon implements Serializable {
     @Schema(title = "金额")
     private BigDecimal amount;
 
+    /**
+     * 🔴 手写补列（批152，{@code sms_coupon.discount}，「AI 营销建议」的折扣券要用它）。
+     * <p>语义：{@code 8.50} = 八五折（单位取「折」不取「率」，与 mall-ai 的 {@code percent} 同口径）；
+     * {@code NULL} = 非折扣券（按 {@link #amount} 满减）。⛔ 不复用 {@code type}（那是「券的种类」）。
+     * <p>⚠️ 这是 MBG 生成件上的**手写改动** ⇒ 重跑 mybatis-generator 会冲掉它，要按
+     * {@code docs/backend/ai-marketing-discount-change-order.md} §4 第 1 项补回（字段 + Example + XML 三处）。
+     * <p>⚠️ 本列**不是所有库都有**（变更单 §2 的 DDL 只在云机 dev 库执行过）⇒ 引用它必须是**条件式**的：
+     * {@code Base_Column_List} 与固定列清单的 {@code insert}/{@code updateByPrimaryKey} 里⛔ 不许出现它，
+     * 只有 {@code insertSelective}/{@code updateByPrimaryKeySelective} 的 {@code <if ... != null>} 分支里可以。
+     */
+    @Schema(title = "折扣（1.00~9.90，8.50 表示八五折）；NULL = 非折扣券（按 amount 满减）")
+    private BigDecimal discount;
+
     @Schema(title = "每人限领张数")
     private Integer perLimit;
 
@@ -104,6 +117,14 @@ public class SmsCoupon implements Serializable {
 
     public void setAmount(BigDecimal amount) {
         this.amount = amount;
+    }
+
+    public BigDecimal getDiscount() {
+        return discount;
+    }
+
+    public void setDiscount(BigDecimal discount) {
+        this.discount = discount;
     }
 
     public Integer getPerLimit() {
@@ -214,6 +235,7 @@ public class SmsCoupon implements Serializable {
         sb.append(", platform=").append(platform);
         sb.append(", count=").append(count);
         sb.append(", amount=").append(amount);
+        sb.append(", discount=").append(discount);
         sb.append(", perLimit=").append(perLimit);
         sb.append(", minPoint=").append(minPoint);
         sb.append(", startTime=").append(startTime);

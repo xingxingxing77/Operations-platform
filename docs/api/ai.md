@@ -472,8 +472,15 @@ D74 裁「FA4 本轮只做**评价 AI 分析**面板」，而那面板在 admin 
   且**都只绑给角色 5「超级管理员」**（商品/订单管理员没有）⇒ 换票/落库**今天就行**，但只对超管账号
   （`test`/`admin`/`macro`/`devadmin`）。⚪ 库里**没有专门的营销运营角色** ⇒ 要单独一个营销角色的话，
   得由用户/DBA 新建角色并绑 13/15（数据面，⛔ 我方不插种子数据）。
-  🔴 **缺口待裁**：AI 仍可建议折扣券而券表没有折扣语义 ⇒ 要么**收窄建议形态**（mall-ai 去掉 percent 那档），
-  要么**扩券模型**（触 DDL，归用户/DBA）。
+  🔴 **缺口待裁 ⇒ 已裁、且部分落地（2026-10-04 批152 更正；上文那两句"没有落库位/归用户-DBA"已过期）**：
+  用户 19:1x 授权执行了变更单 §2 的 DDL（`sms_coupon.discount decimal(4,2)`，云机 dev 库已回读类型/可空/注释），
+  纸面 = `docs/backend/ai-marketing-discount-change-order.md`；**批152 已落该件 §4 第 1 项**（`mall-mbg` 生成件：
+  `SmsCoupon.discount` 字段 + `SmsCouponExample` criteria + `SmsCouponMapper.xml` 的**两个条件式分支**；
+  判据 `SmsCouponDiscountGeneratedShapeTest` **4 条** + 五发变异各咬一条）。
+  ⇒ **今天的真实现状**：列在库里、生成件也认它，但 `MarketingCouponBuilder` 仍**明确拒 `kind=1`**（那一行没动）
+  ⇒ 折扣券这条链**仍走不通**，而且已经不是"没有落库位"，是**"写口与钱路还没改"**（§4 第 2/3/4 项）。
+  🔴 **动手前必读该件 §8.2**：admin 建券走的是**固定列清单**的 `insert`（`SmsCouponServiceImpl:42`）＝无条件引用
+  ⇒ 光同步生成件会让折扣**静默丢掉**，要配「守卫式写口」；钱路那批还要连**读侧 + IT 夹具 + 未迁移形态守卫**一起做。
 
 
 ## 14. A2.2 **L1 本地精排 sidecar 的 int8 量化档**（批72-补 · 2026-10-01 落码并实测）

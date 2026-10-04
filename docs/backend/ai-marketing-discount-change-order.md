@@ -86,3 +86,28 @@ ALTER TABLE `sms_coupon` DROP COLUMN `discount`;
 - **回读**：`decimal(4,2)` / `is_nullable=YES` / 注释逐字 = 设计值；`SELECT COUNT(*) FROM sms_coupon WHERE discount IS NOT NULL` = **0**（存量行未动）。
 - 🔴 **§4 那五项代码侧改动仍未做**（`mall-mbg` 生成件 5 处 / `MarketingCouponBuilder` 放开 `kind=1` / 钱路 `calcPerCouponAmount` 分岔 / 展示面 / 台账）⇒ **折扣券这条链今天仍走不通**（`kind=1` 仍被正确拒）；按 §4 与 §6「单独成批、带判据」。
 - 执行台账：`docs/database/schema-changes.md` 第 15 行。取证 `logs/2026-10-04-批147-三件DB变更执行.md`。
+
+---
+
+## 8. 落地记录与下一批的设计（批152 侦察 + 第 1 项已落）
+
+### 8.1 已落：§4 第 1 项（`mall-mbg` 生成件，2026-10-04 批152）
+
+| 落点 | 形态 | 为什么是这个形态 |
+|---|---|---|
+| `SmsCoupon.java` | 加 `discount`（`BigDecimal`）字段 + 访问器 + `toString` 一行，字段上带**手写补列**注释 | `SmsCouponParam extends SmsCoupon` ⇒ builder 那边自动就能 `setDiscount`；注释写明"重跑生成器会冲掉，按本单 §4 第 1 项补回" |
+| `SmsCouponExample.java` | 加 `discount` 的 12 个 criteria 方法（IsNull/IsNotNull/EqualTo/…/NotBetween） | 生成件完整性；**没人调就不会进 SQL** ⇒ 未迁移库安全 |
+| `SmsCouponMapper.xml` | 🔴 **只在** `insertSelective` 与 `updateByPrimaryKeySelective` 里加 `<if test="discount != null">` 分支 | 见 8.2 —— 这两处是**条件式**引用 |
+| 判据 | 新 `SmsCouponDiscountGeneratedShapeTest` **4 条**（A 档零服务）：字段往返 / criteria 打到 `discount` 列 / **未迁移形态安全（负向）** / **条件式落点（剥掉 `<if>` 后不许有残留）** | 生成件被冲掉**不报错**（`insert` 少一列 ⇒ 折扣静默存不进），必须有判据钉住 |
+
+### 8.2 🔴 本批现证的拦路虎（下一批动手前必须知道）
+
+1. **`Base_Column_List` 与固定列清单的 `insert`/`updateByPrimaryKey` 是「无条件引用」**：
+   - ⛔ 一旦把 `discount` 加进这三处，**未迁移库**（这一列还不存在的库，包括本仓 IT 用的 `document/sql/mall.sql` 与未执行 DDL 的环境）上，**每一次券查询/建券**都会以 `Unknown column 'discount'` 失败。
+   - 🔴 而 **admin 建券走的正是固定列清单那条**：`SmsCouponServiceImpl:42` = `couponMapper.insert(couponParam)`、`:86` = `updateByPrimaryKey`（**不是** selective）。⇒ §4 第 2 项（builder 放开 `kind=1`）**不能只靠"生成件同步"落地**，折扣会静默丢掉。
+2. **因此 §4 第 2 项要配一条"守卫式写口"**（下一批做，二选一，倾向甲）：
+   - **甲（推荐）**：写 discount 走一条**专用语句**（`mall-admin` 手写 DAO + XML：`UPDATE sms_coupon SET discount = #{discount} WHERE id = #{id}`），调用前先探一次列是否存在（`information_schema.COLUMNS` 查询**不引用该列** ⇒ 本身未迁移安全）；列不在 ⇒ **明确拒**（文案给出"先执行本单 §2 的 DDL"）且在**建券之前**拒（⛔ 不许建出一张 `amount=NULL` 的空壳券）。`AiMarketingController.confirm` 那三步（探列 → build（`kind=1` 写 `discount`、`amount` 留 null）→ `create` → 专用语句补 discount）要**同一事务**，否则第三步失败会留半成品。
+   - **乙**：把 admin 建券改成 `insertSelective`（条件式 ⇒ 未迁移库安全）。⚠️ 但这会改动**既有满减券的写路径**（`insert` 显式写 NULL vs 省略取默认），要按 §5 判据① 做"逐字不变"的阳性对照，风险比甲大。
+3. **§4 第 3 项（钱路）的前置也不止一行代码**：折扣值要能被钱路看见 ⇒ 读侧也得动（券详情走的是 `Base_Column_List` 那条 `selectByExample`/`selectByPrimaryKey`，看不到新列）⇒ 钱路那一批要连**读口 + IT 夹具（给 Testcontainers 的库补这一列，形制照 `it-fixture-member-ai-preference.sql`）+ 未迁移形态守卫**一起做，⛔ 不是"改一行乘法"。
+4. **展示面（§4 第 4 项）**跨两仓：后端把 `discount` 带出来是一件事，后台券表单/券列表与 C 端券列表怎么显示「八五折」是另一件事（前端仓自己的判据）。
+
