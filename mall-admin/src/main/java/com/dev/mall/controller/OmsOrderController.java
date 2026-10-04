@@ -109,4 +109,13 @@ public class OmsOrderController {
         }
         return CommonResult.failed();
     }
+
+    @Operation(summary = "订单日报（按日聚合，含零单的日子；days 1~365，缺省 7）")
+    @RequestMapping(value = "/daily-trend", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<List<OmsOrderDailyTrend>> dailyTrend(
+            @RequestParam(value = "days", defaultValue = "7") Integer days) {
+        // 🔴 口径（create_time 下单日 / 只算 delete_status=0 / orderAmount=SUM(pay_amount)）见 DTO 类注释
+        return CommonResult.success(orderService.dailyTrend(days));
+    }
 }

@@ -54,4 +54,10 @@ public interface OmsOrderService {
      */
     @Transactional
     int updateNote(Long id, String note, Integer status);
+
+    /**
+     * 订单日报（按日聚合，含零单的日子；{@code days} 1~365，缺省 7）。
+     * 🔴 口径见 {@link com.dev.mall.dto.OmsOrderDailyTrend} 类注释。
+     */
+    List<OmsOrderDailyTrend> dailyTrend(Integer days);
 }

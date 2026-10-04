@@ -34,6 +34,19 @@
 
 昵称、头像、memberId、商品名、价格、数量等**不接受前端传**，由服务端从会话与 DB 取（防伪造）。已落地的两处：评价 `memberNickName/memberIcon`、退货申请的 `return_amount/productPrice/member_username`。
 
+## 订单日报（后台首页「交易趋势」折线用 · 2026-10-04 批149 落）
+
+- **端点**：`GET /order/daily-trend?days=N`（`mall-admin`，**后台登录态**；`days` **1~365、缺省 7** —— 越界在**服务端夹逼**，⛔ 不是 400）。
+- **返回**：`data` = 数组，每项 `{date, orderCount, orderAmount}`；**长度恒等于夹逼后的 N**（**零单的日子补 0**，不是缺行 ⇒ 前端可直接当横轴，折线不会跳过没单的日子）。
+- 🔴 **口径三件（唯一落点 = `mall-admin/src/main/java/com/dev/mall/dto/OmsOrderDailyTrend.java` 的类注释）**：
+  1. 按 **`create_time`（下单日）** 分组 —— **不是支付日**；未支付单也计入「订单数」；
+  2. **只算 `delete_status = 0`** —— 与后台订单列表（`OmsOrderDao.getList`）同口径；
+  3. `orderAmount = SUM(pay_amount)` ⇒ **未支付单计 0**（实付口径，不是下单金额）。
+- **窗口**：`[今天-(N-1) 的 00:00, 明天 00:00)` 左闭右开（⛔ 不给 datetime 列拼 `23:59:59`）。
+- **判据**：`OmsOrderDailyTrendTest` 3 条（A 档桩 DAO：夹逼 / 零单补零 / 窗口半开）+ 一发变异（摘掉补零 ⇒ **2 红**，`expected: <7> but was: <2>`）；门禁 **321 → 324**（admin 68→71）。
+- ⚠️ **现库读数（云机 dev / 2026-10-04 只读）**：`oms_order` 100 行 / `delete_status=0` **83** 行 / `create_time` 范围 **2018-09-13 ~ 2026-09-27**；按日分组样例 `2026-09-27 → 2 单 / 7393.00`、`2026-09-25 → 11 单 / 43736.40` ⇒ 分组正确。🔴 **最近 7 天（09-28~10-04）恰好 0 单**（最新单在 09-27）⇒ 该端点今天在 dev 上会回**7 个全 0 的日子**，这是**如实**、不是缺陷。
+- **消费方**：`mall-admin-web` 的 `src/views/home/index.vue` 的 `getLineChartData()`（现读是批57 拿掉写死假数据后的空态 + 显式空态）—— 端点落地后该处只需「改成发真请求 + 按 `datePickerRange` 传参」，其余绑定不动。
+
 ## 文档清单与状态
 
 | 文件 | 覆盖 | 状态 |

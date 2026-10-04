@@ -87,4 +87,17 @@
             o.id = #{id}
         ORDER BY oi.id ASC,oh.create_time DESC
     </select>
+    <!-- 订单日报：按「日」聚合。🔴 只算 delete_status=0（与 getList 同口径）；窗口是 [from, to)。
+         零单的日子**不在这里补**（SQL 只返回有单的天），补零在 Service 做（见 OmsOrderServiceImpl.dailyTrend）。 -->
+    <select id="dailyTrend" resultType="com.dev.mall.dto.OmsOrderDailyTrend">
+        SELECT DATE_FORMAT(create_time, '%Y-%m-%d') AS `date`,
+               COUNT(*)                            AS `orderCount`,
+               IFNULL(SUM(pay_amount), 0)          AS `orderAmount`
+        FROM oms_order
+        WHERE delete_status = 0
+          AND create_time &gt;= #{from}
+          AND create_time &lt; #{to}
+        GROUP BY DATE_FORMAT(create_time, '%Y-%m-%d')
+        ORDER BY `date` ASC
+    </select>
 </mapper>
