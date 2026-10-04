@@ -149,3 +149,18 @@ ALTER TABLE `sms_coupon` DROP COLUMN `discount`;
 
 ⛔ **仍未做**：§4 第 4 项（展示面：券列表/订单详情显示「八五折」而不是 `¥0.00`）—— 跨 portal / admin 两个前端仓，属**跨仓件**（本仓把 `discount` 带出来了，前端怎么显示是那两仓自己的判据）。
 
+### 8.5 已落：**后台手工建/改折扣券**也走守卫（2026-10-04 批156）
+
+批155 出跨仓提示词时量出一格**新缺口**：后台券表单即使加了"折扣"字段也**存不进** —— `SmsCouponController.create/update` 走的是
+`SmsCouponServiceImpl.create/update`，而那里的 `couponMapper.insert` / `updateByPrimaryKey` 是**固定列清单**（不含、⛔ 也不能含 `discount`）。批156 把守卫**下沉到服务层**：
+
+| 落点 | 形态 |
+|---|---|
+| 🆕 `SmsCouponDiscountWriter`（`mall-admin`，`@Component`） | `assertColumnReady(discount)`：只有折扣券才探列，列不在 ⇒ 抛（文案 = 那句"请先执行 §2 的 DDL"）；`applyAfterWrite(id, discount)`：列在才补写，影响行数 0 也抛。**消息常量的唯一落点在这里** |
+| `SmsCouponServiceImpl.create` | **insert 之前** `assertColumnReady` → 原有 insert/关系表逻辑**逐字不变** → 写完后 `applyAfterWrite`。接口上本就有 `@Transactional`（批15 那条口径：注解在**接口**上）⇒ 补写失败整体回滚，⛔ 不留 `amount=NULL, discount=NULL` 的空壳券 |
+| `SmsCouponServiceImpl.update` | 同一道守卫（把满减券改成折扣券也要先探列）+ 传了折扣就补写。⚠️ **边界**：本批⛔ 不做"清空折扣"那一支（那要表单先有显式的"改为满减"语义，属前端 + 语义裁决） |
+| `AiMarketingCouponWriter` | **瘦身成薄层**（只剩"整段一个事务" + "影响行数 0 也算失败"）；它的守卫与补写**不再各写一遍** |
+
+**判据与读数**（批156）：单测 `SmsCouponDiscountWriteGuardTest` **4 条**（🔴 拒在 insert **之前**：`verify(insert, never())` / 满减券**连探列都不发生** / 列在 ⇒ 建完按 id 补写 / 补写 0 行 ⇒ 抛）；IT `AiMarketingDiscountWriteIT` **2/2**（未迁移半加了"后台链同样被拒且零新增"，迁移半加了"后台手工建折扣券真落进 `discount` 且 `amount=NULL`"）。**变异三发**：M1 摘守卫 ⇒ 单测 + IT 两层红；M2 摘补写 ⇒ 两层红；**M3 把守卫挪到 insert 之后（顺序变异）⇒ 只有单测红、IT 仍绿** —— 🔴 因为 IT 有事务回滚兜底（异常照样抛、行照样零），**"拒在 insert 之前"这条性质只有单测能证**。
+**门禁 333 → 337**（admin 80→84）。
+

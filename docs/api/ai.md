@@ -461,6 +461,9 @@ D74 裁「FA4 本轮只做**评价 AI 分析**面板」，而那面板在 admin 
   折扣券**先探列**（`information_schema`，不引用该列），列不在 ⇒ **在建券之前**拒、文案指到该执行哪份件；
   未迁移库上券表**零新增**（⛔ 不留 `amount=NULL, discount=NULL` 的空壳券）。判据 `AiMarketingDiscountWriteIT` **2/2**
   （两半：未迁移拒 + 迁移后折扣真落库、满减照旧）。
+  🔴 **批156 起这道守卫下沉到了 `SmsCouponServiceImpl.create/update`**（`SmsCouponDiscountWriter`）——
+  后台表单建券（`SmsCouponController`）与 AI 落库**走的是同一个方法** ⇒ 一处修两条链，且**后台手工也能建折扣券了**
+  （判据：单测 `SmsCouponDiscountWriteGuardTest` 4 条 + IT 里"后台链"那两格）。⚠️ **边界**：本批不做"把折扣券改回满减"（清空折扣）那一支 —— 要表单先有显式语义。
   ⚠️ 另：`publishCount` 与 `enableTime` 必须**显式**填（漏填会静默落 NULL，本仓踩过）；
   `enable_time = now` 的语义是"立刻可领"（`PortalCouponDao.xml:12`）。
 - 🔴 **未收口（只剩一片）**：**片3**（admin 确认 UI）**在 admin 前端仓**。

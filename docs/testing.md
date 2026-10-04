@@ -865,3 +865,16 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
 - **成本**：墙钟 **33:38** ⇒ 「~30 分钟」这一档**七次坐实**（30:35 / 31:11 / 31:21 / 32:36 / **33:38** …）；瓶颈仍是 admin 那几枚类各 ≈183 s 的 fork JVM 收尾。
 - **环境**：C 档 —— Docker 引擎 27.5.1（§2 禁停）+ `mall-minio` Up（IT 依赖）；跑前清过 `surefire-reports/`（批154 的教训）；🔴 **先 install 了 `mall-common`/`mall-mbg`**。
 - 取证 `logs/2026-10-04-批155-IT合跑真数222与旧工件事故.md`。
+
+## 50. 折扣券守卫**下沉到券服务层**：后台手工建券也覆盖（批156，新建 `SmsCouponDiscountWriteGuardTest` 4 条）
+
+来料 = 批155 出跨仓提示词时量出的新缺口：后台券表单即使加了"折扣"字段也**存不进**（`SmsCouponController.create/update` → `SmsCouponServiceImpl` 的**固定列清单** `insert`/`updateByPrimaryKey` 不含 `discount`）。批156 把批153 写在 AI 专用 writer 里的守卫**下沉**：
+
+- **落点**：🆕 `SmsCouponDiscountWriter`（`assertColumnReady` 排在 insert **之前** / `applyAfterWrite` 写完补那一列，0 行也抛；消息常量唯一落点）；`SmsCouponServiceImpl.create/update` 各接一道（接口上本就有 `@Transactional` ⇒ 补写失败整体回滚，不留空壳券）；`AiMarketingCouponWriter` 瘦身成薄层。
+- **命令**：单测 `mvn -o -pl mall-admin -am test "-Dtest=SmsCouponDiscountWriteGuardTest" …`；IT `-Dtest=AiMarketingDiscountWriteIT`（同批同跑：`-Dtest=SmsCouponDiscountWriteGuardTest,AiMarketingDiscountWriteIT`）。
+- **判据读数**：单测 **4/4**（1.038 s）——① 🔴 未迁移库上建折扣券 ⇒ **在 insert 之前**拒（`verify(couponMapper, never()).insert(any())` + 不调 `updateDiscount`）；② 满减券（`discount == null`）**连探列都不发生**（改前行为逐字不变）；③ 列在 ⇒ 建完按 id 补写；④ 补写影响行数 0 ⇒ 抛。IT `AiMarketingDiscountWriteIT` **2/2**（35.38 s）：未迁移半加了"**后台链**同样被拒 + 零新增"，迁移半加了"后台手工建折扣券真落进 `discount` 且 `amount=NULL`"。
+- 🔴 **变异三发各红在不同判据**：**M1** 摘掉 insert 前的守卫 ⇒ 单测①+IT 未迁移半（2 红）；**M2** 摘掉补写 ⇒ 单测③④+IT 迁移半（3 红）；**M3（顺序变异）把守卫挪到 insert 之后 ⇒ 只有单测①红、IT 仍绿** —— 🔴 因为 IT 有事务回滚兜底（异常照样抛、行照样零），**"拒在 insert 之前"这条性质只有单测能证**（本批最值钱的一条判据设计结论）。还原 `MD5=d065a5d7…` 逐字 + `MUTANT` 残留 0。
+- **门禁**：**333 → 337**（admin 80→84）/ `BUILD SUCCESS` / 36.205 s / `32+0+84+37+174+0+10` 求和自证。
+- **基线影响**：IT 侧**不动** —— 没新建 IT 类、也没加新 `@Test`（只在既有方法里加断言）⇒ `baseline_it_combined` 仍 **222 真数**（批155 读数），本批无需合跑。
+- **环境**：C 档 —— Docker 引擎 27.5.1（§2 禁停）+ `mall-minio` Up；IT 的 `ALTER/DROP` 只打在 `AdminItMiddleware` 起的测试容器上；跑前清过 `surefire-reports/`；🔴 跑前确认**真仓 `mall-mbg` jar 是新的**（批155 的教训）。
+- 取证 `logs/2026-10-04-批156-折扣券守卫下沉与后台链覆盖.md`。

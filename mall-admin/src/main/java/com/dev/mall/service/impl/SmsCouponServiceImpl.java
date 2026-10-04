@@ -1,5 +1,6 @@
 package com.dev.mall.service.impl;
 
+import com.dev.mall.component.SmsCouponDiscountWriter;
 import com.github.pagehelper.PageHelper;
 import com.dev.mall.dao.SmsCouponDao;
 import com.dev.mall.dao.SmsCouponProductCategoryRelationDao;
@@ -33,11 +34,21 @@ public class SmsCouponServiceImpl implements SmsCouponService {
     private SmsCouponProductCategoryRelationDao productCategoryRelationDao;
     @Autowired
     private SmsCouponDao couponDao;
+    /**
+     * 批156：折扣券的**共享守卫**（先探列 → 建/改券 → 补写 discount）。
+     * 🔴 放在这一层而不是各调用方：后台表单（{@code SmsCouponController.create/update}）与 AI 营销落库
+     * （{@code AiMarketingCouponWriter}）**走的是同一个方法** ⇒ 一处修两条链。
+     */
+    @Autowired
+    private SmsCouponDiscountWriter discountWriter;
+
     @Override
     public int create(SmsCouponParam couponParam) {
         couponParam.setCount(couponParam.getPublishCount());
         couponParam.setUseCount(0);
         couponParam.setReceiveCount(0);
+        // 🔴 批156：折扣券的前置守卫 —— 列不在就在 **insert 之前** 拒（零新增；@Transactional 在接口上）
+        discountWriter.assertColumnReady(couponParam.getDiscount());
         //插入优惠券表
         int count = couponMapper.insert(couponParam);
         //插入优惠券和商品关系表
@@ -54,6 +65,8 @@ public class SmsCouponServiceImpl implements SmsCouponService {
             }
             productCategoryRelationDao.insertList(couponParam.getProductCategoryRelationList());
         }
+        // 🔴 批156：折扣**只能另写**（固定列清单的 insert 不含这一列）⇒ 写完之后补；失败即抛、由事务回滚
+        discountWriter.applyAfterWrite(couponParam.getId(), couponParam.getDiscount());
         return count;
     }
 
@@ -83,6 +96,8 @@ public class SmsCouponServiceImpl implements SmsCouponService {
     @Override
     public int update(Long id, SmsCouponParam couponParam) {
         couponParam.setId(id);
+        // 🔴 批156：与 create 同一道守卫（后台把满减券改成折扣券时，列不在要**在建/改之前**拒）
+        discountWriter.assertColumnReady(couponParam.getDiscount());
         int count =couponMapper.updateByPrimaryKey(couponParam);
         //删除后插入优惠券和商品关系表
         if(couponParam.getUseType().equals(2)){
@@ -100,6 +115,8 @@ public class SmsCouponServiceImpl implements SmsCouponService {
             deleteProductCategoryRelation(id);
             productCategoryRelationDao.insertList(couponParam.getProductCategoryRelationList());
         }
+        // 🔴 批156：折扣补写（只在传了折扣时；⛔ 本批不做"清空折扣"那一支 —— 那要表单先有显式的"改为满减"语义）
+        discountWriter.applyAfterWrite(id, couponParam.getDiscount());
         return count;
     }
 
