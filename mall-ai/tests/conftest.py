@@ -96,6 +96,11 @@ def build_app(monkeypatch):
         app_main.app.state.insight = app_main.InsightWriter(
             app_main.app.state.llm_no_retry, max_tokens=settings.insight_max_tokens,
             timeout_seconds=settings.insight_timeout_seconds)
+        # 批169 A5「摘要」：生成器 + 缓存都与 lifespan 同形（夹具不走 lifespan，少了这两行 /analysis/summary 会 AttributeError）
+        app_main.app.state.summary = app_main.ProductSummaryWriter(
+            app_main.app.state.llm_no_retry, max_tokens=settings.summary_max_tokens,
+            timeout_seconds=settings.summary_timeout_seconds, min_comments=settings.summary_min_comments)
+        app_main.app.state.summary_cache = app_main.QueryCache(ttl_seconds=settings.summary_cache_ttl_seconds)
         # A2.2 L2：同样与 lifespan 同形 —— D75 之后它也该拿**快失败**那一枚（判据② 要断装配归属）
         app_main.app.state.l2 = app_main.CloudListwiseReranker(app_main.app.state.llm_no_retry)
         # A6.1：Text-to-SQL 规划器（与 lifespan 同形 —— 夹具不走 lifespan，少了它 /text2sql/query 会 AttributeError）

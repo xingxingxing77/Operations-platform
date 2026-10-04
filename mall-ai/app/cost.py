@@ -28,6 +28,7 @@ CAPABILITIES: tuple[str, ...] = (
     "text2sql",          # A6.1 查询规划
     "marketing",         # A6.2 营销建议
     "rerank_l2",         # A2.2 云端 listwise 精排
+    "summary",           # A5 第二片：商品维度评价摘要（批169）
     # 🆕 批112：nightly 的 LLM-as-Judge 裁判那一发 —— **评估侧自己的开销**，⛔ 不并进被评能力
     #    （并进去 ⇒ "产品调用数"与"评估调用数"混在一行，读不出评估本身花了多少）。
     #    产品进程里它恒为 0（正常）；调用点唯一 = `jobs/nightly_eval.py::collect_and_record`。

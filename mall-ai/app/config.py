@@ -102,6 +102,11 @@ class Settings:
     # FA3 洞察：单发 token 上限 + 单次等待上限（秒）。两者都是「闸」，缺省即用这两个值（800 / 8s —— 800 的理由见 `app/insight.py` 的注释）。
     insight_max_tokens: int = 800
     insight_timeout_seconds: float = 8.0
+    # 批169 A5「摘要」：max_tokens 给 800 不是拍的（同 insight 那条「思考型模型会被推理吃光 ⇒ 静默回空」的现证）
+    summary_max_tokens: int = 800
+    summary_timeout_seconds: float = 8.0
+    summary_min_comments: int = 3        # 草案 §7③「评价不足」门槛 N（本会话代定待追认）
+    summary_cache_ttl_seconds: float = 3600.0   # 草案 §7② TTL 1h（进程内 QueryCache，⛔ 不是 Redis，见 app/summary.py 头注）
     # faq 面源（admin 内部口）的基址；缺省 None = 该面跳过
     admin_base_url: str | None = None
     # A5：评价分析的两个闸（与 insight 同口径：是上限不是花销）
@@ -228,6 +233,10 @@ def parse_config(text: str) -> Settings:
         ticket_secret=_optional(tree, "mall.ai.ticket.secret"),
         insight_max_tokens=_int_or(tree, "mall.ai.insight.max-tokens", 800),
         insight_timeout_seconds=_float_or(tree, "mall.ai.insight.timeout-seconds", 8.0),
+        summary_max_tokens=_int_or(tree, "mall.ai.summary.max-tokens", 800),
+        summary_timeout_seconds=_float_or(tree, "mall.ai.summary.timeout-seconds", 8.0),
+        summary_min_comments=_int_or(tree, "mall.ai.summary.min-comments", 3),
+        summary_cache_ttl_seconds=_float_or(tree, "mall.ai.summary.cache-ttl-seconds", 3600.0),
         admin_base_url=_optional(tree, "mall.ai.admin.base-url"),
         analysis_max_tokens=_int_or(tree, "mall.ai.analysis.max-tokens", 4000),
         analysis_timeout_seconds=_float_or(tree, "mall.ai.analysis.timeout-seconds", 45.0),

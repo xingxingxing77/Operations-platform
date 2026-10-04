@@ -381,6 +381,39 @@ X5 排序反成 DESC→⑦红｜X6 `LIMIT` 写死→⑦红｜**X4 摘 `AND creat
 那两格要等运维决定要不要把 `enabled` 打开时一起量（而那个决定的前置答案是批165 的失败账，见 `docs/decisions.md` **D79**）。
 
 
+### 10.4 第五片：商品维度**评价摘要**（批169 · 2026-10-05 落码 · ⛔ 零 DDL · pytest 离线判据）
+
+`plan/04b-A5摘要规格（草案·待审）.md` 的落码。一句话：**把某商品在 `pms_comment_ai_aspect` 里的聚合维度，写成一句人读的摘要**，
+⛔ 不是再逐条分析评价（那是 §10 的第一片），⛔ 不进搜索热路径。
+
+| 口 | 鉴权 | 形状 |
+|---|---|---|
+| `POST /analysis/summary` | `X-Mall-Internal-Token`（D41，缺/错 ⇒ **真 401**） | 入参 `{productId>0, productName?, analyzedCount>=0, aspects:[{aspect, positiveCount, negativeCount}]}`；出参 `data:{productId, summary, pros[], cons[], sentiment, basedOn, facetSource, cached}` 或 `data:null + reason` |
+| `POST /analysis/summary/invalidate` | 同上 | `{productId}` ⇒ `{invalidated:true}`；⛔ 不发 LLM、不碰库 |
+
+- 🔴 **三条红线，每条都有机器可验的形状**（`mall-ai/tests/test_summary.py` 13 条、变异七发 0 存活）：
+  ① **条数不够就不编**：`analyzedCount < N`（N=3）⇒ `data:null` + `reason=insufficient-evidence`，且**一次 LLM 都不发**
+     （判据断的是 `llm.calls == []`，⛔ 不是断文案 —— 文案对但钱已花出去是一种真实存在的错法）；聚合行为空同理（`no-aspects`）。
+  ② **`basedOn` 是回显**：调用方说几条就回几条，⛔ mall-ai 不自己另算一套（否则同一个"依据条数"出现两个口径，对账必然打架）。
+  ③ **pros/cons/sentiment 是算出来的，不是模型说的**：模型只负责那一句话 ⇒ 「有据」是**结构性**的，
+     模型再怎么飘也带不出聚合表里没有的维度。
+- 🔴 **脱敏不靠纪律，靠结构**：请求体里**没有**装评价原文/昵称/手机号的字段，且 `extra="ignore"` ⇒ 调用方多塞的键直接丢掉。
+  判据⑤ 用一个「行里塞了 `commentContent` + 手机号」的调用去咬：prompt 里连 `commentContent` 这个**键名**都不许出现
+  （变异 S4「顺手把整行序列化进 prompt」当场被打红 —— 那就是这条红线唯一现实存在的漏法）。
+- **缓存**：命中 ⇒ `cached:true` 且**成本账 `summary.calls` 不增**（判据用 `LEDGER.snapshot()` 断，⛔ 不靠"看着快一点"）；
+  `invalidate` 后下一次重新生成（`cached:false` + 账上 +1）。
+- 🟠 **两处与草案的刻意偏差**（写在 `mall-ai/app/summary.py` 模块头注，⛔ 不假装按草案做了）：
+  ① 草案 §4 说缓存落 Redis —— **mall-ai 没有 Redis 客户端**（`.venv` 里 `redis` 包 0 命中；既有同类件
+     `app/retrieval/cache.py` 是进程内 TTL，其模块注释明写「⛔ 不引 Redis 依赖：D43 的口径是表是真相、缓存可丢」）
+     ⇒ 用既有 `QueryCache`，TTL 1 h（`mall.ai.summary.cache-ttl-seconds`）。
+  ② 草案 §3 建议 `GET /ai/summary/{productId}` —— 本批定 **`POST /analysis/summary`**（与 `/analysis/comment` 同形：
+     聚合结果在请求体里，GET 塞不下；调用方是服务端，⛔ 不给 C 端直挂）。
+- 🟡 **本批没做的一格**：portal 侧「分析完成 → 调 `invalidate`」的接线（草案 §4 的失效半）。现在的能力是「会缓存 + 有作废口」，
+  ⛔ 不是「新评价自动让摘要过期」⇒ 记在下面日志的三分法里。
+
+**读数（✅ 一手，2026-10-05 02:3x）**：`tests/test_summary.py` **13 passed / 0.26 s**；全量 `pytest -q` = **427 passed / 7.98 s**（上一档 414 ⇒ **+13 全部来自新文件**）；
+变异七发 S1~S7 **全部被打红、存活 0、坏刀无**，两枚被变异文件 `还原核 md5==True`。零 DDL、零真模型调用（判据走假 LLM 桩）。
+
 ## 11. A2.2 **L2 云端 listwise 精排**（批72 欠段 · 2026-09-30 01:3x~02:0x 落码并实测）
 
 🔴 **它不是一条新端点**：L2 是 **A4 购物助手最终推荐**那一步里的一个**进程内环节**

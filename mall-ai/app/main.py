@@ -30,6 +30,8 @@ from app.langfuse_report import build_client, report_turn
 from app.insight import FALLBACK_TEXT as INSIGHT_FALLBACK_TEXT
 from app.insight import MAX_HITS, InsightUnavailable, InsightWriter
 from app.llm import LlmStream
+from app.retrieval.cache import QueryCache
+from app.summary import ProductSummaryWriter, SummaryUnavailable
 from app.chains.marketing import MarketingPlanner
 from app.retrieval.service import HybridSearch, SearchUnavailable
 from app.text2sql import PlannerUnavailable, QueryShapeInvalid, Text2SqlPlanner
@@ -151,6 +153,11 @@ async def lifespan(app: FastAPI):
                                          timeout_seconds=settings.analysis_timeout_seconds)
     app.state.insight = InsightWriter(app.state.llm_no_retry, max_tokens=settings.insight_max_tokens,
                                       timeout_seconds=settings.insight_timeout_seconds)
+    # 批169 A5「摘要」：与洞察同一枚**快失败**客户端（D75 裁决一同口径），缓存是既有那枚进程内 QueryCache
+    app.state.summary = ProductSummaryWriter(app.state.llm_no_retry, max_tokens=settings.summary_max_tokens,
+                                           timeout_seconds=settings.summary_timeout_seconds,
+                                           min_comments=settings.summary_min_comments)
+    app.state.summary_cache = QueryCache(ttl_seconds=settings.summary_cache_ttl_seconds)
     # 只读通道（批70-2）：5 个只读接口的出口。客户端复用上一条 http（判据⑦：不在请求内现建现关）。
     # 批73：内部口（如 `/internal/order/query`）要走内部凭据 ⇒ 把 token 一起交给它。
     app.state.java = JavaClient(app.state.http, settings.portal_base_url, settings.search_base_url,
@@ -460,6 +467,111 @@ class Text2SqlBody(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     question: str = Field(min_length=1, max_length=200)
+
+
+class SummaryAspectRow(BaseModel):
+    """`pms_comment_ai_aspect` 的一行（调用方读好再送来，⛔ mall-ai 不直连库）。"""
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    aspect: str = Field(min_length=1, max_length=40)
+    positive_count: int = Field(default=0, alias="positiveCount", ge=0, le=1_000_000)
+    negative_count: int = Field(default=0, alias="negativeCount", ge=0, le=1_000_000)
+
+
+class SummaryBody(BaseModel):
+    """`POST /analysis/summary` 的请求体（批169 A5「摘要」，调用方是**服务间**）。
+
+    🔴 这里**没有**任何装评价原文 / 昵称 / 手机号的字段，且 `extra="ignore"` ⇒ 调用方多塞的键一律丢掉
+    ⇒ 「脱敏」是结构性的（判据⑤ 用一个塞了标记串的调用去咬它），不是靠纪律。
+    """
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    product_id: int = Field(alias="productId", gt=0)
+    product_name: str = Field(default="", alias="productName", max_length=200)
+    aspects: list[SummaryAspectRow] = Field(default_factory=list, max_length=50)
+    analyzed_count: int = Field(alias="analyzedCount", ge=0, le=1_000_000)
+
+
+class SummaryInvalidateBody(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    product_id: int = Field(alias="productId", gt=0)
+
+
+def _summary_gate(request: Request) -> JSONResponse | None:
+    """内部凭据门（D41 同一枚），与 `/analysis/comment` 逐字同形：不回显凭据值、真 HTTP 401。"""
+    state = request.app.state
+    if request.headers.get("X-Mall-Internal-Token") != state.settings.internal_token:
+        return JSONResponse({"code": 401, "message": "缺少内部凭据", "data": None}, status_code=401,
+                            headers={"X-Trace-Id": uuid4().hex})
+    return None
+
+
+@app.post("/analysis/summary", response_model=None)
+async def product_summary(request: Request, body: SummaryBody) -> JSONResponse:
+    """A5 第二片：把某商品的**评价聚合结果**写成一句人读摘要（`plan/04b` 草案，批169）。
+
+    - 🔴 **入站鉴权是内部凭据**（`X-Mall-Internal-Token`）：调用方是服务端（A4 导购 / 运营巡检），
+      ⛔ 不给 C 端直挂 —— 摘要会花钱，且草案 §7① 本批拍的是「先只做内部」。
+    - 🔴 **条数不够 ⇒ `data:null` + `reason=insufficient-evidence`，一次 LLM 都不发**（判据① 的阳性对照）。
+    - 🔴 **模型不可用 ⇒ 200 + `X-AI-Fallback: true` + `data:null`**（不是 5xx，降级帧与洞察同形）。
+    - 🔴 **缓存命中回 `cached:true` 且零 LLM 发**（判据③）；命中与否用 `QueryCache.hits` 的**增量**判，
+      ⛔ 不靠"看起来第二次快一点"。
+    """
+    denied = _summary_gate(request)
+    if denied is not None:
+        return denied
+    state = request.app.state
+    trace_id = uuid4().hex
+    rows = [r.model_dump(by_alias=True) for r in body.aspects]   # 🔴 by_alias：`_facts` 读的是对外键名 positiveCount/negativeCount
+    cache: QueryCache = state.summary_cache
+    key = f"summary:{body.product_id}"
+
+    async def fill() -> object:
+        return await state.summary.summarize(body.product_id, body.product_name, rows, body.analyzed_count)
+
+    hits_before = cache.hits
+    try:
+        got = await cache.aget_or_fill(key, lambda: fill())
+    except SummaryUnavailable as e:
+        LOGGER.warning("trace_id=%s 摘要生成不可用：%s（product_id=%s）", trace_id, str(e)[:120], body.product_id)
+        return JSONResponse({"code": 200, "message": "success",
+                             "data": None, "reason": f"model-{e}", "traceId": trace_id},
+                            headers={"X-AI-Fallback": "true", "X-Trace-Id": trace_id})
+    cached = cache.hits > hits_before
+
+    if got.data is None:
+        # 两档「按设计不出话」：不带 X-AI-Fallback（那不是下游坏了）
+        LOGGER.info("trace_id=%s 摘要跳过生成 reason=%s product_id=%d analyzed=%d cached=%s",
+                    trace_id, got.reason, body.product_id, body.analyzed_count, cached)
+        return JSONResponse({"code": 200, "message": "success", "data": None, "reason": got.reason,
+                             "traceId": trace_id, "cached": cached}, headers={"X-Trace-Id": trace_id})
+
+    payload = dict(got.data)
+    payload["cached"] = cached
+    payload["traceId"] = trace_id
+    LOGGER.info("trace_id=%s 摘要 product_id=%d based_on=%d pros=%d cons=%s cached=%s usage=%s",
+                trace_id, body.product_id, payload["basedOn"], len(payload["pros"]), len(payload["cons"]),
+                cached, getattr(state.llm_no_retry, "last_usage", None))
+    return JSONResponse({"code": 200, "message": "success", "data": payload}, headers={"X-Trace-Id": trace_id})
+
+
+@app.post("/analysis/summary/invalidate", response_model=None)
+async def product_summary_invalidate(request: Request, body: SummaryInvalidateBody) -> JSONResponse:
+    """让某商品的摘要缓存立即作废（草案 §4「新评论落库后删该键」的那半，进程内版）。
+
+    🔴 本批**只有这个口**，portal 侧「分析完成 → 调它」的接线没做 ⇒ 记 🟡（见 logs/批169）。
+    ⛔ 这里不发 LLM、不碰库：删一个键不该有成本。
+    """
+    denied = _summary_gate(request)
+    if denied is not None:
+        return denied
+    request.app.state.summary_cache.expire(f"summary:{body.product_id}")
+    return JSONResponse({"code": 200, "message": "success",
+                         "data": {"productId": body.product_id, "invalidated": True}},
+                        headers={"X-Trace-Id": uuid4().hex})
 
 
 @app.post("/text2sql/query", response_model=None)
