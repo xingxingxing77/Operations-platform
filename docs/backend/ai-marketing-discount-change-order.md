@@ -254,3 +254,7 @@ ALTER TABLE `sms_coupon` DROP COLUMN `discount`;
 **读数**：新单测 `MemberCouponDiscountReadTest` **5/5**；既有 `CouponListByProductGuardTest` **2/2** 不回退；IT `OrderDiscountCouponIT` **2/2**（两半各加一格「我的券」，无新 `@Test` ⇒ IT 条数不动）；🔴 **第一轮变异 5 发 → 2 发存活（前提错 / 死代码，均已按处置删除并反写判据）；第二轮重建锚点 5 发 → 存活 0**；**门禁 348 → 353**（portal 174→179）；`baseline_it_combined` 仍 **222**。
 
 🔴 **可复用口径（详见 `docs/testing.md` §54）**：判"某一列读不读得回来"要按 **SQL 实际返回哪些列**论 —— `SELECT c.*` + 未声明列 = 自动映射照旧生效；只有**显式列清单**（`Base_Column_List`、`getDetailList` 那种逐列别名）才真的会缺列。这条判断⛔ 不能只靠读 resultMap 下结论，必须由真 MyBatis 的 IT 或变异存活来定。
+
+**🟡→✅ 由批162 关掉的一格**：§8.9 交付时 `listByProduct` 只证到**服务层接点**（桩测），而这条修复的承重层是 **SQL**（缺列的原因是 `Base_Column_List` 不含该列）⇒ 承重层没量过等于没证。
+批162 在 `OrderDiscountCouponIT` 两半各加一格（真 MVC + 真 MyBatis + 真 MySQL，列是 IT 自己 `ALTER` 出来的，⛔ 不碰共享 dev 库）：迁移半新建一张**未使用**的 `6.00` 折扣券并挂上 `sms_coupon_product_relation` ⇒ `GET /member/coupon/listByProduct/{商品id}` 的响应里抠出的 discount 集合必须含 `6.00`（配券名阳性对照，防「列表空所以抠不到」）；未迁移半同一端点 ⇒ `code:200` + 券名在 + **响应不出现 `discount`**。🔴 **变异两发 / 存活 0 且红在不同的半**（M1 摘接点 ⇒ 迁移半 `F=1`；M2 摘探列 ⇒ 未迁移半 `Errors:1` = `Unknown column`），IT 条数不动（`baseline_it_combined` 仍 **222**）；夹具的关联行由 `removeAll()` 一并删除，不给同容器的别的 IT 类留残留。
+⛔ **仍欠的一格（卡的不是工装而是授权）**：值非空的 `discount` 在**对外服务那枚 JVM** 上的形状 —— 现库零折扣券，活体非空值要先往共享库插一行 = DML，另一次授权。

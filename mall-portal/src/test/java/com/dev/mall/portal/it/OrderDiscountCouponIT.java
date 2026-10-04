@@ -25,8 +25,10 @@ import java.math.RoundingMode;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -130,6 +132,8 @@ class OrderDiscountCouponIT {
                 "DELETE FROM ums_member_receive_address WHERE member_id = " + MEMBER_ID,
                 "DELETE FROM ums_member WHERE id = " + MEMBER_ID,
                 "DELETE FROM sms_coupon_history WHERE member_id = " + MEMBER_ID,
+                // 🔴 批162：本类的商品关联夹具也要清干净（⛔ 不许把它留给同一容器里的别的 IT 类）
+                "DELETE FROM sms_coupon_product_relation WHERE coupon_id BETWEEN " + COUPON_FROM + " AND " + COUPON_TO,
                 "DELETE FROM sms_coupon WHERE id BETWEEN " + COUPON_FROM + " AND " + COUPON_TO);
         cartIds.clear();
     }
@@ -196,6 +200,18 @@ class OrderDiscountCouponIT {
                         + " create_time, use_status) VALUES (" + id + ", " + MEMBER_ID + ", 'ITB154" + id + "',"
                         + " 'it_b154', 1, NOW(), 0)");
         return id;
+    }
+
+    /** 🔴 批162：这条商品关联的那张券 id 得先进 {@code allCouponIds}，否则 {@code listByProduct} 在 :252 提前回空表。 */
+    private void grantToProduct(long couponId, long productId) {
+        MallMysqlContainer.update("INSERT INTO sms_coupon_product_relation (coupon_id, product_id, product_name, product_sn)"
+                + " SELECT " + couponId + ", p.id, p.name, p.product_sn FROM pms_product p WHERE p.id = " + productId);
+    }
+
+    /** 取夹具 SKU（{@code 163}）所属的商品 id —— 关联表要按它查。 */
+    private long productIdOfFixtureSku() throws Exception {
+        return Long.parseLong(queryScalar("SELECT p.id FROM pms_product p JOIN pms_sku_stock s ON s.product_id = p.id"
+                + " WHERE s.id = " + SKU_ID));
     }
 
     private String token() throws Exception {
@@ -270,7 +286,18 @@ class OrderDiscountCouponIT {
         assertTrue(!mineBody.contains("discount"),
                 "🔴 未迁移库上响应不许出现 discount（出现 = 有路径引用了这一列）");
 
-        // ③ 满减券下单：券额 == 面额，逐字不变
+        // ③ 🔴 批162：未迁移库上「可领券」这条新接的读口同样不许把库打崩（这里列的是券本身，与下单无关）
+        long productForClaim = productIdOfFixtureSku();
+        grantToProduct(couponId, productForClaim);
+        MvcResult claimableResp = mockMvc.perform(get("/member/coupon/listByProduct/" + productForClaim)
+                .header("Authorization", "Bearer " + token)).andReturn();
+        assertEquals("200", codeOf(claimableResp), "未迁移库上「可领券」必须照常 200，响应=" + claimableResp.getResponse().getContentAsString());
+        String claimableBody = claimableResp.getResponse().getContentAsString();
+        assertTrue(claimableBody.contains("IT-B154 满减券"), "阳性对照：那张满减券得在可领券列表里，响应=" + claimableBody);
+        assertTrue(!claimableBody.contains("discount"),
+                "🔴 未迁移库上「可领券」响应不许出现 discount（出现 = 引用了这一列 ⇒ 每次查这页都 Unknown column）");
+
+        // ④ 满减券下单：券额 == 面额，逐字不变
         long cartId = newCart();
         MvcResult placed = generateOrder(token, body(cartId, couponId));
         assertEquals("200", codeOf(placed), "下单失败，响应=" + placed.getResponse().getContentAsString());
@@ -338,6 +365,25 @@ class OrderDiscountCouponIT {
             assertTrue(discountMatched.find(),
                     "🔴 响应里必须有 discount 的值（改前 resultMap 不映射这一列 ⇒ portal 的 NON_NULL 口径下整格都不出现），响应=" + mineBody);
             assertEquals("7.00", discountMatched.group(1), "折扣值必须是库里那一格");
+
+            // ④ 🔴 批162：批161 唯一那条真实修复（`listByProduct` 走 Base_Column_List ⇒ 列真不在结果集里）
+            //    桩测只证到服务层接点，SQL+MVC 那一层在这里补：给一张**未使用的折扣券**挂上商品关联，
+            //    再打真 HTTP ⇒ 响应必须带出 6.00（改前 selectByExample 的列清单里没有 discount ⇒ 恒缺这一格）
+            long productForCoupon = productIdOfFixtureSku();
+            long claimable = newDiscountCoupon("6.00");
+            grantToProduct(claimable, productForCoupon);
+            MvcResult claimableResp = mockMvc.perform(get("/member/coupon/listByProduct/" + productForCoupon)
+                    .header("Authorization", "Bearer " + token)).andReturn();
+            assertEquals("200", codeOf(claimableResp), "可领券列表失败，响应=" + claimableResp.getResponse().getContentAsString());
+            String claimableBody = claimableResp.getResponse().getContentAsString();
+            assertTrue(claimableBody.contains("IT-B154 折扣券"), "阳性对照：这张券得在可领券列表里，响应=" + claimableBody);
+            java.util.List<String> discounts = new ArrayList<>();
+            Matcher dm2 = Pattern.compile("\"discount\":\\s*([0-9.]+)").matcher(claimableBody);
+            while (dm2.find()) {
+                discounts.add(dm2.group(1));
+            }
+            assertTrue(discounts.contains("6.00"),
+                    "🔴 「可领券」里那张 6.00 的折扣券必须带出折扣值（改前 Base_Column_List 不含该列 ⇒ 恒缺），实得=" + discounts);
         } finally {
             removeAll();
             if (added && discountColumnCount() == 1) {
