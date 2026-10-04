@@ -912,3 +912,19 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
   🔴 一般化：**报"库里没有"之前，先让同形状的查询回数一次。**
 - 取证 `logs/2026-10-04-批159-券控制器异常出口与现库两条腿对账.md`、纸面 §8.7。
 
+## 53. 活体 HTTP 读数的两条硬规矩（批160，零代码改动 · 现场自伤换来）
+
+- **规矩一：非 2xx 且响应体是 HTML ⇒ 判「没测到」，⛔ 不许判成「功能没生效」**。
+  批160 给后台 `POST /coupon/create` 发"两条腿"探针，第一发拿到 **`HTTP 400` + Tomcat 的 `HTTP Status 400 – Bad Request` HTML 页**：
+  根因是 `SmsCoupon` 的三个 `Date` 字段（`startTime`/`endTime`/`enableTime`，`mall-mbg/.../model/SmsCoupon.java:44-64`）**没有 `@JsonFormat`**
+  ⇒ Jackson 默认只认 ISO-8601 或**毫秒数**，我发的 `"2026-10-04 00:00:00"` 走的是 `HttpMessageNotReadableException` ⇒ **请求压根没进控制器**。
+  ⇒ 那一发既不能证明守卫生效、也不能证明守卫没生效，**读数作废**；改发 epoch 毫秒后同一形状得到 `http=200 + code:500 + 原话全文`。
+  这是 `AGENTS.md` §6「先证明请求真发对了 / 前置真成立，再谈结果」在 **HTTP 层**的版本：**先验响应是不是业务壳（`{code,message,data}`），再谈里面的读数**。
+- **规矩二：运行时级判据要先证「跑起来的是哪份工件」** —— 用 `javap` 反编译 `target/classes` 数痕迹，比读源码 mtime 更直接。
+  批160 起服前的四条痕迹：控制器 `IllegalStateException` 出现 **4** 次（两道 catch）、writer 含 `assertSingleKind`/`TWO_LEGGED_MESSAGE`、
+  DAO 含 `selectDiscounts`、service `assertSingleKind`×2 + `fillDiscounts`×3 ⇒ 与 `§6.6` 要求的三时刻（源码 mtime / class mtime / 进程 StartTime+PID）合起来才是"运行时级"。
+- **阳性对照怎么配**：要证"这句原话来自业务层"，就把**同一发请求不带 token** 再打一次 ⇒ `401 {"message":"缺少后台登录态"}`（形状不同、来源不同），
+  两条一对照，④ 那条 `code:500 + 原话` 才不是拦截器/网关给的。
+- **零写入怎么证**：探针前后各取一次只读计数（`count(*)`、`discount IS NOT NULL`、按夹具前缀 `name LIKE 'B160%'`）⇒ **三个数逐字不变**才算"真没写"，
+  ⛔ 别只靠"我猜守卫在前面所以不会写"。取证 `logs/2026-10-04-批160-真HTTP那一格活体与零写入复核.md`。
+
