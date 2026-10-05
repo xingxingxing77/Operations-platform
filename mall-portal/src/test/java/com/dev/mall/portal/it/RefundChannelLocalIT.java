@@ -295,8 +295,15 @@ class RefundChannelLocalIT {
      * （{@code refund_status} NULL→1、幂等号回填）——它排除的是"这一轮退款压根没执行"那个混淆，
      * ⛔ 光看券没动，什么也证明不了。
      */
+    /**
+     * 🔴🔴 **2026-10-05 用户裁决：退款**要**退券 ⇒ 本条判据与裁决相反，待反写（批176）**。
+     * ⛔ 在那之前：**不得**据本条去写前端/文档/别人的实现 —— 它钉住的是"改前"行为，不是目标行为。
+     * 反写方向（已定）：退款成功后 `sms_coupon_history.use_status` 回 0 且**按 `order_id` 精确回退**
+     * （⛔ 不是复用取消那支 —— `OmsPortalOrderServiceImpl:824` 的守卫不按 `order_id` 过滤，`per_limit>1` 会误清同券另一张在用行），
+     * 并新增「同一申请二次回调不得退第二次」的幂等格。
+     */
     @Test
-    @DisplayName("批168 口径判据：退款跑到成功 ⇒ ⛔ 券与领取记录逐列不动（use_status 仍 1、order_id/order_sn 仍挂这张单），而退款自己那两列确实变了")
+    @DisplayName("🟡 待反写（与用户 10-05 裁决相反）：批168 口径判据：退款跑到成功 ⇒ ⛔ 券与领取记录逐列不动（use_status 仍 1、order_id/order_sn 仍挂这张单），而退款自己那两列确实变了")
     void successfulRefundLeavesTheUsedCouponUntouched() {
         MallMysqlContainer.update(
                 "INSERT INTO sms_coupon (id, type, name, platform, count, amount, per_limit, min_point,"
