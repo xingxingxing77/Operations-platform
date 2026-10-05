@@ -151,4 +151,23 @@ public class PmsProductController {
             return CommonResult.failed();
         }
     }
+
+    /**
+     * 批175 · 分类页「转移商品」按钮：把源分类下的商品整体移到目标分类。
+     *
+     * <p>守卫那句原话要递到调用方（批159/172 同一口径），⛔ 不许翻译成"参数错误"。
+     * 🔴 刻意**不**照抄上面那族「count&gt;0 否则 failed」：回放同一对参数时源下已无商品，
+     * 0 行是**合法终态**（幂等），回 failed 会把重试变成报错。守卫拒绝走 {@code failed(原话)}。
+     */
+    @Operation(summary = "商品转移：把源分类下的商品整体移到目标分类（幂等，0 行也算成功）")
+    @RequestMapping(value = "/update/productCategory", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult transferProductCategory(@RequestParam("sourceCategoryId") Long sourceCategoryId,
+                                                @RequestParam("targetCategoryId") Long targetCategoryId) {
+        try {
+            return CommonResult.success(productService.transferProductCategory(sourceCategoryId, targetCategoryId));
+        } catch (IllegalArgumentException e) {
+            return CommonResult.failed(e.getMessage());
+        }
+    }
 }

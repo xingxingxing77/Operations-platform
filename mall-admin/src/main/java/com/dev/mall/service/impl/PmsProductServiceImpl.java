@@ -74,6 +74,9 @@ public class PmsProductServiceImpl implements PmsProductService {
     /** 批173 · 核验记录的只读口用 MBG 那份 mapper（⛔ 不新增手写 SQL）。 */
     @Autowired
     private com.dev.mall.mapper.PmsProductVertifyRecordMapper vertifyRecordMapper;
+    /** 批175 · 转移前核验目标分类真实存在（读 MBG 那份 mapper，⛔ 不新增手写 SQL）。 */
+    @Autowired
+    private PmsProductCategoryMapper productCategoryMapper;
     /** 批21 乙档：商品写成功后刷单条 ES 文档（只告警、不回滚业务，见 ProductIndexSyncService 的类注释）。 */
     @Autowired
     private ProductIndexSyncService productIndexSyncService;
@@ -447,6 +450,48 @@ public class PmsProductServiceImpl implements PmsProductService {
         example.createCriteria().andProductIdEqualTo(productId);
         example.setOrderByClause("create_time desc");
         return vertifyRecordMapper.selectByExample(example);
+    }
+
+    /**
+     * 批175 · 见接口注释。守卫**先于一切写路径**：缺参 / 源=目标 / 目标分类不存在 ⇒ 原话抛出，
+     * {@code productMapper} 一次都不许被调（⛔ 守卫失守绝不走到 UPDATE，那会把
+     * {@code product_category_id} 写悬空或清空 —— update 族「先删后插静默清兄弟行」的教训）。
+     * 转移本体是一条**定点 UPDATE**（只动 {@code product_category_id} 与冗余列
+     * {@code product_category_name}）；🔴 不按 {@code delete_status} 过滤：分类撤并语义下
+     * 回收站里的商品也必须跟着走，否则「还原」后会挂在已撤并的旧分类上。移动的行随后刷
+     * ES 文档（{@code EsProduct} 两格都带分类字段）。回放幂等：源下已无商品 ⇒ 0 行、不算错。
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public int transferProductCategory(Long sourceCategoryId, Long targetCategoryId) {
+        if (sourceCategoryId == null || targetCategoryId == null) {
+            throw new IllegalArgumentException("源分类与目标分类都必须填写");
+        }
+        if (sourceCategoryId.equals(targetCategoryId)) {
+            throw new IllegalArgumentException("目标分类不能与源分类相同（id=" + targetCategoryId + "）");
+        }
+        PmsProductCategory target = productCategoryMapper.selectByPrimaryKey(targetCategoryId);
+        if (target == null) {
+            throw new IllegalArgumentException("目标分类不存在（id=" + targetCategoryId + "），没有移动任何商品");
+        }
+        PmsProductExample queryExample = new PmsProductExample();
+        queryExample.createCriteria().andProductCategoryIdEqualTo(sourceCategoryId);
+        List<PmsProduct> moving = productMapper.selectByExample(queryExample);
+        if (moving.isEmpty()) {
+            // 回放（或空源分类）：无事可做就是成功，⛔ 不是 failed
+            return 0;
+        }
+        PmsProduct record = new PmsProduct();
+        record.setProductCategoryId(targetCategoryId);
+        record.setProductCategoryName(target.getName());
+        PmsProductExample updateExample = new PmsProductExample();
+        updateExample.createCriteria().andProductCategoryIdEqualTo(sourceCategoryId);
+        int count = productMapper.updateByExampleSelective(record, updateExample);
+        List<Long> movedIds = moving.stream().map(PmsProduct::getId).collect(Collectors.toList());
+        productIndexSyncService.refreshAfterCommit(movedIds);
+        LOGGER.info("商品转移完成：sourceCategoryId={} → targetCategoryId={}（{}），移动 {} 行",
+                sourceCategoryId, targetCategoryId, target.getName(), count);
+        return count;
     }
 
     @Override

@@ -120,3 +120,15 @@
 - 数据面：表 `pms_product_vertify_record`（T-54 之外的既有表，⛔ 本批零 DDL）；写侧早就在 `PmsProductServiceImpl.java:368-380`（改核验状态时 `insertList` 落记录）。
 
 **批174 活体读数（2026-10-05，真 JVM :8080）**：商品 1/2 各回 1 行与库原行逐格一致；不存在 999999 ⇒ 空表；无 token ⇒ `http=401`。⚠️ `createTime` 序列化成 **UTC ISO**（库 `2018-04-27 16:36:41`（+08:00）= JSON `2018-04-27T08:36:41.000+00:00`）——同一时刻两种写法，不是错位；展示时区转换归前端。取证 `logs/2026-10-05-批174-活体读数轮.md`。
+
+## 商品转移写口（批175）
+
+`POST /mall-admin/product/update/productCategory?sourceCategoryId=&targetCategoryId=` —— 分类页「转移商品」按钮的数据落点（前端现为 `console.log` 空壳，接线形状见本文档与跨仓提示词）。
+
+- **语义**：把 `sourceCategoryId` 分类下的商品**整体**移到 `targetCategoryId`（**含回收站**：不按 `delete_status` 过滤——分类撤并后回收站商品不许挂空分类）；`@RequestParam` form 参数，同 `update/deleteStatus` 族。
+- **守卫**（违反回 `code:500` + **原话**，批159/172 同口径）：① 两枚 id 必填；② 源 ≠ 目标；③ 目标分类必须真实存在——守卫失守**一次都不写**（⛔ 不许把 `product_category_id` 写悬空/清空）。
+- **幂等**：回放同一对参数（源下已无商品）⇒ `code:200 data:0`，**0 行也是成功**（⛔ 不照抄 `update/deleteStatus` 的 count>0 否则 failed）。
+- **两列同改**：`product_category_id` + 冗余列 `product_category_name`（不同步就滞留旧分类名）；移动的行随后刷 ES 文档（`EsProduct` 两格都带分类字段）。
+- **事务**：`@Transactional(rollbackFor = Exception.class)`（impl 上，同 `update()` 族）。
+- 判据 `ProductCategoryTransferTest` 4 条 + 变异 M1/M2 各有牙（还原核 4/4）；门禁 370→**374**。HTTP 档零写四格已实测（401 / 两条守卫原话 / 空源 success(0)）；**正写格未量**（要写共享 dev 库，待授权）。取证 `logs/2026-10-05-批175-商品转移写口.md`。
+

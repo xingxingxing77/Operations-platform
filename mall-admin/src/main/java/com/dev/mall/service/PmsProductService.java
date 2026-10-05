@@ -78,4 +78,26 @@ public interface PmsProductService {
      * 零新 SQL —— 走 MBG 的 {@code selectByExample}，⛔ 不为此再加一份手写 DAO XML。
      */
     java.util.List<com.dev.mall.model.PmsProductVertifyRecord> listVertifyRecords(Long productId);
+
+    /**
+     * 批175 · 商品转移：把 {@code sourceCategoryId} 分类下的商品**整体**移到 {@code targetCategoryId}
+     * （后台分类页「转移商品」按钮的数据落点）。
+     *
+     * <p>守卫三条（违反即抛 {@link IllegalArgumentException}，原话递到调用方）：
+     * ① 两枚 id 都必填；② 源分类 ≠ 目标分类；③ <b>目标分类必须真实存在</b> ——
+     * 不许在守卫失守时走到写路径把 {@code product_category_id} 静默清空或写成悬空值
+     * （update 族「先删后插静默清兄弟行」的教训）。
+     *
+     * <p>形状三条：① 单条**定点 UPDATE**，只动 {@code product_category_id} 与冗余列
+     * {@code product_category_name}（后者由 {@code PmsProductCategoryServiceImpl.update} 维护一致性，
+     * 转移不同步它就会滞留旧分类名），⛔ 不走整行 update / 先删后插；② 两列一并改
+     * （ES 文档两格都带，见 mall-search 的 {@code EsProduct.productCategoryId/productCategoryName}
+     * ⇒ 移动的商品要 {@code refreshAfterCommit}）；③ <b>幂等</b>：回放同一对参数时源分类下已无商品
+     * ⇒ 返回 0 行且算成功（HTTP 层 0 行也回 {@code success}，⛔ 不照抄 {@code updateDeleteStatus}
+     * 那族「count&gt;0 否则 failed」——那会把合法回放变成错误）。
+     *
+     * @return 实际移动的商品行数（0 = 源分类下已没有商品，含回放场景）
+     */
+    @Transactional(rollbackFor = Exception.class)
+    int transferProductCategory(Long sourceCategoryId, Long targetCategoryId);
 }
