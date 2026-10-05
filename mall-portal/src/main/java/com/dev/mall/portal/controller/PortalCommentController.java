@@ -28,6 +28,10 @@ public class PortalCommentController {
     @Autowired
     private OmsPortalCommentService commentService;
 
+    /** 批177 · A5 摘要透传（独立服务，⛔ 不扩 CommentAiService 的构造——五处手搓夹具的禁区）。 */
+    @Autowired
+    private com.dev.mall.portal.service.CommentAiSummaryService commentAiSummaryService;
+
     @Operation(summary = "提交订单商品评价")
     @RequestMapping(value = "/create", method = RequestMethod.POST)
     @ResponseBody
@@ -42,5 +46,17 @@ public class PortalCommentController {
                                                      @RequestParam(value = "pageSize", defaultValue = "5") Integer pageSize,
                                                      @RequestParam(value = "pageNum", defaultValue = "1") Integer pageNum) {
         return CommonResult.success(commentService.list(productId, pageSize, pageNum));
+    }
+
+    /**
+     * 批177 · A5 评价摘要（商详页评价区的「大家怎么说」）。匿名可达走网关白名单
+     * （与 {@code /comment/list} 同消费场景）；N=3 门槛、TTL 1h 进程内缓存都在 mall-ai 侧。
+     * ⛔ 始终 code:200 —— 各档降级（未配/条数不足/对端不可达）都以 {@code data.reason} 表达，不打断商详页。
+     */
+    @Operation(summary = "商品评价 AI 摘要（无摘要时 data.reason 说明原因）")
+    @RequestMapping(value = "/ai/summary/{productId}", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<java.util.Map<String, Object>> aiSummary(@PathVariable Long productId) {
+        return CommonResult.success(commentAiSummaryService.productSummary(productId));
     }
 }

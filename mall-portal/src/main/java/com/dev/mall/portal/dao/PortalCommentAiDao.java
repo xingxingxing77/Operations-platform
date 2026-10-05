@@ -68,4 +68,18 @@ public interface PortalCommentAiDao {
 
     /** 聚合前的清场：把该商品下**已经不再出现**的 aspect 行删掉（否则旧 aspect 会永远挂在聚合面上）。 */
     int deleteAspectsNotIn(@Param("productId") Long productId, @Param("aspects") List<String> aspects);
+
+    /**
+     * 批177 · A5 摘要的原料之一：某商品的聚合面（`pms_comment_ai_aspect`，由 {@code recomputeAspects} 维护）。
+     * ⛔ SQL 侧就 LIMIT 50 = mall-ai `SummaryBody.aspects` 的 `max_length`（超了会被整条拒）；
+     * 按 `sample_count` 降序 ⇒ 最有话说的维度先进摘要。服务层还有一道防御性截断（双层不同源，见服务注释）。
+     */
+    List<Map<String, Object>> selectAspectRowsForSummary(@Param("productId") Long productId);
+
+    /**
+     * 批177 · 摘要原料之二：该商品**已分析**的评价条数。mall-ai 的 N=3 门槛
+     * （`summary.py:88`，`analyzedCount < min_comments` ⇒ `insufficient-evidence` 且零 LLM）吃的
+     * 就是这个数 ⇒ portal 必须同口径，⛔ 不许自己另算一套。
+     */
+    int countAnalyzedComments(@Param("productId") Long productId);
 }

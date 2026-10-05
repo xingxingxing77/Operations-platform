@@ -104,6 +104,10 @@ secure:
       - "/mall-portal/seckill/session/**" #只放行只读会场数据，pass/grab/mine 需会员登录
       - "/mall-portal/seckill/sessions"
       - "/mall-portal/comment/list/**" #商详页匿名展示评价；/comment/create 仍需会员登录
+      - "/mall-portal/comment/ai/summary/**" #批177 A5：商详页评价摘要（匿名读，与 /comment/list 同消费场景）。
+                                             #  成本有界：mall-ai 进程内缓存 TTL 1h（同商品一小时内零 LLM 往返）+ N=3 门槛
+                                             #  （已分析不足 3 条 ⇒ 对面直接回 insufficient-evidence，一次 LLM 都不发）；
+                                             #  portal 侧只透传不写，各档降级都以 data.reason 表达（不打断商详页）。
       - "/mall-portal/product/**"
       - "/mall-portal/brand/**"
       - "/mall-portal/alipay/**"

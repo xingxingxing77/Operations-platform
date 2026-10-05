@@ -82,4 +82,26 @@
             <foreach collection="aspects" item="a" open="(" separator="," close=")">#{a}</foreach>
         </if>
     </delete>
+
+    <!-- 批177 · A5 摘要原料：聚合面全行（重算口维护）。⛔ LIMIT 50 = mall-ai SummaryBody.aspects 的 max_length
+         （超了会被对面整条拒）；按 sample_count 降序 ⇒ 最有话说的维度先进摘要。别名显式起（同本文件既有注释的口径）。 -->
+    <select id="selectAspectRowsForSummary" resultType="java.util.Map">
+        SELECT aspect         AS aspect,
+               positive_count AS positiveCount,
+               negative_count AS negativeCount
+        FROM pms_comment_ai_aspect
+        WHERE product_id = #{productId}
+        ORDER BY sample_count DESC, aspect
+        LIMIT 50
+    </select>
+
+    <!-- 批177 · 已分析条数：mall-ai 的 N=3 门槛（summary.py:88 analyzedCount &lt; min_comments ⇒
+         insufficient-evidence 且零 LLM）吃的就是这个数 —— portal 送的 analyzedCount 必须同口径，⛔ 不另算一套。 -->
+    <select id="countAnalyzedComments" resultType="int">
+        SELECT COUNT(*)
+        FROM pms_comment
+        WHERE product_id = #{productId}
+          AND ai_analyze_time IS NOT NULL
+    </select>
 </mapper>
+
