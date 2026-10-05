@@ -142,3 +142,19 @@
 - **范围**：⛔ 表里没有库存/上下架列——那两类操作的日志不在这张表（要做得另立设计，DDL 归 DBA）。
 - **读侧口径**：商品不存在 ⇒ `data: []`（一次都不查子表）；按 `create_time` 倒序；⛔ 无分页。
 - 判据 `ProductOperateLogTest` 6 条 + 变异 M1/M2 各有牙（还原核 6/6）；门禁 379→**385**。活体零写三格已实测（401/空表形状/表计数 0/0）；**正写格未量**（真实改价或授权后补）。取证 `logs/2026-10-05-批178-商品价检操作日志.md`。
+
+## 商品转移写口·按 ids 形态（批180）
+
+`POST /mall-admin/product/update/productCategoryByIds?ids=&categoryId=` —— 商品列表「批量操作→转移到分类」的落点（批175 的 `/update/productCategory` 是「整类→整类」形态，两者并存服务同一功能的两种勾选面）。
+
+- **语义**：把勾选商品移到目标分类（两列同改 + ES 刷，同批175）。
+- **守卫**：ids 非空、目标分类存在，违反回 `code:500` 原话；0 行（勾选商品已在目标分类）⇒ `code:200 data:0`，幂等。
+- 🔴 UPDATE 条件 = `(id IN ids AND category ≠ target) OR (id IN ids AND category IS NULL)` —— SQL 三值逻辑下只写 `<>` 会漏掉分类为 NULL 的商品。
+
+## 「查看」按钮的数据源（批180 决策：复用 updateInfo，不另加端点）
+
+`GET /mall-admin/product/updateInfo/{id}`（`:42`）返回完整 `PmsProductResult`（商品主档 + sku/阶梯/满减/会员价/属性全量集合）——查看与编辑是同一份数据的两种渲染，⛔ 不再开第二个只读端点（多一个接缝多一份判据债）。前端「查看」直接复用该口，只读渲染即可。
+
+## MinIO 删除级联缩略图变体（批180）
+
+`POST /mall-admin/minio/delete` 删原图时**级联删** `key!cc_350x449.ext` 变体（上传侧成对写入的对象）。变体删除尽力而为：失败只 warn 不回滚请求（原图已删，重试无意义），孤儿留给对账。objectName 本身含 `!cc_`（即变体）时不级联。活体验证：真上传 1x1 PNG ⇒ 原图+变体都 200 ⇒ 删 ⇒ 双双 404（改前变体留孤儿 200）。
