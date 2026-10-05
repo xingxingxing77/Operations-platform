@@ -71,6 +71,9 @@ public class PmsProductServiceImpl implements PmsProductService {
     private PmsProductDao productDao;
     @Autowired
     private PmsProductVertifyRecordDao productVertifyRecordDao;
+    /** 批173 · 核验记录的只读口用 MBG 那份 mapper（⛔ 不新增手写 SQL）。 */
+    @Autowired
+    private com.dev.mall.mapper.PmsProductVertifyRecordMapper vertifyRecordMapper;
     /** 批21 乙档：商品写成功后刷单条 ES 文档（只告警、不回滚业务，见 ProductIndexSyncService 的类注释）。 */
     @Autowired
     private ProductIndexSyncService productIndexSyncService;
@@ -429,6 +432,21 @@ public class PmsProductServiceImpl implements PmsProductService {
         //批21：软删同理，文档必须跟着走
         productIndexSyncService.refreshAfterCommit(ids);
         return count;
+    }
+
+    /**
+     * 批173 · 见接口注释。两步：① 先确认商品在（不存在 ⇒ 空表，⛔ 不带 example 去查子表）；
+     * ② {@code create_time desc} 排序 —— 后台那格要看的是「最近一次核验说了什么」。
+     */
+    @Override
+    public java.util.List<com.dev.mall.model.PmsProductVertifyRecord> listVertifyRecords(Long productId) {
+        if (productId == null || productMapper.selectByPrimaryKey(productId) == null) {
+            return java.util.Collections.emptyList();
+        }
+        com.dev.mall.model.PmsProductVertifyRecordExample example = new com.dev.mall.model.PmsProductVertifyRecordExample();
+        example.createCriteria().andProductIdEqualTo(productId);
+        example.setOrderByClause("create_time desc");
+        return vertifyRecordMapper.selectByExample(example);
     }
 
     @Override

@@ -109,3 +109,12 @@
 2. **API 参数名 `recommendStatus` 与 DB 列名 `recommand_status` 不同形**：拼成列名得到 `http=400` + Spring 默认错误体（不是 `CommonResult`），别读成"鉴权失败"。
 
 留下的账面：云机 `pms_es_sync_fail_log` 有 **2 条 `RESOLVED`**（都是商品 27，`attempts` 4 与 12）⇒ 按设计**行不删**，那是"什么时候欠过、欠几次"的历史；`PENDING=0`。商品 27 的 DB 与 ES 都已回到开工值（`recommand_status=1`、`price=2699.00`、`pms.price` 全程未动）。
+
+## 核验记录只读口（批173）
+
+`GET /mall-admin/product/vertifyRecord/{productId}` —— 后台商品页「核验详情」的数据源。
+
+- 返回：`data: [{id, productId, createTime, vertifyMan, status, detail}]`，**按 `create_time` 倒序**（最近一次在最前）。
+- 商品不存在/已删除 ⇒ `data: []`（⛔ 不 500、不 NPE；且服务层**一次都不查子表**）。
+- ⛔ 无分页：单件商品的核验记录条数是个位数（真要分页另立一批）。
+- 数据面：表 `pms_product_vertify_record`（T-54 之外的既有表，⛔ 本批零 DDL）；写侧早就在 `PmsProductServiceImpl.java:368-380`（改核验状态时 `insertList` 落记录）。

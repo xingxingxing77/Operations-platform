@@ -69,4 +69,13 @@ public interface PmsProductService {
      * 根据商品名称或者货号模糊查询
      */
     List<PmsProduct> list(String keyword);
+
+    /**
+     * 批173 · 某商品的**核验记录**（后台商品详情页「核验详情」的数据源）。
+     *
+     * <p>口径：按 {@code create_time} 倒序（最近一次核验在最前）；商品不存在或已删除 ⇒ **返回空表**，
+     * ⛔ 不许 NPE、也不许把整库记录吐出来（批115 那族 {@code listByProduct} 的教训：先判存在再查子表）。
+     * 零新 SQL —— 走 MBG 的 {@code selectByExample}，⛔ 不为此再加一份手写 DAO XML。
+     */
+    java.util.List<com.dev.mall.model.PmsProductVertifyRecord> listVertifyRecords(Long productId);
 }

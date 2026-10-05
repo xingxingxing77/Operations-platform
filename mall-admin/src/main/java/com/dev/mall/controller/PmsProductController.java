@@ -129,6 +129,16 @@ public class PmsProductController {
         }
     }
 
+    @Operation(summary = "某商品的核验记录（按核验时间倒序；商品不存在 ⇒ 空表）")
+    @RequestMapping(value = "/vertifyRecord/{productId}", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<java.util.List<com.dev.mall.model.PmsProductVertifyRecord>> vertifyRecords(
+            @PathVariable("productId") Long productId) {
+        // 批173 · 「核验详情」按钮的数据落点。⛔ 这里不做分页：单件商品的核验记录条数是个位数，
+        //         分页参数只会让前端多一次往返（真要分页时另立一批，⛔ 现在不要预支）。
+        return CommonResult.success(productService.listVertifyRecords(productId));
+    }
+
     @Operation(summary = "批量修改删除状态")
     @RequestMapping(value = "/update/deleteStatus", method = RequestMethod.POST)
     @ResponseBody
