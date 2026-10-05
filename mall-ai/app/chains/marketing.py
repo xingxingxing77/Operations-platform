@@ -18,7 +18,7 @@ import asyncio
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from app.cost import record_usage
 from app.security.prompt_boundary import wrap_user_data
@@ -94,27 +94,60 @@ def parse_proposal(raw: str) -> Proposal:
     🔴 「不合规就整条作废」而不是"取能用的那半"：一条半对的券建议比没有更危险
     （运营点确认时看到的是完整的话术，落库的却是另一组数）。
     """
-    payload = _extract_json(raw)
-    return _validate(payload)
+    payload = _first_valid_json(raw, _validate)
+    return payload
 
 
-def _extract_json(raw: str) -> dict[str, Any]:
+def _json_candidates(raw: str) -> list[str]:
+    """模型输出里所有**括号各自配对**的 `{...}` 候选（围栏里的排第一，其后是正文里逐个配对的）。
+
+    🔴 2026-10-05 批185：原实现取 `text.find("{")` 到 `text.rfind("}")` 那一段 —— **贪婪**，
+    会把「推理/散文里出现的 `{...}`」与真正的对象**连成一段** ⇒ `json.loads` 必失败
+    （与 `jobs/nightly_eval.py` 批184、`app/text2sql.py` 批185 同族缺陷）。
+    """
     text = (raw or "").strip()
-    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
-    if fence:
-        text = fence.group(1)
-    else:
-        start, end = text.find("{"), text.rfind("}")
-        if start < 0 or end <= start:
-            raise ProposalUnavailable("no-json-object")
-        text = text[start:end + 1]
-    try:
-        got = json.loads(text)
-    except json.JSONDecodeError as e:
-        raise ProposalUnavailable(f"bad-json:{e.msg}") from e
-    if not isinstance(got, dict):
-        raise ProposalUnavailable("not-an-object")
-    return got
+    cands: list[str] = []
+    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
+    if fenced:
+        cands.append(fenced.group(1))
+    depth, start = 0, -1
+    for i, ch in enumerate(text):
+        if ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                cands.append(text[start:i + 1])
+    return cands
+
+
+def _first_valid_json(raw: str, validate: Callable[[dict[str, Any]], Proposal]) -> Proposal:
+    """逐个「配对对象」候选试**完整**校验（`_validate`），取第一个通过的；都不通过才抛。
+
+    🔴 「不合规就整条作废」这条口径**不变** —— 候选只用来跳过"推理里的花括号"，⛔ 不放宽任何字段校验，
+    也⛔ 不在候选里挑"半对的"。失败时抛最后一个候选的错误（真答复通常在最后）。
+    """
+    last: ProposalUnavailable | None = None
+    seen = False
+    for cand in _json_candidates(raw):
+        seen = True
+        try:
+            payload = json.loads(cand)
+        except json.JSONDecodeError as e:
+            last = ProposalUnavailable(f"bad-json:{e.msg}")
+            continue
+        if not isinstance(payload, dict):
+            last = ProposalUnavailable("not-an-object")
+            continue
+        try:
+            return validate(payload)
+        except ProposalUnavailable as e:
+            last = e
+    if not seen:
+        raise ProposalUnavailable("no-json-object")
+    raise last if last is not None else ProposalUnavailable("no-json-object")
 
 
 def _validate(payload: dict[str, Any]) -> Proposal:

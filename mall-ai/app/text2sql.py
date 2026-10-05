@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -101,34 +101,57 @@ SYSTEM_PROMPT = (
 )
 
 
-def parse_query_object(raw: str) -> QueryObject:
-    """把模型输出严格解析成 `QueryObject`；任何不合规都抛 `QueryShapeInvalid`。"""
-    payload = _extract_json(raw)
-    try:
-        return QueryObject.model_validate(payload)
-    except ValidationError as e:
-        raise QueryShapeInvalid(str(e).splitlines()[0]) from e
+def _json_candidates(raw: str) -> list[str]:
+    """模型输出里所有**括号各自配对**的 `{...}` 候选（围栏里的排第一，其后是正文里逐个配对的）。
 
-
-def _extract_json(raw: str) -> dict[str, Any]:
-    """从模型输出里抠出第一个 JSON 对象（容忍 ```json 围栏与前后散文）。"""
+    🔴 2026-10-05 批185：原实现取 `text.find('{')` 到 `text.rfind('}')` 那一段 —— **贪婪**，
+    会把「推理/散文里出现的 `{...}`」与真正的对象**连成一段** ⇒ `json.loads` 必失败
+    （与 `jobs/nightly_eval.py` 批184 修掉的那类缺陷同族；本模块提示词要求"只输出 JSON"，
+    所以走的就是这条**无围栏**的主要路径）。逐字符配对扫描让每个对象各自成候选。
+    """
     text = (raw or '').strip()
-    fence = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', text, re.S)
-    if fence:
-        text = fence.group(1)
-    else:
-        start = text.find('{')
-        end = text.rfind('}')
-        if start < 0 or end <= start:
-            raise QueryShapeInvalid('no-json-object')
-        text = text[start:end + 1]
-    try:
-        got = json.loads(text)
-    except json.JSONDecodeError as e:
-        raise QueryShapeInvalid(f'bad-json:{e.msg}') from e
-    if not isinstance(got, dict):
-        raise QueryShapeInvalid('not-an-object')
-    return got
+    cands: list[str] = []
+    fenced = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', text, re.S)
+    if fenced:
+        cands.append(fenced.group(1))
+    depth, start = 0, -1
+    for i, ch in enumerate(text):
+        if ch == '{':
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == '}' and depth > 0:
+            depth -= 1
+            if depth == 0:
+                cands.append(text[start:i + 1])
+    return cands
+
+
+def parse_query_object(raw: str) -> QueryObject:
+    """把模型输出严格解析成 `QueryObject`；任何不合规都抛 `QueryShapeInvalid`。
+
+    逐个「配对对象」候选试 shape 校验、**取第一个通过的**（思考型模型常在真答复前先复述格式/加散文）。
+    ⛔ 不放宽 `QueryObject` 的任何校验，也⛔ 不在候选里挑"半对的"。
+    """
+    last: QueryShapeInvalid | None = None
+    seen = False
+    for cand in _json_candidates(raw):
+        seen = True
+        try:
+            payload = json.loads(cand)
+        except json.JSONDecodeError as e:
+            last = QueryShapeInvalid(f'bad-json:{e.msg}')
+            continue
+        if not isinstance(payload, dict):
+            last = QueryShapeInvalid('not-an-object')
+            continue
+        try:
+            return QueryObject.model_validate(payload)
+        except ValidationError as e:
+            last = QueryShapeInvalid(str(e).splitlines()[0])
+    if not seen:
+        raise QueryShapeInvalid('no-json-object')
+    raise last if last is not None else QueryShapeInvalid('no-json-object')
 
 
 class Text2SqlPlanner:

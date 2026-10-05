@@ -51,6 +51,14 @@ def test_parses_percent_kind_and_tolerates_fence() -> None:
     assert got.scope_product_id is None
 
 
+def test_tolerates_brace_preamble_before_the_object() -> None:
+    # 🔴 批185：思考型模型先在推理里出现花括号，再给真正的对象 —— 旧的贪婪 find/rfind 会把两段
+    #     连成一段 ⇒ json.loads 失败。逐候选解析应挑出真对象（前导那个缺 amount 会被校验拒）。
+    raw = '先复述格式 {"name":"..","discountKind":0} 完毕。\n最终：' + OK_AMOUNT
+    got = parse_proposal(raw)
+    assert got.discount_kind == 0 and got.amount == 50.0
+
+
 @pytest.mark.parametrize("bad", [
     "no json at all",
     '[1,2]',

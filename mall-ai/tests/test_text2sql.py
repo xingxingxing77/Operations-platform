@@ -60,6 +60,15 @@ def test_parses_fenced_json_and_camel_order_by() -> None:
     assert "orderBy" in got.model_dump(by_alias=True)
 
 
+def test_tolerates_brace_preamble_before_the_object() -> None:
+    # 🔴 批185：思考型模型先在推理里出现花括号，再给真正的对象 —— 旧的贪婪 find/rfind 会把两段
+    #     连成一段 ⇒ json.loads 失败。逐候选解析应挑出真对象（前导那个缺 columns/多 sql 会被 shape 校验拒）。
+    raw = ('参考格式 {"view":"..","sql":".."} 仅示意。\n最终：'
+           '{"view":"v_ai_product_overview","columns":["product_id"],"limit":10}')
+    got = parse_query_object(raw)
+    assert got.view == "v_ai_product_overview" and got.limit == 10
+
+
 @pytest.mark.parametrize("raw", [
     'no json here at all',
     '{"view":"v_ai_product_overview"}',                                   # 缺 columns
