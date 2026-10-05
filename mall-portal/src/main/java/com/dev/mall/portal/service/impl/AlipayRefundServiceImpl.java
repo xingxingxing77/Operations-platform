@@ -46,6 +46,9 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
     private PortalPaymentDao paymentDao;
     @Autowired
     private RefundChannel refundChannel;
+    /** 批176 · 退款成功时把该单用掉的券还回去（用户 10-05 裁决「退款要退券」；条件更新天然幂等）。 */
+    @Autowired
+    private com.dev.mall.portal.dao.PortalCouponDao portalCouponDao;
 
     /**
      * 规则 RF{orderReturnApplyId}-{序号}。当前实现只用 1 号，
@@ -105,7 +108,7 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
             // 先问通道一句再决定，别直接重发；通道说「说不清」(null) 时才落到下面的重发（同一枚幂等号）。
             Boolean refunded = refundChannel.queryRefunded(context);
             if (Boolean.TRUE.equals(refunded)) {
-                paymentDao.updateRefundStatus(applyId, REFUND_SUCCESS);
+                markRefunded(context);
                 LOGGER.warn("退款结果由查单兜底回填（未重发通道）applyId:{} refundTradeNo:{} channel:{}",
                         applyId, context.getRefundTradeNo(), refundChannel.name());
                 return paymentDao.selectRefundContext(applyId);
@@ -115,6 +118,30 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
         }
         invokeChannel(context);
         return paymentDao.selectRefundContext(applyId);
+    }
+
+    /**
+     * 批176 · **退款成功的唯一收口**：写成功态 + 把券还回去（用户 10-05 裁决）。
+     *
+     * <p>🔴 为什么要收成一个方法：退款有**两条**成功路径 —— 主链路（`invokeChannel`）与**查单兜底**（号已落库、状态停在「已发起」时先问通道）。
+     * 只在其中一条退券 = 另一条永远不退（漏退），而漏退恰恰是运营看不见的那种错。
+     *
+     * <p>🔴 券的退还**失败不阻断退款**：钱已经出门，不能因为"券没退成"把这次退款判失败（AGENTS「副作用不许打断主流程」，与批166 盖章同族）。
+     * 失败只落一条 warn —— ⚠️ 如实登记：这意味着可能出现"退款成功但券仍占用"，而**当前没有失败账能看见它**
+     * （那类账还只是纸面：`docs/backend/comment-ai-fail-log-change-order.md`）⇒ 是否建账见 `docs/decisions.md` D82①。
+     */
+    private void markRefunded(RefundContext context) {
+        paymentDao.updateRefundStatus(context.getApplyId(), REFUND_SUCCESS);
+        try {
+            int rows = portalCouponDao.returnUsedCouponByOrder(context.getOrderId());
+            if (rows > 0) {
+                LOGGER.info("退款成功已退还优惠券 applyId:{} orderId:{} rows:{}",
+                        context.getApplyId(), context.getOrderId(), rows);
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warn("退款成功但券未能退还（需人工核对）applyId:{} orderId:{} 异常类型:{}",
+                    context.getApplyId(), context.getOrderId(), e.getClass().getName());
+        }
     }
 
     /**
@@ -133,7 +160,11 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
             LOGGER.error("调用退款通道异常 applyId:{} refundTradeNo:{} 通道:{} 异常类型:{}",
                     context.getApplyId(), context.getRefundTradeNo(), refundChannel.name(), e.getClass().getName(), e);
         }
-        paymentDao.updateRefundStatus(context.getApplyId(), refunded ? REFUND_SUCCESS : REFUND_FAILED);
+        if (refunded) {
+            markRefunded(context);
+        } else {
+            paymentDao.updateRefundStatus(context.getApplyId(), REFUND_FAILED);
+        }
         if (!refunded) {
             LOGGER.error("退款未成功，已标 2-失败待重发 applyId:{} refundTradeNo:{} 通道:{}",
                     context.getApplyId(), context.getRefundTradeNo(), refundChannel.name());

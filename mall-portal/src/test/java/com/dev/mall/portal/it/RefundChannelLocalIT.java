@@ -303,8 +303,8 @@ class RefundChannelLocalIT {
      * 并新增「同一申请二次回调不得退第二次」的幂等格。
      */
     @Test
-    @DisplayName("🟡 待反写（与用户 10-05 裁决相反）：批168 口径判据：退款跑到成功 ⇒ ⛔ 券与领取记录逐列不动（use_status 仍 1、order_id/order_sn 仍挂这张单），而退款自己那两列确实变了")
-    void successfulRefundLeavesTheUsedCouponUntouched() {
+    @DisplayName("批176 判据①：退款跑到成功 ⇒ **券按 order_id 精确退还**（use_status 回 0、order_id/order_sn 清空；⛔ use_count 不动）（use_status 仍 1、order_id/order_sn 仍挂这张单），而退款自己那两列确实变了")
+    void successfulRefundReturnsTheUsedCouponExactlyByOrderId() {
         MallMysqlContainer.update(
                 "INSERT INTO sms_coupon (id, type, name, platform, count, amount, per_limit, min_point,"
                         + " start_time, end_time, use_type, note, publish_count, use_count, receive_count, enable_time)"
@@ -330,15 +330,53 @@ class RefundChannelLocalIT {
         assertThat(selectString("SELECT refund_trade_no FROM oms_order_return_apply WHERE id = " + APPLY_OK))
                 .as("阳性对照：幂等号真的落库了").isEqualTo("RF" + APPLY_OK + "-1");
 
-        // 现状（= 本批写进 docs 的明文口径）：退款不动券
+        // 口径（用户 10-05 裁决「退款要退券」）：退款成功 ⇒ 券回未使用态、按 order_id 精确回退
         assertThat(MallMysqlContainer.scalarLong(
                 "SELECT use_status FROM sms_coupon_history WHERE coupon_id = " + COUPON_ID))
-                .as("口径：退款完成后券仍是「已使用」").isEqualTo(1L);
+                .as("裁决：退款完成后券必须回到「未使用」").isZero();
         assertThat(selectString("SELECT CAST(order_id AS CHAR) FROM sms_coupon_history WHERE coupon_id = " + COUPON_ID))
-                .as("券上记的占用订单不被清理（与取消/超时那一支相反）").isEqualTo(String.valueOf(ORDER_ID));
+                .as("清掉占用订单（与取消/超时那一支同口径）").isNull();
         assertThat(selectString("SELECT order_sn FROM sms_coupon_history WHERE coupon_id = " + COUPON_ID))
-                .as("order_sn 同样不动").isEqualTo(ORDER_SN);
+                .as("order_sn 同样清空").isNull();
         assertThat(MallMysqlContainer.scalarLong("SELECT use_count FROM sms_coupon WHERE id = " + COUPON_ID))
-                .as("券模板的 use_count 也不回退").isEqualTo(useCountBefore);
+                .as("券模板的 use_count 不动（它代表发放量，不随单次退款回退 —— 与取消那支同口径）")
+                .isEqualTo(useCountBefore);
+    }
+
+    /**
+     * 批176 判据②（幂等）：**同一张申请再退一次 ⇒ 券不会被"退第二次"**。
+     *
+     * <p>这条要咬的是「退券写在成功回填之后」这个顺序：第二次调用在 `refundStatus == REFUND_SUCCESS` 处**短路返回**，
+     * 连 `markRefunded` 都不进 ⇒ 券状态逐字不变（而不是"又清一遍"或抛异常）。
+     * ⚠️ 反过来说，若有人把退券挪到那条短路**之前**，这一格会红 —— 那是资损级顺序错误（券被重复释放给同一单）。
+     */
+    @Test
+    @DisplayName("批176 判据②：同一申请二次退款 ⇒ 券状态逐字不变（退券排在成功短路之后，⛔ 不会退第二次）")
+    void secondRefundCallDoesNotReturnTheCouponTwice() {
+        MallMysqlContainer.update(
+                "INSERT INTO sms_coupon (id, type, name, platform, count, amount, per_limit, min_point,"
+                        + " start_time, end_time, use_type, note, publish_count, use_count, receive_count, enable_time)"
+                        + " VALUES (" + COUPON_ID + ", 0, 'IT-B176 满减券', 0, 10, 10.00, 1, 0,"
+                        + " NOW() - INTERVAL 30 DAY, NOW() + INTERVAL 30 DAY, 0, 'it-b176', 10, 1, 1, NOW())",
+                "INSERT INTO sms_coupon_history (coupon_id, member_id, coupon_code, member_nickname, get_type,"
+                        + " create_time, use_status, order_id, order_sn)"
+                        + " VALUES (" + COUPON_ID + ", 7, 'ITB176-1', 'it-refund-member', 1, NOW(), 1,"
+                        + " " + ORDER_ID + ", '" + ORDER_SN + "')",
+                "UPDATE oms_order SET coupon_id = " + COUPON_ID + " WHERE id = " + ORDER_ID);
+
+        refundService.refund(APPLY_OK, "it-admin");
+        long afterFirst = MallMysqlContainer.scalarLong(
+                "SELECT COUNT(*) FROM sms_coupon_history WHERE coupon_id = " + COUPON_ID + " AND use_status = 0");
+        assertThat(afterFirst).as("前置：第一次退款就该把券退回未使用").isEqualTo(1L);
+
+        // 第二次：走的是「已退成功 ⇒ 直接返回上下文」那条短路
+        refundService.refund(APPLY_OK, "it-admin");
+
+        assertThat(MallMysqlContainer.scalarLong(
+                "SELECT COUNT(*) FROM sms_coupon_history WHERE coupon_id = " + COUPON_ID + " AND use_status = 0"))
+                .as("第二次不得再改动（条件更新此时应影响 0 行）").isEqualTo(1L);
+        assertThat(MallMysqlContainer.scalarLong(
+                "SELECT COUNT(*) FROM sms_coupon_history WHERE coupon_id = " + COUPON_ID + " AND use_status = 1"))
+                .as("也不许被「再退一次」弄成已使用").isZero();
     }
 }

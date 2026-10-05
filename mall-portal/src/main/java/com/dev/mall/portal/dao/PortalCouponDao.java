@@ -31,4 +31,18 @@ public interface PortalCouponDao {
      * 两列都已为 0 的行不写（{@code WHERE} 守卫）。返回受影响行数供审计。
      */
     int rollbackCountsOnHistoryDelete(@Param("couponId") Long couponId);
+
+    /**
+     * 批176 · **退款成功时把这张券还回去**（用户 10-05 裁决「退款要退券」）。
+     *
+     * <p>🔴 与取消那支的写法**故意不同**：这里的条件只有 {@code order_id + use_status = 1}，
+     * 按**订单**精确命中 —— 取消链那支是拿 {@code (member_id, coupon_id, use_status)} 取 {@code get(0)}（`OmsPortalOrderServiceImpl:824`），
+     * 同一张券在一次领取里被拆成多行（{@code per_limit > 1}）时会误清"另一张正在用的行"。
+     *
+     * <p>🔴 天然幂等：第二次调用时那一行的 {@code use_status} 已经是 0 ⇒ 条件更新影响 0 行，
+     * 重复回调/重发不会造成任何变化（判据里有一格专门钉它）。
+     *
+     * @return 实际改动的行数（0 = 这一单本来没用券，或已经退过了）
+     */
+    int returnUsedCouponByOrder(@Param("orderId") Long orderId);
 }

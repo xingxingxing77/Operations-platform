@@ -39,4 +39,18 @@
         WHERE id = #{couponId}
           AND (COALESCE(receive_count, 0) > 0 OR COALESCE(count, 0) > 0)
     </update>
+    <!--
+      批176 · 退款成功 ⇒ 按 order_id 把券还回未使用态（用户 10-05 裁决）。
+      🔴 条件只有 order_id + use_status=1：改多行的写法（按 member_id+coupon_id 取 get(0)）在 per_limit>1 时会误伤，
+         见 PortalCouponDao.returnUsedCouponByOrder 的接口注释。use_status 一变，重复调用即 0 行 ⇒ 幂等。
+      ⚠️ 与取消那支同口径：清 order_id/order_sn（避免"用在哪单"一直挂着），use_count 不动（券模板的领取/使用计数代表发放量，不随单次退款回退）。
+    -->
+    <update id="returnUsedCouponByOrder">
+        UPDATE sms_coupon_history
+        SET use_status = 0,
+            order_id   = NULL,
+            order_sn   = NULL
+        WHERE order_id = #{orderId}
+          AND use_status = 1
+    </update>
 </mapper>

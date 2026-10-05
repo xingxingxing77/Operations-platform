@@ -101,7 +101,17 @@ WHERE id = #{applyId} AND refund_trade_no IS NULL
 批14 之后 `application-dev.yml` 配的是 `local` ⇒ 同样四步走法今天会**进到链路并真回填 `refund_status=1`（🔴 钱没动）**。
 要在 dev 复现当年那行「被总开关挡下」，得显式把通道切回 `alipay`。
 
-## 4.5 退款与券/积分：🔴 **目标行为＝退款要退券**（用户 2026-10-05 裁决；本节「现状」段描述的是**改前**行为，待批176 反写）
+## 4.5 退款与券/积分：✅ **退款成功即退还该单用掉的券**（用户 2026-10-05 裁决，批176 已实施）
+
+**实现（批176）**：退款服务把两条成功路径收进**同一个** `markRefunded(context)`（`AlipayRefundServiceImpl`）——
+主链路 `invokeChannel` 与**查单兜底**那条（号已落库、状态停在「已发起」时先问通道）**共用**它 ⇒ ⛔ 不会出现"只有一条路退券"的漏退。
+券的退还走 `PortalCouponDao.returnUsedCouponByOrder(orderId)`：`UPDATE sms_coupon_history SET use_status=0, order_id=NULL, order_sn=NULL WHERE order_id=? AND use_status=1`。
+
+- 🔴 **按 `order_id` 精确回退**（⛔ 不复用取消那支按 `member_id+coupon_id` 取 `get(0)` 的写法 —— 同券多行时会误清"另一张在用行"）。
+- 🔴 **条件更新天然幂等**：第二发命中 0 行；且「已退成功」的在 `refund()` 开头就短路返回、**根本进不到**退券那一步（判据②专门钉它）。
+- ⚠️ **退还失败不阻断退款**（钱已出门）：只落一条 warn。⇒ 可能出现"退款成功但券仍占用"而当前**没有失败账能看见它**（是否建账见 `docs/decisions.md` **D82①**）。
+- 与取消那支同口径：清 `order_id/order_sn`；`use_count` **不动**（券模板计数代表发放量，不随单次退款回退）。
+- 判据：`RefundChannelLocalIT` **9 条全绿**（反写后的判据① + 幂等判据②）；门禁 **370** 不动。
 
 > 🔴🔴 **先读这一行**：用户 10-05 18:5x 裁决「**退款要退券**」并要求**先做**。下面「现状是**不退券**」那一整段是**改前**的读数与判据，
 > ⛔ **不得据它去写前端/文档/实现**。反写要点（四条实现 + 幂等两窗口）就在本节下半，可直接照做。
