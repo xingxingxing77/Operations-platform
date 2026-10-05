@@ -17,6 +17,8 @@
 
 `create` 的请求体是 JSON（`@RequestBody`），`list` 的 `pageSize` 默认 5、`pageNum` 默认 1（**1 基**，`PageHelper.startPage(pageNum, pageSize)`，`OmsPortalCommentServiceImpl.java:76`）。
 
+**批174 活体读数（2026-10-05，真 JVM :8080，`brand/counts` 与 `comment/list?brandId=` 两枚口过了 HTTP 档）**：`?ids=6,51,3,58,999999` ⇒ 4 行（不存在的 999999 自然丢弃）且与库独立重算**逐格相等**；无 token ⇒ `http=401 {"code":401,"message":"缺少后台登录态"}`；`comment/list?brandId=6` total=2=库、51/999999 ⇒ 0、**不带 brandId total=4**（改前行为回归对照）。取证 `logs/2026-10-05-批174-活体读数轮.md`。
+
 ## 2. 入参与「不接受前端传」的字段
 
 `CommentCreateParam` 只有四个字段：`orderItemId`（`@NotNull`）、`star`（`@NotNull @Min(1) @Max(5)`）、`content`、`pics`（`List<String>`）—— `mall-portal/.../domain/CommentCreateParam.java:20-34`，类注释 `:12-15` 明写「memberId/memberNickName/memberIcon 一律服务端取，防止伪造他人评价」。

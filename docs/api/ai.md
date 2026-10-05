@@ -590,6 +590,9 @@ D74 裁「FA4 本轮只做**评价 AI 分析**面板」，而那面板在 admin 
   （券列表/订单详情显示「八五折」而不是 `¥0.00`）—— 那是 **portal / admin 两个前端仓**的活（后端已把 `discount` 带出来）。
   🔴 **前端接之前必读该件 §8.2~§8.4**：`discount` 与 `amount` 是**互斥的两列**（NULL 区分两类券），
   前端 ⛔ 不许只读 `amount` 当"券额"（折扣券的 `amount` 是 NULL ⇒ 会渲染成 `¥0.00`）。
+  🔴 **批174 活体读数（2026-10-05，用户已批 DML 造券后真 HTTP）**：往云机 dev 库 INSERT 一张 `discount=8.50`（amount NULL）的券（id 998006）⇒
+  `GET /mall-admin/coupon/{id}` **`discount` 键在、值 `8.5`（数字非 null）**、`amount=null`、name 原样；列表口同形 ⇒ 批158/161/162 挂账的「非空 discount 的 HTTP 序列化形状」**结案**；
+  DELETE 后表计数 `6/0` 逐字还原（断言 YES）。取证 `logs/2026-10-05-批174-活体读数轮.md`。
 
 
 ## 14. A2.2 **L1 本地精排 sidecar 的 int8 量化档**（批72-补 · 2026-10-01 落码并实测）
