@@ -132,3 +132,13 @@
 - **事务**：`@Transactional(rollbackFor = Exception.class)`（impl 上，同 `update()` 族）。
 - 判据 `ProductCategoryTransferTest` 4 条 + 变异 M1/M2 各有牙（还原核 4/4）；门禁 370→**374**。HTTP 档零写四格已实测（401 / 两条守卫原话 / 空源 success(0)）；**正写格未量**（要写共享 dev 库，待授权）。取证 `logs/2026-10-05-批175-商品转移写口.md`。
 
+
+## 价检操作日志（批178）
+
+`GET /mall-admin/product/operateLog/{productId}` —— 商品「改价历史」的数据源（后台商品详情可挂时间线）。
+
+- **表**：`pms_product_operate_log`（宏原设计四维价检：`price_old/new`=市场价、`sale_price_old/new`=销售价、`gift_point_old/new`、`use_point_limit_old/new` + `operate_man`）。
+- **写侧**（批178 补上）：`POST /product/update/{id}` 时四维任一**真**变化 ⇒ 记一行 old→new + 操作人（当前后台登录 id，系统内调用 ⇒ `system`）。🔴 selective 语义：表单没提交的维度（null）不算变化；BigDecimal 按 `compareTo` 判等（scale 不是变化）。
+- **范围**：⛔ 表里没有库存/上下架列——那两类操作的日志不在这张表（要做得另立设计，DDL 归 DBA）。
+- **读侧口径**：商品不存在 ⇒ `data: []`（一次都不查子表）；按 `create_time` 倒序；⛔ 无分页。
+- 判据 `ProductOperateLogTest` 6 条 + 变异 M1/M2 各有牙（还原核 6/6）；门禁 379→**385**。活体零写三格已实测（401/空表形状/表计数 0/0）；**正写格未量**（真实改价或授权后补）。取证 `logs/2026-10-05-批178-商品价检操作日志.md`。

@@ -100,4 +100,12 @@ public interface PmsProductService {
      */
     @Transactional(rollbackFor = Exception.class)
     int transferProductCategory(Long sourceCategoryId, Long targetCategoryId);
+
+    /**
+     * 批178 · 某商品的**价检操作日志**（表 {@code pms_product_operate_log}，宏原设计四维：
+     * 市场价 price_old/new ← {@code originalPrice}、销售价 sale_price_old/new ← {@code price}、
+     * 赠积分、积分使用限额）。写侧在 {@code update()} 内：四维任一真变化 ⇒ 记一行 old→new。
+     * 读侧口径与核验记录同族：先判商品在（不存在 ⇒ 空表且一次都不查子表），按 {@code create_time} 倒序。
+     */
+    java.util.List<com.dev.mall.model.PmsProductOperateLog> listOperateLogs(Long productId);
 }

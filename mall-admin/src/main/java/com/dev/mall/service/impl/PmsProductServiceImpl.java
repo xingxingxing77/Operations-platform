@@ -77,6 +77,9 @@ public class PmsProductServiceImpl implements PmsProductService {
     /** 批175 · 转移前核验目标分类真实存在（读 MBG 那份 mapper，⛔ 不新增手写 SQL）。 */
     @Autowired
     private PmsProductCategoryMapper productCategoryMapper;
+    /** 批178 · 价检操作日志的读写口（MBG 那份 mapper，⛔ 不新增手写 SQL）。 */
+    @Autowired
+    private PmsProductOperateLogMapper productOperateLogMapper;
     /** 批21 乙档：商品写成功后刷单条 ES 文档（只告警、不回滚业务，见 ProductIndexSyncService 的类注释）。 */
     @Autowired
     private ProductIndexSyncService productIndexSyncService;
@@ -154,6 +157,11 @@ public class PmsProductServiceImpl implements PmsProductService {
         PmsProduct product = productParam;
         product.setId(id);
         productMapper.updateByPrimaryKeySelective(product);
+        //批178 · 价检操作日志：四维任一**真**变化才记一行（selective 语义：param 没提交的维度不会更新，不算变化）
+        PmsProductOperateLog operateLog = buildOperateLog(dbProduct, product, currentOperator());
+        if (operateLog != null) {
+            productOperateLogMapper.insert(operateLog);
+        }
         //会员价格
         replaceOnlyWhenSubmitted("pms_member_price", id, productParam.getMemberPriceList(),
                 () -> {
@@ -492,6 +500,75 @@ public class PmsProductServiceImpl implements PmsProductService {
         LOGGER.info("商品转移完成：sourceCategoryId={} → targetCategoryId={}（{}），移动 {} 行",
                 sourceCategoryId, targetCategoryId, target.getName(), count);
         return count;
+    }
+
+    /**
+     * 批178 · 价检操作日志的**读侧**。口径与核验记录（批173）同族：先判商品在
+     * （不存在 ⇒ 空表且**一次都不查**子表），按 {@code create_time} 倒序（最近一次改价在最前）。
+     */
+    @Override
+    public java.util.List<PmsProductOperateLog> listOperateLogs(Long productId) {
+        if (productId == null || productMapper.selectByPrimaryKey(productId) == null) {
+            return java.util.Collections.emptyList();
+        }
+        PmsProductOperateLogExample example = new PmsProductOperateLogExample();
+        example.createCriteria().andProductIdEqualTo(productId);
+        example.setOrderByClause("create_time desc");
+        return productOperateLogMapper.selectByExample(example);
+    }
+
+    /**
+     * 批178 · 组一行价检日志；四维都**没真变** ⇒ 返回 null（⛔ 不许每次 update 都记噪声行）。
+     * <p>🔴 selective 语义：{@code updateByPrimaryKeySelective} 只更新 param 里**非 null** 的列
+     * ⇒ param 为 null 的维度根本不会被写进库，不算变化（判据③钉这一格，摘掉这个短路会记假变化行）。
+     * BigDecimal 用 {@code compareTo} 判等（2.00 与 2.0 是同一个价，判据②钉）。
+     * 列映射走宏原设计：price_* ← {@code originalPrice}（市场价）、sale_price_* ← {@code price}（销售价）。
+     */
+    PmsProductOperateLog buildOperateLog(PmsProduct oldProduct, PmsProduct newProduct, String operator) {
+        boolean priceChanged = changedBySelectiveUpdate(oldProduct.getOriginalPrice(), newProduct.getOriginalPrice());
+        boolean salePriceChanged = changedBySelectiveUpdate(oldProduct.getPrice(), newProduct.getPrice());
+        boolean giftPointChanged = changedBySelectiveUpdate(oldProduct.getGiftPoint(), newProduct.getGiftPoint());
+        boolean usePointLimitChanged = changedBySelectiveUpdate(oldProduct.getUsePointLimit(), newProduct.getUsePointLimit());
+        if (!priceChanged && !salePriceChanged && !giftPointChanged && !usePointLimitChanged) {
+            return null;
+        }
+        PmsProductOperateLog log = new PmsProductOperateLog();
+        log.setProductId(oldProduct.getId());
+        log.setPriceOld(oldProduct.getOriginalPrice());
+        log.setPriceNew(newProduct.getOriginalPrice());
+        log.setSalePriceOld(oldProduct.getPrice());
+        log.setSalePriceNew(newProduct.getPrice());
+        log.setGiftPointOld(oldProduct.getGiftPoint());
+        log.setGiftPointNew(newProduct.getGiftPoint());
+        log.setUsePointLimitOld(oldProduct.getUsePointLimit());
+        log.setUsePointLimitNew(newProduct.getUsePointLimit());
+        log.setOperateMan(operator);
+        log.setCreateTime(new Date());
+        return log;
+    }
+
+    /** selective 更新语义下的「真变化」：新值为 null = 没提交 = 不算变化。 */
+    static boolean changedBySelectiveUpdate(BigDecimal oldV, BigDecimal newV) {
+        if (newV == null) {
+            return false;
+        }
+        return oldV == null || oldV.compareTo(newV) != 0;
+    }
+
+    static boolean changedBySelectiveUpdate(Integer oldV, Integer newV) {
+        if (newV == null) {
+            return false;
+        }
+        return oldV == null || !oldV.equals(newV);
+    }
+
+    /** 批178 · 操作人取当前后台登录 id；无会话上下文（系统内调用/单测）⇒ "system" 兜底。 */
+    String currentOperator() {
+        try {
+            return cn.dev33.satoken.stp.StpUtil.getLoginIdAsString();
+        } catch (Exception e) {
+            return "system";
+        }
     }
 
     @Override

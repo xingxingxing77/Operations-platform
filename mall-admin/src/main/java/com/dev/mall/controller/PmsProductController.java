@@ -170,4 +170,16 @@ public class PmsProductController {
             return CommonResult.failed(e.getMessage());
         }
     }
+
+    /**
+     * 批178 · 商品「价检操作日志」：update 改价（市场价/销售价/赠积分/积分限额）时记的 old→new 行。
+     * 口径同核验记录（批173）：商品不存在 ⇒ 空表、按 create_time 倒序、⛔ 不分页。
+     */
+    @Operation(summary = "某商品的价检操作日志（按时间倒序；商品不存在 ⇒ 空表）")
+    @RequestMapping(value = "/operateLog/{productId}", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<java.util.List<com.dev.mall.model.PmsProductOperateLog>> operateLogs(
+            @PathVariable("productId") Long productId) {
+        return CommonResult.success(productService.listOperateLogs(productId));
+    }
 }
