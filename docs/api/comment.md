@@ -10,6 +10,9 @@
 | 提交评价 | `POST /mall-portal/comment/create` | **需要会员 token** | `mall-portal/.../controller/PortalCommentController.java:32-36`（类上映射 `:25` = `/comment`） |
 | 商品评价列表 | `GET /mall-portal/comment/list/{productId}` | **匿名可读写**（在网关白名单内） | 同文件 `:39-45`；白名单行 `mall-gateway/src/main/resources/application.yml:82` = `"/mall-portal/comment/list/**"` |
 | 后台评价分页 | `GET /mall-admin/comment/list` | 需要后台 token | `mall-admin/.../controller/AdminCommentController.java:29-36` |
+
+| 后台评价分页**按品牌筛** | `GET /mall-admin/comment/list?brandId=`（批172 新增位；不传时与改前逐字同结果） | 需要后台 token | 参数落点 `AdminCommentController.java`（`@RequestParam(required = false) Long brandId`）；SQL 口径 `dao/PmsCommentAiListDao.xml` 里那条 `EXISTS`（⛔ 不用 JOIN：JOIN 会让分页行数与 total 虚高） |
+| 品牌行的两个数字 | `GET /mall-admin/brand/counts?ids=1,2,3`（批172 新增，**只读**） | 需要后台 token | `PmsBrandController.counts` → `PmsBrandServiceImpl.countProductsAndComments`（守卫：去重、空集合零查询、>200 个 id **明确拒**且原话递到调用方）→ `dao/PmsBrandCountDao.xml`；口径：商品侧 `delete_status=0`、评价侧 `show_status=1` 且必须经 `pms_product` 找品牌 |
 | 上/下架评价 | `POST /mall-admin/comment/{id}/status` | 需要后台 token | 同文件 `:39-44`（`showStatus` 0=不显示、1=显示） |
 
 `create` 的请求体是 JSON（`@RequestBody`），`list` 的 `pageSize` 默认 5、`pageNum` 默认 1（**1 基**，`PageHelper.startPage(pageNum, pageSize)`，`OmsPortalCommentServiceImpl.java:76`）。

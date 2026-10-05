@@ -32,11 +32,17 @@ public class PmsCommentServiceImpl implements PmsCommentService {
 
     @Override
     public CommonPage<PmsCommentWithAi> list(Long productId, Integer showStatus, Integer pageSize, Integer pageNum) {
+        return list(productId, showStatus, null, pageSize, pageNum);
+    }
+
+    @Override
+    public CommonPage<PmsCommentWithAi> list(Long productId, Integer showStatus, Long brandId,
+                                            Integer pageSize, Integer pageNum) {
         PageHelper.startPage(pageNum, pageSize);
         // 🔴 过滤与排序与原来那条 MBG 查询（selectByExampleWithBLOBs + create_time desc）逐字一致，
         //    只是换成手写 DAO 以便多带 A5 的六列（MBG 的 PmsComment 没有 T-54 那六列）。
         //    ⛔ 本批只多带列：不加过滤、不改排序、不动分页口径。
-        List<PmsCommentWithAi> list = commentAiListDao.selectListWithAi(productId, showStatus);
+        List<PmsCommentWithAi> list = commentAiListDao.selectListWithAi(productId, showStatus, brandId);
         return CommonPage.restPage(list);
     }
 

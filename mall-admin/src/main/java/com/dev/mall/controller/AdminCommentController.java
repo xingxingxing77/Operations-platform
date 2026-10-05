@@ -39,9 +39,11 @@ public class AdminCommentController {
     @ResponseBody
     public CommonResult<CommonPage<PmsCommentWithAi>> list(@RequestParam(required = false) Long productId,
                                                            @RequestParam(required = false) Integer showStatus,
+                                                           @RequestParam(required = false) Long brandId,
                                                            @RequestParam(value = "pageSize", defaultValue = "5") Integer pageSize,
                                                            @RequestParam(value = "pageNum", defaultValue = "1") Integer pageNum) {
-        return CommonResult.success(commentService.list(productId, showStatus, pageSize, pageNum));
+        // 批172 · brandId 为空时与改前逐字同结果（DAO 那个 <if> 整段不进 SQL）
+        return CommonResult.success(commentService.list(productId, showStatus, brandId, pageSize, pageNum));
     }
 
     @Operation(summary = "修改评价显示状态：0->不显示；1->显示")

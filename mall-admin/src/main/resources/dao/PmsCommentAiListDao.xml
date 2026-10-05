@@ -41,6 +41,14 @@
             <if test="showStatus != null">
                 AND c.show_status = #{showStatus}
             </if>
+            <!-- 批172 · 按品牌筛评价。评价表只有 product_id、没有品牌 ⇒ 必须回 pms_product 找归属。
+                 🔴 用 EXISTS 而不是 JOIN：JOIN 会按"商品×评价"出行数，分页与 total 都会虚高（批76a 那条"只多带列"的口径不变）。
+                 ⛔ 不加这一段时行为逐字等于改前（brandId 为 null ⇒ 这个 <if> 整段不进 SQL）。 -->
+            <if test="brandId != null">
+                AND EXISTS (SELECT 1 FROM pms_product p
+                            WHERE p.id = c.product_id
+                              AND p.brand_id = #{brandId})
+            </if>
         </where>
         ORDER BY c.create_time DESC
     </select>

@@ -19,5 +19,6 @@ import java.util.List;
 public interface PmsCommentAiListDao {
 
     List<PmsCommentWithAi> selectListWithAi(@Param("productId") Long productId,
-                                            @Param("showStatus") Integer showStatus);
+                                            @Param("showStatus") Integer showStatus,
+                                            @Param("brandId") Long brandId);
 }

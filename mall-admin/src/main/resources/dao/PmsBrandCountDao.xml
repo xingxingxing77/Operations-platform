@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.dao.PmsBrandCountDao">
+
+    <!--
+      批172 · 品牌两个计数，一条 SQL 批量出（⛔ 不是逐行 count）。
+      🔴 每列都显式起别名：mall-admin 没开 map-underscore-to-camel-case（同 PmsCommentAiListDao.xml 的注释）。
+      口径两条：商品侧 delete_status=0；评价侧 show_status=1 且只算该品牌商品下的评价（EXISTS 子查询，
+      ⛔ 不用 JOIN —— JOIN 会让"一个商品多条评价"的行数与计数口径纠缠在一起，EXISTS 天然按评价行计数）。
+    -->
+    <select id="countByBrandIds" resultType="com.dev.mall.dto.PmsBrandCount">
+        SELECT b.id AS brandId,
+               (SELECT COUNT(*) FROM pms_product p
+                 WHERE p.brand_id = b.id
+                   AND p.delete_status = 0) AS productCount,
+               (SELECT COUNT(*) FROM pms_comment c
+                 WHERE c.show_status = 1
+                   AND EXISTS (SELECT 1 FROM pms_product p2
+                                WHERE p2.id = c.product_id
+                                  AND p2.brand_id = b.id)) AS commentCount
+        FROM pms_brand b
+        WHERE b.id IN
+        <foreach collection="brandIds" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </select>
+</mapper>

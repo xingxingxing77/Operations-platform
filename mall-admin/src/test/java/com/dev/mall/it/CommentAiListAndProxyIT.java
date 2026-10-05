@@ -56,11 +56,21 @@ class CommentAiListAndProxyIT {
     private static final long COMMENT_BROKEN = 997_331L;
     private static final long COMMENT_PLAIN = 997_332L;      // 从未分析（ai_analyze_time 也是 null）
 
+    /** 批172 · 品牌计数与「按品牌筛评价」的夹具行（挂在**真种子商品**上，因为品牌归属要看 {@code pms_product.brand_id}）。 */
+    private static final long BRAND_COMMENT_SHOWN = 997_340L;
+    private static final long BRAND_COMMENT_HIDDEN = 997_341L;
+    private static final long BRAND_COMMENT_OTHER_BRAND = 997_342L;
+
     @Autowired
     private MockMvc mockMvc;
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private com.dev.mall.service.PmsBrandService brandService;
+    @Autowired
+    private com.dev.mall.service.PmsCommentService commentService;
 
     @DynamicPropertySource
     static void middleware(DynamicPropertyRegistry registry) {
@@ -178,6 +188,108 @@ class CommentAiListAndProxyIT {
 
     // ===== 夹具 =====
 
+    /**
+     * 批172 判据 · 品牌那两个数字与「按品牌筛评价」必须和**裸 JDBC 独立重算**逐格相等。
+     *
+     * <p>🔴 为什么不写死数字：种子库里那个品牌下本来就有商品与评价（数量是数据事实，不是本批造成的），
+     * 写死任何数字都是"把夹具当时的样子"当成口径 —— 一旦有人补数据，判据会红成看起来像代码坏了。
+     * 所以两条断言都是 <b>被测 SQL 的结果 vs 独立 SQL 的重算</b>，同口径不同语句（互不背书）。
+     *
+     * <p>🔴 三条被钉的口径：① 商品侧只算 {@code delete_status=0}；② 评价侧只算 {@code show_status=1}；
+     * ③ 评价必须经 {@code pms_product} 找品牌（EXISTS，⛔ 不 JOIN —— JOIN 会让分页行数虚高）。
+     * 反向对照挂在**别的品牌**上：它必须不出现在本品牌的列表/计数里，而换一个 brandId 时它必须出现。
+     */
+    @Test
+    void brandCountsAndBrandScopedListReconcileWithARawRecount() throws Exception {
+        long brandId = scalar("SELECT brand_id FROM pms_product WHERE brand_id IS NOT NULL AND delete_status = 0"
+                + " ORDER BY id LIMIT 1");
+        long otherBrandId = scalar("SELECT brand_id FROM pms_product WHERE brand_id IS NOT NULL AND brand_id <> "
+                + brandId + " AND delete_status = 0 ORDER BY id LIMIT 1");
+        long productOfBrand = scalar("SELECT id FROM pms_product WHERE brand_id = " + brandId
+                + " AND delete_status = 0 ORDER BY id LIMIT 1");
+        long productOfOther = scalar("SELECT id FROM pms_product WHERE brand_id = " + otherBrandId
+                + " AND delete_status = 0 ORDER BY id LIMIT 1");
+
+        update("INSERT INTO pms_comment (id, product_id, member_id, order_item_id, member_nick_name, product_name,"
+                        + " star, create_time, show_status, content) VALUES (" + BRAND_COMMENT_SHOWN + ", "
+                        + productOfBrand + ", 998999002, 997411, 'IT-b172-A', 'IT-品牌商品', 5, NOW(), 1,"
+                        + " 'IT-批172-本品牌可见评价')",
+                "INSERT INTO pms_comment (id, product_id, member_id, order_item_id, member_nick_name, product_name,"
+                        + " star, create_time, show_status, content) VALUES (" + BRAND_COMMENT_HIDDEN + ", "
+                        + productOfBrand + ", 998999002, 997412, 'IT-b172-B', 'IT-品牌商品', 5, NOW(), 0,"
+                        + " 'IT-批172-本品牌被隐藏')",
+                "INSERT INTO pms_comment (id, product_id, member_id, order_item_id, member_nick_name, product_name,"
+                        + " star, create_time, show_status, content) VALUES (" + BRAND_COMMENT_OTHER_BRAND + ", "
+                        + productOfOther + ", 998999002, 997413, 'IT-b172-C', 'IT-别品牌商品', 5, NOW(), 1,"
+                        + " 'IT-批172-别品牌可见')");
+
+        // 🔴 变异 B1 现证的夹具形状：这个品牌的底下原本**没有已删除的商品** ⇒ 把 SQL 里的 delete_status 闸门摘掉也读不出差别
+        //     （存活≠代码错，属于"夹具没铺那种形状"那一类，处置是**补形状**）。这里软删该品牌的一件商品（优先删不是承载评价的那件），
+        //     并在 finally 逐字还原 —— ⛔ 不留给别的用例一个被我改过的 delete_status。
+        long softDeleteTarget = scalar("SELECT COALESCE(MAX(p.id), 0) FROM pms_product p WHERE p.brand_id = "
+                + brandId + " AND p.delete_status = 0 AND p.id <> " + productOfBrand);
+        if (softDeleteTarget == 0L) {
+            softDeleteTarget = productOfBrand;
+        }
+        update("UPDATE pms_product SET delete_status = 1 WHERE id = " + softDeleteTarget);
+        try {
+        // ---- ① 计数口：与被测 SQL 不同句子的独立重算 ----
+        java.util.List<com.dev.mall.dto.PmsBrandCount> counts =
+                brandService.countProductsAndComments(java.util.List.of(brandId));
+        assertThat(counts).hasSize(1);
+        assertThat(counts.get(0).getBrandId()).isEqualTo(brandId);
+        assertThat(counts.get(0).getProductCount()).as("商品数口径：该品牌下 delete_status=0")
+                .isEqualTo(scalar("SELECT COUNT(*) FROM pms_product WHERE brand_id = " + brandId
+                        + " AND delete_status = 0"));
+        assertThat(counts.get(0).getCommentCount()).as("评价数口径：只算 show_status=1 且归属本品牌商品")
+                .isEqualTo(scalar("SELECT COUNT(*) FROM pms_comment c WHERE c.show_status = 1 AND EXISTS ("
+                        + "SELECT 1 FROM pms_product p WHERE p.id = c.product_id AND p.brand_id = " + brandId + ")"));
+        // 正向对照：我铺的那条可见行必须被算进去（隐藏那条不算）
+        assertThat(counts.get(0).getCommentCount())
+                .as("夹具的可见行必须在计数里（否则上面那条等式可以是两个 0）")
+                .isGreaterThanOrEqualTo(1L);
+
+        // ---- ② 按品牌筛评价：返回行的商品归属必须都是这个品牌，且隐藏那条不出现 ----
+        com.dev.mall.common.api.CommonPage<com.dev.mall.dto.PmsCommentWithAi> mine =
+                commentService.list(null, 1, brandId, 100, 1);
+        assertThat(mine.getList()).as("本品牌列表里必须有我那条可见评价")
+                .anySatisfy(row -> assertThat(row.getId()).isEqualTo(BRAND_COMMENT_SHOWN));
+        assertThat(mine.getList()).as("隐藏行不许混进来").noneSatisfy(row -> assertThat(row.getId())
+                .isEqualTo(BRAND_COMMENT_HIDDEN));
+        assertThat(mine.getList()).as("别品牌的那条评价不在本品牌结果里").noneSatisfy(row -> assertThat(row.getId())
+                .isEqualTo(BRAND_COMMENT_OTHER_BRAND));
+        for (com.dev.mall.dto.PmsCommentWithAi row : mine.getList()) {
+            assertThat(scalar("SELECT brand_id FROM pms_product WHERE id = " + row.getProductId()))
+                    .as("返回的每一行都要真属于这个品牌（EXISTS 没写错位的证明）").isEqualTo(brandId);
+        }
+
+        // ---- ③ 反向对照：换另一个 brandId，那条就必须出现（否则"不在结果里"可以是任何条件的功劳）----
+        com.dev.mall.common.api.CommonPage<com.dev.mall.dto.PmsCommentWithAi> other =
+                commentService.list(null, 1, otherBrandId, 100, 1);
+        assertThat(other.getList()).as("正向对照：只换 brandId 就该看到别品牌那条")
+                .anySatisfy(row -> assertThat(row.getId()).isEqualTo(BRAND_COMMENT_OTHER_BRAND));
+
+        // ---- ④ 回归对照：brandId 为 null 时与改前逐字同结果（不带品牌条件）----
+        long unfiltered = commentService.list(null, 1, null, 100, 1).getTotal();
+        assertThat(unfiltered).as("brandId=null 时不得改变总数（那条 <if> 整段不进 SQL）")
+                .isEqualTo(scalar("SELECT COUNT(*) FROM pms_comment WHERE show_status = 1"));
+        } finally {
+            update("UPDATE pms_product SET delete_status = 0 WHERE id = " + softDeleteTarget);
+            assertThat(scalar("SELECT delete_status FROM pms_product WHERE id = " + softDeleteTarget))
+                    .as("软删标记必须还原（还原失败会污染同库里的其它用例）").isZero();
+        }
+    }
+
+    /** 裸 JDBC 读一个标量（与 {@code update} 同一台库，与被测 SQL 互不背书）。 */
+    private long scalar(String sql) throws Exception {
+        try (Connection c = AdminItMiddleware.connect();
+             Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+            assertThat(rs.next()).as("标量查询必须有结果行：%s", sql).isTrue();
+            return rs.getLong(1);
+        }
+    }
+
     private JsonNode findRow(long commentId) throws Exception {
         MvcResult result = mockMvc.perform(get("/comment/list")
                         .param("productId", String.valueOf(PRODUCT_ID))
@@ -208,14 +320,17 @@ class CommentAiListAndProxyIT {
     }
 
     private void removeFixtures() throws Exception {
-        update("DELETE FROM pms_comment WHERE id IN (" + COMMENT_OK + "," + COMMENT_BROKEN + "," + COMMENT_PLAIN + ")");
+        update("DELETE FROM pms_comment WHERE id IN (" + COMMENT_OK + "," + COMMENT_BROKEN + ","
+                + COMMENT_PLAIN + "," + BRAND_COMMENT_SHOWN + "," + BRAND_COMMENT_HIDDEN + ","
+                + BRAND_COMMENT_OTHER_BRAND + ")");
     }
 
     private int countFixtures() throws Exception {
         try (Connection c = AdminItMiddleware.connect();
              Statement s = c.createStatement();
              ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM pms_comment WHERE id IN ("
-                     + COMMENT_OK + "," + COMMENT_BROKEN + "," + COMMENT_PLAIN + ")")) {
+                     + COMMENT_OK + "," + COMMENT_BROKEN + "," + COMMENT_PLAIN + "," + BRAND_COMMENT_SHOWN + ","
+                     + BRAND_COMMENT_HIDDEN + "," + BRAND_COMMENT_OTHER_BRAND + ")")) {
             rs.next();
             return rs.getInt(1);
         }

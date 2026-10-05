@@ -21,10 +21,16 @@ import java.util.List;
  */
 @Service
 public class PmsBrandServiceImpl implements PmsBrandService {
+
+    /** 批172 · 一次批量计数的 id 上限（分页 5~20 行的两倍余量；超了必须报错，⛔ 不静默截断）。 */
+    static final int MAX_COUNT_IDS = 200;
     @Autowired
     private PmsBrandMapper brandMapper;
     @Autowired
     private PmsProductMapper productMapper;
+    /** 批172 · 品牌计数的只读 DAO（口径与为什么手写见 {@code PmsBrandCountDao} 的类注释）。 */
+    @Autowired
+    private com.dev.mall.dao.PmsBrandCountDao brandCountDao;
 
     @Override
     public List<PmsBrand> listAllBrand() {
@@ -87,6 +93,32 @@ public class PmsBrandServiceImpl implements PmsBrandService {
     @Override
     public PmsBrand getBrand(Long id) {
         return brandMapper.selectByPrimaryKey(id);
+    }
+
+    /**
+     * 批172 · 入参守卫 + 一次批量查（⛔ 不是逐行 count）。
+     *
+     * <p>🔴 为什么先归一化再问库：{@code IN ()} 是语法错（空集合打到 DAO 就是 SQL 异常 ⇒ 运营点一下没选中的行收到 500），
+     * 而 2 万个 id 的 {@code IN} 列表会把这条本来很轻的查询变成一条慢查询。两种都在**发出去之前**挡掉。
+     */
+    @Override
+    public java.util.List<com.dev.mall.dto.PmsBrandCount> countProductsAndComments(java.util.List<Long> brandIds) {
+        if (brandIds == null || brandIds.isEmpty()) {
+            return java.util.Collections.emptyList();
+        }
+        java.util.LinkedHashSet<Long> distinct = new java.util.LinkedHashSet<>();
+        for (Long id : brandIds) {
+            if (id != null) {
+                distinct.add(id);
+            }
+        }
+        if (distinct.isEmpty()) {
+            return java.util.Collections.emptyList();
+        }
+        if (distinct.size() > MAX_COUNT_IDS) {
+            throw new IllegalArgumentException("单次最多查询 " + MAX_COUNT_IDS + " 个品牌的计数，本次 " + distinct.size() + " 个");
+        }
+        return brandCountDao.countByBrandIds(new java.util.ArrayList<>(distinct));
     }
 
     @Override

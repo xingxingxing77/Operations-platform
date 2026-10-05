@@ -90,6 +90,24 @@ public class PmsBrandController {
         return CommonResult.success(brandService.getBrand(id));
     }
 
+    /**
+     * 批172 · 品牌列表那两个数字：{@code GET /brand/counts?ids=1,2,3}。
+     *
+     * <p>🔴 守卫那句原话要递到调用方（批159 同一口径）：⛔ 不许在这里把它翻译成"参数错误"——
+     * 运营看到的应当是「单次最多查询 200 个品牌的计数，本次 N 个」这种能照着办事的一句话。
+     */
+    @Operation(summary = "品牌商品数/评价数（按 ids 批量，单次上限 200）")
+    @RequestMapping(value = "/counts", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<java.util.List<com.dev.mall.dto.PmsBrandCount>> counts(
+            @RequestParam(value = "ids", required = false) java.util.List<Long> ids) {
+        try {
+            return CommonResult.success(brandService.countProductsAndComments(ids));
+        } catch (IllegalArgumentException e) {
+            return CommonResult.failed(e.getMessage());
+        }
+    }
+
     @Operation(summary = "批量删除品牌")
     @RequestMapping(value = "/delete/batch", method = RequestMethod.POST)
     @ResponseBody
