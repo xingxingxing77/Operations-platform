@@ -170,7 +170,8 @@ mall:
     # 批166：失败自愈补扫（把"从没试过"的评价重新排进上面那条有界队列）。🔴 缺省**关**：每一发补扫都是付费模型往返，
     # 而"没配上"的候选每轮都会重新捞（没有失败账 ⇒ 没有"重试到第几次就停"的依据）⇒ 开关归运维拍，见 component/CommentAiSweepTask.java
     comment-sweep:
-      enabled: false
+      # 🔴 2026-10-05 用户裁决「补扫开」⇒ 翻 true（原缺省 false 的理由是钱，见 CommentAiSweepTask 头注）
+      enabled: true
       interval-ms: 300000 #fixedDelay（上一轮没排完不叠趟）
       batch-size: 20 #单轮上限：只排队、不同步等结果
       quiet-period-ms: 300000 #刚提交的评价先留给它自己那一次触发，过了这个窗口才进补扫候选

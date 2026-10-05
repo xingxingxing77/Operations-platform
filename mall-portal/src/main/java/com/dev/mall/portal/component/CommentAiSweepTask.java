@@ -33,7 +33,7 @@ public class CommentAiSweepTask {
     private final CommentAiService commentAiService;
     /**
      * 关掉补扫 = 退化成"只靠提交时那一次触发"（即批166 之前的行为）。
-     * 🔴 **缺省是 false（关）**，不是 true —— 这一发定时器每次真调都是**付费的模型往返**（现读数：单发 6.0 s / 750 tokens，
+     * 🔴 **2026-10-05 用户裁决「补扫开」⇒ 缺省翻 true**（原先刻意是 false，理由见下） —— 这一发定时器每次真调都是**付费的模型往返**（现读数：单发 6.0 s / 750 tokens，
      * {@code docs/api/ai.md} §10），而"没配上"的那批候选（老数据、mall-ai 当时不可达）**每轮都会重新捞、失败也不盖章**
      * ⇒ 打开它 = 一条持续花钱的后台链。没有失败账（{@code docs/backend/comment-ai-fail-log-change-order.md} 还是纸面）
      * ⇒ 也就没有"重试到第几次就停"的依据 ⇒ **开与不开归运维拍**，代码侧只把能力做好、把闸留在开关上。
@@ -44,7 +44,7 @@ public class CommentAiSweepTask {
     private final long quietPeriodMs;
 
     public CommentAiSweepTask(CommentAiService commentAiService,
-                              @Value("${mall.ai.comment-sweep.enabled:false}") boolean enabled,
+                              @Value("${mall.ai.comment-sweep.enabled:true}") boolean enabled,
                               @Value("${mall.ai.comment-sweep.batch-size:20}") int batchSize,
                               @Value("${mall.ai.comment-sweep.quiet-period-ms:300000}") long quietPeriodMs) {
         this.commentAiService = commentAiService;
