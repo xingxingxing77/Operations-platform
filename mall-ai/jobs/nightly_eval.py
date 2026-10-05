@@ -31,7 +31,6 @@ import datetime
 import json
 import logging
 import os
-import re
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Iterable, Sequence
 
@@ -110,18 +109,31 @@ def allow_run(budget: NightlyBudget, cases: Sequence[object], runs_today: int) -
 # --------------------------------------------------------------------------------------
 # 裁判：解析与打分
 # --------------------------------------------------------------------------------------
-_JSON_OBJ = re.compile(r"\{.*\}", re.DOTALL)
+def _json_objects(text: str):
+    """按出现顺序产出回复里**括号各自配对**的 `{...}` 候选。
+
+    🔴 2026-10-05 批184 现证：原实现用 `re.compile(r"\\{.*\\}", re.DOTALL)` + `.search()`，
+    而 `.*` **贪婪** —— 思考型模型常先在推理里复述格式（如 `{"relevance":1-5,...}`）再给最终对象，
+    这时它会从**第一个 `{`** 抓到**最后一个 `}`**、把两段连成一段 ⇒ `json.loads` 必失败
+    （10-03 首跑「8 条里 3 条裁判无 JSON」的一个候选成因）。逐字符配对扫描让每个对象各自成候选。
+    """
+    depth = 0
+    start = -1
+    for i, ch in enumerate(text):
+        if ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                yield text[start:i + 1]
 
 
-def parse_judge_reply(text: str) -> dict[str, int]:
-    """从裁判回复里抠出四轴分。🔴 缺轴 / 越界 / 非整数 ⇒ 抛 `ValueError`（⛔ 不补默认值）。"""
-    m = _JSON_OBJ.search(text or "")
-    if not m:
-        raise ValueError("裁判回复里没有 JSON 对象")
-    try:
-        obj = json.loads(m.group(0))
-    except json.JSONDecodeError as e:  # noqa: PERF203
-        raise ValueError(f"裁判回复的 JSON 解析不了：{e}") from e
+def _score_axes(obj) -> dict[str, int]:
+    """四轴取值校验（缺轴 / 越界 / 非整数一律 `ValueError`，⛔ 不补默认值）。"""
+    if not isinstance(obj, dict):
+        raise ValueError(f"裁判回复不是 JSON 对象：{type(obj).__name__}")
     scores: dict[str, int] = {}
     for axis in JUDGE_AXES:
         if axis not in obj:
@@ -134,6 +146,31 @@ def parse_judge_reply(text: str) -> dict[str, int]:
             raise ValueError(f"轴 {axis!r} 越界：{val}（应 {AXIS_MIN}~{AXIS_MAX}）")
         scores[axis] = val
     return scores
+
+
+def parse_judge_reply(text: str) -> dict[str, int]:
+    """从裁判回复里抠出四轴分。🔴 缺轴 / 越界 / 非整数 ⇒ 抛 `ValueError`（⛔ 不补默认值）。
+
+    逐个「配对对象」候选试解析，**取第一个四轴齐且合法的**（思考型模型常在真答复前先复述格式，
+    见 `_json_objects`）。候选全不合法时抛**最后一个候选的**错误（真答复通常在最后）。
+    """
+    last_err: ValueError | None = None
+    seen = False
+    for cand in _json_objects(text or ""):
+        seen = True
+        try:
+            obj = json.loads(cand)
+        except json.JSONDecodeError as e:
+            last_err = ValueError(f"裁判回复的 JSON 解析不了：{e}")
+            continue
+        try:
+            return _score_axes(obj)
+        except ValueError as e:
+            last_err = e
+            continue
+    if not seen:
+        raise ValueError("裁判回复里没有 JSON 对象")
+    raise last_err if last_err is not None else ValueError("裁判回复里没有 JSON 对象")
 
 
 def judge_messages(case: Case, reply: str) -> list[dict[str, str]]:

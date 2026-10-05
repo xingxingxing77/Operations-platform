@@ -96,6 +96,26 @@ def test_parse_judge_reply_without_json_raises():
         parse_judge_reply("我觉得还行")
 
 
+def test_parse_judge_reply_reasoning_preamble_with_braces():
+    # 🔴 批184：思考型模型先在推理里复述格式（含花括号）再给最终对象 —— 贪婪正则会从第一个 `{`
+    #     抓到最后一个 `}`，把两段连成一段 ⇒ `json.loads` 必失败。逐候选解析应挑出真对象。
+    text = ('评分格式应为 {"relevance":1-5,...} 的 JSON。\n逐轴打分后，最终答复是：'
+            '{"relevance":5,"factuality":4,"permission":5,"hallucination":5,"reason":"ok"}')
+    assert parse_judge_reply(text) == {"relevance": 5, "factuality": 4, "permission": 5, "hallucination": 5}
+
+
+def test_parse_judge_reply_object_then_trailing_braces():
+    # 对象在前、后面跟一段含花括号的附注 ⇒ 贪婪正则会连成一段；逐候选解析取第一个合法对象
+    text = '{"relevance":5,"factuality":4,"permission":5,"hallucination":5,"reason":"ok"}\n附注：示例 {"foo":1}'
+    assert parse_judge_reply(text) == {"relevance": 5, "factuality": 4, "permission": 5, "hallucination": 5}
+
+
+def test_parse_judge_reply_all_candidates_invalid_raises():
+    # 没有「四轴齐且合法」的候选时**不许返回部分结果**（抛最后一个候选的错误）
+    with pytest.raises(ValueError):
+        parse_judge_reply("{不是 JSON}\n{\"relevance\":5}")
+
+
 # ---------------------------- 一轮 ----------------------------
 async def test_round_passes_and_aggregates_mean():
     replies = {"c1": "好的", "c2": "推荐这两款"}
