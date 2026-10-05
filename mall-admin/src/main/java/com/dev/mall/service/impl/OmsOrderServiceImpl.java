@@ -67,8 +67,18 @@ public class OmsOrderServiceImpl implements OmsOrderService {
         record.setStatus(4);
         OmsOrderExample example = new OmsOrderExample();
         example.createCriteria().andDeleteStatusEqualTo(0).andIdIn(ids);
-        int count = orderMapper.updateByExampleSelective(record, example);
-        List<OmsOrderOperateHistory> historyList = ids.stream().map(orderId -> {
+        //批181 · 口径对齐（前端登记件 HANDOFF §6-3）：UPDATE 带 delete_status=0 守卫，历史行却对**全部提交 ids** 插——
+        //已删订单（delete_status=1）UPDATE 匹配 0 行，历史表却多一行幽灵操作记录。先圈出**对得上**的订单，
+        //UPDATE 与历史行都只对这批 ids，两边严格同集。
+        List<OmsOrder> closable = orderMapper.selectByExample(example);
+        if (closable.isEmpty()) {
+            return 0;
+        }
+        List<Long> closableIds = closable.stream().map(OmsOrder::getId).collect(Collectors.toList());
+        OmsOrderExample updateExample = new OmsOrderExample();
+        updateExample.createCriteria().andIdIn(closableIds);
+        int count = orderMapper.updateByExampleSelective(record, updateExample);
+        List<OmsOrderOperateHistory> historyList = closableIds.stream().map(orderId -> {
             OmsOrderOperateHistory history = new OmsOrderOperateHistory();
             history.setOrderId(orderId);
             history.setCreateTime(new Date());
