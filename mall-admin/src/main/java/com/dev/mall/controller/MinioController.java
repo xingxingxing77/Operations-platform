@@ -194,6 +194,21 @@ public class MinioController {
                     .credentials(ACCESS_KEY,SECRET_KEY)
                     .build();
             minioClient.removeObject(RemoveObjectArgs.builder().bucket(BUCKET_NAME).object(objectName).build());
+            //批180 · 级联删缩略图变体：上传侧对图片另存了一份 `key!cc_WxH.ext`，只删原图会留孤儿对象。
+            //变体删除是**尽力而为**：原图已删成功 ⇒ 请求仍算成功，变体删失败只 warn（不留半失败态让前端重试没意义——原图已不在）。
+            //⛔ 不级联"变体的变体"：objectName 本身含 !cc_ 时就是变体，直接删它即可。
+            if (!objectName.contains("!cc_")) {
+                int dot = objectName.lastIndexOf('.');
+                if (dot >= 0 && dot < objectName.length() - 1) {
+                    String extension = objectName.substring(dot + 1);
+                    String variantKey = ImageThumbnails.variantKey(objectName, THUMB_W, THUMB_H, extension);
+                    try {
+                        minioClient.removeObject(RemoveObjectArgs.builder().bucket(BUCKET_NAME).object(variantKey).build());
+                    } catch (Exception ve) {
+                        LOGGER.warn("缩略图变体删除失败（原图已删，孤儿变体留给对账）objectName:{} variant:{}", objectName, variantKey, ve);
+                    }
+                }
+            }
             return CommonResult.success(null);
         } catch (Exception e) {
             LOGGER.error("MinIO 删除失败 objectName:{}", objectName, e);

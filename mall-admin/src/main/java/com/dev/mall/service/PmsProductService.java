@@ -102,6 +102,20 @@ public interface PmsProductService {
     int transferProductCategory(Long sourceCategoryId, Long targetCategoryId);
 
     /**
+     * 批180 · 商品转移的**按 ids** 形态（商品列表「批量操作→转移到分类」的落点，与批175 的
+     * 「整类→整类」{@code /update/productCategory} 并存，服务同一功能的两种勾选面）。
+     *
+     * <p>守卫与批175 同族：ids 非空、目标分类必须真实存在，违反即抛 {@link IllegalArgumentException}
+     * 原话递调用方、写路径一次都不许碰。两列同改（id + 冗余名）+ ES 刷同批175。
+     * **幂等**：已在目标分类的商品不进 UPDATE 条件（{@code category <> target OR category IS NULL}——
+     * 后者接住分类为 NULL 的商品，⛔ SQL 的 {@code <>} 会漏 NULL 行），回放 0 行也算成功。
+     *
+     * @return 实际移动的商品行数（0 = 勾选的商品已在目标分类，含回放）
+     */
+    @Transactional(rollbackFor = Exception.class)
+    int transferProductCategoryByIds(java.util.List<Long> ids, Long targetCategoryId);
+
+    /**
      * 批178 · 某商品的**价检操作日志**（表 {@code pms_product_operate_log}，宏原设计四维：
      * 市场价 price_old/new ← {@code originalPrice}、销售价 sale_price_old/new ← {@code price}、
      * 赠积分、积分使用限额）。写侧在 {@code update()} 内：四维任一真变化 ⇒ 记一行 old→new。

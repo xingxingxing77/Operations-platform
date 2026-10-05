@@ -182,4 +182,20 @@ public class PmsProductController {
             @PathVariable("productId") Long productId) {
         return CommonResult.success(productService.listOperateLogs(productId));
     }
+
+    /**
+     * 批180 · 商品列表「批量操作→转移到分类」（按勾选 ids）：批175 整类形态之外的按 ids 形态。
+     * 守卫原话递调用方（批159/172 同口径）；0 行 = 勾选商品已在目标分类（幂等回放），⛔ 回 success 不回 failed。
+     */
+    @Operation(summary = "按 ids 批量转移商品到目标分类（幂等，0 行也算成功）")
+    @RequestMapping(value = "/update/productCategoryByIds", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult transferProductCategoryByIds(@RequestParam("ids") List<Long> ids,
+                                                     @RequestParam("categoryId") Long categoryId) {
+        try {
+            return CommonResult.success(productService.transferProductCategoryByIds(ids, categoryId));
+        } catch (IllegalArgumentException e) {
+            return CommonResult.failed(e.getMessage());
+        }
+    }
 }

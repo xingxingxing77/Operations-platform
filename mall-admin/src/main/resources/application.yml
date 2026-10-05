@@ -31,7 +31,9 @@ spring:
   servlet:
     multipart:
       enabled: true #开启文件上传
-      max-file-size: 10MB #限制文件上传大小为10M
+      max-file-size: 10MB #限制单个文件上传大小为10M
+      max-request-size: 12MB #整请求上限（与 mall-portal 成对 10/12MB）：文件之外还有表单字段，
+                             #只配 file-size 时请求面还是默认 10MB ⇒ 接近上限的图被整体拒成 HTTP 413（批180）
 mybatis:
   mapper-locations:
     - classpath:dao/*.xml

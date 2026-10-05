@@ -548,6 +548,7 @@ public class PmsProductServiceImpl implements PmsProductService {
     }
 
     /** selective 更新语义下的「真变化」：新值为 null = 没提交 = 不算变化。 */
+    /** selective 更新语义下的「真变化」（BigDecimal）：新值为 null = 没提交 = 不算变化；compareTo 判等（scale 不是变化）。 */
     static boolean changedBySelectiveUpdate(BigDecimal oldV, BigDecimal newV) {
         if (newV == null) {
             return false;
@@ -560,6 +561,38 @@ public class PmsProductServiceImpl implements PmsProductService {
             return false;
         }
         return oldV == null || !oldV.equals(newV);
+    }
+
+    /**
+     * 批180 · 见接口注释。与批175 同族：守卫先于写路径、两列同改、幂等 0 行也算成功。
+     * 🔴 UPDATE 条件刻意写成「{@code id IN ids AND category <> target} **OR** {@code id IN ids AND category IS NULL}」：
+     * 只写 {@code <>} 会把分类为 NULL 的商品漏在 WHERE 外（SQL 三值逻辑），它们恰好是最需要被指派分类的那批。
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public int transferProductCategoryByIds(java.util.List<Long> ids, Long targetCategoryId) {
+        if (ids == null || ids.isEmpty()) {
+            throw new IllegalArgumentException("请先勾选要转移的商品");
+        }
+        if (targetCategoryId == null) {
+            throw new IllegalArgumentException("目标分类必须填写");
+        }
+        PmsProductCategory target = productCategoryMapper.selectByPrimaryKey(targetCategoryId);
+        if (target == null) {
+            throw new IllegalArgumentException("目标分类不存在（id=" + targetCategoryId + "），没有移动任何商品");
+        }
+        PmsProduct record = new PmsProduct();
+        record.setProductCategoryId(targetCategoryId);
+        record.setProductCategoryName(target.getName());
+        PmsProductExample example = new PmsProductExample();
+        example.createCriteria().andIdIn(ids).andProductCategoryIdNotEqualTo(targetCategoryId);
+        example.or(example.createCriteria().andIdIn(ids).andProductCategoryIdIsNull());
+        int count = productMapper.updateByExampleSelective(record, example);
+        //已在目标分类的商品也被刷一次文档是刻意省掉的预查——同值刷写无副作用，省一次 SELECT
+        productIndexSyncService.refreshAfterCommit(ids);
+        LOGGER.info("商品按 ids 转移完成：targetCategoryId={}（{}），勾选 {} 个，移动 {} 行",
+                targetCategoryId, target.getName(), ids.size(), count);
+        return count;
     }
 
     /** 批178 · 操作人取当前后台登录 id；无会话上下文（系统内调用/单测）⇒ "system" 兜底。 */
