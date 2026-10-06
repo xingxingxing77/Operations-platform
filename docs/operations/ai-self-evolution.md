@@ -9,7 +9,7 @@
 [1] 出问题     失败轮自动进问题账本 mall-ai/data/problems.jsonl（按 kind 分类，脱敏、截断）
 [2] 看得见     同一轮在 Langfuse 里有 trace（root+子span），降级轮自动带 degraded 布尔分；
                日志 trace_id == Langfuse trace id == done 帧里的 traceId —— 三处同指一条链
-[3] 收敛       jobs/harvest_cases.py 把账本收敛成 evals/harvested_draft.json 草案（expect=null）
+[3] 收敛       jobs/harvest_cases.py 把账本收敛成草案（缺省落账本同目录 data/harvested_draft.json，expect=null）
 [4] 人审       把草案条目的期望值补写出来 → 挪进 mall-ai/evals/golden_set.json（带 note 说明缺口）
 [5] 守住       pytest（规则面/离线）+ jobs/nightly_eval.py（预算内的 LLM-as-Judge）跑回归；
                改完 prompt/路由/检索参数后，对比改动前后的夜评分与 Langfuse 分数
@@ -37,10 +37,16 @@
 
 ```bash
 cd mall-ai
-.venv/Scripts/python.exe -m jobs.harvest_cases                 # 账本 → evals/harvested_draft.json
+.venv/Scripts/python.exe -m jobs.harvest_cases                 # 账本 → 草案（缺省落**账本同目录** data/harvested_draft.json）
 .venv/Scripts/python.exe -m jobs.harvest_cases --min-times 2   # 只立出现≥2次的案（滤抖动）
 .venv/Scripts/python.exe -m jobs.harvest_cases --dry-run       # 只看草案，不回写账本
 ```
+
+🔴 **草案落点（批211 活体现证，此前本文件两处写的是 `evals/harvested_draft.json`，与代码不符已更正）**：
+`jobs/harvest_cases.py:111` 的缺省是 `PROBLEMS.path.parent / "harvested_draft.json"` ⇒ 默认在 **`mall-ai/data/`** 下（`data/` 已 gitignore）。
+要落进 `evals/` 必须显式 `--out evals/harvested_draft.json`。
+⚠️ **现证的缺陷（未修，归下一批）**：同一工具**每轮整份覆盖**草案 ⇒ 上一轮立案、**还没人审**的条目会在下一次 harvest 时被抹掉
+（一手读数：账本 2 行时 #1 跑 `cases=1`、紧接着 #2 跑 `cases=0`）。修法 = 按 id 合并、保留 `expect` 已被人补过的条目。
 
 规则：已收过的行带 `harvested` 位不再重复立案；同桶 `(kind, rule)` 限量 3 条样例带源 traceId。
 建议节奏：随 nightly 开窗一起跑（同一条 SSH/服务窗口），**正常轮零记录** ⇒ 账空 = 没立案 = 正常。
@@ -79,4 +85,6 @@ cd mall-ai && .venv/Scripts/python.exe -m pytest -q           # 离线门（基�
 | Langfuse recorder | `app/langfuse_report.py` | `tests/test_langfuse_report.py` 11 条（变异 M3/M4） |
 | 问题账本 | `app/problem_ledger.py` | `tests/test_problem_ledger.py` 9 条（变异 M6） |
 | harvest 工具 | `jobs/harvest_cases.py` | `tests/test_harvest.py` 5 条（变异 M7） |
+| 检索指标 + 评估器 | `evals/retrieval_metrics.py` / `jobs/retrieval_eval.py` | `tests/test_retrieval_eval.py` 8 条（批211 加判据⑧：真 ES 回来的是 int id、标注是 str ⇒ 指标两侧必须 `str()` 归一；变异 M5 摘归一 ⇒ 红） |
+| 🔴 账本的**测试隔离** | `tests/conftest.py::ledger_never_writes_the_operator_file` | `tests/test_problem_ledger.py::test_10`（批211 判据⑩：跑判据⛔ 不许写 `data/problems.jsonl`；变异 M6 去 autouse ⇒ 红**且真文件当场被写出**） |
 | 批132 乙（关联键） | `docs/backend/observability.md` §7 | `docs/testing.md` §37 |

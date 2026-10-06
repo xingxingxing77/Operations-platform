@@ -105,5 +105,22 @@ def test_7_live_case_search_unavailable_is_a_skip_not_a_crash():
     assert row["skipped"] and "search-unavailable" in row["reason"]
 
 
+def test_8_live_int_ids_must_match_string_annotations():
+    """判据⑧（批211 活体枪抓出来的口径缺陷）：真检索回来的 id 是 **int**，标注文件写的是 **str**。
+
+    不归一就是 `{26} & {"26"} = ∅` ⇒ **每条活体案 recall 恒 0**，那会被读成"检索质量差"，
+    而真因是评估器的类型口径。变异：删掉 `evaluate_case` 里的两处 `str()` ⇒ 本条第一格红。
+    反向格（⛔ 归一不许把不相关判成命中）：标注一个不在榜上的 id，读数仍必须是 0。
+    """
+    ints = [26, 42, 28, 41, 45]
+    strings = ["26", "42", "28", "41", "45"]
+    from_ints = evaluate_case(ints, ["26"], 5)
+    from_strings = evaluate_case(strings, ["26"], 5)
+    assert from_ints == from_strings
+    assert from_ints["recall"] == 1.0 and from_ints["mrr"] == 1.0 and from_ints["hitCount"] == 1
+    negative = evaluate_case(ints, ["99"], 5)
+    assert negative["recall"] == 0.0 and negative["mrr"] == 0.0 and negative["hitCount"] == 0
+
+
 if __name__ == "__main__":                     # noqa: 只给手工单跑用
     raise SystemExit(pytest.main([__file__, "-q"]))

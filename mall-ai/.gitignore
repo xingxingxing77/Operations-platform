@@ -1,3 +1,4 @@
 data/
 .nightly_runs.json
 .qoder-tmp/
+evals/retrieval_report.json

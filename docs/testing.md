@@ -1029,3 +1029,30 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
 | `test_retrieval_eval.py` | 7 | recall@k/MRR 标准定义；**离线案证明融合>单通道**；评估器 rc=3=零条跑成（不假装绿） | M8 recall分母改错→红1 |
 
 🔴 自伤两条照实记：① `TurnRecorder.end` 先标 `_ended` 再打分，被自己的 `alive` 检查挡掉（判据⑨红过一次）；② `harvest._mark_collected` 拿**下标**去查 **id() 集合**永远命不中（判据④红过一次）；③ 测试夹具不给单例还原 `max_bytes` ⇒ 上一个用例的 64B 上限把下一个用例的记录轮转没了（测试间状态泄漏，夹具已补还原）。
+## 60. 活体枪的价值：三面读数各抓出一条真缺陷（批211 · E 档 · pytest 476→478）
+
+- **为什么单独立一节**：批205~208 那四批是 A 档零服务做的，判据全绿但**活体三格留着 🟡**。本批起了 ollama + mall-ai
+  （隧道 + ES 本来就在）把三格跑完 —— 结果**每一格都抓出一条离线跑看不见的真缺陷**，这就是 §6「活体读数」不是仪式的理由。
+- **格③ `jobs/retrieval_eval.py` 活体案** ⇒ 🔴 **缺陷 #1（评估器口径）**：真 ES/kNN 回来的 `id` 是 **int**，标注文件写的是 **str**，
+  `evaluate_case` 直接做集合交 ⇒ `{26} & {"26"} = ∅` ⇒ **每条活体案 recall 假 0**，而聚合行照样 `BUILD 成功、skipped=0`。
+  一手对比：修前 3 条活体案 `fused/bm25/knn` 的 `hitCount` 全 0；`str()` 归一后同三条 = **recall@5 融合 1.000 / bm25 1.000 / knn 0.800，mrr 0.750/0.667/0.567，zeroHit 0/0/1**。
+  判据 `tests/test_retrieval_eval.py::test_8`（含反向格：标一个不在榜上的 id 必须仍 0，⛔ 归一不许把不相关判成命中）；变异 M5（摘掉两处 `str()`）⇒ 该条红。
+  ⚠️ 标注是**人工活**：三条活体案的 `relevant` 取自云机 dev 库 `pms_product.name LIKE …`（id 26 / 33,34 / 27,28,37），⛔ 不是从检索结果反推。
+- **格①② 问题账本** ⇒ 🔴 **缺陷 #2（自家测试污染运维数据面）**：`mall-ai/data/problems.jsonl` 里躺着 **10 行**夹具轮次
+  （`content=你好呀`、`error=RuntimeError: simulated node crash`）—— `test_problem_ledger.py` 那 9 条自己有 tmp 夹具，
+  但 `test_graph_fallback.py` 等走真流路的用例没有 ⇒ 单例 `PROBLEMS` 一路写进真文件，而 `jobs/harvest_cases` 会把这些假案**收敛成评估草案**。
+  修法 = `tests/conftest.py` 里一枚**函数级 autouse** 逐次把路径指到会话 tmp（teardown ⛔ 不还原成 `DEFAULT_PATH`）；
+  判据 `test_problem_ledger.py::test_10`（含阳性对照：这笔确实记到了别处）；变异 M6（去掉 `autouse=True`）⇒ 该条红**且真文件当场被写出 146 字节**（双证据）。
+- 🔴 **缺陷 #3（现证但本批不修）**：`jobs/harvest_cases.py` 每轮**整份覆盖**草案 ⇒ 上一轮立案、**尚未人审**的条目会在下一次 harvest 时丢。
+  一手读数：账本 2 行时 #1 跑 `立案 1 桶 → 草案 cases=1`（`harvest-20261006-001`，`expect=null`），紧接着 #2 跑 `立案 0 桶 → 草案 cases=0`（那条案被抹掉了）。
+  ⇒ 修法归 **批212**（草案按 id 合并、`expect` 已被人补过的条目必须留下），本批只把它记成读数，不顺手改行为面。
+- **Langfuse 那一格仍然取不到，且原因不是代码**：现读 `/health` = `langfuseBaseHost=unset`、`langfuseKeysSet=N`，
+  而 `langfuse-*` 是别人的容器（AGENTS §2 不许我方启停）⇒ 「UI 里看 root+2 子 span」归用户（`plan/09` §2.1 甲批那两条点头项）。
+  本批能取的同指关系：**HTTP 响应头 `X-Trace-Id` == `done` 帧里的 `traceId`**（降级轮 `b7d576…`、正常轮 `68533e…` 两枚都逐字相等）。
+- **活体形状读数**（真模型 `step-3.5-flash`，非 mock）：
+  降级轮 = `HTTP 200` + `X-AI-Fallback: true` + `delta(「AI 现在不可用…」)` + `done{finishReason:fallback, aiFallback:true}` + 账本 `kind=channel-degraded error=PortalUnreachable`；
+  正常轮（本地验签票，`sign_ticket(secret, 900101, …, ('chat',))`）= `HTTP 200` + **无** `X-AI-Fallback` + `delta×5 + done{finishReason:stop, aiFallback:false}` + **账本零新增**。
+  票 secret 只报长度 64，⛔ 不打印值。
+- **收口时环境**：ollama(15088) 与 uvicorn(8800) 由本会话起、由本会话停（`netstat` 复核 :8000/:11434 = 0 监听、`tasklist` = 0 枚）；Docker 引擎与隧道未动。
+- ⚠️ **流程偏差照实记**：本批**开工时没落锁**（批210 收口删锁后直接续批），锁是收口前补的，`taken` 写的是真实开工时刻 23:37、并注明补锁。
+  ⇒ 下一棒别学：E 档这种"独占一批"的更要先落锁。

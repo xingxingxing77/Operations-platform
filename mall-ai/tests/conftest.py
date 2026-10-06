@@ -36,6 +36,29 @@ def make_settings() -> Settings:
     )
 
 
+@pytest.fixture(scope="session")
+def ledger_guard_dir(tmp_path_factory):
+    return tmp_path_factory.mktemp("problems-ledger-guard")
+
+
+@pytest.fixture(autouse=True)
+def ledger_never_writes_the_operator_file(ledger_guard_dir):
+    """🔴 批211（活体枪现证的污染）：**任何判据都不许写运维账本那份真文件** `mall-ai/data/problems.jsonl`。
+
+    为什么要在 conftest 兜：`test_problem_ledger.py` 自己那枚 `ledger` 夹具是**函数级**的，
+    只护得住它自己的 9 条；而 `test_graph_fallback.py` 那批走真流路时会 `PROBLEMS.record(...)`
+    却没有任何重定向 ⇒ 假轮次直接落进运维要看的那份文件（本批活体检视时现读到 **10 行**
+    `content=你好呀` / `error=RuntimeError: simulated node crash`，`jobs/harvest_cases` 会把它们收成评估草案）。
+    ⇒ 会话级目录 + **函数级 autouse** 逐次把路径指过去（`ledger` 夹具在同作用域里被显式请求，
+    仍然优先于本夹具 ⇒ 它那几条自管的 tmp 不受影响）。teardown ⛔ 不还原成 `DEFAULT_PATH`
+    （还原 = 又把运维文件打开一次），下一枚用例由本夹具重新覆盖。
+    """
+    from app.problem_ledger import DEFAULT_MAX_BYTES, PROBLEMS
+
+    PROBLEMS.configure(path=ledger_guard_dir / "problems.jsonl", max_bytes=DEFAULT_MAX_BYTES)
+    yield PROBLEMS
+
+
 def portal_transport(*, valid: bool = True, expired: bool = False, member_id: int = 997_611,
                      session_id: str = SESSION_ID, unreachable: bool = False,
                      scope: tuple[str, ...] = ("chat",)) -> httpx.MockTransport:

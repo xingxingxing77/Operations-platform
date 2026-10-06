@@ -19,6 +19,27 @@
       },
       "relevant": ["y"],
       "note": "相关文档只在 BM25 第 2 位：字面词召回的那一路。"
+    },
+    {
+      "id": "live-brand-single-26",
+      "query": "华为 P20",
+      "corpus": "product",
+      "relevant": ["26"],
+      "note": "批211 活体案。标注出处 = 云机 dev 库 `pms_product.name LIKE '%华为%'` 且 `publish_status=1` ⇒ 恰好 id 26（一手 SQL 读数，⛔ 不是从检索结果反推的标注）。"
+    },
+    {
+      "id": "live-tv-33-34",
+      "query": "小米电视 4A",
+      "corpus": "product",
+      "relevant": ["33", "34"],
+      "note": "批211 活体案。标注 = 库里 `name LIKE '%电视%'` 的两个 id（33 / 34，同一系列两尺寸）；kNN 腿只覆盖 ai_product_vector 那 20 篇 ⇒ 这一条也是「两路覆盖不等」的读数位。"
+    },
+    {
+      "id": "live-feature-dualsim",
+      "query": "支持双卡双待的手机",
+      "corpus": "product",
+      "relevant": ["27", "28", "37"],
+      "note": "批211 活体案。标注 = 库里 `name LIKE '%双卡双待%'` 的三个 id（27/28/37）——这是**属性词跨品牌召回**，字面那一路要命中三个不同品牌的命名，语义那一路靠 embedding。"
     }
   ]
 }

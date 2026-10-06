@@ -33,10 +33,15 @@ def mrr(ranked_ids: list[str], relevant_ids: set[str], k: int | None = None) -> 
 
 
 def evaluate_case(ranked_ids: list[str], relevant_ids: list[str], k: int) -> dict:
-    """一条评估的读数形状（评估器与判据共用）。`relevant` 去重后进集合。"""
-    rel = set(relevant_ids)
-    return {"k": k, "recall": recall_at_k(ranked_ids, rel, k), "mrr": mrr(ranked_ids, rel, k),
-            "relevantCount": len(rel), "hitCount": len(rel & set(ranked_ids[:k]))}
+    """一条评估的读数形状（评估器与判据共用）。`relevant` 去重后进集合。
+
+    🔴 两侧一律 `str()` 归一：真 ES/kNN 回来的 id 是 **int**（批211 活体现证），标注文件写的是字符串
+    ⇒ 不归一就是 `{26} & {"26"} = ∅`，**每条活体案 recall 假 0** —— 那会被读成"检索质量差"，其实是口径不匹配。
+    """
+    ids = [str(x) for x in ranked_ids]
+    rel = {str(x) for x in relevant_ids}
+    return {"k": k, "recall": recall_at_k(ids, rel, k), "mrr": mrr(ids, rel, k),
+            "relevantCount": len(rel), "hitCount": len(rel & set(ids[:k]))}
 
 
 def aggregate(per_case: list[dict]) -> dict:

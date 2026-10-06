@@ -145,5 +145,25 @@ async def test_9_empty_model_reply_records(build_app, ledger):
     assert len(rows) == 1 and rows[0]["kind"] == "llm-empty-reply"
 
 
+def test_10_pytest_never_touches_the_operator_ledger():
+    """判据⑩（批211 活体枪）：跑判据⛔ 不许往运维账本 `mall-ai/data/problems.jsonl` 里写一笔。
+
+    活体现场：那份文件里躺着 **10 行**夹具字符串（`content=你好呀`、`error=RuntimeError: simulated node crash`）
+    —— 是 `test_graph_fallback.py` 那批走真流路的用例没重定向留下的假轮次，而 `jobs/harvest_cases`
+    会照单收敛成评估草案 ⇒ **自进化闭环的数据入口被自家测试污染**。修在 `conftest.py` 的函数级 autouse 兜底。
+    🔴 变异：删掉那枚 autouse 夹具 ⇒ 本条第一格红（记录会落回真文件，size 变大）。
+    """
+    from app.problem_ledger import PROBLEMS
+
+    before = DEFAULT_PATH.stat().st_size if DEFAULT_PATH.exists() else 0
+    assert PROBLEMS.record("graph-error", trace_id=TID, content="判据⑩自己这一笔") is True
+    after = DEFAULT_PATH.stat().st_size if DEFAULT_PATH.exists() else 0
+    assert after == before, "运维账本被测试写进了 %d 字节" % (after - before)
+    # 阳性对照：这笔确实记到了别处（⛔ 不是"record 静默失败"造成的没变大）
+    rows = PROBLEMS.load()
+    assert rows and rows[-1]["content"].startswith("判据⑩")
+    assert PROBLEMS.path != DEFAULT_PATH          # `path` 是 property（写成 `path()` 会 TypeError）
+
+
 if __name__ == "__main__":                     # noqa: 只给手工单跑用
     raise SystemExit(pytest.main([__file__, "-q"]))
