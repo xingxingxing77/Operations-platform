@@ -2792,3 +2792,26 @@ next_run_hint: 🔴 **2026-10-07 02:0x 批221 收口。三条基线**：`baselin
 
 # —— 搬出：baseline_gate（原行） ——
 baseline_gate: 408 # 🔴 **2026-10-07 02:0x 批221 实测**：`mvn -o test` = **408 / BUILD SUCCESS / 46.801 s**（上一档 403 ⇒ **+5 = 新建 `MemberLevelPromotionTest`**：P-39 补晋升）。**变异**：M1（摘晋升调用）⇒ 3 红（单测①⑤+真库⑥）、M2（摘只升不降守卫）⇒ 恰 2 红（单测③+真库⑧）；还原 MD5 `c4a77a0e…` 逐字。🔴 旧值 403 整行已搬 `plan/queue-archive-状态头.md`（批221 轮搬出）。沿革：…→397（批188）→399（批194）→403（批219）→**408（批221）**。⛔ 复跑必带 `-DargLine=…-Djdk.attach.allowAttachSelf=true`。
+
+## 2026-10-07 02:2x 批223 轮搬出（上一轮=批222；cursor 块 7 行 + last_run + last_result + next_run_hint + baseline_gate 原行，逐字）
+
+# —— 搬出：cursor 块（7 行） ——
+cursor: 🔴 **2026-10-07 02:0x 批222（券与积分互斥四格判据 · A 档零服务）已收口** —— 「零命中」是臆造列名造的假账：实现早在、判据补上。
+- 核对两现读：表里没有 `integration_use_type`（真列 `coupon_status`，注释 0=不可以同用/1=可以，种子=1）；实现早在 `OmsPortalOrderServiceImpl:955`（`hasCoupon && couponStatus==0 → 0`）⇒ **「没实现」假账、「没测」真欠账**，裁决问题随之消解（实现与种子语义一致）。
+- 判据：新 `CouponIntegrationExclusionTest` 四格全矩阵 (couponStatus,hasCoupon)=(0,带券)⇒0 / (1,带券)⇒10.00 / (0,不带券)⇒10.00 / (1,不带券)⇒10.00；两条「放行」格是「拒」格的反恒真对照。
+- 读数：4/4 绿（1.381 s）；**变异 M1**（摘 `hasCoupon &&`）⇒ 恰红③；**M2**（`equals(0)`→`(1)`）⇒ 恰红①②；红集互不重叠；还原 MD5 `4c0492cd…` 逐字；**门禁 408→412**（+4=新类）。
+- 台账：`plan/09` 第 11 行**就地更新**为「✅ 已结（批222）」+ 臆造列名更正（原误句删除线留档）；`testing.md` §67（「零命中」先决条件=先核搜的词从哪来）。
+- ⛔ 生产代码零改动、零 DDL。取证 `logs/2026-10-07-批222-券积分互斥四格判据.md`。
+上一轮（批221）cursor 块原文已搬 `plan/queue-archive-状态头.md`（批222 轮搬出）。
+
+# —— 搬出：last_run ——
+last_run: 2026-10-07T01:55~02:0x # 会话（**批222 · 券与积分互斥四格判据 + 台账更正** · A 档零服务）： 新测试类 4 条；M1/M2 恰红 1/2（红集互不重叠）；还原 MD5 逐字；门禁 408→**412**；plan/09 第 11 行 + testing.md §67。⛔ 生产代码零改动。
+
+# —— 搬出：last_result ——
+last_result: batch222-COUPON-INTEGRATION-EXCLUSION-PINNED-NO-FALSE-ZERO__WHY:plan/09 row 11 claimed the mutual exclusion between coupons and points was neither implemented nor tested, based on a repo-wide grep for integration_use_type that hit zero; however the table has no such column - the real one is coupon_status (comment 0=not combinable 1=combinable, seed=1) and the implementation has been in OmsPortalOrderServiceImpl:955 all along (hasCoupon && couponStatus==0 => 0) => the not-implemented half was an accountant artifact of an invented column name while the not-tested half was true; no product ruling needed since code and seed semantics agree__FIX:new CouponIntegrationExclusionTest pins the full (couponStatus,hasCoupon) matrix: (0,with)=>0, (1,with)=>10.00, (0,without)=>10.00, (1,without)=>10.00 via ReflectionTestUtils against the real service (zero containers); the two allow cells are anti-vacuous controls__READINGS:4/4 GREEN 1.381s; mutation M1 (drop hasCoupon &&) => exactly red cell 3; mutation M2 (equals(0) to equals(1)) => exactly red cells 1+2; red sets disjoint; restore md5 4c0492cd5be27d83d49d4c75f3d1731f verbatim; gate mvn -o test = 412 BUILD SUCCESS 43.290s (previous 408, +4)__LEDGERS:plan/09 row 11 updated in place to closed with the invented-column correction (old claim strikethrough kept); testing.md section 67 records the rule: a zero-hit grep proves nothing until you verify where the column/table name came from__ZERO PRODUCTION CODE CHANGE ZERO DDL__EVIDENCE logs/2026-10-07-批222-券积分互斥四格判据.md
+
+# —— 搬出：next_run_hint ——
+next_run_hint: 🔴 **2026-10-07 02:0x 批222 收口。三条基线**：`baseline_gate` **412**（本批实测 +4）/ `baseline_it_combined` **254 真数 + 7 推算 ⇒ 期望 261** / `baseline_mallai_pytest` **482**。**下一件候选（按建议顺序）**：a) `/member/address/add` 清旧默认（批30 P2；行为变更已获用户 blanket 授权；判据 ≥2 含阳性对照）；b) 前端两仓：PC 台账欠账 + `b53-promo.cjs` 活体重跑（P-38 归零验证）+ P-38/P-39/P-40 行回写；**P-18b 活体一枪（08:00 后秒杀窗）**；admin 仓陈旧台账行与环境读数；c) 三模块 IT 合跑取真数（254 → 期望 261，~45 min 独占一批）；d) `#4 empty-generation` 定性等 **10-08 nightly 窗口**；e) 热搜每客户端粒度（网关 trusted-proxies，安全边界）与 llm-empty-reply 对外形状（产品口径）。🔴 **归用户/外部**：Langfuse UI 甲（`langfuse-*` 容器 + Nacos 三键）、生产 DDL（fail-log / T-48 / T-19）、B1 支付宝密钥、T-46 Nacos 明文议题。⛔ 纪律：收口后必复跑七键 grep；**并发会话可能仍在活动 ⇒ 落锁先查、写前核对 md5**；锚点行尾按实际字节取；形态断言与列名先核来源；动过 `mall-mbg`/`mall-common` ⇒ 不带 `-am` 前先 install。**环境**：零 JVM、Docker 引擎在跑、`mall-minio` 在位、隧道活、ollama 停、今日 nightly 已计 1 轮（10-07）。
+
+# —— 搬出：baseline_gate（原行） ——
+baseline_gate: 412 # 🔴 **2026-10-07 02:0x 批222 实测**：`mvn -o test` = **412 / BUILD SUCCESS / 43.290 s**（上一档 408 ⇒ **+4 = 新建 `CouponIntegrationExclusionTest`**：券积分互斥四格矩阵）。**变异**：M1（摘 `hasCoupon &&`）⇒ 恰红③、M2（`equals(0)`→`(1)`）⇒ 恰红①②；还原 MD5 `4c0492cd…` 逐字。🔴 旧值 408 整行已搬 `plan/queue-archive-状态头.md`（批222 轮搬出）。沿革：…→397（批188）→399（批194）→403（批219）→408（批221）→**412（批222）**。⛔ 复跑必带 `-DargLine=…-Djdk.attach.allowAttachSelf=true`。

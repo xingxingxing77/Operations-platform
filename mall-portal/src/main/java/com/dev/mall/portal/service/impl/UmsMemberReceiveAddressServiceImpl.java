@@ -25,6 +25,11 @@ public class UmsMemberReceiveAddressServiceImpl implements UmsMemberReceiveAddre
     public int add(UmsMemberReceiveAddress address) {
         UmsMember currentMember = memberService.getCurrentMember();
         address.setMemberId(currentMember.getId());
+        // 批223：补齐批30 P2 登记的缺口 —— update 会清旧默认而 add 不会 ⇒ 库里可攒出多行 default_status=1；
+        // 现网多默认 0 个会员（修前量的），但路径可达 ⇒ 与 update 同语义：新默认落库前先清旧的。
+        if (Integer.valueOf(1).equals(address.getDefaultStatus())) {
+            clearOldDefault(currentMember.getId());
+        }
         return addressMapper.insert(address);
     }
 
@@ -44,15 +49,23 @@ public class UmsMemberReceiveAddressServiceImpl implements UmsMemberReceiveAddre
         example.createCriteria().andMemberIdEqualTo(currentMember.getId()).andIdEqualTo(id);
         if(address.getDefaultStatus()==1){
             //先将原来的默认地址去除
-            UmsMemberReceiveAddress record= new UmsMemberReceiveAddress();
-            record.setDefaultStatus(0);
-            UmsMemberReceiveAddressExample updateExample = new UmsMemberReceiveAddressExample();
-            updateExample.createCriteria()
-                    .andMemberIdEqualTo(currentMember.getId())
-                    .andDefaultStatusEqualTo(1);
-            addressMapper.updateByExampleSelective(record,updateExample);
+            clearOldDefault(currentMember.getId());
         }
         return addressMapper.updateByExampleSelective(address,example);
+    }
+
+    /**
+     * 批223：清掉该会员现有默认地址（add/update 的**唯一落点**）。
+     * ⛔ 两个调用点的判空口径各自保持原样：update 沿用 `==1`（批223 前就这样，没证据说要动），add 用 null 安全比较。
+     */
+    private void clearOldDefault(Long memberId) {
+        UmsMemberReceiveAddress record = new UmsMemberReceiveAddress();
+        record.setDefaultStatus(0);
+        UmsMemberReceiveAddressExample updateExample = new UmsMemberReceiveAddressExample();
+        updateExample.createCriteria()
+                .andMemberIdEqualTo(memberId)
+                .andDefaultStatusEqualTo(1);
+        addressMapper.updateByExampleSelective(record, updateExample);
     }
 
     @Override
