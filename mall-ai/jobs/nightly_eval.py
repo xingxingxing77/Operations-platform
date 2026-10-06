@@ -592,6 +592,14 @@ def _bump_runs_today(marker: str) -> None:
 
 
 async def main(argv: list[str] | None = None) -> int:
+    # 批204 · 本仓控制台常是 GBK：不重配的话，末尾那句含 `⇒` 的成本摘要会抛 UnicodeEncodeError
+    #   ⇒ **整轮活都跑过了、退出码却是 1**（自动化只看退出码就被误红；本会话实测踩到）。
+    #   ⛔ 不改成 ASCII 文案（那是给操作员看的中文）；只让不可编码字符降级成占位符。
+    try:
+        sys.stdout.reconfigure(errors="replace")
+        sys.stderr.reconfigure(errors="replace")
+    except Exception:  # noqa: 老解释器 / 已被替换的流：不影响主流程
+        pass
     """一轮冒烟，**两段都跑**：① 自然语言段（**走产品图**出回复 + 裁判四轴打分）；② 结构化段（走产品链 + 机器判据）。
     预算不够 ⇒ 两段都一条不发。
 
