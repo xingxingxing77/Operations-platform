@@ -24,7 +24,7 @@ from app.analysis.comment_analysis import CommentAnalyzer, AnalysisUnavailable
 from app.config import load_settings
 from app.frames import ask, card, delta, done
 from app.java_client import JavaClient
-from app.langfuse_report import build_client, report_turn
+from app.langfuse_report import build_client, start_turn
 # 🔴 必须别名：本文件下方另有一个同名常量 FALLBACK_TEXT（对话降级话术）⇒ 不别名会被它盖掉，
 #    洞察降级就会说出「按普通搜索用着」那句对话话术（本轮由判据先红后修抓到）。
 from app.insight import FALLBACK_TEXT as INSIGHT_FALLBACK_TEXT
@@ -259,6 +259,21 @@ def _stream_headers(request_id: str, trace_id: str, *, fallback: bool = False) -
     if fallback:
         headers["X-AI-Fallback"] = "true"  # B-F6：与 done.aiFallback 同义
     return headers
+
+
+def _trace_meta(*, thread_id: str, frames: int, finish: str | None, fallback: bool,
+                disconnected: bool, started: float, usage: dict | None = None,
+                error: str | None = None, first_ms: int | None = None,
+                endpoint: str = "/chat/stream") -> dict:
+    """批206：trace root 的 metadata 统一形状（原先三处内联各写一份，漂一格 UI 就少一格筛）。
+    `started` 是 `time.monotonic()` 起点；`usage` 缺省 = 零生成轮次的空账（⛔ 不补假数）。"""
+    meta: dict = {"endpoint": endpoint, "threadId": thread_id, "frames": frames,
+                  "finishReason": finish, "aiFallback": fallback, "disconnected": disconnected,
+                  "firstTokenMs": first_ms, "totalMs": int((time.monotonic() - started) * 1000),
+                  "usage": usage or {}}
+    if error:
+        meta["error"] = error[:200]
+    return meta
 
 
 def _degraded_stream(request_id: str, trace_id: str) -> StreamingResponse:
@@ -667,18 +682,14 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                        trace_id, body.session_id, grant.session_id)
     thread_id = f"{grant.member_id}:{grant.session_id}"
 
-    # 批132（乙）：这一轮的 trace 上报。🔴 关联键 = 上面那个 `trace_id` 原样（D68 第 3 条：
-    # 契约 `done.traceId` 不改字段，只让它与 Langfuse UI 里那条 trace 同指一个 id）。
+    # 批132（乙）→ 批206：这一轮的 trace 生命周期。🔴 关联键 = 上面那个 `trace_id` 原样
+    # （D68 第 3 条：契约 `done.traceId` 不改字段，只让它与 Langfuse UI 里那条 trace 同指一个 id）。
+    # root 开在轮次起点（ticket/scope 两门之后），子 span（图 / LLM 生成）挂在它下面；
     # ⛔ 不在这条路上加任何必答项：观测面没配就整格关闭、SDK 抛错也只记日志（见 app/langfuse_report.py）。
-    def _report(frames_n: int, disconnect: bool, *, first_ms: int | None = None,
-                usage: dict | None = None, fallback: bool = False, finish: str | None = None) -> None:
-        report_turn(
-            getattr(state, "langfuse", None), trace_id=trace_id, name="chat-turn",
-            input_text=body.content,
-            metadata={"endpoint": "/chat/stream", "threadId": thread_id, "frames": frames_n,
-                      "finishReason": finish, "aiFallback": fallback, "disconnected": disconnect,
-                      "firstTokenMs": first_ms, "totalMs": int((time.monotonic() - started) * 1000),
-                      "usage": usage or {}})
+    recorder = start_turn(getattr(state, "langfuse", None), trace_id=trace_id, name="chat-turn",
+                          input_text=body.content)
+    # 批206：图子 span —— 一条 trace 里看得出「这一轮路由到哪、依据来源是什么」。
+    graph_span = recorder.child("cs-graph", as_type="chain", input={"questionChars": len(body.content)})
     # 🔴 收口轮（2026-09-28）补两个观察位：W2/W3 的 H5 判据要拿「resume 走了没」「首轮文本里有没有商品上下文」，
     # 原来那行只有 thread/scope ⇒ 换成真服务后没有 mock 那份日志可对，这两格判不了。
     # content 用 %r：换行/制表符会被转义，用户输入不会把这一行打断；dev 侧车打全文（生产化时另立口径）。
@@ -706,13 +717,11 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
     except Exception as e:  # noqa: BLE001 图内 bug 也必须落成用户可见的降级，不是 500
         LOGGER.error("trace_id=%s 对话图未捕异常 ⇒ 降级（不是 500）：%s: %s",
                      trace_id, type(e).__name__, str(e)[:200])
-        report_turn(
-            getattr(state, "langfuse", None), trace_id=trace_id, name="chat-turn",
-            input_text=body.content,
-            metadata={"endpoint": "/chat/stream", "threadId": thread_id, "frames": 0,
-                      "finishReason": "graph-error", "aiFallback": True, "disconnected": False,
-                      "firstTokenMs": None, "totalMs": int((time.monotonic() - started) * 1000),
-                      "usage": {}, "error": f"{type(e).__name__}: {e}"[:200]})
+        graph_span.end(level="ERROR", status_message=f"{type(e).__name__}: {e}"[:200])
+        recorder.end(metadata=_trace_meta(thread_id=thread_id, frames=0, finish="graph-error",
+                                          fallback=True, disconnected=False, started=started,
+                                          usage={}, error=f"{type(e).__name__}: {e}"),
+                     level="ERROR", status_message=f"{type(e).__name__}: {e}"[:200])
         return _degraded_stream(request_id, trace_id)
     # 计划消化段也在同一个 try 里：图产出畸形结构（replies 形状不对等）与图本身崩同属一类
     # ——都是「代码内部坏了」，对外都该是同一个降级形状，而不是 500。
@@ -741,16 +750,17 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                 LOGGER.warning("trace_id=%s 未知的回复计划类型 %r（忽略）", trace_id, kind)
         degraded = bool(cs.get("degraded")) or bool(sink.get("degraded"))
         finish_reason = cs.get("finish_reason") or "stop"
+        graph_span.end(output={"intent": cs.get("intent"), "rule": cs.get("intent_rule"),
+                               "agentPath": ">".join(cs.get("agent_path") or []),
+                               "finishReason": finish_reason, "degraded": degraded})
     except Exception as e:  # noqa: BLE001 同上：畸形计划落降级，不是 500
         LOGGER.error("trace_id=%s 图计划消化异常 ⇒ 降级（不是 500）：%s: %s",
                      trace_id, type(e).__name__, str(e)[:200])
-        report_turn(
-            getattr(state, "langfuse", None), trace_id=trace_id, name="chat-turn",
-            input_text=body.content,
-            metadata={"endpoint": "/chat/stream", "threadId": thread_id, "frames": 0,
-                      "finishReason": "graph-error", "aiFallback": True, "disconnected": False,
-                      "firstTokenMs": None, "totalMs": int((time.monotonic() - started) * 1000),
-                      "usage": {}, "error": f"{type(e).__name__}: {e}"[:200]})
+        graph_span.end(level="ERROR", status_message=f"{type(e).__name__}: {e}"[:200])
+        recorder.end(metadata=_trace_meta(thread_id=thread_id, frames=0, finish="graph-error",
+                                          fallback=True, disconnected=False, started=started,
+                                          usage={}, error=f"{type(e).__name__}: {e}"),
+                     level="ERROR", status_message=f"{type(e).__name__}: {e}"[:200])
         return _degraded_stream(request_id, trace_id)
     # 判据⑦：意图分类的读数就落这一行（intent + 命中的规则名 + 依据来源 + 有没有据 + 追问次数 + 降级位）
     LOGGER.info("trace_id=%s intent=%s rule=%s source=%s hit=%s plan=%s finish=%s retry=%s degraded=%s path=%s",
@@ -778,7 +788,11 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
             finally:
                 # ⛔ 这一路**不报 usage**：`state.llm.last_usage` 是应用级可变量，零生成的轮次没打模型，
                 # 读它会上一轮的 token 记到这一轮头上（宁可缺这一格，也不要一条假的成本读数）。
-                _report(frames, disconnected, fallback=degraded, finish=finish_reason)
+                recorder.end(metadata=_trace_meta(thread_id=thread_id, frames=frames,
+                                                  finish=finish_reason, fallback=degraded,
+                                                  disconnected=disconnected, started=started,
+                                                  usage={}),
+                             level="WARNING" if degraded else None)
         return StreamingResponse(plain_stream(), media_type="text/event-stream",
                                  headers=_stream_headers(request_id, trace_id, fallback=degraded))
 
@@ -790,6 +804,11 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
 
     # 先把首 token 拿在手里再决定响应头：X-AI-Fallback（B-F6 与 done.aiFallback 同义）必须在头里，
     # 而头一旦随第一帧发出就改不了了。首 token 失败 ⇒ 这一条降级链在头里就交代清楚。
+    # 批206：生成子 span —— usage 在最后一个流式块才到，end 落在 event_stream 的 finally
+    # （与 record_usage 同一个位置）；首 token 就失败的那发在 finally 里按 ERROR 收。
+    gen_span = recorder.child("llm-chat", as_type="generation",
+                              input={"questionChars": len(body.content),
+                                     "groundingChars": len(llm_grounding)})
     agen = state.llm.stream_text(messages)
     first_piece: str | None = None
     preflight_error: Exception | None = None
@@ -810,6 +829,7 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
         frames = 0
         ai_fallback = fallback_at_headers
         disconnected = False
+        stream_finish = "stop"
         try:
             # A4：先把图算出来的现成帧发出去（追问条 / 商品卡）。放在最前面是因为
             # 它们**不依赖模型** —— 模型挂了也不该把已算好的候选藏起来。
@@ -820,6 +840,8 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                 # 首 token 就失败：头里的 X-AI-Fallback 已经是 true，这里只补帧（B-F6 两边同义）
                 yield delta(FALLBACK_TEXT)
                 yield done("fallback", True, trace_id)
+                frames += 1
+                stream_finish = "fallback"
                 return
             if first_piece is not None:
                 frames += 1
@@ -833,7 +855,12 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                 frames += 1
                 yield delta(piece)
             if not disconnected:
+                # 批206：模型零内容（无异常、0 个 delta）—— llm.py:63 现证的「思考型模型
+                # max_tokens 太小 ⇒ 静默回空」这格必须看得见。只记 WARNING，不改对外帧形状。
+                if first_piece is None:
+                    LOGGER.warning("trace_id=%s 模型零内容返回（finishReason=stop 但 0 个 delta）", trace_id)
                 yield done("stop", ai_fallback, trace_id)
+                frames += 1
         except asyncio.CancelledError:
             # 🔴 探针⑥（p6_disconnect.py）现证：客户端 RST 之后，uvicorn 走的是**任务取消**这条通道，
             # `await request.is_disconnected()` 轮询在那次读数里从没触发（is_disconnected_at=-1）。
@@ -848,6 +875,8 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
             LOGGER.error("trace_id=%s 流中途异常：%s: %s", trace_id, type(e).__name__, e)
             if not disconnected:
                 yield done("error", True, trace_id)
+                frames += 1
+                stream_finish = "error"
         finally:
             await agen.aclose()
             record_usage("chat", state.llm)   # M7 成本分账（⛔ 必须在这 —— usage 在最后一块才到）
@@ -857,11 +886,23 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                         trace_id, frames, first_token_ms, int((time.monotonic() - started) * 1000), disconnected,
                         usage.get('prompt_tokens', '-'), usage.get('completion_tokens', '-'),
                         usage.get('total_tokens', '-'))
-            # 批132（乙）：这一行报完紧接着把同一批读数落成 trace 节点 —— ⛔ 关联键用的就是
+            # 批132（乙）→ 批206：这一行报完紧接着把同一批读数落成 trace —— ⛔ 关联键用的就是
             # 上面那行日志里的 trace_id（原样、不再生成一个），UI 与日志因此指同一条链。
             # 落点是 finally：客户端 RST 走的是任务取消那条通道，done 帧发不出去也要留这一笔。
-            _report(frames, disconnected, first_ms=first_token_ms, usage=usage,
-                    fallback=ai_fallback)
+            # 子 span 先收、root 后收；首 token 就失败的那发按 ERROR 收（usage 必然为空）。
+            if preflight_error is not None:
+                gen_span.end(level="ERROR",
+                             status_message=f"{type(preflight_error).__name__}: {preflight_error}")
+            else:
+                gen_span.end(model=state.settings.llm_model,
+                             usage_details={k: int(usage[k]) for k in
+                                            ("prompt_tokens", "completion_tokens", "total_tokens")
+                                            if isinstance(usage.get(k), (int, float))},
+                             metadata={"firstTokenMs": first_token_ms})
+            recorder.end(metadata=_trace_meta(thread_id=thread_id, frames=frames, finish=stream_finish,
+                                              fallback=ai_fallback, disconnected=disconnected,
+                                              started=started, usage=usage, first_ms=first_token_ms),
+                         level="WARNING" if ai_fallback else None)
 
     headers = _stream_headers(request_id, trace_id, fallback=fallback_at_headers)
     return StreamingResponse(event_stream(), media_type="text/event-stream", headers=headers)
