@@ -690,36 +690,68 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
     # 🔴 `sink` 走**运行期 configurable** 而不是 state：A4 的 ask/card 载荷含用户偏好值，
     #    而 state 会被 SQLite 落盘 —— §3.4 红线要求画像不进快照（判据⑦ 用哨兵串在库里查 0 命中）。
     sink: dict = {}
-    cs = await state.cs_graph.ainvoke(
-        {"user_text": body.content, "thread_id": thread_id, "member_id": grant.member_id,
-         "session_id": grant.session_id, "scope": tuple(grant.scope)},
-        # 🔴 `scopes` 也走运行期 configurable（同 `sink` 的理由：不进快照/checkpoint）。
-        #    A6.2 的权限门在 `marketing_node` 里读它 —— 顶层入口分不出意图，判不了这个。
-        config={"configurable": {"thread_id": thread_id, "sink": sink, "scopes": tuple(grant.scope or ())}})
-    plan = cs.get("replies") or [["llm", {"text": ""}]]
-    grounding = cs.get("grounding") or {}
-    pre_frames, llm_grounding, wants_llm = [], "", False
-    for kind, payload in plan:
-        payload = payload or {}
-        if kind == "llm":
-            wants_llm, llm_grounding = True, payload.get("text", "")
-        elif kind in ("verbatim", "fixed"):
-            pre_frames.append(delta(payload.get("text", "")))
-        elif kind == "sink":
-            for item in sink.get("frames") or []:
-                which = item.get("frame")
-                if which == "ask":
-                    pre_frames.append(ask(item.get("question", ""), item.get("collected"),
-                                          item.get("options"), item.get("retryCount")))
-                elif which == "card":
-                    pre_frames.append(card(item.get("kind", "product"), item.get("items") or [],
-                                           item.get("note"), item.get("preferenceHint")))
-                elif which == "llm":
-                    wants_llm, llm_grounding = True, item.get("text", "")
-        else:
-            LOGGER.warning("trace_id=%s 未知的回复计划类型 %r（忽略）", trace_id, kind)
-    degraded = bool(cs.get("degraded")) or bool(sink.get("degraded"))
-    finish_reason = cs.get("finish_reason") or "stop"
+    # 批205：对话图这一段是本端点**唯一没有出口的内部环节**——上游票/权限、下游首 token、
+    # 流中途异常各有兜底（分别落 401/降级/`done(error)`），唯独 node 里未捕的异常会从
+    # `ainvoke` 裸穿成 HTTP 500，推翻 A1「不是 500」的验收。所以这一段整体兜成降级形状
+    # （200 + `X-AI-Fallback` + `done(finishReason=fallback)`），运维面 ERROR 日志 + trace
+    # metadata 里 `finishReason=graph-error` 留痕。⛔ 不接成 catch-all 全局：404/405/400 的
+    # 语义仍归 FastAPI（与 Java 侧 `GlobalExceptionHandler` 同一条裁决）。
+    try:
+        cs = await state.cs_graph.ainvoke(
+            {"user_text": body.content, "thread_id": thread_id, "member_id": grant.member_id,
+             "session_id": grant.session_id, "scope": tuple(grant.scope)},
+            # 🔴 `scopes` 也走运行期 configurable（同 `sink` 的理由：不进快照/checkpoint）。
+            #    A6.2 的权限门在 `marketing_node` 里读它 —— 顶层入口分不出意图，判不了这个。
+            config={"configurable": {"thread_id": thread_id, "sink": sink, "scopes": tuple(grant.scope or ())}})
+    except Exception as e:  # noqa: BLE001 图内 bug 也必须落成用户可见的降级，不是 500
+        LOGGER.error("trace_id=%s 对话图未捕异常 ⇒ 降级（不是 500）：%s: %s",
+                     trace_id, type(e).__name__, str(e)[:200])
+        report_turn(
+            getattr(state, "langfuse", None), trace_id=trace_id, name="chat-turn",
+            input_text=body.content,
+            metadata={"endpoint": "/chat/stream", "threadId": thread_id, "frames": 0,
+                      "finishReason": "graph-error", "aiFallback": True, "disconnected": False,
+                      "firstTokenMs": None, "totalMs": int((time.monotonic() - started) * 1000),
+                      "usage": {}, "error": f"{type(e).__name__}: {e}"[:200]})
+        return _degraded_stream(request_id, trace_id)
+    # 计划消化段也在同一个 try 里：图产出畸形结构（replies 形状不对等）与图本身崩同属一类
+    # ——都是「代码内部坏了」，对外都该是同一个降级形状，而不是 500。
+    try:
+        plan = cs.get("replies") or [["llm", {"text": ""}]]
+        grounding = cs.get("grounding") or {}
+        pre_frames, llm_grounding, wants_llm = [], "", False
+        for kind, payload in plan:
+            payload = payload or {}
+            if kind == "llm":
+                wants_llm, llm_grounding = True, payload.get("text", "")
+            elif kind in ("verbatim", "fixed"):
+                pre_frames.append(delta(payload.get("text", "")))
+            elif kind == "sink":
+                for item in sink.get("frames") or []:
+                    which = item.get("frame")
+                    if which == "ask":
+                        pre_frames.append(ask(item.get("question", ""), item.get("collected"),
+                                              item.get("options"), item.get("retryCount")))
+                    elif which == "card":
+                        pre_frames.append(card(item.get("kind", "product"), item.get("items") or [],
+                                               item.get("note"), item.get("preferenceHint")))
+                    elif which == "llm":
+                        wants_llm, llm_grounding = True, item.get("text", "")
+            else:
+                LOGGER.warning("trace_id=%s 未知的回复计划类型 %r（忽略）", trace_id, kind)
+        degraded = bool(cs.get("degraded")) or bool(sink.get("degraded"))
+        finish_reason = cs.get("finish_reason") or "stop"
+    except Exception as e:  # noqa: BLE001 同上：畸形计划落降级，不是 500
+        LOGGER.error("trace_id=%s 图计划消化异常 ⇒ 降级（不是 500）：%s: %s",
+                     trace_id, type(e).__name__, str(e)[:200])
+        report_turn(
+            getattr(state, "langfuse", None), trace_id=trace_id, name="chat-turn",
+            input_text=body.content,
+            metadata={"endpoint": "/chat/stream", "threadId": thread_id, "frames": 0,
+                      "finishReason": "graph-error", "aiFallback": True, "disconnected": False,
+                      "firstTokenMs": None, "totalMs": int((time.monotonic() - started) * 1000),
+                      "usage": {}, "error": f"{type(e).__name__}: {e}"[:200]})
+        return _degraded_stream(request_id, trace_id)
     # 判据⑦：意图分类的读数就落这一行（intent + 命中的规则名 + 依据来源 + 有没有据 + 追问次数 + 降级位）
     LOGGER.info("trace_id=%s intent=%s rule=%s source=%s hit=%s plan=%s finish=%s retry=%s degraded=%s path=%s",
                 trace_id, cs.get("intent"), cs.get("intent_rule"), grounding.get("source"), grounding.get("hit"),
@@ -729,12 +761,24 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
     if not wants_llm:
         # 全是现成帧（政策原文 / 固定话术 / 追问 / 卡片）⇒ **零生成**，直接发完收尾。
         async def plain_stream():
-            for frame in pre_frames:
-                yield frame
-            yield done(finish_reason, degraded, trace_id)
-            # ⛔ 这一路**不报 usage**：`state.llm.last_usage` 是应用级可变量，零生成的轮次没打模型，
-            # 读它会上一轮的 token 记到这一轮头上（宁可缺这一格，也不要一条假的成本读数）。
-            _report(len(pre_frames) + 1, False, fallback=degraded, finish=finish_reason)
+            # 批205：断连也要留痕。原来只在**正常走完**才报——客户端在零生成那一支中途走掉
+            # （拿完追问条就关页）的话，这一轮在 trace 里整条消失。形状照抄 event_stream：
+            # 探针⑥ 现证取消走 CancelledError 这条通道，单列一档再放行。
+            frames = 0
+            disconnected = False
+            try:
+                for frame in pre_frames:
+                    frames += 1
+                    yield frame
+                yield done(finish_reason, degraded, trace_id)
+                frames += 1          # done 也是一帧：数「实际发出的」，中断时不含没发出去的
+            except asyncio.CancelledError:
+                disconnected = True
+                raise
+            finally:
+                # ⛔ 这一路**不报 usage**：`state.llm.last_usage` 是应用级可变量，零生成的轮次没打模型，
+                # 读它会上一轮的 token 记到这一轮头上（宁可缺这一格，也不要一条假的成本读数）。
+                _report(frames, disconnected, fallback=degraded, finish=finish_reason)
         return StreamingResponse(plain_stream(), media_type="text/event-stream",
                                  headers=_stream_headers(request_id, trace_id, fallback=degraded))
 
