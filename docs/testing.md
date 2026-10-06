@@ -1017,3 +1017,15 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
   ③ 判「lombok 有没有跑」用**单文件 javac 复现**，而不是猜版本兼容性（本批我用 `javac -cp lombok-x.jar` 直接编那个 DTO，报的是缺 swagger 依赖 ⇒ 当场排除「lombok 坏了」这条线，也省下去动 pom）。
 - ⚠️ **顺带一条**：失败的 `compile` 会把 `target/classes` **清空**（本批 `mall-admin/target/classes/com/dev/mall/controller/` 一度是空目录）⇒
   红一次之后别用「类在不在」当证据去推「谁改了工件」，那已经是失败的结果，不是原因。
+
+## 59. AI 线闭环判据速查（批205~208 · pytest 445→476 · 变异 M1~M8 各有牙）
+
+| 判据文件 | 条数 | 钉什么 | 变异 |
+|---|---|---|---|
+| `test_graph_fallback.py` | 7 | 图崩/畸形计划 ⇒ 200+降级（不是500）；图崩也落 trace；零生成分支断连留痕（`athrow(CancelledError)` 在挂起点抛入=探针⑥同通道，无竞态） | M1 摘图守卫→红2；M2 摘断连留痕→红1 |
+| `test_langfuse_report.py` | 11 | 关联键/形状守门/三键/SDK炸/脱敏照旧 + **子span挂靠**（parent_span_id==root id）+ **降级自动打分** + end 幂等 | M3 摘parent挂靠→红2；M4 摘自动打分→红1 |
+| `test_problem_ledger.py` | 9 | 账本落盘/脱敏/轮转/坏行；**接线**：图崩/降级/首token失败/零内容真进账、正常轮零记录 | M6 摘接线调用点→红1 |
+| `test_harvest.py` | 5 | 分桶立案、expect恒null、harvested位幂等、草案写不出不回写账本（rc=2） | M7 摘harvested位→红1 |
+| `test_retrieval_eval.py` | 7 | recall@k/MRR 标准定义；**离线案证明融合>单通道**；评估器 rc=3=零条跑成（不假装绿） | M8 recall分母改错→红1 |
+
+🔴 自伤两条照实记：① `TurnRecorder.end` 先标 `_ended` 再打分，被自己的 `alive` 检查挡掉（判据⑨红过一次）；② `harvest._mark_collected` 拿**下标**去查 **id() 集合**永远命不中（判据④红过一次）；③ 测试夹具不给单例还原 `max_bytes` ⇒ 上一个用例的 64B 上限把下一个用例的记录轮转没了（测试间状态泄漏，夹具已补还原）。

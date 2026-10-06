@@ -68,6 +68,11 @@
 
 🔴 换票口未登录是**另一档**：经网关与直连都回 **HTTP 200 + body `code:401`**「暂未登录或token已经过期」——全站会员口同形（T-40；`docs/security-review.md:282` 现证「网关侧与业务侧同形」）。**不是**真 HTTP 401；真 401 只出现在 `/mall-ai/**`（B-F2）与 `/internal/**`（D41）。
 
+🔴 **2026-10-06 批205 补：图内未捕异常不再是 500**。`/chat/stream` 的 `cs_graph.ainvoke` 与计划消化段整体兜成
+既有降级形状（200 + `X-AI-Fallback: true` + `delta(话术)` + `done(finishReason=fallback)`）——对前端是**零新增形状**
+（fallback 一等公民），运维面靠 ERROR 日志 + trace metadata `finishReason=graph-error` 分辨"图坏了"与"通道断了"。
+⛔ 未接全局 catch-all：404/405/400 语义仍归框架（与 Java 侧 `GlobalExceptionHandler` 同一条裁决）。判据 `tests/test_graph_fallback.py`。
+
 ## 4. 网关路由与白名单（`plan/04a` §8.1 [待验 4] 的读数，批66 已取）
 
 - 路由：`id: mall-ai`、静态 `uri: http://127.0.0.1:8000`、`Path=/mall-ai/**`、`StripPrefix=1`、`metadata.response-timeout: 60000`（B-F4 / B-F5）。🔴 必须是静态 uri——nacos-sdk-python 只读配置、不注册服务（D43），`lb://mall-ai` 永远解析不到实例。

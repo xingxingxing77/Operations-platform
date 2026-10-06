@@ -166,3 +166,18 @@ Java 侧那套是 Micrometer→Zipkin（§1~§2）；Python 侧车这一侧走 *
   「`usage` 含 thinking 内部迭代」那一格属甲 —— 要有真 UI 反馈才定得出形状。
 
 判据 7 条与变异 5 发的对应关系见 `docs/testing.md` §37。取证 `logs/2026-10-03-批132-乙-langfuse关联键.md`。
+
+### 7.3 批205~206 的形状升级（2026-10-06，离线可验半边）
+
+| 面 | 批132（乙） | 批206 现在 |
+|---|---|---|
+| 生命周期 | turn 结束（finally）一次性建+收 | root 开在**轮次起点**（ticket/scope 两门后），出口 `recorder.end()` 收 |
+| 子 span | 无 | `cs-graph`（chain：intent/rule/agentPath/finishReason）+ `llm-chat`（generation：usage_details/model/首字时延），`parent_span_id` == root id（判据⑧⑦） |
+| 降级可见位 | metadata `aiFallback` | 同左 + 自动补一枚 `degraded` **BOOLEAN 分**（`create_score`，UI 一等筛选入口；判据⑨） |
+| 接口 | `report_turn`（单发口） | `start_turn` → `TurnRecorder`（`child/score/end`，全程永不抛、end 幂等）；⛔ `report_turn` 已删除（防死代码，判据全部迁到 recorder 形状） |
+| session 归组 | — | 未接：v4 要走 `propagate_attributes()`（contextvar 形状，与手动 `TraceContext` 不同路），**归甲**；本批靠 metadata `threadId` + score 兜 |
+| 新增留痕 | — | 零生成分支断连也报（`plain_stream` try/finally，判据 = `test_graph_fallback` 判据④）；模型零内容记 WARNING |
+
+🔴 批207 起失败轮另有**问题账本**一层（`app/problem_ledger.py` → `data/problems.jsonl`，harvest 消费），
+与 trace 是**两份数据两个用途**：trace 给人看链路、账本给 harvest 工具收敛成回归草案 ——
+操作规程见 `docs/operations/ai-self-evolution.md`。
