@@ -597,3 +597,37 @@ def test_20_exit_code_three_states_are_distinguishable():
     assert exit_code(smoke=(False, False), structured=(True, False)) == RC_FAILED
     # 缺陷本体：3 与 1 不许是同一个值（旧实现里根本没有 3 这一档）
     assert RC_NOT_RUN != RC_FAILED
+
+
+# --------------------------------------------------------------------------------------
+# 批215（#5 的更正）：裁判没给出分 与 答得差 必须是两格
+# --------------------------------------------------------------------------------------
+
+async def test_21_unscored_and_below_floor_are_two_separate_buckets():
+    """判据：`mean is None`（裁判没给出分）与 `mean < 下限`（答得差）**分列两格**，两格互斥。
+
+    批213 那轮活体现证：`insight-search-1` 报的是 `below_floor=1`，真相是**裁判回复里没有 JSON 对象**
+    —— 抽取那一层当时已被我误写成"没覆盖的第六份拷贝"，实读 `jobs/nightly_eval.py:128-137` 是
+    `from app.json_extract import iter_candidates` 的**单源委托**（⛔ 不是拷贝）。
+    真问题在**报告口径**：把"评的工具/模型的形状坏了"报成"产品答得差"，运维就会被派去查产品链。
+    🔴 变异 M11：把 `below_floor()` 的谓词改回 `r.mean is None or r.mean < JUDGE_MEAN_FLOOR` ⇒ 本条第一格红（两格重新混起来）。
+    """
+    cases = [Case(id="low", capability="chat", prompt="p"),
+             Case(id="nojson", capability="insight", prompt="p")]
+
+    async def ans(case: Case) -> str:
+        return "答复正文"
+
+    async def judge(case: Case, reply: str) -> str:
+        if case.id == "nojson":
+            return "这一轮答得还行，但没有给出结构化评分。"      # 🔴 整段无 JSON ⇒ 抽取器无从下手
+        return BAD                                               # 四轴都是 1 分
+
+    report = await run_nightly(cases, answer_fn=ans, judge_fn=judge)
+    assert [r.id for r in report.below_floor()] == ["low"], "below_floor 只收**给了分但低**的"
+    assert [r.id for r in report.unscored()] == ["nojson"], "unscored 只收**没给出分**的"
+    # 缺陷本体：两格不许重叠
+    assert not ({r.id for r in report.below_floor()} & {r.id for r in report.unscored()})
+    assert "ValueError" in (report.results[1].error or ""), "没给出分那条要带可归因的 error"
+    # passed 的口径不变（均分只按**有分的**算，批113 规格），本条只动报告口径
+    assert report.judge_mean == 1.0 and report.passed is False

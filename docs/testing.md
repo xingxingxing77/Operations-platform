@@ -1077,3 +1077,27 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
   判别法：先看 `git show --stat` 的行数，再决定要不要怀疑行尾；⛔ 不要拿"工作区 CRLF"当"仓库被弄脏"的证据。
   （真会出现整份翻写的场景是**用文本写回带 CRLF 的台账**，那条纪律仍然有效。）
 - **不变项**：`--dry-run` 仍不回写账本（判据⑤没动）；`DRAFT_NOTE` 那句「⛔ 人审后才能进 golden_set」没动；`min_times`/限量 3 条样例没动。
+
+## 62. 报告口径把两件事混成一格时，先更正自己上一轮的定性（批215 · A 档 · pytest 481→482）
+
+- **本批起点是批213 写错的一句结论**。当时我在日志与队列里写：「裁判 `ValueError: 裁判回复里没有 JSON 对象`
+  ⇒ 批184~186 把 JSON 抽取收成 `app/json_extract.py` 的**三处没覆盖 nightly 裁判这一路**」。
+  🔴 本批读码**证伪了自己**：`jobs/nightly_eval.py:128-137` 的 `_json_objects()` 就是
+  `from app.json_extract import iter_candidates` 的**延迟 import 单源委托**（文件顶层不 import `app`，因为直跑时仓根未必在 `sys.path`）
+  ⇒ **根本没有第六份拷贝**。这条按 §6 三分法要当场降级，并把上一批那份日志**追加**一条更正（⛔ 不覆盖原文，那是当时写下的东西）。
+- **真问题在报告口径**：`NightlyReport.below_floor()` 的谓词是 `r.mean is None or r.mean < FLOOR` ⇒
+  「**裁判没给出分**」（无 JSON / 缺轴 / 抛异常）与「**答得差**」（给了分但低）**混在同一格**。
+  后果不是数字错，是**派工错**：运维看到 `below_floor=1` 去查产品链，而该查的是裁判/模型形状。
+  ⇒ 改法 = 拆成两个访问器 `below_floor()`（只收给了分且低的）与 `unscored()`（只收 `mean is None`），
+  汇总行加 `unscored=N` 并把没给分的那几条**逐条点名带 error**；
+  ⚠️ **`passed` 的口径一个字没动**（均分只按有分的算 ≥4.0，批113 规格）——本批只动**报告**，不动**判定**，
+  因为"没给出分要不要算失败"是产品口径，不是一行代码的事。
+- **读数**：`pytest -q` = **482 passed / 8.75 s**（上一档 481 ⇒ +1 = `test_21_unscored_and_below_floor_are_two_separate_buckets`，
+  三格：两桶各收各自那一条、**两桶交集为空**、没给分那条带可归因 `error=ValueError`）。
+  变异 **M11**（`below_floor()` 谓词改回 `mean is None or mean < FLOOR`）⇒ 🔴 该文件 40 条里**唯一红**（`1 failed, 39 passed / 0.39 s`）；
+  还原 md5 `d32c36d523132ccbcbbfa6264fb86d9e` 逐字 + `touch` 后全量复跑 482。
+- **顺带回答一条挂了很久的开放问题**：`docs/operations/runbook.md:362`（批184）写着真模型复跑要分清
+  `err=` 到底是「JSON 解析不了」还是「没有 JSON 对象」——批213 活体那一条是**后者**（裁判整段散文、无从配对），
+  ⇒ 「贪婪解析」那一支已排除，剩下的分支是**模型真没吐结构**（与 `--judge-max-tokens` 2000 的推理吃满那一支仍需在开窗时二选一验证）。
+- **可复用的一条**：读到自己上一批写的"某处没覆盖/有第二份实现"这类**代码形态断言**时，先去 `grep` 那一处本身；
+  形态断言（"拷贝/没接线/没覆盖"）比读数更容易过期，因为它不看现场就能写出来。

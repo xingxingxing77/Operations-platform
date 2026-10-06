@@ -88,7 +88,19 @@ class NightlyReport:
     cost_summary: str = ""
 
     def below_floor(self) -> list[CaseResult]:
-        return [r for r in self.results if r.mean is None or r.mean < JUDGE_MEAN_FLOOR]
+        """**答得差**：裁判给了分但均分低于下限。⛔ 不含"裁判没给出分"那一档（见 `unscored()`）。"""
+        return [r for r in self.results if r.mean is not None and r.mean < JUDGE_MEAN_FLOOR]
+
+    def unscored(self) -> list[CaseResult]:
+        """**裁判没给出分**：回复里没 JSON / 缺轴 / 抛异常 ⇒ `mean is None`。
+
+        🔴 为什么要单列（批213 的 #5 更正 + 批215 现证）：这一档是**评的工具或模型的形状**出了问题，
+        不是"产品答得差"。旧口径把它和 `below_floor` 混在一格（`mean is None or mean < FLOOR`），
+        批213 那轮活体就见过一次：`insight-search-1` 报 `below_floor` 里的 1 条，
+        真相是裁判回复里没有 JSON 对象（抽取那一层**早已是单源** `app.json_extract`，见 `_json_objects`）
+        ⇒ 混报会让运维去查产品链，而该查的是裁判。
+        """
+        return [r for r in self.results if r.mean is None]
 
 
 # --------------------------------------------------------------------------------------
@@ -684,7 +696,10 @@ async def main(argv: list[str] | None = None) -> int:
             budget=budget,
         )
         print(f"nightly: ran={report.ran} passed={report.passed} judge_mean={report.judge_mean} "
-              f"cases={len(report.results)} below_floor={len(report.below_floor())} | {report.reason}")
+              f"cases={len(report.results)} below_floor={len(report.below_floor())} "
+              f"unscored={len(report.unscored())} | {report.reason}")
+        for r in report.unscored():
+            print(f"  ! 裁判没给出分：{r.id} [{r.capability}] err={r.error}")
         for r in report.results:
             print(f"  - {r.id} [{r.capability}] mean={r.mean} scores={r.scores} err={r.error}")
         print(f"nightly-structured: ran={sreport.ran} passed={sreport.passed} cases={len(sreport.results)} | {sreport.reason}")
