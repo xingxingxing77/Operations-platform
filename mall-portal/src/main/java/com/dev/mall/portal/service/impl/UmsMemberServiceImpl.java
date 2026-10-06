@@ -761,7 +761,39 @@ public class UmsMemberServiceImpl implements UmsMemberService {
         record.setIntegration(zeroIfNull(current.getIntegration()) + zeroIfNull(integrationDelta));
         record.setGrowth(zeroIfNull(current.getGrowth()) + zeroIfNull(growthDelta));
         memberMapper.updateByPrimaryKeySelective(record);
+        promoteMemberLevelIfNeeded(current, record.getGrowth());
         memberCacheService.delMember(id);
+    }
+
+    /**
+     * P-39：按成长值**补晋升** —— 挂在每次入账之后（{@link #addIntegrationAndGrowth} 是成长值唯一入口，
+     * 支付与评价两条链都经它），「够得着的最高档」= {@code growth_point ≤ 新成长值} 里 growth_point 最大的那一档。
+     *
+     * <p>三条刻意口径：① **只升不降**（种子/后台可能手工给了高档而成长值还没跟上，自动降档属行为变更，⛔ 不做）；
+     * ② 会员或等级读不到 ⇒ **空操作**（本方法在 `paySuccess` 的副作用链上，与 P-23 那条「旁路不许抛」同口径）；
+     * ③ 没有更高档可升 ⇒ 不写库（省一次 update，也让「没动」这件事可被断言）。
+     */
+    private void promoteMemberLevelIfNeeded(UmsMember current, int newGrowth) {
+        UmsMemberLevelExample reachableExample = new UmsMemberLevelExample();
+        reachableExample.createCriteria().andGrowthPointLessThanOrEqualTo(newGrowth);
+        reachableExample.setOrderByClause("growth_point desc");
+        List<UmsMemberLevel> reachable = memberLevelMapper.selectByExample(reachableExample);
+        if (CollectionUtils.isEmpty(reachable)) {
+            return;
+        }
+        UmsMemberLevel target = reachable.get(0);
+        if (target.getId().equals(current.getMemberLevelId())) {
+            return;
+        }
+        UmsMemberLevel currentLevel = current.getMemberLevelId() == null ? null
+                : memberLevelMapper.selectByPrimaryKey(current.getMemberLevelId());
+        if (currentLevel != null && zeroIfNull(target.getGrowthPoint()) <= zeroIfNull(currentLevel.getGrowthPoint())) {
+            return;
+        }
+        UmsMember levelRecord = new UmsMember();
+        levelRecord.setId(current.getId());
+        levelRecord.setMemberLevelId(target.getId());
+        memberMapper.updateByPrimaryKeySelective(levelRecord);
     }
 
     /**

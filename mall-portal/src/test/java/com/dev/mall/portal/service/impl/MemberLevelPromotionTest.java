@@ -1,0 +1,186 @@
+package com.dev.mall.portal.service.impl;
+
+import com.dev.mall.mapper.UmsMemberLevelMapper;
+import com.dev.mall.mapper.UmsMemberMapper;
+import com.dev.mall.model.UmsMember;
+import com.dev.mall.model.UmsMemberLevel;
+import com.dev.mall.model.UmsMemberLevelExample;
+import com.dev.mall.portal.service.UmsMemberCacheService;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 批221 · P-39：成长值入账后的**补晋升**（A 档零服务：真 {@code UmsMemberServiceImpl} + 桩三个协作者）。
+ *
+ * <p>缺陷背景（PC 批64 顺出）：`member_level_id` 只在注册那一次写，成长值一路涨而等级永远不动 ⇒
+ * 「普通会员 …… 已是最高等级」同屏。本类钉住晋升的四条口径：跨档升 / 未达门槛不升 / **只升不降** / 已是最高档不写库。
+ *
+ * <p>🔴 桩不是"返回固定表"：它按传进 {@code selectByExample} 的 Example 里的真实条件
+ * （`growth_point <=` 的 bound，见 {@code UmsMemberLevelExample:273}）过滤 + 降序——主代码把 bound 传错，
+ * 格子就会红。判据⑤另用 ArgumentCaptor 直接钉 SQL 形状（条件串与 orderBy）。
+ */
+class MemberLevelPromotionTest {
+
+    private static final long MEMBER_ID = 7201L;
+
+    private static final UmsMemberLevel NORMAL = level(4L, "普通会员", 1);
+    private static final UmsMemberLevel GOLD = level(1L, "黄金会员", 1000);
+    private static final UmsMemberLevel PLATINUM = level(2L, "白金会员", 5000);
+    private static final UmsMemberLevel DIAMOND = level(3L, "钻石会员", 15000);
+
+    private static UmsMemberLevel level(long id, String name, int growthPoint) {
+        UmsMemberLevel l = new UmsMemberLevel();
+        l.setId(id);
+        l.setName(name);
+        l.setGrowthPoint(growthPoint);
+        return l;
+    }
+
+    private UmsMember member;
+    private UmsMemberMapper memberMapper;
+    private UmsMemberLevelMapper memberLevelMapper;
+    private UmsMemberServiceImpl service;
+
+    @BeforeEach
+    void install() {
+        member = new UmsMember();
+        member.setId(MEMBER_ID);
+        member.setMemberLevelId(NORMAL.getId());
+        member.setIntegration(0);
+        member.setGrowth(0);
+
+        memberMapper = Mockito.mock(UmsMemberMapper.class);
+        memberLevelMapper = Mockito.mock(UmsMemberLevelMapper.class);
+        when(memberMapper.selectByPrimaryKey(MEMBER_ID)).thenReturn(member);
+        when(memberLevelMapper.selectByPrimaryKey(any())).thenAnswer(inv -> {
+            Long id = inv.getArgument(0);
+            for (UmsMemberLevel l : List.of(NORMAL, GOLD, PLATINUM, DIAMOND)) {
+                if (l.getId().equals(id)) {
+                    return l;
+                }
+            }
+            return null;
+        });
+        // 桩按 Example 里的真实条件模拟 SQL：缺 `growth_point <=` 条件就返回空表（主代码不传 bound 照样红）
+        when(memberLevelMapper.selectByExample(any())).thenAnswer(inv -> {
+            UmsMemberLevelExample ex = inv.getArgument(0);
+            Integer bound = null;
+            for (UmsMemberLevelExample.Criteria c : ex.getOredCriteria()) {
+                for (UmsMemberLevelExample.Criterion crit : c.getCriteria()) {
+                    if ("growth_point <=".equals(crit.getCondition())) {
+                        bound = (Integer) crit.getValue();
+                    }
+                }
+            }
+            if (bound == null) {
+                return new ArrayList<UmsMemberLevel>();
+            }
+            List<UmsMemberLevel> reachable = new ArrayList<>();
+            for (UmsMemberLevel l : List.of(NORMAL, GOLD, PLATINUM, DIAMOND)) {
+                if (l.getGrowthPoint() <= bound) {
+                    reachable.add(l);
+                }
+            }
+            reachable.sort((a, b) -> Integer.compare(b.getGrowthPoint(), a.getGrowthPoint()));
+            return reachable;
+        });
+
+        service = new UmsMemberServiceImpl();
+        ReflectionTestUtils.setField(service, "memberMapper", memberMapper);
+        ReflectionTestUtils.setField(service, "memberLevelMapper", memberLevelMapper);
+        ReflectionTestUtils.setField(service, "memberCacheService", Mockito.mock(UmsMemberCacheService.class));
+    }
+
+    /** 捕获 memberMapper 收到的全部更新（[0] = 积分/成长值那笔，[1] = 可能的等级那笔）。 */
+    private List<UmsMember> capturedUpdates() {
+        ArgumentCaptor<UmsMember> captor = ArgumentCaptor.forClass(UmsMember.class);
+        verify(memberMapper, Mockito.atLeastOnce()).updateByPrimaryKeySelective(captor.capture());
+        return captor.getAllValues();
+    }
+
+    @Test
+    @DisplayName("批221 判据①：990 +20 ⇒ 1010 跨过 1000 门槛 ⇒ member_level_id 升黄金，且成长值那笔先落")
+    void crossingThresholdPromotes() {
+        member.setGrowth(990);
+
+        service.addIntegrationAndGrowth(MEMBER_ID, 0, 20);
+
+        List<UmsMember> updates = capturedUpdates();
+        assertThat(updates).hasSize(2);
+        assertThat(updates.get(0).getGrowth()).as("第一笔是成长值入账").isEqualTo(1010);
+        assertThat(updates.get(1).getMemberLevelId()).as("第二笔只带等级列").isEqualTo(GOLD.getId());
+    }
+
+    @Test
+    @DisplayName("批221 判据②（阳性对照）：500 +10 ⇒ 510 够不着 1000 ⇒ 只写入账、等级一笔都不动")
+    void belowThresholdDoesNotPromote() {
+        member.setGrowth(500);
+
+        service.addIntegrationAndGrowth(MEMBER_ID, 0, 10);
+
+        List<UmsMember> updates = capturedUpdates();
+        assertThat(updates).as("未达门槛 ⇒ 不写等级（但入账那笔真发生了，证明路径走到了）").hasSize(1);
+        assertThat(updates.get(0).getGrowth()).isEqualTo(510);
+    }
+
+    @Test
+    @DisplayName("批221 判据③（只升不降）：白金会员成长值 100 入账后仍是白金（可达最高档=普通 ⇒ 不降档）")
+    void neverDemotes() {
+        member.setMemberLevelId(PLATINUM.getId());
+        member.setGrowth(100);
+
+        service.addIntegrationAndGrowth(MEMBER_ID, 0, 10);
+
+        List<UmsMember> updates = capturedUpdates();
+        assertThat(updates).as("降档属行为变更 ⇒ ⛔ 不做").hasSize(1);
+        assertThat(updates.get(0).getMemberLevelId()).isNull();
+    }
+
+    @Test
+    @DisplayName("批221 判据④：已是最高档（钻石）再入账 ⇒ 没有更高档可升，等级一笔不写")
+    void topLevelStaysUntouched() {
+        member.setMemberLevelId(DIAMOND.getId());
+        member.setGrowth(14000);
+
+        service.addIntegrationAndGrowth(MEMBER_ID, 0, 1100);
+
+        List<UmsMember> updates = capturedUpdates();
+        assertThat(updates).hasSize(1);
+        assertThat(updates.get(0).getGrowth()).isEqualTo(15100);
+    }
+
+    @Test
+    @DisplayName("批221 判据⑤：14900 +200 ⇒ 15100 直接跳到钻石（跳档合法）+ 钉选档 SQL 形状")
+    void jumpPromotionAndSqlShape() {
+        member.setGrowth(14900);
+
+        service.addIntegrationAndGrowth(MEMBER_ID, 0, 200);
+
+        List<UmsMember> updates = capturedUpdates();
+        assertThat(updates).hasSize(2);
+        assertThat(updates.get(1).getMemberLevelId()).as("够得着的最高档 = 钻石").isEqualTo(DIAMOND.getId());
+
+        ArgumentCaptor<UmsMemberLevelExample> exCaptor = ArgumentCaptor.forClass(UmsMemberLevelExample.class);
+        verify(memberLevelMapper).selectByExample(exCaptor.capture());
+        UmsMemberLevelExample ex = exCaptor.getValue();
+        assertThat(ex.getOrderByClause()).as("降序取第一 = 最高档").isEqualTo("growth_point desc");
+        List<UmsMemberLevelExample.Criterion> criteria = ex.getOredCriteria().get(0).getCriteria();
+        assertThat(criteria).hasSize(1);
+        assertThat(criteria.get(0).getCondition()).isEqualTo("growth_point <=");
+        assertThat(criteria.get(0).getValue()).isEqualTo(15100);
+    }
+}
