@@ -152,6 +152,12 @@ public class PmsProductServiceImpl implements PmsProductService {
         if (dbProduct == null || Integer.valueOf(1).equals(dbProduct.getDeleteStatus())) {
             Asserts.fail("商品不存在或已删除");
         }
+        //批194 · 空提交早退：MBG 的 updateByPrimaryKeySelective 在**所有列都是 null** 时会生成
+        //   `update pms_product where id = ?`（**没有 SET 子句**）⇒ MySQL 语法错（批193 真库现证）。
+        //   只带 id、或只带那 7 个关联列表（它们不是 pms_product 的列）的提交都算"没有列要写"。
+        if (!hasProductColumnToUpdate(productParam)) {
+            Asserts.fail("这次提交里没有任何商品字段要更新（只带关联列表或空 body 都不改 pms_product）");
+        }
         validateSkuStockUpdate(id, productParam);
         //更新商品信息
         PmsProduct product = productParam;
@@ -217,6 +223,34 @@ public class PmsProductServiceImpl implements PmsProductService {
         //   所以这里不能直接发 Feign：那会读到未提交行，且回滚的写也会去建索引。
         productIndexSyncService.refreshAfterCommit(id);
         return count;
+    }
+
+    /**
+     * 批194 · 「这次提交里有没有 {@code pms_product} 的**列**要写」。
+     *
+     * <p>🔴 存在的理由：MBG 的 {@code updateByPrimaryKeySelective} 逐列生成 {@code <if test="xx != null">}，
+     * 全列皆 null 时那条件句集合为空 ⇒ SQL 变成 {@code update pms_product where id = ?}（**没有 SET**）⇒
+     * MySQL 报语法错（批193 用真库复现）。{@code PmsProductParam} 自己声明的那 7 个 List 字段**不是**
+     * {@code pms_product} 的列（它们走各自的关联表）⇒ 只带列表的提交同样"没有列要写"。
+     *
+     * @return 除 {@code id} 与静态字段外，{@link PmsProduct} 上**任一非 null 字段** ⇒ true
+     */
+    static boolean hasProductColumnToUpdate(PmsProduct product) {
+        for (java.lang.reflect.Field f : PmsProduct.class.getDeclaredFields()) {
+            if ("id".equals(f.getName()) || java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                continue;
+            }
+            try {
+                f.setAccessible(true);
+                if (f.get(product) != null) {
+                    return true;
+                }
+            } catch (IllegalAccessException e) {
+                // 读不出来的字段按"有"算 —— 宁可让写路径照旧跑（失败也是响亮的），⛔ 不静默吞掉一次真更新
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

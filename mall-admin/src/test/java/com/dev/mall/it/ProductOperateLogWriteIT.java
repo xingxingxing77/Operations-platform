@@ -1,5 +1,6 @@
 package com.dev.mall.it;
 
+import com.dev.mall.common.exception.ApiException;
 import com.dev.mall.dto.PmsProductParam;
 import com.dev.mall.mapper.PmsProductMapper;
 import com.dev.mall.mapper.PmsProductOperateLogMapper;
@@ -24,6 +25,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 批193 · 批178「价检操作日志」的**真写格**（C 档 · 独立容器 MySQL）。
@@ -159,5 +161,19 @@ class ProductOperateLogWriteIT {
 
         productService.update(id, p); // 同一值再来一次
         assertThat(logRows(id)).as("同值不算变化 ⇒ 仍只有一行").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("批194 判据④：空 body ⇒ 清话术的业务错误（不再是 MBG 那条没有 SET 的 SQL 报出来的错）")
+    void emptyBodyIsRejectedWithASentenceNotABrokenSql() {
+        long id = insertProduct();
+        assertThat(logRows(id)).isZero();
+
+        assertThatThrownBy(() -> productService.update(id, paramOf(id)))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("没有任何商品字段要更新");
+
+        assertThat(logRows(id)).as("一行日志都不许记").isZero();
+        assertThat(productMapper.selectByPrimaryKey(id)).as("商品行也不许被动").isNotNull();
     }
 }
