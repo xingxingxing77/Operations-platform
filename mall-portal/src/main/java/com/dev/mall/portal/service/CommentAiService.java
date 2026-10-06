@@ -272,6 +272,9 @@ public class CommentAiService {
 
     /** 取一条评价 → 调分析口 → 写回。任何失败都只落日志与 metric。 */
     AnalyzeOutcome analyzeOne(Long commentId, String attemptedAction) {
+        // 批201 · 「分析已经成功」这个事实一旦成立，后面任何副作用（聚合重算 / 摘要作废）再抛都**不许**重开失败账
+        //   —— 否则同一条评价会同时留下一行 RESOLVED 与一行新的 PENDING（本批 IT 当场抓到过一次）。
+        boolean succeeded = false;
         try {
             PmsComment comment = commentAiDao.selectForAnalysis(commentId);
             if (comment == null || comment.getContent() == null || comment.getContent().isBlank()) {
@@ -315,6 +318,7 @@ public class CommentAiService {
             written.incrementAndGet();
             // 批200 · 分析成功 ⇒ 把这条评价名下所有 PENDING 销账（标 RESOLVED，行不删；旁账，自包 try）
             resolveAnalysisFailure(commentId);
+            succeeded = true;
             LOGGER.info("comment_id={} 分析已回写（rows={} sentiment={} aspects={} keywords={}）",
                     commentId, rows, data.path("sentiment").asText(""), data.path("aspects").size(),
                     data.path("keywords").size());
@@ -328,8 +332,10 @@ public class CommentAiService {
             return new AnalyzeOutcome(true, null, comment.getProductId());
         } catch (RestClientResponseException e) {
             LOGGER.warn("comment_id={} 分析口回 HTTP {} ⇒ 不写回", commentId, e.getStatusCode().value());
-            recordAnalysisFailure(commentId, null, "http_status", attemptedAction,
-                    "HTTP " + e.getStatusCode().value());
+            if (!succeeded) {
+                recordAnalysisFailure(commentId, null, "http_status", attemptedAction,
+                        "HTTP " + e.getStatusCode().value());
+            }
             return new AnalyzeOutcome(false, "http-" + e.getStatusCode().value(), null);
         } catch (Exception e) {  // noqa: 连不上/超时/形状不对都不许回到业务线程
             // 🔴 2026-09-29 现证：原来只记最外层类名（`MyBatisSystemException`）⇒ 一线分不出是 SQL 语法、
@@ -342,8 +348,10 @@ public class CommentAiService {
                     e.getClass().getSimpleName(), root.getClass().getSimpleName(), truncate(root.getMessage()));
             // 批200 · 分两支：连不上/超时/形状不对 = transport；回写六列自己抛（SQL 等）= task_error
             String reason = (e instanceof org.springframework.web.client.RestClientException) ? "transport" : "task_error";
-            recordAnalysisFailure(commentId, null, reason, attemptedAction,
-                    e.getClass().getSimpleName() + "/" + root.getClass().getSimpleName() + ": " + truncate(root.getMessage()));
+            if (!succeeded) {
+                recordAnalysisFailure(commentId, null, reason, attemptedAction,
+                        e.getClass().getSimpleName() + "/" + root.getClass().getSimpleName() + ": " + truncate(root.getMessage()));
+            }
             return new AnalyzeOutcome(false, e.getClass().getSimpleName(), null);
         }
     }
