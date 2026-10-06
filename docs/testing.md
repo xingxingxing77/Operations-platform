@@ -1101,3 +1101,23 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
   ⇒ 「贪婪解析」那一支已排除，剩下的分支是**模型真没吐结构**（与 `--judge-max-tokens` 2000 的推理吃满那一支仍需在开窗时二选一验证）。
 - **可复用的一条**：读到自己上一批写的"某处没覆盖/有第二份实现"这类**代码形态断言**时，先去 `grep` 那一处本身；
   形态断言（"拷贝/没接线/没覆盖"）比读数更容易过期，因为它不看现场就能写出来。
+
+## 63. 「欠读数」有两种，动手前先分清是"没测"还是"没实现"（批216 · C 档 · 主干 +38/−3）
+
+- **本批起点**：批210 的 🟡 写着「`shutdown` 那一支的 `attempted_action=NULL` 仍未单独取读数」。
+  动手前读码 ⇒ 🔴 **代码里根本没这一支**：`CommentAiService.shutdown()` 只有 `shutdown/awaitTermination/shutdownNow`，
+  `grep -n "recordAnalysisFailure("` 全文件只命中 `queue_full` / `http_status` / `transport|task_error` 三处
+  ⇒ 纸面 §5 与建表列注释里那枚 `shutdown` 一直是**空头**。⇒ 判别法：**"未取读数"要先问"有没有写代码去产生它"**（批215 的教训是同一族的另一面：形态断言要 grep）。
+- **实现形状**：`shutdownNow()` 返回的是**被丢弃的 Runnable 清单**，裸 lambda 取不回 `comment_id`
+  ⇒ 包一层非 static 内部类 `AnalyzeTask`（带 `commentId()`）；落账走**同一个旁账方法**（自带 try/catch，⛔ 不许打断停机序列），
+  `attempted_action` 传 `null` 与 `queue_full` 同口径。⚠️ 正在跑那两枚是被打断的，走既有 `task_error` 分支——本批⛔没改它的归因。
+- **前置配方**（IT 可复制的造法）：`queue-size=3` + 桩 mall-ai **睡在响应之前** 8 秒 + 升序提 7 条
+  ⇒ `#1`=A、`#2#3#4`=队列（容量 3）、`#5`=B、`#6#7`=被拒；`awaitTermination(5s)` 必超时 ⇒ `shutdownNow()` 退回 `#2#3#4` ⇒ 落 `shutdown` 账。
+  🔴 桩必须**先睡再回**：不睡则队列被抽干，`shutdownNow()` 拿到空清单，判据会**恒真地不红**（批210 同族）。
+- **读数**：`CommentAiShutdownFailLogIT` **1/1 绿 / 49.81 s**（末枪两类同跑 01:18 min）；变异 **M12**（`submit` 退回裸 lambda）⇒
+  红在本体那一格 `Expecting actual not to be empty`（`:167`，39.02 s）；变异 **M13**（标签改成 `shutdown_x`）⇒ 同样红（37.28 s）；
+  还原 md5 `b29b9d9d…` 逐字 + 源 mtime `00:38:13` 晚于 class `00:37:09`（没跑残留变异体）；**门禁 399 零回退**（25.634 s，改了主干代码）。
+- **IT 基线**：`baseline_it_combined` 仍 **252 真数**，**+2 推算 ⇒ 期望 254**；源码级那一式现读 = **57 / 192 / 5 = 254**（逐字对齐）。
+  ⚠️ 两法之间还差一次**真合跑**（本批没合跑 ⇒ 🟡 留给下一枪；cutoff 记得从 `Finished at − Total time` 反推）。
+- **顺带清了一行陈账**：`docs/database/schema-changes.md` 第 17 行还写着「代码侧四格仍未做 ⇒ 下一批」——
+  那是批199 当时的事实，批200（DAO+接线）/ 批201（运维两口）/ 批210（`queue_full` 判据）/ 批216（`shutdown` 实现+判据）早已交付 ⇒ 就地更正。

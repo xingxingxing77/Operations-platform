@@ -176,12 +176,34 @@ public class CommentAiService {
     private void submit(Long commentId) {
         try {
             submitted.incrementAndGet();
-            pool.execute(() -> analyzeOne(commentId, "analyze"));
+            pool.execute(new AnalyzeTask(commentId));
         } catch (java.util.concurrent.RejectedExecutionException e) {
             // 有界队列满了：这条评价这次不分析（下次它被重新提交时还有机会；六列保持 NULL 是诚实的）
             LOGGER.warn("评价分析队列已满，跳过 comment_id={}（已提交 {} 条）", commentId, submitted.get());
             // 批200 · 记失败账：执行之前就被丢的 ⇒ attempted_action 传 null（⛔ 不假装知道当时要做哪一步）
             recordAnalysisFailure(commentId, null, "queue_full", null, "RejectedExecutionException（队列已满）");
+        }
+    }
+
+    /**
+     * 排队任务**自带 comment_id**（批216）：`shutdown()` 要把"停机时还没开始跑就被丢的那几条"落成
+     * `fail_reason=shutdown` 的账，而裸 lambda 从 `shutdownNow()` 返回的清单里**取不回**它是哪条评价。
+     * ⛔ 别改回 lambda —— 那会让这一支静默失效（判据 `CommentAiShutdownFailLogIT` 会红）。
+     */
+    private final class AnalyzeTask implements Runnable {
+        private final Long commentId;
+
+        AnalyzeTask(Long commentId) {
+            this.commentId = commentId;
+        }
+
+        Long commentId() {
+            return commentId;
+        }
+
+        @Override
+        public void run() {
+            analyzeOne(commentId, "analyze");
         }
     }
 
@@ -459,13 +481,26 @@ public class CommentAiService {
     @PreDestroy
     public void shutdown() {
         pool.shutdown();
+        List<Runnable> dropped = List.of();
         try {
             if (!pool.awaitTermination(5, TimeUnit.SECONDS)) {
-                pool.shutdownNow();
+                dropped = pool.shutdownNow();
             }
         } catch (InterruptedException e) {
-            pool.shutdownNow();
+            dropped = pool.shutdownNow();
             Thread.currentThread().interrupt();
+        }
+        // 批216 · 纸面 §5 的 `shutdown` 那一支：停机时**还没开始跑就被丢**的那些排队任务也要落账
+        //   （`attempted_action` 传 null，与 `queue_full` 同口径 —— 那时还没判过该分析还是该跳过）。
+        // ⚠️ 正在跑的那一枚是被打断的，它会走既有异常分支落 `task_error`，⛔ 不在这里改它的归因。
+        for (Runnable r : dropped) {
+            if (r instanceof AnalyzeTask task) {
+                recordAnalysisFailure(task.commentId(), null, "shutdown", null,
+                        "RejectedExecutionException 之外的丢失：停机时队列里的残留");
+            }
+        }
+        if (!dropped.isEmpty()) {
+            LOGGER.warn("停机丢弃 {} 条待分析评价（已按 fail_reason=shutdown 落账）", dropped.size());
         }
     }
 }

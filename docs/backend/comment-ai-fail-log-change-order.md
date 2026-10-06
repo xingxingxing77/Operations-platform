@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS `pms_comment_ai_fail_log` (
 3. 🔴 **同一评价二次失败 ⇒ 不新增行、`attempts` 从 1 变 2**（这一条专打 `bumpPending`，摘了它就多插一行）。
 4. 重放成功 ⇒ 该行转 `RESOLVED`、`replay_time` 非空、六列回写生效，⛔ 行不删（留审计）。
 5. `queue_full` / `shutdown` 两支 ⇒ `attempted_action` 为 **NULL**（"执行之前就丢了"不许假装知道自己当时要做哪一步）。
+   🔴 **执行状态（批210 / 批216 补记）**：`queue_full` 一支由批210 取到真库读数（`CommentAiQueueFullFailLogIT`，queue-size 压到 1 + 桩睡 5 秒占住两枚 worker ⇒ 第 4~10 条被 `AbortPolicy` 拒）；`shutdown` 一支当时**只在纸面、代码里根本没落账**（`@PreDestroy shutdown()` 只做 `shutdown/await/shutdownNow`，丢弃的排队任务一条都不进账）⇒ 批216 补实现：任务包成 `AnalyzeTask`（⛔ 裸 lambda 从 `shutdownNow()` 的清单里取不回 comment_id），`awaitTermination(5s)` 超时后按 `fail_reason=shutdown`、`attempted_action=NULL` 逐条落账，判据 `CommentAiShutdownFailLogIT`（变异 M12 退回裸 lambda ⇒ 红；M13 改错标签 ⇒ 红）。⚠️ 正在跑而被打断的那两枚走既有 `task_error` 分支，本批没改它的归因。
 6. **阳性对照 + 变异三发**：摘 `insertFailure` ⇒ ①② 红；摘 `bumpPending` ⇒ ③ 红；成功路径不转 `RESOLVED` ⇒ ④ 红。
 
 ## 6. 不做什么（以及为什么）
