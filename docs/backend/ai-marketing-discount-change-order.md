@@ -84,7 +84,7 @@ ALTER TABLE `sms_coupon` DROP COLUMN `discount`;
 - **授权**：用户 2026-10-04 19:1x 明确授权（原话见 `docs/database/schema-changes.md` 第 15 行的授权引文）。
 - **执行**：云机 dev 库 `mall`（MySQL 8.0.27）执行 §2 那条 `ALTER TABLE sms_coupon ADD COLUMN discount ...`；执行前备份 `~/backups/mall.pre-b147.sql.gz`（sha256 `774f5532…af791`）。
 - **回读**：`decimal(4,2)` / `is_nullable=YES` / 注释逐字 = 设计值；`SELECT COUNT(*) FROM sms_coupon WHERE discount IS NOT NULL` = **0**（存量行未动）。
-- 🔴 **§4 那五项代码侧改动仍未做**（`mall-mbg` 生成件 5 处 / `MarketingCouponBuilder` 放开 `kind=1` / 钱路 `calcPerCouponAmount` 分岔 / 展示面 / 台账）⇒ **折扣券这条链今天仍走不通**（`kind=1` 仍被正确拒）；按 §4 与 §6「单独成批、带判据」。
+- 🔴 **§4 那五项代码侧改动仍未做**（🔴 **批218 更正**：本行是批147 当时的事实；§4 的第 **1/2/3/5** 项已分别由批152 / 批153 / 批154 / 批153+161 落地 ⇒ 现只剩第 **4** 项「展示面」，且它归 portal / admin 前端两仓。逐条代码出处见 `docs/database/schema-changes.md` 表后那段「批218 复核」）（`mall-mbg` 生成件 5 处 / `MarketingCouponBuilder` 放开 `kind=1` / 钱路 `calcPerCouponAmount` 分岔 / 展示面 / 台账）⇒ **折扣券这条链今天仍走不通**（`kind=1` 仍被正确拒）；按 §4 与 §6「单独成批、带判据」。
 - 执行台账：`docs/database/schema-changes.md` 第 15 行。取证 `logs/2026-10-04-批147-三件DB变更执行.md`。
 
 ---
