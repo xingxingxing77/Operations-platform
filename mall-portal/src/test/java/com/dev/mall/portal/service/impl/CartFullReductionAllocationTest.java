@@ -115,7 +115,7 @@ class CartFullReductionAllocationTest {
                 .allMatch(row -> row.getReduceAmount().compareTo(BigDecimal.ZERO) > 0);
         assertThat(rows).as("命中的是 1000 档，不是 500 档")
                 .allSatisfy(row -> assertThat(row.getPromotionMessage())
-                        .isEqualTo("满减优惠：满1000.00元，减120.00元"));
+                        .isEqualTo("满减优惠：满1000元，减120元"));   // 批218 P-38：文案剥尾零（原「满1000.00元，减120.00元」）
     }
 
     @Test

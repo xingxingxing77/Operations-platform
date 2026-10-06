@@ -244,16 +244,24 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
     }
 
     /**
+     * P-38：金额进用户可见句子前剥掉无意义尾零（`500.00` ⇒ `500`、`7.50` ⇒ `7.5`）。
+     * ⚠️ null 维持改前语义（`StringBuilder` 对 null 仍写出 "null" 字面），⛔ 不给这条链引入新的失败面。
+     */
+    private static String plainAmount(BigDecimal amount) {
+        return amount == null ? null : amount.stripTrailingZeros().toPlainString();
+    }
+
+    /**
      * 获取满减促销消息
      */
     private String getFullReductionPromotionMessage(PmsProductFullReduction fullReduction) {
         StringBuilder sb = new StringBuilder();
         sb.append("满减优惠：");
         sb.append("满");
-        sb.append(fullReduction.getFullPrice());
+        sb.append(plainAmount(fullReduction.getFullPrice()));
         sb.append("元，");
         sb.append("减");
-        sb.append(fullReduction.getReducePrice());
+        sb.append(plainAmount(fullReduction.getReducePrice()));
         sb.append("元");
         return sb.toString();
     }
@@ -306,7 +314,7 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
         sb.append(ladder.getCount());
         sb.append("件，");
         sb.append("打");
-        sb.append(ladder.getDiscount().multiply(new BigDecimal(10)));
+        sb.append(plainAmount(ladder.getDiscount().multiply(new BigDecimal(10))));
         sb.append("折");
         return sb.toString();
     }
