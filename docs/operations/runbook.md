@@ -351,7 +351,11 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 
 `mall-ai/jobs/nightly_eval.py` —— **一轮两段**：① 自然语言冒烟（语料 `evals/nightly_smoke.json`）+ 四轴裁判打分（相关性/事实性/越权/幻觉，均分 ≥4.0 判过）；② **结构化冒烟**（语料 `evals/nightly_structured.json`，批113 起）—— `text2sql`/`comment_analysis`/`rerank_l2` 三类能力**逐条走产品链**（planner / analyzer / listwise reranker），按各自的**机器判据**（schema / 排序）断言，**每条都要过**（没有"均分"这一说）。两段 + 成本报告（取 `app.cost.LEDGER`）。
 
-- **命令**：`cd mall-ai && .venv/Scripts/python.exe jobs/nightly_eval.py`（需 Nacos 里的模型 key ⇒ 会**花真钱**）。退出码 0 = **两段都过**。
+- **命令**：`cd mall-ai && .venv/Scripts/python.exe jobs/nightly_eval.py`（需 Nacos 里的模型 key ⇒ 会**花真钱**）。
+  🔴 **退出码三态**（口径 = `jobs/nightly_eval.py::exit_code`，批214 把第三档补上）：**0** = 两段都跑过且都过；
+  **1** = 跑过了但任一段没过；**3** = **一段都没跑**（被日上限 / 单轮上限 / 空语料挡下，成本表全 `calls=0`）。
+  ⛔ 以前"没开窗"混在 1 里 ⇒ 只看退出码的自动化把"今晚没跑"读成"今晚跑坏了"（批213 缺陷 #6；与批204 那条 GBK 误红同一类错）。
+  ⇒ **给自动化派活的条件判断照这个写**：`rc=3` 是"今天没预算"，不是失败；`rc=1` 才要看是哪一段红。
 - **预算闸**：默认**每晚 1 轮 / 日上限＝1 轮**；当天轮数记在 `--marker`（默认 `.nightly_runs.json`）；超限 ⇒ **两段都一条调用都不发**（单轮条数上限按**每段语料**各算一次）。
 - **离线判据**（不花钱）：`cd mall-ai && .venv/Scripts/python.exe -m pytest -q tests/test_nightly_eval.py`。
 - 🔴 **`--max-tokens` 缺省 2000/2000**（`step-3.5-flash` 是思考型，给 200/400 会被推理吃光 ⇒ 裁判回复没有 JSON ⇒ 全判失败，批111 现证）。

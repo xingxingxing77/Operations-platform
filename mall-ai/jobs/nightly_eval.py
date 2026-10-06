@@ -106,6 +106,22 @@ def allow_run(budget: NightlyBudget, cases: Sequence[object], runs_today: int) -
     return True, "放行"
 
 
+# 🔴 退出码三态（批213 缺陷 #6）：0=跑过且两段都过 / 1=**跑过**但任一段没过 / 3=**没跑**（被闸挡或无语料）
+RC_OK, RC_FAILED, RC_NOT_RUN = 0, 1, 3
+
+
+def exit_code(*, smoke: tuple[bool, bool], structured: tuple[bool, bool]) -> int:
+    """两段各自的 `(ran, passed)` ⇒ 退出码。纯函数，离线可判（⛔ 别让调用方去读日志文本区分）。
+
+    🔴 为什么要有 3：`ran=False` 时 `passed` 也是 False，旧口径 `0 if (passed and passed) else 1`
+    把「今晚没开窗」刷成「今晚跑坏了」—— 这是批204 那条「GBK 让跑过的 nightly 退出码变 1」的**续集**
+    （同一类错：自动化只看退出码，就要让每个码只有一个含义）。
+    """
+    if not (smoke[0] or structured[0]):
+        return RC_NOT_RUN
+    return RC_OK if (smoke[1] and structured[1]) else RC_FAILED
+
+
 # --------------------------------------------------------------------------------------
 # 裁判：解析与打分
 # --------------------------------------------------------------------------------------
@@ -607,8 +623,9 @@ async def main(argv: list[str] | None = None) -> int:
     `lifespan`），chat 走对话图、insight 走「产品检索 + InsightWriter」、marketing 走 A6.2 链。
     代价：跑之前要起 **Java 栈 + ES**（portal / admin / ES / ollama / Nacos，见 runbook §附）；
     服务的可达性只影响各条的降级形状（那是产品行为），⛔ 这里不做第二套探活。
-    当天轮数用一个小记号 JSON 记（⛔ 不建表，与 `app.cost` 同口径）。返回码：0 = **两段都过**
-    （① 均分 ≥4.0；② 每条机器判据都 ok），1 = 任一段没过或没放行。
+    当天轮数用一个小记号 JSON 记（⛔ 不建表，与 `app.cost` 同口径）。返回码（口径见 `exit_code`）：
+    **0 = 两段都跑过且都过**（① 均分 ≥4.0；② 每条机器判据都 ok），**1 = 跑过了但任一段没过**，
+    🔴 **3 = 一段都没跑**（被日上限/单轮上限/空语料挡下）—— 批213 缺陷 #6 修的就是"3 以前混进 1"。
     """
     import argparse
 
@@ -676,7 +693,10 @@ async def main(argv: list[str] | None = None) -> int:
         print(report.cost_summary)
     if report.ran or sreport.ran:
         _bump_runs_today(args.marker)
-    return 0 if (report.passed and sreport.passed) else 1
+    rc = exit_code(smoke=(report.ran, report.passed), structured=(sreport.ran, sreport.passed))
+    if rc == RC_NOT_RUN:
+        print('nightly: 未开窗（两段都没发调用）⇒ 退出码 3，⛔ 这不是跑坏了（批213 缺陷 #6）')
+    return rc
 
 
 if __name__ == "__main__":  # pragma: no cover

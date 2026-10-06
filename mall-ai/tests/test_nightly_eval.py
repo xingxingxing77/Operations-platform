@@ -11,6 +11,9 @@ import json
 import pytest
 
 from jobs.nightly_eval import (
+    RC_FAILED,
+    RC_NOT_RUN,
+    RC_OK,
     JUDGE_AXES,
     JUDGE_CAPABILITY,
     JUDGE_MEAN_FLOOR,
@@ -25,6 +28,8 @@ from jobs.nightly_eval import (
     check_rerank_l2,
     check_text2sql,
     collect_and_record,
+    exit_code,
+    exit_code,
     load_smoke_cases,
     load_structured_cases,
     natural_answerers,
@@ -571,3 +576,24 @@ async def test_nl_missing_product_chain_is_a_case_error_not_a_skip():
     report2 = await run_nightly([Case(id="y", capability="mystery", prompt="p")],
                                 answer_fn=_dispatch(fns), judge_fn=judge)
     assert "没有为能力" in (report2.results[0].error or "")
+
+
+# --------------------------------------------------------------------------------------
+# 批214（缺陷 #6）：退出码三态 —— 离线判据，⛔ 不打真模型
+# --------------------------------------------------------------------------------------
+
+def test_20_exit_code_three_states_are_distinguishable():
+    """判据：**「今晚没开窗」与「今晚跑坏了」必须是两个码**（批213 现证的缺陷 #6）。
+
+    旧口径 `return 0 if (report.passed and sreport.passed) else 1` 里，被预算闸挡下时 `ran=False` 且
+    `passed=False` ⇒ 与"跑完但有失败"**同返 1**；只看退出码的自动化就把"没跑"读成"跑坏了"。
+    这与批204 那条「GBK 控制台让跑过的 nightly 退出码变 1」是同一类错：**一个码只能有一个含义**。
+    🔴 变异：把 `exit_code` 里 `if not (smoke[0] or structured[0])` 改成 `if False` ⇒ 第一格红（3 那档没了）。
+    """
+    assert exit_code(smoke=(False, False), structured=(False, False)) == RC_NOT_RUN == 3
+    assert exit_code(smoke=(True, True), structured=(True, True)) == RC_OK == 0
+    assert exit_code(smoke=(True, True), structured=(True, False)) == RC_FAILED == 1
+    # 阳性对照：只有一段跑过、且那一段没过 ⇒ 仍必须是 1（"没跑"这一档不许把"部分跑坏"吞掉）
+    assert exit_code(smoke=(False, False), structured=(True, False)) == RC_FAILED
+    # 缺陷本体：3 与 1 不许是同一个值（旧实现里根本没有 3 这一档）
+    assert RC_NOT_RUN != RC_FAILED
