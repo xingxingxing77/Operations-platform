@@ -1,0 +1,163 @@
+package com.dev.mall.it;
+
+import com.dev.mall.dto.PmsProductParam;
+import com.dev.mall.mapper.PmsProductMapper;
+import com.dev.mall.mapper.PmsProductOperateLogMapper;
+import com.dev.mall.model.PmsProduct;
+import com.dev.mall.model.PmsProductOperateLog;
+import com.dev.mall.model.PmsProductOperateLogExample;
+import com.dev.mall.service.PmsProductService;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * 批193 · 批178「价检操作日志」的**真写格**（C 档 · 独立容器 MySQL）。
+ *
+ * <p>🔴 为什么单测不够：批178 的 `ProductOperateLogTest` 是 A 档 mock，断的是 `buildOperateLog` 的**返回值形状**；
+ * 真库上真正要量的是**两件真发生的事**：① 那个四维 diff 是否真把一行**写进了 `pms_product_operate_log`**；
+ * ② `updateByPrimaryKeySelective` 的 selective 语义（param 没提交的维度不会被写）在真库上是否也成立
+ * （否则"没提交"会被当成"变成 null" ⇒ 假变化行）。两件都只有真表量得到。
+ *
+ * <p>夹具：复制一条种子商品（id 交库自增、插完读回 `getId()`）；本表种子**零行** ⇒ 计数从 0 起。
+ * {@code @AfterEach} 先删日志行、再删商品，都回读为零。
+ */
+@Tag("integration")
+@ActiveProfiles("it")
+@SpringBootTest(properties = {
+        "mall.internal.token=it-b193-oplog-placeholder-not-a-secret",
+        "spring.cloud.nacos.config.enabled=false",
+        "spring.cloud.nacos.discovery.enabled=false",
+        "management.tracing.enabled=false",
+})
+class ProductOperateLogWriteIT {
+
+    private static final long SEED_PRODUCT = 26L;
+    private final List<Long> mine = new ArrayList<>();
+
+    @Autowired
+    private PmsProductService productService;
+    @Autowired
+    private PmsProductMapper productMapper;
+    @Autowired
+    private PmsProductOperateLogMapper logMapper;
+
+    @DynamicPropertySource
+    static void middleware(DynamicPropertyRegistry registry) {
+        AdminItMiddleware.start();
+        registry.add("spring.datasource.url", AdminItMiddleware::jdbcUrl);
+        registry.add("spring.datasource.username", AdminItMiddleware::username);
+        registry.add("spring.datasource.password", AdminItMiddleware::password);
+        registry.add("spring.data.redis.host", AdminItMiddleware::redisHost);
+        registry.add("spring.data.redis.port", () -> String.valueOf(AdminItMiddleware.redisPort()));
+    }
+
+    @AfterEach
+    void removeFixtures() {
+        for (long id : mine) {
+            PmsProductOperateLogExample lx = new PmsProductOperateLogExample();
+            lx.createCriteria().andProductIdEqualTo(id);
+            logMapper.deleteByExample(lx);
+            productMapper.deleteByPrimaryKey(id);
+            assertThat(productMapper.selectByPrimaryKey(id)).as("本类不得留下残留商品 id=" + id).isNull();
+            assertThat(logRows(id)).as("日志行也要删净").isZero();
+        }
+        mine.clear();
+    }
+
+    private long insertProduct() {
+        PmsProduct seed = productMapper.selectByPrimaryKey(SEED_PRODUCT);
+        assertThat(seed).as("夹具基准商品 26 必须在").isNotNull();
+        PmsProduct p = new PmsProduct();
+        BeanUtils.copyProperties(seed, p);
+        p.setId(null);
+        p.setName("IT-批193-" + UUID.randomUUID());
+        p.setProductSn("IT193-" + UUID.randomUUID());
+        assertThat(productMapper.insert(p)).isEqualTo(1);
+        Long id = p.getId();
+        assertThat(id).isNotNull();
+        mine.add(id);
+        return id;
+    }
+
+    private long logRows(long productId) {
+        PmsProductOperateLogExample ex = new PmsProductOperateLogExample();
+        ex.createCriteria().andProductIdEqualTo(productId);
+        return logMapper.countByExample(ex);
+    }
+
+    private PmsProductParam paramOf(long id) {
+        PmsProductParam p = new PmsProductParam();
+        p.setId(id);
+        return p;
+    }
+
+    @Test
+    @DisplayName("批193 判据①：真改一次市场价 ⇒ 恰一行日志，old/new 与操作人齐（selective 语义下别的维度为空）")
+    void realPriceChangeWritesExactlyOneRow() {
+        long id = insertProduct();
+        BigDecimal oldPrice = productMapper.selectByPrimaryKey(id).getOriginalPrice();
+        BigDecimal newPrice = oldPrice.add(new BigDecimal("12.34"));
+        assertThat(logRows(id)).as("本表种子零行 ⇒ 起点为 0").isZero();
+
+        PmsProductParam p = paramOf(id);
+        p.setOriginalPrice(newPrice);
+        productService.update(id, p);
+
+        assertThat(logRows(id)).as("四维真变化 ⇒ 一行").isEqualTo(1);
+        PmsProductOperateLogExample ex = new PmsProductOperateLogExample();
+        ex.createCriteria().andProductIdEqualTo(id);
+        PmsProductOperateLog row = logMapper.selectByExample(ex).get(0);
+        assertThat(row.getPriceOld()).isEqualByComparingTo(oldPrice);
+        assertThat(row.getPriceNew()).isEqualByComparingTo(newPrice);
+        assertThat(row.getSalePriceNew()).as("没提交销售价 ⇒ 不许当成「变成 null」的假变化").isNull();
+        assertThat(row.getOperateMan()).as("无会话上下文 ⇒ system 兜底").isNotNull();
+        assertThat(row.getCreateTime()).isNotNull();
+        assertThat(productMapper.selectByPrimaryKey(id).getOriginalPrice()).isEqualByComparingTo(newPrice);
+    }
+
+    @Test
+    @DisplayName("批193 判据②：只提交非价检字段 ⇒ update 真跑了，但价检四维全没提交 ⇒ 一行日志都不记")
+    void unsubmittedPriceDimensionsDoNotCountAsChange() {
+        long id = insertProduct();
+        PmsProduct before = productMapper.selectByPrimaryKey(id);
+        String newName = "IT-批193-" + UUID.randomUUID();
+
+        PmsProductParam p = paramOf(id);
+        p.setName(newName); // 只提交名字 —— 非价检维度
+        productService.update(id, p);
+
+        assertThat(logRows(id)).as("价检四维全没提交 ⇒ 不算变化").isZero();
+        assertThat(productMapper.selectByPrimaryKey(id).getName()).as("阳性对照：名字确实改了，说明 update 真跑过").isEqualTo(newName);
+        assertThat(productMapper.selectByPrimaryKey(id).getOriginalPrice()).isEqualByComparingTo(before.getOriginalPrice());
+    }
+
+    @Test
+    @DisplayName("批193 判据③：同值重放 ⇒ 不再记行（compareTo 判等，回放不算变化）")
+    void replayWithSameValueWritesNoSecondRow() {
+        long id = insertProduct();
+        BigDecimal newPrice = productMapper.selectByPrimaryKey(id).getOriginalPrice().add(new BigDecimal("5.00"));
+
+        PmsProductParam p = paramOf(id);
+        p.setOriginalPrice(newPrice);
+        productService.update(id, p);
+        assertThat(logRows(id)).isEqualTo(1);
+
+        productService.update(id, p); // 同一值再来一次
+        assertThat(logRows(id)).as("同值不算变化 ⇒ 仍只有一行").isEqualTo(1);
+    }
+}
