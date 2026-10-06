@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "note": "批208 检索质量标注集。⛔ 两种案子混排：带 `lists` 的是**离线案**（合成排序，只证融合+指标的数学）；只有 `query`/`corpus` 的是**活体案**（走真 HybridSearch，要 ES+embedding 在线）。`relevant` 一律人工标注（哪些 productId 算命中）—— ⛔ 工具不猜标注。活体标注集随真语料逐步补，本文件先带离线案把评估器钉在判据里。",
+  "cases": [
+    {
+      "id": "offline-fusion-beats-channels-1",
+      "lists": {
+        "bm25": ["a", "b", "c", "d", "e"],
+        "knn": ["f", "g", "c", "d", "h"]
+      },
+      "relevant": ["c"],
+      "note": "相关文档 c 在两路都排第 3 ⇒ 单路 recall@2=0；RRF（双路同证）把它顶到融合第 1 ⇒ recall@2=1、mrr=1。这就是「融合的价值」可被指标看见的形状。"
+    },
+    {
+      "id": "offline-bm25-carries-1",
+      "lists": {
+        "bm25": ["x", "y", "z"],
+        "knn": ["p", "q", "r"]
+      },
+      "relevant": ["y"],
+      "note": "相关文档只在 BM25 第 2 位：字面词召回的那一路。"
+    }
+  ]
+}
