@@ -45,8 +45,13 @@ cd mall-ai
 🔴 **草案落点（批211 活体现证，此前本文件两处写的是 `evals/harvested_draft.json`，与代码不符已更正）**：
 `jobs/harvest_cases.py:111` 的缺省是 `PROBLEMS.path.parent / "harvested_draft.json"` ⇒ 默认在 **`mall-ai/data/`** 下（`data/` 已 gitignore）。
 要落进 `evals/` 必须显式 `--out evals/harvested_draft.json`。
-⚠️ **现证的缺陷（未修，归下一批）**：同一工具**每轮整份覆盖**草案 ⇒ 上一轮立案、**还没人审**的条目会在下一次 harvest 时被抹掉
-（一手读数：账本 2 行时 #1 跑 `cases=1`、紧接着 #2 跑 `cases=0`）。修法 = 按 id 合并、保留 `expect` 已被人补过的条目。
+🔴 **草案是"合并"不是"覆盖"（批212 修的正是这一格）**：旧版每轮 `write_text(cases)` 整份重写 ⇒ 上一轮立案、
+**还没人审**的条目会在下一次 harvest 时被抹掉（批211 一手读数：账本 2 行时 #1 `cases=1`、紧接着 #2 `cases=0`）。
+现在的口径（`jobs/harvest_cases.py`，`version` 升到 2）：
+① 读旧草案 ⇒ **按 `sig`（`kind|rule|首条 traceId`）去重**，已存在的条目**逐字保留**（⛔ 人已补写的 `expect` 不许被改回 `null`）；
+② 新案**续号追加**（接着今天已有最大序号往后编 ⇒ id 不撞号）；
+③ 🔴 **旧草案读不出（坏 JSON / 缺 `cases` 数组）⇒ 中止并回 2**，⛔ 不许把"人审文件坏了"当成"没有草案"再整份盖掉，账本一个字不回写。
+判据 = `tests/test_harvest.py` 的 ⑥⑦（变异 M9 把合并改回覆盖 ⇒ ④⑥红；M8 关掉"读旧草案" ⇒ ④⑥⑦全红）。
 
 规则：已收过的行带 `harvested` 位不再重复立案；同桶 `(kind, rule)` 限量 3 条样例带源 traceId。
 建议节奏：随 nightly 开窗一起跑（同一条 SSH/服务窗口），**正常轮零记录** ⇒ 账空 = 没立案 = 正常。
@@ -84,7 +89,7 @@ cd mall-ai && .venv/Scripts/python.exe -m pytest -q           # 离线门（基�
 | 图级兜底（不是 500） | `app/main.py` chat_stream 两段 try | `tests/test_graph_fallback.py` 7 条（变异 M1/M2） |
 | Langfuse recorder | `app/langfuse_report.py` | `tests/test_langfuse_report.py` 11 条（变异 M3/M4） |
 | 问题账本 | `app/problem_ledger.py` | `tests/test_problem_ledger.py` 9 条（变异 M6） |
-| harvest 工具 | `jobs/harvest_cases.py` | `tests/test_harvest.py` 5 条（变异 M7） |
+| harvest 工具 | `jobs/harvest_cases.py` | `tests/test_harvest.py` **7 条**（批207 的 5 条 + 🔴 批212 判据⑥⑦：草案**合并**不覆盖、人已补的 `expect` 逐字留着、坏草案 ⇒ rc=2 且不回写账本；变异 M9 改回覆盖 ⇒ ④⑥红，M8 关掉读旧草案 ⇒ ④⑥⑦红） |
 | 检索指标 + 评估器 | `evals/retrieval_metrics.py` / `jobs/retrieval_eval.py` | `tests/test_retrieval_eval.py` 8 条（批211 加判据⑧：真 ES 回来的是 int id、标注是 str ⇒ 指标两侧必须 `str()` 归一；变异 M5 摘归一 ⇒ 红） |
 | 🔴 账本的**测试隔离** | `tests/conftest.py::ledger_never_writes_the_operator_file` | `tests/test_problem_ledger.py::test_10`（批211 判据⑩：跑判据⛔ 不许写 `data/problems.jsonl`；变异 M6 去 autouse ⇒ 红**且真文件当场被写出**） |
 | 批132 乙（关联键） | `docs/backend/observability.md` §7 | `docs/testing.md` §37 |

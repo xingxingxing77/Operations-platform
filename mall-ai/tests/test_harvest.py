@@ -95,10 +95,14 @@ def test_4_cli_end_to_end_harvest_then_marks_ledger(ledger_file, tmp_path):
     assert len(harvested) == 2, "恰收掉本次两行"
     assert all("harvestedAt" in r for r in harvested)
 
-    # 第二跑：没有未收的了 ⇒ 草案空桶、退出码仍 0（幂等）
+    # 第二跑：没有未收的了 ⇒ 本次零立案，但🔴 草案里第一轮那条**必须还在**（批212 改的正是这一格）
+    # ⚠️ 沿革：本行原来断言 `cases == []` —— 那是把缺陷 #3（每轮整份覆盖草案）钉成了期望（批211 活体现证）。
     rc2 = main(["--ledger", str(ledger_file), "--out", str(out)])
     assert rc2 == 0
-    assert json.loads(out.read_text(encoding="utf-8"))["cases"] == []
+    draft2 = json.loads(out.read_text(encoding="utf-8"))
+    assert len(draft2["cases"]) == 1, "合并语义：本次零立案 ⇒ 旧条目原样留着，⛔ 不许被空结果覆盖掉"
+    assert draft2["cases"][0]["id"] == draft["cases"][0]["id"], "旧条目 id 不许被重新编号"
+    assert draft2["version"] == 2
 
 
 def test_5_dry_run_and_unwritable_out_keep_ledger_untouched(ledger_file, tmp_path):
@@ -116,6 +120,61 @@ def test_5_dry_run_and_unwritable_out_keep_ledger_untouched(ledger_file, tmp_pat
     assert rc2 == 0
     assert json.loads((tmp_path / "d2.json").read_text(encoding="utf-8"))["cases"], "dry-run 出草案"
     assert ledger_file.read_text(encoding="utf-8") == before, "dry-run 账本未回写"
+
+
+def test_6_merge_keeps_human_expect_and_never_refiles_same_sig(ledger_file, tmp_path):
+    """判据⑥（批212 修缺陷 #3）：草案是**合并**——人已补的 `expect` 逐字留着、同 `sig` 不重复立案、id 续号。
+
+    旧版每轮 `write_text(cases)` 整份覆盖 ⇒ 上一轮立案、**还没人审**的条目会在下一轮被抹掉（批211 活体现证：
+    账本 2 行时 #1 `cases=1`、#2 `cases=0`，那条 `harvest-...-001` 没了）。
+    🔴 变异 M9：把 `main()` 里的 `merged = merge_cases(...)` 改回 `merged = cases` ⇒ 本条第一格红。
+    """
+    out = tmp_path / "draft.json"
+    _write_ledger(ledger_file, [_row(ROW_DEGRADED)])
+    assert main(["--ledger", str(ledger_file), "--out", str(out)]) == 0
+    d1 = json.loads(out.read_text(encoding="utf-8"))
+    assert len(d1["cases"]) == 1 and d1["cases"][0]["expect"] is None
+
+    # 人审补写期望值（模拟运维动作）
+    human_expect = {"intent": "POLICY", "answerMustMention": "预售发货口径"}
+    d1["cases"][0]["expect"] = human_expect
+    out.write_text(json.dumps(d1, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # 账本新加一笔**不同桶**的问题，再跑
+    _write_ledger(ledger_file, [_row(ROW_DEGRADED), _row(ROW_GRAPH_ERR)])
+    assert main(["--ledger", str(ledger_file), "--out", str(out)]) == 0
+    d2 = json.loads(out.read_text(encoding="utf-8"))
+    assert len(d2["cases"]) == 2, "合并语义：旧条目不许被覆盖掉"
+    first = [c for c in d2["cases"] if c["sig"].startswith("turn-degraded")][0]
+    assert first["expect"] == human_expect, "🔴 人已补写的期望值⛔ 不许被工具改回 null"
+    assert [c["id"] for c in d2["cases"]] == sorted(c["id"] for c in d2["cases"]), "新案续号追加"
+    assert len({c["id"] for c in d2["cases"]}) == 2, "id 不许撞号"
+
+    # 同 sig 再跑一次（账本没新行）⇒ 草案不涨
+    assert main(["--ledger", str(ledger_file), "--out", str(out)]) == 0
+    d3 = json.loads(out.read_text(encoding="utf-8"))
+    assert len(d3["cases"]) == 2, "同一桶重复 harvest ⛔ 不许重复立案"
+
+
+def test_7_unreadable_existing_draft_aborts_and_keeps_both(ledger_file, tmp_path):
+    """判据⑦（批212）：已有草案读不出 ⇒ **中止 rc=2**，⛔ 不许把它当"没有草案"整份盖掉，账本也不回写。
+
+    这一格是上一轮的姊妹缺陷：合并语义一旦存在，"旧文件坏了"就变成**丢人审成果**的路径，
+    处置必须与"草案写不出"同形（两半要么都成要么都不动）。
+    """
+    out = tmp_path / "draft.json"
+    out.write_text("{坏掉的草案 no json\n", encoding="utf-8")
+    before = out.read_text(encoding="utf-8")
+    _write_ledger(ledger_file, [_row(ROW_DEGRADED)])
+    ledger_before = ledger_file.read_text(encoding="utf-8")
+
+    assert main(["--ledger", str(ledger_file), "--out", str(out)]) == 2
+    assert out.read_text(encoding="utf-8") == before, "⛔ 坏草案不许被覆盖"
+    assert ledger_file.read_text(encoding="utf-8") == ledger_before, "账本一个字不动"
+
+    # 阳性对照：缺 cases 数组（能解析但形状不对）同样中止，不是"当成空草案继续跑"
+    out.write_text(json.dumps({"version": 2, "note": "n"}, ensure_ascii=False), encoding="utf-8")
+    assert main(["--ledger", str(ledger_file), "--out", str(out)]) == 2
 
 
 if __name__ == "__main__":                     # noqa: 只给手工单跑用
