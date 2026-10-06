@@ -69,6 +69,16 @@ public class CommentAiService {
     }
 
     private final PortalCommentAiDao commentAiDao;
+
+    /**
+     * 批200 · 评价 AI 分析的**失败账**（批165 变更单落码；表 {@code pms_comment_ai_fail_log}）。
+     *
+     * <p>🔴 <b>@Autowired 字段注入，⛔ 不进构造子</b> —— 本类有多处手搓夹具直接 {@code new}（批166 的教训），
+     * 加构造参数会把它们一并打红。为 null 时（夹具没注入）所有写账自动跳过，链照常跑。
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.dev.mall.portal.dao.CommentAiFailLogDao commentAiFailLogDao;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /** 配了 base-url 才有客户端；没配 = 这功能没开（⛔ 不是起不来，评价提交照常）。 */
@@ -126,13 +136,52 @@ public class CommentAiService {
         }
     }
 
+    /**
+     * 批200 · 写失败账（**旁账**）：先 {@code bumpPending}（已有 PENDING 就累加次数），影响 0 行才 {@code insertFailure}。
+     *
+     * <p>🔴 整段自包 try：⛔ 不许因为写账失败而把分析结果丢掉，也不许把异常抛回业务线程
+     * （AGENTS「副作用不许打断主流程」，与 {@code invalidateSummary} 同一处置）。
+     *
+     * @param attemptedAction 已经判过"该分析还是该跳过"的那一次：analyze / reanalyze；
+     *                        执行之前就被丢的（队列满/停机）传 {@code null} —— ⛔ 不假装知道当时要做哪一步
+     */
+    private void recordAnalysisFailure(Long commentId, Long productId, String failReason,
+                                       String attemptedAction, String lastError) {
+        if (commentAiFailLogDao == null || commentId == null) {
+            return;
+        }
+        String err = truncate(lastError);
+        try {
+            int updated = commentAiFailLogDao.bumpPending(commentId, failReason, attemptedAction, err, 1);
+            if (updated == 0) {
+                commentAiFailLogDao.insertFailure(commentId, productId, failReason, attemptedAction, err, 1);
+            }
+        } catch (Exception e) {  // noqa: 旁账，⛔ 不许打断主流程
+            LOGGER.warn("comment_id={} 失败账写入失败（旁账，忽略）：{}", commentId, e.getClass().getSimpleName());
+        }
+    }
+
+    /** 批200 · 分析成功 ⇒ 销账（标 RESOLVED，行不删）；同样自包 try，⛔ 不许把已成功的分析带回失败。 */
+    private void resolveAnalysisFailure(Long commentId) {
+        if (commentAiFailLogDao == null || commentId == null) {
+            return;
+        }
+        try {
+            commentAiFailLogDao.resolveByComment(commentId);
+        } catch (Exception e) {  // noqa: 旁账
+            LOGGER.warn("comment_id={} 失败账销账失败（旁账，忽略）：{}", commentId, e.getClass().getSimpleName());
+        }
+    }
+
     private void submit(Long commentId) {
         try {
             submitted.incrementAndGet();
-            pool.execute(() -> analyzeOne(commentId));
+            pool.execute(() -> analyzeOne(commentId, "analyze"));
         } catch (java.util.concurrent.RejectedExecutionException e) {
             // 有界队列满了：这条评价这次不分析（下次它被重新提交时还有机会；六列保持 NULL 是诚实的）
             LOGGER.warn("评价分析队列已满，跳过 comment_id={}（已提交 {} 条）", commentId, submitted.get());
+            // 批200 · 记失败账：执行之前就被丢的 ⇒ attempted_action 传 null（⛔ 不假装知道当时要做哪一步）
+            recordAnalysisFailure(commentId, null, "queue_full", null, "RejectedExecutionException（队列已满）");
         }
     }
 
@@ -147,7 +196,7 @@ public class CommentAiService {
         if (restClient == null) {
             return new AnalyzeOutcome(false, "disabled", null);
         }
-        return analyzeOne(commentId);
+        return analyzeOne(commentId, "reanalyze");
     }
 
     /** 一次分析的结果；异步路径忽略它，重分析口用它回报。 */
@@ -222,7 +271,7 @@ public class CommentAiService {
     }
 
     /** 取一条评价 → 调分析口 → 写回。任何失败都只落日志与 metric。 */
-    AnalyzeOutcome analyzeOne(Long commentId) {
+    AnalyzeOutcome analyzeOne(Long commentId, String attemptedAction) {
         try {
             PmsComment comment = commentAiDao.selectForAnalysis(commentId);
             if (comment == null || comment.getContent() == null || comment.getContent().isBlank()) {
@@ -264,6 +313,8 @@ public class CommentAiService {
                     data.path("quality").isInt() ? data.path("quality").asInt() : null,
                     data.path("model").asText(""));
             written.incrementAndGet();
+            // 批200 · 分析成功 ⇒ 把这条评价名下所有 PENDING 销账（标 RESOLVED，行不删；旁账，自包 try）
+            resolveAnalysisFailure(commentId);
             LOGGER.info("comment_id={} 分析已回写（rows={} sentiment={} aspects={} keywords={}）",
                     commentId, rows, data.path("sentiment").asText(""), data.path("aspects").size(),
                     data.path("keywords").size());
@@ -277,6 +328,8 @@ public class CommentAiService {
             return new AnalyzeOutcome(true, null, comment.getProductId());
         } catch (RestClientResponseException e) {
             LOGGER.warn("comment_id={} 分析口回 HTTP {} ⇒ 不写回", commentId, e.getStatusCode().value());
+            recordAnalysisFailure(commentId, null, "http_status", attemptedAction,
+                    "HTTP " + e.getStatusCode().value());
             return new AnalyzeOutcome(false, "http-" + e.getStatusCode().value(), null);
         } catch (Exception e) {  // noqa: 连不上/超时/形状不对都不许回到业务线程
             // 🔴 2026-09-29 现证：原来只记最外层类名（`MyBatisSystemException`）⇒ 一线分不出是 SQL 语法、
@@ -287,6 +340,10 @@ public class CommentAiService {
             }
             LOGGER.warn("comment_id={} 分析失败（{}/{}: {}）⇒ 不写回", commentId,
                     e.getClass().getSimpleName(), root.getClass().getSimpleName(), truncate(root.getMessage()));
+            // 批200 · 分两支：连不上/超时/形状不对 = transport；回写六列自己抛（SQL 等）= task_error
+            String reason = (e instanceof org.springframework.web.client.RestClientException) ? "transport" : "task_error";
+            recordAnalysisFailure(commentId, null, reason, attemptedAction,
+                    e.getClass().getSimpleName() + "/" + root.getClass().getSimpleName() + ": " + truncate(root.getMessage()));
             return new AnalyzeOutcome(false, e.getClass().getSimpleName(), null);
         }
     }

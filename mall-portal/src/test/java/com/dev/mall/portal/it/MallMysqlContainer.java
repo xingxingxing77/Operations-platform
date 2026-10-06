@@ -44,11 +44,16 @@ final class MallMysqlContainer {
             //    ⛔ 不能把 DBA 包 `upgrade-member-ai-preference.sql` 直接挂进来 —— 它 §4 回滚段带
             //    `DROP TABLE IF EXISTS`，而本类的表数断言在**灌完全部脚本之后**才数 ⇒ 会"建 80 删 79"、
             //    断言照样绿而表不在（10-04 批141 现证，记 `plan/06` §12）。
-            "it-fixture-member-ai-preference.sql");
+            "it-fixture-member-ai-preference.sql",
+            // 🔴 批200：批165 的**评价 AI 分析失败账** `pms_comment_ai_fail_log`（与 `pms_es_sync_fail_log` 同形制）。
+            //    挂它是因为本批新写的 DAO+XML **六条语句全钉在这张表上** —— 夹具库里没有它，
+            //    「语句在真 MySQL 上跑不跑得通」就只剩 mock 测过（同批167 挂 T-54 的理由）。
+            //    整份脚本零 `DROP TABLE`（只有 CREATE IF NOT EXISTS）⇒ 安全进夹具；表数 +1。
+            "upgrade-comment-ai-fail.sql");
 
     /** T0 实测读数：MySQL 5.7 的 dump + 若干 upgrade 灌进 mysql:8.0 = 78 张表；🔴 批76 加 T-56 那张表 ⇒ **79**；
-     *  🔴 批142 加 T-53 那张表（抽出来的建表段夹具）⇒ **80** */
-    private static final int EXPECTED_TABLES = 80;
+     *  🔴 批142 加 T-53 那张表（抽出来的建表段夹具）⇒ **80**；🔴 批200 加批165 失败账那张表 ⇒ **81** */
+    private static final int EXPECTED_TABLES = 81;
 
     private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
             .withDatabaseName("mall_it")
