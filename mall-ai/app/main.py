@@ -41,6 +41,7 @@ from app.agents.cs import build_graph
 from app.checkpoint import open_checkpoint
 from app.memory.preference import PreferenceStore
 from app.cost import LEDGER, record_usage
+from app.problem_ledger import PROBLEMS
 from app.security.auth import SCOPE_CHAT, SCOPE_SEARCH, Auditor, ScopeDenied, require_scope
 from app.security.prompt_boundary import wrap_user_data
 from app.ticket import Grant, PortalUnreachable, TicketRejected, resolve_ticket
@@ -661,6 +662,8 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
         # HTTP 200 + `X-AI-Fallback: true` + `delta(话术)` + `done(finishReason=fallback)`。
         # 原来那句「不能让前端把部署断了误读成票过期」仍然成立 —— 换的是降级，不是换 401。
         LOGGER.warning("trace_id=%s Java 通道不可用（%s）⇒ 对外降级", trace_id, type(e).__name__)
+        PROBLEMS.record("channel-degraded", trace_id=trace_id, content=body.content,
+                        error=type(e).__name__)
         return _degraded_stream(request_id, trace_id)
 
     # 批70-1 判据②：权限只按票上的 scope 判（D43 裁决 4），不足 ⇒ 403 + 审计留痕。
@@ -718,6 +721,8 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
         LOGGER.error("trace_id=%s 对话图未捕异常 ⇒ 降级（不是 500）：%s: %s",
                      trace_id, type(e).__name__, str(e)[:200])
         graph_span.end(level="ERROR", status_message=f"{type(e).__name__}: {e}"[:200])
+        PROBLEMS.record("graph-error", trace_id=trace_id, content=body.content,
+                        error=f"{type(e).__name__}: {e}")
         recorder.end(metadata=_trace_meta(thread_id=thread_id, frames=0, finish="graph-error",
                                           fallback=True, disconnected=False, started=started,
                                           usage={}, error=f"{type(e).__name__}: {e}"),
@@ -757,6 +762,8 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
         LOGGER.error("trace_id=%s 图计划消化异常 ⇒ 降级（不是 500）：%s: %s",
                      trace_id, type(e).__name__, str(e)[:200])
         graph_span.end(level="ERROR", status_message=f"{type(e).__name__}: {e}"[:200])
+        PROBLEMS.record("graph-error", trace_id=trace_id, content=body.content,
+                        error=f"{type(e).__name__}: {e}")
         recorder.end(metadata=_trace_meta(thread_id=thread_id, frames=0, finish="graph-error",
                                           fallback=True, disconnected=False, started=started,
                                           usage={}, error=f"{type(e).__name__}: {e}"),
@@ -788,6 +795,11 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
             finally:
                 # ⛔ 这一路**不报 usage**：`state.llm.last_usage` 是应用级可变量，零生成的轮次没打模型，
                 # 读它会上一轮的 token 记到这一轮头上（宁可缺这一格，也不要一条假的成本读数）。
+                if degraded:
+                    # 批207：图自己标的降级也是"没按设计走"的问题轮 —— 进账本给 harvest 收
+                    PROBLEMS.record("turn-degraded", trace_id=trace_id, content=body.content,
+                                    intent=cs.get("intent"), rule=cs.get("intent_rule"),
+                                    finishReason=finish_reason)
                 recorder.end(metadata=_trace_meta(thread_id=thread_id, frames=frames,
                                                   finish=finish_reason, fallback=degraded,
                                                   disconnected=disconnected, started=started,
@@ -824,6 +836,9 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
     if preflight_error is not None:
         LOGGER.warning("trace_id=%s 首 token 失败 ⇒ 降级：%s: %s", trace_id,
                        type(preflight_error).__name__, preflight_error)
+        PROBLEMS.record("first-token-fail", trace_id=trace_id, content=body.content,
+                        intent=cs.get("intent"), rule=cs.get("intent_rule"),
+                        error=type(preflight_error).__name__)
 
     async def event_stream():
         frames = 0
@@ -859,6 +874,8 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                 # max_tokens 太小 ⇒ 静默回空」这格必须看得见。只记 WARNING，不改对外帧形状。
                 if first_piece is None:
                     LOGGER.warning("trace_id=%s 模型零内容返回（finishReason=stop 但 0 个 delta）", trace_id)
+                    PROBLEMS.record("llm-empty-reply", trace_id=trace_id, content=body.content,
+                                    intent=cs.get("intent"), rule=cs.get("intent_rule"))
                 yield done("stop", ai_fallback, trace_id)
                 frames += 1
         except asyncio.CancelledError:
@@ -873,6 +890,8 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
             # 中途断：头已经随第一帧发出去了，补不了 X-AI-Fallback，只能在 done 帧里交代
             # （这是响应头时序的表达能力边界，不是缺陷；批70 的心跳帧会把它挪到头之后）
             LOGGER.error("trace_id=%s 流中途异常：%s: %s", trace_id, type(e).__name__, e)
+            PROBLEMS.record("mid-stream-error", trace_id=trace_id, content=body.content,
+                            error=f"{type(e).__name__}: {e}")
             if not disconnected:
                 yield done("error", True, trace_id)
                 frames += 1
