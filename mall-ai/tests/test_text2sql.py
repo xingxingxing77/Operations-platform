@@ -69,6 +69,14 @@ def test_tolerates_brace_preamble_before_the_object() -> None:
     assert got.view == "v_ai_product_overview" and got.limit == 10
 
 
+def test_tolerates_lone_brace_inside_a_string_value() -> None:
+    # 🔴 批186：like 值里落单的 `{` 不该把括号计数带偏（朴素计数版会一个候选都产不出）
+    raw = ('{"view":"v_ai_product_overview","columns":["product_id"],'
+           '"filters":[{"col":"product_name","op":"like","value":"%{华为%"}],"limit":5}')
+    got = parse_query_object(raw)
+    assert got.view == "v_ai_product_overview" and got.limit == 5
+
+
 @pytest.mark.parametrize("raw", [
     'no json here at all',
     '{"view":"v_ai_product_overview"}',                                   # 缺 columns

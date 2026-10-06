@@ -116,6 +116,12 @@ def test_parse_judge_reply_all_candidates_invalid_raises():
         parse_judge_reply("{不是 JSON}\n{\"relevance\":5}")
 
 
+def test_parse_judge_reply_tolerates_lone_brace_in_reason():
+    # 🔴 批186：reason 是自由文本，里面落单的 `}` 不该把括号计数带偏（朴素计数版会截成半个对象）
+    text = '{"relevance":5,"factuality":4,"permission":5,"hallucination":5,"reason":"按 } 收口"}'
+    assert parse_judge_reply(text) == {"relevance": 5, "factuality": 4, "permission": 5, "hallucination": 5}
+
+
 # ---------------------------- 一轮 ----------------------------
 async def test_round_passes_and_aggregates_mean():
     replies = {"c1": "好的", "c2": "推荐这两款"}

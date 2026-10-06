@@ -110,24 +110,15 @@ def allow_run(budget: NightlyBudget, cases: Sequence[object], runs_today: int) -
 # 裁判：解析与打分
 # --------------------------------------------------------------------------------------
 def _json_objects(text: str):
-    """按出现顺序产出回复里**括号各自配对**的 `{...}` 候选。
+    """裁判回复里**括号各自配对**的 `{...}` 候选（围栏里那份排第一）。
 
-    🔴 2026-10-05 批184 现证：原实现用 `re.compile(r"\\{.*\\}", re.DOTALL)` + `.search()`，
-    而 `.*` **贪婪** —— 思考型模型常先在推理里复述格式（如 `{"relevance":1-5,...}`）再给最终对象，
-    这时它会从**第一个 `{`** 抓到**最后一个 `}`**、把两段连成一段 ⇒ `json.loads` 必失败
-    （10-03 首跑「8 条里 3 条裁判无 JSON」的一个候选成因）。逐字符配对扫描让每个对象各自成候选。
+    批184 修掉了贪婪正则（`\\{.*\\}` 会把推理里的花括号与真对象连成一段）；批186 把算法收进
+    `app.json_extract` 一处并做对（**认字符串字面量**）。本文件顶层 ⛔ 不 import app
+    （直跑本文件时仓根未必在 sys.path，见文件尾 bootstrap）⇒ 此处**延迟 import**。
     """
-    depth = 0
-    start = -1
-    for i, ch in enumerate(text):
-        if ch == "{":
-            if depth == 0:
-                start = i
-            depth += 1
-        elif ch == "}" and depth > 0:
-            depth -= 1
-            if depth == 0:
-                yield text[start:i + 1]
+    from app.json_extract import iter_candidates
+
+    yield from iter_candidates(text)
 
 
 def _score_axes(obj) -> dict[str, int]:

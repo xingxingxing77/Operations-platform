@@ -59,6 +59,14 @@ def test_tolerates_brace_preamble_before_the_object() -> None:
     assert got.discount_kind == 0 and got.amount == 50.0
 
 
+def test_tolerates_lone_brace_inside_rationale() -> None:
+    # 🔴 批186：rationale 是自由文本，里面落单的 `}` 不该把括号计数带偏
+    raw = ('{"name":"双十一满减","discountKind":0,"amount":30,"minPoint":0,"days":7,'
+           '"rationale":"门槛放在 } 上方一档"}')
+    got = parse_proposal(raw)
+    assert got.amount == 30.0
+
+
 @pytest.mark.parametrize("bad", [
     "no json at all",
     '[1,2]',

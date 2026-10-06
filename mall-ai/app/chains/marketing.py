@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from app.cost import record_usage
+from app.json_extract import iter_candidates
 from app.security.prompt_boundary import wrap_user_data
 
 #: 卡片类型。⚠️ 前端（H5/admin）有 `card.kind` 白名单 —— 新增 kind 要**两端同批**改，
@@ -99,28 +100,12 @@ def parse_proposal(raw: str) -> Proposal:
 
 
 def _json_candidates(raw: str) -> list[str]:
-    """模型输出里所有**括号各自配对**的 `{...}` 候选（围栏里的排第一，其后是正文里逐个配对的）。
+    """候选：围栏里的排第一，其后是正文里逐个配对的 `{...}`。
 
-    🔴 2026-10-05 批185：原实现取 `text.find("{")` 到 `text.rfind("}")` 那一段 —— **贪婪**，
-    会把「推理/散文里出现的 `{...}`」与真正的对象**连成一段** ⇒ `json.loads` 必失败
-    （与 `jobs/nightly_eval.py` 批184、`app/text2sql.py` 批185 同族缺陷）。
+    🔴 批184/185 曾各自手搓这个扫描（贪婪版会把推理里的花括号与真对象连成一段）；
+    批186 收进 `app.json_extract` 一处并做对（**认字符串字面量** —— 字符串里落单的 `{`/`}` 不再带偏计数）。
     """
-    text = (raw or "").strip()
-    cands: list[str] = []
-    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
-    if fenced:
-        cands.append(fenced.group(1))
-    depth, start = 0, -1
-    for i, ch in enumerate(text):
-        if ch == "{":
-            if depth == 0:
-                start = i
-            depth += 1
-        elif ch == "}" and depth > 0:
-            depth -= 1
-            if depth == 0:
-                cands.append(text[start:i + 1])
-    return cands
+    return list(iter_candidates(raw))
 
 
 def _first_valid_json(raw: str, validate: Callable[[dict[str, Any]], Proposal]) -> Proposal:

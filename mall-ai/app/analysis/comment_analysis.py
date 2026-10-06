@@ -16,11 +16,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from dataclasses import dataclass, field
 from typing import Any
 
 from app.cost import record_usage
+from app.json_extract import iter_candidates
 from app.security.prompt_boundary import wrap_user_data
 
 #: aspect 白名单（**代定待业务复核**）：聚合表 `pms_comment_ai_aspect` 按它分组，
@@ -145,24 +145,13 @@ def parse_analysis(raw: str, source_text: str) -> Analysis:
 
 
 def _extract_json(raw: str) -> dict[str, Any]:
-    """模型有时会包 ```json ``` 或加一句话 ⇒ 抠出第一个平衡的大括号对象；抠不出就抛。"""
-    fenced = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', raw, re.S)
-    candidate = fenced.group(1) if fenced else None
+    """模型有时会包 ```json ``` 或加一句话 ⇒ 抠出第一个平衡的大括号对象；抠不出就抛。
+
+    批186：扫描收进 `app.json_extract`（**认字符串字面量** —— 正文里落单的 `{`/`}` 不再带偏计数）。
+    """
+    candidate = next(iter_candidates(raw), None)
     if candidate is None:
-        start = raw.find('{')
-        if start < 0:
-            raise AnalysisUnavailable('no-json')
-        depth = 0
-        for idx in range(start, len(raw)):
-            if raw[idx] == '{':
-                depth += 1
-            elif raw[idx] == '}':
-                depth -= 1
-                if depth == 0:
-                    candidate = raw[start:idx + 1]
-                    break
-    if candidate is None:
-        raise AnalysisUnavailable('unbalanced-json')
+        raise AnalysisUnavailable('unbalanced-json' if '{' in (raw or '') else 'no-json')
     try:
         payload = json.loads(candidate)
     except json.JSONDecodeError as e:

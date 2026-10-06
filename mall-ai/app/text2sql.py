@@ -16,12 +16,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.cost import record_usage
+from app.json_extract import iter_candidates
 from app.security.prompt_boundary import wrap_user_data
 
 #: 可查视图与它们的暴露列（🔴 Java 侧 `AiQueryGate.VIEW_COLUMNS` 的提示词副本，见模块注释）。
@@ -102,29 +102,12 @@ SYSTEM_PROMPT = (
 
 
 def _json_candidates(raw: str) -> list[str]:
-    """模型输出里所有**括号各自配对**的 `{...}` 候选（围栏里的排第一，其后是正文里逐个配对的）。
+    """候选：围栏里的排第一，其后是正文里逐个配对的 `{...}`。
 
-    🔴 2026-10-05 批185：原实现取 `text.find('{')` 到 `text.rfind('}')` 那一段 —— **贪婪**，
-    会把「推理/散文里出现的 `{...}`」与真正的对象**连成一段** ⇒ `json.loads` 必失败
-    （与 `jobs/nightly_eval.py` 批184 修掉的那类缺陷同族；本模块提示词要求"只输出 JSON"，
-    所以走的就是这条**无围栏**的主要路径）。逐字符配对扫描让每个对象各自成候选。
+    🔴 批184/185 曾各自手搓这个扫描（贪婪版会把推理里的花括号与真对象连成一段）；
+    批186 收进 `app.json_extract` 一处并做对（**认字符串字面量** —— 字符串里落单的 `{`/`}` 不再带偏计数）。
     """
-    text = (raw or '').strip()
-    cands: list[str] = []
-    fenced = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', text, re.S)
-    if fenced:
-        cands.append(fenced.group(1))
-    depth, start = 0, -1
-    for i, ch in enumerate(text):
-        if ch == '{':
-            if depth == 0:
-                start = i
-            depth += 1
-        elif ch == '}' and depth > 0:
-            depth -= 1
-            if depth == 0:
-                cands.append(text[start:i + 1])
-    return cands
+    return list(iter_candidates(raw))
 
 
 def parse_query_object(raw: str) -> QueryObject:

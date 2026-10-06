@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from app.cost import record_usage
+from app.json_extract import first_json_object
 from app.retrieval.rerank import RerankOutcome
 from app.security.prompt_boundary import wrap_user_data
 
@@ -209,20 +210,15 @@ def _parse_order(raw: str, ids: list[int]) -> list[int] | None:
 
 
 def _json_object(raw: str) -> dict | None:
-    """抠出第一个平衡的大括号对象（模型偶尔包 ```json ``` 或加一句话）；抠不出回 None。"""
-    start = raw.find('{')
-    if start < 0:
+    """抠出第一个平衡的大括号对象（模型偶尔包 ```json ``` 或加一句话）；抠不出回 None。
+
+    批186：扫描收进 `app.json_extract`（**认字符串字面量** —— 字符串里落单的 `{`/`}` 不再带偏计数）。
+    """
+    candidate = first_json_object(raw)
+    if candidate is None:
         return None
-    depth = 0
-    for idx in range(start, len(raw)):
-        if raw[idx] == '{':
-            depth += 1
-        elif raw[idx] == '}':
-            depth -= 1
-            if depth == 0:
-                try:
-                    payload = json.loads(raw[start:idx + 1])
-                except json.JSONDecodeError:
-                    return None
-                return payload if isinstance(payload, dict) else None
-    return None
+    try:
+        payload = json.loads(candidate)
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) else None
