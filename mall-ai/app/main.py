@@ -871,11 +871,21 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                 yield delta(piece)
             if not disconnected:
                 # 批206：模型零内容（无异常、0 个 delta）—— llm.py:63 现证的「思考型模型
-                # max_tokens 太小 ⇒ 静默回空」这格必须看得见。只记 WARNING，不改对外帧形状。
+                # max_tokens 太小 ⇒ 静默回空」这格必须看得见（账本记 llm-empty-reply）。
+                # 🔴 批224（用户 blanket 授权）：对外形状从「空 done(stop)」改成**降级话术帧** ——
+                # 空白回答对用户就是"什么都没发生"；而这一支与 B-F6 的两支（首 token 失败 / 票根问不到）
+                # 本质同类：模型这一轮交不出内容。⇒ 复用既有降级形状（delta(话术) + done(fallback, true)，
+                # 对前端**零新增形状**），用户拿到「正常气泡 + 降级标识」+ 一句可理解的话。
+                # ⛔ 账本分类不变（仍单记 llm-empty-reply，与 first-token-fail 分开）。
                 if first_piece is None:
                     LOGGER.warning("trace_id=%s 模型零内容返回（finishReason=stop 但 0 个 delta）", trace_id)
                     PROBLEMS.record("llm-empty-reply", trace_id=trace_id, content=body.content,
                                     intent=cs.get("intent"), rule=cs.get("intent_rule"))
+                    yield delta(FALLBACK_TEXT)
+                    yield done("fallback", True, trace_id)
+                    frames += 1
+                    stream_finish = "fallback"
+                    return
                 yield done("stop", ai_fallback, trace_id)
                 frames += 1
         except asyncio.CancelledError:

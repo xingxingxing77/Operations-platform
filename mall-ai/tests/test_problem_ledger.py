@@ -14,6 +14,7 @@ import pytest
 
 from conftest import open_stream, parse_frames
 
+from app.main import FALLBACK_TEXT
 from app.problem_ledger import DEFAULT_MAX_BYTES, DEFAULT_PATH, PROBLEMS
 
 TID = "c35aecce733f4f9491f24942d9e36b4f"
@@ -135,14 +136,20 @@ async def test_8_first_token_failure_records(build_app, ledger):
 
 
 async def test_9_empty_model_reply_records(build_app, ledger):
-    """判据⑨：模型零内容（无异常 0 delta）⇒ llm-empty-reply —— llm.py:63 那格"静默回空"从此有账。"""
+    """判据⑨：模型零内容（无异常 0 delta）⇒ llm-empty-reply —— llm.py:63 那格"静默回空"从此有账。
+
+    🔴 批224 形状翻面（旧钉「形状不变：只有 done 帧（改形状另立批）」的原文留档在批224 日志）：
+    对外从「空 done(stop)」改成**降级话术帧**（delta(FALLBACK_TEXT) + done(fallback, true)，与 B-F6 两支同形）。
+    """
     app = build_app(pieces=())
     status, headers, body = await open_stream(app)
     assert status == 200
     frames = parse_frames(body)
-    assert [n for n, _ in frames] == ["done"], "形状不变：只有 done 帧（改形状另立批）"
+    assert [n for n, _ in frames] == ["delta", "done"], "零内容轮现在说降级话术（批224），不再是空回答"
+    assert frames[0][1]["text"] == FALLBACK_TEXT, "第一帧就是降级话术原文"
+    assert frames[1][1]["finishReason"] == "fallback" and frames[1][1]["aiFallback"] is True, "done 帧复用 B-F6 形状"
     rows = ledger.load()
-    assert len(rows) == 1 and rows[0]["kind"] == "llm-empty-reply"
+    assert len(rows) == 1 and rows[0]["kind"] == "llm-empty-reply", "⛔ 账本分类不变（仍单记空内容这一格）"
 
 
 def test_10_pytest_never_touches_the_operator_ledger():

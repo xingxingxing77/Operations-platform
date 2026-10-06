@@ -62,7 +62,7 @@
 | 真 HTTP 401 + `code:40101` | 票缺失 / 过期 / 不认识 | 重换票重发一次，**不登出**（B-F2：本条通道的 401 不表达别的语义） |
 | 真 429 | Sentinel 限流 | 只看 HTTP status，不解析 body、不重试 |
 | HTTP 200 + `code!=200` | 业务失败 | 轻提示 |
-| HTTP 200 + `done.aiFallback=true`（响应头 `X-AI-Fallback: true`） | **下游不可用** ⇒ 降级话术（模型首 token 失败 / Java 票根问不到，两条同形） | 正常气泡 + 降级标识（B-F6：两处同义） |
+| HTTP 200 + `done.aiFallback=true`（响应头 `X-AI-Fallback: true`） | **这一轮交不出内容** ⇒ 降级话术（模型首 token 失败 / Java 票根问不到 / **模型零内容返回**（批224 起，0 delta 不再回空白帧），三条同形） | 正常气泡 + 降级标识（B-F6：三处同义） |
 
 🔴 **2026-09-29 批70 更正：原「真 HTTP 503 + `code:50300`（部署断）」一档已撤**（改前/改后两读数见 `logs/2026-09-29-批70-剩余半边-判据五六与两个可选键.md`）：Java 通道不可用（`POST /internal/ai/ticket/verify` 问不到）改成**降级**——改前真调是 `503 + code:50300`（前端只渲染一句通用「AI 服务异常（503）」，`mall-app-web/src/apis/ai.ts` 现证），改后是 `200 + X-AI-Fallback: true + delta + done(finishReason=fallback)`。两条理由：① FA0 冻结契约（`plan/04` §6 错误判别行）里没有 50300 这一档，而 200+fallback 是 B-F6 的一等公民；② A1 验收原文就是「下游不可用 ⇒ HTTP 200，不是 500」。原义「**不许**把部署断伪装成票过期（401）」不变；运维面靠 mall-ai 侧一条带 traceId 的 WARNING 留痕。
 
