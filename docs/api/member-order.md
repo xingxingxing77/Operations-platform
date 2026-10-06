@@ -276,6 +276,12 @@
 
 ⚠️ **未做且不能现在做**：`plan/06` §9 的「IP 第二桶」（同来源对不同手机号轮着申请）—— 网关匿名流量共用一个源 IP 且 `trusted-proxies` 从未配置（`docs/api/search.md:94-102` 现证同一根因），按明文 IP 加桶会把 NAT 后的真实用户整批挡死 ⇒ 排在 `trusted-proxies` 之后，属移交件。
 
+### 5.12 券包读口对 `start_time IS NULL` 的判定（P-40，批220，零 DDL）
+
+- 🔴 **规则**：`sms_coupon.start_time` 可空（列可空、建券路径可留空）⇒ **空 = 没设开始 = 视为已开始**。`GET /member/coupon/list` 的未使用/已使用两组按 `(start_time IS NULL OR NOW() > start_time)` 判定（`SmsCouponHistoryDao.xml#getCouponList`）；已过期组只看 `end_time`，不受影响。
+- **改前症状**（PC 批73 活体成对读数）：空开始券领得到（`listHistory` 见）、结算页勾得上（`getDetailList` 压根不判 start_time），唯独**券包三组全不可见**——同券两说。批220 的真库 IT `MemberCouponListSqlIT` 4/4 钉住四种形状（空开始可见 / 正常券阳性对照 / 未来开始被挡且改回过去即出现 / 已结束与**他人券**不进列表）；变异摘容忍 ⇒ 恰红「空开始」那条。
+- ⚠️ **现网计数（修前量的）**：云机 dev `sms_coupon` 6 行、`start_time IS NULL` **0 行**（阳性对照 `IS NOT NULL` = 6）⇒ 今天不构成活体事故、**路径可达**（批73 夹具实证）——「可达的坑」与「正在发生的洞」两种话要分开写。
+
 ## 6. C 端「申请售后」入口（`POST /returnApply/create`）—— 批23 接线后的真实契约
 
 **入口形状**（`mall-app-web`，09-24 批23 第一棒接线；批26 扩到 `status=1`）：订单详情页 `orderDetail.vue` 在 `order.status === 3` 与 `order.status === 1` 两组按钮里均有「申请售后」，开**同页内联填单层**，选订单项 + 填四项后提交；**没有新路由、没有新页面、零新依赖**。
