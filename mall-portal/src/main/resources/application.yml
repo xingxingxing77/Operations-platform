@@ -195,6 +195,10 @@ mall:
       access-key-secret:
       sign-name:
       template-code:
+      # ↓ 批232：投递接线补齐后新增的三格。**都不是密钥**，所以给了默认值；⛔ 别把它们当"要填的凭据"
+      region: cn-hangzhou #SDK 建 profile 用的地域
+      endpoint: dysmsapi.aliyuncs.com #通用包 aliyun-java-sdk-core 的 CommonRequest 走显式 domain（不依赖 SDK 内置端点表）
+      template-param-key: code #🔴 唯一一处本仓证不了的事实：控制台建模板时定的那个变量名。拿到模板必须核对这一格
   web:
     max-page-size: 100 #列表接口 pageSize 上界，由 mall-common 的 RequestParamGuardInterceptor 统一拦
     max-batch-ids: 200 #?ids= 批量操作单次条数上界

@@ -100,6 +100,18 @@
             <artifactId>minio</artifactId>
         </dependency>
 
+        <!-- 🔴 批232：自助找回/注册验证码的**真投递**要用阿里云 dysmsapi 的 SendSms。
+             刻意**不引** `aliyun-java-sdk-dysmsapi` 那枚专用包（它只是请求/响应 POJO，本机 ~/.m2 没有、离线也拉不动），
+             改用通用包 `aliyun-java-sdk-core` 的 `CommonRequest`（本仓 .m2 里有 4.7.8），
+             签名由 SDK 做 —— ⛔ 绝不手写签名（06 §10 原话：自己给自己出一个"期望签名"＝恒真断言）。
+             版本写死在这里而不是根 pom：它是**一枚通道细节**，不是全仓共用栈（同 minio 那行的处理方式不一样，
+             因为 minio 两仓都在用；这里只有 portal 会发短信）。 -->
+        <dependency>
+            <groupId>com.aliyun</groupId>
+            <artifactId>aliyun-java-sdk-core</artifactId>
+            <version>4.7.8</version>
+        </dependency>
+
         <!-- 阶段六集成测试（队列 Q5）。版本由 spring-boot-dependencies 统一管理（testcontainers 1.21.4）；
              镜像一律用本地已有的标准短名 mysql:8.0 / redis:7 / rabbitmq:3.9.11-management，
              本机 Docker Hub 直连不通，写成本地没有的 tag 会当场触发拉取并失败 -->
