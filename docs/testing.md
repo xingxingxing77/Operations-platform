@@ -1214,5 +1214,7 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
 - **读数**：IT 3/3（29.11 s）；门禁 **417 不回退**（42.823 s，只动 XML 资源 + 新 IT）；`baseline_it_combined` 261 真数 **+3 推算 ⇒ 期望 264**。
 - ⚠️ 一条环境记实：`mvn -o -pl mall-portal package` 的最后一步 docker-maven-plugin 拉 `openjdk:17` 被镜像源 **403** 拒 ⇒ BUILD FAILURE，
   但 **fat jar 在此之前已完整生成**（`BOOT-INF/classes/dao/SmsCouponHistoryDao.xml` 17:01 在包内、`java -jar` 跑通复核正是它）⇒ 如实记，⛔ 不把"镜像没打成"混成代码问题。
-- 🟡 **同族未动的半格（登记）**：`getCouponList`（券包读口）的 LEFT JOIN 对悬空行会回一条**全空字段的券**（不 NPE，属显示层），
-  本批范围不含它 —— 留给券包展示那条线评估（PC 批80 的视觉轮复跑时可顺带看一眼）。
+- 🟡 **同族半格复核（本批顺手，17:5x 降级自己前半句）**：`getCouponList`（券包读口）对悬空行 —— **券包三组（`useStatus` 0/1/2）都到不了它**：
+  组 0/1 要 `c.end_time > NOW()`、组 2 要 `NOW() > c.end_time`，悬空行两列皆 NULL ⇒ NULL 比较为假、行被滤掉 ⇒ 「全空字段的券」在这三组**不会出现**。
+  ⚠️ 唯一可达路径 = **不带 `useStatus` 的裸调用**（XML 里两个 `<if>` 全不生效 ⇒ 无条件返回、含悬空行）；两个前端都带参（PC 券包固定传 0/1/2）⇒ 实际不触发。
+  要不要给裸调用也兜一层，登记给券包线评估。
