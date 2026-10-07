@@ -150,6 +150,9 @@ class AdminAuthGuardIT {
         //    GET /actuator/info => 200、GET /actuator/metrics => 200（MVC HandlerInterceptor 覆盖不到 actuator；
         //    与 javap 证据一致：Boot 的 WebMvcEndpointManagementContextConfiguration 不给端点映射挂用户拦截器）；
         //    POST /actuator/loggers（已从 exposure 摘掉、端点不存在）=> 401（经 /error 兜底被登录守卫接住）。
+        //    ⚠️ 批231 起 /error 已从守卫白名单排除：真实容器的 ERROR 分发那趟没有 Sa-Token 上下文，
+        //    拦它会把任意错误放大成 Tomcat HTML 500（批88/231 实测）⇒ 本档现在应是 404（带 ERROR 属性的
+        //    正常错误分发），断言 isIn(401,404) 同时接住改前/改后两态——本条钉的是安全性质「不可写」。
         //    本判据钉的是安全性质：匿名不许拿到 200（能改日志级别）。
         MvcResult result = mockMvc.perform(post("/actuator/loggers/com.dev.mall")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -178,5 +181,24 @@ class AdminAuthGuardIT {
                 .as("阳性对照：带登录态要能穿过守卫到业务层（该 id 不存在 ⇒ 业务体失败码，但 HTTP 200、不是 401）")
                 .isEqualTo(200);
         assertThat(authed.getResponse().getContentAsString()).doesNotContain(DENY_TEXT);
+    }
+
+    // ===== 判据 6（批231）=====
+    @Test
+    @DisplayName("判据6：GET /error 不被登录守卫拒（真实容器的 ERROR 分发那趟 Sa-Token 上下文未初始化，拦它会把任意错误放大成 HTML 500）")
+    void errorDispatchIsNotInterceptedByLoginGuard() throws Exception {
+        // 批88 真后端实测的机制（栈：AdminAuthWebConfig$AdminLoginInterceptor.preHandle:85 ←
+        // StandardHostValve.custom → ApplicationDispatcher.forward → /error）：
+        // 错误一旦落到容器的 ERROR 分发，Sa-Token 上下文没人再初始化，checkLogin 直接抛
+        // SaTokenContextException ⇒ 客户端拿到的是 Tomcat HTML 500（两支 type=NaN 的 400 与 feign 503 均复现）。
+        // MockMvc 这层没有容器分发，改前会走成"守卫 401"（见判据 4d 的批A 读数）——本条钉的是
+        // **/error 不再被守卫接住**：改前 401+文案，改后放行到 /error 自己的处理（状态码不作数）。
+        MvcResult result = mockMvc.perform(get("/error")).andReturn();
+        assertThat(result.getResponse().getStatus())
+                .as("改前：/error 被守卫接住 ⇒ 401（而真实容器同一拦截会 500/HTML）；改后：不属于守卫管的面")
+                .isNotEqualTo(401);
+        assertThat(result.getResponse().getContentAsString())
+                .as("守卫文案不许出现 —— 出现即说明 /error 又被拦了")
+                .doesNotContain(DENY_TEXT);
     }
 }

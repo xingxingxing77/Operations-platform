@@ -75,3 +75,20 @@
 
 本文件**全部是纸面**：第 1 节的四个读数是 grep/文件现证，第 2~6 节没有一条跑过。
 谁执行谁负责把第 5 节五条判据跑出真实读数，并按 §6 六件套回写。
+
+---
+
+## 9. 补录（批231，2026-10-07）：`/error` 从守卫白名单排除 —— 错误分发那趟没有 Sa-Token 上下文
+
+批88 真后端验证实测：任何错误都会经容器的 ERROR 分发再进一次 MVC 拦截链
+（栈：`AdminAuthWebConfig$AdminLoginInterceptor.preHandle:85` ← `StandardHostValve.custom` → `ApplicationDispatcher.forward` → `/error`），
+而那一趟 Sa-Token 上下文未初始化 ⇒ `checkLogin` 抛 `SaTokenContextException`，把**任意** 400/500 放大成 Tomcat HTML 500
+（两例：`type=NaN` 的 400 与 feign 503）。
+**批231 修法**：`WHITE_LIST` 增 `"/error"`（一条，带机制注释）；`/error` 不做登录校验也不泄内容
+（Boot 默认错误体仅 timestamp/status/error/path，`include-message=never`）。
+判据 = `AdminAuthGuardIT` 判据6「GET /error 不被守卫拒」（类 8→9；变异摘掉该行 ⇒ 1/1 FAILURE）；
+成对读数 = 400 类 `text/html(Tomcat 体)` → `application/json {status:400…}`、匿名 `/error` 401(守卫) → 放行、
+`SaTokenContextException` 日志 9 行 → 0；门禁 `mvn -o test` 417 不回退。
+⚠️ 本文 §8「未验边界」写于纸面阶段；批28 已执行（判据 `AdminAuthGuardIT`），本条是该守卫的第二笔行为变更。
+⚠️ 观测点风险（本批学习面）：同一拦截器在 MockMvc（判据 4d：401）与真实容器 ERROR 分发（批88：500/HTML）表现不同——
+当年 4d 的注释把前者当成了全部事实，已就地更正。

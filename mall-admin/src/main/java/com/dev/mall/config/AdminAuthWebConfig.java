@@ -42,7 +42,7 @@ import java.nio.charset.StandardCharsets;
 public class AdminAuthWebConfig {
 
     /**
-     * 白名单三条，各有理由：
+     * 白名单四条，各有理由（第 4 条见下）：
      * <ul>
      *   <li>{@code /admin/login}：拿 token 的那一发；</li>
      *   <li>{@code /internal/**}：服务间口，已由 mall-common 的 {@code InternalAuthConfig}
@@ -50,6 +50,11 @@ public class AdminAuthWebConfig {
      *   <li>{@code /actuator/health}：探针/编排要用。🔴 其余 actuator 端点（info/metrics/loggers/threaddump）
      *       收口后需要登录态 —— loggers 还能改日志级别，匿名可写是真实暴露面；若 Boot Admin 采集要用，
      *       要么给采集带 token，要么在这里显式加白名单（登记在批28 交付说明里，未擅自放开）。</li>
+     *   <li>{@code /error}：🔴 **必须排除**（批231）—— 任何错误都会经容器的 ERROR 分发再进一次 MVC 拦截链，
+     *       而那一趟 Sa-Token 上下文未初始化 ⇒ 少了这条，{@code checkLogin} 抛 SaTokenContextException，
+     *       把<b>任意</b> 400/500 放大成 Tomcat HTML 500（批88 实测：type=NaN 的 400 与 feign 503 两例；
+     *       机制栈见 logs/2026-10-07-批231-错误分发与守卫白名单.md）。/error 不做登录校验也不泄内容：
+     *       Boot 默认错误体只含 timestamp/status/error/path（include-message=never）。</li>
      * </ul>
      * {@code /admin/register} 刻意<b>不放</b>：当前 {@code mall.admin.register-enabled=false}（功能关闭），
      * 将来若真开自助注册，这里要同步加进白名单（一行）。
@@ -58,6 +63,7 @@ public class AdminAuthWebConfig {
             "/admin/login",
             "/internal/**",
             "/actuator/health",
+            "/error",
     };
 
     @Bean
