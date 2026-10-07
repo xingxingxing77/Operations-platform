@@ -263,10 +263,12 @@ public class PmsProductServiceImpl implements PmsProductService {
      * <p>🔴 三档语义要分清，别读成"空数组也不动"：
      * {@code null}（这个键根本没提交）⇒ <b>整类不碰</b>；
      * {@code []}（提交了、且是空的）⇒ <b>清空这一类</b>；
-     * 非空 ⇒ 整类替换。中间那一档必须保留，因为后台商品页删规格就是把数组删到空：
-     * {@code mall-admin-web/src/views/pms/product/components/ProductAttrDetail.vue:448-455}（splice 到 []）、
-     * {@code :404-422}（merge 前先把 productAttributeValueList 置 []），
-     * 且该页提交的是从 {@code GET /product/updateInfo/{id}} 拿回的<b>全量对象本体</b>（{@code ProductDetail.vue:87}、{@code :124}）
+     * 非空 ⇒ 整类替换。中间那一档必须保留，因为后台商品页删规格删到底就是提交空数组，
+     * ⚠️ 但<b>产生方式在 2026-10-06 之后变了</b>（本行原写「splice 到 []」，那条已被前端仓 {@code 4e66f2d} 作废）：
+     * 现在是一行一次点名调 {@code DELETE /sku/delete/{pid}/{skuId}}（前端 {@code ProductAttrDetail.vue:465}，摘行按身份不按旧下标 {@code :468-470}），
+     * 逐行删完 ⇒ 保存时带着空数组提交 ⇒ {@code []} 这一档<b>仍可达</b>，⛔ 摘掉；
+     * 属性值那一类仍是"merge 前置空"的形状（{@code ProductAttrDetail.vue:405-422}，置空那一行是 {@code :406}），
+     * 且该页提交的是从 {@code GET /product/updateInfo/{id}} 拿回的<b>全量对象本体</b>（{@code ProductDetail.vue:87} 读、{@code :126} 写 —— 前端仓批78 起原 {@code :124} 已下移两行）
      * ⇒ 正常保存永远带着这七把键，收窄只挡住"第三方/脚本少提交键"这一种形状。
      *
      * <p>⚪ 没有一并改的：{@code create()} 同样是多表裸写序列而无事务（新建中途失败会留下半件商品），
@@ -335,7 +337,7 @@ public class PmsProductServiceImpl implements PmsProductService {
             LOGGER.info("T-42 只改不删：本次提交未带 skuStockList ⇒ 商品 {} 的 SKU 保持原样（改前是整商品清空）", id);
             return;
         }
-        //提交了但是空数组 = 后台把规格删光了，这个清空能力必须保留（ProductAttrDetail.vue:448-455 的 splice 到 []）
+        //提交了但是空数组 = 后台把规格逐行删完（每行点名调 DELETE /sku/delete/{pid}/{skuId}，前端 ProductAttrDetail.vue:465）后保存时带空数组 ⇒ 这个清空能力必须保留
         if(CollUtil.isEmpty(currSkuList)){
             PmsSkuStockExample skuStockExample = new PmsSkuStockExample();
             skuStockExample.createCriteria().andProductIdEqualTo(id);
@@ -360,9 +362,10 @@ public class PmsProductServiceImpl implements PmsProductService {
         //🔴 T-42 第一步：这里**不再删除**「库里在、本次没提交」的 SKU 行。
         //旧写法把"少提交一行"当成"请删掉这一行"，于是任何只带部分 SKU 的调用（脚本、第三方、改一半前端）
         //都会静默删掉兄弟行，而响应仍是 code:200（09-21 那手读数：商品 27 的 98/99/100 就是这么消失的）。
-        //代价说清楚：后台商品页现在**没有**"删掉某一行规格"的能力了 —— 它过去就是靠把那一行从数组里拿掉来表达的
-        //（mall-admin-web 的 ProductAttrDetail.vue:448-455 的 splice），要恢复必须加显式删除入口（批15 日志 §6 摊给用户拍）。
-        //清空整个商品的 SKU 仍然可行：提交空数组走上面那条分支，那是明确表达过的意图。
+        //代价说清楚（🔴 2026-10-07 更正：这条**已经不是"没有能力"了**，本行原写"要恢复必须加显式删除入口"）：
+        //后台"删掉某一行规格"现在走**显式删除端点** `DELETE /sku/delete/{pid}/{skuId}`（与内部口共用同一段守卫，见 D52），
+        //前端 mall-admin-web 的 `ProductAttrDetail.vue:465` 逐行点名调它 ⇒ "把那一行从数组里拿掉"不再是删除的表达方式。
+        //⇒ 少提交一行仍然**不等于**删一行，两种意图在接口上是分开的；清空整个商品的 SKU 也仍然可行：提交空数组走上面那条分支。
         List<Long> retainedSkuIds = oriStuList.stream()
                 .map(PmsSkuStock::getId)
                 .filter(skuId -> !updateSkuIds.contains(skuId))

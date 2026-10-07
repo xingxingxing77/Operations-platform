@@ -36,7 +36,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *   <li>{@code null}（payload 没带这一类）⇒ 整类<b>不碰</b>；这是 T-42 的收口。</li>
  *   <li>{@code []}（带了、但是空的）⇒ 整类<b>清空</b>；这是后台「删规格/删属性」的既有能力，
  *       收口时把它一起关掉就是拿功能换账面 —— 前端就是这么表达的
- *       （{@code mall-admin-web} 的 {@code ProductAttrDetail.vue:448-455} splice 到 []、{@code :404-422} merge 前置 []）。</li>
+ *       （{@code mall-admin-web} 的 {@code ProductAttrDetail.vue:465} 逐行点名调 {@code DELETE /sku/delete/{pid}/{skuId}} 删到底 ⇒ 提交空数组；
+ *       {@code :405-422} 的 merge 前置 {@code productAttributeValueList = []}，置空那一行是 {@code :406}。
+ *       ⚠️ 本行原写「{@code :448-455} splice 到 []」，那条形状已被前端仓 {@code 4e66f2d} 作废）。</li>
  *   <li>中途失败 ⇒ <b>全部回滚</b>。🔴 这一档的"改前没有事务"是**旧台账里的错话**：接口
  *       {@code PmsProductService.update()} 上的 {@code @Transactional} 自导入提交 748bde5 就在，
  *       两次变异实测过边界（只摘实现类那份 = 四条全绿；接口与实现两份同时摘 = 本条当场红）
