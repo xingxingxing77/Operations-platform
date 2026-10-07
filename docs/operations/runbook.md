@@ -76,6 +76,12 @@ mvn -o -pl mall-gateway spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m
 mvn -o -pl mall-portal  spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"
 mvn -o -pl mall-search  spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"
 mvn -o -pl mall-admin   spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"   # 8080，B2 起纳入常用集
+#    🔴 批235 · T-46 起：dataId 含 ENC(...) 值的服务，启动前必须先注入主钥（jasypt.encryptor.password 的
+#    环境变量形式，⛔ 不进命令行参数——进程列表可见）。dev 的注入通道 = 本仓未跟踪目录里的密钥文件：
+#      JASYPT_ENCRYPTOR_PASSWORD=$(cat .qoder-tmp/b235/master.key) mvn -o -pl mall-gateway spring-boot:run ...
+#    缺主钥 = fail-loud 起不来（批235 现证：DefaultLazyEncryptor 抛
+#    "either 'jasypt.encryptor.password', ... must be provided" ⇒ SaTokenConfig 绑定失败 ⇒ APPLICATION FAILED TO START）。
+#    **当前只有 mall-gateway 的 dataId 已加密**（批236 逐份推进其余）；口令轮换时按 T-15 纪律连带换密文重发。
 
 # ③.5 🔴 **ollama = 本机 embedding 依赖**（2026-09-30 现证；此前本文件**整篇没有它**，是个缺口）
 #     A2.1 的混合检索有两条腿：BM25（ES）与 **kNN（要 query 的 embedding）**。embedding 走本机 ollama

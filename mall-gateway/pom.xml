@@ -46,6 +46,14 @@
             <groupId>com.alibaba.cloud</groupId>
             <artifactId>spring-cloud-starter-alibaba-nacos-config</artifactId>
         </dependency>
+        <!-- 批235 · T-46 样板：Nacos dataId 里的 ENC(...) 值由它解（主钥从环境变量 JASYPT_ENCRYPTOR_PASSWORD 注入，
+             ⛔ 无默认值 —— 缺主钥时 ENC 属性解析当场抛错 = fail-loud，是本改造的判据之一不是事故）。
+             3.0.5 已带 Boot 3 的 AutoConfiguration.imports 注册，主类零改动。 -->
+        <dependency>
+            <groupId>com.github.ulisesbocchio</groupId>
+            <artifactId>jasypt-spring-boot-starter</artifactId>
+            <version>3.0.5</version>
+        </dependency>
         <dependency>
             <groupId>org.springframework.cloud</groupId>
             <artifactId>spring-cloud-starter-gateway-server-webflux</artifactId>
