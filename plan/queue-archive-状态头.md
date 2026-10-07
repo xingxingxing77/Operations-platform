@@ -2924,3 +2924,23 @@ next_run_hint: 🔴 **2026-10-07 17:4x 批227 收口。三条基线**：`baselin
 
 # —— 搬出：baseline_it_combined（旧行） ——
 baseline_it_combined: 261 # 🔴 **2026-10-07 16:04:11~16:51:03 批226 实测（真数）**：三模块 `-Dtest=*IT` 合跑 = mall-admin **57** + mall-search **5** + mall-portal **199** ⇒ **261**；`BUILD SUCCESS`、F=E=skip=**0/0/0**、reactor `Total time 46:52 min`（`Finished at 16:51:03` 反推开工 16:04:11；log 首/末时间戳 16:04:5x/16:51:02 互证）。**两法逐字相等**：①reactor 逐模块 57/5/199；②surefire `TEST-*.xml` **51 份**（cutoff **16:02:11**）= admin **15 类 57** / portal **35 类 199** / search **1 类 5**，异常类 0。⇒ 批220/批221 的 **+7 推算转真数**（254 → **261**），两枚新类逐类坐实（`MemberCouponListSqlIT` 4 / `MemberLevelPromotionIT` 3）；IT 类数 **49 → 51**。⚠️ 成本 **46:52 min**（与批209 的 43:39、批217 的 44:02 同档）。🔴 反污染：全盘 XML 总数 51、cutoff 排除 0、命中集 mtime ∈ [16:04:55, 16:51:02]。⚠️ 昨夜 02:17 一枪被机器休眠打断（无 BUILD 行）⇒ 本枪为**重跑**。🔴 旧值 254 整行已搬 `plan/queue-archive-状态头.md`（批226 轮搬出）。沿革：…→248(真数)→252(真数)→254(真数)→**261(真数)**。；🔴 **批227 追记（2026-10-07 17:4x）**：新建 `DanglingCouponHistoryFilterIT` **+3 条**（P-41 悬空券流水不进结算候选；变异摘条件 ⇒ 3 格全红且原样复现生产 NPE 栈）⇒ **累计 +3 ⇒ 期望 264**，下一枪合跑结真数；类数 51 → 52。
+
+## 2026-10-07 18:3x 批229 轮搬出（上一轮=批228；cursor 块 7 行 + last_run + last_result + next_run_hint，逐字；基线本批无变动）
+
+# —— 搬出：cursor 块（7 行） ——
+cursor: 🔴 **2026-10-07 18:2x 批228（三基线重跑：gate 417 / IT 合跑 **264 真数** / pytest 482 · C 档）已收口** —— 用户令「直接跑当前基线与剩余」。
+- 读数：门禁 `mvn -o test` = **417 / BUILD SUCCESS / 32.556 s**（32/0/126/37/212/0/10，与批223 同数）；pytest = **482 passed / 8.70 s**；IT 合跑 = admin **57** + search **5** + portal **202** = **264**、`BUILD SUCCESS / 46:33 min`（`Finished at 18:15:04 − 46:33` ⇒ 17:28:31 起枪）。
+- 两法逐字相等（**52 份 XML**：admin 15 类 / portal 36 类 / search 1 类；异常类 0）、反污染 52/52/0、命中集 mtime ∈ [17:29:12, 18:15:03]；**批227 的 +3 转真数**（`DanglingCouponHistoryFilterIT` 3/3，合跑上下文 0.920 s），类数 51 → **52**。
+- ⚠️ 并行会话同时在跑 PC 侧活体轮（b80 复跑 66/66 绿、18:01 后又起新一轮栈）；本枪起枪时其栈未起、期间与它零端口交集，两账互不污染。
+- ⚠️ 剩余件之 **OPS-1「调用方侧」演练**（admin→portal Feign 构造期绑定）：工装已备（`.qoder-tmp/b229-{publish,restore}.sh` + `b229-drill.cjs` + `b229-probe.py`；五点曲线 A0/A1/B/C/D、探针零写入），但 8201/8085 正被另一会话占 ⇒ **等其让出后执行**（不抢端口、不动它 Nacos）。
+- 取证 `logs/2026-10-07-批228-三基线重跑与IT合跑真数264.md`。
+上一轮（批227）cursor 块原文已搬 `plan/queue-archive-状态头.md`（批228 轮搬出）。
+
+# —— 搬出：last_run ——
+last_run: 2026-10-07T17:27~18:2x # 会话（**批228 · 三基线重跑 + IT 合跑真数 264** · C 档）： gate 417（32.556 s）/ pytest 482（8.70 s）/ IT 合跑 264（46:33，52 类，两法相等，+3 转真数）；OPS-1 调用方侧演练工装备好待端口。零代码改动、零 JVM 常驻（合跑自清）。
+
+# —— 搬出：last_result ——
+last_result: batch228-THREE-BASELINES-RERUN-IT-COMBINED-264__WHY:user ordered "直接跑当前基线与剩余"; the IT combined run was due (batch227 added +3 estimated: DanglingCouponHistoryFilterIT) and had a real estimate on the book (261 real + 3 estimated = expect 264)__READINGS:gate mvn -o test = 417 BUILD SUCCESS 32.556s per-module 32/0/126/37/212/0/10 (same as batch223); mall-ai pytest 482 passed 8.70s; IT combined = admin 57 + search 5 + portal 202 = 264 BUILD SUCCESS Total time 46:33 (Finished at 18:15:04, implied start 17:28:31); method B 52 XML reports = admin 15 cl 57 / portal 36 cl 202 / search 1 cl 5 = 264; A==B verbatim; anomaly classes none; +3 class-confirmed (DanglingCouponHistoryFilterIT 3/3 0.920s in combined context); class count 51 to 52__ANTI-POLLUTION:disk total 52, excluded 0, hit set mtime in [17:29:12, 18:15:03] inside the run window__CONCURRENCY:the parallel session ran PC-side live rounds in the same hours (b80 retry 66/66 green, new round started 18:01); no port overlap during this run and targets disjoint (mall-dev targets written only by the IT run) => both accounts clean__REMAINING-OPS1 CALLER-SIDE DRILL tooling ready (.qoder-tmp/b229-publish.sh / b229-restore.sh / b229-drill.cjs / b229-probe.py, five-point A0/A1/B/C/D curve, zero-write probe) but ports 8201/8085 are held by the new round of the parallel session => deferred until freed (no port grabbing, no Nacos interference)__EVIDENCE logs/2026-10-07-批228-三基线重跑与IT合跑真数264.md
+
+# —— 搬出：next_run_hint ——
+next_run_hint: 🔴 **2026-10-07 18:2x 批228 收口。三条基线**：`baseline_gate` **417**（本批复跑 32.556 s）/ `baseline_it_combined` **264 真数**（本枪）/ `baseline_mallai_pytest` **482**（本批复跑 8.70 s）。**下一件候选（按建议顺序）**：a) **OPS-1「调用方侧」演练**（工装已备、五点曲线、零写入；⚠️ 等 8201/8085 空出来 —— 另一会话活体轮在用；⛔ 不抢端口、不动它 Nacos）；b) **10-08 零点后的 nightly 窗口**：#4 `empty-generation` 定性 + `harvest --dry-run` 真账本 + 批224 零内容新帧形真模型复现（一并排除「推理吃满 `--judge-max-tokens`」）；c) 台账复核 / 同类缺陷再扫；d) PC 仓那边若再出「归后端」的活体缺陷，照 P-41 的先例接。🔴 **归用户/外部**：Langfuse UI 甲、生产 DDL（fail-log / T-48 / T-19 / P-41 写侧候选②）、B1 支付宝密钥、T-46、`member_username` 脱敏三选一、`mock-gateway.mjs` 认域。⛔ 纪律：收口后必复跑七键 grep；并发会话活跃 ⇒ 落笔前 `git log` 现读、批次号让位；交叉/收口脚本一律显式传参；锚点行尾按实际字节取。**环境**：零 JVM（合跑自清）、Docker 引擎在跑、`mall-minio` 在位、隧道活、ollama 停、今日 nightly 已计 1 轮（10-07）。
