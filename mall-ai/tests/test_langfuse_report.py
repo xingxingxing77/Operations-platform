@@ -289,5 +289,37 @@ async def test_7_the_real_turn_reports_under_the_frames_own_trace_id(build_app):
     assert graph_out and graph_out[0]["output"]["intent"] == "CHITCHAT"
 
 
+async def test_10_ticket_unreachable_degrades_with_a_trace(build_app, monkeypatch):
+    """判据⑩（批232 新增）：票根问不到（`PortalUnreachable`）的**降级轮也必须有观测面 root** ——
+    此前这一支在 `start_turn`（main.py:692）之前就 return ⇒ 整轮不进 Langfuse
+    （批232 Langfuse 甲 判据③ 现场照出的缺口：降级轮的 done.traceId 在 events 表里 count=0）。"""
+    app = build_app(pieces=("x",))
+    spy = RecordingClient()
+    app.state.langfuse = spy
+
+    from app.ticket import PortalUnreachable
+
+    async def boom(*a, **k):
+        raise PortalUnreachable("票根问不到")
+
+    monkeypatch.setattr("app.main.resolve_ticket", boom, raising=True)
+
+    status, headers, body = await open_stream(app)
+    assert status == 200, body
+    assert headers.get("x-ai-fallback") == "true"
+    frames = parse_frames(body)
+    assert [f[0] for f in frames] == ["delta", "done"], frames
+    trace_in_frame = frames[-1][1]["traceId"]
+    assert frames[-1][1]["finishReason"] == "fallback" and frames[-1][1]["aiFallback"] is True
+
+    names = [k["name"] for k in spy.calls]
+    assert names == ["chat-turn"], f"降级轮也必须开一枚 root（现在实得 {names}）"
+    assert spy.calls[0]["trace_context"]["trace_id"] == trace_in_frame
+    assert spy.ended == 1, "开了不结 = 降级轮永远不会落进 Langfuse"
+    meta = spy.updated[0]["metadata"]
+    assert meta["aiFallback"] is True and meta["finishReason"] == "fallback"
+    assert meta["frames"] == 2
+
+
 if __name__ == "__main__":                     # noqa: 只给手工单跑用
     raise SystemExit(pytest.main([__file__, "-q"]))

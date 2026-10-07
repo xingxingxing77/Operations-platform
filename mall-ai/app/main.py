@@ -664,6 +664,14 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
         LOGGER.warning("trace_id=%s Java 通道不可用（%s）⇒ 对外降级", trace_id, type(e).__name__)
         PROBLEMS.record("channel-degraded", trace_id=trace_id, content=body.content,
                         error=type(e).__name__)
+        # 🔴 批232：降级轮也要有观测面记录 —— 票根问不到发生在 start_turn（:692）之前，此前这一支
+        # **整轮不进 Langfuse**（Langfuse 甲判据③现场照出：降级轮的 traceId 在 events 表查不到）。
+        # 补一枚同形 root（aiFallback=true ⇒ end() 自动补 degraded 分）；threadId 取不到（票没验过）。
+        _rec = start_turn(getattr(state, "langfuse", None), trace_id=trace_id, name="chat-turn",
+                          input_text=body.content)
+        _rec.end(metadata=_trace_meta(thread_id="(ticket-unverified)", frames=2, finish="fallback",
+                                      fallback=True, disconnected=False, started=started,
+                                      usage={}, error=f"{type(e).__name__}: {e}"))
         return _degraded_stream(request_id, trace_id)
 
     # 批70-1 判据②：权限只按票上的 scope 判（D43 裁决 4），不足 ⇒ 403 + 审计留痕。
