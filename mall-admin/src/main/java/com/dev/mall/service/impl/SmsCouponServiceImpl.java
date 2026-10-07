@@ -7,6 +7,7 @@ import com.dev.mall.dao.SmsCouponDiscountDao;
 import com.dev.mall.dao.SmsCouponProductCategoryRelationDao;
 import com.dev.mall.dao.SmsCouponProductRelationDao;
 import com.dev.mall.dto.SmsCouponParam;
+import com.dev.mall.mapper.SmsCouponHistoryMapper;
 import com.dev.mall.mapper.SmsCouponMapper;
 import com.dev.mall.mapper.SmsCouponProductCategoryRelationMapper;
 import com.dev.mall.mapper.SmsCouponProductRelationMapper;
@@ -53,6 +54,12 @@ public class SmsCouponServiceImpl implements SmsCouponService {
      */
     @Autowired
     private SmsCouponDiscountDao discountDao;
+    /**
+     * 批234 · P-41 写侧候选②：删券连带把名下「从未使用」的领取流水置失效（{@code use_status=2}，
+     * schema 注释里的既有失效值；全仓没有第二处按行值写它 ⇒ 不撞语义）。
+     */
+    @Autowired
+    private SmsCouponHistoryMapper historyMapper;
 
     @Override
     public int create(SmsCouponParam couponParam) {
@@ -92,7 +99,20 @@ public class SmsCouponServiceImpl implements SmsCouponService {
         deleteProductRelation(id);
         //删除商品分类关联
         deleteProductCategoryRelation(id);
+        // 批234 · P-41 候选②：券本体已删，它名下「从未使用」的领取流水就地置失效。
+        // 🔴 只动 use_status=0 的行：use_status=1 连着 order_id/order_sn，是真实使用审计，删券不改写历史。
+        // 🔴 放在三连删之后：若置失效失败，最坏退回「悬空行」形态，结算侧已由
+        //    SmsCouponHistoryDao.getDetailList 的 c.id IS NOT NULL 挡住（批227），不会复活结算页 500。
+        invalidateUnusedHistory(id);
         return count;
+    }
+
+    private void invalidateUnusedHistory(Long id) {
+        SmsCouponHistory record = new SmsCouponHistory();
+        record.setUseStatus(2);
+        SmsCouponHistoryExample example = new SmsCouponHistoryExample();
+        example.createCriteria().andCouponIdEqualTo(id).andUseStatusEqualTo(0);
+        historyMapper.updateByExampleSelective(record, example);
     }
 
     private void deleteProductCategoryRelation(Long id) {

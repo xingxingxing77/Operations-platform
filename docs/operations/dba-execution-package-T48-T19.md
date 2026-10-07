@@ -195,3 +195,17 @@ ALTER TABLE `oms_seckill_purchase` DROP COLUMN `active_flag`;
 
 🔴 **本节的实际用处 = 把差集钉小**：这两件 DDL（以及台账第 7、8 行）在**我方能够着的任何环境里都已经执行完**，剩下的唯一一段是**生产库与任何其它环境**，而那一侧我方无访问权 ⇒ 本包的 §1/§2 从「待执行」降格为**「待递送」**：DBA 只需按 §1.2/§2.2 在**目标环境**跑那三条预检，非 0 就说明那枚库也早迁过、直接跳验证；为 0 才走 §1.3/§2.3。
 ⚪ 本节不改动 §1.3/§2.3 的任何 SQL 原文，也不改动 §4 签字位（那栏只有执行者能填）。取证日志 `logs/2026-09-28-批61-两件DDL的现库差集读数与dev侧结案.md`。
+
+### 5.2 复核追记（批234，2026-10-07 23:0x，全只读、零 DDL）
+
+用户令「生产 DDL 完成这些」⇒ 本批把「生产 DDL」集群的四件在**唯一可达的云机 dev 库**（同 §5 那枚 `mall-mysql` / `mall`）复核了一遍，读数（`ssh -o ClearAllForwardings=yes mallcloud 'sudo docker exec -i mall-mysql sh -c …mysql…'`，information_schema 计数）：
+
+| 件 | 读数 | 判读 |
+|---|---|---|
+| `T-48①` 两列 | `information_schema.columns` 数到 **2** | 迁后形态，维持 §5 结论 |
+| `T-19` 生成列 + 索引 | `active_flag` **1**；`uk_member_session_product_active` 四段 **4**；旧名 `uk_member_session_product` **0** | 迁后形态 |
+| `pms_es_sync_fail_log`（台账第 8 行） | **10** 列 / **3** 个索引名（PRIMARY + `idx_status_create` + `idx_product_status`） | 在位 |
+| `pms_comment_ai_fail_log`（台账第 17 行） | **11** 列 / **3** 个索引名（PRIMARY + `idx_status_create` + `idx_comment`）；`status='PENDING'` **0** 行（无未重放欠账） | 在位 |
+| 库表数（参考值） | **85**（§5 批61 时是 79；其间 +`pms_comment_ai_fail_log` 等，非本批改动） | 现值存照 |
+
+⇒ **四件对象在可达侧零欠账**；「生产 DDL」唯一剩下的动作仍是**生产库执行**（我方无通道，包 §1/§2 预检→执行→验证→回滚全文已备）。本集群里的代码件 **P-41 写侧候选②（删券置失效）** 已由批234 落码并判掉（零 DDL，见 `logs/2026-10-07-批234-P41写侧候选②与T46排期.md`）。
