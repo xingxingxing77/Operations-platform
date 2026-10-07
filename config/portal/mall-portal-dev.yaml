@@ -18,7 +18,7 @@ spring:
     port: 5673
     virtual-host: /mall
     username: mall
-    password: mall
+    password: CHANGE_ME   # T-46 批236：仓库副本不留真值（真值只在 Nacos 的 ENC(...) 与 mall-ai 的环境变量里；git 历史里的旧值要靠轮换作废 = T-15）
 # 日志配置
 logging:
   level:
@@ -32,6 +32,6 @@ alipay:
   gatewayUrl: https://openapi-sandbox.dl.alipaydev.com/gateway.do
   appId: your appId
   alipayPublicKey: your alipayPublicKey
-  appPrivateKey: your appPrivateKey
+  appPrivateKey: CHANGE_ME   # T-46 批236：仓库副本不留真值（真值只在 Nacos 的 ENC(...) 与 mall-ai 的环境变量里；git 历史里的旧值要靠轮换作废 = T-15）
   returnUrl: http://localhost:5174/#/pages/money/paySuccess   # 与 mall-app-web H5 dev 端口一致
   notifyUrl:

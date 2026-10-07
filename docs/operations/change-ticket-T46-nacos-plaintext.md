@@ -1,7 +1,18 @@
-# 变更单：`T-46` Nacos 配置中心明文凭据 → Jasypt / KMS（纸面件；**执行归用户/运维，我方不代跑**）
+# 变更单：`T-46` Nacos 配置中心明文凭据 → Jasypt / KMS（**dev 演练已执行完 = 批235~批236；生产执行仍归用户/运维**）
 
 > 🔴 **状态（2026-10-07 23:0x 批234 登记）**：**已排期 = 批235**（用户令「T-46 排期…完成这些」）——批235 先做 §3 的 dev（云机 nacos）演练；生产执行另排窗口 + 公告（§4 边界不变）。
 > 🔴 **进度（2026-10-08 00:0x 批235 收口）**：**dev 演练进行中**——§3 步骤 ①② ✅（主钥 `JASYPT_ENCRYPTOR_PASSWORD` 走环境变量注入通道 = `.qoder-tmp/b235/master.key`，仓库/Nacos 零命中；`mall-gateway` 样板：dataId 已换 `ENC(...)` 发布、带钥 14.404 s 起 + health UP + 鉴权 401 形状、去钥 fail-loud 起不来 ⇒ 判据两向全实证；连带把 gateway 的 `refreshEnabled` 关成 false——刷新会换入未装饰源、ENC 字面量裸回比 fail-loud 更坏）；③④⑤ ⬜ 归批236（配方与全部一手读数在 `logs/2026-10-08-会话交接-批235末-T46剩余步骤配方.md`）。⚠️ 样板取证时 `jwt-secret-key` 的值曾进过一次会话（取值脚本把整行带出）——本单 §1 说的暴露面又添一例，**轮换该值（T-15 纪律）的必要性升级**，登记于此。
+> 🔴 **进度（2026-10-08 01:4x 批236 收口）：dev 演练五步全部走完** ——§3 步骤 ③④⑤ ✅：
+> **③** 三份 dataId 逐份加密并发布（各带发前快照 + md5、内存内加密后 `decrypt` 回读逐字节比对、发布回执 true + 延迟 30 s 回读逐字相等、带主钥起对应服务 + 只读功能探针不回退）：
+> `mall-portal-dev.yaml` md5 `7a8da512`→`056b1104`（5 键；`Started MallPortalApplication in 12.466 s`、`/actuator/health` db UP、`/home/hotProductList` 200、内部 token 三向 `401/200/401`）；
+> `mall-admin-dev.yaml` `fdd0b781`→`cbd55cc8`（8 键；`11.22 s` 起、db UP、`/admin/login` 200 + token 183 字符（与改前 runbook:352 那条读数同形）、带 token 的 `/admin/info` 200 / 篡改 token 401、内部口三向 `401/200/401`）；
+> `mall-search-dev.yaml` `72e48620`→`e0d004cf`（2 键；`9.796 s` 起、db UP、`/esProduct/search/simple` 200 命中 2 条、热搜 200）。
+> 三份各带 `pom.xml` + jasypt-spring-boot-starter 3.0.5、`application-dev.yml` `refreshEnabled` 关 false（理由见批235 §二.3）。
+> **fail-loud 反证做在 portal**（数据源口令那一层，⛔ 不从 gateway 的 sa-token 结果外推）：去主钥 ⇒ `APPLICATION FAILED TO START` + `Failed to bind properties under 'spring.datasource.password' to java.lang.String`，8085 从未监听。
+> **④** `mall-ai-dev.yaml` `fafb7a97`→`4f010d04`：三键（`llm.api-key` / `internal.token` / `langfuse.secret-key`）的值改环境变量注入（`ENV_KEY_SOURCE`）、dataId 里删掉；`/health` 的 `apiKeyLength=65 / internalTokenLength=64 / langfuseKeysSet=Y / ticketSecretSet=Y` **逐项与改前相等**；变异 = 不带 env 起 uvicorn ⇒ `exit=3 / Application startup failed`（点名缺哪两把）+ 8000 从未监听；反向守卫 = dataId 里再出现这三键即拒绝（pytest 3 发参数化钉住）。pytest **483→489**。
+> **⑤** 门禁 `mvn -o test` BUILD SUCCESS / 23.968 s = **424 不回退**（逐模块 32+0+126+37+219+0+10）；真链 = 上面 admin 那一条（改前后同形）。
+> ⚠️ **本批附查（新暴露面，见 §6）**：`config/*-dev.yaml` 那批「仓库脱敏副本」里有 6 行的值 = Nacos 现值（明文进 git），本批已改回 `CHANGE_ME` 占位；另有 6 行既非占位也不等于任何现值，已登记等拍。
+> 🔴 **仍未交付 = 生产那半**：§3 五步在生产（`mall-*-prod.yaml`）的执行要另排窗口 + 公告；`jwt-secret-key` 等值的**轮换**（T-15）没做也不在本单里做（加密 ≠ 作废旧明文，见 §4）。
 > 用途：`T-46` 用户 09-22 定为**独立议题**（`plan/05` / `docs/security-review.md`）——「口令在配置中心明文可读」。
 > 本文件把「现状、候选、步骤、判据、回退、边界」写清，**再排一个窗口批执行**；⛔ 别混进任何功能轮。
 > 取证：批233（2026-10-07 20:5x，A 档零写入）——现状清单全部是**当场裸 GET 现读**（键名照录，值一律不打印）。
@@ -22,6 +33,14 @@
 - **Nacos 服务器自身**：`document/docker/docker-compose-cloud.yml` 里 `NACOS_AUTH_ENABLE` / `NACOS_AUTH_TOKEN`（×2 行）/
   `NACOS_AUTH_IDENTITY_KEY`（×2 行）/ `NACOS_AUTH_IDENTITY_VALUE` —— 属 **compose 层**（v3 的必填三件），
   改它=容器 recreate，**与本单的服务侧改造是两码事**（另登记、别在本单里顺手动）。
+
+- 🔴 **批236 现读更正（2026-10-08 01:3x，五份 dataId 逐份快照，只报键名/长度/md5）**——上面 §1 那张表是批233 的盘点，四处与实况不符，按实况改：
+  ① `mall-gateway-dev.yaml` **没有数据源段**（ redis `password:` 为空，敏感键只有 `sa-token.jwt-secret-key` 一条）——批235 已记过一次，本批复证；
+  ② portal 的 `spring.datasource.url`（143 字符）**不含内嵌口令**（`jdbc:...?...` 里没有 `user:pass@` 也没有 `?password=` 查询参数，正则现证）⇒ §1 那句「url 内嵌口令段」对 dev 三份都不成立；
+  ③ admin 的 `accessKey`/`secretKey` 在 **`minio:` 段**（本地 MinIO 凭据），不是 §1 写的「短信 accessKey/secretKey」——这份 dataId 里**没有阿里云短信键**；
+  ④ portal/admin 的 `spring.data.redis.password` **值为空**（无口令）⇒ 没有可加密的东西，跳过并写明，不造一条 `ENC()` 空密文；
+  ⑤ `alipayPublicKey`（对端公钥，20 字符）按配方 §3.2 **不列入加密集**（公开件，密文化只添噪音）。
+  实加密数：portal 5 处、admin 8 处、search 2 处、gateway 1 处（批235）= **16 处 `ENC(...)`**；mall-ai 三键改环境变量（见 §3 步骤④ 与 `docs/api/ai.md` §5）。
 
 ## 2. 候选方案（推荐甲，理由写在前）
 
@@ -53,3 +72,15 @@
 
 本文件**全部是纸面**：§1 的清单是批233 当场 GET 现读（键名），§2~§4 没有一步执行过。
 执行方负责把 §3 的判据跑出真实读数，并回写 `docs/decisions.md`（若拍板方案）与队列状态头。
+
+> 🔴 本行自批236 起过期：**§3 的 ①~⑤ 已在 dev（云机 Nacos）全部执行完并带读数**（见文首进度行）。
+> 仍是纸面的只有「生产那半」（§4 dev/prod 两套库那条边界）。
+
+## 6. 批236 附查：`config/` 那批「仓库脱敏副本」自己漏了明文（**本单之外的第二处暴露面**）
+
+服务对象读的是 Nacos，`config/*/mall-*-dev.yaml` 是**给人看的仓库副本**（`docs/api/ai.md` §5 早写明「仓库脱敏副本在 `config/ai/mall-ai-dev.yaml`」，AGENTS.md §3 的口径是「仓库里出现的是 `CHANGE_ME` / `${...}` 这类无默认值占位」）。批236 收口前用 `.qoder-tmp/b236/scan-final.py`（值只哈希、不外打）逐行核了一遍，两档结论：
+
+1. **已在本批改掉（6 行）**：`config/admin/mall-admin-dev.yaml` 的 `oss.accessKeyId/accessKeySecret`、`minio.accessKey/secretKey` 与 `config/portal/mall-portal-dev.yaml` 的 `rabbitmq.password`、`alipay.appPrivateKey` —— 这 6 行的值与四份 dataId 发前快照里的现值**逐字相等**（md5 命中：`098f6bcd`/`fbf0be1a`/`2ee385d4`/`a3909049`）⇒ 是「副本没脱敏」而不是「占位」，已按同文件既有形状改回 `CHANGE_ME` 并写明真值去处。改完重扫 = 零 `EQ-LIVE`。
+2. **等拍，没动（6 行）**：`config/{admin,demo,gateway,portal}/**-dev.yaml` 里那条 20 字符的 redis `password`（四处同一枚 md5 `f81293da`）+ `mall-admin/src/main/resources/application.yml`、`mall-portal/src/main/resources/application.yml` 各一处同值；另有 `config/admin` 的 `readonly-url/username/password`（md5 `3fa1366e`/`bc3239c9`/`41bb3d97`）。它们**既不等于任何 dataId 现值、也不是占位形状**，最可能是「本机旧容器时代」的遗留默认值。没顺手改的理由要写清：① 值在 `src/main/resources/application.yml` ⇒ 属运行时工件，改它要重跑 admin/portal 两枚服务的读数（本批判据面是 dataId，不含这条）；② 现 Nacos 里 redis 口令是空、这些行被覆盖成失效状态，**但「被覆盖」不等于「已作废」**——真正作废只能换值（T-15 纪律）。⇒ 建议单独成批：先判「这枚值还在不在用」（起本机旧容器对照），再决定改占位还是轮换。
+3. 🔴 **共同的收口口径**：改副本 ≠ 改历史。上面这些串（含批235 会话外打过一次的 `jwt-secret-key`）都在 git 历史里，**唯一能作废旧明文的手段是换值**（T-15），而换值属用户/运维窗口，本单一律不借机做（§2 禁令）。
+4. **mall-ai 剩的一把明文**：`mall.ai.ticket.secret`（64 字符）仍在 dataId 里 —— 批236 的指令点名三键（`llm.api-key`/内部 token/`langfuse.secret-key`），这把不在名单内，⛔ 不顺手扩。同形状改成第四把环境变量成本很小（`ENV_KEY_SOURCE` 加一行 + 一发射针），等拍。

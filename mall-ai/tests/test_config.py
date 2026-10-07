@@ -2,6 +2,10 @@
 
 纯函数、零网络、零凭据：真进程读数（起服务、读 Nacos、`mall-ai 就绪 {apiKeyLength: 54}`）走
 验证单的 E 档，不在这份单测里冒充。
+
+🔴 批236 · T-46 改了取值的**来源**（不是改了「缺就起不来」这条性质）：
+`mall.ai.llm.api-key` / `mall.ai.internal.token` / `mall.ai.langfuse.secret-key` 三键的值不再进 dataId，
+改环境变量注入（`ENV_KEY_SOURCE`）；dataId 里**还带着**这三键 ⇒ 也拒绝启动（防有人把明文发回去）。
 """
 
 from __future__ import annotations
@@ -16,36 +20,78 @@ mall:
     llm:
       base-url: https://api.stepfun.com/v1
       model: step-3.5-flash
-      api-key: k
-    internal:
-      token: t
     portal:
       base-url: http://127.0.0.1:8085
 """
 
+# 批236：两把必填凭据的环境变量注入形态（测试用假值；⛔ 真值不许进这份文件）
+ENV_OK = {"MALL_AI_LLM_API_KEY": "k", "MALL_AI_INTERNAL_TOKEN": "t"}
+
 
 def test_complete_config_parses():
-    s = parse_config(GOOD)
+    s = parse_config(GOOD, env=ENV_OK)
     assert s.llm_base_url == "https://api.stepfun.com/v1"
     assert s.llm_model == "step-3.5-flash"
     assert s.llm_api_key == "k"
     assert s.internal_token == "t"
 
 
-def test_missing_key_fails_loud_and_names_it():
-    """判据⑦本体：缺键不许给默认值，要炸，且要点名缺的是哪把键。"""
-    broken = GOOD.replace("      api-key: k\n", "")
+def test_missing_dataid_key_fails_loud_and_names_it():
+    """判据⑦的 dataId 半边：缺键不许给默认值，要炸，且要点名缺的是哪把键。"""
+    broken = GOOD.replace("      base-url: https://api.stepfun.com/v1\n", "")
     with pytest.raises(ConfigError) as e:
-        parse_config(broken)
-    assert "mall.ai.llm.api-key" in str(e.value), f"要点名缺哪把键，实得：{e.value}"
+        parse_config(broken, env=ENV_OK)
+    assert "mall.ai.llm.base-url" in str(e.value), f"要点名缺哪把键，实得：{e.value}"
 
 
-def test_blank_value_counts_as_missing():
-    """空白值等价于缺键（`_dig(...)` 的 `not` 判定）——留个空串比缺键更隐蔽，一并钉住。"""
-    broken = GOOD.replace("api-key: k", "api-key: ''")
+def test_missing_env_key_fails_loud_and_names_it():
+    """判据⑦的 env 半边（批236 新增）：环境变量缺一把 ⇒ 炸，且同时点名 env 变量名与它对应的配置键。"""
     with pytest.raises(ConfigError) as e:
-        parse_config(broken)
-    assert "mall.ai.llm.api-key" in str(e.value)
+        parse_config(GOOD, env={"MALL_AI_INTERNAL_TOKEN": "t"})
+    msg = str(e.value)
+    assert "MALL_AI_LLM_API_KEY" in msg, f"要点名缺哪个环境变量，实得：{msg}"
+    assert "mall.ai.llm.api-key" in msg, f"还要能追回配置键，实得：{msg}"
+
+
+def test_blank_env_value_counts_as_missing():
+    """空白值等价于缺键（留个空串比缺键更隐蔽）。"""
+    with pytest.raises(ConfigError) as e:
+        parse_config(GOOD, env={"MALL_AI_LLM_API_KEY": "   ", "MALL_AI_INTERNAL_TOKEN": "t"})
+    assert "MALL_AI_LLM_API_KEY" in str(e.value)
+
+
+@pytest.mark.parametrize("dotted,dataid_text", [
+    ("mall.ai.llm.api-key",
+     GOOD.replace("      model: step-3.5-flash\n",
+                  "      model: step-3.5-flash\n      api-key: leaked\n")),
+    ("mall.ai.internal.token", GOOD + "    internal:\n      token: leaked\n"),
+    ("mall.ai.langfuse.secret-key", GOOD + "    langfuse:\n      secret-key: leaked\n"),
+])
+def test_dataid_still_carrying_a_secret_key_is_rejected(dotted, dataid_text):
+    """批236 的牙：三键的值只许待在环境变量里。dataId 里出现即拒绝 —— ⛔ 不许「悄悄忽略多出来的键」，
+    那会让一次误发明文变成一次无人察觉的回归。"""
+    with pytest.raises(ConfigError) as e:
+        parse_config(dataid_text, env=ENV_OK)
+    assert dotted in str(e.value)
+
+
+def test_langfuse_secret_missing_only_closes_observation_plane():
+    """批132 乙案那格不许回归：langfuse 三键不齐 ⇒ 观测面关闭、服务照常起。
+    阳性对照在下面这条（三键齐 ⇒ KeysSet=Y）。"""
+    s = parse_config(GOOD + "    langfuse:\n      host: http://127.0.0.1:3000\n      public-key: pk-lf-1\n",
+                     env=ENV_OK)
+    assert s.langfuse_secret_key is None
+    assert s.fingerprint()["langfuseKeysSet"] == "N"
+
+
+def test_langfuse_three_sources_together_set_keys_flag():
+    """阳性对照：host+public-key 来自 dataId、secret-key 来自 env ⇒ 三键齐才 Y。"""
+    s = parse_config(GOOD + "    langfuse:\n      host: http://127.0.0.1:3000\n      public-key: pk-lf-1\n",
+                     env=dict(ENV_OK, MALL_AI_LANGFUSE_SECRET_KEY="sk-lf-1"))
+    assert s.langfuse_secret_key == "sk-lf-1"
+    assert s.fingerprint()["langfuseKeysSet"] == "Y"
+    # fingerprint 只报长度不报值（批233 遮 member_username 同族纪律）
+    assert s.fingerprint()["apiKeyLength"] == "1"
 
 
 def test_non_yaml_fails_loud_without_leaking_content():
@@ -60,14 +106,14 @@ def test_non_yaml_fails_loud_without_leaking_content():
 
 def test_rerank_candidates_default_is_ten():
     """缺省必须是 10。这不是"顺手改的数"：20 → 10 是显式取舍（N 与延迟近似线性）。"""
-    s = parse_config(GOOD)
+    s = parse_config(GOOD, env=ENV_OK)
     assert s.rerank_candidates == 10
     assert s.fingerprint()['rerankCandidates'] == '10'
 
 
 def test_rerank_candidates_read_from_config_not_hardcoded():
     """阳性对照：配了就得用配的。缺了这条，上面那条对"缺省"的断言可能是恒真的假读数。"""
-    s = parse_config(GOOD + "    rerank:\n      candidates: 30\n")
+    s = parse_config(GOOD + "    rerank:\n      candidates: 30\n", env=ENV_OK)
     assert s.rerank_candidates == 30
     assert s.fingerprint()['rerankCandidates'] == '30'
 
@@ -80,16 +126,13 @@ mall:
     llm:
       base-url: https://api.stepfun.com/v1
       model: step-3.5-flash
-      api-key: k
-    internal:
-      token: t
     portal:
       base-url: http://127.0.0.1:8085
 """
 
 
 def test_lexicon_absent_means_empty_dict_not_crash():
-    s = parse_config(_LEX_BASE)
+    s = parse_config(_LEX_BASE, env=ENV_OK)
     assert s.retrieval_lexicon == {}
     assert s.fingerprint()['lexiconSize'] == '0'
 
@@ -99,7 +142,7 @@ def test_lexicon_parsed_as_str_to_str():
       lexicon:
         智能手机: 手机通讯
         短袖: T恤
-""")
+""", env=ENV_OK)
     assert s.retrieval_lexicon == {'智能手机': '手机通讯', '短袖': 'T恤'}
     assert s.fingerprint()['lexiconSize'] == '2'
 
@@ -110,9 +153,10 @@ def test_lexicon_wrong_shape_is_config_error():
         parse_config(_LEX_BASE + """    retrieval:
       lexicon:
         - 智能手机
-""")
+""", env=ENV_OK)
     with pytest.raises(ConfigError):
         parse_config(_LEX_BASE + """    retrieval:
       lexicon:
         智能手机: "   "
-""")
+""", env=ENV_OK)
+

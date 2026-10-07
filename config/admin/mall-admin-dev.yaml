@@ -1,8 +1,8 @@
 aliyun:
   oss:
     endpoint: oss-cn-shenzhen.aliyuncs.com # oss对外服务的访问域名
-    accessKeyId: test # 访问身份验证中用到用户标识
-    accessKeySecret: test # 用户用于加密签名字符串和oss用来验证签名字符串的密钥
+    accessKeyId: CHANGE_ME   # T-46 批236：仓库副本不留真值（真值只在 Nacos 的 ENC(...) 与 mall-ai 的环境变量里；git 历史里的旧值要靠轮换作废 = T-15）
+    accessKeySecret: CHANGE_ME   # T-46 批236：仓库副本不留真值（真值只在 Nacos 的 ENC(...) 与 mall-ai 的环境变量里；git 历史里的旧值要靠轮换作废 = T-15）
     bucketName: your-oss-bucket # 占位；启用 OSS 前需换成自有桶并配好密钥
     policy:
       expire: 300 # 签名有效期(S)
@@ -25,8 +25,8 @@ spring:
 minio:
   endpoint: http://localhost:9000 #MinIO服务所在地址
   bucketName: mall #存储桶名称
-  accessKey: minioadmin #访问的key
-  secretKey: minioadmin #访问的秘钥
+  accessKey: CHANGE_ME   # T-46 批236：仓库副本不留真值（真值只在 Nacos 的 ENC(...) 与 mall-ai 的环境变量里；git 历史里的旧值要靠轮换作废 = T-15）
+  secretKey: CHANGE_ME   # T-46 批236：仓库副本不留真值（真值只在 Nacos 的 ENC(...) 与 mall-ai 的环境变量里；git 历史里的旧值要靠轮换作废 = T-15）
 logging:
   level:
     root: info

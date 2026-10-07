@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -65,7 +66,10 @@ def test_5_runner_end_to_end_offline(tmp_path):
         {"id": "c1", "lists": {"bm25": ["a", "b", "c", "d", "e"], "knn": ["f", "g", "c", "d", "h"]},
          "relevant": ["c"]}]}, ensure_ascii=False), encoding="utf-8")
     out = tmp_path / "report.json"
-    rc = main(["--cases", str(cases), "--k", "2", "--out", str(out)])
+    # 🔴 批236 · T-46 连带改动：`main(settings=None)` 会 `load_settings()` 去连真 Nacos —— 这条名叫「离线案」的
+    # 判据一直暗连活体。T-46 之后那份 dataId 少了三键 ⇒ 当场抛 ConfigError。离线案走的就是「lists 已给全」
+    # 那条路（`search` 只服务活体通道）⇒ 显式传 search=None，把这条判据真正收成零网络。
+    rc = main(["--cases", str(cases), "--k", "2", "--out", str(out)], settings=SimpleNamespace(search=None))
     assert rc == 0
     report = json.loads(out.read_text(encoding="utf-8"))
     assert report["aggregate"]["cases"] == 1

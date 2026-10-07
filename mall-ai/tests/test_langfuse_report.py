@@ -42,17 +42,17 @@ mall:
     llm:
       base-url: https://api.stepfun.com/v1
       model: m
-      api-key: k
-    internal:
-      token: t
     portal:
       base-url: http://127.0.0.1:8085
 """
 
+# 🔴 批236 · T-46：api-key / internal token / langfuse secret-key 三键不再进 dataId，改环境变量注入
+ENV_OK = {"MALL_AI_LLM_API_KEY": "k", "MALL_AI_INTERNAL_TOKEN": "t"}
+ENV_LANGFUSE = dict(ENV_OK, MALL_AI_LANGFUSE_SECRET_KEY="sk-lf-1")
+
 LANGFUSE_ON = GOOD + """    langfuse:
       host: http://127.0.0.1:3000
       public-key: pk-lf-1
-      secret-key: sk-lf-1
 """
 
 # SDK 认的 trace id 形状（实测：uuid4().hex 原样被接受、observation.trace_id 逐字相等）
@@ -134,7 +134,7 @@ def test_3_unconfigured_means_no_client_and_no_send():
 
     反证类断言（"没上报"）不配正向对照就等于没测 —— 正向对照在判据④。
     """
-    s = parse_config(GOOD)             # 一个 langfuse 键都没有
+    s = parse_config(GOOD, env=ENV_OK)             # 一个 langfuse 键都没有
     assert s.langfuse_host is None and s.langfuse_public_key is None
     assert build_client(s) is None
     c = RecordingClient()
@@ -157,7 +157,7 @@ def test_4_all_three_keys_build_exactly_one_client(monkeypatch):
     import langfuse
     monkeypatch.setattr(langfuse, "Langfuse", FakeLangfuse, raising=False)
 
-    s = parse_config(LANGFUSE_ON)
+    s = parse_config(LANGFUSE_ON, env=ENV_LANGFUSE)
     client = build_client(s)
     assert len(built) == 1 and client is not None
     assert built[0]["host"] == "http://127.0.0.1:3000"

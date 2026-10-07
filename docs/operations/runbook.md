@@ -81,7 +81,12 @@ mvn -o -pl mall-admin   spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m
 #      JASYPT_ENCRYPTOR_PASSWORD=$(cat .qoder-tmp/b235/master.key) mvn -o -pl mall-gateway spring-boot:run ...
 #    缺主钥 = fail-loud 起不来（批235 现证：DefaultLazyEncryptor 抛
 #    "either 'jasypt.encryptor.password', ... must be provided" ⇒ SaTokenConfig 绑定失败 ⇒ APPLICATION FAILED TO START）。
-#    **当前只有 mall-gateway 的 dataId 已加密**（批236 逐份推进其余）；口令轮换时按 T-15 纪律连带换密文重发。
+#    🔴 **批236 起：四枚 Java dataId 全部已加密**（gateway 1 键 / portal 5 键 / admin 8 键 / search 2 键 = 16 处 `ENC(...)`），
+#    ⇒ **上面四条起服命令都必须带 `JASYPT_ENCRYPTOR_PASSWORD=$(cat .qoder-tmp/b235/master.key)` 前缀**，缺一枚就起不来（这是判据不是事故）。
+#    各枚的 fail-loud 触发层不同（现证）：gateway 在 `SaTokenConfig` 绑定、portal 在 `Failed to bind properties under 'spring.datasource.password'`。
+#    配套改动（同批）：这四方 `application-dev.yml` 的 `spring.config.import` 已关成 `refreshEnabled=false`，
+#    ENC 配置的变更走「发布 + 重启」；⚠️ 未带这个开关的**旧实例**（改造前起的进程）收到 nacos 刷新会把 ENC 字面量裸回。
+#    口令轮换时按 T-15 纪律连带换密文重发。
 
 # ③.5 🔴 **ollama = 本机 embedding 依赖**（2026-09-30 现证；此前本文件**整篇没有它**，是个缺口）
 #     A2.1 的混合检索有两条腿：BM25（ES）与 **kNN（要 query 的 embedding）**。embedding 走本机 ollama
@@ -101,7 +106,16 @@ E:\python3.13\python.exe -m venv .venv                                  # 首次
 .venv\Scripts\python.exe -m pip install -r requirements.txt            # 首次 / requirements 变更后
 .venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 #    就绪判据：日志一行「mall-ai 就绪 {...}」（只报长度不报值）+ GET :8000/health 回 {"code":200,...}
-#    ⛔ 本地不写 .env：五键只从 Nacos 读（缺任一键按 fail-loud 起不来，见 docs/api/ai.md §5）
+#    🔴 批236 · T-46 改了这半支的取数来源：`mall.ai.llm.api-key` / `mall.ai.internal.token` / `mall.ai.langfuse.secret-key`
+#    三键的值**不再进 dataId**，改环境变量注入（Python 侧不吃 Jasypt ⇒ 甲案的 Python 半支；⛔ 不引非标库、⛔ 无默认值）：
+#      MALL_AI_LLM_API_KEY / MALL_AI_INTERNAL_TOKEN / MALL_AI_LANGFUSE_SECRET_KEY
+#    dev 的注入通道 = 未跟踪文件 `.qoder-tmp/b236/ai-env.sh`（真值只在 Nacos 的 ENC 之外这一份 + 发前快照里），起法：
+#      source ../.qoder-tmp/b236/ai-env.sh && .venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+#    两向现证（批236）：带 env ⇒ `mall-ai 就绪 {apiKeyLength: 65, internalTokenLength: 64, langfuseKeysSet: Y, ticketSecretSet: Y}`
+#      （与改前逐项相等）；不带 env ⇒ uvicorn **exit=3 / Application startup failed**，报
+#      `缺环境变量（…）：MALL_AI_LLM_API_KEY（对应键 mall.ai.llm.api-key）、MALL_AI_INTERNAL_TOKEN（…）`，8000 从未监听。
+#    ⛔ dataId 里**重新出现**这三键也会被拒（`app/config.py` 的 leftover 守卫，防有人把明文发回去）；
+#    其余键（含 `mall.ai.ticket.secret`、`langfuse.host/public-key`）仍从 Nacos 读，缺必填键照旧 fail-loud（见 docs/api/ai.md §5）。
 #
 # ④.5 🔴 **L1 精排 sidecar**（`rerank_server/`，批72 落码 / 批72-补 加 int8 量化档）—— 本文件此前**整篇没有它**，是个缺口
 #     它与 ④ 的 :8000 **不是一个进程**：单独一个端口（缺省 **8011**），单独一份 `requirements.txt`（torch CPU 档，⛔ 不并进主 requirements）。

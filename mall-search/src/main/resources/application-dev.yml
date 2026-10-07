@@ -9,4 +9,6 @@ spring:
         encode: UTF-8 # 显式指定配置解码字符集，避免回落 JVM 默认(GBK)导致含中文配置解析失败
   config:
     import:
-      - nacos:mall-search-dev.yaml?refreshEnabled=true
+      # 批236 · T-46：dataId 里含 ENC(...) 值后 refreshEnabled 必须关 —— nacos 运行时刷新会换入一枚未过 jasypt
+      # 装饰的新 PropertySource，ENC 字面量被裸回给应用（静默错值，比 fail-loud 更坏）；加密配置的变更走「发布+重启」。
+      - nacos:mall-search-dev.yaml?refreshEnabled=false

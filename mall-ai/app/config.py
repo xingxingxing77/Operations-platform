@@ -25,13 +25,22 @@ NACOS_GROUP = os.environ.get("MALL_NACOS_GROUP", "DEFAULT_GROUP")
 DATA_ID = os.environ.get("MALL_AI_DATA_ID", "mall-ai-dev.yaml")
 
 # 契约面必填键。少任何一条 = 起不来，不做「先起来再说」。
+# 🔴 批236 · T-46：`mall.ai.llm.api-key` 与 `mall.ai.internal.token` 从这里移出 —— 值不再进 dataId，
+#   改环境变量注入（见下面 ENV_KEY_SOURCE）；必填这一性质不变，缺了照样起不来。
 REQUIRED_KEYS = (
     "mall.ai.llm.base-url",
     "mall.ai.llm.model",
-    "mall.ai.llm.api-key",
-    "mall.ai.internal.token",
     "mall.ai.portal.base-url",
 )
+
+# 🔴 批236 · T-46（变更单 §2 甲案 Python 半支）：这三键的值**只在环境变量里**，dataId 里出现即拒绝启动。
+#   ⛔ 不引 `python-jasypt` 之类非标库（Python 侧不吃 Jasypt）；⛔ 不给默认值 —— 缺就起不来，与 Java 侧 ENC 同一纪律。
+#   第三项 required=False：langfuse 那组是**观测面**，缺 secret 只关观测（批132 乙案口径，不许把它改成启动失败）。
+ENV_KEY_SOURCE = {
+    "mall.ai.llm.api-key": ("MALL_AI_LLM_API_KEY", True),
+    "mall.ai.internal.token": ("MALL_AI_INTERNAL_TOKEN", True),
+    "mall.ai.langfuse.secret-key": ("MALL_AI_LANGFUSE_SECRET_KEY", False),
+}
 
 # 🔴 批70 起的两个**可选**键 —— 刻意不进 REQUIRED_KEYS，理由写死在这里：
 # 批66 已现证「配齐五键 ⇒ 服务起得来」，把它们改成必填会让那格回归（服务直接起不来）。
@@ -205,7 +214,9 @@ def _optional(tree: object, dotted: str) -> str | None:
     return text or None
 
 
-def parse_config(text: str) -> Settings:
+def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
+    """dataId 只管非凭据配置；三键凭据一律从 `env`（默认 `os.environ`）取，见 `ENV_KEY_SOURCE`。"""
+    env = os.environ if env is None else env
     try:
         tree = yaml.safe_load(text)
     except yaml.YAMLError as e:  # 语法错也要说人话，别把整份配置（含密钥）带进异常消息
@@ -213,6 +224,21 @@ def parse_config(text: str) -> Settings:
     missing = [key for key in REQUIRED_KEYS if not _dig(tree, key)]
     if missing:
         raise ConfigError("mall-ai-dev.yaml 缺键（不给默认值，缺就起不来）：" + "、".join(missing))
+    # dataId 里还带着这三键 = 改造没做完 / 有人把明文发回去了 ⇒ 当场拒绝，不悄悄兼容
+    leftover = [key for key in ENV_KEY_SOURCE if _dig(tree, key)]
+    if leftover:
+        raise ConfigError("dataId 里仍带敏感键（T-46 批236 起这三键只从环境变量注入，请从 Nacos 删掉）："
+                          + "、".join(leftover))
+    secret_values: dict[str, str | None] = {}
+    missing_env: list[str] = []
+    for key, (env_name, required) in ENV_KEY_SOURCE.items():
+        raw = (env.get(env_name) or "").strip()
+        secret_values[key] = raw or None
+        if not raw and required:
+            missing_env.append(f"{env_name}（对应键 {key}）")
+    if missing_env:
+        raise ConfigError("缺环境变量（T-46 批236：凭据不进 dataId、也不给默认值，缺就起不来）："
+                          + "、".join(missing_env))
     es_base = _optional(tree, "mall.ai.es.base-url")
     ollama_base = _optional(tree, "mall.ai.es.ollama-base-url")
     if es_base and not ollama_base:
@@ -221,8 +247,8 @@ def parse_config(text: str) -> Settings:
     return Settings(
         llm_base_url=str(_dig(tree, "mall.ai.llm.base-url")).rstrip(),
         llm_model=str(_dig(tree, "mall.ai.llm.model")).strip(),
-        llm_api_key=str(_dig(tree, "mall.ai.llm.api-key")).strip(),
-        internal_token=str(_dig(tree, "mall.ai.internal.token")).strip(),
+        llm_api_key=secret_values["mall.ai.llm.api-key"],
+        internal_token=secret_values["mall.ai.internal.token"],
         portal_base_url=str(_dig(tree, "mall.ai.portal.base-url")).rstrip(),
         search_base_url=_optional(tree, "mall.ai.search.base-url"),
         es_base_url=_optional(tree, "mall.ai.es.base-url"),
@@ -250,7 +276,7 @@ def parse_config(text: str) -> Settings:
         l2_timeout_seconds=_float_or(tree, "mall.ai.rerank.l2.timeout-seconds", 12.0),
         langfuse_host=_optional(tree, "mall.ai.langfuse.host"),
         langfuse_public_key=_optional(tree, "mall.ai.langfuse.public-key"),
-        langfuse_secret_key=_optional(tree, "mall.ai.langfuse.secret-key"),
+        langfuse_secret_key=secret_values["mall.ai.langfuse.secret-key"],
     )
 
 
