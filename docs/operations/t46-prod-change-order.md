@@ -9,21 +9,30 @@
 
 ---
 
-## 0. 开工前必须定的三件事（都在用户/运维手上）
+## 0. 开工前置：Q1 已由开发方自答（**本项目当前没有 prod 环境**），Q2/Q3 由用户 2026-10-08 回复定档
 
-| # | 要定什么 | 为什么卡在这里（我方侧现证） | 定完之后谁做 |
+> 🔴 **Q1 自答 = 「prod 配置中心在哪」这个问题现在没有答案，因为 prod 这一形态还不存在**。四条现证（2026-10-08 03:5x）：
+> ① 云机 `mall-nacos` 的 `tenant-config-data/public/DEFAULT_GROUP/` 只读 ls = **只有七份 `-dev` dataId**；
+> ② 本机与云机 `docker ps -a` = **没有任何在跑的 app 容器**（本机只有四个 `mall-{portal,admin,search,gateway}` 处于 `Exited (143) 4 weeks ago`，
+>    那是 mall-swarm 遗留的旧容器，不是 prod）；
+> ③ `document/docker/docker-compose-app.yml` 是**模板**（六枚 `image: mall/mall-*:1.0-SNAPSHOT`，里面**没有 `SPRING_PROFILES_ACTIVE`**）⇒ 从没在这两台上起过；
+> ④ 🔴 **`application-prod.yml` 里 `server-addr` 写的是 `localhost:8848`，与 dev 指向同一台 nacos**（gateway/portal 两份现证同值）
+>    ⇒ 将来真按 prod profile 起服务，它会去**同一台** nacos 找 `mall-*-prod.yaml`（不存在）⇒ 起不来或读到空配置。
+>    **这一条是 prod 上线前必须先解决的架构问题**（prod 到底用哪台配置中心、dataId 怎么建），⛔ 不是加密这件事能替它答的。
+
+| # | 事项 | 用户回复（2026-10-08）| 定档 |
 |---|---|---|---|
-| **Q1** | **prod 配置中心在哪**（地址 / namespace / group / 读写凭据） | `ssh mallcloud docker exec mall-nacos ls /home/nacos/data/tenant-config-data/public/DEFAULT_GROUP/` = **只有七份 `-dev` dataId**（`mall-{admin,ai,auth,demo,gateway,portal,search}-dev.yaml`）；本机隧道 `localhost:8848` 转的就是这台 ⇒ `mall-*-prod.yaml` **在这套环境里不存在**（不是 403，是没有这个对象） | 用户给位置 ⇒ 我方可以只做**只读盘点**（§3），改动与发布仍归执行方 |
-| **Q2** | **主钥的注入通道**：systemd `EnvironmentFile` / NSSM env / K8s Secret / 发布脚本？ | dev 用的是「未跟踪文件 + 环境变量」两枚（`.qoder-tmp/b235/master.key`、`E:\_mall-secrets\t46-jasypt-master.key`）。prod 必须有**非仓库、非 Nacos** 的一条，且**每台实例都要有** | 运维落通道 ⇒ 主钥本身**只在用户保管位**（⛔ 不进对话/提交/工单正文） |
-| **Q3** | **是否与换值同批**（`T-15` 那半）：加密 ≠ 作废 | dev 演练没换任何值（§2 禁令）。若 prod 也只加密，**旧明文依然在 git 历史与 Nacos 历史里可读**；要真正作废必须换值 ⇒ 换值会连带：会话全清、两侧重启、`runbook` 的 OPS-1 那条纪律 | 用户拍：`只加密` / `加密+换值`（后者判据要加「旧 token 一律失效」那一格） |
+| **Q2** | 主钥注入通道 + 本机两枚备份 / 四份明文回滚件的处置 | 「**不用管**」 | ⇒ **全部原地保留**：`.qoder-tmp/b235/master.key`、`E:\_mall-secrets\t46-jasypt-master.key`、`.qoder-tmp/b235|b236/*.before*` 一律不删；**复议触发点 = 真要部署 prod 或做值轮换（T-15）时**（届时要先把主钥收进正式保管位）。 |
+| **Q3** | 是否与换值同批（加密 ≠ 作废） | 「**无偏好**」 | ⇒ **按推荐执行：只加密、不换值**。⇒ 已知并接受：旧明文仍在 git 历史与 Nacos 历史里可读；要作废只能换值，而换值属 `T-15` 窗口（⛔ 我方不借机做，§2 禁令）。 |
 
-### 0.1 反向结论的身份（按 §6.6 四档里的「现库级」写清）
-「prod 配置不存在」这条量的对象是**这台云机 nacos 的 `public` 命名空间 + `DEFAULT_GROUP`**，时刻 = 2026-10-08 03:2x，
-取法 = 只读 `docker exec ... ls`（工装 `.qoder-tmp/b237` 同类）。**不适用于**任何我方未见过的其它 prod 集群 ⇒
-如果 prod 用的是另一套 nacos，请把它的位置给我（Q1），本单 §3 的盘点脚本可直接对它跑。
+### 0.2 所以这份单现在算什么
+它**不是**一张待执行的工单，而是**将来真的搭 prod 时照着做的参考件**（五步、五条硬规矩、八条收工判据都在 dev 现证过，形状不会过期）。
+⇒ 触发条件写在 `next_run_hint` 里：**要上线 = 先答「prod 用哪台配置中心」（含 上面四证的 ④ 那个 localhost 冲突），再回到本单从 §1 开始跑**。
 
----
-
+### 0.1 反向结论的身份（按 §6.6 四档里的「现库级 + 运行时级」写清）
+「prod 配置不存在」= 云机那台 nacos 的 `public` 命名空间 + `DEFAULT_GROUP`，时刻 03:2x，取法只读 `docker exec ls`；
+「无 prod 部署」= 本机与云机 `docker ps -a` 同刻现证 + compose 模板无 profile 行。⇒ 结论的边界是**这两台机器与这份仓库**，
+如果 prod 其实跑在别处（我方看不到的环境），请把它的位置与凭据给出来，本单 §1~§5 可直接对它执行。
 ## 1. 代码侧其实已经就绪（不必等本单）
 
 | 项 | 状态 | 说明 |
