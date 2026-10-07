@@ -4,8 +4,9 @@
 验证单的 E 档，不在这份单测里冒充。
 
 🔴 批236 · T-46 改了取值的**来源**（不是改了「缺就起不来」这条性质）：
-`mall.ai.llm.api-key` / `mall.ai.internal.token` / `mall.ai.langfuse.secret-key` 三键的值不再进 dataId，
-改环境变量注入（`ENV_KEY_SOURCE`）；dataId 里**还带着**这三键 ⇒ 也拒绝启动（防有人把明文发回去）。
+`mall.ai.llm.api-key` / `mall.ai.internal.token` / `mall.ai.langfuse.secret-key` / `mall.ai.ticket.secret`（续推轮第四把）
+的值不再进 dataId，改环境变量注入（`ENV_KEY_SOURCE`）；dataId 里**还带着**这些键 ⇒ 也拒绝启动（防有人把明文发回去）。
+前两项必填，后两项是「缺 = 能力/观测降级，不是起不来」——通道换了、性质没换，两条各有判据。
 """
 
 from __future__ import annotations
@@ -66,13 +67,23 @@ def test_blank_env_value_counts_as_missing():
                   "      model: step-3.5-flash\n      api-key: leaked\n")),
     ("mall.ai.internal.token", GOOD + "    internal:\n      token: leaked\n"),
     ("mall.ai.langfuse.secret-key", GOOD + "    langfuse:\n      secret-key: leaked\n"),
+    ("mall.ai.ticket.secret", GOOD + "    ticket:\n      secret: leaked\n"),
 ])
 def test_dataid_still_carrying_a_secret_key_is_rejected(dotted, dataid_text):
-    """批236 的牙：三键的值只许待在环境变量里。dataId 里出现即拒绝 —— ⛔ 不许「悄悄忽略多出来的键」，
+    """批236 的牙：这些键的值只许待在环境变量里。dataId 里出现即拒绝 —— ⛔ 不许「悄悄忽略多出来的键」，
     那会让一次误发明文变成一次无人察觉的回归。"""
     with pytest.raises(ConfigError) as e:
         parse_config(dataid_text, env=ENV_OK)
     assert dotted in str(e.value)
+
+
+def test_ticket_secret_channel_changed_but_not_its_nature():
+    """续推轮那一把（第四把环境变量）的两向：env 给了 ⇒ `ticketSecretSet=Y`；env 不给 ⇒ **服务照常解析成功**、
+    只是标 N（批70 的降级路「票回源问 Java」不许被改成启动失败 —— 换的是通道不是性质）。"""
+    s_on = parse_config(GOOD, env=dict(ENV_OK, MALL_AI_TICKET_SECRET="s" * 32))
+    assert s_on.ticket_secret == "s" * 32 and s_on.fingerprint()["ticketSecretSet"] == "Y"
+    s_off = parse_config(GOOD, env=ENV_OK)
+    assert s_off.ticket_secret is None and s_off.fingerprint()["ticketSecretSet"] == "N"
 
 
 def test_langfuse_secret_missing_only_closes_observation_plane():

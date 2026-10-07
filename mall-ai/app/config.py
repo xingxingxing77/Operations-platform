@@ -33,13 +33,18 @@ REQUIRED_KEYS = (
     "mall.ai.portal.base-url",
 )
 
-# 🔴 批236 · T-46（变更单 §2 甲案 Python 半支）：这三键的值**只在环境变量里**，dataId 里出现即拒绝启动。
-#   ⛔ 不引 `python-jasypt` 之类非标库（Python 侧不吃 Jasypt）；⛔ 不给默认值 —— 缺就起不来，与 Java 侧 ENC 同一纪律。
-#   第三项 required=False：langfuse 那组是**观测面**，缺 secret 只关观测（批132 乙案口径，不许把它改成启动失败）。
+# 🔴 批236 · T-46（变更单 §2 甲案 Python 半支）：这四键的值**只在环境变量里**，dataId 里出现即拒绝启动。
+#   ⛔ 不引 `python-jasypt` 之类非标库（Python 侧不吃 Jasypt）；⛔ 不给默认值 —— 缺必填就起不来，与 Java 侧 ENC 同一纪律。
+#   required=False 的两项是**观测面与降级面**，刻意不进必填：
+#     · langfuse secret-key ⇒ 缺只是观测面关闭（批132 乙案：三键不齐服务照常起）；
+#     · ticket.secret ⇒ 缺只是票回源问 Java（批70 立的降级路，`app/ticket.py` 的选路注释）；
+#       🔴 续推轮把它也从 dataId 收了进来（同形状第四把）—— 它是自签票的 HMAC 密钥，属"配了才启用"的能力键，
+#       所以必填性照批70 原口径保持 False：**换的是通道（Nacos → env），不是性质**。
 ENV_KEY_SOURCE = {
     "mall.ai.llm.api-key": ("MALL_AI_LLM_API_KEY", True),
     "mall.ai.internal.token": ("MALL_AI_INTERNAL_TOKEN", True),
     "mall.ai.langfuse.secret-key": ("MALL_AI_LANGFUSE_SECRET_KEY", False),
+    "mall.ai.ticket.secret": ("MALL_AI_TICKET_SECRET", False),
 }
 
 # 🔴 批70 起的两个**可选**键 —— 刻意不进 REQUIRED_KEYS，理由写死在这里：
@@ -48,7 +53,7 @@ ENV_KEY_SOURCE = {
 # 没 ticket-secret ⇒ 票仍走批66 的回源校验那条路。等 Nacos 发布完再考虑收成必填。
 OPTIONAL_KEYS = (
     "mall.ai.search.base-url",
-    "mall.ai.ticket.secret",
+    # 🔴 续推轮移出：`mall.ai.ticket.secret` 改环境变量注入（见 ENV_KEY_SOURCE）—— 仍是"可选=能力降级"，变的只是通道
     # 批71 第四段：mall-ai 侧混合检索直连 ES 的基址。同样**刻意不进 REQUIRED_KEYS** ——
     # 缺了只是 /retrieval/search 这一格降级（200 + fallback），不许把批66 那格「配齐五键起得来」弄回退。
     "mall.ai.es.base-url",
@@ -256,7 +261,7 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         rrf_k=_int_or(tree, "mall.ai.retrieval.rrf-k", 60),
         retrieval_lexicon=_lexicon_or(tree, "mall.ai.retrieval.lexicon"),
         recall_top_k=_int_or(tree, "mall.ai.retrieval.top-k", 5),
-        ticket_secret=_optional(tree, "mall.ai.ticket.secret"),
+        ticket_secret=secret_values["mall.ai.ticket.secret"],
         insight_max_tokens=_int_or(tree, "mall.ai.insight.max-tokens", 800),
         insight_timeout_seconds=_float_or(tree, "mall.ai.insight.timeout-seconds", 8.0),
         summary_max_tokens=_int_or(tree, "mall.ai.summary.max-tokens", 800),

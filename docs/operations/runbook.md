@@ -109,6 +109,11 @@ E:\python3.13\python.exe -m venv .venv                                  # 首次
 #    🔴 批236 · T-46 改了这半支的取数来源：`mall.ai.llm.api-key` / `mall.ai.internal.token` / `mall.ai.langfuse.secret-key`
 #    三键的值**不再进 dataId**，改环境变量注入（Python 侧不吃 Jasypt ⇒ 甲案的 Python 半支；⛔ 不引非标库、⛔ 无默认值）：
 #      MALL_AI_LLM_API_KEY / MALL_AI_INTERNAL_TOKEN / MALL_AI_LANGFUSE_SECRET_KEY
+#    🔴 **续推轮又收进来第四把**：`mall.ai.ticket.secret` ⇒ `MALL_AI_TICKET_SECRET`（dataId 那份 784→693 字节，现读零命中）。
+#      这枚是**能力键不是必填键**：给了 ⇒ 票本地验签（三段 JWT 快路）；不给 ⇒ `ticketSecretSet=N` 且**服务照常起**、
+#      票回源问 Java（批70 那条降级路，选路在 `mall-ai/app/ticket.py:72`）⇒ **换的是通道、不是必填性**，
+#      两向判据在 `tests/test_config.py::test_ticket_secret_channel_changed_but_not_its_nature`。
+#      ⚠️ Java 侧不读这把键（`grep -rn "ticket.secret\|TicketSecret" mall-*/src/main` = 0 命中，02:0x 现证）⇒ 删它不影响网关/portal/admin。
 #    dev 的注入通道 = 未跟踪文件 `.qoder-tmp/b236/ai-env.sh`（真值只在 Nacos 的 ENC 之外这一份 + 发前快照里），起法：
 #      source ../.qoder-tmp/b236/ai-env.sh && .venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 #    两向现证（批236）：带 env ⇒ `mall-ai 就绪 {apiKeyLength: 65, internalTokenLength: 64, langfuseKeysSet: Y, ticketSecretSet: Y}`

@@ -1,11 +1,12 @@
 # mall-ai 侧车的仓库副本（批66-4）。🔴 已脱敏：真值只保存在 Nacos dataId `mall-ai-dev.yaml`
 # （DEFAULT_GROUP）与本机 .qoder-tmp/（gitignored），绝不入库、不进对话、不进提交信息。
 # 缺任一键 ⇒ 服务按 fail-loud 起不来（mall-ai/app/config.py 的 REQUIRED_KEYS，刻意不给默认值）。
-# 🔴 批236 · T-46 之后，三键的取值通道变了（值既不进 dataId 也不进本副本）：
+# 🔴 批236 · T-46 之后，这几键的取值通道变了（值既不进 dataId 也不进本副本）：
 #   mall.ai.llm.api-key            ⇒ 环境变量 MALL_AI_LLM_API_KEY          （必填，缺 ⇒ 起不来）
 #   mall.ai.internal.token         ⇒ 环境变量 MALL_AI_INTERNAL_TOKEN       （必填，缺 ⇒ 起不来）
 #   mall.ai.langfuse.secret-key    ⇒ 环境变量 MALL_AI_LANGFUSE_SECRET_KEY  （选填，缺 ⇒ 只关观测面）
-#   ⚠️ 这三行**必须保持注释状态**：`app/config.py` 有反向守卫 —— dataId 里再出现这些键即拒绝启动
+#   mall.ai.ticket.secret          ⇒ 环境变量 MALL_AI_TICKET_SECRET        （选填，缺 ⇒ 票回源问 Java；续推轮收进来）
+#   ⚠️ 这几行**必须保持注释状态**：`app/config.py` 有反向守卫 —— dataId 里再出现这些键即拒绝启动
 #      （防把明文发回去），所以照本文件旧形状发布会让 mall-ai 起不来，不是配置坏了。
 # 🔴 09-29 用户裁定（key 三选一选 B）：这把 key 是 Step Plan 订阅档 ⇒ 基址用 /step_plan/v1
 # （StepFun 官方接入指南给 Step Plan 的基址；原 https://api.stepfun.com/v1 是旧冻结值）。
@@ -26,7 +27,8 @@ mall:
     # search:
     #   base-url: http://127.0.0.1:8081   # mall-search 基址；缺 ⇒ ES 两个只读口走 FULL 降级
     # ticket:
-    #   secret: CHANGE_ME                  # 自签票密钥（≥32 字节）；缺 ⇒ 票仍走批66 的回源校验
+    #   secret: <MALL_AI_TICKET_SECRET>   # 🔴 批236 续推轮：这把已从 dataId 删除，值只在环境变量里（选填 ⇒ 不给只是回源校验，服务照常起）
+    #    ⛔ 别把它发回 dataId：`app/config.py` 的反向守卫见到 `mall.ai.ticket.secret` 会直接拒绝启动
     # 🆕 A6.1 的四道闸门在 mall-admin（`POST /internal/ai/query`）⇒ 这是它的基址（同样可选键）。
     #    ⛔ 未发布进 Nacos ⇒ 缺失时 /text2sql/query 走通道级降级（`admin-base-url-not-configured`），
     #    不是启动失败。⚠️ 配套的 `mall.ai.query.readonly-*` 三键在 **mall-admin-dev.yaml**，

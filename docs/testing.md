@@ -1218,3 +1218,28 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
   组 0/1 要 `c.end_time > NOW()`、组 2 要 `NOW() > c.end_time`，悬空行两列皆 NULL ⇒ NULL 比较为假、行被滤掉 ⇒ 「全空字段的券」在这三组**不会出现**。
   ⚠️ 唯一可达路径 = **不带 `useStatus` 的裸调用**（XML 里两个 `<if>` 全不生效 ⇒ 无条件返回、含悬空行）；两个前端都带参（PC 券包固定传 0/1/2）⇒ 实际不触发。
   要不要给裸调用也兜一层，登记给券包线评估。
+
+
+## 70. 三模块 IT 合跑真数校准（批236 续推：269「推算」→ **269 真数**；墙钟 47:15 是新的成本口径）
+
+承 §6.5「合跑每 3~4 批取一次真数，别让它回到推算状态」—— 批234 建 `CouponDeleteHistoryInvalidationIT`（+4）之后
+`baseline_it_combined` 一直是 **269 推算**（批235、批236 主批都照引没打枪）。本枪动机有两条：坐实条数，
+以及**证「批236 给 portal/admin/search 三枚 pom 各加了一枚 `jasypt-spring-boot-starter:3.0.5`」没有减断言**
+（这条是 AGENTS §8 那条「改过 mbg/common 却没 install ⇒ 不带 -am 的命令命中旧工件」同族的另一面：加依赖也要真跑一遍才算数）。
+
+- **命令**：照 `AGENTS.md` §5 三模块合跑那条（`-Dtest=*IT` + `-Dtest.excludedGroups=` + 限内存 argLine 全带），
+  零服务档（C 档：只起 Docker 引擎，中间件由 Testcontainers 自起自收），日志 `.qoder-tmp/b236/it-combined-run6.log`。
+- **两法交叉相等**：
+  - 法一（reactor 逐模块 `Results:` 汇总行）= **mall-admin 62 / mall-search 5 / mall-portal 202 ⇒ 269**；
+  - 法二（三模块 `target/surefire-reports/TEST-*IT.xml` 逐类 `tests=` 求和，**带 mtime cutoff**）= **53 枚类 ⇒ 269**；
+    cutoff 挡掉的旧报告 = **0 个**（这一格必须现证，否则会把上一枪的报告串进来，AGENTS §5 那条注就是这个教训）；
+  - `Failures=0 Errors=0 Skipped=0`（两法都是），`BUILD SUCCESS`，**`Total time: 47:15`**。
+- 🔴 **成本口径翻面**：AGENTS §3 C 档与本文件此前记的是「~30 分钟」。本枪现证 **47:15** ——
+  与类数同向增长（上一枪真数是批155 的 222 条 / 39 枚类，现在是 **269 条 / 53 枚类** ⇒ 类数 +36%，墙钟 +47%）。
+  ⇒ 排批次时按 **45~50 分钟机时**记，别再按 30 分钟排；瓶颈仍是 admin 那几枚类各等 ≈183 s 的 fork 收尾。
+- **分母自证**（本文件 §45 那条口径）：源码侧 `find -name "*IT.java"` 的类数与报告逐类对齐 = 53，
+  「源码有报告无」= 0（解析工装 `.qoder-tmp/b236/parse-it.py`，两法同一条命令里出）。
+- 顺带收掉的两格（同属本批 T-46 判据面，读数记在 `logs/2026-10-08-批236-T46dev演练收尾.md` 的「续推」段）：
+  ① admin 在**发布之后起的实例**上补齐 ENC 功能面（登录 200 / token 183 字符 / 带 token `/admin/info` 200 含 24 个菜单 /
+  篡改 401 / `/internal/help/faq` 三向 401-200-401 / MinIO 写-读-删-反读 200-200-200-404）；
+  ② `mall-ai` 第四把 `ticket.secret` 的环境变量活体（带 ⇒ `ticketSecretSet=Y`，摘 ⇒ 服务照常起且 `N`）。
