@@ -31,11 +31,22 @@ public class OmsCartItemController {
     @RequestMapping(value = "/add", method = RequestMethod.POST)
     @ResponseBody
     public CommonResult add(@RequestBody OmsCartItem cartItem) {
-        int count = cartItemService.add(cartItem);
-        if (count > 0) {
-            return CommonResult.success(count);
+        // 批239 · P-42（G-12）：改前回的是"影响行数"这一个数字 ⇒ 前端加完购拿不到 cartId，
+        // PC 侧「立即购买」只能按 productId+productSkuId 再反查一遍购物车（它 04 表 G-12 那条）。
+        // 🔴 data 由 number 变成对象是**响应形状变更**，兼容性靠现证不靠推测：
+        //   H5 `pages/product/product.vue:823` 只读 `res.message`；PC `views/ProductView.vue:155` 直接丢弃返回值
+        //   ⇒ 两侧都不读那个数字（2026-10-08 逐行核过，见本仓日志 批239）。
+        // ⛔ 旧键 `count` 保留（值语义不变 = 影响行数），新增 cartId/quantity/productSkuId 三个可读字段。
+        OmsCartItem saved = cartItemService.addAndReturn(cartItem);
+        if (saved == null || saved.getId() == null) {
+            return CommonResult.failed();
         }
-        return CommonResult.failed();
+        java.util.Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("count", 1);
+        data.put("cartId", saved.getId());
+        data.put("quantity", saved.getQuantity());
+        data.put("productSkuId", saved.getProductSkuId());
+        return CommonResult.success(data);
     }
 
     @Operation(summary = "获取某个会员的购物车列表")

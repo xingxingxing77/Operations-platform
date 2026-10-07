@@ -76,6 +76,24 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
     }
 
     /**
+     * 批239 · P-42（G-12）：加购 + 回那一行（带 id）。🔴 一行守卫逻辑都不重写 —— 身份覆写、P-29 的"商品真在不在"、
+     * 合并分支全走 {@link #add}，这里只是"加完再按同一个条件把那一行读回来"（同一个 {@code getCartItem}，
+     * 与加购时判定"是不是已存在那一行"用的是同一份条件）。
+     *
+     * <p>自调用 {@code add(...)} 不经 Spring 代理 ⇒ 事务形态与改前逐字一致（那条 {@code @Transactional} 本来就写在
+     * 接口上，本项目是 CGLIB 类代理，本仓已知它在接口上不生效 —— 本次刻意不动它的形状，免得连带改事务边界）。
+     */
+    @Override
+    public OmsCartItem addAndReturn(OmsCartItem cartItem) {
+        add(cartItem);
+        OmsCartItem saved = getCartItem(cartItem);
+        if (saved == null) {
+            Asserts.fail("加购成功但读不到那一行，请到购物车页刷新后重试");
+        }
+        return saved;
+    }
+
+    /**
      * P-29：写侧核一遍入参指向的商品/规格真的在；顺带把取到的两行带出来给 {@link #applyServerSnapshot} 用
      * （分两步写就要查两遍同一张表，而这两列值必须来自**同一次**读取，否则并发改价时会拿到错位的两份）。
      *

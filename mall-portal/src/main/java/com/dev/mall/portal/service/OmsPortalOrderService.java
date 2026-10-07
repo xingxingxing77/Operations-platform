@@ -35,6 +35,13 @@ public interface OmsPortalOrderService {
     CommonPage<OmsOrderDetail> listForMember(Long memberId, Integer status, Integer pageNum, Integer pageSize);
 
     /**
+     * 批239 · P-42（G-18）：多一个 {@code keyword} —— 按**订单号**筛（LIKE，含通配符转义）。
+     * 🔴 传 null / 空白 = 与四参那条逐字同行为（向后兼容是这条的设计前提）；
+     * 会员归属仍只从 {@code memberId} 来 ⇒ 搜索不会把别人的单搜出来。
+     */
+    CommonPage<OmsOrderDetail> listForMember(Long memberId, Integer status, Integer pageNum, Integer pageSize, String keyword);
+
+    /**
      * 结算试算（批30 N-6）：吃 {@code couponId}/{@code useIntegration}，返回<b>含券与积分抵扣</b>的应付。
      * 🔴 与下单共用同一段计算 ⇒ 这里的 payAmount 与下单后 {@code oms_order.pay_amount} 逐分相等。
      * ⚪ 只读库、不锁库存、不生成订单；但库存守卫共用 ⇒ 库存不足时试算也给同一条失败（不留两套口径）。
@@ -86,6 +93,11 @@ public interface OmsPortalOrderService {
      * 分页获取用户订单
      */
     CommonPage<OmsOrderDetail> list(Integer status, Integer pageNum, Integer pageSize);
+
+    /**
+     * 批239 · P-42（G-18）：带订单号筛选的订单列表。🔴 {@code keyword} 传 null/空白 = 与三参那条逐字同行为。
+     */
+    CommonPage<OmsOrderDetail> list(Integer status, Integer pageNum, Integer pageSize, String keyword);
 
     /**
      * 订单角标计数（批30 N-4）：一次给回 {@code all/unpaid/unshipped/received/done/closed} 六个数。

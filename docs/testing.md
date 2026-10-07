@@ -1243,3 +1243,19 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
   ① admin 在**发布之后起的实例**上补齐 ENC 功能面（登录 200 / token 183 字符 / 带 token `/admin/info` 200 含 24 个菜单 /
   篡改 401 / `/internal/help/faq` 三向 401-200-401 / MinIO 写-读-删-反读 200-200-200-404）；
   ② `mall-ai` 第四把 `ticket.secret` 的环境变量活体（带 ⇒ `ticketSecretSet=Y`，摘 ⇒ 服务照常起且 `N`）。
+
+## 71. 批239 新增 IT 类 `CommentReadAndOrderSearchIT`（+6 条 / 类数 53→54，合跑数按推算记）
+
+- **本批只跑单类**（C 档，命令照 `AGENTS.md` §5 单类模板 + 限内存 argLine 全带），**两枪都 6/6**：
+  `Tests run: 6, Failures: 0, Errors: 0, Skipped: 0`（39.10 s，`.qoder-tmp/b239/it-b239-final.log`）与
+  变异枪之后再打干净那一枪（41.18 s，`Total time 44.672 s`，`.qoder-tmp/b239/it-b239-post-mutation.log`）；
+  报告在盘（`mall-portal/target/surefire-reports/TEST-com.dev.mall.portal.it.CommentReadAndOrderSearchIT.xml`，`tests="6" errors="0" skipped="0" failures="0"`，mtime 04:35:43）。
+  🔴 **第二枪不是重复劳动**：变异跑完后磁盘上那份 XML 是**变异体**的报告（`failures="1"`，mtime 04:32:01）——
+  跑过变异就要再打一次干净枪，否则「证据落盘」落到盘上是错的证据（AGENTS §6.3 的那一格）。
+- ⚠️ **`baseline_it_combined` 由 269 真数 → 275 推算**（+6；🔴 **类数 53 → 54** —— 新建类，下一枪对分母时要按 54 枚类核，别只加条数）。下一枪真数什么时候打：等再攒 3~4 批 IT 增量。
+- **门禁不受影响**：新类带 `@Tag("integration")` ⇒ 不进默认门禁档。同批门禁复跑 **424 / 24.153 s**（逐模块 32/0/126/37/219/0/10，`BUILD SUCCESS`，`.qoder-tmp/b239/gate-final.log`）。
+- 🔴 **三发变异各有牙**（`AGENTS.md` §6.2；下刀脚本 `.qoder-tmp/b239/mutation-run.py`，逐刀记 md5、跑完**逐字节还原**并复核），日志 `.qoder-tmp/b239/mutation-final.log`：
+  M1 摘掉 `keyword` 的 LIKE 通配符转义 ⇒ `Failures=1`；M2 摘掉待评价的 `NOT EXISTS` ⇒ `Failures=2`；M3 摘掉「我的评价」的 `member_id` 过滤 ⇒ `Failures=1`。
+  ⚠️ **一格口径要说准**：工装的"红在哪个方法"正则失效 ⇒ **M1/M2 只落条数、方法名是推断**；M3 现证红在 `myListIncludesUnapprovedWhilePublicListDoesNot`
+  （`[B 的「我的评价」里不许有 A 的行] expected: 0 but was: 2`）。"有牙"这个结论靠条数成立，不靠方法名。
+  读数与那条推断 `logs/2026-10-08-批239-P42纯读口三件.md` §四 2。

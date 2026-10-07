@@ -115,6 +115,28 @@ public class OmsPortalCommentServiceImpl implements OmsPortalCommentService {
         return CommonPage.restPage(list);
     }
 
+    /**
+     * 批239 · P-42（G-2）：我的评价。走自定义 SQL（MBG 的 {@code PmsCommentExample} 里**没有** member_id 条件——
+     * 那一列与 order_item_id 是后加的、Example 没重生成），并且 ⛔ 不回 {@code member_ip}。
+     */
+    @Override
+    public CommonPage<PmsComment> listMine(Integer pageSize, Integer pageNum) {
+        UmsMember member = memberService.getCurrentMember();
+        PageHelper.startPage(pageNum, pageSize);
+        return CommonPage.restPage(portalCommentDao.selectByMember(member.getId()));
+    }
+
+    /**
+     * 批239 · P-42（G-2）：待评价列表。判据与提交口同源（见 {@code PortalCommentDao.xml} 的 commentablePredicate），
+     * Java 侧一行条件都不再抄一遍。
+     */
+    @Override
+    public CommonPage<com.dev.mall.portal.domain.PendingCommentItem> pendingList(Integer pageSize, Integer pageNum) {
+        UmsMember member = memberService.getCurrentMember();
+        PageHelper.startPage(pageNum, pageSize);
+        return CommonPage.restPage(portalCommentDao.selectPendingOrderItems(member.getId()));
+    }
+
     private String currentIp() {
         ServletRequestAttributes attributes = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
         return attributes == null ? null : attributes.getRequest().getRemoteAddr();

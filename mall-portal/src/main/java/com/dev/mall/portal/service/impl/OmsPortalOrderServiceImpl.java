@@ -641,8 +641,17 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
 
     @Override
     public CommonPage<OmsOrderDetail> list(Integer status, Integer pageNum, Integer pageSize) {
+        return list(status, pageNum, pageSize, null);
+    }
+
+    /**
+     * 批239 · P-42（G-18）：C 端订单列表多一个按订单号筛的入参。
+     * 会员归属仍只从登录态来（{@code getCurrentMember()}），keyword 只是**收窄自己那一堆单**。
+     */
+    @Override
+    public CommonPage<OmsOrderDetail> list(Integer status, Integer pageNum, Integer pageSize, String keyword) {
         UmsMember member = memberService.getCurrentMember();
-        return listForMember(member.getId(), status, pageNum, pageSize);
+        return listForMember(member.getId(), status, pageNum, pageSize, keyword);
     }
 
     /**
@@ -656,6 +665,15 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
      */
     @Override
     public CommonPage<OmsOrderDetail> listForMember(Long memberId, Integer status, Integer pageNum, Integer pageSize) {
+        return listForMember(memberId, status, pageNum, pageSize, null);
+    }
+
+    /**
+     * 批239 · P-42（G-18）：带订单号筛选的那一条。四参版本只是 {@code keyword=null} 的别名 ⇒
+     * 不传就跟改前逐字同行为（A3 内部口、H5、admin 侧都不必改）。
+     */
+    @Override
+    public CommonPage<OmsOrderDetail> listForMember(Long memberId, Integer status, Integer pageNum, Integer pageSize, String keyword) {
         if (memberId == null) {
             Asserts.fail("memberId 不能为空");
         }
@@ -669,6 +687,12 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
                 .andMemberIdEqualTo(memberId);
         if(status!=null){
             criteria.andStatusEqualTo(status);
+        }
+        // 批239：订单号筛选。LIKE 的两个通配符与转义符本身先转掉 ⇒ 用户输 "O2024%" 搜的是字面量，
+        // 不会因输入里带 % 变成"整张表都算命中"（MySQL 默认转义符就是反斜杠，Example 的 Like 不带 ESCAPE 子句也能生效）
+        String sn = keyword == null ? "" : keyword.trim();
+        if (!sn.isEmpty()) {
+            criteria.andOrderSnLike("%" + sn.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%");
         }
         orderExample.setOrderByClause("create_time desc");
         List<OmsOrder> orderList = orderMapper.selectByExample(orderExample);

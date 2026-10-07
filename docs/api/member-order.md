@@ -15,7 +15,7 @@
 |---|---|---|---|
 | `POST /order/generateConfirmOrder` | 会员登录 | 服务端按当前会员取购物车（`ServiceImpl:74-95`） | — |
 | `POST /order/generateOrder` | 会员登录 | 购物车按 `currentMember.getId()` 取（`:107`） | **整体在一个事务里**（`:98`），跨 `lockStock`/`insert`/`insertList`/券/积分/删购物车 6 处写；实测失败时全部回滚。🔴 **批114（2026-10-02）修**：`use_integration` 现在 insert **前**落库 —— 改前只在 insert 后 set（只改内存）⇒ 该列恒 NULL，取消/超时两条退分分支读 DB 恒为 null，**会员下单用掉的积分取消后永不退还**；判据 `OrderCalcAndIdempotencyIT.usedIntegrationIsPersistedAndRefundedOnCancel`（含变异：摘掉即红） |
-| `GET /order/list` | 会员登录 | `criteria.andMemberIdEqualTo(member.getId())`（`:404-405`） | — |
+| `GET /order/list` | 会员登录 | `criteria.andMemberIdEqualTo(member.getId())`（`:404-405`）；🔴 批239 起可选 `keyword` 只**收窄自己那一堆单**（见 §1.5） | — |
 | `GET /order/detail/{orderId}` | 会员登录 | ✅ 本轮补：入口先 `checkOrderOwner`（`:441`） | 改前 A 可读 B 的订单；改后不存在/非本人都是 `code:500` |
 | `POST /order/cancelUserOrder` | 会员登录 | ✅ 本轮补：Service `cancelOrder(Long)` 内先校验归属再带 memberId 取消（`:325-330`） | 改前 A 能把 B 的待付单置 4 |
 | `POST /order/cancelOrder` | 会员登录 | ✅ 本轮补：投递延时消息**之前**校验归属（`Controller:52`） | 这是「投他人单让别人订单被取消」的入口 |
@@ -93,11 +93,27 @@
 （与 `oms_order` 那行逐字同），取消后 = `0 | NULL | NULL`；探针行已清、`pms_sku_stock` id 98/102 证据行未动。
 ⚠️ 三模块 IT 合跑本轮未取数 ⇒ 合计由 **171 推算 172**（`portal 141→142` 是本类实测的单类增量，不是合跑读数）。
 
+### 1.5 `GET /order/list` 的订单号搜索（批239 · P-42 G-18，零 DDL、零新增网关放行）
+
+`GET /order/list?status=&pageNum=&pageSize=&keyword=` —— 🔴 `keyword` 是**可选**参数：不传、传空串、纯空白都等价于改前行为（逐字同结果），
+所以既有调用方（H5 订单页、admin 侧的内部口）一行都不必改。落点：`OmsPortalOrderController.java:73-81`（`@RequestParam(required = false) String keyword`）
+→ `OmsPortalOrderServiceImpl.java:652`（`list` 四参版只是 `keyword=null` 的别名）→ `:676 listForMember(...)`，筛选那三行在 `:691-695`。
+
+口径三条（前端按这个写，别猜）：
+
+- **归属只从登录态来**：`andMemberIdEqualTo(member.getId())` 与 `keyword` 是 **AND** 关系 ⇒ `keyword` 只能收窄"我自己那一堆单"，⛔ 不存在"输别人的单号就能看到别人的单"（判据第 4 发专门拿 B 的订单号去 A 的会话里搜，断言 `total=0`）。
+- **`LIKE` 的两个通配符和转义符本身先转掉**（`:695`：先 `\`→`\\`，再 `%`→`\%`、`_`→`\_`）⇒ 用户输 `O2024%` 搜的是**字面量**，不会因输入带 `%` 变成"整张表都算命中"。
+  ⚠️ 靠的是 MySQL 的**默认转义符就是反斜杠**（`Example` 生成的 `LIKE` 不带 `ESCAPE` 子句也能生效）——换库/换方言时这条要重新验，别当通用 SQL 性质。
+- **匹配的是 `oms_order.order_sn`，不是商品名、不是 id**：`status` 与 `keyword` 可叠加（先按状态分 tab 再按单号搜就是这个形状）。
+
+判据：`CommentReadAndOrderSearchIT.orderListKeywordNarrowingIsSafe`（含"带 `%`/`_` 的字面量输入"两发判别样本）+ 变异 M1（摘掉转义 ⇒ 红）。
+取证 `logs/2026-10-08-批239-P42纯读口三件.md`。
+
 ## 2. 购物车（`/cart`）
 
 | 接口 | 归属校验 | 备注 |
 |---|---|---|
-| `POST /cart/add` | 服务端覆写 `memberId` + 🔴 核商品/规格真存在 + 🔴 **价格与身份列由服务端回填**（`OmsCartItemServiceImpl.java:48`→`loadVerifiedSnapshot:83`→`applyServerSnapshot:126`） | 所以不存在「往别人车里塞商品」，不存在「插一条指向空气的行」（代价见 §4 末条），也**不存在「客户端自己定价格」**（见 §2.1） |
+| `POST /cart/add` | 服务端覆写 `memberId` + 🔴 核商品/规格真存在 + 🔴 **价格与身份列由服务端回填**（`OmsCartItemServiceImpl.java:48`→`loadVerifiedSnapshot:83`→`applyServerSnapshot:126`） | 所以不存在「往别人车里塞商品」，不存在「插一条指向空气的行」（代价见 §4 末条），也**不存在「客户端自己定价格」**（见 §2.1）。🔴 **批239 起 `data` 从「一个数字」变成对象**（见 §2.2） |
 | `POST /cart/update/attr` | ✅ 条件更新带 `memberId` + `delete_status=0`，0 行则不新增并返回 0（`:212`）；🔴 它内部走的就是 `add` ⇒ 价格回填这条写口共用（`OmsCartItemServiceImplTest` 之外，`OwnershipGuardIT` 第 5 条按真 HTTP 钉住） | 改前按主键软删且**硬编码 `return 1`** → 越权失败也报成功；改前那次提交的 `price` 也会原样入库 |
 | `POST /cart/delete`、`/cart/clear`、`/cart/update/quantity` | 已有 memberId 条件（`:104-110`、`:94-101`、`:131-137`） | — |
 | `GET /cart/list/promotion` | 按当前会员取 | 满减分摊的计算口径见 §4；🔴 算不出优惠的行按 §4 末条**降级返回**，不再整页 500 |
@@ -134,6 +150,29 @@
 ⚠️ 一条**语义**要认：入库的仍是「加购那一刻的服务端价」，不是每次读购物车都重算 ——
 商品改价后老车行仍显示旧价（无促销那条分支 `OmsPromotionServiceImpl.handleNoReduce` 用的是车行快照），
 这是价格快照设计，不是漏洞；本批只把「快照的来源」从客户端换成了服务端。要改成"实时跟价"得先定口径，不在本批。
+
+### 2.2 `POST /cart/add` 的返回体（批239 · P-42 G-12）：`data` 由数字变成对象
+
+改前 `data` 是**影响行数这一个数字**（`CommonResult.success(1)` 的形状）⇒ 前端加完购拿不到 `cartId`，
+「立即购买」这类流程只能再按 `productId`+`productSkuId` 反查一遍购物车（兄弟仓 `mall-agent-web` 的 `plan/04` 里 G-12 那条就是这个）。
+
+现在（`OmsCartItemController.java:33-50`，读回那一行走 `OmsCartItemServiceImpl.addAndReturn:87-94`）：
+
+```json
+{"code":200,"message":"操作成功","data":{"count":1,"cartId":123,"quantity":2,"productSkuId":99}}
+```
+
+- ⛔ **旧键 `count` 刻意保留且语义不变**（还是影响行数）：把老键改名会静默打死只读 `data` 这个数字的调用方，而新增三个键才是这次要解决的问题。
+- `cartId` 取自 `getCartItem(cartItem)` —— 与 `add` 判定"是不是已存在那一行"用的是**同一个条件、同一个方法**，所以不存在"回出来的 id 不是刚加的那一行"。
+  读不到就 `Asserts.fail("加购成功但读不到那一行，请到购物车页刷新后重试")`（`HTTP 200` + `code:500`），⛔ 不回 `data:null` 让前端自己猜。
+- ⚠️ `addAndReturn` 内部**自调用** `add(...)` 不经 Spring 代理 ⇒ 事务形态与改前**逐字一致**；那条 `@Transactional` 本来就写在接口上，本项目是 CGLIB 类代理、本仓已知它在接口上不生效 —— 本次刻意不动它的形状（动了就是连带改事务边界，不在这一批）。
+
+🔴 **兼容性是现证不是推测**（2026-10-08 逐行核过两个前端仓）：H5 `mall-app-web/src/pages/product/product.vue:823` 只读 `res.message`；
+PC `mall-agent-web/src/views/ProductView.vue:155` 直接丢弃返回值 ⇒ 两侧都不读那个数字。⚠️ 但 PC 的 `src/apis/cart.ts` 把返回类型标成了 `number`
+（`unwrap<number>`），**形状变了而类型没变** ⇒ TS 编译期不会报错、运行期 `data.count` 才是 1；那一处标注要由 PC 侧改（已写进交回的回执）。
+
+判据：`CommentReadAndOrderSearchIT.cartAddReturnsCartId` —— 加购后拿返回的 `cartId` 直接 `GET /cart/list` 里对得上同一行（`productSkuId`/`quantity` 一并断言）。
+
 ## 3. 浏览记录（`/member/readHistory`，载体是 Mongo）
 
 - 集合 `mall-port.memberReadHistory`，`_id` 是 **ObjectId**、`memberId` 是 **NumberLong**（`domain/MemberReadHistory.java:12-17` 是 `@Document` + `@Id String id`）。

@@ -18,6 +18,17 @@ public interface OmsCartItemService {
     int add(OmsCartItem cartItem);
 
     /**
+     * 批239 · P-42（G-12）：加购并把**那一行本身**回给调用方（含 id）。
+     *
+     * <p>为什么要多这一条：{@code /cart/add} 改前只回"影响行数"，前端加完购拿不到 cartId ⇒
+     * PC 侧「立即购买」只能按 productId+productSkuId 再反查一次购物车（它 04 表的 G-12 就是这条）。
+     *
+     * <p>🔴 实现刻意**不改** {@link #add} 的任何行为（含它的事务形态）：本方法是"加完再读一次那一行"，
+     * 不重写那段守卫；两件事都靠同一个 {@code getCartItem} 条件定位 ⇒ 与加购时判定"是不是已存在那一行"同源。
+     */
+    OmsCartItem addAndReturn(OmsCartItem cartItem);
+
+    /**
      * 根据会员编号获取购物车列表
      */
     List<OmsCartItem> list(Long memberId);

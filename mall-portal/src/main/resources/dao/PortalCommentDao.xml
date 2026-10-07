@@ -2,9 +2,18 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.dev.mall.portal.dao.PortalCommentDao">
     <!--
-      可评价校验：订单项必须属于当前会员，订单已支付(status 1~3)、未取消未关闭、未删除。
+      🔴 批239 · P-42（G-2）：「这一行能不能评价」的唯一谓词。
+      订单项必须属于当前会员，订单已支付(status 1~3)、未取消未关闭、未删除。
       status=4 已关闭/5 无效/6 已退款都不给评价，避免取消单刷好评。
+      ⇒ 提交口的校验（selectOrderItemForComment）与"待评价"列表（selectPendingOrderItems）**共用这一段**，
+        ⛔ 谁都不许在 Java 侧或另一条 SQL 里再抄一份条件——抄了就会出现"列表说有、提交时说没有"这种漂移。
     -->
+    <sql id="commentablePredicate">
+        AND o.member_id = #{memberId}
+        AND o.status IN (1, 2, 3)
+        AND o.delete_status = 0
+    </sql>
+
     <select id="selectOrderItemForComment" resultType="com.dev.mall.portal.domain.CommentOrderItem">
         SELECT oi.id            orderItemId,
                oi.order_id      orderId,
@@ -16,9 +25,61 @@
         FROM oms_order_item oi
                  JOIN oms_order o ON o.id = oi.order_id
         WHERE oi.id = #{orderItemId}
-          AND o.member_id = #{memberId}
-          AND o.status IN (1, 2, 3)
-          AND o.delete_status = 0
+        <include refid="commentablePredicate"/>
+    </select>
+
+    <!--
+      批239 · 待评价列表：同一条谓词 + 「这条订单项还没评过」。
+      排除条件用 NOT EXISTS 关联 pms_comment.order_item_id（该列上有唯一键，重复评价本来就进不来），
+      ⛔ 不用 LEFT JOIN ... IS NULL（两份口径会因 NULL 处理漂移，且 PageHelper 包 COUNT 时更易出错）。
+    -->
+    <select id="selectPendingOrderItems" resultType="com.dev.mall.portal.domain.PendingCommentItem">
+        SELECT oi.id                orderItemId,
+               oi.order_id          orderId,
+               oi.order_sn          orderSn,
+               oi.product_id        productId,
+               oi.product_name      productName,
+               oi.product_pic       productPic,
+               oi.product_attr      productAttribute,
+               oi.product_quantity  productQuantity,
+               oi.product_price     productPrice,
+               o.status             orderStatus,
+               o.create_time        orderCreateTime
+        FROM oms_order_item oi
+                 JOIN oms_order o ON o.id = oi.order_id
+        WHERE 1 = 1
+        <include refid="commentablePredicate"/>
+        AND NOT EXISTS (SELECT 1 FROM pms_comment c WHERE c.order_item_id = oi.id)
+        ORDER BY o.create_time DESC, oi.id DESC
+    </select>
+
+    <!--
+      批239 · 我的评价列表。🔴 不回 member_ip（提交评价时服务端记的审计列，读者不需要），
+      也不回别人的行：WHERE 只有 member_id，且这条 SQL 的 memberId 一律来自登录态（⛔ 不许取自请求参数）。
+      回自己写的、即使还没过审(show_status=0)的行 ⇒ 让买家看得见"我评过的在审核中"，与商详页那条只回 show_status=1 的口径**刻意不同**。
+      ⚠️ 列名必须起 camelCase 别名：本仓未开 mybatis 的 map-underscore-to-camel-case（同文件那三条 select 一直是这么写的），
+         第一枪现证不起别名会静默回 0/null —— 那种"字段在但没值"的形状最容易被断言放过。
+    -->
+    <select id="selectByMember" resultType="com.dev.mall.model.PmsComment">
+        SELECT id,
+               product_id        productId,
+               order_item_id     orderItemId,
+               member_id         memberId,
+               product_name      productName,
+               product_attribute productAttribute,
+               star,
+               content,
+               pics,
+               member_nick_name  memberNickName,
+               member_icon       memberIcon,
+               show_status       showStatus,
+               create_time       createTime,
+               read_count        readCount,
+               collect_couont    collectCouont,
+               replay_count      replayCount
+        FROM pms_comment
+        WHERE member_id = #{memberId}
+        ORDER BY create_time DESC, id DESC
     </select>
 
     <select id="countByOrderItem" resultType="int">

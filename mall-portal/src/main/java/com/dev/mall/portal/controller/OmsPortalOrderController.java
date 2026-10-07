@@ -74,8 +74,11 @@ public class OmsPortalOrderController {
     @ResponseBody
     public CommonResult<CommonPage<OmsOrderDetail>> list(@RequestParam Integer status,
                                                    @RequestParam(required = false, defaultValue = "1") Integer pageNum,
-                                                   @RequestParam(required = false, defaultValue = "5") Integer pageSize) {
-        CommonPage<OmsOrderDetail> orderPage = portalOrderService.list(status,pageNum,pageSize);
+                                                   @RequestParam(required = false, defaultValue = "5") Integer pageSize,
+                                                   // 批239 · P-42（G-18）：按订单号筛（LIKE）。不传 = 与改前逐字同行为；
+                                                   // 🔴 只收窄"当前登录会员自己的单"，归属仍取自登录态，⛔ 不接受 memberId 入参
+                                                   @RequestParam(required = false) String keyword) {
+        CommonPage<OmsOrderDetail> orderPage = portalOrderService.list(status,pageNum,pageSize,keyword);
         return CommonResult.success(orderPage);
     }
 
