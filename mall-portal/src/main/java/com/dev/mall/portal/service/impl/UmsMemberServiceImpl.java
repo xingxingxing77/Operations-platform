@@ -571,8 +571,8 @@ public class UmsMemberServiceImpl implements UmsMemberService {
         }
         // ① 随号删除（删券历史前先回退券名额）
         purgeMemberOwnedData(memberId);
-        // ② 订单/订单项保留不删，仅脱敏会员侧收件人信息
-        maskOrderReceiverInfo(memberId);
+        // ② 订单/订单项保留不删，脱敏：收件人三项 + member_username（批232 用户拍「遮」，member_id 不动）
+        maskOrderReceiverInfo(member);
         // ③ 会员行软删 + PII 匿名化
         anonymizeAndDisableMember(member);
         // ④ 缓存失效 + 踢掉该会员全部会话（false = 不保留当前会话）
@@ -610,15 +610,25 @@ public class UmsMemberServiceImpl implements UmsMemberService {
         couponHistoryMapper.deleteByExample(historyExample);
     }
 
-    /** 订单与订单项保留不删（财务/售后凭据），只把会员侧收件人信息（姓名/电话/详细地址）脱敏。 */
-    private void maskOrderReceiverInfo(Long memberId) {
+    /** 订单与订单项保留不删（财务/售后凭据），脱敏：收件人三项 + `member_username`（批232，用户拍「遮」）。
+     *  `member_id` 刻意不动 —— 订单仍可追溯到已匿名化的会员行（`deleted_<id>`），只是不再留可直接当 PII 读的登录名。 */
+    private void maskOrderReceiverInfo(UmsMember member) {
         OmsOrder masked = new OmsOrder();
         masked.setReceiverName(ORDER_MASK_NAME);
         masked.setReceiverPhone(ORDER_MASK_PHONE);
         masked.setReceiverDetailAddress(ORDER_MASK_ADDRESS);
+        masked.setMemberUsername(maskUsername(member.getUsername()));
         OmsOrderExample example = new OmsOrderExample();
-        example.createCriteria().andMemberIdEqualTo(memberId);
+        example.createCriteria().andMemberIdEqualTo(member.getId());
         orderMapper.updateByExampleSelective(masked, example);
+    }
+
+    /** 批232「遮」：留首字符 + `***`（`alice` → `a***`）；空/缺 → `***`（⛔ 别让 charAt(0) 抛出来）。 */
+    static String maskUsername(String username) {
+        if (username == null || username.isEmpty()) {
+            return "***";
+        }
+        return username.charAt(0) + "***";
     }
 
     /** 会员行软删 + 匿名化：username 改写、手机号/头像/昵称/签名/密码散列 置空或占位。 */

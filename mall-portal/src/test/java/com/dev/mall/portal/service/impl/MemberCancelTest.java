@@ -221,6 +221,8 @@ class MemberCancelTest {
         assertThat(rowCaptor.getValue().getReceiverName()).isEqualTo("已注销");
         assertThat(rowCaptor.getValue().getReceiverPhone()).isEqualTo("00000000000");
         assertThat(rowCaptor.getValue().getReceiverDetailAddress()).isEqualTo("已注销");
+        assertThat(rowCaptor.getValue().getMemberUsername())
+                .as("批232：member_username 一并遮（alice → a***），member_id 不动").isEqualTo("a***");
         assertThat(memberIdOfOrderExample(exCaptor.getValue()))
                 .as("脱敏只许打到本人订单 ⇒ 条件必须带 member_id").isEqualTo(MEMBER_ID);
     }
@@ -286,6 +288,16 @@ class MemberCancelTest {
     }
 
     /** 拒绝对照：会员行不整行回写，且所有下游协作方零交互（memberMapper 的读除外，那里已单独断 never） */
+    @Test
+    @DisplayName("批232：「遮」的边 —— 留首字符 + ***；空/缺回 ***（charAt 不许抛出）")
+    void usernameMaskEdges() {
+        assertThat(UmsMemberServiceImpl.maskUsername("alice")).isEqualTo("a***");
+        assertThat(UmsMemberServiceImpl.maskUsername("b1probea")).isEqualTo("b***");
+        assertThat(UmsMemberServiceImpl.maskUsername("a")).isEqualTo("a***");
+        assertThat(UmsMemberServiceImpl.maskUsername("")).isEqualTo("***");
+        assertThat(UmsMemberServiceImpl.maskUsername(null)).isEqualTo("***");
+    }
+
     private void assertNothingTouched() {
         verify(memberMapper, never()).updateByPrimaryKey(any());
         verifyNoInteractions(orderMapper, orderItemMapper, cartItemMapper, addressMapper, couponHistoryMapper,

@@ -512,12 +512,18 @@ Jackson 会把整个 bean 的 30 个字段都序列化出来，未投影的那�
 
 **级联四步（`UmsMemberServiceImpl.cancelMember`，按序）**：
 1. **随号删**：购物车行、收货地址、商品收藏、浏览历史（这两枚在 **Mongo**）、`sms_coupon_history`；
-2. **订单保留不删**（财务/售后凭据），只把收件人姓名/电话/详细地址改成占位（`maskOrderReceiverInfo`）；
+2. **订单保留不删**（财务/售后凭据），脱敏：收件人姓名/电话/详细地址改成占位，🔴 **批233 起 `member_username` 一并遮罩**
+   （用户 10-07 拍「遮」：留首字符 + `***`，`alice → a***`，空/缺 → `***`；**`member_id` 刻意不动** —— 订单仍可追溯到匿名化后的会员行）；
 3. **会员行软删 + 匿名化**：`username → deleted_<id>`、`nickname` 占位、`icon/signature → NULL`、
    🔴 `phone → NULL`（**不能置空串**：`phone` 上有唯一索引，多个空串会撞键，而 NULL 不参与唯一性）、
    `password` 换成 CSPRNG 随机散列（⛔ 不是置 null —— 要让之后的 `checkpw` 走正常失败分支而不是抛异常）、`status=0`；
    ⚠️ 这里用 `updateByPrimaryKey`（整行）而不是 selective，因为 selective 会**跳过 null 列**、`phone` 就清不掉；
 4. **缓存失效 + 踢全部会话**（`revokeSessions(memberId, false)`，不保留当前会话）。
+
+🔴 **批233 补（2026-10-07）**：第 2 步的脱敏此前**不含** `member_username`（批137 发现：注销后订单行仍留原登录名，
+而会员行已变 `deleted_<id>`）—— 用户拍「遮」后落地：`maskUsername` 留首字符 + `***`。
+判据三件：`MemberCancelCascadeIT` 判据④扩（A 的 `member_username` 落遮罩 / B 不连坐 / `member_id` 不改写在原处）+
+`MemberCancelTest.usernameMaskEdges`（空/缺/单字）+ 变异（摘 `setMemberUsername` 一行 ⇒ 单测与 IT **各红一格**）。
 
 🔴 **券名额回退的方向语义（`PortalCouponDao.rollbackCountsOnHistoryDelete`）**：领取是 `count-1 / receive_count+1`
 （`count` = **剩余名额**），所以回退必须 `count+1 / receive_count-1`。

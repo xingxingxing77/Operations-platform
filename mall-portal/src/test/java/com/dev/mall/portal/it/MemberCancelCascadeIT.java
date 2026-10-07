@@ -338,6 +338,7 @@ class MemberCancelCascadeIT {
         assertThat(orderField(MEMBER_A, "receiver_name")).as("A 的收件人起手是原值").isEqualTo("IT-收件人-A");
         assertThat(orderField(MEMBER_A, "receiver_phone")).as("A 的电话起手是原值").isEqualTo("13900099761");
         assertThat(orderField(MEMBER_A, "receiver_detail_address")).as("A 的地址起手是原值").isEqualTo("IT-地址-A");
+        assertThat(orderField(MEMBER_A, "member_username")).as("A 的 member_username 起手是原值").isEqualTo("it_mc_a");
 
         assertThat(cancel("it_mc_a")).isEqualTo(200);
 
@@ -362,11 +363,14 @@ class MemberCancelCascadeIT {
                 .as("电话要落到占位（ORDER_MASK_PHONE）").isEqualTo("00000000000");
         assertThat(orderField(MEMBER_A, "receiver_detail_address"))
                 .as("详细地址要落到占位（ORDER_MASK_ADDRESS）").isEqualTo("已注销");
+        assertThat(orderField(MEMBER_A, "member_username"))
+                .as("member_username 要落到遮罩（批232 用户拍「遮」：留首字符 + ***）").isEqualTo("i***");
 
         // 🔴 阳性对照：B 的三格原样 —— maskOrderReceiverInfo 的 WHERE 是按 member_id 的 selective 更新，写丢就全员连坐
         assertThat(orderField(MEMBER_B, "receiver_name")).as("B 的收件人姓名不许被连坐").isEqualTo("IT-收件人-B");
         assertThat(orderField(MEMBER_B, "receiver_phone")).as("B 的电话不许被连坐").isEqualTo("13900099762");
         assertThat(orderField(MEMBER_B, "receiver_detail_address")).as("B 的地址不许被连坐").isEqualTo("IT-地址-B");
+        assertThat(orderField(MEMBER_B, "member_username")).as("B 的 member_username 不许被连坐").isEqualTo("it_mc_b");
     }
 
     private String orderField(long memberId, String column) {
