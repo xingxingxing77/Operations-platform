@@ -384,6 +384,7 @@ Jackson 会把整个 bean 的 30 个字段都序列化出来，未投影的那�
   所以误判面不是"带小数的门槛"，而是**任何门槛下方不足 1 元那一整段**（现网 6 张券 `min_point` 全是整数：`27=100 / 28=1000 / 29=4000 / 30=2000 / 31=500 / 39=1`，`NULL` 0 张，一样中招）。
   现在收进 `reachesMinPoint()` 用 `compareTo`；`minPoint` 为 null 当"没设门槛"放行（老写法在 null 上是 `subtract(null)` 的 NPE ⇒ 整页 500，那比多放行一张严重得多）。
   指定分类/指定商品那两支还各有半句 `totalAmount.intValue() > 0`（分类内 0.50 元被当成"没有钱"）⇒ 同步换成 `compareTo(BigDecimal.ZERO) > 0`，
+- 🔴 **悬空券流水不进结算候选（P-41，批227，10-07）**：后台删掉一张已发出去的券后，会员的 `sms_coupon_history` 仍指向那张不存在的券 ⇒ 候选 JOIN 出的 `coupon` 为 null。修前 `UmsMemberCouponServiceImpl.listCart:183` 直接 `getCoupon().getUseType()` ⇒ **`POST /order/generateConfirmOrder` 整页 HTTP 500**（活体：PC 批79 于 16:31 实测，栈 `Cannot invoke "SmsCoupon.getUseType()" ... getCoupon() is null`）。修在**候选查询这一层**：`SmsCouponHistoryDao.xml#getDetailList` 加 `AND c.id IS NOT NULL`（语义「券都没了，它就不是候选」；⛔ 不在 Java 里逐处补空判——那会把同一条语义抄第二遍）⇒ 同一探针号（1000040，两条悬空流水仍在）复打 **HTTP 200 + code:200**（本仓批227 17:2x 复证，jar 17:02 晚于 XML 修复）；判据 `DanglingCouponHistoryFilterIT` 3 条，变异摘掉该条件 ⇒ 3 格全红且**原样复现上面的 NPE 栈**。
   🔴 而"分类内 0 元仍判不可用"这条老语义没翻面（判据⑥钉着）。
   - **消费端后果**：`/member/coupon/list/cart/{type}` 的 `type=1`（可用）会变少 —— 一部分券从"可用"挪进"不可用"。这是用户 09-26 裁决过的可接受结果（"差 3 毛也算够"不该成立）。
   - 一手两端读数（探针号 member 12，合成商品 0.50 元 ×1 ⇒ T=0.50，持券 39 门槛 1.00）：**改前** `type=1=[39]`、`type=2=[]`（0.50 对 1.00 判成够格）；

@@ -32,6 +32,11 @@
             LEFT JOIN sms_coupon_product_category_relation cpcr ON cpcr.coupon_id = c.id
         WHERE ch.member_id = #{memberId}
         AND ch.use_status = 0
+        <!-- P-41：券被后台删除后，历史行仍在（悬空 coupon_id）⇒ LEFT JOIN 出来的 coupon 为 null，
+             下游 listCart 直接 getCoupon().getUseType() 就是 NPE（活体现证：结算页整页 HTTP 500）。
+             语义：券都没了，它就不是候选 —— 在**候选查询这一层**排除，⛔ 不在 Java 里逐处补空判
+             （那会把同一条语义抄第二遍；本仓「单一落点」口径）。 -->
+        AND c.id IS NOT NULL
     </select>
 
     <select id="getCouponList" resultMap="com.dev.mall.mapper.SmsCouponMapper.BaseResultMap">

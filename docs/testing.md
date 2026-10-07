@@ -1198,3 +1198,21 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
 - **读数**：5/5（1.589 s）；门禁 **412 → 417**（portal 207→212）；修前现网 `ums_member_receive_address` 15 行 / 多默认会员 **0**（对照在：总数查询回数）。
 - 🔴 **一般化**：修「可达但未触发」的坑时，**存量脏数据清不清要单独写清**——本批口径 = **不清**（读写两侧已确定性化，
   动存量＝无证改用户可见状态）；「新写入不再产生」与「存量是否清理」是两笔账，别混成一句「已修」。
+
+
+## 69. 「悬空行」类缺陷修在语义层：候选查询过滤一次，胜过 Java 逐处判空（批227 · C 档 · IT +3 推算 · 门禁 417 不回退）
+
+- **本批起点**：PC 仓批79（16:34）活体炸出 P-41 —— 后台删券后，会员的 `sms_coupon_history` 留下悬空 `coupon_id`（无外键约束、删券口不清流水）⇒
+  `POST /order/generateConfirmOrder` 整页 HTTP 500：`UmsMemberCouponServiceImpl.listCart:183` 对 LEFT JOIN 出的 null coupon 直接 `getCoupon().getUseType()`。
+- **修法（单一落点）**：`SmsCouponHistoryDao.xml#getDetailList` 的 WHERE 加 `AND c.id IS NOT NULL` ——
+  语义「券都没了，它就不是候选」，在**候选查询这一层**排除；⛔ 不在 Java 里逐处补空判（同一条语义抄两遍迟早漂）。
+- **判据**：`DanglingCouponHistoryFilterIT` 3 条（真 MySQL + 真映射 + 真服务）：①悬空行不进 `getDetailList`（本体）
+  ②在册券逐值读得回（阳性对照）③`listCart` 不再抛且好券进可用列表（**原崩溃形状的正面覆盖**）。
+- **变异**：摘掉 `AND c.id IS NOT NULL` ⇒ **3 格全红**，其中判据③**原样复现生产 NPE 栈**（`Cannot invoke "SmsCoupon.getUseType()" because ... getCoupon() is null`）⇒ 承重坐实。
+- 🔴 **活体 before/after（同探针号 1000040、两条悬空流水按用户令未清）**：修前 PC 批79 16:31 = `HTTP 500` 裸 Spring 体；
+  修后本批 17:2x = **`HTTP 200 + code:200 + data`**（portal jar 17:02 重打、晚于 XML 修复；探针 `.qoder-tmp/b79-why.cjs` 自带起停，收尾 8201/8085=0、库存两轴逐字复原）。
+- **读数**：IT 3/3（29.11 s）；门禁 **417 不回退**（42.823 s，只动 XML 资源 + 新 IT）；`baseline_it_combined` 261 真数 **+3 推算 ⇒ 期望 264**。
+- ⚠️ 一条环境记实：`mvn -o -pl mall-portal package` 的最后一步 docker-maven-plugin 拉 `openjdk:17` 被镜像源 **403** 拒 ⇒ BUILD FAILURE，
+  但 **fat jar 在此之前已完整生成**（`BOOT-INF/classes/dao/SmsCouponHistoryDao.xml` 17:01 在包内、`java -jar` 跑通复核正是它）⇒ 如实记，⛔ 不把"镜像没打成"混成代码问题。
+- 🟡 **同族未动的半格（登记）**：`getCouponList`（券包读口）的 LEFT JOIN 对悬空行会回一条**全空字段的券**（不 NPE，属显示层），
+  本批范围不含它 —— 留给券包展示那条线评估（PC 批80 的视觉轮复跑时可顺带看一眼）。
