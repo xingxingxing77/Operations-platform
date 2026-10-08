@@ -224,7 +224,10 @@ async def lifespan(app: FastAPI):
         await app.state.http.aclose()
 
 
-app = FastAPI(title="mall-ai", lifespan=lifespan)
+# 批243（T-59 同源口径）：FastAPI 自带文档面关闭（/docs、/redoc、/openapi.json 一律不挂）。
+# 理由与读数见 docs/api/ai.md §16：全仓零消费（Java/两前端/knife4j/测试都不读它），且不新增默认开放的开关；
+# 复议触发点 = 需要给外部/前端提供 AI 面交互文档，或本服务第一次以非 dev 形态部署时（按 T-59 三档重议）。
+app = FastAPI(title="mall-ai", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 def _request_id(request: Request) -> str:

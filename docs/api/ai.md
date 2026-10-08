@@ -736,3 +736,16 @@ N=20/50/100 ⇒ 3.5/8.7/17.5 s），所以把候选池对半砍是**最省事**�
 
 🔴 边界：内部凭据那一格的守卫在 **mall-common**，批143 未为它单独发变异（改 mall-common 要 `install` + 重启下游），
 其牙登记为既有 `AiTicketIT` J5 的**前缀级**证明。逐发读数见 `logs/2026-10-04-批143-AI偏好四条端点真HTTP端到端.md` 与 `docs/testing.md` §44。
+
+## 16. AI 面文档归属与自带文档面处置（T-59 同源口径 · 批243 · 2026-10-08）
+
+**归属裁定（乙）**：AI 面（`mall-ai`）的 OpenAPI 与交互文档**由 FastAPI 自己那套承担，不进 knife4j 聚合**——网关 `knife4j.gateway.strategy=discover` 只按各服务的 `/v3/api-docs` 取，而 FastAPI 没有这个端点（实测见下）。⛔ 不加 knife4j 手工路由、⛔ 不改 `knife4j.gateway.*`。
+
+**自带文档面的处置（批243）：关闭** —— `FastAPI(..., docs_url=None, redoc_url=None, openapi_url=None)`（`app/main.py:227` 一带），`/docs`、`/redoc`、`/openapi.json` 三只口不再挂载。
+**为什么选「关掉」而不是「仅 dev 保留」**：① 全仓核查过**零消费**（Java 侧不读它、两个前端仓 `grep openapi` 0 命中、knife4j 不聚合它、测试树不引用它）；② 本服务当前没有 prod/部署形态之分，「仅 dev 保留」要么是空话，要么要新增一个**默认开放**的开关——与本仓「缺配置 fail-loud、不设影子默认」的纪律相抵，还会留「将来部署时忘关」的口子；③ Java 侧乙档给 dev 留 `doc.html` 是因为**有人真在用**（禁区明文），而 mall-ai 这套没有任何干系人在用 ⇒ 直接收敛最干净。
+**要读 AI 面 schema 时的替代**：源码路由声明（即 schema 源）+ 本文 §1 端点一览；真需要交互文档时按 T-59 三档**重议**（复议触发点 = 需对外/向前端提供 AI 接口文档，或本服务第一次以非 dev 形态部署——与 `T-51`「第一次对外提供真实服务之前」同型）。
+
+**判据读数（批243 一手）**：
+- 改前（匿名直连 `127.0.0.1:8000`）：`/docs` **200**、`/redoc` **200**、`/openapi.json` **200 / 12,226 B / 8 条路由全列**（`/health`、`/chat/stream`、`/retrieval/search`、`/retrieval/insight`、`/text2sql/query`、`/analysis/comment`、`/analysis/summary`、`/analysis/summary/invalidate`）；
+- 改后（同法）：`/docs` **404**、`/redoc` **404**、`/openapi.json` **404**；`/health` 仍 200；
+- 聚合面（经网关 `:8202`，带后台登录态）：`GET /v3/api-docs/swagger-config` 的 `urls` = **`[mall-admin -> /mall-admin/v3/api-docs]`（非空对照）**，**不含 mall-ai**（+0/+60/+120s 三读稳定）。

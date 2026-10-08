@@ -58,7 +58,7 @@
 判据读数：K1 匿名经网关 = 401（上）；K2 `POST /mall-admin/admin/login` = `code:200 / token 183 字符 / tokenHead 'Bearer '`（与批236 同形）+ 错口令 `code:500 密码不正确！`；K3 被藏实测 —— **portal 99→90（−9 = 9 条 `/internal/**`）、admin 190→183（−7 = 6 条 `/internal/**` + `RiskEventController` 的 `/risk/event/list`）、search 10→6（−4）**，三档 `/internal/**` 全 0、路径集 only-in-after 全空（admin live 与 IT 两档同为 183）；K4 批241 两枚 IT 复跑 2/2 不回退。
 ⚠️ prod 那半（双关真拦住）**无 prod 环境可起**（T-46 定档）⇒ 静态 + 同形机制论证记账；`@Hidden` 那半全程实测。
 
-**另一条小的（归 243）：** `mall-ai/app/main.py:227` 的 `FastAPI(title="mall-ai", …)` 没关 docs ⇒ `/docs` 与 `/openapi.json` 默认在；网关 `application.yml:55-60` 有 mall-ai 路由（`StripPrefix=1`）但 knife4j `discover` 只按 `/v3/api-docs` 取 ⇒ 聚合清单里 mall-ai 那一栏取不到（🟡 未实测）。
+**另一条小的（归 243）：** `mall-ai/app/main.py:227` 的 `FastAPI(title="mall-ai", …)` 没关 docs ⇒ `/docs` 与 `/openapi.json` 默认在；网关 `application.yml:55-60` 有 mall-ai 路由（`StripPrefix=1`）但 knife4j `discover` 只按 `/v3/api-docs` 取 ⇒ 聚合清单里 mall-ai 那一栏取不到（已由批243 实测：`urls` 非空对照 `[mall-admin]`、不含 mall-ai、+0/+60/+120s 三读稳定）。✅ **批243（2026-10-08）已处置**：不并聚合（归属句在 `docs/api/ai.md` §16）；FastAPI 自带 `/docs`、`/redoc`、`/openapi.json` 按 T-59 同源口径**关闭**（改前 200/200/200 + 12,226 B → 改后 404/404/404，`/health` 200 不变）；pytest **491** 不回退。
 
 ## 4. 归属批与顺序
 
@@ -66,6 +66,6 @@
 |---|---|---|
 | **批241**（文档线-甲） | 缺口 1 + 缺口 2 落码，并新建两枚结构判据 IT（`ApiDocGroupIT` / `ApiDocCoverageIT`）把「新增控制器不在扫描包里」这类漂移钉住 | ✅ **已交（2026-10-08）**：两枪 2/2、M1/M2 两刀各咬（J1 红/J2 绿、J3 红/J4 绿）、还原逐字节、门禁 **424** 不回退（41.824 s）；取证 `logs/2026-10-08-批241-*.md` |
 | **批242**（文档线-乙） | 缺口 3：prod 关文档 / 文档口令 / `Internal*` 加 `@Hidden` | ✅ **已交（2026-10-08，乙档）**：14 枚 `@Hidden` + 五份 prod yml 双关；K1 匿名=401、K2 登录 183 字符同形、K3 三档 delta −9/−7/−4 == 被藏数、K4 两枚 IT 2/2；取证 `logs/2026-10-08-批242-*.md` |
-| **批243**（文档线-丙） | mall-ai 的 OpenAPI 进聚合，或明文裁定"AI 面不进 knife4j" | 要拍要不要做；成本要起网关 + mall-ai |
+| **批243**（文档线-丙） | mall-ai 的 OpenAPI 进聚合，或明文裁定"AI 面不进 knife4j" | ✅ **已交（2026-10-08，推荐乙）**：不并聚合（`docs/api/ai.md` §16）；FastAPI 三只文档口关闭（404×3 读数）；聚合 urls 非空对照 + 不含 mall-ai；pytest 491 不回退 |
 
 卡正文在 `plan/08-任务卡.md`；立线记 `docs/decisions.md` **D84**。
