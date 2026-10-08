@@ -3,6 +3,7 @@ package com.dev.mall.controller;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.dto.FaqIndexRow;
 import com.dev.mall.service.CmsHelpService;
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,6 +26,7 @@ import java.util.List;
  * <p>🔴 只读、只回 {@code show_status=1} 的条目，⛔ 不带任何写口 —— 写侧仍在 {@code CmsHelpController}。
  */
 @Controller
+@Hidden
 @Tag(name = "InternalHelpController", description = "FAQ 语料的内部只读口（向量对齐用）")
 @RequestMapping("/internal/help")
 public class InternalHelpController {

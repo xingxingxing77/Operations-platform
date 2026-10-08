@@ -2,6 +2,7 @@ package com.dev.mall.portal.controller;
 
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.portal.service.OmsPortalOrderService;
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,6 +20,7 @@ import org.springframework.web.bind.annotation.ResponseBody;
  * 需要 mall.order.dev-endpoints.enabled=true 才存在（仅 application-dev.yml 打开）。
  */
 @Controller
+@Hidden
 @Tag(name = "OmsPortalOrderDevOpsController", description = "订单模拟支付与超时取消（仅 dev 开放）")
 @RequestMapping("/order")
 @ConditionalOnProperty(name = "mall.order.dev-endpoints.enabled", havingValue = "true")

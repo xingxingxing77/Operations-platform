@@ -1,6 +1,7 @@
 package com.dev.mall.portal.ai;
 
 import com.dev.mall.common.api.CommonResult;
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,6 +20,7 @@ import org.springframework.web.bind.annotation.ResponseBody;
  * 这里只回答「这张票我发过吗、还没过期吧」，不回答「调用方是谁」。
  */
 @Controller
+@Hidden
 @Tag(name = "AiTicketInternalController", description = "AI 短期票校验（服务间）")
 @RequestMapping("/internal/ai/ticket")
 public class AiTicketInternalController {

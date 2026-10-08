@@ -5,6 +5,7 @@ import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.portal.domain.AiOrderView;
 import com.dev.mall.portal.domain.OmsOrderDetail;
 import com.dev.mall.portal.service.OmsPortalOrderService;
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -32,6 +33,7 @@ import java.util.List;
  * 出站内容按"够不够回答问题"裁剪。状态文案由服务端给（⛔ 不让模型猜 0/1/2/3/4）。
  */
 @Controller
+@Hidden
 @Tag(name = "InternalOrderController", description = "订单的只读口（A3 智能客服取数用）")
 @RequestMapping("/internal/order")
 public class InternalOrderController {

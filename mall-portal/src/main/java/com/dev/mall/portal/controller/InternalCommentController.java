@@ -4,6 +4,7 @@ import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.model.PmsComment;
 import com.dev.mall.portal.service.CommentAiService;
 import com.dev.mall.portal.service.OmsPortalCommentService;
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -28,6 +29,7 @@ import java.util.Map;
  * <p>🔴 只读、只回 {@code show_status=1}；写侧仍在 {@code PortalCommentController} 的 `POST /comment/create`。
  */
 @Controller
+@Hidden
 @Tag(name = "InternalCommentController", description = "评价语料的内部只读口（向量对齐用）+ A5 重分析口")
 @RequestMapping("/internal/comment")
 public class InternalCommentController {

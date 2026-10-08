@@ -4,6 +4,7 @@ import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.dto.EsSyncFailRow;
 import com.dev.mall.dto.EsSyncReplayResult;
 import com.dev.mall.service.ProductIndexSyncService;
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,6 +28,7 @@ import java.util.List;
  * 不靠人记得逐端点登记）。🔴 因此<strong>页面调不到、也不该调</strong>：重放是给运维/巡检用的，不是给前台用户的。
  */
 @Controller
+@Hidden
 @Tag(name = "InternalProductIndexSyncController", description = "ES 单条同步失败账与重放（内部接口）")
 @RequestMapping("/internal/product/index-sync")
 public class InternalProductIndexSyncController {

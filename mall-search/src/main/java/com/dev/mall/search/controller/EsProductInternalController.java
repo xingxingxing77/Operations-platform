@@ -4,6 +4,7 @@ import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.security.InternalAuthInterceptor;
 import com.dev.mall.search.domain.EsProduct;
 import com.dev.mall.search.service.EsProductService;
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -30,6 +31,7 @@ import java.util.List;
  * 网关白名单也只放行 {@code /mall-search/esProduct/search/**}），故挪动路径不破坏现有页面。
  */
 @Controller
+@Hidden
 @Tag(name = "EsProductInternalController", description = "搜索商品索引重建（内部凭据）")
 @RequestMapping("/internal/esProduct")
 public class EsProductInternalController {

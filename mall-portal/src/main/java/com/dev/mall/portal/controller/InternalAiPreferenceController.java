@@ -2,6 +2,7 @@ package com.dev.mall.portal.controller;
 
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.portal.service.MemberAiPreferenceService;
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,6 +26,7 @@ import java.util.Map;
  * 这与会员侧那条「请求里根本没有 memberId 字段」是同一条边界的两个半边（`plan/08` 批74 判据④ 的越权对照测的就是它）。
  */
 @Controller
+@Hidden
 @Tag(name = "InternalAiPreferenceController", description = "会员 AI 偏好的内部读写口（mall-ai 用）")
 @RequestMapping("/internal/ai/preference")
 public class InternalAiPreferenceController {

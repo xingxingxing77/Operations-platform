@@ -3,6 +3,7 @@ package com.dev.mall.controller;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.service.PmsSkuStockService;
 
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,6 +25,7 @@ import org.springframework.web.bind.annotation.ResponseBody;
  * 差别只在「谁有资格调」。取舍与代价记在 {@code docs/decisions.md}（D52）。
  */
 @Controller
+@Hidden
 @Tag(name = "InternalProductSkuController", description = "SKU 显式删除（内部接口）")
 @RequestMapping("/internal/product")
 public class InternalProductSkuController {

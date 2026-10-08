@@ -4,6 +4,7 @@ import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.dto.StockAnomalyRow;
 import com.dev.mall.service.PmsSkuStockService;
 
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -28,6 +29,7 @@ import java.util.List;
  * （种子库 sku 98 的 {@code -24}、sku 102 的 {@code -8} 是改前无守卫 SQL 的一手证据，不清洗）。
  */
 @Controller
+@Hidden
 @Tag(name = "StockReconcileController", description = "SKU 账面只读对账（内部接口）")
 @RequestMapping("/internal/stock")
 public class StockReconcileController {

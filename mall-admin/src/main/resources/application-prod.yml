@@ -9,3 +9,10 @@ spring:
   config:
     import:
       - nacos:mall-admin-prod.yaml?refreshEnabled=true
+
+# T-59 乙档（批242）：生产关文档面（基础 application.yml 的 springdoc 双开被本 profile 覆盖）
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false

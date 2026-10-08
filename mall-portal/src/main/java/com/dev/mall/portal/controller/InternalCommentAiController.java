@@ -4,6 +4,7 @@ import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.portal.dao.CommentAiFailLogDao;
 import com.dev.mall.portal.dto.CommentAiFailRow;
 import com.dev.mall.portal.service.CommentAiService;
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,6 +32,7 @@ import java.util.Map;
  * 形状照 {@code mall-admin} 的 {@code InternalProductIndexSyncController}（同一套 {@code /internal} 门与 limit 封顶）。
  */
 @Controller
+@Hidden
 @Tag(name = "InternalCommentAiController", description = "评价 AI 分析失败账与重放（内部接口）")
 @RequestMapping("/internal/comment-ai")
 public class InternalCommentAiController {

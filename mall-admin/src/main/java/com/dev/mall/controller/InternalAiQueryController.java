@@ -7,6 +7,7 @@ import com.dev.mall.service.AiQueryGate;
 import com.dev.mall.service.ReadOnlyQueryExecutor;
 import com.dev.mall.service.RiskEventRecorder;
 
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.slf4j.Logger;
@@ -36,6 +37,7 @@ import java.util.Map;
  * 每一次拒绝都写一条 {@code ums_risk_event}（{@code event_type='ai_text2sql'}）。
  */
 @Controller
+@Hidden
 @Tag(name = "InternalAiQueryController", description = "AI 结构化查询四道闸门（内部接口）")
 @RequestMapping("/internal/ai")
 public class InternalAiQueryController {

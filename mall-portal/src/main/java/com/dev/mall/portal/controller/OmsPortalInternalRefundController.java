@@ -5,6 +5,7 @@ import com.dev.mall.common.security.InternalAuthInterceptor;
 import com.dev.mall.portal.domain.RefundContext;
 import com.dev.mall.portal.service.AlipayRefundService;
 
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,6 +32,7 @@ import org.springframework.web.bind.annotation.ResponseBody;
  * {@code operator} 只作为审计字段落日志。
  */
 @Controller
+@Hidden
 @Tag(name = "OmsPortalInternalRefundController", description = "退款执行（内部接口，服务间调用）")
 @RequestMapping("/internal/returnApply")
 public class OmsPortalInternalRefundController {

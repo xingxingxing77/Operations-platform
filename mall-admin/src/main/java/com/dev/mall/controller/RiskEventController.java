@@ -5,6 +5,7 @@ import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.dto.RiskEvent;
 import com.dev.mall.service.RiskEventService;
 
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,6 +28,7 @@ import java.util.List;
  * 「审计留痕」传 {@code seckill}；不传 = 全部（运维排查时用）。
  */
 @Controller
+@Hidden
 @Tag(name = "RiskEventController", description = "风控事件（审计面）")
 @RequestMapping("/risk")
 public class RiskEventController {

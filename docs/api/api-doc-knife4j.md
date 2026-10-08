@@ -53,6 +53,11 @@
 叠加面：14 枚 `Internal*` / `*DevOps*` / `RiskEvent*` / `StockReconcile*` 控制器都带 `@Operation`，而 `@Hidden` **全仓 0 命中**；也没有任何 knife4j 口令配置。
 ⚠️ 服务端口对外与否属**部署面**（`T-13` 剩的那半），本文件不作判断。
 
+✅ **批242（2026-10-08）已实施（`T-59` 乙档）并实测**：14 枚控制器全部加类级 `@Hidden`（admin 6 + portal 7 + search 1）；五份 `application-prod.yml`（admin/portal/search/auth/demo）各加 `springdoc.api-docs.enabled=false` + `swagger-ui.enabled=false`（gateway 那份不在内经）。
+🔴 **对上面「文档口在所有 profile 匿名可达」的一手修正**：经网关匿名打 admin 文档口实测 = **HTTP 401 `{"code":401,"message":"缺少后台登录态"}`** —— 拦住它的是 **admin 自身的登录守卫**（`AdminAuthWebConfig` 拦 `/**`、文档口不在白名单；批28/批231 起在位），上面那段只追到网关层 ⇒ 该句**对 admin 不成立**；对 portal/search 那半仍成立（portal 档 IT 内匿名读 200、两舱均无登录守卫；live 档 portal 未取读数——8085 被并发会话占且跑的是旧代码）。
+判据读数：K1 匿名经网关 = 401（上）；K2 `POST /mall-admin/admin/login` = `code:200 / token 183 字符 / tokenHead 'Bearer '`（与批236 同形）+ 错口令 `code:500 密码不正确！`；K3 被藏实测 —— **portal 99→90（−9 = 9 条 `/internal/**`）、admin 190→183（−7 = 6 条 `/internal/**` + `RiskEventController` 的 `/risk/event/list`）、search 10→6（−4）**，三档 `/internal/**` 全 0、路径集 only-in-after 全空（admin live 与 IT 两档同为 183）；K4 批241 两枚 IT 复跑 2/2 不回退。
+⚠️ prod 那半（双关真拦住）**无 prod 环境可起**（T-46 定档）⇒ 静态 + 同形机制论证记账；`@Hidden` 那半全程实测。
+
 **另一条小的（归 243）：** `mall-ai/app/main.py:227` 的 `FastAPI(title="mall-ai", …)` 没关 docs ⇒ `/docs` 与 `/openapi.json` 默认在；网关 `application.yml:55-60` 有 mall-ai 路由（`StripPrefix=1`）但 knife4j `discover` 只按 `/v3/api-docs` 取 ⇒ 聚合清单里 mall-ai 那一栏取不到（🟡 未实测）。
 
 ## 4. 归属批与顺序
@@ -60,7 +65,7 @@
 | 批 | 装什么 | 卡在哪 |
 |---|---|---|
 | **批241**（文档线-甲） | 缺口 1 + 缺口 2 落码，并新建两枚结构判据 IT（`ApiDocGroupIT` / `ApiDocCoverageIT`）把「新增控制器不在扫描包里」这类漂移钉住 | ✅ **已交（2026-10-08）**：两枪 2/2、M1/M2 两刀各咬（J1 红/J2 绿、J3 红/J4 绿）、还原逐字节、门禁 **424** 不回退（41.824 s）；取证 `logs/2026-10-08-批241-*.md` |
-| **批242**（文档线-乙） | 缺口 3：prod 关文档 / 文档口令 / `Internal*` 加 `@Hidden` | 🔴 等 `T-59` 拍档（`plan/05` 档 A） |
+| **批242**（文档线-乙） | 缺口 3：prod 关文档 / 文档口令 / `Internal*` 加 `@Hidden` | ✅ **已交（2026-10-08，乙档）**：14 枚 `@Hidden` + 五份 prod yml 双关；K1 匿名=401、K2 登录 183 字符同形、K3 三档 delta −9/−7/−4 == 被藏数、K4 两枚 IT 2/2；取证 `logs/2026-10-08-批242-*.md` |
 | **批243**（文档线-丙） | mall-ai 的 OpenAPI 进聚合，或明文裁定"AI 面不进 knife4j" | 要拍要不要做；成本要起网关 + mall-ai |
 
 卡正文在 `plan/08-任务卡.md`；立线记 `docs/decisions.md` **D84**。
