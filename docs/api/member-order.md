@@ -107,6 +107,9 @@
 - **匹配的是 `oms_order.order_sn`，不是商品名、不是 id**：`status` 与 `keyword` 可叠加（先按状态分 tab 再按单号搜就是这个形状）。
 
 判据：`CommentReadAndOrderSearchIT.orderListKeywordNarrowingIsSafe`（含"带 `%`/`_` 的字面量输入"两发判别样本）+ 变异 M1（摘掉转义 ⇒ 红）。
+🔴 **live 档的口径要说准（批240）**：真链路上只验到「`keyword` 可达、不报 SQL 错、分页壳正常、匿名被挡在 `code:401`」——
+那一枪的探针会员**名下没有订单** ⇒ 传 `keyword` 与不传**两侧都 `total=0`，这不构成筛选判别**（按 §6.1 属"数到 0"那类假绿形状）。
+判别力（命中 1 行、`%`/`_` 当字面量、B 搜 A 的单号得 0 行）**只有 IT 档实测**；要补 live 得真下一单（改库存 + 写订单行），属另一次授权。取证 `logs/2026-10-08-批240-批239三把读口的网关档.md` §二.6。
 取证 `logs/2026-10-08-批239-P42纯读口三件.md`。
 
 ## 2. 购物车（`/cart`）
@@ -172,6 +175,10 @@ PC `mall-agent-web/src/views/ProductView.vue:155` 直接丢弃返回值 ⇒ 两�
 （`unwrap<number>`），**形状变了而类型没变** ⇒ TS 编译期不会报错、运行期 `data.count` 才是 1；那一处标注要由 PC 侧改（已写进交回的回执）。
 
 判据：`CommentReadAndOrderSearchIT.cartAddReturnsCartId` —— 加购后拿返回的 `cartId` 直接 `GET /cart/list` 里对得上同一行（`productSkuId`/`quantity` 一并断言）。
+🔴 **live 档已补（批240，经网关 `:8201`）**：`POST /cart/add {productId:27,productSkuId:99,quantity:1}` ⇒ `data` 是对象
+`{'count': 1, 'cartId': 900303, 'quantity': 1, 'productSkuId': 99}`；同 sku 再加一件 ⇒ **同一行** `cartId=900303`、`quantity=2`；
+`GET /cart/list` ⇒ `data` 是数组、1 行、id 集合 `[900303]` 与返回的 `cartId` 同行；匿名不带 token ⇒ `code:401`。
+（夹具规格**显式挑 99**，避开 `pms_sku_stock` 的 98/102 那两行禁改证据；加购不扣库存这条也顺带现证：`99 → stock=98 / lock_stock=0` 前后不变。）
 
 ## 3. 浏览记录（`/member/readHistory`，载体是 Mongo）
 

@@ -27,6 +27,9 @@
 | `GET /comment/pending` | 当前会员**还能评价**的订单商品行（含商品名/图/规格/数量/单价与订单号、下单时间） | 🔴 「能不能评价」的谓词**只有一份**：`PortalCommentDao.xml:11-15` 的 `<sql id="commentablePredicate">`（`o.member_id = #{memberId}` + `o.status IN (1,2,3)` + `o.delete_status = 0`），提交口的 `selectOrderItemForComment` 与列表的 `selectPendingOrderItems` 都 `<include>` 它 ⇒ 结构上排除「列表说有、提交时说没有」的漂移。再叠加 `NOT EXISTS (SELECT 1 FROM pms_comment c WHERE c.order_item_id = oi.id)`（`:52`）排掉已评行；⛔ 不用 `LEFT JOIN ... IS NULL`（NULL 处理与 PageHelper 包 COUNT 都更易漂） |
 
 - **未登录形态**：两口都走 `memberService.getCurrentMember()` ⇒ 抛 `NotLoginException`，由 `PortalSaTokenExceptionHandler` 转成 **`HTTP 200` + body `code:401`**（全站"未登录"口径一致，不是 401 状态码）。
+  🔴 **批240 现证两层同形**（2026-10-08 15:5x，D 档真链路：portal PID 6464 + gateway PID 2316）：匿名经网关 `GET :8201/mall-portal/comment/my`、`/comment/pending`（以及 `/order/list`、`POST /cart/add`）四条都是
+  `http=200 code=401 message=暂未登录或token已经过期`，**同一枪里的阳性对照** `GET /comment/list/26` 匿名 `code=200`（证明 401 是白名单判定而不是服务没起）；
+  会员态带 `Authorization: Bearer <token>` ⇒ 两口 `code=200`、`data.total=0`；`POST /sso/member/cancel` 注销后同一 token 再打 ⇒ `code=401`（会话作废）。取证 `logs/2026-10-08-批240-批239三把读口的网关档.md`。
 - ⚠️ **实现约束（本批第一枪现证的坑）**：`selectByMember` 的列名**必须起 camelCase 别名** —— 本仓未开 mybatis 的 `map-underscore-to-camel-case`（`PortalCommentDao.xml:60-61` 注释），不起别名会**静默回 0/null**（字段在、值没进来），那种形状最容易被断言放过。
 - 判据：`mall-portal/src/test/java/com/dev/mall/portal/it/CommentReadAndOrderSearchIT.java` 六发（B 的「我的评价」里不许有 A 的行 / `pending` ⊕ `create` 同源 ⟹ 已评与不可评行都不出现 / 两口未登录都 401 / `show_status=0` 行只在我这里出现），三发变异（M1 摘通配符转义、M2 摘 `NOT EXISTS`、M3 摘 `member_id` 过滤）各有牙。取证 `logs/2026-10-08-批239-P42纯读口三件.md`。
 
