@@ -602,9 +602,9 @@ cron 改 `${mall.order.timeout-cancel.cron:0 0/10 * ? * ?}`；② `application.y
 
 **取证决定的分档**（`decisions.md:346` 给这一轮定的开工前置：先抓真实 payload）：
 `mall-admin-web` 提交的是 `GET /product/updateInfo/{id}` 拿回的对象本体，七个子表键**恒在**，
-页面清空送的是 `[]`，删一行规格是 `ProductAttrDetail.vue:448-455` 的 `splice`。
+页面清空送的是 `[]`，删一行规格**改前**是 `ProductAttrDetail.vue:448-455` 的 `splice`（现行形状见下一段）。
 ⚠️ **2026-10-07 更正（跨仓注释同步，由 `mall-admin-web` 会话代做）**：上面那半句记的是**当时抓到的 payload 形状**，现在已变——
-前端仓 `4e66f2d`（其批22）把"删一行规格"改成**显式调 `DELETE /sku/delete/{pid}/{skuId}`**（现行位置 `ProductAttrDetail.vue:465`，摘行按身份不按旧下标 `:468-470`），
+前端仓 `4e66f2d`（其批22）把"删一行规格"改成**显式调 `DELETE /sku/delete/{pid}/{skuId}`**（现行位置 `ProductAttrDetail.vue:464`，摘行按身份不按旧下标 `:467-468`），
 不再靠 `splice` 到空来表达。⇒ `[]` 这一档**仍然可达**（逐行删到底后保存就是空数组），分档判据与判据②照旧成立；变的只是表达方式。
 ⇒ 所以 `null`（没提交这一类）与 `[]`（明确清空）**必须分档**：只收前者，后者是后台正在用的能力，
 一起关掉就是拿功能换账面（判据②专门钉这一档）。
