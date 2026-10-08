@@ -1428,3 +1428,18 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 **判据**：`CouponDeleteHistoryInvalidationIT` 4 格（真 MySQL 容器 + 真 service）：未使用→2 ／ 已使用连 order_id/order_sn 原样 ／ 同库活券流水不受牵连 ／ 无流水删券返回 1 不变；变异 M1（摘调用）红 2 格、M2（摘 `use_status=0` 过滤）红在审计格 ⇒ 两条语义各有牙；源码 md5 `2b7ea4b9…` 逐字还原；门禁 424 不回退。
 
 **什么情况下推翻**：① 若运营要"删券连已使用记录一起清"⇒ 那是销毁审计，须另立 D 并带 DBA 审查，不许在本语义上顺手扩；② 若引入"删除"形态的第三状态（如 `use_status=3 已作废`）⇒ 那是 schema 注释外的值，属 DDL/契约变更，同样另立。
+
+## D84(接口文档线立为 241/242/243 三批：**注解覆盖率现证满格，缺的是「进没进文档」与「谁能看文档」**) 2026-10-08 17:0x 审查轮立（用户令「审查后端有没有写 Knife4j 这种接口文档」→「合理安排方案处理这些问题」；本轮**零代码改动、零配置改动、零 DDL、零 Nacos、零起服务**）
+
+**现证的部分**（口径 = `.qoder-tmp/doc-coverage-probe4.py` 逐文件比对「方法级映射数 vs `@Operation` 数」；注意本仓方法级映射绝大多数写成 `@RequestMapping(value=…, method=RequestMethod.X)` 而非 `@GetMapping`，计数脚本第一版据此数出 0，是**工装错不是代码错**）：75 枚控制器 / **314 个方法级接口 / 314 条 `@Operation`，逐文件差值全为 0**；`@Tag` 75/75；空 summary 0 条；springfox 老注解（`@ApiOperation`/`@ApiModelProperty`/`io.swagger.annotations`）全仓 0 ⇒ 不存在「半迁移」。`@Schema` 落点：mbg 实体 383 / admin DTO 141 / portal 119 / search 23。⇒ **「有没有写文档」的答案是「写了，且逐接口写」，这条有读数、不是印象。** 装配面：knife4j 4.5.0 + springdoc 2.8.17（`pom.xml:55-56`）、依赖治理在 `:152-174`（knife4j-openapi3-jakarta **排除内置 springdoc** 再手动指定 webmvc-ui，这层排除是刻意的）、文档栈挂 `mall-common/pom.xml:39-43` 向下游 inherit、网关 `strategy=discover` 聚合（`mall-gateway/…/application.yml:149-158`）、每模块一份 `SpringDocConfig`（bearer JWT + `GlobalOpenApiCustomizer` 给每条 operation 补 `Authorization`）。
+
+**没现证的部分，以及为什么「注解读满」仍不等于「文档到位」**：文档可见性由**扫描包**与**鉴权白名单**决定，不由注解决定，而这两处**一条判据都没钉**（`mall-*/src/test` grep `v3/api-docs|swagger|doc.html` = 0 命中 ⇒ 文档面自始在回归网之外）。据此查出三格：① portal `application.yml:128-130` 的 `packages-to-scan` 只一个包，把 `seckill`/`ai` 两子包共 **8 个接口**关在文档外；② 5 处查询 POJO 无 `@ParameterObject`（全仓 0 命中，且 admin `:103`、auth `:42` 显式写了 `default-flat-param-object: false`）⇒ 列表口的筛选字段不成参数；③ 文档口在所有 profile 匿名可达 + 内部口没 `@Hidden` ⇒ 属暴露面不属质量。🟡 三格的**后果**目前都是源码级推定，运行时读数分别归 241/242 的判据，**没起服务就不写 ✅**。
+附一条工装级现证：`@ParameterObject` 的全限定名是**解真仓 jar** 得出来的 `org.springdoc.core.annotations.ParameterObject`（`springdoc-openapi-starter-common-2.8.17.jar` 内该 class 在），上游 1.x 的 `org.springdoc.api.annotations.*` 在 2.8.17 里**不存在** ⇒ 照 README 抄会编译不过。
+
+**裁决（切批与归属）**：**批241** 办 ①②（本仓可自推：portal 一行 yml + 五处注解 + **本仓第一组文档结构判据**两枚 IT `ApiDocGroupIT`/`ApiDocCoverageIT`，把「新控制器落在没扫的包里」这类漂移从此钉住）｜**批242** 办 ③，🔴 **等 `T-59` 拍档才开工**（三档正文与推荐在 `plan/05` 档 A 新行，推荐乙）｜**批243** 办 mall-ai 的 OpenAPI 进不进 knife4j 聚合（`mall-ai/app/main.py:227` 没关 docs，而 `discover` 只按 `/v3/api-docs` 取 ⇒「聚合那栏取不到」是**推定**，要起网关 + uvicorn 才成读数）。卡正文在 `plan/08` 末三张。
+
+**为什么不做成一批**：③ 的改动面是网关配置与 prod 配置，且 `secure.ignore.urls` 属 `@ConfigurationProperties` 的 List —— profile 覆盖是**整表替换**语义，漏抄一行会连带弄没别的白名单。把它和 ①②（纯一行 yml + 逐点注解，半径 = 文档）塞同一批，等于让高风险改动搭低风险改动的车，出事时判不出是哪一手。
+
+**什么情况下推翻**：① 用户若裁「这套文档只在内网给前端同学看、永不对外」⇒ ③ 整格降为**已知并接受**（照 `T-51` 那条终裁的处理方式：标已知 + 写明靠什么挡 + 设复议时点 = 对外服务前，此后不再提），批242 撤、批241 照做；② springdoc 跨小版本升级 ⇒ 本条那个全限定名要**重新解 jar 复证**，别信上游文档；③ 若日后真对外服务，`doc.html` 的匿名可达要与 `T-13`（端口绑定/防火墙）并一个窗口处理，不单独放开。
+
+**取证**：`docs/api/api-doc-knife4j.md`（as-built + 逐条行号 + §4 归属批）、`logs/2026-10-08-审查-接口文档线立三批.md`、工装 `.qoder-tmp/doc-coverage-probe{,2,3,4}.py` 与 `.qoder-tmp/probe5-pojo.py`、输出 `.qoder-tmp/doc-coverage-4.txt`、`.qoder-tmp/probe5-out.txt`。
