@@ -7,6 +7,7 @@ import com.dev.mall.portal.service.AlipayService;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -35,7 +36,7 @@ public class AlipayController {
 
     @Operation(summary = "支付宝电脑网站支付")
     @RequestMapping(value = "/pay", method = RequestMethod.GET)
-    public void pay(AliPayParam aliPayParam, HttpServletResponse response) throws IOException {
+    public void pay(@ParameterObject AliPayParam aliPayParam, HttpServletResponse response) throws IOException {
         response.setContentType("text/html;charset=" + alipayConfig.getCharset());
         response.getWriter().write(alipayService.pay(aliPayParam));
         response.getWriter().flush();
@@ -44,7 +45,7 @@ public class AlipayController {
 
     @Operation(summary = "支付宝手机网站支付")
     @RequestMapping(value = "/webPay", method = RequestMethod.GET)
-    public void webPay(AliPayParam aliPayParam, HttpServletResponse response) throws IOException {
+    public void webPay(@ParameterObject AliPayParam aliPayParam, HttpServletResponse response) throws IOException {
         response.setContentType("text/html;charset=" + alipayConfig.getCharset());
         response.getWriter().write(alipayService.webPay(aliPayParam));
         response.getWriter().flush();

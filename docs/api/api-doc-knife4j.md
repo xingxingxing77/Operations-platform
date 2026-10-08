@@ -36,12 +36,14 @@
 **缺口 1（缺陷，本仓可自推）：portal 有 3 枚控制器写了文档但不会出现在文档里。**
 `mall-portal/src/main/resources/application.yml:128-130` 只扫 `com.dev.mall.portal.controller` 这一个包，而在外的三枚是：
 `com/dev/mall/portal/seckill/SeckillController.java`（5 条 `@Operation`）、`com/dev/mall/portal/ai/AiTicketController.java`（1）、`com/dev/mall/portal/ai/AiTicketInternalController.java`（2）⇒ **8 个接口对文档不可见**。
-🟡 后果按 springdoc `packages-to-scan` 的包前缀语义推定，未起服务读数。
+✅ **批241（2026-10-08）已修并起服务实测**（原 🟡「按包前缀语义推定、未起服务读数」就此翻面）：`packages-to-scan: com.dev.mall.portal`（`mall-portal/src/main/resources/application.yml:130`）；判据 `ApiDocGroupIT` 2/2（40.69 s）——`paths_total=99`，`/seckill/sessions`、`/seckill/mine`、`/member/ai/ticket` 全在，阳性对照 `/cart/list`、`/comment/list/{productId}` 仍在；变异 M1（改回单包）⇒ 子包断言红、对照仍绿（还原 md5 逐字对）。❗ 连带读数（242 的输入）：加宽扫描把 **9 条 `/internal/**` 路径**一并带进 portal 文档 —— `/internal/ai/preference`、`/internal/ai/ticket/operator`、`/internal/ai/ticket/verify`、`/internal/comment-ai/fail-log`、`/internal/comment-ai/replay`、`/internal/comment/for-index`、`/internal/comment/{id}/reanalyze`、`/internal/order/query`、`/internal/returnApply/{id}/refund`。
 
 **缺口 2（缺陷，本仓可自推）：5 处查询参数 POJO 没摊平成 query 参数。**
 `OmsOrderController.java:28`(`OmsOrderQueryParam`)、`OmsOrderReturnApplyController.java:37`(`OmsReturnApplyQueryParam`)、`PmsProductController.java:64`(`PmsProductQueryParam`)、`AlipayController.java:37,46`(`AliPayParam`)。
 全仓 `@ParameterObject` **0 命中**；`default-flat-param-object` 只有 admin `:103` 与 auth `:42` 显式写了 `false`（portal/search/demo 没写，springdoc 默认同为 false）⇒ 这三张列表口最值钱的筛选字段在文档里不成参数。
 注解全限定名**已在真仓 jar 现证**：`org.springdoc.core.annotations.ParameterObject`（`springdoc-openapi-starter-common-2.8.17.jar` 内的 `org/springdoc/core/annotations/ParameterObject.class`）——1.x 那个 `org.springdoc.api.annotations` 路径在 2.8.17 里**不存在**，照上游旧文档写会编译不过。
+
+✅ **批241（2026-10-08）已修并实测**：5 处形参全部加 `@ParameterObject`；`ApiDocCoverageIT` 2/2（38.43 s，admin `paths_total=190`）——`/product/list` 的 `parameters[].name` 含 `publishStatus/keyword/productSn`、`/order/list` 含 `orderSn/receiverKeyword/orderType`；落盘 JSON 另读出另三处：`/alipay/pay` 与 `/alipay/webPay` 摊出 `outTradeNo/subject/totalAmount`、`/returnApply/list` 摊出 `id/receiverKeyword/status/createTime/handleMan/handleTime`（⇒ 五处全有读数）。变异 M2（摘 `/product/list` 那枚注解）⇒ 该断言红、**变异态读数 `parameters=[productQueryParam, pageSize, pageNum]`**（即改前形状）、`/order/list` 绿（还原 md5 逐字对）。
 
 **缺口 3（暴露面，等拍 `T-59`）：文档口在所有 profile 匿名可达，且内部口没藏。**
 三条源码级事实叠出来的：
@@ -57,7 +59,7 @@
 
 | 批 | 装什么 | 卡在哪 |
 |---|---|---|
-| **批241**（文档线-甲） | 缺口 1 + 缺口 2 落码，并新建两枚结构判据 IT（`ApiDocGroupIT` / `ApiDocCoverageIT`）把「新增控制器不在扫描包里」这类漂移钉住 | 不卡任何人；需要 IT 档（本机 Docker 引擎 + `mall-minio` 在位） |
+| **批241**（文档线-甲） | 缺口 1 + 缺口 2 落码，并新建两枚结构判据 IT（`ApiDocGroupIT` / `ApiDocCoverageIT`）把「新增控制器不在扫描包里」这类漂移钉住 | ✅ **已交（2026-10-08）**：两枪 2/2、M1/M2 两刀各咬（J1 红/J2 绿、J3 红/J4 绿）、还原逐字节、门禁 **424** 不回退（41.824 s）；取证 `logs/2026-10-08-批241-*.md` |
 | **批242**（文档线-乙） | 缺口 3：prod 关文档 / 文档口令 / `Internal*` 加 `@Hidden` | 🔴 等 `T-59` 拍档（`plan/05` 档 A） |
 | **批243**（文档线-丙） | mall-ai 的 OpenAPI 进聚合，或明文裁定"AI 面不进 knife4j" | 要拍要不要做；成本要起网关 + mall-ai |
 
