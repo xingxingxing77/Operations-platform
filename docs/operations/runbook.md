@@ -90,6 +90,7 @@ mvn -o -pl mall-admin   spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m
 #    🔴 批237 · T-46：`mall-{admin,portal}/src/main/resources/application.yml` 的 `spring.data.redis.password` 已从明文改成 #
 #    `${MALL_REDIS_PASSWORD:}`（空默认 = 无口令，形状照同文件既有约定 `${MALL_AI_READONLY_*:}`；⛔ 不是给密钥补默认值）。
 #    什么时候要 export 它：① 你连的 redis 真配了 requirepass；② prod 要口令那一路径。dev/IT 两处实况都是无口令 ⇒ 不需要它，起了也别以为「没配就跑不起来」。
+#    🔴 批248（2026-10-08）自起 6381 口令 redis 实测两发（⛔ 没动隧道）：① **命令行** `--spring.data.redis.password=` 给对口令 ⇒ admin 起得来（6.44 s）+ health `redis:UP` + 登录 200 ⇒「真给口令也能连」成立；② 只给 env ⇒ **NOAUTH 启动失败**（`pathResourceRulesHolder` 吃 redis，fail-loud）——根因现证 = dev dataId 的 `spring.data.redis.password:` 是**显式空键**（配置源优先级高于本地 yml 占位）⇒ **env 在 dev 面被遮蔽**。要连口令 redis：dev 一律命令行覆盖；env 那条属 prod（dataId 不带该键时）语义。取证 `logs/2026-10-08-批248-redis口令格真给口令也能连与dev遮蔽.md`。
 #    回归跟跑：门禁 424 + `AdminSessionGuardIT` 3/3（该类吃 redis + sa-token 登录）⇒ 换成空默认没打坏测试档；IT 夹具只覆盖 redis host/port、没覆盖 password（现证）。
 
 # ③.5 🔴 **ollama = 本机 embedding 依赖**（2026-09-30 现证；此前本文件**整篇没有它**，是个缺口）
