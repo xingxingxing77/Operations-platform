@@ -171,3 +171,24 @@ def test_lexicon_wrong_shape_is_config_error():
         智能手机: "   "
 """, env=ENV_OK)
 
+
+# ---------- M7 成本告警线两键（批249：装载点补齐 —— 此前字段/指纹/configure 都在，唯独 parse 没接） ----------
+
+def test_cost_alert_defaults_are_off():
+    """缺省必须是 0（0 = 关闭；⛔ 不因没配就报，也不因没配就起不来）。"""
+    s = parse_config(GOOD, env=ENV_OK)
+    assert s.ai_cost_alert_total_tokens == 0
+    assert s.ai_cost_alert_calls_per_capability == 0
+    assert s.fingerprint()['aiCostAlertTotalTokens'] == '0'
+    assert s.fingerprint()['aiCostAlertCallsPerCapability'] == '0'
+
+
+def test_cost_alert_read_from_config_not_hardcoded():
+    """阳性对照：配了就得用配的（缺这条，上面那条"缺省 0"可能是恒真的假读数）。"""
+    s = parse_config(GOOD + "    cost-alert-total-tokens: 300000\n    cost-alert-calls-per-capability: 12\n",
+                     env=ENV_OK)
+    assert s.ai_cost_alert_total_tokens == 300000
+    assert s.ai_cost_alert_calls_per_capability == 12
+    assert s.fingerprint()['aiCostAlertTotalTokens'] == '300000'
+    assert s.fingerprint()['aiCostAlertCallsPerCapability'] == '12'
+

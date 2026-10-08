@@ -279,6 +279,10 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         l2_max_tokens_per_day=_int_or(tree, "mall.ai.rerank.l2.max-tokens-per-day", 300_000),
         l2_max_tokens=_int_or(tree, "mall.ai.rerank.l2.max-tokens", 2000),
         l2_timeout_seconds=_float_or(tree, "mall.ai.rerank.l2.timeout-seconds", 12.0),
+        # 批249：M7 成本告警线两键的装载点（此前字段/指纹/`LEDGER.configure()` 三处接线都在，
+        # 唯独 parse 没接 ⇒ 两键恒 0、告警线永远关着；0 仍是「关闭」语义，⛔ 不是密钥）。
+        ai_cost_alert_total_tokens=_int_or(tree, "mall.ai.cost-alert-total-tokens", 0),
+        ai_cost_alert_calls_per_capability=_int_or(tree, "mall.ai.cost-alert-calls-per-capability", 0),
         langfuse_host=_optional(tree, "mall.ai.langfuse.host"),
         langfuse_public_key=_optional(tree, "mall.ai.langfuse.public-key"),
         langfuse_secret_key=secret_values["mall.ai.langfuse.secret-key"],
