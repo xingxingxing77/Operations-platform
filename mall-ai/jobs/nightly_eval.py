@@ -705,7 +705,10 @@ async def main(argv: list[str] | None = None) -> int:
         print(f"nightly-structured: ran={sreport.ran} passed={sreport.passed} cases={len(sreport.results)} | {sreport.reason}")
         for r in sreport.results:
             print(f"  - {r.id} [{r.capability}] ok={r.ok} {r.detail}")
-        print(report.cost_summary)
+        # 批250：这里必须取**新鲜的**账 —— `report.cost_summary` 是 `run_nightly` 收尾时的快照，
+        # 而结构化段在它之后才跑，直接打印那个快照会把结构化段的调用写成 0
+        # （2026-10-08 批249 现证：枪日志 17 发真实调用 vs 打印面 12 发；账本本身没丢，是打印早了）。
+        print(LEDGER.summary_text())
     if report.ran or sreport.ran:
         _bump_runs_today(args.marker)
     rc = exit_code(smoke=(report.ran, report.passed), structured=(sreport.ran, sreport.passed))
