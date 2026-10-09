@@ -59,7 +59,12 @@ class HybridSearch:
                  rrf_k: int = 60, top_k: int = 5, nc_factor: int = 10,
                  cache: QueryCache | None = None, lexicon: dict[str, str] | None = None,
                  categories: list[str] | None = None,
-                 reranker: CrossEncoderReranker | None = None, rerank_pool: int = 10) -> None:
+                 reranker: CrossEncoderReranker | None = None, rerank_pool: int = 10,
+                 index_overrides: dict[str, str] | None = None) -> None:
+        """`index_overrides` = `{语料面: 索引名}`，**只给评测器用**（阶段0-3：基准语料灌在专用索引里，
+        ⛔ 不碰生产的 `ai_*_vector`）。缺省 `None` = 逐字走 `FACES` 里那份生产索引名 ⇒ 线上行为一字不变。
+        生产装配点（`app/main.py`）从不传它，所以线上请求不可能打到基准索引。
+        """
         self.rrf_k = rrf_k
         self.top_k = top_k
         self.nc_factor = nc_factor
@@ -70,7 +75,9 @@ class HybridSearch:
         # 类目词表真来源 = portal 的 /product/categoryTreeList（启动期取一次）。取不到就是空表 ⇒
         # 复合词不拆、某些措辞 BM25 召 0，这是**能力降级**；⛔ 不许内置硬编码表去凑判据
         self._categories = list(categories or [])
-        self._es = {face.key: EsHybrid(client, es_base_url, index=face.index,
+        self.index_overrides = dict(index_overrides or {})
+        self._es = {face.key: EsHybrid(client, es_base_url,
+                                       index=self.index_overrides.get(face.key, face.index),
                                        rrf_k=rrf_k, top_k=top_k, id_field=face.id_field)
                     for face in FACES.values()}
         self._embed = Embedder(client, ollama_base_url)

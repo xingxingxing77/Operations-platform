@@ -1269,3 +1269,24 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
 - **+11 = `tests/test_retrieval_metrics_graded.py`**（`evals/retrieval_metrics.py` 新增四函数）：nDCG **对顺序有牙**（同一批文档只换顺序，recall 读不出差别而 nDCG 必须能 —— 这条是 nDCG 存在的全部理由）、无标注回 `0.0` ⛔ 不假装满分、`noanswer_score` 量的是**克制**（方向与 recall 相反，⛔ 不许并进去互相抵消）、`evaluate_graded` 归一 int/str、切片聚合不许退化成总体聚合（exact 全对 + noanswer 全错时总体 recall 被拉平、看不出哪一类坏了）、切片顺序按首次出现稳定。
 - 🔴 **既有那四个函数（`recall_at_k` / `mrr` / `evaluate_case` / `aggregate`）一字未动**：它们的读数已进过 `evals/retrieval_report.json` 与批208 的判据，改形状会让旧读数不可比。
 - **一条口径更正随批入账**：1 万条语料上**不封顶**时平均 relevant = **39.7** 条 ⇒ `recall@10` 的**结构性上限只有 0.25**（分母是相关文档总数，`recall_at_k` 的 docstring 早已写明这是口径不是 bug）⇒ 跨配置 A/B 会读不出差别。生成器因此按销量降序封顶 `MAX_RELEVANT_PER_QUERY = 8`（封顶后平均 **5.54**、最大 12）。⛔ 这不是"调数据凑指标"，是把分母压到与 k 同量级；反过来做（放宽 k 去迁就分母）会把召回深度的问题藏起来。
+
+## 73. mall-ai 第三条基线 522 → **541**：基准索引接缝与灌载器（批253a · 假传输 + 真 ollama 两侧验）
+
+- 命令不变：`cd mall-ai && .venv\Scripts\python.exe -m pytest -q` ⇒ **541 passed / 8.30 s**。
+- **+19 = `tests/test_bench_load.py`**，三条变异位值得单列（其余是形状与对账）：
+  1. **四枚生产索引逐条点名拒收**（`ai_product_vector` / `ai_faq_vector` / `ai_comment_vector` / `pms`）——
+     摘掉 `guard_index()`，`--recreate` 就会去删线上 RAG 面；并判「拒收之前一个请求都没发出」。
+  2. **overrides 只作用商品面**：`index_overrides={"product": ...}` 之后 faq/comment 仍必须是生产索引名
+     （⛔ 一把梭换掉三面会把评测器自己骗了）。
+  3. **不传 overrides 时三面索引名逐字等于 `FACES`** —— 这条是上面两条的阳性对照：
+     没有它，"接缝没生效"和"生产行为没变"读出来是一样的。
+- 其余判据：`vector_doc` 字段面 ⊆ `MAPPING`（多写一个键就会被 ES 动态映射成新字段 ⇒ 基准索引比生产"更好"，
+  A/B 失去意义）；下架文档的 `publish_status` **照原值落**（硬编 1/0 就没东西可召）；NDJSON 结尾必须带换行、
+  中文不转义、`_id=product_id` 幂等；批量嵌入的**条数**与**维度**双重 fail-loud（少一条 = 向量与文档错位，
+  而错位是静默的）；`_bulk` 的 `errors=true` 必须把条目原因抛出来；`ensure_index` 没给 `--recreate` 不许重建；
+  重建时必须用生产那份 MAPPING；切块 `[5,3]`；对账不足时 `countMatches=false`。
+- 🔴 有一格 **mock 测不出来，另用真 ollama 验**：假传输恒回 `[0.0]*1024`，若批量接口把 N 条压成同一条向量，
+  mock 照样绿 ⇒ 现场自检送 5 条真语料文本，回来 5 条、全 1024 维、第 0/1 条不相同（点积 0.6721）。
+  工装在 `.qoder-tmp/b253a/live_embed_check.py`（不入库），读数在 `logs/2026-10-09-批253a-*.md`。
+- 本批**未发一次 ES 请求**（隧道被安全组挡：出口 IP 不在 22 端口白名单），所以灌索引那一步是 🟡，
+  恢复路径与预期读数写在日志三分法里。
