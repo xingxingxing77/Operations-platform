@@ -1445,252 +1445,89 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 **取证**：`docs/api/api-doc-knife4j.md`（as-built + 逐条行号 + §4 归属批）、`logs/2026-10-08-审查-接口文档线立三批.md`、工装 `.qoder-tmp/doc-coverage-probe{,2,3,4}.py` 与 `.qoder-tmp/probe5-pojo.py`、输出 `.qoder-tmp/doc-coverage-4.txt`、`.qoder-tmp/probe5-out.txt`。
 
 🔴 **当轮追记（17:2x）**：用户对 `T-59` 原话「按推荐做，现在就开工」⇒ **采纳乙档**（甲 + 五份 `application-prod.yml` 关 springdoc），批242 解锁；同一句另有「写开工提示词，我交给其他 agent 完成」⇒ 本轮不落码，241~243 三批的执行归接手方，交接件 `plan/2026-10-08-会话交接-批241-243-接口文档线.md`。
-## D85(会员级请求闸落 mall-ai 进程内：键=`member_id`、保留真 429、生效半径=每 worker) 2026-10-10 00:0x 批255 执行 ⇒ 🟡 **本会话按 `plan/04` §8 第 13 行代定，待追认**
+## D85(会员级请求闸落 mall-ai 进程内：键=`member_id`、保留真 429、生效半径=每 worker) 2026-10-10 批255 执行 ⇒ ✅ **20/min 按用户 2026-10-10「其他的按推荐做」生效（未逐格复核；加 worker/副本时这一格要先回来）**
 
-**决的是什么**：`plan/04` §8 分诊出的六条真欠账里唯一"不补就一直漏着"的那条 —— 花钱路径上**没有按人的频率闸**。
-现有两族闸都不是按人算的：`app/cost.py:99-110` 是**进程总量**告警线（到线只打 WARNING，不拦），
-`app/retrieval/rerank_l2.py:93-121` 那五道只罩 L2 精排那一步。
+**决的是什么**：花钱路径上没有"按人算"的频率闸（`cost.py:99-110` 只量进程总量且到线只 WARNING，`rerank_l2.py:93-121` 那五道只罩 L2 那一步）。
 
-**三条取值（每条都有一手依据，不是偏好）**：
-1. **键 = `grant.member_id`**，⛔ 不用 `session_id` / `thread_id` / IP。依据是 `mall-portal/.../ai/AiTicketService.java:74`
-   `String sessionId = UUID.randomUUID().toString();` —— **每次发票都换新 sessionId**，所以按会话限流等于
-   让人免费调一次 `POST /member/ai/ticket` 就把配额重置；IP 那条是因为请求从网关静态路由
-   （`mall-gateway/application.yml:55-62` → `127.0.0.1:8000`）过来，XFF 客户端可控，且 NAT 后多会员会并成一桶误伤。
-2. **保留真 HTTP 429 + `code:42901`**，⛔ 不包成 `200 + code`。码位**取自 D18**（`:87` 那句"若将来要同壳 429，具名句柄是 42901"）
-   ⇒ 不是新发明；D18 的另一半（保留原生 429）同样成立。前端**零改动**：`mall-app-web/src/apis/ai.ts:142-154`
-   本来就只按 status 判 429、不解析 body、不重试，body 是给 curl 与日志看的。
-3. **缺省 20/60 而不是 0=关闭**。与 `ai_cost_alert_*` 那两枚（0=关闭）刻意不同口径：告警线只是账，
-   这是花钱路径的天花板 —— 没配也得有一道（同 `config.py` 里 `insight.max-tokens` 那段"没配也得有一道天花板，
-   否则一次 76 字输入能烧出离谱的账"）。显式配 0 仍是关闭，由判据 `test_zero_means_off_and_creates_no_bucket` 钉住。
+**三条取值（各有一条一手依据）**
+- **键 = `grant.member_id`**，⛔ 不用 `session_id`/`thread_id`/IP：`AiTicketService.java:74` 每次发票都 `UUID.randomUUID()` ⇒ 按会话限等于让人调一次换票口就重置配额；IP 经网关静态路由过来（XFF 客户端可控），NAT 后多个会员还会并成一桶误伤。
+- **真 HTTP 429 + `code:42901`**：码位取自 D18（`:87` 早写好"若将来要同壳 429，具名句柄是 42901"），⛔ 不新发明、⛔ 不包成 200。前端零改动（`apis/ai.ts` 只按 status 判、不解析 body、不重试）。
+- **缺省 20/60 而不是 0=关闭**：告警线可以 0（那只是账），花钱天花板必须"没配也存在"。显式配 0 仍是关闭。
 
-**它付出的代价 / 什么情况下这个选择就不成立**：
-- 🔴 **生效半径是每 worker，不是每集群**。今天等价于全局（uvicorn 单进程、无 `--workers`），但一旦加 worker 或副本，
-  实际值静默变成 `N × 20`，**没有报错只是更松**。真要收紧的正解是把桶推到共享存储 —— 那要单独成批：
-  Redis 被 `app/checkpoint.py` 抬头那条"爆炸半径"裁决挡住（Sa-Token 会话态在同一枚实例上），
-  MySQL/PG 计数要 DDL（AGENTS §2 我方零 DDL 执行）。
-- 固定窗口 ⇒ 跨边界那一分钟理论可过 `2×` 上限（与 L2 那枚"日发数上限"同性质，刻意接受，写在 `docs/api/ai.md` §11 与模块抬头）。
-- 被拦的一轮**不进 Langfuse**（`start_turn` 在闸之后），读数面只剩一行 WARNING + `limiter.stats()`。
-- `/retrieval/search` 与内部 token 那几个口不接（前者零生成、后者没有会员身份）。
+**代价 / 什么情况下不成立**
+- 🔴 **生效半径是每 worker，不是每集群**。今天 uvicorn 单进程 ⇒ 等价全局；加 `--workers N` 或副本后实际值**静默变成 N×20**（不报错，只是更松）。真要收紧得把计数推到共享存储：Redis 被"爆炸半径"裁决挡住（Sa-Token 会话态在同一枚实例上），MySQL/PG 计数要 DDL。
+- 固定窗口跨边界那一分钟理论可过 2×（与 L2 那枚日发上限同性质，刻意接受）。
+- 被拦那一轮**不进 Langfuse**（`start_turn` 在闸之后），读数面只剩一行 WARNING + `limiter.stats()`；`/retrieval/search`（零生成）与内部凭据口（无会员身份）不接。
 
-**判据与读数**：`mall-ai/tests/test_rate_limit.py` 17 条（A 档零服务）⇒ `baseline_mallai_pytest` **541 → 558**；
-四发变异逐发有牙（M1 摘对话口闸 ⇒ 4 红；M3 键换 session 派生值 ⇒ 2 红；M5 `armed` 恒真 ⇒ 1 红；
-M9 把 429 包成 200 ⇒ 4 红），逐字节还原后复跑 17/17 绿。口径见 `docs/testing.md` §74。
+**什么情况下推翻**：① 出现第二个进程/副本 ⇒ 本闸降级为"每 worker 近似值"，必须改共享计数并补并发判据；② 某口单发贵 10 倍 ⇒ "一本账一个桶"要重议；③ 网关 Sentinel 真给 `/mall-ai/**` 配了限流 ⇒ 两处闸分工必须写明，⛔ 不许留"各拦一半、谁也说不清谁拦的"。
 
-**取证**：`app/rate_limit.py` 抬头（三条形状都是抄自家的：进程内状态 / 惰性滚窗 / 返回判定不抛异常）、
-`docs/api/ai.md` §3 与 §11、`logs/2026-10-10-批255-会员级请求闸.md`。
+指针：判据与四发变异读数 `docs/testing.md` §74；契约与配置键 `docs/api/ai.md` §3/§11；过程与一手数字 `logs/2026-10-10-批255-会员级请求闸.md`；实现 `app/rate_limit.py`。
 
-**什么情况下推翻**：① mall-ai 出现第二个进程/副本（含 `--workers N`）⇒ 本闸立刻降级为"每 worker 的近似值"，
-必须改共享存储计数并补一条并发判据；② 出现按端点差异化的成本（如某口单发贵 10 倍）⇒ 共桶这条要重议
-（现在的选择是**一本账一个桶**，因为钱是同一本账）；③ 网关侧 Sentinel 真给 `/mall-ai/**` 配了限流 ⇒
-两档闸要分工写明，⛔ 不许留下"两处各拦一半、谁也说不清谁拦的"这种状态。
+## D86(mall-ai 对话快照的默认档定在 SQLite、真待办定成保留期；Postgres 只出纸面包) 2026-10-10 批256 执行 ⇒ ✅ **方向已由用户裁（2026-10-10「D86保持SQLite，不加PG」）**；✅ 30 天按同批「其他的按推荐做」生效（未逐格复核）
 
-## D86(mall-ai 对话快照的默认档定在 SQLite、真待办定成保留期；Postgres 只出纸面包) 2026-10-10 00:5x 批256 执行 ⇒ 🟡 **本会话按 `plan/04` §8 那条"四个面"的分析代定，待追认**
+**决的是什么**：归档稿那条 prod 档（`AI_CHECKPOINTER` + `AsyncPostgresSaver`）算缺口还是选择。**结论**：都不是，是**没执行到那一档**；而此刻换后端买不到任何能力。
 
-**决的是什么**：归档 v3.0 计划里那条 prod 档（`AI_CHECKPOINTER` + `AsyncPostgresSaver`）到底算"缺口"还是"选择"。
-**结论**：既不是缺口也不是选择 —— 是**没执行到那一档**；而此刻换后端买不到任何能力，所以本批要办的事换成保留期。
+**为什么不换（判据不是偏好）**：「侧车是单实例」这个假设同时坐在**四个进程内的面**上 —— SQLite 快照、检索缓存 `retrieval/cache.py`、成本账 `app/cost.py`、SSE 长连接；只换第一个仍然是一 worker。要付的却是第 8 件有状态中间件（本机唯一那枚 PG 属 langfuse 栈、AGENTS §2 禁碰）、Nacos 多一枚凭据、saver 自建表撞零 DDL 纪律、画像哨兵与跨轮恢复判据全部重跑。规模侧一手读数：10 天 675 checkpoint / 2441 writes / 3.0 MB ⇒ 这个事务量本机文件比一跳隧道更快。
 
-**为什么不换（这是判据不是偏好）**：「侧车是单实例」这个假设同时坐在**四个进程内的面**上 ——
-① SQLite 快照 ② 进程内检索缓存 `retrieval/cache.py` ③ 进程内成本账 `app/cost.py`（"别 new 第二枚否则长出第二本账"）
-④ SSE 长连接。只换 ① 仍然是一 worker。要付的：第 8 件有状态中间件（本机唯一那枚 PG 属 langfuse 栈、AGENTS §2 禁碰）、
-Nacos 多一枚凭据、saver 自建表撞零 DDL 纪律、画像哨兵与跨轮恢复判据全部重跑。
-规模侧一手读数：10 天 = 675 checkpoint / 2441 writes / **3.0 MB** ⇒ 这种事务量本机文件比一跳隧道更快。
+**真待办 = 保留期，且必须排在任何后端搬迁之前**：`checkpoint.py` 全文 35 行零 ttl/零 purge/零 VACUUM，而快照里存着 `user_text` 与 `grounding.text`（渲染后的订单事实：单号/实付/收发货时间，`state.py:38-40`）。本机 gitignored 文件可接受，**进共享库就是无界 PII 存储**。取值 30 天 / `0=关闭` / 一天最多真扫一次，落点 = 启动一次 + `/chat/stream` 流结束的 `finally`（⛔ 不起 timer，惰性形状抄 `rerank_l2._roll_day`）。⚠️ 与 D85 相反的缺省是刻意的：**拦花费的没配也得有值，删用户数据的宁可给明确默认档**——"不删"才是无声的无界堆积。
 
-**真待办 = 保留期，且它必须排在换后端之前**：`app/checkpoint.py` 全文 35 行零 ttl/零 purge/零 VACUUM，
-而快照里存着 `user_text` 与 `grounding.text`（渲染后的订单事实：单号/实付/收发货时间，`app/state.py:38-40`）。
-本机 gitignored 文件可接受，**进共享库就是无界 PII 存储**。取值：缺省 **30 天**、`0 = 关闭`、一天最多真扫一次；
-落点 = 启动一次 + `/chat/stream` 流结束的 `finally`（⛔ 不起 timer、不加常驻进程，同 `rerank_l2._roll_day` 的惰性形状）。
-⚠️ 与 D85 相反的口径是刻意的：限流是花钱天花板 ⇒ 没配也得有默认值（20）；删除用户数据 ⇒ 宁可给明确默认档（30），"不删"才是无声的无界堆积。
+**追记（批260 · 真数据副本现扫）**：两条以前台账里没有的结论。① `days=30` 在现网今天 **deleted=0**（最老线程才 10 天）⇒「功能已交付」≠「现网在瘦身」；喂 `days=1` 才真删 53 个线程、两张表全清、复跑幂等。② 🔴 **删行不缩文件**（`freelist_count` 0→727，字节数一分不少）⇒ 保留期买到的是"PII 留存时间有界 + 文件不再按轮次单调增长"，⛔ 不是"磁盘占用会降"（要降得 VACUUM，本仓刻意不做）。另：被删线程里出现 `-1:`/`-3:`（运营票）与 `1:nightly-*` ⇒ 这两类也一起受覆盖。
 
-**换后端四条 blocker 的确定解法（纸面包，⚪ 未执行）**：`docs/operations/dba-execution-package-ai-checkpoint-postgres.md` +
-`document/sql/upgrade-ai-checkpoint-postgres.sql`（第 18 行进 `docs/database/schema-changes.md`，标 ⚪）——
-① 零 DDL **由代码形状保证**：3.1.2 的 PG saver **没有任何内部 `setup()` 调用点、无 `is_setup` 字段**（SQLite 那侧有 5 处），
-   所以"永不调 setup()"是一条可 grep 的断言，建表交 DBA 按逐字取自 wheel 的 10 条 `MIGRATIONS` 执行；
-② DSN 作第 5 枚 env-only 锁 + 条件必填（`checkpointer=postgres` 而无 DSN ⇒ 当场起不来），
-   `config.py:233-236` 那条反向守卫自动拒绝 DSN 出现在 dataId；
-③ 新增 `_dsn_host()` 而不是复用 `_host()`（后者会把 `user:password@host` 整串切进启动日志与 `/health`）；
-④ 启动期一次 `to_regclass` 只读核对 ⇒ 表不在就**起不来并指到变更单**，⛔ 不把"没建表"演成"图坏了"
-   （今天那形状会被 `main.py:731-741` 兜成 `X-AI-Fallback` 误归因）。
-开关若真落码：`mall.ai.checkpointer` 进 `OPTIONAL_KEYS` 且做成**枚举**（拼错与 `redis` 都当场拒 —— Redis 那条禁令由开关自己执行）。
+**纸面包（⚪ 未执行，方向已裁后仍留着是因为它记录了 blocker 的解法）**：`docs/operations/dba-execution-package-ai-checkpoint-postgres.md` + `document/sql/upgrade-ai-checkpoint-postgres.sql`（`schema-changes.md` 第 18 行）。四条 blocker 的确定解法：①「永不调 `setup()`」是可 grep 的断言（3.1.2 的 PG saver 没有任何内部建表调用点）⇒ 建表交 DBA；② DSN 作 env-only 第 5 枚锁 + 条件必填，反向守卫自动拒它出现在 dataId；③ 新增 `_dsn_host()` 而不是复用 `_host()`（后者会把 `user:password@host` 整串切进启动日志与 `/health`）；④ 启动期 `to_regclass` 只读核对，表不在就起不来并指到变更单，⛔ 不把"没建表"演成"图坏了"。
+🔴 **若多实例成真，首选 MySQL 而不是 Postgres**（同业务库引擎、既有 DBA/备份/凭据路径、能与 `ums_member`/`oms_order` 同库 JOIN），代价是 LangGraph 无官方 MySQL saver。
 
-**判据与读数**：`mall-ai/tests/test_checkpoint_retention.py` 12 条 ⇒ `baseline_mallai_pytest` **566 → 578**；
-六发变异逐发只红自己那一条（含 MR5 专门钉"接线被删掉"这一类）。口径见 `docs/testing.md` §75。
+**什么情况下重开这个话题**：① 要起第二个进程/副本；② 要按会员审计对话历史（那已不是 checkpoint 而是业务数据，落业务表 = DDL 走 DBA 立项）；③ 出现明确的跨主机恢复/备份要求，且现场本来就有带备份与监控的 PG 运维。
 
-**什么情况下推翻**：① mall-ai 要起第二个进程/副本（含 `--workers N`）⇒ 会话态必须跨进程共享；
-② 要按会员**审计对话历史**（跨进程读）⇒ 那已经不是 checkpoint 而是业务数据，落业务表 = DDL 走 DBA 立项；
-③ 出现明确的跨主机恢复/备份要求，且现场本来就有带备份与监控的 Postgres 运维。
-🔴 反向提醒（同一份纸面包里也写了）：若"多实例"成真，**首选 MySQL 而不是 Postgres** —— 同业务库引擎、
-既有 DBA/备份/凭据路径、能与 `ums_member`/`oms_order` 同库 JOIN；代价是 LangGraph 无官方 MySQL saver
-（探社区包或手写 `BaseCheckpointSaver`）。
+指针：判据与六发变异 `docs/testing.md` §75；现扫读数与代价（纯读 21.7 ms / 真删 92.7 ms / 未到间隔 0.004 ms）`docs/api/ai.md` §7 与 `logs/2026-10-10-批260-*.md`；实现 `app/retention.py`。
 
-## D87(可疑评价：值域用有界枚举不用布尔、不下「刷单」结论、NULL 与 normal 分两档) 2026-10-10 02:0x 批257 执行 ⇒ 🟡 **本会话按 `plan/04` §8 第 10 行代定，值域名单待业务复核**
+## D87(可疑评价：值域用有界枚举不用布尔、不下「刷单」结论、NULL 与 normal 分两档) 2026-10-10 批257 执行 ⇒ ✅ 六值名单按用户「其他的按推荐做」生效；🟡 **业务复核这一格仍挂着**（名单合不合运营口径不是本会话能自证的）
 
-**决的是什么**：归档 v3.0 计划 `:322` 要的 `is_suspicious` 在现仓没有位（T-54 那六列里没有它）。要么补第七列，要么把这一格改成别的形状。
+**决的是什么**：归档稿 `:322` 要的 `is_suspicious` 现仓没位（T-54 那六列里没有它）⇒ 要么补第七列，要么换形状。
 
-**三条取值与理由（都是可执行性，不是好看）**：
-1. **有界枚举，不用布尔**：normal / no-content / template-repeat / mismatch / ad / abuse。后台要「按值筛出一屏来看」，
-   布尔只能回答是/否、运营拿到「是」也没有下一步；而枚举的每一项都是模型**能从文本里看见的形状**。
-   硬规矩沿用 `ASPECTS` 那条（`comment_analysis.py:26-28`）：值域必须有限，让模型自由造词等于把筛选面变成垃圾场。
-2. ⛔ **不下「这是刷单」的结论**：判刷单要订单与账号数据，评价文本里没有 ⇒ prompt 里明写只描述看到的形状。
-   这是 §6「归因强度不得超过证据」落在 prompt 上的形式。
-3. **`NULL` 与 `'normal'` 分两档**：列上 `NULL DEFAULT NULL`（不 COALESCE），Java 只在 `isTextual()` 为真才写值。
-   把「没判定」写成「正常」= 替每条评价编一个结论，与「解析不出 ≠ 中性」（`comment_analysis.py:9`）是同一条红线的两半。
+**三条取值**
+- **有界枚举不用布尔**（normal / no-content / template-repeat / mismatch / ad / abuse）：后台要"按值筛出一屏来看"，布尔只答是/否、运营拿到"是"也没有下一步；而枚举每一项都是模型**能从文本里看见的形状**。值域必须有限沿用 `ASPECTS` 那条硬规矩（让模型自由造词 = 把筛选面变垃圾场）。
+- ⛔ **不下"这是刷单"的结论**：判刷单要订单与账号数据，评价文本里没有 ⇒ prompt 明写只描述看到的形状（§6"归因强度不得超过证据"落在 prompt 上）。
+- 🔴 **`NULL` = 没判定 与 `'normal'` = 判过不疑 分两档**：列不给 DEFAULT、SQL 不 COALESCE、Python 面外值与缺字段一律 `None`、Java 只在 `isTextual()` 才写值。把"没判定"写成"正常"= 替每条评价盖一个结论，与"解析不出 ≠ 中性"是同一条红线的两半。
 
-**为什么不挪用 `ai_quality` 省掉这次 DDL**：它最像「可疑度」，但把「质量低」读成「疑似刷单」是**语义错误**
-—— 低质量评价大量存在且无害，这么用这条筛选面第一天就不可信；`ai_keywords`/`ai_aspects` 是原文证据的容器，
-「不编」判据钉着，更不能用。⇒ 老实补列。
+**为什么不挪用 `ai_quality` 省掉这次 DDL**：把"质量低"读成"疑似刷单"是**语义错误**（低质评价大量存在且无害，这么用筛选面第一天就不可信）；`ai_keywords`/`ai_aspects` 是原文证据的容器，更不能用。⇒ 老实补列。
 
-**代价 / 什么情况下不成立**：多一列 = 多一次 DDL 与一个不回滚退不掉的写面；六个值是按本仓业务能想到的形状拍的，
-⚠️ **待业务复核** —— 若真实运营要的是「区分刷单与广告」这类更要命的结论，那需要账号侧特征，
-不是这条 prompt 能给的；那时这一列该拆成「形状」与「结论」两张面，而不是往这六个值里加词。
+**DDL 按用户授权执行**（备份 → 改 → 验 → 删备份，逐条数字见 `logs/2026-10-10-批257-可疑评价面.md` 与 `schema-changes.md` 第 19 行）；**库 = 云机 dev 库 `mall`，⛔ 生产与其他环境未执行**。回滚 = 脚本 §4，放开前先确认无人依赖该列。
 
-**DDL 执行记录（用户授权的顺序走完）**：备份 → ALTER → 验证 → 删备份。库 = 云机 dev 库 `mall`（MySQL 8.0.27），
-工装 `.qoder-tmp/cloud-sql.ps1`（SQL 经 base64 进容器、口令不出云机）。
-一手读数：预检 `cols=23 / rows=14 / 六枚 ai_ 列齐` → 备份表 `pms_comment_bak_w257` `14 行 / 23 列` →
-§2 唯一副作用段 `add column ai_suspicion varchar(24) NULL DEFAULT NULL after ai_quality` →
-验证 `total_cols=24`、`ai 列 = ai_sentiment,ai_aspects,ai_keywords,ai_quality,ai_suspicion,ai_model,ai_analyze_time`（七枚）、
-老列一条没少、`susp_shape=varchar(24)/YES/NULL`、`rows=14` 不变、`written=0`（老代码不感知的可执行形式）→
-`DROP` 备份表并现证 `bak_left=0`。⛔ 生产与其他环境未执行（不在本批射程）。
+**什么情况下推翻**：① 业务给出不同名单（名单是代定，不是标准）；② 要做"结论级"判定 ⇒ 本列必须拆成**形状与结论两张面**并引入订单侧特征，⛔ 不许往这六值里加结论词。
 
-**判据与读数**：`tests/test_comment_analysis.py` 14 → **20**（+6 条）⇒ `baseline_mallai_pytest` **578 → 584**；
-变异三发逐发有牙（MW1 面外值回落 normal ⇒ 3 红、MW2 缺字段写 normal ⇒ 2 红、MW3 摘掉取值面约束行 ⇒ 1 红）。
-Java：`mvn -o test -pl mall-portal` → **Tests run 210 / Failures 0 / Errors 0 / BUILD SUCCESS / 26.368 s**。
-🟡 IT 未跑（Docker 引擎未起）；`upgrade-comment-suspicion.sql` 已挂进两份夹具清单
-（portal `MallMysqlContainer.SCHEMA_SCRIPTS`、admin `AdminItMiddleware.SCHEMA_SCRIPTS`；只加列不建表 ⇒ `EXPECTED_TABLES` 81/83 不变）。
+指针：+6 条判据与三发变异 `docs/testing.md` §76；读面（`aiSuspicion` 与前端"未判定"口径）`docs/api/ai.md` §12/§17；实现 `comment_analysis.py::SUSPICIONS`。
 
-**本批抓到两条判据自己的缺陷（不修就是恒真）**：① 第一版 prompt 断言是散点式 `value in SYSTEM_PROMPT`，
-而我把六个值在**约束行与括号说明里各写了一遍** ⇒ 变异摘掉约束行后 20 条全绿（§6.2 那一类，根因 = 同一事实两处真相）；
-现改钉「`suspicion 只能取这些值：` 这一行 + 紧随其后那一段」。② 变更单 §3.2 期望写 7、`IN` 名单只有六枚
-（漏了 `ai_suspicion` 自己）⇒ 现库跑出 6，那条验收集永远验不出新列在不在；补正名单后复跑 = 7。
-③（工装）Jackson 的方法名我按 Python 直觉写成 `isText()` ⇒ 编译当场 `找不到符号`，实名 `isTextual()`。
+## D88(续答只交 resume、不交 interrupt；改道封顶 MAX_HOP=2；🔴 顺带抓出「configurable 标量会进 checkpoint metadata」这条前提错误) 2026-10-10 批258 执行 ⇒ ✅ **interrupt 不做与 `MAX_HOP=2` 按用户 2026-10-10「其他的按推荐做」生效**（依据是四条探针读数，逐条在本条正文里；要翻走"什么情况下推翻"那一格）
 
-**取证**：`mall-ai/app/analysis/comment_analysis.py`（SUSPICIONS + prompt 约束行 + 面内校验）、
-`mall-ai/tests/test_comment_analysis.py`、`document/sql/upgrade-comment-suspicion.sql`、
-`mall-portal/.../PortalCommentAiDao.xml`、`mall-portal/.../CommentAiService.java`、`logs/2026-10-10-批257-可疑评价面.md`、`docs/testing.md` §76。
+**决的是什么**：§8 那两格 —— `hop_count` 是死字段（只有初值、生产图单跳），`ChatBody.resume` 从批66 起只进一行日志。归档稿说两件都靠 `interrupt` + `resume` 实现。
 
-**什么情况下推翻**：① 业务复核给出不同的名单（名单是代定，不是标准）；② 要做「结论级」判定（是否刷单）⇒
-本列必须拆成形状与结论两张面并引入订单侧特征，⛔ 不许往这六个值里加结论词。
+**四条探针读数就是全部依据**（本批当场跑的）：① 没装 checkpointer 时 `interrupt()` **不抛错**，但那份挂起**没处续**；② 挂起期间节点不 return ⇒ `pending_topic` 与 `ask_retry` **都不落盘** ⇒ 用它做追问会连带打断"下一句光秃秃的『500 以内』被接住"与 `MAX_ASK_RETRY=5` 那脚刹车；③ 线程没挂起时投 `Command(resume=…)` **不报错**，而是当新一轮从头跑、答复被吞 ⇒ 端点必须**先探再投**；④ `aget_state` 在无 checkpointer 的图上直接 `ValueError` ⇒ 探测前必须先问 saver 在不在，否则一句 resume 会把整轮兜成 `X-AI-Fallback`（用户看"AI 不可用"，实际是我探错东西）。
 
-## D88(续答通道只交 resume、不交 interrupt；改道封顶 MAX_HOP=2；🔴 另抓出「configurable 标量会被写进 checkpoint metadata」这条红线漏洞) 2026-10-10 02:5x 批258 执行 ⇒ 🟡 **interrupt 那一半是本会话按四条探针读数代定不做、待追认**
+**交出来的形状**：`resume` 真进图（只在装了 checkpointer 时探 `pending_topic == shopping`，命中就当**结构化槽位值**用，否则忽略 + 一行可账 WARNING）；`interrupt()` **不做**——归档稿要它，但按第 ①② 条的代价直接落在既有 A4 行为上，⚠️ 要翻就得一并接受那两笔回归并重做 `MAX_ASK_RETRY`。`hop_count` 变活：真改道才 +1、饱和在 `MAX_HOP=2`、到顶先把挂着话题收掉；🔴 **不新增 `configurable` 顶层标量键**（续答值搭 `sink` 那趟已被证明不落盘的车）。
+原稿那句 `next_agent in agent_path` **没照搬**：`agent_path` 刻意每轮重置（它是"这一轮走了哪条路"的审计读数），拿它跨轮判环会先把审计读数改成别的东西；跨轮刹车由 `hop_count` 承担。
 
-**决的是什么**：§8 第 3/4 行那两格 —— `hop_count` 是死字段（只有初值，生产图单跳），
-以及归档稿要的 `interrupt` + `resume` 续答通道（`ChatBody.resume` 到今天只进一行日志）。
+**🔴 那条前提错误（比 resume 本身值钱）**：仓里 `sink`/`scopes` 都建立在「走 `configurable` ⇒ 不进快照」上。本批按哨兵串实测：复合值（`sink` 的 dict、`scopes` 的 tuple）**确实不进**，但**标量值会连同 `source/step/parents` 一起写进 metadata**。⇒ 「configurable 不落盘」只对复合值成立；红线今天没漏，下一个塞顶层字符串的人就会漏。处置：值搭 `sink` + 一条哨兵判据钉它，且**必须带"同一轮 content 确实在 blob 里"的阳性对照**（SQLite 开 WAL，只读主文件会得到"什么都没有"的假阴性——我第一版就是这么"过"的）。
 
-**🔴 四条探针读数（都在本批当场跑出来的，工装见取证那行；这是本条决策的全部依据）**：
-1. 无 checkpointer 的编译图上 `interrupt()` **不抛异常**，而是照样返回 `__interrupt__`，
-   但那份状态**没地方续**（探针①：`[无 checkpointer] __interrupt__=[Interrupt(value={'slot':'budget'}, id=72a084…)]`）；
-2. 挂起期间**节点不 return ⇒ `pending_topic` 与 `ask_retry` 都不落盘**
-   （与 `docs/api/ai.md` 探针④ 那句「interrupt 期间它的状态没落盘」同一件事）
-   ⇒ 用 interrupt 做追问会连带打断两样既有东西：下一句光秃秃的「500 以内」不再被 `pending_topic` 接住，
-   且 `MAX_ASK_RETRY=5` 那个刹车永远走不到（计数不提交）；
-3. 线程上没挂起时投 `Command(resume=...)` **不报错**，而是当一轮新对话从头跑、答复被吞
-   （探针②：`D 空线程投 resume ⇒ 键含 __interrupt__`）⇒ 端点必须**先探再投**；
-4. 🔴 `aget_state` 在没装 checkpointer 的图上直接 `ValueError: No checkpointer set`（探针③）
-   ⇒ 探测必须先问 `app.state.checkpoint_saver` 在不在，否则一句 resume 会让整轮被兜成
-   `X-AI-Fallback` 降级 —— 用户看到的是"AI 不可用"，实际是我探错了东西。
+**追记（批260 · 跨仓现读，以前不在任何台账里）**：前端从批66 就在发 `resume`（`mall-agent-web/src/composables/useAiChat.ts:139` 的 `isResume = !!pendingAsk.value`，点候选走同一函数）⇒ 服务端接通后**整条续答通道无需任何前端改动**；此前是"前端认真带字段、后端只打进一行日志"。
 
-**⇒ 所以本批交的形状**：
-- `ChatBody.resume` 真进图（不再只进日志）：端点**先探**（有 checkpointer 才探）上一轮是否停在导购追问
-  （`pending_topic == shopping`），是则把答复当**结构化槽位值**用，否则忽略 + 一行 WARNING 可对着日志查；
-- interrupt 那条**不做**（上面第 1/2 条的代价直接落在既有 A4 行为上）。⚠️ 归档稿写的是 interrupt+resume，
-  本条是**按实测证据改设计**，不是省事 —— 用户若仍要 interrupt，需要一并接受"追问态不落盘"的回归并把
-  `MAX_ASK_RETRY` 重做，那句话我留在这一格里，随时可以翻。
-- `hop_count` 从死字段变活：`classify_node` 在"挂着导购 + 这句真转去别的意图"时 +1（饱和在 `MAX_HOP`），
-  `route_after_classify` 到顶就**先把挂着的话题收掉**不再跟着跳 —— 路由状态来源仍然只有 State 那一套（守 D43）。
-  ⚠️ `MAX_HOP=2`（最多允许一次改道还继续追）是**代定待追认**，不是业务给的数。
-  原稿那句 `next_agent in agent_path` 防环**没照搬**：`agent_path` 是刻意每轮重置的"这一轮走了哪条路"
-  审计读数（`cs.py` 那条注释 + 三条判据钉它），拿它跨轮判环会先把审计读数改成别的东西；
-  跨轮刹车由 `hop_count` 承担，这件事写在这里免得下个会话以为漏做。
+**什么情况下推翻**：① 用户要"改道也必须走 resume"的原始语义 ⇒ 接受那两笔回归重做 interrupt；② 出现第三个需要跨轮的路由状态 ⇒ `agent_path` 该拆成"本轮路径/跨轮轨迹"两份，防环才有落点；③ LangGraph 改了 metadata 记录规则 ⇒ 那条哨兵判据会先红，那是**期望的报警**，⛔ 不要改成宽松版。
 
-**🔴 顺带抓出一条从批70 起就存在的前提错误（这条比 resume 本身值钱）**：
-仓里 `sink`（A4 帧载荷，含 `collected` 那份预算/场景）与 `scopes` 都建立在「走 `configurable` ⇒ 不进快照」
-这个前提上。判据写完我按哨兵串量了一遍（探针④）：
-```
-偏好值(经 sink 的 collected) 在快照里 = False
-sink 键名                    在快照里 = False
-metadata 里出现 sink?         = False
-slot_answer 值（字符串）       在快照里 = True   ← 我新加的那枚
-metadata 尾部原文 = {"source": "loop", "step": 1, "parents": {}, "slot_answer": "ANSWERVAL-9982 元以内"}
-```
-⇒ 这版 LangGraph 会把 **`configurable` 里的标量值（str/int/bool）连同 metadata 一起写进 checkpoint**，
-而 dict/tuple 那两枚（`sink`、`scopes`）不会被写。所以「configurable 不落盘」**只对复合值成立**：
-红线今天没漏（`sink` 那一路实测 False），但下一个在 `configurable` 顶层塞一个字符串的人就会漏。
-处置：① 续答值搭在 `sink` 里（已被证明不落盘那趟车），⛔ 不新增顶层标量键；
-② 判据 `test_resume_value_never_reaches_the_snapshot` 钉这一格，且**必须**带"同一轮 content 已在 blob 里"
-   的阳性对照 —— 第一版没有它，而 SQLite 开 WAL 只读主文件会得到"什么都没有"的假阴性（我第一版就是这么"过"的）；
-③ 这条前提已写进 `docs/api/ai.md` §7 与 `app/state.py` 的注释位。
+指针：+10 条判据与六发变异 `docs/testing.md` §77；帧序与落盘边界 `docs/api/ai.md` §7；实现 `agents/cs.py`（`MAX_HOP` 三处）+ `main.py`（先探再投 + `sink["slot_answer"]`）。
 
-**判据与读数**：`mall-ai/tests/test_resume_channel.py` 新增 **10 条** ⇒ `baseline_mallai_pytest` **584 → 594**；
-六发变异逐发有牙（HR1 摘探测 ⇒ 2 红、HR2 不装 sink ⇒ 2 红、HR3 不写回 hop_count ⇒ 3 红、
-HR4 摘封顶 ⇒ 2 红、HR5 载体换回 configurable 顶层 ⇒ 2 红【含那条抓泄漏的】、HR6 不合并续答值 ⇒ 2 红）。
-全量 `pytest -q` **594 passed / 9.59 s**，零服务零 LLM 花费。
-⚠️ 本批自己踩的两条（都修了、写在这里免得被当成"一次就写对"）：
-① 第一版主判据是**恒真的** —— 没装 checkpointer 时第二轮根本进不到导购节点，"没再追问"不是通道的功劳；
-   现加两条对照（不带 resume 必须照旧追问 + 第一轮确实挂上 pending）；
-② 判据文件里**同名函数写了两份**（后定义的盖掉前面的），所以我一直以为改了、跑的还是旧版；
-   现在跑前 `grep -c "^async def test_…"` 数一遍定义数。
+## D89(回复建议交成「三跳只回文本、零写库」的口，⛔ 不加 `suggested_reply` 列；两条上限沿用一手读数) 2026-10-10 批259 执行 ⇒ ✅ 三跳文本口与零写库按用户「其他的按推荐做」生效；🟡 **禁词表 15 词 / 8~200 字的文案口径仍待业务复核**
 
-**取证**：探针工装 `mall-ai/.qoder-tmp/w3-probe-interrupt.py` / `w3-probe-resume-semantics.py` /
-`w4-probe-configurable-persistence.py`（读数逐条抄在上面，`.qoder-tmp` 不进版本库故把数字落在本条与日志里）、
-变异工装 `mall-ai/.qoder-tmp/w258-mutation-round.py`、
-`mall-ai/app/agents/cs.py`（`MAX_HOP` + `classify_node`/`route_after_classify`/`shop_node` 三处）、
-`mall-ai/app/main.py`（先探再投那一段 + `sink["slot_answer"]`）、`logs/2026-10-10-批258-续答通道.md`。
+**决的是什么**：归档稿 `:326/:327` 要那条口 **并把草稿落到 `pms_comment.suggested_reply`**；前者零命中、后者压根没那一列 ⇒ 补列（DDL）还是改成交文本口。
 
-**什么情况下推翻**：① 用户要"改道也必须走 resume"的原始语义 ⇒ 接受第 2 条那两笔回归重做 interrupt；
-② 出现第三个需要跨轮的路由状态（那时 `agent_path` 该拆成"本轮路径"与"跨轮轨迹"两份，防环才有落点）；
-③ 若 LangGraph 后续版本改了 metadata 记录规则（第 ④ 条读数随版本而变），那条哨兵判据会先红 —— 那是**期望的报警**，⛔ 不要把它改成宽松版。
+**裁决：文本口，理由是可执行性与需求形状一致，不是省事。** ① 🔴 加列 = DDL，执行权在用户/DBA；上一批那次授权是「为 `ai_suspicion` 这次」，⛔ 不自作主张扩用。而这一格需求本身是"运营看着别扭、想有句话可改"——**落库并不被需要**：草稿的价值在被复制之前，复制之后它属于客服对话，不属于评价行。② 与 A6.2 营销建议同形（`chains/marketing.py:1-4`）：**模型产物不自动变成业务事实**。③ 三跳都只回文本：mall-ai 内部凭据口 → portal 内部口（读原文、⛔ 不写回）→ admin 后台登录态口 ⇒ 内部凭据进不了浏览器产物这条红线不动。
 
-## D89(回复建议交成「三跳只回文本、零写库」的口，⛔ 不加 `suggested_reply` 列；两条上限沿用一手读数) 2026-10-10 02:0x 批259 执行 ⇒ 🟡 **禁词表与长度上限是本会话代定，文案口径待业务复核**
+**两条取值照一手读数抄，⛔ 不另拍**：`max_tokens=4000 / 45 s` 沿用 `comment_analysis.py:64-73` 那一次现证（同族 prompt 推理 3626~3807 字，给 2000 时 `content=0` 且 completion 恰好撞满 = 静默回空）；portal 为这一路建**第二枚 RestClient**（`...reply-suggestion.read-timeout-ms:60000`），⛔ 不复用分析那枚 35 s（那会在模型还在等时掐断，症状是"偶尔返回超时"）。代价 = 本类从此两枚客户端、两个读超时键、多一个装配点。
 
-**决的是什么**：归档 v3.0 计划 `:326/:327` 那两格要 `POST /comment/reply-suggestion/{id}` **并把草稿落到 `pms_comment.suggested_reply`**。
-现仓前者零命中、后者压根没有那一列（T-54 建的是六列，批257 补了第七列 `ai_suspicion`）。⇒ 两条路：补列（DDL）或改成不落库的起草口。
+**"不编"做成两条可账读数，不做成提示词里的请求**：数字可核（草稿里每一串数字必须在"商品名+正文"里逐字出现，否则 `invented-number:<那一串>`——订单号/金额/日期/电话全靠数字承载，一条规则挡四类）；禁词黑名单命中即 `forbidden-promise:<那个词>`（给不出"能说什么"的白名单，所以守"不能说什么"）。失败一律 `ok=false` + reason，⛔ 不回一句通用客气话顶上去（与 D87 的"解析不出 ≠ 中性"同一条红线的另一面）。
 
-**裁决：改成交「文本口」，理由是可执行性与需求本来形状一致，不是图省事。**
-1. 🔴 **加列 = DDL，执行权在用户/DBA**（AGENTS §2）。本批虽拿到过一次授权（批257 那列就是照授权走的），
-   但那条授权是「为 `ai_suspicion` 这次」，⛔ 不自作主张扩用 —— 而这一格的需求是「运营看着别扭、想有句话可改」，
-   **落库并不被需要**：草稿的价值在被复制之前，复制之后它属于客服对话，不属于评价行。
-2. **与 A6.2 营销建议同形**（`chains/marketing.py:1-4`：只出建议，落库在 Java 侧且要人点确认）。
-   两处共用一条纪律：**模型产物不自动变成业务事实**。
-3. 形状上三跳都**只回文本**：mall-ai `/analysis/reply-suggestion`（内部凭据）→ portal `/internal/comment-ai/reply-suggestion/{id}`
-   （读原文，⛔ 不写回）→ admin `/comment/{id}/ai-reply-suggestion`（后台登录态，浏览器只碰这一跳）⇒
-   内部凭据进不了浏览器产物这条红线不动。
+**判据抓到一条真缺陷**：映射只判 `ok` ⇒ 对面回 `ok=true` 配三个空格时，"起草成功但没有字"被当草稿递出去；现收成 `ok=false + blank-draft`。**口径教训**：原有四条判据全走早退分支、响应映射那一格一条都没覆盖 ⇒ 反证类判据堆得再多，也要先问"正常返回那一格谁在打"。
 
-**两条取值是照一手读数抄的，⛔ 不是另拍的：**
-- `max_tokens=4000 / 45 s` 沿用 `comment_analysis.py:64-73` 那一次现证（同族 prompt 会让思考型模型推理 3626~3807 字，
-  上限给 2000 时 `content=0` 且 completion 恰好撞满 = **静默回空**）。
-- portal 为这一路建**第二枚 `RestClient`**（`mall.ai.comment-reply-suggestion.read-timeout-ms:60000`），不复用分析那枚 35 s：
-  复用会把这一跳在模型还在等的时候掐断，症状是「偶尔返回超时」。**代价**：本类从此有两枚客户端、两个读超时键，
-  多一个装配点（也因此给手搓夹具留了六参重载构造子，批166 那条教训照旧生效）。
+**待追认的三格**：① 禁词表 15 个词（按"这句会被复制进真实客服对话"的后果范围拍的，比如"补发"能不能承诺是店铺策略）；② `MIN/MAX_REPLY_CHARS = 8 / 200`；③ 前端只给"复制走"、不给"保存草稿"按钮（同第 1 条裁决）。
 
-**「不编」做成两条可账读数的守卫，不做成提示词里的请求：**
-- 数字可核：草稿里每一串 `\d+` 必须在「商品名 + 评价正文」里逐字出现，否则 `reason=invented-number:<那一串>`
-  （订单号/金额/日期/电话全靠数字承载，一条规则挡四类）。
-- 禁词表（黑名单）：退款/补偿/保证/一定/马上发/好评返… 命中即 `reason=forbidden-promise:<那个词>`。
-  ⛔ 给不出「能说什么」的白名单，所以守「不能说什么」，并把命中做成读得出来的原因。
-- 失败一律收敛成「没起草成」（`ok=false` + reason），⛔ 不回一句通用客气话顶上去 ——
-  与「解析不出 ≠ 中性」（D87 第 3 条）是同一条红线的另一面：不许把"没做成"包装成"做成了但平庸"。
+**什么情况下推翻**：① 业务要"建议也留痕"⇒ 另建建议表（含操作人与复制时间），⛔ 不要往 `pms_comment` 塞列；② 改成异步（排队 + 轮询）⇒ 第二枚 RestClient 与 60 s 可以撤，但"点一下花钱"变成"排队积压"，要重估；③ 禁词表被判过严 ⇒ 按店铺策略配置化，而不是在代码里逐词争论。
 
-**判据抓到一条真缺陷（不是判据缺陷）**：`SuggestionOutcome(ok && !text.isBlank(), ok ? text : "", reason)`
-只判 `ok` ⇒ 对面回 `ok=true, suggestedReply="   "` 时三个空格被当草稿递到后台弹窗（"起草成功但没有字"）。
-现收成 `ok=false + reason=blank-draft`（这一档是我们自己判的，所以原因由我们起名）。
-⚠️ 这条是**新增判据第一次跑就抓出来的**：原有四条都走"压根没发请求"的早退分支，响应映射那一格一条都没覆盖 ⇒
-**反证类判据堆得再多，也要先问"正常返回那一格谁在打"**。
-
-**代定项（🟡 待追认）**：① 禁词表 15 个词是本会话按「这句会被复制进真实客服对话」的后果范围拍的；
-② `MAX_REPLY_CHARS=200 / MIN_REPLY_CHARS=8`；③ 前端只给「复制走」而不给「保存草稿」按钮（同第 1 条裁决）。
-业务若要的是「草稿也进台账、可审计谁看过哪条建议」，那需要的是**另一张表**（不是 `pms_comment` 加列），另立一批。
-
-**读数**：门禁 **427 → 434**（+7 = portal 3→6、admin 新建 4 条，逐模块 32/0/130/37/225/0/10，BUILD SUCCESS / 58.58 s）；
-`mall-ai` pytest **606**（`tests/test_reply_suggestion.py` 12 条）；mall-admin-web `type-check` 零错 +
-`vitest` 26 files/198 tests 全绿（`commentAi.spec.ts` 11→15）+ `eslint` 改动文件 0 报错。
-六发变异逐发有牙（HG1~HG6，工装恢复后 sha256 相同）。🟡 侧车+浏览器真点未走（要起 mall-ai 与 admin 两枚 JVM）。
-
-**取证**：`mall-ai/app/chains/reply_suggestion.py`、`mall-ai/app/main.py`（`/analysis/reply-suggestion` 那一格）、
-`mall-ai/app/cost.py`（`reply_suggestion` 注册）、`mall-portal/.../CommentAiService.java`（第二枚客户端 + `suggestReply`）、
-`mall-portal/.../InternalCommentAiController.java`、`mall-admin/.../AdminCommentController.java`、
-`mall-admin/.../dto/PmsCommentWithAi.java` + `dao/PmsCommentAiListDao.xml`（读面露 `aiSuspicion`）、
-`mall-admin-web/src/{utils/commentAi.ts,apis/comment.ts,types/comment.d.ts,views/pms/comment/index.vue}`、
-`logs/2026-10-10-批259-回复建议三跳.md`、`docs/testing.md` §78、`docs/api/ai.md` §17。
-
-**什么情况下推翻**：① 业务明确要「建议也留痕」⇒ 另建建议表（含操作人与复制时间），⛔ 不要往 `pms_comment` 塞列；
-② 若这一格改成**异步**（像重分析那样排队 + 轮询）⇒ 第二枚 RestClient 与 60 s 读超时可以撤，但按钮的点一下花钱语义会变成排队积压，要重估；
-③ 禁词表若被业务判为过严（例如客服本来可以承诺补发）⇒ 表该按店铺策略配置化，而不是在代码里逐词争论。
+指针：三跳契约与失败六档 `docs/api/ai.md` §17；判据与六发变异 `docs/testing.md` §78；过程与前端读数 `logs/2026-10-10-批259-回复建议三跳.md`。
