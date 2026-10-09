@@ -1,0 +1,169 @@
+"""阶段0-3b：基准检索评测器 —— 999 条标注查询 × 9 类难度 → 「优化前」全切片基线。
+
+与 `jobs/retrieval_eval.py`（批208）的分工：那件量的是**融合数学**（离线案 + 5 条活体案），
+本件量的是**大规模标注集上的相对改进** —— 战役阶段1 每一个调参点（`rrf_k`、候选池、字段权重、
+价格下推、kNN 补 filter、精排开关、查询改写）都要在这份读数上留下"改前 / 改后"两栏，
+⛔ 没有这份基线就不许动手（`plan/04` §7.3 那条铁律，也是 AGENTS.md §6.2「变异证明」的同一条口径）。
+
+三条口径：
+  1. **走真链路**：`HybridSearch.search()`（归一 → 缓存 → BM25 + kNN 两次独立请求 → RRF → L1 精排）。
+     离线假列表证不了这些环节，⛔ 本件不吃 `lists` 那种合成输入。
+  2. **切片是主角，总体只是脚注**：`aggregate_by` 按 `type` 分列。总体 recall 0.90 没有可行动性 ——
+     它可能是「exact 1.00 / typo 0.95 / crosslingual 0.20」，两种病根修法完全不同。
+  3. **零命中 ≠ 失败**：`noanswer` 那 111 条**期望**是零召回（量的是克制）。⛔ 不许把它们并进 recall 的均值。
+
+退出码沿用批208：0 = 至少评了一条｜3 = 环境不可用**零条**跑成（⛔ 假装绿是 nightly 那次的反面教材）｜2 = 输入错。
+索引选择：`--bench-index` 给了就只把**商品面**指到基准索引（faq/comment 仍走生产名）；不给就走生产三面
+—— 这正是判据②那条阳性对照的开关：同一批查询打在 20 条的生产索引上必须显著更差，否则说明它没真打到基准索引。
+
+用法：
+    python jobs/bench_eval.py --queries bench/out/queries.json --bench-index ai_bench_product_vector \\
+        --es http://localhost:9200 --ollama http://127.0.0.1:11434 --out bench/out/baseline_report.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from evals.retrieval_metrics import aggregate_by, evaluate_graded  # noqa: E402
+
+RC_OK, RC_BAD_INPUT, RC_ENV_DOWN = 0, 2, 3
+
+
+def load_cases(path: Path) -> list[dict]:
+    """读标注集。形状不符就是**输入错**（rc=2），⛔ 不许当成"零条跑成"混进 rc=3。"""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    cases = data["cases"] if isinstance(data, dict) else data
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("queries 文件里没有 cases")
+    for c in cases:
+        if "text" not in c or "relevant" not in c:
+            raise ValueError(f"标注案缺 text/relevant：{c.get('id')}")
+    return cases
+
+
+def score_case(result: dict[str, Any], case: dict, *, k: int) -> dict:
+    """一条案的读数：排序取 `hits[].id`，相关性取 `relevant`（gain 分级）。"""
+    ids = [str(h["id"]) for h in result.get("hits") or []]
+    gains = {str(d): float(g) for d, g in (case.get("relevant") or {}).items()}
+    got = evaluate_graded(ids, gains, k, expect_zero=bool(case.get("expectZero")))
+    got["id"] = case["id"]
+    got["type"] = case["type"]
+    got["query"] = case["text"]
+    # 🔴 两路单通道读数：调参点改的是哪一路，要靠这两栏归因（只看融合后的顺序就分不清了）
+    got["bm25Recall"] = evaluate_graded([str(i) for i in result.get("bm25Ids") or []], gains, k,
+                                        expect_zero=bool(case.get("expectZero")))["recall"]
+    got["knnRecall"] = evaluate_graded([str(i) for i in result.get("knnIds") or []], gains, k,
+                                       expect_zero=bool(case.get("expectZero")))["recall"]
+    return got
+
+
+async def run_eval(search: Any, cases: list[dict], *, k: int, limit: int | None = None,
+                   sleep_between: float = 0.0) -> dict:
+    """逐条走真链路。`SearchUnavailable` ⇒ 整批不评（返回 `ran=0` ⇒ 调用方落 rc=3）。"""
+    per_case: list[dict] = []
+    slices: list[str] = []
+    skipped = 0
+    errors: list[str] = []
+    targets = cases[:limit] if limit else cases
+    t0 = time.monotonic()
+    for case in targets:
+        try:
+            result = await search.search(case["text"], case.get("corpus") or "product", top_k=k)
+        except Exception as e:  # noqa: BLE001 - 环境类失败整条计入 skip，⛔ 不算 0 分
+            skipped += 1
+            if len(errors) < 3:
+                errors.append(f"{case['id']}: {type(e).__name__}: {str(e)[:120]}")
+            continue
+        got = score_case(result, case, k=k)
+        per_case.append(got)
+        slices.append(case["type"])
+        if sleep_between:
+            await asyncio.sleep(sleep_between)
+    return {
+        "k": k, "queried": len(targets), "evaluated": len(per_case), "skippedEnv": skipped,
+        "wallSeconds": round(time.monotonic() - t0, 2),
+        "errorsSample": errors,
+        "overall": _mean(per_case),
+        "byType": aggregate_by(per_case, slices),
+        "perCase": per_case,
+    }
+
+
+def _mean(per_case: list[dict]) -> dict:
+    """总体脚注（⛔ 不是结论）。`noanswer` 单列，⛔ 不并进 recall。"""
+    if not per_case:
+        return {"cases": 0, "recall": 0.0, "mrr": 0.0, "ndcg": 0.0}
+    n = len(per_case)
+    na = [c["noanswer"] for c in per_case if c.get("noanswer") is not None]
+    return {"cases": n, "recall": round(sum(c["recall"] for c in per_case) / n, 4),
+            "mrr": round(sum(c["mrr"] for c in per_case) / n, 4),
+            "ndcg": round(sum(c["ndcg"] for c in per_case) / n, 4),
+            "noanswer": round(sum(na) / len(na), 4) if na else None,
+            "bm25LegRecall": round(sum(c["bm25Recall"] for c in per_case) / n, 4),
+            "knnLegRecall": round(sum(c["knnRecall"] for c in per_case) / n, 4)}
+
+
+def build_search(es: str, ollama: str, bench_index: str | None, *, top_k: int):
+    """装配真检索层。类目词表取不到 ⇒ 空表起步（能力降级，看得见），⛔ 不许内置硬编码表。"""
+    import httpx
+
+    from app.retrieval.service import HybridSearch
+    overrides = {"product": bench_index} if bench_index else None
+    client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=5.0), trust_env=False)
+    return HybridSearch(client, es, ollama, top_k=top_k, index_overrides=overrides), client
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")      # Windows 控制台 GBK（批204 同款缺陷）
+    ap = argparse.ArgumentParser(description="基准检索评测器（全切片基线）")
+    ap.add_argument("--queries", default="bench/out/queries.json")
+    ap.add_argument("--es", default="http://localhost:9200")
+    ap.add_argument("--ollama", default="http://127.0.0.1:11434")
+    ap.add_argument("--bench-index", default="", help="空 = 走生产三面索引名（阳性对照那一档）")
+    ap.add_argument("--k", type=int, default=10)
+    ap.add_argument("--limit", type=int, default=0, help="只评前 N 条（抽样用；0 = 全量）")
+    ap.add_argument("--out", default="bench/out/baseline_report.json")
+    args = ap.parse_args(argv)
+
+    try:
+        cases = load_cases(Path(args.queries))
+    except (OSError, ValueError, json.JSONDecodeError, re.error) as e:
+        print(f"输入错：{type(e).__name__}: {e}", file=sys.stderr)
+        return RC_BAD_INPUT
+
+    search, client = build_search(args.es, args.ollama, args.bench_index or None, top_k=args.k)
+    try:
+        report = asyncio.run(run_eval(search, cases, k=args.k, limit=args.limit or None))
+    finally:
+        asyncio.run(client.aclose())
+    report["benchIndex"] = args.bench_index or "(生产索引：阳性对照档)"
+    report["queriesFile"] = args.queries
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.out).write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    print(json.dumps({"k": report["k"], "evaluated": report["evaluated"],
+                      "skippedEnv": report["skippedEnv"], "benchIndex": report["benchIndex"],
+                      "overall": report["overall"],
+                      "byType": {t: {m: row[m] for m in ("recall", "ndcg", "noanswer")
+                                    if m in row} for t, row in report["byType"].items()}},
+                     ensure_ascii=False, indent=1))
+    if report["evaluated"] == 0:
+        print(f"🔴 零条跑成（环境不可用）：{report['errorsSample']}", file=sys.stderr)
+        return RC_ENV_DOWN
+    return RC_OK
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

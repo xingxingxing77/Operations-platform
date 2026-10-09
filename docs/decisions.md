@@ -1445,3 +1445,41 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 **取证**：`docs/api/api-doc-knife4j.md`（as-built + 逐条行号 + §4 归属批）、`logs/2026-10-08-审查-接口文档线立三批.md`、工装 `.qoder-tmp/doc-coverage-probe{,2,3,4}.py` 与 `.qoder-tmp/probe5-pojo.py`、输出 `.qoder-tmp/doc-coverage-4.txt`、`.qoder-tmp/probe5-out.txt`。
 
 🔴 **当轮追记（17:2x）**：用户对 `T-59` 原话「按推荐做，现在就开工」⇒ **采纳乙档**（甲 + 五份 `application-prod.yml` 关 springdoc），批242 解锁；同一句另有「写开工提示词，我交给其他 agent 完成」⇒ 本轮不落码，241~243 三批的执行归接手方，交接件 `plan/2026-10-08-会话交接-批241-243-接口文档线.md`。
+## D85(会员级请求闸落 mall-ai 进程内：键=`member_id`、保留真 429、生效半径=每 worker) 2026-10-10 00:0x 批255 执行 ⇒ 🟡 **本会话按 `plan/04` §8 第 13 行代定，待追认**
+
+**决的是什么**：`plan/04` §8 分诊出的六条真欠账里唯一"不补就一直漏着"的那条 —— 花钱路径上**没有按人的频率闸**。
+现有两族闸都不是按人算的：`app/cost.py:99-110` 是**进程总量**告警线（到线只打 WARNING，不拦），
+`app/retrieval/rerank_l2.py:93-121` 那五道只罩 L2 精排那一步。
+
+**三条取值（每条都有一手依据，不是偏好）**：
+1. **键 = `grant.member_id`**，⛔ 不用 `session_id` / `thread_id` / IP。依据是 `mall-portal/.../ai/AiTicketService.java:74`
+   `String sessionId = UUID.randomUUID().toString();` —— **每次发票都换新 sessionId**，所以按会话限流等于
+   让人免费调一次 `POST /member/ai/ticket` 就把配额重置；IP 那条是因为请求从网关静态路由
+   （`mall-gateway/application.yml:55-62` → `127.0.0.1:8000`）过来，XFF 客户端可控，且 NAT 后多会员会并成一桶误伤。
+2. **保留真 HTTP 429 + `code:42901`**，⛔ 不包成 `200 + code`。码位**取自 D18**（`:87` 那句"若将来要同壳 429，具名句柄是 42901"）
+   ⇒ 不是新发明；D18 的另一半（保留原生 429）同样成立。前端**零改动**：`mall-app-web/src/apis/ai.ts:142-154`
+   本来就只按 status 判 429、不解析 body、不重试，body 是给 curl 与日志看的。
+3. **缺省 20/60 而不是 0=关闭**。与 `ai_cost_alert_*` 那两枚（0=关闭）刻意不同口径：告警线只是账，
+   这是花钱路径的天花板 —— 没配也得有一道（同 `config.py` 里 `insight.max-tokens` 那段"没配也得有一道天花板，
+   否则一次 76 字输入能烧出离谱的账"）。显式配 0 仍是关闭，由判据 `test_zero_means_off_and_creates_no_bucket` 钉住。
+
+**它付出的代价 / 什么情况下这个选择就不成立**：
+- 🔴 **生效半径是每 worker，不是每集群**。今天等价于全局（uvicorn 单进程、无 `--workers`），但一旦加 worker 或副本，
+  实际值静默变成 `N × 20`，**没有报错只是更松**。真要收紧的正解是把桶推到共享存储 —— 那要单独成批：
+  Redis 被 `app/checkpoint.py` 抬头那条"爆炸半径"裁决挡住（Sa-Token 会话态在同一枚实例上），
+  MySQL/PG 计数要 DDL（AGENTS §2 我方零 DDL 执行）。
+- 固定窗口 ⇒ 跨边界那一分钟理论可过 `2×` 上限（与 L2 那枚"日发数上限"同性质，刻意接受，写在 `docs/api/ai.md` §11 与模块抬头）。
+- 被拦的一轮**不进 Langfuse**（`start_turn` 在闸之后），读数面只剩一行 WARNING + `limiter.stats()`。
+- `/retrieval/search` 与内部 token 那几个口不接（前者零生成、后者没有会员身份）。
+
+**判据与读数**：`mall-ai/tests/test_rate_limit.py` 17 条（A 档零服务）⇒ `baseline_mallai_pytest` **541 → 558**；
+四发变异逐发有牙（M1 摘对话口闸 ⇒ 4 红；M3 键换 session 派生值 ⇒ 2 红；M5 `armed` 恒真 ⇒ 1 红；
+M9 把 429 包成 200 ⇒ 4 红），逐字节还原后复跑 17/17 绿。口径见 `docs/testing.md` §74。
+
+**取证**：`app/rate_limit.py` 抬头（三条形状都是抄自家的：进程内状态 / 惰性滚窗 / 返回判定不抛异常）、
+`docs/api/ai.md` §3 与 §11、`logs/2026-10-10-批255-会员级请求闸.md`。
+
+**什么情况下推翻**：① mall-ai 出现第二个进程/副本（含 `--workers N`）⇒ 本闸立刻降级为"每 worker 的近似值"，
+必须改共享存储计数并补一条并发判据；② 出现按端点差异化的成本（如某口单发贵 10 倍）⇒ 共桶这条要重议
+（现在的选择是**一本账一个桶**，因为钱是同一本账）；③ 网关侧 Sentinel 真给 `/mall-ai/**` 配了限流 ⇒
+两档闸要分工写明，⛔ 不许留下"两处各拦一半、谁也说不清谁拦的"这种状态。

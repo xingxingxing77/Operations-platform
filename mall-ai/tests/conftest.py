@@ -102,11 +102,16 @@ def build_app(monkeypatch):
     def _build(*, valid: bool = True, expired: bool = False, unreachable: bool = False,
                pieces: tuple[str, ...] = ("你", "好", "，我是 AI 助手"), fail_at_start: bool = False,
                scope: tuple[str, ...] = ("chat",), member_id: int = 997_611,
-               usage: dict | None = None):
+               usage: dict | None = None, session_id: str = SESSION_ID,
+               member_rpm: int = 0):
         monkeypatch.setattr(app_main, "load_settings", lambda: make_settings())
         install_llm(monkeypatch, pieces=pieces, fail_at_start=fail_at_start, usage=usage)
         settings = make_settings()
         app_main.app.state.settings = settings
+        # 批255 会员级请求闸：夹具不走 lifespan ⇒ 必须同形装上（缺省 **0 = 关**，
+        # 所以既有那批用例的行为逐字不变；要量限流的那几条显式传 member_rpm=N）。
+        app_main.app.state.member_limiter = app_main.MemberRateLimiter(
+            max_requests=member_rpm, window_seconds=settings.rate_limit_window_seconds)
         app_main.app.state.llm = app_main.LlmStream(settings)
         # 🔴 D75 裁决一：装配处有**两枚**客户端（chat 走默认重试 / 旁路生成走 max_retries=0），
         #    夹具与 lifespan 同形 —— 少这一行，`/retrieval/insight` 与 `/analysis/comment` 会 AttributeError。

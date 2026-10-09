@@ -42,6 +42,7 @@ from app.checkpoint import open_checkpoint
 from app.memory.preference import PreferenceStore
 from app.cost import LEDGER, record_usage
 from app.problem_ledger import PROBLEMS
+from app.rate_limit import MemberRateLimiter
 from app.security.auth import SCOPE_CHAT, SCOPE_SEARCH, Auditor, ScopeDenied, require_scope
 from app.security.prompt_boundary import wrap_user_data
 from app.ticket import Grant, PortalUnreachable, TicketRejected, resolve_ticket
@@ -78,6 +79,11 @@ MAX_CONTENT_CHARS = 500
 TICKET_EXPIRED_CODE = 40101  # B-F2：真 HTTP 401 + 这个码 = 票过期 ⇒ 前端只重换票，不登出
 SCOPE_DENIED_CODE = 40301
 BAD_REQUEST_CODE = 40000  # 用法错（未知语料面等），与票/权限两类码分开  # 批70 判据②：scope 不足是 403，**不是** 401（重换票也换不来权限）
+# 批255 会员级请求闸（`app/rate_limit.py`）。🔴 码位**取自 D18**（`docs/decisions.md:87` 那句"若将来要
+# 同壳 429，具名句柄是 42901"）⇒ 不是新发明的码；而 D18 的另一半同样成立：**保留真 429**，
+# ⛔ 不许包成 `200 + code`（判据 R10 钉这一格）。前端契约不变：`apis/ai.ts` 只按 status 判 429、
+# 不解析 body、不重试 ⇒ 这一发的 body 是给 curl 与日志看的，不是给前端看的。
+RATE_LIMITED_CODE = 42901
 # 批70-③：降级话术只有一份 —— 模型断（首 token 失败）与 Java 通道断（票根问不到）同一条文案
 FALLBACK_TEXT = "AI 现在不可用，先按普通搜索用着，稍后再试。"
 
@@ -200,6 +206,14 @@ async def lifespan(app: FastAPI):
     # M7 成本分账：把告警线装进账（0 = 关闭）。记账本身在各调用点，这里只负责把线接上。
     LEDGER.configure(max_total_tokens=settings.ai_cost_alert_total_tokens,
                      max_calls_per_capability=settings.ai_cost_alert_calls_per_capability)
+    # 批255 会员级请求闸：**装在 app.state 上而不是模块单例**（与 LEDGER 不同 —— 单例需要测试里
+    # autouse 重置，放在 state 上则每枚夹具自带一份，不会串测）。两枚数都从配置读。
+    app.state.member_limiter = MemberRateLimiter(
+        max_requests=settings.member_requests_per_minute,
+        window_seconds=settings.rate_limit_window_seconds)
+    LOGGER.info('会员级请求闸=%s（%d 次/分钟，窗口 %ss）⚠️ 生效半径是每 worker',
+                "开" if app.state.member_limiter.armed else "关（配 0 = 不拦）",
+                settings.member_requests_per_minute, settings.rate_limit_window_seconds)
     # A2.2 L2：云端 listwise 精排（**只**给 A4 最终推荐）。🔴 与洞察/分析器**共用同一枚快失败客户端**
     #   （`app.state.llm_no_retry`，D75 裁决一已执行 ⇒ 这里从 `llm` 换成它）。
     #   五道闸从配置读（缺省即代码默认值）：并发 / 日发数 / 日 token / 单发 / 单次等待。
@@ -250,6 +264,19 @@ def _reject_ticket(reason: str, trace_id: str) -> JSONResponse:
         status_code=401,
         content={"code": TICKET_EXPIRED_CODE, "message": "AI 票不可用，请重新换票", "data": None},
         headers={"X-Trace-Id": trace_id},
+    )
+
+
+def _reject_rate_limited(decision, trace_id: str) -> JSONResponse:
+    """批255：会员被限流那一发的响应形状（理由与被拦不拦的口径见 `app/rate_limit.py` 抬头）。"""
+    # 🔴 **不进 PROBLEMS 台账**：限流是策略结果，与 scope 被拒、营销无权限同一族 —— 那两格也刻意不记，
+    #    记了就是把设计里的东西当缺陷刷给运维。读数面 = 调用处那行 WARNING + `limiter.stats()`。
+    # ⛔ 不包成 `200 + code`：D18 保留真 429（判据 R10 钉这一格）；`Retry-After` 是建议位
+    #    （前端契约：只按 status 判 429、不解析 body）。
+    return JSONResponse(
+        status_code=429,
+        content={"code": RATE_LIMITED_CODE, "message": "AI 现在太快了，稍后再试。", "data": None},
+        headers={"X-Trace-Id": trace_id, "Retry-After": str(decision.retry_after_seconds)},
     )
 
 
@@ -402,6 +429,14 @@ async def retrieval_insight(request: Request, body: InsightBody) -> JSONResponse
     except ScopeDenied:
         return JSONResponse({"code": SCOPE_DENIED_CODE, "message": "当前票不含该能力", "data": None},
                             status_code=403, headers={"X-Trace-Id": trace_id})
+
+    # 批255：洞察口与对话口**共用同一枚会员桶**（钱是同一本账，分端点限会被"换口打"绕开）。
+    # ⛔ `/retrieval/search` 不接：它零生成（判据⑤-1），最坏成本是本机 embedding，不是云端 token。
+    rate_decision = state.member_limiter.try_acquire(grant.member_id)
+    if not rate_decision.allowed:
+        LOGGER.warning("trace_id=%s 会员被限流（洞察口）member_id=%s count=%s reason=%s",
+                       trace_id, grant.member_id, rate_decision.count, rate_decision.reason)
+        return _reject_rate_limited(rate_decision, trace_id)
 
     try:
         insight = await state.insight.write(body.query, body.hits)
@@ -688,6 +723,18 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
             content={"code": SCOPE_DENIED_CODE, "message": "当前票不含该能力", "data": None},
             headers={"X-Trace-Id": trace_id},
         )
+
+    # 批255 会员级请求闸。🔴 位置是判据 R7 的全部内容：**在 scope 门之后、thread 与任何花费之前** ——
+    # 坏票（401）与无权限（403）都不该消耗配额，而红的那一发必须一次模型都不调（同 L2 那五道闸
+    # 「闸在发请求之前决断：红的是闸不是模型」，`retrieval/rerank_l2.py:114-121`）。
+    # ⚠️ 代价写在这里：被拦的这一轮 `start_turn` 还没发生 ⇒ **不进 Langfuse**（批232 学过这条的痛）。
+    #    选择是接受，因为限流轮不是一次模型往返，而它的读数面是下面那行 WARNING + `stats()`。
+    rate_decision = state.member_limiter.try_acquire(grant.member_id)
+    if not rate_decision.allowed:
+        LOGGER.warning("trace_id=%s 会员被限流 member_id=%s count=%s reason=%s stats=%s",
+                       trace_id, grant.member_id, rate_decision.count, rate_decision.reason,
+                       state.member_limiter.stats())
+        return _reject_rate_limited(rate_decision, trace_id)
 
     # 🔴 服务端权威：thread 只由票里的 sessionId 决定。前端 body 里那位只用来对账，
     # 不一致时以票为准并留一行读数（客户端永远没有「替别人/替另一个会话挑 thread」这条路）

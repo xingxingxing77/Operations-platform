@@ -60,7 +60,7 @@
 | 形状 | 含义 | 前端动作 |
 |---|---|---|
 | 真 HTTP 401 + `code:40101` | 票缺失 / 过期 / 不认识 | 重换票重发一次，**不登出**（B-F2：本条通道的 401 不表达别的语义） |
-| 真 429 | Sentinel 限流 | 只看 HTTP status，不解析 body、不重试 |
+| 真 429 + `code:42901` | 限流。**两个来源同形状**：网关侧 Sentinel（原档），以及 🔴 **批255 起 mall-ai 自己的会员级请求闸**（`app/rate_limit.py`，按 `member_id` 每分钟计数，带 `Retry-After`） | 只看 HTTP status，不解析 body、不重试 |
 | HTTP 200 + `code!=200` | 业务失败 | 轻提示 |
 | HTTP 200 + `done.aiFallback=true`（响应头 `X-AI-Fallback: true`） | **这一轮交不出内容** ⇒ 降级话术（模型首 token 失败 / Java 票根问不到 / **模型零内容返回**（批224 起，0 delta 不再回空白帧），三条同形） | 正常气泡 + 降级标识（B-F6：三处同义） |
 
@@ -445,8 +445,12 @@ X5 排序反成 DESC→⑦红｜X6 `LIMIT` 写死→⑦红｜**X4 摘 `AND creat
 | `mall.ai.rerank.l2.max-tokens-per-day` | 300000 | 日 token 上限（**每发之后再判累计** —— 发前判拦不住单发） |
 | `mall.ai.rerank.l2.max-tokens` | 2000 | **单发** `max_tokens`（上限不是花销） |
 | `mall.ai.rerank.l2.timeout-seconds` | 12 | 单次等待上限 |
+| 🔴 `mall.ai.rate-limit.member.requests-per-minute` | **20** | 批255 会员级请求闸：每会员每分钟放过的请求数。缺省**不是 0**（花钱路径上没配也得有一道天花板，同 `insight.max-tokens` 那条口径）；显式配 0 = 关闭这一档 |
+| 🔴 `mall.ai.rate-limit.window-seconds` | 60 | 窗口秒数。🔴 固定窗口 ⇒ 跨边界那一分钟理论上能过 `2×` 上限（与上面那枚"日发数上限"同性质，刻意接受） |
 
-`/health` 的 `data` 里报**实际生效值**（`l2MaxConcurrency` / `l2MaxCallsPerDay` / `l2MaxTokensPerDay` / `l2MaxTokens`）。
+`/health` 的 `data` 里报**实际生效值**（`l2MaxConcurrency` / `l2MaxCallsPerDay` / `l2MaxTokensPerDay` / `l2MaxTokens`），批255 起再加 `memberRpm` / `rateLimitWindowSeconds`（🔴 只报配置读数，⛔ 不报运行期的桶数与被拦次数 —— 那台是"配置形状"的读数，塞进会变的计数就读不出来了）。
+
+🔴 **批255 那两枚闸的生效半径 = 每 worker**（`app/rate_limit.py` 抬头那条边界）：今天 uvicorn 单进程、无 `--workers` ⇒ 等价于全局；一旦加 worker 或加副本，生效值静默变成 `N × requests_per_minute`，**没有报错，只是更松**。桶键是 `member_id`（⛔ 不是 `session_id`/`thread_id`：`AiTicketService.java:74` 每次发票都换新 UUID ⇒ 按会话限等于让人调一次 `POST /member/ai/ticket` 重置配额）。被拦的那一发一次模型都不调、不进成本账、**不进 PROBLEMS 台账**（策略结果，与 scope 被拒同族），也不进 Langfuse（`start_turn` 还没发生）。
 
 ### 11.2 降级（B-F6 语义，⛔ 不是错误）
 

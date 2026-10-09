@@ -1290,3 +1290,36 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
   工装在 `.qoder-tmp/b253a/live_embed_check.py`（不入库），读数在 `logs/2026-10-09-批253a-*.md`。
 - 本批**未发一次 ES 请求**（隧道被安全组挡：出口 IP 不在 22 端口白名单），所以灌索引那一步是 🟡，
   恢复路径与预期读数写在日志三分法里。
+## 74. mall-ai 第三条基线 541 → **558**：会员级请求闸（批255 · A 档零服务）
+
+**取法**：`cd mall-ai && .venv/Scripts/python.exe -m pytest -q` → **558 passed / 8.49 s**（零服务、零容器、零 LLM 花费；门禁 `mvn -o test` 与 IT 合跑本批**未复跑**，零 Java 改动 ⇒ 照引 424 / 279）。
+
+**增量 17 条全部来自 `mall-ai/tests/test_rate_limit.py`**（一条文件一个归属，§6 第 5 条口径）：
+
+| 档 | 判据 | 钉的是哪一格 |
+|---|---|---|
+| 单元 | `test_limiter_counts_within_window_then_rejects` / `..._retry_after_is_always_positive` | 窗口内计数、拒绝时把 `count` 带出去、`Retry-After` 恒 >0 |
+| 单元 | `test_zero_means_off_and_creates_no_bucket` | 「配 0 = 关闭」且关闭时**一个桶都不建**（未验身份洪峰不许能填满 Map） |
+| 单元 | `test_window_rolls_and_quota_comes_back` | 惰性滚窗（注入 clock +61 s，无 timer、无常驻任务） |
+| 单元 | `test_buckets_are_per_member_not_one_global` | 会员 1 打满不连坐会员 2；运营票（负号段）自成一体 |
+| 单元 | `test_lru_bound_drops_oldest_bucket` | `max_tracked` 是真边界，丢的是最久没来的那个 |
+| 单元 | `test_decision_is_frozen_and_machine_readable` | `Decision` 冻结 + `reason` 可机读 |
+| 端点 | `test_chat_stream_returns_real_429_with_42901_and_retry_after` | 🔴 **真 429**（D18：⛔ 不包成 200 + code）+ 码 42901 + `Retry-After` + `X-Trace-Id` |
+| 端点 | `test_limited_turn_costs_zero_llm_calls` | 🔴 **红的那一发一次模型都不调、成本账不涨**（同 L2「闸在发请求之前决断」） |
+| 端点 | `test_within_limit_frame_shape_is_unchanged` | 阳性对照：限额内仍是 `delta×N + done` 那套帧序（前两条不是恒真分支） |
+| 端点 | `test_bucket_keys_on_member_across_two_different_tickets` | 🔴 桶键 = `member_id`：同会员换一张**新 sessionId** 的票仍被限（钉 `AiTicketService.java:74` 每次发票换 UUID 这条一手事实） |
+| 端点 | `test_rejected_ticket_and_scope_denied_do_not_consume_quota` | 闸在票门与 scope 门**之后**：10 发坏票不建桶、1 发 403 不耗配额，随后真请求仍 200 |
+| 端点 | `test_insight_shares_the_member_bucket` | 对话口与洞察口**共用一桶**（分端点限会被"换个口打"绕开） |
+| 配置 | `test_rate_limited_code_does_not_borrow_existing_codes` | 42901 与 40101/40301/40000 不撞号 |
+| 配置 | `test_limiter_defaults_when_keys_absent` / `..._come_from_the_data_id` | 缺省 20/60（⛔ 不是 0）+ 配了必须读到（阳性对照，防"恒回默认值"） |
+| 配置 | `test_fingerprint_reports_config_not_runtime_counters` | `/health` 只报配置形状读数，运行计数不许进 |
+
+**四发变异（§6 第 2 条）逐发有牙、逐字节还原**（工装 `.qoder-tmp/w1-mutation-round.py`，跑完自动还原并断言逐字相等）：
+M1 摘对话口闸 ⇒ **4 红**；M3 桶键换成 session 派生值 ⇒ **2 红**（正是那两条会话键判据）；
+M5 `armed` 恒真（0 变拦光）⇒ **1 红**；M9 把 429 包成 200 + code ⇒ **4 红**。
+
+⚠️ **两条测试自己的缺陷先在本批被抓出来并修掉**（不修就是一条恒真判据 + 一条误红）：
+① 计数版 `stream_text` 原先 patch 在 `build_app()` **之前** ⇒ 被夹具的 `install_llm` 覆盖，
+   `calls` 恒空 ⇒ `assert calls == []` **恒真**（摘掉守卫照样绿，正是 §6.2 那种）；现改为夹具之后 patch，
+   并加一条 `assert calls == [1]` 先证 patch 真生效；
+② `before` 取在放行轮之前 ⇒ 把正常记账读成"没花钱"；现取在放行轮之后。

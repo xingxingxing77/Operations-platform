@@ -1,0 +1,110 @@
+"""阶段0-3b 判据：基准检索评测器。
+
+`search` 用假对象注入（真链路的形状判据在 `tests/test_retrieval_service.py`）——
+这里测的是**评测器的口径**：切片归属、期望零召回那一类不污染均值、环境性失败不许记 0 分。
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from jobs import bench_eval as be
+
+
+class FakeSearch:
+    def __init__(self, ids_by_query, *, raise_on=None, legs=()):
+        self.ids_by_query = ids_by_query
+        self.raise_on = raise_on or set()
+        self.legs = legs
+        self.calls: list[tuple[str, str, int]] = []
+
+    async def search(self, raw_query, corpus="product", *, top_k=None):
+        self.calls.append((raw_query, corpus, top_k))
+        if raw_query in self.raise_on:
+            raise RuntimeError("SearchUnavailable: es down")
+        ids = self.ids_by_query.get(raw_query, [])
+        return {"hits": [{"id": i, "score": 1.0} for i in ids],
+                "bm25Ids": list(self.legs) or ids, "knnIds": list(self.legs) or ids}
+
+
+CASES = [
+    {"id": "exact-1", "type": "exact", "text": "耐克外套", "relevant": {"7": 3}, "expectZero": False},
+    {"id": "attr-1", "type": "attr", "text": "T恤 纯棉", "relevant": {"3": 3, "4": 1}, "expectZero": False},
+    {"id": "noanswer-1", "type": "noanswer", "text": "有没有卖火箭的", "relevant": {}, "expectZero": True},
+]
+
+
+def test_load_cases_accepts_wrapped_and_rejects_empty(tmp_path):
+    p = tmp_path / "q.json"
+    p.write_text(json.dumps({"cases": CASES}), encoding="utf-8")
+    assert len(be.load_cases(p)) == 3
+    p.write_text(json.dumps({"cases": []}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        be.load_cases(p)
+    p.write_text(json.dumps([{"id": "x", "type": "t", "text": "a"}]), encoding="utf-8")
+    with pytest.raises(ValueError, match="relevant"):      # 缺标注 = 输入错，⛔ 不许当成"零条跑成"
+        be.load_cases(p)
+
+
+def test_score_case_normalises_id_types():
+    """真 ES 回 int、标注写 str ⇒ 不归一就是每条 recall 假 0（批211 同族坑，评测器这一层也要钉）。"""
+    got = be.score_case({"hits": [{"id": 7}], "bm25Ids": [7], "knnIds": [7]},
+                        {"id": "a", "type": "exact", "text": "t", "relevant": {"7": 3},
+                         "expectZero": False}, k=5)
+    assert got["recall"] == 1.0 and got["hitCount"] == 1
+
+
+def test_score_case_expect_zero_keeps_directions_apart():
+    got = be.score_case({"hits": [{"id": 99}], "bm25Ids": [], "knnIds": []},
+                        CASES[2], k=5)
+    assert got["noanswer"] == 0.0 and got["recall"] == 0.0     # 有召回 = 没克制住，但⛔ 不算 recall 分
+
+
+@pytest.mark.asyncio
+async def test_run_eval_slices_and_marks_env_failures():
+    search = FakeSearch({"耐克外套": [7], "T恤 纯棉": [4, 3]}, raise_on={"有没有卖火箭的"})
+    report = await be.run_eval(search, CASES, k=5)
+    assert report["evaluated"] == 2 and report["skippedEnv"] == 1
+    assert set(report["byType"]) == {"exact", "attr"}          # 环境失败那条不留在切片里
+    assert report["byType"]["exact"]["recall"] == 1.0
+    assert report["byType"]["attr"]["ndcg"] < 1.0              # gain 3 排在 gain 1 后面 ⇒ 顺序有牙
+    assert report["errorsSample"], "环境性失败必须留样本，⛔ 不许静默"
+
+
+@pytest.mark.asyncio
+async def test_run_eval_zero_evaluated_is_visible_not_faked():
+    """全批都失败 ⇒ `evaluated=0`（调用方据此落 rc=3）。这里不许出现"总体 0 分但看着像跑完了"。"""
+    search = FakeSearch({}, raise_on={"耐克外套", "T恤 纯棉", "有没有卖火箭的"})
+    report = await be.run_eval(search, CASES, k=5)
+    assert report["evaluated"] == 0 and report["overall"]["cases"] == 0
+
+
+@pytest.mark.asyncio
+async def test_noanswer_slice_reports_restraint_only():
+    search = FakeSearch({"有没有卖火箭的": [1, 2, 3]})
+    report = await be.run_eval(search, [CASES[2]], k=5)
+    na = report["byType"]["noanswer"]
+    assert na["noanswer"] == 0.0 and na["recall"] == 0.0 and na["cases"] == 1
+
+
+@pytest.mark.asyncio
+async def test_overall_averages_do_not_mix_opposite_directions():
+    """exact 全对 + attr 只召到一半 + noanswer 没收住：三个方向各读各的。"""
+    search = FakeSearch({"耐克外套": [7], "T恤 纯棉": [3], "有没有卖火箭的": [1]})
+    report = await be.run_eval(search, CASES, k=5)
+    assert report["byType"]["attr"]["recall"] == 0.5          # 相关集有 2 条，只召到 1 条
+    assert report["overall"]["noanswer"] == 0.0               # 反方向那一格单列，⛔ 不并进 recall
+    assert report["overall"]["recall"] == pytest.approx((1.0 + 0.5 + 0.0) / 3, abs=1e-4)
+    assert report["overall"]["bm25LegRecall"] is not None      # 单路归因栏在场
+
+
+def test_build_search_routes_only_the_product_face():
+    search, client = be.build_search("http://es", "http://ollama", "ai_bench_product_vector", top_k=10)
+    assert search._es["product"].index == "ai_bench_product_vector"
+    assert search._es["faq"].index == "ai_faq_vector"
+    assert search.top_k == 10
+    assert client.is_closed is False
+    search2, client2 = be.build_search("http://es", "http://ollama", None, top_k=10)
+    assert search2._es["product"].index == "ai_product_vector"   # 阳性对照：不给就是生产三面

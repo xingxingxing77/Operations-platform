@@ -87,6 +87,11 @@ OPTIONAL_KEYS = (
     "mall.ai.langfuse.host",
     "mall.ai.langfuse.public-key",
     "mall.ai.langfuse.secret-key",
+    # 批255 会员级请求闸（`app/rate_limit.py`）。🔴 **缺省不是 0 而是 20**，与上面那两条成本告警线
+    # （`ai_cost_alert_*`，0=关闭）刻意不同口径：告警线只是账，而这是**花钱路径上的天花板** ——
+    # 没配也得有一道，同 `insight.max-tokens` 那段「给默认值是刻意的：没配也得有一道天花板」。
+    "mall.ai.rate-limit.member.requests-per-minute",
+    "mall.ai.rate-limit.window-seconds",
 )
 
 
@@ -151,6 +156,11 @@ class Settings:
     langfuse_host: str | None = None
     langfuse_public_key: str | None = None
     langfuse_secret_key: str | None = None
+    # 批255 会员级请求闸（`app/rate_limit.py`）。0 = 关闭那一档语义**不给**：这是花钱路径的天花板，
+    # 缺省必须有值（20 次/分钟：一轮对话流式实测 3~40 s，正常会员碰不到；而最坏情况从"无界"变成
+    # 1200 次生成/小时/会员）。⚠️ 它是**每 worker** 的数，见 rate_limit.py 抬头那条边界。
+    member_requests_per_minute: int = 20
+    rate_limit_window_seconds: float = 60.0
 
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
@@ -180,6 +190,10 @@ class Settings:
             "langfuseBaseHost": _host(self.langfuse_host) if self.langfuse_host else "unset",
             "langfuseKeysSet": "Y" if (self.langfuse_host and self.langfuse_public_key
                                         and self.langfuse_secret_key) else "N",
+            # 批255：限流只报**配置读数**（不报运行期的桶数与被拦次数 —— 那台是配置形状读数，
+            # 塞进运行计数会让它每请求都在变，就不再是"形状"了）。
+            "memberRpm": str(self.member_requests_per_minute),
+            "rateLimitWindowSeconds": str(self.rate_limit_window_seconds),
             "dataId": self.data_id,
         }
 
@@ -286,6 +300,11 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         langfuse_host=_optional(tree, "mall.ai.langfuse.host"),
         langfuse_public_key=_optional(tree, "mall.ai.langfuse.public-key"),
         langfuse_secret_key=secret_values["mall.ai.langfuse.secret-key"],
+        # 批255 会员级请求闸两枚（缺省 20 / 60 = 未配也有一道天花板，见 Settings 那两行的注释）。
+        # ⚠️ 与 `ai_cost_alert_*` 那两枚的区别要留住：那两枚 0=关闭（只是告警），这两枚 0 只会
+        #   把闸**关掉**，所以缺省刻意不是 0（判据 R6 钉"显式配 0 = 连打 30 发全 200"这一档）。
+        member_requests_per_minute=_int_or(tree, "mall.ai.rate-limit.member.requests-per-minute", 20),
+        rate_limit_window_seconds=_float_or(tree, "mall.ai.rate-limit.window-seconds", 60.0),
     )
 
 
