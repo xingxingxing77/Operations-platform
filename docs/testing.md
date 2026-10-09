@@ -1542,6 +1542,23 @@ cd mall-ai && ./.venv/Scripts/python.exe jobs/bench_load.py --products 10000 --s
 - 变异位：把修复改回旧写法 ⇒ `1 failed, 8 deselected`；复原后 `1 passed`，文件 sha256 前后一致（`1a1411029baffae0`）。
 - ⚠️ 通用口径：**「无 ES 时实测 rc=3」这种"负向自检"证不到成功路径** —— 一段工装只要没在真环境跑通过，它的失败模式就永远没被看过。凡交付只带 rc=3 判据的工装，收口要标 🟡「真环境未跑」。
 
+### 补一笔批253b 的欠账（交棒件 §2.3 那格，本批顺带结掉）
+
+`tests/test_bench_eval.py` 那 8 条判据是批253b 交的，当时因"共享台账本批刻意没动"（`plan/2026-10-10-会话交接-批253b与并行会话冲突.md` §3）一直没进本节口径。逐条是什么：
+
+| 判据 | 钉住的口径 |
+|---|---|
+| `load_cases_accepts_wrapped_and_rejects_empty` | 输入形状不符 = **rc=2 输入错**，⛔ 不许当成"零条跑成"混进 rc=3 |
+| `score_case_normalises_id_types` | ES 回的是 int、标注键是 str ⇒ 不归一会恒不命中（假零分） |
+| `score_case_expect_zero_keeps_directions_apart` | `expectZero` 案的 recall/mrr/ndcg 恒 0、只出 `noanswer`，⛔ 不污染 recall 均值 |
+| `run_eval_slices_and_marks_env_failures` | 环境性异常记 `skippedEnv`，⛔ 记 0 分（那样会把"ES 没起"读成"检索很差"） |
+| `run_eval_zero_evaluated_is_visible_not_faked` | `evaluated=0` 必须看得见 ⇒ 调用方落 rc=3 |
+| `noanswer_slice_reports_restraint_only` | 那一档只出克制度，方向与 recall 相反 |
+| `overall_averages_do_not_mix_opposite_directions` | 总体里两个方向不许互相抵消 |
+| `build_search_routes_only_the_product_face` | `--bench-index` 只改商品面，faq/comment 仍走生产名；不给 override ⇒ 逐字生产三面（阳性对照那一档的来源） |
+
+🔴 这 8 条**全是注入假 `search` 的离线判据** ⇒ 它们证不到 `main()` 的装配段，所以批253b 那条「无 ES 实测 rc=3」的负向自检**恰好绕过了本批才炸的那颗雷**（关连接的 loop 身份）。第 9 条 `test_main_closes_client_on_the_same_loop_that_ran_the_eval` 补的就是这一格：它是本文件里**唯一一条走 `main()` 全链**的判据。
+
 ### 停与不停
 
 - 基准索引 `ai_bench_product_vector`（10 000 条）**留着不删**：它是阶段1 九个调参点的对照组，删了下一槽就要重灌 3 分钟。
