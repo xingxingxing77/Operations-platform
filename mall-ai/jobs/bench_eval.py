@@ -144,10 +144,18 @@ def main(argv: list[str] | None = None) -> int:
         return RC_BAD_INPUT
 
     search, client = build_search(args.es, args.ollama, args.bench_index or None, top_k=args.k)
-    try:
-        report = asyncio.run(run_eval(search, cases, k=args.k, limit=args.limit or None))
-    finally:
-        asyncio.run(client.aclose())
+
+    # 🔴 评测与关连接必须在**同一枚 event loop**里（批261 第一枪现证）：`httpx.AsyncClient` 的连接绑在
+    #    建立它的那枚 loop 上，而 `asyncio.run()` 一返回就把 loop 关掉 —— 再拿第二个 `asyncio.run(client.aclose())`
+    #    去关，Windows 的 proactor 后端直接抛 `RuntimeError: Event loop is closed`，且因为它在 `finally` 里
+    #    **会把已经评完的报告一起吞掉**（999 条跑完、`--out` 一个字节没落，症状看着像 ES 坏了）。
+    async def _run_and_close():
+        try:
+            return await run_eval(search, cases, k=args.k, limit=args.limit or None)
+        finally:
+            await client.aclose()
+
+    report = asyncio.run(_run_and_close())
     report["benchIndex"] = args.bench_index or "(生产索引：阳性对照档)"
     report["queriesFile"] = args.queries
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)

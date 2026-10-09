@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -108,3 +109,39 @@ def test_build_search_routes_only_the_product_face():
     assert client.is_closed is False
     search2, client2 = be.build_search("http://es", "http://ollama", None, top_k=10)
     assert search2._es["product"].index == "ai_product_vector"   # 阳性对照：不给就是生产三面
+    asyncio.run(client.aclose())
+    asyncio.run(client2.aclose())
+
+
+@pytest.mark.asyncio
+async def test_main_closes_client_on_the_same_loop_that_ran_the_eval(tmp_path, monkeypatch):
+    """🔴 批261 现证的缺陷（第一枪就撞上了）：`main()` 里评测跑完 loop 已被 `asyncio.run` 关掉，
+    再用**第二枚** `asyncio.run(client.aclose())` 去关连接 ⇒ Windows proactor 抛
+    `RuntimeError: Event loop is closed`。因为它在 `finally` 里，**会把已经评完的报告一起吞掉**
+    （60 条真跑完了、`--out` 一个字节没落，症状看着像 ES 坏了）。
+    不变式 = 关连接必须发生在跑评测的那枚 loop 上，⛔ 不许换一枚 loop 去关。
+    """
+    loops: dict[str, asyncio.AbstractEventLoop] = {}
+
+    class LoopRecordingSearch:
+        async def search(self, raw_query, corpus="product", *, top_k=None):
+            loops.setdefault("eval", asyncio.get_running_loop())
+            return {"hits": [{"id": 7, "score": 1.0}], "bm25Ids": [7], "knnIds": [7]}
+
+    class LoopRecordingClient:
+        async def aclose(self):
+            loops["close"] = asyncio.get_running_loop()
+
+    monkeypatch.setattr(be, "build_search",
+                        lambda *a, **kw: (LoopRecordingSearch(), LoopRecordingClient()))
+    q = tmp_path / "q.json"
+    q.write_text(json.dumps({"cases": CASES}), encoding="utf-8")
+    out = tmp_path / "r.json"
+    # `main()` 内部自己 `asyncio.run`，所以要在**另一条线程**上调（不能嵌在这条正在跑的 loop 里）
+    rc = await asyncio.to_thread(be.main, ["--queries", str(q), "--out", str(out),
+                                           "--bench-index", "ai_bench_product_vector"])
+    assert rc == 0
+    assert "eval" in loops and "close" in loops
+    assert loops["close"] is loops["eval"], "关连接换了 loop ⇒ 就是批261 那颗雷的形状"
+    assert out.exists(), "报告必须落盘（旧写法在 finally 里抛，报告永远写不出来）"
+    assert json.loads(out.read_text(encoding="utf-8"))["evaluated"] == 3

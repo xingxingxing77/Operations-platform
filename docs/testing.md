@@ -1495,3 +1495,56 @@ HG6 前端兜底「未判定」改「正常」⇒ 2 红。
 隧道八口逐个用真协议探过（ES 200 / Redis +PONG / RabbitMQ AMQP Start / Nacos 410 / Zipkin 400 / MySQL banner 8.0.27 / gRPC SETTINGS / mongo TCP）。
 门禁复跑 **434 / BUILD SUCCESS / 28.646 s**（两颗雷的修复只动测试码 + 一处注解，条目数不变是预期）。
 
+## 80. 「优化前」全切片基线落地（批261 · 零 LLM 花费 · mall-ai 基线 606 → **607**）
+
+**这一节量的是量具本身**：战役阶段1 那九个调参点以后每一次 A/B 都建立在这份读数上，所以口径必须写死。
+
+### 取法（两条命令，都要带 `--recreate` 才谈得上"逐条相等"）
+
+```bash
+# 灌一万条（只写自建基准索引；生产四枚在 bench_load.PROTECTED_INDICES 里硬拒）
+cd mall-ai && ./.venv/Scripts/python.exe jobs/bench_load.py --products 10000 --seed 20261009 --recreate --bulk-chunk 1000
+# 落「优化前」全切片基线
+./.venv/Scripts/python.exe jobs/bench_eval.py --bench-index ai_bench_product_vector --out bench/out/baseline_report.json
+# 阳性对照 / 变异位（同一件不带 --bench-index ⇒ 摘掉 index_overrides 落回生产三面）
+./.venv/Scripts/python.exe jobs/bench_eval.py --out /tmp/prod-control.json
+```
+
+### 一手读数（2026-10-10 07:11~07:16，隧道 ES 8.12.0 现证 HTTP 200 / 14 ms）
+
+- 灌载：`products=10000 written=10000 countAfter=10000 countExpectation=exact countMatches=true`；
+  `offShelfInIndex=296`、`deletedInIndex=117` 与 `bench/out/manifest.json` 的 `offShelf/deleted` **逐条相等** ⇒ 混面文档真在索引里（B2「kNN 补 filter」那一格不是恒真判据）。
+- ES 写入吞吐（战役从批252 就欠着的一格）：`_bulk` **270.01 doc/s**（chunk=500）→ **345.97**（同样 1000 条改单 chunk）→ **354.88**（一万条 / chunk=1000），对现网逐条 `PUT ?refresh=true` 的 **7.03~7.23** ⇒ **≈49×**。
+  🔴 中间的 270 落进决策闸门的灰区（既不到 ≥300 也不属于 <100）⇒ 按 `<100` 那一支的动作去查 bulk 尺寸，读出来是**单请求开销**绑的，不是 ES 能力。闸门过不了先查参数，⛔ 不许直接放规模。
+- 嵌入段：`embedSeconds=144.28` = **69.31 doc/s**（`--embed-batch 64`，本机 GPU bge-m3）；整枪 `wallSeconds=172.94`。
+- 基线（`evaluated=999 / skippedEnv=0 / wallSeconds=157.75`，k=10）：
+  `exact 1.0000 / typo 0.9910 / longtail 0.6396 / paraphrase 0.0961 / crosslingual 0.0731 / attr 0.0413 / price 0.0273 / colloquial 0.0240`（nDCG 同表见 `logs/2026-10-10-批261-*.md`）；
+  总体 `recall 0.3224 / mrr 0.253 / ndcg 0.2359`，两路归因 `bm25LegRecall 0.289 / knnLegRecall 0.3277`。
+  ⚠️ **L1 精排未启用**（`bench_eval.build_search` 不传 reranker）⇒ 这份基线只覆盖「归一 → BM25 + kNN → RRF」三段；B4「精排候选池」那一格动手前必须先把 reranker 装进评测器，否则量不到。
+- 阳性对照 = 变异位（一发两用）：摘掉 `index_overrides` 打在生产三面（`ai_product_vector` 20 / `ai_faq_vector` 48 / `ai_comment_vector` 4）上，九档 `recall` 与**两条腿** `bm25LegRecall`/`knnLegRecall` **全 0.0000**（`evaluated=999`）。
+  ⇒ 基线那一档确实打在基准索引上；且两路同时间为 0 排除了"只有一路真跑"这种含糊形状。
+
+### 🔴 两条量具边界（阶段1 动手前必须知道，否则读数会骗人）
+
+1. **五档 recall 被标注封顶绑住**：`corpus_gen.py:297-301` 把 `MAX_RELEVANT_PER_QUERY` 封到 8（不封顶时平均 relevant = 39.7）。21 条抽样的实测（工装 `.qoder-tmp/b261-label-coverage.py`，商品面那一路 `multi_match` + `publish=1/delete=0`）：
+   `attr-94` 标注 12 / 同词面 **1601**、`attr-6` 12 / **1295**、`colloquial-46` 9 / **2696**、`crosslingual-98` 9 / **1746**、`price-43` 8 / **303**、`exact-45` 1 / **9587**。
+   在 N 条同词面文档里取前 10、分母只有 8~12 条标注 ⇒ recall@10 期望 ≈ `10/N`：`attr` 观测 **0.0413** 对上 N≈300 那一档的预测 **0.033**。
+   ⇒ `attr / paraphrase / colloquial / price / crosslingual` 这五档**当前不是排序质量的读数**，拿它们当 A/B 判据会去追噪声；`exact / typo / longtail`（标注=1 或近乎唯一）与两路归因栏可用。
+   解法要在**标注形状**上动（取消封顶 / 生成时约束同组合文档数 ≤ 覆盖窗口 / 指标改成"同词面池内的排序质量"），⛔ 不在检索参数上动 —— 那是把量具缺陷优化成"看起来变好了"。
+2. **`noanswer` 的方向与 recall 相反**（`retrieval_metrics.py:84-90`：前 k 名一条都没有才是 1.0）⇒ 基线里 `noanswer=0.0` 读作**111 条"该说没有"的查询一条都没克制住**，一万条与 20 条两档皆然。
+   ⚪ 这不是量具问题，是设计口径（召回侧刻意不设分数下限，D/§6.5②③ + `docs/api/ai.md` §9 卡过"拿 RRF 分当阈值"）；要治它归"用什么当克制判据"这一拍，⛔ 不由实现方自证。
+
+### 本批 +1 条判据（606 → **607**，实跑 `607 passed / 9.23 s`）
+
+- `tests/test_bench_eval.py::test_main_closes_client_on_the_same_loop_that_ran_the_eval`：钉「关连接必须发生在跑评测的那枚 loop 上」。
+  起因是**批253b 那颗雷本批第一枪才炸**（无 ES 时 `run_eval` 直接 rc=3，永远走不到关闭那一步）：`jobs/bench_eval.py:150` 的第二个 `asyncio.run(client.aclose())` 在 Windows proactor 上抛 `RuntimeError: Event loop is closed`，
+  且因为它在 `finally` 里 ⇒ **把已经评完的报告一起吞掉**（60 条真跑完、`--out` 零字节，症状看着像 ES 坏了）。
+- 变异位：把修复改回旧写法 ⇒ `1 failed, 8 deselected`；复原后 `1 passed`，文件 sha256 前后一致（`1a1411029baffae0`）。
+- ⚠️ 通用口径：**「无 ES 时实测 rc=3」这种"负向自检"证不到成功路径** —— 一段工装只要没在真环境跑通过，它的失败模式就永远没被看过。凡交付只带 rc=3 判据的工装，收口要标 🟡「真环境未跑」。
+
+### 停与不停
+
+- 基准索引 `ai_bench_product_vector`（10 000 条）**留着不删**：它是阶段1 九个调参点的对照组，删了下一槽就要重灌 3 分钟。
+- 本批起的进程只有 ollama（被 `ollama list` 顺带带起，0.32.1）⇒ 收口停净；重启：`"C:\Users\LUBIYUE\AppData\Local\Programs\Ollama\ollama.exe" serve`。
+- 零 Java JVM、零 Docker 容器、零写 MySQL（只读对账现证 `product_sn LIKE 'AIBENCH-%'` = **0 行**）、生产四枚 ES 索引零写入。
+
