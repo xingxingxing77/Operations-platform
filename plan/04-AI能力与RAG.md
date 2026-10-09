@@ -279,10 +279,10 @@
 | 阶段 | 批 | 交付 | LLM 花费 |
 |---|---|---|---|
 | 0-1 | **批251 ✅** | 语料生成器（32 个真叶子类目逐字取自种子）+ 构造即标注查询集（9 类难度）+ nDCG / noanswer / 切片聚合指标 + 灌库纸面方案与回滚 | 零 |
-| 0-2 | 批252 | embedding 吞吐探针（先 1 千条量 doc/s）⇒ **按实测定终值规模**（用户拍的就是这条） | 零（本机 CPU） |
+| 0-2 | **批252 ✅** | embedding 吞吐探针（先 1 千条量 doc/s）⇒ **按实测定终值规模**（用户拍的就是这条） | 零（bge-m3 在**本机 GPU** 上跑：批252 现证 RTX 4060 8.0 GiB / CUDA compute 8.9，`logs/2026-10-09-批252-*.md` §排查 2 —— 原写「本机 CPU」是把 §6.5③ 针对 **L1 cross-encoder** 的那句前提错安到 embedding 头上了） |
 | 0-3 | 批253 | `embedding_job` 改 `search_after`（解 1 万条天花板）+ 评价面语料生成（`pms_comment`） | 零 |
 | 0-4 | 批254 | **用户点头后**灌库/灌索引 + 落盘"优化前"全切片基线读数 | 零 |
-| 1-x | 批255+ | 每批**只动一个调参点**并交前后同切片读数：价格区间下推 ES filter / kNN 补 filter / `rrf_k` / 字段权重 / 精排候选池 / 查询改写接线（`rewrite_query` 已有未接）/ 归一层分词与同义表 / 证据闸 ASCII 兜底 / 意图分类分层（规则 fast-path + 向量近邻兜底，仍保持全仓只有一处判定） | 零（L0/L1 全免费） |
+| 1-x | 批255+ | 每批**只动一个调参点**并交前后同切片读数：价格区间下推 ES filter / kNN 补 filter / `rrf_k` / 字段权重 / 精排候选池 / 查询改写接线（🔴 **09 分诊轮更正：`rewrite_query` 并不存在** —— 全仓 `app/` 零命中，`app/retrieval/normalize.py:3` 那句「LLM 改写按定稿移出 A2、只在 A4 长对话轮里跑」是**移出记录不是实现记录**，所以这一格是"先新写再接"而不是"已有未接"；见 §8 第 5 行）/ 归一层分词与同义表 / 证据闸 ASCII 兜底 / 意图分类分层（规则 fast-path + 向量近邻兜底，仍保持全仓只有一处判定） | 零（L0/L1 全免费） |
 
 🔴 **阶段1 的铁律：没有前后读数就不许改**（§6.2「变异证明」的同一口径）—— 每个调参点动手前先在 999 条标注查询上取基线，改完复跑**同一批**查询，按切片对比；总体均值不许当结论（`aggregate_by` 的存在理由）。
 
@@ -321,3 +321,36 @@
 - 用户「开始吧」⇒ 按 **甲** 开工（专用基准索引 `ai_bench_product_vector`，生产四枚索引与 MySQL 一行不动）。
 - 已交：`HybridSearch` 的 `index_overrides` 接缝（缺省 = 生产行为逐字不变，判据里有阳性对照）+ `jobs/bench_load.py` 灌载器（四枚生产索引拒写 / 复用 `MAPPING` / 批量 `/api/embed` / `_bulk` 幂等 / `_count` 对账分新建与追加两档）+ 19 条判据 ⇒ pytest **522 → 541**；真 ollama 批量嵌入自检 PASS（5 条进 5 条出、全 1024 维、向量互不相同）。
 - 🔴 **唯一卡点（非代码）**：云机安全组 22 端口没放行当前出口 IPv4 **`120.85.124.214`** ⇒ `ssh -fN mallcloud` 建连超时、`:9200` 不通 ⇒「灌 1 万条 + 落优化前全切片基线」整段是 🟡，恢复后一条命令即可（`logs/2026-10-09-批253a-基准索引接缝与灌载器-隧道受阻.md` 三分法那一栏）。
+
+## 8. 归档 v3.0 计划里那「16 条没做」的分诊（2026-10-09 分诊轮 · 逐条对过现码）
+
+**起因**：用户拿 `plan-archive/_archive/2026-09-19-AI能力实施计划.md` 逐条对码，列出 16 条「计划里有、代码零命中」，令「都开始做吧」并要求先给处理方案。
+**结论先摆**：16 条里**只有 6 条是真欠账**，其余是「已用别的形态交付」或「被 D43/D48/D74 明确改判」。一张表一个轴：每行给**现码事实（带 `文件:行号`）**与**去向**。
+
+| # | 归档稿那行说什么 | 现码事实（一手位置） | 判定 | 去向 |
+|---|---|---|---|---|
+| 1 | `AI_CHECKPOINTER` 开关 + prod 档 `AsyncPostgresSaver`（:78,247,394） | `app/checkpoint.py:19` `BACKEND="sqlite"` 硬编码、无开关；`requirements.txt` 无 `langgraph-checkpoint-postgres`；`.venv` 里 `psycopg`/`psycopg_pool` 零命中 | 🔴 **不是"评估后否决"，是那一档没执行到**；且换后端此刻买不到能力（见下"四个面"） | **D85 纸面件**（批256 附带）：四条 blocker 的解法写清 + 触发条件三条 |
+| 2 | 三档模型路由 `get_llm("fast/standard/heavy")` + `app/deps.py`（:243） | 无 `deps.py`、无 `get_llm`；全进程 2 枚 `LlmStream` 同模型只差重试策略（`main.py:138,143`，D75）；成本分层已由 **bge-m3 本地嵌入 + L1 cross-encoder sidecar + 云端 L2 五道硬闸**这套形状承担（D48、`retrieval/rerank_l2.py:93-121`） | ⚪ **已换形态**，"三档"这个词不再有指代物 | 登记触发条件：出现按延迟定价的批处理口，或 L2 那五道闸要按调用方分档 |
+| 3 | 交接契约 `current_agent` + 防环 `next_agent in agent_path` + `hop_count>=2` 停止移交（:135） | `current_agent`/`next_agent` 全仓零命中；`hop_count` 只有初值（`state.py:32,60`），生产图单跳；`agent_path` **每轮重置**（`cs.py:140-141`）是审计读数不是防环；实际刹车是 `ask_retry < MAX_ASK_RETRY(5)`（`cs.py:278`） | 🟡 **契约先行死重**（字段进仓、守卫没进） | **W3 / 批258**：让 `hop_count` 与防环真干活，⛔ 不再新增无人消费的字段 |
+| 4 | `interrupt` + `resume` 续答通道（含「改道也走 resume」）（:135,231,298） | `interrupt`/`Command` 只在 `probes/p4_interrupt_reinvoke.py`（探针只打印不断言 ⇒ **三格读数不在仓里**）；`ChatBody.resume`（`main.py:90`）只进一行日志（`main.py:710`），从不进图（唯一 `ainvoke` 在 `main.py:725-730`，载荷里没有它）；现接续=「再 invoke 一次 + 规则表续问」（`cs.py:138`） | 🔴 **真欠账** | **W3 / 批258**（前置第一枪=重跑 p4 把 A/B/C 读数落日志） |
+| 5 | LLM `rewrite_query()`（:265,85） | `app/retrieval/normalize.py:3` 就是那句「移出 A2」的**记录本身**，函数不存在；热路径是 174 行规则化归一（NFKC/价格表达/中文数字/词表最长匹配，`tests/test_retrieval_normalize.py` 22 条） | 🔴 **真欠账，但属 RAG 战役件** | 归 **§7.3 阶段1**（本表已把「已有未接」改成正话）；⛔ 不在本轮抢那一格 |
+| 6 | 会员画像只读口 `/internal/member/profile`（消费统计/标签/浏览记录进 prompt）（:150,164,308） | Java 注册的内部口里**没有任何 `/internal/member/**`**；实际是白名单 3 键偏好表：`java_client.py:167-179` ↔ `InternalAiPreferenceController.java:31,38,45`，消费在 `memory/preference.py` → `cs.py:262,272`；画像值**刻意禁入 State/checkpoint**（`state.py:10`） | ⚪ **已换形态**（且比原设计更窄：只 3 个键、身份只从票来） | 无（重新打开的条件：要做跨域画像聚合 = 先解 §3.4 红线第 4 条） |
+| 7 | 风险 LLM 复核归因 `risk_agent.py` + MQ 异步（:346） | `app/agents/` 只有 `cs.py`/`shopping_guide.py`；`risk` 在 mall-ai 里**1 次命中且是注释**（`main.py:617`）；真引擎在 Java：`portal/risk/RiskRuleEngine.java:25-69`（抬头明令「⛔ 不调 LLM、不上网、不查库、不碰 Redis」）+ `RiskEventRecorder` + `ums_risk_event`（T-56）；异步那半被 afterCommit HTTP 取代（D53/D54） | ⚪ **已换形态 + 原设计被安全口径否掉**（同步路径上放一次 LLM 归因 = 把 <5ms 的拦截变成一次网络往返） | 登记触发条件：风险事件量到需要离线归因批次 |
+| 8 | 营销推送文案 `generate_push_message`（:359） | 零命中；已交付的是券方案 `chains/marketing.py`（`Proposal:75-89`、全或无校验 `:138-173`、⛔ 百分比券因 `sms_coupon` 无存储位而拒绝 `:40-44`）+ Java 确认后才落库（`AiMarketingController.java:45,54`） | 🟡 **半件已交、半件没排**（券 = 已交；推送 = 无渠道） | 纸面件：推送要先有"发给谁/走哪个渠道"的**业务件**，不是先写 prompt |
+| 9 | 评价回复建议 `POST /comment/reply-suggestion/{id}` + `suggested_reply`（:326,327） | 两侧全零命中（`replies` 命中的是 `cs.py:173-211` 的**回复计划**，同名不同物） | 🔴 **真欠账** | **W4 / 批259**：只回文本**不落库** ⇒ 零 DDL；`suggested_reply` 那一列不做 |
+| 10 | 可疑评价识别 `is_suspicious`（:322） | 全仓零命中；T-54 那六列实际是 `ai_sentiment/ai_aspects/ai_keywords/ai_quality/ai_model/ai_analyze_time`（`upgrade-t54.sql:23-28`、IT 夹具 `MallMysqlContainer.java:37`）；原稿的 `ai_tags/ai_summary/ai_analysis_status/ai_analyzed_at` 也各自换了落法 | 🔴 **真欠账，且卡持久化**（六列没有"可疑"位 ⇒ 第 7 列 = DDL） | **W5 / 批257**：Python 侧枚举做全并测绿；`ai_suspicion` 出变更单。⛔ **不挪用 `ai_quality` 顶替**（会把"质量低"读成"刷单"） |
+| 11 | Java SSE 透传 `AiChatController /member/ai/chat/stream`（:287） | 该类零命中；真实链路 = 网关静态路由 `mall-gateway/application.yml:55-62`（`uri: http://127.0.0.1:8000`、`Path=/mall-ai/**`、`StripPrefix=1`）+ Java 只发票（`AiTicketController.java:24,33`）；🔴 **归档稿 `:287` 自己就订正了「Java 侧不得按 Agent 拆 Controller」** | ⚪ **原设计被否**（把路由知识复制进 Java = 第二套真相） | 无 |
+| 12 | CI 流水线 `.github/workflows/ci.yml`（:371,378） | 无 `.github`/`.gitlab-ci.yml`/`Jenkinsfile`；但三件工装齐全：`pytest.ini` + 37 枚测试模块（445 个 `def test_*`，基线现值读队列 `baseline_mallai_pytest`）、夜间 `jobs/nightly_eval.py`（LLM-as-Judge + 成本账）、9 枚 `probes/` | 🔴 **真欠账 = "没有自动触发"，不是"没有测试"** | 纸面件：`docs/decisions.md:246`、`runbook.md:296` 已明写"CI 侧扫描待接入"；**等有可信 runner 再写 yaml**，现在写就是不能跑的假件 |
+| 13 | 单用户级限流 RPM（:372,379） | 现有两族闸全是**进程级**：`cost.py:99-110` 两条告警线（总 token / 每能力调用数，**只 WARNING 不拦**）+ `rerank_l2.py:93-121` 五道硬闸（只作用于 L2 那一步）；按会员的档位零命中 | 🔴 **真欠账**（花钱的口子没有"某个人一秒问几次"这一档） | **W1 / 批255**：键=**`member_id`**（`AiTicketService.java:74` 每次发票换新 UUID ⇒ 会话键等于免费重置） |
+| 14 | `Dockerfile`/`.env.example`/`README.md`/`pyproject+requirements.in`（:179-184,87） | `mall-ai/` 顶层只有 `requirements.txt`（手工逐行 pin 带理由）+ `pytest.ini`；`.env.example` 的角色由 `config.py:43-48` 的 `ENV_KEY_SOURCE` 在代码里承担；非密钥缺省值在 `config/ai/mall-ai-dev.yaml` | 🟡 **与 D77 定的常驻形态（独立进程 + systemd/NSSM）冲突**，且文档已明写"没有 workflows/没有镜像" | 纸面件：真要进多机/编排时再议，第一枚 Dockerfile 得和"本机 Docker 只归 Testcontainers"一起复议 |
+| 15 | A3 验收「SSE 中途 token 过期 ⇒ 自动续签 / 降级无状态」（:281） | mall-ai 只有**过期信号**：`main.py:78` `40101`（真 401 + 该码 = 票要重换，不是登出），且**流内不再鉴权是刻意的**——身份已在 `grant`、`thread_id` 由票定（`main.py:697`），票过期打断不了在跑的流 ⇒ **危险源被设计消除**；自动续签在**客户端**：`mall-app-web/src/apis/ai.ts:315-316,342-349`（重换票并**只重发一次**） | ⚪ **换了形状**（服务端无状态模式确实没有；现有降级档是 `PortalUnreachable`→200+`X-AI-Fallback`，`main.py:664-681`） | 已登记的自签票接进票链（`:151`、`:177`）才是那条真尾巴 |
+| 16 | 组 C 环境档（中间件 + mall-ai(Postgres) + observability 的阶段四验证）（:389,394） | 无 mall-ai 的 compose 文件（只有 `document/docker/docker-compose-{app,cloud,env,observability}.yml`，里面 `mall-ai`/`langfuse` 零命中）；observability 那半**是活的**：`langfuse>=4.15.4,<4.16` + `app/langfuse_report.py`（root/子 span/degraded 分）+ 同形 `traceId` 进契约；"组C"这个词在 `logs/ plan/ docs/` 里零命中 | ⚪ **那一档从未存在过**；现运行时形态 = 云机中间件 + 本机只跑 JVM/前端（AGENTS §3.9） | 随第 1 条一起复议，不单独补 |
+
+**四个面（第 1 条的判据，也是"为什么换 Postgres 买不到能力"）**：「侧车是单实例」这个假设同时坐在 ① SQLite 快照 ② 进程内检索缓存 `retrieval/cache.py` ③ 进程内成本账 `cost.py`（"别 new 第二枚否则长出第二本账"）④ SSE 长连接。**只换第①个仍然是一个 worker**。要付的：第 8 件有状态中间件（本机唯一那枚 PG 属 langfuse 栈、AGENTS §2 禁碰）、Nacos 多一枚凭据、saver 自建表撞零 DDL 纪律、画像哨兵与跨轮恢复判据全部重跑。规模侧一手读数：10 天流量 = 675 条 checkpoint / 2441 条 writes / **3.0 MB** ⇒ 这种事务量本机文件比一跳隧道更快。
+🔴 **checkpoint 这块真正的待办不是换后端，是保留期**：`checkpoint.py` 全文 35 行**零 ttl / 零 purge / 零 VACUUM**，而快照里存着 `user_text` 与 `grounding.text`（渲染后的订单事实：单号/实付/时间，`state.py:38-40`）。作为 gitignored 的本机文件可接受，**一旦进共享库就变成无界 PII 存储** ⇒ 保留期必须排在任何后端搬迁**之前**（做完之后换后端的理由更弱）。
+
+**若多实例成真，推荐 MySQL 不是 Postgres**：同业务库引擎、既有 DBA/备份/凭据路径、与 `ums_member`/`oms_order` 同库可 JOIN；代价是 LangGraph **无官方 MySQL saver**（要么探社区包，要么手写 `BaseCheckpointSaver`）。
+
+**换后端四条 blocker 的确定解法**（落成 `docs/operations/dba-execution-package-ai-checkpoint-postgres.md`，⚪ 未执行）：① 开关进 `OPTIONAL_KEYS` 且做成**枚举**（拼错当场 `ConfigError`，`redis` 值显式拒——那句 FLUSHDB 双杀的理由由开关自己执行）；② DSN 进 `ENV_KEY_SOURCE` 当第 5 枚 env-only 锁，`config.py:233-236` 那条"dataId 里带敏感键 ⇒ 拒绝启动"的反向守卫会自动覆盖它；③ **零 DDL 由代码形状保证**：`langgraph-checkpoint-postgres` 3.1.2 里 PG saver **没有任何内部 `setup()` 调用点**（SQLite 那侧有 5 处，`aios.py:360/452/530/583/636`），所以"永不调 `setup()`"是一条可 grep 的断言，建表交 DBA 按那份 MIGRATIONS 原文执行；④ 启动期一次 `to_regclass` 只读核对 ⇒ 表不在就**起不来并指到变更单**，⛔ 不把"没建表"演成"图坏了"（今天那形状会被 `main.py:731-741` 兜成 `X-AI-Fallback` 误归因）；另加 `_dsn_host()` 而不是复用 `config.py:187` 的 `_host()`（后者会把 DSN 里的 `user:password` 整串切进 `/health` 与启动日志）。
+
+⚠️ **批次号口径**：本线 W0..W5 取 **批254~批259**；§7.3 那张表里原写 254/255+ 的槽位号**按队列 `cursor:` 现值顺延**（真值只认 cursor，不认这张计划表——这是 §1 第一行的口径）。
