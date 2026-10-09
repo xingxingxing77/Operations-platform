@@ -1457,3 +1457,41 @@ HG6 前端兜底「未判定」改「正常」⇒ 2 红。
 现一律换成非空 `pass  # MUTANT-HGn` 并在跑前 `ast.parse` + 校哨兵唯一。② 同族第二发：给台账追加段落时用文本模式读
 （CRLF→LF 被吞）再二进制写回 ⇒ `docs/testing.md` 被写成 0 字节，靠 `git checkout --` 从我自己那一处未提交churn 恢复
 （HEAD 有 §77 的 1412 行）后按 **CRLF 字节级重贴**。⇒ 纪律复述一遍：**台账只按文件原本的换行形状追加，读用 rb、写用 wb**。
+
+## 79. IT 合跑真数 **279 / 56 类**（批260 · C 档只起 Docker 引擎）+ 三颗只有 IT 档才红的地雷
+
+**取法与两法交叉**：
+- 命令 = `mvn -o -pl mall-portal,mall-search,mall-admin test -Dtest=*IT -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false -DargLine=<限内存档>`。
+- 法一（reactor 各模块 `Results:` 下的模块级汇总行，判据 = 含 `Tests run:` 且**不含** ` -- in `）：admin **64** + search **5** + portal **210** = **279**。
+- 法二（surefire `TEST-*.xml` 逐类，mtime 先按 cutoff 过滤：哨兵 `.qoder-tmp/it-sentinel` 在 03:36:17 起跑**前**落）：**56 枚类** = **279**。
+- 🔴 两法相等 279 == 279，F=E=skip=0，`BUILD SUCCESS`，墙钟 **47:22 min**（`Finished at 2026-10-10T04:23:41`）。
+  与上一枪（批245 = 279 / 56 类 / 47:47）逐数相同 ⇒ **批254~259 这六批没有增删任何 IT**，但 `baseline_it_combined` 从此是现证不是推算。
+- ⚠️ 法一第一版解析错了：我按"段内最后一条 `Tests run:`"取，结果抓到的是**类级**行（读出 5/8/18 这种数）⇒ 与法二不等才暴露。
+  判据 = 汇总行必须**不以 ` -- in ` 结尾**；两法不等时只许报不等（这条已在 §70 写过，本轮是自己又踩了一次才把它钉牢）。
+
+**这一枪值多少：它现证了三颗地雷，三颗都是我自己前几批埋的，而门禁（`mvn -o test`）连续三批全绿**
+
+| # | 症状（一手） | 根因 | 修法 | 复证 |
+|---|---|---|---|---|
+| 1 | `集成测试库初始化失败：SELECT command denied to user 'mall_it'@'172.17.0.1' for table 'pms_comment'`（`AdminItMiddleware.start:106`，13 分钟内 3 枚类 14 发 ERROR） | 批257 那份 `upgrade-comment-suspicion.sql` 三处可执行 SELECT 写了带库名的 `FROM mall.pms_comment`；IT 容器库名是 `mall_admin_it`/`mall_it`、账号受限 | 去前缀（照 `upgrade-t54.sql:50` 同形）+ 文件头写明原因与 DBA 侧 `USE mall;` 用法 | 同一枚 `AdminAuthGuardIT` 改前 9 发全 ERROR ⇒ 改后 **9/9**；`ContainerSmokeIT` **4/4** |
+| 2 | `灌完 [十份脚本] 后表数应为 81，实测 80` ⇒ portal 38 枚类全在 `ensureSchemaLoaded` 抛（第二枪 210 发里 **204 发 ERROR**） | 批257 挂新脚本时**替换**了 `SCHEMA_SCRIPTS` 的末条而不是追加 ⇒ 批200 的 `upgrade-comment-ai-fail.sql` 整份掉出清单（`git show 2d9a04b` 的 `-` 行就是证据） | 补回该条 + 就地注释这次事故 | `CommentAiFailLogIT` **2/2**、`CommentAiQueueFullFailLogIT` **1/1**（这两枚正是真钉在那张表上的） |
+| 3 | `NoSuchMethodException: CommentAiService.<init>()` ⇒ 整个 portal Spring 上下文起不来（症状是"全部 Bean 创建失败"，看着像代码坏了） | 批259 给 `CommentAiService` 加了六参重载 ⇒ 本类有两个构造子，Spring 无法自行抉择就退回找无参构造；门禁一条不红（单测全是手搓 `new`） | 生产那枚构造子显式 `@Autowired`（沿用文件里既有的全限定注解风格，⛔ 不新增 import） | 同上两枚 + 第三枪 portal 全档 210 绿 |
+
+**第七列的 IT 判据（这才是"复证"，不是"跑过了"）**：`CommentAiListAndProxyIT` 的类注释本来就写着本类存在的理由 =
+「少写一个别名，MyBatis 只会把那个字段**静默映射成 null**，门禁一条都不会红」，而第七列正是这个形状的最新实例，却没被钉住。
+⇒ 夹具 `COMMENT_OK` 多写 `ai_suspicion='normal'`；`readAiColumns()` 的裸 JDBC 多取一列；类改名 `listCarriesThe**Seven**AiColumns…`；
+两条新断言：🔴 **字面量 `normal`**（⛔ 只断"与库里一致"不够 —— 少别名时两边都 null，那种写法会假绿）+ 从未分析那一行读回必须是 null 且不许等于 `normal`。
+- 变异 **HG7**：摘掉 `dao/PmsCommentAiListDao.xml` 的 `c.ai_suspicion AS aiSuspicion,` ⇒ `Tests run: 5, Failures: 1`，
+  surefire 原文 `expected: "normal" but was: null` at `CommentAiListAndProxyIT.java:133`；恢复后 sha256 与原文件一致。
+- 单跑读数：改后 `CommentAiListAndProxyIT` **5/5 / 39.62 s / BUILD SUCCESS**。
+
+**同批把保留期那条 🟡 也兑现了（它不是 IT，但口径记在这里免得散在两个文件）**：现网快照库全表 = 2,998,272 B / 675 行 checkpoints / 2441 行 writes / **53 个线程**，
+按每线程最新一轮的 ts 算最老才 10 天 ⇒ `days=30` 今天 **deleted=0**；在真数据副本上喂 `days=1` ⇒ **deleted=53**、两张表全清、复跑幂等。
+代价：纯读扫 **21.7 ms**（0.34 ms/线程）、真删 **92.7 ms**、未到间隔那次 **0.004 ms**。🔴 且**删行不缩文件**（`freelist_count` 0→727，字节数不变）。
+逐条见 D86 追记与 `docs/api/ai.md` §7；⚠️ v1 探针有两处自己的错（`LIMIT 400` 抽样当全表、msgpack 上数数字形状当 PII 证据）都在 `logs/2026-10-10-批260-*.md` 的三分法里。
+
+**环境（AGENTS §6 要求写清）**：Docker 引擎现读 27.5.1 活着；`mall-minio` **Up 未停**（§3 C 档那条"IT 依赖它在位"）；
+本机 mall-* JVM 零枚；第一枪的两个进程（PID 25076/20944，StartTime 均在本轮窗口内）由我终止，Testcontainers 容器由 ryuk 收走（复证 `docker ps -a` 无残留）；
+隧道八口逐个用真协议探过（ES 200 / Redis +PONG / RabbitMQ AMQP Start / Nacos 410 / Zipkin 400 / MySQL banner 8.0.27 / gRPC SETTINGS / mongo TCP）。
+门禁复跑 **434 / BUILD SUCCESS / 28.646 s**（两颗雷的修复只动测试码 + 一处注解，条目数不变是预期）。
+

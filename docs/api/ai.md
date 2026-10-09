@@ -152,6 +152,15 @@
 读不出 ts 的 thread **一律不删**、只进报告与日志（把「解析失败」演成「这轮过期」就是无声删数据）。
 为什么要这一件：快照里存着 `user_text` 与 `grounding.text`（渲染后的订单事实：单号/实付/收发货时间，`app/state.py:38-40`）
 —— 画像不入快照那条红线守住了，订单事实与用户原话没有；本机文件可接受，进共享库就是无界 PII 存储。
+**保留期的现网读数与一条语义边界（批260 补，真数据副本上跑的）**：现网那份库 = 2,998,272 B / `checkpoints` 675 行 /
+`writes` 2441 行 / **53 个线程**，按「每线程最新一轮的 ts」算龄最老才 10 天 ⇒ `days=30` 今天 **deleted=0**（「已交付」≠「在瘦身」）。
+喂 `days=1` 那一档 ⇒ **deleted=53**、抽查被删线程两张表都查不到、`aget_tuple` 回 `None`，复跑幂等 ⇒ 官方
+`adelete_thread` 在真 msgpack 上成立（探针 `.qoder-tmp/w260-retention-realpurge.py` 只在副本上跑，原件 sha256 复证未变）。
+🔴 **但删行不缩文件**：扫完 `page_count` 仍 732、`freelist_count` 由 0 涨到 727，文件字节数一分不少 ⇒ 保留期买到的是
+「PII 留存时间有界」与「文件不再按轮次单调增长（页被复用，尺寸停在历史高水位）」，⛔ **不是**「磁盘占用会降」；
+要降得 `VACUUM`，而本仓刻意不做（`app/retention.py` 抬头那条「零 VACUUM」是设计）。
+⚪ 顺带一条以前没登记的形状：被删线程里有 `-1:` / `-3:` 前缀 ⇒ **运营票的会话同样落在这份快照里**，从今天起一起受保留期覆盖。
+「一天那一次真扫落在某个请求尾巴上」的代价现在有数了（同一份真数据副本、同一条 `maybe_run` 路径）：53 个线程的**纯读扫**（`days=30`，删 0）= **21.7 ms**（0.34 ms/线程）；真删那一档（`days=1`，53 个线程两张表一起清）= **92.7 ms**（1.75 ms/线程）；未到间隔的那一次 = **0.004 ms**（一次浮点比较 ⇒ `skipped=not-due`）。⇒ 线性外推：线程数到 5,000 时纯读扫约 1.7 s、真删约 8.8 s —— 那时 `retention.py` 抬头写的「上万要改扫描方式」就该动手了，⛔ 现在不加"分片扫描"的开关。探针 `.qoder-tmp/w260-sweep-cost.py`（只在副本上跑，原件 sha256 复证未变）。
 prod 档（Postgres）仍未做、也仍未被需要：见 `docs/operations/dba-execution-package-ai-checkpoint-postgres.md`（⚪ 未执行）与 D86。
 
 **探针④ 一手读数（langgraph interrupt 的重放行为）**：同一 thread 有未消费 interrupt 时，**不带 `resume` 再 invoke ⇒ 节点被重放、产生一个新的 `interrupt.id`，而 `hop_count` 仍是 0**（节点的 return 在 resume 之后才提交）；只有带 `Command(resume=...)` 才走完。⇒ A4 的追问**不能靠"再调一次"推进**，`ask` 帧的 `retryCount` 也不能指望节点自身累积（interrupt 期间它的状态没落盘）。读数：`A interrupts=1 hop=0` / `B interrupts=1 hop=0 但 interrupt.id 由 6d28f6… 变 d14fab…` / `C interrupts=0 hop=1`。
@@ -495,11 +504,12 @@ L2 不可用（429 / 超时 / 5xx / 形状不对 / 闸拦住）⇒ **回落成�
 **不是**四进程活体栈。取证：`logs/2026-09-30-批72-L2云端listwise精排.md`。
 
 ## 12. FA4 跨仓前置（批76a · 2026-09-30）：评价列表带 `ai_*` 六列 + 后台**异步**重分析代理
+⚠️ 「六列」是批76a 当时的形状：第七列 `ai_suspicion` 由**批257 写入**、由**批259 露出读面** ⇒ 现况是七列（§12.1）；第二条同步代理口（回复建议）在 §17。
 
 D74 裁「FA4 本轮只做**评价 AI 分析**面板」，而那面板在 admin 仓落地时卡在两处**跨仓前置**上（都在 mall-dev 侧）。
 本批把这两件补齐；面板本身的执行单位仍在 admin 仓 `plan/phases/P5-cross-repo-ai-pages.md`（其 §5.1 的熔断已按本批解除）。
 
-### 12.1 评价列表现在带 A5 的六列
+### 12.1 评价列表现在带 A5 的七列（批76a 交付时是六列）
 
 `GET /comment/list?productId=&showStatus=&pageSize=&pageNum=`（mall-admin，后台登录态）的结果类从
 `PmsComment` 换成 **`PmsCommentWithAi`**（`PmsCommentWithAi extends PmsComment`）。
@@ -507,6 +517,7 @@ D74 裁「FA4 本轮只做**评价 AI 分析**面板」，而那面板在 admin 
 - **只多带列**：原有字段（`productName`/`content`/`star`/`showStatus`/`createTime`…）一个不少、名字不变；
   过滤与排序也**逐字不变**（`product_id` / `show_status` / `create_time desc`）。
 - 新增六个：`aiSentiment` / `aiAspects` / `aiKeywords` / `aiQuality` / `aiModel` / `aiAnalyzeTime`。
+- 🔴 **批259 起再多一个：`aiSuspicion`**（写面 = 批257 的第七列，读面 = `PmsCommentWithAi` + `dao/PmsCommentAiListDao.xml` 的列清单）。值域六档见 D87；⛔ **`null` 是「没判定」，不是「正常」** —— 前端 `aiSuspicionText` 把 null 渲染成「未判定」，这条与上面「不许把中间那态渲染成中性」是同一条红线的两半。
 - 🔴 **null 有两种语义，前端据此分三态**：
   | 形态 | 含义 |
   |---|---|
