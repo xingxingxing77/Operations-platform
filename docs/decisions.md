@@ -1483,3 +1483,41 @@ M9 把 429 包成 200 ⇒ 4 红），逐字节还原后复跑 17/17 绿。口径
 必须改共享存储计数并补一条并发判据；② 出现按端点差异化的成本（如某口单发贵 10 倍）⇒ 共桶这条要重议
 （现在的选择是**一本账一个桶**，因为钱是同一本账）；③ 网关侧 Sentinel 真给 `/mall-ai/**` 配了限流 ⇒
 两档闸要分工写明，⛔ 不许留下"两处各拦一半、谁也说不清谁拦的"这种状态。
+
+## D86(mall-ai 对话快照的默认档定在 SQLite、真待办定成保留期；Postgres 只出纸面包) 2026-10-10 00:5x 批256 执行 ⇒ 🟡 **本会话按 `plan/04` §8 那条"四个面"的分析代定，待追认**
+
+**决的是什么**：归档 v3.0 计划里那条 prod 档（`AI_CHECKPOINTER` + `AsyncPostgresSaver`）到底算"缺口"还是"选择"。
+**结论**：既不是缺口也不是选择 —— 是**没执行到那一档**；而此刻换后端买不到任何能力，所以本批要办的事换成保留期。
+
+**为什么不换（这是判据不是偏好）**：「侧车是单实例」这个假设同时坐在**四个进程内的面**上 ——
+① SQLite 快照 ② 进程内检索缓存 `retrieval/cache.py` ③ 进程内成本账 `app/cost.py`（"别 new 第二枚否则长出第二本账"）
+④ SSE 长连接。只换 ① 仍然是一 worker。要付的：第 8 件有状态中间件（本机唯一那枚 PG 属 langfuse 栈、AGENTS §2 禁碰）、
+Nacos 多一枚凭据、saver 自建表撞零 DDL 纪律、画像哨兵与跨轮恢复判据全部重跑。
+规模侧一手读数：10 天 = 675 checkpoint / 2441 writes / **3.0 MB** ⇒ 这种事务量本机文件比一跳隧道更快。
+
+**真待办 = 保留期，且它必须排在换后端之前**：`app/checkpoint.py` 全文 35 行零 ttl/零 purge/零 VACUUM，
+而快照里存着 `user_text` 与 `grounding.text`（渲染后的订单事实：单号/实付/收发货时间，`app/state.py:38-40`）。
+本机 gitignored 文件可接受，**进共享库就是无界 PII 存储**。取值：缺省 **30 天**、`0 = 关闭`、一天最多真扫一次；
+落点 = 启动一次 + `/chat/stream` 流结束的 `finally`（⛔ 不起 timer、不加常驻进程，同 `rerank_l2._roll_day` 的惰性形状）。
+⚠️ 与 D85 相反的口径是刻意的：限流是花钱天花板 ⇒ 没配也得有默认值（20）；删除用户数据 ⇒ 宁可给明确默认档（30），"不删"才是无声的无界堆积。
+
+**换后端四条 blocker 的确定解法（纸面包，⚪ 未执行）**：`docs/operations/dba-execution-package-ai-checkpoint-postgres.md` +
+`document/sql/upgrade-ai-checkpoint-postgres.sql`（第 18 行进 `docs/database/schema-changes.md`，标 ⚪）——
+① 零 DDL **由代码形状保证**：3.1.2 的 PG saver **没有任何内部 `setup()` 调用点、无 `is_setup` 字段**（SQLite 那侧有 5 处），
+   所以"永不调 setup()"是一条可 grep 的断言，建表交 DBA 按逐字取自 wheel 的 10 条 `MIGRATIONS` 执行；
+② DSN 作第 5 枚 env-only 锁 + 条件必填（`checkpointer=postgres` 而无 DSN ⇒ 当场起不来），
+   `config.py:233-236` 那条反向守卫自动拒绝 DSN 出现在 dataId；
+③ 新增 `_dsn_host()` 而不是复用 `_host()`（后者会把 `user:password@host` 整串切进启动日志与 `/health`）；
+④ 启动期一次 `to_regclass` 只读核对 ⇒ 表不在就**起不来并指到变更单**，⛔ 不把"没建表"演成"图坏了"
+   （今天那形状会被 `main.py:731-741` 兜成 `X-AI-Fallback` 误归因）。
+开关若真落码：`mall.ai.checkpointer` 进 `OPTIONAL_KEYS` 且做成**枚举**（拼错与 `redis` 都当场拒 —— Redis 那条禁令由开关自己执行）。
+
+**判据与读数**：`mall-ai/tests/test_checkpoint_retention.py` 12 条 ⇒ `baseline_mallai_pytest` **566 → 578**；
+六发变异逐发只红自己那一条（含 MR5 专门钉"接线被删掉"这一类）。口径见 `docs/testing.md` §75。
+
+**什么情况下推翻**：① mall-ai 要起第二个进程/副本（含 `--workers N`）⇒ 会话态必须跨进程共享；
+② 要按会员**审计对话历史**（跨进程读）⇒ 那已经不是 checkpoint 而是业务数据，落业务表 = DDL 走 DBA 立项；
+③ 出现明确的跨主机恢复/备份要求，且现场本来就有带备份与监控的 Postgres 运维。
+🔴 反向提醒（同一份纸面包里也写了）：若"多实例"成真，**首选 MySQL 而不是 Postgres** —— 同业务库引擎、
+既有 DBA/备份/凭据路径、能与 `ums_member`/`oms_order` 同库 JOIN；代价是 LangGraph 无官方 MySQL saver
+（探社区包或手写 `BaseCheckpointSaver`）。

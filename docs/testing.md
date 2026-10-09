@@ -1323,3 +1323,37 @@ M5 `armed` 恒真（0 变拦光）⇒ **1 红**；M9 把 429 包成 200 + code �
    `calls` 恒空 ⇒ `assert calls == []` **恒真**（摘掉守卫照样绿，正是 §6.2 那种）；现改为夹具之后 patch，
    并加一条 `assert calls == [1]` 先证 patch 真生效；
 ② `before` 取在放行轮之前 ⇒ 把正常记账读成"没花钱"；现取在放行轮之后。
+
+## 75. mall-ai 第三条基线 566 → **578**：checkpoint 保留期（批256 · A 档零服务）
+
+**取法**：`cd mall-ai && .venv/Scripts/python.exe -m pytest -q` → **578 passed / 8.89 s**
+（= 541 批253a 基线 + 17 批255 + 8 批253b【另一会话】+ **12 本批**；本批之后同会话再复跑读到 586，
+那 +8 是另一会话的 `test_checkpoint_resume.py`，⛔ 不算本批归属）。零服务、零容器、零 LLM 花费、零 DDL；
+`mvn -o test` 与 IT 未复跑（零 Java 改动 ⇒ 照引 424 / 279）。
+
+**增量 12 条全部来自 `mall-ai/tests/test_checkpoint_retention.py`**（真 SQLite 临时文件，不是假对象）：
+
+| 判据 | 钉的是哪一格 | 对应变异 |
+|---|---|---|
+| `test_purge_deletes_expired_thread_from_both_tables` | 45 天前的 thread 被整体删，且 `checkpoints` **和** `writes` 两张都查不到（先塞一行 `writes` 才让"两张一起清"这半格不恒真） | MR1 摘 `adelete_thread` ⇒ 红 |
+| `test_thread_exactly_at_boundary_is_kept` | 29 天 23 小时 ⇒ 留（阳性对照，⛔ 边界"删掉也算对"） | — |
+| `test_unparsable_ts_never_deletes_but_is_visible` | ts 读不出 ⇒ **不删**且进 `undated` 读数 | MR2 照删 ⇒ 红 |
+| `test_zero_days_is_off_and_touches_nothing` | `0 = 关闭`（不是"全都过期"）且 `armed` 为假 | MR4 ⇒ 红 |
+| `test_interval_gate_runs_once_per_window` | 未到间隔 `not-due`、过了才真扫（注入 clock） | MR3 ⇒ 红 |
+| `test_missing_saver_skips_loudly` | 没装配 saver ⇒ `no-saver`，⛔ 不 AttributeError 也不假装 ran | — |
+| `test_report_shape_is_frozen` | `PurgeReport` 冻结 + `ran` 位 | — |
+| `test_chat_stream_finally_runs_the_gate` | 🔴 接线判据：真走一轮流证 `finally` 那一句还在（删掉它配置面照样全绿） | MR5 ⇒ 红 |
+| `test_sweep_only_touches_the_snapshot_file` | 保留期只碰快照：`retention.py` 里不许出现 `java_client`/`httpx`/`preference`（⛔ 不许顺手清 `ums_member_ai_preference`）；阳性对照 = `main.py` 里确实有 `java_client` | MR6 ⇒ 红 |
+| `test_retention_defaults_when_keys_absent` | 缺省 30 / 86400 | — |
+| `test_retention_values_come_from_the_data_id` | 配了必须读到（阳性对照，防"恒回默认值"） | — |
+| `test_fingerprint_reports_retention_shape_not_counters` | `/health` 只报配置形状，运行计数不许进 | — |
+
+**六发变异逐发只红自己那一条**（工装 `mall-ai/.qoder-tmp/w2-mutation-round.py`，每发跑完按字节还原并断言相等；
+锚点唯一性断言当场拦下过一刀 —— `if stamp is None:` 那种短锚点在两个端点同形时会 `count==2`）：
+MR1 摘真删 ⇒ 1 红；MR2 解析失败照删 ⇒ 1 红；MR3 摘间隔门 ⇒ 1 红；MR4 把 0 当拦光 ⇒ 1 红；
+MR5 删 `finally` 那一句 ⇒ 1 红；MR6 让 sweep 碰 java_client ⇒ 1 红。
+
+⚠️ 三条**前置一手事实**决定了实现形状（探针 `.qoder-tmp/w2-probe-schema.py`，别照猜改判据）：
+这版 `langgraph-checkpoint-sqlite 3.1.1` 只有 `checkpoints` + `writes` **两张**表（没有 blobs 表）；
+`checkpoint` 列是 **msgpack 二进制**（首字节 `\x87`），`json_extract(...,'$.ts')` 三条 SQL 全 `FAIL malformed JSON`
+⇒ 取时间戳必须走 `aget_tuple()`；`aput` 在 3.1.1 是**四参**（缺 `new_versions` 当场 `TypeError`）。

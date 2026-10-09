@@ -92,6 +92,11 @@ OPTIONAL_KEYS = (
     # 没配也得有一道，同 `insight.max-tokens` 那段「给默认值是刻意的：没配也得有一道天花板」。
     "mall.ai.rate-limit.member.requests-per-minute",
     "mall.ai.rate-limit.window-seconds",
+    # 批256 checkpoint 保留期（`app/retention.py`）。🔴 缺省 **30 天**，而 **0 = 关闭**（与批255 那两枚
+    # 反过来）：限流是"花钱路径的天花板"必须有默认值，删除用户数据这件事**宁可给一个明确的默认档**
+    # （30 天远超任何一轮对话的续问间隔）也不许"没配就不删"—— 不删才是无声的无界 PII 堆积。
+    "mall.ai.checkpoint.retention-days",
+    "mall.ai.checkpoint.sweep-interval-seconds",
 )
 
 
@@ -161,6 +166,9 @@ class Settings:
     # 1200 次生成/小时/会员）。⚠️ 它是**每 worker** 的数，见 rate_limit.py 抬头那条边界。
     member_requests_per_minute: int = 20
     rate_limit_window_seconds: float = 60.0
+    # 批256 checkpoint 保留期两枚（见 OPTIONAL_KEYS 那段注释：0 = 关闭，缺省 30 天 / 一天一扫）。
+    checkpoint_retention_days: int = 30
+    checkpoint_sweep_interval_seconds: float = 86_400.0
 
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
@@ -194,6 +202,10 @@ class Settings:
             # 塞进运行计数会让它每请求都在变，就不再是"形状"了）。
             "memberRpm": str(self.member_requests_per_minute),
             "rateLimitWindowSeconds": str(self.rate_limit_window_seconds),
+            # 批256：同样只报配置读数（⛔ 不报"上次扫了什么/删了几个" —— 那是运行计数，
+            # 进这里就不再是"配置形状"的读数了；那一格在 retention 自己那行 INFO 日志里）。
+            "checkpointRetentionDays": str(self.checkpoint_retention_days),
+            "checkpointSweepIntervalSeconds": str(self.checkpoint_sweep_interval_seconds),
             "dataId": self.data_id,
         }
 
@@ -305,6 +317,9 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         #   把闸**关掉**，所以缺省刻意不是 0（判据 R6 钉"显式配 0 = 连打 30 发全 200"这一档）。
         member_requests_per_minute=_int_or(tree, "mall.ai.rate-limit.member.requests-per-minute", 20),
         rate_limit_window_seconds=_float_or(tree, "mall.ai.rate-limit.window-seconds", 60.0),
+        # 批256 保留期两枚（缺省 30 / 86400 = 未配也照样有保留档，理由见 OPTIONAL_KEYS 那段）。
+        checkpoint_retention_days=_int_or(tree, "mall.ai.checkpoint.retention-days", 30),
+        checkpoint_sweep_interval_seconds=_float_or(tree, "mall.ai.checkpoint.sweep-interval-seconds", 86_400.0),
     )
 
 

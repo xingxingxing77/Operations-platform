@@ -141,6 +141,17 @@
 
 **State 与 checkpoint**：`app/state.py` 是**唯一一套** `MallState`（含交接三字段 `pending_topic`/`hop_count`/`agent_path`，🔴 画像不进 State）；`app/checkpoint.py` 固定 **SQLite**（`AsyncSqliteSaver`），⛔ **禁用 RedisSaver**（与 Sa-Token 同库 ⇒ 一次误 FLUSHDB 双杀）。
 
+**checkpoint 保留期（批256）**：`app/retention.py` 按「该 thread 最新一轮的 ts」判过期，过期就整体删。
+缺省 **30 天 / 一天最多真扫一次**（`mall.ai.checkpoint.retention-days`，**0 = 关闭**；`...sweep-interval-seconds` 缺省 86400）。
+落点是 `/chat/stream` 流结束的 `finally` + 启动那一声 ⇒ ⛔ 不占用户那一轮的帧序与首字延迟；未到间隔时只是一次浮点比较。
+🔴 两条实现形状由一手探针决定（`mall-ai/.qoder-tmp/w2-probe-schema.py`，别照猜改）：这版只有 `checkpoints` + `writes`
+**两张**表（`adelete_thread` 一次清两张），且 `checkpoint` 那一列是 **msgpack 二进制不是 JSON**
+（`json_extract(...,'$.ts')` 三条 SQL 全 `FAIL malformed JSON`）⇒ ⛔ 不许写 SQL 侧取时间戳，必须走 `aget_tuple()`。
+读不出 ts 的 thread **一律不删**、只进报告与日志（把「解析失败」演成「这轮过期」就是无声删数据）。
+为什么要这一件：快照里存着 `user_text` 与 `grounding.text`（渲染后的订单事实：单号/实付/收发货时间，`app/state.py:38-40`）
+—— 画像不入快照那条红线守住了，订单事实与用户原话没有；本机文件可接受，进共享库就是无界 PII 存储。
+prod 档（Postgres）仍未做、也仍未被需要：见 `docs/operations/dba-execution-package-ai-checkpoint-postgres.md`（⚪ 未执行）与 D86。
+
 **探针④ 一手读数（langgraph interrupt 的重放行为）**：同一 thread 有未消费 interrupt 时，**不带 `resume` 再 invoke ⇒ 节点被重放、产生一个新的 `interrupt.id`，而 `hop_count` 仍是 0**（节点的 return 在 resume 之后才提交）；只有带 `Command(resume=...)` 才走完。⇒ A4 的追问**不能靠"再调一次"推进**，`ask` 帧的 `retryCount` 也不能指望节点自身累积（interrupt 期间它的状态没落盘）。读数：`A interrupts=1 hop=0` / `B interrupts=1 hop=0 但 interrupt.id 由 6d28f6… 变 d14fab…` / `C interrupts=0 hop=1`。
 
 **判据现状（批70，2026-09-29 终态）**：①②③④ ✅（单测 + 三发变异各有牙）、⑦ ✅（源码扫描 + 阳性对照）、⑧ ✅（SQLite 往返 + RedisSaver grep + 探针④）、**⑤ ✅**（五口真调：`product_search`(华为,total=1) / `categoryTreeList`(6 类) / `product_detail(26)` / `es_search`(小米,total=6) / `es_recommend(26,total=8)，全为 http 200 + body `code:200`；对照：不存在 id 的 `product_detail` ⇒ **HTTP 500**、`es_recommend` ⇒ `code:200 total=0`）、**⑥ ✅**（Java 通道断 ⇒ 200 + `X-AI-Fallback: true` + `done(finishReason=fallback)`；改前 503 + `code:50300`）。详解与读数：`logs/2026-09-29-批70-剩余半边-判据五六与两个可选键.md`。
@@ -447,6 +458,8 @@ X5 排序反成 DESC→⑦红｜X6 `LIMIT` 写死→⑦红｜**X4 摘 `AND creat
 | `mall.ai.rerank.l2.timeout-seconds` | 12 | 单次等待上限 |
 | 🔴 `mall.ai.rate-limit.member.requests-per-minute` | **20** | 批255 会员级请求闸：每会员每分钟放过的请求数。缺省**不是 0**（花钱路径上没配也得有一道天花板，同 `insight.max-tokens` 那条口径）；显式配 0 = 关闭这一档 |
 | 🔴 `mall.ai.rate-limit.window-seconds` | 60 | 窗口秒数。🔴 固定窗口 ⇒ 跨边界那一分钟理论上能过 `2×` 上限（与上面那枚"日发数上限"同性质，刻意接受） |
+| 🔴 `mall.ai.checkpoint.retention-days` | 30 | 批256 快照保留天数。**0 = 关闭** —— 与批255 那两枚「缺省刻意不是 0」相反：删除用户数据这件事宁可给一个明确默认档，「不删」才是无声的无界堆积 |
+| 🔴 `mall.ai.checkpoint.sweep-interval-seconds` | 86400 | 两次真扫的最小间隔；未到就回 `skipped=not-due`（变异 MR3 摘掉这道门 ⇒ 每个请求全表扫一遍） |
 
 `/health` 的 `data` 里报**实际生效值**（`l2MaxConcurrency` / `l2MaxCallsPerDay` / `l2MaxTokensPerDay` / `l2MaxTokens`），批255 起再加 `memberRpm` / `rateLimitWindowSeconds`（🔴 只报配置读数，⛔ 不报运行期的桶数与被拦次数 —— 那台是"配置形状"的读数，塞进会变的计数就读不出来了）。
 

@@ -112,6 +112,11 @@ def build_app(monkeypatch):
         # 所以既有那批用例的行为逐字不变；要量限流的那几条显式传 member_rpm=N）。
         app_main.app.state.member_limiter = app_main.MemberRateLimiter(
             max_requests=member_rpm, window_seconds=settings.rate_limit_window_seconds)
+        # 批256 checkpoint 保留期：夹具不走 lifespan ⇒ 同形挂上。🔴 缺省 **0 = 关**，
+        # 且 `checkpoint_saver=None` ⇒ 任何端点判据都不会真的删到数据（真删那一档在
+        # `test_checkpoint_retention.py` 里用临时文件直接喂 `purge()`，不经 HTTP）。
+        app_main.app.state.checkpoint_saver = None
+        app_main.app.state.retention = app_main.CheckpointRetention(days=0)
         app_main.app.state.llm = app_main.LlmStream(settings)
         # 🔴 D75 裁决一：装配处有**两枚**客户端（chat 走默认重试 / 旁路生成走 max_retries=0），
         #    夹具与 lifespan 同形 —— 少这一行，`/retrieval/insight` 与 `/analysis/comment` 会 AttributeError。

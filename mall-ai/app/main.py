@@ -43,6 +43,7 @@ from app.memory.preference import PreferenceStore
 from app.cost import LEDGER, record_usage
 from app.problem_ledger import PROBLEMS
 from app.rate_limit import MemberRateLimiter
+from app.retention import CheckpointRetention
 from app.security.auth import SCOPE_CHAT, SCOPE_SEARCH, Auditor, ScopeDenied, require_scope
 from app.security.prompt_boundary import wrap_user_data
 from app.ticket import Grant, PortalUnreachable, TicketRejected, resolve_ticket
@@ -227,6 +228,16 @@ async def lifespan(app: FastAPI):
     app.state.cs_graph = build_graph(app.state.java, app.state.search, app.state.memory,
                                      l2=app.state.l2, marketing=app.state.marketing,
                                      checkpointer=await app.state.checkpoint_cm.__aenter__())
+    # 批256 checkpoint 保留期：saver 从 cm 里取出来再挂一份到 state（判据与 sweep 都要直接摸它）。
+    # 🔴 启动先扫一次 ⇒ 进程只要重启过就一定扫过；运行中再按 `interval_seconds` 惰性补扫，
+    #    落点在**流结束的 finally**（用户那一轮的帧序与首字延迟一点不受影响）。
+    app.state.checkpoint_saver = app.state.cs_graph.checkpointer
+    app.state.retention = CheckpointRetention(days=settings.checkpoint_retention_days,
+                                              interval_seconds=settings.checkpoint_sweep_interval_seconds)
+    _purge = await app.state.retention.maybe_run(app.state.checkpoint_saver)
+    LOGGER.info('checkpoint 保留期=%s（启动那一声：threads=%d 删=%d 无 ts 不删=%d skipped=%s）',
+                f"{settings.checkpoint_retention_days} 天" if app.state.retention.armed else "关（配 0）",
+                _purge.threads, len(_purge.deleted), len(_purge.undated), _purge.skipped)
     LOGGER.info('L2 精排已装配（同一枚 llm 客户端）：并发≤%d 日发数≤%d 日token≤%d 单发≤%d 超时=%ss',
                 settings.l2_max_concurrency, settings.l2_max_calls_per_day,
                 settings.l2_max_tokens_per_day, settings.l2_max_tokens, settings.l2_timeout_seconds)
@@ -990,6 +1001,10 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                                               fallback=ai_fallback, disconnected=disconnected,
                                               started=started, usage=usage, first_ms=first_token_ms),
                          level="WARNING" if ai_fallback else None)
+            # 批256：保留期的运行中补扫放在**这一轮彻底落账之后**（finally 的最后一步）。
+            # 未到间隔时它只是一次浮点比较就返回（`skipped="not-due"`），所以一天里只有
+            # 一个倒霉请求会真的扫 —— 而那一次用户的帧序已经发完了，⛔ 不影响首字延迟。
+            await state.retention.maybe_run(state.checkpoint_saver)
 
     headers = _stream_headers(request_id, trace_id, fallback=fallback_at_headers)
     return StreamingResponse(event_stream(), media_type="text/event-stream", headers=headers)
