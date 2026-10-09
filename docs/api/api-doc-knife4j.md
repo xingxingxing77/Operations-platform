@@ -58,6 +58,8 @@
 判据读数：K1 匿名经网关 = 401（上）；K2 `POST /mall-admin/admin/login` = `code:200 / token 183 字符 / tokenHead 'Bearer '`（与批236 同形）+ 错口令 `code:500 密码不正确！`；K3 被藏实测 —— **portal 99→90（−9 = 9 条 `/internal/**`）、admin 190→183（−7 = 6 条 `/internal/**` + `RiskEventController` 的 `/risk/event/list`）、search 10→6（−4）**，三档 `/internal/**` 全 0、路径集 only-in-after 全空（admin live 与 IT 两档同为 183）；K4 批241 两枚 IT 复跑 2/2 不回退。
 ⚠️ prod 那半（双关真拦住）**无 prod 环境可起**（T-46 定档）⇒ 静态 + 同形机制论证记账；`@Hidden` 那半全程实测。
 
+🔴 **第六处（2026-10-08 18:2x 审查轮补）**：上面 §3 缺口 3 只列了五份服务侧 yml，**网关自己那页不在内经** —— `knife4j.gateway.enabled: true` 写在基座 `mall-gateway/…/application.yml:149-158`（profile 无关），而网关的 `application-prod.yml` 此前**从未覆盖**它 ⇒ prod 下 `/doc.html` 仍可匿名打开（内容已空：各服务 `/v3/api-docs` 全 404，但页面本身可达）。本轮按同族口径补上：`mall-gateway/src/main/resources/application-prod.yml` 加 `knife4j.gateway.enabled: false`（**dev 面照留**——开发禁区明文且有人真在用，只关 prod）。🟡 **无 prod 实例可起 ⇒ 机制性论证记账**（同批242 那半）；恢复后第一条命令：`SPRING_PROFILES_ACTIVE=prod` 起网关后 `curl -i :8201/doc.html` 应为 404，dev 档对照应 200。
+
 **另一条小的（归 243）：** `mall-ai/app/main.py:227` 的 `FastAPI(title="mall-ai", …)` 没关 docs ⇒ `/docs` 与 `/openapi.json` 默认在；网关 `application.yml:55-60` 有 mall-ai 路由（`StripPrefix=1`）但 knife4j `discover` 只按 `/v3/api-docs` 取 ⇒ 聚合清单里 mall-ai 那一栏取不到（已由批243 实测：`urls` 非空对照 `[mall-admin]`、不含 mall-ai、+0/+60/+120s 三读稳定）。✅ **批243（2026-10-08）已处置**：不并聚合（归属句在 `docs/api/ai.md` §16）；FastAPI 自带 `/docs`、`/redoc`、`/openapi.json` 按 T-59 同源口径**关闭**（改前 200/200/200 + 12,226 B → 改后 404/404/404，`/health` 200 不变）；pytest **491** 不回退。
 
 ## 4. 归属批与顺序

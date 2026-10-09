@@ -9,3 +9,11 @@ spring:
   config:
     import:
       - nacos:mall-gateway-prod.yaml?refreshEnabled=true
+
+# T-59 乙档（批242 同族，2026-10-08 审查轮补）：生产关掉网关自己的聚合页 ——
+#   五份服务侧 application-prod.yml 已双关 springdoc（批242），但 `knife4j.gateway.enabled` 写在基座 application.yml 里、
+#   网关这份 prod 从未覆盖 ⇒ /doc.html 在 prod 仍可匿名打开（聚合内容已空：各服务 /v3/api-docs 全 404）。
+#   dev 面照旧保留（开发禁区明文 + 有人真在用），只关 prod。
+knife4j:
+  gateway:
+    enabled: false
