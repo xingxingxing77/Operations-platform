@@ -13,6 +13,14 @@
 --       ⛔ 所以本列**不给 DEFAULT 值、也不 COALESCE** —— 给默认就是替每条评价编一个"正常"的结论。
 --       取值面在代码侧（`mall-ai/app/analysis/comment_analysis.py::SUSPICIONS`）：
 --       normal / no-content / template-repeat / mismatch / ad / abuse（最长 15 字符 ⇒ varchar(24) 有余量）。
+-- 🔴 **表名刻意不带库名前缀**（一律 `FROM pms_comment`；⛔ 不写 `mall.` 那种带库名的形态）：
+--    本文件被**两份 IT 夹具清单复用**（`mall-admin` 的 `AdminItMiddleware.SCHEMA_SCRIPTS`、
+--    `mall-portal` 的 `MallMysqlContainer.SCHEMA_SCRIPTS`），那两处的库名分别是 `mall_admin_it` / `mall_it`、
+--    连接账号是受限的 `mall_it` ⇒ 写死 `mall.` 前缀会让容器初始化那一步抛
+--    `SELECT command denied to user 'mall_it'@... for table 'pms_comment'`，**整个 admin/portal IT 档全红**
+--    （2026-10-10 批260 现证：14 发 ERROR 全落在 `AdminItMiddleware.start`，不是产品码坏了）。
+--    同形参照 = `upgrade-t54.sql:50`（那份也是不带前缀写的）。
+--    DBA 在 dev 库执行时先 `USE mall;`（或 `mysql -D mall < 本文件`），§1/§3 的只读判据照样成立。
 -- ============================================================================
 
 -- ---------------------------------------------------------------------------
@@ -22,7 +30,7 @@ SELECT CONCAT('1.1-ai_suspicion-already-there(expect 0)=', COUNT(*)) AS r FROM i
  WHERE table_schema='mall' AND table_name='pms_comment' AND column_name='ai_suspicion';
 SELECT CONCAT('1.2-base-columns(expect 23)=', COUNT(*)) AS r FROM information_schema.columns
  WHERE table_schema='mall' AND table_name='pms_comment';
-SELECT CONCAT('1.3-comment-rows-before=', COUNT(*)) AS r FROM mall.pms_comment;
+SELECT CONCAT('1.3-comment-rows-before=', COUNT(*)) AS r FROM pms_comment;
 
 -- ---------------------------------------------------------------------------
 -- 2. 变更（🔴 唯一有副作用的一段）
@@ -56,9 +64,9 @@ SELECT CONCAT('3.4-new-col-nullable-no-default(expect YES/NULL)=', IS_NULLABLE, 
  WHERE table_schema='mall' AND table_name='pms_comment' AND column_name='ai_suspicion';
 -- 3.5 🔴 行数不变判据（**期望值取 §1.3 的实测数，本批 = 14**；⛔ 不许写 0 —— t54 那轮就是把种子 dump
 --       的「评价面 0 行」当成现库读数，期望写错成 0，现证 4 之后才改对，同 §3.5 那条注释）
-SELECT CONCAT('3.5-comment-rows-unchanged(expect 14)=', COUNT(*)) AS r FROM mall.pms_comment;
+SELECT CONCAT('3.5-comment-rows-unchanged(expect 14)=', COUNT(*)) AS r FROM pms_comment;
 -- 3.6 新列没被写进任何值（老代码不感知的第二条形式）：期望 0
-SELECT CONCAT('3.6-no-suspicion-written(expect 0)=', COUNT(*)) AS r FROM mall.pms_comment
+SELECT CONCAT('3.6-no-suspicion-written(expect 0)=', COUNT(*)) AS r FROM pms_comment
  WHERE ai_suspicion IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
@@ -66,4 +74,4 @@ SELECT CONCAT('3.6-no-suspicion-written(expect 0)=', COUNT(*)) AS r FROM mall.pm
 -- ---------------------------------------------------------------------------
 -- ALTER TABLE `pms_comment` DROP COLUMN `ai_suspicion`;
 -- 🔴 回滚前第一问不是"能不能删"而是"这一列里有没有人要读的值"：
---    SELECT COUNT(*) FROM mall.pms_comment WHERE ai_suspicion IS NOT NULL;   -- 非 0 ⇒ 先确认无人依赖再删
+--    SELECT COUNT(*) FROM pms_comment WHERE ai_suspicion IS NOT NULL;   -- 非 0 ⇒ 先确认无人依赖再删

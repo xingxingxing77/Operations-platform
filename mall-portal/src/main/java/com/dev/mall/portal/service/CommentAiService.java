@@ -105,6 +105,11 @@ public class CommentAiService {
         this(commentAiDao, baseUrl, internalToken, connectTimeoutMs, readTimeoutMs, queueSize, 5000, 60000);
     }
 
+    /** 🔴 批260 现证：本类有**两个**构造子后 Spring 无法自行抉择 ⇒ 退回找无参构造 ⇒ 整个 portal 上下文起不来
+     *     （{@code NoSuchMethodException: CommentAiService.<init>()}，症状是"IT 里全部 Bean 创建失败"，
+     *     而门禁一条不红 —— 单测都是手搓 new）。⇒ 生产装配那枚必须显式 {@code @Autowired}。
+     */
+    @org.springframework.beans.factory.annotation.Autowired
     public CommentAiService(PortalCommentAiDao commentAiDao,
                             @Value("${mall.ai.base-url:}") String baseUrl,
                             @Value("${mall.internal.token:}") String internalToken,

@@ -53,6 +53,9 @@ final class MallMysqlContainer {
             //    必须挂它：本批 `updateCommentAi` 的 SET 里加了这一列 ⇒ 夹具库里没有就直接
             //    `Unknown column` —— 那是夹具缺件，不是代码病（批167/批200 同一口径）。
             //    整份脚本只有 §2 一段 ALTER、零 DROP ⇒ 表数不变，`EXPECTED_TABLES` 照旧 81。
+            "upgrade-comment-ai-fail.sql",
+            // 🔴 批260 更正：上面这一行**曾被批257 顶掉**（那次是"替换末条"而不是"追加"⇒ 清单少一份脚本、
+            //    表数 81→80，portal 全部 IT 在 `ensureSchemaLoaded` 当场抛）。挂它的原始理由照旧见上一条批注。
             "upgrade-comment-suspicion.sql");
 
     /** T0 实测读数：MySQL 5.7 的 dump + 若干 upgrade 灌进 mysql:8.0 = 78 张表；🔴 批76 加 T-56 那张表 ⇒ **79**；
