@@ -1259,3 +1259,13 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
   ⚠️ **一格口径要说准**：工装的"红在哪个方法"正则失效 ⇒ **M1/M2 只落条数、方法名是推断**；M3 现证红在 `myListIncludesUnapprovedWhilePublicListDoesNot`
   （`[B 的「我的评价」里不许有 A 的行] expected: 0 but was: 2`）。"有牙"这个结论靠条数成立，不靠方法名。
   读数与那条推断 `logs/2026-10-08-批239-P42纯读口三件.md` §四 2。
+
+## 72. mall-ai 第三条基线 493 → **522**：合成语料生成器与分级检索指标（批251 · A 档零服务）
+
+**为什么进这份文档**：`baseline_mallai_pytest` 是三条基线里唯一一条不落在 Java 门禁/IT 上的，而本批 +29 条全部长在"评测底座"上（不属于任何被测服务）⇒ 口径要在这里交代清楚，别让它漂成"数字涨了但没人知道为什么"。
+
+- 命令不变：`cd mall-ai && .venv\Scripts\python.exe -m pytest -q` ⇒ **522 passed / 8.72 s**（批250 的 493 + 29）。
+- **+18 = `tests/test_corpus_gen.py`**（合成语料生成器）：确定性（同 seed 逐字节相同）**与它的阳性对照**（换 seed 必须变 —— 否则"确定性"只证明了生成器恒返回同一份）、id 唯一且落在专用段位内、标题唯一、**类目名必须是真种子的子集**（现场读 `document/sql/mall.sql` 的 `pms_product_category` 比对）、下架与已删文档必须真存在（否则"kNN 会召回下架品"那条判据恒真）、标注 id 不许悬空、标注里的 id **一律 str**（批211 的 int/str 同族坑）、`price` 类必须带**超预算阳性对照**、`typo` 类必须真改了字且不改词长、`crosslingual` 类必须含 ASCII（专测 `cjk_bigrams` 对纯 ASCII 回空集那个已知边界，`app/tools/faq_tools.py:30`）、九类齐全、集合型标注封顶、SQL 双守卫与单引号转义。
+- **+11 = `tests/test_retrieval_metrics_graded.py`**（`evals/retrieval_metrics.py` 新增四函数）：nDCG **对顺序有牙**（同一批文档只换顺序，recall 读不出差别而 nDCG 必须能 —— 这条是 nDCG 存在的全部理由）、无标注回 `0.0` ⛔ 不假装满分、`noanswer_score` 量的是**克制**（方向与 recall 相反，⛔ 不许并进去互相抵消）、`evaluate_graded` 归一 int/str、切片聚合不许退化成总体聚合（exact 全对 + noanswer 全错时总体 recall 被拉平、看不出哪一类坏了）、切片顺序按首次出现稳定。
+- 🔴 **既有那四个函数（`recall_at_k` / `mrr` / `evaluate_case` / `aggregate`）一字未动**：它们的读数已进过 `evals/retrieval_report.json` 与批208 的判据，改形状会让旧读数不可比。
+- **一条口径更正随批入账**：1 万条语料上**不封顶**时平均 relevant = **39.7** 条 ⇒ `recall@10` 的**结构性上限只有 0.25**（分母是相关文档总数，`recall_at_k` 的 docstring 早已写明这是口径不是 bug）⇒ 跨配置 A/B 会读不出差别。生成器因此按销量降序封顶 `MAX_RELEVANT_PER_QUERY = 8`（封顶后平均 **5.54**、最大 12）。⛔ 这不是"调数据凑指标"，是把分母压到与 k 同量级；反过来做（放宽 k 去迁就分母）会把召回深度的问题藏起来。

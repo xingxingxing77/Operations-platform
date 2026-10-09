@@ -12,6 +12,9 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
+
 
 def recall_at_k(ranked_ids: list[str], relevant_ids: set[str], k: int) -> float:
     """前 k 名命中率。`relevant_ids` 为空 = 无标注 ⇒ 按 0.0 处理并让调用方显式看到（不假装满分）。"""
@@ -53,3 +56,87 @@ def aggregate(per_case: list[dict]) -> dict:
             "recall": sum(c["recall"] for c in per_case) / n,
             "mrr": sum(c["mrr"] for c in per_case) / n,
             "zeroHitCases": sum(1 for c in per_case if c["hitCount"] == 0)}
+
+
+# —— 下面三个是「大数据量证伪」那一层补的（阶段0-2）。⛔ 上面四个既有函数一字未动：
+#    它们的读数已经进过 `evals/retrieval_report.json` 与批208 的判据，改形状会让旧读数不可比。
+
+
+def _dcg(gains: Sequence[float]) -> float:
+    return sum(g / math.log2(i + 2) for i, g in enumerate(gains))
+
+
+def ndcg_at_k(ranked_ids: list[str], gains: dict[str, float], k: int) -> float:
+    """**分级**相关性的 nDCG@k（`gains = {doc_id: 3/2/1}`）。
+
+    🔴 为什么必须要它而不能只看 recall@k：二元标注下 nDCG 退化成 recall 的变体，
+    而"完全对题的那条排第 1"与"弱相关的那条排第 1"在 recall 上**读出来一样** —— 精排（L1/L2）
+    的价值恰恰全在顺序上，没有分级指标就量不到精排有没有用（这正是批208 那三个调参点盲调的根因）。
+    `gains` 空 = 无标注 ⇒ **0.0**（与 `recall_at_k` 同口径：⛔ 不假装满分）。
+    """
+    if not gains or k <= 0:
+        return 0.0
+    ids = [str(x) for x in ranked_ids[:k]]
+    ideal = _dcg(sorted((float(g) for g in gains.values()), reverse=True)[:k])
+    return _dcg([float(gains.get(i, 0.0)) for i in ids]) / ideal if ideal else 0.0
+
+
+def noanswer_score(ranked_ids: list[str], k: int) -> float:
+    """「该说没有」的查询（标注 relevant 为空）：前 k 名一条都不该有 ⇒ 1.0，有一条就是 0.0。
+
+    🔴 方向与 recall **相反**：它量的是**克制**，不是召回。这一格是防幻觉判据在检索层的落点 ——
+    `cs.py:54` 那条 `SHOP_NOT_FOUND_PHRASE` 的由来（2026-10-01 活体现证：库里 0 耳机，kNN 仍给 5 条，
+    端出了耐克运动鞋 + T 恤）在这里变成可持续回归的读数，⛔ 不再靠一次现场撞见。
+    """
+    return 0.0 if list(ranked_ids)[:k] else 1.0
+
+
+def evaluate_graded(ranked_ids: list[str], gains: dict[str, float], k: int, *,
+                    expect_zero: bool = False) -> dict:
+    """一条**分级**评估的读数形状（阶段0-2 起用；与 `evaluate_case` 并存，不改它的形状）。"""
+    ids = [str(x) for x in ranked_ids]
+    rel = {str(d) for d, g in gains.items() if float(g) > 0}
+    out = {"k": k, "expectZero": expect_zero,
+           "relevantCount": len(rel), "hitCount": len(rel & set(ids[:k]))}
+    if expect_zero:
+        out.update({"recall": 0.0, "mrr": 0.0, "ndcg": 0.0,
+                    "noanswer": noanswer_score(ids, k)})
+        return out
+    out.update({"recall": recall_at_k(ids, rel, k), "mrr": mrr(ids, rel, k),
+                "ndcg": ndcg_at_k(ids, gains, k), "noanswer": None})
+    return out
+
+
+def aggregate_by(per_case: list[dict], slices: Sequence[str]) -> dict[str, dict]:
+    """**按难度/类型切片**聚合。
+
+    `slices` 与 `per_case` **等长**、逐案给出切片名（如 `["exact", "exact", "typo", ...]`）。
+    🔴 为什么要切片：「总体 recall 0.90」这种读数**没有可行动性** —— 它可能是
+    "exact 1.00 / typo 0.95 / crosslingual 0.20" 也可能是"每类都 0.90"，而两者的修法完全不同。
+    切片之后每个调参点改的是哪一类查询，读数上看得出来（A/B 才有意义）。
+    `noanswer` 类单列 `noanswer` 均值，⛔ 不并进 recall（它是反方向的量，并进去会互相抵消）。
+    """
+    out: dict[str, dict] = {}
+    for name, cases in _group(per_case, slices).items():
+        if not cases:
+            continue
+        n = len(cases)
+        row = {"cases": n,
+               "recall": sum(c["recall"] for c in cases) / n,
+               "mrr": sum(c["mrr"] for c in cases) / n,
+               "ndcg": sum(c["ndcg"] for c in cases) / n,
+               "zeroHitCases": sum(1 for c in cases if c["hitCount"] == 0)}
+        scored = [c["noanswer"] for c in cases if c.get("noanswer") is not None]
+        if scored:
+            row["noanswer"] = sum(scored) / len(scored)
+        out[name] = row
+    return out
+
+
+def _group(per_case: list[dict], slices: Sequence[str]) -> dict[str, list[dict]]:
+    """按切片名分组，**保持首次出现的顺序**（读数是给人看的，顺序随机就没法逐轮对比）。"""
+    buckets: dict[str, list[dict]] = {}
+    for name, case in zip(slices, per_case):
+        buckets.setdefault(name, []).append(case)
+    return buckets
+

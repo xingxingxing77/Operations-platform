@@ -2,3 +2,6 @@ data/
 .nightly_runs.json
 .qoder-tmp/
 evals/retrieval_report.json
+# 合成语料产物（10,000 条 = 11 MB）：由 `jobs/corpus_gen.py --seed` **确定性**可复现 ⇒ 只入库生成器与判据，
+# ⛔ 不入库产物（同 `evals/retrieval_report.json` 的口径：运行态读数不进 git）
+bench/out/

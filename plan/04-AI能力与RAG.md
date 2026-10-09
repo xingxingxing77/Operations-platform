@@ -224,3 +224,64 @@
 | 端点与模型 | ~~`https://api.stepfun.com/v1`~~ ⇒ 🔴 **`https://api.stepfun.com/step_plan/v1`**（09-29 用户裁定）+ `step-3.5-flash` | 原值 `…/v1` 当时与 §6.5 定稿**逐字相同**；🔴 **2026-09-29 用户三选一裁定选 B**：这把 key 是 **Step Plan 订阅**档 ⇒ 基址改 `https://api.stepfun.com/step_plan/v1`（模型名不变；StepFun 官方 Roo Code 接入指南给 Step Plan 的基址即此）。发布脚本模板 + 仓库副本 + `docs/api/ai.md` 已同步；**生效与读数交验证方 V0**（零花费判别过了才发布 + 重启）。探针④⑤ 的花钱部分照旧**先装总量闸再发第一枪**，且问形状按新基址问 🔴 **09-29 18:5x 现证推翻**：新 key 打在 `step_plan/v1` 上回 **`400 you have no active step plan subscription`**⇒ 裁定 B 的前提（这把是 Step Plan 订阅档）不成立 ⇒ **已回退 `https://api.stepfun.com/v1` 并发进 Nacos**（`POST true` + 18 s 回读 `MATCH=True`、键数 7 不变）；同一把 key 在 `/v1` 上 chat 跑通并拿到内容（`usage` 诊断见 `logs/2026-09-29-模型通路轮-新key验证与step_plan档位被现证推翻.md`）。他若真买 Step Plan，切回代价 = 一次行级 patch。 |
 | 百炼那两把 | ❌ 不用（用户同轮明令） | 连带四处口径已在 §6.8.1 钉死：§6.5 embedding 定稿不变 / 批72 L1 本地 cross-encoder 照做 / 探针⑦ 照测 / 探针⑤ 问法收窄 |
 | 本机解释器 | `E:\python3.13\python.exe` = **3.13.15**（现证 `python --version`，PATH 首位） | ⚠️ PATH 上另有两个候选（WindowsApps 转发器、`F:\anaconda`）⇒ 批66 建 venv **必须显式写解释器绝对路径**，别用裸 `python`（与"PATH 上的 node 是旧版"同族坑） |
+
+---
+
+## 7. 🔴 AI/RAG 优化战役线（2026-10-09 批251 起 · 用户令「全面优化 + 生产级 + 巨大数据量证明」）
+
+### 7.0 为什么开这条线（一手读数，不是推断）
+
+- **可检语料 20 / 16 / 0**：商品向量 20 条、`cms_help` 16 行、`pms_comment` **0 行**（§6.5① 那张底账，2026-10-09 复读仍同值）。
+- **标注集 5 / 8 / 32**：检索评测 5 条查询（`evals/retrieval_cases.json`）、端到端冒烟 8 条（`evals/nightly_smoke.json`）、意图 golden set 32 条（`evals/golden_set.json`）。
+- **指标只有 recall@k 与 MRR**（`evals/retrieval_metrics.py`，批208 交的 55 行），没有 nDCG、没有难度切片、没有延迟与成本口径。
+- §6.5② 拍板 B 的原话：语料不到 ≥300 条时质量类指标「测出来的是噪声」；§6.5③ 又写「语料只有 20 条时**阶段一等于空转**」。
+
+⇒ 在这份语料上，`rrf_k` / 精排候选池 / 字段权重 / 价格筛选 这些调参点**改与不改读不出差别**，"优化"只能是信仰。
+🔴 **本节就是那条裁决的翻面**（用户 2026-10-09 令「要有巨大的数据量去证明是否进行优化测试」）。
+翻面**不动** §6.5 的其余口径：embedding 不换云端（换模型 = 三张索引全量重刷且新旧向量不可混检）、召回侧不设分数下限、`num_candidates ≥ 10 × top_k`。
+
+### 7.1 三格拍板（2026-10-09 22:3x，AskUserQuestion 逐字）
+
+| 格 | 候选 | 用户选定 |
+|---|---|---|
+| 数据来源 | 隔离基准索引 / **灌进共享 dev 库** / 混合 | 🔴 **灌进共享 dev 库** |
+| L2 端到端花费 | **先零成本（维持 8 条）** / 每轮 ≤¥50 / ≤¥200 / 按需报预估 | 🔴 **先零成本，端到端维持 8 条** |
+| 语料规模 | **先跑吞吐探针再定** / 1 万 / 10 万 | 🔴 **先跑吞吐探针再定** |
+
+⇒ 整条战役的"证明"全部落在 **L0 离线 + L1 检索指标**（两层都是零 LLM 花费），端到端不加量。
+
+### 7.2 灌共享 dev 库的纸面方案（⛔ 执行权在用户；本节只是方案 + 回滚，批251 未写一个字进库）
+
+批251 已生成的产物（`mall-ai/bench/out/`，该目录已进 `mall-ai/.gitignore`：确定性可复现 ⇒ 产物不入库）：
+
+| 件 | 内容 |
+|---|---|
+| `bench_insert.sql` | 6.8 MB / **10,000 行** `INSERT INTO pms_product`，列名显式点名；`brand_id`/`product_category_id` 写 **NULL**（⛔ 不指向库里不存在的 id）；`product_category_name` 写真类目名 |
+| `bench_rollback.sql` | **一条双守卫 DELETE**：`DELETE FROM pms_product WHERE id BETWEEN 900001 AND 999999 AND product_sn LIKE 'AIBENCH-%';` |
+| `corpus.jsonl` | 4.1 MB，ES 文档形状（与 `jobs/embedding_job.py` 落的列同名，`vec` 由灌索引那批补） |
+| `queries.json` | 310 KB，**999 条构造即标注查询**（9 类难度、gain 3/2/1 分级、id 一律 str） |
+| `manifest.json` | seed / 计数 / 每类条数 / 阳性对照计数 / id 段位 |
+
+双守卫标记：id 段位 **900001~999999**（种子库 `AUTO_INCREMENT = 46`，现值 id 1~45 ⇒ 零重叠）+ 货号前缀 `AIBENCH-`。
+
+🔴 **blast radius —— 点头前必须知道的五条**：
+
+1. **前端可见**：`publish_status=1` 的 **9,587** 条会出现在 admin 商品列表与 H5 页（另一会话正在做 `mall-admin-web` / `mall-agent-web` ⇒ 他们的列表与截图判据会被这批量冲掉）。要免这条影响就得灌 `publish_status=0`，但那样 AI 商品面的 filter（`retrieval/service.py:44`）会把它们全筛掉、语料等于没灌 ⇒ **两者不可兼得，需用户选**。
+2. **共享 `pms` 索引**：谁跑一次 mall-search 的 `importAll`，这 9,587 条就进前端搜索面用的那一枚索引 ⇒ 搜索结果、分页、facet 的读数口径全变。
+3. **1 万条硬天花板**：`jobs/embedding_job.py:85` `_MAX_RESULT_WINDOW = 10000`，`pms` 超过 1 万条时商品面对齐**当场抛**（fail-loud，⛔ 不静默截断）。现值 110 + 9,587 = **9,697**，勉强在阈值内；要上 10 万条**必须先改 `search_after`**（阶段0-3）。
+4. **kNN 路不带 filter**：`es_hybrid.knn()`（`:114-118`）没有 `filter` 子句，而 `bm25()` 有 ⇒ 灌进去的 296 条下架 + 117 条已删**会被向量路召回**。这正是本战役要量的缺口（语料里刻意混了它们，否则判据恒真），但在修掉之前线上会读到下架品。
+5. **评价面没造**：`pms_comment` 0 行这件事本批**没解**（另一张表、另一套 schema），单独成批（阶段0-3）。
+
+⛔ 本战役不做的事：任何 DDL；改 `document/sql/mall.sql` 种子文件（那是 IT 夹具的真值）；未获点头前连库写入。
+
+### 7.3 批次编排（阶段0 = 数据面与底座；阶段1 = 逐项 A/B）
+
+| 阶段 | 批 | 交付 | LLM 花费 |
+|---|---|---|---|
+| 0-1 | **批251 ✅** | 语料生成器（32 个真叶子类目逐字取自种子）+ 构造即标注查询集（9 类难度）+ nDCG / noanswer / 切片聚合指标 + 灌库纸面方案与回滚 | 零 |
+| 0-2 | 批252 | embedding 吞吐探针（先 1 千条量 doc/s）⇒ **按实测定终值规模**（用户拍的就是这条） | 零（本机 CPU） |
+| 0-3 | 批253 | `embedding_job` 改 `search_after`（解 1 万条天花板）+ 评价面语料生成（`pms_comment`） | 零 |
+| 0-4 | 批254 | **用户点头后**灌库/灌索引 + 落盘"优化前"全切片基线读数 | 零 |
+| 1-x | 批255+ | 每批**只动一个调参点**并交前后同切片读数：价格区间下推 ES filter / kNN 补 filter / `rrf_k` / 字段权重 / 精排候选池 / 查询改写接线（`rewrite_query` 已有未接）/ 归一层分词与同义表 / 证据闸 ASCII 兜底 / 意图分类分层（规则 fast-path + 向量近邻兜底，仍保持全仓只有一处判定） | 零（L0/L1 全免费） |
+
+🔴 **阶段1 的铁律：没有前后读数就不许改**（§6.2「变异证明」的同一口径）—— 每个调参点动手前先在 999 条标注查询上取基线，改完复跑**同一批**查询，按切片对比；总体均值不许当结论（`aggregate_by` 的存在理由）。
