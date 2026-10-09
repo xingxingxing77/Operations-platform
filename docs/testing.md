@@ -1292,7 +1292,7 @@ T-53 那张 `ums_member_ai_preference` 此前只有两枚 Mockito 桩，断的�
   恢复路径与预期读数写在日志三分法里。
 ## 74. mall-ai 第三条基线 541 → **558**：会员级请求闸（批255 · A 档零服务）
 
-**取法**：`cd mall-ai && .venv/Scripts/python.exe -m pytest -q` → **558 passed / 8.49 s**（零服务、零容器、零 LLM 花费；门禁 `mvn -o test` 与 IT 合跑本批**未复跑**，零 Java 改动 ⇒ 照引 424 / 279）。
+**取法**：`cd mall-ai && .venv/Scripts/python.exe -m pytest -q` → **558 passed / 8.49 s**（本线口径：提交内可复现的数。⚠️ 同轮最后一次全量复跑 = **566** = 541 + 17（本批）+ **8（另一会话未提交的 `tests/test_bench_eval.py`）** —— `testpaths=tests` 会把整棵 `tests/` 一起收，所以 566 是整树现值、558 才是本批归属，两个数都记、不互相冒充（归属逐数交叉见 `logs/2026-10-10-批253b-*.md` §四）。零服务、零容器、零 LLM 花费；门禁 `mvn -o test` 与 IT 合跑本批**未复跑**，零 Java 改动 ⇒ 照引 424 / 279）。
 
 **增量 17 条全部来自 `mall-ai/tests/test_rate_limit.py`**（一条文件一个归属，§6 第 5 条口径）：
 
