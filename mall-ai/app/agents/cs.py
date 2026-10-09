@@ -43,6 +43,12 @@ INTENT_CHITCHAT = "CHITCHAT"
 
 PENDING_SHOPPING = "shopping"
 
+# 批258：改道封顶。`hop_count` 从批70 起就declare 在 State 里但**从没被生产代码读过**
+# （§8 第 3 行点的就是这一格：契约先行的死重）。现在它真干活：用户在追问途中反复改问别的意图，
+# 累计到这一档就**先把挂着的话题收掉**，不再跟着新意图来回跳 —— 两个 Agent 互踢皮球这件事
+# 到此有数可停了。上限取 2（= 最多允许一次改道还继续追，第三次先收尾），⚠️ 代定待追认。
+MAX_HOP = 2
+
 # 🔴 政策类问题里"库里查不到"时的固定话术。它必须**明确说查不到**，
 #    而不是给一句模棱两可的通用答复 —— 后者正是"编"的开始。
 NOT_FOUND_PHRASE = "这个问题我在帮助中心里没有找到对应说明，建议联系人工客服确认，我不凭猜测回答售后政策。"
@@ -128,17 +134,24 @@ def _append(state: MallState, node: str) -> list[str]:
 
 
 def classify_node(state: MallState) -> dict[str, Any]:
-    """顶层入口。除了规则表，还管一件事：**追问的延续**。
+    """顶层入口。除了规则表，还管两件事：**追问的延续** 与 **改道计数**（批258）。
 
     上一轮导购在追问（`pending_topic == 'shopping'`）时，用户答的是「500 以内」这种**光秃秃的槽位值** ——
     它在规则表里什么也不命中。若不接住，追问就断在第二轮。⛔ 注意顺序：**只在这句没命中别的意图时**才续，
     所以"追问途中用户改问订单/政策"仍然会正确转场。
+
+    🔴 改道计数就在这一格累加（`hop_count` 第一次被生产代码读到）：挂着话题 + 这句确实转到别的意图 ⇒ +1。
+    它不是审计装饰 —— `route_after_classify` 拿它封顶，⛔ 所以这里必须写回 state，否则那顶帽子永远空的。
     """
     intent, rule = classify(state.get("user_text", ""))
-    if intent == INTENT_CHITCHAT and state.get("pending_topic") == PENDING_SHOPPING:
+    pending = state.get("pending_topic")
+    hop = int(state.get("hop_count") or 0)
+    if pending == PENDING_SHOPPING and intent not in (INTENT_CHITCHAT, INTENT_PRODUCT):
+        hop = min(hop + 1, MAX_HOP)          # 改道一次记一次，封顶到 MAX_HOP（不再无限涨）
+    if intent == INTENT_CHITCHAT and pending == PENDING_SHOPPING:
         intent, rule = INTENT_PRODUCT, "shop-continuation"
     # `agent_path` **每轮重置**（不是往恢复出来的那份后面追加）：它是"这一轮走了哪条路"的审计读数。
-    return {"intent": intent, "intent_rule": rule, "agent_path": ["classify"]}
+    return {"intent": intent, "intent_rule": rule, "hop_count": hop, "agent_path": ["classify"]}
 
 
 def route_after_classify(state: MallState) -> str:
@@ -146,11 +159,17 @@ def route_after_classify(state: MallState) -> str:
 
     ⚠️ 「要不要 `ai:operations`」**不在这里判** —— 权限门在 `marketing_node` 里，理由见那个函数的注释。
 
-    🔴 唯一的例外：**运营票**（`member_id` 落在保留负段）。它带着 `chat` 进来（否则连 `chat_stream` 都进不了），
+    🔴 例外一：**运营票**（`member_id` 落在保留负段）。它带着 `chat` 进来（否则连 `chat_stream` 都进不了），
     但会员域那几个节点全都按 `member_id` 取数 ⇒ 运营票**只能**走营销，其余意图一律送到 `operator` 节点显式拒。
+
+    🔴 例外二（批258 新增，仍守 D43）：**改道封顶**。读的是 State 里那把交接三字段之一的 `hop_count`
+    —— 路由状态的来源仍然只有一个（不是新引外部计数），只是给"两个 Agent 互踢皮球"这一格加了刹车：
+    挂着导购话题且改道已累计到 `MAX_HOP` ⇒ 这一轮先把导购收掉，不再跟着新意图跳。
     """
     if is_operator_id(state.get("member_id")) and state.get("intent") != INTENT_MARKETING:
         return "member-only"
+    if int(state.get("hop_count") or 0) >= MAX_HOP and state.get("pending_topic") == PENDING_SHOPPING:
+        return "shop"
     return {INTENT_ORDER: "order", INTENT_POLICY: "policy",
             INTENT_PRODUCT: "shop", INTENT_MARKETING: "marketing"}.get(
                 state.get("intent", INTENT_CHITCHAT), "chitchat")
@@ -256,11 +275,23 @@ def build_graph(java, search, memory=None, checkpointer=None, l2=None, marketing
 
         🔴 身份只从 `state['member_id']`（= 票里的 memberId）来；⛔ 从不从用户输入取。
         """
-        sink = (config or {}).get("configurable", {}).get("sink")
+        conf = (config or {}).get("configurable", {}) or {}
+        sink = conf.get("sink")
+        # 批258 续答通道：这一枚是**结构化答案**（客户端把上一轮 ask 的答复直接交回来），
+        # ⛔ 不靠规则表猜它。🔴 载体刻意搭在 `sink` 里而不是 `configurable` 顶层 ——
+        #   探针④ 现证这版 LangGraph 会把 **configurable 里的标量值**（str/int/bool）连同
+        #   `source/step/parents` 一起写进 checkpoint 的 metadata（blob 里就是
+        #   `{"source":"loop","step":1,"parents":{},"slot_answer":"…"}`），
+        #   而 dict/list/tuple 那几枚（`sink` 本体、`scopes`）不在里面 ——
+        #   ⇒ "configurable 不落盘"这个沿用前提**只对复合值成立**，标量不安全。
+        #   画像/答案值不入快照那条红线（§3.4 第 4 条 + 判据⑦）靠这个区分才守得住。
+        slot_answer = str((sink or {}).get("slot_answer") or "")
         text = state.get("user_text", "")
         member_id = state.get("member_id")
         stored, degraded = await memory.load(member_id) if memory is not None else ({}, True)
         prefs = shopping_guide.extract(text, stored)
+        if slot_answer:
+            prefs = {**prefs, **shopping_guide.extract(slot_answer, prefs)}
         last_prices = list(state.get("last_prices") or [])
         if shopping_guide.wants_cheaper(text):
             prefs = shopping_guide.cheaper(prefs, last_prices)
@@ -275,6 +306,7 @@ def build_graph(java, search, memory=None, checkpointer=None, l2=None, marketing
         missing = shopping_guide.missing(prefs)
         frames: list[dict] = []
         prices: list[float] = list(last_prices)
+        stopped_at_ask = False          # 追问就是这一轮的终点
         if missing and ask_retry < shopping_guide.MAX_ASK_RETRY:
             slot = missing[0]
             ask_retry += 1
@@ -282,7 +314,8 @@ def build_graph(java, search, memory=None, checkpointer=None, l2=None, marketing
                            "collected": dict(prefs), "options": shopping_guide.options_for(slot),
                            "retryCount": ask_retry})
             finish, pending, note = "clarify", PENDING_SHOPPING, None
-        else:
+            stopped_at_ask = True
+        if not stopped_at_ask:
             got = await shopping_guide.recommend(search, prefs, fallback_text=text, l2=l2)
             # 🔴 卡片载荷（含价与图）在这里成形：渲染字段随命中的 `meta` 从向量索引带回来，常规路径零回源
             items = await shopping_guide.card_items(java, got.get("items", []), prefs)
@@ -303,6 +336,10 @@ def build_graph(java, search, memory=None, checkpointer=None, l2=None, marketing
                 #    交给 reply 层用固定话术说"没找到"（零生成）。判据：这一格以前会端出一张
                 #    装着不相干商品（鞋 / T 恤）的卡 —— 那是"编"的另一种长相。
                 finish, pending = "not-found", None
+        if stopped_at_ask:
+            # 🔴 这一档必须把三个变量都赋全：`note` 在原来那版里是跟着 clarify 分支一起写的，
+            #    结构改开之后漏掉它就是 NameError（判据里有一发专门踩这个：挂起→不答→走这一路）
+            finish, pending, note = "clarify", PENDING_SHOPPING, None
         if sink is not None:
             # 🔴 帧的载荷（含槽位值）走**运行期 sink**，不进 state/checkpoint
             sink["frames"] = frames

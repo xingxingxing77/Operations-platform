@@ -155,8 +155,12 @@ def build_app(monkeypatch):
 
 async def open_stream(app: object, *, ticket: str | None = GOOD_TICKET,
                       content: str = "你好呀",
-                      session_id: str | None = SESSION_ID) -> tuple[int, dict, str]:
+                      session_id: str | None = SESSION_ID,
+                      resume: str | None = None) -> tuple[int, dict, str]:
     """真走 ASGI 一次，返回 (status, headers, 全文)。全文是原始 SSE 文本，不做任何预处理。
+
+    批258 加了 `resume` 一枚（续答通道）：它进 body 的 `resume` 字段，⛔ 与 content 不同 ——
+    content 是这一轮用户说的话（要过规则表分类），resume 是对**上一轮追问**的结构化答复（直接进槽位）。
 
     🔴 默认话术从「推荐一副 500 元以内的耳机」改成**中性一句**（批74）：那句现在会被对话图
     正确路由到 A4 的导购分支（抽槽位 → 追问 / 出卡片），于是不再走"纯 LLM 流"——
@@ -169,6 +173,8 @@ async def open_stream(app: object, *, ticket: str | None = GOOD_TICKET,
     payload: dict[str, object] = {"content": content}
     if session_id is not None:
         payload["sessionId"] = session_id
+    if resume is not None:
+        payload["resume"] = resume
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ai.invalid") as c:
         async with c.stream("POST", "/chat/stream", headers=headers, json=payload) as resp:
             body = ""

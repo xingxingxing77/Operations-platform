@@ -782,11 +782,42 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
     # metadata 里 `finishReason=graph-error` 留痕。⛔ 不接成 catch-all 全局：404/405/400 的
     # 语义仍归 FastAPI（与 Java 侧 `GlobalExceptionHandler` 同一条裁决）。
     try:
+        # 批258 续答通道。🔴 **先探再投**：探针② 现证「线程上没有挂起的追问时把答复投进去，不报错、
+        #   而是被当一轮新对话从头跑掉」—— 那会让用户以为"我答了她没收到"。所以这里读一次持久化状态，
+        #   只有上一轮**确实停在导购追问**（`pending_topic == 'shopping'`）才把 `resume` 当槽位答案用，
+        #   否则原样忽略并留一行 WARNING（可对着日志查"为什么我这句没生效"）。
+        # ⛔ 不用 `Command(resume=...)`/`interrupt()`：探针③ 现证挂起时**节点不 return ⇒
+        #   `pending_topic` 与 `ask_retry` 都不落盘**（`docs/api/ai.md` 探针④ 那句"interrupt 期间它的状态
+        #   没落盘"是同一件事），于是下一句"500 以内"不再被接住、`MAX_ASK_RETRY` 也永远走不到；
+        #   而 resume 语义要的"结构答案直接进槽位"这层价值，走 `configurable` 就拿到了，
+        #   还顺带守住"值不进快照"。理由与两条探针读数记在 D88。
+        resume_value = (body.resume or "").strip()
+        slot_answer = ""
+        if resume_value:
+            if getattr(state, "checkpoint_saver", None) is None:
+                # 没装 checkpointer ⇒ 线程上没有任何跨轮状态可探（探针实测 `aget_state` 直接抛
+                # `ValueError: No checkpointer set`）。这一路只有夹具与"不落盘的 dev 装配"会走到，
+                # 直接把 resume 当槽位答案用；⛔ 不许让它抛异常 —— 那会被下面整体兜成降级轮次，
+                # 用户看到的是"AI 不可用"，实际只是我探错了东西。
+                slot_answer = resume_value
+            else:
+                snap = await state.cs_graph.aget_state({"configurable": {"thread_id": thread_id}})
+                if (snap.values or {}).get("pending_topic") == "shopping":
+                    slot_answer = resume_value
+                else:
+                    LOGGER.warning("trace_id=%s 收到 resume 但该线程没停在导购追问（pending=%s）⇒ 按普通轮次跑",
+                                   trace_id, (snap.values or {}).get("pending_topic"))
+        # 🔴 载体 = `sink`（探针④：configurable 顶层的标量会被连 metadata 一起落盘，见下面 ainvoke 那段注释）
+        if slot_answer:
+            sink["slot_answer"] = slot_answer
         cs = await state.cs_graph.ainvoke(
             {"user_text": body.content, "thread_id": thread_id, "member_id": grant.member_id,
              "session_id": grant.session_id, "scope": tuple(grant.scope)},
             # 🔴 `scopes` 也走运行期 configurable（同 `sink` 的理由：不进快照/checkpoint）。
             #    A6.2 的权限门在 `marketing_node` 里读它 —— 顶层入口分不出意图，判不了这个。
+            # 🔴 批258：续答值搭在 **`sink` 里面**而不是顶层键 —— 探针④ 现证这版 LangGraph 会把
+            #    configurable 的**标量**值连 metadata 一起写进 checkpoint（复合值不会），
+            #    所以"configurable 不落盘"这个前提只对 `sink`/`scopes` 这种形状成立。
             config={"configurable": {"thread_id": thread_id, "sink": sink, "scopes": tuple(grant.scope or ())}})
     except Exception as e:  # noqa: BLE001 图内 bug 也必须落成用户可见的降级，不是 500
         LOGGER.error("trace_id=%s 对话图未捕异常 ⇒ 降级（不是 500）：%s: %s",

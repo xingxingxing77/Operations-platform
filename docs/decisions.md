@@ -1569,3 +1569,72 @@ Java：`mvn -o test -pl mall-portal` → **Tests run 210 / Failures 0 / Errors 0
 
 **什么情况下推翻**：① 业务复核给出不同的名单（名单是代定，不是标准）；② 要做「结论级」判定（是否刷单）⇒
 本列必须拆成形状与结论两张面并引入订单侧特征，⛔ 不许往这六个值里加结论词。
+
+## D88(续答通道只交 resume、不交 interrupt；改道封顶 MAX_HOP=2；🔴 另抓出「configurable 标量会被写进 checkpoint metadata」这条红线漏洞) 2026-10-10 02:5x 批258 执行 ⇒ 🟡 **interrupt 那一半是本会话按四条探针读数代定不做、待追认**
+
+**决的是什么**：§8 第 3/4 行那两格 —— `hop_count` 是死字段（只有初值，生产图单跳），
+以及归档稿要的 `interrupt` + `resume` 续答通道（`ChatBody.resume` 到今天只进一行日志）。
+
+**🔴 四条探针读数（都在本批当场跑出来的，工装见取证那行；这是本条决策的全部依据）**：
+1. 无 checkpointer 的编译图上 `interrupt()` **不抛异常**，而是照样返回 `__interrupt__`，
+   但那份状态**没地方续**（探针①：`[无 checkpointer] __interrupt__=[Interrupt(value={'slot':'budget'}, id=72a084…)]`）；
+2. 挂起期间**节点不 return ⇒ `pending_topic` 与 `ask_retry` 都不落盘**
+   （与 `docs/api/ai.md` 探针④ 那句「interrupt 期间它的状态没落盘」同一件事）
+   ⇒ 用 interrupt 做追问会连带打断两样既有东西：下一句光秃秃的「500 以内」不再被 `pending_topic` 接住，
+   且 `MAX_ASK_RETRY=5` 那个刹车永远走不到（计数不提交）；
+3. 线程上没挂起时投 `Command(resume=...)` **不报错**，而是当一轮新对话从头跑、答复被吞
+   （探针②：`D 空线程投 resume ⇒ 键含 __interrupt__`）⇒ 端点必须**先探再投**；
+4. 🔴 `aget_state` 在没装 checkpointer 的图上直接 `ValueError: No checkpointer set`（探针③）
+   ⇒ 探测必须先问 `app.state.checkpoint_saver` 在不在，否则一句 resume 会让整轮被兜成
+   `X-AI-Fallback` 降级 —— 用户看到的是"AI 不可用"，实际是我探错了东西。
+
+**⇒ 所以本批交的形状**：
+- `ChatBody.resume` 真进图（不再只进日志）：端点**先探**（有 checkpointer 才探）上一轮是否停在导购追问
+  （`pending_topic == shopping`），是则把答复当**结构化槽位值**用，否则忽略 + 一行 WARNING 可对着日志查；
+- interrupt 那条**不做**（上面第 1/2 条的代价直接落在既有 A4 行为上）。⚠️ 归档稿写的是 interrupt+resume，
+  本条是**按实测证据改设计**，不是省事 —— 用户若仍要 interrupt，需要一并接受"追问态不落盘"的回归并把
+  `MAX_ASK_RETRY` 重做，那句话我留在这一格里，随时可以翻。
+- `hop_count` 从死字段变活：`classify_node` 在"挂着导购 + 这句真转去别的意图"时 +1（饱和在 `MAX_HOP`），
+  `route_after_classify` 到顶就**先把挂着的话题收掉**不再跟着跳 —— 路由状态来源仍然只有 State 那一套（守 D43）。
+  ⚠️ `MAX_HOP=2`（最多允许一次改道还继续追）是**代定待追认**，不是业务给的数。
+  原稿那句 `next_agent in agent_path` 防环**没照搬**：`agent_path` 是刻意每轮重置的"这一轮走了哪条路"
+  审计读数（`cs.py` 那条注释 + 三条判据钉它），拿它跨轮判环会先把审计读数改成别的东西；
+  跨轮刹车由 `hop_count` 承担，这件事写在这里免得下个会话以为漏做。
+
+**🔴 顺带抓出一条从批70 起就存在的前提错误（这条比 resume 本身值钱）**：
+仓里 `sink`（A4 帧载荷，含 `collected` 那份预算/场景）与 `scopes` 都建立在「走 `configurable` ⇒ 不进快照」
+这个前提上。判据写完我按哨兵串量了一遍（探针④）：
+```
+偏好值(经 sink 的 collected) 在快照里 = False
+sink 键名                    在快照里 = False
+metadata 里出现 sink?         = False
+slot_answer 值（字符串）       在快照里 = True   ← 我新加的那枚
+metadata 尾部原文 = {"source": "loop", "step": 1, "parents": {}, "slot_answer": "ANSWERVAL-9982 元以内"}
+```
+⇒ 这版 LangGraph 会把 **`configurable` 里的标量值（str/int/bool）连同 metadata 一起写进 checkpoint**，
+而 dict/tuple 那两枚（`sink`、`scopes`）不会被写。所以「configurable 不落盘」**只对复合值成立**：
+红线今天没漏（`sink` 那一路实测 False），但下一个在 `configurable` 顶层塞一个字符串的人就会漏。
+处置：① 续答值搭在 `sink` 里（已被证明不落盘那趟车），⛔ 不新增顶层标量键；
+② 判据 `test_resume_value_never_reaches_the_snapshot` 钉这一格，且**必须**带"同一轮 content 已在 blob 里"
+   的阳性对照 —— 第一版没有它，而 SQLite 开 WAL 只读主文件会得到"什么都没有"的假阴性（我第一版就是这么"过"的）；
+③ 这条前提已写进 `docs/api/ai.md` §7 与 `app/state.py` 的注释位。
+
+**判据与读数**：`mall-ai/tests/test_resume_channel.py` 新增 **10 条** ⇒ `baseline_mallai_pytest` **584 → 594**；
+六发变异逐发有牙（HR1 摘探测 ⇒ 2 红、HR2 不装 sink ⇒ 2 红、HR3 不写回 hop_count ⇒ 3 红、
+HR4 摘封顶 ⇒ 2 红、HR5 载体换回 configurable 顶层 ⇒ 2 红【含那条抓泄漏的】、HR6 不合并续答值 ⇒ 2 红）。
+全量 `pytest -q` **594 passed / 9.59 s**，零服务零 LLM 花费。
+⚠️ 本批自己踩的两条（都修了、写在这里免得被当成"一次就写对"）：
+① 第一版主判据是**恒真的** —— 没装 checkpointer 时第二轮根本进不到导购节点，"没再追问"不是通道的功劳；
+   现加两条对照（不带 resume 必须照旧追问 + 第一轮确实挂上 pending）；
+② 判据文件里**同名函数写了两份**（后定义的盖掉前面的），所以我一直以为改了、跑的还是旧版；
+   现在跑前 `grep -c "^async def test_…"` 数一遍定义数。
+
+**取证**：探针工装 `mall-ai/.qoder-tmp/w3-probe-interrupt.py` / `w3-probe-resume-semantics.py` /
+`w4-probe-configurable-persistence.py`（读数逐条抄在上面，`.qoder-tmp` 不进版本库故把数字落在本条与日志里）、
+变异工装 `mall-ai/.qoder-tmp/w258-mutation-round.py`、
+`mall-ai/app/agents/cs.py`（`MAX_HOP` + `classify_node`/`route_after_classify`/`shop_node` 三处）、
+`mall-ai/app/main.py`（先探再投那一段 + `sink["slot_answer"]`）、`logs/2026-10-10-批258-续答通道.md`。
+
+**什么情况下推翻**：① 用户要"改道也必须走 resume"的原始语义 ⇒ 接受第 2 条那两笔回归重做 interrupt；
+② 出现第三个需要跨轮的路由状态（那时 `agent_path` 该拆成"本轮路径"与"跨轮轨迹"两份，防环才有落点）；
+③ 若 LangGraph 后续版本改了 metadata 记录规则（第 ④ 条读数随版本而变），那条哨兵判据会先红 —— 那是**期望的报警**，⛔ 不要把它改成宽松版。

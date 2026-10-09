@@ -1382,3 +1382,31 @@ Java 侧 `mvn -o test -pl mall-portal` → **Tests run: 210, Failures: 0, Errors
 
 ⚠️ 三条当场抓到并修掉的自身缺陷（详见 D87 末段）：散点式 prompt 断言 + 六个值写两处 ⇒ 变异摘不掉（两个真相）；
 变更单 §3.2 期望 7 而名单 6 枚（漏列新列自己）；Jackson 方法名 `isText()` 不存在（实名 `isTextual()`）。
+
+## 77. mall-ai 基线 584 → **594**：续答通道与改道封顶（批258 · A 档零服务）
+
+**取法**：`cd mall-ai && .venv/Scripts/python.exe -m pytest -q` → **594 passed / 9.59 s**（= 584 批257 基线 + **10 本批**）。
+零服务、零容器、零 LLM 花费、零 DDL；`mvn -o test` 与 IT 本批未复跑（零 Java 改动 ⇒ 照引 424 / 279）。
+
+**增量 10 条 = 新建 `mall-ai/tests/test_resume_channel.py`**：
+
+| 档 | 判据 | 钉的是哪一格 | 变异 |
+|---|---|---|---|
+| 单元 | `test_hop_count_stays_zero_when_the_answer_stays_on_topic` | 光秃秃的槽位答案**不是**改道（不许乱加计数） | HR3 ⇒ 红 |
+| 单元 | `test_hop_count_increments_on_reroute_and_saturates` | 真改道 +1、饱和在 `MAX_HOP`（不封顶就无穷涨也停不下来） | HR3 ⇒ 红 |
+| 单元 | `test_route_holds_the_pending_topic_once_hops_are_used_up` | 到顶 ⇒ 先把挂着话题收掉，不再跟着新意图跳 | HR4 ⇒ 红 |
+| 单元 | `test_route_still_follows_the_intent_below_the_cap` | 🔴 上一条的阳性对照：没到顶必须照常转场；没挂话题时帽子完全不适用（刹车不许变成永久路障） | HR4 ⇒ 不红则对照无效 |
+| 单元 | `test_operator_guard_still_wins_over_the_hop_cap` | 两条例外叠加时的**顺序**：运营票那道安全边界排在封顶前 | — |
+| 端点 | `test_resume_fills_slots_that_free_text_alone_cannot` | 主判据：带 resume 的这一轮填满槽位不再追问 | HR2/HR5/HR6 ⇒ 红 |
+| 端点 | `test_resume_without_a_checkpoint_does_not_degrade_the_turn` | 🔴 探针③ 那一抛：没 checkpointer 时不许被兜成降级轮 | HR1 ⇒ 红 |
+| 端点 | `test_resume_is_ignored_when_the_thread_is_not_asking` | 先探再投：没停在追问就忽略 + 一行可账 WARNING | HR1 ⇒ 红 |
+| 端点 | `test_resume_value_never_reaches_the_snapshot` | 🔴 红线：值进快照即失败（且带"同一轮 content 确实在 blob 里"的阳性对照，SQLite 开 WAL ⇒ 只读主文件会假绿） | HR5 ⇒ 红 |
+| 端点 | `test_body_content_is_still_the_only_free_text_the_classifier_sees` | 两通道并存：老通道（pending + 规则表）不许回归 | — |
+
+**六发变异逐发有牙**（工装 `mall-ai/.qoder-tmp/w258-mutation-round.py`，逐字节还原并断言相等）：
+HR1 摘探测 ⇒ 2 红；HR2 不装 sink ⇒ 2 红；HR3 不写回 hop_count ⇒ 3 红；HR4 摘封顶 ⇒ 2 红；
+HR5 载体换回 `configurable` 顶层 ⇒ 2 红（**含那条抓快照泄漏的**）；HR6 不合并续答值 ⇒ 2 红。
+
+⚠️ 本批修掉两条测具自身缺陷（不修就是恒真与误判）：主判据第一版**没装 checkpointer** 因而第二轮压根进不到
+导购节点，"没再追问"是假绿；以及 `test_resume_value_never_reaches_the_snapshot` 被写成**同名两份**
+（Python 后定义盖掉前面的，我改的是一直没跑的那份）⇒ 现在跑前数定义数、跑后数变异红数。

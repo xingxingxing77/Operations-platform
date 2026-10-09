@@ -141,6 +141,8 @@
 
 **State 与 checkpoint**：`app/state.py` 是**唯一一套** `MallState`（含交接三字段 `pending_topic`/`hop_count`/`agent_path`，🔴 画像不进 State）；`app/checkpoint.py` 固定 **SQLite**（`AsyncSqliteSaver`），⛔ **禁用 RedisSaver**（与 Sa-Token 同库 ⇒ 一次误 FLUSHDB 双杀）。
 
+🔴 **`configurable` 的落盘边界（批258 实测，别按直觉用）**：运行期 `configurable` 里的**复合值**（`sink` 那个 dict、`scopes` 那个 tuple）实测**不进** checkpoint；但**标量值**（str/int/bool）会被这版 LangGraph 连着 `source/step/parents` 一起写进 **metadata**——blob 里实测到 `{"source": "loop", "step": 1, "parents": {}, "slot_answer": "…"}`。⇒ 「走 configurable 就不落盘」这句话**只对复合值成立**；要传一个不进快照的值，搭 `sink` 那趟车（判据 `test_resume_value_never_reaches_the_snapshot` 钉它，带 SQLite WAL 的阳性对照——只读主文件会假绿）。
+
 **checkpoint 保留期（批256）**：`app/retention.py` 按「该 thread 最新一轮的 ts」判过期，过期就整体删。
 缺省 **30 天 / 一天最多真扫一次**（`mall.ai.checkpoint.retention-days`，**0 = 关闭**；`...sweep-interval-seconds` 缺省 86400）。
 落点是 `/chat/stream` 流结束的 `finally` + 启动那一声 ⇒ ⛔ 不占用户那一轮的帧序与首字延迟；未到间隔时只是一次浮点比较。
