@@ -25,8 +25,22 @@ public class PmsCommentWithAi extends PmsComment {
     private String aiAspects;
     private String aiKeywords;
     private Integer aiQuality;
+    /**
+     * 批257 · 可疑面（normal / no-content / template-repeat / mismatch / ad / abuse）。
+     * 🔴 `null` 与 `"normal"` 是两件事：null = 这一项**没判定**（老行，或模型没带 / 带的值不在面内），
+     * `"normal"` = 明确判定看不出可疑 —— 前端⛔ 不许把 null 渲染成「正常」。
+     */
+    private String aiSuspicion;
     private String aiModel;
     private Date aiAnalyzeTime;
+
+    public String getAiSuspicion() {
+        return aiSuspicion;
+    }
+
+    public void setAiSuspicion(String aiSuspicion) {
+        this.aiSuspicion = aiSuspicion;
+    }
 
     public String getAiSentiment() {
         return aiSentiment;

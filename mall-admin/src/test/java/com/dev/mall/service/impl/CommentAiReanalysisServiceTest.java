@@ -30,15 +30,26 @@ class CommentAiReanalysisServiceTest {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         AtomicReference<String> threadName = new AtomicReference<>();
-        PortalCommentAiClient blocking = commentId -> {
-            threadName.set(Thread.currentThread().getName());
-            entered.countDown();
-            try {
-                release.await(3, TimeUnit.SECONDS);   // 同步实现会在这里把 submit 一起挂住
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+        // ⚠️ 批259 起本接口有两个方法（reanalyze + replySuggestion）⇒ 原先那个 lambda 写法不成立了
+        //    （它依赖"单抽象方法"）。replySuggestion 在本测试里**不该被调用**，所以直接抛：
+        //    被调用就是链走错门，会让本测试红，而不是静默通过。
+        PortalCommentAiClient blocking = new PortalCommentAiClient() {
+            @Override
+            public CommonResult<Map<String, Object>> reanalyze(Long commentId) {
+                threadName.set(Thread.currentThread().getName());
+                entered.countDown();
+                try {
+                    release.await(3, TimeUnit.SECONDS);   // 同步实现会在这里把 submit 一起挂住
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return CommonResult.success(Map.of("commentId", commentId, "analyzed", true));
             }
-            return CommonResult.success(Map.of("commentId", commentId, "analyzed", true));
+
+            @Override
+            public CommonResult<Map<String, Object>> replySuggestion(Long commentId) {
+                throw new AssertionError("重分析测试不该打到回复建议那一跳");
+            }
         };
 
         CommentAiReanalysisServiceImpl service = new CommentAiReanalysisServiceImpl(blocking);
@@ -61,7 +72,17 @@ class CommentAiReanalysisServiceTest {
     @Test
     void nullCommentIdIsNotAccepted() {
         CommentAiReanalysisServiceImpl service = new CommentAiReanalysisServiceImpl(
-                commentId -> CommonResult.success(Map.of()));
+                new PortalCommentAiClient() {
+                    @Override
+                    public CommonResult<Map<String, Object>> reanalyze(Long commentId) {
+                        return CommonResult.success(Map.of());
+                    }
+
+                    @Override
+                    public CommonResult<Map<String, Object>> replySuggestion(Long commentId) {
+                        throw new AssertionError("同上：这一跳不该被调用");
+                    }
+                });
         try {
             assertThat(service.submit(null)).isFalse();
         } finally {

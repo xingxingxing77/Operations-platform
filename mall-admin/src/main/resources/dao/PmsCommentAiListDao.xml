@@ -31,6 +31,8 @@
                c.ai_aspects        AS aiAspects,
                c.ai_keywords       AS aiKeywords,
                c.ai_quality        AS aiQuality,
+               <!-- 批257 的第七列（批259 才露给读面）。🔴 NULL = 没判定，⛔ 不是"正常" -->
+               c.ai_suspicion      AS aiSuspicion,
                c.ai_model          AS aiModel,
                c.ai_analyze_time   AS aiAnalyzeTime
         FROM pms_comment c

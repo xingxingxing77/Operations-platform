@@ -33,6 +33,7 @@ from app.llm import LlmStream
 from app.retrieval.cache import QueryCache
 from app.summary import ProductSummaryWriter, SummaryUnavailable
 from app.chains.marketing import MarketingPlanner
+from app.chains.reply_suggestion import ReplySuggester, SuggestionUnavailable
 from app.retrieval.service import HybridSearch, SearchUnavailable
 from app.text2sql import PlannerUnavailable, QueryShapeInvalid, Text2SqlPlanner
 from app.retrieval.rerank import CrossEncoderReranker
@@ -225,6 +226,11 @@ async def lifespan(app: FastAPI):
         max_tokens=settings.l2_max_tokens, timeout_seconds=settings.l2_timeout_seconds)
     # 批77 A6.2：营销建议链（单次流水线）。同样用**快失败**那枚 —— 它也是可缺省的旁路生成。
     app.state.marketing = MarketingPlanner(app.state.llm_no_retry)
+    # 批259 A5 第三片：商家回复建议起草（🔴 只回文本、零写库）。两个上限沿用评价分析那把一手读数，
+    #    同一 prompt 家族、⛔ 不另拍新数（见 app/chains/reply_suggestion.py 抬头注释）。
+    app.state.suggester = ReplySuggester(app.state.llm_no_retry,
+                                       max_tokens=settings.analysis_max_tokens,
+                                       timeout_seconds=settings.analysis_timeout_seconds)
     app.state.cs_graph = build_graph(app.state.java, app.state.search, app.state.memory,
                                      l2=app.state.l2, marketing=app.state.marketing,
                                      checkpointer=await app.state.checkpoint_cm.__aenter__())
@@ -525,6 +531,52 @@ async def analyze_comment(request: Request, body: CommentAnalysisBody) -> JSONRe
                                   # 批257：`null` 必须是"没判定"，⛔ 不许在这里替它填 'normal'（编结论）
                                   "suspicion": got.suspicion,
                                   "model": state.settings.llm_model, "reason": got.reason,
+                                  "commentId": body.comment_id, "traceId": trace_id}},
+                        headers={"X-Trace-Id": trace_id})
+
+
+class ReplySuggestionBody(BaseModel):
+    """`POST /analysis/reply-suggestion` 的请求体（批259）。
+
+    🔴 调用方是 mall-admin（经 portal 的内部口），⛔ 没有 C 端入口 —— 这一跳按次花钱，
+    让浏览器直接驱动它等于把"点一下按钮"变成"花一次云端 token"。
+    `extra="ignore"` ⇒ 多塞的键丢掉（与 `/analysis/summary` 同一结构性口径）。
+    """
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    comment_id: int = Field(alias="commentId", ge=1)
+    content: str = Field(min_length=1, max_length=500)
+    product_name: str = Field(default="", alias="productName", max_length=120)
+
+
+@app.post("/analysis/reply-suggestion", response_model=None)
+async def suggest_reply(request: Request, body: ReplySuggestionBody) -> JSONResponse:
+    """A5 第三片：给一条评价起草**商家回复建议**。🔴 **只回文本、一个字节都不写库**（写库要加列 = DDL，
+    而这一格的需求是"有句话可改"，起草完当场复制就够 —— 与 A6.2 营销建议同形）。
+
+    - 入站鉴权 = 内部凭据（D41 同一枚），⛔ 不给浏览器。
+    - 不合规（造数字 / 替商家承诺 / 超长 / 非 JSON）⇒ **200 + `ok=false` + reason**，
+      ⛔ 不许回一句通用客气话顶上（那把"没做成"包装成"做成了但平庸"）。
+    """
+    state = request.app.state
+    trace_id = uuid4().hex
+    if request.headers.get("X-Mall-Internal-Token") != state.settings.internal_token:
+        return JSONResponse({"code": 401, "message": "缺少内部凭据", "data": None},
+                            status_code=401, headers={"X-Trace-Id": trace_id})
+    try:
+        got = await state.suggester.draft(body.content, body.product_name)
+    except SuggestionUnavailable as e:
+        LOGGER.warning("trace_id=%s 回复建议不可用：%s（comment_id=%s）", trace_id, str(e)[:120], body.comment_id)
+        return JSONResponse({"code": 200, "message": "success",
+                             "data": {"ok": False, "reason": f"model-{e}", "commentId": body.comment_id,
+                                      "traceId": trace_id}},
+                            headers={"X-AI-Fallback": "true", "X-Trace-Id": trace_id})
+    LOGGER.info("trace_id=%s 回复建议 comment_id=%s ok=%s chars=%d reason=%s usage=%s",
+                trace_id, body.comment_id, got.ok, len(got.text), got.reason,
+                getattr(state.llm_no_retry, "last_usage", None))
+    return JSONResponse({"code": 200, "message": "success",
+                         "data": {"ok": got.ok, "suggestedReply": got.text, "reason": got.reason,
+                                  "model": state.settings.llm_model,
                                   "commentId": body.comment_id, "traceId": trace_id}},
                         headers={"X-Trace-Id": trace_id})
 

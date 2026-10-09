@@ -83,17 +83,36 @@ public class CommentAiService {
 
     /** 配了 base-url 才有客户端；没配 = 这功能没开（⛔ 不是起不来，评价提交照常）。 */
     private final RestClient restClient;
+    /**
+     * 批259 · 回复建议专用的第二枚客户端。🔴 不复用 {@link #restClient} 是刻意的：
+     * 分析那一路的读超时（35 s）配的是**后台异步链**，而起草是**运营点一下要当场看到文本**的同步口，
+     * mall-ai 侧单发上限 4000 tok / 等待 45 s（`comment_analysis.py:64-73` 那把一手读数）——
+     * 复用会把这一跳在 35 s 掐断，而 45 s 那一头还在等（症状是"偶尔返回超时"，最难查的那种）。
+     */
+    private final RestClient suggestClient;
     private final String internalToken;
     private final ExecutorService pool;
     private final AtomicLong submitted = new AtomicLong();
     private final AtomicLong written = new AtomicLong();
+
+    /**
+     * 六参重载：给**手搓夹具**用的（本类注释里那条批166 的教训 —— 加构造参数会把多处
+     * {@code new CommentAiService(...)} 一并打红）。默认值与上面 {@code @Value} 的缺省**逐字相同**，
+     * ⛔ 不是"兼容旧签名"的万金油：生产装配走的还是那个八参构造子。
+     */
+    public CommentAiService(PortalCommentAiDao commentAiDao, String baseUrl, String internalToken,
+                            int connectTimeoutMs, int readTimeoutMs, int queueSize) {
+        this(commentAiDao, baseUrl, internalToken, connectTimeoutMs, readTimeoutMs, queueSize, 5000, 60000);
+    }
 
     public CommentAiService(PortalCommentAiDao commentAiDao,
                             @Value("${mall.ai.base-url:}") String baseUrl,
                             @Value("${mall.internal.token:}") String internalToken,
                             @Value("${mall.ai.comment-analysis.connect-timeout-ms:500}") int connectTimeoutMs,
                             @Value("${mall.ai.comment-analysis.read-timeout-ms:20000}") int readTimeoutMs,
-                            @Value("${mall.ai.comment-analysis.queue-size:200}") int queueSize) {
+                            @Value("${mall.ai.comment-analysis.queue-size:200}") int queueSize,
+                            @Value("${mall.ai.comment-reply-suggestion.connect-timeout-ms:5000}") int suggestConnectMs,
+                            @Value("${mall.ai.comment-reply-suggestion.read-timeout-ms:60000}") int suggestReadTimeoutMs) {
         this.commentAiDao = commentAiDao;
         this.internalToken = internalToken;
         this.pool = new ThreadPoolExecutor(1, 2, 60L, TimeUnit.SECONDS,
@@ -104,14 +123,19 @@ public class CommentAiService {
         }, new ThreadPoolExecutor.AbortPolicy());
         if (baseUrl == null || baseUrl.isBlank()) {
             this.restClient = null;
+            this.suggestClient = null;
             LOGGER.warn("未配 mall.ai.base-url ⇒ 评价分析功能未开（评价提交照常，六列保持 NULL）");
         } else {
             SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
             factory.setConnectTimeout(connectTimeoutMs);
             factory.setReadTimeout(readTimeoutMs);
             this.restClient = RestClient.builder().baseUrl(baseUrl).requestFactory(factory).build();
-            LOGGER.info("评价分析口就绪 base_url={} connect={}ms read={}ms queue={}",
-                    baseUrl, connectTimeoutMs, readTimeoutMs, queueSize);
+            SimpleClientHttpRequestFactory suggestFactory = new SimpleClientHttpRequestFactory();
+            suggestFactory.setConnectTimeout(suggestConnectMs);
+            suggestFactory.setReadTimeout(suggestReadTimeoutMs);
+            this.suggestClient = RestClient.builder().baseUrl(baseUrl).requestFactory(suggestFactory).build();
+            LOGGER.info("评价分析口就绪 base_url={} connect={}ms read={}ms queue={}｜回复建议 read={}ms",
+                    baseUrl, connectTimeoutMs, readTimeoutMs, queueSize, suggestReadTimeoutMs);
         }
     }
 
@@ -223,6 +247,61 @@ public class CommentAiService {
 
     /** 一次分析的结果；异步路径忽略它，重分析口用它回报。 */
     public record AnalyzeOutcome(boolean analyzed, String reason, Long productId) {
+    }
+
+    /** 批259 · 一次回复建议的结果。`text` 只在 `ok=true` 时有值；失败只回 reason（⛔ 不回占位话术）。 */
+    public record SuggestionOutcome(boolean ok, String text, String reason) {
+    }
+
+    /**
+     * 批259 · 给一条评价起草**商家回复建议**（A5 第三片）。🔴 **一个字节都不写库**：
+     * 归档稿想要的那列 `suggested_reply` 在 `pms_comment` 没有位（加列 = DDL，AGENTS §2 我方无执行权），
+     * 而这一格的真实需求是"运营看着别扭、想有句话可改" ⇒ 起草完当场复制就够，
+     * 与 A6.2 营销建议同形（只出建议，落不落由人决定）。
+     *
+     * <p>三条不花的钱：{@code suggestClient} 没配（功能没开）/ 取不到正文 ⇒ **一次模型都不打**，
+     * 直接回 reason —— 与「证据不足不生成」那条纪律同源。
+     */
+    public SuggestionOutcome suggestReply(Long commentId) {
+        if (suggestClient == null) {
+            return new SuggestionOutcome(false, "", "disabled");
+        }
+        PmsComment comment = commentAiDao.selectForAnalysis(commentId);
+        if (comment == null || comment.getContent() == null || comment.getContent().isBlank()) {
+            LOGGER.info("comment_id={} 取不到可起草的正文 ⇒ 不调模型", commentId);
+            return new SuggestionOutcome(false, "", "no-content");
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("commentId", commentId);
+        body.put("productName", comment.getProductName() == null ? "" : comment.getProductName());
+        body.put("content", comment.getContent());
+        try {
+            ResponseEntity<String> response = suggestClient.post()
+                    .uri("/analysis/reply-suggestion")
+                    .header("X-Mall-Internal-Token", internalToken)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve()
+                    .toEntity(String.class);
+            JsonNode data = objectMapper.readTree(response.getBody() == null ? "{}" : response.getBody())
+                    .path("data");
+            boolean ok = data.path("ok").asBoolean(false);
+            String text = data.path("suggestedReply").asText("");
+            String reason = data.path("reason").asText(ok ? "" : "unknown");
+            // 🔴 可用 = 对面说成功 **且** 真有一段可复制的文本。本批自己的判据现证：只判 `ok` 时，
+            //    对面回 `ok=true, suggestedReply="   "` 会把三个空格当草稿一路递到后台弹窗（textarea 里一片空白，
+            //    运营读到的是"起草成功但没有字"）。⇒ 空白也收成不可用，且 reason 由我们起名（blank-draft）。
+            boolean usable = ok && !text.isBlank();
+            if (ok && !usable) {
+                reason = "blank-draft";
+            }
+            // 🔴 没起草成就只回 reason，⛔ 不许在这里替它编一句"感谢反馈"顶上
+            LOGGER.info("comment_id={} 回复建议 ok={} usable={} reason={} chars={}", commentId, ok, usable, reason, text.length());
+            return new SuggestionOutcome(usable, usable ? text : "", reason);
+        } catch (Exception e) {
+            LOGGER.warn("comment_id={} 回复建议这一跳失败：{}", commentId, e.getClass().getSimpleName());
+            return new SuggestionOutcome(false, "", e.getClass().getSimpleName());
+        }
     }
 
     /**

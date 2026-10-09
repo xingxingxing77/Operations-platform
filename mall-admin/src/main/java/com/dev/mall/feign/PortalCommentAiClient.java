@@ -33,4 +33,12 @@ public interface PortalCommentAiClient {
      */
     @RequestMapping(value = "/internal/comment/{id}/reanalyze", method = RequestMethod.POST)
     CommonResult<Map<String, Object>> reanalyze(@PathVariable("id") Long id);
+
+    /**
+     * 批259 · 起草一条评价的**商家回复建议**。portal 侧是同步实现（等一个完整模型往返，
+     * mall-ai 那一头最长 45 s ⇒ 这条 Feign 的读超时不能低于它），且 🔴 **零写库** ——
+     * 回的就是给运营看一眼、复制走的一段文本。
+     */
+    @RequestMapping(value = "/internal/comment-ai/reply-suggestion/{id}", method = RequestMethod.POST)
+    CommonResult<Map<String, Object>> replySuggestion(@PathVariable("id") Long id);
 }

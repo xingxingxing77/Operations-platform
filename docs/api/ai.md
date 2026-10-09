@@ -768,3 +768,65 @@ N=20/50/100 ⇒ 3.5/8.7/17.5 s），所以把候选池对半砍是**最省事**�
 - 改前（匿名直连 `127.0.0.1:8000`）：`/docs` **200**、`/redoc` **200**、`/openapi.json` **200 / 12,226 B / 8 条路由全列**（`/health`、`/chat/stream`、`/retrieval/search`、`/retrieval/insight`、`/text2sql/query`、`/analysis/comment`、`/analysis/summary`、`/analysis/summary/invalidate`）；
 - 改后（同法）：`/docs` **404**、`/redoc` **404**、`/openapi.json` **404**；`/health` 仍 200；
 - 聚合面（经网关 `:8202`，带后台登录态）：`GET /v3/api-docs/swagger-config` 的 `urls` = **`[mall-admin -> /mall-admin/v3/api-docs]`（非空对照）**，**不含 mall-ai**（+0/+60/+120s 三读稳定）。
+
+## 17. 商家回复建议 `POST /analysis/reply-suggestion`（批259 · 2026-10-10 落码 · 🔴 零写库）
+
+归档 v3.0 计划 `:326/:327` 那两格（`POST /comment/reply-suggestion/{id}` + `pms_comment.suggested_reply` 列）
+到今天**代码零命中**（`plan/04` §8 第 9 行）。本批按「**只回文本、一个字节都不写库**」交：那一列要落库就得加列 = DDL，
+而这一格的真实需求是「运营看着别扭、想有句话可改」⇒ 起草完当场复制就够（与 A6.2 营销建议同形：只出建议，落地要人点确认）。
+
+### 17.1 三跳与各自的鉴权（⛔ 浏览器只碰最后一跳）
+
+| 跳 | 路径 | 鉴权 | 入参 → 出参 |
+|---|---|---|---|
+| mall-ai | `POST /analysis/reply-suggestion` | `X-Mall-Internal-Token`（D41，缺/错 ⇒ **真 401**，不回显凭据） | `{commentId, content(1..2000), productName?}` → `data{ok, suggestedReply, reason, commentId, traceId}` + `X-Trace-Id`；模型不可用 ⇒ **200** + `X-AI-Fallback: true` + `ok=false` |
+| mall-portal | `POST /internal/comment-ai/reply-suggestion/{id}` | 同上（`InternalAuthInterceptor`，`/internal/**`） | 读 `pms_comment` 原文后转调上一跳；出参同形状（`data{commentId, ok, suggestedReply, reason}`） |
+| mall-admin | `POST /comment/{id}/ai-reply-suggestion` | 🔴 **后台登录态**（⛔ 不是 `/internal/**`，⛔ 不进网关白名单） | Feign `PortalCommentAiClient#replySuggestion` 转调；拿不到响应 ⇒ 造一个 `ok=false + reason=no-response`，**不**回 `ok=true` 空壳 |
+| 浏览器（mall-admin-web） | 评价列表操作列「回复建议」 | 后台登录态（`utils/http.ts` 带 token） | 弹窗显示只读文本 + 一句「未保存」；`ok=false` 如实显示 `reason` |
+
+三条硬边界：
+
+- 🔴 **零写库**：三跳没有任何一处 `UPDATE pms_comment`。判据 = `CommentAiSuggestionTest` 与
+  `AdminCommentAiReplySuggestionTest` 里的 `Mockito.verifyNoInteractions(dao)` / 无 mapper 桩（§17.4）。
+- 🔴 **单用户点一次花一次钱** ⇒ mall-ai 侧 `max_tokens=4000 / 45 s` 沿用 `comment_analysis.py:64-73` 那把**一手读数**，
+  portal 侧给这一路另配第二枚 `RestClient`（读超时 60 s，键 `mall.ai.comment-reply-suggestion.read-timeout-ms`）：
+  ⛔ 不复用分析那枚 35 s 客户端 —— 那一跳会在模型还在等时被掐断，症状是「偶尔超时」，最难查的那种。
+- 🔴 **不编的具体形式**（两条守卫都可账读数）：草稿里**每一串数字**必须能在「商品名 + 评价正文」里逐字找到，
+  否则 `reason=invented-number:<那一串>`；禁词表（退款/补偿/保证/一定/好评返…）命中即 `reason=forbidden-promise:<那个词>`。
+  产物会被复制进真实客服对话，所以这里是**黑名单守「不能说什么」**，不是提示模型「别编」。
+
+### 17.2 失败面（五种分得开，⛔ 一种都不包装成「成功但平庸」）
+
+| 情形 | `ok` | `reason` | 出处 |
+|---|---|---|---|
+| 正文为空（评价没内容） | false | `empty-content` | `reply_suggestion.py:73` —— 🔴 **一次模型都不打** |
+| portal 取不到行 / 正文空白 | false | `no-content` | `CommentAiService#suggestReply` 早退，同样不打模型 |
+| 功能没配 base-url | false | `disabled` | 同上（缺配置=这功能没开，⛔ 不是起不来） |
+| 对面出的不合形状 | false | `no-json` / `unbalanced-json` / `bad-json:*` / `json-not-object` / `no-reply-field` / `too-short` / `too-long` | `parse_suggestion` |
+| 通道断 / 超时 | false | 异常类型名 / `timeout` | mall-ai 与 portal 两侧各自收敛，⛔ 不抛回业务线程 |
+| 后台那一跳没拿到响应 | false | `no-response` | `AdminCommentController#aiReplySuggestion` |
+| `ok=true` 但文本是空白 | false | `blank-draft` | 🔴 本批判据抓出的真缺陷（见 §17.4），由 portal 自己起名 |
+
+### 17.3 成本与读面
+
+- `cost.CAPABILITIES` 注册了 **`reply_suggestion`**（`app/cost.py`）：⛔ 不注册就永远不在分账上，
+  判据 `test_usage_is_recorded_under_its_own_capability` 专打这一条（变异 HG3 现证它会红）。
+- 第七列 `ai_suspicion`（批257 写的）本批补上**读面**：`PmsCommentWithAi` 加 `aiSuspicion`，
+  `dao/PmsCommentAiListDao.xml` 的列清单加 `c.ai_suspicion` ⇒ 后台评价列表 popover 多出「可疑」一行。
+  🔴 前端 `aiSuspicionText(null)` 回「未判定」，⛔ 不回「正常」（`mall-admin-web/src/utils/commentAi.ts`）。
+- ⚠️ §16 那条「`/openapi.json` = 12,226 B / **8 条路由**」是 2026-10-08 批243 的快照，本批加了
+  `/analysis/reply-suggestion` ⇒ 复现那个读数要重新数（旧行按 AGENTS §2 不改）。
+
+### 17.4 判据读数（批259 一手）
+
+- `mvn -o test`：**BUILD SUCCESS / 58.58 s**，逐模块 32/0/**130**/37/**225**/0/10 ⇒ 门禁 **427 → 434**
+  （+7 = portal `CommentAiSuggestionTest` 3→6、admin 新建 `AdminCommentAiReplySuggestionTest` 4 条）。
+  上一档 427 是本轮早先（批257 主代码动过之后）复跑得到的数，见 `plan/04` §8 与批259 日志。
+- `mall-ai` pytest：**606 passed**（`tests/test_reply_suggestion.py` 12 条；本轮起点 594 = 批258）。
+- `mall-admin-web`：`npm run type-check` 零错，`vitest run` **26 files / 198 tests 全绿**（`commentAi.spec.ts` 11→15），`eslint` 四个改动文件 0 报错。
+- 六发变异逐发有牙（工装 `.qoder-tmp/w4-mutate.py`，逐条恢复后 sha256 相同）：HG1 摘禁词表 ⇒ 1 红；
+  HG2 摘数字可核 ⇒ 1 红；HG3 摘记账 ⇒ 1 红；HG4 把 portal 的映射换成「照对面 `ok` 透传」⇒ **2 红**；
+  HG5 把后台空壳的 `ok=false` 改成 `true` ⇒ 2 红；HG6 把前端兜底「未判定」改成「正常」⇒ 2 红。
+- 🔴 变异轮自己产出一条**真缺陷**（不是判据缺陷）：`ok && !text.isBlank()` 只判了 `ok` 时，
+  对面回 `ok=true, suggestedReply="   "` 会把三个空格当草稿递到后台弹窗 ⇒ 现在收成 `ok=false + blank-draft`。
+  这条是新增判据 `blankTextUnderOkTrueIsStillRejected` 第一次跑就抓出来的（前四条判据都走早退分支，抓不到响应映射那一格）。

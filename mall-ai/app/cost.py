@@ -29,6 +29,8 @@ CAPABILITIES: tuple[str, ...] = (
     "marketing",         # A6.2 营销建议
     "rerank_l2",         # A2.2 云端 listwise 精排
     "summary",           # A5 第二片：商品维度评价摘要（批169）
+    "reply_suggestion",   # A5 第三片：商家回复建议起草（批259）—— 🔴 只回文本、零写库，但**照样花钱**，
+                          #    所以必须单列一格；不注册进这里就等于那一档永远不在账上（会被读成"没用过"）
     # 🆕 批112：nightly 的 LLM-as-Judge 裁判那一发 —— **评估侧自己的开销**，⛔ 不并进被评能力
     #    （并进去 ⇒ "产品调用数"与"评估调用数"混在一行，读不出评估本身花了多少）。
     #    产品进程里它恒为 0（正常）；调用点唯一 = `jobs/nightly_eval.py::collect_and_record`。

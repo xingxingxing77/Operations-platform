@@ -34,6 +34,13 @@ public class AdminCommentController {
     @Autowired
     private CommentAiReanalysisService commentAiReanalysisService;
 
+    /**
+     * 批259 · 回复建议的转调客户端（服务端到服务端，{@code X-Mall-Internal-Token} 由
+     * {@code PortalRefundFeignConfig} 注入 ⇒ 浏览器拿不到那把凭据，这条口只认后台登录态）。
+     */
+    @Autowired
+    private com.dev.mall.feign.PortalCommentAiClient portalCommentAiClient;
+
     @Operation(summary = "分页查询评价（含 A5 的六列分析结果）")
     @RequestMapping(value = "/list", method = RequestMethod.GET)
     @ResponseBody
@@ -92,6 +99,38 @@ public class AdminCommentController {
         data.put("commentId", id);
         data.put("accepted", true);
         data.put("status", "submitted");
+        return CommonResult.success(data);
+    }
+
+    /**
+     * 批259 · 给一条评价起草**商家回复建议**（FA4 面板的「生成回复建议」按钮打这条）。
+     *
+     * <p>三条边界：
+     * <ul>
+     *   <li>落在 {@code AdminAuthWebConfig} 的 {@code /**} 之下 ⇒ **要后台登录态**；⛔ 不是
+     *       {@code /internal/**}，也不进网关白名单。</li>
+     *   <li>🔴 <b>零写库</b>：这一条只把文本回给页面，复制谁手上由人决定。归档稿要的
+     *       {@code suggested_reply} 那一列在 {@code pms_comment} 没有位 —— 加列 = DDL
+     *       （AGENTS §2 我方无执行权），而这一格的需求本来就是"有句话可改"。</li>
+     *   <li>同步等一个模型往返（mall-ai 侧单发上限 4000 tok / 45 s）⇒ Feign 读超时要盖得住；
+     *       没起草成时回的是 {@code ok=false + reason}，⛔ 不回一句占位客气话。</li>
+     * </ul>
+     */
+    @Operation(summary = "起草一条评价的商家回复建议（同步；只回文本、零写库）")
+    @RequestMapping(value = "/{id}/ai-reply-suggestion", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> aiReplySuggestion(@PathVariable Long id) {
+        CommonResult<Map<String, Object>> got = portalCommentAiClient.replySuggestion(id);
+        if (got == null || got.getData() == null) {
+            // 转调没拿到响应就是没拿到：⛔ 不许造一个 ok=true 的空壳让前端以为起草好了
+            Map<String, Object> empty = new LinkedHashMap<>();
+            empty.put("commentId", id);
+            empty.put("ok", false);
+            empty.put("reason", "no-response");
+            return CommonResult.success(empty);
+        }
+        Map<String, Object> data = new LinkedHashMap<>(got.getData());
+        data.putIfAbsent("commentId", id);
         return CommonResult.success(data);
     }
 }

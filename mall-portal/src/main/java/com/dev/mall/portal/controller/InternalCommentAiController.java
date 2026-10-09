@@ -9,6 +9,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Controller;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -56,6 +57,24 @@ public class InternalCommentAiController {
         out.put("rows", rows);
         out.put("pending", commentAiFailLogDao.countByStatus("PENDING"));
         out.put("resolved", commentAiFailLogDao.countByStatus("RESOLVED"));
+        return CommonResult.success(out);
+    }
+
+    /**
+     * 批259 · 给一条评价起草**商家回复建议**（A5 第三片）。🔴 只回文本、零写库；
+     * 路径挂在 {@code /internal/comment-ai/**} 下由内部凭据统一守（D41），⛔ 不进网关白名单 ——
+     * 这一跳每次真花模型的钱，浏览器要它必须走 mall-admin 那枚带登录态的代理口。
+     */
+    @Operation(summary = "起草一条评价的商家回复建议（同步；只回文本、零写库）")
+    @RequestMapping(value = "/reply-suggestion/{id}", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> replySuggestion(@PathVariable Long id) {
+        CommentAiService.SuggestionOutcome got = commentAiService.suggestReply(id);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("commentId", id);
+        out.put("ok", got.ok());
+        out.put("suggestedReply", got.text());
+        out.put("reason", got.reason());
         return CommonResult.success(out);
     }
 

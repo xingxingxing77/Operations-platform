@@ -1410,3 +1410,50 @@ HR5 载体换回 `configurable` 顶层 ⇒ 2 红（**含那条抓快照泄漏的
 ⚠️ 本批修掉两条测具自身缺陷（不修就是恒真与误判）：主判据第一版**没装 checkpointer** 因而第二轮压根进不到
 导购节点，"没再追问"是假绿；以及 `test_resume_value_never_reaches_the_snapshot` 被写成**同名两份**
 （Python 后定义盖掉前面的，我改的是一直没跑的那份）⇒ 现在跑前数定义数、跑后数变异红数。
+
+## 78. mall-ai 基线 594 → **606**、门禁 424 → **434**：回复建议三跳（批259 · A 档零服务 + 前端仓交叉）
+
+**取法与读数**：
+- `cd mall-ai && .venv/Scripts/python.exe -m pytest -q` → **606 passed / 10.02 s**（= 594 批258 基线 + **12 本批** = 新建 `tests/test_reply_suggestion.py`）。
+- `mvn -o test`（全仓）→ **BUILD SUCCESS / 58.58 s**，逐模块 `common 32 / mbg 0 / admin **130** / search 37 / portal **225** / gateway 10` = **434**。
+  🔴 增量拆两笔且**都属本批**：424 → 427（portal 新建 `CommentAiSuggestionTest` 3 条，本轮早先复跑现证）→ **434**
+  （同一批内再 +7 = 该类 3→6、admin 新建 `AdminCommentAiReplySuggestionTest` 4 条）。⛔ 别把 427 当上一批的数。
+- IT 档未跑（Docker 引擎未起）⇒ 照引 **279**（批245）。本批改了 `CommentAiService` 主代码，
+  🟡 **恢复后第一条命令** = §5 那条三模块合跑（带限内存 argLine）。
+- 前端仓（跨仓，本机同用户另一枚工作树 `E:/java-agent/mall-admin-web`）：`npm run type-check` **零错**、
+  `npx vitest run` **26 files / 198 tests 全绿**（`tests/unit/commentAi.spec.ts` 11 → **15**）、
+  `npx eslint` 四个改动文件 **0 报错**。
+
+**为什么三跳每一跳都要有自己的判据**：这一格的风险不是「文本好不好」，而是**失败时会不会谎报成功**。
+每一跳都各有一处「可以偷懒把失败说成成功」的位，所以判据按跳分档：
+
+| 跳 | 判据 | 钉的是哪一格 | 变异 |
+|---|---|---|---|
+| mall-ai | `test_forbidden_promise_blocks_and_reports_the_word` | 禁词命中 ⇒ 整条判不可用，且 reason 带出**那个词** | HG1 ⇒ 1 红 |
+| mall-ai | `test_invented_number_is_rejected_and_named` / `test_number_taken_from_the_input_is_allowed` | 数字可核（拒 + 放行两档成对，⛔ 只断拒会把「全拒」也判通过） | HG2 ⇒ 1 红 |
+| mall-ai | `test_overlong_and_undersized_drafts_are_rejected` | 长度带（超长 = 模型在自由发挥） | — |
+| mall-ai | `test_fenced_json_still_parses_but_garbage_does_not` | 围栏 JSON 收、垃圾不收（`no-json` / `unbalanced-json`） | — |
+| mall-ai | `test_empty_content_never_spends_a_generation` | 🔴 正文空 ⇒ **一次 `stream_text` 都不许调**（记账在调用之后，抽不到就露出来） | — |
+| mall-ai | `test_model_failure_becomes_unavailable_not_a_placeholder` | 失败收敛成不可用，⛔ 不返回占位客气话 | — |
+| mall-ai | `test_usage_is_recorded_under_its_own_capability` | 成本进 `reply_suggestion` 这一档（不注册就永远不在账上） | HG3 ⇒ 1 红 |
+| mall-ai | `test_endpoint_requires_internal_token` / `test_endpoint_returns_text_only_and_marks_failure_honestly` / `test_endpoint_rejects_oversized_content_by_contract` | 端点面：真 401、只回文本、`ok=false` 时 `suggestedReply` 必为空 | — |
+| portal | `disabledWhenNotConfigured` / `nothingToDraftNeverSpendsAGeneration` | 没配 base-url / 没正文 ⇒ 直接 reason，`verifyNoInteractions(dao)` 或早退（⛔ 先把请求发出去再等失败） | — |
+| portal | `transportFailureYieldsEmptyText` | 通道断 ⇒ text 为空 + reason 是异常类名（可对账） | — |
+| portal | `rejectedDraftIsStrippedToEmptyText` / `blankTextUnderOkTrueIsStillRejected` | 🔴 **响应映射那一格**（原四条全走早退分支，一格都没覆盖）：对面 `ok=false` 却带半截文本 ⇒ 丢掉；`ok=true` 却空白 ⇒ 收成 `blank-draft` | HG4 ⇒ **2 红** |
+| portal | `acceptedDraftPassesThroughVerbatim` | 上一条的阳性对照 + 内部凭据真的带上（桩口现读请求头） | HG4 ⇒ 不红则对照无效 |
+| admin | `noResponseNeverBecomesSuccess` / `nullDataIsTreatedAsNoResponse` | 转调拿不到 ⇒ `ok=false + no-response`，⛔ 不回 `ok=true` 空壳；没有草稿就不许出现 `suggestedReply` 键 | HG5 ⇒ 2 红 |
+| admin | `acceptedDraftPassesThroughVerbatim` / `rejectionReasonSurvivesTheHop` | 成功逐字透传（守卫不许把草稿也吃掉）+ reason 穿过这一跳不变 | — |
+| admin | `AdminCommentAiProxyGuardTest`（同批改口径 2 → 3 枚写口） | 🔴 新增写口**没把守卫判据放宽**：三道写口逐条循环断言，且代理口仍不得落进 `/internal/**` | — |
+| 前端 | `commentAi.spec.ts` 新增 4 条 | `aiSuspicionText`：六个码有中文、**null ⇒ 未判定**、陌生码原样显示、内联变异体（兜底写「正常」）与真实现不同值 | HG6 ⇒ 2 红 |
+
+**六发变异逐发有牙**（工装 `.qoder-tmp/w4-mutate.py`：每条落地后校验哨兵**只出现一次**、Python 先 `ast.parse`，
+跑完按哨兵反替换恢复并比对 sha256，六条 `restore=ok`）：HG1 摘禁词表 ⇒ 1 红；HG2 摘数字可核 ⇒ 1 红；
+HG3 摘记账 ⇒ 1 红；HG4 portal 映射换成「照对面 `ok` 透传」⇒ 2 红；HG5 后台空壳 `ok=false` 改 `true` ⇒ 2 红；
+HG6 前端兜底「未判定」改「正常」⇒ 2 红。
+
+⚠️ 本轮抓到**工装自己的两个缺陷**（不修就是假读数）：
+① 变异体一开始写成「删掉整段」（替换成空串）⇒ 恢复那步 `bytes.replace(b"", old)` 会把 old **插到文件开头**，
+`reply_suggestion.py` 当场 SyntaxError，随后两条变异的「没抓到红」全是假的（模块根本没导入）；
+现一律换成非空 `pass  # MUTANT-HGn` 并在跑前 `ast.parse` + 校哨兵唯一。② 同族第二发：给台账追加段落时用文本模式读
+（CRLF→LF 被吞）再二进制写回 ⇒ `docs/testing.md` 被写成 0 字节，靠 `git checkout --` 从我自己那一处未提交churn 恢复
+（HEAD 有 §77 的 1412 行）后按 **CRLF 字节级重贴**。⇒ 纪律复述一遍：**台账只按文件原本的换行形状追加，读用 rb、写用 wb**。

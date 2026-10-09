@@ -1638,3 +1638,59 @@ HR4 摘封顶 ⇒ 2 红、HR5 载体换回 configurable 顶层 ⇒ 2 红【含�
 **什么情况下推翻**：① 用户要"改道也必须走 resume"的原始语义 ⇒ 接受第 2 条那两笔回归重做 interrupt；
 ② 出现第三个需要跨轮的路由状态（那时 `agent_path` 该拆成"本轮路径"与"跨轮轨迹"两份，防环才有落点）；
 ③ 若 LangGraph 后续版本改了 metadata 记录规则（第 ④ 条读数随版本而变），那条哨兵判据会先红 —— 那是**期望的报警**，⛔ 不要把它改成宽松版。
+
+## D89(回复建议交成「三跳只回文本、零写库」的口，⛔ 不加 `suggested_reply` 列；两条上限沿用一手读数) 2026-10-10 02:0x 批259 执行 ⇒ 🟡 **禁词表与长度上限是本会话代定，文案口径待业务复核**
+
+**决的是什么**：归档 v3.0 计划 `:326/:327` 那两格要 `POST /comment/reply-suggestion/{id}` **并把草稿落到 `pms_comment.suggested_reply`**。
+现仓前者零命中、后者压根没有那一列（T-54 建的是六列，批257 补了第七列 `ai_suspicion`）。⇒ 两条路：补列（DDL）或改成不落库的起草口。
+
+**裁决：改成交「文本口」，理由是可执行性与需求本来形状一致，不是图省事。**
+1. 🔴 **加列 = DDL，执行权在用户/DBA**（AGENTS §2）。本批虽拿到过一次授权（批257 那列就是照授权走的），
+   但那条授权是「为 `ai_suspicion` 这次」，⛔ 不自作主张扩用 —— 而这一格的需求是「运营看着别扭、想有句话可改」，
+   **落库并不被需要**：草稿的价值在被复制之前，复制之后它属于客服对话，不属于评价行。
+2. **与 A6.2 营销建议同形**（`chains/marketing.py:1-4`：只出建议，落库在 Java 侧且要人点确认）。
+   两处共用一条纪律：**模型产物不自动变成业务事实**。
+3. 形状上三跳都**只回文本**：mall-ai `/analysis/reply-suggestion`（内部凭据）→ portal `/internal/comment-ai/reply-suggestion/{id}`
+   （读原文，⛔ 不写回）→ admin `/comment/{id}/ai-reply-suggestion`（后台登录态，浏览器只碰这一跳）⇒
+   内部凭据进不了浏览器产物这条红线不动。
+
+**两条取值是照一手读数抄的，⛔ 不是另拍的：**
+- `max_tokens=4000 / 45 s` 沿用 `comment_analysis.py:64-73` 那一次现证（同族 prompt 会让思考型模型推理 3626~3807 字，
+  上限给 2000 时 `content=0` 且 completion 恰好撞满 = **静默回空**）。
+- portal 为这一路建**第二枚 `RestClient`**（`mall.ai.comment-reply-suggestion.read-timeout-ms:60000`），不复用分析那枚 35 s：
+  复用会把这一跳在模型还在等的时候掐断，症状是「偶尔返回超时」。**代价**：本类从此有两枚客户端、两个读超时键，
+  多一个装配点（也因此给手搓夹具留了六参重载构造子，批166 那条教训照旧生效）。
+
+**「不编」做成两条可账读数的守卫，不做成提示词里的请求：**
+- 数字可核：草稿里每一串 `\d+` 必须在「商品名 + 评价正文」里逐字出现，否则 `reason=invented-number:<那一串>`
+  （订单号/金额/日期/电话全靠数字承载，一条规则挡四类）。
+- 禁词表（黑名单）：退款/补偿/保证/一定/马上发/好评返… 命中即 `reason=forbidden-promise:<那个词>`。
+  ⛔ 给不出「能说什么」的白名单，所以守「不能说什么」，并把命中做成读得出来的原因。
+- 失败一律收敛成「没起草成」（`ok=false` + reason），⛔ 不回一句通用客气话顶上去 ——
+  与「解析不出 ≠ 中性」（D87 第 3 条）是同一条红线的另一面：不许把"没做成"包装成"做成了但平庸"。
+
+**判据抓到一条真缺陷（不是判据缺陷）**：`SuggestionOutcome(ok && !text.isBlank(), ok ? text : "", reason)`
+只判 `ok` ⇒ 对面回 `ok=true, suggestedReply="   "` 时三个空格被当草稿递到后台弹窗（"起草成功但没有字"）。
+现收成 `ok=false + reason=blank-draft`（这一档是我们自己判的，所以原因由我们起名）。
+⚠️ 这条是**新增判据第一次跑就抓出来的**：原有四条都走"压根没发请求"的早退分支，响应映射那一格一条都没覆盖 ⇒
+**反证类判据堆得再多，也要先问"正常返回那一格谁在打"**。
+
+**代定项（🟡 待追认）**：① 禁词表 15 个词是本会话按「这句会被复制进真实客服对话」的后果范围拍的；
+② `MAX_REPLY_CHARS=200 / MIN_REPLY_CHARS=8`；③ 前端只给「复制走」而不给「保存草稿」按钮（同第 1 条裁决）。
+业务若要的是「草稿也进台账、可审计谁看过哪条建议」，那需要的是**另一张表**（不是 `pms_comment` 加列），另立一批。
+
+**读数**：门禁 **427 → 434**（+7 = portal 3→6、admin 新建 4 条，逐模块 32/0/130/37/225/0/10，BUILD SUCCESS / 58.58 s）；
+`mall-ai` pytest **606**（`tests/test_reply_suggestion.py` 12 条）；mall-admin-web `type-check` 零错 +
+`vitest` 26 files/198 tests 全绿（`commentAi.spec.ts` 11→15）+ `eslint` 改动文件 0 报错。
+六发变异逐发有牙（HG1~HG6，工装恢复后 sha256 相同）。🟡 侧车+浏览器真点未走（要起 mall-ai 与 admin 两枚 JVM）。
+
+**取证**：`mall-ai/app/chains/reply_suggestion.py`、`mall-ai/app/main.py`（`/analysis/reply-suggestion` 那一格）、
+`mall-ai/app/cost.py`（`reply_suggestion` 注册）、`mall-portal/.../CommentAiService.java`（第二枚客户端 + `suggestReply`）、
+`mall-portal/.../InternalCommentAiController.java`、`mall-admin/.../AdminCommentController.java`、
+`mall-admin/.../dto/PmsCommentWithAi.java` + `dao/PmsCommentAiListDao.xml`（读面露 `aiSuspicion`）、
+`mall-admin-web/src/{utils/commentAi.ts,apis/comment.ts,types/comment.d.ts,views/pms/comment/index.vue}`、
+`logs/2026-10-10-批259-回复建议三跳.md`、`docs/testing.md` §78、`docs/api/ai.md` §17。
+
+**什么情况下推翻**：① 业务明确要「建议也留痕」⇒ 另建建议表（含操作人与复制时间），⛔ 不要往 `pms_comment` 塞列；
+② 若这一格改成**异步**（像重分析那样排队 + 轮询）⇒ 第二枚 RestClient 与 60 s 读超时可以撤，但按钮的点一下花钱语义会变成排队积压，要重估；
+③ 禁词表若被业务判为过严（例如客服本来可以承诺补发）⇒ 表该按店铺策略配置化，而不是在代码里逐词争论。

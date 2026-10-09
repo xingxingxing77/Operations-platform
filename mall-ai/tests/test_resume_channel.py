@@ -86,7 +86,7 @@ def test_operator_guard_still_wins_over_the_hop_cap():
 # ===== 端点档：续答通道（§8 第 4 行）=====
 
 
-async def test_resume_fills_slots_that_free_text_alone_cannot(build_app):
+async def test_resume_fills_slots_that_free_text_alone_cannot(build_app, tmp_path):
     """R1（这批的主判据）：有 checkpointer 时，第一轮追问、第二轮带 resume 交结构化答案 ⇒ 不再追问。
     🔴 两条对照缺一不可（第一版本批这条是**恒真的**：没装 checkpointer 时第二轮根本进不到导购，
     "没再追问"是假象 —— 是我自己先把这条测具写错又当场抓到的，记进日志）：
@@ -95,7 +95,9 @@ async def test_resume_fills_slots_that_free_text_alone_cannot(build_app):
     """
     answer = "500 元以内 跑步用"                      # budget + scene 两个必填槽一次填满
     app = build_app(pieces=("这几款都合适。",))
-    async with open_checkpoint(path=".qoder-tmp/resume-r1.sqlite") as saver:
+    # ⚠️ 快照文件走 tmp_path：写死路径会让上一轮残留的 ask_retry 把「第一轮该追问」吃成 not-found
+    #    （本批全量跑现证：同一条判据在残留下直接红 —— 判据不许依赖上一轮干净）
+    async with open_checkpoint(path=str(tmp_path / "resume-r1.sqlite")) as saver:
         app.state.checkpoint_saver = saver
         app.state.cs_graph = build_graph(None, None, checkpointer=saver)
         status, _, raw = await turn(app)

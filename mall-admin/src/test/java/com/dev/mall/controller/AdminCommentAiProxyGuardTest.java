@@ -39,9 +39,18 @@ class AdminCommentAiProxyGuardTest {
 
     private static final AntPathMatcher MATCHER = new AntPathMatcher();
     private static final String PROXY_PATH = "/comment/997301/ai-reanalyze";
+    /**
+     * 本控制器上**会改数据或真花模型钱**的全部口（批259 起三条）。🔴 从"两条"扩到"三条"不是放宽断言：
+     * 这道守卫的用途恰恰是"新增写口必须在这里登记一次" ⇒ 新增一条就得改一次期望值。
+     * ⛔ 不许改成 containsAll / size 之类松散比较（那等于把守卫拆掉：下一道口悄悄加进来也没人红）。
+     */
+    private static final List<String> MUTATING_PATHS = List.of(
+            PROXY_PATH,
+            "/comment/997301/ai-reply-suggestion",
+            "/comment/997301/status");
 
     @Test
-    void mutatingEndpointsAreExactlyTheTwoKnownOnes() {
+    void mutatingEndpointsAreExactlyTheThreeKnownOnes() {
         List<String> mutating = new ArrayList<>();
         for (Method method : AdminCommentController.class.getDeclaredMethods()) {
             RequestMapping mapping = method.getAnnotation(RequestMapping.class);
@@ -51,8 +60,9 @@ class AdminCommentAiProxyGuardTest {
             mutating.addAll(List.of(mapping.value()));
         }
         // 阳性对照：GET /list 与 GET /ai-aspect 不算写 ⇒ 一个都没被扫进来（否则这条断言可能因"扫不到"恒真）
-        assertEquals(List.of("/{id}/ai-reanalyze", "/{id}/status"), mutating.stream().sorted().toList(),
-                "本控制器写端点应恰为这两条：" + mutating);
+        assertEquals(List.of("/{id}/ai-reanalyze", "/{id}/ai-reply-suggestion", "/{id}/status"),
+                mutating.stream().sorted().toList(),
+                "本控制器写端点应恰为这三条（新增要在这里登记一次）：" + mutating);
     }
 
     @Test
@@ -62,17 +72,21 @@ class AdminCommentAiProxyGuardTest {
 
         assertThat(registry.captured).as("后台登录守卫应当只注册一条").hasSize(1);
         CapturingRegistration guard = registry.captured.get(0);
-        assertTrue(guard.includes.stream().anyMatch(p -> MATCHER.match(p, PROXY_PATH)),
-                "代理口必须落在登录守卫的 include 模式内，实际 " + guard.includes);
-        assertFalse(guard.excludes.stream().anyMatch(p -> MATCHER.match(p, PROXY_PATH)),
-                "代理口不许进白名单，实际 " + guard.excludes);
+        for (String path : MUTATING_PATHS) {
+            assertTrue(guard.includes.stream().anyMatch(p -> MATCHER.match(p, path)),
+                    path + " 必须落在登录守卫的 include 模式内，实际 " + guard.includes);
+            assertFalse(guard.excludes.stream().anyMatch(p -> MATCHER.match(p, path)),
+                    path + " 不许进白名单，实际 " + guard.excludes);
+        }
     }
 
     @Test
     void proxyMustNotBeUnderTheInternalPrefix() {
         assertEquals("/internal/**", InternalAuthInterceptor.PATH_PATTERN);
-        assertFalse(MATCHER.match(InternalAuthInterceptor.PATH_PATTERN, PROXY_PATH),
-                "代理口若落进 /internal/**，浏览器那侧就得拿内部凭据 —— 那是本批明确不许的形状");
+        for (String path : MUTATING_PATHS) {
+            assertFalse(MATCHER.match(InternalAuthInterceptor.PATH_PATTERN, path),
+                    path + " 若落进 /internal/**，浏览器那侧就得拿内部凭据 —— 那是本批明确不许的形状");
+        }
     }
 
     /** 只有 POST/PUT/DELETE/PATCH 才算写；GET/HEAD 算读。缺 {@code method} 等于接受所有动词，按写处理。 */
