@@ -1357,3 +1357,28 @@ MR5 删 `finally` 那一句 ⇒ 1 红；MR6 让 sweep 碰 java_client ⇒ 1 红�
 这版 `langgraph-checkpoint-sqlite 3.1.1` 只有 `checkpoints` + `writes` **两张**表（没有 blobs 表）；
 `checkpoint` 列是 **msgpack 二进制**（首字节 `\x87`），`json_extract(...,'$.ts')` 三条 SQL 全 `FAIL malformed JSON`
 ⇒ 取时间戳必须走 `aget_tuple()`；`aput` 在 3.1.1 是**四参**（缺 `new_versions` 当场 `TypeError`）。
+
+## 76. mall-ai 基线 578 → **584**：可疑评价面（批257 · A 档零服务；同轮 mall-portal 门禁 210 条）
+
+**取法**：`cd mall-ai && .venv/Scripts/python.exe -m pytest -q` → **584 passed / 9.00 s**（= 578 批256 基线 + **6 本批**）。
+Java 侧 `mvn -o test -pl mall-portal` → **Tests run: 210, Failures: 0, Errors: 0 / BUILD SUCCESS / 26.368 s**。
+
+**增量 6 条全部在 `mall-ai/tests/test_comment_analysis.py`**（可疑面 = A5 那一次调用的第三个产出字段）：
+
+| 判据 | 钉的是哪一格 | 变异 |
+|---|---|---|
+| `test_suspicion_in_whitelist_passes_through` | 面内值原样带出 | — |
+| `test_suspicion_outside_face_becomes_none_not_normal` | 🔴 模型造出面外值（shua-dan）⇒ 收敛成 None（没判定），⛔ 不许回落 normal | MW1 回落 ⇒ 3 红 |
+| `test_missing_suspicion_is_none_while_analysis_still_succeeds` | 老形状（不带这一项）整条分析不许打死，且 suspicion is None | MW2 缺字段写 normal ⇒ 2 红 |
+| `test_suspicion_is_case_and_space_normalized` | 大小写/空格归一后再面内校验 | — |
+| `test_prompt_lists_every_suspicion_value_and_forbids_the_conclusion` | 取值面必须写在 **prompt 约束行那一段**（六值逐个断），且「不要下「这是刷单」那种结论」在 | MW3 摘约束行 ⇒ 1 红 |
+| `test_endpoint_returns_suspicion_and_keeps_null_honest` | 端点两档：带值得回来、没带必须回 null（这一格是 Java 那条 UPDATE 的上游） | MW1/MW2 各红一次 |
+
+**IT 面（🟡 未跑，Docker 引擎未起）**：`document/sql/upgrade-comment-suspicion.sql` 已挂进 portal
+`MallMysqlContainer.SCHEMA_SCRIPTS` 与 admin `AdminItMiddleware.SCHEMA_SCRIPTS`（只加列、不建表 ⇒ 两边
+`EXPECTED_TABLES` 现值 81 / 83 **不变**）。恢复后第一条命令：起引擎后
+`mvn -o -pl mall-portal test "-Dtest=CommentAiFailLogReplayIT" "-Dtest.excludedGroups=" "-Dsurefire.failIfNoSpecifiedTests=false" "-DargLine=<§5 那条>"`
+—— 那枚 IT 里有一条 UPDATE 的字面 SQL，能直接证「夹具库跑不跑得通第七列」。
+
+⚠️ 三条当场抓到并修掉的自身缺陷（详见 D87 末段）：散点式 prompt 断言 + 六个值写两处 ⇒ 变异摘不掉（两个真相）；
+变更单 §3.2 期望 7 而名单 6 枚（漏列新列自己）；Jackson 方法名 `isText()` 不存在（实名 `isTextual()`）。

@@ -59,6 +59,7 @@ final class AdminItMiddleware {
             //    夹具里没有它们，新 DAO 的 SQL 会在真 MySQL 上报 Unknown column（那是夹具缺件，不是代码病）。
             //    只加列、不建表 ⇒ EXPECTED_TABLES 仍 79。
             "upgrade-t54.sql",
+            "upgrade-comment-suspicion.sql",   // 🔴 批257 第七列 ai_suspicion（admin 读面要用）
             // 🔴 批76（A6.1）：三份，**顺序不能换** ——
             //    T-55 建 `pms_comment_ai_aspect` 表、T-56 建 `ums_risk_event` 表、T-57 建两片 `v_ai_*` **视图**，
             //    而 `v_ai_comment_aspect` 是 SELECT FROM `pms_comment_ai_aspect` 的 ⇒ 少了 T-55 会在

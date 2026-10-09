@@ -22,6 +22,10 @@
             ai_aspects      = #{aspects,jdbcType=VARCHAR},
             ai_keywords     = #{keywords,jdbcType=VARCHAR},
             ai_quality      = #{quality,jdbcType=INTEGER},
+            <!-- 批257 · 可疑面：🔴 `NULL` 与 `'normal'` 是两件事 —— NULL = 这一项没判定（mall-ai 没带、
+                 或带来的值不在面内），`normal` = 模型明确说看不出可疑。⛔ 不许在这里用 COALESCE 兜成
+                 'normal'：那等于在库里替每条评价编一个"正常"的结论（同 §3.6 那条「新列没被写进任何值」的口径） -->
+            ai_suspicion    = #{suspicion,jdbcType=VARCHAR},
             ai_model        = #{model,jdbcType=VARCHAR},
             ai_analyze_time = NOW()
         WHERE id = #{id}

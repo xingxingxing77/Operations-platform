@@ -29,6 +29,13 @@ ASPECTS: tuple[str, ...] = ('物流', '质量', '外观', '价格', '服务', '�
 
 SENTIMENTS: tuple[str, ...] = ('positive', 'neutral', 'negative')
 POLARITIES: tuple[str, ...] = ('positive', 'negative')
+# 批257 · 可疑判定面（W5，`plan/04` §8 第 10 行）。🔴 与 `ASPECTS` 同一条理由：**必须是有限集合** ——
+# 这一列会被后台按值筛（`ai_suspicion='template-repeat'` 拉一屏出来看），让模型自由造词等于把筛选面
+# 变成垃圾场。取值面刻意是「可疑的**形状**」而不是"这条是不是刷单"：后者是要人定的结论，
+# 前者是模型真能从文本里看见的东西。⛔ 不许在这里发明"置信度"那类它给不出来的东西。
+SUSPICIONS: tuple[str, ...] = ('normal', 'no-content', 'template-repeat', 'mismatch', 'ad', 'abuse')
+#: `None` 与 `'normal'` 是两件事：前者 = 这一项没判定（**不许**读成"正常"），后者 = 模型明确说正常。
+#: 口径与那六列的 `NULL = 未分析` 同源（`document/sql/upgrade-t54.sql:23-28` 的注释就是这么写的）。
 
 MAX_KEYWORDS = 5
 MAX_ASPECTS = 6
@@ -39,8 +46,13 @@ SYSTEM_PROMPT = (
     "你是电商评价分析器。只依据 <user_data> 里的评价正文，输出一个 JSON 对象，字段如下：\n"
     '{"sentiment":"positive|neutral|negative","quality":1-5 的整数,'
     '"aspects":[{"aspect":"<下面列表里的一项>","polarity":"positive|negative"}],'
-    '"keywords":["从正文里摘的词，最多 5 个"]}\n'
+    '"keywords":["从正文里摘的词，最多 5 个"],'
+    '"suspicion":"<下面可疑面里的一项>"}\n'
     f"aspect 只能取这些值：{'、'.join(ASPECTS)}。\n"
+    f"suspicion 只能取这些值：{'、'.join(SUSPICIONS)}"
+    "（normal=看不出可疑；no-content=凑字数/单字符/与商品无关；template-repeat=模板化重复措辞；"
+    "mismatch=说的与商品对不上；ad=留了联系方式或导流；abuse=辱骂或违规）。"
+    "🔴 只描述你**在正文里看到的形状**，⛔ 不要下「这是刷单」那种结论 —— 判刷单要用订单与账号数据，你没看到。\n"
     "⛔ keywords 必须是正文里**原样出现**的词，⛔ 不许造词、不许写正文里没有的依据；"
     "正文信息不足时 sentiment 取 neutral、aspects 与 keywords 给空数组。"
     "只输出 JSON，不要解释、不要 markdown 代码块。"
@@ -59,6 +71,9 @@ class Analysis:
     aspects: list[dict[str, str]] = field(default_factory=list)
     keywords: list[str] = field(default_factory=list)
     reason: str | None = None
+    # 批257：可疑面。🔴 缺省是 `None`（= 这一项没判定）而**不是** `'normal'` ——
+    # 把"没给"落成"正常"就是替数据编结论，与"解析不出 ≠ 中性"是同一条红线的两半（判据钉它）。
+    suspicion: str | None = None
 
 
 class CommentAnalyzer:
@@ -141,7 +156,14 @@ def parse_analysis(raw: str, source_text: str) -> Analysis:
         if text and text in source_text and text not in keywords and len(keywords) < MAX_KEYWORDS:
             keywords.append(text)
 
-    return Analysis(analyzed=True, sentiment=sentiment, quality=quality, aspects=aspects, keywords=keywords)
+    # 批257：suspicion 走**宽容但可见**那一档，与 sentiment/quality 的"不合规就整条判失败"刻意不同。
+    # 两条理由：① 这一列是新增面，老 prompt 出来的模型不会带它 —— 让它把已有的分析整条打死是回归；
+    # ② 但⛔ 绝不因为"没带"就写 `normal`：没判定 = NULL，写进库就是替这条评价编了一个结论。
+    raw_suspicion = str(payload.get('suspicion') or '').strip().lower()
+    suspicion = raw_suspicion if raw_suspicion in SUSPICIONS else None
+
+    return Analysis(analyzed=True, sentiment=sentiment, quality=quality, aspects=aspects,
+                    keywords=keywords, suspicion=suspicion)
 
 
 def _extract_json(raw: str) -> dict[str, Any]:

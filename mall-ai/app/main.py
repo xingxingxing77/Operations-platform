@@ -516,12 +516,14 @@ async def analyze_comment(request: Request, body: CommentAnalysisBody) -> JSONRe
                              "data": {"analyzed": False, "reason": f"model-{e}", "commentId": body.comment_id,
                                       "traceId": trace_id}},
                             headers={"X-AI-Fallback": "true", "X-Trace-Id": trace_id})
-    LOGGER.info("trace_id=%s 评价分析 comment_id=%s analyzed=%s sentiment=%s quality=%s aspects=%d keywords=%d usage=%s",
+    LOGGER.info("trace_id=%s 评价分析 comment_id=%s analyzed=%s sentiment=%s quality=%s aspects=%d keywords=%d suspicion=%s usage=%s",
                 trace_id, body.comment_id, got.analyzed, got.sentiment, got.quality, len(got.aspects),
-                len(got.keywords), getattr(state.llm_no_retry, "last_usage", None))
+                len(got.keywords), got.suspicion, getattr(state.llm_no_retry, "last_usage", None))
     return JSONResponse({"code": 200, "message": "success",
                          "data": {"analyzed": got.analyzed, "sentiment": got.sentiment, "quality": got.quality,
                                   "aspects": got.aspects, "keywords": got.keywords,
+                                  # 批257：`null` 必须是"没判定"，⛔ 不许在这里替它填 'normal'（编结论）
+                                  "suspicion": got.suspicion,
                                   "model": state.settings.llm_model, "reason": got.reason,
                                   "commentId": body.comment_id, "traceId": trace_id}},
                         headers={"X-Trace-Id": trace_id})

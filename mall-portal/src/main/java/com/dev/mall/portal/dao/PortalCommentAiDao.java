@@ -48,6 +48,7 @@ public interface PortalCommentAiDao {
                         @Param("aspects") String aspectsJson,
                         @Param("keywords") String keywords,
                         @Param("quality") Integer quality,
+                        @Param("suspicion") String suspicion,
                         @Param("model") String model);
 
     /**

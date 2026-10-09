@@ -336,6 +336,9 @@ public class CommentAiService {
                     toAspectsJson(data.path("aspects")),
                     joinKeywords(data.path("keywords")),
                     data.path("quality").isInt() ? data.path("quality").asInt() : null,
+                    // 批257 · 可疑面：🔴 只有 mall-ai 真给了字符串才写；缺字段 / 给 null / 给非文本 ⇒ **写 NULL**
+                    //（= 这一项没判定）。⛔ 不许 `asText("")` 或兜 'normal'：那是每条评价都盖一个"正常"的结论。
+                    data.path("suspicion").isTextual() ? data.path("suspicion").asText(null) : null,
                     data.path("model").asText(""));
             written.incrementAndGet();
             // 批200 · 分析成功 ⇒ 把这条评价名下所有 PENDING 销账（标 RESOLVED，行不删；旁账，自包 try）

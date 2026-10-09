@@ -1521,3 +1521,51 @@ Nacos 多一枚凭据、saver 自建表撞零 DDL 纪律、画像哨兵与跨轮
 🔴 反向提醒（同一份纸面包里也写了）：若"多实例"成真，**首选 MySQL 而不是 Postgres** —— 同业务库引擎、
 既有 DBA/备份/凭据路径、能与 `ums_member`/`oms_order` 同库 JOIN；代价是 LangGraph 无官方 MySQL saver
 （探社区包或手写 `BaseCheckpointSaver`）。
+
+## D87(可疑评价：值域用有界枚举不用布尔、不下「刷单」结论、NULL 与 normal 分两档) 2026-10-10 02:0x 批257 执行 ⇒ 🟡 **本会话按 `plan/04` §8 第 10 行代定，值域名单待业务复核**
+
+**决的是什么**：归档 v3.0 计划 `:322` 要的 `is_suspicious` 在现仓没有位（T-54 那六列里没有它）。要么补第七列，要么把这一格改成别的形状。
+
+**三条取值与理由（都是可执行性，不是好看）**：
+1. **有界枚举，不用布尔**：normal / no-content / template-repeat / mismatch / ad / abuse。后台要「按值筛出一屏来看」，
+   布尔只能回答是/否、运营拿到「是」也没有下一步；而枚举的每一项都是模型**能从文本里看见的形状**。
+   硬规矩沿用 `ASPECTS` 那条（`comment_analysis.py:26-28`）：值域必须有限，让模型自由造词等于把筛选面变成垃圾场。
+2. ⛔ **不下「这是刷单」的结论**：判刷单要订单与账号数据，评价文本里没有 ⇒ prompt 里明写只描述看到的形状。
+   这是 §6「归因强度不得超过证据」落在 prompt 上的形式。
+3. **`NULL` 与 `'normal'` 分两档**：列上 `NULL DEFAULT NULL`（不 COALESCE），Java 只在 `isTextual()` 为真才写值。
+   把「没判定」写成「正常」= 替每条评价编一个结论，与「解析不出 ≠ 中性」（`comment_analysis.py:9`）是同一条红线的两半。
+
+**为什么不挪用 `ai_quality` 省掉这次 DDL**：它最像「可疑度」，但把「质量低」读成「疑似刷单」是**语义错误**
+—— 低质量评价大量存在且无害，这么用这条筛选面第一天就不可信；`ai_keywords`/`ai_aspects` 是原文证据的容器，
+「不编」判据钉着，更不能用。⇒ 老实补列。
+
+**代价 / 什么情况下不成立**：多一列 = 多一次 DDL 与一个不回滚退不掉的写面；六个值是按本仓业务能想到的形状拍的，
+⚠️ **待业务复核** —— 若真实运营要的是「区分刷单与广告」这类更要命的结论，那需要账号侧特征，
+不是这条 prompt 能给的；那时这一列该拆成「形状」与「结论」两张面，而不是往这六个值里加词。
+
+**DDL 执行记录（用户授权的顺序走完）**：备份 → ALTER → 验证 → 删备份。库 = 云机 dev 库 `mall`（MySQL 8.0.27），
+工装 `.qoder-tmp/cloud-sql.ps1`（SQL 经 base64 进容器、口令不出云机）。
+一手读数：预检 `cols=23 / rows=14 / 六枚 ai_ 列齐` → 备份表 `pms_comment_bak_w257` `14 行 / 23 列` →
+§2 唯一副作用段 `add column ai_suspicion varchar(24) NULL DEFAULT NULL after ai_quality` →
+验证 `total_cols=24`、`ai 列 = ai_sentiment,ai_aspects,ai_keywords,ai_quality,ai_suspicion,ai_model,ai_analyze_time`（七枚）、
+老列一条没少、`susp_shape=varchar(24)/YES/NULL`、`rows=14` 不变、`written=0`（老代码不感知的可执行形式）→
+`DROP` 备份表并现证 `bak_left=0`。⛔ 生产与其他环境未执行（不在本批射程）。
+
+**判据与读数**：`tests/test_comment_analysis.py` 14 → **20**（+6 条）⇒ `baseline_mallai_pytest` **578 → 584**；
+变异三发逐发有牙（MW1 面外值回落 normal ⇒ 3 红、MW2 缺字段写 normal ⇒ 2 红、MW3 摘掉取值面约束行 ⇒ 1 红）。
+Java：`mvn -o test -pl mall-portal` → **Tests run 210 / Failures 0 / Errors 0 / BUILD SUCCESS / 26.368 s**。
+🟡 IT 未跑（Docker 引擎未起）；`upgrade-comment-suspicion.sql` 已挂进两份夹具清单
+（portal `MallMysqlContainer.SCHEMA_SCRIPTS`、admin `AdminItMiddleware.SCHEMA_SCRIPTS`；只加列不建表 ⇒ `EXPECTED_TABLES` 81/83 不变）。
+
+**本批抓到两条判据自己的缺陷（不修就是恒真）**：① 第一版 prompt 断言是散点式 `value in SYSTEM_PROMPT`，
+而我把六个值在**约束行与括号说明里各写了一遍** ⇒ 变异摘掉约束行后 20 条全绿（§6.2 那一类，根因 = 同一事实两处真相）；
+现改钉「`suspicion 只能取这些值：` 这一行 + 紧随其后那一段」。② 变更单 §3.2 期望写 7、`IN` 名单只有六枚
+（漏了 `ai_suspicion` 自己）⇒ 现库跑出 6，那条验收集永远验不出新列在不在；补正名单后复跑 = 7。
+③（工装）Jackson 的方法名我按 Python 直觉写成 `isText()` ⇒ 编译当场 `找不到符号`，实名 `isTextual()`。
+
+**取证**：`mall-ai/app/analysis/comment_analysis.py`（SUSPICIONS + prompt 约束行 + 面内校验）、
+`mall-ai/tests/test_comment_analysis.py`、`document/sql/upgrade-comment-suspicion.sql`、
+`mall-portal/.../PortalCommentAiDao.xml`、`mall-portal/.../CommentAiService.java`、`logs/2026-10-10-批257-可疑评价面.md`、`docs/testing.md` §76。
+
+**什么情况下推翻**：① 业务复核给出不同的名单（名单是代定，不是标准）；② 要做「结论级」判定（是否刷单）⇒
+本列必须拆成形状与结论两张面并引入订单侧特征，⛔ 不许往这六个值里加结论词。

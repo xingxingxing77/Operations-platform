@@ -49,7 +49,11 @@ final class MallMysqlContainer {
             //    挂它是因为本批新写的 DAO+XML **六条语句全钉在这张表上** —— 夹具库里没有它，
             //    「语句在真 MySQL 上跑不跑得通」就只剩 mock 测过（同批167 挂 T-54 的理由）。
             //    整份脚本零 `DROP TABLE`（只有 CREATE IF NOT EXISTS）⇒ 安全进夹具；表数 +1。
-            "upgrade-comment-ai-fail.sql");
+            // 🔴 批257：T-54 那六列之外的**第七列 `ai_suspicion`**（可疑面回写面）。
+            //    必须挂它：本批 `updateCommentAi` 的 SET 里加了这一列 ⇒ 夹具库里没有就直接
+            //    `Unknown column` —— 那是夹具缺件，不是代码病（批167/批200 同一口径）。
+            //    整份脚本只有 §2 一段 ALTER、零 DROP ⇒ 表数不变，`EXPECTED_TABLES` 照旧 81。
+            "upgrade-comment-suspicion.sql");
 
     /** T0 实测读数：MySQL 5.7 的 dump + 若干 upgrade 灌进 mysql:8.0 = 78 张表；🔴 批76 加 T-56 那张表 ⇒ **79**；
      *  🔴 批142 加 T-53 那张表（抽出来的建表段夹具）⇒ **80**；🔴 批200 加批165 失败账那张表 ⇒ **81** */

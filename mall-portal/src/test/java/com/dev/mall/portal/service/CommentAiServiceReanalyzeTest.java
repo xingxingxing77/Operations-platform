@@ -54,7 +54,7 @@ class CommentAiServiceReanalyzeTest {
         assertThat(outcome.reason()).isNotBlank();
         Mockito.verify(dao).selectForAnalysis(7001L);                       // 阳性对照：真的走到了取数这一步
         Mockito.verify(dao, Mockito.never()).updateCommentAi(Mockito.any(), Mockito.any(), Mockito.any(),
-                Mockito.any(), Mockito.any(), Mockito.any());
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
         Mockito.verify(dao, Mockito.never()).upsertAspectCount(Mockito.any(), Mockito.any(),
                 Mockito.anyInt(), Mockito.anyInt(), Mockito.anyInt());
     }
@@ -72,6 +72,6 @@ class CommentAiServiceReanalyzeTest {
         assertThat(outcome.reason()).isEqualTo("no-content");
         assertThat(outcome.productId()).isEqualTo(27L);
         Mockito.verify(dao, Mockito.never()).updateCommentAi(Mockito.any(), Mockito.any(), Mockito.any(),
-                Mockito.any(), Mockito.any(), Mockito.any());
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
     }
 }

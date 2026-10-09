@@ -53,7 +53,7 @@ class CommentAiSweepTest {
         assertThat(outcome.reason()).isEqualTo("no-content");
         Mockito.verify(dao).markAttempt(7001L);
         Mockito.verify(dao, Mockito.never()).updateCommentAi(Mockito.any(), Mockito.any(), Mockito.any(),
-                Mockito.any(), Mockito.any(), Mockito.any());
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
     }
 
     @Test
@@ -67,7 +67,7 @@ class CommentAiSweepTest {
         assertThat(outcome.analyzed()).isFalse();
         Mockito.verify(dao, Mockito.never()).markAttempt(Mockito.any());
         Mockito.verify(dao, Mockito.never()).updateCommentAi(Mockito.any(), Mockito.any(), Mockito.any(),
-                Mockito.any(), Mockito.any(), Mockito.any());
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
     }
 
     @Test

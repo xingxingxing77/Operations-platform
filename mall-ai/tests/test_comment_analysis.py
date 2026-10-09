@@ -15,8 +15,8 @@ import pytest
 from openai import RateLimitError
 
 from app import main as app_main
-from app.analysis.comment_analysis import (ASPECTS, AnalysisUnavailable, CommentAnalyzer,
-                                            parse_analysis)
+from app.analysis.comment_analysis import (ASPECTS, SUSPICIONS, SYSTEM_PROMPT, AnalysisUnavailable,
+                                            CommentAnalyzer, parse_analysis)
 from conftest import install_llm
 
 SRC = '物流很快，包装完好。就是价格比别家贵了点，续航一般。'
@@ -174,3 +174,58 @@ async def test_model_failure_degrades_without_writing_anything(build_app):
     status, headers, data = await post_analysis(app, token='pytest-internal-token', payload=BODY)
     assert status == 200 and data['analyzed'] is False and data['reason'] == 'model-no-json'
     assert headers.get('x-ai-fallback') == 'true'
+
+# ===== 批257 · 可疑面（W5）：取值面有界 + 没判定不许读成正常 =====
+
+
+def test_suspicion_in_whitelist_passes_through():
+    got = parse_analysis(json_text({**GOOD, 'suspicion': 'template-repeat'}), SRC)
+    assert got.suspicion == 'template-repeat'
+
+
+def test_suspicion_outside_face_becomes_none_not_normal():
+    """🔴 这批最有牙的一条：模型造出一个面外的值（比如它自己写 shua-dan），
+    处理必须是「这一项没判定」，⛔ 不许回落到 `normal` —— 那等于替这条评价编一个结论。"""
+    got = parse_analysis(json_text({**GOOD, 'suspicion': 'shua-dan'}), SRC)
+    assert got.suspicion is None, '面外值回落 normal 就是编造'
+    assert got.analyzed is True, '但整条分析不许因此打死（这一列是新增面，不是既有判据的前提）'
+
+
+def test_missing_suspicion_is_none_while_analysis_still_succeeds():
+    """阳性对照 + 回归护栏：老形状（不带这一项）照样分析成功，且 `suspicion` 是 None。"""
+    got = parse_analysis(json_text(GOOD), SRC)
+    assert got.analyzed is True and got.suspicion is None
+    assert (got.sentiment, got.quality) == ('positive', 4), '既有三条判据不许因为我加一列而变'
+
+
+def test_suspicion_is_case_and_space_normalized():
+    got = parse_analysis(json_text({**GOOD, 'suspicion': '  No-Content '}), SRC)
+    assert got.suspicion == 'no-content'
+
+
+def test_prompt_lists_every_suspicion_value_and_forbids_the_conclusion():
+    """取值面必须写进 prompt 的**约束行**里（不写就等于让模型自由发挥）。
+    🔴 断言刻意钉在「`suspicion 只能取这些值：` 这一句 + 紧跟其后的那一段」上，⛔ 不写
+    `value in SYSTEM_PROMPT` 那种散点断言 —— 本批第一版就是这么写的，结果我把六个值同时在
+    约束行和括号说明里各列了一遍，变异 MW3 摘掉约束行后**六个值仍然在 prompt 里**、判据照样绿
+    （§6.2 的"摘掉守卫仍全绿"，根因是同一事实被写了两处 = 两个真相）。"""
+    marker = 'suspicion 只能取这些值：'
+    assert marker in SYSTEM_PROMPT, '约束行整行不见了，判据必须当场红'
+    face = SYSTEM_PROMPT.split(marker, 1)[1].split('\n', 1)[0]
+    for value in SUSPICIONS:
+        assert value in face, '%s 不在约束行那一段里（实际那段：%s）' % (value, face[:120])
+    assert '不要下「这是刷单」那种结论' in SYSTEM_PROMPT
+
+
+async def test_endpoint_returns_suspicion_and_keeps_null_honest(build_app, monkeypatch):
+    """端点面两档都要量：带值得回来；没带必须回 `null` 而⛔ 不是 'normal'。
+    （Java 侧 `CommentAiService` 直接拿这个字段写库 ⇒ 这一格是那条 UPDATE 的上游。）"""
+    app = build_app()
+    install_llm(monkeypatch, pieces=(json_text({**GOOD, 'suspicion': 'ad'}),))
+    _, _, data = await post_analysis(app, token='pytest-internal-token', payload=BODY)
+    assert data['suspicion'] == 'ad'
+
+    app = build_app()
+    install_llm(monkeypatch, pieces=(json_text(GOOD),))
+    _, _, data = await post_analysis(app, token='pytest-internal-token', payload=BODY)
+    assert data['suspicion'] is None, '没判定被写成 normal = 在库里替用户编结论'
