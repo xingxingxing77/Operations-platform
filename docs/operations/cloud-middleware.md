@@ -402,3 +402,25 @@ from (select concat_ws('#', ifnull(cast(`col` as char),'\N'), ...) x from `tbl`)
 🔴 **Redis 主库搬 RDB 的正确姿势（三段日志佐证，别信"放文件就行"）**：AOF 开着时 ① 把 `dump.rdb` 拷进**正在跑**的容器 ⇒ 下次保存被空 RDB 覆盖；② 清掉 `appendonlydir` 后重启 ⇒ Redis 7 只新建**空 AOF 基文件**，`dbsize=0`（不回落读 RDB）；③ 正解 = 停容器 → 卷里 `rm -rf appendonlydir dump.rdb` → 拷入云机 RDB → **`--appendonly no` 起一次**（读到 112 键）→ `CONFIG SET appendonly yes` 触发 AOF 重写 → 拆临时容器 → compose 正常起。
 
 ⚠️ **MySQL 本机副本的新鲜度**：批276 灌的是 20:40 的 dump（当时 83/83 内容 md5 全等）。云机此后若有新写，本机即落后 ⇒ **刷新流程 = 先 `b276-pull.py mysql` 重导，再 `docker volume rm commercemind_mysql-data` 后重灌**。
+
+### 15.7 ES / MinIO 就位与"不重算"的重建路子（2026-10-10 批278 现测）
+
+**ES 五索引已按云机的 `_settings` + `_mapping` 在本机重建，4 个小索引的文档由拉回的 `_source` 重放**（`vec` 字段就在 `_source` 里 ⇒ 不需要 ollama 重算）：
+
+| 索引 | 本机 docs.count | 云机 | 说明 |
+|---|---|---|---|
+| `pms` | **110** | 110 | 🔴 这条同时是 mapping 的判据：同样 20 个源文档，在**动态 mapping** 下 `docs.count` 只有 **20**；带上云机的 nested mapping 才是 110 |
+| `ai_product_vector` | 20 | 20 | — |
+| `ai_faq_vector` | 48 | 48 | — |
+| `ai_comment_vector` | 4 | 4 | — |
+| `ai_bench_product_vector` | **0** | 10,000 | 🟡 差这一件：需起 ollama → `mall-ai/jobs/bench_load.py --products 10000 --seed 20261009`（≈4.7 min @35.37 doc/s） |
+
+- ⚠️ **`store.size` 不是相等判据**：本机 `pms` 36.6kb vs 云机 52.3kb、`ai_product_vector` 308kb vs 949kb（分片布局与 `_source` 压缩差异）⇒ 判据只认 `docs.count` / `_count`。
+- ⚠️ **重建路径的差别要记账**：云机的 `pms` 是 `importAll` 从现库生成的，本机这份是**重放云机的 `_source`** ⇒ 文档数相同但生成路径不同；要"同路径"就得在切换预演批里跑 `importAll`。
+- 重建脚本形状（可复用）：`DELETE /<idx>`（⛔ **DELETE 不带 body**）→ `PUT /<idx>`，body = 云机 `_settings` 铺平后**剥掉** `index.creation_date/uuid/version*/provided_name`（⛔ 别把 `{settings:{index:…}}` 再套一层，会拼成 `index.index.*`）→ `POST /_bulk?refresh=true`。
+
+**MinIO**：`cm-minio` 复用既有卷 `mall-minio-data`，桶 `mall` 读到 **239 个对象 / 24 MB**（商品图只有本机这一份）⇒ 复用卷这条设计成立。
+
+**MySQL 漂移判定**：批278 重拉了一份 dump 与批276 那份**逐行比**——行数 2677=2677、**只差 `-- Dump completed on …` 一行** ⇒ 云机在 20:40~21:18 之间**没有新写**，本机副本仍最新，**无需重灌**（将来刷新用同一条判据：重拉 → 比 sha/逐行 → 只有时间戳行不同就跳过导入）。
+
+**这条路线的两个前置（本批实测）**：Docker VM `vm.max_map_count = 262144`（ES 8 的下限，**刚好达标**）；`ollama` 本批未起 ⇒ 凡涉及向量重算的作业先起 ollama。
