@@ -2159,3 +2159,44 @@ PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b272-mutation.py                    
 当时 `commit avail` 只剩 ~1.0 GB（用户侧占用；批271 开工时 9.8 GB），侧车加载报 **`OSError: 页文件太小
 (os error 1455)`**；释放本会话进程后 avail ~3.7 GB 仍失败（加载 + int8 量化峰值更高）⇒ 两项判 🟡，
 **等内存空闲（需 ~4-5 GB commit 空闲）**。复现命令在 `logs/2026-10-10-批273-*.md` §5。
+
+## 93. 对齐作业写入档换 `_bulk`（批274 · Wave B / B3b · 零 LLM 花费 · mall-ai 基线 740 → **744**）
+
+批274 把 `jobs/embedding_job.py` 的**写入段**从逐条 `PUT ?refresh=true` 换成 `_bulk`
+（商品面 `run_tick` 与块面 `align_chunks` 同批换齐，分片 `_BULK_CHUNK = 1000`；写后显式 refresh 一次；
+⛔ `_update` 的 payload 就地补齐没动）。用户「按推荐做」放行；把 B3b 挂"归用户"的那个口径顾虑
+（判据⑤-4「≤60 秒可见」）**由读数消解**：
+
+**三档真 ES 实测（1000 条假向量、临时索引，`.qoder-tmp/b274-write-tiers.py`）**：
+
+| 档 | 写段墙钟 | doc/s | 可见性延迟 |
+|---|---|---|---|
+| A 逐条 `PUT ?refresh=true`（改前） | 19.27 s | 51.9 | 10 ms |
+| B `_bulk`（靠 ES 默认 1 s 自动 refresh） | 0.46 s | 2193 | 130 ms |
+| C `_bulk` + 末尾显式 `_refresh`（**落码档**） | 0.44 s + refresh 84 ms | 2270 | **16 ms** |
+
+⇒ ① 吞吐 **42-44×**；② 可见性 16 ms 与逐条档同量级 ⇒ ⑤-4 口径不变；③ 混批 upsert+delete 形状现证
+（`errors=false`、`_count` 对账通过）。
+
+**A/B（真 ES + 假源 + 假 embed 的整 tick 对读，1000 条；`.qoder-tmp/b274-tick-fake.py`）**：
+`build 24.75 s → 0.87 s`（**28.4×**）、第二发 `0.53 / 0.48 s` 幂等、`countAfter = 1000` 两档相同。
+🟡 真 embed 的端到端档（1000 条含真向量 / 生产 20 条真 tick）没跑——**内存门**（ollama 载模型 `os error 1455`）。
+
+**语义边界（`_bulk` ≠ embed 档，⛔ 别混）**：`_bulk` 是**部分成功**——`errors=true` 时前几条可能已写入。
+处置 = fail-loud 抛出（带失败条目）、已写的不回滚、失败的那些因 `src_hash` 未对上在**下个 tick** 重刷（自愈）。
+
+**判据 740 → 744（+4 新）**：① 写入是一次 `_bulk` 且 NDJSON 形状正确（need+gone 混批、`_id` 对）②
+部分失败 raise + 下个 tick 自愈（阳性对照）③ 写后 refresh 恰一次、幂等趟一次都不发 ④ `_BULK_CHUNK`
+分片（压到 2 ⇒ 5 条发 3 批）。**迁移 ~15 处旧断言**：`put_calls`/`delete_calls`（逐条端点）降级为**绊线**，
+主口径换 `bulk_calls / bulk_indexed / bulk_deleted`；🔴 关键迁移点：几条 `== 0` 断言（"批量失败一条不写"、
+"0 误删"）在 bulk 化后若不加 `bulk_calls == 0` 就**恒真假绿**（写走 bulk、逐条计数恒 0）。
+**变异 4 发逐发有牙**（M1 吞 `errors`｜M2 不 refresh｜M3 分片失效｜M4 delete 写成空 put），复原 sha256 全等。
+
+### 93.1 复现命令
+
+```bash
+cd mall-ai
+PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe ../.qoder-tmp/b274-write-tiers.py              # 三档：吞吐 + 可见性
+PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe ../.qoder-tmp/b274-tick-fake.py before|after    # 整 tick 对读
+PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b274-mutation.py                                      # 4 发变异 + 逐发 sha256 复原
+```

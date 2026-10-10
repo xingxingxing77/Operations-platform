@@ -81,9 +81,45 @@ async def _es_get(client: httpx.AsyncClient, base: str, path: str, body: dict | 
 
 #: 单页拉取条数。判据用 monkeypatch 把它压小来逼出分页路径（假 ES 会照 `search_after` 游标切片）。
 _SEARCH_PAGE = 500
+#: 写入分片：一次 `_bulk` 最多几条（与 `jobs/bench_load.py` 的 `bulk_chunk` 同档）。
+_BULK_CHUNK = 1000
 #: 块级面（faq / comment）的游标键：doc_id 是 `{行id}-{块号}` 字符串，字典序 ≠ 数值序，⛔ 不能拿它当 sort。
 FAQ_SORT = [{'faq_id': 'asc'}, {'chunk_no': 'asc'}]
 COMMENT_SORT = [{'comment_id': 'asc'}, {'chunk_no': 'asc'}]
+
+
+async def _bulk_write(client: httpx.AsyncClient, es: str, index: str,
+                      ops: list[tuple[str, str, dict | None]]) -> int:
+    """一次 `_bulk` 写完 `ops`（`('put', doc_id, doc)` / `('delete', doc_id, None)`），返回条数。
+
+    🔴 批274 / B3b：写入段从**逐条 `PUT ?refresh=true`** 换成 `_bulk`（+调用方在写完后显式
+    `_refresh` 一次）。三档真 ES 实测（1000 条）：逐条 **51.9 doc/s** vs `_bulk` **2193/2270 doc/s**，
+    写后显式 refresh 的**可见性延迟 16 ms**（与逐条档 10 ms 同量级）⇒ ⑤-4「≤60 秒可见」口径不受影响。
+
+    🔴 语义与 embed 档的「批量失败 ⇒ 一条不写」**不同（⛔ 别混）**：`_bulk` 是**部分成功** ——
+    `errors=true` 时前几条可能已写入。处置 = fail-loud 抛出（带上前几条失败原因）；已写的不回滚，
+    失败的那些因 `src_hash` 未对上会在**下个 tick** 被重刷（自愈），⛔ 不假装原子。
+    """
+    lines: list[str] = []
+    for op, doc_id, doc in ops:
+        if op == 'delete':
+            lines.append(json.dumps({'delete': {'_index': index, '_id': doc_id}}))
+        else:
+            lines.append(json.dumps({'index': {'_index': index, '_id': doc_id}}, ensure_ascii=False))
+            lines.append(json.dumps(doc, ensure_ascii=False))
+    payload = ('\n'.join(lines) + '\n').encode('utf-8')
+    resp = await client.request('POST', f'{es}/_bulk', content=payload,
+                                headers={'Content-Type': 'application/x-ndjson'}, timeout=180.0)
+    try:
+        body = resp.json()
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f'_bulk 响应不是 JSON（HTTP {resp.status_code}）：{resp.text[:200]}') from e
+    if resp.status_code >= 400:
+        raise RuntimeError(f'_bulk 失败 HTTP {resp.status_code}：{str(body)[:200]}')
+    if body.get('errors'):
+        bad = [item for item in (body.get('items') or []) if list(item.values())[0].get('error')][:3]
+        raise RuntimeError(f'_bulk 有失败条目：{json.dumps(bad, ensure_ascii=False)[:300]}')
+    return len(body.get('items') or [])
 
 
 async def _search_all(client: httpx.AsyncClient, es: str, index: str, body: dict,
@@ -230,12 +266,14 @@ async def run_tick(settings: Settings, *, dry_run: bool = False, es: str | None 
             res.payload_filled += 1
 
         embedder = Embedder(client, base_ollama)
-        # 🔴 批268：嵌入改批量（一次 /api/embed 一片，`embed_many` 保证返回与入参逐位对应），
-        #    ES 写入那半**一行没动**（仍是逐条 `PUT ?refresh=true`）—— 战役口径是"一批只动一个点"，
-        #    写入档要不要改 `_bulk` 是另一件事，读数在本批日志里量给它看。
+        # 🔴 批268 嵌入改批量（一次 /api/embed 一片，`embed_many` 保证返回与入参逐位对应）；
+        # 🔴 批274 / B3b 写入段也从逐条 `PUT ?refresh=true` 换成 `_bulk`（写后显式 refresh 一次）：
+        #    真 ES 三档实测（1000 条）51.9 → 2193/2270 doc/s，写后 refresh 的可见性延迟 16 ms
+        #    （与逐条档 10 ms 同量级）⇒ 判据⑤-4「≤60 秒可见」不受影响。
         need_texts = [f"{pms[pid]['name']} {pms[pid]['sub_title']} {pms[pid]['keywords']}".strip()
                       for pid in need]
         vectors = await embedder.embed_many(need_texts)
+        ops: list[tuple[str, str, dict | None]] = []
         for pid, vector in zip(need, vectors):
             f = pms[pid]
             doc = {'product_id': pid, 'name': f['name'], 'sub_title': f['sub_title'],
@@ -243,14 +281,13 @@ async def run_tick(settings: Settings, *, dry_run: bool = False, es: str | None 
                    'delete_status': 0, 'vec': vector,
                    'price': f.get('price'), 'pic': f.get('pic') or '',
                    'src_hash': src_hash(f['name'], f['sub_title'], f['keywords'])}
-            code, _ = await _es_get(client, base_es, f'/{index}/_doc/{pid}?refresh=true', doc, method='PUT')  # noqa: E501
-            if code not in (200, 201):
-                raise RuntimeError(f'upsert 商品 {pid} 失败 HTTP {code}')
-            res.embedded += 1
-        for pid in gone:
-            code, _ = await _es_get(client, base_es, f'/{index}/_doc/{pid}?refresh=true', None, method='DELETE')
-            if code not in (200, 404):
-                raise RuntimeError(f'删除商品 {pid} 失败 HTTP {code}')
+            ops.append(('put', str(pid), doc))
+        ops.extend(('delete', str(pid), None) for pid in gone)
+        for start in range(0, len(ops), _BULK_CHUNK):
+            await _bulk_write(client, base_es, index, ops[start:start + _BULK_CHUNK])
+        if ops:
+            await _es_get(client, base_es, f'/{index}/_refresh', None, method='POST')
+        res.embedded += len(need)
     res.seconds = round(time.monotonic() - t0, 2)
     log.info('tick 完成 pms=%d vector=%d embedded=%d deleted=%d unchanged=%d payload=%d 用时=%ss',
              res.pms_docs, res.vector_docs, res.embedded, res.deleted, res.unchanged,
@@ -291,19 +328,19 @@ async def align_chunks(client: httpx.AsyncClient, es: str, ollama: str, index: s
         code, body = await _es_get(client, es, f'/{index}', mapping, method='PUT')
         log.info('建索引 %s -> HTTP %d %s', index, code, str(body)[:80])
     embedder = Embedder(client, ollama)
-    # 批268：与商品面同一条批量档（`align_chunks` 是 faq / comment 两面共用的对齐核心）。
+    # 批268：与商品面同一条批量档；批274 / B3b 写入段与商品面同改 `_bulk`（`align_chunks` 是 faq / comment 两面共用的对齐核心）。
     vectors = await embedder.embed_many([c['embed_text'] for c in need])
+    ops: list[tuple[str, str, dict | None]] = []
     for c, vector in zip(need, vectors):
         doc = dict(c['doc'])
         doc['vec'] = vector
         doc['src_hash'] = c['src_hash']
-        code, _ = await _es_get(client, es, f'/{index}/_doc/{c["doc_id"]}?refresh=true', doc, method='PUT')
-        if code not in (200, 201):
-            raise RuntimeError(f'upsert {index} 块 {c["doc_id"]} 失败 HTTP {code}')
-    for d in gone:
-        code, _ = await _es_get(client, es, f'/{index}/_doc/{d}?refresh=true', None, method='DELETE')
-        if code not in (200, 404):
-            raise RuntimeError(f'删除 {index} 块 {d} 失败 HTTP {code}')
+        ops.append(('put', c['doc_id'], doc))
+    ops.extend(('delete', d, None) for d in gone)
+    for start in range(0, len(ops), _BULK_CHUNK):
+        await _bulk_write(client, es, index, ops[start:start + _BULK_CHUNK])
+    if ops:
+        await _es_get(client, es, f'/{index}/_refresh', None, method='POST')
     return len(have), len(need), len(gone), len(want) - len(need)
 
 

@@ -72,6 +72,15 @@ class FakeEs:
         self.batch_status = 200
         self.batch_dims: int | None = None      # 给定 ⇒ 返回这个维度（扮"模型与索引 dims 不匹配"）
         self.batch_short_by = 0                  # >0 ⇒ 少回那么多条（扮"向量与文档错位"）
+        # 写入档（批274 / B3b）：主写改 `_bulk` 后的计数与形状；`put_calls`/`delete_calls`（逐条端点）
+        # 降级为**绊线**（主写再退回逐条就红，与批268 的 `embed_calls` 同款）。
+        self.bulk_calls = 0
+        self.bulk_indexed = 0
+        self.bulk_deleted = 0
+        self.bulk_seen: list[list[dict]] = []
+        self.bulk_status = 200
+        self.bulk_error_ids: set[str] = set()   # 这些 _id 回 items 级 error（扮 ES 的"部分成功"）
+        self.refresh_calls = 0
         # faq 面：源行（admin 内部口回的），索引按块级文档 id
         self.faq_rows: list[dict] = []
         self.faq_index: dict[str, dict] = {}
@@ -102,6 +111,51 @@ class FakeEs:
             hits = [h for h in hits if tuple(h['sort']) > tuple(after)]
         return httpx.Response(200, json={'hits': {'hits': hits[:size]}})
 
+    def _route(self, index: str) -> tuple[dict, bool]:
+        """按 `_index` 路由到对应的假存储；返回 `(存储, 键是否要转 int)`。"""
+        if index.startswith('ai_faq_vector'):
+            return self.faq_index, False
+        if index.startswith('ai_comment_vector'):
+            return self.comment_index, False
+        return self.index, True
+
+    def _bulk(self, req: httpx.Request) -> httpx.Response:
+        """`_bulk` NDJSON（`{"index": {...}}`+doc 行 / `{"delete": {...}}` 行**混批**）。
+        记录形状与计数；`bulk_error_ids` 里的 `_id` 回 items 级 error 且**不写入** —— 扮 ES 的"部分成功"。"""
+        self.bulk_calls += 1
+        lines = [json.loads(ln) for ln in req.content.decode().strip().split('\n')]
+        self.bulk_seen.append(lines)
+        if self.bulk_status != 200:
+            return httpx.Response(self.bulk_status, json={'error': 'bulk refused'})
+        items: list[dict] = []
+        i = 0
+        while i < len(lines):
+            head = lines[i]
+            if 'delete' in head:
+                meta = head['delete']
+                store, to_int = self._route(meta['_index'])
+                key = int(meta['_id']) if to_int else meta['_id']
+                if meta['_id'] in self.bulk_error_ids:
+                    items.append({'delete': {'status': 404, 'error': {'type': 'fake'}}})
+                else:
+                    self.bulk_deleted += 1
+                    store.pop(key, None)
+                    items.append({'delete': {'status': 200, 'result': 'deleted'}})
+                i += 1
+            else:
+                meta = head['index']
+                doc = lines[i + 1]
+                store, to_int = self._route(meta['_index'])
+                key = int(meta['_id']) if to_int else meta['_id']
+                if meta['_id'] in self.bulk_error_ids:
+                    items.append({'index': {'status': 429, 'error': {'type': 'fake'}}})
+                else:
+                    self.bulk_indexed += 1
+                    store[key] = doc
+                    items.append({'index': {'status': 201, 'result': 'created'}})
+                i += 2
+        return httpx.Response(200, json={'took': 1, 'errors': bool(self.bulk_error_ids), 'items': items})
+
     def transport(self) -> httpx.MockTransport:
         def handle(req: httpx.Request) -> httpx.Response:
             path, method = req.url.path, req.method
@@ -119,6 +173,11 @@ class FakeEs:
                 if self.batch_short_by:
                     vectors = vectors[:len(inputs) - self.batch_short_by]
                 return httpx.Response(200, json={'embeddings': vectors})
+            if path == '/_bulk':
+                return self._bulk(req)
+            if path.endswith('/_refresh'):
+                self.refresh_calls += 1
+                return httpx.Response(200, json={'shards': {'successful': 1}})
             if path == '/pms/_search':
                 return self._page(req, [
                     {'_source': {'id': pid, 'name': f['name'], 'subTitle': f['subTitle'], 'keywords': f['keywords']},
@@ -216,7 +275,10 @@ async def _tick(env, dry: bool = False):
 async def test_first_tick_embeds_all_and_creates_index(env):
     res = await _tick(env)
     assert (res.pms_docs, res.embedded, res.to_embed) == (2, 2, 2)
-    assert env.created == 1 and env.put_calls == 2
+    assert env.created == 1
+    # 🔴 批274 / B3b：主写走 `_bulk`（两条一批写完）；逐条 `put_calls` 降级成**绊线**（退回逐条就红）。
+    assert (env.bulk_calls, env.bulk_indexed) == (1, 2), '两条应一次 _bulk 写完'
+    assert env.put_calls == 0, '绊线：主写不许退回逐条 PUT'
     # 🔴 批268 推翻的旧形状：原先这里是 `env.embed_calls == 2`（两条 = 两次单条请求）。
     assert (env.batch_calls, env.batch_docs) == (1, 2), f'两条 < 一片 ⇒ 只许发一次批量请求'
     assert env.embed_calls == 0, '绊线：对齐作业不许再退回逐条 /api/embeddings'
@@ -226,19 +288,23 @@ async def test_second_tick_embeds_nothing(env):
     """🔴 全篇最要紧的一条：没变化就一次 embed 都不许发（否则每次全量重刷，⑤-4 必然超时）。"""
     await _tick(env)
     env.embed_calls = env.put_calls = env.batch_calls = env.batch_docs = 0
+    env.bulk_calls = env.bulk_indexed = env.bulk_deleted = 0
     res = await _tick(env)
     assert (res.to_embed, res.embedded, res.unchanged) == (0, 0, 2)
     assert env.embed_calls == 0 and env.put_calls == 0
+    assert env.bulk_calls == 0, '变化集为空 ⇒ 一次 _bulk 都不许发（更别说 refresh —— 见下一条判据）'
     assert env.batch_calls == 0, '变化集为空 ⇒ 批量请求一条都不许发（空输入不发请求）'
 
 
 async def test_only_the_changed_product_is_reembedded(env):
     await _tick(env)
     env.embed_calls = env.put_calls = env.batch_calls = env.batch_docs = 0
+    env.bulk_calls = env.bulk_indexed = 0
     env.pms[2]['name'] = 'HLA海澜之家短袖T恤 男基础款'      # 只改 2 号
     res = await _tick(env)
     assert res.to_embed == 1 and res.unchanged == 1
-    assert env.embed_calls == 0 and env.put_calls == 1
+    assert env.embed_calls == 0 and env.put_calls == 0
+    assert env.bulk_indexed == 1, '只重刷变过的那一条（写入档同样要守住变化集）'
     assert (env.batch_calls, env.batch_docs) == (1, 1), '只重刷变过的那一条（批量档同样要守住变化集）'
     assert env.index[2]['src_hash'] != env.index[1]['src_hash']
 
@@ -248,14 +314,15 @@ async def test_unpublished_product_gets_deleted_from_vector_index(env):
     await _tick(env)
     env.pms.pop(1)
     res = await _tick(env)
-    assert res.deleted == 1 and env.delete_calls == 1
+    assert res.deleted == 1 and env.bulk_deleted == 1
+    assert env.delete_calls == 0, '绊线：删除也不许退回逐条 DELETE'
     assert set(env.index) == {2}
 
 
 async def test_dry_run_touches_nothing(env):
     res = await _tick(env, dry=True)
     assert res.pms_docs == 2 and res.to_embed == 2
-    assert env.put_calls == 0 and env.embed_calls == 0 and env.created == 0
+    assert env.put_calls == 0 and env.bulk_calls == 0 and env.embed_calls == 0 and env.created == 0
 
 
 async def test_missing_endpoints_fail_loud(monkeypatch):
@@ -279,9 +346,10 @@ async def test_search_readers_page_through_when_page_size_is_smaller_than_corpus
     assert sorted(env.index) == [1, 2, 3, 4, 5]
 
     env.embed_calls = env.put_calls = env.delete_calls = env.batch_calls = env.batch_docs = 0
+    env.bulk_calls = env.bulk_indexed = env.bulk_deleted = 0
     second = await _tick(env)
     assert (second.to_embed, second.deleted) == (0, 0), f'向量状态面没读全：{second}'
-    assert env.delete_calls == 0 and env.embed_calls == 0 and env.batch_calls == 0
+    assert env.delete_calls == 0 and env.bulk_deleted == 0 and env.embed_calls == 0 and env.batch_calls == 0
     assert sorted(env.index) == [1, 2, 3, 4, 5]
 
 
@@ -297,9 +365,11 @@ async def test_more_than_one_page_of_products_never_deletes_valid_vectors(env):
     assert len(env.index) == 100
 
     env.delete_calls = env.embed_calls = 0
+    env.bulk_deleted = 0
     env.pms = {i: {'name': f'商品{i}', 'subTitle': '', 'keywords': f'k{i}'} for i in range(1, 200)}
     second = await _tick(env)
-    assert second.deleted == 0 and env.delete_calls == 0, f'有效向量被当"下架"删了：{second}'
+    assert second.deleted == 0 and env.delete_calls == 0 and env.bulk_deleted == 0, \
+        f'有效向量被当"下架"删了：{second}'
     assert second.embedded == 99, '新入列的 99 条该被补上（正确行为）'
     assert sorted(env.index) == list(range(1, 200))
 
@@ -608,10 +678,12 @@ async def test_failed_batch_writes_nothing_and_deletes_nothing(env):
                3: {'name': '新到的 Redmi K50', 'subTitle': '旗舰', 'keywords': '手机'}}   # 1 下架 / 2 改名 / 3 新增
     env.batch_status = 500
     env.put_calls = env.delete_calls = 0
+    env.bulk_calls = env.bulk_indexed = env.bulk_deleted = 0
 
     with pytest.raises(RuntimeError, match='HTTP 500'):
         await _tick(env)
-    assert env.put_calls == 0 and env.delete_calls == 0, f'批量失败却动了索引：{sorted(env.index)}'
+    assert (env.put_calls, env.delete_calls, env.bulk_calls) == (0, 0, 0), \
+        f'批量失败却动了索引（bulk 也不许发）：{sorted(env.index)}'
     assert set(env.index) == {1, 2}, '旧向量被删/被覆写 = 一次失败演成一批改动'
 
     env.batch_status = 200
@@ -624,7 +696,8 @@ async def test_batch_short_response_fails_loud_instead_of_zipping_wrong(env):
     env.batch_short_by = 1
     with pytest.raises(RuntimeError, match='≠ 送出'):
         await _tick(env)
-    assert env.created == 1 and env.put_calls == 0, '建索引在 embed 之前是对的，但一条文档都不许写'
+    assert env.created == 1 and (env.put_calls, env.bulk_calls) == (0, 0), \
+        '建索引在 embed 之前是对的，但一条文档都不许写'
 
 
 async def test_batch_wrong_dims_fails_loud(env):
@@ -632,7 +705,7 @@ async def test_batch_wrong_dims_fails_loud(env):
     env.batch_dims = 3
     with pytest.raises(RuntimeError, match='维度'):
         await _tick(env)
-    assert env.put_calls == 0
+    assert env.put_calls == 0 and env.bulk_calls == 0, 'embed 失败 ⇒ 一条文档都不许写（bulk 也不许发）'
 
 
 async def test_missing_batch_endpoint_fails_loud_instead_of_faking_success(env):
@@ -641,4 +714,58 @@ async def test_missing_batch_endpoint_fails_loud_instead_of_faking_success(env):
     env.batch_status = 404
     with pytest.raises(RuntimeError, match='/api/embed'):
         await _tick(env)
-    assert env.put_calls == 0 and env.embed_calls == 0, '不许悄悄退回单条档'
+    assert env.put_calls == 0 and env.bulk_calls == 0 and env.embed_calls == 0, '不许悄悄退回单条档'
+
+
+# ===== 批274 · Wave B / B3b：写入档 `_bulk`（+ 写后一次 refresh） =====
+
+
+async def test_writes_go_through_one_bulk_with_ndjson_shape(env):
+    """批274 的形状现证：主写是**一次 `_bulk`**（`need` 的 upsert 与 `gone` 的 delete 合成一批），
+    NDJSON 里动作行带 `{"index"/"delete": {...}}`、index 行后跟文档行。"""
+    await _tick(env)                                 # 先建基（PMS 种子 1/2 两条）
+    env.pms.pop(1)                                   # 1 下架 ⇒ 同趟既要有写也要有删
+    env.pms[3] = {'name': '新到的 Redmi K50', 'subTitle': '旗舰', 'keywords': '手机'}
+    env.bulk_seen.clear()
+    res = await _tick(env)
+    assert res.deleted == 1 and res.embedded == 1
+    assert len(env.bulk_seen) == 1, f'need+gone 应合成一次 _bulk：{len(env.bulk_seen)} 批'
+    lines = env.bulk_seen[0]
+    heads = [next(iter(ln)) for ln in lines if 'index' in ln or 'delete' in ln]
+    assert sorted(heads) == ['delete', 'index'], f'混批形状不对：{heads}'
+    idx_line = next(ln for ln in lines if 'index' in ln)
+    assert idx_line['index']['_index'] == 'ai_product_vector' and idx_line['index']['_id'] == '3'
+    del_line = next(ln for ln in lines if 'delete' in ln)
+    assert del_line['delete']['_id'] == '1'
+
+
+async def test_bulk_partial_failure_raises_and_self_heals_next_tick(env):
+    """`_bulk` 是**部分成功**（与 embed 档"批量失败 ⇒ 一条不写"语义不同，⛔ 别混）：
+    注入 1 条 items 级失败 ⇒ 整趟 fail-loud 抛出（消息含失败条目）；
+    已写的**不回滚**（阳性对照），失败的那条 `src_hash` 未对上 ⇒ **下个 tick 被重刷**（自愈）。"""
+    env.pms = {1: {'name': 'A', 'subTitle': '', 'keywords': 'k1'},
+               2: {'name': 'B', 'subTitle': '', 'keywords': 'k2'}}
+    env.bulk_error_ids = {'1'}
+    with pytest.raises(RuntimeError, match='失败条目'):
+        await _tick(env)
+    assert 2 in env.index and 1 not in env.index, '部分成功：已写的在、失败的没写（不回滚）'
+    env.bulk_error_ids = set()
+    res = await _tick(env)
+    assert res.embedded == 1 and set(env.index) == {1, 2}, '失败的那条下个 tick 应被重刷（自愈）'
+
+
+async def test_refresh_is_sent_once_after_writes_and_never_when_idle(env):
+    """写后**显式 refresh 一次**（这就是"可见性 16 ms"档的来源）；幂等第二发**一次都不发**
+    （没有新文档要可见 —— refresh 也是开销）。"""
+    await _tick(env)
+    assert env.refresh_calls == 1, '建索引那一趟写完应 refresh 一次'
+    res = await _tick(env)
+    assert res.embedded == 0 and env.refresh_calls == 1, '无写入的一趟不许 refresh'
+
+
+async def test_bulk_chunk_splits_large_tranches(env, monkeypatch):
+    """分片：把 `_BULK_CHUNK` 压到 2，5 条 need ⇒ 3 批（"一次全发"的写法在这条上红）。"""
+    monkeypatch.setattr(job, '_BULK_CHUNK', 2)
+    env.pms = {i: {'name': f'商品{i}', 'subTitle': '', 'keywords': f'k{i}'} for i in range(1, 6)}
+    await _tick(env)
+    assert env.bulk_calls == 3 and env.bulk_indexed == 5
