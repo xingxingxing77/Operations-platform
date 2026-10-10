@@ -1635,4 +1635,36 @@ v1 那笔 M3 报过一次 `复原 sha 一致=False`，v2 未能复现且**当时
 - 复跑一条命令 = `cd mall-ai && ./.venv/Scripts/python.exe jobs/bench_eval.py --bench-index ai_bench_product_vector --out bench/out/after_relabel.json`（现测 `evaluated=999 / wallSeconds=155.32`，需隧道 + ollama）。
 - 本批起的进程只有 `ollama serve`（收口停净；重启：`"C:\Users\LUBIYUE\AppData\Local\Programs\Ollama\ollama.exe" serve`）；隧道开工即通、本批没动。零 Java JVM、零 Docker、零写 MySQL、生产四枚索引零写入、零 LLM 花费。
 
+## 82. 意图分层的 A/B 口径（批263 · Wave A / A1 · 零 LLM 花费 · mall-ai 基线 614 → **630**）
+
+**这一节管的是"意图分类改了以后怎么判"**，与 §80/§81（检索那两档）不同轴：那里判的是命中质量，这里判的是**问法有没有被接住、接住之后归对哪儿**。
+
+- 底账 = `mall-ai/evals/intent_set.json`（**2409 条**，`jobs/intent_set_gen.py` 构造即标注，seed 20261010，
+  423,349 bytes / LF）。⛔ 不许手改：判据 `test_shipped_corpus_is_reproducible_byte_for_byte` 拿生成器逐字段重跑比过。
+  四档 `tier`：`free`(1894) = 不含任何规则词的盲区句、`keyword`(416) = 含规则词且给对、
+  `misroute`(65) = 含规则词但**给错**（结构性代价，故意留着当反向读数）、`holdout`(34) = 手写、同集外。
+  档位不是自述：`jobs/intent_set_gen.py --check-only` 拿 `classify(layered=False)` 逐条反查（对不上就红）。
+- 取数 = `cd mall-ai && PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe jobs/intent_coverage.py`
+  （扫描档加 `--scan`；落盘进 `bench/out/intent_coverage.json`，该目录 gitignore）。
+  **四个口径别混**：`hitRate` = 规则表 + 近邻层的总命中；`nearestRate` = 只数近邻层；
+  `hitPrecision` = 命中里意图对不对；`chitchatFalsePositive` = 本来该回 `default` 的闲聊被兜走的条数。
+  ⛔ 只报 `hitRate` 不报后两栏的分层判据是耍赖（把闲聊也改成导购就叫"覆盖涨了"）。
+- 现测（同一份 2409 条）：前 `hitRate 0.1997 / precision 0.8649 / 正确率 0.2188` ⇒
+  后 `0.3919 / 0.9311 / 0.4110`；近邻层兜住 **463** 条、那批精度 **1.0000**、**误伤 0**、**改动 fast-path 归属 0**。
+  同集外 `holdout` 只兜住 **3/34**（零错）⇒ 词面档的泛化**远弱于同集内**，这条是本批最该记住的边界。
+- 闸门只有两道，取值都是扫出来的（分母 = `free`+`holdout` = 1928，另一轴保持最终值）：
+  `NN_MIN_SCORE=0.20`（0.15 档开始误伤闲聊，0.25 档覆盖腰斩 257）；`NN_MIN_MARGIN=0.10`
+  （摘掉 = 469 条 / 精度 0.9957，装上 = 463 / 1.0000 —— 多放进的 6 条里 2 条是歧义句）。
+  ⚪ 曾有第三道「词面重合数 ≥2」：最终档下兜住 463 条的最小重合数本来就是 2 ⇒ 不咬人，**撤掉了**（批263 现测）。
+  ⚠️ 判据口径：`test_mutation_margin_gate_has_teeth` 里那句"条数必须变多"是**反向**断言（摘掉闸门条数变多才是闸门有牙）；
+  它同时把"摘掉精度必须 < 1.0"钉住 —— 这两条一起挡住两种假绿（恒真的闸 / 装了等于没装的闸）。
+- 判据⑥（全仓只有一处意图判定）在分层之后怎么自证：AST 结构面（`intent_nn` 无 `def classify`、
+  无 `*_MIN_*` 闸门常量、不 import `cs`、代码里不出现 `"default"` 常量）+ 行为面（跑遍 2409 条，
+  候选意图集恒等于锚点表的四个，⛔ 永不报出闲聊）。⛔ 不看字符串出现次数（`test_rerank_l2.py:222` 同口径）。
+- 棘轮（`tests/test_intent_layer.py`，16 条）：条数 ≥2000 只许涨；`holdout ≥25`；兜住条数 ≥400；
+  兜住那批精度 ≥0.98（现测 1.0000，下限留余量）；**误伤必须 = 0**；`keyword`+`misroute` 两档分层前后**逐字不变**；
+  改前档的命中条数必须**正好等于** `keyword`+`misroute` 两档条数（fast-path 边界的自证）。
+- 七发变异（`.qoder-tmp/b263-mutation.py`）：mu1 整层短路 4 failed / mu2 摘余弦闸 1 failed / mu3 摘余量闸 1 failed /
+  mu4 锚点表掺不存在的意图 **rc=4 收集期炸** / mu5 近邻一律改道导购 1 failed / mu6 档位谎报 2 failed /
+  mu7 往 `free` 档掺规则词 6 failed；三份被改文件复原后 sha256 逐字节相同。
 

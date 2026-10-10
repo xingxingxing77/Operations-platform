@@ -841,3 +841,23 @@ N=20/50/100 ⇒ 3.5/8.7/17.5 s），所以把候选池对半砍是**最省事**�
 - 🔴 变异轮自己产出一条**真缺陷**（不是判据缺陷）：`ok && !text.isBlank()` 只判了 `ok` 时，
   对面回 `ok=true, suggestedReply="   "` 会把三个空格当草稿递到后台弹窗 ⇒ 现在收成 `ok=false + blank-draft`。
   这条是新增判据 `blankTextUnderOkTrueIsStillRejected` 第一次跑就抓出来的（前四条判据都走早退分支，抓不到响应映射那一格）。
+
+## 18. 意图分类**两层**与 `word-nearest` 这个新命中名（批263 · Wave A / A1 · 2026-10-10 · 零 LLM 花费）
+
+- **契约变化只有一处**：`classify(text)` 现在先跑规则表（`RULES`），**整表落空**才跑第二档
+  （`app/agents/intent_nn.py`，词面 TF-IDF 近邻）。返回形状没变 ⇒ 仍是 `(intent, 命中名)`，
+  而命中名多了一个取值：**`word-nearest`**（进 `intent_rule`、进 SSE 的 `card`/trace 读数，
+  `main.py` 那三处 `cs.get("intent_rule")` 一行没改）。消费侧若把命中名当**枚举**读，要把这一档算进去。
+- **意图集没扩**：还是 `ORDER_INQUIRY / POLICY / PRODUCT / MARKETING / CHITCHAT` 五个。
+  第二档⛔**不产生新出口** —— 兜不住就照旧 `(CHITCHAT, "default")`，与加这档之前逐字相同；
+  锚点表里也**没有闲聊锚点**（判据 `test_nn_nevers_offers_the_chitchat_exit` 跑遍 2409 条自证）。
+- 🔴 **全仓仍只有一处意图判定**（判据⑥）：阈值与回落都在 `classify` 里（`cs.NN_MIN_SCORE` / `NN_MIN_MARGIN`），
+  `intent_nn` 只出候选排序、⛔ 不 import `cs`。加"第三档"（嵌入近邻、LLM 分类）也只许动 `classify` 这一个函数。
+- **零花费的形状**：规则命中即回（现测 2409 条里 481 条走这一路，零第二档开销）；只有盲区句才付词面近邻的开销
+  （纯 Python、进程内、无网络；建索引在 import 期，441 条 postings）。⛔ 这一档**不是模型**：
+  同义不同字（"寄" vs "发"）它不认 —— 那一格归嵌入档，本战役按 §7.1 的零花费拍板没带进来。
+- ⚪ **已知不动的两块**：① `misroute` 那族（「买的东西还没收到」含「买」⇒ 落 PRODUCT）是规则表**顺序 + 单字宽词**的
+  结构性代价，第二层按设计碰不到它；要治得动 `RULES`，单独成批。② 光秃秃的名词/槽位值（「耳机」「500 以内的」）
+  仍归 `pending_topic` 管，⛔ 不由分类器接（golden set 那三条同族判据钉着）。
+- 一手读数与判据口径：`docs/testing.md` §82、`logs/2026-10-10-批263-意图分层与两千条问法集.md`。
+

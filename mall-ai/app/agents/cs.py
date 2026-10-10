@@ -27,7 +27,7 @@ from typing import Any
 
 from langgraph.graph import END, StateGraph
 
-from app.agents import shopping_guide
+from app.agents import intent_nn, shopping_guide
 from app.chains import marketing as marketing_chain
 from app.security.auth import SCOPE_OPERATIONS, is_operator_id
 from app.tools.faq_tools import REASON_NO_SEARCH, REASON_UNAVAILABLE
@@ -119,13 +119,46 @@ RULES: tuple[Rule, ...] = (
 )
 
 
-def classify(text: str) -> tuple[str, str]:
-    """**全仓唯一的意图判定**（判据⑥）。返回 `(intent, 命中的规则名)`；没命中 ⇒ `(CHITCHAT, 'default')`。"""
+# 🔴 第二层的两道闸（决策留在这份文件，判据⑥ ⇒ `intent_nn` 里一个阈值都没有）。
+#   选点规则写死成一条可复述的话：**在"误伤闲聊 = 0"的格子里，取精度也为 1.0 且兜住条数最多的那一档**。
+#   `jobs/intent_coverage.py --scan` 的网格读数（喂进去的是 `free` + `holdout` = 1928 条盲区问法）：
+#     score 0.20 / margin 0.00 → 兜住 469，精度 0.9957（错 2 条，都是两个意图打平的歧义句）
+#     score 0.20 / margin 0.10 → 兜住 463，精度 1.0000，误伤 0      ← 取这一档（free 460 + holdout 3）
+#     score 0.20 / margin 0.15 → 456 ｜ score 0.25 → 257（覆盖腰斩）｜ score 0.15 → 开始误伤闲聊
+#   ⚠️ 本批在这里翻过一次车：先在 `score=0.30` 那档量到"margin 摘掉一条不差"就把它当装饰删了，
+#      换到最终取值 0.20 再量才发现它有牙（摘掉多放进 6 条、其中 2 条是错的）。
+#      ⇒ **闸门有没有牙要按最终取值量**，而且分母要写清是 `free` 还是 `free`+`holdout`（这里第一次就差在这）。
+#   ⛔ 不许拿余弦当"相似度"读：那是词面重合的加权比例，同义不同字（"寄" vs "发"）它不认。
+#   原本还有第三道「词面重合数 ≥2」：现测 = 兜住的 463 条里最小重合数本来就是 2（摘掉那道闸还是 463 条），
+#   只有把 score 压到 0.10 才会放进重合数 1 的句子 ⇒ 在当前取值下它不咬人 ⇒ 不留不起作用的守卫；
+#   「耳机」「500 以内的」这种光秃秃的名词/槽位值改由判据 `test_bare_nouns_and_slot_values_stay_default`
+#   与 golden set 那三条同族条目守着（它们本来就归 `pending_topic` 管，不归分类器）。
+NN_MIN_SCORE = 0.20
+NN_MIN_MARGIN = 0.10
+RULE_NEAREST = "word-nearest"      # 进日志的命中名（判据⑦ 的读数面），⛔ 不与任何规则名重名
+
+
+def classify(text: str, *, layered: bool = True) -> tuple[str, str]:
+    """**全仓唯一的意图判定**（判据⑥）。返回 `(intent, 命中的规则名)`；没命中 ⇒ `(CHITCHAT, 'default')`。
+
+    两层（批263，`plan/04` §7.3 Wave A / A1）：**第一层 = 规则表**，命中即回 ⇒ 零花费、可解释、
+    与加这档之前逐字相同；**第二层 = 词面近邻**（`intent_nn`），只在规则表整表落空时才跑，
+    过不了两道闸就照旧回 `default`（⛔ 不新增第三种出口）。
+    决策（阈值 / 回落）**只在这一个函数里**，`intent_nn` 只出候选排序 —— 否则判据⑥ 就破了。
+    `layered=False` 是量具用的开关（改前档），生产调用点从不传。
+    """
     body = (text or "").strip()
     for rule in RULES:
         for keyword in rule.keywords:
             if keyword in body:
                 return rule.intent, rule.name
+    if layered:
+        cands = intent_nn.score(body)
+        if cands:
+            intent, cos, _overlap = cands[0]
+            runner = cands[1][1] if len(cands) > 1 else 0.0
+            if cos >= NN_MIN_SCORE and cos - runner >= NN_MIN_MARGIN:
+                return intent, RULE_NEAREST        # 打平就不猜：整段放弃，⛔ 不退而求其次取第二名
     return INTENT_CHITCHAT, "default"
 
 
