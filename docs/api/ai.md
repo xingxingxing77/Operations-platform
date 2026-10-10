@@ -190,6 +190,8 @@ prod 档（Postgres）仍未做、也仍未被需要：见 `docs/operations/dba-
 - **两条取材规矩**：① canonical 必须是**真类目名**（发布前用类目树守卫核，防"编类目"）；② alias 词面必须是**真实写法**（能在 `pms_product.name` 找到影子）。内容性质 = **代定待业务复核** ⇒ 复核不过就整片替换 Nacos 那几行，**代码零改动**。
 - 🔴 **两条分工（弄反即把字面召回打掉）**：**字面词**（被抽走的 alias / 类目词面）进 BM25 检索式；**规范词**（canonical）**只**进缓存键。判据：`test_alias_path_pins_surface_to_bm25_and_canonical_to_cache_key`（别名路径 · 批72-补5 补）+ `test_category_with_latin_letters_still_splits_after_case_folding`（类目路径）。
 - **现库读数**（2026-10-01 20:4x，只读 Nacos）：dev 的 `mall-ai-dev.yaml` 含 7 条映射 —— `智能手机|移动电话|手机 → 手机通讯`、`笔记本电脑 → 笔记本`、`平板 → 平板电脑`、`短袖T恤|短袖 → T恤`；⛔ 不含「耳机」一族（类目树无该节点、库里无该商品 ⇒ 收了就是编造）。🔴 真值以 Nacos 现值为准，本行只是某时刻的读数。
+- **复证读数**（2026-10-10 11:0x，同一条只读 GET）：dev 的 `mall-ai-dev.yaml` 仍是上面那 **7 条**、逐字未变 ⇒ 九天没动过。战役简报里「`lexicon` 近乎空表」这句**形状错、效果侧方向对**：同一份 999 条查询上 7 条表的同义变体族归并率 = **0.0729**（空表 0.0000、补全到 35 行的纸面提案 0.9544）。⚠️ 那 28 行增量词面只在合成语料里有影子 ⇒ 按上一条规矩② 属**基准侧提案**，⛔ 不许直接抄进生产 Nacos；三栏口径与代价栏读数见 `docs/testing.md` §84。
+- 🔴 **平局必须是确定的**（批265 · Wave A / A3）：词表按「长度降序」消费重合段，旧写法 `sorted(folded, key=len, reverse=True)` 是**稳定**排序 ⇒ 平局保持 `set(lexicon) | set(categories)` 的插入序，而字符串集合的迭代序随 `PYTHONHASHSEED` 变 ⇒ 同长度的两个重叠词面（别名 `智能手机`↔`手机通讯` 与类目 `手机配件`）谁先吃重合段**随进程翻转**：`智能手机配件 无线` 现证 seed 0/1/2/42 出 `无线 配件|手机通讯||`、seed 3/7/11 出 `无线 智能|手机配件||` ⇒ 缓存键与 BM25 检索式一起随重启漂移。改 = 次级键取折叠串本身 `(-len, k)`，⛔ 不是给某张表选边。判据 `test_overlapping_same_length_terms_do_not_drift_across_processes`（起子进程按 6 个 seed 跑）。
 
 🔴 **为什么融合在客户端**：本仓云机那枚 ES 8.12.0 **没有服务端 `retriever`**（批71 探针⑤：`retriever.rrf` 与只含 `standard` 的形状同报 `Unknown key for a START_OBJECT in [retriever]`，同索引普通 `query` 回 200 作阳性对照）⇒ BM25 与 kNN 各发一次独立请求，融合在这层做。详见 `docs/api/search.md` §3 与 `logs/2026-09-29-批71-第一段-分工翻面落档与探针⑤结案.md`。
 

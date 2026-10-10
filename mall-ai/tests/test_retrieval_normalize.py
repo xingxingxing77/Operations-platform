@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -77,6 +80,27 @@ def test_category_lexicon_longest_alias_wins():
 def test_alias_and_canonical_map_to_the_same_category():
     assert (normalize_query('耳麦', LEXICON).categories
             == normalize_query('耳机', LEXICON).categories == ('耳机',))
+
+
+def test_overlapping_same_length_terms_do_not_drift_across_processes():
+    """批265：同长度的重叠词面（别名 `智能手机` 与类目 `手机配件`）谁先吃重合段必须是**确定**的。
+
+    旧写法 `sorted(folded, key=len, reverse=True)` 是稳定排序 ⇒ 平局保持 `set` 的插入序，
+    而字符串集合的迭代序随 `PYTHONHASHSEED` 变 ⇒ 缓存键与 BM25 检索式一起随重启翻转。
+    这条判据只能跨进程量，所以起子进程逐个 seed 跑（本仓 `python -c` 的转义坑只发生在 shell 里，
+    这里传的是 argv 列表，不吃 shell）。
+    """
+    root = Path(__file__).resolve().parents[1]
+    code = ("from app.retrieval.normalize import normalize_query as n; "
+            "print(n('智能手机配件 无线', {'智能手机': '手机通讯'}, ['手机配件', '手机通讯']).canonical())")
+    seen = set()
+    for seed in ('0', '1', '3', '7', '11', '42'):
+        proc = subprocess.run([sys.executable, '-c', code], cwd=root, capture_output=True,
+                              text=True, encoding='utf-8',
+                              env=dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONHASHSEED=seed))
+        assert proc.returncode == 0, proc.stderr
+        seen.add(proc.stdout.strip())
+    assert seen == {'无线 智能|手机配件||'}, seen        # 只有一个值：类目名先吃，残余留修饰词
 
 
 # ---------- 🔴 判据：同义不同措辞命中同一缓存项 ----------

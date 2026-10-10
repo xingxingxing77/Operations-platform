@@ -144,7 +144,13 @@ def normalize_query(raw: str, lexicon: dict[str, str] | None = None,
         if term:
             folded.setdefault(_width_fold(term), (lexicon or {}).get(term, term))
     surface: list[str] = []
-    for f in sorted(folded, key=len, reverse=True):
+    # 🔴 平局必须有**确定的次级键**：`folded` 的插入序来自 `set(lexicon) | set(categories)`，
+    #    而字符串集合的迭代序随 `PYTHONHASHSEED` 变 ⇒ 只按长度排（`key=len, reverse=True` 是稳定排序，
+    #    平局保持这个随机插入序）会让**同长度的两个重叠词面**谁先吃掉重合段随进程翻转。
+    #    现证（批265）：`智能手机配件 无线` 在别名 `智能手机`(→手机通讯) 与类目 `手机配件` 之间抢同一段，
+    #    seed 0/1/2/42 出 `无线 配件|手机通讯||`、seed 3/7/11 出 `无线 智能|手机配件||`
+    #    ⇒ 缓存键与 BM25 检索式**同时**随重启漂移（同义归并被无声稀释，跨进程读数也不可比）。
+    for f in sorted(folded, key=lambda k: (-len(k), k)):
         if f in text:
             text = text.replace(f, ' ')
             canonical = folded[f]
