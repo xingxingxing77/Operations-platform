@@ -205,7 +205,7 @@ echo "select count(*) from mall.pms_es_sync_fail_log" | \
 
 **验收判据（两条都要过）**：
 ```sql
-SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='mall';   -- 期望 79（docs/testing.md:181，批24 由 78→79）
+SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='mall';   -- 期望 85（10-10 现测；E5 时是 79，AI 线加了 6 个）；🔴 真正的判据是「与 dev 库同数」，不是钉死某个数字 —— docs/testing.md:181，批24 由 78→79）
 SELECT id, lock_stock FROM pms_sku_stock WHERE id IN (98,102);              -- 🔴 必须仍是 -24 / -8：§2 禁止清洗的一手证据
 ```
 🔴 **纪律（防"机器被收走"）**：云上手工 INSERT 的任何判据前置数据，收口时顺手抽成 `document/sql/fixture-*.sql` 进仓库。
@@ -323,3 +323,10 @@ ssh mallcloud 'awk -v t="$(cat /sys/class/net/eth0/statistics/tx_bytes)" \
 🔴 **为什么这条比流量重要**：盘满在这台机上的表征**不是报错，是"端口在、谁都不应答"**——ES/Mongo/RabbitMQ 写不进去会挂住，sshd 与 nginx 也起不来，就是 §5.0 第六条那个形状。届时 `df` 一条就能确诊。
 ⛔ 腾空间的顺序：**先看 `/www`（6.5G，不是我们的东西，要用户点头）→ 再考虑容器日志（compose 已限 `max-size:10m × 3`）**；⛔ 不许动卷（`mysql-data/rabbitmq-data/nacos-data/es-data/mongo-data` = 数据本体，`docker prune --volumes` 会删它们）。
 ⚠️ 顺带：`/var/log` 只有 100M ⇒ 系统日志不是元凶；增长大头在 `/www` 与 docker（ES 索引 + MySQL 数据 + 每日备份 dump 都写在这台机上）。
+
+### 14.1 表数判据已从 79 变成 **85**（10-10 17:32 现测，`information_schema.tables`）
+
+多出来的 6 个来自 AI 那条线（`v_ai_comment_aspect`、`v_ai_product_overview` 两个视图 + 四张 `ai*` 相关表，建表语句在
+`document/sql/upgrade-comment-ai-fail.sql` / `upgrade-comment-suspicion.sql` / `it-fixture-member-ai-preference.sql` 等）。
+⇒ **判据改口径**：不再钉数字，改成「**云机表数 == dev 库表数**」两侧同测（§14 那条"对账要比集合"的同一个道理）；
+`AGENTS.md` 与 `docs/testing.md` 里凡是写死 78/79 的，都按"当时读数"理解，别拿来当今天的门。
