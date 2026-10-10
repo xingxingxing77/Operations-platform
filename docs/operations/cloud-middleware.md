@@ -468,3 +468,19 @@ from (select concat_ws('#', ifnull(cast(`col` as char),'\N'), ...) x from `tbl`)
 ② 作业用自带的 `--es http://localhost:19200`（`bench_load.py` 有 `--es/--ollama/--model/--recreate` 等参数）。
 ⇒ 与隧道并存、零打断、云机 ES 一行未写。
 （`bench_load` 还有 `guard_index()`：⛔ 拒写 `pms` 与 prod 四枚，只写基准索引 —— 这条纪律在跑任何"灌载"类作业前先确认。）
+
+### 15.10 "数据之外"余项对账 + 重灌 MySQL 的必备一步（2026-10-10 批281 现测）
+
+**结论：云机与本机在"数据之外"没有实质差异。** 三组逐项比（原文见归档 `probe/non-data-surfaces.txt`）：
+
+| 组 | 读数 | 判定 |
+|---|---|---|
+| `@@` 服务器变量（17 项） | 只有 `@@version` 不同（云机 **8.0.27** / 本机 **8.0.46**，同 major）；其余 16 项逐项相同（含 `sql_mode`、`lower_case_table_names=0`、`character_set_server=utf8mb4`、`collation_server=utf8mb4_unicode_ci`、`event_scheduler=ON`、`explicit_defaults_for_timestamp=1`、`log_bin=1`、`gtid_mode=OFF`、`innodb_default_row_format=dynamic`…） | OK |
+| 逐表 ENGINE / ROW_FORMAT / COLLATION（83 张） | 差异**只有排序规则的名字**：云机 `utf8_general_ci` vs 本机 `utf8mb3_general_ci` —— **同一个 collation（id 33）在 8.0.30 之后改名**；引擎与行格式 **0 处不同** | 不是差异 |
+| `AUTO_INCREMENT` | `information_schema` 报值普遍"本机 = 云机 − 1"（`oms_order` 287/286、`cms_help` 20/19…），但**两侧 `SHOW CREATE TABLE` 都写 287**（dump 里也是 287）⇒ 持久计数器相同，差的只是 I_S 的**报数口径**（新版本按 `max(id)+1` 报） | 不是差异 |
+| triggers / routines / events / views / users | 0 / 0 / 0 / 2 / 6 == 0 / 0 / 0 / 2 / 6 | OK |
+
+🔴 **重灌 MySQL 的必备一步**：`mysqldump <库名>` 是**库级导出、不带 MySQL 用户与授权**（用户住在 `mysql` 系统库）⇒ 灌完 dump 后本机只有 `root`，
+而 mall-ai 的 text2sql 读路径要 `ai_readonly` 读那两个视图 ⇒ **必挂**。
+⇒ 重灌流程固定为：`docker volume rm commercemind_mysql-data` → 起空库 → `mysql < mall-<日期>.sql` → **`mysql < document/sql/upgrade-ai-readonly-user.sql`**（口令从 Nacos `mall-admin-dev.yaml` 的 `readonly-password: ENC(...)` 解，用 `.qoder-tmp/b235/master.key` + `EncryptHelper`；⛔ 脚本里只留 `CHANGE_ME` 单点占位）。
+该脚本的授权**逐行对齐云机的最小权限**（`USAGE ON *.*` + `v_ai_comment_aspect`/`v_ai_product_overview` 两视图的 `SELECT`），实测：读视图 20 / 10 行 ✓、读基表 `pms_product` → `ERROR 1142 denied` ✓。
