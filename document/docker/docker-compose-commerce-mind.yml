@@ -119,6 +119,14 @@ services:
       MODE: standalone
       PREFER_HOST_MODE: ip
       NACOS_AUTH_ENABLE: "false"
+      # 🔴 2026-10-10 批277 现证：v3.0.3 的 bin/docker-startup.sh **即使 auth 关着也强制要求这个键**，
+      #    缺了直接 `env NACOS_AUTH_TOKEN must be set with Base64 String.` + `exit 255` ⇒ 容器重启循环。
+      #    云机那份 `.env` 里正好有这三个键（所以云机能起），仓里 `docker-compose-env.yml` 没有 ⇒ 又一个
+      #    "那份文件从没被真正 used 过"的旁证。下面给的是**本机 dev 占位值**（base64 of "local-dev-placeholder-not-a-secret"），
+      #    auth 关着时它不承担任何安全职责；换环境用环境变量覆盖，⛔ 别把真 token 写进本文件。
+      NACOS_AUTH_TOKEN: ${NACOS_AUTH_TOKEN:-bG9jYWwtZGV2LXBsYWNlaG9sZGVyLW5vdC1hLXNlY3JldA==}
+      NACOS_AUTH_IDENTITY_KEY: ${NACOS_AUTH_IDENTITY_KEY:-localdev}
+      NACOS_AUTH_IDENTITY_VALUE: ${NACOS_AUTH_IDENTITY_VALUE:-localdev}
       JVM_XMS: 256m
       JVM_XMX: 512m
       TZ: Asia/Shanghai
@@ -130,9 +138,10 @@ services:
     volumes:
       - nacos-data:/home/nacos/data
     healthcheck:
-      # ⚠️ v3.0.3 已移除 v1 console 健康端点（实测 410）⇒ 这条探活按 v1 写法会永远不健康，
-      #    沿用 env 那份的同一条以保持两档一致，接管批里换成 `curl -f :8848/nacos/v3/admin/core/...` 或直接探配置读取。
-      test: ["CMD", "curl", "-f", "http://localhost:8848/nacos/v1/console/health/readiness"]
+      # 🔴 批277 现证：v3.0.3 已移除 v1 console 健康端点（`/nacos/v1/console/health/readiness` → **410**），
+      #    而 `/nacos/`（控制台首页）与 `/nacos/v1/ns/operator/metrics` 都回 **200** ⇒ 探活用后者这一族；
+      #    ⛔ 别再抄 env compose 那条 v1 写法——它会让一个**能用的** nacos 永远显示 unhealthy。
+      test: ["CMD", "curl", "-f", "http://localhost:8848/nacos/"]
       interval: 10s
       timeout: 5s
       retries: 18

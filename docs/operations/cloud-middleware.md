@@ -383,3 +383,22 @@ from (select concat_ws('#', ifnull(cast(`col` as char),'\N'), ...) x from `tbl`)
 `commercemind_mysql-data`（现测 207.4 MB）= 由 15.1 那份 dump 灌成，与云机 **83/83 内容 md5 全等 + 行数全等 + 结构全等**。`cm-mysql` 本批收口时已 `compose stop`（**卷留着**）。
 重启：`docker compose -f document/docker/docker-compose-commerce-mind.yml -f document/docker/docker-compose-commerce-mind-noports.yml up -d mysql`。
 ⚠️ 重灌前先 `docker volume rm commercemind_mysql-data` 或换新库名——dump 里是 `CREATE TABLE`，在已有表的卷上重复 import 会红。
+
+### 15.6 四件灌入并读回（2026-10-10 批277 现测）
+
+`cm-nacos` / `cm-mongo` / `cm-rabbitmq` / `cm-redis` 四件已把 15.1 的归档件灌进生效位并**读回**：
+
+| 件 | 判据 | 读数 |
+|---|---|---|
+| Nacos | 7 个 dataId **两路**逐字节一致（容器内文件 + v1 GET API） | 7/7：1919 / 769 / 57 / 437 / 458 / 1471 / 577，三个来源逐条相等；recreate 容器后再读仍在 ⇒ 落在 `commercemind_nacos-data` 卷上 |
+| Mongo | 逐集合条数 == 云机 | `memberBrandAttention 0 / memberProductCollection 2 / memberReadHistory 45`，与云机同数；`47 document(s) restored, 0 failed` |
+| RabbitMQ | definitions 生效 | 5 队列；`mall.*` exchange **5** 个（`mall.order.direct(.ttl)` / `mall.seckill.dlx` / `mall.seckill.direct(.ttl)` / `mall.seckill.direct`）；导入日志 1 vhost / 1 permission / 5 queues / 5 exchanges / 5 bindings |
+| Redis | `dbsize` == 112 | 112；键为 `Authorization:memberLogin:token:*` / `mall-dev:seckill:bought:5:41` 那批（⛔ 原文不入文件） |
+
+🔴 **Nacos 两条会骗人的形状（批277 现证）**：
+1. **v3.0.3 缺 `NACOS_AUTH_TOKEN` 起不来**——`exit 255` + 日志 `env NACOS_AUTH_TOKEN must be set with Base64 String.`，**即使 `NACOS_AUTH_ENABLE=false`**。云机 `.env` 里有这三个键（token / identity key / identity value），仓里 `docker-compose-env.yml` 没有 ⇒ 又一条"那份文件从没被真正 used"的旁证。本机占位值写在 `docker-compose-commerce-mind.yml` 的 nacos 段（auth 关着，值不承担安全职责）。
+2. **探活端点**：`/nacos/v1/console/health/readiness` → **410**；用 `/nacos/`（或 `/nacos/v1/ns/operator/metrics`，都 200）才算对。抄 v1 那条会让**能用的** nacos 永远 unhealthy。
+
+🔴 **Redis 主库搬 RDB 的正确姿势（三段日志佐证，别信"放文件就行"）**：AOF 开着时 ① 把 `dump.rdb` 拷进**正在跑**的容器 ⇒ 下次保存被空 RDB 覆盖；② 清掉 `appendonlydir` 后重启 ⇒ Redis 7 只新建**空 AOF 基文件**，`dbsize=0`（不回落读 RDB）；③ 正解 = 停容器 → 卷里 `rm -rf appendonlydir dump.rdb` → 拷入云机 RDB → **`--appendonly no` 起一次**（读到 112 键）→ `CONFIG SET appendonly yes` 触发 AOF 重写 → 拆临时容器 → compose 正常起。
+
+⚠️ **MySQL 本机副本的新鲜度**：批276 灌的是 20:40 的 dump（当时 83/83 内容 md5 全等）。云机此后若有新写，本机即落后 ⇒ **刷新流程 = 先 `b276-pull.py mysql` 重导，再 `docker volume rm commercemind_mysql-data` 后重灌**。
