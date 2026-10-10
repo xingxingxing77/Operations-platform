@@ -28,7 +28,7 @@ from app.tools.faq_tools import has_evidence
 GOLDEN = Path(__file__).resolve().parent.parent / "evals" / "golden_set.json"
 
 #: 棘轮：语料只许涨（删一条就会被这里挡住）；缺口不许涨过这个数（新增缺口要连上限一起改，逼人看一眼）。
-MIN_CASES = 32   # 🔴 下限 = **当前条数**（「只许涨」= 删一条就红；留余量等于没牙）
+MIN_CASES = 36   # 🔴 下限 = **当前条数**（「只许涨」= 删一条就红；留余量等于没牙。批264 +4 = 证据闸 ASCII/混排两档）
 MAX_KNOWN_GAPS = 3
 
 

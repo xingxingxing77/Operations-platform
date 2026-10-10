@@ -8,11 +8,23 @@
 
 🔴 门槛用的是**词面重叠**，⛔ 不是分数阈值：`hits[].score` 是 RRF 融合分（名次导出的量、不是相似度），
    拿它当阈值在 FA3 判据⑤-6 那条已经卡住过一次（`docs/api/ai.md` §9）。词面重叠是可解释、可离线判的。
+
+🔴 词面重叠有**两档**（批264 · AI/RAG 战役 Wave A / A2）：中文 2-gram + ASCII/混排词 token。
+   只补第二档、⛔ 没补"同义折叠"：折叠在证据闸上是**净负**（把 `ALIASES` 双向折进 `has_evidence` 之后，
+   `attr` 档 16812 条对题文档被杀 15070 条），同义词该去的地方是归一层的缓存键
+   （`app/retrieval/service.py:115-117`「规范词进键、字面词进检索式」）。读数与口径进 `docs/testing.md` §83。
 """
 
 from __future__ import annotations
 
+import re
+
 from app.retrieval.service import HybridSearch, SearchUnavailable
+
+# 词面档用的两枚模式：纯 ASCII 词段，以及「ASCII 段 + 紧邻的 1~2 个汉字」（`T恤` / `4K屏` / `16G`）
+_WORD_RUN = re.compile(r"[a-z0-9]+")
+_MIXED_RUN = re.compile(r"([a-z0-9]+)([一-鿿]{1,2})")
+_MIN_WORD_TOKEN_LEN = 2
 
 # 查不到时的出处标记（给日志与判据用；**话术**在 `app/agents/cs.py` 里，只有一份）
 REASON_NO_SEARCH = "no-search"
@@ -41,9 +53,37 @@ def cjk_bigrams(text: str) -> set[str]:
     return grams
 
 
+def word_tokens(text: str) -> set[str]:
+    """ASCII 词/型号词 + 「ASCII+汉字」混排词，小写折叠。
+
+    下限取 2（单字母不算证据）与中文那一档**同尺度**：2-gram 要两个汉字，一个字母也撑不起"问到过"。
+    混排那一档是这条下限的必要补充 —— `T恤` 的汉字段只有一个字，靠 bigram 出不了形，
+    但**整词两侧同形**（查询写 `T恤`、`keywords` 里也存 `T恤`），所以按整词收进 token，
+    ⛔ 不是把下限降到 1（降到 1 会退化成拿单个字母当证据）。
+    """
+    low = (text or "").lower()
+    out = {w for w in _WORD_RUN.findall(low) if len(w) >= _MIN_WORD_TOKEN_LEN}
+    for ascii_part, cjk_part in _MIXED_RUN.findall(low):
+        out.add(ascii_part + cjk_part[0])
+        if len(cjk_part) > 1:
+            out.add(ascii_part + cjk_part)
+    return out
+
+
 def has_evidence(query: str, text: str) -> bool:
-    """查询的任一 2-gram 出现在命中文本里 ⇒ 算有据。"""
-    return bool(cjk_bigrams(query) & cjk_bigrams(text))
+    """两档**任一**词面相交 ⇒ 有据：中文 2-gram（原档）+ ASCII/混排词（A2 补的兜底档）。
+
+    🔴 第二档为什么是必需的，不是"覆盖面扩一扩"（批264 现证，同一份 999 条标注集）：
+       `cjk_bigrams` 只从**连续汉字**出 gram ⇒ 「UNIQLO T恤」这种查询里 `恤` 前面站着 ASCII `T`，
+       汉字段只剩单字 ⇒ **两档都空**、旧规则**恒判无据**。这类查询在 999 条里有 3 条
+       （`crosslingual-7/84/86`），每条的对题文档 72~84 篇**全被杀** ⇒ 端到端只能答"没找到"。
+       同一形状还咬住 `price` 档 4 条（「599元以内的T恤」：查询侧唯一有信息量的词就是 `T恤` 本身）。
+    ⚠️ 补完之后仍然判无据的那批是**真无据**（词确实没出现在文本里），⛔ 别再读成"语言盲"。
+    """
+    grams = cjk_bigrams(query)
+    if grams and grams & cjk_bigrams(text):
+        return True
+    return bool(word_tokens(query) & word_tokens(text))
 
 
 async def search_policy(search: HybridSearch | None, query: str, *, top_k: int = 3,

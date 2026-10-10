@@ -1,6 +1,6 @@
 {
-  "version": 1,
-  "note": "M7 的离线 golden set（plan/08 卡·批80 第三项）。判的是**纯规则面**：意图分类（全仓唯一 classify）与「不编」的证据门槛（cjk_bigrams 交集）。⛔ 这里不放要花模型钱或要起服务才能判的东西 —— 那一半等 nightly LLM-as-Judge 的预算定了再说。带 knownGap 的条目 = 期望与现状**不一致**，缺口已写明；⛔ 不许把缺口当'期望'读。",
+  "version": 2,
+  "note": "M7 的离线 golden set（plan/08 卡·批80 第三项）。判的是**纯规则面**：意图分类（全仓唯一 classify）与「不编」的证据门槛（中文 2-gram + ASCII/混排词两档相交，批264 起）。⛔ 这里不放要花模型钱或要起服务才能判的东西 —— 那一半等 nightly LLM-as-Judge 的预算定了再说。带 knownGap 的条目 = 期望与现状**不一致**，缺口已写明；⛔ 不许把缺口当'期望'读。",
   "cases": [
     {"id": "intent-order-self-1", "check": "intent", "text": "我的订单怎么还没到？", "expect": {"intent": "ORDER_INQUIRY", "rule": "order-self"}},
     {"id": "intent-order-self-2", "check": "intent", "text": "订单号是多少", "expect": {"intent": "ORDER_INQUIRY", "rule": "order-self"}},
@@ -55,7 +55,19 @@
     {"id": "evidence-overlap-hit-2", "check": "evidence", "query": "耳机", "text": "蓝牙耳机 主动降噪", "expect": true},
     {"id": "evidence-no-overlap-1", "check": "evidence", "query": "耳机", "text": "手机壳专用保护套", "expect": false,
      "note": "词面零重叠 ⇒ 不编（D75 裁丙：命中 0 条**或**词面重叠不足都算没据）。"},
-    {"id": "evidence-ascii-query-cannot-be-judged", "check": "evidence", "query": "abc", "text": "蓝牙耳机", "expect": false,
-     "note": "纯 ASCII 查询没有 bigram ⇒ 这条规则**判不了**（恒 False）；调用方要自己决定'判不了时算不算有据'（`app/insight.py` 就是不据此拦）。这里把现状钉住，⛔ 别把它读成'没据'。"}
+    {"id": "evidence-ascii-absent-is-no-evidence", "check": "evidence", "query": "abc", "text": "蓝牙耳机", "expect": false,
+     "note": "批264 起这条不再是'判不了'：ASCII 档补上后，False 的理由是**词面确实没有**（`word_tokens('蓝牙耳机')` 为空、`abc` 也不在文本里）。⛔ 别改回'恒 False'的读法 —— 那条语言盲已被 A2 修掉（`docs/testing.md` §83）。"},
+    {"id": "evidence-ascii-brand-recovered-1", "check": "evidence", "query": "UNIQLO T恤",
+     "text": "优衣库 速干T恤 圆领 旅行 官方直营 短袖,体恤,T恤衫,UNIQLO,速干,圆领,T恤", "expect": true,
+     "note": "改前的误杀形状（基准集 `crosslingual-7` 逐字）：`恤` 前站着 ASCII ⇒ 汉字段只剩单字、bigram 空；靠 `uniqlo` 整词相交接住。"},
+    {"id": "evidence-mixed-word-recovered-1", "check": "evidence", "query": "599元以内的T恤",
+     "text": "优衣库 纯棉T恤 重磅 通勤 官方直营 短袖,体恤,T恤衫,UNIQLO,纯棉,重磅,T恤", "expect": true,
+     "note": "同形状的 `price` 档：查询没有品牌词可救，靠混排整词 `t恤` 两侧同形（下限仍是 2，⛔ 没退到单字母）。"},
+    {"id": "evidence-brand-only-cross-category-cost-1", "check": "evidence", "query": "Nike 冰箱",
+     "text": "Nike 男款运动鞋 官方直营 跑鞋", "expect": true,
+     "note": "🔴 这一档的**代价**明写成期望：同品牌跨类目、中文段零重叠也放行。中文档同形（任一 2-gram 相撞即有据），新档只是把同一尺度伸到 ASCII；干扰档实测放过率 0.0681→0.0717。"},
+    {"id": "evidence-single-letter-not-evidence-1", "check": "evidence", "query": "型号 L",
+     "text": "L 型支架", "expect": false,
+     "note": "token 下限 2 的牙：单个字母撑起的重叠不算证据（与中文要两个汉字同尺度）。"}
   ]
 }

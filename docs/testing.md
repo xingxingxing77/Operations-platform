@@ -1668,3 +1668,49 @@ v1 那笔 M3 报过一次 `复原 sha 一致=False`，v2 未能复现且**当时
   mu4 锚点表掺不存在的意图 **rc=4 收集期炸** / mu5 近邻一律改道导购 1 failed / mu6 档位谎报 2 failed /
   mu7 往 `free` 档掺规则词 6 failed；三份被改文件复原后 sha256 逐字节相同。
 
+
+
+## 83. 词面证据闸的 A/B 口径（批264 · Wave A / A2 · 零 LLM 花费 · mall-ai 基线 630 → **649**）
+
+**这一节管的是「检索把对题文档端上来之后，那道词面闸会不会把它杀掉」**，与 §80/§81（检索排序质量）不同轴，也与 §82（意图分层）不同轴：
+闸是**纯函数**（`app/tools/faq_tools.has_evidence`，三处调用面共用：政策面 `search_policy`、导购面 `shopping_guide.py:133`、洞察面 `insight.py`），
+所以它的 A/B 不需要 ES、不需要模型、也不需要 `bench_eval`。
+
+- 量具 = `mall-ai/jobs/evidence_gate_probe.py`。底账 = 战役自建产物（`bench/out/queries.json` 999 条构造即标注 ×
+  `corpus.jsonl` 一万条商品）。正文面按**生产同一口径**拼 = `FACES['product'].rerank_fields`（`name + sub_title + keywords`）。
+  ⚠️ 产物是**驼峰**（`subTitle`/`categoryName`）、ES 文档字段才是下划线（`jobs/bench_load.py:73` 写索引时改名）⇒
+  映射表 `ARTIFACT_KEY` 钉在量具里，配一发判据（变异位 M4）。第一版就是直读 `rerank_fields` 静默少了 `sub_title`，
+  把代价率读成 0.0286（真值 0.0681）—— 错的方向恰好是「**看起来更严**」，这类读数最不该直接信。
+- **四栏口径，分母各不同，⛔ 混着引就是耍赖**：`undecidableRate`（查询侧：旧档判不了的查询，改后仍 3/999 ——
+  这是查询侧属性，不许当改进读）｜`falseKillRate`（查询侧：**全部**对题文档被闸杀掉的查询占比 = 端到端会答「没找到」）｜
+  `falseKillDocRate`（逐对：分母 = (查询, gain>0 文档) 对 96,794 条）｜`irrelevantPassRate`（**代价侧**：跨类目随机干扰文档被放过的比例）。
+  代价档每条查询配 5 篇跨类目活文档（seed 20261010，`--sample` 可调）。⛔ 只报误杀下降、不报代价那一栏的改动不算测过。
+- 现测（同一份量具；改前那一趟 `legacy` 列与 `current` 列**逐栏相等** = 量具自身的阳性对照，改后为 False）：
+  `falseKillRate` **10/999 = 0.0100 → 0.0000**、`falseKillDocRate` **1712/96794 = 0.0177 → 0.0000**、
+  `irrelevantPassRate` **340/4995 = 0.0681 → 358/4995 = 0.0717**。
+  分片前→后：`crosslingual 0.0270→0`、`price 0.0455→0`、`colloquial 0.0090→0`、`typo 0.0090→0`、
+  **`paraphrase 0.0000→0.0000`**、`attr/exact/longtail/noanswer 0→0`；
+  代价分片 🔴 **`noanswer 0.0036→0.0036` 一字没动**（那 111 条查询不带 ASCII token），动的是
+  `crosslingual 0.0126→0.0288`、`typo 0.0937→0.1045`、`longtail 0.0541→0.0577`、`exact 0.2179→0.2196`。
+- **实现怎么选的（五档扫描，不是拍的）**：`legacy` 杀 10 / 0.0681 → `+ASCII token(≥2)` 杀 4 / 0.0717 →
+  **`+ASCII(≥2)+ASCII·汉字混排整词` 杀 0 / 0.0717（选定）** → `下限降到 1` 杀 0 / 0.0727 → `要求含字母(≥2)` 杀 5 / 0.0715。
+  混排档（`t恤` / `4k屏` / `16g`）把残余 4 条 `price` 查询接住，而**代价与只加 ASCII 档逐字相同**；
+  把下限降到 1 同样接住但代价更高，且等于拿单个字母当证据 ⇒ ⛔ 不用（下限 2 与「中文要两个汉字」同尺度）。
+  ⚠️ 扫描工装的一条纪律：**干扰文档必须跨变体共用同一批抽样** —— 第一版每档重新播种，读出过「新档反而更严」这种
+  逻辑上不可能（OR 只会让放过变多）的数。
+- ⛔ **同义折叠没有落码，因为它是净负**：把 `corpus_gen.ALIASES` 双向折进闸（两侧都先归成规范词再比 bigram）之后
+  `attr` 档 16812 条 gain=3 被杀 **15070**、`price` 16067 杀 16066、`exact` 112 条里 **52 条全杀**。
+  机理 = 规范名 `T恤` 自身 bigram 盲 ⇒ 折叠等于抹掉两侧仅存的词面证据。同义词的归处是归一层缓存键
+  （`app/retrieval/service.py:115-117`「规范词进键、字面词进检索式」）= **A3**，⛔ 不是证据闸。
+- 判据（`tests/test_evidence_gate_ascii.py` 15 条 + `evals/golden_set.json` 4 条新 case，基线 630 → **649**）：
+  阳性对照那一族的形状是「纯中文对子改前改后逐字同归属，且 `expect=True` 的那些必须由**中文档**判出」
+  （挡住两种假绿：新档偷偷改变了中文归属 / 恢复其实来自中文档而非新档）；
+  🔴 **代价明写成一条 `is True` 的判据**（`Nike 冰箱` vs `Nike 男款运动鞋` 放行），⛔ 不许只在文档里承认代价；
+  `test_single_letter_is_not_evidence` 钉住下限 2 有牙。golden set `version` 1→2、`MIN_CASES` 32→36，
+  并把旧条目 `evidence-ascii-query-cannot-be-judged` **改名**为 `evidence-ascii-absent-is-no-evidence` 并重写 note
+  （原 note 教的「判不了 / 恒 False」已不再是那条 False 的理由）。
+- 四发变异（`.qoder-tmp/b264-mutation.py`，跑完两份被改文件 sha256 逐字节复原）：
+  M1 下限降到 1 ⇒ 红 3 条｜M2 摘掉 `or` 接线（退回纯 bigram）⇒ 红 **6** 条｜M3 摘掉混排正则 ⇒ 红 3 条｜
+  M4 产物键写回下划线 ⇒ 红 1 条（量具自身那一发）。
+- ⚪ 两格本批**没量、别当已证**：① 端到端 —— 导购面拿去比对的是 `build_query(prefs)` 拼的槽位串，不是用户原话；
+  ② **政策面 `cms_help` / FAQ 的误杀** —— 战役标注集只有商品面，⛔ 商品面读数不外推到 FAQ 面（要量得先有 FAQ 查询集）。
