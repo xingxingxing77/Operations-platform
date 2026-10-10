@@ -12,7 +12,7 @@
 - ⛔ **但「执行者自己标绿」的门一点没松**：§6 的四条硬规矩（阳性对照 / 变异证明 / 证据落盘 / 三分法）就是为「写码的人和验码的人是同一个」量身设定的，⛔ 不许因为没人交叉就降低判据口径，也不许把 🟡「已修未实测」写成 ✅。
 - 🟠 **沿革（当时都是真实规则，别当成笔误）**：09-25「开发权只归 TraeWork、Qoder 只验」+ 同日追加「凡消耗 token 的执行动作全交验证方」→ 09-26「你可以修改后端」（当次）→ 09-27「后端代开发常态化」→ 09-28 23:2x「代开发常态授权作废，回到只验不写」→ **09-29 17:0x 全面接手（现行）**。取证：`logs/2026-09-29-批70-剩余半边-判据五六与两个可选键.md`、`plan/2026-09-29-会话交接-批70剩余半边与批71起点.md` §题注、本文件的历史版本。
 - ⚠️ **不随分工翻面而放宽的东西**：§2 的门与禁令（任何 DDL、`git push`、停/重启 Docker 引擎、动别人容器与进程、碰 `pms_sku_stock` 98/102、改共享种子数据换判据绿、凭据入库/进对话）**一条不动**。
-- **开发时只起对应的 JVM 服务**：中间件已在云机（`ssh -fN mallcloud`，见 §3.9）⇒ 不起本机 Docker/中间件；用完把自己起的 JVM 停净。
+- **开发时按需起中间件**：中间件在**本机 `CommerceMind`**（`docker compose -f document/docker/docker-compose-commerce-mind.yml up -d [服务名…]`，见 §3.9）⇒ 内存紧就只起干活要用的那几件；用完把自己起的 JVM 停净（容器是否停看下一棒是否还要用，收口写清留了什么）。
 
 ---
 
@@ -52,36 +52,30 @@
 - 端口/容器/口令的现状**看 `docs/operations/runbook.md`**（宿主端口与项目冲突、milk-tea 抢端口、原生 RabbitMQ 占 5672 等都在那），本文件不复制数字以免漂移。真实口令只在 Nacos / 环境变量 ⇒ **绝不写进文件、对话或提交信息**；仓库里出现的是 `CHANGE_ME` / `${SA_TOKEN_JWT_SECRET}` 这类无默认值占位，**别"好心补默认值"**（缺配置起不来是刻意的 fail-loud）。
 - Docker Desktop 在 **`E:\Docker`**（不在 C 盘）。
 
-## 3.9 🔴 运行时形态（2026-09-24 18:5x 起：E 线 E0~E5 已落地）
+## 3.9 🔴 运行时形态（**2026-10-10 起：中间件回到本机，云机与 SSH 隧道已退役**）
 
-**中间件不再跑在本机。** 6 件（mysql / redis / rabbitmq / nacos / elasticsearch / mongo）+ 第 7 件 `zipkin`（2026-09-24 20:1x 加装）常驻一台云机，
-本机只跑 JVM、前端和按需起的 Docker；访问方式是**一条 SSH 隧道**——
-`~/.ssh/config` 里的 `mallcloud` 用**八条** `LocalForward` 按**宿主端口同号**转发（3307/6380/5673/8848/9848/9200/27017 + 9411），
-所以 `config/` 与 `application*.yml` 里那 22 处 `localhost:<port>`（含 gateway:104 / portal:66 指向 `localhost:9411` 的 zipkin endpoint）**一行都没有改**。
-MinIO 仍留在本机（prod 口径本来就是 OSS，MinIO 只是本机替身）。
+**本机自有栈 = `CommerceMind`（Docker compose project）**，7 件：`cm-mysql` / `cm-redis` / `cm-rabbitmq` / `cm-nacos` / `cm-es` / `cm-mongo` / `cm-minio`。
+宿主端口与 `config/` + `application*.yml` 里那 22 处 `localhost:<port>` **同号**（3307 / 6380 / 5673+15673 / 8848+9848+8850 / 9200 / 27017 / 9000+9001），所以**配置一行都不用改**。
 
-- **开工第一条命令**：`ssh -fN mallcloud`（幂等；报 `Address already in use` 就说明隧道已经在跑，别重复起）。
-  复证两条：`curl -s localhost:9200` 要回 JSON（`version.number = 8.12.0`）、`ssh mallcloud docker ps` 要见**七件** `(healthy)`。
-  🔴 **改/重启这条隧道之前先 `tasklist | grep -i java`（不带 `/fi`！）确认没有别的会话在用**：带 `/fi` 的过滤器在本机会**假返回空**（20:1x 现证），
-  我据此在人家 8 枚 JVM 连着的时候重启了隧道。自愈证据有（`actuator/health` 三项 UP + 上报恢复），但顺序是错的。
-- ⚠️ **那台云机不是空机**：镜像自带**宝塔面板**（`BT-Panel:0.0.0.0:8888` 公网 TCP 可连、`nginx:80/888`、**原生 `mysqld:3306/33060`**）。
-  中间件七件已只绑 `127.0.0.1` ⇒ 对外不通；面板那个口**不是我起的、也不许我停**（§2「只停自己起的」）⇒ 登记在 `plan/05` 档 B `T-51`，交回用户。
+```bash
+# 起（常驻档；七件全起）
+docker compose -f document/docker/docker-compose-commerce-mind.yml up -d
+# 只起干活要用的那几件（内存紧时推荐）
+docker compose -f document/docker/docker-compose-commerce-mind.yml up -d mysql redis nacos
+# 验收：11 个宿主口全通 + 容器 healthy + 七件核心读数
+python -c "import socket;print({p:('通' if socket.socket().connect_ex(('127.0.0.1',p))==0 else '不通') for p in (3307,6380,5673,15673,8848,9848,8850,9200,27017,9000,9001)})"
+```
 
-- 🔴 **隧道与本机旧中间件容器互斥**：本机 `docker start mall-mysql` 会因 **3307 已被 ssh 占着** 起不来
-  （18:4x 做数据对账时就是「先停隧道 → 起本机 mysql → 用完停掉 → 复原隧道」）。
-  确实要用本机那套旧容器，必须先杀隧道：**用 `tasklist | grep -i ssh.exe` 拿真 pid**（🔴 2026-09-24 20:1x 现证：`tasklist /fi "IMAGENAME eq ssh.exe"` 会**假返回空**，别拿它的空当证据）
-  ——⚠️ `netstat` 报的 pid 可能是已死父进程的失效归属，按它杀会杀错或杀不掉（本会话栽过一次，误杀了正在服务的隧道）。
-- 🔴 **本机 `mall-*` 那套旧容器的数据不再更新**，一切判据以**云机库**为准（云机库已与 dev 库逐表对齐，见下）。
-- **IT 仍必须用本机 Docker**（Testcontainers 在「跑测试那台机器」上自起容器），`mvn -o test` 门禁零服务不受影响；
-  ⛔ 不许把 IT 改去连云机库（`docs/testing.md:143`：共享 MySQL 做并发判据会互相污染）。
-- **别在云机上出性能/并发/P99 读数**（u1 是共享算力池，有抖动）。
-- 🔴 **出向流量预算 15 GB**：`入向免费、出向收费` ⇒ 往云机灌（镜像、SQL、代码、apt 装包）随便做；
-  从云机取必须先压缩或在云机侧筛完只回读数；**⛔ 禁止 `docker save` 云机镜像回本机**（一趟 2.12 GB = 预算 14%）。
-  🔴 **计量口径已被推翻（2026-10-02 17:3x 现证，别再拿它当预算读数）**：`eth0/tx_bytes` 是网卡**总发送字节**，里面**混着阿里云内网流量**（`100.100.0.0/16` 段 = HBR 云备份客户端、云盾/安骑士、元数据服务；`ip route get 100.100.0.28` 现证走 VPC 网关、源 `172.25.100.70` ⇒ 不是公网出向）。该计数器现值 **10,613 MB**，而按同一算法 09-24~09-30 只累计到 ~126 MB ⇒ 多出来的量发生在 09-25 之后、且**不是任何会话发**的（`/opt/alibabacloud/hbrclient` 建于 09-25 02:37，且有 `backup_plan-*.log` 在跑 = 这台机有一份云备份计划）。
-  ⇒ 判"公网出向还剩多少"**只认控制台的公网流量指标**；`tx_bytes` 降级成"网卡总发送量趋势"用，看趋势可以、当预算不行。
-  隧道侧已开 `Compression yes`：实测单次 API 请求出向从 29,730 字节降到 1,599 字节（**18.6 倍**）。
-- 细节、判据与踩坑：`docs/operations/cloud-middleware.md`；本轮一手读数：`logs/2026-09-24-环境线E5-云机中间件宿主跑通与本机内存回收.md`；
-  计划与批次沿革：`plan/07-环境线-中间件宿主外置与本机内存回收.md`。
+- 🔴 **判据口径（2026-10-10 翻面）**：**一切判据以本机库为准**（`cm-mysql` 的 `mall` 库）。上一版那句"以云机库为准"随云机下线作废。
+- 🔴 **内存是这台机的第一约束**：七件常驻时容器实占 **≈2.7 GiB**（`cm-es` 1.03 GiB / `cm-nacos` 0.72 / `cm-mysql` 0.40 / `cm-minio` 0.25 / `cm-mongo` 0.16 / `cm-rabbitmq` 0.14 / `cm-redis` 0.005），实测**七件全起后宿主可用物理只剩 0.54 GB**（`GlobalMemoryStatusEx`）⇒ 要起 JVM 就先停不用的件（ES 最值钱）：`docker compose … stop elasticsearch`。
+- 🔴 **JVM 起法**（两把钥匙缺一不可，缺了起不来是判据、不是环境坏）：
+  `JASYPT_ENCRYPTOR_PASSWORD=$(cat .qoder-tmp/b235/master.key) mvn -o -pl mall-portal spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"`
+  `mall-ai` 与其 `jobs/*` 另需四把 `MALL_AI_*`（dev 通道 `source .qoder-tmp/b236/ai-env.sh`）；两把钥匙的仓外备份在 `E:\_mall-secrets\`。
+- ⚠️ **IT 档依赖本机 MinIO 在 9000 上在位**（批60 现证：缺位会让上传类 IT 以 `code:500` 伪装成测试失败）。现在由 `cm-minio` 提供（它复用旧卷 `mall-minio-data`，239 个对象在位）；旧的 `mall-minio` 容器已停。
+- ⚠️ **数据重灌流程**（云机已下线，这是唯一的数据来源纪律）：`docker volume rm commercemind_mysql-data` → 起空库 → `docker exec -i cm-mysql … mysql -uroot mall < mall-<日期>.sql` → **`mysql < document/sql/upgrade-ai-readonly-user.sql`**（`mysqldump <库>` 不带用户/授权，漏这步 text2sql 读路径必挂）。
+- **备份**：本机现在是唯一数据点 ⇒ 跑 `document/sh/local-backup.sh`（MySQL 全量 + Nacos 7 份 + Mongo mall-port + ES mapping → `H:\mall-cloud-backup\daily\<日期>\`，保留 14 天）。收口时建议顺手跑一次。
+- ℹ️ **历史（别照做）**：2026-09-24 18:5x ~ 2026-10-10，中间件曾常驻一台云机、本机靠一条 `ssh -fN mallcloud` 的八口 `LocalForward` 隧道访问（`~/.ssh/config`）。**2026-10-10 云机下线，隧道退役**：`ssh mallcloud` 与那份 ssh config 不再需要；遇到任何文档里"开工第一条命令 = `ssh -fN mallcloud`"的写法，按本段口径无视。云机侧资产已全量回搬并留档：`H:\mall-cloud-backup\2026-10-10\`（含 MySQL/Nacos/Mongo/MQ/Redis/ES 与云机自己的历史备份），对账读数见 `docs/operations/cloud-middleware.md` §15。
+
 
 ## 4. Agent 上下文预算（这条最容易栽）
 
@@ -142,7 +136,7 @@ mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excluded
 
 ## 7. 开工第一条指令（粘给新会话的模板）
 
-> 工作目录 `E:\java-agent\mall-dev`，分支 `dev`。先读 `AGENTS.md`，再读 `plan/README.md`、`plan/automation-queue.md` 的**状态头**、`plan/08-任务卡.md` 里 `cursor` 指向那一批的卡。**只做那一批**：遵守 §2 禁令、§3 内存档、§5 命令模板、§6 验收口径与六件套；`plan/.automation.lock` 先落锁再动手；**只本地提交，不 push**。做完按 §6 收口并把读数报我。
+> 工作目录 `E:\java-agent\mall-dev`，分支 `dev`。**中间件在本机 `CommerceMind`**（按需 `docker compose -f document/docker/docker-compose-commerce-mind.yml up -d <服务>`，见 §3.9；云机与隧道已于 2026-10-10 退役）。先读 `AGENTS.md`，再读 `plan/README.md`、`plan/automation-queue.md` 的**状态头**、`plan/08-任务卡.md` 里 `cursor` 指向那一批的卡。**只做那一批**：遵守 §2 禁令、§3 内存档、§5 命令模板、§6 验收口径与六件套；`plan/.automation.lock` 先落锁再动手；**只本地提交，不 push**。做完按 §6 收口并把读数报我。
 
 🔴 **分工照 §0（2026-09-29 起）**：接手那棒会话**既领批写码也自己验证**，不再有「Trae 写码 / Qoder 只验」的分工。粘模板那句「做完按 §6 收口并把读数报我」照旧。
 
