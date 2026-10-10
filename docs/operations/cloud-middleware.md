@@ -484,3 +484,35 @@ from (select concat_ws('#', ifnull(cast(`col` as char),'\N'), ...) x from `tbl`)
 而 mall-ai 的 text2sql 读路径要 `ai_readonly` 读那两个视图 ⇒ **必挂**。
 ⇒ 重灌流程固定为：`docker volume rm commercemind_mysql-data` → 起空库 → `mysql < mall-<日期>.sql` → **`mysql < document/sql/upgrade-ai-readonly-user.sql`**（口令从 Nacos `mall-admin-dev.yaml` 的 `readonly-password: ENC(...)` 解，用 `.qoder-tmp/b235/master.key` + `EncryptHelper`；⛔ 脚本里只留 `CHANGE_ME` 单点占位）。
 该脚本的授权**逐行对齐云机的最小权限**（`USAGE ON *.*` + `v_ai_comment_aspect`/`v_ai_product_overview` 两视图的 `SELECT`），实测：读视图 20 / 10 行 ✓、读基表 `pms_product` → `ERROR 1142 denied` ✓。
+
+### 15.11 切换预演：本机全链打通（2026-10-10 批282 实跑，含复原）
+
+**结论：停掉隧道后，本机 CommerceMind 能独立承载"网关 → 服务发现 → 服务 → Redis 会话 → MySQL"整条链，且云机时代签发的会员 token 直接可用（用户无需重新登录）。**
+
+操作序（可照抄；内存门槛：本批开工可用物理 4.99 GB，D 档 4 件 + 2 JVM 跑得动）：
+
+```bash
+tasklist | grep -i java                       # 确认无人在跑 JVM（⛔ 别用 /fi，会假返回空）
+tasklist | grep -i ssh.exe                    # 取隧道真 pid
+taskkill /PID <pid> /F                        # 停隧道；然后复测八口应全释放
+docker compose -f document/docker/docker-compose-commerce-mind.yml up -d mysql redis rabbitmq nacos   # 主档 = 发布同号端口
+mvn -o install -pl mall-common,mall-mbg -DskipTests                                                   # §8 那条旧 jar 陷阱的预防
+JASYPT_ENCRYPTOR_PASSWORD=$(cat .qoder-tmp/b235/master.key)   mvn -o -pl mall-portal  spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"
+JASYPT_ENCRYPTOR_PASSWORD=$(cat .qoder-tmp/b235/master.key)   mvn -o -pl mall-gateway spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"
+```
+
+判据（**全经网关**，不直连服务）：
+
+| 判据 | 期望 |
+|---|---|
+| 本机 Nacos 服务列表 | `GET :8848/nacos/v1/ns/service/list` → `count=2`（`mall-gateway`、`mall-portal`） |
+| 白名单路由 | `GET :8201/mall-portal/home/hotProductList` → **200 + 真数据** |
+| 鉴权在岗 | `GET :8201/mall-portal/cart/list` 无 token → body `{"code":401,…}` |
+| **会话连续性** | 从本机 Redis 的 `Authorization:memberLogin:token:*`（云机时代签发）取一枚**会员真实存在**的 token → 带 `Authorization: Bearer` 打 `cart/list` / `returnApply/list` → `code:200` |
+
+⚠️ 两处"看着像故障其实是正常"：
+1. **`Connection refused` 栈顶是 `ZipkinHttpClientSender.postSpans`** —— 隧道停后本机没有 zipkin（9411）；追踪上报失败是良性的，要干净可在 `docker-compose-observability.yml` 补一件。
+2. **`/actuator/health` 回 000/空** —— dev 档没暴露 management 端点，不是服务没起；判活看日志 `Started MallXXXApplication` + 端口 + 业务接口。
+
+恢复（收口必做）：停 JVM（按端口反查 PID，并核 `StartTime` 在本轮内）→ `compose stop`（卷留）→ **`ssh -fN mallcloud`** → 三重复证：八口通、`curl :9200` 回 `8.12.0`、云机七件 healthy。
+⛔ **本批没改口径**：`AGENTS.md §3.9` 与本文档 §5 那句"一切判据以云机库为准"要等"正式切换"的拍板再翻面；预演≠切换。
