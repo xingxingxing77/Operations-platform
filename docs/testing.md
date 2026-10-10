@@ -1863,3 +1863,56 @@ M1 kNN 退回 `filters=price_filters` ⇒ **红 6**｜M2 两路分叉（kNN 丢 
 
 **⛔ 别引的三栏**：① 生产 `ai_product_vector` 只有 20 条且**全部在售** ⇒ 生产侧本批零位移，那一格只证明"闸发得出去且没打死商品面"；
 ② `wallSeconds` 走隧道，不代表生产 P95；③ `noanswer` 分母是 111 条期望零命中的查询，⛔ 不并进 precision 均值。
+
+## 87. 批量嵌入落码的读数口径（批268 · Wave B / B3 · 零 LLM 花费 · mall-ai 基线 670 → **676**）
+
+这一件的"达标"轴与 B1/B2 不同：它改的是**吞吐**不是检索质量 ⇒ ⛔ 不许拿 999 条 recall/nDCG 当它的前后读数，
+要交的是「生产链路真的走批量」+「落码后实测 doc/s」+「位置对应关系实测」三格。
+
+### 87.1 两档读数的口径（同一份代码路径，⛔ 不引批252 探针数当落码读数）
+
+| 档 | 量的是什么 | 取法 |
+|---|---|---|
+| tier-1 真生产 | `jobs/embedding_job.run_tick` 整趟（源 = 云机 `pms` **只读**，写入本批自建临时基准索引） | `PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/b268-tick.py <临时索引> <out.json>` |
+| tier-2 1000 条 | 嵌入段两档对读 + 位置对应 + `_bulk` 写临时索引并 `_count` 逐条对账 | `... .qoder-tmp/b268-1k.py 1000 ai_bench_embed268 .qoder-tmp/b268-t2.json` |
+
+三条口径纪律：
+1. **冷启动付在计时器外**（`embed('预热')` 一发）—— bge-m3 载入 3.4 s 是批252 的 A 档读数，⛔ 不许算进任何一档。
+2. **N 小不等于折扣**：tier-1 只有 20 条 = 一片，所以 35.37 doc/s 低于 tier-2 的 68.73 与批252 的 67.02 ——
+   摊薄差异，不是"落码打折扣"。要报"多少倍"就报**同 N 两档的墙钟比**（tier-1 4.95×、tier-2 11.9×）。
+3. 写入段用 `bench_load` 的护栏（`guard_index` 拒写生产四枚 / `ensure_index` 复用生产 `MAPPING` / `flush_bulk` 有 `errors=true` 就抛 / `_count` 新建档要求**逐条相等**）⇒ ⛔ 别自造一套对账。
+
+### 87.2 位置对应关系怎么量（这一件最静默的失效方式）
+
+`/api/embed` 的 `embeddings` 是纯位置数组，响应里没有 id 可对账 ⇒ 错位的文档照样拿到 1024 维向量、照样过 `src_hash` 查重。
+两法交叉（真 ollama，同一批文本）：
+- **余弦分离**：`ownCosMin`（批量第 i 条 vs 单条第 i 条，1000 条全量）= **1.000000**（6 位小数），
+  `otherCosMax`（40×40 交叉，j≠i）= **0.948515** ⇒ 两栏之间分得开。
+- **argmax 身份核对**：40 条抽样里「批量第 i 条在 40 条单条向量中最近的那条」必须就是第 i 条 ⇒ `identityMismatch = 0`。
+- ⚠️ `exactEqualCount = 0/1000`：批量档与单条档**不是逐位相同**（末位数值差）。检索指标按构造不受影响
+  （基准索引用的是 `bench_load` 的向量、查询嵌入走单条 `embed`，两处本批都没动），但这条边界要留着别当"完全一致"引。
+
+### 87.3 判据 +6 与那 10 处迁移
+
+新判据 6 条（`tests/test_embedding_job.py` 末「批268 · Wave B / B3」一节）：逐位对应 / 跨片对应（一片 2 条 × 5 条 = 三片，`batch_seen` 形状也钉） /
+批量失败⇒一条不写一条不删（带阳性对照）/ 少回一条⇒抛 / 维度不符⇒抛 / 没有 `/api/embed`⇒抛（不许静默退回逐条）。
+迁移：10 处 `env.embed_calls == N`（单条请求计数）改判 `batch_calls` / `batch_docs`，`embed_calls` 降级为**绊线**（作业再退回逐条就红）。
+假 ES 的批量档由 `fake_vec(text)` **按内容**派向量 —— 按位置派就永远验不出错位。
+
+### 87.4 变异六发（逐发跑完整门禁）
+
+M1 `zip(need, reversed(vectors))` 红 **2** ｜ M2 摘条数闸 红 **1** ｜ M3 摘维度闸 红 **1** ｜ M4 商品面退回逐条 `embed` 红 **8** ｜
+M5 摘分片（一次全送）红 **7** ｜ M6 批量失败被 `try/except` 吞 红 **4**。六发后被改文件复原 sha256 逐字节相同（脚本逐发核 6/6 True）。
+
+### 87.5 顺手抓到的一处工装缺陷（⚠️ 方向是"对照恒真"）
+
+`env` 夹具原先是 `FakeEs(dict(PMS))` —— **浅拷贝**。`test_only_the_changed_product_is_reembedded` 会就地改
+`env.pms[2]['name']`，改的正是模块级 `PMS` 里那枚 dict ⇒ 后面任何测试拿到的种子行都已经"被改过"，
+于是"我改了一条所以它该重刷"这一族对照**静默恒真**（本批第三条新判据第一次跑就读到 `embedded=1` 而非 2 才暴露）。
+改成 `{pid: dict(row) for pid, row in PMS.items()}`。与批264（驼峰产物键漏读 `sub_title` ⇒ 代价率少一半）、
+批265（`canonicalLeak` 拿整条检索式判子串 ⇒ 凭空 0.1398）同族：**量具自己错的时候，读数往往朝"看起来更严/更松"的方向偏**。
+
+### 87.6 一条台账单位更正（顺手量到的，不是本批改的东西）
+
+`pms` 有两个单位：`_cat/indices` 的 `docs.count` = **110**（含 `nested` 子文档 `attrValueList` 的 Lucene 条数），
+`/pms/_count` = **20**（根文档 = 商品条数）。批261 台账写的「`pms` 110」是前者 ⇒ 凡拿 `pms` 条数推"有多少商品"都要改用 `_count`。

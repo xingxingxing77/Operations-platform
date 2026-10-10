@@ -2,20 +2,42 @@
 
 假 ES 是有状态的（PUT/DELETE 真的改内存里的索引），所以第二趟必须量到 0 次 embed；
 若把 `src_hash` 比对摘掉，第二趟就会全量重 embed ⇒ 判据当场红。
+
+🔴 批268 起，对齐作业走**批量**档（`Embedder.embed_many` → `/api/embed`），所以这一篇里
+旧的那把尺 `env.embed_calls`（单条 `/api/embeddings`）换成 `env.batch_calls` / `env.batch_docs`；
+`embed_calls` 留着当**绊线** —— 作业再退回逐条 embed，"它必须是 0"那几条就红。
 """
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import json
 
 import httpx
 import pytest
 
 from app.config import Settings
+from app.retrieval.embedding import Embedder
 from jobs import embedding_job as job
 
 PMS = {1: {'name': '小米8 全面屏游戏智能手机', 'subTitle': '6GB+64GB 黑色', 'keywords': '小米 手机'},
        2: {'name': 'HLA海澜之家短袖T恤', 'subTitle': '基础款', 'keywords': 'T恤 男装'}}
+
+
+def fake_vec(text: str) -> list[float]:
+    """按**内容**派一条 1024 维向量（⛔ 不按位置派）。
+
+    批量档的失效方式是"向量张冠李戴"，而 `src_hash` 查重看不出来 ⇒ 只有让每条向量都由它自己的
+    文本决定，`zip` 错一位才会被断言读出来。两条文本只差一个字 ⇒ 向量必然不同。
+    """
+    seed = int(hashlib.sha1(text.encode('utf-8')).hexdigest()[:8], 16)
+    return [float((seed + i * 37) % 997) / 997 for i in range(1024)]
+
+
+def _fake_or_bad(text: str, dims: int | None) -> list[float]:
+    """`dims` 给定 ⇒ 扮"模型出的向量维度与索引不匹配"；否则按内容派正解。"""
+    return fake_vec(text) if dims is None else [0.5] * dims
 
 
 def _settings(tmp_url: str) -> Settings:
@@ -33,6 +55,13 @@ class FakeEs:
         self.put_calls = 0
         self.delete_calls = 0
         self.created = 0
+        # 批量档（批268）：调用次数 / 送出条数 / 每次送进来的文本（分片与顺序的证据）
+        self.batch_calls = 0
+        self.batch_docs = 0
+        self.batch_seen: list[list[str]] = []
+        self.batch_status = 200
+        self.batch_dims: int | None = None      # 给定 ⇒ 返回这个维度（扮"模型与索引 dims 不匹配"）
+        self.batch_short_by = 0                  # >0 ⇒ 少回那么多条（扮"向量与文档错位"）
         # faq 面：源行（admin 内部口回的），索引按块级文档 id
         self.faq_rows: list[dict] = []
         self.faq_index: dict[str, dict] = {}
@@ -61,6 +90,17 @@ class FakeEs:
             if path.endswith('/api/embeddings'):
                 self.embed_calls += 1
                 return httpx.Response(200, json={'embedding': [0.5] * 1024})
+            if path.endswith('/api/embed'):
+                self.batch_calls += 1
+                inputs = json.loads(req.content.decode())['input']
+                self.batch_docs += len(inputs)
+                self.batch_seen.append(list(inputs))
+                if self.batch_status != 200:
+                    return httpx.Response(self.batch_status, json={'error': 'embedding down'})
+                vectors = [(_fake_or_bad(t, self.batch_dims)) for t in inputs]
+                if self.batch_short_by:
+                    vectors = vectors[:len(inputs) - self.batch_short_by]
+                return httpx.Response(200, json={'embeddings': vectors})
             if path == '/pms/_search':
                 return self._page(req, [
                     {'_source': {'id': pid, 'name': f['name'], 'subTitle': f['subTitle'], 'keywords': f['keywords']}}
@@ -137,7 +177,10 @@ class FakeEs:
 
 @pytest.fixture()
 def env(monkeypatch):
-    fake = FakeEs(dict(PMS))
+    # 🔴 逐行拷一份（原先是 `dict(PMS)` 浅拷贝）：`test_only_the_changed_product_is_reembedded`
+    # 会就地改 `env.pms[2]['name']`，浅拷贝下那改的正是模块级 `PMS` 里的那枚 dict ⇒ 后面的测试
+    # 拿到的是"已经被改过"的种子行，"我改了一条所以它该重刷"的对照就不再成立（批268 现证）。
+    fake = FakeEs({pid: dict(row) for pid, row in PMS.items()})
 
     class Client(httpx.AsyncClient):
         pass
@@ -157,25 +200,30 @@ async def _tick(env, dry: bool = False):
 async def test_first_tick_embeds_all_and_creates_index(env):
     res = await _tick(env)
     assert (res.pms_docs, res.embedded, res.to_embed) == (2, 2, 2)
-    assert env.created == 1 and env.put_calls == 2 and env.embed_calls == 2
+    assert env.created == 1 and env.put_calls == 2
+    # 🔴 批268 推翻的旧形状：原先这里是 `env.embed_calls == 2`（两条 = 两次单条请求）。
+    assert (env.batch_calls, env.batch_docs) == (1, 2), f'两条 < 一片 ⇒ 只许发一次批量请求'
+    assert env.embed_calls == 0, '绊线：对齐作业不许再退回逐条 /api/embeddings'
 
 
 async def test_second_tick_embeds_nothing(env):
     """🔴 全篇最要紧的一条：没变化就一次 embed 都不许发（否则每次全量重刷，⑤-4 必然超时）。"""
     await _tick(env)
-    env.embed_calls = env.put_calls = 0
+    env.embed_calls = env.put_calls = env.batch_calls = env.batch_docs = 0
     res = await _tick(env)
     assert (res.to_embed, res.embedded, res.unchanged) == (0, 0, 2)
     assert env.embed_calls == 0 and env.put_calls == 0
+    assert env.batch_calls == 0, '变化集为空 ⇒ 批量请求一条都不许发（空输入不发请求）'
 
 
 async def test_only_the_changed_product_is_reembedded(env):
     await _tick(env)
-    env.embed_calls = env.put_calls = 0
+    env.embed_calls = env.put_calls = env.batch_calls = env.batch_docs = 0
     env.pms[2]['name'] = 'HLA海澜之家短袖T恤 男基础款'      # 只改 2 号
     res = await _tick(env)
     assert res.to_embed == 1 and res.unchanged == 1
-    assert env.embed_calls == 1 and env.put_calls == 1
+    assert env.embed_calls == 0 and env.put_calls == 1
+    assert (env.batch_calls, env.batch_docs) == (1, 1), '只重刷变过的那一条（批量档同样要守住变化集）'
     assert env.index[2]['src_hash'] != env.index[1]['src_hash']
 
 
@@ -214,10 +262,10 @@ async def test_search_readers_page_through_when_page_size_is_smaller_than_corpus
     assert (first.pms_docs, first.embedded, first.deleted) == (5, 5, 0)
     assert sorted(env.index) == [1, 2, 3, 4, 5]
 
-    env.embed_calls = env.put_calls = env.delete_calls = 0
+    env.embed_calls = env.put_calls = env.delete_calls = env.batch_calls = env.batch_docs = 0
     second = await _tick(env)
     assert (second.to_embed, second.deleted) == (0, 0), f'向量状态面没读全：{second}'
-    assert env.delete_calls == 0 and env.embed_calls == 0
+    assert env.delete_calls == 0 and env.embed_calls == 0 and env.batch_calls == 0
     assert sorted(env.index) == [1, 2, 3, 4, 5]
 
 
@@ -247,11 +295,13 @@ async def test_comment_chunk_state_reads_past_one_thousand(env):
                         for i in range(1, 1002)]
     first = await job.run_comment_tick(_faq_settings(None))
     assert first.comment_embedded == 1001 and len(env.comment_index) == 1001
+    # 1001 块 / 一片 64 = 16 次批量请求（批252 最优档），⛔ 不是 1001 次单条
+    assert env.embed_calls == 0 and env.batch_calls == 16 and env.batch_docs == 1001
 
-    before = env.embed_calls
+    before = (env.batch_calls, env.batch_docs)
     second = await job.run_comment_tick(_faq_settings(None))
     assert (second.comment_embedded, second.comment_deleted) == (0, 0), f'块状态没读全：{second}'
-    assert env.embed_calls == before
+    assert (env.batch_calls, env.batch_docs) == before
 
 
 # ===== faq 面（A2.1 第二张面：cms_help → ai_faq_vector）=====
@@ -275,30 +325,35 @@ async def test_faq_first_tick_builds_index_and_embeds_every_chunk(env):
     assert (res.faq_rows, res.faq_embedded, res.faq_deleted, res.faq_unchanged) == (2, 3, 0, 0)
     assert env.faq_created == 1, "索引不存在时要建一次"
     assert sorted(env.faq_index) == ['7-0', '7-1', '8-0'], f"块级文档 id 不对：{sorted(env.faq_index)}"
-    assert env.embed_calls == 3, "三块 ⇒ 三次 embed（切块口径变了这条会红）"
+    # 🔴 批268 推翻的旧形状：原先是 `env.embed_calls == 3`（三块 = 三次单条请求）。
+    assert (env.batch_calls, env.batch_docs) == (1, 3), '三块一片装得下 ⇒ 一次批量请求'
+    assert env.embed_calls == 0, '绊线：faq 面与商品面共用同一条批量档'
+    # 逐位对应：每块拿到的向量必须由**它自己的文本**决定（错位 = 张冠李戴，src_hash 看不出来）
+    for c in job._faq_chunks(env.faq_rows):
+        assert env.faq_index[c['doc_id']]['vec'] == fake_vec(c['embed_text']), c['doc_id']
 
 
 async def test_faq_second_tick_embeds_nothing(env):
     """🔴 增量不重刷：第二趟一次 embed 都不发（真读数，靠有状态假 ES）。"""
     env.faq_rows = [dict(r) for r in FAQ_ROWS]
     await job.run_faq_tick(_faq_settings())
-    before = env.embed_calls
+    before = (env.batch_calls, env.batch_docs)
     res = await job.run_faq_tick(_faq_settings())
 
     assert (res.faq_embedded, res.faq_unchanged) == (0, 3)
-    assert env.embed_calls == before, "第二趟不该再 embed"
+    assert (env.batch_calls, env.batch_docs) == before, "第二趟不该再 embed"
 
 
 async def test_faq_changed_paragraph_only_reembeds_that_chunk(env):
     """改一条 FAQ 的两段里的一段 ⇒ 只有那一块重刷（块级指纹的意义）。"""
     env.faq_rows = [dict(r) for r in FAQ_ROWS]
     await job.run_faq_tick(_faq_settings())
-    before = env.embed_calls
+    before = env.batch_docs
     env.faq_rows[0]['content'] = '七天无理由退货。\n超过七天请**联系在线客服**。'
     res = await job.run_faq_tick(_faq_settings())
 
     assert (res.faq_embedded, res.faq_unchanged) == (1, 2), f"应只重刷一块：{res}"
-    assert env.embed_calls == before + 1
+    assert env.batch_docs == before + 1
 
 
 async def test_faq_removed_row_deletes_its_chunks(env):
@@ -319,7 +374,7 @@ async def test_faq_face_skips_when_source_not_configured(env):
     res = await job.run_faq_tick(_faq_settings(admin=None))
 
     assert (res.faq_rows, res.faq_embedded, env.faq_created) == (0, 0, 0)
-    assert env.embed_calls == 0
+    assert env.embed_calls == 0 and env.batch_calls == 0
 
 
 async def test_faq_source_error_fails_loud(env):
@@ -346,30 +401,33 @@ async def test_comment_first_tick_builds_index_one_doc_per_comment(env):
     assert (res.comment_rows, res.comment_embedded, res.comment_deleted, res.comment_unchanged) == (2, 2, 0, 0)
     assert env.comment_created == 1, "索引不存在时要建一次"
     assert sorted(env.comment_index) == ['5-0', '6-0'], f"一条评论一块：{sorted(env.comment_index)}"
-    assert env.embed_calls == 2
+    # 🔴 批268 推翻的旧形状：原先是 `env.embed_calls == 2`。
+    assert env.embed_calls == 0 and (env.batch_calls, env.batch_docs) == (1, 2)
     doc = env.comment_index['5-0']
     assert doc['content'].startswith('续航很顶') and doc['product_name'] == 'Redmi K50' and doc['star'] == 5
+    for c in job._comment_chunks(env.comment_rows):
+        assert env.comment_index[c['doc_id']]['vec'] == fake_vec(c['embed_text']), c['doc_id']
 
 
 async def test_comment_second_tick_embeds_nothing(env):
     env.comment_rows = [dict(r) for r in COMMENT_ROWS]
     await job.run_comment_tick(_faq_settings(None))
-    before = env.embed_calls
+    before = (env.batch_calls, env.batch_docs)
     res = await job.run_comment_tick(_faq_settings(None))
 
     assert (res.comment_embedded, res.comment_unchanged) == (0, 2)
-    assert env.embed_calls == before
+    assert (env.batch_calls, env.batch_docs) == before
 
 
 async def test_comment_edit_reembeds_only_that_doc(env):
     env.comment_rows = [dict(r) for r in COMMENT_ROWS]
     await job.run_comment_tick(_faq_settings(None))
-    before = env.embed_calls
+    before = env.batch_docs
     env.comment_rows[0]['content'] = '续航很顶，重度用一天还剩 10%（改过）。'
     res = await job.run_comment_tick(_faq_settings(None))
 
     assert (res.comment_embedded, res.comment_unchanged) == (1, 1)
-    assert env.embed_calls == before + 1
+    assert env.batch_docs == before + 1
 
 
 async def test_comment_blanked_content_deletes_its_doc(env):
@@ -413,3 +471,90 @@ async def test_one_broken_face_does_not_starve_the_others(env):
     assert [o.comment_embedded for o in outs if o.comment_rows] == [2], 'faq 失败不该饿死 comment 面'
     with pytest.raises(RuntimeError):
         await job.run_faces('all', _faq_settings())      # 一次性测量档：失败要看得见
+
+
+# ===== 批268 · Wave B / B3：批量嵌入落码（`Embedder.embed_many` → `/api/embed`）=====
+
+
+def _product_text(row: dict[str, str]) -> str:
+    """对齐作业喂给模型的那句文本 = `pms` 源行的 `name + subTitle + keywords`。
+
+    ⚠️ 与主干的表达式重复了一次，是刻意的：判据要能**独立**说出"哪条向量属于哪条文本文本"，
+    拿主干的表达式去验主干就永远验不出错位。
+    """
+    return f"{row['name']} {row['subTitle'] or ''} {row['keywords']}".strip()
+
+
+async def test_batch_vectors_are_positionally_matched_to_their_own_product(env):
+    """🔴 位置就是数据（简报把这条列为 B3 的第一格）：每条文档的向量必须由它自己的文本决定。
+
+    这个失效方式是**静默**的 —— 错位的文档照样拿到 1024 维向量、照样过 `src_hash` 查重，
+    ES 也不报错 ⇒ 只有"向量 ↔ 自己的文本"这一条断言抓得住。
+    """
+    env.pms = {i: {'name': f'无线降噪耳机 型号{i}', 'subTitle': f'批次-{i}', 'keywords': f'耳机 降噪 {i}'}
+               for i in (1, 2, 3)}
+    await _tick(env)
+
+    assert (env.batch_calls, env.batch_docs) == (1, 3)
+    for pid, f in env.pms.items():
+        assert env.index[pid]['vec'] == fake_vec(_product_text(f)), f'{pid} 号拿到的是别人的向量'
+
+
+async def test_batches_are_chunked_and_order_survives_the_chunk_boundary(env, monkeypatch):
+    """一片 2 条 × 5 条 = 三片：分片边界上逐位对应不许断（`extend` 写反、每片重置都会红）。"""
+    monkeypatch.setattr(job, 'Embedder', functools.partial(Embedder, batch_size=2))
+    env.pms = {i: {'name': f'商品 编号{i}', 'subTitle': f'副标题{i}', 'keywords': f'kw{i}'} for i in range(1, 6)}
+    await _tick(env)
+
+    assert [len(part) for part in env.batch_seen] == [2, 2, 1], f'分片形状不对：{env.batch_seen}'
+    assert env.batch_seen == [[_product_text(env.pms[i]) for i in part] for part in ([1, 2], [3, 4], [5])]
+    for pid, f in env.pms.items():
+        assert env.index[pid]['vec'] == fake_vec(_product_text(f)), f'跨片错位：{pid} 号'
+
+
+async def test_failed_batch_writes_nothing_and_deletes_nothing(env):
+    """🔴「别让一次批量失败演成一批删除」（简报点名的第三个坑）。
+
+    这一趟同时有"要 embed 的行"和"要删的行"，把批量端点打坏 ⇒ 整趟必须抛，且⛔一条都不写、一条都不删。
+    阳性对照 = 端点修好后同一份语料重跑 ⇒ 该删的真删掉、该写的真写进去（否则"0 删除"是恒真的）。
+    """
+    await _tick(env)
+    assert set(env.index) == {1, 2}
+    env.pms = {2: {'name': 'HLA海澜之家短袖T恤 男基础款', 'subTitle': '基础款', 'keywords': 'T恤 男装'},
+               3: {'name': '新到的 Redmi K50', 'subTitle': '旗舰', 'keywords': '手机'}}   # 1 下架 / 2 改名 / 3 新增
+    env.batch_status = 500
+    env.put_calls = env.delete_calls = 0
+
+    with pytest.raises(RuntimeError, match='HTTP 500'):
+        await _tick(env)
+    assert env.put_calls == 0 and env.delete_calls == 0, f'批量失败却动了索引：{sorted(env.index)}'
+    assert set(env.index) == {1, 2}, '旧向量被删/被覆写 = 一次失败演成一批改动'
+
+    env.batch_status = 200
+    res = await _tick(env)
+    assert (res.deleted, res.embedded) == (1, 2) and set(env.index) == {2, 3}
+
+
+async def test_batch_short_response_fails_loud_instead_of_zipping_wrong(env):
+    """少回一条 = 错位 ⇒ 停（⛔ 不许"拿到几条算几条"，那正好把 B3 最大的坑放过去）。"""
+    env.batch_short_by = 1
+    with pytest.raises(RuntimeError, match='≠ 送出'):
+        await _tick(env)
+    assert env.created == 1 and env.put_calls == 0, '建索引在 embed 之前是对的，但一条文档都不许写'
+
+
+async def test_batch_wrong_dims_fails_loud(env):
+    """维度闸与单条档同一条尺（§6.5 定稿 dims=1024）：批量档不许绕过它。"""
+    env.batch_dims = 3
+    with pytest.raises(RuntimeError, match='维度'):
+        await _tick(env)
+    assert env.put_calls == 0
+
+
+async def test_missing_batch_endpoint_fails_loud_instead_of_faking_success(env):
+    """老版 ollama 没有 `/api/embed` ⇒ 照实抛。⛔ 不许"自动退回逐条"把这一趟蒙成绿：
+    战役登记的读数是"批量档落地"，退回单条就等于没落地（批252 那档 7.03~7.23 doc/s 是**前**读数）。"""
+    env.batch_status = 404
+    with pytest.raises(RuntimeError, match='/api/embed'):
+        await _tick(env)
+    assert env.put_calls == 0 and env.embed_calls == 0, '不许悄悄退回单条档'

@@ -4,8 +4,8 @@
   1. 那件作业的对齐逻辑会**删掉 `pms` 里没有的向量文档**（`embedding_job.py:13`、`:227-229`），
      所以基准语料绝不能灌进它管的 `ai_product_vector` —— 会在 30 秒内被清掉；
   2. 那件是**生产链路**（商品面源 = `pms` 索引），本件是评测工装，⛔ 不许把两者拧成一团；
-  3. 现网那条是「单条 embed + 逐条 `PUT ?refresh=true`」= 批252 实测的 **7.03~7.23 doc/s**；
-     本件走「批量 `/api/embed` bs=64 + `_bulk`」，就是要用同一批语料把两档的墙钟差读出来。
+  3. 现网那条的**写入**仍是「逐条 `PUT ?refresh=true`」（嵌入段批268 已改批量，`Embedder.embed_many`），
+     而本件走「批量 `/api/embed` bs=64 + `_bulk`」，就是要用同一批语料把两档的墙钟差读出来。
 
 🔴 三条硬护栏（都在判据里有牙）：
   - 索引名**拒收生产四枚**（`ai_product_vector` / `ai_faq_vector` / `ai_comment_vector` / `pms`）⇒ 当场抛；

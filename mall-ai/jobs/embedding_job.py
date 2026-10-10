@@ -212,10 +212,14 @@ async def run_tick(settings: Settings, *, dry_run: bool = False, es: str | None 
             res.payload_filled += 1
 
         embedder = Embedder(client, base_ollama)
-        for pid in need:
+        # 🔴 批268：嵌入改批量（一次 /api/embed 一片，`embed_many` 保证返回与入参逐位对应），
+        #    ES 写入那半**一行没动**（仍是逐条 `PUT ?refresh=true`）—— 战役口径是"一批只动一个点"，
+        #    写入档要不要改 `_bulk` 是另一件事，读数在本批日志里量给它看。
+        need_texts = [f"{pms[pid]['name']} {pms[pid]['sub_title']} {pms[pid]['keywords']}".strip()
+                      for pid in need]
+        vectors = await embedder.embed_many(need_texts)
+        for pid, vector in zip(need, vectors):
             f = pms[pid]
-            text = f"{f['name']} {f['sub_title']} {f['keywords']}".strip()
-            vector = await embedder.embed(text)
             doc = {'product_id': pid, 'name': f['name'], 'sub_title': f['sub_title'],
                    'keywords': f['keywords'], 'category_name': '', 'publish_status': 1,
                    'delete_status': 0, 'vec': vector,
@@ -266,9 +270,11 @@ async def align_chunks(client: httpx.AsyncClient, es: str, ollama: str, index: s
         code, body = await _es_get(client, es, f'/{index}', mapping, method='PUT')
         log.info('建索引 %s -> HTTP %d %s', index, code, str(body)[:80])
     embedder = Embedder(client, ollama)
-    for c in need:
+    # 批268：与商品面同一条批量档（`align_chunks` 是 faq / comment 两面共用的对齐核心）。
+    vectors = await embedder.embed_many([c['embed_text'] for c in need])
+    for c, vector in zip(need, vectors):
         doc = dict(c['doc'])
-        doc['vec'] = await embedder.embed(c['embed_text'])
+        doc['vec'] = vector
         doc['src_hash'] = c['src_hash']
         code, _ = await _es_get(client, es, f'/{index}/_doc/{c["doc_id"]}?refresh=true', doc, method='PUT')
         if code not in (200, 201):
