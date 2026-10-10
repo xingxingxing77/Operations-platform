@@ -1,0 +1,101 @@
+{
+ "cases": 3,
+ "attempted": 3,
+ "protocolHits": 0,
+ "protocolHitRate": 0.0,
+ "aEqGold": 0,
+ "aEqC": 0,
+ "errors": 0,
+ "meanOverlapGold": 0.0,
+ "calls": 3,
+ "promptTokens": 388,
+ "completionTokens": 600,
+ "spentCny": 0.00153,
+ "capCny": 3.0,
+ "stoppedReason": "",
+ "priceAssumed": {
+  "inPer1M": 0.7,
+  "outPer1M": 2.1,
+  "source": "platform.stepfun.com 公示页（2026-10-01），取缓存未命中档"
+ },
+ "rows": [
+  {
+   "id": "ellipsis-12",
+   "kind": "ellipsis",
+   "utterance": "跑步的呢",
+   "gold": "厨房卫浴 跑步 跑步的呢",
+   "cQuery": "厨房卫浴 跑步 跑步的呢",
+   "aQuery": "",
+   "protocolHit": false,
+   "aEqGold": false,
+   "aEqC": false,
+   "overlapGold": 0.0,
+   "usage": {
+    "completion_tokens": 200,
+    "prompt_tokens": 129,
+    "total_tokens": 329,
+    "prompt_tokens_details": {
+     "audio_tokens": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 0,
+     "image_tokens": null,
+     "text_tokens": null
+    }
+   },
+   "callCny": 0.00051,
+   "cumCny": 0.00051
+  },
+  {
+   "id": "ellipsis-36",
+   "kind": "ellipsis",
+   "utterance": "跑步的呢",
+   "gold": "T恤 跑步 跑步的呢",
+   "cQuery": "T恤 跑步 跑步的呢",
+   "aQuery": "",
+   "protocolHit": false,
+   "aEqGold": false,
+   "aEqC": false,
+   "overlapGold": 0.0,
+   "usage": {
+    "completion_tokens": 200,
+    "prompt_tokens": 127,
+    "total_tokens": 327,
+    "prompt_tokens_details": {
+     "audio_tokens": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 0,
+     "image_tokens": null,
+     "text_tokens": null
+    }
+   },
+   "callCny": 0.00051,
+   "cumCny": 0.00102
+  },
+  {
+   "id": "cheaper-20",
+   "kind": "cheaper",
+   "utterance": "太贵了 换个便宜的",
+   "gold": "手机通讯 游戏 太贵了 换个便宜的",
+   "cQuery": "手机通讯 游戏 太贵了 换个便宜的",
+   "aQuery": "",
+   "protocolHit": false,
+   "aEqGold": false,
+   "aEqC": false,
+   "overlapGold": 0.0,
+   "usage": {
+    "completion_tokens": 200,
+    "prompt_tokens": 132,
+    "total_tokens": 332,
+    "prompt_tokens_details": {
+     "audio_tokens": null,
+     "cache_write_tokens": null,
+     "cached_tokens": 0,
+     "image_tokens": null,
+     "text_tokens": null
+    }
+   },
+   "callCny": 0.00051,
+   "cumCny": 0.00153
+  }
+ ]
+}
