@@ -2408,3 +2408,56 @@ PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b274-mutation.py                    
 这两发 **`usage` 都没回填**（全日志零条数字 `prompt_tokens`）⇒ §26 第 2 条那句「账上 0 ≠ 没花钱」当场成立。
 本批真实超支合计：`run3` 3 发（prompt 175 / completion 518 / total 693）+ `run5` 1 发 + `run6` 1 发（后两发无 usage），
 ⛔ 不折算钱数（`run3` 那 693 token 按在册单价外推 ≈ ¥0.0012，是换算口径不是账本数）。
+## 101. T-48① 单号门的活体复证与两发变异（批296 · 链上第 4 行 A3 · 门禁 **434** 不变、IT **279** 不变）
+
+**这批交付的不是"加一道闸"** —— 读码现证那道闸 2026-09-28 就在主干上（`AlipayRefundServiceImpl:83-85`，
+提交 `123d9f6 feat(T-48①)`），三件判据网也在（`RefundStatusGateTest` 三条 + `RefundChannelLocalIT` 一条）。
+交的是**把口径补齐**：`docs/api/payment-refund.md` §4 那张门序表一直漏着这道门（标题还写「四道门」），
+而 `plan/05` 档 A 那行把落点写成 `:80`（现役 `:83-85`）⇒ 本批把它登记进表、补 4.0 节（SLA 口径 / 话术 / 影响面），
+并给"闸是真的刹得住"取一手读数。
+
+**现证前置（决定形状的三件事，都是读数不是推断）**：
+① `oms_order_return_apply` 的 `company` / `company_no` 两列**在本机 `cm-mysql` 的 `mall` 库里在位**
+（`information_schema.columns` ⇒ `company varchar(64) YES` / `company_no varchar(64) YES`）⇒ **本批零 DDL**，
+`docs/operations/dba-execution-package-T48-T19.md` §1 那句「我方零 SQL 执行」在本机这一枚库上已是迁后形态，
+D92 四步硬序没有被触发的对象；② 退款只有**一条**出钱路径
+（admin `POST /returnApply/{id}/refund` → Feign `/internal/returnApply/{id}/refund` → `AlipayRefundServiceImpl.refund`），
+`refund_status` 的全部写点（`:134` 成功 / `:166` 失败）都在门之后 ⇒ 没有旁路；
+③ 闸的落点在**执行侧**不是申请侧（申请时用户还没寄回、本来就没单号）——这条与开工简报相反，以代码为准。
+
+**读数**（证据落盘：`mall-portal/target/surefire-reports/` 两份报告文件当场 `ls -la` 过）：
+
+| 档 | 命令 | 读数 |
+|---|---|---|
+| 单测 | `mvn -o -pl mall-portal test -Dtest=RefundStatusGateTest` | **Tests run 6 / F 0 / E 0 / S 0**，`BUILD SUCCESS` / 4.181 s（05:40 那份报告） |
+| IT | `mvn -o -pl mall-portal test -Dtest=RefundChannelLocalIT …`（§5 argLine 照抄） | **Tests run 9 / F 0 / E 0 / S 0**，`BUILD SUCCESS` / 类内 43.83 s（真 MySQL，05:43 那份报告） |
+| 门禁 | `mvn -o test` | **434 条全绿 / F 0 / E 0 / S 0**，`BUILD SUCCESS` / **27.783 s**；逐模块 `32+0+130+37+225+0+10` 求和自证 = 434 ⇒ 与 `baseline_gate` **相等、不回退**（本批零主干改动、零新判据 ⇒ 基线**不该**涨，也没涨） |
+
+⚠️ **IT 合跑本批没跑 ⇒ `baseline_it_combined` 照引 279**，理由要写清而不是蒙过去：本批**零 IT 增删**
+（没新写一条 IT、没改任何 `*IT.java`）⇒ 条数没有会变的那一层；只把受影响的**那一枚类**单独跑了一次拿活体读数
+（43.83 s，比合跑便宜两个数量级）。`mall-ai` 那侧一行没动 ⇒ `baseline_mallai_pytest` **793** 同样照引。
+🔴 下一枪真数按 §6.5 的「3~4 批取一次」排：距批287 那一枪已经跨 批288~296 共 9 批（这批里 293/294/295 都是 mall-ai 侧、
+296 零 IT），**记账：下一枚动 Java 主干或 IT 的批必须先补这一枪**（链上第 5 行 A5 就是 Java 改动 ⇒ 排它）。
+
+**变异两发**（工装 `.qoder-tmp/b296-mutate.py`，还原在 `finally` 里，逐发落 sha256）：
+
+| 发 | 改动 | 期望 | 实测 |
+|---|---|---|---|
+| M1 | 摘掉 `:83-85` 整段单号门 | 「空单号被拒」那条必须红 | **1 红**：`emptyTrackingNumberIsRejectedBeforeBindingIdempotencyKey` |
+| M2 | 把单号门挪到「已退成功」短路**之前** | 顺序判据必须红 | **2 红**：`alreadyRefundedShortCircuitIsNotBlockedByTrackingGate` + `status2PassesTheGate`（后者也拿 null 单号当正向夹具，门一挪就误伤 ⇒ 记为可读的副作用，不是假绿） |
+
+复原凭证（同一枚工装打印）：起点 `sha256 25d4f614ec92…2f1637` ⇒ M1 `cb0cdccc…8d9d` ⇒ M2 `f37acd9f…656a`
+⇒ **复原后 `25d4f614ec92…2f1637`，equal_to_base = True**（按字节写回，`newline=""`）。
+
+**阳性对照**（不是"两条断言"，是三条一起才成网）：
+`trackingNumberPresentReachesTheChannel`（填了 `SF1234567890` ⇒ 落幂等号**恰好 1 次**、通道**恰好被叫 1 次**）
++ `alreadyRefundedShortCircuitIsNotBlockedByTrackingGate`（已退成功 + 单号为空 ⇒ 照旧短路返回，不被门打死）
++ IT 侧 `missingTrackingNumberIsRejectedEvenWhenApprovalFinished` 的**前置断言**先证夹具那一列真是 NULL，
+再证「不落号 / 不写状态 / 不调通道」三件，它的阳性对照是同类的 `stubChannelExecutesRefundAndWritesBackTradeNoAndStatus`
+（夹具只差 `company_no` 这一列，那一条能过）⇒ "被挡"不是"整条链路本来就坏"。
+
+**空白串那一半单独钉**：`emptyTracking…` 用 `for (String blank : {null, "   "})` 两趟 ⇒
+只判 `null` 的实现会放过"填了一串空格"，而 `isBlank()` 才是与 C 端 `express` 口（`ServiceImpl:178-180`）同一把尺。
+
+**通道口径照旧**：`alipay.refund.enabled` 保持 `false`、`mall.refund.channel=local` ⇒
+以上全部是**形状读数**，真支付宝通道未验（§4 表里那格 ⚠️ 不许勾）。

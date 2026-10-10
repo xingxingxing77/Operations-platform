@@ -42,7 +42,7 @@ WHERE id = #{orderId} AND status = 0 AND delete_status = 0
 `GET /mall-portal/alipay/query`（`AlipayController.java:66`）→ `AlipayServiceImpl:138-152`，三条分支都**不**直接落账：调用异常（`:138`）→ 只 `log.error`；通道返回成功但本地无单（`:145-147`）→ 拒绝；**金额与订单应付不一致**（`:148-151`，同样 `compareTo`）→ 拒绝。只有全过才复用同一闸门 `paySuccessByOrderSn`（`:152`）。
 ⇒ 查单与回调共用一把锁，不存在「两条路各扣一次」。
 
-## 4. 退款：入口在后台，四道门 + 一个永不更换的幂等键
+## 4. 退款：入口在后台，五道门 + 一个永不更换的幂等键
 
 **对外入口**（2026-09-22 13:1x 起）：`POST /mall-admin/returnApply/{id}/refund` —— 后台登录后调用，
 操作人取当前管理员用户名，作为**审计字段**传给下游（不是鉴权依据）。
@@ -55,14 +55,49 @@ WHERE id = #{orderId} AND status = 0 AND delete_status = 0
 
 | 顺序 | 门 | 落点 |
 |---|---|---|
-| ① | 总开关 `alipay.refund.enabled`（**默认 false**）——🔴 批14 起它**不住在服务里了**，改由所选通道自己答：`RefundChannel.ensureUsable()` | 服务侧 `:61` 第一行调用；实现在 `AlipayRefundChannel:42-46`（未开即失败，文案带开关名）。选到 `local` 桩时这一步恒通过 ⇒ 顺序判据由 `RefundStatusGateTest.switchIsCheckedBeforeStatus` 用**真通道 bean**钉住 |
-| ② | 申请存在 | `:62-65`，`selectRefundContext` 为 null 即失败 |
-| ③ | 申请状态必须是 **2 已完成**（`APPLY_FINISHED=2`） | `:70-72`。🔴 原值是 1，而 1 在 `mall.sql:760` 里是「退货中」⇒ 门判错状态、货未收回即可退款，2026-09-22 修正并登记 **T-45**；两侧口径由 `RefundStatusGateTest` 钉住 |
-| ④ | 已退成功直接返回上下文（**不再调通道**） | `:73-75` |
-| ⑤ | 金额：`returnAmount` 非空且 `> 0`，且**不得超过订单实付 `pay_amount`** | `:77-82`，服务端封顶，不信前端金额 |
-| ⑤′ | 🔴 **批14 新增**：号已在库、状态却仍是「已发起(0)」⇒ 先问通道一句 `queryRefunded` 再决定，问到 `TRUE` 只回填状态、**一次都不重发** | `:96-108`（答 `FALSE`/`null` 才按**原幂等号**重发）。钉它的是 `RefundChannelLocalIT.unknownResultIsResolvedByQueryInsteadOfResending`（🔴 变异证明：把那句查单换成 `null` ⇒ 当场红 `expected: 1 / but was: 0`）|
-| ⑥ | 幂等号先落库再调通道 + T-47「抢到号（1 行）才允许走到通道」 | `:83-95`（`bindRefundTrade` 的 `WHERE refund_trade_no IS NULL`），`RefundIdempotencyGateTest` |
+| ① | 总开关 `alipay.refund.enabled`（**默认 false**）——🔴 批14 起它**不住在服务里了**，改由所选通道自己答：`RefundChannel.ensureUsable()` | 服务侧 `:64` 第一行调用；实现在 `AlipayRefundChannel:42-46`（未开即失败，文案带开关名）。选到 `local` 桩时这一步恒通过 ⇒ 顺序判据由 `RefundStatusGateTest.switchIsCheckedBeforeStatus` 用**真通道 bean**钉住 |
+| ② | 申请存在 | `:65-68`，`selectRefundContext` 为 null 即失败 |
+| ③ | 申请状态必须是 **2 已完成**（`APPLY_FINISHED=2`） | `:73-75`。🔴 原值是 1，而 1 在 `mall.sql:760` 里是「退货中」⇒ 门判错状态、货未收回即可退款，2026-09-22 修正并登记 **T-45**；两侧口径由 `RefundStatusGateTest` 钉住 |
+| ④ | 已退成功直接返回上下文（**不再调通道**） | `:76-78` |
+| 🔴 ④′ | **退货物流单号非空**（`oms_order_return_apply.company_no`）——**T-48①，本行是批296 补登记的：这道门 09-28 就落进主干了，而这张表一直漏着它**（同族失分见 `plan/05` 档 A `T-48` 那行把落点写成 `:80`，现役码在 `:83-85`） | `:83-85`，话术 **「退货物流单号为空，不能退款」**。🔴 **位置是判据不是随手放的**：排在 ④ 之后 ⇒ 已退成功的申请被重复查询照旧短路返回，不被这道门打死（`RefundStatusGateTest.alreadyRefundedShortCircuitIsNotBlockedByTrackingGate`）；排在 ⑥ `bindRefundTrade` 之前 ⇒ 挡下的一方**不占幂等号**，否则下次重发会被 ⑥ 读成「正在处理中」而永久退不了款（`emptyTrackingNumberIsRejectedBeforeBindingIdempotencyKey`，null 与 `"   "` 空白串两半都挡）。业务口径 = **拿不到单号就不许出钱**（用户 2026-10-11 02:5x 原话「无物流单号怎么能退呢」）；`selectRefundContext` 那一列的映射由 IT 钉（单测桩读不出漏列） |
+| ⑤ | 金额：`returnAmount` 非空且 `> 0`，且**不得超过订单实付 `pay_amount`** | `:86-92`，服务端封顶，不信前端金额 |
+| ⑤′ | 🔴 **批14 新增**：号已在库、状态却仍是「已发起(0)」⇒ 先问通道一句 `queryRefunded` 再决定，问到 `TRUE` 只回填状态、**一次都不重发** | `:106-118`（答 `FALSE`/`null` 才按**原幂等号**重发）。钉它的是 `RefundChannelLocalIT.unknownResultIsResolvedByQueryInsteadOfResending`（🔴 变异证明：把那句查单换成 `null` ⇒ 当场红 `expected: 1 / but was: 0`）|
+| ⑥ | 幂等号先落库再调通道 + T-47「抢到号（1 行）才允许走到通道」 | `:93-105`（`bindRefundTrade` 的 `WHERE refund_trade_no IS NULL`），`RefundIdempotencyGateTest` |
 | 已删 | ~~归属：操作者用户名必须等于申请单的 `member_username`~~ | 原 `:57-59` **整段删除**（拍板 D-1）。管理员名与会员名不是同一身份模型：继续比要么恒定失败，要么退化成"调用方传谁就像谁"的假校验。身份与权限边界改由「内部凭据 + 后台权限」承担，`operator` 只作审计字段 |
+
+### 4.0 T-48① 单号门：售后 SLA 口径与影响面（批296 · 2026-10-11）
+
+**业务承诺（用户 2026-10-11 02:5x 拍板，原话「A3 的无物流单号怎么能退呢」）**：
+**没有退货物流单号 = 系统里没有证据证明货真的寄回来了 = 不许出钱**。这条改的是售后的收款前置，
+不是退款金额或幂等语义；`status=2 已完成`（后台点过「确认收货」）单独**不再**构成退款条件 ——
+它是人工动作，而单号是系统里唯一可机读的那一半证据（两个口径同时成立才退款）。
+
+**报错话术**（逐字，来自 `Asserts.fail` ⇒ 走全局异常体 `{"code":500,"message":"…"}`，不返回 HTTP 500）：
+
+| 落点 | 文案 | 触发形状 |
+|---|---|---|
+| 退款执行 `AlipayRefundServiceImpl:84` | `退货物流单号为空，不能退款` | `company_no` 为 NULL 或**全空白串**（`isBlank()`，故 `"   "` 也算没填） |
+| C 端填单号 `OmsPortalOrderReturnApplyServiceImpl:179` | `退货物流单号不能为空` | 会员往 `/returnApply/{id}/express` 提交空/空白单号 ⇒ 写不进去，也就没法用空串把门骗开 |
+
+**影响面（谁会被这道门挡、有几种合法的满足方式）**：
+- 挡的只有**出钱那一跳**：`POST /mall-admin/returnApply/{id}/refund`（→ 内部 `/internal/returnApply/{id}/refund`）。
+  🔴 **不挡申请**：`POST /returnApply/create` 时用户还没寄回东西、本来就没有单号，所以 `create` 无此校验（`ServiceImpl:75-97`
+  的 non-selective `insert` 也不写这两列）——闸加在执行侧是**刻意的落点**，加在申请侧会把售后入口打死。
+- 满足方式**只有两条**，都写同一列 `company_no`，退款门读同一列：
+  ① 会员自填 `POST /mall-portal/returnApply/{id}/express`（要求申请状态已是 1 退货中，`:186-188`，值会 `trim()`）；
+  ② 后台补录：`POST /mall-admin/returnApply/update/status/{id}` 带 `status=2` + `companyNo`（`mall-admin` ServiceImpl `:73-74`）。
+  ⚪ 补录口**只作补录**：它不做任何「填了就额外放行」的语义，也没有第二条绕过路 —— 因为写库与读门是同一列。
+- **已退成功的申请不受影响**：门排在幂等短路之后，重复查询照旧直接返回上下文。
+- **被挡时不占幂等号**：这是钱的影响面而不是观感问题 —— 若先落号再被挡，重发会永久读到「正在处理中」，
+  一笔本该退的款再也退不出去。
+- 通道现状：本机 `mall.refund.channel=local`（`alipay.refund.enabled` 保持 `false`）⇒ 上面所有读数都是**形状**，
+  🔴 **支付宝真通道未验**，凭据到位前不许把它当「退款成功已实测」。
+
+**判据在哪**（批296 活体复证，两档 + 变异两发，读数见 `docs/testing.md` §101）：
+单测 `RefundStatusGateTest` 6 条（含阳性对照 `trackingNumberPresentReachesTheChannel`、顺序
+`alreadyRefundedShortCircuitIsNotBlockedByTrackingGate`）；IT `RefundChannelLocalIT` 9 条
+（真 MySQL，唯一能证明 `PortalPaymentDao.xml:49` 真把 `company_no` 映射进上下文的一档）。
+
 
 **契约变更记录**：
 - **删除** `POST /mall-portal/returnApply/{id}/refund`（C 端会员自助退款）。删除前复测调用面：
