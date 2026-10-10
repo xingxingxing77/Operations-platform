@@ -12,7 +12,7 @@
 - ⛔ **但「执行者自己标绿」的门一点没松**：§6 的四条硬规矩（阳性对照 / 变异证明 / 证据落盘 / 三分法）就是为「写码的人和验码的人是同一个」量身设定的，⛔ 不许因为没人交叉就降低判据口径，也不许把 🟡「已修未实测」写成 ✅。
 - 🟠 **沿革（当时都是真实规则，别当成笔误）**：09-25「开发权只归 TraeWork、Qoder 只验」+ 同日追加「凡消耗 token 的执行动作全交验证方」→ 09-26「你可以修改后端」（当次）→ 09-27「后端代开发常态化」→ 09-28 23:2x「代开发常态授权作废，回到只验不写」→ **09-29 17:0x 全面接手（现行）**。取证：`logs/2026-09-29-批70-剩余半边-判据五六与两个可选键.md`、`plan/2026-09-29-会话交接-批70剩余半边与批71起点.md` §题注、本文件的历史版本。
 - ⚠️ **不随分工翻面而放宽的东西**：§2 的门与禁令（任何 DDL、`git push`、停/重启 Docker 引擎、动别人容器与进程、碰 `pms_sku_stock` 98/102、改共享种子数据换判据绿、凭据入库/进对话）**一条不动**。
-- **开发时按需起中间件**：中间件在**本机 `CommerceMind`**（`docker compose -f document/docker/docker-compose-commerce-mind.yml up -d [服务名…]`，见 §3.9）⇒ 内存紧就只起干活要用的那几件；用完把自己起的 JVM 停净（容器是否停看下一棒是否还要用，收口写清留了什么）。
+- **开发时按需起中间件**：中间件在**本机 `CommerceMind`**（`docker compose -f document/docker/docker-compose-commerce-mind.yml up -d [服务名…]`，见 §3.9）⇒ 内存紧就只起干活要用的那几件；用完把自己起的 JVM 停净（容器是否停看下一棒是否还要用，收口写清留了什么）。🔴 **10-10 23:23 用户令改手动档**：这七件的启停**归用户在 Docker Desktop 面板手操**，agent 要跑容器类判据先请他起、收口不替他停（三条后果与理由见 §3.9）。
 
 ---
 
@@ -56,9 +56,10 @@
 
 **本机自有栈 = `CommerceMind`（Docker compose project）**，7 件：`cm-mysql` / `cm-redis` / `cm-rabbitmq` / `cm-nacos` / `cm-es` / `cm-mongo` / `cm-minio`。
 宿主端口与 `config/` + `application*.yml` 里那 22 处 `localhost:<port>` **同号**（3307 / 6380 / 5673+15673 / 8848+9848+8850 / 9200 / 27017 / 9000+9001），所以**配置一行都不用改**。
+🔴 **手动档（2026-10-10 23:23 用户令）**：compose 里七件全部 `restart: "no"` ⇒ **不随 Docker 引擎自恢复**，启停由用户在 Docker Desktop 面板手操（不要"一开 Docker 就七件全起"）。对 agent 的三条后果：① 要跑容器类判据（IT / 端到端 / text2sql）**先请用户起**，不自行 `up -d`；② 收口**不 `docker stop`** 这七件（那是用户的手柄）；③ ⛔ **别把 `restart` 改回 `unless-stopped`/`always`**——那是用户明确不要的，且该改动此刻由用户持有未提交（`git status` = `M document/docker/docker-compose-commerce-mind.yml`），⛔ 别替别人点名提交它。数据在卷不在容器：`commercemind_{mysql,es,mongo,nacos,rabbitmq,redis}-data` + 复用的 `mall-minio-data`，`stop` 不丢数据，⛔ `docker volume rm` 才是销毁。
 
 ```bash
-# 起（常驻档；七件全起）
+# 起（⚠️ 手动档：这条命令归用户，agent 要先请他起，见上一段）
 docker compose -f document/docker/docker-compose-commerce-mind.yml up -d
 # 只起干活要用的那几件（内存紧时推荐）
 docker compose -f document/docker/docker-compose-commerce-mind.yml up -d mysql redis nacos
@@ -136,7 +137,7 @@ mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excluded
 
 ## 7. 开工第一条指令（粘给新会话的模板）
 
-> 工作目录 `E:\java-agent\mall-dev`，分支 `dev`。**中间件在本机 `CommerceMind`**（按需 `docker compose -f document/docker/docker-compose-commerce-mind.yml up -d <服务>`，见 §3.9；云机与隧道已于 2026-10-10 退役）。先读 `AGENTS.md`，再读 `plan/README.md`、`plan/automation-queue.md` 的**状态头**、`plan/08-任务卡.md` 里 `cursor` 指向那一批的卡。**只做那一批**：遵守 §2 禁令、§3 内存档、§5 命令模板、§6 验收口径与六件套；`plan/.automation.lock` 先落锁再动手；**只本地提交，不 push**。做完按 §6 收口并把读数报我。
+> 工作目录 `E:\java-agent\mall-dev`，分支 `dev`。**中间件在本机 `CommerceMind`**（按需 `docker compose -f document/docker/docker-compose-commerce-mind.yml up -d <服务>`，见 §3.9；云机与隧道已于 2026-10-10 退役）。🔴 **手动档**：那七件的启停归用户在 Docker Desktop 面板手操 ⇒ 要跑容器类判据（IT / 端到端 / text2sql）先请用户起，agent 不自行 `up -d`、收口不替他 `stop`。先读 `AGENTS.md`，再读 `plan/README.md`、`plan/automation-queue.md` 的**状态头**、`plan/08-任务卡.md` 里 `cursor` 指向那一批的卡。**只做那一批**：遵守 §2 禁令、§3 内存档、§5 命令模板、§6 验收口径与六件套；`plan/.automation.lock` 先落锁再动手；**只本地提交，不 push**。做完按 §6 收口并把读数报我。
 
 🔴 **分工照 §0（2026-09-29 起）**：接手那棒会话**既领批写码也自己验证**，不再有「Trae 写码 / Qoder 只验」的分工。粘模板那句「做完按 §6 收口并把读数报我」照旧。
 
