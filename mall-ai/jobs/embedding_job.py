@@ -79,40 +79,58 @@ async def _es_get(client: httpx.AsyncClient, base: str, path: str, body: dict | 
         return r.status_code, {'raw': r.text[:200]}
 
 
-#: 单页拉取条数。判据用 monkeypatch 把它压小来逼出分页路径（假 ES 会照 `from/size` 切片）。
+#: 单页拉取条数。判据用 monkeypatch 把它压小来逼出分页路径（假 ES 会照 `search_after` 游标切片）。
 _SEARCH_PAGE = 500
-#: `from/size` 的窗口上限（ES 默认 `index.max_result_window`）。宁可 fail-loud，⛔ 不许静默截断。
-_MAX_RESULT_WINDOW = 10000
+#: 块级面（faq / comment）的游标键：doc_id 是 `{行id}-{块号}` 字符串，字典序 ≠ 数值序，⛔ 不能拿它当 sort。
+FAQ_SORT = [{'faq_id': 'asc'}, {'chunk_no': 'asc'}]
+COMMENT_SORT = [{'comment_id': 'asc'}, {'chunk_no': 'asc'}]
 
 
 async def _search_all(client: httpx.AsyncClient, es: str, index: str, body: dict,
                       page_size: int | None = None) -> tuple[int, list[dict[str, Any]]]:
-    """分页拉全量（`from/size` 循环）。返回 `(第一页 HTTP 码, 全部 hits)`；非 200 时 hits 是半成品。
+    """分页拉全量（**`search_after` 游标**循环）。返回 `(第一页 HTTP 码, 全部 hits)`；非 200 时 hits 是半成品。
 
     🔴 为什么必须分页（批116 修）：单页写法在语料超过一页时被**静默截断** —— 对商品面这不是
     "少读几条"，而是把下一页才存在的有效行当成"已下架"，把它们的向量**真删**（`gone` 那支）。
-    超过窗口上限 ⇒ 抛（静默截断比报错危险得多；量真到那个级别改 search_after 再拉）。
+    🔴 为什么从 `from/size` 换成 `search_after`（批272 / B5）：`from/size` 顶在
+    `index.max_result_window`（默认 1 万条）上 —— 超了只能抛（批116 的 fail-loud 保住了"不截断"，
+    但天花板本身还在，§7.2 结构约束 2）。`search_after` 没有窗口概念 ⇒ 十万条也只是多翻几页。
+
+    🔴 search_after 的三条不变量（失效全是**静默**的：少拉几条 ⇒ `gone` 支把还活着的向量真删）：
+      1. **sort 必传**（本函数当场拒收）：游标按 sort 值定位，没有 sort 就没有游标；
+      2. 各调用点的 sort 必须是该面的**唯一业务键**（`pms.id` / `product_id` / `[faq_id, chunk_no]` /
+         `[comment_id, chunk_no]`）—— sort 键有并列值时 search_after 会跳条/重条；
+      3. **游标不许停滞**（新页末条 sort == 上一页末条 ⇒ 报错）：并列键或后端没按 sort 排的症状，
+         不拦就是死循环。
     """
     page_size = page_size or _SEARCH_PAGE
+    if not body.get('sort'):
+        raise RuntimeError(f'{index} 的 _search_all 必须带显式 sort（search_after 的游标按它取值）')
     hits: list[dict[str, Any]] = []
-    offset = 0
+    cursor: list[Any] | None = None
     while True:
-        if offset + page_size > _MAX_RESULT_WINDOW:
-            raise RuntimeError(f'{index} 超过 {_MAX_RESULT_WINDOW} 条 ⇒ from/size 窗口上限，需改 search_after')
-        code, got = await _es_get(client, es, f'/{index}/_search',
-                                  {**body, 'from': offset, 'size': page_size}, method='POST')
+        page_body = {**body, 'size': page_size}
+        if cursor is not None:
+            page_body['search_after'] = cursor
+        code, got = await _es_get(client, es, f'/{index}/_search', page_body, method='POST')
         if code != 200:
             return code, hits
         page = ((got.get('hits') or {}).get('hits')) or []
         hits.extend(page)
         if len(page) < page_size:
             return code, hits
-        offset += page_size
+        last_sort = page[-1].get('sort')
+        if not last_sort:
+            raise RuntimeError(f'{index} 满页但末条没有 sort 值 ⇒ 游标拿不到（sort 是否真发进请求体了）')
+        if last_sort == cursor:
+            raise RuntimeError(f'{index} 游标停滞（{last_sort}）⇒ sort 键有并列或后端没排序，继续翻会死循环')
+        cursor = last_sort
 
 
 async def fetch_pms(client: httpx.AsyncClient, es: str, size: int | None = None) -> dict[int, dict[str, str]]:
     """商品面源 = `pms` 索引。🔴 分页拉全量：单页的旧写法在语料超过一页时，会把**下一页才有的商品**
-    当成"下架"删掉它们的有效向量（真删，批116 修）。"""
+    当成"下架"删掉它们的有效向量（真删，批116 修）。
+    sort = `id`（该面唯一业务键：批272 只读现证 cardinality(id) == `_count`；并列键会让 search_after 跳条）。"""
     code, hits = await _search_all(client, es, 'pms',
                                    {'_source': ['id', 'name', 'subTitle', 'keywords', 'price', 'pic'],
                                     'query': {'match_all': {}}, 'sort': [{'id': 'asc'}]},
@@ -134,7 +152,7 @@ async def fetch_pms(client: httpx.AsyncClient, es: str, size: int | None = None)
 async def fetch_vector_state(client: httpx.AsyncClient, es: str, index: str) -> dict[int, str]:
     code, hits = await _search_all(client, es, index,
                                    {'seq_no_primary_term': False, '_source': ['product_id', 'src_hash'],
-                                    'query': {'match_all': {}}})
+                                    'query': {'match_all': {}}, 'sort': [{'product_id': 'asc'}]})
     if code == 404:                       # 索引还没建过 ⇒ 空态，下一段会建
         return {}
     if code != 200:
@@ -152,7 +170,7 @@ async def fetch_vector_payload(client: httpx.AsyncClient, es: str, index: str) -
     这两个字段不进 `src_hash` ⇒ 存量文档不会被 `need` 挑中重新 embed，得单独 `_update` 一次（⛔ 不重算向量）。"""
     code, hits = await _search_all(client, es, index,
                                    {'seq_no_primary_term': False, '_source': ['product_id', 'price', 'pic'],
-                                    'query': {'match_all': {}}})
+                                    'query': {'match_all': {}}, 'sort': [{'product_id': 'asc'}]})
     if code == 404:
         return {}
     if code != 200:
@@ -240,13 +258,15 @@ async def run_tick(settings: Settings, *, dry_run: bool = False, es: str | None 
     return res
 
 
-async def fetch_chunk_state(client: httpx.AsyncClient, es: str, index: str) -> dict[str, str]:
+async def fetch_chunk_state(client: httpx.AsyncClient, es: str, index: str,
+                            *, sort: list[dict[str, str]]) -> dict[str, str]:
     """**块级**面的向量现状：键 = 文档 id（`{行 id}-{块号}`），值 = 块指纹。
     faq / comment 两面共用（它们只差索引名与源）。⚠️ 索引不存在回 404 ⇒ 空态（下一段会建索引）。
-    🔴 分页拉全量（批116 修）：comment 面一条评价一块，语料过千时单页会漏读 ⇒ `gone` 误判。"""
+    🔴 分页拉全量（批116 修）：comment 面一条评价一块，语料过千时单页会漏读 ⇒ `gone` 误判。
+    `sort` 由调用方给（两面键名不同：`FAQ_SORT` / `COMMENT_SORT`）—— search_after 的游标按它取值。"""
     code, hits = await _search_all(client, es, index,
                                    {'seq_no_primary_term': False, '_source': ['src_hash'],
-                                    'query': {'match_all': {}}})
+                                    'query': {'match_all': {}}, 'sort': sort})
     if code == 404:
         return {}
     if code != 200:
@@ -255,14 +275,15 @@ async def fetch_chunk_state(client: httpx.AsyncClient, es: str, index: str) -> d
 
 
 async def align_chunks(client: httpx.AsyncClient, es: str, ollama: str, index: str, mapping: dict,
-                       chunks: list[dict]) -> tuple[int, int, int, int]:
+                       chunks: list[dict], *, sort: list[dict[str, str]]) -> tuple[int, int, int, int]:
     """把 `chunks`（每条带 `doc_id` / `src_hash` / `doc` / `embed_text`）对齐到 `index`。
 
     返回 `(vector_docs_before, embedded, deleted, unchanged)`。
     🔴 只 embed **变过的**：`have.get(doc_id) != src_hash` 才算要刷；多出来的删掉。
     faq 与 comment 两面共用这一份 —— 三张面里已经有两张是"块级 + HTTP 源"，再抄一遍就是给漂开留位置。
+    `sort` = 该面拉全量的游标键（`FAQ_SORT` / `COMMENT_SORT`），原样透传给 `fetch_chunk_state`。
     """
-    have = await fetch_chunk_state(client, es, index)
+    have = await fetch_chunk_state(client, es, index, sort=sort)
     want = {c['doc_id']: c['src_hash'] for c in chunks}
     need = [c for c in chunks if have.get(c['doc_id']) != want[c['doc_id']]]
     gone = [d for d in sorted(have) if d not in want]
@@ -311,7 +332,7 @@ async def run_faq_tick(settings: Settings, *, dry_run: bool = False, es: str | N
         rows = await fetch_faq_rows(client, base_admin, settings.internal_token)
         chunks = _faq_chunks(rows)
         if dry_run:
-            have = await fetch_chunk_state(client, base_es, index)
+            have = await fetch_chunk_state(client, base_es, index, sort=FAQ_SORT)
             res.faq_rows, res.faq_docs = len(rows), len(have)
             res.faq_embedded = sum(1 for c in chunks if have.get(c['doc_id']) != c['src_hash'])
             res.faq_deleted = sum(1 for d in have if d not in {c['doc_id'] for c in chunks})
@@ -321,7 +342,7 @@ async def run_faq_tick(settings: Settings, *, dry_run: bool = False, es: str | N
             res.seconds = round(time.monotonic() - t0, 2)
             return res
         before, embedded, deleted, unchanged = await align_chunks(client, base_es, base_ollama, index,
-                                                                  FAQ_MAPPING, chunks)
+                                                                  FAQ_MAPPING, chunks, sort=FAQ_SORT)
         res.faq_rows, res.faq_docs = len(rows), before
     res.faq_embedded, res.faq_deleted, res.faq_unchanged = embedded, deleted, unchanged
     res.seconds = round(time.monotonic() - t0, 2)
@@ -367,7 +388,7 @@ async def run_comment_tick(settings: Settings, *, dry_run: bool = False, es: str
         rows = await fetch_comment_rows(client, base_portal, settings.internal_token)
         chunks = _comment_chunks(rows)
         if dry_run:
-            have = await fetch_chunk_state(client, base_es, index)
+            have = await fetch_chunk_state(client, base_es, index, sort=COMMENT_SORT)
             res.comment_rows, res.comment_docs = len(rows), len(have)
             res.comment_embedded = sum(1 for c in chunks if have.get(c['doc_id']) != c['src_hash'])
             res.comment_deleted = sum(1 for d in have if d not in {c['doc_id'] for c in chunks})
@@ -378,7 +399,7 @@ async def run_comment_tick(settings: Settings, *, dry_run: bool = False, es: str
             res.seconds = round(time.monotonic() - t0, 2)
             return res
         before, embedded, deleted, unchanged = await align_chunks(client, base_es, base_ollama, index,
-                                                                  COMMENT_MAPPING, chunks)
+                                                                  COMMENT_MAPPING, chunks, sort=COMMENT_SORT)
     res.comment_rows, res.comment_docs = len(rows), before
     res.comment_embedded, res.comment_deleted, res.comment_unchanged = embedded, deleted, unchanged
     res.seconds = round(time.monotonic() - t0, 2)

@@ -45,6 +45,16 @@ def _settings(tmp_url: str) -> Settings:
                     portal_base_url='http://p', es_base_url=tmp_url, ollama_base_url=tmp_url)
 
 
+def _chunk_hits(index: dict[str, dict]) -> list[dict]:
+    """块级面的假 hits：`sort` 值 = `doc_id` 的 `(行id, 块号)` **数值**对，列表按它排序（真 ES 的口径）。
+    ⛔ 别拿 `sorted(index.items())` 的字符串序充数 —— '10-0' < '2-0' 的字典序会把游标测试带进假绿。"""
+    out = []
+    for doc_id, d in index.items():
+        row, chunk = (int(x) for x in doc_id.split('-'))
+        out.append({'_id': doc_id, '_source': {'src_hash': d['src_hash']}, 'sort': [row, chunk]})
+    return sorted(out, key=lambda h: tuple(h['sort']))
+
+
 class FakeEs:
     """一个传输层同时扮 ES 与 Ollama，向量索引是有状态的 dict。"""
 
@@ -76,13 +86,21 @@ class FakeEs:
         self.comment_delete_calls = 0
         self.comment_created = 0
         self.comment_unreachable = False
+        # 批272：每次 `_search` 的请求体（翻页游标推进的证据栏）
+        self.search_bodies: list[dict] = []
 
-    @staticmethod
-    def _page(req: httpx.Request, hits: list[dict]) -> httpx.Response:
-        """照真 ES 的口径按 `from/size` 切片 —— ⛔ 不做切片的话分页路径测不出来（会无限翻页）。"""
+    def _page(self, req: httpx.Request, hits: list[dict]) -> httpx.Response:
+        """照真 ES 的 `search_after` 口径翻页：每条 hit 自带 `sort` 值（构造处补），
+        `search_after` 过滤出 sort 值在游标**之后**的条目，再按 `size` 切片。
+        ⛔ 不做游标过滤的话分页路径测不出来（会无限翻页）；⛔ 不按 sort 键排序的话给的是
+        "字符串序也走通"的假信心（真 ES 按 sort 键序回，块级面 `doc_id` 字符串序 ≠ 数值序）。"""
         body = json.loads(req.content.decode() or '{}')
-        start, size = int(body.get('from') or 0), int(body.get('size') or 10)
-        return httpx.Response(200, json={'hits': {'hits': hits[start:start + size]}})
+        self.search_bodies.append(body)
+        size = int(body.get('size') or 10)
+        after = body.get('search_after')
+        if after is not None:
+            hits = [h for h in hits if tuple(h['sort']) > tuple(after)]
+        return httpx.Response(200, json={'hits': {'hits': hits[:size]}})
 
     def transport(self) -> httpx.MockTransport:
         def handle(req: httpx.Request) -> httpx.Response:
@@ -103,13 +121,15 @@ class FakeEs:
                 return httpx.Response(200, json={'embeddings': vectors})
             if path == '/pms/_search':
                 return self._page(req, [
-                    {'_source': {'id': pid, 'name': f['name'], 'subTitle': f['subTitle'], 'keywords': f['keywords']}}
+                    {'_source': {'id': pid, 'name': f['name'], 'subTitle': f['subTitle'], 'keywords': f['keywords']},
+                     'sort': [pid]}
                     for pid, f in sorted(self.pms.items())])
             if path.startswith('/ai_product_vector/_search'):
                 if not self.index and not self.created:
                     return httpx.Response(404, json={'error': 'index_not_found'})
                 return self._page(req, [
-                    {'_source': {'product_id': pid, 'src_hash': d['src_hash']}} for pid, d in sorted(self.index.items())])
+                    {'_source': {'product_id': pid, 'src_hash': d['src_hash']}, 'sort': [pid]}
+                    for pid, d in sorted(self.index.items())])
             if path.startswith('/ai_product_vector/_doc/'):
                 pid = int(path.rsplit('/', 1)[1])
                 if method == 'PUT':
@@ -131,9 +151,7 @@ class FakeEs:
             if path.startswith('/ai_faq_vector/_search'):
                 if not self.faq_index and not self.faq_created:
                     return httpx.Response(404, json={'error': 'index_not_found'})
-                return self._page(req, [
-                    {'_id': doc_id, '_source': {'src_hash': d['src_hash']}}
-                    for doc_id, d in sorted(self.faq_index.items())])
+                return self._page(req, _chunk_hits(self.faq_index))
             if path.startswith('/ai_faq_vector/_doc/'):
                 doc_id = path.rsplit('/', 1)[1]
                 if method == 'PUT':
@@ -155,9 +173,7 @@ class FakeEs:
             if path.startswith('/ai_comment_vector/_search'):
                 if not self.comment_index and not self.comment_created:
                     return httpx.Response(404, json={'error': 'index_not_found'})
-                return self._page(req, [
-                    {'_id': doc_id, '_source': {'src_hash': d['src_hash']}}
-                    for doc_id, d in sorted(self.comment_index.items())])
+                return self._page(req, _chunk_hits(self.comment_index))
             if path.startswith('/ai_comment_vector/_doc/'):
                 doc_id = path.rsplit('/', 1)[1]
                 if method == 'PUT':
@@ -253,7 +269,7 @@ async def test_missing_endpoints_fail_loud(monkeypatch):
 
 
 async def test_search_readers_page_through_when_page_size_is_smaller_than_corpus(env, monkeypatch):
-    """把页大小压到 2（假 ES 照 `from/size` 切片）逼出**循环本身**：
+    """把页大小压到 2（假 ES 照 `search_after` 游标切片）逼出**循环本身**：
     商品面、向量状态面两条读路径都要翻页拉到 5 条，第二趟 0 重刷 0 误删。"""
     monkeypatch.setattr(job, '_SEARCH_PAGE', 2)
     env.pms = {i: {'name': f'商品{i}', 'subTitle': f'副{i}', 'keywords': f'k{i}'} for i in range(1, 6)}
@@ -302,6 +318,74 @@ async def test_comment_chunk_state_reads_past_one_thousand(env):
     second = await job.run_comment_tick(_faq_settings(None))
     assert (second.comment_embedded, second.comment_deleted) == (0, 0), f'块状态没读全：{second}'
     assert (env.batch_calls, env.batch_docs) == before
+
+
+# ===== 批272 / B5：`from/size` → `search_after`（解 1 万条窗口顶；三条不变量） =====
+
+
+async def test_reader_pulls_past_the_old_from_size_window(env, monkeypatch):
+    """旧实现在 `offset+page_size > 10000` 时 raise（`_MAX_RESULT_WINDOW`）⇒ 10500 条根本拉不动。
+    新实现无窗口概念：页 500 ⇒ 21 页全量拉到、无重复（`set` 逐条对账）。"""
+    monkeypatch.setattr(job, '_SEARCH_PAGE', 500)
+    env.pms = {i: {'name': f'商品{i}', 'subTitle': '', 'keywords': f'k{i}'} for i in range(1, 10501)}
+    async with httpx.AsyncClient() as client:
+        pms = await job.fetch_pms(client, 'http://fake')
+    assert len(pms) == 10500 and set(pms) == set(range(1, 10501))
+    # 21 满页 + 第 22 页空页（页满才续翻，末页不满即停 —— 整除时多翻一次是游标式的正常代价）
+    assert len([b for b in env.search_bodies if b.get('size') == 500]) == 22
+
+
+async def test_reader_sends_the_cursor_from_the_previous_pages_last_hit(env, monkeypatch):
+    """游标推进的**请求体**现证：第 1 页不带 `search_after`；第 2 页的 `search_after` ==
+    第 1 页末条的 `sort` 值（从回包取的，⛔ 不是本地重算）。"""
+    monkeypatch.setattr(job, '_SEARCH_PAGE', 2)
+    env.pms = {i: {'name': f'商品{i}', 'subTitle': '', 'keywords': f'k{i}'} for i in range(1, 6)}
+    async with httpx.AsyncClient() as client:
+        pms = await job.fetch_pms(client, 'http://fake')
+    assert set(pms) == {1, 2, 3, 4, 5}
+    pms_bodies = [b for b in env.search_bodies if b.get('size') == 2]
+    assert 'search_after' not in pms_bodies[0]
+    assert pms_bodies[1]['search_after'] == [2]     # 第 1 页末条 id=2
+    assert pms_bodies[2]['search_after'] == [4]     # 第 2 页末条 id=4
+
+
+async def test_search_all_refuses_a_missing_sort_before_sending_anything(monkeypatch):
+    """sort 是游标的来源 ⇒ 缺了就是"拉一半停不下来"的隐患，当场拒收（一条请求都不发）。"""
+    calls: list = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        calls.append(req.url.path)
+        return httpx.Response(200, json={'hits': {'hits': []}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(RuntimeError, match='显式 sort'):
+            await job._search_all(client, 'http://x', 'idx', {'query': {'match_all': {}}})
+    assert calls == []
+
+
+async def test_search_all_refuses_a_stalled_cursor_instead_of_looping_forever():
+    """后端忽略 `search_after`（每页同内容）⇒ 第二页与第一页末条相同 ⇒ 停滞守卫 raise。
+
+    ⛔ 不许放它继续翻 —— 旧写法顶多拉错数据，这一支会死循环（批272 的容量实测里真出现过
+    同族的"熔断期每发必超时"形状，死循环对长驻作业比报错危险得多）。
+    """
+    def handle(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={'hits': {'hits': [
+            {'_source': {}, 'sort': [1]}, {'_source': {}, 'sort': [2]}]}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(RuntimeError, match='游标停滞'):
+            await job._search_all(client, 'http://x', 'idx', {'sort': [{'id': 'asc'}]}, page_size=2)
+
+
+async def test_search_all_refuses_a_full_page_whose_last_hit_has_no_sort_value():
+    """页满但回包不带 `sort` 值 ⇒ 拿不到游标 ⇒ raise（症状：sort 没真发进请求体 / 后端不回游标）。"""
+    def handle(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={'hits': {'hits': [{'_source': {}}, {'_source': {}}]}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(RuntimeError, match='没有 sort 值'):
+            await job._search_all(client, 'http://x', 'idx', {'sort': [{'id': 'asc'}]}, page_size=2)
 
 
 # ===== faq 面（A2.1 第二张面：cms_help → ai_faq_vector）=====

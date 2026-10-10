@@ -143,6 +143,9 @@ E:\python3.13\python.exe -m venv .venv                                  # 首次
 # ④.6 🔴 **向量面对齐作业**（`jobs/embedding_job.py`，批71 落码；**常驻形态＝乙 / 失败账＝Ⅰ**，见 `docs/decisions.md` **D77**）—— 本文件此前也没有这件
 #     三张面：product（`pms`→`ai_product_vector`）/ faq（admin 内部口→`ai_faq_vector`）/ comment（`pms_comment`→`ai_comment_vector`）；一趟 tick 补缺、刷变、删多（只 embed 变化集）。
 #     🔴 读侧**分页拉全量**（批116）：改前单页截断会把"没读到的那批"当已下架 ⇒ 把有效向量**真删**（语料超一页即触发）。
+#     🔴 读侧翻页**已是 `search_after` 游标**（批272 / B5）：`from/size` 的 `max_result_window`（1 万条）顶已解 ——
+#        旧实现在**恰好 1 万条**时就会 `RuntimeError`（整除边界第 21 页，真 ES 现证：旧 `RAISED` / 新 `pulled=10000 ok=True`）；
+#        游标键 = 各面唯一业务键（`pms.id` / `product_id` / `[faq_id|comment_id, chunk_no]`），⛔ 别拿块级 `doc_id` 字符串当 sort。
 #     🔴 它是**独立常驻进程**（⛔ 不挂进 `app/main.py` 的 lifespan）：由进程管理器守护，生产 Linux 用 systemd、本机 Windows 用 NSSM；与 ④ 的 :8000 **不是一个进程**。
 #     起法（dev，前台/手工；🔴 cwd 必须是 mall-ai，入口是**模块**不是脚本）：
 #       cd E:\java-agent\mall-dev\mall-ai

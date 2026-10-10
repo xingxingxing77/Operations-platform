@@ -2080,3 +2080,47 @@ MALL_INTERNAL_TOKEN=… PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe jobs/r
 PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b271-vs-b270.py      # base 档必须落回批270 存档（IDENTICAL）
 PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b271-mutation.py     # 11 发变异 + 逐发 sha256 复原
 ```
+
+## 91. 对齐作业读侧换 `search_after`（批272 · Wave B / B5 · 零 LLM 花费 · mall-ai 基线 734 → **739**）
+
+批272 解掉 §7.2 结构约束 2 的「1 万条硬天花板」：`jobs/embedding_job.py` 读侧分页从 `from/size`
+（顶在 `index.max_result_window`，超顶只能抛）换成 **`search_after` 游标**（无窗口概念）。
+四处读路径同批换齐：`fetch_pms` / `fetch_vector_state` / `fetch_vector_payload` / `fetch_chunk_state`
+（后者 faq/comment 共用，`sort` 由调用方按面给：模块级 `FAQ_SORT` / `COMMENT_SORT`）。
+
+🔴 **A/B 真现证（真 ES；基准索引 `ai_bench_product_vector` 恰 10 000 条 —— 整除边界正是旧实现的炸点）**：
+- 旧实现（`git show 59117da:mall-ai/jobs/embedding_job.py` 导出跑）：`RAISED: ai_bench_product_vector
+  超过 10000 条 ⇒ from/size 窗口上限，需改 search_after`（20 满页后第 21 次循环 `offset=10000`）；
+- 新实现：`pulled=10000 count=10000 ok=True unique=10000`（20 满页 + 1 空页收工）。
+
+**三条不变量（在 `_search_all` 里 fail-loud；失效全是静默的：少拉几条 ⇒ `gone` 支把活向量真删）**：
+1. **sort 必传**（请求前拒收）：游标按 sort 值定位，没有 sort 就没有游标；
+2. sort 必须是该面**唯一业务键**（`pms.id` 只读现证 `cardinality(id) == _count`；`product_id` 唯一因
+   文档 = `_doc/{pid}`；块级面 = `[行id, 块号]` 组合唯一）——并列键会让 `search_after` 跳条/重条；
+3. **游标不许停滞**（新页末条 sort == 上一页末条 ⇒ 报错）：并列键或后端没排序的症状，不拦就是死循环；
+   另有「满页但末条没有 sort 值」⇒ 报错（拿不到游标的形状）。
+
+**live 对账（压页 `_SEARCH_PAGE=7` 逼真翻页）**：四面 id 集合改造前后**逐条相同**——
+`pms 20 / ai_product_vector 20 / ai_faq_vector 48 / ai_comment_vector 4`，各 == `_count`（`.qoder-tmp/b272-live-{before,after}.json`）。
+
+**判据 734 → 739（+5，全在 `tests/test_embedding_job.py`）**：① 10500 条假语料全量拉到且无重复、
+页数 = 21 满页 + 1 空页（⛔ 不是 21 —— 整除时要多翻一次空页）；② 第 2/3 页请求体里的 `search_after`
+== 上页末条 sort（第 1 页不带）；③ 缺 sort 请求前 raise（一条请求都不发）；④ 停滞游标 raise；
+⑤ 满页无 sort 值 raise。假 ES 同批升级为 `search_after` 语义（每条 hit 带 `sort` 值；块级面按
+`(行id, 块号)` **数值序**回，⛔ 不用 `sorted(items())` 的字符串序充数——那会给"游标测试走通"的假信心）。
+
+**变异 5 发逐发有牙**（M1 摘 sort 必传检查｜M2 摘「满页无 sort 值」守卫——症状换形成"游标停滞"、
+`match` 对不上照样红且必终止｜M3/M4/M5 分别摘 `fetch_vector_state` / `fetch_pms` / `fetch_chunk_state`
+的 sort），逐发复原 sha256 全等、零等价假绿。⚠️ 刻意**不**变异「停滞守卫」本身：摘掉它，停滞测试的
+假后端每页同内容 ⇒ 真死循环（只有外层 subprocess timeout 才收）⇒ 用 M2 覆盖同一区域。
+
+### 91.1 复现命令
+
+```bash
+cd mall-ai
+PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe ../.qoder-tmp/b272-live.py before|after   # 四面 id 集合对账（压页 7）
+PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe ../.qoder-tmp/b272-bench.py               # 新实现：10000 条拉全
+git show 59117da:mall-ai/jobs/embedding_job.py > ../.qoder-tmp/embedding_job_old.py
+PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe ../.qoder-tmp/b272-bench-old.py           # 旧实现：RAISED
+PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b272-mutation.py                                # 5 发变异 + 逐发 sha256 复原
+```
