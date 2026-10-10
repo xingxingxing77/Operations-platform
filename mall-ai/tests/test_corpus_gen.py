@@ -27,6 +27,18 @@ def queries(corpus) -> list[dict]:
     return cg.gen_queries(corpus, 90, seed=20261009)
 
 
+# 🔴 批262 那两条用的是**大语料**：封顶取消之后「标注 == 同词面全池」要在池子真的比旧封顶
+#    （8 + 弱相关 4 = 12 条）大的时候才有牙 —— 400 条语料每类只摊 12 条，截断位装回来也测不出差别。
+@pytest.fixture(scope="module")
+def big_corpus() -> list[cg.Doc]:
+    return cg.gen_products(1200, seed=20261009)
+
+
+@pytest.fixture(scope="module")
+def big_queries(big_corpus) -> list[dict]:
+    return cg.gen_queries(big_corpus, 90, seed=20261009)
+
+
 def test_same_seed_is_byte_identical(corpus, queries):
     """确定性（判据①）：同 seed 两次生成逐字相同 ⇒ 语料产物不进 git、只进 seed + 计数。"""
     again = cg.gen_products(400, seed=20261009)
@@ -134,15 +146,54 @@ def test_crosslingual_queries_are_ascii_bearing(queries):
     assert all(re.search(r"[A-Za-z]", q["text"]) for q in cross)
 
 
-def test_relevant_sets_are_capped(queries):
-    """🔴 集合型标注必须封顶（判据⑤）：不封顶时 1 万条语料上平均 relevant = 39.7，
-    而 recall@k 的分母是相关文档总数 ⇒ k=10 时**结构性上限只有 0.25**，跨配置 A/B 读不出差别。"""
-    sizes = [len(q["relevant"]) for q in queries if q["relevant"]]
-    assert sizes and max(sizes) <= cg.MAX_RELEVANT_PER_QUERY + 4, \
-        f"有标注集超过封顶（max={max(sizes)}）⇒ recall@k 的分母失控"
-    for q in queries:
-        if q["type"] in ("paraphrase", "colloquial", "crosslingual"):
-            assert len(q["relevant"]) <= cg.MAX_RELEVANT_PER_QUERY + 1
+def test_relevant_sets_cover_the_whole_face_pool(big_corpus, big_queries):
+    """🔴 批262：集合型标注必须**覆盖同词面全池**（把批251 的 `MAX_RELEVANT_PER_QUERY = 8` 封顶取消）。
+
+    这条判据按每一档自己的成员规则把「池」**独立重算一遍**再逐条比，所以两处守卫都有牙：
+      · 把截断位装回来（`_by_sale(...)` 改回 `[:8]`）⇒ 池内文档漏标 ⇒ 红；
+      · 把 paraphrase 的成员判定改回「head 必须在 `attrs[0]`」⇒ 属性在第 2、3 位的对题文档漏标 ⇒ 红。
+    为什么它是量具而不是舒适性：漏标的那几条检索器**召回了也要按 gain 0 扣分**，
+    于是"排序改好了"读出来是"变差了"（1 万条基准索引上 `attr` 的 recall 0.0413 就是这么来的）。
+    """
+    by_id = {d.id: d for d in big_corpus}
+    live_by_leaf: dict[str, list[cg.Doc]] = {}
+    for d in cg._live(big_corpus):
+        live_by_leaf.setdefault(d.category_name, []).append(d)
+    checked = 0
+    for q in big_queries:
+        src = by_id[int(q["sourceDocs"][0])] if q.get("sourceDocs") else None
+        leaf = q.get("category") or (src.category_name if src else None)
+        if not leaf:
+            continue
+        group = live_by_leaf[leaf]
+        if q["type"] == "attr":
+            expect = {d.id: (3 if q["attr"] in d.attrs else 1) for d in group}
+        elif q["type"] == "paraphrase":
+            head = src.attrs[0]
+            expect = {d.id: (3 if d is src else (2 if head in d.attrs else 0)) for d in group}
+        elif q["type"] == "crosslingual":
+            expect = {d.id: (3 if d is src else (2 if d.brand_en == src.brand_en else 0)) for d in group}
+        elif q["type"] == "colloquial":
+            expect = {d.id: (3 if d is src else (2 if d.price <= q["budget"] else 0)) for d in group}
+        elif q["type"] == "price":
+            # 预算内全标 3；⛔ 超预算的一条都不许标（它们是阳性对照，标成弱相关就等于奖励"没筛预算"）
+            expect = {d.id: (3 if d.price <= q["budget"] else 0) for d in group}
+        else:
+            continue
+        expect = {str(k): v for k, v in expect.items() if v}
+        assert q["relevant"] == expect, f"{q['id']} 的标注与同词面全池不等（漏标 = 检索对了也扣分）"
+        checked += 1
+    assert checked >= 40, f"只核到 {checked} 条集合型标注 ⇒ 这条判据没覆盖到五档"
+
+
+def test_pool_is_bigger_than_the_removed_cap(big_corpus, big_queries):
+    """🔴 上一条件的**阳性对照**：语料只有几十条时「补齐全池」与「封顶 8」可能读出同一个数，
+    那条判据就成了恒真。这里现证池子确实超过旧封顶（8 + 弱相关 4 = 12）⇒ 封顶真被摘掉了。
+    """
+    sizes = [len(q["relevant"]) for q in big_queries
+             if q["type"] in ("attr", "paraphrase", "colloquial", "price", "crosslingual")]
+    assert sizes, "没有集合型标注"
+    assert max(sizes) > 12, f"最大标注集只有 {max(sizes)} 条 ⇒ 截断位可能还在，上面那条没被测到"
 
 
 def test_all_nine_types_present(queries):

@@ -1565,3 +1565,74 @@ cd mall-ai && ./.venv/Scripts/python.exe jobs/bench_load.py --products 10000 --s
 - 本批起的进程只有 ollama（被 `ollama list` 顺带带起，0.32.1）⇒ 收口停净；重启：`"C:\Users\LUBIYUE\AppData\Local\Programs\Ollama\ollama.exe" serve`。
 - 零 Java JVM、零 Docker 容器、零写 MySQL（只读对账现证 `product_sn LIKE 'AIBENCH-%'` = **0 行**）、生产四枚 ES 索引零写入。
 
+## 81. 标注形状修复：§80 那条「五档不可用」的量具边界结掉（批262 · 零 LLM 花费 · mall-ai 基线 607 → **614**）
+
+🔴 **本批改的是量具，不是检索**。`plan/04` §7.5 批261 那一行留下的前置（五档 recall 被标注封顶绑住）在这里结掉；
+结掉之后阶段1 的调参点才有可比的刻度。三条改动，全部在**离线档**（零服务、零花费）：
+
+| # | 落点 | 改了什么 |
+|---|---|---|
+| 1 | `mall-ai/jobs/corpus_gen.py:296-307`（`_by_sale`，旧 `_top` + `MAX_RELEVANT_PER_QUERY=8`） | 取消截断位 ⇒ 集合型标注 = **同词面全池**（1 万条语料上 attr 299.7 / colloquial 179.8 / paraphrase 151.0 / price 146.1 / crosslingual 93.8 条均值） |
+| 2 | `corpus_gen.py:369-373`（paraphrase 成员判定） | `x.attrs[0] == head` ⇒ `head in x.attrs`。属性排在第 2、3 位的对题文档原来**漏标**，检索召回了要按 gain 0 扣分 ⇒ 量具反过来惩罚正确结果 |
+| 3 | `evals/retrieval_metrics.py:94-121` + `jobs/bench_eval.py:70-77,121-131` | 新增 `precision_at_k`（分母 = **k**）、`recall_ceiling`（= `min(1, k/|pool|)`）、逐片 `relevantAvg`，两路归因各加一栏 `bm25LegPrecision` / `knnLegPrecision` |
+
+### 口径：哪一栏能当 A/B 判据（写进 `bench_eval` 抬头第 4 条，因为它会随标注形状过期）
+
+- `recall@10` 在池子 = 300 时**结构上限就是 0.033**，改好改坏都挤在这点刻度里 ⇒ 它只用来和 `recallCeiling` 对着看：
+  **贴着上限 = 十个位子给满了**，⛔ 不是"检索差"（§80 那条边界读的就是这个形状）。
+- 可比的两栏：**`nDCG@10`**（IDCG 取理想前 10 ⇒ 池子再大上限仍是 1.0）与 **`precision@10`**（分母 = k）。
+- 分级规则（3/2/1 各档指什么）**本批一字未动**，只去掉截断位 + 修成员判定 ⇒ 前后差能归因到标注形状这一件事。
+
+### 前后同切片读数（同一份 999 条查询、同一枚 10 000 条基准索引，k=10）
+
+`corpus.jsonl` 重生成后 sha256 逐字节未变（`f4932f3465c9d8b64678b990`）⇒ 文档面零改动；999 条的 `id`/`text`/`type`/`expectZero` 逐条相等，
+551 条只**扩**标注（旧标注 100% 仍是新标注的子集且 gain 逐条相同，违规 0 条）⇒ 前后对比满足「同一份查询集」那条门槛。
+
+| 切片 | 池均 | `recallCeiling` | recall 前→后 | **nDCG 前→后** | precision 后 | `recall/ceiling` |
+|---|---|---|---|---|---|---|
+| exact | 1.0 | 1.0000 | 1.0000 → 1.0000 | 0.8074 → **0.8074** | 0.1000 | 1.000 |
+| typo | 1.0 | 1.0000 | 0.9910 → 0.9910 | 0.7411 → **0.7411** | 0.0991 | 0.991 |
+| longtail | 1.0 | 1.0000 | 0.6396 → 0.6396 | 0.2969 → **0.2969** | 0.0640 | 0.640 |
+| paraphrase | 151.0 | 0.0669 | 0.0961 → 0.0637 | 0.0923 → **0.8666** | 0.9532 | 0.952 |
+| crosslingual | 93.8 | 0.1092 | 0.0731 → 0.0970 | 0.0661 → **0.8193** | 0.8973 | 0.888 |
+| attr | 299.7 | 0.0334 | 0.0413 → 0.0327 | 0.0564 → **0.9715** | 0.9811 | 0.981 |
+| colloquial | 179.8 | 0.0884 | 0.0240 → 0.0294 | 0.0246 → **0.4980** | 0.5577 | 0.332 |
+| price | 146.1 | 0.1591 | 0.0273 → 0.0348 | 0.0312 → **0.4756** | 0.4745 | 0.219 |
+| noanswer | 0 | — | 0.0 → 0.0 | 0.0 → 0.0 | —（方向相反，栏位为 None） | — |
+
+总体（⛔ 不是结论）：`recall 0.3224 → 0.3219`、`mrr 0.253 → 0.6446`、`ndcg 0.2359 → 0.6088`，新栏 `precision 0.5154 / recallCeiling 0.4331 / relevantAvg 96.9`。
+两路归因：`bm25LegRecall 0.2852 / knnLegRecall 0.3255`，新栏 `bm25LegPrecision 0.5108 / knnLegPrecision 0.5149`。
+
+🔴 **两条内生对照**（比任何口头保证都硬）：
+1. **未动标注的三档逐字复现**：exact/typo/longtail 的 recall 与 nDCG 与批261 那份**完全相同**（工装 `.qoder-tmp/b262-compare.py` 逐条比 `id`+`query` 有序相等 + 三档读数 `<1e-12` 相等）⇒ 评测器没有漂，五档的跳动**只能**来自标注形状。
+2. **阳性对照 = 同一件不带 `--bench-index`**（打在 `ai_product_vector` 20 / `ai_faq_vector` 48 / `ai_comment_vector` 4 上，`evaluated=999 / wallSeconds=152.72`）：九档 `recall`/`precision`/`nDCG` 与**两条腿**全 **0.0000**，而**只依赖标注的两栏纹丝不动**（`recallCeiling 0.4331`、`relevantAvg 96.9`）⇒ 新栏不是恒真，且系统侧的读数确实由索引决定。
+
+### 阶段1 的目标由此重排（headroom = 1 − precision@10）
+
+- **B1 价格下推**：`price` precision **0.4745**（53% 空间）、`colloquial` **0.5577**（44%）⇒ 预算档是真缺口，且 `price` 的标注里超预算文档**一条都没标**（gain 0）⇒ 前 10 名里每多一条超预算就直接扣分，这一栏天然就是 B1 的判据。
+- **B2 kNN 补 filter**：下架/已删文档在同词面全池标注下**一律不在池内**（`_live()` 筛过）⇒ precision 栏会直接暴露它们。
+- **longtail 反而成了最大的排序深度缺口**：recall 0.6396 而 nDCG 只有 **0.2969**（池 = 1，precision 那栏对它是 `recall/10`）⇒ 找得到但排不上去，是 B4/字段权重的靶子。
+- `attr` 0.9811 / `paraphrase` 0.9532 / `crosslingual` 0.8973 ⇒ 空间 ≤ 10%，改作**回归护栏**用（调参点把它们弄跌 >2% 就回滚）。
+
+### 判据 607 → **614**（+7，逐条归属：`614 passed / 8.73 s`）
+
+| 文件 | 条数 | 新增/删除 |
+|---|---|---|
+| `tests/test_corpus_gen.py` | 19（原 18） | +`test_relevant_sets_cover_the_whole_face_pool`（五档标注 = 独立重算的同词面全池，逐条相等）、+`test_pool_is_bigger_than_the_removed_cap`（阳性对照：最大标注集 > 12，⛔ 小语料上假绿）、−`test_relevant_sets_are_capped`（**那条判据钉的就是本批要拆的封顶**） |
+| `tests/test_retrieval_metrics_graded.py` | 16（原 11） | +5：`precision` 分母是 k／`recallCeiling` 的 `min(1,·)`／「池 250 条时 recall 0.04 贴上限而 nDCG+precision 满分」那族量具错／`expectZero` 案两栏留 None／切片聚合出 `precision`+`recallCeiling`+`relevantAvg` |
+| `tests/test_bench_eval.py` | 10（原 9） | +`test_score_case_exposes_leg_precision_for_large_pools`（两路 precision 归因：BM25 1.0 对 kNN 0.0） |
+
+**七发变异逐发有牙**（工装 `.qoder-tmp/b262-mutation.py`，每发「变异红 → 复原逐字节一致 → 复跑绿」三段核）：
+M1 封顶装回来 ⇒ `1 failed`；M2 paraphrase 成员退回 `attrs[0]` ⇒ `1 failed`；M3 `precision` 分母写成池子大小 ⇒ `1 failed`；
+M4 `recallCeiling` 摘掉 `min(1,·)` ⇒ `1 failed`；M5 摘两路 precision 接线 ⇒ `1 failed`；M6 摘切片聚合的 ceiling 栏 ⇒ `1 failed`；M7 摘 `relevantAvg` ⇒ `1 failed`。
+⚠️ 工装自身的两条缺陷记下来防复发（v1 跑出来的）：**变异体不许是空串**（`count("")` 恒 >1 ⇒ 复原锚点判据炸掉、文件留在变异态），
+以及复原后只报「sha 不一致」不报**差在哪一字节**是没用的读数 —— v2 加了字节往返预检（三个文件均无损）与首差定位，七发全过。
+v1 那笔 M3 报过一次 `复原 sha 一致=False`，v2 未能复现且**当时未打印差异字节**⇒ 归因不明，按工装可疑记账；本批文件内容已由「七发复跑全绿 + 目视核过 + 614 条全量门禁」三重确认。
+
+### 停与不停
+
+- 基准索引 `ai_bench_product_vector`（10 000 条）照旧留着；`bench/out/` 是 gitignore 的产物目录，本批三份读数文件（`after_relabel.json` 新基线 / `prod_control_relabel.json` 阳性对照 / `baseline_report.json` 批261 封顶档）留在原地可复算，封顶档另存了一份在 `.qoder-tmp/b262-baseline-capped.json`。
+- 复跑一条命令 = `cd mall-ai && ./.venv/Scripts/python.exe jobs/bench_eval.py --bench-index ai_bench_product_vector --out bench/out/after_relabel.json`（现测 `evaluated=999 / wallSeconds=155.32`，需隧道 + ollama）。
+- 本批起的进程只有 `ollama serve`（收口停净；重启：`"C:\Users\LUBIYUE\AppData\Local\Programs\Ollama\ollama.exe" serve`）；隧道开工即通、本批没动。零 Java JVM、零 Docker、零写 MySQL、生产四枚索引零写入、零 LLM 花费。
+
+

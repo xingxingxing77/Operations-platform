@@ -63,6 +63,25 @@ def test_score_case_expect_zero_keeps_directions_apart():
     assert got["noanswer"] == 0.0 and got["recall"] == 0.0     # 有召回 = 没克制住，但⛔ 不算 recall 分
 
 
+def test_score_case_exposes_leg_precision_for_large_pools():
+    """🔴 批262：两路归因各带一栏 `precision`（分母 = k，⛔ 不是池子大小）。
+
+    读数形状：池 20 条、k=10 ⇒ recall 的上限就是 0.5（`recallCeiling` 同栏摆出来），
+    融合后前 10 名全在池内 ⇒ recall 0.5 与 precision 1.0 **同时成立**，此时拿 recall 判优会误读。
+    两路分得开才是这一栏的价值：BM25 路全在池内、kNN 路全在池外 ⇒ 1.0 对 0.0。
+    变异位：把 `score_case` 里 `bm25Precision` / `knnPrecision` 的接线摘掉 ⇒ KeyError，红。
+    """
+    gains = {str(i): 3 for i in range(20)}
+    case = {"id": "attr-9", "type": "attr", "text": "T恤 纯棉", "relevant": gains, "expectZero": False}
+    result = {"hits": [{"id": i} for i in range(10)],
+              "bm25Ids": list(range(10)), "knnIds": list(range(100, 110))}
+    got = be.score_case(result, case, k=10)
+    assert got["recall"] == 0.5 == got["recallCeiling"], "recall 贴住上限时要看得见上限"
+    assert got["precision"] == 1.0
+    assert got["bm25Precision"] == 1.0 and got["knnPrecision"] == 0.0
+    assert got["knnRecall"] == 0.0 and got["relevantCount"] == 20
+
+
 @pytest.mark.asyncio
 async def test_run_eval_slices_and_marks_env_failures():
     search = FakeSearch({"耐克外套": [7], "T恤 纯棉": [4, 3]}, raise_on={"有没有卖火箭的"})

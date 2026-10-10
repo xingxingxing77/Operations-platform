@@ -11,6 +11,11 @@
   2. **切片是主角，总体只是脚注**：`aggregate_by` 按 `type` 分列。总体 recall 0.90 没有可行动性 ——
      它可能是「exact 1.00 / typo 0.95 / crosslingual 0.20」，两种病根修法完全不同。
   3. **零命中 ≠ 失败**：`noanswer` 那 111 条**期望**是零召回（量的是克制）。⛔ 不许把它们并进 recall 的均值。
+  4. 🔴 **哪些栏能当 A/B 判据（批262 起的口径，写在报告抬头是因为它会过期）**：标注集现在是**同词面全池**
+     （几百条量级，见每片 `relevantAvg`），k=10 时 `recall@10` 的结构上限只有 `k/|pool|`，那一档就摆在
+     `recallCeiling` 栏里。⇒ 可比的是 **`ndcg`** 与 **`precision`**（分母 = k，不受池子大小绑），
+     `recall` 只用来和 `recallCeiling` 对着看（贴住上限 = 位子给满了，⛔ 不是"检索差"）。
+     两路归因同理：`bm25LegPrecision` / `knnLegPrecision` 才是分得清哪一路在漏池外文档的那一栏。
 
 退出码沿用批208：0 = 至少评了一条｜3 = 环境不可用**零条**跑成（⛔ 假装绿是 nightly 那次的反面教材）｜2 = 输入错。
 索引选择：`--bench-index` 给了就只把**商品面**指到基准索引（faq/comment 仍走生产名）；不给就走生产三面
@@ -59,11 +64,16 @@ def score_case(result: dict[str, Any], case: dict, *, k: int) -> dict:
     got["id"] = case["id"]
     got["type"] = case["type"]
     got["query"] = case["text"]
-    # 🔴 两路单通道读数：调参点改的是哪一路，要靠这两栏归因（只看融合后的顺序就分不清了）
-    got["bm25Recall"] = evaluate_graded([str(i) for i in result.get("bm25Ids") or []], gains, k,
-                                        expect_zero=bool(case.get("expectZero")))["recall"]
-    got["knnRecall"] = evaluate_graded([str(i) for i in result.get("knnIds") or []], gains, k,
-                                       expect_zero=bool(case.get("expectZero")))["recall"]
+    # 🔴 两路单通道读数：调参点改的是哪一路，要靠这几栏归因（只看融合后的顺序就分不清了）。
+    #    每路各留 recall 与 precision 两栏：批262 之后标注是同词面全池 ⇒ 路的 recall 同样被 `k/|pool|` 绑住，
+    #    precision 那一栏才是「这一路召回的东西在不在池内」的可比读数。
+    zero = bool(case.get("expectZero"))
+    bm25 = evaluate_graded([str(i) for i in result.get("bm25Ids") or []], gains, k, expect_zero=zero)
+    knn = evaluate_graded([str(i) for i in result.get("knnIds") or []], gains, k, expect_zero=zero)
+    got["bm25Recall"] = bm25["recall"]
+    got["bm25Precision"] = bm25["precision"]
+    got["knnRecall"] = knn["recall"]
+    got["knnPrecision"] = knn["precision"]
     return got
 
 
@@ -104,13 +114,21 @@ def _mean(per_case: list[dict]) -> dict:
     if not per_case:
         return {"cases": 0, "recall": 0.0, "mrr": 0.0, "ndcg": 0.0}
     n = len(per_case)
+
+    def _avg(key: str) -> float:
+        vals = [c[key] for c in per_case if c.get(key) is not None]
+        return round(sum(vals) / len(vals), 4) if vals else None
+
     na = [c["noanswer"] for c in per_case if c.get("noanswer") is not None]
     return {"cases": n, "recall": round(sum(c["recall"] for c in per_case) / n, 4),
             "mrr": round(sum(c["mrr"] for c in per_case) / n, 4),
             "ndcg": round(sum(c["ndcg"] for c in per_case) / n, 4),
             "noanswer": round(sum(na) / len(na), 4) if na else None,
             "bm25LegRecall": round(sum(c["bm25Recall"] for c in per_case) / n, 4),
-            "knnLegRecall": round(sum(c["knnRecall"] for c in per_case) / n, 4)}
+            "knnLegRecall": round(sum(c["knnRecall"] for c in per_case) / n, 4),
+            "precision": _avg("precision"), "recallCeiling": _avg("recallCeiling"),
+            "bm25LegPrecision": _avg("bm25Precision"), "knnLegPrecision": _avg("knnPrecision"),
+            "relevantAvg": round(sum(c["relevantCount"] for c in per_case) / n, 1)}
 
 
 def build_search(es: str, ollama: str, bench_index: str | None, *, top_k: int):
@@ -164,8 +182,10 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps({"k": report["k"], "evaluated": report["evaluated"],
                       "skippedEnv": report["skippedEnv"], "benchIndex": report["benchIndex"],
                       "overall": report["overall"],
-                      "byType": {t: {m: row[m] for m in ("recall", "ndcg", "noanswer")
-                                    if m in row} for t, row in report["byType"].items()}},
+                      "byType": {t: {m: row[m] for m in ("recall", "recallCeiling", "precision",
+                                                         "ndcg", "relevantAvg", "noanswer")
+                                    if m in row and row[m] is not None}
+                                 for t, row in report["byType"].items()}},
                      ensure_ascii=False, indent=1))
     if report["evaluated"] == 0:
         print(f"🔴 零条跑成（环境不可用）：{report['errorsSample']}", file=sys.stderr)

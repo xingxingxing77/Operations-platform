@@ -28,6 +28,7 @@ import argparse
 import json
 import math
 import random
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -293,16 +294,20 @@ def _paraphrase(rng: random.Random, leaf_name: str) -> str:
     return rng.choice(alias) if alias else leaf_name
 
 
-#: 集合型标注（一条查询对应多条相关文档）的**封顶条数**。
-#: 🔴 为什么必须封顶（1 万条语料上的实测读数）：不封顶时平均 relevant = 39.7 条，
-#:    而 recall@k 的分母是相关文档总数 ⇒ k=10 时**结构性上限只有 0.25**，
-#:    "改进了多少"就读不出来了（`retrieval_metrics.recall_at_k` 的 docstring 已写明这是口径不是 bug，
-#:    但口径要可比就得先把分母压到与 k 同量级）。封顶按销量降序取 ⇒ 取的是"最该被召回的那几条"。
-MAX_RELEVANT_PER_QUERY = 8
+def _by_sale(docs: Iterable[Doc]) -> list[Doc]:
+    """按销量降序。**只为输出稳定**（判据①确定性），⛔ 不再是「取前几条」的截断位。
 
-
-def _top(docs: list[Doc], n: int = MAX_RELEVANT_PER_QUERY) -> list[Doc]:
-    return sorted(docs, key=lambda d: -d.sale)[:n]
+    🔴 **批262 取消了这里的封顶**（原值 `MAX_RELEVANT_PER_QUERY = 8`）—— 那是量具缺陷，不是相关性好。
+    一手读数（1 万条基准索引，`plan/04` §7.5 批261 那一行）：封顶时只标了「销量前 8」，而同词面在索引里
+    真有 **303~2696** 条候选（21 条抽样：`attr-94` 12/1601、`colloquial-46` 9/2696、`price-43` 8/303），
+    检索器没有任何依据知道是哪 8 条 ⇒ recall@10 量的是「有没有恰好撞到我挑的那 8 条」，
+    期望 ≈ `10/N`（`attr` 观测 0.0413 正对上 N≈300 的预测 0.033），⛔ 不是排序质量。
+    补齐成**同词面全池**之后：nDCG@10 不再被分母绑住（IDCG 取理想前 10 ⇒ 前 10 名都在池内即满分），
+    recall@10 仍有 `k/N` 的结构上限，但那一档由 `evals/retrieval_metrics.py` 的 `recallCeiling` 同栏摆出来，
+    加上不受分母绑住的 `precision`（= 前 k 名里落在池内的比例），A/B 就看这两栏。
+    ⛔ 分级规则（3/2/1 各档**指什么**）本批一字未动，只去掉截断位 —— 前后差要能归因到「封顶」这一件事。
+    """
+    return sorted(docs, key=lambda d: -d.sale)
 
 
 def gen_queries(docs: list[Doc], count: int, seed: int) -> list[dict]:
@@ -310,6 +315,9 @@ def gen_queries(docs: list[Doc], count: int, seed: int) -> list[dict]:
 
     标注形状：`relevant = {str(doc_id): gain}`，gain 分级（3=完全对题 / 2=同品类对题 / 1=弱相关）
     ⇒ nDCG@k 才有意义（二元标注下 nDCG 退化成 recall 的变体）。
+    🔴 集合型那几档（attr/paraphrase/colloquial/price/crosslingual）的标注 = **同词面全池**，⛔ 不封顶
+       （批262；理由与读数见 `_by_sale` 的说明）。后果要在指标侧同读两栏才看得清：`recall@10` 的结构上限
+       是 `k/|pool|`（池子几百条时必然 tiny），而 nDCG@10 的上限仍是 1.0 ⇒ A/B 认 nDCG 与 precision。
     """
     rng = random.Random(seed + 7919)
     pool = _live(docs)
@@ -357,14 +365,17 @@ def gen_queries(docs: list[Doc], count: int, seed: int) -> list[dict]:
                     continue                      # 这个类目里没人带这个属性 ⇒ 标注会是空的，跳过（不硬凑）
                 weak = [d for d in group if d not in strong]
                 emit("attr", f"{leaf} {attr}",
-                     {**{d.id: 3 for d in _top(strong)}, **{d.id: 1 for d in _top(weak, 4)}},
+                     {**{d.id: 3 for d in _by_sale(strong)}, **{d.id: 1 for d in _by_sale(weak)}},
                      attr=attr, category=leaf)
             elif qtype == "paraphrase":
                 d = rng.choice(group)
                 head = d.attrs[0] if d.attrs else ""
-                peers = [x for x in group if x is not d and x.attrs and head and x.attrs[0] == head]
+                # 🔴 成员判定 = 「带着 head 这个词」，⛔ 不是「head 恰好在 attrs[0]」：查询文本里出现的就是
+                #    这个词本身，属性排在第 2、3 位的文档同样对题。按位置判会把**检索对了的文档标成无关**
+                #    （量具反过来惩罚正确结果）；截断位一去掉，这条不修就长成新的封顶来源。
+                peers = [x for x in group if x is not d and head and head in x.attrs]
                 emit("paraphrase", f"{_paraphrase(rng, leaf)} {head}".strip(),
-                     {d.id: 3, **{x.id: 2 for x in _top(peers)}},
+                     {d.id: 3, **{x.id: 2 for x in _by_sale(peers)}},
                      sourceDocs=[d.id])
             elif qtype == "typo":
                 # 🔴 只在"标题里真有可改错字"的文档里挑：否则 `_typo` 原样返回，
@@ -384,7 +395,7 @@ def gen_queries(docs: list[Doc], count: int, seed: int) -> list[dict]:
                     q=_paraphrase(rng, leaf), scene=scene, budget=budget,
                     price_hint=f"{budget}元以内 " if rng.random() < 0.5 else "")
                 peers = [x for x in group if x is not d and x.price <= budget]
-                emit("colloquial", text, {d.id: 3, **{x.id: 2 for x in _top(peers)}},
+                emit("colloquial", text, {d.id: 3, **{x.id: 2 for x in _by_sale(peers)}},
                      sourceDocs=[d.id], budget=budget)
             elif qtype == "price":
                 # 🔴 阳性对照在这：`over` 是**同品类但超预算**的文档，必须存在（判据④）——
@@ -395,14 +406,14 @@ def gen_queries(docs: list[Doc], count: int, seed: int) -> list[dict]:
                 if len(within) < 3 or not over:
                     continue
                 emit("price", f"{int(cap)}元以内的{leaf}",
-                     {d.id: 3 for d in sorted(within, key=lambda x: -x.sale)[:8]},
+                     {d.id: 3 for d in _by_sale(within)},
                      budget=int(cap), overBudgetDocs=[d.id for d in over[:8]], category=leaf)
             elif qtype == "crosslingual":
                 cands = [d for d in group if d.brand_en]
                 d = rng.choice(cands)
                 peers = [x for x in cands if x is not d and x.brand_en == d.brand_en]
                 emit("crosslingual", f"{d.brand_en} {leaf}".strip(),
-                     {d.id: 3, **{x.id: 2 for x in _top(peers)}}, sourceDocs=[d.id])
+                     {d.id: 3, **{x.id: 2 for x in _by_sale(peers)}}, sourceDocs=[d.id])
             elif qtype == "noanswer":
                 emit("noanswer", rng.choice(NO_ANSWER), {})
             else:  # longtail：稀有属性组合 + 长标题，测深池召回
@@ -483,6 +494,10 @@ def main(argv: list[str] | None = None) -> int:
     per_type: dict[str, int] = {}
     for q in queries:
         per_type[q["type"]] = per_type.get(q["type"], 0) + 1
+    pools: dict[str, list[int]] = {}
+    for q in queries:
+        if q["relevant"]:
+            pools.setdefault(q["type"], []).append(len(q["relevant"]))
     manifest = {
         "seed": args.seed, "products": len(docs), "queries": len(queries),
         "liveDocs": len(_live(docs)),
@@ -492,6 +507,12 @@ def main(argv: list[str] | None = None) -> int:
         "queriesPerType": per_type,
         "avgRelevantPerQuery": round(sum(len(q["relevant"]) for q in queries) / max(1, len(queries)), 2),
         "priceQueriesWithPositiveControl": sum(1 for q in queries if q.get("overBudgetDocs")),
+        # 🔴 批262：标注池的**逐档尺寸**（取消封顶之后这一栏就是"池子有多大"的一手读数）。
+        #    它决定哪一栏能当 A/B 判据：`recall@10` 的结构上限 = 10/池子，池子几百条时 recall 天然 tiny。
+        "labelPoolPerType": {
+            t: {"cases": len(v), "avg": round(sum(v) / len(v), 1), "max": max(v),
+                "recallAt10Ceiling": round(sum(min(1.0, 10.0 / s) for s in v) / len(v), 4)}
+            for t, v in sorted(pools.items()) if v},
     }
     sql_paths: list[str] = []
     if args.emit_sql:

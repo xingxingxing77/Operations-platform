@@ -91,19 +91,50 @@ def noanswer_score(ranked_ids: list[str], k: int) -> float:
     return 0.0 if list(ranked_ids)[:k] else 1.0
 
 
+def precision_at_k(ranked_ids: list[str], relevant_ids: set[str], k: int) -> float:
+    """前 k 名里有多少条落在标注池内（**分母 = k**）。🔴 阶段0-3c（批262）补的这一栏是干什么用的：
+    同词面全池标注之后，池子有几百条而返回位只有 k 个 ⇒ `recall@k` 的结构上限只有 `k/|pool|`
+    （见 `recall_ceiling`），改好改坏都挤在那点刻度里；`precision@k` 不受分母绑住，
+    读的是「给我的 k 个位子有没有都花在池内」⇒ 这一栏与 nDCG@k 才是大规模集上能当 A/B 的判据。
+    空标注 ⇒ 0.0（⛔ 不假装满分，与 `recall_at_k` 同口径）。
+    """
+    if not relevant_ids or k <= 0:
+        return 0.0
+    return len(relevant_ids & set(ranked_ids[:k])) / float(k)
+
+
+def recall_ceiling(relevant_count: int, k: int) -> float:
+    """`recall@k` 在这份标注形状下的**结构上限** = `min(1, k/|relevant|)`。
+
+    🔴 为什么要把它摆出来：没有这一栏，「recall 0.04」有两种完全不同的解释 ——
+    ①检索很差；②标注池 250 条而返回位只有 10 个（上限就是 0.04）。两者修法相反
+    （②那种改检索参数改到天黑也读不出差别），而批261 的五档恰恰全在第②种里。
+    读数只要贴着上限就说明「能给的位子已经给满了」⇒ 那一档该换 nDCG / precision 当判据。
+    """
+    if relevant_count <= 0 or k <= 0:
+        return 0.0
+    return min(1.0, k / float(relevant_count))
+
+
 def evaluate_graded(ranked_ids: list[str], gains: dict[str, float], k: int, *,
                     expect_zero: bool = False) -> dict:
-    """一条**分级**评估的读数形状（阶段0-2 起用；与 `evaluate_case` 并存，不改它的形状）。"""
+    """一条**分级**评估的读数形状（阶段0-2 起用；与 `evaluate_case` 并存，不改它的形状）。
+
+    批262 起多出三栏：`precision`（分母 = k）、`recallCeiling`、`relevantCount` 保持原义（= 标注池大小）。
+    `noanswer` 那一档是反方向的量 ⇒ `precision`/`recallCeiling` 一律 **None**（⛔ 不进 recall 的均值）。
+    """
     ids = [str(x) for x in ranked_ids]
     rel = {str(d) for d, g in gains.items() if float(g) > 0}
     out = {"k": k, "expectZero": expect_zero,
            "relevantCount": len(rel), "hitCount": len(rel & set(ids[:k]))}
     if expect_zero:
-        out.update({"recall": 0.0, "mrr": 0.0, "ndcg": 0.0,
-                    "noanswer": noanswer_score(ids, k)})
+        out.update({"recall": 0.0, "mrr": 0.0, "ndcg": 0.0, "precision": None,
+                    "recallCeiling": None, "noanswer": noanswer_score(ids, k)})
         return out
     out.update({"recall": recall_at_k(ids, rel, k), "mrr": mrr(ids, rel, k),
-                "ndcg": ndcg_at_k(ids, gains, k), "noanswer": None})
+                "ndcg": ndcg_at_k(ids, gains, k),
+                "precision": precision_at_k(ids, rel, k),
+                "recallCeiling": recall_ceiling(len(rel), k), "noanswer": None})
     return out
 
 
@@ -125,7 +156,16 @@ def aggregate_by(per_case: list[dict], slices: Sequence[str]) -> dict[str, dict]
                "recall": sum(c["recall"] for c in cases) / n,
                "mrr": sum(c["mrr"] for c in cases) / n,
                "ndcg": sum(c["ndcg"] for c in cases) / n,
+               "relevantAvg": sum(c["relevantCount"] for c in cases) / n,
                "zeroHitCases": sum(1 for c in cases if c["hitCount"] == 0)}
+        # 🔴 批262 那两栏：**只在本切片真有标注池时**算（`noanswer` 的 precision/ceiling 是 None ⇒ 不进均值，
+        #    与上面 `noanswer` 单列同一条口径：方向相反的量⛔不许互相抵消）。
+        prec = [c["precision"] for c in cases if c.get("precision") is not None]
+        ceil = [c["recallCeiling"] for c in cases if c.get("recallCeiling") is not None]
+        if prec:
+            row["precision"] = sum(prec) / len(prec)
+        if ceil:
+            row["recallCeiling"] = sum(ceil) / len(ceil)
         scored = [c["noanswer"] for c in cases if c.get("noanswer") is not None]
         if scored:
             row["noanswer"] = sum(scored) / len(scored)
