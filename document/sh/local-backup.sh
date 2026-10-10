@@ -19,13 +19,21 @@
 #       KEEP=30 bash document/sh/local-backup.sh  # 保留 30 天
 # ============================================================================
 set -uo pipefail
+# 🔴 本脚本从 Git Bash 跑必须带这两条：`tar czf -` 里的 `-` 会被 MSYS 改成盘符路径
+#    （批287 现证：不加 ⇒ minio/nacos 两段产出 0 B 且报错被 2>/dev/null 吞掉，脚本仍打 [OK]）
+export MSYS_NO_PATHCONV=1
+export MSYS2_ARG_CONV_EXCL='*'
 
 D=$(date +%F)
 STAMP=$(date +%F-%H%M%S)
 DEST="/h/mall-cloud-backup/daily/$D"
 KEEP="${KEEP:-14}"
 COMPOSE_FILE="document/docker/docker-compose-commerce-mind.yml"
-ok=0; fail=0
+ok=0; fail=0; skip=0
+need_size() { # need_size <段名> <文件> <下限字节>：不足下限就记一条失败
+  local sz; sz=$(stat -c %s "$2" 2>/dev/null || echo 0)
+  if [ "$sz" -lt "$3" ]; then say "  [!!] $1 产物只有 $sz B（下限 $3 B）⇒ 记失败"; fail=$((fail+1)); else ok=$((ok+1)); fi
+}
 say() { printf '%s\n' "$*"; }
 
 mkdir -p "$DEST"
@@ -42,12 +50,13 @@ if running cm-mysql; then
        --default-character-set=utf8mb4 --databases mall' 2>/dev/null | gzip > "$DEST/mall-$D.sql.gz"; then
     n=$(docker exec cm-mysql sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql -uroot -N -B -e "select count(*) from information_schema.tables where table_schema=\"mall\""')
     say "  [OK] mysql  $DEST/mall-$D.sql.gz  $(stat -c %s "$DEST/mall-$D.sql.gz") B  对象数=$n（期望 85）"
-    n=$((n+0)); [ "$n" = 85 ] && ok=$((ok+1)) || { say "  [!!] MySQL 对象数不是 85，检查"; fail=$((fail+1)); }
+    n=$((n+0)); [ "$n" = 85 ] || { say "  [!!] MySQL 对象数不是 85，检查"; fail=$((fail+1)); }
+    need_size mysql "$DEST/mall-$D.sql.gz" 20000
   else
     say "  [!!] mysqldump 失败"; fail=$((fail+1))
   fi
 else
-  say "  [--] cm-mysql 没在跑，跳过（起法见 AGENTS.md §3.9）"
+  say "  [--] cm-mysql 没在跑，跳过（起法见 AGENTS.md §3.9）"; skip=$((skip+1))
 fi
 
 # ---- 2. Nacos ------------------------------------------------------------
@@ -55,9 +64,10 @@ if running cm-nacos; then
   docker exec cm-nacos tar czf - -C /home/nacos/data tenant-config-data > "$DEST/nacos-$D.tar.gz" 2>/dev/null
   c=$(tar -tzf "$DEST/nacos-$D.tar.gz" 2>/dev/null | grep -c '\.yaml$')
   say "  [OK] nacos  $DEST/nacos-$D.tar.gz  $(stat -c %s "$DEST/nacos-$D.tar.gz") B  dataId=$c（期望 7）"
-  [ "$c" = 7 ] && ok=$((ok+1)) || { say "  [!!] dataId 不是 7 个"; fail=$((fail+1)); }
+  [ "$c" = 7 ] || { say "  [!!] dataId 不是 7 个"; fail=$((fail+1)); }
+  need_size nacos "$DEST/nacos-$D.tar.gz" 1000
 else
-  say "  [--] cm-nacos 没在跑，跳过"
+  say "  [--] cm-nacos 没在跑，跳过"; skip=$((skip+1))
 fi
 
 # ---- 3. Mongo ------------------------------------------------------------
@@ -65,9 +75,9 @@ if running cm-mongo; then
   docker exec cm-mongo sh -c 'mongodump --db mall-port --archive --gzip' > "$DEST/mongo-mall-port-$D.archive.gz" 2>/dev/null
   say "  [OK] mongo  $DEST/mongo-mall-port-$D.archive.gz  $(stat -c %s "$DEST/mongo-mall-port-$D.archive.gz") B"
   say "       云机时代读数（对照用）：memberBrandAttention 0 / memberProductCollection 2 / memberReadHistory 45"
-  ok=$((ok+1))
+  need_size mongo "$DEST/mongo-mall-port-$D.archive.gz" 100
 else
-  say "  [--] cm-mongo 没在跑，跳过"
+  say "  [--] cm-mongo 没在跑，跳过"; skip=$((skip+1))
 fi
 
 # ---- 4. MinIO（用户上传件，不可再生）--------------------------------------
@@ -77,21 +87,24 @@ if running cm-minio; then
   docker run --rm -v mall-minio-data:/d --entrypoint tar mysql:8.0 czf - -C /d mall > "$DEST/minio-mall-$D.tar.gz" 2>/dev/null
   n=$(docker run --rm -v mall-minio-data:/d --entrypoint sh mysql:8.0 -c 'find /d/mall -name xl.meta | wc -l' 2>/dev/null)
   say "  [OK] minio  $DEST/minio-mall-$D.tar.gz  $(stat -c %s "$DEST/minio-mall-$D.tar.gz") B  对象=$n（期望 239）"
-  [ "$n" = 239 ] && ok=$((ok+1)) || { say "  [!!] 对象数不是 239，注意"; fail=$((fail+1)); }
+  [ "$n" = 239 ] || { say "  [!!] 对象数不是 239，注意"; fail=$((fail+1)); }
+  need_size minio "$DEST/minio-mall-$D.tar.gz" 1000000
 else
-  say "  [--] cm-minio 没在跑，跳过（卷 mall-minio-data 仍可单独读）"
+  say "  [--] cm-minio 没在跑，跳过（卷 mall-minio-data 仍可单独读）"; skip=$((skip+1))
 fi
 
 # ---- 5. ES 结构件（数据可重建，故只存口径）--------------------------------
 if running cm-es; then
   { docker exec cm-es curl -s 'http://localhost:9200/_cat/indices?h=index,docs.count,store.size' > "$DEST/es-indices-$D.txt" 2>/dev/null; } || true
+  : > "$DEST/es-mappings-$D.json"   # 🔴 先清空：下面是 >> 追加，同一天跑两次会把 mapping 叠成双份（批287 现证 2,233 → 4,466）
   for i in pms ai_product_vector ai_comment_vector; do
     docker exec cm-es curl -s "http://localhost:9200/$i/_mapping" >> "$DEST/es-mappings-$D.json" 2>/dev/null
   done
   say "  [OK] es     $DEST/es-indices-$D.txt（五索引 docs.count 口径；数据可重建，重建要 ollama 在跑）"
-  ok=$((ok+1))
+  need_size es "$DEST/es-indices-$D.txt" 100
+  l=$(wc -l < "$DEST/es-indices-$D.txt"); [ "$l" = 5 ] || { say "  [!!] es-indices 行数=$l（期望 5 个索引）"; fail=$((fail+1)); }
 else
-  say "  [--] cm-es 没在跑，跳过"
+  say "  [--] cm-es 没在跑，跳过"; skip=$((skip+1))
 fi
 
 # ---- 轮转与收尾 ----------------------------------------------------------
@@ -99,7 +112,12 @@ ls -1d /h/mall-cloud-backup/daily/*/ 2>/dev/null | head -n -"$KEEP" | while read
   say "  轮转删除旧备份：$old"; rm -rf "$old"
 done
 
-say "== 汇总：成功 $ok 段 / 失败 $fail 段；今日目录 $(du -sh "$DEST" | cut -f1)"
+say "== 汇总：成功 $ok 段 / 失败 $fail 段 / **跳过 $skip 段**；今日目录 $(du -sh "$DEST" | cut -f1)"
+mkdir -p /h/mall-cloud-backup/daily
+printf '%s  ok=%s fail=%s skip=%s  %s
+' "$(date '+%F %T')" "$ok" "$fail" "$skip" "$DEST" >> /h/mall-cloud-backup/daily/backup.log
 say "   ⚠️ 用户/授权不在 dump 里 —— 重建时跑 document/sql/upgrade-ai-readonly-user.sql"
 say "   ⚠️ jasypt 主钥与 mall-ai 凭据是另存的（E:\\_mall-secrets\\），别混进备份目录也别进 git"
+# 🔴 跳过也算不合格：定时任务跑在没起服务的栈上会产出"看着像成功"的空备份（批287 现证这个洞）
 [ "$fail" -eq 0 ] || exit 1
+if [ "$skip" -gt 0 ]; then say "  [!!] 有 $skip 段被跳过 ⇒ 这一份备份**不完整**（退出码 2 就是这个意思）"; exit 2; fi

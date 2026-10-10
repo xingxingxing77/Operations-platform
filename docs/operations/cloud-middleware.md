@@ -540,3 +540,27 @@ JASYPT_ENCRYPTOR_PASSWORD=$(cat .qoder-tmp/b235/master.key)   mvn -o -pl mall-ga
 3. **零值不证明**：`WHERE sku_id IN (98,102)` 那版两边都回空还"逐字相等=True"——列名猜错（真名是 `id`）。**两边同错的空匹配不是证据**，改完必须配"非零行数"那条对照。
 
 **还没做的（仍归用户，见队列 `next_run_hint` ①⑤）**：备份**与主库同机**（`H:` 是这块盘的另一个分区，不是另一台机）；`daily/` 目前只有 2026-10-10 一天；定时的"每天一次 + 收口顺手跑"没挂；异机第二副本没做。⇒ 现在能说的是"**这份备份能恢复出一个与现库逐表等价的库**"，还不敢说"**数据丢不了**"。
+
+## 17. 每日备份任务已挂上（2026-10-11 00:2x 批287）+ 挂之前抓到的两处判据缺陷
+
+§16 证了"这份备份能恢复"，本节把**每天跑一次**这件事落地；挂之前先让脚本在真状态下跑，抓出两处会静默产出**空备份**的洞。
+
+### 17.1 两处缺陷（都现证了"改前红 / 改后绿"）
+
+| # | 形状 | 根因 | 改法与读数 |
+|---|---|---|---|
+| 1 | **七件没起着时脚本打"成功 1 段 / 失败 0 段"并 `exit 0`** | 五段各自 `if running …` 软跳过，`skip` 根本没人计数 ⇒ 定时任务跑在停着的栈上 = **一份看着像成功的空备份** | 加 `skip` 计数 + 汇总打印 + **有跳过就 `exit 2`**；同一形状下对照：**改前 `exit=0` / 改后 `exit=2`**（今日 `backup.log` 里那行 `ok=1 fail=0 skip=4` 就是这一档） |
+| 2 | **`tar czf -` 里那个 `-` 被 MSYS 换成盘符路径** | Git Bash 的路径转换（本仓 `AGENTS.md §8` 同族那条 `/x` 陷阱的另一个方向）；报错又被 `2>/dev/null` 吞掉 ⇒ minio 段 **0 B 却打 [OK]**（它只数对象不看字节）、nacos 段 0 B | 脚本顶部 `export MSYS_NO_PATHCONV=1` + `MSYS2_ARG_CONV_EXCL='*'`；再加一条 **`need_size <段> <文件> <下限B>`** 字节判据（mysql≥20 KB / nacos≥1 KB / mongo≥100 B / minio≥1 MB / es≥100 B 且行数=5）。A/B 对照：不加前缀 `0 B` + `tar: D\/: Cannot open`；加前缀 **20,063,066 B / 2,915 B（dataId=7）**，与 §15 那次批284 的读数**逐字相同** |
+| 3 | （顺手）ES mapping 件同一天跑两次会**叠成双份** | 那段用 `>>` 追加且从不清空 ⇒ 2,233 B 变 4,466 B | 循环前 `: > "$DEST/es-mappings-$D.json"`；复跑回到 **2,233 B** |
+
+字节判据本身也做了变异：把 minio 下限临时抬到 30,000,000 B ⇒ 输出 `[!!] minio 产物只有 20063066 B`、汇总 `fail=1`、`exit=1`；改回 1,000,000 后 `sha256` 与改前**全等**（`081f2d81…`），复跑 `ok=5 fail=0 skip=0 exit=0`。
+
+### 17.2 挂上去的东西
+
+- 计划任务 **`MallDev-LocalBackup`**：每天 **12:30** 执行 `document/sh/local-backup-task.bat`（**纯 ASCII** 包装件，259 B、0 个非 ASCII 字节、CRLF；中文进 `.bat` 会踩 GBK）。
+- 建法（⚠️ `/tn /sc /f` 这些 `/` 开头的参数**必须**配 `MSYS_NO_PATHCONV=1`，否则被换成盘符路径）：
+  `MSYS_NO_PATHCONV=1 schtasks /create /tn MallDev-LocalBackup /tr "E:\java-agent\mall-dev\document\sh\local-backup-task.bat" /sc daily /st 12:30 /f`
+- **端到端证过它真能跑**（不是只看 create 的退出码）：`schtasks /run /tn MallDev-LocalBackup` ⇒ `backup.log` 增加一行 `ok=5 fail=0 skip=0`，回读 `上次运行时间=2026/10/11 0:26:14`、**`上次结果=0`**、`计划任务状态=已启用`、`下次运行时间=2026/10/11 12:30:00`。
+- 一条可发现的账：`H:\mall-cloud-backup\daily\backup.log` 每次跑追加一行 `时间 ok/fail/skip 目录` ⇒ 定时任务的 stdout 没人看，没有这行日志就只能靠"目录里有没有文件"猜（而"有文件"在旧脚本下还可能是一段都没有）。
+- ⚠️ **两个仍然成立的限制**：① 该任务是 **只使用交互方式**（`登录状态: 只使用交互方式`）⇒ 12:30 你没登录就不会跑；② 跑的时候**七件得在起着**，否则会 `exit 2` 并在日志里留 `skip=N`（这正是改动 1 的目的：**让"没备份成"看得见**）。要改成"到点自己起服务再备"需要先破"手动档"那条令 ⇒ 归用户拍。
+- 撤销（可逆）：`MSYS_NO_PATHCONV=1 schtasks /delete /tn MallDev-LocalBackup /f`；改钟点：`schtasks /change /tn MallDev-LocalBackup /st 21:30`。

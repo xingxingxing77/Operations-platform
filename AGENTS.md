@@ -74,7 +74,7 @@ python -c "import socket;print({p:('通' if socket.socket().connect_ex(('127.0.0
   `mall-ai` 与其 `jobs/*` 另需四把 `MALL_AI_*`（dev 通道 `source .qoder-tmp/b236/ai-env.sh`）；两把钥匙的仓外备份在 `E:\_mall-secrets\`。
 - ⚠️ **IT 档依赖本机 MinIO 在 9000 上在位**（批60 现证：缺位会让上传类 IT 以 `code:500` 伪装成测试失败）。现在由 `cm-minio` 提供（它复用旧卷 `mall-minio-data`，239 个对象在位）；旧的 `mall-minio` 容器已停。
 - ⚠️ **数据重灌流程**（云机已下线，这是唯一的数据来源纪律）：`docker volume rm commercemind_mysql-data` → 起空库 → `docker exec -i cm-mysql … mysql -uroot mall < mall-<日期>.sql` → **`mysql < document/sql/upgrade-ai-readonly-user.sql`**（`mysqldump <库>` 不带用户/授权，漏这步 text2sql 读路径必挂）。
-- **备份**：本机现在是唯一数据点 ⇒ 跑 `document/sh/local-backup.sh`（MySQL 全量 + Nacos 7 份 + Mongo mall-port + ES mapping → `H:\mall-cloud-backup\daily\<日期>\`，保留 14 天）。收口时建议顺手跑一次。
+- **备份**：本机现在是唯一数据点 ⇒ 跑 `document/sh/local-backup.sh`（MySQL 全量 + Nacos 7 份 + Mongo mall-port + MinIO 对象 + ES 结构 → `H:\mall-cloud-backup\daily\<日期>\`，保留 14 天；每次跑往同目录 `backup.log` 追加一行 `ok/fail/skip`）。🔴 **批287 起另挂了一条每日计划任务 `MallDev-LocalBackup`（每天 12:30，交互式登录才跑）**；两条硬前提：跑的时候**七件得在起着**，否则会 `exit 2` 并留 `skip=N`（旧版会打"成功"并 `exit 0` = 一份看着像成功的空备份，已修）；撤销/改钟点两条命令在 `docs/operations/cloud-middleware.md` §17.2。收口顺手跑一次照旧。
 - ℹ️ **历史（别照做）**：2026-09-24 18:5x ~ 2026-10-10，中间件曾常驻一台云机、本机靠一条 `ssh -fN mallcloud` 的八口 `LocalForward` 隧道访问（`~/.ssh/config`）。**2026-10-10 云机下线，隧道退役**：`ssh mallcloud` 与那份 ssh config 不再需要；遇到任何文档里"开工第一条命令 = `ssh -fN mallcloud`"的写法，按本段口径无视。云机侧资产已全量回搬并留档：`H:\mall-cloud-backup\2026-10-10\`（含 MySQL/Nacos/Mongo/MQ/Redis/ES 与云机自己的历史备份），对账读数见 `docs/operations/cloud-middleware.md` §15。
 
 
