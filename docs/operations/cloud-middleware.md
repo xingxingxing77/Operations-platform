@@ -446,3 +446,25 @@ from (select concat_ws('#', ifnull(cast(`col` as char),'\N'), ...) x from `tbl`)
 对照：以该账号读视图 `v_ai_product_overview` → 20 行 ✓；读基表 `pms_product` → `ERROR 1142 denied` ✓；建表 → `CREATE denied` ✓。
 
 **④ 还没核的"数据之外"项（记 🟡）**：触发器/存储过程（云机现测均为 0）、事件调度器、`lower_case_table_names`、`sql_mode` 差异 —— 本批只核了用户与授权。
+
+### 15.9 本机 ES 五索引与云机逐项对齐（2026-10-10 批280 现测）
+
+`ai_bench_product_vector` 由 `jobs/bench_load.py` 在本机重新生成并嵌入后补齐，**五个索引的文档数从此与云机逐项相等**：
+
+| 索引 | 本机 docs.count | 云机 | 备注 |
+|---|---|---|---|
+| `pms` | 110 | 110 | 本机是重放 `_source`，非 `importAll` 同路径 |
+| `ai_bench_product_vector` | **10000** | 10000 | 本批补齐；作业自报 `written 10000 / countMatches true`，墙钟 **187.64 s**（embed 176.38 + write 10.98），`56.7 doc/s`（embed）/ `910.91 doc/s`（write） |
+| `ai_faq_vector` | 48 | 48 | — |
+| `ai_comment_vector` | 4 | 4 | — |
+| `ai_product_vector` | 20 | 20 | — |
+
+- mapping 复核：`ik_max_word` ✓、`dense_vector` ✓、`dims` ✓；抽样向量 **1024** 维。
+- ⚠️ `store.size` 两侧**必然不同**（本机 `pms` 36.7kb vs 云机 52.3kb 等）⇒ 判据只认 `docs.count`/`_count`。
+
+🔴 **可复用招式：宿主作业要打本机 ES，而不想停隧道** —— 配置里 `mall.ai.es.base-url` 是宿主口 `9200`（`mall-ai-dev.yaml`），而
+9200 归隧道（= 云机 ES），且该键**没有环境变量通道**（`ENV_KEY_SOURCE` 只管四把凭据）。做法：
+① 给 `cm-es` 一次性发布一个**高位宿主口**（本批用 `19200`，override 文件放 `.qoder-tmp` 不进仓库）；
+② 作业用自带的 `--es http://localhost:19200`（`bench_load.py` 有 `--es/--ollama/--model/--recreate` 等参数）。
+⇒ 与隧道并存、零打断、云机 ES 一行未写。
+（`bench_load` 还有 `guard_index()`：⛔ 拒写 `pms` 与 prod 四枚，只写基准索引 —— 这条纪律在跑任何"灌载"类作业前先确认。）
