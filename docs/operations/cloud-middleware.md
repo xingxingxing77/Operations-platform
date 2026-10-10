@@ -424,3 +424,25 @@ from (select concat_ws('#', ifnull(cast(`col` as char),'\N'), ...) x from `tbl`)
 **MySQL 漂移判定**：批278 重拉了一份 dump 与批276 那份**逐行比**——行数 2677=2677、**只差 `-- Dump completed on …` 一行** ⇒ 云机在 20:40~21:18 之间**没有新写**，本机副本仍最新，**无需重灌**（将来刷新用同一条判据：重拉 → 比 sha/逐行 → 只有时间戳行不同就跳过导入）。
 
 **这条路线的两个前置（本批实测）**：Docker VM `vm.max_map_count = 262144`（ES 8 的下限，**刚好达标**）；`ollama` 本批未起 ⇒ 凡涉及向量重算的作业先起 ollama。
+
+### 15.8 配置与凭据对账：切过去 JVM 能不能连上本机中间件（2026-10-10 批279 现测）
+
+**① 地址面 = 零改动（这条从"推断"变读数）**：7 份 dataId 里的 `url/uris/host/port` 全是 `localhost:<同号宿主口>` ——
+`jdbc:mysql://localhost:3307/mall`、`localhost:9200`、`localhost:6380`、`localhost:5673`、`localhost:27017`、`http://localhost:9000`，
+外加 `ollama-base-url: http://127.0.0.1:11434` 与 `https://api.stepfun.com/v1`（云端 LLM，不在云机上）。
+⇒ **停隧道 + 主档发布端口后配置一行都不用改**（这正是 §3.9 那条支点）。
+
+**② 凭据面：全是 jasypt `ENC(...)`，主钥在本机**。四条硬事实：
+- 四个服务的 pom 都有 `jasypt-spring-boot-starter`；Nacos 里 `password`/`jwt-secret-key`/`token` 全是 `ENC(...)`。
+- **主钥 = `.qoder-tmp/b235/master.key`（64 B），仓外另有一份 `E:\_mall-secrets\t46-jasypt-master.key`（64 B）**（批235/236 立的规矩）。
+- 🔴 **起服纪律（切到本机后照旧）**：四枚 Java（gateway/portal/admin/search）**必须**带 `JASYPT_ENCRYPTOR_PASSWORD=$(cat .qoder-tmp/b235/master.key)`；
+  `mall-ai` 与其 `jobs/*` **必须**带四枚 `MALL_AI_*`（dev 通道 `.qoder-tmp/b236/ai-env.sh`）。**缺了起不来是判据、不是环境坏**，⛔ 别补默认值。
+- **解密后只比哈希（明文不落盘）**：四份 dataId 的 `spring.datasource.password` 解出来与本机 `cm-mysql` 的 `MYSQL_ROOT_PASSWORD` **同哈希**、
+  `username=root`；rabbitmq 用户名/口令与本机 `mall/mall` 同、vhost `/mall` 同 ⇒ **本机中间件的启动值不需要改**（两侧库口令长度都是 4）。
+
+**③ 一个 schema dump 带不出来的缺口（本批已补）**：云机 `mysql.user` 里有 **`ai_readonly`@`%`**（text2sql 只读账号，口令也在 `mall-admin-dev.yaml` 的 `readonly-password: ENC(...)` 里），
+而 `mysqldump mall` **是库级导出、不含用户与授权** ⇒ 本机原来只有 root。已在本机建号并按云机**逐行相同**的最小授权：
+`USAGE ON *.*` + `SELECT ON mall.v_ai_comment_aspect` + `SELECT ON mall.v_ai_product_overview`（**不是** `mall.*`——我第一版给宽了，已 `revoke` 纠正）。
+对照：以该账号读视图 `v_ai_product_overview` → 20 行 ✓；读基表 `pms_product` → `ERROR 1142 denied` ✓；建表 → `CREATE denied` ✓。
+
+**④ 还没核的"数据之外"项（记 🟡）**：触发器/存储过程（云机现测均为 0）、事件调度器、`lower_case_table_names`、`sql_mode` 差异 —— 本批只核了用户与授权。
