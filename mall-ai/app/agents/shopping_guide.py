@@ -103,7 +103,8 @@ def build_query(prefs: dict, fallback_text: str) -> str:
     return query or (fallback_text or "").strip()
 
 
-async def recommend(search, prefs: dict, *, top_k: int = 3, fallback_text: str = "", l2=None) -> dict:
+async def recommend(search, prefs: dict, *, top_k: int = 3, fallback_text: str = "", l2=None,
+                    query_override: str | None = None) -> dict:
     """复用 A2 的商品面检索 → 取候选（**这时还没法按预算筛**，见下）。
 
     🔴 为什么预算筛选挪到 :func:`card_items`：这一层只做召回，**按预算筛要拿到价**，而价与渲染字段
@@ -116,7 +117,9 @@ async def recommend(search, prefs: dict, *, top_k: int = 3, fallback_text: str =
     """
     if search is None:
         return {"hit": False, "items": [], "reason": "no-search"}
-    query = build_query(prefs, fallback_text)
+    # 批288 · B6：`query_override`（改写式）非空时替掉 build_query 的返回值 —— 出口唯一（纸面方案 §3），
+    # 下游 `has_evidence` 与归一/缓存键照常过（⛔ 不放宽词面闸、⛔ 不另造键空间）。
+    query = (query_override or "").strip() or build_query(prefs, fallback_text)
     if not query:
         return {"hit": False, "items": [], "reason": "empty-query"}
     try:

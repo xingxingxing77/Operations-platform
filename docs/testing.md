@@ -2200,3 +2200,31 @@ PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe ../.qoder-tmp/b274-write-tiers
 PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe ../.qoder-tmp/b274-tick-fake.py before|after    # 整 tick 对读
 PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b274-mutation.py                                      # 4 发变异 + 逐发 sha256 复原
 ```
+
+## 94. 查询改写接线的判据口径（批288 · Wave B / B6 案 A + 案 C · 零 LLM 花费 · mall-ai 基线 **744 → 760**）
+
+**两件新件**：`tests/test_query_rewrite.py`（14 条，解析/缓存/门控/不变量）＋ `tests/test_query_rewrite_stream.py`（2 条，真走 `POST /chat/stream`）。
+
+| 判据 | 钉的是哪件事实 | 关键形状 |
+|---|---|---|
+| 接线真实 | 上一轮的改写**在下一轮变成检索式** | `StubSearch.queries == ["通勤 耳机", REWRITE]`（第一轮逐字等于今天，第二轮才被替） |
+| 阳性对照（同一条测试里） | ⛔ 若两条都回改写式，上面那条等于没测 | 无缓存/无指代 ⇒ `queries == ["通勤 耳机"]` 且 `build_query` 锚点先钉住 |
+| 前缀隔离 | 协议行不进用户可见流 | 三种分片（整块 / 标签被切碎 / 闭标签单独一块）都得 `visible == 正文`；**这一发抓到一处真 bug**（`</rewrite>` 单独成块时终止换行漏进正文） |
+| 模型不按协议 | 一个字正文都不能少 | 纯文本分 5 字一块喂进去 ⇒ 输出与输入逐字相同且 `rewrite == ""`；假 `<rewrite` 到 400 字上限必须原样放行 |
+| 案 A 不变量 | **零新增调用**不是口头承诺 | `main.py` 源码里 `stream_text(` 计数 == **1**；`query_rewrite.py` 里 `httpx/openai/requests/app.llm` 全部零命中；`cs.py` 里 `shopping_guide.recommend(` == 1（出口唯一） |
+| 门控归属 | 只有 A4 轮加协议 | 断言 `rewrite_expected = "shop" in (cs.get("agent_path") or [])` 存在，且**位置在拼 prompt 之前** |
+| 缓存语义 | 一轮有效 + 换题即失效 + 有界 | `take` 两次第二次为空；fp 不符回空并丢弃；`limit=3` 塞 5 条剩 3 |
+| 红线：日志 | 只记长度与 hash | `caplog` 里必须出现 `len=`/`sha8=`，⛔ 不许出现改写全文（拿一条含敏感串的用例量） |
+| 零正文降级 | 不许空气泡 | 只吐协议行 ⇒ `FALLBACK_TEXT` 在 body 里 + `done.aiFallback is true` + `finishReason == "fallback"` |
+
+**变异四发，逐发有牙**（摘守卫 ⇒ 必须红；每发复原后 `sha256` 与起点全等）：
+
+| 变异 | 结果 |
+|---|---|
+| M1 `recommend` 里摘掉 `query_override` 的消费 | `1 failed`（接线那条红） |
+| M3 `HeadStripper.feed` 改成直通（不截获） | `3 failed`（三种分片全红 = 协议行漏进用户可见流） |
+| M4 门控改成 `rewrite_expected = True` | `1 failed`（门不存在/位置错） |
+| M5 端到端摘掉 `strip = HeadStripper()`（`main.py`） | `2 failed`（两条 stream 判据全红） |
+
+⛔ 未跑：**效果层**（999 条批量改写 ≈60 万 token，纸面 §5 第二层）—— 要花钱，仍冻结等用户拍；
+本文件这一节的全部读数**零真模型调用、零网络、零容器**。Java 侧零改动 ⇒ 门禁 **434** 照引（批287 现证过）。

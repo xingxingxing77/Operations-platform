@@ -564,3 +564,13 @@ JASYPT_ENCRYPTOR_PASSWORD=$(cat .qoder-tmp/b235/master.key)   mvn -o -pl mall-ga
 - 一条可发现的账：`H:\mall-cloud-backup\daily\backup.log` 每次跑追加一行 `时间 ok/fail/skip 目录` ⇒ 定时任务的 stdout 没人看，没有这行日志就只能靠"目录里有没有文件"猜（而"有文件"在旧脚本下还可能是一段都没有）。
 - ⚠️ **两个仍然成立的限制**：① 该任务是 **只使用交互方式**（`登录状态: 只使用交互方式`）⇒ 12:30 你没登录就不会跑；② 跑的时候**七件得在起着**，否则会 `exit 2` 并在日志里留 `skip=N`（这正是改动 1 的目的：**让"没备份成"看得见**）。要改成"到点自己起服务再备"需要先破"手动档"那条令 ⇒ 归用户拍。
 - 撤销（可逆）：`MSYS_NO_PATHCONV=1 schtasks /delete /tn MallDev-LocalBackup /f`；改钟点：`schtasks /change /tn MallDev-LocalBackup /st 21:30`。
+
+### 17.3 ⚠️ 本节那条计划任务**已按用户令删除**（2026-10-11 01:4x）
+
+用户 01:3x 反问「你为什么要每日备份啊，数据不是已经从云服务器拉取到本机了吗」⇒ 这条自动化**不是他要的东西**，
+当场撤掉：`MSYS_NO_PATHCONV=1 schtasks /delete /tn MallDev-LocalBackup /f`，回读 `/query /tn MallDev-LocalBackup`
+现报 **「错误: 系统找不到指定的文件」**（`document/sh/local-backup-task.bat` 也删了，未再提交）。
+
+留下的与撤掉的要分清：**17.1 那三处脚本缺陷的修复保留**（手工跑同样会踩，且 `backup.log` 那一行现在能查），
+**计划任务与"每天一次"这个节奏归零** ⇒ 备份回到 `AGENTS.md §3.9` 那句「收口顺手跑一次」的人工纪律。
+⛔ 后续 agent 不要再自行挂回去；要挂需要用户明说（17.2 的建法与两条限制原样留着，随时可用）。

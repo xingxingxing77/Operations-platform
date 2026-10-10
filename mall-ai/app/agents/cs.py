@@ -27,7 +27,7 @@ from typing import Any
 
 from langgraph.graph import END, StateGraph
 
-from app.agents import intent_nn, shopping_guide
+from app.agents import intent_nn, query_rewrite, shopping_guide
 from app.chains import marketing as marketing_chain
 from app.security.auth import SCOPE_OPERATIONS, is_operator_id
 from app.tools.faq_tools import REASON_NO_SEARCH, REASON_UNAVAILABLE
@@ -349,7 +349,18 @@ def build_graph(java, search, memory=None, checkpointer=None, l2=None, marketing
             finish, pending, note = "clarify", PENDING_SHOPPING, None
             stopped_at_ask = True
         if not stopped_at_ask:
-            got = await shopping_guide.recommend(search, prefs, fallback_text=text, l2=l2)
+            # 🔴 批288 · B6（案 A 主 + 案 C 降级，纸面方案 docs/operations/query-rewrite-plan.md §2）：
+            #   检索式允许被**改写式**替掉 —— 来源只有两处：上一轮回答搭车产的 `<rewrite>`（同话题才认），
+            #   或本轮零 LLM 的指代补全（画像里有 category/scene 才补）。两处都没有 ⇒ 逐字回退今天的行为。
+            #   话题指纹只由 `category/scene` 组（budget 变不算换题），并**存进 sink 交回 main**：
+            #   这一轮回答产的改写要在下一轮按同一个指纹才配取用。⛔ 不落 checkpoint（sink 是复合值）。
+            topic_fp = query_rewrite.topic_fingerprint(prefs)
+            if isinstance(sink, dict):
+                sink["topic_fp"] = topic_fp
+            rewrite = (query_rewrite.cache.take(str(state.get("thread_id") or ""), topic_fp)
+                       or query_rewrite.fallback_query(text, stored))
+            got = await shopping_guide.recommend(search, prefs, fallback_text=text, l2=l2,
+                                                 query_override=rewrite or None)
             # 🔴 卡片载荷（含价与图）在这里成形：渲染字段随命中的 `meta` 从向量索引带回来，常规路径零回源
             items = await shopping_guide.card_items(java, got.get("items", []), prefs)
             prices = shopping_guide.prices_of(items) or list(last_prices)

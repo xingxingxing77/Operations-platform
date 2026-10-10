@@ -24,6 +24,7 @@ from app.analysis.comment_analysis import CommentAnalyzer, AnalysisUnavailable
 from app.config import load_settings
 from app.frames import ask, card, delta, done
 from app.java_client import JavaClient
+from app.agents import query_rewrite          # 批288 · B6 查询改写（案 A 搭车 + 案 C 兜底）
 from app.langfuse_report import build_client, start_turn
 # 🔴 必须别名：本文件下方另有一个同名常量 FALLBACK_TEXT（对话降级话术）⇒ 不别名会被它盖掉，
 #    洞察降级就会说出「按普通搜索用着」那句对话话术（本轮由判据先红后修抓到）。
@@ -962,8 +963,14 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
         return StreamingResponse(plain_stream(), media_type="text/event-stream",
                                  headers=_stream_headers(request_id, trace_id, fallback=degraded))
 
+    # 批288 · B6 案 A：**只有 A4 导购轮**（图里走过 shop 节点、且这一发本来就要调 LLM）才加改写协议
+    # ⇒ 零新增调用（纸面 §7 D 定稿"不额外加调用"没被破），闲聊/政策/工单轮的 prompt 一字不变。
+    rewrite_expected = "shop" in (cs.get("agent_path") or [])
+    system_prompt = SYSTEM_PROMPT + _grounding_block({"text": llm_grounding})
+    if rewrite_expected:
+        system_prompt += query_rewrite.REWRITE_INSTRUCTION
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT + _grounding_block({"text": llm_grounding})},
+        {"role": "system", "content": system_prompt},
         # 批70-1 判据④：不可信输入包进 <user_data>（尖括号已转义，用户塞 </user_data> 也出不去边界）
         {"role": "user", "content": wrap_user_data(body.content)},
     ]
@@ -999,6 +1006,17 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
         ai_fallback = fallback_at_headers
         disconnected = False
         stream_finish = "stop"
+        # 批288 · B6：回答正文开头那行 `<rewrite>…</rewrite>` 是**给系统的**，⛔ 不进用户可见流。
+        # 非 A4 轮 `strip is None` ⇒ 这一路的字节行为与今天逐字相同（案 A 的影响面只有 A4）。
+        strip = query_rewrite.HeadStripper() if rewrite_expected else None
+        vis_chars = 0
+
+        def visible(piece: str) -> str:
+            nonlocal vis_chars
+            out = strip.feed(piece) if strip is not None else piece
+            vis_chars += len(out)
+            return out
+
         try:
             # A4：先把图算出来的现成帧发出去（追问条 / 商品卡）。放在最前面是因为
             # 它们**不依赖模型** —— 模型挂了也不该把已算好的候选藏起来。
@@ -1013,17 +1031,32 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                 stream_finish = "fallback"
                 return
             if first_piece is not None:
-                frames += 1
-                yield delta(first_piece)
+                head = visible(first_piece)
+                if head:
+                    frames += 1
+                    yield delta(head)
             async for piece in agen:
                 # 保留这一格轮询是为了「客户端优雅关闭（FIN）而任务没被取消」那种形状；
                 # 承重的仍是上面那档 CancelledError（探针⑥ 的 RST 读数里轮询没触发）
                 if await request.is_disconnected():
                     disconnected = True
                     break
-                frames += 1
-                yield delta(piece)
+                rest = visible(piece)
+                if rest:
+                    frames += 1
+                    yield delta(rest)
             if not disconnected:
+                # 批288 · B6：协议没等到闭标签时开头还压在缓冲里（模型不按协议那种形状）⇒ 原样放行，
+                # ⛔ 不许把正文吞在缓冲里。放行之后才判"这一轮到底有没有正文"。
+                tail = strip.flush() if strip is not None else ""
+                if tail:
+                    vis_chars += len(tail)
+                    frames += 1
+                    yield delta(tail)
+                if strip is not None and strip.rewrite:
+                    # "下一轮生效"：按**本轮 prefs 的话题指纹**存，下一轮同指纹才取得走（一轮有效）。
+                    query_rewrite.cache.put(thread_id, str((sink or {}).get("topic_fp") or ""),
+                                            strip.rewrite)
                 # 批206：模型零内容（无异常、0 个 delta）—— llm.py:63 现证的「思考型模型
                 # max_tokens 太小 ⇒ 静默回空」这格必须看得见（账本记 llm-empty-reply）。
                 # 🔴 批224（用户 blanket 授权）：对外形状从「空 done(stop)」改成**降级话术帧** ——
@@ -1031,8 +1064,10 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                 # 本质同类：模型这一轮交不出内容。⇒ 复用既有降级形状（delta(话术) + done(fallback, true)，
                 # 对前端**零新增形状**），用户拿到「正常气泡 + 降级标识」+ 一句可理解的话。
                 # ⛔ 账本分类不变（仍单记 llm-empty-reply，与 first-token-fail 分开）。
-                if first_piece is None:
-                    LOGGER.warning("trace_id=%s 模型零内容返回（finishReason=stop 但 0 个 delta）", trace_id)
+                # 🔴 批288 把同一形状扩到「只吐改写行、正文 0 字」那种读法（有 delta 但可见正文为空）。
+                if first_piece is None or vis_chars == 0:
+                    LOGGER.warning("trace_id=%s 模型零内容返回（delta 档=%s 可见正文=%d 字符）",
+                                   trace_id, "无" if first_piece is None else "有", vis_chars)
                     PROBLEMS.record("llm-empty-reply", trace_id=trace_id, content=body.content,
                                     intent=cs.get("intent"), rule=cs.get("intent_rule"))
                     yield delta(FALLBACK_TEXT)
