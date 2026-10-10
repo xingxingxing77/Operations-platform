@@ -274,3 +274,107 @@ async def test_category_with_latin_letters_still_splits_after_case_folding():
     # 检索式拿的是**折叠后的字面词** `t恤`（ES 里存的就是这个词面），不是规范名
     assert 't恤' in bm25_body['query']['bool']['should'][0]['multi_match']['query'], \
         bm25_body['query']['bool']['should'][0]['multi_match']['query']
+
+
+# ---------- 价格区间下推 ES filter（批266 · Wave B / B1） ----------
+
+RANGE_500 = {'range': {'price': {'lte': 500.0}}}
+
+
+def _both_bodies(rec: Recorder) -> tuple[dict, dict]:
+    searches = _searches(rec)
+    bm25 = [b for b in searches if 'knn' not in b][0]
+    knn = [b for b in searches if 'knn' in b][0]
+    return bm25, knn
+
+
+async def test_price_upper_bound_pushes_range_into_both_legs():
+    """归一层早已解出 `price_max`，批266 之前它**只进缓存键、不进请求体**。
+    🔴 下推必须**两路都带**：只筛 BM25 那一路，超预算文档照样从 kNN 混进 RRF（融合层分不出来源）。
+    """
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    svc = _service(rec)
+    await svc.search('500元以内的耳机', 'product')
+    bm25, knn = _both_bodies(rec)
+    assert RANGE_500 in bm25['query']['bool']['filter'], bm25['query']['bool']['filter']
+    assert RANGE_500 in knn['knn']['filter'], knn['knn']
+
+
+async def test_price_range_pushes_both_bounds_and_min_only_gets_gte():
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    svc = _service(rec)
+    await svc.search('300到800的耳机', 'product')
+    both = [{'range': {'price': {'gte': 300.0, 'lte': 800.0}}}]
+    bm25, knn = _both_bodies(rec)
+    assert bm25['query']['bool']['filter'].count(both[0]) == 1
+    assert knn['knn']['filter'] == both
+    rec2 = Recorder(bm25_ids=[1], knn_ids=[1])
+    await _service(rec2).search('500元以上的耳机', 'product')
+    bm25, knn = _both_bodies(rec2)
+    assert {'range': {'price': {'gte': 500.0}}} in bm25['query']['bool']['filter']
+    assert knn['knn']['filter'] == [{'range': {'price': {'gte': 500.0}}}]
+
+
+async def test_query_without_price_expression_gets_no_filter_at_all():
+    """阳性对照的另一半：话里没价格 ⇒ 请求体里不许出现 `range`（⛔ 不许发 `{'lte': None}` 那种"什么都不是"的闸，
+    它会把有价格列的文档全筛掉、把没列的也筛掉）。"""
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    await _service(rec).search('耳机', 'product')
+    assert not any('range' in json.dumps(b) for b in _searches(rec)), _searches(rec)
+
+
+async def test_faq_face_gets_no_price_range():
+    """faq / comment 面**没有 price 列**（`Face.price_field` 为空）⇒ 不许下推：range 打在未映射字段上
+    会把该面**全部**文档筛掉，那是"筛没了"不是"筛准了"。
+    同一句话打商品面必须有 range —— ⛔ 没有这半条，上一句的"没有"证明不了任何事（AGENTS §6.1）。
+    """
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    svc = _service(rec)
+    await svc.search('500元以内的退款政策', 'faq')
+    faq_searches = [b for p, b in rec.requests if p.endswith('/_search') and 'faq' in p]
+    assert faq_searches, 'faq 面没打到 ai_faq_vector'
+    assert not any('range' in json.dumps(b) for b in faq_searches), faq_searches
+    prod = Recorder(bm25_ids=[1], knn_ids=[1])
+    await _service(prod).search('500元以内的退款政策', 'product')
+    assert any(RANGE_500 in b['query']['bool']['filter'] for b in _searches(prod) if 'knn' not in b), \
+        '同句在商品面也没下推 ⇒ 上面那条 faq 断言是假的'
+
+
+def test_price_filters_are_gated_by_the_face_and_by_the_parsed_bounds():
+    """`price_filters()` 的两个闸门单钉：面（有无 price 列）+ 归一是否真解出数。"""
+    from app.retrieval.normalize import normalize_query
+    nq = normalize_query('500元以内的耳机')
+    assert HybridSearch.price_filters(FACES['product'], nq) == [RANGE_500]
+    assert HybridSearch.price_filters(FACES['faq'], nq) == []
+    assert HybridSearch.price_filters(FACES['comment'], nq) == []
+    assert HybridSearch.price_filters(FACES['product'], normalize_query('耳机')) == []
+
+
+async def test_price_range_is_anded_with_the_status_gates():
+    """价格闸必须和 `publish/delete` 落在**同一个 `filter` 数组**（AND 语义）。
+    塞进 `should` 就变成"可满足即算命中"= 预算筛形同没筛，而指标读数看不出来。"""
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    await _service(rec).search('500元以内的耳机', 'product')
+    bm25, _ = _both_bodies(rec)
+    bools = bm25['query']['bool']
+    assert {'term': {'publish_status': 1}} in bools['filter']
+    assert {'term': {'delete_status': 0}} in bools['filter']
+    assert RANGE_500 in bools['filter']
+    assert 'range' not in json.dumps(bools.get('should', [])), bools['should']
+
+
+async def test_different_budgets_do_not_share_a_cache_entry():
+    """下推之后缓存键与请求体**必须一起吃价格区间**：两个预算共用一项 = 拿 500 的结果答 300 的问题，
+    而且指标读数会稳定地"看起来对"（缓存命中不产生新请求，ES 侧的闸再严也量不出来）。"""
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    svc = _service(rec)
+    first = await svc.search('500元以内的耳机', 'product')
+    after_first = len(rec.requests)
+    second = await svc.search('300元以内的耳机', 'product')
+    assert second['cacheHit'] is False and first['cacheKey'] != second['cacheKey']
+    # 一次 fill = BM25 + embed + kNN 三发下游请求
+    assert len(rec.requests) == after_first + 3, '新预算没重新问下游 ⇒ 拿的是 500 那一项的缓存'
+    latest_bm25 = [b for b in _searches(rec) if 'knn' not in b][-1]   # 最近那一发，不是 500 那发
+    assert {'range': {'price': {'lte': 300.0}}} in latest_bm25['query']['bool']['filter'], latest_bm25
+    third = await svc.search('500元以内的耳机', 'product')      # 同预算再问 ⇒ 命中，且一条下游都不发
+    assert third['cacheHit'] is True and len(rec.requests) == after_first + 3

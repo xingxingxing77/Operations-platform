@@ -36,13 +36,16 @@ class Face:
     filters: list[dict]
     # A2.2 L1：精排要的是**纯文本**，所以这里是不带宽度的字段名（`fields` 里那些 `name^3` 是给 multi_match 的）
     rerank_fields: list[str]
+    # 这一面**有没有数值价格列**：有 ⇒ 归一层解出的预算区间能下推成 ES filter（批266 / B1）；
+    # 空 = 该面没这列 ⇒ ⛔ 不下推（range 打在未映射字段上会把该面全部文档筛掉，是"筛没了"不是"筛准了"）。
+    price_field: str = ''
 
 
 FACES: dict[str, Face] = {
     'product': Face('product', 'ai_product_vector', 'product_id',
                     ['name^3', 'sub_title^2', 'keywords^2', 'category_name'],
                     [{'term': {'publish_status': 1}}, {'term': {'delete_status': 0}}],
-                    ['name', 'sub_title', 'keywords']),
+                    ['name', 'sub_title', 'keywords'], 'price'),
     'faq': Face('faq', FAQ_INDEX, 'faq_id',
                 ['title^3', 'chunk_text^2', 'category'], [],
                 ['title', 'chunk_text']),
@@ -89,6 +92,22 @@ class HybridSearch:
             raise ValueError(f'未知语料面 {corpus!r}，可选 {sorted(FACES)}')
         return face
 
+    @staticmethod
+    def price_filters(face: Face, normalized) -> list[dict]:
+        """归一层解出的 `price_min/price_max` ⇒ ES `range` filter（批266 / B1 的下推点）。
+
+        口径与 A4 卡片那道后筛**逐字同一把尺**：`card_items` 丢的是 `price > budget`（= 保 `<=`），
+        这里发的就是 `lte`；只有一处发明边界，否则两处的边界一旦分叉，"预算筛住了"就读不出来了。
+        """
+        if not face.price_field:
+            return []
+        bounds = {}
+        if normalized.price_min is not None:
+            bounds['gte'] = normalized.price_min
+        if normalized.price_max is not None:
+            bounds['lte'] = normalized.price_max
+        return [{'range': {face.price_field: bounds}}] if bounds else []
+
     async def search_texts(self, raw_query: str, corpus: str = 'faq', *, top_k: int | None = None,
                            meta_fields: list[str] | None = None) -> list[dict]:
         """检索并**把命中的原文一起带回来**（A3 客服要拿 `cms_help` 那行原文答政策问题）。
@@ -127,13 +146,16 @@ class HybridSearch:
         #    去重后往往只剩 6~10 条，精排再准也只在这么小的集合里挑（本批第一版就是这么现证的：
         #    `rerankCandidates=6`）。不启用精排时 recall == k ⇒ 与既有行为逐字相同。
         recall = max(k, self.rerank_pool) if self._rerank is not None else k
+        price_filters = self.price_filters(face, normalized)
 
         async def fill() -> dict:
             try:
+                # 🔴 两路都要带价格闸：只筛 BM25 那一路，kNN 照样把超预算的塞进 RRF（融合层分不出来源）
                 bm25_ids = await self._es[face.key].bm25(search_text, size=recall,
-                                                         fields=face.fields, filters=face.filters)
+                                                        fields=face.fields,
+                                                        filters=[*face.filters, *price_filters])
                 vector = await self._embed.embed(raw_query)
-                knn_ids = await self._es[face.key].knn(vector, k=recall)
+                knn_ids = await self._es[face.key].knn(vector, k=recall, filters=price_filters)
             except (EsError, EmbeddingError, httpx.HTTPError) as e:
                 raise SearchUnavailable(f'{type(e).__name__}: {str(e)[:160]}') from e
             return {'bm25_ids': bm25_ids, 'knn_ids': knn_ids}

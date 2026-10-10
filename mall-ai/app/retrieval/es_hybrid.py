@@ -106,19 +106,28 @@ class EsHybrid:
         return [int(h['_source'][self.id_field]) for h in body['hits']['hits']]
 
     async def knn(self, vector: list[float], k: int | None = None,
-                  num_candidates: int | None = None) -> list[int]:
+                  num_candidates: int | None = None,
+                  filters: list[dict] | None = None) -> list[int]:
+        """向量那一路。`filters` = 附加到 `knn.filter` 的**前置闸**（ES 8 在 knn 对象里支持 `filter`）。
+
+        ⚠️ 缺省 `None` = 不带任何闸 ⇒ 与批266 之前的请求体逐字相同（商品面的 `publish/delete` 闸门
+        至今没接进来，那是 B2 那一格；别在这里顺手做掉）。
+        """
         k = k or self.top_k
         nc = num_candidates or max(k * 10, k)          # 🔴 卡上硬要求 ≥ 10 × top-k
         if nc < 10 * k:
             raise EsError(f'num_candidates={nc} 低于 10×top_k({k}) ⇒ 召回余量没生效')
-        code, body = await self._call('POST', f'/{self.index}/_search', {
+        body = {
             'size': k,
             '_source': [self.id_field],
             'knn': {'field': 'vec', 'query_vector': vector, 'k': k, 'num_candidates': nc},
-        })
+        }
+        if filters:
+            body['knn']['filter'] = filters
+        code, resp = await self._call('POST', f'/{self.index}/_search', body)
         if code != 200:
-            raise EsError(f'kNN 路失败 HTTP {code}：{str(body)[:200]}')
-        return [int(h['_source'][self.id_field]) for h in body['hits']['hits']]
+            raise EsError(f'kNN 路失败 HTTP {code}：{str(resp)[:200]}')
+        return [int(h['_source'][self.id_field]) for h in resp['hits']['hits']]
 
     async def fetch_fields(self, ids: list[int], fields: list[str]) -> dict[int, dict]:
         """按业务主键批量取**命名字段**（原值，不拼接）。A4 的卡片要 `price` 这类元数据，不能混进精排文本。"""
