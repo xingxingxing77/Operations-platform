@@ -360,8 +360,12 @@ def build_graph(java, search, memory=None, checkpointer=None, l2=None, marketing
             # 🔴 换题守卫的输入：**只从这句话本身**抽类目（不带画像），抽出来与画像类目不一致 ⇒
             #    判轮换题，C 兜底必须回空（批289 多轮集现证：没这道守卫时 6 条换题负类有 3 条被旧话题污染）。
             said_category = str((shopping_guide.extract(text) or {}).get("category") or "")
-            rewrite = (query_rewrite.cache.take(str(state.get("thread_id") or ""), topic_fp)
-                       or query_rewrite.fallback_query(text, stored, conflict=said_category))
+            # 🔴 顺序按批291 的检索读数定：**先案 C（零成本且逐值等于锚点），C 补不出来才用案 A 的缓存改写**。
+            #    四档实测（同一张 bench 索引、k=10、不开精排）：raw nDCG@10 = 0.0000（59/59 全零），
+            #    案 C = 案 gold = 0.0950 / precision 0.1085，案 A = 0.0582 / 0.0729（总体 -38.7%）；
+            #    案 A 只在 ellipsis 档微超（+0.0064）⇒ 它当"画像里没有可补的东西"时的兜底，不作首选。
+            rewrite = (query_rewrite.fallback_query(text, stored, conflict=said_category)
+                       or query_rewrite.cache.take(str(state.get("thread_id") or ""), topic_fp))
             got = await shopping_guide.recommend(search, prefs, fallback_text=text, l2=l2,
                                                  query_override=rewrite or None)
             # 🔴 卡片载荷（含价与图）在这里成形：渲染字段随命中的 `meta` 从向量索引带回来，常规路径零回源

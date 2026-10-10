@@ -207,3 +207,32 @@ def test_logs_never_contain_the_rewrite_text(caplog):
     joined = "\n".join(r.getMessage() for r in caplog.records)
     assert "秘密画像内容" not in joined, "改写全文不许进日志（§3.4 画像不入快照同族）"
     assert "len=" in joined and "sha8=" in joined
+
+
+
+# ---------- 批291：优先级由检索读数定 —— 先 C，C 补不出来才轮到 A ----------
+
+async def test_case_c_wins_when_both_are_available():
+    """画像齐（C 能补）+ 缓存里另有案 A 的改写 => 用 **C**。
+    依据是实测：同一张 bench 索引上 A 总体 nDCG@10 = 0.0582 vs C = 0.0950（-38.7%，见 docs/testing.md 第 97 节）。
+    """
+    search = StubSearch()
+    graph = build_graph(StubJava(), search, StubMemory({"category": "耳机", "scene": "跑步", "budget": 500}))
+    fp = qr.topic_fingerprint({"category": "耳机", "scene": "跑步"})
+    qr.cache.put("12:prec", fp, "案A的自然语言改写")
+
+    await _ask(graph, "这个多少钱", member_id=12, thread_id="12:prec")
+
+    assert search.queries == ["耳机 跑步 这个多少钱"], search.queries
+
+
+async def test_case_a_is_the_fallback_when_c_has_nothing():
+    """画像空 => C 回空，这时才取缓存里的案 A 改写（A 的定位：画像里没有可补的东西那一档）。"""
+    search = StubSearch()
+    graph = build_graph(StubJava(), search, StubMemory({}))
+    fp = qr.topic_fingerprint({"category": "耳机", "scene": "通勤"})
+    qr.cache.put("12:fallback", fp, "500 元以内 通勤用 蓝牙耳机")
+
+    await _ask(graph, "推荐耳机 通勤 300 以内", member_id=12, thread_id="12:fallback")
+
+    assert search.queries == ["500 元以内 通勤用 蓝牙耳机"], search.queries
