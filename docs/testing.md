@@ -1961,3 +1961,56 @@ PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe jobs/rrf_k_scan.py \
 PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe jobs/bench_eval.py \
     --bench-index ai_bench_product_vector --rrf-k 3 --out ../.qoder-tmp/b269-real-k3.json   # 真链路第二枪
 ```
+## 89. 商品面 BM25 字段权重的读数口径与本批落码值（批270 · Wave B / B4 第二格 · 零 LLM 花费 · mall-ai 基线 694 → **715**）
+
+🔴 这一节管的是「**换一组字段权重，检索交回来的那批文档会不会换人**」，与 §88（`rrf_k` 只动融合次序）不同轴：
+那一格量具是离线重算，这一格**每档都必须真发一次 ES 查询**，因为权重写在 BM25 请求体里
+（`app/retrieval/es_hybrid.py:99-104` 的 `multi_match.fields`，值来自 `app/retrieval/service.py` 的 `FACES['product'].fields`）。
+过程与工装自伤进 `logs/2026-10-10-批270-字段权重扫描-剥掉boost让longtail涨14而加回name6打死crosslingual.md`。
+
+### 89.1 机理（不带这条就会把"没动"读成"权重没用"）
+
+`multi_match` 没写 `type` ⇒ ES 缺省 `best_fields` = 各字段里**最高**的那一个（不是相加），配 `or` 语义 + `minimum_should_match: 1`。
+所以 boost 的语义不是"信息更全"，而是"**让那个字段更容易当冠军**"；调权重改的是**谁胜出**，而 ⛔ 不是"总分变高"。
+`category_name` 是 `keyword` 型（`es_hybrid.py:24`）⇒ 它的匹配是**整值相等**，不是分词命中。
+
+### 89.2 四档读数（999 条同一份标注集，`--bench-index ai_bench_product_vector`，`skippedEnv=0`）
+
+| 档 | fields | nDCG | precision@10 | MRR | bm25LegPrec | BM25 腿变条数 | top-10 换人 | 换席位 |
+|---|---|---|---|---|---|---|---|---|
+| `base`（批270 之前的现网） | `name^3 sub_title^2 keywords^2 category_name` | 0.6834 | 0.6021 | 0.7005 | 0.5912 | — | — | — |
+| **`flat`（本批落码）** | `name sub_title keywords category_name` | **0.6967** | **0.6134** | **0.7107** | 0.6130 | **392/999** | **351** | 2553 |
+| `name_6` | `name^6 sub_title^2 keywords^2 category_name` | 0.6534 | 0.5668 | 0.6770 | 0.5230 | 110/999 | 106 | 838 |
+| `no_category` | `name^3 sub_title^2 keywords^2` | 0.6834 | 0.6021 | 0.7005 | 0.5912 | **0/999** | 0 | 0 |
+
+- 🔴 **§88 那把尺在这里给出的答案相反**：`setChangedCases`（占席位的文档批次变了）= **351**，而 `rrf_k` 十二档全网格只有 **3** ⇒ 所以 `precision@10` 在这里**能动**（0.6021 → 0.6134），在 §88 里按构造动不了。批269 留的那句「别指望 precision 会动」只对**纯顺序类**参数成立。
+- 逐切片（落码档相对旧现网的 `ndcg`）：`longtail` **+14.1082%**（0.297333 → 0.339281，`precision` 同档 +5.6338%）、`crosslingual` **+9.0675%**（0.832176 → 0.907633，`precision` 0.912613 → **0.998198**）、`colloquial` +0.6359%、`exact` +0.4121%；跌的三格全在 2% allowance 内 = `paraphrase` **-0.2119%**（最差护栏）、`price` -0.2036%、`attr` -0.1774%；`typo` 0.0%；`noanswer` 克制栏 0.0 → 0.0。⇒ **门槛① 过线（战役阶段1 第一次）**。
+- `name_6` 是可陈述的**反例**：`crosslingual` nDCG -31.31%、precision -30.11%，`changedByType` 里 94/111 条都落在这一档 ⇒ 品牌/型号词面在 `sub_title`/`keywords`，`name` 的 boost 一抬就让标题字段独裁。
+- `no_category` 的 **0/999** 只说明"这份语料上它一次都没胜出"，⛔ 不等于它永不生效（裸单 token 恰等于类目名时 `keyword` 整值相等会命中，而 999 条里没这形状）⇒ 记 🟡，没据此删字段。
+
+### 89.3 可信度三件（缺一条这表就不许当 A/B 用）
+
+1. **量具没漂**：`.qoder-tmp/b270-compare.py` 把 `base` 档与批267 存档 `.qoder-tmp/b267-after.json` 对读 ⇒ **IDENTICAL**（逐案 + 逐切片 **3955** 格差 0、总体 7 栏全等、缺案 0）。
+2. **只有 BM25 那一路在动**：`knnMismatches` 三档全 **0**，落码档对存档 **DRIFT**（逐案 291 / 逐切片 24）而 **knn 栏差 0** ⇒ 档间没混进第二个变量。
+3. **接缝不是空转**：`seam.suspect=False`（`bm25DiffCases` 三档各异 392/110/0）；单档为 0 是**读数**，因为另两档非零就是它的阳性对照。
+
+判据 694 → **715**（+21，全在 `tests/test_field_weight_scan.py`）。变异 **13 发逐发有牙**、每发复原后 sha256 相等；
+🔴 第一版有 **2 发等价变异体假绿**（"发原 list 不发副本"、"`orders` 取自 BM25 腿"），根因是判据没牙而**不是守卫没用**：
+前者只断言了带覆盖那一面（没覆盖时拿到的正是 `FACES` 里那个对象），后者假链路的 `hits` 与 `bm25Ids` 给了同一个序（断言恒真）。两处补强后 13/13 咬。
+
+**落码值**（`service.py` 的 `FACES['product'].fields`）= `['name', 'sub_title', 'keywords', 'category_name']`，
+由 `test_landed_production_weights_are_pinned_by_value` 按**字面值**钉死（⛔ 不写"取自 FACES"那种自证循环）。
+同批删掉 `es_hybrid.bm25()` 里那份重复的权重兜底值 ⇒ `fields` 必传、缺失当场 `EsError`（权重单一来源归一到一份），
+`probes/p8_hybrid_real.py` 三处调用点补 `fields=FACES['product'].fields`。
+⚠️ 代价可陈述：这组读数量在**合成基准语料**（`bench/out/queries.json`，一万条商品面）上；真实目录里若 `sub_title` 被塞满关键词，
+`best_fields` 取最高 ⇒ 未加 boost 的副标题可能盖过精确标题命中。回落 = 把那一行改回 `^3/^2/^2`（一处、无迁移）。
+
+### 89.4 复现命令
+
+```bash
+cd mall-ai   # 隧道 `ssh -fN mallcloud` 只读 + 本会话起 ollama（查询嵌入走本机 GPU，零花费）
+PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe jobs/field_weight_scan.py \
+    --bench-index ai_bench_product_vector --targets longtail --out ../.qoder-tmp/b270-full.json
+PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b270-compare.py        # base 档必须落回批267 存档
+PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b270-mutation.py       # 13 发变异 + 逐发 sha256 复原
+```

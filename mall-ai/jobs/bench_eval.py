@@ -132,10 +132,12 @@ def _mean(per_case: list[dict]) -> dict:
 
 
 def build_search(es: str, ollama: str, bench_index: str | None, *, top_k: int,
-                 rrf_k: int | None = None):
+                 rrf_k: int | None = None, field_overrides: dict[str, list[str]] | None = None):
     """装配真检索层。类目词表取不到 ⇒ 空表起步（能力降级，看得见），⛔ 不许内置硬编码表。
 
-    `rrf_k` 给了才覆盖（B4 扫描那一格），缺省 = `fusion.DEFAULT_RRF_K` ⇒ 与生产装配点同值。
+    `rrf_k` 给了才覆盖（B4-1 扫描那一格），缺省 = `fusion.DEFAULT_RRF_K` ⇒ 与生产装配点同值。
+    `field_overrides` 同理给 B4-2 用（字段权重写在 BM25 请求体里 ⇒ 只能走真链路换）；
+    ⛔ 本函数**不自己决定权重**，原样透传给 `HybridSearch`，缺省 `None` = 逐字走 `FACES`。
     """
     import httpx
 
@@ -145,7 +147,8 @@ def build_search(es: str, ollama: str, bench_index: str | None, *, top_k: int,
     client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=5.0), trust_env=False)
     return HybridSearch(client, es, ollama, top_k=top_k,
                         rrf_k=DEFAULT_RRF_K if rrf_k is None else rrf_k,
-                        index_overrides=overrides), client
+                        index_overrides=overrides,
+                        field_overrides=field_overrides), client
 
 
 def main(argv: list[str] | None = None) -> int:

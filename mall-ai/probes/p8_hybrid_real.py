@@ -22,6 +22,7 @@ from app.retrieval.embedding import Embedder                   # noqa: E402
 from app.retrieval.es_hybrid import EsHybrid                   # noqa: E402
 from app.retrieval.fusion import rrf_merge                     # noqa: E402
 from app.retrieval.normalize import normalize_query            # noqa: E402
+from app.retrieval.service import FACES                        # noqa: E402  批270：权重单一来源
 
 ES = 'http://127.0.0.1:9200'
 OLLAMA = 'http://127.0.0.1:11434'
@@ -71,7 +72,7 @@ async def main() -> int:
         # --- 3. 判据⑤-3 + ⑤-2：product 面召得回 + 两次逐位相同 ---
         async def hybrid(query_text: str, k: int = 20):
             q = normalize_query(query_text, LEXICON)
-            bm = await es.bm25(q.text or query_text, size=k)
+            bm = await es.bm25(q.text or query_text, size=k, fields=FACES['product'].fields)
             kv = await es.knn(await emb.embed(query_text), k=k)
             return q, bm, kv, [d for d, _ in rrf_merge([bm, kv], k=es.rrf_k, top_n=k)]
 
@@ -97,7 +98,8 @@ async def main() -> int:
         # --- 5. 判据⑦-②：两路必须真不同路（阳性对照：各有一路独有的命中）---
         diverged = {}
         for probe_q in ('跑步时戴的防水耳机', '送长辈的大屏手机', '办公用降噪设备', '夏天轻薄透气', '学生党平价耳机'):
-            bm = await es.bm25(normalize_query(probe_q, LEXICON).text or probe_q, size=20)
+            bm = await es.bm25(normalize_query(probe_q, LEXICON).text or probe_q, size=20,
+                               fields=FACES['product'].fields)
             kv = await es.knn(await emb.embed(probe_q), k=20)
             only_bm, only_knn = set(bm) - set(kv), set(kv) - set(bm)
             diverged[probe_q] = {'bm25': len(bm), 'knn': len(kv),
@@ -121,7 +123,8 @@ async def main() -> int:
             key = normalize_query(query_text, LEXICON).cache_key()
 
             async def fill():
-                bm = await es.bm25(normalize_query(query_text, LEXICON).text or query_text, size=20)
+                bm = await es.bm25(normalize_query(query_text, LEXICON).text or query_text, size=20,
+                                   fields=FACES['product'].fields)
                 kv = await es.knn(await counting_embed(query_text), k=20)
                 return [d for d, _ in rrf_merge([bm, kv], k=es.rrf_k, top_n=20)]
             return await cache.aget_or_fill(key, fill)

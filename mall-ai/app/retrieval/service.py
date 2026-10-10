@@ -34,7 +34,7 @@ class Face:
     id_field: str
     fields: list[str]
     filters: list[dict]
-    # A2.2 L1：精排要的是**纯文本**，所以这里是不带宽度的字段名（`fields` 里那些 `name^3` 是给 multi_match 的）
+    # A2.2 L1：精排要的是**纯文本**，所以这里是不带任何修饰的字段名（`fields` 那一栏才允许写 multi_match 的 `名^权重`）
     rerank_fields: list[str]
     # 这一面**有没有数值价格列**：有 ⇒ 归一层解出的预算区间能下推成 ES filter（批266 / B1）；
     # 空 = 该面没这列 ⇒ ⛔ 不下推（range 打在未映射字段上会把该面全部文档筛掉，是"筛没了"不是"筛准了"）。
@@ -42,8 +42,13 @@ class Face:
 
 
 FACES: dict[str, Face] = {
+    # 🔴 批270 / B4-2：商品面**不再 boost**。`multi_match` 没写 `type` ⇒ ES 缺省 `best_fields`
+    #    = 取各字段里**最高**的那一个（不是相加），所以 `^3/^2/^2` 的作用不是"信息更多"而是"让 name 更容易胜出"。
+    #    999 条同一份标注集实测：剥掉 boost 后 `longtail` nDCG 0.297333 → 0.339281（**+14.11%**）、
+    #    `crosslingual` 0.832176 → 0.907633（+9.07%），最差护栏片 `paraphrase` -0.21%；把 `name` 加到 ^6
+    #    则 `crosslingual` **-31.31%**（品牌/型号词面在 sub_title 与 keywords 里）。读数见 `docs/testing.md` §89。
     'product': Face('product', 'ai_product_vector', 'product_id',
-                    ['name^3', 'sub_title^2', 'keywords^2', 'category_name'],
+                    ['name', 'sub_title', 'keywords', 'category_name'],
                     [{'term': {'publish_status': 1}}, {'term': {'delete_status': 0}}],
                     ['name', 'sub_title', 'keywords'], 'price'),
     'faq': Face('faq', FAQ_INDEX, 'faq_id',
@@ -63,10 +68,15 @@ class HybridSearch:
                  cache: QueryCache | None = None, lexicon: dict[str, str] | None = None,
                  categories: list[str] | None = None,
                  reranker: CrossEncoderReranker | None = None, rerank_pool: int = 10,
-                 index_overrides: dict[str, str] | None = None) -> None:
+                 index_overrides: dict[str, str] | None = None,
+                 field_overrides: dict[str, list[str]] | None = None) -> None:
         """`index_overrides` = `{语料面: 索引名}`，**只给评测器用**（阶段0-3：基准语料灌在专用索引里，
         ⛔ 不碰生产的 `ai_*_vector`）。缺省 `None` = 逐字走 `FACES` 里那份生产索引名 ⇒ 线上行为一字不变。
         生产装配点（`app/main.py`）从不传它，所以线上请求不可能打到基准索引。
+
+        `field_overrides` = `{语料面: multi_match 的 fields}`，**同样只给评测器用**（B4-2 字段权重扫描：
+        权重写在 BM25 请求体里 ⇒ 换权重只能走真链路，接缝必须在这一层）。缺省 `None` = 用 `FACES` 那份，
+        生产装配点同样从不传它；⛔ 不许在这里再写一份默认权重（`FACES` 是线上单一来源）。
         """
         self.rrf_k = rrf_k
         self.top_k = top_k
@@ -79,6 +89,7 @@ class HybridSearch:
         # 复合词不拆、某些措辞 BM25 召 0，这是**能力降级**；⛔ 不许内置硬编码表去凑判据
         self._categories = list(categories or [])
         self.index_overrides = dict(index_overrides or {})
+        self.field_overrides = {k: list(v) for k, v in (field_overrides or {}).items()}
         self._es = {face.key: EsHybrid(client, es_base_url,
                                        index=self.index_overrides.get(face.key, face.index),
                                        rrf_k=rrf_k, top_k=top_k, id_field=face.id_field)
@@ -91,6 +102,13 @@ class HybridSearch:
         if face is None:
             raise ValueError(f'未知语料面 {corpus!r}，可选 {sorted(FACES)}')
         return face
+
+    def bm25_fields(self, face: Face) -> list[str]:
+        """BM25 那一路的 `fields`（B4-2 的接缝）：这一面有覆盖就用覆盖，否则用 `FACES` 那份。
+
+        🔴 取的是**副本** ⇒ 调用方改它不会把 `FACES` 里的生产权重写脏（那是唯一一份线上真值）。
+        """
+        return list(self.field_overrides.get(face.key, face.fields))
 
     @staticmethod
     def price_filters(face: Face, normalized) -> list[dict]:
@@ -154,7 +172,7 @@ class HybridSearch:
             try:
                 # 🔴 两路都要带**同一套**闸（在售闸 + 价格闸）：只筛 BM25 那一路，超预算与下架/已删照样从 kNN 混进 RRF（融合层分不出来源）
                 bm25_ids = await self._es[face.key].bm25(search_text, size=recall,
-                                                        fields=face.fields,
+                                                        fields=self.bm25_fields(face),
                                                         filters=gates)
                 vector = await self._embed.embed(raw_query)
                 knn_ids = await self._es[face.key].knn(vector, k=recall, filters=gates)

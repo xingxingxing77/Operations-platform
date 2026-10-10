@@ -87,18 +87,22 @@ class EsHybrid:
                    fields: list[str] | None = None, filters: list[dict] | None = None) -> list[int]:
         """BM25 那一路。`fields` / `filters` 由语料面各自传（商品面默认带 publish/delete 闸门）。
 
+        🔴 `fields` **必传**（批270 / B4-2）：这里原来还写着一份 `['name^3', ...]` 兜底值 ⇒ 与
+        `service.FACES['product'].fields` 是**同一件事的两份副本**，调权重时改一处漏一处，
+        读数与线上就分叉（与批267 那条"两路各存一份闸门"同族）。兜底删掉，副本归一到 `FACES` 一份。
+
         🔴 取的是 `_source` 里的 `self.id_field`（构造时按语料面传）——不复用 ES 的 `_id`：
            faq 面的 `_id` 是 chunk 键（一条 FAQ 切三块），业务主键是 `faq_id`。
         """
+        if not fields:
+            raise EsError('bm25 必须显式传 fields（权重单一来源 = service.FACES，⛔ 这里不许有兜底值）')
         code, body = await self._call('POST', f'/{self.index}/_search', {
             'size': size or self.top_k,
             '_source': [self.id_field],
             'query': {'bool': {
                 'filter': filters if filters is not None else [{'term': {'publish_status': 1}},
                                                                {'term': {'delete_status': 0}}],
-                'should': [{'multi_match': {'query': text,
-                                            'fields': fields or ['name^3', 'sub_title^2', 'keywords^2',
-                                                                  'category_name']}}],
+                'should': [{'multi_match': {'query': text, 'fields': fields}}],
                 'minimum_should_match': 1}},
         })
         if code != 200:
