@@ -923,3 +923,37 @@ N=20/50/100 ⇒ 3.5/8.7/17.5 s），所以把候选池对半砍是**最省事**�
 读数（同一份 999 条 × 同一枚一万条基准索引）：`price` 档 `precision@10` **0.4745 → 0.9145**、`nDCG@10` **0.4756 → 0.9343**、
 `MRR` **0.6190 → 1.0000**、零命中查询 **9 → 0**；`colloquial` 档 `precision` **+30.37%**；🔴 其余七档**逐条读数一字未动**，`noanswer` 仍 `0.0`。
 机理栏（top10 里超预算文档）**730 条 → 0 条**。口径、判据与变异见 `docs/testing.md` §85。
+
+
+## 21. kNN 那一路现在也带**在售闸**（批267 · Wave B / B2 · 2026-10-10 · 零 LLM 花费）
+
+`bm25()` 一直带 `publish_status=1 / delete_status=0`，而 `knn()` 到批266 只接到了**价格**闸
+⇒ 向量路照旧把下架/已删商品交进 RRF（`plan/04` §7.2 blast radius 第 4 条登记的那一格）。本批把两路的闸并成**同一份**。
+
+| 落点 | 改成什么 |
+|---|---|
+| `app/retrieval/service.py:149-151` | `gates = [*face.filters, *price_filters]` —— 🔴 **一份闸门喂两路**（两路各写一遍表达式就允许它们分叉） |
+| `app/retrieval/service.py:158,160` | BM25 与 kNN 都传 `filters=gates`（旧：kNN 只传 `price_filters`） |
+| `app/retrieval/es_hybrid.py:108` | ⛔ 逻辑一行没动；docstring 里"商品面的 `publish/delete` 至今没接进 kNN"已是过期事实 ⇒ 换成"由调用方传，⛔ 别在这里写第二份默认值" |
+
+四条口径：
+1. 🔴 **`knn.filter` 传数组是 AND 语义** —— 这条不是从 `bool.filter` 推的（不是同一个对象），是只读现证：
+   往基准索引同传三把**自相矛盾**的闸（`publish_status=0` 且 `publish_status=1` 且 `delete_status=1`）⇒ **0 命中**；
+   两把在售闸同传 ⇒ 回读 10 篇全部 `1/0`；再叠 `range lte 300` ⇒ `overBudget=0` 且 `nonLive=0`（`.qoder-tmp/b267-knn-and.log`）。
+   ⇒ 所以"补 filter"是真闸，不是"看着像筛了"。
+2. **按语料面自动生效，空表就一个字都不发**：faq / comment 面 `face.filters` 为空 ⇒ `gates` 为空 ⇒ kNN 请求体**连 `filter` 这一栏都不出现**
+   （与批266 之前逐字相同）。判据 `test_faq_knn_leg_still_gets_no_filter_key_at_all` 带"同一条问法打商品面必带闸"的阳性对照。
+   ⚠️ 反面形状也钉住了：变异 M5（`if filters:` → `if filters is not None:` ⇒ 对空数组发 `'filter': []`）**红 1 条**。
+3. ⚪ **生产索引上今天量不出位移**：`ai_product_vector` 20 条的只读 census = `publish_status!=1` **0** 命中、`delete_status!=0` **0** 命中、
+   `publish_status` 字段缺失 **0** ⇒ 全部在售，这一格是**预防性**的。会真咬人的形态是"ES 里留着下架品"
+   （`jobs/embedding_job.py:220-221` 今天把这两列硬编成 `1/0`，且对齐作业"多的删掉" ⇒ 存量要等下架联动改口径才会出现）。
+   六条真问法带闸/不带闸都回 **10** 条命中（⛔ 没把商品面打死）。
+4. ⚠️ **新增失效模式（与批266 那条同族）**：哪一天 `publish_status/delete_status` 不再被写（字段缺失或值不是 1/0），
+   带闸的 kNN 会把那些文档**全部召不回来而 ES 不报错** —— 症状是"向量路搜不到东西"，不是异常。现两面覆盖率 100% ⇒ 当下无缺口。
+
+读数（同一份 999 条 × 同一枚一万条基准索引，全表见 `docs/testing.md` §86）：机理栏 **kNN 腿非在售 352 → 0 / top10 席位 198 → 0 / 受影响查询 181 → 0**；
+`precision` 总体 **0.5911 → 0.6021（+1.86%）**、`knnLegPrecision` **0.5856 → 0.6078（+3.79%）**、`bm25LegPrecision` **一字不动**（那一路本来就有闸）；
+`exact`/`typo` 两档 nDCG **−0.97% / −0.68%** —— 已证是**筛除的真后果不是近似噪声**（一枚"什么都不排除"的 filter 打在 40 条真嵌入上，与不带 filter **40/40 逐字相同**）；
+代价栏 `zeroHitCases` **154 → 154** ⇒ 没有一条查询被筛到空。
+🔴 ⛔ 本批**没达到**战役验收门槛① 的"目标切片相对涨 ≥5%"，而且在这份语料上**任何修法都到不了**：非在售总共只占 `198/(999×10) = 1.98%` 的席位，
+那就是 precision 的全部可用空间，实测拿到 **56%**（1.10 / 1.98 个百分点）。门槛与靶子的这条不匹配登记在 §86 与 `plan/04` §7.5，裁量归用户。

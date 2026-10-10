@@ -147,15 +147,17 @@ class HybridSearch:
         #    `rerankCandidates=6`）。不启用精排时 recall == k ⇒ 与既有行为逐字相同。
         recall = max(k, self.rerank_pool) if self._rerank is not None else k
         price_filters = self.price_filters(face, normalized)
+        # 一份闸门喂两路：两路各写一遍就允许它们分叉（批267 / B2，与批266 / B1 同一条口径）
+        gates = [*face.filters, *price_filters]
 
         async def fill() -> dict:
             try:
-                # 🔴 两路都要带价格闸：只筛 BM25 那一路，kNN 照样把超预算的塞进 RRF（融合层分不出来源）
+                # 🔴 两路都要带**同一套**闸（在售闸 + 价格闸）：只筛 BM25 那一路，超预算与下架/已删照样从 kNN 混进 RRF（融合层分不出来源）
                 bm25_ids = await self._es[face.key].bm25(search_text, size=recall,
                                                         fields=face.fields,
-                                                        filters=[*face.filters, *price_filters])
+                                                        filters=gates)
                 vector = await self._embed.embed(raw_query)
-                knn_ids = await self._es[face.key].knn(vector, k=recall, filters=price_filters)
+                knn_ids = await self._es[face.key].knn(vector, k=recall, filters=gates)
             except (EsError, EmbeddingError, httpx.HTTPError) as e:
                 raise SearchUnavailable(f'{type(e).__name__}: {str(e)[:160]}') from e
             return {'bm25_ids': bm25_ids, 'knn_ids': knn_ids}

@@ -108,10 +108,12 @@ class EsHybrid:
     async def knn(self, vector: list[float], k: int | None = None,
                   num_candidates: int | None = None,
                   filters: list[dict] | None = None) -> list[int]:
-        """向量那一路。`filters` = 附加到 `knn.filter` 的**前置闸**（ES 8 在 knn 对象里支持 `filter`）。
+        """向量那一路。`filters` = 附加到 `knn.filter` 的**前置闸**（ES 8 在 knn 对象里支持 `filter`，
+        而数组是 **AND** 语义 ⇒ 批267 只读现证：同传三把自相矛盾的闸 = 0 命中，所以它不是「看着像筛了」。
 
-        ⚠️ 缺省 `None` = 不带任何闸 ⇒ 与批266 之前的请求体逐字相同（商品面的 `publish/delete` 闸门
-        至今没接进来，那是 B2 那一格；别在这里顺手做掉）。
+        ⚠️ 缺省 `None` = 不带任何闸 ⇒ 请求体与批266 之前逐字相同。
+        🔴 在售闸由**调用方**传（`service.py` 里与 BM25 那一路共用同一份 `gates` = 批267 / B2）；
+        ⛔ 不在这里再写一份默认值 —— 两路各存一份就允许它们分叉。
         """
         k = k or self.top_k
         nc = num_candidates or max(k * 10, k)          # 🔴 卡上硬要求 ≥ 10 × top-k

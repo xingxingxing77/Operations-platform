@@ -307,12 +307,14 @@ async def test_price_range_pushes_both_bounds_and_min_only_gets_gte():
     both = [{'range': {'price': {'gte': 300.0, 'lte': 800.0}}}]
     bm25, knn = _both_bodies(rec)
     assert bm25['query']['bool']['filter'].count(both[0]) == 1
-    assert knn['knn']['filter'] == both
+    # 🔴 批267 / B2 起 kNN 那一路**同时**带在售闸 ⇒ 这一栏从"只有 range"变成"range 与在售闸同数组"。
+    #    改的是加闸，⛔ 不是放宽：range 本身仍逐字必在。
+    assert knn['knn']['filter'] == [*LIVE, *both]
     rec2 = Recorder(bm25_ids=[1], knn_ids=[1])
     await _service(rec2).search('500元以上的耳机', 'product')
     bm25, knn = _both_bodies(rec2)
     assert {'range': {'price': {'gte': 500.0}}} in bm25['query']['bool']['filter']
-    assert knn['knn']['filter'] == [{'range': {'price': {'gte': 500.0}}}]
+    assert knn['knn']['filter'] == [*LIVE, {'range': {'price': {'gte': 500.0}}}]
 
 
 async def test_query_without_price_expression_gets_no_filter_at_all():
@@ -378,3 +380,108 @@ async def test_different_budgets_do_not_share_a_cache_entry():
     assert {'range': {'price': {'lte': 300.0}}} in latest_bm25['query']['bool']['filter'], latest_bm25
     third = await svc.search('500元以内的耳机', 'product')      # 同预算再问 ⇒ 命中，且一条下游都不发
     assert third['cacheHit'] is True and len(rec.requests) == after_first + 3
+
+
+# ---------- 在售闸接进 kNN 那一路（批267 · Wave B / B2） ----------
+
+LIVE = [{'term': {'publish_status': 1}}, {'term': {'delete_status': 0}}]
+
+
+def _knn_body(rec: Recorder) -> dict:
+    return [b for b in _searches(rec) if 'knn' in b][0]
+
+
+def _bm25_body(rec: Recorder) -> dict:
+    return [b for b in _searches(rec) if 'knn' not in b][0]
+
+
+async def test_product_knn_leg_now_carries_the_live_gate():
+    """批267 之前只有 `bm25()` 带在售闸 ⇒ 下架/已删文档从向量路混进 RRF。
+    一万条基准索引上现证漏 **352 席**（`.qoder-tmp/b267-blast.json` 的 `legTotals.knn`），九档全中。"""
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    await _service(rec).search('耳机', 'product')
+    assert _knn_body(rec)['knn']['filter'] == LIVE
+    assert _bm25_body(rec)['query']['bool']['filter'] == LIVE
+
+
+async def test_both_legs_get_the_identical_gate_list():
+    """反分叉钉：两路的闸出自**同一个 `gates`**，不是各写一遍。
+    带预算时也要逐字相等 —— 一路筛预算一路不筛，融合层看不出差别（批266 变异 M2 同一条口径）。"""
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    await _service(rec).search('500元以内的耳机', 'product')
+    assert _bm25_body(rec)['query']['bool']['filter'] == _knn_body(rec)['knn']['filter'] \
+        == [*LIVE, RANGE_500]
+
+
+async def test_gate_content_has_one_source_only_the_face_declaration():
+    """闸的**内容**只有一处真值 = `FACES['product'].filters`（⛔ 不许在两路里各抄一份字面量）。
+    这条把"请求里那份 == Face 里那份"钉住 ⇒ 以后加一栏（如 `new_status`）只能改 Face。"""
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    await _service(rec).search('耳机', 'product')
+    assert _knn_body(rec)['knn']['filter'] == FACES['product'].filters
+    assert _knn_body(rec)['knn']['filter'].count({'term': {'publish_status': 1}}) == 1, '同一把闸发两遍'
+
+
+async def test_faq_knn_leg_still_gets_no_filter_key_at_all():
+    """faq / comment 面 `face.filters` 是空表 ⇒ `gates` 为空 ⇒ ⛔ 连 `filter` 这一栏都不发
+    （批266 立的"缺省请求体逐字不变"这条契约不能被 B2 挤掉）。
+    🔴 阳性对照 = 同一条问法打**商品面**必须带闸，否则上面那句"没有"证明不了任何事（AGENTS §6.1）。"""
+    rec = Recorder(bm25_ids=[1], knn_ids=[1])
+    await _service(rec).search('退款政策', 'faq')
+    faq_knn = [b for p, b in rec.requests if p.endswith('/_search') and 'faq' in p and 'knn' in b]
+    assert faq_knn, 'faq 面没打到 ai_faq_vector 的 kNN 那一路'
+    assert all('filter' not in b['knn'] for b in faq_knn), faq_knn
+    prod = Recorder(bm25_ids=[1], knn_ids=[1])
+    await _service(prod).search('退款政策', 'product')
+    assert _knn_body(prod)['knn']['filter'] == LIVE, '同句在商品面也没带闸 ⇒ 上面那条"没有"是假的'
+
+
+async def test_knn_without_filters_still_sends_a_bare_knn_body():
+    """`es_hybrid.knn()` **不传** `filters` 时的缺省形状仍不许长出新栏位（评测器与旧调用方靠这条）。
+    顺带钉住 `num_candidates ≥ 10×k` 那张卡没被 B2 挤掉。"""
+    from app.retrieval.es_hybrid import EsHybrid
+    rec = Recorder(bm25_ids=[1], knn_ids=[7])
+    es = EsHybrid(httpx.AsyncClient(transport=rec.transport()), 'http://es.test')
+    assert await es.knn([0.0] * 1024, k=3) == [7]
+    body = _knn_body(rec)
+    assert 'filter' not in body['knn'], body['knn']
+    assert body['knn']['num_candidates'] >= 10 * body['knn']['k']
+
+
+class _FilterHonoringEs:
+    """假 ES：**真的按请求里的 `publish_status` 闸筛**（`Recorder` 不看请求体 ⇒ 测不出"闸有没有生效"）。"""
+
+    def __init__(self, live_ids, off_ids):
+        self.ids = list(live_ids) + list(off_ids)
+        self.off = set(off_ids)
+
+    def transport(self) -> httpx.MockTransport:
+        def handle(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode()) if request.content else {}
+            path = request.url.path
+            if path.endswith('/api/embeddings'):
+                return httpx.Response(200, json={'embedding': EMBED})
+            gates = (body.get('knn') or {}).get('filter') or \
+                ((body.get('query') or {}).get('bool') or {}).get('filter') or []
+            gated = any(isinstance(g, dict) and (g.get('term') or {}).get('publish_status') == 1
+                        for g in gates)
+            kept = [i for i in self.ids if not (i in self.off and gated)]
+            return httpx.Response(200, json={'hits': {'hits': [
+                {'_id': str(i), '_source': {'product_id': i}} for i in kept]}})
+        return httpx.MockTransport(handle)
+
+
+async def test_a_filter_honoring_es_keeps_the_off_shelf_doc_out_of_the_merged_hits():
+    """行为面（不只是请求体形状）：拿"会真筛的假 ES"跑完整条链路 ⇒ 下架品进不了融合后的 top10。
+    🔴 阳性对照用同一枚假 ES：不带闸的 `knn()` 必须**能**拿到它，否则上一句"没拿到"是恒真的。"""
+    from app.retrieval.es_hybrid import EsHybrid
+    fake = _FilterHonoringEs(live_ids=[1, 2, 3], off_ids=[98, 99])
+    svc = HybridSearch(httpx.AsyncClient(transport=fake.transport()),
+                       'http://es.test', 'http://ollama.test', lexicon=LEXICON, top_k=5)
+    out = await svc.search('耳机', 'product')
+    got = [h['id'] for h in out['hits']]
+    assert not (set(got) & fake.off), got
+    assert not (set(out['knnIds']) & fake.off), 'kNN 那一路还在交下架品 ⇒ B2 没生效'
+    bare = EsHybrid(httpx.AsyncClient(transport=fake.transport()), 'http://es.test')
+    assert 99 in await bare.knn([0.0] * 1024, k=5), '假 ES 根本没在筛 ⇒ 上面的断言恒真'
+    assert 99 not in await bare.knn([0.0] * 1024, k=5, filters=LIVE)

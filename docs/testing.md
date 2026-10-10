@@ -1799,3 +1799,67 @@ M4 摘掉语料面闸门 ⇒ 红 2｜M5 上下界方向对调 ⇒ 红 1｜M6 缓
 `cd mall-ai && PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe jobs/bench_eval.py --queries bench/out/queries.json --bench-index ai_bench_product_vector --out bench/out/b1_after.json`；
 取证 `logs/2026-10-10-批266-价格区间下推ES闸两路七档零位移.md`。
 
+
+
+## 86. 在售闸接进 kNN 那一路的 A/B 口径（批267 · Wave B / B2 · 零 LLM 花费 · mall-ai 基线 664 → **670**）
+
+**这一档读什么**（队列 `next_run_hint` 在批266 收口时就写明了口径）：下架/已删文档在 `_live()` 筛过的全池标注里**一条都不标**
+⇒ 它们出现在结果里只掉 `precision@10` 与两路 `LegPrecision`，⛔ 不许拿 `recall` 当结论（仍只与 `recallCeiling` 对读，§81 口径）。
+
+**取数三枪**（全部只读，索引 `ai_bench_product_vector`，k=10，同一份 `bench/out/queries.json` 999 条，sha256 前缀 `48dc5a74dc0f80b3`）：
+
+```bash
+# ① 影响面 + 「前」（一枪两用：复用 jobs/bench_eval.py 的同一套 score_case/_mean/aggregate_by）
+PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/b267-blast.py E:/java-agent/mall-dev/.qoder-tmp/b267-before.json
+# ② 与上一份存档逐格对读 —— ⚠️ 参照物是 b1_after.json（当前 HEAD 已含 B1），拿 b1_before.json 会对出错档
+PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/b267-identity.py mall-ai/bench/out/b1_after.json .qoder-tmp/b267-before.json
+# ③ 改完复跑同一批 ⇒ 「后」；前后对照与逐条胜负
+PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/b267-blast.py E:/java-agent/mall-dev/.qoder-tmp/b267-after.json
+PYTHONIOENCODING=utf-8 mall-ai/.venv/Scripts/python.exe .qoder-tmp/b267-compare.py .qoder-tmp/b267-before.json .qoder-tmp/b267-after.json
+```
+
+**门槛②「先证明量具没漂」**：「前」那一枪与 `bench/out/b1_after.json` **52 格（9 档 × 6 栏）+ 总体 11 格全等、逐条 nDCG/precision 差 0/999**
+（`wallSeconds` 165.54 → 166.52 属墙钟，⛔ 不进判据）。⇒ 后面每一格位移都可归到本批。
+
+**机理栏（本批的真读数，分母写清）**
+
+| 栏 | 前 | 后 | 口径 |
+|---|---|---|---|
+| top10 里非在售文档占的席位 | **198** | **0** | 999 条 × 10 席 = 9990 席 ⇒ 占比 **1.98%** |
+| 有非在售混进的查询 | **181** | **0** | 分母 = 999 条查询 |
+| `knnLegNonLive` | **352** | **0** | 逐路各 10 席 × 999 ⇒ 漏的**全部**在向量路 |
+| `bm25LegNonLive` | 0 | 0 | 阳性对照：那一路本来就有闸 ⇒ 改动没碰到它就不该动 |
+| 逐条计数 | — | 掉席 **181** / 涨席 **0** | 没有一条查询因此**多**拿到非在售 |
+
+**指标栏**：`precision` 总体 0.5911 → 0.6021（**+1.86%**）、`nDCG` 0.6766 → 0.6834（+1.00%）、`recall` 0.3368 → 0.3377、`MRR` 0.7004 → 0.7005；
+🔴 归因栏 `knnLegPrecision` **0.5856 → 0.6078（+3.79%）**，而 `bm25LegPrecision` **0.5912 → 0.5912 一字不动** ⇒ 位移只来自被改的那一路（这一条比融合后的总体涨幅更可信）。
+逐档 `precision` 相对涨：`price +2.19% / colloquial +2.11% / paraphrase +1.98% / attr +1.93% / crosslingual +1.71%`；
+`exact / typo / longtail` precision **0.0%**（这三档 `relevantAvg = 1.0` ⇒ "池内共几条在 top10"本来就绑不动，位移只反映到 nDCG 的顺序上）。
+逐条：变好 **122** / 变差 **24** / 一字未动 **853**；`noanswer` **0.0 → 0.0**。
+
+🔴 **门槛①（目标切片相对涨 ≥5%）判"不达标"，并写明它是按构造达不到**：可用空间 = 被占掉的席位占比 = **1.98 个百分点**，
+实测涨 **1.10 pp**（= 上限的 **56%**）。⇒ 相对涨幅的天花板 ≈ `1.98 / 0.5911 = 3.4%`（总体口径）或按单档算最高 `price` 的 `+2.19%`，**都 < 5%**。
+⛔ 不许为了绿而把判据换成"相对可用空间"——那是改量具；这一格的处置是**保留改动（正确性缺口）+ 把上限登记成读数**，裁量归用户（见日志 §5 第一行）。
+
+**两处负向位移的归因（本批唯一一次"假设被自己的探针推翻"）**：`exact` nDCG **−0.97%**、`typo` **−0.68%**。
+先怀疑是 filtered kNN 换了 HNSW 遍历路径（近似噪声）——`.qoder-tmp/b267-knn-drift.py` 用一枚**不排除任何文档**的 filter
+（`exists product_id`；`_count` 现证 `indexTotal 10000 / matchAllFilterDocs 10000 / excluded 0`）打 40 条真问法嵌入，与不带 filter 逐条比
+⇒ **`identicalList 40 / sameSetOtherOrder 0 / differentSet 0`** ⇒ 假设**不成立**：filter 本身不扰动遍历。
+⇒ 那两档的负位移是**筛除的真后果**（清掉 junk 后其他在池文档名次上移，把该档那唯一一条 `gain=3` 挤下去一点），
+⛔ 既不许记成噪声抹掉，也不许反过来记成"改坏了"——它小于门槛① 允许的 2% 跌幅。
+
+**代价栏（"筛准了"不能靠"筛空了"换）**：`zeroHitCases` 合计 **154 → 154**，其中 **111** 是 `noanswer` 本档（期望零命中），
+真实"意外零命中" **43**（`longtail` 40 + `colloquial` 2 + `typo` 1）前后同值 ⇒ 没有任何一条查询被筛到空。
+`recallCeiling 0.4331` 与逐档 `relevantAvg` 逐字不动（这两栏只依赖标注 ⇒ 一旦动了就说明查询集被换，是量具事故不是检索改进）。
+
+**判据 664 → 670（+6，唯一来源 `tests/test_retrieval_service.py` 新增「在售闸接进 kNN 那一路」一节）**：
+①两路各自带上同一份在售闸 ②反分叉等式（带预算时 `bool.filter == knn.filter == [*LIVE, range]`）③闸内容 = `FACES['product'].filters` 单一来源且**不重发**（`count == 1`）
+④faq 面 kNN 连 `filter` 栏都不发 + 同句打商品面必带闸的阳性对照 ⑤`knn()` 缺省形状仍无 `filter` 且 `num_candidates ≥ 10k` ⑥**会真按 filter 筛的假 ES** 跑完整链路 ⇒ 下架品进不了融合后 top10，阳性对照 = 同一枚假 ES 上不带闸的 `knn()` **必须能拿到它**（否则第 6 条恒真）。
+⚠️ 本批**改写**了批266 的两条断言（`knn['knn']['filter'] == [range]` → `== [*LIVE, *range]`）：那是被本批推翻的旧形状，属**加闸**不属放宽 —— `range` 仍逐字必在，M3（`gates` 掉价格）红 6 条就是它的牙。
+
+**变异五发（`.qoder-tmp/b267-mutation.py`，逐发全量 pytest，两份被改文件复原 sha256 相同）**：
+M1 kNN 退回 `filters=price_filters` ⇒ **红 6**｜M2 两路分叉（kNN 丢 `delete_status`）⇒ **红 5**｜M3 `gates` 掉价格闸 ⇒ **红 6**｜M4 闸重发一遍 ⇒ **红 5**｜M5 `knn()` 对空数组也发 `filter` 栏 ⇒ **红 1**。
+⚠️ 两处工装口径：M3/M4 第一版锚点按 16 空格写、而 `gates` 那行是 **8 空格** ⇒ 脚本如实报 `FAIL_ANCHOR hits=0`（⛔ 没把"没改上"当"通过"，这条纪律来自批266 的 M4）。
+
+**⛔ 别引的三栏**：① 生产 `ai_product_vector` 只有 20 条且**全部在售** ⇒ 生产侧本批零位移，那一格只证明"闸发得出去且没打死商品面"；
+② `wallSeconds` 走隧道，不代表生产 P95；③ `noanswer` 分母是 111 条期望零命中的查询，⛔ 不并进 precision 均值。
