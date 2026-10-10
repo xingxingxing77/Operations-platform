@@ -131,14 +131,21 @@ def _mean(per_case: list[dict]) -> dict:
             "relevantAvg": round(sum(c["relevantCount"] for c in per_case) / n, 1)}
 
 
-def build_search(es: str, ollama: str, bench_index: str | None, *, top_k: int):
-    """装配真检索层。类目词表取不到 ⇒ 空表起步（能力降级，看得见），⛔ 不许内置硬编码表。"""
+def build_search(es: str, ollama: str, bench_index: str | None, *, top_k: int,
+                 rrf_k: int | None = None):
+    """装配真检索层。类目词表取不到 ⇒ 空表起步（能力降级，看得见），⛔ 不许内置硬编码表。
+
+    `rrf_k` 给了才覆盖（B4 扫描那一格），缺省 = `fusion.DEFAULT_RRF_K` ⇒ 与生产装配点同值。
+    """
     import httpx
 
+    from app.retrieval.fusion import DEFAULT_RRF_K
     from app.retrieval.service import HybridSearch
     overrides = {"product": bench_index} if bench_index else None
     client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=5.0), trust_env=False)
-    return HybridSearch(client, es, ollama, top_k=top_k, index_overrides=overrides), client
+    return HybridSearch(client, es, ollama, top_k=top_k,
+                        rrf_k=DEFAULT_RRF_K if rrf_k is None else rrf_k,
+                        index_overrides=overrides), client
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -151,6 +158,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ollama", default="http://127.0.0.1:11434")
     ap.add_argument("--bench-index", default="", help="空 = 走生产三面索引名（阳性对照那一档）")
     ap.add_argument("--k", type=int, default=10)
+    ap.add_argument("--rrf-k", type=int, default=0,
+                    help="RRF 常数 k；0 = 用 fusion.DEFAULT_RRF_K（生产缺省）")
     ap.add_argument("--limit", type=int, default=0, help="只评前 N 条（抽样用；0 = 全量）")
     ap.add_argument("--out", default="bench/out/baseline_report.json")
     args = ap.parse_args(argv)
@@ -161,7 +170,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"输入错：{type(e).__name__}: {e}", file=sys.stderr)
         return RC_BAD_INPUT
 
-    search, client = build_search(args.es, args.ollama, args.bench_index or None, top_k=args.k)
+    search, client = build_search(args.es, args.ollama, args.bench_index or None,
+                                  top_k=args.k, rrf_k=args.rrf_k or None)
 
     # 🔴 评测与关连接必须在**同一枚 event loop**里（批261 第一枪现证）：`httpx.AsyncClient` 的连接绑在
     #    建立它的那枚 loop 上，而 `asyncio.run()` 一返回就把 loop 关掉 —— 再拿第二个 `asyncio.run(client.aclose())`
@@ -176,10 +186,11 @@ def main(argv: list[str] | None = None) -> int:
     report = asyncio.run(_run_and_close())
     report["benchIndex"] = args.bench_index or "(生产索引：阳性对照档)"
     report["queriesFile"] = args.queries
+    report["rrfK"] = search.rrf_k          # 🔴 存档要写清是哪一档 k 跑出来的（B4 扫描之后这几份档案互相之间就差这一个数）
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
 
-    print(json.dumps({"k": report["k"], "evaluated": report["evaluated"],
+    print(json.dumps({"k": report["k"], "rrfK": report["rrfK"], "evaluated": report["evaluated"],
                       "skippedEnv": report["skippedEnv"], "benchIndex": report["benchIndex"],
                       "overall": report["overall"],
                       "byType": {t: {m: row[m] for m in ("recall", "recallCeiling", "precision",

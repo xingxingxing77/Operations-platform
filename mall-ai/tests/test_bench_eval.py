@@ -143,6 +143,8 @@ async def test_main_closes_client_on_the_same_loop_that_ran_the_eval(tmp_path, m
     loops: dict[str, asyncio.AbstractEventLoop] = {}
 
     class LoopRecordingSearch:
+        rrf_k = 45          # 真的 `HybridSearch` 一定有这一栏；批269 起报告要把它写进存档
+
         async def search(self, raw_query, corpus="product", *, top_k=None):
             loops.setdefault("eval", asyncio.get_running_loop())
             return {"hits": [{"id": 7, "score": 1.0}], "bm25Ids": [7], "knnIds": [7]}
@@ -163,4 +165,8 @@ async def test_main_closes_client_on_the_same_loop_that_ran_the_eval(tmp_path, m
     assert "eval" in loops and "close" in loops
     assert loops["close"] is loops["eval"], "关连接换了 loop ⇒ 就是批261 那颗雷的形状"
     assert out.exists(), "报告必须落盘（旧写法在 finally 里抛，报告永远写不出来）"
-    assert json.loads(out.read_text(encoding="utf-8"))["evaluated"] == 3
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["evaluated"] == 3
+    # 🔴 批269：存档里的 `rrfK` 取的是**检索对象实际生效那一栏**，不是命令行回显
+    # （本判据没传 `--rrf-k`，若写成 `args.rrf_k or DEFAULT` 这里就是 60 而不是 45）
+    assert data["rrfK"] == 45

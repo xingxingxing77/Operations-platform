@@ -1916,3 +1916,48 @@ M5 摘分片（一次全送）红 **7** ｜ M6 批量失败被 `try/except` 吞 
 
 `pms` 有两个单位：`_cat/indices` 的 `docs.count` = **110**（含 `nested` 子文档 `attrValueList` 的 Lucene 条数），
 `/pms/_count` = **20**（根文档 = 商品条数）。批261 台账写的「`pms` 110」是前者 ⇒ 凡拿 `pms` 条数推"有多少商品"都要改用 `_count`。
+## 88. `rrf_k` 扫描的读数口径（批269 · Wave B / B4 第一格 · 零 LLM 花费 · mall-ai 基线 676 → **694**）
+
+这一格与 B1/B2 同族（比的是检索指标），但与 B3 不同族（B3 比吞吐）。它交的是「一个纯排序常数在这份语料上**有没有可用空间**」，
+所以口径的重点是**先算空间再动手**，以及「离线重算」这件事要不要信。
+
+### 88.1 为什么允许离线扫 k（⛔ 不是"探针数当落码读数"那一条）
+
+`rrf_k` 只出现在 `app/retrieval/service.py:172` 那一步融合，`es_hybrid.bm25()` / `knn()` 的请求体里没有它
+⇒ 一趟真链路（999 条 × 一次查询嵌入 + 两次 ES）取回的两路 id 可以喂给任意档 k，成本与单档相同（本批实测一趟 164.59 s）。
+🔴 但离线重算有一个只属于它的失效模式：趟取与融合之间若有别的东西在动顺序（L1 精排），或者同分裁定的 **id 类型**换了，
+离线档就不是生产档。⇒ 量具自带 `baseVsReal` 对撞：base 档离线重算的 top-`size` 前 k 位要**逐位等于**真链路带回来的 `hits`，
+且逐案 nDCG 相同；不等 ⇒ 整份报告作废（本批读数 `orderMismatches 0 / ndcgMismatches 0 / cases 999`）。
+第二道交叉 = 真链路重跑非基准档：`jobs/bench_eval.py --rrf-k 3`（新进程、新腿、新嵌入）与离线 tier-3 **总体 7 栏 + 9 枚切片 nDCG 逐格相同**。
+
+### 88.2 四栏分母不同，⛔ 混引就是耍赖
+
+| 栏 | 分母 | 读的是什么 |
+|---|---|---|
+| `changedCases` | 999 条查询 | 融合**顺序**变了的查询数 |
+| `changedSlots` | 999 × `size` 个席位 | 逐位不等造成的席位差（一位挪动会连带多位 ⇒ 与上一栏不同尺） |
+| 🔴 `setChangedCases` | 999 条查询 | **前 `size` 个位子里的文档批次**变了 ⇒ 只有这一栏动了，`precision@k` 才可能动 |
+| `legUnionStats` | 999 条查询 | 两路并集 min/max/mean 与「并集 ≤ size」的条数 ⇒ 解释上面三栏为什么是那个形状 |
+
+本批实测：`changedCases` 在 k=1 高达 **531**，而 `setChangedCases` 全网格只有 **3**（且只在 k=1 出现）
+⇒ `precision@10` 十二档**逐字 0.6021**、只有 nDCG/MRR 在动。机理：RRF 中「只在一路出现的文档」彼此次序与 k 无关，
+k 能改判的是「两路都排得深」vs「单路头名」（`2/(k+5)` vs `1/(k+1)`，分岔点 **k=3**）。。
+
+### 88.3 门槛与处置口径
+
+- 门槛① = 目标切片（本批 `longtail`，= 批262 指认的最大排序深度缺口）`ndcg` 相对涨 ≥5%，其余切片不跌 >2%，
+  且 `noanswer` 的**克制栏**（1.0 = 一条都没端出来）不许降；基数为 0 的切片 `rel` 记 **None = 不可比**，⛔ 不许写成 0.0 或 inf。
+- 读数：十二档 `gate.pass` 全 False；最大涨幅 = `longtail` **+3.43%**（k=3）、单切片最大 `typo` +3.53%（k=1）、总体 nDCG +0.85%（k=1）。
+- ⚠️ 平台形状：**k ∈ [45, 500] 逐字相同**（`changedCases 0`）⇒ 现网 60 处在平台上，"调了参数"与"没动结果"读出来一样。
+- 处置 = ⛔ 不落码（k 保持 60，`fusion.DEFAULT_RRF_K` / `config.py` / Nacos 键一行没动）。与批267 那格不同，这里**没有正确性缺口**要修，
+  而低 k 的语义代价是可陈述的（把"两路共识优先"换成"单路头名优先"），收益又只在合成语料上量得出 ⇒ 归"要不要为 +3.4% 付这个形状"那一拍。
+
+### 88.4 复现命令
+
+```bash
+cd mall-ai   # 隧道 `ssh -fN mallcloud` 只读 + 本会话起 ollama（查询嵌入走本机 GPU）
+PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe jobs/rrf_k_scan.py \
+    --bench-index ai_bench_product_vector --targets longtail --out ../.qoder-tmp/b269-scan.json
+PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe jobs/bench_eval.py \
+    --bench-index ai_bench_product_vector --rrf-k 3 --out ../.qoder-tmp/b269-real-k3.json   # 真链路第二枪
+```
