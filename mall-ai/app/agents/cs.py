@@ -357,8 +357,11 @@ def build_graph(java, search, memory=None, checkpointer=None, l2=None, marketing
             topic_fp = query_rewrite.topic_fingerprint(prefs)
             if isinstance(sink, dict):
                 sink["topic_fp"] = topic_fp
+            # 🔴 换题守卫的输入：**只从这句话本身**抽类目（不带画像），抽出来与画像类目不一致 ⇒
+            #    判轮换题，C 兜底必须回空（批289 多轮集现证：没这道守卫时 6 条换题负类有 3 条被旧话题污染）。
+            said_category = str((shopping_guide.extract(text) or {}).get("category") or "")
             rewrite = (query_rewrite.cache.take(str(state.get("thread_id") or ""), topic_fp)
-                       or query_rewrite.fallback_query(text, stored))
+                       or query_rewrite.fallback_query(text, stored, conflict=said_category))
             got = await shopping_guide.recommend(search, prefs, fallback_text=text, l2=l2,
                                                  query_override=rewrite or None)
             # 🔴 卡片载荷（含价与图）在这里成形：渲染字段随命中的 `meta` 从向量索引带回来，常规路径零回源

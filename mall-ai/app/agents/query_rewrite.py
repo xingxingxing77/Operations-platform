@@ -40,6 +40,9 @@ ANAPHORA = ("这个", "这款", "这台", "它", "他", "上面的", "上面那"
 
 _TOPIC_SLOTS = ("category", "scene")   # 🔴 话题轴：只有这两槽进指纹（budget 变不算换题）
 
+#: 场景词表**单一来源** = `shopping_guide.SCENE_WORDS`（⛔ 不在这里抄一份，抄了就会漂）
+from app.agents.shopping_guide import SCENE_WORDS as _SCENE_WORDS  # noqa: E402
+
 
 def topic_fingerprint(prefs: dict | None) -> str:
     """话题指纹 = 只由 `category/scene` 组成。
@@ -90,16 +93,34 @@ class RewriteCache:
 cache = RewriteCache()
 
 
-def fallback_query(text: str, stored: dict | None) -> str:
-    """C 案：指代词 + 画像里有话题槽 ⇒ 补成 standalone 检索式。补不出来就回空串（回退今天的行为）。"""
+def fallback_query(text: str, stored: dict | None, conflict: str = "") -> str:
+    """C 案：两类形状补成 standalone 检索式；补不出来就回空串（逐字回退今天的行为）。
+
+    ① 指代/省略词（「这个多少钱」「那有便宜点的吗」）⇒ 用画像里的话题补；
+    ② 场景省略（「通勤的呢」）⇒ 类目取画像、场景取**这句话里**那个词。
+    🔴 `conflict`（本轮话术里抽到的类目）与画像类目不一致 ⇒ **判定为换题，不补**：
+       批289 的多轮集现证，没这道守卫时 6 条换题负类里有 3 条被旧话题污染（检索式指向错的那类东西）。
+    """
     t = (text or "").strip()
-    if not t or not any(k in t for k in ANAPHORA):
+    if not t:
         return ""
     p = stored or {}
-    topic = " ".join(str(p.get(k) or "").strip() for k in _TOPIC_SLOTS if str(p.get(k) or "").strip())
-    if not topic:
-        return ""
-    return f"{topic} {t}".strip()
+    said = (conflict or "").strip()
+    stored_cat = str(p.get("category") or "").strip()
+    if said and stored_cat and said != stored_cat:
+        return ""                                        # 换题 ⇒ 旧话题是噪声，⛔ 不许拿去补
+    scene_tail = ""
+    if any(k in t for k in ANAPHORA):
+        topic = " ".join(w for w in (stored_cat, str(p.get("scene") or "").strip()) if w)
+        if not topic:
+            return ""
+        return f"{topic} {t}".strip()
+    for s in _SCENE_WORDS:                               # ②「X 的呢」：X 就是本轮要的场景
+        if t.startswith(s) and t[len(s):].strip() in ("的呢", "的呢", "的"):
+            if not stored_cat:
+                return ""
+            return f"{stored_cat} {s} {t}".strip()
+    return ""
 
 
 class HeadStripper:
