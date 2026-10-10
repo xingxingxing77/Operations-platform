@@ -138,11 +138,13 @@ class Settings:
     analysis_timeout_seconds: float = 45.0
     # A2.2 L1 精排：sidecar 基址（🔴 缺省 None = 不启用 ⇒ 检索照常按 RRF 排序，不是启动失败）；
     # 候选池 = 进 cross-encoder 的"融合去重后"对数上限；超时是**单次等待上限**（闸，不是花销）。
-    # 🔴 候选池默认 **10**（沿革：卡面 100 → 20 → 10）：N 与延迟近似线性（fp32 一手读数 N=20/50/100 ⇒ 3.5/8.7/17.5 s）；
-    #    20 在 int8 档仍 1738 ms（批72-补 真 HTTP）⇒ 收到 10 把它砍到约半（int8 N=10 = 853 ms，同批同模型离线）。
-    #    ⚠️ 代价是**召回宽度**：RRF 排 11 名之后的文档不进精排 ⇒ 要逐字回旧宽度就把 Nacos 的 `mall.ai.rerank.candidates` 配成 20。
+    # 🔴 候选池缺省 **20**（沿革：卡面 100 → 20 → 10 → 20）：批72-补4 曾把 20 收到 10 换延迟（当时 int8 N=20 ≈ 1.4 s）；
+    #    批271 在 999 条标注集上第一次量出那条取舍的代价 = pool 10→20 后 `longtail` nDCG +42.10% → **+65.78%**、
+    #    `precision@10` +2.28%（10 档那一栏逐字不动 = 只换序、不换成员），护栏最差 -0.21% ⇒ 按读数收回 20。
+    #    本机 int8 短文本实测 N=20 ≈ 0.50 s（N=10 ≈ 0.26 s）；生产长文本档延迟未见新读数（`docs/api/ai.md` §14.2）。
+    #    ⚠️ 池 ≥30 在评测并发 4 下已 ReadTimeout 高发（批271）⇒ 再往上是容量档，不是质量档。
     rerank_base_url: str | None = None
-    rerank_candidates: int = 10
+    rerank_candidates: int = 20
     rerank_timeout_seconds: float = 8.0
     # A2.2 L2 云端 listwise（`step-3.5-flash`，复用 `mall.ai.llm.*` 那枚客户端与端点）。
     # 🔴 五个值都是**闸**：并发闸（在途 ≤ N，超了不发请求）/ 日发数上限 / 日 token 上限 /
@@ -298,7 +300,7 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         analysis_max_tokens=_int_or(tree, "mall.ai.analysis.max-tokens", 4000),
         analysis_timeout_seconds=_float_or(tree, "mall.ai.analysis.timeout-seconds", 45.0),
         rerank_base_url=_optional(tree, "mall.ai.rerank.base-url"),
-        rerank_candidates=_int_or(tree, "mall.ai.rerank.candidates", 10),
+        rerank_candidates=_int_or(tree, "mall.ai.rerank.candidates", 20),
         rerank_timeout_seconds=_float_or(tree, "mall.ai.rerank.timeout-seconds", 8.0),
         l2_max_concurrency=_int_or(tree, "mall.ai.rerank.l2.max-concurrency", 5),
         l2_max_calls_per_day=_int_or(tree, "mall.ai.rerank.l2.max-calls-per-day", 200),

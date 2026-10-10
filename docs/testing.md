@@ -2014,3 +2014,69 @@ PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe jobs/field_weight_scan.py \
 PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b270-compare.py        # base 档必须落回批267 存档
 PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b270-mutation.py       # 13 发变异 + 逐发 sha256 复原
 ```
+
+## 90. L1 精排候选池的读数口径与本批落码值（批271 · Wave B / B4 第三格 · 零 LLM 花费 · mall-ai 基线 715 → **734**）
+
+批271 量的是 **L1 cross-encoder 精排的候选池**（`rerank_pool`）。它**同时**决定三件事
+（`service.py:166/191/195`）：两路 recall 宽度 `max(k, pool)`、融合保留长度 `rrf_merge top_n`、
+精排输入池大小。这正是批269 留的 🟡②「`--size`（融合后保留长度）× k 的交互」那一格。
+前置两件同批交付：① 评测器接缝 `build_search(rerank_base=…, rerank_pool=…)`（缺省 `None` = 不装精排
+⇒ 与批261 起的基线逐字同形，⛔ 评测器不默认接本机 sidecar）；② 新量具 `jobs/rerank_pool_scan.py`
+（影响面/切片增减/门槛/并集四把尺与批269 **import 同一性**，判据钉着）。
+
+### 90.1 机理（不带这条就会把"只换序"读成"精排没用"）
+
+- `pool == k` ⇒ 精排输入池 = 融合 top-k，**成员集合与不装精排相同** ⇒ 精排只能改顺序
+  （B4-1 同族：`precision@10` 按构造不动，能动的是 nDCG/MRR）；
+- `pool > k` ⇒ RRF 排 11..pool 名的文档进得了精排池 ⇒ **可以换成员**（`setChangedCases` 打开空间）。
+
+### 90.2 读数（999 条同一份标注集，`--bench-index ai_bench_product_vector`，`skippedEnv=0`）
+
+| 档 | longtail nDCG | 相对 base | precision@10 | 相对 base | overall nDCG | `setChangedCases` | `knnPrefixDiff` | wall |
+|---|---|---|---|---|---|---|---|---|
+| base（不装精排） | 0.339281 | — | 0.6134 | — | 0.6967 | 0 | 0 | 45.0 s |
+| `pool=10` | 0.482118 | **+42.10%** | 0.6134 | **0**（只换序） | 0.7383 | **0** | 0（同宽） | 394.6 s |
+| `pool=20` | **0.562460** | **+65.78%** | 0.6274 | +2.28% | **0.7523** | 997 | 501 | 726.2 s |
+
+- 护栏（最差切片，allowance 2%）：`pool=10` = `crosslingual` **-0.07%**；`pool=20` = `crosslingual` **-0.21%**
+  ⇒ 门槛① 过（目标切片 `longtail` **跑前声明**，⛔ 不是跑完再挑）。`noanswer` 克制栏两档全 0.0 未变。
+- 逐片增益（`pool=20` vs base，nDCG）：`longtail` +65.8%｜`typo` +17.7%｜`exact` +5.9%｜`price` +4.3%｜
+  `paraphrase` +3.2%｜`colloquial` +3.0%｜`attr` +1.3%（至 1.0000）｜`crosslingual` -0.21%（唯一微跌）。
+  precision@10 逐片（`pool=20`）：`longtail` +33.3%｜`price` +4.7%｜`paraphrase` +2.8%｜`colloquial` +2.4%｜`typo` +0.9%，其余 0。
+- 🔴 **抽样噪声的一次现证**（全量必要性）：108 条分层抽样里 `exact` 护栏 -9%~-12%（超 2%）⇒ 看起来会否决；
+  全量 999 条下 `exact` 实为 **+5.9%~+9.5%**（两档都是涨的）——12 条的小样本把 3 条满分条的抖动放大成了"护栏告警"。
+  ⛔ 判据读数只认全量表（样盘只用于定档与冒烟）。
+
+### 90.3 可信度三件 + 一处容量警告
+
+① **量具没漂**：base 档 vs 批270 收口存档（`.qoder-tmp/b270-full.json` 的 `flat`）**IDENTICAL**——
+   overall 全等、byType 全等、**999 条 perCase 的 ndcg/precision 差 0**（`.qoder-tmp/b271-vs-b270.py`）；
+② **并发只压墙钟**：`concurrency 1 vs 4` 同一 20 条样本 **0 差**（perCase/byType/overall/rerank 全等；
+   墙钟 base 4.78→1.31 s、pool_10 17.5→8.02 s）⇒ 全量用并发 4 跑（串行跑一档 999 条要按小时记）；
+③ **精排真生效**：`pool=10/20` 档 `appliedCases 999/999`、`seam.suspect=false`（两路腿前缀：`bm25PrefixDiff` 全档 0，
+   `knnPrefixDiff` 50=0 / 20=501 —— HNSW approx 随宽度漂，如实报、⛔ 不设硬 gate）。
+⚠️ **容量警告（生产相关）**：**池 ≥30 与"多查询并发 + sidecar 单进程 + 8 s 超时"叠加时不稳**，三段现证：
+   并发 4 全量 999 条 = `applied 503/999`（`ReadTimeout`+`circuit-open`）；并发 2 全量 999（含争抢窗）= `699/999`
+   （且 `longtail` 被失败段拉回 base 水平——queries 按 type 分组、熔断节律覆盖了它，这是"读数被容量污染"的样子）；
+   **独占 + 并发 2 + 108 条分层样盘 = `108/108`，零超时，`longtail` 0.552948 与首样盘逐字相同**
+   ⇒ 池 30 的**质量**成立（样盘口径 `10: +65.08% / 20: +72.07% / 30: +74.92%`），**超时是容量问题不是质量问题**；
+   池 20 在并发 4 全量 999/999 干净 ⇒ 池宽定价点 = **20**（20→30 的质量边际只 +2.85 pp）。
+
+### 90.4 落码值（三处必须是同一个数）与可逆
+
+`Settings.rerank_candidates` 缺省、`parse_config` 的 `_int_or(..., "mall.ai.rerank.candidates", …)` 兜底、
+`HybridSearch(rerank_pool=…)` 构造缺省：**10 → 20**（批72-补4 曾 20 → 10 换延迟，本批用 999 条读数收回）。
+由 `test_landed_default_pool_is_twenty_by_value` 按**字面值**钉死（⛔ 不写"取自 Settings"那种自证循环）。
+⚠️ 延迟代价可陈述：本机 int8 短文本侧车 `tookMs` N=10 256 / N=20 500；**生产长文本档无新读数**
+（`docs/api/ai.md` §14.1 的批87：N=20 中位 1393 ms）⇒ 回落 = Nacos `mall.ai.rerank.candidates=10`（一处、无迁移）。
+
+### 90.5 复现命令
+
+```bash
+cd mall-ai   # 隧道 `ssh -fN mallcloud` 只读 + 本会话起 ollama + rerank sidecar（int8 缺省）
+# sidecar: MALL_INTERNAL_TOKEN=… ./.venv/Scripts/python.exe -m uvicorn rerank_server.server:app --port 8011
+MALL_INTERNAL_TOKEN=… PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe jobs/rerank_pool_scan.py \
+    --bench-index ai_bench_product_vector --pools 10 20 --targets longtail --out ../.qoder-tmp/b271-full.json
+PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b271-vs-b270.py      # base 档必须落回批270 存档（IDENTICAL）
+PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b271-mutation.py     # 11 发变异 + 逐发 sha256 复原
+```

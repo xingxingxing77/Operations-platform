@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
 import sys
 import time
@@ -84,6 +85,8 @@ async def run_eval(search: Any, cases: list[dict], *, k: int, limit: int | None 
     slices: list[str] = []
     skipped = 0
     errors: list[str] = []
+    rerank_applied = 0
+    rerank_candidates: list[int] = []
     targets = cases[:limit] if limit else cases
     t0 = time.monotonic()
     for case in targets:
@@ -97,12 +100,21 @@ async def run_eval(search: Any, cases: list[dict], *, k: int, limit: int | None 
         got = score_case(result, case, k=k)
         per_case.append(got)
         slices.append(case["type"])
+        if result.get("rerankApplied"):
+            rerank_applied += 1
+        if result.get("rerankCandidates"):
+            rerank_candidates.append(int(result["rerankCandidates"]))
         if sleep_between:
             await asyncio.sleep(sleep_between)
     return {
         "k": k, "queried": len(targets), "evaluated": len(per_case), "skippedEnv": skipped,
         "wallSeconds": round(time.monotonic() - t0, 2),
         "errorsSample": errors,
+        # 🔴 B4-3 的证据栏：精排真生效的条数 + 候选池分布（全 0 ⇒ "精排没接上"，⛔ 别把"没差别"读成"没用"）
+        "rerankAppliedCases": rerank_applied,
+        "rerankCandidates": ({"min": min(rerank_candidates), "max": max(rerank_candidates),
+                              "mean": round(sum(rerank_candidates) / len(rerank_candidates), 2)}
+                             if rerank_candidates else None),
         "overall": _mean(per_case),
         "byType": aggregate_by(per_case, slices),
         "perCase": per_case,
@@ -132,12 +144,17 @@ def _mean(per_case: list[dict]) -> dict:
 
 
 def build_search(es: str, ollama: str, bench_index: str | None, *, top_k: int,
-                 rrf_k: int | None = None, field_overrides: dict[str, list[str]] | None = None):
+                 rrf_k: int | None = None, field_overrides: dict[str, list[str]] | None = None,
+                 rerank_base: str | None = None, rerank_pool: int = 10,
+                 rerank_token: str = ""):
     """装配真检索层。类目词表取不到 ⇒ 空表起步（能力降级，看得见），⛔ 不许内置硬编码表。
 
     `rrf_k` 给了才覆盖（B4-1 扫描那一格），缺省 = `fusion.DEFAULT_RRF_K` ⇒ 与生产装配点同值。
     `field_overrides` 同理给 B4-2 用（字段权重写在 BM25 请求体里 ⇒ 只能走真链路换）；
     ⛔ 本函数**不自己决定权重**，原样透传给 `HybridSearch`，缺省 `None` = 逐字走 `FACES`。
+    `rerank_base` 给了才装 L1 精排（B4-3 那一格），缺省 `None` = 不装 ⇒ 与批261 起的基线逐字同形；
+    `rerank_pool` = 融合后保留的候选池（= `rrf_merge` 的 top_n、也是两路 recall 宽度），
+    ⛔ 只在装了精排时才有意义（`service.py:166`：不装精排时 recall 恒 = k）。
     """
     import httpx
 
@@ -145,10 +162,15 @@ def build_search(es: str, ollama: str, bench_index: str | None, *, top_k: int,
     from app.retrieval.service import HybridSearch
     overrides = {"product": bench_index} if bench_index else None
     client = httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=5.0), trust_env=False)
+    reranker = None
+    if rerank_base:
+        from app.retrieval.rerank import CrossEncoderReranker
+        reranker = CrossEncoderReranker(client, rerank_base, rerank_token)
     return HybridSearch(client, es, ollama, top_k=top_k,
                         rrf_k=DEFAULT_RRF_K if rrf_k is None else rrf_k,
                         index_overrides=overrides,
-                        field_overrides=field_overrides), client
+                        field_overrides=field_overrides,
+                        reranker=reranker, rerank_pool=rerank_pool), client
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -163,6 +185,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--k", type=int, default=10)
     ap.add_argument("--rrf-k", type=int, default=0,
                     help="RRF 常数 k；0 = 用 fusion.DEFAULT_RRF_K（生产缺省）")
+    ap.add_argument("--rerank-base", default="",
+                    help="L1 精排 sidecar 基址（如 http://127.0.0.1:8011）；空 = 不装精排（B4-3 扫那一格才传）")
+    ap.add_argument("--rerank-pool", type=int, default=10,
+                    help="精排候选池（融合后保留长度）；只在 --rerank-base 非空时有意义")
     ap.add_argument("--limit", type=int, default=0, help="只评前 N 条（抽样用；0 = 全量）")
     ap.add_argument("--out", default="bench/out/baseline_report.json")
     args = ap.parse_args(argv)
@@ -173,8 +199,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"输入错：{type(e).__name__}: {e}", file=sys.stderr)
         return RC_BAD_INPUT
 
+    # 🔴 sidecar 的内部凭据只从环境变量读（⛔ 不进 CLI/报告/日志 —— 命令行与会话存档都会落盘）。
+    token = os.environ.get("MALL_INTERNAL_TOKEN", "")
+    if args.rerank_base and not token:
+        print("--rerank-base 已给但 MALL_INTERNAL_TOKEN 未配（sidecar 是 fail-closed）", file=sys.stderr)
+        return RC_BAD_INPUT
     search, client = build_search(args.es, args.ollama, args.bench_index or None,
-                                  top_k=args.k, rrf_k=args.rrf_k or None)
+                                  top_k=args.k, rrf_k=args.rrf_k or None,
+                                  rerank_base=args.rerank_base or None,
+                                  rerank_pool=args.rerank_pool, rerank_token=token)
 
     # 🔴 评测与关连接必须在**同一枚 event loop**里（批261 第一枪现证）：`httpx.AsyncClient` 的连接绑在
     #    建立它的那枚 loop 上，而 `asyncio.run()` 一返回就把 loop 关掉 —— 再拿第二个 `asyncio.run(client.aclose())`
@@ -190,11 +223,16 @@ def main(argv: list[str] | None = None) -> int:
     report["benchIndex"] = args.bench_index or "(生产索引：阳性对照档)"
     report["queriesFile"] = args.queries
     report["rrfK"] = search.rrf_k          # 🔴 存档要写清是哪一档 k 跑出来的（B4 扫描之后这几份档案互相之间就差这一个数）
+    report["rerankBase"] = args.rerank_base or "(未装精排)"
+    report["rerankPool"] = args.rerank_pool if args.rerank_base else None
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
 
     print(json.dumps({"k": report["k"], "rrfK": report["rrfK"], "evaluated": report["evaluated"],
                       "skippedEnv": report["skippedEnv"], "benchIndex": report["benchIndex"],
+                      "rerankBase": report["rerankBase"], "rerankPool": report["rerankPool"],
+                      "rerankAppliedCases": report["rerankAppliedCases"],
+                      "rerankCandidates": report["rerankCandidates"],
                       "overall": report["overall"],
                       "byType": {t: {m: row[m] for m in ("recall", "recallCeiling", "precision",
                                                          "ndcg", "relevantAvg", "noanswer")

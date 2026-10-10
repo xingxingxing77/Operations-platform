@@ -113,13 +113,16 @@ def test_non_yaml_fails_loud_without_leaking_content():
     assert "broken" not in str(e.value) or "mall" not in str(e.value).split("YAML")[0]
 
 
-# ---------- 精排候选池缺省（A2.2 L1：批72-补4 把缺省 20 收到 10，拿召回宽度换延迟）----------
+# ---------- 精排候选池缺省（A2.2 L1：批72-补4 曾 20 → 10 换延迟；批271 按 999 条标注集读数收回 20）----------
 
-def test_rerank_candidates_default_is_ten():
-    """缺省必须是 10。这不是"顺手改的数"：20 → 10 是显式取舍（N 与延迟近似线性）。"""
+def test_rerank_candidates_default_is_twenty():
+    """缺省必须是 20（沿革：卡面 100 → 20 → 10 → 20）。这不是"顺手改的数"：
+    批72-补4 的 20 → 10 是拿召回宽度换延迟；批271 第一次量出那条取舍的代价 = pool 10 → 20 后
+    `longtail` nDCG 相对 +42.10% → **+65.78%**、`precision@10` +2.28%、护栏最差 -0.21%
+    （同一份 999 条标注集，见 `docs/testing.md` §90 与 `.qoder-tmp/b271-full.json`）。"""
     s = parse_config(GOOD, env=ENV_OK)
-    assert s.rerank_candidates == 10
-    assert s.fingerprint()['rerankCandidates'] == '10'
+    assert s.rerank_candidates == 20
+    assert s.fingerprint()['rerankCandidates'] == '20'
 
 
 def test_rerank_candidates_read_from_config_not_hardcoded():

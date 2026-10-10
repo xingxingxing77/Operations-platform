@@ -177,16 +177,16 @@ def _wired(stub: _Stub, **kw) -> HybridSearch:
                         reranker=reranker, rerank_pool=10, top_k=2, **kw)
 
 
-async def test_default_pool_widens_recall_to_ten():
-    """批72-补4：不传 `rerank_pool` 时（新缺省 10），启用精排会把 BM25 那一路的召回宽度从 `k` 放宽到 **10**。
-    钉的是"缺省值真的走到召回宽度上"（不是只钉一个属性）—— 旧缺省 20、或没启用精排（宽度=k=2）都会让这条红。"""
+async def test_default_pool_widens_recall_to_twenty():
+    """批271：不传 `rerank_pool` 时（新缺省 20），启用精排会把 BM25 那一路的召回宽度从 `k` 放宽到 **20**。
+    钉的是"缺省值真的走到召回宽度上"（不是只钉一个属性）—— 旧缺省 10、或没启用精排（宽度=k=2）都会让这条红。"""
     stub = _Stub(scores=(0.6, 0.4))
     client = httpx.AsyncClient(transport=stub.transport())
     reranker = CrossEncoderReranker(client, 'http://rerank.test', 'tok')
     svc = HybridSearch(client, 'http://es.test', 'http://ollama.test', reranker=reranker, top_k=2)
     await svc.search('降噪耳机', 'product')
     bm25 = [b for p, b in stub.requests if p.endswith('/_search') and 'knn' not in b][0]
-    assert bm25['size'] == 10
+    assert bm25['size'] == 20
 
 
 async def test_applied_rerank_reorders_hits_and_flags_score_kind():

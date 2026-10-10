@@ -67,7 +67,7 @@ class HybridSearch:
                  rrf_k: int = 60, top_k: int = 5, nc_factor: int = 10,
                  cache: QueryCache | None = None, lexicon: dict[str, str] | None = None,
                  categories: list[str] | None = None,
-                 reranker: CrossEncoderReranker | None = None, rerank_pool: int = 10,
+                 reranker: CrossEncoderReranker | None = None, rerank_pool: int = 20,
                  index_overrides: dict[str, str] | None = None,
                  field_overrides: dict[str, list[str]] | None = None) -> None:
         """`index_overrides` = `{语料面: 索引名}`，**只给评测器用**（阶段0-3：基准语料灌在专用索引里，
