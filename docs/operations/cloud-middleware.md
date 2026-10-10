@@ -517,3 +517,26 @@ JASYPT_ENCRYPTOR_PASSWORD=$(cat .qoder-tmp/b235/master.key)   mvn -o -pl mall-ga
 
 恢复（收口必做）：停 JVM（按端口反查 PID，并核 `StartTime` 在本轮内）→ `compose stop`（卷留）→ **`ssh -fN mallcloud`** → 三重复证：八口通、`curl :9200` 回 `8.12.0`、云机七件 healthy。
 ⛔ **本批没改口径**：`AGENTS.md §3.9` 与本文档 §5 那句"一切判据以云机库为准"要等"正式切换"的拍板再翻面；预演≠切换。
+
+## 16. 🔴 备份能真恢复 —— 首次恢复演练（2026-10-11 00:0x 批286 现证）
+
+§15 那句「本机是唯一数据点」到今天才有**反向证据**：此前只证过"备份跑得成"（`local-backup.sh` 五段全过），
+没证过"**拿备份能灌回一个等价的库**"。本轮补上，顺带把 §15.8 那条「重灌必须补跑 `upgrade-ai-readonly-user.sql`」
+**第一次放进一次真重灌里验**（此前它只是纸面纪律）。
+
+**做法（最小必要起停：全程只起两枚 MySQL，另五件 ES/Nacos/Mongo/RabbitMQ/Redis 未起）**
+
+| 步骤 | 命令形状 | 读数 |
+|---|---|---|
+| 一次性恢复库 | `docker run -d --name b286-restore-mysql --memory 768m -p 127.0.0.1:33061:3306 mysql:8.0 ...`（口令随机生成、`unset` 后不落任何文件） | 就绪 `mysqld is alive`；`docker rm -f` 后容器与匿名卷各剩 **0** |
+| 灌当天 dump | `gunzip -c H:\mall-cloud-backup\daily\2026-10-10\mall-2026-10-10.sql.gz \| docker exec -i ... mysql -uroot` | **exit 0 / stderr 空 / 3 s / 83 张基表**（dump 自带 `CREATE DATABASE mall IF NOT EXISTS` + `USE mall`） |
+| 逐表内容 md5 | 工装 `.qoder-tmp\b286\restore-drill.py`（现库 `cm-mysql` vs 恢复库） | **83 / 83 张相等**；总行数 **2326 = 2326**；两边同为 **MySQL 8.0.46 / utf8mb4 / utf8mb4_unicode_ci**（指纹可比的前提） |
+| `ai_readonly` 那步 | 工装 `.qoder-tmp\b286\ai-readonly-drill.py`：先 `DROP USER` 造"没补这一步"的形状 | 补跑前登录 = **ERROR 1045**（账号不存在）；按 §15.8 补跑后 = **rc 0**，与现库**六条逐字相等**：`SHOW GRANTS` 三条全等、`v_ai_product_overview` **20**、`v_ai_comment_aspect` **10**、三条负向对照全 **ERROR 1142**（读 `pms_product`/`ums_member` 与 `CREATE TABLE` 均被拒 ⇒ 最小权限有牙） |
+| §2 那两枚证据脏值 | 现库与恢复库都读 | `id=98 lock_stock=-24 stock=85` / `id=102 lock_stock=-8 stock=99` **两边逐字相同**；阳性对照 `lock_stock<0` 行数 **4 = 4**（只查 98/102 会漏掉另外两枚，别把它当"只有两枚脏值"） |
+
+**三条判据纪律本轮又各咬到一次**（都记在这儿，省下个人重踩）：
+1. **变异证明**：第一版那条 `UPDATE` 的子查询没带库名 ⇒ `ERROR 1046 No database selected`，刀没砍下去却显示"改后=改前"——**坏刀不算牙**。修好后 `pms_product` 指纹 `b63cdafc…` → 改成 `9e2c3b89…` → 复原 `b63cdafc…`，且**行数 38 全程不变** ⇒ 只比 `count(*)` 会漏掉这一族漂移，逐表内容 md5 才有牙；同一轮里现库指纹未动（`现库全程未动=True`）。
+2. **阳性对照**：`docker exec` 漏 `-i` 时 mysql 读不到 stdin ⇒ **`rc=0` + 空输出**，看着像"查询通过"。补一条 `select 1` 必须回 `1` 的传输层自测才敢用那六条。
+3. **零值不证明**：`WHERE sku_id IN (98,102)` 那版两边都回空还"逐字相等=True"——列名猜错（真名是 `id`）。**两边同错的空匹配不是证据**，改完必须配"非零行数"那条对照。
+
+**还没做的（仍归用户，见队列 `next_run_hint` ①⑤）**：备份**与主库同机**（`H:` 是这块盘的另一个分区，不是另一台机）；`daily/` 目前只有 2026-10-10 一天；定时的"每天一次 + 收口顺手跑"没挂；异机第二副本没做。⇒ 现在能说的是"**这份备份能恢复出一个与现库逐表等价的库**"，还不敢说"**数据丢不了**"。
