@@ -1,0 +1,191 @@
+# CommerceMind —— 本项目七个中间件的统一编排（本机档）
+#
+# 为什么要多一份而不是改 `docker-compose-env.yml`：
+#   1. `docker-compose-env.yml` 是「按 docker inspect 重写」的历史账（`name: mall-dev`、**零数据卷声明**），
+#      而本机实跑过的那套 project 名是 `mall-swarm`、卷叫 `mall-swarm_mall-mysql-data`（2026-10-10 21:0x
+#      `docker inspect` 现证）⇒ 那份文件从没真正 used 过，改它会把「历史形状」和「目标形状」搅在一起。
+#   2. 本文件的职责是**可回滚的接管**：新 project、新卷、`cm-*` 容器名 ⇒ 旧 `mall-*` 容器与 `mall-swarm_*`
+#      卷原地不动（那批卷里是 2026-09-24 06:36 冻结的那份 dev 库实物，是天然回滚点）。
+#
+# 🔴 数据从哪来：**不用 initdb 首建**。initdb 那份清单只有 6 份 SQL ⇒ 建出来 79 张表，而现库是
+#    83 表 + 2 视图 = 85 对象（缺 `upgrade-cms-help.sql` / `upgrade-comment-ai-fail.sql` /
+#    `upgrade-member-ai-preference.sql` / `upgrade-comment-suspicion.sql` 四份 AI 线 DDL，
+#    另有 `seed-seckill-relation.sql` 与 `upgrade-t54~t57.sql` 也没进清单）。
+#    ⇒ 本文件刻意**不挂** `/docker-entrypoint-initdb.d`，数据一律由云机现场导出的 dump 灌入。
+#
+# 用法（两条档）：
+#   恢复期（与云机隧道并存，⛔ 不发布任何宿主端口）：
+#     docker compose -f document/docker/docker-compose-commerce-mind.yml \
+#                     -f document/docker/docker-compose-commerce-mind-noports.yml up -d mysql
+#   接管后（同号发布，须先停隧道）：
+#     docker compose -f document/docker/docker-compose-commerce-mind.yml up -d
+#
+# 口令：全部 `${VAR:-本机 dev 一次性默认值}`，与 `docker-compose-env.yml` 同口径；真值走环境注入，
+#      ⛔ 不写进本文件（缺省值能让本机起得来，不代表云机那套口令）。
+name: CommerceMind
+
+networks:
+  commercemind:
+    driver: bridge
+
+volumes:
+  mysql-data:
+  redis-data:
+  rabbitmq-data:
+  nacos-data:
+  es-data:
+  mongo-data:
+  # 🔴 外部卷：商品图对象只有本机这一份（云机没装 MinIO），现测 `mall-minio-data` = 20.68 MB。
+  #    新建 CommerceMind_minio-data 等于把那一份孤立掉 ⇒ 直接接管既有卷。
+  minio-data:
+    external: true
+    name: mall-minio-data
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: cm-mysql
+    mem_limit: 768m
+    restart: unless-stopped
+    command: >-
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
+      --innodb-buffer-pool-size=512M
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-1234}
+      MYSQL_DATABASE: mall
+      TZ: Asia/Shanghai
+    networks: [commercemind]
+    ports:
+      - "3307:3306"          # 宿主 3306 是别的项目的原生 mysqld ⇒ 本项目口径 3307（与 SSH 隧道同号⇒互斥）
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p${MYSQL_ROOT_PASSWORD:-1234}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7
+    container_name: cm-redis
+    mem_limit: 256m
+    restart: unless-stopped
+    # 🔴 AOF 开着 ⇒ Redis 启动读 appendonlydir 不读 dump.rdb。若日后要搬云机 RDB，
+    #    必须整搬 appendonlydir 或临时关 appendonly，否则「搬成功了」是假的（现证：云机 dbsize 112 键含 sa-token 会话）。
+    command: redis-server --appendonly yes --maxmemory 200mb --maxmemory-policy allkeys-lru
+    environment:
+      TZ: Asia/Shanghai
+    networks: [commercemind]
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  rabbitmq:
+    image: rabbitmq:3.9.11-management
+    container_name: cm-rabbitmq
+    mem_limit: 768m
+    restart: unless-stopped
+    volumes:
+      - ./conf/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro   # 🔴 高水位不能用 env（3.9.11 拒绝）
+      - rabbitmq-data:/var/lib/rabbitmq
+    environment:
+      TZ: Asia/Shanghai
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-mall}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-mall}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST:-/mall}
+    networks: [commercemind]
+    ports:
+      - "5673:5672"
+      - "15673:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+
+  nacos:
+    image: nacos/nacos-server:v3.0.3
+    container_name: cm-nacos
+    mem_limit: 896m
+    restart: unless-stopped
+    environment:
+      MODE: standalone
+      PREFER_HOST_MODE: ip
+      NACOS_AUTH_ENABLE: "false"
+      JVM_XMS: 256m
+      JVM_XMX: 512m
+      TZ: Asia/Shanghai
+    networks: [commercemind]
+    ports:
+      - "8848:8848"
+      - "9848:9848"          # gRPC：漏了 = 「拉取配置超时」
+      - "8850:8080"
+    volumes:
+      - nacos-data:/home/nacos/data
+    healthcheck:
+      # ⚠️ v3.0.3 已移除 v1 console 健康端点（实测 410）⇒ 这条探活按 v1 写法会永远不健康，
+      #    沿用 env 那份的同一条以保持两档一致，接管批里换成 `curl -f :8848/nacos/v3/admin/core/...` 或直接探配置读取。
+      test: ["CMD", "curl", "-f", "http://localhost:8848/nacos/v1/console/health/readiness"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+
+  elasticsearch:
+    image: mall-es-ik:8.12.0   # 🔴 自建镜像（8.12.0 + IK），Hub 拉不到；本机现证 2.12 GB 在位
+    container_name: cm-es
+    mem_limit: 1536m
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+      TZ: Asia/Shanghai
+    networks: [commercemind]
+    ports:
+      - "9200:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+
+  mongo:
+    image: mongo:4
+    container_name: cm-mongo
+    mem_limit: 640m
+    # 🔴 不写这条 ⇒ WiredTiger 自算 (VM-1)×0.5，会把本机内存门撞穿
+    command: --wiredTigerCacheSizeGB 0.25
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+    networks: [commercemind]
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo-data:/data/db
+
+  minio:
+    image: minio/minio:RELEASE.2025-03-12T18-04-18Z
+    container_name: cm-minio
+    mem_limit: 384m
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      TZ: Asia/Shanghai
+    networks: [commercemind]
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data     # = 外部卷 mall-minio-data（顶层 volumes 段声明）
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 12

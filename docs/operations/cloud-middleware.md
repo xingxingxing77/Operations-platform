@@ -330,3 +330,56 @@ ssh mallcloud 'awk -v t="$(cat /sys/class/net/eth0/statistics/tx_bytes)" \
 `document/sql/upgrade-comment-ai-fail.sql` / `upgrade-comment-suspicion.sql` / `it-fixture-member-ai-preference.sql` 等）。
 ⇒ **判据改口径**：不再钉数字，改成「**云机表数 == dev 库表数**」两侧同测（§14 那条"对账要比集合"的同一个道理）；
 `AGENTS.md` 与 `docs/testing.md` 里凡是写死 78/79 的，都按"当时读数"理解，别拿来当今天的门。
+
+## 15. 环境线 F · 云机退出预案：资产回搬与 `CommerceMind`（2026-10-10 批276 起）
+
+用户令：云机随时到期，到期后项目要转到本地 ⇒ **先把云机上不可再生的东西逐件取回本机**，并在本机建一个统一管所有中间件的 Docker project。本批只完成"回搬 + MySQL 镜像级对账"，口径仍是**云机为唯一写库**（§5 那句「一切判据以云机库为准」本批没翻面，翻面归切换批）。
+
+### 15.1 什么真的不可再生（现测，别按体积判断）
+
+| 件 | 逻辑量 | 卷/物理量 | 结论 |
+|---|---|---|---|
+| MySQL `mall` | **72 KB** gz（83 表 + 2 视图 / 2,326 行） | 218.7 MB | ⛔ 不可再生 ⇒ 必搬（手工造的秒杀场次、判据前置数据都在这） |
+| Nacos 配置 | **7 个 dataId / 5,688 B** | 卷 212.8 MB（derby 2.9 MB + 运行态） | ⛔ 不可再生 ⇒ 必搬。真 `sa-token.jwt-secret-key` 与 DB 口令**只在这里**（`docs/architecture.md:77`），`v3/admin/*` 回 403 拿不到 ⇒ 走容器内文件 |
+| Mongo `mall-port` | **172 KB**（逐集合 0 / 2 / 45） | 卷 428.6 MB | ⛔ 会员收藏/关注/浏览历史，MySQL 无第二份 ⇒ 必搬 |
+| RabbitMQ | definitions **2,809 B**（5 队列 / vhost `/mall`）；消息合计 **8 条** | 卷 957.4 MB | 🟡 只搬 definitions。⚠️ 那 914 MB **不是堆积**（`list_queues -p /mall` 现证），别按体积判断要不要搬 |
+| Redis | `dbsize` **112** 键 | 卷 11.15 MB | 🟡 搬一份 `dump.rdb` 当参照。⚠️ 112 键含 sa-token 会话 ⇒ 丢了=全员重登；但换密钥不会让旧 token 失效，清 Redis 才会 |
+| ES 五索引 | 结构件 + 小四件文档 | 卷 151.9 MB | ⚪ 派生，不搬：`importAll` + 嵌入作业 + `bench_load --products 10000 --seed 20261009`（批量 35.37 doc/s ⇒ **≈4.7 分钟**） |
+| `mall-es-ik:8.12.0` | — | 2.12 GB | ⚪ **不回搬**：它是本机自建、当初 `docker save` 送上云机的（§4 那条）⇒ 本机现证仍在 |
+| `/opt/mall/{compose,sql,conf}` | — | — | ⚪ 不搬：compose 与 7 份 SQL **md5 与仓内逐份全等** ⇒ 仓里才是原件 |
+
+🔴 **落点纪律**：归档件一律 `H:\mall-cloud-backup\<日期>\`（仓外、不进 git、带 `SHA256SUMS.txt` + `manifest.json` + `probe/` 读数）；⛔ 不放 `E:`（现测只剩 5.2 GB），⛔ 不放任何仓库内。`.env`（299 B / 8 键）**只登记键名，不拷值**。
+
+### 15.2 `CommerceMind` 是什么形状（不是"一枚总容器"）
+
+Docker 里"一个总的管所有中间件"的原生对象是 **compose project**（Docker Desktop 容器列表里那一行分组 = project 名，卷名前缀就是它的指纹）。两份新文件：
+
+- `document/docker/docker-compose-commerce-mind.yml` —— `name: CommerceMind` + 7 服务 + `cm-*` 容器名 + 顶层 6 命名卷；minio 用 `external: true, name: mall-minio-data` **复用既有卷**（商品图只有本机这一份 20.68 MB）；🔴 **刻意不挂 `/docker-entrypoint-initdb.d`**（见 §15.4）。
+- `document/docker/docker-compose-commerce-mind-noports.yml` —— 七服务 `ports: !reset []`。因为七个宿主端口与隧道**同号**（现证 3307/6380/5673/8848/9200/27017/9411 同属一个监听 pid），带端口发布必撞车 ⇒ 恢复期用这一档，容器只在 project 网络内可达、灌入与校验一律走 `docker exec`，于是**本机副本与云机同时活着且云机继续当唯一写库**（这就是"不许双写"的结构保证）。
+- ⚠️ compose 强制 project 名小写 ⇒ 分组行与卷前缀实际是 `commercemind`，不是 `CommerceMind`。
+- ⚠️ 别改 `docker-compose-env.yml`：它写 `name: mall-dev` 且**零数据卷声明**，而本机实跑过的那套 project 是 `mall-swarm`（bind 源 `E:\java-agent\mall-swarm\document\sql\mall.sql`）⇒ **那份文件从没被真正 used 过**，改它只会把历史形状和接管形状搅在一起。
+
+### 15.3 🔴 跨实例对账判据：用「逐表内容 md5」，不要用 `CHECKSUM TABLE`
+
+本批现证：`oms_seckill_purchase` 两侧 `CHECKSUM TABLE` 不等（云机 `3280104783` / 本机 `2092521121`），但——两侧各连查三次均**稳定**、`show create table` **逐字相同**、`select *` 逐行 md5 **相同**、逐表内容 md5 **相等**、行数相等 ⇒ **不是数据差异**。候选成因是服务端小版本差（云机 **8.0.27** vs 本机 **8.0.46**）叠加该表的 VIRTUAL 生成列 `active_flag`，但这条归因被旁证削弱（另两张带生成列的表 `pms_es_sync_fail_log` / `pms_comment_ai_fail_log` 的 checksum 是相等的）⇒ 记 🟡 不定论。
+
+有效的判据形状（本批跑通、83/83 全等）：
+
+```sql
+-- 逐表：列从 information_schema 取，按主键序聚合，与存储形状/版本无关
+select md5(group_concat(x order by `<pk>` separator '|'))
+from (select concat_ws('#', ifnull(cast(`col` as char),'\N'), ...) x from `tbl`) q;
+```
+
+配套三条：① 表名/视图名**集合**两侧各取一次比差集（`show tables` 含视图 ⇒ 85 行，别拿它当"表数"）；② 逐张 `count(*)`；③ **变异证明**——改本机一行看 checksum/md5 变不变、复原看是否回到原值（本批 `pms_product`：`4252944554 → 4145103478 → 4252944554`）。
+
+### 15.4 新登记的两处账面缺陷（本批现证，未修）
+
+1. 🔴 **initdb 清单与现库脱节**：`docker-compose-env.yml` 只挂 6 份 SQL ⇒ 删卷重建得到 **79 表**，而现库是 **85 对象**。缺的是 AI 那条线四份：`upgrade-cms-help.sql`、`upgrade-comment-ai-fail.sql`、`upgrade-member-ai-preference.sql`、`upgrade-comment-suspicion.sql`（另有 `seed-seckill-relation.sql`、`upgrade-t54~t57.sql` 未进清单）。云机那份 compose 的 initdb 也只有 7 份、同样旧——它之所以是 85 对象，是因为 DDL 后来手工执行过。⇒ 这条比"79/85 数字漂移"更该修，因为它决定"删卷重建"到底能不能重建出现库。
+2. 🔴 **云机每日备份脚本 `/opt/mall/backup.sh` 对本目标失效四处**：`DATAIDS` 只列 6 个（**缺 `mall-ai-dev.yaml`** ⇒ AI 战役全部参数从没进过备份）；无 mongodump；只留 3 天；且注释自述"全部留在云机本地 ⇒ 不产生出向流量"⇒ **备份件与主库同机同时死**。用户令本批不修，登记。（另：`/www/backup/database/mysql/all_backup` 是 09-24 建的**空目录**，宝塔那套没在备份本项目的库。）
+
+### 15.5 本机那份副本的现状
+
+`commercemind_mysql-data`（现测 207.4 MB）= 由 15.1 那份 dump 灌成，与云机 **83/83 内容 md5 全等 + 行数全等 + 结构全等**。`cm-mysql` 本批收口时已 `compose stop`（**卷留着**）。
+重启：`docker compose -f document/docker/docker-compose-commerce-mind.yml -f document/docker/docker-compose-commerce-mind-noports.yml up -d mysql`。
+⚠️ 重灌前先 `docker volume rm commercemind_mysql-data` 或换新库名——dump 里是 `CREATE TABLE`，在已有表的卷上重复 import 会红。
