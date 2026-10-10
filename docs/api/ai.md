@@ -1073,3 +1073,26 @@ N=20/50/100 ⇒ 3.5/8.7/17.5 s），所以把候选池对半砍是**最省事**�
    历史代价：批249 那枪「日志 17 发 vs 打印 12 发」，缺的 5 发就是快照外的结构化段（t2s 2 + ca 2 + rerank_l2 1）。
 5. **本批的活体对账**（口径③ 与 ④ 的同一次现证，`docs/testing.md` §99）：枪日志 completion 2xx **19 发** == 打印面逐档相加 **19**（`chat 2 / insight 2 / text2sql 2 / comment_analysis 2 / marketing 2 / rerank_l2 1 / judge 8`），每档 `无usage=0`；`prompt 4,552 / completion 16,275 / total 20,827`，其中 `judge` 占 51%。
 6. **日/轮闸**：`NightlyBudget`（每晚 1 轮 + 单轮上限）+ `mall-ai/.nightly_runs.json` 的当日 marker 由 `main()` 自己加，⛔ 人或 agent 都不许改这个文件凑数（读了它只能得出"今天还没跑/已跑过"）。L2 那一侧另有五道闸（并发 / 日发数 / 日 token / 单发 / 单次等待，`app/config.py:74` 那一段），装配日志会打出现值（本枪现证 `并发≤5 日发数≤200 日token≤300000 单发≤2000 超时=12.0s`）。
+
+
+## 27. 零结果率 / 降级率的观测位（批295 · 战役 C3）
+
+**这一格说的是「降级和零结果怎么按原因读出来」**，⛔ 不是新能力。分类名全部来自现有码（⛔ 一个都没新造）：
+账本六档 `app/problem_ledger.py:33` 的 `KINDS` + 每轮日志的 `finish=` + 检索行的 `rerankApplied=/rerankReason=`。
+
+1. **取法 = 一条命令**：`mall-ai/jobs/problem_stats.py`（只读；`--ledger` / `--log`（可重复）/ `--since` / `--json`）。
+   口径与逐档读数在 **`docs/operations/ai-fallback-observability.md`**，判据口径在 `docs/testing.md` §100。
+2. 🔴 **两个来源不是可选项**：账本只装「没按设计走」的轮（⛔ 限流、scope 被拒、`*-not-found` 都刻意不进账，
+   理由写在 `app/main.py:290` 与 `app/agents/cs.py:242`）⇒ **零结果率压根不在账本里**，只在每轮日志行
+   （`app/main.py:928`）里。而账本里某档的 `0`，只在该窗口内**有别的档被记下来**时才可读成「没发生过」，
+   否则一律读成「没量到」—— 报表会把这行区别直接打出来（`🔴 阳性对照…`）。
+3. **`X-AI-Fallback` 与 `done.aiFallback` 同义，但有边界**（B-F6 原口径的精确化，本批活体现证）：
+   头还发得出去的四档（`channel-degraded` / `first-token-fail` / `policy-channel-unavailable` /
+   `shop-not-found`）两边**同真**；`llm-empty-reply` 与 `mid-stream-error` 那一档**头随首帧已发出、补不了**
+   ⇒ 头缺席而帧 `aiFallback=true`（`app/main.py:1089` 那句）。⛔ 率按帧算、告警按头算，两边都不许单看。
+4. ⚠️ **精排未配时每个 A4 导购轮都标 `turn-degraded`**（`app/agents/cs.py:377` 的 `reranked is False`）⇒
+   这一档里「能力没装」与「通道坏了」混在一起，而账本行**没有** `rerankReason` 字段可分。
+   要合上得给 `PROBLEMS.record("turn-degraded", …)` 补一个现有码的字段 ⇒ ⛔ 不在本批塞，单独成批。
+5. ⚪ **`rerankApplied=false` 本身不是降级**：本批 P1 那一枪头与帧都假、检索照常回 5 条 `hits` ⇒
+   它是能力档位（现值：dev 配置里 `mall.ai.rerank.base-url` **未配** ⇒ `rerankReason=None` 读作「没装」，
+   ⛔ 不是「装了但坏了」）。⛔ 不许把它并进降级率的分子。

@@ -2371,3 +2371,40 @@ PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b274-mutation.py                    
 （空分母那一格的判据在批293 已落：`test_stage_latency_probe.py::test_absent_rerank_is_none_not_zero`，本批不重复登记。）
 
 **cost 口径入册**（简报 §3-B 第 5 条）：8 档能力（`chat/insight/comment_analysis/text2sql/marketing/rerank_l2/summary/reply_suggestion`）+ `judge`（评估侧自己）+ `unknown`（未注册标签落这一档并 WARNING，⛔ 不吞也不并进已登记能力）；`calls_without_usage` 单列（"可能停在首 token 之前 ⇒ 账上 0 ≠ 没花钱"）；⛔ 不发明单价。契约面写进 `docs/api/ai.md` §26。
+
+## 100. 零结果率 / 降级率取法的判据口径（批295 · 战役 C3 · 判据 10 条 + 变异四发 · mall-ai 基线 **783 → 793**）
+
+**这个工具唯一的失效方式不是报错，是静默数到 0**（正则不匹配 / 日志级别不对 / 账本文件不在 ⇒ 三种都会打出
+一张「全部为 0」的漂亮表格）。所以十条判据按三条来铺（`tests/test_problem_stats.py`）：
+
+| # | 钉的是 | 有牙的方式 |
+|---|---|---|
+| ① | 生产形状的每轮行必须被回数 | 同一夹具改一个值 ⇒ 读数跟着变（⛔ 恒真的解析器不算解析） |
+| ② | 降级分子按**现有码**分档 | `policy-channel-unavailable` 不许计进零结果族 |
+| ③ | 空匹配不产比率 | 断言报表出现「一条每轮行都没解析到」且**不出现**比率 |
+| ④ | 检索侧按 `rerankApplied`/`rerankReason` 计数 | 三行两假一真 ⇒ `{True:1, False:2}` 且原因 `{ConnectError:2}` |
+| ⑤ | 🔴 缺文件 ⇒ 每档写「未观测」而不是 0 | 变异 M3 把「未观测」打印成 0 ⇒ 1 红 |
+| ⑥ | 账本在、别的档出现过 ⇒ 缺失那档的 0 才有牙，报表必须点名阳性对照 | 逐 kind 取那一行（表格是 `{kind:<18}` 补齐的 ⇒ ⛔ 不许拿整串字面量比，第一版就是这么假红的） |
+| ⑦ | `KINDS` 之外的 kind 单列、⛔ 不吞（与 `app/cost.py` 的 `unknown` 同纪律） | — |
+| ⑧ | 零结果族只按**字面后缀** `-not-found` 认（不是新造名） | 变异 M2 改后缀 ⇒ 2 红 |
+| ⑨ | 🔴 源码守卫：两行生产日志的**字段名与相对顺序**就是解析器的合同 | 变异 M1 摘掉检索行三件 ⇒ 1 红；M4 把 `degraded=` 挪到 `finish=` 之前 ⇒ 1 红 |
+| ⑩ | CLI 端到端（两来源 + `--json`）退出码 0；`--since` 坏格式回 2 | — |
+
+**变异台**（`.qoder-tmp/b295-mut.py`，全程按字节写回）：M1 1 红 / M2 2 红 / M3 1 红 / M4 1 红，
+复原后 `app/main.py` sha256 `80cbb6f7c360`、`jobs/problem_stats.py` `a946db1ae47e` **与起点逐字相等**。
+⚠️ M4 只红判据⑨、不红判据① —— 因为①用的是夹具自己那行 ⇒ **生产合同只有源码守卫在钉**，
+⛔ 别把①读成「解析器与生产已对齐」的证据。
+
+**活体实证的口径**（表在 `docs/operations/ai-fallback-observability.md` §3，这里只记为什么可信）：
+账本六档**全部**有活体负例 —— `graph-error` 靠 P10 把真图跑完再把 `replies` 换成畸形形状（⛔ 不改主干）；
+两个零结果码 `shop-not-found` / `policy-not-found`；`rerankApplied=false` 两次（本机 dev 里精排**未配**
+⇒ `rerankReason=None` 的含义是「没装」不是「坏了」）。反证类计数配了同工装的阳性对照：
+`policy-verbatim` 六轮（有据 ⇒ 正常答）与 `policy-not-found`（按设计不答）、`policy-channel-unavailable`
+（通道断）三者在同一批里同时出现 ⇒ 「零结果」与「降级」不是同一格。
+🔴 工装自己交的两条学费：① **每相位必须独立一枚票**（`sid` 是服务端权威会话号 ⇒ 复用会把上一相位的追问槽位
+带进来，第一、二枪的「会飞的扫帚」因此停在 `clarify` 而不是 `shop-not-found`）；
+② **零花费闸换 `state.llm` + `state.llm_no_retry` 仍不够** —— `run5`/`run6` 各剩 1 发公网 200 落在
+`plan=fixed`（零生成）那一轮、logger 是 `httpx2` ⇒ 装配期就抓住旧客户端的对象（L2 / 改写那一族）换不掉；
+这两发 **`usage` 都没回填**（全日志零条数字 `prompt_tokens`）⇒ §26 第 2 条那句「账上 0 ≠ 没花钱」当场成立。
+本批真实超支合计：`run3` 3 发（prompt 175 / completion 518 / total 693）+ `run5` 1 发 + `run6` 1 发（后两发无 usage），
+⛔ 不折算钱数（`run3` 那 693 token 按在册单价外推 ≈ ¥0.0012，是换算口径不是账本数）。

@@ -407,9 +407,11 @@ async def retrieval_search(request: Request, body: SearchBody):
                              "data": {"fallback": True, "hits": [], "reason": "search-unavailable"}},
                             headers=fallback_headers)
 
-    LOGGER.info("trace_id=%s 检索 corpus=%s cacheHit=%s rrfK=%d numCandidates=%d hits=%d ticket_via=%s",
+    LOGGER.info("trace_id=%s 检索 corpus=%s cacheHit=%s rrfK=%d numCandidates=%d hits=%d "
+                "rerankApplied=%s rerankReason=%s rerankCandidates=%d ticket_via=%s",
                 trace_id, result['corpus'], result['cacheHit'], result['rrfK'], result['numCandidates'],
-                len(result['hits']), ticket_via)
+                len(result['hits']), result['rerankApplied'], result['rerankReason'],
+                result['rerankCandidates'], ticket_via)
     return JSONResponse({"code": 200, "message": "success", "data": result},
                         headers={"X-Trace-Id": trace_id})
 
