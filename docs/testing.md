@@ -2124,3 +2124,38 @@ git show 59117da:mall-ai/jobs/embedding_job.py > ../.qoder-tmp/embedding_job_old
 PYTHONIOENCODING=utf-8 ./.venv/Scripts/python.exe ../.qoder-tmp/b272-bench-old.py           # 旧实现：RAISED
 PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b272-mutation.py                                # 5 发变异 + 逐发 sha256 复原
 ```
+
+## 92. p8 探针的破坏性副作用与根治 + 常驻循环实测（批273 · 尾巴清理批 · mall-ai 基线 739 → **740**）
+
+批273 是"清尾巴"批（不是战役新格：把批268~272 登记的 🟡 能跑的跑掉），一上手踩出一发事故并当场根治。
+
+### 92.1 事故：p8 探针把生产索引净删掉（盲跑）
+
+`probes/p8_hybrid_real.py`（批71 探针⑧）的设计流程 = `DELETE ai_product_vector → ensure_index → embed 20 →
+跑判据 → drop_index()`（其 cleanup 可用 `P_KEEP=1` 跳过）。批268~271 的 🟡 一路写着「p8 未跑（恢复后第一条
+命令：跑它）」——**但没人登记过它会删生产索引**；批273 盲跑 ⇒ 跑完 `ai_product_vector`（生产三面之一）消失。
+
+- **恢复（~1 分钟）**：`jobs.embedding_job` product 面 `run_tick` —— 向量面 404 ⇒ 空态 ⇒ 建索引 + 从
+  `pms`（只读）重 embed 20 条写回。读数：`[1] vector=0 to_embed=20 embedded=20` → `[2] 0/0/0 幂等` →
+  `_count=20`。**零数据损失**（内容全部由 `pms` 重建；产物 = 对齐作业的日常形状）。
+- **根治**：探针改用专用索引名 **`p8_probe_vector`**（`EsHybrid(index=…)` 与 `DELETE` 都指向它；真链路
+  语义与索引名无关）。重跑验收：判据全绿 + cleanup 后 `ai_product_vector` **仍在**（`_count=20`、`_cat/indices`
+  五枚齐全）。
+- **守卫**：`tests/test_p8_probe_guard.py`（源码级，⛔ 不许换回生产名；变异现证有牙：索引名换回 ⇒ 红；
+  复原 sha256 相等）。**教训**：破坏性资产（删/建/灌）的"会删什么"必须写进它自己的 docstring 与台账，
+  ⛔ 不能只说"未跑、恢复后跑它"。
+
+### 92.2 常驻循环实测（批268/272 的 🟡 结项）
+
+`python -m jobs.embedding_job --interval 4 --face product`（**真 Nacos 路径**：`load_settings` 读
+`mall-ai-dev.yaml` + 凭据 env 假值——product 面不用真凭据）连跑 4 圈，每圈：
+`pms=20 vector=20 embedded=0 deleted=0 unchanged=20 payload=0 用时=0.23~0.27s` ⇒ **幂等**，
+且判据⑤-4「增量 ≤1 分钟」余量极大。`--once` 两发同形状（第二发 0/0/0）。`fetch_vector_payload` 的
+"live 0 补"由本批复核（新灌的已带 payload ⇒ 0 补是正确读数，不再是"未测"）。
+
+### 92.3 内存门挡下的两项（🟡 保留）
+
+本轮想顺带跑 **pool=30 全量干净读数** 与 **生产语料 N=20 延迟**，两者都要 rerank sidecar **载模型**：
+当时 `commit avail` 只剩 ~1.0 GB（用户侧占用；批271 开工时 9.8 GB），侧车加载报 **`OSError: 页文件太小
+(os error 1455)`**；释放本会话进程后 avail ~3.7 GB 仍失败（加载 + int8 量化峰值更高）⇒ 两项判 🟡，
+**等内存空闲（需 ~4-5 GB commit 空闲）**。复现命令在 `logs/2026-10-10-批273-*.md` §5。

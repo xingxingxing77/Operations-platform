@@ -1,6 +1,10 @@
-"""批71 真链路探针⑧：bge-m3 + ES `ai_product_vector` 双路召回 + 客户端 RRF 的一手读数。
+"""批71 真链路探针⑧：bge-m3 + ES `p8_probe_vector`（**探针专用索引**）双路召回 + 客户端 RRF 的一手读数。
 
-档位 A/E 之间：**零 JVM**（只连云机 ES 与本机 Ollama），因为本轮可用内存实测 1.43 GiB。
+🔴 索引名是探针**自己的**（批273 改）：本探针是「DELETE → ensure_index → embed 20 → 跑判据 → drop」的
+**破坏性流程** —— 2026-10-10 批273 盲跑时它还在用生产名 `ai_product_vector`，跑完把生产索引**净删掉**了
+（恢复 = 跑 `jobs.embedding_job` 的 product 面：`run_tick` 检测空态 → 建索引 + 从 `pms` 重 embed 20 条）。
+真链路语义与索引名无关（同一条 归一→BM25+kNN→RRF 链路），⛔ 别再换回生产名。
+
 判据覆盖：⑤-2 排序确定 / ⑤-3 product 面召得回 / ⑦-① num_candidates 单调 / ⑦-② 两路真不同路（阳性对照）
          + 归一缓存端到端（同义两条措辞只算一次 embed）。
 """
@@ -28,13 +32,15 @@ ES = 'http://127.0.0.1:9200'
 OLLAMA = 'http://127.0.0.1:11434'
 LEXICON = {'蓝牙耳机': '耳机', '耳麦': '耳机', '耳机': '耳机', '移动电话': '手机', '手机': '手机'}
 OUT = Path('.qoder-tmp/p8-hybrid-real.json')
+#: 🔴 探针专用索引（批273）：破坏性流程（删/建/灌/删）只许碰这一个名字，⛔ 不是 `ai_product_vector`。
+INDEX = 'p8_probe_vector'
 
 
 async def main() -> int:
     r: dict = {}
     async with httpx.AsyncClient(trust_env=False) as client:   # 见 main.py 同处注释：系统代理会劫持本机隧道端口
         emb = Embedder(client, OLLAMA)
-        es = EsHybrid(client, ES, rrf_k=60, top_k=20)
+        es = EsHybrid(client, ES, index=INDEX, rrf_k=60, top_k=20)
 
         # --- 1. 取商品源（ES `pms`，不依赖任何 Java 服务）---
         resp = await client.post(f'{ES}/pms/_search',
@@ -51,9 +57,9 @@ async def main() -> int:
         print(f'PMS source docs={len(products)} fields={r["sample_fields"]}')
 
         # --- 2. 建索引（幂等）+ embed + upsert ---
-        pre = await client.request('DELETE', f'{ES}/ai_product_vector', timeout=30.0)
+        pre = await client.request('DELETE', f'{ES}/{INDEX}', timeout=30.0)
         code = pre.status_code
-        print(f'pre-clean DELETE ai_product_vector -> {code} (200=删掉了上一轮的、404=本来就没有)')
+        print(f'pre-clean DELETE {INDEX} -> {code} (200=删掉了上一轮的、404=本来就没有)')
         print('ensure_index ->', await es.ensure_index())
         t0 = time.time()
         dims = None
