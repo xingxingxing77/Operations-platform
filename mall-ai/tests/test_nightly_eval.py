@@ -631,3 +631,22 @@ async def test_21_unscored_and_below_floor_are_two_separate_buckets():
     assert "ValueError" in (report.results[1].error or ""), "没给出分那条要带可归因的 error"
     # passed 的口径不变（均分只按**有分的**算，批113 规格），本条只动报告口径
     assert report.judge_mean == 1.0 and report.passed is False
+
+
+def test_22_printed_cost_ledger_is_taken_fresh_after_the_structured_leg():
+    """批250 修的**打印时机**缺陷，本批（批294）把它从"读码结论"升成钉住的判据。
+
+    🔴 锚点取**最后一处**调用（`rindex`）而不是第一次出现：只钉"结构化段开始那一行"的话，
+    把打印挪到自然段收尾与结构化段之间照样绿 —— 那正是批249 现场量到的形状（枪日志 17 发 vs 打印 12 发）。
+    真模型那一枪的对应读数见 `docs/testing.md` §99（19 发 completion 2xx == 打印面逐档相加 19，缺口 0）。
+    """
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "jobs" / "nightly_eval.py").read_text(encoding="utf-8")
+    i_print = src.index("print(LEDGER.summary_text())")
+    i_struct = src.rindex("await run_structured(")
+    assert i_print > i_struct, "打印排在了结构化段之前 ⇒ 会把 t2s/ca/rerank_l2 那几档打成 0（批249 的缺陷本体）"
+    # 反向对照：旧写法（打自然段收尾的快照）不许回来
+    assert "print(report.cost_summary" not in src
+    # 字段契约仍在：`run_nightly` 的 report 依然带 cost_summary（判据② 靠它，⛔ 不是被我删掉的兼容层）
+    assert "cost_summary=LEDGER.summary_text" in src

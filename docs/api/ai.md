@@ -1060,3 +1060,16 @@ N=20/50/100 ⇒ 3.5/8.7/17.5 s），所以把候选池对半砍是**最省事**�
   ③ 装精排与否**改变候选宽度**（`service.py:166`）⇒ 跨档比数之前先比 `recall` 与 `numCandidates`；
   ④ `rerank_off_wide` 那档是**生产不存在的组合**（不装精排却拉宽池子），它的用途只有一个：把"池宽"从"精排本身"里剥出来，⛔ 不许当生产读数引用。
 - ⚪ 本批**零生产代码改动**（`app/` 一行没动）⇒ 线上请求体与响应帧逐字不变；判据 ⑧ 用源码守卫钉住这条（`tests/test_stage_latency_probe.py::test_probe_touches_nothing_on_the_hot_path`）。
+
+## 26. 成本账的可观测口径（批294 · 战役 C2 顺带入册）
+
+**这一格说的是"钱怎么记、怎么读"**，⛔ 不是新能力。落点 `mall-ai/app/cost.py`（`LEDGER` 单例）+ 六处 `record_usage` 调用点。
+
+1. **档位是封闭的 8 + 2**：`chat / insight / comment_analysis / text2sql / marketing / rerank_l2 / summary / reply_suggestion`（`app/cost.py:24` 的 `CAPABILITIES`），另加 `judge`（nightly 的 LLM-as-Judge 裁判那一发，**评估侧自己的开销**，⛔ 不并进被评能力）与 `unknown`（未注册的标签落这一档并 WARNING，⛔ 不吞、也不并进已登记能力 —— "看起来没用过"是最坏的读法）。
+   🔴 新能力必须**同批注册进这个元组**：`reply_suggestion` 那格的注释写的就是这件事（只回文本、零写库，但照样花钱）。
+2. **`无usage` 单列**（`calls_without_usage`）：一发请求停在首 token 之前 ⇒ `usage` 不回填，**账上 0 ≠ 没花钱**。每一档打印都带 `(无usage=N)`，⛔ 不许有人把 N>0 的那档当"这档免费"。
+3. **⛔ 不发明单价**：没配单价时逐档打「未配单价 ⇒ 不折算」，判据钉死（`tests/test_cost_ledger.py:99`）。要换算必须由用户给数（本仓在册的只有 StepFun 那一档 in 0.7 / out 2.1 元每 1M，来源是 `jobs/query_rewrite_batch.py` 的闸），且报告要写明"这不是账本给的数"。
+4. **打印必须取新鲜账**：`jobs/nightly_eval.py:711` 现取 `LEDGER.summary_text()`，且**源码位置必须晚于**结构化段（`await run_structured(`）的最后一处。判据 `tests/test_nightly_eval.py::test_22_...` 钉这条顺序（变异 M6 打快照 / M7 挪位置 ⇒ 各 1 红）。
+   历史代价：批249 那枪「日志 17 发 vs 打印 12 发」，缺的 5 发就是快照外的结构化段（t2s 2 + ca 2 + rerank_l2 1）。
+5. **本批的活体对账**（口径③ 与 ④ 的同一次现证，`docs/testing.md` §99）：枪日志 completion 2xx **19 发** == 打印面逐档相加 **19**（`chat 2 / insight 2 / text2sql 2 / comment_analysis 2 / marketing 2 / rerank_l2 1 / judge 8`），每档 `无usage=0`；`prompt 4,552 / completion 16,275 / total 20,827`，其中 `judge` 占 51%。
+6. **日/轮闸**：`NightlyBudget`（每晚 1 轮 + 单轮上限）+ `mall-ai/.nightly_runs.json` 的当日 marker 由 `main()` 自己加，⛔ 人或 agent 都不许改这个文件凑数（读了它只能得出"今天还没跑/已跑过"）。L2 那一侧另有五道闸（并发 / 日发数 / 日 token / 单发 / 单次等待，`app/config.py:74` 那一段），装配日志会打出现值（本枪现证 `并发≤5 日发数≤200 日token≤300000 单发≤2000 超时=12.0s`）。

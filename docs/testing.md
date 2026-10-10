@@ -2338,3 +2338,36 @@ PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b274-mutation.py                    
 **与既有读数的关系**：批252 那枪 B 档（顺序单条嵌入）P50 **139~143 ms**，本枪同一段 **178~186 ms**（高 ~30%）。⛔ 本文件不给原因（本机多了 `qwen2.5-7B` 常驻显存、ES 与 sidecar 同机抢核，两个都 plausible 但都没量）⇒ 登记 🟡 待复量，复量方法 = 停掉 sidecar 只跑嵌入档，逐段对照 `docs/operations/ai-stage-latency.md` §4 第 4 句。
 
 ⚪ 顺手登记（⛔ 未修，归用户拍）：`normalize` 段在"含数字但解不出价格"的案子上耗时 p50 **0.008 ms** / p99 **0.015 ms**（250 案里 72 条含数字、其中 27 条是 `2TB`/`600km`/`2.8K屏` 这种型号容量形状，本就不该当价格解）⇒ **"判不了"不花钱**，简报 §3-A 末那一格里担心的形状在延迟侧不成立。
+
+## 99. 成本打印面的活体对账（批294 · 战役 C2 · 真模型 19 发 · 结掉批250 那笔挂了 11 批的 🟡）
+
+**这批的真靶子不是分数，是打印面**。批249 现证过「枪日志 17 发 completion 2xx vs 打印账面 12 发」，批250 查明根因是打印取了 `run_nightly` 收尾的**快照**（`nightly_eval.py:247-248` 早于结构化段 `:692`）并把打印改成现取 `LEDGER.summary_text()`（`:711`）—— 当时只能标 🟡（零服务轮，跑不了真模型）。本批是它**第一次活体现证**。
+
+**跑前披露**（简报 §3-B 第 6 条要求的顺序）：按 `jobs/nightly_eval.py` 的形状估 12 发 / ~14k token，落在本仓历史同类实测（¥0.12–0.27/次问答）的几分钱档 ⇒ 才跑。⛔ 端到端没加量：`evals/nightly_smoke.json` 仍是 **8 条**（`chat 4 + insight 2 + marketing 2`），结构化段仍是 **5 条**（用户 2026-10-09 拍的就是"先零成本、维持 8 条"）。
+
+**闸与额度**：跑前 `cat mall-ai/.nightly_runs.json` = `{"2026-10-03":1,"2026-10-07":1,"2026-10-08":1}`（mtime 10-08 20:54 ⇒ 之后没有任何真跑）⇒ 当日未满，允许跑；⛔ 本批**没动过这个文件**，跑完由 `main()` 自己加 `"2026-10-11": 1`。
+
+### 一手读数（2026-10-11 04:17:40~04:20:26，`mall-ai/.nightly_runs.json` 之外全部现场取）
+
+- 打印面（新鲜账，逐档）：`chat 2 / insight 2 / comment_analysis 2 / text2sql 2 / marketing 2 / rerank_l2 1 / summary 0 / reply_suggestion 0 / judge 8 / unknown 0`。
+  🔴 简报点名的四档**逐字命中**：`text2sql 2`、`comment_analysis 2`、`rerank_l2 1`、`insight 2` ⇒ **批250 的 🟡 转 ✅**（这条只以"打印面出现"为判据，⛔ 不许拿分数好看当勾）。
+- **逐发对账**：枪日志 `POST https://api.stepfun.com/v1/chat/completions "200 OK"` = **19 发**；打印面逐档相加 = 2+2+2+2+2+1+8 = **19**；每档 `无usage=0` ⇒ **缺口 0**。对照批249 那枪的 17 vs 12（差 5 = 恰好是快照外那五发结构化调用）⇒ 时机缺陷已闭，且这次是**两个独立来源相互印证**（日志行数 vs 账本求和），不是文档自述。
+- token 结构：`prompt 4,552 / completion 16,275 / total 20,827`，其中 **`judge` 一档就占 10,687（51%）** ⇒ "评估侧自己的开销"是 nightly 成本结构里最大的一格，⛔ 别把它并进被评能力（`JUDGE_CAPABILITY` 单列就是为这个）。
+- 金额：账上照打「未配单价 ⇒ 不折算」（口径：⛔ 不发明单价，`tests/test_cost_ledger.py:99` 钉着这条）；本批只补一句换算**口径**供参考 —— 按批290 已在册的 StepFun 单价（`jobs/query_rewrite_batch.py`：in 0.7 / out 2.1 元每 1M token）算 ≈ **¥0.037**。⛔ 这不是账本给的数，也不是新单价。
+- 两段结论：自然段 `ran=True passed=True judge_mean=4.6071 cases=8 below_floor=1 unscored=1`；结构化段 `ran=True passed=False cases=5`；进程退出码 **1**（`RC_FAILED`）。
+
+### 两条红**照实记**（⛔ 不许被"打印面过了"盖掉）
+
+1. `t2s-product-top-price-1` ⇒ `PlannerUnavailable: empty-generation`（`app/text2sql.py:164`）。这一发的形状与批290 现证的 **`truncated-empty` 同族**：推理型模型把 `max_tokens` 花在"想"上、可见正文为空 ⇒ 抛**类型化异常**而不是崩，产品侧降级正确，但**那一条能力没验成**。⚠️ 与批290 的差别在于：那批给改写枪把 `max_tokens` 提到 1200 解决的这一格，`text2sql` 那一路的预算**没跟着改**（归 C2 之外的一格，登记在链上待拍）。
+2. `chat-policy-1` ⇒ `ValueError: 裁判回复里没有 JSON 对象` ⇒ 进 `unscored` 桶（不是 `below_floor`，两桶分开的判据在 `test_21`），所以 `cases=8` 里有 **1 条压根没打分**。另有一条低分要写清：`insight-search-1 mean=2.25`（`factuality=1`、`hallucination=1`）——⚠️ **这一条的归因是环境**：本批按最小必要集没起 Java（启动日志现证 `类目词表返回空（fallback=PARTIAL）`、`精排=未配`，另有 2 次 `FAQ 整行取不到（ConnectTimeout）⇒ 政策答案退回片段`）⇒ 洞察那条链拿的是空词表 + 片段退路，**不许读成"产品事实性差"**；要判这一格得起 D 档再打一次。
+
+⚪ 一条**没现证的观察**（登记，不自拍结论）：4 条 `chat` 案只对应 `chat=2` 发被记的生成（19 发总数仍然对得上 ⇒ 差额是**没发**而非**漏记**）。要么这两条案走的是不需要生成的路径，要么答案来自退路 —— 本批没逐案插桩，⛔ 不当结论用。复现第一步不需要改码：**离线**把那 19 发 completion 按 `nightly.log` 的时间戳逐条归到 8+5 条案上（自然段每条案 = 一答 + 一裁；结构化段每条 = 一发），归不出答案发的那两条案就是"答案不是生成出来的"那一格 ⇒ 再决定要不要在 `answer_fn` 前加能力打点（⚠️ 那是生产侧插桩，要单独成批）。
+
+### 判据（本批新增 1 条，pytest 782 → **783**）
+
+`tests/test_nightly_eval.py::test_22_printed_cost_ledger_is_taken_fresh_after_the_structured_leg` ——
+把批250 那条"读码结论"升成钉住的**顺序判据**：`print(LEDGER.summary_text())` 的源码位置必须晚于 `await run_structured(` 的**最后一处**（锚点取 `rindex`，⛔ 取第一次出现会让"挪到自然段与前段之间"这种半挪活下来）；反向对照 `"print(report.cost_summary" not in src`；字段契约 `cost_summary=LEDGER.summary_text` 仍在。
+变异两发逐发有牙：**M6** 打印退回快照 ⇒ 1 红；**M7** 打印挪到结构化段之前 ⇒ 1 红；两发复原后 `jobs/nightly_eval.py` 的 sha256 与起点逐字相同。
+（空分母那一格的判据在批293 已落：`test_stage_latency_probe.py::test_absent_rerank_is_none_not_zero`，本批不重复登记。）
+
+**cost 口径入册**（简报 §3-B 第 5 条）：8 档能力（`chat/insight/comment_analysis/text2sql/marketing/rerank_l2/summary/reply_suggestion`）+ `judge`（评估侧自己）+ `unknown`（未注册标签落这一档并 WARNING，⛔ 不吞也不并进已登记能力）；`calls_without_usage` 单列（"可能停在首 token 之前 ⇒ 账上 0 ≠ 没花钱"）；⛔ 不发明单价。契约面写进 `docs/api/ai.md` §26。
