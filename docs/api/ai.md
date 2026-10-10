@@ -1046,3 +1046,17 @@ N=20/50/100 ⇒ 3.5/8.7/17.5 s），所以把候选池对半砍是**最省事**�
 
 **效果那一层仍未证**（纸面方案 §5 第二层）：999 条标注集批量改写（≈60 万 token）→ 用 `jobs/bench_eval.py` 比"改写集 vs 原话集"，
 目标切片 `paraphrase` / `colloquial`，门槛照 §7.3 门槛①。那一枪要花钱，**仍冻结等用户拍**（含日闸值给谁定）。
+
+## 25. A4 那一跳现在能报「慢在哪一段」（批293 · 战役 C1 · 观测位）
+
+**行为事实**：检索链六段（归一 / BM25 / 嵌入 / kNN / RRF / L1 精排）的分段延迟有了**可复跑的取法**与**一份落盘档案**，⛔ 不再是"感觉精排慢"。
+
+- **量具**：`mall-ai/probes/p13_stage_latency.py`（独立进程，按 `app/retrieval/service.py:154-207` 的**同一段划分与同一执行顺序**各跑一次并各自计时）。
+- **档案**：`mall-ai/bench/out/stage_latency.json`（逐档 P50/P95/P99 + `recall`/`numCandidates` + 环境三件版本 + 冷启动单列 + `caseTypes` 抽样构成）。
+- **口径与逐格读数**：`docs/operations/ai-stage-latency.md`（§1 四条口径、§3 表、§4 四句结论、§6 复跑命令）。
+- 🔴 **观测面边界（写进契约，免得下一个人拿它当用户延迟）**：
+  ① 只量**本机三件**（ES 9200 / ollama 11434 / L1 sidecar 8011），⛔ 不含网关、Java 会话、公网与 SSE 首字节（那一路的观测位在 `app/main.py:994` 的 `first_token_ms`）；
+  ② 探针**绕过 `QueryCache`**（`service.py:183-188`）⇒ 报的是未命中路径，线上同会话重复提问比这便宜；
+  ③ 装精排与否**改变候选宽度**（`service.py:166`）⇒ 跨档比数之前先比 `recall` 与 `numCandidates`；
+  ④ `rerank_off_wide` 那档是**生产不存在的组合**（不装精排却拉宽池子），它的用途只有一个：把"池宽"从"精排本身"里剥出来，⛔ 不许当生产读数引用。
+- ⚪ 本批**零生产代码改动**（`app/` 一行没动）⇒ 线上请求体与响应帧逐字不变；判据 ⑧ 用源码守卫钉住这条（`tests/test_stage_latency_probe.py::test_probe_touches_nothing_on_the_hot_path`）。

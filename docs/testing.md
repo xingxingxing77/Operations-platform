@@ -2313,3 +2313,28 @@ PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b274-mutation.py                    
 
 ⚠️ **预登记的门槛写法也错了**（本批自证）：从 0 起的档**百分比不可定义**（`raw=0` ⇒ `(x-0)/0 = nan`）⇒
 "涨 ≥5%" 这类相对门槛对这种档只能改成**绝对量**（本批报 0.0000 → 0.0950 的绝对差）。这条记进纪律。
+
+## 98. 分段延迟量具的判据口径（批293 · 战役 C1 · 八条 + 变异五发）
+
+**这批买的是归属，不是毫秒**。真实延迟来自活体一枪（`mall-ai/bench/out/stage_latency.json`，本机 ES + 本机 ollama + 本机 L1 sidecar，250 案等距抽样、`skippedEnv=0`），那个档案⛔不可复现；本文件的判据全部用**注入时钟 + 假件**，每段自己声明花多少，探针报出来必须逐段对得上。
+
+`tests/test_stage_latency_probe.py` 八条（pytest **774 → 782**，`782 passed / 12.60 s`）：
+
+| # | 判据 | 钉的是什么 | 变异（摘掉/改坏哪一处 ⇒ 红几条） |
+|---|---|---|---|
+| ① | `test_stage_ms_are_attributed_to_their_own_call` | 每段独立取起止：脚本说 4/30/140/25/2/(8+900) ms，报出来就是这些数 | **M1 把嵌入段收尾挪到 kNN 之后** ⇒ 🔴 2 红（①+②）：`embed` 变 165、`knn` 变 25，串味当场可见；复原 sha256 与起点相同 |
+| ② | `test_sum_of_stages_equals_the_span` | 分段之和 = 整趟跨度（生产里混进一次没计时的 await 就露出来） | 同 M1（165+25=190 > 跨度 165） |
+| ③ | `test_absent_rerank_is_none_not_zero` | 没装精排 = **这一段不存在**（`None` + 聚合分母 `n=0`），⛔ 不许报 0.0 | **M3 报成 0.0** ⇒ 1 红（本条）；这一格是这批最像结论的假绿 |
+| ④ | `test_recall_width_follows_the_production_branch` | `service.py:166`：装精排才放宽到候选池；没装恒 = k | **M2 改成恒 `max(k, pool)`** ⇒ 1 红（本条），且 `bm25/knn` 的入参宽度当场不符 |
+| ⑤ | `test_pct_is_the_p12_convention` | 最近秩、不插值，与 `probes/p12_embed_throughput.py:75-78` 同口径；空样本回 0 且**分母另报** | （未单列变异：它是常量对齐，改坏等于改档案口径） |
+| ⑥ | `test_every_stage_is_exercised_once_per_case` | 七次调用一次不能少（"数字很小"可能只是压根没发） | 阳性对照型判据：假件计数器全为 1，任何一段被跳过即红 |
+| ⑦ | `test_bm25_gets_the_assembled_query_and_embed_gets_the_raw_text` | 喂给 BM25 的是拼装检索式、喂给嵌入头的是**原话**（`service.py:161/177`）；向量真的从嵌入段传进了 kNN 段；一份闸门喂两路 | **M4 把检索式喂给嵌入头** ⇒ 1 红（本条） |
+| ⑧ | `test_probe_touches_nothing_on_the_hot_path` | 探针不往生产链路塞钩子：`app/**` 里没有 `p13_stage_latency`、没有 `import probes`；探针自己不构造 `HybridSearch`/`QueryCache`（那会带进缓存那一层，三段全读成 0）、不 monkeypatch | **M5 让探针构造生产门面** ⇒ 1 红（本条，源码级守卫，同批273 那枚 p8 守卫一族） |
+
+🔴 两处工装自伤照实记（都在提交前被抓到）：
+1. **抽样形状错** —— 第一枪取 `queries.json` 的**前 250 条**，而那份文件是按档顺序排的 ⇒ 档构成 = `exact 112 + attr 111 + paraphrase 27`，**`price` 那 110 条一条没进**（`range` 闸的成本完全没被量到），其余五档全缺。改成等距 `--stride 4` 重跑，档构成九档各 27~28 条，并把 `caseTypes` 随报告落盘（偏置要看得见）。旧档案留在 `.qoder-tmp/b293/stage_latency-run1-BIASED.json`，⛔ 不许引用。
+2. **三档的案集不同** —— 冷启动那条只从 `rerank_on` 档里剔了，另两档还带着它 ⇒ `n` 249/250/250，跨档比 P95 就是在比两个分母。改成**每档都跳过冷启动那条**（第二枪起三档 `n` 全 = 249）。⚠️ 第一枪那份档案是带这个缺陷的，这也是重跑的第二个理由。
+
+**与既有读数的关系**：批252 那枪 B 档（顺序单条嵌入）P50 **139~143 ms**，本枪同一段 **178~186 ms**（高 ~30%）。⛔ 本文件不给原因（本机多了 `qwen2.5-7B` 常驻显存、ES 与 sidecar 同机抢核，两个都 plausible 但都没量）⇒ 登记 🟡 待复量，复量方法 = 停掉 sidecar 只跑嵌入档，逐段对照 `docs/operations/ai-stage-latency.md` §4 第 4 句。
+
+⚪ 顺手登记（⛔ 未修，归用户拍）：`normalize` 段在"含数字但解不出价格"的案子上耗时 p50 **0.008 ms** / p99 **0.015 ms**（250 案里 72 条含数字、其中 27 条是 `2TB`/`600km`/`2.8K屏` 这种型号容量形状，本就不该当价格解）⇒ **"判不了"不花钱**，简报 §3-A 末那一格里担心的形状在延迟侧不成立。
