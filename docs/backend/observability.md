@@ -82,7 +82,7 @@ curl -s "localhost:8719/getRules?type=flow"        # ← 唯一可信的判据�
 | 层 | 拦什么 | 粒度 | 资源名 | 规则源 |
 |---|---|---|---|---|
 | **网关**（`mall-gateway`，批305 新增） | 洪峰进网关即挡，省下游与路由开销 | **路由粒度**（routeId，如 `mall-portal`） | `routeId` | **Nacos**（重启不丢） |
-| `mall-portal` MVC 层（既有） | 绕过网关直连 `:8085` 时的细粒度 | **路径粒度**（如 `/seckill/sessions`） | MVC 资源名 | dashboard 内存态（D17：重启即丢，细口径这一层尚未接数据源） |
+| `mall-portal` MVC 层 | 绕过网关直连 `:8085` 时的细粒度 | **路径粒度**（如 `/seckill/sessions`） | MVC 资源名 | **Nacos**（批306 已接，dataId `mall-portal-flow-rules.json`） |
 
 🔴 **为什么网关只到路由粒度**（本批踩过、别重复）：SCG 过滤器的资源名取自
 `GATEWAY_ROUTE_ATTR.get().getId()`（`sentinel-spring-cloud-gateway-v6x-adapter:1.8.9`
@@ -125,6 +125,32 @@ spring.cloud.sentinel:
   body `{"code":429,"message":"Blocked by Sentinel: ParamFlowException"}`（Sentinel 网关默认 handler；
   ⛔ 客户端只按 HTTP 状态码判，D18 —— 不解析这条 body）
 
+## 3.5 portal MVC 层规则源接 Nacos（批306 · 2026-10-11 已实测）
+
+**代码/配置改动**：
+- `mall-portal/pom.xml`：+`sentinel-datasource-nacos`（starter 只带 datasource 抽象、不带 Nacos 实现）。
+  🔴 **必须同时排除 `nacos-logback-adapter-12`** —— 本仓 `spring-cloud-starter-alibaba-nacos-discovery`
+  自己就排除了它（其 pom 的 exclusion 原文），而本依赖在 pom 里**比 discovery 更靠前** ⇒ 不排除则 Maven 取这份
+  无排除的 `nacos-client`，去找本地仓**不存在**的 `nacos-logback-adapter-12-3.0.3.jar`（只有 pom）⇒ **离线构建直接失败**。
+- `mall-portal/src/main/resources/application.yml`：`spring.cloud.sentinel` 下 +`datasource.flow.nacos.*`
+  （dataId `mall-portal-flow-rules.json`、`rule-type: flow`）。dashboard 段**保留**（观测面）。
+- Nacos dataId `mall-portal-flow-rules.json` @ DEFAULT_GROUP（仓内镜像 `config/portal/mall-portal-flow-rules.json`）。
+
+**规则形状**（标准 `FlowRule`，MVC 资源名 = 请求路径）：
+```json
+[{ "resource": "/seckill/sessions", "limitApp": "default", "grade": 1,
+   "count": 1, "strategy": 0, "controlBehavior": 0, "clusterMode": false }]
+```
+
+**判据读数**（2026-10-11 20:3x，portal 直连 `:8085`，绕过网关以隔离两层）：
+- 串行 6 发 `/seckill/sessions` → **`200 429 429 429 429 429`**（真 HTTP 429 + `Blocked by Sentinel (flow limiting)`）
+- 负向对照 `/seckill/session/1/goods`（无规则）串行 6 发 → 全 `200`
+- 服务端 `~/logs/csp/sentinel-block.log` 出现 `2026-10-11 20:38:16|1|/seckill/sessions,FlowException,default,,|5,0`
+- **持久化判据**：portal **重启后**规则仍在（同一串行 6 发再现 `200 + 5×429`）⇒ 从 Nacos 载入，不是内存态
+- ⚠️ **瞬时并发下 QPS 规则是近似的**（多线程读到同一份 pass 快照，本仓 `docs/backend/observability.md` §3 早有实测记录）：
+  本批 8 并发一度读到 `8×200`，改**串行**取准 ⇒ 要「N 路恰好 M」这种断言得用 `grade=0`（线程数）或 DB/Redis 守卫。
+- 门禁 **449 / BUILD SUCCESS / 25.182 s**，零失败（改动只在 portal 依赖与配置，单测档不变）。
+
 ## 4. actuator / health 的两个实测坑
 
 - **`mall-mongo` 停着时 `GET :8085/actuator/health` 首查会挂 30s 以上**（mongo 组件走 server selection timeout，而不是快速失败）。用 `curl -m 10` 探它会拿到 `http=000`，**看起来像服务挂了，其实是环境** → 判据要么 `-m 45`，要么先把 `mall-mongo` 起起来。起容器后组件全 UP（含 `sentinel`）。
@@ -136,7 +162,7 @@ spring.cloud.sentinel:
 |---|---|
 | 网关层 Sentinel（`sentinel-spring-cloud-gateway-v6x-adapter` + `GatewayFlowRule`） | ✅ **2026-10-11 批305 已做并实测**（路由粒度真 429 + 正负对照 + 跨重启持久化），见 §3.4。⚠️ 只到**路由粒度**，路径级 `/seckill/**` 归 portal MVC 层 |
 | `mall-admin`/`mall-search` 等模块接入 | 未做（`mall-admin` 当前没起，无实测条件） |
-| Nacos 持久规则源 | ✅ **网关侧 2026-10-11 批305 已接**（`spring.cloud.sentinel.datasource.flow.nacos.*`，dataId `mall-gateway-flow-rules.json`，见 §3.4）。⚠️ **portal MVC 层仍用 dashboard 内存态**（重启即丢）⇒ 细口径那一层接数据源是**另一条待办**（D17 只收口了网关侧这一半） |
+| Nacos 持久规则源 | ✅ **双侧已接（D17 收口）**：网关侧 = 批305（dataId `mall-gateway-flow-rules.json`，`rule-type: gw-flow`，见 §3.4）；portal MVC 侧 = 批306（dataId `mall-portal-flow-rules.json`，`rule-type: flow`，见 §3.5）。两侧都是「改 Nacos 即生效、重启不丢」 |
 | Prometheus / Grafana | 未装（无面板需求，actuator + Spring Boot Admin 已覆盖，见 D10） |
 | 生产阈值取值（`count` 该给多少） | 未定，属业务口径，与秒杀价/库存/限购数值同一批待用户拍板 |
 

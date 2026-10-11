@@ -11,6 +11,19 @@ spring:
       transport:
         dashboard: localhost:8858
         port: 8719 #客户端命令端口，固定值便于 dashboard 回连
+      # 批306 · 规则源：portal MVC 层（细口径，路径粒度）改从 Nacos 读 —— 收口 D17 的另一半
+      #（网关侧半幅见批305 / docs/backend/observability.md §3.4）。
+      # 🔴 本段必须挂在 spring.cloud.sentinel 下；落错一级会被**静默忽略**（数据源不建、规则恒 0、不报错）。
+      # rule-type=flow ⇒ 标准 FlowRule（MVC 资源名 = 请求路径，如 /seckill/sessions）。
+      # 改阈值只改 Nacos 这条 dataId，portal 下个拉取周期生效、**不必重启**。
+      datasource:
+        flow:
+          nacos:
+            server-addr: localhost:8848
+            dataId: mall-portal-flow-rules.json
+            groupId: DEFAULT_GROUP
+            data-type: json
+            rule-type: flow
   mvc:
     pathmatch:
       matching-strategy: ant_path_matcher

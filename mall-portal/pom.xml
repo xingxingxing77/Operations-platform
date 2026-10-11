@@ -32,6 +32,22 @@
             <groupId>com.alibaba.cloud</groupId>
             <artifactId>spring-cloud-starter-alibaba-sentinel</artifactId>
         </dependency>
+        <!-- 批306 · 收口 D17 的另一半：portal MVC 层规则改从 Nacos 读，重启不丢。
+             starter 只带 datasource 抽象、不带 Nacos 实现 ⇒ 必须显式引这一枚（jar 已在本地仓，BOM 管 1.8.9）。
+             🔴 必须排除 nacos-logback-adapter-12：本仓 `spring-cloud-starter-alibaba-nacos-discovery`
+             自己就排除了它（其 pom 的 exclusion 原文），而本依赖在 pom 里比 discovery **更靠前** ⇒
+             不排除则 Maven 取这份无排除的 nacos-client，会去找本地仓**不存在**的
+             `nacos-logback-adapter-12-3.0.3.jar`（只有 pom）⇒ 离线构建直接失败。 -->
+        <dependency>
+            <groupId>com.alibaba.csp</groupId>
+            <artifactId>sentinel-datasource-nacos</artifactId>
+            <exclusions>
+                <exclusion>
+                    <groupId>com.alibaba.nacos</groupId>
+                    <artifactId>nacos-logback-adapter-12</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
         <dependency>
             <groupId>com.dev.mall</groupId>
             <artifactId>mall-mbg</artifactId>
