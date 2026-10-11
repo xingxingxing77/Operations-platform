@@ -1,0 +1,221 @@
+{
+ "note": "RAG1 两枪的摘要（批·RAG 链）。原始逐档在 gitignore 的 bench/out/rag1_*.json。",
+ "shotA_size_x_k": {
+  "question": "融合后候选长度 size × k 的交互（批269 起挂着没测）",
+  "runs": {
+   "size10": {
+    "wall": 281.09,
+    "evaluated": 999,
+    "baseVsReal": {
+     "orderMismatches": 0,
+     "ndcgMismatches": 0,
+     "cases": 999
+    },
+    "union": {
+     "cases": 999,
+     "unionMin": 10,
+     "unionMax": 20,
+     "unionMean": 16.31,
+     "casesUnionLeSize": 103
+    }
+   },
+   "size20": {
+    "wall": 285.36,
+    "evaluated": 999,
+    "baseVsReal": {
+     "orderMismatches": 0,
+     "ndcgMismatches": 0,
+     "cases": 999
+    },
+    "union": {
+     "cases": 999,
+     "unionMin": 10,
+     "unionMax": 20,
+     "unionMean": 16.31,
+     "casesUnionLeSize": 999
+    }
+   },
+   "size30": {
+    "wall": 285.3,
+    "evaluated": 999,
+    "baseVsReal": {
+     "orderMismatches": 0,
+     "ndcgMismatches": 0,
+     "cases": 999
+    },
+    "union": {
+     "cases": 999,
+     "unionMin": 10,
+     "unionMax": 20,
+     "unionMean": 16.31,
+     "casesUnionLeSize": 999
+    }
+   }
+  },
+  "tiers_size20": {
+   "1": {
+    "ndcg": 0.6986,
+    "precision": 0.613,
+    "longtailRel": -0.073701,
+    "setChanged": 0,
+    "changed": 552
+   },
+   "3": {
+    "ndcg": 0.7005,
+    "precision": 0.613,
+    "longtailRel": 0.016018,
+    "setChanged": 0,
+    "changed": 432
+   },
+   "10": {
+    "ndcg": 0.6969,
+    "precision": 0.613,
+    "longtailRel": -0.013815,
+    "setChanged": 0,
+    "changed": 69
+   },
+   "20": {
+    "ndcg": 0.6972,
+    "precision": 0.613,
+    "longtailRel": 0.0,
+    "setChanged": 0,
+    "changed": 24
+   },
+   "30": {
+    "ndcg": 0.697,
+    "precision": 0.613,
+    "longtailRel": 0.0,
+    "setChanged": 0,
+    "changed": 1
+   },
+   "45": {
+    "ndcg": 0.697,
+    "precision": 0.613,
+    "longtailRel": 0.0,
+    "setChanged": 0,
+    "changed": 0
+   },
+   "60": {
+    "ndcg": 0.697,
+    "precision": 0.613,
+    "longtailRel": 0.0,
+    "setChanged": 0,
+    "changed": 0
+   },
+   "80": {
+    "ndcg": 0.697,
+    "precision": 0.613,
+    "longtailRel": 0.0,
+    "setChanged": 0,
+    "changed": 0
+   },
+   "100": {
+    "ndcg": 0.697,
+    "precision": 0.613,
+    "longtailRel": 0.0,
+    "setChanged": 0,
+    "changed": 0
+   },
+   "150": {
+    "ndcg": 0.697,
+    "precision": 0.613,
+    "longtailRel": 0.0,
+    "setChanged": 0,
+    "changed": 0
+   },
+   "250": {
+    "ndcg": 0.697,
+    "precision": 0.613,
+    "longtailRel": 0.0,
+    "setChanged": 0,
+    "changed": 0
+   },
+   "500": {
+    "ndcg": 0.697,
+    "precision": 0.613,
+    "longtailRel": 0.0,
+    "setChanged": 0,
+    "changed": 0
+   }
+  },
+  "reading": "size=20（= 生产 top_n = max(k=10, pool=20)）与 size=30 的十二档**逐格相同**；size=10 与 size=20 的差异**只在 k=1 那一行**（影响面两栏 setChanged 4→0 / changed 552→432），k≥3 全部逐格相同。",
+  "why": "两路并集最多 20 条（unionMax=20，casesUnionLeSize 在 size=20 时 =999）⇒ size≥20 时融合**保留整个并集**，交出去的 top-10 与 size=10 时同形；size 只决定**喂给精排的池子有多满**。",
+  "selfCorrection": "我先前那句「前两批的读数不是在生产那档融合长度下量的」**是错的** —— 融合那一步对 size 不敏感（k≥3）。"
+ },
+ "shotB_end_to_end_with_rerank": {
+  "question": "含 L1 精排的端到端，k=3 相对 k=60 还有没有收益",
+  "config": "--bench-index ai_bench_product_vector --rerank-base 127.0.0.1:8011 --rerank-pool 20（= 生产 rerank.candidates）",
+  "k60": {
+   "overall": {
+    "cases": 999,
+    "recall": 0.3632,
+    "mrr": 0.7721,
+    "ndcg": 0.7539,
+    "noanswer": 0.0,
+    "bm25LegRecall": 0.3067,
+    "knnLegRecall": 0.3457,
+    "precision": 0.6278,
+    "recallCeiling": 0.4331,
+    "bm25LegPrecision": 0.613,
+    "knnLegPrecision": 0.6088,
+    "relevantAvg": 96.9
+   },
+   "byTypeNdcg": {
+    "attr": 1.0,
+    "colloquial": 0.697399,
+    "crosslingual": 0.90702,
+    "exact": 0.852571,
+    "longtail": 0.576815,
+    "noanswer": 0,
+    "paraphrase": 0.906752,
+    "price": 0.991827,
+    "typo": 0.854141
+   },
+   "wall": 1418.27,
+   "rerankAppliedCases": 999,
+   "rerankCandidates": {
+    "min": 20,
+    "max": 20,
+    "mean": 20.0
+   }
+  },
+  "k3": {
+   "overall": {
+    "cases": 999,
+    "recall": 0.3632,
+    "mrr": 0.7721,
+    "ndcg": 0.7539,
+    "noanswer": 0.0,
+    "bm25LegRecall": 0.3067,
+    "knnLegRecall": 0.3457,
+    "precision": 0.6278,
+    "recallCeiling": 0.4331,
+    "bm25LegPrecision": 0.613,
+    "knnLegPrecision": 0.6088,
+    "relevantAvg": 96.9
+   },
+   "byTypeNdcg": {
+    "attr": 1.0,
+    "colloquial": 0.697399,
+    "crosslingual": 0.90702,
+    "exact": 0.852571,
+    "longtail": 0.576815,
+    "noanswer": 0,
+    "paraphrase": 0.906752,
+    "price": 0.991827,
+    "typo": 0.854141
+   },
+   "wall": 1411.02,
+   "rerankAppliedCases": 999,
+   "rerankCandidates": {
+    "min": 20,
+    "max": 20,
+    "mean": 20.0
+   }
+  },
+  "reading": "**两枪完全相同**：overall ndcg 0.7539 / precision 0.6278 / mrr 0.7721 一字不差，逐切片 ndcg 也全部相同。",
+  "why": "池子 = 两路并集（≤20）⇒ k 只改**池内次序**；cross-encoder 是逐条打分的 ⇒ 次序不改它的输出。",
+  "verdict": "⇒ `rrf_k` 在**生产配置下是惰性的**：60→3 端到端**零收益**（连融合档那 +1.60% 都到不了用户）。维持 60。"
+ },
+ "envTrap": "侧车与本枪**都读 `MALL_INTERNAL_TOKEN`**（fail-closed）：客户端没带 ⇒ `bench_eval` 自己就拒跑；侧车没带 ⇒ 每发 503。两处必须带同一枚（值不打印）。"
+}
