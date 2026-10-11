@@ -55,7 +55,8 @@ WHERE id = #{orderId} AND status = 0 AND delete_status = 0
 
 | 顺序 | 门 | 落点 |
 |---|---|---|
-| ① | 总开关 `alipay.refund.enabled`（**默认 false**）——🔴 批14 起它**不住在服务里了**，改由所选通道自己答：`RefundChannel.ensureUsable()` | 服务侧 `:64` 第一行调用；实现在 `AlipayRefundChannel:42-46`（未开即失败，文案带开关名）。选到 `local` 桩时这一步恒通过 ⇒ 顺序判据由 `RefundStatusGateTest.switchIsCheckedBeforeStatus` 用**真通道 bean**钉住 |
+| ① | 总开关 `alipay.refund.enabled`（**默认 false**）——🔴 批14 起它**不住在服务里了**，改由所选通道自己答：`RefundChannel.ensureUsable()` | 服务侧 `:64` 第一行调用；实现在 `AlipayRefundChannel:78-80`（未开即失败，文案带开关名）。选到 `local` 桩时这一步恒通过 ⇒ 顺序判据由 `RefundStatusGateTest.switchIsCheckedBeforeStatus` 用**真通道 bean**钉住 |
+| 🔴 ①′ | **凭据四格就绪**（批297 · A5 新增）：`alipay.gatewayUrl` / `alipay.appId` / `alipay.appPrivateKey` / `alipay.alipayPublicKey` 缺一格、或仍是仓库副本里那串占位值（`CHANGE_ME`、`your appId`、`your alipayPublicKey`、`your appPrivateKey`）⇒ 拒，并**点名缺哪几格** | `AlipayRefundChannel:81-85`（清单函数 `:97-104`）。🔴 它排在 ① 之后、② 之前 ⇒ 与 ④′ 同一条理由：**缺凭据的一方不许占幂等号**（`RefundStatusGateTest.enabledSwitchWithoutCredentialsBindsNothing` 断 `bindings==0` 且 `statusUpdates==0`）。为什么需要这一格：① 与 ①′ 是两个**互相独立**的状态，「开关先置 true、密钥还没换」这种半配会被 ① 读成「通道可用」，然后先占 `RF{applyId}-1`、再撞 SDK 签名异常、最后写 `refund_status=2` —— 报错读起来像代码坏了。同族口径来自 `AliyunSmsChannel.ensureUsable`（`:99-102`，凭据留空即拒） |
 | ② | 申请存在 | `:65-68`，`selectRefundContext` 为 null 即失败 |
 | ③ | 申请状态必须是 **2 已完成**（`APPLY_FINISHED=2`） | `:73-75`。🔴 原值是 1，而 1 在 `mall.sql:760` 里是「退货中」⇒ 门判错状态、货未收回即可退款，2026-09-22 修正并登记 **T-45**；两侧口径由 `RefundStatusGateTest` 钉住 |
 | ④ | 已退成功直接返回上下文（**不再调通道**） | `:76-78` |
@@ -129,12 +130,36 @@ WHERE id = #{orderId} AND status = 0 AND delete_status = 0
 UPDATE oms_order_return_apply SET refund_trade_no = #{refundTradeNo}, refund_amount = #{refundAmount}, refund_status = 0
 WHERE id = #{applyId} AND refund_trade_no IS NULL
 ```
-⇒ 「先落号再调通道」（`bindRefundTrade` 在 `:87`，整段 `:82-92`）：崩在中间也不会丢幂等键，重跑读到已有 `refund_trade_no` 就不再新建。🔴 **T-47（2026-09-22）**：这里原来不看受影响行数，于是并发下抢输的线程也会往下调通道，"幂等"实际只剩支付宝按 `out_request_no` 去重兜底；现改为 `bind == 0` 即重读上下文 —— 赢家已退成功走幂等短路，否则抛「该退货申请的退款正在处理中，请勿重复提交」，**只有抢到才调通道**（`RefundIdempotencyGateTest` 3 条钉住，含阳性对照）。
+⇒ 「先落号再调通道」（`bindRefundTrade` 在 `:87`，整段 `:82-92`）：崩在中间也不会丢幂等键，重跑读到已有 `refund_trade_no` 就不再新建。🔴 **T-47（2026-09-22）**：这里原来不看受影响行数，于是并发下抢输的线程也会往下调通道，"幂等"实际只剩支付宝按 `out_request_no` 去重兜底；现改为 `bind == 0` 即重读上下文 —— 赢家已退成功走幂等短路，否则抛「该退货申请的退款正在处理中，请勿重复提交」，**只有抢到才调通道**（`RefundIdempotencyGateTest` 钉住，含阳性对照 `winningTheBindRaceDoesReachTheChannel`。🔴 批297 现读该类 `Tests run: 4` —— 本文件此前一直写「3 条」，那是 `0c84359`（T-47 那一批）的话，第四条 `unknownResultIsAskedByQueryBeforeBeingResent` 由 `56d1da4`（批14）与 ⑤′ 同批加进来时没登记 ⇒ 数字漂了 9 批，此处按读数更正）。
 ⚠️ 现状：`updateRefundStatus`（`PortalPaymentDao.xml:33-37`）是**无条件按 id 更新**，状态迁移的约束在调用侧与 SQL 条件（`refund_trade_no IS NULL`）上，不在这一句里。
 
 ⚠️ **这张表是 09-22 的读数，今天不再可复现**：那时没有 `mall.refund.channel` 这个键，dev 也只有真通道一条路 ⇒ 「带对凭据」停在总开关。
 批14 之后 `application-dev.yml` 配的是 `local` ⇒ 同样四步走法今天会**进到链路并真回填 `refund_status=1`（🔴 钱没动）**。
 要在 dev 复现当年那行「被总开关挡下」，得显式把通道切回 `alipay`。
+
+## 4.2 退款结果的两步回填：**号在调用通道之前、状态在通道成功之后**（批297 · A5 读码现证）
+
+A5 那条待办原话是「`refund_trade_no` 成功回调侧回填」。🔴 读码判定：**这一格不需要"补"** —— 本仓的形状是
+刻意把「落号」放在调通道**之前**，成功侧只写状态。两处都不在《未验清单》里，它们是已交付的契约：
+
+| 哪一步 | 写什么 | 落点 | 被哪条判据钉着 |
+|---|---|---|---|
+| 落号（调用之前） | `refund_trade_no = RF{applyId}-1`、`refund_amount`、`refund_status = 0` | 服务 `AlipayRefundServiceImpl:93-105` ⇒ SQL `PortalPaymentDao.xml:24-31`（条件 `AND refund_trade_no IS NULL`，影响 0 行即别人抢到了） | `RefundIdempotencyGateTest`（4 条，含阳性对照）；IT `stubChannelExecutesRefundAndWritesBackTradeNoAndStatus`（`RefundChannelLocalIT:172-184`，断到 `RF{id}-1` 与 `refund_amount` 逐值） |
+| 成功回填 | `refund_status = 1` + 按 `order_id` 退券 | `markRefunded` `:133-145` ⇒ SQL `PortalPaymentDao.xml:33-37` | 同上一条 IT 的 `refundStatus(APPLY_OK) == 1`（库里回读，不是服务返回值）；退券两格见 §4.5 |
+| 查单兜底回填 | 同上（同一个 `markRefunded`，⛔ 不是第二条写成功态的代码） | `:106-118` 里 `:111` | IT `unknownResultIsResolvedByQueryInsteadOfResending`（`:209-227`：断查单恰好 1 次、**重发 0 次**） |
+| 失败/未知 | `refund_status = 2`，**号不换** | `invokeChannel` `:152-172`（异常与 false 两路都写 2） | `:158` 的注释即契约：「单号绝不更换，重发在支付宝侧仍是同一笔退款请求，不会二次退钱」 |
+
+⛔ **不要在成功分支里"再回填一次号"**：换号 = 支付宝把它看成另一笔退款 = 二次出钱。
+幂等键只在 `refund_trade_no IS NULL` 那一刻生成一次，之后这一列只读（`buildRefundTradeNo` `:57-59` 只用序号 1）。
+这条读码结论是 A5 那格待办的真实边界：**能补的是「凭据就绪」那一问（§4 表 ①′），不是回填本身。**
+
+残余的两处真实边界（不是本批引入的，登记在册）：
+① `updateRefundStatus` 是无条件 `WHERE id = ?`（`:33-37`），状态迁移的约束在调用侧与 `refund_trade_no IS NULL` 那半上；
+② 真通道的 `queryRefunded` 恒 `null`（`AlipayRefundChannel:140`，`alipay.trade.fastpay.refund.query` 没接），
+⇒ 「请求已发出、响应未写回」那个窗口在真通道上只能靠重入时**原号重发**，由支付宝按 `out_request_no` 去重兜底。
+
+> 门序表标题仍写「五道门」：①′ 是 ① 那一步（`ensureUsable()`）里的**第二问**，不是第六道业务门 ——
+> ①②③④④′⑤⑤′⑥ 的编号与行号保持批296 校准后的现值，⛔ 别再漂一次。
 
 ## 4.5 退款与券/积分：✅ **退款成功即退还该单用掉的券**（用户 2026-10-05 裁决，批176 已实施）
 
@@ -187,8 +212,59 @@ WHERE id = #{applyId} AND refund_trade_no IS NULL
 | 真实支付宝通道（验签成功分支、退款成功分支） | ⚠️ **未验**（无沙箱密钥），只有失败路径与代码证据。🔴 **批14 不许它被勾掉**：本批抽的是接缝，`local` 桩的成功是它自己答应的，一条真通道读数都没有；真通道的退款查询（`alipay.trade.fastpay.refund.query`）也没接——`AlipayRefundChannel.queryRefunded` 恒 `null` 是**刻意**的（没有一手返回形状就不写分支） |
 | `order_sn` 的唯一索引 | ⚠️ 本轮未查 DDL ⇒ 不写结论 |
 | 幂等：顺序/并发/超时扫描不扫已付单 | ✅ **已进网**（`PaymentCallbackIT`，`docs/testing.md` §18） |
-| 退款入口后台化（Q9） | 🟡 **代码已改完，未起服务实测**：C 端入口删除、后台入口 + Feign 转调、内部凭据守卫（无默认值 fail-loud）都已落地；`mvn -o test` 55 条只覆盖纯单测层 ⇒ 三条真跑判据（后台正向 / 会员打旧路径 404 / 直连 `:8085` 无凭据被拒）要等 Q9-c 起 portal + admin 两个 JVM |
+| 退款入口后台化（Q9） | ✅ **真跑已实测（2026-09-22 13:4x，§4.1 那张表）**：三条判据各有读数 —— 后台正向（`POST :8080/returnApply/4/refund` 带 token ⇒ `code:500` 那句开关文案 = 进到业务层、Feign 凭据被接受）、会员打的旧路径（真 HTTP 404）、直连 `:8085` 无凭据（真 HTTP 401）。🔴 批297 把这行从 🟡 翻成 ✅ 的依据是**盘上的 §4.1 读数**，不是新跑的一枪；那一档读数量的是**开关挡住之前**的形状，⛔ 别拿它当「退款成功已实测」（那是下面第 1 行，仍然未验）。⚠️ 边界照 §4.1 那句写：这批之后 dev 换成 `local` 桩，同样走法今天会进到链路并真回填 `refund_status=1`（钱没动） |
 | 退款成功回写 `refund_status=1` 的通道异步通知 | ⚠️ 本轮读码未见独立回调入口 ⇒ 记为「未确证」，别当已实现。⇒ 所以「请求已发出、响应未写回」那个窗口现在只有**重入时先查单**这一条补账路（`⑤′`），而它对真通道恒答 `null` |
-| 退款链路的**形状**（号规则 / 回填 / 不重发 / 两道资损门） | ✅ **09-23 批14 进网**：`RefundChannelLocalIT` 6 条（真 MySQL + `local` 桩 + `@SpringBootTest`）+ `RefundChannelSelectionTest` 3 条（prod 拿不到桩）+ 两份 refund 单测换证据形状。🔴 交账口径：这些绿证明的是**我方代码**，桩的读数一律标「通道未验」 |
-| 退款与券：**不退券** 是现状还是缺陷 | 🟡 **口径已立、判据已进网（批168，§4.5）；「要不要改成退券」归用户拍**（实现四要点已登记在 §4.5） |
+| 退款链路的**形状**（号规则 / 回填 / 不重发 / 两道资损门） | ✅ **09-23 批14 进网**：`RefundChannelLocalIT` 9 条（真 MySQL + `local` 桩 + `@SpringBootTest`；批168/176 各加一条、批296 加单号门一条 ⇒ 本文件此前写的「6 条」是批14 那档的数）+ `RefundChannelSelectionTest` 3 条（prod 拿不到桩）+ 两份 refund 单测换证据形状。🔴 交账口径：这些绿证明的是**我方代码**，桩的读数一律标「通道未验」 |
+| 🔴 退款通道的**凭据就绪自检**（①′，批297 新增） | ✅ **我方那一半已实测**（单测 5 条 + 服务侧 1 条，`docs/testing.md` §102）：缺哪几格点名哪几格、占位串不算凭据、缺凭据时**不占幂等号**。**⚠️ 但这一格不把上面第 1 行翻绿** —— 它证明的是「配置读得到」，不是「支付宝收下了这笔」 |
+| 退款与券：**不退券** 是现状还是缺陷 | ✅ **用户 2026-10-05 已裁决「退款要退券」，批176 已实施**（§4.5 上半：两条成功路径合进同一个 `markRefunded`，按 `order_id` 精确回退，`RefundChannelLocalIT` 判据①②）。🔴 批297 把这行从 🟡 翻成 ✅，依据是盘上的 §4.5 与 `AlipayRefundServiceImpl:49-51/136` 那三行代码，不是本批新跑的读数。⚠️ 仍未决的同族只剩**积分**（`use_integration` 零退还，归 **D76/P-23**「入账时点」那条，链上第 7 行批299/A4） |
 | `updateRefundStatus` 无状态守卫（`WHERE id=?`） | ⚪ 现证登记（批14）：与 `T-42` 同族的「先写再说」形状。本批的查单分支只从状态 0 进入，不构成回退面，但这扇门本身没有闸门 ⇒ 留给统一处置 |
+
+## 6. 🔴「给凭据即完工」清单（批297 · A5 · 用户 2026-10-11 口径）
+
+用户原话（逐字）：**「A5 只要做好功能和业务正常即可，通过的标准就是我只要给真凭据就算完工，但是目前我不给凭证，你只要确保功能正常就算完工。」**
+⇒ 本批的完工定义 = **功能与业务正常（用 `local` 桩证明）**，⛔ 不是「通道验通」。这一节是给**凭据到位那一刻**准备的操作单：
+🔴 三处、一条命令、四格；⛔ 不许为了跑通把凭据写进文件/提交信息/对话（真值只在 Nacos 的 `ENC(...)` 与环境变量）。
+
+### 6.1 凭据一到，只填这三处
+
+| 处 | 填什么 | 在哪填 | 填错的后果（都有判据钉着） |
+|---|---|---|---|
+| **1** | 三枚凭据：`alipay.appId`、`alipay.appPrivateKey`、`alipay.alipayPublicKey` | **Nacos 里那枚 `mall-portal` 的 prod/dev dataId**（仓库副本 `config/portal/mall-portal-prod.yaml:33-35` 与 `mall-portal-dev.yaml:33-35` 现在放的是占位串 `your appId` / `your alipayPublicKey` / `CHANGE_ME`(dev) / `your appPrivateKey`(prod)，改副本不生效） | ①′ 当场拒并**点名缺哪几格**（`AlipayRefundChannel:81-85`，配置名用的就是 Nacos 里看得见的写法）；占位串没换掉也算没配（`:57` 那张占位集） |
+| **2** | `alipay.refund.enabled: true` | `mall-portal/src/main/resources/application.yml:113-114`（或在 Nacos 覆盖同名键） | 没改 ⇒ 报的是 ① 那句「退款通道未开启（alipay.refund.enabled=false）」，⛔ 别把它读成凭据不对 —— 两句文案不同就是为了让这两种情况分得开 |
+| **3** | 通道选择：`mall.refund.channel` 置为 `alipay` | dev 现在写死 `local`（`application-dev.yml:26`）⇒ 要在 dev 打沙箱就改这一行；**prod 不用改**（`application.yml:190` 基线就是 `alipay`，`AlipayRefundChannel:27` 的 `matchIfMissing=true`） | 忘了改 ⇒ 拿的是 `local` 桩，日志里会出现 `【通道未验】local 退款桩生效`（`LocalStubRefundChannel:50`）且 `refund_status` 真被写成 1 而**钱没动**（这条日志就是它的报警器） |
+
+⚪ 还有第四格**不算完工条件**：`alipay.guard.check-seller-id`（`application.yml:110`，现值 `false`，注释写「生产必须置 true 并填 seller-id」）—— 它管的是**支付回调**验签，不在退款链上；退款的成功判据只有 `response.isSuccess()` 一条（`AlipayRefundChannel:129`）。
+
+### 6.2 凭据到位后跑的这一条命令（零花费自检，⛔ 不动钱）
+
+前置：按 §3.9 那两把钥匙起 `mall-portal`（`mall.refund.channel=alipay` + `alipay.refund.enabled=true`），然后——
+
+```bash
+MSYS_NO_PATHCONV=1 curl -s -X POST "http://localhost:8085/internal/returnApply/999999999/refund" \
+  -H "X-Mall-Internal-Token: ${MALL_INTERNAL_TOKEN}"
+```
+
+**读的是返回文案，三种文案对应三处里的哪一处没填**（这条命令不需要真订单、不发支付宝请求、库里也不会多出行 —— 用的是一枚不存在的申请号）：
+
+| 返回的 `message` | 意思 | 下一步 |
+|---|---|---|
+| `缺少内部凭据` / 真 HTTP 401 | 请求头没带上或 `MALL_INTERNAL_TOKEN` 不对 | 先修凭据之外的这半（守卫与支付宝无关） |
+| `退款通道未开启（alipay.refund.enabled=false）…` | 第 **2** 处没生效 | 改 `alipay.refund.enabled` 后重启再看 |
+| `支付宝退款凭据未配置完整，缺：alipay.xxx …` | 第 **1** 处漏了文案里点名那几格（含"忘换占位符"） | 照点名补格，四格齐了这条自然消失 |
+| `退货申请不存在` | 🔴 **①与①′都过了 = 凭据读得到、通道自检放行** | 可以进 6.3 的第 ② 格 |
+
+⚠️ 最后一行只证明**我方读到了配置**，不证明支付宝收下了这笔 —— 它**不许**用来把 §5 表第一行（真通道）从 ⚠️ 翻绿。
+
+### 6.3 勾这四格才算完工（每格都写清"量哪个读数、落哪个文件"）
+
+| 格 | 判据（沙箱一手读数） | 怎么量 | 现在 |
+|---|---|---|---|
+| ① | **通道就绪自检放行** | 6.2 那条 curl 回 `退货申请不存在` | 🟡 工装已就位（①′ 有 6 条判据钉着），读数等凭据 |
+| ② | **一笔真退款成功** | 沙箱下单并支付 ⇒ `create` 申请 ⇒ `express` 或后台 `status=2` 填 `companyNo`（④′ 那格要过）⇒ 后台 `POST /mall-admin/returnApply/{id}/refund` ⇒ 库里 `refund_status=1`、`refund_amount` 与申请金额逐值相等、响应 `fund_change` 有值 | 🟡 未验（形状由 `RefundChannelLocalIT.stubChannelExecutesRefundAndWritesBackTradeNoAndStatus` 钉，桩的读数按「通道未验」交账） |
+| ③ | **同一枚申请再点一次不重复出钱** | 再打一次后台那条 ⇒ 通道调用 0 增量、`refund_trade_no` 逐字仍是 `RF{applyId}-1`、`refund_status` 仍 1；🔴 并用**沙箱控制台的对账单**证只有一笔退款记录（我方计数不能替代通道侧那一格） | 🟡 未验（我方侧由 `alreadyRefundedApplyDoesNotTouchTheChannelAgain` + 服务短路 `:76-78` 钉） |
+| ④ | **失败/未知不吞、原号可重发** | 造一次明确失败（金额超实付 ⇒ 服务端挡；或沙箱余额不足 ⇒ 通道答 false）⇒ `refund_status=2`、号不换、再点一次走的是**同一枚** `out_request_no`；支付宝侧对同一 `out_request_no` 只认一笔 | 🟡 未验（我方侧由 `RefundIdempotencyGateTest` 4 条 + `invokeChannel:152-172` 钉） |
+
+🔴 **勾法**：②③④ 三格拿到沙箱一手读数之后，才允许把 §5 表第 1 行「真实支付宝通道（验签成功分支、退款成功分支）」从 ⚠️ 改成 ✅，
+并在同一格里写清三时刻（源码 mtime、`target/classes/*.class` mtime、进程 StartTime + PID）与那笔沙箱订单号 —— 只有 ① 的话这格仍然不许勾。
+⛔ 也别把 ②③④ 顺手做成「接退款查单」：`alipay.trade.fastpay.refund.query` 是另一件事（`AlipayRefundChannel.queryRefunded` 恒 `null` 是刻意的），要单独成批带判据。
+

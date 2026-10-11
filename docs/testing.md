@@ -2461,3 +2461,54 @@ D92 四步硬序没有被触发的对象；② 退款只有**一条**出钱路�
 
 **通道口径照旧**：`alipay.refund.enabled` 保持 `false`、`mall.refund.channel=local` ⇒
 以上全部是**形状读数**，真支付宝通道未验（§4 表里那格 ⚠️ 不许勾）。
+
+## 102. A5 支付宝功能面：凭据就绪守卫 ①′ 的判据与三发变异（批297 · 链上第 5 行 · 门禁 **434 → 440**）
+
+这批量的是「我方那道守卫装没装、装在哪」，⛔ 不是「支付宝收下了这笔」—— `alipay.refund.enabled` 保持 `false`、
+`mall.refund.channel` 在 dev/IT 都是 `local` ⇒ 所有通道侧读数一律 **通道未验**（用户 10-11 03:0x 口径见 **D94**）。
+
+**落点**：`AlipayRefundChannel.ensureUsable()` 的第二问（`:81-85`）+ 清单函数 `unconfiguredCredentials()`（`:97-104`，包级可见给判据）
++ 占位集 `REPO_PLACEHOLDERS`（`:57`）。读的是 `AlipayConfig` 那枚对象，🔴 与 `AlipayClientConfig:17` 建客户端用的是**同一份真值**
+（⛔ 不是再抄一份 `@Value`：抄第二份就会出现「守卫视的那格和客户端实际用的那格不是同一格」，那种守卫恒真＝没装）。
+
+**判据 6 条**（一枚新类 5 条 + 服务侧 1 条）：
+- `AlipayRefundChannelCredentialTest` —— 阳性对照 `fullyConfiguredChannelIsUsable`（四格齐 ⇒ 放行）；
+  顺序 `switchIsReportedBeforeCredentials`（开关没开时报的是开关那句、⛔ 不同时报凭据）；
+  逐格点名 `eachMissingCredentialIsNamed`（四格 × {null, 空白串} 八趟）；
+  占位值 `repoPlaceholderValuesAreRejected`（`your appId` / `your alipayPublicKey` / `CHANGE_ME` / `your appPrivateKey` / 带空格版，
+  🔴 每格**两半**都断：既断被点名、也断 `ensureUsable()` 当场拒；阳性对照 = `9021000yourownappid12345` 这种含 `your` 子串的真值形状必须放行）；
+  多格齐缺 `multipleMissingCredentialsAreAllListed`（一次列全，⛔ 不许修一格报一格）。
+- `RefundStatusGateTest.enabledSwitchWithoutCredentialsBindsNothing` —— 钱的影响面：`bindings == 0` 且 `statusUpdates == 0`
+  （缺凭据不许占 `RF4-1`；占了之后重发会被读成「正在处理中」）。
+
+**读数**（跑前先删同名旧报告，报完 `ls -la` 核 XML 在盘）：
+定向 `mvn -o -pl mall-portal test "-Dtest=AlipayRefundChannelCredentialTest,RefundStatusGateTest,RefundChannelSelectionTest,RefundIdempotencyGateTest,AlipayRefundServiceTest"`
+⇒ `Tests run: 22, Failures: 0, Errors: 0, Skipped: 0` / BUILD SUCCESS（逐类 3 + 4 + 7 + 5 + 3）。
+门禁 `mvn -o test` ⇒ **440 全绿 / BUILD SUCCESS / 27.845 s / F=E=skip=0**，逐模块 `32 + 0 + 130 + 37 + 231 + 0 + 10 = 440` 自证。
+🔴 增量唯一来源 = portal 那一档 225 → **231**（+6 全属本批两枚文件），⛔ 别处一枚没动。
+工装日志在盘：`.qoder-tmp/b297/gate.log`（第一枪 440）、`gate2.log`（终态那一枪 440 / 27.845 s）、`targeted.log`、`targeted2.log`、`mut-run.log`。
+
+**变异三发**（`.qoder-tmp/b297/mutate.py`，还原在 `finally`，逐发核 sha256）：
+
+| 发 | 刀口 | 红几条 | 红的用例 |
+|---|---|---|---|
+| M1 | 摘掉 `ensureUsable()` 里整格凭据守卫（只看开关） | **4** | `eachMissingCredentialIsNamed` / `multipleMissingCredentialsAreAllListed` / `repoPlaceholderValuesAreRejected` / `enabledSwitchWithoutCredentialsBindsNothing` |
+| M2 | 占位集 `REPO_PLACEHOLDERS` 清空（忘换占位符不再被拒） | **1** | `repoPlaceholderValuesAreRejected` |
+| M3 | 把服务里那句 `refundChannel.ensureUsable()` 挪到 `invokeChannel` 之前（= 落在幂等号之后） | **2** | `enabledSwitchWithoutCredentialsBindsNothing`（`bindings` 变 1）+ `switchIsCheckedBeforeStatus`（报的是「尚未处理完成」而非开关文案） |
+
+🔴 **M1 的第一版只红 3 条，存活的那一条正是 `repoPlaceholderValuesAreRejected`** —— 那一格当时只断 `unconfiguredCredentials()`
+返回的清单、没断 `ensureUsable()` 抛不抛 ⇒ 把守卫整个摘掉它照样绿。补上 `assertThrows` 后重跑 M1 才红 4 条。
+按 §6.2「变异证明」的原意记进台账：**存活那一发不是运气，是判据没牙**（这条是本批唯一由变异台反 Push 出来的判据改动）。
+
+**复原**：`AlipayRefundChannel.java` 变异前后逐字相等 `ca024aab953185ca7212de2211ee8b622f06d8f1dd80c0b35c60b065f39b87b0`；
+`AlipayRefundServiceImpl.java`（M3 动的那枚）`25d4f614ec9201a88cc0032e09840ca3eb25aba6347b9a8cc2b03ba55f2f1637`
+⇒ 与批296 台账里那一枚 **同一串**（`25d4f614…2f1637`），交叉证明本批没把主干留在变异态。
+⚠️ 收口态的 `AlipayRefundChannel.java` sha 与上面第一串**不同**：变异轮之后又改了注释里两处 yaml 行号引用
+（`mall-portal-prod.yaml:32-34` → `:33-35`）⇒ 零行为差异、零测试改动，如实登记这一格。
+
+**工装两条坑（入册）**：① `subprocess.run(["bash", "-c", …])` 在本机 PATH 上会解析到 **WSL 的 bash** ⇒
+`execvpe(/bin/bash) failed: No such file or directory`；改用 `["cmd", "/c", "mvn", …]` 直传参数列表
+（⛔ `shell=True`，⛔ 裸 `["mvn", …]` 是本机那条 `FileNotFoundError`）。
+② surefire 的行有两种形状：汇总 `Tests run: N, Failures: …` 与逐类 `… -- in 类名`。
+按 `split(",")` 取数会把首枚 `Tests run: 12` 当 `键:值` 而 `IndexError` ⇒ 用整行正则，
+且**先滤掉带 ` -- in ` 的逐类行**再取末条（否则双倍计数，12 会变 24）。

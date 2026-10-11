@@ -19,6 +19,9 @@ class RefundChannelSelectionTest {
             // AlipayRefundChannel 要注入 AlipayClient（真上下文里由 AlipayClientConfig 给），这里给个 mock，
             // 为的是让「选哪枚实现」这件事不被依赖缺失干扰
             .withBean(com.alipay.api.AlipayClient.class, () -> org.mockito.Mockito.mock(com.alipay.api.AlipayClient.class))
+            // 批297：真通道还多一份 AlipayConfig（凭据就绪守卫读的就是它，见 AlipayRefundChannel.unconfiguredCredentials）。
+            // 这里给一个四格全空的实例 ⇒ 本类只断「选到的是哪枚 bean」，不叫真通道的 ensureUsable()，所以空值不影响判据。
+            .withBean(com.dev.mall.portal.config.AlipayConfig.class, com.dev.mall.portal.config.AlipayConfig::new)
             .withUserConfiguration(AlipayRefundChannel.class, LocalStubRefundChannel.class);
 
     @Test

@@ -156,6 +156,31 @@ class RefundStatusGateTest {
         assertEquals(0, dao.bindings, "通道没开时连状态都不该去读、更不该落号");
     }
 
+    /**
+     * 批297（A5）· 通道就绪守卫的**钱的影响面**：开关被置 true、四格凭据还是空的 ⇒
+     * 必须挡在 {@code bindRefundTrade} 之前，一次都不许占幂等号。
+     *
+     * <p>为什么这条不是把上面两条再抄一遍：上面钉的是「开关没开」，本类新那格钉的是「开关开了但凭据没齐」——
+     * 半配状态恰恰是凭据到位那一刻最先撞到的形状（改了一格、漏了一格）。真通道在 dev/IT 都被
+     * {@code mall.refund.channel=local} 换掉 ⇒ 这条只能拿真 {@code AlipayRefundChannel} 直接量，
+     * 🔴 读数仍是「通道未验」，它证明的是我方那道守卫的位置，不是支付宝那边收下了这笔。
+     */
+    @Test
+    void enabledSwitchWithoutCredentialsBindsNothing() {
+        AlipayRefundChannel alipay = new AlipayRefundChannel();
+        ReflectionTestUtils.setField(alipay, "refundEnabled", true);
+        ReflectionTestUtils.setField(alipay, "alipayConfig", new com.dev.mall.portal.config.AlipayConfig());
+        // 状态 2 已完成 + 单号已填 + 金额合法：三道门全过，只剩凭据这一格
+        RefundContext c = ctx(2, null);
+        c.setCompanyNo("SF1234567890");
+        StubDao dao = new StubDao(c);
+
+        ApiException e = assertThrows(ApiException.class, () -> service(dao, alipay).refund(4L, "test"));
+        assertTrue(e.getMessage().contains("凭据"), e.getMessage());
+        assertEquals(0, dao.bindings, "🔴 缺凭据的一方不许把 RF4-1 占上（占了之后重发会被读成「正在处理中」）");
+        assertEquals(0, dao.statusUpdates, "凭据没齐更不许写退款状态");
+    }
+
     // ---------------- T-48①：退款前「退货物流单号非空」这道门 ----------------
     // 三条一起才成网：① 挡得住（空/空白串）② 阳性对照（有单号能一路走到通道）③ 顺序（不许挡在幂等短路前面）。
 
