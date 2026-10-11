@@ -581,3 +581,48 @@ JASYPT_ENCRYPTOR_PASSWORD=$(cat .qoder-tmp/b235/master.key)   mvn -o -pl mall-ga
 留下的与撤掉的要分清：**17.1 那三处脚本缺陷的修复保留**（手工跑同样会踩，且 `backup.log` 那一行现在能查），
 **计划任务与"每天一次"这个节奏归零** ⇒ 备份回到 `AGENTS.md §3.9` 那句「收口顺手跑一次」的人工纪律。
 ⛔ 后续 agent 不要再自行挂回去；要挂需要用户明说（17.2 的建法与两条限制原样留着，随时可用）。
+
+---
+
+## 18. CommerceMind 起第 8 件 `cm-zipkin` + 12 处发布口收进回环（2026-10-11 批302 · 链上第 10 行 = E6 + E3）
+
+**背景**：`docker-compose-commerce-mind.yml` 原先 7 件、**11 处宿主发布口全部隐式绑 `0.0.0.0`**（`"9200:9200"` 这种写法）。而 `mall-gateway`（`pom.xml:24-25`）与 `mall-portal`（`pom.xml:27-28`）都引了 `zipkin-reporter-brave`、两处 `application.yml` 都写了 `management.zipkin.tracing.endpoint: http://localhost:9411/api/v2/spans` + `sampling.probability: 1.0`（gateway:126-130 / portal:64-69）⇒ **没有 zipkin 时这两个服务声明了的 span 一直在静默丢弃**。
+
+**18.1 第 8 件 `cm-zipkin`（E6）**
+
+```yaml
+  zipkin:
+    image: openzipkin/zipkin:3
+    container_name: cm-zipkin
+    mem_limit: 640m
+    restart: "no"            # 照手动档，⛔ 不写回 unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      JAVA_OPTS: -Xms192m -Xmx320m -XX:MaxMetaspaceSize=112m -XX:+UseSerialGC
+    networks: [commercemind]
+    ports:
+      - "127.0.0.1:9411:9411"   # 宿主口与两处 yml 的 endpoint 同号 ⇒ 配置文件一行未改
+    healthcheck:
+      test: ["CMD", "sh", "-c", "wget -q -O /dev/null http://localhost:9411/api/v2/services || exit 1"]
+```
+存储用镜像默认 `memory`（不落盘）⇒ 容器重建即清空，dev 可接受（要留档的是 `logs/java/` 不是 span）。
+
+**18.2 旧手搓容器 `zipkin` 的去隐患**：本机原有一枚**不带 compose 标签**的 `zipkin`（2026-09-20 `docker run --name zipkin -p 9411:9411 openzipkin/zipkin`，网络 `bridge`、`restart: unless-stopped`）⇒ 引擎一重启就会自起、抢 `0.0.0.0:9411`、把 `restart:"no"` 的 `cm-zipkin` 挤掉。已 `docker update --restart=no zipkin`（**可逆**：`docker update --restart=unless-stopped zipkin` 一步还原；**未删除**）。彻底清理 `docker rm zipkin` **留用户**（删除不可逆）。
+
+**18.3 12 处发布口收进回环（E3）**：11 处既有口逐行加 `127.0.0.1:` 前缀（**端口号一位没改**）+ zipkin 的 9411 = 12。静态 `docker compose config` 现读 **`host_ip: 127.0.0.1` 计数 = 12**；运行态 `docker inspect … .HostConfig.PortBindings` **11/12 已 `HostIp=127.0.0.1`**（redis 6380 / nacos 8848+9848+8850 / rabbitmq 5673+15673 / es 9200 / mongo 27017 / minio 9000+9001 / zipkin 9411），**剩 1 处 = `cm-mysql` 的 3307**（用户持有那枚**未重建** ⇒ 仍 `0.0.0.0`，重建归用户）。
+
+**18.4 「非回环不可达」证法（阳性对照必配）**：本机 LAN IP `192.168.1.13` ——
+```bash
+python -c "import socket;[print(h,p,socket.socket().connect_ex((h,p))) for h,p in (('127.0.0.1',9411),('192.168.1.13',9411),('192.168.1.13',3307))]"
+# 127.0.0.1:9411 -> 0(通)  |  192.168.1.13:9411 -> 拒  |  192.168.1.13:3307 -> 0(通，因 cm-mysql 仍未回环)
+```
+即：回环化的口从**非回环地址连不上**（阳性对照：同口从回环连得上）；仍未回环的 `3307` 从 LAN 可连 —— 这条对照正是 E3 要消掉的面。
+
+**18.5 真 trace 落数（E6 门槛）**：起 `cm-nacos` + `cm-redis` + `mall-gateway` JVM（`-Xmx512m`，带 `JASYPT_ENCRYPTOR_PASSWORD`，`Started … in 10.818 s`），打两条网关路由（下游未起 ⇒ 503）：
+```bash
+curl -s http://127.0.0.1:9411/api/v2/services        # -> ["mall-gateway"]
+curl -s "http://127.0.0.1:9411/api/v2/traces?limit=3"  # -> 两条 trace（traceId 6acb3b07…a58 / 6acb3b07…351）
+```
+⇒ **来自本栈进程内的真 span 已入库、查得回**，非合成 span。🔴 **覆盖面按实报**：reporter **只在 2/4 模块声明**（gateway/portal 有，admin/search 无）；本批**实跑 1/2**（只起了 gateway）—— 云机那句「2/4」在**声明口径**上仍成立，别把它当实跑现值。
+
+**18.6 该 compose 由用户持有、未提交**：`document/docker/docker-compose-commerce-mind.yml` 常年 ` M`（含用户自己加的 7 处 `restart: "no"`）⇒ agent **不代提交**、**不覆盖用户的改动**；批302 的改动以 patch 形式交付（以现状字节备份 `.qoder-tmp/b302/compose-before.yml` 为基线，sha256 逐字相等）。用户重建 `cm-mysql` 那条命令：`docker compose -f document/docker/docker-compose-commerce-mind.yml up -d --force-recreate mysql`（卷不退；随后 `netstat -ano | findstr :3307` 源地址应为 `127.0.0.1`）。
