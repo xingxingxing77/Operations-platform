@@ -3,7 +3,7 @@
     "resource": "mall-portal",
     "resourceMode": 0,
     "grade": 1,
-    "count": 800,
+    "count": 600,
     "intervalSec": 1,
     "controlBehavior": 0,
     "burst": 0,

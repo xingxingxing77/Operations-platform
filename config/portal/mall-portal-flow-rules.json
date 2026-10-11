@@ -21,7 +21,7 @@
     "resource": "/seckill/sessions",
     "limitApp": "default",
     "grade": 1,
-    "count": 500,
+    "count": 800,
     "strategy": 0,
     "controlBehavior": 0,
     "clusterMode": false
