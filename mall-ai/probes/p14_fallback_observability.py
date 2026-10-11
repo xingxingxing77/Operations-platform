@@ -45,6 +45,12 @@ from app.security.ai_ticket import sign_ticket  # noqa: E402
 
 BASE_PORT = 8120
 STUB_PORT = 8121
+
+#: 零花费闸要**一并替换**的"装配期持有者"（名字取自 `app.state`）：这七枚在 lifespan 里各自
+#: `Xxx(app.state.llm_no_retry)` 把原件抓进 `self._llm` ⇒ 只换 `app.state.*` 换不到它们。
+#: ⚠️ 必须与源码同步：`grep -rn "self\._llm = " app --include=*.py`（当前 **7** 处）；
+#: `tests/test_zero_cost_gate_covers_all_llm_holders.py` 守门 —— 新增第八枚会把门禁打红。
+HOLDERS = ("analyzer", "insight", "summary", "l2", "marketing", "suggester", "text2sql")
 DEAD_PORT = 8129          # 没人听 ⇒ 连接拒绝 = 首 token 前失败
 SCOPE = ("chat", "search")
 
@@ -150,6 +156,24 @@ async def main() -> int:
     #    ⇒ 闸必须**两枚都换**，缺一就有真账单。
     AI_APP.state.llm_no_retry = LlmStream(_settings_with(f"http://127.0.0.1:{STUB_PORT}/v1"),
                                           max_retries=0)
+    # 🔴 欠账批③（⑤#3）：上面两行只换到了 `app.state.*` 那两枚**引用** —— 但全仓有 **七枚**组件是
+    #    **装配期**就把 `llm_no_retry` 的**原件**抓进自己的 `self._llm` 的（`app/main.py:163-232` 逐个
+    #    `Xxx(app.state.llm_no_retry)`）：analyzer / insight / summary / l2 / marketing / suggester / text2sql。
+    #    不换它们 ⇒ 它们真跑起来照样打公网（`run5`/`run6` 各漏的那 1 发就是这么来的）。
+    #    ⚠️ 名单必须与源码同步：`grep -rn "self\._llm = " app --include=*.py`（当前 **7** 处）。
+    #    `tests/test_zero_cost_gate_covers_all_llm_holders.py` 会在有人新增第八枚时把门禁打红。
+    for _n in HOLDERS:
+        _obj = getattr(AI_APP.state, _n, None)
+        if _obj is not None:
+            _obj._llm = AI_APP.state.llm_no_retry
+    # 🔴 **闸的自检（fail-loud）**：漏换一枚就是真账单 ⇒ 当场核对七枚都**就是**那枚本地桩，
+    #    对不上就中止，⛔ 不带着漏子往下跑（`run5`/`run6` 那两发就是这么漏掉的）。
+    _leaks = [n for n in HOLDERS
+              if getattr(getattr(AI_APP.state, n, None), "_llm", None) is not AI_APP.state.llm_no_retry]
+    if _leaks:
+        print(f"P0 FAIL：零花费闸漏了 {_leaks}（它们仍抓着真 LLM ⇒ 会打公网），先补 HOLDERS 再跑")
+        await _shutdown(server, task)
+        return 1
 
     secret = os.environ.get("MALL_AI_TICKET_SECRET") or ""
     if not secret:

@@ -2403,9 +2403,13 @@ PYTHONIOENCODING=utf-8 python ../.qoder-tmp/b274-mutation.py                    
 （通道断）三者在同一批里同时出现 ⇒ 「零结果」与「降级」不是同一格。
 🔴 工装自己交的两条学费：① **每相位必须独立一枚票**（`sid` 是服务端权威会话号 ⇒ 复用会把上一相位的追问槽位
 带进来，第一、二枪的「会飞的扫帚」因此停在 `clarify` 而不是 `shop-not-found`）；
-② **零花费闸换 `state.llm` + `state.llm_no_retry` 仍不够** —— `run5`/`run6` 各剩 1 发公网 200 落在
-`plan=fixed`（零生成）那一轮、logger 是 `httpx2` ⇒ 装配期就抓住旧客户端的对象（L2 / 改写那一族）换不掉；
-这两发 **`usage` 都没回填**（全日志零条数字 `prompt_tokens`）⇒ §26 第 2 条那句「账上 0 ≠ 没花钱」当场成立。
+② ✅ **零花费闸换 `state.llm` + `state.llm_no_retry` 曾不够 —— 已由欠账批③（2026-10-11）补全**：当时 `run5`/`run6` 各剩 1 发公网 200 落在
+`plan=fixed`（零生成）那一轮、logger 是 `httpx2`。**根因现读定死**：全仓只有两处 `new LlmStream`（`app.state.llm` / `app.state.llm_no_retry`），
+但有 **七枚组件在 lifespan 里就把原件抓进自己的 `self._llm`**（`app/main.py` 逐个 `Xxx(app.state.llm_no_retry)`）：
+**`analyzer` / `insight` / `summary` / `l2` / `marketing` / `suggester` / `text2sql`**。
+⚠️ **第七枚 `text2sql` 是按 `self._llm = ` 全仓 grep 才找齐的** —— 只按"被报出的那几处"改必漏（本会话第一版就只列了六枚）。
+p14 的闸现已七枚一并换成本地桩 + **fail-loud 自检**（对不上就中止）；`tests/test_zero_cost_gate_covers_all_llm_holders.py` 从 `main.py` **现读**持有者集合并与探针名单比对 ⇒ **新增第八枚会把门禁打红**。
+⇒ 当时那两发 **`usage` 都没回填**（全日志零条数字 `prompt_tokens`）⇒ §26 第 2 条那句「账上 0 ≠ 没花钱」当场成立。
 本批真实超支合计：`run3` 3 发（prompt 175 / completion 518 / total 693）+ `run5` 1 发 + `run6` 1 发（后两发无 usage），
 ⛔ 不折算钱数（`run3` 那 693 token 按在册单价外推 ≈ ¥0.0012，是换算口径不是账本数）。
 ## 101. T-48① 单号门的活体复证与两发变异（批296 · 链上第 4 行 A3 · 门禁 **434** 不变、IT **279** 不变）
@@ -2693,3 +2697,14 @@ IT `RefundChannelLocalIT` **10/10**（真 MySQL / Testcontainers，44.53 s；新
 **读数**：pytest **806 → 808**（+2 全属本批）；零容器、零真模型、零花费。
 🟠 **工装事实入册**：`open_stream` 返回的是 SSE **全文**（生成器已耗尽）⇒ `finally` 里那次记账**确实会跑**；
 但按"读账本文件 + 内存环"去认领会被同会话别的用例污染（首版实测 `load()` **0 行**、`snapshot()` **空**）⇒ 认领该用 **spy 盯记账调用**（本批选它）或**按 `traceId`**。
+
+## 110. ⑤#3 收口：零花费闸补全七枚"装配期持有者"（欠账批③ · pytest **808 → 810**）
+
+**治的缺口**：p14 的零花费闸只换 `app.state.llm` / `app.state.llm_no_retry` 两枚**引用**，而 **七枚**组件在 lifespan 里已把原件抓进 `self._llm`
+（`analyzer`/`insight`/`summary`/`l2`/`marketing`/`suggester`/`text2sql`，`app/main.py:163-232`）⇒ 它们真跑起来照样打公网（`run5`/`run6` 各漏 1 发）。
+
+**改法**：`probes/p14_fallback_observability.py` 新增模块常量 `HOLDERS`（七枚）+ 装配后**逐枚把 `_llm` 换成本地桩** + **fail-loud 自检**（任一枚不是那枚桩就中止并打印漏了谁，⛔ 不带漏子跑）。
+
+**守门判据 2 条**：`tests/test_zero_cost_gate_covers_all_llm_holders.py` —— ① 阳性对照「两把尺子都真抽到了东西」（各 ≥7，防"空集==空集"假绿）；② **从 `app/main.py` 现读**所有 `app.state.X = Xxx(app.state.llm_no_retry)` 的持有者集合，与探针名单**集合相等**。
+**变异一发**：把 `text2sql` 从 `HOLDERS` 摘掉 ⇒ **2 failed**；复原 **sha256 逐字相等**。⇒ **谁新增第八枚，门禁就打红**（这正是本会话第一版"只列六枚"漏掉 `text2sql` 的那一类）。
+**读数**：pytest **808 → 810**；零容器、零模型、零花费。⚪ **未做**：真跑一次 p14 验"零漏"（要档 E 全栈 + 真模型那 11 相位），本批只做**静态完备性**那一半。
