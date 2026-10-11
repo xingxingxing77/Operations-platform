@@ -34,11 +34,51 @@ public class RabbitMqConfig {
     }
 
     /**
-     * 订单实际消费队列
+     * 订单实际消费队列。
+     * 🔴 `T-18`（2026-10-11 补）：带 {@code x-dead-letter-*} ⇒ 消费端重试耗尽后落 {@code mall.order.cancel.dlq}。
+     * ⚠️ **队列参数建后不可改**（D42 / 批64 现证）：在已存在且无这些参数的队列上启动，服务**照样起得来**、
+     * 消费端**照样挂得上**，只有 {@code RabbitAdmin} 连续报 {@code PRECONDITION_FAILED}
+     * ⇒ 危害是**死信接线静默不存在**，不是起不来。
+     * ⇒ 迁移只能「先证 {@code messages=0} → 删旧队列 → 由本声明重建」（本次已按此顺序做并回读验证）。
      */
     @Bean
     public Queue orderQueue() {
-        return new Queue(QueueEnum.QUEUE_ORDER_CANCEL.getName());
+        return QueueBuilder
+                .durable(QueueEnum.QUEUE_ORDER_CANCEL.getName())
+                .withArgument("x-dead-letter-exchange", QueueEnum.QUEUE_ORDER_CANCEL_DLX.getExchange())
+                .withArgument("x-dead-letter-routing-key", QueueEnum.QUEUE_ORDER_CANCEL_DLX.getRouteKey())
+                .build();
+    }
+
+    /**
+     * 普通订单取消队列的**死信交换机**（`T-18`）。与 {@link #seckillDlx()} 同形、同理由：
+     * 没有下一个去处，一条毒消息就会被静默丢弃或热循环。
+     */
+    @Bean
+    DirectExchange orderDlx() {
+        return (DirectExchange) ExchangeBuilder
+                .directExchange(QueueEnum.QUEUE_ORDER_CANCEL_DLX.getExchange())
+                .durable(true)
+                .build();
+    }
+
+    /**
+     * 死信落地的队列 —— 与秒杀那只一样**故意不挂消费者**：一有人消费就等于把死信悄悄清掉，深度再也看不见。
+     * 巡检读数 = {@code rabbitmqctl -p /mall list_queues name messages} 里这一行的 messages>0。
+     */
+    @Bean
+    public Queue orderCancelDlq() {
+        return QueueBuilder
+                .durable(QueueEnum.QUEUE_ORDER_CANCEL_DLX.getName())
+                .build();
+    }
+
+    @Bean
+    Binding orderCancelDlqBinding(DirectExchange orderDlx, Queue orderCancelDlq) {
+        return BindingBuilder
+                .bind(orderCancelDlq)
+                .to(orderDlx)
+                .with(QueueEnum.QUEUE_ORDER_CANCEL_DLX.getRouteKey());
     }
 
     /**
