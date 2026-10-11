@@ -40,8 +40,15 @@ from app.retrieval.comment_face import fetch_comment_rows
 log = logging.getLogger('embedding_job')
 
 
-def src_hash(name: str, sub_title: str, keywords: str) -> str:
-    return hashlib.sha1(f'{name}\n{sub_title}\n{keywords}'.encode('utf-8')).hexdigest()
+def src_hash(name: str, sub_title: str, keywords: str, category_name: str) -> str:
+    """源文档指纹。🔴 **四段**（2026-10-12 RAG5 起）：`category_name` 也进指纹。
+
+    为什么非要进：这个指纹是"这条文档要不要重写"的唯一闸门，而 `category_name` **是落进向量索引的字段之一**
+    （商品面 BM25 的 `fields` 里有它，见 `service.FACES`）。⚠️ 它**不进嵌入文本**（向量只由 name/sub_title/keywords 决定，
+    见 `need_texts`）—— 所以"只改类目"这件事，既不进向量、又不在指纹里的话，d 文档会**永远停在旧值上**。
+    ⛔ 三处调用点必须同改（本文件两处 + `jobs/bench_load.py`）。
+    """
+    return hashlib.sha1(f'{name}\n{sub_title}\n{keywords}\n{category_name}'.encode('utf-8')).hexdigest()
 
 
 @dataclass
@@ -168,7 +175,11 @@ async def fetch_pms(client: httpx.AsyncClient, es: str, size: int | None = None)
     当成"下架"删掉它们的有效向量（真删，批116 修）。
     sort = `id`（该面唯一业务键：批272 只读现证 cardinality(id) == `_count`；并列键会让 search_after 跳条）。"""
     code, hits = await _search_all(client, es, 'pms',
-                                   {'_source': ['id', 'name', 'subTitle', 'keywords', 'price', 'pic'],
+                                   {'_source': ['id', 'name', 'subTitle', 'keywords', 'price', 'pic',
+                                                # 🔴 RAG5：类目名**必须一起取**（`pms` 里是 camelCase `productCategoryName`，
+                                   #    向量索引那边叫 `category_name`）。漏了它 ⇒ 生产向量索引该字段恒空、
+                                   #    商品面那条 BM25 字段永不参与匹配（2026-10-12 真索引复评现证的缺陷）
+                                                'productCategoryName'],
                                     'query': {'match_all': {}}, 'sort': [{'id': 'asc'}]},
                                    page_size=size)
     if code != 200:
@@ -180,6 +191,7 @@ async def fetch_pms(client: httpx.AsyncClient, es: str, size: int | None = None)
             continue
         out[int(s['id'])] = {'name': s.get('name') or '', 'sub_title': s.get('subTitle') or '',
                              'keywords': s.get('keywords') or '',
+                             'category_name': s.get('productCategoryName') or '',
                              # 🔴 卡片渲染字段：随文档一起落，A4 就不用回源 `/product/detail` 了
                              'price': s.get('price'), 'pic': s.get('pic') or ''}
     return out
@@ -234,7 +246,7 @@ async def run_tick(settings: Settings, *, dry_run: bool = False, es: str | None 
         res.pms_docs, res.vector_docs = len(pms), len(vec)
 
         def h(row: dict[str, str]) -> str:
-            return src_hash(row['name'], row['sub_title'], row['keywords'])
+            return src_hash(row['name'], row['sub_title'], row['keywords'], row['category_name'])
 
         need = [pid for pid, f in sorted(pms.items()) if vec.get(pid) != h(f)]
         gone = [pid for pid in sorted(vec) if pid not in pms]
@@ -277,10 +289,10 @@ async def run_tick(settings: Settings, *, dry_run: bool = False, es: str | None 
         for pid, vector in zip(need, vectors):
             f = pms[pid]
             doc = {'product_id': pid, 'name': f['name'], 'sub_title': f['sub_title'],
-                   'keywords': f['keywords'], 'category_name': '', 'publish_status': 1,
+                   'keywords': f['keywords'], 'category_name': f['category_name'], 'publish_status': 1,
                    'delete_status': 0, 'vec': vector,
                    'price': f.get('price'), 'pic': f.get('pic') or '',
-                   'src_hash': src_hash(f['name'], f['sub_title'], f['keywords'])}
+                   'src_hash': src_hash(f['name'], f['sub_title'], f['keywords'], f['category_name'])}
             ops.append(('put', str(pid), doc))
         ops.extend(('delete', str(pid), None) for pid in gone)
         for start in range(0, len(ops), _BULK_CHUNK):

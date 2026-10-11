@@ -77,7 +77,7 @@ def vector_doc(doc: cg.Doc) -> dict:
         "pic": doc.pic,
         "publish_status": doc.publish_status,
         "delete_status": doc.delete_status,
-        "src_hash": src_hash(doc.name, doc.sub_title, doc.keywords),
+        "src_hash": src_hash(doc.name, doc.sub_title, doc.keywords, doc.category_name),
     }
 
 

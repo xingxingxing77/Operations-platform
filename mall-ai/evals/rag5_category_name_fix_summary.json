@@ -1,0 +1,49 @@
+{
+ "note": "RAG5：修 category_name 恒空 + 真索引复跑（假设被证伪）。原始报告在 gitignore 的 bench/out/rag5_prod_index.json。",
+ "fix": {
+  "files": [
+   "jobs/embedding_job.py(3处)",
+   "jobs/bench_load.py(调用点)",
+   "tests/test_embedding_job.py(+2)"
+  ],
+  "what": [
+   "fetch_pms 的 _source 原来没请求 productCategoryName",
+   "构文档写死 ''",
+   "src_hash 三段→四段（类目进指纹）"
+  ],
+  "tests": "pytest 841 → 843；变异三发 2/1/2 failed；复原 sha256 逐字相等",
+  "evidence": "真索引 900001 的 category_name: '' → 'T恤'（现读）"
+ },
+ "prod_run": {
+  "before_ndcg": 0.6883,
+  "after_ndcg": 0.6878,
+  "deltaRel": -0.000726,
+  "colloquial_before": 0.609831,
+  "colloquial_after": 0.61043,
+  "bench_overall": 0.697,
+  "bench_colloquial": 0.670696,
+  "verdict": "假设被证伪：修好之后质量基本不动（overall -0.07%，colloquial +0.10%）⇒ category_name 恒空不是 colloquial -9.1% 的原因。修复本身正确（字段从恒空变有值）。",
+  "bySliceAfter": {
+   "attr": 0.987159,
+   "colloquial": 0.61043,
+   "crosslingual": 0.900406,
+   "exact": 0.805254,
+   "longtail": 0.341515,
+   "noanswer": 0.0,
+   "paraphrase": 0.877384,
+   "price": 0.93033,
+   "typo": 0.738924
+  }
+ },
+ "next_hypothesis": "两枚索引收的文档集不同（bench 10000 含 296 下架+117 已删 vs 生产 9607，importAll 有在售闸门）⇒ BM25 词频/IDF 统计不同；验法=把 bench 索引裁到 9607 篇再比。",
+ "rollback": {
+  "db": "38 行 / CHECKSUM 4252944554（真库与一次性还原库逐字相同）/ 85 表",
+  "es": "pms 20 / ai_product_vector 20 / ai_bench_product_vector 10000"
+ },
+ "d92": {
+  "step1": "备份 exit 0（5/5 段）",
+  "step2": "同一份 SQL 已登记；只动本仓 mall",
+  "step3": "严格档对账通过",
+  "step4": "无临时件"
+ }
+}

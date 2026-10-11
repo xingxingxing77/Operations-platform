@@ -21,8 +21,10 @@ from app.config import Settings
 from app.retrieval.embedding import Embedder
 from jobs import embedding_job as job
 
-PMS = {1: {'name': '小米8 全面屏游戏智能手机', 'subTitle': '6GB+64GB 黑色', 'keywords': '小米 手机'},
-       2: {'name': 'HLA海澜之家短袖T恤', 'subTitle': '基础款', 'keywords': 'T恤 男装'}}
+PMS = {1: {'name': '小米8 全面屏游戏智能手机', 'subTitle': '6GB+64GB 黑色', 'keywords': '小米 手机',
+           'productCategoryName': '手机'},
+       2: {'name': 'HLA海澜之家短袖T恤', 'subTitle': '基础款', 'keywords': 'T恤 男装',
+           'productCategoryName': 'T恤'}}
 
 
 def fake_vec(text: str) -> list[float]:
@@ -180,7 +182,8 @@ class FakeEs:
                 return httpx.Response(200, json={'shards': {'successful': 1}})
             if path == '/pms/_search':
                 return self._page(req, [
-                    {'_source': {'id': pid, 'name': f['name'], 'subTitle': f['subTitle'], 'keywords': f['keywords']},
+                    {'_source': {'id': pid, 'name': f['name'], 'subTitle': f['subTitle'], 'keywords': f['keywords'],
+                                 'productCategoryName': f.get('productCategoryName', '')},
                      'sort': [pid]}
                     for pid, f in sorted(self.pms.items())])
             if path.startswith('/ai_product_vector/_search'):
@@ -307,6 +310,34 @@ async def test_only_the_changed_product_is_reembedded(env):
     assert env.bulk_indexed == 1, '只重刷变过的那一条（写入档同样要守住变化集）'
     assert (env.batch_calls, env.batch_docs) == (1, 1), '只重刷变过的那一条（批量档同样要守住变化集）'
     assert env.index[2]['src_hash'] != env.index[1]['src_hash']
+
+
+async def test_category_name_lands_in_the_vector_doc(env):
+    """🔴 RAG5：`pms` 的 `productCategoryName` 必须**落进**向量索引的 `category_name`。
+
+    原缺陷（2026-10-12 RAG4 真索引复评现证）：构文档那一行把 `'category_name': ''` **写死**，
+    且 `fetch_pms` 的 `_source` 里根本没请求这个字段 ⇒ **生产向量索引该字段恒空**、商品面那条 BM25 字段
+    在生产上永不参与匹配。⛔ 这条判据钉的是"值真的传过去了"，不是"那行写了"。
+    """
+    await _tick(env)
+    assert env.index[1]['category_name'] == '手机'
+    assert env.index[2]['category_name'] == 'T恤'
+
+
+async def test_category_only_edit_reembeds_that_doc(env):
+    """阳性对照的反面：**只改类目**也必须重写那一篇 —— `src_hash` 的四段口径要求如此。
+
+    ⚠️ 类目**不进嵌入文本**（向量只由 name/sub_title/keywords 决定）⇒ 若它也不进指纹，
+    "只改类目"这件事就**永远不落库**（文档停在旧值上，且 `unchanged` 会把它算成没变）。
+    """
+    await _tick(env)
+    env.embed_calls = env.put_calls = env.batch_calls = env.batch_docs = 0
+    env.bulk_calls = env.bulk_indexed = 0
+    env.pms[1]['productCategoryName'] = '数码配件'          # 只改类目，别的字段一个字不动
+    res = await _tick(env)
+    assert res.to_embed == 1 and res.unchanged == 1
+    assert env.bulk_indexed == 1 and (env.batch_calls, env.batch_docs) == (1, 1)
+    assert env.index[1]['category_name'] == '数码配件'
 
 
 async def test_unpublished_product_gets_deleted_from_vector_index(env):

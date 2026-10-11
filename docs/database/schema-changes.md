@@ -161,6 +161,12 @@ ES `pms` **20** 篇、`ai_product_vector` **20** 篇。
 `CHECKSUM TABLE` 4252944554**，与真库**逐字相同**；表数 **85**（= 备份那份）；结构未动（本批纯 DML、零 DDL）。
 **D92 步④**：本次没有临时备份件（备份只落在 `daily/2026-10-12/`，按规矩保留 14 天），故无删件动作。
 
+**🆕 RAG5 复跑（2026-10-12 01:2x，同日第二次，同一份 SQL）**：为验"修 `embedding_job` 的 `category_name` 恒空"
+对检索质量有没有影响 ⇒ **再走一次同样四步**（备份 exit 0 / 同一份 `bench_insert.sql` / 只动本仓 `mall`）。
+读数：灌 10,038（在售 9,607）→ `importAll` 9,607 → 对齐 **embedded 9,607**（指纹改四段 ⇒ 一次性全量重嵌）
+→ 真索引复评 overall nDCG **0.6878**（对比修复前 0.6883）⇒ **质量不动**（详见 `docs/testing.md` §117）。
+回滚与对账同 RAG4：DB 回 38 行、`CHECKSUM 4252944554` 与还原库逐字相同；`pms` 20 / `ai_product_vector` 20。
+
 **🔴 顺带发现的真缺陷（本批未改，登记待拍）**：`jobs/embedding_job.py:280` 把 `'category_name': ''` **写死**
 ⇒ **生产向量索引里 `category_name` 恒为空**（`pms` 索引里 `productCategoryName='T恤'` 明明有值）⇒
 商品面那条 BM25 字段在生产上**永不参与匹配**。这也解释了本批复评里唯一那格明显偏差（`colloquial` −9.1%）。
