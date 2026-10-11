@@ -19,7 +19,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.cost import record_usage
+from app.cost import BudgetExceeded, record_usage
 from app.json_extract import iter_candidates
 from app.security.prompt_boundary import wrap_user_data
 
@@ -105,6 +105,8 @@ class CommentAnalyzer:
             raw = await asyncio.wait_for(self._collect(messages), timeout=self._timeout)
         except asyncio.TimeoutError as e:
             raise AnalysisUnavailable('timeout') from e
+        except BudgetExceeded:                  # 🔴 钱闸是**策略停**（本次运行到此为止），⛔ 不许被折叠成「模型不可用」
+            raise
         except Exception as e:  # noqa: BLE001 —— 429/网络/鉴权都收敛成"模型不可用"
             raise AnalysisUnavailable(type(e).__name__) from e
         if not raw.strip():

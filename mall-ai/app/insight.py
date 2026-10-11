@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 
-from app.cost import record_usage
+from app.cost import BudgetExceeded, record_usage
 from app.security.prompt_boundary import wrap_user_data
 from app.tools.faq_tools import cjk_bigrams, has_evidence
 
@@ -90,6 +90,8 @@ class InsightWriter:
         except asyncio.TimeoutError as e:
             raise InsightUnavailable("timeout") from e
         except InsightUnavailable:
+            raise
+        except BudgetExceeded:                  # 🔴 钱闸是**策略停**（本次运行到此为止），⛔ 不许被折叠成「模型不可用」
             raise
         except Exception as e:  # noqa: BLE001 —— 429/401/网络/解析都收敛成「模型不可用」这一档
             # 只记类型名：消息里可能带 base_url 或 key 片段

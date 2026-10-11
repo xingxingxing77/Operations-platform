@@ -25,7 +25,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 
-from app.cost import record_usage
+from app.cost import BudgetExceeded, record_usage
 from app.json_extract import first_json_object
 from app.retrieval.rerank import RerankOutcome
 from app.security.prompt_boundary import wrap_user_data
@@ -131,6 +131,8 @@ class CloudListwiseReranker:
             raw = await asyncio.wait_for(self._collect(query, head), timeout=self._timeout)
         except asyncio.TimeoutError:
             return self._on_failure('timeout')
+        except BudgetExceeded:                  # 🔴 钱闸是**策略停**（本次运行到此为止），⛔ 不许被折成「回落」
+            raise
         except Exception as e:  # noqa: BLE001 —— 什么异常都收敛成"回落"，⛔ 不把对话打断
             return self._on_failure(_reason_of(e))
         finally:

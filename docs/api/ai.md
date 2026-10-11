@@ -1073,6 +1073,7 @@ N=20/50/100 ⇒ 3.5/8.7/17.5 s），所以把候选池对半砍是**最省事**�
    历史代价：批249 那枪「日志 17 发 vs 打印 12 发」，缺的 5 发就是快照外的结构化段（t2s 2 + ca 2 + rerank_l2 1）。
 5. **本批的活体对账**（口径③ 与 ④ 的同一次现证，`docs/testing.md` §99）：枪日志 completion 2xx **19 发** == 打印面逐档相加 **19**（`chat 2 / insight 2 / text2sql 2 / comment_analysis 2 / marketing 2 / rerank_l2 1 / judge 8`），每档 `无usage=0`；`prompt 4,552 / completion 16,275 / total 20,827`，其中 `judge` 占 51%。
 6. **日/轮闸**：`NightlyBudget`（每晚 1 轮 + 单轮上限）+ `mall-ai/.nightly_runs.json` 的当日 marker 由 `main()` 自己加，⛔ 人或 agent 都不许改这个文件凑数（读了它只能得出"今天还没跑/已跑过"）。L2 那一侧另有五道闸（并发 / 日发数 / 日 token / 单发 / 单次等待，`app/config.py:74` 那一段），装配日志会打出现值（本枪现证 `并发≤5 日发数≤200 日token≤300000 单发≤2000 超时=12.0s`）。
+7. **钱闸的停因必须穿得出去**（批311）：`LEDGER.record()` 越线时抛 `BudgetExceeded`（口径是**只 raise 不 exit**，调用方要把已花的钱如实报出来）—— 但这个前提是**它到得了调用方**。原先 **7 处"模型持有人"**（`text2sql` / `insight` / `summary` / `comment_analysis` / `marketing` / `reply_suggestion` / `rerank_l2`）都用 `except Exception` 收敛成各自的 `XxxUnavailable` ⇒ 真越线时停因被读成「模型不可用」（正是本仓最忌的错归因，同族：`无usage` 那格、"环境失败不许当 0 分"）。现在 7 处都在宽 except **之前**加了 `except BudgetExceeded: raise`；守门判据 `tests/test_budget_gate_survives_holders.py` **从源码现读**"会记账的模块"逐个断言（阳性对照 ≥7），⇒ 新增第八枚持有人会被当场拦下（批303 的教训：第七枚 `text2sql` 是 grep 才找齐的）。⚠️ `app/main.py` **不在名单内**且理由入判据：它是端点边界，`except Exception ⇒ 200 + 降级` 是显式契约（`:877/918/999` 的注释），且钱闸缺省关闭（`_max_cny=0`）⇒ 生产路径永不触发。
 
 
 ## 27. 零结果率 / 降级率的观测位（批295 · 战役 C3）

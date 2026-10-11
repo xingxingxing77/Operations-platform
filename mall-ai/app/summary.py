@@ -32,7 +32,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import Any
 
-from app.cost import record_usage
+from app.cost import BudgetExceeded, record_usage
 from app.security.prompt_boundary import wrap_user_data
 
 #: 摘要一句话的上限（草案 §3）。⚠️ 这是**给模型的指令**，不是截断保证；对外面以模型输出为准，
@@ -97,6 +97,8 @@ class ProductSummaryWriter:
         except asyncio.TimeoutError as e:
             raise SummaryUnavailable("timeout") from e
         except SummaryUnavailable:
+            raise
+        except BudgetExceeded:                  # 🔴 钱闸是**策略停**（本次运行到此为止），⛔ 不许被折叠成「模型不可用」
             raise
         except Exception as e:  # noqa: BLE001 —— 429/401/网络/解析都收敛成「模型不可用」这一档
             # 只记类型名：消息里可能带 base_url 或 key 片段

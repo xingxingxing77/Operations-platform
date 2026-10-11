@@ -2777,4 +2777,38 @@ M3 回灌不带原输出 ⇒ 1 failed；M4 校验文案退回 `splitlines()[0]` 
 单价取 `nightly_rules.json` 同一份公示档（in 0.7 / out 2.1 per 1M，真实结算以控制台为准）。
 ⚪ **非代码观察入册**：`Text2SqlPlanner._generate` 的 `except Exception` 会把 `_collect` 里的一切
 （**含钱闸的 `BudgetExceeded`**）收敛成 `PlannerUnavailable` ⇒ 钱闸在生产代码内部触发时会被读成
-"模型不可用"。本枪靠**发前 `allow_next()`** 拿真停因；⛔ 本批**未改**生产码，只登记形状。
+"模型不可用"。本枪靠**发前 `allow_next()`** 拿真停因；**该形状已由批311 修掉（见 §113）**。
+
+## 113. IT 合跑真数复取（批311 · 照引 13 批后现证）+ 钱闸停因穿出去（pytest **817 → 823**）
+
+**① IT 三模块合跑 · `baseline_it_combined` 从「照引 13 批」变回现证，值仍是 280**
+
+- 起跑 `2026-10-11 21:18:36 +0800`（cutoff 哨兵**先落再起跑**），命令 = `AGENTS.md` §5 原样 + **低内存档** argLine。
+- `BUILD SUCCESS` / **`Total time: 01:07 h`** / 报告 mtime 跨度 `21:19:33 → 22:26:01` = **66.5 min**（两法互为佐证）。
+- 🔴 **两法交叉 280 == 280**：法一 reactor 逐模块 `mall-admin 64 + mall-search 5 + mall-portal 211 = 280`；
+  法二按 cutoff 过滤 surefire `TEST-*.xml` **56 枚类**逐份取 `tests` 求和 = **280**；`F=E=skip=0`、异常类 0。
+- 与 批297（279 / 56 类）比：**类数 56 一枚没变**（⇒ 这段期间没增删 IT 类），条数 +1 全在 `mall-portal`
+  （211 vs 210 = 欠账批② 给 `RefundChannelLocalIT` 加的那一格）⇒ 值没漂。
+- ⚠️ **成本档更新**：这一枪 **67 分钟**，比 批297（07:51 h 那次 `availPhys 7.51 GiB` / `51:05`）多 **~16 分钟**；
+  起跑前 `availPhys ≈ 3.0 GiB / load 83%`（`cm-es` 等 5 件容器在跑 + Testcontainers 自起）⇒ §3/§5 那句「~50 分钟」
+  **只在内存宽裕时成立**，紧的时候按 **~67 分钟**记。
+- 环境：`cm-minio` 由本批起（IT 上传类缺它必假红）；IT 的中间件全部由 Testcontainers 自起自收，⛔ 未动别人容器。
+  起跑后 `21:25` 另一会话提交了 `config/search/mall-search-flow-rules.json` 一行（推 Nacos）—— 本枪编译期在起跑那刻已过，
+  且全程**未出现限流类（429）失败**，故不影响本读数。
+
+**② 钱闸的停因不许被"持有人"折叠（批311）**
+
+批310 登记的那条 ⚪ 一查是**家族**：全仓 **7 处**会记账的模型持有人用 `except Exception` 把 `BudgetExceeded`
+收敛成各自的 `XxxUnavailable`（`text2sql` / `insight` / `summary` / `comment_analysis` / `marketing` /
+`reply_suggestion` / `rerank_l2`）⇒ 真越线时停因被读成「模型不可用」。7 处各加 `except BudgetExceeded: raise`
+（放在宽 except **之前**）。调用方那侧的契约是现读确认的：`jobs/nightly_eval.py:819` 本就写着
+「超闸即停：跳出两段，⛔ 不 exit」⇒ **"穿到调用方"是它的设计前提**。
+
+**判据 6 条**（`tests/test_budget_gate_survives_holders.py`）：**从源码现读**"会记账的模块"逐个断言（阳性对照 ≥7）
++ 行为档三条（越线 ⇒ 原样穿出／闸关时同一发正常返回的**阳性对照**／**429 那类照旧折叠**，防"修过头"）
++ `main.py` 例外入判据（它是端点边界，`except Exception ⇒ 200+降级` 是显式契约且闸缺省关闭 ⇒ 生产永不触发）。
+**变异两发（字节级复原、sha256 逐字相等）**：M1 摘掉 `text2sql` 那行守卫 ⇒ **2 failed**（源码扫描 + 行为档）；
+M3 把宽 `except Exception` 整个摘掉 ⇒ **1 failed**（"照旧折叠"那条对照红）。⇒ 新增第八枚持有人会被当场拦下
+（批303 的教训：第七枚 `text2sql` 是 grep 才找齐的）。
+**读数**：pytest **817 → 823**；口径入 `docs/api/ai.md` §26 第 7 条。
+🟡 **未实测**：7 处里只有 `text2sql` 有行为档，其余 6 处由源码扫描守"存在性"；复议信号 = 哪一枚真被越线打过再补。
