@@ -45,6 +45,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *       ⇒ 本批的实现类那一行是"把既有事务显式钉到被代理的类上"，不是新增能力。</li>
  * </ol>
  *
+ * <p>🔴 <b>批298 补的缺口</b>：上面第 1/2 档原来只断了五类子表（SKU / 阶梯 / 满减 / 属性值 / 会员价），
+ * 而走同一守卫的是<b>七类</b> —— 专题关联（{@code cms_subject_product_relation}）与优选专区关联
+ * （{@code cms_prefrence_area_product_relation}）这两类<b>夹具里没有行、也从未被断过</b>：
+ * 把这两处守卫摘掉，本类照样全绿。本批补齐夹具与两向断言（没提交 ⇒ 一行不动；提交 {@code []} ⇒ 清空）。
+ *
  * <p>外加只读对账接口一条：🔴 它必须<b>读得出来也改不掉</b>（本仓不给后台直接改 {@code lock_stock} 的能力），
  * 且挂在 {@code /internal/**} 下由内部凭据守卫 —— 没带凭据不能拿到 2xx（这条顺带把 admin 侧的
  * 「内部接口有没有被守卫」变成在网断言，改前 admin 一个内部接口都没有，所以从没测过）。
@@ -77,6 +82,10 @@ class ProductUpdateGuardIT {
     private static final long ATTR_VALUE_1 = 997_221L;
     private static final long ATTR_VALUE_2 = 997_222L;
     private static final long MEMBER_PRICE_1 = 997_231L;
+    // 批298：七类子表里最后两类（专题 / 优选专区关联）—— 守卫早就在（批15），但**夹具里没有它们的行、判据也没断过**
+    // ⇒ 摘掉那两处守卫判据照样全绿（§6.2 变异证明要抓的正是这种"装了没人钉"）
+    private static final long SUBJECT_REL_1 = 997_241L;
+    private static final long PREF_AREA_REL_1 = 997_251L;
     private static final String ALL_SKU_IDS = SKU_A + "," + SKU_B + "," + SKU_C + "," + SKU_NEG_LOCK + "," + SKU_NEG_SELLABLE;
 
     @Autowired
@@ -115,11 +124,20 @@ class ProductUpdateGuardIT {
                         + " (" + ATTR_VALUE_1 + ", " + PRODUCT_ID + ", 1, '颜色:IT红'),"
                         + " (" + ATTR_VALUE_2 + ", " + PRODUCT_ID + ", 2, '尺码:IT XL')",
                 "INSERT INTO pms_member_price (id, product_id, member_level_id, member_price, member_level_name) VALUES"
-                        + " (" + MEMBER_PRICE_1 + ", " + PRODUCT_ID + ", 1, 88.00, 'IT会员')");
+                        + " (" + MEMBER_PRICE_1 + ", " + PRODUCT_ID + ", 1, 88.00, 'IT会员')",
+                // 批298：两类 cms 关联（专题 / 优选专区）—— 形状照 mall.sql（两表都是 id 主键 + 业务外键）
+                "INSERT INTO cms_subject_product_relation (id, subject_id, product_id) VALUES"
+                        + " (" + SUBJECT_REL_1 + ", 1, " + PRODUCT_ID + ")",
+                "INSERT INTO cms_prefrence_area_product_relation (id, prefrence_area_id, product_id) VALUES"
+                        + " (" + PREF_AREA_REL_1 + ", 1, " + PRODUCT_ID + ")");
         assertThat(count("SELECT COUNT(*) FROM pms_sku_stock WHERE product_id = " + PRODUCT_ID))
                 .as("前置：夹具 SKU 必须是 5 行").isEqualTo(5);
         assertThat(count("SELECT COUNT(*) FROM pms_product_ladder WHERE product_id = " + PRODUCT_ID))
                 .as("前置：阶梯 2 行").isEqualTo(2);
+        assertThat(count("SELECT COUNT(*) FROM cms_subject_product_relation WHERE product_id = " + PRODUCT_ID))
+                .as("前置：专题关联 1 行（没有它，下面那条'不许清零'断的就只是 0==0）").isEqualTo(1);
+        assertThat(count("SELECT COUNT(*) FROM cms_prefrence_area_product_relation WHERE product_id = " + PRODUCT_ID))
+                .as("前置：优选专区关联 1 行").isEqualTo(1);
     }
 
     @AfterEach
@@ -130,9 +148,15 @@ class ProductUpdateGuardIT {
                 "DELETE FROM pms_product_full_reduction WHERE id = " + FULL_REDUCTION_1,
                 "DELETE FROM pms_product_attribute_value WHERE id IN (" + ATTR_VALUE_1 + "," + ATTR_VALUE_2 + ")",
                 "DELETE FROM pms_member_price WHERE id = " + MEMBER_PRICE_1,
+                "DELETE FROM cms_subject_product_relation WHERE id = " + SUBJECT_REL_1,
+                "DELETE FROM cms_prefrence_area_product_relation WHERE id = " + PREF_AREA_REL_1,
                 "DELETE FROM pms_product WHERE id = " + PRODUCT_ID);
         assertThat(count("SELECT COUNT(*) FROM pms_sku_stock WHERE product_id = " + PRODUCT_ID))
                 .as("本类不得留下 SKU 残留").isZero();
+        assertThat(count("SELECT COUNT(*) FROM cms_subject_product_relation WHERE id = " + SUBJECT_REL_1))
+                .as("本类不得在 cms_subject_product_relation 留下残留").isZero();
+        assertThat(count("SELECT COUNT(*) FROM cms_prefrence_area_product_relation WHERE id = " + PREF_AREA_REL_1))
+                .as("本类不得在 cms_prefrence_area_product_relation 留下残留").isZero();
         assertThat(count("SELECT COUNT(*) FROM pms_product WHERE id >= 980000"))
                 .as("本类不得在 98 万段以上留商品残留").isZero();
     }
@@ -200,6 +224,12 @@ class ProductUpdateGuardIT {
                 .as("🔴 没提交属性值 ⇒ 2 行不许清零").isEqualTo(2);
         assertThat(count("SELECT COUNT(*) FROM pms_member_price WHERE product_id = " + PRODUCT_ID))
                 .as("🔴 没提交会员价 ⇒ 1 行不许清零").isEqualTo(1);
+        // 批298 补的两条：这两类（专题 / 优选专区关联）的守卫批15 就在 replaceOnlyWhenSubmitted 那条路径上，
+        // 但夹具里从来没有它们的行 ⇒ 以前把这两处守卫摘掉，本类照样全绿
+        assertThat(count("SELECT COUNT(*) FROM cms_subject_product_relation WHERE product_id = " + PRODUCT_ID))
+                .as("🔴 没提交专题关联 ⇒ 1 行不许清零（批298 补：此前无夹具无条件）").isEqualTo(1);
+        assertThat(count("SELECT COUNT(*) FROM cms_prefrence_area_product_relation WHERE product_id = " + PRODUCT_ID))
+                .as("🔴 没提交优选专区关联 ⇒ 1 行不许清零（批298 补：此前无夹具无条件）").isEqualTo(1);
         assertThat(one("SELECT CONCAT(stock,'/',lock_stock) FROM pms_sku_stock WHERE id = " + SKU_NEG_LOCK))
                 .as("未提交的 SKU 连账面数字都不该被顺手改写").isEqualTo("10/-5");
     }
@@ -211,7 +241,7 @@ class ProductUpdateGuardIT {
         // 整份 payload 一个非空字段都没有的话 SQL 会是 `UPDATE pms_product WHERE id=?`（语法错），
         // 那会让这条判据红在夹具而不是红在语义上
         String body = postUpdate("{\"stock\":200,\"skuStockList\":[],\"productLadderList\":[],"
-                + "\"productAttributeValueList\":[]}");
+                + "\"productAttributeValueList\":[],\"subjectProductRelationList\":[]}");
         assertThat(JsonPath.<Integer>read(body, "$.code")).isEqualTo(200);
 
         assertThat(count("SELECT COUNT(*) FROM pms_sku_stock WHERE product_id = " + PRODUCT_ID))
@@ -220,10 +250,14 @@ class ProductUpdateGuardIT {
                 .as("空数组 = 明确要求清空阶梯").isZero();
         assertThat(count("SELECT COUNT(*) FROM pms_product_attribute_value WHERE product_id = " + PRODUCT_ID))
                 .as("空数组 = 明确要求清空属性值").isZero();
+        assertThat(count("SELECT COUNT(*) FROM cms_subject_product_relation WHERE product_id = " + PRODUCT_ID))
+                .as("批298：空数组同样要能清空专题关联（守卫收窄了'没提交'那一档，⛔ 没顺手关掉清空能力）").isZero();
         assertThat(count("SELECT COUNT(*) FROM pms_product_full_reduction WHERE product_id = " + PRODUCT_ID))
                 .as("🔴 反向对照：这次<b>没带</b>满减这个键，它必须还在（与上面三档同一次调用里分开）").isEqualTo(1);
         assertThat(count("SELECT COUNT(*) FROM pms_member_price WHERE product_id = " + PRODUCT_ID))
                 .as("同理：没带会员价 ⇒ 还在").isEqualTo(1);
+        assertThat(count("SELECT COUNT(*) FROM cms_prefrence_area_product_relation WHERE product_id = " + PRODUCT_ID))
+                .as("同理：没带优选专区关联 ⇒ 还在（清空的那类与留下的那类在同一次调用里分开）").isEqualTo(1);
     }
 
     /**

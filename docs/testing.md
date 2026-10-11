@@ -2512,3 +2512,34 @@ D92 四步硬序没有被触发的对象；② 退款只有**一条**出钱路�
 ② surefire 的行有两种形状：汇总 `Tests run: N, Failures: …` 与逐类 `… -- in 类名`。
 按 `split(",")` 取数会把首枚 `Tests run: 12` 当 `键:值` 而 `IndexError` ⇒ 用整行正则，
 且**先滤掉带 ` -- in ` 的逐类行**再取末条（否则双倍计数，12 会变 24）。
+## 103. T-42「只改不删」的判据网补齐：七类子表最后两类（批298 · 链上第 6 行 · 门禁 440 不回退）
+
+**这批量的是「守卫有没有判据钉」，不是「守卫装没装」** —— 守卫批15 就在（提交 `8000780`，`PmsProductServiceImpl:277-285`
+的 `replaceOnlyWhenSubmitted`；SKU 那支在 `:332-384`）。
+
+**为什么补**：那道守卫管的是**七类**子表，而 `ProductUpdateGuardIT` 原来只断了五类（SKU / 阶梯 / 满减 / 属性值 / 会员价）——
+`cms_subject_product_relation` 与 `cms_prefrence_area_product_relation` 这两类**夹具里没有行、也没有任何断言**
+⇒ 把这两处守卫摘掉，本类照样 4/4 全绿。这正是 §6.2「变异证明」要抓的「装了没人钉」。
+
+**补的四件**：① 夹具各插 1 行 + **前置断言**（`==1`）—— 没有它，下面那条"不许清零"断的就只是 `0==0`（假绿形）；
+② 判据①（payload 不带这两类）各加一条「行数逐字不变」；③ 判据② 把 `subjectProductRelationList:[]` 纳入清空档
+（清空能力 ⛔ 没被收窄误伤），并拿**同一次调用里未提交**的优选专区做反向对照；④ 清理段两张表各断"不留残留"。
+
+**读数**（跑前 `rm -f` 同名旧报告，报完 `ls -la` 核 XML 在盘）：
+`-pl mall-admin -Dtest=ProductUpdateGuardIT` ⇒ **Tests run: 4, F=E=S=0 / BUILD SUCCESS**（真 MySQL、Testcontainers 自起自收）；
+门禁 `mvn -o test` ⇒ **440 / BUILD SUCCESS / 39.815 s**，逐模块 `32+0+130+37+231+0+10` 求和自证 ⇒ 零回退；
+IT 类数**没变**（断言加在既有方法内，不新增 `@Test`）⇒ `baseline_it_combined` 仍 **279**。
+
+**变异三发，逐发核「红的是哪条断言」**（`.qoder-tmp/b298/mutate.py`，刀口只有 `replaceOnlyWhenSubmitted` 的 null 早退那一行）：
+
+| 发 | 刀口 | 红几条 | 红的断言 |
+|---|---|---|---|
+| M1 | `!tableName.startsWith("cms_")`（两处 cms 守卫同时失效） | **2** | ①「没提交专题关联」+ ②「没带优选专区 ⇒ 还在」 |
+| M2 | 只放过 `cms_prefrence_area_product_relation` | **2** | ①「没提交优选专区」+ ②「没带优选专区 ⇒ 还在」——**专题那两条不响** |
+| M3 | 只放过 `cms_subject_product_relation` | **1** | ①「没提交专题关联」——**优选专区不响** |
+
+⇒ 两类的牙**互不串味**（M2 只红优选专区、M3 只红专题），⛔ 不是"随便红一条就算有牙"。
+复原：`PmsProductServiceImpl.java` 变异前后逐字相等 `983d8fc86855855a0fc4213b5b8f9d4c2b0a2a333c58150b845db60c194820a6`。
+
+**工装一败入册（第 4 条）**：surefire 的**类级汇总行在失败时前缀是 `[ERROR]` 而不是 `[INFO]`**
+⇒ 只按 `^\[INFO\] Tests run:` 取汇总，红的枪会被读成"无汇总行"（本批第一版脚本就这么把它读成 `-1`，差点误判成"不符预期"）。
