@@ -61,6 +61,26 @@ spring:
               metadata:
                 response-timeout: 60000
                 connect-timeout: 5000
+    sentinel:
+      eager: true
+      transport:
+        dashboard: localhost:8858
+        port: 8719
+      # 规则源：dataId=mall-gateway-flow-rules.json（group=DEFAULT_GROUP）。
+      # 🔴 阈值改在 Nacos 里改，网关下次拉取即生效、**不必重启** —— 这正是接数据源的意义。
+      # ⚠️ 本批（批305）实测：网关侧 Sentinel 只能做到**路由粒度**，资源名 = routeId（如 `mall-portal`），
+      #    因为 SCG 过滤器的资源名取自 `GATEWAY_ROUTE_ATTR.get().getId()`；路径级 `**/seckill/**`
+      #    在网关拦不了 —— 那一段由 mall-portal 的 MVC 层 Sentinel 承担（分层口径见
+      #    docs/backend/observability.md §3）。故 Nacos 里那条规则写的是 `resource: mall-portal`。
+      # 本机 Nacos 无鉴权（dev），故不配 username/password；生产启鉴权时按 D22 第 7 组补两枚。
+      datasource:
+        flow:
+          nacos:
+            server-addr: localhost:8848
+            dataId: mall-gateway-flow-rules.json
+            groupId: DEFAULT_GROUP
+            data-type: json
+            rule-type: gw-flow
   data:
     redis:
       database: 0

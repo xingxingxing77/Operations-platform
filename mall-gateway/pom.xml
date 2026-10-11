@@ -46,6 +46,22 @@
             <groupId>com.alibaba.cloud</groupId>
             <artifactId>spring-cloud-starter-alibaba-nacos-config</artifactId>
         </dependency>
+        <!-- 批305：网关层限流。starter 已含 sentinel-core / transport-simple-http（8719 命令口）；
+             网关适配器（GatewayFlowRule / GatewayApiDefinitionManager）必须另引 —— starter 不含它。
+             版本由根 pom 的 spring-cloud-alibaba-dependencies(2025.0.0.0) 管，不写 version。 -->
+        <dependency>
+            <groupId>com.alibaba.cloud</groupId>
+            <artifactId>spring-cloud-starter-alibaba-sentinel</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.alibaba.cloud</groupId>
+            <artifactId>spring-cloud-alibaba-sentinel-gateway</artifactId>
+        </dependency>
+        <!-- 批305 · 收口 D17：规则改从 Nacos 读，重启不丢。jar 已在本地仓（BOM 管 1.8.9）。 -->
+        <dependency>
+            <groupId>com.alibaba.csp</groupId>
+            <artifactId>sentinel-datasource-nacos</artifactId>
+        </dependency>
         <!-- 批235 · T-46 样板：Nacos dataId 里的 ENC(...) 值由它解（主钥从环境变量 JASYPT_ENCRYPTOR_PASSWORD 注入，
              ⛔ 无默认值 —— 缺主钥时 ENC 属性解析当场抛错 = fail-loud，是本改造的判据之一不是事故）。
              3.0.5 已带 Boot 3 的 AutoConfiguration.imports 注册，主类零改动。 -->

@@ -75,6 +75,56 @@ curl -s "localhost:8719/getRules?type=flow"        # ← 唯一可信的判据�
 3. **规则只活在这个 JVM 进程里**（D17）⇒ 停 JVM 即消失，不需要「还原」，但也**不许把上一批的读数当本批的前提**，每批都要重新 `setRules` + 读回。
 
 
+## 3.4 网关层 Sentinel + Nacos 持久规则源（批305 · 2026-10-11 已实测）
+
+**分层分工（写死，⛔ 不留「各拦一半、谁也说不清谁拦的」）**：
+
+| 层 | 拦什么 | 粒度 | 资源名 | 规则源 |
+|---|---|---|---|---|
+| **网关**（`mall-gateway`，批305 新增） | 洪峰进网关即挡，省下游与路由开销 | **路由粒度**（routeId，如 `mall-portal`） | `routeId` | **Nacos**（重启不丢） |
+| `mall-portal` MVC 层（既有） | 绕过网关直连 `:8085` 时的细粒度 | **路径粒度**（如 `/seckill/sessions`） | MVC 资源名 | dashboard 内存态（D17：重启即丢，细口径这一层尚未接数据源） |
+
+🔴 **为什么网关只到路由粒度**（本批踩过、别重复）：SCG 过滤器的资源名取自
+`GATEWAY_ROUTE_ATTR.get().getId()`（`sentinel-spring-cloud-gateway-v6x-adapter:1.8.9`
+`SentinelGatewayFilter` 字节码现证），**不是请求路径**。实测：即使把 `GatewayApiDefinitionManager`
+的 API 分组 `seckill_api -> /seckill/**` 注册好、`GatewayApiMatcherManager` 的 matcher map 里也确实有它，
+`GatewayFlowRule(resourceMode=CUSTOM_API_NAME, resource=seckill_api)` **仍不生效** —— 网关指标里的资源名
+始终是 `mall-portal`。⇒ 路径级 `/seckill/**` 在网关拦不了，由 portal MVC 层承担。
+
+**配置**（`mall-gateway/src/main/resources/application.yml`）：
+```yaml
+spring.cloud.sentinel:
+  eager: true
+  transport: { dashboard: localhost:8858, port: 8719 }   # 客户端命令口 8719
+  datasource.flow.nacos:
+    server-addr: localhost:8848
+    dataId: mall-gateway-flow-rules.json                  # 规则本体（阈值），group=DEFAULT_GROUP
+    groupId: DEFAULT_GROUP
+    data-type: json
+    rule-type: gw-flow                                    # ⇒ GatewayFlowRule
+```
+依赖（`mall-gateway/pom.xml`，版本由根 pom 的 `spring-cloud-alibaba-dependencies:2025.0.0.0` 管）：
+`spring-cloud-starter-alibaba-sentinel`、`spring-cloud-alibaba-sentinel-gateway`、`sentinel-datasource-nacos`。
+⚠️ **`spring.cloud.sentinel` 段必须挂在 `spring.cloud` 下**（与 `gateway`/`data` 平级）——
+落错一级（落到 `spring` 或 `spring.cloud.data` 下）会被**静默忽略**：数据源不建、规则数为 0、**不报错**。
+本批自己踩过这一格（判据：`GatewayRuleManager.getRules().size()==0` 且网关环境里搜不到
+`spring.cloud.sentinel.datasource.*` 属性）。
+
+**规则文件**（仓内镜像 = `config/gateway/mall-gateway-flow-rules.json`，Nacos dataId 同名）：
+```json
+[{ "resource": "mall-portal", "resourceMode": 0, "grade": 1,
+   "count": 1, "intervalSec": 1, "controlBehavior": 0, "burst": 0, "maxQueueingTimeoutMs": 500 }]
+```
+🔴 **改阈值只需改 Nacos 这条 dataId**（网关下个拉取周期生效，**不必重启**）—— 这正是接数据源的目的（D17）。
+
+**判据读数**（2026-10-11 20:3x，网关 `:8201` 单跑；portal 未起 ⇒ 放行的请求打到空下游 → 503）：
+- 秒杀口 `/mall-portal/seckill/sessions` 8 并发 → **`429 429 429 429 429 429 429 503`**
+- 负向对照 `/mall-search/**`（无规则）8 并发 → 全 `503`（未被限流）
+- **持久化判据**：网关**重启后**规则仍在（`GatewayRuleManager.getRules().size()==1`）⇒ 从 Nacos 载入，不是内存态
+- 429 响应形状：真 **HTTP 429** + `Content-Type: application/json` +
+  body `{"code":429,"message":"Blocked by Sentinel: ParamFlowException"}`（Sentinel 网关默认 handler；
+  ⛔ 客户端只按 HTTP 状态码判，D18 —— 不解析这条 body）
+
 ## 4. actuator / health 的两个实测坑
 
 - **`mall-mongo` 停着时 `GET :8085/actuator/health` 首查会挂 30s 以上**（mongo 组件走 server selection timeout，而不是快速失败）。用 `curl -m 10` 探它会拿到 `http=000`，**看起来像服务挂了，其实是环境** → 判据要么 `-m 45`，要么先把 `mall-mongo` 起起来。起容器后组件全 UP（含 `sentinel`）。
@@ -84,9 +134,9 @@ curl -s "localhost:8719/getRules?type=flow"        # ← 唯一可信的判据�
 
 | 项 | 状态 |
 |---|---|
-| 网关层 Sentinel（`sentinel-spring-cloud-gateway-v6x-adapter` + `GatewayFlowRule`） | 未做，计划 C3 决策另立任务 |
+| 网关层 Sentinel（`sentinel-spring-cloud-gateway-v6x-adapter` + `GatewayFlowRule`） | ✅ **2026-10-11 批305 已做并实测**（路由粒度真 429 + 正负对照 + 跨重启持久化），见 §3.4。⚠️ 只到**路由粒度**，路径级 `/seckill/**` 归 portal MVC 层 |
 | `mall-admin`/`mall-search` 等模块接入 | 未做（`mall-admin` 当前没起，无实测条件） |
-| Nacos 持久规则源 | 未做（**已授权、未排期**）。`spring.cloud.sentinel.*` 已在用户授权的 7 组新增键内（D22），发布前把 diff 写进 `logs/` 并按四条硬条件执行即可；本期仍未接（D17） |
+| Nacos 持久规则源 | ✅ **网关侧 2026-10-11 批305 已接**（`spring.cloud.sentinel.datasource.flow.nacos.*`，dataId `mall-gateway-flow-rules.json`，见 §3.4）。⚠️ **portal MVC 层仍用 dashboard 内存态**（重启即丢）⇒ 细口径那一层接数据源是**另一条待办**（D17 只收口了网关侧这一半） |
 | Prometheus / Grafana | 未装（无面板需求，actuator + Spring Boot Admin 已覆盖，见 D10） |
 | 生产阈值取值（`count` 该给多少） | 未定，属业务口径，与秒杀价/库存/限购数值同一批待用户拍板 |
 
