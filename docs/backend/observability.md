@@ -151,6 +151,26 @@ spring.cloud.sentinel:
   本批 8 并发一度读到 `8×200`，改**串行**取准 ⇒ 要「N 路恰好 M」这种断言得用 `grade=0`（线程数）或 DB/Redis 守卫。
 - 门禁 **449 / BUILD SUCCESS / 25.182 s**，零失败（改动只在 portal 依赖与配置，单测档不变）。
 
+## 3.6 生产阈值定稿（批307 · 2026-10-11）
+
+**取值原则**：阈值是**容量推导**的工程量，不是业务拍脑袋值 —— 无压测数据时按「单实例容量 × 业务规模」给保守初值，并**标明待压测校准**（企业级的正确姿势：先有可复现的取值依据，再被压测反推修正，⛔ 不留演示值）。
+
+| 层 / 资源 | `count`（QPS） | 依据 |
+|---|---|---|
+| 网关 `mall-portal`（路由级） | **800** | 路由级兜底洪峰闸：正常浏览峰值远低于此，超出必是异常流量 |
+| portal `/seckill/grab` | **200** | 抢购**写口**（Redis Lua + DB 事务）；每场 100 件 ⇒ 2× 余量，再高只会把压力推给 Redis/DB |
+| portal `/seckill/pass` | **300** | 领资格（一次 SET + `ensureStock`），轻量 |
+| portal `/seckill/sessions` | **500** | 会场读 |
+
+⛔ **不设规则的**：`/seckill/session/{sessionId}/goods` 这类**含路径变量**的端点 —— MVC 资源名会把路径变量展平成「每个 id 一个资源」，规则锚不住。
+
+**已验证的口径**（2026-10-11 批307）：
+- portal 规则**从 Nacos 载入**：`:8719/getRules?type=flow` 直读进程内真值 = `grab200 / pass300 / sessions500`。
+- **阈值真驱动行为、且改 Nacos 即生效（不必重启）**：把 `/seckill/sessions` 临时降到 `count=2` ⇒ 串行 6 发 `200 200 429 429 429 429`；网关侧同法（`mall-portal` 降 `count=2` ⇒ 出现 429）⇒ 各自恢复生产值后轻流量全通过。
+- 最终态：Nacos 两枚 dataId 读回 = 上表值（仓内镜像 `config/gateway|portal/*-flow-rules.json` 与之一致）。
+
+⚠️ **`transport.port: 8719` 写死**：两个 JVM 跑在同一宿主会**撞口**（本批验证时 portal 与网关只能先后停起、各自才读到自己的规则）。容器化部署各占独立 IP 不撞；**单宿主多 JVM 的开发场景**要给其中一方改端口（`-Dcsp.sentinel.api.port=<port>`）。
+
 ## 4. actuator / health 的两个实测坑
 
 - **`mall-mongo` 停着时 `GET :8085/actuator/health` 首查会挂 30s 以上**（mongo 组件走 server selection timeout，而不是快速失败）。用 `curl -m 10` 探它会拿到 `http=000`，**看起来像服务挂了，其实是环境** → 判据要么 `-m 45`，要么先把 `mall-mongo` 起起来。起容器后组件全 UP（含 `sentinel`）。
