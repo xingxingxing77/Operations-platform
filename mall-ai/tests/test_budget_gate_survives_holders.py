@@ -26,6 +26,14 @@ from app.cost import BudgetExceeded, LEDGER
 from app.llm import LlmStream
 from app.text2sql import PlannerUnavailable, Text2SqlPlanner
 
+# RAG2：其余六处持有人的公共入口 + 它们各自的"不可用"异常（`rerank_l2` 那一格是**回落**不是抛 ⇒ None）
+from app.analysis.comment_analysis import AnalysisUnavailable, CommentAnalyzer
+from app.chains.marketing import MarketingPlanner, ProposalUnavailable
+from app.chains.reply_suggestion import ReplySuggester, SuggestionUnavailable
+from app.insight import InsightUnavailable, InsightWriter
+from app.retrieval.rerank_l2 import CloudListwiseReranker
+from app.summary import ProductSummaryWriter, SummaryUnavailable
+
 #: 记账时的真 usage（够大，配一个小上限就一定越线）
 USAGE = {"prompt_tokens": 1000, "completion_tokens": 1000, "total_tokens": 2000}
 GOOD_JSON = '{"view":"v_ai_product_overview","columns":["product_id"],"limit":5}'
@@ -122,3 +130,84 @@ def test_main_is_the_only_documented_boundary() -> None:
     src = (Path("app") / "main.py").read_text(encoding="utf-8")
     assert "record_usage" in src
     assert "except Exception" in src
+
+
+# ---------- RAG2：其余六处持有人的**行为档**（批311 只给了源码扫描 + text2sql 一条行为档） ----------
+
+
+def _writer(name: str, llm: object) -> object:
+    """按持有人造一枚**最小可驱动**的实例（构造参数取小，免得真等超时）。"""
+    if name == "insight":
+        return InsightWriter(llm, max_tokens=64, timeout_seconds=5.0)
+    if name == "summary":
+        return ProductSummaryWriter(llm, max_tokens=64, timeout_seconds=5.0, min_comments=1)
+    if name == "comment_analysis":
+        return CommentAnalyzer(llm, max_tokens=64, timeout_seconds=5.0)
+    if name == "marketing":
+        return MarketingPlanner(llm, max_tokens=64, timeout_seconds=5.0)
+    if name == "reply_suggestion":
+        return ReplySuggester(llm, max_tokens=64, timeout_seconds=5.0)
+    if name == "rerank_l2":
+        return CloudListwiseReranker(llm, max_tokens=64, timeout_seconds=5.0)
+    raise AssertionError(name)
+
+
+#: `(名字, 该持有人的"不可用"异常（回落档写 None）, 公共入口调用)`
+#: 🔴 入口必须能过各自**发请求之前**的前置校验（否则测的是前置不是钱闸）：
+#: insight 要词面重叠、summary 要 `analyzed_count >= min_comments`、rerank 要非空 docs。
+HOLDER_CALLS = [
+    ("insight", InsightUnavailable,
+     lambda w: w.write("耳机", [{"name": "蓝牙耳机"}])),
+    ("summary", SummaryUnavailable,
+     lambda w: w.summarize(26, "测试商品", [{"aspect": "音质", "positiveCount": 3, "negativeCount": 1}], 99)),
+    ("comment_analysis", AnalysisUnavailable,
+     lambda w: w.analyze("音质很好，续航一般")),
+    ("marketing", ProposalUnavailable,
+     lambda w: w.plan("给手机类目做个促销活动")),
+    ("reply_suggestion", SuggestionUnavailable,
+     lambda w: w.draft("音质很好")),
+    ("rerank_l2", None,
+     lambda w: w.listwise_rerank("耳机", [(1, "蓝牙耳机"), (2, "有线耳机")], 2)),
+]
+
+_IDS = [c[0] for c in HOLDER_CALLS]
+
+
+@pytest.mark.parametrize("name,unavail,call", HOLDER_CALLS, ids=_IDS)
+async def test_budget_stop_survives_every_holder(name, unavail, call) -> None:
+    """闸开且越线 ⇒ 六处**每一处**都必须让 `BudgetExceeded` 原样穿出（⛔ 不是它自己的 Unavailable）。"""
+    LEDGER.configure(max_cny=0.000001, max_calls_run=0,
+                     price_cny_per_1m_prompt=0.7, price_cny_per_1m_completion=2.1)
+    with pytest.raises(BudgetExceeded):
+        await call(_writer(name, _FakeLlm()))
+
+
+@pytest.mark.parametrize("name,unavail,call", HOLDER_CALLS, ids=_IDS)
+async def test_same_call_is_fine_when_the_gate_is_off(name, unavail, call) -> None:
+    """阳性对照：**同一个替身、同一个入参**，闸关着（缺省 `max_cny=0`）⇒ 绝不抛 `BudgetExceeded`。
+
+    没有这一条，上面那条对某些持有人可能只是"这个替身本来就会抛"（那一档之后走各自的解析/回落，
+    抛不抛它自己的异常都无所谓 —— 这里只钉"不是钱闸那一个"）。
+    """
+    try:
+        await call(_writer(name, _FakeLlm()))
+    except BudgetExceeded:                           # pragma: no cover - 只在回归时走到
+        pytest.fail(f"{name}: 闸关着却抛了 BudgetExceeded —— 钱闸被判成了永远开着")
+    except Exception:
+        # 替身的输出不合该持有人的形状 ⇒ 它抛自己的 `XxxUnavailable`，与钱闸无关（本条的钉子只有"不是钱闸"）。
+        pass
+
+
+@pytest.mark.parametrize("name,unavail,call", HOLDER_CALLS, ids=_IDS)
+async def test_non_budget_failures_still_fold(name, unavail, call) -> None:
+    """反面对照：**非钱闸**的失败（模拟 429）照旧走各自的旧契约 —— ⛔ 没把宽 except 一起拆掉。
+
+    两档形状不同：五处是**抛**各自的 `XxxUnavailable`；`rerank_l2` 是**回落**（`applied=False`，不抛）。
+    """
+    w = _writer(name, _BoomLlm())
+    if unavail is None:
+        out = await call(w)
+        assert getattr(out, "applied", None) is False, f"{name}: 非钱闸失败该回落，实际 {out!r}"
+    else:
+        with pytest.raises(unavail):
+            await call(w)

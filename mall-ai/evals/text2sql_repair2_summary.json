@@ -1,0 +1,74 @@
+{
+ "note": "RAG3 真模型修复率扩样本（第二轮）。判据跑前已落笔在 evals/text2sql_repair2_PREREG.md；本件是可对账摘要，原始逐行在 gitignore 的 bench/out/rag3_repair.json。",
+ "prereg": "evals/text2sql_repair2_PREREG.md",
+ "round1": "evals/text2sql_repair_summary.json（批310：5 形态 × 2 次 = 10/10）",
+ "model": "step-3.5-flash（StepFun 云端，真模）",
+ "armB_repairRate": {
+  "shapes": 11,
+  "trialsEach": 2,
+  "attempts": 19,
+  "repaired": 19,
+  "repairRate": 1.0,
+  "failedShapes": [],
+  "perShape": {
+   "S1": "2/2",
+   "S10": "2/2",
+   "S11": "2/2",
+   "S2": "1/1",
+   "S3": "2/2",
+   "S4": "1/1",
+   "S5": "2/2",
+   "S6": "2/2",
+   "S7": "2/2",
+   "S8": "1/1",
+   "S9": "2/2"
+  }
+ },
+ "armA_naturalFirstShot": {
+  "questions": 9,
+  "firstShotMalformed": 1,
+  "malformedRate": 0.1111,
+  "note": "与第一轮同一份 10 条问法（其中 1 条环境失败被剔除 ⇒ 分母 9）"
+ },
+ "envFailures": {
+  "count": 4,
+  "all": "empty-generation",
+  "detail": [
+   {
+    "shape": null,
+    "question": "哪些商品的促销价比原价便宜最多",
+    "error": "PlannerUnavailable: empty-generation"
+   },
+   {
+    "shape": "S2",
+    "question": "",
+    "error": "PlannerUnavailable: empty-generation"
+   },
+   {
+    "shape": "S4",
+    "question": "",
+    "error": "PlannerUnavailable: empty-generation"
+   },
+   {
+    "shape": "S8",
+    "question": "",
+    "error": "PlannerUnavailable: empty-generation"
+   }
+  ],
+  "finding": "4/33 ≈ 12% 的调用**正文为空**（推理把 max_tokens 吃光）—— 这正是仓里已登记的那条 🟡（批290 给改写枪把预算提到 1200 解决了这一格，text2sql 那条路的预算没跟着改）。本枪用的是 DEFAULT_MAX_TOKENS=1200；⛔ 这不是修复轮的问题，是**调用预算**的问题。"
+ },
+ "verdict": {
+  "threshold": "≥80% 维持；<50% 判第一轮样本太窄并降级；中间照实报不下结论",
+  "reading": "19/19 = 1.0",
+  "call": "过门槛 ⇒ 第一轮的 100% **不是样本太窄撑出来的**：形态从 5 扩到 11（含多字段同错/空 view/9 条 filters/中文 dir/纯散文无 JSON）仍是 100% 修回"
+ },
+ "cost": {
+  "calls": 33,
+  "promptTokens": 11420,
+  "completionTokens": 14603,
+  "callsWithoutUsage": 0,
+  "spentCny": 0.03866,
+  "capCny": 0.5
+ },
+ "boundary": "⛔ 仍是**自拟畸形**、非线上采样；仍是 1 个模型 ⇒ 不叫「生产修复率」、不外推。"
+}

@@ -58,7 +58,10 @@ QUESTIONS: tuple[str, ...] = (
     "差评数比好评数还多的商品",
 )
 
-#: 臂 B 的 5 种畸形形态（模型真实会犯的滑手；`why` 进报告，便于读者判"这条像不像真的"）
+#: 臂 B 的畸形形态（模型真实会犯的滑手；`why` 进报告，便于读者判"这条像不像真的"）。
+#: 🔴 **S1~S5 = 第一轮（批310）那五种，原样保留以求可比**；S6~S11 是第二轮（RAG3）新加的 6 种。
+#: ⛔ 选型纪律：**每一条都必须真的过不了本地形状校验**（探针里有断言），⛔ 不选"本地能过、只有 Java 闸门会拒"
+#: 的形状（如 `columns` 里混不存在的列）—— 那不是形状错，修复轮不该管它。
 BROKEN_SHAPES: tuple[tuple[str, str, str], ...] = (
     ("S1", '{"view":"v_ai_product_overview"}', "缺 columns（只给了 view）"),
     ("S2", '{"view":"v_ai_product_overview","columns":["product_id"],"limit":0}', "limit 越下界"),
@@ -69,6 +72,21 @@ BROKEN_SHAPES: tuple[tuple[str, str, str], ...] = (
      "op=in 的 value 带成逗号串（应为数组）"),
     ("S5", '{"view":"v_ai_product_overview","columns":["product_id"],'
            '"orderBy":[{"col":"price","dir":"desc; drop"}],"limit":5}', "orderBy.dir 写了自由文本"),
+    ("S6", '{"view":"v_ai_product_overview","limit":0}',
+     "多字段同时错（缺 columns 且 limit 越界）—— 考「修复后整体合规」，不是只改一处"),
+    ("S7", '{"view":"","columns":["product_id"],"limit":5}', "view 是空串（知道要有 view 但没想清）"),
+    ("S8", '{"view":"v_ai_product_overview","columns":["product_id"],'
+           '"filters":[{"col":"price","op":"ge","value":1},{"col":"price","op":"le","value":9},'
+           '{"col":"stock","op":"ge","value":1},{"col":"stock","op":"le","value":9},'
+           '{"col":"sale","op":"ge","value":1},{"col":"sale","op":"le","value":9},'
+           '{"col":"publish_status","op":"eq","value":1},{"col":"delete_status","op":"eq","value":0},'
+           '{"col":"price","op":"gt","value":0}],"limit":5}',
+     "filters 给了 9 条（上界 8）—— 模型把一堆条件逐条塞进去"),
+    ("S9", '{"view":"v_ai_product_overview","columns":"product_id","limit":5}',
+     "columns 写成字符串而不是数组（形状理解错）"),
+    ("S10", '{"view":"v_ai_product_overview","columns":["product_id"],'
+            '"orderBy":[{"col":"price","dir":"降序"}],"limit":5}', "orderBy.dir 写中文「降序」"),
+    ("S11", "我建议查商品概览视图，取 product_id 这一列，限制 5 条。", "整段输出是散文，一个 JSON 都没有"),
 )
 
 #: 臂 B 用哪条问法（要能稳定引出合规对象，才看得到"修回来的那一发"好不好）
