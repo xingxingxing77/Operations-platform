@@ -23,6 +23,7 @@ from app.retrieval.service import SearchUnavailable
 from app.state import new_state
 from app.tools.faq_tools import REASON_NO_EVIDENCE, has_evidence, search_policy
 from app.tools.order_tools import recent_orders
+from app.retrieval.rerank import RerankOutcome
 
 APP = Path(__file__).resolve().parents[1] / "app"
 
@@ -266,6 +267,55 @@ async def test_chitchat_path_carries_no_grounding_and_uses_llm():
     out = await graph.ainvoke({"user_text": "你好呀", "member_id": 12, "agent_path": []})
     assert out["agent_path"] == ["classify", "chitchat", "reply"]
     assert out["replies"][0][0] == "llm" and out["grounding"]["hit"] is False
+
+
+# ---------- ⑤#2（欠账批③）：精排回落的**降级原因**要跟着走上行 ----------
+
+class _ShopJava:
+    async def product_detail(self, product_id):
+        return ReadResult("product_detail", ok=True,
+                          data={"product": {"productId": product_id, "name": f"耳机{product_id}",
+                                            "subTitle": "副标题", "price": 199.0, "pic": "p.png"}})
+
+
+class _ShopSearch:
+    async def search_texts(self, query, corpus="product", *, top_k=None, meta_fields=None):
+        # 与 A4/精排夹具同口径：文本要与 query 有**字面重叠**，否则被词面闸判 no-evidence
+        return [{"id": 1, "text": f"{query} 耳机一", "score": 0.5, "meta": {}},
+                {"id": 2, "text": f"{query} 耳机二", "score": 0.4, "meta": {}}]
+
+
+class _ShopMem:
+    async def load(self, member_id):
+        return {}, False
+
+    async def save(self, member_id, prefs):
+        return None
+
+
+class _L2Down:
+    """精排器替身：这一发**没生效**（429）—— 图必须标降级并把原因一同交出去。"""
+    async def listwise_rerank(self, query, pairs, top_k):
+        return RerankOutcome(ids=[], applied=False, reason="http-429")
+
+
+async def test_shop_rerank_fallback_marks_degraded_and_carries_the_reason():
+    """欠账批③（⑤#2）：精排**没生效** ⇒ 这一轮标降级**并带上原因**。
+
+    改前只有 `degraded=True` ⇒ 账本里「精排**坏了**（http-429）」与「精排**压根没装**」长得一模一样，
+    运维分不开这两种处置完全不同的情况。这个串一路上行到 `main.py` 的 `turn-degraded` 记账点
+    （落成账本字段 `degradedReason`）。
+    """
+    graph = build_graph(_ShopJava(), _ShopSearch(), _ShopMem(), l2=_L2Down())
+    # 🔴 原因走 **sink**（`config['configurable']['sink']`）不走 state —— LangGraph 的 state 只认 schema
+    #    里声明过的键，`out` 里多挂的键会被丢掉（本判据第一版就栽在这里：`out["degraded_reason"]` KeyError）。
+    sink: dict = {}
+    out = await graph.ainvoke({"user_text": "想买个通勤用的耳机，预算 500 以内",
+                               "member_id": 12, "agent_path": []},
+                              {"configurable": {"sink": sink}})
+
+    assert out["degraded"] is True, "精排没生效必须标降级（B-F6：对外翻成 200 + X-AI-Fallback）"
+    assert sink.get("degraded_reason") == "rerank-http-429", "⑤#2 的靶子：降级原因必须跟着走上行"
 
 
 def test_new_state_has_no_collaborator_fields():

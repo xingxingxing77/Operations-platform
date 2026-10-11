@@ -2676,3 +2676,20 @@ UPDATE oms_order_return_apply SET refund_status = 1 WHERE id = #{applyId} AND (r
 IT `RefundChannelLocalIT` **10/10**（真 MySQL / Testcontainers，44.53 s；新增那一格）⇒ `baseline_it_combined` **279 → 280**；`baseline_mallai_pytest` 照引 **806**。
 **口径不拔高（如实登记的两处残余）**：① 冲销失败只落一条 warn ⇒ 仍可能出现"钱退了而积分未冲销"，**当前没有失败账能看见它**（与 D82① 同族）；
 ② 幂等位是**申请级**的（订单级没有"已冲销"位）⇒ 同单多申请各退成功会各冲一次 —— 现行流程不可达，根治要 DDL（按 D92 另议）。
+
+## 109. ⑤#2：降级原因落进问题账本（欠账批③ · pytest **806 → 808**）
+
+**治的缺口**：`turn-degraded` 那一笔账改前只有 `degraded=True` ⇒ 「精排**坏了**（http-429）」与「精排**压根没装**」在账本里长得一模一样，运维分不开这两种处置完全不同的情况（`docs/operations/ai-fallback-observability.md` 取法节原那条 ⚠️）。
+
+**改法（两半）**：① 图那半 `app/agents/cs.py` shop 节点 —— 精排回落时把 `rerank-<rerankReason>` 写进 **sink**（`sink["degraded_reason"]`）；
+🔴 **⛔ 不走 state**：LangGraph 的 state 只认 `MallState` schema 里声明过的键，`out` 里多挂的键会被**静默丢掉**
+（本批第一版就栽在这里：`out["degraded_reason"]` 直接 `KeyError`）。② 记账那半 `app/main.py:964` —— `PROBLEMS.record("turn-degraded", …, degradedReason=sink.get("degraded_reason"))`。
+
+**判据 2 条**：`tests/test_cs_graph.py::test_shop_rerank_fallback_marks_degraded_and_carries_the_reason`（`build_graph` 直驱 shop 节点 + 429 精排替身 ⇒ `out["degraded"] is True` 且 `sink["degraded_reason"]=="rerank-http-429"`）；
+`tests/test_graph_fallback.py::test_8_degraded_turn_records_why_it_degraded`（真走 `/chat/stream`，monkeypatch 把 `PROBLEMS.record` 换 spy ⇒ 那一笔带 `degradedReason`；**阳性对照** = 同一笔的 `finishReason` 仍在）。
+
+**变异两发（逐发有牙、按字节改、`try/finally` 还原）**：M1 图那半不写 `degraded_reason` ⇒ 判据① 红；M2 记账那半不带 `degradedReason` ⇒ 判据② 红。起点 sha256 `cs.py e5a85920…` / `main.py 8aeee623…`，复原后**逐字相等**。
+
+**读数**：pytest **806 → 808**（+2 全属本批）；零容器、零真模型、零花费。
+🟠 **工装事实入册**：`open_stream` 返回的是 SSE **全文**（生成器已耗尽）⇒ `finally` 里那次记账**确实会跑**；
+但按"读账本文件 + 内存环"去认领会被同会话别的用例污染（首版实测 `load()` **0 行**、`snapshot()` **空**）⇒ 认领该用 **spy 盯记账调用**（本批选它）或**按 `traceId`**。

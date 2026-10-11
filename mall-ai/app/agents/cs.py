@@ -322,6 +322,9 @@ def build_graph(java, search, memory=None, checkpointer=None, l2=None, marketing
         text = state.get("user_text", "")
         member_id = state.get("member_id")
         stored, degraded = await memory.load(member_id) if memory is not None else ({}, True)
+        # 🔴 欠账批③（⑤#2）：降级要**带上原因**（账本里"精排坏了 vs 没装"此前分不开 —— 两者都是 `degraded=True`）。
+        #    这个串一路上行到 `main.py` 的 `turn-degraded` 记账点，落成账本字段 `degradedReason`。
+        degraded_reason = "member-profile-unavailable" if degraded else None
         prefs = shopping_guide.extract(text, stored)
         if slot_answer:
             prefs = {**prefs, **shopping_guide.extract(slot_answer, prefs)}
@@ -376,7 +379,8 @@ def build_graph(java, search, memory=None, checkpointer=None, l2=None, marketing
             # 对外由 `chat_stream` 翻成 200 + `X-AI-Fallback: true`。⛔ 不是错误，卡片照常出。
             if got.get("reranked") is False:
                 degraded = True
-                note = note or f"rerank-{got.get('rerankReason')}"
+                degraded_reason = f"rerank-{got.get('rerankReason')}"
+                note = note or degraded_reason
             if items:
                 frames.append({"frame": "card", "kind": "product", "items": items,
                                "note": note, "preferenceHint": _hint(prefs)})
@@ -395,6 +399,7 @@ def build_graph(java, search, memory=None, checkpointer=None, l2=None, marketing
             # 🔴 帧的载荷（含槽位值）走**运行期 sink**，不进 state/checkpoint
             sink["frames"] = frames
             sink["degraded"] = degraded
+            sink["degraded_reason"] = degraded_reason
         out = {"agent_path": _append(state, "shop"), "ask_retry": ask_retry,
                "last_prices": prices, "pending_topic": pending, "degraded": degraded,
                "grounding": {"source": "shop", "hit": finish != "not-found", "text": "", "finish": finish,

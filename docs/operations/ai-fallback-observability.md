@@ -84,10 +84,12 @@ cd E:\java-agent\mall-dev\mall-ai
   单元档判据在 `tests/test_graph_fallback.py`（不依赖本取法）。
 - ⚪ **`rerankApplied=true` 这一档本机没量**（精排未配 + sidecar 没起）。生效那侧的现证只在批293 的档案里
   （装 sidecar 那档 `rerank` 段 `n=20`，`docs/operations/ai-stage-latency.md` §3）⇒ 跨档比数要先比 `recall`/`numCandidates`。
-- ⚠️ **`turn-degraded` 里混着"能力没装"**：A4 的导购轮只要 `reranked is False` 就标降级
-  （`app/agents/cs.py:377`）⇒ **精排未配时每一个导购轮都是 `turn-degraded`**（本枪 `shop-not-found`=2 就是这一族，
-  卡片本来就没出、话术是对的）。账本行里**没有** `rerankReason` 字段，所以取法分不开"精排坏了"与"精排没装"。
-  要合上这一格得给 `PROBLEMS.record("turn-degraded", …)` 补一个现有码的字段（⛔ 本批不塞，单独成批）。
+- ✅ **`turn-degraded` 里"能力没装"与"精排坏了"此前分不开 —— 欠账批③（2026-10-11）已合上**：A4 的导购轮只要 `reranked is False` 就标降级
+  （`app/agents/cs.py:377`）⇒ **精排未配时每一个导购轮都是 `turn-degraded`**。改前账本行里**没有**原因字段，取法分不开这两种。
+  现在图把 `rerank-<rerankReason>`（`rerank-http-429` / 未配那一档…）写进 **sink**
+  （⛔ 不走 state —— LangGraph 只认 schema 里声明过的键，多挂的会被丢掉），
+  记账点把它落成账本字段 **`degradedReason`** ⇒ 取法可按它再分一档（判据 `tests/test_cs_graph.py::test_shop_rerank_fallback_marks_degraded_and_carries_the_reason`
+  + `tests/test_graph_fallback.py::test_8_degraded_turn_records_why_it_degraded`，两发变异各自有牙）。
 - ⚠️ **花费归属没查清的一发**：`run5` 里有 **1 发公网 `POST https://api.stepfun.com/…` 200**，落在 P9.1 那一轮
   （那一轮的回复计划是 `plan=fixed` ⇒ ⛔ 不是主生成腿）。本批的零花费闸只换了 `app.state.llm`，
   说明 shop 那侧还有**第二枚客户端**在花钱，且这一发的 `usage` 没回填（`cost: chat 这一发没有 usage` ⇒
@@ -123,5 +125,5 @@ Java 不起正好是 `channel-degraded` 的负例，sidecar 不起正好是 `rer
 | 档 | 内容 |
 |---|---|
 | ✅ 已实测 | 取法一条命令跑通（三份报表、退出码 0）；五档 `KINDS` + `shop-not-found`/`policy-not-found` 两个零结果码 + `rerankApplied=false` 共 **7+ 类各≥1 条活体实证**（`run4`/`run5` 一手读数见 §3）；头/帧同义性的**两真与两头带不了**都量到（§4 第二条）；判据 10 条 + 变异四发逐发有牙（1/2/1/1 红、复原 sha256 全等）；pytest **783 → 793** |
-| 🟡 已修未实测 | `graph-error` 的活体负例（⛔ 本批没造，恢复后第一条命令 = 在探针里加一相位把 `replies` 喂成非列表再打 `/chat/stream`）；`rerankApplied=true`（起 sidecar 复打 P1，命令见 §6）；`turn-degraded` 里"精排坏了 vs 没装"的可分性（要给账本行补字段 ⇒ 单独成批）；`run5` 那 1 发公网的归属 |
+| 🟡 已修未实测 | `graph-error` 的活体负例（⛔ 本批没造，恢复后第一条命令 = 在探针里加一相位把 `replies` 喂成非列表再打 `/chat/stream`）；`rerankApplied=true`（起 sidecar 复打 P1，命令见 §6）；`run5` 那 1 发公网的归属。✅ **原「`turn-degraded` 里精排坏了 vs 没装的可分性」已由欠账批③合上**（见上，账本行现有 `degradedReason`） |
 | ⚪ 非代码问题 | 零结果率/降级率的**绝对值**没有意义（分母是工装的 20 轮）；dev 配置里精排未配是**配置现状**不是缺陷（要真值要按 §6 起 sidecar） |

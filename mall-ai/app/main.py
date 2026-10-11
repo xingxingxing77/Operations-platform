@@ -956,7 +956,12 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                     # 批207：图自己标的降级也是"没按设计走"的问题轮 —— 进账本给 harvest 收
                     PROBLEMS.record("turn-degraded", trace_id=trace_id, content=body.content,
                                     intent=cs.get("intent"), rule=cs.get("intent_rule"),
-                                    finishReason=finish_reason)
+                                    finishReason=finish_reason,
+                                    # 欠账批③（⑤#2）：**为什么降级** —— 改前这一格没有，于是"精排坏了"与"精排没装"
+                                    # 在账本里长得一模一样（都是 `degraded=True`）。🔴 走 **sink** 不走 state：
+                                    # LangGraph 的 state 只认 schema 里声明过的键（实测 `out` 里多挂的键会被丢掉），
+                                    # 而 sink 本来就是"运行期载荷、不进快照"那条通道。来源见 `agents/cs.py`。
+                                    degradedReason=sink.get("degraded_reason"))
                 recorder.end(metadata=_trace_meta(thread_id=thread_id, frames=frames,
                                                   finish=finish_reason, fallback=degraded,
                                                   disconnected=disconnected, started=started,

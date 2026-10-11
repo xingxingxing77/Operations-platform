@@ -185,6 +185,39 @@ async def test_6_degraded_headers_agree_with_done_frame(build_app):
     assert last[1]["finishReason"] == "policy-channel-unavailable"
 
 
+async def test_8_degraded_turn_records_why_it_degraded(build_app, monkeypatch):
+    """欠账批③（⑤#2）：`turn-degraded` 那一笔必须把**为什么降级**带上。
+
+    改前账本里「精排坏了（http-429）」与「精排压根没装」长得一模一样（都只有 `degraded=True`）。
+    本批两半：图把 `rerank-<reason>` 写进 sink（`agents/cs.py`，由 `test_cs_graph` 直驱 shop 节点钉），
+    记账点把它落成账本字段（本判据钉 —— 用 spy 盯记账调用本身，⛔ 不依赖真实账本文件在夹具里的落盘时机）。
+
+    阳性对照：同一笔上既有的 `finishReason` 仍在（证明这一笔确实是这条流路写的）。
+    """
+    from app.problem_ledger import PROBLEMS
+
+    seen: list[tuple[str, dict]] = []
+    monkeypatch.setattr(PROBLEMS, "record", lambda kind, **kw: seen.append((kind, kw)) or True)
+
+    class _SinkWritingGraph:
+        """替身图：它替生产图做唯一那件相关的事 —— 把降级原因**写进 sink**（main 只负责把它落账）。"""
+
+        async def ainvoke(self, state: dict, config: dict | None = None) -> dict[str, Any]:
+            (config or {}).get("configurable", {}).get("sink", {})["degraded_reason"] = "rerank-http-429"
+            return {"replies": [["verbatim", {"text": "挑了几款"}]],
+                    "degraded": True, "finish_reason": "recommend"}
+
+    app = build_app()
+    app.state.cs_graph = _SinkWritingGraph()
+    status, headers, body = await open_stream(app)
+    assert status == 200 and headers.get("x-ai-fallback") == "true"
+
+    rows = [kw for kind, kw in seen if kind == "turn-degraded"]
+    assert len(rows) == 1, f"这一轮恰好一笔 turn-degraded，实得 {len(rows)}（{ [k for k, _ in seen] }）"
+    assert rows[0].get("degradedReason") == "rerank-http-429", "⑤#2 的靶子：降级原因必须落账"
+    assert rows[0].get("finishReason") == "recommend", "阳性对照：同一笔上的既有字段仍在"
+
+
 def test_7_frame_encoders_shape_guard():
     """钉住帧编码器形状（降级链两帧都从这出，形状漂一格前端就静默丢帧——B-F9）。"""
     import json
