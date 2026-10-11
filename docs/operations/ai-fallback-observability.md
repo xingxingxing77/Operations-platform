@@ -125,5 +125,16 @@ Java 不起正好是 `channel-degraded` 的负例，sidecar 不起正好是 `rer
 | 档 | 内容 |
 |---|---|
 | ✅ 已实测 | 取法一条命令跑通（三份报表、退出码 0）；五档 `KINDS` + `shop-not-found`/`policy-not-found` 两个零结果码 + `rerankApplied=false` 共 **7+ 类各≥1 条活体实证**（`run4`/`run5` 一手读数见 §3）；头/帧同义性的**两真与两头带不了**都量到（§4 第二条）；判据 10 条 + 变异四发逐发有牙（1/2/1/1 红、复原 sha256 全等）；pytest **783 → 793** |
-| 🟡 已修未实测 | `graph-error` 的活体负例（⛔ 本批没造，恢复后第一条命令 = 在探针里加一相位把 `replies` 喂成非列表再打 `/chat/stream`）；`rerankApplied=true`（起 sidecar 复打 P1，命令见 §6）；`run5` 那 1 发公网的归属。✅ **原「`turn-degraded` 里精排坏了 vs 没装的可分性」已由欠账批③合上**（见上，账本行现有 `degradedReason`） |
+| 🟡 已修未实测 | `graph-error` 的活体负例（⛔ 本批没造，恢复后第一条命令 = 在探针里加一相位把 `replies` 喂成非列表再打 `/chat/stream`）；`run5` 那 1 发公网的归属。✅ **原「`turn-degraded` 里精排坏了 vs 没装的可分性」已由欠账批③合上**（见上，账本行现有 `degradedReason`）；✅ **原「`rerankApplied=true` 本机没量」已由「⑤#1 窗口」合上（2026-10-11 18:3x）** —— 见下「L1 精排本机实测」 |
 | ⚪ 非代码问题 | 零结果率/降级率的**绝对值**没有意义（分母是工装的 20 轮）；dev 配置里精排未配是**配置现状**不是缺陷（要真值要按 §6 起 sidecar） |
+
+### ✅ L1 精排本机实测：`rerankApplied=true`（2026-10-11 18:3x · ⑤#1 窗口 · 用户批「准你写 Nacos 那一格」）
+
+**为什么此前量不到**：不是侧车起不来，是**配置缺**——启动行一直报 `rerankBaseHost: unset`（Nacos `mall-ai-dev.yaml` 里没有 `mall.ai.rerank.base-url`）。
+**这一窗怎么量的**：① 往 Nacos 写 `mall.ai.rerank.base-url: http://127.0.0.1:8011`（**先按字节备份 769 B**，量完**已还原并回读逐字相等**）；
+② 起 L1 侧车（`rerank_server`，`bge-reranker-v2-m3` + torch 2.14 CPU + int8；`/health` 现读 `tokenSet:true`、`loaded:true / loadedMs 6656`）；
+③ 起 `elasticsearch + redis + nacos` + ollama（`bge-m3`）⇒ 真 `lifespan` 下打一发商品检索。
+**读数**：`rerankApplied = **True**` / `rerankReason = None` / 命中 **5** 条。
+🔴 **两次对照（同一 query、同一语料）**：侧车**未生效那一发**（首次调用 ReadTimeout，模型还在懒加载）返回 `rerankApplied=False`、顺序 **`[35,31,28]`**；
+侧车**生效那一发** `rerankApplied=True`、顺序 **`[45,29,41]`** ⇒ **换序可观察**，不是"标了个 true 但没动"。
+⚠️ 首发的 `ReadTimeout` 是**模型懒加载**（约 6.7 s）撞上客户端 8 s 超时，**不是缺陷**；跑之前先打一次 `/health` 或一次 `/rerank` 预热即可。
