@@ -2708,3 +2708,40 @@ IT `RefundChannelLocalIT` **10/10**（真 MySQL / Testcontainers，44.53 s；新
 **守门判据 2 条**：`tests/test_zero_cost_gate_covers_all_llm_holders.py` —— ① 阳性对照「两把尺子都真抽到了东西」（各 ≥7，防"空集==空集"假绿）；② **从 `app/main.py` 现读**所有 `app.state.X = Xxx(app.state.llm_no_retry)` 的持有者集合，与探针名单**集合相等**。
 **变异一发**：把 `text2sql` 从 `HOLDERS` 摘掉 ⇒ **2 failed**；复原 **sha256 逐字相等**。⇒ **谁新增第八枚，门禁就打红**（这正是本会话第一版"只列六枚"漏掉 `text2sql` 的那一类）。
 **读数**：pytest **808 → 810**；零容器、零模型、零花费。⚪ **未做**：真跑一次 p14 验"零漏"（要档 E 全栈 + 真模型那 11 相位），本批只做**静态完备性**那一半。
+
+## 111. 工具错误契约的两处欠账：业务码拒绝的 message + text2sql 形状修复轮（批309 · 新开非链 · pytest **810 → 817**）
+
+**治的缺口**（两处都**已经写在源码注释里**、只是一直没修 —— 这就是本批的起点，不是新发现）：
+
+1. `app/java_client.py` 的 `AiQueryResult` docstring 自承「`_get/_post` 把 body 拍平成 `detail=code=500`
+   ⇒ 拒绝原因就丢了」，而 `ai_query` 补了 `rejectedGate/reason` 之后 `_get`（`:264`）与 `_post`（`:290`）**没跟着补**。
+2. `app/text2sql.py::plan()` 一发定生死：`QueryShapeInvalid` 直接抛，模型没有机会看到**那句可执行的校验文案**。
+
+**改法与口径**：
+
+- `_biz_detail(body)` ⇒ `code=<码>[:<服务端 message>]`，message 封顶 120 字（它上行到 `grounding.reason`
+  与出帧的 `finishReason`）。🔴 键名是 `message` —— 由 `RequestParamGuardInterceptor:81`
+  （`CommonResult.validateFailed`）+ `CommonResult:16`（字段名）**现读确认**，⛔ 不照文档猜、不顺手兼容 `msg`。
+- `text2sql`：`MAX_SHAPE_REPAIRS = 1`；回灌 `[assistant=上次原输出(截 2000 字), user=校验器那句话]`；
+  超时/异常两档抽进 `_generate()` 保持**逐字同形**；新增 `LOGGER` 让"修了一次"可观测。
+  ⚠️ 修复轮**只修形状**，⛔ 不碰视图/列白名单（那是 Java 闸门的事）⇒「畸形对象根本不发往 Java」不变量不变。
+
+**判据 7 条**（`test_java_client.py` 3 条 / `test_text2sql.py` 4 条）。其中两条是"有牙"的关键：
+① `test_shape_failure_gets_one_repair_round_with_the_validator_message` 断**回灌内容**（原输出 + 逐字段文案），
+⛔ 不是断"它能修好"；② `test_malformed_first_shot_is_repaired_before_java_sees_anything` 断端到端
+`len(seen) == 1` —— 修复轮**没把畸形那个漏给 Java**，与既有 `test_malformed_object_never_reaches_java` 成对。
+另有 `test_repair_round_can_be_turned_off`（`max_shape_repairs=0` ⇒ 只发一发）作**差量对照**。
+
+**变异四发（逐发有牙、按字节复原）**：M1 `_biz_detail` 退回只回码 ⇒ 1 failed；M2 修发数置 0 ⇒ 3 failed / 1 passed；
+M3 回灌不带原输出 ⇒ 1 failed；M4 校验文案退回 `splitlines()[0]` ⇒ 1 failed。起点 sha256
+`java_client.py 86f3c6ae…` / `text2sql.py 986a90c1…`，复原后**逐字相等**，复原后复跑 **817 passed**。
+
+🔴 **本批最有价值的一条**：M4 那个形状**在写码阶段就被判据抓出来了** —— `str(ValidationError).splitlines()[0]`
+只有条数（`2 validation errors for QueryObject`），第一版实现直接拿它当回灌文案 ⇒ 等于盲重发。测试报
+`AssertionError: …assert 'columns' in '你上一次的输出没有通过校验：2 validation errors for QueryObject\n…'`。
+⇒ **"回灌的话里有没有那个字段名"是这条判据唯一的牙**，别改成只断"抛没抛"。
+🟠 **工装事实入册**：变异脚本第一版用 `Path.write_text()` 复原，Windows 下把两文件换行 LF→CRLF ⇒ `sha256`
+对不上；改用**字节级 `cp` 回灌**才对上 ⇒ 凡"改码-复原"的工装，复原一律走字节拷贝。
+
+**读数**：pytest **810 → 817**（+7）；零容器、零真模型、零花费。⚪ **未做**：真模型下修复轮的**实际修复率**
+（花钱那一档），本批只证机制与离线可判部分。零 Java 改动 ⇒ 门禁 **449** / IT 合跑 **280** 照引。

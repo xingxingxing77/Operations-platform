@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -38,6 +39,20 @@ OPS: tuple[str, ...] = ('eq', 'ne', 'lt', 'le', 'gt', 'ge', 'like', 'in')
 MAX_QUESTION_CHARS = 200
 DEFAULT_MAX_TOKENS = 1200
 DEFAULT_TIMEOUT_SECONDS = 30.0
+
+#: 形状不合格时最多再发几轮（含**回灌校验消息**的那一轮）。取 1 不是"先给一发试试"：
+#: 这条链上模型唯一要产的就是一个 JSON 对象，失败几乎都是"少个键 / 值类型不对"，
+#: 把校验器那一句话告诉它一次就够；再多就是拿钱买随机性。
+MAX_SHAPE_REPAIRS = 1
+#: 回灌时把模型上一次输出原样带回去的长度上限 —— 思考型模型的推理可能几千字，不截断等于
+#: 每修一次就把上下文翻一倍。
+_MAX_ECHO_CHARS = 2000
+#: 修复指令。🔴 只给**校验器那句话**（哪个字段、允许什么），⛔ 不给堆栈、⛔ 不说"请重试"这种空话 ——
+#: 模型要的是"改哪儿"。
+REPAIR_TEMPLATE = ("你上一次的输出没有通过校验：{error}\n"
+                   "请重新输出**一个** JSON 查询对象，只改被指出的地方，仍然只输出 JSON。")
+
+LOGGER = logging.getLogger("mall-ai.text2sql")
 
 
 class QueryFilter(BaseModel):
@@ -110,6 +125,20 @@ def _json_candidates(raw: str) -> list[str]:
     return list(iter_candidates(raw))
 
 
+def _shape_message(e: ValidationError) -> str:
+    """把 pydantic 的校验失败压成**一行、逐字段**的修复指令（上限 200 字）。
+
+    🔴 为什么不沿用 `str(e).splitlines()[0]`：那一行只有**条数**（`2 validation errors for QueryObject`），
+    拿到它只知道"错了"，不知道**改哪个字段** —— 而修复轮回灌的正是这句话，回灌一句没说改哪儿的
+    话就等于盲重发。逐字段那句在 `e.errors()` 里，取前 4 条、字段名用点号连起来。
+    """
+    parts: list[str] = []
+    for err in e.errors()[:4]:
+        loc = ".".join(str(x) for x in err.get("loc") or ()) or "(root)"
+        parts.append(f"{loc}: {err.get('msg', '')}")
+    return ("; ".join(parts) or str(e))[:200]
+
+
 def parse_query_object(raw: str) -> QueryObject:
     """把模型输出严格解析成 `QueryObject`；任何不合规都抛 `QueryShapeInvalid`。
 
@@ -131,20 +160,29 @@ def parse_query_object(raw: str) -> QueryObject:
         try:
             return QueryObject.model_validate(payload)
         except ValidationError as e:
-            last = QueryShapeInvalid(str(e).splitlines()[0])
+            last = QueryShapeInvalid(_shape_message(e))
     if not seen:
         raise QueryShapeInvalid('no-json-object')
     raise last if last is not None else QueryShapeInvalid('no-json-object')
 
 
 class Text2SqlPlanner:
-    """把自然语言规划成查询对象。等一次生成，失败一律收敛成"规划不出"。"""
+    """把自然语言规划成查询对象。一次生成 + **至多一轮**形状修复，失败一律收敛成"规划不出"。
+
+    🔴 为什么要修复轮（旧形状是**一发定生死**）：`parse_query_object` 抛出的那句话（`QueryObject`
+    的 pydantic 校验文案）本身就是**可执行的修复指令** —— "columns 至少 1 项"、"op=in 的 value
+    必须是非空数组"。模型看不到它就只能靠重发碰运气；看到了就有据可改。
+    ⚠️ 边界：修复轮**只修形状**，⛔ 不碰"视图/列是否在白名单"（那是 Java 侧闸门的事）——
+    所以"畸形对象根本不发往 Java"这条不变量在修复轮里同样成立：两轮都不合格 ⇒ 抛出去，一个包都没发。
+    """
 
     def __init__(self, llm: object, *, max_tokens: int = DEFAULT_MAX_TOKENS,
-                 timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS) -> None:
+                 timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+                 max_shape_repairs: int = MAX_SHAPE_REPAIRS) -> None:
         self._llm = llm
         self._max_tokens = max_tokens
         self._timeout = timeout_seconds
+        self._max_shape_repairs = max(0, max_shape_repairs)
 
     async def plan(self, question: str) -> QueryObject:
         text = (question or '').strip()[:MAX_QUESTION_CHARS]
@@ -154,6 +192,24 @@ class Text2SqlPlanner:
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": wrap_user_data(text)},
         ]
+        last: QueryShapeInvalid | None = None
+        for round_index in range(self._max_shape_repairs + 1):
+            raw = await self._generate(messages)
+            try:
+                return parse_query_object(raw)
+            except QueryShapeInvalid as e:
+                last = e
+                if round_index >= self._max_shape_repairs:
+                    break
+                LOGGER.warning("text2sql 形状不合格（第 %d 发）⇒ 回灌校验消息再修一次：%s",
+                               round_index + 1, str(e)[:120])
+                messages = [*messages,
+                            {"role": "assistant", "content": raw[:_MAX_ECHO_CHARS]},
+                            {"role": "user", "content": REPAIR_TEMPLATE.format(error=str(e)[:200])}]
+        raise last if last is not None else QueryShapeInvalid('no-json-object')
+
+    async def _generate(self, messages: list[dict]) -> str:
+        """发一发并把模型侧故障收敛成 `PlannerUnavailable`（时长与异常两档都与旧形状逐字相同）。"""
         try:
             raw = await asyncio.wait_for(self._collect(messages), timeout=self._timeout)
         except asyncio.TimeoutError as e:
@@ -162,7 +218,7 @@ class Text2SqlPlanner:
             raise PlannerUnavailable(type(e).__name__) from e
         if not raw.strip():
             raise PlannerUnavailable('empty-generation')
-        return parse_query_object(raw)
+        return raw
 
     async def _collect(self, messages: list[dict]) -> str:
         pieces: list[str] = []

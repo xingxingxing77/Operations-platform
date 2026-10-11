@@ -93,6 +93,65 @@ def test_shape_violations_are_rejected_locally(raw: str) -> None:
         parse_query_object(raw)
 
 
+# --------------------------------------------------------------------- 修复轮档
+
+
+class _ScriptedLlm:
+    """按调用次序喂脚本的替身；每次调用留一份 messages（判"回灌了什么"）。
+
+    脚本用完了就**一直重放最后一发** ⇒ 写 `[(BAD,)]` 就等于"这个人永远修不好"。
+    """
+
+    def __init__(self, scripts: tuple[tuple[str, ...], ...]) -> None:
+        self._scripts = list(scripts)
+        self.calls: list[list[dict]] = []
+
+    async def stream_text(self, messages, max_tokens=None):
+        self.calls.append([dict(m) for m in messages])
+        index = min(len(self.calls) - 1, len(self._scripts) - 1)
+        for piece in self._scripts[index]:
+            yield piece
+
+
+BAD_OBJECT = '{"view":"v_ai_product_overview"}'          # 缺 columns（判据① 用过的那个形状）
+GOOD_QUERY = ('{"view":"v_ai_product_overview","columns":["product_id","product_name"],'
+              '"orderBy":[{"col":"sale","dir":"desc"}],"limit":5}')
+
+
+async def test_shape_failure_gets_one_repair_round_with_the_validator_message():
+    """第一发畸形 ⇒ 把**校验器那句话**和上一次的原输出一起回灌，再发一发就成。
+
+    🔴 判据的核心不是"它能修好"，而是**回灌的内容**：少带原输出 ⇒ 模型不知道改哪儿；
+    少带校验文案 ⇒ 变成盲重发（等于拿钱买随机性）。
+    """
+    llm = _ScriptedLlm([(BAD_OBJECT,), (GOOD_QUERY,)])
+    got = await Text2SqlPlanner(llm).plan("卖得最好的 5 个商品是什么")
+
+    assert got.view == "v_ai_product_overview" and got.limit == 5
+    assert len(llm.calls) == 2, "第一发不合格 ⇒ 恰好再发一发"
+    repair = llm.calls[1]
+    assert [m["role"] for m in repair][-2:] == ["assistant", "user"]
+    assert repair[-2]["content"] == BAD_OBJECT, "上一次的原输出要带回去（模型才知道改哪儿）"
+    assert "columns" in repair[-1]["content"], "回灌的是校验器那句话（哪个字段不合规），不是「请重试」"
+    assert llm.calls[0] == [m for m in repair[:2]], "第一发那两段一个字都没改"
+
+
+async def test_repair_round_is_bounded_to_one_extra_call():
+    """⛔ 不许无限修：修不好就是修不好，上限压在一发（脚本恒回同一发畸形）。"""
+    llm = _ScriptedLlm([(BAD_OBJECT,)])
+    with pytest.raises(QueryShapeInvalid):
+        await Text2SqlPlanner(llm).plan("卖得最好的 5 个商品是什么")
+    assert len(llm.calls) == 2, "上限 = 1 发修复"
+
+
+async def test_repair_round_can_be_turned_off():
+    """差量对照：`max_shape_repairs=0` ⇒ 只发一发就抛 ⇒ 证明"2 发"确实是修复轮带来的。"""
+    llm = _ScriptedLlm([(BAD_OBJECT,), (GOOD_QUERY,)])
+    with pytest.raises(QueryShapeInvalid):
+        await Text2SqlPlanner(llm, max_shape_repairs=0).plan("卖得最好的 5 个商品是什么")
+    assert len(llm.calls) == 1
+
+
 # --------------------------------------------------------------------- 端点档
 
 
@@ -149,6 +208,27 @@ async def test_happy_path_returns_rows_and_reaches_java(build_app) -> None:
     # 真发了 /internal/ai/query ⇒ 必须带内部凭据头（不然 Java 侧会 401）
     assert seen[0].headers.get("X-Mall-Internal-Token") == app.state.settings.internal_token
     assert "x-ai-fallback" not in headers
+
+
+async def test_malformed_first_shot_is_repaired_before_java_sees_anything(build_app) -> None:
+    """端到端：第一发畸形、第二发合规 ⇒ 回 `ok=True`，且 Java 侧**只看到那个合规对象**。
+
+    🔴 与 `test_malformed_object_never_reaches_java` 是一对：那条钉「畸形的不发」，
+    这条钉「修完再发、且发出去的**不是**畸形那一个」—— 修复轮不许把不合格的对象漏出去。
+    """
+    app = build_app()
+    rows = [{"product_id": 26, "product_name": "Redmi K50"}]
+    seen = _install(app, admin_handler=lambda req: httpx.Response(
+        200, json={"code": 200, "message": "success", "data": {"rows": rows, "rowCount": 1}}))
+    llm = _ScriptedLlm([(BAD_OBJECT,), (GOOD_QUERY,)])
+    app.state.text2sql = Text2SqlPlanner(llm)      # ⛔ 必须在 `_install` 之后覆盖（它装的是夹具那枚）
+
+    status, _, data = await _post(app, token=app.state.settings.internal_token)
+
+    assert status == 200
+    assert data["ok"] is True and data["sentToJava"] is True
+    assert data["query"]["columns"] == ["product_id", "product_name"]
+    assert len(llm.calls) == 2 and len(seen) == 1, "Java 侧只收到合规那一个（畸形那个没漏出去）"
 
 
 async def test_malformed_object_never_reaches_java(build_app) -> None:

@@ -112,6 +112,54 @@ async def test_business_code_not_200_is_partial_and_not_retried():
     assert len(rec.calls) == 1, "业务码不对重试也改不了结论 ⇒ 不重试"
 
 
+# ---------- 服务端拒绝原因不许被拍平（旧形状只写 `code=NNN`） ----------
+
+
+async def test_business_rejection_keeps_the_server_message():
+    """入参守卫回的是 `CommonResult.validateFailed` ⇒ `{code:404, message:"pageSize 必须在 1~100 之间"}`。
+
+    🔴 旧形状 `detail="code=404"` 把这条**可执行的信息**丢了 ⇒ 日志 / `grounding.reason` / 运维读数
+    分不出「参数被守卫拒」与「服务坏了」。这条口正是 `AGENTS.md` §8 那条 pageSize 上界的现场。
+    """
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"code": 404, "message": "pageSize 必须在 1~100 之间", "data": None})
+
+    jc = JavaClient(httpx.AsyncClient(transport=httpx.MockTransport(handler)), PORTAL, SEARCH)
+    got = await jc.product_search("耳机", page_size=500)
+
+    assert got.ok is False and got.fallback is FallbackLevel.PARTIAL
+    assert got.detail == "code=404:pageSize 必须在 1~100 之间"
+    assert len(seen) == 1, "业务码不对 ⇒ 不重试（与上一条同口径）"
+
+
+async def test_business_rejection_without_message_stays_short():
+    """阳性对照：服务端**没给** message ⇒ 退回 `code=NNN`，⛔ 不凭空补一句话。"""
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"code": 500, "data": None})
+
+    jc = JavaClient(httpx.AsyncClient(transport=httpx.MockTransport(handler)), PORTAL, SEARCH)
+    got = await jc.product_detail(26)
+    assert got.detail == "code=500"
+
+
+async def test_write_and_ai_query_paths_keep_the_message_too():
+    """另两条出口（偏好回写 `_post` / A6.1 `ai_query`）与 `_get` 同口径 —— 三处一起改，⛔ 不许只改一处。"""
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"code": 500, "message": "内部凭据无效", "data": None})
+
+    jc = JavaClient(httpx.AsyncClient(transport=httpx.MockTransport(handler)), PORTAL, SEARCH,
+                    admin_base_url="http://admin.invalid", internal_token="t")
+
+    wrote = await jc.member_ai_preference_write(12, {"budget": 500})
+    assert wrote.ok is False and wrote.detail == "code=500:内部凭据无效"
+
+    asked = await jc.ai_query({"view": "v_ai_product_overview"})
+    assert asked.ok is False and asked.detail == "code=500:内部凭据无效"
+
+
 # ---------- 批116：4xx 不重试 / 非 JSON 不抛 ----------
 
 

@@ -15,7 +15,7 @@
 | 4 | `POST /mall-ai/retrieval/search` | `X-AI-Ticket`（**scope 要 `search`**） | `{query(1..200), corpus}` → `{hits[], rrfK, numCandidates, cacheKey, cacheHit, …}`；下游不可用 ⇒ 200 + `X-AI-Fallback`（§8） |
 | 5 | `POST /mall-ai/retrieval/insight` | `X-AI-Ticket`（**scope 要 `search`**） | `{query(1..200), corpus, hits[{name, price?}] ≤10}` → `{text, generated, reason, traceId, corpus, hitsUsed}`（§9） |
 | 6 | `POST /mall-admin/internal/ai/query` | `X-Mall-Internal-Token`（D41） | 🔴 **A6.1 四道闸门的执行口**。入参是**结构化查询对象**（⛔ 不是 SQL 文本）：`{view, columns[], filters[{col,op,value}], orderBy[{col,dir}], limit}`；`op` ∈ `eq\|ne\|lt\|le\|gt\|ge\|like\|in`（封闭枚举）。出参 `data{rows[], rowCount}`；**被任一道闸门拒** ⇒ `code:500` + `data{rejectedGate: 1\|2\|3\|4, reason}` 并写一条 `ums_risk_event`（`event_type='ai_text2sql'`）。⛔ 不进网关白名单，只给 mall-ai 服务间调 |
-| 7 | `POST /mall-ai/text2sql/query` | `X-Mall-Internal-Token`（D41） | `{question(1..200)}` → `data{ok, stage, sentToJava, rows?, rowCount?, rejectedGate?, reason?, query}` + `X-Trace-Id`。**三种失败分得开**：`stage=shape`（模型产的对象不合形状 ⇒ `sentToJava=false`，**根本没发往 Java**，重试无用）／`stage=gate`（Java 闸门拒，带 `rejectedGate`）／`stage=channel|planner`（通道或模型不可用 ⇒ 200 + `X-AI-Fallback: true`）｜
+| 7 | `POST /mall-ai/text2sql/query` | `X-Mall-Internal-Token`（D41） | `{question(1..200)}` → `data{ok, stage, sentToJava, rows?, rowCount?, rejectedGate?, reason?, query}` + `X-Trace-Id`。**三种失败分得开**：`stage=shape`（模型产的对象不合形状 ⇒ `sentToJava=false`，**根本没发往 Java**，重试无用；🔴 批309 起先**回灌校验消息（逐字段那句）+ 上一次的原输出自动修一发**，上限 1 发 = `MAX_SHAPE_REPAIRS`，两发都不合格才落这一档）／`stage=gate`（Java 闸门拒，带 `rejectedGate`）／`stage=channel|planner`（通道或模型不可用 ⇒ 200 + `X-AI-Fallback: true`）｜
 
 | 8 | `GET /mall-admin/risk/event/list` | **后台登录态**（⛔ 不是 `/internal/**`） | 🔴 **A6.1 下游的读面**（FA4「SQL 拒绝态 / 审计留痕」两面板的输入）。入参 `eventType?`/`pageNum`/`pageSize` → `CommonPage<RiskEvent>`（11 列）。`eventType` 缺省 = **不限**（两面板共用这一条口，各传自己的：`ai_text2sql` / 不传）。⚠️ **读写两面的鉴权不同**：写面在 `/internal/**`（要内部凭据，服务间），读面在登录态下（给运营看）；内部凭据**进不了浏览器产物** |
 
@@ -127,7 +127,7 @@
 | 4 | GET | `/esProduct/search` | `EsProductController:55` |
 | 5 | GET | `/esProduct/recommend/{id}` | 同上 `:92` |
 
-每个出站调用：**显式 `httpx.Timeout(5.0, connect=2.0)`** + **tenacity 3 次指数退避重试**（🔴 批116 起只重试**传输类**错误 —— 4xx 是确定性结论、重打改变不了它；`resp.json()` 的解析失败也收敛成 `PARTIAL(non-json)`，⛔ 不抛给调用方）；fallback 三档按"谁坏了"分 —— `NONE`（成功）/ `PARTIAL`（单工具重试耗尽 ⇒ 调用方跳过它、整链继续）/ `FULL`（通道级：没配 base-url ⇒ 整链降级，变成 `X-AI-Fallback: true` + `done.finishReason=fallback`）。httpx 客户端由 `app.state` 注入，**请求内不许现建现关**（`tests/test_no_adhoc_http_client.py` 会扫）。
+每个出站调用：**显式 `httpx.Timeout(5.0, connect=2.0)`** + **tenacity 3 次指数退避重试**（🔴 批116 起只重试**传输类**错误 —— 4xx 是确定性结论、重打改变不了它；`resp.json()` 的解析失败也收敛成 `PARTIAL(non-json)`，⛔ 不抛给调用方；**业务码非 200 时 `detail` 形如 `code=<码>:<服务端 message>`** —— 批309 起补，旧形状只写 `code=404`，会把「参数被入参守卫拒」与「服务坏了」压成同一个读数（入参守卫的可执行信息全在 message 里，如 `pageSize 必须在 1~100 之间`））；fallback 三档按"谁坏了"分 —— `NONE`（成功）/ `PARTIAL`（单工具重试耗尽 ⇒ 调用方跳过它、整链继续）/ `FULL`（通道级：没配 base-url ⇒ 整链降级，变成 `X-AI-Fallback: true` + `done.finishReason=fallback`）。httpx 客户端由 `app.state` 注入，**请求内不许现建现关**（`tests/test_no_adhoc_http_client.py` 会扫）。
 
 🔴 **A4 卡片不再固定回源第 3 条那条口**（2026-10-01，批84）：`ai_product_vector` 的文档现已带 `price`/`pic`
 （源 = `pms` 索引的同名列，`jobs/embedding_job.py` 落进 doc；存量文档由同一趟作业**就地 `_update` 补齐**

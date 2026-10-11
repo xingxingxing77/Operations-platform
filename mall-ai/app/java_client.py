@@ -47,6 +47,27 @@ class FallbackLevel(str, Enum):
     FULL = "full"
 
 
+#: 业务码非 200 时 `detail` 里 message 的截断长度。它会上行到 `grounding.reason` 与出帧的
+#: `finishReason` 一类字段 ⇒ 不封顶等于把一段服务端文本原样带出去。
+_BIZ_MESSAGE_MAX = 120
+
+
+def _biz_detail(body: object) -> str:
+    """业务码非 200 的降级说明：`code=<码>[:<服务端 message>]`。
+
+    🔴 为什么要把 message 留下（旧形状只写 `code=404`）：**可执行的信息全在 message 里** ——
+    入参守卫回的是 `CommonResult.validateFailed`（`{code:404, message:"pageSize 必须在 1~100 之间"}`），
+    只留码 ⇒ 日志、`grounding.reason` 与运维看到的是同一个 "code=404"，分不出「参数被守卫拒」
+    与「服务坏了」。这正是 `AiQueryResult` 为闸门单开一档的那条理由（`:72-74`），对 `_get/_post` 同样成立。
+    """
+    if not isinstance(body, Mapping):
+        return "code=non-json"
+    code = body.get("code")
+    message = body.get("message")
+    text = " ".join(str(message).split()) if isinstance(message, str) else ""
+    return f"code={code}:{text[:_BIZ_MESSAGE_MAX]}" if text else f"code={code}"
+
+
 @dataclass(frozen=True)
 class ReadResult:
     tool: str
@@ -69,9 +90,10 @@ class ReadResult:
 class AiQueryResult:
     """A6.1 结构化查询的结果 —— **带闸门原因**。
 
-    🔴 为什么不复用 `ReadResult`：Java 侧被闸门拒时回的是 `code=500 + data{rejectedGate,reason}`，
-    而 `_get/_post` 的 `code != 200` 分支把 body 拍平成 `detail="code=500"` ⇒ **拒绝原因就丢了**。
-    而「被闸门拒」与「服务坏了」必须分得开：前者重试无用（模型产的对象不合规）、后者才有意义。
+    🔴 为什么不复用 `ReadResult`：闸门拒要的是**结构化的两格**（`rejectedGate` + `reason`），
+    不是一段文本 —— 「被闸门拒」与「服务坏了」必须分得开：前者重试无用（模型产的对象不合规）、
+    后者才有意义。（`_get/_post` 那条路没有这两格，但轻的那一半已由 `_biz_detail` 补上：
+    至少把服务端的 message 留下。）
     """
 
     ok: bool
@@ -224,7 +246,7 @@ class JavaClient:
             return AiQueryResult(ok=False, fallback=FallbackLevel.PARTIAL,
                                  rejected_gate=gate if isinstance(gate, int) else None,
                                  reason=reason if isinstance(reason, str) else None,
-                                 detail=f"code={body.get('code')}", attempted=attempted)
+                                 detail=_biz_detail(body), attempted=attempted)
         rows = data.get("rows") if isinstance(data, Mapping) else None
         count = data.get("rowCount") if isinstance(data, Mapping) else None
         return AiQueryResult(ok=True, rows=list(rows or []), row_count=int(count or 0),
@@ -260,8 +282,7 @@ class JavaClient:
             return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL, detail="non-json")
         if not isinstance(body, Mapping) or body.get("code") != 200:
             # 200 但业务码不是 200：也算这一格查不到，但不重试（重试改不了业务结论）
-            return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL,
-                              detail=f"code={body.get('code') if isinstance(body, Mapping) else 'non-json'}")
+            return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL, detail=_biz_detail(body))
         return ReadResult(tool, ok=True, data=body.get("data"), fallback=FallbackLevel.NONE)
 
     async def _post(self, tool: str, url: str, body: Mapping[str, object], *,
@@ -286,6 +307,5 @@ class JavaClient:
             # 同 `_get`：解析失败收敛成 PARTIAL，⛔ 不抛（批116 修）
             return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL, detail="non-json")
         if not isinstance(parsed, Mapping) or parsed.get("code") != 200:
-            return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL,
-                              detail=f"code={parsed.get('code') if isinstance(parsed, Mapping) else 'non-json'}")
+            return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL, detail=_biz_detail(parsed))
         return ReadResult(tool, ok=True, data=parsed.get("data"), fallback=FallbackLevel.NONE)
