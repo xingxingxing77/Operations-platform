@@ -2543,3 +2543,30 @@ IT 类数**没变**（断言加在既有方法内，不新增 `@Test`）⇒ `bas
 
 **工装一败入册（第 4 条）**：surefire 的**类级汇总行在失败时前缀是 `[ERROR]` 而不是 `[INFO]`**
 ⇒ 只按 `^\[INFO\] Tests run:` 取汇总，红的枪会被读成"无汇总行"（本批第一版脚本就这么把它读成 `-1`，差点误判成"不符预期"）。
+## 104. A4 入账时点：判据三条与变异复证（批299 · 链上第 7 行 · 门禁 440 不回退）
+
+这批量的是「入账那一下发生在哪个时点」，⛔ 不是"积分功能有没有"。口径定稿在 **D95**（前半已交付、后半未落码）。
+
+**账面与代码的一处会误导人的落差**：`plan/08` 的 P-23 卡与台账写「入账路径已由批79/114 落码」，而 **D76** 的一手依据（09-30 读码）写的是
+「`updateIntegration` 三处调用点全是扣/退，**没有一处是加**」—— 两句不矛盾但会误导：**加账不走 `updateIntegration`**，
+入口是 `UmsMemberServiceImpl.addIntegrationAndGrowth()`（`paySuccess:404-405` 与评价链 `:832` 两处调用点）。
+⇒ 判据与口径一律以代码为准（本批实测）。
+
+**三条判据（`OrderCalcAndIdempotencyIT:594-643`）**：① 支付成功 ⇒ `ums_member` 两列按本单可得值增加（**逐值比**；夹具把
+`gift_growth/gift_point` 抬到非 0，否则 +0 是**恒真**——这条前置断言本身是批79 加的）；② 连调两次 `paySuccess` ⇒ 只入一次
+（阳性对照：第一次确实加了）；③ **未支付 ⇒ 两列一分不动**。
+
+**变异两发（证明 ③ 的牙专咬"时点"）**：
+
+| 发 | 刀口（`OmsPortalOrderServiceImpl`） | 红 | 读法 |
+|---|---|---|---|
+| M1 | 把入账从 `paySuccess` **挪到下单处** | **①③** | ③ 当场红 ⇒ 咬的是"入早了" |
+| M2 | 只从 `paySuccess` **摘掉**那次调用 | **①②**（③绿） | ③ 对"没入"不响 ⇒ 与 M1 互为对照 |
+
+**读数**：`-pl mall-portal -Dtest=OrderCalcAndIdempotencyIT` ⇒ **Tests run: 21, F=E=S=0 / BUILD SUCCESS / 49.53 s**（真 MySQL，Testcontainers 自起自收）；
+门禁 `mvn -o test` ⇒ **440 / BUILD SUCCESS / 29.109 s**，逐模块 `32+0+130+37+231+0+10` 求和自证（⛔ 本批**零生产代码改动** ⇒ 持平是预期）。
+**复原**：`OmsPortalOrderServiceImpl.java` 变异前后逐字相等 `7586589ed1c00596a679a7c013d3fd48a0072b405b8173c01109a9187e8a4956`。
+
+**两条本批新入册的工装事实**：① `mall-portal` 的 Java 源是 **CRLF**（本类 `OmsPortalOrderServiceImpl.java` 现读 `CRLF=1171 / LFonly=0`）
+⇒ 变异刀口若按 `\n` 拼串会**零命中**（本批第一版脚本就报"刀口不唯一（0 处）"）；判据脚本一律按字节拼 `\r\n`。
+② `mvn -o -pl mall-portal test -Dtest=Class#m1+m2+m3` 的**方法级选择**可用，用来做变异轮省掉整类成本（本批变异两发各只跑 3 条）。
