@@ -9,6 +9,11 @@
    `calls_without_usage` 是两个独立计数器，⛔ 不把缺 usage 的那发按 0 token 混进平均值里。
 3. **不发明价格**：本模块只报 **调用数与 token**；要折算成金额必须由调用方**显式给单价**，
    没给就明说"未配单价"（⛔ 不许拿一个估出来的价目表当读数）。
+4. 🔴 **钱闸（批303 · B1）**：`configure(max_cny=…, price_cny_per_1m_prompt=…, price_cny_per_1m_completion=…,
+   max_calls_run=…)` 四个键一起给才生效（只给上限不配单价 ⇒ 金额恒 0 = 没闸，那是假绿）。
+   **发前**用 `allow_next(prompt_chars, max_tokens)` 投影一次（账本读数滞后，批290/10-05 两次现证），
+   **记账那一刻** `record` 再按真 usage 判一次；越线 `raise BudgetExceeded`（⛔ 不 `exit` —— 调用方
+   要把已花的钱如实报出来）。**0 = 关闭** ⇒ 产品路径默认不受影响（只有 nightly 会配它）。
 
 🔴 记账**只在进程内**（配 D43 的单进程口径）；跨天/持久化是另一件事（要落表就是新 DDL，归用户/DBA）。
 """
@@ -38,6 +43,16 @@ CAPABILITIES: tuple[str, ...] = (
 )
 
 
+class BudgetExceeded(RuntimeError):
+    """钱闸越线（**只 raise 不 exit** —— 调用方要把已花的钱如实报出来，见 nightly 口径）。
+    `spent_cny` 是越线那一刻的累计花费（元），`reason` 是人话原因。"""
+
+    def __init__(self, reason: str, spent_cny: float) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.spent_cny = spent_cny
+
+
 @dataclass
 class Totals:
     """一个能力头上的账。`calls` 与 `calls_without_usage` 分开 —— 见模块注释第 2 条。"""
@@ -59,11 +74,50 @@ class UsageLedger:
         self._max_total_tokens = 0
         self._max_calls_per_capability = 0
         self._alerted: set[str] = set()
+        # 🔴 钱闸（批303 · B1）：**0 = 关闭**。单价必须**显式给**（本模块⛔不发明），只 nightly 会配它。
+        self._max_cny = 0.0
+        self._price_in = 0.0
+        self._price_out = 0.0
+        self.spent_cny = 0.0
 
-    def configure(self, *, max_total_tokens: int = 0, max_calls_per_capability: int = 0) -> None:
-        """装上告警线。**0 = 关闭**（⛔ 不因没配就报，也不因没配就起不来）。"""
+    def configure(self, *, max_total_tokens: int = 0, max_calls_per_capability: int = 0,
+                  max_cny: float = 0.0,
+                  price_cny_per_1m_prompt: float = 0.0,
+                  price_cny_per_1m_completion: float = 0.0,
+                  max_calls_run: int = 0) -> None:
+        """装上告警线 / 钱闸。**0 = 关闭**（⛔ 不因没配就报，也不因没配就起不来）。
+        🔴 钱闸要生效必须**单价与上限都给**（只给上限不配单价 ⇒ 金额恒 0，等于没闸，那是假绿）。"""
         self._max_total_tokens = int(max_total_tokens or 0)
         self._max_calls_per_capability = int(max_calls_per_capability or 0)
+        self._max_cny = float(max_cny or 0.0)
+        self._price_in = float(price_cny_per_1m_prompt or 0.0) / 1e6
+        self._price_out = float(price_cny_per_1m_completion or 0.0) / 1e6
+        self.spent_cny = 0.0
+        self._max_calls_run = int(max_calls_run or 0)
+
+    def total_calls(self) -> int:
+        """本次运行累计发数（含 unknown 桶 + 停在首 token 前那些 —— 它们 usage 不回填但**照样算一发**）。"""
+        return sum(r.calls for r in [*self._rows.values(), self._unknown])
+
+    def allow_next(self, prompt_chars: int, max_tokens: int) -> tuple[bool, str]:
+        """**发前**闸（每发之前调）：发数上限 + 投影金额上限。⚠️ 纯读、不改状态。
+        🔴 为什么发前还要判一次金额：账本读数是**滞后**的（批290/10-05 两次现证）—— 只靠 `record`
+        那一下拦不住"单发很大"的那种；而发数上限独立存在，是因为停在首 token 前时 `usage` 不回填、
+        金额增量为 0（账上 0 ≠ 没花钱）。"""
+        if self._max_calls_run and self.total_calls() >= self._max_calls_run:
+            return False, f"发数已达上限 {self._max_calls_run}（已花 CNY{self.spent_cny:.4f}）=> 停"
+        if self._max_cny:
+            projected = self.spent_cny + self.estimate_cny(prompt_chars, max_tokens)
+            if projected > self._max_cny:
+                return False, (f"投影成本 CNY{projected:.4f} > 上限 CNY{self._max_cny:.2f}"
+                               f"（已花 CNY{self.spent_cny:.4f}）=> 停")
+        return True, ""
+
+    def estimate_cny(self, prompt_chars: int, max_tokens: int) -> float:
+        """**发前估**（每发之前调）：prompt 用字符数粗折算（中文约 1 字 ≈ 1 token，宁高不低），
+        输出按单发 `max_tokens` 上界。⚠️ 账本读数是**滞后**的（批290/10-05 两次现证）⇒ 只靠 `spent_cny`
+        拦不住单发，所以发前必须用这个投影一次。"""
+        return int(prompt_chars) * self._price_in + int(max_tokens) * self._price_out
 
     @property
     def capabilities(self) -> tuple[str, ...]:
@@ -76,14 +130,24 @@ class UsageLedger:
             LOGGER.warning("cost: 未知能力标签 %r ⇒ 记进 unknown 桶（⛔ 不吞，也不并进已登记能力）", capability)
             row = self._unknown
         row.calls += 1
+        delta_cny = 0.0
         if not usage:
             row.calls_without_usage += 1
             LOGGER.warning("cost: %s 这一发没有 usage（= 可能停在首 token 之前；**账上 0 ≠ 没花钱**）", capability)
         else:
-            row.prompt_tokens += int(usage.get("prompt_tokens") or 0)
-            row.completion_tokens += int(usage.get("completion_tokens") or 0)
+            p = int(usage.get("prompt_tokens") or 0)
+            c = int(usage.get("completion_tokens") or 0)
+            row.prompt_tokens += p
+            row.completion_tokens += c
             row.total_tokens += int(usage.get("total_tokens") or 0)
+            delta_cny = p * self._price_in + c * self._price_out
+            self.spent_cny += delta_cny
         self._check_alerts(capability)
+        # 🔴 钱闸：**记账那一刻再判一次**（发前估过一轮，这里按真 usage 收口）。只 raise 不 exit。
+        if self._max_cny and self.spent_cny > self._max_cny:
+            raise BudgetExceeded(
+                f"实际成本 CNY{self.spent_cny:.4f} > 上限 CNY{self._max_cny:.2f}"
+                f"（本次运行累计发数 {self.total_calls()}，本发 +CNY{delta_cny:.4f}）=> 停", self.spent_cny)
         return row
 
     def snapshot(self) -> dict[str, dict]:
@@ -97,6 +161,7 @@ class UsageLedger:
             self._rows[c] = Totals()
         self._unknown = Totals()
         self._alerted.clear()
+        self.spent_cny = 0.0
 
     def alerts(self, *, max_total_tokens: int = 0, max_calls_per_capability: int = 0) -> list[str]:
         """纯函数：算出**当前**越线的条目（不写日志、不去重）。判据用它，`record` 里那层再用它去重。"""
@@ -126,6 +191,9 @@ class UsageLedger:
                         (row["completion_tokens"] / 1000.0) * float(price_per_1k_completion)
                 head += f" | 金额：{money:.4f}（按配置单价折，元）"
             lines.append(head)
+        if self._max_cny:
+            lines.append(f"本运行累计 CNY{self.spent_cny:.5f} / 上限 CNY{self._max_cny:.2f}"
+                         f"（发数 {self.total_calls()}）")
         return "\n".join(lines)
 
     def _check_alerts(self, capability: str) -> None:

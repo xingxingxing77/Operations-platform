@@ -118,8 +118,9 @@ def allow_run(budget: NightlyBudget, cases: Sequence[object], runs_today: int) -
     return True, "放行"
 
 
-# 🔴 退出码三态（批213 缺陷 #6）：0=跑过且两段都过 / 1=**跑过**但任一段没过 / 3=**没跑**（被闸挡或无语料）
-RC_OK, RC_FAILED, RC_NOT_RUN = 0, 1, 3
+# 🔴 退出码四态（批213 缺陷 #6 立三态；批303 加第四态）：0=跑过且两段都过 / 1=**跑过**但任一段没过 /
+#    3=**没跑**（被日上限/单轮上限/空语料挡或**每两天一次**未到期）/ 4=**被钱闸停**（¥ 上限或发数上限越线）。
+RC_OK, RC_FAILED, RC_NOT_RUN, RC_BUDGET = 0, 1, 3, 4
 
 
 def exit_code(*, smoke: tuple[bool, bool], structured: tuple[bool, bool]) -> int:
@@ -604,6 +605,15 @@ def _read_runs_today(marker: str) -> int:
         return 0
 
 
+def _read_last_run(marker: str) -> str | None:
+    """上一次真跑（任一段发过调用）的 ISO 时刻；⛔ 别把它与「当天轮数」混成一个键。"""
+    try:
+        with open(marker, "r", encoding="utf-8") as fh:
+            return json.load(fh).get("_last_run")
+    except FileNotFoundError:
+        return None
+
+
 def _bump_runs_today(marker: str) -> None:
     today = datetime.date.today().isoformat()
     try:
@@ -612,11 +622,81 @@ def _bump_runs_today(marker: str) -> None:
     except FileNotFoundError:
         data = {}
     data[today] = int(data.get(today, 0)) + 1
+    data["_last_run"] = datetime.datetime.now().isoformat(timespec="seconds")
     parent = os.path.dirname(marker)
     if parent:
         os.makedirs(parent, exist_ok=True)
     with open(marker, "w", encoding="utf-8") as fh:
         json.dump(data, fh)
+
+
+# --------------------------------------------------------------------------------------
+# 闸值规则文件 + 「每两天一次」节流 + 「超闸即停留痕」（批303 · 链上第 11 行 B1）
+# --------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class NightlyRules:
+    """闸值**只从 `nightly_rules.json` 读**（⛔ 不在代码 / 文档 / 作业正文里写第二份 —— 复制一次漂一次）。
+    缺键走这里的缺省（与规则文件现值同口径），多了的键忽略。"""
+
+    every_hours: int = 48
+    max_cny_per_run: float = 0.6
+    max_calls_per_run: int = 40
+    max_cases_per_run: int = 10
+    answer_max_tokens: int = 2000
+    judge_max_tokens: int = 2000
+    price_cny_per_1m_prompt: float = 0.7
+    price_cny_per_1m_completion: float = 2.1
+
+
+def load_rules(path: str) -> NightlyRules:
+    with open(path, "r", encoding="utf-8") as fh:
+        raw = json.load(fh)
+    keys = set(NightlyRules.__dataclass_fields__)
+    return NightlyRules(**{k: v for k, v in raw.items() if k in keys})
+
+
+def due_to_run(last_iso: str | None, every_hours: int,
+               now: datetime.datetime | None = None) -> tuple[bool, str]:
+    """**每两天一次** 的纯函数（判据用它，⛔ 不碰文件）：距上次 < `every_hours` ⇒ 不放行。
+    ⚠️ 上次记录坏掉/读不出 ⇒ **放行**（⛔ 不因一条坏记录把 nightly 永久卡死）。"""
+    if not last_iso:
+        return True, "无上次记录 ⇒ 放行"
+    try:
+        last = datetime.datetime.fromisoformat(last_iso)
+    except ValueError:
+        return True, f"上次记录无法解析（{last_iso!r}）⇒ 放行"
+    now = now or datetime.datetime.now()
+    elapsed = (now - last).total_seconds() / 3600.0
+    if elapsed < every_hours:
+        return False, f"距上次 {elapsed:.1f}h < {every_hours}h ⇒ 停（每两天一次）"
+    return True, f"距上次 {elapsed:.1f}h ≥ {every_hours}h ⇒ 放行"
+
+
+def estimate_run_cny(smoke: Sequence[object], structured: Sequence[object], *,
+                     answer_max_tokens: int, judge_max_tokens: int, estimate) -> float:
+    """**发前估**（纯函数，`estimate` 注入 ⇒ 判据可离线跑）。自然语言段每条 = 出答案 + 裁判**两发**，
+    结构化段每条一发；prompt 字符数按「题面 + 600（system/上下文/画像）」宁高不低地折算。"""
+    total = 0.0
+    for c in smoke:
+        chars = len(getattr(c, "prompt", "") or "") + 600
+        total += estimate(chars, answer_max_tokens) + estimate(chars, judge_max_tokens)
+    for c in structured:
+        chars = len(getattr(c, "prompt", "") or "") + 600
+        total += estimate(chars, answer_max_tokens)
+    return total
+
+
+def _leave_trace(marker: str, *, stopped: str, spent_cny: float = 0.0, calls: int = 0) -> None:
+    """🔴 **「超闸即停留痕」**：把停因与当时花费落一个同目录小 JSON（⛔ 不静默 —— 自动化只看退出码，
+    退出码 4 要有对应的盘上痕迹可查）。写盘失败只 WARN，⛔ 不打断主流程。"""
+    path = os.path.join(os.path.dirname(marker) or ".", ".nightly_budget_stop.json")
+    payload = {"at": datetime.datetime.now().isoformat(timespec="seconds"),
+               "stopped": stopped, "spentCny": round(spent_cny, 5), "calls": calls}
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False)
+    except OSError as exc:  # pragma: no cover - 盘满/权限这类环境因
+        LOGGER.warning("nightly: 留痕写盘失败 %s（⛔ 吞掉但主流程继续）", exc)
 
 
 async def main(argv: list[str] | None = None) -> int:
@@ -637,11 +717,13 @@ async def main(argv: list[str] | None = None) -> int:
     服务的可达性只影响各条的降级形状（那是产品行为），⛔ 这里不做第二套探活。
     当天轮数用一个小记号 JSON 记（⛔ 不建表，与 `app.cost` 同口径）。返回码（口径见 `exit_code`）：
     **0 = 两段都跑过且都过**（① 均分 ≥4.0；② 每条机器判据都 ok），**1 = 跑过了但任一段没过**，
-    🔴 **3 = 一段都没跑**（被日上限/单轮上限/空语料挡下）—— 批213 缺陷 #6 修的就是"3 以前混进 1"。
+    🔴 **3 = 一段都没跑**（被日上限/单轮上限/空语料挡下，或**每两天一次**未到期）—— 批213 缺陷 #6 修的就是"3 以前混进 1"，
+    🔴 **4 = 被钱闸停**（批303）：¥ 上限 / 发数上限越线 ⇒ 停在半路并把停因与花费落 `.nightly_budget_stop.json`。
+    闸值（每两天一次 / ¥ 上限 / 发数上限 / 单发 token / 单价）**只从 `--rules` 指的规则文件读**，⛔ 不在代码里写第二份。
     """
     import argparse
 
-    from app.cost import LEDGER
+    from app.cost import BudgetExceeded, LEDGER
     from app.main import app as product_app
     from app.main import lifespan as product_lifespan
 
@@ -649,16 +731,35 @@ async def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--smoke", default="evals/nightly_smoke.json")
     ap.add_argument("--structured", default="evals/nightly_structured.json")
     ap.add_argument("--marker", default=".nightly_runs.json", help="当天轮数记号（日上限用）")
+    ap.add_argument("--rules", default="nightly_rules.json",
+                    help="闸值规则文件（每两天一次 / ¥ 上限 / 发数上限 / 单发 token / 单价）—— 闸值只写在这一份里")
     # 🔴 chat 段走产品图 ⇒ 订单/画像这类查询要一个会员身份（票那一层不在评估里，直接给 member_id）。
     ap.add_argument("--member-id", type=int, default=1, help="chat 段走对话图时用的会员 id（订单类问题按它取数）")
     # 🔴 缺省给足：step-3.5-flash 是**思考型**模型，推理动辄 3000+ 字（本仓批69 现证：单发上限 2000 时答案被推理吃光），
-    #    给 200/400 会拿到"没有 JSON 对象"的空答案。
-    ap.add_argument("--answer-max-tokens", type=int, default=2000)
-    ap.add_argument("--judge-max-tokens", type=int, default=2000)
+    #    给 200/400 会拿到"没有 JSON 对象"的空答案。缺省 None ⇒ 取规则文件里的值。
+    ap.add_argument("--answer-max-tokens", type=int, default=None)
+    ap.add_argument("--judge-max-tokens", type=int, default=None)
     args = ap.parse_args(argv)
 
-    budget = NightlyBudget()
+    rules = load_rules(args.rules)
+    answer_max_tokens = rules.answer_max_tokens if args.answer_max_tokens is None else args.answer_max_tokens
+    judge_max_tokens = rules.judge_max_tokens if args.judge_max_tokens is None else args.judge_max_tokens
+
+    # 🔴 每两天一次：**在起产品栈之前**判 —— 别为一个不该跑的轮次把 ES/ollama/Java 拉起来。
+    due, due_reason = due_to_run(_read_last_run(args.marker), rules.every_hours)
+    print(f"nightly: 节流 {rules.every_hours}h ⇒ {due_reason}")
+    if not due:
+        _leave_trace(args.marker, stopped=f"未到期：{due_reason}")
+        return RC_NOT_RUN
+
+    budget = NightlyBudget(max_cases_per_run=rules.max_cases_per_run)
     runs_today = _read_runs_today(args.marker)
+
+    # 🔴 钱闸装到**账本**上：账本 `record` 是唯一记账点 ⇒ 一处覆盖所有调用方（judge / answer / 结构化三段产品链）。
+    #    **0 = 关闭** ⇒ 产品路径不受影响（只有这里配它）。单价与上限必须同给（只给上限 ⇒ 金额恒 0 = 假绿）。
+    LEDGER.configure(max_cny=rules.max_cny_per_run, max_calls_run=rules.max_calls_per_run,
+                     price_cny_per_1m_prompt=rules.price_cny_per_1m_prompt,
+                     price_cny_per_1m_completion=rules.price_cny_per_1m_completion)
 
     # 🔴 走产品的**启动序列**（不是自建裸模型）：`state.*` 与 uvicorn 起服务时逐字同一套装配。
     #    ⛔ 别在这里另建 httpx/LlmStream —— 长了第二套装配，产品链的故障形状与评估口径就分叉了。
@@ -667,50 +768,81 @@ async def main(argv: list[str] | None = None) -> int:
         answerers = natural_answerers(
             llm=state.llm, cs_graph=state.cs_graph, search=state.search, insight=state.insight,
             marketing=state.marketing, member_id=args.member_id,
-            answer_max_tokens=args.answer_max_tokens)
+            answer_max_tokens=answer_max_tokens)
 
         async def answer_fn(case: Case) -> str:
-            # 出答案那一发由各产品链自己记（chat 的最终生成 = `collect_and_record("chat")`；
-            # insight / marketing 由产品类内部记，⛔ 不记第二笔）
+            # 发前估（账本读数滞后 ⇒ 每发之前投影一次）；出答案那一发由各产品链自己记账，⛔ 不记第二笔。
+            ok, why = LEDGER.allow_next(len(case.prompt) + 600, answer_max_tokens)
+            if not ok:
+                raise BudgetExceeded(why, LEDGER.spent_cny)
             return await answerer_for(answerers, case)(case)
 
         async def judge_fn(case: Case, reply: str) -> str:
-            # 裁判那一发记到单独一档（JUDGE_CAPABILITY），⛔ 不并进被评能力
+            # 裁判那一发记到单独一档（JUDGE_CAPABILITY），⛔ 不并进被评能力。
+            ok, why = LEDGER.allow_next(len(case.prompt) + len(reply) + 600, judge_max_tokens)
+            if not ok:
+                raise BudgetExceeded(why, LEDGER.spent_cny)
             return await collect_and_record(state.llm_no_retry, judge_messages(case, reply),
-                                            args.judge_max_tokens, JUDGE_CAPABILITY)
+                                            judge_max_tokens, JUDGE_CAPABILITY)
 
         print(f"nightly: 产品图已装配（member_id={args.member_id}，"
               f"检索={'已配' if state.search is not None else '未配'}，smoke={args.smoke}）")
-        report = await run_nightly(
-            load_smoke_cases(args.smoke),
-            answer_fn=answer_fn,
-            judge_fn=judge_fn,
-            runs_today=runs_today,
-            budget=budget,
-            cost_summary=LEDGER.summary_text,
-        )
-        sreport = await run_structured(
-            load_structured_cases(args.structured),
-            answer_fns=structured_answerers(state.llm_no_retry),
-            runs_today=runs_today,
-            budget=budget,
-        )
-        print(f"nightly: ran={report.ran} passed={report.passed} judge_mean={report.judge_mean} "
-              f"cases={len(report.results)} below_floor={len(report.below_floor())} "
-              f"unscored={len(report.unscored())} | {report.reason}")
-        for r in report.unscored():
-            print(f"  ! 裁判没给出分：{r.id} [{r.capability}] err={r.error}")
-        for r in report.results:
-            print(f"  - {r.id} [{r.capability}] mean={r.mean} scores={r.scores} err={r.error}")
-        print(f"nightly-structured: ran={sreport.ran} passed={sreport.passed} cases={len(sreport.results)} | {sreport.reason}")
-        for r in sreport.results:
-            print(f"  - {r.id} [{r.capability}] ok={r.ok} {r.detail}")
+        smoke_cases = load_smoke_cases(args.smoke)
+        struct_cases = load_structured_cases(args.structured)
+        est = estimate_run_cny(smoke_cases, struct_cases, answer_max_tokens=answer_max_tokens,
+                               judge_max_tokens=judge_max_tokens, estimate=LEDGER.estimate_cny)
+        print(f"nightly: 发前估 CNY{est:.4f} | 上限 CNY{rules.max_cny_per_run:.2f} / {rules.max_calls_per_run} 发")
+        if rules.max_cny_per_run and est > rules.max_cny_per_run:
+            print("nightly: 投影成本 > 上限 ⇒ 两段都一条不发")
+            _leave_trace(args.marker, stopped=f"发前估 CNY{est:.4f} > 上限 CNY{rules.max_cny_per_run:.2f}",
+                         spent_cny=LEDGER.spent_cny, calls=LEDGER.total_calls())
+            return RC_NOT_RUN
+
+        report = None
+        sreport = None
+        stopped = ""
+        try:
+            report = await run_nightly(
+                smoke_cases,
+                answer_fn=answer_fn,
+                judge_fn=judge_fn,
+                runs_today=runs_today,
+                budget=budget,
+                cost_summary=LEDGER.summary_text,
+            )
+            sreport = await run_structured(
+                struct_cases,
+                answer_fns=structured_answerers(state.llm_no_retry),
+                runs_today=runs_today,
+                budget=budget,
+            )
+        except BudgetExceeded as exc:
+            # 🔴 超闸即停：跳出两段，**不 exit** —— 把已花的钱如实报出来 + 盘上留痕。
+            stopped = f"钱闸停：{exc.reason}"
+            print(f"nightly: 🔴 {stopped}")
+        if report is not None:
+            print(f"nightly: ran={report.ran} passed={report.passed} judge_mean={report.judge_mean} "
+                  f"cases={len(report.results)} below_floor={len(report.below_floor())} "
+                  f"unscored={len(report.unscored())} | {report.reason}")
+            for r in report.unscored():
+                print(f"  ! 裁判没给出分：{r.id} [{r.capability}] err={r.error}")
+            for r in report.results:
+                print(f"  - {r.id} [{r.capability}] mean={r.mean} scores={r.scores} err={r.error}")
+        if sreport is not None:
+            print(f"nightly-structured: ran={sreport.ran} passed={sreport.passed} cases={len(sreport.results)} | {sreport.reason}")
+            for r in sreport.results:
+                print(f"  - {r.id} [{r.capability}] ok={r.ok} {r.detail}")
         # 批250：这里必须取**新鲜的**账 —— `report.cost_summary` 是 `run_nightly` 收尾时的快照，
         # 而结构化段在它之后才跑，直接打印那个快照会把结构化段的调用写成 0
         # （2026-10-08 批249 现证：枪日志 17 发真实调用 vs 打印面 12 发；账本本身没丢，是打印早了）。
         print(LEDGER.summary_text())
-    if report.ran or sreport.ran:
+    ran_any = (report is not None and report.ran) or (sreport is not None and sreport.ran)
+    if ran_any or stopped:
+        # 🔴 被钱闸停也算「跑过」：占掉当天的轮数配额（⛔ 不许停完当天再自动重试，那会继续烧钱）。
         _bump_runs_today(args.marker)
+    if stopped:
+        _leave_trace(args.marker, stopped=stopped, spent_cny=LEDGER.spent_cny, calls=LEDGER.total_calls())
+        return RC_BUDGET
     rc = exit_code(smoke=(report.ran, report.passed), structured=(sreport.ran, sreport.passed))
     if rc == RC_NOT_RUN:
         print('nightly: 未开窗（两段都没发调用）⇒ 退出码 3，⛔ 这不是跑坏了（批213 缺陷 #6）')

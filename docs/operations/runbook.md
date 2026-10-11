@@ -403,3 +403,17 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 - ✅ **2026-10-02 批111 已跑通一轮**（自然语言段）：`passed=True / judge_mean 4.34 / 8 条`（2 条低于下限）；入口 `python jobs/nightly_eval.py` 已补 `sys.path`、可直接跑。
 - 🔴 **成本报告口径（2026-10-02 批112 起）**：自然语言段**每一发都进账** —— 出答案那发记到该条自己的能力（`chat`/`insight`/`marketing`…），**裁判那发记到单独一档 `judge`**（⛔ 不并进被评能力；产品进程里 `judge` 恒为 0 属正常）。结构化段**不用这里记**：三个产品类内部各自 `record_usage`（⛔ 不记第二笔）。所以跑完真模型那一轮，末尾的 `LEDGER.summary_text` 里这几档应该是**非 0**；记账点唯一 = `jobs/nightly_eval.py::collect_and_record`（🔴 在**流读完之后**记 —— `usage` 在最后一个块才回填）。
 - 🔴 **批121 起自然语言段也走产品图**：`main()` 与 uvicorn 走**同一个 `lifespan`**（不再自建裸模型入口）—— chat 进对话图、insight = 产品检索（`search_texts` product 面）+ `InsightWriter`、marketing = A6.2 `MarketingPlanner`；语料 `nightly_smoke.json` v2 按产品能力塑形（insight 题是**搜索词**、marketing 题要**券建议**）。⇒ 开窗跑之前要**起 Java 栈 + ES + ollama**（portal 供订单/画像、admin 供 FAQ 整行、ES + ollama 供检索）；缺了不是"跑不起来"，而是各条按产品的降级形状作答（订单/政策会回降级话术 ⇒ 裁判给低分）。`--member-id`（缺省 1）决定 chat 段订单类问题按谁取数。
+
+### 🔴 批303（2026-10-11 · 链上第 11 行 B1）：**每两天一次 + ¥ 死闸 + 超闸留痕**
+
+**闸值只在一份文件里写死：`mall-ai/nightly_rules.json`**（`--rules` 可换；⛔ 代码 / 本文 / 作业正文一律**只指它、不复制数字** —— 复制一次就漂一次）。键：`every_hours`（节流，现值 **48** = 每两天一次）、`max_cny_per_run`（¥ 上限）、`max_calls_per_run`（发数上限）、`max_cases_per_run`、`answer_max_tokens` / `judge_max_tokens`、`price_cny_per_1m_prompt` / `price_cny_per_1m_completion`（单价，取自 StepFun 公示档，与 `jobs/query_rewrite_batch.py:28-32` 同一份）。
+
+- **每两天一次**：`jobs/nightly_eval.py::due_to_run`（纯函数）读 marker 里的 `_last_run`，距上次 < `every_hours` 就**在起产品栈之前**退出（⛔ 不为一个不该跑的轮次把 ES/ollama/Java 拉起来）。上次记录缺失/坏掉 ⇒ **放行**（不永久卡死）。
+- **¥ 死闸**（装在 `app/cost.py` 的账本上 —— 唯一记账点 ⇒ 一处覆盖 judge / answer / 结构化三段产品链）：
+  - **发前估**：`LEDGER.allow_next(prompt_chars, max_tokens)`（账本读数是滞后的，批290/10-05 两次现证 ⇒ 只靠记账拦不住单发）；
+  - **记账那刻再判**：`LEDGER.record` 按真 usage 折算，越线 `raise BudgetExceeded`（**只 raise 不 exit**）；
+  - **发数上限独立**：停在首 token 前时 `usage` 不回填 ⇒ `spent` 不涨但**发数照算**（账上 0 ≠ 没花钱）。
+  - **0 = 关闭** ⇒ 产品路径默认不受影响；⚠️ 只给上限不配单价 ⇒ 金额恒 0 = **假闸**（判据 `test_zero_price_makes_the_money_gate_a_no_op` 钉这个坑）。
+- **告警 / 留痕落点**：越线或未到期 ⇒ 写 `mall-ai/.nightly_budget_stop.json`（`{at, stopped, spentCny, calls}`，gitignored），并**退出码 4**。退出码四态：**0** = 两段跑过且都过 / **1** = 跑过但任一段没过 / **3** = 一段都没跑（被闸挡或未到期）/ 🔴 **4** = 被钱闸停。自动化只看退出码，所以每个码只有一个含义，且 4 有盘上痕迹可查。
+- **判据（零请求、零容器）**：`cd mall-ai && .venv/Scripts/python.exe -m pytest -q tests/test_nightly_budget.py`（13 条：金额/发数/发前估三路 + 假件跑一次越线即停 + 节流 48h + 规则文件可读 + 阳性对照「闸没配时同样的量不抛」）。变异三发各自有牙（M1 摘记账那刻 raise ⇒ 1 红；M2 摘发前估 ⇒ 2 红；M3 摘节流 ⇒ 1 红），复原后 sha256 与起点全等。
+- **⚠️ 未做（诚实边界）**：**真模型那一轮**本批未跑（零花费）；节流与死闸都是**离线假件**证明的，真栈那一枪要么由下面那条自动化作业开窗跑，要么由人手跑 `--rules` 指定的同一套闸值。

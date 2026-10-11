@@ -1,0 +1,12 @@
+{
+  "_note": "M7 nightly 的规则文件（链上第 11 行 B1 · 2026-10-11 批303 立）。闸值**只在这里写死**：作业正文 / 文档 / 日志一律只指本文件，⛔ 不复制数字（复制一次就漂一次）。改动本文件即改闸，无需改代码。",
+  "_price_source": "StepFun 官网 step-3.5-flash 公示档（2026-10-01 页面，与 jobs/query_rewrite_batch.py:28-32 同一份）：输入未命中 CNY0.7/1M、输出 CNY2.1/1M。⛔ 不用'缓存命中'那档（我们是新问题）。真实结算以控制台为准。",
+  "every_hours": 48,
+  "max_cny_per_run": 0.6,
+  "max_calls_per_run": 40,
+  "max_cases_per_run": 10,
+  "answer_max_tokens": 2000,
+  "judge_max_tokens": 2000,
+  "price_cny_per_1m_prompt": 0.7,
+  "price_cny_per_1m_completion": 2.1
+}
