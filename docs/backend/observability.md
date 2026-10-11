@@ -159,8 +159,8 @@ spring.cloud.sentinel:
 |---|---|---|
 | 网关 `mall-portal`（路由级） | **600** | **端到端实测**峰值 **855 rps**（并发 8，经网关）⇒ 取 ~70% 留头寸（原估 800 已达峰值 94%，太贴） |
 | portal `/seckill/sessions` | **800** | **直连实测**峰值 **1229 rps**（并发 8）⇒ 取 ~65% |
-| portal `/seckill/grab` | **200** | 🔴 **未压测**（有副作用：建单/占库存，⛔ 不拿真库打）⇒ 按「每场 100 件 × 2」估 |
-| portal `/seckill/pass` | **300** | 🔴 **未压测**（需登录态才有真实工作量）⇒ 按轻量估值 |
+| portal `/seckill/pass` | **500** | **直连实测**峰值 **761 rps**（并发 8）⇒ 取 ~66% |
+| portal `/seckill/grab` | **50** | 🔴 **写路径实测**饱和 ≈**71 rps**（c=32）；单次抓单 **≈31 ms @c=1**（≈读路径 3.8 ms 的 **8 倍**）⇒ 取 ~70% |
 
 ⛔ **不设规则的**：`/seckill/session/{sessionId}/goods` 这类**含路径变量**的端点 —— MVC 资源名会把路径变量展平成「每个 id 一个资源」，规则锚不住。
 
@@ -178,6 +178,24 @@ spring.cloud.sentinel:
 
 ⇒ **拐点在并发 8**，再往上吞吐反降、延迟爆炸（典型过饱和）。经网关比直连低约 30%（多一跳）。
 
+**写路径实测（批309 · 2026-10-11，本机 dev 实例；`/seckill/grab` 每会员每场只能成功一单 ⇒ 用 191 个临时测试会员一次性并发打）**：
+
+| 并发 | `/seckill/grab` 达成 rps | p50 / max (ms) |
+|---|---|---|
+| 1 | 20 | 31 / 31 |
+| 2 | 37 | 45 / 45 |
+| 4 | 50 | 52 / 65 |
+| 8 | 60 | 75 / 115 |
+| 16 | 65 | 118 / 217 |
+| 32 | **71**（饱和） | 224 / 391 |
+
+⇒ **写路径饱和 ≈71 rps**（读路径的 ~1/17），拐点约在 c=8~16（p50 在 c=16 破 100 ms）。
+`/seckill/pass` 同法实测**峰值 761 rps @c=8**（只写 Redis，比写路径轻一个量级）。
+
+**两条结构性事实（做写口压测前必须知道）**：
+1. 🔴 **每个会员每场只能抓一单** —— `oms_seckill_purchase` 的唯一约束 + `SeckillTradeService:153` 的**先查后判**，与该场 `flash_promotion_limit` 无关（实测：把 limit 抬到 100000 仍 `LIMITED/-3`）。⇒ 写口压测**只能造 N 个真实测试会员**（一批一次性用户），不能靠"一个用户狂点"。
+2. 🔴 **MQ 不在位会污染读数**：`sendDelayCancel` 在请求线程上，RabbitMQ 缺位时每单都走失败分支（实测 128 次 `秒杀延迟取消消息发送失败`）⇒ 压测前**必须把 MQ 起起来**。
+
 ⚠️ **口径边界（别把它当生产容量）**：① 压测器与目标进程**同机争 CPU** ⇒ 读到的是容量**下界**；② 本机是 16 GB dev 机、与 Docker 等共享 ⇒ **生产校准必须在专用环境做**；③ 只压了**读路径** `/seckill/sessions`；`/seckill/grab` 会建单/占库存、`/seckill/pass` 需登录态 ⇒ **均未压测**，那两个值是估值（已在表里标红）。
 
 **已验证的口径**（2026-10-11 批307/308）：
@@ -187,6 +205,27 @@ spring.cloud.sentinel:
 - 最终态：Nacos 两枚 dataId 读回 = 上表值（仓内镜像 `config/gateway|portal/*-flow-rules.json` 与之一致）。
 
 ⚠️ **`transport.port: 8719` 写死**：两个 JVM 跑在同一宿主会**撞口**（本批验证时 portal 与网关只能先后停起、各自才读到自己的规则）。容器化部署各占独立 IP 不撞；**单宿主多 JVM 的开发场景**要给其中一方改端口（`-Dcsp.sentinel.api.port=<port>`）。
+
+
+## 3.7 `mall-admin` / `mall-search` 接入 Sentinel（批310 · 2026-10-11 已实测）
+
+**改动**（形制照 `mall-portal`）：
+- `mall-admin/pom.xml`、`mall-search/pom.xml`：+`spring-cloud-starter-alibaba-sentinel` + `sentinel-datasource-nacos`
+  （均带 `nacos-logback-adapter-12` 排除，理由同 §3.5）。
+- 两个 `application.yml`：`spring.cloud.sentinel`（`eager` + `transport.dashboard` + `datasource.flow.nacos`），
+  dataId 分别 `mall-admin-flow-rules.json` / `mall-search-flow-rules.json`。
+- 规则仓内镜像：`config/admin/mall-admin-flow-rules.json`、`config/search/mall-search-flow-rules.json`。
+
+🔴 **`transport.port` 四服务错开**（批307 记过"单宿主多 JVM 撞口"）：`portal`/`gateway` = **8719**、
+`admin` = **8720**、`search` = **8721**。
+
+**判据读数**（2026-10-11 21:1x）：
+| 服务 | 资源 | 规则的 Nacos 载入 | 行为（真 429） |
+|---|---|---|---|
+| `mall-admin` | `/admin/login`（count=20） | `:8720/getRules?type=flow` 回读 ✓ | 串行 25 发 → 出现 `429`（其余 `415`：登录口要 JSON，我发的 form） |
+| `mall-search` | `/esProduct/search`（count=300） | `:8721/getRules?type=flow` 回读 ✓ | c=8 打 1.5 s → **474×200 + 121×429** |
+
+⚠️ **阈值未校准**：`/admin/login` 的 20 是「防爆破」取向的保护值、`/esProduct/search` 的 300 是照 portal 读口拍的 —— **两者都没做批308/309 那样的容量实测**，⛔ 别当生产值读。
 
 ## 4. actuator / health 的两个实测坑
 
@@ -198,7 +237,7 @@ spring.cloud.sentinel:
 | 项 | 状态 |
 |---|---|
 | 网关层 Sentinel（`sentinel-spring-cloud-gateway-v6x-adapter` + `GatewayFlowRule`） | ✅ **2026-10-11 批305 已做并实测**（路由粒度真 429 + 正负对照 + 跨重启持久化），见 §3.4。⚠️ 只到**路由粒度**，路径级 `/seckill/**` 归 portal MVC 层 |
-| `mall-admin`/`mall-search` 等模块接入 | 未做（`mall-admin` 当前没起，无实测条件） |
+| `mall-admin`/`mall-search` 模块接入 | ✅ **2026-10-11 批310 已接入并实测**（两者 MVC 层挂 Sentinel + Nacos 规则源，见 §3.7）。⚠️ 阈值是**未校准占位值**，须按 §3.6 的方法实测后定 |
 | Nacos 持久规则源 | ✅ **双侧已接（D17 收口）**：网关侧 = 批305（dataId `mall-gateway-flow-rules.json`，`rule-type: gw-flow`，见 §3.4）；portal MVC 侧 = 批306（dataId `mall-portal-flow-rules.json`，`rule-type: flow`，见 §3.5）。两侧都是「改 Nacos 即生效、重启不丢」 |
 | Prometheus / Grafana | 未装（无面板需求，actuator + Spring Boot Admin 已覆盖，见 D10） |
 | 生产阈值取值（`count` 该给多少） | 未定，属业务口径，与秒杀价/库存/限购数值同一批待用户拍板 |

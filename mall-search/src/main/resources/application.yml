@@ -5,6 +5,22 @@ spring:
     name: mall-search
   profiles:
     active: dev
+  # 批310 · MVC 层限流 + Nacos 规则源（形制照 mall-portal 批306）。
+  # 🔴 transport.port **与 portal/gateway/admin 错开** —— 单宿主多 JVM 共用 8719 会撞口（批307 踩过）。
+  cloud:
+    sentinel:
+      eager: true
+      transport:
+        dashboard: localhost:8858
+        port: 8721
+      datasource:
+        flow:
+          nacos:
+            server-addr: localhost:8848
+            dataId: mall-search-flow-rules.json
+            groupId: DEFAULT_GROUP
+            data-type: json
+            rule-type: flow
   mvc:
     pathmatch:
       matching-strategy: ant_path_matcher

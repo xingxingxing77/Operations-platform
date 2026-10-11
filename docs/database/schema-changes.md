@@ -89,3 +89,35 @@
 | `pms_comment.collect_couont` | 列名拼写错误（`couont`） | **保留不改**：改列名会连带 `pms_comment_replay` 与既有 mapper；只在新手写 SQL 里 `AS collectCount` 起别名 |
 | `oms_order.receiver_name/receiver_phone` | NOT NULL 且无默认值 | 不新增列；风险是**秒杀/新下单路径忘填导致插入失败**，已在下单前判空 + 地址归属校验 |
 | 普通下单库存链路 | TOCTOU：`hasStock()` 先读判 → `lockStock()` select-then-update → 支付后 `updateSkuStock` **无 `stock>=` 保护**（`mall-portal/src/main/resources/dao/PortalOrderDao.xml:50-68`） | 本期**不改**（回归面大）；秒杀走独立条件更新 SQL。登记为待排期缺陷，任何文档不得声称「mall 已防超卖」 |
+
+
+## 批309 写口压测的临时 DML（2026-10-11 22:xx，测试用 · 跑完必回滚）
+
+> 目的：量 `/seckill/grab` 的**写路径容量**（校准限流阈值）。⛔ 不动结构，只在测试期间改 3 个字段 + 由应用建单，跑完按「回滚」逐条还原。
+> 走 D92 四步硬序：① 备份（当场新做，`document/sh/local-backup.sh` → **exit 0 / 5 段全 OK**：mysql 85 对象 / nacos 7 / mongo / minio 239 对象 / es，落 `H:\mall-cloud-backup\daily6-10-11\`）→ ② 下表 SQL 先登记再发 → ③ 双栏验证 → ④ 删本次临时件。
+
+**② 执行（前态 → 测试值）**：
+
+| # | 语句 | 前态 | 测试值 |
+|---|---|---|---|
+| S1 | `UPDATE sms_flash_promotion_session SET start_time='00:00:00', end_time='23:59:59' WHERE id=7` | `20:00:00~22:00:00` | 覆盖当前时刻（原窗口已过） |
+| S2 | `UPDATE sms_flash_promotion_product_relation SET flash_promotion_count=100000, flash_promotion_limit=100000 WHERE id=49` | `count=100 limit=1` | 免限购（原每人每场 1 件 ⇒ 需抬高才能压） |
+| S3 | `UPDATE pms_sku_stock SET stock=50000 WHERE id=193` | `stock=500 lock_stock=0` | 留足可锁量（写口压测的硬上界） |
+
+**回滚（跑完立即执行，前态逐字还原）**：
+```
+UPDATE sms_flash_promotion_session SET start_time='20:00:00', end_time='22:00:00' WHERE id=7;
+UPDATE sms_flash_promotion_product_relation SET flash_promotion_count=100, flash_promotion_limit=1 WHERE id=49;
+UPDATE pms_sku_stock SET stock=500, lock_stock=0 WHERE id=193;
+DELETE FROM oms_order_item WHERE id>330;
+DELETE FROM oms_seckill_purchase WHERE id>70;
+DELETE FROM oms_order WHERE id>285;
+-- Redis（写口压测写的场次键）
+-- del mall-dev:seckill:*
+```
+
+**④ 实际执行的追加 DML（S4：造测试会员，写口压测需要 N 个真实用户 —— 见日志「一个会员每场只能抓一单」）**：
+`INSERT ... WITH RECURSIVE` 造 **191 个测试会员 `b309%` + 191 条地址**（id 段 1000051~1000241 起）；Redis `--scan --pattern "mall-dev:seckill:*"` 清 **202** 键。
+
+**③ 验证（2026-10-11 22:2x 实测，全部回基线 ✅）**：`synth_members=0`、`synth_addrs=0`、`session7=20:00:00~22:00:00`、`rel49=100/1`、`sku193 stock=500 lock_stock=0`、`max_order_id=285`、`max_item_id=330`、`max_purchase_id=70`、`member1_orders=65`（=前态）；表结构未动（本批无 DDL）。
+🟠 **一次自伤照实记**：清理 SQL 首跑因**未选默认库**在多表 `DELETE a FROM ... JOIN ...` 处中止（`ERROR 1046 No database selected`），导致单表 DELETE 已生效而会员/地址/三字段未动 ⇒ 现状态被查出来后才补跑（`mysql ... mall` + 显式选库）。⇒ 口径：**多表 DELETE 必须显式选库**，且清理后**必须逐条回读**，别信"跑过了"。

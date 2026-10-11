@@ -3,7 +3,7 @@
     "resource": "/seckill/grab",
     "limitApp": "default",
     "grade": 1,
-    "count": 200,
+    "count": 50,
     "strategy": 0,
     "controlBehavior": 0,
     "clusterMode": false
@@ -12,7 +12,7 @@
     "resource": "/seckill/pass",
     "limitApp": "default",
     "grade": 1,
-    "count": 300,
+    "count": 500,
     "strategy": 0,
     "controlBehavior": 0,
     "clusterMode": false

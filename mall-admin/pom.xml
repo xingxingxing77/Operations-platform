@@ -29,6 +29,23 @@
             <groupId>com.alibaba.cloud</groupId>
             <artifactId>spring-cloud-starter-alibaba-nacos-config</artifactId>
         </dependency>
+        <!-- 批310：Servlet(MVC) 层限流，形制照 mall-portal（批305/306）。
+             🔴 必须排除 nacos-logback-adapter-12（本地仓缺该 jar；nacos-discovery 自己也排除了它，
+             但本依赖在 pom 里更靠前 ⇒ 不排除会取到无排除的 nacos-client ⇒ 离线构建失败）。 -->
+        <dependency>
+            <groupId>com.alibaba.cloud</groupId>
+            <artifactId>spring-cloud-starter-alibaba-sentinel</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.alibaba.csp</groupId>
+            <artifactId>sentinel-datasource-nacos</artifactId>
+            <exclusions>
+                <exclusion>
+                    <groupId>com.alibaba.nacos</groupId>
+                    <artifactId>nacos-logback-adapter-12</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
         <!-- 批236 · T-46：Nacos dataId 里的 ENC(...) 值由它解（主钥从环境变量 JASYPT_ENCRYPTOR_PASSWORD 注入，
              ⛔ 无默认值 —— 缺主钥时 ENC 属性解析当场抛错 = fail-loud，是判据不是事故）。形制照批235 gateway。 -->
         <dependency>
