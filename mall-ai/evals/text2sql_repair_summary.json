@@ -1,0 +1,129 @@
+{
+ "note": "批310 真模型修复率实测（补批309 的 🟡）。判据跑前已落笔在 evals/text2sql_repair_PREREG.md；本件是**可对账摘要**，原始逐行报告在 gitignore 的 bench/out/text2sql_repair_live.json。",
+ "prereg": "evals/text2sql_repair_PREREG.md",
+ "model": "step-3.5-flash（StepFun 云端，真模，非替身）",
+ "armA_naturalFirstShot": {
+  "questions": 10,
+  "firstShotMalformed": 1,
+  "malformedRate": 0.1,
+  "malformedQuestions": [
+   "哪些商品的促销价比原价便宜最多"
+  ],
+  "finalShapeOk": 10,
+  "note": "口径 = `_generate` 真发了几发（>1 即首发畸形、修复轮跑过）；⛔ 不是看最终是否合规（那格修复成功后恒真）"
+ },
+ "armB_repairRate": {
+  "shapes": 5,
+  "trialsEach": 2,
+  "attempts": 10,
+  "repaired": 10,
+  "repairRate": 1.0,
+  "failedShapes": [],
+  "generatesPerAttempt": [
+   2
+  ],
+  "perShape": [
+   {
+    "shape": "S1",
+    "trial": 1,
+    "why": "缺 columns（只给了 view）",
+    "validatorSaid": "columns: Field required; limit: Field required",
+    "repaired": true,
+    "generates": 2
+   },
+   {
+    "shape": "S1",
+    "trial": 2,
+    "why": "缺 columns（只给了 view）",
+    "validatorSaid": "columns: Field required; limit: Field required",
+    "repaired": true,
+    "generates": 2
+   },
+   {
+    "shape": "S2",
+    "trial": 1,
+    "why": "limit 越下界",
+    "validatorSaid": "limit: Input should be greater than or equal to 1",
+    "repaired": true,
+    "generates": 2
+   },
+   {
+    "shape": "S2",
+    "trial": 2,
+    "why": "limit 越下界",
+    "validatorSaid": "limit: Input should be greater than or equal to 1",
+    "repaired": true,
+    "generates": 2
+   },
+   {
+    "shape": "S3",
+    "trial": 1,
+    "why": "多带一个 sql 键（extra=forbid）",
+    "validatorSaid": "sql: Extra inputs are not permitted",
+    "repaired": true,
+    "generates": 2
+   },
+   {
+    "shape": "S3",
+    "trial": 2,
+    "why": "多带一个 sql 键（extra=forbid）",
+    "validatorSaid": "sql: Extra inputs are not permitted",
+    "repaired": true,
+    "generates": 2
+   },
+   {
+    "shape": "S4",
+    "trial": 1,
+    "why": "op=in 的 value 带成逗号串（应为数组）",
+    "validatorSaid": "filters.0: Value error, op=in 的 value 必须是非空数组",
+    "repaired": true,
+    "generates": 2
+   },
+   {
+    "shape": "S4",
+    "trial": 2,
+    "why": "op=in 的 value 带成逗号串（应为数组）",
+    "validatorSaid": "filters.0: Value error, op=in 的 value 必须是非空数组",
+    "repaired": true,
+    "generates": 2
+   },
+   {
+    "shape": "S5",
+    "trial": 1,
+    "why": "orderBy.dir 写了自由文本",
+    "validatorSaid": "orderBy.0.dir: Input should be 'asc' or 'desc'",
+    "repaired": true,
+    "generates": 2
+   },
+   {
+    "shape": "S5",
+    "trial": 2,
+    "why": "orderBy.dir 写了自由文本",
+    "validatorSaid": "orderBy.0.dir: Input should be 'asc' or 'desc'",
+    "repaired": true,
+    "generates": 2
+   }
+  ]
+ },
+ "verdict": {
+  "threshold": "修复率 >= 80% 判有实用价值；< 50% 判价值有限并降级批309 的结论；中间照实报不下结论",
+  "reading": "10/10 = 1.0",
+  "call": "过门槛 ⇒ 修复轮对本模型**有实用价值**（批309 那条机制现在有真模型读数支撑）",
+  "extra": "臂 A 另有 1/10 条**自然**首发畸形，均被修复轮当场修回合规 ⇒ 触发面不止「我强制的那些」"
+ },
+ "envFailures": 0,
+ "gateStops": [],
+ "cost": {
+  "calls": 21,
+  "promptTokens": 6954,
+  "completionTokens": 8901,
+  "callsWithoutUsage": 0,
+  "spentCny": 0.02356,
+  "capCny": 0.5,
+  "priceAssumed": {
+   "inPer1M": 0.7,
+   "outPer1M": 2.1,
+   "source": "nightly_rules.json（= 平台公示页 2026-10-01 缓存未命中档）"
+  }
+ }
+}
