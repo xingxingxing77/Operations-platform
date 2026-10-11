@@ -64,6 +64,12 @@ class RefundStatusGateTest {
         }
 
         @Override
+        public int markRefundSuccessOnce(Long applyId) {
+            statusUpdates++;
+            return 1;
+        }
+
+        @Override
         public RefundContext selectRefundContext(Long applyId) {
             return context;
         }

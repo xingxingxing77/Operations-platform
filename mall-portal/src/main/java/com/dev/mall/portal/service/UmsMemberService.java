@@ -113,6 +113,17 @@ public interface UmsMemberService {
     void addIntegrationAndGrowth(Long id, Integer integrationDelta, Integer growthDelta);
 
     /**
+     * D95 第二半 · **退款成功时的同笔冲销**：把本单当初入账的积分/成长值扣回。
+     *
+     * @param integration 本单当初入账的**积分（正数）** —— 方法内部取负扣回，⛔ 调用方别自己传负
+     * @param growth      同上（成长值）
+     *                    <p>🔴 语义 = {@link #addIntegrationAndGrowth} 的负数调用（**同一入口、同一口径**），
+     *                    ⛔ 不是第二套加账路径；等级那条只在成长值**增加**时才动（只升不降）⇒ 冲销不会降档。
+     *                    <p>⚠️ **允许冲成负数**（2026-10-11 代定待认可）：截零会让「赚分→花分→退款」变成净赚。</p>
+     */
+    void reverseIntegrationAndGrowth(Long id, Integer integration, Integer growth);
+
+    /**
      * P-23：评价得成长值，受 {@code ums_member_level.priviledge_comment} 门控；
      * 同一评价的幂等由 {@code pms_comment} 的 order_item_id 唯一键给（重放会 DuplicateKey 整事务回滚）。
      *

@@ -1669,3 +1669,23 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 **代价照记**：真通道退款下，"钱退了而积分未冲销"的那个窗口今天**没有任何账能看见**（与券那条同族，见 **D82①** 的失败账讨论）。
 
 **取证**：`logs/2026-10-11-批299-A4入账时点判据与变异复证.md`、`docs/testing.md` §104。
+
+### 🔴 D95 第二半已交付（2026-10-11 · 欠账批②，**三处待拍按推荐代定、待认可**）
+
+上面那三条待拍**已按推荐落码**（用户令「完成剩余欠账」；口径若与你的判断不同，改的是参数不是结构）：
+1. **负数策略 = 允许冲成负数** ⇒ 落成"同一入口的负数调用"（`UmsMemberServiceImpl.reverseIntegrationAndGrowth` → `addIntegrationAndGrowth(id, -i, -g)`）。
+   **为什么不允许截零**：会员可先花掉积分再退款 ⇒ 截零会让「赚分 → 花分 → 退款」变成**净赚**（套利）；负数表示欠账，花不了。
+2. **幂等口径 = 按退款申请冲一次**，靠**新加的 CAS**（`PortalPaymentDao.markRefundSuccessOnce`：`WHERE id=? AND (refund_status IS NULL OR refund_status <> 1)`）——
+   只有"把 `refund_status` 从非 1 改成 1"的那一次返回 1，冲销挂在这个返回值上（与 `markPaidByOrderSn` 同形）。
+   ⚠️ **无 DDL 下的残余**：同一张订单若有多张退货申请且各自退成功，就各冲一次（`refund_status` 是**申请级**的状态位，订单级没有幂等位）。
+   现行流程是"按订单项算退款额、一张申请一次退款"，该残余今天不可达；要根治得加订单级的"已冲销"位 = DDL，按 **D92** 四步硬序另议。
+3. **退多少 = 按 `return_amount / order_pay_amount` 比例冲**（不是无条件全额）：退款额是**按订单项**算的
+   （`OmsPortalOrderReturnApplyServiceImpl:87` 的 `refundAmountOf`）⇒ 整单退时比例恰为 1（逐值等于订单原值、⛔ 不走除法），部分退按比例（`HALF_UP`，缺任一格 ⇒ 冲 0）。
+
+**落点**：`AlipayRefundServiceImpl.markRefunded`（CAS + 冲销，**失败只 warn、不阻断退款**，与券退还那条同口径）+
+`reverseIntegrationAndGrowth` / `proportionalPoints` 两个私有方法；`RefundContext` 加 `memberId/orderIntegration/orderGrowth` 三格
+（都从 `oms_order` 取，⛔ 不现读 `ums_member` —— 那是"现在有多少"，不是"本单当初挣了多少"）。
+**判据**：`RefundIntegrationReversalTest` **6 条**（整单逐值 / 部分按比例 / CAS 抢输不冲 / 冲销失败不阻断 / 会员读不到跳过 / 0 分照调不特判）+
+`RefundChannelLocalIT` 新增**真库**一格（退款后会员 `integration/growth` 按 -99/-49 变动，**前后差值**断言）。
+**变异三发全有牙**（摘 CAS 门 / 让冲销失败穿透 / 部分退也按全额冲），复原 sha256 逐字相等。
+**读数**：门禁 **443 → 449**；IT 合跑照引 279（**单跑** `RefundChannelLocalIT` **10/10**，含新格）。取证 `logs/2026-10-11-欠账批2-*.md`、`docs/testing.md` §108。

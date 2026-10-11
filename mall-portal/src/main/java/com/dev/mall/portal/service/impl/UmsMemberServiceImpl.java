@@ -775,6 +775,12 @@ public class UmsMemberServiceImpl implements UmsMemberService {
         memberCacheService.delMember(id);
     }
 
+    @Override
+    public void reverseIntegrationAndGrowth(Long id, Integer integration, Integer growth) {
+        // D95 第二半：同一入口的负数调用 —— 口径/降级/等级那三件一行都不用重写。
+        addIntegrationAndGrowth(id, -zeroIfNull(integration), -zeroIfNull(growth));
+    }
+
     /**
      * P-39：按成长值**补晋升** —— 挂在每次入账之后（{@link #addIntegrationAndGrowth} 是成长值唯一入口，
      * 支付与评价两条链都经它），「够得着的最高档」= {@code growth_point ≤ 新成长值} 里 growth_point 最大的那一档。

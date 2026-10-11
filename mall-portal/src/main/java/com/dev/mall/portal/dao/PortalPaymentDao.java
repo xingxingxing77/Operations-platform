@@ -25,5 +25,12 @@ public interface PortalPaymentDao {
 
     int updateRefundStatus(@Param("applyId") Long applyId, @Param("refundStatus") Integer refundStatus);
 
+    /**
+     * D95 · **退款成功的幂等闸门**：只有把 {@code refund_status} 从「非 1」改成 1 的那一次返回 1。
+     * 调用方据此决定**只允许一次的副作用**（券退还、积分/成长值冲销）要不要跑 ——
+     * 与 {@link #markPaidByOrderSn} 同形（"改状态那一次才作数"）。
+     */
+    int markRefundSuccessOnce(@Param("applyId") Long applyId);
+
     com.dev.mall.portal.domain.RefundContext selectRefundContext(@Param("applyId") Long applyId);
 }

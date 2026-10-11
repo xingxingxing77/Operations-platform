@@ -2651,3 +2651,28 @@ M2 把 `[]` 也并进"保持原样"支 ⇒ ② 红。起点 sha256 `a9c1ca967926
 - `UmsRoleServiceImpl.allocMenu:87-100` / `allocResource:103-116` —— **专用 alloc 端点**：方法参数**本身就是**那张全量关系表，"传空 = 清空所有"是端点契约（不是 "update 载荷里少一格"）；且"不带键"是 `null` ⇒ `for (Long x : menuIds)` / `menuIds.size()` 当场 **NPE 500（响亮）**，⛔ 不是静默；`@Transactional` 在两方法上（`UmsRoleService:57/63`）✓。
 - `SmsCouponServiceImpl.update:140-154` —— 由 `useType` **显式门控**（只有 `useType` 说 1/2 才动那两张关系表），且"不带键"是 `couponParam.getUseType().equals(2)` 的 **NPE 500**（响亮）；`@Transactional` 在接口上 ✓。
 ⇒ 三处**不是同一种形状**（"静默清空"只有分类那一处）⇒ **只修一处** + 判定写进契约表（`docs/api/product-admin.md` §4 新增一行）。
+
+## 108. D95 第二半 · 退款成功时的积分/成长值冲销（欠账批② · 门禁 **443 → 449** · IT **279 → 280**）
+
+**治的缺口**：退款链路**从来没有**积分/成长值冲销（全仓 `grep 冲销` 零命中）⇒ 钱退了、当初挣的分还在。用户 10-11 令「完成剩余欠账」⇒ 三条待拍按**推荐代定**（负数策略 = **允许负数**；幂等 = **`refund_status` 的 CAS**；退多少 = **按 `return_amount/order_pay_amount` 比例**），口径全文见 `docs/decisions.md` **D95** 末节。
+
+**落点**：`AlipayRefundServiceImpl.markRefunded` —— 成功态由无条件写改成 `PortalPaymentDao.markRefundSuccessOnce`（CAS）：
+```sql
+UPDATE oms_order_return_apply SET refund_status = 1 WHERE id = #{applyId} AND (refund_status IS NULL OR refund_status <> 1)
+```
+只有影响 1 行的那一次才继续做"只许一次"的副作用（积分/成长值冲销挂在这个返回值上）。冲销本身 = **同一入口的负数调用**
+（`UmsMemberServiceImpl.reverseIntegrationAndGrowth` → `addIntegrationAndGrowth(id, -i, -g)`，⛔ 不是第二套加账路径；等级那条只升不降 ⇒ 不降档），
+**失败只 warn、不阻断退款**（与券退还那条同口径）。`RefundContext` 加 `memberId/orderIntegration/orderGrowth` 三格，来源 `oms_order`（⛔ 不现读 `ums_member`）。
+
+**判据（A 档零服务 / 零容器）**：`mall-portal/src/test/java/com/dev/mall/portal/RefundIntegrationReversalTest.java` **6 条** ——
+① 整单退 ⇒ 逐值（100/50）；② 部分退 591.05/600 ⇒ 99/49（HALF_UP）；③ **CAS 抢输 ⇒ 一次都不冲**；④ 冲销抛异常 ⇒ 退款**不**受影响（`assertDoesNotThrow`）；
+⑤ 会员读不到（`memberId=null`）⇒ 跳过不炸；⑥ `integration/growth=0`（秒杀单那类）⇒ 照调一次传 0，⛔ 不给它开第二条路。
+**真库一格**：`RefundChannelLocalIT:refundSuccessReversesPointsProportionallyInTheRealDb` —— 夹具订单 `integration=100/growth=50`、
+退 591.05/实付 600 ⇒ 退款成功后回读 `ums_member`，断言**前后差值** −99 / −49（⛔ 不钉会员行的绝对值 —— 那是共享夹具，不是本类产权）；阳性对照 = 先断 `refund_status==1`。
+
+**变异三发（逐发有牙、按字节改、`try/finally` 还原）**：M1 摘掉 `if (won > 0)` 那道 CAS 门 ⇒ ③ 红；M2 catch 里改成 `throw e` ⇒ ④ 红；M3 `proportionalPoints` 恒返全额 ⇒ ② 红。起点 sha256 `dd45aed39dc70669…`，复原后**逐字相等**。
+
+**读数**：门禁 `mvn -o test` **BUILD SUCCESS / 42.529 s**，逐模块 `32 + 0 + 133 + 37 + 231→237 + 0 + 10` = **449**（+6 = `RefundIntegrationReversalTest`）。
+IT `RefundChannelLocalIT` **10/10**（真 MySQL / Testcontainers，44.53 s；新增那一格）⇒ `baseline_it_combined` **279 → 280**；`baseline_mallai_pytest` 照引 **806**。
+**口径不拔高（如实登记的两处残余）**：① 冲销失败只落一条 warn ⇒ 仍可能出现"钱退了而积分未冲销"，**当前没有失败账能看见它**（与 D82① 同族）；
+② 幂等位是**申请级**的（订单级没有"已冲销"位）⇒ 同单多申请各退成功会各冲一次 —— 现行流程不可达，根治要 DDL（按 D92 另议）。

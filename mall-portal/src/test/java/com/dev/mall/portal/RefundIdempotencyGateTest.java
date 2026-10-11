@@ -74,6 +74,15 @@ class RefundIdempotencyGateTest {
             return bound ? after : notBound();
         }
 
+        /**
+         * D95 新增的成功态条件写。⚠️ 本类的两个读数（{@code channelFailures} / {@code lastRefundStatus}）只跟
+         * **失败那一支**（"到没到通道 + 落成什么状态"）⇒ 这里⛔ 不动它们，否则会把成功路径混进失败账。
+         */
+        @Override
+        public int markRefundSuccessOnce(Long applyId) {
+            return 1;
+        }
+
         private RefundContext notBound() {
             RefundContext c = new RefundContext();
             c.setApplyId(11L);

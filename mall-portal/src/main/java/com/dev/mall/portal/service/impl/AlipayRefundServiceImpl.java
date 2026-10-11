@@ -49,6 +49,9 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
     /** 批176 · 退款成功时把该单用掉的券还回去（用户 10-05 裁决「退款要退券」；条件更新天然幂等）。 */
     @Autowired
     private com.dev.mall.portal.dao.PortalCouponDao portalCouponDao;
+    /** D95 第二半 · 退款成功时把本单当初入账的积分/成长值冲销（允许负数；失败不阻断退款）。 */
+    @Autowired
+    private com.dev.mall.portal.service.UmsMemberService umsMemberService;
 
     /**
      * 规则 RF{orderReturnApplyId}-{序号}。当前实现只用 1 号，
@@ -131,7 +134,9 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
      * （那类账还只是纸面：`docs/backend/comment-ai-fail-log-change-order.md`）⇒ 是否建账见 `docs/decisions.md` D82①。
      */
     private void markRefunded(RefundContext context) {
-        paymentDao.updateRefundStatus(context.getApplyId(), REFUND_SUCCESS);
+        // 🔴 D95：成功态改成**条件写**（CAS）—— 只有"把 refund_status 从非 1 改成 1"的那一次返回 1。
+        //    改前是无条件写；而下面那笔积分/成长值冲销是**累加 delta**，重复一次就会多扣一次。
+        int won = paymentDao.markRefundSuccessOnce(context.getApplyId());
         try {
             int rows = portalCouponDao.returnUsedCouponByOrder(context.getOrderId());
             if (rows > 0) {
@@ -142,6 +147,58 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
             LOGGER.warn("退款成功但券未能退还（需人工核对）applyId:{} orderId:{} 异常类型:{}",
                     context.getApplyId(), context.getOrderId(), e.getClass().getName());
         }
+        if (won > 0) {
+            reverseIntegrationAndGrowth(context);
+        }
+    }
+
+    /**
+     * D95 第二半（2026-10-11 代定待认可）：把本单当初入账的积分/成长值**同笔冲销**。
+     *
+     * <p>三条口径：① **允许冲成负数** —— 会员可能已把积分花掉，截零会让「赚分→花分→退款」变成净赚（套利）；
+     * ② **按 `return_amount / order_pay_amount` 比例冲** —— 退款额是**按订单项**算出来的
+     * （`OmsPortalOrderReturnApplyServiceImpl:87` 的 `refundAmountOf`），整单退时比例恰为 1（逐值等于订单原值），
+     * 部分退时按比例；③ **失败不阻断退款** —— 钱已经出门，不能因为"积分没冲回来"把这笔退款判失败
+     * （与券退还那条同口径，`AGENTS.md`「副作用不许打断主流程」）。
+     *
+     * <p>⚠️ 如实登记的残余：冲销失败只落一条 warn ⇒ 可能出现"钱退了而积分未冲销"，**当前没有失败账能看见它**
+     * （与 D82① 那笔讨论同族）；无 DDL 下靠 `markRefundSuccessOnce` 这道 CAS 保证**最多冲一次**。
+     */
+    private void reverseIntegrationAndGrowth(RefundContext context) {
+        if (context.getMemberId() == null) {
+            LOGGER.warn("退款成功但订单读不到会员（无法冲销积分/成长值）applyId:{} orderId:{}",
+                    context.getApplyId(), context.getOrderId());
+            return;
+        }
+        try {
+            int integration = proportionalPoints(context.getOrderIntegration(),
+                    context.getReturnAmount(), context.getOrderPayAmount());
+            int growth = proportionalPoints(context.getOrderGrowth(),
+                    context.getReturnAmount(), context.getOrderPayAmount());
+            umsMemberService.reverseIntegrationAndGrowth(context.getMemberId(), integration, growth);
+            LOGGER.info("退款成功已冲销积分/成长值 applyId:{} orderId:{} memberId:{} integration:{} growth:{}",
+                    context.getApplyId(), context.getOrderId(), context.getMemberId(), integration, growth);
+        } catch (RuntimeException e) {
+            LOGGER.warn("退款成功但积分/成长值未能冲销（需人工核对）applyId:{} orderId:{} 异常类型:{}",
+                    context.getApplyId(), context.getOrderId(), e.getClass().getName());
+        }
+    }
+
+    /**
+     * 按退款额占实付额的比例折算要冲的积分数。**整单退 ⇒ 原值直返、⛔ 不走除法**（不引进舍入）；
+     * 缺任一格（订单/金额读不到）⇒ **返回 0**（⛔ 不猜、也不退化成"按全额冲"）。
+     */
+    private static int proportionalPoints(Integer orderPoints, BigDecimal returnAmount, BigDecimal orderPayAmount) {
+        int points = orderPoints == null ? 0 : orderPoints;
+        if (points == 0 || returnAmount == null || orderPayAmount == null
+                || orderPayAmount.compareTo(BigDecimal.ZERO) <= 0) {
+            return 0;
+        }
+        if (returnAmount.compareTo(orderPayAmount) >= 0) {
+            return points;
+        }
+        return BigDecimal.valueOf(points).multiply(returnAmount)
+                .divide(orderPayAmount, 0, java.math.RoundingMode.HALF_UP).intValueExact();
     }
 
     /**

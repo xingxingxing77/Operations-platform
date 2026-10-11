@@ -36,6 +36,15 @@
         WHERE id = #{applyId}
     </update>
 
+    <!-- D95：退款成功的**条件写** —— 只有把 refund_status 从「非 1」改成 1 的那一次影响 1 行。
+         与 markPaidByOrderSn 同形：状态机那一步谁抢到谁作数，只允许一次的副作用挂在它的返回值上。 -->
+    <update id="markRefundSuccessOnce">
+        UPDATE oms_order_return_apply
+        SET refund_status = 1
+        WHERE id = #{applyId}
+          AND (refund_status IS NULL OR refund_status &lt;&gt; 1)
+    </update>
+
     <select id="selectRefundContext" resultType="com.dev.mall.portal.domain.RefundContext">
         SELECT a.id              applyId,
                a.order_id        orderId,
@@ -47,7 +56,10 @@
                a.refund_status   refundStatus,
                a.status          applyStatus,
                a.company_no      companyNo,
-               o.pay_amount      orderPayAmount
+               o.pay_amount      orderPayAmount,
+               o.member_id       memberId,
+               o.integration     orderIntegration,
+               o.growth          orderGrowth
         FROM oms_order_return_apply a
                  LEFT JOIN oms_order o ON o.id = a.order_id
         WHERE a.id = #{applyId}

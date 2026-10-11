@@ -75,6 +75,9 @@ class RefundChannelLocalIT {
     private static final String COMPANY_NO = "SF9961010001";
     /** 批168 券夹具的号（本类号段 99.6 万内，⛔ 不与申请号 996_2xx 与订单 996_101 撞）。 */
     private static final long COUPON_ID = 996_301L;
+    /** D95：本单当初入账的积分/成长值（挂在 `oms_order` 上）—— 冲销要冲的就是这两个数。 */
+    private static final int ORDER_INTEGRATION = 100;
+    private static final int ORDER_GROWTH = 50;
 
     @Autowired
     private AlipayRefundService refundService;
@@ -103,9 +106,9 @@ class RefundChannelLocalIT {
         MallMysqlContainer.update(
                 "INSERT INTO oms_order (id, member_id, order_sn, create_time, status, pay_type, order_type,"
                         + " source_type, total_amount, pay_amount, confirm_status, delete_status,"
-                        + " receiver_name, receiver_phone)"
+                        + " receiver_name, receiver_phone, integration, growth)"
                         + " VALUES (" + ORDER_ID + ", 7, '" + ORDER_SN + "', NOW(), 1, 1, 0, 1, 600.00, " + PAY_AMOUNT
-                        + ", 0, 0, 'IT name', '19900099600')",
+                        + ", 0, 0, 'IT name', '19900099600', " + ORDER_INTEGRATION + ", " + ORDER_GROWTH + ")",
                 insertApply(APPLY_OK, 2, RETURN_AMOUNT, COMPANY_NO),
                 insertApply(APPLY_NOT_FINISHED, 1, RETURN_AMOUNT, COMPANY_NO),
                 insertApply(APPLY_OVERAMOUNT, 2, "601.00", COMPANY_NO),
@@ -378,5 +381,35 @@ class RefundChannelLocalIT {
         assertThat(MallMysqlContainer.scalarLong(
                 "SELECT COUNT(*) FROM sms_coupon_history WHERE coupon_id = " + COUPON_ID + " AND use_status = 1"))
                 .as("也不许被「再退一次」弄成已使用").isZero();
+    }
+
+    /**
+     * D95 第二半 · **真库回读**：退款成功 ⇒ 本单当初入账的积分/成长值按「退款额 / 实付额」比例冲掉。
+     *
+     * <p>本夹具 `RETURN_AMOUNT=591.05` / `PAY_AMOUNT=600.00` ⇒ 比例 = 591.05/600 = 0.985083…；
+     * 订单 `integration=100 / growth=50` ⇒ 期望冲 100×0.985083…=98.5083→**99**（HALF_UP）、
+     * 50×0.985083…=49.254→**49**。
+     *
+     * <p>🔴 断言取**前后差值**，不钉会员那行的绝对值 —— `ums_member` 是共享夹具，绝对值不是本类的产权。
+     * 阳性对照：先断 `refundStatus(APPLY_OK)==1`（这一发真退成功了），否则"没冲"分不清是闸挡了还是代码没跑。
+     */
+    @Test
+    @DisplayName("D95：退款成功把积分/成长值按比例冲回（真库前后差值）")
+    void refundSuccessReversesPointsProportionallyInTheRealDb() {
+        long beforeIntegration = memberScalar("integration");
+        long beforeGrowth = memberScalar("growth");
+
+        refundService.refund(APPLY_OK, "it-admin");
+
+        assertThat(refundStatus(APPLY_OK)).as("阳性对照：这一发必须真的退成功").isEqualTo(1);
+        assertThat(memberScalar("integration") - beforeIntegration)
+                .as("积分按 100×591.05/600 冲回").isEqualTo(-99L);
+        assertThat(memberScalar("growth") - beforeGrowth)
+                .as("成长值按 50×591.05/600 冲回").isEqualTo(-49L);
+    }
+
+    private static long memberScalar(String column) {
+        return MallMysqlContainer.scalarLong(
+                "SELECT IFNULL(" + column + ",0) FROM ums_member WHERE id = 7");
     }
 }
