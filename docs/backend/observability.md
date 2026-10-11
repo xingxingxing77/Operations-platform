@@ -225,7 +225,16 @@ spring.cloud.sentinel:
 | `mall-admin` | `/admin/login`（count=20） | `:8720/getRules?type=flow` 回读 ✓ | 串行 25 发 → 出现 `429`（其余 `415`：登录口要 JSON，我发的 form） |
 | `mall-search` | `/esProduct/search`（count=300） | `:8721/getRules?type=flow` 回读 ✓ | c=8 打 1.5 s → **474×200 + 121×429** |
 
-⚠️ **阈值未校准**：`/admin/login` 的 20 是「防爆破」取向的保护值、`/esProduct/search` 的 300 是照 portal 读口拍的 —— **两者都没做批308/309 那样的容量实测**，⛔ 别当生产值读。
+**阈值已校准（RL2 · 2026-10-12 实测）**：
+
+| 资源 | 实测峰值 | 定值 | 依据 |
+|---|---|---|---|
+| `/esProduct/search` | **597 rps**（c=16；c=1/2/4/8 = 69/178/374/566） | **420** | 峰 ×70%（原 300 是拍的值） |
+| `/admin/login` | **≈145 rps**（c=32/64 = 137/145 平台；**BCrypt 是瓶颈**，c=1 时 73 ms/次） | **20（保留）** | 实测容量是 20 的 7 倍 ⇒ 20 **不是**容量值而是**防爆破取向**的保守值，保留；真正的按来源限流归 **RL3** |
+
+🔴 **测 `/admin/login` 必须用「真实账号 + 错口令」**：用**不存在的账号**会停在「找不到该用户」——**BCrypt 根本没跑**，量出来是 1330 rps 的假快路径；换成 `admin` + 错口令后掉到 145 rps（差 9 倍）。⚠️ 用错口令本身**零副作用**（`Asserts.fail` 在 `insertLoginLog` **之前**，不写库、无锁号）⇒ 这一格不需要 D92 备份。
+
+🔴 **`transport.port` 会被"抢占后自动 +1"**（RL2 现证）：配置写 `admin=8720 / search=8721`，但本机 8720 被另一个 java 进程先占 ⇒ **admin 实际绑 8721、search 实际绑 8722**（`netstat -ano` 现证）。⇒ **判据别只认固定端口**：要么先反查端口归属，要么按「该 JVM 的 PID 实际 LISTEN 的那个 87xx」读。
 
 ## 4. actuator / health 的两个实测坑
 

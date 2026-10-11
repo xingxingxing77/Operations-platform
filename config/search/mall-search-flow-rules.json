@@ -3,7 +3,7 @@
     "resource": "/esProduct/search",
     "limitApp": "default",
     "grade": 1,
-    "count": 300,
+    "count": 420,
     "strategy": 0,
     "controlBehavior": 0,
     "clusterMode": false
