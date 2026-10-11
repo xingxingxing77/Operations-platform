@@ -10,6 +10,8 @@ import com.dev.mall.mapper.PmsProductCategoryMapper;
 import com.dev.mall.mapper.PmsProductMapper;
 import com.dev.mall.model.*;
 import com.dev.mall.service.PmsProductCategoryService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.util.CollectionUtils;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,6 +25,7 @@ import java.util.List;
  */
 @Service
 public class PmsProductCategoryServiceImpl implements PmsProductCategoryService {
+    private static final Logger LOGGER = LoggerFactory.getLogger(PmsProductCategoryServiceImpl.class);
     @Autowired
     private PmsProductCategoryMapper productCategoryMapper;
     @Autowired
@@ -78,15 +81,20 @@ public class PmsProductCategoryServiceImpl implements PmsProductCategoryService 
         example.createCriteria().andProductCategoryIdEqualTo(id);
         productMapper.updateByExampleSelective(product,example);
         //同时更新筛选属性的信息
-        if(!CollectionUtils.isEmpty(pmsProductCategoryParam.getProductAttributeIdList())){
+        // 🔴 批305（T-42 同族）：`productAttributeIdList` **没提交**（null）⇒ 这一格**保持原样，⛔ 不清空**。
+        //   改前是 `if(!isEmpty){删+插}else{删}` ⇒ "载荷缺键"与"提交空数组"挤在同一支 ⇒ **静默清空**一圈筛选属性，
+        //   而调用方（脚本/第三方）少提交一个键不会报任何错（与批15/批298 修的那七类同形状；
+        //   那批的 `replaceOnlyWhenSubmitted` 是同一条口径：**键在才动、键不在不碰**）。
+        List<Long> attrIds = pmsProductCategoryParam.getProductAttributeIdList();
+        if (attrIds == null) {
+            LOGGER.info("T-42 同族：本次提交未带 productAttributeIdList ⇒ 分类 {} 的筛选属性保持原样（改前是整类清空）", id);
+        } else {
             PmsProductCategoryAttributeRelationExample relationExample = new PmsProductCategoryAttributeRelationExample();
             relationExample.createCriteria().andProductCategoryIdEqualTo(id);
             productCategoryAttributeRelationMapper.deleteByExample(relationExample);
-            insertRelationList(id,pmsProductCategoryParam.getProductAttributeIdList());
-        }else{
-            PmsProductCategoryAttributeRelationExample relationExample = new PmsProductCategoryAttributeRelationExample();
-            relationExample.createCriteria().andProductCategoryIdEqualTo(id);
-            productCategoryAttributeRelationMapper.deleteByExample(relationExample);
+            if (!attrIds.isEmpty()) {
+                insertRelationList(id, attrIds);
+            }
         }
         return productCategoryMapper.updateByPrimaryKeySelective(productCategory);
     }

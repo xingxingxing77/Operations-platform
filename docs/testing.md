@@ -2628,3 +2628,26 @@ IT 类数**没变**（断言加在既有方法内，不新增 `@Test`）⇒ `bas
 **工装一败入册**：查现库时第一版写成 `docker exec cm-mysql sh -c "... mysql -e \"<SQL>\""` —— SQL 里带单引号（`'|'`/`'<NULL>'`）
 被 shell 拆坏，报 `ERROR 1064`；改成 **SQL 走 stdin**（`docker exec -i … sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql -uroot -N -B -D mall'`）才干净，
 而且这样口令**始终留在容器内**展开，⛔ 不需要把它取到宿主或写进任何文件。
+
+## 107. T-42 同族的第三处：商品分类 `update` 的筛选属性（批305 · 欠账批① · 门禁 **440 → 443**）
+
+**治的缺陷**：`PmsProductCategoryServiceImpl.update` 改前是 `if(!CollectionUtils.isEmpty(attrIds)){删+插}else{删}` ⇒
+**载荷缺键（`null`）** 与 **提交空数组（`[]`）** 挤在同一支 ⇒ 少提交一个键就把该分类的筛选属性**静默清空**、不报任何错。
+与批15（商品 `update` 七类）、批298（其中最后两类的判据网）**同形状** ⇒ 同一条口径「**键在才动、键不在不碰**」（对照实现 `PmsProductServiceImpl#replaceOnlyWhenSubmitted`）。
+
+**改法**：`attrIds == null` ⇒ 只打一行 info 日志、⛔ 不碰表；`[]` ⇒ 删一次不插；非空 ⇒ 删 + 插（原语义）。落点 `PmsProductCategoryServiceImpl:80-92`（并新增一个 `LOGGER`）。
+
+**判据（A 档零服务、纯 Mockito）**：`mall-admin/src/test/java/com/dev/mall/service/impl/PmsProductCategoryUpdateGuardTest.java` **3 条** ——
+① 缺键 ⇒ `relationMapper.deleteByExample` **never** + `relationDao.insertList` **never**，且**阳性对照** `categoryMapper.updateByPrimaryKeySelective` **times(1)**（证明不是"整条 update 早退了"）；
+② `[]` ⇒ 删一次、插 never；③ `[7,8]` ⇒ 删一次 + 插一次且 captured 两条（逐值比 `productAttributeId` 与 `productCategoryId`）。
+🔴 用 `verify(never())` 钉「这条 SQL 到底有没有被调」，⚠️ **不靠"结果为零"反证** —— 接口上有 `@Transactional`，"清空"与"压根没动"在库里读出来可能一样（批156 的教训）。
+
+**变异两发（逐发有牙、按字节改、`try/finally` 还原）**：M1 还原成改前的缺陷形状（缺键与空数组同支）⇒ ① 红；
+M2 把 `[]` 也并进"保持原样"支 ⇒ ② 红。起点 sha256 `a9c1ca967926cf75…`，复原后**逐字相等**。
+
+**读数**：门禁 `mvn -o test` **BUILD SUCCESS / 33.590 s**，逐模块 `32 + 0 + 130→133 + 37 + 231 + 0 + 10` = **443**（+3 全属本批）。IT / pytest 本批未跑（无 IT 改动、`mall-ai` 一行未动）⇒ 照引 **279 / 806**。
+
+**同族另两处判为 ⚪ 非缺陷（本次判定，⛔ 不改）**：
+- `UmsRoleServiceImpl.allocMenu:87-100` / `allocResource:103-116` —— **专用 alloc 端点**：方法参数**本身就是**那张全量关系表，"传空 = 清空所有"是端点契约（不是 "update 载荷里少一格"）；且"不带键"是 `null` ⇒ `for (Long x : menuIds)` / `menuIds.size()` 当场 **NPE 500（响亮）**，⛔ 不是静默；`@Transactional` 在两方法上（`UmsRoleService:57/63`）✓。
+- `SmsCouponServiceImpl.update:140-154` —— 由 `useType` **显式门控**（只有 `useType` 说 1/2 才动那两张关系表），且"不带键"是 `couponParam.getUseType().equals(2)` 的 **NPE 500**（响亮）；`@Transactional` 在接口上 ✓。
+⇒ 三处**不是同一种形状**（"静默清空"只有分类那一处）⇒ **只修一处** + 判定写进契约表（`docs/api/product-admin.md` §4 新增一行）。

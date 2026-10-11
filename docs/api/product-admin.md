@@ -43,6 +43,7 @@
 |---|---|---|
 | 批15 判据①（**批298 补齐到七类**） | `POST /product/update/{id}` | payload **没带**那一类 ⇒ 整类不碰（少一行 SKU 不删，`T-42` 的收口）。⚠️ 受同一守卫的**七类** = SKU + 阶梯 + 满减 + 属性值 + 会员价 + **专题关联**（`cms_subject_product_relation`）+ **优选专区关联**（`cms_prefrence_area_product_relation`）；后两类此前是"守卫在、判据不在"（夹具里没有它们的行，摘掉那两处守卫判据照样全绿）⇒ 批298 补夹具 + 两向断言（`ProductUpdateGuardIT:182-235` / `:209-235` 两条各自有牙：只摘专题红 1、只摘优选专区红 2） |
 | 批15 判据②（批298 补一类） | 同上 | 带了但是 `[]` ⇒ 整类清空（批298 把 `cms_subject_product_relation` 也纳入断言的清空档，并拿**未提交**的优选专区做同一次调用里的反向对照） |
+| **批305 · T-42 同族的第三处** | `POST /productCategory/update/{id}` | payload **没带** `productAttributeIdList` ⇒ 该分类的筛选属性**保持原样**（改前是"缺键"与"空数组"挤在同一支 ⇒ **静默清空**）；带了 `[]` ⇒ 清空；带了非空 ⇒ 替换。落点 `PmsProductCategoryServiceImpl.update`，判据 `PmsProductCategoryUpdateGuardTest` **3 条**（缺键不删 / 空数组删不插 / 非空替换，两发变异各自有牙）。⚠️ 同族里**另两处判为非缺陷**：`UmsRoleServiceImpl.allocMenu/allocResource`（**专用 alloc 端点**，参数本身就是全量关系表；且 `null ⇒ NPE 500` 响亮，事务在接口上）、`SmsCouponServiceImpl.update:140-154`（`useType` 门控 + `null ⇒ NPE 500`，**响度不同**） |
 | **批22** | `DELETE /sku/delete/{pid}/{skuId}` | **点名**删一行 ⇒ 只删那一行 |
 
 页面侧因此改成了：删除按钮先点名删、成功后才把行从本地列表摘掉（`ProductAttrDetail.vue:448-468`）。旧写法 `splice` 之后随整份表单提交，在批15 之后会表现成「提示保存成功、规格还在」。
