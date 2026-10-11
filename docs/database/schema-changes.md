@@ -121,3 +121,47 @@ DELETE FROM oms_order WHERE id>285;
 
 **③ 验证（2026-10-11 22:2x 实测，全部回基线 ✅）**：`synth_members=0`、`synth_addrs=0`、`session7=20:00:00~22:00:00`、`rel49=100/1`、`sku193 stock=500 lock_stock=0`、`max_order_id=285`、`max_item_id=330`、`max_purchase_id=70`、`member1_orders=65`（=前态）；表结构未动（本批无 DDL）。
 🟠 **一次自伤照实记**：清理 SQL 首跑因**未选默认库**在多表 `DELETE a FROM ... JOIN ...` 处中止（`ERROR 1046 No database selected`），导致单表 DELETE 已生效而会员/地址/三字段未动 ⇒ 现状态被查出来后才补跑（`mysql ... mall` + 显式选库）。⇒ 口径：**多表 DELETE 必须显式选库**，且清理后**必须逐条回读**，别信"跑过了"。
+
+
+## 🆕 RAG4 · 标签空间对齐（2026-10-12 · 用户令「现在你可以做了」）—— 追加 DML，⛔ 无 DDL
+
+**要执行什么**：`mall-ai/bench/out/bench_insert.sql`（**10,000 行** `INSERT INTO pms_product`，
+id 段 **900001~910000**、货号前缀 `AIBENCH-`、`brand_id`/`product_category_id` 写 NULL、类目名取真类目表）
+⇒ 让「999 条构造即标注查询」的 id 空间与真索引**相交**（现交集 = 0，见 `plan/04` §7.2 与 `docs/testing.md` §114）。
+**只动本仓那枚库**（`cm-mysql` 的 `mall`）。⛔ 无 `ALTER`、⛔ 无 `CREATE`、⛔ 不碰任何别的表。
+
+**回滚**：`mall-ai/bench/out/bench_rollback.sql` —— 一条**双守卫** `DELETE`：
+`DELETE FROM pms_product WHERE id BETWEEN 900001 AND 999999 AND product_sn LIKE 'AIBENCH-%';`
+（段位 + 货号双守卫；种子库 `AUTO_INCREMENT=46`、现 id 1~45 ⇒ 零重叠）。灌完**立刻复评、立刻回滚**。
+
+**D92 步① 备份（当场新做，✅ exit 0）**：`bash document/sh/local-backup.sh` →
+`H:\mall-cloud-backup\daily\2026-10-12\` —— **成功 5 段 / 失败 0 / 跳过 0**：
+`mysql 72,845 B（对象数 85/85）`、`nacos 7 dataId`、`mongo 2,600 B`、`minio 239 对象`、`es 五索引结构`。
+（第一次跑 ES 段 0 B、第二次跳过 mongo/minio ⇒ 起了那两件才拿到 exit 0 的完整备份，两次读数都留着。）
+
+**执行前态（只读现证）**：`pms_product` **38 行**（id 1~45）、**900001~999999 段位 0 行**；
+ES `pms` **20** 篇、`ai_product_vector` **20** 篇。
+
+**已执行**：✅ **2026-10-12 01:0x，仅本机 dev 库 `mall`**。灌后现读：`pms_product` **38 → 10,038 行**、
+其中在售 **9,607**（= 20 真商品 + 9,587 合成）、id 上限 **910000**。⇒ ES `pms` 经 `POST /internal/esProduct/importAll`
+（**4.7 s / 返回 9,607**）→ `ai_product_vector` 经 `jobs/embedding_job --once --face product`
+（**embedded 9,587 / 208 s**）⇒ 真索引 **20 → 9,607 篇**。
+🔴 **标注空间交集 0 → 9,587**（现读：标注集引用的 9,587 个 id **全部**在 `ai_product_vector` 里）⇒ 999 条查询第一次能在真索引上评。
+🔴 **执行中自伤一次并已修正（如实记）**：首灌用 `docker exec -i cm-mysql mysql ...` **未带字符集**，
+而容器的 `@@character_set_client` 是 **`latin1`** ⇒ 中文被双重编码存成乱码（`李宁T恤` → `æŽå®Tæ¤`），
+连带那一次的真索引复评读出**假结论**（nDCG 0.1809，看着像"生产质量差 2.6 倍"）。
+⇒ 回滚 + 带 `--default-character-set=utf8mb4` 重灌后中文与类目名恢复正常，复评读数变成 0.6883（见下）。
+**口径**：**往本库灌任何含中文的 SQL 片段，客户端字符集必须显式 `utf8mb4`**。
+
+**回滚**：✅ **同日 01:1x 执行并核对**。① `bench_rollback.sql`（双守卫 DELETE）⇒ **回到 38 行 / id 1~45**、
+`900001~999999` 段位与 `product_sn LIKE 'AIBENCH-%'` 各 **0 行**；② ES：`importAll` 返回 **20**，
+但 ⚠️ **它只加不删** ⇒ `pms` 里那 9,587 条陈旧文档要**显式清**（`_delete_by_query`，双守卫 = id 段位 + `productSn` 通配）
+⇒ `pms` 20；再跑一次对齐作业（`deleted=9587`）⇒ `ai_product_vector` **20**；`ai_bench_product_vector` 10,000 **未动**。
+**D92 步③ 对账（严格档）**：把当天备份还原进**一次性容器**（`docker run mysql:8.0`）⇒ `pms_product` **38 行 /
+`CHECKSUM TABLE` 4252944554**，与真库**逐字相同**；表数 **85**（= 备份那份）；结构未动（本批纯 DML、零 DDL）。
+**D92 步④**：本次没有临时备份件（备份只落在 `daily/2026-10-12/`，按规矩保留 14 天），故无删件动作。
+
+**🔴 顺带发现的真缺陷（本批未改，登记待拍）**：`jobs/embedding_job.py:280` 把 `'category_name': ''` **写死**
+⇒ **生产向量索引里 `category_name` 恒为空**（`pms` 索引里 `productCategoryName='T恤'` 明明有值）⇒
+商品面那条 BM25 字段在生产上**永不参与匹配**。这也解释了本批复评里唯一那格明显偏差（`colloquial` −9.1%）。
+复议信号：要不要把 `productCategoryName` 接进这一格（一行改动，但**改的是生产索引的构文档**，且改完 `src_hash` 口径也要一起定）。

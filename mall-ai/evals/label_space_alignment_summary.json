@@ -1,0 +1,64 @@
+{
+ "note": "RAG4 标签空间对齐的摘要（真索引复评 + 回滚）。原始报告在 gitignore 的 bench/out/rag4_*.json。",
+ "what_was_done": "1 万条合成商品灌 dev 库 => POST /internal/esProduct/importAll(4.7s/9607) => jobs/embedding_job --once --face product(embedded 9587/208s)",
+ "label_space": {
+  "before": 0,
+  "after": 9587,
+  "note": "标注集引用 9,587 个 id；灌前与 ai_product_vector 交集 0，灌后全部命中（现读）"
+ },
+ "headline": {
+  "benchIndex_ndcg": 0.697,
+  "prodIndex_ndcg": 0.6883,
+  "deltaRel": -0.01248,
+  "verdict": "bench 语料的读数能迁到生产索引：整体 ~1% 以内，longtail 逐字相同；唯一明显偏差 = colloquial -9.08%"
+ },
+ "prodBySlice": {
+  "attr": 0.987159,
+  "colloquial": 0.609831,
+  "crosslingual": 0.900406,
+  "exact": 0.80855,
+  "longtail": 0.341515,
+  "noanswer": 0,
+  "paraphrase": 0.877384,
+  "price": 0.928837,
+  "typo": 0.742455
+ },
+ "benchBySlice": {
+  "attr": 0.986984,
+  "colloquial": 0.670696,
+  "crosslingual": 0.906716,
+  "exact": 0.799621,
+  "longtail": 0.341515,
+  "noanswer": 0,
+  "paraphrase": 0.878532,
+  "price": 0.946226,
+  "typo": 0.743864
+ },
+ "discarded_reading": {
+  "overallNdcg": 0.1809,
+  "why_discarded": "那一枪的库是 latin1 客户端字符集灌进去的（中文双重编码）=> 文档文本是乱码，读数无意义。靠逐字段比文档抓出，不是靠总分。"
+ },
+ "defect_1_mine": {
+  "what": "docker exec -i cm-mysql mysql 未带字符集，容器 character_set_client=latin1",
+  "effect": "中文双重编码（李宁T恤 -> mojibake）",
+  "fix": "--default-character-set=utf8mb4 重灌",
+  "status": "已修正"
+ },
+ "defect_2_mainline": {
+  "what": "jobs/embedding_job.py:280 把 'category_name': '' 写死",
+  "effect": "生产向量索引 category_name 恒为空（pms 里 productCategoryName 有值）；商品面该 BM25 字段在生产上永不参与匹配",
+  "status": "未改、已登记（改的是生产构文档，且 src_hash 口径要一起定）"
+ },
+ "rollback": {
+  "db": "38 行 / id 1~45 / 900001+ 与 AIBENCH- 各 0 行 / CHECKSUM 4252944554",
+  "db_vs_backup": "一次性容器还原当天备份 => CHECKSUM 与真库逐字相同；表数 85 = 备份那份",
+  "es": "pms 20 / ai_product_vector 20 / ai_bench_product_vector 10000（未动）",
+  "note": "importAll 只加不删 => 陈旧文档需显式 _delete_by_query；对齐作业随后 deleted=9587"
+ },
+ "d92": {
+  "step1_backup": "exit 0；5 段全 OK（mysql 72845B/85 对象、nacos 7、mongo、minio 239、es 结构）",
+  "step2_register": "docs/database/schema-changes.md 先登记再发；只动本仓那枚 mall",
+  "step3_verify": "见 rollback.db_vs_backup",
+  "step4": "无临时备份件可删（备份只在 daily/，保留 14 天）"
+ }
+}
