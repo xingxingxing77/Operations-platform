@@ -152,6 +152,33 @@ async def test_repair_round_can_be_turned_off():
     assert len(llm.calls) == 1
 
 
+# --------------------------------------------------------------------- 空正文可重试档
+
+
+async def test_empty_generation_gets_one_more_shot():
+    """🔴 空正文（模型只出推理、不出可见正文）**再发一发**就能救回来。
+
+    实测依据（真模型两枪）：1200 档 4/33 = 12%、200k 档 5/32 = 16% 的调用正文为空，
+    **放宽预算治不了**（不是被截断）⇒ 只能重试。这条判据钉"重试真的发生了、且只发两发"。
+    """
+    llm = _ScriptedLlm([("",), (GOOD_QUERY,)])          # 第一发空正文，第二发合规
+    got = await Text2SqlPlanner(llm).plan("卖得最好的 5 个商品是什么")
+    assert got.view == "v_ai_product_overview"
+    assert len(llm.calls) == 2, "空正文应触发一次重试"
+    # ⛔ 空正文不是形状问题 ⇒ **不回灌**（第二发的 messages 与第一发逐字相同）
+    assert llm.calls[0] == llm.calls[1], "空正文的重试必须原样重发，⛔ 不追加回灌消息"
+
+
+async def test_always_empty_generation_is_bounded():
+    """阳性对照的反面：**一直空** ⇒ 仍只发两发就抛（⛔ 不许无限重试）。"""
+    from app.text2sql import PlannerUnavailable
+
+    llm = _ScriptedLlm([("",)])
+    with pytest.raises(PlannerUnavailable):
+        await Text2SqlPlanner(llm).plan("卖得最好的 5 个商品是什么")
+    assert len(llm.calls) == 2, "上限 = 1 次重试"
+
+
 # --------------------------------------------------------------------- 端点档
 
 

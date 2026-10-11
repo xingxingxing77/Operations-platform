@@ -37,7 +37,13 @@ VIEWS: dict[str, tuple[str, ...]] = {
 OPS: tuple[str, ...] = ('eq', 'ne', 'lt', 'le', 'gt', 'ge', 'like', 'in')
 
 MAX_QUESTION_CHARS = 200
-DEFAULT_MAX_TOKENS = 1200
+#: 单发上限。🔴 **2026-10-12 用户令「B5 设置为 200k」** ⇒ 1200 → **200000**。
+#: 为什么必须放宽：真模型实测（RAG3，33 发）有 **12% 的调用正文为空**（`empty-generation`）——
+#: 思考型模型把预算花在推理上、可见正文就是空的（`app/llm.py:65` 那条现证的坑），
+#: 而空正文在本链一档是 `PlannerUnavailable` ⇒ 这一发白花。批290 给改写枪提预算解决的是同族。
+#: ⚠️ **这是上限不是账单**：花多少仍由模型实际产出的 token 决定；放宽上限只让它别被掐死。
+#: ⚠️ 已实测服务端**接受** 200000（单发真调用，正常返回）。
+DEFAULT_MAX_TOKENS = 200_000
 DEFAULT_TIMEOUT_SECONDS = 30.0
 
 #: 形状不合格时最多再发几轮（含**回灌校验消息**的那一轮）。取 1 不是"先给一发试试"：
@@ -194,7 +200,18 @@ class Text2SqlPlanner:
         ]
         last: QueryShapeInvalid | None = None
         for round_index in range(self._max_shape_repairs + 1):
-            raw = await self._generate(messages)
+            try:
+                raw = await self._generate(messages)
+            except PlannerUnavailable as e:
+                # 🔴 **空正文可重试**（2026-10-12）：思考型模型有时**只出推理、不出可见正文**
+                # （`app/llm.py:65` 那条现证的坑）。实测（RAG3/RAG6 两枪）**放宽 `max_tokens` 治不了**
+                # —— 1200 档 4/33 = 12%、200k 档 5/32 = 16%，错因全是 `empty-generation`。
+                # ⇒ 换治法：同一个问题**再发一发**（空正文不是形状问题，所以⛔ 不回灌、⛔ 不改 messages）。
+                # ⚠️ 上限仍压在这一个循环里（`max_shape_repairs` = 1）⇒ 最坏 2 发，不新增第三种出口。
+                if str(e) != 'empty-generation' or round_index >= self._max_shape_repairs:
+                    raise
+                LOGGER.warning("text2sql 空正文（第 %d 发，模型只出推理）⇒ 同问再发一发", round_index + 1)
+                continue
             try:
                 return parse_query_object(raw)
             except QueryShapeInvalid as e:
