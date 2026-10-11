@@ -206,6 +206,7 @@ ALTER TABLE `oms_seckill_purchase` DROP COLUMN `active_flag`;
 |---|---|---|
 | `T-48①` 两列 | `information_schema.columns` 数到 **2** | 迁后形态，维持 §5 结论 |
 | `T-19` 生成列 + 索引 | `active_flag` **1**；`uk_member_session_product_active` 四段 **4**；旧名 `uk_member_session_product` **0** | 迁后形态 |
+| 🔴 **同上 · 本机判据库（`cm-mysql` 的 `mall`）复量**（2026-10-11 批300，只读 `information_schema`） | `active_flag` = `tinyint VIRTUAL GENERATED`，表达式逐字 `if((cancelled = 1),NULL,1)`；`uk_member_session_product_active` 四段 `NON_UNIQUE=0`（`member_id,session_id,product_id,active_flag`）**在**；**旧名命中 0**；表 **8** 行 / `cancelled=1` **5** 行 / `active_flag IS NULL` **5** 行（语义逐字相符）⇒ 三步 DDL（加生成列 → 建新键 → 删旧键）**三步都在**，`dev` 与判据库两侧**零待执行** | 迁后形态（本批**零 DDL**：没有触发对象 ⇒ 未做备份、未发语句） |
 | `pms_es_sync_fail_log`（台账第 8 行） | **10** 列 / **3** 个索引名（PRIMARY + `idx_status_create` + `idx_product_status`） | 在位 |
 | `pms_comment_ai_fail_log`（台账第 17 行） | **11** 列 / **3** 个索引名（PRIMARY + `idx_status_create` + `idx_comment`）；`status='PENDING'` **0** 行（无未重放欠账） | 在位 |
 | 库表数（参考值） | **85**（§5 批61 时是 79；其间 +`pms_comment_ai_fail_log` 等，非本批改动） | 现值存照 |

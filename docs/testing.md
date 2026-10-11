@@ -2570,3 +2570,33 @@ IT 类数**没变**（断言加在既有方法内，不新增 `@Test`）⇒ `bas
 **两条本批新入册的工装事实**：① `mall-portal` 的 Java 源是 **CRLF**（本类 `OmsPortalOrderServiceImpl.java` 现读 `CRLF=1171 / LFonly=0`）
 ⇒ 变异刀口若按 `\n` 拼串会**零命中**（本批第一版脚本就报"刀口不唯一（0 处）"）；判据脚本一律按字节拼 `\r\n`。
 ② `mvn -o -pl mall-portal test -Dtest=Class#m1+m2+m3` 的**方法级选择**可用，用来做变异轮省掉整类成本（本批变异两发各只跑 3 条）。
+## 105. T-19 秒杀限购唯一键（生成列版）：判据库现证 + 两发变异（批300 · 链上第 8 行 · **零 DDL** · 门禁 440 不回退）
+
+这批量的是「取消后能不能重买」这条规矩的**三件在不在**：生成列、唯一键、以及钉它的判据。
+
+**先证前置（否则整批就是在空转）**：只读 `information_schema`（本机判据库 `cm-mysql` 的 `mall`）现读
+`oms_seckill_purchase` ⇒
+- `active_flag` = `tinyint` `VIRTUAL GENERATED`，表达式逐字 `if((cancelled = 1),NULL,1)`；
+- `uk_member_session_product_active` = `(member_id,session_id,product_id,active_flag)`，`NON_UNIQUE=0` **在位**；
+- 🔴 **旧索引 `uk_member_session_product` 命中 0** ⇒ 三步 DDL（加生成列 → 建新键 → **删旧键**）**三步全在**；
+- 表 **8** 行 / `cancelled=1` **5** 行 / `active_flag IS NULL` **5** 行（NULL 数 == 取消数，语义逐字相符）。
+
+⇒ **D92 四步硬序没有触发对象**：本批**没做备份、没发任何语句**（`docs/database/schema-changes.md` 只按字节校准那条陈旧描述，
+不新增执行行 —— ⛔ 没为"走过场"而备份）。代码那半也在主干（批18「取消退资格」；`SeckillDao.xml:66-90` 的 `selectPurchase` 带 `AND cancelled = 0`）。
+
+**判据两半（缺一即"取消后重买"不成立）**：服务侧 `SeckillConcurrencyIT:379-411`（仍占位的记录 ⇒ `LIMITED/-3` 并回显原单；
+超时取消过的不再挡）+ 库侧 `SeckillGuardIT.timeoutCancelFreesRebuySlotWhileStillActiveRowKeepsBlocking`（活性行没了就插得进）。
+
+**变异两发（刀口都在 `SeckillDao.xml`，该文件现读 LF-only）**：
+
+| 发 | 刀口 | 红 | 读法 |
+|---|---|---|---|
+| M1 | `selectPurchase` 去掉 `AND cancelled = 0` | **1** 条 = `purchaseRecordBlocksRebuyEvenWhenCancelled` | 服务侧"放行那半"有牙 |
+| M2 | `countOccupied` 去掉同一过滤 | **2** 条 = `rebuildAfterKeyLossSubtractsUncancelledOccupancy` + `reconcileAfterTimeoutCancelDoesNotRollBackTheReplenish` | "占用量只算未取消"这两条口径有牙 |
+
+**读数**：IT `-pl mall-portal -Dtest=SeckillConcurrencyIT,SeckillGuardIT` ⇒ **34/34（24 + 10）/ BUILD SUCCESS / 54.83 s**（真 MySQL，Testcontainers 自起自收；
+报告在盘 `15:12:44` / `15:12:48`）；门禁 `mvn -o test` ⇒ **440 / BUILD SUCCESS / 26.428 s**，逐模块 `32+0+130+37+231+0+10` 求和自证（⛔ 本批零代码改动 ⇒ 持平是预期）。
+**复原**：`SeckillDao.xml` 变异前后逐字相等 `bd6bafcea5951051027bc3dd3ccd7b65e7fb4eb49dc0f1a4e50c6da804491dbc`。
+
+**残余（⚪ 非本批能办）**：**生产库**那一步 DDL 仍未执行（我方无通道，执行包 §1/§2 已写明"A 档：dev 已落、只差生产"）。
+本批把"可达侧零欠账"这半用本机判据库的读数钉住，⛔ 不把"生产未执行"读成"这功能没做"。
