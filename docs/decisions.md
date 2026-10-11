@@ -1689,3 +1689,11 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 `RefundChannelLocalIT` 新增**真库**一格（退款后会员 `integration/growth` 按 -99/-49 变动，**前后差值**断言）。
 **变异三发全有牙**（摘 CAS 门 / 让冲销失败穿透 / 部分退也按全额冲），复原 sha256 逐字相等。
 **读数**：门禁 **443 → 449**；IT 合跑照引 279（**单跑** `RefundChannelLocalIT` **10/10**，含新格）。取证 `logs/2026-10-11-欠账批2-*.md`、`docs/testing.md` §108。
+
+## D96(网关层 Sentinel 只能到路由粒度：路径级 `**/seckill/**` 在网关拦不了，归 portal MVC 层；网关侧规则源已接 Nacos) 2026-10-11 批305 落档
+**背景**：批305（用户令「只做①：Sentinel 网关层 + Nacos 持久化」）接线时按用户口径先实现了**路径级** `GatewayFlowRule`（API 分组 `seckill_api -> /seckill/**` + `resourceMode=CUSTOM_API_NAME`），**实测不生效**。
+**现证（逐层读数，非推断）**：API 分组已注册、`GatewayApiMatcherManager.getApiMatcherMap()` 里也确实有 `seckill_api`、`GatewayRuleManager.getRules()` 里也有那条规则 —— 三者全在，请求仍不拦；网关指标里的资源名始终是 routeId `mall-portal`。真因：SCG 过滤器 `SentinelGatewayFilter:1.8.9` 的资源名取自 `GATEWAY_ROUTE_ATTR.get().getId()`（字节码现证），**是 routeId 不是请求路径** ⇒ API 分组模式在该过滤器里没有落点。
+**决定**：分层分工写死 —— **网关拦路由粒度**（`resource=routeId`，如 `mall-portal`），**portal MVC 层拦路径粒度**（如 `/seckill/sessions`）。网关规则源接 **Nacos**（`spring.cloud.sentinel.datasource.flow.nacos.*`，dataId `mall-gateway-flow-rules.json`，D22 第 7 组已授权）⇒ 收口 **D17 的网关侧半幅**。
+**为什么不用自定义 GlobalFilter 去凑路径粒度**：那要自己 `SphU.entry(path)` + 自管 API 分组，属于在标准适配器之外另造一套；而路径粒度本就有 portal MVC 层在守（既有），两层分工已覆盖「粗口径省下游 + 细口径兜底」，不为此加复杂度。
+**何时推翻**：① 若某条路由下**多条**路径要各自不同阈值，那得给网关写路径级自定义过滤器（届时本决策改写为「需自定义过滤器」）；② portal MVC 层的规则源也接 Nacos 时，D17 才算**双侧**收口（本批只收了网关侧）。
+**判据（批305 实测）**：秒杀口 8 并发 → `429×7 + 503×1`（真 HTTP 429）；负向对照 `/mall-search/**` 全 503；重启后规则仍在（`getRules().size()==1`）。取证 `logs/2026-10-11-批305-网关Sentinel限流与Nacos规则持久化.md`、`docs/backend/observability.md` §3.4。
