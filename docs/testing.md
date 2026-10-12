@@ -3200,3 +3200,22 @@ full 池下 **−9.02% 把历史 −9.08% 复现到 0.06pp**。⛔ 不是"生产
 **判据读数**：① 带过滤 +20real 对干净臂 colloquial 差 —— prodlike **0.000%** / plusreal **−0.205%**（拆解 = 重建漂移 −0.282% + 20 条边际 **+0.077%** ⇒ 污染效应消去；对照：不过滤 **−9.27% / −4.87%**，卡面 −9.02% / −4.87%）；② 阳性对照 = 不带过滤四档里**三档全切片逐位复现**（plusreal 档漂移 −0.28%，与 refresh_only 同源）；③ 变异三发全有牙（M1 摘接缝 / M2 档位恒 None / M3 面不隔离 ⇒ 1/2/1 failed、复原 sha256 逐字相等）+ E2E 摘闸回到 −9.27%；④ 面隔离判据钉死（product 有闸时 faq 两路逐字不变）。
 **判据 +6** ⇒ pytest **850 → 856**（`856 passed / 12.96 s`）。⚠️ **交叉索引绝对读数自带 ±0.3%（colloquial 级）重建漂移**（refresh_only 现证：同组成、同查询，只是被重建）⇒ 跨档对照须同会话且尽量同重建方式；prod-vs-bench 对照默认带 `--pool-min-id 900000`（⛔ 生产检索不带）。
 取证 `logs/2026-10-12-批321-池过滤落码与九档复跑.md`、`量化效果/2026-10-12-colloquial差距定位-评测池污染.md`（补记）、`D100`（注记）、档案 `mall-ai/bench/out/b321_*.json`（gitignore）。
+
+## 128. 批322 · ②-4 重灌复核：D100 残留（0.044）定案 = 对照索引 mapping 混淆（D92 全步 · 已回滚）
+
+**枪 A · 同 id 余弦**（重灌后）：抽 60 合成 id（colloquial 命中 30 + 段位均匀 30），58 条两索引都在（2 条缺位 = `publish_status=0`，被在售闸正确排除）；`_source` 逐字段不一致 **0**；vec 余弦 **min=mean=max=1.000000000**、maxAbsDiff **0.0**（高精度 repr）；`src_hash` 58/58 不同（跨生产者预期，⛔ 非缺陷）；**单条 vs 批量嵌入 maxAbsDiff 0.0**（6 条）⇒ **关批268 🟡**。
+**mapping 现证**：`ai_bench_product_vector` 与 `ai_product_vector` sha256 `acc7394b…` **相同**；`ai_bench_live_only` = `7639a147…`（**动态推断**：name/keywords 等无 ik 分词器、vec 无 `int8_hnsw` 量化、price=float）—— 批318 的 `prod_like` 经 `_reindex` 继承它。
+
+**枪 B · 999 条复评五档**（k=10 / rrfK=60 / 无精排；全部 999 evaluated / 0 skipped）：
+
+| 档 | overall | colloquial | 备注 |
+|---|---|---|---|
+| 真索引 f0 | **0.6883** | 0.609831 | 复现 RAG4/RAG5（0.6883 / 0.6878） |
+| 真索引 f900000（①-1 过滤） | **0.6985** | **0.670794** | vs bench +0.22% / **+0.015%** |
+| bench f0 | 0.6970 | 0.670696 | 与批318 档案**逐位相等** |
+| `prod_like_pm` f0（生产 mapping 对照） | 0.6870 | 0.610697 | vs 真索引 −0.19% / +0.14% |
+| `prod_like_pm` f900000 | 0.6971 | 0.670864 | vs 真索引 −0.20% / +0.01% |
+
+**判定**：D100 残留 0.044 = **对照索引 mapping 混淆**（`prod_like` 量在 `live_only` 的 ad-hoc mapping 尺上）；同 mapping 对照残差 **±0.2% 带内 ⇒ 归零**。**D100 主结论（池污染）不变并三面加强**；被更正的只是「同构池重建 0.7322 可比」这个对照选择。⚠️ **跨 mapping 家族读数不可横向直接比**（live_only/prod_like 家族 0.7395/0.7322/0.6655/0.6332 与 bench/prod 家族 0.6970/0.6883/0.6707/0.6708）。
+**回滚（20:37~20:38 现读）**：DB 回 38 行 / `CHECKSUM 4252944554`（与灌前**逐字相同**）；`pms` `_delete_by_query` deleted=9587 ⇒ 20；对齐 deleted=9587（2.41 s）⇒ `ai_product_vector` 20；bench 10,000 / live_only 9,587 未动。
+取证 `logs/2026-10-12-批322-②-4重灌复核-残留定案与mapping混淆.md`、`docs/database/schema-changes.md` 批322 节、`量化效果/2026-10-12-colloquial差距定位-评测池污染.md` 补记二。

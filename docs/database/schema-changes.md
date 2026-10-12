@@ -171,3 +171,29 @@ ES `pms` **20** 篇、`ai_product_vector` **20** 篇。
 ⇒ **生产向量索引里 `category_name` 恒为空**（`pms` 索引里 `productCategoryName='T恤'` 明明有值）⇒
 商品面那条 BM25 字段在生产上**永不参与匹配**。这也解释了本批复评里唯一那格明显偏差（`colloquial` −9.1%）。
 复议信号：要不要把 `productCategoryName` 接进这一格（一行改动，但**改的是生产索引的构文档**，且改完 `src_hash` 口径也要一起定）。
+
+## 批322 · ②-4 重灌复核（RAG 残留 0.044）：同一份合成语料第二次灌库（2026-10-12 20:2x）
+
+**性质**：纯 **DML**、零 DDL（结构与列不动）。目的：定 D100 残留（历史生产枪 **0.6878** vs 同构池重建 **0.7322**，差 **0.044**）；顺带「同 id 余弦」关批268 的批量/单条嵌入向量差 🟡。
+**① 语句（登记后才执行）**：`INSERT` 段 = 同一份 `mall-ai/bench/out/bench_insert.sql`（10,000 行、id 900001~910000、`product_sn LIKE 'AIBENCH-%'`，在售 9,587）；回滚段 = `mall-ai/bench/out/bench_rollback.sql`（**双守卫** `DELETE ... WHERE id BETWEEN 900001 AND 999999 AND product_sn LIKE 'AIBENCH-%'`，⛔ 不许裸 DELETE）。
+**② 执行口径**：`docker exec -i cm-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" --default-character-set=utf8mb4 mall' < mall-ai/bench/out/bench_insert.sql`（🔴 客户端字符集 `utf8mb4` 必须带 —— RAG4 的 latin1 双重编码自伤）。
+**③ D92 步① 备份**：2026-10-12 20:24:36 `document/sh/local-backup.sh` **exit 0**、5 段全 OK（mysql 72,846 B / 85 对象、nacos 7、mongo、minio 239 对象、es 结构）。⚠️ es-indices 行数 **6 vs 脚本旧期望 5**（第 6 枚 = `ai_bench_live_only`，RAG5 备份 01:25 之后才在位）⇒ `local-backup.sh` 期望值已于本批修正为 6。
+**④ ES 侧**：`POST /internal/esProduct/importAll`（⚠️ **只加不删**）→ `jobs/embedding_job.py --once --face product`；回滚时另加显式 `_delete_by_query`（双守卫 id 段位 + `productSn` 通配）。
+**读数与回滚对账**：见本节下方（执行后回填）。**备份件**：只落 `H:\mall-cloud-backup\daily\2026-10-12\`（按规矩保留 14 天）⇒ 本批无临时备份件删件动作。
+
+**执行读数（2026-10-12 20:25~20:40，全部现读）**：
+- 灌库：`pms_product` **38 → 10,038**（在售 **9,607**；id 900001~910000）。
+- ES 数：`importAll` **data=9607** ⇒ `pms` 20 → 9,607；对齐作业 `embedded=9587 / unchanged=20 / deleted=0 / 用时150.92s`（⬆ 20 条真商品指纹已对上 ⇒ **不是** RAG5 式全量重嵌）⇒ `ai_product_vector` 20 → 9,607。
+- **复评五档**（999 条、k=10、rrfK=60、无精排；全部 999 evaluated / 0 skipped）：
+
+| 档 | overall | colloquial | 备注 |
+|---|---|---|---|
+| 真索引 f0 | **0.6883** | 0.609831 | 复现 RAG4/RAG5 档（0.6883 / 0.6878） |
+| 真索引 f900000 | **0.6985** | **0.670794** | ≈ bench（colloquial +0.015%） |
+| bench `ai_bench_product_vector` f0 | 0.6970 | 0.670696 | 与批318 档案**逐位相等** |
+| `ai_bench_prod_like_pm` f0 | 0.6870 | 0.610697 | vs 真索引 −0.19% / +0.14% |
+| `ai_bench_prod_like_pm` f900000 | 0.6971 | 0.670864 | vs 真索引 −0.20% / +0.01% |
+
+- **判读（D100 残留定案）**：0.044 残留 = **对照索引 mapping 混淆** —— `ai_bench_live_only`（收尾轮 `_reindex` 直建）是 ES **动态推断** mapping（standard 分词 / vec 无 `int8_hnsw` 量化 / price=float…；现证 sha256 `7639a147eaacfe6b` vs bench/生产 `acc7394bb0caaa9c`），批318 的 `prod_like` 继承之（0.7322）。同 mapping 对照臂（`ai_bench_prod_like_pm`）回到真索引 ±0.3% 带内 ⇒ **残留归零**。文档/向量/嵌入路径三面**逐位相同**（同 id 余弦 58/58=1.0、maxAbsDiff=0.0；`_source` 0 不一致）已先行排除。
+- **回滚对账（20:37~20:38）**：`bench_rollback.sql` ⇒ `pms_product` 回 **38 行**（段位守卫 0 行）；`pms` `_delete_by_query`（双守卫 id 段位 + `productSn` 通配）**deleted=9587** ⇒ 20；对齐作业 `deleted=9587 / 2.41s` ⇒ `ai_product_vector` **20**；`CHECKSUM TABLE pms_product` = **4252944554**（与灌前基线逐字相同）；`ai_bench_product_vector` 10,000 / `ai_bench_live_only` 9,587 **未动**。
+- **备份件**：只落 `daily/2026-10-12/`（保留 14 天），无临时备份件删件动作。口径 `docs/testing.md` §128、`D100` 注记。

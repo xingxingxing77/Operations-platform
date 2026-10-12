@@ -100,9 +100,11 @@ if running cm-es; then
   for i in pms ai_product_vector ai_comment_vector; do
     docker exec cm-es curl -s "http://localhost:9200/$i/_mapping" >> "$DEST/es-mappings-$D.json" 2>/dev/null
   done
-  say "  [OK] es     $DEST/es-indices-$D.txt（五索引 docs.count 口径；数据可重建，重建要 ollama 在跑）"
+  say "  [OK] es     $DEST/es-indices-$D.txt（六索引 docs.count 口径；数据可重建，重建要 ollama 在跑）"
   need_size es "$DEST/es-indices-$D.txt" 100
-  l=$(wc -l < "$DEST/es-indices-$D.txt"); [ "$l" = 5 ] || { say "  [!!] es-indices 行数=$l（期望 5 个索引）"; fail=$((fail+1)); }
+  # 🔴 批322 更正：期望 5 → 6 —— 第 6 枚 = ai_bench_live_only（9,587，评估语料的"在售"子集索引；
+  #    RAG5 备份（10-12 01:25，当时逐 5 枚 ✓）之后才在位）。它与 ai_bench_product_vector 同为常驻件。
+  l=$(wc -l < "$DEST/es-indices-$D.txt"); [ "$l" = 6 ] || { say "  [!!] es-indices 行数=$l（期望 6 个索引）"; fail=$((fail+1)); }
 else
   say "  [--] cm-es 没在跑，跳过"; skip=$((skip+1))
 fi
