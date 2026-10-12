@@ -3280,3 +3280,22 @@ M2 摘封顶传递（cap 恒 null）⇒ 单测 **1 failed**；M3 XML `>=` 改 `>
 **落码**：`mall-gateway` 新增 `ForwardedHeadersSanitizer`（WebFilter，order=1 紧跟内置 XFFHF[缺省 0]）：客户端 `X-Forwarded-For` 一律**丢弃并改写为本跳对端**（单一值；取不到对端 ⇒ 删头）。`mall-admin` 的 `mall.security.trusted-proxies` dev 值（`192.168.100.1`）落 **Nacos `mall-admin-dev.yaml`**（仓库缺省恒空）。
 **活体判据（cm-nacos/mysql/redis + 网关/admin JVM，全过）**：① 经网关 .2/.3 两源 ⇒ admin origin=各自真值（`peer=192.168.100.1 xff=127.0.0.x`）；② 经网关伪造 `8.8.8.8` ⇒ **经网关行里 xff=8.8.8.8 = 0 条**（洗回真值）；③ 直连伪造 ⇒ origin=对端（XFF 被忽略，负面）；④ **分桶行为**：A(.2) 30 并发 ⇒ **21×200+9×429**、同窗 B(.3) **5×200**（「打满只挡自己」经网关复现）。
 **判据**：新 `ForwardedHeadersSanitizerTest` **6 条**（伪造被洗 / 无头补真值 / 无对端删头 / 他头不动 / order=1 / 多值收拢）；**变异** M1 no-op 红 4、M2 set→add 红 2，复原 sha256 `98e6ee63d5e3200c` 逐字相等。**门禁 468 → 474**（BUILD SUCCESS / 30.042 s）。取证 `logs/2026-10-12-批329-RL3甲启用路径b-网关净化器落地.md`、`docs/decisions.md` D101 批329 块、`docs/backend/observability.md` §3.8。
+
+## 134. 批330 · IT 合跑差账结清：**287 / 58 类**（批311 的 280 之后 +7，逐类对上；墙钟 62:26）
+
+**一枪合跑**（`mvn -o -pl mall-portal,mall-search,mall-admin test -Dtest=*IT`，标准 argLine；起跑 22:12:13 → 收枪 23:14:39 = **62 分 26 秒**；起跑前 availPhys **5.86 GiB** ⇒ 成本档按 **~62 分钟**记）。
+
+**两法交叉 287 == 287**：
+- 法一（reactor 汇总行）：admin **67** + search **5** + portal **215** = 287；
+- 法二（起跑前落 cutoff 哨兵 `22:12:13`，取 mtime 晚于它的 `TEST-*.xml` 逐类求和）：**58 枚类**（admin 18 / search 1 / portal 39）= 287；`F=E=S=0`、异常标记 0、`BUILD SUCCESS`。
+
+**+7 差值逐类对账**（vs 批311 的 280 / 56 类）：
+| 来源 | 类 | 条 |
+|---|---|---|
+| 批323 · `CommentAiFailLogUniqueIT`（新） | +1 | +3（唯一兜底三判据） |
+| 批323 · `CommentAiSweepSqlIT` 7→8 | — | +1（重试封顶边界判据） |
+| 批326 · `AdminLoginRateLimiterIT`（新） | +1 | +3（Lua 原子/fail-open/TTL） |
+| 合计 | **+2 类** | **+7 条** |
+
+⇒ `baseline_it_combined` **280 → 287**；批326 起挂的「+3 差账」**就此结清**（且另外 +4 是批323 那两个 IT，此前未入账面 —— 本枪一并结）。
+取证 `logs/2026-10-12-批330-IT合跑差账结清287.md`、`.qoder-tmp/b330/`（gun.log / gun.status / cutoff / crosscheck.py）。
