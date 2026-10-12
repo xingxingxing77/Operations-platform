@@ -1727,3 +1727,12 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 **处置**：① 验收三判据 + 轻流量不误伤全部现证（读数表在 `docs/testing.md` §124；429 正负对照 = count=1 vs resource 改名，四条读数见 `logs/2026-10-12-批316-G1修复.md`）；② 新增启动自检行 `mall-gateway` 的 `config/SentinelScgStartupCheck.java`（规则 N 条 INFO / 0 条 WARN，`[sentinel-scg]` 可 grep）—— G1 的真正伤害是**静默**（无异常/无条目/无日志）；③ Nacos 的 `mall-gateway-flow-rules.json` 实验值已还原 **600**（读回一致）。
 **⚠️ 根因未归因（如实记）**：坏态在重建 + Nacos 重启后三连冷启动全健康、**不复现**；已排除 yml/依赖/内容/共享构建面/字节码空规则短路；剩两个无直接证据的环境候选（重建前 target/classes 态 / Nacos 重启前实例态）。残留 = 若复发，启动日志会明文报 `0 条`（不再静默）。
 **什么情况下推翻**：坏态复现且自检行抓到 ⇒ 以那一枪的进程内 dump 为准重新归因。
+
+
+## D99(RL3 第一层落地：来源轴 = `limitApp=other` + `RequestOriginParser(getRemoteAddr)`；卡面 `grade=2/paramItem` 形状被前置字节码实测更正) 2026-10-12 批317 落档
+
+**决的是什么**：`plan/08` 卡·RL3 第一层的实现形状——卡面写「改 `grade=2`（热点参数）+ `paramItem`」，**前置现证推翻了它**。
+**前置（字节码，⛔ 非文档）**：本仓实际解析 = SCA **2025.0.0.0** + `sentinel-spring-webmvc-v6x-adapter:1.8.9`；该适配器 entry = `SphU.entry(String,int,EntryType)`（**无参数数组**）⇒ 热点参数在 MVC 层无从取参；`parseOrigin` 产物进 `ContextUtil.enter(ctx, origin)`，`FlowRuleChecker` 的 `other` 分支取 `context.getOriginNode()`（每来源一桶）、`default` 取 clusterNode（全局桶）⇒ **正确的轴 = 流控 `limitApp`**。
+**判定**：① 新增 `AdminRequestOriginParser`（来源 = `getRemoteAddr()`；🔴 **不读 XFF**，D27 钉进判据）⇒ SCA 的 `SentinelWebAutoConfiguration` 从容器注入 `Optional<RequestOriginParser>`（缺省无实现 ⇒ origin 恒空、来源轴失效）；② 规则 `limitApp: default → other`（count 20 不变 = 每来源 20/s）；③ 两发变异（规则回 default / 解析器固定值）都退化成「另一个来源也被挡」；读数 `docs/testing.md` §125、卡·RL3 注记、门禁 449→451。
+**边界（写死）**：证的是**已配置来源之间**的隔离（来源 = TCP 对端地址），⛔ 不是任意 IP 动态分桶；经网关时 origin = 网关地址；按客户端分桶 + 可信代理 = 第二层（Redis 多维，触发 D85 复议、归用户拍）。多源攻击者 = N×20/s 上限，第二层治它。
+**什么情况下推翻**：① 定义出可信代理策略（届时 origin 可改由 XFF/真实客户端 IP 推导 —— 那是第二层的事）；② 适配器升级到 entry 带参的版本且热点参数被选为机制。

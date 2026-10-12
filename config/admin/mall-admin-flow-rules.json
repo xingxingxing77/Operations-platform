@@ -1,7 +1,7 @@
 [
   {
     "resource": "/admin/login",
-    "limitApp": "default",
+    "limitApp": "other",
     "grade": 1,
     "count": 20,
     "strategy": 0,

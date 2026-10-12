@@ -211,6 +211,8 @@ spring.cloud.sentinel:
 
 ## 3.7 `mall-admin` / `mall-search` 接入 Sentinel（批310 · 2026-10-11 已实测）
 
+> 🔴 **2026-10-12 批317 更新（RL3 第一层）**：`/admin/login` 的规则从「全局 20/s（`limitApp=default`）」改为「**每来源 20/s（`limitApp=other`）**」，并新增来源解析器 Bean（`AdminRequestOriginParser`，来源 = TCP 对端地址，🔴 刻意不读 XFF —— D27）。运行期回读 + 双源判据 + 两发变异见 `docs/testing.md` §125 与 `plan/08` 卡·RL3 注记。⚠️ 经网关转发时 origin = 网关地址（单桶）⇒ 按客户端分桶属第二层；多源攻击者按 IP 数线性放大配额上限。
+
 **改动**（形制照 `mall-portal`）：
 - `mall-admin/pom.xml`、`mall-search/pom.xml`：+`spring-cloud-starter-alibaba-sentinel` + `sentinel-datasource-nacos`
   （均带 `nacos-logback-adapter-12` 排除，理由同 §3.5）。
