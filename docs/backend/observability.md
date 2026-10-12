@@ -240,6 +240,18 @@ spring.cloud.sentinel:
 
 🔴 **`transport.port` 会被"抢占后自动 +1"**（RL2 现证）：配置写 `admin=8720 / search=8721`，但本机 8720 被另一个 java 进程先占 ⇒ **admin 实际绑 8721、search 实际绑 8722**（`netstat -ano` 现证）。⇒ **判据别只认固定端口**：要么先反查端口归属，要么按「该 JVM 的 PID 实际 LISTEN 的那个 87xx」读。
 
+## 3.8 登录口「来源轴」的两层（RL3）—— 第一层已落，第二层「甲」被实测否决（批325 · D101）
+
+**第一层（批317 已交）**：`/admin/login` 的 Sentinel 规则 `limitApp=default → other` + `AdminRequestOriginParser`（来源=`getRemoteAddr()`）
+⇒ 已配置来源之间彼此隔离（直连两源各 20/s；经网关时 origin=网关地址，单桶）。
+
+**第二层「甲（可信代理）」= 实测否决（批325）**：原计划"网关键 + admin 取 XFF 末跳"被四条现场测量推翻 ——
+SCG 4.3.4 的 `trusted-proxies` 只在客户端**没带** XFF 时填入真实对端，**带了的一概原样透传**；
+若 admin 据此采信末跳，伪造值即成桶键（E1 复现：`peer=192.168.100.1 xff=8.8.8.8 ⇒ 8.8.8.8`）。
+⇒ 解析器机制已升级并判过（可信集+全量头行末跳+IP 守卫，判据 9 条），但 `mall.security.trusted-proxies`
+**默认留空**（行为与批317 逐字相同）；分桶改进要等"真 LB 代洗 / 网关自建 sanitizing filter"两条启用路径之一被拍板。
+**完整测量表 / 爆炸半径表 / 乙（Redis 多维）设计** = `docs/decisions.md` **D101**；读数 `docs/testing.md` §131。
+
 ## 4. actuator / health 的两个实测坑
 
 - **`mall-mongo` 停着时 `GET :8085/actuator/health` 首查会挂 30s 以上**（mongo 组件走 server selection timeout，而不是快速失败）。用 `curl -m 10` 探它会拿到 `http=000`，**看起来像服务挂了，其实是环境** → 判据要么 `-m 45`，要么先把 `mall-mongo` 起起来。起容器后组件全 UP（含 `sentinel`）。

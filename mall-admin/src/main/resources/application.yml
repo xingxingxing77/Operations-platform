@@ -150,6 +150,14 @@ mall:
     token: ${MALL_INTERNAL_TOKEN} #服务间内部凭据（D41）：与 mall-portal 同名键、同一真值，只在 Nacos/环境变量。刻意不给默认值 ⇒ 没配就起不来
   admin:
     register-enabled: false #/admin/register 在网关白名单里免登录，仅本地演示开启
+  security:
+    # 批325 · RL3 第二层：登录口来源解析的**可信代理集**（对端地址精确匹配，逗号分隔；env 可覆盖）。
+    # 空 = 恒取对端地址 ⇒ 与批317 行为逐字相同（缺省就该是这个）。
+    # 🔴 何时才可填：只有当**中间那一跳真的会把客户端伪造的 X-Forwarded-For 洗掉/替换成真实跳**时才可信。
+    #    本机现证（D101）：SCG 4.3.4 的 `server.webflux.trusted-proxies` 只在"客户端没带 XFF"时填入真实对端，
+    #    带了 XFF 的一概**原样透传**（既不追加也不洗）⇒ **不满足**该前提 ⇒ 缺省留空；
+    #    要开先读 D101 的爆炸半径表与两条启用路径（真 LB / 网关自建 sanitizing filter）。
+    trusted-proxies: ${MALL_ADMIN_TRUSTED_PROXIES:}
   search:
     index-sync:
       enabled: true #批21 乙档：商品写成功后异步刷单条 ES 文档（D53）。false ⇒ 退回"只写 DB"，全量兜底仍是手工 POST /internal/esProduct/importAll

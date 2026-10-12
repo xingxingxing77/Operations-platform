@@ -150,6 +150,8 @@
 **为什么不顺手把网关 `trusted-proxies` 配上**：那是影响**所有**下游服务的网关变更（各服务会突然开始采信 XFF），且属安全边界调整，不在 Q3b「一轮一项」范围内 → 登记为独立待办。
 **推翻条件**：网关侧配好 `spring.cloud.gateway.trusted-proxies` 并实测确认它追加真实跳之后，本服务改回解析 XFF 最后一跳即可恢复每客户端粒度。
 
+🔴 **2026-10-12 批325 注记（推翻条件实测不成立 · 口径维持）**：本条那句「网关侧配好 `spring.cloud.gateway.trusted-proxies` 并**实测确认它追加真实跳**之后，本服务改回解析 XFF 最后一跳」—— 批325 在本机四组配置下实测：**SCG 4.3.4 只在"客户端没带 XFF"时填入真实对端；带了（含伪造）的一概原样透传，既不追加也不洗** ⇒ 「追加真实跳」**不成立** ⇒ **本条口径维持**（热搜防刷继续 `getRemoteAddr()`，不解析 XFF）。另两条更正：真键 = `spring.cloud.gateway.server.webflux.trusted-proxies`（扁平键是 3.x 旧位）、值是**正则**非逗号白名单。完整测量表与 fail-closed 裁决见 **D101**；启用前提 = 真 LB 代洗或网关自建 sanitizing filter（新卡）。
+
 ## D28 C 端搜索页按「有无关键词」分流两个数据源，不整体切到 ES
 **为什么**：`mall-search` 的索引只装 `delete_status=0 and publish_status=1` 的商品，实测 **20 条**（MySQL `pms_product total=38 / published=20`，`EsProductDao.xml:41`）。而结果页 `pages/product/list.vue` 同时承担**关键词搜索**和**分类浏览**两件事（首页分类带 `?sid=` 进来）。若整页切到 ES，分类浏览的可得集就被索引口径悄悄改写 —— 那是拿一个未经业务确认的搜索口径去改全站的商品可见性。故只让**带关键词**的那条腿走 ES（要的就是它的 ik 分词与 `highlightName`），分类浏览仍走 `mall-portal` 的 `/product/search`。
 **代价（两条，都已在代码里显式处理）**：① 两套分页基并存 —— ES 是 **0 基**、portal 是 **1 基**，且 `CommonPage.restPage(Page)` 回填的 `pageNum` 也是 0 基，换算只能放在 API 边界（`mall-app-web/src/apis/product.ts` 的 `searchEsProductListAPI` 里 `pageNum-1`）；实测不换算时 `keyword=小米&pageSize=6` 发 `pageNum=1` 会得到 `total=6` 但 `list=[]`，即「第一页就空」。② 渲染分支要按字段存在性走（`v-if="item.highlightName"` → `<rich-text>`，否则 `<text>`），两源共用一个 `ProductListItem` 展示子集类型。
@@ -1758,3 +1760,37 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 **本条结论（20 条无标注真商品 = 池污染）不变且三面加强**（bench 臂 −9.02% / 历史 −9.08% / 真索引过滤复得 **+10.0%**）；被更正的是「同构池重建 0.7322 可比」这个对照选择 —— 它量在 ad-hoc mapping 尺上。⚠️ live_only/prod_like 家族读数（0.7395/0.7322/0.6655/0.6332）与 bench/prod 家族（0.6970/0.6883/0.6707/0.6708）**不可横向直接比**（跨 mapping）；两家族**内部**比较照旧有效（批318 关键对照全部是家族内）。
 
 🔴 **2026-10-12 批323 注记（「重试封顶」已落地 · 本条①段那笔待办结清）**：本条第①段登记的「重试封顶（要么建账记次数，要么另设时间/次数闸）——列入待办」**已实现**：配置键 `mall.ai.comment-sweep.max-attempts`（缺省 **5** = 现账已见最高 attempts；Nacos 可覆盖）+ 候选 SQL 追加 `<if> NOT EXISTS(PENDING attempts >= K)`；**未迁移库 fail-open**（探表守卫，表不在 ⇒ 不封顶、SQL 退回批166 形状）。同时失败账表加**唯一兜底**（虚拟列 `pending_key` + `uk_pending_comment`，D92 四步已执行于本机 dev；撞键 ⇒ 服务侧降级回 `bumpPending`）。⇒ 「确定性失败被每轮重试」那条残余**就此有闸**（可复议：K=5 是现账读数的推荐值，⛔ 不是业务拍板；`<=0` 一键退化成批166 行为）。判据/读数：`docs/testing.md` §129、`docs/api/ai.md` §10.3「批323 更新」块。
+## D101(RL3 第二层：「甲 · 可信代理」被实测否决 —— SCG 4.3.4 不会洗掉客户端 XFF ⇒ admin 不采信末跳；「乙 · Redis 多维」设计过线待落) 2026-10-12 批325 落档
+
+**决的是什么**：卡·RL3 第二层的原设计 = 网关配 trusted-proxies + admin 解析器改回取 XFF 末跳（执行 D27 的推翻条件）。**按卡面纪律「先实测语义再写解析器」，四条语义全部现证 ⇒ 原设计的把关前提被推翻。**
+
+**实测（本机 dev：网关 :8201 + admin :8080 + cm-nacos/cm-mysql/cm-redis；探针绑源 127.0.0.2/.3 + admin 侧 DEBUG 留痕 `login-origin peer=… xff=… ⇒ …`）**：
+
+| 网关配置 | 输入（客户端源 → 头） | admin 收到的 XFF | 结论 |
+|---|---|---|---|
+| **未配** trusted-proxies | .2 无头 / .2+伪造 8.8.8.8 | `null` / `8.8.8.8` | 零改写，伪造**原样透传**（D27 当年读数复现） |
+| `127.0.0.1` | .2/.3（不匹配）带伪造 | `8.8.8.8` | 对端不匹配 ⇒ 零改写 |
+| `127[.]0[.]0[.][23]`（匹配 .2/.3） | .2 **无**头 | **`127.0.0.2`（真实对端）** | 只在"客户端没带"时**填入**真跳 |
+| 同上 | .2/.3 **带**头（单值 / 多跳 `1.1.1.1, 2.2.2.2`） | **原样透传** | 🔴 **带了一概不追加、也不洗** |
+
+**字节码两条更正（⛔ 不照文档/卡面抄）**：① 真键 = **`spring.cloud.gateway.server.webflux.trusted-proxies`**（`TrustedProxies.PROPERTY` 常量；卡面写的扁平键是 3.x 旧位，本仓 SCG = spring-cloud-gateway-server **4.3.4**）；② 值语义 = **正则**（`TrustedProxies.from` → `Pattern.matches` 整串），不是逗号白名单；③ 守卫在 `XForwardedHeadersFilter.filter`：对端不匹配 ⇒ 直接返回原头（trace 一行 "Remote address not trusted"）。
+
+**fail-closed 的判据（洞的现场复现）**：把 admin `mall.security.trusted-proxies=192.168.100.1`（网关在 Nacos 注册的局域网地址 = admin 侧真实对端）后，**经网关**带伪造 XFF `8.8.8.8` ⇒ 日志 `peer=192.168.100.1 xff=8.8.8.8 ⇒ 8.8.8.8` —— 伪造值**成了限流桶键**（每请求换值 ⇒ 无限桶）⇒ 在网关不洗头的前提下采信末跳，**比不做更坏**。
+
+**裁决**：
+1. **甲按现证否决采信路**。解析器的可信路径机制**已落码并判过**（`AdminRequestOriginParser`：可信集精确匹配 + **全量 XFF 头行取末跳**（servlet `getHeader` 只回第一行——实测 C2 据此抓出）+ IP 字面量守卫；判据 2→9 条、含负面钉子），但 **`mall.security.trusted-proxies` 默认留空** ⇒ admin 行为与批317 **逐字相同**。**网关键不落**（它给不了要的保证）。
+2. **两条启用路径（明面交回用户拍）**：a) 真 LB/可信代理**代填/洗掉** XFF —— 网关 `trusted-proxies`=LB 地址、admin 可信集=LB 地址（本版 SCG 的语义就是为这种拓扑设计的）；b) 网关自建 **sanitizing filter**（客户端头一律丢弃、只写真实对端）—— 新代码、单独成卡。
+3. **D27 注记**：其推翻条件「网关配好 `trusted-proxies` 并实测确认它**追加真实跳**」—— **实测不成立**（只在无头时填、有头不追加不洗）⇒ D27 口径**维持**，热搜防刷继续 `getRemoteAddr()`。
+
+**乙 · Redis 多维奇（设计过线；落地排下一批）**：
+- **维与形状**：`IP` / `账号` / `IP+账号` 三键，TTL 固定窗（60 s）；Lua `INCR`+`EXPIRE` 单脚本原子；账号键先归一（小写、截 64）防基数失控；键前缀 `mall:admin:rl:login:`。
+- **隔离设计**：计数器落**独立 logical DB（5）**（Sa-Token 会话在 DB 0）；⛔ 禁 FLUSH（含 FLUSHDB/FLUSHALL）写入运维纪律；Redis 不可达 ⇒ **fail-open**（放行并 WARN）= 退化成第一层 Sentinel 的每对端 20/s。
+- **爆炸半径表**：见下。
+
+| 对象 | 动作后 | 回滚性 | 谁受影响 |
+|---|---|---|---|
+| 计数键（DB 5） | 窗口滑过自然过期；或误删 | **完全**（只需重新计数 ≤60 s） | 仅登录限流；Redis 停/键丢 ⇒ fail-open 声明在案 |
+| Sa-Token 会话（DB 0） | ——不触碰—— | —— | `FLUSHDB 5` 不影响会话；`FLUSHALL` 双杀（同实例残余风险 ⇒ 由 fail-open + 双隔离兜底，运维纪律禁 FLUSH） |
+| mall-admin 进程 | 新过滤器 `preHandle` 一进一出 | 删过滤器即回第一层 | 登录口延迟 +1 次 Redis 往返（本机 ≈0.2 ms 量级，落码后取实测） |
+
+- **D85 复议点**：D85 当年拒 Redis 的理由 =「会话态与限流**同库** ⇒ 一次误 FLUSH 双杀」；计数器是**可重数状态**且 fail-open 声明在案 ⇒ **隔离到 DB 5 后该否决不再适用**（会话 DB 0 不动）。

@@ -3247,3 +3247,22 @@ M2 摘封顶传递（cap 恒 null）⇒ 单测 **1 failed**；M3 XML `>=` 改 `>
 **判据表**：**a** 完整会话 `35d9be434b2e4225bdf5cbce58d3358e`（chat-turn→cs-graph→llm-chat 三节点树 + 三页截图）；**b** usage 形状 = `{completion 269, prompt 257, total 526, prompt_tokens_details{…, cached 0}}` —— **上游 `completion_tokens_details.reasoning_tokens`（直连现证字段存在）被 `llm.py:111` 显式丢弃** ⇒ thinking 独立栏位不存在（计在 completion 里）；**c** 降级可见（metadata chip `degraded: True` + BOOLEAN 分 `degraded=1` 在库）；**d** 同 traceId（日志三行 ↔ UI 标题）；**断连侧/票过期** = 批132 离线已覆盖。
 **会话归组**（§7.3 归甲的那笔）：`_attr_ctx` 每次观测短进出 `propagate_attributes(session_id=…)`（4.15.4 的 `start_observation` 不吃这个参数）；main.py 传 `grant.session_id`；Sessions 页现证 4 会话 + `b324-normal-3` 挂 2 轮。判据 +3（⑪每观测进出各一次 / ⑫无 session 零触碰阳性对照 / ⑬钩子炸只降级不关观测面）⇒ pytest **856 → 859**。零 Java 改动 ⇒ 门禁/IT 照引。
 取证 `logs/2026-10-12-批324-Langfuse甲半收官.md`、`docs/backend/observability.md` §7.4。
+
+## 131. 批325 · RL3 第二层：可信代理语义实测四组 + 甲按现证否决（fail-closed）+ 乙设计过线；门禁 461
+
+**测量矩阵**（网关 :8201 + admin :8080；探针绑源 `.2/.3`；admin DEBUG 留痕）：
+
+| 网关 `trusted-proxies` | 输入 | admin 收到 XFF | 判读 |
+|---|---|---|---|
+| 未配 | .2(无头) / .2(伪造 8.8.8.8) | `null` / `8.8.8.8` | 零改写（D27 旧读数复现） |
+| `127.0.0.1` | .2/.3 带伪造 | `8.8.8.8` | 对端不匹配 ⇒ 零改写 |
+| `127[.]0[.]0[.][23]` | .2 无头 | **`127.0.0.2`** | 唯一写入路径：只"填入"、不追加 |
+| 同上 | .2/.3 带头 | 原样 | 🔴 带了一概不追加不洗 |
+
+**字节码更正**：真键 `spring.cloud.gateway.server.webflux.trusted-proxies`（`TrustedProxies.PROPERTY`）；值是**正则**（`Pattern.matches` 整串）。
+
+**fail-closed 判据（洞复现）**：admin `mall.security.trusted-proxies=192.168.100.1` ⇒ 经网关伪造 XFF 变桶键（`⇒ 8.8.8.8`）。⇒ **甲否决采信路**：机制落码（`AdminRequestOriginParser` 升级：可信集精确匹配 / **全量 XFF 头行取末跳**（`getHeader` 只回首行的坑实测抓出）/ IP 字面量守卫），**可信集默认空** = 与批317 逐字相同。
+**判据**：`AdminRequestOriginParserTest` **2 → 9 条**（含负面：不可信对端伪造不改来源；缺省态两条原样保留）⇒ 门禁 **454 → 461**（BUILD SUCCESS / 26.354 s；逐模块 `32+0+142+37+240+0+10` 求和自证）。真栈负面：直连 .2 伪造 XFF ⇒ 来历不变（origin=127.0.0.2，实测）。
+**起飞件**：`mall-admin/application.yml` 加 `mall.security.trusted-proxies: ${MALL_ADMIN_TRUSTED_PROXIES:}`（空 + 注释指 D101）；**网关键不落**。
+**乙**：Redis 多维（IP/账号/IP+账号，Lua 原子、TTL、DB5 隔离、fail-open）设计过线（D101 含爆炸半径表）⇒ 落地排下一批（②-6 下半）。
+取证 `logs/2026-10-12-批325-RL3第二层-可信代理实测与否决.md`、`docs/decisions.md` **D101** + D27 注记、`docs/backend/observability.md` §3.8。
