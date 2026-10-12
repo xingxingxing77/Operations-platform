@@ -97,7 +97,7 @@ def test_shape_violations_are_rejected_locally(raw: str) -> None:
 
 
 class _ScriptedLlm:
-    """按调用次序喂脚本的替身；每次调用留一份 messages（判"回灌了什么"）。
+    """按调用次序喂脚本的替身；每次调用留一份 messages（判"回灌了什么"）与一发 `max_tokens`（判"上限传没传下去"）。
 
     脚本用完了就**一直重放最后一发** ⇒ 写 `[(BAD,)]` 就等于"这个人永远修不好"。
     """
@@ -105,9 +105,11 @@ class _ScriptedLlm:
     def __init__(self, scripts: tuple[tuple[str, ...], ...]) -> None:
         self._scripts = list(scripts)
         self.calls: list[list[dict]] = []
+        self.maxtokens: list[int | None] = []
 
     async def stream_text(self, messages, max_tokens=None):
         self.calls.append([dict(m) for m in messages])
+        self.maxtokens.append(max_tokens)
         index = min(len(self.calls) - 1, len(self._scripts) - 1)
         for piece in self._scripts[index]:
             yield piece
@@ -177,6 +179,27 @@ async def test_always_empty_generation_is_bounded():
     with pytest.raises(PlannerUnavailable):
         await Text2SqlPlanner(llm).plan("卖得最好的 5 个商品是什么")
     assert len(llm.calls) == 2, "上限 = 1 次重试"
+
+
+# --------------------------------------------------------------------- 预算档（批314·TB2）
+
+
+async def test_default_budget_is_8000_and_is_forwarded_to_the_model():
+    """默认上限 = **8000**（防跑飞那道闸的现值）且**真的被传下去**（`_collect` 的 `max_tokens=self._max_tokens`）。
+
+    为什么要这两条：① 常量从 1200 → 200000 → 8000 三次改动里，前两次**没有任何判据钉住它** ⇒ 值可以再次静默漂走；
+    ② 「常量对了、但没传下去」是同一类假绿（上限写进常量、发出去的却是空 kwargs = 闸没接上）——
+    TB1 已现证"预算偏小会出 `finish_reason=length` 的空正文"，闸没接上时这条防线无声消失。
+    """
+    from app.text2sql import DEFAULT_MAX_TOKENS
+
+    assert DEFAULT_MAX_TOKENS == 8_000
+    llm = _ScriptedLlm([(GOOD_QUERY,)])
+    await Text2SqlPlanner(llm).plan("卖得最好的 5 个商品是什么")
+    assert llm.maxtokens == [8_000], "默认建的规划器要把 8000 传给 llm"
+    llm2 = _ScriptedLlm([(GOOD_QUERY,)])
+    await Text2SqlPlanner(llm2, max_tokens=1234).plan("卖得最好的 5 个商品是什么")
+    assert llm2.maxtokens == [1234], "显式传的上限也必须被原样带下去"
 
 
 # --------------------------------------------------------------------- 端点档
