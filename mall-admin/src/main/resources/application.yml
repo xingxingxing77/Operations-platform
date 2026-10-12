@@ -152,11 +152,11 @@ mall:
     register-enabled: false #/admin/register 在网关白名单里免登录，仅本地演示开启
   security:
     # 批325 · RL3 第二层：登录口来源解析的**可信代理集**（对端地址精确匹配，逗号分隔；env 可覆盖）。
-    # 空 = 恒取对端地址 ⇒ 与批317 行为逐字相同（缺省就该是这个）。
-    # 🔴 何时才可填：只有当**中间那一跳真的会把客户端伪造的 X-Forwarded-For 洗掉/替换成真实跳**时才可信。
-    #    本机现证（D101）：SCG 4.3.4 的 `server.webflux.trusted-proxies` 只在"客户端没带 XFF"时填入真实对端，
-    #    带了 XFF 的一概**原样透传**（既不追加也不洗）⇒ **不满足**该前提 ⇒ 缺省留空；
-    #    要开先读 D101 的爆炸半径表与两条启用路径（真 LB / 网关自建 sanitizing filter）。
+    # 空 = 恒取对端地址 ⇒ 与批317 行为逐字相同（仓库缺省恒空 = 安全可移植）。
+    # 🔴 批329 起「启用路径 b」已落地：网关新增 `ForwardedHeadersSanitizer`（丢弃客户端携带的
+    #    X-Forwarded-For、改写为真实对端，order 紧跟内置 XFFHF）⇒ 现在可信集填**网关地址**即安全取末跳。
+    #    本机 dev 的值（192.168.100.1 = 网关经 Nacos 连入时 admin 侧对端）只活在 Nacos `mall-admin-dev.yaml`，⛔ 不进仓库。
+    #    启用两路径原文与测量表见 D101；活体判据（两源经网关各自分桶 / 直连伪造不改来源）见批329 日志。
     trusted-proxies: ${MALL_ADMIN_TRUSTED_PROXIES:}
     # 批326 · RL3 第二层「乙」：`/admin/login` 的 **Redis 多维权**（D101 设计/爆炸半径表）。
     # 固定窗内三维计数：账号 / 对端 IP / IP+账号；任一维越线 ⇒ 真 HTTP 429 + code:42901（D18 句柄）。

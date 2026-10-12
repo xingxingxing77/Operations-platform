@@ -3274,3 +3274,9 @@ M2 摘封顶传递（cap 恒 null）⇒ 单测 **1 failed**；M3 XML `>=` 改 `>
 **真栈活体**：8 连发 ⇒ 1~5 放行、**6~8 = 429/42901**；换账号阳性对照通过；`redis-cli -n 5` 现读三键 + TTL 53s、`-n 0` 零命中（DB 隔离现证）。
 🔴 **活体抓到并修复的真缺陷**：不设命令超时 ⇒ redis 停后登录**挂 60 s**（fail-open 名义在、体感死了）⇒ 钉 250ms ⇒ 复测 **183/8 ms**；IT 加时延回归。**变异** M1 边界红 1 / M2 fail-open 红 1；终态 sha256 `727134fbcd8f29ff` 复原逐字相等。**门禁 461 → 468**（BUILD SUCCESS / 45.761 s；逐模块 `32+0+149+37+240+0+10` 求和自证）。`baseline_it_combined` 下枪应 +3（单类现证 3/3；合跑照引 280 + 差账）。
 取证 `logs/2026-10-12-批326-RL3第二层乙-Redis多维权落地.md`、`docs/decisions.md` D101 批326 落地块。
+
+## 133. 批329 · RL3 甲启用路径 b 落地：网关 `ForwardedHeadersSanitizer` + admin trusted 接线（两源经网关分桶复现）门禁 474
+
+**落码**：`mall-gateway` 新增 `ForwardedHeadersSanitizer`（WebFilter，order=1 紧跟内置 XFFHF[缺省 0]）：客户端 `X-Forwarded-For` 一律**丢弃并改写为本跳对端**（单一值；取不到对端 ⇒ 删头）。`mall-admin` 的 `mall.security.trusted-proxies` dev 值（`192.168.100.1`）落 **Nacos `mall-admin-dev.yaml`**（仓库缺省恒空）。
+**活体判据（cm-nacos/mysql/redis + 网关/admin JVM，全过）**：① 经网关 .2/.3 两源 ⇒ admin origin=各自真值（`peer=192.168.100.1 xff=127.0.0.x`）；② 经网关伪造 `8.8.8.8` ⇒ **经网关行里 xff=8.8.8.8 = 0 条**（洗回真值）；③ 直连伪造 ⇒ origin=对端（XFF 被忽略，负面）；④ **分桶行为**：A(.2) 30 并发 ⇒ **21×200+9×429**、同窗 B(.3) **5×200**（「打满只挡自己」经网关复现）。
+**判据**：新 `ForwardedHeadersSanitizerTest` **6 条**（伪造被洗 / 无头补真值 / 无对端删头 / 他头不动 / order=1 / 多值收拢）；**变异** M1 no-op 红 4、M2 set→add 红 2，复原 sha256 `98e6ee63d5e3200c` 逐字相等。**门禁 468 → 474**（BUILD SUCCESS / 30.042 s）。取证 `logs/2026-10-12-批329-RL3甲启用路径b-网关净化器落地.md`、`docs/decisions.md` D101 批329 块、`docs/backend/observability.md` §3.8。

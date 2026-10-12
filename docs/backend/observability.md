@@ -252,6 +252,8 @@ SCG 4.3.4 的 `trusted-proxies` 只在客户端**没带** XFF 时填入真实对
 **默认留空**（行为与批317 逐字相同）；分桶改进要等"真 LB 代洗 / 网关自建 sanitizing filter"两条启用路径之一被拍板。
 **完整测量表 / 爆炸半径表 / 乙（Redis 多维）设计** = `docs/decisions.md` **D101**；读数 `docs/testing.md` §131。
 
+🔴 **2026-10-12 批329 更新：启用路径 b 已落地（D101 执行）** —— `mall-gateway` 新增 `ForwardedHeadersSanitizer`：客户端携带的 `X-Forwarded-For` 一律**丢弃并改写为本跳对端**（order 压在内置过滤器之后）；admin 侧 trusted 值（本机 dev `192.168.100.1`）只活在 Nacos。活体四判据全过：经网关两源各自真值 / 经网关伪造行 **0 条** / 直连伪造仍被忽略 / **A(.2)30 并发 21×200+9×429 且同窗 B(.3) 全 200**（「打满只挡自己」经网关复现）。⚠️ `mall-search` 热搜去重仍 `getRemoteAddr()`（D27），翻它属独立件。
+
 ## 4. actuator / health 的两个实测坑
 
 - **`mall-mongo` 停着时 `GET :8085/actuator/health` 首查会挂 30s 以上**（mongo 组件走 server selection timeout，而不是快速失败）。用 `curl -m 10` 探它会拿到 `http=000`，**看起来像服务挂了，其实是环境** → 判据要么 `-m 45`，要么先把 `mall-mongo` 起起来。起容器后组件全 UP（含 `sentinel`）。
