@@ -3239,3 +3239,11 @@ full 池下 **−9.02% 把历史 −9.08% 复现到 0.06pp**。⛔ 不是"生产
 M2 摘封顶传递（cap 恒 null）⇒ 单测 **1 failed**；M3 XML `>=` 改 `>` ⇒ `CommentAiSweepSqlIT` **1 failed**（边界）。
 **门禁 451 → 454**（BUILD SUCCESS / 24.221 s；+3 全属本批）；**IT 六类 17/17**（`CommentAiFailLogIT` 2 + `CommentAiFailLogReplayIT` 2 + `CommentAiFailLogUniqueIT` 3 + `CommentAiQueueFullFailLogIT` 1 + `CommentAiShutdownFailLogIT` 1 + `CommentAiSweepSqlIT` 8；`BUILD SUCCESS / Total time 01:38 min`）。
 ⛔ 不动补扫开关、⛔ 不给 replay 口加封顶、⛔ 不删账行。取证 `logs/2026-10-12-批323-失败账两格-唯一兜底与重试封顶.md`。
+
+## 130. 批324 · ②-5 Langfuse 甲半收官：mall-dev 独立 project + 三判据实测 + 会话归组（pytest 856 → 859）
+
+**落地**：六容器起（compose 原文；`LANGFUSE_INIT_*` 走 **shell env 覆盖**、零文件改动）→ **mall-dev 独立 project**（`pk-lf-mall-dev-local`）→ Nacos host/public + env secret（双向对照 200/401）；Nacos 里那枚此前**误指向 codeharness** 的公开键已被替换。⚠️ v4 **events_only**：`/api/public/traces*` 404 ⇒ 程序化读数走 ClickHouse `events_full`。
+**真对话一发**（付费点名）：`买一个办公用的手机，预算3000以内` ⇒ `intent=PRODUCT / rule=product-buy / source=shop / finish=recommend / degraded=True`；18 帧；`prompt 257 + completion 269 = 526`。
+**判据表**：**a** 完整会话 `35d9be434b2e4225bdf5cbce58d3358e`（chat-turn→cs-graph→llm-chat 三节点树 + 三页截图）；**b** usage 形状 = `{completion 269, prompt 257, total 526, prompt_tokens_details{…, cached 0}}` —— **上游 `completion_tokens_details.reasoning_tokens`（直连现证字段存在）被 `llm.py:111` 显式丢弃** ⇒ thinking 独立栏位不存在（计在 completion 里）；**c** 降级可见（metadata chip `degraded: True` + BOOLEAN 分 `degraded=1` 在库）；**d** 同 traceId（日志三行 ↔ UI 标题）；**断连侧/票过期** = 批132 离线已覆盖。
+**会话归组**（§7.3 归甲的那笔）：`_attr_ctx` 每次观测短进出 `propagate_attributes(session_id=…)`（4.15.4 的 `start_observation` 不吃这个参数）；main.py 传 `grant.session_id`；Sessions 页现证 4 会话 + `b324-normal-3` 挂 2 轮。判据 +3（⑪每观测进出各一次 / ⑫无 session 零触碰阳性对照 / ⑬钩子炸只降级不关观测面）⇒ pytest **856 → 859**。零 Java 改动 ⇒ 门禁/IT 照引。
+取证 `logs/2026-10-12-批324-Langfuse甲半收官.md`、`docs/backend/observability.md` §7.4。

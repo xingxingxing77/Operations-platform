@@ -24,15 +24,16 @@ D68 第 3 条的口径是「契约里的 `done.traceId` **不改字段、只换�
 - 子 span 只带**形状读数**（字符数 / intent / usage / 时延），⛔ 不新增任何原文出口：
   root 的 input 仍是批132 那格的用户原文（既有口径），回复全文依旧不上报（流式逐块 yield，
   仓里没有累计全文变量；要上全文得先定 PII 口径）。
-- session 归组：v4 的 trace 级 `session_id` 要走 `propagate_attributes()`（contextvar 形状），
-  与本模块「手动 TraceContext」的接法不同路，**归甲批**（要真 UI 验证归组效果才敢落）。
-  本批先靠 root metadata 的 `threadId` + score 的 `session_id` 兜住可追溯性。
+- 🔴 **session 归组已落（批324 甲）**：v4 的 trace 级 `session_id` 只能走 `propagate_attributes()`
+  （contextvar/OTel 形状，`start_observation` 签名里没有这个参数 —— 4.15.4 实测），用法 = 每次开观测时
+  **同步短暂进出**（见 `_attr_ctx`），⛔ 不跨 await 持 token。真 UI 验证（会话列表能看到归组）在批324 的取证里。
 - 降级轮自动打 `degraded` 布尔分（`create_score`）：这是 UI 里筛「坏轮次」的一等入口，
   比 metadata 可过滤。
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 from typing import Any
@@ -46,6 +47,27 @@ TRACE_ID_SHAPE = re.compile(r"^[0-9a-f]{32}$")
 
 #: 降级轮自动打的分名（BOOLEAN：1 = 这一轮走了降级）。UI 按它筛「坏轮次」。
 DEGRADED_SCORE = "degraded"
+
+
+def _attr_ctx(session_id: str | None):
+    """批324 甲 · session 归组：v4 的 trace 级 `session_id` **只能**走 `propagate_attributes()`。
+
+    🔴 4.15.4 实测：`Langfuse.start_observation` 的签名里**没有** session_id 参数（只有 trace_context/
+    name/input/…那一串）⇒ 手动 `TraceContext` 那条路递不进去，这就是批206 把它留给甲的原因。
+    `propagate_attributes` 是 OTel 上下文管理器 ⇒ 用法钉死为**每次开观测时同步短暂进出**：
+    ⛔ 不跨 `await` 持着 attach 的 token（跨任务 detach 会丢/错配，OTel 老坑）。
+    缺 session_id / 接口变了 ⇒ `nullcontext`（零行为变化，观测面照常）。
+    """
+    if not session_id:
+        return contextlib.nullcontext()
+    try:
+        from langfuse import propagate_attributes
+
+        return propagate_attributes(session_id=session_id)
+    except Exception as e:  # noqa: BLE001 - 观测面接不上不许带走对话（批79 同族）
+        LOGGER.warning("Langfuse session 归组接不上（本轮按无 session 上报）：%s: %s",
+                       type(e).__name__, e)
+        return contextlib.nullcontext()
 
 
 def build_client(settings: Any) -> Any | None:
@@ -115,9 +137,10 @@ class TurnRecorder:
     """
 
     def __init__(self, client: Any | None, *, trace_id: str, name: str,
-                 input_text: str | None = None) -> None:
+                 input_text: str | None = None, session_id: str | None = None) -> None:
         self._client = client
         self._trace_id = trace_id
+        self._session_id = session_id
         self._root: Any = None
         self._root_id: str | None = None
         self._ended = False
@@ -129,8 +152,9 @@ class TurnRecorder:
         try:
             from langfuse.types import TraceContext
 
-            self._root = client.start_observation(
-                trace_context=TraceContext(trace_id=trace_id), name=name, input=input_text)
+            with _attr_ctx(self._session_id):
+                self._root = client.start_observation(
+                    trace_context=TraceContext(trace_id=trace_id), name=name, input=input_text)
             self._root_id = getattr(self._root, "id", None)
         except Exception as e:
             LOGGER.warning("trace_id=%s Langfuse root 起不来 ⇒ 本轮观测面关闭：%s: %s",
@@ -149,9 +173,10 @@ class TurnRecorder:
         try:
             from langfuse.types import TraceContext
 
-            obs = self._client.start_observation(
-                trace_context=TraceContext(trace_id=self._trace_id, parent_span_id=self._root_id),
-                name=name, as_type=as_type, input=input)
+            with _attr_ctx(self._session_id):
+                obs = self._client.start_observation(
+                    trace_context=TraceContext(trace_id=self._trace_id, parent_span_id=self._root_id),
+                    name=name, as_type=as_type, input=input)
             return ChildSpan(obs)
         except Exception as e:
             LOGGER.warning("Langfuse 子 span %r 起不来（只记日志）：%s: %s", name, type(e).__name__, e)
@@ -205,9 +230,13 @@ class TurnRecorder:
 
 
 def start_turn(client: Any | None, *, trace_id: str, name: str,
-               input_text: str | None = None) -> TurnRecorder:
-    """调用点唯一要写的一行：轮次起点拿 recorder，出口 `recorder.end(...)` 收。"""
-    return TurnRecorder(client, trace_id=trace_id, name=name, input_text=input_text)
+               input_text: str | None = None, session_id: str | None = None) -> TurnRecorder:
+    """调用点唯一要写的一行：轮次起点拿 recorder，出口 `recorder.end(...)` 收。
+
+    `session_id` = 服务端权威会话号（票里的 `sid`）⇒ 传了就按它归组（批324 甲），不传零行为变化。
+    """
+    return TurnRecorder(client, trace_id=trace_id, name=name, input_text=input_text,
+                        session_id=session_id)
 
 
 __all__ = ["TRACE_ID_SHAPE", "DEGRADED_SCORE", "build_client", "start_turn", "TurnRecorder", "ChildSpan"]

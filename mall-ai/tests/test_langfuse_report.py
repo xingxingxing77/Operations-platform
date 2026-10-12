@@ -321,5 +321,74 @@ async def test_10_ticket_unreachable_degrades_with_a_trace(build_app, monkeypatc
     assert meta["frames"] == 2
 
 
+# ————— 批324 甲 · session 归组（propagate_attributes 接线）———————————————————
+
+class _AttrSpy:
+    """替身 `propagate_attributes`：记下每次进出的 session_id（⛔ 不发网络）。"""
+
+    def __init__(self, raises: Exception | None = None):
+        self.entered: list[str | None] = []
+        self.exited = 0
+        self.raises = raises
+
+    def __call__(self, *, session_id=None):
+        if self.raises is not None:
+            raise self.raises
+        outer = self
+
+        class Ctx:
+            def __enter__(self):
+                outer.entered.append(session_id)
+                return self
+
+            def __exit__(self, *a):
+                outer.exited += 1
+                return False
+
+        return Ctx()
+
+
+def test_11_session_id_is_propagated_around_every_observation(monkeypatch):
+    """判据⑪：给了 session_id ⇒ root 与**每个**子 span 的创建都发生在
+    `propagate_attributes(session_id=…)` 里（v4 的归组读的是事件上的属性，只给 root 带就赌实现细节了）。"""
+    import langfuse
+
+    spy = _AttrSpy()
+    monkeypatch.setattr(langfuse, "propagate_attributes", spy)
+    c = RecordingClient()
+    r = start_turn(c, trace_id=TID, name="chat-turn", input_text="x", session_id="sess-9")
+    r.child("cs-graph", as_type="chain")
+    r.end()
+    assert spy.entered == ["sess-9", "sess-9"], "root 与子 span 各要进一次"
+    assert spy.exited == 2, "每次 enter 都必须配上 exit（不跨 await 持 token 的纪律）"
+    assert len(c.calls) == 2, "root + child 照常发"
+
+
+def test_12_without_session_id_nothing_is_propagated_positive_control(monkeypatch):
+    """判据⑫（阳性对照）：不给 session_id ⇒ 一次都不碰 propagate_attributes，观测照常开。"""
+    import langfuse
+
+    spy = _AttrSpy()
+    monkeypatch.setattr(langfuse, "propagate_attributes", spy)
+    c = RecordingClient()
+    r = start_turn(c, trace_id=TID, name="chat-turn", input_text="x")   # 无 session_id
+    r.child("llm-chat", as_type="generation")
+    assert r.end(metadata={"frames": 3}) is True
+    assert spy.entered == [] and spy.exited == 0
+    assert len(c.calls) == 2
+
+
+def test_13_broken_propagate_hook_does_not_disable_the_observation_face(monkeypatch):
+    """判据⑬：归组件炸了 ⇒ 退回无 session 上报，⛔ 本轮**不许**把 root 一起带没（批79 同族：观测面失败不改对话结果）。"""
+    import langfuse
+
+    monkeypatch.setattr(langfuse, "propagate_attributes", _AttrSpy(raises=RuntimeError("boom")))
+    c = RecordingClient()
+    r = start_turn(c, trace_id=TID, name="chat-turn", input_text="x", session_id="sess-9")
+    assert r.alive is True, "接不上归组只该降级到无 session，不该整格关闭"
+    assert r.end(metadata={}) is True
+    assert len(c.calls) == 1
+
+
 if __name__ == "__main__":                     # noqa: 只给手工单跑用
     raise SystemExit(pytest.main([__file__, "-q"]))

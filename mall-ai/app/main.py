@@ -816,7 +816,10 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
     # root 开在轮次起点（ticket/scope 两门之后），子 span（图 / LLM 生成）挂在它下面；
     # ⛔ 不在这条路上加任何必答项：观测面没配就整格关闭、SDK 抛错也只记日志（见 app/langfuse_report.py）。
     recorder = start_turn(getattr(state, "langfuse", None), trace_id=trace_id, name="chat-turn",
-                          input_text=body.content)
+                          input_text=body.content,
+                          # 批324 甲 · session 归组：票里的 sid 是**服务端权威会话号**（同一会话的多轮
+                          # 在 Langfuse「Sessions」视图归到一组）；⛔ 不用 body.sessionId（它只是被校验过）。
+                          session_id=grant.session_id)
     # 批206：图子 span —— 一条 trace 里看得出「这一轮路由到哪、依据来源是什么」。
     graph_span = recorder.child("cs-graph", as_type="chain", input={"questionChars": len(body.content)})
     # 🔴 收口轮（2026-09-28）补两个观察位：W2/W3 的 H5 判据要拿「resume 走了没」「首轮文本里有没有商品上下文」，

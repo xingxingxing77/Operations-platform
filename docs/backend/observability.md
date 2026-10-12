@@ -296,7 +296,7 @@ Java 侧那套是 Micrometer→Zipkin（§1~§2）；Python 侧车这一侧走 *
 | 装配 | `main.lifespan` → `app.state.langfuse = build_client(settings)` | 🔴 三键缺任一 ⇒ `build_client` 回 **None** ⇒ 观测面整格关闭，**对话链路照常**（⛔ 不是启动失败：那三键刻意不进 `REQUIRED_KEYS`，否则批66 现证的「配齐五键起得来」会回归） |
 | 调用点 | `main.py` 的 `/chat/stream` 两处收尾（`event_stream` 的 `finally` + 零生成的 `plain_stream`），全仓唯一出口 | 摘掉调用点 ⇒ 判据⑦ 当场红（M5 实测） |
 | 桥接件 | `mall-ai/app/langfuse_report.py`（`TRACE_ID_SHAPE` / `build_client` / `report_turn`） | `report_turn` **永不抛出**；未配 ⇒ 零发 |
-| 配置键 | Nacos `mall-ai-dev.yaml`：`mall.ai.langfuse.{host,public-key,secret-key}`（在 `config.py` 的 `OPTIONAL_KEYS`） | dev **现在没配** —— 三件要等甲在 Langfuse 里给 mall-dev 建好独立 project 才拿得到；⛔ 不进仓库、不进日志（`fingerprint()` 只报 host 与「齐不齐」） |
+| 配置键 | Nacos `mall-ai-dev.yaml`：`mall.ai.langfuse.{host,public-key,secret-key}`（在 `config.py` 的 `OPTIONAL_KEYS`） | 🔴 **2026-10-12 批324：已配**（host/public 走 Nacos → **mall-dev 独立 project**；secret 走 env）；旧记留痕 —— **曾**「dev 现在没配：三件要等甲建独立 project」；⛔ 不进仓库、不进日志（`fingerprint()` 只报 host 与「齐不齐」） |
 
 ### 7.1 探针③ 的读数（2026-10-03 21:0x 实测，`langfuse==4.15.4`，本机 venv）
 
@@ -346,3 +346,27 @@ Java 侧那套是 Micrometer→Zipkin（§1~§2）；Python 侧车这一侧走 *
 🔴 批207 起失败轮另有**问题账本**一层（`app/problem_ledger.py` → `data/problems.jsonl`，harvest 消费），
 与 trace 是**两份数据两个用途**：trace 给人看链路、账本给 harvest 工具收敛成回归草案 ——
 操作规程见 `docs/operations/ai-self-evolution.md`。
+
+### 7.4 批324 甲半收官：真实 Langfuse 落地 + 会话归组 + 三个 UI 判据的读数（2026-10-12）
+
+**落地**：`E:\langfuse` 六容器按 compose 原文起（⛔ 未改端口/数据卷；**仅用 shell env 覆盖**注入 `LANGFUSE_INIT_*`
+建 **mall-dev 独立 project** —— 零文件改动，旧 `.env` 是 codeharness 的、没碰）。`host`+`public-key` 走 Nacos
+`mall-ai-dev.yaml`（现值 `http://localhost:3000` / `pk-lf-mall-dev-local`；**替换掉了此前误指向 codeharness 的公开键**），
+`secret-key` 走 env（b236 通道，已换新）。密钥双向对照：正确 pk/sk ⇒ `GET /api/public/projects` **200** 且列出 mall-dev；错 sk ⇒ **401**。
+
+**判据读数（真 UI + API 回读双取）**：
+
+| 判据 | 读数 |
+|---|---|
+| a. 完整会话可见 | trace `35d9be434b2e4225bdf5cbce58d3358e`：`chat-turn`(SPAN) → `cs-graph`(CHAIN) → `llm-chat`(GENERATION)；Traces 列表 / Sessions 列表 / trace 树 三页截图（见批324 日志引用） |
+| b. usage 形状（真 UI 定形） | UI：`llm-chat 2.66s 257 → 269 (∑ 526)`；root metadata：`{"completion_tokens":269,"prompt_tokens":257,"total_tokens":526,"prompt_tokens_details":{...,"cached_tokens":0}}`。🔴 **上游有 `completion_tokens_details.reasoning_tokens`（直连探针现证字段存在），但 `llm.py:_as_dict` 显式丢弃它** ⇒ 「thinking 独立栏位」在本链路**不存在**（thinking 计在 completion 里）—— 要不要带进 trace 属**另立卡**（它同时喂成本账本） |
+| c. 降级路径可见 | root metadata chip `degraded: True`（trace 树截图）+ BOOLEAN 分 `degraded=1`（`scores` 表现读） |
+| d. 同 traceId 同链 | 日志三行 `trace_id=35d9be…`（开始流式 / 图行 / `prompt 257 + completion 269`）↔ UI 标题同串 |
+| 会话归组（§7.3 归甲的欠账） | ✅ 已落码：`_attr_ctx` = `propagate_attributes(session_id=…)` **每次观测同步短进出**（`start_observation` 签名里没有 session_id —— 4.15.4 实测）；main.py 传 `grant.session_id`；UI Sessions 页 4 会话、`b324-normal-3` 挂 2 轮（多轮归组现证）；离线判据 +3 |
+| 断连侧 / 票过期重换 | **批132 离线判据已覆盖**（`test_chat_stream` 断连侧 + `expired ⇒ 40101`）⇒ 标「已覆盖」，不在真栈重测 |
+
+**本批花费**：真 LLM 一发（`intent=PRODUCT/rule=product-buy/source=shop/finish=recommend/degraded=True`、18 帧、526 tokens）
++ 上游 micro 探针一发（64 tokens）⇒ 量级 ¥0.001（UI 成本列 `$0.00` = 未配定价模型，非免费）。
+**⚠️ v4 events_only 的 API 边界**：本部署 `GET /api/public/traces*` 一律 **404**（body 明说 "not available on deployments running in Langfuse v4 events_only mode"）⇒ 程序化读数走 **ClickHouse `events_full`**；人读走 UI。
+**起停**：本批起 langfuse 六件 + `cm-es`/`cm-nacos` + 原生 `ollama` + mall-ai uvicorn；**收口全停**（数据在命名卷；
+重启 = `cd E:\langfuse && docker compose up -d` ＋ mall-ai 带 `.qoder-tmp/b236/ai-env.sh` 起）。
