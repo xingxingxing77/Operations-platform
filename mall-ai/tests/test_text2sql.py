@@ -100,19 +100,54 @@ class _ScriptedLlm:
     """按调用次序喂脚本的替身；每次调用留一份 messages（判"回灌了什么"）与一发 `max_tokens`（判"上限传没传下去"）。
 
     脚本用完了就**一直重放最后一发** ⇒ 写 `[(BAD,)]` 就等于"这个人永远修不好"。
+    `finish_reasons`（批314·TB3）逐发设置 `last_finish_reason`（生产 `LlmStream` 的同名属性，plan() 读它分 A/B）；
+    缺省 None = 不设（同"服务端没回收尾块"那一档）。
     """
 
-    def __init__(self, scripts: tuple[tuple[str, ...], ...]) -> None:
+    def __init__(self, scripts: tuple[tuple[str, ...], ...],
+                 finish_reasons: tuple[str | None, ...] | None = None) -> None:
         self._scripts = list(scripts)
+        self._finish = list(finish_reasons) if finish_reasons is not None else None
         self.calls: list[list[dict]] = []
         self.maxtokens: list[int | None] = []
+        self.last_finish_reason: str | None = None      # 与 LlmStream 同名（plan() 用 getattr 读）
 
     async def stream_text(self, messages, max_tokens=None):
         self.calls.append([dict(m) for m in messages])
         self.maxtokens.append(max_tokens)
         index = min(len(self.calls) - 1, len(self._scripts) - 1)
+        if self._finish is not None:
+            self.last_finish_reason = self._finish[min(index, len(self._finish) - 1)]
         for piece in self._scripts[index]:
             yield piece
+
+
+class _FaultyLlm:
+    """C 类分流用：按次序**抛**给定异常（末项重放）；该档是 `None` 就改回一段合规 JSON。
+
+    抛的必须是**真 openai 异常**（`_is_retryable_api_fault` 按类型族谱判，⛔ 名字像不算）。
+    """
+
+    def __init__(self, faults: tuple[BaseException | None, ...], success: str | None = None) -> None:
+        self._faults = list(faults)
+        self._success = success if success is not None else GOOD_QUERY   # 延迟到调用期取（常量在本类之后才定义）
+        self.calls: list[list[dict]] = []
+        self.last_finish_reason: str | None = None
+
+    async def stream_text(self, messages, max_tokens=None):
+        self.calls.append([dict(m) for m in messages])
+        fault = self._faults[min(len(self.calls) - 1, len(self._faults) - 1)]
+        if fault is not None:
+            raise fault
+        yield self._success
+
+
+def _openai_error(cls: type, status: int):
+    """构造真 openai 状态类异常（429/401 各自成族，见 `_RETRYABLE_API_FAULTS`）。"""
+    import httpx as _httpx
+
+    return cls("simulated", response=_httpx.Response(
+        status, request=_httpx.Request("POST", "http://example.invalid/v1/chat/completions")), body=None)
 
 
 BAD_OBJECT = '{"view":"v_ai_product_overview"}'          # 缺 columns（判据① 用过的那个形状）
@@ -172,13 +207,14 @@ async def test_empty_generation_gets_one_more_shot():
 
 
 async def test_always_empty_generation_is_bounded():
-    """阳性对照的反面：**一直空** ⇒ 仍只发两发就抛（⛔ 不许无限重试）。"""
+    """阳性对照的反面：**一直空** ⇒ 仍只发两发就抛（⛔ 不许无限重试），且归 **B 档**（非截断空正文）。"""
     from app.text2sql import PlannerUnavailable
 
     llm = _ScriptedLlm([("",)])
-    with pytest.raises(PlannerUnavailable):
+    with pytest.raises(PlannerUnavailable) as ei:
         await Text2SqlPlanner(llm).plan("卖得最好的 5 个商品是什么")
     assert len(llm.calls) == 2, "上限 = 1 次重试"
+    assert ei.value.retry_reason == "B-empty", "fr 非 length 的空正文归 B 档（TB3 分流）"
 
 
 # --------------------------------------------------------------------- 预算档（批314·TB2）
@@ -200,6 +236,86 @@ async def test_default_budget_is_8000_and_is_forwarded_to_the_model():
     llm2 = _ScriptedLlm([(GOOD_QUERY,)])
     await Text2SqlPlanner(llm2, max_tokens=1234).plan("卖得最好的 5 个商品是什么")
     assert llm2.maxtokens == [1234], "显式传的上限也必须被原样带下去"
+
+
+# --------------------------------------------------------------------- 失败分流档（批314·TB3）
+
+
+async def test_length_truncation_escalates_budget_and_never_echoes():
+    """A 类（`fr=length`）：**加预算**重发，⛔ 不回灌半截 JSON。TB1 现证它有两种形状，这条把两种都钉住：
+
+    ① 正文非空但截断在 JSON 中途（TB1 的 `S4#1`，c=30）⇒ 第二发预算 ×2（8000 → 16000）、messages 逐字不动、拿到对象；
+    ② 正文空 + `ct` 吃满上限（TB1 的 A06/A07）⇒ 同样加预算重发；两次都截断 ⇒ 抛且带 `retry_reason='A-length'`。
+    """
+    from app.text2sql import PlannerUnavailable
+
+    partial = '{"view":"v_ai_product_overview","columns":'
+    llm = _ScriptedLlm([(partial,), (GOOD_QUERY,)], finish_reasons=("length", "stop"))
+    got = await Text2SqlPlanner(llm).plan("卖得最好的 5 个商品是什么")
+    assert got.view == "v_ai_product_overview"
+    assert llm.maxtokens == [8_000, 16_000], "截断 ⇒ 预算翻倍再发（上限 16000）"
+    assert llm.calls[0] == llm.calls[1], "⛔ 不回灌半截 JSON：原样重发"
+
+    llm2 = _ScriptedLlm([("",)], finish_reasons=("length",))
+    with pytest.raises(PlannerUnavailable) as ei:
+        await Text2SqlPlanner(llm2).plan("卖得最好的 5 个商品是什么")
+    assert ei.value.retry_reason == "A-length"
+    assert llm2.maxtokens == [8_000, 16_000], "空正文 + fr=length 也走高预算那条路"
+    assert len(llm2.calls) == 2
+
+
+async def test_api_fault_backs_off_only_for_the_retryable_family(monkeypatch):
+    """C 类：429 这族**有上限退避**（最多补 2 发），401 这族**一发都不重试**。
+
+    「429 与 401 不同族」是卡上原文：限流是"过一会儿就好"，鉴权坏了是"每秒重发都拿同一个拒绝"。
+    退避**时长**不是本判据的对象 ⇒ 补丁成 (0,0) 免得白等 1.5 s（调用次数才是对象）。
+    """
+    import openai
+
+    from app import text2sql as t2s
+    from app.text2sql import PlannerUnavailable
+
+    monkeypatch.setattr(t2s, "_API_RETRY_DELAYS", (0.0, 0.0))
+    rate = _openai_error(openai.RateLimitError, 429)
+    auth = _openai_error(openai.AuthenticationError, 401)
+
+    llm = _FaultyLlm((rate, rate, None))                # 429 两发退避后第三发成功（退避真能救回来）
+    got = await Text2SqlPlanner(llm).plan("卖得最好的 5 个商品是什么")
+    assert got.limit == 5
+    assert len(llm.calls) == 3, "429 ⇒ 1 发 + 2 次退避重发"
+
+    llm2 = _FaultyLlm((rate,))                          # 429 到底 ⇒ 恰 3 发后停
+    with pytest.raises(PlannerUnavailable) as ei:
+        await Text2SqlPlanner(llm2).plan("卖得最好的 5 个商品是什么")
+    assert ei.value.retry_reason == "C-api"
+    assert len(llm2.calls) == 3, "上限 = 2 次退避，⛔ 不许无限重试"
+
+    llm3 = _FaultyLlm((auth,))                          # 401 ⇒ 不可重试，一发即停
+    with pytest.raises(PlannerUnavailable) as ei3:
+        await Text2SqlPlanner(llm3).plan("卖得最好的 5 个商品是什么")
+    assert ei3.value.retry_reason == "C-fatal"
+    assert len(llm3.calls) == 1, "401 与 429 不同族：重发只会再拿同一个拒绝"
+
+
+async def test_all_fault_classes_exit_through_the_same_two_doors(monkeypatch):
+    """⛔ 不新增第三种出口：三档故障各自穷尽后抛的都是**恰好** `PlannerUnavailable`（不是新的异常类型）。
+
+    另一扇门（`QueryShapeInvalid`）由既有 `test_repair_round_is_bounded_to_one_extra_call` 把着。
+    """
+    import openai
+
+    from app import text2sql as t2s
+    from app.text2sql import PlannerUnavailable
+
+    monkeypatch.setattr(t2s, "_API_RETRY_DELAYS", (0.0, 0.0))
+    scenarios = (("A", _ScriptedLlm([("",)], finish_reasons=("length",))),
+                 ("B", _ScriptedLlm([("",)])),
+                 ("C", _FaultyLlm((_openai_error(openai.RateLimitError, 429),))))
+    for tag, llm in scenarios:
+        with pytest.raises(PlannerUnavailable) as ei:
+            await Text2SqlPlanner(llm).plan("卖得最好的 5 个商品是什么")
+        assert type(ei.value) is PlannerUnavailable, f"{tag} 档漏出了别的异常类型"
+        assert ei.value.retry_reason in {"A-length", "B-empty", "C-api"}, f"{tag} 档没带分流档"
 
 
 # --------------------------------------------------------------------- 端点档

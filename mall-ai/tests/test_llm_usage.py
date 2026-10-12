@@ -1,7 +1,9 @@
-"""`LlmStream` 的两条契约判据：`usage` 要接住（M7 分账的原料）、`reasoning_content` 不外露。
+"""`LlmStream` 的契约判据：`usage` 要接住（M7 分账的原料）、`finish_reason` 要接住（TB3 失败分流的原料）、
+`reasoning_content` 不外露。
 
-用假客户端把「最后一个块带 usage」与「思考内容走 reasoning_content」这两种形状喂进**生产代码路径**
-（形状本身是探针 p10 从 StepFun 真流里抓到的：`{role:88, reasoning:70, reasoning_content:70, content:18}`）。
+用假客户端把「最后一个块带 usage」「收尾块带 finish_reason」「思考内容走 reasoning_content」这几种形状喂进
+**生产代码路径**（形状本身是探针 p10 / TB1 从 StepFun 真流里抓到的：
+`{role:88, reasoning:70, reasoning_content:70, content:18}`、`finish_reason=length` 且 `completion_tokens` 恰等于上限）。
 """
 
 from __future__ import annotations
@@ -68,6 +70,12 @@ def _with_usage(prompt: int, completion: int, total: int) -> SimpleNamespace:
     return SimpleNamespace(choices=[], usage=SimpleNamespace(
         prompt_tokens=prompt, completion_tokens=completion, total_tokens=total,
         model_dump=lambda: {'prompt_tokens': prompt, 'completion_tokens': completion, 'total_tokens': total}))
+
+
+def _finish(reason: str) -> SimpleNamespace:
+    """收尾块：`finish_reason` 非空、delta 里没有 content（真实流就是这个形状）。"""
+    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=None), finish_reason=reason)],
+                           usage=None)
 
 
 # ---------- usage 接住 ----------
@@ -199,6 +207,25 @@ async def test_max_tokens_only_sent_when_given():
         pass
     assert completions.calls[1]['max_tokens'] == 240
     assert completions.calls[1]['stream'] is True
+
+
+# ---------- finish_reason 接住（批314·TB3） ----------
+
+
+async def test_finish_reason_is_captured_and_does_not_bleed_into_next_request():
+    """`finish_reason` 要接住（TB3 失败分流的原料：`length` = 被预算截断），且与 usage 同规矩**不残留**。
+
+    第二发（chunks 已耗竭 = 服务端什么都没回）必须回到 `None` —— 不置空的话，
+    上一发的 `"length"` 会把这一发误判成 A 类（截断），触发一次白加的预算重发。
+    """
+    llm, _ = _llm_with([_content('你'), _finish('length')])
+    async for _ in llm.stream_text([{'role': 'user', 'content': 'x'}]):
+        pass
+    assert llm.last_finish_reason == 'length'
+
+    async for _ in llm.stream_text([{'role': 'user', 'content': 'y'}]):   # 同实例、这一发没回收尾块
+        pass
+    assert llm.last_finish_reason is None
 
 
 async def test_upstream_stream_closed_when_consumer_abandons():

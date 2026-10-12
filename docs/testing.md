@@ -3063,3 +3063,26 @@ README 立三条纪律（只放实测、**"没提升"与负结果照入表**、�
 **变异两发全有牙**：M1 常量改回 200000 ⇒ **1 failed**；M2 把 `_collect` 的 `max_tokens=self._max_tokens` 摘成 `None` ⇒ **1 failed**；
 复原 sha256 `e260973f7c8315f5…` **逐字相等**、复原后复跑 846。
 **边界**：8000 是 TB2 的现值，**终值由 TB4 四档对照（1200/4000/8000/12000）复核**后可能再调；⛔ 本卡未动别的生成件的预算（insight 800 / comment 4000 / …）。
+
+---
+
+## 121. 批314 · TB3：故障分流 A/B/C + `retry_reason` + `last_finish_reason`（判据 +4 ⇒ pytest **846 → 850**）
+
+**是什么**：① `app/llm.py` 加 `last_finish_reason`（**照 `last_usage` 的 ContextVar 形状**，⛔ 不用普通实例字段 ——
+并发流会串账；`stream_text` 开头与 usage 一起清位、收尾块非空才写）；② `app/text2sql.plan()` 把失败分流成三档：
+
+| 档 | 判据 | 处置 | TB1 观测依据（§119） |
+|---|---|---|---|
+| **A 长度截断** | `finish_reason == "length"` | **加预算**重发（×2，上限 **16000**）；⛔ 不回灌半截 JSON | 1200 档两发空正文 `ct`==cap；`S4#1` 截断在 JSON 中途 |
+| **B 空正文** | 空产出且 `fr != length` | **原样再发**（收尾轮口径，messages 逐字不动） | `fr=stop` 型空正文 |
+| **C API 故障** | 429/超时/网络/5xx = 可重试；401/403 = 不可重试 | 可重试有上限指数退避（≤2 次补发）；不可重试立即抛 | — |
+
+**判据 +4**（pytest **846 → 850** = `850 passed / 12.45 s`）：llm 侧 1 条（finish_reason 接住 + 不残留 —— 不置空会把上一发的
+`length` 误触成 A 类白加预算）；text2sql 侧 3 条（**A**：加预算 8000→16000 + ⛔不回灌 + 两种形状；**C**：429 退避救回 /
+到底恰 3 发停、401 一发即停；**不新增第三种出口**：三档穷尽后抛的**恰好**是 `PlannerUnavailable`）。
+判据里 `_FaultyLlm` 抛的是**真 openai 异常**（`_is_retryable_api_fault` 按类型族谱判，⛔ 名字像不算）。
+**变异三发全有牙**：M1 把 `_RETRY_BUDGET_CEILING` 置 0（摘 A）⇒ **1 failed**；M2 改坏 B 分支名（摘 B）⇒ **2 failed**；
+M3 把退避条件置假（摘 C）⇒ **1 failed**；复原 sha256 `5693a034e09f2e6c…` **逐字相等**、复跑 850 全绿。
+**真链路冒烟**（一发真模型、~¥0.001）：真流里 `last_finish_reason == "stop"` 被接住、`plan()` 正常返回对象。
+**边界**：C 的超时也在可重试族 ⇒ 最坏墙钟 ≈ 3×`timeout_seconds` + 1.5 s 退避（429 族只是一次请求的代价）；
+`retry_reason` 只进日志/异常属性（⛔ 不进响应体，端点契约的 `reason` 形状逐字未动）；⛔ 未动 `llm.py` 的 SDK 重试策略（D75）。

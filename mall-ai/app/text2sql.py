@@ -19,6 +19,8 @@ import json
 import logging
 from typing import Literal
 
+import openai
+from httpx import TransportError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.cost import BudgetExceeded, record_usage
@@ -51,6 +53,22 @@ DEFAULT_TIMEOUT_SECONDS = 30.0
 #: 这条链上模型唯一要产的就是一个 JSON 对象，失败几乎都是"少个键 / 值类型不对"，
 #: 把校验器那一句话告诉它一次就够；再多就是拿钱买随机性。
 MAX_SHAPE_REPAIRS = 1
+#: —— 失败分流（批314·TB3）的三个常量 ——
+#: A 长度截断（`finish_reason == "length"`）：**加预算**重发，⛔ 不回灌半截 JSON（回灌它也只能看到半截）。
+#:    硬上限 16000 的依据：TB4 四档对照只测到 12000，翻倍到 16000 已超一切实测档；
+#:    200k 那次（单发最坏 ≈0.42 元）正是要收掉的东西 ⇒ 预算最多翻到这里。
+_RETRY_BUDGET_CEILING = 16_000
+#: C API 故障（超时 / 网络 / 429 / 5xx）的**有上限指数退避**：最多补 2 发（最坏 3 发总量）。
+#: ⚠️ 超时也在这一族 ⇒ 最坏墙钟 ≈ 3×`timeout_seconds` + 1.5s 退避；429 族只是一次请求的代价。
+_API_RETRY_DELAYS = (0.5, 1.0)
+#: "再试一次有意义"的族谱：超时 / 连接 / 限流 / 5xx。401/403/400/404/422 **不在**这里 ——
+#: 同一秒重发只会再拿同一个拒绝（429 与 401 不同族，卡上原文）。
+_RETRYABLE_API_FAULTS = (asyncio.TimeoutError, openai.APITimeoutError, openai.APIConnectionError,
+                         openai.RateLimitError, openai.InternalServerError, TransportError)
+
+
+def _is_retryable_api_fault(e: BaseException) -> bool:
+    return isinstance(e, _RETRYABLE_API_FAULTS)
 #: 回灌时把模型上一次输出原样带回去的长度上限 —— 思考型模型的推理可能几千字，不截断等于
 #: 每修一次就把上下文翻一倍。
 _MAX_ECHO_CHARS = 2000
@@ -106,7 +124,16 @@ class QueryShapeInvalid(RuntimeError):
 
 
 class PlannerUnavailable(RuntimeError):
-    """模型这一侧不可用（429/超时/网络/空产出）。"""
+    """模型这一侧不可用（429/超时/网络/空产出）。
+
+    `retry_reason`（批314·TB3）＝ 失败分流档，随异常带出去（日志与调用方可读）：
+    `A-length` 长度截断（预算被推理吃光 / JSON 截断在中途）｜`B-empty` 非截断的空正文｜
+    `C-api` 可重试的 API 故障（退避补发也失败）｜`C-fatal` 不可重试的 API 故障（401/403 等）。
+    """
+
+    def __init__(self, message: str, *, retry_reason: str | None = None) -> None:
+        super().__init__(message)
+        self.retry_reason: str | None = retry_reason
 
 
 SYSTEM_PROMPT = (
@@ -200,18 +227,42 @@ class Text2SqlPlanner:
             {"role": "user", "content": wrap_user_data(text)},
         ]
         last: QueryShapeInvalid | None = None
+        budget = self._max_tokens
         for round_index in range(self._max_shape_repairs + 1):
             try:
-                raw = await self._generate(messages)
+                raw = await self._generate(messages, max_tokens=budget)
             except PlannerUnavailable as e:
-                # 🔴 **空正文可重试**（2026-10-12）：思考型模型有时**只出推理、不出可见正文**
-                # （`app/llm.py:65` 那条现证的坑）。实测（RAG3/RAG6 两枪）**放宽 `max_tokens` 治不了**
-                # —— 1200 档 4/33 = 12%、200k 档 5/32 = 16%，错因全是 `empty-generation`。
-                # ⇒ 换治法：同一个问题**再发一发**（空正文不是形状问题，所以⛔ 不回灌、⛔ 不改 messages）。
-                # ⚠️ 上限仍压在这一个循环里（`max_shape_repairs` = 1）⇒ 最坏 2 发，不新增第三种出口。
-                if str(e) != 'empty-generation' or round_index >= self._max_shape_repairs:
+                reason = self._retry_reason(e)
+                if round_index >= self._max_shape_repairs:
+                    # 重发额度用完了 ⇒ 带着分流档抛出（日志 + 异常属性；message 逐字保持旧形状）
+                    e.retry_reason = reason
+                    LOGGER.warning("text2sql 规划失败（retry_reason=%s，第 %d 发后停）：%s",
+                                   reason, round_index + 1, str(e)[:120])
                     raise
-                LOGGER.warning("text2sql 空正文（第 %d 发，模型只出推理）⇒ 同问再发一发", round_index + 1)
+                if reason == 'B-empty':
+                    # 🔴 **空正文可重试**（2026-10-12 收尾轮落码）：思考型模型有时**只出推理、不出可见正文**
+                    # （TB1 观测位现证两种形状：`fr=length`=预算吃光=A 类；`fr=stop`=模型自己没出=B 类）。
+                    # 空正文不是形状问题 ⇒ ⛔ 不回灌、⛔ 不改 messages，同一个问题**原样再发一发**。
+                    LOGGER.warning("text2sql 空正文（第 %d 发，fr=%s）⇒ 同问再发一发",
+                                   round_index + 1, getattr(self._llm, "last_finish_reason", None))
+                    continue
+                if reason == 'A-length' and budget < _RETRY_BUDGET_CEILING:
+                    new_budget = min(budget * 2, _RETRY_BUDGET_CEILING)
+                    LOGGER.warning("text2sql 长度截断（finish_reason=length、正文空）⇒ 预算 %d → %d 再发（第 %d 发）",
+                                   budget, new_budget, round_index + 1)
+                    budget = new_budget
+                    continue
+                e.retry_reason = reason
+                LOGGER.warning("text2sql 规划失败（retry_reason=%s）：%s", reason, str(e)[:120])
+                raise
+            if (getattr(self._llm, "last_finish_reason", None) == "length"
+                    and round_index < self._max_shape_repairs and budget < _RETRY_BUDGET_CEILING):
+                # A 类第二形状（TB1 的 S4#1 现证）：`fr=length` 但正文非空 = 截断在 JSON 中途。
+                # ⛔ 不回灌半截 JSON（模型看不到全貌，回灌了也只能瞎猜）⇒ 直接**加预算**把话说完。
+                new_budget = min(budget * 2, _RETRY_BUDGET_CEILING)
+                LOGGER.warning("text2sql 输出被截断（fr=length、正文非空）⇒ 预算 %d → %d 重发（⛔ 不回灌半截 JSON）",
+                               budget, new_budget)
+                budget = new_budget
                 continue
             try:
                 return parse_query_object(raw)
@@ -226,23 +277,43 @@ class Text2SqlPlanner:
                             {"role": "user", "content": REPAIR_TEMPLATE.format(error=str(e)[:200])}]
         raise last if last is not None else QueryShapeInvalid('no-json-object')
 
-    async def _generate(self, messages: list[dict]) -> str:
-        """发一发并把模型侧故障收敛成 `PlannerUnavailable`（时长与异常两档都与旧形状逐字相同）。"""
-        try:
-            raw = await asyncio.wait_for(self._collect(messages), timeout=self._timeout)
-        except asyncio.TimeoutError as e:
-            raise PlannerUnavailable('timeout') from e
-        except BudgetExceeded:                  # 🔴 钱闸是**策略停**（本次运行到此为止），⛔ 不许被折叠成「模型不可用」
-            raise
-        except Exception as e:  # noqa: BLE001 —— 429/网络/鉴权都收敛成"规划器不可用"
-            raise PlannerUnavailable(type(e).__name__) from e
-        if not raw.strip():
-            raise PlannerUnavailable('empty-generation')
-        return raw
+    def _retry_reason(self, e: PlannerUnavailable) -> str:
+        """把一发失败归到分流档（卡上三类）：
+        空正文看 `finish_reason` 分 A/B；C 类由 `_generate` 抛出时已标注；其余兜底按可重试 C 记。"""
+        if str(e) == 'empty-generation':
+            return 'A-length' if getattr(self._llm, "last_finish_reason", None) == "length" else 'B-empty'
+        return getattr(e, 'retry_reason', None) or 'C-api'
 
-    async def _collect(self, messages: list[dict]) -> str:
+    async def _generate(self, messages: list[dict], *, max_tokens: int | None = None) -> str:
+        """发一发；**C 类（429/超时/网络/5xx）在这层做有上限的指数退避**，其余收敛成 `PlannerUnavailable`。
+
+        `max_tokens` 缺省 = 本规划器建时那一发上限；A 类重发时由 `plan()` 传入加过的预算。
+        """
+        budget = self._max_tokens if max_tokens is None else max_tokens
+        delays = _API_RETRY_DELAYS
+        for attempt in range(len(delays) + 1):
+            try:
+                raw = await asyncio.wait_for(self._collect(messages, max_tokens=budget),
+                                             timeout=self._timeout)
+            except BudgetExceeded:                  # 🔴 钱闸是**策略停**（本次运行到此为止），⛔ 不许被折叠成「模型不可用」
+                raise
+            except Exception as e:  # noqa: BLE001 —— 429/网络/鉴权都收敛成"规划器不可用"
+                retryable = _is_retryable_api_fault(e)
+                if attempt < len(delays) and retryable:
+                    LOGGER.warning("text2sql API 故障（%s）⇒ %.1fs 退避后重发（第 %d 次）",
+                                   type(e).__name__, delays[attempt], attempt + 1)
+                    await asyncio.sleep(delays[attempt])
+                    continue
+                msg = 'timeout' if isinstance(e, asyncio.TimeoutError) else type(e).__name__
+                raise PlannerUnavailable(msg, retry_reason='C-api' if retryable else 'C-fatal') from e
+            if not raw.strip():
+                raise PlannerUnavailable('empty-generation')   # A/B 由 plan() 读 finish_reason 分辨
+            return raw
+
+    async def _collect(self, messages: list[dict], *, max_tokens: int | None = None) -> str:
         pieces: list[str] = []
-        async for piece in self._llm.stream_text(messages, max_tokens=self._max_tokens):
+        async for piece in self._llm.stream_text(
+                messages, max_tokens=self._max_tokens if max_tokens is None else max_tokens):
             pieces.append(piece)
         record_usage("text2sql", self._llm)   # M7 成本分账
         return ''.join(pieces)

@@ -46,6 +46,9 @@ class LlmStream:
         # 并发请求共用（`app.state.llm` 全进程一枚）时，普通字段下两条流互相覆盖 ⇒ usage 记到别人头上
         # （串账）。ContextVar 按任务隔离 ⇒ 各自读到自己那一发；读点（cost/rerank_l2/main）一行不改（批116 修）。
         self._usage_var: ContextVar[dict | None] = ContextVar(f"llm_last_usage_{id(self)}", default=None)
+        # 同族同理由的第二个观测位（批314·TB3）：这一发的 `finish_reason`（`"length"` = 被 `max_tokens`
+        # 截断——TB1 现证 1200 档的空正文就是这个形状）。⛔ 同样**不用普通实例字段**：并发流会串账。
+        self._finish_var: ContextVar[str | None] = ContextVar(f"llm_last_finish_reason_{id(self)}", default=None)
 
     @property
     def last_usage(self) -> dict | None:
@@ -58,6 +61,19 @@ class LlmStream:
         （`tests/conftest.py` 的 `install_llm` 用 `self.last_usage = usage` 喂 usage）。"""
         self._usage_var.set(value)
 
+    @property
+    def last_finish_reason(self) -> str | None:
+        """最近一发（**本任务**）的 `finish_reason`；流没走完 / 服务端没回 ⇒ `None`。
+
+        消费方（`app/text2sql.plan()` 的失败分流）用它把"空正文"分成两类：
+        `"length"` = 预算被推理吃光（A 类，该加预算重发）；其余（如 `"stop"`）= B 类（原样再发）。
+        """
+        return self._finish_var.get()
+
+    @last_finish_reason.setter
+    def last_finish_reason(self, value: str | None) -> None:
+        self._finish_var.set(value)
+
     async def stream_text(self, messages: Sequence[dict[str, str]],
                           max_tokens: int | None = None) -> AsyncIterator[str]:
         """`max_tokens` 是给「花钱判据」装的单发闸 —— 思考型模型内部迭代会自己堆 token，
@@ -69,6 +85,7 @@ class LlmStream:
         """
         kwargs = {'max_tokens': max_tokens} if max_tokens else {}
         self.last_usage = None                       # 不残留上一发的数，免得把两次花费记到一条头上
+        self.last_finish_reason = None               # 同理由：不残留上一发的截断标记（false "length" 会误触 A 类重发）
         stream = await self._client.chat.completions.create(model=self._model, messages=list(messages),
                                                             stream=True, **kwargs)
         try:
@@ -79,6 +96,9 @@ class LlmStream:
                 choices = getattr(chunk, "choices", None)
                 if not choices:
                     continue
+                finish = getattr(choices[0], "finish_reason", None)
+                if finish:
+                    self.last_finish_reason = finish
                 piece = getattr(choices[0].delta, "content", None)
                 if piece:
                     yield piece

@@ -100,9 +100,9 @@ class _CountingPlanner(Text2SqlPlanner):
         super().__init__(*args, **kwargs)
         self.generates = 0
 
-    async def _generate(self, messages: list[dict]) -> str:
+    async def _generate(self, messages: list[dict], *, max_tokens: int | None = None) -> str:
         self.generates += 1
-        return await super()._generate(messages)
+        return await super()._generate(messages, max_tokens=max_tokens)
 
 
 class _FirstShotBroken(_CountingPlanner):
@@ -116,11 +116,11 @@ class _FirstShotBroken(_CountingPlanner):
         super().__init__(*args, **kwargs)
         self._broken = broken
 
-    async def _generate(self, messages: list[dict]) -> str:
+    async def _generate(self, messages: list[dict], *, max_tokens: int | None = None) -> str:
         self.generates += 1
         if self.generates == 1:
             return self._broken
-        return await Text2SqlPlanner._generate(self, messages)
+        return await Text2SqlPlanner._generate(self, messages, max_tokens=max_tokens)
 
 
 def prompt_chars_est(question: str, *, repair_extra: bool) -> float:
