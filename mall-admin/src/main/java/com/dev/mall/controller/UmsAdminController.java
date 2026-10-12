@@ -14,8 +14,11 @@ import com.dev.mall.service.UmsRoleService;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
@@ -32,10 +35,20 @@ import java.util.stream.Collectors;
 @Tag(name = "UmsAdminController", description = "后台用户管理")
 @RequestMapping("/admin")
 public class UmsAdminController {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(UmsAdminController.class);
+
     @Autowired
     private UmsAdminService adminService;
     @Autowired
     private UmsRoleService roleService;
+    /**
+     * 批326 · RL3 第二层「乙」：登录口多维权前置闸（IP / 账号 / IP+账号，Redis 多维奇；D101）。
+     * 放在控制器而不是拦截器：账号要做桶键，而账号在请求体里 —— 拦截器里为读它得包一层
+     * ContentCachingRequestWrapper（对所有请求生效的工装），控制器里它天然是已解析的参数。
+     */
+    @Autowired
+    private com.dev.mall.component.AdminLoginRateLimiter loginRateLimiter;
     @Value("${sa-token.token-prefix}")
     private String tokenHead;
     @Value("${mall.admin.register-enabled:false}")
@@ -60,15 +73,25 @@ public class UmsAdminController {
     @Operation(summary = "登录以后返回token")
     @RequestMapping(value = "/login", method = RequestMethod.POST)
     @ResponseBody
-    public CommonResult login(@Validated @RequestBody UmsAdminLoginParam umsAdminLoginParam) {
+    public ResponseEntity<CommonResult<?>> login(@Validated @RequestBody UmsAdminLoginParam umsAdminLoginParam,
+                                                 jakarta.servlet.http.HttpServletRequest request) {
+        // 批326 · RL3 第二层「乙」：前置限流闸 —— 命中任一维封顶 ⇒ **真 HTTP 429 + code:42901**（D18 句柄）。
+        // ⛔ 不改鉴权语义：这道闸只决定"这一发给不给试"，口令校验/发 token 一个字没动。
+        String blocked = loginRateLimiter.blockedReason(umsAdminLoginParam.getUsername(), request.getRemoteAddr());
+        if (blocked != null) {
+            // ⛔ 维度名只进日志、不进响应体（不给攻击者"哪一维到顶"的探针）
+            LOGGER.info("登录限流命中 dim={} ip={}", blocked, request.getRemoteAddr());
+            return ResponseEntity.status(429)
+                    .body(CommonResult.failed(com.dev.mall.component.AdminLoginRateLimiter.Verdict.TOO_MANY));
+        }
         SaTokenInfo saTokenInfo  = adminService.login(umsAdminLoginParam.getUsername(), umsAdminLoginParam.getPassword());
         if (saTokenInfo  == null) {
-            return CommonResult.validateFailed("用户名或密码错误");
+            return ResponseEntity.ok(CommonResult.validateFailed("用户名或密码错误"));
         }
         Map<String, String> tokenMap = new HashMap<>();
         tokenMap.put("token", saTokenInfo.getTokenValue() );
         tokenMap.put("tokenHead", tokenHead+" ");
-        return CommonResult.success(tokenMap);
+        return ResponseEntity.ok(CommonResult.success(tokenMap));
     }
 
     @Operation(summary = "获取当前登录用户信息")

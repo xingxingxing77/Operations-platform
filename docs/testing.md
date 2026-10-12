@@ -3266,3 +3266,11 @@ M2 摘封顶传递（cap 恒 null）⇒ 单测 **1 failed**；M3 XML `>=` 改 `>
 **起飞件**：`mall-admin/application.yml` 加 `mall.security.trusted-proxies: ${MALL_ADMIN_TRUSTED_PROXIES:}`（空 + 注释指 D101）；**网关键不落**。
 **乙**：Redis 多维（IP/账号/IP+账号，Lua 原子、TTL、DB5 隔离、fail-open）设计过线（D101 含爆炸半径表）⇒ 落地排下一批（②-6 下半）。
 取证 `logs/2026-10-12-批325-RL3第二层-可信代理实测与否决.md`、`docs/decisions.md` **D101** + D27 注记、`docs/backend/observability.md` §3.8。
+
+## 132. 批326 · RL3 第二层「乙」落地：`/admin/login` Redis 多维权（IP/账号/IP+账号 · DB5 隔离 · fail-open）门禁 468
+
+**落码**：`AdminLoginRateLimiter`（Lua 单脚本三键 `INCR`+首次 `EXPIRE`；独立 **logical DB 5** 连接自建不进容器；前缀 `mall:admin:rl:login:`）挂在 `UmsAdminController.login` 前置；命中任一维（`> cap`）⇒ **真 HTTP 429 + `{"code":42901}`**（D18 句柄；维度名只进日志）。配置族 `mall.security.login-rate-limit.*`（timeout 250ms / window 60s / **10 / 40 / 5**；单维 ≤0 = 关该维，只停判定）。
+**判据**：单测 **7/7**（边界 `==cap` 放行·`cap+1` 挡 / 三维修归因 / fail-open（抛 + 形状错）/ cap≤0 / 键形与账号归一截断）；真 Redis（Testcontainers）IT **3/3** —— 🔴 **30 发并发 ⇒ 恰好放行 5**（最小维上限；先读后写实现会超放）、dead-port fail-open **+ <3 s 时延断言**、TTL 真挂（>0 且 ≤60）。
+**真栈活体**：8 连发 ⇒ 1~5 放行、**6~8 = 429/42901**；换账号阳性对照通过；`redis-cli -n 5` 现读三键 + TTL 53s、`-n 0` 零命中（DB 隔离现证）。
+🔴 **活体抓到并修复的真缺陷**：不设命令超时 ⇒ redis 停后登录**挂 60 s**（fail-open 名义在、体感死了）⇒ 钉 250ms ⇒ 复测 **183/8 ms**；IT 加时延回归。**变异** M1 边界红 1 / M2 fail-open 红 1；终态 sha256 `727134fbcd8f29ff` 复原逐字相等。**门禁 461 → 468**（BUILD SUCCESS / 45.761 s；逐模块 `32+0+149+37+240+0+10` 求和自证）。`baseline_it_combined` 下枪应 +3（单类现证 3/3；合跑照引 280 + 差账）。
+取证 `logs/2026-10-12-批326-RL3第二层乙-Redis多维权落地.md`、`docs/decisions.md` D101 批326 落地块。

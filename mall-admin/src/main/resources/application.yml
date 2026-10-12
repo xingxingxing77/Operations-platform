@@ -158,6 +158,19 @@ mall:
     #    带了 XFF 的一概**原样透传**（既不追加也不洗）⇒ **不满足**该前提 ⇒ 缺省留空；
     #    要开先读 D101 的爆炸半径表与两条启用路径（真 LB / 网关自建 sanitizing filter）。
     trusted-proxies: ${MALL_ADMIN_TRUSTED_PROXIES:}
+    # 批326 · RL3 第二层「乙」：`/admin/login` 的 **Redis 多维权**（D101 设计/爆炸半径表）。
+    # 固定窗内三维计数：账号 / 对端 IP / IP+账号；任一维越线 ⇒ 真 HTTP 429 + code:42901（D18 句柄）。
+    # 🔴 fail-open：Redis 不可达 ⇒ 放行 + WARN（退化成第一层 Sentinel 每对端 20/s）——登录口不许被缓存面拖死。
+    # 🔴 计数落独立 logical DB 5（sa-token 在 DB 0）；⛔ 运维纪律禁 FLUSH（见 D101）。
+    # 缺省 10/40/5 是保守起点、运维可调（可复议）；单维 <=0 = 关该维（只停判定，计数照走）。
+    login-rate-limit:
+      # 🔴 批326 活体现证：不设命令超时 ⇒ Redis 停服时登录请求挂到 Lettuce 默认 60 s。
+      # 本组件连接显式钉短超时（命令/建连 250 ms）—— 超时即 fail-open。
+      timeout-ms: 250
+      window-seconds: 60
+      acct-per-window: 10
+      ip-per-window: 40
+      ip-acct-per-window: 5
   search:
     index-sync:
       enabled: true #批21 乙档：商品写成功后异步刷单条 ES 文档（D53）。false ⇒ 退回"只写 DB"，全量兜底仍是手工 POST /internal/esProduct/importAll

@@ -1794,3 +1794,11 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 | mall-admin 进程 | 新过滤器 `preHandle` 一进一出 | 删过滤器即回第一层 | 登录口延迟 +1 次 Redis 往返（本机 ≈0.2 ms 量级，落码后取实测） |
 
 - **D85 复议点**：D85 当年拒 Redis 的理由 =「会话态与限流**同库** ⇒ 一次误 FLUSH 双杀」；计数器是**可重数状态**且 fail-open 声明在案 ⇒ **隔离到 DB 5 后该否决不再适用**（会话 DB 0 不动）。
+
+**✅ 2026-10-12 批326 落地读数（乙半落码；本节设计照旧为上）**：
+- **落码**：`mall-admin/component/AdminLoginRateLimiter`（Lua 单脚本三键 INCR+EXPIRE；**独立 logical DB 5** 自建连接、⛔ 不进容器 —— 做成第二枚 ConnectionFactory bean 会让 Boot 自配退让、动到别的 Redis 使用者；键前缀 `mall:admin:rl:login:`）+ `UmsAdminController.login` 前置闸（命中 ⇒ **真 HTTP 429 + code:42901**，维度名只进日志不进响应体）+ `application.yml` 键族（`timeout-ms:250` / `window-seconds:60` / `acct:10` / `ip:40` / `ip+acct:5`；单维 ≤0 = 关该维）。
+- **判据**：单测 **7**（边界 ==cap 放行 / cap+1 挡、三维修归因、fail-open 抛与形状、cap≤0 关维、键形/归一/截断）+ 真 Redis IT **3**（30 发并发 ⇒ **恰好放行 5**（=最小维上限；先读后写会超放）、dead-port fail-open **且带 <3 s 时延断言**、TTL 真被 EXPIRE 挂上）⇒ 门禁 **461 → 468**。
+- **真栈活体（本机 admin + cm-redis）**：同账号连打 8 发 ⇒ 1~5 放行进鉴权、**6~8 = HTTP 429 + `{"code":42901}`**；换账号不被挡（阳性对照）；**DB5 现读三键 + TTL 53s、DB0 零命中（隔离现证）**。
+- 🔴 **活体抓出一个真缺陷并已修**：Redis 停服后请求**挂到 60 s**（Lettuce 默认命令超时；fail-open 名义在、体感是"登录口死了"）⇒ 本组件连接显式钉 **命令/建连 250 ms** ⇒ 复测 **183 ms / 8 ms 快速放行 + WARN 落日志**；IT 加了时延回归断言。⚠️ 另两处现场记录：① 双构造子又踩一次「Spring 退回找无参构造」（批260 同族）⇒ 生产构造子显式 `@Autowired`；② admin **启动期**本就 fail-loud 依赖 Redis ⇒ 活体流程是"带 redis 起 → 再停 redis"。
+- **变异**：M1（边界 `>`→`>=`）红 1；M2（摘 fail-open 外抛）红 1；**终态 sha256 `727134fbcd8f29ff` 复原逐字相等**。
+- 收口：本节设计与此前四项（隔离/原子/fail-open/爆炸半径）**全部按现证落地**；`baseline_it_combined` 下枪真数应 **+3**（新 IT 3 条已单类现证 3/3；合跑照引 280 + 差账）。
