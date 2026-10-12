@@ -3023,3 +3023,29 @@ bench 索引 10,000 未动。**D92 步③ 严格档**：一次性容器还原当
 
 **⑤ 新目录 `量化效果/`（用户令立）**：凡有数据上的优化效果，写 **优化前/优化后/提升** 对比表进该目录；
 README 立三条纪律（只放实测、**"没提升"与负结果照入表**、口径写清）。本会话第一张表 `2026-10-12-RAG链与错误契约.md` 已落。
+
+---
+
+## 119. 批314 · TB1：给「空正文」装观测位 —— 200k 档 96 发 0 空（不复现），1200 档病因现证 = 推理吃光预算（`fr=length` + `ct`==上限）
+
+**动机**：「空正文」（`PlannerUnavailable: empty-generation`）此前只有**失败率**两枪读数（1200 档 4/33 = 12.1%、200k 档 5/32 = 15.6%），
+但**没有观测位**（`app/llm.py` 只 yield `delta.content`、`finish_reason` 一个字没记）⇒「思考型模型把预算花在推理上」是**推断不是读数**（交接文件 TB1 卡原文，已认）。
+
+**探针**（⛔ 未进 git）：`.qoder-tmp/tb1/raw_stream_probe.py` —— httpx 直打 `POST /v1/chat/completions`（stream=True）解析**原始 SSE**，
+逐发记 `{finish_reason, content_len, reasoning_len, prompt_tokens, completion_tokens}`；样本 = RAG3 同口径（臂 A 10 问 + 臂 B 11 畸形档 × 2 = 32 发/轮）。
+汇总 `mall-ai/evals/tb1_raw_stream_summary.json`；原始逐行 `.qoder-tmp/tb1/raw_stream_*.json`。
+
+| 块 | 预算 | 发数 | 空正文 | (a) 没产 token | (b) 产了不可见 | finish_reason 分布 | 花费 |
+|---|---|---|---|---|---|---|---|
+| block1 | 200k | 32 | **0/32** | 0 | 0 | stop 32 | ¥0.04026 |
+| block2 | 200k | 64 | **0/64** | 0 | 0 | stop 64 | ¥0.08124 |
+| block3 | 1200 | 32 | **2/32 = 6.25%** | 0 | **2** | stop 29 / **length 3** | ¥0.03755 |
+
+**判定**（卡上要求"至少 1 发空正文并判 (a)/(b)"——已达成）：两发空正文（A06/A07）都是 **(b) 产了但不可见**：
+`completion_tokens = 1200` **恰等于该档上限**、`finish_reason = length`、reasoning 各 2730/2319 字 ⇒
+**「推理把预算吃光、可见正文一个字没来得及出」从推断升为读数** ⇒ TB3 的 A 类（长度截断）在"预算偏小"档**真实可现**。
+
+**附带现证**：A 类还有第二种形状 —— `S4#1` `fr=length` 但 `content_len=30`（**截断在 JSON 中途**）；今天代码走"回灌半截 JSON + 校验文案"，按 TB3 口径应属 A 类（加预算重发）。
+
+**口径注意**：`completion_tokens_details.reasoning_tokens` 服务端**恒报 0**（128 发全 0）⇒ 推理 token **不可单独分账**，`completion_tokens` 含推理。
+**边界**：① 200k 今天下午 **96 发 0 空**，04:0x 那枪 5/32 **不复现** ⇒ 该现象**时变**，⛔ 不写"已消失"；② A06 三枪三空（问法相关）；③ (a) 类至今一例未见（"没遇到"不是"不存在"）。
