@@ -49,6 +49,13 @@ public class UmsAdminController {
      */
     @Autowired
     private com.dev.mall.component.AdminLoginRateLimiter loginRateLimiter;
+    /**
+     * 批334：限流器键里的 ip 维必须与 Sentinel 来源轴**同口径**（对端 ∈ 可信集才取 XFF 末跳）。
+     * 复用它而不是 `request.getRemoteAddr()` —— 后者经网关时恒为网关地址，ip 维会退化成
+     * **全体用户共享的全局上限**（一个人把 40/min 打满 = 全场登录被挡）。
+     */
+    @Autowired
+    private com.dev.mall.config.AdminRequestOriginParser adminRequestOriginParser;
     @Value("${sa-token.token-prefix}")
     private String tokenHead;
     @Value("${mall.admin.register-enabled:false}")
@@ -77,10 +84,13 @@ public class UmsAdminController {
                                                  jakarta.servlet.http.HttpServletRequest request) {
         // 批326 · RL3 第二层「乙」：前置限流闸 —— 命中任一维封顶 ⇒ **真 HTTP 429 + code:42901**（D18 句柄）。
         // ⛔ 不改鉴权语义：这道闸只决定"这一发给不给试"，口令校验/发 token 一个字没动。
-        String blocked = loginRateLimiter.blockedReason(umsAdminLoginParam.getUsername(), request.getRemoteAddr());
+        // 批334：ip 维用**可信代理解析后的真实客户端**（与 Sentinel 来源轴同口径）；⛔ 不再用
+        // getRemoteAddr() —— 经网关时它是网关地址，三维里的 ip 维会退化成全局 40/min 的共享桶。
+        String clientIp = adminRequestOriginParser.clientIp(request);
+        String blocked = loginRateLimiter.blockedReason(umsAdminLoginParam.getUsername(), clientIp);
         if (blocked != null) {
             // ⛔ 维度名只进日志、不进响应体（不给攻击者"哪一维到顶"的探针）
-            LOGGER.info("登录限流命中 dim={} ip={}", blocked, request.getRemoteAddr());
+            LOGGER.info("登录限流命中 dim={} ip={}", blocked, clientIp);
             return ResponseEntity.status(429)
                     .body(CommonResult.failed(com.dev.mall.component.AdminLoginRateLimiter.Verdict.TOO_MANY));
         }

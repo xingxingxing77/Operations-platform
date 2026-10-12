@@ -3338,3 +3338,47 @@ M2 摘封顶传递（cap 恒 null）⇒ 单测 **1 failed**；M3 XML `>=` 改 `>
 - ⚪ **本批未做**：起 admin JVM 真登录看 `menus` 数组（可选加强件）；其契约点「`name` 逐字 `aiMarketing`」已现读命中（`permission.ts:42` 按 `name` 对齐）。
 
 **基线**：`baseline_gate` **474 → 485**；`baseline_it_combined` **287** 照引（本批零 IT 改动、未起枪）；`baseline_mallai_pytest` **859** 照引（零 `mall-ai` 改动）。
+
+## 136. 批334 · ① 两格翻面（登录限流 ip 维 + 日志面 IP）与限流四值显式化 门禁 485 → **498**
+
+**是什么**：用户令「做完①② 这两个项目就算彻底完工」⇒ ① 的两格 = 限流旋钮 + 日志面旋钮。**两格都不是"改值"，是同一类翻面**：解析 XFF 的**前置**（网关会洗）已由批329 兑现，而这两处还在用「网关地址」当客户端标识 —— 与批332 热搜去重同一类洞。
+
+**落码**（三处，全在本仓）：
+| 处 | 旧 | 新 |
+|---|---|---|
+| `UmsAdminController.java:80` | `loginRateLimiter.blockedReason(username, request.getRemoteAddr())` | `…blockedReason(username, adminRequestOriginParser.clientIp(request))` |
+| `AdminRequestOriginParser` | 只有 `parseOrigin(request)`（带 DEBUG 留痕） | 加 `clientIp(request)`（**不带留痕**），`parseOrigin` 委托它 ⇒ 每请求仍只有一条 DEBUG |
+| `mall-common` `WebLogAspect.resolveClientIp` | `trust=true` ⇒ 取 XFF **第一跳** | 枚举**全部**头行 ⇒ 取**末跳**，且**仅当对端 ∈ `mall.security.trusted-proxies`** 且末跳是 IP 字面量 |
+
+配置：三服务 `mall.log.trust-forwarded-for` **false → true**（缺省空可信集 ⇒ 与 false 逐字相同 ⇒ 安全）；`mall-portal` 补 `mall.security.trusted-proxies` 键；Nacos 落 `mall-portal-dev.yaml`（1471→1633 B，三行 `ENC(...)` 逐字保留）与 `mall-admin-dev.yaml`（2224→2903 B，四值显式化）。
+
+**单测**：新建 `mall-common/.../log/WebLogClientIpTest` **13 条**（缺省两条 / 总开关 / 单值真拓扑 / 末跳 / 末非空跳 / **多行头枚举** / 负面 / 无头空白 / 非字面量 / CSV 空格 / IPv6 / `looksLikeIpLiteral` 边界）；`WebLogSanitizerTest.clientIpIgnoresForwardedForByDefault` **改写** —— 🔴 它原先钉的正是**不安全形态**（`trust=true` ⇒ 断言 `8.8.8.8`）。
+
+**变异三发（各有牙、互不相交）**：
+
+| 变异 | 红 | 红的条目 |
+|---|---|---|
+| M1 摘「对端 ∈ 可信集」（`\|\| !trustedProxyContains(…)` → 删） | **3** | `defaultConfig_ignoresXff` / `untrustedPeer_forgedXffIsIgnored…` / 旧的 `clientIpIgnoresForwardedForByDefault` |
+| M2 末跳改首跳（内层循环加 `break`） | **2** | `trustedPeer_takesTheLastHop` / `trustedPeer_takesTheLastNonBlankHop` |
+| M3 「枚举全部头行」换成 `getHeader()`（只回第一行） | **1** | `multiLineXffHeaders_enumeratesAllLinesAndTakesTheLast` |
+
+三次复原 sha256 `83739e8bd015c295408600dc178db1f5ca274b91096456c03b91c87d3a5c165c` 逐字相等。
+⚠️ **M2 的边界值得记**：给内层循环加 `break` **不会**弄坏多行头那条（外层 while 继续，下一行会覆盖 `last`）⇒ 多行头必须由 M3 这种「换成 getHeader」的变异来钉。
+
+**门禁**：`mvn -o test` 01:42:12→01:42:51、BUILD SUCCESS / **38.529 s** / `F=E=S=0`；逐模块 `45+0+149+48+240+0+16` = **498**（485 → 498；+13 全属本批，`mall-common` **32 → 45**）。改过 `mall-common` ⇒ 先 `mvn -o install -pl mall-common,mall-mbg`（真仓 jar 01:41）。
+
+**工件预检（§8 纪律）**：admin jar 里 `AdminRequestOriginParser.class`/`UmsAdminController.class` = 01:42；**portal fat jar 内嵌的 `mall-common-1.0-SNAPSHOT.jar` = 01:41**（不是旧件），且 `javap` 现读其 `WebLogAspect` 是 `resolveClientIp(HttpServletRequest, boolean, String)` **新三参签名**。
+
+**活体**（起 mysql/redis/nacos/mongo/rabbitmq 五容器 + 网关/portal/admin 三 JVM；portal 8085 / admin 8080 / 网关 8201）：
+
+| 臂 | 读数 |
+|---|---|
+| **A** `.2`/`.3` 绑源经网关打 `GET /mall-portal/home/serverTime` | portal 日志 `ip='127.0.0.2'` / `ip='127.0.0.3'`（**同屏对照** admin 的 `login-origin peer=192.168.100.1` ⇒ 对端确是网关，记的却是真客户端） |
+| **B** `.2`/`.3` **直连** :8085 带伪造 `8.8.8.8`/`9.9.9.9` | 日志四行全是对端 `127.0.0.2 ×2 / 127.0.0.3 ×2`；**伪造值进日志 0 行** |
+| **C** `.2`/`.3` 经网关打 `/mall-admin/admin/login` | Redis DB5 出现 `ip:127.0.0.2` + `ip:127.0.0.3`（**两枚按源桶**）+ `ipacct:…`；**网关地址当桶键 = 0 枚** |
+| **D** 直连 :8080 带伪造 | `login-origin peer=127.0.0.2 xff=8.8.8.8 ⇒ 127.0.0.2`（负面仍钉死） |
+| **E** 旋钮现证 | 临时 `ip-per-window: 2` + 重启 admin ⇒ `.4` 同源 3 发 = **200/200/429**，日志 `登录限流命中 dim=ip ip=127.0.0.4`、body `code:42901`；随后值还原 40 |
+
+**①c 结论（说白）**：四值**数值未改**（无流量证据支持移动），改的是它们**作用的维度** —— 翻面后 ip 维恢复**每客户端**粒度，三档"每对端 / 每账号 / 每对端+账号"的设计含义才真正成立。🔴 且四值**只在构造期读**（无 `@RefreshScope`）⇒ **改值必须重启 mall-admin**，这条写进了 Nacos 注释。
+
+**未做（刻意）**：三轴（admin 解析器 / search 解析器 / mall-common 日志解析）仍是**三份同形实现**，本批不合并（合并要动两个已落地且带判据的类）⇒ 登记为点名债：改口径要三处同改。

@@ -58,9 +58,15 @@ public class WebLogAspect {
     public void webLog() {
     }
 
-    /** true 时取 X-Forwarded-For 的第一跳。**默认必须 false**：网关没配 trusted-proxies，客户端自带什么就是什么 */
+    /**
+     * 批334 翻面：本开关只决定「**允不允许采信** XFF」；采信与否还要过**可信代理集**（见 {@link #resolveClientIp}）。
+     * 缺省空可信集 ⇒ 与 false 逐字相同 ⇒ 仓库缺省写 true 也是安全的。
+     */
     @Value("${mall.log.trust-forwarded-for:false}")
     private boolean trustForwardedFor;
+    /** 可信代理集（逗号分隔、精确匹配；与来源轴 / 热搜轴**同名键**）。空 = 恒取对端地址。 */
+    @Value("${mall.security.trusted-proxies:}")
+    private String trustedProxies;
     /** 单个字符串值入日志前的截断长度，防大响应（搜索结果页）把日志文件撑爆 */
     @Value("${mall.log.max-value-chars:2000}")
     private int maxValueChars;
@@ -75,17 +81,70 @@ public class WebLogAspect {
     private boolean logResult;
 
     /**
-     * 实测：`getRemoteUser()` 在没有容器级认证时恒为 null（T-37），日志里的 ip 字段一直是空的。
-     * 可信代理链没配好之前只信 servlet 层的对端地址，与 D27 同一条口径。
+     * 批334 翻面：**只有对端 ∈ 可信代理集**才采信 `X-Forwarded-For`，且取**末跳**；否则一律退回对端地址。
+     * 与 `mall-admin` 的 `AdminRequestOriginParser`、`mall-search` 的 `SearchClientIpResolver` **同形**（三轴一口径）。
+     *
+     * <p>⛔ 旧形是「开关一开就取**第一跳**」：在网关不洗 XFF 的年代，那等于把日志里的来路交给客户端自填
+     * （伪造 `8.8.8.8, 9.9.9.9` 就记成 8.8.8.8）。批329 起网关 `ForwardedHeadersSanitizer` 已把 XFF
+     * 改写成**本跳真实对端** ⇒ 现在可以采信，但只能对**可信对端**采信、且取**末跳**。
+     *
+     * <p>🔴 必须枚举**全部** XFF 头行：servlet `getHeader()` 只回第一行，多行头形态下用它等于取了伪造值（批325 C2 现证）。
+     * 缺省空可信集 ⇒ 恒取对端地址 ⇒ 与开关 false 时**逐字相同**。
+     *
+     * <p>实测（2026-09-22 统一步验）：`getRemoteUser()` 在没有容器级认证时恒为 null（T-37），日志里的 ip 字段一直是空的。
      */
-    static String resolveClientIp(HttpServletRequest request, boolean trustForwardedFor) {
-        if (trustForwardedFor) {
-            String xff = request.getHeader("X-Forwarded-For");
-            if (StrUtil.isNotBlank(xff)) {
-                return xff.split(",")[0].trim();
+    static String resolveClientIp(HttpServletRequest request, boolean trustForwardedFor, String trustedProxies) {
+        String peer = request.getRemoteAddr();
+        if (!trustForwardedFor || !trustedProxyContains(trustedProxies, peer)) {
+            return peer;
+        }
+        String last = null;
+        java.util.Enumeration<String> all = request.getHeaders("X-Forwarded-For");
+        while (all.hasMoreElements()) {
+            String v = all.nextElement();
+            if (v == null || v.isBlank()) {
+                continue;
+            }
+            for (String hop : v.split(",")) {
+                String t = hop.trim();
+                if (!t.isEmpty()) {
+                    last = t;
+                }
             }
         }
-        return request.getRemoteAddr();
+        return looksLikeIpLiteral(last) ? last : peer;
+    }
+
+    /** 可信集是逗号分隔的精确匹配表；空/空串一律视为「谁都不信」。 */
+    private static boolean trustedProxyContains(String trustedProxies, String peer) {
+        if (peer == null || trustedProxies == null || trustedProxies.isBlank()) {
+            return false;
+        }
+        for (String t : trustedProxies.split(",")) {
+            if (peer.equals(t.trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 落字校验：只收 IP 字面量字符集（IPv4/IPv6 文本形态），且不超长（IPv6 文本最长 45）。
+     * ⛔ 不做完整解析 —— 目的是"别把任意字符串写进日志的 ip 字段"；真正的合法性由网关改写保证。
+     */
+    static boolean looksLikeIpLiteral(String s) {
+        if (s == null || s.isEmpty() || s.length() > 45) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+                    || c == '.' || c == ':' || c == '%';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -168,7 +227,7 @@ public class WebLogAspect {
             sensitiveKeys.addAll(annotated);
         }
         webLog.setBasePath(StrUtil.removeSuffix(urlStr, URLUtil.url(urlStr).getPath()));
-        webLog.setIp(resolveClientIp(request, trustForwardedFor));
+        webLog.setIp(resolveClientIp(request, trustForwardedFor, trustedProxies));
         webLog.setMethod(request.getMethod());
         //入参与响应体都可能带凭据（/sso/login 的 password、/sso/getAuthCode 的验证码、/sso/login 响应里的 token），
         //改前是全量原样落盘 ⇒ 只能在这里过一遍脱敏 + 截断，且必须返回新树（不能就地改响应对象）

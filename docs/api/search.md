@@ -163,7 +163,7 @@ spike 三件套（五步跑绿才动业务代码，命令与断言在 `logs/2026
 
 **共享状态复原**：热搜 60s 窗 + 20 词配额 + 热词 ZSET 都是共享的 ⇒ 本批八个测试词全带 `b332` 前缀，跑完逐词 `ZREM`（8 次各返回 1）：`mall-dev:search:hotwords` 的 `ZCARD` **20 → 12**、残留 `b332` 词 **0**、原有 12 词与分值逐字未动；dedup 键自带 60s TTL 已老化。
 
-⛔ **本批没动的**：`/search/simple` 仍**不记**热搜（`EsProductController.java:71` 那句口径不变）；日志面旋钮 `mall.log.trust-forwarded-for` 仍是 `false`（`application.yml:92`，属另一格，⛔ 别顺手打开）；其他服务的 XFF 行为一律未动。
+⛔ **本批没动的**：`/search/simple` 仍**不记**热搜（`EsProductController.java:71` 那句口径不变）；~~日志面旋钮 `mall.log.trust-forwarded-for` 仍是 `false`（`application.yml:92`，属另一格，⛔ 别顺手打开）~~ ⇒ 🔴 **2026-10-13 批334 已翻**（那一格已做：`WebLogAspect` 改成与三轴同口径 —— 对端 ∈ `mall.security.trusted-proxies` 才取 XFF **末跳**、否则退回对端；`application.yml:92` 现为 `true`，见 D101 批334 块）；其他服务的 XFF 行为一律未动。
 
 ## 7. BUG-B5 带来的变更（2026-09-21 18:3x~18:5x 改码 → **23:30~23:46 统一步验已实测**）—— ✅ 行为判据已跑出真实读数（下表是代码事实，读数在 §7.3）
 

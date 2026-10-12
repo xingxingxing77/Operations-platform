@@ -187,7 +187,7 @@ mall:
     max-page-size: 100 #列表接口 pageSize 上界，由 mall-common 的 RequestParamGuardInterceptor 统一拦
     max-batch-ids: 200 #?ids= 批量操作单次条数上界
   log:
-    trust-forwarded-for: false #🔴 打开前必须先给网关配 trusted-proxies，否则日志里的 ip 由客户端自填（D27）
+    trust-forwarded-for: true #批334 翻面：本开关只决定「允不允许采信 XFF」，采信还要过 mall.security.trusted-proxies（对端 ∈ 可信集才取**末跳**）；缺省空集 ⇒ 与 false 逐字相同，故仓库缺省可以安全写 true
     max-value-chars: 2000 #单个字符串值入日志前的截断长度
     sensitive-keys: '' #追加的精确敏感键名（逗号分隔），默认表见 WebLogSanitizer.DEFAULT_EXACT_KEYS
 logstash:

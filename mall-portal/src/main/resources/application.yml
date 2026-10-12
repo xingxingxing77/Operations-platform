@@ -171,6 +171,12 @@ sa-token:
 mall:
   internal:
     token: ${MALL_INTERNAL_TOKEN} #服务间内部凭据（D41）：真值只在 Nacos/环境变量。刻意不给默认值 ⇒ 没配就起不来，不会悄悄变成「凭据等于空串」
+  security:
+    # 批334 · 三轴一口径（来源轴 / 热搜轴 / 日志面）：可信代理集（对端地址精确匹配，逗号分隔；env 可覆盖）。
+    # 对端 ∈ 本集 ⇒ 日志面（mall-common 的 WebLogAspect）取 X-Forwarded-For **末跳**；否则忽略 XFF、退回对端。
+    # 空 = 恒取对端地址 ⇒ 与翻面前逐字相同（仓库缺省恒空 = 安全可移植）。前置已由批329 兑现：
+    # 网关 ForwardedHeadersSanitizer 丢弃客户端携带的 XFF、改写为本跳真实对端。本机 dev 的值只活 Nacos，⛔ 不进仓库。
+    trusted-proxies: ${MALL_PORTAL_TRUSTED_PROXIES:}
   ai:
     ticket-ttl-seconds: 300 #批66-2 短期票有效期。契约（plan/04 §6 冻结表）把 expiresIn 钉死在 300，改这一行=改契约，要两端同批
     # A5：评价分析口（mall-ai）的基址。空串 = 该功能未开（评价提交照常、六列保持 NULL），⛔ 不是起不来
@@ -220,7 +226,7 @@ mall:
     max-page-size: 100 #列表接口 pageSize 上界，由 mall-common 的 RequestParamGuardInterceptor 统一拦
     max-batch-ids: 200 #?ids= 批量操作单次条数上界
   log:
-    trust-forwarded-for: false #🔴 打开前必须先给网关配 spring.cloud.gateway.trusted-proxies，否则日志里的 ip 由客户端自填（D27 同一条教训）
+    trust-forwarded-for: true #批334 翻面：本开关只决定「允不允许采信 XFF」，采信还要过 mall.security.trusted-proxies（对端 ∈ 可信集才取**末跳**）；缺省空集 ⇒ 与 false 逐字相同，故仓库缺省可以安全写 true
     max-value-chars: 2000 #单个字符串值入日志前的截断长度，防搜索结果页这类大响应撑爆文件
     sensitive-keys: '' #追加的精确敏感键名（逗号分隔），默认表见 WebLogSanitizer.DEFAULT_EXACT_KEYS
 minio:

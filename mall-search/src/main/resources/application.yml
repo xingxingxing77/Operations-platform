@@ -89,7 +89,7 @@ mall:
     max-batch-ids: 200 #?ids= 批量操作单次条数上界
   log:
     log-result: false #🔴 搜索响应是整页文档，序列化整棵树不值当；只记入参与耗时
-    trust-forwarded-for: false #打开前必须先给网关配 trusted-proxies（D27）
+    trust-forwarded-for: true #批334 翻面：本开关只决定「允不允许采信 XFF」，采信还要过 mall.security.trusted-proxies（对端 ∈ 可信集才取**末跳**）；缺省空集 ⇒ 与 false 逐字相同，故仓库缺省可以安全写 true
     max-value-chars: 1000 #入参里的关键词之类，比 portal 再收一点
     sensitive-keys: ''
 management:

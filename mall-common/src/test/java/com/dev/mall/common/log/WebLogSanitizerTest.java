@@ -132,9 +132,11 @@ class WebLogSanitizerTest {
         request.addHeader("X-Forwarded-For", "8.8.8.8, 9.9.9.9");
 
         // 默认不信任：伪造的 XFF 不能决定日志里记的来路（D27 实测过网关原样透传）
-        assertEquals("192.168.100.1", WebLogAspect.resolveClientIp(request, false));
-        // 显式开了才取第一跳
-        assertEquals("8.8.8.8", WebLogAspect.resolveClientIp(request, true));
+        assertEquals("192.168.100.1", WebLogAspect.resolveClientIp(request, false, ""));
+        // 🔴 批334 翻面：开关打开也**不再**取第一跳 —— 对端不在可信集 ⇒ 照样退回对端
+        //    （旧形在这里把来路记成客户端自填的 8.8.8.8；本条断言就是那次翻面的钉子）
+        assertEquals("192.168.100.1", WebLogAspect.resolveClientIp(request, true, ""));
+        assertEquals("192.168.100.1", WebLogAspect.resolveClientIp(request, true, "127.0.0.9"));
         // 改前的写法：容器级认证不存在时恒为 null，日志的 ip 字段一直是空的
         assertNull(request.getRemoteUser());
         assertFalse(WebLogSanitizer.isSensitive("pageSize", WebLogSanitizer.DEFAULT_EXACT_KEYS));

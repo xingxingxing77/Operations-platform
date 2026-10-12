@@ -32,8 +32,13 @@ import java.util.Locale;
  *       计数是**可重数状态**，宁松毋断 —— 登录口不许被观测/缓存面拖死（批79 同族）。</li>
  * </ul>
  *
- * <p>⚠️ 键里的 IP = `request.getRemoteAddr()`（与来源轴同口径；经网关时它是网关地址 —— 每客户端粒度
- * 要等 D101 的启用路径拍板，本组件不读 XFF）。
+ * <p>🔴 **批334 翻面**：键里的 IP 由调用方传入 —— 现在是 `AdminRequestOriginParser.clientIp(request)`
+ * （**对端 ∈ `mall.security.trusted-proxies` 才取 XFF 末跳**，与 Sentinel 来源轴**同一枚值**），
+ * ⛔ 不再传 `request.getRemoteAddr()`。翻面前经网关时它是**网关地址** ⇒ ip 维（40/min）退化成
+ * **全体用户共享的全局上限**（一个人打满 = 全场登录被挡）；precondition（网关会洗 XFF）由批329 兑现、
+ * 本组件与另两轴（来源轴 / 热搜去重）现在**三轴一口径**。
+ *
+ * <p>⚠️ 三个上限值仍是保守缺省（可运维调，见 D101）；本组件**不自己解析** XFF（解析只有一处，避免多份口径）。
  */
 @Component
 public class AdminLoginRateLimiter {

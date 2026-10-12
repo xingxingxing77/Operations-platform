@@ -1823,4 +1823,13 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 - **变异**：M1 摘「对端 ∈ 可信集」⇒ 单测红 **2**（正是两条负面判据）；M2 末跳改首跳 ⇒ 红 **3**；两次复原 sha256 `096c819851a86465…ebe1a86` 逐字相等。
 - 门禁 **474 → 485**（+11 = 新 `SearchClientIpResolverTest`；BUILD SUCCESS / 52.318 s；逐模块 `32+0+149+48+240+0+16` 求和自证）。
 - 🔴 **两处刻意不共享代码**：`looksLikeIpLiteral` 与末跳解析在 admin / search 各有一份同形实现 ⇒ 提到 `mall-common` 会牵动全部下游工件（§5 的 install 纪律）却只省十几行，故**不提取**；改口径要两处同改（已写进类注释）。
-- ⛔ **仍未翻的（另一格，非本件）**：日志面旋钮 `mall.log.trust-forwarded-for` 三个服务都还是 `false`（`WebLogAspect:61` 取的是 XFF **第一跳**，与本件的末跳口径不同 ⇒ 打开前要单独裁）。
+- ⛔ ~~**仍未翻的（另一格，非本件）**：日志面旋钮 `mall.log.trust-forwarded-for` 三个服务都还是 `false`（`WebLogAspect:61` 取的是 XFF **第一跳**，与本件的末跳口径不同 ⇒ 打开前要单独裁）。~~ ⇒ 🔴 **批334 已翻**（见下）。
+
+**✅ 2026-10-13 批334 落地读数（用户令「做完①② 这两个项目就算彻底完工」⇒ ① 的两格 = 限流旋钮 + 日志面旋钮，同批翻）**：
+- **①a 登录限流 ip 维翻面**：`UmsAdminController` 现传 `AdminRequestOriginParser.clientIp(request)`（**对端 ∈ `mall.security.trusted-proxies` 才取 XFF 末跳**），⛔ 不再传 `request.getRemoteAddr()`。**这不是"改值"而是修洞**：经网关时对端恒为网关地址 ⇒ 三维里的 ip 维（40/min）退化成**全体用户共享的全局上限**（一个人打满 = 全场登录被挡）；其前置（网关会洗 XFF）已由批329 兑现 ⇒ 与热搜去重（批332）**同一类翻面**。给解析器加了**不带留痕**的 `clientIp(request)`、`parseOrigin` 委托它（避免每请求两条 DEBUG）；两者**必须同口径**，否则会出现"挡的是 A、日志记的是 B"。
+- **①b 日志面翻面**：`mall-common` 的 `WebLogAspect.resolveClientIp` 旧形是「开关一开就取**第一跳**」—— 伪造 `8.8.8.8, 9.9.9.9` 就记成 8.8.8.8（**旧测试正钉着这个不安全形态**，本批改掉）。现改为与另两轴同形：枚举**全部** XFF 头行、取**末跳**、仅当对端 ∈ 可信集且末跳是 IP 字面量。三服务 `mall.log.trust-forwarded-for` **false → true**（缺省空可信集 ⇒ 与 false 逐字相同 ⇒ 仓库缺省写 true 安全）；`mall-portal` 补 `mall.security.trusted-proxies` 键。
+- **①c 限流四值显式化**：四值（window 60 / acct 10 / ip 40 / ip+acct 5）此前**只存在于代码缺省**（运维在配置中心看不见）⇒ 显式落进 Nacos `mall-admin-dev.yaml`（2224→2903 B）。🔴 **本组件在构造期读这四个值（无 `@RefreshScope`）⇒ 改完必须重启 mall-admin**。**数值本身未改**（无流量证据支持移动它们）—— 本批改的是它们**作用的维度**。
+- **判据**：单测 `WebLogClientIpTest` **13** 条（新增）+ `WebLogSanitizerTest` 那条旧断言改形；**变异三发**各有牙且互不相交 —— M1 摘「对端 ∈ 可信集」⇒ 红 **3**（两条负面 + 旧测试那条）、M2 末跳改首跳（单行）⇒ 红 **2**、M3「枚举全部头行」换成 `getHeader()` ⇒ 红 **1**（多行头那条）；三次复原 sha256 `83739e8b…` 逐字相等。
+- **活体**（起 mysql/redis/nacos/mongo/rabbitmq + 网关/portal/admin 三 JVM）：portal 经网关两源 ⇒ 日志 `ip=127.0.0.2 / 127.0.0.3`（**同屏对照** admin 的 `login-origin peer=192.168.100.1` ⇒ 对端确是网关、记的却是真客户端）；直连带伪造 `8.8.8.8/9.9.9.9` ⇒ 记**对端**、伪造值进日志 **0** 行；限流键两源两枚 `ip:127.0.0.2`/`ip:127.0.0.3`（网关地址当键 **0** 枚）；**旋钮现证可调** —— 临时把 `ip-per-window` 设 2、重启 admin，同源 3 发 ⇒ **200/200/429**（`dim=ip ip=127.0.0.4`、`code:42901`），随后把值还原成 40。
+- 门禁 **485 → 498**（+13 = 新 `WebLogClientIpTest`；`mall-common` 32 → 45；BUILD SUCCESS / 38.529 s / F=E=S=0）。改过 `mall-common` ⇒ 已 `mvn -o install -pl mall-common,mall-mbg`（真仓 jar 现读 01:41），且**工件预检**证过 portal fat jar 内嵌的 `mall-common-1.0-SNAPSHOT.jar` 是 01:41 新件、`WebLogAspect` 是新三参签名。
+- ⚠️ **三轴仍是三份同形实现**（admin 解析器 / search 解析器 / mall-common 的日志解析）：本批**刻意不合并**（合并要动两个已落地且带判据的类，收益只是少两份十几行）⇒ 登记为点名债：**改口径要三处同改**。

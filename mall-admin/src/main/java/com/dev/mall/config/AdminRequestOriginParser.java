@@ -51,8 +51,25 @@ public class AdminRequestOriginParser implements RequestOriginParser {
     @Override
     public String parseOrigin(HttpServletRequest request) {
         String peer = request.getRemoteAddr();
-        // 🔴 批325 实测（C2）：网关追加以**多行头**到达 —— servlet `getHeader()` 只回第一行，
-        //    直接用它等于把伪造头当末跳。⇒ 必须枚举**全部** XFF 行再拼链（与代理链的语义一致）。
+        String chain = xffChain(request);
+        String origin = resolve(peer, chain);
+        // 安全判定留痕（DEBUG）：登录口低频，这一行是限流分桶的审计轨迹；⛔ 不打凭据类字段。
+        LOGGER.debug("login-origin peer={} xff={} ⇒ {}", peer, chain, origin);
+        return origin;
+    }
+
+    /**
+     * 批334：**不带留痕的同一口径解析**，给登录限流器用 —— 限流器的 ip 维要在同一个请求里再要一次
+     * 这个值，走 {@link #parseOrigin} 会每请求多打一条 DEBUG。⛔ 两者必须**同口径**：限流分桶的 ip 维
+     * 与 Sentinel 来源轴用的是同一个"真实客户端"，分开了就会出现"挡的是 A、日志记的是 B"。
+     */
+    public String clientIp(HttpServletRequest request) {
+        return resolve(request.getRemoteAddr(), xffChain(request));
+    }
+
+    /** 🔴 批325 实测（C2）：网关追加以**多行头**到达 —— servlet `getHeader()` 只回第一行，
+     *    直接用它等于把伪造头当末跳。⇒ 必须枚举**全部** XFF 行再拼链（与代理链的语义一致）。 */
+    private static String xffChain(HttpServletRequest request) {
         java.util.Enumeration<String> all = request.getHeaders("X-Forwarded-For");
         StringBuilder chain = new StringBuilder();
         while (all.hasMoreElements()) {
@@ -64,10 +81,7 @@ public class AdminRequestOriginParser implements RequestOriginParser {
                 chain.append(v);
             }
         }
-        String origin = resolve(peer, chain.length() == 0 ? null : chain.toString());
-        // 安全判定留痕（DEBUG）：登录口低频，这一行是限流分桶的审计轨迹；⛔ 不打凭据类字段。
-        LOGGER.debug("login-origin peer={} xff={} ⇒ {}", peer, chain, origin);
-        return origin;
+        return chain.length() == 0 ? null : chain.toString();
     }
 
     /** 包内可见：给单测直接喂 (peer, xff) 对，不必起 HTTP。 */
