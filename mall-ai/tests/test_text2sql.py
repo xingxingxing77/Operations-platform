@@ -220,19 +220,21 @@ async def test_always_empty_generation_is_bounded():
 # --------------------------------------------------------------------- 预算档（批314·TB2）
 
 
-async def test_default_budget_is_8000_and_is_forwarded_to_the_model():
-    """默认上限 = **8000**（防跑飞那道闸的现值）且**真的被传下去**（`_collect` 的 `max_tokens=self._max_tokens`）。
+async def test_default_budget_is_4000_and_is_forwarded_to_the_model():
+    """默认上限 = **4000**（防跑飞那道闸的现值）且**真的被传下去**（`_collect` 的 `max_tokens=self._max_tokens`）。
 
-    为什么要这两条：① 常量从 1200 → 200000 → 8000 三次改动里，前两次**没有任何判据钉住它** ⇒ 值可以再次静默漂走；
+    为什么要这两条：① 常量 1200 → 200000 → 8000 → 4000 四次改动里，前两次**没有任何判据钉住它** ⇒ 值可以再次静默漂走；
     ② 「常量对了、但没传下去」是同一类假绿（上限写进常量、发出去的却是空 kwargs = 闸没接上）——
     TB1 已现证"预算偏小会出 `finish_reason=length` 的空正文"，闸没接上时这条防线无声消失。
+    4000 的来路：TB4 四档对照（1200/4000/8000/12000，预登记 `evals/text2sql_budget_PREREG.md`）——
+    1200 截断率 9.09% 不胜任、4000/8000/12000 截断率全 0 ⇒ 取"最小合规档"。
     """
     from app.text2sql import DEFAULT_MAX_TOKENS
 
-    assert DEFAULT_MAX_TOKENS == 8_000
+    assert DEFAULT_MAX_TOKENS == 4_000
     llm = _ScriptedLlm([(GOOD_QUERY,)])
     await Text2SqlPlanner(llm).plan("卖得最好的 5 个商品是什么")
-    assert llm.maxtokens == [8_000], "默认建的规划器要把 8000 传给 llm"
+    assert llm.maxtokens == [4_000], "默认建的规划器要把 4000 传给 llm"
     llm2 = _ScriptedLlm([(GOOD_QUERY,)])
     await Text2SqlPlanner(llm2, max_tokens=1234).plan("卖得最好的 5 个商品是什么")
     assert llm2.maxtokens == [1234], "显式传的上限也必须被原样带下去"
@@ -246,21 +248,25 @@ async def test_length_truncation_escalates_budget_and_never_echoes():
 
     ① 正文非空但截断在 JSON 中途（TB1 的 `S4#1`，c=30）⇒ 第二发预算 ×2（8000 → 16000）、messages 逐字不动、拿到对象；
     ② 正文空 + `ct` 吃满上限（TB1 的 A06/A07）⇒ 同样加预算重发；两次都截断 ⇒ 抛且带 `retry_reason='A-length'`。
-    """
-    from app.text2sql import PlannerUnavailable
 
+    ⚠️ 期望值从 `DEFAULT_MAX_TOKENS` **推导**（首版写死 8000/16000，TB4 把常量调到 4000 时当场红 ——
+    那条红是"判据里有第二处硬编码"，不是行为回归；常量本身的钉子由预算档那条判据管）。
+    """
+    from app.text2sql import _RETRY_BUDGET_CEILING, DEFAULT_MAX_TOKENS, PlannerUnavailable
+
+    doubled = min(DEFAULT_MAX_TOKENS * 2, _RETRY_BUDGET_CEILING)
     partial = '{"view":"v_ai_product_overview","columns":'
     llm = _ScriptedLlm([(partial,), (GOOD_QUERY,)], finish_reasons=("length", "stop"))
     got = await Text2SqlPlanner(llm).plan("卖得最好的 5 个商品是什么")
     assert got.view == "v_ai_product_overview"
-    assert llm.maxtokens == [8_000, 16_000], "截断 ⇒ 预算翻倍再发（上限 16000）"
+    assert llm.maxtokens == [DEFAULT_MAX_TOKENS, doubled], "截断 ⇒ 预算翻倍再发（上限 16000）"
     assert llm.calls[0] == llm.calls[1], "⛔ 不回灌半截 JSON：原样重发"
 
     llm2 = _ScriptedLlm([("",)], finish_reasons=("length",))
     with pytest.raises(PlannerUnavailable) as ei:
         await Text2SqlPlanner(llm2).plan("卖得最好的 5 个商品是什么")
     assert ei.value.retry_reason == "A-length"
-    assert llm2.maxtokens == [8_000, 16_000], "空正文 + fr=length 也走高预算那条路"
+    assert llm2.maxtokens == [DEFAULT_MAX_TOKENS, doubled], "空正文 + fr=length 也走高预算那条路"
     assert len(llm2.calls) == 2
 
 

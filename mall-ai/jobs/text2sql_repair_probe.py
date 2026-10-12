@@ -1,5 +1,9 @@
 """批310：真模型下 `text2sql` 形状修复轮的**实测枪**（补批309 那个 🟡）——**带 CNY 总闸**。
 
+批314·TB4 扩展：逐发留观测（`{maxTokens, finish, outcome, usage, costCny}`）+ 每 plan 成本 +
+**六栏汇总**（空正文率/形状成功率/截断率/重试成功率/平均成本/P95 成本）—— 四档预算对照用。
+预登记：`evals/text2sql_budget_PREREG.md`（跑前落笔）；六栏定义与决策规则以那份为准。
+
 判据与门槛**跑之前**已落笔在 `evals/text2sql_repair_PREREG.md`，⛔ 跑完不改。
 
 🔴 本枪与离线判据的分工（⛔ 别拿它替代那 7 条）：
@@ -23,6 +27,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -94,15 +99,41 @@ ARM_B_QUESTION = "卖得最好的 5 个商品是什么"
 
 
 class _CountingPlanner(Text2SqlPlanner):
-    """臂 A 用：只数 `_generate` 发了几发（真代码，一字不改）。"""
+    """臂 A 用：只数 `_generate` 发了几发（真代码，一字不改）+ **逐发留一份观测**（TB4 六栏的原料）。
+
+    观测行只记**真发出的**（臂 B 那条被替换的首发不算发）：`maxTokens` 是这一发实际带的预算
+    （A 类截断重发时会被 TB3 翻倍）⇒ 由它才能看出"发到第几发时预算已经加过"。
+    """
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.generates = 0
+        self.sends: list[dict] = []
+
+    def _note(self, *, budget: int | None, outcome: str) -> None:
+        usage = getattr(self._llm, "last_usage", None) or {}
+        pt = usage.get("prompt_tokens")
+        ct = usage.get("completion_tokens")
+        self.sends.append({
+            "maxTokens": budget,
+            "finish": getattr(self._llm, "last_finish_reason", None),   # TB3 的观测位
+            "outcome": outcome,
+            "promptTokens": pt,
+            "completionTokens": ct,
+            "costCny": None if pt is None else round(
+                (pt * PRICE_IN_PER_1M + (ct or 0) * PRICE_OUT_PER_1M) / 1e6, 6),
+        })
 
     async def _generate(self, messages: list[dict], *, max_tokens: int | None = None) -> str:
         self.generates += 1
-        return await super()._generate(messages, max_tokens=max_tokens)
+        budget = max_tokens if max_tokens is not None else self._max_tokens
+        try:
+            raw = await super()._generate(messages, max_tokens=max_tokens)
+        except PlannerUnavailable as e:
+            self._note(budget=budget, outcome=f"error:{e}")
+            raise
+        self._note(budget=budget, outcome="ok")
+        return raw
 
 
 class _FirstShotBroken(_CountingPlanner):
@@ -110,6 +141,10 @@ class _FirstShotBroken(_CountingPlanner):
 
     🔴 这是本枪能做到的最强形状：回灌的消息由**真 `plan()`** 装配（不是本文件重写一遍），
     ⇒ 被测物 = 真回灌装配 + 真模型回应；唯一被替换的是"模拟的首发失败"本身。
+
+    ⚠️ TB4 修正（工装缺陷，现成教训）：其后每一发必须走 **`_CountingPlanner._generate`**（带观测的父类），
+    ⛔ 不能直穿 `Text2SqlPlanner._generate` —— 首跑就是直穿，臂 B 的真发全没进 `sends`，
+    六栏的分母只剩臂 A（11 vs 实发 35）⇒ 那一枪作废重跑。
     """
 
     def __init__(self, *args, broken: str, **kwargs) -> None:
@@ -117,10 +152,10 @@ class _FirstShotBroken(_CountingPlanner):
         self._broken = broken
 
     async def _generate(self, messages: list[dict], *, max_tokens: int | None = None) -> str:
-        self.generates += 1
-        if self.generates == 1:
+        if self.generates == 0:                     # 第一发：本地替换 ⇒ 数一发、⛔ 不记观测（没真发出去）
+            self.generates += 1
             return self._broken
-        return await Text2SqlPlanner._generate(self, messages, max_tokens=max_tokens)
+        return await _CountingPlanner._generate(self, messages, max_tokens=max_tokens)
 
 
 def prompt_chars_est(question: str, *, repair_extra: bool) -> float:
@@ -153,9 +188,9 @@ async def _guarded_plan(planner: Text2SqlPlanner, question: str, *, repair_extra
 async def run(*, go: bool, max_cny: float, max_calls: int, max_tokens: int, trials: int,
               out_path: Path) -> int:
     plan_calls = len(QUESTIONS) + len(BROKEN_SHAPES) * trials
-    print(f"计划：臂 A {len(QUESTIONS)} 发 + 臂 B {len(BROKEN_SHAPES)} 形态 × {trials} 次 "
-          f"= 合计 **最多 {plan_calls} 发**（臂 B 每次最多 2 发：首发是替换的、不进账；"
-          f"但**保险按 2 倍算**：{plan_calls + len(BROKEN_SHAPES) * trials} 发上限）")
+    print(f"计划：臂 A {len(QUESTIONS)} 个 plan + 臂 B {len(BROKEN_SHAPES)} 形态 × {trials} 次 "
+          f"= {plan_calls} 个 plan（臂 B 的首发是**本地替换**的、⛔ 不算发）｜"
+          f"TB3 分流后每 plan 最多 2 真发 ⇒ 发数上限 **{2 * plan_calls}**")
     print(f"单发 max_tokens={max_tokens} | 闸：CNY{max_cny:.2f} / {max_calls} 发 | "
           f"单价 in CNY{PRICE_IN_PER_1M}/1M out CNY{PRICE_OUT_PER_1M}/1M")
     if not go:
@@ -171,19 +206,23 @@ async def run(*, go: bool, max_cny: float, max_calls: int, max_tokens: int, tria
     arm_a: list[dict] = []
     for q in QUESTIONS:
         planner = _CountingPlanner(llm, max_tokens=max_tokens)
+        spent_before = LEDGER.spent_cny
         try:
             obj, stop, gated = await _guarded_plan(planner, q, repair_extra=False, max_tokens=max_tokens)
         except Exception as e:                                          # noqa: BLE001 单发失败不带停整批
-            arm_a.append({"question": q, "error": f"{type(e).__name__}: {e}", "generates": planner.generates})
+            arm_a.append({"question": q, "error": f"{type(e).__name__}: {e}", "generates": planner.generates,
+                          "sends": planner.sends, "costCny": round(LEDGER.spent_cny - spent_before, 6)})
             print(f"  [A] {q[:16]:<16} 环境失败 {type(e).__name__}")
             continue
         if gated:
             print(f"  [A] 闸停：{stop}")
-            arm_a.append({"question": q, "gateStopped": stop, "generates": planner.generates})
+            arm_a.append({"question": q, "gateStopped": stop, "generates": planner.generates,
+                          "sends": planner.sends, "costCny": round(LEDGER.spent_cny - spent_before, 6)})
             break
         row = {"question": q, "shapeOk": obj is not None, "generates": planner.generates,
                "firstShotMalformed": planner.generates > 1,
-               "view": getattr(obj, "view", None), "reason": stop}
+               "view": getattr(obj, "view", None), "reason": stop,
+               "sends": planner.sends, "costCny": round(LEDGER.spent_cny - spent_before, 6)}
         arm_a.append(row)
         print(f"  [A] {q[:16]:<16} 首发合规={row['shapeOk']} 发数={row['generates']} 花费=CNY{LEDGER.spent_cny:.5f}")
 
@@ -197,23 +236,27 @@ async def run(*, go: bool, max_cny: float, max_calls: int, max_tokens: int, tria
             validator_sentence = str(e)
         for trial in range(1, trials + 1):
             planner = _FirstShotBroken(llm, max_tokens=max_tokens, broken=broken)
+            spent_before = LEDGER.spent_cny
             try:
                 obj, stop, gated = await _guarded_plan(planner, ARM_B_QUESTION, repair_extra=True,
                                                       max_tokens=max_tokens)
             except Exception as e:                                      # noqa: BLE001
                 arm_b.append({"shape": shape_id, "trial": trial, "why": why,
                               "validatorSaid": validator_sentence,
-                              "error": f"{type(e).__name__}: {e}", "generates": planner.generates})
+                              "error": f"{type(e).__name__}: {e}", "generates": planner.generates,
+                              "sends": planner.sends, "costCny": round(LEDGER.spent_cny - spent_before, 6)})
                 print(f"  [B] {shape_id}#{trial} 环境失败 {type(e).__name__}")
                 continue
             if gated:
                 print(f"  [B] 闸停：{stop}")
                 arm_b.append({"shape": shape_id, "trial": trial, "gateStopped": stop,
-                              "generates": planner.generates})
+                              "generates": planner.generates,
+                              "sends": planner.sends, "costCny": round(LEDGER.spent_cny - spent_before, 6)})
                 break
             arm_b.append({"shape": shape_id, "trial": trial, "why": why,
                           "validatorSaid": validator_sentence, "repaired": obj is not None,
                           "generates": planner.generates,
+                          "sends": planner.sends, "costCny": round(LEDGER.spent_cny - spent_before, 6),
                           "finalObject": obj.model_dump(by_alias=True) if obj is not None else None})
             print(f"  [B] {shape_id}#{trial} 修回={obj is not None} 发数={planner.generates} "
                   f"累计 CNY{LEDGER.spent_cny:.5f}")
@@ -226,6 +269,40 @@ async def run(*, go: bool, max_cny: float, max_calls: int, max_tokens: int, tria
     #    "**最终**是否合规"，修复成功之后它恒 True。第一版就按 shapeOk 数，把 10 条里那条
     #    真畸形数成了 0（本枪首刷现证并把这一格更正）。
     a_bad = sum(1 for r in a_scored if int(r.get("generates") or 0) > 1)
+
+    # —— TB4 六栏（定义逐字照 evals/text2sql_budget_PREREG.md，跑前已落笔）——
+    all_rows = [*arm_a, *arm_b]
+    scorable = [r for r in all_rows if "error" not in r and "gateStopped" not in r]
+    # 🔴 发级指标的分母 = **全部真发**（含失败 plan 的发）—— 只算"计分 plan 的发"会悄悄把
+    #    "把 plan 打死的空正文/截断"从分母删掉（幸存者偏差；本枪首刷现证过一版，见日志）。
+    all_sends = [s for r in all_rows for s in r.get("sends", [])]
+    finished = [s for s in all_sends if s["finish"] is not None]
+    plans_ok = sum(1 for r in scorable if r.get("shapeOk") or r.get("repaired"))
+    retried = [r for r in all_rows if len(r.get("sends", [])) >= 2]
+    retried_ok = sum(1 for r in retried if r.get("shapeOk") or r.get("repaired"))
+    planner_fail = [r for r in all_rows if str(r.get("error", "")).startswith("PlannerUnavailable")]
+
+    def _p95(values: list[float]) -> float | None:
+        if not values:
+            return None
+        xs = sorted(values)
+        return round(xs[min(len(xs), math.ceil(0.95 * len(xs))) - 1], 6)
+
+    tb4 = {
+        "maxTokens": max_tokens,
+        "plans": len(all_rows), "plansScored": len(scorable), "sends": len(all_sends),
+        "emptyRate": round(sum(1 for s in all_sends if s["outcome"].startswith("error:empty-generation"))
+                           / max(1, len(all_sends)), 4),
+        "shapeSuccessRate": round(plans_ok / max(1, len(scorable)), 4),
+        "truncationRate": round(sum(1 for s in finished if s["finish"] == "length")
+                                / max(1, len(finished)), 4),
+        "retriedPlans": len(retried),
+        "retrySuccessRate": round(retried_ok / len(retried), 4) if retried else None,
+        "plannerFailureRate": round(len(planner_fail) / max(1, len(all_rows)), 4),
+        "avgCostCnyPerPlan": round(sum(r.get("costCny") or 0 for r in scorable) / max(1, len(scorable)), 6),
+        "p95CostCnyPerPlan": _p95([r.get("costCny") or 0 for r in scorable]),
+    }
+
     rep = {
         "prereg": "evals/text2sql_repair_PREREG.md",
         "armA": {"questions": len(QUESTIONS), "scored": len(a_scored), "firstShotMalformed": a_bad,
@@ -240,6 +317,7 @@ async def run(*, go: bool, max_cny: float, max_calls: int, max_tokens: int, tria
         "ledger": LEDGER.snapshot(),
         "priceAssumed": {"inPer1M": PRICE_IN_PER_1M, "outPer1M": PRICE_OUT_PER_1M,
                          "source": "nightly_rules.json（= 平台公示页 2026-10-01 缓存未命中档）"},
+        "tb4": tb4,
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -247,6 +325,10 @@ async def run(*, go: bool, max_cny: float, max_calls: int, max_tokens: int, tria
     if scored:
         print(f"臂B：修回 {repaired}/{len(scored)} = **{rate}**"
               f"{'  修不好的形态：' + ','.join(rep['armB']['failedShapes']) if rep['armB']['failedShapes'] else ''}")
+    print(f"TB4[{max_tokens}] 六栏：空正文率={tb4['emptyRate']} 形状成功率={tb4['shapeSuccessRate']} "
+          f"截断率={tb4['truncationRate']} 重试成功率={tb4['retrySuccessRate']}"
+          f"（{len(retried)} 个 plan 触发过重试） 平均成本=CNY{tb4['avgCostCnyPerPlan']}/plan "
+          f"P95=CNY{tb4['p95CostCnyPerPlan']}/plan ｜ planner 终态失败率={tb4['plannerFailureRate']}")
     print(f"花费：CNY{LEDGER.spent_cny:.5f}（上限 CNY{max_cny:.2f}）发数 {LEDGER.total_calls()}"
           f" 环境失败 {rep['envFailures']} ｜写出 {out_path}")
     return 0
