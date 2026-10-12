@@ -143,8 +143,22 @@ def _mean(per_case: list[dict]) -> dict:
             "relevantAvg": round(sum(c["relevantCount"] for c in per_case) / n, 1)}
 
 
+def pool_filter_overrides(pool_min_id: int) -> dict[str, list[dict]] | None:
+    """`--pool-min-id` ⇒ 商品面候选池的 id 下限闸（①-1 / 批321）。
+
+    0 = 关（返回 `None`，请求体与生产逐字相同）；>0 ⇒ **只给 product 面**加 `range(product_id >= min)`。
+    动机（D100 / 批318 四臂）：标注集引用的合成 id 全在 900001~910000，生产池里那 20 条真商品
+    （id 26-45）**没有标注**却会占 top-k 席位 ⇒ 对照被系统性压低（colloquial -9.02%）。
+    闸只追加在评测器这一侧，⛔ 生产检索不带它（`app/main.py` 从不传 `filter_overrides`）。
+    """
+    if not pool_min_id:
+        return None
+    return {'product': [{'range': {'product_id': {'gte': pool_min_id}}}]}
+
+
 def build_search(es: str, ollama: str, bench_index: str | None, *, top_k: int,
                  rrf_k: int | None = None, field_overrides: dict[str, list[str]] | None = None,
+                 filter_overrides: dict[str, list[dict]] | None = None,
                  rerank_base: str | None = None, rerank_pool: int = 10,
                  rerank_token: str = ""):
     """装配真检索层。类目词表取不到 ⇒ 空表起步（能力降级，看得见），⛔ 不许内置硬编码表。
@@ -152,6 +166,8 @@ def build_search(es: str, ollama: str, bench_index: str | None, *, top_k: int,
     `rrf_k` 给了才覆盖（B4-1 扫描那一格），缺省 = `fusion.DEFAULT_RRF_K` ⇒ 与生产装配点同值。
     `field_overrides` 同理给 B4-2 用（字段权重写在 BM25 请求体里 ⇒ 只能走真链路换）；
     ⛔ 本函数**不自己决定权重**，原样透传给 `HybridSearch`，缺省 `None` = 逐字走 `FACES`。
+    `filter_overrides` 给 ①-1 / 批321 用（候选池限制到标注 id 空间），缺省 `None` = 逐字走生产的
+    两把在售闸；⛔ 同样不自己发明闸，原样透传。
     `rerank_base` 给了才装 L1 精排（B4-3 那一格），缺省 `None` = 不装 ⇒ 与批261 起的基线逐字同形；
     `rerank_pool` = 融合后保留的候选池（= `rrf_merge` 的 top_n、也是两路 recall 宽度），
     ⛔ 只在装了精排时才有意义（`service.py:166`：不装精排时 recall 恒 = k）。
@@ -170,6 +186,7 @@ def build_search(es: str, ollama: str, bench_index: str | None, *, top_k: int,
                         rrf_k=DEFAULT_RRF_K if rrf_k is None else rrf_k,
                         index_overrides=overrides,
                         field_overrides=field_overrides,
+                        filter_overrides=filter_overrides,
                         reranker=reranker, rerank_pool=rerank_pool), client
 
 
@@ -182,6 +199,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--es", default="http://localhost:9200")
     ap.add_argument("--ollama", default="http://127.0.0.1:11434")
     ap.add_argument("--bench-index", default="", help="空 = 走生产三面索引名（阳性对照那一档）")
+    ap.add_argument("--pool-min-id", type=int, default=0,
+                    help="商品面候选池 id 下限（标注空间 = 900000 起；0 = 关 ⇒ 生产形状，①-1 / 批321）")
     ap.add_argument("--k", type=int, default=10)
     ap.add_argument("--rrf-k", type=int, default=0,
                     help="RRF 常数 k；0 = 用 fusion.DEFAULT_RRF_K（生产缺省）")
@@ -206,6 +225,7 @@ def main(argv: list[str] | None = None) -> int:
         return RC_BAD_INPUT
     search, client = build_search(args.es, args.ollama, args.bench_index or None,
                                   top_k=args.k, rrf_k=args.rrf_k or None,
+                                  filter_overrides=pool_filter_overrides(args.pool_min_id),
                                   rerank_base=args.rerank_base or None,
                                   rerank_pool=args.rerank_pool, rerank_token=token)
 
@@ -223,6 +243,7 @@ def main(argv: list[str] | None = None) -> int:
     report["benchIndex"] = args.bench_index or "(生产索引：阳性对照档)"
     report["queriesFile"] = args.queries
     report["rrfK"] = search.rrf_k          # 🔴 存档要写清是哪一档 k 跑出来的（B4 扫描之后这几份档案互相之间就差这一个数）
+    report["poolMinId"] = args.pool_min_id  # 池闸档位（0 = 关）—— 同 rrfK 的理由：档案要自证是哪一档
     report["rerankBase"] = args.rerank_base or "(未装精排)"
     report["rerankPool"] = args.rerank_pool if args.rerank_base else None
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
@@ -230,6 +251,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(json.dumps({"k": report["k"], "rrfK": report["rrfK"], "evaluated": report["evaluated"],
                       "skippedEnv": report["skippedEnv"], "benchIndex": report["benchIndex"],
+                      "poolMinId": report["poolMinId"],
                       "rerankBase": report["rerankBase"], "rerankPool": report["rerankPool"],
                       "rerankAppliedCases": report["rerankAppliedCases"],
                       "rerankCandidates": report["rerankCandidates"],

@@ -69,7 +69,8 @@ class HybridSearch:
                  categories: list[str] | None = None,
                  reranker: CrossEncoderReranker | None = None, rerank_pool: int = 20,
                  index_overrides: dict[str, str] | None = None,
-                 field_overrides: dict[str, list[str]] | None = None) -> None:
+                 field_overrides: dict[str, list[str]] | None = None,
+                 filter_overrides: dict[str, list[dict]] | None = None) -> None:
         """`index_overrides` = `{语料面: 索引名}`，**只给评测器用**（阶段0-3：基准语料灌在专用索引里，
         ⛔ 不碰生产的 `ai_*_vector`）。缺省 `None` = 逐字走 `FACES` 里那份生产索引名 ⇒ 线上行为一字不变。
         生产装配点（`app/main.py`）从不传它，所以线上请求不可能打到基准索引。
@@ -77,6 +78,11 @@ class HybridSearch:
         `field_overrides` = `{语料面: multi_match 的 fields}`，**同样只给评测器用**（B4-2 字段权重扫描：
         权重写在 BM25 请求体里 ⇒ 换权重只能走真链路，接缝必须在这一层）。缺省 `None` = 用 `FACES` 那份，
         生产装配点同样从不传它；⛔ 不许在这里再写一份默认权重（`FACES` 是线上单一来源）。
+
+        `filter_overrides` = `{语料面: [ES filter 子句]}`，**同样只给评测器用**（①-1 / 批321：把候选池
+        限制到标注 id 空间 —— 合成标注 id 全 ≥ 900000，生产池里那 20 条无标注真商品会占 top-k 席位，
+        D100 的 -9.02% 就是这个效应）。缺省 `None` = 一道闸都不追加 ⇒ 请求体与生产逐字相同；
+        生产装配点同样从不传它。
         """
         self.rrf_k = rrf_k
         self.top_k = top_k
@@ -90,6 +96,7 @@ class HybridSearch:
         self._categories = list(categories or [])
         self.index_overrides = dict(index_overrides or {})
         self.field_overrides = {k: list(v) for k, v in (field_overrides or {}).items()}
+        self.filter_overrides = {k: list(v) for k, v in (filter_overrides or {}).items()}
         self._es = {face.key: EsHybrid(client, es_base_url,
                                        index=self.index_overrides.get(face.key, face.index),
                                        rrf_k=rrf_k, top_k=top_k, id_field=face.id_field)
@@ -166,7 +173,8 @@ class HybridSearch:
         recall = max(k, self.rerank_pool) if self._rerank is not None else k
         price_filters = self.price_filters(face, normalized)
         # 一份闸门喂两路：两路各写一遍就允许它们分叉（批267 / B2，与批266 / B1 同一条口径）
-        gates = [*face.filters, *price_filters]
+        # 评测器专属的池闸**追加**在最后（①-1 / 批321）：缺省是空表 ⇒ 这一行与加参数之前逐字同形
+        gates = [*face.filters, *price_filters, *self.filter_overrides.get(face.key, [])]
 
         async def fill() -> dict:
             try:
