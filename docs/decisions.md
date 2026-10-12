@@ -152,6 +152,11 @@
 
 🔴 **2026-10-12 批325 注记（推翻条件实测不成立 · 口径维持）**：本条那句「网关侧配好 `spring.cloud.gateway.trusted-proxies` 并**实测确认它追加真实跳**之后，本服务改回解析 XFF 最后一跳」—— 批325 在本机四组配置下实测：**SCG 4.3.4 只在"客户端没带 XFF"时填入真实对端；带了（含伪造）的一概原样透传，既不追加也不洗** ⇒ 「追加真实跳」**不成立** ⇒ **本条口径维持**（热搜防刷继续 `getRemoteAddr()`，不解析 XFF）。另两条更正：真键 = `spring.cloud.gateway.server.webflux.trusted-proxies`（扁平键是 3.x 旧位）、值是**正则**非逗号白名单。完整测量表与 fail-closed 裁决见 **D101**；启用前提 = 真 LB 代洗或网关自建 sanitizing filter（新卡）。
 
+🔴 **2026-10-13 批332 注记（本条已被推翻 ⇒ 标题那句口径不再成立）**：上面批325 注记留的启用前提「**网关自建 sanitizing filter**」已由批329 兑现（`ForwardedHeadersSanitizer`：丢弃客户端 XFF、改写为本跳真实对端，order 压在内置过滤器之后 ⇒ 下游看到的末跳恒为真值），本条的**推翻条件因此达成**。⇒ `mall-search` 的热搜去重标识已从「只取 `getRemoteAddr()`」翻为「**对端 ∈ `mall.security.trusted-proxies` 时取 XFF 末跳，否则退回对端**」（新 `config/SearchClientIpResolver`，与 admin 的 `AdminRequestOriginParser` 逐条同形）。
+- **本条的两半要分开读，别一起废**：① 「无条件采信 XFF = 让攻击者自选去重桶」**仍然是对的**（2026-09-20 与批325 两度实测），所以新解析器**保留了「对端不可信 ⇒ XFF 一概不采信」这半**，直连伪造 `8.8.8.8` 的负面臂现读**桶键命中 0**；② 被推翻的只是「**因此只能恒取对端**」这个结论 —— 它的代价（经网关匿名流量共用一个桶、去重退化为「全局每词 60s 一次」）现已消除，活体读数为两源经网关各自分桶（`quota:127.0.0.2` / `quota:127.0.0.3` 两枚）。
+- ⚠️ **缺省仍等于本条原口径**：可信集未配/空 ⇒ 恒取对端地址，与翻面前**逐字相同**（单测前两条钉死）⇒ 未迁移部署零行为变化，本条对它们仍然有效。
+- 读数与配置纪律（真值只在 Nacos、值与本机网络相关、`refreshEnabled=false` 要重启）见 **D101 的批332 块**与 `docs/api/search.md` §6.6。
+
 ## D28 C 端搜索页按「有无关键词」分流两个数据源，不整体切到 ES
 **为什么**：`mall-search` 的索引只装 `delete_status=0 and publish_status=1` 的商品，实测 **20 条**（MySQL `pms_product total=38 / published=20`，`EsProductDao.xml:41`）。而结果页 `pages/product/list.vue` 同时承担**关键词搜索**和**分类浏览**两件事（首页分类带 `?sid=` 进来）。若整页切到 ES，分类浏览的可得集就被索引口径悄悄改写 —— 那是拿一个未经业务确认的搜索口径去改全站的商品可见性。故只让**带关键词**的那条腿走 ES（要的就是它的 ik 分词与 `highlightName`），分类浏览仍走 `mall-portal` 的 `/product/search`。
 **代价（两条，都已在代码里显式处理）**：① 两套分页基并存 —— ES 是 **0 基**、portal 是 **1 基**，且 `CommonPage.restPage(Page)` 回填的 `pageNum` 也是 0 基，换算只能放在 API 边界（`mall-app-web/src/apis/product.ts` 的 `searchEsProductListAPI` 里 `pageNum-1`）；实测不换算时 `keyword=小米&pageSize=6` 发 `pageNum=1` 会得到 `total=6` 但 `list=[]`，即「第一页就空」。② 渲染分支要按字段存在性走（`v-if="item.highlightName"` → `<rich-text>`，否则 `<text>`），两源共用一个 `ProductListItem` 展示子集类型。
@@ -1810,3 +1815,12 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 - **变异**：M1 净化器变 no-op ⇒ 单测红 4；M2 `set` 改 `add` ⇒ 红 2；复原 sha256 `98e6ee63d5e3200c` 逐字相等。
 - 门禁 **468 → 474**（+6 = 新 `ForwardedHeadersSanitizerTest`；BUILD SUCCESS / 30.042 s；逐模块 `32+0+149+37+240+0+16` 求和自证）。
 - ⚠️ **未跟着翻的**：`mall-search` 热搜去重仍 `getRemoteAddr()`（D27 口径维持）—— 它现在**技术上可翻**（同一净化器已保证末跳=真值），但其解析器没有"对端∈可信集"判据，属独立件，⛔ 本批不顺手做（登记可选后续）。
+
+**✅ 2026-10-13 批332 落地读数（那条「未跟着翻的」已翻 ⇒ 启用路径 b 的消费侧从 1 个服务变 2 个）**：
+- **上面那条 ⚠️ 已过期**：`mall-search` 新增 `config/SearchClientIpResolver`，口径与 admin 的 `AdminRequestOriginParser` **逐条同形**（对端 ∈ `mall.security.trusted-proxies` 才取 XFF **末跳**；不可信/无头/非 IP 字面量 ⇒ 退回对端；缺省空集 ⇒ 恒取对端 = 与翻面前逐字相同）。`EsProductController` 的私有 `resolveClientIp()` 删除、调用点改为委托（`:72`）。
+- **接线**：仓库 `mall-search/application.yml:86` 缺省恒空；dev 真值 `192.168.100.1`（**本批活体量出来的**：A 臂桶键 = `dedup:192.168.100.1:<词>`）只发进 Nacos `mall-search-dev.yaml`（577→743 B、读回同尺寸、原有两行 `ENC(...)` 逐字保留），⛔ 不进仓库。`refreshEnabled=false` ⇒ 发布后重启 search JVM 才生效。
+- **活体判据（全过）**：A 臂（可信集空 = 翻面前对照）两源经网关各搜一词 ⇒ **共用一枚** `quota:192.168.100.1`，留痕 `peer=192.168.100.1 xff=127.0.0.2 ⇒ 192.168.100.1`；B 臂（可信集=网关地址）同形状 ⇒ `dedup:127.0.0.2:*` 两枚 + `dedup:127.0.0.3:*` 一枚 + **两枚按源 quota**，留痕 `⇒ 127.0.0.2 / 127.0.0.3`；负面·直连 `.2` 带伪造 `8.8.8.8` ⇒ `⇒ 127.0.0.2`、**伪造值进桶键命中 0**；负面·经网关带伪造 ⇒ 净化器先洗掉（到本服务的 `xff` 已是真值）。
+- **变异**：M1 摘「对端 ∈ 可信集」⇒ 单测红 **2**（正是两条负面判据）；M2 末跳改首跳 ⇒ 红 **3**；两次复原 sha256 `096c819851a86465…ebe1a86` 逐字相等。
+- 门禁 **474 → 485**（+11 = 新 `SearchClientIpResolverTest`；BUILD SUCCESS / 52.318 s；逐模块 `32+0+149+48+240+0+16` 求和自证）。
+- 🔴 **两处刻意不共享代码**：`looksLikeIpLiteral` 与末跳解析在 admin / search 各有一份同形实现 ⇒ 提到 `mall-common` 会牵动全部下游工件（§5 的 install 纪律）却只省十几行，故**不提取**；改口径要两处同改（已写进类注释）。
+- ⛔ **仍未翻的（另一格，非本件）**：日志面旋钮 `mall.log.trust-forwarded-for` 三个服务都还是 `false`（`WebLogAspect:61` 取的是 XFF **第一跳**，与本件的末跳口径不同 ⇒ 打开前要单独裁）。

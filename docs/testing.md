@@ -3299,3 +3299,42 @@ M2 摘封顶传递（cap 恒 null）⇒ 单测 **1 failed**；M3 XML `>=` 改 `>
 
 ⇒ `baseline_it_combined` **280 → 287**；批326 起挂的「+3 差账」**就此结清**（且另外 +4 是批323 那两个 IT，此前未入账面 —— 本枪一并结）。
 取证 `logs/2026-10-12-批330-IT合跑差账结清287.md`、`.qoder-tmp/b330/`（gun.log / gun.status / cutoff / crosscheck.py）。
+
+## 135. 批332 · ① `mall-search` 热搜去重翻 D27（可信代理末跳）+ ② 菜单 28 角色绑定（DML · D92）门禁 474 → **485**
+
+**① 单测（A 档）**：新建 `mall-search/src/test/java/com/dev/mall/search/config/SearchClientIpResolverTest` = **11 条**（形制照 `AdminRequestOriginParserTest` 九条，多两条：`gatewayPeer_singleValueXff_takesTheRealClient` 钉批329 净化器后「单值 XFF」的真实拓扑、`multiLineXffHeaders_enumeratesAllLinesAndTakesTheLast` 钉「多行头必须枚举」= 批325 C2 那个坑）。`mvn -o -pl mall-search test -Dtest=SearchClientIpResolverTest` ⇒ **11/11**、BUILD SUCCESS / 13.084 s。
+
+**① 变异两发（各有牙，且红的是不相交的两组）**：
+
+| 变异 | 改法 | 红 | 红的条目 |
+|---|---|---|---|
+| M1 | 摘「对端 ∈ 可信集」：`if (peer == null \|\| !trustedProxies.contains(peer))` → `if (peer == null)` | **2** | `defaultConfig_ignoresXff`、`untrustedPeer_forgedXffIsIgnored_evenWithTrustedConfigured`（= 两条负面判据） |
+| M2 | 末跳改首跳（循环内加 `break`） | **3** | `trustedPeer_takesTheLastHop`、`trustedPeer_takesTheLastNonBlankHop`、`multiLineXffHeaders_…` |
+
+两次 `RESTORE` 后 sha256 = `096c819851a86465ac22fda67ac196bffa16e7ec49c3ba05f6024d8b1ebe1a86`（与改前逐字相同）。
+
+**① 门禁**：`mvn -o test` 23:40:56→23:41:51、BUILD SUCCESS / **52.318 s** / `F=E=S=0`；逐模块求和 `32+0+149+48+240+0+16` = **485**（474 → 485；+11 全属本批，`mall-search` 37 → 48）。
+
+**① 活体（工件先预检，再谈结果）**：跑之前先证工件是新的 —— search jar 含 `SearchClientIpResolver.class`（23:41）、gateway jar 含批329 的 `ForwardedHeadersSanitizer.class`（22:08）、jar 内 `application.yml:86` 缺省空；ES `pms` docs.count=**110**（搜索真有结果 ⇒ `record()` 会被调到）；起始 dedup 键 **0** 枚。四容器 + 两 JVM（search 25544→重启 35000、gateway 35204）。
+
+| 臂 | 桶键读数 | `search-client-ip` 留痕 |
+|---|---|---|
+| **A** 翻面前对照（可信集空） | `dedup:192.168.100.1:b332a1` + `…:b332a2` + **一枚** `quota:192.168.100.1` | `peer=192.168.100.1 xff=127.0.0.2 ⇒ 192.168.100.1`（看见真值但按口径丢弃） |
+| **B** 翻面后（可信集=网关地址） | `dedup:127.0.0.2:b332b1` / `:b332b3`、`dedup:127.0.0.3:b332b2` + **两枚** quota（`.2` / `.3`） | `⇒ 127.0.0.2` / `⇒ 127.0.0.3` |
+| 负面·直连伪造 | 落真源桶；`8.8.8.8` / `9.9.9.9` 进桶键**命中 0** | `peer=127.0.0.2 xff=8.8.8.8 ⇒ 127.0.0.2` |
+| 负面·经网关伪造 | 落 `dedup:127.0.0.2:b332g1`，不含伪造值 | 到本服务时 `xff` 已是真值（批329 净化器洗过） |
+
+⚠️ **共享状态的处置**（热搜 60s 窗 + 20 词配额 + 热词 ZSET 都是共享的）：八个测试词全带 `b332` 前缀，跑完逐词 `ZREM`（8 次各返回 1）⇒ `ZCARD` **20 → 12**、残留 `b332` 词 **0**、原有 12 词与分值逐字未动。⛔ 别把「配额满」读成「过滤生效」—— 本批一律用**不同的词**避开配额面。
+
+**② DML（D92 四步硬序）**：`ums_role_menu_relation` 补 `(role_id=5, menu_id=28)`。
+
+- **步① 备份**：`local-backup.sh` @ 00:59:08→00:59:19 ⇒ **exit 0 / ok=5 fail=0 skip=0**（mysql 72,971 B·对象 85｜nacos 3,704 B·dataId 7｜mongo 2,604 B｜minio 20,063,065 B·对象 239｜es 6 索引）；另加本表改前定点快照（单表 dump 2,664 B + 53 行 tsv，两份 sha256 落盘）。
+- **步② 先登记再发**：语句原文先进 `docs/database/schema-changes.md`「批332 · ②」节，登记文本与待执行文件**逐字比对 = True** 才发；幂等写法的原因现读 = 该表**只有 `PRIMARY(id)`**、`(role_id,menu_id)` 上无唯一键。⇒ `ROW_COUNT()=1`，新行 `id=156`。
+- **步③ 三栏**：结构栏改前后 `information_schema` 快照 `diff` **为空**（列/索引/约束/引擎/排序规则/全库对象数 85 全同）；内容栏 `COUNT(*)` **53 → 54**、`menu_id=28` 恰 **1** 行、`CHECKSUM=990842948`、**改后 54 行去掉新增那行后与改前 53 行 sha256 逐字相同**（`200a1c8fa41c404b…`）、消失行 **0**；读口栏 `getMenuList(adminId=3)` **24 → 25** 枚且含 `28 / aiMarketing`（改前同一条 SQL 现读 24 枚不含 28 = 先证前置成立）。负面：`role_id IN (1,2)` 命中 **0**；`ums_menu id=28` 九列未动（`create_time` 仍 `2026-10-04 19:15:00`）。
+- **步③ 的变异证明（DML 也能做，办法是事务）**：`START TRANSACTION` → 摘掉守卫发裸 `INSERT … SELECT 5, 28 FROM DUAL` ⇒ `affected=1`、`(5,28)` 变 **2** 行、全表 **55** ⇒ 守卫**是承重的**；`ROLLBACK` 后现读 **54 / 1** ⇒ 复原未污染。幂等再证：同一句重发 ⇒ `ROW_COUNT()=0`。
+- **步④**：三格全 ✅ ⇒ 临时件可删；实际处置 = **保留**在 gitignore 的 `.qoder-tmp/b332/` 作可复核取证（权威备份 = `daily/2026-10-13/`，照旧保留 14 天）。
+- **「门禁/IT 不回退」的依据不是"跑了没红"，而是"没有判据依赖它"**：全仓测试对 `ums_role_menu_relation` / `getMenuList` **零命中**（`grep -rn` 于 `mall-*/src/test`，`.java` + `.xml` ⇒ 0）；且 IT 夹具库由 `document/sql/mall.sql` 灌（`AdminItMiddleware:53`）、种子里**没有** menu 28 ⇒ IT 侧零影响。同批门禁现值 485（增量全属①）。
+- ⚠️ **同批查出、未修**：种子 `mall.sql` 落后现库 —— relation **35** 行（menu_id ≤ 25、最大行 id 126）vs 现库 **54** 行；`ums_menu` 段最大 id **25**、`aiMarketing` 零命中 vs 现库 25 行 / 最大 id **28** ⇒ 从种子重灌会丢掉这行菜单与其绑定（缺口自 2026-10-04 只在现库插行时就存在）。修它要整份重灌种子 = 独立件。
+- ⚪ **本批未做**：起 admin JVM 真登录看 `menus` 数组（可选加强件）；其契约点「`name` 逐字 `aiMarketing`」已现读命中（`permission.ts:42` 按 `name` 对齐）。
+
+**基线**：`baseline_gate` **474 → 485**；`baseline_it_combined` **287** 照引（本批零 IT 改动、未起枪）；`baseline_mallai_pytest` **859** 照引（零 `mall-ai` 改动）。

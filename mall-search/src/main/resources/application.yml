@@ -77,6 +77,13 @@ mall:
     # 09-28 批62 拿 env -u MALL_INTERNAL_TOKEN 起过一次（Started MallSearchApplication in 12.59 s）⇒ 本机不再需要注 env。
     # 🔴 但它不是 @RefreshScope：改了 Nacos 不重启等于没换（批62 同一 URL 只换头的双向读数，见 docs/operations/runbook.md §1 末）。
     token: ${MALL_INTERNAL_TOKEN}
+  security:
+    # 批332 · 翻 D27：热搜去重「客户端标识」的**可信代理集**（对端地址精确匹配，逗号分隔；env 可覆盖）。
+    # 对端 ∈ 本集 ⇒ `SearchClientIpResolver` 取 X-Forwarded-For 末跳；否则忽略 XFF、退回对端（伪造头进不了桶键）。
+    # 空 = 恒取对端地址 ⇒ 与翻面前逐字相同（仓库缺省恒空 = 安全可移植）。
+    # 🔴 前置已由 D101 启用路径 b 兑现：批329 起网关 `ForwardedHeadersSanitizer` 丢弃客户端携带的 XFF、
+    #    改写为本跳真实对端 ⇒ 可信集填**网关地址**即安全。本机 dev 的值只活在 Nacos `mall-search-dev.yaml`，⛔ 不进仓库。
+    trusted-proxies: ${MALL_SEARCH_TRUSTED_PROXIES:}
   web:
     max-page-size: 100 #列表接口 pageSize 上界，由 mall-common 的 RequestParamGuardInterceptor 统一拦
     max-batch-ids: 200 #?ids= 批量操作单次条数上界

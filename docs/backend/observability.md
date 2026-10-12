@@ -252,7 +252,7 @@ SCG 4.3.4 的 `trusted-proxies` 只在客户端**没带** XFF 时填入真实对
 **默认留空**（行为与批317 逐字相同）；分桶改进要等"真 LB 代洗 / 网关自建 sanitizing filter"两条启用路径之一被拍板。
 **完整测量表 / 爆炸半径表 / 乙（Redis 多维）设计** = `docs/decisions.md` **D101**；读数 `docs/testing.md` §131。
 
-🔴 **2026-10-12 批329 更新：启用路径 b 已落地（D101 执行）** —— `mall-gateway` 新增 `ForwardedHeadersSanitizer`：客户端携带的 `X-Forwarded-For` 一律**丢弃并改写为本跳对端**（order 压在内置过滤器之后）；admin 侧 trusted 值（本机 dev `192.168.100.1`）只活在 Nacos。活体四判据全过：经网关两源各自真值 / 经网关伪造行 **0 条** / 直连伪造仍被忽略 / **A(.2)30 并发 21×200+9×429 且同窗 B(.3) 全 200**（「打满只挡自己」经网关复现）。⚠️ `mall-search` 热搜去重仍 `getRemoteAddr()`（D27），翻它属独立件。
+🔴 **2026-10-12 批329 更新：启用路径 b 已落地（D101 执行）** —— `mall-gateway` 新增 `ForwardedHeadersSanitizer`：客户端携带的 `X-Forwarded-For` 一律**丢弃并改写为本跳对端**（order 压在内置过滤器之后）；admin 侧 trusted 值（本机 dev `192.168.100.1`）只活在 Nacos。活体四判据全过：经网关两源各自真值 / 经网关伪造行 **0 条** / 直连伪造仍被忽略 / **A(.2)30 并发 21×200+9×429 且同窗 B(.3) 全 200**（「打满只挡自己」经网关复现）。⚠️ ~~`mall-search` 热搜去重仍 `getRemoteAddr()`（D27），翻它属独立件。~~ ⇒ 🔴 **2026-10-13 批332 已翻**（那件"独立件"已做完）：`mall-search` 新增 `config/SearchClientIpResolver`，口径与 admin 的 `AdminRequestOriginParser` **逐条同形**（对端 ∈ `mall.security.trusted-proxies` 才取 XFF **末跳**；不可信/无头/非 IP 字面量 ⇒ 退回对端；缺省空集 ⇒ 恒取对端 = 与翻面前逐字相同）⇒ 热搜去重标识恢复**每客户端粒度**。活体：可信集空时两源经网关共用一枚 `quota:192.168.100.1`，填上网关地址后变成 `quota:127.0.0.2` / `quota:127.0.0.3` 两枚；直连伪造 `8.8.8.8` 进桶键**命中 0**。dev 真值同样**只活在 Nacos**（`mall-search-dev.yaml`，577→743 B）。单测 11 条 + 变异两发（M1 摘可信集 ⇒ 红 2 / M2 末跳改首跳 ⇒ 红 3），门禁 **474 → 485**。读数见 `docs/api/search.md` §6.6 与 D27/D101 的批332 注记。⛔ **仍属另一格、本批未动**：日志面旋钮 `mall.log.trust-forwarded-for` 三个服务都还是 `false`（`WebLogAspect.java:61` 取的是 XFF **第一跳**，与来源轴的末跳口径不同 ⇒ 打开前要单独裁）。
 
 ## 4. actuator / health 的两个实测坑
 

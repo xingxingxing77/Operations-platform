@@ -63,5 +63,23 @@ DELETE FROM `ums_menu` WHERE `name` = 'aiMarketing';
 - **回读**：`id=28 / parent_id=12 / title=AI 营销助手 / level=1 / sort=5 / name=aiMarketing / icon=product-list / hidden=0`。
 - 🔴 **§3 的图标两处偏离**：纸面写的 `icon='ai-marketing'` 在 `mall-admin-web/src/icons/svg/` **不存在**（现读 42 枚零命中）⇒ 照 §3 自己的建议改用**已存在的 `product-list`**（该仓三个 AI 页路由用的就是它）；要换成专属图标，须前端仓先新增 `ai-marketing.svg` 再改这一列。
 - ⚠️ **§2 的另一个偏差**：现库同层兄弟（id 13~20）`sort` **全为 0**，而本单给 `sort=5` ⇒ 本行排最后（可接受，未改）。
-- **仍未做**：角色绑定（`ums_role_menu_relation` —— 哪些角色能看这页，属权限裁决，§4 明写不在本单）。
+- ~~**仍未做**：角色绑定（`ums_role_menu_relation` —— 哪些角色能看这页，属权限裁决，§4 明写不在本单）。~~ ⇒ 🔴 **2026-10-13 批332 已做**（读数见下 §6.1；本行原文划掉留痕，⛔ 不删）。
 - 执行台账：`docs/database/schema-changes.md`「第 15~16 行」段末的 DML 记录。取证 `logs/2026-10-04-批147-三件DB变更执行.md`。
+
+### 6.1 角色绑定的执行记录（✅ 2026-10-13 批332 · DML · D92 四步硬序）
+
+- **原文更正**：上面那条「**仍未做**：角色绑定」自 2026-10-13 01:04 起**已不成立**。同批一并更正：本单标题那句「⛔ 本仓不执行 DML」与「**执行权**：用户 / DBA」按 **D92**（2026-10-11 起本仓 DDL/DML 执行权下放给开发会话，闸门 = 四步硬序）**已过期** —— §2 的 INSERT 本身也早在 2026-10-04 就执行了（§6）。读本单以本节为准。
+- **§4 留给用户的权限裁决，这里定稿**：**只绑 role 5（超级管理员）**。依据 = 兄弟页口径现读：营销节 `12 / 13 / 14 / 16 / 17~20` **全部只绑 role 5**；且 D97①（无运营/运维对接方）⇒ 按推荐定稿。⛔ 未绑 role 1（商品管理员）/ role 2（订单管理员）—— 负面现读 `menu_id=28 AND role_id IN (1,2)` = **0** 行。
+- **执行的语句**（幂等写法；原因 = 该表**只有 `PRIMARY(id)`**、`(role_id,menu_id)` 上无唯一键，`information_schema.STATISTICS` 现证）：
+
+```sql
+INSERT INTO ums_role_menu_relation (role_id, menu_id)
+SELECT 5, 28 FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM ums_role_menu_relation WHERE role_id = 5 AND menu_id = 28);
+```
+
+- **读数**：`ROW_COUNT()=1`，新行 `id=156 / role_id=5 / menu_id=28`；全表 **53 → 54**；其余 53 行对改前快照 sha256 **逐字不变**；结构栏 `information_schema` 改前后 `diff` **为空**；同一句重发 ⇒ `ROW_COUNT()=0`（幂等）；变异证明（事务内摘掉守卫发裸 INSERT ⇒ `(5,28)` 变 2 行 / 全表 55，`ROLLBACK` 后复原 54 / 1）。
+- **验收对照 §5 三条**：第 **3** 条（权限面）现已可判 ⇒ `getMenuList(adminId=3)` 由 **24 → 25** 枚且含 `28 / aiMarketing`（菜单树由 `ums_role_menu_relation` 驱动，`UmsRoleDao.xml:5-26` 现读**无超管旁路** ⇒ 改前谁都看不见这页）。第 **1、2** 条（超管登录看见入口 + 点得开路由）要前端登录态 ⇒ ⚪ **本批未做**（可选加强件 = 起 admin JVM 真登录看 `menus` 数组）；其契约点「`name` 必须逐字 `aiMarketing`」已现读命中（`mall-admin-web/src/stores/permission.ts:42` 按 `name` 对齐）。
+- **§4 那句「回滚要连绑定一起删」现在有了具体语句**：`DELETE FROM ums_role_menu_relation WHERE role_id = 5 AND menu_id = 28;`（删后回到 53 行、树回 24 枚）。⛔ 仍不要顺手删别的行。
+- **取证**：`docs/database/schema-changes.md`「批332 · ②」节（四步逐格读数）、`logs/2026-10-13-批332-热搜去重翻D27与菜单28角色绑定.md`。
+

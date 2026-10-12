@@ -216,3 +216,41 @@ ES `pms` **20** 篇、`ai_product_vector` **20** 篇。
 - **栏③门禁/IT 不回退**：`mvn -o test` **451 → 454**（BUILD SUCCESS / 24.221 s；+3 全属本批 = `CommentAiSweepTest` 判据⑧⑨⑩）；IT 六类 **17/17** 全绿（含新 `CommentAiFailLogUniqueIT` 3/3、扩后的 `CommentAiSweepSqlIT` 8/8）。
 - **变异**：M1（摘撞键降级）⇒ 单测 1 red；M2（摘封顶传递）⇒ 单测 1 red；M3（XML `>=` 改 `>`）⇒ SQL IT 1 red；三发复原 sha256 逐字相等、复原后复跑 `10/10 + 8/8` 绿。
 - **备份件**：只落 `H:\mall-cloud-backup\daily\2026-10-12\`（保留 14 天）⇒ 本批无临时备份件删件动作。取证 `logs/2026-10-12-批323-失败账两格-唯一兜底与重试封顶.md`、`docs/testing.md` §129。
+
+## 批332 · ② `aiMarketing` 菜单（id=28）的角色绑定（DML · ⛔ 无 DDL）· 2026-10-13
+
+**是什么**：菜单行 `ums_menu.id=28`（AI 营销助手）自 2026-10-04 就在位，但 `ums_role_menu_relation` 里**没有任何一行指向它** ⇒ 后台菜单树由该表驱动（`mall-admin/src/main/resources/dao/UmsRoleDao.xml:5-26`，现读无超管旁路），所以**谁都看不见这页**（含超级管理员）。本件 = 补这一行绑定。
+
+**改前现读（2026-10-13 00:5x，`cm-mysql` 只读）**：`id=28 / parent_id=12 / title=AI 营销助手 / name=aiMarketing / icon=product-list / hidden=0 / level=1 / sort=5` 在位；`menu_id=28` 的绑定 **0 行**；全表 **53 行**；营销节兄弟页（12/13/14/16/17~20）**全部只绑 role 5**；角色表 = 1 商品管理员 / 2 订单管理员 / 5 超级管理员；`admin_id=3`（admin）→ role 5；`getMenuList(adminId=3)` 现读回 **24 枚菜单、不含 28**。
+
+**授权**：D92 四步硬序（2026-10-11 起本仓 DDL/DML 执行权下放给开发会话）+ 2026-10-12 用户派发提示词【后端】②（「怎么做（D92 四步硬序；先例 = 批322 / 批323 甲）」）。角色取舍按 D97①（无运营/运维对接方 ⇒ 按推荐定稿）：兄弟页口径 ⇒ **只绑 role 5**，⛔ 不绑 role 1/2。
+
+**步① 当场新做备份**（⛔ 不引用昨天那份）：`bash document/sh/local-backup.sh` @ 2026-10-13 00:59:08→00:59:19 ⇒ **exit 0 / 成功 5 段 / 失败 0 / 跳过 0**，落点 `H:\mall-cloud-backup\daily\2026-10-13\`（mysql 72,971 B·对象数 85｜nacos 3,704 B·dataId 7｜mongo 2,604 B｜minio 20,063,065 B·对象 239｜es 228 B·6 索引）；`backup.log` 追加 `2026-10-13 00:59:19 ok=5 fail=0 skip=0`。另加本表**改前定点快照**（供步③内容栏对账）：单表 dump 2,664 B（sha256 `aa43e869…ac7ff810`）+ 53 行逐行 tsv（sha256 `200a1c8f…420cea31c63`）。
+
+**步② 语句先登记（本节即登记）再发**：
+
+```sql
+INSERT INTO ums_role_menu_relation (role_id, menu_id)
+SELECT 5, 28 FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM ums_role_menu_relation WHERE role_id = 5 AND menu_id = 28);
+-- 回滚：DELETE FROM ums_role_menu_relation WHERE role_id = 5 AND menu_id = 28;
+```
+
+幂等写法的原因（现读，不是猜）：该表**只有 `PRIMARY(id)` 一个索引**，`(role_id, menu_id)` 上**没有唯一键**（`information_schema.STATISTICS` 现证：1 行索引记录）⇒ 裸 `INSERT` 重跑会插出重复行，`WHERE NOT EXISTS` 是这里唯一的幂等手段。⛔ 不走「先 DELETE 再 INSERT」。
+
+**步③/④**：见本节末「执行记录」（三格全 ✅ 才删本次的临时备份件；当天 `daily/` 那份照旧保留 14 天）。
+
+**步③ 双栏验证 + 树形读口（2026-10-13 01:0x，全部 `cm-mysql` 现读）**
+
+- **执行**：`01:04:06` 发上面那句 ⇒ `exit 0` / `ROW_COUNT() = 1`（新行 `id=156 / role_id=5 / menu_id=28`）。
+- **栏①结构**（`information_schema`）：改后快照与改前快照 `diff` **为空** ⇒ 三列（`id` PRI auto_increment / `role_id` / `menu_id`）、索引（**只有 `PRIMARY(id)` 一个**）、约束（无外键）、`ENGINE=InnoDB` / `utf8mb3_general_ci` / `row_format=DYNAMIC` **逐字未动**；全库对象数仍 **85**。（`TABLES.TABLE_ROWS` 改后仍显示 53 —— 那是 InnoDB 的估算统计不是计数，权威读数是 `COUNT(*) = 54`。）
+- **栏②内容**：`COUNT(*) = 54`（53 → 54）；`menu_id=28` 恰 **1 行**且 `role_id=5`；`CHECKSUM TABLE = 990842948`。**逐行对账**：改后 54 行 tsv 去掉新增那行 `156/5/28` 后，与改前 53 行 tsv 的 sha256 **逐字相同**（`200a1c8fa41c404b…`）⇒ 其余 53 行一行未动、消失行 **0**。
+- **栏②补·幂等**：同一句再发一次 ⇒ `ROW_COUNT() = 0`、全表仍 54、`(5,28)` 仍恰 1 行 ⇒ `WHERE NOT EXISTS` 守卫有效。
+- **栏②补·变异证明**（事务内，随后 `ROLLBACK`）：摘掉守卫发裸 `INSERT … SELECT 5, 28 FROM DUAL` ⇒ `affected=1`、`(5,28)` 变 **2 行**、全表变 **55** ⇒ 守卫**是承重的**（不是恒真断言）；`ROLLBACK` 后现读全表 **54**、`(5,28)` **1** 行 ⇒ 已复原未污染。
+- **栏③树形读口现证**：直接跑 `UmsRoleDao.xml:5-26` 的 `getMenuList` SQL（`adminId=3` = admin，role 5）⇒ 结果集 **24 → 25** 枚且含 `id=28 / parent_id=12 / title=AI 营销助手 / name=aiMarketing / icon=product-list / hidden=0`。改前同一条 SQL 现读 **24** 枚、**不含 28**（先证前置成立，再谈结果）。
+- **栏③负面**：`menu_id=28 AND role_id IN (1,2)` = **0** 行（⛔ 未绑商品管理员/订单管理员）；`ums_menu id=28` 那行本身**未被改动**（九列逐字同改前，`create_time` 仍 `2026-10-04 19:15:00`）。
+- **栏③门禁/IT 不回退**：本件是**零代码 DML**，且全仓测试对 `ums_role_menu_relation` / `getMenuList` **零命中**（`grep -rn` 于 `mall-*/src/test`，含 `.java` 与 `.xml` ⇒ 0）⇒ 不存在会因这行数据回退的判据；同批门禁现值 **485**（BUILD SUCCESS / 52.318 s，+11 全属①的新单测）。IT 夹具库由 `document/sql/mall.sql` 灌（`AdminItMiddleware:53`），而种子里**没有** menu 28 ⇒ IT 侧同样零影响。
+
+**步④ 临时件处置**：三格全 ✅（结构栏零差异 / 内容栏 53 行逐字不变 + 幂等 + 变异复原 / 门禁不回退）⇒ 本次临时备份件**可删**；实际处置 = **保留**在 gitignore 的 `.qoder-tmp/b332/`（单表 dump 2,664 B + 改前/改后逐行 tsv + 结构栏两份快照 + 三段 SQL 与其输出）作为可复核取证，⛔ 不进 git。权威备份 = `H:/mall-cloud-backup/daily/2026-10-13/`（照旧保留 14 天）。回滚一句：`DELETE FROM ums_role_menu_relation WHERE role_id = 5 AND menu_id = 28;`（删后应回到 53 行、`getMenuList(3)` 回到 24 枚）。
+
+**同批查出、⛔ 本件未修（登记以免散落）**：种子 `document/sql/mall.sql` 落后现库 —— 其 `ums_role_menu_relation` 只有 **35** 行（menu_id 集合 = 1~14、16~25，最大行 id 126），`ums_menu` 段最大 id **25**、`aiMarketing` **零命中**；现库对应 **54** 行、`ums_menu` 25 行 / 最大 id **28**。⇒ 从种子重灌会丢掉「AI 营销助手」这行菜单及其绑定（该缺口自 2026-10-04 只在现库插行时就存在，非本批造成）；修它要整份重灌种子，属独立件。

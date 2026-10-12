@@ -2,6 +2,7 @@ package com.dev.mall.search.controller;
 
 import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
+import com.dev.mall.search.config.SearchClientIpResolver;
 import com.dev.mall.search.domain.EsHotwordVO;
 import com.dev.mall.search.domain.EsProduct;
 import com.dev.mall.search.domain.EsProductRelatedInfo;
@@ -38,6 +39,9 @@ public class EsProductController {
     @Autowired
     private SearchHotwordService searchHotwordService;
 
+    @Autowired
+    private SearchClientIpResolver clientIpResolver;
+
     @Operation(summary = "简单搜索")
     @RequestMapping(value = "/search/simple", method = RequestMethod.GET)
     @ResponseBody
@@ -65,7 +69,7 @@ public class EsProductController {
                                                       HttpServletRequest request) {
         Page<EsProduct> esProductPage = esProductService.search(keyword, brandId, productCategoryId, pageNum, pageSize, sort, minPrice, maxPrice);
         //只记综合搜索，/search/simple 不记，否则前端一次搜索会被计两次
-        searchHotwordService.record(keyword, resolveClientIp(request));
+        searchHotwordService.record(keyword, clientIpResolver.resolveClientIp(request));
         return CommonResult.success(CommonPage.restPage(esProductPage));
     }
 
@@ -75,17 +79,6 @@ public class EsProductController {
     @ResponseBody
     public CommonResult<List<EsHotwordVO>> hotwords(@RequestParam(required = false, defaultValue = "10") Integer size) {
         return CommonResult.success(searchHotwordService.list(size));
-    }
-
-    /**
-     * 只信 servlet 层的对端地址，不信 X-Forwarded-For。
-     * 实测：mall-gateway 未配 spring.cloud.gateway.trusted-proxies，SCG 不会往 XFF 追加真实对端，
-     * 客户端自带的 XFF 会原样透传过来（伪造 8.8.8.8,9.9.9.9 即拿到该值），取任意一跳都等于让攻击者自选去重桶。
-     * 代价是经网关的匿名流量会共用网关这一个 IP，去重退化为「每词每分钟全局一次」；
-     * 要恢复到每客户端粒度，得先在网关侧配 trusted-proxies 让它追加真实跳，再在这里解析最后一跳。
-     */
-    private String resolveClientIp(HttpServletRequest request) {
-        return request.getRemoteAddr();
     }
 
     @Operation(summary = "根据商品id推荐商品")
