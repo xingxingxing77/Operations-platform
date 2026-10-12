@@ -1833,3 +1833,12 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 - **活体**（起 mysql/redis/nacos/mongo/rabbitmq + 网关/portal/admin 三 JVM）：portal 经网关两源 ⇒ 日志 `ip=127.0.0.2 / 127.0.0.3`（**同屏对照** admin 的 `login-origin peer=192.168.100.1` ⇒ 对端确是网关、记的却是真客户端）；直连带伪造 `8.8.8.8/9.9.9.9` ⇒ 记**对端**、伪造值进日志 **0** 行；限流键两源两枚 `ip:127.0.0.2`/`ip:127.0.0.3`（网关地址当键 **0** 枚）；**旋钮现证可调** —— 临时把 `ip-per-window` 设 2、重启 admin，同源 3 发 ⇒ **200/200/429**（`dim=ip ip=127.0.0.4`、`code:42901`），随后把值还原成 40。
 - 门禁 **485 → 498**（+13 = 新 `WebLogClientIpTest`；`mall-common` 32 → 45；BUILD SUCCESS / 38.529 s / F=E=S=0）。改过 `mall-common` ⇒ 已 `mvn -o install -pl mall-common,mall-mbg`（真仓 jar 现读 01:41），且**工件预检**证过 portal fat jar 内嵌的 `mall-common-1.0-SNAPSHOT.jar` 是 01:41 新件、`WebLogAspect` 是新三参签名。
 - ⚠️ **三轴仍是三份同形实现**（admin 解析器 / search 解析器 / mall-common 的日志解析）：本批**刻意不合并**（合并要动两个已落地且带判据的类，收益只是少两份十几行）⇒ 登记为点名债：**改口径要三处同改**。
+
+**✅ 2026-10-13 批335 注记（② 种子 `mall.sql` 的"落后"已修 —— 但修法不是重灌）**：
+本仓批332 登记"种子落后现库（`ums_menu` 无 28 / `ums_role_menu_relation` 35 vs 54）⇒ 重灌会丢菜单入口"。**逐表量完漂移面后，判明"整份重灌"是错的做法，且真实范围只有 2 行**：
+- 种子是 **2023 上游 Navicat 样板**（文件头 `Source Server Version : 50719`、`Date: 11/05/2023`；76 张表 / 53 张有数据 / 1,653 行）。现库 83 基表 + 2 视图。
+- **重灌会做三件坏事**：① 把 339 行 `ums_admin_login_log`、测试订单/购物车/会员/评论/失败账灌进**测试夹具基线**；② 改写 schema 段 ⇒ IT 夹具链 `AdminItMiddleware` / `MallMysqlContainer` / `SearchItMiddleware` 随后要跑的 `upgrade-*.sql` 会因"重复列"而失败；③ `EXPECTED_TABLES` 的算式（base + upgrade）失去意义。
+- 🔴 **一条重要的反向结论**：现库 `ums_role_menu_relation` 比种子多的 19 行里，**18 行是孤儿**（role 7/8/9 的绑定，而现库 `ums_role` 只有 1/2/5 —— `LEFT JOIN` 现证 18 行对不上角色）。`ums_role_resource_relation` 同形再 18 行。⇒ **种子不收孤儿**：这 18 行是**现库的脏数据**，不是"该同步的基线"；种子在这点上比现库干净。
+- **实际改动 = 2 行**（`document/sql/mall.sql`，各带一条 `--` 注释解释"这是 2023 文件里的 2026 行"）：`ums_menu` 加 `(28, 12, '2026-10-04 19:15:00', 'AI 营销助手', 1, 5, 'aiMarketing', 'product-list', 0)`；`ums_role_menu_relation` 加 `(156, 5, 28)`。其余 26 张表的行数差全是运行时数据（订单/购物车/会员/评论/失败账）或由专门升级脚本补的（`cms_help` 一族），**一律不进种子**。
+- **判据**：静态集合比对（种子 menu id 集 **25 ≡ 现库 25**、pair 差集**恰好 = 18 枚孤儿**、种子独有 = **空**）+ **装载证明**（`ApiDocCoverageIT` 2/2 现跑，中间件灌完 12 份脚本后断言表数 **83**，异常即抛）+ **语句现证**（种子里那两行**原样**打现库 ⇒ 正好 `ERROR 1062 Duplicate entry '28' for key 'ums_menu.PRIMARY'` = 语句合法且指向的正是已存在那行；`ROLLBACK` 后 25/1/1 不变）+ 门禁 **498 不回退**（零 Java 改动）。
+- ⚠️ **行号未漂**：本文件与两个 IT 类引用的 `mall.sql:760 / 2002-2003 / 2706 / 2775-2778` 都在插入点（2980+ / 3166+）**之前**，逐行读过原内容确认。
