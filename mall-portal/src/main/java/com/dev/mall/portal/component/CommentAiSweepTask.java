@@ -42,15 +42,24 @@ public class CommentAiSweepTask {
     /** 一轮上限与静默窗口放在**补扫这一侧**（不放 {@code CommentAiService} 构造子：那会打红五处手搓构造的既有测试）。 */
     private final int batchSize;
     private final long quietPeriodMs;
+    /**
+     * 批323 乙 · **重试封顶**（D82 注记的落地点）：PENDING 欠账 {@code attempts >= maxAttempts} 的评价不再被补扫捞。
+     * 🔴 缺省 5 = 现账里已见到的最高 attempts——再往上就是确定性失败（每发都是一次付费模型往返，~6 s / 750 tok）
+     * 还在烧钱；<=0 = 不封顶（与批166 行为逐字同）。Nacos 键 {@code mall.ai.comment-sweep.max-attempts} 可覆盖。
+     * ⚠️ 未迁移库（失败账表不在）由 {@code CommentAiService.failLogReady()} fail-open 兜住，⛔ 不在这里探。
+     */
+    private final int maxAttempts;
 
     public CommentAiSweepTask(CommentAiService commentAiService,
                               @Value("${mall.ai.comment-sweep.enabled:true}") boolean enabled,
                               @Value("${mall.ai.comment-sweep.batch-size:20}") int batchSize,
-                              @Value("${mall.ai.comment-sweep.quiet-period-ms:300000}") long quietPeriodMs) {
+                              @Value("${mall.ai.comment-sweep.quiet-period-ms:300000}") long quietPeriodMs,
+                              @Value("${mall.ai.comment-sweep.max-attempts:5}") int maxAttempts) {
         this.commentAiService = commentAiService;
         this.enabled = enabled;
         this.batchSize = batchSize;
         this.quietPeriodMs = quietPeriodMs;
+        this.maxAttempts = maxAttempts;
     }
 
     /**
@@ -64,7 +73,7 @@ public class CommentAiSweepTask {
             return;
         }
         try {
-            commentAiService.requeueUnanalyzed(batchSize, quietPeriodMs);
+            commentAiService.requeueUnanalyzed(batchSize, quietPeriodMs, maxAttempts);
         } catch (Exception e) {
             // 补扫自己是旁路：⛔ 不许把调度线程带崩（崩了以后每一轮都不会再跑，那就退化成"从没人管过"）
             LOGGER.warn("评价分析补扫这一轮失败（下一轮还会再试）：{}/{}", e.getClass().getSimpleName(),

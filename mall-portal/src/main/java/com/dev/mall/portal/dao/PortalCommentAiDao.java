@@ -36,8 +36,12 @@ public interface PortalCommentAiDao {
     /**
      * 批166 · 补扫候选：`ai_analyze_time IS NULL` 且已过静默窗口（`before`）的**展示中**评价（`show_status = 1`），id 升序取 `limit` 条。
      * 🔴 老账先补（升序）—— 否则一条持续有流量的库里，失败的评价会被新流量永远挤在后面。
+     *
+     * <p>批323 乙 · `maxAttempts`：>0 = 重试封顶 —— 名下失败账还欠着（PENDING）且 `attempts >= maxAttempts` 的评价不进候选；
+     * `null` = 不封顶（SQL 与批166 逐字相同）。⚠️ 调用方负责 fail-open（表不在时传 null，别让 SQL 引用不存在的表）。
      */
-    List<Long> selectNeverAttemptedIds(@Param("before") java.util.Date before, @Param("limit") int limit);
+    List<Long> selectNeverAttemptedIds(@Param("before") java.util.Date before, @Param("limit") int limit,
+                                       @Param("maxAttempts") Integer maxAttempts);
 
     /**
      * 覆盖写一条评价的分析结果。`ai_analyze_time` 用库时间（不是应用时钟）。

@@ -46,13 +46,25 @@
          免得刚提交的评价被两条链同时抢）。id 升序 ⇒ 老账先补，不会因为新流量饿死。
          🔴 批167 变异 X4 现证：这里原来还有一句 `AND create_time IS NOT NULL` —— **摘掉它 7 条判据全绿**，
          因为 `NULL < #{before}` 本身就是 NULL、那种行早已被窗口条件挡在外面 ⇒ 那句是冗余，已删。
-         现在钉"create_time 为 NULL 的行不进候选"的是 **NULL 比较语义**（判据⑤ 带反向对照：给它补上时间就必须出现）。 -->
+         现在钉"create_time 为 NULL 的行不进候选"的是 **NULL 比较语义**（判据⑤ 带反向对照：给它补上时间就必须出现）。
+         🔴 批323 乙 · 重试封顶：`maxAttempts` 给了才追加 NOT EXISTS —— PENDING 欠账 attempts>=K 的评价不再被捞；
+         `null`（未迁移库 fail-open / 没配）⇒ 请求形状与批166 逐字相同。⛔ 这里不自己探表：表在不在由
+         `CommentAiService.failLogReady()` 探完才决定传不传（同 countDiscountColumn 的"读侧守卫"口径）。 -->
     <select id="selectNeverAttemptedIds" resultType="java.lang.Long">
         SELECT id
         FROM pms_comment
         WHERE ai_analyze_time IS NULL
           AND show_status = 1
           AND create_time &lt; #{before,jdbcType=TIMESTAMP}
+        <if test="maxAttempts != null">
+          AND NOT EXISTS (
+            SELECT 1
+            FROM pms_comment_ai_fail_log f
+            WHERE f.comment_id = pms_comment.id
+              AND f.status = 'PENDING'
+              AND f.attempts &gt;= #{maxAttempts}
+          )
+        </if>
         ORDER BY id ASC
         LIMIT #{limit}
     </select>

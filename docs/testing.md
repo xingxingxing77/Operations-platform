@@ -3219,3 +3219,23 @@ full 池下 **−9.02% 把历史 −9.08% 复现到 0.06pp**。⛔ 不是"生产
 **判定**：D100 残留 0.044 = **对照索引 mapping 混淆**（`prod_like` 量在 `live_only` 的 ad-hoc mapping 尺上）；同 mapping 对照残差 **±0.2% 带内 ⇒ 归零**。**D100 主结论（池污染）不变并三面加强**；被更正的只是「同构池重建 0.7322 可比」这个对照选择。⚠️ **跨 mapping 家族读数不可横向直接比**（live_only/prod_like 家族 0.7395/0.7322/0.6655/0.6332 与 bench/prod 家族 0.6970/0.6883/0.6707/0.6708）。
 **回滚（20:37~20:38 现读）**：DB 回 38 行 / `CHECKSUM 4252944554`（与灌前**逐字相同**）；`pms` `_delete_by_query` deleted=9587 ⇒ 20；对齐 deleted=9587（2.41 s）⇒ `ai_product_vector` 20；bench 10,000 / live_only 9,587 未动。
 取证 `logs/2026-10-12-批322-②-4重灌复核-残留定案与mapping混淆.md`、`docs/database/schema-changes.md` 批322 节、`量化效果/2026-10-12-colloquial差距定位-评测池污染.md` 补记二。
+
+## 129. 批323 · ①-3 失败账两格：唯一兜底（虚拟列唯一键 · D92 已执行）+ 重试封顶（K=5）
+
+**甲 · 唯一兜底（DDL · `docs/database/schema-changes.md` 批323 节）**：`pms_comment_ai_fail_log` 加
+`pending_key BIGINT GENERATED ALWAYS AS (IF(status='PENDING', comment_id, NULL)) VIRTUAL` + `UNIQUE uk_pending_comment(pending_key)`
+（登记件 `document/sql/upgrade-comment-ai-fail-unique.sql`）。执行前查重 **0 行**；执行后现证 **11→12 列 / 索引 1 / 4 行完整**
+（attempts 1/1/4/5、`pending_key` 全 = `comment_id`）。语义：`bumpPending`(0 行) 与 `insertFailure` 之间的**并发窗口**由数据库兜住 ——
+撞键 ⇒ `CommentAiService` 捕获 `DuplicateKeyException` **降级回 `bumpPending`**（attempts 累加，⛔ 失败读数不静默丢）。
+**判据**：新 IT `CommentAiFailLogUniqueIT` **3 条**（同 comment 第二条 PENDING ⇒ DuplicateKeyException；
+阳性对照 = RESOLVED + 新 PENDING 可并存且"两条都 PENDING"仍挡；别的 comment 不受影响）+ 单测 `CommentAiSweepTest` ⑩（times(2)）。
+
+**乙 · 重试封顶**：配置键 `mall.ai.comment-sweep.max-attempts: 5`（`CommentAiSweepTask`）+ 候选 SQL
+`<if test="maxAttempts != null"> AND NOT EXISTS (SELECT 1 FROM pms_comment_ai_fail_log f WHERE f.comment_id = pms_comment.id AND f.status='PENDING' AND f.attempts >= #{maxAttempts}) </if>`；
+**未迁移库 fail-open**：`failLogReady()` 探 `information_schema`（照 `countDiscountColumn` 先例）⇒ 表不在/探测炸/夹具缺一律传 `null`、SQL 退回批166 形状。
+**判据**：单测 ⑧（封顶值**原样**传下去 —— 传 7 就得是 7）+ ⑨（三路 fail-open）；真 mapper IT `CommentAiSweepSqlIT` 判据⑧ —— K=5 不选 attempts=5 / K−1=4 边界选中 / RESOLVED（attempts=9）不算欠账 / 无账选中 + **两条反向对照**（K→6 回来、attempts→4 回来）。
+
+**变异（三发全有牙、复原 sha256 逐字相等、复原后复跑全绿）**：M1 摘撞键降级 ⇒ `CommentAiSweepTest` **1 failed**；
+M2 摘封顶传递（cap 恒 null）⇒ 单测 **1 failed**；M3 XML `>=` 改 `>` ⇒ `CommentAiSweepSqlIT` **1 failed**（边界）。
+**门禁 451 → 454**（BUILD SUCCESS / 24.221 s；+3 全属本批）；**IT 六类 17/17**（`CommentAiFailLogIT` 2 + `CommentAiFailLogReplayIT` 2 + `CommentAiFailLogUniqueIT` 3 + `CommentAiQueueFullFailLogIT` 1 + `CommentAiShutdownFailLogIT` 1 + `CommentAiSweepSqlIT` 8；`BUILD SUCCESS / Total time 01:38 min`）。
+⛔ 不动补扫开关、⛔ 不给 replay 口加封顶、⛔ 不删账行。取证 `logs/2026-10-12-批323-失败账两格-唯一兜底与重试封顶.md`。

@@ -197,3 +197,22 @@ ES `pms` **20** 篇、`ai_product_vector` **20** 篇。
 - **判读（D100 残留定案）**：0.044 残留 = **对照索引 mapping 混淆** —— `ai_bench_live_only`（收尾轮 `_reindex` 直建）是 ES **动态推断** mapping（standard 分词 / vec 无 `int8_hnsw` 量化 / price=float…；现证 sha256 `7639a147eaacfe6b` vs bench/生产 `acc7394bb0caaa9c`），批318 的 `prod_like` 继承之（0.7322）。同 mapping 对照臂（`ai_bench_prod_like_pm`）回到真索引 ±0.3% 带内 ⇒ **残留归零**。文档/向量/嵌入路径三面**逐位相同**（同 id 余弦 58/58=1.0、maxAbsDiff=0.0；`_source` 0 不一致）已先行排除。
 - **回滚对账（20:37~20:38）**：`bench_rollback.sql` ⇒ `pms_product` 回 **38 行**（段位守卫 0 行）；`pms` `_delete_by_query`（双守卫 id 段位 + `productSn` 通配）**deleted=9587** ⇒ 20；对齐作业 `deleted=9587 / 2.41s` ⇒ `ai_product_vector` **20**；`CHECKSUM TABLE pms_product` = **4252944554**（与灌前基线逐字相同）；`ai_bench_product_vector` 10,000 / `ai_bench_live_only` 9,587 **未动**。
 - **备份件**：只落 `daily/2026-10-12/`（保留 14 天），无临时备份件删件动作。口径 `docs/testing.md` §128、`D100` 注记。
+
+## 批323 甲 · `pms_comment_ai_fail_log` 加唯一兜底（虚拟列 `pending_key` + `uk_pending_comment`）· 2026-10-12
+
+**性质**：DDL（加 1 列 + 1 唯一键；⛔ 不改任何老列/老索引）。决策 **D92** 四步。
+**动机**（批165 变更单 §失败账加固 · 批319 提示词 ①-3 甲）：`bumpPending`（0 行）与 `insertFailure` 之间有一个**并发窗口** —— DAO 自述"极端情况可能插出两条 PENDING"；且 `selectNeverAttemptedIds` 完全不看失败账 ⇒ 失败评价被**无限重试**（账里 attempts 已到 5，每发 ~6 s / 750 tok 付费往返）。本批两格：**甲 = 唯一兜底（本节）**；乙 = 重试封顶（代码 + 配置键，无 DDL，见 `docs/api/ai.md` §10.3 与 D82 注记）。
+**① 语句**（登记件 `document/sql/upgrade-comment-ai-fail-unique.sql`，⛔ 先登记后执行）：
+`ALTER TABLE pms_comment_ai_fail_log ADD COLUMN pending_key BIGINT GENERATED ALWAYS AS (IF(status='PENDING', comment_id, NULL)) VIRTUAL, ADD UNIQUE KEY uk_pending_comment (pending_key);`
+**② 备份（D92 步①）**：2026-10-12 20:52 `document/sh/local-backup.sh` **exit 0 / 5 段全 OK**（mysql 72,846 B / 85 对象、nacos 7、mongo、minio 239、es）。
+**③ 执行前查重 + 现值**：`SELECT comment_id, COUNT(*) c FROM pms_comment_ai_fail_log WHERE status='PENDING' GROUP BY comment_id HAVING c>1` ⇒ **0 行**（可执行）；现表 **11 列 / 4 行 / CHECKSUM 4152756375**。
+**④ 执行 + 两栏验证**：见下方回填。
+**回滚（手动）**：`ALTER TABLE pms_comment_ai_fail_log DROP INDEX uk_pending_comment, DROP COLUMN pending_key;`
+
+**④ 执行 + 两栏验证（2026-10-12 20:5x，全部现读）**：
+- 执行：`ALTER TABLE pms_comment_ai_fail_log ADD COLUMN pending_key ... VIRTUAL, ADD UNIQUE KEY uk_pending_comment (pending_key);` ⇒ 成功（无输出）。
+- **栏①结构**：`information_schema` 列数 **11 → 12**；`uk_pending_comment` 索引计数 **1**；四行 `pending_key` 全非空且**逐行等于 comment_id**（虚拟列按 `IF(status='PENDING', comment_id, NULL)` 计算正确）。
+- **栏②数据**：行数 **4 不变**（id 1~4 = comment 56/57/59/61，attempts **1/1/4/5**，全 PENDING）；`CHECKSUM` 4152756375 → 2528622450（**加列导致的表级校验变化**，行内容未动，对照四行逐行读数一致）。
+- **栏③门禁/IT 不回退**：`mvn -o test` **451 → 454**（BUILD SUCCESS / 24.221 s；+3 全属本批 = `CommentAiSweepTest` 判据⑧⑨⑩）；IT 六类 **17/17** 全绿（含新 `CommentAiFailLogUniqueIT` 3/3、扩后的 `CommentAiSweepSqlIT` 8/8）。
+- **变异**：M1（摘撞键降级）⇒ 单测 1 red；M2（摘封顶传递）⇒ 单测 1 red；M3（XML `>=` 改 `>`）⇒ SQL IT 1 red；三发复原 sha256 逐字相等、复原后复跑 `10/10 + 8/8` 绿。
+- **备份件**：只落 `H:\mall-cloud-backup\daily\2026-10-12\`（保留 14 天）⇒ 本批无临时备份件删件动作。取证 `logs/2026-10-12-批323-失败账两格-唯一兜底与重试封顶.md`、`docs/testing.md` §129。

@@ -411,6 +411,12 @@ X5 排序反成 DESC→⑦红｜X6 `LIMIT` 写死→⑦红｜**X4 摘 `AND creat
 那两格要等运维决定要不要把 `enabled` 打开时一起量（而那个决定的前置答案是批165 的失败账，见 `docs/decisions.md` **D79**）。
 
 
+🔴 **2026-10-12 批323 更新（①-3 两格落地：唯一兜底 + 重试封顶；补扫开关现值 = 开，D82① 2026-10-05 已翻）**：
+① **重试封顶**：新增配置键 `mall.ai.comment-sweep.max-attempts`（缺省 **5**，Nacos 可覆盖）—— PENDING 欠账 `attempts >= K` 的评价**不再被补扫捞**（`selectNeverAttemptedIds` 追加 `<if> NOT EXISTS(...)`；`null` = 不封顶）。依据 = 现账 attempts 已见 5 的实例；再往上 = 确定性失败每轮都付一次模型往返（单发 ~6 s / 750 tok）。
+② **未迁移库 fail-open**：`CommentAiService.failLogReady()` 先探 `information_schema`（照 `countDiscountColumn` 先例）—— 失败账表不在 / 探测失败 / 夹具没注入 ⇒ 传 `null`，候选 SQL **退回批166 形状**，⛔ 补扫不会因为"表还没有"整体失败。
+③ **唯一兜底（D92 四步已执行于本机 dev）**：`pms_comment_ai_fail_log` 加虚拟列 `pending_key = IF(status='PENDING', comment_id, NULL)` + `uk_pending_comment` ⇒ "先 bump、0 行才 insert"的并发窗口由**数据库**兜住；`insertFailure` 撞 `DuplicateKeyException` ⇒ **降级回 `bumpPending`**（attempts 累加，⛔ 失败读数不静默丢）。本节上引批165 那句"极端情况可能插出两条 PENDING，重放按 DISTINCT 取，无害"**至此作废**。
+**判据**：`CommentAiSweepTest` **10 条**（+3：⑧ 封顶值原样传下去 / ⑨ 三路 fail-open / ⑩ 撞键降级 times(2)）；`CommentAiSweepSqlIT` **8 条**（+1：K/K−1 边界 + RESOLVED + 无账 + 两条反向对照）；新 IT `CommentAiFailLogUniqueIT` **3 条**。门禁 **451 → 454**；IT 六类 17/17。读数 `docs/testing.md` §129。
+
 ### 10.4 第五片：商品维度**评价摘要**（批169 · 2026-10-05 落码 · ⛔ 零 DDL · pytest 离线判据）
 
 `plan/04b-A5摘要规格（草案·待审）.md` 的落码。一句话：**把某商品在 `pms_comment_ai_aspect` 里的聚合维度，写成一句人读的摘要**，

@@ -1,12 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <!--
-    评价 AI 分析失败账（批165 变更单 · 批200 落码）。🔴 与 pms_es_sync_fail_log 同形制：
-    这是**旁账** —— 所有写入都不在业务事务里，也不许抛回业务线程（调用方逐一包 try/catch），
-    所以这里的语句只追求「能记就记」，不追求原子性 —— 并发下同一评价极端情况可能插出两条 PENDING，
-    重放按 DISTINCT 取，无害。
+    评价 AI 分析失败账（批165 变更单 · 批200 落码 · 批323 甲加唯一兜底）。🔴 与 pms_es_sync_fail_log 同形制：
+    这是**旁账** —— 所有写入都不在业务事务里，也不许抛回业务线程（调用方逐一包 try/catch）。
+    🔴 批323 甲起：表上有**虚拟列唯一键**（pending_key = IF(status='PENDING', comment_id, NULL) + uk_pending_comment）
+    ⇒ "先 bump、0 行才 insert" 那个并发窗口被索引兜住：第二条 INSERT 撞 DuplicateKeyException，
+    调用方（CommentAiService.recordAnalysisFailure）捕获后降级回 bump（attempts 累加）——
+    改前那句"可能插出两条 PENDING，重放按 DISTINCT 取，无害"至此不再成立。
 -->
 <mapper namespace="com.dev.mall.portal.dao.CommentAiFailLogDao">
+
+    <!-- 批323 乙 · 探表守卫生效在 service 侧，这里只是那条 information_schema 查询本身（⛔ 不碰业务表）。 -->
+    <select id="countFailLogTable" resultType="int">
+        SELECT COUNT(*)
+        FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'pms_comment_ai_fail_log'
+    </select>
 
     <resultMap id="failRowMap" type="com.dev.mall.portal.dto.CommentAiFailRow">
         <id column="id" property="id"/>

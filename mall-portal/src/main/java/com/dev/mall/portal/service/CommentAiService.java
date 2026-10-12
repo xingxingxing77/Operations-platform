@@ -183,7 +183,14 @@ public class CommentAiService {
         try {
             int updated = commentAiFailLogDao.bumpPending(commentId, failReason, attemptedAction, err, 1);
             if (updated == 0) {
-                commentAiFailLogDao.insertFailure(commentId, productId, failReason, attemptedAction, err, 1);
+                try {
+                    commentAiFailLogDao.insertFailure(commentId, productId, failReason, attemptedAction, err, 1);
+                } catch (org.springframework.dao.DuplicateKeyException e) {
+                    // 🔴 批323 甲：bump 影响 0 行到 insert 之间的并发窗口 —— 另一条链先插了 PENDING，
+                    //    表上的唯一索引（虚拟列 pending_key + uk_pending_comment）把第二条挡在这里。
+                    //    降级回 bump：语义 = 并发两条只留一行、attempts 累加（而不是静默丢掉这一次失败读数）。
+                    commentAiFailLogDao.bumpPending(commentId, failReason, attemptedAction, err, 1);
+                }
             }
         } catch (Exception e) {  // noqa: 旁账，⛔ 不许打断主流程
             LOGGER.warn("comment_id={} 失败账写入失败（旁账，忽略）：{}", commentId, e.getClass().getSimpleName());
@@ -325,15 +332,20 @@ public class CommentAiService {
      * @param batch         一轮最多排几条（由调用方 {@code CommentAiSweepTask} 从配置读，⛔ 不放构造子：
      *                      那会打红五处手搓构造 {@code new CommentAiService(...)} 的既有测试 —— 批154 同形自伤）
      * @param quietPeriodMs "多旧算过期"：给 `afterCommit` 那条正常路径留余量，⛔ 不抢刚提交的评价
+     * @param maxAttempts   批323 乙 · **重试封顶**（D82 注记）：PENDING 欠账 {@code attempts >= maxAttempts} 的评价
+     *                      不再被补扫捞（<=0 = 不封顶）。⚠️ **未迁移库 fail-open**：失败账表不在（或探测失败）⇒
+     *                      本参数被忽略、SQL 退回与批166 逐字相同的形状 —— 补扫不许因为"表还没有"整体失败。
      * @return 这一轮实际排进队列的条数（0 = 没有候选，或这功能没配 base-url）
      */
-    public int requeueUnanalyzed(int batch, long quietPeriodMs) {
+    public int requeueUnanalyzed(int batch, long quietPeriodMs, int maxAttempts) {
         if (restClient == null || batch <= 0) {
             // 没配 base-url = 这功能关着：⛔ 不许空跑打库、更不许把一堆评价刷成"试过但没结果"
             return 0;
         }
         java.util.Date before = new java.util.Date(System.currentTimeMillis() - quietPeriodMs);
-        java.util.List<Long> ids = commentAiDao.selectNeverAttemptedIds(before, batch);
+        // 🔴 批323 乙：封顶只在**表在位**时生效（探表守卫照 `SmsCouponDiscountDao.countDiscountColumn` 先例）
+        Integer cap = maxAttempts > 0 && failLogReady() ? maxAttempts : null;
+        java.util.List<Long> ids = commentAiDao.selectNeverAttemptedIds(before, batch, cap);
         int queued = 0;
         for (Long id : ids) {
             if (id == null) {
@@ -346,6 +358,22 @@ public class CommentAiService {
             LOGGER.info("评价分析补扫：排队 {} 条（静默窗口 {}ms，单轮上限 {} 条）", queued, quietPeriodMs, batch);
         }
         return queued;
+    }
+
+    /**
+     * 批323 乙 · 失败账表**在不在**（information_schema 探表，⛔ 不碰业务表 ⇒ 未迁移库上也能安全问）。
+     * 表不在 / 探测自己炸 / 夹具没注入 ⇒ 一律 false ⇒ 调用方 fail-open（退回不封顶，与今天逐字同）。
+     */
+    private boolean failLogReady() {
+        if (commentAiFailLogDao == null) {
+            return false;
+        }
+        try {
+            return commentAiFailLogDao.countFailLogTable() > 0;
+        } catch (Exception e) {
+            LOGGER.warn("失败账表探测失败（本轮不封顶，fail-open）：{}", e.getClass().getSimpleName());
+            return false;
+        }
     }
 
     /**

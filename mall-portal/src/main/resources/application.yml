@@ -188,6 +188,10 @@ mall:
       interval-ms: 300000 #fixedDelay（上一轮没排完不叠趟）
       batch-size: 20 #单轮上限：只排队、不同步等结果
       quiet-period-ms: 300000 #刚提交的评价先留给它自己那一次触发，过了这个窗口才进补扫候选
+      # 批323 乙 · 重试封顶（D82 注记落地）：PENDING 欠账 attempts >= 本值 的评价不再被补扫捞（<=0 = 不封顶）。
+      # 缺省 5 依据 = 现账 attempts 已见 5 的实例；再往上 = 确定性失败烧钱（每发 ~6s / 750 tok 付费往返）。
+      # ⚠️ 未迁移库（失败账表不在）由 CommentAiService.failLogReady() fail-open 兜住，⛔ 不靠本键。
+      max-attempts: 5
   member:
     auth-code-send-interval-seconds: 60 #同一手机号两次取码的最小间隔
     auth-code-daily-limit: 10 #同一手机号滚动 24h 内最多发码次数

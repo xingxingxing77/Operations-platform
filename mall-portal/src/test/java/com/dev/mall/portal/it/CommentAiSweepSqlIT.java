@@ -45,10 +45,14 @@ class CommentAiSweepSqlIT {
     private static final long TERMINAL_STAMPED = 956_006L;
     private static final long ORDER_A = 956_007L;
     private static final long ORDER_B = 956_008L;
+    /** 批323 乙 · 重试封顶三行：K=5 欠账（该挡）/ K−1=4 欠账（边界，不挡）/ attempts=9 但 RESOLVED（不是欠账，不挡）。 */
+    private static final long COMMENT_K = 956_009L;
+    private static final long COMMENT_K_MINUS = 956_010L;
+    private static final long COMMENT_RESOLVED = 956_011L;
     private static final String ANALYZED_AT = "2026-01-02 03:04:05";
 
     private static final List<Long> ALL = List.of(NEVER, ANALYZED, HIDDEN, FRESH, NULL_CREATE_TIME,
-            TERMINAL_STAMPED, ORDER_A, ORDER_B);
+            TERMINAL_STAMPED, ORDER_A, ORDER_B, COMMENT_K, COMMENT_K_MINUS, COMMENT_RESOLVED);
 
     @Autowired
     private PortalCommentAiDao commentAiDao;
@@ -59,7 +63,13 @@ class CommentAiSweepSqlIT {
     }
 
     private Set<Long> candidates(Date before, int limit) {
-        List<Long> ids = commentAiDao.selectNeverAttemptedIds(before, limit);
+        List<Long> ids = commentAiDao.selectNeverAttemptedIds(before, limit, null);
+        return ids.stream().collect(Collectors.toSet());
+    }
+
+    /** 批323 乙 · 封顶档（maxAttempts 非空 ⇒ 候选 SQL 里追加 NOT EXISTS 子查询）。 */
+    private Set<Long> candidatesCapped(Date before, int limit, int maxAttempts) {
+        List<Long> ids = commentAiDao.selectNeverAttemptedIds(before, limit, maxAttempts);
         return ids.stream().collect(Collectors.toSet());
     }
 
@@ -87,6 +97,12 @@ class CommentAiSweepSqlIT {
                 + " " + analyzeTimeSql + ")";
     }
 
+    /** 批323 乙 · 失败账夹具行（列齐 NOT NULL：fail_reason 必填；replay_time 只对 RESOLVED 有意义，此处无关）。 */
+    private static String insertFailRow(long commentId, int attempts, String status) {
+        return "INSERT INTO pms_comment_ai_fail_log (comment_id, product_id, fail_reason, attempts, status)"
+                + " VALUES (" + commentId + ", " + PRODUCT + ", 'transport', " + attempts + ", '" + status + "')";
+    }
+
     @BeforeEach
     void seedComments() {
         removeFixtures();
@@ -98,19 +114,35 @@ class CommentAiSweepSqlIT {
                 insert(NULL_CREATE_TIME, 1, "NULL", "NULL"),
                 insert(TERMINAL_STAMPED, 1, oldTs(), ts(System.currentTimeMillis())),
                 insert(ORDER_A, 1, oldTs(), "NULL"),
-                insert(ORDER_B, 1, oldTs(), "NULL"));
-        // 夹具自证：八行都在库里（少一行 ⇒ 后面每条"不在候选集"都可能只是因为这行没插进去）
+                insert(ORDER_B, 1, oldTs(), "NULL"),
+                insert(COMMENT_K, 1, oldTs(), "NULL"),
+                insert(COMMENT_K_MINUS, 1, oldTs(), "NULL"),
+                insert(COMMENT_RESOLVED, 1, oldTs(), "NULL"),
+                insertFailRow(COMMENT_K, 5, "PENDING"),
+                insertFailRow(COMMENT_K_MINUS, 4, "PENDING"),
+                insertFailRow(COMMENT_RESOLVED, 9, "RESOLVED"));
+        // 夹具自证：十一行都在库里（少一行 ⇒ 后面每条"不在候选集"都可能只是因为这行没插进去）
         assertThat(MallMysqlContainer.scalarLong(
-                "SELECT COUNT(*) FROM pms_comment WHERE id IN (" + inList() + ")")).isEqualTo(8L);
+                "SELECT COUNT(*) FROM pms_comment WHERE id IN (" + inList() + ")")).isEqualTo(11L);
         // 🔴 阳性对照（§54 同族）：夹具库必须**真有**那六列，否则本类测的是一条压根跑不动的 SQL
         assertThat(MallMysqlContainer.scalarLong(
                 "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
                         + " AND TABLE_NAME = 'pms_comment' AND COLUMN_NAME = 'ai_analyze_time'")).isEqualTo(1L);
+        // 🔴 批323 乙：封顶子查询要引 `pms_comment_ai_fail_log` ⇒ 夹具库必须有这张表（批200 已挂脚本），
+        //    否则封顶档测的是一条连跑都跑不起来的 SQL。
+        assertThat(MallMysqlContainer.scalarLong(
+                "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()"
+                        + " AND TABLE_NAME = 'pms_comment_ai_fail_log'")).isEqualTo(1L);
+        assertThat(MallMysqlContainer.scalarLong(
+                "SELECT COUNT(*) FROM pms_comment_ai_fail_log WHERE comment_id IN ("
+                        + COMMENT_K + "," + COMMENT_K_MINUS + "," + COMMENT_RESOLVED + ")")).isEqualTo(3L);
     }
 
     @AfterEach
     void removeFixtures() {
-        MallMysqlContainer.update("DELETE FROM pms_comment WHERE id IN (" + inList() + ")");
+        MallMysqlContainer.update(
+                "DELETE FROM pms_comment_ai_fail_log WHERE comment_id IN (" + inList() + ")",
+                "DELETE FROM pms_comment WHERE id IN (" + inList() + ")");
     }
 
     private static String inList() {
@@ -190,13 +222,33 @@ class CommentAiSweepSqlIT {
     @Test
     @DisplayName("批167 判据⑦：LIMIT 与 id 升序都在生效（单轮上限 + 老账先补）")
     void limitAndAscendingOrderAreBothReal() {
-        List<Long> full = commentAiDao.selectNeverAttemptedIds(wideCutoff(), 99);
+        List<Long> full = commentAiDao.selectNeverAttemptedIds(wideCutoff(), 99, null);
         assertThat(full).as("夹具至少铺得出 4 条候选（阳性对照：不许靠「零候选」蒙过 LIMIT）")
                 .contains(NEVER, FRESH, ORDER_A, ORDER_B);
         assertThat(full).isSortedAccordingTo(Long::compareTo);
 
-        List<Long> capped = commentAiDao.selectNeverAttemptedIds(wideCutoff(), 2);
+        List<Long> capped = commentAiDao.selectNeverAttemptedIds(wideCutoff(), 2, null);
         assertThat(capped).hasSize(2);
         assertThat(capped).isEqualTo(full.subList(0, 2));
+    }
+
+    @Test
+    @DisplayName("批323 判据⑧（乙）：重试封顶 —— PENDING attempts≥K 不选中 / K−1 边界选中 / RESOLVED 不算欠账 / 无账选中")
+    void retryCapExcludesOnlyPendingDebtsAtOrAboveK() {
+        // 无封顶档（null）= 与批166 逐字同形：三行全在候选里（含 attempts=5 那行）—— 这就是 fail-open 的那条路
+        assertThat(candidates(wideCutoff(), 99)).as("无封顶档必须与批166 同形（attempts=5 也在）")
+                .contains(COMMENT_K, COMMENT_K_MINUS, COMMENT_RESOLVED);
+
+        Set<Long> capped = candidatesCapped(wideCutoff(), 99, 5);
+        assertThat(capped).as("attempts=5（=K）的 PENDING 欠账不再被捞").doesNotContain(COMMENT_K);
+        assertThat(capped).as("attempts=4（=K−1）边界必须仍然在").contains(COMMENT_K_MINUS);
+        assertThat(capped).as("RESOLVED 行不算欠账（只有 PENDING 参与封顶判定）").contains(COMMENT_RESOLVED);
+        assertThat(capped).as("无账的评价照旧进候选（阳性对照）").contains(NEVER);
+
+        // 🔴 两条反向对照（§54 同族）：① 把 K 提到 6 ⇒ attempts=5 那行必须重新出现（挡它的是 K 本身）；
+        //    ② 把那行 attempts 降到 4 ⇒ K=5 下也回来（挡它的是 attempts 这一个轴）。
+        assertThat(candidatesCapped(wideCutoff(), 99, 6)).as("K=6 时 attempts=5 不再越线").contains(COMMENT_K);
+        MallMysqlContainer.update("UPDATE pms_comment_ai_fail_log SET attempts = 4 WHERE comment_id = " + COMMENT_K);
+        assertThat(candidatesCapped(wideCutoff(), 99, 5)).as("attempts 降到 K−1 就该回来").contains(COMMENT_K);
     }
 }
