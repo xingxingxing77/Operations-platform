@@ -198,7 +198,7 @@ spring.cloud.sentinel:
 1. 🔴 **每个会员每场只能抓一单** —— `oms_seckill_purchase` 的唯一约束 + `SeckillTradeService:153` 的**先查后判**，与该场 `flash_promotion_limit` 无关（实测：把 limit 抬到 100000 仍 `LIMITED/-3`）。⇒ 写口压测**只能造 N 个真实测试会员**（一批一次性用户），不能靠"一个用户狂点"。
 2. 🔴 **MQ 不在位会污染读数**：`sendDelayCancel` 在请求线程上，RabbitMQ 缺位时每单都走失败分支（实测 128 次 `秒杀延迟取消消息发送失败`）⇒ 压测前**必须把 MQ 起起来**。
 
-⚠️ **口径边界（别把它当生产容量）**：① 压测器与目标进程**同机争 CPU** ⇒ 读到的是容量**下界**；② 本机是 16 GB dev 机、与 Docker 等共享 ⇒ **生产校准必须在专用环境做**；③ 只压了**读路径** `/seckill/sessions`；`/seckill/grab` 会建单/占库存、`/seckill/pass` 需登录态 ⇒ **均未压测**，那两个值是估值（已在表里标红）。
+⚠️ **口径边界（别把它当生产容量）**：① 压测器与目标进程**同机争 CPU** ⇒ 读到的是容量**下界**；② 本机是 16 GB dev 机、与 Docker 等共享 ⇒ **生产校准必须在专用环境做**；③ ~~只压了**读路径** `/seckill/sessions`；`/seckill/grab`…、`/seckill/pass`…均未压测，那两个值是估值（已在表里标红）~~ 🔴 **2026-10-12 批327 更正（本句写于批307、错在没随 308/309 更新）**：读/写路径**均已压测** —— `/seckill/grab` 饱和 **71 rps**、`/seckill/pass` 峰值 **761 rps**（见上两表）；仍然真的两条边界：压测器与目标**同机**（读到的是下界）、**生产校准须专用环境**（一键替换程序见 `docs/operations/production-capacity-calibration.md`）。
 
 **已验证的口径**（2026-10-11 批307/308）：
 - 两侧规则**从 Nacos 载入**：portal `:8719/getRules?type=flow` 直读进程内真值 = `grab200 / pass300 / sessions800`。
