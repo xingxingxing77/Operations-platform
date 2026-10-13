@@ -31,6 +31,7 @@ from jobs.nightly_eval import (
     exit_code,
     exit_code,
     load_smoke_cases,
+    load_rules,
     load_structured_cases,
     natural_answerers,
     parse_judge_reply,
@@ -313,9 +314,12 @@ def test_structured_corpus_loads_and_covers_three_capabilities():
 
 
 async def test_structured_round_passes_via_product_chains(clean_ledger):
-    """走**真产品链**（planner / analyzer / listwise reranker，只把 llm 换成替身）⇒ 全过，且三档都进了账。"""
+    """走**真产品链**（planner / analyzer / listwise reranker，只把 llm 换成替身）⇒ 全过，且三档都进了账。
+    `answer_max_tokens` 从规则文件读（批342 起 `structured_answerers` 的发前闸要用它；⛔ 不写第二份数字）。"""
     report = await run_structured(load_structured_cases("evals/nightly_structured.json"),
-                                  answer_fns=structured_answerers(_ProductChainFakeLlm()))
+                                  answer_fns=structured_answerers(
+                                      _ProductChainFakeLlm(),
+                                      answer_max_tokens=load_rules("nightly_rules.json").answer_max_tokens))
     assert report.ran is True and report.passed is True
     assert all(r.ok for r in report.results)
     snap = clean_ledger.snapshot()

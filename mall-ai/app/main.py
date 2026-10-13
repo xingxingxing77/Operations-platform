@@ -10,6 +10,7 @@ redact/prompt boundary 在批70。
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -285,6 +286,19 @@ def _reject_ticket(reason: str, trace_id: str) -> JSONResponse:
     )
 
 
+def _internal_token_matches(got: str | None, expected: str) -> bool:
+    """内部凭据比对（批342 · 台账 B 段 21 行）。
+
+    改前四处都是 `request.headers.get(...) != state.settings.internal_token` —— 非恒时比较，
+    与 Java 侧 `InternalAuthInterceptor:76` 的 `MessageDigest.isEqual` 不对称。
+    现在两侧都过 `hmac.compare_digest`（长度/内容对时间的依赖与逐字节相等检查脱钩）。
+    fail-closed：未配置（expected 空）或头缺失一律不匹配（与逐处旧守卫对缺失头的行为一致）。
+    """
+    if not got or not expected:
+        return False
+    return hmac.compare_digest(got.encode("utf-8"), expected.encode("utf-8"))
+
+
 def _reject_rate_limited(decision, trace_id: str) -> JSONResponse:
     """批255：会员被限流那一发的响应形状（理由与被拦不拦的口径见 `app/rate_limit.py` 抬头）。"""
     # 🔴 **不进 PROBLEMS 台账**：限流是策略结果，与 scope 被拒、营销无权限同一族 —— 那两格也刻意不记，
@@ -513,7 +527,7 @@ async def analyze_comment(request: Request, body: CommentAnalysisBody) -> JSONRe
     """
     state = request.app.state
     trace_id = uuid4().hex
-    if request.headers.get("X-Mall-Internal-Token") != state.settings.internal_token:
+    if not _internal_token_matches(request.headers.get("X-Mall-Internal-Token"), state.settings.internal_token):
         # 与 mall-search 的内部守卫同形：不回显凭据值，也不说"你猜对了没有"
         return JSONResponse({"code": 401, "message": "缺少内部凭据", "data": None},
                             status_code=401, headers={"X-Trace-Id": trace_id})
@@ -563,7 +577,7 @@ async def suggest_reply(request: Request, body: ReplySuggestionBody) -> JSONResp
     """
     state = request.app.state
     trace_id = uuid4().hex
-    if request.headers.get("X-Mall-Internal-Token") != state.settings.internal_token:
+    if not _internal_token_matches(request.headers.get("X-Mall-Internal-Token"), state.settings.internal_token):
         return JSONResponse({"code": 401, "message": "缺少内部凭据", "data": None},
                             status_code=401, headers={"X-Trace-Id": trace_id})
     try:
@@ -625,7 +639,7 @@ class SummaryInvalidateBody(BaseModel):
 def _summary_gate(request: Request) -> JSONResponse | None:
     """内部凭据门（D41 同一枚），与 `/analysis/comment` 逐字同形：不回显凭据值、真 HTTP 401。"""
     state = request.app.state
-    if request.headers.get("X-Mall-Internal-Token") != state.settings.internal_token:
+    if not _internal_token_matches(request.headers.get("X-Mall-Internal-Token"), state.settings.internal_token):
         return JSONResponse({"code": 401, "message": "缺少内部凭据", "data": None}, status_code=401,
                             headers={"X-Trace-Id": uuid4().hex})
     return None
@@ -710,7 +724,7 @@ async def text2sql_query(request: Request, body: Text2SqlBody) -> JSONResponse:
     """
     state = request.app.state
     trace_id = uuid4().hex
-    if request.headers.get("X-Mall-Internal-Token") != state.settings.internal_token:
+    if not _internal_token_matches(request.headers.get("X-Mall-Internal-Token"), state.settings.internal_token):
         return JSONResponse({"code": 401, "message": "缺少内部凭据", "data": None},
                             status_code=401, headers={"X-Trace-Id": trace_id})
 

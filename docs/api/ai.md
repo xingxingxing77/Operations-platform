@@ -262,7 +262,7 @@ prod 档（Postgres）仍未做、也仍未被需要：见 `docs/operations/dba-
 把一条评价正文交给模型，产出**结构化且有界**的结论。调用方是 mall-portal 的提交触发器（服务间），⛔ 不是浏览器。
 
 - **鉴权**：`X-Mall-Internal-Token`（D41 同一枚）。🔴 这是 mall-ai **第一个入站内部口**（此前内部凭据只用于它**出向**回源问票）——
-  评价分析会花钱，不能由会员直接驱动 ⇒ 缺/错凭据一律 **真 HTTP 401**（`{"code":401,"message":"缺少内部凭据"}`，不回显凭据值）。
+  评价分析会花钱，不能由会员直接驱动 ⇒ 缺/错凭据一律 **真 HTTP 401**（`{"code":401,"message":"缺少内部凭据"}`，不回显凭据值）。🔴 **批342 起**四处内部口 + rerank 侧车的比对统一为恒时 `hmac.compare_digest`（fail-closed；见 `docs/decisions.md` D41 批342 注记）。
 - **入参**：`{commentId(>0), productId?, productName?(≤200), content(1..500), star?(1..5)}`
 - **出参**：`{analyzed, sentiment, quality, aspects[{aspect,polarity}], keywords[], model, reason, commentId, traceId}`
 - 🔴 **三条口径**（每条都有机器可验的形状，`mall-ai/tests/test_comment_analysis.py` 14 条）：
@@ -441,7 +441,7 @@ X5 排序反成 DESC→⑦红｜X6 `LIMIT` 写死→⑦红｜**X4 摘 `AND creat
 - 🟠 **两处与草案的刻意偏差**（写在 `mall-ai/app/summary.py` 模块头注，⛔ 不假装按草案做了）：
   ① 草案 §4 说缓存落 Redis —— **mall-ai 没有 Redis 客户端**（`.venv` 里 `redis` 包 0 命中；既有同类件
      `app/retrieval/cache.py` 是进程内 TTL，其模块注释明写「⛔ 不引 Redis 依赖：D43 的口径是表是真相、缓存可丢」）
-     ⇒ 用既有 `QueryCache`，TTL 1 h（`mall.ai.summary.cache-ttl-seconds`）。
+     ⇒ 用既有 `QueryCache`，TTL 1 h（`mall.ai.summary.cache-ttl-seconds`）。（🔴 **批342 起** `QueryCache` 带上限 —— 默认 1024 条，超容先清过期再按插入序淘汰；`app/retrieval/cache.py`）
   ② 草案 §3 建议 `GET /ai/summary/{productId}` —— 本批定 **`POST /analysis/summary`**（与 `/analysis/comment` 同形：
      聚合结果在请求体里，GET 塞不下；调用方是服务端，⛔ 不给 C 端直挂）。
 - ✅ **失效接线已由批170 补上**：portal 在**分析成功回写之后**调 `POST /analysis/summary/invalidate`（`CommentAiService.invalidateSummary`）。

@@ -340,6 +340,8 @@
 
 **代价**：① admin/portal/search 从此**必须有 Nacos 才起得来**（与 ③ 同族的刻意 fail-loud，离线 `spring-boot:run` 会失败）；② 真值不得进 git/日志/提交信息，`document/sh/secret-scan.sh` + `.git/hooks/pre-commit` 已在位；③ 内部凭据担保之后，**C 端退款接口必须同时摘掉**（D-2 与 D-3 是一对，只做一半等于开后门）。
 
+🔴 **2026-10-13 批342 注记（mall-ai 侧的比对方式收成恒时；台账 B 段 21 行）**：本条落码时 Java 侧一直用 `MessageDigest.isEqual`（`InternalAuthInterceptor:76`），而 mall-ai 侧五个入口（`/analysis/comment` / `/analysis/reply-suggestion` / `/analysis/summary` / `/text2sql/query` 四处 + rerank 侧车 `/rerank`）都是 `!=` ⇒ **两侧不对称**。现在主服务四口共用一个 `_internal_token_matches`（`hmac.compare_digest`；未配置/头缺失一律拒 —— 与逐处旧守卫对缺失头的行为一致），rerank 侧车同口径。行为面（对/错/缺凭据 ⇒ 200/401）完全不变（那三档的既有判据照绿）；新增的是**结构性判据**：把 `hmac.compare_digest` 换成恒假替身 ⇒ 正确凭据也必须 401 —— 退回 `!=` 的等价写法会当场红（`tests/test_internal_token_compare.py` 6 条；变异枪实测退回 `!=` 时其余 81 条功能判据全绿，正是这一格非结构不可的理由）。
+
 ---
 
 > 🔴 **2026-09-23 14:4x 用户裁定（拍板 ④）**：OPS-1 那份回滚 Checklist 里「出现大规模 401 时把服务降级为**无鉴权但记录告警**」那一条**不加**——它与本段的 fail-loud 是同一个滑坡的两端（宁可 401 也不裸奔）。加这道开关等于新增一种鉴权语义，真要走到那一步得单开一条 D 号重议，不在实现轮里顺手做。

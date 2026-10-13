@@ -31,6 +31,7 @@ import datetime
 import json
 import logging
 import os
+import sys
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Iterable, Sequence
 
@@ -222,6 +223,11 @@ async def run_nightly(
     cost_summary: Callable[[], str] | None = None,
 ) -> NightlyReport:
     """跑一轮：逐条取回复 → 裁判打分 → 汇总均分。**预算不够就一条都不发**（返回 `ran=False`）。"""
+    # 批342（台账 B 段 20 行）：钱闸不可吞。收银员在下一发之前 raise 的 BudgetExceeded 必须
+    # 穿透本函数交给 main() 的"钱闸停"处理（留痕 + 退出码 4）；改前被下面那个宽 except 吞成
+    # 每条一格的 error ⇒ 循环照跑、退出码不说钱闸停。模块顶层不 import app（见 collect_and_record）。
+    from app.cost import BudgetExceeded
+
     cases = list(cases)
     ok, reason = allow_run(budget, cases, runs_today)
     report = NightlyReport(ran=False, reason=reason, cost_summary=(cost_summary() if cost_summary else ""))
@@ -236,6 +242,8 @@ async def run_nightly(
             r.reply = await answer_fn(case)
             r.scores = parse_judge_reply(await judge_fn(case, r.reply))
             r.mean = sum(r.scores.values()) / len(JUDGE_AXES)
+        except BudgetExceeded:
+            raise  # 钱闸 ≠ "一条坏"：预算没了，后面的用例再发就是烧钱
         except Exception as e:  # 一条坏不拖死整轮；⛔ 但也不吞成"通过"
             r.error = f"{type(e).__name__}: {e}"
             LOGGER.warning("nightly: 语料 %s 判失败 —— %s", case.id, r.error)
@@ -399,7 +407,7 @@ CHECKERS: dict[str, Callable[[StructuredCase, object], tuple[bool, str]]] = {
 StructuredAnswerFn = Callable[[StructuredCase], Awaitable[object]]
 
 
-def structured_answerers(llm) -> dict[str, StructuredAnswerFn]:
+def structured_answerers(llm, *, answer_max_tokens: int) -> dict[str, StructuredAnswerFn]:
     """把三个产品链的入口封成 structured 用例的 answer 函数（**走产品链**，⛔ 不是裸模型）：
 
     - `text2sql` → `Text2SqlPlanner.plan`（形状校验在产品侧；Java 四道闸门在更下游）
@@ -407,8 +415,13 @@ def structured_answerers(llm) -> dict[str, StructuredAnswerFn]:
     - `rerank_l2` → `CloudListwiseReranker.listwise_rerank`（`top_k` = 全部候选 ⇒ 出的应是同一批的重排）
 
     🔴 记账不在这里做第二遍：三个产品类内部各自 `record_usage`（`comment_analysis` / `text2sql` / `rerank_l2`）。
+
+    🔴 批342（台账 B 段 20 行）：**每条发前过一次钱闸**（与自然语言段 `main()` 里两个闭包同口径）——
+    改前这一段**一条发前闸都没有**，超闸后剩余用例照打付费模型。`answer_max_tokens` 从规则文件一路传进来
+    （⛔ 不给代码内默认值：闸值只写在 `nightly_rules.json` 一处）。
     """
     from app.analysis.comment_analysis import CommentAnalyzer
+    from app.cost import BudgetExceeded, LEDGER
     from app.retrieval.rerank_l2 import CloudListwiseReranker
     from app.text2sql import Text2SqlPlanner
 
@@ -416,13 +429,22 @@ def structured_answerers(llm) -> dict[str, StructuredAnswerFn]:
     analyzer = CommentAnalyzer(llm)
     ranker = CloudListwiseReranker(llm)
 
+    def _gate(case: StructuredCase) -> None:
+        # prompt 字符数折算与 estimate_run_cny 同式（题面 + 600 宁高不低）；账本读数是滞后的 ⇒ 必须发前投影
+        ok, why = LEDGER.allow_next(len(case.prompt) + 600, answer_max_tokens)
+        if not ok:
+            raise BudgetExceeded(why, LEDGER.spent_cny)
+
     async def _text2sql(case: StructuredCase) -> object:
+        _gate(case)
         return await planner.plan(case.prompt)
 
     async def _comment(case: StructuredCase) -> object:
+        _gate(case)
         return await analyzer.analyze(case.prompt)
 
     async def _rerank(case: StructuredCase) -> object:
+        _gate(case)
         docs = list(case.docs)
         return await ranker.listwise_rerank(case.prompt, docs, top_k=len(docs))
 
@@ -437,6 +459,9 @@ async def run_structured(
     budget: NightlyBudget = NightlyBudget(),
 ) -> StructuredReport:
     """跑一轮结构化冒烟：逐条走产品链取产物 → **机器判据**。**预算不够就一条都不发**（返回 `ran=False`）。"""
+    # 批342：与 run_nightly 同口径 —— 钱闸不吞（发前闸在 structured_answerers 里 raise）
+    from app.cost import BudgetExceeded
+
     cases = list(cases)
     ok, reason = allow_run(budget, cases, runs_today)
     report = StructuredReport(ran=False, reason=reason)
@@ -455,6 +480,8 @@ async def run_structured(
             if checker is None:
                 raise ValueError(f"没有为能力 {case.capability!r} 接机器判据")
             result.ok, result.detail = checker(case, await answer_fn(case))
+        except BudgetExceeded:
+            raise  # 钱闸 ≠ "一条坏"：预算没了，后面的用例再发就是烧钱
         except Exception as e:  # 一条坏不拖死整轮；⛔ 但也不吞成"通过"
             result.ok, result.detail = False, f"{type(e).__name__}: {e}"
             LOGGER.warning("nightly-structured: 语料 %s 判失败 —— %s", case.id, result.detail)
@@ -812,7 +839,7 @@ async def main(argv: list[str] | None = None) -> int:
             )
             sreport = await run_structured(
                 struct_cases,
-                answer_fns=structured_answerers(state.llm_no_retry),
+                answer_fns=structured_answerers(state.llm_no_retry, answer_max_tokens=answer_max_tokens),
                 runs_today=runs_today,
                 budget=budget,
             )
@@ -851,7 +878,6 @@ async def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":  # pragma: no cover
     import asyncio
-    import sys
     from pathlib import Path
 
     # `python jobs/nightly_eval.py` 时 `jobs/` 进了 sys.path ⇒ 仓根不在 ⇒ `app` 找不到；这里补上（用 `-m` 起则本就行）

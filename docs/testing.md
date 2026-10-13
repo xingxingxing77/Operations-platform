@@ -3522,3 +3522,17 @@ IT 单类 `PortalSearchFaceIT`（真 MySQL+Redis+Rabbit 夹具、MockMvc 真链�
 M4 默认值回 0 ⇒ unit 红 1（annotation 值 pin）/ IT 红 4（本格 0≠2 + 3 格连坐：那三格也省 pageNum ⇒ 撞同一空页形状，并**现证「`total` 有值、`list` 空」**）。
 🔴 格间解耦一条：④ 那格起初会断言 `total==3` ⇒ M1 摘 publish 时会连坐；去掉 total 只钉 `list.size()==2` 后四把刀互不交叉。
 🟡 未证：IT 合跑仍引 **287 / 58 类**（批330 现证）；本批 +5 格/1 类（并入批338 欠的 +6 格/1 类）⇒ 「预计 **298 / 60**」是**推算**，由批343 合跑两法交叉收口。
+
+## 145. 批342 · mall-ai 三件（钱闸不被吞 / 内部票恒时比较 / QueryCache 上限）　pytest 859 → **875**
+
+台账 `plan/09` §6 B 段 20/21/22 行（三仓审查的 mall-ai 三条）。三件同族：**守卫写了但没接满、或接法不对称**。
+① 钱闸：`run_nightly`/`run_structured` 的 per-case 宽 `except` 吞 `BudgetExceeded`（循环照跑、外层"钱闸停"成死代码、退出码不说 4），
+且 `structured_answerers` **没有发前闸** ⇒ 超闸后照打付费模型；② 内部票：五个入口 `!=` 比较（Java 侧早已 `MessageDigest.isEqual`）；
+③ `QueryCache._items` 无上限、过期不清 ⇒ 驻留进程只涨不减。
+
+**落法**：两处 `except BudgetExceeded: raise`（普通"一条坏"照旧不拖死整轮）；`structured_answerers(llm, *, answer_max_tokens)` 三闭包各加发前 `allow_next`（闸值从规则文件传，⛔ 不给代码默认值）；主服务四口共用 `_internal_token_matches`（`hmac.compare_digest`，fail-closed）+ rerank 同口径；`QueryCache(max_items=1024)` 超容先清过期再按插入序淘汰、访问过期键顺手清；`import sys` 上移模块顶层（GBK 修复不再被静默弄废）。
+
+**读数**：pytest **859 → 875**（+16 = money-gate 6 + 恒时 6 + 缓存 4），首跑 `875 passed / 13.78 s`、还原后终跑 `875 passed / 13.66 s`。
+变异 7 刀 3 枪：R_A（M1~M4，一文件四刀）恰红 4 格；R_BC（M5+M6 两处退回 `!=`）恰红 6 格且**其余 81 条功能判据全绿**（`==` 是行为等价变异 ⇒ 恒时只能靠结构 pin 测，这条枪就是该 pin 的必要性证据）；R_D（M7 摘收容量）恰红 3 格。
+四文件还原 `md5sum` 全等；零 Java 改动 ⇒ 门禁 **570 照引**、IT **287 / 58 类照引**。
+🔴 一条方法论入册：**恒时比较的"等价变异"**——`==` 与 `compare_digest` 在行为面完全等价，变异刀不会让任何行为判据变红 ⇒ 结构性 pin（替身恒假）是唯一有牙的形状。

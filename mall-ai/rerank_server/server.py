@@ -26,6 +26,7 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
 import os
 import time
@@ -109,7 +110,8 @@ def rerank(req: RerankRequest, x_mall_internal_token: str = Header(default="")) 
         # 🔴 fail-closed：**没配凭据就不服务**（旧写法 `if INTERNAL_TOKEN and …` 在未配置时
         #    守卫整段跳过 ⇒ 匿名可调）。退回 503 而不是 200，调用方按非 200 走熔断回落（rerank.py:74）。
         raise HTTPException(status_code=503, detail="内部凭据未配置（MALL_INTERNAL_TOKEN）⇒ 拒绝服务")
-    if x_mall_internal_token != INTERNAL_TOKEN:
+    if not hmac.compare_digest(x_mall_internal_token.encode("utf-8"), INTERNAL_TOKEN.encode("utf-8")):
+        # 批342：恒时比较（与主服务 `_internal_token_matches`、Java `MessageDigest.isEqual` 同口径）
         raise HTTPException(status_code=401, detail="缺少内部凭据")
     if not MODEL_DIR.exists():
         raise HTTPException(status_code=503, detail=f"模型目录不存在：{MODEL_DIR}")

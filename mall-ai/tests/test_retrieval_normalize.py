@@ -171,6 +171,51 @@ def test_failed_fill_is_not_cached():
     assert cache.get_or_fill('k', lambda: 'ok') == 'ok'
 
 
+# ---------- 缓存容量（批342 · 台账 B 段 22 行：无上限 + 过期不清 ⇒ 驻留进程只涨不减） ----------
+
+def test_cache_never_exceeds_cap_and_evicts_oldest():
+    now = {'t': 1000.0}
+    cache = QueryCache(ttl_seconds=600.0, max_items=3, clock=lambda: now['t'])
+    for i in range(5):
+        cache.get_or_fill(f'k{i}', lambda i=i: f'v{i}')
+
+    assert len(cache) == 3, "超容必须被收住（变异 M7 去掉收容量 ⇒ 5）"
+    assert cache.get_or_fill('k4', lambda: 'NEW') == 'v4'      # 最新那条还活着
+    assert cache.get_or_fill('k2', lambda: 'NEW') == 'v2'      # 窗口内的还活着
+    assert cache.get_or_fill('k0', lambda: 'NEW') == 'NEW'     # 最老的被淘汰 ⇒ 重算（这一发会再顶掉 k2）
+
+
+def test_cache_purges_expired_before_evicting_live_ones():
+    now = {'t': 1000.0}
+    cache = QueryCache(ttl_seconds=10.0, max_items=2, clock=lambda: now['t'])
+    cache.get_or_fill('a', lambda: 1)
+    cache.get_or_fill('b', lambda: 2)
+    now['t'] += 11                                            # 两条都过期
+    assert cache.get_or_fill('a', lambda: 11) == 11            # 访问过期键 ⇒ 重算
+    cache.get_or_fill('c', lambda: 3)                          # 顶爆容量：先清过期（b），不是丢活条目
+
+    assert len(cache) == 2
+    assert cache.get_or_fill('a', lambda: 99) == 11            # a 是活的，没被误伤
+    assert cache.get_or_fill('c', lambda: 99) == 3
+    assert cache.get_or_fill('b', lambda: 99) == 99            # b 确实是"被清出去的"，不是"碰巧还在"
+
+
+async def test_async_cache_never_exceeds_cap():
+    cache = QueryCache(ttl_seconds=600.0, max_items=2)
+
+    async def afill(v):
+        return v
+
+    for i in range(4):
+        await cache.aget_or_fill(f'k{i}', lambda i=i: afill(f'v{i}'))
+    assert len(cache) == 2
+
+
+def test_cache_rejects_a_degenerate_cap():
+    with pytest.raises(ValueError):
+        QueryCache(max_items=0)
+
+
 # ---------- 客户端 RRF ----------
 
 def test_rrf_matches_the_formula():
