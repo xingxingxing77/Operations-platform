@@ -1695,6 +1695,8 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 3. **退多少 = 按 `return_amount / order_pay_amount` 比例冲**（不是无条件全额）：退款额是**按订单项**算的
    （`OmsPortalOrderReturnApplyServiceImpl:87` 的 `refundAmountOf`）⇒ 整单退时比例恰为 1（逐值等于订单原值、⛔ 不走除法），部分退按比例（`HALF_UP`，缺任一格 ⇒ 冲 0）。
 
+🔴 **2026-10-13 批345 注记（入账改原子口，时点口径不变）**：`addIntegrationAndGrowth` 从"读现值 → Java 相加 → 覆盖写"改为 `UmsMemberDao` 的 **`SET integration = IFNULL(integration,0)+?` 原子自增**（`reverseIntegrationAndGrowth` 传负增量走同一口）——同会员两笔入账（两个订单并发支付 / 支付与评价两链）不再互相覆盖（blind write 丢失更新）。本条定的是**时点与金额口径**，一个字没动；改动只把算术搬进 SQL 由行锁串行化。真库现证：`PaymentCallbackIT` 新格（积分 100→110 / 成长 200→230）；接线方向钉在 `MemberIntegrationAtomicAddTest`（入账只许走 dao、不许读-改-写）。
+
 **落点**：`AlipayRefundServiceImpl.markRefunded`（CAS + 冲销，**失败只 warn、不阻断退款**，与券退还那条同口径）+
 `reverseIntegrationAndGrowth` / `proportionalPoints` 两个私有方法；`RefundContext` 加 `memberId/orderIntegration/orderGrowth` 三格
 （都从 `oms_order` 取，⛔ 不现读 `ums_member` —— 那是"现在有多少"，不是"本单当初挣了多少"）。

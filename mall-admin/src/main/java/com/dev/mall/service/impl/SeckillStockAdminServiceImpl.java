@@ -127,7 +127,17 @@ public class SeckillStockAdminServiceImpl implements SeckillStockAdminService {
 
     private Integer readRemaining(SeckillStockView view) {
         String value = redisTemplate.opsForValue().get(stockKey(view));
-        return value == null ? null : Integer.parseInt(value);
+        if (value == null) {
+            return null;
+        }
+        // 批345（E 段复核）：键被外部写成非数字（脏值/异序列化遗留）时改前 parseInt 直接 NumberFormatException
+        // ⇒ 看板整页 500。按"读不出"处理（返回 null，口径与键不存在一致），由校准/预热链按 DB 差值重建。
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            LOGGER.warn("秒杀余量非数字 value={} key={}", value, stockKey(view));
+            return null;
+        }
     }
 
     private void writeIfAbsent(SeckillStockView view, int value) {

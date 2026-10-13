@@ -146,4 +146,15 @@ class CouponMinPointThresholdTest {
         c.getCoupon().setEndTime(new Date(System.currentTimeMillis() - 1000));
         assertThat(enabled(c, List.of(item("100.00", 1, 3L)))).isFalse();
     }
+
+    @Test
+    @DisplayName("E段-批345：use_type=NULL（0/1/2 之外）⇒ 归不可用档，两个 tab 不许都消失")
+    void nullUseTypeLandsInDisabledTab() {
+        SmsCouponHistoryDetail c = coupon(0, "0.00");
+        c.getCoupon().setUseType(null);
+        List<CartPromotionItem> cart = List.of(item("100.00", 1, 3L));
+
+        assertThat(enabled(c, cart)).as("NULL 不是可用档").isFalse();
+        assertThat(listCart(cart, 2, c)).as("改前这张券两头都不收 ⇒ 凭空消失；现在必须出现在不可用档").containsExactly(c);
+    }
 }

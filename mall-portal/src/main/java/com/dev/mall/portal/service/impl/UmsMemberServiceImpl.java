@@ -26,6 +26,7 @@ import com.dev.mall.model.UmsMemberLevelExample;
 import com.dev.mall.model.UmsMemberReceiveAddressExample;
 import com.dev.mall.portal.constant.AuthCodeScene;
 import com.dev.mall.portal.dao.PortalCouponDao;
+import com.dev.mall.portal.dao.UmsMemberDao;
 import com.dev.mall.portal.dto.MemberCancelParam;
 import com.dev.mall.portal.dto.MemberPasswordResetConfirmParam;
 import com.dev.mall.portal.dto.MemberPasswordUpdateParam;
@@ -93,6 +94,8 @@ public class UmsMemberServiceImpl implements UmsMemberService {
     private static final String RESET_FAILURE_MESSAGE = "重置凭据无效或已过期，请重新申请";
     @Autowired
     private UmsMemberMapper memberMapper;
+    @Autowired
+    private UmsMemberDao umsMemberDao;
     @Autowired
     private UmsMemberLevelMapper memberLevelMapper;
     @Autowired
@@ -766,12 +769,13 @@ public class UmsMemberServiceImpl implements UmsMemberService {
             LOGGER.warn("P-23 入账跳过：会员不存在 memberId={}", id);
             return;
         }
-        UmsMember record = new UmsMember();
-        record.setId(id);
-        record.setIntegration(zeroIfNull(current.getIntegration()) + zeroIfNull(integrationDelta));
-        record.setGrowth(zeroIfNull(current.getGrowth()) + zeroIfNull(growthDelta));
-        memberMapper.updateByPrimaryKeySelective(record);
-        promoteMemberLevelIfNeeded(current, record.getGrowth());
+        // 批345（E 段复核）：算术进 SQL —— 改前是"读现值 → Java 相加 → 覆盖写"，同一会员两笔入账
+        // （两个订单并发支付 / 支付与评价两条链）各自读到同一旧值时，后提交的那笔把先提交的整笔覆盖
+        // （blind write，丢失更新）。SQL 侧 IFNULL+增量由行锁串行化（UmsMemberDao 的口径注释）。
+        umsMemberDao.addIntegrationAndGrowth(id, zeroIfNull(integrationDelta), zeroIfNull(growthDelta));
+        // 等级晋升判的是**新成长值**：原子写后回读一次（"原子写 + 回读"，回读只服务晋升判断与日志）
+        UmsMember after = memberMapper.selectByPrimaryKey(id);
+        promoteMemberLevelIfNeeded(current, after != null ? zeroIfNull(after.getGrowth()) : current.getGrowth());
         memberCacheService.delMember(id);
     }
 
@@ -900,7 +904,7 @@ public class UmsMemberServiceImpl implements UmsMemberService {
             //6 位数字只有 1e6 种组合，不限失败次数就能在有效期内跑完
             memberCacheService.delAuthCode(telephone, codeScene);
             memberCacheService.delAuthCodeCounter(telephone, codeScene, AUTH_CODE_COUNTER_FAIL);
-            LOGGER.warn("验证码连续校验失败 {} 次，已作废该验证码 telephone:{}", failCount, telephone);
+            LOGGER.warn("验证码连续校验失败 {} 次，已作废该验证码 telephone_suffix={}", failCount, telephone.substring(telephone.length() - 4));
         }
         return false;
     }

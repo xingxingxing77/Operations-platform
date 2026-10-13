@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+    批345 · E 段复核（后端）：会员积分/成长值的原子自增口（配套 UmsMemberDao.java 的口径注释）。
+    🔴 算术在 SQL 里做（IFNULL + 增量），Java 侧不许再"先读后写"——那样并发下会互相覆盖。
+-->
+<mapper namespace="com.dev.mall.portal.dao.UmsMemberDao">
+
+    <update id="addIntegrationAndGrowth">
+        UPDATE ums_member
+        SET integration = IFNULL(integration, 0) + #{integrationDelta},
+            growth      = IFNULL(growth, 0) + #{growthDelta}
+        WHERE id = #{id}
+    </update>
+
+</mapper>

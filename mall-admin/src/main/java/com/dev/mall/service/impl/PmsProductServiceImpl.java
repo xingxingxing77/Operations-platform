@@ -10,6 +10,7 @@ import com.dev.mall.dto.PmsProductResult;
 import com.dev.mall.mapper.*;
 import com.dev.mall.model.*;
 import com.dev.mall.service.PmsProductService;
+import com.dev.mall.service.UmsAdminService;
 import com.dev.mall.service.ProductIndexSyncService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -71,6 +72,8 @@ public class PmsProductServiceImpl implements PmsProductService {
     private PmsProductDao productDao;
     @Autowired
     private PmsProductVertifyRecordDao productVertifyRecordDao;
+    @Autowired
+    private UmsAdminService umsAdminService;
     /** 批173 · 核验记录的只读口用 MBG 那份 mapper（⛔ 不新增手写 SQL）。 */
     @Autowired
     private com.dev.mall.mapper.PmsProductVertifyRecordMapper vertifyRecordMapper;
@@ -85,6 +88,10 @@ public class PmsProductServiceImpl implements PmsProductService {
     private ProductIndexSyncService productIndexSyncService;
 
     @Override
+    // 批345（E 段复核）：create 一次写商品主行 + 会员价/阶梯价/满减价/属性值/SKU/关联六族 —— 改前无事务，
+    // 中途任一族失败会留一个"半成品商品"在库里（前台可见、规格不全）。补齐与 update()（:144 那枚）同款的回滚面。
+    // ⚠️ refreshAfterCommit（本方法内）在事务下会延到提交后触发 —— 那正是它名字的语义（未提交就该挂起）。
+    @Transactional(rollbackFor = Exception.class)
     public int create(PmsProductParam productParam) {
         int count;
         //批336 · 阶梯价占位行 = 整件免单，所以建任何关联行之前先拒（口径与 update() 共用 assertLadderRowsUsable）
@@ -446,6 +453,20 @@ public class PmsProductServiceImpl implements PmsProductService {
         return productMapper.selectByExample(productExample);
     }
 
+    /**
+     * 批345（E 段复核）：审核留痕的"核验人" —— 改前硬编码 {@code "test"}，审核记录全是假名（审计面失真）。
+     * 取当前后台登录账号的 username；无登录上下文（单测直调 / 未来定时链）或账号已删的行 ⇒ 退回 {@code "system"}。
+     * ⛔ 不抛：本方法挂在改状态的主链上，留痕缺名不该把审核动作整体打回。
+     */
+    private String currentOperatorName() {
+        try {
+            UmsAdmin admin = umsAdminService.getCurrentAdmin();
+            return admin != null && StringUtils.hasText(admin.getUsername()) ? admin.getUsername() : "system";
+        } catch (RuntimeException e) {
+            return "system";
+        }
+    }
+
     @Override
     public int updateVerifyStatus(List<Long> ids, Integer verifyStatus, String detail) {
         PmsProduct product = new PmsProduct();
@@ -461,7 +482,7 @@ public class PmsProductServiceImpl implements PmsProductService {
             record.setCreateTime(new Date());
             record.setDetail(detail);
             record.setStatus(verifyStatus);
-            record.setVertifyMan("test");
+            record.setVertifyMan(currentOperatorName());
             list.add(record);
         }
         productVertifyRecordDao.insertList(list);
@@ -679,6 +700,9 @@ public class PmsProductServiceImpl implements PmsProductService {
 
     @Override
     public List<PmsProduct> list(String keyword) {
+        // 批345（E 段复核）：这条口径是"下拉框模糊查"，改前无分页无上限 —— 关键词打宽（或空）时整表都回来，
+        // 列表页一多就是一次全表搬运。封顶 50 并按 id 倒序（新商品优先，且顺序确定、翻页无意义的下拉不抖）。
+        PageHelper.startPage(1, 50);
         PmsProductExample productExample = new PmsProductExample();
         PmsProductExample.Criteria criteria = productExample.createCriteria();
         criteria.andDeleteStatusEqualTo(0);
@@ -686,6 +710,7 @@ public class PmsProductServiceImpl implements PmsProductService {
             criteria.andNameLike("%" + keyword + "%");
             productExample.or().andDeleteStatusEqualTo(0).andProductSnLike("%" + keyword + "%");
         }
+        productExample.setOrderByClause("id desc");
         return productMapper.selectByExample(productExample);
     }
 

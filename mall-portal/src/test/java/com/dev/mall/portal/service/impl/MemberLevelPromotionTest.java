@@ -5,12 +5,14 @@ import com.dev.mall.mapper.UmsMemberMapper;
 import com.dev.mall.model.UmsMember;
 import com.dev.mall.model.UmsMemberLevel;
 import com.dev.mall.model.UmsMemberLevelExample;
+import com.dev.mall.portal.dao.UmsMemberDao;
 import com.dev.mall.portal.service.UmsMemberCacheService;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -53,6 +55,7 @@ class MemberLevelPromotionTest {
     private UmsMember member;
     private UmsMemberMapper memberMapper;
     private UmsMemberLevelMapper memberLevelMapper;
+    private UmsMemberDao umsMemberDao;
     private UmsMemberServiceImpl service;
 
     @BeforeEach
@@ -103,6 +106,15 @@ class MemberLevelPromotionTest {
         ReflectionTestUtils.setField(service, "memberMapper", memberMapper);
         ReflectionTestUtils.setField(service, "memberLevelMapper", memberLevelMapper);
         ReflectionTestUtils.setField(service, "memberCacheService", Mockito.mock(UmsMemberCacheService.class));
+        // 批345：入账改走原子口（UmsMemberDao 的 SQL 自增）——替身按"真 SQL 会做的事"改这份 member：
+        // 增量落上后再被主代码回读 ⇒ 晋升判断拿到的仍是**新成长值**，本类五格的语义逐字不变。
+        umsMemberDao = Mockito.mock(UmsMemberDao.class);
+        Mockito.when(umsMemberDao.addIntegrationAndGrowth(any(), any(), any())).thenAnswer(inv -> {
+            member.setIntegration(member.getIntegration() + (Integer) inv.getArgument(1));
+            member.setGrowth(member.getGrowth() + (Integer) inv.getArgument(2));
+            return 1;
+        });
+        ReflectionTestUtils.setField(service, "umsMemberDao", umsMemberDao);
     }
 
     /** 捕获 memberMapper 收到的全部更新（[0] = 积分/成长值那笔，[1] = 可能的等级那笔）。 */
@@ -119,10 +131,13 @@ class MemberLevelPromotionTest {
 
         service.addIntegrationAndGrowth(MEMBER_ID, 0, 20);
 
+        InOrder inOrder = Mockito.inOrder(umsMemberDao, memberMapper);
+        inOrder.verify(umsMemberDao).addIntegrationAndGrowth(MEMBER_ID, 0, 20); // 成长值入账在先（原子 SQL）
+        inOrder.verify(memberMapper).updateByPrimaryKeySelective(any(UmsMember.class)); // 等级在后
+
         List<UmsMember> updates = capturedUpdates();
-        assertThat(updates).hasSize(2);
-        assertThat(updates.get(0).getGrowth()).as("第一笔是成长值入账").isEqualTo(1010);
-        assertThat(updates.get(1).getMemberLevelId()).as("第二笔只带等级列").isEqualTo(GOLD.getId());
+        assertThat(updates).as("入账已改走 dao ⇒ mapper 上只剩等级这一笔").hasSize(1);
+        assertThat(updates.get(0).getMemberLevelId()).as("这笔记等级升黄金").isEqualTo(GOLD.getId());
     }
 
     @Test
@@ -132,9 +147,9 @@ class MemberLevelPromotionTest {
 
         service.addIntegrationAndGrowth(MEMBER_ID, 0, 10);
 
-        List<UmsMember> updates = capturedUpdates();
-        assertThat(updates).as("未达门槛 ⇒ 不写等级（但入账那笔真发生了，证明路径走到了）").hasSize(1);
-        assertThat(updates.get(0).getGrowth()).isEqualTo(510);
+        Mockito.verify(umsMemberDao).addIntegrationAndGrowth(MEMBER_ID, 0, 10);
+        Mockito.verify(memberMapper, Mockito.never()).updateByPrimaryKeySelective(any(UmsMember.class));
+        assertThat(member.getGrowth()).as("替身按真 SQL 语义更新了成长值 ⇒ 入账那笔真发生").isEqualTo(510);
     }
 
     @Test
@@ -145,9 +160,8 @@ class MemberLevelPromotionTest {
 
         service.addIntegrationAndGrowth(MEMBER_ID, 0, 10);
 
-        List<UmsMember> updates = capturedUpdates();
-        assertThat(updates).as("降档属行为变更 ⇒ ⛔ 不做").hasSize(1);
-        assertThat(updates.get(0).getMemberLevelId()).isNull();
+        Mockito.verify(umsMemberDao).addIntegrationAndGrowth(MEMBER_ID, 0, 10);
+        Mockito.verify(memberMapper, Mockito.never()).updateByPrimaryKeySelective(any(UmsMember.class));
     }
 
     @Test
@@ -158,9 +172,9 @@ class MemberLevelPromotionTest {
 
         service.addIntegrationAndGrowth(MEMBER_ID, 0, 1100);
 
-        List<UmsMember> updates = capturedUpdates();
-        assertThat(updates).hasSize(1);
-        assertThat(updates.get(0).getGrowth()).isEqualTo(15100);
+        Mockito.verify(umsMemberDao).addIntegrationAndGrowth(MEMBER_ID, 0, 1100);
+        Mockito.verify(memberMapper, Mockito.never()).updateByPrimaryKeySelective(any(UmsMember.class));
+        assertThat(member.getGrowth()).isEqualTo(15100);
     }
 
     @Test
@@ -170,9 +184,10 @@ class MemberLevelPromotionTest {
 
         service.addIntegrationAndGrowth(MEMBER_ID, 0, 200);
 
+        Mockito.verify(umsMemberDao).addIntegrationAndGrowth(MEMBER_ID, 0, 200);
         List<UmsMember> updates = capturedUpdates();
-        assertThat(updates).hasSize(2);
-        assertThat(updates.get(1).getMemberLevelId()).as("够得着的最高档 = 钻石").isEqualTo(DIAMOND.getId());
+        assertThat(updates).as("入账走 dao ⇒ mapper 上只剩等级这一笔").hasSize(1);
+        assertThat(updates.get(0).getMemberLevelId()).as("够得着的最高档 = 钻石").isEqualTo(DIAMOND.getId());
 
         ArgumentCaptor<UmsMemberLevelExample> exCaptor = ArgumentCaptor.forClass(UmsMemberLevelExample.class);
         verify(memberLevelMapper).selectByExample(exCaptor.capture());

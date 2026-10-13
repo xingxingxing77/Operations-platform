@@ -137,4 +137,15 @@ class MemberMediaKeysTest {
                 .hasMessageContaining("图片数量过多")
                 .hasMessageContaining(String.valueOf(MemberMediaKeys.MAX_STORED_CHARS));
     }
+
+    // ===== 批345（E 段复核）：19 位数字段不许 NFE =====
+    @Test
+    @DisplayName("E段-批345：归属段是 19 位超长数字（超 Long 上限）⇒ 判「不是本账号的」而不是 NFE 冒泡（校验面不许 500）")
+    void overlongNumericOwnerSegmentIsNotOwnedInsteadOfBlowingUp() {
+        String overlong = "member/9999999999999999999/20260101/" + "a".repeat(32) + ".png"; // 19 个 9 > Long.MAX
+        assertThatCode(() -> MemberMediaKeys.isOwnedKey(overlong, MEMBER_ID)).doesNotThrowAnyException();
+        assertThat(MemberMediaKeys.isOwnedKey(overlong, MEMBER_ID)).isFalse();
+        // 阳性对照：正常 key 的判定不受影响（防"守卫把所有人都判成别人的"）
+        assertThat(MemberMediaKeys.isOwnedKey(MemberMediaKeys.objectName(MEMBER_ID, "png"), MEMBER_ID)).isTrue();
+    }
 }

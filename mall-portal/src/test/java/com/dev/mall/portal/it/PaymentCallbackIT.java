@@ -113,7 +113,8 @@ class PaymentCallbackIT {
                         + ORDER_BATCH_BAD + "," + ORDER_BATCH_GOOD + "," + ORDER_SECKILL_TYPE + ")",
                 "DELETE FROM pms_sku_stock WHERE id IN (" + SKU_CALLBACK + "," + SKU_UNPAID + "," + SKU_PAID + ","
                         + SKU_MEMBER_SHORT + "," + SKU_BATCH_BAD + "," + SKU_BATCH_GOOD + "," + SKU_SECKILL_TYPE + ")",
-                "DELETE FROM pms_product WHERE id = " + PRODUCT_ID);
+                "DELETE FROM pms_product WHERE id = " + PRODUCT_ID,
+                "DELETE FROM ums_member WHERE id = " + MEMBER_ID);
         // 🔴 本类的号段自检：SeckillGuardIT 的收尾守卫是**号段级全局**断言（oms_order / pms_sku_stock 里
         // id >= 980000 必须为 0），我只删自己点名的 id 不够——留一条它就红 8 条。所以离开前自己数一遍。
         assertThat(selectString("SELECT GROUP_CONCAT(id) FROM oms_order WHERE id >= 980000"))
@@ -385,5 +386,23 @@ class PaymentCallbackIT {
 
         assertThat(orderStatus(ORDER_TIMEOUT_UNPAID)).as("阳性对照：同一次扫描照常关掉普通单").isEqualTo(4);
         assertThat(lockStock(SKU_UNPAID)).as("阳性对照：普通单的锁定量已归还").isZero();
+    }
+
+    @Test
+    @DisplayName("批345（E1）：支付入账走原子 SQL —— 真库下积分/成长值按订单增量入账（IFNULL+增量的列名与算术现证）")
+    void paySuccessCreditsIntegrationByAtomicSql() {
+        MallMysqlContainer.update(
+                "DELETE FROM ums_member WHERE id = " + MEMBER_ID,
+                "INSERT INTO ums_member (id, username, password, nickname, phone, status, create_time, integration, growth)"
+                        + " VALUES (" + MEMBER_ID + ", 'it_payment_member', 'x', 'it_payment_member', '19900099501', 1, NOW(), 100, 200)");
+        insertUnpaidOrder(ORDER_CALLBACK, SKU_CALLBACK, STOCK_BEFORE, QTY, QTY);
+        MallMysqlContainer.update("UPDATE oms_order SET integration = 10, growth = 30 WHERE id = " + ORDER_CALLBACK);
+
+        assertThat(portalOrderService.paySuccess(ORDER_CALLBACK, 1)).isEqualTo(1);
+
+        assertThat(MallMysqlContainer.scalarLong("SELECT integration FROM ums_member WHERE id = " + MEMBER_ID))
+                .as("积分：100 + 订单增量 10（UmsMemberDao 的 IFNULL+ 算术现证）").isEqualTo(110L);
+        assertThat(MallMysqlContainer.scalarLong("SELECT growth FROM ums_member WHERE id = " + MEMBER_ID))
+                .as("成长值：200 + 30").isEqualTo(230L);
     }
 }

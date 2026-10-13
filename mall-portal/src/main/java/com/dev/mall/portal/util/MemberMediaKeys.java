@@ -53,7 +53,17 @@ public final class MemberMediaKeys {
             return false;
         }
         Matcher m = KEY.matcher(candidate);
-        return m.matches() && Long.parseLong(m.group(1)) == memberId;
+        if (!m.matches()) {
+            return false;
+        }
+        // 批345（E 段复核）：归属段正则放宽到 {1,19} 位，而 19 位数字可能超过 Long 上限（如全 9）
+        // ⇒ 改前 parseLong 直接 NumberFormatException，把一次"不属于你的 key"变成校验面 500。
+        // 认不出数字 ⇒ 与不匹配同口径（不是本账号的 key）。
+        try {
+            return Long.parseLong(m.group(1)) == memberId;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     /**

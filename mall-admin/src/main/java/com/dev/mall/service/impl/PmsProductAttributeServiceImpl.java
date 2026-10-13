@@ -14,7 +14,9 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 商品属性Service实现类
@@ -68,28 +70,49 @@ public class PmsProductAttributeServiceImpl implements PmsProductAttributeServic
 
     @Override
     public int delete(List<Long> ids) {
-        //获取分类
-        PmsProductAttribute pmsProductAttribute = productAttributeMapper.selectByPrimaryKey(ids.get(0));
-        Integer type = pmsProductAttribute.getType();
-        PmsProductAttributeCategory pmsProductAttributeCategory = productAttributeCategoryMapper.selectByPrimaryKey(pmsProductAttribute.getProductAttributeCategoryId());
+        // 批345（E 段复核）：改前只读 ids.get(0) 一枚定「分类+类型」——批删跨分类/混着属性与参数时，
+        // 别处的计数根本不减（数量格从此对不上），且那枚是属性而批里含参数时参数计数永不回退；
+        // 另外 ids.get(0) 不存在时旧码在 selectByPrimaryKey 上 NPE、type 为 NULL 时 `type==0` 拆箱 NPE。
+        // 现在按**每枚自己的归属**分桶：先按 ids 整批读回各行的 (分类, 类型)，删完再逐分类把两种计数各自回退。
+        if (ids == null || ids.isEmpty()) {
+            return 0;
+        }
         PmsProductAttributeExample example = new PmsProductAttributeExample();
         example.createCriteria().andIdIn(ids);
+        List<PmsProductAttribute> rows = productAttributeMapper.selectByExample(example);
         int count = productAttributeMapper.deleteByExample(example);
-        //删除完成后修改数量
-        if(type==0){
-            if(pmsProductAttributeCategory.getAttributeCount()>=count){
-                pmsProductAttributeCategory.setAttributeCount(pmsProductAttributeCategory.getAttributeCount()-count);
-            }else{
-                pmsProductAttributeCategory.setAttributeCount(0);
+        if (count <= 0 || rows.isEmpty()) {
+            return count;
+        }
+        // 分类 id -> [属性数, 参数数]
+        Map<Long, int[]> perCategory = new HashMap<>();
+        for (PmsProductAttribute row : rows) {
+            if (row.getProductAttributeCategoryId() == null) {
+                continue;
             }
-        }else if(type==1){
-            if(pmsProductAttributeCategory.getParamCount()>=count){
-                pmsProductAttributeCategory.setParamCount(pmsProductAttributeCategory.getParamCount()-count);
-            }else{
-                pmsProductAttributeCategory.setParamCount(0);
+            int[] buckets = perCategory.computeIfAbsent(row.getProductAttributeCategoryId(), k -> new int[2]);
+            if (Integer.valueOf(0).equals(row.getType())) {
+                buckets[0]++;
+            } else if (Integer.valueOf(1).equals(row.getType())) {
+                buckets[1]++;
             }
         }
-        productAttributeCategoryMapper.updateByPrimaryKey(pmsProductAttributeCategory);
+        for (Map.Entry<Long, int[]> entry : perCategory.entrySet()) {
+            PmsProductAttributeCategory category = productAttributeCategoryMapper.selectByPrimaryKey(entry.getKey());
+            if (category == null) {
+                continue;
+            }
+            int[] buckets = entry.getValue();
+            if (buckets[0] > 0) {
+                int current = category.getAttributeCount() == null ? 0 : category.getAttributeCount();
+                category.setAttributeCount(Math.max(0, current - buckets[0]));
+            }
+            if (buckets[1] > 0) {
+                int current = category.getParamCount() == null ? 0 : category.getParamCount();
+                category.setParamCount(Math.max(0, current - buckets[1]));
+            }
+            productAttributeCategoryMapper.updateByPrimaryKey(category);
+        }
         return count;
     }
 

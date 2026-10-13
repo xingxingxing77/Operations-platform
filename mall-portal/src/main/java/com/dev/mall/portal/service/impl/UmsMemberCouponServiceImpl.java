@@ -233,6 +233,11 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
                 }else{
                     disableList.add(couponHistoryDetail);
                 }
+            }else{
+                // 批345（E 段复核）：use_type 是 0/1/2 之外的值（含 NULL —— 历史行/DBA 直改都可能造出）
+                // 改前落到"两个列表都不收"的分支外 ⇒ 券在结算页两个 tab 都消失（不是"不可用"，是"不存在"）。
+                // 统一归"不可用"档：看得见、点不动，由运营去修那张券 —— ⛔ 不猜成 0（全场通用会把券的范围悄悄放宽）。
+                disableList.add(couponHistoryDetail);
             }
         }
         if(type.equals(1)){
