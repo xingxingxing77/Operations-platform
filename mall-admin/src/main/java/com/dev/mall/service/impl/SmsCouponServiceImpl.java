@@ -1,5 +1,6 @@
 package com.dev.mall.service.impl;
 
+import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.component.SmsCouponDiscountWriter;
 import com.github.pagehelper.PageHelper;
 import com.dev.mall.dao.SmsCouponDao;
@@ -130,27 +131,43 @@ public class SmsCouponServiceImpl implements SmsCouponService {
     @Override
     public int update(Long id, SmsCouponParam couponParam) {
         couponParam.setId(id);
+        // 🔴 批340 · 先确认这张券在：改前不查，`updateByPrimaryKey` 拿不到行只是 count=0，
+        //   而**关系表照删照插** ⇒ 给一枚不存在的券清空了商品/分类关系也没人报错。
+        SmsCoupon stored = couponMapper.selectByPrimaryKey(id);
+        if (stored == null) {
+            Asserts.fail("优惠券不存在：" + id);
+        }
         // 🔴 批158：库里这张券现值是折扣券、这次却填了抵扣金额 ⇒ 在 update 之前拒（⛔ 不许留下"两条腿"的券：
         //     updateByPrimaryKey 无条件写 amount，而批156 的补写只在传了折扣时才动 discount 列 ⇒ 改前会静默算错钱）
         discountWriter.assertSingleKind(id, couponParam.getAmount(), couponParam.getDiscount());
         // 🔴 批156：与 create 同一道守卫（后台把满减券改成折扣券时，列不在要**在建/改之前**拒）
         discountWriter.assertColumnReady(couponParam.getDiscount());
-        int count =couponMapper.updateByPrimaryKey(couponParam);
-        //删除后插入优惠券和商品关系表
-        if(couponParam.getUseType().equals(2)){
-            for(SmsCouponProductRelation productRelation:couponParam.getProductRelationList()){
+        // 🔴 批340 · 改前这句是 updateByPrimaryKey（**全行写**）：只改个名字的提交会把
+        //   count / platform / type / publish_count / use_type / start_time / end_time 全清成 NULL 还回 code:200。
+        //   换成 selective = 与本文件上面那套 T-42「键在才动、键不在不碰」、与 PmsProductServiceImpl#replaceOnlyWhenSubmitted 同一条口径。
+        int count = couponMapper.updateByPrimaryKeySelective(couponParam);
+        // use_type 以「本次提交的值优先、没提交就按库里的现值」判定（改前直接 couponParam.getUseType().equals(2)
+        // ⇒ 部分提交的请求在这里 NPE，且「没带列表」被当成「清空关系」）
+        Integer useType = couponParam.getUseType() != null ? couponParam.getUseType() : stored.getUseType();
+        //删除后插入优惠券和商品关系表（null = 本次没动这一类；空列表 = 显式清空，只删不插）
+        if (Integer.valueOf(2).equals(useType) && couponParam.getProductRelationList() != null) {
+            for (SmsCouponProductRelation productRelation : couponParam.getProductRelationList()) {
                 productRelation.setCouponId(couponParam.getId());
             }
             deleteProductRelation(id);
-            productRelationDao.insertList(couponParam.getProductRelationList());
+            if (!couponParam.getProductRelationList().isEmpty()) {
+                productRelationDao.insertList(couponParam.getProductRelationList());
+            }
         }
-        //删除后插入优惠券和商品分类关系表
-        if(couponParam.getUseType().equals(1)){
+        //删除后插入优惠券和商品分类关系表（同上：null 不碰，空列表才清）
+        if (Integer.valueOf(1).equals(useType) && couponParam.getProductCategoryRelationList() != null) {
             for (SmsCouponProductCategoryRelation couponProductCategoryRelation : couponParam.getProductCategoryRelationList()) {
                 couponProductCategoryRelation.setCouponId(couponParam.getId());
             }
             deleteProductCategoryRelation(id);
-            productCategoryRelationDao.insertList(couponParam.getProductCategoryRelationList());
+            if (!couponParam.getProductCategoryRelationList().isEmpty()) {
+                productCategoryRelationDao.insertList(couponParam.getProductCategoryRelationList());
+            }
         }
         // 🔴 批156：折扣补写（只在传了折扣时；⛔ 本批不做"清空折扣"那一支 —— 那要表单先有显式的"改为满减"语义）
         discountWriter.applyAfterWrite(id, couponParam.getDiscount());

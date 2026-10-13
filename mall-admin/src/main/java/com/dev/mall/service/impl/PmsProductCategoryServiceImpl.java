@@ -1,6 +1,7 @@
 package com.dev.mall.service.impl;
 
 import com.github.pagehelper.PageHelper;
+import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.dao.PmsProductCategoryAttributeRelationDao;
 import com.dev.mall.dao.PmsProductCategoryDao;
 import com.dev.mall.dto.PmsProductCategoryParam;
@@ -110,6 +111,29 @@ public class PmsProductCategoryServiceImpl implements PmsProductCategoryService 
 
     @Override
     public int delete(Long id) {
+        // 🔴 批340 · 改前是一句裸 deleteByPrimaryKey：名下有在册商品也照删 ⇒ 每个商品的 product_category_id 悬空
+        //   （分类页、商品编辑页的「分类信息」、门户按分类筛选全部坏掉），子分类也挂在不存在的父级下。
+        //   仓里早把 transferProductCategory（批175/180）定为删前的规定动作，但**没人强制** —— 守卫补在服务端。
+        PmsProductCategory category = productCategoryMapper.selectByPrimaryKey(id);
+        if (category == null) {
+            Asserts.fail("分类不存在：" + id);
+        }
+        PmsProductExample productExample = new PmsProductExample();
+        productExample.createCriteria().andProductCategoryIdEqualTo(id).andDeleteStatusEqualTo(0);
+        long products = productMapper.countByExample(productExample);
+        if (products > 0) {
+            Asserts.fail("该分类下还有 " + products + " 个在册商品，请先用分类转移口把它们挪走再删（⛔ 删除不会替你把商品变成悬空引用）");
+        }
+        PmsProductCategoryExample childExample = new PmsProductCategoryExample();
+        childExample.createCriteria().andParentIdEqualTo(id);
+        long children = productCategoryMapper.countByExample(childExample);
+        if (children > 0) {
+            Asserts.fail("该分类下还有 " + children + " 个子分类，请先处理子分类再删父分类");
+        }
+        // 分类↔筛选属性的关系随分类一起走：改前删完分类留下一批悬空行，属性面板会查出已经不存在的分类
+        PmsProductCategoryAttributeRelationExample relationExample = new PmsProductCategoryAttributeRelationExample();
+        relationExample.createCriteria().andProductCategoryIdEqualTo(id);
+        productCategoryAttributeRelationMapper.deleteByExample(relationExample);
         return productCategoryMapper.deleteByPrimaryKey(id);
     }
 

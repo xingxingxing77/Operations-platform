@@ -63,6 +63,12 @@ class SmsCouponTwoLeggedGuardTest {
         ReflectionTestUtils.setField(service, "couponDao", couponDao);
         ReflectionTestUtils.setField(service, "discountWriter", writer);
         ReflectionTestUtils.setField(service, "discountDao", discountDao);
+        // 批340 · update() 现在先确认这张券在（改前不查：给一枚不存在的 id 也会照删关系表、还把全行写空）
+        // ⇒ 夹具补一行「库里现值」，本类的判据（守卫排在任何写之前）本身不变
+        SmsCoupon existing = new SmsCoupon();
+        existing.setId(66L);
+        existing.setUseType(0);
+        when(couponMapper.selectByPrimaryKey(66L)).thenReturn(existing);
     }
 
     /** 后台表单形状的最小集：{@code useType=0} 全场通用（{@code update} 会读 {@code getUseType()}，⛔ 不许 null）。 */
@@ -107,44 +113,44 @@ class SmsCouponTwoLeggedGuardTest {
         IllegalStateException e = assertThrows(IllegalStateException.class, () -> service.update(66L, param));
 
         assertTrue(e.getMessage().contains("已经在按折扣算钱"), e.getMessage());
-        verify(couponMapper, never()).updateByPrimaryKey(any());
+        verify(couponMapper, never()).updateByPrimaryKeySelective(any());
         verify(discountDao, never()).updateDiscount(any(), any());
     }
 
     @Test
     @DisplayName("批158 判据③：只是改名字（amount 为空）⇒ 放行，且连探列都不发生、discount 一列都不动（改前行为逐字不变）")
     void renamingADiscountCouponCostsZeroExtraSql() {
-        when(couponMapper.updateByPrimaryKey(any())).thenReturn(1);
+        when(couponMapper.updateByPrimaryKeySelective(any())).thenReturn(1);
 
         assertEquals(1, service.update(66L, formParam(null, null)));
 
         verify(discountDao, never()).countDiscountColumn();
         verify(discountDao, never()).selectDiscounts(anyList());
         verify(discountDao, never()).updateDiscount(any(), any());
-        verify(couponMapper).updateByPrimaryKey(any());
+        verify(couponMapper).updateByPrimaryKeySelective(any());
     }
 
     @Test
     @DisplayName("批158 判据④：未迁移库（列不在）上给满减券填抵扣金额 ⇒ 放行，且⛔ 一次都不引用 discount 列")
     void unmigratedLibraryNeverReferencesTheDiscountColumn() {
         when(discountDao.countDiscountColumn()).thenReturn(0);
-        when(couponMapper.updateByPrimaryKey(any())).thenReturn(1);
+        when(couponMapper.updateByPrimaryKeySelective(any())).thenReturn(1);
 
         assertEquals(1, service.update(66L, formParam("50", null)));
 
         verify(discountDao, never()).selectDiscounts(anyList());
-        verify(couponMapper).updateByPrimaryKey(any());
+        verify(couponMapper).updateByPrimaryKeySelective(any());
     }
 
     @Test
     @DisplayName("批158 判据⑤：表单把空字段回传成 0 ⇒ 不算「声明满减」，不许把折扣券的改名编辑误拦掉")
     void zeroAmountIsNotADeclaredBenefit() {
-        when(couponMapper.updateByPrimaryKey(any())).thenReturn(1);
+        when(couponMapper.updateByPrimaryKeySelective(any())).thenReturn(1);
 
         assertEquals(1, service.update(66L, formParam("0", null)));
 
         verify(discountDao, never()).countDiscountColumn();
-        verify(couponMapper).updateByPrimaryKey(any());
+        verify(couponMapper).updateByPrimaryKeySelective(any());
     }
 
     @Test

@@ -3483,3 +3483,22 @@ IT 两枪（本批起了引擎 + `cm-mysql`）：新类 `SkuStockLockGuardIT` **
 IT：`AdminSessionGuardIT` 新增 `disablingRevokesTheLiveToken` —— 真登录拿票 ⇒ 停用 ⇒ 同一张旧票打 `/admin/info` 变 `code:401`，
 带「停用前能用」的空匹配对照与「账面 `status=0`」的对照（读数行见 `logs/2026-10-13-批339-停用即吊销与散列不外泄.md`）。
 🟡 `delete()` 那支的端到端没证（夹具里受害者票在停用步骤已废、没有第二枚在职管理员票可用）⇒ 归批343 的 IT 枪一并补。
+
+
+## 143. 批340 · 删除级联（分类 / 品牌）与券「全行写」　门禁 544 → **557**
+
+三件同族：**服务端把「该不该动」交给调用方自觉**。分类与品牌裸删（名下有在册商品也照删 ⇒ 悬空 `product_category_id`/`brand_id` + 陈旧 `brand_name` + 子分类孤儿 + 属性关系悬空行），
+而仓里两枚规定动作（批175/180 的分类转移、批172 的 `/brand/counts`）一个没人强制、一个只给前端看；券 `update` 是全行写
+（只改名就把 `count/platform/type/publish_count/use_type/start_time/end_time` 清 NULL 还回 code:200），
+关系表把「没带列表」当「清空」且不查券在不在。
+
+**落法**沿用本仓既有口径（分类 `update()` 里批298 的「键在才动、键不在不碰」+ 商品侧 T-42 `replaceOnlyWhenSubmitted`）：
+删除口把守卫放服务端并把数量说进消息；券换 `updateByPrimaryKeySelective` + `null` 不碰 / 空列表才清 + `use_type` 按「提交优先、否则库里现值」+ 先确认券在。
+
+**读数**：`mvn -o test` = **557**（+13 = `DeleteCascadeAndFullRowWriteTest` 13 条），F=E=skip=0，BUILD SUCCESS / 38.551 s。
+变异三枪：M14（分类三关全摘）⇒ 红 3（①a/①b/①d）；M15+M16（品牌两守卫 + 券退回全行写与只看提交 `useType`）⇒ 红 4（②a/②b/②c/③a）
+**并连带批158 那 3 格红** ⇒ 换 selective 没弄丢既有守卫语义、反被其判据兜住；M16b+M16c 单独一枪 ⇒ ③b 红（「没带列表 = 清空」那一支确有牙）。
+三处逐字还原，`md5sum` 与变异前备份**逐枚相等**。
+⚠️ 工装教训一条：**打变异只做单行替换，别做区域切片** —— 第一版用 `b.index(下一个方法头)` 定位区域，结果那个方法名在文件里更靠前，
+把中间一段复制了一份 ⇒ 编译期「已定义变量」并连带若干文件「找不到符号」；备份先行 + md5 校验，未污染工作区。
+🟡 未证：分类/品牌删除与「同时有人挪商品进来」的并发窗口仍是先查后改（守卫进 SQL 的 WHERE 要新 DAO 方法，另件）。

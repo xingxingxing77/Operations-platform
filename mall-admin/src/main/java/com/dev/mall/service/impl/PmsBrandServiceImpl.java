@@ -1,6 +1,7 @@
 package com.dev.mall.service.impl;
 
 import com.github.pagehelper.PageHelper;
+import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.dto.PmsBrandParam;
 import com.dev.mall.mapper.PmsBrandMapper;
 import com.dev.mall.mapper.PmsProductMapper;
@@ -68,11 +69,34 @@ public class PmsBrandServiceImpl implements PmsBrandService {
 
     @Override
     public int deleteBrand(Long id) {
+        // 🔴 批340 · 与分类同一刀：名下有在册商品就拒。改前品牌删掉后商品留着悬空 brand_id 与陈旧 brand_name，
+        //   而仓里那枚 /brand/counts（批172）只是给前端看的提示 —— ⛔ 前端拦不等于服务端受保护。
+        assertBrandHasNoProducts(id);
         return brandMapper.deleteByPrimaryKey(id);
+    }
+
+    /**
+     * 批340 · 品牌删除的服务端前置：名下在册商品数必须为 0。
+     * 计数口径与 {@code /brand/counts} 同源（只算 delete_status=0），⛔ 不新造一套「什么算在用」。
+     */
+    private void assertBrandHasNoProducts(Long brandId) {
+        PmsProductExample example = new PmsProductExample();
+        example.createCriteria().andBrandIdEqualTo(brandId).andDeleteStatusEqualTo(0);
+        long products = productMapper.countByExample(example);
+        if (products > 0) {
+            Asserts.fail("品牌 " + brandId + " 下还有 " + products + " 个在册商品，请先改品牌或下架再删");
+        }
     }
 
     @Override
     public int deleteBrand(List<Long> ids) {
+        // 空集合早退：MBG 的 andIdIn(空列表) 抛 RuntimeException ⇒ 裸 HTTP 500
+        if (ids == null || ids.isEmpty()) {
+            Asserts.fail("没有需要删除的品牌");
+        }
+        for (Long id : ids) {
+            assertBrandHasNoProducts(id);
+        }
         PmsBrandExample pmsBrandExample = new PmsBrandExample();
         pmsBrandExample.createCriteria().andIdIn(ids);
         return brandMapper.deleteByExample(pmsBrandExample);

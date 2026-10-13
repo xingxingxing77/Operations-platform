@@ -175,3 +175,15 @@
 🟡 **`IF(...)` 那一半未实测**：单测档没有容器，MySQL 才评估得了这条表达式（Java 回读那一支有变异证明 M4：摘掉 ⇒ 2 条红）。补它的命令见 `logs/2026-10-13-批336-资损三件.md` 的三分法一节，或直接并入 IT 合跑那一枪。
 
 ⚪ **种子数据：量过，不清洗**：`document/sql/mall.sql` 的 `pms_product_ladder` 35 行里有 **21 行**是 `count=0 且 discount=0.00`（属 21 个商品：22/23/24/26/28~44）。逐行配对现读（`.qoder-tmp/b336/ladder_audit2.py`，含阳性对照）：这 21 个商品的 `promotion_type` 只有 `0/1/2/4`，**没有一个是 3** ⇒ 门户的阶梯分支根本不进它们 ⇒ 种子今天不构成活免单；阳性对照那一格 = 种子里确有 `promotion_type=3` 的商品 **27**，而 27 名下的阶梯行是合法的（不在坏行集合里），所以"零命中"是量出来的、不是空匹配。按 §2「共享种子不借机动」原样留着，读侧滤网已经让坏行算不出钱。真正的暴露面是**后台写路径**（`ProductSaleDetail.vue` 的占位行），那由 ① 服务端拒掉。
+
+
+## 删除级联与券更新的「键在才动」（批340）
+
+| 口 | 现在的口径（改前） | 落点 / 判据 |
+|---|---|---|
+| `POST /productCategory/delete/{id}` | 必须先过三关：**分类在**、**名下在册商品 = 0**（消息里带数量并指向转移口）、**子分类 = 0**；过关后**同批清** `pms_product_category_attribute_relation` 再删行。（改前：一句裸 `deleteByPrimaryKey` ⇒ 商品悬空、子分类孤儿、关系表留悬空行）| `PmsProductCategoryServiceImpl#delete`；`DeleteCascadeAndFullRowWriteTest` ①a~①d |
+| `GET /brand/delete/{id}` 与 `POST /brand/delete/batch` | 名下有在册商品 ⇒ 拒（计数口径与 `/brand/counts` 同源，只算 `delete_status=0`）；批删**任一**枚不合格 ⇒ **整批拒**；空 `ids` 直接拒（⛔ 走不到 MBG `andIdIn(空列表)` 那颗裸 500）| `PmsBrandServiceImpl#assertBrandHasNoProducts`；同上 ②a~②d |
+| `POST /coupon/update/{id}` | ① 先确认券在（改前不查 ⇒ 给不存在的 id 照删关系表）；② **`updateByPrimaryKeySelective`** —— 没提交的列不动（改前全行写 ⇒ 只改名把 `count/platform/type/publish_count/use_type/start_time/end_time` 清 NULL 还回 `code:200`）；③ 两支关系表：**`null` = 本次不动**、**空列表 = 显式清空（只删不插）**、非空 = 先删后插且 `couponId` 由服务端盖；④ `use_type` 判定取「本次提交优先、没提交按库里现值」（改前 `couponParam.getUseType().equals(2)` 漏传即 NPE）| `SmsCouponServiceImpl#update`；同上 ③a~③e（批158 的 7 格在改动后仍全绿）|
+
+**为什么这套口径不新造**：分类 `update()` 里批298 已经写了「键在才动、键不在不碰」，商品侧是 `replaceOnlyWhenSubmitted`（T-42），本批只是把同一把刀补到**删除**与**券**这两个还没吃到它的口上。
+🟡 **仍未证的一格**：分类/品牌删除与「同时有人把商品挪进来」之间的并发窗口是先查后改 —— 要把守卫写进 SQL 的 WHERE 需要新 DAO 方法，登记为独立一件（⛔ 不借机做）。
