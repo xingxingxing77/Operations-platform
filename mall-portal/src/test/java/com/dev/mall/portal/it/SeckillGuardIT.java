@@ -135,14 +135,14 @@ class SeckillGuardIT {
         assertThat(statusOf(paid)).as("已付单状态必须原样").isEqualTo(1);
     }
 
-    /** 消费端幂等闸门：同一个 idempotencyKey 只有第一次能把 cancelled 从 0 改成 1 */
+    /** 消费端幂等闸门：同一个 (member, idempotencyKey) 只有第一次能把 cancelled 从 0 改成 1 */
     @Test
     void markCancelledIsIdempotentPerMessageKey() {
         SeckillPurchase purchase = newPurchase(9_801L, 9_802L, "IT-IDEM-1");
         assertThat(purchase.getId()).as("insertPurchase 的 useGeneratedKeys 要回填主键").isNotNull();
-        assertThat(seckillDao.markCancelled("IT-IDEM-1")).isEqualTo(1);
-        assertThat(seckillDao.markCancelled("IT-IDEM-1")).as("重复投递必须 0 行，否则库存被回补两次").isZero();
-        assertThat(seckillDao.markCancelled("IT-IDEM-NOT-EXIST")).isZero();
+        assertThat(seckillDao.markCancelled(9_801L, "IT-IDEM-1")).isEqualTo(1);
+        assertThat(seckillDao.markCancelled(9_801L, "IT-IDEM-1")).as("重复投递必须 0 行，否则库存被回补两次").isZero();
+        assertThat(seckillDao.markCancelled(9_801L, "IT-IDEM-NOT-EXIST")).isZero();
     }
 
     /** 已占用件数必须排除已取消的 —— 否则与消费端的库存回补重复扣减（G 用例的 DB 前提） */
@@ -151,16 +151,18 @@ class SeckillGuardIT {
         SeckillPurchase kept = newPurchase(9_811L, 9_812L, "IT-OCC-1");
         SeckillPurchase cancelled = newPurchase(9_813L, 9_812L, "IT-OCC-2");
         assertThat(seckillDao.countOccupied(lastSessionId, 9_812L)).isEqualTo(2);
-        assertThat(seckillDao.markCancelled(cancelled.getIdempotencyKey())).isEqualTo(1);
+        assertThat(seckillDao.markCancelled(cancelled.getMemberId(), cancelled.getIdempotencyKey())).isEqualTo(1);
         assertThat(seckillDao.countOccupied(lastSessionId, 9_812L))
                 .as("取消掉的那 1 件不再算占用").isEqualTo(1);
         assertThat(seckillDao.countOccupied(lastSessionId, 9_999_999L)).as("没买过的商品占用为 0").isZero();
     }
 
     /**
-     * 两张唯一键就是限购与去重的 DB 兜底：(member,session,product) 一行、idempotency_key 一行。
+     * 两张唯一键就是限购与去重的 DB 兜底：(member,session,product[,active_flag]) 一行、(member,idempotency_key) 一行。
      * 🔴 2026-09-23 批18 **翻面**（`T-19` 甲档 DDL 落地后）：取消过的那一行不再占位 ⇒ 同键可以再插；
      * 翻面之前这里断的是「取消后重抢仍被拒」，那是旧口径（本场资格永久用掉）。
+     * 🔴 2026-10-13 批348 **再翻面**：幂等键从全表唯一改成**绑会员** —— 旧格那条「换人换商品也不行」断的正是
+     * E 段那条缺陷（跨账号共用一枚键值互相去重）；现改为换人 ⇒ **插得进**，改前这里必红。
      */
     @Test
     void uniqueKeysBackstopDuplicatePurchaseAndIdempotency() {
@@ -168,16 +170,34 @@ class SeckillGuardIT {
         assertThatThrownBy(() -> newPurchaseOf(9_821L, 9_822L, "IT-UQ-2"))
                 .as("同一会员同场次同商品再插一条要被限购键挡住")
                 .isInstanceOf(DuplicateKeyException.class);
-        assertThatThrownBy(() -> newPurchaseOf(9_823L, 9_824L, first.getIdempotencyKey()))
-                .as("换人换商品也不行：幂等键本身是唯一的")
-                .isInstanceOf(DuplicateKeyException.class);
+        SeckillPurchase other = newPurchase(9_823L, 9_824L, first.getIdempotencyKey());
+        assertThat(other.getId()).as("批348：同一枚键值换到别的会员名下必须插得进（跨账号不再互相去重）").isNotNull();
 
-        assertThat(seckillDao.markCancelled("IT-UQ-1")).isEqualTo(1);
+        assertThat(seckillDao.markCancelled(9_821L, "IT-UQ-1")).isEqualTo(1);
         SeckillPurchase rebought = newPurchase(9_821L, 9_822L, "IT-UQ-3");
         assertThat(rebought.getId()).as("超时取消过的行不再占位 ⇒ 同键必须插得进来（甲档放开的正是这一支）").isNotNull();
         assertThatThrownBy(() -> newPurchaseOf(9_821L, 9_822L, "IT-UQ-4"))
                 .as("放开的是「取消过的行」，不是「可以无限重买」：仍占位的那一行照样挡")
                 .isInstanceOf(DuplicateKeyException.class);
+    }
+
+    /**
+     * 批348：`markCancelled` 必须按 (member_id, idempotency_key) 定位 —— 唯一键绑会员后跨账号可以共用键值，
+     * 只按键改会把别人那行一起置成 cancelled=1（占用被凭空释放、重买空间跟着出现）。
+     * 阳性对照：两人同键各一行都插得进；改 A 不碰 B；重投 A 0 行；B 的行仍需单独取消。
+     */
+    @Test
+    void markCancelledIsScopedToItsOwnMember() {
+        SeckillPurchase a = newPurchase(9_871L, 9_872L, "IT-MS-1");
+        SeckillPurchase b = newPurchase(9_881L, 9_882L, "IT-MS-1");
+        assertThat(a.getId()).isNotNull();
+        assertThat(b.getId()).as("同键两行分属两个会员，都要插得进").isNotNull();
+
+        assertThat(seckillDao.markCancelled(9_871L, "IT-MS-1")).as("只命中 A 那一行").isEqualTo(1);
+        assertThat(scalar("SELECT cancelled FROM oms_seckill_purchase WHERE id = " + b.getId()))
+                .as("B 的行一个字节都不能动（改回按键定位这一格会红成 2 行被改）").isZero();
+        assertThat(seckillDao.markCancelled(9_871L, "IT-MS-1")).as("重投 A 0 行").isZero();
+        assertThat(seckillDao.markCancelled(9_881L, "IT-MS-1")).as("B 的行仍需单独取消").isEqualTo(1);
     }
 
     /**
@@ -193,7 +213,7 @@ class SeckillGuardIT {
         assertThatThrownBy(() -> newPurchaseOf(9_851L, 9_852L, "IT-T19-B"))
                 .as("没取消时重抢仍被限购键挡住").isInstanceOf(DuplicateKeyException.class);
 
-        assertThat(seckillDao.markCancelled("IT-T19-A")).isEqualTo(1);
+        assertThat(seckillDao.markCancelled(9_851L, "IT-T19-A")).isEqualTo(1);
         assertThat(seckillDao.selectPurchase(9_851L, lastSessionId, 9_852L))
                 .as("超时取消之后没有活跃占位行 ⇒ 抢购入口据此放行（甲档的服务侧半边）").isNull();
         SeckillPurchase again = newPurchase(9_851L, 9_852L, "IT-T19-B");
@@ -211,9 +231,9 @@ class SeckillGuardIT {
     @Test
     void twoTimeoutCancelsThenRebuyStillSucceeds() {
         newPurchase(9_861L, 9_862L, "IT-T19-C1");
-        assertThat(seckillDao.markCancelled("IT-T19-C1")).isEqualTo(1);
+        assertThat(seckillDao.markCancelled(9_861L, "IT-T19-C1")).isEqualTo(1);
         newPurchase(9_861L, 9_862L, "IT-T19-C2");
-        assertThat(seckillDao.markCancelled("IT-T19-C2")).isEqualTo(1);
+        assertThat(seckillDao.markCancelled(9_861L, "IT-T19-C2")).isEqualTo(1);
 
         SeckillPurchase third = newPurchase(9_861L, 9_862L, "IT-T19-C3");
         assertThat(third.getId()).as("两条取消行在唯一键里都是 NULL，彼此不冲突 ⇒ 第三次仍能抢").isNotNull();

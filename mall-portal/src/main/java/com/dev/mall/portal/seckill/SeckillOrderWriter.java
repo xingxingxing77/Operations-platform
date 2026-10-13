@@ -68,7 +68,7 @@ public class SeckillOrderWriter {
         if (order.getStatus() == null || order.getStatus() != 0) {
             return null;
         }
-        if (seckillDao.markCancelled(message.getIdempotencyKey()) == 0) {
+        if (seckillDao.markCancelled(message.getMemberId(), message.getIdempotencyKey()) == 0) {
             LOGGER.info("秒杀取消已处理过，直接确认 idempotencyKey:{}", message.getIdempotencyKey());
             return null;
         }

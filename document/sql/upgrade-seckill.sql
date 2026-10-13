@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS `oms_seckill_purchase` (
   -- 不能把 cancelled 直接塞进唯一键 —— 那样同一会员同场次只能被取消一次（第二次取消行会撞键）；
   -- MySQL 唯一索引不约束 NULL，所以用虚拟生成列：取消行在该列上是 NULL，彼此不冲突。
   UNIQUE KEY `uk_member_session_product_active` (`member_id`,`session_id`,`product_id`,`active_flag`) COMMENT '限购兜底：同一会员同一场次同一商品最多一条【未超时取消】的记录',
-  UNIQUE KEY `uk_seckill_idempotency_key` (`idempotency_key`) COMMENT '请求级去重',
+  -- 批348：幂等键绑会员（D4「命中须比对 memberId」的落库面）——跨账号共用一枚键值时不再互相去重
+  UNIQUE KEY `uk_seckill_member_idempotency` (`member_id`,`idempotency_key`) COMMENT '请求级去重（绑会员）',
   KEY `idx_seckill_order_id` (`order_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8 COMMENT='秒杀购买记录';
 
@@ -29,6 +30,13 @@ CREATE TABLE IF NOT EXISTS `oms_seckill_purchase` (
 --   ② ADD UNIQUE KEY uk_member_session_product_active (member_id, session_id, product_id, active_flag);
 --   ③ DROP INDEX uk_member_session_product;   ← 顺序不能反：先建新再删旧，中间那段才是「有兜底」的窗口
 -- 本机 dev 库（mall）已于 2026-09-23 批18 由用户授权执行完三条，读数见 logs/2026-09-23-批18-*.md
+
+-- 🔴 批348 追加（== 已建表库的幂等键升级；本机 dev 已按 D92 四步硬序执行，登记见 docs/database/schema-changes.md §批348）：
+--   ALTER TABLE oms_seckill_purchase
+--     ADD UNIQUE KEY uk_seckill_member_idempotency (member_id, idempotency_key) COMMENT '请求级去重（批348 绑会员：跨账号同一枚键值不再互相去重）',
+--     DROP INDEX uk_seckill_idempotency_key;    ← 单条 ALTER 原子完成「先建新再删旧」，无无守卫窗口
+-- 回滚：ADD UNIQUE uk_seckill_idempotency_key (idempotency_key), DROP INDEX uk_seckill_member_idempotency;
+--        ⚠️ 回滚前先查 GROUP BY idempotency_key HAVING COUNT(*)>1 为空（绑会员后跨账号同键是合法数据）
 
 -- 库存预热审计（B4：preheat 必须有重入防护，且每次改写都要留痕）
 CREATE TABLE IF NOT EXISTS `oms_seckill_stock_audit` (

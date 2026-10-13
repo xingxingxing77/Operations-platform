@@ -144,10 +144,13 @@
         LIMIT 200
     </select>
 
+    <!--批348：幂等键唯一约束已绑会员（uk_seckill_member_idempotency），定位必须同绑 ——
+        只按键改会命中别的会员共用同键值的那一行-->
     <update id="markCancelled">
         UPDATE oms_seckill_purchase
         SET cancelled = 1
-        WHERE idempotency_key = #{idempotencyKey}
+        WHERE member_id = #{memberId}
+          AND idempotency_key = #{idempotencyKey}
           AND cancelled = 0
     </update>
 </mapper>

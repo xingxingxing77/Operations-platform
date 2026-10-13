@@ -829,6 +829,23 @@ class SeckillConcurrencyIT {
     }
 
     @Test
+    @DisplayName("批348 跨账号同键：两个会员用同一枚 idempotencyKey 各抢各的 —— 都要 SUCCESS（改前第二个被全表唯一键拒成 LIMITED/-3）")
+    void crossMemberSameIdempotencyKeyBothGrab() throws Exception {
+        String tokenA = memberWithPass(0);
+        String tokenB = memberWithPass(1);
+        String sharedKey = "it348-shared-" + UUID.randomUUID();
+        String bodyA = grabOnce(tokenA, ADDRESS_ID, sharedKey);
+        assertThat(field(bodyA, "status")).as("A 用这枚键要抢到：" + bodyA).isEqualTo("SUCCESS");
+        String bodyB = grabOnce(tokenB, ADDRESS_ID + 1, sharedKey);
+        assertThat(field(bodyB, "status")).as("B 复用同一枚键也要抢到（批348 翻面点，改前这里是 LIMITED/-3）：" + bodyB)
+                .isEqualTo("SUCCESS");
+        assertThat(countRows("SELECT COUNT(*) FROM oms_seckill_purchase WHERE session_id = " + SESSION_ID))
+                .as("两人各一行").isEqualTo(2L);
+        assertThat(countRows("SELECT COUNT(*) FROM oms_seckill_purchase WHERE session_id = " + SESSION_ID
+                + " AND idempotency_key = '" + sharedKey + "'")).as("同键两行在库里并存").isEqualTo(2L);
+    }
+
+    @Test
     @DisplayName("E 超时取消：第一次 true 并回补 1 件；第二次 false 且🔴 不二次回补（markCancelled 的 0 行是闸门）")
     void timeoutCancelReplenishesOnlyOnce() throws Exception {
         String token = memberWithPass(0);

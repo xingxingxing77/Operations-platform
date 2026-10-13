@@ -62,7 +62,9 @@ public interface SeckillDao {
     List<SeckillCancelMessage> selectUnpaidExpired(@Param("overtimeMs") long overtimeMs);
 
     /**
-     * 消费端幂等闸门：只有第一次能把 cancelled 从 0 改成 1
+     * 消费端幂等闸门：只有第一次能把 cancelled 从 0 改成 1。
+     * 🔴 批348：按 (member_id, idempotency_key) 定位 —— 唯一键绑会员后，跨账号可能共用同一枚键值，
+     * 只按键去定位会把别人那行一起置成 cancelled（占用释放 + 重买空间凭空出现）。
      */
-    int markCancelled(@Param("idempotencyKey") String idempotencyKey);
+    int markCancelled(@Param("memberId") Long memberId, @Param("idempotencyKey") String idempotencyKey);
 }

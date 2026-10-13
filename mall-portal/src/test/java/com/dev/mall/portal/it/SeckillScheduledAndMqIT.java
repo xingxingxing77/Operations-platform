@@ -230,19 +230,29 @@ class SeckillScheduledAndMqIT {
     }
 
     /**
-     * 网外②-校对：{@code reconcileActive()} 入口真被调度，才会把凭空写高的余量按 DB 差值收回。
+     * 网外②-校对：调度侧的「校正」入口真被触发，才会把凭空写高的余量按 DB 差值收回。
      *
      * <p>反证形状 ⇒ 同趟带<b>阳性对照</b>：先证「写进去的 9 真的在键里」（写没落地就谈不上被扫回），
-     * 再证它被扫回 3。只做后一半，「键一直是 3」也可能是根本没写成功。
+     * 再证它被扫回场次量。只做后一半，「键一直是 N」也可能是根本没写成功。
+     *
+     * 🔴 批348 迁移：批336（a1f595a6）给 {@code reconcile} 叠了「开窗期间只报不写」的闸，而
+     * {@code reconcileActive()} 只挑**在窗**场次调它 ⇒ 调度在窗轮已成纯观察者（实测日志逐字：
+     * `redis:9 -> target:3 回写:false` +「开窗期间只报不写」，mall-task-1/3/4/5 每轮都在跑 —— 入口没哑）。
+     * 调度侧仍有回写资格的是**开场前预热**那一轮（{@code preheatUpcoming}：场次未开窗 ⇒ mayRewrite=true），
+     * 本格据此迁移：用「即将开场」的场次 + 脏值 9，等预热轮按 DB 差值把它收回场次量。
+     * 「在窗只报不写」的回归钉 = {@code SeckillConcurrencyIT#reconcileAfterTimeoutCancelDoesNotRollBackTheReplenish}（批347 迁移的那格）。
      */
     @Test
-    @DisplayName("M-REG② 校对扫描真被触发：@Scheduled 把脏写的余量按 DB 差值收回场次量")
+    @DisplayName("M-REG② 调度校正真被触发：预热轮（未开窗 ⇒ 有回写资格）把脏写的余量按 DB 差值收回场次量")
     void scheduledReconcileCalibratesBogusQuota() throws Exception {
-        String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
+        insertSession(PREHEAT_SESSION_ID, "IT-sched-preheat", LocalTime.now().plusMinutes(2),
+                LocalTime.now().plusMinutes(30));
+        insertGoods(PREHEAT_GOODS_ID, PREHEAT_SESSION_ID, PREHEAT_COUNT);
+        String stockKey = seckillKeys.stock(PREHEAT_SESSION_ID, PRODUCT_ID);
         redisTemplate.opsForValue().set(stockKey, "9");
         assertThat(sessionService.readStock(stockKey)).as("阳性对照：脏值确实写进去了").isEqualTo(9);
 
-        assertThat(awaitStock(stockKey, FLASH_COUNT)).as("reconcileActive() 没被调度则一直是 9").isTrue();
+        assertThat(awaitStock(stockKey, PREHEAT_COUNT)).as("预热轮没被调度则一直是 9").isTrue();
     }
 
     /**
