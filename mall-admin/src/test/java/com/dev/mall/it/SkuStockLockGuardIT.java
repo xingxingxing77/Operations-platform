@@ -208,6 +208,52 @@ class SkuStockLockGuardIT {
         assertThat(one("SELECT stock FROM pms_sku_stock WHERE id = " + SKU_IDLE)).isEqualTo("10");
     }
 
+    /**
+     * 判据7（批349 · E 段「SKU>100 时弹窗恒失败」的锁扣）：`/sku/update/{pid}` 的**单次条数上限 100**
+     * 是用户拍板过的安全阈值（`docs/security-review.md:184`「后台单次 SKU 上限 100」）——
+     * 它就是「编辑货品信息」弹窗在 SKU 数 >100 时保存恒失败的那个 100 门（前端一把 POST 全量、服务端整单拒）。
+     * 本格把门的**两侧边界**钉死：恰好 100 条必须能过数量门（停在逐条校验 ⇒ 不是恒拒），101 条必须一律拒且点名上限。
+     * ⛔ 上限值本身是拍板件，别在本格或实现里"顺手"调它 —— 前端要支持 >100 的正确做法是**分片发送**（admin-web 批116）。
+     */
+    @Test
+    @DisplayName("判据7：单次条数上限门的两侧 —— 100 条过门停在逐条校验、101 条一律拒并点名「上限 100 条」")
+    void perRequestSkuCapBoundaryBothSides() throws Exception {
+        String body100 = mockMvc.perform(post("/sku/update/" + PRODUCT)
+                        .contentType("application/json").content(rowsJson(100)))
+                .andReturn().getResponse().getContentAsString();
+        Object message100 = JsonPath.read(body100, "$.message");
+        assertThat(String.valueOf(message100))
+                .as("恰好 100 条不许被数量门拦下（停在逐条校验即证明过门），body=" + body100)
+                .contains("SKU 不存在").doesNotContain("上限 100 条");
+
+        String body101 = mockMvc.perform(post("/sku/update/" + PRODUCT)
+                        .contentType("application/json").content(rowsJson(101)))
+                .andReturn().getResponse().getContentAsString();
+        Object code101 = JsonPath.read(body101, "$.code");
+        Object message101 = JsonPath.read(body101, "$.message");
+        assertThat(String.valueOf(code101)).as("越界应回业务失败档，body=" + body101).isEqualTo("500");
+        assertThat(String.valueOf(message101)).contains("单次更新的 SKU 数量过多，上限 100 条");
+
+        // 写前拒：两发之后夹具四行的账面一个字节都没动
+        assertThat(one("SELECT CONCAT(stock,'/',IFNULL(lock_stock,-1)) FROM pms_sku_stock WHERE id = " + SKU_IDLE))
+                .isEqualTo("10/0");
+        assertThat(count("SELECT COUNT(*) FROM pms_sku_stock WHERE product_id = " + PRODUCT)).isEqualTo(4);
+    }
+
+    /** 造 n 条**不存在**的 id 行：数量门之外的值都合法 ⇒ 100 条那发会恰停在第 1 条的「SKU 不存在」上（可预测、零写入） */
+    private static String rowsJson(int n) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < n; i++) {
+            if (i > 0) {
+                sb.append(",");
+            }
+            sb.append("{\"id\":").append(996_900L + i)
+                    .append(",\"skuCode\":\"IT-B349-").append(i)
+                    .append("\",\"price\":99.00,\"stock\":10,\"lowStock\":1,\"pic\":\"p\",\"sale\":0,\"spData\":\"{}\"}");
+        }
+        return sb.append("]").toString();
+    }
+
     private static void update(String... statements) {
         try (java.sql.Connection c = AdminItMiddleware.connect();
              java.sql.Statement s = c.createStatement()) {
