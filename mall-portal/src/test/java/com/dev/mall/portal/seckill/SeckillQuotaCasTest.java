@@ -75,6 +75,10 @@ class SeckillQuotaCasTest {
                 "Lua 脚本不能带 BOM");
         assertTrue(script.contains("GETDEL"), "通行证必须一次性消费");
         assertTrue(script.contains("HINCRBY"), "限购必须在脚本内累加");
+        // 批347：bought Hash 的两个写值处（扣减 / 退还）都必须带 EXPIRE —— 只写值不续期就是永久键
+        int boughtExpireSites = script.split(
+                java.util.regex.Pattern.quote("redis.call('EXPIRE', KEYS[3], ttl)"), -1).length - 1;
+        assertEquals(2, boughtExpireSites, "限购 Hash 的两处写入都要续期 TTL（与 stock 键同生死）");
         assertTrue(script.contains("if clamped > cap then clamped = cap end"),
                 "🔴 读到的余量必须先钳到场次量，才允许参与算术");
         assertTrue(script.contains("if after > cap then after = cap end"),

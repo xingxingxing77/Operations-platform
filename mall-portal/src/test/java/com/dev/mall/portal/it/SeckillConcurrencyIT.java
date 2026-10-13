@@ -583,6 +583,68 @@ class SeckillConcurrencyIT {
         assertThat(redisTemplate.opsForValue().get(stockKey)).isEqualTo(String.valueOf(FLASH_COUNT - 1));
     }
 
+    /**
+     * 批347：bought Hash 的 TTL（E 段收尾那条「Lua 从不 EXPIRE KEYS[3]」）。改前每条抢购记录都留一个永久键，
+     * 而 stock 键是「场次结束 + 1800s」的有限寿命 ⇒ 限购 Hash 必须与它同生同死。
+     * 🔴 这格在改前的脚本上必红（{@code getExpire = -1} 是「键在、永不过期」）—— 读的是真 Redis 的 TTL，不是形状。
+     */
+    @Test
+    @DisplayName("扣减路径：bought Hash 带 TTL，且与本次调用的 ttlSeconds 同一档（防永久键）")
+    void boughtHashGetsTtlOnDeduction() {
+        String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
+        String passKey = seckillKeys.pass(SESSION_ID, PRODUCT_ID, MEMBER_A);
+        String boughtKey = seckillKeys.bought(SESSION_ID, PRODUCT_ID);
+        long ttlSeconds = Duration.ofMinutes(5).getSeconds();
+        redisTemplate.delete(boughtKey);
+        redisTemplate.opsForValue().set(stockKey, String.valueOf(FLASH_COUNT), Duration.ofMinutes(5));
+        redisTemplate.opsForValue().set(passKey, "1", Duration.ofMinutes(5));
+
+        long lua = quotaCas.grab(redisTemplate, stockKey, passKey, boughtKey, 1, String.valueOf(MEMBER_A),
+                FLASH_LIMIT, FLASH_COUNT, ttlSeconds);
+        assertThat(lua).isEqualTo(SeckillQuotaCas.OK);
+        assertThat(redisTemplate.opsForHash().get(boughtKey, String.valueOf(MEMBER_A))).isEqualTo("1");
+
+        Long boughtTtl = redisTemplate.getExpire(boughtKey, TimeUnit.SECONDS);
+        assertThat(boughtTtl).as("改前这里是 -1：键在、永不过期，就是 E 段那条「无 TTL 的永久键」")
+                .isNotNull().isGreaterThan(0L);
+        assertThat(boughtTtl).as("TTL 取本次调用的 ttlSeconds 档，不许更短").isGreaterThan(ttlSeconds - 30L);
+        Long stockTtl = redisTemplate.getExpire(stockKey, TimeUnit.SECONDS);
+        assertThat(stockTtl).as("同一次脚本里 stock 也被刷成同一档（两键同生死的前提）")
+                .isNotNull().isGreaterThan(0L);
+
+        // 钳位只传 1 个键：脚本里新增的 KEYS[3] 访问不许在 delta=0 这条路上被碰到（碰了 = 整条读侧入口报错）
+        assertThat(quotaCas.clamp(redisTemplate, stockKey, FLASH_COUNT, ttlSeconds))
+                .as("钳位在合法值上是纯读").isEqualTo(FLASH_COUNT - 1);
+    }
+
+    /**
+     * 批347 的第二刀口：退还路径也续期。预置一个**无 TTL 的 bought 旧键**（模拟改前遗留 / 外部裸写），
+     * 补偿完成后值退掉了、TTL 也补上了 —— 只钉扣减那一处的话，这条必红（两处 EXPIRE 各有各的牙）。
+     */
+    @Test
+    @DisplayName("退还路径同样续期：无 TTL 的 bought 旧键在补偿写入后被补上过期")
+    void boughtHashTtlRefreshedOnUndo() {
+        String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
+        String passKey = seckillKeys.pass(SESSION_ID, PRODUCT_ID, MEMBER_A);
+        String boughtKey = seckillKeys.bought(SESSION_ID, PRODUCT_ID);
+        long ttlSeconds = Duration.ofMinutes(5).getSeconds();
+        redisTemplate.delete(boughtKey);
+        redisTemplate.opsForValue().set(stockKey, String.valueOf(FLASH_COUNT - 1), Duration.ofMinutes(5));
+        redisTemplate.opsForHash().put(boughtKey, String.valueOf(MEMBER_A), "1");
+        assertThat(redisTemplate.getExpire(boughtKey, TimeUnit.SECONDS))
+                .as("前置：这个键此刻确实没有 TTL（-1 = 键在、永不过期）").isEqualTo(-1L);
+
+        long after = quotaCas.compensate(redisTemplate, stockKey, passKey, boughtKey, String.valueOf(MEMBER_A),
+                1, FLASH_COUNT, ttlSeconds);
+
+        assertThat(after).as("回补后停在场次量上").isEqualTo(FLASH_COUNT);
+        assertThat(redisTemplate.opsForHash().get(boughtKey, String.valueOf(MEMBER_A)))
+                .as("限购件数被退还").isIn(null, "0");
+        Long ttl = redisTemplate.getExpire(boughtKey, TimeUnit.SECONDS);
+        assertThat(ttl).as("退还写入顺带把 TTL 补上（只改扣减那一处时这里是 -1）")
+                .isNotNull().isGreaterThan(0L);
+    }
+
     // ────────── Q5-g：服务级真并发 A / B / E —— 走 MockMvc 分发（Q5-e 的「直调 Service + RequestContextHolder」已被证伪）──────────
 
     /**
@@ -817,9 +879,14 @@ class SeckillConcurrencyIT {
      * ② 所以②档先做**阳性对照**：把余量凭空写成 9（B3 查出的「活动额度无人看守」形状），
      *    {@code reconcile} 必须报 {@code adjusted=1} 并把它按 DB 收回真实可售量 —— 有这个正向，
      *    ①③ 两档的 {@code adjusted=0} 才说明「账本真对」而不是「函数根本没跑」。
+     *
+     * 🔴 批347 迁移：批336（a1f595a6）给 {@code reconcile} 叠了「开窗期间只报不写」的闸（回写会把在途扣减
+     *    又添回去）⇒ 旧阳性对照「窗内写 9 立刻被收回」从那以后恒红，而合跑被冻 ⇒ 这张网直到本批才补上。
+     *    现拆两段：开窗段断 {@code adjusted=0} 且值一字不动（只报不写的回归钉），
+     *    再把场次改成已收窗口断 {@code adjusted=1} 真收回 —— 两段合起来才是完整阳性对照。
      */
     @Test
-    @DisplayName("G 取消回补后跑 reconcile：一致时 adjusted=0 且数值不动；阳性对照=凭空写 9 会被收回；🔴 回补后不得回退成场次量-1")
+    @DisplayName("G 取消回补后跑 reconcile：开窗只报不写、收窗才收回（阳性对照两段）；🔴 回补后不得回退成场次量-1")
     void reconcileAfterTimeoutCancelDoesNotRollBackTheReplenish() throws Exception {
         // 🔴 日期必须由 **JVM** 算：容器时区是 UTC，写 SQL 的 `CURRENT_DATE` 在北京时间凌晨会得到「昨天」
         // （本轮实测 05:46 插的行 start/end 都成 09-21，而 currentPromotion() 用的是 JVM 的 LocalDate.now()=09-22
@@ -842,8 +909,22 @@ class SeckillConcurrencyIT {
         assertThat(sessionService.reconcile(SESSION_ID)).as("Redis 与 DB 一致时不该改动任何键").isZero();
         assertThat(sessionService.readStock(stockKey)).as("也不得顺手回涨").isEqualTo(FLASH_COUNT - 1);
 
+        // 🔴 批347 迁移（批336 口径）：reconcile 开窗期间**只报不写** —— 旧阳性对照「窗内写 9 立刻被收回」
+        // 在批336 后恒红（现在这里是 WARN 读数：redis:9 -> target:2 回写:false）。现拆两段：
+        // 窗内断「只报不写」，收窗后才断「真收回」。
         redisTemplate.opsForValue().set(stockKey, "9");
-        assertThat(sessionService.reconcile(SESSION_ID)).as("阳性对照：有偏差时必须报出调整条数").isEqualTo(1);
+        assertThat(sessionService.reconcile(SESSION_ID))
+                .as("🔴 开窗期间有偏差只报不写（此刻写回 = 把在途扣减的量又添回去，正是超卖那条通路）").isZero();
+        assertThat(sessionService.readStock(stockKey)).as("开窗期间一个字节都不许动").isEqualTo(9);
+
+        LocalTime nowBeforeClose = LocalTime.now().withNano(0);
+        LocalTime pastEnd = nowBeforeClose.minusSeconds(15);
+        assertThat(pastEnd).as("前置：已收窗时刻要落在今天之内 ⇒ 现在是 " + nowBeforeClose
+                + "，00:00:15 之前 now-15s 会绕回前一天，换个时刻重跑（夹具表达能力边界，不是产品缺陷）")
+                .isBefore(nowBeforeClose);
+        exec("UPDATE sms_flash_promotion_session SET start_time = '00:00:00', end_time = '"
+                + SeckillSessionService.hhmmss(Time.valueOf(pastEnd)) + "' WHERE id = " + SESSION_ID);
+        assertThat(sessionService.reconcile(SESSION_ID)).as("阳性对照：收窗之后有偏差必须报出调整条数").isEqualTo(1);
         assertThat(sessionService.readStock(stockKey)).as("按 DB 差值收回真实可售量，而不是回写成场次量")
                 .isEqualTo(FLASH_COUNT - 1);
         assertThat(sessionService.reconcile(SESSION_ID)).as("连跑第二次必须幂等").isZero();

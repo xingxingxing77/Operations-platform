@@ -1,5 +1,6 @@
 -- 秒杀活动额度的唯一写入口：入口扣减、超时取消回补、DB 回滚补偿、读侧钳位共用同一把 CAS。
 -- 不变式：任何一次写入之后，Redis 余量必定落在 [0, 场次量] 之内。
+-- 不变式 2（批347）：bought Hash 在写值处一律用同一个 ttl 续期 —— 与 stock 键同生同死，不得成为永久键。
 -- KEYS[1]=stock KEYS[2]=pass KEYS[3]=bought（非扣减方向只碰 KEYS[1]，带 boughtUndo 时才碰 KEYS[3]）
 -- ARGV[1]=delta（<0 扣减 / >0 回补 / 0 只钳位） ARGV[2]=cap 场次量 ARGV[3]=memberId ARGV[4]=limit
 -- ARGV[5]=ttlSeconds ARGV[6]=boughtUndo（回补方向要不要同时退还限购件数，0 表示不退）
@@ -44,12 +45,16 @@ if delta > 0 then
   if after > cap then after = cap end
   redis.call('SET', KEYS[1], tostring(after), 'EX', ttl)
   if boughtUndo > 0 then
-    -- DB 回滚补偿要在同一次原子写里退还限购件数；超时取消不退（那是「本场资格已用掉」的口径）。
+    -- DB 回滚补偿与超时取消（T-19 甲档起退还，开关 seckill.return-quota-on-timeout-cancel 默认开）
+    -- 都在同一次原子写里退还限购件数。
     -- 退还件数不超过 Hash 里已有的计数，避免补偿重投把计数写成负数。
     local bought = tonumber(redis.call('HGET', KEYS[3], ARGV[3]) or '0') or 0
     local undo = boughtUndo
     if undo > bought then undo = bought end
-    if undo > 0 then redis.call('HINCRBY', KEYS[3], ARGV[3], -undo) end
+    if undo > 0 then
+      redis.call('HINCRBY', KEYS[3], ARGV[3], -undo)
+      redis.call('EXPIRE', KEYS[3], ttl)
+    end
   end
   return after
 end
@@ -62,4 +67,6 @@ if bought + want > limit then return -3 end
 redis.call('GETDEL', KEYS[2])
 redis.call('SET', KEYS[1], tostring(clamped - want), 'EX', ttl)
 redis.call('HINCRBY', KEYS[3], ARGV[3], want)
+-- 批347：没有这行，bought 就是一个只增不消的永久键（每条抢购记录永远留在 Redis 里）
+redis.call('EXPIRE', KEYS[3], ttl)
 return 1
