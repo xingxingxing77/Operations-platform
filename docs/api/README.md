@@ -59,3 +59,13 @@
 | [member-order.md](member-order.md) | 下单、订单列表/详情/取消、购物车、浏览记录、促销分摊、**§5 验证码/领券/分页批量入参的契约** | ✅ **归属校验与 BUG-B1 九条按 2026-09-21 实测**；✅ §5（BUG-B4）**已黑盒实测**（验证码三档 09-21/09-22 两轮读数 + XFF 不换桶实验、分页批量 `T-29`/`T-30`、领券原子性有 `CouponGuardIT`）；登录/地址只列了鉴权前提，细目按需再补 |
 | [ai.md](ai.md) | **AI 通道（批66）**：换票 `POST /member/ai/ticket`、对话流 `POST /mall-ai/chat/stream`（SSE 四类帧）、内部校验 `/internal/ai/ticket/verify`；错误判别表、网关静态路由与白名单读数、Nacos 五键与 fail-loud | ✅ 批66 代码已落 + 三条后端判据已实测（文中 §6）；🟡 真流式三格与 H5 W1~W4 待验证方复跑（模型 key 被 StepFun 回 401，外部件） |
 | [api-doc-knife4j.md](api-doc-knife4j.md) | **接口文档面自身**：Knife4j/springdoc 的装配形状、**314/314 的注解覆盖率**、三处已知缺口（portal 扫描包 / 五处查询 POJO 未摊平 / 文档口匿名可达）与归属批 241/242/243 | 🟡 2026-10-08 审查轮立。覆盖率数字属**源码级实测**（脚本逐文件比对）；三处缺口的**后果**未起服务读数，等批241 的 IT 才翻 ✅ |
+
+
+## 后台批量关单与发货的两道同集守卫（2026-10-13 批337）
+
+| 口 | 改前 | 现在 | 判据 |
+|---|---|---|---|
+| `POST /order/update/close`（`mall-admin` `OmsOrderServiceImpl#close`） | 只按 `delete_status=0 AND id IN ids` 就置 4 ⇒ **已付款/已发货的单也能被静默关掉**，而这条路径不放库存、不退券、不退积分、不退款（钱已收） | ① 前置查询与 **UPDATE 的 WHERE 都带 `status=0`**（CAS 只写在读的一侧等于没写：两句之间支付回调把单改成 1，照样关得掉）；② CAS 少改到行 ⇒ 点名「哪些单在提交期间被支付」并**整笔作废**（新增 `@Transactional(rollbackFor=Exception.class)`，历史行一起回滚）；③ 空 `ids` 直接返回 0（MBG 的 `andIdIn(空列表)` 会抛成裸 HTTP 500） | `OrderCloseStatusCasTest` 5 条 + 既有 `OrderCloseSameSetIT`（真表钉「已删单不留幽灵历史」）；变异 M6（去掉 UPDATE 的 `status=0`）⇒ 红 1/5 |
+| `POST /order/update/delivery`（同文件 `#delivery`） | `AND status = 1` 只在 SQL 里，历史行却对**全部提交 ids** 照插 ⇒ 未付款/已关闭的单被记成「完成发货」（库里 0 行改动、操作日志里发货完成）。批181 给 `close()` 修过同一形状，这一支漏了 | 先按 `id IN ids AND status = 1` 圈出真会被改到的那批，UPDATE 与历史行**严格同集**；一条都不合法 ⇒ 业务失败（⛔ 不再回 `code:200`）；空提交 / 订单号全空 ⇒ 当场拒 | `OrderDeliverySameSetTest` 5 条（含"抓 `orderDao.delivery` 实参列表"那半，防"整个请求没执行"被判成过）；变异 M7（历史行退回全量）⇒ 红 1/5 |
+
+⚠️ **用户 2026-10-13 拍板**：关单这一批**只加守卫、不做释放** ⇒ 「后台关掉的未付款单要靠超时取消 / 会员取消那条路才放货」这条口径没变；要不要把两条取消路径统一（含释放与退款语义）是另一个决定，登记在 `plan/09` §6 A 段第 4 行。

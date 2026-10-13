@@ -1,6 +1,7 @@
 package com.dev.mall.service.impl;
 
 import com.github.pagehelper.PageHelper;
+import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.dao.OmsOrderDao;
 import com.dev.mall.dao.OmsOrderOperateHistoryDao;
 import com.dev.mall.dto.*;
@@ -10,8 +11,12 @@ import com.dev.mall.model.OmsOrder;
 import com.dev.mall.model.OmsOrderExample;
 import com.dev.mall.model.OmsOrderOperateHistory;
 import com.dev.mall.service.OmsOrderService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.CollectionUtils;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -20,6 +25,8 @@ import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -27,6 +34,7 @@ import java.util.stream.Collectors;
  */
 @Service
 public class OmsOrderServiceImpl implements OmsOrderService {
+    private static final Logger LOGGER = LoggerFactory.getLogger(OmsOrderServiceImpl.class);
     @Autowired
     private OmsOrderMapper orderMapper;
     @Autowired
@@ -43,11 +51,40 @@ public class OmsOrderServiceImpl implements OmsOrderService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public int delivery(List<OmsOrderDeliveryParam> deliveryParamList) {
+        //批337 · 与 close()（批181）同一条口径：UPDATE 只碰 status=1（`dao/OmsOrderDao.xml:64`），
+        //   而改前的历史行对**全部提交 ids** 照插 ⇒ 未付款/已关闭/已发货的单被记成「完成发货」的幽灵操作记录
+        //   （库里 0 行改动，操作日志里却写着发货完成，对账时看得见、追不回）。
+        //   现在先圈出真会被改到的那批 id，UPDATE 与历史行严格同集。
+        if (CollectionUtils.isEmpty(deliveryParamList)) {
+            Asserts.fail("没有需要发货的订单");
+        }
+        List<Long> submitted = deliveryParamList.stream()
+                .map(OmsOrderDeliveryParam::getOrderId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .collect(Collectors.toList());
+        if (submitted.isEmpty()) {
+            Asserts.fail("提交的订单号全部为空");
+        }
+        OmsOrderExample shippableExample = new OmsOrderExample();
+        shippableExample.createCriteria().andIdIn(submitted).andStatusEqualTo(1);
+        Set<Long> shippable = orderMapper.selectByExample(shippableExample).stream()
+                .map(OmsOrder::getId).collect(Collectors.toSet());
+        if (shippable.isEmpty()) {
+            Asserts.fail("所提交的订单都不是「待发货」状态（发货只允许 status=1 的订单）");
+        }
+        if (shippable.size() < submitted.size()) {
+            LOGGER.warn("批量发货跳过非待发货单 submitted:{} 可发货:{}", submitted, shippable);
+        }
+        List<OmsOrderDeliveryParam> deliverable = deliveryParamList.stream()
+                .filter(p -> p.getOrderId() != null && shippable.contains(p.getOrderId()))
+                .collect(Collectors.toList());
         //批量发货
-        int count = orderDao.delivery(deliveryParamList);
-        //添加操作记录
-        List<OmsOrderOperateHistory> operateHistoryList = deliveryParamList.stream()
+        int count = orderDao.delivery(deliverable);
+        //添加操作记录（与上面同集）
+        List<OmsOrderOperateHistory> operateHistoryList = deliverable.stream()
                 .map(omsOrderDeliveryParam -> {
                     OmsOrderOperateHistory history = new OmsOrderOperateHistory();
                     history.setOrderId(omsOrderDeliveryParam.getOrderId());
@@ -62,11 +99,19 @@ public class OmsOrderServiceImpl implements OmsOrderService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public int close(List<Long> ids, String note) {
+        if (CollectionUtils.isEmpty(ids)) {
+            //批337 · 空集合不再往下走：MBG 的 andIdIn(空列表) 会抛 ⇒ 裸 HTTP 500（后台页有过提交空 ids 的形状）
+            LOGGER.warn("批量关闭收到空 ids 集合，直接返回 0");
+            return 0;
+        }
         OmsOrder record = new OmsOrder();
         record.setStatus(4);
         OmsOrderExample example = new OmsOrderExample();
-        example.createCriteria().andDeleteStatusEqualTo(0).andIdIn(ids);
+        //批337 · 第二道 status=0：改前只要 delete_status=0 就能被改成「已关闭」⇒ 已付款/已发货/已退款的单
+        //   也会被静默关掉，而这条路径不放库存、不退券、不退积分、不退款（钱已经收了）。
+        example.createCriteria().andDeleteStatusEqualTo(0).andStatusEqualTo(0).andIdIn(ids);
         //批181 · 口径对齐（前端登记件 HANDOFF §6-3）：UPDATE 带 delete_status=0 守卫，历史行却对**全部提交 ids** 插——
         //已删订单（delete_status=1）UPDATE 匹配 0 行，历史表却多一行幽灵操作记录。先圈出**对得上**的订单，
         //UPDATE 与历史行都只对这批 ids，两边严格同集。
@@ -76,8 +121,20 @@ public class OmsOrderServiceImpl implements OmsOrderService {
         }
         List<Long> closableIds = closable.stream().map(OmsOrder::getId).collect(Collectors.toList());
         OmsOrderExample updateExample = new OmsOrderExample();
-        updateExample.createCriteria().andIdIn(closableIds);
+        //🔴 CAS 必须落在 UPDATE 的 WHERE 里：只有上面的 SELECT 筛过 status=0 的话，两句之间支付回调把单改成 1，
+        //   这里照样会把它关成 4 —— 守卫写在读的地方等于没写。
+        updateExample.createCriteria().andIdIn(closableIds).andStatusEqualTo(0);
         int count = orderMapper.updateByExampleSelective(record, updateExample);
+        if (count < closableIds.size()) {
+            //同批里有单在两句之间被支付了 ⇒ 整笔作废（历史行也一起回滚），让运营重新看状态，而不是关掉一条已付款的单。
+            //🔴 回读用的是「本事务自己写得见的视图」：被 CAS 改到的行此刻已是 4，所以**不是 4** 的那些
+            //   才是"在提交期间被别人改过状态"的行（CAS 没碰它们）。
+            OmsOrderExample flipped = new OmsOrderExample();
+            flipped.createCriteria().andIdIn(closableIds).andStatusNotEqualTo(4);
+            List<Long> paidIn = orderMapper.selectByExample(flipped).stream()
+                    .map(OmsOrder::getId).collect(Collectors.toList());
+            Asserts.fail("订单 " + paidIn + " 在本次提交期间已被支付，关闭整笔作废，请刷新后重试");
+        }
         List<OmsOrderOperateHistory> historyList = closableIds.stream().map(orderId -> {
             OmsOrderOperateHistory history = new OmsOrderOperateHistory();
             history.setOrderId(orderId);

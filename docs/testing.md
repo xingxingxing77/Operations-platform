@@ -3422,3 +3422,24 @@ M2 摘封顶传递（cap 恒 null）⇒ 单测 **1 failed**；M3 XML `>=` 改 `>
 **种子读数（只量不洗）**：`pms_product_ladder` 35 行里 **21 行** `count=0 且 discount=0.00`（属主 22/23/24/26/28~44），而这 21 个商品无一为 `promotion_type=3` ⇒ 阶梯分支不进它们 ⇒ 种子无活体免单；阳性对照 = 种子确有 3 号商品 **27**，其阶梯行合法。工装 `.qoder-tmp/b336/ladder_audit2.py`。
 
 🟡 **本批未实测那一半**：`PmsSkuStockDao.xml` 的 `stock = IF(VALUES(stock) >= IFNULL(lock_stock,0), ...)` —— 单测档无容器，MySQL 才评估得了这条表达式（Java 回读那一支有 M4）。本批**没跑 IT** ⇒ IT 档仍引 287 未复证；补它的命令写在 `logs/2026-10-13-批336-资损三件.md` 的三分法一节（单类 IT 模板）或并进货 批343 的三模块合跑。
+
+
+## 139. 批337 · 券与订单一致性三件（退券按 orderId / 关单加 status CAS / 发货历史同集）门禁 517 → **531**
+
+**来源** = 批336 三仓审查台账 `plan/09` §6 A 段第 4/5/6 行（用户常授权持续开批，不需要逐批确认）。
+
+**三件**：① 退券从「按（会员,券模板,已使用）取 `get(0)`」改为按 `order_id` 归还，复用退款那支已在跑的
+`PortalCouponDao.returnUsedCouponByOrder`（超时取消 `:452` 与会员/系统取消 `:508` 两支都改；核销那一支保留 `get(0)` 是合法的，
+挑哪张都对、挑中即挂单）——`per_limit>1` 时改前取消 A 单会翻掉 **B 单** 那张券，B 单的折扣留在订单上而券却可再花。
+② 后台批量关单：前置查询与 **UPDATE 的 WHERE** 都带 `status=0`，CAS 少改到行 ⇒ 点名被支付的单并整笔作废（补 `@Transactional`），
+空 `ids` 返回 0（MBG `andIdIn(空列表)` 那颗裸 500）；**只加守卫不释放**（用户拍板）。
+③ 批量发货历史行与 UPDATE 同集（改前 SQL 只碰 `status=1`，历史行却对全部提交 ids 照插 ⇒ 幽灵「完成发货」；批181 修过 close 这一支漏了）。
+
+**读数**：还原变异后的终跑 `mvn -o test` ⇒ BUILD SUCCESS / **47.457 s** / 逐模块 `45+0+168+48+254+0+16` = **531**，F=E=skip=0
+（+14 = `CouponReleaseByOrderTest` 4 + `OrderCloseStatusCasTest` 5 + `OrderDeliverySameSetTest` 5；变异前那一枪 `.qoder-tmp/b336/gate-b337.log` 同值 531 / 42.721 s）。
+变异：M5 退券恒早退 ⇒ 红 2/4；M6 去掉 UPDATE 的 `status=0` ⇒ 红 1/5；M7 历史行退回全量 ⇒ 红 1/5。三处逐字还原，
+`grep -rn MUTANT` 零命中，还原后终跑 `.qoder-tmp/b336/gate-b337-final.log`。
+
+🟡 **本批未实测的两格**：① `OrderCalcAndIdempotencyIT`（真表钉退券清 `order_id/order_sn` 那一格）没复跑——退券后**清列由 SQL 做**、
+语义等价但选行条件变了；② 三模块 IT 合跑（含批336 欠的那句 `IF(...)`）⇒ 两格都归 **批343**，现值仍引 **287 / 58 类**（批330）。
+mall-ai 零改动 ⇒ pytest 仍引 **859**。零容器收口：未起 Docker 引擎、未起 JVM、无遗留进程。

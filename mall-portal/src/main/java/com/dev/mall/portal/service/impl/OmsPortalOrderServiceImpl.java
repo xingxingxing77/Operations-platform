@@ -9,6 +9,7 @@ import com.dev.mall.common.service.RedisService;
 import com.dev.mall.mapper.*;
 import com.dev.mall.model.*;
 import com.dev.mall.portal.component.CancelOrderSender;
+import com.dev.mall.portal.dao.PortalCouponDao;
 import com.dev.mall.portal.dao.PortalOrderDao;
 import com.dev.mall.portal.dao.PortalOrderItemDao;
 import com.dev.mall.portal.dao.SmsCouponHistoryDao;
@@ -57,6 +58,9 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     private PortalOrderItemDao orderItemDao;
     @Autowired
     private SmsCouponHistoryMapper couponHistoryMapper;
+    /** 批337 · 退券走订单粒度这一句（与退款那支同一份 SQL：{@code PortalCouponDao#returnUsedCouponByOrder}）。 */
+    @Autowired
+    private PortalCouponDao portalCouponDao;
     @Autowired
     private RedisService redisService;
     @Value("${redis.key.orderId}")
@@ -202,7 +206,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         orderItemDao.insertList(orderItemList);
         //如使用优惠券更新优惠券使用状态（P-36：核销时把券挂到这一单上，会员侧「用在哪单」才有值）
         if (orderParam.getCouponId() != null) {
-            updateCouponStatus(orderParam.getCouponId(), currentMember.getId(), 1, order.getId(), order.getOrderSn());
+            bindCouponToOrder(orderParam.getCouponId(), currentMember.getId(), order.getId(), order.getOrderSn());
         }
         //如使用积分需要扣除积分（🔴 批A：setUseIntegration 已提到 insert 前，这里只扣分）
         if (orderParam.getUseIntegration() != null) {
@@ -448,8 +452,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         }
         //解除订单商品库存锁定：账实不符 ⇒ 抛 ⇒ 该单回滚（扫描下一轮还会挑到它），不拖累同批
         releaseSkuStockLockOrRollBack(timeOutOrder.getOrderItemList(), timeOutOrder.getId());
-        //修改优惠券使用状态（P-36：退券两支传 null ⇒ 把 order_id/order_sn 清回 NULL，别挂着这张已关闭的单）
-        updateCouponStatus(timeOutOrder.getCouponId(), timeOutOrder.getMemberId(), 0, null, null);
+        //修改优惠券使用状态（批337：按 order_id 归还，⛔ 不再按（会员,券模板）取 get(0)——那会翻掉同模板另一单的券）
+        returnCouponByOrder(timeOutOrder.getId(), timeOutOrder.getCouponId());
         //返还使用积分
         if (timeOutOrder.getUseIntegration() != null) {
             UmsMember member = memberService.getById(timeOutOrder.getMemberId());
@@ -504,8 +508,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
                     releaseSkuStockLockOrRollBack(orderItemList, orderId);
                 }
             }
-            //修改优惠券使用状态（P-36：退券两支传 null ⇒ 把 order_id/order_sn 清回 NULL）
-            updateCouponStatus(cancelOrder.getCouponId(), cancelOrder.getMemberId(), 0, null, null);
+            //修改优惠券使用状态（批337：按 order_id 归还；order_id/order_sn 清回 NULL 由那句 SQL 做，见 returnCouponByOrder）
+            returnCouponByOrder(orderId, cancelOrder.getCouponId());
             //返还使用积分
             if (cancelOrder.getUseIntegration() != null) {
                 UmsMember member = memberService.getById(cancelOrder.getMemberId());
@@ -832,31 +836,42 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 将优惠券信息更改为指定状态
+     * 下单核销：把该会员这张券模板下**第一张未使用**的券置为已使用，并挂上本单（P-36：会员侧「用在哪单」才有值）。
      *
-     * @param couponId  优惠券id
-     * @param memberId  会员id
-     * @param useStatus 0->未使用；1->已使用
-     * @param orderId   核销时挂上的订单id；退券（useStatus=0）传 null
-     * @param orderSn   核销时挂上的订单号；退券（useStatus=0）传 null
+     * <p>🔴 批337 起这个口子**只服务核销**。退券那半以前也走这里（{@code useStatus=0} 那一支按
+     * （会员, 券模板, 已使用）取 {@code get(0)}），而同一模板领了两张（{@code per_limit>1}）挂在两张在途订单上时，
+     * 取消 A 单会翻掉 **B 单** 那张券、A 单自己的那张还挂着「已使用」⇒ B 单那笔折扣于是可以被再花一次。
+     * 退券现在走 {@link #returnCouponByOrder}。核销这一支不受那个歧义影响：两张未使用里挑哪张都对、挑中即挂单，
+     * 所以「取 get(0)」在这里是合法实现，⛔ 别顺手"优化"掉。
      */
-    private void updateCouponStatus(Long couponId, Long memberId, Integer useStatus, Long orderId, String orderSn) {
+    private void bindCouponToOrder(Long couponId, Long memberId, Long orderId, String orderSn) {
         if (couponId == null) return;
-        //查询第一张优惠券
+        //查询第一张未使用的优惠券
         SmsCouponHistoryExample example = new SmsCouponHistoryExample();
         example.createCriteria().andMemberIdEqualTo(memberId)
-                .andCouponIdEqualTo(couponId).andUseStatusEqualTo(useStatus == 0 ? 1 : 0);
+                .andCouponIdEqualTo(couponId).andUseStatusEqualTo(0);
         List<SmsCouponHistory> couponHistoryList = couponHistoryMapper.selectByExample(example);
         if (!CollectionUtils.isEmpty(couponHistoryList)) {
             SmsCouponHistory couponHistory = couponHistoryList.get(0);
             couponHistory.setUseTime(new Date());
-            couponHistory.setUseStatus(useStatus);
-            // P-36：核销把券挂到这一单；退券时这两列必须清回 NULL，否则「用在哪单」会一直挂着已关闭的单。
-            // 🔴 必须用 updateByPrimaryKey 而非 ...Selective —— 后者跳过 null 字段，清不掉这两列。
+            couponHistory.setUseStatus(1);
             couponHistory.setOrderId(orderId);
             couponHistory.setOrderSn(orderSn);
             couponHistoryMapper.updateByPrimaryKey(couponHistory);
         }
+    }
+
+    /**
+     * 取消 / 超时退券：按 **order_id** 精确归还（{@code dao/PortalCouponDao.xml} 的 returnUsedCouponByOrder，
+     * 与退款那支同一份 SQL ⇒ {@code use_status} 一变重复调用即 0 行，天然幂等）。
+     * 把 {@code order_id}/{@code order_sn} 清回 NULL 也在那句里做（P-36 同一口径：Java 侧的 Selective 写不进 NULL）。
+     * 0 行不是异常：这张单本来就没用券，或已经退过。
+     */
+    private void returnCouponByOrder(Long orderId, Long couponId) {
+        if (couponId == null) {
+            return;
+        }
+        portalCouponDao.returnUsedCouponByOrder(orderId);
     }
 
     private void handleRealAmount(List<OmsOrderItem> orderItemList) {

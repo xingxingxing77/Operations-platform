@@ -166,6 +166,8 @@ A5 那条待办原话是「`refund_trade_no` 成功回调侧回填」。🔴 读
 **实现（批176）**：退款服务把两条成功路径收进**同一个** `markRefunded(context)`（`AlipayRefundServiceImpl`）——
 主链路 `invokeChannel` 与**查单兜底**那条（号已落库、状态停在「已发起」时先问通道）**共用**它 ⇒ ⛔ 不会出现"只有一条路退券"的漏退。
 券的退还走 `PortalCouponDao.returnUsedCouponByOrder(orderId)`：`UPDATE sms_coupon_history SET use_status=0, order_id=NULL, order_sn=NULL WHERE order_id=? AND use_status=1`。
+🔴 **批337 起这一句成了全仓唯一的退券口**：取消/超时两支原来各走 `updateCouponStatus(...,0,null,null)`（按会员+券模板取 `get(0)`，不带 order_id），
+`per_limit>1` 时会翻掉**另一张单**的券，现已并到这一句（见 `docs/api/member-order.md` 的批337 更正块）。
 
 - 🔴 **按 `order_id` 精确回退**（⛔ 不复用取消那支按 `member_id+coupon_id` 取 `get(0)` 的写法 —— 同券多行时会误清"另一张在用行"）。
 - 🔴 **条件更新天然幂等**：第二发命中 0 行；且「已退成功」的在 `refund()` 开头就短路返回、**根本进不到**退券那一步（判据②专门钉它）。

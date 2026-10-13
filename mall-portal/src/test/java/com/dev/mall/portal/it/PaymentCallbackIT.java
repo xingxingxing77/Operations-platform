@@ -144,7 +144,7 @@ class PaymentCallbackIT {
     /**
      * 一条「已下单未支付」的夹具单：SKU 上挂着 {@code lock_stock=QTY}（下单时锁住的量），
      * 订单 {@code status=0}。{@code coupon_id}/{@code use_integration} 一律留 NULL，
-     * 这样取消路径不会去碰券表和会员表（{@code updateCouponStatus} 的首行就是 {@code couponId == null} 直接返回）。
+     * 这样取消路径不会去碰券表和会员表（{@code bindCouponToOrder}/{@code returnCouponByOrder} 的首行就是 {@code couponId == null} 直接返回（批337：退券那支已并到按 order_id 的那句）。
      */
     private void insertUnpaidOrder(long orderId, long skuId, int stock, int lockStock, int qty) {
         MallMysqlContainer.update(

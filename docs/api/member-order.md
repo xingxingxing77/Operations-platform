@@ -87,6 +87,17 @@
 3. 🔴 实现必须用 `updateByPrimaryKey`，⛔ **不能**用 `updateByPrimaryKeySelective` —— 后者"非空才写"，
    传 `null` 等于这一列**不更新**，退券根本清不掉（变异 M2 专门钉这支）。
 
+🔴 **批337 更正上面第 2、3 条（那是 P-36 当时的读数，今天行为已变）**：`updateCouponStatus` 这一个口子**同时**管核销与退券，
+而退券那一支的选行条件是（会员, 券模板, 已使用）取 `get(0)` —— **不带 order_id**。同一张模板领了两张
+（`per_limit>1`，`insertHistoryIfQuotaLeft` 明确支持多领）挂在两张在途订单上时，取消 A 单翻掉的是 **B 单** 那张券：
+B 单的折扣还留在订单上、券却回到「未使用」可以再花一次，A 单自己那张仍挂着「已使用」。
+现在的三条：① 核销 = `bindCouponToOrder`（原口子只留这一支，`get(0)` 在这里合法：两张未使用挑哪张都对、挑中即挂单，
+⛔ 别顺手"优化"）；② 退券 = 超时取消与会员取消两支都走 `returnCouponByOrder(orderId, couponId)`，
+底层是**退款那支已在跑的** `PortalCouponDao.returnUsedCouponByOrder`（`UPDATE ... WHERE order_id=? AND use_status=1`，
+清 `order_id`/`order_sn` 由 SQL 做，条件更新天然幂等）；③ 上面第 3 条那句「必须 updateByPrimaryKey」的约束随退券那支一起消失，
+核销支只写非空值，用哪句都一样。判据：`CouponReleaseByOrderTest` 4 条（含"旧的 mapper 逐条改写路径一次都不碰"那半，
+以及状态 CAS 输掉时不放券的阳性对照）；变异 M5（`returnCouponByOrder` 恒早退）⇒ 红 2/4。
+
 判据：`OrderCalcAndIdempotencyIT` **15** 条（14→15：新增 `cancellingOrderClearsCouponOrderBinding`；原券用例补两条挂单断言）
 + 两把变异 M1（核销那支传 `null,null` ⇒ 两条挂单断言红）/ M2（改回 `...Selective` ⇒ 退券那条红在 `expected: null, but was: "<orderId>"`）。
 ✅ **真链路活体**（本机 portal `:8085` + 云机库）：下单后 `sms_coupon_history` = `use_status=1 | order_id=178 | order_sn=202610010100000001`

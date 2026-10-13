@@ -291,6 +291,10 @@ class RefundChannelLocalIT {
      * {@code refund_trade_no}/{@code refund_status}/{@code refund_amount}，{@code PortalPaymentDao.xml:24-37}
      * 也只 UPDATE 这一张表），而取消/超时那一支在 {@code OmsPortalOrderServiceImpl.java:452/508} 调
      * {@code updateCouponStatus(...,0,null,null)}（实现 :819-836）<b>是退券的</b>。
+     * 🔴 <b>批337 记一笔（不改本类的判据，也不改本类证的结论）</b>：取消/超时那两支的<b>选行条件</b>已改为按
+     * {@code order_id}（走 {@code PortalCouponDao.returnUsedCouponByOrder}，与退款这一支同一句 SQL），
+     * 因为改前按（会员,券模板,已使用）取 {@code get(0)} 在 {@code per_limit>1} 时会翻掉<b>另一张单</b>的券。
+     * 「退款不退券」这个现状没变，所以本类的断言与两半反恒真照旧成立。
      * ⇒ 「两边该不该一致」是业务裁决（⛔ 不归我拍），但"今天到底是什么行为"必须是<b>读数</b>，不是翻会滚掉的日志。
      *
      * <p>🔴 反恒真的两半（缺任何一半这条都不算测到）：① 前置证<b>券真被这张单占着</b>
