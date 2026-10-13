@@ -25,7 +25,7 @@
 
 - 🔴 `memberId` **永不出现在前端请求里**：换票口连参数位都没有（`AiTicketController` 无入参），身份只从会话取；IT 里塞假 `memberId` 也只会解出登录那位（`AiTicketIT` J2）。
 - 🔴 票**只存 mall-portal 进程内存**（`AiTicketService` 的 `ConcurrentHashMap`，TTL 默认 300 s，重启即清）。⚠️ 已知局限：多实例部署时回源校验会打不到发票的那一枚（批66 只覆盖单实例 dev）。
-- 🔴 `sessionId` 服务端权威：换票时生成并记账；`chat/stream` 的 `thread_id = {memberId}:{票里 sessionId}`，body 里那位只用于对账（不一致按票为准并留一行日志）。前端只持久化 `lastSessionId`。
+- 🔴 `sessionId` 服务端权威：换票时生成并记账；`chat/stream` 的 `thread_id = {memberId}:{票里 sessionId}`，body 里那位只用于对账（不一致按票为准并留一行日志）。前端只持久化 `lastSessionId`。🔴 **批344（D102，2026-10-13）**：`sessionId` 改为**绑会员登录会话** —— 同一登录态内换票**恒等**（不再一票一会话），重新登录才换新；形状仍是 UUID（指纹生成、token 不落账）；空档期（前端存着旧值、票面已换指纹）「不一致按票为准」那条照旧。
 - `mall.ai.ticket-ttl-seconds: 300`（`mall-portal/src/main/resources/application.yml`）：改它=改契约（`expiresIn` 是前端判过期的依据），要两端同批。
 
 ## 2. SSE 帧（B-F9：每帧只有 `event:` 与单行紧凑 `data:` 两行，缺一条前端静默丢帧）

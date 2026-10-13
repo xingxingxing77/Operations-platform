@@ -3,6 +3,7 @@ package com.dev.mall.portal.ai;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.model.UmsMember;
 import com.dev.mall.portal.service.UmsMemberService;
+import com.dev.mall.portal.util.StpMemberUtil;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,6 +35,8 @@ public class AiTicketController {
     @ResponseBody
     public CommonResult<AiTicket> ticket() {
         UmsMember member = memberService.getCurrentMember();
-        return CommonResult.success(aiTicketService.issue(member.getId()));
+        // 批344：把「登录会话」的坐标交给签发侧 —— 同一枚 Sa-Token 内换票 sessionId 恒等；
+        // `is-share:false` ⇒ 重新登录发新 token ⇒ 新会话（台账 D 段 30 行，用户已拍）。
+        return CommonResult.success(aiTicketService.issue(member.getId(), StpMemberUtil.getTokenValue()));
     }
 }

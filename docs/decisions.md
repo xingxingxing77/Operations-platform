@@ -1846,3 +1846,17 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 - **实际改动 = 2 行**（`document/sql/mall.sql`，各带一条 `--` 注释解释"这是 2023 文件里的 2026 行"）：`ums_menu` 加 `(28, 12, '2026-10-04 19:15:00', 'AI 营销助手', 1, 5, 'aiMarketing', 'product-list', 0)`；`ums_role_menu_relation` 加 `(156, 5, 28)`。其余 26 张表的行数差全是运行时数据（订单/购物车/会员/评论/失败账）或由专门升级脚本补的（`cms_help` 一族），**一律不进种子**。
 - **判据**：静态集合比对（种子 menu id 集 **25 ≡ 现库 25**、pair 差集**恰好 = 18 枚孤儿**、种子独有 = **空**）+ **装载证明**（`ApiDocCoverageIT` 2/2 现跑，中间件灌完 12 份脚本后断言表数 **83**，异常即抛）+ **语句现证**（种子里那两行**原样**打现库 ⇒ 正好 `ERROR 1062 Duplicate entry '28' for key 'ums_menu.PRIMARY'` = 语句合法且指向的正是已存在那行；`ROLLBACK` 后 25/1/1 不变）+ 门禁 **498 不回退**（零 Java 改动）。
 - ⚠️ **行号未漂**：本文件与两个 IT 类引用的 `mall.sql:760 / 2002-2003 / 2706 / 2775-2778` 都在插入点（2980+ / 3166+）**之前**，逐行读过原内容确认。
+
+## D102(AI 会话 id 绑会员登录会话：`sessionId` 从「一票一会话」改为「登录会话语义」) 2026-10-13 用户已拍 ⇒ 批344 落档
+
+**来源**：批336 三仓审查 D 段 30 行（`plan/09` §6）：`AiTicketService.java:74` 每次换票 `UUID.randomUUID()` + agent-web `useAiChat.ts:53-64` 剩 &lt;30 s 主动换票并采纳新 sessionId ⇒ 换票即换 thread ⇒ 空闲 &gt;4.5 分钟再问一句历史全丢且零提示。用户拍板口径 =「**后端把 sessionId 绑会员登录会话**」（不是前端兜）。
+
+**落法**：`AiTicketService.loginSessionScopedSessionId(memberId, loginToken)` —— 指纹 = `UUID.nameUUIDFromBytes("mall-ai-session:{memberId}:{token}")`；token 由 `AiTicketController` 从 `StpMemberUtil.getTokenValue()` 取。**同一登录态内换票恒等；重新登录换新**（`sa-token.is-share:false` ⇒ 每次登录新 token ⇒ 登录会话语义成立）。形状仍是 UUID（下游「opaque + UUID 形状」的既有假设不动）；指纹里**不落 token 原文**（只当 hash 输入）。缺登录态 fail-loud（⛔ 不退回"每次随机"静默作废修复）。
+
+**为什么在服务端**：换票口是唯一会改动 sessionId 的地方；把"会话连续性"放前端兜（存旧值、换票不采纳）会让「服务端权威」这条既有口径开天窗 —— thread_id 由 mall-ai 按票解析，前端说什么都不算。
+
+**代价**：① 多设备同账号 = 多会话（各自 token）—— 视为正确语义（不同设备不同对话）；② 运营票（`issueForOperator`）**未绑定**（admin 没有"会员登录会话"；它每次发票仍是新 UUID）—— 本次范围外，如实记边界。
+
+**判据**：gate `AiTicketSessionBindingTest` 5 格（同登录恒等 / 换 token 换新 / 换会员换新 / 缺登录态 fail-loud / 契约形状阳性对照）+ IT `AiTicketIT` J6（连续换票 sessionId 恒等）+ J7（重登换新）；变异 M21（退回随机）/ M22（去 token）各红 1 单测 + 1 IT；前端配契格（agent-web `ai-chat.spec`：同值续票不清状态，本地提交 `028bfcb`）+ 八道门禁 664。
+
+**推翻条件**：若要做「跨设备同账号共享一个 AI 会话」⇒ 改绑账号级（去掉 token 因子），届时重登不清历史是**特性**不是洞；或 mall-ai 侧自建会话账管理 thread 生命周期（那时本函数退化成"给个种"）。

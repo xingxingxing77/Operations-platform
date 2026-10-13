@@ -3547,3 +3547,17 @@ M4 默认值回 0 ⇒ unit 红 1（annotation 值 pin）/ IT 红 4（本格 0≠
 **读数**：门禁 `mvn -o test` = **572**（+2），F=E=skip=0 / BUILD SUCCESS / 44.711 s；逐模块 `45+0+187+48+276+0+16` 求和自证。
 🔴 **三模块 IT 合跑被用户令取消**（2026-10-13 19:5x：「不需要合跑了，没有什么用，你修好bug就可以了」）—— 起枪约 3 分钟（`AdminLoginRateLimiterIT` 3/3 + `AdminAuthGuardIT` 9/9 绿）后进程树被停、ryuk 回收零残留 ⇒ `baseline_it_combined` **冻结为最后现证 287 / 58 类**（批330），不再按批校正；增量旁记（+6/1 批338、+1 批339、+5/1 批341、+1 批343 ⇒ 「300/60」仅参考）；今后碰 IT 的批按**单类跑**收口。
 🟡 **未证**：调度池的长期并发时序（判据已钉"能并行"；顺序无流量不打紧）。
+
+## 147. 批344 · AI `sessionId` 绑会员登录会话（后端绑 + agent-web 配契）　门禁 572 → 577
+
+台账 `plan/09` §6 D 段 30 行（用户已拍：后端把 sessionId 绑会员登录会话）。改前每次换票 `UUID.randomUUID()`
+⇒ 票 5 分钟一换、mall-ai 的 thread_id 跟着换 ⇒ 空闲 >4.5 分钟再问一句历史静默走丢。
+
+**落法**：`AiTicketService.loginSessionScopedSessionId(memberId, loginToken)` = `UUID.nameUUIDFromBytes("mall-ai-session:{memberId}:{token}")`
+（确定性 + 仍是 UUID 形状；token 不落账）；token 由 Controller 从 `StpMemberUtil.getTokenValue()` 取（`is-share:false` ⇒ 每次登录新 token ⇒ 登录会话语义）；
+缺登录态 fail-loud。运营票未绑定（边界见 D102）。前端配契 = agent-web 注释对齐 + 1 格状态机判据（同值续票不清本地会话与消息；本地提交 `028bfcb`）。
+
+**读数**：门禁 `mvn -o test` = **577**（+5 = `AiTicketSessionBindingTest`；mall-portal 276→281），F=E=skip=0 / BUILD SUCCESS / 48.903 s。
+IT 单类 `AiTicketIT` **7/7**（50.09 s；含新 J6 连续换票 sessionId 恒等 / J7 重登换新）。变异 4 枪：M21（退回随机）unit 红 1 + IT J6 红 1；
+M22（去 token）unit 红 1 + IT J7 红 1；M23（前端：同值续票被误当新会话清史）agent-web spec 红 2（本格 + ③ 同族连坐）。还原 md5 三枚全等（含 agent-web `838827b6…`）。
+agent-web 八道门禁 full 档全绿（`test:unit` **664**）。

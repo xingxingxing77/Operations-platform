@@ -237,6 +237,37 @@ class AiTicketIT {
         assertThat(after.path("valid").asBoolean()).as("ttl 复原后必须立刻恢复可用").isTrue();
     }
 
+    // ===== J6（批344） =====
+    @Test
+    @DisplayName("🔴 批344-J6：同一登录态连续换票 ⇒ sessionId 逐字恒等（换票不再打散 mall-ai 的 thread）；票面仍每张都新")
+    void renewalKeepsTheLoginScopedSession() throws Exception {
+        String token = login(USER_A);
+        JsonNode first = dataOf(exchange(token));
+        JsonNode second = dataOf(exchange(token));
+
+        assertThat(second.path("sessionId").asText())
+                .as("🔴 批344 核心（改前每次 UUID.randomUUID ⇒ 本格必红）：换票不得再换 sessionId")
+                .isEqualTo(first.path("sessionId").asText());
+        assertThat(second.path("ticket").asText()).as("票本身仍每张都新发").isNotEqualTo(first.path("ticket").asText());
+        assertThat(verify(second.path("ticket").asText()).path("sessionId").asText())
+                .as("新票在校验侧也要解出同一会话").isEqualTo(first.path("sessionId").asText());
+    }
+
+    // ===== J7（批344） =====
+    @Test
+    @DisplayName("🔴 批344-J7：重登 ⇒ sessionId 换新（is-share:false 每次登录新 token —— 登录会话语义的负半）")
+    void reloginStartsANewAiSession() throws Exception {
+        String firstToken = login(USER_A);
+        String before = dataOf(exchange(firstToken)).path("sessionId").asText();
+
+        mockMvc.perform(post("/sso/logout").header("Authorization", "Bearer " + firstToken)).andReturn();
+        String secondToken = login(USER_A);
+        assertThat(secondToken).as("is-share:false ⇒ 重登必须发新 token（本条判据的前置）").isNotEqualTo(firstToken);
+
+        String after = dataOf(exchange(secondToken)).path("sessionId").asText();
+        assertThat(after).as("新登录会话 ⇒ 新 AI 会话（否则等于把会话绑到了账号而不是登录态）").isNotEqualTo(before);
+    }
+
     // ===== J5 =====
     @Test
     @DisplayName("🔴 J5：内部校验口没有 X-Mall-Internal-Token 就进不去（D41 的守卫覆盖到 /internal/ai/**）")

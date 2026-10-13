@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.HexFormat;
 import java.util.List;
@@ -66,15 +67,38 @@ public class AiTicketService {
     private record Grant(Long memberId, String sessionId, List<String> scope, long expiresAtMillis) {
     }
 
-    /** 换票：会员 id 只能来自登录态，sessionId 在这里生成 ⇒ 「服务端权威」指的是它由服务端选定并记账。 */
-    public AiTicket issue(Long memberId) {
+    /** 换票：会员 id 只能来自登录态，sessionId 由服务端选定并记账（批344 起 = 登录会话指纹，见下）。 */
+    public AiTicket issue(Long memberId, String loginToken) {
         long now = System.currentTimeMillis();
         sweepExpired(now);
         String ticket = newOpaqueValue();
-        String sessionId = UUID.randomUUID().toString();
+        String sessionId = loginSessionScopedSessionId(memberId, loginToken);
         grants.put(ticket, new Grant(memberId, sessionId, ISSUED_SCOPE, now + ttlSeconds * 1000L));
         LOGGER.info("AI 换票 member_id={} session_id={} ttl={}s scope={} 在发票数={}", memberId, sessionId, ttlSeconds, ISSUED_SCOPE, grants.size());
         return new AiTicket(ticket, ttlSeconds, sessionId, ISSUED_SCOPE);
+    }
+
+    /**
+     * 批344 · 台账 D 段 30 行（用户已拍）：sessionId **绑会员登录会话**。
+     *
+     * <p>改前每次换票都 `UUID.randomUUID()` ⇒ 票 5 分钟一换、mall-ai 拿到的 thread_id 跟着换：
+     * 空闲超过票 TTL 再问一句，历史静默走丢（前端「剩 &lt;30 s 主动换票」把它变成必然）。
+     * 现改成**登录态指纹**：同一次登录（同一枚 Sa-Token；`is-share:false` ⇒ 每次登录新 token）内
+     * 反复换票**恒等**；重新登录/登出再登换新会话 —— 是"登录会话语义"，不是"一票一会话"。
+     *
+     * <p>形状仍是 UUID（`nameUUIDFromBytes` 确定性生成），下游「opaque + UUID 形状」的既有假设不动；
+     * 指纹**不落 token 原文**（只当 hash 输入，输出反推不出登录凭据）。
+     *
+     * <p>🔴 接缝：本方法刻意做成纯静态 + 调用方传 token —— `StpMemberUtil.getTokenValue()` 是静态门，
+     * 单测档没有 Sa-Token 上下文（与批339 `revokeAdminSession` 同一条纪律）。
+     * 缺登录态 ⇒ fail-loud：⛔ 不许退回"每次随机"（那等于把本次修复静默作废）。
+     */
+    static String loginSessionScopedSessionId(Long memberId, String loginToken) {
+        if (memberId == null || loginToken == null || loginToken.isBlank()) {
+            throw new IllegalArgumentException("换票必须带会员登录态（memberId 与 token 都不可缺）");
+        }
+        return UUID.nameUUIDFromBytes(("mall-ai-session:" + memberId + ":" + loginToken)
+                .getBytes(StandardCharsets.UTF_8)).toString();
     }
 
     /**

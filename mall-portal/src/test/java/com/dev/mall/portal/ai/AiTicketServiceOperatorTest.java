@@ -65,7 +65,8 @@ class AiTicketServiceOperatorTest {
 
     @Test
     void memberTicketIsUnaffected() {
-        AiTicket member = service.issue(11L);
+        // 批344：会员票签发多一个「登录态」入参（sessionId 绑登录会话）；本格的断言语义不变
+        AiTicket member = service.issue(11L, "it-member-token-a");
 
         AiTicketVerification v = service.verify(member.ticket());
 
