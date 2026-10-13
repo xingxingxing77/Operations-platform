@@ -323,19 +323,45 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
      * 根据购买商品数量获取满足条件的打折优惠策略
      */
     private PmsProductLadder getProductLadder(int count, List<PmsProductLadder> productLadderList) {
-        //按数量从大到小排序
-        productLadderList.sort(new Comparator<PmsProductLadder>() {
-            @Override
-            public int compare(PmsProductLadder o1, PmsProductLadder o2) {
-                return o2.getCount() - o1.getCount();
+        return pickLadder(count, productLadderList);
+    }
+
+    /**
+     * 批336 · 先滤掉坏行再命中（写侧守卫 = mall-admin 的 {@code PmsProductServiceImpl#assertLadderRowsUsable}，
+     * 这一份是算价这侧的下网：库里已经存在的占位行、被直接 SQL 改坏的行、{@code discount} 为 NULL 的行都不许参与命中）。
+     *
+     * <p>为什么读侧也必须挡：命中条件是「购买数量 >= 行的 count」，而 {@code count=0} 的行对任何数量都成立；
+     * 列表里只有它一行时必然命中 ⇒ 优惠额 = 原价 − discount×原价 ⇒
+     * {@code discount=0} 就是<b>整件免单</b>，{@code discount=NULL} 就是这里 NPE 成结算 500。
+     * 两种行都是后台商品页的既有产物（新增/删空阶梯行时填的就是 {@code {count:0,discount:0,price:0}}），不是假想。
+     */
+    static PmsProductLadder pickLadder(int count, List<PmsProductLadder> ladderList) {
+        if (ladderList == null || ladderList.isEmpty()) {
+            return null;
+        }
+        List<PmsProductLadder> usable = new ArrayList<>();
+        for (PmsProductLadder ladder : ladderList) {
+            if (isUsableLadder(ladder)) {
+                usable.add(ladder);
             }
-        });
-        for (PmsProductLadder productLadder : productLadderList) {
+        }
+        //按数量从大到小排序
+        usable.sort((o1, o2) -> o2.getCount() - o1.getCount());
+        for (PmsProductLadder productLadder : usable) {
             if (count >= productLadder.getCount()) {
                 return productLadder;
             }
         }
         return null;
+    }
+
+    /** 一行阶梯价有没有资格拿来算钱：数量从 1 起，折扣取开区间 (0,1)。 */
+    static boolean isUsableLadder(PmsProductLadder ladder) {
+        if (ladder == null || ladder.getCount() == null || ladder.getCount() < 1) {
+            return false;
+        }
+        BigDecimal discount = ladder.getDiscount();
+        return discount != null && discount.signum() > 0 && discount.compareTo(BigDecimal.ONE) < 0;
     }
 
     /**

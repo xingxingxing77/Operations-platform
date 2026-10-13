@@ -87,6 +87,8 @@ public class PmsProductServiceImpl implements PmsProductService {
     @Override
     public int create(PmsProductParam productParam) {
         int count;
+        //批336 · 阶梯价占位行 = 整件免单，所以建任何关联行之前先拒（口径与 update() 共用 assertLadderRowsUsable）
+        assertLadderRowsUsable(productParam.getProductLadderList());
         //创建商品
         PmsProduct product = productParam;
         product.setId(null);
@@ -159,6 +161,8 @@ public class PmsProductServiceImpl implements PmsProductService {
             Asserts.fail("这次提交里没有任何商品字段要更新（只带关联列表或空 body 都不改 pms_product）");
         }
         validateSkuStockUpdate(id, productParam);
+        //批336 · 与 create() 同一把刀：阶梯价占位行不许进库
+        assertLadderRowsUsable(productParam.getProductLadderList());
         //更新商品信息
         PmsProduct product = productParam;
         product.setId(id);
@@ -282,6 +286,38 @@ public class PmsProductServiceImpl implements PmsProductService {
         }
         deleteWholeClass.run();
         insertSubmitted.accept(submitted);
+    }
+
+    /**
+     * 批336 · 阶梯价行的下限（资损守卫，create 与 update 共用同一份）。
+     *
+     * <p>为什么两列都要钉：后台商品页新增/删空阶梯行时填的是占位值 {@code {count:0,discount:0,price:0}}，
+     * 而门户算价是「按 count 从大到小排，第一行满足 {@code 购买数量 >= count} 就命中」——
+     * {@code count=0} 对任何数量都成立 ⇒ 命中 {@code discount=0} 那行 ⇒ 优惠额 = 原价 − 0×原价 =
+     * <b>整件原价</b>，商品被白拿。故 {@code count >= 1}（占位行不参与命中）且
+     * {@code 0 < discount < 1}（0 = 免单，1 = 不打折）。
+     *
+     * <p>只校验**提交了**的行：null / 空列表按「这次不动阶梯价」处理，与 {@link #replaceOnlyWhenSubmitted} 同口径。
+     */
+    static void assertLadderRowsUsable(List<PmsProductLadder> ladderList) {
+        if (CollectionUtils.isEmpty(ladderList)) {
+            return;
+        }
+        for (int i = 0; i < ladderList.size(); i++) {
+            PmsProductLadder ladder = ladderList.get(i);
+            String row = "阶梯价格第 " + (i + 1) + " 行";
+            if (ladder == null) {
+                Asserts.fail(row + "是空行");
+            }
+            Integer count = ladder.getCount();
+            if (count == null || count < 1) {
+                Asserts.fail(row + "的满足数量必须是从 1 开始的整数（0 是本页占位行的默认值，任何数量都会命中它）");
+            }
+            BigDecimal discount = ladder.getDiscount();
+            if (discount == null || discount.signum() <= 0 || discount.compareTo(BigDecimal.ONE) >= 0) {
+                Asserts.fail(row + "的折扣必须在 0 与 1 之间（0 等于整件免单，1 等于不打折）");
+            }
+        }
     }
 
     /**

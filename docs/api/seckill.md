@@ -138,3 +138,20 @@ for i in $(seq 1 8); do curl -s -m 10 -o /dev/null -w "%{http_code} " localhost:
 ```
 
 **已知未验**：真实支付宝通道（密钥为 `your appId` 占位）；秒杀价/场次库存/限购数值（`×0.9、每场 100 件、每人 1 件`）是代定值，待业务认可，见 `document/sql/seed-seckill-relation.sql`；**限流阈值同样是代定值**（spike 只用 `count=1` 证明能力），且当前规则不持久（客户端或 dashboard 重启即失效，见 D17）。
+
+## 9. 余量校对 `reconcile` 的回写资格（批336）
+
+`SeckillSessionService#reconcile` 的目标余量取自 DB 的 `countOccupied`（`SeckillDao.xml:106-112`，只数**已提交**的 `oms_seckill_purchase` 行），而 Lua 的扣减发生在建单事务**之前**（`SeckillTradeService#grab`：`:168` 先抢 Redis，`:176` 才 `place()`）。所以按场次状态分档：
+
+| 场次状态 | 调用来源 | 缺键回种 | 偏差回写 |
+|---|---|---|---|
+| 开场前（预热） | `SeckillPreheatTask#preheat`（`upcoming` 分支）| ✅ | ✅ |
+| **窗内** | `SeckillPreheatTask#reconcileActive`（`seckill.reconcile-scan-ms:300000`）| ❌ 只留一行 WARN「键缺失但在窗内」 | ❌ 只报条数，`回写:false` |
+| 收窗后 | 同上（`mayRewriteStock` 为真时那一轮）| ✅ | ✅ |
+
+判定唯一落点：`SeckillSessionService#mayRewriteStock(window, now) = window != null && !window.inWindow(now)`。
+
+**改前的失效（超发）**：抢单在途时 DB 还看不见那笔扣减 ⇒ `target` 比真实余量高 ⇒ 裸 `SET` 把刚扣掉的量添回去 ⇒ 卖出量超过 `flash_promotion_count`（DB 侧 `lockSeckillStock` 只挡物理库存，挡不住场次额度）。这也是本方法绕开 `seckill-quota-cas.lua` 的那一格的代价，现按「窗内不写」收掉。
+
+判据：`SeckillReconcileRewriteGateTest` 5 条 —— 窗口全部**相对当前时刻**取（与 T-50/批53-1 同口径，⛔ 不写死钟点）；变异 M3（`mayRewriteStock` 恒真）⇒ 红 3 条。
+残余边界：窗内的真实漂移（例如取消回补失败）现在只报不修，收窗后那一轮才修 ⇒ 若要把窗内修复也收进来，得让 `countOccupied` 看得见在途那笔（新键或改 Lua），那是单独一批的活，见 `plan/09` §5 的后续档。

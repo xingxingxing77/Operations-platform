@@ -11,6 +11,7 @@ import com.dev.mall.model.PmsSkuStockExample;
 import com.dev.mall.service.PmsSkuStockService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 
@@ -44,6 +45,7 @@ public class PmsSkuStockServiceImpl implements PmsSkuStockService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public int update(Long pid, List<PmsSkuStock> skuStockList) {
         // /sku/update/{pid} 的 pid 原本完全不参与校验，提交任何 id 都会被改写，
         // 且 REPLACE 语义下连别的产品、别的 SKU 都能覆盖掉，所以先做归属与取值校验再落库
@@ -84,7 +86,21 @@ public class PmsSkuStockServiceImpl implements PmsSkuStockService {
             // productId 由服务端决定，不接受调用方提交值
             skuStock.setProductId(pid);
         }
-        return skuStockDao.updateList(skuStockList);
+        int written = skuStockDao.updateList(skuStockList);
+        // 🔴 批336 · 上面那份「stock 不得小于已锁定数量」的守卫是**先 SELECT 再判**，两句之间下单把货锁上，
+        //   判的时候还合法、写的时候就已经坏了。所以真正的下限写在 SQL 的 ON DUPLICATE 里
+        //   （PmsSkuStockDao#updateList：stock = IF(VALUES(stock) >= IFNULL(lock_stock,0), ...)，
+        //   失败方向是「保持原值」，账面结构性不可能再出现负可售 —— 与同文件 deleteByIdIfIdle 一条路子）。
+        //   这里回读只干一件事：把「你改的那一行被并发锁货挡住了、没生效」说成一句人话，并让整笔回滚 ——
+        //   价格进库而库存没进去，比整笔失败更难查。
+        for (PmsSkuStock submitted : skuStockList) {
+            PmsSkuStock stored = skuStockMapper.selectByPrimaryKey(submitted.getId());
+            if (stored == null || !submitted.getStock().equals(stored.getStock())) {
+                Asserts.fail("SKU " + submitted.getSkuCode()
+                        + " 的库存刚被在途订单锁定，本次改量已作废，请刷新后重试");
+            }
+        }
+        return written;
     }
 
     /**

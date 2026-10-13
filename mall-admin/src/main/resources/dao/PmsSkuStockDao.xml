@@ -33,7 +33,11 @@
         ON DUPLICATE KEY UPDATE
             sku_code = VALUES(sku_code),
             price = VALUES(price),
-            stock = VALUES(stock),
+            <!-- 批336 · 守卫必须在句子里，不能只留在 Java 里：Java 那份是先 SELECT 再判
+                 （PmsSkuStockServiceImpl#update），两句之间下单把货锁上，写进去的就是 stock < lock_stock
+                 的负可售账面 —— 正是本文件下面 selectStockAnomalies 要报的那一档。
+                 IF 的失败方向是「保持原值」，比写入负数安全；调用方随后回读比对，把没生效当场说清。 -->
+            stock = IF(VALUES(stock) >= IFNULL(lock_stock, 0), VALUES(stock), stock),
             low_stock = VALUES(low_stock),
             pic = VALUES(pic),
             sale = VALUES(sale),

@@ -158,4 +158,20 @@
 
 ## MinIO 删除级联缩略图变体（批180）
 
-`POST /mall-admin/minio/delete` 删原图时**级联删** `key!cc_350x449.ext` 变体（上传侧成对写入的对象）。变体删除尽力而为：失败只 warn 不回滚请求（原图已删，重试无意义），孤儿留给对账。objectName 本身含 `!cc_`（即变体）时不级联。活体验证：真上传 1x1 PNG ⇒ 原图+变体都 200 ⇒ 删 ⇒ 双双 404（改前变体留孤儿 200）。
+`POST /mall-admin/minio/delete` 删原图时**级联删** `key!cc_350x449.ext` 变体（上传侧成对写入的对象）。变体删除尽力而为：失败只 warn 不回滚请求（原图已删除，重试无意义），孤儿留给对账。objectName 本身含 `!cc_`（即变体）时不级联。活体验证：真上传 1x1 PNG ⇒ 原图+变体都 200 ⇒ 删 ⇒ 双双 404（改前变体留孤儿 200）。
+
+## 阶梯价行与 SKU 改库存的下限（批336 · 三仓审查第一批）
+
+两条都是**资损面**，判据进门禁档：`PmsProductLadderRowGuardTest` 5 条 + `PmsSkuStockConcurrentLockTest` 4 条（admin 侧）、`LadderPickUsableRowTest` 5 条（portal 读侧）。
+
+| 面 | 现行口径 | 落点 |
+|---|---|---|
+| 阶梯价提交 | `product/create` 与 `product/update/{id}` 的 `productLadderList`：**每行 `count >= 1` 且 `0 < discount < 1`**，否则当场业务失败并报出「阶梯价格第 N 行」；`null` / 空列表按 T-42「只改不删」放行（= 这次不动阶梯价） | `PmsProductServiceImpl#assertLadderRowsUsable`，`create()` 与 `update()` 各调一次，**都排在任何写之前** |
+| 阶梯价算价 | 门户命中前先滤坏行：`count<1`、`discount` 为 `0` / `1` / `>1` / `NULL` 的行不参与命中 | `OmsPromotionServiceImpl#pickLadder` + `#isUsableLadder`（`docs/api/member-order.md` 的促销口径不变） |
+| SKU 改库存 | 守卫的**下限写在 SQL 里**：`stock = IF(VALUES(stock) >= IFNULL(lock_stock,0), VALUES(stock), stock)`（失败方向 = 保持原值）；服务层写后回读，发现「没生效」就报错并**整笔回滚** | `dao/PmsSkuStockDao.xml#updateList` + `PmsSkuStockServiceImpl#update`（新增 `@Transactional(rollbackFor = Exception.class)`） |
+
+**为什么读侧还要挡一道**：写侧守卫只管今后的提交，而库里已有的占位行、被直接 SQL 改坏的行仍然在算价路径上。命中条件是「购买数量 >= 行的 count」，`count=0` 对任何数量都成立 ⇒ 优惠额 = 原价 − `discount`×原价 ⇒ `discount=0` 就是**整件免单**、`discount=NULL` 就是 NPE 成结算 500。后台商品页新增/删空阶梯行时填进去的正是 `{count:0,discount:0,price:0}`（`mall-admin-web` 的 `ProductSaleDetail.vue`），所以这条不是假想形状。
+
+🟡 **`IF(...)` 那一半未实测**：单测档没有容器，MySQL 才评估得了这条表达式（Java 回读那一支有变异证明 M4：摘掉 ⇒ 2 条红）。补它的命令见 `logs/2026-10-13-批336-资损三件.md` 的三分法一节，或直接并入 IT 合跑那一枪。
+
+⚪ **种子数据：量过，不清洗**：`document/sql/mall.sql` 的 `pms_product_ladder` 35 行里有 **21 行**是 `count=0 且 discount=0.00`（属 21 个商品：22/23/24/26/28~44）。逐行配对现读（`.qoder-tmp/b336/ladder_audit2.py`，含阳性对照）：这 21 个商品的 `promotion_type` 只有 `0/1/2/4`，**没有一个是 3** ⇒ 门户的阶梯分支根本不进它们 ⇒ 种子今天不构成活免单；阳性对照那一格 = 种子里确有 `promotion_type=3` 的商品 **27**，而 27 名下的阶梯行是合法的（不在坏行集合里），所以"零命中"是量出来的、不是空匹配。按 §2「共享种子不借机动」原样留着，读侧滤网已经让坏行算不出钱。真正的暴露面是**后台写路径**（`ProductSaleDetail.vue` 的占位行），那由 ① 服务端拒掉。

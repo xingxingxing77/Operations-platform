@@ -3410,3 +3410,15 @@ M2 摘封顶传递（cap 恒 null）⇒ 单测 **1 failed**；M3 XML `>=` 改 `>
 **行号未漂（这条容易漏）**：`mall.sql` 被另外两处文档/测试按行号引用（`PortalReadEndpointIT` 引 `:2775-2778` 会员等级种子、`RefundStatusGateTest` 引 `:760`、`SeckillConcurrencyIT` 引 `:2002-2003`、`CouponIntegrationExclusionTest` 引 `:2706`）—— 我的插入点在 **2980+ / 3166+**，全部在其后 ⇒ 这些行号**不变**；已逐行读过原内容确认。
 
 **⚠️ 一次选错证明载体的记录**：第一发我挑的是 `AdminLoginRateLimiterIT`（以为它走 `AdminItMiddleware`），9.2 s 就绿了 —— **太快**，一查发现它**只起 Redis、不灌种子** ⇒ 这条绿**不证明种子能装载**。换成真正走中间件的 `ApiDocCoverageIT`（2 条）才拿到装载证据。教训：**"绿"要先问"这条绿覆盖了什么"**，尤其是挑代表性用例时。
+
+## 138. 批336 · 三仓代码审查出账 + 资损三件修复（阶梯价免单 / SKU 改库存并发作废 / 秒杀余量窗内不回写）门禁 498 → **517**
+
+**审查口径**（用户令「审查两个前端和后端的所有代码」）：10 路静态扫描铺满 mall-admin 21k / mall-portal 34k / mall-mbg 68k / mall-search 3.3k / mall-common 2.7k / mall-gateway 2.1k Java + mall-ai 28k Python + `mall-admin-web` 21.6k / `mall-agent-web` 8.5k ⇒ 候选 60 余条，**每条回到代码里逐行复核并确认守卫不在别处** ⇒ 立账 30 条（后端 19 / mall-ai 3 / admin-web 6 / agent-web 2）；扫描报出但未复核的 ~26 条只进「待复核」档（§6 三分法，不标绿）。排除 8 项**已登记决策**（D31 权限开关 / 网关匿名白名单读路径 / 本地短信桩打码 / sku 98-102 脏值 / D53-D54 ES 异步 / rrf_k 惰性 / SQLite checkpoint / `alipay.refund.enabled=false`）。
+
+**读数**：`mvn -o test` ⇒ BUILD SUCCESS / **51.597 s** / 逐模块 `45+0+158+48+250+0+16` = **517**，F=E=skip=0（498 + 19 = 四枚新类：`PmsProductLadderRowGuardTest` 5、`PmsSkuStockConcurrentLockTest` 4、`LadderPickUsableRowTest` 5、`SeckillReconcileRewriteGateTest` 5；秒杀那组窗口相对当前时刻取，与 T-50 同口径）。日志 `.qoder-tmp/b336/gate-final.log`（首跑 `.qoder-tmp/b336/gate.log` = 同值 517 / 56.529 s）。
+
+**变异**（四把守卫各摘各的，红在各自的类里）：M1 写侧恒早退 ⇒ 红 4/5；M2 摘读侧滤网 ⇒ 红 4/5；M3 `mayRewriteStock` 恒真 ⇒ 红 3/5；M4 摘写后回读 ⇒ 红 2/4。逐字还原后 `grep -rn MUTANT` 零命中、门禁复跑仍 517。
+
+**种子读数（只量不洗）**：`pms_product_ladder` 35 行里 **21 行** `count=0 且 discount=0.00`（属主 22/23/24/26/28~44），而这 21 个商品无一为 `promotion_type=3` ⇒ 阶梯分支不进它们 ⇒ 种子无活体免单；阳性对照 = 种子确有 3 号商品 **27**，其阶梯行合法。工装 `.qoder-tmp/b336/ladder_audit2.py`。
+
+🟡 **本批未实测那一半**：`PmsSkuStockDao.xml` 的 `stock = IF(VALUES(stock) >= IFNULL(lock_stock,0), ...)` —— 单测档无容器，MySQL 才评估得了这条表达式（Java 回读那一支有 M4）。本批**没跑 IT** ⇒ IT 档仍引 287 未复证；补它的命令写在 `logs/2026-10-13-批336-资损三件.md` 的三分法一节（单类 IT 模板）或并进货 批343 的三模块合跑。

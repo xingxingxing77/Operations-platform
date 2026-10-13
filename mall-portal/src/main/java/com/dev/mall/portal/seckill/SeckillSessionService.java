@@ -197,6 +197,12 @@ public class SeckillSessionService {
     /**
      * 校对：目标余量 = 场次总量 - 未取消的已购量，按差值调整而不是回写总量。
      * 「已占用」必须排除已取消单，否则与消费端的回补叠成二次扣减。
+     *
+     * <p>🔴 批336 · <b>开窗期间只报不写</b>：目标余量取自 {@code countOccupied}（只数**已提交**的购买行），
+     * 而 Redis 那一笔扣减发生建单事务之前（{@code SeckillTradeService#grab} 的 Lua 在 {@code place()} 之前），
+     * 抢单在途时 DB 还看不见它 —— 此刻把 target 回写进 key，等于把刚扣掉的量又添回去，
+     * 卖出量就会超过 {@code flash_promotion_count}（DB 侧 {@code lockSeckillStock} 只挡物理库存，挡不住场次额度）。
+     * 收窗之后不存在在途扣减，回写才安全；窗内的偏差由本方法留一行 WARN 读数，收窗后那一轮自动修。
      */
     public int reconcile(Long sessionId) {
         SmsFlashPromotion promotion = currentPromotion();
@@ -204,7 +210,9 @@ public class SeckillSessionService {
         if (promotion == null || window == null) {
             return 0;
         }
+        boolean mayRewrite = mayRewriteStock(window, new Date());
         int adjusted = 0;
+        int drift = 0;
         for (SeckillGoods goods : seckillDao.selectGoodsBySession(promotion.getId(), sessionId)) {
             if (!isSellable(goods)) {
                 continue;
@@ -212,18 +220,37 @@ public class SeckillSessionService {
             String stockKey = seckillKeys.stock(sessionId, goods.getProductId());
             Integer remaining = readStock(stockKey);
             if (remaining == null) {
-                ensureStock(goods, window);
+                if (mayRewrite) {
+                    ensureStock(goods, window);
+                } else {
+                    LOGGER.warn("秒杀余量键缺失但场次仍在窗内，不回种（在途扣减在 DB 里还看不见）sessionId:{} productId:{}",
+                            sessionId, goods.getProductId());
+                }
                 continue;
             }
             int target = (int) correctRemaining(goods);
             if (target != remaining) {
-                LOGGER.warn("秒杀库存校对 sessionId:{} productId:{} redis:{} -> target:{}",
-                        sessionId, goods.getProductId(), remaining, target);
+                drift++;
+                LOGGER.warn("秒杀库存校对 sessionId:{} productId:{} redis:{} -> target:{} 回写:{}",
+                        sessionId, goods.getProductId(), remaining, target, mayRewrite);
+                if (!mayRewrite) {
+                    continue;
+                }
                 redisTemplate.opsForValue().set(stockKey, String.valueOf(target), stockTtl(window));
                 adjusted++;
             }
         }
+        if (!mayRewrite && drift > 0) {
+            LOGGER.warn("秒杀库存校对 sessionId:{} 开窗期间只报不写，偏差 {} 条（收窗后那一轮自动回写）", sessionId, drift);
+        }
         return adjusted;
+    }
+
+    /**
+     * 校对有没有回写余量键的资格：只有场次**不在窗内**（开场前或收窗后）才有。见 {@link #reconcile} 的批336 说明。
+     */
+    static boolean mayRewriteStock(SeckillWindow window, Date now) {
+        return window != null && !window.inWindow(now);
     }
 
     public static boolean isSellable(SeckillGoods goods) {
