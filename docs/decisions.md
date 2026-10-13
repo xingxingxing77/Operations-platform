@@ -20,7 +20,7 @@
 
 ## D4 限购与幂等是**两层键**，不许混为一谈
 - 限购：`oms_seckill_purchase` 的 `uk_member_session_product(member_id,session_id,product_id)`，Redis 被清库或预热竞态也拦得住。
-- 请求级去重：`uk_seckill_idempotency_key`，且命中时必须比对 `record.memberId == 当前 memberId`，不等不得返回他人订单（同设备换号 = 越权/资损）。
+- 请求级去重：`uk_seckill_member_idempotency (member_id, idempotency_key)`（🔴 批348 起绑会员 —— 旧名 `uk_seckill_idempotency_key` 全表唯一，跨账号复用同一枚键值会互相去重、合法会员被拒成「本场已参与过」），且命中时必须比对 `record.memberId == 当前 memberId`，不等不得返回他人订单（同设备换号 = 越权/资损）。
 **为什么**：早期版本想用一把 key 干两件事，结果是换号串单。
 
 ## D5 超时取消后 `bought` Hash field **保留不删**

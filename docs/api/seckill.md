@@ -92,7 +92,7 @@ Lua 脚本：`mall-portal/src/main/resources/lua/seckill-quota-cas.lua`（2026-0
 
 - 秒杀单标记 `oms_order.order_type=1`；库存沿用 mall 语义：**建单只加 `lock_stock`，支付成功才扣 `stock`**（DB 扣减原子 SQL 带 `AND stock>=#{n}` 并判影响行数，只服务秒杀，不改普通下单路径）。
 - **限购**：`oms_seckill_purchase` 的 `UNIQUE KEY uk_member_session_product(member_id, session_id, product_id)` 兜底（`document/sql/upgrade-seckill.sql`）——Redis 被清库或预热竞态也拦得住。
-- **请求级去重**：`idempotencyKey` 只做这件事，且**命中已有记录时必须比对 `record.memberId == 当前 memberId`**，不等不得返回他人订单（同设备换号会串单，属越权/资损）。前端 storage key 带 memberId 只是第一道，跨端/清缓存都能绕过。
+- **请求级去重**：`idempotencyKey` 只做这件事，唯一约束本身 = `uk_seckill_member_idempotency (member_id, idempotency_key)`（🔴 批348 起绑会员；旧名 `uk_seckill_idempotency_key` 全表唯一 ⇒ 跨账号复用同一枚键值会互相去重、合法会员被拒成「本场已参与过」）；且**命中已有记录时必须比对 `record.memberId == 当前 memberId`**，不等不得返回他人订单（同设备换号会串单，属越权/资损）。前端 storage key 带 memberId 只是第一道，跨端/清缓存都能绕过。
 - 收货人：`oms_order.receiver_name/receiver_phone` 是 NOT NULL 无默认值，必须填；地址取 `memberReceiveAddressService.getItem(id)`，它**已按当前会员过滤**（不存在越权）但**可能返回 null** → 秒杀路径判空给业务错误码，禁止裸调 `address.getName()`。
 
 ## 7. 与早期计划文档的漂移（实测纠正，改代码前先看）

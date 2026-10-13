@@ -246,13 +246,13 @@ B4 是第一批按 `deferred-batch-verify` 交付的批次（**零服务零容�
 | 4 | `cancelSeckillOrder` | status CAS：待付款可关（1 行、`status→4`）、重复取消 0 行、**已付单关不掉** | 已付单那一档是阳性对照（同批次两个订单，只差 `status`） |
 | 5 | `markCancelled` + `insertPurchase` | 同一 `idempotency_key` 第一次 1 行、**第二次 0 行**（否则库存被回补两次）、不存在的 key 0 行；`useGeneratedKeys` 真回填主键 | 三条分开断，回填为 0 会立刻暴露 |
 | 6 | `countOccupied` | 只算 `cancelled=0`：两件里取消一件 → 从 2 变 **1**；没买过的商品 → 0 | G 用例（取消回补后 `reconcile` 不回退）的 DB 前提；排除「用 `IS NOT NULL` 糊过去」 |
-| 7 | `uk_member_session_product` / `uk_seckill_idempotency_key` | 重复插同 `(member,session,product)` → `DuplicateKeyException`；复用别人的幂等键 → `DuplicateKeyException` | 🔴 见下面那条现状 |
+| 7 | `uk_member_session_product_active` / `uk_seckill_member_idempotency` | 重复插同 `(member,session,product)`（仍占位）→ `DuplicateKeyException`；同会员同键二次插 → `DuplicateKeyException`；🔴 **换人复用同一枚幂等键 ⇒ 插得进**（批348 翻面：唯一键绑会员） | 🔴 见下面那条现状（批348 注） |
 | 8 | `selectUnpaidExpired` | 前推 20 分钟的未付秒杀单被扫到；刚创建的、已付款的**都不被扫到** | 断言用具体 order id 的 `contains/doesNotContain`，不依赖列表长度 ⇒ 不会撞种子数据 |
 
 🔴 **一条对 `T-19` 有直接影响的实测现状**（`T-19` 在用户手上，本轮只登记不实施）：把上一单 `markCancelled`（`cancelled=1`）之后，
 同一 `(member_id, session_id, product_id)` **再插一条仍被 `uk_member_session_product` 拒** —— 表级唯一键与 `cancelled` 标志无关。
 ⇒ 「取消后放开重买」不是改一处业务判断就够：要么改键（**属 DDL，需用户授权 + DBA 评审**），要么把已取消行做成软删/归档（数据模型变更）。
-可复跑证据 = 第 7 条的第三个断言。
+可复跑证据 = 第 7 条的第三个断言。🔴 **批348 注（2026-10-13）**：那段现状的第三格（复用别人的幂等键 → `DuplicateKeyException`）已随「幂等键绑会员」翻面 —— 换人同键现在**插得进**，`SeckillGuardIT.uniqueKeysBackstopDuplicatePurchaseAndIdempotency` 现断的正是这一支；T-19 本体已于 2026-09-23 批18 甲档落地（旧段其余内容为当时读数）。
 
 **边界（照实记）**：本类**不碰 Redis 与场次额度** —— B3 查出的「全链路没有任何一处校验 Redis 值 ≤ 场次量」与额度 CAS 都是移交项，
 测成「已防」就是自欺；A~H 的服务级并发（Redis 令牌、`SeckillServiceImpl` 编排、`-3` 返回码、预热重入）仍待做。
@@ -3598,3 +3598,25 @@ agent-web 八道门禁 full 档全绿（`test:unit` **664**）。
 变异 3 枪：**M1**（摘扣减 EXPIRE）⇒ 单测红（计数 2→1）+ 扣减格红（`-1L to be greater than 0L`），退还格绿；**M2**（摘退还 EXPIRE）⇒ 单测红 + 退还格红，扣减格绿；
 **M3**（`mayRewriteStock` 改恒真）⇒ G 格红（开窗段 0→1，917 行）。三处还原 md5 全等（`SeckillSessionService` 与 HEAD 零差异）。
 **行为后果（如实记）**：超出生效期的旧场次上 `/seckill/mine` 不再回放状态条（改前 bought 永久 ⇒ 连误导性的 `IN_FLIGHT` 也永久回放）；窗口内与支付倒计时全档不受影响，订单中心查正式状态。
+
+## 150. 批348 · E 段收尾③：秒杀幂等键改成员级唯一（DDL · D92 四步）+ 批336 欠网第二处迁移　门禁 596 保持，三 IT 类 11+27+5
+
+**现象/原案**：`uk_seckill_idempotency_key (idempotency_key)` 全表唯一、不绑会员 ⇒ 跨账号复用同一枚键值**互相去重**（合法会员被拒成「本场已参与过」）。
+修法 = `(member_id, idempotency_key)`；DDL 走 D92 四步，登记与读数见 `docs/database/schema-changes.md` §批348。
+
+**代码侧同批**：`SeckillDao.markCancelled` 改 `(memberId, idempotencyKey)` 定位 —— 唯一键绑会员后跨账号可合法共用键值，只按键改会把**别人那行**一起置 cancelled
+（占用被凭空释放 + 重买空间出现）；新库形状入 `upgrade-seckill.sql`。
+
+**D92 一手读数**：① 备份 `exit 0` / 5 段全 OK（`backup.log` 逐字 `2026-10-13 21:52:05 ok=5 fail=0 skip=0`）＋单表定点快照两份；
+② SQL 先登记后执行、执行件与台账登记块**逐字节相等**；③ 结构栏新索引在位/旧索引命中 0、数据栏 8 行 tsv sha256 逐字节相等 + CHECKSUM 未变 +
+事务探针（跨会员同键 2 行插得进 / 同会员同键 1062 / ROLLBACK 零残留）、门禁两跑 596、三 IT 类全绿；④ 临时件留 `.qoder-tmp/b348/`（gitignore）作取证。
+
+**IT 欠网迁移（批336 的第二处）**：`SeckillScheduledAndMqIT.scheduledReconcileCalibratesBogusQuota` 首跑红 —— `reconcileActive` 只挑在窗场次、
+而批336 起在窗 reconcile 只报不写 ⇒ 调度在窗轮是纯观察者（日志逐字 `redis:9 -> target:3 回写:false`）。调度侧唯一还有回写资格的是**预热轮**（未开窗）
+⇒ 迁移为预热轮阳性对照；第一次迁移尝试（改成已收窗）反证了「已收窗会被 reconcileActive 整体跳过」。批336 的「收窗后那一轮自动回写」=
+下一轮预热（每日场次次日开场前）或管理员手动 reconcile。
+
+**变异两枪**：M-A（XML 摘 member 定位）⇒ `markCancelledIsScopedToItsOwnMember` 红（`expected: 1 but was: 2`）+ 连坐 `uniqueKeysBackstop…`（同因）；
+M-B（建表脚本回退全表唯一）⇒ 上述两格 ERROR（`Duplicate entry … uk_seckill_idempotency_key`）+ 服务级跨账号格红（B 拿到 `LIMITED/-3`）。七文件还原 md5 全等。
+
+**提交**：`63192ff5`。

@@ -254,3 +254,27 @@ WHERE NOT EXISTS (SELECT 1 FROM ums_role_menu_relation WHERE role_id = 5 AND men
 **步④ 临时件处置**：三格全 ✅（结构栏零差异 / 内容栏 53 行逐字不变 + 幂等 + 变异复原 / 门禁不回退）⇒ 本次临时备份件**可删**；实际处置 = **保留**在 gitignore 的 `.qoder-tmp/b332/`（单表 dump 2,664 B + 改前/改后逐行 tsv + 结构栏两份快照 + 三段 SQL 与其输出）作为可复核取证，⛔ 不进 git。权威备份 = `H:/mall-cloud-backup/daily/2026-10-13/`（照旧保留 14 天）。回滚一句：`DELETE FROM ums_role_menu_relation WHERE role_id = 5 AND menu_id = 28;`（删后应回到 53 行、`getMenuList(3)` 回到 24 枚）。
 
 **同批查出、⛔ 本件未修（登记以免散落）**：种子 `document/sql/mall.sql` 落后现库 —— 其 `ums_role_menu_relation` 只有 **35** 行（menu_id 集合 = 1~14、16~25，最大行 id 126），`ums_menu` 段最大 id **25**、`aiMarketing` **零命中**；现库对应 **54** 行、`ums_menu` 25 行 / 最大 id **28**。⇒ 从种子重灌会丢掉「AI 营销助手」这行菜单及其绑定（该缺口自 2026-10-04 只在现库插行时就存在，非本批造成）；修它要整份重灌种子，属独立件。
+
+## 批348 · `oms_seckill_purchase` 幂等键改成员级唯一（DDL · D92 四步硬序）· 2026-10-13
+
+**背景**：`uk_seckill_idempotency_key (idempotency_key)` 全表唯一、不绑会员 ⇒ 跨账号共用同一枚键值会**互相去重**
+（合法会员被当成「本场已参与过」拒掉；E 段收尾台账原案）。修法 = 唯一键改 `(member_id, idempotency_key)`；
+代码侧同批把 `SeckillDao.markCancelled` 一并改成 `(memberId, idempotencyKey)` 定位（只按键改会命中别人共用同键值的那一行）。
+
+**本次执行的 SQL（步②登记原文；与执行件逐字比对后发出）**：
+
+```sql
+ALTER TABLE `oms_seckill_purchase`
+  ADD UNIQUE KEY `uk_seckill_member_idempotency` (`member_id`,`idempotency_key`) COMMENT '请求级去重（批348 绑会员：跨账号同一枚键值不再互相去重）',
+  DROP INDEX `uk_seckill_idempotency_key`;
+```
+
+（单条 ALTER 原子完成「先建新再删旧」，无无守卫窗口；新库形状见 `document/sql/upgrade-seckill.sql:22` 同批已改。）
+
+**回滚**：`ALTER TABLE oms_seckill_purchase ADD UNIQUE KEY uk_seckill_idempotency_key (idempotency_key) COMMENT '请求级去重', DROP INDEX uk_seckill_member_idempotency;`
+⚠️ 回滚前必须先查 `SELECT idempotency_key, COUNT(*) FROM oms_seckill_purchase GROUP BY idempotency_key HAVING COUNT(*)>1` 为空 ——
+绑会员后跨账号同键是**合法数据**，直接回滚会因重复键失败。
+
+**步① 当场新做备份**（⛔ 不引用昨天那份）：`bash document/sh/local-backup.sh` 两跑 ⇒ **真退出码 0**（实测 `BACKUP_EXIT=0`；五段全 OK：mysql 72,980 B·对象数 85｜nacos 4,198 B·dataId 7｜mongo 2,603 B｜minio 20,063,065 B·对象 239｜es 六索引），落点 `H:\mall-cloud-backup\daily\2026-10-13\`；`backup.log` 追加 `2026-10-13 21:52:05 ok=5 fail=0 skip=0`。另加本表**改前定点快照**（供步③内容栏对账）：单表 dump + 8 行逐行 tsv `sha256 5e5f6038…`（两份都在 gitignore 的 `.qoder-tmp/b348/`）。
+**步③ 两栏验证**：① 结构栏 = SHOW INDEX/`information_schema` 现证：`uk_seckill_member_idempotency` 在位（member_id seq1 / idempotency_key seq2，non_unique=0，注释逐字）且 `uk_seckill_idempotency_key` **命中 0**（SHOW CREATE TABLE 同样退场）；② 数据栏 = 行数 8 未变、`CHECKSUM TABLE` `2092521121` 未变、8 行 tsv **sha256 逐字节相等**（改前后同 `5e5f6038…`）、预检三查全 0；**行为探针（事务内 + ROLLBACK，零残留）**：跨会员同键两行插入成功（count=2）→ 同会员同键第三行 `ERROR 1062 … for key 'uk_seckill_member_idempotency'` → `ROLLBACK` 后现读 0 行；③ 门禁/IT 栏 = 门禁 `mvn -o test` 两跑均 **596**（终态 BUILD SUCCESS）；三枚相关 IT 单类跑全绿：`SeckillGuardIT` **11/11**（+1 新格、五处调用点迁移）、`SeckillConcurrencyIT` **27/27**（+1 跨账号服务级格）、`SeckillScheduledAndMqIT` **5/5**（含批336 欠的 `scheduledReconcileCalibratesBogusQuota` 迁移）。变异两枪：M-A（XML 摘 member 定位）⇒ 恰红 `markCancelledIsScopedToItsOwnMember` + 连坐 `uniqueKeysBackstopDuplicatePurchaseAndIdempotency`（都 `expected: 1 but was: 2`）；M-B（建表脚本回退全表唯一）⇒ 恰红上述两格（`Duplicate entry … uk_seckill_idempotency_key`）+ 跨账号服务格（B 拿到 `LIMITED/-3`）。七文件还原 md5 全等。
+**步④ 临时件处置**：三格全 ✅ ⇒ 本次临时件按批332 先例**保留**在 gitignore 的 `.qoder-tmp/b348/`（ddl.sql 登记原件、改前/改后 tsv 与 sha、结构两份快照、探针输出、两枪变异日志）作可复核取证，⛔ 不进 git。权威备份 = `H:/mall-cloud-backup/daily/2026-10-13/`（照旧保留 14 天）。执行器读数见 `logs/2026-10-13-批348-幂等键绑会员.md`。
