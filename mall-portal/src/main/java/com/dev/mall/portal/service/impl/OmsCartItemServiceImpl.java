@@ -211,6 +211,12 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
 
     @Override
     public int updateQuantity(Long id, Long memberId, Integer quantity) {
+        // 批341 · A19（台账 plan/09 §6）：与 add():53-56 同形守卫。改前不判空/不判正负 ⇒
+        // ?quantity=-5 能把购物车行直接写成负件（下单侧会拒 ⇒ 脏数据档、不是直接资损，
+        // 但读侧券分摊 new BigDecimal(quantity) 与列表展示跟着烂；现库活体脏行 0 条）。
+        if (quantity == null || quantity <= 0) {
+            Asserts.fail("购买数量必须大于 0");
+        }
         OmsCartItem cartItem = new OmsCartItem();
         cartItem.setQuantity(quantity);
         OmsCartItemExample example = new OmsCartItemExample();

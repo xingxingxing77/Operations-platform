@@ -58,8 +58,15 @@ public class PmsPortalProductServiceImpl implements PmsPortalProductService {
         PmsProductExample example = new PmsProductExample();
         PmsProductExample.Criteria criteria = example.createCriteria();
         criteria.andDeleteStatusEqualTo(0);
-        if (StrUtil.isNotEmpty(keyword)) {
-            criteria.andNameLike("%" + keyword + "%");
+        // 批341 · A11（台账 plan/09 §6）：改前只过 delete_status ⇒ 未上架商品在门户带价可见；
+        // ES 那条搜索（EsProductDao.xml:41）早就是 delete_status = 0 and publish_status = 1
+        // ⇒ 两个搜索口口径归一到这里（publish_status：0->下架；1->上架，mall.sql:1095）。
+        criteria.andPublishStatusEqualTo(1);
+        // 批341 · A12：通配符与转义符本身先转掉（同批247 OmsPortalOrderServiceImpl 订单号那条的形状）
+        // ⇒ 用户输 "100%" 搜的是字面量，不会因输入里带 % 变成"整张表都算命中"（MySQL 默认转义符就是反斜杠）。
+        String sn = keyword == null ? "" : keyword.trim();
+        if (StrUtil.isNotEmpty(sn)) {
+            criteria.andNameLike("%" + sn.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%");
         }
         if (brandId != null) {
             criteria.andBrandIdEqualTo(brandId);

@@ -3502,3 +3502,23 @@ IT：`AdminSessionGuardIT` 新增 `disablingRevokesTheLiveToken` —— 真登�
 ⚠️ 工装教训一条：**打变异只做单行替换，别做区域切片** —— 第一版用 `b.index(下一个方法头)` 定位区域，结果那个方法名在文件里更靠前，
 把中间一段复制了一份 ⇒ 编译期「已定义变量」并连带若干文件「找不到符号」；备份先行 + md5 校验，未污染工作区。
 🟡 未证：分类/品牌删除与「同时有人挪商品进来」的并发窗口仍是先查后改（守卫进 SQL 的 WHERE 要新 DAO 方法，另件）。
+
+## 144. 批341 · 门户读侧四件（publish 过滤 / keyword 转义 / 数量守卫 / pageNum 基线）　门禁 557 → **570**
+
+台账 `plan/09` §6 A 段 11/12/19 + E 段 pageNum。四件里三件是「读/写侧口径漏了」：
+门户 DB 搜索只过 `delete_status`（ES 那条早过滤了 `publish_status = 1` ⇒ 两搜索口可见集不一致，未上架带价可见）；
+keyword 不转义 `%`/`_`（`keyword=%` 等于取消筛选 + 全表扫描）；`updateQuantity` 不判空/不判正负（`?quantity=-5` 可写进负件）。
+
+**落法**：① `PmsPortalProductServiceImpl.search` 补 `andPublishStatusEqualTo(1)`（对齐 `EsProductDao.xml:41`）；
+② keyword 按批247 订单号那条的形状（`\`→`\\`、`%`→`\%`、`_`→`\_`，先 trim、空串不拼条件）；
+③ `updateQuantity` 复用 `add():53-56` 的守卫与文案；
+④ E 段 pageNum 复核结论 = **保留两侧语义分叉、一个都不改**（PC `esPageParams`、H5 `d6acaa0` 各自换算 1 基→0 基；改任一侧语义都会让 n≥2 整体错一格）
+＋门户控制器默认值 `0 → 1`（改前省参经 PageHelper 打空页：`total` 有值、`list` 空）。
+
+**读数**：`mvn -o test` = **570**（+13 = `PortalProductSearchFaceTest` 9 + `CartUpdateQuantityGuardTest` 4；mall-portal **261 → 274**），
+F=E=skip=0，BUILD SUCCESS / 43.258 s；变异四枪后逐字还原（`md5sum` 三枚全等）终跑 **29.826 s = 570 不回退**。
+IT 单类 `PortalSearchFaceIT`（真 MySQL+Redis+Rabbit 夹具、MockMvc 真链路）**5/5**：首绿 47.26 s、还原后复绿 46.25 s。
+变异四发八枪（unit + IT 各一）：M1 摘 publish ⇒ unit 红 1 / IT 红 1；M2 摘转义 ⇒ unit 红 3 / IT 红 2；M3 摘数量守卫 ⇒ unit 红 3 / IT 红 1；
+M4 默认值回 0 ⇒ unit 红 1（annotation 值 pin）/ IT 红 4（本格 0≠2 + 3 格连坐：那三格也省 pageNum ⇒ 撞同一空页形状，并**现证「`total` 有值、`list` 空」**）。
+🔴 格间解耦一条：④ 那格起初会断言 `total==3` ⇒ M1 摘 publish 时会连坐；去掉 total 只钉 `list.size()==2` 后四把刀互不交叉。
+🟡 未证：IT 合跑仍引 **287 / 58 类**（批330 现证）；本批 +5 格/1 类（并入批338 欠的 +6 格/1 类）⇒ 「预计 **298 / 60**」是**推算**，由批343 合跑两法交叉收口。

@@ -46,7 +46,10 @@ public class PmsPortalProductController {
     public CommonResult<CommonPage<PmsProduct>> search(@RequestParam(required = false) String keyword,
                                                        @RequestParam(required = false) Long brandId,
                                                        @RequestParam(required = false) Long productCategoryId,
-                                                       @RequestParam(required = false, defaultValue = "0") Integer pageNum,
+                                                       // 批341 · 台账 E 段 pageNum 基线：门户侧全程 1 基（PageHelper + 入参守卫「pageNum 必须从 1 开始」），
+                                                       // 但改前这里的默认值是 0 ⇒ 省掉 pageNum 的调用会经 PageHelper 打成空页（total 有值、list 空）。
+                                                       // ⛔ ES 侧（/esProduct/search）是刻意 0 基、两前端各自换算（PC esPageParams / H5 首页省参）——语义别来"统一"。
+                                                       @RequestParam(required = false, defaultValue = "1") Integer pageNum,
                                                        @RequestParam(required = false, defaultValue = "5") Integer pageSize,
                                                        @RequestParam(required = false, defaultValue = "0") Integer sort,
                                                        @RequestParam(required = false) java.math.BigDecimal minPrice,
