@@ -126,3 +126,30 @@
 2. ✅ **不要在测试里 `SaManager.setSaTokenContext(...)`** —— 进程级改写会污染同一 Spring 上下文的其它用例。
 3. 🔴 **同名类陷阱**：`com.dev.mall.portal.util.StpMemberUtil`（portal）≠ `com.dev.mall.util.StpMemberUtil`（**mall-gateway**），import 错直接编译失败。
 4. ✅ **`is-concurrent: true` + `is-share: false`** ⇒ 同一账号并发在线且每次登录发新 token（互不挤掉），所以并发用例是「每线程各登录一次」（A 用例 6 会员并发抢单能跑通就靠这条）。登录请求是 **form 参数不是 JSON**，响应取 `data.token` + `data.tokenHead("Bearer ")`。
+
+
+## 停用 / 删除管理员即吊销会话（2026-10-13 批339）
+
+**改前的洞**：`/admin/updateStatus/{id}?status=0` 与 `/admin/delete/{id}` 只调 `adminCacheService.delAdmin(id)` 清业务缓存，
+而 `status` **只在 `login()` 读一次**，每个请求的守卫只是 `StpUtil.checkLogin()`（`AdminAuthWebConfig:91`），
+票据又是 `application.yml:125-127` 的 `timeout: 604800`（7 天）+ `active-timeout: -1`（不做活跃续期）
+⇒ 被停用或被删除的账号拿着旧票**还能用满 7 天**，直连后台端口时连网关的资源规则都不过。
+
+**现在的口径**：
+
+| 动作 | 触发 | 落点 |
+|---|---|---|
+| `update()` 且提交 `status=0` | 吊销该 `loginId` 的 Sa-Token | `UmsAdminServiceImpl#revokeAdminSession(id, "停用")` → `#logoutByLoginId(id)`（`StpUtil.logout(adminId)`）|
+| `delete()` 删到行 | 同上，原因「删除」 | 同一条接缝 |
+| 状态改回 `1` / 删不存在的 id | **不触发**（不误伤在职账号） | 判据②a/②b 钉住 |
+| 吊销本身失败 | ⛔ 不静默：`LOGGER.error` + `code:500`「账号已停用，但吊销其在线会话失败…请重试或人工踢下线」 | 判据②c（重试是幂等的）|
+
+**边界（必须知道再改）**：本仓 Sa-Token 虽是 JWT-Simple，但登录时 `StpUtil.login(admin.getId())` 并写了服务端会话
+（`STP_ADMIN_INFO`），所以按 `loginId` 吊销确实能废掉旧票 —— 这一格由 `AdminSessionGuardIT#disablingRevokesTheLiveToken`
+在容器里真证（真登录拿票 ⇒ 停用 ⇒ 同一张票打 `/admin/info` 变 `code:401`，并带「停用前能用」的空匹配对照）。
+🔴 若哪天改成**纯无状态验签**（不查服务端会话），这条路会静默失效，那时必须换会话黑名单/短票 + 刷新令牌。
+
+判据：`AdminCredentialAndSessionTest` 6 条（单测档没有 Sa-Token 上下文，静态门是哑的，所以钉「谁被触发」与「失败响亮」）
++ IT 1 格（真票失效）。同批另修一格：`/admin/list`、`/admin/{id}` **不再序列化 `UmsAdmin.password`**
+（全仓零 `@JsonIgnore` ⇒ 改前任何登录管理员能整批拉走 BCrypt 散列离线破解）；清洗在**读侧**，
+⛔ 不给 model 加注解 —— 那会连 `/admin/update` 的改密码请求体一起吃掉（`register` 里显式 `setPassword(null)` 才是这份代码的原意）。

@@ -145,7 +145,13 @@ public class UmsAdminServiceImpl implements UmsAdminService {
 
     @Override
     public UmsAdmin getItem(Long id) {
-        return adminMapper.selectByPrimaryKey(id);
+        UmsAdmin admin = adminMapper.selectByPrimaryKey(id);
+        // 批339 · 读侧不吐散列：`UmsAdmin.password` 全仓没有 @JsonIgnore（加它会把**写侧入参**一起吃掉，
+        // 而 register 里显式 `setPassword(null)` 才是这份代码的原意），所以在这里清。
+        if (admin != null) {
+            admin.setPassword(null);
+        }
+        return admin;
     }
 
     @Override
@@ -157,7 +163,15 @@ public class UmsAdminServiceImpl implements UmsAdminService {
             criteria.andUsernameLike("%" + keyword + "%");
             example.or(example.createCriteria().andNickNameLike("%" + keyword + "%"));
         }
-        return adminMapper.selectByExample(example);
+        List<UmsAdmin> admins = adminMapper.selectByExample(example);
+        // 批339 · 改前这条口把**全体后台账号的 BCrypt 散列**序列化出去（任何登录管理员，或一枚脚本，
+        // 都能整批拉走离线破解）。⛔ 清在这里、不给 model 加注解：注解会连 /admin/update 的请求体一起吞掉。
+        for (UmsAdmin admin : admins) {
+            if (admin != null) {
+                admin.setPassword(null);
+            }
+        }
+        return admins;
     }
 
     @Override
@@ -181,6 +195,12 @@ public class UmsAdminServiceImpl implements UmsAdminService {
         }
         int count = adminMapper.updateByPrimaryKeySelective(admin);
         adminCacheService.delAdmin(id);
+        // 🔴 批339 · 停用即吊销：`status` 只在 `login():100` 读一次，而拦截器只做 `StpUtil.checkLogin()`
+        //   （AdminAuthWebConfig:91），`application.yml:125-127` 是 `timeout: 604800` + `active-timeout: -1`
+        //   ⇒ 改前**被停用的账号拿着旧票还有整整 7 天全权**（业务口全通）。
+        if (count > 0 && Integer.valueOf(0).equals(admin.getStatus())) {
+            revokeAdminSession(id, "停用");
+        }
         return count;
     }
 
@@ -188,7 +208,39 @@ public class UmsAdminServiceImpl implements UmsAdminService {
     public int delete(Long id) {
         int count = adminMapper.deleteByPrimaryKey(id);
         adminCacheService.delAdmin(id);
+        // 批339 · 删号同样要吊销（人在库里没了、票还能用 = 更坏的一种）
+        if (count > 0) {
+            revokeAdminSession(id, "删除");
+        }
         return count;
+    }
+
+    /**
+     * 批339 · 吊销某个后台账号手里的全部 Sa-Token。抽成 protected 接缝有两个理由：
+     * 单测档没有 Sa-Token 上下文（`StpUtil` 是静态门），只有这一层可注入；
+     * 且吊销失败**必须响亮**——库已经改了、人还在线，是最难事后发现的一种洞，
+     * 所以失败时回一句「改是改了、票还没废」让操作者重试（本方法幂等，重试安全）。
+     *
+     * <p>⚠️ 边界：Sa-Token 按 loginId 吊销，与本仓的 JWT-Simple 无状态票据同轴（票据里带 loginId）；
+     * 若哪天换成纯无状态验签（不查服务端会话），这条路会失效，那时必须改成会话黑名单。
+     */
+    protected void revokeAdminSession(Long adminId, String reason) {
+        try {
+            logoutByLoginId(adminId);
+            LOGGER.info("后台账号会话已吊销 adminId:{} 原因:{}", adminId, reason);
+        } catch (Exception e) {
+            LOGGER.error("吊销后台会话失败，adminId:{} 原因:{} 但账面已改", adminId, reason, e);
+            Asserts.fail("账号已" + reason + "，但吊销其在线会话失败（多半是 Redis 不可用）："
+                    + "该账号仍可能在使用旧票，请重试「" + reason + "」或立即人工踢下线");
+        }
+    }
+
+    /**
+     * Sa-Token 那扇静态门单独抽一层：抽出来才能在单测里同时钉住「成功时不打扰」与「失败必须响亮」两格
+     * （{@code StpUtil} 是静态方法，不抽就只能在真容器里证 —— 那一格归 {@code AdminSessionGuardIT}）。
+     */
+    protected void logoutByLoginId(Long adminId) {
+        StpUtil.logout(adminId);
     }
 
     @Override

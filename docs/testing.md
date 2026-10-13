@@ -3465,3 +3465,21 @@ IT 两枪（本批起了引擎 + `cm-mysql`）：新类 `SkuStockLockGuardIT` **
 这是**推算**，不是读数，取真数时以实际为准。
 **编译/工装坑两条**：`assertThat(JsonPath.read(body, "$.code"))` 是**重载歧义**（编译不过）；套 `String.valueOf(...)` 又被推成
 `String.valueOf(char[])` ⇒ 运行期 `ClassCastException: Integer cannot be cast to [C`。定形写法 = 先 `Object v = JsonPath.read(...)` 再转字符串。
+
+
+## 142. 批339 · 鉴权两件：停用/删除即吊销会话 + 后台读口不再吐 BCrypt 散列　门禁 538 → 544
+
+**两格都属 B2 族**（`docs/security-review.md` §4 那个族），都是「改了库没改在线状态」与「响应体带凭据材料」的经典形状：
+① `update(status=0)`/`delete` 改前只清业务缓存，而 `status` 只在 `login()` 读一次、拦截器只 `checkLogin()`、
+票 `timeout: 604800` + `active-timeout: -1` ⇒ 被停用的账号拿着旧票还能用满 **7 天**（直连后台端口时连网关资源规则都不过）；
+② `/admin/list`、`/admin/{id}` 直接序列化 `UmsAdmin`（全仓零 `@JsonIgnore`）⇒ 任何登录管理员能整批拉走 BCrypt 散列离线破解。
+
+**落法**：吊销抽成两层 `protected` 接缝 —— `revokeAdminSession(id, reason)`（失败 ⇒ `LOGGER.error` + `code:500` 带「请重试/人工踢下线」，
+⛔ 不静默）与 `logoutByLoginId(id)`（`StpUtil.logout(adminId)` 那一层）。散列在**读侧**清，⛔ 不给 model 加注解（会吃掉 `/admin/update` 的改密码入参）。
+
+**读数**：门禁 `mvn -o test` = **544**（+6 = `AdminCredentialAndSessionTest` 6 条），F/E/S 见下；
+变异 M12（短路 `update()` 的吊销门）⇒ 红 3 条（触发格 + 失败响亮格 + 成功不打扰格），而 `deleteTriggersRevocation` **保持绿**
+⇒ 两个门是分开证的；M13（去掉 `list()` 的清列）⇒ `listHidesTheHashForEveryRow` 红；合计 **4 红 / 6 格**，逐字还原 `grep MUTANT` 零命中。
+IT：`AdminSessionGuardIT` 新增 `disablingRevokesTheLiveToken` —— 真登录拿票 ⇒ 停用 ⇒ 同一张旧票打 `/admin/info` 变 `code:401`，
+带「停用前能用」的空匹配对照与「账面 `status=0`」的对照（读数行见 `logs/2026-10-13-批339-停用即吊销与散列不外泄.md`）。
+🟡 `delete()` 那支的端到端没证（夹具里受害者票在停用步骤已废、没有第二枚在职管理员票可用）⇒ 归批343 的 IT 枪一并补。

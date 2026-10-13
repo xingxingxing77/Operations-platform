@@ -356,3 +356,14 @@ form body 版只进 body。⇒ 结论是「发起侧别发 query」，而不是�
 
 ⚪ 顺带一条：应用日志里**会**出现账号名（`WebLogAspect` 那类 DEBUG/INFO 行），这是用户标识不是凭据，本批不动、也不当成缺陷。
 如果哪天要做"日志脱敏"，起点是把账号名与手机号一并纳入 `@SensitiveField` 那套（批19 的 `007cc2b` 还欠着五段日志）。
+
+
+## 16. 批339 新查出的两格（B2 族：鉴权与凭据）—— 已修 + 判据在网
+
+| # | 格子 | 一手证据 | 处置 |
+|---|---|---|---|
+| 1 | **停用/删除管理员不吊销旧票** ⇒ 7 天全权（直连后台端口时资源规则也不过） | `UmsAdminServiceImpl#update/delete` 改前只 `delAdmin`；`status` 只在 `login():100` 读；`AdminAuthWebConfig:91` 只 `checkLogin()`；`application.yml:125-127` `timeout: 604800` + `active-timeout: -1` | ✅ 已修：按 loginId `StpUtil.logout`；端到端由 `AdminSessionGuardIT` 真票证「停用 ⇒ 同一张票 401」；单测 6 条钉触发与失败响亮（详 `docs/backend/auth-satoken.md`）|
+| 2 | **后台读口序列化 BCrypt 散列**（`/admin/list`、`/admin/{id}`） | `UmsAdmin.java:14` 有 `password` 列且全仓 `JsonIgnore` **零命中**；`register` 里显式 `setPassword(null)` 证明原意 | ✅ 已修：读侧清列（⛔ 不加 model 注解，否则吃掉改密码入参）；判据 ①a/①b |
+
+⚠️ 同族**仍不归代码面**：`/admin/**` 未登记路径的 `deny-admin-path-without-rule` 开关（D31，默认 false）与直连端口暴露（T-13 部署面）——
+本批只把「停用后要能立刻把人踢下线」这把刀补上，没有改变暴露面本身。

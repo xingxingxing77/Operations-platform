@@ -176,4 +176,30 @@ class AdminSessionGuardIT {
                 .isEqualTo("200");
         assertThat(queryScalar("SELECT nick_name FROM ums_admin WHERE id = " + ADMIN_ID)).isEqualTo("it-updated");
     }
+
+    /**
+     * 批339 · <b>停用即吊销</b>：{@code /admin/updateStatus?status=0} 走的是同一个
+     * {@code UmsAdminServiceImpl#update}，改前只 {@code adminCacheService.delAdmin(id)} 清业务缓存，
+     * 而 {@code status} 只在 {@code login()} 读一次、拦截器只做 {@code StpUtil.checkLogin()} ⇒
+     * <b>被停用的账号拿着旧票还能用满 7 天</b>（{@code application.yml:125-127}：
+     * {@code timeout: 604800} + {@code active-timeout: -1}）。这一格只能在真容器里证（单测档没有 Sa-Token 上下文），
+     * 所以那侧只钉「谁被触发」与「失败必须响亮」，见 {@code AdminCredentialAndSessionTest}。
+     */
+    @Test
+    @DisplayName("批339-judge5：停用 ⇒ 同一张旧票当场变 401（阳性对照：停用前它打得动业务口）")
+    void disablingRevokesTheLiveToken() throws Exception {
+        String token = login();
+        assertThat(codeOf(info(token))).as("停用前这张票必须能用（否则下面的 401 是空匹配）").isEqualTo("200");
+
+        String body = mockMvc.perform(post("/admin/updateStatus/" + ADMIN_ID + "?status=0")
+                        .header("Authorization", "Bearer " + token))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).as("停用本身要回成功，响应=%s", body).contains("\"code\":200");
+
+        assertThat(codeOf(info(token)))
+                .as("🔴 停用之后同一张票必须变成未登录（改前它还能用 7 天）")
+                .isEqualTo("401");
+        assertThat(queryScalar("SELECT status FROM ums_admin WHERE id = " + ADMIN_ID))
+                .as("账面确实改成停用了（吊销不是靠把状态改回去演的）").isEqualTo("0");
+    }
 }
