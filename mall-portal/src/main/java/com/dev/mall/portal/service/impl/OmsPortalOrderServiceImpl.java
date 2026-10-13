@@ -982,10 +982,27 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
      * @param currentMember  使用的用户
      * @param hasCoupon      是否已经使用优惠券
      */
+    /**
+     * 批338 · 积分可用性的第一条判定（见 {@code getUseIntegrationAmount} 里的注释）。
+     * 入参缺失或持有列为 NULL 都归「不够」⇒ 上层回"积分不可用"这句业务提示，⛔ 不许长成 NPE/500。
+     */
+    static boolean hasEnoughIntegration(Integer useIntegration, Integer heldIntegration) {
+        if (useIntegration == null) {
+            return false;
+        }
+        return useIntegration <= (heldIntegration == null ? 0 : heldIntegration);
+    }
+
     private BigDecimal getUseIntegrationAmount(Integer useIntegration, BigDecimal totalAmount, UmsMember currentMember, boolean hasCoupon) {
         BigDecimal zeroAmount = new BigDecimal(0);
         //判断用户是否有这么多积分
-        if (useIntegration.compareTo(currentMember.getIntegration()) > 0) {
+        // 🔴 批338 · 持有积分按 0 计：`ums_member.integration` 是 `int NULL DEFAULT NULL`（document/sql/mall.sql:2728），
+        //   而 register 只写 username/phone/password/createTime/status（UmsMemberServiceImpl:195-205）⇒ 改前这句
+        //   useIntegration.compareTo(null) 直接 NPE，症状是**新注册会员一勾积分就 500**。同方法 :209 那处
+        //   「null 就当 0」的保护发生在**算完钱之后**，救不了这里。
+        //   🔴 现库读数（2026-10-13 18:0x，本机 cm-mysql 的 mall 库）：46 个会员里 **34 个 integration IS NULL**
+        //   ⇒ 这一条不是潜在形状，是**活体故障**（占七成的会员走到就用不了）。
+        if (!hasEnoughIntegration(useIntegration, currentMember.getIntegration())) {
             return zeroAmount;
         }
         //根据积分使用规则判断是否可用

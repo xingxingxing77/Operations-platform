@@ -102,6 +102,12 @@ public class PmsPortalProductServiceImpl implements PmsPortalProductService {
         PmsPortalProductDetail result = new PmsPortalProductDetail();
         //获取商品信息
         PmsProduct product = productMapper.selectByPrimaryKey(id);
+        // 🔴 批338 · 改前查不到就直接 product.getBrandId() ⇒ 裸 HTTP 500。这条口在网关匿名白名单里
+        //   （/mall-portal/product/**），所以任何一个人扫一个不存在的 id 就能打出一枚 500 与一行堆栈日志。
+        //   形状与后台那侧一致（PmsProductServiceImpl#update：不存在或已删除都归一句业务失败）。
+        if (product == null || Integer.valueOf(1).equals(product.getDeleteStatus())) {
+            Asserts.fail("商品不存在或已删除");
+        }
         result.setProduct(product);
         //获取品牌信息
         PmsBrand brand = brandMapper.selectByPrimaryKey(product.getBrandId());
@@ -125,15 +131,15 @@ public class PmsPortalProductServiceImpl implements PmsPortalProductService {
         skuExample.createCriteria().andProductIdEqualTo(product.getId());
         List<PmsSkuStock> skuStockList = skuStockMapper.selectByExample(skuExample);
         result.setSkuStockList(skuStockList);
-        //商品阶梯价格设置
-        if(product.getPromotionType()==3){
+        //商品阶梯价格设置（批338：promotion_type 可空，⛔ 不许再写 ==3 这种拆箱比较）
+        if(Integer.valueOf(3).equals(product.getPromotionType())){
             PmsProductLadderExample ladderExample = new PmsProductLadderExample();
             ladderExample.createCriteria().andProductIdEqualTo(product.getId());
             List<PmsProductLadder> productLadderList = productLadderMapper.selectByExample(ladderExample);
             result.setProductLadderList(productLadderList);
         }
-        //商品满减价格设置
-        if(product.getPromotionType()==4){
+        //商品满减价格设置（批338：同上，NULL 走"不加载该类配置"，不是 500）
+        if(Integer.valueOf(4).equals(product.getPromotionType())){
             PmsProductFullReductionExample fullReductionExample = new PmsProductFullReductionExample();
             fullReductionExample.createCriteria().andProductIdEqualTo(product.getId());
             List<PmsProductFullReduction> productFullReductionList = productFullReductionMapper.selectByExample(fullReductionExample);

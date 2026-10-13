@@ -45,7 +45,7 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
                 continue;
             }
             Integer promotionType = promotionProduct.getPromotionType();
-            if (promotionType == 1) {
+            if (promotionIs(promotionType, 1)) {
                 //单品促销
                 for (OmsCartItem item : itemList) {
                     CartPromotionItem cartPromotionItem = new CartPromotionItem();
@@ -62,7 +62,7 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
                     cartPromotionItem.setGrowth(promotionProduct.getGiftGrowth());
                     cartPromotionItemList.add(cartPromotionItem);
                 }
-            } else if (promotionType == 3) {
+            } else if (promotionIs(promotionType, 3)) {
                 //打折优惠
                 int count = getCartItemCount(itemList);
                 PmsProductLadder ladder = getProductLadder(count, promotionProduct.getProductLadderList());
@@ -85,7 +85,7 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
                 }else{
                     handleNoReduce(cartPromotionItemList,itemList,promotionProduct);
                 }
-            } else if (promotionType == 4) {
+            } else if (promotionIs(promotionType, 4)) {
                 //满减
                 BigDecimal totalAmount= getCartItemAmount(itemList,promotionProductList);
                 PmsProductFullReduction fullReduction = getProductFullReduction(totalAmount,promotionProduct.getProductFullReductionList());
@@ -212,6 +212,19 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
     private boolean pricedBySku(PromotionProduct promotionProduct) {
         Integer promotionType = promotionProduct.getPromotionType();
         return promotionType != null && (promotionType == 1 || promotionType == 3 || promotionType == 4);
+    }
+
+    /**
+     * 批338 · 促销类型判定的唯一落点：改前三处都写 {@code promotionType == 1} 这种**拆箱**比较，
+     * 而 {@code pms_product.promotion_type} 是 {@code int(1) NULL DEFAULT NULL}（{@code document/sql/mall.sql:1125}）
+     * 且后台建商品时不保证写它 ⇒ 一旦为 NULL 就 NPE，症状是**整页购物车 / 结算 500**（用户连能正常结算的另一半都看不到）。
+     * 同族坑：{@code PmsPortalProductServiceImpl#detail} 里那两处 {@code ==3}/{@code ==4} 也一并走这里。
+     *
+     * <p>⚠️ 现库读数（2026-10-13 18:0x，本机 {@code cm-mysql} 的 mall 库）：`promotion_type IS NULL` 目前 **0 行**
+     * ⇒ 这一条是**潜在**（列可空 + 写侧不保证 = 形状缺陷），不是今天的活体故障；如实登记。
+     */
+    static boolean promotionIs(Integer promotionType, int kind) {
+        return promotionType != null && promotionType == kind;
     }
 
     /**

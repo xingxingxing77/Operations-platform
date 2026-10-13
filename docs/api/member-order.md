@@ -618,3 +618,25 @@ Jackson 会把整个 bean 的 30 个字段都序列化出来，未投影的那�
    `oms_order.member_username` 里**仍是原登录名**（注销后会员行那侧已变 `deleted_<id>`，两行从此不一致）。
    要不要连它一起遮 = 产品/隐私口径（与批130 手机号同款），⚠️ 而且它与「订单必须可追溯」相互拉扯 ——
    同一行里 `member_id` 是**刻意保留**的（判据就钉着「不许改写」），⛔ 遮 username 不遮 member_id 说不通 ⇒ 归你拍，登记在 `plan/09` §2.1。
+
+
+## 四条 NULL 下网与「商品不存在」的业务化报错（2026-10-13 批338）
+
+四条同一个形状：**列在 DDL 里可空、写侧不保证填它，读侧却用拆箱比较或 `compareTo(null)`**。今天都收成 `static` 一处判定，失败方向一律是**业务提示**，⛔ 不是 HTTP 500。
+
+| 面 | 列与出处 | 现行口径 | 落点 / 判据 |
+|---|---|---|---|
+| 促销类型 | `pms_product.promotion_type int(1) NULL DEFAULT NULL`（`mall.sql:1125`） | `NULL` = 不命中任何促销档，走「无优惠」那支（购物车/结算照常渲染） | `OmsPromotionServiceImpl#promotionIs(Integer,int)`（`:48/:65/:88` 三处）+ `PmsPortalProductServiceImpl:129/:136` 改 `Integer.valueOf(3/4).equals(...)`｜`NullColumnGuardFamilyTest` ①a/①b |
+| 会员积分 | `ums_member.integration int NULL`（`:2728`），而 `register` 只写 5 个字段（`UmsMemberServiceImpl:195-205`） | 持有列 **NULL 按 0 计** ⇒ 上层回「积分不可用」；入参缺失也算不可用 | `OmsPortalOrderServiceImpl#hasEnoughIntegration(use,held)`（`:973`）｜同上 ②a |
+| 券有效期 | `sms_coupon.end_time datetime NULL`（`:1789`），领取侧 SQL 本就容得下 `end_time IS NULL`（`PortalCouponDao.xml:14`） | 没填截止日 = **不过期**（可达门槛就进可用列），⛔ 不许把整张结算券列表打红 | `UmsMemberCouponServiceImpl#notExpired(endTime,now)`（`:191/:204/:217`）｜同上 ③ |
+| 商品详情 | `GET /product/detail/{id}` 在网关匿名白名单里 | 查不到或 `delete_status=1` ⇒ `code:500` +「商品不存在或已删除」，⛔ 不再是 `product.getBrandId()` 的 NPE（形状与后台 `PmsProductServiceImpl#update` 一致） | `PmsPortalProductServiceImpl#detail`｜同上 ④a/④b/④c（④c 是反向格：在册商品不许被新守卫误挡） |
+
+🔴 **现库读数**（2026-10-13 18:0x，本机 `cm-mysql` 的 `mall` 库；口令只在容器内展开）：
+`promotion_type IS NULL` = **0** 行、`sms_coupon.end_time IS NULL` = **0** 行（潜在形状），
+`ums_member.integration IS NULL` = **34 / 46** 会员 ⇒ **积分那一格是活体故障**（七成会员走到就用不了），
+`pms_product_ladder count=0 AND discount=0` = **25** 行但属主商品无一为 `promotion_type=3`（⇒ 批336 的读侧滤网是下网，不是当天止血）。
+
+另附本批把 **批336 那句 SQL 守卫**在真库证掉的六格（`SkuStockLockGuardIT`，改库存与 `lock_stock` 的账在门禁档评估不了）：
+低于锁定量的改量被 `IF(...)` 拒绝（`stock` 保持原值而 `price` 照写 ⇒ 证明确实执行到了）、恰好等于锁定量允许、
+`lock_stock=NULL` 按 0 计（`IFNULL`）、已异常行（`stock<lock_stock`）不推得更坏、三次 DAO 写之后新增异常行 = 0、
+服务口 `/sku/update` 被前置校验拒且账面零变化 + 整批前置校验让同批合法那条也不留半套。

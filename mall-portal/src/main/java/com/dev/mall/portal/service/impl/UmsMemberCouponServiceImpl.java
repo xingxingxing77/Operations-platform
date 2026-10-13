@@ -168,6 +168,20 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
         }
     }
 
+    /**
+     * 批338 · 券模板没填 {@code end_time} 就按「不过期」处理。
+     *
+     * <p>改前三档 {@code use_type} 分支都写 {@code now.before(endTime)}，而 {@code sms_coupon.end_time} 是
+     * {@code datetime NULL DEFAULT NULL}（{@code document/sql/mall.sql:1789}），领取侧那句 SQL 也明确容得下
+     * {@code end_time IS NULL}（{@code dao/PortalCouponDao.xml:14} 的有效期判定）⇒ 一张「没有截止日」的券
+     * 能正常领到手，却在结算页把整个列表打成 500。
+     *
+     * <p>⚠️ 现库读数（2026-10-13 18:0x，本机 {@code cm-mysql}/mall）：{@code end_time IS NULL} 目前 **0 行** ⇒ 潜在形状。
+     */
+    static boolean notExpired(Date endTime, Date now) {
+        return endTime == null || now.before(endTime);
+    }
+
     @Override
     public List<SmsCouponHistoryDetail> listCart(List<CartPromotionItem> cartItemList, Integer type) {
         UmsMember currentMember = memberService.getCurrentMember();
@@ -188,7 +202,7 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
                 //判断是否满足优惠起点
                 //计算购物车商品的总价
                 BigDecimal totalAmount = calcTotalAmount(cartItemList);
-                if(now.before(endTime)&&reachesMinPoint(totalAmount,minPoint)){
+                if(notExpired(endTime, now)&&reachesMinPoint(totalAmount,minPoint)){
                     enableList.add(couponHistoryDetail);
                 }else{
                     disableList.add(couponHistoryDetail);
@@ -201,7 +215,7 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
                     productCategoryIds.add(categoryRelation.getProductCategoryId());
                 }
                 BigDecimal totalAmount = calcTotalAmountByproductCategoryId(cartItemList,productCategoryIds);
-                if(now.before(endTime)&&totalAmount.compareTo(BigDecimal.ZERO)>0&&reachesMinPoint(totalAmount,minPoint)){
+                if(notExpired(endTime, now)&&totalAmount.compareTo(BigDecimal.ZERO)>0&&reachesMinPoint(totalAmount,minPoint)){
                     enableList.add(couponHistoryDetail);
                 }else{
                     disableList.add(couponHistoryDetail);
@@ -214,7 +228,7 @@ public class UmsMemberCouponServiceImpl implements UmsMemberCouponService {
                     productIds.add(productRelation.getProductId());
                 }
                 BigDecimal totalAmount = calcTotalAmountByProductId(cartItemList,productIds);
-                if(now.before(endTime)&&totalAmount.compareTo(BigDecimal.ZERO)>0&&reachesMinPoint(totalAmount,minPoint)){
+                if(notExpired(endTime, now)&&totalAmount.compareTo(BigDecimal.ZERO)>0&&reachesMinPoint(totalAmount,minPoint)){
                     enableList.add(couponHistoryDetail);
                 }else{
                     disableList.add(couponHistoryDetail);

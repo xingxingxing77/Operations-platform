@@ -3443,3 +3443,25 @@ M2 摘封顶传递（cap 恒 null）⇒ 单测 **1 failed**；M3 XML `>=` 改 `>
 🟡 **本批未实测的两格**：① `OrderCalcAndIdempotencyIT`（真表钉退券清 `order_id/order_sn` 那一格）没复跑——退券后**清列由 SQL 做**、
 语义等价但选行条件变了；② 三模块 IT 合跑（含批336 欠的那句 `IF(...)`）⇒ 两格都归 **批343**，现值仍引 **287 / 58 类**（批330）。
 mall-ai 零改动 ⇒ pytest 仍引 **859**。零容器收口：未起 Docker 引擎、未起 JVM、无遗留进程。
+
+
+## 140. 批338 · NULL 家族四条下网 + 批336 那句 SQL 的真库证明 门禁 531 → **538**（IT 单类 6 + 21 绿）
+
+**范围** = 台账 `plan/09` §6 A 段 7/8/9/10 行 + 批336/337 各欠的一格 IT。**开工第一条命令 = 起 `cm-mysql` 量现库**（不量就只能一直写「潜在」）：
+`promotion_type IS NULL` 0 行 / `sms_coupon.end_time IS NULL` 0 行 / 🔴 `ums_member.integration IS NULL` **34 / 46** ⇒ 积分那格是**活体**；
+`pms_product_ladder count=0 且 discount=0` **25** 行，属主商品无一 `promotion_type=3` ⇒ 批336 的读侧滤网是下网不是止血。
+
+**四条下网**（都收成 `static` 一处，失败方向改成业务提示）：`OmsPromotionServiceImpl#promotionIs` /
+`OmsPortalOrderServiceImpl#hasEnoughIntegration` / `UmsMemberCouponServiceImpl#notExpired` / `PmsPortalProductServiceImpl#detail` 的
+「商品不存在或已删除」守卫（这条口在网关匿名白名单里 ⇒ 扫坏 id 就能打出一枚裸 500）。
+
+**读数**：门禁 `mvn -o test` = **538**（+7 = `NullColumnGuardFamilyTest` 7 条），F=E=skip=0，BUILD SUCCESS / 52.7 s。
+变异 M8/M9/M10/M11 四把刀同时摘 ⇒ **7 条里 6 条红（3 Failures + 3 Errors）**，④c 反向格按预期保持绿；逐字还原后 `grep MUTANT` 零命中、复跑 538。
+IT 两枪（本批起了引擎 + `cm-mysql`）：新类 `SkuStockLockGuardIT` **6/6 绿**（类内 43.31 s / 总 01:27 min）——
+`IF(VALUES(stock) >= IFNULL(lock_stock,0), ...)` 与 `IFNULL` 的三值逻辑第一次拿到真库证据（批336 留的那格 🟡 关闭）；
+`OrderCalcAndIdempotencyIT` **21/21 绿**（54.19 s / 58.171 s）——批337 把退券选行改成 order_id 后，真库上「清 `order_id/order_sn`」那格复证通过。
+
+**⚠️ 台账算术与读数的区别**：合跑真数仍是批330 的 **287 / 58 类**；本批新增 1 枚 IT 类 6 格 ⇒ 下一枪合跑**预计 293 / 59 类**，
+这是**推算**，不是读数，取真数时以实际为准。
+**编译/工装坑两条**：`assertThat(JsonPath.read(body, "$.code"))` 是**重载歧义**（编译不过）；套 `String.valueOf(...)` 又被推成
+`String.valueOf(char[])` ⇒ 运行期 `ClassCastException: Integer cannot be cast to [C`。定形写法 = 先 `Object v = JsonPath.read(...)` 再转字符串。
