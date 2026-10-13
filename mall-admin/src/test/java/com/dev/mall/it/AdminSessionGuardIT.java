@@ -202,4 +202,27 @@ class AdminSessionGuardIT {
         assertThat(queryScalar("SELECT status FROM ums_admin WHERE id = " + ADMIN_ID))
                 .as("账面确实改成停用了（吊销不是靠把状态改回去演的）").isEqualTo("0");
     }
+
+    /**
+     * 批339 留的欠格（归批343）：{@code delete()} 那支的端到端。批339 当时写的卡点是
+     * "没有第二枚在职管理员票可用" —— 其实**自删**就是最省的第二条路：被删的那张票即操作票，
+     * 删除请求自身在拦截器那一步已经放行，响应照常返回；之后同一张票必须立刻变 401。
+     */
+    @Test
+    @DisplayName("批343（批339 欠格）：删号 ⇒ 同一张旧票当场 401（自删形状：受害者票即操作票）")
+    void deletingRevokesTheLiveToken() throws Exception {
+        String token = login();
+        assertThat(codeOf(info(token))).as("删号前这张票必须能用（否则下面的 401 是空匹配）").isEqualTo("200");
+
+        String body = mockMvc.perform(post("/admin/delete/" + ADMIN_ID)
+                        .header("Authorization", "Bearer " + token))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).as("删除本身要回成功，响应=%s", body).contains("\"code\":200");
+
+        assertThat(queryScalar("SELECT COUNT(*) FROM ums_admin WHERE id = " + ADMIN_ID))
+                .as("账面确实删掉了").isEqualTo("0");
+        assertThat(codeOf(info(token)))
+                .as("🔴 删号之后同一张票必须变成未登录（改前它能用满 7 天）")
+                .isEqualTo("401");
+    }
 }

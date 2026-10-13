@@ -72,6 +72,7 @@ Lua 脚本：`mall-portal/src/main/resources/lua/seckill-quota-cas.lua`（2026-0
 - 消息体 `SeckillCancelMessage` **显式带 `memberId`**（消费端无请求上下文），并带 `orderId/orderSn/sessionId/productId/quantity/idempotencyKey/createdAt`。
 - 发送方自管 JSON 字节（`objectMapper.writeValueAsBytes` + `amqpTemplate.send(Message)`，`SeckillCancelSender.java:31-33`），**没有**注册全局 `Jackson2JsonMessageConverter` —— 老队列 `mall.order.cancel` 用默认转换器发裸 `Long`，改全局转换器会让在途消息反序列化失败。完整拓扑（含订单链路）、per-message TTL 与消费端容器配置见 `docs/backend/mq-queues.md`。
 - 消费端 `SeckillCancelReceiver.java:19`；兜底扫描 `SeckillPreheatTask.java:62`（`@Scheduled` `seckill.cancel-sweep-ms`，补 MQ 漏投）。
+- 🔴 **批343 · A18 注记（调度池）**：这条兜底扫描改前与另外四个 `@Scheduled`（订单超时取消 / 评论扫描 / 秒杀预热 / 秒杀校对）共用 Boot **缺省单线程池**（`SpringTaskConfig` 只有 `@EnableScheduling`）—— 一个慢扫能把这条「broker 挂时唯一回补」饿死。现 `SpringTaskConfig` 挂自定义 `TaskScheduler`（池 = `@Scheduled` 方法数 **5**，线程前缀 `mall-task-`），判据 `SpringTaskConfigSchedulerTest`（配置 pin + 并发栅栏：单线程池下第二枚任务永远等不到线程 —— 变异 M18 池回 1 / M19 摘 bean 各红 2 格）。⚠️ 新增 `@Scheduled` 方法要同步把池 +1 并重跑判据。
 - 消费端幂等：对 `idempotency_key` 建唯一索引，捕获 `DuplicateKeyException` **视为已处理直接 ACK**，禁止「先查后插」。
 
 **取消语义四条（写死，不留给实现者现场决定）**：① `INCRBY stock quantity` 回补；② `bought` Hash field **保留不删**（限购额度不返还，防反复占坑）；③ 删 `seckill:order:*` 缓存；④ `lock_stock` 归还、订单 `status=4`。
