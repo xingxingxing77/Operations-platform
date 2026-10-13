@@ -382,9 +382,10 @@ async def run_faq_tick(settings: Settings, *, dry_run: bool = False, es: str | N
         chunks = _faq_chunks(rows)
         if dry_run:
             have = await fetch_chunk_state(client, base_es, index, sort=FAQ_SORT)
+            faq_chunk_ids = {c['doc_id'] for c in chunks}  # 批346：集合提到循环外 —— 内联会让"待删"成了 have×chunks 的 O(n²)
             res.faq_rows, res.faq_docs = len(rows), len(have)
             res.faq_embedded = sum(1 for c in chunks if have.get(c['doc_id']) != c['src_hash'])
-            res.faq_deleted = sum(1 for d in have if d not in {c['doc_id'] for c in chunks})
+            res.faq_deleted = sum(1 for d in have if d not in faq_chunk_ids)
             res.faq_unchanged = len(chunks) - res.faq_embedded
             log.info('DRY-RUN faq rows=%d chunks=%d vector=%d 待embed=%d 待删=%d 未变=%d',
                      res.faq_rows, len(chunks), res.faq_docs, res.faq_embedded, res.faq_deleted, res.faq_unchanged)
@@ -438,9 +439,10 @@ async def run_comment_tick(settings: Settings, *, dry_run: bool = False, es: str
         chunks = _comment_chunks(rows)
         if dry_run:
             have = await fetch_chunk_state(client, base_es, index, sort=COMMENT_SORT)
+            comment_chunk_ids = {c['doc_id'] for c in chunks}  # 批346：同上，hoist 出 O(n²)
             res.comment_rows, res.comment_docs = len(rows), len(have)
             res.comment_embedded = sum(1 for c in chunks if have.get(c['doc_id']) != c['src_hash'])
-            res.comment_deleted = sum(1 for d in have if d not in {c['doc_id'] for c in chunks})
+            res.comment_deleted = sum(1 for d in have if d not in comment_chunk_ids)
             res.comment_unchanged = len(chunks) - res.comment_embedded
             log.info('DRY-RUN comment rows=%d chunks=%d vector=%d 待embed=%d 待删=%d 未变=%d',
                      res.comment_rows, len(chunks), res.comment_docs, res.comment_embedded,

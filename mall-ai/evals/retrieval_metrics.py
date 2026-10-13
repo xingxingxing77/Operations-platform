@@ -152,11 +152,18 @@ def aggregate_by(per_case: list[dict], slices: Sequence[str]) -> dict[str, dict]
         if not cases:
             continue
         n = len(cases)
+        # 批346（E 段复核）：**增益均值只算 expectZero=False 的案** —— 与 docstring 的「⛔ 不并进」对齐。
+        # 改前把 noanswer 例的 recall=0.0 也拉进均值（代码与自述口径矛盾；历史 overall/byType 读数
+        # 因此被 noanswer 份额压低，跨批对比须按新口径换基线）。全切片都是 expectZero ⇒ 增益均值 = None（不适用），
+        # 但 cases/zeroHitCases/noanswer 三列照旧可读。
+        scored_cases = [c for c in cases if not c.get("expectZero")]
+        m = len(scored_cases)
         row = {"cases": n,
-               "recall": sum(c["recall"] for c in cases) / n,
-               "mrr": sum(c["mrr"] for c in cases) / n,
-               "ndcg": sum(c["ndcg"] for c in cases) / n,
-               "relevantAvg": sum(c["relevantCount"] for c in cases) / n,
+               "scored": m,
+               "recall": (sum(c["recall"] for c in scored_cases) / m) if m else None,
+               "mrr": (sum(c["mrr"] for c in scored_cases) / m) if m else None,
+               "ndcg": (sum(c["ndcg"] for c in scored_cases) / m) if m else None,
+               "relevantAvg": (sum(c["relevantCount"] for c in scored_cases) / m) if m else None,
                "zeroHitCases": sum(1 for c in cases if c["hitCount"] == 0)}
         # 🔴 批262 那两栏：**只在本切片真有标注池时**算（`noanswer` 的 precision/ceiling 是 None ⇒ 不进均值，
         #    与上面 `noanswer` 单列同一条口径：方向相反的量⛔不许互相抵消）。

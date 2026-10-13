@@ -102,11 +102,26 @@ async def test_run_eval_zero_evaluated_is_visible_not_faked():
 
 
 @pytest.mark.asyncio
+async def test_gain_means_exclude_expect_zero_cases():
+    """批346（E 段复核）：总体/切片的增益均值只算可答案 —— noanswer 的 0 不再压低 recall。
+    阳性对照：同一批**去掉** noanswer 案单跑，均值逐位相同（排除语义 == 精确地把这类案移出分母）。"""
+    search = FakeSearch({"耐克外套": [7], "T恤 纯棉": [3], "有没有卖火箭的": [1]})
+    report = await be.run_eval(search, CASES, k=5)
+    control = await be.run_eval(search, CASES[:2], k=5)
+
+    assert report["overall"]["scored"] == 2
+    assert report["overall"]["recall"] == pytest.approx((1.0 + 0.5) / 2, abs=1e-4)
+    assert control["overall"]["recall"] == report["overall"]["recall"]
+    assert report["overall"]["noanswer"] == 0.0                # 克制栏仍单列在算
+
+
+@pytest.mark.asyncio
 async def test_noanswer_slice_reports_restraint_only():
     search = FakeSearch({"有没有卖火箭的": [1, 2, 3]})
     report = await be.run_eval(search, [CASES[2]], k=5)
     na = report["byType"]["noanswer"]
-    assert na["noanswer"] == 0.0 and na["recall"] == 0.0 and na["cases"] == 1
+    # 批346：全切片都是 expectZero ⇒ 增益均值不适用（None），克制栏与案数照旧可读
+    assert na["noanswer"] == 0.0 and na["recall"] is None and na["scored"] == 0 and na["cases"] == 1
 
 
 @pytest.mark.asyncio
@@ -116,7 +131,11 @@ async def test_overall_averages_do_not_mix_opposite_directions():
     report = await be.run_eval(search, CASES, k=5)
     assert report["byType"]["attr"]["recall"] == 0.5          # 相关集有 2 条，只召到 1 条
     assert report["overall"]["noanswer"] == 0.0               # 反方向那一格单列，⛔ 不并进 recall
-    assert report["overall"]["recall"] == pytest.approx((1.0 + 0.5 + 0.0) / 3, abs=1e-4)
+    # 🔴 批346 口径更正：改前这里断的是 `(1.0 + 0.5 + 0.0) / 3` —— 把 noanswer 例的 0.0 也拉进了 recall 均值
+    #    （与 113 行注释/docstring 的「⛔ 不并进」矛盾）。现只对 expectZero=False 的案取均值。
+    #    ⚠️ 历史 overall/byType 读数按旧口径（含 noanswer 份额，偏低）——跨批对比须换基线。
+    assert report["overall"]["scored"] == 2
+    assert report["overall"]["recall"] == pytest.approx((1.0 + 0.5) / 2, abs=1e-4)
     assert report["overall"]["bm25LegRecall"] is not None      # 单路归因栏在场
 
 

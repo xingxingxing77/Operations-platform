@@ -131,16 +131,22 @@ def _mean(per_case: list[dict]) -> dict:
         vals = [c[key] for c in per_case if c.get(key) is not None]
         return round(sum(vals) / len(vals), 4) if vals else None
 
+    # 批346（E 段复核）：**增益均值只算 expectZero=False 的案** —— docstring 写着"⛔ 不并进"，
+    # 改前却把 noanswer 例的 0 一并拉进来（113 行注释的历史读数因此被压低）。全批都是 expectZero ⇒ None（不适用）。
+    scored = [c for c in per_case if not c.get("expectZero")]
+    m = len(scored) or 1  # 仅用于防止除零；m==0 时下面各格统一 None
+    def _mean_scored(key: str):
+        if not scored:
+            return None
+        return round(sum(c[key] for c in scored) / m, 4)
     na = [c["noanswer"] for c in per_case if c.get("noanswer") is not None]
-    return {"cases": n, "recall": round(sum(c["recall"] for c in per_case) / n, 4),
-            "mrr": round(sum(c["mrr"] for c in per_case) / n, 4),
-            "ndcg": round(sum(c["ndcg"] for c in per_case) / n, 4),
+    return {"cases": n, "scored": len(scored),
+            "recall": _mean_scored("recall"), "mrr": _mean_scored("mrr"), "ndcg": _mean_scored("ndcg"),
             "noanswer": round(sum(na) / len(na), 4) if na else None,
-            "bm25LegRecall": round(sum(c["bm25Recall"] for c in per_case) / n, 4),
-            "knnLegRecall": round(sum(c["knnRecall"] for c in per_case) / n, 4),
+            "bm25LegRecall": _mean_scored("bm25Recall"), "knnLegRecall": _mean_scored("knnRecall"),
             "precision": _avg("precision"), "recallCeiling": _avg("recallCeiling"),
             "bm25LegPrecision": _avg("bm25Precision"), "knnLegPrecision": _avg("knnPrecision"),
-            "relevantAvg": round(sum(c["relevantCount"] for c in per_case) / n, 1)}
+            "relevantAvg": (round(sum(c["relevantCount"] for c in scored) / m, 1) if scored else None)}
 
 
 def pool_filter_overrides(pool_min_id: int) -> dict[str, list[dict]] | None:

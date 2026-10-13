@@ -18,7 +18,7 @@ import pytest
 from openai import RateLimitError
 
 from app import main as app_main
-from app.insight import FALLBACK_TEXT, MAX_HITS, MAX_NAME_CHARS, NO_EVIDENCE_TEXT, InsightUnavailable, InsightWriter
+from app.insight import FALLBACK_TEXT, MAX_HITS, MAX_NAME_CHARS, MAX_PRICE_CHARS, NO_EVIDENCE_TEXT, InsightUnavailable, InsightWriter
 from conftest import GOOD_TICKET, install_llm
 
 # ===== 夹具 =====
@@ -122,6 +122,23 @@ async def test_listing_is_capped_in_count_and_length():
     listing = [m for m in llm.calls[0] if m["role"] == "user"][0]["content"]
     assert listing.count("- ") == MAX_HITS, "条数上限没生效"
     assert "长" * MAX_NAME_CHARS in listing and "长" * (MAX_NAME_CHARS + 1) not in listing
+
+
+async def test_listing_price_is_capped_too():
+    """批346（E 段复核）：price 与 name 同口径封顶 —— 超长串与非字符串（dict 的 repr）都撑不爆 prompt 段；
+    正常价原样保留（阳性对照）。"""
+    llm = CountingLlm()
+    hits = [
+        {"name": "耳机", "price": "9" * (MAX_PRICE_CHARS + 50)},
+        {"name": "耳麦", "price": {"nested": "x" * 500}},
+        {"name": "耳塞", "price": 199.0},
+    ]
+    await writer(llm).write("耳机", hits)
+
+    listing = [m for m in llm.calls[0] if m["role"] == "user"][0]["content"]
+    assert "9" * MAX_PRICE_CHARS in listing and "9" * (MAX_PRICE_CHARS + 1) not in listing
+    assert "x" * (MAX_PRICE_CHARS + 1) not in listing          # dict 的 repr 同样被封顶
+    assert "耳塞（199.0）" in listing                            # 阳性对照：正常价原样进括号
 
 
 # ===== 单元档：模型这一侧的四种失败 =====

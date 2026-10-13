@@ -74,7 +74,8 @@ def test_aggregate_by_slices_instead_of_averaging_away_the_signal():
     by = aggregate_by(cases, slices)
     assert set(by) == {"exact", "noanswer"}
     assert by["exact"]["recall"] == 1.0 and by["exact"]["ndcg"] == 1.0
-    assert by["noanswer"]["noanswer"] == 0.0 and by["noanswer"]["recall"] == 0.0
+    # 批346：纯 noanswer 切片 ⇒ 增益均值不适用（None）；克制栏照旧
+    assert by["noanswer"]["noanswer"] == 0.0 and by["noanswer"]["recall"] is None
     assert "noanswer" not in by["exact"], "反方向的量不许并进正方向的切片"
     # 对照：总体聚合读不出"哪一类坏了"
     assert aggregate(cases)["recall"] < 1.0

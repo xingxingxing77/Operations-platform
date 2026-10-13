@@ -3561,3 +3561,17 @@ M4 默认值回 0 ⇒ unit 红 1（annotation 值 pin）/ IT 红 4（本格 0≠
 IT 单类 `AiTicketIT` **7/7**（50.09 s；含新 J6 连续换票 sessionId 恒等 / J7 重登换新）。变异 4 枪：M21（退回随机）unit 红 1 + IT J6 红 1；
 M22（去 token）unit 红 1 + IT J7 红 1；M23（前端：同值续票被误当新会话清史）agent-web spec 红 2（本格 + ③ 同族连坐）。还原 md5 三枚全等（含 agent-web `838827b6…`）。
 agent-web 八道门禁 full 档全绿（`test:unit` **664**）。
+
+## 148. 批346 · E 段 mall-ai 三条修复 + 度量口径更正（noanswer 不并进增益均值）　pytest 875 → **878**
+
+三件：① `app/insight.py` 的 `_listing` 补 price 封顶（`MAX_PRICE_CHARS=24`，`str()` 后截断 —— dict repr/超长串都能撑 prompt 预算）；
+② `jobs/embedding_job.py` faq/comment 两处「待删」集合内联在生成器里（`not in {c['doc_id'] for c in chunks}`）⇒ `have × chunks` 的 O(n²)，hoist 出循环（源扫描判据 `test_embedding_job_source_scan` 钉形状）；
+③ 🔴 **口径更正**：`evals/retrieval_metrics.aggregate_by` 与 `jobs/bench_eval._mean` 的增益均值改**只算 `expectZero=False` 的案** ——
+两处文件注释本就写着「⛔ 不许把它们并进 recall 的均值」，实现却把 noanswer 例的 `recall=0.0` 一并拉进均值（代码与自述口径矛盾）。
+纯 noanswer 切片 ⇒ 均值列 None（不适用），`cases`/`scored`/`zeroHitCases`/`noanswer` 照旧可读。
+**⚠️ 跨批对比必读**：历史 `overall/byType` 的 recall/mrr/ndcg 读数按**旧口径**（被 noanswer 份额压低，语料 999 条中 111 条 noanswer ≈ 低 11% 相对量级），
+跨批对照须换基线；四处既有判据随批迁移（`test_overall_averages_do_not_mix_opposite_directions` 期望 `(1.0+0.5+0.0)/3 → (1.0+0.5)/2`、
+`test_noanswer_slice_reports_restraint_only` 与 `test_rrf_k_scan::test_expect_zero_cases_never_enter_the_gain_means` 与
+`test_retrieval_metrics_graded::test_aggregate_by_slices...` 的纯 noanswer 切片 recall 由 0.0 → None）。
+④ 复核为旧账：turn-degraded **早在** `main.py:974` 记录（+ KINDS + harvest 全量消费）。
+**读数**：pytest **875 → 878**（878 / 13.86 s）；变异 3 刀 2 枪（R1 红 2 / R2 红 5 = 排除族全体）；还原 md5 全等。

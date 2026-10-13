@@ -36,6 +36,8 @@ FALLBACK_TEXT = "AI 洞察现在不可用，先看下面的搜索结果。"
 
 MAX_HITS = 10
 MAX_NAME_CHARS = 100
+#: 批346：price 也是**不可信输入**的一部分（调用方给的字段），与 name 同口径封顶
+MAX_PRICE_CHARS = 24
 
 SYSTEM_PROMPT = (
     "你是商城搜索结果的导购助手。只依据 <user_data> 里给出的商品清单，"
@@ -125,7 +127,7 @@ def _has_word_overlap(query: str, hits: list[dict]) -> bool:
 
 def _listing(hits: list[dict]) -> str:
     """把调用方给的清单折成给模型看的几行；**空清单回空串**（那就是「证据不足」的判据位）。
-    逐条截断 + 条数上限：这段文本是**不可信输入**，长度不封顶等于把 prompt 预算交给调用方。"""
+    逐条截断（name 与 price 各自封顶）+ 条数上限：这段文本是**不可信输入**，长度不封顶等于把 prompt 预算交给调用方。"""
     lines: list[str] = []
     for hit in hits[:MAX_HITS]:
         if not isinstance(hit, dict):
@@ -134,5 +136,8 @@ def _listing(hits: list[dict]) -> str:
         if not name:
             continue
         price = hit.get("price")
-        lines.append(f"- {name}" + (f"（{price}）" if price not in (None, "") else ""))
+        # 批346（E 段复核）：改前 price 原样进 prompt —— 非字符串（dict/list 的 repr）或有界外长串
+        # 都能把这一段撑爆。与 name 同口径：先 str 再截断，空值仍不画括号。
+        price_text = "" if price in (None, "") else str(price).strip()[:MAX_PRICE_CHARS]
+        lines.append(f"- {name}" + (f"（{price_text}）" if price_text else ""))
     return "\n".join(lines)

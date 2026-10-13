@@ -203,7 +203,8 @@ def test_expect_zero_cases_never_enter_the_gain_means():
            'bm25': [101, 102], 'knn': [201]}
     tiers = scan_tiers([rec], grid=(60,), size=9, top_k=2)
     row = tiers[60]['byType']['noanswer']
-    assert row['recall'] == 0.0 and row['ndcg'] == 0.0 and 'precision' not in row
+    # 批346：全切片 expectZero ⇒ 增益均值不适用（None）；克制栏照旧
+    assert row['recall'] is None and row['ndcg'] is None and 'precision' not in row
     assert row['noanswer'] == 0.0                      # 端出了东西 ⇒ 克制栏 0（不是满分）
     ref = evaluate_graded(['101', '102'], {}, 2, expect_zero=True)
     assert ref['noanswer'] == 0.0 and ref['precision'] is None
