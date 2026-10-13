@@ -3545,7 +3545,7 @@ M4 默认值回 0 ⇒ unit 红 1（annotation 值 pin）/ IT 红 4（本格 0≠
 ③ `AdminSessionGuardIT` 补 `deletingRevokesTheLiveToken`（**自删形状**：受害者票即操作票）—— 批339 的 `delete()` 端到端欠账结清；单类 5/5（50.45 s）；变异 M20（删号不吊销）红 1，形状 = 无吊销时旧票穿过拦截器、`/admin/info` 打在已删行上 **NPE 500**（恰好展示吊销缺位时旧票还能进业务层）。
 
 **读数**：门禁 `mvn -o test` = **572**（+2），F=E=skip=0 / BUILD SUCCESS / 44.711 s；逐模块 `45+0+187+48+276+0+16` 求和自证。
-🔴 **三模块 IT 合跑被用户令取消**（2026-10-13 19:5x：「不需要合跑了，没有什么用，你修好bug就可以了」）—— 起枪约 3 分钟（`AdminLoginRateLimiterIT` 3/3 + `AdminAuthGuardIT` 9/9 绿）后进程树被停、ryuk 回收零残留 ⇒ `baseline_it_combined` **冻结为最后现证 287 / 58 类**（批330），不再按批校正；增量旁记（+6/1 批338、+1 批339、+5/1 批341、+1 批343 ⇒ 「300/60」仅参考）；今后碰 IT 的批按**单类跑**收口。
+🔴 **三模块 IT 合跑被用户令取消**（2026-10-13 19:5x：「不需要合跑了，没有什么用，你修好bug就可以了」）—— 起枪约 3 分钟（`AdminLoginRateLimiterIT` 3/3 + `AdminAuthGuardIT` 9/9 绿）后进程树被停、ryuk 回收零残留 ⇒ `baseline_it_combined` **冻结为最后现证 287 / 58 类**（批330），不再按批校正；增量旁记（+6/1 批338、+1 批339、+5/1 批341、+1 批343、+2 批347 ⇒ 「300/60」仅参考）；今后碰 IT 的批按**单类跑**收口。
 🟡 **未证**：调度池的长期并发时序（判据已钉"能并行"；顺序无流量不打紧）。
 
 ## 147. 批344 · AI `sessionId` 绑会员登录会话（后端绑 + agent-web 配契）　门禁 572 → 577
@@ -3575,3 +3575,26 @@ agent-web 八道门禁 full 档全绿（`test:unit` **664**）。
 `test_retrieval_metrics_graded::test_aggregate_by_slices...` 的纯 noanswer 切片 recall 由 0.0 → None）。
 ④ 复核为旧账：turn-degraded **早在** `main.py:974` 记录（+ KINDS + harvest 全量消费）。
 **读数**：pytest **875 → 878**（878 / 13.86 s）；变异 3 刀 2 枪（R1 红 2 / R2 红 5 = 排除族全体）；还原 md5 全等。
+
+## 149. 批347 · E 段收尾②：`bought` Hash 补 TTL + 批336 欠的 reconcile IT 网迁移　门禁 596 保持，单类 IT 26/26
+
+**现象**：E 段两条 ⏳ 之一 —— `lua/seckill-quota-cas.lua` 的 KEYS[3]（`bought`，限购计数 Hash）三处写入从不 `EXPIRE`
+⇒ 每条抢购记录在 Redis 里留一个永久键（stock 键却是「场次结束 + 1800s」有限寿命）。修法（台账原案）：Lua 补 EXPIRE + 真 Redis IT。
+
+**落法**：两个写值处各补一行 `redis.call('EXPIRE', KEYS[3], ttl)`（扣减路径 / `boughtUndo` 退还路径）；
+`ttl` 与 stock 键是同一参数、同一次调用 ⇒ 每次写入把两键刷到**同一绝对地平线**（`stockTtl` = 场次结束 + 1800s，任何时刻刷新都收在 end+1800）
+⇒ **bought 与 stock 同生同死**：限购判据的存活期恰好覆盖可抢期，收场 +30min 后两键一起走。clamp 只传 1 个键（`delta=0` 一路不碰 KEYS[3]，IT 配一条 clamp 调用当护栏）。
+头注加「不变式 2」；顺带修一行 T-19 翻面前的过期注释（原写「超时取消不退」，实际开关 `seckill.return-quota-on-timeout-cancel` 默认 `true`）。
+
+**判据**：单测 `SeckillQuotaCasTest` 加脚本形状钉（`EXPIRE KEYS[3]` 出现次数 = 2，两个写值处各一）；IT `SeckillConcurrencyIT` +2 格：
+扣减路径（`getExpire ∈ (0, 调用 ttl 档]`；同脚本 stock 同档）、退还路径（预置无 TTL 旧键 → 补偿后退还值且 TTL 补上）。
+
+🔴 **同批发现并迁移：批336 欠的 IT 网**。首跑本类时 G 格（`reconcileAfterTimeoutCancelDoesNotRollBackTheReplenish`）阳性对照红 `expected: 1 but was: 0` ——
+不是本批 Lua 所致：批336（`a1f595a6`）给 `reconcile` 叠了「开窗期间只报不写」（`mayRewriteStock`），而合跑被用户令冻结 ⇒ 该格自批330 后没再跑过。
+证据链：日志逐字 `redis:9 -> target:2 回写:false` +「开窗期间只报不写，偏差 1 条”；`git log -S mayRewriteStock` 命中批336；IT 文件最近一次修改是批76。
+迁移 = 阳性对照拆两段：开窗段断 `adjusted=0` 且值一字不动（只报不写的回归钉）、把场次改成已收窗口（`windowGate` 同款回绕前置）再断 `adjusted=1` 真收回。
+
+**读数**：门禁 `mvn -o test` = **596**（45+201+48+286+16；终态复跑 BUILD SUCCESS / 42.7 s，F=E=skip=0）；单类 IT `SeckillConcurrencyIT` **26/26**（55.66 s）。
+变异 3 枪：**M1**（摘扣减 EXPIRE）⇒ 单测红（计数 2→1）+ 扣减格红（`-1L to be greater than 0L`），退还格绿；**M2**（摘退还 EXPIRE）⇒ 单测红 + 退还格红，扣减格绿；
+**M3**（`mayRewriteStock` 改恒真）⇒ G 格红（开窗段 0→1，917 行）。三处还原 md5 全等（`SeckillSessionService` 与 HEAD 零差异）。
+**行为后果（如实记）**：超出生效期的旧场次上 `/seckill/mine` 不再回放状态条（改前 bought 永久 ⇒ 连误导性的 `IN_FLIGHT` 也永久回放）；窗口内与支付倒计时全档不受影响，订单中心查正式状态。

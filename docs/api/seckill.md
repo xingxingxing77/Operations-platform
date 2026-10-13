@@ -54,7 +54,7 @@ Lua 脚本：`mall-portal/src/main/resources/lua/seckill-quota-cas.lua`（2026-0
 |----|------|------|-----|
 | `{ns}:seckill:stock:{sessionId}:{productId}` | Int | 场次可售余量，🔴 **值受 CAS 钳位：任何一次写入后必定 ∈ [0, 场次量]** | **场次结束时刻（跨零点场次记到次日）+ 30min 缓冲**；键缺失或**值不可解析**时按「场次量 − 未取消的已占用」校准写入（`SeckillSessionService.ensureStock`/`correctRemaining`），不再裸写总量。`ensureStock` 进门先走一次 `delta=0` 钳位：越界值被压回、**TTL 丢失也被补回**（外部裸 `SET` 会把有效期抹成 -1），值合法且带有效期时是纯读——不写也不续命 |
 | `{ns}:seckill:pass:{sessionId}:{productId}:{memberId}` | String | 一次性资格标记（**非认证、值不外发**，防提前抢跑） | `seckill.pass-ttl-seconds`=60s |
-| `{ns}:seckill:bought:{sessionId}:{productId}` | Hash，field=memberId | 限购计数 | 随场次 |
+| `{ns}:seckill:bought:{sessionId}:{productId}` | Hash，field=memberId | 限购计数 | **随场次**（批347 起：扣减/退还每处写值都 `EXPIRE`，与 stock 键同一次调用、同一 `ttlSeconds` ⇒ 两键同生死。改前零 EXPIRE = 只增不消的永久键。超出生效期后 `/seckill/mine` 对该旧场次不再回放状态条，订单中心照常可查） |
 | `{ns}:seckill:order:{sessionId}:{productId}:{memberId}` | String(JSON) | 供 `/mine` 免查 DB | 3600s，**取消时必须删** |
 
 > 通行证与 Sa-Token 是两个东西：认证交给网关，通行证只是「抢购资格」。命名一律 `pass/ticket`，代码与文档里**不出现 `token` 字样**以免混淆。
@@ -68,14 +68,14 @@ Lua 脚本：`mall-portal/src/main/resources/lua/seckill-quota-cas.lua`（2026-0
 
 - 延迟靠 **TTL + 死信**（RabbitMQ 3.9.11，非 RocketMQ 延迟消息）。TTL = `seckill.order-overtime-ms`（默认 900000 = 15min）。
 - ⚠️ **TTL 队列只看队头**（2026-09-23 实测）：`mall.seckill.cancel.ttl` 里 5 条 15 分钟的旧消息，能把随后 3 条 20 秒的消息整段压住 ⇒ 排查「消息没被消费」第一件事是 `MSYS_NO_PATHCONV=1 docker exec mall-rabbitmq rabbitmqctl -p /mall list_queues name messages` 看清积压构成，别据此判代码坏了。⚪ 那条命令里的 `MSYS_NO_PATHCONV=1` 是必需的：Git Bash 会把 `/mall` 转成 `C:/Users/…/mall` 当 vhost 用（实测报 `Listing queues for vhost C:/Users/...`）。
-- 消费端回补（`SeckillTradeService.handleTimeoutCancel` → `replenishAfterCancel`）**与入口扣减共用同一把 CAS**，上界取 `SeckillDao.selectQuotaCeiling`（与 `countOccupied` 同一个 `session+product` 坐标）；`bought` Hash **不退还**（本场资格已用掉，`T-19` 口径），订单缓存键必须删。
+- 消费端回补（`SeckillTradeService.handleTimeoutCancel` → `replenishAfterCancel`）**与入口扣减共用同一把 CAS**，上界取 `SeckillDao.selectQuotaCeiling`（与 `countOccupied` 同一个 `session+product` 坐标）；`bought` Hash 的限购件数在**同一把 CAS 里退还**（`T-19` 甲档起默认退还；`seckill.return-quota-on-timeout-cancel=false` 一键降级回「资格已用掉、field 保留」的旧口径），订单缓存键必须删。
 - 消息体 `SeckillCancelMessage` **显式带 `memberId`**（消费端无请求上下文），并带 `orderId/orderSn/sessionId/productId/quantity/idempotencyKey/createdAt`。
 - 发送方自管 JSON 字节（`objectMapper.writeValueAsBytes` + `amqpTemplate.send(Message)`，`SeckillCancelSender.java:31-33`），**没有**注册全局 `Jackson2JsonMessageConverter` —— 老队列 `mall.order.cancel` 用默认转换器发裸 `Long`，改全局转换器会让在途消息反序列化失败。完整拓扑（含订单链路）、per-message TTL 与消费端容器配置见 `docs/backend/mq-queues.md`。
 - 消费端 `SeckillCancelReceiver.java:19`；兜底扫描 `SeckillPreheatTask.java:62`（`@Scheduled` `seckill.cancel-sweep-ms`，补 MQ 漏投）。
 - 🔴 **批343 · A18 注记（调度池）**：这条兜底扫描改前与另外四个 `@Scheduled`（订单超时取消 / 评论扫描 / 秒杀预热 / 秒杀校对）共用 Boot **缺省单线程池**（`SpringTaskConfig` 只有 `@EnableScheduling`）—— 一个慢扫能把这条「broker 挂时唯一回补」饿死。现 `SpringTaskConfig` 挂自定义 `TaskScheduler`（池 = `@Scheduled` 方法数 **5**，线程前缀 `mall-task-`），判据 `SpringTaskConfigSchedulerTest`（配置 pin + 并发栅栏：单线程池下第二枚任务永远等不到线程 —— 变异 M18 池回 1 / M19 摘 bean 各红 2 格）。⚠️ 新增 `@Scheduled` 方法要同步把池 +1 并重跑判据。
 - 消费端幂等：对 `idempotency_key` 建唯一索引，捕获 `DuplicateKeyException` **视为已处理直接 ACK**，禁止「先查后插」。
 
-**取消语义四条（写死，不留给实现者现场决定）**：① `INCRBY stock quantity` 回补；② `bought` Hash field **保留不删**（限购额度不返还，防反复占坑）；③ 删 `seckill:order:*` 缓存；④ `lock_stock` 归还、订单 `status=4`。
+**取消语义四条（写死，不留给实现者现场决定）**：① 回补**与入口扣减同一把 CAS**（`lua/seckill-quota-cas.lua`，钳到 `flash_promotion_count`；M0 起不再是裸 `INCRBY`）；② `bought` Hash 的限购件数**退还**（`T-19` 甲档起默认退；开关可降级回旧口径）；③ 删 `seckill:order:*` 缓存；④ `lock_stock` 归还、订单 `status=4`。
 
 ## 5. 管理端接口（`mall-admin`，类级路径 `/flashProductRelation`）
 
