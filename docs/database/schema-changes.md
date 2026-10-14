@@ -278,3 +278,39 @@ ALTER TABLE `oms_seckill_purchase`
 **步① 当场新做备份**（⛔ 不引用昨天那份）：`bash document/sh/local-backup.sh` 两跑 ⇒ **真退出码 0**（实测 `BACKUP_EXIT=0`；五段全 OK：mysql 72,980 B·对象数 85｜nacos 4,198 B·dataId 7｜mongo 2,603 B｜minio 20,063,065 B·对象 239｜es 六索引），落点 `H:\mall-cloud-backup\daily\2026-10-13\`；`backup.log` 追加 `2026-10-13 21:52:05 ok=5 fail=0 skip=0`。另加本表**改前定点快照**（供步③内容栏对账）：单表 dump + 8 行逐行 tsv `sha256 5e5f6038…`（两份都在 gitignore 的 `.qoder-tmp/b348/`）。
 **步③ 两栏验证**：① 结构栏 = SHOW INDEX/`information_schema` 现证：`uk_seckill_member_idempotency` 在位（member_id seq1 / idempotency_key seq2，non_unique=0，注释逐字）且 `uk_seckill_idempotency_key` **命中 0**（SHOW CREATE TABLE 同样退场）；② 数据栏 = 行数 8 未变、`CHECKSUM TABLE` `2092521121` 未变、8 行 tsv **sha256 逐字节相等**（改前后同 `5e5f6038…`）、预检三查全 0；**行为探针（事务内 + ROLLBACK，零残留）**：跨会员同键两行插入成功（count=2）→ 同会员同键第三行 `ERROR 1062 … for key 'uk_seckill_member_idempotency'` → `ROLLBACK` 后现读 0 行；③ 门禁/IT 栏 = 门禁 `mvn -o test` 两跑均 **596**（终态 BUILD SUCCESS）；三枚相关 IT 单类跑全绿：`SeckillGuardIT` **11/11**（+1 新格、五处调用点迁移）、`SeckillConcurrencyIT` **27/27**（+1 跨账号服务级格）、`SeckillScheduledAndMqIT` **5/5**（含批336 欠的 `scheduledReconcileCalibratesBogusQuota` 迁移）。变异两枪：M-A（XML 摘 member 定位）⇒ 恰红 `markCancelledIsScopedToItsOwnMember` + 连坐 `uniqueKeysBackstopDuplicatePurchaseAndIdempotency`（都 `expected: 1 but was: 2`）；M-B（建表脚本回退全表唯一）⇒ 恰红上述两格（`Duplicate entry … uk_seckill_idempotency_key`）+ 跨账号服务格（B 拿到 `LIMITED/-3`）。七文件还原 md5 全等。
 **步④ 临时件处置**：三格全 ✅ ⇒ 本次临时件按批332 先例**保留**在 gitignore 的 `.qoder-tmp/b348/`（ddl.sql 登记原件、改前/改后 tsv 与 sha、结构两份快照、探针输出、两枪变异日志）作可复核取证，⛔ 不进 git。权威备份 = `H:/mall-cloud-backup/daily/2026-10-13/`（照旧保留 14 天）。执行器读数见 `logs/2026-10-13-批348-幂等键绑会员.md`。
+## MO-M1 · MallOps 底座：ops 九表 + 四账号 + 6 过程 1 函数（DDL · D92 四步硬序）· 2026-10-15
+
+> 卡 = `Plan1/cards/M1-底座-九表与账号.md`；线 = MallOps（非主链批次，主链停在批350）。全部旁路新增，⛔ 不改任何既有表/列/索引，⛔ 不动业务数据行（`pms_sku_stock` 的 sku 98/102 脏值一手证据本批零接触）。
+
+**对象清单**（一次成型，计数以台账为准）：
+
+- 表 9：`ops_incident`、`ops_incident_evidence`、`ops_diagnosis_run`、`ops_repair_plan`、`ops_repair_execution`、`ops_audit_event`、`ops_fault_injection`、`ops_diagnosis_event`、`ops_reconcile_receipt`
+- 账号 4：`ops_reader`（只读白名单）、`ops_writer`（mall-ai 侧）、`ops_writer_admin`（mall-admin 侧）三枚运行账号 + `ops_definer`（七枚例程的定义者，随脚本 `ACCOUNT LOCK` ⇒ 口令永不用于登录）
+- 例程 7：函数 `ops_compute_command_digest`；过程 `ops_lock_execution_auth`、`ops_approve_plan`、`ops_plan_transition`、`ops_event_append`、`ops_budget_apply`、`ops_run_lifecycle` —— 全部 `SQL SECURITY DEFINER`、定义者同一 `ops_definer@%`、体内 ⛔ 无 `COMMIT`/`ROLLBACK`/`START TRANSACTION`（事务边界由调用方承载，03 §5.1 三条验收之②）
+- 🔴 本批 ⛔ 顺手做的一件：`GRANT EXECUTE ON PROCEDURE mall.ops_lock_execution_auth TO <portal 应用账号>`（v1.8「portal 仅 EXECUTE」）——它不属于 ops 三账号账本，随 M6 开工单独成批登记
+
+**执行件**（先登记再发；两份都已入 git，台账锁 sha256 而非抄全文）：
+
+| 执行件 | 字节 | sha256 前 12 | 行数 | 提交 |
+|---|---|---|---|---|
+| `document/sql/upgrade-ops-tables.sql` | 25,465 | 633795634ff0 | 261 | `389e70b9` |
+| `document/sql/upgrade-ops-user.sql` | 124,066 | 74c6a82c0e35 | 1,764 | `ea0f307d` |
+
+**回滚**（严格逆序，⛔ 顺序反了会撞依赖）：`DROP FUNCTION ops_compute_command_digest` → `DROP PROCEDURE ops_run_lifecycle, ops_budget_apply, ops_event_append, ops_plan_transition, ops_approve_plan, ops_lock_execution_auth` → `DROP TABLE ops_reconcile_receipt, ops_diagnosis_event, ops_fault_injection, ops_audit_event, ops_repair_execution, ops_repair_plan, ops_diagnosis_run, ops_incident_evidence, ops_incident` → `DROP USER ops_definer@'%', ops_writer_admin@'%', ops_writer@'%', ops_reader@'%'`。夹具侧还原 = `MallMysqlContainer`（90→81、摘脚本）、`AdminItMiddleware`（92→83、摘脚本）、`OpsSchemaGuardIT`/`OpsAccountGuardIT` 两枚新类删除。
+
+**卡面偏离一条（如实记）**：卡 M1 十三轮 ⑯ 要「`SHOW CREATE PROCEDURE ops_run_lifecycle` 全文进本台账」。全文 ≈270 行、与执行件逐字同源 ⇒ 台账改记**执行件路径 + sha256 + 提交号**，执行后另附 `SHOW CREATE PROCEDURE` 输出的行数与摘要哈希（MySQL 会重排格式，两者哈希不相等属预期，锁的是「发出去的就是这份文件」）。全文见执行件 §3。
+
+**步① 当场新做备份**（04:27:08，⛔ 不引用昨天那份）：`bash document/sh/local-backup.sh` ⇒ **exit 0**，五段全 OK —— mysql `mall-2026-10-15.sql.gz` **73,027 B / 对象数 85（期望 85）**、nacos 4,199 B / dataId 7、mongo 2,604 B、minio 20,063,065 B / 对象 239、es 六索引结构读数。⚠️ 首跑（04:23:26）是 **exit 2**：`cm-nacos`/`cm-mongo`/`cm-es` 没起被跳过 ⇒ 判「这一份不完整」，⛔ 拿它当回滚点；把三件起点才取到 exit 0（这三件由本会话起，用完停净）。
+
+**步② 登记** = 本节（先登记再发；两份执行件的字节与哈希在发之前就已落账）。
+
+**步③ 执行与两栏验证**（04:3x，两份脚本走 `mysql` CLI 发到本机 `cm-mysql` 的 `mall`，⛔ 跨库跨实例）：
+**① 结构栏**：tables 脚本 rc=0 ⇒ `information_schema.tables where table_schema='mall' and table_name like 'ops\_%'` = **9**（逐表名点齐）；总表数 **85 → 94**；`TABLE_CONSTRAINTS` 里 `constraint_type='CHECK' and enforced='YES'` = **4**（🔴 卡十轮 ⑬ 那条「小版本未实测前记 🟡」在现库侧就地转 ✅：本机 `cm-mysql` = 8.0.46，CHECK 强制）。
+**② 例程栏**：`ROUTINES` 在册 = **6 过程 + 1 函数**（`ops_approve_plan`/`ops_budget_apply`/`ops_event_append`/`ops_lock_execution_auth`/`ops_plan_transition`/`ops_run_lifecycle` + `ops_compute_command_digest`）；`definer/security_type` 去重后只有一值 **`ops_definer@%` / `DEFINER`**；`routine_definition` 里含 `COMMIT`/`ROLLBACK`/`START TRANSACTION` 的枚数 = **0**（DEFINER 三条之②在现库上现证）；`mysql.procs_priv` = **12 行**（定义者 7 + `ops_writer` 3 + `ops_writer_admin` 2）；`SHOW CREATE PROCEDURE mall.ops_run_lifecycle` 输出 **8,956 B / sha256 前 12 = `3d87bfdc1f19`**（`-N -B` 把换行折成 `
+`，所以行数指标无意义，字节与哈希才是；全文即执行件 §3）。
+**③ 账号与权限栏**：`mysql.user` 四枚在位且 `account_locked` = `ops_definer Y` / 三枚运行账号 `N`；`COLUMN_PRIVILEGES`（表级同法）行数 = `ops_writer 41` / `ops_writer_admin 32` / `ops_definer 24`，表级 = `ops_reader 11`（正是 03 §5 那 11 条 SELECT 白名单）/ `ops_writer 10` / `ops_writer_admin 12` / `ops_definer 7`；**库级 `SCHEMA_PRIVILEGES` 对 ops 账号 = 0 行**；`USER_PRIVILEGES` 只有四行 `USAGE`（每号默认，⛔ 任何全局权限）；角色侧 `role_edges`/`default_roles`/`global_grants` 对 ops 相关 = 0 行（脚本 §5 的 `PASS 登录不激活任何角色` 同口径）。
+**④ 内容栏**：两份执行件对非 `ops_*` 对象 **零条写语句**（`grep -iE "^\s*(UPDATE|DELETE|ALTER|DROP|TRUNCATE).*（oms_|pms_|ums_|cms_)"` 两份文件 = 零命中）⇒ 备份里那 85 张业务表无一行被动；红线复核 `pms_sku_stock` **`id=98 lock_stock=-24` / `id=102 lock_stock=-8` 逐字节仍在位**（AGENTS.md §2 的一手证据未被清洗）。
+**⑤ 脚本自带闸（03 §5.2 六条的后置校验族在真库上实跑）**：stdout **FAIL 计数 = 0**，四道总闸全中：`PASS 可以继续 §5`、`PASS 先撤后授`、`PASS 对照表全过`（54 行映射 / 12 行阳性对照）、`PASS 登录不激活任何角色`。
+**⑥ 工装自纠两条**：验证查询里我把列名写成 `enforcement`（真列 = `ENFORCED`）与 `group by 2` 引别名（1056）⇒ 都改对后取到上面读数；`pms_sku_stock` 的定位列是 `id` 不是 `sku_id`。MO-M1a2 日志那句「enforcement 位在 `TABLE_CONSTRAINTS.ENFORCEMENT`」按实测更正为 **`ENFORCED`**。
+
+**步④ 临时件处置**：注入口令后的 `user.injected.sql`（含真口令）与备份/读数件一律留在 gitignore 的 `.qoder-tmp/m1d/`（照批332/批348 先例**不删**，⛔ 口令件进 git 或进对话）；`H:\mall-cloud-backup\daily6-10-15\` 那份 exit 0 备份照留 14 天。
