@@ -344,7 +344,7 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
 -- 🔴 实测：`SELECT ... FOR UPDATE` 除表级 SELECT 外还需 UPDATE/DELETE/LOCK TABLES 之一 ⇒ 给**列级 UPDATE** 即可（已实测够）
 INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-60', "GRANT SELECT, UPDATE (status, approved_by, approved_at, approved_command_digest, approval_eligible) ON mall.ops_repair_plan TO 'ops_definer'@'%'"),
- ('grant', 'G-61', "GRANT SELECT, UPDATE (hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, model_version, status, finished_at, worker_owner, lease_until, heartbeat_at, fence, last_event_seq, budget_limit, budget_reserved, budget_settled, budget_overrun) ON mall.ops_diagnosis_run TO 'ops_definer'@'%'"),
+ ('grant', 'G-61', "GRANT SELECT, UPDATE (hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, model_version, status, finished_at, worker_owner, lease_until, heartbeat_at, fence, last_event_seq, budget_limit, budget_currency, budget_reserved, budget_settled, budget_overrun) ON mall.ops_diagnosis_run TO 'ops_definer'@'%'"),
  ('grant', 'G-62', "GRANT SELECT, INSERT ON mall.ops_diagnosis_event TO 'ops_definer'@'%'"),
  ('grant', 'G-63', "GRANT SELECT, INSERT ON mall.ops_audit_event TO 'ops_definer'@'%'"),
  ('grant', 'G-64', "GRANT SELECT, UPDATE (fence) ON mall.ops_repair_execution TO 'ops_definer'@'%'");
@@ -422,7 +422,7 @@ SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;
 DROP FUNCTION IF EXISTS `mall`.`ops_compute_command_digest`;
 DELIMITER $$
 CREATE DEFINER = `ops_definer`@`%` FUNCTION `mall`.`ops_compute_command_digest`(p_plan_id BIGINT UNSIGNED)
-RETURNS CHAR(64)
+RETURNS CHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 LANGUAGE SQL
 NOT DETERMINISTIC
 READS SQL DATA
@@ -430,8 +430,8 @@ SQL SECURITY DEFINER
 COMMENT '命令摘要唯一实现（digest_algo_version=v1，字节级编码规则见 03 §5.1 v1.14 八条）：纯读、⛔ 无写副作用、形状/类型/标度超出 v1 当场拒；批准写摘要与执行前重算比对共用同一枚'
 BEGIN
   /** 从计划行本身按 v1 规则编成唯一字节串再取 SHA2(串,256)；给 ops_approve_plan 批准时写摘要、给执行前核验重算比对，⛔ 不写任何列 */
-  DECLARE v_algo_ver  VARCHAR(8)        DEFAULT 'v1';   /* 【硬】 摘要规则版本号 = 规范化串串首前缀 `v<d>`；升版 ⇒ 旧已批准摘要一律判不匹配（03 §5.2-7），⛔ 静默兼容 */
-  DECLARE v_action    VARCHAR(64)       DEFAULT NULL;
+  DECLARE v_algo_ver  VARCHAR(8) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci        DEFAULT 'v1';   /* 【硬】 摘要规则版本号 = 规范化串串首前缀 `v<d>`；升版 ⇒ 旧已批准摘要一律判不匹配（03 §5.2-7），⛔ 静默兼容 */
+  DECLARE v_action    VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci       DEFAULT NULL;
   DECLARE v_params    JSON              DEFAULT NULL;
   DECLARE v_precond   JSON              DEFAULT NULL;
   DECLARE v_incident  BIGINT UNSIGNED   DEFAULT NULL;
@@ -439,15 +439,15 @@ BEGIN
   DECLARE v_risk      TINYINT           DEFAULT NULL;
   DECLARE v_found     INT               DEFAULT 1;
   DECLARE v_json      JSON              DEFAULT NULL;
-  DECLARE v_key       VARCHAR(255)      DEFAULT NULL;
-  DECLARE v_path      VARCHAR(600)      DEFAULT NULL;
-  DECLARE v_jt        VARCHAR(16)       DEFAULT NULL;
-  DECLARE v_txt       MEDIUMTEXT        DEFAULT NULL;
-  DECLARE v_val       MEDIUMTEXT        DEFAULT NULL;
-  DECLARE v_label     VARCHAR(8)        DEFAULT NULL;   /* 类型标签固定五枚：INT / DEC / STR / ENUM / JSONC（ABSENT 与 NULL 是三态标记） */
-  DECLARE v_seg       MEDIUMTEXT        DEFAULT NULL;
-  DECLARE v_enc       MEDIUMTEXT        DEFAULT '';
-  DECLARE v_canon     MEDIUMTEXT        DEFAULT NULL;
+  DECLARE v_key       VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci      DEFAULT NULL;
+  DECLARE v_path      VARCHAR(600) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci      DEFAULT NULL;
+  DECLARE v_jt        VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci       DEFAULT NULL;
+  DECLARE v_txt       MEDIUMTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci        DEFAULT NULL;
+  DECLARE v_val       MEDIUMTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci        DEFAULT NULL;
+  DECLARE v_label     VARCHAR(8) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci        DEFAULT NULL;   /* 类型标签固定五枚：INT / DEC / STR / ENUM / JSONC（ABSENT 与 NULL 是三态标记） */
+  DECLARE v_seg       MEDIUMTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci        DEFAULT NULL;
+  DECLARE v_enc       MEDIUMTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci        DEFAULT '';
+  DECLARE v_canon     MEDIUMTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci        DEFAULT NULL;
   DECLARE v_num       DECIMAL(20,4)     DEFAULT NULL;
   DECLARE v_doc_i     INT               DEFAULT 0;
   DECLARE v_i         INT               DEFAULT 0;
@@ -605,22 +605,25 @@ CREATE DEFINER = `ops_definer`@`%` PROCEDURE `mall`.`ops_lock_execution_auth`(
   IN p_order_id      BIGINT UNSIGNED,
   IN p_expect_fence  INT UNSIGNED)
   SQL SECURITY DEFINER
-  COMMENT '执行授权锁：锁执行行并逐条核对 plan_id/plan_version/order_id/action/fence，以结果集返回全部冻结执行依据；给 portal 在订单事务第一步调用，⛔ 不改任何列'
+  COMMENT '执行授权锁：锁执行行并逐条核对 plan_id/plan_version/order_id/action/fence，以结果集返回全部冻结执行依据；给 portal 在订单事务第一步调用，⛔ 不改任何列；行取不到 ⇒ NO_SUCH_EXECUTION 且 auth_ok=0（失败关闭，⛔ 空依据放行）'
 BEGIN
   /** 锁执行行 + 核对冻结依据 + 返回快照：portal 的唯一执行依据来源（v1.9 ③ 锁持续到调用方事务结束） */
   DECLARE v_found    INT DEFAULT 1;
   DECLARE v_plan_id  BIGINT UNSIGNED;
   DECLARE v_version  INT;
   DECLARE v_order_id BIGINT UNSIGNED;
-  DECLARE v_action   VARCHAR(64);
+  DECLARE v_action   VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
   DECLARE v_status   TINYINT;
   DECLARE v_fence    INT UNSIGNED;
-  DECLARE v_digest   CHAR(64);
+  DECLARE v_digest   CHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
   DECLARE v_snap     JSON;
   DECLARE v_pre      JSON;
-  DECLARE v_idem     VARCHAR(96);
-  DECLARE v_code     VARCHAR(32);
-  DECLARE v_reason   VARCHAR(191);
+  DECLARE v_idem     VARCHAR(96) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+  DECLARE v_code     VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+  DECLARE v_reason   VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+  -- D-M1e-3：SELECT ... INTO 取不到行时只发 NOT FOUND 告警，不加守卫则 v_found 恒 1、
+  -- 下面那串 <> 全成 NULL ⇒ CONCAT_WS 回空串 ⇒ 被误判成「五项全中」而返回 AUTH_OK（静默成功）。
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_found = 0;
 
   SELECT `plan_id`, `plan_version`, `order_id`, `action`, `status`, `fence`,
          `params_digest`, `params_snapshot`, `preconditions_snapshot`, `idempotency_key`
@@ -661,7 +664,7 @@ DELIMITER $$
 CREATE DEFINER = `ops_definer`@`%` PROCEDURE `mall`.`ops_approve_plan`(
   IN p_plan_id           BIGINT UNSIGNED,
   IN p_expected_version  INT,
-  IN p_approver          VARCHAR(64))
+  IN p_approver          VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
   SQL SECURITY DEFINER
   COMMENT '批准计划：锁行→断言 status=3 且版本匹配 且摘要为空 且资格位=1→调唯一摘要函数→四列一原子条件写并消费资格位；给 mall-admin(ops_writer_admin) 的 approve 端点'
 BEGIN
@@ -670,12 +673,12 @@ BEGIN
   DECLARE v_status   TINYINT;
   DECLARE v_version  INT;
   DECLARE v_elig     TINYINT;
-  DECLARE v_digest   CHAR(64);
+  DECLARE v_digest   CHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
   DECLARE v_incident BIGINT UNSIGNED;
-  DECLARE v_new      CHAR(64);
+  DECLARE v_new      CHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
   DECLARE v_rc       INT DEFAULT 0;
-  DECLARE v_code     VARCHAR(32);
-  DECLARE v_reason   VARCHAR(191);
+  DECLARE v_code     VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+  DECLARE v_reason   VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_found = 0;
 
   SELECT `status`, `version`, `approval_eligible`, `approved_command_digest`, `incident_id`
@@ -747,8 +750,8 @@ CREATE DEFINER = `ops_definer`@`%` PROCEDURE `mall`.`ops_plan_transition`(
   IN p_plan_id     BIGINT UNSIGNED,
   IN p_from_status TINYINT,
   IN p_to_status   TINYINT,
-  IN p_actor       VARCHAR(64),
-  IN p_reason      VARCHAR(500))
+  IN p_actor       VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  IN p_reason      VARCHAR(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
   SQL SECURITY DEFINER
   COMMENT '计划状态迁移（批准之外的一切迁移）：断言申报从态==实际态→按 03 §4.1 判「从态→到态」合法边→条件更新+同事务审计；资格位只在 2→3 发、驳回/转 STALE 收回；给 mall-admin(ops_writer_admin)'
 BEGIN
@@ -758,10 +761,10 @@ BEGIN
   DECLARE v_elig       TINYINT      DEFAULT NULL;
   DECLARE v_incident   BIGINT UNSIGNED DEFAULT NULL;
   DECLARE v_elig_after TINYINT      DEFAULT NULL;
-  DECLARE v_name       VARCHAR(24)  DEFAULT NULL;
+  DECLARE v_name       VARCHAR(24) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci  DEFAULT NULL;
   DECLARE v_rc         INT          DEFAULT 0;
-  DECLARE v_code       VARCHAR(32)  DEFAULT NULL;
-  DECLARE v_reason     VARCHAR(191) DEFAULT NULL;
+  DECLARE v_code       VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci  DEFAULT NULL;
+  DECLARE v_reason     VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_found = 0;
 
   SELECT `status`, `approval_eligible`, `incident_id`
@@ -835,26 +838,26 @@ DROP PROCEDURE IF EXISTS `mall`.`ops_event_append`;
 DELIMITER $$
 CREATE DEFINER = `ops_definer`@`%` PROCEDURE `mall`.`ops_event_append`(
   IN p_run_id     BIGINT UNSIGNED,
-  IN p_owner      VARCHAR(64),
+  IN p_owner      VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
   IN p_fence      INT UNSIGNED,
-  IN p_event_type VARCHAR(48),
-  IN p_agent_id   VARCHAR(32),
-  IN p_task_id    VARCHAR(48),
+  IN p_event_type VARCHAR(48) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  IN p_agent_id   VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  IN p_task_id    VARCHAR(48) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
   IN p_payload    JSON)
   SQL SECURITY DEFINER
   COMMENT '普通事件追加唯一入口：锁 run 行→所有权三件套(worker_owner + lease_until>NOW() + fence)成立才把 last_event_seq+1 并与事件行同事务提交；给 mall-ai worker(p_owner 取自进程身份 mall.ops.worker-id)；失权旧 worker 得「未持有租约」且 0 行插入'
 BEGIN
   /** 序号 + 事件同事务（⛔ 出现「事件插了、水位没动」的半提交）；⛔ 本过程不写任何账务列 */
   DECLARE v_found    INT          DEFAULT 1;
-  DECLARE v_owner    VARCHAR(64)  DEFAULT NULL;
+  DECLARE v_owner    VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci  DEFAULT NULL;
   DECLARE v_lease    DATETIME     DEFAULT NULL;
   DECLARE v_fence    INT UNSIGNED DEFAULT NULL;
   DECLARE v_seq      BIGINT UNSIGNED DEFAULT NULL;
   DECLARE v_status   TINYINT      DEFAULT NULL;
   DECLARE v_new_seq  BIGINT UNSIGNED DEFAULT NULL;
   DECLARE v_rc       INT          DEFAULT 0;
-  DECLARE v_code     VARCHAR(32)  DEFAULT NULL;
-  DECLARE v_reason   VARCHAR(191) DEFAULT NULL;
+  DECLARE v_code     VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci  DEFAULT NULL;
+  DECLARE v_reason   VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_found = 0;
 
   SELECT `worker_owner`, `lease_until`, `fence`, `last_event_seq`, `status`
@@ -906,7 +909,7 @@ DELIMITER $$
 CREATE DEFINER = `ops_definer`@`%` PROCEDURE `mall`.`ops_run_lifecycle`(
   IN p_run_id         BIGINT UNSIGNED,
   IN p_op             TINYINT,
-  IN p_caller_owner   VARCHAR(64),
+  IN p_caller_owner   VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
   IN p_lease_seconds  INT,
   IN p_expect_fence   INT UNSIGNED,
   IN p_final_status   TINYINT,
@@ -917,7 +920,7 @@ BEGIN
   /** 四路合一：run 的 status/worker_owner/lease_until/heartbeat_at/fence 都不在任何运行账号的列级清单内 ⇒ 除本过程无第二条写路径 */
   DECLARE v_found     INT          DEFAULT 1;
   DECLARE v_status    TINYINT      DEFAULT NULL;
-  DECLARE v_owner     VARCHAR(64)  DEFAULT NULL;
+  DECLARE v_owner     VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci  DEFAULT NULL;
   DECLARE v_lease     DATETIME     DEFAULT NULL;
   DECLARE v_fence     INT UNSIGNED DEFAULT NULL;
   DECLARE v_seq       BIGINT UNSIGNED DEFAULT NULL;
@@ -925,10 +928,10 @@ BEGIN
   DECLARE v_new_fence INT UNSIGNED DEFAULT NULL;
   DECLARE v_rc        INT          DEFAULT 0;
   DECLARE v_ev_rc     INT          DEFAULT 0;
-  DECLARE v_event_type VARCHAR(48) DEFAULT NULL;
+  DECLARE v_event_type VARCHAR(48) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
   DECLARE v_terminal   INT         DEFAULT 0;
-  DECLARE v_code      VARCHAR(32)  DEFAULT NULL;
-  DECLARE v_reason    VARCHAR(191) DEFAULT NULL;
+  DECLARE v_code      VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci  DEFAULT NULL;
+  DECLARE v_reason    VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_found = 0;
 
   SELECT `status`, `worker_owner`, `lease_until`, `fence`, `last_event_seq`
@@ -1074,10 +1077,10 @@ CREATE DEFINER = `ops_definer`@`%` PROCEDURE `mall`.`ops_budget_apply`(
   IN p_run_id               BIGINT UNSIGNED,
   IN p_fence                INT UNSIGNED,
   IN p_op                   TINYINT,
-  IN p_reservation_id       VARCHAR(64),
+  IN p_reservation_id       VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
   IN p_amount               DECIMAL(10,4),
-  IN p_price_table_version  VARCHAR(32),
-  IN p_fx_rate_version      VARCHAR(32))
+  IN p_price_table_version  VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  IN p_fx_rate_version      VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
   SQL SECURITY DEFINER
   COMMENT '预算唯一入口（1 预留 / 2 结算 / 3 释放 / 4 待核账 / 5 改上限）：budget_event_kind 由 op 映射、⛔ 调用者填；预留走上限守卫，结算超额也照实入账并同事务置持久停止位，op=5 是 budget_limit 唯一写入口且受四道门约束；给 mall-ai(ops_writer)'
 BEGIN
@@ -1085,17 +1088,17 @@ BEGIN
   DECLARE v_found     INT          DEFAULT 1;
   DECLARE v_status    TINYINT      DEFAULT NULL;
   DECLARE v_fence     INT UNSIGNED DEFAULT NULL;
-  DECLARE v_owner     VARCHAR(64)  DEFAULT NULL;
+  DECLARE v_owner     VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci  DEFAULT NULL;
   DECLARE v_lease     DATETIME     DEFAULT NULL;
   DECLARE v_seq       BIGINT UNSIGNED DEFAULT NULL;
   DECLARE v_limit     DECIMAL(10,4) DEFAULT NULL;
-  DECLARE v_currency  CHAR(3)      DEFAULT NULL;
+  DECLARE v_currency  CHAR(3) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci      DEFAULT NULL;
   DECLARE v_reserved  DECIMAL(10,4) DEFAULT NULL;
   DECLARE v_settled   DECIMAL(10,4) DEFAULT NULL;
   DECLARE v_overrun   TINYINT      DEFAULT NULL;
   DECLARE v_new_seq   BIGINT UNSIGNED DEFAULT NULL;
   DECLARE v_kind      TINYINT      DEFAULT NULL;   /* 由 op 映射：1→1 2→2 3→3 4→4；op=5 非账务（NULL） */
-  DECLARE v_event_type VARCHAR(32) DEFAULT NULL;
+  DECLARE v_event_type VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
   DECLARE v_res_here  INT          DEFAULT 0;   /* 本 run 内该预留号的 kind=1 轨迹 */
   DECLARE v_set_here  INT          DEFAULT 0;
   DECLARE v_rel_here  INT          DEFAULT 0;
@@ -1111,8 +1114,8 @@ BEGIN
   DECLARE v_rc        INT          DEFAULT 0;
   DECLARE v_ev_rc     INT          DEFAULT 0;
   DECLARE v_aud_rc    INT          DEFAULT 0;
-  DECLARE v_code      VARCHAR(32)  DEFAULT NULL;
-  DECLARE v_reason    VARCHAR(191) DEFAULT NULL;
+  DECLARE v_code      VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci  DEFAULT NULL;
+  DECLARE v_reason    VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_found = 0;
 
   SELECT `status`, `fence`, `worker_owner`, `lease_until`, `last_event_seq`,
@@ -1549,6 +1552,7 @@ INSERT INTO `mall`.`ops_priv_map_tmp` (grantee, table_name, column_name, pchanne
  ('ops_writer_admin','ops_repair_execution','fence','Update','present','G-48 列级 UPDATE'),
  -- 定义者：过程体需要的列必须给到（否则任何调用者都报 1142/1370）
  ('ops_definer','ops_repair_plan','status','Update','present','G-60 §3.3/§3.4 的条件写'),
+ ('ops_definer','ops_diagnosis_run','budget_currency','Update','present','G-61 op=5 四道门里同事务写币种（D-M1e-2 补漏：缺它则成功支路 1143）'),
  ('ops_definer','ops_repair_execution','fence','Update','present','G-64 列级 UPDATE 即够 SELECT FOR UPDATE（实测）'),
  ('ops_definer','ops_diagnosis_event','event_class','Insert','present','G-62 表级 INSERT（账务事件）'),
  ('ops_definer','ops_incident','status','Update','absent','定义者⛔ 碰 incident（最小权限自证）'),
@@ -1631,6 +1635,30 @@ SELECT (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='m
        (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'
          AND ROUTINE_NAME IN ('ops_preflight_tmp','ops_priv_executor_tmp')) AS tmp_tools_still_present_expected_2,
        (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall') AS all_routines_in_mall_expected_9;
+
+-- 🔴 例程字符序「三件同批」闸（D-M1e2-1；M1f 只量 COLLATION_CONNECTION 就宣布「对象可用」是假绿，口径已改成三件同批）
+--   ① PARAMETERS.COLLATION_NAME = 形参/返回值的真字符序（**跟的是库默认，不跟 collation_connection**，本批实测）
+--   ② ROUTINES.COLLATION_CONNECTION = §3 开头 SET NAMES 钉的那枚
+--   ③ 库默认只作**对照**用：它若是 0900 而 ① 仍全 unicode_ci ⇒ 证明对象不再依赖「这台机的库默认恰好对」这种运气
+SELECT (SELECT COUNT(*) FROM information_schema.PARAMETERS
+         WHERE SPECIFIC_SCHEMA='mall' AND COLLATION_NAME IS NOT NULL)          AS string_iface_expected_12,
+       (SELECT COUNT(*) FROM information_schema.PARAMETERS
+         WHERE SPECIFIC_SCHEMA='mall' AND COLLATION_NAME IS NOT NULL
+           AND COLLATION_NAME <> 'utf8mb4_unicode_ci')                          AS wrong_collation_iface_expected_0,
+       (SELECT GROUP_CONCAT(DISTINCT COLLATION_CONNECTION) FROM information_schema.ROUTINES
+         WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME LIKE 'ops_%'
+           AND ROUTINE_NAME NOT LIKE '%\_tmp')                                  AS routine_cc_expected_unicode_ci,
+       (SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA
+         WHERE SCHEMA_NAME='mall')                                              AS db_default_只作对照,
+       (SELECT GROUP_CONCAT(DISTINCT COLLATION_NAME) FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA='mall' AND TABLE_NAME LIKE 'ops_%'
+           AND COLLATION_NAME IS NOT NULL)                                      AS ops_columns_expected_unicode_ci;
+
+-- 🔴 真调用一发（三件同批的第三件：⛔ 拿 SHOW CREATE 当「可用」）——传一个⛔ 不存在的 execution_id，
+--    这一发同时是 D-M1e-3 的读数：期望 auth_code=NO_SUCH_EXECUTION 且 auth_ok=0（修复前这里回 AUTH_OK / auth_ok=1 且依据全 NULL）。
+--    口径：本脚本把结果集打回执行方，勾账由执行会话对本日志输出做（判据 = 该列逐字等于 NO_SUCH_EXECUTION），
+--    行为级断言在 OpsRoutineBehaviorIT 里做（AGENTS.md §6.1 阳性对照 = 同一条 CALL 换成真实在位的行）。
+CALL `mall`.`ops_lock_execution_auth`(18446744073709551615, 1, 1, 1, 0);
 
 -- EXECUTE 逐枚对账（运行账号只许 EXECUTE；定义者自己也要 EXECUTE，⛔ 否则任何调用者含 root 都报 1370）
 -- 真源 = `mysql.procs_priv`（🔴 本批实测 `information_schema.ROUTINE_PRIVILEGES` 在 8.0.46 里不存在 ⇒ 见 §5-① 的口径注）
