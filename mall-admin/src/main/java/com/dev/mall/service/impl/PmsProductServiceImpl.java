@@ -96,6 +96,9 @@ public class PmsProductServiceImpl implements PmsProductService {
         int count;
         //批336 · 阶梯价占位行 = 整件免单，所以建任何关联行之前先拒（口径与 update() 共用 assertLadderRowsUsable）
         assertLadderRowsUsable(productParam.getProductLadderList());
+        //批350 · SKU 数上限门：批349 现证 create 无此门而 update 有 ⇒ >100 SKU 的商品「建得进、改不动」。
+        // 统一口径：建单也在任何写之前拒（与 update() 共用同一把门，见 assertSkuCountWithinProductCap）
+        assertSkuCountWithinProductCap(productParam.getSkuStockList());
         //创建商品
         PmsProduct product = productParam;
         product.setId(null);
@@ -306,6 +309,18 @@ public class PmsProductServiceImpl implements PmsProductService {
      *
      * <p>只校验**提交了**的行：null / 空列表按「这次不动阶梯价」处理，与 {@link #replaceOnlyWhenSubmitted} 同口径。
      */
+    /**
+     * 单个商品的 SKU 数上限门（create 与 update 共用同一把，口径不许各写一套）。
+     * 上限值 `MAX_SKU_PER_PRODUCT` 与用户拍板的安全阈值同族（母仓 `docs/security-review.md:184` 的「单次 SKU 上限 100」）。
+     * 🔴 批350 补的正是 create 这一侧：批349 现证 create 无门而 update 有 ⇒ >100 SKU 的商品「建得进、改不动」
+     * （建单成功，之后商品编辑页整单保存恒被 update 侧同一条上限拒）。
+     */
+    static void assertSkuCountWithinProductCap(List<PmsSkuStock> skuList) {
+        if (!CollectionUtils.isEmpty(skuList) && skuList.size() > MAX_SKU_PER_PRODUCT) {
+            Asserts.fail("单个商品提交的 SKU 数量过多，上限 " + MAX_SKU_PER_PRODUCT + " 条");
+        }
+    }
+
     static void assertLadderRowsUsable(List<PmsProductLadder> ladderList) {
         if (CollectionUtils.isEmpty(ladderList)) {
             return;
@@ -337,9 +352,7 @@ public class PmsProductServiceImpl implements PmsProductService {
         if (CollectionUtils.isEmpty(currSkuList)) {
             return;
         }
-        if (currSkuList.size() > MAX_SKU_PER_PRODUCT) {
-            Asserts.fail("单个商品提交的 SKU 数量过多，上限 " + MAX_SKU_PER_PRODUCT + " 条");
-        }
+        assertSkuCountWithinProductCap(currSkuList);
         PmsSkuStockExample example = new PmsSkuStockExample();
         example.createCriteria().andProductIdEqualTo(id);
         Map<Long, PmsSkuStock> oriSkuMap = new HashMap<>();
