@@ -66,14 +66,19 @@ final class AdminItMiddleware {
             //    「建视图」那一步报 Table doesn't exist（本轮就是这么红的）。
             //    ⛔ 别以为视图不计数：tableCount 查的是 `information_schema.tables`，**视图也在里面**
             //    ⇒ 79 + 1(T-55) + 1(T-56) + 2(视图) = **83**。（portal 侧的对应数是 78 → 79，只多 T-56 那张表。）
-            "upgrade-t55.sql", "upgrade-t56.sql", "upgrade-t57.sql");
+            "upgrade-t55.sql", "upgrade-t56.sql", "upgrade-t57.sql",
+            // 🔴 MO-M1（MallOps 线）：ops 九表，与 mall-portal 夹具同一份脚本、同一条理由（整份零 DROP ⇒ 安全）。
+            //    ⛔ 同批不挂 `upgrade-ops-user.sql`（`mall.` 限定的表级授权在 `mall_admin_it` 里跑不动，
+            //    实测 1227/1146 ⇒ 落点待拍，见 `Plan1/AUTOPILOT_STATE.md` §5-Q1）。
+            "upgrade-ops-tables.sql");
 
     /**
      * 与 mall-portal 的 ContainerSmokeIT、mall-search 的 SearchItMiddleware 同一条实测读数：那份夹具是四份 SQL 灌完 = 78 张表。
-     * 🔴 admin 多一份（批24 的 {@code upgrade-es-sync-fail.sql}）⇒ 本模块 79；🔴 批76 再加 2 表 + 2 视图 ⇒ <b>83</b>。
+     * 🔴 admin 多一份（批24 的 {@code upgrade-es-sync-fail.sql}）⇒ 本模块 79；🔴 批76 再加 2 表 + 2 视图 ⇒ <b>83</b>；
+     * 🔴 MO-M1 加 ops 九表 ⇒ <b>92</b>。
      * <strong>别"顺手统一"成一个数</strong>：三个模块各自灌什么不一样，把三处改成同一个数就是拿断言去迁就当假设定。
      */
-    private static final int EXPECTED_TABLES = 83;
+    private static final int EXPECTED_TABLES = 92;
 
     private static volatile boolean started;
 

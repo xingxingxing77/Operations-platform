@@ -56,11 +56,18 @@ final class MallMysqlContainer {
             "upgrade-comment-ai-fail.sql",
             // 🔴 批260 更正：上面这一行**曾被批257 顶掉**（那次是"替换末条"而不是"追加"⇒ 清单少一份脚本、
             //    表数 81→80，portal 全部 IT 在 `ensureSchemaLoaded` 当场抛）。挂它的原始理由照旧见上一条批注。
-            "upgrade-comment-suspicion.sql");
+            "upgrade-comment-suspicion.sql",
+            // 🔴 MO-M1（MallOps 线，卡面「夹具认识新脚本」）：ops 九表 `document/sql/upgrade-ops-tables.sql`。
+            //    整份零 `DROP TABLE`、只有 `CREATE TABLE IF NOT EXISTS` ⇒ 夹具安全；表数 +9 ⇒ 81→**90**。
+            //    ⛔ 同批**没挂** `upgrade-ops-user.sql`：那份是 `mall.` 限定的表级授权，在名为 `mall_it` 的
+            //    夹具库里既没 `CREATE USER` 权限（实测 1227）也授不动不存在的表（实测 1146）——落点待拍，
+            //    读数与三个选项见 `Plan1/AUTOPILOT_STATE.md` §5-Q1。
+            "upgrade-ops-tables.sql");
 
     /** T0 实测读数：MySQL 5.7 的 dump + 若干 upgrade 灌进 mysql:8.0 = 78 张表；🔴 批76 加 T-56 那张表 ⇒ **79**；
-     *  🔴 批142 加 T-53 那张表（抽出来的建表段夹具）⇒ **80**；🔴 批200 加批165 失败账那张表 ⇒ **81** */
-    private static final int EXPECTED_TABLES = 81;
+     *  🔴 批142 加 T-53 那张表（抽出来的建表段夹具）⇒ **80**；🔴 批200 加批165 失败账那张表 ⇒ **81**；
+     *  🔴 MO-M1 加 MallOps 的 ops 九表 ⇒ **90**（`OpsSchemaGuardIT` 逐表点名核对形状） */
+    private static final int EXPECTED_TABLES = 90;
 
     private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
             .withDatabaseName("mall_it")
