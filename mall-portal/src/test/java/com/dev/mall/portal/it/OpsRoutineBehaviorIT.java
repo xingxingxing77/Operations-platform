@@ -81,8 +81,10 @@ class OpsRoutineBehaviorIT {
     private static boolean provisioned;
 
     /**
-     * 🔴 交付态的一手读数（在 @BeforeAll 里、**任何绕行与校正之前**采一次）。
-     * 绕行装上之后这些读数就永久消失了 ⇒ 采集点就是证据点，⛔ 靠测试方法顺序去凑。
+     * 🔴 交付态的一手读数（在 @BeforeAll 里、脚本刚灌完、<b>没有任何环境改动</b>时采一次）。
+     * MO-M1g 之前这里还要「先校正库默认再重灌」才能量到过程行为，那两步现在都撤了：
+     * 交付件已把字符序钉在自己身上（11 枚字符串形参 + 1 枚函数返回值 + 35 枚字符串局部变量 = 47 处显式钉），守卫容器的库默认照旧是镜像默认
+     * {@code utf8mb4_0900_ai_ci} ⇒ <b>这一档正是真库以外的任何机器</b>，量到的才是可移植的读数。
      */
     private static String shippedDbDefaultCollation;
     private static String shippedRoutineCollation;
@@ -95,9 +97,10 @@ class OpsRoutineBehaviorIT {
     private static String shippedMissingExecAuthCode;
     private static String shippedMissingExecAuthOk;
     private static String shippedMissingExecFrozenPlan;
-    /** 库默认校正 + 逐字重灌之后的对照读数（证明「红因是库默认，不是判据写坏」）。 */
-    private static String correctedParamCollation;
-    private static String correctedAppendCode;
+    /** 字符串形参 + 函数返回值的枚数（钉字符序的对象集口径，⛔ 只数 ROUTINES 会漏掉返回值那一枚）。 */
+    private static String shippedStringInterfaceCount;
+    /** 与 {@code ops_%} 列排序规则不同值的接口枚数 —— 修复后必须为 0（修复前 = 12 全不一致）。 */
+    private static String shippedCollationMismatchCount;
 
     /** 过程体内出现即算「自己管事务」的语句；只统计剥掉注释之后的命中。 */
     private static final Pattern TXN_STMT = Pattern.compile(
@@ -116,10 +119,6 @@ class OpsRoutineBehaviorIT {
                     + " WHERE SCHEMA_NAME='mall'");
             applyUserScriptWithFreshPasswords();
             collectShippedStateDefectReadings();
-            alignContainerDbDefaultToGateDb();
-            applyUserScriptWithFreshPasswords();
-            collectCorrectedStateReadings();
-            grantDefinerBudgetCurrency();
         } catch (SQLException | java.io.IOException e) {
             throw new IllegalStateException("ops 守卫容器初始化失败（" + e.getClass().getSimpleName() + "）："
                     + e.getMessage(), e);
@@ -187,20 +186,30 @@ class OpsRoutineBehaviorIT {
     }
 
     /**
-     * 采**交付态**的三处缺陷读数（这一步必须排在任何绕行之前：装上绕行之后这些读数就永久消失了）。
-     * 领取那一路不含「列 vs 入参」的字符串比较，交付态也跑得动 ⇒ 用它当 1271 的对照底。
+     * 采**交付态**的三处回归读数（这一步必须排在任何环境改动之前 —— 现在根本没有环境改动这一步了，
+     * 采集点 = 脚本灌完的那一刻）。
+     * 领取那一路不含「列 vs 入参」的字符串比较，修复前后都跑得动 ⇒ 用它当调用链本身的对照底。
      */
     private static void collectShippedStateDefectReadings() throws SQLException {
         shippedRoutineCollation = scalar("SELECT GROUP_CONCAT(DISTINCT COLLATION_CONNECTION)"
                 + " FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'");
         shippedParamCollation = scalar("SELECT COALESCE(GROUP_CONCAT(DISTINCT COLLATION_NAME),'(无字符形参)')"
                 + " FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA='mall'");
+        // 🔴 三件同批的另外两件：接口枚数 + 与 ops 列排序规则不一致的接口枚数（M1f 只量 COLLATION_CONNECTION 就宣布
+        //    「对象可用」是假绿，承重列是 PARAMETERS.COLLATION_NAME；本批再补一条：⛔ 只数例程枚数会漏返回值那一枚）
+        shippedStringInterfaceCount = scalar("SELECT COUNT(*) FROM information_schema.PARAMETERS"
+                + " WHERE SPECIFIC_SCHEMA='mall' AND COLLATION_NAME IS NOT NULL");
+        shippedCollationMismatchCount = scalar("SELECT COUNT(*) FROM information_schema.PARAMETERS pa"
+                + " WHERE pa.SPECIFIC_SCHEMA='mall' AND pa.COLLATION_NAME IS NOT NULL"
+                + " AND pa.COLLATION_NAME <> (SELECT DISTINCT co.COLLATION_NAME FROM information_schema.COLUMNS co"
+                + "                                    WHERE co.TABLE_SCHEMA='mall' AND co.TABLE_NAME LIKE 'ops\\_%'"
+                + "                                      AND co.COLLATION_NAME IS NOT NULL)");
         shippedColumnCollation = scalar("SELECT GROUP_CONCAT(DISTINCT COLLATION_NAME)"
                 + " FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='mall'"
                 + " AND TABLE_NAME='ops_diagnosis_run' AND COLUMN_NAME='worker_owner'");
         long run = newRun();
         assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code"))
-                .as("交付态：领取那一路（除数值外没有字符串比较）跑得动，否则下面的 1267 说明不了位置")
+                .as("交付态：领取那一路先跑得通，后面那发 append 的读数才说明得了位置")
                 .isEqualTo("CLAIMED");
         shippedAppendError = errorOfCall("ops_writer", writerPwd, "ops_event_append",
                 q1(run), q("worker-A"), "1", q("probe.message"), q("agent"), "NULL", q("{}"));
@@ -215,9 +224,11 @@ class OpsRoutineBehaviorIT {
         shippedMissingExecAuthCode = ghost.get("auth_code");
         shippedMissingExecAuthOk = ghost.get("auth_ok");
         shippedMissingExecFrozenPlan = ghost.get("frozen_plan_id");
-        System.out.println("[缺陷读数-交付态] 容器库默认=" + shippedDbDefaultCollation
+        System.out.println("[交付态读数] 容器库默认=" + shippedDbDefaultCollation
                 + " 例程 collation_connection=" + shippedRoutineCollation
                 + " 形参 collation=" + shippedParamCollation
+                + " 字符接口枚数=" + shippedStringInterfaceCount
+                + " 与 ops 列不一致的接口枚数=" + shippedCollationMismatchCount
                 + " 列 collation=" + shippedColumnCollation
                 + " append=" + trim(shippedAppendError, 170)
                 + " append(root)=" + trim(shippedAppendErrorAsRoot, 170)
@@ -226,7 +237,7 @@ class OpsRoutineBehaviorIT {
                 + "/auth_ok=" + shippedMissingExecAuthOk + "/frozen_plan_id=" + shippedMissingExecFrozenPlan);
     }
 
-    /** 定义者对 run 持有的列级 UPDATE 的**列名**清单（绕行 B 的生效证据；⛔ 拿 PRIVILEGE_TYPE 去断列名是错的）。 */
+    /** 定义者对 run 持有的列级 UPDATE 的**列名**清单（G-61 的生效证据；⛔ 拿 PRIVILEGE_TYPE 去断列名是错的）。 */
     private static String definerUpdateGrantsOnRun() {
         // 🔴 I_S 的 GRANTEE 带单引号（本仓实测 'x'@'%'）⇒ 拿裸名比永远零行＝假绿；这里用 CHAR(39) 剥引号再比
         return scalar("SELECT COALESCE(GROUP_CONCAT(COLUMN_NAME ORDER BY COLUMN_NAME), '')"
@@ -234,49 +245,6 @@ class OpsRoutineBehaviorIT {
                 + " WHERE REPLACE(GRANTEE, CHAR(39), '') = 'ops_definer@%'"
                 + " AND TABLE_SCHEMA='mall' AND TABLE_NAME='ops_diagnosis_run'"
                 + " AND PRIVILEGE_TYPE='Update'");
-    }
-
-    /**
-     * 环境校正（🔴 只动本守卫容器，⛔ 不动交付脚本、⛔ 不动真库）：把容器 `mall` 库的默认排序规则钉成
-     * **判据库那一枚**（本机 `cm-mysql` 的 `mall` 现证 = {@code utf8mb4_unicode_ci}，取证
-     * {@code .qoder-tmp/m1e2/probe1.sql} 第「db default」段），随后把交付脚本**逐字重灌**一次。
-     *
-     * <p>为什么必须这一步：D-M1e2-1 现证形参/返回值的排序规则跟的是**库默认**、⛔ 跟的是例程自己的
-     * {@code collation_connection} ⇒ 同一份脚本在库默认为 0900 的机器上建出来的七枚对象全都不可调用。
-     * 本类的其余各格要量的是**过程行为**，所以要在判据库的形态上量；「脚本没钉库默认」这件事本身
-     * 由 {@link #defectOneRoutineParameterCollationFollowsDatabaseDefault()} 单独固化成一条读数。
-     */
-    private static void alignContainerDbDefaultToGateDb() {
-        assertThat(shippedDbDefaultCollation)
-                .as("前置：未校正前容器库默认就是镜像默认（Testcontainers 不给 mysql:8.0 指定库默认排序规则）")
-                .isEqualTo("utf8mb4_0900_ai_ci");
-        rootExec(java.util.Arrays.asList(
-                "ALTER DATABASE mall CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"));
-        assertThat(scalar("SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='mall'"))
-                .as("校正已生效（不生效的话下面那发对照就是恒真）").isEqualTo("utf8mb4_unicode_ci");
-    }
-
-    /** 校正 + 逐字重灌后的读数：形参排序规则翻过来了，且交付态那发 1267 的同一条 CALL 现在做得成。 */
-    private static void collectCorrectedStateReadings() throws SQLException {
-        correctedParamCollation = scalar("SELECT COALESCE(GROUP_CONCAT(DISTINCT COLLATION_NAME),'(无字符形参)')"
-                + " FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA='mall'");
-        long run = newRun();
-        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code"))
-                .as("重灌后领取仍要跑得动（这一步若红 = 重灌把对象灌坏了，交付态那条对照就作废）").isEqualTo("CLAIMED");
-        correctedAppendCode = append(run, "worker-A", 1, "after-db-default-correction", q("{}")).get("result_code");
-        assertThat(scalar("SELECT COALESCE(GROUP_CONCAT(DISTINCT COLLATION_CONNECTION),'-')"
-                + " FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"))
-                .as("重灌后例程 collation_connection 仍是脚本 §3 钉的 unicode_ci（M1f 那一修没被这一步弄丢）")
-                .isEqualTo("utf8mb4_unicode_ci");
-        System.out.println("[缺陷读数-校正后] 形参 collation=" + correctedParamCollation
-                + " 同一条 append 的过程码=" + correctedAppendCode);
-    }
-
-    /** 绕行 B：补上 G-61 缺的那一枚列授权（只为让 op=5 的四道门能量到成功支路）。 */
-    private static void grantDefinerBudgetCurrency() {
-        rootExec(java.util.Arrays.asList(
-                "GRANT UPDATE (budget_currency) ON mall.ops_diagnosis_run TO 'ops_definer'@'%'"));
-        assertThat(definerUpdateGrantsOnRun()).as("绕行 B 已在本容器生效").contains("budget_currency");
     }
 
     /** 口令四枚只在**第一次**灌时生成；重灌走同一组口令（脚本 §1 是 {@code CREATE USER IF NOT EXISTS}，第二趟不会重置口令）。 */
@@ -1510,69 +1478,77 @@ class OpsRoutineBehaviorIT {
                 q1(exec), q1(plan), "1", "999", "0").get("reason")).contains("order_id 9<>999");
         assertThat(callOn(as(MYSQL.getUsername(), MYSQL.getPassword()), "ops_lock_execution_auth",
                 q1(exec), "424242", "1", "9", "0").get("reason")).contains("plan_id");
-        // ⚠️ 不存在的 execution_id 那一发⛔ 在这里断 NO_SUCH_EXECUTION：交付态它回的是 AUTH_OK ⇒ 单独立在缺陷格里
+        // ⚠️ 不存在的 execution_id 那一发不在本格断（那一条钉在
+        //    regressionThreeMissingExecutionRowFailsClosed()）：这里只管「在位的行必须逐项返回冻结依据」这一侧
         assertThat(rowFingerprint("ops_repair_execution", exec)).isEqualTo(beforeExec);
     }
     // ------------------------------------------------------------------
-    // 交付态缺陷格（三处；一手读数在 @BeforeAll 采集，⛔ 绕行装上之后就量不到了）
+    // 三条缺陷的回归格（MO-M1g 修的是交付脚本；本族把「修好了」钉成读数，⛔ 不再靠环境改动凑绿）
+    // 采集点 = @BeforeAll 里脚本刚灌完那一刻；本类已⛔ 没有 ALTER DATABASE、⛔ 没有补授列这一两步
     // ------------------------------------------------------------------
 
     /**
-     * 🔴 <b>D-M1e2-1（本棒新找到的交付件缺陷：MO-M1f 那一修只修了一半）</b>。
-     * 脚本 §3 开头的 {@code SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci} 确实把七枚对象的
-     * {@code ROUTINES.COLLATION_CONNECTION} 钉成了 {@code utf8mb4_unicode_ci}，但**形参与返回值的排序规则
-     * 跟的是「库的默认排序规则」**（{@code information_schema.PARAMETERS.COLLATION_NAME}）
-     * ⇒ 同一份脚本在库默认为 {@code utf8mb4_0900_ai_ci} 的机器上建出来的对象**照样不可调用**（1267）。
+     * 🔴 <b>D-M1e2-1 的回归</b>：字符串形参、函数返回值、字符串局部变量逐条显式钉
+     * {@code CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci}（47 处）。
      *
-     * <p>判据库（本机 {@code cm-mysql} 的 {@code mall}）库默认现证 = {@code utf8mb4_unicode_ci}
-     * ⇒ 真库侧这条不发作，但那是**运气**：交付件没钉它自己依赖的那个值。
-     * 真库侧同形读数见 {@code .qoder-tmp/m1e2/probe1.sql} 的 PARAMETERS 段（七枚全 utf8mb4_unicode_ci）。
+     * <p>这一族的<b>承重读数不是</b> {@code ROUTINES.COLLATION_CONNECTION}（那是 MO-M1f 选错的列，
+     * 它对了却仍让对象不可调用），而是 {@code PARAMETERS.COLLATION_NAME} —— 交付态它原先跟的是
+     * <b>库默认</b>。守卫容器的库默认<b>刻意保持镜像默认 {@code utf8mb4_0900_ai_ci} 不动</b>：
+     * 这一档正是真库以外的任何机器，钉子有没有钉上只有在这里才量得出来（真库 {@code cm-mysql.mall}
+     * 库默认恰好是 {@code unicode_ci}，修复前那边一律不发作 = 运气，⛔ 拿那边当判据）。
      *
-     * <p>⛔ 别把这格读成「M1f 修错了」——它修对了自己那一半，下面第一行断言就是它的 ✅。
+     * <p>三件同批口径：结构（PARAMETERS/ROUTINES 两列读数）+ 仓内级（脚本原文的钉数）+ 行为（真调用）三件同批出读数。
      */
     @Test
-    void defectOneRoutineParameterCollationFollowsDatabaseDefault() throws Exception {
-        assertThat(shippedRoutineCollation)
-                .as("M1f 那一修在守卫容器同样成立：七枚对象的 collation_connection 去重 = unicode_ci")
-                .isEqualTo("utf8mb4_unicode_ci");
+    void regressionOneRoutineStringInterfaceCollationIsPinnedNotFollowingDatabaseDefault() throws Exception {
+        assertThat(shippedDbDefaultCollation)
+                .as("前置：容器库默认仍是镜像默认（本类⛔ 不再 ALTER DATABASE 去迁就交付件）")
+                .isEqualTo("utf8mb4_0900_ai_ci");
         assertThat(shippedColumnCollation)
                 .as("ops_diagnosis_run.worker_owner 的排序规则（DDL 逐字写的 unicode_ci）")
                 .isEqualTo("utf8mb4_unicode_ci");
-        assertThat(shippedDbDefaultCollation)
-                .as("守卫容器 mall 库的默认排序规则 = 镜像默认（交付脚本⛔ 没钉它）").isEqualTo("utf8mb4_0900_ai_ci");
+        assertThat(shippedRoutineCollation)
+                .as("MO-M1f 那一修照旧成立：例程 collation_connection 去重 = unicode_ci")
+                .isEqualTo("utf8mb4_unicode_ci");
         assertThat(shippedParamCollation)
-                .as("🔴 D-M1e2-1 承重读数：交付态形参/返回值的排序规则跟的是**库默认**，不是 collation_connection")
-                .isEqualTo("utf8mb4_0900_ai_ci");
+                .as("🔴 承重读数翻转：修复前这里 = utf8mb4_0900_ai_ci（跟库默认），现在必须是表那一枚")
+                .isEqualTo("utf8mb4_unicode_ci");
+        assertThat(shippedStringInterfaceCount)
+                .as("字符接口枚数 = 11 枚字符串形参 + 1 枚函数返回值（真源 PARAMETERS，⛔ 数 ROUTINES 会漏返回值）")
+                .isEqualTo("12");
+        assertThat(shippedCollationMismatchCount)
+                .as("🔴 与 ops 列排序规则不同的接口枚数 ⇒ 修复前 = 12，现在必须 0")
+                .isEqualTo("0");
+        // 仓内级证据：交付脚本原文里的钉数，以及那条曾经静默漏网的 RETURNS（工具自报 46 处、实际只落 46 里的 45 处）
+        String script = MallMysqlContainer.readSql(USER_SCRIPT);
+        assertThat(countMatches(Pattern.compile("CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"), script))
+                .as("§3 显式字符序处数 = 11 形参 + 1 返回值 + 35 局部变量").isEqualTo(47);
+        assertThat(script).as("返回值那一枚是工具自报读数里漏过的那一行 ⇒ 单独立一条原文判据")
+                .contains("RETURNS CHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+        // 🔴 行为侧（三件同批的第三件）：原先当场 1267 的两条 CALL，现在两个身份都得跑通
         assertThat(shippedAppendError)
-                .as("🔴 交付态一手读数：真持有者的 append 当场撞排序规则，守卫逻辑压根没跑到")
-                .isNotNull().contains("1267").contains("Illegal mix of collations");
+                .as("修复前 = 1267 Illegal mix of collations（真持有者的 append 压根没跑到守卫逻辑）")
+                .isNull();
         assertThat(shippedAppendErrorAsRoot)
-                .as("同一条 CALL 换 root 发 ⇒ 同一个 1267 ⇒ 与账号/授权无关，是对象本身不可用")
-                .isNotNull().contains("1267");
-        // 🔴 阳性对照一：领取那一路（没有「列 vs 入参」的字符串比较）在交付态跑得动 ⇒ 1267 不是「所有调用都挂」
-        // ⚠️ 1267 的消息只点到两个排序规则名，⛔ 不点列名 ⇒ 别拿「消息里有 worker_owner」当判据
+                .as("同一条换 root 也跑通 ⇒ 与账号无关，原先的 1267 是对象本身不可用")
+                .isNull();
         long run = newRun();
-        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
-        // 🔴 阳性对照二：把容器库默认钉成判据库那一值、脚本**逐字**重灌 ⇒ 同一条 CALL 做得成
-        //    ⇒ 红因收敛到「库默认」这一个变量上：⛔ 判据写坏、⛔ 账号权限、⛔ 过程正文
-        assertThat(correctedParamCollation)
-                .as("校正后形参排序规则翻到表那一侧").isEqualTo("utf8mb4_unicode_ci");
-        assertThat(correctedAppendCode)
-                .as("校正 + 逐字重灌后同一条 append ⇒ APPENDED（交付件正文一字未改）").isEqualTo("APPENDED");
-        assertThat(append(run, "worker-A", 1, "after-correction", q("{}")).get("result_code"))
-                .as("本格自己的现场对照（跑在已校正的容器里）").isEqualTo("APPENDED");
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code"))
+                .as("阳性对照：领取那一路（字符串形参进 WHERE）在库默认=0900 的库里跑得动").isEqualTo("CLAIMED");
+        assertThat(append(run, "worker-A", 1, "regression-one", q("{}")).get("result_code"))
+                .as("同一条 append 现在落 APPENDED（形参与局部变量都钉住了）").isEqualTo("APPENDED");
     }
 
     @Test
-    void defectTwoDefinerGrantListMissesBudgetCurrencySoConfigurePathAlwaysDies() throws Exception {
+    void regressionTwoBudgetCurrencyIsGrantedSoConfigurePathReachesSuccessBranch() throws Exception {
         assertThat(shippedOpFiveError)
-                .as("🔴 D-M1e-2 一手读数：op=5 四道门全过之后仍写不下去")
-                .isNotNull().contains("1143").contains("budget_currency");
+                .as("🔴 D-M1e-2 翻转：修复前这里 = 1143 且消息点到 budget_currency（四道门全过仍写不下去），现在整发不带错")
+                .isNull();
         String g61 = "";
         String g60 = "";
         for (String line : MallMysqlContainer.readSql(USER_SCRIPT).split("\n")) {
             // 🔴 账本里的 tag 是单引号字面量（'G-61'），⛔ 拿 "G-61" 去找 ⇒ 永远空串，那格就恒真了
-            //    （本棒第一版就栽在这：断言报 «actual: "" to contain "budget_limit"»，是提取坏了不是脚本坏了）
+            //    （上一棒第一版就栽在这：断言报 «actual: "" to contain "budget_limit"»，是提取坏了不是脚本坏了）
             if (line.contains("'G-61'")) {
                 g61 = line;
             }
@@ -1581,50 +1557,76 @@ class OpsRoutineBehaviorIT {
             }
         }
         assertThat(g60).as("同一条提取的阳性对照：G-60 那行必须提得出来（提不出来＝提取坏了）").isNotEmpty();
-        assertThat(g61).as("仓内级证据：G-61 那行原文含 budget_limit 但⛔ 没有 budget_currency")
-                .isNotEmpty().contains("budget_limit").doesNotContain("budget_currency");
+        assertThat(g61).as("仓内级证据：G-61 现在既含 budget_limit 也含 budget_currency")
+                .isNotEmpty().contains("budget_limit").contains("budget_currency");
         assertThat(definerUpdateGrantsOnRun())
-                .as("绕行 B（本容器内补的那一枚列授权）在位").contains("budget_currency");
+                .as("有效权限侧（🔴 这条现在由交付脚本自己给到，⛔ 本类不再补授）").contains("budget_currency");
         long run = newRun();
         assertThat(budget(run, 0, 5, "NULL", "2.0000", "pt-v1", "fx-v1").get("result_code"))
-                .as("补上授权之后同一条 CALL 走通 ⇒ 成功支路本身是好的，缺的是授权清单").isEqualTo("LIMIT_CONFIGURED");
+                .as("成功支路本身就绪 ⇒ 缺的只是授权清单，现在清单补齐了").isEqualTo("LIMIT_CONFIGURED");
+        // 🔴 变异形状的常驻对照：限额⛔ 能被调用参数抬高（同一条 op=5 换一个更大的数 ⇒ 仍拒且值不动）
+        long run2 = newRun();
+        assertThat(budget(run2, 0, 5, "NULL", "9999.0000", "pt-v1", "fx-v1").get("result_code"))
+                .as("值域门仍生效 ⇒ 补授权没有把四道门弄松").isEqualTo("VALUE_GATE_REFUSED");
+        assertThat(scalar("SELECT CAST(budget_limit AS CHAR) FROM mall.ops_diagnosis_run WHERE id=" + run2))
+                .as("被拒那一发逐字节没写进去").isEqualTo("2.0000");
     }
 
     /**
-     * 🔴 <b>D-M1e-3</b>：{@code ops_lock_execution_auth} 声明了 {@code v_found DEFAULT 1} 却**漏了**
-     * {@code DECLARE CONTINUE HANDLER FOR NOT FOUND}（其余四枚同类「SELECT … INTO 单行」的过程都有），
-     * 于是查不到执行行时 {@code v_found} 恒 1 ⇒ 走 ELSE 的逐条核对 ⇒ 五个 {@code IF(<>)} 全因 NULL 而不成立
-     * ⇒ {@code CONCAT_WS} 得空串 ⇒ 被「空原因」那条兜回来判成 <b>{@code AUTH_OK}</b>。
+     * 🔴 <b>D-M1e-3 的回归</b>：{@code ops_lock_execution_auth} 原先声明了 {@code v_found DEFAULT 1} 却**漏了**
+     * {@code DECLARE CONTINUE HANDLER FOR NOT FOUND} ⇒ 查不到行时 {@code v_found} 恒 1 ⇒ ELSE 里五个
+     * {@code IF(<>)} 全因 NULL 不成立 ⇒ {@code CONCAT_WS} 得<b>空串</b> ⇒ 被「空原因」那条兜回判成 {@code AUTH_OK}
+     * （portal 拿 {@code auth_ok=1} 就当授权通过去执行，而全部冻结依据是 NULL）。
      *
-     * <p>后果口径：portal 拿 {@code auth_ok=1} 就会**当成授权通过去执行**，而全部冻结依据都是 NULL。
-     * 本格只固化读数（一手行为 + 一手结构对照），⛔ 自行改脚本 —— 修它要走 D92，交驱动器决定。
+     * <p>修复后：缺行 ⇒ {@code NO_SUCH_EXECUTION / auth_ok=0}（失败关闭）。
+     * 在位的行 ⇒ {@code AUTH_OK} 且依据逐项非空，那条阳性对照常驻在
+     * {@link #lockExecutionAuthReturnsEveryFrozenBasisAndChangesNoColumn()}。
      */
     @Test
-    void defectThreeMissingExecutionRowIsReportedAsAuthOk() throws Exception {
+    void regressionThreeMissingExecutionRowFailsClosed() throws Exception {
         assertThat(shippedMissingExecAuthCode)
-                .as("🔴 D-M1e-3 一手读数：设计要求 NO_SUCH_EXECUTION，交付态回的是这个")
-                .isEqualTo("AUTH_OK");
-        assertThat(shippedMissingExecAuthOk).as("auth_ok=1 ⇒ portal 会当成「授权通过」").isEqualTo("1");
-        assertThat(shippedMissingExecFrozenPlan).as("而全部冻结依据都是 NULL").isNull();
-        // 🔴 结构对照：同一个「缺行」形状在 ops_event_append 那一路是**判得出来**的（它声明了 handler）
+                .as("🔴 翻转：修复前回 AUTH_OK（设计要求 NO_SUCH_EXECUTION），现在交付态就是这个")
+                .isEqualTo("NO_SUCH_EXECUTION");
+        assertThat(shippedMissingExecAuthOk)
+                .as("auth_ok=0 ⇒ portal 拿不到「授权通过」").isEqualTo("0");
+        assertThat(shippedMissingExecFrozenPlan).as("依据为空这一侧照旧成立（现在是配 auth_ok=0 的合法形状）").isNull();
         assertThat(scalar("SELECT IF(ROUTINE_DEFINITION LIKE '%CONTINUE HANDLER FOR NOT FOUND%'"
                 + ",'HAS_HANDLER','NO_HANDLER') FROM information_schema.ROUTINES"
                 + " WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME='ops_lock_execution_auth'"))
-                .as("锁授权过程体内没有 NOT FOUND handler（v_found 声明了却没人把它置 0）")
-                .isEqualTo("NO_HANDLER");
+                .as("结构侧翻转：这一枚体内现在声明了 handler（修复前 = NO_HANDLER）")
+                .isEqualTo("HAS_HANDLER");
         assertThat(scalar("SELECT IF(ROUTINE_DEFINITION LIKE '%CONTINUE HANDLER FOR NOT FOUND%'"
                 + ",'HAS_HANDLER','NO_HANDLER') FROM information_schema.ROUTINES"
                 + " WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME='ops_event_append'"))
-                .as("结构对照（阳性）：ops_event_append 体内声明了同一条 handler ⇒ 不是本容器把定义截断了")
+                .as("结构对照（阳性）：ops_event_append 体内同样声明 ⇒ 不是本容器把定义截断了")
                 .isEqualTo("HAS_HANDLER");
-        long run = newRun();
-        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
-        assertThat(errorOfCall("ops_writer", writerPwd, "ops_event_append",
-                "98765432", q("worker-A"), "1", q("x.message"), q("agent"), "NULL", q("{}")))
-                .isNull();
-        assertThat(append(98765432L, "worker-A", 1, "no-such-run-probe", q("{}")).get("result_code"))
-                .as("缺行形状在另一枚过程里判得出 NO_SUCH_RUN ⇒ D-M1e-3 是这一枚自己漏的那一条声明")
-                .isEqualTo("NO_SUCH_RUN");
+        // 🔴 行为侧再发一次并核到列：缺行那一发⛔ 只许带 auth_ok=0，且五项冻结依据全空
+        Map<String, String> ghost = callOn(as(MYSQL.getUsername(), MYSQL.getPassword()),
+                "ops_lock_execution_auth", "98765432", "1", "1", "1", "0");
+        assertThat(ghost.get("reason")).as("失败关闭的报文要点到 execution_id").contains("execution_id=98765432");
+        assertThat(ghost.get("frozen_plan_version")).isNull();
+        assertThat(ghost.get("frozen_order_id")).isNull();
+        assertThat(ghost.get("frozen_action")).isNull();
+        assertThat(ghost.get("actual_status")).isNull();
+        assertThat(ghost.get("params_digest")).isNull();
+        // 阳性对照（同一条过程，真实在位的行）：⛔ 别把 handler 修成「谁都拒绝」
+        long plan = newPlan("'reconcile_order_payment'",
+                "'{\"order_id\":77,\"amount\":\"1.20\",\"currency\":\"CNY\"}'", "'{\"paid\":true}'");
+        long exec = newExecution(plan, 77L);
+        Map<String, String> real = callOn(as(MYSQL.getUsername(), MYSQL.getPassword()),
+                "ops_lock_execution_auth", q1(exec), q1(plan), "1", "77", "0");
+        assertThat(real.get("auth_code")).as("在位的行必须仍走 AUTH_OK").isEqualTo("AUTH_OK");
+        assertThat(real.get("auth_ok")).isEqualTo("1");
+        assertThat(real.get("frozen_plan_id")).isEqualTo(String.valueOf(plan));
+        assertThat(real.get("frozen_action")).isEqualTo("reconcile_order_payment");
+        assertThat(real.get("params_digest")).hasSize(64);
+        // 第三种形状：行在、但 order_id 不匹配 ⇒ 仍要失败关闭（证明 handler 没有把 IF 链一起短路掉）
+        Map<String, String> mismatch = callOn(as(MYSQL.getUsername(), MYSQL.getPassword()),
+                "ops_lock_execution_auth", q1(exec), q1(plan), "1", "78", "0");
+        assertThat(mismatch.get("auth_code")).as("核对不过 ⇒ AUTH_MISMATCH，⛔ 不是 AUTH_OK 也不是 NO_SUCH_EXECUTION")
+                .isEqualTo("AUTH_MISMATCH");
+        assertThat(mismatch.get("auth_ok")).isEqualTo("0");
+        assertThat(mismatch.get("reason")).contains("order_id");
     }
 
     // ------------------------------------------------------------------
