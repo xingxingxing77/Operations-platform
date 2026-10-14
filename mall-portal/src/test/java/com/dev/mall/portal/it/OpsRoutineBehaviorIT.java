@@ -1,0 +1,2359 @@
+package com.dev.mall.portal.it;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.testcontainers.containers.MySQLContainer;
+
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * MO-M1e（卡 M1 步骤①「六轮/七轮/十二轮/十三轮」的<strong>过程行为半边</strong>）：
+ * 受控写入对象 6 过程 + 1 函数的行为判据与「逐过程事务边界表」（03 §5.1 表 + §5.1.1 矩阵 + §5.2-4/5，卡 ⑩⑪⑭⑮⑯）。
+ *
+ * <p>形制抄 {@code OpsAccountGuardIT}：专属守卫容器（库名必须叫 {@code mall}，两份脚本是 {@code mall.} 限定的），
+ * root 走容器里的 {@code mysql} CLI 灌 {@code upgrade-ops-user.sql}（含 {@code DELIMITER $$}，JDBC 整份灌必炸）。
+ * 与 M1c 的分工：那一批证「通道 × 列」（权限），本批证「过程干了什么、在谁的事务里干」；
+ * 两批都⛔ 不许借机改 {@code document/sql/*}（已完成 D92 入库，改它们 = 越界）。
+ *
+ * <p>🔴 账号身份：所有 CALL 都用<strong>真实运行账号</strong>（{@code ops_writer} / {@code ops_writer_admin}），
+ * 因为卡面判据写的是「真实账号 CALL …」。{@code ops_lock_execution_auth} 用容器自带的 {@code mall_it}
+ * 当 portal 应用账号的替身（库级 ALL ⇒ 天然含 EXECUTE）；该替身的权限形状⛔ 不是产品事实（产品口径在 M1c 与 D92 登记）。
+ *
+ * <p>🔴 变异（AGENTS.md §6-2 第二条硬规矩）：过程定义已在真库与 git 里 ⇒ 变异对象⛔ 不是真库、⛔ 不是脚本文件，
+ * 而是<strong>本守卫容器内</strong>把某枚过程 DROP 后换上「同一具身体、只摘一条守卫」的削弱版（{@link #mutateAndRestore}）：
+ * 变异前按字节取回定义、还原后回读 sha256 必须与起点相等；EXECUTE 授权照 {@code mysql.procs_priv} 原样补回
+ * （MySQL 8.0.46：DROP 例程会连带它的 EXECUTE 一起消失，漏补 ⇒ 之后任何调用报 1370，读出来像「守卫更严了」）。
+ *
+ * <p>口令：本类自己随机生成、只在进程内用；⛔ 不进文件、⛔ 不进断言消息、⛔ 不进日志。
+ */
+@Tag("integration")
+@DisplayName("MO-M1e ops 六过程一函数行为与逐过程事务边界（专属守卫容器 + 真实运行账号）")
+class OpsRoutineBehaviorIT {
+
+    private static final String TABLE_SCRIPT = "upgrade-ops-tables.sql";
+    private static final String USER_SCRIPT = "upgrade-ops-user.sql";
+    private static final String PWD_PLACEHOLDER = "'<运行时注入>'";
+
+    private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
+            .withDatabaseName("mall")
+            .withUsername("mall_it")
+            .withPassword("mall_it")
+            .withUrlParam("allowMultiQueries", "true");
+
+    /** 在册函数的名字（六枚过程不再另列常量：口径由 {@link #everyListedRoutineHasOneCallReading()} 从 information_schema 现数）。 */
+    private static final String FUNC = "ops_compute_command_digest";
+
+    /** 种子计数器：run / plan 都有「一个 incident 只能有一条活动行」的唯一键 ⇒ 每枚种子都要新的 incident_id。 */
+    private static final AtomicInteger SEED = new AtomicInteger(5000);
+
+    /** 摘要样本的共同底：金额按 03 §5.1「params 里金额用十进制字符串」的口径给（十进制标度只在这一路参与编码）。 */
+    private static final String BASE_PARAMS =
+            q0("{\"order_id\":1,\"amount\":\"99.10\",\"currency\":\"CNY\"}");
+
+    private static String readerPwd;
+    private static String writerPwd;
+    private static String writerAdminPwd;
+    private static String definerPwd;
+    private static String rootPw;
+    private static boolean provisioned;
+
+    /**
+     * 🔴 交付态的一手读数（在 @BeforeAll 里、**任何绕行与校正之前**采一次）。
+     * 绕行装上之后这些读数就永久消失了 ⇒ 采集点就是证据点，⛔ 靠测试方法顺序去凑。
+     */
+    private static String shippedDbDefaultCollation;
+    private static String shippedRoutineCollation;
+    /** 🔴 D-M1e2-1 的承重值：形参/返回值的排序规则（⛔ 拿 COLLATION_CONNECTION 当「对象可用」的依据就漏掉它）。 */
+    private static String shippedParamCollation;
+    private static String shippedColumnCollation;
+    private static String shippedAppendError;
+    private static String shippedAppendErrorAsRoot;
+    private static String shippedOpFiveError;
+    private static String shippedMissingExecAuthCode;
+    private static String shippedMissingExecAuthOk;
+    private static String shippedMissingExecFrozenPlan;
+    /** 库默认校正 + 逐字重灌之后的对照读数（证明「红因是库默认，不是判据写坏」）。 */
+    private static String correctedParamCollation;
+    private static String correctedAppendCode;
+
+    /** 过程体内出现即算「自己管事务」的语句；只统计剥掉注释之后的命中。 */
+    private static final Pattern TXN_STMT = Pattern.compile(
+            "\\b(START[ \\t\\n\\r]+TRANSACTION|\\bCOMMIT\\b|\\bROLLBACK\\b|\\bSAVEPOINT\\b|SET[ \\t\\n\\r]+autocommit)\\b",
+            Pattern.CASE_INSENSITIVE);
+
+    @BeforeAll
+    static synchronized void provision() {
+        if (provisioned) {
+            return;
+        }
+        MYSQL.start();
+        try {
+            applyBusinessSchema();
+            shippedDbDefaultCollation = scalar("SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA"
+                    + " WHERE SCHEMA_NAME='mall'");
+            applyUserScriptWithFreshPasswords();
+            collectShippedStateDefectReadings();
+            alignContainerDbDefaultToGateDb();
+            applyUserScriptWithFreshPasswords();
+            collectCorrectedStateReadings();
+            grantDefinerBudgetCurrency();
+        } catch (SQLException | java.io.IOException e) {
+            throw new IllegalStateException("ops 守卫容器初始化失败（" + e.getClass().getSimpleName() + "）："
+                    + e.getMessage(), e);
+        }
+        provisioned = true;
+    }
+
+    @AfterAll
+    static void wipePasswords() {
+        readerPwd = null;
+        writerPwd = null;
+        writerAdminPwd = null;
+        definerPwd = null;
+        rootPw = null;
+    }
+
+    /** 业务表 + ops 九表：授权与过程引用的对象必须真实存在，否则 1146 会被读成「判据红」。 */
+    private static void applyBusinessSchema() throws SQLException, java.io.IOException {
+        List<String> scripts = new ArrayList<>(MallMysqlContainer.SCHEMA_SCRIPTS);
+        if (!scripts.contains("upgrade-es-sync-fail.sql")) {
+            scripts.add("upgrade-es-sync-fail.sql");
+        }
+        try (Connection c = root(); Statement s = c.createStatement()) {
+            for (String script : scripts) {
+                s.execute(MallMysqlContainer.readSql(script));
+                while (s.getMoreResults() || s.getUpdateCount() != -1) {
+                    // 排空多结果集（与共享夹具同一条处理）
+                }
+            }
+            assertThat(tableCount(s, "ops_%")).as("ops 九表在位（真源=%s）", TABLE_SCRIPT).isEqualTo(9);
+        }
+    }
+
+    /**
+     * root 候选口令（Testcontainers 的 MySQL 镜像 root 口令取值随版本不同，照 {@code AiQueryGateAuditIT} 试两条）。
+     * 🔴 两个候选都不通就 fail-loud，⛔ 不许退回「拿主账号当 ops 账号」——那会让本批所有真实账号判据失去意义。
+     */
+    private static Connection root() throws SQLException {
+        SQLException last = null;
+        for (String pw : List.of("test", "mall_it")) {
+            try {
+                Connection c = DriverManager.getConnection(MYSQL.getJdbcUrl(), "root", pw);
+                rootPw = pw;
+                return c;
+            } catch (SQLException e) {
+                last = e;
+            }
+        }
+        throw new IllegalStateException("守卫容器拿不到 root 连接（两个候选口令都不通）："
+                + (last == null ? "?" : last.getMessage()), last);
+    }
+
+    private static Connection as(String user, String password) throws SQLException {
+        return DriverManager.getConnection(MYSQL.getJdbcUrl(), user, password);
+    }
+
+    /** 以真实账号做一次 CALL，返回「错误码/SQLState:消息」；跑通返回 null。 */
+    private static String errorOfCall(String user, String pwd, String routine, String... literalArgs) {
+        try (Connection c = as(user, pwd)) {
+            call(c, routine, literalArgs);
+            return null;
+        } catch (SQLException e) {
+            return e.getErrorCode() + "/" + e.getSQLState() + ":" + trim(e.getMessage(), 300);
+        }
+    }
+
+    /**
+     * 采**交付态**的三处缺陷读数（这一步必须排在任何绕行之前：装上绕行之后这些读数就永久消失了）。
+     * 领取那一路不含「列 vs 入参」的字符串比较，交付态也跑得动 ⇒ 用它当 1271 的对照底。
+     */
+    private static void collectShippedStateDefectReadings() throws SQLException {
+        shippedRoutineCollation = scalar("SELECT GROUP_CONCAT(DISTINCT COLLATION_CONNECTION)"
+                + " FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'");
+        shippedParamCollation = scalar("SELECT COALESCE(GROUP_CONCAT(DISTINCT COLLATION_NAME),'(无字符形参)')"
+                + " FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA='mall'");
+        shippedColumnCollation = scalar("SELECT GROUP_CONCAT(DISTINCT COLLATION_NAME)"
+                + " FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='mall'"
+                + " AND TABLE_NAME='ops_diagnosis_run' AND COLUMN_NAME='worker_owner'");
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code"))
+                .as("交付态：领取那一路（除数值外没有字符串比较）跑得动，否则下面的 1267 说明不了位置")
+                .isEqualTo("CLAIMED");
+        shippedAppendError = errorOfCall("ops_writer", writerPwd, "ops_event_append",
+                q1(run), q("worker-A"), "1", q("probe.message"), q("agent"), "NULL", q("{}"));
+        // 🔴 同一条 CALL 换成 root 再发一次：1267 与账号无关 ⇒ 排除「权限没授到」这一类误归因
+        shippedAppendErrorAsRoot = errorOfCall("root", rootPw, "ops_event_append",
+                q1(run), q("worker-A"), "1", q("probe.message"), q("agent"), "NULL", q("{}"));
+        long run2 = newRun();
+        shippedOpFiveError = errorOfCall("ops_writer", writerPwd, "ops_budget_apply",
+                ba(run2, 0, 5, "NULL", "2.0000", "pt-v1", "fx-v1"));
+        Map<String, String> ghost = callOn(as(MYSQL.getUsername(), MYSQL.getPassword()),
+                "ops_lock_execution_auth", "98765432", "1", "1", "1", "0");
+        shippedMissingExecAuthCode = ghost.get("auth_code");
+        shippedMissingExecAuthOk = ghost.get("auth_ok");
+        shippedMissingExecFrozenPlan = ghost.get("frozen_plan_id");
+        System.out.println("[缺陷读数-交付态] 容器库默认=" + shippedDbDefaultCollation
+                + " 例程 collation_connection=" + shippedRoutineCollation
+                + " 形参 collation=" + shippedParamCollation
+                + " 列 collation=" + shippedColumnCollation
+                + " append=" + trim(shippedAppendError, 170)
+                + " append(root)=" + trim(shippedAppendErrorAsRoot, 170)
+                + " op5=" + trim(shippedOpFiveError, 170)
+                + " 不存在的 execution => auth_code=" + shippedMissingExecAuthCode
+                + "/auth_ok=" + shippedMissingExecAuthOk + "/frozen_plan_id=" + shippedMissingExecFrozenPlan);
+    }
+
+    /** 定义者对 run 持有的列级 UPDATE 的**列名**清单（绕行 B 的生效证据；⛔ 拿 PRIVILEGE_TYPE 去断列名是错的）。 */
+    private static String definerUpdateGrantsOnRun() {
+        // 🔴 I_S 的 GRANTEE 带单引号（本仓实测 'x'@'%'）⇒ 拿裸名比永远零行＝假绿；这里用 CHAR(39) 剥引号再比
+        return scalar("SELECT COALESCE(GROUP_CONCAT(COLUMN_NAME ORDER BY COLUMN_NAME), '')"
+                + " FROM information_schema.COLUMN_PRIVILEGES"
+                + " WHERE REPLACE(GRANTEE, CHAR(39), '') = 'ops_definer@%'"
+                + " AND TABLE_SCHEMA='mall' AND TABLE_NAME='ops_diagnosis_run'"
+                + " AND PRIVILEGE_TYPE='Update'");
+    }
+
+    /**
+     * 环境校正（🔴 只动本守卫容器，⛔ 不动交付脚本、⛔ 不动真库）：把容器 `mall` 库的默认排序规则钉成
+     * **判据库那一枚**（本机 `cm-mysql` 的 `mall` 现证 = {@code utf8mb4_unicode_ci}，取证
+     * {@code .qoder-tmp/m1e2/probe1.sql} 第「db default」段），随后把交付脚本**逐字重灌**一次。
+     *
+     * <p>为什么必须这一步：D-M1e2-1 现证形参/返回值的排序规则跟的是**库默认**、⛔ 跟的是例程自己的
+     * {@code collation_connection} ⇒ 同一份脚本在库默认为 0900 的机器上建出来的七枚对象全都不可调用。
+     * 本类的其余各格要量的是**过程行为**，所以要在判据库的形态上量；「脚本没钉库默认」这件事本身
+     * 由 {@link #defectOneRoutineParameterCollationFollowsDatabaseDefault()} 单独固化成一条读数。
+     */
+    private static void alignContainerDbDefaultToGateDb() {
+        assertThat(shippedDbDefaultCollation)
+                .as("前置：未校正前容器库默认就是镜像默认（Testcontainers 不给 mysql:8.0 指定库默认排序规则）")
+                .isEqualTo("utf8mb4_0900_ai_ci");
+        rootExec(java.util.Arrays.asList(
+                "ALTER DATABASE mall CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"));
+        assertThat(scalar("SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='mall'"))
+                .as("校正已生效（不生效的话下面那发对照就是恒真）").isEqualTo("utf8mb4_unicode_ci");
+    }
+
+    /** 校正 + 逐字重灌后的读数：形参排序规则翻过来了，且交付态那发 1267 的同一条 CALL 现在做得成。 */
+    private static void collectCorrectedStateReadings() throws SQLException {
+        correctedParamCollation = scalar("SELECT COALESCE(GROUP_CONCAT(DISTINCT COLLATION_NAME),'(无字符形参)')"
+                + " FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA='mall'");
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code"))
+                .as("重灌后领取仍要跑得动（这一步若红 = 重灌把对象灌坏了，交付态那条对照就作废）").isEqualTo("CLAIMED");
+        correctedAppendCode = append(run, "worker-A", 1, "after-db-default-correction", q("{}")).get("result_code");
+        assertThat(scalar("SELECT COALESCE(GROUP_CONCAT(DISTINCT COLLATION_CONNECTION),'-')"
+                + " FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"))
+                .as("重灌后例程 collation_connection 仍是脚本 §3 钉的 unicode_ci（M1f 那一修没被这一步弄丢）")
+                .isEqualTo("utf8mb4_unicode_ci");
+        System.out.println("[缺陷读数-校正后] 形参 collation=" + correctedParamCollation
+                + " 同一条 append 的过程码=" + correctedAppendCode);
+    }
+
+    /** 绕行 B：补上 G-61 缺的那一枚列授权（只为让 op=5 的四道门能量到成功支路）。 */
+    private static void grantDefinerBudgetCurrency() {
+        rootExec(java.util.Arrays.asList(
+                "GRANT UPDATE (budget_currency) ON mall.ops_diagnosis_run TO 'ops_definer'@'%'"));
+        assertThat(definerUpdateGrantsOnRun()).as("绕行 B 已在本容器生效").contains("budget_currency");
+    }
+
+    /** 口令四枚只在**第一次**灌时生成；重灌走同一组口令（脚本 §1 是 {@code CREATE USER IF NOT EXISTS}，第二趟不会重置口令）。 */
+    private static void applyUserScriptWithFreshPasswords() throws SQLException, java.io.IOException {
+        if (readerPwd == null) {
+            readerPwd = randomSecret();
+            writerPwd = randomSecret();
+            writerAdminPwd = randomSecret();
+            definerPwd = randomSecret();
+        }
+        String script = MallMysqlContainer.readSql(USER_SCRIPT);
+
+        // 🔴 替换判据按变量名逐条钉，⛔ 数占位符总个数（脚本里该字面共 9 处：4 处 SET + 4 处 §0 右值 + 1 处注释）
+        String injected = script;
+        String[][] points = {
+                {"@ops_reader_pwd", readerPwd},
+                {"@ops_writer_pwd", writerPwd},
+                {"@ops_writer_admin_pwd", writerAdminPwd},
+                {"@ops_definer_pwd", definerPwd},
+        };
+        for (String[] pt : points) {
+            String pat = "(?m)^SET\\s+" + pt[0] + "\\s*=\\s*'"
+                    + Pattern.quote(PWD_PLACEHOLDER.substring(1, PWD_PLACEHOLDER.length() - 1)) + "'";
+            assertThat(countMatches(Pattern.compile(pat), injected))
+                    .as("%s 的 SET 替换点行数", pt[0]).isEqualTo(1);
+            injected = injected.replaceFirst(pat,
+                    "SET " + pt[0] + " = '" + java.util.regex.Matcher.quoteReplacement(pt[1]) + "'");
+        }
+        Pattern leftover = Pattern.compile("(?m)^SET\\s+@ops_\\w+_pwd\\s*=\\s*"
+                + Pattern.quote(PWD_PLACEHOLDER));
+        assertThat(leftover.matcher(injected).find())
+                .as("四处 SET 都换完后不该再有未替换的 SET 行").isFalse();
+
+        assertThat(rootPw).as("前置：建库步骤已用 root 连上（CLI 投递复用同一条口令）").isNotNull();
+        ProcessBuilder pb = new ProcessBuilder("docker", "exec", "-i", "-e", "MYSQL_PWD=" + rootPw,
+                MYSQL.getContainerId(), "mysql", "-uroot", "--default-character-set=utf8mb4", "--database=mall");
+        pb.redirectErrorStream(false);
+        Process proc = pb.start();
+        try (OutputStream in = proc.getOutputStream()) {
+            in.write(injected.getBytes(StandardCharsets.UTF_8));
+            in.flush();
+        }
+        String out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        String err = new String(proc.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
+        int rc;
+        try {
+            rc = proc.waitFor();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("灌脚本的 mysql 客户端被中断：" + e.getMessage(), e);
+        }
+        assertThat(rc).as("mysql CLI 退出码（stderr=%s）", trim(err, 260)).isEqualTo(0);
+        assertThat(err).as("stderr 里不许有 ERROR").doesNotContain("ERROR");
+        assertThat(out).as("§4/§5 任一总结闸没过 ⇒ 判「权限迁移未成功」").doesNotContain("FAIL");
+        assertThat(out).contains("PASS 可以继续 §5");
+        assertThat(out).contains("PASS 先撤后授");
+        assertThat(out).contains("PASS 对照表全过");
+        // 🔴 前置硬门：七枚对象必须真在容器里建起来（缺任一枚 ⇒ 后面每一格都红在别处，读不出过程行为）
+        assertThat(scalarLong("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"))
+                .as("容器内例程总数（6 过程 + 1 函数；§0/§4 的临时对象此时应已 DROP）").isEqualTo(7);
+    }
+
+    // ------------------------------------------------------------------
+    // 工装：CALL / 种子 / 回读
+    // ------------------------------------------------------------------
+
+    /** 以真实运行账号建一行 run（status 默认 QUEUED(1)、fence 0、seq 0、budget_limit 2.0000）。 */
+    private static long newRun() {
+        int s = SEED.incrementAndGet();
+        // 🔴 ops_writer 对 ops_incident ⛔ 没有 SELECT（只有列级 INSERT + last_seen_at/detect_count 的 UPDATE）
+        //    ⇒ 夹具⛔ 用「插完再 SELECT id FROM ops_incident 拿号」（那报 1142，看着像判据红）；同一条连接直接取回自增号
+        try (Connection c = as("ops_writer", writerPwd); Statement st = c.createStatement()) {
+            st.executeUpdate("INSERT INTO mall.ops_incident(incident_no,fingerprint,type,title,detected_at)"
+                    + " VALUES('INC-20261015-R" + s + "','fp-r-" + s + "','PAY_ORDER_MISMATCH','t',NOW())",
+                    Statement.RETURN_GENERATED_KEYS);
+            long incidentId;
+            try (ResultSet rs = st.getGeneratedKeys()) {
+                rs.next();
+                incidentId = rs.getLong(1);
+            }
+            st.executeUpdate("INSERT INTO mall.ops_diagnosis_run(incident_id) VALUES(" + incidentId + ")",
+                    Statement.RETURN_GENERATED_KEYS);
+            try (ResultSet rs = st.getGeneratedKeys()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("ops_writer 建 run 失败（列级 INSERT 清单漂了？）：" + e.getMessage(), e);
+        }
+    }
+
+    /** 计划草案走 ops_writer 的获准列（⛔ 带 status/审批列/资格位——那是 M1c 已证的负向）。 */
+    private static long newPlan(String actionLit, String paramsLit, String precondLit) {
+        int s = SEED.incrementAndGet();
+        try (Connection c = as("ops_writer", writerPwd); Statement st = c.createStatement()) {
+            st.executeUpdate("INSERT INTO mall.ops_incident(incident_no,fingerprint,type,title,detected_at)"
+                    + " VALUES('INC-20261015-P" + s + "','fp-p-" + s + "','PAY_ORDER_MISMATCH','t',NOW())",
+                    Statement.RETURN_GENERATED_KEYS);
+            long incidentId;
+            try (ResultSet rs = st.getGeneratedKeys()) {
+                rs.next();
+                incidentId = rs.getLong(1);
+            }
+            st.executeUpdate("INSERT INTO mall.ops_repair_plan(incident_id,version,action,preconditions,params,risk_level,reason,created_by)"
+                    + " VALUES(" + incidentId + ",1," + actionLit + "," + precondLit + "," + paramsLit + ",2,'seed','agent')",
+                    Statement.RETURN_GENERATED_KEYS);
+            try (ResultSet rs = st.getGeneratedKeys()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("ops_writer 建计划草案失败：" + e.getMessage(), e);
+        }
+    }
+
+    /** 执行记录走 ops_writer_admin 的列级 INSERT 清单（status/fence 只能取 DDL 默认 1/0）。 */
+    private static long newExecution(long planId, long orderId) {
+        String sql = "INSERT INTO mall.ops_repair_execution(plan_id,plan_version,order_id,action,params_digest,"
+                + "params_snapshot,preconditions_snapshot,idempotency_key,precheck_result)"
+                + " VALUES(" + planId + ",1," + orderId + ",'reconcile_order_payment',REPEAT('a',64),"
+                + "'{\"order_id\":" + orderId + "}','{\"paid\":true}',"
+                + "'" + planId + ":reconcile_order_payment:1','{\"all\":true}')";
+        try (Connection c = as("ops_writer_admin", writerAdminPwd); Statement st = c.createStatement()) {
+            st.executeUpdate(sql, Statement.RETURN_GENERATED_KEYS);
+            try (ResultSet rs = st.getGeneratedKeys()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("ops_writer_admin 建执行记录失败：" + e.getMessage(), e);
+        }
+    }
+
+    /** 把计划推到 AWAITING_APPROVAL（1→2→3），返回过程码序列；资格位只在 2→3 那一步由过程发。 */
+    private static void pushPlanToAwaitingApproval(long planId) throws SQLException {
+        Map<String, String> a = transition(planId, 1, 2, "human:ops", "precheck");
+        assertThat(a.get("result_code")).as("1→2 合法边").isEqualTo("TRANSITIONED");
+        Map<String, String> b = transition(planId, 2, 3, "human:ops", "submit");
+        assertThat(b.get("result_code")).as("2→3 合法边（发资格位）").isEqualTo("TRANSITIONED");
+        assertThat(b.get("approval_eligible")).as("2→3 之后资格位=1").isEqualTo("1");
+    }
+
+    private static Map<String, String> lifecycle(long runId, int op, String owner, int leaseSeconds,
+                                                 int expectFence) throws SQLException {
+        return lifecycle(runId, op, owner, leaseSeconds, expectFence, null, null);
+    }
+
+    private static Map<String, String> lifecycle(long runId, int op, String owner, int leaseSeconds,
+                                                 int expectFence, Integer finalStatus, String snapshotLit)
+            throws SQLException {
+        try (Connection c = as("ops_writer", writerPwd)) {
+            return call(c, "ops_run_lifecycle", lc(runId, op, owner, leaseSeconds, expectFence,
+                    finalStatus, snapshotLit));
+        }
+    }
+
+    private static Map<String, String> append(long runId, String owner, int fence, String eventType,
+                                              String payloadLit) throws SQLException {
+        try (Connection c = as("ops_writer", writerPwd)) {
+            return call(c, "ops_event_append", q1(runId), q(owner), q1(fence), q(eventType),
+                    q("agent-diagnoser"), "NULL", payloadLit);
+        }
+    }
+
+    private static Map<String, String> budget(long runId, int fence, int op, String reservationLit,
+                                              String amountLit, String priceVer, String fxVer) throws SQLException {
+        try (Connection c = as("ops_writer", writerPwd)) {
+            return call(c, "ops_budget_apply", ba(runId, fence, op, reservationLit, amountLit, priceVer, fxVer));
+        }
+    }
+
+    private static Map<String, String> transition(long planId, int from, int to, String actor, String reason)
+            throws SQLException {
+        try (Connection c = as("ops_writer_admin", writerAdminPwd)) {
+            return call(c, "ops_plan_transition", q1(planId), String.valueOf(from), String.valueOf(to),
+                    q(actor), q(reason));
+        }
+    }
+
+    private static Map<String, String> approve(long planId, int version, String approver) throws SQLException {
+        try (Connection c = as("ops_writer_admin", writerAdminPwd)) {
+            return call(c, "ops_approve_plan", q1(planId), String.valueOf(version), q(approver));
+        }
+    }
+
+    /** 真实 SQL 字面量拼装（十进制标度要逐字节可控 ⇒ 入参一律收 SQL 字面量，⛔ 让驱动去猜类型）。 */
+    private static Map<String, String> call(Connection c, String routine, String... literalArgs)
+            throws SQLException {
+        String sql = "CALL mall." + routine + "(" + String.join(",", literalArgs) + ")";
+        try (Statement s = c.createStatement()) {
+            boolean hasRs = s.execute(sql);
+            assertThat(hasRs).as("%s 必须返回结果集（形制：每枚过程只返回一枚结果集，⛔ 用 OUT 复制状态）", routine).isTrue();
+            Map<String, String> out = new LinkedHashMap<>();
+            try (ResultSet rs = s.getResultSet()) {
+                ResultSetMetaData md = rs.getMetaData();
+                int n = md.getColumnCount();
+                assertThat(rs.next()).as("%s 结果集恰好一行", routine).isTrue();
+                for (int i = 1; i <= n; i++) {
+                    out.put(md.getColumnLabel(i), rs.getString(i));
+                }
+                assertThat(rs.next()).as("%s 结果集只有一行", routine).isFalse();
+            }
+            while (s.getMoreResults() || s.getUpdateCount() != -1) {
+                // CALL 之后不该有第二个结果集：排空并把「有第二枚」这件事交回调用方（这里刻意不吞异常）
+            }
+            return out;
+        }
+    }
+
+    /** 同一枚调用但走指定连接（事务边界与并发判据用它）。 */
+    private static Map<String, String> callOn(Connection c, String routine, String... literalArgs)
+            throws SQLException {
+        return call(c, routine, literalArgs);
+    }
+
+    private static String q0(String raw) {
+        return "'" + raw + "'";
+    }
+
+    private static String q(String raw) {
+        return "'" + raw.replace("'", "''") + "'";
+    }
+
+    private static String q1(Object v) {
+        return String.valueOf(v);
+    }
+
+    private static int countMatches(Pattern p, String text) {
+        int n = 0;
+        java.util.regex.Matcher m = p.matcher(text);
+        while (m.find()) {
+            n++;
+        }
+        return n;
+    }
+
+    private static long scalarLong(String sql) {
+        String v = scalar(sql);
+        assertThat(v).as("回读必须有行：%s", trim(sql, 120)).isNotNull();
+        return Long.parseLong(v);
+    }
+
+    private static String scalar(String sql) {
+        try (Connection c = root(); Statement s = c.createStatement(); ResultSet rs = s.executeQuery(sql)) {
+            return rs.next() ? rs.getString(1) : null;
+        } catch (SQLException e) {
+            throw new IllegalStateException("回读失败：" + e.getMessage() + " / " + trim(sql, 160), e);
+        }
+    }
+
+    /** run 的可观测状态指纹：终态列 + 生命周期列 + 账务四列 + 序号水位（十进制标度原样进串 ⇒ 可作「逐字节不变」比对口径）。 */
+    private static String runState(long runId) {
+        return scalar("SELECT CONCAT_WS('#',`status`,IFNULL(`worker_owner`,'N'),"
+                + "IFNULL(`lease_until`,'N'),`fence`,`last_event_seq`,`budget_limit`,`budget_reserved`,"
+                + "`budget_settled`,`budget_overrun`,IFNULL(`finished_at`,'N'),"
+                + "IFNULL(`heartbeat_at`,'N')) FROM mall.ops_diagnosis_run WHERE id=" + runId);
+    }
+
+    private static String runCol(long runId, String colExpr, String alias) {
+        String v = scalar("SELECT " + colExpr + " AS " + alias + " FROM mall.ops_diagnosis_run WHERE id=" + runId);
+        assertThat(v).as("%s（run %s 必须在库里）", alias, runId).isNotNull();
+        return v;
+    }
+
+    private static String planCol(long planId, String expr) {
+        return scalar("SELECT " + expr + " FROM mall.ops_repair_plan WHERE id=" + planId);
+    }
+
+    /** 事件流指纹：条数 + 逐条 (seq,event_type,class) ⇒ 「序号与事件同事务」「终态事件不缺」的观测面。 */
+    private static String eventState(long runId) {
+        String v = scalar("SELECT CONCAT(COUNT(*),'|',COALESCE(GROUP_CONCAT(CONCAT(seq,':',event_type,':',event_class)"
+                + " ORDER BY seq),'')) FROM mall.ops_diagnosis_event WHERE run_id=" + runId);
+        return v == null ? "0|" : v;
+    }
+
+    private static long auditCount(String key) {
+        return scalarLong("SELECT COUNT(*) FROM mall.ops_audit_event WHERE event_key=" + q(key));
+    }
+
+    /** 整行指纹：逐列 name=value 拼接（NULL 显式标出）⇒「⛔ 不改任何列」只能这么比，⛔ 只比一列。 */
+    private static String rowFingerprint(String table, long id) {
+        try (Connection c = root(); PreparedStatement ps = c.prepareStatement(
+                "SELECT * FROM mall." + table + " WHERE id=?")) {
+            ps.setLong(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return "<NO-ROW>";
+                }
+                ResultSetMetaData md = rs.getMetaData();
+                StringBuilder sb = new StringBuilder();
+                for (int i = 1; i <= md.getColumnCount(); i++) {
+                    sb.append(md.getColumnName(i)).append('=').append(rs.getString(i)).append(';');
+                }
+                return sb.toString();
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("整行指纹读取失败 " + table + "#" + id + "：" + e.getMessage(), e);
+        }
+    }
+
+    private static long tableCount(String like) {
+        return scalarLong("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='mall'"
+                + " AND TABLE_NAME LIKE '" + like + "'");
+    }
+
+    private static long tableCount(Statement s, String like) throws SQLException {
+        try (ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM information_schema.TABLES"
+                + " WHERE TABLE_SCHEMA='mall' AND TABLE_NAME LIKE '" + like + "'")) {
+            rs.next();
+            return rs.getLong(1);
+        }
+    }
+
+    /** 「未越表」的观测面：业务表只数条数与最大主键（新写必然推动其中之一）。 */
+    private static String businessFingerprint() {
+        return scalar("SELECT CONCAT_WS('#',"
+                + "(SELECT COUNT(*) FROM mall.oms_order),(SELECT COALESCE(MAX(id),0) FROM mall.oms_order),"
+                + "(SELECT COUNT(*) FROM mall.oms_order_item),(SELECT COALESCE(MAX(id),0) FROM mall.oms_order_item),"
+                + "(SELECT COUNT(*) FROM mall.oms_order_operate_history),"
+                + "(SELECT COALESCE(MAX(id),0) FROM mall.oms_order_operate_history),"
+                + "(SELECT COUNT(*) FROM mall.ums_member),"
+                + "(SELECT COUNT(*) FROM mall.pms_sku_stock),(SELECT COALESCE(SUM(lock_stock),0) FROM mall.pms_sku_stock))");
+    }
+
+    private static String digestOf(long planId) {
+        return scalar("SELECT mall." + FUNC + "(" + planId + ")");
+    }
+
+    private static String randomSecret() {
+        byte[] buf = new byte[24];
+        new java.security.SecureRandom().nextBytes(buf);
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(buf);
+    }
+
+    private static String trim(String s, int max) {
+        if (s == null) {
+            return "";
+        }
+        return s.substring(0, Math.min(s.length(), max));
+    }
+    // ------------------------------------------------------------------
+    // 变异工装（AGENTS.md §6-2「变异证明」；对象=本守卫容器内的过程定义，⛔ 真库、⛔ 脚本文件）
+    // ------------------------------------------------------------------
+
+    /** 探针：变异装上之后要能观测到「守卫没了 ⇒ 坏事做得成」，否则原断言恒真。 */
+    private interface Probe {
+        void run() throws Exception;
+    }
+
+    /** 七枚对象的 SHOW CREATE 文本与建它时那一行的会话设置（还原时要照原样把 NAMES/sql_mode 设回去）。 */
+    private static final class RoutineDef {
+        String text;
+        String charset;
+        String collation;
+        String sqlMode;
+    }
+
+    private static String sha256(String s) {
+        try {
+            byte[] d = MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : d) {
+                sb.append(String.format("%02x", b));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            throw new IllegalStateException("sha256 不可用：" + e.getMessage(), e);
+        }
+    }
+
+    private static RoutineDef showCreate(String kind, String name) {
+        try (Connection c = root(); Statement s = c.createStatement()) {
+            try (ResultSet rs = s.executeQuery("SHOW CREATE " + kind + " `" + name + "`")) {
+                if (!rs.next()) {
+                    throw new IllegalStateException("SHOW CREATE " + kind + " " + name + " 没有行 ⇒ 对象不在容器里");
+                }
+                ResultSetMetaData md = rs.getMetaData();
+                Map<String, String> cols = new LinkedHashMap<>();
+                for (int i = 1; i <= md.getColumnCount(); i++) {
+                    cols.put(md.getColumnLabel(i), rs.getString(i));
+                }
+                RoutineDef d = new RoutineDef();
+                d.text = cols.get("Create " + kind.substring(0, 1)
+                        + kind.substring(1).toLowerCase(java.util.Locale.ROOT));
+                d.charset = cols.get("character_set_client");
+                d.collation = cols.get("collation_connection");
+                d.sqlMode = cols.get("sql_mode");
+                assertThat(d.text).as("%s 的 SHOW CREATE 文本（读不到就是列名口径漂了：%s）",
+                        name, cols.keySet()).isNotNull();
+                assertThat(c.getCatalog()).as("DDL 连接的目标库必须是 mall（SHOW CREATE 出来的例程名非限定）")
+                        .isEqualTo("mall");
+                return d;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("SHOW CREATE " + kind + " " + name + " 失败：" + e.getMessage(), e);
+        }
+    }
+
+    /** 🔴 例程授权的真源是 mysql.procs_priv（8.0.46 里 information_schema.ROUTINE_PRIVILEGES 不存在）。 */
+    private static List<String> granteesOf(String kind, String name) {
+        List<String> out = new ArrayList<>();
+        try (Connection c = root(); PreparedStatement ps = c.prepareStatement(
+                "SELECT CONCAT(User,'@',Host) FROM mysql.procs_priv"
+                        + " WHERE Db='mall' AND Routine_name=? AND Routine_type=? ORDER BY 1")) {
+            ps.setString(1, name);
+            ps.setString(2, kind.toUpperCase(java.util.Locale.ROOT));
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(rs.getString(1));
+                }
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("mysql.procs_priv 回读失败：" + e.getMessage(), e);
+        }
+        return out;
+    }
+
+    private static void rootExec(List<String> statements) {
+        try (Connection c = root(); Statement s = c.createStatement()) {
+            for (String sql : statements) {
+                s.execute(sql);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("root 侧工装语句失败：" + trim(e.getMessage(), 240), e);
+        }
+    }
+
+    /**
+     * 按字节还原/替换本容器内的例程定义：把建它那一趟记录的会话设置（{@code SET NAMES} 与 {@code sql_mode}）
+     * 原样设回去再 CREATE，最后照 {@code mysql.procs_priv} 补回 EXECUTE。
+     * ⛔ 这里刻意**不给**「覆盖排序规则」的口子：D-M1e2-1 已证形参排序规则跟的是库默认，
+     *    拿 {@code SET NAMES} 去覆盖只造出「collation_connection 好看、对象照样调不动」的假绿（上一棒的绕行 A 就是这个形状）。
+     */
+    private static void recreate(String kind, String name, RoutineDef def, List<String> grantees) {
+        List<String> st = new ArrayList<>();
+        st.add("SET NAMES " + def.charset + " COLLATE " + def.collation);
+        st.add("SET SESSION sql_mode = '" + def.sqlMode + "'");
+        st.add("DROP " + kind + " IF EXISTS mall." + name);
+        st.add(def.text);
+        for (String g : grantees) {
+            st.add("GRANT EXECUTE ON " + kind + " mall." + name + " TO " + quoteGrantee(g));
+        }
+        rootExec(st);
+    }
+
+    private static String quoteGrantee(String userAtHost) {
+        int at = userAtHost.lastIndexOf('@');
+        return "'" + userAtHost.substring(0, at) + "'@'" + userAtHost.substring(at + 1) + "'";
+    }
+
+    /**
+     * 变异并<b>按字节</b>还原：取回定义 → 逐条替换（每条必须先命中且只命中一次，替换后必须不再命中）
+     * → DROP + CREATE 削弱版 → 补回 EXECUTE → 跑探针 → finally 还原原定义与原授权 → 回读 sha256 必须等于起点。
+     *
+     * <p>🔴 「替换命中」这件事必须当场断言：字符串没命中时 {@code replace()} 静默返回原文，
+     * 于是变异＝没变异，探针「照样红/照样绿」都读不出问题 ⇒ 那是最像结论的假绿。
+     */
+    private static void mutateAndRestore(String kind, String name, List<String[]> edits, Probe probe)
+            throws Exception {
+        RoutineDef orig = showCreate(kind, name);
+        String sha0 = sha256(orig.text);
+        List<String> grantees = granteesOf(kind, name);
+        assertThat(grantees).as("前置：%s 至少授过定义者与运行账号（DROP 会连带授权一起消失）", name).isNotEmpty();
+        RoutineDef weak = new RoutineDef();
+        weak.text = orig.text;
+        weak.charset = orig.charset;
+        weak.collation = orig.collation;
+        weak.sqlMode = orig.sqlMode;
+        for (String[] e : edits) {
+            int hits = countMatches(Pattern.compile(Pattern.quote(e[0])), weak.text);
+            assertThat(hits).as("变异锚点在 %s 定义里必须恰好命中一次（命中 0 次＝锚点漂了＝假变异）：<<%s>>",
+                    name, e[0]).isEqualTo(1);
+            weak.text = weak.text.replace(e[0], e[1]);
+            // 🔴 「替换有没有真落地」的正确判据 = 替换文本恰好出现一次，⛔ 拿「锚点归零」当判据。
+            //    本棒刀四的替换文本是「锚点 + 追加一段 SET」⇒ 锚点天然还在，旧口径把真变异读成了假变异。
+            assertThat(countMatches(Pattern.compile(Pattern.quote(e[1])), weak.text))
+                    .as("变异版必须带上替换文本（带不上＝replace 静默没命中＝假变异）：%s", name).isEqualTo(1);
+        }
+        assertThat(weak.text).as("削弱版必须与原定义不同字节").isNotEqualTo(orig.text);
+        try {
+            recreate(kind, name, weak, grantees);
+            assertThat(sha256(showCreate(kind, name).text))
+                    .as("变异版确实装上了（回读 sha256 == 削弱版）").isEqualTo(sha256(weak.text));
+            probe.run();
+        } finally {
+            recreate(kind, name, orig, grantees);
+            assertThat(sha256(showCreate(kind, name).text))
+                    .as("%s 还原后必须按字节等于起点", name).isEqualTo(sha0);
+            assertThat(granteesOf(kind, name)).as("%s 的 EXECUTE 授权照原样补回", name).isEqualTo(grantees);
+        }
+    }
+
+    /** Matcher 没有 findAll()（本仓 Java 版本），自己收一遍；返回值直接进「体内事务控制语句枚数」那一格。 */
+    private static List<String> reHits(Pattern p, String text) {
+        List<String> out = new ArrayList<>();
+        java.util.regex.Matcher m = p.matcher(text);
+        while (m.find()) {
+            out.add(m.group());
+        }
+        return out;
+    }
+
+    /** 剥掉例程体里的注释（本容器灌脚本时客户端已剥行注释，这里再剥一次是纵深）；事务控制语句只在剥完之后统计。 */
+    private static String stripComments(String def) {
+        String s = def.replaceAll("(?s)/\\*.*?\\*/", " ");
+        s = s.replaceAll("(?m)--[^\\n]*", " ");
+        s = s.replaceAll("(?m)#.*$", " ");
+        return s;
+    }
+
+    /** op=1..4 的入参拼装（p_lease_seconds 在**分支之前**就被校验 ⇒ 每路都要给 1~3600 的合法值）。 */
+    private static String[] lc(long runId, int op, String owner, int leaseSeconds, int expectFence,
+                               Integer finalStatus, String snapshotLit) {
+        return new String[]{q1(runId), String.valueOf(op), q(owner), String.valueOf(leaseSeconds),
+                q1(expectFence), finalStatus == null ? "NULL" : String.valueOf(finalStatus),
+                snapshotLit == null ? "NULL" : snapshotLit};
+    }
+
+    private static String[] ba(long runId, int fence, int op, String reservationLit, String amountLit,
+                               String priceVer, String fxVer) {
+        return new String[]{q1(runId), q1(fence), String.valueOf(op), reservationLit, amountLit,
+                nq(priceVer), nq(fxVer)};
+    }
+
+    /** null ⇒ SQL NULL，非 null ⇒ 引号包起来的字面量（⛔ 让 "null" 字符串冒充 SQL NULL）。 */
+    private static String nq(String v) {
+        return v == null ? "NULL" : q(v);
+    }
+
+    /** root 在守卫容器里跑一条 SQL，返回 "错误码:消息"；跑通返回 null（调用方必须配阳性对照）。 */
+    private static String errorOfRoot(String sql) {
+        try (Connection c = root(); Statement s = c.createStatement()) {
+            s.execute(sql);
+            return null;
+        } catch (SQLException e) {
+            return e.getErrorCode() + "/" + e.getSQLState() + ":" + trim(e.getMessage(), 300);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // A 族：ops_run_lifecycle 四路（卡 ⑩ 十三轮 P0-1）
+    // ------------------------------------------------------------------
+
+    @Test
+    void claimOfSameRunLetsExactlyOneWorkerThrough() throws Exception {
+        long run = newRun();
+        assertThat(runState(run)).as("起点：QUEUED(1)、无持有者、无租约、fence=0")
+                .startsWith("1#N#N#0#0#2.0000#0.0000#0.0000#0#N");
+
+        Map<String, String> a;
+        final Map<String, String> b = new LinkedHashMap<>();
+        final AtomicReference<Throwable> bErr = new AtomicReference<>();
+        final AtomicReference<Long> bElapsed = new AtomicReference<>(0L);
+        try (Connection ca = as("ops_writer", writerPwd)) {
+            ca.setAutoCommit(false);
+            try (Statement s = ca.createStatement()) {
+                s.execute("SELECT id FROM mall.ops_diagnosis_run WHERE id=" + run + " FOR UPDATE");
+            }
+            a = callOn(ca, "ops_run_lifecycle", lc(run, 1, "worker-A", 600, 0, null, null));
+            assertThat(a.get("result_code")).as("A 领到").isEqualTo("CLAIMED");
+            assertThat(a.get("affected_rows")).isEqualTo("1");
+            assertThat(a.get("new_fence")).as("fence 由过程递增、⛔ 不由调用方自报").isEqualTo("1");
+
+            Thread tb = new Thread(() -> {
+                long t0 = System.currentTimeMillis();
+                try (Connection cb = as("ops_writer", writerPwd)) {
+                    cb.setAutoCommit(false);
+                    b.putAll(callOn(cb, "ops_run_lifecycle", lc(run, 1, "worker-B", 600, 0, null, null)));
+                    cb.commit();
+                } catch (Throwable e) {
+                    bErr.set(e);
+                }
+                bElapsed.set(System.currentTimeMillis() - t0);
+            }, "second-claimer");
+            tb.setDaemon(true);
+            tb.start();
+            Thread.sleep(1500);
+            // 🔴 A 还没提交 ⇒ 另一连接（MVCC 快照读）此刻读到的仍是 fence=0；「只有一个领到」的库侧读数在提交之后取
+            assertThat(runCol(run, "`fence`", "f")).as("A 未提交 ⇒ 别的连接读不到它那 +1（未提交的写不可见）")
+                    .isEqualTo("0");
+            ca.commit();
+            tb.join(90_000);
+        }
+        assertThat(bErr.get()).as("第二路 worker 不该报错，而是拿 0 行").isNull();
+        assertThat(b).as("第二路必须有一行结果").isNotEmpty();
+        assertThat(b.get("affected_rows")).as("并发两路只有一个领到 ⇒ 另一个 0 行").isEqualTo("0");
+        assertThat(b.get("result_code")).as("未领到的那一读到的码（返回实际状态供收敛）")
+                .isIn("NOT_CLAIMABLE", "ALREADY_CLAIMED");
+        assertThat(b.get("actual_owner")).as("B 在锁上等到 A 提交后读到的实际持有者").isEqualTo("worker-A");
+        assertThat(bElapsed.get()).as("B 必须真等过 A 的提交（没等=没锁=判据恒真）")
+                .isGreaterThan(900L);
+        assertThat(runState(run)).as("库侧读数：只有一个持有者、fence 只 +1、状态 RUNNING(2)")
+                .startsWith("2#worker-A#").contains("#1#0#2.0000#0.0000#0.0000#0#N");
+        assertThat(scalarLong("SELECT COUNT(*) FROM mall.ops_diagnosis_run WHERE id=" + run)).isEqualTo(1);
+    }
+
+    @Test
+    void renewAndFinishRefuseAnUnclaimedRun() throws Exception {
+        long run = newRun();
+        String before = runState(run);
+        Map<String, String> r2 = lifecycle(run, 2, "worker-X", 600, 0);
+        assertThat(r2.get("result_code")).as("没人领取过 ⇒ 续租 0 行").isEqualTo("LEASE_NOT_HELD");
+        assertThat(r2.get("affected_rows")).isEqualTo("0");
+        Map<String, String> r4 = lifecycle(run, 4, "worker-X", 600, 0, 3,
+                "'{\"agents\":[],\"messages\":[],\"step_trace\":[]}'");
+        assertThat(r4.get("result_code")).as("未领取就收口 ⇒ 0 行").isEqualTo("LEASE_NOT_HELD");
+        assertThat(r4.get("affected_rows")).isEqualTo("0");
+        assertThat(runState(run)).as("两发被拒之后 run 一个字节没动").isEqualTo(before);
+        assertThat(eventState(run)).as("被拒的收口没留终态事件").isEqualTo("0|");
+
+        // 🔴 阳性对照：同一枚 run 领取之后，同两条调用都必须成立（不然上面的「0 行」是恒真）
+        assertThat(lifecycle(run, 1, "worker-X", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        assertThat(lifecycle(run, 2, "worker-X", 900, 1, null, null).get("affected_rows"))
+                .as("阳性对照：领取后续租拿得到 1 行").isEqualTo("1");
+        assertThat(lifecycle(run, 4, "worker-X", 600, 1, 3,
+                "'{\"agents\":[],\"messages\":[],\"step_trace\":[]}'").get("affected_rows"))
+                .as("阳性对照：领取后收口拿得到 1 行").isEqualTo("1");
+    }
+
+    @Test
+    void renewMovesLeaseButNeitherFenceNorStatus() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 60, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        String fenceBefore = runCol(run, "`fence`", "f");
+        String statusBefore = runCol(run, "`status`", "s");
+        String leaseBefore = runCol(run, "IFNULL(`lease_until`,'N')", "l");
+
+        Map<String, String> r = lifecycle(run, 2, "worker-A", 900, Integer.parseInt(fenceBefore), null, null);
+        assertThat(r.get("result_code")).isEqualTo("RENEWED");
+        assertThat(r.get("affected_rows")).isEqualTo("1");
+        assertThat(r.get("new_fence")).as("续租路的过程返回里不该有新 fence（fence 递增只发生在领取/夺权）").isNull();
+        assertThat(runCol(run, "`fence`", "f")).as("🔴 续租 ⇒ fence 不变（卡 ⑩（2））").isEqualTo(fenceBefore);
+        assertThat(runCol(run, "`status`", "s")).as("🔴 续租 ⇒ 不改 status").isEqualTo(statusBefore);
+        String leaseAfter = runCol(run, "IFNULL(`lease_until`,'N')", "l");
+        assertThat(leaseAfter.compareTo(leaseBefore)).as("租约前移：%s → %s", leaseBefore, leaseAfter)
+                .isPositive();
+        // 三件套里 fence 报错 ⇒ 续租拒（这是「不变」的反面证据：租约认的是当前 fence）
+        assertThat(lifecycle(run, 2, "worker-A", 900, Integer.parseInt(fenceBefore) + 5, null, null)
+                .get("result_code")).as("fence 不符的续租 ⇒ 拒").isEqualTo("LEASE_NOT_HELD");
+    }
+
+    @Test
+    void takeoverOnlyAfterLeaseExpiryAndBumpsFenceByOne() throws Exception {
+        // 🔴 「未过期被拒」与「过期可夺」分用两枚 run：拿同一枚 1 秒租约去测「未过期」＝和 GC/调度抢时间（§8 那族假红）
+        long held = newRun();
+        assertThat(lifecycle(held, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        String heldFence = runCol(held, "`fence`", "f");
+        Map<String, String> early = lifecycle(held, 3, "worker-B", 600, Integer.parseInt(heldFence), null, null);
+        assertThat(early.get("result_code")).as("租约未过期 ⇒ 无夺权资格").isEqualTo("TAKEOVER_REFUSED");
+        assertThat(early.get("affected_rows")).isEqualTo("0");
+        assertThat(runCol(held, "`fence`", "f")).as("被拒的夺权不动 fence").isEqualTo(heldFence);
+
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 1, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        String fenceBefore = runCol(run, "`fence`", "f");
+        Thread.sleep(2000);
+        Map<String, String> t = lifecycle(run, 3, "worker-B", 600, Integer.parseInt(fenceBefore), null, null);
+        assertThat(t.get("result_code")).as("lease_until<NOW() ⇒ 允许夺权").isEqualTo("TAKEN_OVER");
+        assertThat(t.get("affected_rows")).isEqualTo("1");
+        assertThat(t.get("new_fence")).as("夺权 ⇒ fence+1").isEqualTo(String.valueOf(Integer.parseInt(fenceBefore) + 1));
+        assertThat(runState(run)).as("持有者换成 B、fence 只 +1").startsWith("2#worker-B#")
+                .contains("#" + (Integer.parseInt(fenceBefore) + 1) + "#");
+        assertThat(auditCount("run:" + run + ":takeover:" + (Integer.parseInt(fenceBefore) + 1)))
+                .as("夺权是同事务审计（唯一授权撤销点=本事务提交新 fence）").isEqualTo(1);
+
+        // 🔴 失权旧 worker：三件套里的 fence 已经过期 ⇒ renew/finish/append 一律 0 行
+        assertThat(lifecycle(run, 2, "worker-A", 600, Integer.parseInt(fenceBefore), null, null)
+                .get("result_code")).as("旧 owner 拿旧 fence 续租 ⇒ 拒").isEqualTo("LEASE_NOT_HELD");
+        assertThat(lifecycle(run, 4, "worker-A", 600, Integer.parseInt(fenceBefore), 3, null)
+                .get("affected_rows")).as("旧 owner 收口 ⇒ 0 行").isEqualTo("0");
+        assertThat(append(run, "worker-A", Integer.parseInt(fenceBefore), "agent.message", "'{}'")
+                .get("affected_rows")).as("旧 owner 写事件 ⇒ 0 行").isEqualTo("0");
+        // 持有者自己夺权 ⇒ 拒（走续租）
+        assertThat(lifecycle(run, 3, "worker-B", 600, Integer.parseInt(fenceBefore) + 1, null, null)
+                .get("result_code")).as("持有者不需要夺权").isEqualTo("TAKEOVER_REFUSED");
+    }
+
+    @Test
+    void finishCommitsSnapshotStatusAndTerminalEventAtomically() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        assertThat(eventState(run)).as("起点没有事件").isEqualTo("0|");
+        String snap = "'{\"agents\":[{\"role\":\"diagnoser\"}],\"messages\":[{\"kind\":\"result\"}],"
+                + "\"step_trace\":[{\"node\":\"collect\"}]}'";
+        Map<String, String> f = lifecycle(run, 4, "worker-A", 600, 1, 3, snap);
+        assertThat(f.get("result_code")).isEqualTo("FINISHED");
+        assertThat(f.get("affected_rows")).isEqualTo("1");
+        assertThat(f.get("event_rows")).as("终态事件同事务").isEqualTo("1");
+        assertThat(f.get("event_seq")).as("终态事件序号由本过程在同一事务里分配").isEqualTo("1");
+        assertThat(runState(run)).as("终态 status=3 + finished_at + 水位=1 一次原子提交")
+                .startsWith("3#worker-A#").contains("#1#2.0000#0.0000#0.0000#0#2");
+        assertThat(eventState(run)).isEqualTo("1|1:run_completed:1");
+        assertThat(runCol(run, "IFNULL(`agents`,'N')", "a"))
+                .as("终态快照三列落库（agents）").contains("diagnoser");
+        assertThat(runCol(run, "IFNULL(`step_trace`,'N')", "t")).contains("collect");
+        assertThat(runCol(run, "IFNULL(`messages`,'N')", "m")).contains("result");
+    }
+
+    @Test
+    void finishRejectsIllegalEdgesAndCannotOverwriteTerminalState() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        String before = runState(run);
+
+        Map<String, String> bad = lifecycle(run, 4, "worker-A", 600, 1, 7, "'{}'");
+        assertThat(bad.get("result_code")).as("2→7 不在 §4.3 的边集内").isEqualTo("ILLEGAL_EDGE");
+        assertThat(bad.get("affected_rows")).isEqualTo("0");
+        assertThat(bad.get("actual_status")).as("非法边要返回实际状态供收敛").isEqualTo("2");
+        assertThat(runState(run)).as("非法到态被拒 ⇒ 一个字节没动").isEqualTo(before);
+        assertThat(eventState(run)).as("被拒的收口不留事件").isEqualTo("0|");
+
+        assertThat(lifecycle(run, 4, "worker-A", 600, 1, 6, "'{\"agents\":[],\"messages\":[],\"step_trace\":[]}'")
+                .get("result_code")).as("2→6 CANCELLING 是合法边").isEqualTo("FINISHED");
+        assertThat(runCol(run, "IFNULL(`finished_at`,'N')", "f")).as("6 非终态 ⇒ finished_at 不写").isEqualTo("N");
+        assertThat(eventState(run)).isEqualTo("1|1:run_cancelling:1");
+        assertThat(lifecycle(run, 4, "worker-A", 600, 1, 7, "'{\"agents\":[],\"messages\":[],\"step_trace\":[]}'")
+                .get("result_code")).as("6→7 合法").isEqualTo("FINISHED");
+        assertThat(runCol(run, "IFNULL(`finished_at`,'N')", "f")).as("7 CANCELLED ⇒ finished_at 写").isNotEqualTo("N");
+        assertThat(eventState(run)).isEqualTo("2|1:run_cancelling:1,2:run_cancelled:1");
+
+        // 🔴 终态不可覆盖：同 fence 重放 finish ⇒ 第二条 0 行（这里从 7 再打 3/4 都是表外边）
+        String terminal = runState(run);
+        for (int fs : new int[]{3, 4, 7}) {
+            Map<String, String> replay = lifecycle(run, 4, "worker-A", 600, 1, fs, null);
+            assertThat(replay.get("affected_rows")).as("终态后重放 op=4（到态=%s）⇒ 0 行", fs).isEqualTo("0");
+            assertThat(replay.get("result_code")).as("到态=%s 的拒因", fs).isEqualTo("ILLEGAL_EDGE");
+        }
+        assertThat(runState(run)).as("三发重放之后终态逐字节不变").isEqualTo(terminal);
+        assertThat(eventState(run)).as("重放不追加事件").isEqualTo("2|1:run_cancelling:1,2:run_cancelled:1");
+
+        // 未领取过的 run 想直接 1→3：三件套先拒（非法从态的另一发）
+        long run2 = newRun();
+        assertThat(lifecycle(run2, 4, "worker-A", 600, 0, 3, null).get("result_code"))
+                .as("QUEUED 态没有持有者 ⇒ 收口走三件套被拒").isEqualTo("LEASE_NOT_HELD");
+        // op 值域
+        assertThat(lifecycle(run2, 9, "worker-A", 600, 0, null, null).get("result_code"))
+                .as("p_op 只允许 1..4").isEqualTo("PRECONDITION_FAILED");
+        assertThat(lifecycle(run2, 1, "", 600, 0, null, null).get("result_code"))
+                .as("p_caller_owner 必填（进程身份，⛔ 请求体）").isEqualTo("PRECONDITION_FAILED");
+        assertThat(lifecycle(run2, 1, "worker-A", 0, 0, null, null).get("result_code"))
+                .as("租约秒数值域 1~3600").isEqualTo("PRECONDITION_FAILED");
+    }
+    // ------------------------------------------------------------------
+    // B 族：ops_event_append 所有权三件套 + 序号/事件同事务（卡 ⑭）
+    // ------------------------------------------------------------------
+
+    @Test
+    void appendAdvancesSeqAndWritesEventInOneStep() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        assertThat(runCol(run, "`last_event_seq`", "s")).isEqualTo("0");
+
+        for (int i = 1; i <= 3; i++) {
+            Map<String, String> r = append(run, "worker-A", 1, "agent.message." + i,
+                    "'{\"turn\":" + i + "}'");
+            assertThat(r.get("result_code")).as("第 %d 发", i).isEqualTo("APPENDED");
+            assertThat(r.get("new_seq")).as("返回的 seq 连续").isEqualTo(String.valueOf(i));
+            assertThat(r.get("previous_seq")).isEqualTo(String.valueOf(i - 1));
+            assertThat(runCol(run, "`last_event_seq`", "s")).as("水位与事件同步").isEqualTo(String.valueOf(i));
+        }
+        assertThat(eventState(run)).isEqualTo("3|1:agent.message.1:1,2:agent.message.2:1,3:agent.message.3:1");
+        assertThat(scalar("SELECT CONCAT(COUNT(*),'|',COALESCE(SUM(event_class=2),0),"
+                + "'|',COALESCE(SUM(reservation_id IS NOT NULL),0),'|',"
+                + "COALESCE(SUM(price_table_version IS NOT NULL),0),'|',COALESCE(SUM(fx_rate_version IS NOT NULL),0)"
+                + ") FROM mall.ops_diagnosis_event WHERE run_id=" + run))
+                .as("🔴 本过程⛔ 不写任何账务列（class 恒取默认 1）").isEqualTo("3|0|0|0|0");
+    }
+
+    @Test
+    void expiredLeaseAppendsNothingAndLeavesSeqUntouched() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 1, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        Thread.sleep(2000);
+        String before = runState(run);
+        Map<String, String> r = append(run, "worker-A", 1, "agent.message", "'{}'");
+        assertThat(r.get("result_code")).as("租约已过 ⇒ 三件套不成立").isEqualTo("LEASE_NOT_HELD");
+        assertThat(r.get("affected_rows")).isEqualTo("0");
+        assertThat(r.get("new_seq")).as("被拒的发不分配序号").isNull();
+        assertThat(runState(run)).as("失权 append 一个字节都不动").isEqualTo(before);
+        assertThat(eventState(run)).isEqualTo("0|");
+    }
+
+    @Test
+    void wrongOwnerWithCorrectFenceAppendsNothing() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        String before = runState(run);
+        Map<String, String> r = append(run, "worker-EVE", 1, "agent.message", "'{}'");
+        assertThat(r.get("result_code")).as("owner 不符 ⇒ 三件套不成立").isEqualTo("LEASE_NOT_HELD");
+        assertThat(r.get("affected_rows")).isEqualTo("0");
+        assertThat(runState(run)).isEqualTo(before);
+        assertThat(eventState(run)).isEqualTo("0|");
+        // 阳性对照：同一时刻只有真持有者写得进（证明上一条不是「谁都写不进」的假绿）
+        assertThat(append(run, "worker-A", 1, "agent.message", "'{}'").get("result_code"))
+                .as("真持有者同一条调用必须 APPENDED（否则上一条「0 行」是恒真）").isEqualTo("APPENDED");
+    }
+
+    // ------------------------------------------------------------------
+    // C 族：ops_budget_apply 五路 + 03 §5.1.1 矩阵逐格
+    // ------------------------------------------------------------------
+
+    @Test
+    void reserveRejectsAmountThatWouldBreakTheCeiling() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        String before = runState(run);
+        Map<String, String> big = budget(run, 1, 1, q("R-" + run + "-1"), "1.5000", "pt-v1", "fx-v1");
+        assertThat(big.get("result_code")).isEqualTo("RESERVED");
+        assertThat(big.get("budget_reserved")).isEqualTo("1.5000");
+        String afterFirst = runState(run);
+        assertThat(budget(run, 1, 1, q("R-" + run + "-2"), "0.6000", "pt-v1", "fx-v1").get("result_code"))
+                .as("1.5+0.6 > 2.0 ⇒ 上限守卫在发请求前就拒").isEqualTo("OVER_BUDGET_LIMIT");
+        assertThat(runState(run)).as("被拒的预留不动聚合值与序号").isEqualTo(afterFirst);
+        assertThat(budget(run, 1, 1, q("R-" + run + "-3"), "0.5000", "pt-v1", "fx-v1").get("result_code"))
+                .as("阳性对照：恰好补齐到上限（1.5+0.5=2.0 ≤ 2.0）必须过").isEqualTo("RESERVED");
+        assertThat(runCol(run, "`budget_reserved`", "r")).isEqualTo("2.0000");
+    }
+
+    @Test
+    void overSettleIsBookedAndRaisesThePersistentStopFlag() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        assertThat(budget(run, 1, 1, q("R-" + run + "-1"), "0.3000", "pt-v1", "fx-v1").get("result_code"))
+                .isEqualTo("RESERVED");
+        Map<String, String> s = budget(run, 1, 2, q("R-" + run + "-1"), "2.5000", "pt-v1", "fx-v1");
+        assertThat(s.get("result_code")).as("实际账单 2.5 > 预留 0.3 且累计 > 上限 ⇒ ⛔ 不许回滚").isEqualTo("SETTLED");
+        assertThat(runCol(run, "`budget_settled`", "v")).as("照实入账").isEqualTo("2.5000");
+        assertThat(runCol(run, "`budget_reserved`", "v")).isEqualTo("0.0000");
+        assertThat(runCol(run, "`budget_overrun`", "v")).as("同事务置持久停止位").isEqualTo("1");
+        assertThat(s.get("event_rows")).as("账务事件同事务").isEqualTo("1");
+        assertThat(auditCount("run:" + run + ":BUDGET_STOP"))
+                .as("停止位告警审计同事务").isEqualTo(1);
+        assertThat(eventState(run)).isEqualTo("2|1:budget_reserved:2,2:budget_settled:2");
+        Map<String, String> later = budget(run, 1, 1, q("R-" + run + "-9"), "0.0001", "pt-v1", "fx-v1");
+        assertThat(later.get("result_code")).as("此后所有预留一律拒（停止位在库里 ⇒ 重启后仍然拒）")
+                .isEqualTo("BUDGET_STOPPED");
+        assertThat(runCol(run, "`budget_settled`", "v")).isEqualTo("2.5000");
+    }
+
+    @Test
+    void duplicateReservationAndSettlementAreRefusedWithoutTouchingAggregates() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        assertThat(budget(run, 1, 1, q("R-" + run + "-1"), "0.4000", "pt-v1", "fx-v1").get("result_code"))
+                .isEqualTo("RESERVED");
+        String before = runState(run);
+        Map<String, String> dup = budget(run, 1, 1, q("R-" + run + "-1"), "0.1000", "pt-v1", "fx-v1");
+        assertThat(dup.get("result_code")).as("同预留 + kind=1 二次 ⇒ 过程内先拒").isEqualTo("DUPLICATE_RESERVATION");
+        assertThat(runState(run)).as("聚合值逐字节不变").isEqualTo(before);
+        assertThat(budget(run, 1, 2, q("R-" + run + "-1"), "0.4000", "pt-v1", "fx-v1").get("result_code"))
+                .isEqualTo("SETTLED");
+        String settledState = runState(run);
+        assertThat(budget(run, 1, 2, q("R-" + run + "-1"), "0.4000", "pt-v1", "fx-v1").get("result_code"))
+                .as("同预留二次结算 ⇒ 拒").isEqualTo("ALREADY_SETTLED");
+        assertThat(runState(run)).as("二次结算之后聚合值逐字节不变").isEqualTo(settledState);
+
+        // 🔴 数据库侧兜底读数：绕开过程直接插同一 (reservation_id, kind) ⇒ 1062，且 run 三列不变
+        String ins = "INSERT INTO mall.ops_diagnosis_event(run_id,seq,event_type,payload,event_class,"
+                + "reservation_id,budget_event_kind,price_table_version,fx_rate_version) VALUES("
+                + run + ",999,'budget_settled','{}',2,'" + "R-" + run + "-1',2,'pt-v1','fx-v1')";
+        String err = errorOfRoot(ins);
+        assertThat(err).as("二次结算的唯一键兜底（矩阵行 2「重复调用」）").contains("1062");
+        assertThat(runState(run)).as("撞键之后聚合值照旧逐字节不变").isEqualTo(settledState);
+    }
+
+    @Test
+    void matrixEdgesForReleaseSettlePendingAndCrossRunAreAllRefused() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        String rid = "R-" + run + "-";
+        assertThat(budget(run, 1, 2, q(rid + "x"), "0.1000", "pt-v1", "fx-v1").get("result_code"))
+                .as("矩阵行 2：无预留直接结算 ⇒ 拒").isEqualTo("NO_RESERVATION");
+        assertThat(budget(run, 1, 3, q(rid + "x"), "0.1000", "pt-v1", "fx-v1").get("result_code"))
+                .as("矩阵行 3：没有 kind=1 就无从释放").isEqualTo("NO_RESERVATION");
+        assertThat(budget(run, 1, 4, q(rid + "x"), "0.1000", "pt-v1", "fx-v1").get("result_code"))
+                .as("矩阵行 4：必须先有结算事实才允许待核账").isEqualTo("NO_SETTLEMENT_YET");
+
+        assertThat(budget(run, 1, 1, q(rid + "a"), "0.2000", "pt-v1", "fx-v1").get("result_code"))
+                .isEqualTo("RESERVED");
+        assertThat(budget(run, 1, 4, q(rid + "a"), "0.2000", "pt-v1", "fx-v1").get("result_code"))
+                .as("已结算但未 ⇒ 待核账仍要 kind=2 在前").isEqualTo("NO_SETTLEMENT_YET");
+        assertThat(budget(run, 1, 3, q(rid + "a"), "0.2000", "pt-v1", "fx-v1").get("result_code"))
+                .isEqualTo("RELEASED");
+        assertThat(budget(run, 1, 3, q(rid + "a"), "0.2000", "pt-v1", "fx-v1").get("result_code"))
+                .as("矩阵行 3「重复释放」：⛔ 只靠唯一键（同 kind 同预留才是同键）").isEqualTo("ALREADY_RELEASED");
+        assertThat(budget(run, 1, 2, q(rid + "a"), "0.2000", "pt-v1", "fx-v1").get("result_code"))
+                .as("矩阵不变量②：释放后再结算 ⇒ 拒").isEqualTo("RELEASED_NOT_SETTLEABLE");
+
+        assertThat(budget(run, 1, 1, q(rid + "b"), "0.2000", "pt-v1", "fx-v1").get("result_code"))
+                .isEqualTo("RESERVED");
+        assertThat(budget(run, 1, 2, q(rid + "b"), "0.1500", "pt-v1", "fx-v1").get("result_code"))
+                .isEqualTo("SETTLED");
+        assertThat(budget(run, 1, 3, q(rid + "b"), "0.1500", "pt-v1", "fx-v1").get("result_code"))
+                .as("矩阵不变量②：结算后再释放 ⇒ 拒（同一预留⛔ 减两次）").isEqualTo("SETTLED_NOT_RELEASABLE");
+        assertThat(budget(run, 1, 4, q(rid + "b"), "0.1500", "pt-v1", "fx-v1").get("result_code"))
+                .isEqualTo("PENDING");
+        assertThat(budget(run, 1, 4, q(rid + "b"), "0.1500", "pt-v1", "fx-v1").get("result_code"))
+                .as("矩阵行 4：待核账是一次性标记").isEqualTo("ALREADY_PENDING");
+        assertThat(runCol(run, "CONCAT_WS('#',`budget_reserved`,`budget_settled`)", "v"))
+                .as("待核账不动聚合值（kind=1 减、kind=2 结算的净额）").isEqualTo("0.0000#0.1500");
+
+        long run2 = newRun();
+        assertThat(lifecycle(run2, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        String before2 = runState(run2);
+        Map<String, String> cross = budget(run2, 1, 2, q(rid + "b"), "0.1500", "pt-v1", "fx-v1");
+        assertThat(cross.get("result_code")).as("矩阵不变量①：跨 run 引用同一预留 ⇒ 拒")
+                .isEqualTo("CROSS_RUN_RESERVATION");
+        assertThat(runState(run2)).as("被拒的跨 run 引用不动 run2").isEqualTo(before2);
+        assertThat(runCol(run, "CONCAT_WS('#',`budget_reserved`,`budget_settled`)", "v"))
+                .as("也不动 run1").isEqualTo("0.0000#0.1500");
+    }
+
+    @Test
+    void budgetRequiresFenceAndAccountingVersionsBeforeWritingAnything() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        String before = runState(run);
+        assertThat(budget(run, 7, 1, q("R-" + run + "-f"), "0.1000", "pt-v1", "fx-v1").get("result_code"))
+                .as("fence 不符 ⇒ 拒（失权者写不进账务）").isEqualTo("STALE_FENCE");
+        assertThat(budget(run, 1, 1, q("R-" + run + "-f"), "0.1000", "", "fx-v1").get("result_code"))
+                .as("价格表版本必填（矩阵不变量③）").isEqualTo("PRECONDITION_FAILED");
+        assertThat(budget(run, 1, 1, q("R-" + run + "-f"), "0.1000", "pt-v1", null).get("result_code"))
+                .isEqualTo("PRECONDITION_FAILED");
+        assertThat(budget(run, 1, 1, "NULL", "0.1000", "pt-v1", "fx-v1").get("result_code"))
+                .as("op=1..4 预留号必填").isEqualTo("PRECONDITION_FAILED");
+        assertThat(budget(run, 1, 6, q("R-" + run + "-f"), "0.1000", "pt-v1", "fx-v1").get("result_code"))
+                .as("p_op 值域 1..5").isEqualTo("PRECONDITION_FAILED");
+        assertThat(budget(run, 1, 1, q("R-" + run + "-f"), null, "pt-v1", "fx-v1").get("result_code"))
+                .as("预留必须给金额（⛔ 平均成本代替）").isEqualTo("PRECONDITION_FAILED");
+        assertThat(runState(run)).as("六发全拒 ⇒ 什么都没写").isEqualTo(before);
+        assertThat(eventState(run)).isEqualTo("0|");
+        assertThat(budget(run, 1, 1, q("R-" + run + "-f"), "0.1000", "pt-v1", "fx-v1").get("result_code"))
+                .as("阳性对照：补齐入参后同一路就过得去").isEqualTo("RESERVED");
+    }
+
+    @Test
+    void configureLimitIsRefusedByFourGatesAndLimitStaysTwoYuan() throws Exception {
+        long run = newRun();
+        assertThat(runCol(run, "`budget_limit`", "v")).isEqualTo("2.0000");
+        Map<String, String> r = budget(run, 0, 5, "NULL", "9999.0000", "pt-v1", "fx-v1");
+        assertThat(r.get("result_code")).as("值域门：请求体自报 9999 > 可信常数 2.0000 ⇒ 当场拒")
+                .isEqualTo("VALUE_GATE_REFUSED");
+        assertThat(r.get("rows_written")).isEqualTo("0");
+        assertThat(runCol(run, "`budget_limit`", "v")).as("回读仍 2.0000").isEqualTo("2.0000");
+
+        assertThat(budget(run, 0, 5, "NULL", "2.0000", "", "fx-v1").get("result_code"))
+                .as("来源门：取不到价格表版本 ⇒ 派生不出限额 ⇒ 拒（⛔ 靠 DDL 默认值绕过钱闸）")
+                .isEqualTo("SOURCE_GATE_REFUSED");
+        assertThat(budget(run, 0, 5, "NULL", "1.0000", "pt-v1", "fx-v1").get("result_code"))
+                .as("来源门：请求值 ≠ 服务端派生值 ⇒ 拒（限额来源⛔ 是请求体）").isEqualTo("SOURCE_GATE_REFUSED");
+        assertThat(runCol(run, "`budget_limit`", "v")).isEqualTo("2.0000");
+
+        long run2 = newRun();
+        assertThat(lifecycle(run2, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        assertThat(budget(run2, 1, 5, "NULL", "2.0000", "pt-v1", "fx-v1").get("result_code"))
+                .as("阶段门：已领取（fence≠0 / 有持有者）⇒ 本路永久关闭").isEqualTo("PHASE_GATE_REFUSED");
+
+        long run3 = newRun();
+        assertThat(lifecycle(run3, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        assertThat(budget(run3, 1, 1, q("R-" + run3 + "-1"), "0.1000", "pt-v1", "fx-v1").get("result_code"))
+                .isEqualTo("RESERVED");
+        assertThat(budget(run3, 1, 5, "NULL", "2.0000", "pt-v1", "fx-v1").get("result_code"))
+                .as("阶段门：已发生过账务活动 ⇒ 拒（卡 ⑪ 第二条）").isEqualTo("PHASE_GATE_REFUSED");
+        assertThat(runCol(run3, "`budget_limit`", "v")).isEqualTo("2.0000");
+
+        long run4 = newRun();
+        Map<String, String> ok = budget(run4, 0, 5, "NULL", "2.0000", "pt-v1", "fx-v1");
+        assertThat(ok.get("result_code")).as("阳性对照：四道门全过（派生值 = 2.0000）").isEqualTo("LIMIT_CONFIGURED");
+        assertThat(ok.get("audit_rows")).as("配置写的是审计事件（⛔ 账务事件）").isEqualTo("1");
+        assertThat(auditCount("run:" + run4 + ":BUDGET_CONFIGURE")).isEqualTo(1);
+        assertThat(runCol(run4, "CONCAT_WS('#',`budget_limit`,`budget_currency`)", "v")).isEqualTo("2.0000#CNY");
+        assertThat(scalarLong("SELECT COUNT(*) FROM mall.ops_diagnosis_event WHERE run_id=" + run4))
+                .as("op=5 ⛔ 占 kind 域、⛔ 写账务事件").isEqualTo(0);
+        Map<String, String> again = budget(run4, 0, 5, "NULL", "2.0000", "pt-v1", "fx-v1");
+        assertThat(again.get("result_code")).as("一次性门：同 run 第二次 ⇒ 不静默改写").isEqualTo("ALREADY_CONFIGURED");
+        assertThat(again.get("rows_written")).as("一次性门那一支不落写").isEqualTo("0");
+        assertThat(runCol(run4, "`budget_limit`", "v")).as("第二次之后值不变").isEqualTo("2.0000");
+        assertThat(auditCount("run:" + run4 + ":BUDGET_CONFIGURE")).as("第二次连审计都不补").isEqualTo(1);
+    }
+
+    @Test
+    void reservedAmountUsesCeilingNotRoundAndRejectsNullLimit() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        assertThat(scalar("SELECT CONCAT(CEILING(0.12344*10000)/10000,'|',ROUND(0.12344*10000)/10000)"))
+                .as("预留额口径 = 向上取整（卡 8.13 ⑫ 对照读数并列盘）").isEqualTo("0.1235|0.1234");
+        assertThat(budget(run, 1, 1, q("R-" + run + "-1"), "0.1235", "pt-v1", "fx-v1").get("budget_reserved"))
+                .as("过程按调用方给的 CEILING 值记账").isEqualTo("0.1235");
+        assertThat(errorOfRoot("INSERT INTO mall.ops_diagnosis_run(incident_id,budget_limit) VALUES(999999,NULL)"))
+                .as("budget_limit NOT NULL（插 NULL ⇒ 1048）").contains("1048");
+    }
+
+    // ------------------------------------------------------------------
+    // D 族：ops_approve_plan / ops_plan_transition（卡 ⑨⑩⑭⑯ + ㉤）
+    // ------------------------------------------------------------------
+
+    @Test
+    void approveWritesFourColumnsAtomicallyAndConsumesEligibilityOnce() throws Exception {
+        long plan = newPlan("'reconcile_order_payment'",
+                "'{\"order_id\":1,\"amount\":\"9.90\",\"currency\":\"CNY\"}'", "'{\"paid\":true}'");
+        assertThat(planCol(plan, "`status`")).as("草案只能取 DDL 默认 PLAN_READY(1)").isEqualTo("1");
+        assertThat(planCol(plan, "`approval_eligible`")).as("资格位默认 0（只能由过程发）").isEqualTo("0");
+        Map<String, String> tooEarly = approve(plan, 1, "human:ops");
+        assertThat(tooEarly.get("result_code")).as("PLAN_READY 态批准 ⇒ 拒").isEqualTo("NOT_AWAITING_APPROVAL");
+        assertThat(tooEarly.get("affected_rows")).isEqualTo("0");
+
+        pushPlanToAwaitingApproval(plan);
+        Map<String, String> wrongVersion = approve(plan, 2, "human:ops");
+        assertThat(wrongVersion.get("result_code")).as("If-Match 版本不符 ⇒ 拒（返回实际版本）")
+                .isEqualTo("VERSION_MISMATCH");
+        assertThat(wrongVersion.get("actual_version")).isEqualTo("1");
+
+        Map<String, String> ok = approve(plan, 1, "human:ops");
+        assertThat(ok.get("result_code")).as("真实 ops_writer_admin 直接 CALL ⇒ 批准成功").isEqualTo("APPROVED");
+        assertThat(ok.get("affected_rows")).isEqualTo("1");
+        assertThat(planCol(plan, "CONCAT_WS('#',`status`,`approved_by`,IF(`approved_at` IS NOT NULL,1,0),"
+                + "`approval_eligible`,IF(`approved_command_digest` IS NULL,0,1))"))
+                .as("四列一原子 + 资格位归零").isEqualTo("4#human:ops#1#0#1");
+        String digest = planCol(plan, "`approved_command_digest`");
+        assertThat(digest).as("摘要形状 = sha256 hex").hasSize(64).matches("[0-9a-f]{64}");
+        assertThat(auditCount("plan:" + plan + ":APPROVE:human:ops:v1")).as("批准审计同事务").isEqualTo(1);
+
+        // 🔴 一次性消费活证：再走 approve ⇒ 0 行且摘要逐字节不变（⛔ 审批不可重开）
+        Map<String, String> replay = approve(plan, 1, "human:another");
+        assertThat(replay.get("result_code")).isEqualTo("ALREADY_APPROVED");
+        assertThat(replay.get("affected_rows")).as("第二条 0 行").isEqualTo("0");
+        assertThat(planCol(plan, "`approved_command_digest`")).as("摘要逐字节不变").isEqualTo(digest);
+        assertThat(planCol(plan, "CONCAT_WS('#',`approved_by`,`approval_eligible`)"))
+                .as("审批人与资格位都没被第二次覆盖").isEqualTo("human:ops#0");
+        assertThat(auditCount("plan:" + plan + ":APPROVE:human:another:v1")).as("第二次不落审计").isEqualTo(0);
+    }
+
+    @Test
+    void planTransitionRefusesEveryEdgeOutsideTheTable() throws Exception {
+        long plan = newPlan("'reconcile_order_payment'", "'{\"order_id\":2}'", "'{}'");
+        pushPlanToAwaitingApproval(plan);
+        Map<String, String> approveViaTransition = transition(plan, 3, 4, "human:ops", "try-approve-bypass");
+        assertThat(approveViaTransition.get("result_code"))
+                .as("3→4 只能走 ops_approve_plan（四列一原子 + 摘要 + 资格消费）").isEqualTo("ILLEGAL_EDGE");
+        assertThat(approveViaTransition.get("affected_rows")).isEqualTo("0");
+
+        assertThat(transition(plan, 1, 2, "human:ops", "stale-declare").get("result_code"))
+                .as("申报从态≠实际态 ⇒ 拒（防拿旧态骗过校验）").isEqualTo("FROM_MISMATCH");
+        assertThat(transition(plan, 3, 11, "human:ops", "reject").get("result_code"))
+                .isEqualTo("TRANSITIONED");
+        assertThat(planCol(plan, "`approval_eligible`")).as("驳回收回资格位").isEqualTo("0");
+        assertThat(transition(plan, 11, 3, "human:ops", "reopen").get("result_code"))
+                .as("表外边：REJECTED→AWAITING_APPROVAL（审批不可重开）").isEqualTo("ILLEGAL_EDGE");
+        assertThat(transition(plan, 11, 4, "human:ops", "reuse").get("result_code"))
+                .as("表外边：REJECTED→APPROVED（复用旧批准）").isEqualTo("ILLEGAL_EDGE");
+        assertThat(transition(plan, 11, 3, "", "x").get("result_code"))
+                .as("p_actor 必填（可信身份）").isEqualTo("PRECONDITION_FAILED");
+        assertThat(planCol(plan, "`status`")).as("四发被拒之后库里状态没动").isEqualTo("11");
+
+        long p2 = newPlan("'reconcile_order_payment'", "'{\"order_id\":3}'", "'{}'");
+        pushPlanToAwaitingApproval(p2);
+        assertThat(approve(p2, 1, "human:ops").get("result_code")).isEqualTo("APPROVED");
+        assertThat(transition(p2, 4, 5, "svc:admin", "execute").get("result_code")).isEqualTo("TRANSITIONED");
+        assertThat(transition(p2, 5, 6, "svc:admin", "verify").get("result_code")).isEqualTo("TRANSITIONED");
+        assertThat(transition(p2, 6, 7, "svc:admin", "resolved").get("result_code")).isEqualTo("TRANSITIONED");
+        assertThat(transition(p2, 7, 6, "svc:admin", "backwards").get("result_code"))
+                .as("终态往回走 ⇒ 表外").isEqualTo("ILLEGAL_EDGE");
+
+        long p3 = newPlan("'reconcile_order_payment'", "'{\"order_id\":4}'", "'{}'");
+        pushPlanToAwaitingApproval(p3);
+        assertThat(approve(p3, 1, "human:ops").get("result_code")).isEqualTo("APPROVED");
+        assertThat(transition(p3, 4, 10, "svc:verifier", "digest-mismatch").get("result_code"))
+                .isEqualTo("TRANSITIONED");
+        assertThat(planCol(p3, "`approval_eligible`")).as("转 STALE 收回资格位").isEqualTo("0");
+        assertThat(transition(p3, 10, 3, "human:ops", "reopen").get("result_code"))
+                .as("表外边：STALE→AWAITING_APPROVAL").isEqualTo("ILLEGAL_EDGE");
+        assertThat(transition(p3, 10, 4, "human:ops", "reuse").get("result_code"))
+                .as("表外边：STALE→APPROVED").isEqualTo("ILLEGAL_EDGE");
+
+        // 🔴 审计可追：每一步合法迁移都留一条、被拒的一步不留（同事务写的）
+        assertThat(scalar("SELECT GROUP_CONCAT(CONCAT(before_state,'>',after_state,':',`action`) ORDER BY id)"
+                + " FROM mall.ops_audit_event WHERE event_key LIKE " + q("plan:" + p3 + ":%")))
+                .as("p3 的迁移轨迹（含批准那一条 APPROVE）")
+                .isEqualTo("1>2:PRECHECK,2>3:SUBMIT_APPROVAL,3>4:APPROVE,4>10:STALE");
+        assertThat(scalarLong("SELECT COUNT(*) FROM mall.ops_audit_event WHERE event_key LIKE "
+                + q("plan:" + plan + ":%"))).as("p1 只有三条成功迁移的审计（被拒的不留痕）").isEqualTo(3);
+    }
+
+    @Test
+    void highPrivilegeStatusFlipWithoutEligibilityStillCannotBeApproved() throws Exception {
+        long plan = newPlan("'reconcile_order_payment'", "'{\"order_id\":5}'", "'{}'");
+        pushPlanToAwaitingApproval(plan);
+        assertThat(transition(plan, 3, 11, "human:ops", "reject").get("result_code")).isEqualTo("TRANSITIONED");
+        assertThat(planCol(plan, "`approval_eligible`")).isEqualTo("0");
+
+        // 🔴 高权反例（十一轮 ⑯ 的可验收形态）：root 直改 status 拨回 AWAITING_APPROVAL，不动资格位/版本/摘要
+        String flip = "UPDATE mall.ops_repair_plan SET `status`=3 WHERE id=" + plan;
+        assertThat(errorOfRoot(flip)).as("前置：高权确实拨得回去（拨不回去 ⇒ 下面那条断言恒真）").isNull();
+        assertThat(planCol(plan, "`status`")).isEqualTo("3");
+
+        Map<String, String> r = approve(plan, 1, "human:sneaky");
+        assertThat(r.get("result_code")).as("资格位=0 ⇒ 仍拒（识别依据是资格位，不是当前态）")
+                .isEqualTo("NOT_ELIGIBLE");
+        assertThat(r.get("affected_rows")).isEqualTo("0");
+        assertThat(r.get("approval_eligible")).as("过程返回实际资格位").isEqualTo("0");
+        assertThat(planCol(plan, "IFNULL(`approved_command_digest`,'N')")).as("摘要仍为空").isEqualTo("N");
+        assertThat(planCol(plan, "IFNULL(`approved_by`,'N')")).isEqualTo("N");
+        assertThat(auditCount("plan:" + plan + ":APPROVE:human:sneaky:v1")).as("被拒的批准不落审计").isEqualTo(0);
+        // 对账口径（⛔ 不许写成「过程能识别出这行曾被驳回」）：现库 status 与最近一条合法迁移记录不一致
+        assertThat(scalar("SELECT CONCAT(`status`,' vs 最近合法迁移 →',after_state,'/') FROM mall.ops_repair_plan p"
+                + " JOIN mall.ops_audit_event a ON a.event_key LIKE " + q("plan:" + plan + ":%")
+                + " WHERE p.id=" + plan + " AND a.id=(SELECT MAX(id) FROM mall.ops_audit_event"
+                + " WHERE event_key LIKE " + q("plan:" + plan + ":%") + ")"))
+                .as("对账能发现的形状：现库 3 而轨迹终点 11").startsWith("3 vs 最近合法迁移 →11");
+
+        // 🔴 阳性对照：同形状但资格位由过程合法发放的下一枚计划批得动（不然上面那条「拒」是恒真）
+        long sibling = newPlan("'reconcile_order_payment'", "'{\"order_id\":6}'", "'{}'");
+        pushPlanToAwaitingApproval(sibling);
+        assertThat(approve(sibling, 1, "human:ops").get("result_code")).isEqualTo("APPROVED");
+    }
+
+    @Test
+    void privilegedDirectCallSucceedsByDesignSoDbDoesNotClaimApprovalIsUnbypassable() throws Exception {
+        // 🔴 卡 ㉤ 的统一口径：直接 CALL 的**期望是过程会成功**（EXECUTE 是有意授的，DEFINER 内 CURRENT_USER() 是定义者）
+        // ⇒ 「人工审批不可绕过」归应用层 + 认证层，⛔ 不得在数据库侧标 ✅。本格只做三件能证的事：
+        //   非法迁移被拒（上一条已证）+ 摘要/资格位生效（上一条已证）+ 审计可追 + 未越表。
+        long plan = newPlan("'reconcile_order_payment'", "'{\"order_id\":7}'", "'{}'");
+        pushPlanToAwaitingApproval(plan);
+        Map<String, String> r = approve(plan, 1, "self-declared-anyone");
+        assertThat(r.get("result_code")).as("期望=过程会成功").isEqualTo("APPROVED");
+        assertThat(planCol(plan, "`approved_by`")).as("库记的是入参自报身份 ⇒ 识别不出调用者（定界依据）")
+                .isEqualTo("self-declared-anyone");
+        assertThat(scalarLong("SELECT COUNT(*) FROM mall.ops_audit_event WHERE event_key LIKE "
+                + q("plan:" + plan + ":%"))).as("审计可追（1→2 / 2→3 / APPROVE 三条）").isEqualTo(3);
+        assertThat(rowFingerprint("ops_repair_plan", plan)).contains("status=4");
+    }
+
+    // ------------------------------------------------------------------
+    // E 族：ops_lock_execution_auth 的锁与逐过程回滚语义（卡 六轮③ + §5.2-5 + ⑮）
+    // ------------------------------------------------------------------
+
+    @Test
+    void lockExecutionAuthHoldsTheRowLockUntilTheCallerCommitsOrRollsBack() throws Exception {
+        long plan = newPlan("'reconcile_order_payment'", "'{\"order_id\":8}'", "'{}'");
+        long exec = newExecution(plan, 8L);
+
+        try (Connection caller = as(MYSQL.getUsername(), MYSQL.getPassword())) {
+            caller.setAutoCommit(false);
+            Map<String, String> r = callOn(caller, "ops_lock_execution_auth",
+                    q1(exec), q1(plan), "1", "8", "0");
+            assertThat(r.get("auth_code")).as("portal 替身账号只有 EXECUTE 也拿得到依据").isEqualTo("AUTH_OK");
+            String err;
+            long waited;
+            long t0 = System.currentTimeMillis();
+            try (Connection other = root(); Statement s = other.createStatement()) {
+                s.execute("SET SESSION innodb_lock_wait_timeout = 2");
+                try (ResultSet rs = s.executeQuery(
+                        "SELECT id FROM mall.ops_repair_execution WHERE id=" + exec + " FOR UPDATE")) {
+                    rs.next();
+                    err = null;
+                } catch (SQLException e) {
+                    err = e.getErrorCode() + ":" + e.getMessage();
+                }
+            }
+            waited = System.currentTimeMillis() - t0;
+            assertThat(err).as("🔴 调用方事务没结束 ⇒ 另一连接取同一行的冲突锁必须等待/失败（1205）")
+                    .isNotNull().contains("1205");
+            assertThat(waited).as("确实等过（没等=没锁=判据恒真）：实测 %d ms", waited).isGreaterThan(1500L);
+
+            caller.commit();
+            try (Connection other = root(); Statement s = other.createStatement()) {
+                s.execute("SET SESSION innodb_lock_wait_timeout = 5");
+                try (ResultSet rs = s.executeQuery(
+                        "SELECT id FROM mall.ops_repair_execution WHERE id=" + exec + " FOR UPDATE")) {
+                    assertThat(rs.next()).as("提交之后锁才释放 ⇒ 另一连接拿得到").isTrue();
+                }
+                s.execute("ROLLBACK");
+            }
+        }
+        // 🔴 回滚那一发：调用方回滚之后锁同样要释放
+        try (Connection caller = as(MYSQL.getUsername(), MYSQL.getPassword())) {
+            caller.setAutoCommit(false);
+            assertThat(callOn(caller, "ops_lock_execution_auth", q1(exec), q1(plan), "1", "8", "0")
+                    .get("auth_code")).isEqualTo("AUTH_OK");
+            caller.rollback();
+        }
+        try (Connection other = root(); Statement s = other.createStatement()) {
+            s.execute("SET SESSION innodb_lock_wait_timeout = 5");
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT id FROM mall.ops_repair_execution WHERE id=" + exec + " FOR UPDATE")) {
+                assertThat(rs.next()).as("回滚之后另一连接拿得到").isTrue();
+            }
+            s.execute("ROLLBACK");
+        }
+    }
+
+    @Test
+    void lockExecutionAuthReturnsEveryFrozenBasisAndChangesNoColumn() throws Exception {
+        long plan = newPlan("'reconcile_order_payment'",
+                "'{\"order_id\":9,\"amount\":\"1.20\",\"currency\":\"CNY\"}'", "'{\"paid\":true}'");
+        long exec = newExecution(plan, 9L);
+        String beforeExec = rowFingerprint("ops_repair_execution", exec);
+        String beforePlan = rowFingerprint("ops_repair_plan", plan);
+        String counters = scalar("SELECT CONCAT_WS('#',(SELECT COUNT(*) FROM mall.ops_audit_event),"
+                + "(SELECT COUNT(*) FROM mall.ops_diagnosis_event),(SELECT COUNT(*) FROM mall.ops_reconcile_receipt))");
+
+        Map<String, String> r = callOn(as(MYSQL.getUsername(), MYSQL.getPassword()),
+                "ops_lock_execution_auth", q1(exec), q1(plan), "1", "9", "0");
+        assertThat(r.get("auth_code")).isEqualTo("AUTH_OK");
+        assertThat(r.get("auth_ok")).isEqualTo("1");
+        assertThat(r.get("frozen_plan_id")).isEqualTo(String.valueOf(plan));
+        assertThat(r.get("frozen_plan_version")).isEqualTo("1");
+        assertThat(r.get("frozen_order_id")).isEqualTo("9");
+        assertThat(r.get("frozen_action")).isEqualTo("reconcile_order_payment");
+        assertThat(r.get("actual_status")).as("返回实际状态而非入参").isEqualTo("1");
+        assertThat(r.get("actual_fence")).isEqualTo("0");
+        assertThat(r.get("expect_fence")).isEqualTo("0");
+        assertThat(r.get("params_digest")).hasSize(64);
+        assertThat(r.get("params_snapshot")).contains("order_id");
+        assertThat(r.get("preconditions_snapshot")).contains("paid");
+        assertThat(r.get("idempotency_key")).isEqualTo(plan + ":reconcile_order_payment:1");
+        assertThat(r.get("reason")).as("五项全中的读数").contains("五项全中");
+
+        assertThat(rowFingerprint("ops_repair_execution", exec)).as("🔴 逐列比对：一枚列都没改").isEqualTo(beforeExec);
+        assertThat(rowFingerprint("ops_repair_plan", plan)).as("计划行也没动").isEqualTo(beforePlan);
+        assertThat(scalar("SELECT CONCAT_WS('#',(SELECT COUNT(*) FROM mall.ops_audit_event),"
+                + "(SELECT COUNT(*) FROM mall.ops_diagnosis_event),(SELECT COUNT(*) FROM mall.ops_reconcile_receipt))"))
+                .as("三张追加表也没多行").isEqualTo(counters);
+
+        // 🔴 错一项就拒，并把错在哪一项点名回来（portal 拿这套读数去判「不许执行」）
+        Map<String, String> badFence = callOn(as(MYSQL.getUsername(), MYSQL.getPassword()),
+                "ops_lock_execution_auth", q1(exec), q1(plan), "1", "9", "7");
+        assertThat(badFence.get("auth_code")).isEqualTo("AUTH_MISMATCH");
+        assertThat(badFence.get("reason")).contains("fence 0<>7");
+        assertThat(callOn(as(MYSQL.getUsername(), MYSQL.getPassword()), "ops_lock_execution_auth",
+                q1(exec), q1(plan), "1", "999", "0").get("reason")).contains("order_id 9<>999");
+        assertThat(callOn(as(MYSQL.getUsername(), MYSQL.getPassword()), "ops_lock_execution_auth",
+                q1(exec), "424242", "1", "9", "0").get("reason")).contains("plan_id");
+        // ⚠️ 不存在的 execution_id 那一发⛔ 在这里断 NO_SUCH_EXECUTION：交付态它回的是 AUTH_OK ⇒ 单独立在缺陷格里
+        assertThat(rowFingerprint("ops_repair_execution", exec)).isEqualTo(beforeExec);
+    }
+    // ------------------------------------------------------------------
+    // 交付态缺陷格（三处；一手读数在 @BeforeAll 采集，⛔ 绕行装上之后就量不到了）
+    // ------------------------------------------------------------------
+
+    /**
+     * 🔴 <b>D-M1e2-1（本棒新找到的交付件缺陷：MO-M1f 那一修只修了一半）</b>。
+     * 脚本 §3 开头的 {@code SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci} 确实把七枚对象的
+     * {@code ROUTINES.COLLATION_CONNECTION} 钉成了 {@code utf8mb4_unicode_ci}，但**形参与返回值的排序规则
+     * 跟的是「库的默认排序规则」**（{@code information_schema.PARAMETERS.COLLATION_NAME}）
+     * ⇒ 同一份脚本在库默认为 {@code utf8mb4_0900_ai_ci} 的机器上建出来的对象**照样不可调用**（1267）。
+     *
+     * <p>判据库（本机 {@code cm-mysql} 的 {@code mall}）库默认现证 = {@code utf8mb4_unicode_ci}
+     * ⇒ 真库侧这条不发作，但那是**运气**：交付件没钉它自己依赖的那个值。
+     * 真库侧同形读数见 {@code .qoder-tmp/m1e2/probe1.sql} 的 PARAMETERS 段（七枚全 utf8mb4_unicode_ci）。
+     *
+     * <p>⛔ 别把这格读成「M1f 修错了」——它修对了自己那一半，下面第一行断言就是它的 ✅。
+     */
+    @Test
+    void defectOneRoutineParameterCollationFollowsDatabaseDefault() throws Exception {
+        assertThat(shippedRoutineCollation)
+                .as("M1f 那一修在守卫容器同样成立：七枚对象的 collation_connection 去重 = unicode_ci")
+                .isEqualTo("utf8mb4_unicode_ci");
+        assertThat(shippedColumnCollation)
+                .as("ops_diagnosis_run.worker_owner 的排序规则（DDL 逐字写的 unicode_ci）")
+                .isEqualTo("utf8mb4_unicode_ci");
+        assertThat(shippedDbDefaultCollation)
+                .as("守卫容器 mall 库的默认排序规则 = 镜像默认（交付脚本⛔ 没钉它）").isEqualTo("utf8mb4_0900_ai_ci");
+        assertThat(shippedParamCollation)
+                .as("🔴 D-M1e2-1 承重读数：交付态形参/返回值的排序规则跟的是**库默认**，不是 collation_connection")
+                .isEqualTo("utf8mb4_0900_ai_ci");
+        assertThat(shippedAppendError)
+                .as("🔴 交付态一手读数：真持有者的 append 当场撞排序规则，守卫逻辑压根没跑到")
+                .isNotNull().contains("1267").contains("Illegal mix of collations");
+        assertThat(shippedAppendErrorAsRoot)
+                .as("同一条 CALL 换 root 发 ⇒ 同一个 1267 ⇒ 与账号/授权无关，是对象本身不可用")
+                .isNotNull().contains("1267");
+        // 🔴 阳性对照一：领取那一路（没有「列 vs 入参」的字符串比较）在交付态跑得动 ⇒ 1267 不是「所有调用都挂」
+        // ⚠️ 1267 的消息只点到两个排序规则名，⛔ 不点列名 ⇒ 别拿「消息里有 worker_owner」当判据
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        // 🔴 阳性对照二：把容器库默认钉成判据库那一值、脚本**逐字**重灌 ⇒ 同一条 CALL 做得成
+        //    ⇒ 红因收敛到「库默认」这一个变量上：⛔ 判据写坏、⛔ 账号权限、⛔ 过程正文
+        assertThat(correctedParamCollation)
+                .as("校正后形参排序规则翻到表那一侧").isEqualTo("utf8mb4_unicode_ci");
+        assertThat(correctedAppendCode)
+                .as("校正 + 逐字重灌后同一条 append ⇒ APPENDED（交付件正文一字未改）").isEqualTo("APPENDED");
+        assertThat(append(run, "worker-A", 1, "after-correction", q("{}")).get("result_code"))
+                .as("本格自己的现场对照（跑在已校正的容器里）").isEqualTo("APPENDED");
+    }
+
+    @Test
+    void defectTwoDefinerGrantListMissesBudgetCurrencySoConfigurePathAlwaysDies() throws Exception {
+        assertThat(shippedOpFiveError)
+                .as("🔴 D-M1e-2 一手读数：op=5 四道门全过之后仍写不下去")
+                .isNotNull().contains("1143").contains("budget_currency");
+        String g61 = "";
+        String g60 = "";
+        for (String line : MallMysqlContainer.readSql(USER_SCRIPT).split("\n")) {
+            // 🔴 账本里的 tag 是单引号字面量（'G-61'），⛔ 拿 "G-61" 去找 ⇒ 永远空串，那格就恒真了
+            //    （本棒第一版就栽在这：断言报 «actual: "" to contain "budget_limit"»，是提取坏了不是脚本坏了）
+            if (line.contains("'G-61'")) {
+                g61 = line;
+            }
+            if (line.contains("'G-60'")) {
+                g60 = line;
+            }
+        }
+        assertThat(g60).as("同一条提取的阳性对照：G-60 那行必须提得出来（提不出来＝提取坏了）").isNotEmpty();
+        assertThat(g61).as("仓内级证据：G-61 那行原文含 budget_limit 但⛔ 没有 budget_currency")
+                .isNotEmpty().contains("budget_limit").doesNotContain("budget_currency");
+        assertThat(definerUpdateGrantsOnRun())
+                .as("绕行 B（本容器内补的那一枚列授权）在位").contains("budget_currency");
+        long run = newRun();
+        assertThat(budget(run, 0, 5, "NULL", "2.0000", "pt-v1", "fx-v1").get("result_code"))
+                .as("补上授权之后同一条 CALL 走通 ⇒ 成功支路本身是好的，缺的是授权清单").isEqualTo("LIMIT_CONFIGURED");
+    }
+
+    /**
+     * 🔴 <b>D-M1e-3</b>：{@code ops_lock_execution_auth} 声明了 {@code v_found DEFAULT 1} 却**漏了**
+     * {@code DECLARE CONTINUE HANDLER FOR NOT FOUND}（其余四枚同类「SELECT … INTO 单行」的过程都有），
+     * 于是查不到执行行时 {@code v_found} 恒 1 ⇒ 走 ELSE 的逐条核对 ⇒ 五个 {@code IF(<>)} 全因 NULL 而不成立
+     * ⇒ {@code CONCAT_WS} 得空串 ⇒ 被「空原因」那条兜回来判成 <b>{@code AUTH_OK}</b>。
+     *
+     * <p>后果口径：portal 拿 {@code auth_ok=1} 就会**当成授权通过去执行**，而全部冻结依据都是 NULL。
+     * 本格只固化读数（一手行为 + 一手结构对照），⛔ 自行改脚本 —— 修它要走 D92，交驱动器决定。
+     */
+    @Test
+    void defectThreeMissingExecutionRowIsReportedAsAuthOk() throws Exception {
+        assertThat(shippedMissingExecAuthCode)
+                .as("🔴 D-M1e-3 一手读数：设计要求 NO_SUCH_EXECUTION，交付态回的是这个")
+                .isEqualTo("AUTH_OK");
+        assertThat(shippedMissingExecAuthOk).as("auth_ok=1 ⇒ portal 会当成「授权通过」").isEqualTo("1");
+        assertThat(shippedMissingExecFrozenPlan).as("而全部冻结依据都是 NULL").isNull();
+        // 🔴 结构对照：同一个「缺行」形状在 ops_event_append 那一路是**判得出来**的（它声明了 handler）
+        assertThat(scalar("SELECT IF(ROUTINE_DEFINITION LIKE '%CONTINUE HANDLER FOR NOT FOUND%'"
+                + ",'HAS_HANDLER','NO_HANDLER') FROM information_schema.ROUTINES"
+                + " WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME='ops_lock_execution_auth'"))
+                .as("锁授权过程体内没有 NOT FOUND handler（v_found 声明了却没人把它置 0）")
+                .isEqualTo("NO_HANDLER");
+        assertThat(scalar("SELECT IF(ROUTINE_DEFINITION LIKE '%CONTINUE HANDLER FOR NOT FOUND%'"
+                + ",'HAS_HANDLER','NO_HANDLER') FROM information_schema.ROUTINES"
+                + " WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME='ops_event_append'"))
+                .as("结构对照（阳性）：ops_event_append 体内声明了同一条 handler ⇒ 不是本容器把定义截断了")
+                .isEqualTo("HAS_HANDLER");
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        assertThat(errorOfCall("ops_writer", writerPwd, "ops_event_append",
+                "98765432", q("worker-A"), "1", q("x.message"), q("agent"), "NULL", q("{}")))
+                .isNull();
+        assertThat(append(98765432L, "worker-A", 1, "no-such-run-probe", q("{}")).get("result_code"))
+                .as("缺行形状在另一枚过程里判得出 NO_SUCH_RUN ⇒ D-M1e-3 是这一枚自己漏的那一条声明")
+                .isEqualTo("NO_SUCH_RUN");
+    }
+
+    // ------------------------------------------------------------------
+    // E 族（续）：调用方回滚 / 提交 的可见性（03 §5.1 v1.16 三条之③、卡 ⑮）
+    // ------------------------------------------------------------------
+
+    /** 过程调用探针：在**调用方给的连接**里做一次 CALL，返回那一行的结果集。 */
+    private interface CallProbe {
+        Map<String, String> run(Connection c) throws Exception;
+    }
+
+    /** 状态读数：连接为 null ⇒ 另开一条连接（=「另一连接的读数」），非 null ⇒ 读调用方自己那条。 */
+    private interface StateRead {
+        String read(Connection c) throws Exception;
+    }
+
+    /**
+     * 每枚有写副作用的过程都要过这四步（少任何一步都可能把「压根没写」读成「回滚干净」）：
+     * ① 事务内 CALL ⇒ 过程码是成功码；② 同连接读 ⇒ 已变（阳性对照）；③ 另一连接读 ⇒ 仍旧值（真的没提交）；
+     * ④ ROLLBACK ⇒ 另一连接读回原状；⑤ 再 CALL + COMMIT ⇒ 全部一起可见（⛔ 半提交）。
+     */
+    private static void rollbackRemovesAndCommitApplies(String label, String user, String pwd,
+                                                        StateRead fp, CallProbe probe, String expectedCode)
+            throws Exception {
+        String s0 = fp.read(null);
+        try (Connection c = as(user, pwd)) {
+            c.setAutoCommit(false);
+            assertThat(probe.run(c).get("result_code"))
+                    .as("%s：事务内那一发必须真做成（否则「回滚后消失」是恒真）", label).isEqualTo(expectedCode);
+            assertThat(fp.read(c)).as("%s：未提交时同连接已读到变化（过程确实写了）", label).isNotEqualTo(s0);
+            assertThat(fp.read(null)).as("%s：未提交时另一连接读到的是旧值", label).isEqualTo(s0);
+            c.rollback();
+            assertThat(fp.read(null)).as("%s：调用方回滚 ⇒ 该过程写的一切一起消失", label).isEqualTo(s0);
+        }
+        try (Connection c = as(user, pwd)) {
+            c.setAutoCommit(false);
+            assertThat(probe.run(c).get("result_code")).as("%s：提交那一发", label).isEqualTo(expectedCode);
+            c.commit();
+            assertThat(fp.read(null)).as("%s：调用方提交 ⇒ 状态+事件+账务一起可见", label).isNotEqualTo(s0);
+        }
+    }
+
+    @Test
+    void eventAppendRollbackRemovesBothSeqAndEventRow() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        rollbackRemovesAndCommitApplies("ops_event_append", "ops_writer", writerPwd,
+                c -> runWorldOn(c, run),
+                c -> callOn(c, "ops_event_append", q1(run), q("worker-A"), "1", q("agent.message"),
+                        q("agent-diagnoser"), "NULL", "'{\"turn\":1}'"),
+                "APPENDED");
+        assertThat(eventState(run)).as("序号与事件行同一次提交（⛔ 事件插了、水位没动）")
+                .isEqualTo("1|1:agent.message:1");
+        assertThat(runCol(run, "`last_event_seq`", "s")).isEqualTo("1");
+    }
+
+    @Test
+    void budgetReserveRollbackRemovesAggregateEventAndSeqTogether() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        rollbackRemovesAndCommitApplies("ops_budget_apply(op=1)", "ops_writer", writerPwd,
+                c -> runWorldOn(c, run),
+                c -> callOn(c, "ops_budget_apply", ba(run, 1, 1, q("R-" + run + "-1"), "0.3000", "pt-v1", "fx-v1")),
+                "RESERVED");
+        String state = runState(run);
+        assertThat(state).as("聚合值/序号/账务事件三件一起落").contains("#1#2.0000#0.3000#0.0000#0");
+        assertThat(eventState(run)).isEqualTo("1|1:budget_reserved:2");
+    }
+
+    @Test
+    void overBudgetSettleRollbackKeepsTheStopFlagAndEventAtomic() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        assertThat(budget(run, 1, 1, q("R-" + run + "-1"), "0.3000", "pt-v1", "fx-v1").get("result_code"))
+                .isEqualTo("RESERVED");
+        String before = runWorldOn(null, run);
+        try (Connection c = as("ops_writer", writerPwd)) {
+            c.setAutoCommit(false);
+            assertThat(callOn(c, "ops_budget_apply", ba(run, 1, 2, q("R-" + run + "-1"), "2.5000", "pt-v1", "fx-v1"))
+                    .get("result_code")).as("超额结算是「照实入账」那一支，不是失败").isEqualTo("SETTLED");
+            c.rollback();
+            assertThat(runWorldOn(null, run)).as("回滚 ⇒ settled / overrun / 账务事件 / 停止位审计一起回到改前")
+                    .isEqualTo(before);
+            assertThat(runCol(run, "`budget_overrun`", "v")).isEqualTo("0");
+            assertThat(auditCount("run:" + run + ":BUDGET_STOP")).as("停止位审计也回滚了").isEqualTo(0);
+        }
+        // 🔴 提交那一发：三件一起可见（⛔ 出现「settled 涨了但 overrun 还是 0」的半提交）
+        try (Connection c = as("ops_writer", writerPwd)) {
+            c.setAutoCommit(false);
+            assertThat(callOn(c, "ops_budget_apply", ba(run, 1, 2, q("R-" + run + "-1"), "2.5000", "pt-v1", "fx-v1"))
+                    .get("result_code")).isEqualTo("SETTLED");
+            c.commit();
+        }
+        assertThat(runCol(run, "CONCAT_WS('#',`budget_settled`,`budget_overrun`,`budget_reserved`)", "v"))
+                .isEqualTo("2.5000#1#0.0000");
+        assertThat(eventState(run)).isEqualTo("2|1:budget_reserved:2,2:budget_settled:2");
+        assertThat(auditCount("run:" + run + ":BUDGET_STOP")).isEqualTo(1);
+    }
+
+    @Test
+    void runFinishRollbackRemovesSnapshotStatusAndTerminalEventTogether() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        final String snap = "'{\"agents\":[{\"role\":\"diagnoser\"}],\"messages\":[],\"step_trace\":[]}'";
+        rollbackRemovesAndCommitApplies("ops_run_lifecycle(op=4)", "ops_writer", writerPwd,
+                c -> runWorldOn(c, run),
+                c -> callOn(c, "ops_run_lifecycle", lc(run, 4, "worker-A", 600, 1, 3, snap)),
+                "FINISHED");
+        assertThat(eventState(run)).as("终态事件与终态 status 同一次提交").isEqualTo("1|1:run_completed:1");
+        assertThat(runState(run)).startsWith("3#").contains("#1#");
+    }
+
+    @Test
+    void approveAndTransitionRollbackRemovesColumnsAndAuditTogether() throws Exception {
+        long plan = newPlan("'reconcile_order_payment'", "'{\"order_id\":21}'", "'{}'");
+        rollbackRemovesAndCommitApplies("ops_plan_transition(1→2)", "ops_writer_admin", writerAdminPwd,
+                c -> planWorldOn(c, plan),
+                c -> callOn(c, "ops_plan_transition", q1(plan), "1", "2", q("human:ops"), q("precheck")),
+                "TRANSITIONED");
+        assertThat(planCol(plan, "`status`")).isEqualTo("2");
+
+        // 🔴 推到待审态之后，「批准」才是有写副作用的那一发：⛔ 拿一次拒绝（NOT_AWAITING_APPROVAL）去喂回滚探针，
+        //    读出来的红是「工装把拒绝当写入」，不是产品病（AGENTS.md §6-2 变异证明的同族）
+        assertThat(transition(plan, 2, 3, "human:ops", "submit").get("result_code")).isEqualTo("TRANSITIONED");
+        String before = planWorldOn(null, plan);
+        try (Connection c = as("ops_writer_admin", writerAdminPwd)) {
+            c.setAutoCommit(false);
+            assertThat(callOn(c, "ops_approve_plan", q1(plan), "1", q("human:ops")).get("result_code"))
+                    .isEqualTo("APPROVED");
+            assertThat(planWorldOn(c, plan)).as("事务内已写到（阳性对照）").isNotEqualTo(before);
+            c.rollback();
+            assertThat(planWorldOn(null, plan)).as("回滚 ⇒ 四列 + 资格位 + 审计一起回到改前").isEqualTo(before);
+            assertThat(planCol(plan, "IFNULL(`approved_command_digest`,'N')")).isEqualTo("N");
+            assertThat(planCol(plan, "`approval_eligible`")).as("资格位的消费也跟着回滚（同事务）").isEqualTo("1");
+        }
+        rollbackRemovesAndCommitApplies("ops_approve_plan(提交一发)", "ops_writer_admin", writerAdminPwd,
+                c -> planWorldOn(c, plan),
+                c -> callOn(c, "ops_approve_plan", q1(plan), "1", q("human:ops")),
+                "APPROVED");
+        assertThat(planCol(plan, "`approval_eligible`")).as("提交之后资格位归零").isEqualTo("0");
+    }
+
+    // ------------------------------------------------------------------
+    // F 族：ops_compute_command_digest（十一轮⑳ 边界对抗样本 + 十二轮㉦ 真实语句内可调）
+    // ------------------------------------------------------------------
+
+    /** 用高权换 params 做样本：⛔ 拿两枚不同主键的计划比摘要（digest 覆盖 incident_id/version，那样比出来的差异不是字段的差异）。 */
+    private static String digestWithParams(long planId, String paramsLit) {
+        String err = errorOfRoot("UPDATE mall.ops_repair_plan SET params=" + paramsLit + " WHERE id=" + planId);
+        assertThat(err).as("样本写入成功（params=%s）", trim(paramsLit, 70)).isNull();
+        return digestOf(planId);
+    }
+
+    @Test
+    void digestSeparatesBoundarySamplesAndNormalizesDecimalScaleByDesign() throws Exception {
+        // 🔴 每组样本都打在**同一枚行**上、只换那一列：摘要覆盖 incident_id/version/risk_level，
+        //    拿两枚不同主键的计划互比 ⇒ 比出来的是「行不同」而不是「字段不同」（最像结论的假绿）。
+        Map<String, String> actionPair = new LinkedHashMap<>();
+        long plan = newPlan("'A|B'", BASE_PARAMS, "'{\"paid\":true}'");
+        String dPipe = digestOf(plan);
+        assertThat(dPipe).as("摘要是 sha256 hex").hasSize(64).matches("[0-9a-f]{64}");
+        actionPair.put("action=A|B", dPipe);
+        assertThat(digestOf(plan)).as("同一行连调两次 ⇒ 同一枚（纯函数、无副作用）").isEqualTo(dPipe);
+        assertThat(errorOfRoot("UPDATE mall.ops_repair_plan SET action='AB' WHERE id=" + plan)).isNull();
+        actionPair.put("action=AB", digestOf(plan));
+        assertThat(errorOfRoot("UPDATE mall.ops_repair_plan SET action='A|B' WHERE id=" + plan)).isNull();
+        assertThat(digestOf(plan)).as("字段拨回来 ⇒ 摘要也拨回来（差异只来自字段本身）").isEqualTo(dPipe);
+        assertThat(new LinkedHashSet<>(actionPair.values())).as("`A|B` 与 `AB` 必须不同摘要").hasSize(2);
+
+        long p2 = newPlan("'reconcile_order_payment'", BASE_PARAMS, "'{\"paid\":true}'");
+        Map<String, String> samples = new LinkedHashMap<>();
+        samples.put("order_id=INT 1", digestWithParams(p2, BASE_PARAMS));
+        samples.put("order_id=STR 引号1", digestWithParams(p2,
+                q("{\"order_id\":\"1\",\"amount\":\"99.10\",\"currency\":\"CNY\"}")));
+        samples.put("amount=STR 99.1", digestWithParams(p2,
+                q("{\"order_id\":1,\"amount\":\"99.1\",\"currency\":\"CNY\"}")));
+        samples.put("order_id ABSENT", digestWithParams(p2, q("{\"amount\":\"99.10\",\"currency\":\"CNY\"}")));
+        samples.put("order_id 显式 null", digestWithParams(p2,
+                q("{\"order_id\":null,\"amount\":\"99.10\",\"currency\":\"CNY\"}")));
+        samples.put("order_id 空串", digestWithParams(p2,
+                q("{\"order_id\":\"\",\"amount\":\"99.10\",\"currency\":\"CNY\"}")));
+        samples.put("非关键键 ab:c", digestWithParams(p2,
+                q("{\"order_id\":1,\"amount\":\"99.10\",\"currency\":\"CNY\",\"ab\":\"c\"}")));
+        samples.put("非关键键 a:bc", digestWithParams(p2,
+                q("{\"order_id\":1,\"amount\":\"99.10\",\"currency\":\"CNY\",\"a\":\"bc\"}")));
+        samples.put("params 列本身 NULL", digestWithParams(p2, "NULL"));
+        samples.put("params 空对象", digestWithParams(p2, "'{}'"));
+        Set<String> distinct = new LinkedHashSet<>(samples.values());
+        assertThat(distinct).as("十枚 params 样本必须各不相等（分隔符/长度前缀/类型标签/三态都真生效）；键=%s",
+                samples.keySet()).hasSize(samples.size());
+        for (Map.Entry<String, String> e : samples.entrySet()) {
+            System.out.println("[F-样本] " + e.getKey() + " -> " + e.getValue());
+        }
+
+        // 🔴 反向对照（不是缺陷，是 v1 刻意口径）：金额作为 JSON **数字**时 99.10 与 99.1 归一到同一枚
+        String dNum10 = digestWithParams(p2, q("{\"order_id\":1,\"amount\":99.10,\"currency\":\"CNY\"}"));
+        String dNum1 = digestWithParams(p2, q("{\"order_id\":1,\"amount\":99.1,\"currency\":\"CNY\"}"));
+        assertThat(dNum10).as("JSON 数字形态的 99.10 与 99.1 同摘要（实现里明写「先按 v1 标度归一」）")
+                .isEqualTo(dNum1);
+        assertThat(dNum1).as("但数字形态与十进制字符串形态不同串（DEC vs STR）")
+                .isNotEqualTo(samples.get("order_id=INT 1"));
+
+        // 超界形状必须 fail-loud：SIGNAL 只会出现在**调用函数**那一发上 ⇒ 探针打 SELECT func()，⛔ 打在 UPDATE 上
+        long p3 = newPlan("'reconcile_order_payment'", BASE_PARAMS, "'{\"paid\":true}'");
+        String[][] bad = {
+                {"嵌套形状（深度≥2）", q("{\"order_id\":1,\"amount\":\"1.00\",\"currency\":\"CNY\",\"x\":{\"y\":1}}")},
+                {"非零却归一到 0.0000", q("{\"order_id\":1,\"amount\":0.000001,\"currency\":\"CNY\"}")},
+                {"币种不是 ISO 4217 三字母", q("{\"order_id\":1,\"amount\":\"1.00\",\"currency\":\"cny2\"}")},
+                {"顶层不是 JSON 对象", q("\"[1,2]\"")},
+        };
+        for (String[] b : bad) {
+            assertThat(errorOfRoot("UPDATE mall.ops_repair_plan SET params=" + b[1] + " WHERE id=" + p3)).isNull();
+            String e = errorOfRoot("SELECT mall." + FUNC + "(" + p3 + ")");
+            assertThat(e).as("%s ⇒ 必须当场拒（⛔ 静默压平/静默归零）", b[0])
+                    .contains("/45000:").contains("digest：");
+        }
+        assertThat(errorOfRoot("UPDATE mall.ops_repair_plan SET params=" + BASE_PARAMS + " WHERE id=" + p3)).isNull();
+        assertThat(digestOf(p3)).as("阳性对照：合法形状照样算得出 64 位摘要").hasSize(64);
+        assertThat(errorOfRoot("SELECT mall." + FUNC + "(98765432)"))
+                .as("计划行不存在必须 fail-loud（SHA2(NULL) 会把「摘要 IS NULL」这道门永久开着）")
+                .contains("/45000:").contains("digest：");
+    }
+
+    @Test
+    void digestIsCallableInsideRealUpdateAndEqualsBothSidesOfApproval() throws Exception {
+        // 卡 ⑲/㉦：三值现值 + 在真实写入语句里调得动（⛔ 假设「本机能建就行」）
+        Map<String, String> vars = new LinkedHashMap<>();
+        for (String v : List.of("log_bin", "binlog_format", "log_bin_trust_function_creators")) {
+            vars.put(v, scalar("SHOW VARIABLES LIKE '" + v + "'") + "");
+        }
+        System.out.println("[F-binlog-容器] " + vars);
+        assertThat(scalar("SELECT VARIABLE_VALUE FROM performance_schema.global_variables"
+                + " WHERE VARIABLE_NAME='binlog_format'")).as("镜像侧 binlog_format").isEqualTo("ROW");
+        assertThat(scalar("SELECT VARIABLE_VALUE FROM performance_schema.global_variables"
+                + " WHERE VARIABLE_NAME='log_bin'")).isEqualTo("ON");
+        assertThat(scalar("SELECT VARIABLE_VALUE FROM performance_schema.global_variables"
+                + " WHERE VARIABLE_NAME='log_bin_trust_function_creators'")).as("镜像侧 trust 现值")
+                .isEqualTo("OFF");
+
+        long plan = newPlan("'reconcile_order_payment'",
+                "'{\"order_id\":22,\"amount\":\"1.00\",\"currency\":\"CNY\"}'", "'{}'");
+        String err = errorOfRoot("UPDATE mall.ops_repair_plan SET approved_command_digest"
+                + " = mall." + FUNC + "(id) WHERE id=" + plan + " AND approved_command_digest IS NULL");
+        assertThat(err).as("ROW binlog + trust=OFF 下，写入语句内调非 DETERMINISTIC 函数跑得动（错误码 0）").isNull();
+        assertThat(planCol(plan, "`approved_command_digest`")).isEqualTo(digestOf(plan));
+
+        // 🔴 批准侧与核验侧共用同一枚函数 ⇒ 逐字节相等（⛔ Java 侧另写一套）
+        long p2 = newPlan("'reconcile_order_payment'",
+                "'{\"order_id\":23,\"amount\":\"2.50\",\"currency\":\"CNY\"}'", "'{\"paid\":true}'");
+        pushPlanToAwaitingApproval(p2);
+        assertThat(approve(p2, 1, "human:ops").get("result_code")).isEqualTo("APPROVED");
+        String fromApprove = planCol(p2, "`approved_command_digest`");
+        assertThat(digestOf(p2)).as("执行前核验重算 ⇒ 与批准时逐字节相等").isEqualTo(fromApprove);
+        assertThat(fromApprove).hasSize(64).matches("[0-9a-f]{64}");
+        assertThat(planCol(p2, "IF(`approved_command_digest`=mall." + FUNC + "(id),1,0)"))
+                .as("库内自比同样为 1").isEqualTo("1");
+    }
+
+    // ------------------------------------------------------------------
+    // G 族：逐过程事务边界表（6 过程 + 1 函数 × 定义者 / 无事务控制 / 调用方回滚可见性）
+    // ------------------------------------------------------------------
+
+    @Test
+    void perRoutineTransactionBoundaryTable() throws Exception {
+        System.out.println("[G] 对象 | 定义者|安全|类型 | 体内事务控制语句(剥注释后) | 调用方回滚可见性(实测)");
+        long plan = newPlan("'reconcile_order_payment'", "'{\"order_id\":31}'", "'{}'");
+        long plan2 = newPlan("'reconcile_order_payment'", "'{\"order_id\":32}'", "'{}'");
+        pushPlanToAwaitingApproval(plan2);
+        long runA = newRun();
+        assertThat(lifecycle(runA, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        long runB = newRun();
+        long runC = newRun();
+        assertThat(lifecycle(runC, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        long exec = newExecution(plan, 31L);
+
+        // 七行：定义者三条 + 回滚可见性各自一个实测（⛔ 用「看起来同形制」推定任一格子）
+        txnBoundaryRow("ops_lock_execution_auth", "只读锁行", false,
+                MYSQL.getUsername(), MYSQL.getPassword(),
+                c -> rowWorldOn(c, exec, plan),
+                c -> callOn(c, "ops_lock_execution_auth", q1(exec), q1(plan), "1", "31", "0"),
+                "auth_code", "AUTH_OK");
+        txnBoundaryRow("ops_plan_transition", "1→2 迁移", true,
+                "ops_writer_admin", writerAdminPwd,
+                c -> planWorldOn(c, plan),
+                c -> callOn(c, "ops_plan_transition", q1(plan), "1", "2", q("human:ops"), q("g")),
+                "result_code", "TRANSITIONED");
+        txnBoundaryRow("ops_approve_plan", "批准四列一原子", true,
+                "ops_writer_admin", writerAdminPwd,
+                c -> planWorldOn(c, plan2),
+                c -> callOn(c, "ops_approve_plan", q1(plan2), "1", q("human:ops")),
+                "result_code", "APPROVED");
+        txnBoundaryRow("ops_event_append", "普通事件 +1 序号", true,
+                "ops_writer", writerPwd,
+                c -> runWorldOn(c, runA),
+                c -> callOn(c, "ops_event_append", q1(runA), q("worker-A"), "1", q("g.message"),
+                        q("agent"), "NULL", "'{}'"), "result_code", "APPENDED");
+        txnBoundaryRow("ops_run_lifecycle", "op=1 领取", true,
+                "ops_writer", writerPwd,
+                c -> runWorldOn(c, runB),
+                c -> callOn(c, "ops_run_lifecycle", lc(runB, 1, "worker-B", 600, 0, null, null)),
+                "result_code", "CLAIMED");
+        txnBoundaryRow("ops_budget_apply", "op=1 预留", true,
+                "ops_writer", writerPwd,
+                c -> runWorldOn(c, runC),
+                c -> callOn(c, "ops_budget_apply", ba(runC, 1, 1, q("R-" + runC + "-g"), "0.1000", "pt-v1", "fx-v1")),
+                "result_code", "RESERVED");
+        functionRow();
+    }
+    /** 通用读数通道：{@code c==null} ⇒ 另开一条连接（另一会话的可见性），否则用调用方那条（自己未提交的写可见）。 */
+    private static String scalarOn(Connection c, String sql) throws SQLException {
+        if (c == null) {
+            try (Connection r = root()) {
+                return scalarOn(r, sql);
+            }
+        }
+        try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery(sql)) {
+            return rs.next() ? rs.getString(1) : null;
+        }
+    }
+
+    private static String runStateOn(Connection c, long runId) throws SQLException {
+        return scalarOn(c, "SELECT CONCAT_WS('#',`status`,IFNULL(`worker_owner`,'N'),"
+                + "IFNULL(`lease_until`,'N'),`fence`,`last_event_seq`,`budget_limit`,`budget_reserved`,"
+                + "`budget_settled`,`budget_overrun`,IFNULL(`finished_at`,'N'),IFNULL(`heartbeat_at`,'N'),"
+                + "IFNULL(`agents`,'N'),IFNULL(`messages`,'N'),IFNULL(`step_trace`,'N'),"
+                + "IFNULL(`diagnosis`,'N')) FROM mall.ops_diagnosis_run WHERE id=" + runId);
+    }
+
+    private static String eventStateOn(Connection c, long runId) throws SQLException {
+        return scalarOn(c, "SELECT CONCAT(COUNT(*),'|',COALESCE(GROUP_CONCAT(CONCAT(seq,':',event_type,':',event_class)"
+                + " ORDER BY seq),'')) FROM mall.ops_diagnosis_event WHERE run_id=" + runId);
+    }
+
+    /** run 的全部可观测面：run 行 + 事件流 + 以 run 为键的审计行（回滚判据要比的是这个整体，⛔ 只比一列）。 */
+    private static String runWorldOn(Connection c, long runId) throws SQLException {
+        return runStateOn(c, runId) + "@EVENT=" + eventStateOn(c, runId)
+                + "@AUDIT=" + scalarOn(c, "SELECT CONCAT(COUNT(*),'|',COALESCE(SUM(id),0))"
+                + " FROM mall.ops_audit_event WHERE event_key LIKE " + q("run:" + runId + ":%"));
+    }
+
+    private static String planStateOn(Connection c, long planId) throws SQLException {
+        return scalarOn(c, "SELECT CONCAT_WS('#',`status`,IFNULL(`approved_by`,'N'),IFNULL(`approved_at`,'N'),"
+                + "IFNULL(`approved_command_digest`,'N'),`approval_eligible`,`version`) "
+                + "FROM mall.ops_repair_plan WHERE id=" + planId);
+    }
+
+    private static String planWorldOn(Connection c, long planId) throws SQLException {
+        return "PLAN=" + planStateOn(c, planId) + "@AUDIT=" + scalarOn(c,
+                "SELECT CONCAT(COUNT(*),'|',COALESCE(SUM(id),0)) FROM mall.ops_audit_event"
+                        + " WHERE event_key LIKE " + q("plan:" + planId + ":%"));
+    }
+
+    private static String rowWorldOn(Connection c, long execId, long planId) throws SQLException {
+        return "EXEC=" + rowFingerprintOn(c, "ops_repair_execution", execId)
+                + "@PLAN=" + planStateOn(c, planId);
+    }
+
+    private static String rowFingerprintOn(Connection c0, String table, long id) throws SQLException {
+        if (c0 == null) {
+            try (Connection r = root()) {
+                return rowFingerprintOn(r, table, id);
+            }
+        }
+        final Connection c = c0;
+        try (PreparedStatement ps = c.prepareStatement("SELECT * FROM mall." + table + " WHERE id=?")) {
+            ps.setLong(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return "<NO-ROW>";
+                }
+                ResultSetMetaData md = rs.getMetaData();
+                StringBuilder sb = new StringBuilder();
+                for (int i = 1; i <= md.getColumnCount(); i++) {
+                    sb.append(md.getColumnName(i)).append('=').append(rs.getString(i)).append(';');
+                }
+                return sb.toString();
+            }
+        }
+    }
+
+    /**
+     * 事务边界表的一行：定义者三条 + 调用方回滚可见性，全在同一格里当场实测（⛔ 用「看起来同形制」推定）。
+     *
+     * <p>🔴 过程码的**列名**逐枚不同：{@code ops_lock_execution_auth} 返回 {@code auth_code}，其余六枚返回
+     * {@code result_code}（03 §5.1 的结果集形状）。拿错列名 ⇒ {@code map.get} 得 null ⇒ 那格看着像「过程没做成」，
+     * 实际是提取坏了（本棒第一枪就红在这里，读数 «expected "AUTH_OK" but was null»）。
+     */
+    private static void txnBoundaryRow(String routine, String label, boolean writes, String user, String pwd,
+                            StateRead fp, CallProbe probe, String codeKey, String expectedCode) throws Exception {
+        String definer = scalar("SELECT CONCAT(DEFINER,'|',SECURITY_TYPE,'|',ROUTINE_TYPE)"
+                + " FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME=" + q(routine));
+        assertThat(definer).as("%s 的定义者与安全形态（三条验收之①：专用定义者 + SQL SECURITY DEFINER）", routine)
+                .isEqualTo("ops_definer@%|DEFINER|PROCEDURE");
+        String body = scalar("SELECT ROUTINE_DEFINITION FROM information_schema.ROUTINES"
+                + " WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME=" + q(routine));
+        assertThat(body).as("%s 的定义读得回来", routine).isNotNull();
+        assertThat(reHits(TXN_STMT, stripComments(body)))
+                .as("%s 体内事务控制语句枚数（三条验收之②：全部写入与行锁由调用方事务承载）", routine).isEmpty();
+
+        String before = fp.read(null);
+        try (Connection c = as(user, pwd)) {
+            c.setAutoCommit(false);
+            Map<String, String> r = probe.run(c);
+            assertThat(r.get(codeKey)).as("%s：事务内那一发的过程码（列名=%s）", label, codeKey)
+                    .isEqualTo(expectedCode);
+            String inside = fp.read(c);
+            if (writes) {
+                assertThat(inside).as("%s：事务内自己读得到（写了）", label).isNotEqualTo(before);
+                assertThat(fp.read(null)).as("%s：另一连接此刻还读不到（真的没提交）", label).isEqualTo(before);
+            } else {
+                assertThat(inside).as("%s：只读过程 ⇒ 逐列指纹一字未改", label).isEqualTo(before);
+            }
+            c.rollback();
+            assertThat(fp.read(null))
+                    .as("%s：调用方回滚 ⇒ 该过程写的一切一起消失（三条验收之③ / 卡 ⑮）", label).isEqualTo(before);
+        }
+        System.out.println("[G] " + label + " | " + definer + " | 体内事务控制=0 | 回滚可见性="
+                + (writes ? "写过且随调用方回滚整体消失" : "未写过（只读）"));
+    }
+
+    /** 函数那一行：它自己⛔ 不写任何东西，「回滚可见性」测的是「调用方 UPDATE + 函数」这一发整体。 */
+    private static void functionRow() throws Exception {
+        String definer = scalar("SELECT CONCAT(DEFINER,'|',SECURITY_TYPE,'|',ROUTINE_TYPE)"
+                + " FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME=" + q(FUNC));
+        assertThat(definer).as("函数的定义者与安全形态").isEqualTo("ops_definer@%|DEFINER|FUNCTION");
+        String body = scalar("SELECT ROUTINE_DEFINITION FROM information_schema.ROUTINES"
+                + " WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME=" + q(FUNC));
+        assertThat(body).as("函数定义读得回来").isNotNull();
+        assertThat(reHits(TXN_STMT, stripComments(body))).as("函数体内事务控制语句").isEmpty();
+        // 🔴 「NOT DETERMINISTIC」⛔ 从 SHOW CREATE 的正文里找：MySQL 8.0.46 只把 **DETERMINISTIC** 打进正文，
+        //    非确定性是默认值、原文不回显（本棒第一枪这条断言红在「文本里没有 NOT DETERMINISTIC」，对象本身是对的）。
+        //    正确取法 = information_schema.ROUTINES 的两个属性列（与 SHOW CREATE 的 Deterministic 列同源）。
+        assertThat(scalar("SELECT CONCAT(SQL_DATA_ACCESS,'|',IS_DETERMINISTIC) FROM information_schema.ROUTINES"
+                + " WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME=" + q(FUNC)))
+                .as("函数声明两条硬属性（§5.2-4）：READS SQL DATA + 非确定性")
+                .isEqualTo("READS SQL DATA|NO");
+        assertThat(showCreate("FUNCTION", FUNC).text)
+                .as("READS SQL DATA 在 SHOW CREATE 正文里同样在位（与上一行两法交叉）")
+                .contains("READS SQL DATA");
+        assertThat(reHits(WRITE_STMT, stripBodyStrings(stripComments(body))))
+                .as("函数体剥掉注释与字符串字面量之后⛔ 不得剩任何写语句（§5.2-4「函数无写副作用」）").isEmpty();
+        // 🔴 这条扫描的阳性对照：同一条正则打在 ops_event_append 上必须命中（不然「函数零命中」是空匹配）
+        String appendBody = scalar("SELECT ROUTINE_DEFINITION FROM information_schema.ROUTINES"
+                + " WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME='ops_event_append'");
+        assertThat(reHits(WRITE_STMT, stripBodyStrings(stripComments(appendBody))))
+                .as("扫描正则的阳性对照：过程里有 INSERT ⇒ 必须命中").isNotEmpty();
+
+        long p = newPlan("'reconcile_order_payment'", "'{\"order_id\":33}'", "'{}'");
+        String before = planStateOn(null, p);
+        try (Connection c = root()) {
+            c.setAutoCommit(false);
+            try (Statement s = c.createStatement()) {
+                s.execute("UPDATE mall.ops_repair_plan SET approved_command_digest = mall." + FUNC
+                        + "(id) WHERE id=" + p);
+            }
+            assertThat(planStateOn(c, p)).as("函数参与的 UPDATE 在事务内可见（阳性对照）").isNotEqualTo(before);
+            c.rollback();
+        }
+        assertThat(planStateOn(null, p)).as("调用方回滚 ⇒ 函数参与写的那一列也一起回到 NULL").isEqualTo(before);
+        System.out.println("[G] " + FUNC + " | " + definer + " | 体内事务控制=0 + 无写语句 | 回滚可见性="
+                + "函数自身不写；调用方回滚带走它参与写的那一列");
+    }
+
+    /**
+     * 🔴 <b>新横门（MO-M1f 写进 {@code AUTOPILOT_STATE} §3quat 的那条）：在册七枚例程每枚都要有「被调用过」的读数。</b>
+     * {@code SHOW CREATE} 读得回来 ⛔ 不等于对象可用 —— D-M1e2-1 的形状正是「脚本 rc=0 + §5.2 六道闸全 PASS
+     * + 七枚对象建得出但一发都调不动」。
+     *
+     * <p>本格刻意**自我完整**（七枚各自己发一发，⛔ 依赖其它测试方法的执行顺序、⛔ 数别的格子留下的调用次数），
+     * 因为「顺序凑出来的覆盖」在 JUnit 5 里不可复现。同时把在册清单本身钉死为 6 过程 + 1 函数：
+     * 多了说明有人往库里塞了第十枚对象，少了说明脚本没建全。
+     */
+    @Test
+    void everyListedRoutineHasOneCallReading() throws Exception {
+        assertThat(scalar("SELECT GROUP_CONCAT(CONCAT(ROUTINE_TYPE,'=',c) ORDER BY ROUTINE_TYPE)"
+                + " FROM (SELECT ROUTINE_TYPE, COUNT(*) c FROM information_schema.ROUTINES"
+                + " WHERE ROUTINE_SCHEMA='mall' GROUP BY ROUTINE_TYPE) t"))
+                .as("在册对象计数口径（03 §5.1 前言：6 过程 + 1 函数，⛔ 第十枚、⛔ 第二枚函数）")
+                .isEqualTo("FUNCTION=1,PROCEDURE=6");
+
+        Map<String, String> readings = new LinkedHashMap<>();
+        long run = newRun();
+        readings.put("ops_run_lifecycle", lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code"));
+        readings.put("ops_event_append", append(run, "worker-A", 1, "inventory.call", q("{}")).get("result_code"));
+        readings.put("ops_budget_apply", budget(run, 1, 1, q("R-INV-" + run), "0.0500", "pt-v1", "fx-v1")
+                .get("result_code"));
+        long plan = newPlan("'reconcile_order_payment'", "'{\"order_id\":41}'", "'{}'");
+        readings.put("ops_plan_transition", transition(plan, 1, 2, "human:ops", "inventory").get("result_code"));
+        Map<String, String> t23 = transition(plan, 2, 3, "human:ops", "submit");
+        assertThat(t23.get("approval_eligible")).as("2→3 那一步把资格位发出来（下面批准的前置）").isEqualTo("1");
+        readings.put("ops_approve_plan", approve(plan, 1, "human:ops").get("result_code"));
+        long exec = newExecution(plan, 41L);
+        try (Connection c = as(MYSQL.getUsername(), MYSQL.getPassword())) {
+            readings.put("ops_lock_execution_auth", callOn(c, "ops_lock_execution_auth",
+                    q1(exec), q1(plan), "1", "41", "0").get("auth_code"));
+        }
+        readings.put(FUNC, digestOf(plan));
+
+        for (Map.Entry<String, String> e : readings.entrySet()) {
+            System.out.println("[在册调用读数] " + e.getKey() + " => " + trim(e.getValue(), 80));
+            assertThat(e.getValue()).as("%s 必须真被调用过并回得读数（⛔ null/空 = 那枚对象没调到）",
+                    e.getKey()).isNotNull().isNotEmpty();
+        }
+        assertThat(readings.keySet()).as("七枚在册对象逐枚有读数，⛔ 少一枚就是没覆盖").hasSize(7);
+        assertThat(readings.get("ops_run_lifecycle")).isEqualTo("CLAIMED");
+        assertThat(readings.get("ops_event_append")).isEqualTo("APPENDED");
+        assertThat(readings.get("ops_budget_apply")).isEqualTo("RESERVED");
+        assertThat(readings.get("ops_plan_transition")).isEqualTo("TRANSITIONED");
+        assertThat(readings.get("ops_approve_plan")).isEqualTo("APPROVED");
+        assertThat(readings.get("ops_lock_execution_auth")).isEqualTo("AUTH_OK");
+        assertThat(readings.get(FUNC)).as("摘要函数一发 = 64 位十六进制").matches("[0-9a-f]{64}");
+    }
+
+    /** 写语句形状的正则（只认语句形态，⛔ 把 JSON_UNQUOTE / CEILING 这类函数名误算成写操作）。 */
+    private static final Pattern WRITE_STMT = Pattern.compile(
+            "(?i)\\b(INSERT\\s+INTO|UPDATE\\s+[\\w.]+\\s+SET|DELETE\\s+FROM|REPLACE\\s+INTO"
+                    + "|DROP\\s+(TABLE|PROCEDURE|FUNCTION)|CREATE\\s+(TABLE|PROCEDURE|FUNCTION)"
+                    + "|ALTER\\s+TABLE|TRUNCATE\\s+TABLE)\\b");
+
+    /** 剥掉单引号字符串字面量（SIGNAL 的 MESSAGE_TEXT 里有中文与 SQL 字样，会污染写语句扫描）。 */
+    private static String stripBodyStrings(String body) {
+        return body.replaceAll("'(?:[^']|'')*'", "''");
+    }
+
+    // ------------------------------------------------------------------
+    // 变异四把刀（AGENTS.md §6-2；对象=本容器内的过程定义，还原按字节 + sha256 回读）
+    // ------------------------------------------------------------------
+
+    /** 🔴 刀一：摘掉 ops_event_append 的 **owner** 条件 ⇒ 失权旧 worker 的 append 会做得成。 */
+    @Test
+    void knifeRemovingOwnerConditionTakesTeeth() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        // 起点：三件套完好时，别人冒名写事件必须 0 行
+        assertThat(append(run, "worker-EVE", 1, "x", "'{}'").get("result_code"))
+                .isEqualTo("LEASE_NOT_HELD");
+        mutateAndRestore("PROCEDURE", "ops_event_append", List.<String[]>of(
+                new String[]{"NOT (v_owner <=> p_owner AND v_lease > NOW() AND v_fence <=> p_fence)",
+                        "NOT (v_lease > NOW() AND v_fence <=> p_fence)"},
+                new String[]{"AND `worker_owner` = p_owner AND `lease_until` > NOW()",
+                        "AND `lease_until` > NOW()"}),
+                () -> {
+                    Map<String, String> r = append(run, "worker-EVE", 1, "forged", "'{}'");
+                    assertThat(r.get("result_code"))
+                            .as("刀一：只比 lease+fence ⇒ 冒名者写得进去（原断言「LEASE_NOT_HELD」这时必须红）")
+                            .isEqualTo("APPENDED");
+                });
+        // 还原之后同一条调用回到被拒
+        assertThat(append(run, "worker-EVE", 1, "x2", "'{}'").get("result_code"))
+                .as("还原后 owner 条件重新生效").isEqualTo("LEASE_NOT_HELD");
+    }
+
+    /** 🔴 刀二：摘掉 ops_event_append 的 **lease** 条件 ⇒ 租约已过期的旧 worker 照样写得进。 */
+    @Test
+    void knifeRemovingLeaseConditionTakesTeeth() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 1, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        Thread.sleep(2000);
+        assertThat(append(run, "worker-A", 1, "x", "'{}'").get("result_code"))
+                .as("起点：租约已过期 ⇒ 拒").isEqualTo("LEASE_NOT_HELD");
+        mutateAndRestore("PROCEDURE", "ops_event_append", List.<String[]>of(
+                new String[]{"NOT (v_owner <=> p_owner AND v_lease > NOW() AND v_fence <=> p_fence)",
+                        "NOT (v_owner <=> p_owner AND v_fence <=> p_fence)"},
+                new String[]{"AND `worker_owner` = p_owner AND `lease_until` > NOW()",
+                        "AND `worker_owner` = p_owner"}),
+                () -> {
+                    Map<String, String> r = append(run, "worker-A", 1, "stale-write", "'{}'");
+                    assertThat(r.get("result_code"))
+                            .as("刀二：不比租约 ⇒ 失权旧 worker 写得进去（原断言这时必须红）")
+                            .isEqualTo("APPENDED");
+                });
+        assertThat(append(run, "worker-A", 1, "x2", "'{}'").get("result_code"))
+                .as("还原后 lease 条件重新生效").isEqualTo("LEASE_NOT_HELD");
+    }
+
+    /** 🔴 刀三：摘掉 ops_approve_plan 的**资格位一次性消费** ⇒ 高权拨回的待审态又被批准。 */
+    @Test
+    void knifeRemovingEligibilityCheckTakesTeeth() throws Exception {
+        long plan = newPlan("'reconcile_order_payment'", "'{\"order_id\":41}'", "'{}'");
+        pushPlanToAwaitingApproval(plan);
+        assertThat(transition(plan, 3, 11, "human:ops", "reject").get("result_code")).isEqualTo("TRANSITIONED");
+        assertThat(errorOfRoot("UPDATE mall.ops_repair_plan SET `status`=3 WHERE id=" + plan)).isNull();
+        assertThat(approve(plan, 1, "human:sneaky").get("result_code")).as("起点").isEqualTo("NOT_ELIGIBLE");
+        mutateAndRestore("PROCEDURE", "ops_approve_plan", List.<String[]>of(
+                new String[]{"AND `approved_command_digest` IS NULL AND `approval_eligible` = 1;",
+                        "AND `approved_command_digest` IS NULL;"},
+                new String[]{"ELSEIF v_elig <> 1 THEN", "ELSEIF FALSE THEN"}),
+                () -> {
+                    Map<String, String> r = approve(plan, 1, "human:sneaky");
+                    assertThat(r.get("result_code"))
+                            .as("刀三：资格位不再参与 ⇒ 曾被驳回的行被批准（原断言这时必须红）")
+                            .isEqualTo("APPROVED");
+                    assertThat(planCol(plan, "IF(`approved_command_digest` IS NULL,0,1)"))
+                            .as("摘要真被写进去了（证明这发不是空转）").isEqualTo("1");
+                });
+        // 还原 ⇒ 重新拒（把那一行重新拨回待审态）
+        assertThat(errorOfRoot("UPDATE mall.ops_repair_plan SET `status`=3, `approval_eligible`=0,"
+                + " approved_command_digest=NULL, approved_by=NULL, approved_at=NULL WHERE id=" + plan)).isNull();
+        assertThat(approve(plan, 1, "human:sneaky").get("result_code"))
+                .as("还原后资格门重新生效").isEqualTo("NOT_ELIGIBLE");
+    }
+
+    /** 🔴 刀四：让 ops_run_lifecycle 的**续租也 +1 fence** ⇒ 「fence 递增只发生在领取/夺权」这条断言必须红。 */
+    @Test
+    void knifeBumpingFenceOnRenewTakesTeeth() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        String f0 = runCol(run, "`fence`", "f");
+        assertThat(lifecycle(run, 2, "worker-A", 900, Integer.parseInt(f0), null, null).get("result_code"))
+                .isEqualTo("RENEWED");
+        assertThat(runCol(run, "`fence`", "f")).as("起点：续租不动 fence").isEqualTo(f0);
+
+        long run2 = newRun();
+        assertThat(lifecycle(run2, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        String g0 = runCol(run2, "`fence`", "f");
+        mutateAndRestore("PROCEDURE", "ops_run_lifecycle", List.<String[]>of(
+                new String[]{"SET `lease_until` = DATE_ADD(NOW(), INTERVAL p_lease_seconds SECOND), `heartbeat_at` = NOW()",
+                        "SET `lease_until` = DATE_ADD(NOW(), INTERVAL p_lease_seconds SECOND), `heartbeat_at` = NOW(), `fence` = `fence` + 1"}),
+                () -> {
+                    assertThat(lifecycle(run2, 2, "worker-A", 900, Integer.parseInt(g0), null, null)
+                            .get("result_code")).isEqualTo("RENEWED");
+                    assertThat(runCol(run2, "`fence`", "f"))
+                            .as("刀四：续租把 fence 涨了 ⇒「fence 不变」这条断言这时必须红")
+                            .isEqualTo(String.valueOf(Integer.parseInt(g0) + 1));
+                });
+        long run3 = newRun();
+        assertThat(lifecycle(run3, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        String h0 = runCol(run3, "`fence`", "f");
+        assertThat(lifecycle(run3, 2, "worker-A", 900, Integer.parseInt(h0), null, null).get("result_code"))
+                .isEqualTo("RENEWED");
+        assertThat(runCol(run3, "`fence`", "f")).as("还原后续租又不动 fence 了").isEqualTo(h0);
+    }
+
+    /** 🔴 刀五（加测）：摘掉 op=5 的**值域门 + 来源门** ⇒ 2 元硬闸被它自己的合法入口击穿。 */
+    @Test
+    void knifeMakingLimitComeFromRequestBodyTakesTeeth() throws Exception {
+        long run = newRun();
+        assertThat(budget(run, 0, 5, "NULL", "9999.0000", "pt-v1", "fx-v1").get("result_code"))
+                .as("起点：值域门拒").isEqualTo("VALUE_GATE_REFUSED");
+        long run2 = newRun();
+        mutateAndRestore("PROCEDURE", "ops_budget_apply", List.<String[]>of(
+                new String[]{"ELSEIF p_amount IS NOT NULL AND p_amount > v_trusted THEN",
+                        "ELSEIF FALSE THEN"},
+                new String[]{"SET v_derived = IF(p_price_table_version IS NULL OR p_price_table_version = '', NULL, v_trusted);",
+                        "SET v_derived = IF(p_price_table_version IS NULL OR p_price_table_version = '', NULL, p_amount);"}),
+                () -> {
+                    Map<String, String> r = budget(run2, 0, 5, "NULL", "9999.0000", "pt-v1", "fx-v1");
+                    assertThat(r.get("result_code"))
+                            .as("刀五：限额改成取自请求体 ⇒ 同一发 CALL 会成功（原断言这时必须红）")
+                            .isEqualTo("LIMIT_CONFIGURED");
+                    assertThat(runCol(run2, "`budget_limit`", "v"))
+                            .as("2 元硬闸被合法入口抬到 9999.0000").isEqualTo("9999.0000");
+                });
+        long run3 = newRun();
+        Map<String, String> back = budget(run3, 0, 5, "NULL", "9999.0000", "pt-v1", "fx-v1");
+        assertThat(back.get("result_code")).as("还原后值域门又生效").isEqualTo("VALUE_GATE_REFUSED");
+        assertThat(runCol(run3, "`budget_limit`", "v")).isEqualTo("2.0000");
+    }
+
+    /** 🔴 刀六（加测）：把 op=2 结算也套上限守卫 ⇒「超额照实入账」那条口径必须红。 */
+    @Test
+    void knifeApplyingCeilingToSettlementTakesTeeth() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        assertThat(budget(run, 1, 1, q("R-" + run + "-1"), "0.3000", "pt-v1", "fx-v1").get("result_code"))
+                .isEqualTo("RESERVED");
+        assertThat(budget(run, 1, 2, q("R-" + run + "-1"), "2.5000", "pt-v1", "fx-v1").get("result_code"))
+                .as("起点：超额照实入账").isEqualTo("SETTLED");
+        long run2 = newRun();
+        assertThat(lifecycle(run2, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        assertThat(budget(run2, 1, 1, q("R-" + run2 + "-1"), "0.3000", "pt-v1", "fx-v1").get("result_code"))
+                .isEqualTo("RESERVED");
+        mutateAndRestore("PROCEDURE", "ops_budget_apply", List.<String[]>of(
+                // 🔴 跨行锚点：单行 WHERE 在 op=2 与 op=3 各出现一次（探针 3 量到 2 次命中）⇒ 必须带上前一行才只改结算那一路
+                new String[]{"`budget_overrun`  = IF(v_set_ev = 1, 1, `budget_overrun`),\n"
+                        + "                   `last_event_seq`  = v_new_seq\n"
+                        + "             WHERE id = p_run_id AND `fence` = p_fence AND `budget_reserved` >= v_orig_amt;",
+                        "`budget_overrun`  = IF(v_set_ev = 1, 1, `budget_overrun`),\n"
+                        + "                   `last_event_seq`  = v_new_seq\n"
+                        + "             WHERE id = p_run_id AND `fence` = p_fence AND `budget_reserved` >= v_orig_amt\n"
+                        + "               AND `budget_settled` + p_amount <= `budget_limit`;"}),
+                () -> {
+                    Map<String, String> r = budget(run2, 1, 2, q("R-" + run2 + "-1"), "2.5000", "pt-v1", "fx-v1");
+                    assertThat(r.get("result_code"))
+                            .as("刀六：给结算加上 settled<=limit 守卫 ⇒ 这笔真实成本被漏记（矩阵行 2 明文禁止）")
+                            .isEqualTo("GUARD_REJECTED");
+                    assertThat(runCol(run2, "CONCAT_WS('#',`budget_settled`,`budget_overrun`)", "v"))
+                            .as("照实入账变成没入账 ⇒ 停止位也置不上").isEqualTo("0.0000#0");
+                });
+        // 还原 ⇒ 同一发又照实入账
+        long run3 = newRun();
+        assertThat(lifecycle(run3, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        assertThat(budget(run3, 1, 1, q("R-" + run3 + "-1"), "0.3000", "pt-v1", "fx-v1").get("result_code"))
+                .isEqualTo("RESERVED");
+        assertThat(budget(run3, 1, 2, q("R-" + run3 + "-1"), "2.5000", "pt-v1", "fx-v1").get("result_code"))
+                .as("还原后结算不再受上限守卫挡").isEqualTo("SETTLED");
+    }
+
+    /** 刀七（加测）：摘掉 op=4「必须先有结算事实」的前态断言 ⇒ 待核账可以顶替结算落账。 */
+    @Test
+    void knifeAllowingPendingWithoutSettlementTakesTeeth() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        assertThat(budget(run, 1, 1, q("R-" + run + "-1"), "0.4000", "pt-v1", "fx-v1").get("result_code"))
+                .isEqualTo("RESERVED");
+        assertThat(budget(run, 1, 4, q("R-" + run + "-1"), "0.4000", "pt-v1", "fx-v1").get("result_code"))
+                .as("起点：没有 kind=2 的结算事实 ⇒ 待核账拒（⛔ 用 pending 顶替 settle 落账）")
+                .isEqualTo("NO_SETTLEMENT_YET");
+        long run2 = newRun();
+        assertThat(lifecycle(run2, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        assertThat(budget(run2, 1, 1, q("R-" + run2 + "-1"), "0.4000", "pt-v1", "fx-v1").get("result_code"))
+                .isEqualTo("RESERVED");
+        mutateAndRestore("PROCEDURE", "ops_budget_apply", List.<String[]>of(
+                new String[]{"ELSEIF p_op = 4 AND v_set_here = 0 THEN", "ELSEIF FALSE AND p_op = 4 THEN"}),
+                () -> {
+                    Map<String, String> r = budget(run2, 1, 4, q("R-" + run2 + "-1"), "0.4000", "pt-v1", "fx-v1");
+                    assertThat(r.get("result_code"))
+                            .as("刀七：前态断言一摘 ⇒ 未结算的预留被标成待核账（矩阵行 4 的「必须先有结算事实」被破）")
+                            .isEqualTo("PENDING");
+                    assertThat(eventState(run2)).as("kind=4 的账务事件真落库了").contains(":budget_reconciling:2");
+                });
+        long run3 = newRun();
+        assertThat(lifecycle(run3, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        assertThat(budget(run3, 1, 1, q("R-" + run3 + "-1"), "0.4000", "pt-v1", "fx-v1").get("result_code"))
+                .isEqualTo("RESERVED");
+        assertThat(budget(run3, 1, 4, q("R-" + run3 + "-1"), "0.4000", "pt-v1", "fx-v1").get("result_code"))
+                .as("还原后前态断言又生效").isEqualTo("NO_SETTLEMENT_YET");
+    }
+    // __CHUNK_7__
+}
+
+
