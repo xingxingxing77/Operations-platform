@@ -404,6 +404,17 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
 --     ⛔ 别把文件头那种 🔴 风格照抄进例程体。既有 §0/§0.2 不带 🔴 正是这个原因。
 -- =====================================================================
 
+-- 🔴 MO-M1f（实测驱动的新增，建任何例程之前）：把会话字符序钉成 ops 表那一枚。
+--    现证三值：本机 `mall` 库 `default_collation_name` = **utf8mb4_unicode_ci**、ops 九表 collation 去重 =
+--    **utf8mb4_unicode_ci**、而 `information_schema.routines` 里七枚例程建时的 `collation_connection` 去重 =
+--    **utf8mb4_0900_ai_ci**（随建它的那个会话的默认，容器镜像与本机都可能不是表的那个）。
+--    ⇒ 例程的字符串形参与局部变量带 `0900_ai_ci`，一旦与 `unicode_ci` 的列比较即
+--    **ERROR 1267 Illegal mix of collations**。MO-M1e 第一枪撞到的就是这条：⛔ 判成「夹具病」——
+--    真库里同样成立，只是**要调用才炸**，而 §5 的后置校验不调过程 ⇒ 上一批四道闸全绿也照样漏（假绿的成因）。
+--    钉法取「建时字符序 = 表字符序」这一条（⛔ 把 ops 表改成 0900_ai_ci：那要动 03 §3 的 DDL 逐字来源，
+--    且业务表本身是 utf8mb3_general_ci，同库三种字符序已经存在，动表等于把混用面再扩大）。
+SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;
+
 -- ---------------------------------------------------------------------
 -- 3.1 函数 ops_compute_command_digest —— 命令摘要的唯一实现
 --   编码规则 = 03 §5.1 v1.14 八条字节级规范；版本号 v1 既是函数内常量也在定义里可读（§5-④ 核对）

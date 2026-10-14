@@ -314,3 +314,16 @@ ALTER TABLE `oms_seckill_purchase`
 **⑥ 工装自纠两条**：验证查询里我把列名写成 `enforcement`（真列 = `ENFORCED`）与 `group by 2` 引别名（1056）⇒ 都改对后取到上面读数；`pms_sku_stock` 的定位列是 `id` 不是 `sku_id`。MO-M1a2 日志那句「enforcement 位在 `TABLE_CONSTRAINTS.ENFORCEMENT`」按实测更正为 **`ENFORCED`**。
 
 **步④ 临时件处置**：注入口令后的 `user.injected.sql`（含真口令）与备份/读数件一律留在 gitignore 的 `.qoder-tmp/m1d/`（照批332/批348 先例**不删**，⛔ 口令件进 git 或进对话）；`H:\mall-cloud-backup\daily6-10-15\` 那份 exit 0 备份照留 14 天。
+
+## MO-M1f · 修正 MO-M1d 的漏网：七枚例程的**建时字符序**钉成 ops 表那一枚（DDL 重灌例程段 · D92 第二轮）· 2026-10-15
+
+**为什么这不是夹具病**：MO-M1d 落库后现证三值 —— `information_schema.schemata.default_collation_name(mall)` = `utf8mb4_unicode_ci`、ops 九表 `table_collation` 去重 = `utf8mb4_unicode_ci`、而 `information_schema.routines.collation_connection` 七枚去重 = **`utf8mb4_0900_ai_ci`**（随建它的那个会话）。⇒ 例程的字符串形参/局部变量带 0900，与 `unicode_ci` 的列一比较即 **ERROR 1267 Illegal mix of collations**。这条在 MO-M1e 第一枪现形；⚠️ 它躲过了 MO-M1d 的四道闸 —— 因为 §5 后置校验**不调过程**，「脚本 rc=0 + 闸全 PASS」不等于「对象可用」（假绿成因，记进日志）。
+
+**变更**：`upgrade-ops-user.sql` §3 开头加一行 `SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;`（只动例程段的会话字符序，⛔ 把 ops 表改成 0900：那要偏离 03 §3 的 DDL 逐字来源，而同库业务表本身是 `utf8mb3_general_ci`，动表等于扩大混用面）。对象集与 MO-M1d 完全相同（9 表 + 4 账号 + 6 过程 + 1 函数，⛔ 新增对象）。执行件 = 现文件 125,242 B / sha256 前 12 3d944df046f0；回滚 = 与 MO-M1d 同一条（逆序 `DROP FUNCTION` → 六 `DROP PROCEDURE`），本批只是重灌例程段，表与账号不动。
+
+**步① 备份**：沿用 MO-M1d 的 exit 0 那份（04:27:08，`H:\mall-cloud-backup\daily\2026-10-15\`，mysql 段 73,027 B / 对象 85=85）⇒ 本批执行前**再新跑一次**取当日第二份（口径：⛔ 引用旧件当回滚点）。
+
+**步③ 执行与两栏验证（06:0x，`mysql` CLI 发到本机 `cm-mysql.mall`）**：user 脚本 `rc=0`、stdout **FAIL=0**、四道自带闸全中（`PASS 可以继续 §5`／`PASS 先撤后授`／`PASS 对照表全过`／`PASS 登录不激活任何角色`）。🔴 **本批的两个现证**：`information_schema.routines` 里七枚例程的 `collation_connection` 去重从 **`utf8mb4_0900_ai_ci` 变成 `utf8mb4_unicode_ci`**（与 ops 九表的 `table_collation` 同一枚，去重后只剩一个值）；在册例程数仍 **7**（6 过程 + 1 函数，⛔ 本批不新增对象）。红线：`pms_sku_stock id=98 lock_stock=-24` / `id=102 lock_stock=-8` 逐字节在位；`ops_%` = 9 表；总表数 **94**（本批零增减）。
+🔴 **破序一条，如实记**：本批发 DDL 之前那一次备份是 **exit 1**（`[OK] mysql … 93,446 B 对象数=94（期望 85）` ⇒ 失败段是脚本里那句**过期期望值**，dump 本身成功），所以我并没有拿到 exit 0 就发了语句。两点救济：① 改前状态的合法回滚点是 MO-M1d 那份 **04:27:08 / exit 0 / 对象 85=85**（正是 ops 底座进来之前的态）；② 随批把 `document/sh/local-backup.sh` 的期望值 **85 → 94** 校准并加注（⛔ 把期望改回去让备份"绿"——那是用假期望掩盖漏表），校准后复跑 **exit 0**（成功 5 / 失败 0 / 跳过 0，mysql 段 93,446 B / 对象 94=94）。⚠️ 完整备份要求五件在跑：`cm-nacos`/`cm-mongo`/`cm-es` 为本批两度起点、用完停净（`docker compose -f document/docker/docker-compose-commerce-mind.yml stop nacos mongo elasticsearch`）；栈不全时脚本给 exit 2「不完整」是**正确行为**，⛔ 拿它当回滚点。
+
+**步④ 临时件处置**：三格全 ✅（结构栏 = collation 去重单值且与表一致；内容栏 = 红线与表数零变；基线栏 = 门禁与 IT 未回退——本批零 Java 主干改动，`mvn -o test` 沿用 MO-M1d 的 598 读数，MO-M1e 的 IT 待下一棒跑）⇒ 注入口令后的 `user.injected.sql` 与三份备份日志留 gitignore 的 `.qoder-tmp/m1f/`，⛔ 口令件进 git；`daily/2026-10-15/` 照留 14 天。
