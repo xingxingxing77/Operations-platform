@@ -3620,3 +3620,12 @@ agent-web 八道门禁 full 档全绿（`test:unit` **664**）。
 M-B（建表脚本回退全表唯一）⇒ 上述两格 ERROR（`Duplicate entry … uk_seckill_idempotency_key`）+ 服务级跨账号格红（B 拿到 `LIMITED/-3`）。七文件还原 md5 全等。
 
 **提交**：`63192ff5`。
+
+## 151. 批350 · ①「>100 SKU 建得进改不动」建单设门（跨 admin-web 批117）+ ② 种子逐表审计　门禁 596 → **598**
+
+**① 商品化收尾**（批349 现证的同族新账）：`create()` 补 `assertSkuCountWithinProductCap`（与 `update()` 的 `validateSkuStockUpdate` **共用同一把门、同一条报文**「单个商品提交的 SKU 数量过多，上限 100 条」；阈值=用户拍板，`docs/security-review.md:184` 同族）——
+建单从此在任何写之前拒 >100。判据 `PmsProductCreateSkuCapTest` 2 格：101 条拒且 `verifyNoInteractions`（「排在任何写之前」的承重断言）、100 条过门真走到写（阳性对照）。变异 M-B1（摘 create 侧门）⇒ 101 格恰红。
+前端（admin-web 批117 · `01c6307`）：`skuBatch.ts` 加 `SKU_PRODUCT_MAX=100` + `skuCapViolation`；`ProductAttrDetail.refreshProductSkuList` 改「先生成到本地 → 过门才落账」，越界提示并保留旧表；+2 格判据；变异 M-F1（摘门体）红接线格、M-F2（谓词取反）红行为格。admin-web 三门 vitest **230** / node --test **110** 全绿。
+
+**② 种子逐表审计（对 10-13 daily dump，零容器）**：20 张业务/配置表三级对账（行 id 集合 → 业务键 → 整行内容）：菜单/角色/资源/属性分类/属性/分类/品牌/专题/优选/广告/会员等级/场次/订单设置 = **全同**；关系表 live-only 18+18 = 角色 7/8/9 孤儿（业务键核对后 seed-only=0）；秒杀关系 41 处 = `seed-seckill-relation.sql` 的 UPDATE 补值（解析伪差）；商品 6 处 = 详情 HTML 协议前缀；库存 8 处 = 售出/历史编辑（运行期）。**唯一特征命中并已补**：`sms_flash_promotion` id=14 日期窗 —— 现库手改 `2026-09-01~2026-12-31`、种子还是 2022 版 ⇒ 重灌后 `currentPromotion()`=null、秒杀整条 NOT_CONFIGURED（菜单 28 形状）；种子已镜像现库 + 头注加「干净样例」定位。`ums_admin` 两枚 live-only（一次性检查号/`devadmin`）判为不补（凭据类不入种子；doc 引用的 `test`/`admin`/`macro` 都在）。
+🟡 **装载证明未跑**：Docker 引擎此刻停止（非本会话所停）⇒ 恢复后第一条命令 = `mvn -o -pl mall-admin test "-Dtest=ApiDocCoverageIT" "-Dtest.excludedGroups=" "-Dsurefire.failIfNoSpecifiedTests=false" "-DargLine=…"`（该链全量装 12 脚本含 `mall.sql`，装得上即解析过）。

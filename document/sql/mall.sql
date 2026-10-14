@@ -14,6 +14,10 @@
  Date: 11/05/2023 15:48:15
 */
 
+-- 🔴 本文件 = 干净样例（不是现库快照）：只收业务必需的基线行；运行期数据与脏数据刻意不收。
+-- 现库手加过、重灌后会「功能不可达」的业务行按件补入（沿革：菜单 28 = 批335；秒杀活动 14 的日期窗 = 批350，
+-- 与 docs/database/schema-changes.md 各批读数对应）。
+
 SET NAMES utf8mb4;
 SET FOREIGN_KEY_CHECKS = 0;
 
@@ -1904,7 +1908,7 @@ CREATE TABLE `sms_flash_promotion`  (
 -- ----------------------------
 -- Records of sms_flash_promotion
 -- ----------------------------
-INSERT INTO `sms_flash_promotion` VALUES (14, '双11特卖活动', '2022-11-09', '2023-12-31', 1, '2022-11-09 14:56:48');
+INSERT INTO `sms_flash_promotion` VALUES (14, '双11特卖活动', '2026-09-01', '2026-12-31', 1, '2022-11-09 14:56:48');
 
 -- ----------------------------
 -- Table structure for sms_flash_promotion_log
