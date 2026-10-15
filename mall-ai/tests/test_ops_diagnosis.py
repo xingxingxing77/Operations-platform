@@ -998,6 +998,63 @@ async def test_graph_emits_core_events_when_writer_present():
     assert all(e["data"]["seq"] >= 1 for e in collected)
 
 
+async def test_graph_agent_message_events_pair_with_state_messages():
+    """消息与事件同源：状态 messages（kind ∈ {result,note,followup}）逐条有恰一条 agent.message 事件配对，
+    且 ⛔ 无 kind=dispatch 的 agent.message（dispatch 由 agent.handoff 代表——双发=重复行，M5e-2 裁定）。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    collected: list = []
+
+    def persist(evt):
+        collected.append(evt)
+        return len(collected)
+
+    writer = ops_events.OpsEventWriter(run_id=1, persist=persist, now=lambda: FIXED_TS)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log, events=writer)
+    final = await h.run()
+    emitted = [e["data"] for e in collected if e["event"] == "agent.message"]
+    paired = [m for m in final["messages"] if m["kind"] in ("result", "note", "followup")]
+    assert len(paired) >= 2                                   # 阳性下限：两条 result 必在
+    state_keys = sorted((m["from"], m["to"], m["task_id"], m["kind"], m["summary"]) for m in paired)
+    event_keys = sorted((d.get("from"), d.get("to"), d.get("taskId"), d.get("kind"), d.get("summary"))
+                        for d in emitted)
+    assert state_keys == event_keys                            # 双向配平（⛔ 不是"至少覆盖"）
+    assert not [d for d in emitted if d.get("kind") == "dispatch"]
+
+
+async def test_graph_degrade_note_also_becomes_agent_message_event():
+    """降级 note 也在事件流里：分派降级 ⇒ 状态 note 与事件恰一条配对（from/to/taskId 逐字一致）。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    collected: list = []
+
+    def persist(evt):
+        collected.append(evt)
+        return len(collected)
+
+    writer = ops_events.OpsEventWriter(run_id=1, persist=persist, now=lambda: FIXED_TS)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A", ["active_pay_query"]))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})), lambda: _final_doc("B", log.ids_for("B")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [_hyp_doc(hypotheses=[])],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log, events=writer)
+    final = await h.run()
+    degrade = [m for m in final["messages"] if m["kind"] == "note" and "分派降级" in m["summary"]]
+    assert degrade, "降级 note 未生成（夹具前提）"
+    hits = [e["data"] for e in collected if e["event"] == "agent.message"
+            and e["data"].get("kind") == "note" and "分派降级" in e["data"].get("summary", "")]
+    assert len(hits) == 1                                      # 恰一条配对（⛔ 无重复行）
+    assert (hits[0]["from"], hits[0]["to"], hits[0]["taskId"]) == (
+        degrade[0]["from"], degrade[0]["to"], degrade[0]["task_id"])
+
+
 async def test_graph_investigator_gets_only_its_domain_tools():
     """工具隔离在图上：按域装配（tools_for 的实参域）；订单域即使请求支付工具也被丢弃。"""
     log = ops_diagnosis.EvidenceLog(incident_id=7)

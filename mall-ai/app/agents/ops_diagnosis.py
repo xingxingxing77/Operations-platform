@@ -105,6 +105,16 @@ def _msg(from_: str, to: str, task_id: str, kind: str, summary: str) -> dict:
                                     summary=summary).model_dump(mode="json", by_alias=True)
 
 
+def _msg_evt(events, run_id: int, from_: str, to: str, task_id: str, kind: str, summary: str) -> dict:
+    """交接消息 + 同内容 `agent.message` 事件（`/messages` 读时组装的源）。
+
+    🔴 dispatch 消息**不**经本函数发射——它们在 /messages 里由 `agent.handoff` 事件代表，
+    双发会出重复行（M5e-2 裁定，判据钉「无 kind=dispatch 的 agent.message」）。
+    """
+    _emit(events, ops_events.agent_message(run_id, from_, to, task_id, kind, summary))
+    return _msg(from_, to, task_id, kind, summary)
+
+
 def _llm_messages(system: str, user: str) -> list[dict]:
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
@@ -215,8 +225,8 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                     task_id=f"followup-{state.get('rounds', 1)}-{request.domain}", domain=request.domain,
                     objective="补查：" + "；".join(request.missing_evidence_kinds), tool_hints=[])
                 tasks.append(task)
-                notes.append(_msg("coordinator", request.domain, task.task_id, "note",
-                                  f"补查派单（{request.domain}）：{request.reason}"))
+                notes.append(_msg_evt(events, run_id, "coordinator", request.domain, task.task_id, "note",
+                                      f"补查派单（{request.domain}）：{request.reason}"))
         else:
             plan_kind = "dispatch"
             failure = None
@@ -235,8 +245,8 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
             decision = ops_state.decide_dispatch(plan, failure=failure, allowed_tools=DOMAIN_TOOLS)
             tasks = decision.tasks
             if decision.degraded:
-                notes.append(_msg("coordinator", "all", "dispatch", "note",
-                                  f"分派降级（{decision.reason}）：默认三分派 A/B/E"))
+                notes.append(_msg_evt(events, run_id, "coordinator", "all", "dispatch", "note",
+                                      f"分派降级（{decision.reason}）：默认三分派 A/B/E"))
         sends = [Send("investigate", {"task": task.model_dump(mode="json"), "incident": state["incident"]})
                  for task in tasks]
         _emit(events, ops_events.node_completed(run_id, "coordinate"))
@@ -261,14 +271,15 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                       for row in result.get("tool_results", [])]
         agent_row = {"agent_id": domain, "role": "INVESTIGATOR", "objective": task.objective}
         if result["ok"]:
-            messages.append(_msg(domain, "coordinator", task.task_id, "result",
-                                 f"完成：findings={len(result['result'].findings)}"))
+            messages.append(_msg_evt(events, run_id, domain, "coordinator", task.task_id, "result",
+                                     f"完成：findings={len(result['result'].findings)}"))
             _emit(events, ops_events.agent_completed(run_id, domain, "DONE", "核验完成"))
             return {"investigations": [result["result"].model_dump(mode="json")],
                     "tasks": [{"task_id": task.task_id, "status": "done"}],
                     "messages": messages, "tool_calls": tool_calls,
                     "agents": [{**agent_row, "status": "DONE"}]}
-        messages.append(_msg(domain, "coordinator", task.task_id, "note", f"失败：{result['reason']}"))
+        messages.append(_msg_evt(events, run_id, domain, "coordinator", task.task_id, "note",
+                                 f"失败：{result['reason']}"))
         _emit(events, ops_events.agent_failed(run_id, domain, result["reason"]))
         return {"tasks": [{"task_id": task.task_id, "status": "failed"}],
                 "messages": messages, "tool_calls": tool_calls,
@@ -309,8 +320,8 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
             _emit(events, ops_events.node_completed(run_id, "analyze"))
             return {"rounds": rounds + 1,
                     "task_plan": {"kind": "followup", "requests": [followup.model_dump(mode="json")]},
-                    "messages": [_msg("analyst", followup.domain, "followup", "followup",
-                                      f"请求补查（{followup.domain}）：{followup.reason}")]}
+                    "messages": [_msg_evt(events, run_id, "analyst", followup.domain, "followup", "followup",
+                                          f"请求补查（{followup.domain}）：{followup.reason}")]}
 
         notes: list = []
         gated = [_gate_verdict(v, index=evidence_log.index, incident_id=incident_id)
@@ -318,8 +329,8 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
         missing = list(diagnosis.missing_evidence)
         if followup is not None:   # 到顶才走到这：如实记上限，⛔ 不再派
             missing.append(FOLLOWUP_CAP_MARKER)
-            notes.append(_msg("analyst", followup.domain, "followup", "note",
-                              f"补查超轮次上限（{MAX_FOLLOWUP_ROUNDS}）被拒：{followup.reason}"))
+            notes.append(_msg_evt(events, run_id, "analyst", followup.domain, "followup", "note",
+                                  f"补查超轮次上限（{MAX_FOLLOWUP_ROUNDS}）被拒：{followup.reason}"))
         diagnosis = diagnosis.model_copy(update={"hypotheses": gated, "missing_evidence": missing})
         for verdict in gated:
             _emit(events, ops_events.hypothesis_updated(run_id, verdict.id, verdict.state, verdict.why))
