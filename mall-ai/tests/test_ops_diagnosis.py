@@ -1612,3 +1612,46 @@ def test_cli_entrypoint_imports_existing_app_main_names() -> None:
     assert names, "main() 里应至少有 `from app.main import …`（CLI 入口装配）"
     missing = [n for n in names if not hasattr(app_main, n)]
     assert not missing, f"app.main 缺这些名字：{missing}"
+
+
+# ---------------------------------------------------------------------------
+# 🔴 MO-Q7 (乙) 保守版归一：`strip_extra_keys` 的边界（只剥键；⛔ 不改值、⛔ 不补缺失）
+# ---------------------------------------------------------------------------
+
+def test_strip_extra_keys_removes_only_contract_foreign_keys() -> None:
+    """四格：① 多余键被剥且契约内键原样保留 ② 剥键**不掩盖值错误** ③ 必需键缺失**不替模型补** ④ 准许的附加键不被误剥。"""
+    # ① 顶层自造键 + tasks 元素里的自造键都被剥；契约内的键逐字保留
+    plan = ops_state.strip_extra_keys(
+        {"tasks": [{"task_id": "A-1", "domain": "A", "objective": "x", "tool_hints": [], "reason": "自造"}],
+         "rationale": "契约内必填", "self_note": "自造"},
+        ops_state.TaskPlan, list_fields={"tasks": ops_state.TaskSpec})
+    assert plan == {"tasks": [{"task_id": "A-1", "domain": "A", "objective": "x", "tool_hints": []}],
+                    "rationale": "契约内必填"}
+    assert ops_state.TaskPlan.model_validate(plan).tasks[0].task_id == "A-1"
+
+    # ② 剥键**不掩盖值错误**：state="excluded" 不是合法枚举 ⇒ 剥完仍必须被拒
+    bad_state = ops_state.strip_extra_keys(
+        {"incident_type": "X",
+         "hypotheses": [{"id": "H1", "statement": "s", "owner": "order", "state": "excluded",
+                         "why": "w", "self_note": 1}],
+         "missing_evidence": [], "risk_hint": "L2", "confidence": 0.1},
+        ops_state.OpsDiagnosis, list_fields={"hypotheses": ops_state.HypothesisVerdict})
+    assert "self_note" not in bad_state["hypotheses"][0], "多余键应当被剥掉"
+    with pytest.raises(ValidationError):
+        ops_state.OpsDiagnosis.model_validate(bad_state)
+
+    # ③ 必需键缺失**不替模型补** ⇒ 仍拒（这条防「剥了键就当合规」）
+    missing = ops_state.strip_extra_keys(
+        {"incident_type": "X", "missing_evidence": [], "risk_hint": "L2", "confidence": 0.1},
+        ops_state.OpsDiagnosis, list_fields={"hypotheses": ops_state.HypothesisVerdict})
+    with pytest.raises(ValidationError):
+        ops_state.OpsDiagnosis.model_validate(missing)
+
+    # ④ `followup_request` 是**准许的附加字段**（不在 OpsDiagnosis 契约里）⇒ 显式 keep 后不被误剥
+    kept = ops_state.strip_extra_keys(
+        {"incident_type": "X", "hypotheses": [], "missing_evidence": [], "risk_hint": "L2", "confidence": 0.1,
+         "followup_request": {"domain": "A", "missing_evidence_kinds": [], "questions": [], "reason": "r"}},
+        ops_state.OpsDiagnosis, list_fields={"hypotheses": ops_state.HypothesisVerdict},
+        keep=frozenset({"followup_request"}))
+    assert "followup_request" in kept, "准许的附加字段不得被剥"
+    assert ops_state.OpsDiagnosis.model_validate({k: v for k, v in kept.items() if k != "followup_request"})

@@ -98,6 +98,9 @@ def _try_final_result(raw: str) -> ops_state.InvestigationResult | None:
         if not isinstance(payload, dict) or "tool_requests" in payload:
             continue
         try:
+            # (乙) 保守版归一（MO-Q7）：剥契约外的键（含 findings 元素那一层）；值/必需键问题照旧被拒
+            payload = ops_state.strip_extra_keys(payload, ops_state.InvestigationResult,
+                                                 list_fields={"findings": ops_state.Finding})
             return ops_state.InvestigationResult.model_validate(payload)
         except ValidationError:
             continue

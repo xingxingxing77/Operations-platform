@@ -152,6 +152,10 @@ def _parse_task_plan(raw: str) -> ops_state.TaskPlan | None:
         except (ValueError, TypeError):
             continue
         try:
+            # (乙) 保守版归一（MO-Q7）：先剥掉契约外的键 —— ⛔ 不改值、⛔ 不补缺失；
+            # 值不合法（枚举/类型）或必需键缺失时，下面这句仍会抛 ValidationError ⇒ 照旧拒绝
+            payload = ops_state.strip_extra_keys(payload, ops_state.TaskPlan,
+                                                 list_fields={"tasks": ops_state.TaskSpec})
             return ops_state.TaskPlan.model_validate(payload)
         except ValidationError:
             continue
@@ -166,7 +170,10 @@ def _parse_diagnosis_payload(raw: str) -> dict | None:
         except (ValueError, TypeError):
             continue
         if isinstance(payload, dict) and "hypotheses" in payload:
-            return payload
+            # (乙) 保守版归一（MO-Q7）：剥契约外的键；`followup_request` 是**准许的附加**字段 ⇒ 显式保留
+            return ops_state.strip_extra_keys(payload, ops_state.OpsDiagnosis,
+                                              list_fields={"hypotheses": ops_state.HypothesisVerdict},
+                                              keep=frozenset({"followup_request"}))
     return None
 
 

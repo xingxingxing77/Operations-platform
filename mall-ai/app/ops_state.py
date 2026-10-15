@@ -174,6 +174,33 @@ class EvidenceRef:
     domain: str
 
 
+def strip_extra_keys(payload: dict, model: type[BaseModel], *,
+                     list_fields: Mapping[str, type[BaseModel]] | None = None,
+                     keep: frozenset[str] = frozenset()) -> dict:
+    """**保守版归一（MO-Q7 的 (乙)）**：只把「不在契约里的键」剥掉，其余一律不动。
+
+    🔴 为什么只做这一件事：真模型偶尔多带一两个自造键（如 hypotheses 元素里多一个 `description`），
+    而本仓的模型全是 `extra="forbid"` ⇒ 那会让**整份输出被拒**（连必需字段齐全的那些也一起废掉）。
+    剥键保住"必需字段齐全"的输出；⛔ 但**值一律不动**（枚举非法 / 类型不对 ⇒ 仍拒），
+    ⛔ 也**不替模型补**缺失的必需键（补=猜）。
+
+    :param model: 顶层契约模型（以其字段名做白名单）
+    :param list_fields: `{字段名: 元素模型}` —— 只对**列表元素**再剥一层
+    :param keep: 额外允许保留的键（如 analyst 准许附加的 `followup_request`）
+    """
+    allowed = set(model.model_fields) | set(keep)
+    out = {k: v for k, v in payload.items() if k in allowed}
+    for field, item_model in (list_fields or {}).items():
+        rows = out.get(field)
+        if isinstance(rows, list):
+            item_allowed = set(item_model.model_fields)
+            out[field] = [
+                {k: v for k, v in row.items() if k in item_allowed} if isinstance(row, dict) else row
+                for row in rows
+            ]
+    return out
+
+
 def assert_evidence_ids(ids: list[int], *, index: Mapping[int, EvidenceRef], incident_id: int,
                         visible_domains: frozenset[str]) -> None:
     """三拒绝：不存在 / 跨 incident / 越出可见域——任一不过即抛（正向：合法 id 静默放行）。"""
