@@ -144,6 +144,8 @@ async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: op
     messages = _build_messages(domain, incident, task, tools)
     try:
         first_raw = await executor(messages)
+    except ops_state.BudgetExhausted:
+        raise   # 钱闸拒绝：⛔ 不当"单域失败"吞掉（终态由作业侧统一分派）
     except Exception as exc:   # 模型超时/连不上 ⇒ 该域 failed（图上按缺失处理）
         return {"ok": False, "domain": domain, "reason": f"executor-error:{type(exc).__name__}"}
 
@@ -167,6 +169,8 @@ async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: op
         ]
         try:
             final = _try_final_result(await executor(messages))
+        except ops_state.BudgetExhausted:
+            raise   # 同上：钱闸拒绝必须穿透
         except Exception as exc:
             return {"ok": False, "domain": domain, "reason": f"executor-error:{type(exc).__name__}"}
 

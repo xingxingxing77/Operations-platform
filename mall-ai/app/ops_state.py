@@ -56,6 +56,15 @@ class FollowupViolation(RuntimeError):
     """补查请求不过：域未注册 / 缺口清单为空。"""
 
 
+class BudgetExhausted(RuntimeError):
+    """模型调用被钱闸拒（预留失败/结算失败）：⛔ 该次调用不得发出；调查员与图上节点都必须**重抛**。"""
+
+    def __init__(self, code: str, reason: str) -> None:
+        super().__init__(f"{code}: {reason}")
+        self.code = code
+        self.reason = reason
+
+
 # ---------------------------------------------------------------------------
 # 结构化输出（05 §5；extra='forbid' 照 text2sql 形制）
 # ---------------------------------------------------------------------------

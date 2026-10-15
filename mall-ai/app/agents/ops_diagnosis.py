@@ -57,16 +57,20 @@ PLANNER_SYSTEM = (
 
 
 class EvidenceLog:
-    """run 内证据账：sink 记一行（分配本地 id）→ 证据闸 index 与终态快照的原料。"""
+    """run 内证据账：sink 记一行（persist 给了就用 DB id，没有就本地自增——判据档）。"""
 
-    def __init__(self, incident_id: int) -> None:
+    def __init__(self, incident_id: int, persist: Callable[[dict], int] | None = None) -> None:
         self.incident_id = incident_id
+        self._persist = persist
         self._rows: dict[int, dict] = {}
         self._next = itertools.count(1)
 
     def sink(self, record: dict) -> int:
-        """记一条证据并返回 id（真件 M5d 换成 `ops_incident_evidence` 的 lastrowid）。"""
-        row_id = next(self._next)
+        """记一条证据并返回 id（真件 persist = `ops_incident_evidence` 的 lastrowid，M5d 接）。"""
+        if self._persist is not None:
+            row_id = int(self._persist({**record, "incident_id": self.incident_id}))
+        else:
+            row_id = next(self._next)
         self._rows[row_id] = {"id": row_id, "incident_id": self.incident_id, **record}
         return row_id
 
@@ -167,12 +171,23 @@ def _gate_verdict(verdict: ops_state.HypothesisVerdict, *, index, incident_id: i
     return verdict.model_copy(update={"state": "unknown", "why": f"证据闸拒绝：{gate_error}"})
 
 
+class RunCancelled(RuntimeError):
+    """协作式取消：节点边界观测到取消位 ⇒ 停后续工作（作业侧收口成 CANCELLING→CANCELLED）。"""
+
+
+def _check_cancelled(cancel_check: Callable[[], bool] | None) -> None:
+    """节点边界检查取消位（协作式；检查点只在节点开始处）。"""
+    if cancel_check is not None and cancel_check():
+        raise RunCancelled("协作式取消：节点边界观测到取消位")
+
+
 def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                           load_incident: Callable[[int], dict | None],
                           tools_for: Callable[[str], dict],
                           allowed_actions: Iterable[str],
                           evidence_log: EvidenceLog,
-                          events=None):
+                          events=None,
+                          cancel_check: Callable[[], bool] | None = None):
     """装配并编译诊断图（每次 run 一枚；依赖全闭包绑定）。"""
     allowed = frozenset(allowed_actions)
 
@@ -231,6 +246,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
             "messages": notes})
 
     async def investigate_node(payload: dict) -> dict:
+        _check_cancelled(cancel_check)
         task = ops_state.TaskSpec.model_validate(payload["task"])
         domain = task.domain
         tools = tools_for(domain)
@@ -259,6 +275,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                 "agents": [{**agent_row, "status": "FAILED"}]}
 
     async def analyze_node(state: dict) -> dict:
+        _check_cancelled(cancel_check)
         _emit(events, ops_events.node_started(run_id, "analyze"))
         rounds = state.get("rounds", 0)
         try:
@@ -268,6 +285,8 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                 + "\n各域调查结果：" + json.dumps(state.get("investigations", []), ensure_ascii=False)
                 + "\n假设清单（05 §4）：" + json.dumps(ops_state.SCENARIO_A_HYPOTHESES, ensure_ascii=False)
                 + f"\n当前补查轮次：{rounds}/{MAX_FOLLOWUP_ROUNDS}")))
+        except ops_state.BudgetExhausted:
+            raise   # 钱闸拒绝穿透到作业侧（⛔ 不折成 analyst 失败）
         except Exception as exc:
             raise RuntimeError(f"analyst 调用失败：{type(exc).__name__}") from exc
         payload = _parse_diagnosis_payload(raw)
@@ -312,6 +331,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                 "messages": notes}
 
     async def plan_draft_node(state: dict) -> dict:
+        _check_cancelled(cancel_check)
         _emit(events, ops_events.node_started(run_id, "plan_draft"))
         diagnosis = state.get("diagnosis") or {}
         action = diagnosis.get("recommended_action")
@@ -321,6 +341,8 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                 raw = await executor(_llm_messages(PLANNER_SYSTEM, (
                     "诊断结论：" + json.dumps(diagnosis, ensure_ascii=False)
                     + "\n可用动作（白名单）：" + ", ".join(sorted(allowed)))))
+            except ops_state.BudgetExhausted:
+                raise   # 同上：钱闸拒绝穿透
             except Exception as exc:
                 raise RuntimeError(f"planner 调用失败：{type(exc).__name__}") from exc
             draft = _parse_plan_draft(raw)

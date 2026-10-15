@@ -16,7 +16,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
+import decimal
+import inspect
 import json
 
 import pytest
@@ -25,6 +28,7 @@ from pydantic import ValidationError
 from app import ops_events, ops_state
 from app.agents import ops_diagnosis, ops_investigators
 from app.tools import ops_tools
+from jobs import ops_diagnose as ops_job
 
 # ---------------------------------------------------------------------------
 # 夹具：证据索引（不可变引用；91/92 属 incident 7，93 属 incident 8=跨 incident 样本）
@@ -730,7 +734,10 @@ class RoleQueueExecutor:
         item = queue.pop(0)
         if isinstance(item, Exception):
             raise item
-        return item() if callable(item) else item
+        result = item() if callable(item) else item
+        if inspect.isawaitable(result):
+            result = await result
+        return result
 
 
 def _coord_plan(*tasks) -> str:
@@ -1009,3 +1016,251 @@ async def test_graph_load_incident_failure_fails_loud():
     h = _Harness({"coordinator": []}, load_incident=lambda run_id: None)
     with pytest.raises(RuntimeError):
         await h.run()
+
+
+# ===========================================================================
+# MO-M5d1：诊断作业（jobs/ops_diagnose）—— 钱闸 + run 生命周期编排（注入 adapter，纯逻辑档）
+# ===========================================================================
+
+class FakeRuntime:
+    """判据用假 adapter：与 `DiagnosisRuntime` 同接口；calls 记全部调用供断言。"""
+
+    worker_id = "it-worker-1"
+    lease_seconds = 600
+    heartbeat_seconds = 0.02
+    max_input_tokens = 1000
+    max_output_tokens = 200
+    price_per_1k_cny = "0.0012"
+    price_table_version = "v1"
+    fx_rate_version = "v1"
+    allowed_actions = frozenset({"reconcile_order_payment"})
+
+    def __init__(self) -> None:
+        self.calls = {"lifecycle": [], "budget": [], "updates": [], "events": [], "evidence": []}
+        self.claim_code = "CLAIMED"
+        self.run_status = 1
+        self.takeover_code = "TAKEN_OVER"
+        self.refuse_at: int | None = None
+        self._reservations = 0
+
+    def load_run(self, run_id: int) -> dict:
+        return {"id": run_id, "incident_id": 7, "status": self.run_status}
+
+    def load_incident(self, run_id: int) -> dict:
+        return dict(_INC_G1)
+
+    def lifecycle(self, *, run_id, op, owner, lease_seconds, expect_fence, final_status, snapshot) -> dict:
+        self.calls["lifecycle"].append({"op": op, "owner": owner, "fence": expect_fence,
+                                        "final_status": final_status, "snapshot": snapshot})
+        if op == 1:
+            return {"result_code": self.claim_code, "new_fence": 1, "reason": "IT"}
+        if op == 2:
+            return {"result_code": "RENEWED"}
+        if op == 3:
+            return {"result_code": self.takeover_code, "new_fence": 9, "reason": "IT"}
+        return {"result_code": "FINISHED", "actual_status": final_status}
+
+    def budget_apply(self, *, run_id, fence, op, reservation_id, amount,
+                     price_table_version, fx_rate_version) -> dict:
+        self.calls["budget"].append({"op": op, "reservation_id": reservation_id, "amount": amount})
+        if op == 1:
+            self._reservations += 1
+            if self.refuse_at is not None and self._reservations >= self.refuse_at:
+                return {"result_code": "OVER_BUDGET_LIMIT", "reason": "IT-refused"}
+        return {"result_code": "RESERVED" if op == 1 else "SETTLED"}
+
+    def update_content(self, run_id: int, fields: dict) -> None:
+        self.calls["updates"].append(fields)
+
+    def evidence_sink(self, record: dict) -> int:
+        self.calls["evidence"].append(record)
+        return 500 + len(self.calls["evidence"])
+
+    def tools_for(self, domain: str, *, evidence_sink=None) -> dict:
+        return ops_tools.build_domain_tools(domain, db_query=lambda sql, params: [{"id": 11}],
+                                            evidence_sink=evidence_sink)
+
+    def event_persist_factory(self, run_id: int, owner: str, fence: int):
+        def persist(event: dict) -> int:
+            self.calls["events"].append(event)
+            return len(self.calls["events"])
+        return persist
+
+
+def _make_rt_and_log() -> tuple:
+    rt = FakeRuntime()
+    log = ops_diagnosis.EvidenceLog(incident_id=7, persist=rt.evidence_sink)
+    return rt, log
+
+
+def _ae_queues(log, *, slow_s: float | None = None) -> dict:
+    """A/E 正案的两域脚本；`slow_s` 让 A 的第二相拖出心跳窗口。"""
+    a_final = (lambda: _final_doc("A", log.ids_for("A")[0])) if slow_s is None else None
+    if slow_s is not None:
+        async def a_final():
+            await asyncio.sleep(slow_s)
+            return _final_doc("A", log.ids_for("A")[0])
+    return {
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), a_final],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
+              lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
+        "planner": [json.dumps({"action": "reconcile_order_payment", "params": {"order_id": 11}, "reason": "x"})],
+    }
+
+
+def test_budget_estimate_ceiling_never_underestimates():
+    """预留 = CEILING(预估×10⁴)/10⁴：0.00144 ⇒ 0.0015；被拒方向（ROUND_HALF_UP ⇒ 0.0014）并排落盘。"""
+    est = ops_job.estimate_call_cost_cny(1000, 200, price_per_1k_cny="0.0012")
+    assert str(est) == "0.0015"
+    rounded = (decimal.Decimal(1200) / 1000 * decimal.Decimal("0.0012")).quantize(
+        decimal.Decimal("0.0001"), rounding=decimal.ROUND_HALF_UP)
+    assert str(rounded) == "0.0014" and rounded < est
+
+
+async def test_budget_gate_reserves_then_settles_same_reservation():
+    """每次调用：op=1 预留（保守上界）→ 调模型 → op=2 结算（同一预留记录、实际用量）；序号单调。"""
+    rt, _ = _make_rt_and_log()
+    gate = ops_job.BudgetGate(run_id=9, fence=1, runtime=rt,
+                              usage_getter=lambda: {"prompt_tokens": 100, "completion_tokens": 50})
+
+    async def llm(messages):
+        return "OK"
+
+    wrapped = gate.wrap(llm)
+    assert await wrapped([{"role": "user", "content": "x"}]) == "OK"
+    assert await wrapped([{"role": "user", "content": "y"}]) == "OK"
+    applied = rt.calls["budget"]
+    assert [c["op"] for c in applied] == [1, 2, 1, 2]
+    assert applied[0]["reservation_id"] == "9-1" and applied[2]["reservation_id"] == "9-2"
+    assert applied[0]["amount"] == "0.0015"      # 预留 = 保守上界（1000+200 token 上限 × 单价）
+    assert applied[1]["amount"] == "0.0002"      # 结算 = 实际 150 token（0.00018 ⇒ CEILING）
+
+
+async def test_budget_gate_refuses_before_calling_llm():
+    """预留被拒 ⇒ BudgetExhausted 且**模型调用不得发出**；只到预留、没有结算。"""
+    rt, _ = _make_rt_and_log()
+    rt.refuse_at = 1
+    called: list = []
+
+    async def llm(messages):
+        called.append(1)
+        return "OK"
+
+    gate = ops_job.BudgetGate(run_id=9, fence=1, runtime=rt, usage_getter=None)
+    with pytest.raises(ops_job.BudgetExhausted) as excinfo:
+        await gate.wrap(llm)([{"role": "user", "content": "x"}])
+    assert excinfo.value.code == "OVER_BUDGET_LIMIT"
+    assert called == []
+    assert [c["op"] for c in rt.calls["budget"]] == [1]
+
+
+async def test_run_diagnosis_happy_path_claims_runs_finishes():
+    """正案：claim（owner=进程身份）→ 全链 → 内容四列 → op=4(3) 快照；预算逐发两断。"""
+    rt, log = _make_rt_and_log()
+    result = await ops_job.run_diagnosis(
+        9, runtime=rt, executor=RoleQueueExecutor(_ae_queues(log)),
+        usage_getter=lambda: {"prompt_tokens": 10, "completion_tokens": 5},
+        evidence_log=log, model_version="it-model")
+    assert result["result"] == "DONE" and result["plan_draft"]["action"] == "reconcile_order_payment"
+    life = rt.calls["lifecycle"]
+    assert life[0]["op"] == 1 and life[0]["owner"] == "it-worker-1" and life[0]["fence"] == 0
+    assert life[-1]["op"] == 4 and life[-1]["final_status"] == 3
+    snapshot = life[-1]["snapshot"]
+    assert set(snapshot) == {"agents", "messages", "step_trace"} and snapshot["messages"]
+    updated = rt.calls["updates"][-1]
+    assert set(updated) == {"diagnosis", "hypotheses", "missing_evidence", "model_version"}
+    assert updated["model_version"] == "it-model"
+    assert result["budget_calls"] == 7         # coordinator 1 + A 2 + E 2 + analyst 1 + planner 1
+    assert rt.calls["events"] and rt.calls["evidence"]   # 事件与证据都过注入口
+
+
+async def test_run_diagnosis_claim_refused_stops_before_graph():
+    """领取失败（ALREADY_CLAIMED）⇒ 不跑图、不花钱、只留下一次 op=1。"""
+    rt, log = _make_rt_and_log()
+    rt.claim_code = "ALREADY_CLAIMED"
+    ran: list = []
+
+    async def llm(messages):
+        ran.append(1)
+        return "{}"
+
+    result = await ops_job.run_diagnosis(9, runtime=rt, executor=llm, evidence_log=log)
+    assert result["result"] == "NOT_CLAIMED" and result["code"] == "ALREADY_CLAIMED"
+    assert ran == [] and rt.calls["budget"] == [] and rt.calls["updates"] == []
+    assert [c["op"] for c in rt.calls["lifecycle"]] == [1]
+
+
+async def test_run_diagnosis_graph_error_finishes_failed():
+    """图失败（分析师输出不可解析）⇒ op=4 收口 FAILED(4)，⛔ 不留永久 RUNNING。"""
+    rt, log = _make_rt_and_log()
+    queues = {
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
+              lambda: _final_doc("A", log.ids_for("A")[0])],
+        "analyst": ["这不是 JSON"],
+        "planner": [],
+    }
+    result = await ops_job.run_diagnosis(9, runtime=rt, executor=RoleQueueExecutor(queues), evidence_log=log)
+    assert result["result"] == "FAILED"
+    assert rt.calls["lifecycle"][-1]["op"] == 4 and rt.calls["lifecycle"][-1]["final_status"] == 4
+
+
+async def test_run_diagnosis_budget_exhaustion_finishes_insufficient_evidence():
+    """钱闸拒绝 ⇒ 明确终态 INSUFFICIENT_EVIDENCE(5) + `missing_evidence` 标注「预算耗尽未补查」。"""
+    rt, log = _make_rt_and_log()
+    rt.refuse_at = 3          # 前两发放行，第 3 发起拒
+    result = await ops_job.run_diagnosis(9, runtime=rt, executor=RoleQueueExecutor(_ae_queues(log)),
+                                         evidence_log=log)
+    assert result["result"] == "BUDGET_EXHAUSTED"
+    assert result["code"] == "OVER_BUDGET_LIMIT"
+    assert rt.calls["updates"][-1]["missing_evidence"] == [ops_job.BUDGET_EXHAUSTED_MARKER]
+    assert rt.calls["lifecycle"][-1]["op"] == 4 and rt.calls["lifecycle"][-1]["final_status"] == 5
+
+
+async def test_run_diagnosis_cancellation_converges_to_cancelled():
+    """协作式取消：节点边界观测 ⇒ CANCELLING(6) 再收敛 CANCELLED(7)（同一 owner/fence 两发 op=4）。"""
+    rt, log = _make_rt_and_log()
+    result = await ops_job.run_diagnosis(9, runtime=rt, executor=RoleQueueExecutor(_ae_queues(log)),
+                                         cancel_check=lambda: True, evidence_log=log)
+    assert result["result"] == "CANCELLED" and result["status"] == 7
+    finals = [c["final_status"] for c in rt.calls["lifecycle"] if c["op"] == 4]
+    assert finals == [6, 7]
+
+
+async def test_recover_expired_run_takes_over_and_finishes():
+    """崩溃恢复：RUNNING 且租约过期 ⇒ 夺权(op=3)+收口 FAILED(4)；CANCELLING ⇒ 收敛 CANCELLED(7)；⛔ 不重跑。"""
+    rt, _ = _make_rt_and_log()
+    rt.run_status = 2
+    out = ops_job.recover_expired_run(9, runtime=rt)
+    assert out["result"] == "RECOVERED" and out["final_status"] == 4
+    assert [c["op"] for c in rt.calls["lifecycle"]] == [3, 4]
+    assert rt.calls["lifecycle"][1]["fence"] == 9      # 收口用夺权后的新 fence
+
+    rt2, _ = _make_rt_and_log()
+    rt2.run_status = 6
+    out2 = ops_job.recover_expired_run(9, runtime=rt2)
+    assert out2["final_status"] == 7
+
+    rt3, _ = _make_rt_and_log()
+    rt3.run_status = 1
+    assert ops_job.recover_expired_run(9, runtime=rt3)["result"] == "SKIPPED"
+    assert rt3.calls["lifecycle"] == []                 # 阳性对照：非残留不动手
+
+    rt4, _ = _make_rt_and_log()
+    rt4.run_status = 2
+    rt4.takeover_code = "TAKEOVER_REFUSED"
+    assert ops_job.recover_expired_run(9, runtime=rt4)["result"] == "NOT_RECOVERED"
+    assert [c["op"] for c in rt4.calls["lifecycle"]] == [3]
+
+
+async def test_run_diagnosis_heartbeat_renews_lease():
+    """心跳：长调用期间 op=2 续租至少一次（expect_fence = 领取后的 fence）。"""
+    rt, log = _make_rt_and_log()
+    result = await ops_job.run_diagnosis(
+        9, runtime=rt, executor=RoleQueueExecutor(_ae_queues(log, slow_s=0.15)),
+        usage_getter=None, evidence_log=log)
+    assert result["result"] == "DONE"
+    renews = [c for c in rt.calls["lifecycle"] if c["op"] == 2]
+    assert renews and all(c["fence"] == 1 and c["owner"] == "it-worker-1" for c in renews)

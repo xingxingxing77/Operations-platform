@@ -51,6 +51,8 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
     'app.agents.ops_investigators': ('批MO-M5', '五域调查 Agent 运行时：M5c2 装配、M7 routes_ops 接线后删'),
 # 🔴 2026-10-15 MO-M5c2 登记（MallOps 线）：诊断图装配（同上欠接线；真接线在 M5d 作业与 M7 routes_ops）。
     'app.agents.ops_diagnosis': ('批MO-M5', '诊断图装配（load→coordinate→Send→analyze→plan_draft）：M5d 装配、M7 接线后删'),
+# 🔴 2026-10-15 MO-M5d1 登记（MallOps 线）：起草侧注册表读取——现只被 jobs/ops_diagnose 引用（M10 起草链，M7 接线后删）。
+    'app.ops_actions': ('批MO-M5', '起草侧动作注册表读取（enabled 白名单）：M5e/M7 接入 app 图后删'),
 }
 
 

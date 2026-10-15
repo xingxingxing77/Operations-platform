@@ -1,0 +1,36 @@
+# -*- coding: utf-8 -*-
+"""MO-M5d1 判据：起草侧动作注册表读取（`app/ops_actions.py`；M10 卡起草侧件）。
+
+口径：唯一真源 = `document/ops/actions.yaml`；起草白名单 = `enabled=true` 的 action_id（注册 ≠ 允许执行，8.53）。
+本文件只验读取面（装载/筛选/回显/缺件 fail-loud）；起草校验的引用侧判据在 M5e/起草链上再补。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from app import ops_actions
+
+_ENABLED = {"flag_stale_unshipped", "flag_refund_amount_mismatch",
+            "flag_low_stock", "flag_return_refund_mismatch"}
+
+
+def test_enabled_actions_match_registry():
+    """起草白名单 = 注册表里 enabled=true 的 4 条只读动作（与 D-9 措辞清理后的盘上文件实读）。"""
+    assert ops_actions.enabled_action_names() == frozenset(_ENABLED)
+    assert len(ops_actions.load_actions()) == 19
+
+
+def test_disabled_action_echoes_reason_and_stays_out_of_whitelist():
+    """禁用动作可回显（带 status_reason），但⛔ 不进白名单（L3 的 close_refund_request 为负样本）。"""
+    action = ops_actions.action_status("close_refund_request")
+    assert action is not None and action["enabled"] is False
+    assert action["status_reason"] and action["status"] == "l3_forbidden"
+    assert "close_refund_request" not in ops_actions.enabled_action_names()
+    assert ops_actions.action_status("not_registered_xyz") is None
+
+
+def test_missing_file_fails_loud(tmp_path):
+    """文件缺位 ⇒ fail-loud（⛔ 内置降级清单）。"""
+    with pytest.raises(ops_actions.ActionsFileError):
+        ops_actions.enabled_action_names(str(tmp_path / "nope.yaml"))

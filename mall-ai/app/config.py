@@ -108,6 +108,16 @@ OPTIONAL_KEYS = (
     "mall.ops.db.host",
     "mall.ops.db.port",
     "mall.ops.db.name",
+    # MO-M5d（卡 M5）：诊断作业的进程身份与预算参数。`mall.ops.worker-id` = worker 进程注册身份
+    # （03 §5.1：所有权的来源，⛔ 请求体/模型输出）；其余是租约/心跳/保守上界 token 与价格表版本。
+    "mall.ops.worker-id",
+    "mall.ops.diagnosis.lease-seconds",
+    "mall.ops.diagnosis.heartbeat-seconds",
+    "mall.ops.diagnosis.max-input-tokens",
+    "mall.ops.diagnosis.max-output-tokens",
+    "mall.ops.diagnosis.price-per-1k-cny",
+    "mall.ops.diagnosis.price-table-version",
+    "mall.ops.diagnosis.fx-rate-version",
 )
 
 
@@ -195,6 +205,15 @@ class Settings:
     ops_db_host: str = "127.0.0.1"
     ops_db_port: int = 3307
     ops_db_name: str = "mall"
+    # MO-M5d 诊断作业（缺省即生效值；worker-id 缺省空串 ⇒ 领取时 fail-loud，⛔ 不给默认身份）
+    ops_worker_id: str = ""
+    ops_diag_lease_seconds: int = 600
+    ops_diag_heartbeat_seconds: int = 60
+    ops_diag_max_input_tokens: int = 8000
+    ops_diag_max_output_tokens: int = 1200
+    ops_diag_price_per_1k_cny: str = "0.0012"
+    ops_diag_price_table_version: str = "v1"
+    ops_diag_fx_rate_version: str = "v1"
 
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
@@ -356,6 +375,15 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         ops_db_host=(_optional(tree, "mall.ops.db.host") or "127.0.0.1"),
         ops_db_port=_int_or(tree, "mall.ops.db.port", 3307),
         ops_db_name=(_optional(tree, "mall.ops.db.name") or "mall"),
+        # MO-M5d 诊断作业（见 Settings 段；worker-id 缺省空串 = 领取时 fail-loud）
+        ops_worker_id=(_optional(tree, "mall.ops.worker-id") or ""),
+        ops_diag_lease_seconds=_int_or(tree, "mall.ops.diagnosis.lease-seconds", 600),
+        ops_diag_heartbeat_seconds=_int_or(tree, "mall.ops.diagnosis.heartbeat-seconds", 60),
+        ops_diag_max_input_tokens=_int_or(tree, "mall.ops.diagnosis.max-input-tokens", 8000),
+        ops_diag_max_output_tokens=_int_or(tree, "mall.ops.diagnosis.max-output-tokens", 1200),
+        ops_diag_price_per_1k_cny=(_optional(tree, "mall.ops.diagnosis.price-per-1k-cny") or "0.0012"),
+        ops_diag_price_table_version=(_optional(tree, "mall.ops.diagnosis.price-table-version") or "v1"),
+        ops_diag_fx_rate_version=(_optional(tree, "mall.ops.diagnosis.fx-rate-version") or "v1"),
     )
 
 
