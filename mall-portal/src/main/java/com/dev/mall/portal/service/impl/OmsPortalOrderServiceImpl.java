@@ -609,10 +609,21 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         if(!Integer.valueOf(2).equals(order.getStatus())){
             Asserts.fail("该订单还未发货！");
         }
-        order.setStatus(3);
-        order.setConfirmStatus(1);
-        order.setReceiveTime(new Date());
-        orderMapper.updateByPrimaryKey(order);
+        // 🔴 MO-M11 工单 11-3（收货改 CAS）：上面的「读 → 校验 → 写」之间**没有条件更新** ⇒ 两发并发
+        //   都能过前置校验、都能写成功（`updateByPrimaryKey` 是按 id 的**全行覆盖**），`receive_time` 被后一发覆盖。
+        //   改成 `WHERE id=? AND status=2 AND delete_status=0` 的条件更新：并发只有一发拿到 1 行。
+        //   SQL 形态照现仓既有守卫（`PortalPaymentDao.xml:14-22`：条件更新 + 状态位）。
+        OmsOrderExample receiveExample = new OmsOrderExample();
+        receiveExample.createCriteria().andIdEqualTo(orderId)
+                .andStatusEqualTo(2).andDeleteStatusEqualTo(0);
+        OmsOrder receiveRecord = new OmsOrder();
+        receiveRecord.setStatus(3);
+        receiveRecord.setConfirmStatus(1);
+        receiveRecord.setReceiveTime(new Date());
+        if (orderMapper.updateByExampleSelective(receiveRecord, receiveExample) == 0) {
+            // 与前置校验同口径的兜底：并发下这一发没抢到（另一发已把它推到 3）⇒ 按「已不是待收货」拒绝
+            Asserts.fail("该订单还未发货！");
+        }
     }
 
     @Override
