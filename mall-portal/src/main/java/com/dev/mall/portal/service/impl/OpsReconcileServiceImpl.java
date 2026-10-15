@@ -1,0 +1,408 @@
+package com.dev.mall.portal.service.impl;
+
+import com.dev.mall.portal.service.OpsReconcileService;
+import com.dev.mall.portal.service.OmsPortalOrderService;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.ConnectionCallback;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.sql.CallableStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * MO-M6：受控修复执行的 portal 侧实现（`Plan1/04` §B2，动作 `reconcile_order_payment`）。
+ *
+ * <p><b>事务序</b>（04 §B2 定稿，本类逐句照做）：
+ * <pre>
+ *   授权锁 ops_lock_execution_auth（DEFINER 过程，`FOR UPDATE` 锁执行行，返回冻结命令字段）
+ *   → 回执核验（命中且 digest 匹配 ⇒ IDEMPOTENT_SKIP；不匹配 ⇒ 409 IDEMPOTENCY_KEY_CONFLICT）
+ *   → 退款复查 #1（只读）
+ *   → 按主键锁订单行 FOR UPDATE
+ *   → 以锁后权威读数校验（存在性 / 软删 / status=0 / 金额十进制相等）
+ *   → 退款复查 #2（只读）—— 期间出现退款 ⇒ 拒 + 审计
+ *   → CAS + 释放锁定库存（复用既有 OmsPortalOrderService#paySuccess 链路）
+ *   → 写成功回执 → 提交
+ * </pre>
+ * 🔴 **零行分类在事务外做** —— 04 §B2 写「无回执 + CAS 0 行（**本次事务已回滚**）⇒ 重读分类」，
+ * 所以 CAS 0 行时**抛信号**让事务回滚，由外层读最新状态分类（⛔ 不在回滚前的事务里读，那读不到他方的提交）。
+ *
+ * <p>🔴 **与卡原设计的一处口径差异（用户 8.10 拍板案 (A)，本批落地）**：卡原想用「锁 `oms_order` 行的统一锁序」保证
+ * 「无进行中退款」，但**退款创建路径不拿那把锁**（{@code AlipayRefundServiceImpl} 无 {@code @Transactional}，
+ * 只 {@code UPDATE oms_order_return_apply … WHERE refund_trade_no IS NULL}）⇒ 改为
+ * 「**两次只读复查 + 检出即拒 + 审计**」：任一次见到 `refund_status ∈ {0,1}` 的进行中退款项即拒
+ * （`409 PRECONDITION_FAILED: REFUND_IN_PROGRESS`）并落 `ops_audit_event`。
+ * ⚠️ 如实标注：这不是严格互斥（两次复查之间仍有极窄窗口），收益是**零改动既有退款链路**。
+ *
+ * <p>⛔ 本类不新增任何写 `oms_order` 的路径：改状态与扣库存**全部**走既有 {@code paySuccess}（内含既有 CAS
+ * {@code PaymentIdempotentGuard#markPaidById}）；本类只做「卡前校验 + 卡后回执 + 分类」。
+ */
+@Service
+public class OpsReconcileServiceImpl implements OpsReconcileService {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(OpsReconcileServiceImpl.class);
+
+    static final int PLAN_APPROVED = 4;
+    static final int EXECUTING = 1;
+    static final int ORDER_PENDING = 0;
+    static final int ORDER_PAID = 1;
+    static final int ORDER_CLOSED = 4;
+    static final int ORDER_INVALID = 5;
+
+    @Autowired
+    private JdbcTemplate jdbc;
+    @Autowired
+    private OmsPortalOrderService portalOrderService;
+    @Autowired
+    private TransactionTemplate transactionTemplate;
+    /** 审计专用（**REQUIRES_NEW**）：拒绝路径要把审计留在库外于回滚（04 §B2「⛔ 拒绝≠丢审计」）。 */
+    private TransactionTemplate auditTxTemplate;
+
+    @jakarta.annotation.PostConstruct
+    void initAuditTx() {
+        auditTxTemplate = new TransactionTemplate(transactionManager);
+        auditTxTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
+
+    @Autowired
+    private org.springframework.transaction.PlatformTransactionManager transactionManager;
+
+    /** 拒绝（对应 04 §B2 的 409/404 形状）；由 Controller 转成响应体。 */
+    public static class Rejected extends RuntimeException {
+        public final int httpStatus;
+        public final String code;
+        public final List<String> failed;
+
+        Rejected(int httpStatus, String code, List<String> failed, String message) {
+            super(message);
+            this.httpStatus = httpStatus;
+            this.code = code;
+            this.failed = failed;
+        }
+    }
+
+    /** CAS 0 行信号：抛出即回滚本次事务（含可能的库存动作），由外层在事务外重读分类。 */
+    private static class ZeroRow extends RuntimeException {
+        final long orderId;
+        final String idemKey;
+
+        ZeroRow(long orderId, String idemKey) {
+            this.orderId = orderId;
+            this.idemKey = idemKey;
+        }
+    }
+
+    @Override
+    public Outcome reconcile(Request request, String idempotencyKey) {
+        if (request == null || request.executionId == null) {
+            throw new Rejected(409, "PRECONDITION_FAILED", List.of("EXECUTION_ID_REQUIRED"), "缺 execution_id");
+        }
+        try {
+            return transactionTemplate.execute(status -> doReconcile(request, idempotencyKey));
+        } catch (ZeroRow z) {
+            // 🔴 事务已回滚 ⇒ 事务外重读分类（04 §B2 零行分类表）
+            return classifyZeroRow(z.orderId, z.idemKey);
+        }
+    }
+
+    private Outcome doReconcile(Request request, String idempotencyKey) {
+        // ① 授权锁：事务内第一步（DEFINER 过程锁 ops_repair_execution 行）
+        Map<String, Object> auth = callLockExecutionAuth(request);
+        if (auth == null || !truthy(auth.get("auth_ok"))) {
+            String reason = auth == null ? "NO_SUCH_EXECUTION" : String.valueOf(auth.get("reason"));
+            throw new Rejected(409, "EXECUTION_NOT_AUTHORIZED", List.of(reason),
+                    "执行授权未通过：" + reason);
+        }
+        // 🔴 执行依据 = 冻结返回值（⛔ 请求体同名字段不得覆盖）
+        long orderId = longVal(auth.get("frozen_order_id"));
+        String idemKey = String.valueOf(auth.get("idempotency_key"));
+        String paramsSnapshot = String.valueOf(auth.get("params_snapshot"));
+        String frozenAmount = readAmount(paramsSnapshot);
+        Integer payType = readPayType(paramsSnapshot);
+        String requestDigest = digest(orderId, frozenAmount, request.planId, request.executionId);
+
+        // ② 回执核验（快速路径）
+        Map<String, Object> receipt = findReceipt(idemKey);
+        if (receipt != null) {
+            if (requestDigest.equals(String.valueOf(receipt.get("request_digest")))) {
+                return skip(orderId, receipt);
+            }
+            throw new Rejected(409, "IDEMPOTENCY_KEY_CONFLICT", List.of("REQUEST_DIGEST_MISMATCH"),
+                    "同幂等键的内容与首次提交不一致");
+        }
+
+        // ③ 退款复查 #1（锁前）
+        if (hasRefundInProgress(orderId)) {
+            rejectRefundInProgress(orderId, idemKey);
+        }
+
+        // ④ 锁订单行 FOR UPDATE（权威读数）
+        Map<String, Object> order = lockOrder(orderId);
+        if (order == null) {
+            throw new Rejected(404, "ORDER_NOT_FOUND", List.of("ORDER_NOT_FOUND"), "订单不存在：" + orderId);
+        }
+        if (intVal(order.get("delete_status")) == 1) {
+            throw new Rejected(409, "SOFT_DELETED", List.of("SOFT_DELETED"), "订单已软删");
+        }
+
+        // ⑤ 以锁后权威读数校验（🔴 只校验「可原子保障」的两件：软删与金额。
+        //    ⛔ **不在这里预判 status** —— 04 §B2 的零行分类表把「已付/已关/已失效」的判定放在
+        //    **CAS 0 行之后**（`status=1`+payment_time ⇒ ALREADY_PAID_OTHER；`status∈{4,5}` ⇒ ORDER_CLOSED），
+        //    预判会把「他方已完成」误报成「状态冲突」）
+        int status = intVal(order.get("status"));
+        BigDecimal orderAmount = new BigDecimal(String.valueOf(order.get("total_amount")));
+        if (orderAmount.compareTo(new BigDecimal(frozenAmount)) != 0) {
+            // 🔴 金额比较一律用 BigDecimal#compareTo（⛔ 禁浮点）
+            throw new Rejected(409, "PRECONDITION_FAILED", List.of("AMOUNT_MISMATCH"),
+                    "订单金额 " + orderAmount.toPlainString() + " ≠ 冻结期望 " + frozenAmount);
+        }
+
+        // ⑥ 退款复查 #2（锁后）—— 期间出现退款 ⇒ 拒 + 审计
+        if (hasRefundInProgress(orderId)) {
+            rejectRefundInProgress(orderId, idemKey);
+        }
+
+        // ⑦ CAS + 释放锁定库存（复用既有链路；其内部即 markPaidById 主键 CAS）
+        Integer rows = portalOrderService.paySuccess(orderId, payType == null ? 2 : payType);
+        if (rows == null || rows == 0) {
+            throw new ZeroRow(orderId, idemKey);
+        }
+
+        // ⑧ 写成功回执（⛔ 只在成功路径提交）
+        insertReceipt(idemKey, requestDigest, orderId, frozenAmount);
+        return reconciled(orderId);
+    }
+
+    // ------------------------------------------------------------------ 授权 / 回执 / 复查
+
+    private Map<String, Object> callLockExecutionAuth(Request request) {
+        return jdbc.execute((ConnectionCallback<Map<String, Object>>) con -> {
+            // 🔴 过程名**不带 schema 前缀**：JDBC 的 `{call}` 转义在"库名非 mall"的环境（如 IT 夹具库）下，
+            //    带前缀写法会解析失败（实测 BadSqlGrammar）；同库调用不需要前缀
+            try (CallableStatement cs = con.prepareCall("{call ops_lock_execution_auth(?,?,?,?,?)}")) {
+                cs.setObject(1, request.executionId);
+                cs.setObject(2, request.planId);
+                cs.setObject(3, request.planVersion);
+                cs.setObject(4, request.orderId);
+                cs.setObject(5, request.expectFence);
+                if (!cs.execute()) {
+                    return null;
+                }
+                try (ResultSet rs = cs.getResultSet()) {
+                    if (!rs.next()) {
+                        return null;
+                    }
+                    ResultSetMetaData md = rs.getMetaData();
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    for (int i = 1; i <= md.getColumnCount(); i++) {
+                        row.put(md.getColumnLabel(i), rs.getObject(i));
+                    }
+                    return row;
+                }
+            }
+        });
+    }
+
+    private Map<String, Object> findReceipt(String idemKey) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, request_digest, order_id, order_status_after, payment_time"
+                        + " FROM ops_reconcile_receipt WHERE idempotency_key = ?", idemKey);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    private Map<String, Object> lockOrder(long orderId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, status, delete_status, total_amount, payment_time FROM oms_order WHERE id = ? FOR UPDATE",
+                orderId);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /**
+     * 进行中退款：`oms_order_return_apply.refund_status ∈ {0(已发起),1(成功?)}` —— 本仓口径：
+     * `NULL`/`≠0,1` 视为「无进行中退款」；`0` = 已占幂等号尚未回写结果、`1` = 通道已成功
+     * ⇒ 两者都**不许**在这张单上做支付修复。
+     */
+    private boolean hasRefundInProgress(long orderId) {
+        Integer n = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM oms_order_return_apply WHERE order_id = ? AND refund_status IN (0, 1)"
+                        + " AND (refund_trade_no IS NOT NULL OR refund_status = 1)", Integer.class, orderId);
+        return n != null && n > 0;
+    }
+
+    private void rejectRefundInProgress(long orderId, String idemKey) {
+        String eventKey = "reconcile_refund_guard:" + idemKey;
+        // 🔴 审计必须**活过本次回滚**（04 §B2：「⛔ 拒绝≠丢审计」）⇒ 走**独立事务**（REQUIRES_NEW）。
+        //    实测教训：第一版把它写在主事务里，主事务因 Rejected 回滚时审计一起没了（判据当场抓到）。
+        auditTxTemplate.execute(status -> jdbc.update(
+                "INSERT INTO ops_audit_event (actor, action, detail, event_key)"
+                        + " VALUES ('ops-reconcile', 'REFUND_IN_PROGRESS', ?, ?)",
+                "{\"order_id\":" + orderId + ",\"idempotency_key\":\"" + idemKey + "\"}", eventKey));
+        LOGGER.warn("[M6] 修复期间检出进行中退款，拒绝执行 orderId:{} idemKey:{}", orderId, idemKey);
+        throw new Rejected(409, "PRECONDITION_FAILED", List.of("REFUND_IN_PROGRESS"),
+                "该订单有进行中的退款，拒绝执行支付修复");
+    }
+
+    private void insertReceipt(String idemKey, String requestDigest, long orderId, String amount) {
+        jdbc.update("INSERT INTO ops_reconcile_receipt (idempotency_key, request_digest, order_id, action,"
+                        + " order_status_after, payment_time)"
+                        + " VALUES (?, ?, ?, 'reconcile_order_payment', ?, NOW())",
+                idemKey, requestDigest, orderId, ORDER_PAID);
+        LOGGER.info("[M6] 修复成功 orderId:{} idemKey:{} amount:{}", orderId, idemKey, amount);
+    }
+
+    // ------------------------------------------------------------------ 结果与分类
+
+    private Outcome reconciled(long orderId) {
+        Map<String, Object> o = jdbc.queryForMap("SELECT status, payment_time FROM oms_order WHERE id = ?", orderId);
+        Outcome out = new Outcome();
+        out.result = "RECONCILED";
+        out.orderStatus = intVal(o.get("status"));
+        out.paymentTime = o.get("payment_time") == null ? null : String.valueOf(o.get("payment_time"));
+        out.stockDeducted = Boolean.TRUE;
+        return out;
+    }
+
+    private Outcome skip(long orderId, Map<String, Object> receipt) {
+        Outcome out = new Outcome();
+        out.result = "IDEMPOTENT_SKIP";
+        out.orderStatus = intVal(receipt.get("order_status_after"));
+        out.paymentTime = receipt.get("payment_time") == null ? null : String.valueOf(receipt.get("payment_time"));
+        out.stockDeducted = Boolean.FALSE;
+        return out;
+    }
+
+    /** 04 §B2 零行分类表（**事务外**执行：本次事务已回滚，读到的是他方的权威落库状态）。 */
+    private Outcome classifyZeroRow(long orderId, String idemKey) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT status, delete_status, payment_time FROM oms_order WHERE id = ?", orderId);
+        if (rows.isEmpty()) {
+            throw new Rejected(404, "ORDER_NOT_FOUND", List.of("ORDER_NOT_FOUND"), "订单不存在：" + orderId);
+        }
+        Map<String, Object> o = rows.get(0);
+        int status = intVal(o.get("status"));
+        if (intVal(o.get("delete_status")) == 1) {
+            throw new Rejected(409, "SOFT_DELETED", List.of("SOFT_DELETED"), "订单已软删");
+        }
+        if (status == ORDER_PAID && o.get("payment_time") != null) {
+            Outcome out = new Outcome();
+            out.result = "ALREADY_PAID_OTHER";
+            out.orderStatus = status;
+            out.paymentTime = String.valueOf(o.get("payment_time"));
+            out.stockDeducted = Boolean.FALSE;
+            out.outcomeCode = "ALREADY_PAID_OTHER";
+            LOGGER.warn("[M6] CAS 零行：业务已恢复但**非本次修复**（不记成功） orderId:{} idemKey:{}", orderId, idemKey);
+            return out;
+        }
+        if (status == ORDER_CLOSED || status == ORDER_INVALID) {
+            throw new Rejected(409, "ORDER_CLOSED", List.of("ORDER_CLOSED"), "订单已关闭/已失效：status=" + status);
+        }
+        throw new Rejected(409, "CONCURRENT_STATE_CHANGE", List.of("CAS_ZERO_ROW"),
+                "CAS 零行且状态未收敛：status=" + status);
+    }
+
+    // ------------------------------------------------------------------ 小工具
+
+    public static String readAmount(String paramsSnapshotJson) {
+        String amount = extract(paramsSnapshotJson, "expect_amount");
+        if (amount == null || amount.isBlank()) {
+            throw new Rejected(409, "PRECONDITION_FAILED", List.of("EXPECT_AMOUNT_MISSING"),
+                    "冻结参数里没有 expect_amount");
+        }
+        return amount;
+    }
+
+    public static Integer readPayType(String paramsSnapshotJson) {
+        String v = extract(paramsSnapshotJson, "pay_type");
+        try {
+            return v == null ? null : Integer.valueOf(v.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** 极简 JSON 取值（冻结参数是扁平的固定字段序对象；⛔ 不引第三方 JSON 依赖，避免与既有栈混用）。 */
+    public static String extract(String json, String key) {
+        if (json == null) {
+            return null;
+        }
+        String needle = "\"" + key + "\"";
+        int i = json.indexOf(needle);
+        if (i < 0) {
+            return null;
+        }
+        int colon = json.indexOf(':', i + needle.length());
+        if (colon < 0) {
+            return null;
+        }
+        int start = colon + 1;
+        while (start < json.length() && Character.isWhitespace(json.charAt(start))) {
+            start++;
+        }
+        if (start >= json.length()) {
+            return null;
+        }
+        char q = json.charAt(start);
+        if (q == '"') {
+            int end = json.indexOf('"', start + 1);
+            return end < 0 ? null : json.substring(start + 1, end);
+        }
+        int end = start;
+        while (end < json.length() && ",}\n".indexOf(json.charAt(end)) < 0) {
+            end++;
+        }
+        return json.substring(start, end).trim();
+    }
+
+    /** 规范化请求摘要：固定字段序 + 金额十进制字符串（⛔ 不依赖语言默认 JSON 序列化）。 */
+    public static String digest(long orderId, String amount, Long planId, Long executionId) {
+        String canonical = "order_id=" + orderId + "|expect_amount=" + amount + "|plan_id=" + planId
+                + "|execution_id=" + executionId;
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] out = md.digest(canonical.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : out) {
+                sb.append(String.format("%02x", b));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            throw new IllegalStateException("摘要算法不可用", e);
+        }
+    }
+
+    public static boolean truthy(Object v) {
+        if (v == null) {
+            return false;
+        }
+        if (v instanceof Number) {
+            return ((Number) v).intValue() == 1;
+        }
+        return "1".equals(String.valueOf(v).trim()) || "true".equalsIgnoreCase(String.valueOf(v).trim());
+    }
+
+    public static int intVal(Object v) {
+        return v == null ? -1 : Integer.parseInt(String.valueOf(v).trim());
+    }
+
+    public static long longVal(Object v) {
+        return v == null ? -1L : Long.parseLong(String.valueOf(v).trim());
+    }
+
+    /** 供日志/诊断用：不发任何写（本类唯一的读-only 出口）。 */
+    static List<String> codesOf(Rejected r) {
+        return new ArrayList<>(r.failed);
+    }
+}
