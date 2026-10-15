@@ -1,0 +1,385 @@
+package com.dev.mall.it;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * MO-M5e：诊断触发与多 Agent 运行视图（04 §A3 v1.2）的**运行时行为**判据（卡 M5 步骤 4）。
+ *
+ * <p>覆盖面（9 格）：
+ * <ol>
+ *   <li>POST 建 run：202 受理 + `QUEUED` + 落库审计行（人工轨 actor=Sa-Token 身份）；重复请求返回已有 run_id（去重）；</li>
+ *   <li>并发两发：同一活动 run 兜底（`active_incident` 唯一键）——两发同 run_id、库里恰一行、审计恰一行；</li>
+ *   <li>GET 详情：status 名 + hypotheses/step_trace 回显 + agents 概要；</li>
+ *   <li>`/agents` 读时组装：role/objective/status/tool_calls/evidence_ids/duration_ms/parent_task_id 逐项来自事件流；</li>
+ *   <li>`/messages` 读时组装：handoff→dispatch、agent.message 原样；seq 序 + 分页；</li>
+ *   <li>`/cancel` 三态：查无 404 / 已终态 409 / 活动态按 v1 如实收窄 503（⛔ 不写假 CANCELLING）；</li>
+ *   <li>门控声明在位（`mall.ops.enabled` 机械格）。</li>
+ * </ol>
+ *
+ * <p>夹具号段 997_4xx（同 `OpsTraceTimelineIT` 族）；`@AfterEach` 四表删净 + 回读为零。
+ */
+@Tag("integration")
+@ActiveProfiles("it")
+@SpringBootTest(properties = {
+        "mall.ops.enabled=true",
+        "mall.internal.token=it-m5e-diagnosis-placeholder-not-a-secret",
+        "spring.cloud.nacos.config.enabled=false",
+        "spring.cloud.nacos.discovery.enabled=false",
+        "management.tracing.enabled=false",
+})
+@AutoConfigureMockMvc
+@Import(AdminItAuthSeam.class) // 业务判据要带登录态（/ops/** 在 admin 登录守卫内）
+class OpsDiagnosisIT {
+
+    private static final long INCIDENT_ID = 997_401L;
+    /** 取一条真实存在的 incident 不行 —— 本表只要求 incident_id 非空，用保留段自造即可 */
+    private static final String INCIDENT_NO = "INC-ITM5E-0001";
+    private static final String ACTOR = "admin:" + AdminItAuthSeam.IT_ADMIN_ID;
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @DynamicPropertySource
+    static void middleware(DynamicPropertyRegistry registry) {
+        AdminItMiddleware.start();
+        registry.add("spring.datasource.url", AdminItMiddleware::jdbcUrl);
+        registry.add("spring.datasource.username", AdminItMiddleware::username);
+        registry.add("spring.datasource.password", AdminItMiddleware::password);
+        registry.add("spring.data.redis.host", AdminItMiddleware::redisHost);
+        registry.add("spring.data.redis.port", () -> String.valueOf(AdminItMiddleware.redisPort()));
+    }
+
+    @BeforeEach
+    void fixtures() {
+        removeFixtures();
+    }
+
+    @AfterEach
+    void tearDown() {
+        removeFixtures();
+        assertThat(scalar("SELECT COUNT(*) FROM ops_diagnosis_run WHERE incident_id = " + INCIDENT_ID))
+                .as("ops_diagnosis_run 残留").isZero();
+        assertThat(scalar("SELECT COUNT(*) FROM ops_incident WHERE id = " + INCIDENT_ID))
+                .as("ops_incident 残留").isZero();
+        assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE incident_id = " + INCIDENT_ID))
+                .as("ops_audit_event 残留").isZero();
+    }
+
+    private static void removeFixtures() {
+        update("DELETE FROM ops_diagnosis_event WHERE run_id IN"
+                        + " (SELECT id FROM ops_diagnosis_run WHERE incident_id = " + INCIDENT_ID + ")",
+                "DELETE FROM ops_audit_event WHERE incident_id = " + INCIDENT_ID,
+                "DELETE FROM ops_diagnosis_run WHERE incident_id = " + INCIDENT_ID,
+                "DELETE FROM ops_incident WHERE id = " + INCIDENT_ID);
+    }
+
+    private static void seedIncident() {
+        update("INSERT INTO ops_incident (id, incident_no, fingerprint, type, severity, status, order_id,"
+                + " order_sn, title, detected_at, last_seen_at, detect_count) VALUES (" + INCIDENT_ID + ", '"
+                + INCIDENT_NO + "', 'A1:997401:oms_order', 'PAY_ORDER_MISMATCH', 2, 1, 997401, 'IT-M5E-997401',"
+                + " 'IT m5e 诊断夹具事件', NOW(), NOW(), 1)");
+    }
+
+    private static long seedRun(int status) {
+        update("INSERT INTO ops_diagnosis_run (incident_id, status) VALUES (" + INCIDENT_ID + ", " + status + ")");
+        return scalar("SELECT MAX(id) FROM ops_diagnosis_run WHERE incident_id = " + INCIDENT_ID);
+    }
+
+    private static void seedEvent(long runId, long seq, String type, String agentId, String taskId,
+                                  String payload, String createTime) {
+        update("INSERT INTO ops_diagnosis_event (run_id, seq, event_type, agent_id, task_id, payload, create_time)"
+                + " VALUES (" + runId + ", " + seq + ", '" + type + "', "
+                + (agentId == null ? "NULL" : "'" + agentId + "'") + ", "
+                + (taskId == null ? "NULL" : "'" + taskId + "'") + ", '"
+                + payload.replace("'", "''") + "', '" + createTime + "')");
+    }
+
+    // ------------------------------------------------------------------ ①
+    @Test
+    @DisplayName("触发诊断：202 受理 + QUEUED 落库 + 审计行（actor=Sa-Token 身份）+ 重复请求返回已有 run_id")
+    void diagnoseCreatesQueuedRunWithAuditRowAndDedups() throws Exception {
+        seedIncident();
+
+        MvcResult first = mockMvc.perform(post("/ops/incidents/" + INCIDENT_NO + "/diagnose"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value("QUEUED"))
+                .andExpect(jsonPath("$.data.run_id").isNumber())
+                .andExpect(jsonPath("$.data.poll_url").value(
+                        org.hamcrest.Matchers.matchesPattern("/ops/diagnoses/\\d+")))
+                .andReturn();
+        long runId = dataOf(first).get("run_id").asLong();
+
+        assertThat(scalar("SELECT COUNT(*) FROM ops_diagnosis_run WHERE incident_id = " + INCIDENT_ID
+                + " AND status = 1")).as("QUEUED run 恰一行").isEqualTo(1);
+        // 审计行：人工轨 actor 只从 Sa-Token 可信上下文取；event_key 唯一、action=CREATE、after=QUEUED
+        assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE incident_id = " + INCIDENT_ID
+                + " AND actor = '" + ACTOR + "' AND action = 'CREATE' AND after_state = 'QUEUED'"
+                + " AND event_key = 'run:" + runId + ":CREATE:" + ACTOR + ":trigger'"))
+                .as("审计行形状（actor/action/after_state/event_key）").isEqualTo(1);
+
+        // 重复请求（去重）：返回同一 run_id、不新建行、不重复审计
+        MvcResult second = mockMvc.perform(post("/ops/incidents/" + INCIDENT_NO + "/diagnose"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.data.run_id").value((int) runId))
+                .andReturn();
+        assertThat(dataOf(second).get("run_id").asLong()).as("第二次拿到同一 run").isEqualTo(runId);
+        assertThat(scalar("SELECT COUNT(*) FROM ops_diagnosis_run WHERE incident_id = " + INCIDENT_ID))
+                .as("去重后仍恰一行").isEqualTo(1);
+        assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE incident_id = " + INCIDENT_ID))
+                .as("去重不重复写审计").isEqualTo(1);
+    }
+
+    // ------------------------------------------------------------------ ②
+    @Test
+    @DisplayName("并发两发：active_incident 兜底 —— 同 run_id、库里恰一行、审计恰一行")
+    void concurrentTriggersShareSingleActiveRun() throws Exception {
+        seedIncident();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch gate = new CountDownLatch(1);
+        try {
+            List<Future<MvcResult>> futures = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                futures.add(pool.submit(() -> {
+                    gate.await(5, TimeUnit.SECONDS);
+                    return mockMvc.perform(post("/ops/incidents/" + INCIDENT_NO + "/diagnose")).andReturn();
+                }));
+            }
+            gate.countDown();
+            List<Long> runIds = new ArrayList<>();
+            for (Future<MvcResult> f : futures) {
+                MvcResult r = f.get(15, TimeUnit.SECONDS);
+                assertThat(r.getResponse().getStatus()).as("并发发全 202（⛔ 不许把唯一键冲突漏成 500）")
+                        .isEqualTo(202);
+                runIds.add(dataOf(r).get("run_id").asLong());
+            }
+            assertThat(runIds.get(0)).as("两发同一 run").isEqualTo(runIds.get(1));
+            assertThat(scalar("SELECT COUNT(*) FROM ops_diagnosis_run WHERE incident_id = " + INCIDENT_ID))
+                    .as("库里恰一行").isEqualTo(1);
+            assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE incident_id = " + INCIDENT_ID))
+                    .as("审计恰一行").isEqualTo(1);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    // ------------------------------------------------------------------ ③
+    @Test
+    @DisplayName("详情：status 名 + hypotheses/step_trace 回显 + agents 概要（读时组装）")
+    void runDetailEchoesContractFields() throws Exception {
+        seedIncident();
+        long runId = seedRun(3); // DONE
+        update("UPDATE ops_diagnosis_run SET hypotheses = '[{\"id\":\"H1\",\"state\":\"supported\"}]',"
+                + " diagnosis = '{\"confidence\":0.8}', step_trace = '[{\"agent\":\"order\",\"tool\":\"order_digest\"}]',"
+                + " model_version = 'it-m5e-model' WHERE id = " + runId);
+        seedEvent(runId, 1, "agent.started", "order", "order-investigation",
+                "{\"runId\":" + runId + ",\"agentId\":\"order\",\"role\":\"INVESTIGATOR\",\"taskId\":\"order-investigation\"}",
+                "2026-01-01 00:00:00");
+        seedEvent(runId, 2, "agent.completed", "order", null,
+                "{\"runId\":" + runId + ",\"agentId\":\"order\",\"status\":\"DONE\",\"summary\":\"核验完成\"}",
+                "2026-01-01 00:00:02");
+
+        mockMvc.perform(get("/ops/diagnoses/" + runId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.run_id").value((int) runId))
+                .andExpect(jsonPath("$.data.status").value("DONE"))
+                .andExpect(jsonPath("$.data.hypotheses[0].id").value("H1"))
+                .andExpect(jsonPath("$.data.step_trace[0].tool").value("order_digest"))
+                .andExpect(jsonPath("$.data.agents_summary[0].agent_id").value("order"))
+                .andExpect(jsonPath("$.data.agents_summary[0].status").value("DONE"));
+    }
+
+    // ------------------------------------------------------------------ ④
+    @Test
+    @DisplayName("/agents 读时组装：role/objective/status/tool_calls/evidence_ids/duration_ms/parent_task_id 全来自事件流")
+    void agentsViewAssemblesFromEventStream() throws Exception {
+        seedIncident();
+        long runId = seedRun(3);
+        seedEvent(runId, 1, "agent.started", "order", "order-investigation",
+                "{\"runId\":" + runId + ",\"agentId\":\"order\",\"role\":\"INVESTIGATOR\",\"taskId\":\"order-investigation\"}",
+                "2026-01-01 00:00:00");
+        seedEvent(runId, 2, "agent.handoff", null, "order-investigation",
+                "{\"runId\":" + runId + ",\"from\":\"coordinator\",\"to\":\"order\",\"taskId\":\"order-investigation\","
+                        + "\"objective\":\"核验订单状态与历史\"}", "2026-01-01 00:00:00");
+        seedEvent(runId, 3, "tool.completed", "order", null,
+                "{\"runId\":" + runId + ",\"agentId\":\"order\",\"tool\":\"order_digest\",\"digest\":\"…\",\"ms\":150}",
+                "2026-01-01 00:00:01");
+        seedEvent(runId, 4, "tool.completed", "order", null,
+                "{\"runId\":" + runId + ",\"agentId\":\"order\",\"tool\":\"active_pay_query\",\"digest\":\"…\",\"ms\":90}",
+                "2026-01-01 00:00:01");
+        seedEvent(runId, 5, "evidence.added", "order", null,
+                "{\"runId\":" + runId + ",\"agentId\":\"order\",\"evidenceId\":21,\"sourceType\":\"OMS_ORDER\","
+                        + "\"summary\":\"订单状态\",\"trustLevel\":\"HIGH\"}", "2026-01-01 00:00:01");
+        seedEvent(runId, 6, "evidence.added", "order", null,
+                "{\"runId\":" + runId + ",\"agentId\":\"order\",\"evidenceId\":22,\"sourceType\":\"PAY_QUERY\","
+                        + "\"summary\":\"通道回执\",\"trustLevel\":\"HIGH\"}", "2026-01-01 00:00:01");
+        seedEvent(runId, 7, "agent.completed", "order", null,
+                "{\"runId\":" + runId + ",\"agentId\":\"order\",\"status\":\"DONE\",\"summary\":\"核验完成\"}",
+                "2026-01-01 00:00:02");
+        seedEvent(runId, 8, "agent.started", "payment", "payment-investigation",
+                "{\"runId\":" + runId + ",\"agentId\":\"payment\",\"role\":\"INVESTIGATOR\",\"taskId\":\"payment-investigation\"}",
+                "2026-01-01 00:00:00");
+        seedEvent(runId, 9, "agent.failed", "payment", null,
+                "{\"runId\":" + runId + ",\"agentId\":\"payment\",\"error\":\"工具超时\"}",
+                "2026-01-01 00:00:03");
+
+        mockMvc.perform(get("/ops/diagnoses/" + runId + "/agents"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[0].agent_id").value("order"))
+                .andExpect(jsonPath("$.data[0].role").value("INVESTIGATOR"))
+                .andExpect(jsonPath("$.data[0].domain").value("order"))
+                .andExpect(jsonPath("$.data[0].status").value("DONE"))
+                .andExpect(jsonPath("$.data[0].objective").value("核验订单状态与历史"))
+                .andExpect(jsonPath("$.data[0].tool_calls").value(2))
+                .andExpect(jsonPath("$.data[0].evidence_ids[0]").value(21))
+                .andExpect(jsonPath("$.data[0].evidence_ids[1]").value(22))
+                .andExpect(jsonPath("$.data[0].parent_task_id").value("order-investigation"))
+                .andExpect(jsonPath("$.data[0].duration_ms").value(2000))
+                .andExpect(jsonPath("$.data[0].started_at").exists())
+                .andExpect(jsonPath("$.data[0].finished_at").exists())
+                .andExpect(jsonPath("$.data[1].agent_id").value("payment"))
+                .andExpect(jsonPath("$.data[1].status").value("FAILED"));
+    }
+
+    // ------------------------------------------------------------------ ⑤
+    @Test
+    @DisplayName("/messages 读时组装 + 分页：handoff→dispatch、agent.message 原样、seq 升序、CommonPage 形状")
+    void messagesViewAssemblesAndPaginates() throws Exception {
+        seedIncident();
+        long runId = seedRun(2);
+        seedEvent(runId, 1, "agent.handoff", null, "order-investigation",
+                "{\"runId\":" + runId + ",\"from\":\"coordinator\",\"to\":\"order\",\"taskId\":\"order-investigation\","
+                        + "\"objective\":\"核验订单状态\"}", "2026-01-01 00:00:00");
+        seedEvent(runId, 2, "agent.message", null, "order-investigation",
+                "{\"runId\":" + runId + ",\"from\":\"order\",\"to\":\"coordinator\",\"taskId\":\"order-investigation\","
+                        + "\"kind\":\"result\",\"summary\":\"完成：findings=2\"}", "2026-01-01 00:00:01");
+        seedEvent(runId, 3, "agent.message", null, "payment-investigation",
+                "{\"runId\":" + runId + ",\"from\":\"payment\",\"to\":\"coordinator\",\"taskId\":\"payment-investigation\","
+                        + "\"kind\":\"note\",\"summary\":\"失败：工具超时\"}", "2026-01-01 00:00:02");
+
+        mockMvc.perform(get("/ops/diagnoses/" + runId + "/messages"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(3))
+                .andExpect(jsonPath("$.data.list.length()").value(3))
+                .andExpect(jsonPath("$.data.list[0].kind").value("dispatch"))
+                .andExpect(jsonPath("$.data.list[0].from").value("coordinator"))
+                .andExpect(jsonPath("$.data.list[0].to").value("order"))
+                .andExpect(jsonPath("$.data.list[0].seq").value(1))
+                .andExpect(jsonPath("$.data.list[0].summary").value("核验订单状态"))
+                .andExpect(jsonPath("$.data.list[0].ts").exists())
+                .andExpect(jsonPath("$.data.list[1].kind").value("result"))
+                .andExpect(jsonPath("$.data.list[2].kind").value("note"));
+
+        // 分页：第二页只剩 1 条（且仍是 seq 序的尾巴）
+        mockMvc.perform(get("/ops/diagnoses/" + runId + "/messages").param("pageNum", "2").param("pageSize", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(3))
+                .andExpect(jsonPath("$.data.list.length()").value(1))
+                .andExpect(jsonPath("$.data.list[0].seq").value(3));
+    }
+
+    // ------------------------------------------------------------------ ⑥⑦⑧
+    @Test
+    @DisplayName("/cancel 三态：查无 404 / 已终态 409 OPS_RUN_NOT_CANCELLABLE / 活动态 v1 如实收窄 503（⛔ 不写假 CANCELLING）")
+    void cancelDistinguishesThreeStates() throws Exception {
+        seedIncident();
+
+        // 查无 → 404
+        mockMvc.perform(post("/ops/diagnoses/999999999/cancel"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(404))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("OPS_RUN_NOT_FOUND")));
+
+        // 已终态（DONE=3）→ 409，且状态分毫不动
+        long doneRun = seedRun(3);
+        mockMvc.perform(post("/ops/diagnoses/" + doneRun + "/cancel"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(409))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("OPS_RUN_NOT_CANCELLABLE")));
+        assertThat(scalar("SELECT status FROM ops_diagnosis_run WHERE id = " + doneRun)).isEqualTo(3);
+
+        // 活动态（QUEUED=1）→ 503 如实收窄：v1 无取消通道 ⇒ ⛔ 不许回 202/CANCELLING 假受理
+        long queuedRun = seedRun(1);
+        mockMvc.perform(post("/ops/diagnoses/" + queuedRun + "/cancel"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(503))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("OPS_CANCEL_UNWIRED")));
+        assertThat(scalar("SELECT status FROM ops_diagnosis_run WHERE id = " + queuedRun))
+                .as("503 之后 run 仍是 QUEUED（⛔ 无假 CANCELLING）").isEqualTo(1);
+    }
+
+    // ------------------------------------------------------------------ ⑨
+    @Test
+    @DisplayName("门控声明在位：OpsDiagnosisController 必须挂 mall.ops.enabled=true 的 @ConditionalOnProperty")
+    void controllerGateAnnotationDeclaresOpsEnabled() throws Exception {
+        Class<?> controller = Class.forName("com.dev.mall.controller.OpsDiagnosisController");
+        org.springframework.boot.autoconfigure.condition.ConditionalOnProperty gate =
+                controller.getAnnotation(org.springframework.boot.autoconfigure.condition.ConditionalOnProperty.class);
+        assertThat(gate).as("整类门控注解在位（门控关闭 ⇒ 路由不注册 = 404 语义）").isNotNull();
+        assertThat(gate.name()).containsExactly("mall.ops.enabled");
+        assertThat(gate.havingValue()).isEqualTo("true");
+    }
+
+    // ------------------------------------------------------------------ helpers
+    private static JsonNode dataOf(MvcResult result) throws Exception {
+        JsonNode root = MAPPER.readTree(result.getResponse().getContentAsString());
+        return root.get("data");
+    }
+
+    private static void update(String... sqls) {
+        try (Connection c = AdminItMiddleware.connect(); Statement s = c.createStatement()) {
+            for (String sql : sqls) {
+                s.executeUpdate(sql);
+            }
+        } catch (Exception e) {
+            throw new IllegalStateException("夹具写失败: " + e.getMessage(), e);
+        }
+    }
+
+    private static long scalar(String sql) {
+        try (Connection c = AdminItMiddleware.connect();
+             Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(sql)) {
+            return rs.next() ? rs.getLong(1) : -1L;
+        } catch (Exception e) {
+            throw new IllegalStateException("探针查询失败: " + sql, e);
+        }
+    }
+}

@@ -1,0 +1,480 @@
+package com.dev.mall.controller;
+
+import cn.dev33.satoken.stp.StpUtil;
+import com.dev.mall.common.api.CommonPage;
+import com.dev.mall.common.api.CommonResult;
+import com.dev.mall.common.api.IErrorCode;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import io.swagger.v3.oas.annotations.Hidden;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.stereotype.Controller;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseBody;
+
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
+import java.sql.Statement;
+import java.sql.Timestamp;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * MallOps 诊断触发与多 Agent 运行视图（04 §A3 v1.2；卡 M5 步骤 4，M5e）。
+ *
+ * <p>五口：POST 建 run（202 受理；`active_incident` 生成列兜并发去重——重复/并发请求返回已有 run_id）+
+ * GET 详情 / `/agents` / `/messages`（后两者**读时组装**，源 = `ops_diagnosis_event` 事件流）+
+ * `/cancel`（v1 语义如实收窄：活动 run 无取消通道 ⇒ 503，⛔ 不写假 CANCELLING；已终态 ⇒ 409）。
+ *
+ * <p>触发按决策 4.1=P2：Controller **只建 run 记录**（QUEUED），拉起由外部 CLI（`jobs.ops_diagnose`）执行；
+ * 写操作审计（04 §A3「写操作审计」）：建 run 与 `ops_audit_event` 行**同事务**提交（人工轨 actor 只从
+ * Sa-Token 可信上下文取）。ops_* 表无 MBG 映射 ⇒ 裸 JDBC（值走占位符；WHERE 片段静态字符串）。
+ *
+ * <p>整类 {@code @ConditionalOnProperty(mall.ops.enabled=true)}：门控关闭 ⇒ 路由不注册（404 语义）。
+ */
+@Controller
+@Hidden
+@Tag(name = "OpsDiagnosisController", description = "MallOps 诊断触发与多 Agent 运行视图")
+@RequestMapping("/ops")
+@ConditionalOnProperty(name = "mall.ops.enabled", havingValue = "true")
+public class OpsDiagnosisController {
+
+    private static final IErrorCode INCIDENT_NOT_FOUND = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 404;
+        }
+
+        @Override
+        public String getMessage() {
+            return "OPS_INCIDENT_NOT_FOUND";
+        }
+    };
+    private static final IErrorCode RUN_NOT_FOUND = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 404;
+        }
+
+        @Override
+        public String getMessage() {
+            return "OPS_RUN_NOT_FOUND";
+        }
+    };
+    private static final IErrorCode RUN_NOT_CANCELLABLE = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 409;
+        }
+
+        @Override
+        public String getMessage() {
+            return "OPS_RUN_NOT_CANCELLABLE";
+        }
+    };
+    /** v1 如实收窄（M5d2 预勘缺口②）：活动 run 的协作式取消缺「递取消请求」写入通道 ⇒ ⛔ 假受理。 */
+    private static final IErrorCode CANCEL_UNWIRED = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 503;
+        }
+
+        @Override
+        public String getMessage() {
+            return "OPS_CANCEL_UNWIRED";
+        }
+    };
+
+    /** run 状态字典（03 §3.3）：1 QUEUED / 2 RUNNING / 3 DONE / 4 FAILED / 5 INSUFFICIENT_EVIDENCE / 6 CANCELLING / 7 CANCELLED */
+    private static final Map<Integer, String> RUN_STATUS = Map.of(
+            1, "QUEUED", 2, "RUNNING", 3, "DONE", 4, "FAILED",
+            5, "INSUFFICIENT_EVIDENCE", 6, "CANCELLING", 7, "CANCELLED");
+    /** 活动集（与 `active_incident` 生成列同口径）；终态 ⇒ 取消口回 409 */
+    private static final String ACTIVE_SET = "(1, 2, 6)";
+    private static final java.util.Set<Integer> TERMINAL_STATUS = java.util.Set.of(3, 4, 5, 7);
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @Autowired
+    private DataSource dataSource;
+
+    // ------------------------------------------------------------------ POST 建 run
+
+    /** 触发诊断：202 受理（run=QUEUED）；重复/并发 ⇒ 返回已有 run_id（去重规则 = 一 incident 一活动 run） */
+    @Operation(summary = "触发诊断（建 run；202=受理≠完成）")
+    @RequestMapping(value = "/incidents/{incidentNo}/diagnose", method = RequestMethod.POST)
+    @ResponseBody
+    public ResponseEntity<CommonResult<Map<String, Object>>> diagnose(
+            @PathVariable("incidentNo") String incidentNo) {
+        try (Connection c = dataSource.getConnection()) {
+            Map<String, Object> incident = jdbcOne(c, "SELECT id FROM ops_incident WHERE incident_no = ?",
+                    incidentNo);
+            if (incident == null) {
+                return ResponseEntity.ok(CommonResult.failed(INCIDENT_NOT_FOUND));
+            }
+            long incidentId = ((Number) incident.get("id")).longValue();
+
+            Map<String, Object> existing = activeRun(c, incidentId);
+            if (existing != null) {
+                return accepted(existing);
+            }
+
+            c.setAutoCommit(false);
+            try {
+                long runId = insertRun(c, incidentId);
+                insertCreateAudit(c, incidentId, incidentNo, runId);
+                c.commit();
+                return accepted(Map.of("id", runId, "status", 1));
+            } catch (SQLIntegrityConstraintViolationException dup) {
+                // 并发双发：败者在 uk_ops_run_active 撞 1062（InnoDB 会等胜者提交后报）⇒ 回读胜者返回同一 run
+                c.rollback();
+                Map<String, Object> winner = activeRun(c, incidentId);
+                if (winner == null) {
+                    throw dup;
+                }
+                return accepted(winner);
+            } finally {
+                c.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            return ResponseEntity.ok(CommonResult.failed("WRITE_FAILED：" + e.getMessage()));
+        }
+    }
+
+    private long insertRun(Connection c, long incidentId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "INSERT INTO ops_diagnosis_run (incident_id) VALUES (?)", Statement.RETURN_GENERATED_KEYS)) {
+            ps.setLong(1, incidentId);
+            ps.executeUpdate();
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                if (!keys.next()) {
+                    throw new SQLException("建 run 未取得自增 id");
+                }
+                return keys.getLong(1);
+            }
+        }
+    }
+
+    /**
+     * 建 run 的审计行（人工轨；actor 只从 Sa-Token 可信上下文取，⛔ 请求体）。与 run 同事务 ⇒
+     * 「有 run 必有审计」。event_key 文法 = `run:{id}:CREATE:{actor}:trigger`（人工轨
+     * `{obj}:{id}:{action}:{actor}:{判别项}`；本口无 Idempotency-Key，判别项取固定 `trigger`，
+     * 唯一性由 run id 承担——同一 run 的重复建单在去重分支就被挡下，走不到这里）。
+     */
+    private void insertCreateAudit(Connection c, long incidentId, String incidentNo, long runId) throws SQLException {
+        String actor = "admin:" + StpUtil.getLoginIdAsString();
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("incident_no", incidentNo);
+        detail.put("run_id", runId);
+        detail.put("trigger", "POST /ops/incidents/{incidentNo}/diagnose");
+        try (PreparedStatement ps = c.prepareStatement(
+                "INSERT INTO ops_audit_event (incident_id, actor, action, before_state, after_state, detail, event_key)"
+                        + " VALUES (?, ?, 'CREATE', NULL, 'QUEUED', ?, ?)")) {
+            ps.setLong(1, incidentId);
+            ps.setString(2, actor);
+            ps.setString(3, MAPPER.writeValueAsString(detail));
+            ps.setString(4, "run:" + runId + ":CREATE:" + actor + ":trigger");
+            ps.executeUpdate();
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new SQLException("审计 detail 序列化失败：" + e.getMessage(), e);
+        }
+    }
+
+    private Map<String, Object> activeRun(Connection c, long incidentId) throws SQLException {
+        return jdbcOne(c, "SELECT id, status FROM ops_diagnosis_run WHERE incident_id = ?"
+                + " AND status IN " + ACTIVE_SET + " LIMIT 1", incidentId);
+    }
+
+    private ResponseEntity<CommonResult<Map<String, Object>>> accepted(Map<String, Object> run) {
+        long runId = ((Number) run.get("id")).longValue();
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("run_id", runId);
+        data.put("status", statusName(((Number) run.get("status")).intValue()));
+        data.put("poll_url", "/ops/diagnoses/" + runId);
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(CommonResult.success(data));
+    }
+
+    // ------------------------------------------------------------------ GET 群
+
+    /** 详情（轮询兜底）：status/hypotheses/step_trace + agents 概要（读时组装自事件流） */
+    @Operation(summary = "诊断运行详情（轮询兜底）")
+    @RequestMapping(value = "/diagnoses/{runId}", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> detail(@PathVariable("runId") Long runId) {
+        try (Connection c = dataSource.getConnection()) {
+            Map<String, Object> run = jdbcOne(c, "SELECT id, incident_id, status, hypotheses, missing_evidence,"
+                    + " diagnosis, step_trace, model_version, create_time, finished_at"
+                    + " FROM ops_diagnosis_run WHERE id = ?", runId);
+            if (run == null) {
+                return CommonResult.failed(RUN_NOT_FOUND);
+            }
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("run_id", run.get("id"));
+            data.put("incident_id", run.get("incident_id"));
+            data.put("status", statusName(((Number) run.get("status")).intValue()));
+            data.put("hypotheses", json(run.get("hypotheses")));
+            data.put("missing_evidence", json(run.get("missing_evidence")));
+            data.put("diagnosis", json(run.get("diagnosis")));
+            data.put("step_trace", json(run.get("step_trace")));
+            data.put("model_version", run.get("model_version"));
+            data.put("create_time", run.get("create_time"));
+            data.put("finished_at", run.get("finished_at"));
+            List<Map<String, Object>> agents = assembleAgents(c, runId);
+            List<Map<String, Object>> summary = new ArrayList<>();
+            for (Map<String, Object> agent : agents) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("agent_id", agent.get("agent_id"));
+                row.put("role", agent.get("role"));
+                row.put("status", agent.get("status"));
+                summary.add(row);
+            }
+            data.put("agents_summary", summary);
+            return CommonResult.success(data);
+        } catch (SQLException e) {
+            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+        }
+    }
+
+    /** 各 Agent 状态视图（v1.2；读时组装：agent.started/handoff/tool.completed/evidence.added/completed/failed） */
+    @Operation(summary = "Agent 运行视图（读时组装）")
+    @RequestMapping(value = "/diagnoses/{runId}/agents", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<List<Map<String, Object>>> agents(@PathVariable("runId") Long runId) {
+        try (Connection c = dataSource.getConnection()) {
+            if (!runExists(c, runId)) {
+                return CommonResult.failed(RUN_NOT_FOUND);
+            }
+            return CommonResult.success(assembleAgents(c, runId));
+        } catch (SQLException e) {
+            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+        }
+    }
+
+    /** 任务委派与结果回传（v1.2；读时组装：agent.handoff → dispatch、agent.message 原样） */
+    @Operation(summary = "任务委派与结果回传（读时组装 + 分页）")
+    @RequestMapping(value = "/diagnoses/{runId}/messages", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<CommonPage<Map<String, Object>>> messages(
+            @PathVariable("runId") Long runId,
+            @RequestParam(value = "pageNum", required = false, defaultValue = "1") Integer pageNum,
+            @RequestParam(value = "pageSize", required = false, defaultValue = "20") Integer pageSize) {
+        try (Connection c = dataSource.getConnection()) {
+            if (!runExists(c, runId)) {
+                return CommonResult.failed(RUN_NOT_FOUND);
+            }
+            List<Map<String, Object>> all = new ArrayList<>();
+            for (Map<String, Object> row : events(c, runId)) {
+                String type = (String) row.get("event_type");
+                if (!"agent.handoff".equals(type) && !"agent.message".equals(type)) {
+                    continue;
+                }
+                JsonNode payload = json(row.get("payload"));
+                Map<String, Object> msg = new LinkedHashMap<>();
+                msg.put("seq", row.get("seq"));
+                msg.put("from", payload == null ? null : text(payload, "from"));
+                msg.put("to", payload == null ? null : text(payload, "to"));
+                msg.put("task_id", row.get("task_id"));
+                msg.put("kind", "agent.handoff".equals(type) ? "dispatch"
+                        : (payload == null ? null : text(payload, "kind")));
+                msg.put("summary", payload == null ? null
+                        : ("agent.handoff".equals(type) ? text(payload, "objective") : text(payload, "summary")));
+                msg.put("ts", iso(row.get("create_time")));
+                all.add(msg);
+            }
+            int from = Math.min((pageNum - 1) * pageSize, all.size());
+            int to = Math.min(from + pageSize, all.size());
+            CommonPage<Map<String, Object>> page = new CommonPage<>();
+            page.setPageNum(pageNum);
+            page.setPageSize(pageSize);
+            page.setTotal((long) all.size());
+            page.setTotalPage((int) Math.ceil(all.size() / (double) pageSize));
+            page.setList(new ArrayList<>(all.subList(from, to)));
+            return CommonResult.success(page);
+        } catch (SQLException e) {
+            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+        }
+    }
+
+    // ------------------------------------------------------------------ POST 取消
+
+    /**
+     * 协作式取消（v1 如实收窄）：查无 404｜已终态 409｜活动态 503 `OPS_CANCEL_UNWIRED`。
+     * 活动态三态（QUEUED/RUNNING/CANCELLING）需要把取消请求递给持租约的 worker，而 run.status 只由
+     * `ops_run_lifecycle` 写、admin 侧无任何写入通道（事件表 admin 只读）⇒ 回 202 就是假受理。
+     * 收窄口径与回退方案（新受控过程 `ops_request_cancel`）已记 `AUTOPILOT_STATE.md` §5 / M5d2 节。
+     */
+    @Operation(summary = "协作式取消（v1 如实收窄：活动态 503）")
+    @RequestMapping(value = "/diagnoses/{runId}/cancel", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> cancel(@PathVariable("runId") Long runId) {
+        try (Connection c = dataSource.getConnection()) {
+            Map<String, Object> run = jdbcOne(c, "SELECT id, status FROM ops_diagnosis_run WHERE id = ?", runId);
+            if (run == null) {
+                return CommonResult.failed(RUN_NOT_FOUND);
+            }
+            int status = ((Number) run.get("status")).intValue();
+            if (TERMINAL_STATUS.contains(status)) {
+                return CommonResult.failed(RUN_NOT_CANCELLABLE);
+            }
+            return CommonResult.failed(CANCEL_UNWIRED);
+        } catch (SQLException e) {
+            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+        }
+    }
+
+    // ------------------------------------------------------------------ 组装与工具
+
+    /** 一次取全 run 事件（seq 升序），交给各视图按需组装——读时视图的唯一源。 */
+    private List<Map<String, Object>> events(Connection c, long runId) throws SQLException {
+        return jdbcQuery(c, "SELECT seq, event_type, agent_id, task_id, payload, create_time"
+                + " FROM ops_diagnosis_event WHERE run_id = ? ORDER BY seq", runId);
+    }
+
+    /** /agents 的组装体：started 建立、handoff 补 objective、tool/evidence 计数、completed/failed 定终态。 */
+    private List<Map<String, Object>> assembleAgents(Connection c, long runId) throws SQLException {
+        Map<String, Map<String, Object>> agents = new LinkedHashMap<>();
+        for (Map<String, Object> row : events(c, runId)) {
+            String type = (String) row.get("event_type");
+            JsonNode payload = json(row.get("payload"));
+            if (payload == null) {
+                continue;
+            }
+            if ("agent.started".equals(type)) {
+                String agentId = text(payload, "agentId");
+                if (agentId == null) {
+                    continue;
+                }
+                String role = text(payload, "role");
+                Map<String, Object> agent = new LinkedHashMap<>();
+                agent.put("agent_id", agentId);
+                agent.put("role", role);
+                agent.put("domain", "INVESTIGATOR".equals(role) ? agentId : null);
+                agent.put("status", null);
+                agent.put("objective", null);
+                agent.put("tool_calls", 0);
+                agent.put("evidence_ids", new ArrayList<Long>());
+                agent.put("duration_ms", null);
+                agent.put("tokens", null);
+                agent.put("parent_task_id", text(payload, "taskId"));
+                agent.put("started_at", iso(row.get("create_time")));
+                agent.put("finished_at", null);
+                agents.put(agentId, agent);
+            } else if ("agent.handoff".equals(type)) {
+                Map<String, Object> agent = agents.get(text(payload, "to"));
+                if (agent != null) {
+                    agent.put("objective", text(payload, "objective"));
+                }
+            } else if ("tool.completed".equals(type)) {
+                Map<String, Object> agent = agents.get(text(payload, "agentId"));
+                if (agent != null) {
+                    agent.put("tool_calls", (Integer) agent.get("tool_calls") + 1);
+                }
+            } else if ("evidence.added".equals(type)) {
+                Map<String, Object> agent = agents.get(text(payload, "agentId"));
+                if (agent != null && payload.has("evidenceId")) {
+                    @SuppressWarnings("unchecked")
+                    List<Long> ids = (List<Long>) agent.get("evidence_ids");
+                    ids.add(payload.get("evidenceId").asLong());
+                }
+            } else if ("agent.completed".equals(type) || "agent.failed".equals(type)) {
+                Map<String, Object> agent = agents.get(text(payload, "agentId"));
+                if (agent != null) {
+                    agent.put("status", "agent.completed".equals(type)
+                            ? text(payload, "status") : "FAILED");
+                    agent.put("finished_at", iso(row.get("create_time")));
+                }
+            }
+        }
+        for (Map<String, Object> agent : agents.values()) {
+            Object started = agent.get("started_at");
+            String finished = (String) agent.get("finished_at");
+            if (started != null && finished != null) {
+                agent.put("duration_ms", java.time.Duration.between(
+                        java.time.LocalDateTime.parse((String) started),
+                        java.time.LocalDateTime.parse(finished)).toMillis());
+            }
+        }
+        return new ArrayList<>(agents.values());
+    }
+
+    private boolean runExists(Connection c, long runId) throws SQLException {
+        return jdbcOne(c, "SELECT id FROM ops_diagnosis_run WHERE id = ?", runId) != null;
+    }
+
+    private static String statusName(int status) {
+        String name = RUN_STATUS.get(status);
+        return name == null ? "UNKNOWN(" + status + ")" : name;
+    }
+
+    /** DATETIME 列的裸 JDBC 取值：Connector/J 8 的 getObject 回 LocalDateTime（⛔ 不是 Timestamp）。 */
+    private static String iso(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Timestamp ts) {
+            return ts.toLocalDateTime().toString();
+        }
+        if (value instanceof java.time.LocalDateTime ldt) {
+            return ldt.toString();
+        }
+        return String.valueOf(value);
+    }
+
+    private static String text(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        return value == null || value.isNull() ? null : value.asText();
+    }
+
+    private static JsonNode json(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return MAPPER.readTree(String.valueOf(value));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------ 裸 JDBC 工具（形制照 OpsIncidentController）
+
+    private List<Map<String, Object>> jdbcQuery(Connection c, String sql, Object... args) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            for (int i = 0; i < args.length; i++) {
+                ps.setObject(i + 1, args[i]);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                List<Map<String, Object>> rows = new ArrayList<>();
+                java.sql.ResultSetMetaData meta = rs.getMetaData();
+                while (rs.next()) {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    for (int i = 1; i <= meta.getColumnCount(); i++) {
+                        row.put(meta.getColumnLabel(i).toLowerCase(), rs.getObject(i));
+                    }
+                    rows.add(row);
+                }
+                return rows;
+            }
+        }
+    }
+
+    private Map<String, Object> jdbcOne(Connection c, String sql, Object... args) throws SQLException {
+        List<Map<String, Object>> rows = jdbcQuery(c, sql, args);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+}
