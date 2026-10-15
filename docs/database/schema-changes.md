@@ -250,7 +250,6 @@ WHERE NOT EXISTS (SELECT 1 FROM ums_role_menu_relation WHERE role_id = 5 AND men
 - **栏③树形读口现证**：直接跑 `UmsRoleDao.xml:5-26` 的 `getMenuList` SQL（`adminId=3` = admin，role 5）⇒ 结果集 **24 → 25** 枚且含 `id=28 / parent_id=12 / title=AI 营销助手 / name=aiMarketing / icon=product-list / hidden=0`。改前同一条 SQL 现读 **24** 枚、**不含 28**（先证前置成立，再谈结果）。
 - **栏③负面**：`menu_id=28 AND role_id IN (1,2)` = **0** 行（⛔ 未绑商品管理员/订单管理员）；`ums_menu id=28` 那行本身**未被改动**（九列逐字同改前，`create_time` 仍 `2026-10-04 19:15:00`）。
 - **栏③门禁/IT 不回退**：本件是**零代码 DML**，且全仓测试对 `ums_role_menu_relation` / `getMenuList` **零命中**（`grep -rn` 于 `mall-*/src/test`，含 `.java` 与 `.xml` ⇒ 0）⇒ 不存在会因这行数据回退的判据；同批门禁现值 **485**（BUILD SUCCESS / 52.318 s，+11 全属①的新单测）。IT 夹具库由 `document/sql/mall.sql` 灌（`AdminItMiddleware:53`），而种子里**没有** menu 28 ⇒ IT 侧同样零影响。
-
 **步④ 临时件处置**：三格全 ✅（结构栏零差异 / 内容栏 53 行逐字不变 + 幂等 + 变异复原 / 门禁不回退）⇒ 本次临时备份件**可删**；实际处置 = **保留**在 gitignore 的 `.qoder-tmp/b332/`（单表 dump 2,664 B + 改前/改后逐行 tsv + 结构栏两份快照 + 三段 SQL 与其输出）作为可复核取证，⛔ 不进 git。权威备份 = `H:/mall-cloud-backup/daily/2026-10-13/`（照旧保留 14 天）。回滚一句：`DELETE FROM ums_role_menu_relation WHERE role_id = 5 AND menu_id = 28;`（删后应回到 53 行、`getMenuList(3)` 回到 24 枚）。
 
 **同批查出、⛔ 本件未修（登记以免散落）**：种子 `document/sql/mall.sql` 落后现库 —— 其 `ums_role_menu_relation` 只有 **35** 行（menu_id 集合 = 1~14、16~25，最大行 id 126），`ums_menu` 段最大 id **25**、`aiMarketing` **零命中**；现库对应 **54** 行、`ums_menu` 25 行 / 最大 id **28**。⇒ 从种子重灌会丢掉「AI 营销助手」这行菜单及其绑定（该缺口自 2026-10-04 只在现库插行时就存在，非本批造成）；修它要整份重灌种子，属独立件。
@@ -312,7 +311,6 @@ ALTER TABLE `oms_seckill_purchase`
 **④ 内容栏**：两份执行件对非 `ops_*` 对象 **零条写语句**（`grep -iE "^\s*(UPDATE|DELETE|ALTER|DROP|TRUNCATE).*（oms_|pms_|ums_|cms_)"` 两份文件 = 零命中）⇒ 备份里那 85 张业务表无一行被动；红线复核 `pms_sku_stock` **`id=98 lock_stock=-24` / `id=102 lock_stock=-8` 逐字节仍在位**（AGENTS.md §2 的一手证据未被清洗）。
 **⑤ 脚本自带闸（03 §5.2 六条的后置校验族在真库上实跑）**：stdout **FAIL 计数 = 0**，四道总闸全中：`PASS 可以继续 §5`、`PASS 先撤后授`、`PASS 对照表全过`（54 行映射 / 12 行阳性对照）、`PASS 登录不激活任何角色`。
 **⑥ 工装自纠两条**：验证查询里我把列名写成 `enforcement`（真列 = `ENFORCED`）与 `group by 2` 引别名（1056）⇒ 都改对后取到上面读数；`pms_sku_stock` 的定位列是 `id` 不是 `sku_id`。MO-M1a2 日志那句「enforcement 位在 `TABLE_CONSTRAINTS.ENFORCEMENT`」按实测更正为 **`ENFORCED`**。
-
 **步④ 临时件处置**：注入口令后的 `user.injected.sql`（含真口令）与备份/读数件一律留在 gitignore 的 `.qoder-tmp/m1d/`（照批332/批348 先例**不删**，⛔ 口令件进 git 或进对话）；`H:\mall-cloud-backup\daily6-10-15\` 那份 exit 0 备份照留 14 天。
 
 ## MO-M1f · 修正 MO-M1d 的漏网：七枚例程的**建时字符序**钉成 ops 表那一枚（DDL 重灌例程段 · D92 第二轮）· 2026-10-15
@@ -325,5 +323,43 @@ ALTER TABLE `oms_seckill_purchase`
 
 **步③ 执行与两栏验证（06:0x，`mysql` CLI 发到本机 `cm-mysql.mall`）**：user 脚本 `rc=0`、stdout **FAIL=0**、四道自带闸全中（`PASS 可以继续 §5`／`PASS 先撤后授`／`PASS 对照表全过`／`PASS 登录不激活任何角色`）。🔴 **本批的两个现证**：`information_schema.routines` 里七枚例程的 `collation_connection` 去重从 **`utf8mb4_0900_ai_ci` 变成 `utf8mb4_unicode_ci`**（与 ops 九表的 `table_collation` 同一枚，去重后只剩一个值）；在册例程数仍 **7**（6 过程 + 1 函数，⛔ 本批不新增对象）。红线：`pms_sku_stock id=98 lock_stock=-24` / `id=102 lock_stock=-8` 逐字节在位；`ops_%` = 9 表；总表数 **94**（本批零增减）。
 🔴 **破序一条，如实记**：本批发 DDL 之前那一次备份是 **exit 1**（`[OK] mysql … 93,446 B 对象数=94（期望 85）` ⇒ 失败段是脚本里那句**过期期望值**，dump 本身成功），所以我并没有拿到 exit 0 就发了语句。两点救济：① 改前状态的合法回滚点是 MO-M1d 那份 **04:27:08 / exit 0 / 对象 85=85**（正是 ops 底座进来之前的态）；② 随批把 `document/sh/local-backup.sh` 的期望值 **85 → 94** 校准并加注（⛔ 把期望改回去让备份"绿"——那是用假期望掩盖漏表），校准后复跑 **exit 0**（成功 5 / 失败 0 / 跳过 0，mysql 段 93,446 B / 对象 94=94）。⚠️ 完整备份要求五件在跑：`cm-nacos`/`cm-mongo`/`cm-es` 为本批两度起点、用完停净（`docker compose -f document/docker/docker-compose-commerce-mind.yml stop nacos mongo elasticsearch`）；栈不全时脚本给 exit 2「不完整」是**正确行为**，⛔ 拿它当回滚点。
-
 **步④ 临时件处置**：三格全 ✅（结构栏 = collation 去重单值且与表一致；内容栏 = 红线与表数零变；基线栏 = 门禁与 IT 未回退——本批零 Java 主干改动，`mvn -o test` 沿用 MO-M1d 的 598 读数，MO-M1e 的 IT 待下一棒跑）⇒ 注入口令后的 `user.injected.sql` 与三份备份日志留 gitignore 的 `.qoder-tmp/m1f/`，⛔ 口令件进 git；`daily/2026-10-15/` 照留 14 天。
+
+## MO-M1i · 三条已现证缺陷的脚本侧修法落现库（重灌 §2 账本 + §3 例程段 · D92 第三轮）· 2026-10-15
+
+**为什么还要第三轮**：MO-M1e/M1e2 那 41 格把三条缺陷钉成了一手读数，但修在脚本里（提交 `91751e29`），现库跑的还是 MO-M1f 那一版对象。三条的现库侧后果各不相同：
+① **D-M1e2-1**（字符序跟库默认）在现库**不发作**——`cm-mysql.mall` 库默认恰好 `utf8mb4_unicode_ci`，与 ops 表同值，那是运气不是保证；换机/重建库/异库迁移即 1267。② **D-M1e-2**（G-61 漏 `budget_currency`）在现库**已经发作过**：`ops_budget_apply(op=5)` 的成功支路 = 1143（定义者权限缺列，与库默认无关）。③ **D-M1e-3**（`ops_lock_execution_auth` 漏 `NOT FOUND` handler）在现库同样发作：不存在的 `execution_id` 回 `AUTH_OK / auth_ok=1` 且依据全 NULL。
+
+**变更**（对象集不变 = 9 表 + 4 账号 + 6 过程 + 1 函数，⛔ 本批不新增/不删除任何对象）：
+
+| # | 改的是什么 | 落点 |
+|---|---|---|
+| 1 | 字符串形参 11 枚 + 函数返回值 1 枚 + 字符串局部变量 35 枚，逐条加显式 `CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`（共 **47 处**） | §3 七枚例程 |
+| 2 | G-61 的 `ops_diagnosis_run` 列级 UPDATE 清单补 `budget_currency` | §2 授权账本 |
+| 3 | 补 `DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_found = 0;`，并把 COMMENT 写成失败关闭口径 | §3.2 `ops_lock_execution_auth` |
+| 4 | §5 后置校验新增两道在册闸：字符序「三件同批」SELECT + 一条**真 CALL**（传不存在的 execution_id，期望 `NO_SUCH_EXECUTION`）；对照表新增 `ops_definer / ops_diagnosis_run / budget_currency / Update / present` 一行 | §5 |
+
+**为什么 MO-M1f 那一修不够**：它只钉了 `ROUTINES.COLLATION_CONNECTION`（会话侧），而 `information_schema.PARAMETERS.COLLATION_NAME`——也就是形参/返回值实际带的字符序——跟的是**建它那个库的默认排序规则**；MO-M1g 又现证**局部变量同样跟库默认**（探针：形参带 COLLATE、局部变量不带 ⇒ 与 `unicode_ci` 列 `LIKE` 当场 1267），所以只钉形参与返回值是半修。承重列选错这件事本身记在 `logs/2026-10-15-MO-M1e-*.md` §六。
+
+**执行件**（先登记再发）：
+
+| 执行件 | 字节 | sha256 前 12 | 行数 | 提交 |
+|---|---|---|---|---|
+| `document/sql/upgrade-ops-user.sql` | 130,433 | `921a1f3f2b87` | 1,802 | `91751e29` |
+| `document/sql/upgrade-ops-tables.sql` | 25,465 | `633795634ff0` | 261 | `389e70b9`（本批**不重发**，仅列作对象对照） |
+
+**口令处理**：⛔ 注入口令。四枚账号自 MO-M1d 起已在册，§1 是 `CREATE USER IF NOT EXISTS`（不碰口令），§0 前置断言对「占位符未替换 + 账号已存在」的设计路径是放行并打印 `占位符未替换（账号已存在 ⇒ 只跳过建号，不重置口令）` ⇒ 本批整条链路零凭据接触。含 `DELIMITER $$` ⇒ ⛔ 走 JDBC，必须 `mysql` CLI 投递。
+
+**步① 当场新做备份**（07:27:41，⛔ 引用 MO-M1d/M1f 那两份）：`bash document/sh/local-backup.sh` ⇒ **exit 0**，成功 5 / 失败 0 / **跳过 0** 段 —— mysql `mall-2026-10-15.sql.gz` **93,446 B / 对象数 94（期望 94）**、nacos 4,199 B / dataId 7、mongo 2,602 B、minio 20,063,065 B / 对象 239、es 六索引结构。⚠️ `cm-nacos`/`cm-mongo`/`cm-es` 为取完整备份由本会话起点（栈不全时脚本给 exit 2「不完整」是正确行为，⛔ 当回滚点），用完停净。回滚点 = 这一份（改前态）。
+
+**步② 登记** = 本节（发语句之前已落账）。
+
+**回滚**：与 MO-M1d 同一条逆序链（`DROP FUNCTION` → 六 `DROP PROCEDURE` → 九表逆序 → 撤四账号），本批只是重灌例程段与账本；若只需退回改前态，用 07:27:41 那份 dump 重灌 `mall` 即可（⛔ 用户/授权不在 dump 里，需同法再跑 `upgrade-ops-user.sql` 的旧版 = 提交 `ea0f307d`）。
+
+**步③ 执行与两栏验证**（07:29，`mysql` CLI 发到本机 `cm-mysql` 的 `mall`，⛔ 跨库跨实例；⛔ 注入口令——四枚账号自 MO-M1d 已在册，§1 是 `CREATE USER IF NOT EXISTS` 不碰口令，故本批零凭据接触）：
+**① 执行侧**：`rc=0`；stdout **103,592 B**、`ERROR ` 行 = **0**、`| FAIL` 行 = **0**；四道自带闸全中（`PASS 可以继续 §5`／`PASS 先撤后授`／`PASS 对照表全过`／`PASS 登录不激活任何角色`）。🔴 本批新增的那道**真 CALL 闸**在现库的读数 = `NO_SUCH_EXECUTION / auth_ok=0`（修复前这一发回 `AUTH_OK / 1`）。
+**② 结构栏**（`information_schema` + `mysql` 侧现证，逐条取自 `.qoder-tmp/m1i/verify_struct.sql`）：字符接口枚数 = **12**（11 形参 + 1 返回值）；与 `ops_*` 列排序规则不同的接口枚数 = **0**；`collation_connection` 去重 = `utf8mb4_unicode_ci`；在册例程 = **6 过程 + 1 函数**；`DEFINER`/`SECURITY_TYPE` 去重 = 单值 `ops_definer@%`/`DEFINER`；体内含事务控制语句的枚数 = **0**；`COLUMN_PRIVILEGES` 里 `ops_definer` 对 `ops_diagnosis_run` 的 Update 列清单**含 `budget_currency`**（19 列，逐字 `agents,budget_currency,budget_limit,…,worker_owner`）；`mysql.procs_priv` = **12 行**（与 MO-M1d 同值 ⇒ 本批零增删授权入口）；`ops_%` = **9**、总表数 = **94**（零增减）；`CHECK` 且 `ENFORCED='YES'` = **4**；体内声明了 `CONTINUE HANDLER FOR NOT FOUND` 的在册对象 = **7/7**（含 `ops_lock_execution_auth`，修复前是 6/7）；`account_locked` = `ops_definer Y` / 三枚运行账号 `N`（未变）；`SCHEMA_PRIVILEGES` 对 ops 账号 = **0 行**；`USER_PRIVILEGES` 只有 `USAGE`。
+**③ 内容栏**（逐表对备份还原件；⛔ 拿 `information_schema.TABLE_ROWS` 当行数——那是估算值）：把步①那份 `mall-2026-10-15.sql.gz`（93,446 B）灌进一次性容器 `mo-m1i-verify`（`mysql:8.0`，跑完 `docker rm -f`）⇒ 两侧各 94 枚表**逐表 `COUNT(*)` 相等（不等 = 0）** 且 **逐表 `CHECKSUM TABLE` 相等（不等 = 0；两侧各解析出 94 行 = 阳性对照，⛔ 让解析坏成「两边都空」再看 0 —— 本批第一版就踩了这个：按三列切只拿到 0 行，那个「不等 0」是双空对照）**；全库行数合计 2,357；红线 `pms_sku_stock` `id=98 lock_stock=-24 stock=85` / `id=102 lock_stock=-8 stock=99` 两侧逐字节一致。⇒ 这一轮 DDL **零数据行被动**。
+**④ 基线栏**：三枚 ops IT 合跑 `Tests run: 57, Failures: 0, Errors: 0, Skipped: 0` / BUILD SUCCESS / 01:23 min（= `OpsSchemaGuardIT` 9 + `OpsAccountGuardIT` 7 + `OpsRoutineBehaviorIT` 41，后者现在量的是「交付件自己」，⛔ 无环境绕行）；主链门禁 `mvn -o test` = **598** / F=E=S=0 / BUILD SUCCESS / 30.398 s ＝ 队列 `baseline_gate`。
+**⑤ 🔴 本批现证的新缺陷（D-M1i-1，另批修）**：§0 那道「占位符未替换且账号不存在 ⇒ 当场中止」的前置闸**恒不成立**——`CALL ops_preflight_tmp()` 在第 133 行，而四行 `SET @ops_*_pwd = '<运行时注入>'` 在第 189-192 行（CALL 之后）⇒ 断言里四个会话变量恒 NULL ⇒ `NULL = '<运行时注入>'` 得 NULL ⇒ `IF(...,1,0)` 判成 0 ⇒ 打印 `占位符已替换`，而实际**一个都没替换**（本批真库那次 stdout 里 `占位符未替换` 命中 = 0，就是这一发的读数）。后果 = 全新库（异机部署/重灌夹具）上会把四枚账号建成口令为字面量 `<运行时注入>`。修法 = 把四行 `SET` 提到 `CALL ops_preflight_tmp()` 之前（⛔ 改判据口径，只挪顺序）；牙的证法 = 在全新临时容器里用**未替换**的脚本跑 ⇒ 期望 1644 中止。本批 ⛔ 动它（D92 一轮只发登记过的那四条改动）。
+**步④ 临时件处置**：三格（结构栏 ✅／内容栏 ✅／基线栏 ✅）全过 ⇒ 本批临时件按先例（批332/批348/MO-M1d）**留 gitignore 的 `.qoder-tmp/m1i/` 不删**：备份 dump 副本、执行 stdout、对账与结构读数 SQL、`step3-new.txt` 这段台账正文（本批没注入口令 ⇒ 该目录内无凭据件）。`H:\mall-cloud-backup\daily\2026-10-15\` 那份 exit 0 备份照留 14 天。一次性容器 `mo-m1i-verify` 与 `mo-m1g-probe` 已 `docker rm -f`；为取完整备份起的 `cm-nacos`/`cm-mongo`/`cm-es` 收口时停净（数据在卷）。
