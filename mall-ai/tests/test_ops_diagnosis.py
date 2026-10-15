@@ -22,6 +22,7 @@ import decimal
 import inspect
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -1591,3 +1592,23 @@ def test_real_recover_expired_run_takes_over_and_fails(real_cfg, monkeypatch):
         assert int(audit["n"]) == 1                          # 夺权留审计（唯一授权撤销点）
     finally:
         _cleanup(real_cfg, run_id, incident_id)
+
+
+# ---------------------------------------------------------------------------
+# 🔴 D-M5g-1 回归格（MO-M5g 真跑暴露）：CLI 真跑入口引用的 `app.main` 名字必须存在
+# ---------------------------------------------------------------------------
+
+def test_cli_entrypoint_imports_existing_app_main_names() -> None:
+    """`jobs.ops_diagnose.main` 里 `from app.main import <X>` 的每个 X 必须在 `app.main` 存在。
+
+    MO-M5g 首次真跑 `python -m jobs.ops_diagnose` 即 ImportError（引用的 `product_app` /
+    `product_lifespan` 在 `app.main` 里不存在——产品侧真名是 `app` / `lifespan`）。本格把它钉成
+    回归判据；变异（把导入名改回无效名）⇒ 本格恰红。
+    """
+    import app.main as app_main
+    import jobs.ops_diagnose as ops_job
+
+    names = re.findall(r"from app\.main import (\w+)", inspect.getsource(ops_job.main))
+    assert names, "main() 里应至少有 `from app.main import …`（CLI 入口装配）"
+    missing = [n for n in names if not hasattr(app_main, n)]
+    assert not missing, f"app.main 缺这些名字：{missing}"

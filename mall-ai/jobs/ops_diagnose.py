@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import decimal
 import json
 import logging
@@ -361,14 +362,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-id", type=int, required=True)
     parser.add_argument("--recover", action="store_true",
                         help="崩溃恢复：租约过期的 RUNNING/CANCELLING ⇒ 夺权+收口（⛔ 不重跑）")
+    parser.add_argument("--worker-id", default=None,
+                        help="覆盖 mall.ops.worker-id（缺省取配置；本地实跑/演示用，⛔ 仍非请求体身份）")
     args = parser.parse_args(argv)
     from app.config import load_settings
     settings = load_settings()
+    if args.worker_id:   # 进程身份只从「配置或本参数」来；⛔ 请求体/模型输出永不当 owner
+        settings = dataclasses.replace(settings, ops_worker_id=args.worker_id)
     runtime = _db_runtime(settings)
     if args.recover:
         result = recover_expired_run(args.run_id, runtime=runtime)
     else:
-        from app.main import product_app, product_lifespan   # 与产品同一套装配（nightly_eval 先例）
+        from app.main import app as product_app
+        from app.main import lifespan as product_lifespan   # 与产品同一套装配（nightly 同款 lifespan）
 
         async def _amain() -> dict:
             async with product_lifespan(product_app):
