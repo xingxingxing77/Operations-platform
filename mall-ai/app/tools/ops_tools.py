@@ -155,10 +155,12 @@ def _db_readonly_tool(query_id: str, role: str, db_query, evidence_sink) -> Call
             return {"ok": False, "tool": tool_name, "reason": f"db-error:{type(exc).__name__}"}
         truncated = len(rows) > MAX_ROWS
         rows = rows[:MAX_ROWS]
+        evidence_id = None
         if evidence_sink is not None:
-            evidence_sink({"domain": role, "source_type": 1, "reference_id": query_id,
-                           "payload": {"params": validated, "row_count": len(rows)}})
-        return {"ok": True, "tool": tool_name, "data": rows, "truncated": truncated}
+            evidence_id = evidence_sink({"domain": role, "source_type": 1, "reference_id": query_id,
+                                         "payload": {"params": validated, "row_count": len(rows)}})
+        return {"ok": True, "tool": tool_name, "data": rows, "truncated": truncated,
+                "evidence_id": evidence_id}
 
     return call
 
@@ -179,12 +181,14 @@ def _pay_query_tool(pay_query, evidence_sink) -> Callable:
             return {"ok": False, "tool": tool_name, "reason": f"channel-error:{type(exc).__name__}"}
         if not isinstance(result, Mapping):
             return {"ok": False, "tool": tool_name, "reason": "channel-bad-shape"}
+        out = dict(result)
         if result.get("ok") and evidence_sink is not None:
             data = result.get("data") or {}
-            evidence_sink({"domain": "B", "source_type": 2, "reference_id": order_sn.strip(),
-                           "payload": {"trade_status": data.get("trade_status"),
-                                       "amount": data.get("amount")}})
-        return dict(result)
+            out["evidence_id"] = evidence_sink({"domain": "B", "source_type": 2,
+                                                "reference_id": order_sn.strip(),
+                                                "payload": {"trade_status": data.get("trade_status"),
+                                                            "amount": data.get("amount")}})
+        return out
 
     return call
 
@@ -205,11 +209,13 @@ def _timeline_tool(order_timeline, evidence_sink) -> Callable:
             return {"ok": False, "tool": tool_name, "reason": f"read-error:{type(exc).__name__}"}
         if not isinstance(result, Mapping):
             return {"ok": False, "tool": tool_name, "reason": "portal-bad-shape"}
+        out = dict(result)
         if result.get("ok") and evidence_sink is not None:
             data = result.get("data") or {}
-            evidence_sink({"domain": "A", "source_type": 2, "reference_id": f"order:{order_id}",
-                           "payload": {"history": len(data.get("history") or [])}})
-        return dict(result)
+            out["evidence_id"] = evidence_sink({"domain": "A", "source_type": 2,
+                                                "reference_id": f"order:{order_id}",
+                                                "payload": {"history": len(data.get("history") or [])}})
+        return out
 
     return call
 

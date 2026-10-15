@@ -17,12 +17,13 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 
 import pytest
 from pydantic import ValidationError
 
 from app import ops_events, ops_state
-from app.agents import ops_investigators
+from app.agents import ops_diagnosis, ops_investigators
 from app.tools import ops_tools
 
 # ---------------------------------------------------------------------------
@@ -696,3 +697,315 @@ async def test_investigator_caps_tool_requests():
     assert result["ok"] is True
     assert len(calls) == ops_investigators.MAX_TOOL_REQUESTS
     assert len(result["tool_results"]) == ops_investigators.MAX_TOOL_REQUESTS
+
+
+# ===========================================================================
+# MO-M5c2：图装配（ops_diagnosis）——load_incident → coordinate →（Send 扇出）→ analyze → plan_draft
+# ===========================================================================
+
+_INC_G1 = {"id": 7, "incident_no": "INC-20261015-G1", "type": "PAY_ORDER_MISMATCH", "severity": 2,
+           "title": "支付迟到", "order_sn": "SO-G-1", "order_id": 11, "status": 1}
+
+_ROLE_MARKERS = (
+    ("coordinator", "诊断协调器"), ("analyst", "根因分析"), ("planner", "修复规划"),
+    ("A", "订单与交易域调查员"), ("B", "支付与资金域调查员"), ("C", "库存与履约域调查员"),
+    ("D", "售后与营销域调查员"), ("E", "消息与链路域调查员"),
+)
+
+
+class RoleQueueExecutor:
+    """按角色（由系统提示词识别）排队吐响应；条目可为 callable（运行时求值）或 Exception（抛出）。"""
+
+    def __init__(self, queues: dict) -> None:
+        self.queues = {k: list(v) for k, v in queues.items()}
+        self.calls: list[str] = []
+
+    async def __call__(self, messages):
+        system = messages[0]["content"]
+        role = next((r for r, marker in _ROLE_MARKERS if marker in system), "?")
+        self.calls.append(role)
+        queue = self.queues.get(role)
+        if not queue:
+            raise AssertionError(f"角色 {role} 无更多响应（calls={self.calls}）")
+        item = queue.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item() if callable(item) else item
+
+
+def _coord_plan(*tasks) -> str:
+    return json.dumps({"tasks": list(tasks), "rationale": "IT"}, ensure_ascii=False)
+
+
+def _g_task(task_id: str, domain: str, hints=None) -> dict:
+    return {"task_id": task_id, "domain": domain, "objective": f"{domain} 域核验", "tool_hints": hints or []}
+
+
+def _req(*pairs) -> str:
+    return json.dumps({"tool_requests": [{"tool": tool, "params": params} for tool, params in pairs]},
+                      ensure_ascii=False)
+
+
+def _final_doc(domain: str, evid: int) -> str:
+    return json.dumps({"domain": domain, "findings": [
+        {"statement": f"{domain} 域发现", "evidence_ids": [evid], "confidence_note": ""}],
+        "unresolved": [], "missing_evidence": []}, ensure_ascii=False)
+
+
+def _hyp_doc(*, hypotheses, followup=None, action="reconcile_order_payment", confidence=0.8) -> str:
+    doc = {"incident_type": "PAY_ORDER_MISMATCH", "hypotheses": list(hypotheses), "missing_evidence": [],
+           "recommended_action": action, "recommended_params": {"order_id": 11} if action else {},
+           "risk_hint": "L2", "confidence": confidence}
+    if followup is not None:
+        doc["followup_request"] = followup
+    return json.dumps(doc, ensure_ascii=False)
+
+
+def _hyp(hid: str, state: str, ids: list, *, why: str = "IT") -> dict:
+    return {"id": hid, "statement": f"{hid} 陈述", "owner": "A", "state": state,
+            "supporting_evidence_ids": ids if state == "supported" else [],
+            "contradicting_evidence_ids": ids if state == "refuted" else [], "why": why}
+
+
+class _Harness:
+    """一套图工装：证据账 + 按角色排队假执行器 + 可观察的 tools_for + 装配好的图。"""
+
+    def __init__(self, queues: dict, *, log=None, allowed_actions=("reconcile_order_payment",),
+                 load_incident=None, events=None, incident=None):
+        self.incident = dict(incident or _INC_G1)
+        self.log = log or ops_diagnosis.EvidenceLog(incident_id=7)
+        self.executor = RoleQueueExecutor(queues)
+        self.tools_calls: list = []
+
+        async def pay_query(order_sn):
+            return {"ok": True, "data": {"trade_status": "TRADE_SUCCESS"}}
+
+        async def timeline(order_id):
+            return {"ok": True, "data": {"history": []}}
+
+        def tools_for(domain):
+            self.tools_calls.append(domain)
+            return ops_tools.build_domain_tools(
+                domain, db_query=lambda sql, params: [{"id": 11, "status": 0}],
+                pay_query=pay_query, order_timeline=timeline, evidence_sink=self.log.sink)
+
+        self.graph = ops_diagnosis.build_diagnosis_graph(
+            run_id=1, incident_id=7, executor=self.executor,
+            load_incident=load_incident or (lambda run_id: dict(self.incident)),
+            tools_for=tools_for, allowed_actions=allowed_actions,
+            evidence_log=self.log, events=events)
+
+    async def run(self) -> dict:
+        return await self.graph.ainvoke({"run_id": 1})
+
+
+async def test_graph_happy_path_full_chain():
+    """正案全链：派单 A/E → 两域调查 → 根因（带证假设）→ 修复计划（白名单动作）。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A", ["order_timeline"]), _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
+              lambda: _final_doc("A", log.ids_for("A")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
+              lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
+        "planner": [json.dumps({"action": "reconcile_order_payment", "params": {"order_id": 11}, "reason": "补记"})],
+    }, log=log)
+    final = await h.run()
+    assert final["incident"]["id"] == 7
+    assert {t["task_id"]: t["status"] for t in final["tasks"]} == {"a-inv": "done", "e-inv": "done"}
+    assert {i["domain"] for i in final["investigations"]} == {"A", "E"}
+    assert final["diagnosis"]["confidence"] == 0.8
+    assert final["plan_draft"]["action"] == "reconcile_order_payment"
+    assert final.get("rounds", 0) == 0
+    assert not any("分派降级" in m["summary"] for m in final["messages"])   # 阳性对照：没走降级
+
+
+async def test_graph_overreach_plan_degrades_to_default_three():
+    """越权 TaskPlan（订单域标支付工具）⇒ 默认三分派 A/B/E + 可审计 note。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A", ["active_pay_query"]))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})), lambda: _final_doc("B", log.ids_for("B")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [_hyp_doc(hypotheses=[])],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log)
+    final = await h.run()
+    assert sorted(t["task_id"] for t in final["tasks"]) == ["default-A", "default-B", "default-E"]
+    notes = [m for m in final["messages"] if m["kind"] == "note" and "分派降级" in m["summary"]]
+    assert notes and "overreach" in notes[0]["summary"]
+
+
+async def test_graph_coordinator_failure_degrades_both_shapes():
+    """解析失败与执行器超时两形状 ⇒ 一律默认三分派（原因可审计）。"""
+    for queues_coord, expect in ((["黄页目录"], "parse_failed"), ([TimeoutError("llm")], "timeout")):
+        log = ops_diagnosis.EvidenceLog(incident_id=7)
+        h = _Harness({
+            "coordinator": list(queues_coord),
+            "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+            "B": [_req(("db_readonly:payment_facts", {"order_id": 11})), lambda: _final_doc("B", log.ids_for("B")[0])],
+            "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
+            "analyst": [_hyp_doc(hypotheses=[])],
+            "planner": [json.dumps({"action": None, "params": {}})],
+        }, log=log)
+        final = await h.run()
+        assert sorted(t["domain"] for t in final["tasks"]) == ["A", "B", "E"]
+        assert any(expect in m["summary"] for m in final["messages"] if m["kind"] == "note")
+
+
+async def test_graph_followup_redispatches_only_missing_domain():
+    """补查契约：仅重派缺口域（C），rounds=1；A/B/E 不再被派。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("b-inv", "B"), _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})), lambda: _final_doc("B", log.ids_for("B")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
+        "C": [_req(("db_readonly:stock_snapshot", {"sku_id": 98})), lambda: _final_doc("C", log.ids_for("C")[0])],
+        "analyst": [
+            lambda: _hyp_doc(hypotheses=[_hyp("H3", "unknown", [])],
+                             followup={"domain": "C", "missing_evidence_kinds": ["stock_delta"],
+                                       "questions": ["库存实扣是否到位"], "reason": "缺库存读数"}),
+            lambda: _hyp_doc(hypotheses=[_hyp("H3", "supported", [log.ids_for("C")[0]])]),
+        ],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log)
+    final = await h.run()
+    assert final["rounds"] == 1
+    assert sorted(h.tools_calls) == ["A", "B", "C", "E"]      # 缺口域只重派 C
+    assert "followup-1-C" in {t["task_id"] for t in final["tasks"]}
+
+
+async def test_graph_followup_capped_at_three_rounds():
+    """补查硬上限 3 轮：第 4 次请求被拒 ⇒ 定稿 + `missing_evidence` 打上限标记。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    followup = {"domain": "C", "missing_evidence_kinds": ["stock_delta"],
+                "questions": ["再查"], "reason": "还想查"}
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("b-inv", "B"), _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})), lambda: _final_doc("B", log.ids_for("B")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
+        "C": [entry for k in range(3)
+              for entry in (lambda: _req(("db_readonly:stock_snapshot", {"sku_id": 98})),
+                            (lambda k=k: _final_doc("C", log.ids_for("C")[k])))],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H3", "unknown", [])], followup=dict(followup))
+                    for _ in range(4)],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log)
+    final = await h.run()
+    assert final["rounds"] == 3
+    assert h.tools_calls.count("C") == 3
+    assert "followup_rejected_rounds_cap" in final["diagnosis"]["missing_evidence"]
+
+
+async def test_graph_handoff_pairs_and_evidence_refs_hit():
+    """交接完整性：每个已完成任务 dispatch↔result 各一条；终稿引用的证据 id 全在证据账里。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
+        "planner": [json.dumps({"action": "reconcile_order_payment", "params": {"order_id": 11}, "reason": "x"})],
+    }, log=log)
+    final = await h.run()
+    for task_id in ("a-inv", "e-inv"):
+        kinds = [m["kind"] for m in final["messages"] if m["task_id"] == task_id]
+        assert kinds.count("dispatch") == 1 and kinds.count("result") == 1, task_id
+    cited = {eid for inv in final["investigations"] for f in inv["findings"] for eid in f["evidence_ids"]}
+    assert cited and cited <= set(log.rows_by_id())
+
+
+async def test_graph_downgrades_hallucinated_evidence_to_unknown():
+    """证据闸在图上：引不存在证据的 supported 假设被降级为 unknown（阳性对照=带真证的同轮假设保住）。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[
+            _hyp("H4", "supported", [999]),                                    # 幻觉证据
+            _hyp("H3", "supported", [log.ids_for("A")[0]]),                    # 真证据（阳性对照）
+        ])],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log)
+    final = await h.run()
+    by_id = {v["id"]: v for v in final["diagnosis"]["hypotheses"]}
+    assert by_id["H4"]["state"] == "unknown" and "证据闸" in by_id["H4"]["why"]
+    assert by_id["H3"]["state"] == "supported"
+
+
+async def test_graph_plan_draft_guards():
+    """计划环节两道确定性闸：动作不在白名单 ⇒ None；分析师没推荐动作 ⇒ 规划师不被调用。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+        "analyst": [_hyp_doc(hypotheses=[])],
+        "planner": [json.dumps({"action": "not_registered", "params": {}, "reason": "x"})],
+    }, log=log)
+    final = await h.run()
+    assert final["plan_draft"] is None
+
+    log2 = ops_diagnosis.EvidenceLog(incident_id=7)
+    h2 = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log2.ids_for("A")[0])],
+        "analyst": [_hyp_doc(hypotheses=[], action=None)],
+        "planner": [],   # 空队列：规划师若被调用会 AssertionError
+    }, log=log2)
+    final2 = await h2.run()
+    assert final2["plan_draft"] is None
+    assert "planner" not in h2.executor.calls
+
+
+async def test_graph_emits_core_events_when_writer_present():
+    """事件面（注入写者时）：handoff/completed 随任务、diagnosis_completed 随定稿。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    collected: list = []
+
+    def persist(evt):
+        collected.append(evt)
+        return len(collected)
+
+    writer = ops_events.OpsEventWriter(run_id=1, persist=persist, now=lambda: FIXED_TS)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log, events=writer)
+    await h.run()
+    names = [e["event"] for e in collected]
+    assert names.count("agent.handoff") == 2          # 两个任务各一条派单
+    assert names.count("agent.completed") == 2
+    assert "diagnosis_completed" in names and "hypothesis_updated" in names
+    assert all(e["data"]["seq"] >= 1 for e in collected)
+
+
+async def test_graph_investigator_gets_only_its_domain_tools():
+    """工具隔离在图上：按域装配（tools_for 的实参域）；订单域即使请求支付工具也被丢弃。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("e-inv", "E"))],
+        "A": [_req(("active_pay_query", {"order_sn": "SO-G-1"}),
+                   ("db_readonly:order_snapshot", {"order_id": 11})),
+              lambda: _final_doc("A", log.ids_for("A")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
+              lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [_hyp_doc(hypotheses=[])],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log)
+    final = await h.run()
+    assert sorted(set(h.tools_calls)) == ["A", "E"]                    # 只按被派域装配
+    assert all(c["tool"] != "active_pay_query" for c in final.get("tool_calls", []))
+
+
+async def test_graph_load_incident_failure_fails_loud():
+    """载入 incident 失败 ⇒ 当场抛（fail-loud，⛔ 不拿空 incident 继续跑）。"""
+    h = _Harness({"coordinator": []}, load_incident=lambda run_id: None)
+    with pytest.raises(RuntimeError):
+        await h.run()

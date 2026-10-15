@@ -117,15 +117,21 @@ def _extract_tool_requests(raw: str) -> list[tuple[str, dict]]:
     return []
 
 
-def _digest_tool_result(envelope: Mapping[str, Any], name: str) -> dict:
-    """回喂模型前的工具结果摘要（行数封顶 + 保留信封失败原因）。"""
+def _resolve_index(index) -> Mapping[int, ops_state.EvidenceRef]:
+    """index 可为映射或可调用（图上直接传证据账的 `index()`——闸验证时现算，含本轮新证据）。"""
+    return index() if callable(index) else index
+
+
+def _digest_tool_result(envelope: Mapping[str, Any], name: str, params: dict) -> dict:
+    """回喂模型前的工具结果摘要（行数封顶 + 保留信封失败原因 + 证据 id 供 findings 引用）。"""
     data = envelope.get("data")
     truncated = bool(envelope.get("truncated"))
     if isinstance(data, list) and len(data) > DIGEST_MAX_ROWS:
         data = data[:DIGEST_MAX_ROWS]
         truncated = True
-    return {"tool": name, "ok": bool(envelope.get("ok")), "data": data,
-            "reason": envelope.get("reason"), "truncated": truncated}
+    return {"tool": name, "ok": bool(envelope.get("ok")), "params": params, "data": data,
+            "reason": envelope.get("reason"), "truncated": truncated,
+            "evidence_id": envelope.get("evidence_id")}
 
 
 async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: ops_state.TaskSpec,
@@ -152,7 +158,7 @@ async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: op
                 envelope = await tools[name](params)
             except Exception as exc:   # 工具信封化承诺之外的兜底
                 envelope = {"ok": False, "tool": name, "reason": f"tool-error:{type(exc).__name__}"}
-            tool_results.append(_digest_tool_result(envelope, name))
+            tool_results.append(_digest_tool_result(envelope, name, params))
         messages = messages + [
             {"role": "assistant", "content": first_raw},
             {"role": "user", "content": "工具结果（截断）："
@@ -169,7 +175,8 @@ async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: op
     if final.domain != domain:
         return {"ok": False, "domain": domain, "reason": f"domain-mismatch: {final.domain} != {domain}"}
     try:
-        ops_state.validate_investigation_result(final, index=index, incident_id=incident_id,
+        ops_state.validate_investigation_result(final, index=_resolve_index(index),
+                                                incident_id=incident_id,
                                                 visible_domains=frozenset({domain}))
     except ops_state.EvidenceGateViolation as exc:
         return {"ok": False, "domain": domain, "reason": f"evidence-gate: {exc}"}

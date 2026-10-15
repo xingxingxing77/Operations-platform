@@ -1,0 +1,349 @@
+# -*- coding: utf-8 -*-
+"""诊断图装配（卡 M5 · ops_diagnosis；05 §3 拓扑 + §1 硬口径④）。
+
+拓扑：`load_incident → coordinate →（Send 并行扇出五域）→ analyze →（补查 rounds≤3 回 coordinate）→ plan_draft → END`。
+
+三条确定性闸（⛔ 不交给模型）：
+- **分派校验**：coordinate 的 TaskPlan 过 `ops_state.decide_dispatch`（域 ∈ 注册集、`tool_hints ⊆ 域白名单`）；
+  解析失败/超时/重名/空列表 ⇒ 降级**默认三分派 A/B/E** + note（原因可审计）；
+- **证据闸**：analyst 的假设裁决逐条过 `ops_state.validate_hypothesis_verdict`——引不存在/跨 incident/越域证据的
+  裁决**降级为 unknown**（why 记拒因）；
+- **计划白名单**：plan_draft 的 `action` 必须 ∈ 注入的 `allowed_actions`（真件 = 起草侧注册表，M5d 接），否则 `plan_draft=None`。
+
+依赖全注入（与 `run_investigator` 同形）：executor（LLM 缝）/ load_incident / tools_for / allowed_actions /
+evidence_log / events（可选）。本模块 ⛔ 不连库、⛔ 不建 HTTP、⛔ 无全局态（每次 run 装配一枚图）。
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+from typing import Any, Callable, Iterable, Mapping
+
+from langgraph.graph import END, StateGraph
+from langgraph.types import Command, Send
+from pydantic import ValidationError
+
+from app import json_extract, ops_events, ops_state
+from app.agents import ops_investigators
+from app.tools import ops_tools
+
+#: 补查轮次到顶被拒时写进 `missing_evidence` 的标记（05 §3：rounds 硬上限 3）
+FOLLOWUP_CAP_MARKER = "followup_rejected_rounds_cap"
+
+#: 补查硬上限（轮）
+MAX_FOLLOWUP_ROUNDS = 3
+
+#: 域 → 工具名白名单（派生自 ops_tools 唯一真源；⛔ 不另养一份）
+DOMAIN_TOOLS: dict[str, frozenset[str]] = {
+    domain: ops_tools.TOOL_WHITELIST[domain]
+    for domain in ops_investigators.INVESTIGATOR_DOMAINS
+}
+
+COORDINATOR_SYSTEM = (
+    "你是 MallOps 的诊断协调器。阅读 incident 摘要后，决定派哪些调查域（五域字母：A 订单/B 支付/C 库存/"
+    "D 售后/E 消息）并只输出 TaskPlan JSON：{\"tasks\":[{\"task_id\":\"…\",\"domain\":\"A\","
+    "\"objective\":\"…\",\"tool_hints\":[…]}]}。tool_hints 只能取该域白名单内的工具名；拿不准就给空列表。")
+
+ANALYST_SYSTEM = (
+    "你是 MallOps 的根因分析师。依据各域调查结果与假设清单（H1–H5），只输出 OpsDiagnosis JSON"
+    "（incident_type/hypotheses/missing_evidence/recommended_action/risk_hint/confidence）。"
+    "⛔ 只依据给定的证据 id，不许编造；证据不足的假设标 unknown。若确需补查，在 JSON 里**附加**一个 "
+    "\"followup_request\" 字段（domain/missing_evidence_kinds/questions/reason），不要另起形状。")
+
+PLANNER_SYSTEM = (
+    "你是 MallOps 的修复规划师。只对已核验的结论产计划，只输出 {\"action\":\"…\",\"params\":{…},"
+    "\"reason\":\"…\"}；action 只能取给定白名单里的名字，产不出就输出 {\"action\": null}。⛔ 不改风险档位的生效值。")
+
+
+class EvidenceLog:
+    """run 内证据账：sink 记一行（分配本地 id）→ 证据闸 index 与终态快照的原料。"""
+
+    def __init__(self, incident_id: int) -> None:
+        self.incident_id = incident_id
+        self._rows: dict[int, dict] = {}
+        self._next = itertools.count(1)
+
+    def sink(self, record: dict) -> int:
+        """记一条证据并返回 id（真件 M5d 换成 `ops_incident_evidence` 的 lastrowid）。"""
+        row_id = next(self._next)
+        self._rows[row_id] = {"id": row_id, "incident_id": self.incident_id, **record}
+        return row_id
+
+    def index(self) -> dict[int, ops_state.EvidenceRef]:
+        """证据闸用的 `{id: EvidenceRef}` 快照——**每次现算**（本轮新落的证据也要算进可见集）。"""
+        return {row_id: ops_state.EvidenceRef(id=row_id, incident_id=self.incident_id, domain=row["domain"])
+                for row_id, row in self._rows.items()}
+
+    def rows_by_id(self) -> dict[int, dict]:
+        """全量证据行（终态快照/判据用）。"""
+        return dict(self._rows)
+
+    def ids_for(self, domain: str) -> list[int]:
+        """某域已落证据的 id 列表（按序；判据与调试用）。"""
+        return sorted(row_id for row_id, row in self._rows.items() if row["domain"] == domain)
+
+
+def _resolve_index(index) -> Mapping[int, ops_state.EvidenceRef]:
+    """index 可为映射或可调用（图上传 `EvidenceLog.index`，闸验证时现算）。"""
+    return index() if callable(index) else index
+
+
+def _emit(events, event: dict) -> None:
+    """事件写者存在才发（`OpsEventWriter` 或列表——本层测试用假件）。"""
+    if events is not None:
+        events.append(event)
+
+
+def _msg(from_: str, to: str, task_id: str, kind: str, summary: str) -> dict:
+    """交接消息一行（JSON 键 = `from`，与 04 §A3/§C1 同构）。"""
+    return ops_state.HandoffMessage(from_=from_, to=to, task_id=task_id, kind=kind,
+                                    summary=summary).model_dump(mode="json", by_alias=True)
+
+
+def _llm_messages(system: str, user: str) -> list[dict]:
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+def _incident_facts(incident: Mapping[str, Any]) -> dict:
+    """进模型的最小化 incident 字段（与调查员同一条白名单）。"""
+    return {key: incident.get(key) for key in ops_investigators.PROMPT_INCIDENT_FIELDS
+            if incident.get(key) is not None}
+
+
+def _parse_task_plan(raw: str) -> ops_state.TaskPlan | None:
+    """逐候选试校验：第一个过 TaskPlan 的即用（json_extract 口径）。"""
+    for candidate in json_extract.iter_candidates(raw or ""):
+        try:
+            payload = json.loads(candidate)
+        except (ValueError, TypeError):
+            continue
+        try:
+            return ops_state.TaskPlan.model_validate(payload)
+        except ValidationError:
+            continue
+    return None
+
+
+def _parse_diagnosis_payload(raw: str) -> dict | None:
+    """分析师的原始产出里找第一个带 `hypotheses` 的对象（followup 是它的附加字段）。"""
+    for candidate in json_extract.iter_candidates(raw or ""):
+        try:
+            payload = json.loads(candidate)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(payload, dict) and "hypotheses" in payload:
+            return payload
+    return None
+
+
+def _parse_plan_draft(raw: str) -> dict | None:
+    for candidate in json_extract.iter_candidates(raw or ""):
+        try:
+            payload = json.loads(candidate)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(payload, dict):
+            return payload
+    return None
+
+
+def _evidence_gate_error(verdict: ops_state.HypothesisVerdict, *, index, incident_id: int) -> str | None:
+    """假设裁决过证据闸：不过返回拒因（分析师可见全域）。"""
+    try:
+        ops_state.validate_hypothesis_verdict(
+            verdict, index=_resolve_index(index), incident_id=incident_id,
+            visible_domains=frozenset(ops_investigators.INVESTIGATOR_DOMAINS))
+        return None
+    except ops_state.EvidenceGateViolation as exc:
+        return str(exc)
+
+
+def _gate_verdict(verdict: ops_state.HypothesisVerdict, *, index, incident_id: int) -> ops_state.HypothesisVerdict:
+    """闸不过 ⇒ 降级 unknown（why 记拒因）；⛔ 不把幻觉证据的裁决留成 supported。"""
+    gate_error = _evidence_gate_error(verdict, index=index, incident_id=incident_id)
+    if gate_error is None:
+        return verdict
+    return verdict.model_copy(update={"state": "unknown", "why": f"证据闸拒绝：{gate_error}"})
+
+
+def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
+                          load_incident: Callable[[int], dict | None],
+                          tools_for: Callable[[str], dict],
+                          allowed_actions: Iterable[str],
+                          evidence_log: EvidenceLog,
+                          events=None):
+    """装配并编译诊断图（每次 run 一枚；依赖全闭包绑定）。"""
+    allowed = frozenset(allowed_actions)
+
+    async def load_node(state: dict) -> dict:
+        _emit(events, ops_events.node_started(run_id, "load_incident"))
+        incident = load_incident(run_id)
+        if not isinstance(incident, dict) or incident.get("id") is None:
+            raise RuntimeError(f"load_incident 失败：run_id={run_id}")
+        _emit(events, ops_events.node_completed(run_id, "load_incident"))
+        return {"incident": incident}
+
+    async def coordinate_node(state: dict) -> Command:
+        _emit(events, ops_events.node_started(run_id, "coordinate"))
+        notes: list = []
+        if (state.get("task_plan") or {}).get("kind") == "followup":
+            plan_kind = "followup"
+            tasks = []
+            for request_doc in (state.get("task_plan") or {}).get("requests") or []:
+                try:
+                    request = ops_state.FollowupRequest.model_validate(request_doc)
+                    ops_state.validate_followup_request(request, allowed_tools=DOMAIN_TOOLS)
+                except (ValidationError, ops_state.FollowupViolation):
+                    continue   # 坏补查请求丢弃（域/工具面在这一步就收口——⛔ 工具扩张）
+                task = ops_state.TaskSpec(
+                    task_id=f"followup-{state.get('rounds', 1)}-{request.domain}", domain=request.domain,
+                    objective="补查：" + "；".join(request.missing_evidence_kinds), tool_hints=[])
+                tasks.append(task)
+                notes.append(_msg("coordinator", request.domain, task.task_id, "note",
+                                  f"补查派单（{request.domain}）：{request.reason}"))
+        else:
+            plan_kind = "dispatch"
+            failure = None
+            raw = None
+            try:
+                raw = await executor(_llm_messages(COORDINATOR_SYSTEM, (
+                    "Incident（最小化）：" + json.dumps(_incident_facts(state.get("incident") or {}),
+                                                       ensure_ascii=False)
+                    + "\n域→工具白名单：" + json.dumps({d: sorted(DOMAIN_TOOLS[d]) for d in DOMAIN_TOOLS},
+                                                      ensure_ascii=False))))
+            except Exception:
+                failure = "timeout"
+            plan = None if failure else _parse_task_plan(raw)
+            if plan is None and failure is None:
+                failure = "parse_failed"
+            decision = ops_state.decide_dispatch(plan, failure=failure, allowed_tools=DOMAIN_TOOLS)
+            tasks = decision.tasks
+            if decision.degraded:
+                notes.append(_msg("coordinator", "all", "dispatch", "note",
+                                  f"分派降级（{decision.reason}）：默认三分派 A/B/E"))
+        sends = [Send("investigate", {"task": task.model_dump(mode="json"), "incident": state["incident"]})
+                 for task in tasks]
+        _emit(events, ops_events.node_completed(run_id, "coordinate"))
+        return Command(goto=sends, update={
+            "task_plan": {"kind": plan_kind, "tasks": [t.model_dump(mode="json") for t in tasks]},
+            "tasks": [{"task_id": t.task_id, "domain": t.domain, "status": "running"} for t in tasks],
+            "messages": notes})
+
+    async def investigate_node(payload: dict) -> dict:
+        task = ops_state.TaskSpec.model_validate(payload["task"])
+        domain = task.domain
+        tools = tools_for(domain)
+        _emit(events, ops_events.agent_started(run_id, domain, "INVESTIGATOR", task.task_id))
+        _emit(events, ops_events.agent_handoff(run_id, "coordinator", domain, task.task_id, task.objective))
+        messages = [_msg("coordinator", domain, task.task_id, "dispatch", f"派单：{task.objective}")]
+        result = await ops_investigators.run_investigator(
+            domain, incident=payload["incident"], task=task, executor=executor, tools=tools,
+            index=evidence_log.index, incident_id=incident_id)
+        tool_calls = [{"agent": domain, "tool": row["tool"], "params": row.get("params"),
+                       "ok": row["ok"], "evidence_id": row.get("evidence_id")}
+                      for row in result.get("tool_results", [])]
+        agent_row = {"agent_id": domain, "role": "INVESTIGATOR", "objective": task.objective}
+        if result["ok"]:
+            messages.append(_msg(domain, "coordinator", task.task_id, "result",
+                                 f"完成：findings={len(result['result'].findings)}"))
+            _emit(events, ops_events.agent_completed(run_id, domain, "DONE", "核验完成"))
+            return {"investigations": [result["result"].model_dump(mode="json")],
+                    "tasks": [{"task_id": task.task_id, "status": "done"}],
+                    "messages": messages, "tool_calls": tool_calls,
+                    "agents": [{**agent_row, "status": "DONE"}]}
+        messages.append(_msg(domain, "coordinator", task.task_id, "note", f"失败：{result['reason']}"))
+        _emit(events, ops_events.agent_failed(run_id, domain, result["reason"]))
+        return {"tasks": [{"task_id": task.task_id, "status": "failed"}],
+                "messages": messages, "tool_calls": tool_calls,
+                "agents": [{**agent_row, "status": "FAILED"}]}
+
+    async def analyze_node(state: dict) -> dict:
+        _emit(events, ops_events.node_started(run_id, "analyze"))
+        rounds = state.get("rounds", 0)
+        try:
+            raw = await executor(_llm_messages(ANALYST_SYSTEM, (
+                "Incident（最小化）：" + json.dumps(_incident_facts(state.get("incident") or {}),
+                                                   ensure_ascii=False)
+                + "\n各域调查结果：" + json.dumps(state.get("investigations", []), ensure_ascii=False)
+                + "\n假设清单（05 §4）：" + json.dumps(ops_state.SCENARIO_A_HYPOTHESES, ensure_ascii=False)
+                + f"\n当前补查轮次：{rounds}/{MAX_FOLLOWUP_ROUNDS}")))
+        except Exception as exc:
+            raise RuntimeError(f"analyst 调用失败：{type(exc).__name__}") from exc
+        payload = _parse_diagnosis_payload(raw)
+        if payload is None:
+            raise RuntimeError("analyst 输出无法解析（缺 hypotheses）")
+        followup = None
+        followup_doc = payload.pop("followup_request", None)
+        if isinstance(followup_doc, dict):
+            try:
+                followup = ops_state.FollowupRequest.model_validate(followup_doc)
+                ops_state.validate_followup_request(followup, allowed_tools=DOMAIN_TOOLS)
+            except (ValidationError, ops_state.FollowupViolation):
+                followup = None   # 坏补查请求丢弃（⛔ 工具扩张）
+        try:
+            diagnosis = ops_state.OpsDiagnosis.model_validate(payload)
+        except ValidationError as exc:
+            raise RuntimeError(f"analyst 输出不合 OpsDiagnosis 形状：{exc.error_count()} 处") from exc
+        if followup is not None and rounds < MAX_FOLLOWUP_ROUNDS:
+            _emit(events, ops_events.node_completed(run_id, "analyze"))
+            return {"rounds": rounds + 1,
+                    "task_plan": {"kind": "followup", "requests": [followup.model_dump(mode="json")]},
+                    "messages": [_msg("analyst", followup.domain, "followup", "followup",
+                                      f"请求补查（{followup.domain}）：{followup.reason}")]}
+
+        notes: list = []
+        gated = [_gate_verdict(v, index=evidence_log.index, incident_id=incident_id)
+                 for v in diagnosis.hypotheses]
+        missing = list(diagnosis.missing_evidence)
+        if followup is not None:   # 到顶才走到这：如实记上限，⛔ 不再派
+            missing.append(FOLLOWUP_CAP_MARKER)
+            notes.append(_msg("analyst", followup.domain, "followup", "note",
+                              f"补查超轮次上限（{MAX_FOLLOWUP_ROUNDS}）被拒：{followup.reason}"))
+        diagnosis = diagnosis.model_copy(update={"hypotheses": gated, "missing_evidence": missing})
+        for verdict in gated:
+            _emit(events, ops_events.hypothesis_updated(run_id, verdict.id, verdict.state, verdict.why))
+        _emit(events, ops_events.diagnosis_completed(run_id, diagnosis.confidence,
+                                                     [v.id for v in gated], missing))
+        _emit(events, ops_events.node_completed(run_id, "analyze"))
+        return {"diagnosis": diagnosis.model_dump(mode="json"),
+                "hypotheses": [v.model_dump(mode="json") for v in gated],
+                "task_plan": {"kind": "final", "tasks": (state.get("task_plan") or {}).get("tasks") or []},
+                "messages": notes}
+
+    async def plan_draft_node(state: dict) -> dict:
+        _emit(events, ops_events.node_started(run_id, "plan_draft"))
+        diagnosis = state.get("diagnosis") or {}
+        action = diagnosis.get("recommended_action")
+        outcome: dict = {"plan_draft": None}
+        if action is not None:
+            try:
+                raw = await executor(_llm_messages(PLANNER_SYSTEM, (
+                    "诊断结论：" + json.dumps(diagnosis, ensure_ascii=False)
+                    + "\n可用动作（白名单）：" + ", ".join(sorted(allowed)))))
+            except Exception as exc:
+                raise RuntimeError(f"planner 调用失败：{type(exc).__name__}") from exc
+            draft = _parse_plan_draft(raw)
+            if isinstance(draft, dict) and isinstance(draft.get("action"), str) \
+                    and draft["action"] in allowed:
+                outcome = {"plan_draft": {"action": draft["action"], "params": draft.get("params") or {},
+                                          "reason": draft.get("reason") or "",
+                                          "risk_hint": diagnosis.get("risk_hint")}}
+        _emit(events, ops_events.node_completed(run_id, "plan_draft"))
+        return outcome
+
+    graph = StateGraph(ops_state.OpsDiagnosisState)
+    graph.add_node("load_incident", load_node)
+    graph.add_node("coordinate", coordinate_node)
+    graph.add_node("investigate", investigate_node)
+    graph.add_node("analyze", analyze_node)
+    graph.add_node("plan_draft", plan_draft_node)
+    graph.set_entry_point("load_incident")
+    graph.add_edge("load_incident", "coordinate")
+    graph.add_edge("investigate", "analyze")
+    graph.add_conditional_edges(
+        "analyze",
+        lambda s: "coordinate" if (s.get("task_plan") or {}).get("kind") == "followup" else "plan_draft",
+        {"coordinate": "coordinate", "plan_draft": "plan_draft"})
+    graph.add_edge("plan_draft", END)
+    return graph.compile()
