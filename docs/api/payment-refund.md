@@ -282,3 +282,14 @@ MSYS_NO_PATHCONV=1 curl -s -X POST "http://localhost:8085/internal/returnApply/9
 并在同一格里写清三时刻（源码 mtime、`target/classes/*.class` mtime、进程 StartTime + PID）与那笔沙箱订单号 —— 只有 ① 的话这格仍然不许勾。
 ⛔ 也别把 ②③④ 顺手做成「接退款查单」：`alipay.trade.fastpay.refund.query` 是另一件事（`AlipayRefundChannel.queryRefunded` 恒 `null` 是刻意的），要单独成批带判据。
 
+---
+
+🔴 **补记（MO-M11 工单 11-1「退款结果查询」复核，2026-10-15，零改码）**：该工单的**local 桩那一半已经存在**
+—— `LocalStubRefundChannel#queryRefunded` 有进程内记忆（`settled` + `queryCalls`），把「执行→回填→**查单**」
+跑通看形状；相关判据 7 个类 **38 passed**（含 `RefundChannelLocalIT`）。
+**真通道那一半仍受凭据阻塞**（⛔ 三样凭据按用户口径不配、`alipay.refund.enabled=false`）⇒
+`AlipayRefundChannel#queryRefunded` **继续恒 `null`**（上一条⛔ 的「刻意的」口径不变）：
+本仓没有凭据也就**没有一手读数证明过** `alipay.trade.fastpay.refund.query` 的返回形状，
+⛔ **不许按 SDK 文档猜一个实现塞进去**（那是"看起来实现了"，与 `docs/operations/` 的「通道未验」纪律冲突）。
+要转正必须等凭据到位、单独成批、带沙箱一手读数。
+

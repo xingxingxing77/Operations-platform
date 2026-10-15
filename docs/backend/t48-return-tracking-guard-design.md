@@ -124,3 +124,22 @@ ALTER TABLE `oms_order_return_apply` DROP COLUMN `company`;
 - ⚪ **②「物流签收状态回调」不在本方案内**（拍板 ⑦：交运维流程）。本方案落地后，「货是否真收到」仍只有
   「后台点 `status=2`」+「一个手工录入的单号」两道**人工**证据，**不等于第三方签收事实**——不许拿本方案冒充「双重保障已完成」。
 - ⚪ `plan/03-前端两仓-H5与后台.md:44` 与本文件 §2 点名的队列条目那两句错误转述，**本批未改**（`plan/` 历史行按纪律不动），只在本批日志与队列状态头留更正。
+
+---
+
+## 🔴 落地后补记：退货处理的「状态门 + 事务」（MO-M11 工单 11-2，2026-10-15，提交 `aad4112b`）
+
+本文件设计的是「物流签收证据」那条链；**另一处**与退货直接相关的写口在本批被补齐：
+
+- **缺陷**（卡 `Plan1/cards/M11` 工单 11-2 点名）：`OmsOrderReturnApplyServiceImpl#updateStatus` 走
+  `returnApplyMapper.updateByPrimaryKeySelective(returnApply)` —— **只按 id 的无条件覆盖**：已处理的申请单
+  （已确认/已完成/已拒绝）能被**再次改写**，重复调用还会把 `handle_time` / `receive_time` 刷成新时刻。
+- **改法**：加 `@Transactional`；末段改 `OmsOrderReturnApplyExample`（`id AND status = 0`）+
+  `updateByExampleSelective`（条件更新，形态照 `PortalPaymentDao.xml:14-22`）。`else { return 0; }`（非法状态）
+  与三个分支的字段写法**一律未动**。
+- **判据**：`OmsReturnApplyGuardIT`（`mall-admin`）5 格 —— 待处理可处理 / **已处理 0 行且整行不变** /
+  **重复调用 0 行且不刷新 `receive_time`** / 非法状态 0 行 / 正向对照（另一张待处理单确实能处理）。
+  三拍读数：首红两格（各 `expected: 0 but was: 1`）→ 首绿 5/0/0/0 → 变异（摘 `status = 0`）2 Failures + 还原 sha256 全等。
+- ⚠️ **边界**：本工单只补「状态门 + 事务 + 幂等」，**不含**签收证据链的任何改动（本文件 §3 的 DDL 与
+  「第三方签收事实」那条边界照旧）；工单 11-2 对应的注册表动作 `handle_return_apply` 的 `enabled`
+  **未翻**（卡要求先跑 8.13 十条横门）。

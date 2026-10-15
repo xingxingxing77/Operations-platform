@@ -19,10 +19,22 @@
 | `GET /order/detail/{orderId}` | 会员登录 | ✅ 本轮补：入口先 `checkOrderOwner`（`:441`） | 改前 A 可读 B 的订单；改后不存在/非本人都是 `code:500` |
 | `POST /order/cancelUserOrder` | 会员登录 | ✅ 本轮补：Service `cancelOrder(Long)` 内先校验归属再带 memberId 取消（`:325-330`） | 改前 A 能把 B 的待付单置 4 |
 | `POST /order/cancelOrder` | 会员登录 | ✅ 本轮补：投递延时消息**之前**校验归属（`Controller:52`） | 这是「投他人单让别人订单被取消」的入口 |
-| `POST /order/confirmReceiveOrder` | 会员登录 | 已有（`:380-388`） | — |
+| `POST /order/confirmReceiveOrder` | 会员登录 | 已有（`:380-388`）；🔴 **MO-M11 工单 11-3 起改为条件更新**（见下） | 改前「读 status==2 校验 → `updateByPrimaryKey` 全行覆盖」⇒ **并发两发都能过校验、都能成功**；改后 `WHERE id=? AND status=2 AND delete_status=0` 只让一发拿到 1 行 |
 | `POST /order/deleteOrder` | 会员登录 | 已有（`:453-458`） | 只软删已完成/已关闭 |
 | `POST /order/paySuccess` | 🔴 **不再对会员开放** | 见 §1.1 | — |
 | `POST /order/cancelTimeOutOrder` | 🔴 **不再对会员开放** | 见 §1.1 | — |
+
+> 🔴 **MO-M11 工单汇总（业务写口守卫补齐，5 条）**：本页涉及的两条改在这里 ——
+> **11-3 收货改 CAS**：`confirmReceiveOrder` 由 `updateByPrimaryKey`（按 id 全行覆盖）改为
+> `WHERE id=? AND status=2 AND delete_status=0` 条件更新（0 行 ⇒ 同口径 `Asserts.fail("该订单还未发货！")`）。
+> 判据：`ConfirmReceiveOrderCasIT`（4 格，含**并发恰一次**——改前实测 `expected 1 but was 2`）。
+> **11-5 超时关单转正**：§1.1 那条 dev 专用的 `/order/cancelTimeOutOrder` 已另开**受控口**
+> `POST /internal/ops/orders/timeout-cancel`（`/internal/**` 前缀门要 `X-Mall-Internal-Token` +
+> `mall.ops.enabled` 门控注册），业务语义一行不改。判据：`InternalOpsTimeoutCancelIT`（5 格）。
+> 另两条不属本页：**11-4 后台软删补状态门**（`mall-admin` 的 `OmsOrderServiceImpl#delete` 补
+> `status IN (3,4)`，与 §1 里会员侧 `POST /order/deleteOrder` 同口径；判据 `OmsOrderSoftDeleteGuardIT`）、
+> **11-2 退货处理状态门 + 事务**（见 [t48-return-tracking-guard-design.md](../backend/t48-return-tracking-guard-design.md)）。
+> 四条工单的 `enabled` 翻转**未做**（卡要求先跑 8.13 十条横门）。
 
 ### 1.1 两条 dev 专用端点（D30）
 
