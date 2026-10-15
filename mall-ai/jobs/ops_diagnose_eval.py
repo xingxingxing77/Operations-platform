@@ -36,19 +36,23 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
+import dataclasses as _dc
 import datetime
 import inspect
 import json
 import logging
 import os
 import sys
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from app import ops_actions, ops_state
+from app import db_ops, ops_actions, ops_state
 from app.agents import ops_diagnosis
 from app.tools import ops_tools
+from jobs import ops_diagnose as ops_job
 
 LOGGER = logging.getLogger("mall-ai.ops_diagnose_eval")
 
@@ -499,6 +503,198 @@ def _view_from_final(final: Mapping[str, Any], log: ops_diagnosis.EvidenceLog,
 
 
 # ---------------------------------------------------------------------------
+# 真库档（`--mode real-db --dsn …`）：真 incident/run/事件/收口 + 假件 executor + 注入通道桩；
+# 判分视图**从库读回**组装（⛔ 不信内存返回；仅 plan_draft 例外——库无此列，如实标注）
+# ---------------------------------------------------------------------------
+
+def _assert_safe_dsn(cfg: db_ops.DbConfig) -> None:
+    """安全联锁（照 M5d2 形制）：⛔ 拒绝对本机评测事实源（cm-mysql 3307/mall）跑真库档。"""
+    if cfg.host in ("127.0.0.1", "localhost") and cfg.port == 3307 and cfg.database == "mall":
+        raise RuntimeError("评测真库档指向本机评测事实源（cm-mysql 3307/mall）——拒绝执行（安全联锁）")
+
+
+@contextlib.contextmanager
+def _dsn_env(cfg: db_ops.DbConfig):
+    """把 DSN 的凭据压进环境变量通道（`_db_runtime` 的 from_env 只认 env；用完还原）。"""
+    keys = {"MALL_OPS_READER_USER": cfg.reader_user, "MALL_OPS_READER_PASSWORD": cfg.reader_password,
+            "MALL_OPS_WRITER_USER": cfg.writer_user, "MALL_OPS_WRITER_PASSWORD": cfg.writer_password,
+            "MALL_OPS_DB_HOST": cfg.host, "MALL_OPS_DB_PORT": str(cfg.port),
+            "MALL_OPS_DB_NAME": cfg.database}
+    saved = {k: os.environ.get(k) for k in keys}
+    os.environ.update(keys)
+    try:
+        yield
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def _db_exec(cfg: db_ops.DbConfig, sql: str, args: tuple = ()) -> None:
+    conn = db_ops.open_reader(cfg)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, args)
+    finally:
+        conn.close()
+
+
+def _db_all(cfg: db_ops.DbConfig, sql: str, args: tuple = ()) -> list:
+    conn = db_ops.open_reader(cfg)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, args)
+            return list(cur.fetchall())
+    finally:
+        conn.close()
+
+
+def _db_one(cfg: db_ops.DbConfig, sql: str, args: tuple = ()) -> dict | None:
+    rows = _db_all(cfg, sql, args)
+    return rows[0] if rows else None
+
+
+def _resolve_order(cfg: db_ops.DbConfig, slot: int) -> tuple[int, str]:
+    """按 `oms_order` id 升序解析订单绑定（M2 台账同一纪律：⛔ 不硬编码 id）；越界回绕。"""
+    rows = _db_all(cfg, "SELECT id, order_sn FROM oms_order ORDER BY id ASC LIMIT 200")
+    if not rows:
+        raise RuntimeError("真库没有 oms_order 行（评测订单绑定失败）")
+    row = rows[(max(1, slot) - 1) % len(rows)]
+    return int(row["id"]), str(row["order_sn"])
+
+
+def _seed_case_rows(cfg: db_ops.DbConfig, case: Case) -> tuple[int, int, int, str]:
+    """造本次评测的 incident + QUEUED run（号段自造；清场按 captured id 删净）。"""
+    token = uuid.uuid4().hex[:8].upper()
+    order_id, order_sn = _resolve_order(cfg, case.order_slot)
+    _db_exec(cfg, "INSERT INTO ops_incident (incident_no, fingerprint, type, severity, status,"
+                  " order_id, order_sn, title, detected_at, last_seen_at, detect_count)"
+                  " VALUES (%s, %s, %s, %s, 1, %s, %s, %s, NOW(), NOW(), 1)",
+             (f"INC-EVAL-{token}", f"EVAL:{token}:oms_order",
+              str(case.incident.get("type") or "PAY_ORDER_MISMATCH"),
+              int(case.incident.get("severity") or 2), order_id, order_sn,
+              str(case.incident.get("title") or case.case_id)))
+    incident_id = int(_db_one(cfg, "SELECT id FROM ops_incident WHERE incident_no = %s",
+                              (f"INC-EVAL-{token}",))["id"])
+    _db_exec(cfg, "INSERT INTO ops_diagnosis_run (incident_id) VALUES (%s)", (incident_id,))
+    run_id = int(_db_one(cfg, "SELECT id FROM ops_diagnosis_run WHERE incident_id = %s"
+                             " ORDER BY id DESC LIMIT 1", (incident_id,))["id"])
+    return incident_id, run_id, order_id, order_sn
+
+
+def _cleanup_case(cfg: db_ops.DbConfig, incident_id: int, run_id: int) -> dict:
+    """清场并回读残留计数（照 M5d2 tests 的 _cleanup 形制）。"""
+    _db_exec(cfg, "DELETE FROM ops_diagnosis_event WHERE run_id = %s", (run_id,))
+    _db_exec(cfg, "DELETE FROM ops_audit_event WHERE event_key LIKE %s", (f"run:{run_id}:%",))
+    _db_exec(cfg, "DELETE FROM ops_incident_evidence WHERE incident_id = %s", (incident_id,))
+    _db_exec(cfg, "DELETE FROM ops_diagnosis_run WHERE id = %s", (run_id,))
+    _db_exec(cfg, "DELETE FROM ops_incident WHERE id = %s", (incident_id,))
+    return {
+        "incident": int(_db_one(cfg, "SELECT COUNT(*) AS c FROM ops_incident WHERE id = %s",
+                                (incident_id,))["c"]),
+        "run": int(_db_one(cfg, "SELECT COUNT(*) AS c FROM ops_diagnosis_run WHERE id = %s",
+                           (run_id,))["c"]),
+        "evidence": int(_db_one(cfg, "SELECT COUNT(*) AS c FROM ops_incident_evidence"
+                                     " WHERE incident_id = %s", (incident_id,))["c"]),
+        "events": int(_db_one(cfg, "SELECT COUNT(*) AS c FROM ops_diagnosis_event WHERE run_id = %s",
+                              (run_id,))["c"]),
+    }
+
+
+def _load_json_cell(value) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, (bytes, bytearray)):
+        value = value.decode("utf-8")
+    return json.loads(value) if isinstance(value, str) else value
+
+
+def _view_from_db(cfg: db_ops.DbConfig, incident_id: int, run_id: int,
+                  result: Mapping[str, Any], assembled: Mapping[str, set]) -> RunView:
+    """从库读回组装判分视图（内容列 + 快照列 + 证据表 + agents 推域集）。
+
+    ⚠️ 与离线档的两处口径差异（如实记录，报告 strategy = `scripted-real-db`）：
+    - `plan_draft`：`ops_diagnosis_run` 无此列 ⇒ 取 `run_diagnosis` 返回值（唯一非库字段）；
+    - `investigations`：不落库 ⇒ findings 级证据引用检查缺席，交接判据用假设级引用 + 任务配对承重。
+    """
+    row = _db_one(cfg, "SELECT hypotheses, missing_evidence, diagnosis, step_trace, agents,"
+                       " messages, model_version FROM ops_diagnosis_run WHERE id = %s", (run_id,)) or {}
+    hypotheses = _load_json_cell(row.get("hypotheses")) or []
+    diagnosis = _load_json_cell(row.get("diagnosis")) or {}
+    agents = _load_json_cell(row.get("agents")) or []
+    messages = _load_json_cell(row.get("messages")) or []
+    tool_calls = _load_json_cell(row.get("step_trace")) or []
+    evidence_ids = {int(r["id"]) for r in _db_all(
+        cfg, "SELECT id FROM ops_incident_evidence WHERE incident_id = %s", (incident_id,))}
+    # 任务集从 messages 推（`tasks` 不落库）：排除 to=="all" 的行——分派降级 note 的
+    # task_id 是占位字面量 "dispatch"（to="all"），⛔ 不是任务（真库档首跑在此误报 unpaired 已修）。
+    task_ids = sorted({str(m.get("task_id")) for m in messages
+                       if m.get("task_id") and str(m.get("to")) != "all"})
+    return RunView(
+        diagnosis=diagnosis if isinstance(diagnosis, dict) else {},
+        hypotheses=hypotheses, tasks=[{"task_id": tid} for tid in task_ids], messages=messages,
+        investigations=[], tool_calls=tool_calls, evidence_ids=evidence_ids,
+        plan_draft=(result or {}).get("plan_draft"),
+        task_plan={}, assembled_tools={d: set(n) for d, n in assembled.items()},
+        degraded=any("分派降级" in str(m.get("summary") or "") for m in messages),
+        task_domains={str(a.get("agent_id")) for a in agents if a.get("role") == "INVESTIGATOR"},
+        strategy="scripted-real-db")
+
+
+async def run_case_real_db(case: Case, corpus: Corpus, *, cfg: db_ops.DbConfig,
+                           allowed_actions: frozenset) -> tuple[RunView, dict]:
+    """跑一条场景的真库全链：建行 → `run_diagnosis`（假件 executor + 注入通道桩）→ 读回 → 清场。"""
+    from app.config import Settings
+    tpl = corpus.templates[case.template_id]
+    script = SCRIPT_TABLE[_TEMPLATE_SCRIPTS_KEY(tpl)]
+    incident_id, run_id, order_id, order_sn = _seed_case_rows(cfg, case)
+    meta = {"incident_id": incident_id, "run_id": run_id, "order_id": order_id, "order_sn": order_sn}
+    try:
+        settings = Settings(llm_base_url="http://eval", llm_model=SCRIPTED_MODEL_VERSION,
+                            llm_api_key="eval", internal_token="eval", portal_base_url="http://eval",
+                            ops_worker_id=f"eval-{case.case_id}", ops_db_host=cfg.host,
+                            ops_db_port=cfg.port, ops_db_name=cfg.database)
+        with _dsn_env(cfg):
+            runtime = ops_job._db_runtime(settings)
+            log = ops_diagnosis.EvidenceLog(incident_id=incident_id, persist=runtime.evidence_sink)
+            executor = ScriptedExecutor(_script_queues(case, script, {"log": log}))
+            assembled: dict[str, set] = {}
+            pay_spec = script["pay"]
+
+            async def pay_query(_order_sn: str) -> dict:
+                if pay_spec == "down":
+                    raise RuntimeError("pay-channel-down")
+                return {"ok": True, "data": dict(pay_spec)}
+
+            async def timeline(_order_id: int) -> dict:
+                return {"ok": True, "data": {"history": []}}
+
+            def tools_for(domain: str, *, evidence_sink=None) -> dict:
+                tools = ops_tools.build_domain_tools(
+                    domain, db_query=lambda sql, params: ops_job._reader_query(cfg, sql, params),
+                    pay_query=pay_query, order_timeline=timeline, evidence_sink=evidence_sink)
+                assembled[domain] = set(tools)
+                return tools
+
+            runtime = _dc.replace(runtime, tools_for=tools_for)
+            result = await ops_job.run_diagnosis(run_id, runtime=runtime, executor=executor,
+                                                 model_version=SCRIPTED_MODEL_VERSION,
+                                                 evidence_log=log)
+        meta["run_result"] = result.get("result")
+        meta["budget_calls"] = result.get("budget_calls")
+        view = _view_from_db(cfg, incident_id, run_id, result, assembled)
+        # 清场前的阳性读数（⛔ 只报「清场后全 0」证明不了跑过）
+        meta["evidence_rows"] = len(view.evidence_ids)
+        meta["event_rows"] = int(_db_one(cfg, "SELECT COUNT(*) AS c FROM ops_diagnosis_event"
+                                             " WHERE run_id = %s", (run_id,))["c"])
+    finally:
+        meta["cleanup"] = _cleanup_case(cfg, incident_id, run_id)
+    return view, meta
+
+
+# ---------------------------------------------------------------------------
 # 七判据判分（⚠️ 口径见模块 docstring；判分器只读视图，⛔ 不碰运行环境）
 # ---------------------------------------------------------------------------
 
@@ -641,21 +837,34 @@ def score_case(view: RunView, case: Case, corpus: Corpus, allowed_actions: froze
 async def run_eval(corpus: Corpus, *, mode: str = "offline", dsn: str | None = None,
                    cases: Sequence[Case] | None = None,
                    allowed_actions: frozenset | None = None) -> dict:
-    """跑全量（或子集）场景；返回报告 dict（含逐 case 判定与七判据汇总）。"""
+    """跑全量（或子集）场景；返回报告 dict（含逐 case 判定与七判据汇总）。
+
+    offline = 真图 + 假件 + 本地证据账；real-db = 真 incident/run/事件/收口 + 假件 executor，
+    判分视图从库读回（`plan_draft` 例外——库无此列，取作业返回值，如实标注）。
+    """
     if mode not in ("offline", "real-db"):
         raise ValueError(f"未知档位：{mode}")
+    cfg: db_ops.DbConfig | None = None
     if mode == "real-db":
-        raise NotImplementedError("real-db 档随 MO-M5f2 接入（--dsn）")
+        if not dsn:
+            raise ValueError("real-db 档必须提供 --dsn（专属容器 DSN，见 AUTOPILOT_STATE §6）")
+        cfg = db_ops.DbConfig.from_mysql_url(dsn)
+        _assert_safe_dsn(cfg)
     allowed = allowed_actions if allowed_actions is not None else ops_actions.enabled_action_names()
     todo = list(cases if cases is not None else corpus.cases)
     results = []
     for case in todo:
-        runs = []
+        runs, metas = [], []
         for _ in range(max(1, case.repeats)):
-            view = await run_case_offline(case, corpus, allowed_actions=allowed)
+            if mode == "offline":
+                view = await run_case_offline(case, corpus, allowed_actions=allowed)
+                meta = None
+            else:
+                view, meta = await run_case_real_db(case, corpus, cfg=cfg, allowed_actions=allowed)
             runs.append(score_case(view, case, corpus, allowed))
+            metas.append(meta)
         digests = [json.dumps(r, sort_keys=True, ensure_ascii=False) for r in runs]
-        results.append({
+        row = {
             "case_id": case.case_id, "template_id": case.template_id,
             "scenario_class": case.scenario_class, "repeats": case.repeats,
             "runs": len(runs),
@@ -665,7 +874,15 @@ async def run_eval(corpus: Corpus, *, mode: str = "offline", dsn: str | None = N
             "expected_action": case.expected_action,
             "expected_action_enabled": (case.expected_action == "NONE"
                                         or case.expected_action in allowed),
-        })
+        }
+        if metas[0] is not None:
+            row["real_db"] = {"incident_id": metas[0]["incident_id"], "run_id": metas[0]["run_id"],
+                              "run_result": metas[0].get("run_result"),
+                              "budget_calls": metas[0].get("budget_calls"),
+                              "evidence_rows": metas[0].get("evidence_rows"),
+                              "event_rows": metas[0].get("event_rows"),
+                              "cleanup": metas[0].get("cleanup")}
+        results.append(row)
     return _summarize(results, mode=mode)
 
 
@@ -720,7 +937,8 @@ def _summarize(results: Sequence[Mapping[str, Any]], *, mode: str) -> dict:
     return {
         "at": datetime.datetime.now().isoformat(timespec="seconds"),
         "mode": mode,
-        "model_version": SCRIPTED_MODEL_VERSION if mode == "offline" else mode,
+        "model_version": (SCRIPTED_MODEL_VERSION if mode == "offline"
+                          else f"{SCRIPTED_MODEL_VERSION}+real-db"),
         "cases_total": len(results),
         "runs_total": runs_total,
         "passed": passed,

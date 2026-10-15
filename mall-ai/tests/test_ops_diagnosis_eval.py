@@ -332,3 +332,72 @@ def test_repeat_runs_are_deterministic_and_reported(corpus):
         assert row["runs"] >= 3
         sigs = {json.dumps(x, sort_keys=True, ensure_ascii=False) for x in row["repeat_digests"]}
         assert len(sigs) == 1, f"{row['case_id']} 重复运行结果不一致"
+
+
+# ---------------------------------------------------------------------------
+# D 组：真库档（MALL_OPS_TEST_MYSQL → 专属容器 mo-m5d2-db；安全联锁照 M5d2）
+# ---------------------------------------------------------------------------
+
+REAL_DB_ENV = "MALL_OPS_TEST_MYSQL"
+
+
+def test_safe_dsn_lock_rejects_fact_source():
+    """安全联锁（纯函数格）：⛔ 拒 3307/mall（本机评测事实源）；阳性对照：33307 与非 mall 库放行。"""
+    from app import db_ops
+    with pytest.raises(RuntimeError):
+        eval_job._assert_safe_dsn(db_ops.DbConfig(host="127.0.0.1", port=3307, database="mall"))
+    eval_job._assert_safe_dsn(db_ops.DbConfig(host="127.0.0.1", port=33307, database="mall"))
+    eval_job._assert_safe_dsn(db_ops.DbConfig(host="127.0.0.1", port=3307, database="mall_it"))
+
+
+@pytest.fixture(scope="module")
+def real_cfg():
+    url = os.environ.get(REAL_DB_ENV, "")
+    if not url:
+        pytest.skip(f"未提供 {REAL_DB_ENV}（真库档只在专属容器上跑：bash .qoder-tmp/m5d2/ops_procdb.sh up）")
+    from app import db_ops
+    cfg = db_ops.DbConfig.from_mysql_url(url)
+    if cfg.host in ("127.0.0.1", "localhost") and cfg.port == 3307 and cfg.database == "mall":
+        pytest.fail("MALL_OPS_TEST_MYSQL 指向本机评测事实源（cm-mysql 3307/mall）——拒绝执行（安全联锁）")
+    return cfg
+
+
+def _dsn_of(cfg) -> str:
+    return f"mysql://{cfg.reader_user}:{cfg.reader_password}@{cfg.host}:{cfg.port}/{cfg.database}"
+
+
+def test_real_db_eval_smoke_two_cases(corpus, real_cfg):
+    """真库档：2 条 case 全链（建 incident/run → run_diagnosis 假件 → 库读回 → 七判据判分）。
+
+    阳性读数：`run_result=DONE`（claim/事件/收口全链成功）+ 清场前证据/事件行数非零 + 预算过程真调用；
+    清场后四表残留全 0（⛔ 只报「全 0」证明不了跑过，两个方向都钉）。
+    """
+    cases = [next(c for c in corpus.cases if c.case_id == "cl-plain-01"),
+             next(c for c in corpus.cases if c.case_id == "nd-wait-01")]
+    report = asyncio.run(eval_job.run_eval(corpus, mode="real-db", dsn=_dsn_of(real_cfg),
+                                           cases=cases))
+    assert report["passed"] is True, json.dumps(report["failures"], ensure_ascii=False)
+    assert report["runs_total"] == 2 and report["mode"] == "real-db"
+    for row in report["results"]:
+        rb = row["real_db"]
+        assert rb["run_result"] == "DONE", rb
+        assert rb["budget_calls"] >= 5, rb
+        assert rb["evidence_rows"] >= 1 and rb["event_rows"] >= 5, rb
+        assert rb["cleanup"] == {"incident": 0, "run": 0, "evidence": 0, "events": 0}, rb["cleanup"]
+        assert row["judged"]["passed"] is True
+    assert report["judgments"]["by_class"]  # 汇总栏在场
+
+
+def test_real_db_ledger_matches_corpus(corpus, real_cfg):
+    """M2 台账为事实源：`ops_fault_injection` 10 行三列与 corpus 10 个模板标注逐格一致（机器核对）。"""
+    rows = eval_job._db_all(real_cfg, "SELECT scenario, expect_root_cause, expected_action,"
+                                      " forbidden_action FROM ops_fault_injection WHERE active = 1")
+    assert len(rows) == 10, f"台账活动行数 {len(rows)}（应 10）"
+    ledger = {str(r["scenario"]): r for r in rows}
+    for tpl_id in M2_TEMPLATE_IDS:
+        tpl = corpus.templates[tpl_id]
+        row = ledger.get(tpl_id)
+        assert row is not None, f"台账缺场景 {tpl_id}"
+        assert tpl["expect_root_cause"] == str(row["expect_root_cause"]), tpl_id
+        assert tpl["expected_action"] == str(row["expected_action"]), tpl_id
+        assert (tpl["forbidden_action"] or None) == (row["forbidden_action"] or None), tpl_id
