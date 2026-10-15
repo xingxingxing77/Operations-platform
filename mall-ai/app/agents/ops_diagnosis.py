@@ -42,14 +42,33 @@ DOMAIN_TOOLS: dict[str, frozenset[str]] = {
 
 COORDINATOR_SYSTEM = (
     "你是 MallOps 的诊断协调器。阅读 incident 摘要后，决定派哪些调查域（五域字母：A 订单/B 支付/C 库存/"
-    "D 售后/E 消息）并只输出 TaskPlan JSON：{\"tasks\":[{\"task_id\":\"…\",\"domain\":\"A\","
-    "\"objective\":\"…\",\"tool_hints\":[…]}]}。tool_hints 只能取该域白名单内的工具名；拿不准就给空列表。")
+    "D 售后/E 消息）并只输出 TaskPlan JSON。\n"
+    "输出契约（🔴 严格：只输出 JSON 本体，⛔ 不要 markdown 代码块、⛔ 不要任何解释文字）：\n"
+    "{\"tasks\":[{\"task_id\":\"A-1\",\"domain\":\"A\",\"objective\":\"一句话目标\",\"tool_hints\":[]}]}\n"
+    "- tasks 的元素**只许这四个键**（task_id/domain/objective/tool_hints），多一个键整份被拒；\n"
+    "- domain 只能是 A/B/C/D/E **之一**（单值字符串，⛔ 不是数组），每个域最多一条任务；\n"
+    "- tool_hints 只能取该域**白名单里真实存在的**工具名（拿不准就给空数组 []），⛔ 不要自造工具名。"
+)
 
 ANALYST_SYSTEM = (
-    "你是 MallOps 的根因分析师。依据各域调查结果与假设清单（H1–H5），只输出 OpsDiagnosis JSON"
-    "（incident_type/hypotheses/missing_evidence/recommended_action/risk_hint/confidence）。"
-    "⛔ 只依据给定的证据 id，不许编造；证据不足的假设标 unknown。若确需补查，在 JSON 里**附加**一个 "
-    "\"followup_request\" 字段（domain/missing_evidence_kinds/questions/reason），不要另起形状。")
+    "你是 MallOps 的根因分析师。依据各域调查结果与假设清单（H1–H5）做定稿判断。\n"
+    "输出契约（🔴 严格：只输出 JSON 本体，⛔ 不要 markdown 代码块、⛔ 不要任何解释文字）：\n"
+    "{\"incident_type\":\"…\",\"hypotheses\":[{\"id\":\"H1\",\"statement\":\"…\",\"owner\":\"order\","
+    "\"state\":\"unknown\",\"supporting_evidence_ids\":[],\"contradicting_evidence_ids\":[],\"why\":\"…\"}],"
+    "\"missing_evidence\":[\"…\"],\"recommended_action\":null,\"recommended_params\":{},"
+    "\"risk_hint\":\"L0\",\"confidence\":0.0}\n"
+    "- hypotheses 每条**只许这七个键**（id/statement/owner/state/supporting_evidence_ids/"
+    "contradicting_evidence_ids/why）；owner 只能是 order/payment/message/analyst（单值）；\n"
+    "- state 只能是 **supported / refuted / unknown** 三个字面量之一（⛔ 不许写 excluded/unverified 之类的自造词）；\n"
+    "- risk_hint 只能是 **L0 / L1 / L2 / L3** 四个字面量之一（⛔ 不许写一整句中文说明）；\n"
+    "- confidence 是 **0 到 1 的小数**（如 0.4），⛔ 不是文字描述；\n"
+    "- recommended_action 只能取给定白名单里的动作名，或 **null**（⛔ 不许写一句中文建议）；\n"
+    "- supporting/contradicting_evidence_ids 必须是**给定证据里真实存在的整数 id**（⛔ 不编造，证据不足就留空并标 unknown）；\n"
+    "- ⛔ 顶层只许出现上面这七个键，多一个键整份被拒。\n"
+    "若确需补查，**另行附加**一个顶层字段 \"followup_request\"："
+    "{\"domain\":\"A\",\"missing_evidence_kinds\":[\"…\"],\"questions\":[\"…\"],\"reason\":\"…\"}"
+    "（domain 是**单值**字符串，⛔ 不是数组；不确定就别加这个字段）。"
+)
 
 PLANNER_SYSTEM = (
     "你是 MallOps 的修复规划师。只对已核验的结论产计划，只输出 {\"action\":\"…\",\"params\":{…},"
