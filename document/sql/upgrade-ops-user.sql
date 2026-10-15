@@ -61,6 +61,14 @@
 
 SET NAMES utf8mb4;
 
+-- 🔴 D-M1i-1：口令变量**必须**在 §0 断言之前注入 —— 断言要判「四枚变量是否仍是占位符」。
+--    原先四条 SET 排在 §0 的 CALL 之后 ⇒ 断言读到的是 NULL，而 `NULL = '<运行时注入>'` 求值为 NULL
+--    （不是 1）⇒ `v_placeholder` 恒为 0 ⇒ **占位符闸恒不触发**（未替换的脚本也能一路跑下去）。
+SET @ops_reader_pwd       = '<运行时注入>';   -- ← 替换点 1/4
+SET @ops_writer_pwd       = '<运行时注入>';   -- ← 替换点 2/4
+SET @ops_writer_admin_pwd = '<运行时注入>';   -- ← 替换点 3/4
+SET @ops_definer_pwd      = '<运行时注入>';   -- ← 替换点 4/4（该账户随后 ACCOUNT LOCK，口令永不用于登录）
+
 -- ---------------------------------------------------------------------
 -- §0 前置硬断言（把 1146「表不存在」与「账号不存在」两类从"可容错"里摘出去）
 -- ---------------------------------------------------------------------
@@ -110,10 +118,15 @@ BEGIN
       SET MESSAGE_TEXT = '前置断言失败：交易面/链路面白名单表缺失（03 §5 的 SELECT 授权目标），⛔ 别用 --force 继续';
   END IF;
 
-  SET v_placeholder = (IF(@ops_reader_pwd = '<运行时注入>'
-                      OR @ops_writer_pwd = '<运行时注入>'
-                      OR @ops_writer_admin_pwd = '<运行时注入>'
-                      OR @ops_definer_pwd = '<运行时注入>', 1, 0));
+  -- 🔴 D-M1i-1②：判据**不得引用替换点的哨兵字面量**。原先写 `@ops_reader_pwd = '<运行时注入>'`，
+  --   而四个替换点用的正是同一串字面量 ⇒ 替换工装只要做「全局 sed」就会把本处哨兵一起换成真口令，
+  --   于是 `P = P` 成立 ⇒ **未替换也会报中止**（误报）；反之只按字节相等判，替换工装写法一变闸就失灵。
+  --   改为判「未赋值 / 形如 <…>」：未替换 ⇒ `<运行时注入>` 命中 `LIKE '<%>'`；
+  --   精确替换或全局替换后 ⇒ 真口令不命中 ⇒ 不误报。闸与替换工装的写法**解耦**。
+  SET v_placeholder = (IF(@ops_reader_pwd IS NULL OR @ops_reader_pwd LIKE '<%>'
+                      OR @ops_writer_pwd IS NULL OR @ops_writer_pwd LIKE '<%>'
+                      OR @ops_writer_admin_pwd IS NULL OR @ops_writer_admin_pwd LIKE '<%>'
+                      OR @ops_definer_pwd IS NULL OR @ops_definer_pwd LIKE '<%>', 1, 0));
   SELECT COUNT(*) INTO v_acc_missing
     FROM (SELECT 'ops_reader' AS n UNION ALL SELECT 'ops_writer' UNION ALL
           SELECT 'ops_writer_admin' UNION ALL SELECT 'ops_definer') need
@@ -185,12 +198,8 @@ DELIMITER ;
 
 -- ---------------------------------------------------------------------
 -- §1 四枚账号（口令走会话变量、动态拼、用完立刻丢弃；形制照 upgrade-ai-readonly-user.sql:29-38）
+--   🔴 四条 `SET @ops_*_pwd` 已上移到 §0 之前（D-M1i-1：占位符断言必须先读到它们）
 -- ---------------------------------------------------------------------
-SET @ops_reader_pwd       = '<运行时注入>';   -- ← 替换点 1/4
-SET @ops_writer_pwd       = '<运行时注入>';   -- ← 替换点 2/4
-SET @ops_writer_admin_pwd = '<运行时注入>';   -- ← 替换点 3/4
-SET @ops_definer_pwd      = '<运行时注入>';   -- ← 替换点 4/4（该账户随后 ACCOUNT LOCK，口令永不用于登录）
-
 SET @sql = CONCAT("CREATE USER IF NOT EXISTS 'ops_reader'@'%' IDENTIFIED BY '", @ops_reader_pwd, "'");
 PREPARE st FROM @sql; EXECUTE st; DEALLOCATE PREPARE st;
 SET @sql = CONCAT("CREATE USER IF NOT EXISTS 'ops_writer'@'%' IDENTIFIED BY '", @ops_writer_pwd, "'");
