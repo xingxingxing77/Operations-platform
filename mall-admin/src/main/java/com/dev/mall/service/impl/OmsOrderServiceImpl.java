@@ -153,7 +153,12 @@ public class OmsOrderServiceImpl implements OmsOrderService {
         OmsOrder record = new OmsOrder();
         record.setDeleteStatus(1);
         OmsOrderExample example = new OmsOrderExample();
-        example.createCriteria().andDeleteStatusEqualTo(0).andIdIn(ids);
+        // 🔴 MO-M11 工单 11-4（后台软删补状态门）：原只带 `delete_status = 0` ⇒ **任意状态（含"已付款待发货"）
+        //   都能被后台软删**（订单还在履约、钱已收，软删会让它从后台列表里消失）。补上与会员侧
+        //   `OmsPortalOrderServiceImpl#deleteOrder` 同口径的状态门：只能删「已完成(3) / 已关闭(4)」。
+        example.createCriteria().andDeleteStatusEqualTo(0)
+                .andStatusIn(java.util.Arrays.asList(3, 4))
+                .andIdIn(ids);
         return orderMapper.updateByExampleSelective(record, example);
     }
 
