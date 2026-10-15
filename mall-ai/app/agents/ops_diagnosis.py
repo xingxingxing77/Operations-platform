@@ -224,7 +224,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
             try:
                 raw = await executor(_llm_messages(COORDINATOR_SYSTEM, (
                     "Incident（最小化）：" + json.dumps(_incident_facts(state.get("incident") or {}),
-                                                       ensure_ascii=False)
+                                                       ensure_ascii=False, default=str)
                     + "\n域→工具白名单：" + json.dumps({d: sorted(DOMAIN_TOOLS[d]) for d in DOMAIN_TOOLS},
                                                       ensure_ascii=False))))
             except Exception:
@@ -281,8 +281,9 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
         try:
             raw = await executor(_llm_messages(ANALYST_SYSTEM, (
                 "Incident（最小化）：" + json.dumps(_incident_facts(state.get("incident") or {}),
-                                                   ensure_ascii=False)
-                + "\n各域调查结果：" + json.dumps(state.get("investigations", []), ensure_ascii=False)
+                                                   ensure_ascii=False, default=str)
+                + "\n各域调查结果：" + json.dumps(state.get("investigations", []), ensure_ascii=False,
+                                                 default=str)
                 + "\n假设清单（05 §4）：" + json.dumps(ops_state.SCENARIO_A_HYPOTHESES, ensure_ascii=False)
                 + f"\n当前补查轮次：{rounds}/{MAX_FOLLOWUP_ROUNDS}")))
         except ops_state.BudgetExhausted:
@@ -339,7 +340,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
         if action is not None:
             try:
                 raw = await executor(_llm_messages(PLANNER_SYSTEM, (
-                    "诊断结论：" + json.dumps(diagnosis, ensure_ascii=False)
+                    "诊断结论：" + json.dumps(diagnosis, ensure_ascii=False, default=str)
                     + "\n可用动作（白名单）：" + ", ".join(sorted(allowed)))))
             except ops_state.BudgetExhausted:
                 raise   # 同上：钱闸拒绝穿透

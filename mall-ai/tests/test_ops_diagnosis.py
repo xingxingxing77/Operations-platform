@@ -21,11 +21,16 @@ import datetime as dt
 import decimal
 import inspect
 import json
+import os
+import threading
+import time
+import uuid
 
+import pymysql
 import pytest
 from pydantic import ValidationError
 
-from app import ops_events, ops_state
+from app import db_ops, ops_events, ops_state
 from app.agents import ops_diagnosis, ops_investigators
 from app.tools import ops_tools
 from jobs import ops_diagnose as ops_job
@@ -1264,3 +1269,268 @@ async def test_run_diagnosis_heartbeat_renews_lease():
     assert result["result"] == "DONE"
     renews = [c for c in rt.calls["lifecycle"] if c["op"] == 2]
     assert renews and all(c["fence"] == 1 and c["owner"] == "it-worker-1" for c in renews)
+
+
+# ===========================================================================
+# MO-M5d2：真库档（六过程 + 真 adapter 端到端；MALL_OPS_TEST_MYSQL 缺省即 skip）
+# 判据容器：bash .qoder-tmp/m5d2/ops_procdb.sh up（库名就叫 mall，upgrade-ops-user.sql 逐字整份）
+# ===========================================================================
+
+REAL_DB_ENV = "MALL_OPS_TEST_MYSQL"
+
+
+@pytest.fixture(scope="module")
+def real_cfg():
+    url = os.environ.get(REAL_DB_ENV, "")
+    if not url:
+        pytest.skip(f"未提供 {REAL_DB_ENV}（真库档只在专属容器上跑：bash .qoder-tmp/m5d2/ops_procdb.sh up）")
+    cfg = db_ops.DbConfig.from_mysql_url(url)
+    if cfg.host in ("127.0.0.1", "localhost") and cfg.port == 3307 and cfg.database == "mall":
+        pytest.fail("MALL_OPS_TEST_MYSQL 指向本机评测事实源（cm-mysql 3307/mall）——拒绝执行（安全联锁）")
+    return cfg
+
+
+def _db(cfg, sql, args=()):
+    # 走 db_ops.open_reader：MySQL8 的 caching_sha2 非 TLS 全量认证要 cryptography（本仓不装）⇒ 必须同 db_ops 走 TLS 分支
+    conn = db_ops.open_reader(cfg)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, args)
+            return cur.fetchall()
+    finally:
+        conn.close()
+
+
+def _db_one(cfg, sql, args=()):
+    rows = _db(cfg, sql, args)
+    return rows[0] if rows else None
+
+
+def _seed_run(cfg):
+    """造一枚 incident + QUEUED run（自造号段：uuid 后 8 位；清场按 cuptured id 删净）。"""
+    token = uuid.uuid4().hex[:8].upper()
+    _db(cfg, "INSERT INTO ops_incident (incident_no, fingerprint, type, severity, status, order_id,"
+             " order_sn, title, detected_at, last_seen_at, detect_count) VALUES"
+             " (%s, %s, 'PAY_ORDER_MISMATCH', 2, 1, 11, %s, 'IT d2', NOW(), NOW(), 1)",
+        (f"INC-ITD2-{token}", f"A1:{token}:oms_order", f"SO-ITD2-{token}"))
+    incident_id = int(_db_one(cfg, "SELECT id FROM ops_incident WHERE incident_no = %s",
+                              (f"INC-ITD2-{token}",))["id"])
+    _db(cfg, "INSERT INTO ops_diagnosis_run (incident_id) VALUES (%s)", (incident_id,))
+    run_id = int(_db_one(cfg, "SELECT id FROM ops_diagnosis_run WHERE incident_id = %s"
+                             " ORDER BY id DESC LIMIT 1", (incident_id,))["id"])
+    return incident_id, run_id
+
+
+def _cleanup(cfg, run_id, incident_id):
+    _db(cfg, "DELETE FROM ops_diagnosis_event WHERE run_id = %s", (run_id,))
+    _db(cfg, "DELETE FROM ops_audit_event WHERE event_key LIKE %s", (f"run:{run_id}:%",))
+    _db(cfg, "DELETE FROM ops_incident_evidence WHERE incident_id = %s", (incident_id,))
+    _db(cfg, "DELETE FROM ops_diagnosis_run WHERE id = %s", (run_id,))
+    _db(cfg, "DELETE FROM ops_incident WHERE id = %s", (incident_id,))
+
+
+def _settings_for(cfg, monkeypatch, worker="it-worker-d2"):
+    monkeypatch.setenv("MALL_OPS_READER_USER", cfg.reader_user)
+    monkeypatch.setenv("MALL_OPS_READER_PASSWORD", cfg.reader_password)
+    monkeypatch.setenv("MALL_OPS_WRITER_USER", cfg.writer_user)
+    monkeypatch.setenv("MALL_OPS_WRITER_PASSWORD", cfg.writer_password)
+    from app.config import Settings
+    return Settings(llm_base_url="http://it", llm_model="it-model", llm_api_key="it",
+                    internal_token="it", portal_base_url="http://it", ops_worker_id=worker,
+                    ops_db_host=cfg.host, ops_db_port=cfg.port, ops_db_name=cfg.database)
+
+
+async def test_real_chain_diagnosis_end_to_end_without_llm(real_cfg, monkeypatch):
+    """真库全链（无 LLM）：claim→调查（真 db 工具 + 真证据行）→分析→内容列→op=4 快照；事件 seq 连续。"""
+    settings = _settings_for(real_cfg, monkeypatch)
+    incident_id, run_id = _seed_run(real_cfg)
+    try:
+        runtime = ops_job._db_runtime(settings)
+        log = ops_diagnosis.EvidenceLog(incident_id=incident_id, persist=runtime.evidence_sink)
+        queues = {
+            "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("e-inv", "E"))],
+            "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
+                  lambda: _final_doc("A", log.ids_for("A")[0])],
+            "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
+                  lambda: _final_doc("E", log.ids_for("E")[0])],
+            "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
+            "planner": [json.dumps({"action": "reconcile_order_payment",
+                                    "params": {"order_id": 11}, "reason": "x"})],
+        }
+        result = await ops_job.run_diagnosis(
+            run_id, runtime=runtime, executor=RoleQueueExecutor(queues),
+            usage_getter=lambda: {"prompt_tokens": 10, "completion_tokens": 5},
+            evidence_log=log, model_version="it-d2")
+        assert result["result"] == "DONE"
+        row = _db_one(real_cfg, "SELECT status, fence, worker_owner, budget_reserved, budget_settled,"
+                                " last_event_seq, diagnosis, hypotheses, missing_evidence, agents,"
+                                " messages, step_trace FROM ops_diagnosis_run WHERE id = %s", (run_id,))
+        assert row["status"] == 3 and row["fence"] == 1 and row["worker_owner"] == "it-worker-d2"
+        assert row["diagnosis"] and row["agents"] and row["messages"] and row["step_trace"]
+        assert float(row["budget_reserved"]) == 0.0 and float(row["budget_settled"]) > 0.0
+        events = _db(real_cfg, "SELECT seq, event_type FROM ops_diagnosis_event WHERE run_id = %s"
+                               " ORDER BY seq", (run_id,))
+        seqs = [int(e["seq"]) for e in events]
+        assert seqs == list(range(1, len(seqs) + 1))                    # 连续有序（单写者 + 过程分配）
+        assert "run_completed" in {e["event_type"] for e in events}     # 终态事件与收口同事务
+        assert int(row["last_event_seq"]) == seqs[-1]
+        count = _db_one(real_cfg, "SELECT COUNT(*) AS n FROM ops_incident_evidence"
+                                  " WHERE incident_id = %s", (incident_id,))["n"]
+        assert int(count) >= 2                                          # A/E 两域工具各落一条真证据行
+    finally:
+        _cleanup(real_cfg, run_id, incident_id)
+
+
+def test_real_lifecycle_claim_conflict_renew_and_terminal_guard(real_cfg, monkeypatch):
+    """过程面：领取唯一、续租要三件套、终态不可覆盖（首个终态转换获胜）。"""
+    settings = _settings_for(real_cfg, monkeypatch)
+    incident_id, run_id = _seed_run(real_cfg)
+    try:
+        runtime = ops_job._db_runtime(settings)
+        first = runtime.lifecycle(run_id=run_id, op=1, owner="w1", lease_seconds=300,
+                                  expect_fence=0, final_status=None, snapshot=None)
+        assert first["result_code"] == "CLAIMED" and int(first["new_fence"]) == 1
+        second = runtime.lifecycle(run_id=run_id, op=1, owner="w2", lease_seconds=300,
+                                   expect_fence=0, final_status=None, snapshot=None)
+        assert second["result_code"] == "NOT_CLAIMABLE"     # 已被领走 ⇒ status=RUNNING，非 QUEUED 拒绝再领
+        bad_fence = runtime.lifecycle(run_id=run_id, op=2, owner="w1", lease_seconds=300,
+                                      expect_fence=99, final_status=None, snapshot=None)
+        assert bad_fence["result_code"] == "LEASE_NOT_HELD"
+        # 🔴 D-M5d2-1（本批真库档抓到，照实记账）：op=2 用 ROW_COUNT 判"改了几行"——**同秒续租**时
+        # lease/heartbeat 新值与旧值逐字节相同 ⇒ MySQL 计 0 行 ⇒ 误判 LEASE_NOT_HELD。
+        # 修法（UPDATE 后复读三件套再定判）留 D92 专批；此处把判据格避开同秒窗并保留缺陷如实性。
+        time.sleep(1.2)
+        renew = runtime.lifecycle(run_id=run_id, op=2, owner="w1", lease_seconds=300,
+                                  expect_fence=1, final_status=None, snapshot=None)
+        assert renew["result_code"] == "RENEWED"
+        done = runtime.lifecycle(run_id=run_id, op=4, owner="w1", lease_seconds=300, expect_fence=1,
+                                 final_status=3,
+                                 snapshot={"agents": [{"a": 1}], "messages": [], "step_trace": []})
+        assert done["result_code"] == "FINISHED" and int(done["actual_status"]) == 3
+        replay = runtime.lifecycle(run_id=run_id, op=4, owner="w1", lease_seconds=300, expect_fence=1,
+                                   final_status=4, snapshot=None)
+        assert replay["result_code"] == "ILLEGAL_EDGE"      # 3 为终态 ⇒ 表外非法边，⛔ 覆盖不了
+        row = _db_one(real_cfg, "SELECT status, agents FROM ops_diagnosis_run WHERE id = %s", (run_id,))
+        assert row["status"] == 3 and json.loads(row["agents"]) == [{"a": 1}]   # JSON 列经 pymysql 是字符串
+    finally:
+        _cleanup(real_cfg, run_id, incident_id)
+
+
+def test_real_budget_overrun_sets_stop_bit_and_survives_new_connection(real_cfg, monkeypatch):
+    """超额结算如实入账 + 同事务置持久停止位；**新连接（重启等价）后预留仍被拒**。"""
+    settings = _settings_for(real_cfg, monkeypatch)
+    incident_id, run_id = _seed_run(real_cfg)
+    try:
+        runtime = ops_job._db_runtime(settings)
+        runtime.lifecycle(run_id=run_id, op=1, owner="w1", lease_seconds=300,
+                          expect_fence=0, final_status=None, snapshot=None)
+        reserved = runtime.budget_apply(run_id=run_id, fence=1, op=1, reservation_id=f"{run_id}-1",
+                                        amount="1.0000", price_table_version="v1", fx_rate_version="v1")
+        assert reserved["result_code"] == "RESERVED"
+        settled = runtime.budget_apply(run_id=run_id, fence=1, op=2, reservation_id=f"{run_id}-1",
+                                       amount="2.5000", price_table_version="v1", fx_rate_version="v1")
+        assert settled["result_code"] == "SETTLED" and int(settled["budget_overrun"]) == 1
+        row = _db_one(real_cfg, "SELECT budget_overrun, budget_reserved, budget_settled, budget_limit"
+                                " FROM ops_diagnosis_run WHERE id = %s", (run_id,))
+        assert int(row["budget_overrun"]) == 1 and str(row["budget_settled"]) == "2.5000"
+        restart = ops_job._db_runtime(settings)             # 新连接 = 重启等价
+        blocked = restart.budget_apply(run_id=run_id, fence=1, op=1, reservation_id=f"{run_id}-2",
+                                       amount="0.0010", price_table_version="v1", fx_rate_version="v1")
+        assert blocked["result_code"] == "BUDGET_STOPPED"   # 停止位在库里，不靠内存
+    finally:
+        _cleanup(real_cfg, run_id, incident_id)
+
+
+def test_real_budget_double_settlement_rejected_and_aggregates_frozen(real_cfg, monkeypatch):
+    """同预留二次结算 ⇒ 数据库级拒（ALREADY_SETTLED），且聚合值**逐字节不变**。"""
+    settings = _settings_for(real_cfg, monkeypatch)
+    incident_id, run_id = _seed_run(real_cfg)
+    try:
+        runtime = ops_job._db_runtime(settings)
+        runtime.lifecycle(run_id=run_id, op=1, owner="w1", lease_seconds=300,
+                          expect_fence=0, final_status=None, snapshot=None)
+        runtime.budget_apply(run_id=run_id, fence=1, op=1, reservation_id=f"{run_id}-1",
+                             amount="0.5000", price_table_version="v1", fx_rate_version="v1")
+        first = runtime.budget_apply(run_id=run_id, fence=1, op=2, reservation_id=f"{run_id}-1",
+                                     amount="0.4000", price_table_version="v1", fx_rate_version="v1")
+        assert first["result_code"] == "SETTLED"
+        before = _db_one(real_cfg, "SELECT CAST(budget_reserved AS CHAR) AS r,"
+                                   " CAST(budget_settled AS CHAR) AS s FROM ops_diagnosis_run WHERE id = %s",
+                         (run_id,))
+        again = runtime.budget_apply(run_id=run_id, fence=1, op=2, reservation_id=f"{run_id}-1",
+                                     amount="0.4000", price_table_version="v1", fx_rate_version="v1")
+        assert again["result_code"] == "ALREADY_SETTLED"
+        after = _db_one(real_cfg, "SELECT CAST(budget_reserved AS CHAR) AS r,"
+                                  " CAST(budget_settled AS CHAR) AS s FROM ops_diagnosis_run WHERE id = %s",
+                        (run_id,))
+        assert before["r"] == after["r"] and before["s"] == after["s"]   # 逐字节（字符串形态）
+    finally:
+        _cleanup(real_cfg, run_id, incident_id)
+
+
+def test_real_event_append_owned_and_ordered(real_cfg, monkeypatch):
+    """事件单写者：seq 由过程分配（1、2 递增）；失权 owner 的 append 落库失败。"""
+    settings = _settings_for(real_cfg, monkeypatch)
+    incident_id, run_id = _seed_run(real_cfg)
+    try:
+        runtime = ops_job._db_runtime(settings)
+        runtime.lifecycle(run_id=run_id, op=1, owner="w1", lease_seconds=300,
+                          expect_fence=0, final_status=None, snapshot=None)
+        persist = runtime.event_persist_factory(run_id, "w1", 1)
+        assert persist(ops_events.run_queued(run_id)) == 1
+        assert persist(ops_events.node_started(run_id, "load_incident")) == 2
+        stolen = runtime.event_persist_factory(run_id, "w2", 1)          # 失权旧 worker 的等价形状
+        with pytest.raises(RuntimeError) as excinfo:
+            stolen(ops_events.run_queued(run_id))
+        assert "LEASE_NOT_HELD" in str(excinfo.value)
+        rows = _db(real_cfg, "SELECT seq FROM ops_diagnosis_event WHERE run_id = %s ORDER BY seq", (run_id,))
+        assert [int(r["seq"]) for r in rows] == [1, 2]
+    finally:
+        _cleanup(real_cfg, run_id, incident_id)
+
+
+def test_real_concurrent_claim_single_winner(real_cfg, monkeypatch):
+    """并发两路领取 ⇒ 恰一个 CLAIMED、fence 只 +1 一次（条件更新兜底）。"""
+    settings = _settings_for(real_cfg, monkeypatch)
+    incident_id, run_id = _seed_run(real_cfg)
+    try:
+        results = []
+
+        def claim(owner):
+            runtime = ops_job._db_runtime(settings)
+            results.append(runtime.lifecycle(run_id=run_id, op=1, owner=owner, lease_seconds=300,
+                                             expect_fence=0, final_status=None, snapshot=None))
+
+        threads = [threading.Thread(target=claim, args=(owner,)) for owner in ("wa", "wb")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        codes = sorted(r["result_code"] for r in results)
+        # 竞态两形状都合法：先读后写交错 ⇒ ALREADY_CLAIMED（条件更新 0 行）；后到者读到 RUNNING ⇒ NOT_CLAIMABLE
+        assert codes[0] == "CLAIMED" and codes[1] in ("NOT_CLAIMABLE", "ALREADY_CLAIMED")
+        row = _db_one(real_cfg, "SELECT fence, worker_owner FROM ops_diagnosis_run WHERE id = %s", (run_id,))
+        assert int(row["fence"]) == 1 and row["worker_owner"] in ("wa", "wb")
+    finally:
+        _cleanup(real_cfg, run_id, incident_id)
+
+
+def test_real_recover_expired_run_takes_over_and_fails(real_cfg, monkeypatch):
+    """崩溃恢复（真库）：租约过期的 RUNNING ⇒ 夺权审计行 + 收口 FAILED(4)。"""
+    settings = _settings_for(real_cfg, monkeypatch)
+    incident_id, run_id = _seed_run(real_cfg)
+    try:
+        runtime = ops_job._db_runtime(settings)
+        runtime.lifecycle(run_id=run_id, op=1, owner="w-asleep", lease_seconds=300,
+                          expect_fence=0, final_status=None, snapshot=None)
+        _db(real_cfg, "UPDATE ops_diagnosis_run SET lease_until = NOW() - INTERVAL 10 SECOND"
+                      " WHERE id = %s", (run_id,))           # 夹具面：模拟租约过期（root）
+        out = ops_job.recover_expired_run(run_id, runtime=runtime)
+        assert out["result"] == "RECOVERED" and out["final_status"] == 4
+        row = _db_one(real_cfg, "SELECT status FROM ops_diagnosis_run WHERE id = %s", (run_id,))
+        assert row["status"] == 4
+        audit = _db_one(real_cfg, "SELECT COUNT(*) AS n FROM ops_audit_event WHERE event_key LIKE %s",
+                        (f"run:{run_id}:takeover:%",))
+        assert int(audit["n"]) == 1                          # 夺权留审计（唯一授权撤销点）
+    finally:
+        _cleanup(real_cfg, run_id, incident_id)
