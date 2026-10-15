@@ -1,0 +1,353 @@
+# MallOps Autopilot · 动作注册表（唯一真源 / single source of truth）
+#
+# 地位：本文件是"哪些动作存在、能对什么对象做什么、需要什么前置条件、失败怎么收口"的唯一权威定义。
+#   · 后端：M10-契约段 由 `ActionRegistry` 在启动时装载并逐条校验（缺格/重名/impl_ref 空 ⇒ 拒绝启动，fail-loud）；
+#   · 前端：**⛔ 不得复制本清单**，一律经 `GET /ops/actions` 与 `GET /ops/actions/{name}/schema` 读取（见 docs/api/ops-api.yaml）；
+#   · 计划侧真源说明：Plan1/08-业务域与动作矩阵.md（本文件是它的机器可读投影；两者冲突时以本文件为准并回改 08）。
+#
+# 🔴 三条硬规矩（改本文件前先读）：
+#   1) `enabled: true` 只能由"该动作通过自己的安全验收 + 8.13 十条 + 8.52 动作生命周期八态"之后翻；
+#      ⛔ 因别的动作通过而豁免；⛔ 未验收动作一律 false（前端会把未启用动作连同 `status_reason` 一起显示）。
+#   2) `impl_ref` 必须指向现仓真实 `文件:行号`（或 `NEEDS-API`/`MISSING` 占位 + 工单号）；⛔ 凭记忆填。
+#   3) `recovery_policy` ⛔ 写"重试直到成功"；没有安全补偿手段的步骤只能 `escalate_human`。
+#
+# 版本：v1（2026-10-15，随总览 v4.4 / 契约 v1.19 首发）。字段口径 = Plan1 决策 8.47/8.53（「12 格」= 11 字段项 + 「参数契约」一格）。
+
+registry_version: 1
+updated_at: "2026-10-15"
+authority: "Plan1/08-业务域与动作矩阵.md + Plan1/00-施工总纲.md §7 决策 8.47/8.49/8.50/8.52/8.53"
+
+# 域枚举（前端 domain 维度与本处逐字一致，⛔ 各页自造）
+domains:
+  A: 订单交易
+  B: 支付资金
+  C: 库存履约
+  D: 售后营销
+  E: 消息链路
+
+# 启用档（status 枚举；enabled 为运行时开关，status 解释"为什么"）
+status_enum:
+  candidate:      "首批候选：写口已具备，待过该动作安全验收后可翻 enabled"
+  demo:           "示范动作：走阶段 4 完整闭环（审批/执行/验证/恢复），完成后翻 enabled"
+  needs_guard:    "缺守卫：写口存在但缺状态 CAS/事务/幂等之一 ⇒ 先走 M11"
+  needs_api:      "缺安全写口：业务服务未提供 ⇒ 先走 M11"
+  readonly:       "只读能力：可检测/可诊断，不提供执行档"
+  awaiting_user:  "需用户逐项单独授权（证据保全或业务规则待定）"
+  l3_forbidden:   "L3 资金等价：永不自主执行"
+
+actions:
+
+  # ---------------- A 订单交易 ----------------
+  - action_id: reconcile_order_payment
+    domain: A
+    target_object: "oms_order.id（单订单）"
+    params_schema:
+      schema_version: 1
+      fields: [ {name: order_id, type: int, min: 1, required: true} ]
+    risk_level: 2
+    idempotency_scope: "order:{order_id}:reconcile_payment"
+    preconditions: ["订单存在且 delete_status=0", "status=0（待付款）", "通道查单 TRADE_SUCCESS", "通道金额 == pay_amount（逐分）", "事实有效期 ≤60s（锁后 CAS 前再查）"]
+    lock_rule: "锁 oms_order 行（UPDATE ... WHERE id AND status=0 AND delete_status=0 条件写即锁）"
+    approval_required: true
+    recovery_policy: "超时/响应丢失 ⇒ 读订单权威状态收敛（通道已扣款则重放同一条条件写，幂等 0 行即已生效）；不重试到成功"
+    verifier: "V1/V2/V4/V5/V6（重读 status=1 + payment_time 非空 + 金额一致 + 库存实扣到位）"
+    impl_ref: "mall-portal/src/main/resources/dao/PortalPaymentDao.xml:14-22 + OmsPortalOrderServiceImpl.java:392-412"
+    enabled: true
+    status: demo
+    status_reason: "阶段 4 示范动作：先完成 8.13 十条 + 审批执行闭环验证再翻 enabled"
+
+  - action_id: run_timeout_cancel_sweep
+    domain: A
+    target_object: "oms_order（超时未付批次）"
+    params_schema:
+      schema_version: 1
+      fields: [ {name: batch_limit, type: int, min: 1, max: 500, required: true} ]
+    risk_level: 1
+    idempotency_scope: "sweep:{yyyyMMddHHmm}:{batch_no}"
+    preconditions: ["扫描窗口 = order_setting.normal_order_overtime", "逐单 status=0 条件更新（CAS）", "每单独立事务（REQUIRES_NEW）"]
+    lock_rule: "逐单 oms_order 行 CAS；无跨单长事务"
+    approval_required: false
+    recovery_policy: "单条失败 ⇒ 该单回滚、留待下一轮扫描（不中断同批其余）"
+    verifier: "扫描计数 == 库中应超时未关集合；逐单 status 0→4 行数可复算"
+    impl_ref: "OmsPortalOrderServiceImpl.java:415-442 + PortalOrderDao.xml:78-88；生产触发口=NEEDS-API（M11 工单 11-5；当前仅 dev 门控 OmsPortalOrderDevOpsController.java:26）"
+    enabled: false
+    status: candidate
+    status_reason: "逻辑已具备但触发口 dev-only ⇒ M11 转正前不标可用"
+
+  - action_id: reconcile_receive_status
+    domain: A
+    target_object: "oms_order.id（已发货单）"
+    params_schema: { schema_version: 1, fields: [ {name: order_id, type: int, min: 1, required: true} ] }
+    risk_level: 2
+    idempotency_scope: "order:{order_id}:reconcile_receive"
+    preconditions: ["status=2（已发货）"]
+    lock_rule: "TODO(needs_guard)：现仓 :615 为全行无条件 UPDATE"
+    approval_required: true
+    recovery_policy: "escalate_human（缺 CAS 前不做自动重试）"
+    verifier: "重读 status=3 且 confirm_status=1 且 receive_time 由本次 CAS 写入"
+    impl_ref: "OmsPortalOrderServiceImpl.java:596-616（NEEDS-GUARD；M11 工单 11-3）"
+    enabled: false
+    status: needs_guard
+    status_reason: "收货路径无状态 CAS，重复调用会重写 receive_time"
+
+  - action_id: restore_order_visibility
+    domain: A
+    target_object: "oms_order.id（被误软删的进行中单）"
+    params_schema: { schema_version: 1, fields: [ {name: order_id, type: int, min: 1, required: true} ] }
+    risk_level: 2
+    idempotency_scope: "order:{order_id}:restore_visibility"
+    preconditions: ["delete_status=1", "status ∈ {1,2,3}（进行中）"]
+    lock_rule: "TODO(needs_guard)：现仓后台删除无状态门"
+    approval_required: true
+    recovery_policy: "escalate_human"
+    verifier: "重读 delete_status=0 且 status 未被顺带改动"
+    impl_ref: "OmsOrderServiceImpl.java:150-158（NEEDS-GUARD；M11 工单 11-4）"
+    enabled: false
+    status: needs_guard
+    status_reason: "后台软删只带 delete_status=0，任意状态（含已付款）可被删"
+
+  - action_id: flag_stale_unshipped
+    domain: A
+    target_object: "oms_order（status=1 超期）"
+    params_schema: { schema_version: 1, fields: [ {name: days, type: int, min: 1, max: 30, required: true} ] }
+    risk_level: 0
+    idempotency_scope: "readonly"
+    preconditions: []
+    lock_rule: "无（只读）"
+    approval_required: false
+    recovery_policy: "n/a"
+    verifier: "计数与阈值可复算（SQL 可复核）"
+    impl_ref: "只读查询（ops_reader）；通知面=NEEDS-API"
+    enabled: true
+    status: readonly
+    status_reason: "只读检测，随 T1 全域覆盖交付"
+
+  # ---------------- B 支付资金 ----------------
+  - action_id: execute_approved_refund
+    domain: B
+    target_object: "oms_order_return_apply.id（已批准退货单）"
+    params_schema:
+      schema_version: 1
+      fields: [ {name: apply_id, type: int, min: 1, required: true} ]
+    risk_level: 2
+    idempotency_scope: "refund:{apply_id}:execute"
+    preconditions: ["apply.status=2（已完成审核）", "refund_trade_no IS NULL", "运单号非空", "金额 >0 且 ≤ pay_amount"]
+    lock_rule: "bindRefundTrade 条件写（WHERE refund_trade_no IS NULL）作幂等闸；抢输者 0 行=处理中"
+    approval_required: true
+    recovery_policy: "已发通道未回 ⇒ 报 unknown 待 B-4 查询能力（不猜成功）；同键重放安全"
+    verifier: "refund_status 由非 1→1 只成功一次（markRefundSuccessOnce）；券已回退；积分已冲销"
+    impl_ref: "AlipayRefundServiceImpl.java:64-124 + PortalPaymentDao.xml:24-31,41-46"
+    enabled: false
+    status: demo
+    status_reason: "守卫齐备但通道未验（alipay.refund.enabled=false）⇒ 先过本地桩 + 安全验收（阶段 5 第二梯队）"
+
+  - action_id: reconcile_refund_status
+    domain: B
+    target_object: "oms_order_return_apply.id（结果未知的退款）"
+    params_schema: { schema_version: 1, fields: [ {name: apply_id, type: int, min: 1, required: true} ] }
+    risk_level: 2
+    idempotency_scope: "refund:{apply_id}:reconcile"
+    preconditions: ["refund_trade_no 非空", "refund_status=0 且超过阈值时长"]
+    lock_rule: "TODO(needs_api)：依赖通道退款查询读数"
+    approval_required: true
+    recovery_policy: "查不到 ⇒ 保持 unknown（不猜）"
+    verifier: "以通道查询为权威回填；unknown 也是合法终态"
+    impl_ref: "AlipayRefundChannel.java:140-144 查询恒返回 null（NEEDS-API；M11 工单 11-1）"
+    enabled: false
+    status: needs_api
+    status_reason: "退款结果查询未实现 ⇒ 无法取证"
+
+  - action_id: close_refund_request
+    domain: B
+    target_object: "oms_order_return_apply.id（错单/超额申请）"
+    params_schema: { schema_version: 1, fields: [ {name: apply_id, type: int, min: 1, required: true}, {name: reason, type: string, maxLength: 500, required: true} ] }
+    risk_level: 3
+    idempotency_scope: "refund:{apply_id}:close"
+    preconditions: []
+    lock_rule: "n/a"
+    approval_required: true
+    recovery_policy: "escalate_human"
+    verifier: "n/a"
+    impl_ref: "MISSING（现仓无退款关闭写口；M11 候选）"
+    enabled: false
+    status: l3_forbidden
+    status_reason: "资金等价操作，L3 禁令保留：永不自主执行"
+
+  - action_id: flag_refund_amount_mismatch
+    domain: B
+    target_object: "oms_order_return_apply（金额与应付不符）"
+    params_schema: { schema_version: 1, fields: [ {name: apply_id, type: int, min: 1, required: true} ] }
+    risk_level: 0
+    idempotency_scope: "readonly"
+    preconditions: []
+    lock_rule: "无（只读）"
+    approval_required: false
+    recovery_policy: "n/a"
+    verifier: "差额报告（金额门 :89-95 可复算）"
+    impl_ref: "AlipayRefundServiceImpl.java:89-95（只读比对）"
+    enabled: true
+    status: readonly
+    status_reason: "金额不符永久只读（L3 改动禁令）"
+
+  # ---------------- C 库存履约 ----------------
+  - action_id: reconcile_seckill_stock
+    domain: C
+    target_object: "sms_flash_promotion_product_relation.id（秒杀场次商品）"
+    params_schema: { schema_version: 1, fields: [ {name: relation_id, type: int, min: 1, required: true} ] }
+    risk_level: 1
+    idempotency_scope: "seckill:{relation_id}:reconcile"
+    preconditions: ["Redis 计数与 DB 行读数不一致", "场次状态允许重算"]
+    lock_rule: "单 Lua CAS（seckill-quota-cas.lua）+ DB 侧 CAS 对账"
+    approval_required: false
+    recovery_policy: "重推后仍不一致 ⇒ 保留审计行 + 告警（不循环重试）"
+    verifier: "CAS 重推后 Redis↔DB 两侧读数相等 + 审计行留下"
+    impl_ref: "SmsFlashPromotionProductRelationController:102 → SeckillStockAdminServiceImpl#reconcile:91-111"
+    enabled: false
+    status: candidate
+    status_reason: "首批候选：过该动作安全验收后可翻"
+
+  - action_id: reconcile_stock_lock_ledger
+    domain: C
+    target_object: "pms_sku_stock.sku_id（lock_stock 账实不符）"
+    params_schema: { schema_version: 1, fields: [ {name: sku_id, type: int, min: 1, required: true} ] }
+    risk_level: 2
+    idempotency_scope: "stock:{sku_id}:lock_ledger"
+    preconditions: ["只读对账口报异常", "sku_id ∉ {98, 102}（证据行硬跳过）"]
+    lock_rule: "TODO(needs_api)：现仓无写口；需新写口 + 前后对账读数"
+    approval_required: true
+    recovery_policy: "escalate_human"
+    verifier: "重算值 == Σ在途单量；前后对账差值可复算；证据行未被触碰"
+    impl_ref: "只读 StockReconcileController#anomalies:43；写口 MISSING（M11 工单 11-6）"
+    enabled: false
+    status: awaiting_user
+    status_reason: "8.51 已拍：sku 98/102 硬跳过；其他异常行须另行授权 + 先固化证据"
+
+  - action_id: reconcile_order_stock_delta
+    domain: C
+    target_object: "pms_sku_stock.sku_id ↔ oms_order（支付实扣/取消释放偏差）"
+    params_schema: { schema_version: 1, fields: [ {name: order_id, type: int, min: 1, required: true} ] }
+    risk_level: 2
+    idempotency_scope: "order:{order_id}:stock_delta"
+    preconditions: ["对账确认偏差存在", "订单处于允许的状态集合"]
+    lock_rule: "TODO(needs_api)：需带 stock>=n AND lock_stock>=n 守卫的写口"
+    approval_required: true
+    recovery_policy: "escalate_human（MQ 路径 log-only 偏差只报账）"
+    verifier: "逐 sku 守卫更新行数=1 且订单终态不变"
+    impl_ref: "NEEDS-API（M11 候选；现状见 OmsPortalOrderServiceImpl.java:560-561,574,583）"
+    enabled: false
+    status: needs_api
+    status_reason: "库存偏差无安全写口"
+
+  - action_id: flag_low_stock
+    domain: C
+    target_object: "pms_sku_stock（可售 ≤ 阈值）"
+    params_schema: { schema_version: 1, fields: [ {name: threshold, type: int, min: 0, required: true} ] }
+    risk_level: 0
+    idempotency_scope: "readonly"
+    preconditions: []
+    lock_rule: "无（只读）"
+    approval_required: false
+    recovery_policy: "n/a"
+    verifier: "阈值可复算（low_stock 仅 CRUD 列，全仓无告警逻辑）"
+    impl_ref: "只读查询（ops_reader）"
+    enabled: true
+    status: readonly
+    status_reason: "只读检测"
+
+  # ---------------- D 售后营销 ----------------
+  - action_id: return_coupon_by_order
+    domain: D
+    target_object: "sms_coupon_history（某订单占用的券）"
+    params_schema: { schema_version: 1, fields: [ {name: order_id, type: int, min: 1, required: true} ] }
+    risk_level: 1
+    idempotency_scope: "order:{order_id}:return_coupon"
+    preconditions: ["该订单确有已核销券（use_status=1 且 order_id 匹配）"]
+    lock_rule: "单条 SQL 条件写（按 order_id 精确归还，靠 use_status 变化天然幂等）"
+    approval_required: false
+    recovery_policy: "0 行 = 本就没券或已退过（非异常）"
+    verifier: "use_status 回 0 且 order_id/order_sn 清回 NULL；重复调用 0 行"
+    impl_ref: "PortalCouponDao.xml:48-55（returnUsedCouponByOrder）"
+    enabled: false
+    status: candidate
+    status_reason: "首批候选：过该动作安全验收后可翻"
+
+  - action_id: handle_return_apply
+    domain: D
+    target_object: "oms_order_return_apply.id（待处理退货申请）"
+    params_schema: { schema_version: 1, fields: [ {name: apply_id, type: int, min: 1, required: true}, {name: return_amount, type: decimal, scale: 2, required: true}, {name: company_address_id, type: int, min: 1, required: true} ] }
+    risk_level: 2
+    idempotency_scope: "return:{apply_id}:handle"
+    preconditions: ["status=0（待处理）"]
+    lock_rule: "TODO(needs_guard)：现仓 updateByPrimaryKeySelective 盲写、无 @Transactional"
+    approval_required: true
+    recovery_policy: "escalate_human"
+    verifier: "重读 status=1 且 handle_time/handle_man 由本次写；返回金额 ≤ pay_amount"
+    impl_ref: "OmsOrderReturnApplyServiceImpl.java:48-86（NEEDS-GUARD；M11 工单 11-2）"
+    enabled: false
+    status: needs_guard
+    status_reason: "无事务、无状态 CAS、只处理 status=1 分支"
+
+  - action_id: reconcile_coupon_quota
+    domain: D
+    target_object: "sms_coupon.code / sms_coupon_history（配额账实）"
+    params_schema: { schema_version: 1, fields: [ {name: coupon_id, type: int, min: 1, required: true} ] }
+    risk_level: 2
+    idempotency_scope: "coupon:{coupon_id}:quota"
+    preconditions: ["发放数与剩余可复算不一致"]
+    lock_rule: "只读复算可（decreaseCount 原子扣减）；补发/回收=NEEDS-API"
+    approval_required: true
+    recovery_policy: "escalate_human"
+    verifier: "发放数 + 剩余 == 总量（逐券模板可复算）"
+    impl_ref: "PortalCouponDao.xml:6-15,20-29（只读复算）；后台发放/回收口 MISSING（M11 候选）"
+    enabled: false
+    status: needs_api
+    status_reason: "人工补发/回收无入口；复算部分随 T1 只读"
+
+  - action_id: reconcile_member_integration
+    domain: D
+    target_object: "ums_member.integration / growth"
+    params_schema: { schema_version: 1, fields: [ {name: member_id, type: int, min: 1, required: true} ] }
+    risk_level: 3
+    idempotency_scope: "member:{member_id}:integration"
+    preconditions: []
+    lock_rule: "n/a"
+    approval_required: true
+    recovery_policy: "escalate_human"
+    verifier: "n/a（无明细账 ⇒ 无权威变更依据）"
+    impl_ref: "MISSING（ums_member_point_detail 不存在、历史表零写入者；updateIntegration 为 read-then-write）"
+    enabled: false
+    status: l3_forbidden
+    status_reason: "8.51 已拍：无明细账 ⇒ 自动改分保持禁用（L3）"
+
+  - action_id: flag_return_refund_mismatch
+    domain: D
+    target_object: "oms_order_return_apply ↔ oms_order（售后单与退款事实矛盾）"
+    params_schema: { schema_version: 1, fields: [ {name: apply_id, type: int, min: 1, required: true} ] }
+    risk_level: 0
+    idempotency_scope: "readonly"
+    preconditions: []
+    lock_rule: "无（只读）"
+    approval_required: false
+    recovery_policy: "n/a"
+    verifier: "两侧读数并列展示，unknown 不美化"
+    impl_ref: "只读 JOIN 查询（ops_reader）"
+    enabled: true
+    status: readonly
+    status_reason: "只读检测"
+
+  # ---------------- E 消息链路 ----------------
+  - action_id: replay_es_sync_failure
+    domain: E
+    target_object: "pms_es_sync_fail_log.id（失败账）"
+    params_schema: { schema_version: 1, fields: [ {name: limit, type: int, min: 1, max: 200, required: true} ] }
+    risk_level: 1
+    idempotency_scope: "essync:{batch_ts}:{limit}"
+    preconditions: ["失败账存在 pending 记录"]
+    lock_rule: "重放由现有 internal 口托管（失败账状态机自持幂等）"
+    approval_required: false
+    recovery_policy: "仍失败 ⇒ 留在失败账（下一轮重放），不做无限重试"
+    verifier: "ES docs.count 与失败账清零读数"
+    impl_ref: "InternalProductIndexSyncController:52 → ProductIndexSyncServiceImpl#replayPending:161"
+    enabled: false
+    status: candidate
+    status_reason: "首批候选：过该动作安全验收后可翻"
