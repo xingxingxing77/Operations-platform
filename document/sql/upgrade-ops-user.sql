@@ -377,6 +377,15 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-83', "GRANT EXECUTE ON PROCEDURE mall.ops_approve_plan TO 'ops_writer_admin'@'%'"),
  ('grant', 'G-84', "GRANT EXECUTE ON PROCEDURE mall.ops_plan_transition TO 'ops_writer_admin'@'%'");
 
+-- 🔴 MO-M5e（D92 第五轮）授权修缺：卡 M5 步骤 4「Controller 只建 run 记录」需要 mall-admin 对
+--   `ops_diagnosis_run` 有 INSERT，而 G-44 只给了 SELECT ⇒ admin 侧无人持有建 run 的通道
+--   （与 G-80~G-84 同族的「收紧之后没留合法入口」，只是这次缺在 admin 侧）。补列级 INSERT，
+--   清单**镜像 G-24 八列**；⛔ 不含 `status`（新 run 只能取 DDL 默认 1 QUEUED）/ `fence` /
+--   三件租约列 / 预算四列 / `last_event_seq`——那几列的合法入口仍是 `ops_run_lifecycle` 与
+--   `ops_budget_apply`，既有收紧面一点不动（负向读数为证：INSERT 显式带 status/预算 ⇒ 1143）。
+INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
+ ('grant', 'G-85', "GRANT INSERT (incident_id, hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, model_version) ON mall.ops_diagnosis_run TO 'ops_writer_admin'@'%'");
+
 -- 角色激活口径（03 §5.2-2 / §7-6）：三枚运行账号⛔ 默认激活任何角色 —— 登录即激活的角色能把"已撤销"的宽泛授权补回来
 INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('sql', 'S-01', "SET DEFAULT ROLE NONE TO 'ops_reader'@'%'"),
@@ -1563,6 +1572,11 @@ INSERT INTO `mall`.`ops_priv_map_tmp` (grantee, table_name, column_name, pchanne
  ('ops_writer_admin','ops_repair_execution','action','Insert','present','G-47 冻结写入（阳性对照）'),
  ('ops_writer_admin','ops_repair_execution','status','Update','present','G-48 列级 UPDATE（终态推进）'),
  ('ops_writer_admin','ops_repair_execution','fence','Update','present','G-48 列级 UPDATE'),
+ -- 🔴 MO-M5e（D92 第五轮）：admin 建 run 的列级 INSERT（镜像 G-24）——present 是阳性对照，
+ --    与同列 status/Insert=absent 并存不矛盾（同列不同 pchannel：建得出行 ≠ 能指定状态/预算初值）。
+ ('ops_writer_admin','ops_diagnosis_run','incident_id','Insert','present','G-85 列级 INSERT（Controller 建 run 只带 incident_id）'),
+ ('ops_writer_admin','ops_diagnosis_run','status','Insert','absent','DDL 默认 1 QUEUED（G-85 不含 status）'),
+ ('ops_writer_admin','ops_diagnosis_run','budget_limit','Insert','absent','DDL 默认 2.0000（G-85 不含预算列；op=5 才可改）'),
  -- 定义者：过程体需要的列必须给到（否则任何调用者都报 1142/1370）
  ('ops_definer','ops_repair_plan','status','Update','present','G-60 §3.3/§3.4 的条件写'),
  ('ops_definer','ops_diagnosis_run','budget_currency','Update','present','G-61 op=5 四道门里同事务写币种（D-M1e-2 补漏：缺它则成功支路 1143）'),

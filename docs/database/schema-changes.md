@@ -396,3 +396,21 @@ ALTER TABLE `oms_seckill_purchase`
 - 步② 本登记（先于此行书写，登记后发）。
 - 步③ 执行：`docker exec -i cm-mysql sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql -uroot -t --default-character-set=utf8mb4 mall' < document/sql/upgrade-ops-user.sql` ⇒ 读数见收口日志（rc / ERROR 行数 / `PASS 对照表全过` / `G-52` 在 `ops_priv_ledger` 的 status）。
 - 步④ 两栏：结构栏（`COLUMN_PRIVILEGES` 两条新 SELECT 行 + 负向对照「status 的 UPDATE 仍 absent / 整表 SELECT 仍无兜底」）+ 内容栏（`ops_incident`/`ops_incident_evidence` 行数不变、红线 `pms_sku_stock` 98/102 逐字节）+ 归并链复跑（M3d 演示第二次检测从 1143 红转绿）。
+
+## MO-M5e · `ops_writer_admin` 对 `ops_diagnosis_run` 补列级 INSERT（授权修缺 · D92 第五轮）· 2026-10-15
+
+**为什么需要**：卡 M5 步骤 4「`OpsDiagnosisController` 只建 run 记录」需要 mall-admin 对 `ops_diagnosis_run` 有 INSERT，而 M1 的 `G-44` 只给了 SELECT ⇒ **admin 侧无人持有建 run 通道**（同族形状：收紧之后没留合法入口，这次缺在 admin 侧；与 G-52 / G-80~G-84 同一修缺序列）。M5d2 预勘已核：`OpsAccountGuardIT` 对 `ops_writer_admin`×`ops_diagnosis_run` 无任何列级/通道断言（run 的两处建行阳性对照都走 `ops_writer`）⇒ 补这条不破既有 IT。
+
+| 执行件 | 字节 | sha256（前 16） | 说明 |
+|---|---|---|---|
+| `document/sql/upgrade-ops-user.sql`（重灌 §2 账本 + §5-③ 对照表段） | 133,687 | `3dd8158a4885a8dd` | 新增 `G-85`：`GRANT INSERT (incident_id, hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, model_version) ON mall.ops_diagnosis_run TO 'ops_writer_admin'@'%'`（镜像 G-24 八列）；§5-③ 对照表补三行：`incident_id` Insert **present**（阳性对照）+ `status` / `budget_limit` Insert **absent**（G-85 不含状态与预算列——新 run 只能取 DDL 默认 `1 QUEUED` / `2.0000`，两列合法入口仍是 `ops_run_lifecycle` 与 `ops_budget_apply`） |
+
+**对象集**：不变（9 表 + 4 账号 + 6 过程 1 函数）；**变化面** = 一条列级 INSERT 授权（8 列）+ 三张对照表行 + 03 §5 授权块一行。
+**回滚**：`REVOKE INSERT (incident_id, hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, model_version) ON mall.ops_diagnosis_run FROM 'ops_writer_admin'@'%';`（回滚后诊断触发口建 run 以授权错失败关闭、不脏写；要恢复建 run 须重发 G-85）。
+
+**执行读数（D92 步③/④，2026-10-15 20:0x）**：
+- 步① 备份：`bash document/sh/local-backup.sh` **20:05:08 exit 0**（成功 5 / 失败 0 / 跳过 0；mysql `mall-2026-10-15.sql.gz` 93,862 B / 对象数 94=94）——改前回滚点。`cm-nacos`/`cm-mongo`/`cm-es` 为取完整备份由本会话起点，用完停净。
+- 步② 本登记（先于此行书写，登记后发）；发前先在一次性容器 `mo-m5d2-db` 上干跑整份脚本：`rc=0` / `ERROR ` 行 0 / `FAIL` 行 0 / 对照表 **61 行**（58+3）**0 FAIL** / 探针侧 `SHOW GRANTS` 见八列 INSERT。
+- 步③ 执行：`docker exec -i cm-mysql sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql -uroot -t --default-character-set=utf8mb4 mall' < document/sql/upgrade-ops-user.sql` ⇒ **rc=0**；stdout 106,107 B、`ERROR ` 行 **0**、`| FAIL` 行 **0**；四道自带闸全中（`PASS 可以继续 §5` / `PASS 先撤后授` / `PASS 对照表全过` 61 行 0 FAIL / `PASS 登录不激活任何角色`）。
+- 步④ 两栏：**结构栏** —— `COLUMN_PRIVILEGES` `ops_writer_admin`×`ops_diagnosis_run` Insert = **8 列**（`agents,diagnosis,hypotheses,incident_id,messages,missing_evidence,model_version,step_trace`），负向对照全 0（12 枚禁列的 Insert 0 行 / 表级 INSERT 无兜底 / 表级 SELECT 仍在）；`procs_priv` 12 / `ops_%` 9 / 总表 94 / `CHECK` enforced 4 全不变。**内容栏** —— 起一次性容器 `mo-m5e-verify` 还原步①那份 dump，两侧 **94/94 表逐表 `COUNT(*)` 与 `CHECKSUM TABLE` 全等（差异 0）**，全库行数合计 **2,369**；红线 `pms_sku_stock` `id=98 lock_stock=-24 stock=85`、`id=102 -8/99` 逐字节在位。**基线栏** —— 三枚 ops IT 点名类清单 `57/0/0/0` / BUILD SUCCESS 01:35 min；门禁 `mvn -o test` = **598**（45+203+48+286+16）/ 34.091 s ⇒ 不回退。
+- 三格全 ✅ ⇒ 临时件处置：`mo-m5e-verify` 容器 `docker rm -f`；`.qoder-tmp/m5e/`（dryrun/live stdout、三个校验 SQL、比对脚本、备份输出）留档不删；`H:\mall-cloud-backup\daily\2026-10-15\` 照留 14 天。
