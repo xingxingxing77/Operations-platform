@@ -1,0 +1,1117 @@
+package com.dev.mall.component;
+
+import com.dev.mall.feign.PortalOpsClient;
+
+import jakarta.annotation.PreDestroy;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.ApplicationArguments;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import javax.sql.DataSource;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.sql.CallableStatement;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * MallOps 修复执行网关（卡 M7；02 §3.4 执行时序 / §3.5 崩溃超时恢复协议 / 03 §4.1 状态转移表 / §4.3 状态字典）。
+ *
+ * <p>本件是**编排**：审批已完成后，把「计划转执行态 + 创建并冻结执行记录 + 调 portal + 独立验证 + 计划/事件终态回写」
+ * 串成一条链，全程写 {@code ops_repair_execution} 与 {@code ops_audit_event}。⛔ 本件不自己判 {@code RESOLVED}
+ * ——终态只由 {@link OpsRepairVerifier} 的读数派生（卡 M7「本卡禁做」）。
+ *
+ * <p>🔴 五条硬纪律的落法：
+ * <ul>
+ *   <li><b>短事务</b>：执行态迁移 + 执行记录冻结 + attempt 审计在**一个短事务**里提交（{@code autoCommit=false}，
+ *       ⛔ 不用 Spring {@code @Transactional}——Feign 不在事务内）；提交后才发起 Feign，⛔ 不持执行行锁等外部调用。</li>
+ *   <li><b>摘要单一事实源</b>：命令摘要只调 {@code ops_compute_command_digest(plan_id)} 重算比对（与审批同一枚），
+ *       ⛔ Java 另写一套规范化（v1.13 十轮⑩）。因此 {@code params_digest} 冻结的就是这一枚读数，
+ *       {@code params_snapshot} 冻结的是计划行里 {@code params} 的**原字节文本**（MySQL 规范 JSON 存储，字段序稳定）。
+ *       ⇒ 🟠 与任务书里「Java 侧固定字段序 JSON」的口径不同：改成 Java 侧拼 JSON 就等于开第二套规范化，
+ *       那正是「审批 A 执行 B」的口子，故按「摘要同源」优先。</li>
+ *   <li><b>计划状态只走两枚过程</b>：批准走 {@code ops_approve_plan}（不在本件），其余迁移一律
+ *       {@code ops_plan_transition}（{@code ops_writer_admin} 对 plan 无 UPDATE，⛔ 想直写也写不动）。</li>
+ *   <li><b>审计身份两轨</b>：执行链的服务轨固定 {@code svc:gateway} / {@code svc:recovery-worker}，细节写 {@code detail}；
+ *       发起该次执行的登录人写进 {@code detail.operator}，⛔ 后台动作不冒充登录用户名（03 §3.6 v1.16）。</li>
+ *   <li><b>fencing</b>：所有执行状态更新都是条件更新（{@code WHERE id=? AND status=? AND fence=?}）；
+ *       恢复先**成功领取**（条件更新 + {@code fence+1} + {@code recovery_owner}）才允许下结论，⛔ 未收回授权前只能保持
+ *       {@code RECOVERING}（读超时 ≠ 远端操作已终止）。</li>
+ * </ul>
+ *
+ * <p>🟠 <b>缺配置起不来是刻意的 fail-loud</b>：{@code mall.ops.repair.precheck-secret} 用**不带默认值**的
+ * {@code @Value}——本仓 yml 里没有这一键（真值只在 Nacos/环境变量），缺了会直接启动失败。
+ * ⛔ 不许硬编码密钥、⛔ 不许在代码里塞一个弱默认值。同理本类整枚门控
+ * {@code @ConditionalOnProperty(mall.ops.enabled=true)}：门控关闭时本件不注册 ⇒ 也就不会去要这个密钥。
+ *
+ * <p>⚠️ 连带影响（留给下一棒 M7b-2b）：既有的三枚 admin IT（{@code ActionRegistryIT}/{@code OpsDiagnosisIT}/
+ * {@code OpsTraceTimelineIT}）把 {@code mall.ops.enabled} 打开 ⇒ 它们现在还必须显式提供
+ * {@code mall.ops.repair.precheck-secret}，否则上下文起不来（默认门禁不含 IT，故不影响 `mvn -o test`）。
+ */
+@Component
+@ConditionalOnProperty(name = "mall.ops.enabled", havingValue = "true")
+public class OpsRepairGateway implements ApplicationRunner {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(OpsRepairGateway.class);
+
+    /** 审计身份：服务轨（03 §3.6 v1.16）——⛔ 不冒充登录用户名。 */
+    public static final String SVC_GATEWAY = "svc:gateway";
+    public static final String SVC_VERIFIER = "svc:verifier";
+    public static final String SVC_RECOVERY_WORKER = "svc:recovery-worker";
+
+    /** 计划状态码（03 §4.3）。 */
+    public static final int PLAN_READY = 1;
+    public static final int PLAN_APPROVED = 4;
+    public static final int PLAN_EXECUTING = 5;
+    public static final int PLAN_VERIFYING = 6;
+    public static final int PLAN_RESOLVED = 7;
+    public static final int PLAN_FAILED = 8;
+    public static final int PLAN_ESCALATED = 9;
+    public static final int PLAN_STALE = 10;
+
+    /** 执行状态码（03 §4.3）。 */
+    public static final int EXEC_EXECUTING = 1;
+    public static final int EXEC_VERIFYING = 2;
+    public static final int EXEC_RECOVERING = 3;
+    public static final int EXEC_VERIFIED = 4;
+    public static final int EXEC_FAILED = 5;
+    public static final int EXEC_ESCALATED = 6;
+
+    private static final int INCIDENT_IN_PROGRESS = 2;
+    private static final int INCIDENT_WAITING_REPAIR = 3;
+    private static final int INCIDENT_RESOLVED = 4;
+    private static final int INCIDENT_ESCALATED = 5;
+
+    /** 结果信封 code（本仓统一失败体 = HTTP 200 + body code；423 = L3 具名句柄）。 */
+    public static final long CODE_ACCEPTED = 202L;
+    public static final long CODE_NOT_FOUND = 404L;
+    public static final long CODE_CONFLICT = 409L;
+    public static final long CODE_RISK_FORBIDDEN = 423L;
+    public static final long CODE_SERVER_ERROR = 500L;
+
+    private final DataSource dataSource;
+    private final OpsRepairVerifier verifier;
+    private final PortalOpsClient portalOpsClient;
+    private final int staleMinutes;
+    private final int recoveryLeaseSeconds;
+    private final long precheckTtlMillis;
+    private final String precheckSecret;
+    private final String workerId;
+
+    private final ScheduledExecutorService recoveryTimer;
+
+    @Autowired
+    public OpsRepairGateway(DataSource dataSource,
+                            OpsRepairVerifier verifier,
+                            PortalOpsClient portalOpsClient,
+                            @Value("${mall.ops.repair.stale-minutes:30}") int staleMinutes,
+                            @Value("${mall.ops.repair.recovery-lease-seconds:90}") int recoveryLeaseSeconds,
+                            @Value("${mall.ops.repair.recovery-scan-seconds:300}") long recoveryScanSeconds,
+                            @Value("${mall.ops.repair.precheck-ttl-seconds:300}") long precheckTtlSeconds,
+                            @Value("${mall.ops.repair.precheck-secret}") String precheckSecret) {
+        this.dataSource = dataSource;
+        this.verifier = verifier;
+        this.portalOpsClient = portalOpsClient;
+        this.staleMinutes = staleMinutes;
+        this.recoveryLeaseSeconds = recoveryLeaseSeconds;
+        this.precheckTtlMillis = precheckTtlSeconds * 1000L;
+        this.precheckSecret = precheckSecret;
+        this.workerId = SVC_RECOVERY_WORKER + "@" + ProcessHandle.current().pid();
+        final ThreadFactory factory = runnable -> {
+            Thread t = new Thread(runnable, "ops-recovery-scan");
+            t.setDaemon(true);
+            return t;
+        };
+        this.recoveryTimer = Executors.newSingleThreadScheduledExecutor(factory);
+        // 「启动 + 每 N 分钟」用**一套**机制：单线程调度器，首次 delay=0（启动即扫），其后固定间隔。
+        this.recoveryTimer.scheduleWithFixedDelay(this::scanSafely, 0L,
+                Math.max(30L, recoveryScanSeconds), TimeUnit.SECONDS);
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        recoveryTimer.shutdownNow();
+    }
+
+    /** 启动/定时触发（卡面「启动 + 每 5 分钟」）：异常一律吞在调度线程内，⛔ 不因一次扫描失败打断调度。 */
+    @Override
+    public void run(ApplicationArguments args) {
+        LOGGER.info("MallOps 恢复扫描调度已启动（worker={}，间隔={}s）", workerId,
+                Math.max(30L, 300L));
+    }
+
+    private void scanSafely() {
+        try {
+            int claimed = recoverExpired(workerId, "scheduled");
+            if (claimed > 0) {
+                LOGGER.info("MallOps 恢复扫描：本轮领取并收口 {} 条租约失效的非终态执行", claimed);
+            }
+        } catch (Exception e) {
+            LOGGER.warn("MallOps 恢复扫描本轮失败（下一轮重试，⛔ 不外抛）：{}: {}",
+                    e.getClass().getSimpleName(), String.valueOf(e.getMessage()));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 对外入口
+    // ------------------------------------------------------------------
+
+    /** 执行结果信封：{@code code} 既是 CommonResult 的 code，也是调用方回给前端的判据。 */
+    public static final class Outcome {
+        public final long code;
+        public final String resultCode;
+        public final String message;
+        public final Long executionId;
+        public final Integer executionStatus;
+        public final String outcomeCode;
+
+        private Outcome(long code, String resultCode, String message, Long executionId,
+                        Integer executionStatus, String outcomeCode) {
+            this.code = code;
+            this.resultCode = resultCode;
+            this.message = message;
+            this.executionId = executionId;
+            this.executionStatus = executionStatus;
+            this.outcomeCode = outcomeCode;
+        }
+
+        static Outcome accepted(Long executionId, Integer executionStatus, String message) {
+            return new Outcome(CODE_ACCEPTED, "OPS_EXECUTION_ACCEPTED", message, executionId, executionStatus, null);
+        }
+
+        static Outcome failure(long code, String resultCode, String message) {
+            return new Outcome(code, resultCode, message, null, null, null);
+        }
+    }
+
+    /**
+     * 受理一次执行（02 §3.4 完整时序）。同步走完「短事务受理 → 事务外 Feign → 独立验证 → 终态回写」；
+     * 返回 {@code 202} = **已受理**（≠ 修复成功，终态见 execution 行）。
+     *
+     * @param idempotencyKey 请求头 Idempotency-Key：**仅用于拒绝类审计的请求作用域**，
+     *                       业务幂等键由服务端生成 {@code {plan_id}:{action}:1}（⛔ 客户端不可改号）
+     */
+    public Outcome execute(long planId, int expectedVersion, String precheckId, String actor,
+                           String idempotencyKey, String requestId) {
+        try (Connection c = dataSource.getConnection()) {
+            Map<String, Object> plan = readPlan(c, planId);
+            if (plan == null) {
+                return Outcome.failure(CODE_NOT_FOUND, "OPS_PLAN_NOT_FOUND", "计划不存在：plan_id=" + planId);
+            }
+            final String action = str(plan.get("action"));
+            final int version = number(plan.get("version")).intValue();
+            final int status = number(plan.get("status")).intValue();
+            final int riskLevel = number(plan.get("risk_level")).intValue();
+            final String approvedBy = str(plan.get("approved_by"));
+            final String approvedDigest = str(plan.get("approved_command_digest"));
+            final Long orderId = parseLong(plan.get("order_id_raw"));
+            final long incidentId = number(plan.get("incident_id")).longValue();
+            final String serviceKey = planId + ":" + action + ":1";
+
+            // ① 幂等预检：同键 ⇒ 返回已有 execution_id（⛔ 不回执行）；同计划异键 ⇒ 409
+            Map<String, Object> existing = readExecutionByPlan(c, planId);
+            if (existing != null) {
+                if (serviceKey.equals(str(existing.get("idempotency_key")))) {
+                    return Outcome.accepted(number(existing.get("id")).longValue(),
+                            number(existing.get("status")).intValue(),
+                            "幂等命中：返回已有执行，⛔ 不重复执行");
+                }
+                return Outcome.failure(CODE_CONFLICT, "OPS_EXECUTION_CONFLICT",
+                        "该计划已存在另一条执行（idempotency_key 不一致，UNIQUE(plan_id) 兜底）");
+            }
+
+            // ② 守卫：状态 / 版本
+            if (status != PLAN_APPROVED) {
+                return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_NOT_APPROVED",
+                        "计划不是 APPROVED（实际 status=" + status + "）");
+            }
+            if (expectedVersion != version) {
+                return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_VERSION_MISMATCH",
+                        "If-Match 期望 version=" + expectedVersion + " 实际 " + version);
+            }
+
+            // ③ 守卫：创建超窗 或 incident 已非 IN_PROGRESS/WAITING_REPAIR ⇒ 转 STALE（过程内同事务写审计）
+            final int ageSeconds = number(plan.get("age_seconds")).intValue();
+            final Integer incidentStatus = readIncidentStatus(c, incidentId);
+            final boolean incidentOk = incidentStatus != null
+                    && (incidentStatus == INCIDENT_IN_PROGRESS || incidentStatus == INCIDENT_WAITING_REPAIR);
+            if ((staleMinutes > 0 && ageSeconds > staleMinutes * 60L) || !incidentOk) {
+                Transition t = callTransition(c, planId, PLAN_APPROVED, PLAN_STALE, actor,
+                        "执行前守卫：创建超窗或 incident 状态已变更");
+                return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_STALE",
+                        "计划已失效（转 STALE，⛔ 不落地执行）：" + describe(t));
+            }
+
+            // ④ 守卫：摘要重算比对（与审批同一枚函数；摘要为空 ⇒ 未批准）
+            if (approvedDigest == null || approvedDigest.isEmpty()) {
+                return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_NOT_APPROVED", "计划无已批准命令摘要");
+            }
+            final String currentDigest;
+            try {
+                currentDigest = computeDigest(c, planId);
+            } catch (SQLException e) {
+                // 函数 SIGNAL（形状/类型超 v1 规则）也按「不可信」处理：转 STALE + 审计（失败关闭）
+                callTransition(c, planId, PLAN_APPROVED, PLAN_STALE, actor, "执行前守卫：摘要重算被拒（规则形状不符）");
+                auditSecurity(c, incidentId, actor, requestId, "OPS_DIGEST_RECOMPUTE_FAILED");
+                return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_STALE", "命令摘要重算失败（转 STALE + 审计）");
+            }
+            if (!approvedDigest.equals(currentDigest)) {
+                callTransition(c, planId, PLAN_APPROVED, PLAN_STALE, actor, "执行前守卫：命令摘要与批准时不符");
+                auditSecurity(c, incidentId, actor, requestId, "OPS_DIGEST_MISMATCH");
+                return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_STALE",
+                        "命令摘要与批准时不符（转 STALE + 审计）；关键内容变化必须 version+1 重走审批");
+            }
+
+            // ⑤ 守卫：L3 永不自主执行 ⇒ 423
+            if (riskLevel == 3) {
+                auditSecurity(c, incidentId, actor, requestId, "OPS_RISK_FORBIDDEN_L3");
+                return Outcome.failure(CODE_RISK_FORBIDDEN, "OPS_RISK_FORBIDDEN", "L3 动作不经网关执行（人工/线下）");
+            }
+
+            // ⑥ 守卫：职责分离（执行人 ≠ 审批人）
+            if (actor != null && actor.equals(approvedBy)) {
+                auditSecurity(c, incidentId, actor, requestId, "OPS_EXECUTOR_IS_APPROVER");
+                return Outcome.failure(CODE_CONFLICT, "OPS_EXECUTOR_IS_APPROVER", "执行人不得与审批人相同");
+            }
+
+            // ⑦ 守卫：precheck 签名令牌（绑 plan_id + version + checked_at，TTL 5 分钟）
+            if (!verifyPrecheck(precheckId, planId, version)) {
+                auditSecurity(c, incidentId, actor, requestId, "OPS_PRECHECK_INVALID");
+                return Outcome.failure(CODE_CONFLICT, "OPS_PRECHECK_INVALID", "precheck 令牌无效/过期/版本不符");
+            }
+
+            // ⑧ 短事务：计划 4→5 + 冻结执行记录 + attempt 审计（提交后才发起 Feign）
+            final long executionId;
+            try {
+                c.setAutoCommit(false);
+                Transition t = callTransition(c, planId, PLAN_APPROVED, PLAN_EXECUTING, actor, "网关受理执行");
+                if (t == null || !"TRANSITIONED".equals(t.resultCode)) {
+                    c.rollback();
+                    c.setAutoCommit(true);
+                    return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_NOT_APPROVED",
+                            "计划转执行态失败（条件更新未命中）：" + describe(t));
+                }
+                executionId = insertExecution(c, plan, version, orderId, action, currentDigest, precheckId, serviceKey);
+                // 执行租约字段（EXECUTING 期用作超时截止；G-47 的 INSERT 清单不含它 ⇒ 同事务内 UPDATE）
+                updateRecoveryLease(c, executionId, null, recoveryLeaseSeconds);
+                insertAudit(c, incidentId, SVC_GATEWAY, "EXECUTE", "4", "5",
+                        jsonObj("plan_id", planId, "plan_version", version, "order_id", orderId,
+                                "operator", actor, "idempotency_key", serviceKey, "fence", 0),
+                        "exec:" + executionId + ":attempt:0", requestId);
+                c.commit();
+                c.setAutoCommit(true);
+            } catch (SQLException e) {
+                safeRollback(c);
+                if (isDuplicateKey(e)) {
+                    // UNIQUE(plan_id) 兜底：并发同计划 ⇒ 回滚本次事务，读已存在执行并返回（⛔ 不当业务失败）
+                    Map<String, Object> dup = readExecutionByPlan(c, planId);
+                    if (dup != null) {
+                        return Outcome.accepted(number(dup.get("id")).longValue(),
+                                number(dup.get("status")).intValue(), "并发同计划：返回已存在执行");
+                    }
+                }
+                return Outcome.failure(CODE_SERVER_ERROR, "OPS_TX_FAILED", "受理事务失败：" + e.getMessage());
+            }
+
+            // ⑨ 事务外 Feign（0 重试 5s 超时）；成败一律读 body.code，⛔ 只看 HTTP 状态码
+            Map<String, Object> request = new LinkedHashMap<>();
+            request.put("plan_id", planId);
+            request.put("execution_id", executionId);
+            request.put("order_id", orderId);
+            request.put("expect_amount", str(plan.get("amount_raw")));
+            final Map<String, Object> response;
+            try {
+                response = portalOpsClient.reconcileOrderPayment(serviceKey, request);
+            } catch (Exception e) {
+                // ⑩ Feign 异常/超时/响应丢失 ⇒ ⛔ 不判失败：执行 1→3 RECOVERING（条件更新带 fence）
+                LOGGER.warn("portal 修复调用异常 ⇒ 执行 {} 转 RECOVERING（⛔ 不判失败）", executionId);
+                enterRecovering(c, incidentId, executionId, planId, orderId, serviceKey, 0, actor, requestId,
+                        e.getClass().getSimpleName());
+                return Outcome.accepted(executionId, EXEC_RECOVERING, "已受理；远端响应丢失 ⇒ 转复查收口");
+            }
+
+            final long bodyCode = bodyCode(response);
+            final String portalOutcome = bodyString(response, "outcome_code");
+            final String portalMsg = bodyString(response, "message");
+            final boolean success = bodyCode == 200L;
+
+            // ⑪ 执行 1→2 VERIFYING（条件更新带 status+fence；被恢复 worker 夺权则 ⛔ 不覆盖）
+            if (!moveExecution(c, executionId, EXEC_EXECUTING, EXEC_VERIFYING, 0, null)) {
+                return Outcome.accepted(executionId, currentExecutionStatus(c, executionId),
+                        "执行已被恢复流程接管，本次不覆盖其状态");
+            }
+            // 计划 5→6 VERIFYING（过程内同事务写审计）
+            callTransition(c, planId, PLAN_EXECUTING, PLAN_VERIFYING, SVC_GATEWAY, "进入独立验证");
+
+            // ⑫ 独立验证器重读不变量（V1/V2/V4/V5/V6）；⛔ 网关不用 HTTP 200 判成功
+            OpsRepairVerifier.Result vr = verifier.verify(orderId == null ? -1L : orderId, executionId, serviceKey);
+            Settlement settlement = settle(vr, portalOutcome);
+
+            final String verifyJson = verifyResultJson(vr);
+            final String afterJson = afterStateJson(vr);
+            final String errorCode = success ? null : truncate(String.valueOf(bodyCode), 32);
+            final String errorMsg = success ? null : truncate(portalMsg == null ? "portal 返回非成功码" : portalMsg, 500);
+
+            // ⑬ 终态回写：execution 终态 + 计划 6→终态 + incident + 审计（同一事务）
+            try {
+                c.setAutoCommit(false);
+                moveExecution(c, executionId, EXEC_VERIFYING, settlement.execStatus, 0,
+                        new Terminal(settlement.outcomeCode, verifyJson, afterJson, errorCode, errorMsg));
+                closePlan(c, planId, settlement.planTo, SVC_GATEWAY, "独立验证收口");
+                updateIncident(c, incidentId, settlement.incidentStatus);
+                insertAudit(c, incidentId, success ? SVC_VERIFIER : SVC_GATEWAY,
+                        "VERIFY", "2", String.valueOf(settlement.execStatus),
+                        jsonObj("execution_id", executionId, "plan_id", planId, "outcome_code", settlement.outcomeCode,
+                                "fence", 0, "portal_body_code", bodyCode),
+                        "exec:" + executionId + ":" + (settlement.execStatus == EXEC_VERIFIED ? "success" : "failure") + ":0",
+                        requestId);
+                c.commit();
+                c.setAutoCommit(true);
+            } catch (SQLException e) {
+                safeRollback(c);
+                LOGGER.error("执行 {} 终态回写失败（下一轮恢复扫描重领）：{}", executionId, e.getMessage());
+            }
+            return Outcome.accepted(executionId, settlement.execStatus,
+                    "已受理（终态已回写：" + settlement.outcomeCode + "）");
+        } catch (SQLException e) {
+            LOGGER.error("execute 失败（plan_id={}）：{}", planId, e.getMessage());
+            return Outcome.failure(CODE_SERVER_ERROR, "OPS_GATEWAY_ERROR", "网关异常：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 恢复扫描：按 03 §4.3 定稿口径领取租约失效的**全部非终态**（{@code status IN (1,2,3)}），
+     * 领取 = 条件更新 + {@code fence+1}（双 worker 只有一个拿到）；领不到的跳过。
+     *
+     * @return 本轮真正领取并收口的条数
+     */
+    public int recoverExpired(String workerId, String trigger) {
+        List<Object[]> candidates;
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT id, fence FROM ops_repair_execution"
+                             + " WHERE status IN (1,2,3)"
+                             + " AND (recovery_lease_until IS NULL OR recovery_lease_until < NOW())"
+                             + " ORDER BY id ASC LIMIT 50")) {
+            try (ResultSet rs = ps.executeQuery()) {
+                candidates = new ArrayList<>();
+                while (rs.next()) {
+                    candidates.add(new Object[]{rs.getLong("id"), rs.getInt("fence")});
+                }
+            }
+        } catch (SQLException e) {
+            LOGGER.error("恢复扫描读取候选失败：{}", e.getMessage());
+            return 0;
+        }
+        int done = 0;
+        for (Object[] row : candidates) {
+            if (recoverOne(((Number) row[0]).longValue(), ((Number) row[1]).intValue(), workerId, trigger)) {
+                done++;
+            }
+        }
+        return done;
+    }
+
+    /** 对单条执行做复查收口（领取成功 = 授权已收回，才允许下结论）。 */
+    public Outcome recover(long executionId, String workerId, String trigger) {
+        int fence;
+        try (Connection c = dataSource.getConnection()) {
+            Map<String, Object> row = readExecution(c, executionId);
+            if (row == null) {
+                return Outcome.failure(CODE_NOT_FOUND, "OPS_EXECUTION_NOT_FOUND", "执行不存在：" + executionId);
+            }
+            fence = number(row.get("fence")).intValue();
+        } catch (SQLException e) {
+            return Outcome.failure(CODE_SERVER_ERROR, "OPS_GATEWAY_ERROR", "读取执行失败：" + e.getMessage());
+        }
+        return recoverOne(executionId, fence, workerId, trigger)
+                ? Outcome.accepted(executionId, null, "复查已领取并收口")
+                : Outcome.failure(CODE_CONFLICT, "OPS_RECOVERY_NOT_CLAIMED",
+                        "未领到（租约仍有效或已被其它 worker 夺权）；⛔ 未收回授权前只能保持 RECOVERING");
+    }
+
+    // ------------------------------------------------------------------
+    // precheck 一次性签名令牌（HMAC 绑 plan_id + plan_version + checked_at，TTL 5 分钟）
+    // ------------------------------------------------------------------
+
+    /** 签发 precheck 令牌 {@code PC-{planId}-{version}-{checkedAt}-{hmac16}}（04 §A4）。 */
+    public String signPrecheck(long planId, int version, long checkedAtMillis) {
+        String payload = planId + ":" + version + ":" + checkedAtMillis;
+        String mac = hmacHex(payload);
+        return "PC-" + planId + "-" + version + "-" + checkedAtMillis + "-" + mac.substring(0, 16);
+    }
+
+    /** 验签 + 验版本 + 验有效期（5 分钟；允许 60 s 时钟偏移）。 */
+    public boolean verifyPrecheck(String token, long planId, int version) {
+        if (token == null || token.isBlank()) {
+            return false;
+        }
+        String[] parts = token.trim().split("-");
+        if (parts.length != 5 || !"PC".equals(parts[0])) {
+            return false;
+        }
+        long tokenPlanId;
+        int tokenVersion;
+        long checkedAt;
+        try {
+            tokenPlanId = Long.parseLong(parts[1]);
+            tokenVersion = Integer.parseInt(parts[2]);
+            checkedAt = Long.parseLong(parts[3]);
+        } catch (NumberFormatException e) {
+            return false;
+        }
+        if (tokenPlanId != planId || tokenVersion != version) {
+            return false;
+        }
+        String expected = "PC-" + planId + "-" + version + "-" + checkedAt + "-"
+                + hmacHex(planId + ":" + version + ":" + checkedAt).substring(0, 16);
+        if (!constantTimeEquals(expected, token.trim())) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        return checkedAt <= now + 60_000L && (now - checkedAt) <= precheckTtlMillis;
+    }
+
+    /** 当前命令摘要（唯一事实源 = SQL 函数；供审批挑战回显前 8 位与保证金核验共用）。 */
+    public String commandDigest(long planId) {
+        try (Connection c = dataSource.getConnection()) {
+            return computeDigest(c, planId);
+        } catch (SQLException e) {
+            return null;
+        }
+    }
+
+    private String hmacHex(String payload) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(precheckSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] out = mac.doFinal(payload.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(out.length * 2);
+            for (byte b : out) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("HMAC 计算失败（precheck 密钥不可用）", e);
+        }
+    }
+
+    private static boolean constantTimeEquals(String a, String b) {
+        if (a == null || b == null || a.length() != b.length()) {
+            return false;
+        }
+        int diff = 0;
+        for (int i = 0; i < a.length(); i++) {
+            diff |= a.charAt(i) ^ b.charAt(i);
+        }
+        return diff == 0;
+    }
+
+    // ------------------------------------------------------------------
+    // 恢复领取与收口
+    // ------------------------------------------------------------------
+
+    private boolean recoverOne(long executionId, int expectedFence, String workerId, String trigger) {
+        try (Connection c = dataSource.getConnection()) {
+            Map<String, Object> row = readExecution(c, executionId);
+            if (row == null) {
+                return false;
+            }
+            int status = number(row.get("status")).intValue();
+            if (status != EXEC_EXECUTING && status != EXEC_VERIFYING && status != EXEC_RECOVERING) {
+                return false;
+            }
+            // 领取（授权收回的唯一时点 = 本事务成功提交）：条件更新 + fence+1 + 新 owner/租约
+            c.setAutoCommit(false);
+            int rows;
+            try (PreparedStatement ps = c.prepareStatement(
+                    "UPDATE ops_repair_execution SET status = ?, fence = fence + 1, recovery_owner = ?,"
+                            + " recovery_lease_until = DATE_ADD(NOW(), INTERVAL ? SECOND)"
+                            + " WHERE id = ? AND fence = ? AND status IN (1,2,3)"
+                            + " AND (recovery_lease_until IS NULL OR recovery_lease_until < NOW())")) {
+                ps.setInt(1, EXEC_RECOVERING);
+                ps.setString(2, workerId);
+                ps.setInt(3, recoveryLeaseSeconds);
+                ps.setLong(4, executionId);
+                ps.setInt(5, expectedFence);
+                rows = ps.executeUpdate();
+            }
+            if (rows != 1) {
+                c.rollback();
+                c.setAutoCommit(true);
+                return false;    // 双 worker 只有一个拿到；领不到 ⇒ 不重放写
+            }
+            int newFence = expectedFence + 1;
+            long planId = number(row.get("plan_id")).longValue();
+            Long orderId = parseLong(row.get("order_id"));
+            String serviceKey = str(row.get("idempotency_key"));
+            long incidentId = 0L;
+            try (PreparedStatement ps = c.prepareStatement("SELECT incident_id FROM ops_repair_plan WHERE id = ?")) {
+                ps.setLong(1, planId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next()) {
+                        incidentId = rs.getLong(1);
+                    }
+                }
+            }
+            insertAudit(c, incidentId, SVC_RECOVERY_WORKER, "RECOVER", String.valueOf(status), String.valueOf(EXEC_RECOVERING),
+                    jsonObj("worker_id", workerId, "execution_id", executionId, "plan_id", planId,
+                            "fence", newFence, "trigger", trigger),
+                    "exec:" + executionId + ":recovery:" + newFence, null);
+            c.commit();
+            c.setAutoCommit(true);
+
+            // 领取成功后（授权已收回）才跑**完整 V1~V6** 并四分收口
+            OpsRepairVerifier.Result vr = verifier.verify(orderId == null ? -1L : orderId, executionId, serviceKey);
+            Settlement settlement = settle(vr, null);
+            c.setAutoCommit(false);
+            boolean moved = moveExecution(c, executionId, EXEC_RECOVERING, settlement.execStatus, newFence,
+                    new Terminal(settlement.outcomeCode, verifyResultJson(vr), afterStateJson(vr), null, null));
+            if (!moved) {
+                c.rollback();
+                c.setAutoCommit(true);
+                return false;   // 旧请求迟到 / 失权 ⇒ ⛔ 不覆盖终态、⛔ 不发布成功结论
+            }
+            closePlan(c, planId, settlement.planTo, SVC_RECOVERY_WORKER, "复查收口（fence=" + newFence + "）");
+            updateIncident(c, incidentId, settlement.incidentStatus);
+            insertAudit(c, incidentId, SVC_RECOVERY_WORKER,
+                    "VERIFY", String.valueOf(EXEC_RECOVERING), String.valueOf(settlement.execStatus),
+                    jsonObj("execution_id", executionId, "plan_id", planId, "outcome_code", settlement.outcomeCode,
+                            "fence", newFence, "trigger", trigger),
+                    "exec:" + executionId + ":" + (settlement.execStatus == EXEC_VERIFIED ? "success" : "failure")
+                            + ":" + newFence, null);
+            c.commit();
+            c.setAutoCommit(true);
+            return true;
+        } catch (SQLException e) {
+            LOGGER.error("复查收口失败（execution_id={}）：{}", executionId, e.getMessage());
+            return false;
+        }
+    }
+
+    /** 失败分支：执行 1→3 RECOVERING（条件更新带 fence）+ 审计（⛔ 不判失败）。 */
+    private void enterRecovering(Connection c, long incidentId, long executionId, long planId, Long orderId,
+                                 String serviceKey, int fence, String actor, String requestId, String reason) {
+        try {
+            c.setAutoCommit(false);
+            boolean moved = moveExecution(c, executionId, EXEC_EXECUTING, EXEC_RECOVERING, fence,
+                    new Terminal("INCONCLUSIVE", null, null, "REMOTE_UNKNOWN", "Feign 异常/超时：" + reason));
+            if (moved) {
+                try (PreparedStatement ps = c.prepareStatement(
+                        "UPDATE ops_repair_execution SET recovery_owner = ?,"
+                                + " recovery_lease_until = DATE_ADD(NOW(), INTERVAL ? SECOND)"
+                                + " WHERE id = ? AND status = ? AND fence = ?")) {
+                    ps.setString(1, workerId);
+                    ps.setInt(2, recoveryLeaseSeconds);
+                    ps.setLong(3, executionId);
+                    ps.setInt(4, EXEC_RECOVERING);
+                    ps.setInt(5, fence);
+                    ps.executeUpdate();
+                }
+                insertAudit(c, incidentId, SVC_GATEWAY, "RECOVER_PENDING", "1", "3",
+                        jsonObj("execution_id", executionId, "plan_id", planId, "order_id", orderId,
+                                "operator", actor, "fence", fence, "reason", reason),
+                        "exec:" + executionId + ":failure:" + fence, requestId);
+            }
+            c.commit();
+            c.setAutoCommit(true);
+        } catch (SQLException e) {
+            safeRollback(c);
+            LOGGER.error("转 RECOVERING 失败（execution_id={}，交下一轮恢复扫描）：{}", executionId, e.getMessage());
+        }
+    }
+
+    private static final class Settlement {
+        final int execStatus;
+        final int planTo;
+        final String outcomeCode;
+        final Integer incidentStatus;
+
+        Settlement(int execStatus, int planTo, String outcomeCode, Integer incidentStatus) {
+            this.execStatus = execStatus;
+            this.planTo = planTo;
+            this.outcomeCode = outcomeCode;
+            this.incidentStatus = incidentStatus;
+        }
+    }
+
+    /** 四分结论（02 §3.5：本次已提交 / 他方完成 / 未生效 / 不可确认；「他方完成」⛔ 不入成功分子）。 */
+    private Settlement settle(OpsRepairVerifier.Result vr, String portalOutcome) {
+        if (vr.isVerified()) {
+            return new Settlement(EXEC_VERIFIED, PLAN_RESOLVED, "RECONCILED", INCIDENT_RESOLVED);
+        }
+        if (OpsRepairVerifier.FAILED.equals(vr.conclusion)) {
+            if ("ALREADY_PAID_OTHER".equals(portalOutcome)) {
+                return new Settlement(EXEC_ESCALATED, PLAN_ESCALATED, "ALREADY_PAID_OTHER", INCIDENT_ESCALATED);
+            }
+            return new Settlement(EXEC_FAILED, PLAN_FAILED, "NOT_EFFECTIVE", null);
+        }
+        return new Settlement(EXEC_ESCALATED, PLAN_ESCALATED, "INCONCLUSIVE", INCIDENT_ESCALATED);
+    }
+
+    // ------------------------------------------------------------------
+    // SQL 原语
+    // ------------------------------------------------------------------
+
+    private Map<String, Object> readPlan(Connection c, long planId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT p.id, p.incident_id, p.version, p.action, p.status, p.risk_level, p.approved_by,"
+                        + " p.approved_command_digest, p.create_time, TIMESTAMPDIFF(SECOND, p.create_time, NOW()) AS age_seconds,"
+                        + " CAST(p.params AS CHAR) AS params_text, CAST(p.preconditions AS CHAR) AS preconditions_text,"
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.order_id')) AS order_id_raw,"
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.amount')) AS amount_raw,"
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.currency')) AS currency_raw"
+                        + " FROM ops_repair_plan p WHERE p.id = ?")) {
+            ps.setLong(1, planId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rowOf(rs) : null;
+            }
+        }
+    }
+
+    private String computeDigest(Connection c, long planId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT ops_compute_command_digest(?)")) {
+            ps.setLong(1, planId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
+    }
+
+    private Integer readIncidentStatus(Connection c, long incidentId) throws SQLException {
+        if (incidentId <= 0) {
+            return null;
+        }
+        try (PreparedStatement ps = c.prepareStatement("SELECT status FROM ops_incident WHERE id = ?")) {
+            ps.setLong(1, incidentId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? (Integer) rs.getInt(1) : null;
+            }
+        }
+    }
+
+    private void updateIncident(Connection c, long incidentId, Integer target) throws SQLException {
+        if (incidentId <= 0 || target == null) {
+            return;
+        }
+        if (target == INCIDENT_RESOLVED) {
+            try (PreparedStatement ps = c.prepareStatement(
+                    "UPDATE ops_incident SET status = 4, resolved_at = NOW() WHERE id = ? AND status IN (2,3,5)")) {
+                ps.setLong(1, incidentId);
+                ps.executeUpdate();
+            }
+        } else if (target == INCIDENT_ESCALATED) {
+            try (PreparedStatement ps = c.prepareStatement(
+                    "UPDATE ops_incident SET status = 5 WHERE id = ? AND status IN (1,2,3)")) {
+                ps.setLong(1, incidentId);
+                ps.executeUpdate();
+            }
+        }
+    }
+
+    private Map<String, Object> readExecutionByPlan(Connection c, long planId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT id, status, fence, idempotency_key FROM ops_repair_execution WHERE plan_id = ?")) {
+            ps.setLong(1, planId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rowOf(rs) : null;
+            }
+        }
+    }
+
+    private Map<String, Object> readExecution(Connection c, long executionId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT id, plan_id, plan_version, order_id, action, status, fence, idempotency_key"
+                        + " FROM ops_repair_execution WHERE id = ?")) {
+            ps.setLong(1, executionId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rowOf(rs) : null;
+            }
+        }
+    }
+
+    private int currentExecutionStatus(Connection c, long executionId) {
+        try (PreparedStatement ps = c.prepareStatement(
+                "SELECT status FROM ops_repair_execution WHERE id = ?")) {
+            ps.setLong(1, executionId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : -1;
+            }
+        } catch (SQLException e) {
+            return -1;
+        }
+    }
+
+    private long insertExecution(Connection c, Map<String, Object> plan, int version, Long orderId, String action,
+                                 String digest, String precheckId, String serviceKey) throws SQLException {
+        // 🔴 只插 G-47 授权清单里的 9 列（status 不在清单 ⇒ 新建只能是 EXECUTING(1)，由 DDL 默认给）
+        try (PreparedStatement ps = c.prepareStatement(
+                "INSERT INTO ops_repair_execution (plan_id, plan_version, order_id, action, params_digest,"
+                        + " params_snapshot, preconditions_snapshot, idempotency_key, precheck_result)"
+                        + " VALUES (?,?,?,?,?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS)) {
+            ps.setLong(1, number(plan.get("id")).longValue());
+            ps.setInt(2, version);
+            ps.setLong(3, orderId == null ? 0L : orderId);
+            ps.setString(4, action);
+            ps.setString(5, digest);
+            ps.setString(6, str(plan.get("params_text")));
+            ps.setString(7, str(plan.get("preconditions_text")));
+            ps.setString(8, serviceKey);
+            ps.setString(9, jsonObj("precheck_id", precheckId, "checked_at", System.currentTimeMillis()));
+            ps.executeUpdate();
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                if (keys.next()) {
+                    return keys.getLong(1);
+                }
+            }
+        }
+        throw new SQLException("插入执行记录未取回主键");
+    }
+
+    private void updateRecoveryLease(Connection c, long executionId, Integer fence, int leaseSeconds) throws SQLException {
+        String sql = fence == null
+                ? "UPDATE ops_repair_execution SET recovery_lease_until = DATE_ADD(NOW(), INTERVAL ? SECOND) WHERE id = ?"
+                : "UPDATE ops_repair_execution SET recovery_lease_until = DATE_ADD(NOW(), INTERVAL ? SECOND)"
+                + " WHERE id = ? AND fence = ?";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setInt(1, leaseSeconds);
+            ps.setLong(2, executionId);
+            if (fence != null) {
+                ps.setInt(3, fence);
+            }
+            ps.executeUpdate();
+        }
+    }
+
+    private static final class Terminal {
+        final String outcomeCode;
+        final String verifyJson;
+        final String afterJson;
+        final String errorCode;
+        final String errorMsg;
+
+        Terminal(String outcomeCode, String verifyJson, String afterJson, String errorCode, String errorMsg) {
+            this.outcomeCode = outcomeCode;
+            this.verifyJson = verifyJson;
+            this.afterJson = afterJson;
+            this.errorCode = errorCode;
+            this.errorMsg = errorMsg;
+        }
+    }
+
+    /** 条件更新（status + fence 双条件）；命中 0 行 = 已被他人夺权/已终态 ⇒ ⛔ 不覆盖。 */
+    private boolean moveExecution(Connection c, long executionId, int fromStatus, int toStatus, int fence,
+                                  Terminal terminal) throws SQLException {
+        String sql = terminal == null
+                ? "UPDATE ops_repair_execution SET status = ? WHERE id = ? AND status = ? AND fence = ?"
+                : "UPDATE ops_repair_execution SET status = ?, outcome_code = ?, verify_result = ?, after_state = ?,"
+                + " error_code = ?, error_msg = ?, finished_at = NOW()"
+                + " WHERE id = ? AND status = ? AND fence = ?";
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
+            int i = 1;
+            ps.setInt(i++, toStatus);
+            if (terminal != null) {
+                ps.setString(i++, terminal.outcomeCode);
+                setJson(ps, i++, terminal.verifyJson);
+                setJson(ps, i++, terminal.afterJson);
+                ps.setString(i++, terminal.errorCode);
+                ps.setString(i++, terminal.errorMsg);
+            }
+            ps.setLong(i++, executionId);
+            ps.setInt(i++, fromStatus);
+            ps.setInt(i, fence);
+            return ps.executeUpdate() == 1;
+        }
+    }
+
+    private Map<String, Object> readPlanState(Connection c, long planId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT status FROM ops_repair_plan WHERE id = ?")) {
+            ps.setLong(1, planId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rowOf(rs) : null;
+            }
+        }
+    }
+
+    /** 计划收口：5→6（若仍在 EXECUTING）再 6→终态；已经是终态则不动（幂等）。 */
+    private void closePlan(Connection c, long planId, int planTo, String actor, String reason) throws SQLException {
+        Map<String, Object> row = readPlanState(c, planId);
+        if (row == null) {
+            return;
+        }
+        int st = number(row.get("status")).intValue();
+        if (st == PLAN_EXECUTING) {
+            Transition t = callTransition(c, planId, PLAN_EXECUTING, PLAN_VERIFYING, actor, reason);
+            if (t != null && "TRANSITIONED".equals(t.resultCode)) {
+                st = PLAN_VERIFYING;
+            }
+        }
+        if (st == PLAN_VERIFYING) {
+            callTransition(c, planId, PLAN_VERIFYING, planTo, actor, reason);
+        }
+    }
+
+    private static final class Transition {
+        final String resultCode;
+        final String reason;
+        final Integer actualStatus;
+
+        Transition(String resultCode, String reason, Integer actualStatus) {
+            this.resultCode = resultCode;
+            this.reason = reason;
+            this.actualStatus = actualStatus;
+        }
+    }
+
+    private Transition callTransition(Connection c, long planId, int fromStatus, int toStatus, String actor, String reason)
+            throws SQLException {
+        try (CallableStatement cs = c.prepareCall("{CALL ops_plan_transition(?,?,?,?,?)}")) {
+            cs.setLong(1, planId);
+            cs.setInt(2, fromStatus);
+            cs.setInt(3, toStatus);
+            cs.setString(4, actor);
+            cs.setString(5, reason);
+            try (ResultSet rs = cs.executeQuery()) {
+                if (!rs.next()) {
+                    return null;
+                }
+                return new Transition(rs.getString("result_code"), rs.getString("reason"), (Integer) rs.getObject("actual_status"));
+            }
+        }
+    }
+
+    private void insertAudit(Connection c, long incidentId, String actor, String action, String beforeState,
+                             String afterState, String detailJson, String eventKey, String requestId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "INSERT INTO ops_audit_event (incident_id, actor, action, before_state, after_state, detail, request_id, event_key)"
+                        + " VALUES (?,?,?,?,?,?,?,?)")) {
+            if (incidentId > 0) {
+                ps.setLong(1, incidentId);
+            } else {
+                ps.setNull(1, java.sql.Types.BIGINT);
+            }
+            ps.setString(2, actor);
+            ps.setString(3, action);
+            ps.setString(4, beforeState);
+            ps.setString(5, afterState);
+            setJson(ps, 6, detailJson);
+            ps.setString(7, requestId);
+            ps.setString(8, eventKey);
+            ps.executeUpdate();
+        }
+    }
+
+    /** 安全拒绝类审计（{@code sec:{request_id}:{action}}）；失败只告警，⛔ 不掩盖本来的拒绝结论。 */
+    private void auditSecurity(Connection c, long incidentId, String actor, String requestId, String action) {
+        String key = "sec:" + (requestId == null || requestId.isBlank() ? "no-req-id" : requestId) + ":" + action;
+        try (Connection tx = dataSource.getConnection()) {
+            tx.setAutoCommit(false);
+            insertAudit(tx, incidentId, actor == null ? "unknown" : actor, action, null, null,
+                    jsonObj("reject", action, "request_id", requestId), key, requestId);
+            tx.commit();
+        } catch (SQLException e) {
+            LOGGER.error("安全拒绝审计写入失败（⛔ 失败关闭：本次操作已被拒绝）：{}: {}", key, e.getMessage());
+        }
+    }
+
+    private static String describe(Transition t) {
+        return t == null ? "无结果集" : (t.resultCode + "｜" + t.reason + "｜actual_status=" + t.actualStatus);
+    }
+
+    private String verifyResultJson(OpsRepairVerifier.Result vr) {
+        List<String> items = new ArrayList<>();
+        for (OpsRepairVerifier.InvariantReading r : vr.readings) {
+            items.add(jsonObj("invariant_id", r.invariantId, "pass", r.pass, "actual", jsonOfMap(r.actual)));
+        }
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append(items.get(i));
+        }
+        return sb.append(']').toString();
+    }
+
+    private String afterStateJson(OpsRepairVerifier.Result vr) {
+        for (OpsRepairVerifier.InvariantReading r : vr.readings) {
+            if ("V1".equals(r.invariantId)) {
+                return jsonOfMap(r.actual);
+            }
+        }
+        return null;
+    }
+
+    private static long bodyCode(Map<String, Object> response) {
+        if (response == null) {
+            return -1L;
+        }
+        Object code = response.get("code");
+        if (code instanceof Number) {
+            return ((Number) code).longValue();
+        }
+        if (code != null) {
+            try {
+                return Long.parseLong(String.valueOf(code).trim());
+            } catch (NumberFormatException ignored) {
+                return -1L;
+            }
+        }
+        return -1L;
+    }
+
+    private static String bodyString(Map<String, Object> response, String key) {
+        if (response == null || response.get(key) == null) {
+            return null;
+        }
+        return String.valueOf(response.get(key));
+    }
+
+    // ------------------------------------------------------------------
+    // 小工具
+    // ------------------------------------------------------------------
+
+    private static Map<String, Object> rowOf(ResultSet rs) throws SQLException {
+        Map<String, Object> row = new LinkedHashMap<>();
+        java.sql.ResultSetMetaData meta = rs.getMetaData();
+        for (int i = 1; i <= meta.getColumnCount(); i++) {
+            row.put(meta.getColumnLabel(i).toLowerCase(), rs.getObject(i));
+        }
+        return row;
+    }
+
+    private static Number number(Object v) {
+        return v == null ? 0 : (Number) v;
+    }
+
+    private static String str(Object v) {
+        return v == null ? null : String.valueOf(v);
+    }
+
+    private static Long parseLong(Object v) {
+        if (v == null) {
+            return null;
+        }
+        String s = String.valueOf(v).trim();
+        if (s.isEmpty()) {
+            return null;
+        }
+        int dot = s.indexOf('.');
+        if (dot >= 0) {
+            s = s.substring(0, dot);
+        }
+        try {
+            return Long.parseLong(s);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static String truncate(String v, int max) {
+        if (v == null) {
+            return null;
+        }
+        return v.length() <= max ? v : v.substring(0, max);
+    }
+
+    private static void setJson(PreparedStatement ps, int index, String json) throws SQLException {
+        if (json == null) {
+            ps.setNull(index, java.sql.Types.VARCHAR);
+        } else {
+            ps.setString(index, json);
+        }
+    }
+
+    private static void safeRollback(Connection c) {
+        try {
+            c.rollback();
+            c.setAutoCommit(true);
+        } catch (SQLException ignored) {
+            // 回滚失败已经是最坏情况，交由连接池丢弃该连接
+        }
+    }
+
+    private static boolean isDuplicateKey(SQLException e) {
+        String state = e.getSQLState();
+        return state != null && state.startsWith("23");
+    }
+
+    /** 极简 JSON 构造（⛔ 不引第三方序列化，也⛔ 让语言默认序列化决定顺序）。 */
+    private static String jsonObj(Object... kv) {
+        StringBuilder sb = new StringBuilder("{");
+        for (int i = 0; i + 1 < kv.length; i += 2) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append(jsonString(String.valueOf(kv[i]))).append(':').append(jsonValue(kv[i + 1]));
+        }
+        return sb.append('}').toString();
+    }
+
+    private static String jsonOfMap(Map<String, Object> map) {
+        if (map == null) {
+            return "null";
+        }
+        StringBuilder sb = new StringBuilder("{");
+        boolean first = true;
+        for (Map.Entry<String, Object> e : map.entrySet()) {
+            if (!first) {
+                sb.append(',');
+            }
+            first = false;
+            sb.append(jsonString(e.getKey())).append(':').append(jsonValue(e.getValue()));
+        }
+        return sb.append('}').toString();
+    }
+
+    private static String jsonValue(Object v) {
+        if (v == null) {
+            return "null";
+        }
+        if (v instanceof Number || v instanceof Boolean) {
+            return String.valueOf(v);
+        }
+        return jsonString(String.valueOf(v));
+    }
+
+    private static String jsonString(String s) {
+        StringBuilder sb = new StringBuilder("\"");
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            switch (ch) {
+                case '"' -> sb.append("\\\"");
+                case '\\' -> sb.append("\\\\");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                default -> {
+                    if (ch < 0x20) {
+                        sb.append(String.format("\\u%04x", (int) ch));
+                    } else {
+                        sb.append(ch);
+                    }
+                }
+            }
+        }
+        return sb.append('"').toString();
+    }
+}
