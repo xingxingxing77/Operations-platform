@@ -1,0 +1,248 @@
+# -*- coding: utf-8 -*-
+"""MallOps 检测规则注册表（卡 M3 · 五域十六格）。
+
+每条规则自带四件（卡判据①）：**只读 SQL（或显式来源）/ 归并指纹 / 判定档位 / impl_ref**。
+⛔ 规则名进注册表但没有 impl_ref 的一律不许登记（`test_ops_detect.py` 有牙）。
+
+来源四档（`source`）：
+- `sql`：SQL 落在 `ops_reader` 授权表上（G-01..G-11 十一张），真跑；
+- `http`：复用现成的只读对账口（⛔ 不重写一套异常检测 SQL，如 C1 走 `/internal/stock/anomalies`）；
+- `needs_grant`：判据所需表**当前不在 ops_reader 授权清单**（`sms_coupon_history` /
+  `sms_flash_promotion_product_relation` / `ums_member`）⇒ 只登记、不硬闯 1142；
+  扩授权走 D92 另批（见 AUTOPILOT_STATE §5 的 🟠 现场新增点记录）；
+- `alias`：检测面与另一条规则同源（E2「取消消息未消费」经 A-3 扫描兜底 ⇒ 挂 A6）。
+
+🔴 检测扩域 ⛔ 顺带扩执行权：`repairable=False` 的格子（NEEDS-API/READ-ONLY/L3）只是"看得见"，
+起草修复计划的拒绝由 M5/M10 的起草侧按 `tier/repairable` 执行（本卡无起草侧文件）。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+#: 单规则单次扫描的行数上限（可用 `mall.ops.detect.batch` 覆盖）
+DEFAULT_BATCH = 200
+
+#: fingerprint_active 活动集（决策 8.20 / 03 §4.2）：ESCALATED(5) 计入 ⇒ 升级中同指纹只归并不新建
+ACTIVE_STATUSES = (1, 2, 3, 5)
+
+
+@dataclass(frozen=True)
+class Rule:
+    rule_id: str            # A1 / A2 / …（十六格冻结清单的一员）
+    domain: str             # A 订单 / B 支付 / C 库存 / D 售后 / E 消息
+    incident_type: str      # ops_incident.type 取值
+    severity: int           # 1 Critical / 2 High / 3 Medium / 4 Low
+    object_name: str        # 指纹第三段（受影响对象表名）
+    key_field: str          # 指纹第二段取哪一列（受影响对象主键）
+    source: str             # sql / http / alias / needs_grant
+    sql: str | None         # 只读 SELECT（source=sql 时必填；pymysql 命名占位符）
+    params: tuple[str, ...]  # SQL 用到的参名（与占位符逐一对应）
+    title_tpl: str          # 事件标题模板（{列名} 从行里取）
+    tier: str               # REUSABLE / NEEDS-GUARD / NEEDS-API / READ-ONLY（08 §2 判定档位）
+    risk_level: int         # 0-3（01 §5 的 L0-L3）
+    repairable: bool        # False = 该格没有可执行修复口（扩域⛔ 顺带扩执行权）
+    impl_ref: str           # 现仓出处 file:line / 判定档位说明
+    alias_of: str | None = None   # source=alias 时指向承载检测的规则
+    verdict: str = "detect"       # detect / unknown_only（⛔ 无权威事实时不写"已修复"）
+
+
+RULES: tuple[Rule, ...] = (
+    Rule(
+        rule_id="A1", domain="A", incident_type="PAY_ORDER_MISMATCH", severity=2,
+        object_name="oms_order", key_field="id", source="sql",
+        sql=(
+            "SELECT id, order_sn, member_id, pay_amount, total_amount, pay_type, create_time"
+            " FROM oms_order"
+            " WHERE status = 0 AND delete_status = 0 AND pay_type > 0"
+            "   AND create_time < NOW() - INTERVAL %(grace)s MINUTE"
+            " ORDER BY id LIMIT %(batch)s"
+        ),
+        params=("grace", "batch"),
+        title_tpl="支付迟到：订单 {order_sn} 通道已成功但本地仍待支付",
+        tier="REUSABLE", risk_level=2, repairable=True,
+        impl_ref="Plan1/02 §1.2-A1 + Plan1/08 A-1（PortalPaymentDao.xml:14-22 入账闸门）",
+    ),
+    Rule(
+        rule_id="A2", domain="A", incident_type="PAID_ORDER_CLOSED", severity=2,
+        object_name="oms_order", key_field="id", source="sql",
+        sql=(
+            "SELECT id, order_sn, status, payment_time, pay_amount FROM oms_order"
+            " WHERE status IN (4, 5) AND delete_status = 0 AND payment_time IS NOT NULL"
+            " ORDER BY id LIMIT %(batch)s"
+        ),
+        params=("batch",),
+        title_tpl="已付款却被关：订单 {order_sn}（status={status}）存在支付事实",
+        tier="NEEDS-API", risk_level=2, repairable=False,
+        impl_ref="Plan1/08 A-2（后台关单只许 status=0：OmsOrderServiceImpl.java:114,126；现仓无撤销关闭+退款写口）",
+    ),
+    Rule(
+        rule_id="A4", domain="A", incident_type="RECEIVE_STATE_CONFLICT", severity=3,
+        object_name="oms_order", key_field="id", source="sql",
+        sql=(
+            "SELECT id, order_sn, status, confirm_status, receive_time FROM oms_order"
+            " WHERE status = 3 AND delete_status = 0"
+            "   AND (confirm_status IS NULL OR confirm_status <> 1 OR receive_time IS NULL)"
+            " ORDER BY id LIMIT %(batch)s"
+        ),
+        params=("batch",),
+        title_tpl="收货状态矛盾：订单 {order_sn} 已完成但收货确认缺失",
+        tier="NEEDS-GUARD", risk_level=2, repairable=False,
+        impl_ref="Plan1/08 A-4（OmsPortalOrderServiceImpl.java:615 全行无条件覆盖，无 CAS）",
+    ),
+    Rule(
+        rule_id="A5", domain="A", incident_type="SOFT_DELETED_ACTIVE_ORDER", severity=2,
+        object_name="oms_order", key_field="id", source="sql",
+        sql=(
+            "SELECT id, order_sn, status, delete_status FROM oms_order"
+            " WHERE delete_status = 1 AND (status IS NULL OR status NOT IN (3, 4))"
+            " ORDER BY id LIMIT %(batch)s"
+        ),
+        params=("batch",),
+        title_tpl="进行中单被软删：订单 {order_sn}（status={status}）",
+        tier="NEEDS-GUARD", risk_level=2, repairable=False,
+        impl_ref="Plan1/08 A-5（后台软删无状态门：OmsOrderServiceImpl.java:150-158）",
+    ),
+    Rule(
+        rule_id="A6", domain="A", incident_type="TIMEOUT_UNPAID_NOT_CANCELLED", severity=3,
+        object_name="oms_order", key_field="id", source="sql",
+        sql=(
+            "SELECT id, order_sn, status, pay_type, order_type, create_time FROM oms_order"
+            " WHERE status = 0 AND delete_status = 0 AND IFNULL(order_type, 0) = 0"
+            "   AND create_time < NOW() - INTERVAL %(timeout)s MINUTE"
+            " ORDER BY id LIMIT %(batch)s"
+        ),
+        params=("timeout", "batch"),
+        title_tpl="超时未付单未被关：订单 {order_sn}（超时任务应已收尾）",
+        tier="REUSABLE", risk_level=1, repairable=True,
+        impl_ref="Plan1/08 A-3（cancelTimeOutOrder OmsPortalOrderServiceImpl.java:415-442；触发口 dev-only 待 M11 转正）",
+    ),
+    Rule(
+        rule_id="B3", domain="B", incident_type="REFUND_NOT_INITIATED", severity=2,
+        object_name="oms_order_return_apply", key_field="id", source="sql",
+        sql=(
+            "SELECT id, order_id, order_sn, status, refund_status, refund_trade_no FROM oms_order_return_apply"
+            " WHERE status = 1 AND refund_status IS NULL AND refund_trade_no IS NULL"
+            " ORDER BY id LIMIT %(batch)s"
+        ),
+        params=("batch",),
+        title_tpl="退货已受理但退款未发起：售后单 {id}（order_sn={order_sn}）",
+        tier="REUSABLE", risk_level=2, repairable=True,
+        impl_ref="Plan1/08 B-3（AlipayRefundServiceImpl.java:64-124 编排齐；🔴 通道未验 alipay.refund.enabled=false）",
+    ),
+    Rule(
+        rule_id="B4", domain="B", incident_type="REFUND_STATUS_UNKNOWN", severity=3,
+        object_name="oms_order_return_apply", key_field="id", source="sql",
+        sql=(
+            "SELECT id, order_id, order_sn, status, refund_status, refund_trade_no, create_time"
+            " FROM oms_order_return_apply"
+            " WHERE refund_status = 0 AND create_time < NOW() - INTERVAL %(unknown_hours)s HOUR"
+            " ORDER BY id LIMIT %(batch)s"
+        ),
+        params=("unknown_hours", "batch"),
+        title_tpl="退款结果未知挂账：售后单 {id}（refund_status=0 超窗）",
+        tier="NEEDS-API", risk_level=2, repairable=False, verdict="unknown_only",
+        impl_ref="Plan1/08 B-4（AlipayRefundChannel.java:140-144 查询恒 null ⇒ 只能报 unknown，⛔ 不猜成功）",
+    ),
+    Rule(
+        rule_id="C1", domain="C", incident_type="STOCK_LOCK_LEDGER_MISMATCH", severity=2,
+        object_name="pms_sku_stock", key_field="skuId", source="http",
+        sql=None, params=(),
+        title_tpl="账面已坏：SKU {skuCode}（stock={stock} lock_stock={lockStock}）",
+        tier="READ-ONLY", risk_level=2, repairable=False,
+        impl_ref="Plan1/08 C-1（复用 /internal/stock/anomalies，StockReconcileController.java:43；sku 98/102 硬跳过）",
+    ),
+    Rule(
+        rule_id="C2", domain="C", incident_type="SECKILL_STOCK_MISMATCH", severity=3,
+        object_name="sms_flash_promotion_product_relation", key_field="id", source="needs_grant",
+        sql=None, params=(),
+        title_tpl="秒杀库存不一致：关系 {id}",
+        tier="REUSABLE", risk_level=1, repairable=True,
+        impl_ref="Plan1/08 C-2；needs_grant：ops_reader 无 sms_flash_promotion_product_relation 的 SELECT 授权（M1 G-01..G-11 清单）",
+    ),
+    Rule(
+        rule_id="C4", domain="C", incident_type="LOW_STOCK", severity=4,
+        object_name="pms_sku_stock", key_field="id", source="sql",
+        sql=(
+            "SELECT id, sku_code, product_id, stock, lock_stock FROM pms_sku_stock"
+            " WHERE stock <= %(threshold)s"
+            " ORDER BY stock ASC, id LIMIT %(batch)s"
+        ),
+        params=("threshold", "batch"),
+        title_tpl="可售库存过低：SKU {sku_code}（stock={stock}）",
+        tier="READ-ONLY", risk_level=0, repairable=False,
+        impl_ref="Plan1/08 C-4（low_stock 列无告警逻辑 ⇒ 阈值走 mall.ops.detect.low-stock-threshold）",
+    ),
+    Rule(
+        rule_id="D1", domain="D", incident_type="RETURN_HANDLE_OVERDUE", severity=3,
+        object_name="oms_order_return_apply", key_field="id", source="sql",
+        sql=(
+            "SELECT id, order_id, order_sn, status, create_time FROM oms_order_return_apply"
+            " WHERE status = 0 AND create_time < NOW() - INTERVAL %(overdue_days)s DAY"
+            " ORDER BY id LIMIT %(batch)s"
+        ),
+        params=("overdue_days", "batch"),
+        title_tpl="退货待处理超期：售后单 {id}（挂起超 {overdue_days} 天）",
+        tier="NEEDS-GUARD", risk_level=2, repairable=False,
+        impl_ref="Plan1/08 D-1（OmsOrderReturnApplyServiceImpl.java:48-86 无事务无 CAS 盲写）",
+    ),
+    Rule(
+        rule_id="D3", domain="D", incident_type="COUPON_NOT_RETURNED", severity=3,
+        object_name="sms_coupon_history", key_field="id", source="needs_grant",
+        sql=None, params=(),
+        title_tpl="券未回退：核销记录 {id}",
+        tier="REUSABLE", risk_level=1, repairable=True,
+        impl_ref="Plan1/08 D-3；needs_grant：ops_reader 无 sms_coupon_history 的 SELECT 授权（M1 G-01..G-11 清单）",
+    ),
+    Rule(
+        rule_id="D5", domain="D", incident_type="POINTS_LEDGER_MISSING", severity=3,
+        object_name="ums_member", key_field="id", source="needs_grant",
+        sql=None, params=(),
+        title_tpl="积分账实待对：会员 {id}",
+        tier="READ-ONLY", risk_level=3, repairable=False,
+        impl_ref="Plan1/08 D-5 + 决策 8.51；needs_grant：ops_reader 无 ums_member 的 SELECT 授权（且 ums_member 的 1142 是 M1 验收负向）",
+    ),
+    Rule(
+        rule_id="D6", domain="D", incident_type="RETURN_REFUND_MISMATCH", severity=2,
+        object_name="oms_order_return_apply", key_field="id", source="sql",
+        sql=(
+            "SELECT id, order_id, order_sn, status, refund_status, refund_trade_no, handle_time"
+            " FROM oms_order_return_apply"
+            " WHERE status = 2 AND refund_status IS NULL AND refund_trade_no IS NULL"
+            " ORDER BY id LIMIT %(batch)s"
+        ),
+        params=("batch",),
+        title_tpl="售后已完成但退款事实缺失：售后单 {id}（order_sn={order_sn}）",
+        tier="READ-ONLY", risk_level=0, repairable=False,
+        impl_ref="Plan1/08 D-6（只读并列展示，unknown 不美化）",
+    ),
+    Rule(
+        rule_id="E1", domain="E", incident_type="ES_SYNC_FAIL_PENDING", severity=4,
+        object_name="pms_es_sync_fail_log", key_field="product_id", source="sql",
+        sql=(
+            "SELECT id, product_id, fail_reason, attempted_action, attempts, last_error, status, create_time"
+            " FROM pms_es_sync_fail_log WHERE status = 'PENDING'"
+            " ORDER BY id LIMIT %(batch)s"
+        ),
+        params=("batch",),
+        title_tpl="ES 同步失败账未收：商品 {product_id}（attempts={attempts}）",
+        tier="REUSABLE", risk_level=1, repairable=True,
+        impl_ref="Plan1/08 E-1（InternalProductIndexSyncController.java:52 → replayPending）",
+    ),
+    Rule(
+        rule_id="E2", domain="E", incident_type="CANCEL_MESSAGE_NOT_CONSUMED", severity=3,
+        object_name="oms_order", key_field="id", source="alias",
+        sql=None, params=(),
+        title_tpl="取消消息未消费：订单 {order_sn}（A-3 扫描兜底）",
+        tier="REUSABLE", risk_level=1, repairable=True, alias_of="A6",
+        impl_ref="Plan1/08 E-2（DLQ 无消费者，RabbitMqConfig.java:70,152 ⇒ 检测面 = A-3 扫描兜底）",
+    ),
+)
+
+RULES_BY_ID: dict[str, Rule] = {r.rule_id: r for r in RULES}
+
+
+def fingerprint(rule: Rule, row: dict) -> str:
+    """归并指纹 = `{rule_id}:{受影响对象主键}:{对象}`（⛔ 用主键不用 order_sn，02 §1.4）。"""
+    key = row.get(rule.key_field)
+    return f"{rule.rule_id}:{key}:{rule.object_name}"

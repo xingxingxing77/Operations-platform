@@ -34,6 +34,11 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
 # 🔴 2026-09-29 19:1x 清账记录：批71 第四段把 `app.retrieval.*` 五枚（normalize/fusion/cache/embedding/es_hybrid）
 #    经 `service.py` + `/retrieval/search` 接进主干 ⇒ 这五条债已从表里删除。
 #    删之前这条判据**当场红过一次**（"接上了没清账也红"那一头），正是它证明机制有效。
+# 🔴 2026-10-15 MO-M3 登记（MallOps 线）：`app.db_ops` / `app.ops_rules` 目前只被 **CLI 作业**
+#    `jobs/ops_detect.py` 引用，而本判据只扫 `app/` 的 import 图 ⇒ 登记为"欠接线"。
+#    删除条件 = M7 把 `app/routes_ops.py` 经 `include_router` 接进 `app.main` 之后（接线即删，双头都会红提醒）。
+    'app.db_ops': ('批MO-M3', '检测器的库访问层：现只由 jobs/ops_detect.py 引用；M7 routes_ops 接线后删'),
+    'app.ops_rules': ('批MO-M3', '十六格规则注册表：同上，等 M7 的 routes_ops 把它带进 app.main 图'),
 }
 
 

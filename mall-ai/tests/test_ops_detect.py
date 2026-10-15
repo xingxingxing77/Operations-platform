@@ -1,0 +1,438 @@
+# -*- coding: utf-8 -*-
+"""MO-M3a 判据：检测器（卡 M3 · 步骤 2 六组 + 注册表完整性 + 真库档）。
+
+两档设计（与卡面「pytest 全绿含变异」对齐）：
+
+- **纯逻辑档**（永远跑）：注册表完整性 / 十六格冻结清单 / 分流判定 / 指纹 / 配置装载 /
+  `scan` 的 SELECT-only 守卫。不连任何外部依赖。
+- **真库档**（`MALL_OPS_TEST_MYSQL` 缺省即 skip）：A1 扫描命中 / 三分流落库与首批证据 /
+  重复扫归并 detect_count+1 / **并发归并（两线程同指纹 ⇒ 唯一键兜底单行）** /
+  金额不一致建 Critical / **ESCALATED(5) 占坑只归并不新建** / 终态后可再建。
+
+🔴 真库档只认 `MALL_OPS_TEST_MYSQL`（`mysql://user:pw@host:port/db`），且**安全联锁拒绝**指向
+   `mall` 库（那是评测事实源，卡 M3 禁做）。临时库由 `.qoder-tmp/m3/ops_testdb.sh` 起一枚
+   `mysql:8.0` 容器灌 `mall.sql` + `upgrade-ops-tables.sql`（零 DROP、幂等）得到。
+   每条用例在 teardown 删净自造行（事件/证据/订单），保证同批多次复跑不串。
+
+批级变异（不在本文件、由收口脚本执行并留 sha256 回读）：
+  M-A 摘 upsert 的 1062 归并分支 ⇒ 重复扫/并发两条红；M-B `ACTIVE_STATUSES` 摘 5 ⇒ ESCALATED 红；
+  M-C `classify` 金额比较取反 ⇒ 三分流红；M-D（DB 级）`DROP INDEX uk_ops_incident_fp_active`
+  ⇒ 并发那条双行红（临时容器上做，做完还原）。
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+import threading
+import time
+
+import pytest
+
+from app import db_ops, ops_rules
+from app.config import parse_config
+from jobs import ops_detect
+
+# ---------------------------------------------------------------------------
+# 纯逻辑档
+# ---------------------------------------------------------------------------
+
+#: 十六格冻结清单（卡 M3 判据：A2/A4/A5/A6/B3/B4/C1/C2/C4/D1/D3/D5/D6/E1/E2 + 原 A1）
+FROZEN_RULE_IDS = {
+    "A1", "A2", "A4", "A5", "A6", "B3", "B4", "C1", "C2", "C4",
+    "D1", "D3", "D5", "D6", "E1", "E2",
+}
+
+#: ops_reader 的授权表清单（M1 · 03 §5 G-01..G-11 的十一张）——
+#: 规则的 SELECT 只能落在这些表上；引用未授权表必须走 needs_grant 而不是硬闯 1142。
+GRANTED_TABLES = {
+    "ops_incident", "ops_incident_evidence", "ops_diagnosis_run", "ops_fault_injection",
+    "oms_order", "oms_order_item", "oms_order_operate_history", "oms_order_return_apply",
+    "pms_sku_stock", "pms_es_sync_fail_log", "pms_comment_ai_fail_log",
+}
+
+VALID_TIERS = {"REUSABLE", "NEEDS-GUARD", "NEEDS-API", "READ-ONLY"}
+VALID_SOURCES = {"sql", "http", "alias", "needs_grant"}
+
+
+def test_registry_is_the_frozen_sixteen():
+    ids = {r.rule_id for r in ops_rules.RULES}
+    assert ids == FROZEN_RULE_IDS, f"注册表与冻结清单不一致：缺失 {FROZEN_RULE_IDS - ids}，多出 {ids - FROZEN_RULE_IDS}"
+    assert {r.domain for r in ops_rules.RULES} == {"A", "B", "C", "D", "E"}
+    assert len(ops_rules.RULES) == len(ids), "rule_id 重复"
+
+
+def test_registry_fields_complete_and_sql_is_readonly():
+    import re
+    for rule in ops_rules.RULES:
+        assert rule.incident_type, f"{rule.rule_id} 缺 incident_type"
+        assert 1 <= rule.severity <= 4, f"{rule.rule_id} severity 越界"
+        assert rule.tier in VALID_TIERS, f"{rule.rule_id} tier 非四档词表：{rule.tier}"
+        assert 0 <= rule.risk_level <= 3, f"{rule.rule_id} risk_level 越界"
+        assert rule.impl_ref, f"{rule.rule_id} 缺 impl_ref（卡判据①：⛔ 无 impl_ref 不许进注册表）"
+        assert rule.source in VALID_SOURCES, f"{rule.rule_id} source 未知：{rule.source}"
+        assert rule.key_field, f"{rule.rule_id} 缺 key_field（指纹第二段）"
+        if rule.source == "sql":
+            sql = rule.sql or ""
+            head = sql.lstrip().upper()
+            assert head.startswith("SELECT"), f"{rule.rule_id} 的 SQL 不是只读 SELECT"
+            for bad in ("INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE"):
+                assert not re.search(rf"\b{bad}\b", sql.upper()), \
+                    f"{rule.rule_id} 的 SQL 出现写/DDL 关键词 {bad}"
+            placeholders = set()
+            rest = sql
+            while "%(" in rest:
+                rest = rest.split("%(", 1)[1]
+                name, rest = rest.split(")", 1)
+                placeholders.add(name)
+            assert placeholders == set(rule.params), \
+                f"{rule.rule_id} 占位符 {placeholders} 与 params {rule.params} 不一致"
+            tables = set(re.findall(r"(?:FROM|JOIN)\s+([a-z_][a-z0-9_]*)", sql))
+            off = tables - GRANTED_TABLES
+            assert not off, f"{rule.rule_id} 引用了未授权表 {off}（应登记 needs_grant 而不是硬闯 1142）"
+        else:
+            assert rule.sql is None, f"{rule.rule_id} 非 sql 源不应带 SQL"
+
+
+def test_needs_grant_and_alias_are_frozen():
+    needs_grant = {r.rule_id for r in ops_rules.RULES if r.source == "needs_grant"}
+    # C2/D3/D5：现仓 ops_reader 无 sms_flash_promotion_product_relation / sms_coupon_history /
+    # ums_member 的 SELECT（1142 是 M1 的验收负向）⇒ 只登记、不硬闯。扩授权走 D92 另批。
+    assert needs_grant == {"C2", "D3", "D5"}
+    for rule in ops_rules.RULES:
+        if rule.source == "needs_grant":
+            assert "授权" in rule.impl_ref or "grant" in rule.impl_ref.lower()
+    aliases = {r.rule_id: r.alias_of for r in ops_rules.RULES if r.source == "alias"}
+    assert aliases == {"E2": "A6"}, "E2（取消消息未消费）= A6 扫描兜底，08 E-2 自述经 A-3"
+
+
+def test_classify_three_way_and_edges():
+    c = ops_detect.classify
+    v = c("TRADE_SUCCESS", "99.00", "99.00")
+    assert (v.kind, v.incident_type, v.severity) == ("anomaly", "PAY_ORDER_MISMATCH", 2)
+    v = c("TRADE_SUCCESS", "98.99", "99.00")
+    assert (v.kind, v.incident_type, v.severity) == ("anomaly", "PAY_AMOUNT_MISMATCH", 1)
+    assert c("WAIT_BUYER_PAY", "99.00", "99.00").kind == "normal"
+    assert c("TRADE_CLOSED", "99.00", "99.00").kind == "normal"
+    assert c("TRADE_FINISHED", "99.00", "99.00").kind == "unknown"
+    assert c("TRADE_SUCCESS", None, "99.00").kind == "unknown"
+    assert c("TRADE_SUCCESS", "not-a-number", "99.00").kind == "unknown"
+    assert c("TRADE_SUCCESS", "99.00", None).kind == "unknown"
+
+
+def test_fingerprint_shape_uses_primary_key():
+    row = {"id": 1024}
+    fp = ops_rules.fingerprint(ops_rules.RULES_BY_ID["A1"], row)
+    assert fp == "A1:1024:oms_order"
+    c1 = ops_rules.fingerprint(ops_rules.RULES_BY_ID["C1"], {"skuId": 98})
+    assert c1 == "C1:98:pms_sku_stock"
+
+
+class _FakeConn:
+    """只给 scan 的守卫挡箭用：真连接不会被触达。"""
+
+    def cursor(self):  # pragma: no cover - 不应发生
+        raise AssertionError("非 SELECT 输入必须死在守卫上，不该碰连接")
+
+
+def test_scan_refuses_non_select():
+    fake = _FakeConn()
+    with pytest.raises(ValueError):
+        db_ops.scan(fake, "UPDATE oms_order SET status = 1", {})
+
+
+def test_config_ops_keys_parse_with_defaults():
+    yaml_text = (
+        "mall:\n"
+        "  ai:\n"
+        "    llm:\n"
+        "      base-url: http://llm.invalid/v1\n"
+        "      model: m\n"
+        "    portal:\n"
+        "      base-url: http://portal.invalid\n"
+        "  ops:\n"
+        "    detect:\n"
+        "      grace-minutes: 45\n"
+    )
+    env = {"MALL_AI_LLM_API_KEY": "k", "MALL_AI_INTERNAL_TOKEN": "t"}
+    s = parse_config(yaml_text, env=env)
+    assert s.ops_detect_grace_minutes == 45
+    assert s.ops_detect_batch == 200
+    assert s.ops_detect_timeout_minutes == 120  # 与 oms_order_setting.normal_order_overtime 现读相等
+    assert s.ops_detect_low_stock_threshold == 10
+    assert s.ops_db_host == "127.0.0.1" and s.ops_db_port == 3307 and s.ops_db_name == "mall"
+
+
+# ---------------------------------------------------------------------------
+# 真库档
+# ---------------------------------------------------------------------------
+
+TEST_URL_ENV = "MALL_OPS_TEST_MYSQL"
+
+
+def _live_config() -> db_ops.DbConfig:
+    url = os.environ.get(TEST_URL_ENV, "").strip()
+    if not url:
+        pytest.skip(f"未提供 {TEST_URL_ENV}（真库档只在临时容器上跑；见 .qoder-tmp/m3/ops_testdb.sh）")
+    cfg = db_ops.DbConfig.from_mysql_url(url)
+    assert ("test" in cfg.database) or cfg.database.endswith("_it"), \
+        f"拒绝对非测试库跑真库档：{cfg.database}"
+    return cfg
+
+
+@pytest.fixture(scope="module")
+def live_cfg():
+    return _live_config()
+
+
+@pytest.fixture()
+def live(live_cfg):
+    """reader/writer 一对 + `made` 清账本（teardown 删净本用例自造的事件/证据/订单）。"""
+    reader = db_ops.open_reader(live_cfg)
+    writer = db_ops.open_writer(live_cfg)
+    made = {"orders": [], "fps": []}
+    yield reader, writer, made
+    try:
+        for oid in made["orders"]:
+            made["fps"].append(f"A1:{oid}:oms_order")
+        with writer.cursor() as cur:
+            for fp in made["fps"]:
+                cur.execute("SELECT id FROM ops_incident WHERE fingerprint = %s", (fp,))
+                ids = [r["id"] for r in cur.fetchall()]
+                for iid in ids:
+                    cur.execute("DELETE FROM ops_incident_evidence WHERE incident_id = %s", (iid,))
+                cur.execute("DELETE FROM ops_incident WHERE fingerprint = %s", (fp,))
+            for oid in made["orders"]:
+                cur.execute("DELETE FROM oms_order WHERE id = %s", (oid,))
+    finally:
+        reader.close()
+        writer.close()
+
+
+_NONCE = f"{int(time.time()) % 10_000_000:07d}"
+
+
+def _new_sn(tag: str) -> str:
+    return f"MO-M3A-{_NONCE}-{tag}"
+
+
+def _insert_order(writer, made, *, sn: str, status: int = 0, pay_type: int = 1,
+                  pay_amount: str = "99.00", hours_ago: int = 2, order_type: int = 0,
+                  delete_status: int = 0) -> int:
+    with writer.cursor() as cur:
+        cur.execute(
+            "INSERT INTO oms_order (member_id, order_sn, create_time, total_amount, pay_amount,"
+            " pay_type, status, order_type, delete_status, receiver_name, receiver_phone)"
+            " VALUES (1, %s, NOW() - INTERVAL %s HOUR, %s, %s, %s, %s, %s, %s, 'MO-M3A', '1')",
+            (sn, hours_ago, pay_amount, pay_amount, pay_type, status, order_type, delete_status))
+        oid = cur.lastrowid
+    made["orders"].append(oid)
+    return oid
+
+
+def _incident_rows(conn, fingerprint: str) -> list[dict]:
+    with conn.cursor() as cur:
+        cur.execute("SELECT id, status, detect_count, type, severity, order_id FROM ops_incident"
+                    " WHERE fingerprint = %s ORDER BY id", (fingerprint,))
+        return list(cur.fetchall())
+
+
+def _evidence_count(conn, incident_id: int) -> int:
+    with conn.cursor() as cur:
+        cur.execute("SELECT COUNT(*) AS n FROM ops_incident_evidence WHERE incident_id = %s",
+                    (incident_id,))
+        return cur.fetchone()["n"]
+
+
+class _StubPortal:
+    """伪查单通道：按 orderSn 返回预置事实（同 B1 形状）。"""
+
+    def __init__(self, by_sn: dict[str, ops_detect.QueryFact]):
+        self.by_sn = by_sn
+        self.calls = 0
+
+    def __call__(self, order_id: int, order_sn: str) -> ops_detect.QueryFact:
+        self.calls += 1
+        return self.by_sn.get(
+            order_sn,
+            ops_detect.QueryFact(ok=False, detail="stub 无此单（失败关闭）"))
+
+
+def _fact(status: str, amount: str, *, ok: bool = True) -> ops_detect.QueryFact:
+    return ops_detect.QueryFact(ok=ok, trade_status=status, amount=amount,
+                                channel="local_stub",
+                                queried_at=dt.datetime.now().isoformat(timespec="seconds"))
+
+
+def _params(grace: int = 30, timeout: int = 120, batch: int = 500, **kw) -> dict:
+    base = {"grace": grace, "timeout": timeout, "batch": batch,
+            "overdue_days": 3, "unknown_hours": 24, "threshold": 10}
+    base.update(kw)
+    return base
+
+
+def test_a1_scan_hit(live):
+    reader, writer, made = live
+    sn = _new_sn("scan")
+    oid = _insert_order(writer, made, sn=sn)
+    rows = db_ops.scan(reader, ops_rules.RULES_BY_ID["A1"].sql, _params())
+    assert any(r["id"] == oid and r["order_sn"] == sn for r in rows), "A1 必须扫到刚落的分裂单"
+    # 阳性对照的另一半：新单（未过宽限窗）不得进扫描集
+    sn_new = _new_sn("fresh")
+    _insert_order(writer, made, sn=sn_new, hours_ago=0)
+    rows2 = db_ops.scan(reader, ops_rules.RULES_BY_ID["A1"].sql, _params())
+    assert not any(r["order_sn"] == sn_new for r in rows2), "宽限窗内的单不是异常"
+
+
+def test_split_success_match_creates_incident_with_two_evidence(live):
+    reader, writer, made = live
+    sn = _new_sn("ok")
+    oid = _insert_order(writer, made, sn=sn, pay_amount="99.00")
+    portal = _StubPortal({sn: _fact("TRADE_SUCCESS", "99.00")})
+    report = ops_detect.run_detection(reader, writer, portal,
+                                      rule_ids=["A1"], params=_params())
+    rr = report.by_rule("A1")
+    assert (rr.scanned, rr.created, rr.merged, rr.normal, rr.unknown, rr.failed) == (1, 1, 0, 0, 0, 0)
+    inc = _incident_rows(reader, f"A1:{oid}:oms_order")[0]
+    assert (inc["type"], inc["severity"], inc["order_id"]) == ("PAY_ORDER_MISMATCH", 2, oid)
+    assert _evidence_count(reader, inc["id"]) == 2, "首批证据 = 扫描读数 + 查单读数"
+
+
+def test_split_waiting_closed_and_failure_create_nothing(live):
+    reader, writer, made = live
+    sn_wait = _new_sn("wait")
+    sn_closed = _new_sn("closed")
+    sn_fail = _new_sn("fail")
+    ids = {
+        sn_wait: _insert_order(writer, made, sn=sn_wait),
+        sn_closed: _insert_order(writer, made, sn=sn_closed),
+        sn_fail: _insert_order(writer, made, sn=sn_fail),
+    }
+    portal = _StubPortal({
+        sn_wait: _fact("WAIT_BUYER_PAY", "99.00"),
+        sn_closed: _fact("TRADE_CLOSED", "99.00"),
+        sn_fail: ops_detect.QueryFact(ok=False, detail="channel unavailable"),
+    })
+    report = ops_detect.run_detection(reader, writer, portal,
+                                      rule_ids=["A1"], params=_params())
+    rr = report.by_rule("A1")
+    assert rr.scanned == 3 and rr.created == 0 and rr.merged == 0
+    assert rr.normal == 2, "等待付款与已关闭都是正常态，零事件"
+    assert rr.failed == 1, "查单失败计扫描失败（fail-closed），不建事件"
+    for sn, oid in ids.items():
+        assert _incident_rows(reader, f"A1:{oid}:oms_order") == [], f"{sn} 不该有事件"
+
+
+def test_amount_mismatch_creates_critical(live):
+    reader, writer, made = live
+    sn = _new_sn("amt")
+    oid = _insert_order(writer, made, sn=sn, pay_amount="99.00")
+    portal = _StubPortal({sn: _fact("TRADE_SUCCESS", "98.99")})
+    ops_detect.run_detection(reader, writer, portal, rule_ids=["A1"], params=_params())
+    inc = _incident_rows(reader, f"A1:{oid}:oms_order")[0]
+    assert (inc["type"], inc["severity"]) == ("PAY_AMOUNT_MISMATCH", 1)
+
+
+def test_repeat_scan_merges_detect_count(live):
+    reader, writer, made = live
+    sn = _new_sn("merge")
+    oid = _insert_order(writer, made, sn=sn)
+    portal = _StubPortal({sn: _fact("TRADE_SUCCESS", "99.00")})
+    r1 = ops_detect.run_detection(reader, writer, portal, rule_ids=["A1"], params=_params())
+    r2 = ops_detect.run_detection(reader, writer, portal, rule_ids=["A1"], params=_params())
+    assert (r1.by_rule("A1").created, r1.by_rule("A1").merged) == (1, 0)
+    assert (r2.by_rule("A1").created, r2.by_rule("A1").merged) == (0, 1)
+    rows = _incident_rows(reader, f"A1:{oid}:oms_order")
+    assert len(rows) == 1 and rows[0]["detect_count"] == 2
+
+
+def test_concurrent_merge_single_row(live_cfg):
+    """两线程同指纹并发 ⇒ fingerprint_active 唯一键兜底只建一行（批级变异 M-D：摘唯一键 ⇒ 双行红）。"""
+    reader = db_ops.open_reader(live_cfg)
+    writer1 = db_ops.open_writer(live_cfg)
+    writer2 = db_ops.open_writer(live_cfg)
+    fp = f"A1:{_NONCE}777:oms_order"
+    barrier = threading.Barrier(2)
+    results: list[tuple[int, bool]] = []
+    lock = threading.Lock()
+
+    def _worker(conn):
+        barrier.wait()
+        r = db_ops.upsert_incident(conn, fingerprint=fp, incident_type="PAY_ORDER_MISMATCH",
+                                   severity=2, order_id=777, order_sn=None,
+                                   title="并发归并判据")
+        with lock:
+            results.append(r)
+
+    try:
+        t1 = threading.Thread(target=_worker, args=(writer1,))
+        t2 = threading.Thread(target=_worker, args=(writer2,))
+        t1.start(); t2.start(); t1.join(); t2.join()
+        rows = _incident_rows(reader, fp)
+        assert len(rows) == 1, "唯一键兜底失败：同指纹出现双行"
+        assert rows[0]["detect_count"] == 2
+        assert results[0][0] == results[1][0], "两线程必须归并到同一枚事件"
+        assert sorted(r[1] for r in results) == [False, True], "恰一枚 created、一枚 merged"
+    finally:
+        with writer1.cursor() as cur:
+            cur.execute("SELECT id FROM ops_incident WHERE fingerprint = %s", (fp,))
+            ids = [r["id"] for r in cur.fetchall()]
+            for iid in ids:
+                cur.execute("DELETE FROM ops_incident_evidence WHERE incident_id = %s", (iid,))
+            cur.execute("DELETE FROM ops_incident WHERE fingerprint = %s", (fp,))
+        reader.close(); writer1.close(); writer2.close()
+
+
+def test_escalated_occupies_active_slot(live):
+    """v1.12：ESCALATED(5) 计入活动集 ⇒ 同指纹再检出只归并（批级变异 M-B：摘 5 ⇒ 双行红）。"""
+    reader, writer, made = live
+    fp = f"A1:{_NONCE}888:oms_order"
+    made["fps"].append(fp)
+    with writer.cursor() as cur:
+        cur.execute(
+            "INSERT INTO ops_incident (incident_no, fingerprint, type, severity, status,"
+            " title, detected_at, last_seen_at, detect_count) VALUES (%s, %s, 'PAY_ORDER_MISMATCH',"
+            " 2, 5, '升级中的事件', NOW(), NOW(), 1)",
+            (db_ops.new_incident_no(), fp))
+    incident_id, created = db_ops.upsert_incident(
+        writer, fingerprint=fp, incident_type="PAY_ORDER_MISMATCH", severity=2,
+        order_id=888, order_sn=None, title="再检出")
+    assert created is False, "ESCALATED 期间同指纹必须归并"
+    rows = _incident_rows(reader, fp)
+    assert len(rows) == 1 and rows[0]["id"] == incident_id
+    assert rows[0]["detect_count"] == 2
+
+
+def test_terminal_slot_reopens_for_new_incident(live):
+    """转终态（RESOLVED=4）后生成列置 NULL ⇒ 同指纹允许新建。"""
+    reader, writer, made = live
+    fp = f"A1:{_NONCE}999:oms_order"
+    made["fps"].append(fp)
+    with writer.cursor() as cur:
+        cur.execute(
+            "INSERT INTO ops_incident (incident_no, fingerprint, type, severity, status,"
+            " title, detected_at, resolved_at, detect_count) VALUES (%s, %s, 'PAY_ORDER_MISMATCH',"
+            " 2, 4, '已解决的历史事件', NOW(), NOW(), 1)",
+            (db_ops.new_incident_no(), fp))
+    incident_id, created = db_ops.upsert_incident(
+        writer, fingerprint=fp, incident_type="PAY_ORDER_MISMATCH", severity=2,
+        order_id=999, order_sn=None, title="终态后再检出")
+    assert created is True, "终态占坑必须释放，允许新建"
+    rows = _incident_rows(reader, fp)
+    assert len(rows) == 2 and rows[0]["status"] == 4, "历史终态行仍在"
+    assert incident_id == rows[1]["id"] != rows[0]["id"], "新事件必须是另一行"
+
+
+def test_all_sql_rules_execute_on_fixture_db(live):
+    """每条 sql 源规则的真实 SQL 必须能在真 schema 上执行（防占位符/表名漂移）。"""
+    reader, writer, made = live
+    portal = _StubPortal({})  # A1 无单可扫/全按失败关闭走，不影响其它规则
+    report = ops_detect.run_detection(reader, writer, portal, params=_params())
+    for rule in ops_rules.RULES:
+        rr = report.by_rule(rule.rule_id)
+        assert rr is not None, f"{rule.rule_id} 无报告"
+        if rule.source == "sql":
+            assert rr.status == "ok", f"{rule.rule_id} 规则执行失败：{rr.note}"
+    # 非 sql 源必须显式可见（alias / needs_grant 不算失败，但要出现在报告里）
+    assert report.by_rule("E2").status == "alias"
+    assert report.by_rule("C2").status == "needs_grant"

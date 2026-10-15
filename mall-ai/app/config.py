@@ -97,6 +97,17 @@ OPTIONAL_KEYS = (
     # （30 天远超任何一轮对话的续问间隔）也不许"没配就不删"—— 不删才是无声的无界 PII 堆积。
     "mall.ai.checkpoint.retention-days",
     "mall.ai.checkpoint.sweep-interval-seconds",
+    # MO-M3（卡 M3）：检测器阈值/窗口/批次 + 本机库落点。🔴 全是**闸类**配置（缺省即默认值，⛔ 不许因此起不来）；
+    # 口令类（ops_reader/ops_writer）⛔ 不进这里 —— 只走环境变量（同 ENV_KEY_SOURCE 纪律，见 app/db_ops.py）。
+    "mall.ops.detect.grace-minutes",
+    "mall.ops.detect.batch",
+    "mall.ops.detect.timeout-minutes",
+    "mall.ops.detect.return-overdue-days",
+    "mall.ops.detect.refund-unknown-hours",
+    "mall.ops.detect.low-stock-threshold",
+    "mall.ops.db.host",
+    "mall.ops.db.port",
+    "mall.ops.db.name",
 )
 
 
@@ -171,6 +182,19 @@ class Settings:
     # 批256 checkpoint 保留期两枚（见 OPTIONAL_KEYS 那段注释：0 = 关闭，缺省 30 天 / 一天一扫）。
     checkpoint_retention_days: int = 30
     checkpoint_sweep_interval_seconds: float = 86_400.0
+    # MO-M3 检测器（`jobs/ops_detect.py`）：阈值/窗口/批次 —— 都是「闸」不是凭据，缺省即生效值。
+    # grace 30min 照 02 §1.2；timeout 120min = `oms_order_setting.normal_order_overtime` 的现读值
+    # （ops_reader 无该表授权 ⇒ 用配置解耦，⛔ 不硬编码进 SQL）。
+    ops_detect_grace_minutes: int = 30
+    ops_detect_batch: int = 200
+    ops_detect_timeout_minutes: int = 120
+    ops_detect_return_overdue_days: int = 3
+    ops_detect_refund_unknown_hours: int = 24
+    ops_detect_low_stock_threshold: int = 10
+    # 本机库落点（非口令；host/port 与本仓 22 处 localhost:<port> 同号口径）
+    ops_db_host: str = "127.0.0.1"
+    ops_db_port: int = 3307
+    ops_db_name: str = "mall"
 
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
@@ -322,6 +346,16 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         # 批256 保留期两枚（缺省 30 / 86400 = 未配也照样有保留档，理由见 OPTIONAL_KEYS 那段）。
         checkpoint_retention_days=_int_or(tree, "mall.ai.checkpoint.retention-days", 30),
         checkpoint_sweep_interval_seconds=_float_or(tree, "mall.ai.checkpoint.sweep-interval-seconds", 86_400.0),
+        # MO-M3 检测器（见 Settings 那段注释；⛔ 口令不在这里）
+        ops_detect_grace_minutes=_int_or(tree, "mall.ops.detect.grace-minutes", 30),
+        ops_detect_batch=_int_or(tree, "mall.ops.detect.batch", 200),
+        ops_detect_timeout_minutes=_int_or(tree, "mall.ops.detect.timeout-minutes", 120),
+        ops_detect_return_overdue_days=_int_or(tree, "mall.ops.detect.return-overdue-days", 3),
+        ops_detect_refund_unknown_hours=_int_or(tree, "mall.ops.detect.refund-unknown-hours", 24),
+        ops_detect_low_stock_threshold=_int_or(tree, "mall.ops.detect.low-stock-threshold", 10),
+        ops_db_host=(_optional(tree, "mall.ops.db.host") or "127.0.0.1"),
+        ops_db_port=_int_or(tree, "mall.ops.db.port", 3307),
+        ops_db_name=(_optional(tree, "mall.ops.db.name") or "mall"),
     )
 
 

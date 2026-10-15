@@ -13,6 +13,10 @@ langchain-openai>=1.5,<1.6
 PyYAML>=6.0,<7
 pytest>=9.1,<9.2
 pytest-asyncio>=1.4,<1.5
+# MO-M3（卡 M3 · 检测器）：mall-ai 首个 MySQL 直连客户端（00 §4 的唯一预授权依赖：mall-ai 加 PyMySQL）。
+# 🔴 只走 TLS 连接 —— MySQL8 的 caching_sha2_password 在安全信道上免 cryptography 包（卡禁做：PyMySQL 以外依赖）；
+#    连接形状与理由见 app/db_ops.py 头注。⛔ 它不引入任何业务表写路径（ops_writer 只碰 ops_* 表）。
+PyMySQL>=1.1,<1.2
 # 批132（乙）：trace 上报的观测面。pin 在**实测过的那一发**上（探针③ 的读数就来自 4.15.4：
 # `from langfuse.decorators import observe` 已 ModuleNotFoundError、只有顶层 `observe` 可用，
 # 且 trace id 形状是 32 位小写十六进制）⇒ ⛔ 别说升就升，v4 内 API 面已经动过（类上没有 start_span）。
