@@ -171,11 +171,12 @@ def _process_hit(rule: Rule, row: dict, portal_query, writer,
         order_id=int(row["id"]) if rule.object_name == "oms_order" else
         (int(row["order_id"]) if "order_id" in row else None),
         order_sn=row.get("order_sn"))
-    for source_type, reference_id, payload in evidences:
-        db_ops.append_evidence(writer, incident_id=incident_id, source_type=source_type,
-                               reference_id=reference_id, payload=payload)
     if created:
         rr.created += 1
+        # 首批证据只在新建时落（02 §1.5）；合并分支拿不到 id（ops_writer 对 ops_incident 无 SELECT）
+        for source_type, reference_id, payload in evidences:
+            db_ops.append_evidence(writer, incident_id=incident_id, source_type=source_type,
+                                   reference_id=reference_id, payload=payload)
     else:
         rr.merged += 1
 

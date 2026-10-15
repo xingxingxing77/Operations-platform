@@ -314,6 +314,12 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
 INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-20', "GRANT INSERT (incident_no, fingerprint, type, severity, order_id, order_sn, title, detected_at, source) ON mall.ops_incident TO 'ops_writer'@'%'"),
  ('grant', 'G-21', "GRANT UPDATE (last_seen_at, detect_count) ON mall.ops_incident TO 'ops_writer'@'%'"),
+ -- 🔴 MO-M3d（D92 第四轮）授权修缺：MySQL 的 UPDATE 还要**读 WHERE 列**的 SELECT，而 G-21 只授了 UPDATE
+ --    ⇒ 真账号实测归并报 `1143 SELECT ... for column 'fingerprint'`（G-21 因此不可用）。补三列 SELECT，⛔ 不放开整表；
+ --    三列 = WHERE 的 fingerprint/status + **SET 自读的 detect_count**（`detect_count = detect_count + 1` 的读取侧也要 SELECT；
+ --    首发只补两列后仍报 `1143 ... for column 'detect_count'`，同轮补第三列）。
+ --    「读得到 ≠ 写得动」：status 的 Insert/Update 仍是 absent（下表三行 present 就是阳性对照）。
+ ('grant', 'G-52', "GRANT SELECT (fingerprint, status, detect_count) ON mall.ops_incident TO 'ops_writer'@'%'"),
  ('grant', 'G-22', "GRANT SELECT, INSERT ON mall.ops_incident_evidence TO 'ops_writer'@'%'"),
  ('grant', 'G-23', "GRANT SELECT ON mall.ops_diagnosis_run TO 'ops_writer'@'%'"),
  ('grant', 'G-24', "GRANT INSERT (incident_id, hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, model_version) ON mall.ops_diagnosis_run TO 'ops_writer'@'%'"),
@@ -1491,6 +1497,8 @@ SELECT User, Host, DEFAULT_ROLE_USER, DEFAULT_ROLE_HOST FROM mysql.default_roles
 --     `mysql.tables_priv` 才把两级分开存：表级在 `Table_priv` 集合里、列级的存在 `mysql.columns_priv`（= I_S.COLUMN_PRIVILEGES）里，
 --     而 `Column_priv` 集合只是「这张表上有哪些权限走过列级」的摘要、⛔ 不带列名 ⇒ 拿它判某一列会误报（本批第一版就栽在这，39 行假 FAIL）。
 --   所以本段：某一列某一条通道看 `COLUMN_PRIVILEGES`（03 §5.2-1 点名的那张），表级兜底只看 `mysql.tables_priv.Table_priv`。
+--   🔴 MO-M3d 追加（2026-10-15）：incident 的两列 SELECT 是**归并 UPDATE 的前置**（WHERE 列需 SELECT，G-52 补）——
+--      加它们不破任何既有 absent 断言（同列不同 pchannel：读得到 ≠ 写得动），下表两行 present 即其阳性对照。
 DROP TEMPORARY TABLE IF EXISTS `mall`.`ops_priv_map_tmp`;
 CREATE TEMPORARY TABLE `mall`.`ops_priv_map_tmp` (
   grantee VARCHAR(64), table_name VARCHAR(64), column_name VARCHAR(64),
@@ -1537,6 +1545,11 @@ INSERT INTO `mall`.`ops_priv_map_tmp` (grantee, table_name, column_name, pchanne
  -- incident：mall-ai 改不动 status；admin 走列级 UPDATE（03 §5 v1.16 定界，⛔ 推广到别的表）
  ('ops_writer','ops_incident','status','Insert','absent','DDL 默认 1 OPEN'),
  ('ops_writer','ops_incident','status','Update','absent','ops_writer_admin 的列级 UPDATE（G-42）'),
+ -- 🔴 MO-M3d（D92 第四轮）：G-21 归并 UPDATE 的 WHERE 列需 SELECT 才能用 —— 三行 present 是阳性对照，
+ --    与上面两条 absent 并存不矛盾（同一列，读得到 ≠ 写得动；pchannel 分开）。
+ ('ops_writer','ops_incident','fingerprint','Select','present','G-52（归并 UPDATE 的 WHERE 列前置）'),
+ ('ops_writer','ops_incident','status','Select','present','G-52（同上；⛔ 与上面 status 的 Insert/Update=absent 并存）'),
+ ('ops_writer','ops_incident','detect_count','Select','present','G-52（SET 自读：detect_count=detect_count+1 的读侧）'),
  ('ops_writer_admin','ops_incident','status','Update','present','G-42（incident 不承担审批/预算语义）'),
  -- admin：plan 无任何写pchannel；execution 冻结列不可改、但 INSERT 时写得进
  ('ops_writer_admin','ops_repair_plan','status','Update','absent','ops_plan_transition / ops_approve_plan'),

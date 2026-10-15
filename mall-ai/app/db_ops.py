@@ -107,22 +107,22 @@ def open_writer(cfg: DbConfig) -> pymysql.connections.Connection:
 
 
 # ---------------------------------------------------------------------------
-# 白名单模板（数得清的三条写入语句 + 一条复核读）
+# 白名单模板（数得清的两条写入语句；列清单 = M1 授权面本身，⛔ 多一列就 1143）
 # ---------------------------------------------------------------------------
 
+#: 🔴 列清单逐字 = `upgrade-ops-user.sql` G-20 的列级 INSERT 授权（9 列）。三个**授权外列**：
+#: `status`/`last_seen_at`/`detect_count` —— status 取 DDL 默认 1（OPEN），另两列建行时为空/默认，
+#: 首次归并时由 G-21 的列级 UPDATE 补。本批现场演示在真账号上现抓过一版多带 `status` 的 1143。
 SQL_INCIDENT_INSERT = (
-    "INSERT INTO ops_incident (incident_no, fingerprint, type, severity, status, order_id,"
-    " order_sn, title, detected_at, last_seen_at, detect_count, source)"
-    " VALUES (%s, %s, %s, %s, 1, %s, %s, %s, NOW(), NOW(), 1, 1)")
+    "INSERT INTO ops_incident (incident_no, fingerprint, type, severity, order_id, order_sn,"
+    " title, detected_at, source)"
+    " VALUES (%s, %s, %s, %s, %s, %s, %s, NOW(), 1)")
 
-#: 归并只碰 `last_seen_at`/`detect_count` 两列；活动集 `status IN (…)` 由 `ACTIVE_STATUSES` 生成
+#: 归并只碰 `last_seen_at`/`detect_count` 两列（= G-21 的列级 UPDATE 授权面）；
+#: 活动集 `status IN (…)` 由 `ACTIVE_STATUSES` 生成
 SQL_INCIDENT_MERGE_TPL = (
     "UPDATE ops_incident SET last_seen_at = NOW(), detect_count = detect_count + 1"
     " WHERE fingerprint = %s AND status IN ({statuses})")
-
-SQL_INCIDENT_PICK_ACTIVE = (
-    "SELECT id FROM ops_incident WHERE fingerprint = %s AND status IN ({statuses})"
-    " ORDER BY id DESC LIMIT 1")
 
 SQL_EVIDENCE_INSERT = (
     "INSERT INTO ops_incident_evidence (incident_id, source_type, reference_id, payload,"
@@ -151,17 +151,20 @@ def scan(conn: pymysql.connections.Connection, sql: str, params: dict) -> list[d
 def upsert_incident(conn: pymysql.connections.Connection, *, fingerprint: str,
                     incident_type: str, severity: int, title: str,
                     order_id: int | None = None, order_sn: str | None = None,
-                    dedup_statuses: tuple[int, ...] | None = None) -> tuple[int, bool]:
+                    dedup_statuses: tuple[int, ...] | None = None) -> tuple[int | None, bool]:
     """建/归并事件：返回 `(incident_id, created)`。
 
     并发与并发的兜底全在数据库：同指纹撞 `uk_ops_incident_fp_active`（1062）⇒ 归并
     （`last_seen_at`/`detect_count`）；活动坑刚被让出（归并 0 行）⇒ 重试插入。
     事件号撞 `uk_ops_incident_no` ⇒ 重生成（决策 1.1：≤5 次后报错留审计）。
+
+    🔴 **合并分支的 id 是 None**：`ops_writer` 对 `ops_incident` **没有 SELECT 授权**
+    （G-20/G-21 只有列级 INSERT/UPDATE）⇒ 归并不回查 id；证据只在**新建**时落
+    （02 §1.5「首批证据」语义）。建行分支的 id 来自 `lastrowid`，不需要 SELECT。
     """
     statuses = tuple(dedup_statuses if dedup_statuses is not None else ops_rules.ACTIVE_STATUSES)
     status_list = ", ".join(str(int(s)) for s in statuses)
     merge_sql = SQL_INCIDENT_MERGE_TPL.format(statuses=status_list)
-    pick_sql = SQL_INCIDENT_PICK_ACTIVE.format(statuses=status_list)
 
     for _ in range(6):
         try:
@@ -176,9 +179,7 @@ def upsert_incident(conn: pymysql.connections.Connection, *, fingerprint: str,
                 with conn.cursor() as cur:
                     cur.execute(merge_sql, (fingerprint,))
                     if cur.rowcount == 1:
-                        cur.execute(pick_sql, (fingerprint,))
-                        row = cur.fetchone()
-                        return int(row["id"]), False
+                        return None, False
                 # 0 行 = 活动坑恰在此时被让出（转终态）⇒ 重试插入
                 continue
             if code == 1062 and "uk_ops_incident_no" in message:

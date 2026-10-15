@@ -371,8 +371,12 @@ def test_concurrent_merge_single_row(live_cfg):
         rows = _incident_rows(reader, fp)
         assert len(rows) == 1, "唯一键兜底失败：同指纹出现双行"
         assert rows[0]["detect_count"] == 2
-        assert results[0][0] == results[1][0], "两线程必须归并到同一枚事件"
-        assert sorted(r[1] for r in results) == [False, True], "恰一枚 created、一枚 merged"
+        created_flags = sorted(r[1] for r in results)
+        assert created_flags == [False, True], "恰一枚 created、一枚 merged"
+        merged_side = next(r for r in results if not r[1])
+        created_side = next(r for r in results if r[1])
+        assert merged_side[0] is None, "合并分支不回查 id（ops_writer 无 SELECT）"
+        assert created_side[0] == rows[0]["id"], "建行分支的 id 来自 lastrowid"
     finally:
         with writer1.cursor() as cur:
             cur.execute("SELECT id FROM ops_incident WHERE fingerprint = %s", (fp,))
@@ -398,8 +402,9 @@ def test_escalated_occupies_active_slot(live):
         writer, fingerprint=fp, incident_type="PAY_ORDER_MISMATCH", severity=2,
         order_id=888, order_sn=None, title="再检出")
     assert created is False, "ESCALATED 期间同指纹必须归并"
+    assert incident_id is None, "合并分支不回查 id（ops_writer 无 SELECT）"
     rows = _incident_rows(reader, fp)
-    assert len(rows) == 1 and rows[0]["id"] == incident_id
+    assert len(rows) == 1 and rows[0]["status"] == 5
     assert rows[0]["detect_count"] == 2
 
 
