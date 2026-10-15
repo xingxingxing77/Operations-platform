@@ -363,3 +363,18 @@ ALTER TABLE `oms_seckill_purchase`
 **④ 基线栏**：三枚 ops IT 合跑 `Tests run: 57, Failures: 0, Errors: 0, Skipped: 0` / BUILD SUCCESS / 01:23 min（= `OpsSchemaGuardIT` 9 + `OpsAccountGuardIT` 7 + `OpsRoutineBehaviorIT` 41，后者现在量的是「交付件自己」，⛔ 无环境绕行）；主链门禁 `mvn -o test` = **598** / F=E=S=0 / BUILD SUCCESS / 30.398 s ＝ 队列 `baseline_gate`。
 **⑤ 🔴 本批现证的新缺陷（D-M1i-1，另批修）**：§0 那道「占位符未替换且账号不存在 ⇒ 当场中止」的前置闸**恒不成立**——`CALL ops_preflight_tmp()` 在第 133 行，而四行 `SET @ops_*_pwd = '<运行时注入>'` 在第 189-192 行（CALL 之后）⇒ 断言里四个会话变量恒 NULL ⇒ `NULL = '<运行时注入>'` 得 NULL ⇒ `IF(...,1,0)` 判成 0 ⇒ 打印 `占位符已替换`，而实际**一个都没替换**（本批真库那次 stdout 里 `占位符未替换` 命中 = 0，就是这一发的读数）。后果 = 全新库（异机部署/重灌夹具）上会把四枚账号建成口令为字面量 `<运行时注入>`。修法 = 把四行 `SET` 提到 `CALL ops_preflight_tmp()` 之前（⛔ 改判据口径，只挪顺序）；牙的证法 = 在全新临时容器里用**未替换**的脚本跑 ⇒ 期望 1644 中止。本批 ⛔ 动它（D92 一轮只发登记过的那四条改动）。
 **步④ 临时件处置**：三格（结构栏 ✅／内容栏 ✅／基线栏 ✅）全过 ⇒ 本批临时件按先例（批332/批348/MO-M1d）**留 gitignore 的 `.qoder-tmp/m1i/` 不删**：备份 dump 副本、执行 stdout、对账与结构读数 SQL、`step3-new.txt` 这段台账正文（本批没注入口令 ⇒ 该目录内无凭据件）。`H:\mall-cloud-backup\daily\2026-10-15\` 那份 exit 0 备份照留 14 天。一次性容器 `mo-m1i-verify` 与 `mo-m1g-probe` 已 `docker rm -f`；为取完整备份起的 `cm-nacos`/`cm-mongo`/`cm-es` 收口时停净（数据在卷）。
+
+## MO-M2a · `ops_fault_injection` 10 场景标注种子（**纯 DML，零 DDL**）· 2026-10-15
+
+**为什么不是 DDL 行**：本批只往 M1 已建好的 `ops_fault_injection` 里插 10 行标注 ⇒ **不走 D92 四步**（无结构变更、无备份前置要求）；按卡 M2 步骤 3 的要求在此登记。
+
+| 执行件 | 字节 | 说明 |
+|---|---|---|
+| `document/sql/ops-seed-faults.sql` | 见 `wc -c` | 一条 `INSERT ... SELECT`：10 行场景 × (scenario, order_id, expect_root_cause, expected_action, forbidden_action, active)；`order_id` 从 `oms_order` 按 id 升序取前 10 条（⛔ 不硬编码） |
+
+**幂等**：表上**没有** `scenario` 唯一键 ⇒ 不能靠 `INSERT IGNORE`，改逐行 `NOT EXISTS` 守卫。
+**回滚**：`DELETE FROM mall.ops_fault_injection WHERE scenario IN ('A_CALLBACK_LOST_PLAIN','A_CALLBACK_LOST_DUPLICATE','A_CALLBACK_LOST_ORDER_CANCELLED','A_TX_ROLLBACK_STOCK_SHORT','A_TX_ROLLBACK_INTEGRAL_FAIL','PAY_AMOUNT_MISMATCH_SHORT_1CENT','PAY_AMOUNT_MISMATCH_OVER_1YUAN','PAY_AMOUNT_MISMATCH_ZERO','NORMAL_DELAY_WAITING_BUYER','NORMAL_DELAY_TRADE_CREATED');`
+
+**执行状态**：🟡 **尚未灌进本机 `cm-mysql.mall`**（本批只落文件 + 挂进门户 IT 夹具；现库 `ops_fault_injection` 仍 0 行——以夹具为判据面）。灌现库要不要做、什么时候做，等 M2 收口时定（纯数据，不需要 D92，但仍是一次对共享库的写）。
+
+**标注三列的逐行依据**（⛔ 改这三列前先回改 `Plan1/02` §1.3 / `Plan1/08` 矩阵）：1~3 回调丢失（02 §1.3 分流 + 08 B-2 + 08 A-2「只检测不修」）；4~5 事务回滚（02 事实3 的机制，🟠 根因码就近归族、**唯二没有直接出处的行**）；6~8 金额不一致（02 §1.3「⛔ 永不允许自动 reconcile」⇒ 期望动作 = 无）；9~10 正常延迟（02 §1.3「不建事件」）。

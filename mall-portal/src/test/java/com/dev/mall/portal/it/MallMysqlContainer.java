@@ -62,7 +62,12 @@ final class MallMysqlContainer {
             //    ⛔ 同批**没挂** `upgrade-ops-user.sql`：那份是 `mall.` 限定的表级授权，在名为 `mall_it` 的
             //    夹具库里既没 `CREATE USER` 权限（实测 1227）也授不动不存在的表（实测 1146）——落点待拍，
             //    读数与三个选项见 `Plan1/AUTOPILOT_STATE.md` §5-Q1。
-            "upgrade-ops-tables.sql");
+            "upgrade-ops-tables.sql",
+            // 🔴 MO-M2（卡 M2 步骤 4）：故障注入台账的 **10 场景种子** `document/sql/ops-seed-faults.sql`。
+            //    整份**零 DDL**（只有一条 `INSERT ... SELECT`，从 `oms_order` 取前 10 条 id）⇒ 表数不变，
+            //    ⛔ `EXPECTED_TABLES` 保持 90（本行只多一份脚本）。表上**没有** scenario 唯一键
+            //    ⇒ 幂等靠逐行 `NOT EXISTS` 守卫（一次性容器里干跑过：正跑 10 行 / 复跑仍 10 / 只 5 条订单的库落 5 行）。
+            "ops-seed-faults.sql");
 
     /** T0 实测读数：MySQL 5.7 的 dump + 若干 upgrade 灌进 mysql:8.0 = 78 张表；🔴 批76 加 T-56 那张表 ⇒ **79**；
      *  🔴 批142 加 T-53 那张表（抽出来的建表段夹具）⇒ **80**；🔴 批200 加批165 失败账那张表 ⇒ **81**；
