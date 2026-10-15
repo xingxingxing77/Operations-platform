@@ -379,7 +379,7 @@ ALTER TABLE `oms_seckill_purchase`
 
 **标注三列的逐行依据**（⛔ 改这三列前先回改 `Plan1/02` §1.3 / `Plan1/08` 矩阵）：1~3 回调丢失（02 §1.3 分流 + 08 B-2 + 08 A-2「只检测不修」）；4~5 事务回滚（02 事实3 的机制，🟠 根因码就近归族、**唯二没有直接出处的行**）；6~8 金额不一致（02 §1.3「⛔ 永不允许自动 reconcile」⇒ 期望动作 = 无）；9~10 正常延迟（02 §1.3「不建事件」）。
 
-## MO-M3d · `ops_writer` 对 `ops_incident` 补两列 SELECT（授权修缺 · D92 第四轮）· 2026-10-15
+## MO-M3d · `ops_writer` 对 `ops_incident` 补三列 SELECT（授权修缺 · D92 第四轮，两发补到三列）· 2026-10-15
 
 **为什么需要**：M3 检测器的「同指纹归并」= `UPDATE ops_incident SET last_seen_at=NOW(), detect_count=detect_count+1 WHERE fingerprint=? AND status IN (1,2,3,5)`（02 §1.4 定稿）。M1 的 `G-21` 只授了这两列的 UPDATE，而 **MySQL 的 UPDATE 还要求「读 WHERE 列」的 SELECT** ⇒ 真账号实测报 `1143 SELECT command denied ... for column 'fingerprint'` ⇒ **G-21 事实上不可用**（与 M1e/M1i 三枚同族：授了入口却缺前置）。这是 MO-M3d 端到端演示现场两连抓的第二发（第一发 = 检测器 INSERT 显式带 `status` 报 1143，已按批准列清单改为 9 列，属代码侧修复不入本台账）。
 
