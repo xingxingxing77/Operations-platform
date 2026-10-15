@@ -56,6 +56,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = {
         "mall.ops.enabled=true",
         "mall.internal.token=it-m5e-diagnosis-placeholder-not-a-secret",
+        // 🔴 MO-M7b-2b：同 ActionRegistryIT——开门 ops 就必须给网关的 fail-loud 密钥。
+        "mall.ops.repair.precheck-secret=it-m7b2b-precheck-secret-placeholder-not-a-secret",
         "spring.cloud.nacos.config.enabled=false",
         "spring.cloud.nacos.discovery.enabled=false",
         "management.tracing.enabled=false",

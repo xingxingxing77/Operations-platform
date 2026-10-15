@@ -37,8 +37,13 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>⚠️ Feign 经服务发现<b>直连提供者、不过网关</b> ⇒ 必带 {@code X-Mall-Internal-Token}；凭据值用不带默认值的
  * {@code ${mall.internal.token}}（解析不到即启动失败，&#x26D4; 悄悄不带凭据）。
+ *
+ * <p>🔴 {@code contextId} 必需：本仓已有三个也叫 {@code mall-portal} 的 {@code @FeignClient}
+ * （{@code PortalRefundClient} / {@code PortalCommentAiClient} / {@code PortalAiTicketClient}），
+ * 不区分 contextId 会撞 {@code FeignClientSpecification} 的 bean 名 ⇒ admin 上下文启动即失败
+ * （MO-M7b-2b 跑既有 {@code ActionRegistryIT} 现证 {@code BeanDefinitionOverrideException}）。
  */
-@FeignClient(name = "mall-portal", configuration = PortalOpsClient.FeignConfig.class)
+@FeignClient(name = "mall-portal", contextId = "portalOps", configuration = PortalOpsClient.FeignConfig.class)
 public interface PortalOpsClient {
 
     /**

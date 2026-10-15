@@ -50,6 +50,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = {
         "mall.ops.enabled=true",
         "mall.internal.token=it-m10-actions-placeholder-not-a-secret",
+        // 🔴 MO-M7b-2b：OpsRepairGateway 的 mall.ops.repair.precheck-secret 是不带默认值的 @Value（fail-loud）
+        //    ⇒ 本类开门 mall.ops.enabled=true 就必须显式补它，否则网关 bean 创建时上下文起不来。
+        "mall.ops.repair.precheck-secret=it-m7b2b-precheck-secret-placeholder-not-a-secret",
         "spring.cloud.nacos.config.enabled=false",
         "spring.cloud.nacos.discovery.enabled=false",
         "management.tracing.enabled=false",

@@ -162,7 +162,15 @@ public class OpsRepairVerifier {
         @Override
         public Timestamp paymentTime(long orderId) throws SQLException {
             Object v = scalar("SELECT payment_time FROM oms_order WHERE id = ?", orderId);
-            return (v instanceof Timestamp) ? (Timestamp) v : null;
+            if (v instanceof Timestamp) {
+                return (Timestamp) v;
+            }
+            // 🔴 Connector/J 8 起 getObject() 对 DATETIME 一律返回 java.time.LocalDateTime（不再是 Timestamp）
+            //    ⇒ 只认 Timestamp 会把「已支付」读成 payment_time=null、V1 恒 fail（MO-M7b-2b 首跑现证）。
+            if (v instanceof java.time.LocalDateTime) {
+                return Timestamp.valueOf((java.time.LocalDateTime) v);
+            }
+            return null;
         }
 
         @Override

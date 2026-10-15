@@ -1,0 +1,800 @@
+package com.dev.mall.it;
+
+import com.dev.mall.component.OpsRepairGateway;
+import com.dev.mall.component.OpsRepairVerifier;
+import com.dev.mall.feign.PortalOpsClient;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
+import org.testcontainers.containers.MySQLContainer;
+
+import javax.sql.DataSource;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * MO-M7b-2b：{@code OpsRepairGateway} 的**八组行为判据**（卡 M7 步骤 1 的 IT 八组）。
+ *
+ * <p>形制抄 {@code OpsRoutineBehaviorIT}（专属容器 + CLI 灌 {@code upgrade-ops-user.sql}）：
+ * <b>不走 Spring 上下文</b>——本 IT 只关心网关层编排（守卫顺序 / 幂等 / 审计 / fencing），
+ * 直构 {@code OpsRepairGateway}+{@code OpsRepairVerifier}+桩 {@code PortalOpsClient}，
+ * 既最精确也最快，且避开 nacos / sa-token / Feign HTTP 抖动。
+ *
+ * <p>🔴 <b>专属容器必须叫 {@code mall}</b>（={`@link MySQLContainer#withDatabaseName}`）：{@code upgrade-ops-user.sql}
+ * 是 {@code mall.} 限定的表级授权 + {@code SQL SECURITY DEFINER}，在名为 {@code mall_admin_it} 的共享夹具库里
+ * 跑不动（实测 1227/1146）⇒ 只在自带 {@code mall} 库的容器里灌得进去（§5-Q1 自决案 丁）。
+ * 先例 = portal 的 {@code OpsRoutineBehaviorIT} / {@code UnmigratedSchemaGuardIT:44-48}。
+ *
+ * <p>🔴 <b>夹具脚本比 {@code AdminItMiddleware} 多一份 {@code upgrade-comment-ai-fail.sql}</b>：
+ * ops 用户脚本 §0 前置硬断言要求 {@code pms_comment_ai_fail_log} 在位，而中间件那份清单没有它
+ * （⛔ 不改既有中间件，本 IT 自带清单）。
+ *
+ * <p>🔴 <b>变异锚点（AGENTS.md §6-2 第二条硬规矩）</b>：摘掉 {@code OpsRepairGateway.execute()} 的
+ * <b>职责分离守卫</b>（源码第 290~294 行那段 {@code if (actor.equals(approvedBy))}）⇒ 第 6 组
+ * {@code executorMustDifferFromApprover} 恰红。<b>每刀按字节还原 + sha256 回读</b>。
+ *
+ * <p>测试顺序用 {@code @Order(1..8)} 钉死：八组共享同一个库，乱序会让幂等/恢复计数互相污染。
+ */
+@Tag("integration")
+@DisplayName("MO-M7b-2b 网关八组判据（专属 mall 容器 + CLI 灌 ops 用户脚本 + 直构网关）")
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+class OpsRepairGatewayIT {
+
+    private static final String TABLE_SCRIPT = "upgrade-ops-tables.sql";
+    private static final String USER_SCRIPT = "upgrade-ops-user.sql";
+    private static final String PWD_PLACEHOLDER = "'<运行时注入>'";
+    private static final String PRECHECK_SECRET = "it-m7b2b-precheck-secret-placeholder-not-a-secret";
+    private static final String ACTION = "reconcile_order_payment";
+    private static final String AMOUNT = "10.00";
+
+    private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
+            .withDatabaseName("mall")
+            .withUsername("mall_it")
+            .withPassword("mall_it")
+            .withUrlParam("allowMultiQueries", "true");
+
+    /**
+     * 夹具脚本（⛔ 顺序不能换）：与 {@code AdminItMiddleware.SCHEMA_SCRIPTS} 逐条同序，
+     * 尾部额外挂 {@code upgrade-comment-ai-fail.sql}（§0 前置断言点名要求）+ {@code upgrade-ops-tables.sql}。
+     */
+    private static final List<String> SCHEMA_SCRIPTS = List.of(
+            "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
+            "upgrade-return-tracking.sql", "upgrade-es-sync-fail.sql", "upgrade-cms-help.sql",
+            "upgrade-t54.sql", "upgrade-comment-suspicion.sql",
+            "upgrade-t55.sql", "upgrade-t56.sql", "upgrade-t57.sql",
+            "upgrade-comment-ai-fail.sql",
+            "upgrade-ops-tables.sql");
+
+    private static final AtomicInteger STUB_ORDER = new AtomicInteger(95_600_000);
+    private static final AtomicInteger SEED = new AtomicInteger(5_000);
+
+    private static DataSource dataSource;
+    private static OpsRepairVerifier verifier;
+    private static StubPortal portal;
+    private static OpsRepairGateway gateway;
+    private static String rootPw;
+    private static String readerPwd;
+    private static String writerPwd;
+    private static String writerAdminPwd;
+    private static String definerPwd;
+    private static boolean provisioned;
+
+    // ------------------------------------------------------------------
+    // 起容器 + 灌业务表 + CLI 灌 ops 用户脚本
+    // ------------------------------------------------------------------
+
+    @BeforeAll
+    static synchronized void provision() {
+        if (provisioned) {
+            return;
+        }
+        MYSQL.start();
+        try {
+            applyBusinessSchema();
+            applyUserScriptWithFreshPasswords();
+        } catch (SQLException | java.io.IOException e) {
+            throw new IllegalStateException("网关守卫容器初始化失败（" + e.getClass().getSimpleName() + "）："
+                    + e.getMessage(), e);
+        }
+        dataSource = new org.springframework.jdbc.datasource.DriverManagerDataSource(MYSQL.getJdbcUrl(), "root", rootPw);
+        verifier = new OpsRepairVerifier(dataSource);
+        portal = new StubPortal(dataSource);
+        // recoveryLeaseSeconds=1 ⇒ 租约 1 秒可过期；recovery-scan-seconds 给 86400（构造期 delay=0 先扫一次，
+        // 那一刻库里无种子 ⇒ 无候选，之后 24h 内不再自扫，把「谁扫」完全交给用例显式调用）。
+        gateway = new OpsRepairGateway(dataSource, verifier, portal,
+                30, 1, 86_400L, 300L, PRECHECK_SECRET);
+        provisioned = true;
+    }
+
+    @AfterAll
+    static void teardown() {
+        if (gateway != null) {
+            gateway.shutdown();
+        }
+        readerPwd = null;
+        writerPwd = null;
+        writerAdminPwd = null;
+        definerPwd = null;
+        rootPw = null;
+    }
+
+    /** 业务表 + ops 九表：授权与过程引用的对象必须真实存在，否则 1146 会被读成「判据红」。 */
+    private static void applyBusinessSchema() throws SQLException, java.io.IOException {
+        try (Connection c = root(); Statement s = c.createStatement()) {
+            for (String script : SCHEMA_SCRIPTS) {
+                s.execute(readSql(script));
+                while (s.getMoreResults() || s.getUpdateCount() != -1) {
+                    // 排空多结果集（与共享夹具同一条处理）
+                }
+            }
+            try (ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM information_schema.tables"
+                    + " WHERE table_schema='mall' AND table_name IN ('ops_repair_execution','pms_comment_ai_fail_log')")) {
+                rs.next();
+                assertThat(rs.getInt(1)).as("ops 表 + §0 点名表在位（真源=%s）", SCHEMA_SCRIPTS).isEqualTo(2);
+            }
+        }
+    }
+
+    /**
+     * root 候选口令（Testcontainers 的 MySQL 镜像 root 口令取值随版本不同，照 {@code AiQueryGateAuditIT} 试两条）。
+     * 两个候选都不通 ⇒ fail-loud，⛔ 不退回主账号。
+     */
+    private static Connection root() throws SQLException {
+        SQLException last = null;
+        for (String pw : List.of("test", "mall_it")) {
+            try {
+                Connection c = DriverManager.getConnection(MYSQL.getJdbcUrl(), "root", pw);
+                rootPw = pw;
+                return c;
+            } catch (SQLException e) {
+                last = e;
+            }
+        }
+        throw new IllegalStateException("守卫容器拿不到 root 连接（两个候选口令都不通）："
+                + (last == null ? "?" : last.getMessage()), last);
+    }
+
+    /** 替换 4 处 {@code SET @ops_*_pwd} 后，走容器内真 mysql CLI 喂 stdin（含 {@code DELIMITER $$}，JDBC 整份灌必炸）。 */
+    private static void applyUserScriptWithFreshPasswords() throws SQLException, java.io.IOException {
+        if (readerPwd == null) {
+            readerPwd = randomSecret();
+            writerPwd = randomSecret();
+            writerAdminPwd = randomSecret();
+            definerPwd = randomSecret();
+        }
+        String script = readSql(USER_SCRIPT);
+        String injected = script;
+        String[][] points = {
+                {"@ops_reader_pwd", readerPwd},
+                {"@ops_writer_pwd", writerPwd},
+                {"@ops_writer_admin_pwd", writerAdminPwd},
+                {"@ops_definer_pwd", definerPwd},
+        };
+        for (String[] pt : points) {
+            String pat = "(?m)^SET\\s+" + pt[0] + "\\s*=\\s*'"
+                    + Pattern.quote(PWD_PLACEHOLDER.substring(1, PWD_PLACEHOLDER.length() - 1)) + "'";
+            assertThat(countMatches(Pattern.compile(pat), injected))
+                    .as("%s 的 SET 替换点行数", pt[0]).isEqualTo(1);
+            injected = injected.replaceFirst(pat,
+                    "SET " + pt[0] + " = '" + java.util.regex.Matcher.quoteReplacement(pt[1]) + "'");
+        }
+        assertThat(Pattern.compile("(?m)^SET\\s+@ops_\\w+_pwd\\s*=\\s*" + Pattern.quote(PWD_PLACEHOLDER))
+                .matcher(injected).find()).as("四处 SET 都换完后不该再有未替换的 SET 行").isFalse();
+
+        assertThat(rootPw).as("前置：建库步骤已用 root 连上（CLI 投递复用同一条口令）").isNotNull();
+        ProcessBuilder pb = new ProcessBuilder("docker", "exec", "-i", "-e", "MYSQL_PWD=" + rootPw,
+                MYSQL.getContainerId(), "mysql", "-uroot", "--default-character-set=utf8mb4", "--database=mall");
+        pb.redirectErrorStream(false);
+        Process proc = pb.start();
+        try (OutputStream in = proc.getOutputStream()) {
+            in.write(injected.getBytes(StandardCharsets.UTF_8));
+            in.flush();
+        }
+        String out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        String err = new String(proc.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
+        int rc;
+        try {
+            rc = proc.waitFor();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("灌脚本的 mysql 客户端被中断：" + e.getMessage(), e);
+        }
+        assertThat(rc).as("mysql CLI 退出码（stderr=%s）", trim(err, 260)).isEqualTo(0);
+        assertThat(err).as("stderr 里不许有 ERROR").doesNotContain("ERROR");
+        assertThat(out).as("§4/§5 任一总结闸没过 ⇒ 判「权限迁移未成功」").doesNotContain("FAIL");
+        assertThat(out).contains("PASS 可以继续 §5");
+        assertThat(out).contains("PASS 先撤后授");
+        assertThat(out).contains("PASS 对照表全过");
+        // 🔴 前置硬门：六过程 + 一函数必须真在容器里建起来（§0/§4 的临时对象此时应已 DROP）
+        assertThat(scalarLong("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"))
+                .as("容器内例程总数（6 过程 + 1 函数）").isEqualTo(7);
+    }
+
+    // ------------------------------------------------------------------
+    // 八组判据
+    // ------------------------------------------------------------------
+
+    /** 组 1：批准 → 执行成功 → 独立验证器以 DB 读数判 VERIFIED → 计划 RESOLVED + 事件 RESOLVED。 */
+    @Test
+    @Order(1)
+    @DisplayName("组1 批准后执行成功：execution=VERIFIED、计划=7、incident=4、outcome_code=RECONCILED")
+    void approvedPlanExecuteIsVerifiedByDbReadingsAndResolves() {
+        portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
+        long[] ctx = newApprovedPlan(2);
+        long orderId = ctx[0];
+        long incidentId = ctx[1];
+        long planId = ctx[2];
+
+        int stubBefore = portal.calls.get();
+        OpsRepairGateway.Outcome out = gateway.execute(planId, 1, validPrecheck(planId, 1),
+                "actor-A", "idem-1", "req-1");
+        assertThat(out.code).as("已受理 = 202（≠ 修复成功）").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(out.executionId).as("必须落一条执行记录").isNotNull();
+        long execId = out.executionId;
+        String verifyJson = readExec(execId, "verify_result");
+        assertThat(out.executionStatus).as("终态已回写：VERIFIED(4)；verify_result=%s", verifyJson)
+                .isEqualTo(OpsRepairGateway.EXEC_VERIFIED);
+        assertThat(out.outcomeCode).as("Outcome.accepted 恒把 outcomeCode 置 null ⇒ 业务结果码必须读库").isNull();
+        // 🔴 阳性对照：证明桩真被调用过（否则「执行成功」读出来跟「压根没调」一样）
+        assertThat(portal.calls.get()).as("桩 portal 被调用恰一次").isEqualTo(stubBefore + 1);
+        assertThat(readExec(execId, "status")).as("execution 终态").isEqualTo("4");
+        assertThat(readExec(execId, "outcome_code")).as("业务结果码（读库，⛔ 不读 Outcome）").isEqualTo("RECONCILED");
+        assertThat(readExec(execId, "fence")).as("一次执行只有 0 号 fence（无恢复介入）").isEqualTo("0");
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planId)).as("计划 RESOLVED(7)").isEqualTo(7);
+        assertThat(scalarLong("SELECT status FROM ops_incident WHERE id=" + incidentId)).as("incident RESOLVED(4)").isEqualTo(4);
+
+        // 独立验证器以 DB 读数重判（与网关同一份读数，但这里是直接调用的旁证）
+        String serviceKey = planId + ":" + ACTION + ":1";
+        OpsRepairVerifier.Result vr = verifier.verify(orderId, execId, serviceKey);
+        assertThat(vr.conclusion).as("重读不变量 ⇒ VERIFIED").isEqualTo(OpsRepairVerifier.VERIFIED);
+        assertThat(vr.readings).extracting(r -> r.invariantId)
+                .as("有效判定集恰为 V1/V2/V4/V5/V6").containsExactly("V1", "V2", "V4", "V5", "V6");
+        assertThat(vr.readings).as("每条都 pass").allMatch(r -> "pass".equals(r.pass));
+    }
+
+    /** 组 2：同键二次 execute 幂等（同 execution_id / 桩不再调）；异键 ⇒ 409 OPS_EXECUTION_CONFLICT。 */
+    @Test
+    @Order(2)
+    @DisplayName("组2 幂等：同键返回已有 execution 且桩调用不增；异键 409 OPS_EXECUTION_CONFLICT")
+    void secondExecuteIsIdempotentAndForeignKeyConflicts() {
+        portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
+        long[] ctx = newApprovedPlan(2);
+        long planId = ctx[2];
+
+        int stubBefore = portal.calls.get();
+        OpsRepairGateway.Outcome first = gateway.execute(planId, 1, validPrecheck(planId, 1),
+                "actor-B", "idem-2a", "req-2a");
+        assertThat(first.code).isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(portal.calls.get()).as("首执行桩调用 1 次").isEqualTo(stubBefore + 1);
+        long execId = first.executionId;
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + planId))
+                .as("该计划恰一条执行").isEqualTo(1);
+
+        OpsRepairGateway.Outcome second = gateway.execute(planId, 1, validPrecheck(planId, 1),
+                "actor-B", "idem-2b", "req-2b");
+        assertThat(second.code).as("同键二次 ⇒ 202").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(second.executionId).as("返回同一条 execution（⛔ 不回执行）").isEqualTo(execId);
+        assertThat(portal.calls.get()).as("幂等命中 ⇒ 桩调用不增").isEqualTo(stubBefore + 1);
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + planId))
+                .as("执行计数不增").isEqualTo(1);
+
+        // 异键：另起一个 APPROVED 计划 + 夹具直插一条「异键」执行行（租约远景，避免被恢复扫描捡走）
+        long[] ctx2 = newApprovedPlan(2);
+        long planId2 = ctx2[2];
+        long orderId2 = ctx2[0];
+        insertExecutionFixture(planId2, orderId2, planId2 + ":" + ACTION + ":99", "NOW() + INTERVAL 1 HOUR");
+        OpsRepairGateway.Outcome conflict = gateway.execute(planId2, 1, validPrecheck(planId2, 1),
+                "actor-B", "idem-2c", "req-2c");
+        assertThat(conflict.code).as("异键 ⇒ 409").isEqualTo(OpsRepairGateway.CODE_CONFLICT);
+        assertThat(conflict.resultCode).as("具名冲突码").isEqualTo("OPS_EXECUTION_CONFLICT");
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + planId2))
+                .as("异键分支不新建第二条执行").isEqualTo(1);
+    }
+
+    /** 组 3：审批窗内 incident 已离场 ⇒ 执行返回 OPS_PLAN_STALE、计划转 STALE、不落地执行。 */
+    @Test
+    @Order(3)
+    @DisplayName("组3 STALE：incident 离场 ⇒ OPS_PLAN_STALE、计划=10、零执行")
+    void staleIncidentBlocksExecutionWithoutCreatingExecution() {
+        portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
+        long[] ctx = newApprovedPlan(2);
+        long incidentId = ctx[1];
+        long planId = ctx[2];
+        int stubBefore = portal.calls.get();
+        update("UPDATE ops_incident SET status=4 WHERE id=" + incidentId);
+
+        OpsRepairGateway.Outcome out = gateway.execute(planId, 1, validPrecheck(planId, 1),
+                "actor-C", "idem-3", "req-3");
+        assertThat(out.code).as("失效 ⇒ 409").isEqualTo(OpsRepairGateway.CODE_CONFLICT);
+        assertThat(out.resultCode).as("具名失效码").isEqualTo("OPS_PLAN_STALE");
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planId)).as("计划转 STALE(10)").isEqualTo(10);
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + planId)).as("不落地执行").isEqualTo(0);
+        assertThat(portal.calls.get()).as("STALE 分支不调 portal（零副作用）").isEqualTo(stubBefore);
+    }
+
+    /** 组 4：portal 回 200 但没真写库 ⇒ 网关不拿 HTTP 200 判成功，验证器判 FAILED ⇒ 计划 FAILED。 */
+    @Test
+    @Order(4)
+    @DisplayName("组4 验证分离：portal 200 但不写库 ⇒ execution=FAILED、outcome=NOT_EFFECTIVE、计划=8")
+    void verifierJudgesByDbReadingsNotByPortalHttpSuccess() {
+        portal.behavior = StubPortal.Behavior.NO_EFFECT;
+        long[] ctx = newApprovedPlan(2);
+        long planId = ctx[2];
+
+        OpsRepairGateway.Outcome out = gateway.execute(planId, 1, validPrecheck(planId, 1),
+                "actor-D", "idem-4", "req-4");
+        assertThat(out.code).as("受理仍 202").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(out.executionStatus).as("但验证器以 DB 读数判 FAILED(5)").isEqualTo(OpsRepairGateway.EXEC_FAILED);
+        assertThat(readExec(out.executionId, "outcome_code")).as("结果码（读库）").isEqualTo("NOT_EFFECTIVE");
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planId)).as("计划 FAILED(8)").isEqualTo(8);
+    }
+
+    /** 组 5：L3 计划（已是 APPROVED）⇒ execute 返回 423，零执行、不调 portal。 */
+    @Test
+    @Order(5)
+    @DisplayName("组5 L3：risk_level=3 ⇒ 423 OPS_RISK_FORBIDDEN、零执行")
+    void level3PlanIsRefusedWith423() {
+        portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
+        long[] ctx = newApprovedPlan(3);
+        long planId = ctx[2];
+        int stubBefore = portal.calls.get();
+
+        OpsRepairGateway.Outcome out = gateway.execute(planId, 1, validPrecheck(planId, 1),
+                "actor-E", "idem-5", "req-5");
+        assertThat(out.code).as("L3 ⇒ 423").isEqualTo(OpsRepairGateway.CODE_RISK_FORBIDDEN);
+        assertThat(out.resultCode).as("具名风险码").isEqualTo("OPS_RISK_FORBIDDEN");
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + planId)).as("零执行").isEqualTo(0);
+        assertThat(portal.calls.get()).as("L3 分支不调 portal").isEqualTo(stubBefore);
+    }
+
+    /**
+     * 组 6：职责分离——执行人 == 审批人 ⇒ 409 OPS_EXECUTOR_IS_APPROVER、零执行。
+     * <p>🔴 <b>变异靶</b>：摘掉 {@code OpsRepairGateway.execute()} 第 290~294 行的职责分离守卫 ⇒ 本组恰红。
+     */
+    @Test
+    @Order(6)
+    @DisplayName("组6 职责分离：执行人=审批人 ⇒ 409 OPS_EXECUTOR_IS_APPROVER（变异靶）")
+    void executorMustDifferFromApprover() {
+        portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
+        long[] ctx = newApprovedPlan(2, "actor-A");
+        long planId = ctx[2];
+        int stubBefore = portal.calls.get();
+
+        OpsRepairGateway.Outcome out = gateway.execute(planId, 1, validPrecheck(planId, 1),
+                "actor-A", "idem-6", "req-6");
+        assertThat(out.code).as("执行人=审批人 ⇒ 409").isEqualTo(OpsRepairGateway.CODE_CONFLICT);
+        assertThat(out.resultCode).as("具名分离码").isEqualTo("OPS_EXECUTOR_IS_APPROVER");
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + planId)).as("零执行").isEqualTo(0);
+        assertThat(portal.calls.get()).as("分离分支不调 portal").isEqualTo(stubBefore);
+    }
+
+    /** 组 7：portal 成功 + 响应丢失 ⇒ 执行转 RECOVERING；租约过期后完整复查收口，且无第二次副作用。 */
+    @Test
+    @Order(7)
+    @DisplayName("组7 响应丢失恢复：转 RECOVERING → 租约过期后复查得 RECONCILED、回执仍恰一条")
+    void lostResponseEntersRecoveringAndRecoversWithoutSecondSideEffect() throws Exception {
+        portal.behavior = StubPortal.Behavior.COMMIT_THEN_THROW;
+        long[] ctx = newApprovedPlan(2);
+        long orderId = ctx[0];
+        long planId = ctx[2];
+
+        OpsRepairGateway.Outcome out = gateway.execute(planId, 1, validPrecheck(planId, 1),
+                "actor-F", "idem-7", "req-7");
+        assertThat(out.code).as("受理 202").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(out.executionStatus).as("响应丢失 ⇒ RECOVERING(3)，⛔ 不判失败").isEqualTo(OpsRepairGateway.EXEC_RECOVERING);
+        long execId = out.executionId;
+        String serviceKey = planId + ":" + ACTION + ":1";
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_reconcile_receipt WHERE idempotency_key=" + q(serviceKey)))
+                .as("副作用已提交（回执恰一条）").isEqualTo(1);
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planId)).as("计划仍 EXECUTING(5)").isEqualTo(5);
+
+        // 等库侧自己判定「租约已过期」再恢复：recovery_lease_until 是 DATETIME(0)（秒截断），
+        // 固定 sleep 会落在秒边界上、让 `lease < NOW()` 恰好仍为假（首跑现证）⇒ 以库读数为准，上限 10 s。
+        long waitDeadline = System.currentTimeMillis() + 10_000L;
+        while (scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE id=" + execId
+                + " AND recovery_lease_until < NOW()") == 0L) {
+            assertThat(System.currentTimeMillis()).as("等租约过期不超过 10 s").isLessThan(waitDeadline);
+            TimeUnit.MILLISECONDS.sleep(200L);
+        }
+        int claimed = gateway.recoverExpired("worker-it-1", "manual");
+        assertThat(claimed).as("领取到该条过期执行（≥1；同库可能还有别的过期非终态）；exec status=%s lease=%s dbNow=%s verify=%s",
+                        readExec(execId, "status"), readExec(execId, "recovery_lease_until"),
+                        scalar("SELECT NOW()"), readExec(execId, "verify_result"))
+                .isGreaterThanOrEqualTo(1);
+        assertThat(readExec(execId, "status")).as("复查收口 ⇒ VERIFIED(4)").isEqualTo("4");
+        assertThat(readExec(execId, "outcome_code")).as("复查得 RECONCILED").isEqualTo("RECONCILED");
+        assertThat(readExec(execId, "fence")).as("领取过一次 ⇒ fence 进 1").isEqualTo("1");
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planId)).as("计划 RESOLVED(7)").isEqualTo(7);
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_reconcile_receipt WHERE idempotency_key=" + q(serviceKey)))
+                .as("复查不制造第二次副作用：回执仍恰一条").isEqualTo(1);
+        assertThat(scalarLong("SELECT status FROM oms_order WHERE id=" + orderId)).as("订单已支付").isEqualTo(1);
+    }
+
+    /** 组 8：恢复扫描领取超时 EXECUTING；双 worker 竞争只有一个；迟到的执行请求返回实际终态不回放。 */
+    @Test
+    @Order(8)
+    @DisplayName("组8 恢复扫描：领取+双 worker 单获+迟到请求返回终态不回放")
+    void recoveryScanClaimsExpiredExecutingAndLateRequestReturnsTerminalState() throws Exception {
+        portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
+
+        // (a) 种一条租约已过期的 EXECUTING（订单已付 + 回执已写）⇒ 恢复扫描领取并按 DB 读数收口
+        long[] seedA = seedExpiredExecuting();
+        long planA = seedA[0];
+        long execA = seedA[1];
+        int callsA = portal.calls.get();
+        int claimedA = gateway.recoverExpired("worker-it-scan", "scheduled");
+        assertThat(claimedA).as("扫描领取（≥1）").isGreaterThanOrEqualTo(1);
+        assertThat(readExec(execA, "status")).as("扫到的目标被收口 ⇒ VERIFIED(4)；verify_result=%s",
+                readExec(execA, "verify_result")).isEqualTo("4");
+        assertThat(readExec(execA, "outcome_code")).isEqualTo("RECONCILED");
+        assertThat(readExec(execA, "fence")).as("领取 ⇒ fence=1").isEqualTo("1");
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planA)).as("计划 RESOLVED(7)").isEqualTo(7);
+        assertThat(portal.calls.get()).as("恢复不调 portal（无第二次副作用）").isEqualTo(callsA);
+
+        // (b) 双 worker 并发领取同一条：恰一个 202，另一个 409；获胜者 fence=1
+        long[] seedB = seedExpiredExecuting();
+        long planB = seedB[0];
+        long execB = seedB[1];
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(2);
+        OpsRepairGateway.Outcome[] results = new OpsRepairGateway.Outcome[2];
+        Thread t1 = new Thread(() -> recoverEntry(results, 0, execB, "w1", start, done));
+        Thread t2 = new Thread(() -> recoverEntry(results, 1, execB, "w2", start, done));
+        t1.start();
+        t2.start();
+        start.countDown();
+        assertThat(done.await(60, TimeUnit.SECONDS)).as("双线程都在时限内返回").isTrue();
+        long accepted = 0;
+        for (OpsRepairGateway.Outcome r : results) {
+            assertThat(r).isNotNull();
+            if (r.code == OpsRepairGateway.CODE_ACCEPTED) {
+                accepted++;
+            } else {
+                assertThat(r.resultCode).as("落败者给具名未领到码").isEqualTo("OPS_RECOVERY_NOT_CLAIMED");
+            }
+        }
+        assertThat(accepted).as("双 worker 只有一个拿到授权（授权收回点唯一）").isEqualTo(1);
+        assertThat(readExec(execB, "fence")).as("只被领取一次 ⇒ fence=1").isEqualTo("1");
+        assertThat(readExec(execB, "status")).as("获胜者已收口 ⇒ VERIFIED(4)").isEqualTo("4");
+
+        // (c) 恢复完成后，迟到的执行请求 ⇒ 返回执行实际终态（202 + 已有 execution），桩不再调
+        int callsC = portal.calls.get();
+        OpsRepairGateway.Outcome late = gateway.execute(planB, 1, validPrecheck(planB, 1),
+                "actor-late", "idem-late", "req-late");
+        assertThat(late.code).as("迟到请求仍 202（幂等命中）").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(late.executionId).as("返回已有 execution（不回放）").isEqualTo(execB);
+        assertThat(late.executionStatus).as("返回实际终态 VERIFIED(4)").isEqualTo(OpsRepairGateway.EXEC_VERIFIED);
+        assertThat(portal.calls.get()).as("不回放 ⇒ 桩不再调").isEqualTo(callsC);
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + planB))
+                .as("仍恰一条执行").isEqualTo(1);
+    }
+
+    private static void recoverEntry(OpsRepairGateway.Outcome[] out, int idx, long execId, String worker,
+                                     CountDownLatch start, CountDownLatch done) {
+        try {
+            start.await();
+            out[idx] = gateway.recover(execId, worker, "duel");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            done.countDown();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 桩 PortalOpsClient（八组判据全在网关层 ⇒ 直构最精确；桩只表达四种远端行为）
+    // ------------------------------------------------------------------
+
+    private static final class StubPortal implements PortalOpsClient {
+
+        enum Behavior {
+            /** 成功：记订单已付 + 写本执行回执（V1/V2/V4/V5/V6 全过）。 */
+            COMMIT_SUCCESS,
+            /** 回 200 信封但不写库（证网关不拿 HTTP 200 判成功）。 */
+            NO_EFFECT,
+            /** 副作用已提交但响应丢失（抛异常，证网关转 RECOVERING 而非判失败）。 */
+            COMMIT_THEN_THROW
+        }
+
+        private final DataSource ds;
+        private final AtomicInteger calls = new AtomicInteger();
+        volatile Behavior behavior = Behavior.COMMIT_SUCCESS;
+
+        StubPortal(DataSource ds) {
+            this.ds = ds;
+        }
+
+        @Override
+        public Map<String, Object> reconcileOrderPayment(String idempotencyKey, Map<String, Object> request) {
+            calls.incrementAndGet();
+            long orderId = ((Number) request.get("order_id")).longValue();
+            switch (behavior) {
+                case NO_EFFECT:
+                    return envelope(200, "RECONCILED", "桩：回 200 信封但未写库");
+                case COMMIT_THEN_THROW:
+                    commit(idempotencyKey, orderId);
+                    throw new RuntimeException("模拟响应丢失（副作用已提交）");
+                default:
+                    commit(idempotencyKey, orderId);
+                    return envelope(200, "RECONCILED", "桩：已提交");
+            }
+        }
+
+        /** 与 portal 侧受控修复等效的副作用：订单 CAS 已付 + 写本执行回执（同一本地事务）。 */
+        private void commit(String key, long orderId) {
+            try (Connection c = ds.getConnection()) {
+                c.setAutoCommit(false);
+                try (PreparedStatement ps = c.prepareStatement(
+                        "UPDATE oms_order SET status=1, pay_type=1, payment_time=NOW() WHERE id=?")) {
+                    ps.setLong(1, orderId);
+                    ps.executeUpdate();
+                }
+                try (PreparedStatement ps = c.prepareStatement(
+                        "INSERT INTO ops_reconcile_receipt(idempotency_key,request_digest,order_id,action,"
+                                + "order_status_after,payment_time) VALUES(?,REPEAT('a',64),?,?,?,NOW())")) {
+                    ps.setString(1, key);
+                    ps.setLong(2, orderId);
+                    ps.setString(3, ACTION);
+                    ps.setInt(4, 1);
+                    ps.executeUpdate();
+                }
+                c.commit();
+            } catch (SQLException e) {
+                throw new IllegalStateException("桩提交副作用失败：" + e.getMessage(), e);
+            }
+        }
+
+        private static Map<String, Object> envelope(long code, String outcome, String message) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("code", code);
+            m.put("outcome_code", outcome);
+            m.put("message", message);
+            return m;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 夹具：造订单 / 事件 / 计划，推到已批准
+    // ------------------------------------------------------------------
+
+    /** 造一行待付款订单（status=0）。 */
+    private static long seedOrder() {
+        long orderId = STUB_ORDER.incrementAndGet();
+        update("INSERT INTO oms_order (id, member_id, order_sn, create_time, status, pay_type, order_type,"
+                + " source_type, total_amount, pay_amount, confirm_status, delete_status, receiver_name,"
+                + " receiver_phone, integration, growth)"
+                + " VALUES (" + orderId + ", 995604, 'IT-M7B2B-" + orderId + "', NOW() - INTERVAL 1 HOUR,"
+                + " 0, 2, 0, 1, " + AMOUNT + ", " + AMOUNT + ", 0, 0, 'IT-M7B2B', '19900000000', 0, 0)");
+        return orderId;
+    }
+
+    /** 造一行 IN_PROGRESS(2) 事件（网关守卫要求 incident ∈ {2,3}）。 */
+    private static long seedIncident() {
+        int s = SEED.incrementAndGet();
+        return insertReturningId("INSERT INTO ops_incident(incident_no,fingerprint,type,title,detected_at,status)"
+                + " VALUES('INC-ITM7B2B-" + s + "','fp-itm7b2b-" + s + "','PAY_ORDER_MISMATCH','IT-M7B2B',NOW(),2)");
+    }
+
+    /** 造一行 PLAN_READY(1) 计划草案；params 三关键键（order_id/amount/currency）按 digest v1 规则给。 */
+    private static long seedPlan(long incidentId, int riskLevel, long orderId) {
+        String params = "{\"order_id\":" + orderId + ",\"amount\":\"" + AMOUNT + "\",\"currency\":\"CNY\"}";
+        return insertReturningId("INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,"
+                + "risk_level,reason,created_by) VALUES(" + incidentId + ",1,'" + ACTION + "','{\"paid\":false}',"
+                + q(params) + "," + riskLevel + ",'IT-M7B2B','agent')");
+    }
+
+    private static long[] newApprovedPlan(int riskLevel) {
+        return newApprovedPlan(riskLevel, "human:ops");
+    }
+
+    /** 造「订单 + 事件 + 计划」，推到 APPROVED，返回 {orderId, incidentId, planId}。 */
+    private static long[] newApprovedPlan(int riskLevel, String approver) {
+        long orderId = seedOrder();
+        long incidentId = seedIncident();
+        long planId = seedPlan(incidentId, riskLevel, orderId);
+        driveToApproved(planId, approver);
+        return new long[]{orderId, incidentId, planId};
+    }
+
+    /** 计划状态机 1→2→3→4：批准唯一入口是 {@code ops_approve_plan}（⛔ 不走 transition 判 3→4）。 */
+    private static void driveToApproved(long planId, String approver) {
+        Map<String, String> a = callProc("ops_plan_transition", n(planId), "1", "2", q("human:ops"), q("precheck"));
+        assertThat(a.get("result_code")).as("1→2 合法边").isEqualTo("TRANSITIONED");
+        Map<String, String> b = callProc("ops_plan_transition", n(planId), "2", "3", q("human:ops"), q("submit"));
+        assertThat(b.get("result_code")).as("2→3 合法边（发资格位）").isEqualTo("TRANSITIONED");
+        assertThat(b.get("approval_eligible")).as("2→3 之后资格位=1").isEqualTo("1");
+        Map<String, String> c = callProc("ops_approve_plan", n(planId), "1", q(approver));
+        assertThat(c.get("result_code")).as("批准唯一入口 ⇒ APPROVED").isEqualTo("APPROVED");
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planId)).as("落在 APPROVED(4)").isEqualTo(4);
+    }
+
+    /**
+     * 种一条「租约已过期的 EXECUTING」：计划推到 EXECUTING(4→5) + 订单已付 + 回执已写 + 执行行(status=1,fence=0)
+     * + attempt 审计 —— 正是崩溃超时恢复协议要捡的形状。返回 {planId, executionId, orderId}。
+     */
+    private static long[] seedExpiredExecuting() {
+        long orderId = seedOrder();
+        long incidentId = seedIncident();
+        long planId = seedPlan(incidentId, 2, orderId);
+        driveToApproved(planId, "human:ops");
+        Map<String, String> t = callProc("ops_plan_transition", n(planId), "4", "5", q("seed"), q("executing"));
+        assertThat(t.get("result_code")).as("4→5 合法边").isEqualTo("TRANSITIONED");
+        String serviceKey = planId + ":" + ACTION + ":1";
+        // 远端副作用已在崩溃前提交：订单已付 + 回执已写
+        update("UPDATE oms_order SET status=1, pay_type=1, payment_time=NOW() WHERE id=" + orderId);
+        update("INSERT INTO ops_reconcile_receipt(idempotency_key,request_digest,order_id,action,order_status_after,"
+                + "payment_time) VALUES(" + q(serviceKey) + ",REPEAT('a',64)," + orderId + "," + q(ACTION)
+                + ",1,NOW())");
+        String params = "{\"order_id\":" + orderId + "}";
+        long execId = insertReturningId("INSERT INTO ops_repair_execution(plan_id,plan_version,order_id,action,"
+                + "params_digest,params_snapshot,preconditions_snapshot,idempotency_key,precheck_result)"
+                + " VALUES(" + planId + ",1," + orderId + "," + q(ACTION) + ",REPEAT('a',64)," + q(params)
+                + ",'{\"paid\":true}'," + q(serviceKey) + ",'{\"all\":true}')");
+        // 租约过期（恢复扫描的候选条件）
+        update("UPDATE ops_repair_execution SET recovery_lease_until = NOW() - INTERVAL 1 HOUR WHERE id=" + execId);
+        // attempt 审计（V6 要它 ≥1）
+        update("INSERT INTO ops_audit_event(incident_id,actor,action,before_state,after_state,detail,event_key)"
+                + " VALUES(" + incidentId + ",'svc:gateway','EXECUTE','4','5','{}',"
+                + q("exec:" + execId + ":attempt:0") + ")");
+        return new long[]{planId, execId, orderId};
+    }
+
+    /** 组 2 异键夹具：直插一条「异键」执行行（leaseLiteral 控制租约列，避免被恢复扫描捡走）。 */
+    private static void insertExecutionFixture(long planId, long orderId, String idemKey, String leaseLiteral) {
+        String params = "{\"order_id\":" + orderId + "}";
+        long execId = insertReturningId("INSERT INTO ops_repair_execution(plan_id,plan_version,order_id,action,"
+                + "params_digest,params_snapshot,preconditions_snapshot,idempotency_key,precheck_result)"
+                + " VALUES(" + planId + ",1," + orderId + "," + q(ACTION) + ",REPEAT('a',64)," + q(params)
+                + ",'{\"paid\":true}'," + q(idemKey) + ",'{\"all\":true}')");
+        update("UPDATE ops_repair_execution SET recovery_lease_until = " + leaseLiteral + " WHERE id=" + execId);
+    }
+
+    // ------------------------------------------------------------------
+    // 工装：CALL / 种子 / 回读
+    // ------------------------------------------------------------------
+
+    /** 真实 SQL 字面量拼装（入参一律收 SQL 字面量，⛔ 让驱动去猜类型）；断言每枚过程只返回一枚一行结果集。 */
+    private static Map<String, String> callProc(String routine, String... literalArgs) {
+        String sql = "CALL mall." + routine + "(" + String.join(",", literalArgs) + ")";
+        try (Connection c = root(); Statement s = c.createStatement()) {
+            boolean hasRs = s.execute(sql);
+            assertThat(hasRs).as("%s 必须返回结果集（每枚过程只返回一枚结果集）", routine).isTrue();
+            Map<String, String> out = new LinkedHashMap<>();
+            try (ResultSet rs = s.getResultSet()) {
+                ResultSetMetaData md = rs.getMetaData();
+                assertThat(rs.next()).as("%s 结果集恰好一行", routine).isTrue();
+                for (int i = 1; i <= md.getColumnCount(); i++) {
+                    out.put(md.getColumnLabel(i), rs.getString(i));
+                }
+                assertThat(rs.next()).as("%s 结果集只有一行", routine).isFalse();
+            }
+            while (s.getMoreResults() || s.getUpdateCount() != -1) {
+                // CALL 之后不该有第二个结果集
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new IllegalStateException("CALL " + routine + " 失败：" + e.getMessage(), e);
+        }
+    }
+
+    private static long insertReturningId(String sql) {
+        try (Connection c = root();
+             PreparedStatement ps = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+            ps.executeUpdate();
+            try (ResultSet rs = ps.getGeneratedKeys()) {
+                assertThat(rs.next()).as("自增主键必须能取回：%s", trim(sql, 120)).isTrue();
+                return rs.getLong(1);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("插入未取回主键：" + e.getMessage() + " / " + trim(sql, 160), e);
+        }
+    }
+
+    private static void update(String... statements) {
+        try (Connection c = root(); Statement s = c.createStatement()) {
+            for (String sql : statements) {
+                s.execute(sql);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("夹具 SQL 执行失败：" + e.getMessage(), e);
+        }
+    }
+
+    private static long scalarLong(String sql) {
+        String v = scalar(sql);
+        assertThat(v).as("回读必须有行：%s", trim(sql, 120)).isNotNull();
+        return Long.parseLong(v);
+    }
+
+    private static String scalar(String sql) {
+        try (Connection c = root(); Statement s = c.createStatement(); ResultSet rs = s.executeQuery(sql)) {
+            return rs.next() ? rs.getString(1) : null;
+        } catch (SQLException e) {
+            throw new IllegalStateException("回读失败：" + e.getMessage() + " / " + trim(sql, 160), e);
+        }
+    }
+
+    private static String readExec(long executionId, String column) {
+        try (Connection c = root(); PreparedStatement ps = c.prepareStatement(
+                "SELECT " + column + " FROM ops_repair_execution WHERE id = ?")) {
+            ps.setLong(1, executionId);
+            try (ResultSet rs = ps.executeQuery()) {
+                assertThat(rs.next()).as("execution %s 必须在库里", executionId).isTrue();
+                return rs.getString(1);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("回读 execution 失败：" + e.getMessage(), e);
+        }
+    }
+
+    private static String validPrecheck(long planId, int version) {
+        return gateway.signPrecheck(planId, version, System.currentTimeMillis());
+    }
+
+    private static String q(String raw) {
+        return "'" + raw.replace("'", "''") + "'";
+    }
+
+    private static String n(long v) {
+        return String.valueOf(v);
+    }
+
+    private static int countMatches(Pattern p, String text) {
+        int n = 0;
+        java.util.regex.Matcher m = p.matcher(text);
+        while (m.find()) {
+            n++;
+        }
+        return n;
+    }
+
+    private static String trim(String s, int max) {
+        if (s == null) {
+            return null;
+        }
+        return s.length() <= max ? s : s.substring(0, max);
+    }
+
+    private static String randomSecret() {
+        return "it-" + java.util.UUID.randomUUID().toString().replace("-", "");
+    }
+
+    private static String readSql(String name) throws java.io.IOException {
+        Path dir = null;
+        for (Path candidate : List.of(Paths.get("..", "document", "sql"), Paths.get("document", "sql"))) {
+            if (Files.isDirectory(candidate)) {
+                dir = candidate;
+                break;
+            }
+        }
+        if (dir == null) {
+            throw new java.io.IOException("找不到 document/sql 目录（surefire 的工作目录是模块目录还是仓库根？）");
+        }
+        return Files.readString(dir.resolve(name), StandardCharsets.UTF_8);
+    }
+}
