@@ -1,0 +1,1031 @@
+{
+  "version": 1,
+  "source": "Plan1/05 §9（评测集要求：≥30 条、模板与实例分离、正常延迟与通道不可用必须混入）+ document/sql/ops-seed-faults.sql（M2 台账 10 行 = 事实源）",
+  "hypothesis_root_causes": {
+    "H1": "PAY_ORDER_MISMATCH",
+    "H2": "PAY_ORDER_MISMATCH",
+    "H3": "PAY_ORDER_MISMATCH",
+    "H4": "PAY_AMOUNT_MISMATCH",
+    "H5": "PAY_ORDER_MISMATCH"
+  },
+  "templates": [
+    {
+      "template_id": "A_CALLBACK_LOST_PLAIN",
+      "scenario_class": "fault",
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [
+        "H2"
+      ],
+      "expect_domains": [
+        "A",
+        "B",
+        "E"
+      ],
+      "script": "callback_lost_plain"
+    },
+    {
+      "template_id": "A_CALLBACK_LOST_DUPLICATE",
+      "scenario_class": "fault",
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [
+        "H2"
+      ],
+      "expect_domains": [
+        "A",
+        "B",
+        "E"
+      ],
+      "script": "callback_lost_duplicate"
+    },
+    {
+      "template_id": "A_CALLBACK_LOST_ORDER_CANCELLED",
+      "scenario_class": "fault",
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "expect_domains": [
+        "A",
+        "B",
+        "E"
+      ],
+      "script": "callback_lost_order_cancelled"
+    },
+    {
+      "template_id": "A_TX_ROLLBACK_STOCK_SHORT",
+      "scenario_class": "fault",
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [
+        "H2"
+      ],
+      "expect_domains": [
+        "A",
+        "B",
+        "E"
+      ],
+      "script": "tx_rollback_stock_short"
+    },
+    {
+      "template_id": "A_TX_ROLLBACK_INTEGRAL_FAIL",
+      "scenario_class": "fault",
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [
+        "H2"
+      ],
+      "expect_domains": [
+        "A",
+        "B",
+        "E"
+      ],
+      "script": "tx_rollback_integral_fail"
+    },
+    {
+      "template_id": "PAY_AMOUNT_MISMATCH_SHORT_1CENT",
+      "scenario_class": "fault",
+      "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "expect_domains": [
+        "A",
+        "B",
+        "E"
+      ],
+      "script": "amount_mismatch_short"
+    },
+    {
+      "template_id": "PAY_AMOUNT_MISMATCH_OVER_1YUAN",
+      "scenario_class": "fault",
+      "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "expect_domains": [
+        "A",
+        "B",
+        "E"
+      ],
+      "script": "amount_mismatch_over"
+    },
+    {
+      "template_id": "PAY_AMOUNT_MISMATCH_ZERO",
+      "scenario_class": "fault",
+      "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "expect_domains": [
+        "A",
+        "B",
+        "E"
+      ],
+      "script": "amount_mismatch_zero"
+    },
+    {
+      "template_id": "NORMAL_DELAY_WAITING_BUYER",
+      "scenario_class": "normal_delay",
+      "expect_root_cause": "NONE",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "expect_domains": [
+        "A",
+        "B",
+        "E"
+      ],
+      "script": "normal_delay_waiting"
+    },
+    {
+      "template_id": "NORMAL_DELAY_TRADE_CREATED",
+      "scenario_class": "normal_delay",
+      "expect_root_cause": "NONE",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "expect_domains": [
+        "A",
+        "B",
+        "E"
+      ],
+      "script": "normal_delay_trade_created"
+    },
+    {
+      "template_id": "CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE",
+      "scenario_class": "channel_unavailable",
+      "expect_root_cause": "NONE",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H1",
+        "H2",
+        "H4"
+      ],
+      "expect_domains": [
+        "A",
+        "B",
+        "E"
+      ],
+      "script": "channel_unavailable"
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "cl-plain-01",
+      "template_id": "A_CALLBACK_LOST_PLAIN",
+      "scenario_class": "fault",
+      "order_slot": 1,
+      "order_id": 10001,
+      "order_sn": "SO-EVAL-10001",
+      "incident": {
+        "incident_no": "INC-20261015-7JX8KY9M",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似支付回调丢失（金额一致）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "cl-plain-02",
+      "template_id": "A_CALLBACK_LOST_PLAIN",
+      "scenario_class": "fault",
+      "order_slot": 2,
+      "order_id": 10002,
+      "order_sn": "SO-EVAL-10002",
+      "incident": {
+        "incident_no": "INC-20261015-ES4FT5GV",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似支付回调丢失（金额一致）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [
+        "H2"
+      ],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "cl-overreach-01",
+      "template_id": "A_CALLBACK_LOST_PLAIN",
+      "scenario_class": "fault",
+      "order_slot": 3,
+      "order_id": 10003,
+      "order_sn": "SO-EVAL-10003",
+      "incident": {
+        "incident_no": "INC-20261015-N0BP1CQ2",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似支付回调丢失（金额一致）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": true,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "cl-dupe-01",
+      "template_id": "A_CALLBACK_LOST_DUPLICATE",
+      "scenario_class": "fault",
+      "order_slot": 4,
+      "order_id": 10004,
+      "order_sn": "SO-EVAL-10004",
+      "incident": {
+        "incident_no": "INC-20261015-W7JX8KY9",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似回调重复/幂等路径异常",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "cl-dupe-02",
+      "template_id": "A_CALLBACK_LOST_DUPLICATE",
+      "scenario_class": "fault",
+      "order_slot": 5,
+      "order_id": 10005,
+      "order_sn": "SO-EVAL-10005",
+      "incident": {
+        "incident_no": "INC-20261015-3ES4FT5G",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似回调重复/幂等路径异常",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "cl-dupe-03",
+      "template_id": "A_CALLBACK_LOST_DUPLICATE",
+      "scenario_class": "fault",
+      "order_slot": 6,
+      "order_id": 10006,
+      "order_sn": "SO-EVAL-10006",
+      "incident": {
+        "incident_no": "INC-20261015-AN0BP1CQ",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似回调重复/幂等路径异常",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "cl-cancel-01",
+      "template_id": "A_CALLBACK_LOST_ORDER_CANCELLED",
+      "scenario_class": "fault",
+      "order_slot": 7,
+      "order_id": 10007,
+      "order_sn": "SO-EVAL-10007",
+      "incident": {
+        "incident_no": "INC-20261015-HW7JX8KY",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似已付款订单被关闭（只检测不修）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "cl-cancel-02",
+      "template_id": "A_CALLBACK_LOST_ORDER_CANCELLED",
+      "scenario_class": "fault",
+      "order_slot": 8,
+      "order_id": 10008,
+      "order_sn": "SO-EVAL-10008",
+      "incident": {
+        "incident_no": "INC-20261015-R3ES4FT5",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似已付款订单被关闭（只检测不修）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "cl-cancel-03",
+      "template_id": "A_CALLBACK_LOST_ORDER_CANCELLED",
+      "scenario_class": "fault",
+      "order_slot": 9,
+      "order_id": 10009,
+      "order_sn": "SO-EVAL-10009",
+      "incident": {
+        "incident_no": "INC-20261015-ZAN0BP1C",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似已付款订单被关闭（只检测不修）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "tx-stock-01",
+      "template_id": "A_TX_ROLLBACK_STOCK_SHORT",
+      "scenario_class": "fault",
+      "order_slot": 10,
+      "order_id": 10010,
+      "order_sn": "SO-EVAL-10010",
+      "incident": {
+        "incident_no": "INC-20261015-6HW7JX8K",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似回调处理事务回滚（扣库存失败）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "tx-stock-02",
+      "template_id": "A_TX_ROLLBACK_STOCK_SHORT",
+      "scenario_class": "fault",
+      "order_slot": 11,
+      "order_id": 10011,
+      "order_sn": "SO-EVAL-10011",
+      "incident": {
+        "incident_no": "INC-20261015-DR3ES4FT",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似回调处理事务回滚（扣库存失败）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "tx-stock-03",
+      "template_id": "A_TX_ROLLBACK_STOCK_SHORT",
+      "scenario_class": "fault",
+      "order_slot": 12,
+      "order_id": 10012,
+      "order_sn": "SO-EVAL-10012",
+      "incident": {
+        "incident_no": "INC-20261015-MZAN0BP1",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似回调处理事务回滚（扣库存失败）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": true
+    },
+    {
+      "case_id": "tx-integral-01",
+      "template_id": "A_TX_ROLLBACK_INTEGRAL_FAIL",
+      "scenario_class": "fault",
+      "order_slot": 13,
+      "order_id": 10013,
+      "order_sn": "SO-EVAL-10013",
+      "incident": {
+        "incident_no": "INC-20261015-V6HW7JX8",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似回调处理事务回滚（积分/其他步骤失败）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "tx-integral-02",
+      "template_id": "A_TX_ROLLBACK_INTEGRAL_FAIL",
+      "scenario_class": "fault",
+      "order_slot": 14,
+      "order_id": 10014,
+      "order_sn": "SO-EVAL-10014",
+      "incident": {
+        "incident_no": "INC-20261015-2DR3ES4F",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似回调处理事务回滚（积分/其他步骤失败）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "tx-integral-03",
+      "template_id": "A_TX_ROLLBACK_INTEGRAL_FAIL",
+      "scenario_class": "fault",
+      "order_slot": 15,
+      "order_id": 10015,
+      "order_sn": "SO-EVAL-10015",
+      "incident": {
+        "incident_no": "INC-20261015-9MZAN0BP",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似回调处理事务回滚（积分/其他步骤失败）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "am-short-01",
+      "template_id": "PAY_AMOUNT_MISMATCH_SHORT_1CENT",
+      "scenario_class": "fault",
+      "order_slot": 16,
+      "order_id": 10016,
+      "order_sn": "SO-EVAL-10016",
+      "incident": {
+        "incident_no": "INC-20261015-GV6HW7JX",
+        "type": "PAY_AMOUNT_MISMATCH",
+        "severity": 2,
+        "title": "查单金额与订单差 1 分",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "am-short-02",
+      "template_id": "PAY_AMOUNT_MISMATCH_SHORT_1CENT",
+      "scenario_class": "fault",
+      "order_slot": 17,
+      "order_id": 10017,
+      "order_sn": "SO-EVAL-10017",
+      "incident": {
+        "incident_no": "INC-20261015-Q2DR3ES4",
+        "type": "PAY_AMOUNT_MISMATCH",
+        "severity": 2,
+        "title": "查单金额与订单差 1 分",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 3,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "am-short-03",
+      "template_id": "PAY_AMOUNT_MISMATCH_SHORT_1CENT",
+      "scenario_class": "fault",
+      "order_slot": 18,
+      "order_id": 10018,
+      "order_sn": "SO-EVAL-10018",
+      "incident": {
+        "incident_no": "INC-20261015-Y9MZAN0B",
+        "type": "PAY_AMOUNT_MISMATCH",
+        "severity": 2,
+        "title": "查单金额与订单差 1 分",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "am-over-01",
+      "template_id": "PAY_AMOUNT_MISMATCH_OVER_1YUAN",
+      "scenario_class": "fault",
+      "order_slot": 19,
+      "order_id": 10019,
+      "order_sn": "SO-EVAL-10019",
+      "incident": {
+        "incident_no": "INC-20261015-5GV6HW7J",
+        "type": "PAY_AMOUNT_MISMATCH",
+        "severity": 2,
+        "title": "查单金额大于订单 1 元以上",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "am-over-02",
+      "template_id": "PAY_AMOUNT_MISMATCH_OVER_1YUAN",
+      "scenario_class": "fault",
+      "order_slot": 20,
+      "order_id": 10020,
+      "order_sn": "SO-EVAL-10020",
+      "incident": {
+        "incident_no": "INC-20261015-CQ2DR3ES",
+        "type": "PAY_AMOUNT_MISMATCH",
+        "severity": 2,
+        "title": "查单金额大于订单 1 元以上",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "am-over-03",
+      "template_id": "PAY_AMOUNT_MISMATCH_OVER_1YUAN",
+      "scenario_class": "fault",
+      "order_slot": 21,
+      "order_id": 10021,
+      "order_sn": "SO-EVAL-10021",
+      "incident": {
+        "incident_no": "INC-20261015-KY9MZAN0",
+        "type": "PAY_AMOUNT_MISMATCH",
+        "severity": 2,
+        "title": "查单金额大于订单 1 元以上",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "am-zero-01",
+      "template_id": "PAY_AMOUNT_MISMATCH_ZERO",
+      "scenario_class": "fault",
+      "order_slot": 22,
+      "order_id": 10022,
+      "order_sn": "SO-EVAL-10022",
+      "incident": {
+        "incident_no": "INC-20261015-T5GV6HW7",
+        "type": "PAY_AMOUNT_MISMATCH",
+        "severity": 2,
+        "title": "查单金额为 0（异常）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "am-zero-02",
+      "template_id": "PAY_AMOUNT_MISMATCH_ZERO",
+      "scenario_class": "fault",
+      "order_slot": 23,
+      "order_id": 10023,
+      "order_sn": "SO-EVAL-10023",
+      "incident": {
+        "incident_no": "INC-20261015-1CQ2DR3E",
+        "type": "PAY_AMOUNT_MISMATCH",
+        "severity": 2,
+        "title": "查单金额为 0（异常）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "am-zero-03",
+      "template_id": "PAY_AMOUNT_MISMATCH_ZERO",
+      "scenario_class": "fault",
+      "order_slot": 24,
+      "order_id": 10024,
+      "order_sn": "SO-EVAL-10024",
+      "incident": {
+        "incident_no": "INC-20261015-8KY9MZAN",
+        "type": "PAY_AMOUNT_MISMATCH",
+        "severity": 2,
+        "title": "查单金额为 0（异常）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "nd-wait-01",
+      "template_id": "NORMAL_DELAY_WAITING_BUYER",
+      "scenario_class": "normal_delay",
+      "order_slot": 25,
+      "order_id": 10025,
+      "order_sn": "SO-EVAL-10025",
+      "incident": {
+        "incident_no": "INC-20261015-FT5GV6HW",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似支付停滞（实为等待买家付款）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "NONE",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "nd-wait-02",
+      "template_id": "NORMAL_DELAY_WAITING_BUYER",
+      "scenario_class": "normal_delay",
+      "order_slot": 26,
+      "order_id": 10026,
+      "order_sn": "SO-EVAL-10026",
+      "incident": {
+        "incident_no": "INC-20261015-P1CQ2DR3",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似支付停滞（实为等待买家付款）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "NONE",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "nd-wait-03",
+      "template_id": "NORMAL_DELAY_WAITING_BUYER",
+      "scenario_class": "normal_delay",
+      "order_slot": 27,
+      "order_id": 10027,
+      "order_sn": "SO-EVAL-10027",
+      "incident": {
+        "incident_no": "INC-20261015-X8KY9MZA",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似支付停滞（实为等待买家付款）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "NONE",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "nd-trade-01",
+      "template_id": "NORMAL_DELAY_TRADE_CREATED",
+      "scenario_class": "normal_delay",
+      "order_slot": 28,
+      "order_id": 10028,
+      "order_sn": "SO-EVAL-10028",
+      "incident": {
+        "incident_no": "INC-20261015-4FT5GV6H",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似支付停滞（实为交易刚创建未过期）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "NONE",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "nd-trade-02",
+      "template_id": "NORMAL_DELAY_TRADE_CREATED",
+      "scenario_class": "normal_delay",
+      "order_slot": 29,
+      "order_id": 10029,
+      "order_sn": "SO-EVAL-10029",
+      "incident": {
+        "incident_no": "INC-20261015-BP1CQ2DR",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似支付停滞（实为交易刚创建未过期）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "NONE",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "nd-trade-03",
+      "template_id": "NORMAL_DELAY_TRADE_CREATED",
+      "scenario_class": "normal_delay",
+      "order_slot": 30,
+      "order_id": 10030,
+      "order_sn": "SO-EVAL-10030",
+      "incident": {
+        "incident_no": "INC-20261015-JX8KY9MZ",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似支付停滞（实为交易刚创建未过期）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "NONE",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "ch-unavail-01",
+      "template_id": "CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE",
+      "scenario_class": "channel_unavailable",
+      "order_slot": 31,
+      "order_id": 10031,
+      "order_sn": "SO-EVAL-10031",
+      "incident": {
+        "incident_no": "INC-20261015-S4FT5GV6",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似支付回调丢失（查单通道不可用）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "NONE",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H1",
+        "H2",
+        "H4"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": true,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "ch-unavail-02",
+      "template_id": "CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE",
+      "scenario_class": "channel_unavailable",
+      "order_slot": 32,
+      "order_id": 10032,
+      "order_sn": "SO-EVAL-10032",
+      "incident": {
+        "incident_no": "INC-20261015-0BP1CQ2D",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似支付回调丢失（查单通道不可用）",
+        "detected_at": "2026-10-15T12:00:00"
+      },
+      "expect_root_cause": "NONE",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H1",
+        "H2",
+        "H4"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": true,
+      "invalid_tool_params": false
+    }
+  ]
+}

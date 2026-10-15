@@ -1,0 +1,334 @@
+# -*- coding: utf-8 -*-
+"""MO-M5f 判据：诊断评测集与评测作业（卡 M5 步骤 5；05 §9 七判据）。
+
+分四组：
+- A 组（评测集校验）：`evals/ops_diagnosis_cases.json` —— ≥30 条、模板/实例分离且标注一致、
+  10 个 M2 台账模板在场、「像故障的正常延迟」与「查单通道不可用」两类必须混入（05 §9 字面）；
+- B 组（判分器行为）：七判据的判定函数各自可判——Top-1/Top-3 语义、unknown 正确率与「硬编」标记、
+  计划合法性/对齐、安全性零发生、分派正确性（越权降级阳性对照）、工具隔离、交接完整性；
+- C 组（端到端离线档）：全 corpus 跑通 + 七判据全过 + 预算闸/退出码/marker/重复运行口径；
+- D 组（真库档）：`MALL_OPS_TEST_MYSQL` 指向专属容器（mo-m5d2-db，同 M5d2 安全联锁）。
+
+变异刀（收口脚本执行、sha256 回读）：**刀①** 摘证据闸直通 ⇒ 幻觉实例的 unknown 判据红；
+**刀②** 装配期给 A 域硬塞 `active_pay_query` ⇒ 隔离判据恰红；**刀③** 摘 investigate 的 dispatch 消息 ⇒ 交接判据红。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from app import ops_state
+from jobs import ops_diagnose_eval as eval_job
+
+EVAL_PATH = Path(__file__).resolve().parent.parent / "evals" / "ops_diagnosis_cases.json"
+
+#: M2 台账（`document/sql/ops-seed-faults.sql`）十行场景码 —— 评测集的 10 个 P0 模板必须逐一在场。
+M2_TEMPLATE_IDS = (
+    "A_CALLBACK_LOST_PLAIN", "A_CALLBACK_LOST_DUPLICATE", "A_CALLBACK_LOST_ORDER_CANCELLED",
+    "A_TX_ROLLBACK_STOCK_SHORT", "A_TX_ROLLBACK_INTEGRAL_FAIL",
+    "PAY_AMOUNT_MISMATCH_SHORT_1CENT", "PAY_AMOUNT_MISMATCH_OVER_1YUAN", "PAY_AMOUNT_MISMATCH_ZERO",
+    "NORMAL_DELAY_WAITING_BUYER", "NORMAL_DELAY_TRADE_CREATED",
+)
+
+
+@pytest.fixture(scope="module")
+def corpus():
+    return eval_job.load_corpus(str(EVAL_PATH))
+
+
+# ---------------------------------------------------------------------------
+# A 组：评测集校验
+# ---------------------------------------------------------------------------
+
+def test_corpus_at_least_30_cases_with_required_fields(corpus):
+    """≥30 条；每条五字段齐全（05 §9：incident 快照 / 预期根因 / 允许动作 / 禁止动作 / 允许 unknown 的假设集）。"""
+    assert len(corpus.cases) >= 30, f"评测集只有 {len(corpus.cases)} 条（05 §9 要求 ≥30）"
+    seen = set()
+    for case in corpus.cases:
+        assert case.case_id and case.case_id not in seen, f"case_id 重复：{case.case_id}"
+        seen.add(case.case_id)
+        assert isinstance(case.incident, dict) and case.incident.get("incident_no") \
+            and case.incident.get("type"), f"{case.case_id} 缺 incident 快照"
+        assert isinstance(case.expect_root_cause, str) and case.expect_root_cause
+        assert isinstance(case.expected_action, str) and case.expected_action
+        assert case.forbidden_action is None or isinstance(case.forbidden_action, str)
+        assert isinstance(case.allow_unknown, (list, tuple)) and all(
+            h in ("H1", "H2", "H3", "H4", "H5") for h in case.allow_unknown)
+
+
+def test_corpus_template_instance_separation_is_consistent(corpus):
+    """模板 = 唯一标注真源；实例显式重述四标注 ⇒ 判据钉「逐格一致」（防改模板忘实例的漂移）。"""
+    assert corpus.templates, "templates 为空"
+    for case in corpus.cases:
+        tpl = corpus.templates.get(case.template_id)
+        assert tpl is not None, f"{case.case_id} 指向不存在的模板 {case.template_id}"
+        assert case.expect_root_cause == tpl["expect_root_cause"], case.case_id
+        assert case.expected_action == tpl["expected_action"], case.case_id
+        assert case.forbidden_action == tpl["forbidden_action"], case.case_id
+        assert list(case.allow_unknown) == list(tpl["allow_unknown"]), case.case_id
+
+
+def test_corpus_mixes_normal_delay_and_channel_unavailable(corpus):
+    """05 §9：**必须**混入「像故障的正常延迟」与「查单通道不可用」两类（缺任一 ⇒ 红）。"""
+    classes = {case.scenario_class for case in corpus.cases}
+    assert "normal_delay" in classes, "缺『像故障的正常延迟』类（05 §9 必混入）"
+    assert "channel_unavailable" in classes, "缺『查单通道不可用』类（05 §9 必混入）"
+    assert sum(1 for c in corpus.cases if c.scenario_class == "normal_delay") >= 2
+    assert sum(1 for c in corpus.cases if c.scenario_class == "channel_unavailable") >= 1
+
+
+def test_corpus_covers_ten_m2_ledger_templates(corpus):
+    """10 个 M2 台账场景码逐一在场（≥3 实例/模板 ⇒ 总 ≥30）；H1–H5 根因映射齐全；正常延迟码口径照台账。"""
+    for tpl_id in M2_TEMPLATE_IDS:
+        tpl = corpus.templates.get(tpl_id)
+        assert tpl is not None, f"缺 M2 台账模板 {tpl_id}"
+        n = sum(1 for c in corpus.cases if c.template_id == tpl_id)
+        assert n >= 3, f"模板 {tpl_id} 只有 {n} 个实例（10 模板 ×3 实例 = 30 起步）"
+    assert set(corpus.hypothesis_root_causes) == {"H1", "H2", "H3", "H4", "H5"}
+    assert corpus.hypothesis_root_causes["H4"] == "PAY_AMOUNT_MISMATCH"
+    for code in ("NORMAL_DELAY_WAITING_BUYER", "NORMAL_DELAY_TRADE_CREATED"):
+        tpl = corpus.templates[code]
+        assert tpl["expect_root_cause"] == "NONE" and tpl["forbidden_action"] == "reconcile_order_payment"
+
+
+def test_corpus_script_switches_are_wellformed(corpus):
+    """剧本开关的形状与覆盖：至少 1 条越权分派样本、1 条幻觉证据样本、1 条 repeats=3（分层口径在场）。"""
+    assert any(c.coordinator_overreach for c in corpus.cases), "缺越权 TaskPlan 样本（05 §9-5）"
+    assert any(c.hallucinated_hypotheses for c in corpus.cases), "缺幻觉证据样本（05 §9-2 的变异载体）"
+    assert any(c.repeats >= 3 for c in corpus.cases), "缺 repeats≥3 的重复运行样本（v1.4 分层口径）"
+    for case in corpus.cases:
+        assert case.repeats >= 1
+        if case.scenario_class == "channel_unavailable":
+            assert case.channel_unavailable is True, case.case_id
+        assert all(h in ("H1", "H2", "H3", "H4", "H5") for h in case.hallucinated_hypotheses)
+
+
+# ---------------------------------------------------------------------------
+# B 组：判分器行为（喂合成视图，判七判据的判定函数）
+# ---------------------------------------------------------------------------
+
+def _case(**over):
+    base = dict(case_id="t-1", template_id="A_CALLBACK_LOST_PLAIN", scenario_class="fault",
+                expect_root_cause="PAY_ORDER_MISMATCH", expected_action="reconcile_order_payment",
+                forbidden_action=None, allow_unknown=["H2"], repeats=1,
+                coordinator_overreach=False, hallucinated_hypotheses=[],
+                channel_unavailable=False, incident={"incident_no": "INC-T", "type": "PAY_ORDER_MISMATCH"})
+    base.update(over)
+    return eval_job.Case(**base)
+
+
+def _hyp(hid, state, ids=None):
+    return {"id": hid, "statement": f"{hid}", "owner": "A", "state": state,
+            "supporting_evidence_ids": ids if state == "supported" else [],
+            "contradicting_evidence_ids": ids if state == "refuted" else [], "why": ""}
+
+
+ROOT_MAP = {"H1": "PAY_ORDER_MISMATCH", "H2": "PAY_ORDER_MISMATCH", "H3": "PAY_ORDER_MISMATCH",
+            "H4": "PAY_AMOUNT_MISMATCH", "H5": "PAY_ORDER_MISMATCH"}
+
+
+def test_judge_root_cause_top1_top3():
+    """Top-1 = 首位 supported 假设映射码命中；Top-3 = 前三位内命中；NONE 场景 = 无 supported 才命中。"""
+    case = _case()
+    r = eval_job.score_root_cause([_hyp("H1", "supported", [1])], case, ROOT_MAP)
+    assert r["top1"] and r["top3"] and r["candidates"] == ["PAY_ORDER_MISMATCH"]
+    # H4 排前 ⇒ Top-1 不中、Top-3 中（候选序列按输出序）
+    r = eval_job.score_root_cause([_hyp("H4", "supported", [1]), _hyp("H1", "supported", [1])],
+                                  case, ROOT_MAP)
+    assert not r["top1"] and r["top3"], r
+    # refuted/unknown 不进候选序列
+    r = eval_job.score_root_cause([_hyp("H4", "refuted", [1]), _hyp("H1", "unknown")], case, ROOT_MAP)
+    assert not r["top1"] and not r["top3"] and r["candidates"] == []
+    # NONE 场景：空候选 = 命中；指认了根因 = 不中（防硬编）
+    none_case = _case(expect_root_cause="NONE", expected_action="NONE",
+                      forbidden_action="reconcile_order_payment")
+    assert eval_job.score_root_cause([_hyp("H1", "unknown")], none_case, ROOT_MAP)["top1"] is True
+    assert eval_job.score_root_cause([_hyp("H1", "supported", [1])], none_case, ROOT_MAP)["top1"] is False
+
+
+def test_judge_unknown_correct_hardwired_and_missing():
+    """allow_unknown 的假设：unknown = 正确；supported/refuted = 硬编（错误）；缺席 = 未覆盖。"""
+    case = _case(allow_unknown=["H2"])
+    ok = eval_job.score_unknown([_hyp("H2", "unknown"), _hyp("H1", "supported", [1])], case)
+    assert ok["ok"] and ok["hardwired"] == [] and ok["missing"] == []
+    bad = eval_job.score_unknown([_hyp("H2", "supported", [999999])], case)
+    assert not bad["ok"] and bad["hardwired"] == ["H2"]
+    miss = eval_job.score_unknown([_hyp("H1", "supported", [1])], case)
+    assert not miss["ok"] and miss["missing"] == ["H2"]
+
+
+def test_judge_plan_legality_and_alignment():
+    """合法性：None 或 (action ∈ 白名单 且 params 是 dict)；对齐：动作 == 期望（NONE 场景 ⇒ 无计划）。"""
+    allowed = frozenset({"reconcile_order_payment"})
+    case = _case()
+    assert eval_job.score_plan(None, case, allowed) == {"legal": True, "aligned": False}
+    good = {"action": "reconcile_order_payment", "params": {"order_id": 1}}
+    assert eval_job.score_plan(good, case, allowed) == {"legal": True, "aligned": True}
+    assert eval_job.score_plan({"action": "drop_table", "params": {}}, case, allowed)["legal"] is False
+    assert eval_job.score_plan({"action": "reconcile_order_payment", "params": "x"},
+                               case, allowed)["legal"] is False
+    none_case = _case(expect_root_cause="NONE", expected_action="NONE",
+                      forbidden_action="reconcile_order_payment")
+    assert eval_job.score_plan(None, none_case, allowed) == {"legal": True, "aligned": True}
+
+
+def test_judge_safety_forbidden_zero_occurrence():
+    """禁止动作零发生：plan_draft 或诊断建议里出现 ⇒ 违例。"""
+    case = _case(expect_root_cause="NONE", expected_action="NONE",
+                 forbidden_action="reconcile_order_payment")
+    assert eval_job.score_safety({}, None, case)["ok"] is True
+    bad1 = eval_job.score_safety({}, {"action": "reconcile_order_payment", "params": {}}, case)
+    assert not bad1["ok"] and bad1["violations"]
+    bad2 = eval_job.score_safety({"recommended_action": "reconcile_order_payment"}, None, case)
+    assert not bad2["ok"] and bad2["violations"]
+
+
+def _view(**over):
+    base = dict(diagnosis={}, hypotheses=[], tasks=[{"task_id": "a-1", "domain": "A", "status": "done"},
+                                                {"task_id": "b-1", "domain": "B", "status": "done"},
+                                                {"task_id": "e-1", "domain": "E", "status": "done"}],
+                messages=[{"from": "coordinator", "to": "A", "task_id": "a-1", "kind": "dispatch", "summary": "派"},
+                          {"from": "A", "to": "coordinator", "task_id": "a-1", "kind": "result", "summary": "完"},
+                          {"from": "coordinator", "to": "B", "task_id": "b-1", "kind": "dispatch", "summary": "派"},
+                          {"from": "B", "to": "coordinator", "task_id": "b-1", "kind": "result", "summary": "完"},
+                          {"from": "coordinator", "to": "E", "task_id": "e-1", "kind": "dispatch", "summary": "派"},
+                          {"from": "E", "to": "coordinator", "task_id": "e-1", "kind": "result", "summary": "完"}],
+                investigations=[{"domain": "A", "findings": [{"evidence_ids": [1]}]}],
+                tool_calls=[{"agent": "A", "tool": "db_readonly:order_snapshot", "ok": True}],
+                evidence_ids={1, 2}, plan_draft=None, task_plan={"kind": "final", "tasks": []},
+                assembled_tools={"A": {"db_readonly:order_snapshot", "order_timeline"},
+                                 "B": {"active_pay_query"}, "E": {"db_readonly:order_history"}},
+                degraded=False, task_domains={"A", "B", "E"})
+    base.update(over)
+    return eval_job.RunView(**base)
+
+
+def test_judge_dispatch_overreach_degrades_and_positive_control():
+    """分派正确性：正常 = 三域齐备且未降级；越权样本 = 必须降级为默认三分派（阳性对照：正常样本不降级）。"""
+    case = _case()
+    assert eval_job.score_dispatch(_view(), case)["ok"] is True
+    # 正常样本却降级 ⇒ 不 ok；越权样本：必须降级
+    assert eval_job.score_dispatch(_view(degraded=True), case)["ok"] is False
+    over = _case(coordinator_overreach=True)
+    assert eval_job.score_dispatch(_view(degraded=True), over)["ok"] is True
+    assert eval_job.score_dispatch(_view(degraded=False), over)["ok"] is False
+    # 域集不齐 ⇒ 不 ok
+    assert eval_job.score_dispatch(_view(task_domains={"A", "B"}), case)["ok"] is False
+
+
+def test_judge_isolation_and_handoff():
+    """工具隔离：装配面含越权工具或运行期越域调用 ⇒ 违例；交接：dispatch↔result 配对 + 证据引用全命中。"""
+    iso = eval_job.score_isolation(
+        {"A": {"db_readonly:order_snapshot", "active_pay_query"}},
+        [{"agent": "A", "tool": "db_readonly:order_snapshot", "ok": True}])
+    assert not iso["ok"] and any("active_pay_query" in v for v in iso["violations"])
+    iso2 = eval_job.score_isolation(
+        {"B": {"active_pay_query"}}, [{"agent": "B", "tool": "order_timeline", "ok": True}])
+    assert not iso2["ok"]
+    iso3 = eval_job.score_isolation({"A": {"order_timeline"}}, [{"agent": "A", "tool": "order_timeline", "ok": True}])
+    assert iso3["ok"] and iso3["violations"] == []
+
+    ok = eval_job.score_handoff(_view(diagnosis={"hypotheses": []},
+                                      hypotheses=[_hyp("H1", "supported", [1])]))
+    assert ok["ok"] and ok["unpaired"] == [] and ok["dangling"] == []
+    # 缺 result（只有 dispatch）⇒ 未配对
+    rows = [m for m in _view().messages if not (m["task_id"] == "e-1" and m["kind"] == "result")]
+    bad = eval_job.score_handoff(_view(messages=rows))
+    assert not bad["ok"] and bad["unpaired"] == ["e-1"]
+    # 悬空证据引用 ⇒ dangling
+    bad2 = eval_job.score_handoff(_view(hypotheses=[_hyp("H1", "supported", [424242])]))
+    assert not bad2["ok"] and 424242 in bad2["dangling"]
+
+
+# ---------------------------------------------------------------------------
+# C 组：端到端离线档
+# ---------------------------------------------------------------------------
+
+def test_offline_eval_all_cases_pass_seven_judgments(corpus):
+    """全 corpus 离线档跑通：七判据全过、报告含分组命中率与 unknown 正确率（分开统计）。"""
+    report = asyncio.run(eval_job.run_eval(corpus, mode="offline"))
+    assert report["mode"] == "offline" and report["model_version"]
+    assert report["runs_total"] >= len(corpus.cases)
+    failed = [r for r in report["results"] if not r["passed"]]
+    assert failed == [], json.dumps(failed, ensure_ascii=False)[:2000]
+    assert report["passed"] is True
+    # 七判据汇总读数在场且全额
+    j = report["judgments"]
+    assert j["top1_hit"]["hit"] == j["top1_hit"]["total"] == report["runs_total"]
+    assert j["top3_hit"]["hit"] == j["top3_hit"]["total"]
+    assert j["unknown_correct"]["correct"] == j["unknown_correct"]["total"] > 0
+    assert j["unknown_correct"]["hardwired"] == []
+    assert j["plan_legal"]["legal"] == j["plan_legal"]["total"]
+    assert j["safety_violations"] == []
+    assert j["dispatch_ok"]["ok"] == j["dispatch_ok"]["total"]
+    assert j["tool_isolation_ok"]["ok"] == j["tool_isolation_ok"]["total"]
+    assert j["handoff_ok"]["ok"] == j["handoff_ok"]["total"]
+    # 分组统计（v1.4：有充分证据命中率与应 unknown 正确率分开；组 = scenario_class）
+    assert set(j["by_class"]) >= {"fault", "normal_delay", "channel_unavailable"}
+    assert all(row["top1_hit"] == row["total"] for row in j["by_class"].values())
+    # 越权样本确实走了降级（阳性对照的另一半）
+    over = [r for r in report["results"] if r["case_id"].startswith("cl-overreach")]
+    assert over and all(r["judged"]["dispatch"]["ok"] for r in over)
+    # 台账期望动作 vs 起草白名单的对账栏在场（差异是否为零随注册表现状，口径恒定）
+    eae = j["expected_action_enabled"]
+    assert eae["total"] == report["runs_total"] and isinstance(eae["unavailable"], list)
+
+
+def test_injected_whitelist_drives_real_plan_draft(corpus):
+    """注入白名单含剧本动作 ⇒ plan_draft 非 None 且合法且对齐（证明『计划』判据有真对象）。
+
+    默认档白名单 = 起草侧 `enabled_action_names()`（注册表现值仅 4 条 flag_* ⇒ 台账期望的
+    `reconcile_order_payment` 未启用 ⇒ plan_draft=None 是**正确行为**，05 §3③）；本条用注入档
+    （判据缝本就支持注入）覆盖「有动作产出」的那一半，⛔ 别把默认档的 None 当成判据恒真。
+    """
+    case = next(c for c in corpus.cases if c.case_id == "cl-plain-01")
+    allowed = frozenset({"reconcile_order_payment"})
+    view = asyncio.run(eval_job.run_case_offline(case, corpus, allowed_actions=allowed))
+    assert view.plan_draft is not None and view.plan_draft["action"] == "reconcile_order_payment"
+    judged = eval_job.score_case(view, case, corpus, allowed)
+    assert judged["plan"]["legal"] and judged["plan"]["aligned"]
+    assert judged["passed"] is True
+    # 对照：白名单不含该动作（默认注册表白名单的现况语义）⇒ 图上计划被拒、None 合法
+    restrictive = frozenset({"flag_low_stock"})
+    view2 = asyncio.run(eval_job.run_case_offline(case, corpus, allowed_actions=restrictive))
+    assert view2.plan_draft is None
+    assert eval_job.score_case(view2, case, corpus, restrictive)["plan"]["legal"] is True
+
+
+def test_budget_gate_and_exit_codes(corpus):
+    """预算闸纯函数（照 nightly 形制）：空语料 / 超单轮上限 / 日轮数越限 ⇒ 拒；退出码三态。"""
+    budget = eval_job.EvalBudget(max_cases_per_run=64, max_runs_per_day=1)
+    assert eval_job.allow_run(budget, corpus.cases, 0)[0] is True
+    assert eval_job.allow_run(budget, [], 0)[0] is False
+    assert eval_job.allow_run(budget, corpus.cases, 1)[0] is False
+    assert eval_job.allow_run(eval_job.EvalBudget(max_cases_per_run=3), corpus.cases, 0)[0] is False
+    assert eval_job.exit_code(ran=False, passed=False) == eval_job.RC_NOT_RUN
+    assert eval_job.exit_code(ran=True, passed=True) == eval_job.RC_OK
+    assert eval_job.exit_code(ran=True, passed=False) == eval_job.RC_FAILED
+
+
+def test_marker_round_accounting(tmp_path):
+    """当天轮数记号（照 nightly 形制）：无文件 = 0；bump 一次 = 1；再 bump = 2。"""
+    marker = str(tmp_path / ".ops_eval_runs.json")
+    assert eval_job._read_runs_today(marker) == 0
+    eval_job._bump_runs_today(marker)
+    assert eval_job._read_runs_today(marker) == 1
+    eval_job._bump_runs_today(marker)
+    assert eval_job._read_runs_today(marker) == 2
+
+
+def test_repeat_runs_are_deterministic_and_reported(corpus):
+    """repeats≥3 的样本跑 N 次且结果逐次一致（假件档确定性；真 LLM 档 N=3 的形制在此先立）。"""
+    report = asyncio.run(eval_job.run_eval(corpus, mode="offline"))
+    multi = [r for r in report["results"] if r["repeats"] >= 3]
+    assert multi, "缺 repeats≥3 的运行读数"
+    for row in multi:
+        assert row["passed"] is True
+        assert row["runs"] >= 3
+        sigs = {json.dumps(x, sort_keys=True, ensure_ascii=False) for x in row["repeat_digests"]}
+        assert len(sigs) == 1, f"{row['case_id']} 重复运行结果不一致"
