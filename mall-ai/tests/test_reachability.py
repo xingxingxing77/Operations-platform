@@ -46,6 +46,9 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
 # 🔴 2026-10-15 MO-M5b 登记（MallOps 线）：事件层与工具层（同上欠接线；真接线在 M5c 图装配与 M5d 作业）。
     'app.ops_events': ('批MO-M5', '诊断事件层（04 §C1 构造器 + 单写者）：M5c/M5d 装配、M7 接线后删'),
     'app.tools.ops_tools': ('批MO-M5', '诊断只读工具层（按域分权）：M5c 图装配接线后删'),
+# 🔴 2026-10-15 MO-M5c1 登记（MallOps 线）：五域调查员运行时——M5c2 图装配会引用它，但图模块自身
+#    也只被 jobs/ 引用 ⇒ 到 M7 routes_ops 接线前整条链仍不在 app.main 的 import 图里 ⇒ 删除条件 = M7。
+    'app.agents.ops_investigators': ('批MO-M5', '五域调查 Agent 运行时：M5c2 装配、M7 routes_ops 接线后删'),
 }
 
 

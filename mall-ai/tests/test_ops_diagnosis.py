@@ -22,6 +22,7 @@ import pytest
 from pydantic import ValidationError
 
 from app import ops_events, ops_state
+from app.agents import ops_investigators
 from app.tools import ops_tools
 
 # ---------------------------------------------------------------------------
@@ -521,3 +522,177 @@ def test_build_domain_tools_only_whitelisted_and_rejects_unknown_role():
     assert set(tools) == {"db_readonly:order_snapshot", "db_readonly:order_history", "order_timeline"}
     with pytest.raises(ValueError):
         ops_tools.build_domain_tools("X")
+
+
+# ===========================================================================
+# MO-M5c1：五域调查员运行时（ops_investigators）——两相循环：工具请求→注入执行→结构化终稿
+# ===========================================================================
+
+def _incident() -> dict:
+    return {"incident_no": "INC-20261015-IT", "type": "PAY_ORDER_MISMATCH", "severity": 2,
+            "title": "支付迟到", "order_sn": "SO-IT-1", "order_id": 11, "member_phone": "13800000000",
+            "raw": {"secret": "不该发给模型"}}
+
+
+def _task(domain: str = "A") -> ops_state.TaskSpec:
+    return ops_state.TaskSpec(task_id="a-investigation", domain=domain, objective="核验订单与支付事实",
+                              tool_hints=[])
+
+
+def _index_with(evid: int = 91, domain: str = "A", incident_id: int = 7) -> dict:
+    return {evid: ops_state.EvidenceRef(id=evid, incident_id=incident_id, domain=domain)}
+
+
+class SeqExecutor:
+    """假 LLM 执行器：按序吐响应、记录每次 messages（注入缝=与 LlmStream.stream_text 同形）。"""
+
+    def __init__(self, responses: list[str]) -> None:
+        self.responses = list(responses)
+        self.calls: list[list[dict]] = []
+
+    async def __call__(self, messages: list[dict]) -> str:
+        self.calls.append(messages)
+        if not self.responses:
+            raise AssertionError("executor 被多调了一次（响应不够）")
+        return self.responses.pop(0)
+
+
+_FINAL_A = (
+    '{"domain":"A","findings":[{"statement":"订单仍待支付","evidence_ids":[91],"confidence_note":""}],'
+    '"unresolved":[],"missing_evidence":[]}'
+)
+
+
+async def test_investigator_positive_tool_loop():
+    """正案：第一相给工具请求 → 注入执行 → 第二相出结构化终稿；工具结果与调用都回到信封。"""
+    calls = []
+
+    def db_query(sql: str, params: dict) -> list:
+        calls.append(dict(params))
+        return [{"id": 11, "status": 0}]
+
+    sink_records: list = []
+    tools = ops_tools.build_domain_tools("A", db_query=db_query, evidence_sink=sink_records.append)
+    executor = SeqExecutor(['{"tool_requests":[{"tool":"db_readonly:order_snapshot","params":{"order_id":11}}]}',
+                            _FINAL_A])
+    result = await ops_investigators.run_investigator(
+        "A", incident=_incident(), task=_task(), executor=executor, tools=tools,
+        index=_index_with(), incident_id=7)
+    assert result["ok"] is True and result["result"].domain == "A"
+    assert result["result"].findings[0].evidence_ids == [91]
+    assert calls == [{"order_id": 11}]                      # 工具真被执行（注入件）
+    assert result["tool_results"][0]["tool"] == "db_readonly:order_snapshot"
+    assert result["tool_results"][0]["ok"] is True
+    assert len(executor.calls) == 2                          # 两相各一发
+
+
+async def test_investigator_accepts_direct_final_result():
+    """第一相直接给终稿（不调工具）⇒ 只一发、照常过闸。"""
+    executor = SeqExecutor([_FINAL_A])
+    result = await ops_investigators.run_investigator(
+        "A", incident=_incident(), task=_task(), executor=executor,
+        tools=ops_tools.build_domain_tools("A"), index=_index_with(), incident_id=7)
+    assert result["ok"] is True and len(executor.calls) == 1
+
+
+async def test_investigator_drops_non_whitelisted_tool_requests():
+    """越权工具请求**整条丢弃**（⛔ 不执行、不进 tool_results），其余照跑。"""
+    seen_tools: list = []
+
+    def db_query(sql: str, params: dict) -> list:
+        seen_tools.append("db_readonly:order_snapshot")
+        return [{"id": 11}]
+
+    tools = ops_tools.build_domain_tools("A", db_query=db_query)
+    executor = SeqExecutor([
+        '{"tool_requests":[{"tool":"active_pay_query","params":{"order_sn":"SO-IT-1"}},'
+        '{"tool":"db_readonly:order_snapshot","params":{"order_id":11}}]}',
+        _FINAL_A])
+    result = await ops_investigators.run_investigator(
+        "A", incident=_incident(), task=_task(), executor=executor, tools=tools,
+        index=_index_with(), incident_id=7)
+    assert result["ok"] is True
+    names = [r["tool"] for r in result["tool_results"]]
+    assert names == ["db_readonly:order_snapshot"]          # 越权那条连尝试都没有
+    assert seen_tools == ["db_readonly:order_snapshot"]
+
+
+async def test_investigator_rejects_out_of_scope_evidence():
+    """终稿引用的证据 id 不过三拒绝（越域/不存在/跨 incident）⇒ 该域整体 failed。"""
+    executor = SeqExecutor(['{"tool_requests":[]}', _FINAL_A])
+    result = await ops_investigators.run_investigator(
+        "A", incident=_incident(), task=_task(), executor=executor,
+        tools=ops_tools.build_domain_tools("A"),
+        index={91: ops_state.EvidenceRef(id=91, incident_id=7, domain="B")}, incident_id=7)
+    assert result["ok"] is False and result["reason"].startswith("evidence-gate")
+
+
+async def test_investigator_rejects_domain_mismatch():
+    """终稿的 domain 与运行时域不符（跨域串证据的入口）⇒ 拒。"""
+    wrong = _FINAL_A.replace('"domain":"A"', '"domain":"B"')
+    executor = SeqExecutor(['{"tool_requests":[]}', wrong])
+    result = await ops_investigators.run_investigator(
+        "A", incident=_incident(), task=_task(), executor=executor,
+        tools=ops_tools.build_domain_tools("A"), index=_index_with(), incident_id=7)
+    assert result["ok"] is False and result["reason"].startswith("domain-mismatch")
+
+
+async def test_investigator_invalid_output_fails_domain():
+    """终稿抠不出合法 JSON / 过不了 Pydantic ⇒ 该域 failed（⛔ 不硬编结果）。"""
+    executor = SeqExecutor(['{"tool_requests":[]}', "今天天气不错，没有 JSON"])
+    result = await ops_investigators.run_investigator(
+        "A", incident=_incident(), task=_task(), executor=executor,
+        tools=ops_tools.build_domain_tools("A"), index=_index_with(), incident_id=7)
+    assert result["ok"] is False and result["reason"].startswith("invalid-output")
+
+
+async def test_investigator_executor_error_fails_domain():
+    """执行器抛错（模型超时等）⇒ 该域 failed（其余域在图上照跑）。"""
+
+    async def boom(messages):
+        raise RuntimeError("llm timeout")
+
+    result = await ops_investigators.run_investigator(
+        "A", incident=_incident(), task=_task(), executor=boom,
+        tools=ops_tools.build_domain_tools("A"), index=_index_with(), incident_id=7)
+    assert result["ok"] is False and result["reason"] == "executor-error:RuntimeError"
+
+
+async def test_investigator_prompt_minimizes_incident_fields():
+    """数据最小化（05 §9）：进模型的话术只含白名单字段，敏感/无关字段⛔ 不出门。"""
+    executor = SeqExecutor(['{"tool_requests":[]}', _FINAL_A])
+    await ops_investigators.run_investigator(
+        "A", incident=_incident(), task=_task(), executor=executor,
+        tools=ops_tools.build_domain_tools("A"), index=_index_with(), incident_id=7)
+    text = "\n".join(m["content"] for m in executor.calls[0])
+    assert "PAY_ORDER_MISMATCH" in text and "SO-IT-1" in text and "核验订单与支付事实" in text
+    assert "db_readonly:order_snapshot" in text              # 本域工具清单可见
+    assert "active_pay_query" not in text                    # 越域工具名⛔ 不出现
+    assert "13800000000" not in text and "不该发给模型" not in text
+
+
+def test_investigator_unknown_domain_raises():
+    with pytest.raises(ValueError):
+        import asyncio
+        asyncio.run(ops_investigators.run_investigator(
+            "X", incident=_incident(), task=_task(), executor=SeqExecutor([]),
+            tools={}, index={}, incident_id=7))
+
+
+async def test_investigator_caps_tool_requests():
+    """工具请求数硬上限（每域 ≤ MAX_TOOL_REQUESTS 条），超出的丢弃并计数。"""
+    req = '{"tool":"db_readonly:order_snapshot","params":{"order_id":11}}'
+    many = "{\"tool_requests\":[" + ",".join([req] * 8) + "]}"
+    calls: list = []
+
+    def db_query(sql: str, params: dict) -> list:
+        calls.append(1)
+        return [{"id": 11}]
+
+    executor = SeqExecutor([many, _FINAL_A])
+    result = await ops_investigators.run_investigator(
+        "A", incident=_incident(), task=_task(), executor=executor,
+        tools=ops_tools.build_domain_tools("A", db_query=db_query), index=_index_with(), incident_id=7)
+    assert result["ok"] is True
+    assert len(calls) == ops_investigators.MAX_TOOL_REQUESTS
+    assert len(result["tool_results"]) == ops_investigators.MAX_TOOL_REQUESTS

@@ -1,0 +1,176 @@
+# -*- coding: utf-8 -*-
+"""五域调查 Agent 运行时（卡 M5 · ops_investigators；05 §1 硬口径①③ + §3 + §6）。
+
+本文件落地「独立职责/独立上下文/独立结构化输出」三条的一半（另一半是装配期分权，在 `ops_tools`）：
+- 每个域一枚**独立系统提示词**（`INVESTIGATOR_SYSTEM_PROMPTS`）；一次调查的上下文只含本域任务与工具结果；
+- **两相迷你循环**：第一相由模型给 `tool_requests`（只读工具）→ 代码按域白名单执行（**越权整条丢弃**，
+  连尝试都不尝试）→ 第二相回喂工具结果，产 `InvestigationResult`（Pydantic 校验）；
+- 终稿一律过**同域检查**与**证据闸**（存在 / 本 incident / 本域可见）——任一不过 ⇒ 该域 failed 信封
+  （单域失败其余域照跑是图上层的归并规则）。
+
+LLM 执行器 = 注入缝 `executor(messages) -> str`（与 `LlmStream.stream_text` 同形：真实接线 = 收流拼全文，M5d 做）。
+数据最小化（05 §9）：进模型话术只含 `PROMPT_INCIDENT_FIELDS` 白名单字段，⛔ 敏感/无关字段不出门。
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Callable, Mapping
+
+from pydantic import ValidationError
+
+from app import json_extract, ops_state
+
+#: 调查域（五域字母；与 ops_rules / actions.yaml 同一套码）
+INVESTIGATOR_DOMAINS: tuple[str, ...] = ("A", "B", "C", "D", "E")
+
+#: 第一相工具请求的硬上限（超出丢弃；防"一相刷满工具账"）
+MAX_TOOL_REQUESTS = 6
+
+#: 允许进模型话术的 incident 字段（数据最小化白名单；⛔ 手机号/原始载荷等不出门）
+PROMPT_INCIDENT_FIELDS: tuple[str, ...] = (
+    "incident_no", "type", "severity", "title", "order_sn", "order_id", "detected_at",
+)
+
+#: 单域系统提示词（各自独立；输出形状的硬约束写在话术里）
+INVESTIGATOR_SYSTEM_PROMPTS: dict[str, str] = {
+    "A": (
+        "你是 MallOps 的订单与交易域调查员。只根据工具返回的事实下结论；每条 finding 必须带"
+        " evidence_ids（工具结果对应的证据 id），证据不足就写进 unresolved/missing_evidence，不许猜。"
+        "第一相输出 {\"tool_requests\":[{\"tool\":\"<工具名>\",\"params\":{...}}]}（只用列给你的工具）；"
+        "拿到工具结果后输出 InvestigationResult JSON，domain 恒为 \"A\"。"),
+    "B": (
+        "你是 MallOps 的支付与资金域调查员。只根据工具返回的权威读数（查单/退款事实）下结论；"
+        "每条 finding 必须带 evidence_ids，无权威读数时 state 只能 unknown，⛔ 不猜成功。"
+        "第一相输出 {\"tool_requests\":[...]}（只用列给你的工具）；拿到工具结果后输出 InvestigationResult"
+        " JSON，domain 恒为 \"B\"。"),
+    "C": (
+        "你是 MallOps 的库存与履约域调查员。只根据库存/明细工具读数下结论；每条 finding 必须带"
+        " evidence_ids，账实不符但缺写口时只陈述事实。"
+        "第一相输出 {\"tool_requests\":[...]}（只用列给你的工具）；拿到工具结果后输出 InvestigationResult"
+        " JSON，domain 恒为 \"C\"。"),
+    "D": (
+        "你是 MallOps 的售后与营销域调查员。只根据售后单/券/积分工具读数下结论；每条 finding 必须带"
+        " evidence_ids，规则未实现（如退款回补库存）如实标 missing_evidence。"
+        "第一相输出 {\"tool_requests\":[...]}（只用列给你的工具）；拿到工具结果后输出 InvestigationResult"
+        " JSON，domain 恒为 \"D\"。"),
+    "E": (
+        "你是 MallOps 的消息与链路域调查员。只根据操作历史与失败账工具读数下结论；v1 无 MQ 事件流，"
+        "常输出 unknown 是**正确**的；每条 finding 必须带 evidence_ids。"
+        "第一相输出 {\"tool_requests\":[...]}（只用列给你的工具）；拿到工具结果后输出 InvestigationResult"
+        " JSON，domain 恒为 \"E\"。"),
+}
+
+#: 单条工具结果回喂模型前的行数上限（截断保上下文与数据最小化）
+DIGEST_MAX_ROWS = 20
+
+
+def _build_messages(domain: str, incident: Mapping[str, Any], task: ops_state.TaskSpec,
+                    tools: Mapping[str, Callable]) -> list[dict[str, str]]:
+    """装配两相共用的首轮消息（最小化 incident + 本域工具清单 + 输出形状约定）。"""
+    safe = {key: incident.get(key) for key in PROMPT_INCIDENT_FIELDS if incident.get(key) is not None}
+    user = (
+        "Incident（最小化）：" + json.dumps(safe, ensure_ascii=False, default=str) + "\n"
+        f"任务：{task.task_id}（{task.objective}）\n"
+        "可用只读工具：" + ", ".join(sorted(tools)) + "\n"
+        f"第一相：输出 {{\"tool_requests\":[{{\"tool\":\"<工具名>\",\"params\":{{...}}}}]}}"
+        f"（最多 {MAX_TOOL_REQUESTS} 条）；若证据已足，可直接输出最终 InvestigationResult JSON。"
+    )
+    return [{"role": "system", "content": INVESTIGATOR_SYSTEM_PROMPTS[domain]},
+            {"role": "user", "content": user}]
+
+
+def _try_final_result(raw: str) -> ops_state.InvestigationResult | None:
+    """逐个候选试完整校验（json_extract 口径）：第一个过 Pydantic 的即终稿；抠不出 ⇒ None。"""
+    for candidate in json_extract.iter_candidates(raw or ""):
+        try:
+            payload = json.loads(candidate)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(payload, dict) or "tool_requests" in payload:
+            continue
+        try:
+            return ops_state.InvestigationResult.model_validate(payload)
+        except ValidationError:
+            continue
+    return None
+
+
+def _extract_tool_requests(raw: str) -> list[tuple[str, dict]]:
+    """抠第一相的 `tool_requests`：形状不合的条目整条丢弃（⛔ 不因一条坏请求毁整轮）。"""
+    for candidate in json_extract.iter_candidates(raw or ""):
+        try:
+            payload = json.loads(candidate)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        requests = payload.get("tool_requests")
+        if not isinstance(requests, list):
+            continue
+        out: list[tuple[str, dict]] = []
+        for item in requests:
+            if isinstance(item, dict) and isinstance(item.get("tool"), str) \
+                    and isinstance(item.get("params"), dict):
+                out.append((item["tool"], item["params"]))
+        return out
+    return []
+
+
+def _digest_tool_result(envelope: Mapping[str, Any], name: str) -> dict:
+    """回喂模型前的工具结果摘要（行数封顶 + 保留信封失败原因）。"""
+    data = envelope.get("data")
+    truncated = bool(envelope.get("truncated"))
+    if isinstance(data, list) and len(data) > DIGEST_MAX_ROWS:
+        data = data[:DIGEST_MAX_ROWS]
+        truncated = True
+    return {"tool": name, "ok": bool(envelope.get("ok")), "data": data,
+            "reason": envelope.get("reason"), "truncated": truncated}
+
+
+async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: ops_state.TaskSpec,
+                           executor: Callable[[list[dict]], Any], tools: Mapping[str, Callable],
+                           index: Mapping[int, ops_state.EvidenceRef], incident_id: int,
+                           max_tool_requests: int = MAX_TOOL_REQUESTS) -> dict:
+    """跑一个域的调查：两相循环 + 同域检查 + 证据闸；返回 `{"ok": …, "result"/"reason", …}` 信封。"""
+    if domain not in INVESTIGATOR_DOMAINS:
+        raise ValueError(f"未知调查域：{domain}（只有 A~E）")
+    messages = _build_messages(domain, incident, task, tools)
+    try:
+        first_raw = await executor(messages)
+    except Exception as exc:   # 模型超时/连不上 ⇒ 该域 failed（图上按缺失处理）
+        return {"ok": False, "domain": domain, "reason": f"executor-error:{type(exc).__name__}"}
+
+    final = _try_final_result(first_raw)
+    tool_results: list[dict] = []
+    if final is None:
+        requests = _extract_tool_requests(first_raw)
+        for name, params in requests[:max_tool_requests]:
+            if name not in tools:   # 域白名单（装配期外的名字连尝试都不尝试——三条扩域纪律②）
+                continue
+            try:
+                envelope = await tools[name](params)
+            except Exception as exc:   # 工具信封化承诺之外的兜底
+                envelope = {"ok": False, "tool": name, "reason": f"tool-error:{type(exc).__name__}"}
+            tool_results.append(_digest_tool_result(envelope, name))
+        messages = messages + [
+            {"role": "assistant", "content": first_raw},
+            {"role": "user", "content": "工具结果（截断）："
+             + json.dumps(tool_results, ensure_ascii=False, default=str)
+             + "\n现在只输出最终 InvestigationResult JSON。"},
+        ]
+        try:
+            final = _try_final_result(await executor(messages))
+        except Exception as exc:
+            return {"ok": False, "domain": domain, "reason": f"executor-error:{type(exc).__name__}"}
+
+    if final is None:
+        return {"ok": False, "domain": domain, "reason": "invalid-output"}
+    if final.domain != domain:
+        return {"ok": False, "domain": domain, "reason": f"domain-mismatch: {final.domain} != {domain}"}
+    try:
+        ops_state.validate_investigation_result(final, index=index, incident_id=incident_id,
+                                                visible_domains=frozenset({domain}))
+    except ops_state.EvidenceGateViolation as exc:
+        return {"ok": False, "domain": domain, "reason": f"evidence-gate: {exc}"}
+    return {"ok": True, "domain": domain, "result": final, "tool_results": tool_results}
