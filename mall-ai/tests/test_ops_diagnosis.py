@@ -11,15 +11,18 @@
 
 🔴 批级变异（收口脚本执行、留 sha256 回读）：**刀A** 摘证据闸的 incident 归属检查 ⇒ 跨 incident 格恰红；
   **刀B** 摘 `tool_hints` 子集检查 ⇒ 越权降级格恰红。
-真库档（`MALL_OPS_TEST_MYSQL`）与图/CLI/事件判据按卡分给 MO-M5b~e，本文件后续子批追加。
+真库档（`MALL_OPS_TEST_MYSQL`）与图/CLI 判据按卡分给 MO-M5c~e，本文件后续子批追加。
 """
 
 from __future__ import annotations
 
+import datetime as dt
+
 import pytest
 from pydantic import ValidationError
 
-from app import ops_state
+from app import ops_events, ops_state
+from app.tools import ops_tools
 
 # ---------------------------------------------------------------------------
 # 夹具：证据索引（不可变引用；91/92 属 incident 7，93 属 incident 8=跨 incident 样本）
@@ -250,3 +253,271 @@ def test_merge_tasks_keeps_sibling_updates_from_parallel_branches():
                       {"task_id": "payment-investigation", "status": "done"}]
     assert ops_state.merge_tasks([], [{"task_id": "x", "status": "running"}]) == \
         [{"task_id": "x", "status": "running"}]
+
+
+# ===========================================================================
+# MO-M5b：事件层（ops_events）——04 §C1 词表构造器 + 单写者
+# ===========================================================================
+
+C1_EVENT_TYPES = {
+    "run_queued", "agent.started", "agent.handoff", "tool.completed", "evidence.added",
+    "agent.message", "agent.completed", "agent.failed", "hypothesis_updated",
+    "evidence_collected", "node_started", "node_completed", "diagnosis_completed",
+    "repair_plan_created", "run_cancelled", "run_failed", "heartbeat",
+}
+
+
+def test_event_constructor_vocabulary_is_frozen_to_c1():
+    """§C1 词表逐型都要有构造器，且不多不少（新增事件必须回写 §C1 再进注册表）。"""
+    built = {
+        ops_events.run_queued(7)["event"],
+        ops_events.agent_started(7, "order", "INVESTIGATOR", "order-investigation")["event"],
+        ops_events.agent_handoff(7, "coordinator", "order", "order-investigation", "核验订单")["event"],
+        ops_events.tool_completed(7, "order", "order_timeline", "status=0", 420)["event"],
+        ops_events.evidence_added(7, "order", 91, "DB_SNAPSHOT", "订单仍待支付", "AUTHORITATIVE")["event"],
+        ops_events.agent_message(7, "order", "coordinator", "order-investigation", "result", "完成")["event"],
+        ops_events.agent_completed(7, "order", "DONE", "核验完成")["event"],
+        ops_events.agent_failed(7, "payment", "CHANNEL_UNAVAILABLE")["event"],
+        ops_events.hypothesis_updated(7, "H1", "refuted", "无消费记录")["event"],
+        ops_events.evidence_collected(7, 91, "EXTERNAL_API", "查单 SUCCESS", "AUTHORITATIVE")["event"],
+        ops_events.node_started(7, "load_incident")["event"],
+        ops_events.node_completed(7, "load_incident")["event"],
+        ops_events.diagnosis_completed(7, 0.82, ["H4"], ["channel_query"])["event"],
+        ops_events.repair_plan_created(7, 88, "reconcile_order_payment", 2)["event"],
+        ops_events.run_cancelled(7, "user")["event"],
+        ops_events.run_failed(7, "CHANNEL_UNAVAILABLE")["event"],
+        ops_events.heartbeat(7)["event"],
+    }
+    assert built == C1_EVENT_TYPES
+    assert set(ops_events.EVENT_TYPES) == C1_EVENT_TYPES
+
+
+def test_event_payload_keys_follow_c1_camel_case():
+    """data 键名照 §C1 逐字（camelCase）；⛔ seq/ts 不在构造器盖章（单写者统一盖）。"""
+    assert ops_events.run_queued(7)["data"] == {"runId": 7}
+    assert ops_events.agent_started(7, "order", "INVESTIGATOR", "order-investigation")["data"] == \
+        {"runId": 7, "agentId": "order", "role": "INVESTIGATOR", "taskId": "order-investigation"}
+    assert ops_events.agent_handoff(7, "coordinator", "order", "t1", "核验")["data"] == \
+        {"runId": 7, "from": "coordinator", "to": "order", "taskId": "t1", "objective": "核验"}
+    assert ops_events.tool_completed(7, "order", "order_timeline", "status=0", 420)["data"] == \
+        {"runId": 7, "agentId": "order", "tool": "order_timeline", "digest": "status=0", "ms": 420}
+    assert ops_events.hypothesis_updated(7, "H1", "refuted", "无消费记录")["data"] == \
+        {"runId": 7, "id": "H1", "state": "refuted", "why": "无消费记录"}
+    assert ops_events.repair_plan_created(7, 88, "reconcile_order_payment", 2)["data"] == \
+        {"runId": 7, "planId": 88, "action": "reconcile_order_payment", "riskLevel": 2}
+    assert ops_events.diagnosis_completed(7, 0.82, ["H4"], ["channel_query"])["data"] == \
+        {"runId": 7, "confidence": 0.82, "rootCauseCandidates": ["H4"], "missingEvidence": ["channel_query"]}
+    assert "seq" not in ops_events.run_queued(7)["data"]
+
+
+FIXED_TS = dt.datetime(2026, 10, 15, 18, 30, 0)
+
+
+def test_event_writer_stamps_seq_ts_and_replays_by_cursor():
+    """单写者：落库给 seq → 盖章（seq/ts）→ 进缓冲；replay(since) 只回游标之后（重连补齐用）。"""
+    persisted: list = []
+
+    def persist(event: dict) -> int:
+        persisted.append(event)
+        return len(persisted)
+
+    writer = ops_events.OpsEventWriter(run_id=7, persist=persist, now=lambda: FIXED_TS)
+    e1 = writer.append(ops_events.run_queued(7))
+    e2 = writer.append(ops_events.agent_started(7, "order", "INVESTIGATOR", "t1"))
+    e3 = writer.append(ops_events.agent_completed(7, "order", "DONE", "x"))
+    assert [e1["data"]["seq"], e2["data"]["seq"], e3["data"]["seq"]] == [1, 2, 3]
+    assert e1["data"]["ts"] == FIXED_TS.isoformat()
+    assert len(persisted) == 3  # 先落库
+    assert [e["data"]["seq"] for e in writer.replay()] == [1, 2, 3]
+    assert [e["data"]["seq"] for e in writer.replay(since_seq=2)] == [3]
+    assert writer.replay(since_seq=99) == []
+
+
+def test_event_writer_persist_failure_is_not_buffered():
+    """落库失败 ⇒ 抛且不进缓冲（先落库再推流）；下一发照常。"""
+    calls = {"n": 0}
+
+    def persist(event: dict) -> int:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("db down")
+        return 1
+
+    writer = ops_events.OpsEventWriter(run_id=7, persist=persist, now=lambda: FIXED_TS)
+    with pytest.raises(RuntimeError):
+        writer.append(ops_events.run_queued(7))
+    assert writer.replay() == []
+    writer.append(ops_events.run_queued(7))
+    assert len(writer.replay()) == 1
+
+
+def test_event_writer_refuses_duplicate_seq_loudly():
+    """seq 非严格递增（唯一键冲突形状）⇒ 当场抛（v1.6 ⛔ 不静默忽略）。"""
+
+    def persist(event: dict) -> int:
+        return 1
+
+    writer = ops_events.OpsEventWriter(run_id=7, persist=persist, now=lambda: FIXED_TS)
+    writer.append(ops_events.run_queued(7))
+    with pytest.raises(ops_events.EventSeqViolation):
+        writer.append(ops_events.run_queued(7))
+    assert len(writer.replay()) == 1
+
+
+def test_event_writer_push_failure_does_not_lose_persisted_event():
+    """推流崩 ⇒ ⛔ 不影响已落库事件（重连按游标从缓冲/库重放）。"""
+
+    def persist(event: dict) -> int:
+        return 1
+
+    def push(event: dict) -> None:
+        raise RuntimeError("sse broken")
+
+    writer = ops_events.OpsEventWriter(run_id=7, persist=persist, now=lambda: FIXED_TS, on_event=push)
+    event = writer.append(ops_events.run_queued(7))
+    assert event["data"]["seq"] == 1
+    assert [e["data"]["seq"] for e in writer.replay()] == [1]
+
+
+# ===========================================================================
+# MO-M5b：工具层（tools/ops_tools）——按域分权 + 输入边界 + 证据落 sink
+# ===========================================================================
+
+def test_domain_tool_whitelist_is_frozen_and_isolated():
+    """装配期分权：角色→工具名精确白名单（Δ 任一集合都红）；调查域之间工具⛔ 互借。"""
+    assert ops_tools.TOOL_WHITELIST["A"] == frozenset(
+        {"db_readonly:order_snapshot", "db_readonly:order_history", "order_timeline"})
+    assert ops_tools.TOOL_WHITELIST["B"] == frozenset(
+        {"db_readonly:payment_facts", "db_readonly:refund_state", "active_pay_query"})
+    assert ops_tools.TOOL_WHITELIST["C"] == frozenset(
+        {"db_readonly:stock_snapshot", "db_readonly:order_stock_items"})
+    assert ops_tools.TOOL_WHITELIST["D"] == frozenset({"db_readonly:return_apply_state"})
+    assert ops_tools.TOOL_WHITELIST["E"] == frozenset(
+        {"db_readonly:order_history", "db_readonly:es_sync_fail_list", "db_readonly:comment_ai_fail_list"})
+    assert ops_tools.TOOL_WHITELIST["analyst"] == frozenset({"search_runbook"})
+    assert ops_tools.TOOL_WHITELIST["planner"] == frozenset({"search_runbook"})
+    # 隔离负向（阳性对照 = 上面逐集合精确相等：非空且分权）
+    assert "active_pay_query" not in ops_tools.TOOL_WHITELIST["A"]
+    assert "order_timeline" not in ops_tools.TOOL_WHITELIST["B"]
+
+
+def test_registry_tool_names_resolve_in_catalog():
+    """白名单里的 db_readonly:* 必须指向真实查询模板；其余名字必须在已知工具集内。"""
+    catalog = {q.query_id for q in ops_tools.QUERY_CATALOG}
+    for role, names in ops_tools.TOOL_WHITELIST.items():
+        for name in names:
+            if name.startswith("db_readonly:"):
+                assert name.split(":", 1)[1] in catalog, (role, name)
+            else:
+                assert name in {"active_pay_query", "order_timeline", "search_runbook"}, (role, name)
+
+
+_GRANTED_TABLES = {
+    "ops_incident", "ops_incident_evidence", "ops_diagnosis_run", "ops_fault_injection",
+    "oms_order", "oms_order_item", "oms_order_operate_history", "oms_order_return_apply",
+    "pms_sku_stock", "pms_es_sync_fail_log", "pms_comment_ai_fail_log",
+}
+
+
+def test_query_catalog_is_select_only_on_granted_tables():
+    """查询目录纪律（照 test_ops_detect 的授权表规则）：只 SELECT、只碰 G-01..G-11 十一张、参占位符齐。"""
+    import re
+    for spec in ops_tools.QUERY_CATALOG:
+        assert spec.sql.lstrip().upper().startswith("SELECT"), spec.query_id
+        for m in re.finditer(r"\bFROM\s+([a-z_]+)|\bJOIN\s+([a-z_]+)", spec.sql, re.I):
+            table = (m.group(1) or m.group(2)).lower()
+            assert table in _GRANTED_TABLES, f"{spec.query_id} 引用了未授权表 {table}"
+        for p in spec.params:
+            assert f"%({p})s" in spec.sql, f"{spec.query_id} 的参 {p} 无占位符"
+
+
+def _sink() -> tuple[list, object]:
+    records: list = []
+    return records, records.append
+
+
+async def test_db_tool_validates_params_and_records_evidence_only_on_success():
+    records, sink = _sink()
+    calls: list = []
+
+    def db_query(sql: str, params: dict) -> list:
+        calls.append((sql, dict(params)))
+        return [{"id": 11, "status": 0}]
+
+    tools = ops_tools.build_domain_tools("A", db_query=db_query, evidence_sink=sink)
+    snap = tools["db_readonly:order_snapshot"]
+
+    ok = await snap({"order_id": 11})
+    assert ok["ok"] is True and ok["data"] == [{"id": 11, "status": 0}]
+    assert calls and calls[0][1] == {"order_id": 11}
+    assert records == [{"domain": "A", "source_type": 1, "reference_id": "order_snapshot",
+                        "payload": {"params": {"order_id": 11}, "row_count": 1}}]
+
+    for bad in ({}, {"order_id": "abc"}, {"order_id": 1, "x": 2}, {"order_id": 0}):
+        res = await snap(bad)
+        assert res["ok"] is False and res["reason"].startswith("invalid-params"), bad
+    assert len(records) == 1  # 失败不落证据
+
+    hist = tools["db_readonly:order_history"]
+    assert (await hist({"order_id": 1, "limit": 500}))["ok"] is False
+    assert (await hist({"order_id": 1, "limit": 50}))["ok"] is True
+
+
+async def test_db_tool_fails_soft_when_dep_absent_or_raises():
+    def db_query(sql: str, params: dict) -> list:
+        raise RuntimeError("boom")
+
+    tools = ops_tools.build_domain_tools("A", db_query=db_query)
+    res = await tools["db_readonly:order_snapshot"]({"order_id": 1})
+    assert res["ok"] is False and res["reason"] == "db-error:RuntimeError"
+    bare = ops_tools.build_domain_tools("A")  # 依赖没配 ⇒ 信封降级（⛔ 不抛）
+    res2 = await bare["db_readonly:order_snapshot"]({"order_id": 1})
+    assert res2["ok"] is False and res2["reason"] == "db-not-configured"
+
+
+async def test_pay_query_and_timeline_validate_and_pass_through():
+    seen: dict = {}
+
+    async def pay_query(order_sn: str) -> dict:
+        seen["sn"] = order_sn
+        return {"ok": True, "data": {"trade_status": "TRADE_SUCCESS"}}
+
+    async def timeline(order_id: int) -> dict:
+        raise RuntimeError("portal down")
+
+    b = ops_tools.build_domain_tools("B", pay_query=pay_query)
+    ok = await b["active_pay_query"]({"order_sn": "SO-1"})
+    assert ok["ok"] is True and ok["data"]["trade_status"] == "TRADE_SUCCESS" and seen["sn"] == "SO-1"
+    empty = await b["active_pay_query"]({"order_sn": "  "})
+    assert empty["ok"] is False and empty["reason"].startswith("invalid-params")
+
+    a = ops_tools.build_domain_tools("A", order_timeline=timeline)
+    down = await a["order_timeline"]({"order_id": 11})
+    assert down["ok"] is False and down["reason"] == "read-error:RuntimeError"
+    bad = await a["order_timeline"]({"order_id": 0})
+    assert bad["ok"] is False and bad["reason"].startswith("invalid-params")
+
+
+async def test_search_runbook_word_overlap_gate():
+    """手册检索 = 背景知识；词面证据闸复用 faq 的 has_evidence（无据不许引用）。"""
+
+    class FakeSearch:
+        async def search_texts(self, query: str, index: str, top_k: int = 3) -> list:
+            assert index == "ai_ops_runbook"
+            return [{"id": 1, "text": "支付回调丢失时先查通道状态再核对本地账", "score": 0.9}]
+
+    tools = ops_tools.build_domain_tools("analyst", runbook_search=FakeSearch())
+    hit = await tools["search_runbook"]({"query": "支付回调丢失怎么查"})
+    assert hit["ok"] is True and hit["data"]["text"].startswith("支付回调丢失")
+    miss = await tools["search_runbook"]({"query": "以旧换新政策"})
+    assert miss["ok"] is False and miss["reason"] == "no-evidence"
+    bare = ops_tools.build_domain_tools("analyst")
+    none = await bare["search_runbook"]({"query": "x"})
+    assert none["ok"] is False and none["reason"] == "search-not-configured"
+
+
+def test_build_domain_tools_only_whitelisted_and_rejects_unknown_role():
+    tools = ops_tools.build_domain_tools("A", db_query=lambda sql, params: [])
+    assert set(tools) == {"db_readonly:order_snapshot", "db_readonly:order_history", "order_timeline"}
+    with pytest.raises(ValueError):
+        ops_tools.build_domain_tools("X")

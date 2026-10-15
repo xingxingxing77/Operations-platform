@@ -43,6 +43,9 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
 #    `tests/test_ops_diagnosis.py` 引用；诊断图在 M5 后续子批装配、M7 经 routes_ops 接线 ⇒ 登记为"欠接线"。
 #    删除条件 = M7 接线之后（接线即删；接线没删/删早都会红，两头都有提醒）。
     'app.ops_state': ('批MO-M5', '诊断图状态与输出契约层：M5 后续子批装配、M7 routes_ops 接线后删'),
+# 🔴 2026-10-15 MO-M5b 登记（MallOps 线）：事件层与工具层（同上欠接线；真接线在 M5c 图装配与 M5d 作业）。
+    'app.ops_events': ('批MO-M5', '诊断事件层（04 §C1 构造器 + 单写者）：M5c/M5d 装配、M7 接线后删'),
+    'app.tools.ops_tools': ('批MO-M5', '诊断只读工具层（按域分权）：M5c 图装配接线后删'),
 }
 
 
