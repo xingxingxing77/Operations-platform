@@ -24,9 +24,9 @@
 | `plan/automation-queue.md` | **进度真值**：状态头 `mode`/`cursor`/`last_run`/`last_result`/`next_run_hint`/`verification_mode` | 🔴 **09-29 卫生轮起：状态头只有 30 行**，一条命令取六把键 + 三条基线现值（见 §4）；`*_archived_*` 归档链已整体搬到 `plan/queue-archive-状态头.md`，**别在队列里新建归档键** |
 | `plan/README.md` + `plan/0X-*.md` | 计划体系（v3.0 拆分：目录 + 6 份分计划 + 任务卡 `08`） | 按目录 §1 的读取顺序取**当前那一份** |
 | `docs/`（进 git，可审） | 做完之后的**真实行为**、契约、决策、运维手册 | 改完要同步它，每条带证据 |
-| `logs/`（进 git） | 过程：每批一份五段日志 | 收口必写，不等人催 |
+| `logs/`（进 git） | 🔴 **2026-10-16 起停写停读（用户令）**：⛔ 不再新建五段日志；各读链（本表 / §4 / §5 / §6、`Plan1/` 规则件、`plan/README.md`）已摘除它；历史文件原样不动（67+ 处引它当证据，未授权删除） | 过程证据改挂四落点：`Plan1/AUTOPILOT_STATE.md` §3 一手读数 + 队列 `cursor` 注记 + `docs/` + commit message；收口**六件套→五件套**（见 §6） |
 | `../Plan-humun.md` | 人读投影 | 不承载判据，与上面冲突以上面为准 |
-| `error/`（进 git） | 🔴 **2026-09-22 起不再新建或追加**（用户指令）。已有 26 份只读 | 欠账改记 `logs/` + 队列状态头 |
+| `error/`（进 git） | 🔴 **2026-09-22 起不再新建或追加**（用户指令）。已有 26 份只读 | 欠账改记 队列状态头 + `Plan1/AUTOPILOT_STATE.md`（🔴 2026-10-16 起 `logs/` 停用，不再作落点） |
 
 ## 2. 禁令（越界一次就是事故，不是风格问题）
 
@@ -134,7 +134,7 @@ mvn -o -pl mall-portal,mall-search,mall-admin test "-Dtest=*IT" "-Dtest.excluded
 6. 🔴 **反向结论进台账必须带实例身份**（09-27 立；代价现证：`PC-03` 一句 09-25 的「N-1~N-6 五条全部真 404」量在一枚比批30 更旧的实例上 ⇒ 前端五格 `VITE_FEAT_*` 白关两天、`plan/04` 乙档五行把**已交付功能**登记成缺口）。凡写「接口不存在 / 功能没做 / 库里没有这行 / 服务没起」，同一条里必须写量它的三时刻：**源码 mtime、`target/classes/*.class` mtime、进程 StartTime（+ PID）**；缺任一项就只能写成「这一枚实例里没有」，不许写成「后端没有」。同族两条：数元素个数不算渲染证据（要量 `naturalWidth`/`src`）、空匹配不证明任何事（要配阳性对照）。
    🔴 **09-27 批46 复验把这条细化成四档**（逐条读数在前端仓 `E:\java-agent\mall-agent-web\plan\04-后端缺口与待拍板.md` 末「批46 · 反向结论台账核」一节）：**源码级**（只依赖 revision ⇒ 写 commit 短 hash + 语句片段，不需要三时刻）｜**现库级**（写"哪一枚库"加同形状阳性对照；🔴 **种子 dump 的 grep 不算现库读数**）｜**运行时级**（三时刻缺一不可）｜**仓内级**（前端仓 grep，要同搜 `x` 与 `@x` 两种写法）。再补一条：**"没有 X" 先问 X 指哪一层工件**（后端口 / 后台页 / 前端组件）——本仓 `docs/decisions.md` 的 **D43 ①** 就是被这条抓出来的过期结论，更正记在 **D64**。
 
-**收口六件套（缺一不算收口）**：① 队列状态头回写（`cursor` 前移；🔴 **09-29 卫生轮改协议**：上一轮的 `cursor`/`last_run`/`last_result`/`next_run_hint`/`mode`/`self_stop` **整行原文追加**进 `plan/queue-archive-状态头.md`，⛔ 不在队列里新建 `*_archived_*` 键——那是键名 off-by-one／丢冒号／重名三类台账缺陷的共同来源）；② `logs/` 一份五段日志（真实 `date` 时间，`# 现象 / 排查过程 / 交付物 / 一手读数 / 三分法`）+ `logs/README.md` 索引行；③ 逐文件 `git add` 自己的改动 + 一条中文 conventional commit（**不 push**）；④ `docs/` 同步被改到的行为面（`docs/README.md` 是索引）；⑤ 环境停净 + 日志里写重启方式；⑥ 删 `plan/.automation.lock`（锁格式：`session/batch/taken/renewed/note`；>90 分钟不刷会被当僵尸锁抢走；🔴 上下文见底要交棒时**先删锁**再写交接）。
+**收口（🔴 2026-10-16 起为五件套：原六件套的 `logs/` 那件已废弃）**：① 队列状态头回写（`cursor` 前移；🔴 **09-29 卫生轮改协议**：上一轮的 `cursor`/`last_run`/`last_result`/`next_run_hint`/`mode`/`self_stop` **整行原文追加**进 `plan/queue-archive-状态头.md`，⛔ 不在队列里新建 `*_archived_*` 键——那是键名 off-by-one／丢冒号／重名三类台账缺陷的共同来源）；② 🔴 **2026-10-16 起废弃（用户令「`logs/` 不写不读」）**：原「`logs/` 一份五段日志 + `logs/README.md` 索引行」不再执行；过程证据改挂四落点（`Plan1/AUTOPILOT_STATE.md` §3 一手读数 + 队列 `cursor` 注记 + `docs/` + commit message）；③ 逐文件 `git add` 自己的改动 + 一条中文 conventional commit（**不 push**）；④ `docs/` 同步被改到的行为面（`docs/README.md` 是索引）；⑤ 环境停净 + 在 `Plan1/AUTOPILOT_STATE.md`/交接件里写重启方式；⑥ 删 `plan/.automation.lock`（锁格式：`session/batch/taken/renewed/note`；>90 分钟不刷会被当僵尸锁抢走；🔴 上下文见底要交棒时**先删锁**再写交接）。
 
 ## 7. 开工第一条指令（粘给新会话的模板）
 
