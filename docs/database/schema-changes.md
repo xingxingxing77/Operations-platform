@@ -375,6 +375,6 @@ ALTER TABLE `oms_seckill_purchase`
 **幂等**：表上**没有** `scenario` 唯一键 ⇒ 不能靠 `INSERT IGNORE`，改逐行 `NOT EXISTS` 守卫。
 **回滚**：`DELETE FROM mall.ops_fault_injection WHERE scenario IN ('A_CALLBACK_LOST_PLAIN','A_CALLBACK_LOST_DUPLICATE','A_CALLBACK_LOST_ORDER_CANCELLED','A_TX_ROLLBACK_STOCK_SHORT','A_TX_ROLLBACK_INTEGRAL_FAIL','PAY_AMOUNT_MISMATCH_SHORT_1CENT','PAY_AMOUNT_MISMATCH_OVER_1YUAN','PAY_AMOUNT_MISMATCH_ZERO','NORMAL_DELAY_WAITING_BUYER','NORMAL_DELAY_TRADE_CREATED');`
 
-**执行状态**：🟡 **尚未灌进本机 `cm-mysql.mall`**（本批只落文件 + 挂进门户 IT 夹具；现库 `ops_fault_injection` 仍 0 行——以夹具为判据面）。灌现库要不要做、什么时候做，等 M2 收口时定（纯数据，不需要 D92，但仍是一次对共享库的写）。
+**执行状态**：✅ **已灌进本机 `cm-mysql.mall`**（2026-10-15 16:2x，MO-M2b 现场演示前灌的）：`rc=0`，灌后 **10 行 / 10 场景**（灌前 0）；红线 `pms_sku_stock` 98 `lock_stock=-24 stock=85`、102 `-8/99` 未动。⚠️ 这 10 行是**评测事实源**，⛔ 不要当夹具残留清掉。
 
 **标注三列的逐行依据**（⛔ 改这三列前先回改 `Plan1/02` §1.3 / `Plan1/08` 矩阵）：1~3 回调丢失（02 §1.3 分流 + 08 B-2 + 08 A-2「只检测不修」）；4~5 事务回滚（02 事实3 的机制，🟠 根因码就近归族、**唯二没有直接出处的行**）；6~8 金额不一致（02 §1.3「⛔ 永不允许自动 reconcile」⇒ 期望动作 = 无）；9~10 正常延迟（02 §1.3「不建事件」）。
