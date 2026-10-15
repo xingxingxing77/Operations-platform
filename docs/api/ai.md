@@ -18,6 +18,8 @@
 | 7 | `POST /mall-ai/text2sql/query` | `X-Mall-Internal-Token`（D41） | `{question(1..200)}` → `data{ok, stage, sentToJava, rows?, rowCount?, rejectedGate?, reason?, query}` + `X-Trace-Id`。**三种失败分得开**：`stage=shape`（模型产的对象不合形状 ⇒ `sentToJava=false`，**根本没发往 Java**，重试无用；🔴 批309 起先**回灌校验消息（逐字段那句）+ 上一次的原输出自动修一发**，上限 1 发 = `MAX_SHAPE_REPAIRS`，两发都不合格才落这一档）／`stage=gate`（Java 闸门拒，带 `rejectedGate`）／`stage=channel|planner`（通道或模型不可用 ⇒ 200 + `X-AI-Fallback: true`；🔴 批314·TB3 起模型侧故障先**分流再试**：长度截断 ⇒ 加预算重发（≤16000）、空正文 ⇒ 原样重发、429/超时/网络 ⇒ 有上限退避（≤2 次补发），401/403 族**不重试**直接落这一档；分流档 `retry_reason` 写日志与异常属性，⛔ 不进响应体）｜
 
 | 8 | `GET /mall-admin/risk/event/list` | **后台登录态**（⛔ 不是 `/internal/**`） | 🔴 **A6.1 下游的读面**（FA4「SQL 拒绝态 / 审计留痕」两面板的输入）。入参 `eventType?`/`pageNum`/`pageSize` → `CommonPage<RiskEvent>`（11 列）。`eventType` 缺省 = **不限**（两面板共用这一条口，各传自己的：`ai_text2sql` / 不传）。⚠️ **读写两面的鉴权不同**：写面在 `/internal/**`（要内部凭据，服务间），读面在登录态下（给运营看）；内部凭据**进不了浏览器产物** |
+| 9 | `POST /mall-ai/ops/diagnose` | `X-Mall-Internal-Token`（D41，缺/错 ⇒ 真 401 `code:40101`） | 🔴 **04 §C0/§D 的服务间触发口**（MO-M7c）：`{run_id}` → **202** `data{run_id, dispatch}`；派发挂点未装配 ⇒ P2 降级 `dispatch:"cli-p2-degrade"`（由 CLI `jobs/ops_diagnose.py --run-id N` 承担）。⛔ 不进网关白名单（只给 mall-admin 服务间调） |
+| 10 | `GET /mall-ai/ops/diagnosis/{runId}/events` | **一次性票据 `ticket`**（URL 查询参数；A3 签发、**复用 AI 票形制** `resolve_ticket`） | 🔴 **04 §C1 SSE**（MO-M7c）：见 §28。事件源 = `ops_diagnosis_event`，`Last-Event-ID`=seq 重放、`id:{seq}` 帧、终态关流；票通道不可用 ⇒ 503 `code:50300` |
 
 **A6.1 四道闸门**（批76；白名单真源在 Java 的 `AiQueryGate`）：① `v_ai_*` 视图/列白名单（两片视图合计 14 列）② 只读账号（缺配置 ⇒ 拒，⛔ 不回落主账号）③ `limit ≤ 200`（超上界**拒**而非截断）+ 语句超时 5s ④ 脱敏黑名单（列名含 `member/phone/nick/password/icon/ip/content` 即拒）。P99 增耗口径 = **四道闸门的纯开销**（用户 2026-09-30 裁定），实测 **0.0026 ms**。
 
@@ -1107,3 +1109,23 @@ N=20/50/100 ⇒ 3.5/8.7/17.5 s），所以把候选池对半砍是**最省事**�
 5. ⚪ **`rerankApplied=false` 本身不是降级**：本批 P1 那一枪头与帧都假、检索照常回 5 条 `hits` ⇒
    它是能力档位（现值：dev 配置里 `mall.ai.rerank.base-url` **未配** ⇒ `rerankReason=None` 读作「没装」，
    ⛔ 不是「装了但坏了」）。⛔ 不许把它并进降级率的分子。
+
+## 28. MallOps 网关入口 `POST /ops/diagnose` + SSE `GET /ops/diagnosis/{runId}/events`（MO-M7c · 2026-10-16 落码）
+
+**这一格是 04 §C0 与 §C1 在 mall-ai 侧的落点**（卡 M7 白名单：新建 `app/routes_ops.py` + `main.py` 追加一行 `include_router`）。两跳形制：
+
+| 跳 | 路径（直连 `:8000`） | 鉴权 | 入参 → 出参 |
+|---|---|---|---|
+| mall-ai 内部 | `POST /ops/diagnose` | `X-Mall-Internal-Token`（D41，缺/错 ⇒ **真 401** `code:40101`，形制照 `main._internal_token_matches`：`hmac.compare_digest` + 缺配置 fail-closed） | `{run_id}` → **202** `data{run_id, dispatch}`。**P2 降级**：派发挂点 `app.state.ops_diagnose_dispatch` 未装配 ⇒ `dispatch:"cli-p2-degrade"`（由 CLI `jobs/ops_diagnose.py --run-id N` 承担，04 §C0 明文允许） |
+| 前端（经网关 `/mall-ai/**`） | `GET /ops/diagnosis/{runId}/events?ticket=` | **一次性票据 `ticket`**（URL 查询参数；A3 签发，**复用 AI 票形制** `resolve_ticket`） | **SSE**（04 §C1 词表 v1.2，17 类；帧形制见 §2）。帧带 `id:{seq}`、`Last-Event-ID`=seq 重放、`event_class=1` 过滤；终态关流；票通道不可用 ⇒ **503** `code:50300` |
+
+四条硬口径：
+
+- 🔴 **先落库再推流**：事件真源 = `ops_diagnosis_event`（append-only，`UNIQUE(run_id,seq)`）⇒ 流的每一帧都是**读库重放**（`SELECT … WHERE run_id=%s AND seq>%s AND event_class=1 ORDER BY seq`），⛔ 不订阅进程内缓冲；断线/重启后从事件表重放（04 §C1 v1.4）。
+- 🔴 **`Last-Event-ID` = `seq`**：帧带 `id:{seq}` ⇒ 浏览器断线自动回传游标续传；游标早于最小 seq 从 1 重放、靠 `id` 去重。
+- 🔴 **只发普通诊断事件**：`event_class=1`；⛔ 预算账务事件（`event_class=2`）**不进 SSE**（成本账走 CLI/账本，别混进前端流）。
+- 🔴 **终态关流**：`diagnosis_completed` / `run_failed` / `run_cancelled` 一出现即 `return`（⛔ 不再空轮询）。票通道不可用（`PortalUnreachable`）⇒ **503** `code:50300`（本通道无内容可降级，与 `/chat/stream` 的降级路不同）。
+
+⚠️ 事件类型不在 §C1 词表 ⇒ 仍按原样推（⛔ 不丢帧），只落一条 WARNING（词表是前端消费契约，服务端不擅自改词）。
+
+🟡 **本批零服务**：判据全在 `mall-ai/tests/test_ops_routes.py`（**22 条**，ASGI + 注入事件源，⛔ 不起真定时器/真库）⇒ **live SSE 真流读数**（真票 + 真库 + 断线续传）与「票据一次性/60s/二次连接拒绝」归前端 `ops-sse.spec.ts`（卡 M7 步骤 4），留部署面。

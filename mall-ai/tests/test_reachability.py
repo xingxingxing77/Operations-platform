@@ -34,17 +34,17 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
 # 🔴 2026-09-29 19:1x 清账记录：批71 第四段把 `app.retrieval.*` 五枚（normalize/fusion/cache/embedding/es_hybrid）
 #    经 `service.py` + `/retrieval/search` 接进主干 ⇒ 这五条债已从表里删除。
 #    删之前这条判据**当场红过一次**（"接上了没清账也红"那一头），正是它证明机制有效。
-# 🔴 2026-10-15 MO-M3 登记（MallOps 线）：`app.db_ops` / `app.ops_rules` 目前只被 **CLI 作业**
-#    `jobs/ops_detect.py` 引用，而本判据只扫 `app/` 的 import 图 ⇒ 登记为"欠接线"。
-#    删除条件 = M7 把 `app/routes_ops.py` 经 `include_router` 接进 `app.main` 之后（接线即删，双头都会红提醒）。
-    'app.db_ops': ('批MO-M3', '检测器的库访问层：现只由 jobs/ops_detect.py 引用；M7 routes_ops 接线后删'),
-    'app.ops_rules': ('批MO-M3', '十六格规则注册表：同上，等 M7 的 routes_ops 把它带进 app.main 图'),
+# 🔴 2026-10-16 MO-M7c 清账记录（MallOps 线）：`app.db_ops` / `app.ops_rules` / `app.ops_events`
+#    三枚**已接线** ⇒ 从表里删除。路径 = `app.main` →（MO-M7c 新增的一行 `include_router(ops_router)`）
+#    `app.routes_ops`：主干 import `app.ops_events`（词表自证）；事件源真件懒 import `app.db_ops`
+#    ⇒ 再带出 `app.ops_rules`（`db_ops` 顶部 `from app import ops_rules`）。
+#    ⚠️ 本条判据**当场红过一次**（"已接线却没清账"那一头，报的正是这三枚）—— 与批71/批73 同形，机制有效。
+#    上一轮登记（2026-10-15 MO-M3/M5）的原文已随清账删除。
 # 🔴 2026-10-15 MO-M5a 登记（MallOps 线）：`app.ops_state` 是诊断图的状态与输出契约层，现只被
 #    `tests/test_ops_diagnosis.py` 引用；诊断图在 M5 后续子批装配、M7 经 routes_ops 接线 ⇒ 登记为"欠接线"。
 #    删除条件 = M7 接线之后（接线即删；接线没删/删早都会红，两头都有提醒）。
     'app.ops_state': ('批MO-M5', '诊断图状态与输出契约层：M5 后续子批装配、M7 routes_ops 接线后删'),
-# 🔴 2026-10-15 MO-M5b 登记（MallOps 线）：事件层与工具层（同上欠接线；真接线在 M5c 图装配与 M5d 作业）。
-    'app.ops_events': ('批MO-M5', '诊断事件层（04 §C1 构造器 + 单写者）：M5c/M5d 装配、M7 接线后删'),
+# 🔴 2026-10-15 MO-M5b 登记（MallOps 线）：工具层（同上欠接线；真接线在 M5c 图装配与 M5d 作业）。
     'app.tools.ops_tools': ('批MO-M5', '诊断只读工具层（按域分权）：M5c 图装配接线后删'),
 # 🔴 2026-10-15 MO-M5c1 登记（MallOps 线）：五域调查员运行时——M5c2 图装配会引用它，但图模块自身
 #    也只被 jobs/ 引用 ⇒ 到 M7 routes_ops 接线前整条链仍不在 app.main 的 import 图里 ⇒ 删除条件 = M7。

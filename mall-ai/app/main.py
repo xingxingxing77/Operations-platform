@@ -50,6 +50,7 @@ from app.retention import CheckpointRetention
 from app.security.auth import SCOPE_CHAT, SCOPE_SEARCH, Auditor, ScopeDenied, require_scope
 from app.security.prompt_boundary import wrap_user_data
 from app.ticket import Grant, PortalUnreachable, TicketRejected, resolve_ticket
+from app.routes_ops import router as ops_router   # MO-M7c：MallOps 网关入口（04 §C0/§C1）+ 一行 include_router
 
 LOGGER = logging.getLogger("mall-ai")
 
@@ -261,6 +262,9 @@ async def lifespan(app: FastAPI):
 # 理由与读数见 docs/api/ai.md §16：全仓零消费（Java/两前端/knife4j/测试都不读它），且不新增默认开放的开关；
 # 复议触发点 = 需要给外部/前端提供 AI 面交互文档，或本服务第一次以非 dev 形态部署时（按 T-59 三档重议）。
 app = FastAPI(title="mall-ai", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+# MO-M7c（卡 M7）：MallOps 网关入口接线 —— 白名单要求"仅追加这一行"（04 §C0 触发 + §C1 SSE）。
+app.include_router(ops_router)
 
 
 def _request_id(request: Request) -> str:
