@@ -16,6 +16,7 @@ import com.dev.mall.model.OmsOrderReturnApplyExample;
 import com.dev.mall.service.OmsOrderReturnApplyService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Date;
 import java.util.List;
@@ -45,6 +46,7 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
     }
 
     @Override
+    @Transactional
     public int updateStatus(Long id, OmsUpdateStatusParam statusParam) {
         Integer status = statusParam.getStatus();
         if (status == null) {
@@ -82,7 +84,13 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
         }else{
             return 0;
         }
-        return returnApplyMapper.updateByPrimaryKeySelective(returnApply);
+        // 🔴 MO-M11 工单 11-2（状态门 + 幂等）：**条件更新** —— 只有「待处理(status=0)」的申请单允许被处理。
+        //   原实现 `updateByPrimaryKeySelective` = 只按 id 的**无条件覆盖**：任何状态都能被再次改写，
+        //   重复调用还会把 handle_time / receive_time 刷成新时刻（既无状态门、也不幂等）。
+        //   SQL 形态照现仓既有守卫（`PortalPaymentDao.xml:14-22`：条件更新 + delete_status=0）。
+        OmsOrderReturnApplyExample example = new OmsOrderReturnApplyExample();
+        example.createCriteria().andIdEqualTo(id).andStatusEqualTo(0);
+        return returnApplyMapper.updateByExampleSelective(returnApply, example);
     }
 
     @Override
