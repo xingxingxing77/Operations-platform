@@ -1,795 +1,398 @@
 # 数据结构变更台账
 
-
-
 > 规则：**本期只加不删**；新列一律可空、老代码不感知 → 紧急回滚只 revert 代码，表结构原地保留，真正回收单独排期。
-
 > 上线顺序固定：DDL → Nacos 配置发布（纯 ASCII）→ 应用滚动 → 开关打开。**禁止先开开关再建表。**
-
 > 每次执行 DDL 前，把将要执行的 SQL 原文贴进 `logs/`，执行后在这里更新「已执行」列与证据。
-
 > 🔴 **2026-10-11 03:2x 起本仓 DDL 的执行者与闸门（决策 D92）**：执行权已下放给开发会话（原「执行权在用户/DBA」作废），闸门 = **四步硬序**：① 当场新做备份（`document/sh/local-backup.sh`，`exit 0` + 字节下限全过才算备份成功，⛔ 不许引用昨天那份）→ ② 只动本仓那枚库（本机 `cm-mysql` 的 `mall`），SQL 原文**先登记进本台账再发** → ③ 双栏验证（结构栏 `information_schema` 现证；数据栏关键表**逐表内容 md5 与行数**对备份 + 门禁/IT 不回退）→ ④ 三格全过才删本次 DDL 的**临时**备份件（⛔ 当天 `daily/` 那份照旧保留 14 天）。任一步不过 ⇒ **先用备份回滚**，回滚优先于继续修。
 
-
-
 | # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
-
 |---|------|------|------|--------|------|
-
 | 1 | `document/sql/upgrade-seckill.sql` | 新表 `oms_seckill_purchase` | 限购与幂等落库：`UNIQUE KEY uk_member_session_product(member_id,session_id,product_id)`（`:17`，限购兜底）、`UNIQUE KEY uk_seckill_idempotency_key(idempotency_key)`（`:18`，请求级去重） | ✅ 阶段一 | `DROP TABLE oms_seckill_purchase` |
-
 | 1a | 同上（🔴 **2026-10-11 批300 按字节校准**） | 同上 | 本文件那两行**现读已不是**上面记的阶段一形状：`active_flag tinyint GENERATED ALWAYS AS (IF(cancelled = 1, NULL, 1)) VIRTUAL`（`:15`）+ `UNIQUE KEY uk_member_session_product_active(member_id,session_id,product_id,active_flag)`（T-19 甲档，取消后可重买）—— **旧名 `uk_member_session_product` 已从文件与判据库同时退场**（判据库 `information_schema` 现读命中 0）。上面第 1 行留作阶段一的沿革，⛔ 别按它去比对现库 | ✅ 已换版（执行归用户/DBA，方案见 `docs/operations/dba-execution-package-T48-T19.md` §2） | 逆序回滚见同一包 §2.5 |
-
 | 2 | 同上 | 新表 `oms_seckill_stock_audit` | 预热/校对的审计流水（操作人、时间、原值→新值），`KEY idx_seckill_audit_goods(seckill_goods_id, create_time)`（`:34`） | ✅ 阶段一 | `DROP TABLE oms_seckill_stock_audit` |
-
 | 3 | `document/sql/upgrade-comment.sql` | `pms_comment` 增列 | `member_id BIGINT NULL`、`order_item_id BIGINT NULL`、`INDEX idx_member_id`、`UNIQUE KEY uk_order_item(order_item_id)`（`:7-11`） | ✅ 阶段二（表原为 0 行） | `DROP INDEX uk_order_item, DROP COLUMN order_item_id, DROP COLUMN member_id` |
-
 | 4 | `document/sql/upgrade-payment.sql` | `oms_order_return_apply` 增列 | `refund_trade_no VARCHAR(64)`、`refund_amount DECIMAL(10,2)`、`refund_status TINYINT(0 已发起/1 成功/2 失败)`、`UNIQUE KEY uk_refund_trade_no`（`:6-10`） | ✅ 阶段三 | `DROP INDEX uk_refund_trade_no, DROP COLUMN ...`（列均可空，老代码不感知） |
-
 | 5 | `document/sql/seed-seckill-relation.sql` | `sms_flash_promotion_product_relation` 种子数据 | 秒杀价/场次可售量/限购（**代定值，待业务认可**） | ✅ 演示环境 | 按 `id` 删行 |
-
 | 6 | — | `mall.sql` | 全量基线（MySQL **5.7** 风格导出） | 现库已存在 | ⚠️ **导入 MySQL 8.0 容器未验证**，是阶段六最高风险项；失败则改「dump 本地 3307 现库」或手工最小 schema |
-
 | 7 | `document/sql/upgrade-return-tracking.sql` | `oms_order_return_apply` 增列（`T-48`①） | `company VARCHAR(64) NULL`、`company_no VARCHAR(64) NULL`（两列追加在表尾，**不加索引/唯一键/生成列**） | ✅ **本机两个可达库都已执行**：`mall`（dev，2026-09-24 00:1x）与 `mall_t0`（T0 冒烟库，00:5x）—— 均用户明确授权我方执行。🔴 **真·生产在别的机器上、我方够不着**，那一侧仍未执行，归用户/DBA。证据（两库同形）：执行前 `information_schema` 两列 0 命中、`mall` 22 行/`mall_t0` 21 行；执行后两列 `varchar(64)` `is_nullable=YES`、行数与 `CHECKSUM`（`mall` 2694049927 / `mall_t0` 416225462）**逐字未变**、事务内「写值→ROLLBACK」回读正确（MySQL `8.0.46`，表尾追加走 INSTANT） | `DROP COLUMN company_no, DROP COLUMN company`；🔴 先回滚代码里的守卫与 `selectRefundContext` 再删列 |
-
 | 8 | `document/sql/upgrade-es-sync-fail.sql` | 新表 `pms_es_sync_fail_log`（批24，解 D53 代价①②） | 商品 ES 刷新的**失败账**：`product_id` + `fail_reason`(give_up/queue_full/task_error/shutdown) + `attempts` + `last_error` + `status`(PENDING/RESOLVED) + `replay_time`；两个二级索引 `idx_status_create` / `idx_product_status`；**不改任何老表** | ✅ **仅本机 dev 库 `mall`**（2026-09-24 14:2x，用户明确授权我方执行；`CREATE` 幂等复跑 + `ALTER ADD KEY` 全 rc=0，回读 10 列 / 3 索引，库内表数 78→79）。🔴 生产与其他环境仍未执行，归用户/DBA | `DROP TABLE IF EXISTS pms_es_sync_fail_log;`（🔴 先回滚代码里那三处落表调用；写入全在 try/catch 内，反序也只是刷一行日志）。执行器与读数见 `logs/2026-09-24-批24-ES同步失败账与重放.md` |
-
-
 
 🔴 **批61 现库核对（2026-09-28 18:0x，只读、零 DDL）**：上表第 **1~8** 行的对象逐条打到**服务当前实际连接的云机 dev 库**（`mall-mysql` 容器 / `mall` 库 / MySQL **8.0.27** / 表数 **79**）数过，**全部已在**：第 7 行两列 `information_schema.columns` 数到 **2**（表 23 行、checksum `2598546320`）、第 1 行的唯一键已是换名后的 `uk_member_session_product_active`（四段，旧名命中 **0**）、`active_flag` 在位（`tinyint VIRTUAL GENERATED`）、第 8 行 `pms_es_sync_fail_log` 表 1/列 **10**/索引 **3**、第 5 行种子 **47** 行。⇒ **第 7、8 行「已执行」栏里那句「生产与其他环境仍未执行」现在只剩生产那一枚**；本行不修改第 7/8 行原文（那是当时那两枚本机库的历史读数），执行包与逐条判据见 `docs/operations/dba-execution-package-T48-T19.md` §5，取证 `logs/2026-09-28-批61-两件DDL的现库差集读数与dev侧结案.md`。
 
-
-
 🆕 **第 9 行（`T-53` · 批67 出包 · 2026-09-29）**：
 
-
-
 | # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
-
 |---|------|------|------|--------|------|
-
 | 9 | `document/sql/upgrade-member-ai-preference.sql` | 新表 `ums_member_ai_preference`（解 D43 第 5 条「跨会话记忆归会员域」的**唯一新增表**） | 会员 AI 跨会话偏好：`member_id`(bigint NOT NULL, **`UNIQUE KEY uk_member_id`** 一人一行) + `preferences`(**`json`，🔴 本仓首例**) + `update_time`(datetime) + `delete_status`(int 软删位)；**只有这四件**（画像列不进，包 §3.2 有可执行阴性对照）。表选项 `InnoDB` + **`utf8mb4/utf8mb4_unicode_ci`**（🔴 按本文件下面那条「新建表统一 utf8mb4」的约定，**不抄**同域既有表的遗留 `utf8`）+ `ROW_FORMAT=DYNAMIC` | ✅ **已执行 2026-09-29 17:3x（dev 库）**——用户当次令执行 DDL ⇒ **D71**；执行前全库备份 gzip 62,798 B / 解压 386,259 B / 79 条 CREATE；执行后 `col_count=5`、画像列 `COUNT(*)=0`、`uk_member_id` non_unique=0、`rows=0`、dev 库基表数 79→80；🔴 **生产库未执行**（本轮授权只到 dev 那枚） | `DROP TABLE IF EXISTS ums_member_ai_preference;`（🔴 先摘代码里的读/写口再删表）。执行包 `docs/operations/dba-execution-package-T53.md`，签字位已于 09-29 17:3x 填毕（包 §6）。🔴 **10-04 批141 复核：包里 §4「零依赖期，直接执行下面两句」那句话今天已经不成立** —— 代码侧依赖六处（`MemberAiPreferenceDao.(java/xml)` 三条语句、`MemberAiPreferenceServiceImpl`、`/member/ai/preference` 与 `/internal/ai/preference` 两个 Controller、`mall-ai/app/memory/preference.py`），活库现证 `T53_table=1`、`T53_rows=3` ⇒ 包里 §4 已就地改成现证依赖清单与今天的执行口径（先摘代码再删表、留底按有真数据做），§4.1 那条「期望不命中任何 mapper/service」的阴性对照标为**已过期**执行包 `docs/operations/dba-execution-package-T53.md`，签字位已于 09-29 17:3x 填毕（包 §6） |
-
-
 
 🔴 **第 9 行的现库读数（批67，2026-09-29 02:4x，只读）**：云机 dev 库（`mall` / MySQL **8.0.27** / 表数 **79**）目标表数到 **0**；全 schema 同名冲突**空**；命名近邻只有 10 张既有 `ums_member*`（无偏好类）；同域兄弟表 `ums_member_statistics_info` / `ums_member_tag` **都在**；`delete_status` 在本仓共 **3** 处（`oms_cart_item`/`oms_order`/`pms_product`，**都不在 `ums_*` 域**）；全库 `data_type='json'` **零命中** ⇒ 第 9 行那列 `preferences` 是本仓第一个 `json` 列，取舍写在包 §3.2。
 
-
-
 🆕 **第 9 行的 IT 夹具那半（10-04 批142）**：这张表的建表段被**单独抽成** `document/sql/it-fixture-member-ai-preference.sql`
-
 （🔴 只给 Testcontainers 那台一次性库，⛔ 不对任何真实库执行）。为什么不直接挂 DBA 包本体：
-
 那包 §4 回滚段带 `DROP TABLE IF EXISTS`，而 `MallMysqlContainer` 的表数断言是**灌完全部脚本之后**才数的 ⇒
-
 整包挂进去会「建 → 80、删 → 79」，**夹具自检照样全绿而表根本不在**。
-
 ⇒ `SCHEMA_SCRIPTS` 加那枚夹具脚本、`EXPECTED_TABLES` **79 → 80**，并由 `MemberAiPreferenceIT.dbaPackageAndFixtureAreAPairedCopy()`
-
 逐字比对两处建表段（改一边就红）。⚠️ `AdminItMiddleware` 那份清单（现读 83）**不需要同步** —— 这张表只有 portal 的代码在用。
-
-
 
 🆕 **第 10 行（批68 · A2.0 落库工装 · 2026-09-29）**：
 
-
-
 | # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
-
 |---|------|------|------|--------|------|
-
 | 10 | `document/sql/upgrade-cms-help.sql` | `cms_help_category`（5 分类）+ `cms_help`（16 条 FAQ）**种子数据** | **零 DDL、零改表**：两表早已在 `document/sql/mall.sql`（`:24`/`:44`）建好 ⇒ 本脚本只 `INSERT` 分类与条目、再 `UPDATE cms_help_category.help_count` 回填（不手写死）。🔴 语料来源见下条：**本轮生成、待业务复核** | ⛔ **dev 与生产库都未执行**（我方只出脚本）。IT 侧已由四份夹具清单点名（`MallMysqlContainer` / `AdminItMiddleware` / `SearchItMiddleware` / `ContainerSmokeIT`）随容器装载 | 文件末 §4 已带注释形态的 `DELETE`（删分类 1~5 与条目 1~16）——两张表播种前都是 **0 行**，回滚即回到 0 |
-
-
 
 🔴 **第 10 行的语料来源与状态（批68 照实记）**：规格 `plan-archive/designs/2026-09-23-RAG-1-FAQ语料填表规格.md` §7 里说的「12 条文案主体可留」对应的**原回收件不在盘上**（2026-09-29 全仓 `grep` 关键词 0 命中；该规格文件本身只有生成指令 §1 与判决 §7，正文一行都没有）⇒ 本轮据 §1「本仓已实现的事实」表**生成** 16 条并落 §7 必改清单（分钟数具体化 120/60、秒杀中性、退款写「申请售后」、评价入口真表述），**未落任何本仓不具备的能力词**（无理由/上门取件/一键/秒到账/追评/转赠/自助改地址）。⛔ 业务若给正式文案，整份替换即可（表结构不动）。取证 `logs/2026-09-29-批68-A2.0落库工装与FAQ语料生成与四夹具点名.md`。
 
-
-
 🆕 **第 11~14 行（DDL 第二波 · `T-54`~`T-57` · 09-29 17:4x 出包并执行 · 🔴 形态是「代定待认可」）**：
 
-
-
 | # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
-
 |---|------|------|------|--------|------|
-
 | 11 | `document/sql/upgrade-t54.sql` | `pms_comment` 增六列（A5 回写面） | `ai_sentiment` varchar(16)｜`ai_aspects` json｜`ai_keywords` varchar(255)｜`ai_quality` int｜`ai_model` varchar(64)｜`ai_analyze_time` datetime，🔴 **全可空默认 NULL** ⇒ 老代码不感知（照本台账「只加不删」那条） | ✅ **已执行 09-29 17:4x**：列数 17→23、老列 17 根根在位、新列被写值的行 = 0、行数 4 == 执行前备份里那 4 行 | `ALTER TABLE pms_comment DROP COLUMN` 那六列（包内 §4，当前零代码依赖） |
-
 | 12 | `document/sql/upgrade-t55.sql` | 新表 `pms_comment_ai_aspect` | 评价按 **aspect 维度**的聚合面（§6.5 ①「不按单条」）：7 列 + `UNIQUE KEY uk_product_aspect(product_id,aspect)`；敏感列命中 0；utf8mb4_unicode_ci | ✅ **已执行 09-29 17:4x** | `DROP TABLE pms_comment_ai_aspect`（⚠️ 要先摘第 14 行那片视图） |
-
 | 13 | `document/sql/upgrade-t56.sql` | 新表 `ums_risk_event` | A6.1 风控事件面：11 列 + `idx_member_time`/`idx_type_time`；🔴 无 `ENUM`（照约定）、凭据类列名命中 0 | ✅ **已执行 09-29 17:4x** | `DROP TABLE ums_risk_event` |
-
 | 14 | `document/sql/upgrade-t57.sql` | 视图 `v_ai_product_overview`、`v_ai_comment_aspect` | A6.1 白名单**最小两片**：商品概览 8 列（带 `delete_status=0 AND publish_status=1` 闸门）+ aspect 聚合 6 列；🔴 脱敏黑名单的**可执行形式** = 视图暴露列里 member/nick/phone/icon/ip/content 命中 **0** | ✅ **已执行 09-29 17:4x**：视图 2 片、暴露列合计 14、视图行数 20 == 基表口径 20（交叉相等） | `DROP VIEW` 两片，**顺序与建法相反**（先视图后第 12 行那张表） |
-
-
 
 🔴 **第 11~14 行的形态来源与边界（照实记，别当成 A5/A6.1 的定稿）**：全仓 `grep` 现证这四件**没有任何列清单**（A5 只有一句「回写 `ai_*` 列」、A6.1 只有一句「`v_ai_*` 白名单」），⇒ 列名/取值域是本会话按 §6.5 ①、A5/A6.1 的用途**反推代定**，用户在 D71 里把执行权当次交给我。A5/A6.1 立项后若判据要别的形状，按各包 §4 回滚再改（当前零代码依赖 ⇒ 回滚无感）。视图的列名**逐条现查**自 `information_schema`（⛔ 没凭记忆造列）。
 
-
-
 ⚠️ **这两波共同留下的一条待办（不是缺陷，是排期）**：新列/新表/视图**没进那四份 IT 夹具清单**（`MallMysqlContainer`/`AdminItMiddleware`/`SearchItMiddleware`/`ContainerSmokeIT`），因为现在没有任何 Java/Python 代码引用它们；A5/A6.1 落码时要照批68 的先例**逐份点名**，否则那边的 IT 会在容器库里查不到列（容器库 ≠ 云机 dev 库，两波 DDL 只动了后者）。
-
-
 
 🆕 **第 15~16 行 + 一条 DML（批147 · 用户 2026-10-04 19:1x 明确授权执行 · 云机 dev 库 `mall`）**：
 
-
-
 > 授权原文（用户当日消息）：「等 DBA·运维 菜单行、折扣列 DDL、`ai_aspects` 列注释、缩略图 backfill、订单日报端点，**你可以完成这些**」⇒ 本批执行其中的 ① `ai_aspects` 列注释 ② 菜单行 ③ 折扣列。
-
 > 🔴 **执行前已备份**（承「执行 DDL 前先备份」）：云机 `~/backups/mall.pre-b147.sql.gz`（**3,580 B** / sha256 `774f5532f18630e3942cfdd853344d02c80858b90e9c0df90d98a2fff02af791`；含 `pms_comment`/`ums_menu`/`sms_coupon` 三表 dump）。
-
 > 🔴 **执行后测试**：`mvn -o test` = **321 / BUILD SUCCESS / 27.584 s**（零代码改动、无回退）；`SmsCouponMapper.xml:82` 的 `Base_Column_List` 是**显式列清单**（非 `select *`）⇒ 新增列对既有 mapper **惰性**。
 
-
-
 | # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
-
 |---|------|------|------|--------|------|
-
 | 15 | 纸面件 `docs/backend/ai-marketing-discount-change-order.md` §2 的 SQL 原文 | `sms_coupon` 增列 | `discount decimal(4,2) NULL DEFAULT NULL COMMENT '折扣（1.00~9.90，8.50 表示八五折）；NULL = 非折扣券（按 amount 满减）' AFTER amount` | ✅ **已执行 2026-10-04 19:15（云机 dev 库 `mall` / MySQL 8.0.27）**：回读 `decimal(4,2)` / `is_nullable=YES` / 注释逐字；存量行 `discount IS NOT NULL` = **0**（原样未动） | 先 `SELECT COUNT(*) FROM sms_coupon WHERE discount IS NOT NULL`（期望 0）⇒ 才 `ALTER TABLE sms_coupon DROP COLUMN discount`（纸面 §3；⚠️ 一旦已发折扣券则**不可无条件回滚**） |
-
 | 16 | `document/sql/upgrade-t54.sql:24` 那句注释的现库更正（批141 §12 登记项） | `pms_comment.ai_aspects` 改列注释 | `MODIFY COLUMN ai_aspects json NULL COMMENT 'AI 抽取的维度对象数组（每项 aspect/polarity 两键，如 aspect=物流 polarity=positive）；不存评价原文'`（**只改注释，类型/可空性不变**） | ✅ **已执行 2026-10-04 19:14（云机 dev 库 `mall`）**：回读注释逐字等于新值；类型仍 `json` / `is_nullable=YES` | `MODIFY COLUMN ai_aspects json NULL COMMENT 'AI 抽取的维度词数组，如 ["续航","降噪"]；不存评价原文'`（回滚到旧注释） |
-
 | 17 | 🔴 **已执行于云机 dev 库（批199，2026-10-06）；生产与其他环境仍未执行**：`docs/backend/comment-ai-fail-log-change-order.md` §2（批165 出单） | 新表 `pms_comment_ai_fail_log` | 评价 AI 分析失败账，逐列对齐 `pms_es_sync_fail_log`（`comment_id / product_id / fail_reason / attempted_action / attempts / last_error / status / replay_time` + `idx_status_create` + `idx_comment`）；🔴 **唯一约束刻意不加**：`bumpPending` 靠 `status='PENDING'` 找在飞行，同评价并发失败可能各留一行 ⇒ 加强要走虚拟列 + 唯一索引（同 `T-19` 手法与执行权），列为要拍项 | ✅ **已执行（2026-10-06 19:5x · 云机 dev 库 `mall` · 用户明确授权我方执行）**：SQL 已落 `document/sql/upgrade-comment-ai-fail.sql`（§2 原文 + 执行头注）。执行读数 = `SHOW TABLES LIKE 'pms_comment_ai_fail_log'` **命中**、`information_schema.COLUMNS` **11 列**逐字与纸面一致（`attempts` 默认 1 / `status` 默认 PENDING / `create_time`·`update_time` 均 `CURRENT_TIMESTAMP`）。⚠️ **第一次执行失败但零副作用**：PowerShell 按 GBK 读中文注释 ⇒ MySQL 语义错 ⇒ **未建表**；改 `-Encoding UTF8` 后一次成功。🔴 **生产与其他环境仍未执行，归用户/DBA**。🔴 **代码侧已交付（本行原写「四格仍未做 ⇒ 下一批」，那是批199 当时的事实，现已过期）**：批200 = DAO+XML+四处接线（`insertFailure`/`bumpPending`/`resolveByComment`/`selectPendingCommentIds`/`selectRecent`/`countByStatus`）；批201 = 运维两个口 `GET /internal/comment-ai/fail-log` + `POST /internal/comment-ai/replay`（并当场修掉"成功之后副作用抛错被重复记一笔"的缺陷）；批210 = `queue_full` 支真库判据；批216 = `shutdown` 支补实现 + 判据（`AnalyzeTask` 包任务才取得回 comment_id）。IT 夹具那枚脚本**已挂进** `MallMysqlContainer.SCHEMA_SCRIPTS`（portal 侧，`EXPECTED_TABLES` 同步）；且 **IT 夹具仍点名制**（`AdminItMiddleware.java:53-68`），要写这条链的 IT 得先把本脚本挂进 `SCHEMA_SCRIPTS`。取证 `logs/2026-10-06-批199-批165失败账建表.md`；🔴 **2026-10-12 批315 现证：本机库（唯一数据点）已有该表 —— 11 列 + 4 行真实失败账（`attempts` 已至 5），随 10-10 云机数据回搬而来；本批零 DDL** | 紧急回滚 = 只 revert 代码（表原地保留，同本文件顶部规则）；真要回收：先 `GROUP BY status` 取数落 `logs/` 再 `DROP TABLE pms_comment_ai_fail_log`，⛔ 不许连带删掉未重放的 PENDING（销毁欠账） |
-
 | 18 | `document/sql/upgrade-ai-checkpoint-postgres.sql`（🔴 **⚪ 未执行**，批256 只出包） | **新引擎**：PostgreSQL 四张表 `checkpoint_migrations` / `checkpoints` / `checkpoint_blobs` / `checkpoint_writes` | mall-ai 的 prod 档对话快照落点。十条语句**逐字取自 `langgraph-checkpoint-postgres 3.1.2` wheel 的 `MIGRATIONS`**（生成脚本 `mall-ai/.qoder-tmp/w2-gen-pg-package.py`，⛔ 不手抄、不合并成净形状 —— 净形状会固化上游 v4 的选择）；v6~v8 是 `CREATE INDEX CONCURRENTLY` ⇒ 每条单独 autocommit。执行权在用户/DBA（AGENTS §2 我方零 DDL），四条 blocker 的确定解法与三条触发条件在 `docs/operations/dba-execution-package-ai-checkpoint-postgres.md` + **D86** | ⚪ **未执行**（本机唯一那枚 PG 属 langfuse 栈、禁碰；未装包；无归属实例） | 该脚本 §4：先把档位回 sqlite 并重启，再 DROP 四张表 + DROP ROLE |
-
 | 19 | `document/sql/upgrade-comment-suspicion.sql`（🔴 **已执行于云机 dev 库 `mall`（批257，2026-10-10 01:5x；用户 2026-10-09 23:4x 授权「可以执行修改表的内容，但是修改前要备份，修改完后再删除备份的」）**；生产与其他环境未执行） | `pms_comment` 增列 | `ai_suspicion varchar(24) NULL DEFAULT NULL`：A5 可疑面，值域 normal / no-content / template-repeat / mismatch / ad / abuse（面在代码侧 `mall-ai/app/analysis/comment_analysis.py::SUSPICIONS`）。🔴 不给 DEFAULT、不 COALESCE —— `NULL` = 这一项没判定，`'normal'` = 明确判定看不出可疑；给默认值就是替每条评价盖一个「正常」的结论 | ✅ 已执行（六条验证逐数对上：total_cols 24、ai 列七枚齐全、老列 23 枚一没少、可空且无默认、rows 14 不变、新列被写值的行数 0）；备份表 `pms_comment_bak_w257`（14 行 / 23 列）已 DROP，`bak_left=0` | 脚本 §4 的 `DROP COLUMN`（放开前先 `COUNT(ai_suspicion IS NOT NULL)` 确认无人依赖）|
 
-
-
 **同一批的一条 DML（不是 DDL，登记在此以免散落）**：`ums_menu` 插一行「AI 营销助手」入口（纸面件 `docs/backend/ai-marketing-admin-menu-change-order.md` §2）—— `parent_id=12`（营销 root）、`name='aiMarketing'`（🔴 必须**逐字等于**前端路由名）、`level=1`、`hidden=0`；**已执行 2026-10-04 19:15**，回读 `id=28 / level=1 / sort=5 / icon=product-list / hidden=0`。
-
 🔴 **两处对纸面的偏离，说白**：① 纸面写的 `icon='ai-marketing'` 在 `mall-admin-web/src/icons/svg/` **不存在**（现读 42 枚图标里零命中）⇒ 照纸面自己的建议「复用已有一个图标名」改用 **`product-list`**（该仓三个 AI 页路由用的就是它）；② 纸面给 `sort=5` 而现库同层兄弟（id 13~20）**sort 全为 0** ⇒ 按纸面执行（本行排最后，可接受）。
-
 回滚：`DELETE FROM ums_menu WHERE name='aiMarketing'`。
-
 ⚠️ **两张纸面件的代码侧清单：折扣列四项已落、只剩展示面**（🔴 批218 按代码复核更正：§4 第 1 项 = 批152 `mall-mbg` 生成件（现读 `SmsCoupon.java` 含 `discount` 7 处）、第 2 项 = 批153 `MarketingCouponBuilder` 放开 `kind=1`（现读该文件 :20/:97-98「批153：kind=1 起支持」）、第 3 项 = 批154 钱路 `couponBenefit`/`calcPerCouponAmount` 按 `discount IS NULL` 分岔（现读 `OmsPortalOrderServiceImpl:1012-1017`）、第 5 项 = 批153/161 台账（`docs/api/ai.md:554`「满减/折扣两档」+ 本文件第 15 行）⇒ 🔴 **只剩 §4 第 4 项「展示面」，且它归 portal / admin 两个前端仓**（后端已把 `discount` 带出来，见 `docs/api/ai.md:594`）。菜单行：角色绑定 `ums_role_menu_relation` **确实仍未做**（见该件 §6 执行记录里的「仍未做：角色绑定」一行））⇒ 本批只落"表结构 / 种子那一格"，**折扣券这条链今天仍走不通**（`MarketingCouponBuilder` 仍拒 `kind=1`）。
-
-
 
 ## 建表/改表约定
 
-
-
 - 新建表统一 `ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`。
-
 - **禁用 `ENUM`**：MySQL 8.0 下 MBG 会生成 String，且取值扩展要 ALTER。枚举语义放 DTO/Service 层（例：评价 `CommentGrade` 由 `star` 派生，不落库）。
-
 - `datetime` 默认值可用 `CURRENT_TIMESTAMP`。
-
 - **不要跑全表 MBG 重生成**：`mall-mbg/src/main/resources/generatorConfig.xml:40` 是 `<table tableName="%"/>`，重生成会重写 152 个文件；且 `mall-mbg/pom.xml` 没绑 generator 插件，没有现成 mvn 入口。→ 加列一律**手工补 5 处**：model 字段 + `resultMap`、`Base_Column_List`、`insert`、`insertSelective`、`updateByPrimaryKeySelective`，改完 `mvn -q -pl mall-mbg -DskipTests install`。
-
 - 建唯一索引前先查存量重复：`SELECT order_item_id, COUNT(*) FROM pms_comment GROUP BY 1 HAVING COUNT(*)>1`。
-
-
 
 ## 已知保留的历史问题
 
-
-
 | 位置 | 问题 | 处置 |
-
 |------|------|------|
-
 | `pms_comment.collect_couont` | 列名拼写错误（`couont`） | **保留不改**：改列名会连带 `pms_comment_replay` 与既有 mapper；只在新手写 SQL 里 `AS collectCount` 起别名 |
-
 | `oms_order.receiver_name/receiver_phone` | NOT NULL 且无默认值 | 不新增列；风险是**秒杀/新下单路径忘填导致插入失败**，已在下单前判空 + 地址归属校验 |
-
 | 普通下单库存链路 | TOCTOU：`hasStock()` 先读判 → `lockStock()` select-then-update → 支付后 `updateSkuStock` **无 `stock>=` 保护**（`mall-portal/src/main/resources/dao/PortalOrderDao.xml:50-68`） | 本期**不改**（回归面大）；秒杀走独立条件更新 SQL。登记为待排期缺陷，任何文档不得声称「mall 已防超卖」 |
-
-
-
 
 
 ## 批309 写口压测的临时 DML（2026-10-11 22:xx，测试用 · 跑完必回滚）
 
-
-
 > 目的：量 `/seckill/grab` 的**写路径容量**（校准限流阈值）。⛔ 不动结构，只在测试期间改 3 个字段 + 由应用建单，跑完按「回滚」逐条还原。
-
 > 走 D92 四步硬序：① 备份（当场新做，`document/sh/local-backup.sh` → **exit 0 / 5 段全 OK**：mysql 85 对象 / nacos 7 / mongo / minio 239 对象 / es，落 `H:\mall-cloud-backup\daily6-10-11\`）→ ② 下表 SQL 先登记再发 → ③ 双栏验证 → ④ 删本次临时件。
-
-
 
 **② 执行（前态 → 测试值）**：
 
-
-
 | # | 语句 | 前态 | 测试值 |
-
 |---|---|---|---|
-
 | S1 | `UPDATE sms_flash_promotion_session SET start_time='00:00:00', end_time='23:59:59' WHERE id=7` | `20:00:00~22:00:00` | 覆盖当前时刻（原窗口已过） |
-
 | S2 | `UPDATE sms_flash_promotion_product_relation SET flash_promotion_count=100000, flash_promotion_limit=100000 WHERE id=49` | `count=100 limit=1` | 免限购（原每人每场 1 件 ⇒ 需抬高才能压） |
-
 | S3 | `UPDATE pms_sku_stock SET stock=50000 WHERE id=193` | `stock=500 lock_stock=0` | 留足可锁量（写口压测的硬上界） |
 
-
-
 **回滚（跑完立即执行，前态逐字还原）**：
-
 ```
-
 UPDATE sms_flash_promotion_session SET start_time='20:00:00', end_time='22:00:00' WHERE id=7;
-
 UPDATE sms_flash_promotion_product_relation SET flash_promotion_count=100, flash_promotion_limit=1 WHERE id=49;
-
 UPDATE pms_sku_stock SET stock=500, lock_stock=0 WHERE id=193;
-
 DELETE FROM oms_order_item WHERE id>330;
-
 DELETE FROM oms_seckill_purchase WHERE id>70;
-
 DELETE FROM oms_order WHERE id>285;
-
 -- Redis（写口压测写的场次键）
-
 -- del mall-dev:seckill:*
-
 ```
-
-
 
 **④ 实际执行的追加 DML（S4：造测试会员，写口压测需要 N 个真实用户 —— 见日志「一个会员每场只能抓一单」）**：
-
 `INSERT ... WITH RECURSIVE` 造 **191 个测试会员 `b309%` + 191 条地址**（id 段 1000051~1000241 起）；Redis `--scan --pattern "mall-dev:seckill:*"` 清 **202** 键。
 
-
-
 **③ 验证（2026-10-11 22:2x 实测，全部回基线 ✅）**：`synth_members=0`、`synth_addrs=0`、`session7=20:00:00~22:00:00`、`rel49=100/1`、`sku193 stock=500 lock_stock=0`、`max_order_id=285`、`max_item_id=330`、`max_purchase_id=70`、`member1_orders=65`（=前态）；表结构未动（本批无 DDL）。
-
 🟠 **一次自伤照实记**：清理 SQL 首跑因**未选默认库**在多表 `DELETE a FROM ... JOIN ...` 处中止（`ERROR 1046 No database selected`），导致单表 DELETE 已生效而会员/地址/三字段未动 ⇒ 现状态被查出来后才补跑（`mysql ... mall` + 显式选库）。⇒ 口径：**多表 DELETE 必须显式选库**，且清理后**必须逐条回读**，别信"跑过了"。
-
-
-
 
 
 ## 🆕 RAG4 · 标签空间对齐（2026-10-12 · 用户令「现在你可以做了」）—— 追加 DML，⛔ 无 DDL
 
-
-
 **要执行什么**：`mall-ai/bench/out/bench_insert.sql`（**10,000 行** `INSERT INTO pms_product`，
-
 id 段 **900001~910000**、货号前缀 `AIBENCH-`、`brand_id`/`product_category_id` 写 NULL、类目名取真类目表）
-
 ⇒ 让「999 条构造即标注查询」的 id 空间与真索引**相交**（现交集 = 0，见 `plan/04` §7.2 与 `docs/testing.md` §114）。
-
 **只动本仓那枚库**（`cm-mysql` 的 `mall`）。⛔ 无 `ALTER`、⛔ 无 `CREATE`、⛔ 不碰任何别的表。
 
-
-
 **回滚**：`mall-ai/bench/out/bench_rollback.sql` —— 一条**双守卫** `DELETE`：
-
 `DELETE FROM pms_product WHERE id BETWEEN 900001 AND 999999 AND product_sn LIKE 'AIBENCH-%';`
-
 （段位 + 货号双守卫；种子库 `AUTO_INCREMENT=46`、现 id 1~45 ⇒ 零重叠）。灌完**立刻复评、立刻回滚**。
 
-
-
 **D92 步① 备份（当场新做，✅ exit 0）**：`bash document/sh/local-backup.sh` →
-
 `H:\mall-cloud-backup\daily\2026-10-12\` —— **成功 5 段 / 失败 0 / 跳过 0**：
-
 `mysql 72,845 B（对象数 85/85）`、`nacos 7 dataId`、`mongo 2,600 B`、`minio 239 对象`、`es 五索引结构`。
-
 （第一次跑 ES 段 0 B、第二次跳过 mongo/minio ⇒ 起了那两件才拿到 exit 0 的完整备份，两次读数都留着。）
 
-
-
 **执行前态（只读现证）**：`pms_product` **38 行**（id 1~45）、**900001~999999 段位 0 行**；
-
 ES `pms` **20** 篇、`ai_product_vector` **20** 篇。
 
-
-
 **已执行**：✅ **2026-10-12 01:0x，仅本机 dev 库 `mall`**。灌后现读：`pms_product` **38 → 10,038 行**、
-
 其中在售 **9,607**（= 20 真商品 + 9,587 合成）、id 上限 **910000**。⇒ ES `pms` 经 `POST /internal/esProduct/importAll`
-
 （**4.7 s / 返回 9,607**）→ `ai_product_vector` 经 `jobs/embedding_job --once --face product`
-
 （**embedded 9,587 / 208 s**）⇒ 真索引 **20 → 9,607 篇**。
-
 🔴 **标注空间交集 0 → 9,587**（现读：标注集引用的 9,587 个 id **全部**在 `ai_product_vector` 里）⇒ 999 条查询第一次能在真索引上评。
-
 🔴 **执行中自伤一次并已修正（如实记）**：首灌用 `docker exec -i cm-mysql mysql ...` **未带字符集**，
-
 而容器的 `@@character_set_client` 是 **`latin1`** ⇒ 中文被双重编码存成乱码（`李宁T恤` → `æŽå®Tæ¤`），
-
 连带那一次的真索引复评读出**假结论**（nDCG 0.1809，看着像"生产质量差 2.6 倍"）。
-
 ⇒ 回滚 + 带 `--default-character-set=utf8mb4` 重灌后中文与类目名恢复正常，复评读数变成 0.6883（见下）。
-
 **口径**：**往本库灌任何含中文的 SQL 片段，客户端字符集必须显式 `utf8mb4`**。
 
-
-
 **回滚**：✅ **同日 01:1x 执行并核对**。① `bench_rollback.sql`（双守卫 DELETE）⇒ **回到 38 行 / id 1~45**、
-
 `900001~999999` 段位与 `product_sn LIKE 'AIBENCH-%'` 各 **0 行**；② ES：`importAll` 返回 **20**，
-
 但 ⚠️ **它只加不删** ⇒ `pms` 里那 9,587 条陈旧文档要**显式清**（`_delete_by_query`，双守卫 = id 段位 + `productSn` 通配）
-
 ⇒ `pms` 20；再跑一次对齐作业（`deleted=9587`）⇒ `ai_product_vector` **20**；`ai_bench_product_vector` 10,000 **未动**。
-
 **D92 步③ 对账（严格档）**：把当天备份还原进**一次性容器**（`docker run mysql:8.0`）⇒ `pms_product` **38 行 /
-
 `CHECKSUM TABLE` 4252944554**，与真库**逐字相同**；表数 **85**（= 备份那份）；结构未动（本批纯 DML、零 DDL）。
-
 **D92 步④**：本次没有临时备份件（备份只落在 `daily/2026-10-12/`，按规矩保留 14 天），故无删件动作。
 
-
-
 **🆕 RAG5 复跑（2026-10-12 01:2x，同日第二次，同一份 SQL）**：为验"修 `embedding_job` 的 `category_name` 恒空"
-
 对检索质量有没有影响 ⇒ **再走一次同样四步**（备份 exit 0 / 同一份 `bench_insert.sql` / 只动本仓 `mall`）。
-
 读数：灌 10,038（在售 9,607）→ `importAll` 9,607 → 对齐 **embedded 9,607**（指纹改四段 ⇒ 一次性全量重嵌）
-
 → 真索引复评 overall nDCG **0.6878**（对比修复前 0.6883）⇒ **质量不动**（详见 `docs/testing.md` §117）。
-
 回滚与对账同 RAG4：DB 回 38 行、`CHECKSUM 4252944554` 与还原库逐字相同；`pms` 20 / `ai_product_vector` 20。
 
-
-
 **🔴 顺带发现的真缺陷（本批未改，登记待拍）**：`jobs/embedding_job.py:280` 把 `'category_name': ''` **写死**
-
 ⇒ **生产向量索引里 `category_name` 恒为空**（`pms` 索引里 `productCategoryName='T恤'` 明明有值）⇒
-
 商品面那条 BM25 字段在生产上**永不参与匹配**。这也解释了本批复评里唯一那格明显偏差（`colloquial` −9.1%）。
-
 复议信号：要不要把 `productCategoryName` 接进这一格（一行改动，但**改的是生产索引的构文档**，且改完 `src_hash` 口径也要一起定）。
-
-
 
 ## 批322 · ②-4 重灌复核（RAG 残留 0.044）：同一份合成语料第二次灌库（2026-10-12 20:2x）
 
-
-
 **性质**：纯 **DML**、零 DDL（结构与列不动）。目的：定 D100 残留（历史生产枪 **0.6878** vs 同构池重建 **0.7322**，差 **0.044**）；顺带「同 id 余弦」关批268 的批量/单条嵌入向量差 🟡。
-
 **① 语句（登记后才执行）**：`INSERT` 段 = 同一份 `mall-ai/bench/out/bench_insert.sql`（10,000 行、id 900001~910000、`product_sn LIKE 'AIBENCH-%'`，在售 9,587）；回滚段 = `mall-ai/bench/out/bench_rollback.sql`（**双守卫** `DELETE ... WHERE id BETWEEN 900001 AND 999999 AND product_sn LIKE 'AIBENCH-%'`，⛔ 不许裸 DELETE）。
-
 **② 执行口径**：`docker exec -i cm-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" --default-character-set=utf8mb4 mall' < mall-ai/bench/out/bench_insert.sql`（🔴 客户端字符集 `utf8mb4` 必须带 —— RAG4 的 latin1 双重编码自伤）。
-
 **③ D92 步① 备份**：2026-10-12 20:24:36 `document/sh/local-backup.sh` **exit 0**、5 段全 OK（mysql 72,846 B / 85 对象、nacos 7、mongo、minio 239 对象、es 结构）。⚠️ es-indices 行数 **6 vs 脚本旧期望 5**（第 6 枚 = `ai_bench_live_only`，RAG5 备份 01:25 之后才在位）⇒ `local-backup.sh` 期望值已于本批修正为 6。
-
 **④ ES 侧**：`POST /internal/esProduct/importAll`（⚠️ **只加不删**）→ `jobs/embedding_job.py --once --face product`；回滚时另加显式 `_delete_by_query`（双守卫 id 段位 + `productSn` 通配）。
-
 **读数与回滚对账**：见本节下方（执行后回填）。**备份件**：只落 `H:\mall-cloud-backup\daily\2026-10-12\`（按规矩保留 14 天）⇒ 本批无临时备份件删件动作。
 
-
-
 **执行读数（2026-10-12 20:25~20:40，全部现读）**：
-
 - 灌库：`pms_product` **38 → 10,038**（在售 **9,607**；id 900001~910000）。
-
 - ES 数：`importAll` **data=9607** ⇒ `pms` 20 → 9,607；对齐作业 `embedded=9587 / unchanged=20 / deleted=0 / 用时150.92s`（⬆ 20 条真商品指纹已对上 ⇒ **不是** RAG5 式全量重嵌）⇒ `ai_product_vector` 20 → 9,607。
-
 - **复评五档**（999 条、k=10、rrfK=60、无精排；全部 999 evaluated / 0 skipped）：
 
-
-
 | 档 | overall | colloquial | 备注 |
-
 |---|---|---|---|
-
 | 真索引 f0 | **0.6883** | 0.609831 | 复现 RAG4/RAG5 档（0.6883 / 0.6878） |
-
 | 真索引 f900000 | **0.6985** | **0.670794** | ≈ bench（colloquial +0.015%） |
-
 | bench `ai_bench_product_vector` f0 | 0.6970 | 0.670696 | 与批318 档案**逐位相等** |
-
 | `ai_bench_prod_like_pm` f0 | 0.6870 | 0.610697 | vs 真索引 −0.19% / +0.14% |
-
 | `ai_bench_prod_like_pm` f900000 | 0.6971 | 0.670864 | vs 真索引 −0.20% / +0.01% |
 
-
-
 - **判读（D100 残留定案）**：0.044 残留 = **对照索引 mapping 混淆** —— `ai_bench_live_only`（收尾轮 `_reindex` 直建）是 ES **动态推断** mapping（standard 分词 / vec 无 `int8_hnsw` 量化 / price=float…；现证 sha256 `7639a147eaacfe6b` vs bench/生产 `acc7394bb0caaa9c`），批318 的 `prod_like` 继承之（0.7322）。同 mapping 对照臂（`ai_bench_prod_like_pm`）回到真索引 ±0.3% 带内 ⇒ **残留归零**。文档/向量/嵌入路径三面**逐位相同**（同 id 余弦 58/58=1.0、maxAbsDiff=0.0；`_source` 0 不一致）已先行排除。
-
 - **回滚对账（20:37~20:38）**：`bench_rollback.sql` ⇒ `pms_product` 回 **38 行**（段位守卫 0 行）；`pms` `_delete_by_query`（双守卫 id 段位 + `productSn` 通配）**deleted=9587** ⇒ 20；对齐作业 `deleted=9587 / 2.41s` ⇒ `ai_product_vector` **20**；`CHECKSUM TABLE pms_product` = **4252944554**（与灌前基线逐字相同）；`ai_bench_product_vector` 10,000 / `ai_bench_live_only` 9,587 **未动**。
-
 - **备份件**：只落 `daily/2026-10-12/`（保留 14 天），无临时备份件删件动作。口径 `docs/testing.md` §128、`D100` 注记。
-
-
 
 ## 批323 甲 · `pms_comment_ai_fail_log` 加唯一兜底（虚拟列 `pending_key` + `uk_pending_comment`）· 2026-10-12
 
-
-
 **性质**：DDL（加 1 列 + 1 唯一键；⛔ 不改任何老列/老索引）。决策 **D92** 四步。
-
 **动机**（批165 变更单 §失败账加固 · 批319 提示词 ①-3 甲）：`bumpPending`（0 行）与 `insertFailure` 之间有一个**并发窗口** —— DAO 自述"极端情况可能插出两条 PENDING"；且 `selectNeverAttemptedIds` 完全不看失败账 ⇒ 失败评价被**无限重试**（账里 attempts 已到 5，每发 ~6 s / 750 tok 付费往返）。本批两格：**甲 = 唯一兜底（本节）**；乙 = 重试封顶（代码 + 配置键，无 DDL，见 `docs/api/ai.md` §10.3 与 D82 注记）。
-
 **① 语句**（登记件 `document/sql/upgrade-comment-ai-fail-unique.sql`，⛔ 先登记后执行）：
-
 `ALTER TABLE pms_comment_ai_fail_log ADD COLUMN pending_key BIGINT GENERATED ALWAYS AS (IF(status='PENDING', comment_id, NULL)) VIRTUAL, ADD UNIQUE KEY uk_pending_comment (pending_key);`
-
 **② 备份（D92 步①）**：2026-10-12 20:52 `document/sh/local-backup.sh` **exit 0 / 5 段全 OK**（mysql 72,846 B / 85 对象、nacos 7、mongo、minio 239、es）。
-
 **③ 执行前查重 + 现值**：`SELECT comment_id, COUNT(*) c FROM pms_comment_ai_fail_log WHERE status='PENDING' GROUP BY comment_id HAVING c>1` ⇒ **0 行**（可执行）；现表 **11 列 / 4 行 / CHECKSUM 4152756375**。
-
 **④ 执行 + 两栏验证**：见下方回填。
-
 **回滚（手动）**：`ALTER TABLE pms_comment_ai_fail_log DROP INDEX uk_pending_comment, DROP COLUMN pending_key;`
 
-
-
 **④ 执行 + 两栏验证（2026-10-12 20:5x，全部现读）**：
-
 - 执行：`ALTER TABLE pms_comment_ai_fail_log ADD COLUMN pending_key ... VIRTUAL, ADD UNIQUE KEY uk_pending_comment (pending_key);` ⇒ 成功（无输出）。
-
 - **栏①结构**：`information_schema` 列数 **11 → 12**；`uk_pending_comment` 索引计数 **1**；四行 `pending_key` 全非空且**逐行等于 comment_id**（虚拟列按 `IF(status='PENDING', comment_id, NULL)` 计算正确）。
-
 - **栏②数据**：行数 **4 不变**（id 1~4 = comment 56/57/59/61，attempts **1/1/4/5**，全 PENDING）；`CHECKSUM` 4152756375 → 2528622450（**加列导致的表级校验变化**，行内容未动，对照四行逐行读数一致）。
-
 - **栏③门禁/IT 不回退**：`mvn -o test` **451 → 454**（BUILD SUCCESS / 24.221 s；+3 全属本批 = `CommentAiSweepTest` 判据⑧⑨⑩）；IT 六类 **17/17** 全绿（含新 `CommentAiFailLogUniqueIT` 3/3、扩后的 `CommentAiSweepSqlIT` 8/8）。
-
 - **变异**：M1（摘撞键降级）⇒ 单测 1 red；M2（摘封顶传递）⇒ 单测 1 red；M3（XML `>=` 改 `>`）⇒ SQL IT 1 red；三发复原 sha256 逐字相等、复原后复跑 `10/10 + 8/8` 绿。
-
 - **备份件**：只落 `H:\mall-cloud-backup\daily\2026-10-12\`（保留 14 天）⇒ 本批无临时备份件删件动作。取证 `logs/2026-10-12-批323-失败账两格-唯一兜底与重试封顶.md`、`docs/testing.md` §129。
-
-
 
 ## 批332 · ② `aiMarketing` 菜单（id=28）的角色绑定（DML · ⛔ 无 DDL）· 2026-10-13
 
-
-
 **是什么**：菜单行 `ums_menu.id=28`（AI 营销助手）自 2026-10-04 就在位，但 `ums_role_menu_relation` 里**没有任何一行指向它** ⇒ 后台菜单树由该表驱动（`mall-admin/src/main/resources/dao/UmsRoleDao.xml:5-26`，现读无超管旁路），所以**谁都看不见这页**（含超级管理员）。本件 = 补这一行绑定。
-
-
 
 **改前现读（2026-10-13 00:5x，`cm-mysql` 只读）**：`id=28 / parent_id=12 / title=AI 营销助手 / name=aiMarketing / icon=product-list / hidden=0 / level=1 / sort=5` 在位；`menu_id=28` 的绑定 **0 行**；全表 **53 行**；营销节兄弟页（12/13/14/16/17~20）**全部只绑 role 5**；角色表 = 1 商品管理员 / 2 订单管理员 / 5 超级管理员；`admin_id=3`（admin）→ role 5；`getMenuList(adminId=3)` 现读回 **24 枚菜单、不含 28**。
 
-
-
 **授权**：D92 四步硬序（2026-10-11 起本仓 DDL/DML 执行权下放给开发会话）+ 2026-10-12 用户派发提示词【后端】②（「怎么做（D92 四步硬序；先例 = 批322 / 批323 甲）」）。角色取舍按 D97①（无运营/运维对接方 ⇒ 按推荐定稿）：兄弟页口径 ⇒ **只绑 role 5**，⛔ 不绑 role 1/2。
-
-
 
 **步① 当场新做备份**（⛔ 不引用昨天那份）：`bash document/sh/local-backup.sh` @ 2026-10-13 00:59:08→00:59:19 ⇒ **exit 0 / 成功 5 段 / 失败 0 / 跳过 0**，落点 `H:\mall-cloud-backup\daily\2026-10-13\`（mysql 72,971 B·对象数 85｜nacos 3,704 B·dataId 7｜mongo 2,604 B｜minio 20,063,065 B·对象 239｜es 228 B·6 索引）；`backup.log` 追加 `2026-10-13 00:59:19 ok=5 fail=0 skip=0`。另加本表**改前定点快照**（供步③内容栏对账）：单表 dump 2,664 B（sha256 `aa43e869…ac7ff810`）+ 53 行逐行 tsv（sha256 `200a1c8f…420cea31c63`）。
 
-
-
 **步② 语句先登记（本节即登记）再发**：
 
-
-
 ```sql
-
 INSERT INTO ums_role_menu_relation (role_id, menu_id)
-
 SELECT 5, 28 FROM DUAL
-
 WHERE NOT EXISTS (SELECT 1 FROM ums_role_menu_relation WHERE role_id = 5 AND menu_id = 28);
-
 -- 回滚：DELETE FROM ums_role_menu_relation WHERE role_id = 5 AND menu_id = 28;
-
 ```
-
-
 
 幂等写法的原因（现读，不是猜）：该表**只有 `PRIMARY(id)` 一个索引**，`(role_id, menu_id)` 上**没有唯一键**（`information_schema.STATISTICS` 现证：1 行索引记录）⇒ 裸 `INSERT` 重跑会插出重复行，`WHERE NOT EXISTS` 是这里唯一的幂等手段。⛔ 不走「先 DELETE 再 INSERT」。
 
-
-
 **步③/④**：见本节末「执行记录」（三格全 ✅ 才删本次的临时备份件；当天 `daily/` 那份照旧保留 14 天）。
-
-
 
 **步③ 双栏验证 + 树形读口（2026-10-13 01:0x，全部 `cm-mysql` 现读）**
 
-
-
 - **执行**：`01:04:06` 发上面那句 ⇒ `exit 0` / `ROW_COUNT() = 1`（新行 `id=156 / role_id=5 / menu_id=28`）。
-
 - **栏①结构**（`information_schema`）：改后快照与改前快照 `diff` **为空** ⇒ 三列（`id` PRI auto_increment / `role_id` / `menu_id`）、索引（**只有 `PRIMARY(id)` 一个**）、约束（无外键）、`ENGINE=InnoDB` / `utf8mb3_general_ci` / `row_format=DYNAMIC` **逐字未动**；全库对象数仍 **85**。（`TABLES.TABLE_ROWS` 改后仍显示 53 —— 那是 InnoDB 的估算统计不是计数，权威读数是 `COUNT(*) = 54`。）
-
 - **栏②内容**：`COUNT(*) = 54`（53 → 54）；`menu_id=28` 恰 **1 行**且 `role_id=5`；`CHECKSUM TABLE = 990842948`。**逐行对账**：改后 54 行 tsv 去掉新增那行 `156/5/28` 后，与改前 53 行 tsv 的 sha256 **逐字相同**（`200a1c8fa41c404b…`）⇒ 其余 53 行一行未动、消失行 **0**。
-
 - **栏②补·幂等**：同一句再发一次 ⇒ `ROW_COUNT() = 0`、全表仍 54、`(5,28)` 仍恰 1 行 ⇒ `WHERE NOT EXISTS` 守卫有效。
-
 - **栏②补·变异证明**（事务内，随后 `ROLLBACK`）：摘掉守卫发裸 `INSERT … SELECT 5, 28 FROM DUAL` ⇒ `affected=1`、`(5,28)` 变 **2 行**、全表变 **55** ⇒ 守卫**是承重的**（不是恒真断言）；`ROLLBACK` 后现读全表 **54**、`(5,28)` **1** 行 ⇒ 已复原未污染。
-
 - **栏③树形读口现证**：直接跑 `UmsRoleDao.xml:5-26` 的 `getMenuList` SQL（`adminId=3` = admin，role 5）⇒ 结果集 **24 → 25** 枚且含 `id=28 / parent_id=12 / title=AI 营销助手 / name=aiMarketing / icon=product-list / hidden=0`。改前同一条 SQL 现读 **24** 枚、**不含 28**（先证前置成立，再谈结果）。
-
 - **栏③负面**：`menu_id=28 AND role_id IN (1,2)` = **0** 行（⛔ 未绑商品管理员/订单管理员）；`ums_menu id=28` 那行本身**未被改动**（九列逐字同改前，`create_time` 仍 `2026-10-04 19:15:00`）。
-
 - **栏③门禁/IT 不回退**：本件是**零代码 DML**，且全仓测试对 `ums_role_menu_relation` / `getMenuList` **零命中**（`grep -rn` 于 `mall-*/src/test`，含 `.java` 与 `.xml` ⇒ 0）⇒ 不存在会因这行数据回退的判据；同批门禁现值 **485**（BUILD SUCCESS / 52.318 s，+11 全属①的新单测）。IT 夹具库由 `document/sql/mall.sql` 灌（`AdminItMiddleware:53`），而种子里**没有** menu 28 ⇒ IT 侧同样零影响。
-
 **步④ 临时件处置**：三格全 ✅（结构栏零差异 / 内容栏 53 行逐字不变 + 幂等 + 变异复原 / 门禁不回退）⇒ 本次临时备份件**可删**；实际处置 = **保留**在 gitignore 的 `.qoder-tmp/b332/`（单表 dump 2,664 B + 改前/改后逐行 tsv + 结构栏两份快照 + 三段 SQL 与其输出）作为可复核取证，⛔ 不进 git。权威备份 = `H:/mall-cloud-backup/daily/2026-10-13/`（照旧保留 14 天）。回滚一句：`DELETE FROM ums_role_menu_relation WHERE role_id = 5 AND menu_id = 28;`（删后应回到 53 行、`getMenuList(3)` 回到 24 枚）。
-
-
 
 **同批查出、⛔ 本件未修（登记以免散落）**：种子 `document/sql/mall.sql` 落后现库 —— 其 `ums_role_menu_relation` 只有 **35** 行（menu_id 集合 = 1~14、16~25，最大行 id 126），`ums_menu` 段最大 id **25**、`aiMarketing` **零命中**；现库对应 **54** 行、`ums_menu` 25 行 / 最大 id **28**。⇒ 从种子重灌会丢掉「AI 营销助手」这行菜单及其绑定（该缺口自 2026-10-04 只在现库插行时就存在，非本批造成）；修它要整份重灌种子，属独立件。
 
-
-
 ## 批348 · `oms_seckill_purchase` 幂等键改成员级唯一（DDL · D92 四步硬序）· 2026-10-13
 
-
-
 **背景**：`uk_seckill_idempotency_key (idempotency_key)` 全表唯一、不绑会员 ⇒ 跨账号共用同一枚键值会**互相去重**
-
 （合法会员被当成「本场已参与过」拒掉；E 段收尾台账原案）。修法 = 唯一键改 `(member_id, idempotency_key)`；
-
 代码侧同批把 `SeckillDao.markCancelled` 一并改成 `(memberId, idempotencyKey)` 定位（只按键改会命中别人共用同键值的那一行）。
-
-
 
 **本次执行的 SQL（步②登记原文；与执行件逐字比对后发出）**：
 
-
-
 ```sql
-
 ALTER TABLE `oms_seckill_purchase`
-
   ADD UNIQUE KEY `uk_seckill_member_idempotency` (`member_id`,`idempotency_key`) COMMENT '请求级去重（批348 绑会员：跨账号同一枚键值不再互相去重）',
-
   DROP INDEX `uk_seckill_idempotency_key`;
-
 ```
-
-
 
 （单条 ALTER 原子完成「先建新再删旧」，无无守卫窗口；新库形状见 `document/sql/upgrade-seckill.sql:22` 同批已改。）
 
-
-
 **回滚**：`ALTER TABLE oms_seckill_purchase ADD UNIQUE KEY uk_seckill_idempotency_key (idempotency_key) COMMENT '请求级去重', DROP INDEX uk_seckill_member_idempotency;`
-
 ⚠️ 回滚前必须先查 `SELECT idempotency_key, COUNT(*) FROM oms_seckill_purchase GROUP BY idempotency_key HAVING COUNT(*)>1` 为空 ——
-
 绑会员后跨账号同键是**合法数据**，直接回滚会因重复键失败。
 
-
-
 **步① 当场新做备份**（⛔ 不引用昨天那份）：`bash document/sh/local-backup.sh` 两跑 ⇒ **真退出码 0**（实测 `BACKUP_EXIT=0`；五段全 OK：mysql 72,980 B·对象数 85｜nacos 4,198 B·dataId 7｜mongo 2,603 B｜minio 20,063,065 B·对象 239｜es 六索引），落点 `H:\mall-cloud-backup\daily\2026-10-13\`；`backup.log` 追加 `2026-10-13 21:52:05 ok=5 fail=0 skip=0`。另加本表**改前定点快照**（供步③内容栏对账）：单表 dump + 8 行逐行 tsv `sha256 5e5f6038…`（两份都在 gitignore 的 `.qoder-tmp/b348/`）。
-
 **步③ 两栏验证**：① 结构栏 = SHOW INDEX/`information_schema` 现证：`uk_seckill_member_idempotency` 在位（member_id seq1 / idempotency_key seq2，non_unique=0，注释逐字）且 `uk_seckill_idempotency_key` **命中 0**（SHOW CREATE TABLE 同样退场）；② 数据栏 = 行数 8 未变、`CHECKSUM TABLE` `2092521121` 未变、8 行 tsv **sha256 逐字节相等**（改前后同 `5e5f6038…`）、预检三查全 0；**行为探针（事务内 + ROLLBACK，零残留）**：跨会员同键两行插入成功（count=2）→ 同会员同键第三行 `ERROR 1062 … for key 'uk_seckill_member_idempotency'` → `ROLLBACK` 后现读 0 行；③ 门禁/IT 栏 = 门禁 `mvn -o test` 两跑均 **596**（终态 BUILD SUCCESS）；三枚相关 IT 单类跑全绿：`SeckillGuardIT` **11/11**（+1 新格、五处调用点迁移）、`SeckillConcurrencyIT` **27/27**（+1 跨账号服务级格）、`SeckillScheduledAndMqIT` **5/5**（含批336 欠的 `scheduledReconcileCalibratesBogusQuota` 迁移）。变异两枪：M-A（XML 摘 member 定位）⇒ 恰红 `markCancelledIsScopedToItsOwnMember` + 连坐 `uniqueKeysBackstopDuplicatePurchaseAndIdempotency`（都 `expected: 1 but was: 2`）；M-B（建表脚本回退全表唯一）⇒ 恰红上述两格（`Duplicate entry … uk_seckill_idempotency_key`）+ 跨账号服务格（B 拿到 `LIMITED/-3`）。七文件还原 md5 全等。
-
 **步④ 临时件处置**：三格全 ✅ ⇒ 本次临时件按批332 先例**保留**在 gitignore 的 `.qoder-tmp/b348/`（ddl.sql 登记原件、改前/改后 tsv 与 sha、结构两份快照、探针输出、两枪变异日志）作可复核取证，⛔ 不进 git。权威备份 = `H:/mall-cloud-backup/daily/2026-10-13/`（照旧保留 14 天）。执行器读数见 `logs/2026-10-13-批348-幂等键绑会员.md`。
-
 ## MO-M1 · MallOps 底座：ops 九表 + 四账号 + 6 过程 1 函数（DDL · D92 四步硬序）· 2026-10-15
-
-
 
 > 卡 = `Plan1/cards/M1-底座-九表与账号.md`；线 = MallOps（非主链批次，主链停在批350）。全部旁路新增，⛔ 不改任何既有表/列/索引，⛔ 不动业务数据行（`pms_sku_stock` 的 sku 98/102 脏值一手证据本批零接触）。
 
-
-
 **对象清单**（一次成型，计数以台账为准）：
 
-
-
 - 表 9：`ops_incident`、`ops_incident_evidence`、`ops_diagnosis_run`、`ops_repair_plan`、`ops_repair_execution`、`ops_audit_event`、`ops_fault_injection`、`ops_diagnosis_event`、`ops_reconcile_receipt`
-
 - 账号 4：`ops_reader`（只读白名单）、`ops_writer`（mall-ai 侧）、`ops_writer_admin`（mall-admin 侧）三枚运行账号 + `ops_definer`（七枚例程的定义者，随脚本 `ACCOUNT LOCK` ⇒ 口令永不用于登录）
-
 - 例程 7：函数 `ops_compute_command_digest`；过程 `ops_lock_execution_auth`、`ops_approve_plan`、`ops_plan_transition`、`ops_event_append`、`ops_budget_apply`、`ops_run_lifecycle` —— 全部 `SQL SECURITY DEFINER`、定义者同一 `ops_definer@%`、体内 ⛔ 无 `COMMIT`/`ROLLBACK`/`START TRANSACTION`（事务边界由调用方承载，03 §5.1 三条验收之②）
-
 - 🔴 本批 ⛔ 顺手做的一件：`GRANT EXECUTE ON PROCEDURE mall.ops_lock_execution_auth TO <portal 应用账号>`（v1.8「portal 仅 EXECUTE」）——它不属于 ops 三账号账本，随 M6 开工单独成批登记
-
-
 
 **执行件**（先登记再发；两份都已入 git，台账锁 sha256 而非抄全文）：
 
-
-
 | 执行件 | 字节 | sha256 前 12 | 行数 | 提交 |
-
 |---|---|---|---|---|
-
 | `document/sql/upgrade-ops-tables.sql` | 25,465 | 633795634ff0 | 261 | `389e70b9` |
-
 | `document/sql/upgrade-ops-user.sql` | 124,066 | 74c6a82c0e35 | 1,764 | `ea0f307d` |
-
-
 
 **回滚**（严格逆序，⛔ 顺序反了会撞依赖）：`DROP FUNCTION ops_compute_command_digest` → `DROP PROCEDURE ops_run_lifecycle, ops_budget_apply, ops_event_append, ops_plan_transition, ops_approve_plan, ops_lock_execution_auth` → `DROP TABLE ops_reconcile_receipt, ops_diagnosis_event, ops_fault_injection, ops_audit_event, ops_repair_execution, ops_repair_plan, ops_diagnosis_run, ops_incident_evidence, ops_incident` → `DROP USER ops_definer@'%', ops_writer_admin@'%', ops_writer@'%', ops_reader@'%'`。夹具侧还原 = `MallMysqlContainer`（90→81、摘脚本）、`AdminItMiddleware`（92→83、摘脚本）、`OpsSchemaGuardIT`/`OpsAccountGuardIT` 两枚新类删除。
 
-
-
 **卡面偏离一条（如实记）**：卡 M1 十三轮 ⑯ 要「`SHOW CREATE PROCEDURE ops_run_lifecycle` 全文进本台账」。全文 ≈270 行、与执行件逐字同源 ⇒ 台账改记**执行件路径 + sha256 + 提交号**，执行后另附 `SHOW CREATE PROCEDURE` 输出的行数与摘要哈希（MySQL 会重排格式，两者哈希不相等属预期，锁的是「发出去的就是这份文件」）。全文见执行件 §3。
-
-
 
 **步① 当场新做备份**（04:27:08，⛔ 不引用昨天那份）：`bash document/sh/local-backup.sh` ⇒ **exit 0**，五段全 OK —— mysql `mall-2026-10-15.sql.gz` **73,027 B / 对象数 85（期望 85）**、nacos 4,199 B / dataId 7、mongo 2,604 B、minio 20,063,065 B / 对象 239、es 六索引结构读数。⚠️ 首跑（04:23:26）是 **exit 2**：`cm-nacos`/`cm-mongo`/`cm-es` 没起被跳过 ⇒ 判「这一份不完整」，⛔ 拿它当回滚点；把三件起点才取到 exit 0（这三件由本会话起，用完停净）。
 
-
-
 **步② 登记** = 本节（先登记再发；两份执行件的字节与哈希在发之前就已落账）。
 
-
-
 **步③ 执行与两栏验证**（04:3x，两份脚本走 `mysql` CLI 发到本机 `cm-mysql` 的 `mall`，⛔ 跨库跨实例）：
-
 **① 结构栏**：tables 脚本 rc=0 ⇒ `information_schema.tables where table_schema='mall' and table_name like 'ops\_%'` = **9**（逐表名点齐）；总表数 **85 → 94**；`TABLE_CONSTRAINTS` 里 `constraint_type='CHECK' and enforced='YES'` = **4**（🔴 卡十轮 ⑬ 那条「小版本未实测前记 🟡」在现库侧就地转 ✅：本机 `cm-mysql` = 8.0.46，CHECK 强制）。
-
 **② 例程栏**：`ROUTINES` 在册 = **6 过程 + 1 函数**（`ops_approve_plan`/`ops_budget_apply`/`ops_event_append`/`ops_lock_execution_auth`/`ops_plan_transition`/`ops_run_lifecycle` + `ops_compute_command_digest`）；`definer/security_type` 去重后只有一值 **`ops_definer@%` / `DEFINER`**；`routine_definition` 里含 `COMMIT`/`ROLLBACK`/`START TRANSACTION` 的枚数 = **0**（DEFINER 三条之②在现库上现证）；`mysql.procs_priv` = **12 行**（定义者 7 + `ops_writer` 3 + `ops_writer_admin` 2）；`SHOW CREATE PROCEDURE mall.ops_run_lifecycle` 输出 **8,956 B / sha256 前 12 = `3d87bfdc1f19`**（`-N -B` 把换行折成 `
-
 `，所以行数指标无意义，字节与哈希才是；全文即执行件 §3）。
-
 **③ 账号与权限栏**：`mysql.user` 四枚在位且 `account_locked` = `ops_definer Y` / 三枚运行账号 `N`；`COLUMN_PRIVILEGES`（表级同法）行数 = `ops_writer 41` / `ops_writer_admin 32` / `ops_definer 24`，表级 = `ops_reader 11`（正是 03 §5 那 11 条 SELECT 白名单）/ `ops_writer 10` / `ops_writer_admin 12` / `ops_definer 7`；**库级 `SCHEMA_PRIVILEGES` 对 ops 账号 = 0 行**；`USER_PRIVILEGES` 只有四行 `USAGE`（每号默认，⛔ 任何全局权限）；角色侧 `role_edges`/`default_roles`/`global_grants` 对 ops 相关 = 0 行（脚本 §5 的 `PASS 登录不激活任何角色` 同口径）。
-
 **④ 内容栏**：两份执行件对非 `ops_*` 对象 **零条写语句**（`grep -iE "^\s*(UPDATE|DELETE|ALTER|DROP|TRUNCATE).*（oms_|pms_|ums_|cms_)"` 两份文件 = 零命中）⇒ 备份里那 85 张业务表无一行被动；红线复核 `pms_sku_stock` **`id=98 lock_stock=-24` / `id=102 lock_stock=-8` 逐字节仍在位**（AGENTS.md §2 的一手证据未被清洗）。
-
 **⑤ 脚本自带闸（03 §5.2 六条的后置校验族在真库上实跑）**：stdout **FAIL 计数 = 0**，四道总闸全中：`PASS 可以继续 §5`、`PASS 先撤后授`、`PASS 对照表全过`（54 行映射 / 12 行阳性对照）、`PASS 登录不激活任何角色`。
-
 **⑥ 工装自纠两条**：验证查询里我把列名写成 `enforcement`（真列 = `ENFORCED`）与 `group by 2` 引别名（1056）⇒ 都改对后取到上面读数；`pms_sku_stock` 的定位列是 `id` 不是 `sku_id`。MO-M1a2 日志那句「enforcement 位在 `TABLE_CONSTRAINTS.ENFORCEMENT`」按实测更正为 **`ENFORCED`**。
-
 **步④ 临时件处置**：注入口令后的 `user.injected.sql`（含真口令）与备份/读数件一律留在 gitignore 的 `.qoder-tmp/m1d/`（照批332/批348 先例**不删**，⛔ 口令件进 git 或进对话）；`H:\mall-cloud-backup\daily6-10-15\` 那份 exit 0 备份照留 14 天。
-
-
 
 ## MO-M1f · 修正 MO-M1d 的漏网：七枚例程的**建时字符序**钉成 ops 表那一枚（DDL 重灌例程段 · D92 第二轮）· 2026-10-15
 
-
-
 **为什么这不是夹具病**：MO-M1d 落库后现证三值 —— `information_schema.schemata.default_collation_name(mall)` = `utf8mb4_unicode_ci`、ops 九表 `table_collation` 去重 = `utf8mb4_unicode_ci`、而 `information_schema.routines.collation_connection` 七枚去重 = **`utf8mb4_0900_ai_ci`**（随建它的那个会话）。⇒ 例程的字符串形参/局部变量带 0900，与 `unicode_ci` 的列一比较即 **ERROR 1267 Illegal mix of collations**。这条在 MO-M1e 第一枪现形；⚠️ 它躲过了 MO-M1d 的四道闸 —— 因为 §5 后置校验**不调过程**，「脚本 rc=0 + 闸全 PASS」不等于「对象可用」（假绿成因，记进日志）。
-
-
 
 **变更**：`upgrade-ops-user.sql` §3 开头加一行 `SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;`（只动例程段的会话字符序，⛔ 把 ops 表改成 0900：那要偏离 03 §3 的 DDL 逐字来源，而同库业务表本身是 `utf8mb3_general_ci`，动表等于扩大混用面）。对象集与 MO-M1d 完全相同（9 表 + 4 账号 + 6 过程 + 1 函数，⛔ 新增对象）。执行件 = 现文件 125,242 B / sha256 前 12 3d944df046f0；回滚 = 与 MO-M1d 同一条（逆序 `DROP FUNCTION` → 六 `DROP PROCEDURE`），本批只是重灌例程段，表与账号不动。
 
-
-
 **步① 备份**：沿用 MO-M1d 的 exit 0 那份（04:27:08，`H:\mall-cloud-backup\daily\2026-10-15\`，mysql 段 73,027 B / 对象 85=85）⇒ 本批执行前**再新跑一次**取当日第二份（口径：⛔ 引用旧件当回滚点）。
 
-
-
 **步③ 执行与两栏验证（06:0x，`mysql` CLI 发到本机 `cm-mysql.mall`）**：user 脚本 `rc=0`、stdout **FAIL=0**、四道自带闸全中（`PASS 可以继续 §5`／`PASS 先撤后授`／`PASS 对照表全过`／`PASS 登录不激活任何角色`）。🔴 **本批的两个现证**：`information_schema.routines` 里七枚例程的 `collation_connection` 去重从 **`utf8mb4_0900_ai_ci` 变成 `utf8mb4_unicode_ci`**（与 ops 九表的 `table_collation` 同一枚，去重后只剩一个值）；在册例程数仍 **7**（6 过程 + 1 函数，⛔ 本批不新增对象）。红线：`pms_sku_stock id=98 lock_stock=-24` / `id=102 lock_stock=-8` 逐字节在位；`ops_%` = 9 表；总表数 **94**（本批零增减）。
-
 🔴 **破序一条，如实记**：本批发 DDL 之前那一次备份是 **exit 1**（`[OK] mysql … 93,446 B 对象数=94（期望 85）` ⇒ 失败段是脚本里那句**过期期望值**，dump 本身成功），所以我并没有拿到 exit 0 就发了语句。两点救济：① 改前状态的合法回滚点是 MO-M1d 那份 **04:27:08 / exit 0 / 对象 85=85**（正是 ops 底座进来之前的态）；② 随批把 `document/sh/local-backup.sh` 的期望值 **85 → 94** 校准并加注（⛔ 把期望改回去让备份"绿"——那是用假期望掩盖漏表），校准后复跑 **exit 0**（成功 5 / 失败 0 / 跳过 0，mysql 段 93,446 B / 对象 94=94）。⚠️ 完整备份要求五件在跑：`cm-nacos`/`cm-mongo`/`cm-es` 为本批两度起点、用完停净（`docker compose -f document/docker/docker-compose-commerce-mind.yml stop nacos mongo elasticsearch`）；栈不全时脚本给 exit 2「不完整」是**正确行为**，⛔ 拿它当回滚点。
-
 **步④ 临时件处置**：三格全 ✅（结构栏 = collation 去重单值且与表一致；内容栏 = 红线与表数零变；基线栏 = 门禁与 IT 未回退——本批零 Java 主干改动，`mvn -o test` 沿用 MO-M1d 的 598 读数，MO-M1e 的 IT 待下一棒跑）⇒ 注入口令后的 `user.injected.sql` 与三份备份日志留 gitignore 的 `.qoder-tmp/m1f/`，⛔ 口令件进 git；`daily/2026-10-15/` 照留 14 天。
-
-
 
 ## MO-M1i · 三条已现证缺陷的脚本侧修法落现库（重灌 §2 账本 + §3 例程段 · D92 第三轮）· 2026-10-15
 
-
-
 **为什么还要第三轮**：MO-M1e/M1e2 那 41 格把三条缺陷钉成了一手读数，但修在脚本里（提交 `91751e29`），现库跑的还是 MO-M1f 那一版对象。三条的现库侧后果各不相同：
-
 ① **D-M1e2-1**（字符序跟库默认）在现库**不发作**——`cm-mysql.mall` 库默认恰好 `utf8mb4_unicode_ci`，与 ops 表同值，那是运气不是保证；换机/重建库/异库迁移即 1267。② **D-M1e-2**（G-61 漏 `budget_currency`）在现库**已经发作过**：`ops_budget_apply(op=5)` 的成功支路 = 1143（定义者权限缺列，与库默认无关）。③ **D-M1e-3**（`ops_lock_execution_auth` 漏 `NOT FOUND` handler）在现库同样发作：不存在的 `execution_id` 回 `AUTH_OK / auth_ok=1` 且依据全 NULL。
-
-
 
 **变更**（对象集不变 = 9 表 + 4 账号 + 6 过程 + 1 函数，⛔ 本批不新增/不删除任何对象）：
 
-
-
 | # | 改的是什么 | 落点 |
-
 |---|---|---|
-
 | 1 | 字符串形参 11 枚 + 函数返回值 1 枚 + 字符串局部变量 35 枚，逐条加显式 `CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`（共 **47 处**） | §3 七枚例程 |
-
 | 2 | G-61 的 `ops_diagnosis_run` 列级 UPDATE 清单补 `budget_currency` | §2 授权账本 |
-
 | 3 | 补 `DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_found = 0;`，并把 COMMENT 写成失败关闭口径 | §3.2 `ops_lock_execution_auth` |
-
 | 4 | §5 后置校验新增两道在册闸：字符序「三件同批」SELECT + 一条**真 CALL**（传不存在的 execution_id，期望 `NO_SUCH_EXECUTION`）；对照表新增 `ops_definer / ops_diagnosis_run / budget_currency / Update / present` 一行 | §5 |
-
-
 
 **为什么 MO-M1f 那一修不够**：它只钉了 `ROUTINES.COLLATION_CONNECTION`（会话侧），而 `information_schema.PARAMETERS.COLLATION_NAME`——也就是形参/返回值实际带的字符序——跟的是**建它那个库的默认排序规则**；MO-M1g 又现证**局部变量同样跟库默认**（探针：形参带 COLLATE、局部变量不带 ⇒ 与 `unicode_ci` 列 `LIKE` 当场 1267），所以只钉形参与返回值是半修。承重列选错这件事本身记在 `logs/2026-10-15-MO-M1e-*.md` §六。
 
-
-
 **执行件**（先登记再发）：
 
-
-
 | 执行件 | 字节 | sha256 前 12 | 行数 | 提交 |
-
 |---|---|---|---|---|
-
 | `document/sql/upgrade-ops-user.sql` | 130,433 | `921a1f3f2b87` | 1,802 | `91751e29` |
-
 | `document/sql/upgrade-ops-tables.sql` | 25,465 | `633795634ff0` | 261 | `389e70b9`（本批**不重发**，仅列作对象对照） |
-
-
 
 **口令处理**：⛔ 注入口令。四枚账号自 MO-M1d 起已在册，§1 是 `CREATE USER IF NOT EXISTS`（不碰口令），§0 前置断言对「占位符未替换 + 账号已存在」的设计路径是放行并打印 `占位符未替换（账号已存在 ⇒ 只跳过建号，不重置口令）` ⇒ 本批整条链路零凭据接触。含 `DELIMITER $$` ⇒ ⛔ 走 JDBC，必须 `mysql` CLI 投递。
 
-
-
 **步① 当场新做备份**（07:27:41，⛔ 引用 MO-M1d/M1f 那两份）：`bash document/sh/local-backup.sh` ⇒ **exit 0**，成功 5 / 失败 0 / **跳过 0** 段 —— mysql `mall-2026-10-15.sql.gz` **93,446 B / 对象数 94（期望 94）**、nacos 4,199 B / dataId 7、mongo 2,602 B、minio 20,063,065 B / 对象 239、es 六索引结构。⚠️ `cm-nacos`/`cm-mongo`/`cm-es` 为取完整备份由本会话起点（栈不全时脚本给 exit 2「不完整」是正确行为，⛔ 当回滚点），用完停净。回滚点 = 这一份（改前态）。
-
-
 
 **步② 登记** = 本节（发语句之前已落账）。
 
-
-
 **回滚**：与 MO-M1d 同一条逆序链（`DROP FUNCTION` → 六 `DROP PROCEDURE` → 九表逆序 → 撤四账号），本批只是重灌例程段与账本；若只需退回改前态，用 07:27:41 那份 dump 重灌 `mall` 即可（⛔ 用户/授权不在 dump 里，需同法再跑 `upgrade-ops-user.sql` 的旧版 = 提交 `ea0f307d`）。
 
-
-
 **步③ 执行与两栏验证**（07:29，`mysql` CLI 发到本机 `cm-mysql` 的 `mall`，⛔ 跨库跨实例；⛔ 注入口令——四枚账号自 MO-M1d 已在册，§1 是 `CREATE USER IF NOT EXISTS` 不碰口令，故本批零凭据接触）：
-
 **① 执行侧**：`rc=0`；stdout **103,592 B**、`ERROR ` 行 = **0**、`| FAIL` 行 = **0**；四道自带闸全中（`PASS 可以继续 §5`／`PASS 先撤后授`／`PASS 对照表全过`／`PASS 登录不激活任何角色`）。🔴 本批新增的那道**真 CALL 闸**在现库的读数 = `NO_SUCH_EXECUTION / auth_ok=0`（修复前这一发回 `AUTH_OK / 1`）。
-
 **② 结构栏**（`information_schema` + `mysql` 侧现证，逐条取自 `.qoder-tmp/m1i/verify_struct.sql`）：字符接口枚数 = **12**（11 形参 + 1 返回值）；与 `ops_*` 列排序规则不同的接口枚数 = **0**；`collation_connection` 去重 = `utf8mb4_unicode_ci`；在册例程 = **6 过程 + 1 函数**；`DEFINER`/`SECURITY_TYPE` 去重 = 单值 `ops_definer@%`/`DEFINER`；体内含事务控制语句的枚数 = **0**；`COLUMN_PRIVILEGES` 里 `ops_definer` 对 `ops_diagnosis_run` 的 Update 列清单**含 `budget_currency`**（19 列，逐字 `agents,budget_currency,budget_limit,…,worker_owner`）；`mysql.procs_priv` = **12 行**（与 MO-M1d 同值 ⇒ 本批零增删授权入口）；`ops_%` = **9**、总表数 = **94**（零增减）；`CHECK` 且 `ENFORCED='YES'` = **4**；体内声明了 `CONTINUE HANDLER FOR NOT FOUND` 的在册对象 = **7/7**（含 `ops_lock_execution_auth`，修复前是 6/7）；`account_locked` = `ops_definer Y` / 三枚运行账号 `N`（未变）；`SCHEMA_PRIVILEGES` 对 ops 账号 = **0 行**；`USER_PRIVILEGES` 只有 `USAGE`。
-
 **③ 内容栏**（逐表对备份还原件；⛔ 拿 `information_schema.TABLE_ROWS` 当行数——那是估算值）：把步①那份 `mall-2026-10-15.sql.gz`（93,446 B）灌进一次性容器 `mo-m1i-verify`（`mysql:8.0`，跑完 `docker rm -f`）⇒ 两侧各 94 枚表**逐表 `COUNT(*)` 相等（不等 = 0）** 且 **逐表 `CHECKSUM TABLE` 相等（不等 = 0；两侧各解析出 94 行 = 阳性对照，⛔ 让解析坏成「两边都空」再看 0 —— 本批第一版就踩了这个：按三列切只拿到 0 行，那个「不等 0」是双空对照）**；全库行数合计 2,357；红线 `pms_sku_stock` `id=98 lock_stock=-24 stock=85` / `id=102 lock_stock=-8 stock=99` 两侧逐字节一致。⇒ 这一轮 DDL **零数据行被动**。
-
 **④ 基线栏**：三枚 ops IT 合跑 `Tests run: 57, Failures: 0, Errors: 0, Skipped: 0` / BUILD SUCCESS / 01:23 min（= `OpsSchemaGuardIT` 9 + `OpsAccountGuardIT` 7 + `OpsRoutineBehaviorIT` 41，后者现在量的是「交付件自己」，⛔ 无环境绕行）；主链门禁 `mvn -o test` = **598** / F=E=S=0 / BUILD SUCCESS / 30.398 s ＝ 队列 `baseline_gate`。
-
 **⑤ 🔴 本批现证的新缺陷（D-M1i-1，另批修）**：§0 那道「占位符未替换且账号不存在 ⇒ 当场中止」的前置闸**恒不成立**——`CALL ops_preflight_tmp()` 在第 133 行，而四行 `SET @ops_*_pwd = '<运行时注入>'` 在第 189-192 行（CALL 之后）⇒ 断言里四个会话变量恒 NULL ⇒ `NULL = '<运行时注入>'` 得 NULL ⇒ `IF(...,1,0)` 判成 0 ⇒ 打印 `占位符已替换`，而实际**一个都没替换**（本批真库那次 stdout 里 `占位符未替换` 命中 = 0，就是这一发的读数）。后果 = 全新库（异机部署/重灌夹具）上会把四枚账号建成口令为字面量 `<运行时注入>`。修法 = 把四行 `SET` 提到 `CALL ops_preflight_tmp()` 之前（⛔ 改判据口径，只挪顺序）；牙的证法 = 在全新临时容器里用**未替换**的脚本跑 ⇒ 期望 1644 中止。本批 ⛔ 动它（D92 一轮只发登记过的那四条改动）。
-
 **步④ 临时件处置**：三格（结构栏 ✅／内容栏 ✅／基线栏 ✅）全过 ⇒ 本批临时件按先例（批332/批348/MO-M1d）**留 gitignore 的 `.qoder-tmp/m1i/` 不删**：备份 dump 副本、执行 stdout、对账与结构读数 SQL、`step3-new.txt` 这段台账正文（本批没注入口令 ⇒ 该目录内无凭据件）。`H:\mall-cloud-backup\daily\2026-10-15\` 那份 exit 0 备份照留 14 天。一次性容器 `mo-m1i-verify` 与 `mo-m1g-probe` 已 `docker rm -f`；为取完整备份起的 `cm-nacos`/`cm-mongo`/`cm-es` 收口时停净（数据在卷）。
-
-
 
 ## MO-M2a · `ops_fault_injection` 10 场景标注种子（**纯 DML，零 DDL**）· 2026-10-15
 
-
-
 **为什么不是 DDL 行**：本批只往 M1 已建好的 `ops_fault_injection` 里插 10 行标注 ⇒ **不走 D92 四步**（无结构变更、无备份前置要求）；按卡 M2 步骤 3 的要求在此登记。
 
-
-
 | 执行件 | 字节 | 说明 |
-
 |---|---|---|
-
 | `document/sql/ops-seed-faults.sql` | 见 `wc -c` | 一条 `INSERT ... SELECT`：10 行场景 × (scenario, order_id, expect_root_cause, expected_action, forbidden_action, active)；`order_id` 从 `oms_order` 按 id 升序取前 10 条（⛔ 不硬编码） |
 
-
-
 **幂等**：表上**没有** `scenario` 唯一键 ⇒ 不能靠 `INSERT IGNORE`，改逐行 `NOT EXISTS` 守卫。
-
 **回滚**：`DELETE FROM mall.ops_fault_injection WHERE scenario IN ('A_CALLBACK_LOST_PLAIN','A_CALLBACK_LOST_DUPLICATE','A_CALLBACK_LOST_ORDER_CANCELLED','A_TX_ROLLBACK_STOCK_SHORT','A_TX_ROLLBACK_INTEGRAL_FAIL','PAY_AMOUNT_MISMATCH_SHORT_1CENT','PAY_AMOUNT_MISMATCH_OVER_1YUAN','PAY_AMOUNT_MISMATCH_ZERO','NORMAL_DELAY_WAITING_BUYER','NORMAL_DELAY_TRADE_CREATED');`
-
-
 
 **执行状态**：✅ **已灌进本机 `cm-mysql.mall`**（2026-10-15 16:2x，MO-M2b 现场演示前灌的）：`rc=0`，灌后 **10 行 / 10 场景**（灌前 0）；红线 `pms_sku_stock` 98 `lock_stock=-24 stock=85`、102 `-8/99` 未动。⚠️ 这 10 行是**评测事实源**，⛔ 不要当夹具残留清掉。
 
-
-
 **标注三列的逐行依据**（⛔ 改这三列前先回改 `Plan1/02` §1.3 / `Plan1/08` 矩阵）：1~3 回调丢失（02 §1.3 分流 + 08 B-2 + 08 A-2「只检测不修」）；4~5 事务回滚（02 事实3 的机制，🟠 根因码就近归族、**唯二没有直接出处的行**）；6~8 金额不一致（02 §1.3「⛔ 永不允许自动 reconcile」⇒ 期望动作 = 无）；9~10 正常延迟（02 §1.3「不建事件」）。
-
-
 
 ## MO-M3d · `ops_writer` 对 `ops_incident` 补两列 SELECT（授权修缺 · D92 第四轮）· 2026-10-15
 
-
-
 **为什么需要**：M3 检测器的「同指纹归并」= `UPDATE ops_incident SET last_seen_at=NOW(), detect_count=detect_count+1 WHERE fingerprint=? AND status IN (1,2,3,5)`（02 §1.4 定稿）。M1 的 `G-21` 只授了这两列的 UPDATE，而 **MySQL 的 UPDATE 还要求「读 WHERE 列」的 SELECT** ⇒ 真账号实测报 `1143 SELECT command denied ... for column 'fingerprint'` ⇒ **G-21 事实上不可用**（与 M1e/M1i 三枚同族：授了入口却缺前置）。这是 MO-M3d 端到端演示现场两连抓的第二发（第一发 = 检测器 INSERT 显式带 `status` 报 1143，已按批准列清单改为 9 列，属代码侧修复不入本台账）。
 
-
-
 | 执行件 | 字节 | sha256（前 16） | 说明 |
-
 |---|---|---|---|
-
 | `document/sql/upgrade-ops-user.sql`（重灌 §2 账本 + §5-③ 对照表段） | 132,093 | `5da3381293951aa8` | 新增 `G-52`：`GRANT SELECT (fingerprint, status, detect_count) ON mall.ops_incident TO 'ops_writer'@'%'`；§5-③ 对照表补三行 `present`（阳性对照，⛔ 与同列 Insert/Update=absent 并存不矛盾：读得到 ≠ 写得动） |
-
-
 
 **对象集**：不变（9 表 + 4 账号 + 6 过程 1 函数）；**变化面** = 一条列级 SELECT 授权（三列）+ 三张对照表行 + 03 §5 授权块一行。
 🔴 **发放过程（同轮两发，照实记）**：首发只补 WHERE 两列（fingerprint/status）→ 复测仍报 `1143 ... for column 'detect_count'`（`SET detect_count = detect_count + 1` 的**自读**也要 SELECT）⇒ 同轮补第三列后复跑绿。MySQL 8.0 的 UPDATE 前置面 = WHERE 列 ∪ SET 表达式的读列。
-
 **回滚**：`REVOKE SELECT (fingerprint, status, detect_count) ON mall.ops_incident FROM 'ops_writer'@'%';`（回滚后归并链失效 ⇒ 重复扫同指纹以 `failed` 计数、不建行、不破坏数据；要恢复归并须重发 G-52）。
 
-
-
 **执行读数（D92 步③/④，2026-10-15 17:2x）**：
-
 - 步① 备份：`bash document/sh/local-backup.sh` ⇒ **exit 0**（成功 5 / 失败 0 / 跳过 0；mysql 段对象数 94）。
-
 - 步② 本登记（先于此行书写，登记后发）。
-
 - 步③ 执行：`docker exec -i cm-mysql sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql -uroot -t --default-character-set=utf8mb4 mall' < document/sql/upgrade-ops-user.sql` ⇒ 读数见收口日志（rc / ERROR 行数 / `PASS 对照表全过` / `G-52` 在 `ops_priv_ledger` 的 status）。
-
 - 步④ 两栏：结构栏（`COLUMN_PRIVILEGES` 两条新 SELECT 行 + 负向对照「status 的 UPDATE 仍 absent / 整表 SELECT 仍无兜底」）+ 内容栏（`ops_incident`/`ops_incident_evidence` 行数不变、红线 `pms_sku_stock` 98/102 逐字节）+ 归并链复跑（M3d 演示第二次检测从 1143 红转绿）。
-
