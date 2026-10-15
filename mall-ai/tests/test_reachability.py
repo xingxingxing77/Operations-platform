@@ -39,6 +39,10 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
 #    删除条件 = M7 把 `app/routes_ops.py` 经 `include_router` 接进 `app.main` 之后（接线即删，双头都会红提醒）。
     'app.db_ops': ('批MO-M3', '检测器的库访问层：现只由 jobs/ops_detect.py 引用；M7 routes_ops 接线后删'),
     'app.ops_rules': ('批MO-M3', '十六格规则注册表：同上，等 M7 的 routes_ops 把它带进 app.main 图'),
+# 🔴 2026-10-15 MO-M5a 登记（MallOps 线）：`app.ops_state` 是诊断图的状态与输出契约层，现只被
+#    `tests/test_ops_diagnosis.py` 引用；诊断图在 M5 后续子批装配、M7 经 routes_ops 接线 ⇒ 登记为"欠接线"。
+#    删除条件 = M7 接线之后（接线即删；接线没删/删早都会红，两头都有提醒）。
+    'app.ops_state': ('批MO-M5', '诊断图状态与输出契约层：M5 后续子批装配、M7 routes_ops 接线后删'),
 }
 
 
