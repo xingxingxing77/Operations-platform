@@ -994,15 +994,31 @@ BEGIN
     END IF;
   ELSEIF p_op = 2 THEN
     IF NOT (v_owner <=> p_caller_owner AND v_lease > NOW() AND v_fence <=> p_expect_fence) THEN
+      SET v_rc = 0;
       SET v_code = 'LEASE_NOT_HELD'; SET v_reason = '续租走所有权三件套';
     ELSE
       UPDATE mall.ops_diagnosis_run
          SET `lease_until` = DATE_ADD(NOW(), INTERVAL p_lease_seconds SECOND), `heartbeat_at` = NOW()
        WHERE id = p_run_id AND `worker_owner` = p_caller_owner
          AND `lease_until` > NOW() AND `fence` = p_expect_fence;
-      SET v_rc = ROW_COUNT();
-      SET v_code = IF(v_rc = 1, 'RENEWED', 'LEASE_NOT_HELD');
-      SET v_reason = IF(v_rc = 1, '租约前移，fence 与 status 都不动', '条件更新 0 行');
+      -- 🔴 D-M5d2-1：本路判据**不得用 `ROW_COUNT`** —— 同一秒内再续租时 `lease_until` / `heartbeat_at`
+      --   的新值恰等于旧值，MySQL 的 affected-rows 报 **0**（"值没变"，不是"没改到"）⇒ 会被误判成失权。
+      --   改为**更新后复读三件套**定判：行内三件套仍成立 ⇒ RENEWED（fence/status 本路都不动）。
+      --   `v_rc` 仍照旧回填（对外 `affected_rows` 语义 = 本路是否成立：1/0），⛔ 但**判据不看它**。
+      SET v_found = 1;                                  -- 复读前重置（NOT FOUND handler 会置 0）
+      SELECT `worker_owner`, `lease_until`, `fence`
+        INTO v_owner, v_lease, v_fence
+        FROM mall.ops_diagnosis_run WHERE id = p_run_id;
+      IF v_found = 0 THEN
+        SET v_rc = 0;
+        SET v_code = 'LEASE_NOT_HELD'; SET v_reason = '续租后回读：run 已不存在';
+      ELSEIF v_owner <=> p_caller_owner AND v_lease > NOW() AND v_fence <=> p_expect_fence THEN
+        SET v_rc = 1;
+        SET v_code = 'RENEWED'; SET v_reason = '租约前移，fence 与 status 都不动';
+      ELSE
+        SET v_rc = 0;
+        SET v_code = 'LEASE_NOT_HELD'; SET v_reason = '续租后回读三件套不成立（已被夺权或已进终态）';
+      END IF;
     END IF;
   ELSEIF p_op = 3 THEN
     IF v_lease IS NULL OR v_lease >= NOW() THEN

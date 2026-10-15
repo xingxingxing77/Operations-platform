@@ -2246,8 +2246,10 @@ class OpsRoutineBehaviorIT {
                 new String[]{"SET `lease_until` = DATE_ADD(NOW(), INTERVAL p_lease_seconds SECOND), `heartbeat_at` = NOW()",
                         "SET `lease_until` = DATE_ADD(NOW(), INTERVAL p_lease_seconds SECOND), `heartbeat_at` = NOW(), `fence` = `fence` + 1"}),
                 () -> {
+                    // 🔴 D-M5d2-1 之后本刀口径更新：续租偷涨 fence ⇒ **复读三件套当场不成立** ⇒ 过程直接拒
+                    //   （比"涨了却仍返回 RENEWED"更严）；fence 确实被涨 ⇒「续租不动 fence」那条断言仍有牙。
                     assertThat(lifecycle(run2, 2, "worker-A", 900, Integer.parseInt(g0), null, null)
-                            .get("result_code")).isEqualTo("RENEWED");
+                            .get("result_code")).isEqualTo("LEASE_NOT_HELD");
                     assertThat(runCol(run2, "`fence`", "f"))
                             .as("刀四：续租把 fence 涨了 ⇒「fence 不变」这条断言这时必须红")
                             .isEqualTo(String.valueOf(Integer.parseInt(g0) + 1));

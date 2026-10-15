@@ -1454,10 +1454,10 @@ def test_real_lifecycle_claim_conflict_renew_and_terminal_guard(real_cfg, monkey
         bad_fence = runtime.lifecycle(run_id=run_id, op=2, owner="w1", lease_seconds=300,
                                       expect_fence=99, final_status=None, snapshot=None)
         assert bad_fence["result_code"] == "LEASE_NOT_HELD"
-        # 🔴 D-M5d2-1（本批真库档抓到，照实记账）：op=2 用 ROW_COUNT 判"改了几行"——**同秒续租**时
-        # lease/heartbeat 新值与旧值逐字节相同 ⇒ MySQL 计 0 行 ⇒ 误判 LEASE_NOT_HELD。
-        # 修法（UPDATE 后复读三件套再定判）留 D92 专批；此处把判据格避开同秒窗并保留缺陷如实性。
-        time.sleep(1.2)
+        # 🔴 D-M5d2-1 **已修**（MO-M5d2-1）：op=2 原先用 `ROW_COUNT` 判"改了几行"——**同秒续租**时
+        # lease/heartbeat 新值与旧值逐字节相同 ⇒ MySQL 计 0 行 ⇒ 误判 LEASE_NOT_HELD（本格当初为此睡了 1.2s）。
+        # 过程已改为**更新后复读三件套**定判 ⇒ 本格**不再需要避开同秒窗**（去掉了 sleep；若过程回退成
+        # ROW_COUNT 版，本格在同秒窗内会恰红 —— 这就是它现在承重的那颗牙）。
         renew = runtime.lifecycle(run_id=run_id, op=2, owner="w1", lease_seconds=300,
                                   expect_fence=1, final_status=None, snapshot=None)
         assert renew["result_code"] == "RENEWED"

@@ -414,3 +414,39 @@ ALTER TABLE `oms_seckill_purchase`
 - 步③ 执行：`docker exec -i cm-mysql sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql -uroot -t --default-character-set=utf8mb4 mall' < document/sql/upgrade-ops-user.sql` ⇒ **rc=0**；stdout 106,107 B、`ERROR ` 行 **0**、`| FAIL` 行 **0**；四道自带闸全中（`PASS 可以继续 §5` / `PASS 先撤后授` / `PASS 对照表全过` 61 行 0 FAIL / `PASS 登录不激活任何角色`）。
 - 步④ 两栏：**结构栏** —— `COLUMN_PRIVILEGES` `ops_writer_admin`×`ops_diagnosis_run` Insert = **8 列**（`agents,diagnosis,hypotheses,incident_id,messages,missing_evidence,model_version,step_trace`），负向对照全 0（12 枚禁列的 Insert 0 行 / 表级 INSERT 无兜底 / 表级 SELECT 仍在）；`procs_priv` 12 / `ops_%` 9 / 总表 94 / `CHECK` enforced 4 全不变。**内容栏** —— 起一次性容器 `mo-m5e-verify` 还原步①那份 dump，两侧 **94/94 表逐表 `COUNT(*)` 与 `CHECKSUM TABLE` 全等（差异 0）**，全库行数合计 **2,369**；红线 `pms_sku_stock` `id=98 lock_stock=-24 stock=85`、`id=102 -8/99` 逐字节在位。**基线栏** —— 三枚 ops IT 点名类清单 `57/0/0/0` / BUILD SUCCESS 01:35 min；门禁 `mvn -o test` = **598**（45+203+48+286+16）/ 34.091 s ⇒ 不回退。
 - 三格全 ✅ ⇒ 临时件处置：`mo-m5e-verify` 容器 `docker rm -f`；`.qoder-tmp/m5e/`（dryrun/live stdout、三个校验 SQL、比对脚本、备份输出）留档不删；`H:\mall-cloud-backup\daily\2026-10-15\` 照留 14 天。
+
+---
+
+## MO-M5d2-1 · `ops_run_lifecycle(op=2)` 续租判据去 `ROW_COUNT`（缺陷修复 · D92 第六轮）· 2026-10-15
+
+**缺陷**（MO-M5d2 记账）：`op=2 续租` 用 `SET v_rc = ROW_COUNT()` + `IF(v_rc = 1, 'RENEWED', 'LEASE_NOT_HELD')` 判「改到行没有」。
+🔴 MySQL 的 affected-rows 语义是「**实际改变的值数**」：**同一秒内再续租**时 `lease_until = DATE_ADD(NOW(), …)` 与
+`heartbeat_at = NOW()` 的新值**恰等于旧值** ⇒ 报 **0** ⇒ **误判 `LEASE_NOT_HELD`**（pymysql 同秒可复现；
+默认 60s 心跳撞不上，但**契约面被破坏**——三件套明明成立却被判失权）。
+
+**修法**：本路判据改「**更新后复读三件套**」——`UPDATE` 之后在**同一事务**内 `SELECT worker_owner, lease_until, fence`
+（行已由本过程开头 `FOR UPDATE` 锁住）再判 `owner <=> caller AND lease_until > NOW() AND fence <=> expect_fence`
+⇒ 成立即 `RENEWED`。⛔ 不再用 `ROW_COUNT`。另加 `v_found` 复读前重置 + 「run 已不存在」分支（复读无行时不得沿用旧值误判）。
+
+| 执行件 | 字节 | sha256（前 16） | 说明 |
+|---|---|---|---|
+| `document/sql/upgrade-ops-user.sql`（重灌 §3 例程段中的 `ops_run_lifecycle`） | 136,017 | `212902d1e8fd6b87` | `op=2` 分支判据 `ROW_COUNT` → **复读三件套**，并回填 `v_rc`（1/0，保持对外 `affected_rows` 列语义与旧版兼容 ⇒ 存量 IT 断言不动）；`op=1/3/4` 与对象清单、授权面**均不动** |
+
+**对象集**：不变（9 表 + 4 账号 + 6 过程 1 函数）。
+**变化面**：仅 `ops_run_lifecycle` 的 `op=2` 分支过程体（§2 账本、§5 授权面、其余三路逐字节不变）。
+**回滚**：重灌修改前的脚本（`git show <本提交>^:document/sql/upgrade-ops-user.sql`）⇒ 例程回到 `ROW_COUNT` 版；
+或直接用步①备份的 `H:\mall-cloud-backup\daily\2026-10-15\mall-2026-10-15.sql.gz` 整库还原。
+
+**执行读数（D92 步①~④）**：
+- 步① 备份：`bash document/sh/local-backup.sh` **21:53:28 exit 0**（成功 5 / 失败 0 / **跳过 0**；mysql `mall-2026-10-15.sql.gz` **93,899 B** / 对象数 **94 = 94**；nacos dataId 7；mongo 2,607 B；minio 20,063,065 B / 对象 239；es 六索引）。`cm-nacos`/`cm-mongo`/`cm-es` 为取完整备份由本会话起点，**用完停净**。
+- 步② 本登记（先于此行书写，登记后发）；发前在一次性容器 `mo-m5d2-db` 上**干跑**整份脚本 ⇒ `RC=0` / `ERROR` 行 **0** / `| FAIL` 行 **0** / `PASS` **75** 处 / 对象计数 `6 过程 + 1 函数 = 7`。
+- 步③ 执行：**精确替换**四条 `SET @ops_*_pwd`（行锚 `^SET @ops_[a-z_]*_pwd`，⛔ 不全局 sed —— 见 MO-M1i-1②）后 `docker exec -i cm-mysql … mysql -uroot -t mall <` 重灌 ⇒ **rc=0**、`ERROR ` 行 **0**、`| FAIL` 行 **0**、四道自带闸全中。
+- 步④ 两栏验证与基线：
+  - **结构栏** —— 现库 `SHOW CREATE PROCEDURE mall.ops_run_lifecycle` 取证：`op=2` 段含 `SET v_found = 1;`（复读前重置）与 `SET v_rc = 1;`（成功路径回填），**本段已无 `ROW_COUNT`**；全文 `ROW_COUNT` 剩 **5** 处，全属 `op=1/3/4` 与事件计数（未动）。对象计数 **94 表 / `ops_%` 9 / 6 过程 1 函数 = 7**，授权面不变。
+  - **行为栏（D-M5d2-1 专属，现库）** —— ① 陷阱本体：同值 `UPDATE` 两次的 `ROW_COUNT` = **0 / 0**（证明判据若仍用 `ROW_COUNT` 在同秒窗必误判）；② **同一秒内连发三次 `op=2` ⇒ 三次全 `RENEWED`**（`lease_until` 三次同为 `2026-10-15 22:00:55` ⇒ 确证同秒），`fence` 与 `status` 未被误改；③ 负向：错 `owner` / 错 `fence` ⇒ 仍 `LEASE_NOT_HELD`，`fence`/`status` 不变；④ 删净回读 `incident/run = 0/0`（全表亦 0）。
+  - **内容栏** —— 一次性容器 `mo-m5d2b-verify`(33309) 还原步① dump ⇒ 与现库逐表 **184 条比对语句（92 张基表 ×{COUNT, CHECKSUM}）两侧全等、差异 0**（🔴 首跑因漏 `docker exec -i` 得"空对空假绿"，已修并加「清单过短即中止」护栏）；红线 `pms_sku_stock 98=-24/85`、`102=-8/99` 两侧逐字节一致。
+  - **基线栏** —— `OpsRoutineBehaviorIT`（含 `integration` 标签，`-Dtest.excludedGroups=`）**41 / 0 / 0 / 0** / BUILD SUCCESS（🔴 首跑 **3 失败**：本修复改变了 `op=2` 的返回列与对 fence 变动的敏感度 ⇒ 已同步 **刀四** 口径 —— 续租偷涨 fence 现在被复读判据**当场拒**而非"涨了仍 RENEWED"）；门禁 `mvn -o test` = **598**（45+203+48+286+16）不回退；mall-ai 默认档 **969 passed + 18 skipped**、真库档 **978 passed + 9 errors**（后者全属 `test_ops_detect.py:178` 的**既有安全联锁**「拒绝对非测试库跑真库档：mall」——本批 DSN 库名触发，与改动无关）。
+  - **判据三发制（牙）** —— 去掉 `time.sleep(1.2)` 避让的 `test_real_lifecycle_claim_conflict_renew_and_terminal_guard`：**首绿** → 回灌 `git HEAD` 版过程 ⇒ **恰红**（`RENEWED → LEASE_NOT_HELD` @ `test_ops_diagnosis.py:1463`）→ 还原 ⇒ **绿**。
+  - 三格全 ✅ ⇒ 临时件处置：`mo-m5d2b-verify` 容器 `docker rm -f`；含测试口令的 `.qoder-tmp/m5d2b/injected.sql` **已删**；`.qoder-tmp/m5d2b/` 其余读数留档；`H:\mall-cloud-backup\daily\2026-10-15\` 照留 14 天。
+
+
