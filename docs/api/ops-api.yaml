@@ -1,0 +1,536 @@
+openapi: 3.0.3
+info:
+  title: MallOps Autopilot · 运维平台接口契约（前后端唯一共守）
+  version: 0.1.0-contract
+  description: |
+    # 这份文件是什么
+    MallOps Autopilot 的**前后端共同契约**（机器可读版）。前端按它做 Mock 与联调，后端按它实现；
+    字段/状态/错误结构**只有这一份正式定义**，⛔ 前端不得自造字段、⛔ 不得复制动作清单。
+
+    ## 真源与从属关系
+    - 文本契约真源：`Plan1/04-接口契约文档.md`（FROZEN v1.19）+ `Plan1/08-业务域与动作矩阵.md`；
+    - 动作注册真源：`document/ops/actions.yaml`（本文件 `/ops/actions` 的返回由它派生）；
+    - 本文件是上述两者的**机器可读投影**：冲突时以仓内文本/注册表为准，并回改本文件。
+
+    ##  状态 / 交付批次（x-mallops-batch）
+    - `B1` 安全底座（M1/M2）｜`B2` 只读业务覆盖（M3）｜`B3` 动作注册与契约（M10-契约段/§A6）
+    - `B4` 受控执行主链路（M5/M6/M7）｜`B5` 业务服务接口补齐（M11）｜`B6` 安全与效果验收
+    - 🔴 每个 path 的 `x-mallops-status`：`contract-defined`（契约已定、实现未见）/`implemented`（现仓已有）/
+      `planned`（能力已登记、URL 与 DTO 仍可能调整）。**⛔ 把 planned 当已实现**。
+
+    ## 前端纪律（三条）
+    1. 动作目录与参数 Schema 一律读 `/ops/actions`、`/ops/actions/{name}/schema`，⛔ 不维护第二份清单；
+    2. `enabled=false` 的动作**必须显示**并回显 `status_reason`（NEEDS-API/READ-ONLY/L3/待授权），⛔ 隐藏；
+    3. 前端校验只是交互提示；**权限/审批有效性/幂等/锁/预算/执行/状态验证全部由后端负责**。
+
+    ## 五域枚举（与 actions.yaml 逐字一致）
+    A 订单交易｜B 支付资金｜C 库存履约｜D 售后营销｜E 消息链路
+servers:
+  - url: /  # 经 mall-admin 网关；前端 baseURL 由 VITE 环境变量注入
+tags:
+  - name: actions
+    description: 动作目录（B3 契约段；前端 F4 依赖）
+  - name: incidents
+    description: 异常事件（B2）
+  - name: diagnosis
+    description: 诊断与证据（B2/B4）
+  - name: repair-plans
+    description: 修复计划与审批（B4）
+  - name: executions
+    description: 执行与验证（B4）
+  - name: audit
+    description: 审计（B4）
+
+components:
+
+  securitySchemes:
+    saToken:
+      type: apiKey
+      in: header
+      name: satoken
+      description: Sa-Token 登录态（admin-web 现有形制）；ops 资源权限另由后端校验
+
+  schemas:
+
+    CommonResult:
+      type: object
+      required: [code]
+      properties:
+        code: { type: integer, example: 200 }
+        message: { type: string }
+        data: { nullable: true }
+
+    CommonPage:
+      type: object
+      properties:
+        pageNum: { type: integer }
+        pageSize: { type: integer }
+        total: { type: integer }
+        totalPage: { type: integer }
+        list: { type: array, items: {} }
+
+    ActionStatus:
+      type: string
+      description: |
+        动作档位（注册表派生）：candidate=首批候选（过验收后翻 enabled）｜demo=示范动作（阶段 4 闭环）｜
+        needs_guard=缺守卫（走 M11）｜needs_api=缺安全写口（走 M11）｜readonly=只读（无执行档）｜
+        awaiting_user=需用户逐项授权｜l3_forbidden=L3 永不自主
+      enum: [candidate, demo, needs_guard, needs_api, readonly, awaiting_user, l3_forbidden]
+
+    ActionItem:
+      type: object
+      description: 动作目录条目（前端 F4 由此渲染列表与按钮态）
+      required: [name, domain, risk_level, enabled, status, status_reason]
+      properties:
+        name: { type: string, example: reconcile_order_payment }
+        domain: { type: string, enum: [A, B, C, D, E] }
+        target_object: { type: string }
+        risk_level: { type: integer, minimum: 0, maximum: 3, description: "0 只读 / 1 低风险 / 2 需审批 / 3 ⛔ 永不自主" }
+        enabled: { type: boolean, description: "运行时开关；false 时前端必须 disabled 并显示 status_reason" }
+        status: { $ref: '#/components/schemas/ActionStatus' }
+        status_reason: { type: string }
+        approval_required: { type: boolean }
+        idempotency_scope: { type: string }
+        verifier: { type: string }
+        impl_ref: { type: string }
+        tier: { type: string, nullable: true }
+
+    ActionSchema:
+      type: object
+      required: [name, schema_version, fields, preconditions, recovery_policy]
+      properties:
+        name: { type: string }
+        schema_version: { type: integer, description: "参与命令摘要：变 ⇒ 已批准计划的执行必被拒并转 STALE" }
+        fields:
+          type: array
+          items:
+            type: object
+            required: [name, type, required]
+            properties:
+              name: { type: string }
+              type: { type: string, enum: [int, long, string, decimal, bool, enum] }
+              required: { type: boolean }
+              min: { type: number, nullable: true }
+              max: { type: number, nullable: true }
+              maxLength: { type: integer, nullable: true }
+              scale: { type: integer, nullable: true, description: "decimal 专用：金额标度（本仓金额一律 2）" }
+              enum_values: { type: array, items: { type: string }, nullable: true }
+        preconditions: { type: array, items: { type: string }, description: "服务端重验清单；⛔ 前端勾选不算" }
+        recovery_policy: { type: string, description: "超时/半成功/响应丢失三类各自怎么收口；⛔ 无安全补偿 ⇒ escalate_human" }
+        lock_rule: { type: string }
+
+    Incident:
+      type: object
+      properties:
+        id: { type: integer }
+        incident_no: { type: string, example: INC-20261015-7K3M9Q2B }
+        domain: { type: string, enum: [A, B, C, D, E] }
+        type: { type: string }
+        severity: { type: integer, description: "1 Critical / 2 High / 3 Medium / 4 Low" }
+        status: { type: integer, description: "1 OPEN / 2 IN_PROGRESS / 3 WAITING_REPAIR / 4 RESOLVED / 5 ESCALATED / 6 CLOSED / 7 FALSE_POSITIVE" }
+        order_id: { type: integer, nullable: true }
+        order_sn: { type: string, nullable: true }
+        title: { type: string }
+        detected_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time, nullable: true }
+        detect_count: { type: integer }
+
+    Evidence:
+      type: object
+      properties:
+        id: { type: integer }
+        incident_id: { type: integer }
+        kind: { type: string, description: "payment_fact / order_state / stock_delta / mq / es_sync / …" }
+        source: { type: string, description: "权威来源（表/接口），前端只展示" }
+        payload: { type: object }
+        fact_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time, nullable: true }
+
+    DiagnosisRun:
+      type: object
+      properties:
+        id: { type: integer }
+        incident_id: { type: integer }
+        status: { type: integer, description: "1 QUEUED / 2 RUNNING / 3 DONE / 4 FAILED / 5 INSUFFICIENT_EVIDENCE / 6 CANCELLING / 7 CANCELLED" }
+        agents: { type: array, items: { type: object }, nullable: true, description: "五调查域 A~E 各自状态" }
+        diagnosis: { type: object, nullable: true }
+        missing_evidence: { type: array, items: { type: string }, nullable: true, description: "含 not_investigated_budget 等如实标注" }
+        step_trace: { type: array, items: { type: object }, nullable: true }
+
+    PlanSummary:
+      type: object
+      properties:
+        id: { type: integer }
+        incident_id: { type: integer }
+        version: { type: integer }
+        action: { type: string }
+        risk_level: { type: integer }
+        status: { type: integer, description: "1 PLAN_READY / 2 PRECHECKED / 3 AWAITING_APPROVAL / 4 APPROVED / 5 EXECUTING / 6 VERIFYING / 7 RESOLVED / 8 REJECTED / 9 STALE" }
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+
+    ApprovalChallenge:
+      type: object
+      description: 服务端一次性审批挑战（v1.16 起；⛔ 客户端布尔不算二次确认）
+      required: [confirmation_token, expires_in, command_summary, command_digest]
+      properties:
+        confirmation_token: { type: string, example: "AC-…", description: "绑主体+plan_id+version+命令摘要+TTL；approve 必带；服务端原子消费" }
+        expires_in: { type: integer, example: 300, description: "秒；前端倒计时显示，⛔ 静默续期" }
+        command_summary: { type: object, description: "动作/订单/金额/币种/关键前置（前端必须回显）" }
+        command_digest: { type: string, description: "前 8 位用于人工核对" }
+
+    Execution:
+      type: object
+      properties:
+        id: { type: integer }
+        plan_id: { type: integer }
+        plan_version: { type: integer }
+        order_id: { type: integer }
+        action: { type: string }
+        status: { type: integer, description: "1 EXECUTING / 2 VERIFYING / 3 RECOVERING / 4 VERIFIED / 5 FAILED / 6 ESCALATED" }
+        outcome_code: { type: string, nullable: true, description: "RECONCILED / ALREADY_PAID_OTHER / NOT_EFFECTIVE / INCONCLUSIVE" }
+        verify_result: { type: array, items: { type: object }, nullable: true, description: "{invariant_id, pass, actual}[]" }
+        before_state: { type: object, nullable: true }
+        after_state: { type: object, nullable: true }
+        finished_at: { type: string, format: date-time, nullable: true }
+
+    AuditEvent:
+      type: object
+      properties:
+        id: { type: integer }
+        actor: { type: string, description: "人工轨=Sa-Token 主体；服务轨=svc:recovery-worker 等（前端可据此区分人/机）" }
+        action: { type: string }
+        before_state: { type: string, nullable: true }
+        after_state: { type: string, nullable: true }
+        detail: { type: object, nullable: true }
+        create_time: { type: string, format: date-time }
+
+    Error:
+      type: object
+      properties:
+        code: { type: integer }
+        message: { type: string }
+        details: { type: object, nullable: true }
+
+  responses:
+    Unauthorized:
+      description: 缺登录态（401）
+      content: { application/json: { schema: { $ref: '#/components/schemas/CommonResult' } } }
+    Forbidden:
+      description: 无 ops 资源权限（403）
+      content: { application/json: { schema: { $ref: '#/components/schemas/CommonResult' } } }
+
+security:
+  - saToken: []
+
+paths:
+
+  /ops/actions:
+    get:
+      tags: [actions]
+      summary: 动作目录（注册表全量，含未启用动作与原因）
+      description: |
+        🔴 契约已定（v1.19）。数据源 = `document/ops/actions.yaml`；**未启用动作也要回显**。
+        x-mallops-batch: B3
+      x-mallops-batch: B3
+      x-mallops-status: implemented
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CommonResult'
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: '#/components/schemas/ActionItem' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /ops/actions/{name}/schema:
+    get:
+      tags: [actions]
+      summary: 某动作的参数 Schema + 前置条件 + 恢复策略
+      x-mallops-batch: B3
+      x-mallops-status: implemented
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CommonResult'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ActionSchema' }
+        '404': { description: 未注册动作（400/404 均须返回 JSON 错误体） }
+
+  /ops/incidents:
+    get:
+      tags: [incidents]
+      summary: 异常列表（五域筛选）
+      description: "domain 取值 A~E；status 见 Incident。x-mallops-batch: B2"
+      x-mallops-batch: B2
+      x-mallops-status: planned
+      parameters:
+        - { name: domain, in: query, schema: { type: string, enum: [A, B, C, D, E] } }
+        - { name: status, in: query, schema: { type: integer } }
+        - { name: pageNum, in: query, schema: { type: integer, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, default: 10, maximum: 100 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CommonResult'
+                  - type: object
+                    properties:
+                      data: { allOf: [ { $ref: '#/components/schemas/CommonPage' }, { type: object, properties: { list: { type: array, items: { $ref: '#/components/schemas/Incident' } } } } ] }
+
+  /ops/incidents/{id}:
+    get:
+      tags: [incidents]
+      summary: 异常详情（含证据与时间线入口）
+      x-mallops-batch: B2
+      x-mallops-status: planned
+      parameters: [ { name: id, in: path, required: true, schema: { type: integer } } ]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CommonResult'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          incident: { $ref: '#/components/schemas/Incident' }
+                          evidence: { type: array, items: { $ref: '#/components/schemas/Evidence' } }
+
+  /ops/incidents/{incidentNo}/diagnose:
+    post:
+      tags: [diagnosis]
+      summary: 触发多 Agent 诊断（202 受理；重复/并发 ⇒ 返回已有 run_id）
+      description: "路径参数按 04 §A3 原文 = incidentNo（INC-…）；去重规则 = 同一 incident 至多一个活动 run（active_incident 唯一兜底）。"
+      x-mallops-batch: B2
+      x-mallops-status: implemented
+      parameters: [ { name: incidentNo, in: path, required: true, schema: { type: string } } ]
+      responses:
+        '202': { description: "已受理（data: run_id/status/poll_url；已有活动 run 时返回该 run）" }
+        '200': { description: "错误体（code=404 OPS_INCIDENT_NOT_FOUND 等，CommonResult 包装）" }
+
+  /ops/diagnoses/{runId}:
+    get:
+      tags: [diagnosis]
+      summary: 诊断运行视图（状态/五域 agents/结论/缺证据）
+      x-mallops-batch: B2
+      x-mallops-status: implemented
+      parameters: [ { name: runId, in: path, required: true, schema: { type: integer } } ]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CommonResult'
+                  - type: object
+                    properties: { data: { $ref: '#/components/schemas/DiagnosisRun' } }
+
+  /ops/diagnoses/{runId}/agents:
+    get:
+      tags: [diagnosis]
+      summary: 各 Agent 状态视图（读时组装，源 = ops_diagnosis_event 事件流）
+      x-mallops-batch: B4
+      x-mallops-status: implemented
+      parameters: [ { name: runId, in: path, required: true, schema: { type: integer } } ]
+      responses:
+        '200':
+          description: "OK（data: agent_id/role/domain/status/objective/tool_calls/evidence_ids/duration_ms/tokens/parent_task_id/started_at/finished_at）；查无 run 走 HTTP 200 + code=404 OPS_RUN_NOT_FOUND（CommonResult 口径）"
+
+  /ops/diagnoses/{runId}/messages:
+    get:
+      tags: [diagnosis]
+      summary: 任务委派与结果回传（读时组装 + 分页；handoff→dispatch、agent.message 原样）
+      x-mallops-batch: B4
+      x-mallops-status: implemented
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: integer } }
+        - { name: pageNum, in: query, required: false, schema: { type: integer, default: 1 } }
+        - { name: pageSize, in: query, required: false, schema: { type: integer, default: 20, maximum: 100 } }
+      responses:
+        '200':
+          description: "OK（CommonPage<{seq,from,to,task_id,kind,summary,ts}>）"
+
+  /ops/diagnoses/{runId}/cancel:
+    post:
+      tags: [diagnosis]
+      summary: 协作式取消（🔴 v1 如实收窄：活动态 503 OPS_CANCEL_UNWIRED）
+      description: |
+        查无 ⇒ 404 OPS_RUN_NOT_FOUND；已终态 ⇒ 409 OPS_RUN_NOT_CANCELLABLE；
+        **活动态（QUEUED/RUNNING/CANCELLING）⇒ 503 OPS_CANCEL_UNWIRED** —— v1 无「把取消请求递给
+        持租约 worker」的写入通道（run.status 只由 ops_run_lifecycle 写、admin 对事件表只读）⇒
+        ⛔ 不写假 CANCELLING、⛔ 不回假 202。恢复完整取消 = 新受控过程 `ops_request_cancel`
+        （对象清单 6→7，计划线待拍）；前端 F3 对 503 降级展示。
+      x-mallops-batch: B4
+      x-mallops-status: implemented
+      parameters: [ { name: runId, in: path, required: true, schema: { type: integer } } ]
+      responses:
+        '202': { description: "契约目标态（协作式取消受理 ⇒ CANCELLING）——v1 未接线，⛔ 前端按 202 预期渲染已取消前先看 503" }
+        '200': { description: "错误体：code=404/409/503（CommonResult 口径）" }
+
+  /ops/repair-plans:
+    get:
+      tags: [repair-plans]
+      summary: 修复计划列表
+      x-mallops-batch: B4
+      x-mallops-status: planned
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CommonResult'
+                  - type: object
+                    properties:
+                      data: { allOf: [ { $ref: '#/components/schemas/CommonPage' }, { type: object, properties: { list: { type: array, items: { $ref: '#/components/schemas/PlanSummary' } } } } ] }
+
+  /ops/repair-plans/{planId}/approval-challenge:
+    get:
+      tags: [repair-plans]
+      summary: 取审批一次性挑战（⛔ 客户端布尔不算二次确认）
+      description: "v1.16 契约；决策 8.43。令牌存 Redis，服务端原子消费。"
+      x-mallops-batch: B4
+      x-mallops-status: planned
+      parameters: [ { name: planId, in: path, required: true, schema: { type: integer } } ]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CommonResult'
+                  - type: object
+                    properties: { data: { $ref: '#/components/schemas/ApprovalChallenge' } }
+
+  /ops/repair-plans/{planId}/approve:
+    post:
+      tags: [repair-plans]
+      summary: 批准计划（必带 Idempotency-Key + confirmation_token）
+      x-mallops-batch: B4
+      x-mallops-status: planned
+      parameters:
+        - { name: planId, in: path, required: true, schema: { type: integer } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirmation_token]
+              properties:
+                comment: { type: string }
+                confirmation_token: { type: string, description: "⛔ 无令牌/已消费/摘要已变/过期/跨主体 ⇒ 409" }
+      responses:
+        '200': { description: 已批准（四列原子 + 摘要一次性写） }
+        '409': { description: 令牌无效 或 状态不允许（AWAITING_APPROVAL 之外） }
+
+  /ops/repair-plans/{planId}/execute:
+    post:
+      tags: [repair-plans]
+      summary: 执行已批准计划（→202；终态见 /ops/executions）
+      x-mallops-batch: B4
+      x-mallops-status: planned
+      parameters:
+        - { name: planId, in: path, required: true, schema: { type: integer } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      responses:
+        '202': { description: "已受理 { execution_id }；202 ≠ 修复成功" }
+        '409': { description: "同计划二次 execute 异键 / 摘要不符 / 执行人=审批人 / 动作未注册或 enabled=false（OPS_ACTION_NOT_EXECUTABLE，网关侧独立复核注册表；MO-M10c）" }
+
+  /ops/executions:
+    get:
+      tags: [executions]
+      summary: 执行记录列表
+      x-mallops-batch: B4
+      x-mallops-status: planned
+      parameters:
+        - { name: planId, in: query, schema: { type: integer } }
+        - { name: status, in: query, schema: { type: integer } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CommonResult'
+                  - type: object
+                    properties:
+                      data: { allOf: [ { $ref: '#/components/schemas/CommonPage' }, { type: object, properties: { list: { type: array, items: { $ref: '#/components/schemas/Execution' } } } } ] }
+
+  /ops/executions/{executionId}:
+    get:
+      tags: [executions]
+      summary: 执行详情（precheck 逐条 + before/after + verify_result）
+      x-mallops-batch: B4
+      x-mallops-status: planned
+      parameters: [ { name: executionId, in: path, required: true, schema: { type: integer } } ]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CommonResult'
+                  - type: object
+                    properties: { data: { $ref: '#/components/schemas/Execution' } }
+
+  /ops/audit-logs:
+    get:
+      tags: [audit]
+      summary: 审计流水（人工轨/服务轨可辨）
+      x-mallops-batch: B4
+      x-mallops-status: planned
+      parameters:
+        - { name: actor, in: query, schema: { type: string } }
+        - { name: action, in: query, schema: { type: string } }
+        - { name: dateFrom, in: query, schema: { type: string, format: date } }
+        - { name: dateTo, in: query, schema: { type: string, format: date } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CommonResult'
+                  - type: object
+                    properties:
+                      data: { allOf: [ { $ref: '#/components/schemas/CommonPage' }, { type: object, properties: { list: { type: array, items: { $ref: '#/components/schemas/AuditEvent' } } } } ] }
+
+  /ops/dashboard:
+    get:
+      tags: [incidents]
+      summary: 运营总览（KPI/趋势/分布/服务健康）
+      x-mallops-batch: B2
+      x-mallops-status: planned
+      responses:
+        '200': { description: "OK；service_health 取不到=UNKNOWN，⛔ 不美化" }
