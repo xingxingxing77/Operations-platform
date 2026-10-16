@@ -276,6 +276,45 @@ def recover_expired_run(run_id: int, *, runtime: DiagnosisRuntime) -> dict:
             "code": done.get("result_code")}
 
 
+#: 04 §B1 查单口的 HTTP 超时（秒）
+PAY_QUERY_TIMEOUT = 5.0
+
+
+def _portal_pay_query(portal_base: str, internal_token: str):
+    """`active_pay_query(order_sn)` 的真接线（04 §B1：`GET /internal/ops/payments/active-query`）。
+
+    🔴 MO-M7n（7f-F）：此前 CLI 侧 `tools_for` 把 `pay_query` 写死 `None` ⇒ 支付域恒
+    `channel-not-configured` ⇒ 拿不到权威通道读数 ⇒ 分析师判证据不足 ⇒ 无计划可起草。
+    本函数返回工具层信封形状（`ops_tools._pay_query_tool` 吃的 `{"ok":…,"data":…}`）；
+    通道不可用/查无订单一律 `ok=False` + reason（⛔ 不抛 —— 工具层承诺 fail-soft）。
+    """
+    base = portal_base.rstrip("/")
+
+    async def query(order_sn: str) -> dict:
+        try:
+            import httpx
+            with httpx.Client(timeout=PAY_QUERY_TIMEOUT) as http:
+                resp = http.get(base + "/internal/ops/payments/active-query",
+                                params={"orderSn": order_sn},
+                                headers={"X-Mall-Internal-Token": internal_token})
+        except Exception as exc:   # 连不上/超时 ⇒ 失败关闭（⛔ 不静默改走真渠道）
+            return {"ok": False, "reason": f"channel-error:{type(exc).__name__}"}
+        if resp.status_code != 200:
+            return {"ok": False, "reason": f"channel-http:{resp.status_code}"}
+        try:
+            body = resp.json()
+        except Exception:
+            return {"ok": False, "reason": "channel-bad-json"}
+        if body.get("code") != 200:
+            return {"ok": False, "reason": f"channel-code:{body.get('code')}"}
+        data = body.get("data") or {}
+        return {"ok": True, "data": {"trade_status": data.get("trade_status"),
+                                     "amount": data.get("amount"),
+                                     "channel": data.get("channel")}}
+
+    return query
+
+
 def _db_runtime(settings) -> DiagnosisRuntime:
     """真件：ops_reader 读 / ops_writer 写；逐条对齐 03 §5 授权面（过程 CALL + G-22/24/25/27 列级面）。"""
     cfg = db_ops.DbConfig.from_env(host=settings.ops_db_host, port=settings.ops_db_port,
@@ -351,8 +390,10 @@ def _db_runtime(settings) -> DiagnosisRuntime:
         from app.tools import ops_tools
         return ops_tools.build_domain_tools(
             domain, db_query=lambda sql, params: _reader_query(cfg, sql, params),
-            pay_query=None,          # 04 §B1 查单的 CLI 侧客户端接线随 M5g（现 fail-soft）
-            order_timeline=None,     # 04 §B3 时间线同上
+            # 🔴 MO-M7n（7f-F）：04 §B1 查单口真接线（portal local 桩只读事实口）——
+            # 此前写死 None ⇒ 支付域恒 channel-not-configured ⇒ 分析师无权威读数 ⇒ 无计划可起草
+            pay_query=_portal_pay_query(settings.portal_base_url, settings.internal_token),
+            order_timeline=None,     # 04 §B3 时间线：portal 侧端点尚未实现（另立批），现 fail-soft
             evidence_sink=evidence_sink)
 
     def event_persist_factory(run_id: int, owner: str, fence: int) -> Callable[[dict], int]:

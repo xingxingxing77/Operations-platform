@@ -20,6 +20,7 @@ from typing import Any, Callable, Mapping
 from pydantic import ValidationError
 
 from app import json_extract, ops_state
+from app.tools import ops_tools
 
 #: 调查域（五域字母；与 ops_rules / actions.yaml 同一套码）
 INVESTIGATOR_DOMAINS: tuple[str, ...] = ("A", "B", "C", "D", "E")
@@ -73,14 +74,30 @@ INVESTIGATOR_SYSTEM_PROMPTS: dict[str, str] = {
 DIGEST_MAX_ROWS = 20
 
 
+def _render_tool_catalog(tools: Mapping[str, Callable]) -> str:
+    """把本域工具清单连同**每个工具要求的参数名**渲染成话术（🔴 MO-M7m · 7f-E 甲）。
+
+    工具名与参数名同列一行：`- <工具名>  params: a, b`。参数名取自 `ops_tools.tool_param_names`
+    （与校验器的精确键集同源）——此前只渲染工具名 ⇒ 模型不知道 `limit`/`apply_id` 等键，
+    发出的请求键集不齐被整条拒（真跑 6/6 全拒、诊断零证据）。
+    """
+    lines = []
+    for name in sorted(tools):
+        params = ops_tools.tool_param_names(name)
+        lines.append(f"- {name}  params: {', '.join(params) if params else '（无）'}")
+    return "\n".join(lines)
+
+
 def _build_messages(domain: str, incident: Mapping[str, Any], task: ops_state.TaskSpec,
                     tools: Mapping[str, Callable]) -> list[dict[str, str]]:
-    """装配两相共用的首轮消息（最小化 incident + 本域工具清单 + 输出形状约定）。"""
+    """装配两相共用的首轮消息（最小化 incident + 本域工具清单含参数 + 输出形状约定）。"""
     safe = {key: incident.get(key) for key in PROMPT_INCIDENT_FIELDS if incident.get(key) is not None}
     user = (
         "Incident（最小化）：" + json.dumps(safe, ensure_ascii=False, default=str) + "\n"
         f"任务：{task.task_id}（{task.objective}）\n"
-        "可用只读工具：" + ", ".join(sorted(tools)) + "\n"
+        "可用只读工具（⚠️ params 必须**精确**给出下列键：多一个、少一个都会被服务端拒；"
+        "取值一律为**正整数**，仅 order_sn/query 为字符串，limit ≤ 200）：\n"
+        + _render_tool_catalog(tools) + "\n"
         f"第一相：输出 {{\"tool_requests\":[{{\"tool\":\"<工具名>\",\"params\":{{...}}}}]}}"
         f"（最多 {MAX_TOOL_REQUESTS} 条）；若证据已足，可直接输出最终 InvestigationResult JSON。"
     )

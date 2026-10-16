@@ -86,6 +86,25 @@ QUERY_CATALOG: tuple[QuerySpec, ...] = (
 
 QUERY_CATALOG_BY_ID: dict[str, QuerySpec] = {spec.query_id: spec for spec in QUERY_CATALOG}
 
+#: 非 db_readonly 工具的参数名（与各工具内联校验的键集同源；渲染给模型的唯一来源）
+_NON_DB_TOOL_PARAMS: dict[str, tuple[str, ...]] = {
+    "active_pay_query": ("order_sn",),
+    "order_timeline": ("order_id",),
+    "search_runbook": ("query",),
+}
+
+
+def tool_param_names(name: str) -> tuple[str, ...]:
+    """工具要求的参数名（**精确键集**；渲染进模型话术的唯一来源，与各工具校验器同源）。
+
+    🔴 MO-M7m（7f-E 甲）：此前话术只渲染工具**名**，而校验要求键集精确相等 ⇒ 真模型 6/6 工具调用
+    因缺 `limit` 等键被拒（诊断零证据）。本函数供 `ops_investigators._render_tool_catalog` 调用。
+    """
+    if name.startswith("db_readonly:"):
+        spec = QUERY_CATALOG_BY_ID.get(name.split(":", 1)[1])
+        return spec.params if spec is not None else ()
+    return _NON_DB_TOOL_PARAMS.get(name, ())
+
 #: 角色→工具名白名单（唯一真源；调查域 A~E + 分析/规划两角色只挂手册检索）
 TOOL_WHITELIST: dict[str, frozenset[str]] = {
     "A": frozenset({"db_readonly:order_snapshot", "db_readonly:order_history", "order_timeline"}),
