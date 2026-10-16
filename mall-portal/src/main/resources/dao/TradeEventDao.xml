@@ -13,4 +13,19 @@
         ON DUPLICATE KEY UPDATE id = id
     </insert>
 
+    <!-- MO-D104-7c 只读口用（GET /internal/ops/trade-events）。两条口径：
+         ① 🔴 `order_id = ? OR order_sn = ?` 的**后一半必须留着** —— 被拒的通知只有 out_trade_no、order_id 是 NULL，
+            摘掉它 = H2 那格永远读空 = 「转实」变假（判据 R1，变异刀 M1 就摘这半）。
+         ② `payload` 在库里是 JSON 列，这里 CAST 成 CHAR 取原文，由控制器解析成结构化对象再出（决策 D8：
+            ⛔ 别让下游拿正则抓 TEXT）。 -->
+    <select id="selectByOrder" resultType="java.util.LinkedHashMap">
+        SELECT id, create_time, event_type, source, order_id, order_sn, schema_version,
+               CAST(payload AS CHAR) AS payload, idempotency_key, published_at
+        FROM ops_trade_event
+        WHERE order_id = #{orderId}
+        <if test="orderSn != null">OR order_sn = #{orderSn}</if>
+        ORDER BY id DESC
+        LIMIT #{limit}
+    </select>
+
 </mapper>

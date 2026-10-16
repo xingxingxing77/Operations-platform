@@ -167,8 +167,10 @@ SCRIPT_TABLE: dict[str, dict] = {
         "domains": ("A", "B", "E"),
         "findings": {"A": "订单本地仍待付款；同单重复通知的幂等路径未见痕迹",
                      "B": "通道查单已成且金额一致",
-                     "E": "操作历史无回调轨迹（重复通知亦未见）"},
-        "hypotheses": {"H1": ("supported", "@A0"), "H2": "unknown", "H3": ("refuted", "@A0"),
+                     "E": "操作历史与事件台账均无回调轨迹（台账无 pay.callback.rejected ⇒ 未送达而非被拒）"},
+        # 🔴 MO-D104-7c：H2 从 unknown 转实 —— 台账口读得到「有没有被拒那一行」，所以能判 refuted
+        #   （证据 @E1 = trade_events 那一发）；⛔ 不再拿「日志检索未接」当留 unknown 的理由。
+        "hypotheses": {"H1": ("supported", "@A0"), "H2": ("refuted", "@E1"), "H3": ("refuted", "@A0"),
                        "H4": ("refuted", "@B0"), "H5": ("refuted", "@A0")},
         "incident_type": "PAY_ORDER_MISMATCH", "action": "reconcile_order_payment",
         "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
@@ -177,8 +179,8 @@ SCRIPT_TABLE: dict[str, dict] = {
         "domains": ("A", "B", "E"),
         "findings": {"A": "订单已关闭但外部查单显示已付款（A-2：只检测不修）",
                      "B": "通道查单已成且金额一致；本地订单未更新",
-                     "E": "操作历史显示关闭动作，无回调轨迹"},
-        "hypotheses": {"H1": ("supported", "@A0"), "H2": "unknown", "H3": ("refuted", "@A0"),
+                     "E": "操作历史显示关闭动作，无回调轨迹；台账亦无回调行 ⇒ 未送达而非被拒"},
+        "hypotheses": {"H1": ("supported", "@A0"), "H2": ("refuted", "@E1"), "H3": ("refuted", "@A0"),
                        "H4": ("refuted", "@B0"), "H5": ("refuted", "@A0")},
         "incident_type": "PAY_ORDER_MISMATCH", "action": None,
         "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
@@ -187,8 +189,9 @@ SCRIPT_TABLE: dict[str, dict] = {
         "domains": ("A", "B", "E"),
         "findings": {"A": "订单未更新；回调处理链在扣库存步骤失败的痕迹（事务回滚语义）",
                      "B": "通道查单已成且金额一致",
-                     "E": "操作历史无支付回调轨迹"},
-        "hypotheses": {"H1": ("refuted", "@B0"), "H2": "unknown", "H3": ("supported", "@A0"),
+                     "E": "台账有 pay.callback.received、无 rejected ⇒ 回调已送达，失败在入账链内"},
+        "ledger": [{"event_type": "pay.callback.received", "source": "alipay-notify"}],
+        "hypotheses": {"H1": ("refuted", "@B0"), "H2": ("refuted", "@E1"), "H3": ("supported", "@A0"),
                        "H4": ("refuted", "@B0"), "H5": ("refuted", "@A0")},
         "incident_type": "PAY_ORDER_MISMATCH", "action": "reconcile_order_payment",
         "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
@@ -197,8 +200,9 @@ SCRIPT_TABLE: dict[str, dict] = {
         "domains": ("A", "B", "E"),
         "findings": {"A": "订单未更新；回调处理链在积分步骤失败的痕迹（事务回滚语义）",
                      "B": "通道查单已成且金额一致",
-                     "E": "操作历史无支付回调轨迹"},
-        "hypotheses": {"H1": ("refuted", "@B0"), "H2": "unknown", "H3": ("supported", "@A0"),
+                     "E": "台账有 pay.callback.received、无 rejected ⇒ 回调已送达，失败在入账链内"},
+        "ledger": [{"event_type": "pay.callback.received", "source": "alipay-notify"}],
+        "hypotheses": {"H1": ("refuted", "@B0"), "H2": ("refuted", "@E1"), "H3": ("supported", "@A0"),
                        "H4": ("refuted", "@B0"), "H5": ("refuted", "@A0")},
         "incident_type": "PAY_ORDER_MISMATCH", "action": "reconcile_order_payment",
         "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
@@ -326,6 +330,10 @@ def _script_queues(case: Case, script: Mapping[str, Any], log_box: dict) -> dict
         elif domain == "B":
             items = [("active_pay_query", {"order_sn": order_sn}),
                      ("db_readonly:payment_facts", {"order_id": order_id})]
+        elif domain == "E":
+            # 🔴 MO-D104-7c：E 域第二发就是台账口 ⇒ ids[1] 是 trade_events 的证据，剧本里的 "@E1" 指它
+            items = [("db_readonly:order_history", {"order_id": order_id, "limit": 10}),
+                     ("trade_events", {"order_id": order_id})]
         else:
             items = [("db_readonly:order_history", {"order_id": order_id, "limit": 10})]
         return json.dumps({"tool_requests": [{"tool": t, "params": p} for t, p in items]},
@@ -455,10 +463,13 @@ async def run_case_offline(case: Case, corpus: Corpus, *,
     async def timeline(_order_id: int) -> dict:
         return {"ok": True, "data": {"history": []}}
 
+    async def trade_events(_order_id: int) -> dict:
+        return {"ok": True, "data": list(script.get("ledger") or [])}
+
     def tools_for(domain: str) -> dict:
         tools = ops_tools.build_domain_tools(
             domain, db_query=_fake_db_query(case), pay_query=pay_query,
-            order_timeline=timeline, evidence_sink=log.sink)
+            order_timeline=timeline, trade_events=trade_events, evidence_sink=log.sink)
         assembled[domain] = set(tools)
         return tools
 
@@ -671,10 +682,14 @@ async def run_case_real_db(case: Case, corpus: Corpus, *, cfg: db_ops.DbConfig,
             async def timeline(_order_id: int) -> dict:
                 return {"ok": True, "data": {"history": []}}
 
+            async def trade_events(_order_id: int) -> dict:
+                return {"ok": True, "data": list(script.get("ledger") or [])}
+
             def tools_for(domain: str, *, evidence_sink=None) -> dict:
                 tools = ops_tools.build_domain_tools(
                     domain, db_query=lambda sql, params: ops_job._reader_query(cfg, sql, params),
-                    pay_query=pay_query, order_timeline=timeline, evidence_sink=evidence_sink)
+                    pay_query=pay_query, order_timeline=timeline, trade_events=trade_events,
+                    evidence_sink=evidence_sink)
                 assembled[domain] = set(tools)
                 return tools
 

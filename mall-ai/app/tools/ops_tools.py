@@ -90,6 +90,7 @@ QUERY_CATALOG_BY_ID: dict[str, QuerySpec] = {spec.query_id: spec for spec in QUE
 _NON_DB_TOOL_PARAMS: dict[str, tuple[str, ...]] = {
     "active_pay_query": ("order_sn",),
     "order_timeline": ("order_id",),
+    "trade_events": ("order_id",),
     "search_runbook": ("query",),
 }
 
@@ -112,7 +113,7 @@ TOOL_WHITELIST: dict[str, frozenset[str]] = {
     "C": frozenset({"db_readonly:stock_snapshot", "db_readonly:order_stock_items"}),
     "D": frozenset({"db_readonly:return_apply_state"}),
     "E": frozenset({"db_readonly:order_history", "db_readonly:es_sync_fail_list",
-                    "db_readonly:comment_ai_fail_list"}),
+                    "db_readonly:comment_ai_fail_list", "trade_events"}),
     "analyst": frozenset({"search_runbook"}),
     "planner": frozenset({"search_runbook"}),
 }
@@ -121,6 +122,7 @@ TOOL_WHITELIST: dict[str, frozenset[str]] = {
 def build_domain_tools(role: str, *, db_query: Callable[[str, dict], list] | None = None,
                        pay_query: Callable | None = None,
                        order_timeline: Callable | None = None,
+                       trade_events: Callable | None = None,
                        runbook_search: Any | None = None,
                        evidence_sink: Callable[[dict], None] | None = None) -> dict[str, Callable]:
     """按角色装配白名单内工具（越权工具在装配期就不出现——隔离的落点）；未知角色 ⇒ ValueError。"""
@@ -135,6 +137,8 @@ def build_domain_tools(role: str, *, db_query: Callable[[str, dict], list] | Non
             tools[name] = _pay_query_tool(pay_query, evidence_sink)
         elif name == "order_timeline":
             tools[name] = _timeline_tool(order_timeline, evidence_sink)
+        elif name == "trade_events":
+            tools[name] = _trade_events_tool(trade_events, evidence_sink)
         elif name == "search_runbook":
             tools[name] = _runbook_tool(runbook_search)
     return tools
@@ -234,6 +238,48 @@ def _timeline_tool(order_timeline, evidence_sink) -> Callable:
             out["evidence_id"] = evidence_sink({"domain": "A", "source_type": 2,
                                                 "reference_id": f"order:{order_id}",
                                                 "payload": {"history": len(data.get("history") or [])}})
+        return out
+
+    return call
+
+
+def _trade_events_tool(trade_events, evidence_sink) -> Callable:
+    """`trade_events(order_id)`（MO-D104-7c；portal `GET /internal/ops/trade-events`）。
+
+    🔴 它是 H2「回调到达但被拒」从 unknown 转实的那半证据源（05 §4 H2 行明写「M9 事件化后转实」）：
+    台账里有没有 `pay.callback.rejected`、拒因是 `sign` 还是 `verdict`，现在一次 HTTP 就读得到。
+    ⛔ 只读 —— 与 §7 禁做对齐：这条工具不改订单、不补事件、不把「读不到」美化成「没有回调」。
+    """
+
+    async def call(params: Mapping[str, Any]) -> dict:
+        tool_name = "trade_events"
+        # 🔴 键集**精确相等**（同 `_validate_params` 的口径，比 `order_timeline` 更严一档）：
+        #    话术已经告诉模型只收 order_id，多给的 limit/apply_id 静默吞掉 = 让模型以为生效了。
+        if not isinstance(params, Mapping) or set(params) != {"order_id"}:
+            missing = [p for p in ("order_id",) if p not in (params or {})]
+            extra = [k for k in (params or {}) if k not in ("order_id",)]
+            return {"ok": False, "tool": tool_name,
+                    "reason": f"invalid-params:keys:{','.join(missing + extra)}" if isinstance(params, Mapping)
+                              else "invalid-params:not-a-mapping"}
+        order_id = params["order_id"]
+        if not isinstance(order_id, int) or isinstance(order_id, bool) or order_id < 1:
+            return {"ok": False, "tool": tool_name, "reason": "invalid-params:value:order_id"}
+        if trade_events is None:
+            return {"ok": False, "tool": tool_name, "reason": "portal-not-configured"}
+        try:
+            result = await trade_events(order_id)
+        except Exception as exc:
+            return {"ok": False, "tool": tool_name, "reason": f"read-error:{type(exc).__name__}"}
+        if not isinstance(result, Mapping):
+            return {"ok": False, "tool": tool_name, "reason": "portal-bad-shape"}
+        out = dict(result)
+        if result.get("ok") and evidence_sink is not None:
+            rows = result.get("data") or []
+            out["evidence_id"] = evidence_sink({"domain": "E", "source_type": 2,
+                                                "reference_id": f"trade-events:{order_id}",
+                                                "payload": {"event_count": len(rows),
+                                                            "event_types": sorted({str(r.get("event_type"))
+                                                                                   for r in rows if isinstance(r, Mapping)})}})
         return out
 
     return call

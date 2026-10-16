@@ -317,6 +317,38 @@ def _portal_pay_query(portal_base: str, internal_token: str):
     return query
 
 
+def _portal_trade_events(portal_base: str, internal_token: str, limit: int = 50):
+    """`trade_events(order_id)` 的真接线（MO-D104-7c：`GET /internal/ops/trade-events`）。
+
+    台账口的价值全在「H1 与 H2 分得开」，而 `ops_trade_event` 对 `ops_reader` **零授权**（7b 的 T6）⇒
+    mall-ai 只能走这条 HTTP 口，⛔ 不许为了少一枚端点去给 ops 账号放权。
+    返回工具层信封形状（`ops_tools._trade_events_tool` 吃 `{"ok":…,"data":[…行]}`）；
+    门控关（`mall.ops.enabled=false` ⇒ 路由不注册 404）与业务码非 200 一律 `ok=False` + reason（⛔ 不抛）。
+    """
+    base = portal_base.rstrip("/")
+
+    async def read(order_id: int) -> dict:
+        try:
+            import httpx
+            with httpx.Client(timeout=PAY_QUERY_TIMEOUT) as http:
+                resp = http.get(base + "/internal/ops/trade-events",
+                                params={"orderId": int(order_id), "limit": int(limit)},
+                                headers={"X-Mall-Internal-Token": internal_token})
+        except Exception as exc:   # 连不上/超时 ⇒ 失败关闭（读不到 ≠ 没有事件）
+            return {"ok": False, "reason": f"read-error:{type(exc).__name__}"}
+        if resp.status_code != 200:
+            return {"ok": False, "reason": f"read-http:{resp.status_code}"}
+        try:
+            body = resp.json()
+        except Exception:
+            return {"ok": False, "reason": "read-bad-json"}
+        if body.get("code") != 200:
+            return {"ok": False, "reason": f"read-code:{body.get('code')}"}
+        return {"ok": True, "data": list(body.get("data") or [])}
+
+    return read
+
+
 def _db_runtime(settings) -> DiagnosisRuntime:
     """真件：ops_reader 读 / ops_writer 写；逐条对齐 03 §5 授权面（过程 CALL + G-22/24/25/27 列级面）。"""
     cfg = db_ops.DbConfig.from_env(host=settings.ops_db_host, port=settings.ops_db_port,
@@ -396,6 +428,8 @@ def _db_runtime(settings) -> DiagnosisRuntime:
             # 此前写死 None ⇒ 支付域恒 channel-not-configured ⇒ 分析师无权威读数 ⇒ 无计划可起草
             pay_query=_portal_pay_query(settings.portal_base_url, settings.internal_token),
             order_timeline=None,     # 04 §B3 时间线：portal 侧端点尚未实现（另立批），现 fail-soft
+            # 🔴 MO-D104-7c：支付域事件台账只读口真接线（H2 从 unknown 转实的那半证据源）
+            trade_events=_portal_trade_events(settings.portal_base_url, settings.internal_token),
             evidence_sink=evidence_sink)
 
     def event_persist_factory(run_id: int, owner: str, fence: int) -> Callable[[dict], int]:

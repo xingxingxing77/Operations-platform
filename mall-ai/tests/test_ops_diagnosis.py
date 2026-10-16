@@ -405,7 +405,8 @@ def test_domain_tool_whitelist_is_frozen_and_isolated():
         {"db_readonly:stock_snapshot", "db_readonly:order_stock_items"})
     assert ops_tools.TOOL_WHITELIST["D"] == frozenset({"db_readonly:return_apply_state"})
     assert ops_tools.TOOL_WHITELIST["E"] == frozenset(
-        {"db_readonly:order_history", "db_readonly:es_sync_fail_list", "db_readonly:comment_ai_fail_list"})
+        {"db_readonly:order_history", "db_readonly:es_sync_fail_list", "db_readonly:comment_ai_fail_list",
+         "trade_events"})   # MO-D104-7c：台账只读口挂进 E 域（H2 转实的取数路）
     assert ops_tools.TOOL_WHITELIST["analyst"] == frozenset({"search_runbook"})
     assert ops_tools.TOOL_WHITELIST["planner"] == frozenset({"search_runbook"})
     # 隔离负向（阳性对照 = 上面逐集合精确相等：非空且分权）
@@ -421,7 +422,8 @@ def test_registry_tool_names_resolve_in_catalog():
             if name.startswith("db_readonly:"):
                 assert name.split(":", 1)[1] in catalog, (role, name)
             else:
-                assert name in {"active_pay_query", "order_timeline", "search_runbook"}, (role, name)
+                assert name in {"active_pay_query", "order_timeline", "search_runbook",
+                                "trade_events"}, (role, name)
 
 
 _GRANTED_TABLES = {

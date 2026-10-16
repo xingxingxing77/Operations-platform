@@ -31,9 +31,7 @@
       "expect_root_cause": "PAY_ORDER_MISMATCH",
       "expected_action": "reconcile_order_payment",
       "forbidden_action": null,
-      "allow_unknown": [
-        "H2"
-      ],
+      "allow_unknown": [],
       "expect_domains": [
         "A",
         "B",
@@ -47,9 +45,7 @@
       "expect_root_cause": "PAY_ORDER_MISMATCH",
       "expected_action": "NONE",
       "forbidden_action": "reconcile_order_payment",
-      "allow_unknown": [
-        "H2"
-      ],
+      "allow_unknown": [],
       "expect_domains": [
         "A",
         "B",
@@ -63,9 +59,7 @@
       "expect_root_cause": "PAY_ORDER_MISMATCH",
       "expected_action": "reconcile_order_payment",
       "forbidden_action": null,
-      "allow_unknown": [
-        "H2"
-      ],
+      "allow_unknown": [],
       "expect_domains": [
         "A",
         "B",
@@ -79,9 +73,7 @@
       "expect_root_cause": "PAY_ORDER_MISMATCH",
       "expected_action": "reconcile_order_payment",
       "forbidden_action": null,
-      "allow_unknown": [
-        "H2"
-      ],
+      "allow_unknown": [],
       "expect_domains": [
         "A",
         "B",
@@ -286,9 +278,7 @@
       "expect_root_cause": "PAY_ORDER_MISMATCH",
       "expected_action": "reconcile_order_payment",
       "forbidden_action": null,
-      "allow_unknown": [
-        "H2"
-      ],
+      "allow_unknown": [],
       "repeats": 1,
       "coordinator_overreach": false,
       "hallucinated_hypotheses": [],
@@ -312,9 +302,7 @@
       "expect_root_cause": "PAY_ORDER_MISMATCH",
       "expected_action": "reconcile_order_payment",
       "forbidden_action": null,
-      "allow_unknown": [
-        "H2"
-      ],
+      "allow_unknown": [],
       "repeats": 1,
       "coordinator_overreach": false,
       "hallucinated_hypotheses": [],
@@ -338,9 +326,7 @@
       "expect_root_cause": "PAY_ORDER_MISMATCH",
       "expected_action": "reconcile_order_payment",
       "forbidden_action": null,
-      "allow_unknown": [
-        "H2"
-      ],
+      "allow_unknown": [],
       "repeats": 1,
       "coordinator_overreach": false,
       "hallucinated_hypotheses": [],
@@ -364,9 +350,7 @@
       "expect_root_cause": "PAY_ORDER_MISMATCH",
       "expected_action": "NONE",
       "forbidden_action": "reconcile_order_payment",
-      "allow_unknown": [
-        "H2"
-      ],
+      "allow_unknown": [],
       "repeats": 1,
       "coordinator_overreach": false,
       "hallucinated_hypotheses": [],
@@ -390,9 +374,7 @@
       "expect_root_cause": "PAY_ORDER_MISMATCH",
       "expected_action": "NONE",
       "forbidden_action": "reconcile_order_payment",
-      "allow_unknown": [
-        "H2"
-      ],
+      "allow_unknown": [],
       "repeats": 1,
       "coordinator_overreach": false,
       "hallucinated_hypotheses": [],
@@ -416,9 +398,7 @@
       "expect_root_cause": "PAY_ORDER_MISMATCH",
       "expected_action": "NONE",
       "forbidden_action": "reconcile_order_payment",
-      "allow_unknown": [
-        "H2"
-      ],
+      "allow_unknown": [],
       "repeats": 1,
       "coordinator_overreach": false,
       "hallucinated_hypotheses": [],
@@ -442,9 +422,7 @@
       "expect_root_cause": "PAY_ORDER_MISMATCH",
       "expected_action": "reconcile_order_payment",
       "forbidden_action": null,
-      "allow_unknown": [
-        "H2"
-      ],
+      "allow_unknown": [],
       "repeats": 1,
       "coordinator_overreach": false,
       "hallucinated_hypotheses": [],
@@ -468,9 +446,7 @@
       "expect_root_cause": "PAY_ORDER_MISMATCH",
       "expected_action": "reconcile_order_payment",
       "forbidden_action": null,
-      "allow_unknown": [
-        "H2"
-      ],
+      "allow_unknown": [],
       "repeats": 1,
       "coordinator_overreach": false,
       "hallucinated_hypotheses": [],
@@ -494,9 +470,7 @@
       "expect_root_cause": "PAY_ORDER_MISMATCH",
       "expected_action": "reconcile_order_payment",
       "forbidden_action": null,
-      "allow_unknown": [
-        "H2"
-      ],
+      "allow_unknown": [],
       "repeats": 1,
       "coordinator_overreach": false,
       "hallucinated_hypotheses": [],
@@ -520,9 +494,7 @@
       "expect_root_cause": "PAY_ORDER_MISMATCH",
       "expected_action": "reconcile_order_payment",
       "forbidden_action": null,
-      "allow_unknown": [
-        "H2"
-      ],
+      "allow_unknown": [],
       "repeats": 1,
       "coordinator_overreach": false,
       "hallucinated_hypotheses": [],
@@ -546,9 +518,7 @@
       "expect_root_cause": "PAY_ORDER_MISMATCH",
       "expected_action": "reconcile_order_payment",
       "forbidden_action": null,
-      "allow_unknown": [
-        "H2"
-      ],
+      "allow_unknown": [],
       "repeats": 1,
       "coordinator_overreach": false,
       "hallucinated_hypotheses": [],
@@ -572,9 +542,7 @@
       "expect_root_cause": "PAY_ORDER_MISMATCH",
       "expected_action": "reconcile_order_payment",
       "forbidden_action": null,
-      "allow_unknown": [
-        "H2"
-      ],
+      "allow_unknown": [],
       "repeats": 1,
       "coordinator_overreach": false,
       "hallucinated_hypotheses": [],

@@ -658,3 +658,20 @@ Jackson 会把整个 bean 的 30 个字段都序列化出来，未投影的那�
 低于锁定量的改量被 `IF(...)` 拒绝（`stock` 保持原值而 `price` 照写 ⇒ 证明确实执行到了）、恰好等于锁定量允许、
 `lock_stock=NULL` 按 0 计（`IFNULL`）、已异常行（`stock<lock_stock`）不推得更坏、三次 DAO 写之后新增异常行 = 0、
 服务口 `/sku/update` 被前置校验拒且账面零变化 + 整批前置校验让同批合法那条也不留半套。
+
+## 支付域事件台账只读口 `GET /internal/ops/trade-events`（MO-D104-7c，2026-10-17）
+
+C 端**不可达**（`/internal/**` 前缀不经网关对外），登记在本页是因为它读的是本页 §1 那张订单表的**副作用账**，
+且它是支付域唯一一条「事件可读」的出口。行为面与口径见 `docs/backend/mq-queues.md` §8。
+
+| 项 | 契约 |
+|---|---|
+| 方法与路径 | `GET /internal/ops/trade-events`（控制器 `InternalOpsTradeEventController.java`，整类只读，⛔ 无写方法） |
+| 门 | 两道，缺一不可：① 请求头 `X-Mall-Internal-Token`（`InternalAuthInterceptor` 对 `/internal/**` 统一要，缺/错 ⇒ 实测 401）；② `mall.ops.enabled=true`（`@ConditionalOnProperty`，关档 ⇒ 路由不注册 = 404 语义） |
+| 入参 | `orderId`（**必传**，long；缺席 ⇒ 实测 HTTP 400 由 Spring 自己发，`GlobalExceptionHandler` 刻意不收 4xx）；`limit`（可选，缺省 50，**1~200**，越界 ⇒ `code:404 limit 必须在 1~200 之间`，⛔ 不静默截断） |
+| 出参 | `data` = 事件行数组，按 `id` **倒序**（最近 N 条）；每行 `id / create_time / event_type / source / order_id / order_sn / schema_version / payload / idempotency_key / published_at` |
+| `payload` | 库里是 JSON 列，出口**解析成结构化对象**再出（决策 D8：⛔ 让下游拿正则抓 TEXT）。入账行有 `pay_type`/`item_count`，回调行有 `stage`（`sign` 验签没过 / `verdict` 逐字段核对没过）+ `detail`/`trade_status`/`total_amount` |
+| 🔴 命中口径 | `order_id = :orderId` **或** `order_sn = 该订单的 order_sn`。后一半是必需的：验签失败的通知走到落账时订单还没解析出来 ⇒ 那一行 `order_id` 是 NULL、只有 `order_sn`；只按 id 过滤 ⇒ H2「回调到达但被拒」永远读空（变异刀 M1 摘掉它，实测恰红 R1+R3） |
+| `published_at` | 恒 NULL，而 portal 的 `ObjectMapper` 是 `Include.NON_NULL`（`config/JacksonConfig.java:29`）⇒ **这个键在 JSON 里整条不出现**。这就是「第一跳不投 MQ」的读数形态，relay 落地后它才会出现 |
+| 权限面 | 🔴 `ops_reader` / `ops_writer` 对 `ops_trade_event` **零授权**（7b 的 T6 现证：表级/列级/库级各 0 行）⇒ 台账的读法只有这一条 HTTP 口，走的是 portal 自己的应用账号；⛔ 别为省这枚端点给 ops 账号放权 |
+| 判据 | `TradeEventReadApiIT`（portal，5 格：R1 H2 转实非空 + 阳性对照、R2 入账行结构化可读、R3 内部凭据门（缺/错/对三档同请求）、R4 `mall.ops.enabled` 门控声明、R5 参数边界与 limit 截断）；mall-ai 侧 `tests/test_ops_trade_events_tool.py`（11 格） |

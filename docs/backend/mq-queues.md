@@ -88,3 +88,27 @@ spring.rabbitmq.listener.simple:
 | 第二个投递口 | 会员主动 `POST /order/cancelOrder` → 跨 bean 调用，`checkOrderOwner` 之后直接发（不经 afterCommit，因为这里没有外层事务） | `OmsPortalOrderController.java:52-53` |
 | 消费入口 | `CancelOrderReceiver.java:22` 调 `cancelOrder(orderId, **null**)` —— **系统语义，不按会员过滤**。消费线程没有请求上下文，走 1 参版本会先进 `checkOrderOwner` → `getCurrentMember()` → `userDto.getId()` **NPE**，重试 3 次后消息丢失 | 实测回归护栏：`overtime` 调 1 分钟后投递，85 秒内消费完成（订单 93 → status 4、`lock_stock` 归 0、TTL 队列排空）→ 证明「两层归属校验」没有把超时取消路径改死 |
 | 载荷 | 仍是 Java 原生序列化的裸 `Long`（§3） | 本轮未改消息格式，只改调用签名 |
+
+## 8. 支付域事件台账：第一跳**不投 MQ**（MO-D104-7b 建表 / 7c 开口，决策 D104 第 7 条）
+
+这一节看起来不该出现在「MQ 队列」文档里，但它正是本页的一条**反面口径**：支付入账链今天仍然零消息，
+新增的是**数据库台账 + 一条只读 HTTP 口**，不是交换机。⛔ 后来人别把 §1~§2 那套「延迟队列 → 死信」
+的形状往支付链上套 —— 建队列要先有真消费者。
+
+| 面 | 现在的形状 | 证据 |
+|---|---|---|
+| 写 | `ops_trade_event` 的 INSERT 与业务写在**同一个事务**里（`paySuccess` 的状态 CAS 那一体内）；写失败 ⇒ 整笔回滚，靠支付宝重发通知收敛 | `mall-portal/.../component/TradeEventRecorder.java`（**刻意没有 try/catch**）；实测 `TradeEventOutboxIT` T2（撑爆 `VARCHAR(32)` ⇒ 状态退回 0、台账零半写行，阳性对照 = 同入口合法档真扣库存） |
+| 值域 | `event_type` 三枚：`order.paid` / `pay.callback.received` / `pay.callback.rejected`；`source` 五枚：`alipay-notify` / `pay-query` / `dev-ops` / `ops-repair` / `unknown` | `TradeEventType.java`、`TradeEventRecorder.SOURCE_*`；实测 `TradeEventOutboxIT` T4（三源 `GROUP_CONCAT(DISTINCT source)` = `dev-ops,ops-repair,pay-query`，第四源由 T5 的 `alipay-notify` 承重） |
+| 幂等 | `uk_trade_event_idempotency`（键 = `<event_type>:<order_id 或 out_trade_no>`）+ `ON DUPLICATE KEY UPDATE id = id` ⇒ **至少一次**，重发不重复；⛔ 不承诺恰好一次（H1 本质是「少一次」，投递语义补不了，靠查单口对账） | 实测 `TradeEventOutboxIT` T3/T3b（摘掉那句 `ON DUPLICATE` ⇒ 同键第二发抛 1062） |
+| 开关 | `mall.trade-event.enabled`，**基线 false**；关掉 ⇒ 首行短路，主流程逐字回到改前 | `application.yml:212-216`；实测 `TradeEventOutboxIT` T1 |
+| 投递 | `published_at` **恒 NULL** = 没投 MQ 的物理证据。翻案条件（细化稿 §6-D2）= 出现第二个真实消费者 ⇒ 那才补 relay，`published_at` 那一刻才有语义 | `document/sql/upgrade-trade-event-ledger.sql` 头注 ①；实测读数 `TradeEventReadApiIT` R1（NON_NULL 序列化下这个键整条不出现） |
+| 读 | `GET /internal/ops/trade-events?orderId=&limit=1~200`，双门 = `X-Mall-Internal-Token`（`/internal/**` 前缀）+ `mall.ops.enabled`（关档路由不注册 = 404）。🔴 `ops_reader`/`ops_writer` 对本表**零授权** ⇒ 台账的读法只有这一条口，⛔ 别为了省一枚端点去放权 | `InternalOpsTradeEventController.java`；实测 `TradeEventReadApiIT`（5 格：R1 H2 转实 / R2 入账可读 / R3 双门之一 / R4 双门之二声明在位 / R5 参数边界）；授权面 0 行见 7b 的 T6 |
+
+**它补掉的诊断缺口**（`Plan1/05` §4 的 H1 vs H2）：改前只有「通道说已付 / 本地说没付」两个并列读数，
+分不清回调**压根没来**（H1）还是**来了被拒**（H2）—— H2 只能标 `unknown`。现在 `pay.callback.rejected`
+那行连同拒因（`payload.stage` = `sign` 验签没过 / `verdict` 逐字段核对没过）一次 HTTP 就读得到。
+mall-ai 侧的取数工具 = `trade_events(order_id)`（只挂 E 消息与链路域）。
+
+⚠️ **一处非对称要写清，别被抄错**：§5 那条 ES 同步的「失败落账、不阻断主流程」（`pms_es_sync_fail_log`）
+与本表的「写失败即整体回滚」**不是同族**：前者是「钱已扣、账没记」的不可逆分裂，后者是「什么都没发生、可重放」。
+⛔ 别把那张表的 try/catch 形制搬过来 —— 那会把 §5 判据 T2 的承重摘掉。
