@@ -338,11 +338,17 @@ public class OpsRepairGateway implements ApplicationRunner {
             request.put("execution_id", executionId);
             request.put("order_id", orderId);
             request.put("expect_amount", str(plan.get("amount_raw")));
-            final Map<String, Object> response;
+            Map<String, Object> response;
             try {
                 response = portalOpsClient.reconcileOrderPayment(serviceKey, request);
+            } catch (PortalOpsClient.ContractRejectionException e) {
+                // ⑩a portal 以 4xx 契约信封**明确拒绝**（ErrorDecoder 已把 body 解出来）⇒ ⛔ 不是"响应丢失"：
+                //     走既有 body.code 分支按明确失败收口（终态仍由验证器读库得出，⛔ 不拿 HTTP 状态码下结论）。
+                LOGGER.info("portal 明确拒绝执行 {}（HTTP {}，body.code={}）⇒ 按业务失败收口（⛔ 不转 RECOVERING）",
+                        executionId, e.status(), bodyCode(e.contractBody()));
+                response = e.contractBody();
             } catch (Exception e) {
-                // ⑩ Feign 异常/超时/响应丢失 ⇒ ⛔ 不判失败：执行 1→3 RECOVERING（条件更新带 fence）
+                // ⑩b 真异常（超时/IO/连接失败/无信封响应）⇒ ⛔ 不判失败：执行 1→3 RECOVERING（条件更新带 fence）
                 LOGGER.warn("portal 修复调用异常 ⇒ 执行 {} 转 RECOVERING（⛔ 不判失败）", executionId);
                 enterRecovering(c, incidentId, executionId, planId, orderId, serviceKey, 0, actor, requestId,
                         e.getClass().getSimpleName());

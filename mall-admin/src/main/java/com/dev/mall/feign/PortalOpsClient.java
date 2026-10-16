@@ -2,9 +2,15 @@ package com.dev.mall.feign;
 
 import com.dev.mall.common.security.InternalAuthInterceptor;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import feign.FeignException;
 import feign.Request;
 import feign.RequestInterceptor;
+import feign.Response;
 import feign.Retryer;
+import feign.Util;
+import feign.codec.ErrorDecoder;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.context.annotation.Bean;
@@ -13,6 +19,8 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 
+import java.io.IOException;
+import java.util.Collections;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -58,6 +66,33 @@ public interface PortalOpsClient {
                                               @RequestBody Map<String, Object> request);
 
     /**
+     * portal 以 **4xx 契约信封**明确拒绝时由 {@link FeignConfig#portalOpsErrorDecoder()} 抛出。
+     *
+     * <p>存在理由（MO-M7h 修 §5-7f-D）：默认 {@code ErrorDecoder} 把 4xx 一律抛成**不带 body** 的裸
+     * {@code FeignException}，网关只能把它当「响应丢失」转 {@code RECOVERING}——而 portal 那条 409 是
+     * **已经给出明确结论**的拒执。本异常把解出的信封原样带回网关，使「明确拒绝」与「真异常（超时/IO）」
+     * 可分辨：前者继续走既有的 {@code body.code} 分支（由验证器按库读数收口），后者才进恢复窗。
+     *
+     * <p>信封形状与成功响应**同一套**（{@code {code,message,data}}）⇒ 网关侧复用同一段解析，
+     * ⛔ 不开第二套错误体形制。
+     */
+    final class ContractRejectionException extends FeignException {
+
+        private final transient Map<String, Object> contractBody;
+
+        ContractRejectionException(int status, String message, Request request, byte[] content,
+                                   Map<String, Object> contractBody) {
+            super(status, message, request, content, Collections.emptyMap());
+            this.contractBody = contractBody;
+        }
+
+        /** 解出的契约信封（与 200 成功体同形）；调用方按 {@code code} 判成败。 */
+        public Map<String, Object> contractBody() {
+            return contractBody;
+        }
+    }
+
+    /**
      * 只服务 {@link PortalOpsClient} 的 Feign 子上下文配置。
      *
      * <p>刻意<b>没有</b> {@code @Configuration}/{@code @Component}：由 {@code @FeignClient(configuration=…)} 指给 Feign，
@@ -82,6 +117,58 @@ public interface PortalOpsClient {
         @Bean
         public Request.Options feignOptions() {
             return new Request.Options(5, TimeUnit.SECONDS, 5, TimeUnit.SECONDS, true);
+        }
+
+        /**
+         * 把 portal 的 **4xx 契约信封**解成 {@link ContractRejectionException}（详见该类 javadoc）。
+         *
+         * <p>边界（刻意取窄，理由都写在此处，⛔ 别悄悄放宽）：
+         * <ul>
+         *   <li><b>只看 4xx</b>：5xx 可能「副作用已提交而响应未回」⇒ 保守交默认解码器，仍按「响应丢失」进恢复窗。</li>
+         *   <li><b>只认信封</b>：body 必须能解析成对象且含 {@code code} 键；反代/网关的 HTML 错误页一律不算，交默认解码器。</li>
+         *   <li><b>4xx 里不细分</b>：401（内部凭据无效）这类也判「明确拒绝」——因为调用确实没发生，
+         *       且网关**不拿状态码下结论**，终态仍由验证器读库得出（见 {@code OpsRepairGateway} ⑩a）。</li>
+         * </ul>
+         */
+        @Bean
+        public ErrorDecoder portalOpsErrorDecoder() {
+            return (methodKey, response) -> {
+                final byte[] content = readBody(response);
+                if (response.status() >= 400 && response.status() < 500) {
+                    final Map<String, Object> envelope = parseEnvelope(content);
+                    if (envelope != null) {
+                        return new ContractRejectionException(response.status(),
+                                "portal 明确拒绝（HTTP " + response.status() + "）",
+                                response.request(), content, envelope);
+                    }
+                }
+                // 非信封 / 5xx：把**已读出的字节**还原进响应再交默认解码器（⛔ 不让 body 被读空）
+                return new ErrorDecoder.Default().decode(methodKey, response.toBuilder().body(content).build());
+            };
+        }
+
+        private static final ObjectMapper JSON = new ObjectMapper();
+
+        private static byte[] readBody(Response response) {
+            try {
+                return response.body() == null ? new byte[0] : Util.toByteArray(response.body().asInputStream());
+            } catch (IOException e) {
+                return new byte[0];
+            }
+        }
+
+        /** 契约信封必须是 JSON 对象且带 {@code code} 键（本仓统一失败体形状）；否则返回 {@code null}。 */
+        private static Map<String, Object> parseEnvelope(byte[] content) {
+            if (content.length == 0) {
+                return null;
+            }
+            try {
+                Map<String, Object> body = JSON.readValue(content, new TypeReference<Map<String, Object>>() {
+                });
+                return body != null && body.get("code") != null ? body : null;
+            } catch (IOException e) {
+                return null;
+            }
         }
     }
 }

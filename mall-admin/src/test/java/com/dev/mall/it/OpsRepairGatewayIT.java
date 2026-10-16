@@ -4,6 +4,7 @@ import com.dev.mall.component.OpsRepairGateway;
 import com.dev.mall.component.OpsRepairVerifier;
 import com.dev.mall.feign.PortalOpsClient;
 
+import feign.Response;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -27,6 +28,7 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,7 +40,8 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * MO-M7b-2b：{@code OpsRepairGateway} 的**八组行为判据**（卡 M7 步骤 1 的 IT 八组）。
+ * MO-M7b-2b：{@code OpsRepairGateway} 的**八组行为判据**（卡 M7 步骤 1 的 IT 八组）
+ * ＋ MO-M7h 追加的**组 9/组 10**（§5-7f-D：portal 4xx 契约信封 ⇒ 明确失败，⛔ 不误判「响应丢失」）。
  *
  * <p>形制抄 {@code OpsRoutineBehaviorIT}（专属容器 + CLI 灌 {@code upgrade-ops-user.sql}）：
  * <b>不走 Spring 上下文</b>——本 IT 只关心网关层编排（守卫顺序 / 幂等 / 审计 / fencing），
@@ -58,10 +61,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <b>职责分离守卫</b>（源码第 290~294 行那段 {@code if (actor.equals(approvedBy))}）⇒ 第 6 组
  * {@code executorMustDifferFromApprover} 恰红。<b>每刀按字节还原 + sha256 回读</b>。
  *
- * <p>测试顺序用 {@code @Order(1..8)} 钉死：八组共享同一个库，乱序会让幂等/恢复计数互相污染。
+ * <p>测试顺序用 {@code @Order(1..10)} 钉死：各组共享同一个库，乱序会让幂等/恢复计数互相污染。
  */
 @Tag("integration")
-@DisplayName("MO-M7b-2b 网关八组判据（专属 mall 容器 + CLI 灌 ops 用户脚本 + 直构网关）")
+@DisplayName("MO-M7b-2b 网关八组判据 + MO-M7h 组9/组10（专属 mall 容器 + CLI 灌 ops 用户脚本 + 直构网关）")
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class OpsRepairGatewayIT {
 
@@ -71,6 +74,11 @@ class OpsRepairGatewayIT {
     private static final String PRECHECK_SECRET = "it-m7b2b-precheck-secret-placeholder-not-a-secret";
     private static final String ACTION = "reconcile_order_payment";
     private static final String AMOUNT = "10.00";
+
+    /** portal 侧 4xx 契约信封的真实形状（`InternalOpsReconcileController.envelope`：{@code {code,message,data}}）。 */
+    private static final String REJECT_409_ENVELOPE = "{\"code\":409,\"message\":\"CAS_ZERO_ROW\","
+            + "\"data\":{\"code\":\"CONCURRENT_STATE_CHANGE\",\"failed\":[\"CAS_ZERO_ROW\"],"
+            + "\"detail\":{\"message\":\"state changed concurrently\"}}}";
 
     private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
             .withDatabaseName("mall")
@@ -507,7 +515,96 @@ class OpsRepairGatewayIT {
     }
 
     // ------------------------------------------------------------------
-    // 桩 PortalOpsClient（八组判据全在网关层 ⇒ 直构最精确；桩只表达四种远端行为）
+    // 组 9/组 10（MO-M7h · §5-7f-D）：portal 4xx 契约信封的判据
+    // ------------------------------------------------------------------
+
+    /**
+     * 组 9：portal 返 **4xx 契约信封**（明确拒执）⇒ 执行落 {@code EXEC_FAILED} 并按库读数收口，
+     * ⛔ 不得被误判成「响应丢失」转 {@code RECOVERING}（MO-M7h 修 §5-7f-D 的原缺陷形状）。
+     *
+     * <p>阳性对照（同一 IT 内，证「不落 RECOVERING」这句有牙）：组 7 的真异常（副作用已提交、响应丢失）
+     * 确实落 {@code RECOVERING(3)} 且写 {@code recovery_owner}。
+     */
+    @Test
+    @Order(9)
+    @DisplayName("组9 portal 409 契约信封 ⇒ 执行 EXEC_FAILED 收口（⛔ 不转 RECOVERING）")
+    void portalContractRejectionIsExplicitFailureNotLostResponse() {
+        portal.behavior = StubPortal.Behavior.CONTRACT_REJECT_409;
+        long[] ctx = newApprovedPlan(2);
+        long orderId = ctx[0];
+        long incidentId = ctx[1];
+        long planId = ctx[2];
+
+        OpsRepairGateway.Outcome out = gateway.execute(planId, 1, validPrecheck(planId, 1),
+                "actor-J", "idem-9", "req-9");
+        long execId = out.executionId;
+        String serviceKey = planId + ":" + ACTION + ":1";
+
+        assertThat(out.code).as("受理 202（≠ 修复成功）").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(out.executionStatus)
+                .as("🔴 明确拒执 ⇒ EXEC_FAILED(5)；⛔ 不是 RECOVERING(3)（7f-D 的原缺陷形状）")
+                .isEqualTo(OpsRepairGateway.EXEC_FAILED);
+        assertThat(readExec(execId, "status")).as("库侧执行终态 = FAILED(5)").isEqualTo("5");
+        assertThat(readExec(execId, "recovery_owner")).as("⛔ 未进恢复窗：无 recovery_owner（组7 那形状才写它）")
+                .isNull();
+        assertThat(readExec(execId, "outcome_code")).as("四分结论 = NOT_EFFECTIVE（未生效）").isEqualTo("NOT_EFFECTIVE");
+        assertThat(readExec(execId, "error_code")).as("error_code 记 portal body.code").isEqualTo("409");
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planId)).as("计划 FAILED(8)").isEqualTo(8);
+        assertThat(scalarLong("SELECT status FROM oms_order WHERE id=" + orderId)).as("订单未被改动（仍待付款 0）").isEqualTo(0);
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_reconcile_receipt WHERE idempotency_key=" + q(serviceKey)))
+                .as("portal 未提交 ⇒ 零回执").isEqualTo(0);
+
+        String detail = scalar("SELECT detail FROM ops_audit_event WHERE incident_id=" + incidentId
+                + " AND event_key=" + q("exec:" + execId + ":failure:0"));
+        assertThat(detail).as("失败审计在库（event_key 带 fence）").isNotNull();
+        assertThat(detail).as("审计 detail 记 portal_body_code=409（明确拒执的一手证据）")
+                .contains("portal_body_code").contains("409");
+        assertThat(portal.calls.get()).as("0 重试 ⇒ 桩被调用恰一次").isGreaterThanOrEqualTo(1);
+    }
+
+    /**
+     * 组 10（解码器阳性对照）：{@code portalOpsErrorDecoder} **只认**「4xx + 契约信封」；
+     * 非信封体与 5xx 一律交默认解码器（⇒ 网关仍按「响应丢失」处理）。
+     * ⛔ 防一刀切——把什么都当「契约拒执」等于把真异常也吃掉。
+     */
+    @Test
+    @Order(10)
+    @DisplayName("组10 解码器阳性对照：4xx 信封⇒受控异常；非信封/5xx⇒默认 FeignException")
+    void portalOpsErrorDecoderClaimsOnlyFourXxContractEnvelopes() {
+        Exception envelope = decodePortalResponse(409, REJECT_409_ENVELOPE);
+        assertThat(envelope).as("4xx + 契约信封 ⇒ 受控异常")
+                .isInstanceOf(PortalOpsClient.ContractRejectionException.class);
+        assertThat(((PortalOpsClient.ContractRejectionException) envelope).contractBody().get("code"))
+                .as("解出的信封与 200 成功体同形（网关按同一个 code 判成败）").isEqualTo(409);
+
+        assertThat(decodePortalResponse(409, "<html><body>proxy error</body></html>"))
+                .as("非信封体 ⇒ ⛔ 不吞：仍交默认解码器（裸 FeignException ⇒ 走「响应丢失」）")
+                .isInstanceOf(feign.FeignException.class)
+                .isNotInstanceOf(PortalOpsClient.ContractRejectionException.class);
+
+        assertThat(decodePortalResponse(500, REJECT_409_ENVELOPE))
+                .as("5xx ⇒ 保守仍按「响应丢失」（可能已部分提交）")
+                .isNotInstanceOf(PortalOpsClient.ContractRejectionException.class);
+    }
+
+    /** 组 9/组 10 共用工装：把一枚合成响应交给**生产** {@code ErrorDecoder} 解码。 */
+    private static Exception decodePortalResponse(int status, String body) {
+        feign.Request request = feign.Request.create(feign.Request.HttpMethod.POST,
+                "http://mall-portal/internal/ops/reconcile/order-payment",
+                Collections.emptyMap(), new byte[0], StandardCharsets.UTF_8);
+        Response response = Response.builder()
+                .status(status)
+                .reason("rejected")
+                .request(request)
+                .headers(Collections.emptyMap())
+                .body(body, StandardCharsets.UTF_8)
+                .build();
+        return new PortalOpsClient.FeignConfig().portalOpsErrorDecoder()
+                .decode("PortalOpsClient#reconcileOrderPayment", response);
+    }
+
+    // ------------------------------------------------------------------
+    // 桩 PortalOpsClient（判据全在网关层 ⇒ 直构最精确；桩表达五种远端行为）
     // ------------------------------------------------------------------
 
     private static final class StubPortal implements PortalOpsClient {
@@ -518,7 +615,9 @@ class OpsRepairGatewayIT {
             /** 回 200 信封但不写库（证网关不拿 HTTP 200 判成功）。 */
             NO_EFFECT,
             /** 副作用已提交但响应丢失（抛异常，证网关转 RECOVERING 而非判失败）。 */
-            COMMIT_THEN_THROW
+            COMMIT_THEN_THROW,
+            /** portal 真回 HTTP 409 + 契约信封（**经生产 ErrorDecoder 解码后抛出**，见组 9）。 */
+            CONTRACT_REJECT_409
         }
 
         private final DataSource ds;
@@ -539,6 +638,15 @@ class OpsRepairGatewayIT {
                 case COMMIT_THEN_THROW:
                     commit(idempotencyKey, orderId);
                     throw new RuntimeException("模拟响应丢失（副作用已提交）");
+                case CONTRACT_REJECT_409: {
+                    // portal 真的回了 409 + 契约信封：本桩交给**生产** ErrorDecoder 去解，
+                    // 再把它的产物抛出去 ⇒ 「摘掉解码器」那一刀必然让组 9 红（否则组 9 只是自证桩的行为）。
+                    Exception decoded = decodePortalResponse(409, REJECT_409_ENVELOPE);
+                    if (decoded instanceof RuntimeException) {
+                        throw (RuntimeException) decoded;
+                    }
+                    throw new IllegalStateException("解码器返回了受检异常（不该发生）：" + decoded, decoded);
+                }
                 default:
                     commit(idempotencyKey, orderId);
                     return envelope(200, "RECONCILED", "桩：已提交");
