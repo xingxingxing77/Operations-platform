@@ -15,14 +15,16 @@ from app import ops_actions
 #: （阶段 4 示范动作，走完整审批/执行/验证闭环）⇒ 白名单 4 → **5** 条 = 4 条只读 + 1 条真实受控执行。
 #: 🔴 2026-10-16（MO-M10card，用户令「按甲做」）：L1 免审批档首件 `return_coupon_by_order` 翻
 #: `enabled=true`（网关分派 + portal 受控口 + D1/V6 判定集 + 组15 四腿 IT）⇒ 白名单 5 → **6** 条。
+#: 🔴 2026-10-16（MO-M11card，卡 M11 C-2）：L1 第二件 `reconcile_seckill_stock` 翻 `enabled=true`
+#: （网关本地执行器分派 + Redis 读数缝 S1/V6 判定集 + 组16 四腿 IT）⇒ 白名单 6 → **7** 条。
 #: ⚠️ 本行是**冻结口径**：注册表里翻任何 `enabled` 都要连带改这里（MO-M7f 当时漏了，M7j 补账）。
 _ENABLED = {"flag_stale_unshipped", "flag_refund_amount_mismatch",
             "flag_low_stock", "flag_return_refund_mismatch", "reconcile_order_payment",
-            "return_coupon_by_order"}
+            "return_coupon_by_order", "reconcile_seckill_stock"}
 
 
 def test_enabled_actions_match_registry():
-    """起草白名单 = 注册表里 enabled=true 的 6 条（4 只读 + 示范动作 + L1 券归还；盘上文件实读）。"""
+    """起草白名单 = 注册表里 enabled=true 的 7 条（4 只读 + 示范动作 + L1 券归还 + L1 秒杀重推；盘上文件实读）。"""
     assert ops_actions.enabled_action_names() == frozenset(_ENABLED)
     assert len(ops_actions.load_actions()) == 19
 

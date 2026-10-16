@@ -26,6 +26,10 @@ class OpsRepairVerifierTest {
         long audits = 1L;
         long unreturnedCoupons = 0L;
         boolean throwOnOrder = false;
+        /** 秒杀判定集（S1/V6）默认全通过；逐格改一个造负向。 */
+        Integer seckillRedis = 93;
+        Integer seckillDb = 93;
+        long seckillAudits = 1L;
 
         @Override
         public Long orderStatus(long orderId) throws SQLException {
@@ -63,6 +67,21 @@ class OpsRepairVerifierTest {
         @Override
         public long unreturnedCouponCount(long orderId) {
             return unreturnedCoupons;
+        }
+
+        @Override
+        public Integer seckillRedisRemaining(long seckillGoodsId) {
+            return seckillRedis;
+        }
+
+        @Override
+        public Integer seckillDbRemaining(long seckillGoodsId) {
+            return seckillDb;
+        }
+
+        @Override
+        public long seckillReconcileAuditCount(long seckillGoodsId) {
+            return seckillAudits;
         }
     }
 

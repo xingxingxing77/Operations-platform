@@ -197,14 +197,14 @@ actions:
     risk_level: 1
     idempotency_scope: "seckill:{relation_id}:reconcile"
     preconditions: ["Redis 计数与 DB 行读数不一致", "场次状态允许重算"]
-    lock_rule: "单 Lua CAS（seckill-quota-cas.lua）+ DB 侧 CAS 对账"
+    lock_rule: "单 Lua CAS（seckill-stock-cas.lua）+ DB 侧 CAS 对账"
     approval_required: false
     recovery_policy: "重推后仍不一致 ⇒ 保留审计行 + 告警（不循环重试）"
     verifier: "CAS 重推后 Redis↔DB 两侧读数相等 + 审计行留下"
     impl_ref: "SmsFlashPromotionProductRelationController:102 → SeckillStockAdminServiceImpl#reconcile:91-111"
-    enabled: false
+    enabled: true
     status: candidate
-    status_reason: "首批候选：过该动作安全验收后可翻"
+    status_reason: "卡 M11（2026-10-16）：L1 免审批边复用于 C-2 —— 网关本地执行器分派（直调 SeckillStockAdminServiceImpl#reconcile，⛔ 不经 portal）+ 验证器 Redis 读数缝（S1 Redis↔DB / V6 动作自身审计）+ IT 组16 四腿三发制 ⇒ 过该动作安全验收后翻 enabled。🟠 键名不对齐（params.relation_id == 执行口 seckillGoodsId）已在网关侧对齐并记账"
 
   - action_id: reconcile_stock_lock_ledger
     domain: C

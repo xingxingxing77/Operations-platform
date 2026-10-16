@@ -1,7 +1,9 @@
 package com.dev.mall.component;
 
+import com.dev.mall.common.exception.ApiException;
 import com.dev.mall.feign.PortalOpsClient;
 import com.dev.mall.ops.ActionRegistry;
+import com.dev.mall.service.SeckillStockAdminService;
 
 import jakarta.annotation.PreDestroy;
 
@@ -115,6 +117,8 @@ public class OpsRepairGateway implements ApplicationRunner {
     private final PortalOpsClient portalOpsClient;
     /** 动作注册表（唯一真源）：执行侧**独立**复核「动作已注册且已启用」（与 precheck 那半正交）。 */
     private final ActionRegistry actionRegistry;
+    /** 秒杀余量重推动作（C-2）的执行口：本动作的写口就在 mall-admin 内（⛔ 不经 portal / ⛔ 不发 HTTP）。 */
+    private final SeckillStockAdminService seckillStockAdminService;
 
     /**
      * 🔴 网关**已落端点**的动作 → 执行器 路由表（MO-M10d 把隐式写死显式化；**本批泛化为分派**）。
@@ -126,6 +130,8 @@ public class OpsRepairGateway implements ApplicationRunner {
      */
     private static final String ACTION_RECONCILE_ORDER_PAYMENT = "reconcile_order_payment";
     private static final String ACTION_RETURN_COUPON_BY_ORDER = "return_coupon_by_order";
+    /** C-2（`reconcile_seckill_stock`）：目标主键在计划 params 里叫 `relation_id`，执行口收 `seckillGoodsId`。 */
+    private static final String ACTION_RECONCILE_SECKILL_STOCK = "reconcile_seckill_stock";
 
     /**
      * 单个动作的执行器：把**已注册且已启用**的动作落到它自己的执行口，返回契约信封
@@ -154,6 +160,7 @@ public class OpsRepairGateway implements ApplicationRunner {
                             OpsRepairVerifier verifier,
                             PortalOpsClient portalOpsClient,
                             ActionRegistry actionRegistry,
+                            SeckillStockAdminService seckillStockAdminService,
                             @Value("${mall.ops.repair.stale-minutes:30}") int staleMinutes,
                             @Value("${mall.ops.repair.recovery-lease-seconds:90}") int recoveryLeaseSeconds,
                             @Value("${mall.ops.repair.recovery-scan-seconds:300}") long recoveryScanSeconds,
@@ -163,6 +170,7 @@ public class OpsRepairGateway implements ApplicationRunner {
         this.verifier = verifier;
         this.portalOpsClient = portalOpsClient;
         this.actionRegistry = actionRegistry;
+        this.seckillStockAdminService = seckillStockAdminService;
         this.executors = buildExecutors();
         this.staleMinutes = staleMinutes;
         this.recoveryLeaseSeconds = recoveryLeaseSeconds;
@@ -213,6 +221,25 @@ public class OpsRepairGateway implements ApplicationRunner {
             request.put("expect_fence", 0);
             request.put("order_id", parseLong(plan.get("order_id_raw")));
             return portalOpsClient.returnCouponByOrder(serviceKey, request);
+        });
+        // 🔴 C-2 `reconcile_seckill_stock`：执行口就在本模块（`SeckillStockAdminServiceImpl#reconcile`），
+        //    ⛔ 不经 portal、⛔ 不发 HTTP ⇒ 直接把本地结果包成契约信封 {code,outcome_code,message}，
+        //    与远端动作同一条「成败一律读 code」的收口路径。业务拒绝（ApiException）= 明确失败（409 信封），
+        //    ⛔ 不让它落进「响应丢失 ⇒ RECOVERING」那条分支。
+        map.put(ACTION_RECONCILE_SECKILL_STOCK, (planId, executionId, serviceKey, plan) -> {
+            Map<String, Object> envelope = new LinkedHashMap<>();
+            try {
+                // 键名对齐：计划 params 的 `relation_id` == admin 执行口的 `seckillGoodsId`（🟠 同名不同称，见注册表 impl_ref）
+                seckillStockAdminService.reconcile(parseLong(plan.get("relation_id_raw")), SVC_GATEWAY);
+                envelope.put("code", 200L);
+                envelope.put("outcome_code", "RECONCILED");
+                envelope.put("message", "秒杀余量已按 DB 应然值重推（Redis↔DB 由验证器独立重读）");
+            } catch (ApiException e) {
+                envelope.put("code", CODE_CONFLICT);
+                envelope.put("outcome_code", "CANDIDATE_REJECTED");
+                envelope.put("message", e.getMessage());
+            }
+            return envelope;
         });
         return map;
     }
@@ -294,7 +321,12 @@ public class OpsRepairGateway implements ApplicationRunner {
             final boolean l1Consistent = needApproval || riskLevel == 1;
             final String approvedBy = str(plan.get("approved_by"));
             final String approvedDigest = str(plan.get("approved_command_digest"));
-            final Long orderId = parseLong(plan.get("order_id_raw"));
+            // 冻结的目标主键：订单类动作取 params.order_id；秒杀类动作（C-2）取 params.relation_id。
+            // 🟠 两者的主键都冻结进 `ops_repair_execution.order_id` 列（列名沿用，语义 = 目标对象主键）。
+            Long orderId = parseLong(plan.get("order_id_raw"));
+            if (orderId == null) {
+                orderId = parseLong(plan.get("relation_id_raw"));
+            }
             final long incidentId = number(plan.get("incident_id")).longValue();
             final String serviceKey = planId + ":" + action + ":1";
 
@@ -796,7 +828,8 @@ public class OpsRepairGateway implements ApplicationRunner {
                         + " CAST(p.params AS CHAR) AS params_text, CAST(p.preconditions AS CHAR) AS preconditions_text,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.order_id')) AS order_id_raw,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.amount')) AS amount_raw,"
-                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.currency')) AS currency_raw"
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.currency')) AS currency_raw,"
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.relation_id')) AS relation_id_raw"
                         + " FROM ops_repair_plan p WHERE p.id = ?")) {
             ps.setLong(1, planId);
             try (ResultSet rs = ps.executeQuery()) {

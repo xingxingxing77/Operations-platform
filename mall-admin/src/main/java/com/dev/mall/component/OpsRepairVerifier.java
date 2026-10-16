@@ -1,6 +1,10 @@
 package com.dev.mall.component;
 
+import com.dev.mall.common.constant.SeckillKeyUtil;
+
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
 import javax.sql.DataSource;
@@ -37,6 +41,7 @@ public class OpsRepairVerifier {
     /** 已登记判定集的**动作名**（与 `OpsRepairGateway` 的执行器分派表同一份名单；未登记 ⇒ 不可确认）。 */
     public static final String ACTION_RECONCILE_ORDER_PAYMENT = "reconcile_order_payment";
     public static final String ACTION_RETURN_COUPON_BY_ORDER = "return_coupon_by_order";
+    public static final String ACTION_RECONCILE_SECKILL_STOCK = "reconcile_seckill_stock";
 
     /** 单条不变量读数（{invariant_id, pass, actual}；与 execution.verify_result 的 JSON 形状对齐）。 */
     public static final class InvariantReading {
@@ -82,13 +87,30 @@ public class OpsRepairVerifier {
 
         /** `return_coupon_by_order` 的 D1：该订单名下**仍未归还**的券行数（`use_status=1`）必须归零。 */
         long unreturnedCouponCount(long orderId) throws SQLException;
+
+        /**
+         * `reconcile_seckill_stock` 的 S1 左读数：Redis 里该场次商品余量键的当前值
+         * （键不存在 / 非数字 ⇒ {@code null}，与 admin 侧 `readRemaining` 同口径）。
+         * 🔴 键名由 `SeckillKeyUtil.stock(namespace, sessionId, productId)` 现算（唯一实现，⛔ 各拼一份）。
+         */
+        Integer seckillRedisRemaining(long seckillGoodsId) throws Exception;
+
+        /**
+         * S1 右读数：DB 侧应然余量 = 场次可售量 − 未取消已购量（口径与 admin `selectStockView` 一致）。
+         * ⛔ 不复用 admin 的 DAO（验证器独立重算，防「改一处两边一起漂」）。
+         */
+        Integer seckillDbRemaining(long seckillGoodsId) throws SQLException;
+
+        /** V6：本次动作留下的**动作自身审计行**（`oms_seckill_stock_audit`，`mode=RECONCILE`）行数。 */
+        long seckillReconcileAuditCount(long seckillGoodsId) throws SQLException;
     }
 
     private final Readings readings;
 
     @Autowired
-    public OpsRepairVerifier(DataSource dataSource) {
-        this(new JdbcReadings(dataSource));
+    public OpsRepairVerifier(DataSource dataSource, StringRedisTemplate redisTemplate,
+                             @Value("${redis.database}") String namespace) {
+        this(new JdbcReadings(dataSource, redisTemplate, namespace));
     }
 
     /** 供单测注入缝（包内可见语义：只换读数来源，不改判定逻辑）。 */
@@ -107,6 +129,9 @@ public class OpsRepairVerifier {
     public Result verifyForAction(String action, long targetId, long executionId, String idempotencyKey) {
         if (ACTION_RETURN_COUPON_BY_ORDER.equals(action)) {
             return verifyReturnCoupon(targetId, executionId);
+        }
+        if (ACTION_RECONCILE_SECKILL_STOCK.equals(action)) {
+            return verifySeckillStock(targetId, executionId);
         }
         if (ACTION_RECONCILE_ORDER_PAYMENT.equals(action)) {
             return verifyOrderPayment(targetId, executionId, idempotencyKey);
@@ -204,13 +229,52 @@ public class OpsRepairVerifier {
         }
     }
 
+    /**
+     * 判定集 S1/V6（秒杀余量重推，`reconcile_seckill_stock`，L1；注册表 `verifier` = 「CAS 重推后
+     * Redis↔DB 两侧读数相等 + 审计行留下」）。
+     *
+     * <p>S1 = Redis 余量 == DB 应然余量（场次可售量 − 未取消已购量）——「两侧读数相等」；
+     * V6 = 本次动作**自己**写的 `oms_seckill_stock_audit(mode=RECONCILE)` 行存在 ——「审计行留下」。
+     * ⚠️ 边界如实标注：admin 侧 `reconcile` 在「Redis 已等于目标」时**提前返回、不写审计**
+     * （见 `SeckillStockAdminServiceImpl#reconcile`）⇒ 该形态下 V6 会判 fail（本判定集把「没真推」记成未生效，
+     * ⛔ 不把「本就没动」美化成本次修复成功）；读不到权威读数（Redis/SQL 异常）⇒ INCONCLUSIVE。
+     */
+    private Result verifySeckillStock(long seckillGoodsId, long executionId) {
+        List<InvariantReading> rs = new ArrayList<>();
+        try {
+            Integer redis = readings.seckillRedisRemaining(seckillGoodsId);
+            Integer db = readings.seckillDbRemaining(seckillGoodsId);
+            boolean s1 = redis != null && db != null && redis.equals(db);
+            Map<String, Object> s1a = new LinkedHashMap<>();
+            s1a.put("seckill_goods_id", seckillGoodsId);
+            s1a.put("redis_remaining", redis);
+            s1a.put("db_remaining", db);
+            rs.add(new InvariantReading("S1", s1, s1a));
+
+            long audits = readings.seckillReconcileAuditCount(seckillGoodsId);
+            boolean v6 = audits >= 1L;
+            Map<String, Object> v6a = new LinkedHashMap<>();
+            v6a.put("reconcile_audits", audits);
+            rs.add(new InvariantReading("V6", v6, v6a));
+
+            return new Result(s1 && v6 ? VERIFIED : FAILED, rs);
+        } catch (Exception e) {
+            // Redis 读失败（连不上/超时）与 SQL 读失败同口径：不可确认（⛔ 不当作通过、也不当作失败）
+            return new Result(INCONCLUSIVE, rs);
+        }
+    }
+
     /** 默认读数实现：ops_ 与 oms_ 表裸 JDBC 只读，值一律走占位符（形制照 OpsIncidentController）。 */
     static final class JdbcReadings implements Readings {
 
         private final DataSource dataSource;
+        private final StringRedisTemplate redisTemplate;
+        private final String namespace;
 
-        JdbcReadings(DataSource dataSource) {
+        JdbcReadings(DataSource dataSource, StringRedisTemplate redisTemplate, String namespace) {
             this.dataSource = dataSource;
+            this.redisTemplate = redisTemplate;
+            this.namespace = namespace;
         }
 
         @Override
@@ -266,6 +330,52 @@ public class OpsRepairVerifier {
         public long unreturnedCouponCount(long orderId) throws SQLException {
             // `sms_coupon_history.order_id` 是 bigint（`mall.sql:1828`）⇒ 直接用主键等值
             Object v = scalar("SELECT COUNT(*) FROM sms_coupon_history WHERE order_id = ? AND use_status = 1", orderId);
+            return v == null ? 0L : ((Number) v).longValue();
+        }
+
+        @Override
+        public Integer seckillRedisRemaining(long seckillGoodsId) throws SQLException {
+            // 键名现算：先在 DB 取场次/商品坐标（关联行不存在 ⇒ 无键可言 ⇒ null）
+            long sessionId;
+            long productId;
+            try (Connection c = dataSource.getConnection();
+                 PreparedStatement ps = c.prepareStatement("SELECT flash_promotion_session_id, product_id"
+                         + " FROM sms_flash_promotion_product_relation WHERE id = ?")) {
+                ps.setLong(1, seckillGoodsId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return null;
+                    }
+                    sessionId = rs.getLong(1);
+                    productId = rs.getLong(2);
+                }
+            }
+            String value = redisTemplate.opsForValue().get(SeckillKeyUtil.stock(namespace, sessionId, productId));
+            if (value == null) {
+                return null;
+            }
+            try {
+                return Integer.parseInt(value.trim());
+            } catch (NumberFormatException e) {
+                // 与 admin 侧 `readRemaining` 同口径：非数字按「读不出」处理（键存在但值坏 = 两侧必不等）
+                return null;
+            }
+        }
+
+        @Override
+        public Integer seckillDbRemaining(long seckillGoodsId) throws SQLException {
+            // 验证器独立重算（⛔ 不复用 admin DAO）：可售量 − 未取消已购量
+            Object v = scalar("SELECT r.flash_promotion_count - IFNULL((SELECT SUM(p.quantity)"
+                    + " FROM oms_seckill_purchase p WHERE p.session_id = r.flash_promotion_session_id"
+                    + " AND p.product_id = r.product_id AND p.cancelled = 0), 0)"
+                    + " FROM sms_flash_promotion_product_relation r WHERE r.id = ?", seckillGoodsId);
+            return v == null ? null : ((Number) v).intValue();
+        }
+
+        @Override
+        public long seckillReconcileAuditCount(long seckillGoodsId) throws SQLException {
+            Object v = scalar("SELECT COUNT(*) FROM oms_seckill_stock_audit"
+                    + " WHERE seckill_goods_id = ? AND mode = 'RECONCILE'", seckillGoodsId);
             return v == null ? 0L : ((Number) v).longValue();
         }
 

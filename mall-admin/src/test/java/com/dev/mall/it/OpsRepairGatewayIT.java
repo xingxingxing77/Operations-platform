@@ -1,11 +1,17 @@
 package com.dev.mall.it;
 
+import com.dev.mall.common.constant.SeckillKeyUtil;
 import com.dev.mall.component.OpsRepairGateway;
 import com.dev.mall.component.OpsRepairVerifier;
+import com.dev.mall.dao.SeckillStockAdminDao;
+import com.dev.mall.dto.SeckillStockView;
 import com.dev.mall.feign.PortalOpsClient;
 import com.dev.mall.ops.ActionRegistry;
+import com.dev.mall.service.SeckillStockAdminService;
+import com.dev.mall.service.impl.SeckillStockAdminServiceImpl;
 
 import feign.Response;
+import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -14,6 +20,14 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.mybatis.spring.SqlSessionFactoryBean;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
+import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MySQLContainer;
 
 import javax.sql.DataSource;
@@ -67,7 +81,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>测试顺序用 {@code @Order(1..10)} 钉死：各组共享同一个库，乱序会让幂等/恢复计数互相污染。
  */
 @Tag("integration")
-@DisplayName("MO-M7b-2b 网关八组判据 + MO-M7h 组9/组10 + MO-M10c 组11/组12（专属 mall 容器 + CLI 灌 ops 用户脚本 + 直构网关）")
+@DisplayName("MO-M7b-2b 网关八组 + M7h 组9/10 + M10c 组11/12 + M10d 组13/14 + 卡M10启用段 组15 + 卡M11 组16（专属 mall 容器 + CLI 灌 ops 用户脚本 + 直构网关）")
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class OpsRepairGatewayIT {
 
@@ -78,6 +92,10 @@ class OpsRepairGatewayIT {
     private static final String ACTION = "reconcile_order_payment";
     /** 卡 M10 启用段（L1 免审批档）：`approval_required=false` / `risk_level=1` 的券归还动作。 */
     private static final String ACTION_COUPON = "return_coupon_by_order";
+    /** 卡 M11（C-2）：`approval_required=false` / `risk_level=1` 的秒杀余量重推动作（执行口在本模块内）。 */
+    private static final String ACTION_SECKILL = "reconcile_seckill_stock";
+    /** 本 IT 的 Redis 命名空间（喂给 service 与 verifier 的 `redis.database` 键，两边必须同值＝同批键）。 */
+    private static final String SECKILL_NAMESPACE = "it-m11-seckill-ns";
     /** MO-M10c 反证锚点：注册表里 `enabled=false`（`status=needs_guard`）的动作。 */
     private static final String ACTION_DISABLED = "reconcile_receive_status";
     /** MO-M10c 反证锚点：不在 `document/ops/actions.yaml` 里的动作名（注册 ≠ 允许执行）。 */
@@ -98,6 +116,9 @@ class OpsRepairGatewayIT {
             .withPassword("mall_it")
             .withUrlParam("allowMultiQueries", "true");
 
+    /** 秒杀余量重推动作要**真 Redis**（Testcontainers `redis:7`，⛔ 不碰共享 cm-redis）。 */
+    private static final GenericContainer<?> REDIS = new GenericContainer<>("redis:7").withExposedPorts(6379);
+
     /**
      * 夹具脚本（⛔ 顺序不能换）：与 {@code AdminItMiddleware.SCHEMA_SCRIPTS} 逐条同序，
      * 尾部额外挂 {@code upgrade-comment-ai-fail.sql}（§0 前置断言点名要求）+ {@code upgrade-ops-tables.sql}。
@@ -117,6 +138,9 @@ class OpsRepairGatewayIT {
     private static OpsRepairVerifier verifier;
     private static StubPortal portal;
     private static OpsRepairGateway gateway;
+    private static StringRedisTemplate redis;
+    private static LettuceConnectionFactory redisFactory;
+    private static SeckillStockAdminService seckillService;
     private static String rootPw;
     private static String readerPwd;
     private static String writerPwd;
@@ -134,6 +158,7 @@ class OpsRepairGatewayIT {
             return;
         }
         MYSQL.start();
+        REDIS.start();
         try {
             applyBusinessSchema();
             applyUserScriptWithFreshPasswords();
@@ -142,13 +167,53 @@ class OpsRepairGatewayIT {
                     + e.getMessage(), e);
         }
         dataSource = new org.springframework.jdbc.datasource.DriverManagerDataSource(MYSQL.getJdbcUrl(), "root", rootPw);
-        verifier = new OpsRepairVerifier(dataSource);
+        redis = redisTemplate();
+        verifier = new OpsRepairVerifier(dataSource, redis, SECKILL_NAMESPACE);
+        seckillService = seckillService(dataSource, redis);
         portal = new StubPortal(dataSource);
         // recoveryLeaseSeconds=1 ⇒ 租约 1 秒可过期；recovery-scan-seconds 给 86400（构造期 delay=0 先扫一次，
         // 那一刻库里无种子 ⇒ 无候选，之后 24h 内不再自扫，把「谁扫」完全交给用例显式调用）。
-        gateway = new OpsRepairGateway(dataSource, verifier, portal, registry(),
+        gateway = new OpsRepairGateway(dataSource, verifier, portal, registry(), seckillService,
                 30, 1, 86_400L, 300L, PRECHECK_SECRET);
         provisioned = true;
+    }
+
+    /**
+     * 真 Redis 模板（形制抄 {@code AdminLoginRateLimiterIT#probeTemplate}）：本 IT **不注 Spring 上下文**
+     * ⇒ 自己起 `redis:7` 再直连；`redis.database` 的等价物是本 IT 自定的 {@link #SECKILL_NAMESPACE}。
+     */
+    private static StringRedisTemplate redisTemplate() {
+        RedisStandaloneConfiguration cfg =
+                new RedisStandaloneConfiguration(REDIS.getHost(), REDIS.getMappedPort(6379));
+        redisFactory = new LettuceConnectionFactory(cfg);
+        redisFactory.afterPropertiesSet();
+        StringRedisTemplate t = new StringRedisTemplate(redisFactory);
+        t.afterPropertiesSet();
+        return t;
+    }
+
+    /**
+     * 真 `SeckillStockAdminServiceImpl`：DAO 走**生产** MyBatis 映射文件
+     * （`classpath:dao/SeckillStockAdminDao.xml`，⛔ 不手抄第二份 SQL ⇒ 不与生产漂移），
+     * 另两个依赖（redis 模板 / `redis.database` 命名空间）用 `ReflectionTestUtils` 注入（与
+     * {@code SeckillStockRemainingReadTest} 同一手法）。
+     */
+    private static SeckillStockAdminService seckillService(DataSource ds, StringRedisTemplate t) {
+        try {
+            SqlSessionFactoryBean factory = new SqlSessionFactoryBean();
+            factory.setDataSource(ds);
+            factory.setMapperLocations(new PathMatchingResourcePatternResolver()
+                    .getResources("classpath:dao/SeckillStockAdminDao.xml"));
+            SqlSessionFactory sessionFactory = factory.getObject();
+            SeckillStockAdminDao dao = new SqlSessionTemplate(sessionFactory).getMapper(SeckillStockAdminDao.class);
+            SeckillStockAdminServiceImpl svc = new SeckillStockAdminServiceImpl();
+            ReflectionTestUtils.setField(svc, "stockDao", dao);
+            ReflectionTestUtils.setField(svc, "redisTemplate", t);
+            ReflectionTestUtils.setField(svc, "namespace", SECKILL_NAMESPACE);
+            return svc;
+        } catch (Exception e) {
+            throw new IllegalStateException("秒杀真实服务装配失败（MyBatis 映射装载）：" + e.getMessage(), e);
+        }
     }
 
     /**
@@ -169,6 +234,12 @@ class OpsRepairGatewayIT {
     static void teardown() {
         if (gateway != null) {
             gateway.shutdown();
+        }
+        if (redisFactory != null) {
+            redisFactory.destroy();
+        }
+        if (REDIS.isRunning()) {
+            REDIS.stop();
         }
         readerPwd = null;
         writerPwd = null;
@@ -720,7 +791,7 @@ class OpsRepairGatewayIT {
         int callsBeforeBad = portal.calls.get();
 
         OpsRepairGateway bumped = new OpsRepairGateway(dataSource, verifier, portal, bumpedRegistry(),
-                30, 1, 86_400L, 300L, PRECHECK_SECRET);
+                seckillService, 30, 1, 86_400L, 300L, PRECHECK_SECRET);
         try {
             OpsRepairGateway.Outcome badOut = bumped.execute(badPlan, 1, validPrecheck(badPlan, 1),
                     "actor-S2", "idem-13b", "req-13b");
@@ -902,6 +973,114 @@ class OpsRepairGatewayIT {
         portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
     }
 
+    /**
+     * 组 16：🔴 卡 M11（C-2 `reconcile_seckill_stock`，`Plan1/08` C-2 / 注册表 `verifier` = 「CAS 重推后
+     * Redis↔DB 两侧读数相等 + 审计行留下」）—— 首个**执行口就在 mall-admin 内**的动作（⛔ 不经 portal）。
+     *
+     * <p><b>(a) 阳性对照</b>：真 `SeckillStockAdminServiceImpl`（真 Lua CAS）把 Redis 从故意错误的 50
+     * 推到 DB 应然值 93，动作自身审计行留下；判定集 S1/V6 全过 ⇒ execution VERIFIED、计划 7、incident 4。
+     * <b>(b) 反证 1</b>：同一动作 `risk_level=2` ⇒ 网关孪生守卫先拒（`PLAN_NOT_APPROVED`，点名 risk_level）+ 零副作用。
+     * <b>(c) 反证 2（S1 单独承重）</b>：替身执行口**只写审计行、⛔ 不动 Redis** ⇒ S1 必报 fail ⇒ FAILED。
+     * <b>(d) 反证 3（V6 单独承重）</b>：真服务在 Redis 已等于目标时**提前返回不写审计** ⇒ V6 必报 fail ⇒ FAILED。
+     *
+     * <p>🔴 <b>(c)/(d) 就是「摘一处守卫恰红」的判据底座</b>：M1 摘 S1 的等值比 ⇒ (c) 变绿（红）；
+     * M2 摘 V6 的审计计数 ⇒ (d) 变绿（红）；M3 摘掉网关 `reconcile_seckill_stock` 执行器分派 ⇒ (a) 报 NO_EXECUTOR 红。
+     */
+    @Test
+    @Order(16)
+    @DisplayName("组16 L1 秒杀余量重推：真 Redis↔DB 收口；risk≠1 被拒；S1/V6 两格各有牙")
+    void levelOneSeckillReconcileReadsRedisAndDbAndBothInvariantsHaveTeeth() {
+        // (a) 阳性对照：真服务
+        long[] a = seedSeckillRelation(100, 7);          // DB 应然 = 100 − 7 = 93
+        long relA = a[0];
+        long sessA = a[1];
+        long prodA = a[2];
+        long incA = seedIncident();
+        long planA = seedSeckillPlan(incA, 1, relA);
+        driveToPrechecked(planA);
+        seedRedisRemaining(sessA, prodA, "50");          // 故意与 DB 应然值不一致（否则服务提前返回、判据没对象）
+        assertThat(scalarLong("SELECT IFNULL(SUM(quantity),0) FROM oms_seckill_purchase WHERE session_id=" + sessA
+                + " AND product_id=" + prodA + " AND cancelled=0")).as("前置：已购量 7 ⇒ 应然余量 93").isEqualTo(7);
+        int portalBefore = portal.calls.get();
+
+        OpsRepairGateway.Outcome outA = gateway.execute(planA, 1, validPrecheck(planA, 1),
+                "actor-K1", "idem-16a", "req-16a");
+        assertThat(outA.code).as("免审批档受理 202").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(outA.executionStatus).as("终态 VERIFIED(4)").isEqualTo(OpsRepairGateway.EXEC_VERIFIED);
+        assertThat(readExec(outA.executionId, "status")).as("库侧执行终态 = 4").isEqualTo("4");
+        assertThat(readExec(outA.executionId, "outcome_code")).as("结果码 RECONCILED（读库）").isEqualTo("RECONCILED");
+        assertThat(readExec(outA.executionId, "order_id")).as("冻结的目标主键 = relation_id（🟠 order_id 列语义=目标主键）")
+                .isEqualTo(String.valueOf(relA));
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planA)).as("计划 RESOLVED(7)").isEqualTo(7);
+        assertThat(scalarLong("SELECT status FROM ops_incident WHERE id=" + incA)).as("incident RESOLVED(4)").isEqualTo(4);
+        assertThat(redis.opsForValue().get(seckillKey(sessA, prodA))).as("Redis 已被 Lua CAS 重推为 DB 应然值 93")
+                .isEqualTo("93");
+        assertThat(scalarLong("SELECT COUNT(*) FROM oms_seckill_stock_audit WHERE seckill_goods_id=" + relA
+                + " AND mode='RECONCILE'")).as("动作自身审计行留下（V6 的判据对象）").isEqualTo(1);
+        assertThat(portal.calls.get()).as("🔴 本地动作⛔ 不走 portal 桩").isEqualTo(portalBefore);
+
+        OpsRepairVerifier.Result vrA = verifier.verifyForAction(ACTION_SECKILL, relA, outA.executionId,
+                planA + ":" + ACTION_SECKILL + ":1");
+        assertThat(vrA.conclusion).as("按动作分派 ⇒ VERIFIED").isEqualTo(OpsRepairVerifier.VERIFIED);
+        assertThat(vrA.readings).extracting(r -> r.invariantId).as("秒杀判定集恰为 S1/V6").containsExactly("S1", "V6");
+        assertThat(vrA.readings).as("两格都 pass").allMatch(r -> "pass".equals(r.pass));
+
+        // (b) 反证 1：risk_level=2 ⇒ 网关孪生守卫先拒（与数据库侧那条只对 risk=1 开的边互相独立）
+        long[] b = seedSeckillRelation(50, 0);
+        long relB = b[0];
+        long planB = seedSeckillPlan(seedIncident(), 2, relB);
+        driveToPrechecked(planB);
+        int callsB = portal.calls.get();
+        OpsRepairGateway.Outcome outB = gateway.execute(planB, 1, validPrecheck(planB, 1),
+                "actor-K2", "idem-16b", "req-16b");
+        assertThat(outB.code).as("risk≠1 ⇒ 409").isEqualTo(OpsRepairGateway.CODE_CONFLICT);
+        assertThat(outB.resultCode).as("具名码").isEqualTo("OPS_PLAN_NOT_APPROVED");
+        assertThat(outB.message).as("报文点名 risk_level（⛔ 不是被状态守卫拒的）").contains("risk_level");
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + planB)).as("零副作用：不落执行").isEqualTo(0);
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planB)).as("停在 PRECHECKED(2)").isEqualTo(2);
+        assertThat(portal.calls.get()).isEqualTo(callsB);
+
+        // (c) 反证 2（S1 单独承重）：替身执行口只写审计行、⛔ 不动 Redis ⇒ Redis↔DB 不等 ⇒ FAILED
+        long[] c = seedSeckillRelation(100, 0);          // DB 应然 = 100
+        long relC = c[0];
+        long sessC = c[1];
+        long prodC = c[2];
+        long planC = seedSeckillPlan(seedIncident(), 1, relC);
+        driveToPrechecked(planC);
+        seedRedisRemaining(sessC, prodC, "40");
+        OpsRepairGateway auditOnly = new OpsRepairGateway(dataSource, verifier, portal, registry(),
+                new AuditOnlySeckillService(dataSource), 30, 1, 86_400L, 300L, PRECHECK_SECRET);
+        try {
+            OpsRepairGateway.Outcome outC = auditOnly.execute(planC, 1, validPrecheck(planC, 1),
+                    "actor-K3", "idem-16c", "req-16c");
+            assertThat(outC.code).as("受理仍 202").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+            assertThat(outC.executionStatus).as("S1 未过（Redis 40 ≠ DB 100）⇒ FAILED(5)")
+                    .isEqualTo(OpsRepairGateway.EXEC_FAILED);
+            assertThat(readExec(outC.executionId, "outcome_code")).as("结果码 NOT_EFFECTIVE").isEqualTo("NOT_EFFECTIVE");
+            assertThat(redis.opsForValue().get(seckillKey(sessC, prodC))).as("替身没动 Redis ⇒ 仍 40").isEqualTo("40");
+            assertThat(scalarLong("SELECT COUNT(*) FROM oms_seckill_stock_audit WHERE seckill_goods_id=" + relC
+                    + " AND mode='RECONCILE'")).as("审计行在 ⇒ V6 过（证明这一格红是 S1 承的重）").isEqualTo(1);
+        } finally {
+            auditOnly.shutdown();
+        }
+
+        // (d) 反证 3（V6 单独承重）：真服务在 Redis 已等于目标时提前返回、不写审计 ⇒ V6 必报 fail
+        long[] d = seedSeckillRelation(100, 0);          // DB 应然 = 100
+        long relD = d[0];
+        long sessD = d[1];
+        long prodD = d[2];
+        long planD = seedSeckillPlan(seedIncident(), 1, relD);
+        driveToPrechecked(planD);
+        seedRedisRemaining(sessD, prodD, "100");         // 已等于目标 ⇒ 服务提前返回、不写审计
+        OpsRepairGateway.Outcome outD = gateway.execute(planD, 1, validPrecheck(planD, 1),
+                "actor-K4", "idem-16d", "req-16d");
+        assertThat(outD.code).as("受理仍 202").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(outD.executionStatus).as("V6 未过（无审计行）⇒ FAILED(5)").isEqualTo(OpsRepairGateway.EXEC_FAILED);
+        assertThat(scalarLong("SELECT COUNT(*) FROM oms_seckill_stock_audit WHERE seckill_goods_id=" + relD
+                + " AND mode='RECONCILE'")).as("提前返回 ⇒ 动作自身审计行为 0（V6 的判据对象）").isEqualTo(0);
+        assertThat(redis.opsForValue().get(seckillKey(sessD, prodD))).as("Redis 未被动（仍 100）").isEqualTo("100");
+    }
+
     /** 组 9/组 10 共用工装：把一枚合成响应交给**生产** {@code ErrorDecoder} 解码。 */
     private static Exception decodePortalResponse(int status, String body) {
         feign.Request request = feign.Request.create(feign.Request.HttpMethod.POST,
@@ -1042,6 +1221,45 @@ class OpsRepairGatewayIT {
         }
     }
 
+    /**
+     * 组 16(c) 专用替身：只写**动作自身审计行**（让 V6 过），⛔ 不动 Redis（让 S1 必报 fail）。
+     * ⇒ 把「Redis↔DB 两侧相等」这一格从其余格子里**单独拎出来承重**（否则 S1 的否定断言无处可证）。
+     */
+    private static final class AuditOnlySeckillService implements SeckillStockAdminService {
+
+        private final DataSource ds;
+
+        AuditOnlySeckillService(DataSource ds) {
+            this.ds = ds;
+        }
+
+        @Override
+        public SeckillStockView stock(Long seckillGoodsId) {
+            return null;
+        }
+
+        @Override
+        public SeckillStockView preheat(Long seckillGoodsId, Integer expectedRemaining, String operator) {
+            return null;
+        }
+
+        @Override
+        public SeckillStockView reconcile(Long seckillGoodsId, String operator) {
+            try (Connection c = ds.getConnection();
+                 PreparedStatement ps = c.prepareStatement("INSERT INTO oms_seckill_stock_audit"
+                         + "(seckill_goods_id, session_id, product_id, operator, mode, old_value, new_value, create_time)"
+                         + " SELECT id, flash_promotion_session_id, product_id, ?, 'RECONCILE', NULL,"
+                         + " flash_promotion_count, NOW() FROM sms_flash_promotion_product_relation WHERE id = ?")) {
+                ps.setString(1, operator);
+                ps.setLong(2, seckillGoodsId);
+                ps.executeUpdate();
+            } catch (SQLException e) {
+                throw new IllegalStateException("替身审计行写入失败：" + e.getMessage(), e);
+            }
+            return null;
+        }
+    }
+
     // ------------------------------------------------------------------
     // 夹具：造订单 / 事件 / 计划，推到已批准
     // ------------------------------------------------------------------
@@ -1109,6 +1327,47 @@ class OpsRepairGatewayIT {
                 + "get_type,create_time,use_status,use_time,order_id,order_sn)"
                 + " VALUES(1,995604,'IT-COUPON-" + orderId + "','IT',1,NOW() - INTERVAL 1 HOUR,1,"
                 + "NOW() - INTERVAL 1 HOUR," + orderId + ",'IT-COUPON-SN-" + orderId + "')");
+    }
+
+    /**
+     * 造秒杀夹具三件套（场次 + 关联行 + 可选已购记录），返回 {@code {relationId, sessionId, productId}}。
+     * DB 应然余量 = {@code totalStock − occupied}（occupied=0 时不插已购行 ⇒ SUM 为 NULL，IFNULL 归 0）。
+     * 场次窗给 00:00:00~23:59:59 ⇒ `ttlSeconds`（场次结束 +30 分钟）恒为正，预热 CAS 可写。
+     */
+    private static long[] seedSeckillRelation(int totalStock, int occupied) {
+        int s = SEED.incrementAndGet();
+        long sessionId = 900_000L + s;
+        long relationId = 800_000L + s;
+        long productId = 700_000L + s;
+        update("INSERT INTO sms_flash_promotion_session(id,name,start_time,end_time,status,create_time)"
+                        + " VALUES(" + sessionId + ",'IT-M11-SECKILL','00:00:00','23:59:59',1,NOW())",
+                "INSERT INTO sms_flash_promotion_product_relation(id,flash_promotion_id,flash_promotion_session_id,"
+                        + "product_id,flash_promotion_price,flash_promotion_count,flash_promotion_limit,sort)"
+                        + " VALUES(" + relationId + ",1," + sessionId + "," + productId + ",9.90," + totalStock + ",1,0)");
+        if (occupied > 0) {
+            update("INSERT INTO oms_seckill_purchase(member_id,session_id,product_id,product_sku_id,quantity,"
+                    + "idempotency_key,cancelled,create_time)"
+                    + " VALUES(995604," + sessionId + "," + productId + ",1," + occupied + ",'IT-M11-" + s + "',0,NOW())");
+        }
+        return new long[]{relationId, sessionId, productId};
+    }
+
+    /** 秒杀动作的计划：params 只带 `relation_id`（该动作 `params_schema` 只声明它，⛔ 不塞 order_id/amount）。 */
+    private static long seedSeckillPlan(long incidentId, int riskLevel, long relationId) {
+        String params = "{\"relation_id\":" + relationId + "}";
+        return insertReturningId("INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,"
+                + "risk_level,reason,created_by) VALUES(" + incidentId + ",1,'" + ACTION_SECKILL + "',"
+                + "'{\"inconsistent\":true}'," + q(params) + "," + riskLevel + ",'IT-M11','agent')");
+    }
+
+    /** 秒杀余量键（唯一拼法走 `SeckillKeyUtil`；service 与 verifier 都用同一只键 ⇒ 判据才有对象）。 */
+    private static String seckillKey(long sessionId, long productId) {
+        return SeckillKeyUtil.stock(SECKILL_NAMESPACE, sessionId, productId);
+    }
+
+    /** 把 Redis 余量键种成指定值（阳性对照要「Redis 与 DB 不一致」，否则服务提前返回、判据没对象）。 */
+    private static void seedRedisRemaining(long sessionId, long productId, String value) {
+        redis.opsForValue().set(seckillKey(sessionId, productId), value);
     }
 
     /** 推到 {@code PRECHECKED(2)}（L1 免审批档的入口态；⛔ 不进 AWAITING_APPROVAL）。 */
