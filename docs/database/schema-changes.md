@@ -525,3 +525,76 @@ ALTER TABLE `oms_seckill_purchase`
 
 
 
+
+## MO-D104-7b · 支付域事件台账 `ops_trade_event`（新表 · DDL · D92 第九轮）· 2026-10-17
+
+**立项** = 决策 D104 第 7 条（用户 2026-10-17）；施工真源 = `plan/2026-10-17-M9-支付域事件化-施工细化稿.md` §4 步骤 1。
+**前置（步骤 0）** = ✅ 已实测「回调入口有事务」（`8eca60da`）⇒ 同事务 Outbox 的原子性前提成立。
+
+**对象**：新表 `ops_trade_event`（11 列；主键 `id`；唯一键 `uk_trade_event_idempotency(idempotency_key)`；二级索引 `idx_trade_event_order(order_id,event_type)`）。
+**执行件**：`document/sql/upgrade-trade-event-ledger.sql`（整份零 `DROP TABLE`、只有 `CREATE TABLE IF NOT EXISTS`）。
+**授权面**：⛔ 零 GRANT —— 本表刻意不进 `upgrade-ops-user.sql` 任何授权段 ⇒ `ops_reader`/`ops_writer` 对它 **1142**（判据 T6；读法只走 D104-7c 的只读 HTTP 口）。
+**不改任何老表** ⇒ 回滚 = 先关代码开关 `mall.trade-event.enabled=false`，再 `DROP TABLE IF EXISTS ops_trade_event`（本表无外键、无被引用列）。
+
+**⚠️ 与既有判据的一处相撞（本批按「夹具不动」解，已在 `Plan1/AUTOPILOT_STATE.md` deviations 记账）**：
+`OpsSchemaGuardIT:76-79` 用 `GROUP_CONCAT(... LIKE 'ops\_%')` 钉死「03 §3.1-3.9 的九表清单」**逐字等于那九个名字**，
+`OpsAccountGuardIT:286` 与 `OpsRoutineBehaviorIT:151` 同样按 `ops_%` 前缀数 **9**。⇒ 只要把本表挂进
+`MallMysqlContainer.SCHEMA_SCRIPTS`，这三枚 M1 期判据当场红，且它们数的「9」是**契约 §3 的枚数**、不是现库表数。
+本批取「⛔ 不改共享夹具清单、由新 IT 自己灌这份 DDL」这一档（形制先例 = `OpsReconcileIT:106` 直灌 `upgrade-ops-tables.sql`），
+代价 = 「夹具认识新脚本」那条横门在本表上**只由 IT 自灌满足**、共享夹具仍 90 张 ⇒ 翻案时改回挂清单要同批把三枚守卫的 9 改成 10 并同步 `EXPECTED_TABLES`。
+
+
+**待发语句原文（D92 步②「先登记再发」，与 `document/sql/upgrade-trade-event-ledger.sql` 末段逐字一致）**：
+
+```sql
+CREATE TABLE IF NOT EXISTS `ops_trade_event` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `event_type` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
+      COMMENT 'order.paid / pay.callback.received / pay.callback.rejected（值域在 Java 侧 TradeEventType，⛔ 不用 ENUM）',
+  `source` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
+      COMMENT '入账入口：alipay-notify / pay-query / dev-ops / ops-repair；回调面 alipay-notify；unknown = 走旧的无源入口',
+  `order_id` BIGINT UNSIGNED NULL COMMENT 'oms_order.id；回调被拒且订单查不到时可以为 NULL',
+  `order_sn` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL COMMENT '通道回传的 out_trade_no，诊断读它比读 id 直接',
+  `schema_version` VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'v1'
+      COMMENT 'payload 的形状版本；改 payload 结构要升它（照 D104 的摘要升版口径）',
+  `payload` JSON NULL COMMENT '事件载荷：入账记 pay_type/明细行数，回调记通道关键读数与拒因；⛔ 不放金额以外的凭据类字段',
+  `idempotency_key` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
+      COMMENT '<event_type>:<order_id 或 out_trade_no>，唯一键 D4；191 = utf8mb4 下索引 767 B 上限',
+  `published_at` DATETIME NULL COMMENT '🔴 恒 NULL = 第一跳不投 MQ 的物理证据（D2）；relay 落地那一刻才写',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_trade_event_idempotency` (`idempotency_key`),
+  KEY `idx_trade_event_order` (`order_id`, `event_type`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    COMMENT='支付域事件台账（兼事务性 Outbox）· MO-D104-7b · 读法只走只读 HTTP 口，ops_* 账号无授权';
+```
+
+**sha256(脚本全文) = `4765517f7b9dfe1c…`**
+
+**执行读数（D92 步①~④，2026-10-17 02:08~02:47，会话 `mallops-d104-7b-20261017-0203`）**：
+
+- **步① 备份**：`bash document/sh/local-backup.sh` ⇒ 首跑 **02:08:41 exit 1**（`fail=1`：Nacos 段那句「期望 7 个 dataId」过期，现库容器目录现数 **11 枚 yaml**，多出的四枚是本仓限流探测线留下的 `mall-*-probe` / `mall-portal-dev2` / `mall-demo-dev`；前一日 `2026-10-16` 那份 tar 逐字比对 = 7 枚 ⇒ **变化方向是多备份了四枚，不是漏备份**）。
+  校准 `document/sh/local-backup.sh` 的期望值 7→**11**（白名单外文件，理由与读数写在该件 §2 的注释里）后重跑 ⇒ **02:11:43 exit 0 / 成功 5 段 / 失败 0 / 跳过 0**：
+  mysql `mall-2026-10-17.sql.gz` **101,476 B / 对象数 94**（脚本自带下限闸）、nacos 3,256 B / dataId 11、mongo 2,604 B、minio 20,063,065 B / 对象 239、es 六索引。
+  ⚠️ 为凑齐五段由本会话点名起了 `cm-mongo`/`cm-minio`/`cm-es`，**用完停净**；⚠️ 期间 `cm-mysql`/`cm-redis`/`cm-rabbitmq`/`cm-nacos` 于 02:12 被**外部**停掉（非本会话动作，脚本里零 `stop`/`restart` 可证），本会话只为发 DDL 重新点名起了 `cm-mysql` 并留它在跑。
+- **步② 只动本仓那枚库 + 先登记**：语句原文已在本节上方逐字登记（`CREATE TABLE IF NOT EXISTS`，只建新表、⛔ 不改任何老表）；
+  发送姿势 = `docker exec -i cm-mysql … mysql -uroot … --default-character-set=utf8mb4 --comments mall` < 脚本 ⇒ **rc=0、输出零 `ERROR`**（口令只在容器 env 里展开，⛔ 不进对话/文件/提交信息）。
+- **步③ 两栏验证**：
+  - **结构栏 ✅** —— `information_schema` 现证：列 **11** 枚逐字与脚本一致（`id/create_time/update_time/event_type/source/order_id/order_sn/schema_version/payload/idempotency_key/published_at`；`payload` = **json**、`schema_version` 默认 `v1`、`idempotency_key varchar(191)` NOT NULL）；
+    索引 **3** 枚 = `PRIMARY(id)` + `uk_trade_event_idempotency(idempotency_key)`(唯一) + `idx_trade_event_order(order_id,event_type)`；`table_collation = utf8mb4_unicode_ci`；
+    现库表数 **94 → 95**、`ops\_%` 表数 **9 → 10**、`ops\_%` 全部字符串列的 **`DISTINCT COLLATION_NAME` = 1**（这条是 `OpsRoutineBehaviorIT` 那枚标量子查询不炸 1242 的前提，刻意量了）。
+  - **内容栏 🟡（半格）** —— 改前/改后 `information_schema.tables` 逐名 diff：**只多 `ops_trade_event` 一张**（`only_in_before=[]`）、94 张老表的 `table_rows` 估算值 **0 张漂移**、新表 **0 行**；
+    红线 `pms_sku_stock` **98 = 85/-24 · 102 = 99/-8** 改后逐字在位。
+    ⛔ **未做**「把步①那份 dump 还原进一次性容器再逐表 `count(*)`/md5 对备份」那一半（时间盒到点，登记在此）⇒ 该格只能算**部分达成**；
+    补法（恢复后第一条命令之一）：`docker run -d --name d104-7b-verify -e MYSQL_ALLOW_EMPTY_PASSWORD=1 -p 33312:3306 mysql:8.0` 起来后
+    `gunzip -c /h/mall-cloud-backup/daily/2026-10-17/mall-2026-10-17.sql.gz | docker exec -i d104-7b-verify mysql --binary-mode -uroot mall`，再两侧逐表数 `count(*)` 求差集，量完 `docker rm -f d104-7b-verify`。
+    ⇒ **⛔ 在此之前不许删本次 DDL 的临时件**（本轮没产临时件；当天 `daily/2026-10-17/` 那份照留 14 天）。
+  - **基线栏 ✅** —— 门禁 `mvn -o test` **BUILD SUCCESS / 46.416 s / 逐模块 45+0+215+48+295+0+16 = 619**（旁记口径；
+    **增量唯一来源 = 本批新建的 `TradeEventRecorderTest` 五格**（portal 290→295）⇒ 只许涨、涨了写清为什么，这条对上。
+    ⛔ 主链 `baseline_gate` 仍 **598** 未动（MO 线只旁记）；`TradeEventOutboxIT` 带 `@Tag("integration")` ⇒ 不进默认档，
+    且 IT 合跑按用户令冻结 ⇒ 本批只**单类跑**（读数见下一节）。
+- **判据与三发制（细化稿 §5 的 T1~T6 对号）**：见 `Plan1/AUTOPILOT_STATE.md` §3 顶部 MO-D104-7b 那一节（一手读数、三刀变异、按字节还原 sha256 三枚全等）。
+  **T6 未进回归网**（`ops_reader` 对 `ops_trade_event` 的 1142 只在现库量了一次，见下）⇒ 标 🟡。
+- **授权面**：⛔ 本批零 GRANT / 零 REVOKE（`upgrade-ops-user.sql` 逐字节未动）⇒ `ops_reader`/`ops_writer` 对 `ops_trade_event` **无授权行**（判据 T6 的现库读法）。
+

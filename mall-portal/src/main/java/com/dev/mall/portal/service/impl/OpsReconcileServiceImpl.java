@@ -182,7 +182,9 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         }
 
         // ⑦ CAS + 释放锁定库存（复用既有链路；其内部即 markPaidById 主键 CAS）
-        Integer rows = portalOrderService.paySuccess(orderId, payType == null ? 2 : payType);
+        //    MO-D104-7b 判据 T4：MallOps 修复口入账要打 ops-repair 源 ⇒ 「修复动作自己留下可查的事件」（细化稿 D7）
+        Integer rows = portalOrderService.paySuccess(orderId, payType == null ? 2 : payType,
+                com.dev.mall.portal.component.TradeEventRecorder.SOURCE_OPS_REPAIR);
         if (rows == null || rows == 0) {
             throw new ZeroRow(orderId, idemKey);
         }

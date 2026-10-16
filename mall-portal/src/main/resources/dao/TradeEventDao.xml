@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.portal.dao.TradeEventDao">
+
+    <!-- MO-D104-7b 支付域事件台账（兼事务性 Outbox）。口径见 document/sql/upgrade-trade-event-ledger.sql 头注。
+         🔴 `ON DUPLICATE KEY UPDATE id = id` 只对付「同一来源阶段重发」（决策 D4 至少一次）：
+            重复通知撞唯一键 ⇒ 空更新、不报错、行数不变；
+         ⛔ 别把它写成 try/catch 吞异常 —— 列长/非空/JSON 非法这类**真失败**必须照旧抛出去，
+            让外层事务整体回滚（决策 D5，判据 T2 的承重就在这句「抛」上）。 -->
+    <insert id="insertIdempotent">
+        INSERT INTO ops_trade_event (event_type, source, order_id, order_sn, schema_version, payload, idempotency_key)
+        VALUES (#{eventType}, #{source}, #{orderId}, #{orderSn}, #{schemaVersion}, #{payload}, #{idempotencyKey})
+        ON DUPLICATE KEY UPDATE id = id
+    </insert>
+
+</mapper>

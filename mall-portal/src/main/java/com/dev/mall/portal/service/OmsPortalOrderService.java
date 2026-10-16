@@ -55,6 +55,13 @@ public interface OmsPortalOrderService {
     Integer paySuccess(Long orderId, Integer payType);
 
     /**
+     * MO-D104-7b：带**入账来源**的同一条路径（判据 T4 四类来源要在读数上分得开）。
+     * 两参版委托到这里并写 {@code unknown} ⇒ 既有调用方与既有行为逐字不变（细化稿 §2 目标 3「只做加法」）。
+     */
+    @Transactional
+    Integer paySuccess(Long orderId, Integer payType, String source);
+
+    /**
      * 校验订单存在且属于当前登录会员。
      * paySuccess 同时被支付宝回调复用（那里没有请求上下文），所以校验单独由 C 端入口调用
      */
@@ -133,4 +140,10 @@ public interface OmsPortalOrderService {
      */
     @Transactional
     void paySuccessByOrderSn(String orderSn, Integer payType);
+
+    /**
+     * MO-D104-7b 同上一条的来源重载：支付宝通知与主动查单共用这一条入口，靠 {@code source} 分清是谁落的账。
+     */
+    @Transactional
+    void paySuccessByOrderSn(String orderSn, Integer payType, String source);
 }

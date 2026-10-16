@@ -61,7 +61,23 @@ spring.rabbitmq.listener.simple:
 
 1. DLX/TTL 等**队列参数建后不可改**：改 `QueueEnum` 里的名字或映射，必须先手工删旧队列再启动，否则 Spring 声明期报 `PRECONDITION_FAILED` 并让应用启动失败。⚠️ 未验（本轮未做删队列实验）。
 2. 无 `x-delayed-message` 插件，延迟精度受队头轮询与 broker 停止窗口影响。
-3. 主队列未配 DLX，耗尽即丢（见 §4）。
+3. ~~主队列未配 DLX，耗尽即丢（见 §4）~~ ⇒ 🔴 **本行是过期口径，2026-10-17 更正**：两条主队列**都已配 DLX** ——
+   `orderQueue` 现证带 `x-dead-letter-exchange` + `x-dead-letter-routing-key`（`RabbitMqConfig.java:45`，两枚参数在 `:48-49`；
+   那两枚是 **`T-18`** 2026-10-11 补的，注释在 `:38-43`），
+   `seckillCancelQueue` 同形（`:179`，参数 `:182-183`）。注释里写死了它的代价形状（`:39-43` 与 `:168-171`）：
+   在既存无参数的队列上启动 ⇒ 应用起得来、消费者挂得上，只有 `RabbitAdmin` 连报 `PRECONDITION_FAILED`，
+   **危害是死信接线静默不存在，不是起不来**）。⛔ 别拿这句推广成「队列参数可以原地改」。
+   更正取证 = 本会话读 `RabbitMqConfig.java:39-55,175-190`（源码级，revision = 本次提交）；原句留作沿革，⛔ 当现况读。
+4. 🔴 **支付域没有 MQ**（MO-D104-7b，2026-10-17）：`paySuccess` 的入账**不落队列、不落交换机**，
+   事件写的是**同库同事务的一张表** `ops_trade_event`（决策 D2「第一跳不投 RabbitMQ」、库即真源）。
+   ⇒ 别在本文件里找「支付成功队列」——没有，也不该现在建（队列参数建后不可改 = 上面第 1 条，
+   在没有消费者的时候建拓扑 = 把 `T-18` 那类迁移债提前埋进交易链）。
+   台账面、开关与判据见 `docs/database/schema-changes.md` 的 MO-D104-7b 一节 + `plan/2026-10-17-M9-支付域事件化-施工细化稿.md`。
+   🔴 **2026-10-17 更正（本行原文是过期口径）**：两条主队列**都已配 DLX** —— `orderQueue` 带
+   `x-dead-letter-exchange` + `x-dead-letter-routing-key`（`mall-portal/src/main/java/com/dev/mall/portal/config/RabbitMqConfig.java:45-51`），
+   `seckillCancelQueue` 同形（`:178-185`，`T-18`）。本行留作沿革：那句话是批64 之前的形状。
+   ⚠️ **同一行别读反**：真正建后不可改的是**参数**（在无这些参数的既存队列上启动 ⇒ 应用起得来、消费者挂得上，
+   只有 `RabbitAdmin` 连报 `PRECONDITION_FAILED`，危害是**死信接线静默不存在**，见 `:39-43` 的注释与实测）。
 
 ## 7. 普通订单取消的投递/消费契约（2026-09-21 BUG-B1 变更后）
 

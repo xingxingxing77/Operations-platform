@@ -42,6 +42,12 @@ public class AlipayServiceImpl implements AlipayService {
     private OmsPortalOrderService portalOrderService;
     @Autowired
     private AlipayGuardProperties guardProperties;
+    /**
+     * MO-D104-7b：回调面的台账写口（到达 / 被拒两类）。⛔ 本类这几处写**不在事务里** ——
+     * 它们证的是「通道把通知送到了、我方认不认」，与入账的原子性分两档（细化稿 §2 目标 1）。
+     */
+    @Autowired
+    private com.dev.mall.portal.component.TradeEventRecorder tradeEventRecorder;
     @Override
     public String pay(AliPayParam aliPayParam) {
         AlipayTradePagePayRequest request = new AlipayTradePagePayRequest();
@@ -84,21 +90,30 @@ public class AlipayServiceImpl implements AlipayService {
         }
         if (!signVerified) {
             log.warn("支付回调签名校验失败！out_trade_no:{}", params.get("out_trade_no"));
+            // MO-D104-7b 判据 T5：验签不过也要落账 —— 不写这一行，诊断域的 H2「回调到达但被拒」永远只有 unknown
+            tradeEventRecorder.recordCallbackRejected(params.get("out_trade_no"), "sign",
+                    "signature-verify-failed", params);
             return "failure";
         }
         String outTradeNo = params.get("out_trade_no");
-        AlipayCallbackVerifier.Verdict verdict = AlipayCallbackVerifier.verify(params, findOrderByOrderSn(outTradeNo),
+        // 🔴 订单只查一次：把原来塞在 verify(...) 里的 findOrderByOrderSn 提成局部量，
+        //    是为了给到达事件带上 order_id —— 纯取数复用，verify 的入参与判定逐字不变。
+        OmsOrder callbackOrder = findOrderByOrderSn(outTradeNo);
+        AlipayCallbackVerifier.Verdict verdict = AlipayCallbackVerifier.verify(params, callbackOrder,
                 alipayConfig.getAppId(), guardProperties.getSellerId(),
                 guardProperties.isCheckAppId(), guardProperties.isCheckSellerId());
         if (verdict != AlipayCallbackVerifier.Verdict.PASS) {
             // 不返回 success，支付宝会按自己的策略重试；这里绝不能静默认账
             log.error("支付回调校验未通过，verdict:{} out_trade_no:{} total_amount:{}",
                     verdict, outTradeNo, params.get("total_amount"));
+            tradeEventRecorder.recordCallbackRejected(outTradeNo, "verdict", verdict, params);
             return "failure";
         }
         log.info("支付回调校验通过，out_trade_no:{} trade_status:{}", outTradeNo, params.get("trade_status"));
         // 幂等与扣库存在 paySuccessByOrderSn/paySuccess 内部保证，重复回调不会再扣一次
-        portalOrderService.paySuccessByOrderSn(outTradeNo, 1);
+        tradeEventRecorder.recordCallbackReceived(outTradeNo, callbackOrder == null ? null : callbackOrder.getId(), params);
+        portalOrderService.paySuccessByOrderSn(outTradeNo, 1,
+                com.dev.mall.portal.component.TradeEventRecorder.SOURCE_ALIPAY_NOTIFY);
         return "success";
     }
 
@@ -149,7 +164,9 @@ public class AlipayServiceImpl implements AlipayService {
                     log.error("查单金额与订单应付不一致，拒绝置为已支付 out_trade_no:{} 通道金额:{} 订单金额:{}",
                             outTradeNo, response.getTotalAmount(), order.getPayAmount());
                 } else {
-                    portalOrderService.paySuccessByOrderSn(outTradeNo, 1);
+                    // MO-D104-7b 判据 T4：主动查单这一路入账的来源是 pay-query，与通知的 alipay-notify 要在读数上分得开
+                    portalOrderService.paySuccessByOrderSn(outTradeNo, 1,
+                            com.dev.mall.portal.component.TradeEventRecorder.SOURCE_PAY_QUERY);
                 }
             }
         } else {

@@ -33,7 +33,9 @@ public class OmsPortalOrderDevOpsController {
     @ResponseBody
     public CommonResult paySuccess(@RequestParam Long orderId, @RequestParam Integer payType) {
         portalOrderService.checkOrderOwner(orderId);
-        Integer count = portalOrderService.paySuccess(orderId, payType);
+        // MO-D104-7b 判据 T4：模拟支付这一路要打 dev-ops 源（入口自带来源，⛔ 不靠台账去猜）
+        Integer count = portalOrderService.paySuccess(orderId, payType,
+                com.dev.mall.portal.component.TradeEventRecorder.SOURCE_DEV_OPS);
         return CommonResult.success(count, "支付成功");
     }
 

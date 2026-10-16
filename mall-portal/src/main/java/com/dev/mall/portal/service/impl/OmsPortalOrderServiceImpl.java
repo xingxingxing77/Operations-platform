@@ -9,6 +9,7 @@ import com.dev.mall.common.service.RedisService;
 import com.dev.mall.mapper.*;
 import com.dev.mall.model.*;
 import com.dev.mall.portal.component.CancelOrderSender;
+import com.dev.mall.portal.component.TradeEventRecorder;
 import com.dev.mall.portal.dao.PortalCouponDao;
 import com.dev.mall.portal.dao.PortalOrderDao;
 import com.dev.mall.portal.dao.PortalOrderItemDao;
@@ -75,6 +76,13 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     private static final Logger LOGGER = LoggerFactory.getLogger(OmsPortalOrderServiceImpl.class);
     @Autowired
     private PaymentIdempotentGuard paymentIdempotentGuard;
+    /**
+     * MO-D104-7b：支付域事件台账（兼事务性 Outbox）的唯一写口。
+     * 🔴 开关 `mall.trade-event.enabled` 默认 false ⇒ 本字段为 null 与否都不影响主流程（首行短路），
+     * 既有三条副作用的顺序与语义一行未动（细化稿 §7 第一条禁令）。
+     */
+    @Autowired
+    private com.dev.mall.portal.component.TradeEventRecorder tradeEventRecorder;
     @Autowired
     private OrderSubmitIdempotentGuard submitIdempotentGuard;
     @Autowired
@@ -392,6 +400,13 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     @Override
     @Transactional
     public Integer paySuccess(Long orderId, Integer payType) {
+        // MO-D104-7b：既有两参入口只做「补一个 unknown 来源」的转发 ⇒ 语义与改前逐字一致
+        return paySuccess(orderId, payType, com.dev.mall.portal.component.TradeEventRecorder.SOURCE_UNKNOWN);
+    }
+
+    @Override
+    @Transactional
+    public Integer paySuccess(Long orderId, Integer payType, String source) {
         // 幂等闸门：只有把订单从「待付款」改成「已支付」的那次调用才允许继续扣库存，
         // 重复回调拿到 0 行，直接返回，避免二次 updateSkuStock 把库存扣两遍
         if (!paymentIdempotentGuard.markPaidById(orderId, payType)) {
@@ -408,6 +423,11 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         memberService.addIntegrationAndGrowth(orderDetail.getMemberId(),
                 orderDetail.getIntegration(), orderDetail.getGrowth());
         deductSkuStockForPayment(orderDetail.getOrderItemList(), orderId);
+        // MO-D104-7b 事务性 Outbox：入账事件与上面三处副作用**同事务**（决策 D5）。
+        // 🔴 刻意排在最后一行、且 ⛔ 不包 try/catch —— 台账写不进去就让整笔回滚，靠通道重发通知收敛；
+        //    开关关闭时这行是 no-op（TradeEventRecorder 首行短路），故 T1 的对照组成立。
+        tradeEventRecorder.recordPaid(orderId, orderDetail.getOrderSn(), source, payType,
+                orderDetail.getOrderItemList().size());
         return orderDetail.getOrderItemList().size();
     }
 
@@ -784,6 +804,13 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
 
     @Override
     public void paySuccessByOrderSn(String orderSn, Integer payType) {
+        // MO-D104-7b：转发补来源，其余逐字不动。🔴 事务边界仍由**接口**上那枚 @Transactional 决定
+        // （M9 步骤 0 已实测：生效的是接口 `OmsPortalOrderService.java` 的注解，实现类这侧本来就没有）。
+        paySuccessByOrderSn(orderSn, payType, com.dev.mall.portal.component.TradeEventRecorder.SOURCE_UNKNOWN);
+    }
+
+    @Override
+    public void paySuccessByOrderSn(String orderSn, Integer payType, String source) {
         OmsOrderExample example =  new OmsOrderExample();
         example.createCriteria()
                 .andOrderSnEqualTo(orderSn)
@@ -792,7 +819,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         List<OmsOrder> orderList = orderMapper.selectByExample(example);
         if(CollUtil.isNotEmpty(orderList)){
             OmsOrder order = orderList.get(0);
-            paySuccess(order.getId(),payType);
+            paySuccess(order.getId(),payType, source);
         }
     }
 

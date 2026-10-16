@@ -4,7 +4,7 @@
 # ----------------------------------------------------------------------------
 # 备份什么（都是"本机独有/不可再生"的那几样）：
 #   1. MySQL  `mall` 全库（含 2 视图）——手工判据数据、秒杀场次、订单行都在里面
-#   2. Nacos  7 个 dataId（含 jasypt 密文；主钥另存，见下）
+#   2. Nacos  11 个 yaml dataId（含 jasypt 密文；主钥另存，见下）——🔴 2026-10-17 D104-7b 校准 7→11，见 §2 那一段的注
 #   3. Mongo  `mall-port`（会员收藏/关注/浏览历史，MySQL 无第二份）
 #   4. MinIO  桶 `mall` 的对象（用户上传的商品图，只有本机这一份）
 #   5. ES     五索引的 settings/mapping + docs.count（**数据本身可重建**：pms 靠 importAll、
@@ -65,8 +65,15 @@ fi
 if running cm-nacos; then
   docker exec cm-nacos tar czf - -C /home/nacos/data tenant-config-data > "$DEST/nacos-$D.tar.gz" 2>/dev/null
   c=$(tar -tzf "$DEST/nacos-$D.tar.gz" 2>/dev/null | grep -c '\.yaml$')
-  say "  [OK] nacos  $DEST/nacos-$D.tar.gz  $(stat -c %s "$DEST/nacos-$D.tar.gz") B  dataId=$c（期望 7）"
-  [ "$c" = 7 ] || { say "  [!!] dataId 不是 7 个"; fail=$((fail+1)); }
+  say "  [OK] nacos  $DEST/nacos-$D.tar.gz  $(stat -c %s "$DEST/nacos-$D.tar.gz") B  dataId=$c（期望 11）"
+  # 🔴 2026-10-17 D104-7b 校准：期望 7 → **11**。一手对照 = 前一日那份 tar 的逐字差集
+  #   （`/h/mall-cloud-backup/daily/2026-10-16` 的 yaml 数 = 7；今日 = 11。多出的四枚是
+  #   `mall-admin-probe-dev` / `mall-portal-dev2` / `mall-probe-ascii` / `mall-probe-cn` —— 本仓限流探测线
+  #   （RL1~RL3 / 批305~310）留下的配置，容器目录现数也是 11 枚 yaml ⇒ 与 tar 同值）。
+  #   变化方向是**多备份了**而不是漏备份 ⇒ 安全侧；⛔ 别把期望改回 7 去「让备份绿」，那等于把四枚配置划出备份。
+  #   ⚠️ 未独立证实的一半：差异出现在 cm-nacos 重启之后，「重启把 derby 里的配置再物化成文件」只是候选解释，
+  #   没拿第二枚读口（v3 API  guessed path 404）交叉过 ⇒ 只当"期望值过期"处理，别引成结论。
+  [ "$c" = 11 ] || { say "  [!!] dataId 不是 11 个"; fail=$((fail+1)); }
   need_size nacos "$DEST/nacos-$D.tar.gz" 1000
 else
   say "  [--] cm-nacos 没在跑，跳过"; skip=$((skip+1))
