@@ -224,7 +224,7 @@ def next_plan_version(conn: pymysql.connections.Connection, incident_id: int) ->
 
 
 def draft_repair_plan(conn: pymysql.connections.Connection, *, incident_id: int, action: str,
-                      preconditions: list, params: dict, risk_level: int,
+                      preconditions: dict, params: dict, risk_level: int,
                       risk_hint: str | None = None, reason: str = "",
                       created_by: str = "agent", max_attempts: int = 6) -> int | None:
     """起草一行 `PLAN_READY(1)` 计划；返回新 `plan_id`，**已有活动计划 ⇒ None**。
@@ -241,7 +241,7 @@ def draft_repair_plan(conn: pymysql.connections.Connection, *, incident_id: int,
             with conn.cursor() as cur:
                 cur.execute(SQL_REPAIR_PLAN_INSERT, (
                     incident_id, version, action,
-                    json.dumps(list(preconditions), ensure_ascii=False, default=str),
+                    json.dumps(dict(preconditions), ensure_ascii=False, default=str),
                     json.dumps(params or {}, ensure_ascii=False, default=str),
                     int(risk_level), risk_hint, reason, created_by))
                 return int(cur.lastrowid)

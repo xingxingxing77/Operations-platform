@@ -64,6 +64,7 @@ class DiagnosisRuntime:
     price_table_version: str
     fx_rate_version: str
     allowed_actions: frozenset
+    action_params: dict          # 🔴 MO-M7p（7f-H）：action_id → params_schema.fields（规划师填 params 用）
     load_run: Callable[[int], dict]
     load_incident: Callable[[int], dict | None]
     lifecycle: Callable[..., dict]
@@ -213,6 +214,7 @@ async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime, executor: Cal
             load_incident=runtime.load_incident,
             tools_for=lambda domain: runtime.tools_for(domain, evidence_sink=log.sink),
             allowed_actions=runtime.allowed_actions, evidence_log=log, events=writer,
+            action_params=runtime.action_params,
             cancel_check=cancel_check)
         final = await graph.ainvoke({"run_id": run_id})
     except ops_diagnosis.RunCancelled:
@@ -415,7 +417,7 @@ def _db_runtime(settings) -> DiagnosisRuntime:
         try:
             return db_ops.draft_repair_plan(
                 conn, incident_id=int(incident_id), action=action,
-                preconditions=list(preconditions), params=params, risk_level=int(risk_level),
+                preconditions=dict(preconditions), params=params, risk_level=int(risk_level),
                 risk_hint=risk_hint, reason=reason, created_by="agent")
         finally:
             conn.close()
@@ -430,6 +432,7 @@ def _db_runtime(settings) -> DiagnosisRuntime:
         price_table_version=settings.ops_diag_price_table_version,
         fx_rate_version=settings.ops_diag_fx_rate_version,
         allowed_actions=ops_actions.enabled_action_names(),
+        action_params=ops_actions.action_param_map(),
         load_run=load_run, load_incident=load_incident, lifecycle=lifecycle,
         budget_apply=budget_apply, update_content=update_content, evidence_sink=evidence_sink,
         tools_for=tools_for, event_persist_factory=event_persist_factory,

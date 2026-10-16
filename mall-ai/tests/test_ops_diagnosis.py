@@ -786,7 +786,7 @@ class _Harness:
     """一套图工装：证据账 + 按角色排队假执行器 + 可观察的 tools_for + 装配好的图。"""
 
     def __init__(self, queues: dict, *, log=None, allowed_actions=("reconcile_order_payment",),
-                 load_incident=None, events=None, incident=None):
+                 load_incident=None, events=None, incident=None, action_params=None):
         self.incident = dict(incident or _INC_G1)
         self.log = log or ops_diagnosis.EvidenceLog(incident_id=7)
         self.executor = RoleQueueExecutor(queues)
@@ -808,7 +808,7 @@ class _Harness:
             run_id=1, incident_id=7, executor=self.executor,
             load_incident=load_incident or (lambda run_id: dict(self.incident)),
             tools_for=tools_for, allowed_actions=allowed_actions,
-            evidence_log=self.log, events=events)
+            evidence_log=self.log, events=events, action_params=action_params)
 
     async def run(self) -> dict:
         return await self.graph.ainvoke({"run_id": 1})
@@ -1109,6 +1109,31 @@ async def test_analyst_receives_evidence_content_digest():
     assert "可用动作" in text and "reconcile_order_payment" in text   # 动作白名单也下发（原分析师段没有）
 
 
+async def test_planner_receives_action_params_contract():
+    """🔴 MO-M7p（7f-H）：规划师话术必须带**动作参数契约**（否则给空 `params` ⇒ 摘要不可重算 ⇒ 预检卡住）。
+
+    缺口（端到端 run 13 首次定位）：`POST /precheck` 200 但 `passed=false`，唯 `command_digest_computable=false`
+    —— 规划师输出 `params={}`，而 `ops_compute_command_digest(planId)` 对空/缺键 params 回 NULL。
+    规划师提示词写「action 只能取白名单」，但**动作的参数契约从未下发**（与 7f-G 同族）。
+    """
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
+              lambda: _final_doc("A", log.ids_for("A")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
+        "planner": [json.dumps({"action": "reconcile_order_payment",
+                                "params": {"order_id": 11}, "reason": "x"})],
+    }, log=log, action_params={"reconcile_order_payment": [
+        {"name": "order_id", "type": "int", "min": 1, "required": True}]})
+    await h.run()
+    planner = [m for r, m in h.executor.messages if r == "planner"]
+    assert planner, "规划师未被调用（夹具前提）"
+    text = "\n".join(m["content"] for m in planner[0])
+    seg = text.split("可用动作", 1)[1]              # 只看「可用动作」那一段（诊断结论在它之前）
+    assert "order_id" in seg, f"规划师话术未带参数契约：{seg[:220]}"
+
+
 # ===========================================================================
 # MO-M5d1：诊断作业（jobs/ops_diagnose）—— 钱闸 + run 生命周期编排（注入 adapter，纯逻辑档）
 # ===========================================================================
@@ -1125,6 +1150,8 @@ class FakeRuntime:
     price_table_version = "v1"
     fx_rate_version = "v1"
     allowed_actions = frozenset({"reconcile_order_payment"})
+    action_params = {"reconcile_order_payment": [
+        {"name": "order_id", "type": "int", "min": 1, "required": True}]}
 
     def __init__(self) -> None:
         self.calls = {"lifecycle": [], "budget": [], "updates": [], "events": [], "evidence": [],

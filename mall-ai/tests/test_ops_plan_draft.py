@@ -72,9 +72,23 @@ def test_draft_spec_reads_risk_level_and_preconditions_from_registry():
     spec = ops_actions.draft_spec("reconcile_order_payment")
     assert spec is not None
     assert spec["risk_level"] == 2
-    assert spec["preconditions"] == [
+    assert spec["preconditions"] == {
+        "订单存在且 delete_status=0": True, "status=0（待付款）": True, "通道查单 TRADE_SUCCESS": True,
+        "通道金额 == pay_amount（逐分）": True, "事实有效期 ≤60s（锁后 CAS 前再查）": True}
+
+
+def test_draft_preconditions_serialize_as_json_object_for_digest():
+    """🔴 MO-M7q（7f-I）判据：计划行 `preconditions` 必须是 **JSON 对象**。
+
+    摘要函数 `ops_compute_command_digest` 的 v1 编码对数组 `SIGNAL`「params/preconditions 顶层必须是
+    JSON 对象」——端到端 run 14 预检 `command_digest_computable=false` 的真因即此（起草侧原写数组）。
+    """
+    spec = ops_actions.draft_spec("reconcile_order_payment")
+    dumped = json.dumps(spec["preconditions"], ensure_ascii=False, default=str)
+    assert dumped.startswith("{") and dumped.endswith("}"), f"不是 JSON 对象：{dumped[:80]}"
+    assert json.loads(dumped) == {k: True for k in (
         "订单存在且 delete_status=0", "status=0（待付款）", "通道查单 TRADE_SUCCESS",
-        "通道金额 == pay_amount（逐分）", "事实有效期 ≤60s（锁后 CAS 前再查）"]
+        "通道金额 == pay_amount（逐分）", "事实有效期 ≤60s（锁后 CAS 前再查）")}
 
 
 def test_draft_spec_refuses_unregistered_and_disabled_actions():
@@ -200,7 +214,7 @@ def test_live_draft_lands_plan_ready_row(live):
     made.append(incident_id)
     plan_id = db_ops.draft_repair_plan(
         conn, incident_id=incident_id, action="reconcile_order_payment",
-        preconditions=["订单存在且 delete_status=0"], params={"order_id": 11},
+        preconditions={"订单存在且 delete_status=0": True}, params={"order_id": 11},
         risk_level=2, risk_hint="L2", reason="通道已扣款", created_by="agent")
     assert plan_id is not None
     rows = _read_plans(conn, incident_id)
@@ -216,7 +230,7 @@ def test_live_draft_lands_plan_ready_row(live):
     assert row["action"] == "reconcile_order_payment" and int(row["risk_level"]) == 2
     assert row["risk_hint"] == "L2" and row["reason"] == "通道已扣款"
     assert row["created_by"] == "agent"
-    assert json.loads(row["preconditions"]) == ["订单存在且 delete_status=0"]
+    assert json.loads(row["preconditions"]) == {"订单存在且 delete_status=0": True}
     assert json.loads(row["params"]) == {"order_id": 11}
 
 
@@ -227,12 +241,12 @@ def test_live_version_increases_after_terminal(live):
     made.append(incident_id)
     first = db_ops.draft_repair_plan(
         conn, incident_id=incident_id, action="reconcile_order_payment",
-        preconditions=[], params={"order_id": 11}, risk_level=2)
+        preconditions={}, params={"order_id": 11}, risk_level=2)
     with conn.cursor() as cur:      # 直接推到终态（TP 里这一步由 ops_plan_transition 走）
         cur.execute("UPDATE ops_repair_plan SET status = 10 WHERE id = %s", (first,))
     second = db_ops.draft_repair_plan(
         conn, incident_id=incident_id, action="reconcile_order_payment",
-        preconditions=[], params={"order_id": 11}, risk_level=2)
+        preconditions={}, params={"order_id": 11}, risk_level=2)
     rows = _read_plans(conn, incident_id)
     assert [int(r["version"]) for r in rows] == [1, 2]
     assert int(rows[1]["id"]) == second and int(rows[1]["status"]) == 1
@@ -245,10 +259,10 @@ def test_live_draft_refused_while_active_plan_exists(live):
     made.append(incident_id)
     assert db_ops.draft_repair_plan(
         conn, incident_id=incident_id, action="reconcile_order_payment",
-        preconditions=[], params={"order_id": 11}, risk_level=2) is not None
+        preconditions={}, params={"order_id": 11}, risk_level=2) is not None
     assert db_ops.draft_repair_plan(
         conn, incident_id=incident_id, action="reconcile_order_payment",
-        preconditions=[], params={"order_id": 12}, risk_level=2) is None
+        preconditions={}, params={"order_id": 12}, risk_level=2) is None
     assert len(_read_plans(conn, incident_id)) == 1
 
 

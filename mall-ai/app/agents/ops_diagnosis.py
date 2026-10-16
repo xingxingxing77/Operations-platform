@@ -163,6 +163,24 @@ def _evidence_digest(evidence_log) -> list[dict]:
             for eid in sorted(rows)[:ANALYST_EVIDENCE_MAX_ROWS]]
 
 
+def _render_actions(allowed, action_params) -> str:
+    """动作白名单 + 各自 `params` 契约（🔴 MO-M7p · 7f-H：供规划师/分析师按契约填 `params`）。
+
+    契约 = 注册表 `params_schema.fields`（如 `reconcile_order_payment` 要 `order_id`）；拿不到契约时
+    退回只列动作名（⛔ 不发明参数）。
+    """
+    parts = []
+    for name in sorted(allowed):
+        fields = list((action_params or {}).get(name) or [])
+        if not fields:
+            parts.append(name)
+            continue
+        desc = ", ".join(f"{f.get('name')}[{f.get('type')}{'，必填' if f.get('required') else ''}]"
+                         for f in fields)
+        parts.append(f"{name}（params: {desc}）")
+    return "; ".join(parts)
+
+
 def _parse_task_plan(raw: str) -> ops_state.TaskPlan | None:
     """逐候选试校验：第一个过 TaskPlan 的即用（json_extract 口径）。"""
     for candidate in json_extract.iter_candidates(raw or ""):
@@ -241,9 +259,14 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                           tools_for: Callable[[str], dict],
                           allowed_actions: Iterable[str],
                           evidence_log: EvidenceLog,
+                          action_params: Mapping[str, Any] | None = None,
                           events=None,
                           cancel_check: Callable[[], bool] | None = None):
-    """装配并编译诊断图（每次 run 一枚；依赖全闭包绑定）。"""
+    """装配并编译诊断图（每次 run 一枚；依赖全闭包绑定）。
+
+    `action_params` = `action_id → params 契约字段表`（真件由 `ops_actions` 从注册表装配，
+    🔴 MO-M7p · 7f-H：规划师/分析师此前拿不到它 ⇒ 给空 `params` ⇒ 命令摘要不可重算）。
+    """
     allowed = frozenset(allowed_actions)
 
     async def load_node(state: dict) -> dict:
@@ -345,8 +368,8 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                 + json.dumps(_evidence_digest(evidence_log), ensure_ascii=False, default=str)
                 # 🔴 MO-M7o（7f-G 甲）：动作白名单也下发 —— 提示词要求「recommended_action 只能取给定
                 # 白名单」，但此前从未真的给过（规划师那段有、分析师这段漏了）⇒ 模型只能给 null
-                + "\n可用动作（白名单，recommended_action 只能取其中之一或 null）："
-                + ", ".join(sorted(allowed))
+                + "\n可用动作（白名单 + params 契约，recommended_action 只能取其中之一或 null）："
+                + _render_actions(allowed, action_params)
                 + "\n假设清单（05 §4）：" + json.dumps(ops_state.SCENARIO_A_HYPOTHESES, ensure_ascii=False)
                 + f"\n当前补查轮次：{rounds}/{MAX_FOLLOWUP_ROUNDS}")))
         except ops_state.BudgetExhausted:
@@ -404,7 +427,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
             try:
                 raw = await executor(_llm_messages(PLANNER_SYSTEM, (
                     "诊断结论：" + json.dumps(diagnosis, ensure_ascii=False, default=str)
-                    + "\n可用动作（白名单）：" + ", ".join(sorted(allowed)))))
+                    + "\n可用动作（白名单 + params 契约）：" + _render_actions(allowed, action_params))))
             except ops_state.BudgetExhausted:
                 raise   # 同上：钱闸拒绝穿透
             except Exception as exc:

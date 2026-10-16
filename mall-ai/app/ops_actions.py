@@ -58,6 +58,22 @@ def action_status(name: str, configured: str | None = None) -> dict[str, Any] | 
     return None
 
 
+def action_param_map(configured: str | None = None) -> dict[str, list[dict[str, Any]]]:
+    """`action_id → params_schema.fields`（起草侧按契约填 `params` 用；唯一真源同上）。
+
+    🔴 MO-M7p（7f-H）：规划师/分析师此前拿不到参数契约 ⇒ 给空 `params` ⇒ 命令摘要不可重算 ⇒ 预检卡住。
+    """
+    out: dict[str, list[dict[str, Any]]] = {}
+    for item in load_actions(configured):
+        name = item.get("action_id")
+        if not name:
+            continue
+        schema = item.get("params_schema")
+        fields = schema.get("fields") if isinstance(schema, Mapping) else None
+        out[str(name)] = [dict(one) for one in fields] if isinstance(fields, list) else []
+    return out
+
+
 def draft_spec(name: str, configured: str | None = None) -> dict[str, Any] | None:
     """起草所需的两格注册表字段：`risk_level`（服务端定档，⛔ 不信模型给的档位）+ `preconditions`（计划时快照）。
 
@@ -68,4 +84,8 @@ def draft_spec(name: str, configured: str | None = None) -> dict[str, Any] | Non
     if item is None or item.get("enabled") is not True:
         return None
     return {"risk_level": int(item.get("risk_level") or 0),
-            "preconditions": [str(one) for one in item.get("preconditions") or []]}
+            # 🔴 MO-M7q（7f-I）：计划行的 `preconditions` 必须是 **JSON 对象**（键 = 条件名）——
+            # 摘要函数 `ops_compute_command_digest` 的 v1 编码要求 field 6 顶层为 OBJECT（数组 ⇒ SIGNAL
+            # 「params/preconditions 顶层必须是 JSON 对象」），且 `OpsRepairPlanController.parseJsonList`
+            # 本就带对象分支（`{k:v}` → `[{name,value}]`）。值 = 计划时「已声明」标记（true）。
+            "preconditions": {str(one): True for one in item.get("preconditions") or []}}
