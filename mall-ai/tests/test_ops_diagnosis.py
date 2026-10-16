@@ -1779,3 +1779,51 @@ def test_strip_extra_keys_removes_only_contract_foreign_keys() -> None:
         keep=frozenset({"followup_request"}))
     assert "followup_request" in kept, "准许的附加字段不得被剥"
     assert ops_state.OpsDiagnosis.model_validate({k: v for k, v in kept.items() if k != "followup_request"})
+
+
+def test_normalize_accepts_key_write_variants_and_enum_case() -> None:
+    """🔴 MO-Q7b（(乙) 余半）：**只做同一字段的写法变体** —— 驼峰键名（`taskId`→`task_id`）+ 枚举**大小写**；
+    ⛔ 边界照旧：**不做同义映射 / 不把非法枚举救回来**（归一后仍非法 ⇒ 仍拒）。
+    """
+    # ① 驼峰键名 + 小写域码：TaskPlan/TaskSpec
+    plan = ops_state.strip_extra_keys(
+        {"tasks": [{"taskId": "a-1", "domain": "a", "objective": "x", "toolHints": []}], "rationale": "r"},
+        ops_state.TaskPlan, list_fields={"tasks": ops_state.TaskSpec})
+    spec = ops_state.TaskPlan.model_validate(plan).tasks[0]
+    assert spec.task_id == "a-1", "taskId 应被认成 task_id"
+    assert spec.domain == "A", "小写域码应归一成 A"
+    assert spec.tool_hints == [], "toolHints 应被认成 tool_hints"
+
+    # ② 枚举大小写：state(SUPPORTED→supported) / risk_hint(l2→L2) + 驼峰键 supportingEvidenceIds
+    doc = ops_state.strip_extra_keys(
+        {"incidentType": "t", "hypotheses": [{"id": "H1", "statement": "s", "owner": "order",
+                                              "state": "SUPPORTED", "supportingEvidenceIds": [7],
+                                              "contradicting_evidence_ids": [], "why": "w"}],
+         "missing_evidence": [], "recommended_action": None, "recommended_params": {},
+         "riskHint": "l2", "confidence": 0.5},
+        ops_state.OpsDiagnosis, list_fields={"hypotheses": ops_state.HypothesisVerdict},
+        keep=frozenset({"followup_request"}))
+    dx = ops_state.OpsDiagnosis.model_validate(doc)
+    assert dx.hypotheses[0].state == "supported", "SUPPORTED 应只改大小写成 supported"
+    assert dx.hypotheses[0].supporting_evidence_ids == [7], "supportingEvidenceIds 应被认成 supporting_evidence_ids"
+    assert dx.risk_hint == "L2", "l2 应归一成 L2"
+    assert dx.incident_type == "t", "incidentType 应被认成 incident_type"
+
+    # ③ ⛔ 边界：非法枚举**不救** —— 归一后仍非法 ⇒ 照旧拒（离 (丙) 只差一步的那条线）
+    bad = ops_state.strip_extra_keys(
+        {"incidentType": "t", "hypotheses": [{"id": "H1", "statement": "s", "owner": "order",
+                                              "state": "EXCLUDED", "supporting_evidence_ids": [],
+                                              "contradicting_evidence_ids": [], "why": "w"}],
+         "missing_evidence": [], "recommended_action": None, "recommended_params": {},
+         "risk_hint": "L2", "confidence": 0.5},
+        ops_state.OpsDiagnosis, list_fields={"hypotheses": ops_state.HypothesisVerdict})
+    with pytest.raises(ValidationError):
+        ops_state.OpsDiagnosis.model_validate(bad)
+
+    # ④ ⛔ 边界：缺失的必需键**不替模型补**（写法变体只认「同一个字段」，不认「像另一个字段」）
+    missing = ops_state.strip_extra_keys(
+        {"tasks": [{"domain": "A", "objective": "x", "tool_hints": []}], "rationale": "r"},
+        ops_state.TaskPlan, list_fields={"tasks": ops_state.TaskSpec})
+    with pytest.raises(ValidationError):
+        ops_state.TaskPlan.model_validate(missing)
+

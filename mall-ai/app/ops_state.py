@@ -174,30 +174,69 @@ class EvidenceRef:
     domain: str
 
 
+#: 枚举字段的**大小写归一方向**（🔴 MO-Q7b：只改大小写、⛔ 不改词；归一后仍非法 ⇒ 照旧拒）
+_ENUM_CASE: dict[tuple[type[BaseModel], str], str] = {
+    (TaskSpec, "domain"): "upper",
+    (InvestigationResult, "domain"): "upper",
+    (HypothesisVerdict, "state"): "lower",
+    (OpsDiagnosis, "risk_hint"): "upper",
+}
+
+
+def _field_variants(model: type[BaseModel]) -> dict[str, str]:
+    """字段名的**写法变体**索引（去掉下划线后小写 ⇒ 真字段名）；一变体命中多字段 ⇒ 弃（⛔ 不猜）。"""
+    idx: dict[str, str] = {}
+    dup: set[str] = set()
+    for name in model.model_fields:
+        key = name.replace("_", "").lower()
+        if key in idx and idx[key] != name:
+            dup.add(key)
+        idx.setdefault(key, name)
+    for key in dup:
+        idx.pop(key, None)
+    return idx
+
+
+def _case_normalize(value, direction: str | None):
+    """只对字符串做大小写归一（⛔ 不改词、⛔ 不换词）。"""
+    if direction is None or not isinstance(value, str):
+        return value
+    return value.upper() if direction == "upper" else value.lower()
+
+
 def strip_extra_keys(payload: dict, model: type[BaseModel], *,
                      list_fields: Mapping[str, type[BaseModel]] | None = None,
                      keep: frozenset[str] = frozenset()) -> dict:
-    """**保守版归一（MO-Q7 的 (乙)）**：只把「不在契约里的键」剥掉，其余一律不动。
+    """**保守版归一（MO-Q7 的 (乙) → MO-Q7b 补齐余半）**：① 剥掉契约外的键；② 把**同一字段的写法变体**
+    认回来（键名去下划线后大小写无关：`taskId`→`task_id`、`supportingEvidenceIds`→`supporting_evidence_ids`）；
+    ③ 按 `_ENUM_CASE` 对枚举字段做**大小写**归一（`SUPPORTED`→`supported`、`l2`→`L2`）。
 
-    🔴 为什么只做这一件事：真模型偶尔多带一两个自造键（如 hypotheses 元素里多一个 `description`），
-    而本仓的模型全是 `extra="forbid"` ⇒ 那会让**整份输出被拒**（连必需字段齐全的那些也一起废掉）。
-    剥键保住"必需字段齐全"的输出；⛔ 但**值一律不动**（枚举非法 / 类型不对 ⇒ 仍拒），
-    ⛔ 也**不替模型补**缺失的必需键（补=猜）。
+    🔴 为什么：真模型偶尔多带自造键（本仓模型全是 `extra="forbid"` ⇒ 整份被拒），也偶尔把键名写成驼峰、
+    枚举写成大小写变体 —— 后两者是**同一个字段的写法变体**，认回来即可保住"必需字段齐全"的输出。
+    ⛔ **边界（照旧 —— 离 Q7 明否的 (丙) 只差一步的那条线）**：不做**同义/语义映射**（`excluded` 这类非法枚举
+    归一后仍非法 ⇒ **仍拒**，⛔ 不把产品缺陷伪装成正常）、⛔ 不替模型补缺失的必需键（补=猜）。
 
-    :param model: 顶层契约模型（以其字段名做白名单）
-    :param list_fields: `{字段名: 元素模型}` —— 只对**列表元素**再剥一层
-    :param keep: 额外允许保留的键（如 analyst 准许附加的 `followup_request`）
+    :param model: 顶层契约模型（以其字段名做白名单 + 写法变体索引）
+    :param list_fields: `{字段名: 元素模型}` —— 只对**列表元素**再走一层同一规则
+    :param keep: 额外允许保留的键（如 analyst 准许附加的 `followup_request`；⛔ 不走变体索引）
     """
-    allowed = set(model.model_fields) | set(keep)
-    out = {k: v for k, v in payload.items() if k in allowed}
+    allowed = set(model.model_fields)
+    variants = _field_variants(model)
+    enum_case = {f: d for (m, f), d in _ENUM_CASE.items() if m is model}
+    out: dict = {}
+    for k, v in payload.items():
+        if k in allowed or k in keep:
+            name = k
+        else:
+            name = variants.get(k.replace("_", "").lower())
+            if name is None:
+                continue                      # 契约外且不是任何字段的写法变体 ⇒ 剥掉
+        out[name] = _case_normalize(v, enum_case.get(name))
     for field, item_model in (list_fields or {}).items():
         rows = out.get(field)
         if isinstance(rows, list):
-            item_allowed = set(item_model.model_fields)
-            out[field] = [
-                {k: v for k, v in row.items() if k in item_allowed} if isinstance(row, dict) else row
-                for row in rows
-            ]
+            out[field] = [strip_extra_keys(row, item_model) if isinstance(row, dict) else row
+                          for row in rows]
     return out
 
 
