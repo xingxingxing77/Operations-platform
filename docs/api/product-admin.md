@@ -187,3 +187,34 @@
 
 **为什么这套口径不新造**：分类 `update()` 里批298 已经写了「键在才动、键不在不碰」，商品侧是 `replaceOnlyWhenSubmitted`（T-42），本批只是把同一把刀补到**删除**与**券**这两个还没吃到它的口上。
 🟡 **仍未证的一格**：分类/品牌删除与「同时有人把商品挪进来」之间的并发窗口是先查后改 —— 要把守卫写进 SQL 的 WHERE 需要新 DAO 方法，登记为独立一件（⛔ 不借机做）。
+
+## SKU 账面只读对账 `/internal/stock/anomalies`（批15 拍板 #5；🔴 MO-M11-6a 扩成**双向**）
+
+`GET /internal/stock/anomalies?limit=`（`X-Mall-Internal-Token` 守卫，`limit` 上界 = `MAX_ANOMALY_ROWS`）——
+巡检用的只读口，一行 = 一个账面与「Σ在途」对不上的 SKU。`anomaly` 列三种标签（可逗号拼接）：
+
+| 标签 | 判据 | 说明 |
+|---|---|---|
+| `negative_lock` | `IFNULL(lock_stock,0) < 0` | 改前无守卫 SQL 留下的一手证据（种子 sku 98 = `-24` / sku 102 = `-8` **硬跳过、不清洗**） |
+| `negative_sellable` | `stock - lock_stock < 0` | 可售量为负 —— 方向是**超卖**（凭空多出库存） |
+| `lock_drift` | 🆕 `lock_stock >= 0` 且 `sellable >= 0` 且 `lock_stock <> Σ在途` | 锁定值与「未支付未取消」的在途单量**对不上**（含 `lock_stock=0` 而 Σ在途 `>0` 的**欠锁**一侧，故谓"双向"） |
+
+**Σ在途 口径（唯一真源，落点 `dao/PmsSkuStockDao.xml#selectStockAnomalies` 的 LEFT JOIN 子查询）**：
+`Σ(oms_order_item.product_quantity)`，条件 = 该行所属 `oms_order.status = 0` 且 `IFNULL(oms_order.delete_status,0) = 0`，
+按 `product_sku_id` 分组。🔴 **普通单与秒杀单一并覆盖** —— 秒杀下单同样落 `oms_order`/`oms_order_item`
+（`SeckillOrderWriter.java:107-108`）⇒ 无需第二张表、也无需拼 Redis。
+**两条口径边界（刻意）**：① `lock_stock < 0` 的行**不**叠加 `lock_drift`（否则会掩盖证据行）；
+② `sellable < 0` 的行也不叠加 ⇒ 既有两类标签的读数**逐字不变**。
+
+**读数（2026-10-17 现库 `cm-mysql.mall`，MO-M11-6a 当场实测）**：恰 **6 行** —— `98`（85/-24）、`102`（99/-8）、
+`103`（99/-8）、`106`（99/-8）全 `negative_lock`（🔴 **全部来自种子** `document/sql/mall.sql:1682/1686/1687/1690`）；
+`110`（lock=5）与 `229`（lock=2）为 **`lock_drift`**（两者种子 `lock_stock` 均为 `0` ⇒ **运行期漂移**，真·账实不符）。
+🟠 清洗归**受控写口**（M11-6 写半）+ 用户处置；本口仍**只读**（`PmsSkuStockServiceImpl.anomalies` 注释：
+「这里没有、也不该有『顺手把 lock_stock 改对』的写方法」）。
+⚠️ 下游 **C1 检测器**（`ops_rules.py:148`，`source=http`）**复用本口** ⇒ 扩口后 `110/229` 会被 C1 报成
+`STOCK_LOCK_LEDGER_MISMATCH` 事件（C1 仍 `tier=READ-ONLY / repairable=False` ⇒ **只看得见、不起草修复**）。
+
+**判据**：`ProductUpdateGuardIT#reconcileEndpointIsGuardedAndReadOnly` —— 无凭据 401 / 三类标签各断言 / 干净行不混入 / 报完账面原样；
+**两发变异各恰红 1**（M1 摘掉 WHERE 里扩口那半 ⇒ `Expected size: 1 but was: 0`；M2 摘掉 `lock_drift` 标签那半 ⇒ `expected: "lock_drift"`），
+两刀按字节还原 `sha256 93058ef9…5306` 全等 + 复跑绿 **4/0/0/0**；门禁 **614 不变**。
+（`logs/` 已停用 ⇒ 取证落在 `Plan1/AUTOPILOT_STATE.md` §3 + 队列 `cursor` 注记 + 本条。）

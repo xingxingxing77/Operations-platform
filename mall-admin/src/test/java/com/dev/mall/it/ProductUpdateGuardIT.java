@@ -76,6 +76,8 @@ class ProductUpdateGuardIT {
     private static final long SKU_C = 997_103L;
     private static final long SKU_NEG_LOCK = 997_105L;
     private static final long SKU_NEG_SELLABLE = 997_106L;
+    // MO-M11-6a：双向对账新增的夹具行 —— lock_stock>0 而名下**无**在途单 ⇒ Σ在途=0 ⇒ 必须报 lock_drift
+    private static final long SKU_DRIFT = 997_107L;
     private static final long LADDER_1 = 997_201L;
     private static final long LADDER_2 = 997_202L;
     private static final long FULL_REDUCTION_1 = 997_211L;
@@ -86,7 +88,8 @@ class ProductUpdateGuardIT {
     // ⇒ 摘掉那两处守卫判据照样全绿（§6.2 变异证明要抓的正是这种"装了没人钉"）
     private static final long SUBJECT_REL_1 = 997_241L;
     private static final long PREF_AREA_REL_1 = 997_251L;
-    private static final String ALL_SKU_IDS = SKU_A + "," + SKU_B + "," + SKU_C + "," + SKU_NEG_LOCK + "," + SKU_NEG_SELLABLE;
+    private static final String ALL_SKU_IDS = SKU_A + "," + SKU_B + "," + SKU_C + "," + SKU_NEG_LOCK
+            + "," + SKU_NEG_SELLABLE + "," + SKU_DRIFT;
 
     @Autowired
     private MockMvc mockMvc;
@@ -109,12 +112,17 @@ class ProductUpdateGuardIT {
                 "INSERT INTO pms_product (id, name, product_sn, price, stock, delete_status, publish_status, sub_title)"
                         + " VALUES (" + PRODUCT_ID + ", 'IT-T42-probe', 'IT-SN-997001', 99.00, 300, 0, 1, 'it fixture')",
                 "INSERT INTO pms_sku_stock (id, product_id, sku_code, price, stock, lock_stock) VALUES"
-                        + " (" + SKU_A + ", " + PRODUCT_ID + ", 'IT-SKU-997101', 99.00, 10, 2),"
+                        // 🔴 MO-M11-6a：SKU_A 的 lock_stock 由 2 改 0 —— 对账口现在会报「lock_stock ≠ Σ在途」，
+                        //    而本夹具没有任何在途单（Σ在途=0）⇒ 原值 2 会让这条「干净行」被报成 lock_drift。
+                        //    改成 0 让它真干净；drift 那一档改由下面新增的 SKU_DRIFT 承重。
+                        + " (" + SKU_A + ", " + PRODUCT_ID + ", 'IT-SKU-997101', 99.00, 10, 0),"
                         + " (" + SKU_B + ", " + PRODUCT_ID + ", 'IT-SKU-997102', 99.00, 20, 0),"
                         + " (" + SKU_C + ", " + PRODUCT_ID + ", 'IT-SKU-997103', 99.00, 30, 0),"
                         // 两条刻意造坏的账面行，给只读对账接口用（形状照种子库 sku 98 的 -24 与「锁得比库存多」那种）
                         + " (" + SKU_NEG_LOCK + ", " + PRODUCT_ID + ", 'IT-SKU-NEGLOCK', 99.00, 10, -5),"
-                        + " (" + SKU_NEG_SELLABLE + ", " + PRODUCT_ID + ", 'IT-SKU-NEGSELL', 99.00, 1, 10)",
+                        + " (" + SKU_NEG_SELLABLE + ", " + PRODUCT_ID + ", 'IT-SKU-NEGSELL', 99.00, 1, 10),"
+                        // 🔴 MO-M11-6a 新增：lock_stock=3 而名下无在途单 ⇒ Σ在途=0 ⇒ 双向对账的「另一侧」必须报出来
+                        + " (" + SKU_DRIFT + ", " + PRODUCT_ID + ", 'IT-SKU-DRIFT', 99.00, 10, 3)",
                 "INSERT INTO pms_product_ladder (id, product_id, `count`, discount, price) VALUES"
                         + " (" + LADDER_1 + ", " + PRODUCT_ID + ", 2, 0.80, 79.20),"
                         + " (" + LADDER_2 + ", " + PRODUCT_ID + ", 5, 0.70, 69.30)",
@@ -131,7 +139,7 @@ class ProductUpdateGuardIT {
                 "INSERT INTO cms_prefrence_area_product_relation (id, prefrence_area_id, product_id) VALUES"
                         + " (" + PREF_AREA_REL_1 + ", 1, " + PRODUCT_ID + ")");
         assertThat(count("SELECT COUNT(*) FROM pms_sku_stock WHERE product_id = " + PRODUCT_ID))
-                .as("前置：夹具 SKU 必须是 5 行").isEqualTo(5);
+                .as("前置：夹具 SKU 必须是 6 行（MO-M11-6a 加了一行 lock_drift）").isEqualTo(6);
         assertThat(count("SELECT COUNT(*) FROM pms_product_ladder WHERE product_id = " + PRODUCT_ID))
                 .as("前置：阶梯 2 行").isEqualTo(2);
         assertThat(count("SELECT COUNT(*) FROM cms_subject_product_relation WHERE product_id = " + PRODUCT_ID))
@@ -215,7 +223,7 @@ class ProductUpdateGuardIT {
                 .as("阳性对照：提交的那条 SKU 真被更新").isEqualTo("12/98.00");
         // 🔴 三条反证：没提交的三类必须原样在
         assertThat(count("SELECT COUNT(*) FROM pms_sku_stock WHERE product_id = " + PRODUCT_ID))
-                .as("🔴 只提交 1 条 SKU 不得删掉另外 4 条（改前只剩 1 条）").isEqualTo(5);
+                .as("🔴 只提交 1 条 SKU 不得删掉另外 5 条（改前只剩 1 条；MO-M11-6a 起夹具共 6 行）").isEqualTo(6);
         assertThat(count("SELECT COUNT(*) FROM pms_product_ladder WHERE product_id = " + PRODUCT_ID))
                 .as("🔴 没提交阶梯 ⇒ 2 行不许清零").isEqualTo(2);
         assertThat(count("SELECT COUNT(*) FROM pms_product_full_reduction WHERE product_id = " + PRODUCT_ID))
@@ -320,7 +328,19 @@ class ProductUpdateGuardIT {
         assertThat(negLockSkuIds).as("lock_stock<0 的那行必须被报出来").hasSize(1);
         assertThat(negSellSkuIds).as("可售量<0 的那行必须被报出来").hasSize(1);
         assertThat(negLockAnomaly.get(0)).isEqualTo("negative_lock");
-        assertThat(negSellAnomaly.get(0)).isEqualTo("negative_sellable");
+        assertThat(negSellAnomaly.get(0)).as("🔴 MO-M11-6a：可售为负的行**不**叠加 lock_drift（口径边界，逐字不变）")
+                .isEqualTo("negative_sellable");
+
+        // 🔴 MO-M11-6a 双向的另一侧：lock_stock>0 而 Σ在途=0 ⇒ 必须报 lock_drift（且 Σ在途 读数一并回）
+        List<Integer> driftSkuIds = JsonPath.read(body, "$.data[?(@.skuId == " + SKU_DRIFT + ")].skuId");
+        List<String> driftAnomaly = JsonPath.read(body, "$.data[?(@.skuId == " + SKU_DRIFT + ")].anomaly");
+        List<Integer> driftLock = JsonPath.read(body, "$.data[?(@.skuId == " + SKU_DRIFT + ")].lockStock");
+        List<Integer> driftInflight = JsonPath.read(body, "$.data[?(@.skuId == " + SKU_DRIFT + ")].inflight");
+        assertThat(driftSkuIds).as("lock_stock 与 Σ在途 不等的行必须被报出来").hasSize(1);
+        assertThat(driftAnomaly.get(0)).isEqualTo("lock_drift");
+        assertThat(driftLock.get(0)).as("该行 lock_stock = 3").isEqualTo(3);
+        assertThat(driftInflight.get(0)).as("Σ在途 读数一并回（=0）").isZero();
+
         List<Integer> cleanSkuIds = JsonPath.read(body, "$.data[?(@.skuId == " + SKU_A + ")].skuId");
         assertThat(cleanSkuIds).as("🔴 反面：账面正常的行不许混进来（否则这接口只是把全表抄一遍）").isEmpty();
 

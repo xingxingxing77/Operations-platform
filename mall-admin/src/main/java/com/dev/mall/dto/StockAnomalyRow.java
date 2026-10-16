@@ -26,6 +26,8 @@ public class StockAnomalyRow {
     private Integer lockStock;
     @Schema(title = "可售量 = stock - lock_stock")
     private Integer sellable;
-    @Schema(title = "异常种类：negative_lock / negative_sellable，两种都中就逗号拼接")
+    @Schema(title = "Σ在途 = 该 SKU 名下未支付未取消（status=0 且 delete_status=0）的订单行量之和（MO-M11-6a）")
+    private Integer inflight;
+    @Schema(title = "异常种类：negative_lock / negative_sellable / lock_drift，多种都中就逗号拼接")
     private String anomaly;
 }

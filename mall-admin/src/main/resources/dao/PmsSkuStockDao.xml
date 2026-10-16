@@ -46,22 +46,45 @@
     <!-- 🔴 只读对账（批15 拍板 #5）：可售量 = stock - lock_stock ⇒ lock_stock 为负、或可售量为负，都是账面已坏。
          本仓刻意**不给后台「直接改锁定库存」的写入口**（那等于把 T-24/T-31 重新请回来），
          所以这里只有一条 SELECT：让人看见，不负责清洗 —— 种子库 sku 98 的 -24、sku 102 的 -8 是改前无守卫 SQL 的一手证据。
-         IFNULL 不可省：这两列可空，NULL 参与比较会把整行藏掉（三值逻辑），而"读不出来"正是对账接口最坏的失效。 -->
+         IFNULL 不可省：这两列可空，NULL 参与比较会把整行藏掉（三值逻辑），而"读不出来"正是对账接口最坏的失效。
+
+         🔴 MO-M11-6a 把本口**扩成双向**：原来只报「账面已坏到负数」那一侧（lock_stock < 0 / 可售 < 0），
+         现在同时报**另一侧** —— lock_stock 与 Σ在途**不相等**（`lock_drift`）。Σ在途 口径 = 该 SKU 名下
+         「未支付未取消」的订单行量之和：`oms_order_item JOIN oms_order` 且 `status=0 AND delete_status=0`，
+         按 `product_sku_id` 求和（秒杀单同样落 `oms_order`/`oms_order_item` ⇒ 一并覆盖，见 `SeckillOrderWriter:107-108`）。
+         两条口径边界（刻意）：① 负值行**不**叠加 `lock_drift`（`lock_stock >= 0` 守在前）⇒ 既有 `negative_lock`/
+         `negative_sellable` 读数逐字不变；② 可售已为负的行也不叠加（`sellable >= 0` 守在前）。
+         🔴 本口仍**只读**：`lock_drift` 让人看见账实不符，清洗归受控写口（M11-6 写半）与用户处置。 -->
     <select id="selectStockAnomalies" resultType="com.dev.mall.dto.StockAnomalyRow">
-        SELECT id                                          AS skuId,
-               product_id                                  AS productId,
-               sku_code                                    AS skuCode,
-               stock                                       AS stock,
-               IFNULL(lock_stock, 0)                       AS lockStock,
-               IFNULL(stock, 0) - IFNULL(lock_stock, 0)    AS sellable,
+        SELECT s.id                                          AS skuId,
+               s.product_id                                  AS productId,
+               s.sku_code                                    AS skuCode,
+               s.stock                                       AS stock,
+               IFNULL(s.lock_stock, 0)                       AS lockStock,
+               IFNULL(s.stock, 0) - IFNULL(s.lock_stock, 0)  AS sellable,
+               IFNULL(f.inflight, 0)                         AS inflight,
                TRIM(TRAILING ',' FROM CONCAT(
-                       IF(IFNULL(lock_stock, 0) &lt; 0, 'negative_lock,', ''),
-                       IF(IFNULL(stock, 0) - IFNULL(lock_stock, 0) &lt; 0, 'negative_sellable', '')
-                   ))                                      AS anomaly
-        FROM pms_sku_stock
-        WHERE IFNULL(lock_stock, 0) &lt; 0
-           OR IFNULL(stock, 0) - IFNULL(lock_stock, 0) &lt; 0
-        ORDER BY id
+                       IF(IFNULL(s.lock_stock, 0) &lt; 0, 'negative_lock,', ''),
+                       IF(IFNULL(s.stock, 0) - IFNULL(s.lock_stock, 0) &lt; 0, 'negative_sellable,', ''),
+                       IF(IFNULL(s.lock_stock, 0) &gt;= 0
+                          AND IFNULL(s.stock, 0) - IFNULL(s.lock_stock, 0) &gt;= 0
+                          AND IFNULL(s.lock_stock, 0) &lt;&gt; IFNULL(f.inflight, 0), 'lock_drift', '')
+                   ))                                        AS anomaly
+        FROM pms_sku_stock s
+        LEFT JOIN (
+            SELECT i.product_sku_id        AS sku_id,
+                   SUM(i.product_quantity) AS inflight
+            FROM oms_order_item i
+            JOIN oms_order o ON o.id = i.order_id
+            WHERE o.status = 0 AND IFNULL(o.delete_status, 0) = 0
+            GROUP BY i.product_sku_id
+        ) f ON f.sku_id = s.id
+        WHERE IFNULL(s.lock_stock, 0) &lt; 0
+           OR IFNULL(s.stock, 0) - IFNULL(s.lock_stock, 0) &lt; 0
+           OR (IFNULL(s.lock_stock, 0) &gt;= 0
+               AND IFNULL(s.stock, 0) - IFNULL(s.lock_stock, 0) &gt;= 0
+               AND IFNULL(s.lock_stock, 0) &lt;&gt; IFNULL(f.inflight, 0))
+        ORDER BY s.id
         LIMIT #{limit}
     </select>
     <!-- 批22 · 显式删除单条 SKU。守卫必须在 WHERE 里（见 Dao 注释：先查再删会给并发下单留窗口）。
