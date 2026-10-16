@@ -163,4 +163,48 @@ public interface OpsReconcileService {
      *                订单不存在 ⇒ 404 {@code ORDER_NOT_FOUND}
      */
     StockDeltaOutcome inspectOrderStockDelta(Long orderId);
+
+    /**
+     * 券额度守恒复算结果（L2 动作 {@code reconcile_coupon_quota} 的补发/回收半，MO-D104-3c）。
+     *
+     * <p>🔴 前后两组的 {@code quotaTotal}（= {@code count + receive_count}）<b>必须逐值相等</b> ——
+     * 这一对就是注册表 {@code verifier} 那句「额度守恒」的可读数形态，⛔ 别只用 {@code result} 一个词交账。
+     */
+    class CouponQuotaOutcome {
+        /** {@code RECONCILED}（本次真回写）/ {@code ALREADY_CONSISTENT}（0 行、非异常）。 */
+        public String result;
+        public Long couponId;
+        public Integer countBefore;
+        public Integer receiveBefore;
+        /** 真源：这张券在 {@code sms_coupon_history} 里实际几条。 */
+        public Integer historyRows;
+        public Integer countAfter;
+        public Integer receiveAfter;
+        public Integer quotaTotalBefore;
+        public Integer quotaTotalAfter;
+        public Integer updatedRows;
+        public String outcomeCode;
+    }
+
+    /**
+     * 执行一次「券额度补发/回收」（L2 动作 {@code reconcile_coupon_quota}，MO-D104-3c）。
+     *
+     * <p><b>要修的是哪一种账</b>：领取链路是「{@code count-1 / receive_count+1} + 落一条 history」三件事，
+     * 而这三件事没有跨语句原子性保证（{@code decreaseCount} 成功、{@code insertHistoryIfQuotaLeft} 被 per_limit
+     * 挡下 ⇒ 名额扣了但没领出去）。复算的<b>真源只能是 history 的行数</b>：⛔ 拿账面 {@code receive_count}
+     * 去"复算"账面，任何偏差都恒等于 0，那枚口就是假的。
+     *
+     * <p><b>方向</b>：{@code drift = receive_count - historyRows}。{@code >0} 账面多记了领取 ⇒ 名额被白占 ⇒
+     * <b>补发</b>（{@code count+drift}）；{@code <0} 有人绕过守卫领走了 ⇒ <b>回收</b>（{@code count+drift} 自然变小）。
+     * 两支合起来是「守恒」：两列同笔写、方向相反 ⇒ 总额不变。
+     *
+     * <p>🔴 回收不许把剩余名额打成负数（那等于凭空多出一个发券口子）⇒ 服务层预检 + SQL 里 {@code nextCount >= 0}
+     * 第二道，与 {@code rollbackCountsOnHistoryDelete} 的 {@code GREATEST} 夹逼同口径。
+     *
+     * <p>⚪ 与 {@code reconcile_stock_lock_ledger}（D104-1）同形：目标是券模板行不是订单 ⇒ ⛔ 不套订单粒度的
+     * {@code ops_lock_execution_auth}；受控 = {@code /internal/**} 前缀门 + {@code mall.ops.enabled} 门控 + SQL 守卫。
+     *
+     * @param couponId 请求体 {@code coupon_id}；{@code null}/&lt;1 ⇒ 409；模板不存在 ⇒ 404 {@code COUPON_NOT_FOUND}
+     */
+    CouponQuotaOutcome reconcileCouponQuota(Long couponId);
 }

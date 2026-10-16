@@ -290,6 +290,74 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         return out;
     }
 
+    /**
+     * MO-D104-3c：券额度补发/回收（守恒回写）。
+     *
+     * <p>🔴 真源只有一个：{@code sms_coupon_history} 的行数。⛔ 拿账面 {@code receive_count} 复算账面会恒等 0。
+     * 两列<b>同笔</b>写、方向相反 ⇒ {@code count + receive_count} 恒定，这一对前后相等就是注册表
+     * {@code verifier} 要的「额度守恒」的可读数形态。
+     *
+     * <p>⚪ 与 2c 那条同口径：方法体只有<b>一枚</b> UPDATE ⇒ 没有可观察的半截现场（MySQL 单语句原子），
+     * 读-写之间的窗口由 CAS 双列现值挡，⛔ 不为此再造第二枚写点。
+     */
+    @Override
+    public com.dev.mall.portal.service.OpsReconcileService.CouponQuotaOutcome reconcileCouponQuota(Long couponId) {
+        if (couponId == null) {
+            throw new Rejected(409, "PRECONDITION_FAILED", List.of("COUPON_ID_REQUIRED"), "缺 coupon_id");
+        }
+        if (couponId < 1) {
+            throw new Rejected(409, "PRECONDITION_FAILED", List.of("COUPON_ID_INVALID"), "coupon_id 必须 >= 1：" + couponId);
+        }
+        Map<String, Object> book = portalCouponDao.selectCouponQuotaBook(couponId);
+        if (book == null) {
+            throw new Rejected(404, "COUPON_NOT_FOUND", List.of("COUPON_NOT_FOUND"), "券模板不存在：" + couponId);
+        }
+        int count = ((Number) book.get("count")).intValue();
+        int receive = ((Number) book.get("receive_count")).intValue();
+        int history = portalCouponDao.countCouponHistoryByCoupon(couponId);
+        int drift = receive - history;
+
+        com.dev.mall.portal.service.OpsReconcileService.CouponQuotaOutcome out =
+                new com.dev.mall.portal.service.OpsReconcileService.CouponQuotaOutcome();
+        out.couponId = couponId;
+        out.countBefore = count;
+        out.receiveBefore = receive;
+        out.historyRows = history;
+        out.quotaTotalBefore = count + receive;
+        if (drift == 0) {
+            // 已一致 ⇒ 不写、0 行（重复调用就落在这里，注册表 idempotency_scope 靠它）
+            out.result = "ALREADY_CONSISTENT";
+            out.outcomeCode = out.result;
+            out.countAfter = count;
+            out.receiveAfter = receive;
+            out.updatedRows = 0;
+            out.quotaTotalAfter = count + receive;
+            return out;
+        }
+        int nextCount = count + drift;
+        if (nextCount < 0) {
+            // 回收量超过剩余名额 ⇒ 拒（宁可账面不动，也不许出现负剩余 = 凭空多出一个发券口子）
+            throw new Rejected(409, "PRECONDITION_FAILED", List.of("QUOTA_RECLAIM_EXCEEDS_REMAINING"),
+                    "要回收的名额 " + (-drift) + " 超过剩余 " + count + "，不回写：coupon_id=" + couponId
+                            + "（账面 receive_count=" + receive + " 而 history 只有 " + history + " 条，缺口补不平）");
+        }
+        int rows = portalCouponDao.casReconcileCouponQuota(couponId, count, receive, nextCount, history);
+        if (rows == 0) {
+            throw new Rejected(409, "CONCURRENT_STATE_CHANGE", List.of("CAS_ZERO_ROW"),
+                    "额度账在读取后被改动，本次不回写：coupon_id=" + couponId
+                            + "，读到 " + count + "/" + receive);
+        }
+        out.result = "RECONCILED";
+        out.outcomeCode = out.result;
+        out.countAfter = nextCount;
+        out.receiveAfter = history;
+        out.updatedRows = rows;
+        out.quotaTotalAfter = nextCount + history;
+        LOGGER.warn("MallOps 券额度守恒回写 coupon_id:{} count {} -> {} receive {} -> {} history:{} 总额 {} -> {}",
+                couponId, count, nextCount, receive, history, history, out.quotaTotalBefore, out.quotaTotalAfter);
+        return out;
+    }
+
     // ------------------------------------------------------------------ 授权 / 回执 / 复查
 
     /**

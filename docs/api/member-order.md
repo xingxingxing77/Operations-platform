@@ -675,3 +675,13 @@ C 端**不可达**（`/internal/**` 前缀不经网关对外），登记在本�
 | `published_at` | 恒 NULL，而 portal 的 `ObjectMapper` 是 `Include.NON_NULL`（`config/JacksonConfig.java:29`）⇒ **这个键在 JSON 里整条不出现**。这就是「第一跳不投 MQ」的读数形态，relay 落地后它才会出现 |
 | 权限面 | 🔴 `ops_reader` / `ops_writer` 对 `ops_trade_event` **零授权**（7b 的 T6 现证：表级/列级/库级各 0 行）⇒ 台账的读法只有这一条 HTTP 口，走的是 portal 自己的应用账号；⛔ 别为省这枚端点给 ops 账号放权 |
 | 判据 | `TradeEventReadApiIT`（portal，5 格：R1 H2 转实非空 + 阳性对照、R2 入账行结构化可读、R3 内部凭据门（缺/错/对三档同请求）、R4 `mall.ops.enabled` 门控声明、R5 参数边界与 limit 截断）；mall-ai 侧 `tests/test_ops_trade_events_tool.py`（11 格） |
+
+## 券额度补发/回收口 `POST /internal/ops/reconcile/coupon-quota`（MO-D104-3c，2026-10-17）
+
+- **管的账**：领取链路是三件事 —— `decreaseCount`（`count-1 / receive_count+1`）+ `insertHistoryIfQuotaLeft`（限领守卫可能挡下）+ 落一条 `sms_coupon_history`。三件事没有跨语句原子性 ⇒ 会出现「名额扣了而 history 没落」或反之。这一口把两列拉回**同一个真源**：`receive_count := COUNT(history where coupon_id=?)`，而 `count` 反向补/收同样的量。
+- 🔴 **真源只有一个：`sms_coupon_history` 的行数。⛔ 不许拿账面 `receive_count` 复算账面** —— 那样任何偏差恒等于 0，这枚口就是假的。
+- **方向与守恒**：`drift = receive_count - historyRows`。`>0` ⇒ 名额被白占 ⇒ **补发** `count+drift`；`<0` ⇒ 有人绕过守卫领走 ⇒ **回收**。两列**同笔**写、方向相反 ⇒ **`count + receive_count` 恒定**，这一对前后相等（响应里的 `quota_total_before/after`）就是注册表 `verifier` 那句「额度守恒」的可读数形态，⛔ 只用 `result` 一个词交账不算。
+- **三道守卫**（服务层预检 + SQL 各一道，⛔ 不合并成一道）：① `drift==0 ⇒ 不写、直接 `ALREADY_CONSISTENT`、0 行`（重复调用就落这里，注册表 `idempotency_scope=coupon:{coupon_id}:quota` 靠它）；② `count+drift < 0 ⇒ 409 QUOTA_RECLAIM_EXCEEDS_REMAINING`，账面一格不动（负剩余 = 凭空多出一个发券口子，与 `rollbackCountsOnHistoryDelete` 的 `GREATEST` 夹逼同口径）；③ UPDATE 的 `WHERE` 带**双列现值** CAS，读到写之间被人领过/退过 ⇒ 0 行 ⇒ 409 `CONCURRENT_STATE_CHANGE`，⛔ 拿旧值当成功。
+- **形状**：body 只有 `coupon_id`（注册表 `params_schema` 声明的就这一枚）⇒ **偏差值不由请求体给**，运维点不出「补成几」（与 `stock-lock-ledger`/D104-1 同一口径）。`409 COUPON_ID_REQUIRED|COUPON_ID_INVALID`；`404 COUPON_NOT_FOUND`。⚪ 同族偏离照旧：目标是券模板行不是订单 ⇒ ⛔ 不套订单粒度的 `ops_lock_execution_auth`。
+- **判据**：`CouponQuotaReconcileIT` **7 格**（Testcontainers 真 MySQL，夹具号段 996_0xx，⛔ 不动现库）：①补发方向 + 守恒 ②回收方向 + 守恒 ③已一致 ⇒ 0 行账面不动（阳性对照）④**重复调用 0 行**（流程件原判据原文）⑤回收超剩余 ⇒ 拒且账面逐字不动 ⑥两列 NULL 不算偏差（`COALESCE` 那半没接线就报假偏差）⑦入参三形状。变异读数：**M0 改前形态**（本口存在但不复算 ⇒ `drift=0`）⇒ 红 **①②④⑤**；**M1 方向反** ⇒ 恰红 3（①②⑤）；**M2 摘掉负剩余预检** ⇒ 恰红 1（⑤，剩下 SQL 那道挡 ⇒ 错误码变成 `CONCURRENT_STATE_CHANGE`，证明两道各有承重）；**M3 摘掉「已一致不写」** ⇒ 恰红 3（③④⑥）。
+- ⚠️ **残余（如实登记）**：① 判据走 service 直调，**没有 HTTP 档** ⇒ `mall.ops.enabled` 门控与 `/internal/**` 令牌对它是结构级成立（本线 🟡 第 ⑪ 格）；② 注册表那枚动作今天仍写 `status: needs_api` / `status_reason: 人工补发/回收无入口` —— **这句已经过期**，但本批⛔ 没改 `document/ops/actions.yaml`（改它要与 `ActionRegistryIT` 同批，且 `enabled` 的口径跟着动，属另一件），下一棒单独点名；③ `enabled` 照旧 `false` 未翻 —— 翻它的前置缺「HTTP 档 + 审批链端到端」两格，⛔ 拿 7 格直调绿翻档就是假绿。

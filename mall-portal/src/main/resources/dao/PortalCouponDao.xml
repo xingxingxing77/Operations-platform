@@ -53,4 +53,30 @@
         WHERE order_id = #{orderId}
           AND use_status = 1
     </update>
+
+    <!-- MO-D104-3c 额度复算的两枚读：账面两列 + 真源条数。
+         COALESCE 在这儿不是装饰：这两列可为 NULL，而「NULL」与「0」在复算里必须同值，
+         否则 drift 会算出一个凭空的偏差（首次领取前 receive_count 就是 NULL）。 -->
+    <select id="selectCouponQuotaBook" resultType="java.util.LinkedHashMap">
+        SELECT COALESCE(count, 0) AS count, COALESCE(receive_count, 0) AS receive_count
+        FROM sms_coupon
+        WHERE id = #{couponId}
+    </select>
+
+    <select id="countCouponHistoryByCoupon" resultType="int">
+        SELECT COUNT(*) FROM sms_coupon_history WHERE coupon_id = #{couponId}
+    </select>
+
+    <!-- MO-D104-3c 守恒回写：两列同笔、方向相反 => count + receive_count 恒定。
+         三道守卫缺一不可：CAS 双列现值 / nextCount >= 0 / 逐 id 命中。
+         count + drift 为负 = 要回收的名额比账面上剩的多 => 0 行（宁可不动，不许超发或打成负数）。 -->
+    <update id="casReconcileCouponQuota">
+        UPDATE sms_coupon
+        SET count = #{nextCount},
+            receive_count = #{nextReceive}
+        WHERE id = #{couponId}
+          AND COALESCE(count, 0) = #{expectCount}
+          AND COALESCE(receive_count, 0) = #{expectReceive}
+          AND #{nextCount} &gt;= 0
+    </update>
 </mapper>

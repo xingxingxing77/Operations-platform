@@ -45,4 +45,37 @@ public interface PortalCouponDao {
      * @return 实际改动的行数（0 = 这一单本来没用券，或已经退过了）
      */
     int returnUsedCouponByOrder(@Param("orderId") Long orderId);
+
+    /**
+     * MO-D104-3c：读一张券模板的额度账面两列（{@code count}=剩余名额、{@code receive_count}=已领取数）。
+     * 行不存在返回 {@code null}（⛔ 不能按 0 处理：「模板不存在」与「名额为 0」是两回事）。
+     */
+    java.util.Map<String, Object> selectCouponQuotaBook(@Param("couponId") Long couponId);
+
+    /**
+     * MO-D104-3c：额度的**真源** = 这张券实际领出去几条。
+     *
+     * <p>🔴 必须数 {@code sms_coupon_history} 的行，⛔ 不许拿账面的 {@code receive_count} 当真源 ——
+     * 用账面自己复算账面，任何偏差都恒等于 0，那枚「复算口」就是假的。
+     */
+    int countCouponHistoryByCoupon(@Param("couponId") Long couponId);
+
+    /**
+     * MO-D104-3c：守恒回写（补发/回收同一枚口，方向由 {@code nextCount} 与 {@code nextReceive} 的差决定）。
+     *
+     * <p>三条守卫都在 SQL 里，⛔ 不许只留服务层那半：
+     * <ol>
+     *   <li>{@code COALESCE(count,0)=#{expectCount} AND COALESCE(receive_count,0)=#{expectReceive}}：CAS ——
+     *       只允许「从我刚读到的那一档」改出去，中间被人领过/退过就 0 行；</li>
+     *   <li>{@code #{nextCount} >= 0}：回收的名额不许把剩余打成负数（可卖量负数=凭空多出发券口子，
+     *       与 {@code rollbackCountsOnHistoryDelete} 的 {@code GREATEST} 夹逼同口径）；</li>
+     *   <li>两列**同笔**写 ⇒ {@code count + receive_count} 恒定，这就是注册表 {@code verifier} 要的「额度守恒」。</li>
+     * </ol>
+     * 返回 0 行 = 模板不存在 / 现值已变 / 会被写成负数，调用方⛔ 不许当成功。
+     */
+    int casReconcileCouponQuota(@Param("couponId") Long couponId,
+                                @Param("expectCount") Integer expectCount,
+                                @Param("expectReceive") Integer expectReceive,
+                                @Param("nextCount") Integer nextCount,
+                                @Param("nextReceive") Integer nextReceive);
 }

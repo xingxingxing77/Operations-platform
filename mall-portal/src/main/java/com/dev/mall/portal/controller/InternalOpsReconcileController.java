@@ -218,9 +218,68 @@ public class InternalOpsReconcileController {
         }
     }
 
+    /**
+     * 券额度补发/回收（受控执行，内部接口；L2 动作 {@code reconcile_coupon_quota}，MO-D104-3c）。
+     *
+     * <pre>
+     * POST /internal/ops/reconcile/coupon-quota
+     * Headers: X-Mall-Internal-Token（/internal/** 前缀门，本类不自建第二套凭据）
+     * body { "coupon_id": 996001 }
+     * → 200 {code:200, data:{result:"RECONCILED|ALREADY_CONSISTENT", coupon_id, count_before, receive_before,
+     *                        history_rows, count_after, receive_after, quota_total_before, quota_total_after,
+     *                        updated_rows, outcome_code}}
+     * → 409 {code:"PRECONDITION_FAILED|CONCURRENT_STATE_CHANGE", …}
+     * → 404 {code:"COUPON_NOT_FOUND", …}
+     * </pre>
+     *
+     * <p>🔴 偏差<b>值</b>不由请求体给：体里只有 {@code coupon_id}（注册表 {@code params_schema} 声明的就这一枚），
+     * 补多少/收多少由服务层按 {@code sms_coupon_history} 的行数复算 ⇒ 「运维指定一个数」在这个口上没有入口
+     * （与 {@code stock-lock-ledger} 同一口径，D104-1）。
+     *
+     * <p>⚪ 偏离（记账）：目标是券模板行不是订单 ⇒ ⛔ 不套订单粒度的 {@code ops_lock_execution_auth}，
+     * 与 {@code stock-lock-ledger}（D104-1）/ {@code run_timeout_cancel_sweep}（MO-M11card4）同形。
+     */
+    @Operation(summary = "券额度补发/回收（受控执行，内部接口；L2 动作 reconcile_coupon_quota）")
+    @RequestMapping(value = "/coupon-quota", method = RequestMethod.POST)
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> couponQuota(
+            @RequestBody(required = false) Map<String, Object> body) {
+        try {
+            OpsReconcileService.CouponQuotaOutcome out =
+                    opsReconcileService.reconcileCouponQuota(readLong(body, "coupon_id"));
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("result", out.result);
+            data.put("coupon_id", out.couponId);
+            data.put("count_before", out.countBefore);
+            data.put("receive_before", out.receiveBefore);
+            data.put("history_rows", out.historyRows);
+            data.put("count_after", out.countAfter);
+            data.put("receive_after", out.receiveAfter);
+            data.put("quota_total_before", out.quotaTotalBefore);
+            data.put("quota_total_after", out.quotaTotalAfter);
+            data.put("updated_rows", out.updatedRows);
+            data.put("outcome_code", out.outcomeCode);
+            return ResponseEntity.ok(envelope(200, "OK", data));
+        } catch (OpsReconcileServiceImpl.Rejected rejected) {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("code", rejected.code);
+            data.put("failed", rejected.failed == null ? new ArrayList<String>() : new ArrayList<>(rejected.failed));
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("message", rejected.getMessage());
+            data.put("detail", detail);
+            return ResponseEntity.status(rejected.httpStatus)
+                    .body(envelope(rejected.httpStatus, rejected.getMessage(), data));
+        }
+    }
+
     /** 体里的 {@code sku_id} 只认整数；缺失/非整数一律交回服务层按「缺参」拒（⛔ 两处两套错误码）。 */
     private static Long readSkuId(Map<String, Object> body) {
-        Object raw = body == null ? null : body.get("sku_id");
+        return readLong(body, "sku_id");
+    }
+
+    /** 内部口的 id 类参数一律「只认整数」：{@code null}/非数字都交回服务层按缺参拒（与 {@link #readSkuId} 同一套错误码）。 */
+    private static Long readLong(Map<String, Object> body, String key) {
+        Object raw = body == null ? null : body.get(key);
         if (raw instanceof Number) {
             return ((Number) raw).longValue();
         }
