@@ -348,6 +348,6 @@ actions:
     recovery_policy: "仍失败 ⇒ 留在失败账（下一轮重放），不做无限重试"
     verifier: "ES docs.count 与失败账清零读数"
     impl_ref: "InternalProductIndexSyncController:52 → ProductIndexSyncServiceImpl#replayPending:161"
-    enabled: false
+    enabled: true
     status: candidate
-    status_reason: "首批候选：过该动作安全验收后可翻"
+    status_reason: "卡 M11 第三件（2026-10-16）：L1 免审批边复用于 E-1 —— 网关本地执行器直调 ProductIndexSyncService#replayPending + 判定集 E1（失败账 PENDING 清零）/ V6（审计）+ 网关「异步动作」非终态轮询收口 + IT 组17 三发制 ⇒ 过该动作安全验收后翻 enabled。🟠 边界：`verifier` 的「ES docs.count」半句**未实现** —— mall-admin 读不到 ES（SearchIndexClient 只有 reindex/remove 两个写口）⇒ 该半句另立批，⛔ 不编假读数（`OpsRepairVerifier.Readings` 注释已如实标注）"

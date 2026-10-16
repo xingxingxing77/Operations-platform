@@ -42,6 +42,7 @@ public class OpsRepairVerifier {
     public static final String ACTION_RECONCILE_ORDER_PAYMENT = "reconcile_order_payment";
     public static final String ACTION_RETURN_COUPON_BY_ORDER = "return_coupon_by_order";
     public static final String ACTION_RECONCILE_SECKILL_STOCK = "reconcile_seckill_stock";
+    public static final String ACTION_REPLAY_ES_SYNC_FAILURE = "replay_es_sync_failure";
 
     /** 单条不变量读数（{invariant_id, pass, actual}；与 execution.verify_result 的 JSON 形状对齐）。 */
     public static final class InvariantReading {
@@ -103,6 +104,15 @@ public class OpsRepairVerifier {
 
         /** V6：本次动作留下的**动作自身审计行**（`oms_seckill_stock_audit`，`mode=RECONCILE`）行数。 */
         long seckillReconcileAuditCount(long seckillGoodsId) throws SQLException;
+
+        /**
+         * `replay_es_sync_failure` 的 E1：ES 同步失败账里**还挂着多少 PENDING**（注册表 `verifier` 的
+         * 「失败账清零读数」）。清零 = 重放链已把欠账全部销掉。
+         *
+         * <p>🟠 边界如实标注：注册表那句话还有「ES `docs.count`」半句，而 mall-admin **读不到 ES**
+         * （`SearchIndexClient` 只有 `reindex/remove` 两个写口）⇒ 该半句不实现、另立批（⛔ 不编一个假读数）。
+         */
+        long esSyncPendingCount() throws SQLException;
     }
 
     private final Readings readings;
@@ -132,6 +142,9 @@ public class OpsRepairVerifier {
         }
         if (ACTION_RECONCILE_SECKILL_STOCK.equals(action)) {
             return verifySeckillStock(targetId, executionId);
+        }
+        if (ACTION_REPLAY_ES_SYNC_FAILURE.equals(action)) {
+            return verifyEsSyncReplay(executionId);
         }
         if (ACTION_RECONCILE_ORDER_PAYMENT.equals(action)) {
             return verifyOrderPayment(targetId, executionId, idempotencyKey);
@@ -264,6 +277,50 @@ public class OpsRepairVerifier {
         }
     }
 
+    /**
+     * 判定集 E1/V6（ES 失败账重放，`replay_es_sync_failure`，L1）。
+     *
+     * <p>🔴 <b>本动作是**异步**的</b>（关键一手读数）：执行口 `replayPending` 只把 PENDING 商品**入队**就返回
+     * （`ProductIndexSyncServiceImpl#replayPending:161-177`），真正的销账发生在 `es-index-sync` 线程的
+     * `syncOne` 里（成功才 `resolveByProduct` 标 `RESOLVED`）⇒ **执行口返回瞬间库侧逐字节未变**。
+     * 因此本判定集在「刚执行完」这一刻通常读得出 `PENDING>0` ⇒ `INCONCLUSIVE`，由**网关**判为「未排空」
+     * （见 `OpsRepairGateway` 的同步/异步分流：不落终态，交恢复扫描轮询收口）。
+     *
+     * <p>E1 = 失败账 `PENDING` 清零（注册表 `verifier` 的库侧可判形式；ES `docs.count` 那半见 `Readings` 注释 🟠）；
+     * V6 = 本次执行的网关审计行存在。
+     *
+     * <p>🔴 <b>E1 未过 ⇒ `INCONCLUSIVE`（⛔ 不是 `FAILED`）</b>：账还挂着 PENDING，**既可能是异步链还在跑、
+     * 也可能是它永久失败** —— 这一刻分不开 ⇒ 按 02 §3.5 的口径只能记「不可确认」，由网关的异步分流续租轮询。
+     * 只有「账已清零但连审计行都没有」才是真异常 ⇒ `FAILED`。
+     */
+    private Result verifyEsSyncReplay(long executionId) {
+        List<InvariantReading> rs = new ArrayList<>();
+        try {
+            long pending = readings.esSyncPendingCount();
+            boolean e1 = pending == 0L;
+            Map<String, Object> e1a = new LinkedHashMap<>();
+            e1a.put("pending_fail_log", pending);
+            rs.add(new InvariantReading("E1", e1, e1a));
+
+            long audits = readings.auditCount(executionId);
+            boolean v6 = audits >= 1L;
+            Map<String, Object> v6a = new LinkedHashMap<>();
+            v6a.put("audits", audits);
+            rs.add(new InvariantReading("V6", v6, v6a));
+
+            if (e1 && v6) {
+                return new Result(VERIFIED, rs);
+            }
+            if (!e1) {
+                return new Result(INCONCLUSIVE, rs);
+            }
+            return new Result(FAILED, rs);
+        } catch (SQLException e) {
+            // 读不到权威读数 ⇒ 不可确认（异步动作下这一档还会被网关当「未排空」续租轮询，见类注释）
+            return new Result(INCONCLUSIVE, rs);
+        }
+    }
+
     /** 默认读数实现：ops_ 与 oms_ 表裸 JDBC 只读，值一律走占位符（形制照 OpsIncidentController）。 */
     static final class JdbcReadings implements Readings {
 
@@ -376,6 +433,13 @@ public class OpsRepairVerifier {
         public long seckillReconcileAuditCount(long seckillGoodsId) throws SQLException {
             Object v = scalar("SELECT COUNT(*) FROM oms_seckill_stock_audit"
                     + " WHERE seckill_goods_id = ? AND mode = 'RECONCILE'", seckillGoodsId);
+            return v == null ? 0L : ((Number) v).longValue();
+        }
+
+        @Override
+        public long esSyncPendingCount() throws SQLException {
+            // 失败账还挂着多少 PENDING（批24 的表；口径 = 同一个 status 常量字符串）
+            Object v = scalar("SELECT COUNT(*) FROM pms_es_sync_fail_log WHERE status = 'PENDING'");
             return v == null ? 0L : ((Number) v).longValue();
         }
 

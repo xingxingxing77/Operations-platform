@@ -3,6 +3,7 @@ package com.dev.mall.component;
 import com.dev.mall.common.exception.ApiException;
 import com.dev.mall.feign.PortalOpsClient;
 import com.dev.mall.ops.ActionRegistry;
+import com.dev.mall.service.ProductIndexSyncService;
 import com.dev.mall.service.SeckillStockAdminService;
 
 import jakarta.annotation.PreDestroy;
@@ -31,6 +32,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
@@ -119,6 +121,8 @@ public class OpsRepairGateway implements ApplicationRunner {
     private final ActionRegistry actionRegistry;
     /** 秒杀余量重推动作（C-2）的执行口：本动作的写口就在 mall-admin 内（⛔ 不经 portal / ⛔ 不发 HTTP）。 */
     private final SeckillStockAdminService seckillStockAdminService;
+    /** ES 失败账重放动作（E-1）的执行口：同在 mall-admin 内（`InternalProductIndexSyncController` 是 admin 自己的 internal 口）。 */
+    private final ProductIndexSyncService productIndexSyncService;
 
     /**
      * 🔴 网关**已落端点**的动作 → 执行器 路由表（MO-M10d 把隐式写死显式化；**本批泛化为分派**）。
@@ -132,6 +136,22 @@ public class OpsRepairGateway implements ApplicationRunner {
     private static final String ACTION_RETURN_COUPON_BY_ORDER = "return_coupon_by_order";
     /** C-2（`reconcile_seckill_stock`）：目标主键在计划 params 里叫 `relation_id`，执行口收 `seckillGoodsId`。 */
     private static final String ACTION_RECONCILE_SECKILL_STOCK = "reconcile_seckill_stock";
+    /** E-1（`replay_es_sync_failure`）：失败账重放（params 只有 `limit`）。 */
+    private static final String ACTION_REPLAY_ES_SYNC_FAILURE = "replay_es_sync_failure";
+
+    /**
+     * 🔴 **异步动作**集合：这些动作的**执行口只入队就返回**，库侧终态由**别的线程**稍后落
+     * （`replay_es_sync_failure` = `replayPending` 入队 → `es-index-sync` 线程刷成功才销账）。
+     * ⇒ 网关对它们把「读不到权威终态（INCONCLUSIVE）」**不落终态**，改走**带租约的非终态 RECOVERING**，
+     * 由既有恢复扫描轮询收口（见 {@link #settle} 与 {@link #recoverOne}）。
+     *
+     * <p>🟠 偏离（记账）：这份名单暂落在**代码**里 —— 与执行器路由表同一族（`Plan1/08` 的「12 格」是计划线
+     * FROZEN 措辞，⛔ 不给注册表私自加第 13 格）。⛔ 不改 `Plan1/04 §F`（该节未规定异步动作的收口语义）。
+     */
+    private static final Set<String> ASYNC_ACTIONS = Set.of(ACTION_REPLAY_ES_SYNC_FAILURE);
+
+    /** 异步动作被恢复扫描重领的**上限**（每次重领 fence+1）⇒ 超过即按「超窗仍不可确认」转终态 ESCALATED，⛔ 不无限轮询。 */
+    private static final int MAX_ASYNC_RECOVERY_ATTEMPTS = 5;
 
     /**
      * 单个动作的执行器：把**已注册且已启用**的动作落到它自己的执行口，返回契约信封
@@ -161,6 +181,7 @@ public class OpsRepairGateway implements ApplicationRunner {
                             PortalOpsClient portalOpsClient,
                             ActionRegistry actionRegistry,
                             SeckillStockAdminService seckillStockAdminService,
+                            ProductIndexSyncService productIndexSyncService,
                             @Value("${mall.ops.repair.stale-minutes:30}") int staleMinutes,
                             @Value("${mall.ops.repair.recovery-lease-seconds:90}") int recoveryLeaseSeconds,
                             @Value("${mall.ops.repair.recovery-scan-seconds:300}") long recoveryScanSeconds,
@@ -171,6 +192,7 @@ public class OpsRepairGateway implements ApplicationRunner {
         this.portalOpsClient = portalOpsClient;
         this.actionRegistry = actionRegistry;
         this.seckillStockAdminService = seckillStockAdminService;
+        this.productIndexSyncService = productIndexSyncService;
         this.executors = buildExecutors();
         this.staleMinutes = staleMinutes;
         this.recoveryLeaseSeconds = recoveryLeaseSeconds;
@@ -239,6 +261,19 @@ public class OpsRepairGateway implements ApplicationRunner {
                 envelope.put("outcome_code", "CANDIDATE_REJECTED");
                 envelope.put("message", e.getMessage());
             }
+            return envelope;
+        });
+        // 🔴 E-1 `replay_es_sync_failure`（**异步动作**）：执行口同样在 mall-admin 内（admin 自己的 internal 口）。
+        //    `replayPending` 只**入队**、不落任何库侧终态 ⇒ 本执行器只报「已受理」；库侧终态由 `es-index-sync`
+        //    线程稍后落，网关按 ASYNC_ACTIONS 走「非终态 + 租约轮询」收口（见 execute ⑬ 与 recoverOne）。
+        map.put(ACTION_REPLAY_ES_SYNC_FAILURE, (planId, executionId, serviceKey, plan) -> {
+            Map<String, Object> envelope = new LinkedHashMap<>();
+            Long limit = parseLong(plan.get("limit_raw"));
+            var replay = productIndexSyncService.replayPending(limit == null ? 0 : limit.intValue());
+            envelope.put("code", 200L);
+            envelope.put("outcome_code", "REPLAY_ACCEPTED");
+            envelope.put("message", "失败账重放已受理：取到 " + replay.pendingProducts() + " 个欠账商品、入队 "
+                    + replay.enqueued() + " 个（终态由异步刷单落账，网关轮询收口）");
             return envelope;
         });
         return map;
@@ -504,7 +539,7 @@ public class OpsRepairGateway implements ApplicationRunner {
             // ⑫ 独立验证器按**动作**重读不变量（订单/券/…各有自己的判定集）；⛔ 网关不用 HTTP 200 判成功
             OpsRepairVerifier.Result vr = verifier.verifyForAction(action, orderId == null ? -1L : orderId,
                     executionId, serviceKey);
-            Settlement settlement = settle(vr, portalOutcome);
+            Settlement settlement = settle(vr, portalOutcome, ASYNC_ACTIONS.contains(action));
 
             final String verifyJson = verifyResultJson(vr);
             final String afterJson = afterStateJson(vr);
@@ -514,16 +549,28 @@ public class OpsRepairGateway implements ApplicationRunner {
             // ⑬ 终态回写：execution 终态 + 计划 6→终态 + incident + 审计（同一事务）
             try {
                 c.setAutoCommit(false);
-                moveExecution(c, executionId, EXEC_VERIFYING, settlement.execStatus, 0,
-                        new Terminal(settlement.outcomeCode, verifyJson, afterJson, errorCode, errorMsg));
-                closePlan(c, planId, settlement.planTo, SVC_GATEWAY, "独立验证收口");
-                updateIncident(c, incidentId, settlement.incidentStatus);
-                insertAudit(c, incidentId, success ? SVC_VERIFIER : SVC_GATEWAY,
-                        "VERIFY", "2", String.valueOf(settlement.execStatus),
-                        jsonObj("execution_id", executionId, "plan_id", planId, "outcome_code", settlement.outcomeCode,
-                                "fence", 0, "portal_body_code", bodyCode),
-                        "exec:" + executionId + ":" + (settlement.execStatus == EXEC_VERIFIED ? "success" : "failure") + ":0",
-                        requestId);
+                if (settlement.awaitingAsync) {
+                    // 🔴 异步动作「未排空」：⛔ 不落终态 —— execution 回非终态 RECOVERING(3) 并**续租**，
+                    //    计划留在 VERIFYING(6)、incident 不动；由恢复扫描轮询到排空（VERIFIED）或超窗（ESCALATED）。
+                    //    ⛔ 不写 outcome_code/verify_result 等终态列（读出来应仍是「未定」，02 §3.5）。
+                    moveExecution(c, executionId, EXEC_VERIFYING, EXEC_RECOVERING, 0, null);
+                    updateRecoveryLease(c, executionId, 0, recoveryLeaseSeconds);
+                    insertAudit(c, incidentId, SVC_GATEWAY, "RECOVER_PENDING", "2", "3",
+                            jsonObj("execution_id", executionId, "plan_id", planId, "outcome_code", settlement.outcomeCode,
+                                    "fence", 0, "reason", "ASYNC_AWAITING", "portal_body_code", bodyCode),
+                            "exec:" + executionId + ":async:0", requestId);
+                } else {
+                    moveExecution(c, executionId, EXEC_VERIFYING, settlement.execStatus, 0,
+                            new Terminal(settlement.outcomeCode, verifyJson, afterJson, errorCode, errorMsg));
+                    closePlan(c, planId, settlement.planTo, SVC_GATEWAY, "独立验证收口");
+                    updateIncident(c, incidentId, settlement.incidentStatus);
+                    insertAudit(c, incidentId, success ? SVC_VERIFIER : SVC_GATEWAY,
+                            "VERIFY", "2", String.valueOf(settlement.execStatus),
+                            jsonObj("execution_id", executionId, "plan_id", planId, "outcome_code", settlement.outcomeCode,
+                                    "fence", 0, "portal_body_code", bodyCode),
+                            "exec:" + executionId + ":" + (settlement.execStatus == EXEC_VERIFIED ? "success" : "failure") + ":0",
+                            requestId);
+                }
                 c.commit();
                 c.setAutoCommit(true);
             } catch (SQLException e) {
@@ -531,7 +578,8 @@ public class OpsRepairGateway implements ApplicationRunner {
                 LOGGER.error("执行 {} 终态回写失败（下一轮恢复扫描重领）：{}", executionId, e.getMessage());
             }
             return Outcome.accepted(executionId, settlement.execStatus,
-                    "已受理（终态已回写：" + settlement.outcomeCode + "）");
+                    settlement.awaitingAsync ? "已受理（异步动作未排空：转非终态等待轮询收口）"
+                            : "已受理（终态已回写：" + settlement.outcomeCode + "）");
         } catch (SQLException e) {
             LOGGER.error("execute 失败（plan_id={}）：{}", planId, e.getMessage());
             return Outcome.failure(CODE_SERVER_ERROR, "OPS_GATEWAY_ERROR", "网关异常：" + e.getMessage());
@@ -729,10 +777,24 @@ public class OpsRepairGateway implements ApplicationRunner {
 
             // 领取成功后（授权已收回）才跑**本动作的完整判定集**并四分收口
             // （🔴 动作取自执行行冻结列，⛔ 不猜：同一枚 `recovers` 也要能收非支付动作的残留）
-            OpsRepairVerifier.Result vr = verifier.verifyForAction(str(row.get("action")),
+            String action = str(row.get("action"));
+            OpsRepairVerifier.Result vr = verifier.verifyForAction(action,
                     orderId == null ? -1L : orderId, executionId, serviceKey);
-            Settlement settlement = settle(vr, null);
+            // 🔴 异步动作：还在重领上限内 ⇒ 再续一轮（⛔ 不落终态）；超上限 ⇒ 按「超窗仍不可确认」转终态 ESCALATED
+            boolean asyncPending = ASYNC_ACTIONS.contains(action) && newFence <= MAX_ASYNC_RECOVERY_ATTEMPTS;
+            Settlement settlement = settle(vr, null, asyncPending);
             c.setAutoCommit(false);
+            if (settlement.awaitingAsync) {
+                // 本轮仍「未排空」：状态保持 RECOVERING、租约已在上面那次领取 UPDATE 里刷新过 ⇒ 只补审计、收工
+                insertAudit(c, incidentId, SVC_RECOVERY_WORKER, "RECOVER_PENDING",
+                        String.valueOf(EXEC_RECOVERING), String.valueOf(EXEC_RECOVERING),
+                        jsonObj("execution_id", executionId, "plan_id", planId, "outcome_code", settlement.outcomeCode,
+                                "fence", newFence, "reason", "ASYNC_AWAITING", "trigger", trigger),
+                        "exec:" + executionId + ":async:" + newFence, null);
+                c.commit();
+                c.setAutoCommit(true);
+                return true;
+            }
             boolean moved = moveExecution(c, executionId, EXEC_RECOVERING, settlement.execStatus, newFence,
                     new Terminal(settlement.outcomeCode, verifyResultJson(vr), afterStateJson(vr), null, null));
             if (!moved) {
@@ -794,17 +856,31 @@ public class OpsRepairGateway implements ApplicationRunner {
         final int planTo;
         final String outcomeCode;
         final Integer incidentStatus;
+        /** 异步动作「未排空」：**非终态** —— 不落终态字段、计划留在 `VERIFYING(6)`、incident 不动，交恢复扫描轮询。 */
+        final boolean awaitingAsync;
 
         Settlement(int execStatus, int planTo, String outcomeCode, Integer incidentStatus) {
+            this(execStatus, planTo, outcomeCode, incidentStatus, false);
+        }
+
+        Settlement(int execStatus, int planTo, String outcomeCode, Integer incidentStatus, boolean awaitingAsync) {
             this.execStatus = execStatus;
             this.planTo = planTo;
             this.outcomeCode = outcomeCode;
             this.incidentStatus = incidentStatus;
+            this.awaitingAsync = awaitingAsync;
         }
     }
 
-    /** 四分结论（02 §3.5：本次已提交 / 他方完成 / 未生效 / 不可确认；「他方完成」⛔ 不入成功分子）。 */
-    private Settlement settle(OpsRepairVerifier.Result vr, String portalOutcome) {
+    /**
+     * 四分结论（02 §3.5：本次已提交 / 他方完成 / 未生效 / 不可确认；「他方完成」⛔ 不入成功分子）。
+     *
+     * <p>🔴 本批新增第五条分流（🟠 偏离，见 {@link #ASYNC_ACTIONS}）：**异步动作**在「读不到权威终态」时
+     * ⛔ 不落终态 ESCALATED，改走**非终态** {@code awaitingAsync} ⇒ 由恢复扫描带租约轮询，直到排空（VERIFIED）
+     * 或超过 {@link #MAX_ASYNC_RECOVERY_ATTEMPTS} 次重领（转终态 ESCALATED）。理由：异步动作执行口返回时
+     * 库侧**必然**还没落终态 —— 用同步口径判它，等于把「还没跑完」写成「不可确认」（02 §3.5 明禁把未定状态当终态）。
+     */
+    private Settlement settle(OpsRepairVerifier.Result vr, String portalOutcome, boolean asyncPending) {
         if (vr.isVerified()) {
             return new Settlement(EXEC_VERIFIED, PLAN_RESOLVED, "RECONCILED", INCIDENT_RESOLVED);
         }
@@ -813,6 +889,9 @@ public class OpsRepairGateway implements ApplicationRunner {
                 return new Settlement(EXEC_ESCALATED, PLAN_ESCALATED, "ALREADY_PAID_OTHER", INCIDENT_ESCALATED);
             }
             return new Settlement(EXEC_FAILED, PLAN_FAILED, "NOT_EFFECTIVE", null);
+        }
+        if (asyncPending) {
+            return new Settlement(EXEC_RECOVERING, PLAN_VERIFYING, "AWAITING_ASYNC", null, true);
         }
         return new Settlement(EXEC_ESCALATED, PLAN_ESCALATED, "INCONCLUSIVE", INCIDENT_ESCALATED);
     }
@@ -829,7 +908,8 @@ public class OpsRepairGateway implements ApplicationRunner {
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.order_id')) AS order_id_raw,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.amount')) AS amount_raw,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.currency')) AS currency_raw,"
-                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.relation_id')) AS relation_id_raw"
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.relation_id')) AS relation_id_raw,"
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.limit')) AS limit_raw"
                         + " FROM ops_repair_plan p WHERE p.id = ?")) {
             ps.setLong(1, planId);
             try (ResultSet rs = ps.executeQuery()) {

@@ -4,9 +4,12 @@ import com.dev.mall.common.constant.SeckillKeyUtil;
 import com.dev.mall.component.OpsRepairGateway;
 import com.dev.mall.component.OpsRepairVerifier;
 import com.dev.mall.dao.SeckillStockAdminDao;
+import com.dev.mall.dto.EsSyncFailRow;
+import com.dev.mall.dto.EsSyncReplayResult;
 import com.dev.mall.dto.SeckillStockView;
 import com.dev.mall.feign.PortalOpsClient;
 import com.dev.mall.ops.ActionRegistry;
+import com.dev.mall.service.ProductIndexSyncService;
 import com.dev.mall.service.SeckillStockAdminService;
 import com.dev.mall.service.impl.SeckillStockAdminServiceImpl;
 
@@ -81,7 +84,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>测试顺序用 {@code @Order(1..10)} 钉死：各组共享同一个库，乱序会让幂等/恢复计数互相污染。
  */
 @Tag("integration")
-@DisplayName("MO-M7b-2b 网关八组 + M7h 组9/10 + M10c 组11/12 + M10d 组13/14 + 卡M10启用段 组15 + 卡M11 组16（专属 mall 容器 + CLI 灌 ops 用户脚本 + 直构网关）")
+@DisplayName("MO-M7b-2b 网关八组 + M7h 组9/10 + M10c 组11/12 + M10d 组13/14 + 卡M10启用段 组15 + 卡M11 组16/组17（专属 mall 容器 + CLI 灌 ops 用户脚本 + 直构网关）")
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class OpsRepairGatewayIT {
 
@@ -96,6 +99,8 @@ class OpsRepairGatewayIT {
     private static final String ACTION_SECKILL = "reconcile_seckill_stock";
     /** 本 IT 的 Redis 命名空间（喂给 service 与 verifier 的 `redis.database` 键，两边必须同值＝同批键）。 */
     private static final String SECKILL_NAMESPACE = "it-m11-seckill-ns";
+    /** 卡 M11 第三件（E-1）：**异步**动作 `replay_es_sync_failure`（执行口 = admin 自己的 internal 口）。 */
+    private static final String ACTION_ES_SYNC = "replay_es_sync_failure";
     /** MO-M10c 反证锚点：注册表里 `enabled=false`（`status=needs_guard`）的动作。 */
     private static final String ACTION_DISABLED = "reconcile_receive_status";
     /** MO-M10c 反证锚点：不在 `document/ops/actions.yaml` 里的动作名（注册 ≠ 允许执行）。 */
@@ -141,6 +146,7 @@ class OpsRepairGatewayIT {
     private static StringRedisTemplate redis;
     private static LettuceConnectionFactory redisFactory;
     private static SeckillStockAdminService seckillService;
+    private static ProductIndexSyncService esReplayService;
     private static String rootPw;
     private static String readerPwd;
     private static String writerPwd;
@@ -170,10 +176,12 @@ class OpsRepairGatewayIT {
         redis = redisTemplate();
         verifier = new OpsRepairVerifier(dataSource, redis, SECKILL_NAMESPACE);
         seckillService = seckillService(dataSource, redis);
+        // 默认「会排空」的替身重放口（阳性腿用）；反证腿另建一枚「不排空」的（见组17）
+        esReplayService = new StubEsReplayService(true);
         portal = new StubPortal(dataSource);
         // recoveryLeaseSeconds=1 ⇒ 租约 1 秒可过期；recovery-scan-seconds 给 86400（构造期 delay=0 先扫一次，
         // 那一刻库里无种子 ⇒ 无候选，之后 24h 内不再自扫，把「谁扫」完全交给用例显式调用）。
-        gateway = new OpsRepairGateway(dataSource, verifier, portal, registry(), seckillService,
+        gateway = new OpsRepairGateway(dataSource, verifier, portal, registry(), seckillService, esReplayService,
                 30, 1, 86_400L, 300L, PRECHECK_SECRET);
         provisioned = true;
     }
@@ -791,7 +799,7 @@ class OpsRepairGatewayIT {
         int callsBeforeBad = portal.calls.get();
 
         OpsRepairGateway bumped = new OpsRepairGateway(dataSource, verifier, portal, bumpedRegistry(),
-                seckillService, 30, 1, 86_400L, 300L, PRECHECK_SECRET);
+                seckillService, esReplayService, 30, 1, 86_400L, 300L, PRECHECK_SECRET);
         try {
             OpsRepairGateway.Outcome badOut = bumped.execute(badPlan, 1, validPrecheck(badPlan, 1),
                     "actor-S2", "idem-13b", "req-13b");
@@ -1049,7 +1057,7 @@ class OpsRepairGatewayIT {
         driveToPrechecked(planC);
         seedRedisRemaining(sessC, prodC, "40");
         OpsRepairGateway auditOnly = new OpsRepairGateway(dataSource, verifier, portal, registry(),
-                new AuditOnlySeckillService(dataSource), 30, 1, 86_400L, 300L, PRECHECK_SECRET);
+                new AuditOnlySeckillService(dataSource), esReplayService, 30, 1, 86_400L, 300L, PRECHECK_SECRET);
         try {
             OpsRepairGateway.Outcome outC = auditOnly.execute(planC, 1, validPrecheck(planC, 1),
                     "actor-K3", "idem-16c", "req-16c");
@@ -1079,6 +1087,104 @@ class OpsRepairGatewayIT {
         assertThat(scalarLong("SELECT COUNT(*) FROM oms_seckill_stock_audit WHERE seckill_goods_id=" + relD
                 + " AND mode='RECONCILE'")).as("提前返回 ⇒ 动作自身审计行为 0（V6 的判据对象）").isEqualTo(0);
         assertThat(redis.opsForValue().get(seckillKey(sessD, prodD))).as("Redis 未被动（仍 100）").isEqualTo("100");
+    }
+
+    /**
+     * 组 17：🔴 卡 M11 第三件（E-1 `replay_es_sync_failure`，**首个异步动作**）—— 判定集 E1/V6 +
+     * 网关的**异步分流**（`ASYNC_ACTIONS` ⇒ `INCONCLUSIVE` ⛔ 不落终态，改走非终态 `RECOVERING` + 租约，
+     * 由恢复扫描轮询收口；超 `MAX_ASYNC_RECOVERY_ATTEMPTS` 次才转终态 `ESCALATED`）。
+     *
+     * <p><b>(a) 阳性对照</b>（替身会排空）：种 3 行 PENDING ⇒ 执行 ⇒ 账清零 ⇒ execution VERIFIED(4) /
+     * 计划 RESOLVED(7) / incident RESOLVED(4)，判定集 E1/V6 全过。
+     * <b>(b) 反证 1</b>：`risk_level=2` ⇒ 网关孪生守卫拒（`OPS_PLAN_NOT_APPROVED`，报文点名 risk_level）+ 零副作用。
+     * <b>(c) 反证 2（异步分流的牙）</b>：替身**永不排空** ⇒ 执行后 execution 必须停在**非终态 `RECOVERING(3)`**、
+     * 计划留在 `VERIFYING(6)`、incident 不动（⛔ 不把「还没跑完」写成终态）；随后逐次重领，**到第 6 次**（fence=6）
+     * 才转终态 `ESCALATED(6)` / 计划 `ESCALATED(9)` / incident `ESCALATED(5)`。
+     *
+     * <p>🔴 <b>变异靶</b>：M1 摘 `settle` 的异步分流（`INCONCLUSIVE` 一律落终态）⇒ (c) 的「execute 后仍非终态」恰红；
+     * M2 摘 `verifyEsSyncReplay` 的 E1 判定（恒真）⇒ (c) 直接判 VERIFIED ⇒ 恰红；M3 摘执行器分派 ⇒ (a) 报 NO_EXECUTOR 恰红。
+     */
+    @Test
+    @Order(17)
+    @DisplayName("组17 E-1 异步动作：排空⇒VERIFIED/RESOLVED；未排空⇒非终态轮询、超窗才 ESCALATED")
+    void asyncReplayActionPollsToTerminalInsteadOfEscalatingTooEarly() throws Exception {
+        // (a) 阳性对照：替身会排空（模拟异步刷成功销账）
+        long[] seededA = seedFailLogPending(3);
+        long incA = seedIncident();
+        long planA = seedEsReplayPlan(incA, 1);
+        driveToPrechecked(planA);
+        assertThat(scalarLong("SELECT COUNT(*) FROM pms_es_sync_fail_log WHERE status='PENDING'"))
+                .as("前置：失败账确有 3 行 PENDING（否则 E1 恒真、判据没对象）").isEqualTo(3);
+        assertThat(seededA).hasSize(3);
+
+        OpsRepairGateway.Outcome outA = gateway.execute(planA, 1, validPrecheck(planA, 1),
+                "actor-E1", "idem-17a", "req-17a");
+        assertThat(outA.code).as("免审批档受理 202").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(outA.executionStatus).as("终态 VERIFIED(4)").isEqualTo(OpsRepairGateway.EXEC_VERIFIED);
+        assertThat(readExec(outA.executionId, "outcome_code")).as("结果码 RECONCILED").isEqualTo("RECONCILED");
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planA)).as("计划 RESOLVED(7)").isEqualTo(7);
+        assertThat(scalarLong("SELECT status FROM ops_incident WHERE id=" + incA)).as("incident RESOLVED(4)").isEqualTo(4);
+        assertThat(scalarLong("SELECT COUNT(*) FROM pms_es_sync_fail_log WHERE status='PENDING'"))
+                .as("E1：失败账已清零").isEqualTo(0);
+        OpsRepairVerifier.Result vrA = verifier.verifyForAction(ACTION_ES_SYNC, -1L, outA.executionId,
+                planA + ":" + ACTION_ES_SYNC + ":1");
+        assertThat(vrA.conclusion).as("按动作分派 ⇒ VERIFIED").isEqualTo(OpsRepairVerifier.VERIFIED);
+        assertThat(vrA.readings).extracting(r -> r.invariantId).as("异步重放判定集恰为 E1/V6").containsExactly("E1", "V6");
+
+        // (b) 反证 1：risk_level=2 ⇒ 网关孪生守卫先拒
+        long planB = seedEsReplayPlan(seedIncident(), 2);
+        driveToPrechecked(planB);
+        OpsRepairGateway.Outcome outB = gateway.execute(planB, 1, validPrecheck(planB, 1),
+                "actor-E2", "idem-17b", "req-17b");
+        assertThat(outB.code).as("risk≠1 ⇒ 409").isEqualTo(OpsRepairGateway.CODE_CONFLICT);
+        assertThat(outB.resultCode).as("具名码").isEqualTo("OPS_PLAN_NOT_APPROVED");
+        assertThat(outB.message).as("报文点名 risk_level").contains("risk_level");
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + planB)).as("零副作用：不落执行").isEqualTo(0);
+
+        // (c) 反证 2（异步分流的牙）：替身永不排空
+        seedFailLogPending(2);
+        long incC = seedIncident();
+        long planC = seedEsReplayPlan(incC, 1);
+        driveToPrechecked(planC);
+        OpsRepairGateway noDrain = new OpsRepairGateway(dataSource, verifier, portal, registry(),
+                seckillService, new StubEsReplayService(false), 30, 1, 86_400L, 300L, PRECHECK_SECRET);
+        try {
+            OpsRepairGateway.Outcome outC = noDrain.execute(planC, 1, validPrecheck(planC, 1),
+                    "actor-E3", "idem-17c", "req-17c");
+            long execC = outC.executionId;
+            assertThat(outC.code).as("受理仍 202").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+            assertThat(outC.executionStatus)
+                    .as("🔴 未排空 ⇒ 停在**非终态** RECOVERING(3)（⛔ 不是终态 ESCALATED）")
+                    .isEqualTo(OpsRepairGateway.EXEC_RECOVERING);
+            assertThat(readExec(execC, "status")).as("库侧非终态 = 3").isEqualTo("3");
+            assertThat(readExec(execC, "outcome_code")).as("⛔ 非终态不落 outcome_code").isNull();
+            assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planC))
+                    .as("计划留在 VERIFYING(6)（⛔ 未收口）").isEqualTo(6);
+            assertThat(scalarLong("SELECT status FROM ops_incident WHERE id=" + incC)).as("incident 不动（仍 IN_PROGRESS=2）").isEqualTo(2);
+
+            // 逐次重领（每次要等租约过期，以**库读数**为准）⇒ 到第 6 次才转终态
+            int polls = 0;
+            long deadline = System.currentTimeMillis() + 60_000L;
+            while (!"6".equals(readExec(execC, "status"))) {
+                assertThat(System.currentTimeMillis()).as("异步轮询不超过 60 s").isLessThan(deadline);
+                while (scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE id=" + execC
+                        + " AND recovery_lease_until < NOW()") == 0L) {
+                    assertThat(System.currentTimeMillis()).as("等租约过期不超过 60 s").isLessThan(deadline);
+                    TimeUnit.MILLISECONDS.sleep(200L);
+                }
+                OpsRepairGateway.Outcome poll = noDrain.recover(execC, "worker-async", "async-poll");
+                assertThat(poll.code).as("每次重领都被受理（非终态续租）").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+                polls++;
+                assertThat(polls).as("重领次数有界（≤ MAX_ASYNC_RECOVERY_ATTEMPTS+1 = 6）").isLessThanOrEqualTo(6);
+            }
+            assertThat(readExec(execC, "status")).as("超窗 ⇒ 终态 ESCALATED(6)").isEqualTo("6");
+            assertThat(readExec(execC, "fence")).as("共被重领 6 次 ⇒ fence=6").isEqualTo("6");
+            assertThat(readExec(execC, "outcome_code")).as("超窗结论 = INCONCLUSIVE（不可确认，⛔ 不美化）").isEqualTo("INCONCLUSIVE");
+            assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planC)).as("计划 ESCALATED(9)").isEqualTo(9);
+            assertThat(scalarLong("SELECT status FROM ops_incident WHERE id=" + incC)).as("incident ESCALATED(5)").isEqualTo(5);
+        } finally {
+            noDrain.shutdown();
+        }
     }
 
     /** 组 9/组 10 共用工装：把一枚合成响应交给**生产** {@code ErrorDecoder} 解码。 */
@@ -1260,6 +1366,45 @@ class OpsRepairGatewayIT {
         }
     }
 
+    /**
+     * 组 17 替身重放口：把 `replayPending` 的**异步**语义收在本次调用里 —— {@code drain=true} 模拟
+     * 「入队后由 `es-index-sync` 线程刷成功并销账」，{@code drain=false} 模拟「迟迟不排空」。
+     *
+     * <p>⛔ 不用后台线程/睡眠 ⇒ 判据确定性；销账走**真表**（`pms_es_sync_fail_log`，与真件 `resolveByProduct` 同口径）。
+     * 真件自身的重放/退避/落账逻辑另由 `EsSyncFailLogIT` / `ProductIndexSyncServiceTest` 覆盖，本替身只钉网关那一侧。
+     */
+    private static final class StubEsReplayService implements ProductIndexSyncService {
+
+        private final boolean drain;
+
+        StubEsReplayService(boolean drain) {
+            this.drain = drain;
+        }
+
+        @Override
+        public EsSyncReplayResult replayPending(int limit) {
+            int pending = (int) scalarLong("SELECT COUNT(DISTINCT product_id) FROM pms_es_sync_fail_log"
+                    + " WHERE status='PENDING'");
+            if (drain) {
+                update("UPDATE pms_es_sync_fail_log SET status='RESOLVED', replay_time=NOW() WHERE status='PENDING'");
+            }
+            return new EsSyncReplayResult(pending, pending, drain ? 0 : pending);
+        }
+
+        @Override
+        public List<EsSyncFailRow> listFailures(String status, int limit) {
+            return List.of();
+        }
+
+        @Override
+        public void refreshAfterCommit(Long productId) {
+        }
+
+        @Override
+        public void refreshAfterCommit(List<Long> productIds) {
+        }
+    }
+
     // ------------------------------------------------------------------
     // 夹具：造订单 / 事件 / 计划，推到已批准
     // ------------------------------------------------------------------
@@ -1363,6 +1508,26 @@ class OpsRepairGatewayIT {
     /** 秒杀余量键（唯一拼法走 `SeckillKeyUtil`；service 与 verifier 都用同一只键 ⇒ 判据才有对象）。 */
     private static String seckillKey(long sessionId, long productId) {
         return SeckillKeyUtil.stock(SECKILL_NAMESPACE, sessionId, productId);
+    }
+
+    /** 种 n 行 PENDING 失败账（异步重放动作的判据对象；product_id 各不同 ⇒ 按商品去重后仍 n 条）。 */
+    private static long[] seedFailLogPending(int n) {
+        long[] ids = new long[n];
+        for (int i = 0; i < n; i++) {
+            int s = SEED.incrementAndGet();
+            long pid = 950_000L + s;
+            ids[i] = pid;
+            insertReturningId("INSERT INTO pms_es_sync_fail_log(product_id, fail_reason, attempted_action, attempts,"
+                    + " last_error, status) VALUES(" + pid + ",'give_up','index',4,'IT-M11-ES-" + s + "','PENDING')");
+        }
+        return ids;
+    }
+
+    /** ES 重放动作的计划：params 只带 `limit`（该动作 `params_schema` 只声明它）。 */
+    private static long seedEsReplayPlan(long incidentId, int riskLevel) {
+        return insertReturningId("INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,"
+                + "risk_level,reason,created_by) VALUES(" + incidentId + ",1,'" + ACTION_ES_SYNC + "',"
+                + "'{\"has_pending\":true}'," + q("{\"limit\":50}") + "," + riskLevel + ",'IT-M11','agent')");
     }
 
     /** 把 Redis 余量键种成指定值（阳性对照要「Redis 与 DB 不一致」，否则服务提前返回、判据没对象）。 */

@@ -30,6 +30,8 @@ class OpsRepairVerifierTest {
         Integer seckillRedis = 93;
         Integer seckillDb = 93;
         long seckillAudits = 1L;
+        /** ES 失败账重放判定集（E1/V6）默认全通过。 */
+        long esSyncPending = 0L;
 
         @Override
         public Long orderStatus(long orderId) throws SQLException {
@@ -82,6 +84,11 @@ class OpsRepairVerifierTest {
         @Override
         public long seckillReconcileAuditCount(long seckillGoodsId) {
             return seckillAudits;
+        }
+
+        @Override
+        public long esSyncPendingCount() {
+            return esSyncPending;
         }
     }
 
