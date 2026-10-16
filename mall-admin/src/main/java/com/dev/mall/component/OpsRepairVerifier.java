@@ -1,6 +1,9 @@
 package com.dev.mall.component;
 
+import com.dev.mall.common.api.CommonResult;
+import com.dev.mall.common.api.ResultCode;
 import com.dev.mall.common.constant.SeckillKeyUtil;
+import com.dev.mall.feign.SearchIndexClient;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -14,9 +17,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * MallOps 独立验证器（M7，02 §4.1 不变量清单；场景 A 示范动作 reconcile_order_payment）。
@@ -109,18 +114,31 @@ public class OpsRepairVerifier {
          * `replay_es_sync_failure` 的 E1：ES 同步失败账里**还挂着多少 PENDING**（注册表 `verifier` 的
          * 「失败账清零读数」）。清零 = 重放链已把欠账全部销掉。
          *
-         * <p>🟠 边界如实标注：注册表那句话还有「ES `docs.count`」半句，而 mall-admin **读不到 ES**
-         * （`SearchIndexClient` 只有 `reindex/remove` 两个写口）⇒ 该半句不实现、另立批（⛔ 不编一个假读数）。
+         * <p>🆕 MO-M11card3：「ES `docs.count`」那半句已由 **E2**（`esSyncResolvedProductIds` +
+         * `esExistingDocIds`）落地 —— 后者走 `mall-search` 的只读对账口（用户授权扩契约）。
          */
         long esSyncPendingCount() throws SQLException;
+
+        /**
+         * `replay_es_sync_failure` 的 E2 左读数：**本次执行窗口内被销账的商品 id**
+         * （`replay_time` 起于该执行行的 `create_time`，放宽 5 s 防 DATETIME(0) 秒截断）。
+         */
+        List<Long> esSyncResolvedProductIds(long executionId) throws SQLException;
+
+        /**
+         * E2 右读数：这批 id 里**在 ES 里有文档**的那些 —— 🔴 跨服务只读口
+         * （`mall-search` 的 `GET /internal/esProduct/exists`，MO-M11card3 用户授权扩契约）。
+         * 读不到成功信封 ⇒ 抛（⇒ 上层 INCONCLUSIVE，⛔ 不把「读不到」当成「ES 里没有」）。
+         */
+        Set<Long> esExistingDocIds(List<Long> ids) throws Exception;
     }
 
     private final Readings readings;
 
     @Autowired
     public OpsRepairVerifier(DataSource dataSource, StringRedisTemplate redisTemplate,
-                             @Value("${redis.database}") String namespace) {
-        this(new JdbcReadings(dataSource, redisTemplate, namespace));
+                             @Value("${redis.database}") String namespace, SearchIndexClient searchIndexClient) {
+        this(new JdbcReadings(dataSource, redisTemplate, namespace, searchIndexClient));
     }
 
     /** 供单测注入缝（包内可见语义：只换读数来源，不改判定逻辑）。 */
@@ -286,12 +304,14 @@ public class OpsRepairVerifier {
      * 因此本判定集在「刚执行完」这一刻通常读得出 `PENDING>0` ⇒ `INCONCLUSIVE`，由**网关**判为「未排空」
      * （见 `OpsRepairGateway` 的同步/异步分流：不落终态，交恢复扫描轮询收口）。
      *
-     * <p>E1 = 失败账 `PENDING` 清零（注册表 `verifier` 的库侧可判形式；ES `docs.count` 那半见 `Readings` 注释 🟠）；
-     * V6 = 本次执行的网关审计行存在。
+     * <p>E1 = 失败账 `PENDING` 清零（注册表 `verifier` 的「失败账清零」半句）；
+     * **E2 = 本次窗口内被销账的商品，其 ES 文档都在位**（注册表那句话的「ES `docs.count`」半句 —— 🆕 本批
+     * 用户授权扩了 `mall-search` 只读契约才落得下）；V6 = 本次执行的网关审计行存在。
      *
      * <p>🔴 <b>E1 未过 ⇒ `INCONCLUSIVE`（⛔ 不是 `FAILED`）</b>：账还挂着 PENDING，**既可能是异步链还在跑、
      * 也可能是它永久失败** —— 这一刻分不开 ⇒ 按 02 §3.5 的口径只能记「不可确认」，由网关的异步分流续租轮询。
-     * 只有「账已清零但连审计行都没有」才是真异常 ⇒ `FAILED`。
+     * 而 **E2 未过（账已清零、却查不到 ES 文档）是真失败** ⇒ `FAILED`（终态）—— 那正是「销了账但索引没落地」
+     * 的实现缺陷，⛔ 不化成「不可确认」。
      */
     private Result verifyEsSyncReplay(long executionId) {
         List<InvariantReading> rs = new ArrayList<>();
@@ -308,15 +328,30 @@ public class OpsRepairVerifier {
             v6a.put("audits", audits);
             rs.add(new InvariantReading("V6", v6, v6a));
 
-            if (e1 && v6) {
+            // E2 只在账已清零那一刻才有意义（否则「该查哪些商品」本身还不成立）
+            boolean e2 = e1;
+            Map<String, Object> e2a = new LinkedHashMap<>();
+            if (e1) {
+                List<Long> resolved = readings.esSyncResolvedProductIds(executionId);
+                Set<Long> expected = new HashSet<>(resolved);
+                Set<Long> existing = readings.esExistingDocIds(resolved);
+                e2 = expected.equals(existing);
+                e2a.put("resolved_products", expected.size());
+                e2a.put("es_docs_found", existing.size());
+            } else {
+                e2a.put("skipped", "失败账未清零 ⇒ 本条不评");
+            }
+            rs.add(new InvariantReading("E2", e2, e2a));
+
+            if (e1 && e2 && v6) {
                 return new Result(VERIFIED, rs);
             }
             if (!e1) {
                 return new Result(INCONCLUSIVE, rs);
             }
             return new Result(FAILED, rs);
-        } catch (SQLException e) {
-            // 读不到权威读数 ⇒ 不可确认（异步动作下这一档还会被网关当「未排空」续租轮询，见类注释）
+        } catch (Exception e) {
+            // 读不到权威读数（DB / ES 对账口）⇒ 不可确认（异步动作下还会被网关当「未排空」续租轮询）
             return new Result(INCONCLUSIVE, rs);
         }
     }
@@ -327,11 +362,14 @@ public class OpsRepairVerifier {
         private final DataSource dataSource;
         private final StringRedisTemplate redisTemplate;
         private final String namespace;
+        private final SearchIndexClient searchIndexClient;
 
-        JdbcReadings(DataSource dataSource, StringRedisTemplate redisTemplate, String namespace) {
+        JdbcReadings(DataSource dataSource, StringRedisTemplate redisTemplate, String namespace,
+                     SearchIndexClient searchIndexClient) {
             this.dataSource = dataSource;
             this.redisTemplate = redisTemplate;
             this.namespace = namespace;
+            this.searchIndexClient = searchIndexClient;
         }
 
         @Override
@@ -443,6 +481,28 @@ public class OpsRepairVerifier {
             return v == null ? 0L : ((Number) v).longValue();
         }
 
+        @Override
+        public List<Long> esSyncResolvedProductIds(long executionId) throws SQLException {
+            // 本次执行窗口内被销账的商品：replay_time 起于该执行行的 create_time（放宽 5 s 防 DATETIME(0) 秒截断）
+            return scalars("SELECT DISTINCT f.product_id FROM pms_es_sync_fail_log f"
+                    + " WHERE f.status = 'RESOLVED' AND f.replay_time IS NOT NULL"
+                    + " AND f.replay_time >= (SELECT DATE_SUB(e.create_time, INTERVAL 5 SECOND)"
+                    + " FROM ops_repair_execution e WHERE e.id = ?) ORDER BY f.product_id", executionId);
+        }
+
+        @Override
+        public Set<Long> esExistingDocIds(List<Long> ids) throws SQLException {
+            if (ids == null || ids.isEmpty()) {
+                return Set.of();
+            }
+            CommonResult<List<Long>> r = searchIndexClient.existingDocIds(ids);
+            if (r == null || r.getCode() != ResultCode.SUCCESS.getCode() || r.getData() == null) {
+                // 🔴 读不到权威读数 ⇒ 抛 ⇒ 上层 INCONCLUSIVE（⛔ 不把「对账口没答上」当成「ES 里没有」）
+                throw new SQLException("ES 对账口未回成功信封：code=" + (r == null ? "null" : r.getCode()));
+            }
+            return new HashSet<>(r.getData());
+        }
+
         private Object scalar(String sql, Object... args) throws SQLException {
             try (Connection c = dataSource.getConnection();
                  PreparedStatement ps = c.prepareStatement(sql)) {
@@ -451,6 +511,24 @@ public class OpsRepairVerifier {
                 }
                 try (ResultSet rs = ps.executeQuery()) {
                     return rs.next() ? rs.getObject(1) : null;
+                }
+            }
+        }
+
+        /** 单列多行读数（形制同 {@link #scalar} 的占位符纪律：值一律走 {@code ?}）。 */
+        private List<Long> scalars(String sql, Object... args) throws SQLException {
+            try (Connection c = dataSource.getConnection();
+                 PreparedStatement ps = c.prepareStatement(sql)) {
+                for (int i = 0; i < args.length; i++) {
+                    ps.setObject(i + 1, args[i]);
+                }
+                try (ResultSet rs = ps.executeQuery()) {
+                    List<Long> out = new ArrayList<>();
+                    while (rs.next()) {
+                        Object v = rs.getObject(1);
+                        out.add(v == null ? null : ((Number) v).longValue());
+                    }
+                    return out;
                 }
             }
         }

@@ -271,6 +271,30 @@ public class EsProductServiceImpl implements EsProductService {
         return vos;
     }
 
+    @Override
+    public List<Long> existingDocIds(List<Long> ids) {
+        if (CollectionUtils.isEmpty(ids)) {
+            return ListUtil.empty();
+        }
+        NativeQueryBuilder nativeQueryBuilder = new NativeQueryBuilder();
+        // 与 highlightByIds 同一段 id 取法（term 的 should-of-terms，⛔ 不拿 match 去猜）：只差不带高亮
+        List<Query> idClauses = new ArrayList<>(ids.size());
+        for (Long id : ids) {
+            idClauses.add(QueryBuilders.term(b -> b.field("id").value(id)));
+        }
+        nativeQueryBuilder.withQuery(QueryBuilders.bool(b -> b.should(idClauses).minimumShouldMatch("1")));
+        nativeQueryBuilder.withPageable(PageRequest.of(0, ids.size()));
+        SearchHits<EsProduct> hits = elasticsearchTemplate.search(nativeQueryBuilder.build(), EsProduct.class);
+        List<Long> found = new ArrayList<>(hits.getSearchHits().size());
+        for (SearchHit<EsProduct> hit : hits) {
+            EsProduct doc = hit.getContent();
+            if (doc != null && doc.getId() != null) {
+                found.add(doc.getId());
+            }
+        }
+        return found;
+    }
+
     /**
      * 名称高亮：给 {@code name} 字段单独指定 {@code highlightQuery}。
      *

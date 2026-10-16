@@ -11,6 +11,7 @@
 | POST | `/mall-search/internal/esProduct/delete/{id}` | 同上 | 按 id 删文档（`:49`）。改前是 GET，2026-09-21 BUG-B5 改 POST；2026-09-22 第②步挪进 `/internal/` 前缀 |
 | POST | `/mall-search/internal/esProduct/delete/batch` | 同上 | 批量删（`:57`），条数上界 `mall.web.max-batch-ids`=200 |
 | POST | `/mall-search/internal/esProduct/create/{id}` | 同上 | 单商品重建索引（`:65`） |
+| GET | `/mall-search/internal/esProduct/exists?ids=1,2,3` | 同上 | **只读对账**（MO-M11card3）：这批 id 里**在 ES 有文档**的那些（返回子集，顺序不保证、查不到的不出现）。🔴 刻意用 **GET** —— `EsProductInternalGuardTest` 按**动词**判「会改索引的端点**恰为 4 条**」（GET 一律算读），写成 POST 会被数成第 5 条写口；落在 `/internal/` 下是**故意**的（索引在位情况要内部凭据才给看）。消费方 = mall-admin 的 `OpsRepairVerifier`（判定集 E2） |
 | GET | `/mall-search/esProduct/search/simple` | 匿名 | `keyword` + 分页（`:41`），走 repository 派生查询，**无高亮**、**不计热搜** |
 | GET | `/mall-search/esProduct/search` | 匿名 | 综合搜索/筛选/排序（`:52`），**带 `highlightName`**，并在此记热搜 |
 | GET | `/mall-search/esProduct/search/hotwords` | 匿名 | 热搜词列表（`:69`），入参 `size` 默认 10，见第 6 节 |

@@ -60,6 +60,14 @@ public interface EsProductService {
     List<EsProductVO> highlightByIds(List<Long> ids, String keyword);
 
     /**
+     * 这批 id 里**在 ES 里真有文档**的那些（只读对账口，⛔ 不改索引）。
+     *
+     * <p>给的是一段 id、还的是一段 id（子集）⇒ 与 {@link #highlightByIds} 同形但不带高亮/关键词
+     * （对账只问「在不在」，⛔ 不去猜检索词）。同样**不保证顺序**、查不到的 id 不会出现。
+     */
+    List<Long> existingDocIds(List<Long> ids);
+
+    /**
      * 根据商品id推荐相关商品
      */
     Page<EsProduct> recommend(Long id, Integer pageNum, Integer pageSize);

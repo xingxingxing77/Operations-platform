@@ -378,6 +378,12 @@ class ProductIndexSyncServiceTest {
             return record("remove", id);
         }
 
+        /** MO-M11card3 加的只读对账口：本类**不测**它（那条判据在 `OpsRepairGatewayIT` 组17）⇒ 回空即可。 */
+        @Override
+        public CommonResult<java.util.List<Long>> existingDocIds(java.util.List<Long> ids) {
+            return CommonResult.success(java.util.List.of());
+        }
+
         private CommonResult<Object> record(String op, Long id) {
             CountDownLatch block = gate;
             if (block != null) {

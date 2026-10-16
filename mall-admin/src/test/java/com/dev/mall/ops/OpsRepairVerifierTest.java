@@ -30,8 +30,10 @@ class OpsRepairVerifierTest {
         Integer seckillRedis = 93;
         Integer seckillDb = 93;
         long seckillAudits = 1L;
-        /** ES 失败账重放判定集（E1/V6）默认全通过。 */
+        /** ES 失败账重放判定集（E1/E2/V6）默认全通过。 */
         long esSyncPending = 0L;
+        java.util.List<Long> esResolved = java.util.List.of();
+        java.util.Set<Long> esExisting = java.util.Set.of();
 
         @Override
         public Long orderStatus(long orderId) throws SQLException {
@@ -89,6 +91,16 @@ class OpsRepairVerifierTest {
         @Override
         public long esSyncPendingCount() {
             return esSyncPending;
+        }
+
+        @Override
+        public java.util.List<Long> esSyncResolvedProductIds(long executionId) {
+            return esResolved;
+        }
+
+        @Override
+        public java.util.Set<Long> esExistingDocIds(java.util.List<Long> ids) {
+            return esExisting;
         }
     }
 

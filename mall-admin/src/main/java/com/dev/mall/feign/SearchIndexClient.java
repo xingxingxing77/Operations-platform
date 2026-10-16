@@ -5,6 +5,9 @@ import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.bind.annotation.RequestParam;
+
+import java.util.List;
 
 /**
  * 商品索引同步侧的 Feign 客户端（批21 乙档，取舍见 docs/decisions.md D53）。
@@ -37,4 +40,16 @@ public interface SearchIndexClient {
     /** 从 ES 删掉指定商品的文档（下架、软删、真删除都走这条）。 */
     @RequestMapping(value = "/internal/esProduct/delete/{id}", method = RequestMethod.POST)
     CommonResult<Object> remove(@PathVariable("id") Long id);
+
+    /**
+     * 这批 id 里**在 ES 里有文档**的那些（只读对账口，MO-M11card3 新增）。
+     *
+     * <p>🔴 刻意用 **GET**：{@code EsProductInternalGuardTest} 按动词判「会改索引的端点恰为 4 条」，
+     * 写成 POST 会被数成第 5 条写口（与「本口只读」的语义矛盾）。它落在 {@code /internal/} 下是故意的 ——
+     * 索引在位情况要内部凭据才给看（{@link SearchIndexFeignConfig} 统一注入 {@code X-Mall-Internal-Token}）。
+     *
+     * <p>与另两条写口同纪律：本仓失败体是 {@code HTTP 200 + body code} ⇒ 调用方读 {@code code}，⛔ 不看 HTTP 状态码。
+     */
+    @RequestMapping(value = "/internal/esProduct/exists", method = RequestMethod.GET)
+    CommonResult<List<Long>> existingDocIds(@RequestParam("ids") List<Long> ids);
 }

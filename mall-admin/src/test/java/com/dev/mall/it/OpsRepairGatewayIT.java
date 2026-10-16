@@ -1,5 +1,6 @@
 package com.dev.mall.it;
 
+import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.constant.SeckillKeyUtil;
 import com.dev.mall.component.OpsRepairGateway;
 import com.dev.mall.component.OpsRepairVerifier;
@@ -8,6 +9,7 @@ import com.dev.mall.dto.EsSyncFailRow;
 import com.dev.mall.dto.EsSyncReplayResult;
 import com.dev.mall.dto.SeckillStockView;
 import com.dev.mall.feign.PortalOpsClient;
+import com.dev.mall.feign.SearchIndexClient;
 import com.dev.mall.ops.ActionRegistry;
 import com.dev.mall.service.ProductIndexSyncService;
 import com.dev.mall.service.SeckillStockAdminService;
@@ -147,6 +149,7 @@ class OpsRepairGatewayIT {
     private static LettuceConnectionFactory redisFactory;
     private static SeckillStockAdminService seckillService;
     private static ProductIndexSyncService esReplayService;
+    private static StubSearchIndexClient esIndexStub;
     private static String rootPw;
     private static String readerPwd;
     private static String writerPwd;
@@ -174,7 +177,8 @@ class OpsRepairGatewayIT {
         }
         dataSource = new org.springframework.jdbc.datasource.DriverManagerDataSource(MYSQL.getJdbcUrl(), "root", rootPw);
         redis = redisTemplate();
-        verifier = new OpsRepairVerifier(dataSource, redis, SECKILL_NAMESPACE);
+        esIndexStub = new StubSearchIndexClient();
+        verifier = new OpsRepairVerifier(dataSource, redis, SECKILL_NAMESPACE, esIndexStub);
         seckillService = seckillService(dataSource, redis);
         // 默认「会排空」的替身重放口（阳性腿用）；反证腿另建一枚「不排空」的（见组17）
         esReplayService = new StubEsReplayService(true);
@@ -1129,7 +1133,8 @@ class OpsRepairGatewayIT {
         OpsRepairVerifier.Result vrA = verifier.verifyForAction(ACTION_ES_SYNC, -1L, outA.executionId,
                 planA + ":" + ACTION_ES_SYNC + ":1");
         assertThat(vrA.conclusion).as("按动作分派 ⇒ VERIFIED").isEqualTo(OpsRepairVerifier.VERIFIED);
-        assertThat(vrA.readings).extracting(r -> r.invariantId).as("异步重放判定集恰为 E1/V6").containsExactly("E1", "V6");
+        assertThat(vrA.readings).extracting(r -> r.invariantId).as("异步重放判定集恰为 E1/V6/E2").containsExactly("E1", "V6", "E2");
+        assertThat(vrA.readings).as("三条都 pass").allMatch(r -> "pass".equals(r.pass));
 
         // (b) 反证 1：risk_level=2 ⇒ 网关孪生守卫先拒
         long planB = seedEsReplayPlan(seedIncident(), 2);
@@ -1184,6 +1189,29 @@ class OpsRepairGatewayIT {
             assertThat(scalarLong("SELECT status FROM ops_incident WHERE id=" + incC)).as("incident ESCALATED(5)").isEqualTo(5);
         } finally {
             noDrain.shutdown();
+        }
+
+        // (e) 反证 3（E2 单独承重）：替身照旧排空失败账，但 **ES 对账口回「查不到」** ⇒ E1 过、E2 不过 =
+        //     「销了账但索引没落地」的实现缺陷 ⇒ 必须是终态 FAILED（⛔ 不化成「不可确认」）
+        seedFailLogPending(2);
+        long incE = seedIncident();
+        long planE = seedEsReplayPlan(incE, 1);
+        driveToPrechecked(planE);
+        int esCallsBefore = esIndexStub.calls.get();
+        esIndexStub.reportNone = true;
+        try {
+            OpsRepairGateway.Outcome outE = gateway.execute(planE, 1, validPrecheck(planE, 1),
+                    "actor-E5", "idem-17e", "req-17e");
+            assertThat(outE.code).as("受理仍 202").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+            assertThat(outE.executionStatus).as("E2 未过（账已清零但 ES 查不到）⇒ 真失败 FAILED(5)")
+                    .isEqualTo(OpsRepairGateway.EXEC_FAILED);
+            assertThat(readExec(outE.executionId, "outcome_code")).as("结果码 NOT_EFFECTIVE").isEqualTo("NOT_EFFECTIVE");
+            assertThat(scalarLong("SELECT COUNT(*) FROM pms_es_sync_fail_log WHERE status='PENDING'"))
+                    .as("E1：账确实已清零（证明这一格的红是 E2 承的重）").isEqualTo(0);
+            assertThat(esIndexStub.calls.get()).as("E2 真去调了 ES 对账口").isGreaterThan(esCallsBefore);
+            assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planE)).as("计划 FAILED(8)").isEqualTo(8);
+        } finally {
+            esIndexStub.reportNone = false;
         }
     }
 
@@ -1402,6 +1430,33 @@ class OpsRepairGatewayIT {
 
         @Override
         public void refreshAfterCommit(List<Long> productIds) {
+        }
+    }
+
+    /**
+     * 组 17 替身 ES 对账口（`SearchIndexClient` 的只读第 3 条）：默认「入参的 id 都算在 ES 在位」；
+     * 置 {@link #reportNone}=true 时回空 ⇒ 造 **E2 的负向**（账已清零、却查不到 ES 文档）。
+     * ⛔ 不实现两条写口（本 IT 不走它们，被调到就是夹具错了 ⇒ 直接抛）。
+     */
+    private static final class StubSearchIndexClient implements SearchIndexClient {
+
+        private final AtomicInteger calls = new AtomicInteger();
+        volatile boolean reportNone = false;
+
+        @Override
+        public CommonResult<Object> reindex(Long id) {
+            throw new UnsupportedOperationException("本 IT 不走 ES 写口：reindex");
+        }
+
+        @Override
+        public CommonResult<Object> remove(Long id) {
+            throw new UnsupportedOperationException("本 IT 不走 ES 写口：remove");
+        }
+
+        @Override
+        public CommonResult<List<Long>> existingDocIds(List<Long> ids) {
+            calls.incrementAndGet();
+            return CommonResult.success(reportNone ? List.of() : List.copyOf(ids));
         }
     }
 
