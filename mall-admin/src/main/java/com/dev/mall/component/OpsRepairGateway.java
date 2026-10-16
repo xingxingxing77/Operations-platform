@@ -1,6 +1,7 @@
 package com.dev.mall.component;
 
 import com.dev.mall.feign.PortalOpsClient;
+import com.dev.mall.ops.ActionRegistry;
 
 import jakarta.annotation.PreDestroy;
 
@@ -111,6 +112,8 @@ public class OpsRepairGateway implements ApplicationRunner {
     private final DataSource dataSource;
     private final OpsRepairVerifier verifier;
     private final PortalOpsClient portalOpsClient;
+    /** 动作注册表（唯一真源）：执行侧**独立**复核「动作已注册且已启用」（与 precheck 那半正交）。 */
+    private final ActionRegistry actionRegistry;
     private final int staleMinutes;
     private final int recoveryLeaseSeconds;
     private final long precheckTtlMillis;
@@ -123,6 +126,7 @@ public class OpsRepairGateway implements ApplicationRunner {
     public OpsRepairGateway(DataSource dataSource,
                             OpsRepairVerifier verifier,
                             PortalOpsClient portalOpsClient,
+                            ActionRegistry actionRegistry,
                             @Value("${mall.ops.repair.stale-minutes:30}") int staleMinutes,
                             @Value("${mall.ops.repair.recovery-lease-seconds:90}") int recoveryLeaseSeconds,
                             @Value("${mall.ops.repair.recovery-scan-seconds:300}") long recoveryScanSeconds,
@@ -131,6 +135,7 @@ public class OpsRepairGateway implements ApplicationRunner {
         this.dataSource = dataSource;
         this.verifier = verifier;
         this.portalOpsClient = portalOpsClient;
+        this.actionRegistry = actionRegistry;
         this.staleMinutes = staleMinutes;
         this.recoveryLeaseSeconds = recoveryLeaseSeconds;
         this.precheckTtlMillis = precheckTtlSeconds * 1000L;
@@ -237,6 +242,20 @@ public class OpsRepairGateway implements ApplicationRunner {
                 }
                 return Outcome.failure(CODE_CONFLICT, "OPS_EXECUTION_CONFLICT",
                         "该计划已存在另一条执行（idempotency_key 不一致，UNIQUE(plan_id) 兜底）");
+            }
+
+            // ②-0 守卫：动作已注册且已启用（注册 ≠ 允许执行；`Plan1/09 §3` 边界 4 / 卡 M10 §判据「禁用档不可执行」）。
+            //      与 precheck 那半**正交**：⛔ 不拿「precheck 已经拦过」当前提（预检令牌是另一个面、可被别的路径签出）。
+            //      fail-closed：未注册 or enabled=false ⇒ 直接失败；⛔ 不落地执行、⛔ 不调 portal（一切副作用之前）。
+            Map<String, Object> registeredAction = findRegisteredAction(action);
+            if (registeredAction == null || !Boolean.TRUE.equals(registeredAction.get("enabled"))) {
+                LOGGER.warn("动作不可执行（{}）⇒ 拒绝执行计划 {}（action={}，执行侧独立复核注册表）",
+                        registeredAction == null ? "未注册" : "enabled=false", planId, action);
+                auditSecurity(c, incidentId, actor, requestId, "OPS_ACTION_NOT_EXECUTABLE");
+                return Outcome.failure(CODE_CONFLICT, "OPS_ACTION_NOT_EXECUTABLE",
+                        registeredAction == null
+                                ? "动作未注册（不在 document/ops/actions.yaml）：" + action
+                                : "动作未启用（enabled=false，status=" + str(registeredAction.get("status")) + "）：" + action);
             }
 
             // ② 守卫：状态 / 版本
@@ -941,6 +960,19 @@ public class OpsRepairGateway implements ApplicationRunner {
 
     private static String describe(Transition t) {
         return t == null ? "无结果集" : (t.resultCode + "｜" + t.reason + "｜actual_status=" + t.actualStatus);
+    }
+
+    /** 按 {@code action_id} 从注册表取条目（唯一真源，⛔ 不在代码里养第二份清单）。未注册 ⇒ {@code null}。 */
+    private Map<String, Object> findRegisteredAction(String action) {
+        if (action == null || action.isBlank()) {
+            return null;
+        }
+        for (Map<String, Object> item : actionRegistry.list()) {
+            if (action.equals(str(item.get("name")))) {
+                return item;
+            }
+        }
+        return null;
     }
 
     private String verifyResultJson(OpsRepairVerifier.Result vr) {

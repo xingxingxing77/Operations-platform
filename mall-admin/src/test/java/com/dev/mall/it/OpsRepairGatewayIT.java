@@ -3,6 +3,7 @@ package com.dev.mall.it;
 import com.dev.mall.component.OpsRepairGateway;
 import com.dev.mall.component.OpsRepairVerifier;
 import com.dev.mall.feign.PortalOpsClient;
+import com.dev.mall.ops.ActionRegistry;
 
 import feign.Response;
 import org.junit.jupiter.api.AfterAll;
@@ -41,7 +42,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * MO-M7b-2b：{@code OpsRepairGateway} 的**八组行为判据**（卡 M7 步骤 1 的 IT 八组）
- * ＋ MO-M7h 追加的**组 9/组 10**（§5-7f-D：portal 4xx 契约信封 ⇒ 明确失败，⛔ 不误判「响应丢失」）。
+ * ＋ MO-M7h 追加的**组 9/组 10**（§5-7f-D：portal 4xx 契约信封 ⇒ 明确失败，⛔ 不误判「响应丢失」）
+ * ＋ MO-M10c 追加的**组 11/组 12**（卡 M10 §判据「禁用档不可执行」的**执行侧**那半：动作未注册/`enabled=false`
+ * 即使拿到真签的 precheck 令牌也被网关自己拒且零副作用 —— 与 precheck 那半正交）。
  *
  * <p>形制抄 {@code OpsRoutineBehaviorIT}（专属容器 + CLI 灌 {@code upgrade-ops-user.sql}）：
  * <b>不走 Spring 上下文</b>——本 IT 只关心网关层编排（守卫顺序 / 幂等 / 审计 / fencing），
@@ -64,7 +67,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>测试顺序用 {@code @Order(1..10)} 钉死：各组共享同一个库，乱序会让幂等/恢复计数互相污染。
  */
 @Tag("integration")
-@DisplayName("MO-M7b-2b 网关八组判据 + MO-M7h 组9/组10（专属 mall 容器 + CLI 灌 ops 用户脚本 + 直构网关）")
+@DisplayName("MO-M7b-2b 网关八组判据 + MO-M7h 组9/组10 + MO-M10c 组11/组12（专属 mall 容器 + CLI 灌 ops 用户脚本 + 直构网关）")
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class OpsRepairGatewayIT {
 
@@ -73,6 +76,10 @@ class OpsRepairGatewayIT {
     private static final String PWD_PLACEHOLDER = "'<运行时注入>'";
     private static final String PRECHECK_SECRET = "it-m7b2b-precheck-secret-placeholder-not-a-secret";
     private static final String ACTION = "reconcile_order_payment";
+    /** MO-M10c 反证锚点：注册表里 `enabled=false`（`status=needs_guard`）的动作。 */
+    private static final String ACTION_DISABLED = "reconcile_receive_status";
+    /** MO-M10c 反证锚点：不在 `document/ops/actions.yaml` 里的动作名（注册 ≠ 允许执行）。 */
+    private static final String ACTION_UNKNOWN = "not_a_registered_action";
     private static final String AMOUNT = "10.00";
 
     /** portal 侧 4xx 契约信封的真实形状（`InternalOpsReconcileController.envelope`：{@code {code,message,data}}）。 */
@@ -134,9 +141,23 @@ class OpsRepairGatewayIT {
         portal = new StubPortal(dataSource);
         // recoveryLeaseSeconds=1 ⇒ 租约 1 秒可过期；recovery-scan-seconds 给 86400（构造期 delay=0 先扫一次，
         // 那一刻库里无种子 ⇒ 无候选，之后 24h 内不再自扫，把「谁扫」完全交给用例显式调用）。
-        gateway = new OpsRepairGateway(dataSource, verifier, portal,
+        gateway = new OpsRepairGateway(dataSource, verifier, portal, registry(),
                 30, 1, 86_400L, 300L, PRECHECK_SECRET);
         provisioned = true;
+    }
+
+    /**
+     * 动作注册表（唯一真源）：MO-M10c 的网关守卫要它 ⇒ 直构网关时必须显式装载同一份 `document/ops/actions.yaml`
+     * （候选路径口径同 {@link #readSql(String)}；⛔ 不内置第二份清单）。
+     */
+    private static ActionRegistry registry() {
+        for (Path candidate : List.of(Paths.get("..", "document", "ops", "actions.yaml"),
+                Paths.get("document", "ops", "actions.yaml"))) {
+            if (Files.isRegularFile(candidate)) {
+                return ActionRegistry.fromFile(candidate);
+            }
+        }
+        throw new IllegalStateException("找不到动作注册表 document/ops/actions.yaml（surefire 工作目录是模块目录还是仓库根？）");
     }
 
     @AfterAll
@@ -587,6 +608,82 @@ class OpsRepairGatewayIT {
                 .isNotInstanceOf(PortalOpsClient.ContractRejectionException.class);
     }
 
+    // ------------------------------------------------------------------
+    // 组 11/组 12（MO-M10c · 卡 M10 §判据「禁用档不可执行」的**执行侧**那半）
+    // ------------------------------------------------------------------
+
+    /**
+     * 组 11：执行侧**独立**复核注册表 —— 计划已推到 {@code APPROVED(4)}、{@code If-Match} 版本正确、
+     * precheck 令牌**真签且未过期**（等于绕过 precheck 那半），仅把 {@code action} 换成「已注册但
+     * {@code enabled=false}」⇒ 网关必须自己拒（{@code OPS_ACTION_NOT_EXECUTABLE}）且**零副作用**：
+     * ⛔ 不落 {@code ops_repair_execution}、⛔ 不调 portal、⛔ 不改计划状态（保持 4，⛔ 不误转 STALE）。
+     *
+     * <p>与 MO-M10b（{@code OpsRepairPlanController.precheck} 那半）**正交**：那一半管「⛔ 不签发预检令牌」，
+     * 本组证明「即使令牌到手，执行侧也不放行」——缺了这一半，禁用档动作只要绕开 precheck 就能执行。
+     *
+     * <p>🔴 <b>阳性对照（同组内 <b>(a)</b>）</b>：同一调用形状、同一夹具、只把 action 换成 {@code enabled=true} 的
+     * {@code reconcile_order_payment} ⇒ 真落执行记录并调 portal 恰一次 —— 证「被拒」不是恒真的一句空话。
+     *
+     * <p>🔴 <b>变异靶</b>：摘掉 {@code OpsRepairGateway.execute()} 的 ②-0 守卫那段 ⇒ 本组与组 12 各恰红一格。
+     */
+    @Test
+    @Order(11)
+    @DisplayName("组11 执行侧独立复核注册表：enabled=false 动作即使拿到 precheck 令牌也被拒且零副作用")
+    void executeRechecksRegistryForDisabledAction() {
+        portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
+
+        // (a) 阳性对照：enabled=true 的动作走同一条路 ⇒ 过这道门、真落执行 + 桩恰调一次
+        long[] ok = newApprovedPlan(2);
+        long okPlan = ok[2];
+        int callsBefore = portal.calls.get();
+        OpsRepairGateway.Outcome okOut = gateway.execute(okPlan, 1, validPrecheck(okPlan, 1),
+                "actor-P", "idem-11a", "req-11a");
+        assertThat(okOut.code).as("阳性对照：enabled 动作受理 202（=被这道门放行）").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(okOut.executionId).as("阳性对照：真落一条执行").isNotNull();
+        assertThat(portal.calls.get()).as("阳性对照：桩恰被调一次").isEqualTo(callsBefore + 1);
+
+        // (b) 反证：已注册但 enabled=false（needs_guard）—— 令牌是**真签**的，被拒只可能来自注册表复核
+        long[] disabled = newApprovedPlan(2, "human:ops", ACTION_DISABLED);
+        long disabledPlan = disabled[2];
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + disabledPlan))
+                .as("前置：该计划确为 APPROVED(4)（否则被拒可能来自状态守卫）").isEqualTo(4);
+        int callsBeforeDisabled = portal.calls.get();
+        OpsRepairGateway.Outcome disabledOut = gateway.execute(disabledPlan, 1, validPrecheck(disabledPlan, 1),
+                "actor-P2", "idem-11b", "req-11b");
+        assertThat(disabledOut.code).as("enabled=false ⇒ 409").isEqualTo(OpsRepairGateway.CODE_CONFLICT);
+        assertThat(disabledOut.resultCode).as("具名拒执码（点名是这道守卫拒的，⛔ 不是 STALE/版本不符）")
+                .isEqualTo("OPS_ACTION_NOT_EXECUTABLE");
+        assertThat(disabledOut.message).as("回显原因：未启用").contains("未启用").contains(ACTION_DISABLED);
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + disabledPlan))
+                .as("零副作用：不落执行记录").isEqualTo(0);
+        assertThat(portal.calls.get()).as("零副作用：不调 portal").isEqualTo(callsBeforeDisabled);
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + disabledPlan))
+                .as("零副作用：计划停在 APPROVED(4)（⛔ 不误转 STALE 或任何别的态）").isEqualTo(4);
+    }
+
+    /** 组 12：同上的「未注册」半边（注册 ≠ 允许执行的反面）；⛔ 与组 11 分开成格 ⇒ 两半各自可观察。 */
+    @Test
+    @Order(12)
+    @DisplayName("组12 执行侧独立复核注册表：未注册动作即使拿到 precheck 令牌也被拒且零副作用")
+    void executeRechecksRegistryForUnregisteredAction() {
+        portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
+        long[] unknown = newApprovedPlan(2, "human:ops", ACTION_UNKNOWN);
+        long unknownPlan = unknown[2];
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + unknownPlan))
+                .as("前置：该计划确为 APPROVED(4)").isEqualTo(4);
+        int callsBefore = portal.calls.get();
+        OpsRepairGateway.Outcome out = gateway.execute(unknownPlan, 1, validPrecheck(unknownPlan, 1),
+                "actor-P3", "idem-12", "req-12");
+        assertThat(out.code).as("未注册 ⇒ 409").isEqualTo(OpsRepairGateway.CODE_CONFLICT);
+        assertThat(out.resultCode).as("同一个具名拒执码").isEqualTo("OPS_ACTION_NOT_EXECUTABLE");
+        assertThat(out.message).as("回显原因：未注册").contains("未注册").contains(ACTION_UNKNOWN);
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + unknownPlan))
+                .as("零副作用：不落执行记录").isEqualTo(0);
+        assertThat(portal.calls.get()).as("零副作用：不调 portal").isEqualTo(callsBefore);
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + unknownPlan))
+                .as("零副作用：计划停在 APPROVED(4)").isEqualTo(4);
+    }
+
     /** 组 9/组 10 共用工装：把一枚合成响应交给**生产** {@code ErrorDecoder} 解码。 */
     private static Exception decodePortalResponse(int status, String body) {
         feign.Request request = feign.Request.create(feign.Request.HttpMethod.POST,
@@ -710,9 +807,14 @@ class OpsRepairGatewayIT {
 
     /** 造一行 PLAN_READY(1) 计划草案；params 三关键键（order_id/amount/currency）按 digest v1 规则给。 */
     private static long seedPlan(long incidentId, int riskLevel, long orderId) {
+        return seedPlan(incidentId, riskLevel, orderId, ACTION);
+    }
+
+    /** 同上，但显式指定 action（MO-M10c：造「禁用档 / 未注册」计划的夹具）。 */
+    private static long seedPlan(long incidentId, int riskLevel, long orderId, String action) {
         String params = "{\"order_id\":" + orderId + ",\"amount\":\"" + AMOUNT + "\",\"currency\":\"CNY\"}";
         return insertReturningId("INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,"
-                + "risk_level,reason,created_by) VALUES(" + incidentId + ",1,'" + ACTION + "','{\"paid\":false}',"
+                + "risk_level,reason,created_by) VALUES(" + incidentId + ",1,'" + action + "','{\"paid\":false}',"
                 + q(params) + "," + riskLevel + ",'IT-M7B2B','agent')");
     }
 
@@ -722,9 +824,14 @@ class OpsRepairGatewayIT {
 
     /** 造「订单 + 事件 + 计划」，推到 APPROVED，返回 {orderId, incidentId, planId}。 */
     private static long[] newApprovedPlan(int riskLevel, String approver) {
+        return newApprovedPlan(riskLevel, approver, ACTION);
+    }
+
+    /** 同上，但显式指定 action（MO-M10c 用）。 */
+    private static long[] newApprovedPlan(int riskLevel, String approver, String action) {
         long orderId = seedOrder();
         long incidentId = seedIncident();
-        long planId = seedPlan(incidentId, riskLevel, orderId);
+        long planId = seedPlan(incidentId, riskLevel, orderId, action);
         driveToApproved(planId, approver);
         return new long[]{orderId, incidentId, planId};
     }
