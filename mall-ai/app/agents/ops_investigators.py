@@ -15,6 +15,7 @@ LLM 执行器 = 注入缝 `executor(messages) -> str`（与 `LlmStream.stream_te
 from __future__ import annotations
 
 import json
+import time
 from typing import Any, Callable, Mapping
 
 from pydantic import ValidationError
@@ -150,15 +151,18 @@ def _resolve_index(index) -> Mapping[int, ops_state.EvidenceRef]:
     return index() if callable(index) else index
 
 
-def _digest_tool_result(envelope: Mapping[str, Any], name: str, params: dict) -> dict:
-    """回喂模型前的工具结果摘要（行数封顶 + 保留信封失败原因 + 证据 id 供 findings 引用）。"""
+def _digest_tool_result(envelope: Mapping[str, Any], name: str, params: dict, ms: int = 0) -> dict:
+    """回喂模型前的工具结果摘要（行数封顶 + 保留信封失败原因 + 证据 id 供 findings 引用）。
+
+    `ms` = 本次工具调用的实测墙钟（🔴 MO-M5t：`/agents` 的 `tool.completed.digest/ms` 读侧装配要用）。
+    """
     data = envelope.get("data")
     truncated = bool(envelope.get("truncated"))
     if isinstance(data, list) and len(data) > DIGEST_MAX_ROWS:
         data = data[:DIGEST_MAX_ROWS]
         truncated = True
     return {"tool": name, "ok": bool(envelope.get("ok")), "params": params, "data": data,
-            "reason": envelope.get("reason"), "truncated": truncated,
+            "reason": envelope.get("reason"), "truncated": truncated, "ms": ms,
             "evidence_id": envelope.get("evidence_id")}
 
 
@@ -170,25 +174,28 @@ async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: op
     if domain not in INVESTIGATOR_DOMAINS:
         raise ValueError(f"未知调查域：{domain}（只有 A~E）")
     messages = _build_messages(domain, incident, task, tools)
+    tool_results: list[dict] = []   # 🔴 MO-M5t：失败信封也带它 ⇒ 图侧照发 tool.completed（工具真跑过）
     try:
         first_raw = await executor(messages)
     except ops_state.BudgetExhausted:
         raise   # 钱闸拒绝：⛔ 不当"单域失败"吞掉（终态由作业侧统一分派）
     except Exception as exc:   # 模型超时/连不上 ⇒ 该域 failed（图上按缺失处理）
-        return {"ok": False, "domain": domain, "reason": f"executor-error:{type(exc).__name__}"}
+        return {"ok": False, "domain": domain, "reason": f"executor-error:{type(exc).__name__}",
+                "tool_results": tool_results}
 
     final = _try_final_result(first_raw)
-    tool_results: list[dict] = []
     if final is None:
         requests = _extract_tool_requests(first_raw)
         for name, params in requests[:max_tool_requests]:
             if name not in tools:   # 域白名单（装配期外的名字连尝试都不尝试——三条扩域纪律②）
                 continue
+            started = time.perf_counter()
             try:
                 envelope = await tools[name](params)
             except Exception as exc:   # 工具信封化承诺之外的兜底
                 envelope = {"ok": False, "tool": name, "reason": f"tool-error:{type(exc).__name__}"}
-            tool_results.append(_digest_tool_result(envelope, name, params))
+            tool_results.append(_digest_tool_result(
+                envelope, name, params, ms=int((time.perf_counter() - started) * 1000)))
         messages = messages + [
             {"role": "assistant", "content": first_raw},
             {"role": "user", "content": "工具结果（截断）："
@@ -200,16 +207,19 @@ async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: op
         except ops_state.BudgetExhausted:
             raise   # 同上：钱闸拒绝必须穿透
         except Exception as exc:
-            return {"ok": False, "domain": domain, "reason": f"executor-error:{type(exc).__name__}"}
+            return {"ok": False, "domain": domain, "reason": f"executor-error:{type(exc).__name__}",
+                    "tool_results": tool_results}
 
     if final is None:
-        return {"ok": False, "domain": domain, "reason": "invalid-output"}
+        return {"ok": False, "domain": domain, "reason": "invalid-output", "tool_results": tool_results}
     if final.domain != domain:
-        return {"ok": False, "domain": domain, "reason": f"domain-mismatch: {final.domain} != {domain}"}
+        return {"ok": False, "domain": domain, "reason": f"domain-mismatch: {final.domain} != {domain}",
+                "tool_results": tool_results}
     try:
         ops_state.validate_investigation_result(final, index=_resolve_index(index),
                                                 incident_id=incident_id,
                                                 visible_domains=frozenset({domain}))
     except ops_state.EvidenceGateViolation as exc:
-        return {"ok": False, "domain": domain, "reason": f"evidence-gate: {exc}"}
+        return {"ok": False, "domain": domain, "reason": f"evidence-gate: {exc}",
+                "tool_results": tool_results}
     return {"ok": True, "domain": domain, "result": final, "tool_results": tool_results}

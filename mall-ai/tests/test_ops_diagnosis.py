@@ -1001,6 +1001,59 @@ async def test_graph_emits_core_events_when_writer_present():
     assert all(e["data"]["seq"] >= 1 for e in collected)
 
 
+async def test_graph_emits_tool_and_evidence_events():
+    """🔴 MO-M5t：图必须发射 `tool.completed` / `evidence.added` —— 这是读侧 `/agents`
+    `tool_calls` / `evidence_ids` 的**唯一**数据源（此前构造器在、发射点零 ⇒ 两字段结构性恒 0，run 17 现证）。
+
+    三层断言：① 每条真跑的工具恰发一条 `tool.completed`（agentId=域、tool/digest/ms 齐）；
+    ② 每条真落库的证据恰发一条 `evidence.added`（与证据账配平、sourceType/trustLevel 齐）；
+    ③ 按读侧口径（数 `tool.completed` + 收 `evidence.added`）复算的 A/E 两枚 agent 两字段**均非零**。
+    """
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    collected: list = []
+
+    def persist(evt):
+        collected.append(evt)
+        return len(collected)
+
+    writer = ops_events.OpsEventWriter(run_id=1, persist=persist, now=lambda: FIXED_TS)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log, events=writer)
+    await h.run()
+
+    tool_evts = [e["data"] for e in collected if e["event"] == "tool.completed"]
+    evid_evts = [e["data"] for e in collected if e["event"] == "evidence.added"]
+
+    # ① 工具事件：A/E 各一发（正案每域恰调一个工具）
+    assert len(tool_evts) == 2, tool_evts
+    assert {d["agentId"] for d in tool_evts} == {"A", "E"}
+    assert all(d["tool"] and d["digest"] and isinstance(d["ms"], int) and d["ms"] >= 0 for d in tool_evts)
+
+    # ② 证据事件：与真落库证据账**配平**（数量 + 每条的 evidenceId 是真 id + 字段齐）
+    real_ids = set(log.rows_by_id())
+    assert real_ids and sorted(d["evidenceId"] for d in evid_evts) == sorted(real_ids)
+    assert all(d["agentId"] in ("A", "E") and d["sourceType"] in ("DB_SNAPSHOT", "EXTERNAL_API")
+               and d["trustLevel"] for d in evid_evts)
+
+    # ③ 读侧口径复算（Java `/agents` 组装逻辑的等价物）：两字段都必须非零（缺口正是"恒 0"）
+    read_agents: dict = {}
+    for e in collected:
+        d = e["data"]
+        if e["event"] == "agent.started":
+            read_agents.setdefault(d["agentId"], {"tool_calls": 0, "evidence_ids": []})
+        elif e["event"] == "tool.completed" and d["agentId"] in read_agents:
+            read_agents[d["agentId"]]["tool_calls"] += 1
+        elif e["event"] == "evidence.added" and d["agentId"] in read_agents:
+            read_agents[d["agentId"]]["evidence_ids"].append(d["evidenceId"])
+    assert read_agents["A"]["tool_calls"] >= 1 and read_agents["E"]["tool_calls"] >= 1
+    assert read_agents["A"]["evidence_ids"] and read_agents["E"]["evidence_ids"]
+
+
 async def test_graph_agent_message_events_pair_with_state_messages():
     """消息与事件同源：状态 messages（kind ∈ {result,note,followup}）逐条有恰一条 agent.message 事件配对，
     且 ⛔ 无 kind=dispatch 的 agent.message（dispatch 由 agent.handoff 代表——双发=重复行，M5e-2 裁定）。"""

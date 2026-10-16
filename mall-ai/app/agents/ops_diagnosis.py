@@ -163,6 +163,19 @@ def _evidence_digest(evidence_log) -> list[dict]:
             for eid in sorted(rows)[:ANALYST_EVIDENCE_MAX_ROWS]]
 
 
+#: 证据 `source_type` 整数 → §C1 事件面字面量（03 §evidence 表注释：1 DB_SNAPSHOT / 2 EXTERNAL_API / 3 RAG / 4 AUDIT）
+_EVIDENCE_SOURCE_TYPE_NAMES: dict[int, str] = {1: "DB_SNAPSHOT", 2: "EXTERNAL_API", 3: "RAG", 4: "AUDIT"}
+
+
+def _tool_digest(row: Mapping[str, Any]) -> str:
+    """一次工具调用的可读摘要（§C1 `tool.completed.digest`；⛔ 不塞全量 payload）。"""
+    if not row.get("ok"):
+        return f"failed:{row.get('reason')}"
+    data = row.get("data")
+    size = len(data) if isinstance(data, (list, dict)) else (1 if data is not None else 0)
+    return f"ok rows={size}"
+
+
 def _render_actions(allowed, action_params) -> str:
     """动作白名单 + 各自 `params` 契约（🔴 MO-M7p · 7f-H：供规划师/分析师按契约填 `params`）。
 
@@ -337,6 +350,20 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
         tool_calls = [{"agent": domain, "tool": row["tool"], "params": row.get("params"),
                        "ok": row["ok"], "evidence_id": row.get("evidence_id")}
                       for row in result.get("tool_results", [])]
+        # 🔴 MO-M5t：把「工具真调过」与「证据真入库」发成 §C1 事件 —— 读侧 `/agents` 的
+        # `tool_calls`（数 `tool.completed`）与 `evidence_ids`（收 `evidence.added`）此前**构造器在、
+        # 发射点零** ⇒ 两字段结构性恒 0（run 17 现证）。这里补齐唯一发射点。
+        evidence_rows = evidence_log.rows_by_id()
+        for row in result.get("tool_results", []):
+            _emit(events, ops_events.tool_completed(run_id, domain, row["tool"],
+                                                    _tool_digest(row), int(row.get("ms") or 0)))
+            evidence_id = row.get("evidence_id")
+            if evidence_id:
+                evidence_row = evidence_rows.get(evidence_id) or {}
+                _emit(events, ops_events.evidence_added(
+                    run_id, domain, int(evidence_id),
+                    _EVIDENCE_SOURCE_TYPE_NAMES.get(evidence_row.get("source_type"), "DB_SNAPSHOT"),
+                    str(evidence_row.get("reference_id") or ""), "AUTHORITATIVE"))
         agent_row = {"agent_id": domain, "role": "INVESTIGATOR", "objective": task.objective}
         if result["ok"]:
             messages.append(_msg_evt(events, run_id, domain, "coordinator", task.task_id, "result",
