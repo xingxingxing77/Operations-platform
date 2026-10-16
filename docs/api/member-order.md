@@ -27,7 +27,7 @@
 > 🔴 **MO-M11 工单汇总（业务写口守卫补齐，5 条）**：本页涉及的两条改在这里 ——
 > **11-3 收货改 CAS**：`confirmReceiveOrder` 由 `updateByPrimaryKey`（按 id 全行覆盖）改为
 > `WHERE id=? AND status=2 AND delete_status=0` 条件更新（0 行 ⇒ 同口径 `Asserts.fail("该订单还未发货！")`）。
-> 判据：`ConfirmReceiveOrderCasIT`（4 格，含**并发恰一次**——改前实测 `expected 1 but was 2`）。
+> 判据：`ConfirmReceiveOrderCasIT`（**5 格**，含**并发恰一次**——改前实测 `expected 1 but was 2`）。🔴 **MO-D104-2a（10-17）变异读数补档**：摘 CAS 谓词 ⇒ 恰红并发那一格；只摘「0 行 ⇒ 拒绝」兜底 ⇒ 也只红并发那一格；**同时**摘前置校验与兜底（保留条件更新本身）⇒ 红 4 格（未发货/已收货/并发/顺序两发）。⇒ 现证结构事实：`confirmReceiveOrder` 的**前置校验与 CAS 兜底互为同口径双保险**，单摘任一枚前三格都不红，所以「第二发被挡且 `receive_time` 逐字同值」这条要靠双摘才见牙（新增的第 ⑤ 格即钉这条，且先断 `receive_time` 非 null）。
 > **11-5 超时关单转正**：§1.1 那条 dev 专用的 `/order/cancelTimeOutOrder` 已另开**受控口**
 > `POST /internal/ops/orders/timeout-cancel`（`/internal/**` 前缀门要 `X-Mall-Internal-Token` +
 > `mall.ops.enabled` 门控注册），业务语义一行不改。判据：`InternalOpsTimeoutCancelIT`（6 格）。

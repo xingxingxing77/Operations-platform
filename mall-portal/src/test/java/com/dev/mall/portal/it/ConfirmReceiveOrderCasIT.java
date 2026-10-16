@@ -140,6 +140,20 @@ class ConfirmReceiveOrderCasIT {
     }
 
     @Test
+    @DisplayName("11-3⑤：顺序两发 ⇒ 第二发被挡，且 receive_time 逐字保持第一发那一枚（钉非 null 同值）")
+    void secondCallKeepsFirstReceiveTime() {
+        seedOrder(2);
+        portalOrderService.confirmReceiveOrder(ORDER_ID);
+        Map<String, Object> afterFirst = row();
+        // 阳性对照：第一发真落了时间戳，否则下一格的「同值」是拿 null 比 null，恒真
+        assertThat(afterFirst.get("receive_time")).as("第一发必须落 receive_time").isNotNull();
+        assertThat(afterFirst.get("status")).isEqualTo(3);
+        assertThatThrownBy(() -> portalOrderService.confirmReceiveOrder(ORDER_ID))
+                .as("重复确认第二发必须被挡（0 行）").hasMessageContaining("还未发货");
+        assertThat(row()).as("第二发不许重写任何一列，含 receive_time").isEqualTo(afterFirst);
+    }
+
+    @Test
     @DisplayName("11-3④：并发两发 ⇒ 恰一次成功（CAS 承重格：改前两发都会成功）")
     void concurrentConfirmIsExactlyOnce() throws Exception {
         seedOrder(2);
