@@ -291,6 +291,95 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
     }
 
     // ------------------------------------------------------------------ 授权 / 回执 / 复查
+
+    /**
+     * MO-D104-3b：逐单库存偏差<b>复算</b>（只读）。
+     *
+     * <p>三件承重的事，按顺序：① 入参形状 ⇒ 缺/非法 409、订单不存在 404（⛔ 零行不许读成「一致」）；
+     * ② 逐 sku 合并本单的商品行 ⇒ 「这单该占多少」是<b>归因到单</b>的那一列，而 Σ在途 只是总数；
+     * ③ 与该 sku 的账面现值相减 ⇒ 偏差。
+     *
+     * <p>🔴 <b>Σ在途 用的是 D104-1 那枚写口的同一条 SQL</b>（{@code selectSkuInflightQuantity}）：
+     * 两处一旦分叉，「只读复算报出的偏差」就和「写口算出的目标值」对不上 —— 修一次账面脏一次（同 D104-1 的口径）。
+     *
+     * <p>⛔ 本方法一行都不写：注册表 {@code reconcile_order_stock_delta} 的 {@code lock_rule} 要的是带
+     * {@code stock>=n AND lock_stock>=n} 双守卫的写口，那半件仍未建 ⇒ 动作照旧 {@code needs_api}/{@code enabled:false}。
+     *
+     * <p>「不出结论」有三档，一律 {@code lockDelta=null}（⛔ 不是 0 —— 报 0 会被读成「账面已核对过」）：
+     * 证据行 98/102（{@code protectedEvidenceRow=true}）、SKU 行已不存在、以及这两者都不影响
+     * {@code result} 的判定（证据行绝不能把一单干净的账报成偏差，反过来也不许替真偏差遮掉）。
+     */
+    @Override
+    public com.dev.mall.portal.service.OpsReconcileService.StockDeltaOutcome inspectOrderStockDelta(Long orderId) {
+        if (orderId == null) {
+            throw new Rejected(409, "PRECONDITION_FAILED", List.of("ORDER_ID_REQUIRED"), "缺 order_id");
+        }
+        if (orderId < 1) {
+            throw new Rejected(409, "PRECONDITION_FAILED", List.of("ORDER_ID_INVALID"), "order_id 必须 >= 1：" + orderId);
+        }
+        List<Map<String, Object>> raw = portalOrderDao.selectOrderStockDeltaRows(orderId);
+        if (raw.isEmpty()) {
+            throw new Rejected(404, "ORDER_NOT_FOUND", List.of("ORDER_NOT_FOUND"), "订单不存在：" + orderId);
+        }
+        int orderStatus = intVal(raw.get(0).get("order_status"));
+        int deleteStatus = intVal(raw.get(0).get("order_delete_status"));
+        // 只有「未付款且未软删」的单才占锁定账 —— 谓词与 selectSkuInflightQuantity 逐字同一套，⛔ 别只排一半
+        boolean holdsLock = orderStatus == ORDER_PENDING && deleteStatus == 0;
+
+        Map<Long, Integer> quantityBySku = new LinkedHashMap<>();
+        for (Map<String, Object> r : raw) {
+            Object sku = r.get("sku_id");
+            if (sku == null) {
+                continue; // LEFT JOIN 驱动表是订单：有行但 sku 为空 = 这单没有商品行
+            }
+            int qty = r.get("quantity") == null ? 0 : ((Number) r.get("quantity")).intValue();
+            quantityBySku.merge(((Number) sku).longValue(), qty, Integer::sum);
+        }
+
+        com.dev.mall.portal.service.OpsReconcileService.StockDeltaOutcome out =
+                new com.dev.mall.portal.service.OpsReconcileService.StockDeltaOutcome();
+        out.orderId = orderId;
+        out.orderStatus = orderStatus;
+        out.orderDeleteStatus = deleteStatus;
+        out.rows = new ArrayList<>();
+        if (quantityBySku.isEmpty()) {
+            out.result = "NO_STOCK_ROWS";
+            out.outcomeCode = out.result;
+            return out;
+        }
+        boolean deviation = false;
+        for (Map.Entry<Long, Integer> e : quantityBySku.entrySet()) {
+            long skuId = e.getKey();
+            int quantity = e.getValue();
+            com.dev.mall.portal.service.OpsReconcileService.StockDeltaRow row =
+                    new com.dev.mall.portal.service.OpsReconcileService.StockDeltaRow();
+            row.skuId = skuId;
+            row.quantity = quantity;
+            row.expectedLockContribution = holdsLock ? quantity : 0;
+            boolean protectedRow = skuId == 98L || skuId == 102L;
+            row.protectedEvidenceRow = protectedRow;
+            Integer lockStock = portalOrderDao.selectSkuLockStock(skuId);
+            row.lockStock = lockStock;
+            if (lockStock == null) {
+                row.inflight = null;
+                row.lockDelta = null; // SKU 行不在：算不出偏差，⛔ 不许当 0
+            } else {
+                int inflight = portalOrderDao.selectSkuInflightQuantity(skuId);
+                row.inflight = inflight;
+                row.lockDelta = protectedRow ? null : inflight - lockStock;
+                if (!protectedRow && row.lockDelta != 0) {
+                    deviation = true;
+                }
+            }
+            out.rows.add(row);
+        }
+        out.result = deviation ? "DEVIATION_FOUND" : "CONSISTENT";
+        out.outcomeCode = out.result;
+        LOGGER.warn("MallOps 逐单库存复算（order_id={}，status={}，delete={}，行数={}，结论={}）⛔ 只读未回写",
+                orderId, orderStatus, deleteStatus, out.rows.size(), out.result);
+        return out;
+    }
+
     private Map<String, Object> callLockExecutionAuth(Request request) {
         return jdbc.execute((ConnectionCallback<Map<String, Object>>) con -> {
             // 🔴 过程名**不带 schema 前缀**：JDBC 的 `{call}` 转义在"库名非 mall"的环境（如 IT 夹具库）下，

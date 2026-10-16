@@ -86,4 +86,13 @@ public interface PortalOrderDao {
      */
     int casReconcileSkuLockStock(@Param("skuId") Long skuId, @Param("target") Integer target,
                                  @Param("expectCurrent") Integer expectCurrent);
+
+    /**
+     * MO-D104-3b（逐单库存偏差复算口）的**唯一一条读**：这单的账面行 + 订单自身的状态两列。
+     *
+     * <p>{@code FROM oms_order LEFT JOIN oms_order_item} —— 🔴 驱动表是订单不是行，所以：
+     * <b>零行 ⇔ 订单不存在</b>（交服务层报 404），<b>有行但 {@code sku_id} 为 NULL ⇔ 订单没有商品行</b>
+     * （另一种形状，⛔ 不许和「不存在」混成一个结论）。
+     */
+    List<java.util.Map<String, Object>> selectOrderStockDeltaRows(@Param("orderId") Long orderId);
 }

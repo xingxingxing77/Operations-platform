@@ -297,3 +297,12 @@ body {"sku_id":110}
 - **CAS**：UPDATE 的 example = `(id in ids and delete_status <> 目标值) or (id in ids and delete_status is null)`。第二组存在是因为这列 `IS_NULLABLE=YES` 且 admin `create()` 从不写它 ⇒ 裸 `<>` 会把 NULL 行判成「已经是目标值」而**静默删不掉**。效果：重复点名第二发返回 **0 行**（控制器仍走 `failed()`，⛔ 本批不改那层响应形状）。
 - **判据**：`ProductDeletePaidOrderGateIT`（6 格，Testcontainers 真 MySQL，夹具号段 998_3xx/995_9xx）。变异读数：摘门 ⇒ 恰红 ①⑥；摘 CAS ⇒ 恰红 ④；两枚都没落的判据先行形态 ⇒ 红 ①④⑥。
 - **⚪ 残余边界**：门是「先查后写」，两句之间新落的一单挡不住（软删商品不动库存账、订单靠自身快照履约，没有 `pms_sku_stock` 删除那种资损面，故未把判定塞进 UPDATE 的 WHERE —— 要收这个口需另立一批自定义 UPDATE）；ES 侧挂钩与失败账未动（仍照 D53/D54）。
+
+## 逐单库存偏差复算口 `/internal/ops/reconcile/stock-delta`（MO-D104-3b，2026-10-17）
+
+- **它管的是注册表里 `reconcile_order_stock_delta` 那枚动作的「复算半」**，⛔ 不是写口：该动作 `document/ops/actions.yaml:225-240` 今天仍是 `status: needs_api` / `enabled: false`，`lock_rule` 要的那枚「带 `stock>=n AND lock_stock>=n` 双守卫的写口」**本批没有建**（要建得单独成批 + 安全验收，⛔ 不许拿下面这九格的绿去翻档）。
+- **与上一枚写口的分工**：`stock-lock-ledger`（D104-1）按 **sku** 重算 Σ在途 并 CAS 回写；本口按 **order** 归因——同一张 sku 上「这单该占多少」与「账面压了多少」并排放，回答的是「110/229 那类偏差是哪单带出来的」。🔴 两处的 Σ在途 **必须同源**：本口直接复用 `PortalOrderDao.selectSkuInflightQuantity`（同一条 SQL），⛔ 不另写一份求和——一分叉就变成「只读口报的偏差」与「写口算出的目标值」对不上，修一次脏一次。
+- **形状**：`GET /internal/ops/reconcile/stock-delta?order_id=` ⇒ `200 {result: CONSISTENT|DEVIATION_FOUND|NO_STOCK_ROWS, order_status, order_delete_status, rows:[{sku_id, quantity, expected_lock_contribution, inflight, lock_stock, lock_delta, protected_evidence_row}]}`；`409 ORDER_ID_REQUIRED|ORDER_ID_INVALID`；`404 ORDER_NOT_FOUND`。读 SQL 的驱动表是 `oms_order` 并 `LEFT JOIN oms_order_item` ⇒ **零行 = 订单不存在**、**有行但 `sku_id` 为 NULL = 这单没有商品行**，两种形状分得开（反过来 `FROM oms_order_item` 就把它们读成同一个结论）。
+- **「不出结论」三档一律 `lock_delta=null`**（⛔ 不是 0 —— 报 0 会被读成「账面已核对过」）：证据行 sku **98/102**（`protected_evidence_row=true`，AGENTS §2 的一手证据，本口只读不写）、SKU 行已不存在、以及二者都不参与 `result` 判定 —— 证据行既不许把干净的账报成偏差，也不许替真偏差遮掉。
+- **判据**：`OrderStockDeltaRecomputeIT`（9 格，Testcontainers 真 MySQL，夹具号段 997_0xx/997_1xx/997_3xx，⛔ 不碰种子行与 98/102 的账面）。①未付款一致（阳性对照）②已付款而账面还压着 ⇒ `DEVIATION_FOUND` ③已关闭释放干净 ⇒ `CONSISTENT` ④软删单「本单贡献」与「Σ在途」两处都得排掉 ⑤证据行标 protected 且 `lock_delta=null`、跑完 98 的 `-24` 逐字未变 ⑥**只读 + 可复现**（连调两次逐字段相等，`pms_sku_stock`/`oms_order` 前后逐字不动）⑦真偏差报得出来（账面 5、Σ在途 3 ⇒ `-2`）⑧入参三形状 ⑨同 sku 两行合并。变异读数：M1「恒占锁定账」⇒ 恰红 ②③④；M2「证据行不特殊对待」⇒ 恰红 ⑤；M3「复算顺手回写一笔」⇒ 恰红 ⑥；M4「同 sku 不合并」⇒ 恰红 ⑨。
+- ⚠️ **残余边界（如实登记，⛔ 不写成已完成）**：本批判据走 **service 直调**，没有 HTTP 档 ⇒ 门控 `mall.ops.enabled`、`/internal/**` 前缀令牌、参数守卫这三件对本口只有结构级成立（并入本线 🟡 第 ⑧ 格那一族）；「已付款单该不该扣 `stock`」这半句**本口算不出**——支付实扣没有可比的台账，只有 `lock_stock` 这一侧能被复算，那半件属注册表 `lock_rule` 缺的写口。

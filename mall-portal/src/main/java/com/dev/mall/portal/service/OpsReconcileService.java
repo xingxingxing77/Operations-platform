@@ -105,4 +105,62 @@ public interface OpsReconcileService {
      * @param skuId 请求体 `sku_id`；{@code null}/&lt;1 ⇒ 409 `SKU_ID_REQUIRED|SKU_ID_INVALID`
      */
     StockLockOutcome reconcileStockLockLedger(Long skuId);
+
+    /**
+     * 逐单复算的一行（L2 动作 {@code reconcile_order_stock_delta} 的**复算半**，MO-D104-3b）。
+     * 一行 = 一个 sku（同单多行同 sku 已合并）。
+     */
+    class StockDeltaRow {
+        public Long skuId;
+        /** 本单这几个 sku 的商品量合计。 */
+        public Integer quantity;
+        /**
+         * 本单对该 sku 锁定账的**应有贡献**：订单未付款且未软删 ⇒ = {@code quantity}，其余（已付/已关/已取消/软删）⇒ 0。
+         * 🔴 这一列才是「逐单」的意义所在：Σ在途只给出一总数，而运维要的是「这个偏差是不是这单造成的」。
+         */
+        public Integer expectedLockContribution;
+        /** 该 sku 的全库 Σ在途（与 D104-1 那枚写口**同一条 SQL** ⇒ 两边算出来的目标值必然相等）。 */
+        public Integer inflight;
+        /** 该 sku 行 {@code lock_stock} 现值（行不存在 ⇒ null）。 */
+        public Integer lockStock;
+        /**
+         * {@code inflight - lockStock}；证据行（sku 98/102）与读不到行的情况一律 {@code null} =
+         * 「本口对这一行不出结论」，⛔ 不是 0。
+         */
+        public Integer lockDelta;
+        /** sku ∈ {98,102}：{@code lock_stock} 的 -24/-8 是改前无守卫 SQL 的一手证据（AGENTS.md §2）。 */
+        public Boolean protectedEvidenceRow;
+    }
+
+    /** 逐单复算结果（⚠️ 只读，不回写；写口仍缺，见 {@link #inspectOrderStockDelta}）。 */
+    class StockDeltaOutcome {
+        /**
+         * {@code CONSISTENT}（每行 delta 都为 0）/ {@code DEVIATION_FOUND}（至少一行非 0）/
+         * {@code NO_STOCK_ROWS}（订单存在但没有商品行 ⇒ 对锁定账的贡献恒为 0，本身不是异常）。
+         * 🔴 证据行不参与这个判定：它们只可能被标成 {@code protectedEvidenceRow=true} 且 {@code lockDelta=null}。
+         */
+        public String result;
+        public Long orderId;
+        public Integer orderStatus;
+        public Integer orderDeleteStatus;
+        public java.util.List<StockDeltaRow> rows;
+        /** 与 {@code result} 同名，供网关侧读 {@code outcome_code}（形制同 §B2）。 */
+        public String outcomeCode;
+    }
+
+    /**
+     * 执行一次「逐单库存偏差复算」（L2 动作 {@code reconcile_order_stock_delta} 的复算半，MO-D104-3b）。
+     *
+     * <p>🔴 <b>本口一行都不写</b>：注册表那枚动作的 {@code lock_rule} 要的是「带
+     * {@code stock>=n AND lock_stock>=n} 守卫的写口」，那半件仍未建 ⇒ 动作的
+     * {@code status} 照旧 {@code needs_api}、{@code enabled} 照旧 {@code false}。
+     * 本口交付的是「<b>偏差能不能被复现地算出来、并且归因到单</b>」这一格（流程件 §1 3b 的判据原文）。
+     *
+     * <p>⛔ 也不套订单粒度的 {@code ops_lock_execution_auth}：那是「执行一次修复」的授权锁，而本口不执行任何东西；
+     * 受控 = {@code /internal/**} 前缀门 + {@code mall.ops.enabled} 门控，与只读对账口同形。
+     *
+     * @param orderId 请求参数 {@code order_id}；{@code null}/&lt;1 ⇒ 409 {@code ORDER_ID_REQUIRED|ORDER_ID_INVALID}；
+     *                订单不存在 ⇒ 404 {@code ORDER_NOT_FOUND}
+     */
+    StockDeltaOutcome inspectOrderStockDelta(Long orderId);
 }

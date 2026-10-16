@@ -139,4 +139,17 @@
           AND id NOT IN (98, 102)
           AND IFNULL(lock_stock, 0) = #{expectCurrent}
     </update>
+    <!-- MO-D104-3b：逐单复算的唯一一条读。驱动表 = oms_order（⇒ 零行 ⇔ 订单不存在，
+         有行但 sku_id 为 NULL ⇔ 这单没有商品行），⛔ 不能反过来 FROM oms_order_item：
+         那样两种形状都读成"零行"，404 与 NO_STOCK_ROWS 就分不开了 -->
+    <select id="selectOrderStockDeltaRows" resultType="java.util.LinkedHashMap">
+        SELECT o.status AS order_status,
+               IFNULL(o.delete_status, 0) AS order_delete_status,
+               i.product_sku_id AS sku_id,
+               i.product_quantity AS quantity
+        FROM oms_order o
+        LEFT JOIN oms_order_item i ON i.order_id = o.id
+        WHERE o.id = #{orderId}
+        ORDER BY i.product_sku_id
+    </select>
 </mapper>

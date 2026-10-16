@@ -161,6 +161,63 @@ public class InternalOpsReconcileController {
         }
     }
 
+    /**
+     * 逐单库存偏差**复算**（只读，内部接口；L2 动作 {@code reconcile_order_stock_delta} 的复算半，MO-D104-3b）。
+     *
+     * <pre>
+     * GET /internal/ops/reconcile/stock-delta?order_id=1024
+     * Headers: X-Mall-Internal-Token
+     * → 200 {code:200, data:{result:"CONSISTENT|DEVIATION_FOUND|NO_STOCK_ROWS", order_id, order_status,
+     *                        order_delete_status, rows:[{sku_id, quantity, expected_lock_contribution,
+     *                        inflight, lock_stock, lock_delta, protected_evidence_row}], outcome_code}}
+     * → 409 {code:"PRECONDITION_FAILED", failed:["ORDER_ID_REQUIRED|ORDER_ID_INVALID"]}
+     * → 404 {code:"ORDER_NOT_FOUND"}
+     * </pre>
+     *
+     * <p>🔴 <b>这是读口，不是写口</b>：注册表里那枚动作的 {@code lock_rule} 要的是「带
+     * {@code stock>=n AND lock_stock>=n} 守卫的写口」，那半件本批⛔ 没建 ⇒ 动作照旧
+     * {@code status: needs_api} / {@code enabled: false}，⛔ 别拿这一格的绿去翻档。
+     * 它存在的理由是让「110/229 那类偏差是哪单带出来的」这件事<b>可复现</b>（流程件 3b 的判据原文）。
+     */
+    @Operation(summary = "逐单库存偏差复算（只读，内部接口；L2 动作 reconcile_order_stock_delta 的复算半）")
+    @RequestMapping(value = "/stock-delta", method = RequestMethod.GET)
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> stockDelta(
+            @org.springframework.web.bind.annotation.RequestParam(value = "order_id", required = false) Long orderId) {
+        try {
+            OpsReconcileService.StockDeltaOutcome out = opsReconcileService.inspectOrderStockDelta(orderId);
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("result", out.result);
+            data.put("order_id", out.orderId);
+            data.put("order_status", out.orderStatus);
+            data.put("order_delete_status", out.orderDeleteStatus);
+            List<Map<String, Object>> rows = new ArrayList<>();
+            for (OpsReconcileService.StockDeltaRow r : out.rows) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("sku_id", r.skuId);
+                row.put("quantity", r.quantity);
+                row.put("expected_lock_contribution", r.expectedLockContribution);
+                row.put("inflight", r.inflight);
+                row.put("lock_stock", r.lockStock);
+                row.put("lock_delta", r.lockDelta);
+                row.put("protected_evidence_row", r.protectedEvidenceRow);
+                rows.add(row);
+            }
+            data.put("rows", rows);
+            data.put("outcome_code", out.outcomeCode);
+            return ResponseEntity.ok(envelope(200, "OK", data));
+        } catch (OpsReconcileServiceImpl.Rejected rejected) {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("code", rejected.code);
+            data.put("failed", rejected.failed == null ? new ArrayList<String>() : new ArrayList<>(rejected.failed));
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("message", rejected.getMessage());
+            data.put("detail", detail);
+            return ResponseEntity.status(rejected.httpStatus)
+                    .body(envelope(rejected.httpStatus, rejected.getMessage(), data));
+        }
+    }
+
     /** 体里的 {@code sku_id} 只认整数；缺失/非整数一律交回服务层按「缺参」拒（⛔ 两处两套错误码）。 */
     private static Long readSkuId(Map<String, Object> body) {
         Object raw = body == null ? null : body.get("sku_id");
