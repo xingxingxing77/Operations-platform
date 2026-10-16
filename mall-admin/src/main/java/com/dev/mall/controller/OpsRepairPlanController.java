@@ -392,7 +392,9 @@ public class OpsRepairPlanController {
                 return CommonResult.success(data);
             }
 
-            // 预检通过 ⇒ 按状态机推进（1→2→3；3/4 不动）
+            // 预检通过 ⇒ 按状态机推进（1→2；**免审批档（L1）到此为止**，3/4 不动）
+            // 🔴 卡 M10 启用段（03 §4.1 新增边）：`approval_required=false` 的动作 ⛔ 不进 AWAITING_APPROVAL
+            //    —— 它走 PRECHECKED(2) →（执行时）EXECUTING(5)，由数据库侧「2→5 且 risk_level=1」那条边放行。
             if (status == 1) {
                 Map<String, Object> t1 = callProc("{CALL ops_plan_transition(?,?,?,?,?)}",
                         planId, 1, 2, actor, "预检通过：计划进入 PRECHECKED");
@@ -402,7 +404,7 @@ public class OpsRepairPlanController {
                 status = 2;
                 version = number(plan.get("version"));
             }
-            if (status == 2) {
+            if (status == 2 && actionRegistry.approvalRequired(action)) {
                 Map<String, Object> t2 = callProc("{CALL ops_plan_transition(?,?,?,?,?)}",
                         planId, 2, 3, actor, "预检通过：提交审批（发资格位）");
                 if (!"TRANSITIONED".equals(str(t2 == null ? null : t2.get("result_code")))) {

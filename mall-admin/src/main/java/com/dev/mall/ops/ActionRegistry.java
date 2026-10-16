@@ -121,6 +121,32 @@ public class ActionRegistry {
         return schemas.get(name);
     }
 
+    /**
+     * 该动作**是否需要人工审批**（`approval_required` 格，8.47；L1/L0 = false，L2/L3 = true）。
+     *
+     * <p>🔴 失败关闭：未注册 / 字段缺失一律返回 {@code true}（= 按需审批那一路，⛔ 不放行免审批执行）。
+     * 网关据此决定执行入口走「APPROVED(4)→EXECUTING(5)」还是「PRECHECKED(2)→EXECUTING(5)」（后者
+     * 是 `Plan1/03 §4.1` 为 L1 新增的免审批边，只在 `risk_level=1` 时数据库侧放行）。
+     */
+    public boolean approvalRequired(String name) {
+        for (Map<String, Object> item : items) {
+            if (name != null && name.equals(item.get("name"))) {
+                return !Boolean.FALSE.equals(item.get("approval_required"));
+            }
+        }
+        return true;
+    }
+
+    /** 该动作是否已启用（`enabled` 格）；未注册 / 缺失一律 {@code false}（失败关闭）。 */
+    public boolean enabled(String name) {
+        for (Map<String, Object> item : items) {
+            if (name != null && name.equals(item.get("name"))) {
+                return Boolean.TRUE.equals(item.get("enabled"));
+            }
+        }
+        return false;
+    }
+
     private static void validateAction(List<String> errors, int index, Map<String, Object> a,
                                        Map<String, Object> domains, Map<String, Object> statusEnum,
                                        Map<String, Map<String, Object>> seen) {

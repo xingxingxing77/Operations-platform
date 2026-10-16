@@ -45,6 +45,20 @@ public interface OpsReconcileService {
     }
 
     /**
+     * 券归还结果（L1 动作 `return_coupon_by_order`，卡 M10 启用段）。
+     *
+     * <p>语义：`use_status` 条件写天然幂等 ⇒ 0 行 = 「这一单本来没用券，或已经退过了」= **非异常**（注册表 `recovery_policy`）。
+     */
+    class CouponOutcome {
+        /** `RECONCILED`（本次真归还了券）/ `NOTHING_TO_RETURN`（0 行 = 无券或已归还，非异常）。 */
+        public String result;
+        /** 本次实际改动的 `sms_coupon_history` 行数。 */
+        public Integer returnedRows;
+        /** 与 `result` 同名，供网关侧读 `outcome_code`（形制同 §B2）。 */
+        public String outcomeCode;
+    }
+
+    /**
      * 执行一次订单支付修复。
      *
      * @param request        请求体（⚠️ 同名字段不得覆盖授权过程返回的冻结命令字段）
@@ -52,4 +66,12 @@ public interface OpsReconcileService {
      *                       门内以**授权过程返回的** `idempotency_key` 为准做回执核验（⛔ 不用请求头里的字面量）
      */
     Outcome reconcile(Request request, String idempotencyKey);
+
+    /**
+     * 执行一次「按订单归还券」（L1 动作 `return_coupon_by_order`，卡 M10 启用段）。
+     *
+     * <p>与 {@link #reconcile} 共用同一套授权锁（`ops_lock_execution_auth`）：执行依据取冻结字段的 `order_id`，
+     * 并**额外核对冻结列 `action` 就是本动作** —— 防「执行 B 却调 A 的端点」（与网关侧 `EXECUTORS` 分派同向的第二道）。
+     */
+    CouponOutcome returnCoupon(Request request, String idempotencyKey);
 }

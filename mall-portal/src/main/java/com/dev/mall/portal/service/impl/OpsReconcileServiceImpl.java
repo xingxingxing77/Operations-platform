@@ -62,10 +62,16 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
     static final int ORDER_CLOSED = 4;
     static final int ORDER_INVALID = 5;
 
+    /** 券归还端点只服务这一个动作（冻结列核对用；与网关 `EXECUTORS` 路由表、注册表同名）。 */
+    static final String ACTION_RETURN_COUPON_BY_ORDER = "return_coupon_by_order";
+
     @Autowired
     private JdbcTemplate jdbc;
     @Autowired
     private OmsPortalOrderService portalOrderService;
+    /** `return_coupon_by_order`（L1）的写口：既有 `PortalCouponDao.returnUsedCouponByOrder`（条件写、天然幂等）。 */
+    @Autowired
+    private com.dev.mall.portal.dao.PortalCouponDao portalCouponDao;
     @Autowired
     private TransactionTemplate transactionTemplate;
     /** 审计专用（**REQUIRES_NEW**）：拒绝路径要把审计留在库外于回滚（04 §B2「⛔ 拒绝≠丢审计」）。 */
@@ -186,8 +192,43 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         return reconciled(orderId);
     }
 
-    // ------------------------------------------------------------------ 授权 / 回执 / 复查
+    // ------------------------------------------------------------------ 券归还（L1 动作，卡 M10 启用段）
 
+    @Override
+    public CouponOutcome returnCoupon(Request request, String idempotencyKey) {
+        if (request == null || request.executionId == null) {
+            throw new Rejected(409, "PRECONDITION_FAILED", List.of("EXECUTION_ID_REQUIRED"), "缺 execution_id");
+        }
+        return transactionTemplate.execute(status -> doReturnCoupon(request));
+    }
+
+    /**
+     * 与 {@link #doReconcile} 共用同一把授权锁；🔴 冻结列 `action` 必须是本动作
+     * —— 防「执行 B 却调 A 的端点」（网关侧 `EXECUTORS` 分派之外的**第二道**，服务端自证）。
+     */
+    private CouponOutcome doReturnCoupon(Request request) {
+        Map<String, Object> auth = callLockExecutionAuth(request);
+        if (auth == null || !truthy(auth.get("auth_ok"))) {
+            String reason = auth == null ? "NO_SUCH_EXECUTION" : String.valueOf(auth.get("reason"));
+            throw new Rejected(409, "EXECUTION_NOT_AUTHORIZED", List.of(reason), "执行授权未通过：" + reason);
+        }
+        String frozenAction = String.valueOf(auth.get("frozen_action"));
+        if (!ACTION_RETURN_COUPON_BY_ORDER.equals(frozenAction)) {
+            throw new Rejected(409, "ACTION_ENDPOINT_MISMATCH", List.of("ACTION_ENDPOINT_MISMATCH"),
+                    "执行行的冻结动作 " + frozenAction + " ≠ 本端点动作 " + ACTION_RETURN_COUPON_BY_ORDER);
+        }
+        long orderId = longVal(auth.get("frozen_order_id"));
+        // 条件写只带 `order_id + use_status=1`（⛔ 不按 member_id/coupon_id 取 get(0)）：重复调用 0 行 = 已归还/本无券
+        int rows = portalCouponDao.returnUsedCouponByOrder(orderId);
+        CouponOutcome out = new CouponOutcome();
+        out.returnedRows = rows;
+        out.result = rows > 0 ? "RECONCILED" : "NOTHING_TO_RETURN";
+        out.outcomeCode = out.result;
+        LOGGER.warn("MallOps 券归还（order_id={}，改动 {} 行，execution_id={}）", orderId, rows, request.executionId);
+        return out;
+    }
+
+    // ------------------------------------------------------------------ 授权 / 回执 / 复查
     private Map<String, Object> callLockExecutionAuth(Request request) {
         return jdbc.execute((ConnectionCallback<Map<String, Object>>) con -> {
             // 🔴 过程名**不带 schema 前缀**：JDBC 的 `{call}` 转义在"库名非 mall"的环境（如 IT 夹具库）下，

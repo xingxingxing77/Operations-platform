@@ -267,9 +267,9 @@ actions:
     recovery_policy: "0 行 = 本就没券或已退过（非异常）"
     verifier: "use_status 回 0 且 order_id/order_sn 清回 NULL；重复调用 0 行"
     impl_ref: "PortalCouponDao.xml:48-55（returnUsedCouponByOrder）"
-    enabled: false
+    enabled: true
     status: candidate
-    status_reason: "首批候选：过该动作安全验收后可翻"
+    status_reason: "卡 M10 启用段（2026-10-16）：L1 免审批边 2→5 落库 + 网关执行器分派 + portal 受控执行口 `/internal/ops/reconcile/return-coupon` + 判定集 D1/V6 + IT 三发制 ⇒ 过该动作安全验收后翻 enabled"
 
   - action_id: handle_return_apply
     domain: D

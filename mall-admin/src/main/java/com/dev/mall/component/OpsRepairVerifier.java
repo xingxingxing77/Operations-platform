@@ -34,6 +34,10 @@ public class OpsRepairVerifier {
     public static final String FAILED = "FAILED";
     public static final String INCONCLUSIVE = "INCONCLUSIVE";
 
+    /** 已登记判定集的**动作名**（与 `OpsRepairGateway` 的执行器分派表同一份名单；未登记 ⇒ 不可确认）。 */
+    public static final String ACTION_RECONCILE_ORDER_PAYMENT = "reconcile_order_payment";
+    public static final String ACTION_RETURN_COUPON_BY_ORDER = "return_coupon_by_order";
+
     /** 单条不变量读数（{invariant_id, pass, actual}；与 execution.verify_result 的 JSON 形状对齐）。 */
     public static final class InvariantReading {
         public final String invariantId;
@@ -75,6 +79,9 @@ public class OpsRepairVerifier {
         long receiptCount(String idempotencyKey) throws SQLException;
 
         long auditCount(long executionId) throws SQLException;
+
+        /** `return_coupon_by_order` 的 D1：该订单名下**仍未归还**的券行数（`use_status=1`）必须归零。 */
+        long unreturnedCouponCount(long orderId) throws SQLException;
     }
 
     private final Readings readings;
@@ -90,13 +97,36 @@ public class OpsRepairVerifier {
     }
 
     /**
-     * 验证一次执行是否真的把业务恢复。
+     * 验证一次执行是否真的把业务恢复（**按动作分派**；未登记判定集的动作 ⇒ {@code INCONCLUSIVE}，⛔ 不当作通过）。
+     *
+     * @param action         动作名（取自计划的 `action` / 执行行的冻结列，⛔ 不猜）
+     * @param targetId       目标对象主键（订单动作 = `oms_order.id`；券动作 = 该订单 id）
+     * @param executionId    执行记录主键（V6 审计核对用）
+     * @param idempotencyKey execution 的幂等键 {@code {plan_id}:{action}:{attempt}}（V5 回执核对用）
+     */
+    public Result verifyForAction(String action, long targetId, long executionId, String idempotencyKey) {
+        if (ACTION_RETURN_COUPON_BY_ORDER.equals(action)) {
+            return verifyReturnCoupon(targetId, executionId);
+        }
+        if (ACTION_RECONCILE_ORDER_PAYMENT.equals(action)) {
+            return verifyOrderPayment(targetId, executionId, idempotencyKey);
+        }
+        return new Result(INCONCLUSIVE, List.of());
+    }
+
+    /**
+     * 验证一次订单支付修复（示范动作；**保留原签名** = 既有调用点与判据一处不改）。
      *
      * @param orderId        目标订单主键（不可变绑定，取自 execution）
      * @param executionId    执行记录主键（V6 审计核对用）
      * @param idempotencyKey execution 的幂等键 {@code {plan_id}:{action}:{attempt}}（V5 回执核对用）
      */
     public Result verify(long orderId, long executionId, String idempotencyKey) {
+        return verifyOrderPayment(orderId, executionId, idempotencyKey);
+    }
+
+    /** 判定集 V1/V2/V4/V5/V6（订单支付修复）。 */
+    private Result verifyOrderPayment(long orderId, long executionId, String idempotencyKey) {
         List<InvariantReading> rs = new ArrayList<>();
         try {
             // V1：订单已支付（status=1 且 payment_time 非空）
@@ -140,6 +170,36 @@ public class OpsRepairVerifier {
             return new Result(all ? VERIFIED : FAILED, rs);
         } catch (SQLException e) {
             // 读不到权威读数 ⇒ 不可确认（⇒ 上层转 ESCALATED；⛔ 不当作失败、也不当作通过）
+            return new Result(INCONCLUSIVE, rs);
+        }
+    }
+
+    /**
+     * 判定集 D1/V6（券按订单归还，`return_coupon_by_order`，L1）。
+     *
+     * <p>D1 = 该订单名下**不再有** `use_status=1` 的券 —— 即「已核销券已回未使用态且 `order_id/order_sn` 已清」
+     * （注册表 `verifier` 那一句的库侧可判形式）。⚠️ 如实标注边界：该动作**不写** `ops_reconcile_receipt`
+     * （回执表的 `order_status_after` 是订单语义，⛔ 不为券动作编一个假值）⇒ 没有 V5 那种「本次副作用恰一次」
+     * 的库侧凭据；幂等由「`use_status` 条件写」+ `ops_repair_execution` 的 `UNIQUE(plan_id)` 结构保证（IT 另证）。
+     */
+    private Result verifyReturnCoupon(long orderId, long executionId) {
+        List<InvariantReading> rs = new ArrayList<>();
+        try {
+            long unreturned = readings.unreturnedCouponCount(orderId);
+            boolean d1 = unreturned == 0L;
+            Map<String, Object> d1a = new LinkedHashMap<>();
+            d1a.put("order_id", orderId);
+            d1a.put("unreturned_coupons", unreturned);
+            rs.add(new InvariantReading("D1", d1, d1a));
+
+            long audits = readings.auditCount(executionId);
+            boolean v6 = audits >= 1L;
+            Map<String, Object> v6a = new LinkedHashMap<>();
+            v6a.put("audits", audits);
+            rs.add(new InvariantReading("V6", v6, v6a));
+
+            return new Result(d1 && v6 ? VERIFIED : FAILED, rs);
+        } catch (SQLException e) {
             return new Result(INCONCLUSIVE, rs);
         }
     }
@@ -199,6 +259,13 @@ public class OpsRepairVerifier {
             // 执行链审计文法固定为 exec:{execution_id}:{phase}:{fence}（03 §3.6）⇒ 前缀匹配
             Object v = scalar("SELECT COUNT(*) FROM ops_audit_event WHERE event_key LIKE ?",
                     "exec:" + executionId + ":%");
+            return v == null ? 0L : ((Number) v).longValue();
+        }
+
+        @Override
+        public long unreturnedCouponCount(long orderId) throws SQLException {
+            // `sms_coupon_history.order_id` 是 bigint（`mall.sql:1828`）⇒ 直接用主键等值
+            Object v = scalar("SELECT COUNT(*) FROM sms_coupon_history WHERE order_id = ? AND use_status = 1", orderId);
             return v == null ? 0L : ((Number) v).longValue();
         }
 

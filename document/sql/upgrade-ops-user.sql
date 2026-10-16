@@ -797,6 +797,7 @@ BEGIN
   DECLARE v_found      INT          DEFAULT 1;
   DECLARE v_status     TINYINT      DEFAULT NULL;
   DECLARE v_elig       TINYINT      DEFAULT NULL;
+  DECLARE v_risk       TINYINT      DEFAULT NULL;
   DECLARE v_incident   BIGINT UNSIGNED DEFAULT NULL;
   DECLARE v_elig_after TINYINT      DEFAULT NULL;
   DECLARE v_name       VARCHAR(24) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci  DEFAULT NULL;
@@ -805,8 +806,8 @@ BEGIN
   DECLARE v_reason     VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_found = 0;
 
-  SELECT `status`, `approval_eligible`, `incident_id`
-    INTO v_status, v_elig, v_incident
+  SELECT `status`, `approval_eligible`, `incident_id`, `risk_level`
+    INTO v_status, v_elig, v_incident, v_risk
     FROM mall.ops_repair_plan WHERE id = p_plan_id FOR UPDATE;      /* 锁保留至调用方事务结束 */
 
   IF v_found = 0 THEN
@@ -820,12 +821,16 @@ BEGIN
               OR (p_from_status = 2 AND p_to_status = 3)
               OR (p_from_status = 3 AND p_to_status = 11)
               OR (p_from_status = 4 AND p_to_status = 5)
+              OR (p_from_status = 2 AND p_to_status = 5 AND v_risk = 1)
               OR (p_from_status = 5 AND p_to_status = 6)
               OR (p_from_status = 6 AND p_to_status IN (7, 8, 9))
               OR (p_from_status IN (1, 2, 3, 4, 5, 6) AND p_to_status = 10)) THEN
     /* 合法边集逐条来自 03 §4.1。刻意留在表外的非法族（评审点名的四条）：
        4→3 审批不可重开 ｜ 11→3 与 10→3 驳回/失效后重新进入审批 ｜ 11→4 与 10→4 复用旧批准
        ｜ 3→4 批准只能走 ops_approve_plan（四列一原子 + 摘要 + 资格消费）
+       ＋ 【硬】 新增（卡 M10 启用段 · L1 免审批档，2026-10-16 用户令「按甲做」）：`2→5` = PRECHECKED 直进 EXECUTING，
+          ⛔ **只对 `risk_level = 1` 开放**（数据库侧硬守卫，⛔ 不靠应用层自觉）；需审批档（L2/L3）仍必经 APPROVED(4)。
+          ⚠️ 该边的应用侧孪生守卫 = 网关 `ActionRegistry.approvalRequired(action)==false`（两道口径互相独立）。
        ⚠️ 5→8 与 5→9 也留表外：§4.1 只把 RESOLVED/FAILED/ESCALATED 的来态写成「execution 已终态」⇒ 从 VERIFYING 出发，
           计划不经 VERIFYING 直接判失败没有口径来源 ⇒ 本批不擅自补边（回执里记一条待拍板） */
     SET v_code = 'ILLEGAL_EDGE';

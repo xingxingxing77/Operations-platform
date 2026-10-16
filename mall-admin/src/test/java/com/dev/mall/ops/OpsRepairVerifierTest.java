@@ -24,6 +24,7 @@ class OpsRepairVerifierTest {
         long activeRefunds = 0L;
         long receipts = 1L;
         long audits = 1L;
+        long unreturnedCoupons = 0L;
         boolean throwOnOrder = false;
 
         @Override
@@ -57,6 +58,11 @@ class OpsRepairVerifierTest {
         @Override
         public long auditCount(long executionId) {
             return audits;
+        }
+
+        @Override
+        public long unreturnedCouponCount(long orderId) {
+            return unreturnedCoupons;
         }
     }
 

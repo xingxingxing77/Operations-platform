@@ -487,6 +487,41 @@ ALTER TABLE `oms_seckill_purchase`
   - **基线栏** —— 门禁 `mvn -o test` **BUILD SUCCESS / 39.639 s / 逐模块 45+0+212+48+290+0+16 = 611**（**不变**：本批只加带 `integration` 标签的 IT，不进默认档）；`mall-ai` 全量 pytest **未跑**（本批零 Python 改动）。
   - 四格全 ✅ ⇒ 临时件处置：一次性容器 `mo-m10s-verify` `docker rm -f`；`.qoder-tmp/m5t/injected.sql` 跑完即删；`H:\mall-cloud-backup\daily\2026-10-16\` 照留 14 天。
 
+## MO-M10card · 计划状态机加 **L1 免审批边 `2→5`**（`ops_plan_transition` 体内 · D92 第八轮）· 2026-10-16
+
+**为什么改**（卡 M10 启用段 · 用户 2026-10-16 令「**按甲做**」）：`Plan1/01 §5` / `08:25` / 决策 8.49 明写 L1 =「满足明确条件后**自动**」，
+而状态机合法边集（`Plan1/03 §4.1`）里**没有任何边能到 `EXECUTING(5)` 而不过 `APPROVED(4)`**，且 `3→4` 只能由持 `ops.approve`
+的人走 `ops_approve_plan`；两个应用账号对 `ops_repair_plan` 表级+列级都无 UPDATE（`G-45`/`R-29`/`R-30`）⇒ 代码侧绕不开。
+用户选**甲** = 授权扩契约 ⇒ 新增数据库侧硬守卫的一条边。
+
+**改了什么（仅一枚例程的体内，⛔ 表 / 账号 / 授权面逐字节不变）**：
+- `ops_plan_transition`：SELECT INTO 增取 `risk_level`（局部变量 `v_risk`）；合法边集新增
+  **`(p_from_status = 2 AND p_to_status = 5 AND v_risk = 1)`** —— 即 `PRECHECKED(2)` 直进 `EXECUTING(5)`，
+  🔴 **只对 `risk_level = 1` 开放**（DB 侧硬守卫；应用侧孪生守卫 = 网关 `ActionRegistry.approvalRequired(action)==false`，两道独立）。
+- ⛔ 该边**不写审批四列、不发不消费资格位**（L1 档从不发资格位）；`2→3→11`/`4→5`/`5→6`/`6→{7,8,9}`/`{1..6}→10` 与四条非法族逐字不变。
+- `Plan1/03 §4.1` 同步加一行 `plan PRECHECKED→EXECUTING（L1 免审批档）`（契约文本真源）。
+
+| 执行件 | 字节 | sha256 | 说明 |
+|---|---|---|---|
+| `document/sql/upgrade-ops-user.sql` | 137,857 | `3a4c109fd11dbb90…b30da984` | 仅 `ops_plan_transition` 一枚例程的 SELECT 列表 + 合法边集 + 体内注释；⛔ 其余五过程 / 一函数 / 4 账号 / 授权账本 / 表 逐字节不变（🔴 体内注释用三字符合集，⛔ 不写四字节 emoji —— §3.x 头注点名的 4089 坑） |
+
+**对象集**：不变（9 表 + 4 账号 + 6 过程 1 函数）。
+**变化面**：`ops_plan_transition` 的合法边集与体内（新增 `2→5` 且带 `v_risk=1` 守卫）。
+**回滚**：重灌修改前的脚本（`git show <本提交>^:document/sql/upgrade-ops-user.sql`）⇒ 边集回到无 `2→5`；
+或直接用步①备份的 `H:\mall-cloud-backup\daily\2026-10-16\mall-2026-10-16.sql.gz` 整库还原。
+
+**执行读数（D92 步①~④）**：
+- 步① 备份：`bash document/sh/local-backup.sh` **20:23:40 exit 0**（成功 **5** / 失败 0 / **跳过 0**；mysql `mall-2026-10-16.sql.gz` **100,588 B** / 对象数 **94 = 94**；nacos dataId 7 / 4,195 B；mongo 2,602 B；minio 20,063,065 B / 对象 **239**；es 六索引）。`cm-mysql`/`cm-nacos`/`cm-mongo`/`cm-minio`/`cm-es` 五件为取完整备份由本会话点名起、**用完停净**。
+- 步② 本登记（先于此行书写，登记后发）；注入件由 `.qoder-tmp/m10card/apply_ops.py` **行锚精确替换**四条 `SET @ops_*_pwd` 生成，发后即删（⛔ 口令不进 stdout/日志/文件）。
+- 步③ 执行：`mysql -uroot -t --comments --default-character-set=utf8mb4 mall` 重灌 ⇒ **rc=0 / `ERROR` 行 0 / `| FAIL` 行 0 / `| PASS` 74 处**（与 MO-M10s 同一档）；对象计数不变（9 表 + 4 账号 + 6 过程 1 函数）。
+- 步④ 两栏验证与基线：
+  - **结构栏** —— 现库 `information_schema` 现证：`ops_plan_transition` 的 `ROUTINE_DEFINITION` 含 `v_risk` / `risk_level` / `p_to_status = 5 AND v_risk = 1` 三者各命中 **1**（三列全 1；`ops_approve_plan` 三列全 0 = 反面对照）；形参仍 **5** 枚（`p_plan_id/p_from_status/p_to_status/p_actor/p_reason`，⛔ 未变）；对象计数 表 **94** / 账号 **4** / 例程 **7**。
+  - **行为栏** —— `OpsRepairGatewayIT`（专属 `mall` 容器 + CLI 灌 ops 脚本）**15 / 0 / 0 / 0 / 39.29 s**（原 14 格 + 本批新**组 15**，四腿：L1 券动作 `2→5` 直进执行到 VERIFIED / `risk≠1` 拒 / 需审批档在 `PRECHECKED(2)` 拒 / 远端不写库 ⇒ D1 报 FAILED）。**三发制**：首绿 **15/0/0/0** → **M1**（摘掉 `requiredFrom` 分流，`2→5` 那半边改回恒 `PLAN_APPROVED`）⇒ 组 15 **恰红 1/1**（`expected: 202L but was: 409L`，其余 14 格全绿）→ **M2**（摘掉 `l1Consistent` 两行）⇒ 组 15 **恰红 1/1**，且报的正是**数据库侧兜底**：`ILLEGAL_EDGE｜边 2>5 不在 §4.1 表内｜actual_status=2` ⇒ **两道口径各自独立承重**；两刀按字节还原 sha256 `8a89df561a947528e873707d066617761ebfbf51f9be428060d55632194c8cc7` **全等** + 复跑绿 **15/0/0/0 / 37.49 s**（报告 `TEST-…OpsRepairGatewayIT.xml` 69,837 B 在盘）。
+  - **内容栏** —— 一次性容器 `mo-m10card-verify`(33311，`MYSQL_ALLOW_EMPTY_PASSWORD`、⛔ 与本仓那枚库无关) 还原步① dump ⇒ 基表数 现库 **92** / 还原后 **92**、逐表 `count(*)` **差异 0 行**；红线 `pms_sku_stock` **98=85/-24 · 102=99/-8** 两侧逐字节一致。（⚠️ 首枪 `ASCII '\0'` ⇒ 客户端要 `--binary-mode`；次枪 Git Bash 管道路径在可用物理仅 **1.27 GB** 时撞 `ERROR 2013 Lost connection`，重试即 rc=0 —— 如实记录，未换配方。）
+  - **基线栏** —— 门禁 `mvn -o test` **BUILD SUCCESS / 34.789 s / 逐模块 45+0+212+48+290+0+16 = 611**（**不变**：本批只加带 `integration` 标签的 IT，不进默认档）；`mall-ai` 全量 pytest **未跑**（本批零 Python 改动）。
+  - 四格全 ✅ ⇒ 临时件处置：一次性容器 `mo-m10card-verify` `docker rm -f`；`.qoder-tmp/m10card/injected.sql` 跑完即删（`True`）；`H:\mall-cloud-backup\daily\2026-10-16\` 照留 14 天。
+
+
 
 
 

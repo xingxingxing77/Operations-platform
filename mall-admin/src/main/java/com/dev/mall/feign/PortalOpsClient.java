@@ -66,6 +66,26 @@ public interface PortalOpsClient {
                                               @RequestBody Map<String, Object> request);
 
     /**
+     * 触发 portal 侧受控「按订单归还券」（L1 动作 {@code return_coupon_by_order}，卡 M10 启用段）。
+     *
+     * <pre>
+     * POST /internal/ops/reconcile/return-coupon
+     * Headers: X-Mall-Internal-Token; X-Mall-Idempotency-Key: {plan_id}:{action}:{attempt}
+     * body { "order_id":1024, "plan_id":88, "execution_id":45, "plan_version":1, "expect_fence":0 }
+     * → 200 envelope {code,message,data:{result:"RECONCILED|NOTHING_TO_RETURN", returned_rows:n, outcome_code:…}}
+     * → 409 envelope {code:"EXECUTION_NOT_AUTHORIZED|ACTION_ENDPOINT_MISMATCH", …}
+     * </pre>
+     *
+     * <p>同 {@link #reconcileOrderPayment} 的纪律：执行依据取自授权过程返回的**冻结字段**（`order_id`/`action`），
+     * ⛔ 请求体同名字段不得覆盖；内部令牌由内嵌 {@link FeignConfig} 注入。
+     * 🟠 偏离：本端点是 **§B2 执行口的扩面**（FROZEN `Plan1/04` 只写了 `order-payment` 一条），按 MO-M10d 已立的
+     * 「代码里落 + 记账」形制落地，⛔ 未改 FROZEN 契约文件。
+     */
+    @RequestMapping(value = "/internal/ops/reconcile/return-coupon", method = RequestMethod.POST)
+    Map<String, Object> returnCouponByOrder(@RequestHeader("X-Mall-Idempotency-Key") String idempotencyKey,
+                                            @RequestBody Map<String, Object> request);
+
+    /**
      * portal 以 **4xx 契约信封**明确拒绝时由 {@link FeignConfig#portalOpsErrorDecoder()} 抛出。
      *
      * <p>存在理由（MO-M7h 修 §5-7f-D）：默认 {@code ErrorDecoder} 把 4xx 一律抛成**不带 body** 的裸

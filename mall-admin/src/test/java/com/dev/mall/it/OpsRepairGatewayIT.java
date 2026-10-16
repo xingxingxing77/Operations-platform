@@ -76,6 +76,8 @@ class OpsRepairGatewayIT {
     private static final String PWD_PLACEHOLDER = "'<运行时注入>'";
     private static final String PRECHECK_SECRET = "it-m7b2b-precheck-secret-placeholder-not-a-secret";
     private static final String ACTION = "reconcile_order_payment";
+    /** 卡 M10 启用段（L1 免审批档）：`approval_required=false` / `risk_level=1` 的券归还动作。 */
+    private static final String ACTION_COUPON = "return_coupon_by_order";
     /** MO-M10c 反证锚点：注册表里 `enabled=false`（`status=needs_guard`）的动作。 */
     private static final String ACTION_DISABLED = "reconcile_receive_status";
     /** MO-M10c 反证锚点：不在 `document/ops/actions.yaml` 里的动作名（注册 ≠ 允许执行）。 */
@@ -805,6 +807,101 @@ class OpsRepairGatewayIT {
                 .as("零副作用：计划停在 APPROVED(4)").isEqualTo(4);
     }
 
+    /**
+     * 组 15：🔴 卡 M10 启用段（`Plan1/03 §4.1` 新增 L1 免审批边，2026-10-16 用户令「按甲做」）——
+     * `approval_required=false` / `risk_level=1` 的动作从 `PRECHECKED(2)` **直进** `EXECUTING(5)`（`2→5`），
+     * ⛔ 不必经 `APPROVED(4)`；终态仍由**按动作分派**的判定集（券动作 = D1/V6）读库导出。
+     *
+     * <p><b>(a) 阳性对照</b>：券动作 + `risk_level=1` + 名下一张已核销券 ⇒ 202 / execution VERIFIED / 计划 7 / D1 归零
+     * （证明「免审批边能真跑」，而不是被别的门挡下后看起来一样）。
+     * <b>(b) 反证 1</b>：同一动作但 `risk_level=2` ⇒ 网关侧孪生守卫先拒（`OPS_PLAN_NOT_APPROVED`，报文点名 risk_level）+ 零副作用。
+     * <b>(c) 反证 2</b>：**需审批档**（`reconcile_order_payment`）即使计划停在 `PRECHECKED(2)` 也⛔ 不许执行
+     * ⇒ 证「这条边只对 L1 开」、且应用侧口径取自注册表（与计划行的 `risk_level` 无关）。
+     * <b>(d) 反证 3</b>：远端回 200 但不真写库 ⇒ 判定集 D1 必须报 FAILED（证明 D1 有牙，⛔ 不是恒真断言）。
+     *
+     * <p>🔴 <b>变异靶</b>：摘掉 {@code OpsRepairGateway.execute()} 的 `requiredFrom` 分流（把 `2→5` 那半边改回恒 `PLAN_APPROVED`）
+     * ⇒ (a) 恰红；摘掉 `l1Consistent` 那两行 ⇒ (b) 恰红。
+     */
+    @Test
+    @Order(15)
+    @DisplayName("组15 L1 免审批边 2→5：券归还直进执行到 VERIFIED；⛔ risk≠1 / 需审批档 / 不写库三种一律被拒或判失败")
+    void levelOnePlanExecutesWithoutApprovalAndInvariantsHaveTeeth() {
+        portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
+
+        // (a) 阳性对照：L1 券动作（risk_level=1）从 PRECHECKED(2) 直进执行
+        long orderId = seedOrder();
+        long incidentId = seedIncident();
+        long planId = seedCouponPlan(incidentId, 1, orderId);
+        long couponId = seedUsedCoupon(orderId);
+        driveToPrechecked(planId);
+        assertThat(scalarLong("SELECT COUNT(*) FROM sms_coupon_history WHERE order_id=" + orderId + " AND use_status=1"))
+                .as("前置：该订单名下确有一张已核销券（否则 D1 恒真、判据没对象）").isEqualTo(1);
+        assertThat(scalarLong("SELECT approval_eligible FROM ops_repair_plan WHERE id=" + planId))
+                .as("前置：免审批档从不发资格位（⛔ 与批准链无关）").isEqualTo(0);
+
+        int stubBefore = portal.calls.get();
+        OpsRepairGateway.Outcome out = gateway.execute(planId, 1, validPrecheck(planId, 1),
+                "actor-L1", "idem-15a", "req-15a");
+        assertThat(out.code).as("免审批档受理 202（≠ 修复成功）").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(out.executionStatus).as("终态 VERIFIED(4)").isEqualTo(OpsRepairGateway.EXEC_VERIFIED);
+        assertThat(readExec(out.executionId, "outcome_code")).as("券归还结果码（读库）").isEqualTo("RECONCILED");
+        assertThat(portal.calls.get()).as("阳性对照：券执行口恰调一次").isEqualTo(stubBefore + 1);
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planId)).as("计划 RESOLVED(7)").isEqualTo(7);
+        assertThat(scalarLong("SELECT status FROM ops_incident WHERE id=" + incidentId)).as("incident RESOLVED(4)").isEqualTo(4);
+        assertThat(scalarLong("SELECT COUNT(*) FROM sms_coupon_history WHERE order_id=" + orderId + " AND use_status=1"))
+                .as("D1：券已回未使用态").isEqualTo(0);
+        assertThat(scalar("SELECT order_sn FROM sms_coupon_history WHERE id=" + couponId)).as("order_sn 已清").isNull();
+        OpsRepairVerifier.Result vr = verifier.verifyForAction(ACTION_COUPON, orderId, out.executionId,
+                planId + ":" + ACTION_COUPON + ":1");
+        assertThat(vr.conclusion).as("按动作分派 ⇒ VERIFIED").isEqualTo(OpsRepairVerifier.VERIFIED);
+        assertThat(vr.readings).extracting(r -> r.invariantId).as("券动作的判定集恰为 D1/V6").containsExactly("D1", "V6");
+        assertThat(vr.readings).as("两条都 pass").allMatch(r -> "pass".equals(r.pass));
+
+        // (b) 反证 1：同一动作、同一入口态，但 risk_level=2 ⇒ 网关侧孪生守卫先拒（数据库侧那条边也只对 risk=1 开）
+        long o2 = seedOrder();
+        long i2 = seedIncident();
+        long p2 = seedCouponPlan(i2, 2, o2);
+        driveToPrechecked(p2);
+        int calls2 = portal.calls.get();
+        OpsRepairGateway.Outcome bad = gateway.execute(p2, 1, validPrecheck(p2, 1), "actor-L2", "idem-15b", "req-15b");
+        assertThat(bad.code).as("risk≠1 ⇒ 409").isEqualTo(OpsRepairGateway.CODE_CONFLICT);
+        assertThat(bad.resultCode).as("具名码").isEqualTo("OPS_PLAN_NOT_APPROVED");
+        assertThat(bad.message).as("报文点名 risk_level（⛔ 不是被状态守卫拒的）").contains("risk_level");
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + p2)).as("零副作用：不落执行").isEqualTo(0);
+        assertThat(portal.calls.get()).as("零副作用：不调券执行口").isEqualTo(calls2);
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + p2)).as("计划停在 PRECHECKED(2)").isEqualTo(2);
+
+        // (c) 反证 2：需审批档（reconcile_order_payment）在 PRECHECKED(2) 上⛔ 不许执行
+        long o3 = seedOrder();
+        long i3 = seedIncident();
+        long p3 = seedPlan(i3, 1, o3, ACTION);
+        driveToPrechecked(p3);
+        int calls3 = portal.calls.get();
+        OpsRepairGateway.Outcome mix = gateway.execute(p3, 1, validPrecheck(p3, 1), "actor-L3", "idem-15c", "req-15c");
+        assertThat(mix.code).as("需审批档 ⇒ 409（口径取自注册表 approval_required，⛔ 与 risk_level 无关）")
+                .isEqualTo(OpsRepairGateway.CODE_CONFLICT);
+        assertThat(mix.resultCode).isEqualTo("OPS_PLAN_NOT_APPROVED");
+        assertThat(mix.message).as("报文点名所需状态（需 status=4）").contains("status=4");
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + p3)).as("零副作用：不落执行").isEqualTo(0);
+        assertThat(portal.calls.get()).as("零副作用：不调支付执行口").isEqualTo(calls3);
+
+        // (d) 反证 3：券执行口回 200 但不真写库 ⇒ D1 必须报 FAILED（判定集有牙）
+        portal.behavior = StubPortal.Behavior.NO_EFFECT;
+        long o4 = seedOrder();
+        long i4 = seedIncident();
+        long p4 = seedCouponPlan(i4, 1, o4);
+        seedUsedCoupon(o4);
+        driveToPrechecked(p4);
+        OpsRepairGateway.Outcome noEffect = gateway.execute(p4, 1, validPrecheck(p4, 1), "actor-L4", "idem-15d", "req-15d");
+        assertThat(noEffect.code).as("受理仍 202").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(noEffect.executionStatus).as("但 D1 未过 ⇒ FAILED(5)").isEqualTo(OpsRepairGateway.EXEC_FAILED);
+        assertThat(readExec(noEffect.executionId, "outcome_code")).as("结果码 = NOT_EFFECTIVE").isEqualTo("NOT_EFFECTIVE");
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + p4)).as("计划 FAILED(8)").isEqualTo(8);
+        assertThat(scalarLong("SELECT COUNT(*) FROM sms_coupon_history WHERE order_id=" + o4 + " AND use_status=1"))
+                .as("券仍未归还（桩没写库，D1 报 FAILED 的前提）").isEqualTo(1);
+        portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
+    }
+
     /** 组 9/组 10 共用工装：把一枚合成响应交给**生产** {@code ErrorDecoder} 解码。 */
     private static Exception decodePortalResponse(int status, String body) {
         feign.Request request = feign.Request.create(feign.Request.HttpMethod.POST,
@@ -868,6 +965,47 @@ class OpsRepairGatewayIT {
                 default:
                     commit(idempotencyKey, orderId);
                     return envelope(200, "RECONCILED", "桩：已提交");
+            }
+        }
+
+        /** 券归还执行口（卡 M10 启用段）：把该订单名下已核销券条件写回未使用态（形制与 portal 侧等价）。 */
+        @Override
+        public Map<String, Object> returnCouponByOrder(String idempotencyKey, Map<String, Object> request) {
+            calls.incrementAndGet();
+            long orderId = ((Number) request.get("order_id")).longValue();
+            switch (behavior) {
+                case NO_EFFECT:
+                    return envelope(200, "NOTHING_TO_RETURN", "桩：回 200 信封但未写库");
+                case COMMIT_THEN_THROW:
+                    returnCouponRows(orderId);
+                    throw new RuntimeException("模拟响应丢失（副作用已提交）");
+                case CONTRACT_REJECT_409: {
+                    Exception decoded = decodePortalResponse(409, REJECT_409_ENVELOPE);
+                    if (decoded instanceof RuntimeException) {
+                        throw (RuntimeException) decoded;
+                    }
+                    throw new IllegalStateException("解码器返回了受检异常（不该发生）：" + decoded, decoded);
+                }
+                default: {
+                    int rows = returnCouponRows(orderId);
+                    return envelope(200, rows > 0 ? "RECONCILED" : "NOTHING_TO_RETURN", "桩：已归还 " + rows + " 行");
+                }
+            }
+        }
+
+        private int returnCouponRows(long orderId) {
+            try (Connection c = ds.getConnection()) {
+                c.setAutoCommit(false);
+                int rows;
+                try (PreparedStatement ps = c.prepareStatement("UPDATE sms_coupon_history"
+                        + " SET use_status=0, order_id=NULL, order_sn=NULL WHERE order_id=? AND use_status=1")) {
+                    ps.setLong(1, orderId);
+                    rows = ps.executeUpdate();
+                }
+                c.commit();
+                return rows;
+            } catch (SQLException e) {
+                throw new IllegalStateException("桩券归还失败：" + e.getMessage(), e);
             }
         }
 
@@ -939,6 +1077,14 @@ class OpsRepairGatewayIT {
                 + q(params) + "," + riskLevel + ",'IT-M7B2B','agent')");
     }
 
+    /** 券动作的计划：params 只带 `order_id`（该动作 `params_schema` 只声明它，⛔ 不塞 amount/currency）。 */
+    private static long seedCouponPlan(long incidentId, int riskLevel, long orderId) {
+        String params = "{\"order_id\":" + orderId + "}";
+        return insertReturningId("INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,"
+                + "risk_level,reason,created_by) VALUES(" + incidentId + ",1,'" + ACTION_COUPON + "',"
+                + "'{\"has_used_coupon\":true}'," + q(params) + "," + riskLevel + ",'IT-M10-CARD','agent')");
+    }
+
     private static long[] newApprovedPlan(int riskLevel) {
         return newApprovedPlan(riskLevel, "human:ops");
     }
@@ -955,6 +1101,22 @@ class OpsRepairGatewayIT {
         long planId = seedPlan(incidentId, riskLevel, orderId, action);
         driveToApproved(planId, approver);
         return new long[]{orderId, incidentId, planId};
+    }
+
+    /** 造一张「该订单已核销的券」：`use_status=1` 且 `order_id/order_sn` 指向本单（D1 的判据对象）。 */
+    private static long seedUsedCoupon(long orderId) {
+        return insertReturningId("INSERT INTO sms_coupon_history(coupon_id,member_id,coupon_code,member_nickname,"
+                + "get_type,create_time,use_status,use_time,order_id,order_sn)"
+                + " VALUES(1,995604,'IT-COUPON-" + orderId + "','IT',1,NOW() - INTERVAL 1 HOUR,1,"
+                + "NOW() - INTERVAL 1 HOUR," + orderId + ",'IT-COUPON-SN-" + orderId + "')");
+    }
+
+    /** 推到 {@code PRECHECKED(2)}（L1 免审批档的入口态；⛔ 不进 AWAITING_APPROVAL）。 */
+    private static void driveToPrechecked(long planId) {
+        Map<String, String> a = callProc("ops_plan_transition", n(planId), "1", "2", q("human:ops"), q("precheck"));
+        assertThat(a.get("result_code")).as("1→2 合法边").isEqualTo("TRANSITIONED");
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planId))
+                .as("停在 PRECHECKED(2)").isEqualTo(2);
     }
 
     /** 计划状态机 1→2→3→4：批准唯一入口是 {@code ops_approve_plan}（⛔ 不走 transition 判 3→4）。 */

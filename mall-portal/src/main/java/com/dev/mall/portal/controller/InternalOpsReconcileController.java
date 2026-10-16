@@ -87,6 +87,33 @@ public class InternalOpsReconcileController {
         }
     }
 
+    @Operation(summary = "按订单归还券（受控执行，内部接口；L1 动作 return_coupon_by_order）")
+    @RequestMapping(value = "/return-coupon", method = RequestMethod.POST)
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> returnCoupon(
+            @RequestBody(required = false) OpsReconcileService.Request request,
+            @RequestHeader(value = "X-Mall-Idempotency-Key", required = false) String idempotencyKey) {
+        try {
+            OpsReconcileService.CouponOutcome out = opsReconcileService.returnCoupon(request, idempotencyKey);
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("result", out.result);
+            data.put("returned_rows", out.returnedRows);
+            if (out.outcomeCode != null) {
+                data.put("outcome_code", out.outcomeCode);
+            }
+            return ResponseEntity.ok(envelope(200, "OK", data));
+        } catch (OpsReconcileServiceImpl.Rejected rejected) {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("code", rejected.code);
+            data.put("failed", rejected.failed == null ? new ArrayList<String>() : new ArrayList<>(rejected.failed));
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("message", rejected.getMessage());
+            data.put("detail", detail);
+            return ResponseEntity.status(rejected.httpStatus)
+                    .body(envelope(rejected.httpStatus, rejected.getMessage(), data));
+        }
+    }
+
     private static Map<String, Object> envelope(int code, String message, Object data) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("code", code);
