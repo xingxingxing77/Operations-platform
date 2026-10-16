@@ -255,3 +255,37 @@ body {"sku_id":110}
 - ⚠️ **开发批 ⛔ 不执行现库净化**：当场读数 = 现库 `110`(stock 448 / lock **5**)、`229`(99 / **2**) 两行**原样在位**，
   红线 `98`=85/**-24**、`102`=99/**-8** 逐字未动，`information_schema.tables` = **95**（零 DDL）。
   把 110/229 回写现库属**运行期 ops 动作**（走审批链 + 该动作自己的验收），归用户处置。
+
+## SKU 改库存**不刷** ES —— 因为文档不带 SKU 级字段（MO-D104-ES，2026-10-17）
+
+流程件 §1 那行「admin 改 `pms_sku_stock.stock`/`lock_stock` 后 `mall-search` 索引文档要跟上」的因果**不成立**，
+本批因此**没有补触发点**，改为把这条因果钉成一枚双向活门判据。三条一手取证（档位 = 源码级 + 现库级）：
+
+| 取证 | 读数 | 出处 |
+|---|---|---|
+| 文档内容的唯一来源只读商品表 | `esProductJoinSelect` 里是 `p.stock stock` / `p.price price`，`from pms_product p` 只再 join `pms_product_attribute_value` + `pms_product_attribute`；全份 `EsProductDao.xml`（含 `importAll` 走的 `getEsProductListByIds`）里 `pms_sku_stock` 出现 **0** 次 | `mall-search/src/main/resources/dao/EsProductDao.xml`（HEAD 时的 sha256 `3dc9e538…6c6f`） |
+| 没有隐藏的回写路径把 SKU 库存搬进商品表 | `mall` 库 `information_schema.triggers` = **0**；`routines` = **7** 且其中读写 `pms_sku_stock` / `pms_product` 的各 **0** 条；`views` 含 `pms_sku_stock` 的 **0** 条（阳性对照：同形状查 `tables` 回 **95**，所以"零"是量出来的） | 2026-10-17 04:2x 直连 `cm-mysql` 现读 |
+| 两个数本来就**不是同一口径** | 有 SKU 的商品 **20** 个，其中 `pms_product.stock ≠ Σ pms_sku_stock.stock` 的 **18** 个（种子即如此：商品 27 的 `stock=100`，名下 SKU 合计 **382**；sku 110 名下商品 `stock=1000` 而该 SKU `448/lock 5`） | 同上一条命令 |
+
+⇒ 改 `pms_sku_stock` 不改动那篇文档的任何一个字节。按字面「补触发点」得到的是**把同一篇文档重刷一遍**：
+占走容量 200 的待刷队列、多打一次 search 侧的取数 SQL，而该行自己的判据「ES 读数在限期内跟上」仍然满足不了
+（那个读数压根不由 SKU 表决定）。这与批25 给 `verify_status` 立的那条阴性对照是同一件事：
+**该不该挂的依据来自 mall-search 的取数 SQL，不是来自本仓的记忆**（`ProductIndexHookCoverageTest`，同形制）。
+
+**在网判据**：`SkuStockIndexSyncCausalTest` 5 条（`mall-admin` 单测档，零容器）。规则只有一条 ——
+「文档读不读 SKU 级库存」必须与「SKU 写口挂不挂钩」**同侧**：
+文档开始 join `pms_sku_stock` 或按 SKU 聚合库存（认 `SUM(别名.stock)`，表名藏在子查询里也认得出）而没挂钩 ⇒ 报**缺触发点**；
+文档仍只读商品表却挂了钩 ⇒ 报**空转挂钩**。所以将来真要把 SKU 库存/聚合价做进搜索文档，这条会当场拦住"只改 SQL 不补触发点"。
+
+🔴 **真缺口另立一行**（本批 ⛔ 不自行实现，属产品口径）：搜索页那个库存/价格数字与 SKU 账面不同源 ——
+要么把 SKU 级数据做进文档（动 `mall-search` 的取数 SQL + `EsProduct` + `pms` 索引结构 + 全量重灌），
+要么把 `pms_product.stock` 做成 Σ SKU 的镜像（动后台写口语义，现库 18 行会跳变，且门户下单只扣 SKU 不扣商品表那列）。
+两者都要单独授权与单独成批；见 `plan/2026-10-17-D104-批队列与自动化推进流程.md` §1 的 `D104-ES2` 行。
+
+**三发制读数（本批）**：判据先行取「变异构造红」形态（本批零产品码可桩，如实标注）——
+**M1**（往 `EsProductDao.xml` 加一行 `left join pms_sku_stock`）⇒ **5 格/3 红**（现状格 + 依据格 + 空转活门格，活门①② 保持绿）；
+还原后首绿 **5/0/0/0 / 12.047 s**；**M2**（给 `PmsSkuStockServiceImpl` 注入一枚 `ProductIndexSyncService` 协作者）⇒ **恰红 1**（现状格）
+⇒ 判据的两半（盘上 SQL 文本、类加载后的协作者形状）各自承重；两枚文件按字节还原 sha256 **全等**
+（`3dc9e538…6c6f` / `17600949…2fa79`）⇒ **复绿 5/0/0/0 / 16.436 s**。
+⚠️ 首绿那一枪先前报的 1 红是我自己的桩字符串写坏（`agg.stock_sum` 里下划线属单词字符 ⇒ `\.stock\b` 不成立），
+改的是**判据的桩**、不是产品码，并已给那格补上「桩本身要真换成聚合形状」的自证断言。
