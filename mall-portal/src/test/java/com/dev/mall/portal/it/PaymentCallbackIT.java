@@ -77,6 +77,11 @@ class PaymentCallbackIT {
     // 本批（兜底定时器启用）的夹具单：一条被标成秒杀单的超时待付款，用来钉「全站扫描不碰它」
     private static final long SKU_SECKILL_TYPE = 995_008L;
     private static final long ORDER_SECKILL_TYPE = 995_108L;
+    // M9 步骤 0（支付域事件化的前置实测）：钉「回调入口 paySuccessByOrderSn 到底有没有事务」用的两条夹具
+    private static final long SKU_S0_SHORT = 995_009L;
+    private static final long ORDER_S0_SHORT = 995_109L;
+    private static final long SKU_S0_OK = 995_010L;
+    private static final long ORDER_S0_OK = 995_110L;
     private static final long MEMBER_ID = 995_301L;
 
     /** 一单买 2 件：扣减与释放的「一次」和「两次」在数值上必须分得开 */
@@ -107,12 +112,15 @@ class PaymentCallbackIT {
         MallMysqlContainer.update(
                 "DELETE FROM oms_order_item WHERE order_id IN (" + ORDER_CALLBACK + "," + ORDER_RACE + ","
                         + ORDER_TIMEOUT_UNPAID + "," + ORDER_TIMEOUT_PAID + "," + ORDER_MEMBER_SHORT + ","
-                        + ORDER_BATCH_BAD + "," + ORDER_BATCH_GOOD + "," + ORDER_SECKILL_TYPE + ")",
+                        + ORDER_BATCH_BAD + "," + ORDER_BATCH_GOOD + "," + ORDER_SECKILL_TYPE + ","
+                        + ORDER_S0_SHORT + "," + ORDER_S0_OK + ")",
                 "DELETE FROM oms_order WHERE id IN (" + ORDER_CALLBACK + "," + ORDER_RACE + ","
                         + ORDER_TIMEOUT_UNPAID + "," + ORDER_TIMEOUT_PAID + "," + ORDER_MEMBER_SHORT + ","
-                        + ORDER_BATCH_BAD + "," + ORDER_BATCH_GOOD + "," + ORDER_SECKILL_TYPE + ")",
+                        + ORDER_BATCH_BAD + "," + ORDER_BATCH_GOOD + "," + ORDER_SECKILL_TYPE + ","
+                        + ORDER_S0_SHORT + "," + ORDER_S0_OK + ")",
                 "DELETE FROM pms_sku_stock WHERE id IN (" + SKU_CALLBACK + "," + SKU_UNPAID + "," + SKU_PAID + ","
-                        + SKU_MEMBER_SHORT + "," + SKU_BATCH_BAD + "," + SKU_BATCH_GOOD + "," + SKU_SECKILL_TYPE + ")",
+                        + SKU_MEMBER_SHORT + "," + SKU_BATCH_BAD + "," + SKU_BATCH_GOOD + "," + SKU_SECKILL_TYPE + ","
+                        + SKU_S0_SHORT + "," + SKU_S0_OK + ")",
                 "DELETE FROM pms_product WHERE id = " + PRODUCT_ID,
                 "DELETE FROM ums_member WHERE id = " + MEMBER_ID);
         // 🔴 本类的号段自检：SeckillGuardIT 的收尾守卫是**号段级全局**断言（oms_order / pms_sku_stock 里
@@ -318,6 +326,54 @@ class PaymentCallbackIT {
         portalOrderService.cancelOrder(ORDER_TIMEOUT_UNPAID, MEMBER_ID);
         assertThat(orderStatus(ORDER_TIMEOUT_UNPAID)).as("阳性对照：量够 ⇒ 同一套代码正常取消并置 4").isEqualTo(4);
         assertThat(lockStock(SKU_UNPAID)).as("阳性对照：锁定量按件归还").isZero();
+    }
+
+    /**
+     * 🔴 <b>M9（支付域事件化）步骤 0 = 前置实测，不是功能判据</b>。要量的是一件事：
+     * 支付宝回调那条入口 —— {@code AlipayServiceImpl:101/:152 → portalOrderService.paySuccessByOrderSn(...)}
+     * —— <b>到底处不处在一个事务里</b>。
+     *
+     * <p>源码两侧互相矛盾，所以只能实测：实现 {@code :785-797} 的 {@code paySuccessByOrderSn} <b>没有</b>
+     * {@code @Transactional}，而它在 {@code :795} 对 {@code paySuccess} 是<b>自调用</b>（绕开代理，那枚注解不生效）；
+     * 接口 {@code OmsPortalOrderService.java:54/:134} 两处<b>都挂着</b> {@code @Transactional}
+     * ⇒ 生效与否取决于「代理是否回退到接口方法上的事务属性」，⛔ 这种事不许推理定案。
+     *
+     * <p>为什么这一格决定 M9 的方案：Outbox 的全部价值 = 事件行与状态 CAS 同事务原子。
+     * 若这里量到「无事务」⇒ 事务性 Outbox 谈不到（连既有 javadoc
+     * {@code deductSkuStockForPayment:535-537}「连幂等闸门那次 status 0→1 一起退回」那句都是空话），
+     * 本仓就留着「订单显示已付、库存一件没扣」的分裂态 —— 必须<b>停手报用户</b>，⛔ 不在本批动交易事务语义。
+     *
+     * <p>取法 = 行为判别而不是读 {@code TransactionSynchronizationManager}（后者只证明"有同步对象"，
+     * 前者直接量出"回滚到底有没有发生"）：把 SKU 的 {@code lock_stock} 造成 0（一件都没锁）而订单要 2 件
+     * ⇒ {@code updateSkuStock} 拿 0 行 ⇒ 抛；此时<b>状态必须仍是 0</b>。阳性对照走同一条入口、量够那一档，
+     * 缺了它「三个读数都没变」可能只是这条路径压根没走到。
+     */
+    @Test
+    @DisplayName("M9 步骤0：回调入口 paySuccessByOrderSn 遇库存守卫挡住 ⇒ 状态 CAS 一起回滚（量这一条入口有没有事务）")
+    void callbackEntryByOrderSnRollsBackStatusWhenStockGuardRejects() {
+        insertUnpaidOrder(ORDER_S0_SHORT, SKU_S0_SHORT, STOCK_BEFORE, 0, QTY);
+        assertThat(orderStatus(ORDER_S0_SHORT)).as("前置：待付款").isZero();
+        assertThat(lockStock(SKU_S0_SHORT)).as("前置：这行一件都没锁（守卫注定挡住）").isZero();
+
+        assertThatThrownBy(() -> portalOrderService.paySuccessByOrderSn("IT-PS-" + ORDER_S0_SHORT, 1))
+                .as("守卫挡住 0 行 ⇒ 必须抛（抛点是 deductSkuStockForPayment:545）")
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("支付扣减被库存守卫挡住");
+
+        assertThat(orderStatus(ORDER_S0_SHORT))
+                .as("🔴 本批要量的就是这一格：若无事务，markPaidById 那次 CAS 已自动提交 ⇒ 这里读到 1"
+                        + "（＝「已支付但库存没扣」的分裂态，且重复回调被幂等闸门挡回 0，库存再也补不上）").isZero();
+        assertThat(payType(ORDER_S0_SHORT))
+                .as("支付方式也不该留下（同一句 UPDATE 写的）").isZero();
+        assertThat(lockStock(SKU_S0_SHORT)).as("不许被写成 -" + QTY).isZero();
+        assertThat(stock(SKU_S0_SHORT)).as("真实库存一件都不该少").isEqualTo(STOCK_BEFORE);
+
+        // 阳性对照：同一条入口、量够 ⇒ 真的置已付并扣减（证明上面那四个"没变"来自回滚，不来自没走到）
+        insertUnpaidOrder(ORDER_S0_OK, SKU_S0_OK, STOCK_BEFORE, QTY, QTY);
+        portalOrderService.paySuccessByOrderSn("IT-PS-" + ORDER_S0_OK, 1);
+        assertThat(orderStatus(ORDER_S0_OK)).as("阳性对照：这条入口本身通得到 paySuccess").isEqualTo(1);
+        assertThat(stock(SKU_S0_OK)).as("阳性对照：真扣 QTY 件").isEqualTo(STOCK_BEFORE - QTY);
+        assertThat(lockStock(SKU_S0_OK)).as("阳性对照：锁定量同步释放").isZero();
     }
 
     /**

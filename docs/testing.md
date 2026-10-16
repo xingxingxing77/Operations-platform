@@ -3629,3 +3629,12 @@ M-B（建表脚本回退全表唯一）⇒ 上述两格 ERROR（`Duplicate entry
 
 **② 种子逐表审计（对 10-13 daily dump，零容器）**：20 张业务/配置表三级对账（行 id 集合 → 业务键 → 整行内容）：菜单/角色/资源/属性分类/属性/分类/品牌/专题/优选/广告/会员等级/场次/订单设置 = **全同**；关系表 live-only 18+18 = 角色 7/8/9 孤儿（业务键核对后 seed-only=0）；秒杀关系 41 处 = `seed-seckill-relation.sql` 的 UPDATE 补值（解析伪差）；商品 6 处 = 详情 HTML 协议前缀；库存 8 处 = 售出/历史编辑（运行期）。**唯一特征命中并已补**：`sms_flash_promotion` id=14 日期窗 —— 现库手改 `2026-09-01~2026-12-31`、种子还是 2022 版 ⇒ 重灌后 `currentPromotion()`=null、秒杀整条 NOT_CONFIGURED（菜单 28 形状）；种子已镜像现库 + 头注加「干净样例」定位。`ums_admin` 两枚 live-only（一次性检查号/`devadmin`）判为不补（凭据类不入种子；doc 引用的 `test`/`admin`/`macro` 都在）。
 🟡 **装载证明未跑**：Docker 引擎此刻停止（非本会话所停）⇒ 恢复后第一条命令 = `mvn -o -pl mall-admin test "-Dtest=ApiDocCoverageIT" "-Dtest.excludedGroups=" "-Dsurefire.failIfNoSpecifiedTests=false" "-DargLine=…"`（该链全量装 12 脚本含 `mall.sql`，装得上即解析过）。
+## 152. 2026-10-17 · M9 步骤 0：回调入口的事务边界（`PaymentCallbackIT` 新增一格，永久钉住这条交易边界）
+
+**判据**：`PaymentCallbackIT.callbackEntryByOrderSnRollsBackStatusWhenStockGuardRejects`（`mall-portal/src/test/.../PaymentCallbackIT.java:322+`）。把 SKU 的 `lock_stock` 造成 0、订单要 2 件 ⇒ `updateSkuStock` 拿 0 行 ⇒ `deductSkuStockForPayment:545` 抛 ⇒ 断 `oms_order.status` 仍 `0`、`pay_type` 仍 `0`、`lock_stock` 不被写成 -2、`stock` 仍 50；阳性对照 = 同一条入口 `paySuccessByOrderSn`、量够那一档 ⇒ 状态 1 / stock 48 / lock 0（缺它则那四个"没变"可能只是路径压根没走到）。
+
+**三发制（一手读数）**：首绿 **8/0/0/0 / 45.25 s**（`.qoder-tmp/s59-pending/s0-run1.log`，BUILD SUCCESS / 01:00 min）→ **M1**（摘接口 `OmsPortalOrderService.java:134` 的 `@Transactional`）**恰红 1 条 / 8 跑 / 42.51 s**，失败读数逐字 `expected: 0L but was: 1L` ＝ 「订单显示已付、库存一件没扣」的分裂态真的会 materialize → 按字节还原 **sha256 `b69e62196bb991f1…` 与变异前全等** → 复绿 **8/0/0/0 / 44.73 s**（`TEST-...PaymentCallbackIT.xml` 160,906 B 在盘）。
+
+**同批门禁**：`mvn -o test` **614**（逐模块 45+0+215+48+290+0+16 / BUILD SUCCESS / 34.385 s）不回退 —— 新增那格带 `@Tag("integration")`，单类跑（IT 合跑按用户令冻结）；该 IT 由 Testcontainers + `PortalItMiddleware` 自起自收，**未起本机任何容器**。
+
+**结论与用途**：支付宝回调入口 `AlipayServiceImpl:101/:152 → paySuccessByOrderSn` 处在事务里（实现 `:785-797` 无注解、`:795` 是自调用，生效的是接口那枚 —— 本仓「注解在接口上还是实现上」那族老坑的第四个实例）。⇒ M9 事务性 Outbox 的原子性前提成立。⚠️ 顺带证伪一处既有理由：`UmsMemberServiceImpl.java:764-770` 说「这里抛会造出已支付/库存没扣的分裂」—— 有事务 ⇒ 抛会整体回滚，「不抛、空操作」的**行为**仍是对的（会员不存在不该打断支付），但**理由过期**；更正注释留单独一批，⛔ 不混进 M9。
