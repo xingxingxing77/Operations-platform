@@ -540,12 +540,35 @@ public class PmsProductServiceImpl implements PmsProductService {
         return count;
     }
 
+    /**
+     * MO-D104-2b · 商品软删/恢复，两处守卫各管各的失效：
+     * <ul>
+     *   <li>**状态门**只在「删」的方向上查（{@code deleteStatus=1}）：商品头上还挂着已付款未完成的订单 ⇒ 整批拒，
+     *       ⛔ 不出现「拒一半、另一半已经删掉」。恢复方向不查 —— 把已软删的商品放回来正是既有合法路径
+     *       （D104 第 2 条代价①：CAS 让合法路径拿 0 行必须回滚，不是放宽判据）。</li>
+     *   <li>**状态 CAS**（{@code delete_status <> 目标值}）：改前 {@code WHERE id IN (...)} 一句话什么状态都改、
+     *       重复点名第二发照样返回 1 行 ⇒ 调用方分不清「我改的」还是「别人早改好了」。现在第二发拿 0 行。
+     *       用 {@code is null or <>} 是因为这列可空（现库 0 行 NULL，但 {@code IS_NULLABLE=YES}），
+     *       裸 {@code <>} 会把 NULL 行判成「已经是目标值」而静默不删。</li>
+     * </ul>
+     * 残余边界如实写：门是「先查后写」，两句之间新落的一单挡不住 —— 软删商品不动库存账、订单靠自身快照履约，
+     * 没有 SKU 删除那种资损面（那处才把判定塞进 DELETE 的 WHERE，见 {@code PmsSkuStockServiceImpl.deleteSku}）。
+     */
     @Override
     public int updateDeleteStatus(List<Long> ids, Integer deleteStatus) {
+        if (Integer.valueOf(1).equals(deleteStatus)) {
+            List<Long> blocked = productDao.listIdsWithPaidUnfinishedOrder(ids);
+            if (blocked != null && !blocked.isEmpty()) {
+                Asserts.fail("以下商品存在已付款未完成的订单，不能删除：" + blocked);
+            }
+        }
         PmsProduct record = new PmsProduct();
         record.setDeleteStatus(deleteStatus);
+        // 两个 criteria 相或才是 mbg 的 OR 语义（`criteria.or()` 无参 = 开一组新条件）；
+        // 把 `andDeleteStatusIsNull()` 直接接在同一组后面会 AND 成恒假谓词 ⇒ 谁都删不掉。
         PmsProductExample example = new PmsProductExample();
-        example.createCriteria().andIdIn(ids);
+        example.createCriteria().andIdIn(ids).andDeleteStatusNotEqualTo(deleteStatus);
+        example.or().andIdIn(ids).andDeleteStatusIsNull();
         int count = productMapper.updateByExampleSelective(record, example);
         //批21：软删同理，文档必须跟着走
         productIndexSyncService.refreshAfterCommit(ids);

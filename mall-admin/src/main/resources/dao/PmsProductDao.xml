@@ -42,4 +42,17 @@
         select * from cms_prefrence_area_product_relation where product_id=#{productId}
     </select>
 
+    <!-- MO-D104-2b · 见 PmsProductDao#listIdsWithPaidUnfinishedOrder。只认「已付款未完成」= status 1(待发货)/2(待收货)：
+         未付款(0) 会被超时任务关单并释放锁定，已完成(3)/已关闭(4) 已无履约风险 ⇒ 都不该挡后台删商品。 -->
+    <select id="listIdsWithPaidUnfinishedOrder" resultType="java.lang.Long">
+        select distinct p.id
+        from pms_product p
+        inner join oms_order_item i on i.product_id = p.id
+        inner join oms_order o on o.id = i.order_id
+        where p.id in
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        and o.delete_status = 0
+        and o.status in (1, 2)
+    </select>
+
 </mapper>

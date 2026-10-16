@@ -289,3 +289,11 @@ body {"sku_id":110}
 （`3dc9e538…6c6f` / `17600949…2fa79`）⇒ **复绿 5/0/0/0 / 16.436 s**。
 ⚠️ 首绿那一枪先前报的 1 红是我自己的桩字符串写坏（`agg.stock_sum` 里下划线属单词字符 ⇒ `\.stock\b` 不成立），
 改的是**判据的桩**、不是产品码，并已给那格补上「桩本身要真换成聚合形状」的自证断言。
+
+## 商品软删的状态门与状态 CAS（MO-D104-2b，2026-10-17）
+
+- **入口**：`POST /product/update/deleteStatus`（`PmsProductController:146`）⇒ `PmsProductServiceImpl.updateDeleteStatus(ids, deleteStatus)`。改前形态 = `WHERE id IN (...)` 一句话：任意状态都能软删（含头上挂着已付款订单的商品），且**重复点名第二发照样返回 1 行**。
+- **门（只在「删」的方向）**：`PmsProductDao.listIdsWithPaidUnfinishedOrder(ids)` 查 `pms_product ⋈ oms_order_item ⋈ oms_order`，命中条件 = `o.delete_status = 0 and o.status in (1, 2)`（待发货/待收货）。命中 ⇒ 整批 `Asserts.fail("以下商品存在已付款未完成的订单，不能删除：[...]")`，⛔ 不出现「拒一半、另一半已经删掉」。**未付款(0)/已完成(3)/已关闭(4) 不挡** —— 前者会被超时任务关单并释放锁定，后两者已无履约风险；`deleteStatus=0`（恢复）不查门。
+- **CAS**：UPDATE 的 example = `(id in ids and delete_status <> 目标值) or (id in ids and delete_status is null)`。第二组存在是因为这列 `IS_NULLABLE=YES` 且 admin `create()` 从不写它 ⇒ 裸 `<>` 会把 NULL 行判成「已经是目标值」而**静默删不掉**。效果：重复点名第二发返回 **0 行**（控制器仍走 `failed()`，⛔ 本批不改那层响应形状）。
+- **判据**：`ProductDeletePaidOrderGateIT`（6 格，Testcontainers 真 MySQL，夹具号段 998_3xx/995_9xx）。变异读数：摘门 ⇒ 恰红 ①⑥；摘 CAS ⇒ 恰红 ④；两枚都没落的判据先行形态 ⇒ 红 ①④⑥。
+- **⚪ 残余边界**：门是「先查后写」，两句之间新落的一单挡不住（软删商品不动库存账、订单靠自身快照履约，没有 `pms_sku_stock` 删除那种资损面，故未把判定塞进 UPDATE 的 WHERE —— 要收这个口需另立一批自定义 UPDATE）；ES 侧挂钩与失败账未动（仍照 D53/D54）。

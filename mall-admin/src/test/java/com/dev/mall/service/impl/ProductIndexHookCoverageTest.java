@@ -42,6 +42,8 @@ class ProductIndexHookCoverageTest {
     @Mock
     private PmsProductMapper productMapper;
     @Mock
+    private com.dev.mall.dao.PmsProductDao productDao; // MO-D104-2b：软删入口现在先查一次「在途已付款单」，缺这枚 mock 会是 NPE 而不是判据红
+    @Mock
     private ProductIndexSyncService productIndexSyncService;
     /** `updateVerifyStatus` 除了改商品还要写审核记录（`PmsProductServiceImpl:380`）⇒ 不补这个 mock 就是 NPE，而不是判据红。 */
     @Mock
