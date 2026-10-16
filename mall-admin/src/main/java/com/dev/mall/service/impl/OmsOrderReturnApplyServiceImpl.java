@@ -53,6 +53,8 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
             Asserts.fail("处理状态不能为空");
         }
         OmsOrderReturnApply returnApply = new OmsOrderReturnApply();
+        // 🔴 MO-D104-2c：每支各自的**合法来源状态**（建表口径 mall.sql:760：0 待处理 / 1 退货中 / 2 已完成 / 3 已拒绝）。
+        List<Integer> legalSourceStatuses;
         if(status.equals(1)){
             //确认退货
             returnApply.setId(id);
@@ -62,6 +64,7 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
             returnApply.setHandleTime(new Date());
             returnApply.setHandleMan(statusParam.getHandleMan());
             returnApply.setHandleNote(statusParam.getHandleNote());
+            legalSourceStatuses = List.of(0);
         }else if(status.equals(2)){
             //完成退货
             returnApply.setId(id);
@@ -74,6 +77,7 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
             //    所以这里的值只写库，不做任何「填了就放行退款」的额外语义：退款门读的是同一列。
             returnApply.setCompany(statusParam.getCompany());
             returnApply.setCompanyNo(statusParam.getCompanyNo());
+            legalSourceStatuses = List.of(0, 1);
         }else if(status.equals(3)){
             //拒绝退货
             returnApply.setId(id);
@@ -81,15 +85,21 @@ public class OmsOrderReturnApplyServiceImpl implements OmsOrderReturnApplyServic
             returnApply.setHandleTime(new Date());
             returnApply.setHandleMan(statusParam.getHandleMan());
             returnApply.setHandleNote(statusParam.getHandleNote());
+            legalSourceStatuses = List.of(0);
         }else{
             return 0;
         }
-        // 🔴 MO-M11 工单 11-2（状态门 + 幂等）：**条件更新** —— 只有「待处理(status=0)」的申请单允许被处理。
-        //   原实现 `updateByPrimaryKeySelective` = 只按 id 的**无条件覆盖**：任何状态都能被再次改写，
-        //   重复调用还会把 handle_time / receive_time 刷成新时刻（既无状态门、也不幂等）。
-        //   SQL 形态照现仓既有守卫（`PortalPaymentDao.xml:14-22`：条件更新 + delete_status=0）。
+        // 🔴 MO-M11 工单 11-2（状态门 + 幂等）+ 🔴 MO-D104-2c（门按目标态分档）：**条件更新**。
+        //   改前形态一 `updateByPrimaryKeySelective` = 只按 id 的无条件覆盖：任何状态都能被再次改写，
+        //   重复调用还会把 handle_time / receive_time 刷成新时刻（既无状态门、也不幂等）——11-2 补掉了这一半。
+        //   改前形态二（11-2 当时写成三支一律 `status = 0`）把**合法链**堵死了：确认退货写 1 之后，
+        //   「完成退货」再点一次就命中 0 行，而这张表的 status 只有这里能写（portal 侧只写 refund_*，
+        //   见 PortalPaymentDao.xml），于是 C 端 updateExpress 要求的 1 与退款门要求的 2 之间永远接不上 ⇒
+        //   正是 D104 第 2 条代价①「CAS 让既有合法路径拿 0 行」那一格。现在每支只认自己的合法来源。
+        //   ⚠️ 0 直接完成（跳过确认）仍是合法来源：既有判据 ③ 钉着它，且 T-48① 的后台补录口就是给
+        //   「会员没走 C 端填单号」那批单用的（补录只写 company/company_no，退款门读同一列）。
         OmsOrderReturnApplyExample example = new OmsOrderReturnApplyExample();
-        example.createCriteria().andIdEqualTo(id).andStatusEqualTo(0);
+        example.createCriteria().andIdEqualTo(id).andStatusIn(legalSourceStatuses);
         return returnApplyMapper.updateByExampleSelective(returnApply, example);
     }
 

@@ -86,7 +86,7 @@ WHERE id = #{orderId} AND status = 0 AND delete_status = 0
   的 non-selective `insert` 也不写这两列）——闸加在执行侧是**刻意的落点**，加在申请侧会把售后入口打死。
 - 满足方式**只有两条**，都写同一列 `company_no`，退款门读同一列：
   ① 会员自填 `POST /mall-portal/returnApply/{id}/express`（要求申请状态已是 1 退货中，`:186-188`，值会 `trim()`）；
-  ② 后台补录：`POST /mall-admin/returnApply/update/status/{id}` 带 `status=2` + `companyNo`（`mall-admin` ServiceImpl `:73-74`）。
+  ② 后台补录：`POST /mall-admin/returnApply/update/status/{id}` 带 `status=2` + `companyNo`（`mall-admin` ServiceImpl `:78-79`，行号是 MO-D104-2c 改门后的现状；改前那份是 `:73-74`）。
   ⚪ 补录口**只作补录**：它不做任何「填了就额外放行」的语义，也没有第二条绕过路 —— 因为写库与读门是同一列。
 - **已退成功的申请不受影响**：门排在幂等短路之后，重复查询照旧直接返回上下文。
 - **被挡时不占幂等号**：这是钱的影响面而不是观感问题 —— 若先落号再被挡，重发会永久读到「正在处理中」，
@@ -106,6 +106,39 @@ WHERE id = #{orderId} AND status = 0 AND delete_status = 0
   不选"保留但恒拒"的理由：留着会让后来人分不清它是否仍然有效，反而更可能被再次接入（D42）。
 - **新增** `POST /mall-admin/returnApply/{id}/refund`（后台侧，需登录态，权限层与 `/update/status/{id}` 同一套）。
 - **新增内部接口** `POST /mall-portal/internal/returnApply/{id}/refund`（不对公网暴露；缺凭据回**真 HTTP 401**）。守卫只挂在 `/internal/**` 前缀上（`InternalAuthConfig.PATH_PATTERN`），新增内部接口不必逐个登记。
+
+### 4.0-bis 售后申请的状态转移门（MO-D104-2c · 2026-10-17）
+
+`oms_order_return_apply.status`（0 待处理 / 1 退货中 / 2 已完成 / 3 已拒绝，口径见 `document/sql/mall.sql:760`）
+**只有后台这一枚写口** = `OmsOrderReturnApplyServiceImpl.updateStatus:50-104`；portal 侧三枚 UPDATE
+（`PortalPaymentDao.xml:24-46`）只写 `refund_trade_no/refund_amount/refund_status`，不碰 `status`
+⇒ 这张状态机走不走得通，全押在 `updateStatus` 那条 WHERE 上。
+
+| 请求体 `status` | 语义 | 合法来源态（改后） | 为什么是这一档 |
+|---|---|---|---|
+| 1 | 确认退货 | `0` | C 端填寄回单号只认 1（`OmsPortalOrderReturnApplyServiceImpl:186-188`）⇒ 1 必须是「确认」写出来的 |
+| 2 | 完成退货 / 签收（含 T-48① 的后台补录 `:78-79`） | `0`、**`1`** | 退款门只认 2（`AlipayRefundServiceImpl:76`）⇒ 从 1 必须能进 2；`0` 直接完成照旧合法（既有判据 ③ 与补录口都靠它） |
+| 3 | 拒绝退货 | `0` | 会员已寄回（1）的单不该由「拒绝」改写 ⇒ 判据 ⑧ 钉住 |
+| 其它 | — | 不进 SQL，直接 `return 0`（`:89-90`） | 既有分支一律不动 |
+
+🔴 **本批收正的是一条断链，不是新增限制**：MO-M11-11-2（`aad4112b`，2026-10-15 22:33）补「事务 + 状态门」时把三支一律写成
+`WHERE status = 0` ⇒ 「确认退货」把行置成 1 之后，**「完成退货」永久拿 0 行**（后台读到的现象是 `CommonResult.failed()`，
+`OmsOrderReturnApplyController:68-72`），而退款门只认 2 ⇒ 走过确认那一跳的单**既结不了也退不了款**。
+这正是 **D104 第 2 条代价①**点名的形状（「CAS 让既有合法调用路径拿 0 行 ⇒ 必须回滚那一处并单独重议语义，不是放宽判据」）
+⇒ 处置 = 把门改成**按目标态各自的合法来源**（`andStatusIn(legalSourceStatuses)`，`:102`），终态与越权改写照旧全拒。
+
+**判据**：`mall-admin` 的 `OmsReturnApplyGuardIT` 由 5 格 → **8 格**（⑥ 真流程链 `0→1→2` 且第二支不许改写第一支的 `handle_man`；
+⑦ 已完成/已拒绝各行三支全拒、整行逐字不动；⑧ 退货中不许被拒绝）。
+**三发制读数**（单类跑，⛔ 合跑按用户 10-13 冻结令；log 全在 `.qoder-tmp/d104-2c/`）：判据先行（产品码按字节还原成改前）
+**8 跑 / 1 Failures** = 只有 ⑥，逐字 `expected: 1 but was: 0` / 38.78 s → 落码首绿 **8/0/0/0** / 35.30 s →
+**M1** 摘整道状态门 ⇒ **恰红 4** = ②③⑦⑧ / 36.02 s → **M2** 把「完成退货」的来源收回到只有 0（= 复刻改前形态）⇒ **恰红 1** = ⑥ / 35.71 s
+→ 两刀各按字节还原，回读 sha256 逐字 `aeaa0011cf91ba960e53f755a55e169d6f33beb47186fbd267c897257f2456f8`（= 落码版）→ 复绿 **8/0/0/0** / 36.14 s。
+门禁 `mvn -o test` **BUILD SUCCESS / 628**（45+224+48+295+16 / 29.777 s）⇒ 不回退；三格新判据都在 `@Tag("integration")` 类里、
+不进门禁档，所以 628 涨 0 是预期（改了产品码但没新增单测档断言）。
+
+⚪ **流程件那句「半途失败整体回滚」本批不适用**（如实写，不勾 ✅）：`updateStatus` 方法体只有**一枚** UPDATE（`:102-103`），
+MySQL 单语句本身原子 ⇒ 盘上没有「半截现场」这个可观察对象；而 `@Transactional` 自 `aad4112b` 起就在位（`:49`）。
+⛔ 不为此再造第二枚写点（那是发明需求）。同族旁证见 `AGENTS.md` §6.2：本仓两次现证「只断值没变的判据在摘掉 `@Transactional` 后照样全绿」。
 
 ### 4.1 真跑读数（2026-09-22 13:4x~13:5x，起 portal:8085 + admin:8080 + gateway:8201；夹具 `oms_order_return_apply id=4`，`status=1`、`refund_trade_no` 原为 NULL）
 
