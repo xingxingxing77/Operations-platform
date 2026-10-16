@@ -366,7 +366,7 @@ public class OpsRepairPlanController {
             }
 
             // 权威重读 3：命令摘要可重算（唯一事实源 = SQL 函数）
-            String digest = gateway.commandDigest(planId);
+            String digest = gateway.commandDigest(planId, str(plan.get("action")));
             boolean digestOk = digest != null && !digest.isEmpty();
             checks.add(check("command_digest_computable", digestOk,
                     digestOk ? "digest_prefix=" + digest.substring(0, Math.min(8, digest.length())) : "不可重算"));
@@ -444,7 +444,7 @@ public class OpsRepairPlanController {
                 return CommonResult.failed(PLAN_NOT_FOUND);
             }
             int version = number(plan.get("version"));
-            String digest = gateway.commandDigest(planId);
+            String digest = gateway.commandDigest(planId, str(plan.get("action")));
             if (digest == null || digest.isEmpty()) {
                 return conflict("OPS_DIGEST_UNCOMPUTABLE", "命令摘要不可重算 ⇒ ⛔ 不签发审批挑战");
             }
@@ -535,12 +535,13 @@ public class OpsRepairPlanController {
             if (boundVersion != version) {
                 return conflict("OPS_PLAN_VERSION_MISMATCH", "签发后计划 version 变化 ⇒ 旧挑战不可用");
             }
-            String currentDigest = gateway.commandDigest(planId);
+            String currentDigest = gateway.commandDigest(planId, str(plan.get("action")));
             if (currentDigest == null || !currentDigest.equals(boundDigest)) {
                 return conflict("OPS_PLAN_STALE", "签发后命令摘要变化 ⇒ 关键内容变化必须 version+1 重走审批");
             }
             // ⑤ 才 CALL 批准过程（四列一原子 + 资格消费由过程内部完成）
-            Map<String, Object> result = callProc("{CALL ops_approve_plan(?,?,?)}", planId, version, approver);
+            Map<String, Object> result = callProc("{CALL ops_approve_plan(?,?,?,?)}", planId, version, approver,
+                    gateway.schemaVersionOf(str(plan.get("action"))));
             String rc = result == null ? null : str(result.get("result_code"));
             if ("APPROVED".equals(rc)) {
                 LOGGER.info("approve 成功（plan_id={}，approver={}，idempotency_key={}）", planId, approver, idempotencyKey);

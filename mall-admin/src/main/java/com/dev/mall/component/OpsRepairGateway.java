@@ -286,7 +286,7 @@ public class OpsRepairGateway implements ApplicationRunner {
             }
             final String currentDigest;
             try {
-                currentDigest = computeDigest(c, planId);
+                currentDigest = computeDigest(c, planId, schemaVersionOf(action));
             } catch (SQLException e) {
                 // 函数 SIGNAL（形状/类型超 v1 规则）也按「不可信」处理：转 STALE + 审计（失败关闭）
                 callTransition(c, planId, PLAN_APPROVED, PLAN_STALE, actor, "执行前守卫：摘要重算被拒（规则形状不符）");
@@ -516,10 +516,17 @@ public class OpsRepairGateway implements ApplicationRunner {
         return checkedAt <= now + 60_000L && (now - checkedAt) <= precheckTtlMillis;
     }
 
-    /** 当前命令摘要（唯一事实源 = SQL 函数；供审批挑战回显前 8 位与保证金核验共用）。 */
-    public String commandDigest(long planId) {
+    /** 动作 `params_schema.schema_version`（🔴 04 §F-42 / 卡 M10：进命令摘要）；未注册或无契约 ⇒ 0（永不匹配的哨兵，失败关闭）。 */
+    public int schemaVersionOf(String action) {
+        Map<String, Object> schema = (action == null) ? null : actionRegistry.schema(action);
+        Object sv = (schema == null) ? null : schema.get("schema_version");
+        return (sv instanceof Integer) ? (Integer) sv : 0;
+    }
+
+    /** 当前命令摘要（唯一事实源 = SQL 函数；`schema_version` 取自动作注册表 ⇒ 改 Schema 必使旧审批摘要不匹配）。 */
+    public String commandDigest(long planId, String action) {
         try (Connection c = dataSource.getConnection()) {
-            return computeDigest(c, planId);
+            return computeDigest(c, planId, schemaVersionOf(action));
         } catch (SQLException e) {
             return null;
         }
@@ -713,9 +720,14 @@ public class OpsRepairGateway implements ApplicationRunner {
         }
     }
 
-    private String computeDigest(Connection c, long planId) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("SELECT ops_compute_command_digest(?)")) {
+    private String computeDigest(Connection c, long planId, int schemaVersion) throws SQLException {
+        if (schemaVersion <= 0) {
+            // 动作未注册 / 无 params 契约 ⇒ 无摘要可比 ⇒ ⛔ 不调函数（返回 null = 必不匹配，失败关闭，04 §F-42）
+            return null;
+        }
+        try (PreparedStatement ps = c.prepareStatement("SELECT ops_compute_command_digest(?, ?)")) {
             ps.setLong(1, planId);
+            ps.setInt(2, schemaVersion);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? rs.getString(1) : null;
             }

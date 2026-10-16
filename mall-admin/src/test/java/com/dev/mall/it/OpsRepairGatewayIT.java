@@ -684,6 +684,82 @@ class OpsRepairGatewayIT {
                 .as("零副作用：计划停在 APPROVED(4)").isEqualTo(4);
     }
 
+    /**
+     * 组 13：🔴 卡 M10 判据「`schema_version` 进命令摘要」（04 §F-42）—— 动作 `params_schema.schema_version` 一变，
+     * 旧已批准计划的 `approved_command_digest` 必然不匹配 ⇒ 执行时拒 + 转 STALE（⛔ 另加校验通道）。
+     * 手段 = 取**同一枚真文件** `document/ops/actions.yaml` 只改 `reconcile_order_payment` 这一处版本号、另装一枚
+     * 注册表再直构网关走 execute（⛔ 不硬编第二份清单）。
+     */
+    @Test
+    @Order(13)
+    @DisplayName("组13 schema_version 进摘要：注册表改 Schema ⇒ 旧审批摘要不匹配 ⇒ 执行拒 + 转 STALE")
+    void registrySchemaVersionChangeInvalidatesApprovedDigest() throws Exception {
+        portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
+
+        // (a) 阳性对照：schema_version 未变（=1）⇒ 同一条路照走、摘要相等 ⇒ 受理 202（证明下面那发不是被别的门拒的）
+        long[] ok = newApprovedPlan(2);
+        long okPlan = ok[2];
+        int callsBefore = portal.calls.get();
+        OpsRepairGateway.Outcome okOut = gateway.execute(okPlan, 1, validPrecheck(okPlan, 1),
+                "actor-S1", "idem-13a", "req-13a");
+        assertThat(okOut.code).as("阳性对照：Schema 未变 ⇒ 摘要仍匹配、受理").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(portal.calls.get()).as("阳性对照：桩恰被调一次").isEqualTo(callsBefore + 1);
+
+        // (b) 反证：注册表把该动作 schema_version 1→2（同一枚真文件改一处字节）⇒ 旧摘要（按 v=1 算）必不匹配
+        long[] bad = newApprovedPlan(2);
+        long badPlan = bad[2];
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + badPlan))
+                .as("前置：该计划确为 APPROVED(4)").isEqualTo(4);
+        String approvedDigest = scalar("SELECT approved_command_digest FROM ops_repair_plan WHERE id=" + badPlan);
+        assertThat(approvedDigest).as("前置：批准摘要已在（⛔ 不是空摘要走另一条门）").hasSize(64);
+        int callsBeforeBad = portal.calls.get();
+
+        OpsRepairGateway bumped = new OpsRepairGateway(dataSource, verifier, portal, bumpedRegistry(),
+                30, 1, 86_400L, 300L, PRECHECK_SECRET);
+        try {
+            OpsRepairGateway.Outcome badOut = bumped.execute(badPlan, 1, validPrecheck(badPlan, 1),
+                    "actor-S2", "idem-13b", "req-13b");
+            assertThat(badOut.code).as("Schema 变 ⇒ 409").isEqualTo(OpsRepairGateway.CODE_CONFLICT);
+            assertThat(badOut.resultCode).as("具名失效码（⛔ 不是 OPS_ACTION_NOT_EXECUTABLE）")
+                    .isEqualTo("OPS_PLAN_STALE");
+            assertThat(badOut.message).as("回显：摘要与批准时不符").contains("摘要");
+            assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + badPlan))
+                    .as("零副作用：不落执行记录").isEqualTo(0);
+            assertThat(portal.calls.get()).as("零副作用：不调 portal").isEqualTo(callsBeforeBad);
+            assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + badPlan))
+                    .as("计划已转 STALE(10)").isEqualTo(10);
+            assertThat(scalar("SELECT approved_command_digest FROM ops_repair_plan WHERE id=" + badPlan))
+                    .as("摘要未被改写（⛔ 拒执行不销毁批准事实）").isEqualTo(approvedDigest);
+        } finally {
+            bumped.shutdown();
+        }
+    }
+
+    /** 真注册表文件的「`reconcile_order_payment.params_schema.schema_version` 1→2」副本（⛔ 不手抄第二份清单）。 */
+    private static ActionRegistry bumpedRegistry() throws java.io.IOException {
+        Path src = null;
+        for (Path candidate : List.of(Paths.get("..", "document", "ops", "actions.yaml"),
+                Paths.get("document", "ops", "actions.yaml"))) {
+            if (Files.isRegularFile(candidate)) {
+                src = candidate;
+                break;
+            }
+        }
+        if (src == null) {
+            throw new IllegalStateException("找不到动作注册表 document/ops/actions.yaml");
+        }
+        String text = Files.readString(src, StandardCharsets.UTF_8);
+        int at = text.indexOf("action_id: reconcile_order_payment");
+        assertThat(at).as("真注册表里必须有 reconcile_order_payment（否则本判据无对象）").isGreaterThanOrEqualTo(0);
+        int sv = text.indexOf("schema_version: 1", at);
+        assertThat(sv).as("该动作块里必须有 schema_version: 1").isGreaterThanOrEqualTo(0);
+        String bumped = text.substring(0, sv) + "schema_version: 2"
+                + text.substring(sv + "schema_version: 1".length());
+        Path tmp = Files.createTempFile("actions-schema-bump-", ".yaml");
+        Files.writeString(tmp, bumped, StandardCharsets.UTF_8);
+        return ActionRegistry.fromFile(tmp);
+    }
+
     /** 组 9/组 10 共用工装：把一枚合成响应交给**生产** {@code ErrorDecoder} 解码。 */
     private static Exception decodePortalResponse(int status, String body) {
         feign.Request request = feign.Request.create(feign.Request.HttpMethod.POST,
@@ -843,7 +919,7 @@ class OpsRepairGatewayIT {
         Map<String, String> b = callProc("ops_plan_transition", n(planId), "2", "3", q("human:ops"), q("submit"));
         assertThat(b.get("result_code")).as("2→3 合法边（发资格位）").isEqualTo("TRANSITIONED");
         assertThat(b.get("approval_eligible")).as("2→3 之后资格位=1").isEqualTo("1");
-        Map<String, String> c = callProc("ops_approve_plan", n(planId), "1", q(approver));
+        Map<String, String> c = callProc("ops_approve_plan", n(planId), "1", q(approver), "1");
         assertThat(c.get("result_code")).as("批准唯一入口 ⇒ APPROVED").isEqualTo("APPROVED");
         assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planId)).as("落在 APPROVED(4)").isEqualTo(4);
     }

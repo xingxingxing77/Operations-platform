@@ -426,7 +426,7 @@ class OpsRoutineBehaviorIT {
 
     private static Map<String, String> approve(long planId, int version, String approver) throws SQLException {
         try (Connection c = as("ops_writer_admin", writerAdminPwd)) {
-            return call(c, "ops_approve_plan", q1(planId), String.valueOf(version), q(approver));
+            return call(c, "ops_approve_plan", q1(planId), String.valueOf(version), q(approver), "1");
         }
     }
 
@@ -570,7 +570,7 @@ class OpsRoutineBehaviorIT {
     }
 
     private static String digestOf(long planId) {
-        return scalar("SELECT mall." + FUNC + "(" + planId + ")");
+        return scalar("SELECT mall." + FUNC + "(" + planId + ", 1)");
     }
 
     private static String randomSecret() {
@@ -1754,7 +1754,7 @@ class OpsRoutineBehaviorIT {
         String before = planWorldOn(null, plan);
         try (Connection c = as("ops_writer_admin", writerAdminPwd)) {
             c.setAutoCommit(false);
-            assertThat(callOn(c, "ops_approve_plan", q1(plan), "1", q("human:ops")).get("result_code"))
+            assertThat(callOn(c, "ops_approve_plan", q1(plan), "1", q("human:ops"), "1").get("result_code"))
                     .isEqualTo("APPROVED");
             assertThat(planWorldOn(c, plan)).as("事务内已写到（阳性对照）").isNotEqualTo(before);
             c.rollback();
@@ -1764,7 +1764,7 @@ class OpsRoutineBehaviorIT {
         }
         rollbackRemovesAndCommitApplies("ops_approve_plan(提交一发)", "ops_writer_admin", writerAdminPwd,
                 c -> planWorldOn(c, plan),
-                c -> callOn(c, "ops_approve_plan", q1(plan), "1", q("human:ops")),
+                c -> callOn(c, "ops_approve_plan", q1(plan), "1", q("human:ops"), "1"),
                 "APPROVED");
         assertThat(planCol(plan, "`approval_eligible`")).as("提交之后资格位归零").isEqualTo("0");
     }
@@ -1839,13 +1839,13 @@ class OpsRoutineBehaviorIT {
         };
         for (String[] b : bad) {
             assertThat(errorOfRoot("UPDATE mall.ops_repair_plan SET params=" + b[1] + " WHERE id=" + p3)).isNull();
-            String e = errorOfRoot("SELECT mall." + FUNC + "(" + p3 + ")");
+            String e = errorOfRoot("SELECT mall." + FUNC + "(" + p3 + ", 1)");
             assertThat(e).as("%s ⇒ 必须当场拒（⛔ 静默压平/静默归零）", b[0])
                     .contains("/45000:").contains("digest：");
         }
         assertThat(errorOfRoot("UPDATE mall.ops_repair_plan SET params=" + BASE_PARAMS + " WHERE id=" + p3)).isNull();
         assertThat(digestOf(p3)).as("阳性对照：合法形状照样算得出 64 位摘要").hasSize(64);
-        assertThat(errorOfRoot("SELECT mall." + FUNC + "(98765432)"))
+        assertThat(errorOfRoot("SELECT mall." + FUNC + "(98765432, 1)"))
                 .as("计划行不存在必须 fail-loud（SHA2(NULL) 会把「摘要 IS NULL」这道门永久开着）")
                 .contains("/45000:").contains("digest：");
     }
@@ -1869,7 +1869,7 @@ class OpsRoutineBehaviorIT {
         long plan = newPlan("'reconcile_order_payment'",
                 "'{\"order_id\":22,\"amount\":\"1.00\",\"currency\":\"CNY\"}'", "'{}'");
         String err = errorOfRoot("UPDATE mall.ops_repair_plan SET approved_command_digest"
-                + " = mall." + FUNC + "(id) WHERE id=" + plan + " AND approved_command_digest IS NULL");
+                + " = mall." + FUNC + "(id, 1) WHERE id=" + plan + " AND approved_command_digest IS NULL");
         assertThat(err).as("ROW binlog + trust=OFF 下，写入语句内调非 DETERMINISTIC 函数跑得动（错误码 0）").isNull();
         assertThat(planCol(plan, "`approved_command_digest`")).isEqualTo(digestOf(plan));
 
@@ -1881,7 +1881,7 @@ class OpsRoutineBehaviorIT {
         String fromApprove = planCol(p2, "`approved_command_digest`");
         assertThat(digestOf(p2)).as("执行前核验重算 ⇒ 与批准时逐字节相等").isEqualTo(fromApprove);
         assertThat(fromApprove).hasSize(64).matches("[0-9a-f]{64}");
-        assertThat(planCol(p2, "IF(`approved_command_digest`=mall." + FUNC + "(id),1,0)"))
+        assertThat(planCol(p2, "IF(`approved_command_digest`=mall." + FUNC + "(id, 1),1,0)"))
                 .as("库内自比同样为 1").isEqualTo("1");
     }
 
@@ -1916,7 +1916,7 @@ class OpsRoutineBehaviorIT {
         txnBoundaryRow("ops_approve_plan", "批准四列一原子", true,
                 "ops_writer_admin", writerAdminPwd,
                 c -> planWorldOn(c, plan2),
-                c -> callOn(c, "ops_approve_plan", q1(plan2), "1", q("human:ops")),
+                c -> callOn(c, "ops_approve_plan", q1(plan2), "1", q("human:ops"), "1"),
                 "result_code", "APPROVED");
         txnBoundaryRow("ops_event_append", "普通事件 +1 序号", true,
                 "ops_writer", writerPwd,
@@ -2080,7 +2080,7 @@ class OpsRoutineBehaviorIT {
             c.setAutoCommit(false);
             try (Statement s = c.createStatement()) {
                 s.execute("UPDATE mall.ops_repair_plan SET approved_command_digest = mall." + FUNC
-                        + "(id) WHERE id=" + p);
+                        + "(id, 1) WHERE id=" + p);
             }
             assertThat(planStateOn(c, p)).as("函数参与的 UPDATE 在事务内可见（阳性对照）").isNotEqualTo(before);
             c.rollback();

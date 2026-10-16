@@ -441,20 +441,20 @@ SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 -- ---------------------------------------------------------------------
 -- 3.1 函数 ops_compute_command_digest —— 命令摘要的唯一实现
---   编码规则 = 03 §5.1 v1.14 八条字节级规范；版本号 v1 既是函数内常量也在定义里可读（§5-④ 核对）
+--   编码规则 = 03 §5.1 v1.14 八条字节级规范；版本号 v2 既是函数内常量也在定义里可读（§5-④ 核对）
 -- ---------------------------------------------------------------------
 DROP FUNCTION IF EXISTS `mall`.`ops_compute_command_digest`;
 DELIMITER $$
-CREATE DEFINER = `ops_definer`@`%` FUNCTION `mall`.`ops_compute_command_digest`(p_plan_id BIGINT UNSIGNED)
+CREATE DEFINER = `ops_definer`@`%` FUNCTION `mall`.`ops_compute_command_digest`(p_plan_id BIGINT UNSIGNED, p_schema_version INT)
 RETURNS CHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 LANGUAGE SQL
 NOT DETERMINISTIC
 READS SQL DATA
 SQL SECURITY DEFINER
-COMMENT '命令摘要唯一实现（digest_algo_version=v1，字节级编码规则见 03 §5.1 v1.14 八条）：纯读、⛔ 无写副作用、形状/类型/标度超出 v1 当场拒；批准写摘要与执行前重算比对共用同一枚'
+COMMENT '命令摘要唯一实现（digest_algo_version=v2，字节级编码规则见 03 §5.1 v1.14 八条 + 04 §F-42 的 schema_version 进摘要）：纯读、⛔ 无写副作用、形状/类型/标度超出当场拒；批准写摘要与执行前重算比对共用同一枚'
 BEGIN
   /** 从计划行本身按 v1 规则编成唯一字节串再取 SHA2(串,256)；给 ops_approve_plan 批准时写摘要、给执行前核验重算比对，⛔ 不写任何列 */
-  DECLARE v_algo_ver  VARCHAR(8) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci        DEFAULT 'v1';   /* 【硬】 摘要规则版本号 = 规范化串串首前缀 `v<d>`；升版 ⇒ 旧已批准摘要一律判不匹配（03 §5.2-7），⛔ 静默兼容 */
+  DECLARE v_algo_ver  VARCHAR(8) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci        DEFAULT 'v2';   /* 【硬】 摘要规则版本号 = 规范化串串首前缀 `v<d>`；升版 ⇒ 旧已批准摘要一律判不匹配（03 §5.2-7），⛔ 静默兼容（v2 = v1 六段 + 第 7 段 schema_version，04 §F-42） */
   DECLARE v_action    VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci       DEFAULT NULL;
   DECLARE v_params    JSON              DEFAULT NULL;
   DECLARE v_precond   JSON              DEFAULT NULL;
@@ -488,6 +488,11 @@ BEGIN
   IF p_plan_id IS NULL THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'digest：入参 p_plan_id 为 NULL';
   END IF;
+  IF p_schema_version IS NULL OR p_schema_version < 1 THEN
+    /* 【硬】 04 §F-42 / 卡 M10：schema_version 进摘要 —— 缺失即 fail-loud（⛔ 不许默认 1 ⇒ 否则「改 Schema 旧审批仍可执行」不可检） */
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'digest：入参 p_schema_version 必须为 ≥1 的整数（= 动作 params_schema.schema_version）';
+  END IF;
 
   SELECT `action`, `params`, `preconditions`, `incident_id`, `version`, `risk_level`
     INTO v_action, v_params, v_precond, v_incident, v_version, v_risk
@@ -500,13 +505,15 @@ BEGIN
       SET MESSAGE_TEXT = 'digest：计划行不存在（⛔ 不许返回 NULL——NULL 摘要会让审批前置「摘要 IS NULL」恒真）';
   END IF;
 
-  /* 定长六字段（字段号固定，⛔ 裸串相接）：1 action / 2 incident_id / 3 version / 4 risk_level / 5 params / 6 preconditions
+  /* 定长七字段（字段号固定，⛔ 裸串相接）：1 action / 2 incident_id / 3 version / 4 risk_level / 7 schema_version / 5 params / 6 preconditions
+     （【硬】 第 7 段 = 04 §F-42 / 卡 M10：动作 `params_schema.schema_version` 进摘要 ⇒ 改 Schema 必使旧审批摘要不匹配）
      每段 `<字段号>:<类型标签>:<字节长度>:<值>`；目标订单、金额、币种在 5 的关键三键里（03 §5.1「覆盖 action+目标订单+params+金额币种+关键前置」） */
   SET v_canon = CONCAT(
         '1:STR:',  LENGTH(v_action), ':', v_action,
         '|2:INT:', LENGTH(CAST(v_incident AS CHAR)), ':', CAST(v_incident AS CHAR),
         '|3:INT:', LENGTH(CAST(v_version AS CHAR)), ':', CAST(v_version AS CHAR),
-        '|4:INT:', LENGTH(CAST(v_risk AS CHAR)),    ':', CAST(v_risk AS CHAR));
+        '|4:INT:', LENGTH(CAST(v_risk AS CHAR)),    ':', CAST(v_risk AS CHAR),
+        '|7:INT:', LENGTH(CAST(p_schema_version AS CHAR)), ':', CAST(p_schema_version AS CHAR));
 
   SET v_doc_i = 0;
   WHILE v_doc_i < 2 DO
@@ -688,9 +695,10 @@ DELIMITER $$
 CREATE DEFINER = `ops_definer`@`%` PROCEDURE `mall`.`ops_approve_plan`(
   IN p_plan_id           BIGINT UNSIGNED,
   IN p_expected_version  INT,
-  IN p_approver          VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
+  IN p_approver          VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  IN p_schema_version    INT)
   SQL SECURITY DEFINER
-  COMMENT '批准计划：锁行→断言 status=3 且版本匹配 且摘要为空 且资格位=1→调唯一摘要函数→四列一原子条件写并消费资格位；给 mall-admin(ops_writer_admin) 的 approve 端点'
+  COMMENT '批准计划：锁行→断言 status=3 且版本匹配 且摘要为空 且资格位=1→调唯一摘要函数(带动作 schema_version)→四列一原子条件写并消费资格位；给 mall-admin(ops_writer_admin) 的 approve 端点'
 BEGIN
   /** 批准唯一入口：同一条 UPDATE 原子写 status/approved_by/approved_at/approved_command_digest 并把 approval_eligible 归 0；结果集三态可分辨且带实际 status */
   DECLARE v_found    INT DEFAULT 1;
@@ -704,6 +712,12 @@ BEGIN
   DECLARE v_code     VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
   DECLARE v_reason   VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_found = 0;
+
+  IF p_schema_version IS NULL OR p_schema_version < 1 THEN
+    /* 【硬】 04 §F-42：批准时必须把动作 schema_version 一并进摘要；缺失 fail-loud（⛔ 不许默认 1） */
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'approve：入参 p_schema_version 必须为 ≥1 的整数（= 动作 params_schema.schema_version）';
+  END IF;
 
   SELECT `status`, `version`, `approval_eligible`, `approved_command_digest`, `incident_id`
     INTO v_status, v_version, v_elig, v_digest, v_incident
@@ -731,7 +745,7 @@ BEGIN
     SET v_code = 'DIGEST_PRESENT';
     SET v_reason = '待审态却已有摘要 ⇒ 该行被绕过过程改过，拒绝批准并交对账（03 §5.1 威胁模型 (b) 可检测+失败关闭）';
   ELSE
-    SET v_new = mall.ops_compute_command_digest(p_plan_id);   /* 【硬】 与执行前核验**同一枚**函数，⛔ 两套实现 */
+    SET v_new = mall.ops_compute_command_digest(p_plan_id, p_schema_version);   /* 【硬】 与执行前核验**同一枚**函数（同带动作 schema_version），⛔ 两套实现 */
     UPDATE mall.ops_repair_plan
        SET `status` = 4, `approved_by` = p_approver, `approved_at` = NOW(),
            `approved_command_digest` = v_new, `approval_eligible` = 0
@@ -743,7 +757,7 @@ BEGIN
             (incident_id, actor, action, before_state, after_state, detail, event_key)
       VALUES (v_incident, p_approver, 'APPROVE', '3', '4',
               JSON_OBJECT('plan_id', p_plan_id, 'version', v_version, 'approver', p_approver,
-                          'digest', v_new, 'digest_rule', 'v1'),
+                          'digest', v_new, 'digest_rule', 'v2'),
               CONCAT('plan:', p_plan_id, ':APPROVE:', p_approver, ':v', v_version));
       SET v_code = 'APPROVED'; SET v_reason = '四列一原子写入完成，资格位已消费';
       SELECT `status`, `approval_eligible`, `approved_command_digest`

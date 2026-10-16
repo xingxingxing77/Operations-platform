@@ -449,4 +449,44 @@ ALTER TABLE `oms_seckill_purchase`
   - **判据三发制（牙）** —— 去掉 `time.sleep(1.2)` 避让的 `test_real_lifecycle_claim_conflict_renew_and_terminal_guard`：**首绿** → 回灌 `git HEAD` 版过程 ⇒ **恰红**（`RENEWED → LEASE_NOT_HELD` @ `test_ops_diagnosis.py:1463`）→ 还原 ⇒ **绿**。
   - 三格全 ✅ ⇒ 临时件处置：`mo-m5d2b-verify` 容器 `docker rm -f`；含测试口令的 `.qoder-tmp/m5d2b/injected.sql` **已删**；`.qoder-tmp/m5d2b/` 其余读数留档；`H:\mall-cloud-backup\daily\2026-10-15\` 照留 14 天。
 
+## MO-M10s · `schema_version` 进命令摘要（两枚例程各加一枚入参 · D92 第七轮）· 2026-10-16
+
+**缺口**（卡 M10 §判据「`schema_version` 进命令摘要」+ `04 §F-42` / §A6 十二格）：摘要函数只编 **6 段**
+（`action`/`incident_id`/`version`/`risk_level`/`params`/`preconditions`），体内 `schema`/`params_schema`/`registry` **零出现**
+⇒ **改注册表对既有已批准计划零影响**（旧审批照样可执行）—— 与契约「`schema_version` 变更 ⇒ 已批准计划的
+`approved_command_digest` 必然不匹配 ⇒ 执行时拒 + 转 STALE」直接冲突。
+
+**修法 = 案甲（推荐）**：动作 `params_schema.schema_version` 进命令摘要。
+- `ops_compute_command_digest(p_plan_id, p_schema_version)`：新增第 2 枚入参；规范化串加**第 7 段** `7:INT:<len>:<v>`；
+  `digest_algo_version` **v1 → v2**；`p_schema_version` 为 NULL 或 <1 ⇒ 当场 `SIGNAL`（⛔ 不许默认 1）。
+- `ops_approve_plan(p_plan_id, p_expected_version, p_approver, p_schema_version)`：新增第 4 枚入参，体内透传给摘要函数；
+  缺失 `SIGNAL`；审计 `detail.digest_rule` 记 **v2**。
+- Java 侧（`mall-admin`）：`OpsRepairGateway` 加 `schemaVersionOf(action)`（读 `ActionRegistry.schema(action)` 的
+  `schema_version`，未注册 ⇒ **0 哨兵**，失败关闭）+ `computeDigest(…, schemaVersion)` + `commandDigest(planId, action)`；
+  执行路径与三处摘要读点（precheck / 挑战签发 / 挑战消费）随 `plan.action` 取值；`OpsRepairPlanController.approve` 的
+  `CALL ops_approve_plan(?,?,?,?)` 补第 4 参数。
+
+| 执行件 | 字节 | sha256（前 16） | 说明 |
+|---|---|---|---|
+| `document/sql/upgrade-ops-user.sql` | 137,269 | `9940affad206511d` | 仅 `ops_compute_command_digest` 与 `ops_approve_plan` 两枚例程的签名 + 体内；**⛔ 表 / 账号 / 授权面 / 其余五枚过程逐字节不变**（干跑首枪撞 4089：新注释里带了一枚四字节 `🔴` ⇒ 体内改回三字符合集） |
+
+**对象集**：不变（9 表 + 4 账号 + 6 过程 1 函数）。
+**变化面**：函数与 `ops_approve_plan` 两枚的签名与体内（`digest_algo_version` v1→v2）。
+🔴 **破坏性是刻意的**：升版后旧已批准计划的摘要一律判不匹配 ⇒ 必须重走审批（03 §5.1 规则⑦）。
+**回滚**：重灌修改前的脚本（`git show <本提交>^:document/sql/upgrade-ops-user.sql`）⇒ 两枚例程回到 6 段 / v1 单参版；
+或直接用步①备份的 `H:\mall-cloud-backup\daily\2026-10-16\mall-2026-10-16.sql.gz` 整库还原。
+
+**执行读数（D92 步①~④）**：
+- 步① 备份：`bash document/sh/local-backup.sh` **18:36:19 exit 0**（成功 5 / 失败 0 / **跳过 0**；mysql `mall-2026-10-16.sql.gz` **96,247 B** / 对象数 **94 = 94**；nacos dataId 7 / 4,200 B；mongo 2,600 B；minio 20,063,065 B / 对象 239；es 六索引）。`cm-nacos`/`cm-mongo`/`cm-minio`/`cm-es` 为取完整备份由本会话起点、**用完停净**（🔴 首跑仅 mysql 在跑 ⇒ 4 段跳过 / 退出码 **2** ⇒「不完整」不算备份，故起齐四件后复跑才拿到 exit 0）。
+- 步② 本登记（先于此行书写，登记后发）；注入件由 `.qoder-tmp/m5t/apply_ops.py` **行锚精确替换**四条 `SET @ops_*_pwd` 生成，发后即删（⛔ 口令不进 stdout/日志/文件）。🔴 干跑首枪撞 **ERROR 4089**（例程体内新注释带了一枚四字节 `🔴`）⇒ 体内改回三字符合集、重算 sha 后复跑。
+- 步③ 执行：`mysql -uroot -t --comments --default-character-set=utf8mb4 mall` 重灌 ⇒ **rc=0 / `ERROR` 行 0 / `| FAIL` 行 0 / `| PASS` 74 处**；对象计数不变（9 表 + 4 账号 + 6 过程 1 函数）。
+- 步④ 两栏验证与基线：
+  - **结构栏** —— 现库 `information_schema.PARAMETERS` 取证：`ops_compute_command_digest` = `p_plan_id, p_schema_version`（2 参，`RETURNS char(64)`）；`ops_approve_plan` = `p_plan_id, p_expected_version, p_approver, p_schema_version`（4 参）；两枚 `ROUTINE_DEFINITION` 均含 `v2` 与 `p_schema_version`。
+  - **行为栏** —— `OpsRepairGatewayIT`（专属 `mall` 容器 + CLI 灌 ops 脚本）**13 / 0 / 0 / 0 / 39.585 s**（原 12 格 + 本批新**组 13**）：**阳性对照**（Schema 未变 ⇒ 摘要相等 ⇒ 受理 202 + 桩恰调一次）与**反证**（`actions.yaml` 的 `schema_version` 1→2 ⇒ `OPS_PLAN_STALE` + 计划转 STALE(10) + 零执行 + 不调 portal + 摘要未被改写）同格两条都过。**三发制**：首绿 **13/0/0/0** → **变异**（摘掉摘要串第 7 段 `|7:INT:`）⇒ 组 13 **恰红 `Tests run: 1, Failures: 1`**（`expected: 409L`，execute 实回 **202**）→ 按字节还原 sha256 `9940affad206511d` **全等** ⇒ 复跑绿 **1/0/0/0**。`OpsRoutineBehaviorIT`（两枚例程的直调 IT，10 处调用点已随签名同步）**41 / 0 / 0 / 0 / 54.521 s**。
+  - **内容栏** —— 一次性容器 `mo-m10s-verify`(33310，`MYSQL_ALLOW_EMPTY_PASSWORD`、⛔ 与本仓那枚库无关) 还原步① dump ⇒ 与现库逐表 **92 张基表行数两侧全等、差异 0**；红线 `pms_sku_stock` **98=-24/85 · 102=-8/99** 两侧逐字节一致。（🔴 三枪才成：直接 `mysql` 灌撞 `ASCII '\0' ... --binary-mode`；加 `--binary-mode` 后仍报 `Unknown command '\'` ⇒ 最终由 **Git Bash** `gunzip -c … | docker exec -i …` 流式还原成功，容器内 `mall` 基表数 **92** 现证 —— 本机 `bash` 落点是坏 WSL，Git Bash = `F:\Git\bin\bash.exe`。）
+  - **基线栏** —— 门禁 `mvn -o test` **BUILD SUCCESS / 39.639 s / 逐模块 45+0+212+48+290+0+16 = 611**（**不变**：本批只加带 `integration` 标签的 IT，不进默认档）；`mall-ai` 全量 pytest **未跑**（本批零 Python 改动）。
+  - 四格全 ✅ ⇒ 临时件处置：一次性容器 `mo-m10s-verify` `docker rm -f`；`.qoder-tmp/m5t/injected.sql` 跑完即删；`H:\mall-cloud-backup\daily\2026-10-16\` 照留 14 天。
+
+
+
 
