@@ -1099,7 +1099,8 @@ class FakeRuntime:
     allowed_actions = frozenset({"reconcile_order_payment"})
 
     def __init__(self) -> None:
-        self.calls = {"lifecycle": [], "budget": [], "updates": [], "events": [], "evidence": []}
+        self.calls = {"lifecycle": [], "budget": [], "updates": [], "events": [], "evidence": [],
+                      "drafts": []}
         self.claim_code = "CLAIMED"
         self.run_status = 1
         self.takeover_code = "TAKEN_OVER"
@@ -1148,6 +1149,15 @@ class FakeRuntime:
             self.calls["events"].append(event)
             return len(self.calls["events"])
         return persist
+
+    def draft_plan(self, *, incident_id, action, preconditions, params, risk_level,
+                   risk_hint, reason) -> int:
+        """7f-A 起草口（MO-M7j）：记账 + 回一枚假 plan_id（真实件走 G-29 的 9 列 INSERT）。"""
+        self.calls["drafts"].append({"incident_id": incident_id, "action": action,
+                                     "preconditions": preconditions, "params": params,
+                                     "risk_level": risk_level, "risk_hint": risk_hint,
+                                     "reason": reason})
+        return 88
 
 
 def _make_rt_and_log() -> tuple:
@@ -1237,6 +1247,12 @@ async def test_run_diagnosis_happy_path_claims_runs_finishes():
     assert updated["model_version"] == "it-model"
     assert result["budget_calls"] == 7         # coordinator 1 + A 2 + E 2 + analyst 1 + planner 1
     assert rt.calls["events"] and rt.calls["evidence"]   # 事件与证据都过注入口
+    # MO-M7j（7f-A）：草稿非空 ⇒ 起草一行 PLAN_READY；⚠️ 必须排在 op=4 收口**之前**（收口即失权、事件写不进）
+    assert result["plan_id"] == 88
+    assert [d["incident_id"] for d in rt.calls["drafts"]] == [7]
+    assert rt.calls["drafts"][0]["risk_level"] == 2      # 档位来自注册表，⛔ 不是模型给的
+    assert [e["event"] for e in rt.calls["events"]][-1] == "repair_plan_created"
+    assert life[-1]["op"] == 4 and rt.calls["events"][-1]["event"] == "repair_plan_created"
 
 
 async def test_run_diagnosis_claim_refused_stops_before_graph():

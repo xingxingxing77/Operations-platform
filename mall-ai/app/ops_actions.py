@@ -56,3 +56,16 @@ def action_status(name: str, configured: str | None = None) -> dict[str, Any] | 
         if item.get("action_id") == name:
             return item
     return None
+
+
+def draft_spec(name: str, configured: str | None = None) -> dict[str, Any] | None:
+    """起草所需的两格注册表字段：`risk_level`（服务端定档，⛔ 不信模型给的档位）+ `preconditions`（计划时快照）。
+
+    白名单 = 本模块顶部那条「起草白名单 = `enabled=true` 的 `action_id`」：**未注册或未启用 ⇒ None**
+    （04 §A6：Agent 引用注册表外的动作名一律拒；调用方据此**不落库**，⛔ 不发明默认档位）。
+    """
+    item = action_status(name, configured)
+    if item is None or item.get("enabled") is not True:
+        return None
+    return {"risk_level": int(item.get("risk_level") or 0),
+            "preconditions": [str(one) for one in item.get("preconditions") or []]}

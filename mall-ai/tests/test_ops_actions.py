@@ -11,12 +11,15 @@ import pytest
 
 from app import ops_actions
 
+#: 🔴 2026-10-16（MO-M7f，用户 07:0x 授权）：`reconcile_order_payment` 翻 `enabled=true`
+#: （阶段 4 示范动作，走完整审批/执行/验证闭环）⇒ 白名单 4 → **5** 条 = 4 条只读 + 1 条真实受控执行。
+#: ⚠️ 本行是**冻结口径**：注册表里翻任何 `enabled` 都要连带改这里（MO-M7f 当时漏了，M7j 补账）。
 _ENABLED = {"flag_stale_unshipped", "flag_refund_amount_mismatch",
-            "flag_low_stock", "flag_return_refund_mismatch"}
+            "flag_low_stock", "flag_return_refund_mismatch", "reconcile_order_payment"}
 
 
 def test_enabled_actions_match_registry():
-    """起草白名单 = 注册表里 enabled=true 的 4 条只读动作（与 D-9 措辞清理后的盘上文件实读）。"""
+    """起草白名单 = 注册表里 enabled=true 的 5 条（4 只读 + reconcile_order_payment；盘上文件实读）。"""
     assert ops_actions.enabled_action_names() == frozenset(_ENABLED)
     assert len(ops_actions.load_actions()) == 19
 

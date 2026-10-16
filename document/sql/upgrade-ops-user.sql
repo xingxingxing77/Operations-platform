@@ -118,7 +118,7 @@ BEGIN
       SET MESSAGE_TEXT = '前置断言失败：交易面/链路面白名单表缺失（03 §5 的 SELECT 授权目标），⛔ 别用 --force 继续';
   END IF;
 
-  -- 🔴 D-M1i-1②：判据**不得引用替换点的哨兵字面量**。原先写 `@ops_reader_pwd = '<运行时注入>'`，
+  -- [硬] D-M1i-1②：判据**不得引用替换点的哨兵字面量**。原先写 `@ops_reader_pwd = '<运行时注入>'`，
   --   而四个替换点用的正是同一串字面量 ⇒ 替换工装只要做「全局 sed」就会把本处哨兵一起换成真口令，
   --   于是 `P = P` 成立 ⇒ **未替换也会报中止**（误报）；反之只按字节相等判，替换工装写法一变闸就失灵。
   --   改为判「未赋值 / 形如 <…>」：未替换 ⇒ `<运行时注入>` 命中 `LIKE '<%>'`；
@@ -1001,7 +1001,7 @@ BEGIN
          SET `lease_until` = DATE_ADD(NOW(), INTERVAL p_lease_seconds SECOND), `heartbeat_at` = NOW()
        WHERE id = p_run_id AND `worker_owner` = p_caller_owner
          AND `lease_until` > NOW() AND `fence` = p_expect_fence;
-      -- 🔴 D-M5d2-1：本路判据**不得用 `ROW_COUNT`** —— 同一秒内再续租时 `lease_until` / `heartbeat_at`
+      -- [硬] D-M5d2-1：本路判据**不得用 `ROW_COUNT`** —— 同一秒内再续租时 `lease_until` / `heartbeat_at`
       --   的新值恰等于旧值，MySQL 的 affected-rows 报 **0**（"值没变"，不是"没改到"）⇒ 会被误判成失权。
       --   改为**更新后复读三件套**定判：行内三件套仍成立 ⇒ RENEWED（fence/status 本路都不动）。
       --   `v_rc` 仍照旧回填（对外 `affected_rows` 语义 = 本路是否成立：1/0），⛔ 但**判据不看它**。

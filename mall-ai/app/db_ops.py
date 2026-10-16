@@ -107,7 +107,7 @@ def open_writer(cfg: DbConfig) -> pymysql.connections.Connection:
 
 
 # ---------------------------------------------------------------------------
-# 白名单模板（数得清的两条写入语句；列清单 = M1 授权面本身，⛔ 多一列就 1143）
+# 白名单模板（数得清的三条写入语句；列清单 = M1 授权面本身，⛔ 多一列就 1143）
 # ---------------------------------------------------------------------------
 
 #: 🔴 列清单逐字 = `upgrade-ops-user.sql` G-20 的列级 INSERT 授权（9 列）。三个**授权外列**：
@@ -127,6 +127,20 @@ SQL_INCIDENT_MERGE_TPL = (
 SQL_EVIDENCE_INSERT = (
     "INSERT INTO ops_incident_evidence (incident_id, source_type, reference_id, payload,"
     " observed_at, collected_by) VALUES (%s, %s, %s, %s, %s, %s)")
+
+#: 🔴 列清单逐字 = `upgrade-ops-user.sql` **G-29** 的列级 INSERT 授权（9 列）。**授权外四列**：
+#: `status`（取 DDL 默认 1 = PLAN_READY）/`approval_eligible`（默认 0）+ 审批三列
+#: （`approved_by`/`approved_at`/`approved_command_digest`）——🔴 v1.15 十二轮 P0-2 后 `status`
+#: **也**不在清单里（列级 INSERT 只决定能不能赋值、不限定值域 ⇒ 带上它就能插出"一出生就 APPROVED"的计划）。
+#: `ops_writer_admin` 连这条 INSERT 都没有（R-29/R-30 整条 REVOKE）⇒ 起草只能走 mall-ai（本函数）。
+SQL_REPAIR_PLAN_INSERT = (
+    "INSERT INTO ops_repair_plan (incident_id, version, action, preconditions, params,"
+    " risk_level, risk_hint, reason, created_by)"
+    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)")
+
+#: 下一版号取自库（G-28 给了 `ops_writer` 对 plan 的 SELECT）——⛔ 不靠应用侧记数。
+SQL_REPAIR_PLAN_MAX_VERSION = (
+    "SELECT COALESCE(MAX(version), 0) AS v FROM ops_repair_plan WHERE incident_id = %s")
 
 #: 事件号 Crockford Base32（无 I/L/O/U 易混字符；决策 1.1）
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -199,3 +213,44 @@ def append_evidence(conn: pymysql.connections.Connection, *, incident_id: int,
             json.dumps(payload, ensure_ascii=False, default=str),
             observed_at or dt.datetime.now(), collected_by))
         return int(cur.lastrowid)
+
+
+def next_plan_version(conn: pymysql.connections.Connection, incident_id: int) -> int:
+    """同 incident 的下一版号 = 现最大版号 + 1（建行时现算，⛔ 不用应用侧计数器）。"""
+    with conn.cursor() as cur:
+        cur.execute(SQL_REPAIR_PLAN_MAX_VERSION, (incident_id,))
+        row = cur.fetchone()
+    return int((row or {}).get("v") or 0) + 1
+
+
+def draft_repair_plan(conn: pymysql.connections.Connection, *, incident_id: int, action: str,
+                      preconditions: list, params: dict, risk_level: int,
+                      risk_hint: str | None = None, reason: str = "",
+                      created_by: str = "agent", max_attempts: int = 6) -> int | None:
+    """起草一行 `PLAN_READY(1)` 计划；返回新 `plan_id`，**已有活动计划 ⇒ None**。
+
+    - `status` 由 DDL 默认落 `PLAN_READY(1)`、资格位落 0、审批三列留 NULL —— 这是"Agent 只产 PLAN_READY"的库侧兜底
+      （列清单 = G-29 授权面，⛔ 多一列就 1143）。
+    - 撞 `uk_ops_plan_active`（1062）⇒ 该 incident 已有一条非终态计划 ⇒ **放弃起草**（一 incident 一活动计划，
+      ⛔ 不抢占、⛔ 不改旧行；旧版须由 `ops_plan_transition` 先转终态让出活动坑）。
+    - 撞 `uk_ops_plan_version`（1062）⇒ 并发起草抢同版号 ⇒ 重取 MAX 重试。
+    """
+    for _ in range(max_attempts):
+        version = next_plan_version(conn, incident_id)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(SQL_REPAIR_PLAN_INSERT, (
+                    incident_id, version, action,
+                    json.dumps(list(preconditions), ensure_ascii=False, default=str),
+                    json.dumps(params or {}, ensure_ascii=False, default=str),
+                    int(risk_level), risk_hint, reason, created_by))
+                return int(cur.lastrowid)
+        except pymysql.err.IntegrityError as exc:
+            code = exc.args[0] if exc.args else None
+            message = str(exc.args[1]) if len(exc.args) > 1 else ""
+            if code == 1062 and "uk_ops_plan_active" in message:
+                return None
+            if code == 1062 and "uk_ops_plan_version" in message:
+                continue
+            raise
+    raise DbError(f"计划版号重生成超限：incident_id={incident_id}")

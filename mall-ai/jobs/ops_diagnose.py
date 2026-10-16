@@ -72,6 +72,7 @@ class DiagnosisRuntime:
     evidence_sink: Callable[[dict], int]
     tools_for: Callable[..., dict]
     event_persist_factory: Callable[[int, str, int], Callable[[dict], int]]
+    draft_plan: Callable[..., int | None]
 
 
 class BudgetGate:
@@ -130,6 +131,36 @@ def stream_text_executor(llm: Any) -> Callable:
         return "".join(parts)
 
     return call
+
+
+def draft_plan_best_effort(*, runtime, events, run_id: int, incident_id: int,
+                           draft: dict | None) -> int | None:
+    """终态 DONE 且草稿非空 ⇒ 起草一行 `PLAN_READY(1)` 计划（7f-A：mall-ai 是起草的唯一权限方）。
+
+    - `action` 必须来自注册表白名单（`ops_actions.draft_spec`；04 §A6：引用注册表外名字一律拒）——
+      ⛔ 不硬编码动作名，`risk_level`/`preconditions` 两格也只从注册表取（⛔ 不信模型给的档位）。
+    - 已有活动计划（一 incident 一活动计划）⇒ 返回 None，**不算失败**。
+    - 起草失败只记日志、⛔ 不打断主流程（与心跳续租同一条口径：run 的终态由诊断结果决定）。
+    """
+    action = draft.get("action") if isinstance(draft, dict) else None
+    if not action:
+        return None
+    spec = ops_actions.draft_spec(str(action))
+    if spec is None:
+        LOGGER.warning("草稿动作不在起草白名单（注册表未注册/未启用），⛔ 不落库：action=%r", action)
+        return None
+    try:
+        plan_id = runtime.draft_plan(
+            incident_id=incident_id, action=str(action), preconditions=spec["preconditions"],
+            params=draft.get("params") or {}, risk_level=spec["risk_level"],
+            risk_hint=draft.get("risk_hint"), reason=draft.get("reason") or "")
+    except Exception:
+        LOGGER.exception("起草修复计划失败（⛔ 不改 run 终态）：action=%s incident_id=%s", action, incident_id)
+        return None
+    if plan_id is not None:
+        # 🔴 必须排在 `op=4` 收口之前：事件写入要 owner+租约+fence 三件套（收口即失权）
+        events.append(ops_events.repair_plan_created(run_id, int(plan_id), str(action), spec["risk_level"]))
+    return None if plan_id is None else int(plan_id)
 
 
 async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime, executor: Callable,
@@ -213,10 +244,14 @@ async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime, executor: Cal
     snapshot = {"agents": final.get("agents") or [],
                 "messages": final.get("messages") or [],
                 "step_trace": final.get("tool_calls") or []}
+    # 🔴 起草排在收口之前：事件落库要持有租约；起草失败只记日志（⛔ 不改 run 终态）
+    plan_id = draft_plan_best_effort(runtime=runtime, events=writer, run_id=run_id,
+                                     incident_id=int(run["incident_id"]),
+                                     draft=final.get("plan_draft"))
     done = finish(3, snapshot)
     return {"result": "DONE" if done.get("result_code") == "FINISHED" else "FINISH_CONFLICT",
             "run_id": run_id, "code": done.get("result_code"), "status": done.get("actual_status"),
-            "plan_draft": final.get("plan_draft"), "budget_calls": gate.calls}
+            "plan_draft": final.get("plan_draft"), "plan_id": plan_id, "budget_calls": gate.calls}
 
 
 def recover_expired_run(run_id: int, *, runtime: DiagnosisRuntime) -> dict:
@@ -332,6 +367,18 @@ def _db_runtime(settings) -> DiagnosisRuntime:
             return int(row.get("new_seq") or 0)
         return persist
 
+    def draft_plan(*, incident_id, action, preconditions, params, risk_level,
+                   risk_hint, reason) -> int | None:
+        """起草口：`ops_writer` 的 9 列列级 INSERT（G-29）—— mall-ai 是这条 INSERT 的唯一持有者。"""
+        conn = db_ops.open_writer(cfg)
+        try:
+            return db_ops.draft_repair_plan(
+                conn, incident_id=int(incident_id), action=action,
+                preconditions=list(preconditions), params=params, risk_level=int(risk_level),
+                risk_hint=risk_hint, reason=reason, created_by="agent")
+        finally:
+            conn.close()
+
     return DiagnosisRuntime(
         worker_id=settings.ops_worker_id,
         lease_seconds=settings.ops_diag_lease_seconds,
@@ -344,7 +391,8 @@ def _db_runtime(settings) -> DiagnosisRuntime:
         allowed_actions=ops_actions.enabled_action_names(),
         load_run=load_run, load_incident=load_incident, lifecycle=lifecycle,
         budget_apply=budget_apply, update_content=update_content, evidence_sink=evidence_sink,
-        tools_for=tools_for, event_persist_factory=event_persist_factory)
+        tools_for=tools_for, event_persist_factory=event_persist_factory,
+        draft_plan=draft_plan)
 
 
 def _reader_query(cfg: db_ops.DbConfig, sql: str, params: dict) -> list:
