@@ -316,10 +316,13 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
     // ------------------------------------------------------------------ 小工具
 
     public static String readAmount(String paramsSnapshotJson) {
-        String amount = extract(paramsSnapshotJson, "expect_amount");
+        // 🔴 键名口径（MO-M7g 修 7f-C）：冻结快照 = 计划行 `params` 的**原字节**，其关键三键由
+        //    `ops_compute_command_digest` 固定为 `order_id/amount/currency` ⇒ 这里读 `amount`；
+        //    ⛔ 请求体的 `expect_amount` 只是入口身份线索，执行依据一律取冻结值（04 §B2）。
+        String amount = extract(paramsSnapshotJson, "amount");
         if (amount == null || amount.isBlank()) {
             throw new Rejected(409, "PRECONDITION_FAILED", List.of("EXPECT_AMOUNT_MISSING"),
-                    "冻结参数里没有 expect_amount");
+                    "冻结参数里没有 amount");
         }
         return amount;
     }

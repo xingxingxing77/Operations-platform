@@ -184,14 +184,14 @@ class OpsReconcileIT {
         }
     }
 
-    /** 造：EXECUTING 的执行记录（冻结字段齐全；`params_snapshot.expect_amount` = 本次执行的权威金额）。 */
+    /** 造：EXECUTING 的执行记录（冻结字段齐全；`params_snapshot.amount` = 本次执行的权威金额）。 */
     private void seedExecution(int executionStatus, int fence, String frozenAmount) {
         jdbc.update("DELETE FROM ops_repair_execution WHERE id = ?", EXECUTION_ID);
         jdbc.update("INSERT INTO ops_repair_execution (id, plan_id, plan_version, order_id, action, params_digest,"
                 + " params_snapshot, idempotency_key, status, precheck_result, fence)"
                 + " VALUES (?, ?, 1, ?, 'reconcile_order_payment', REPEAT('a', 64), ?, ?, ?, JSON_OBJECT(), ?)",
                 EXECUTION_ID, PLAN_ID, ORDER_ID,
-                "{\"expect_amount\":\"" + frozenAmount + "\",\"pay_type\":2}", IDEM_KEY, executionStatus, fence);
+                "{\"amount\":\"" + frozenAmount + "\",\"pay_type\":2}", IDEM_KEY, executionStatus, fence);
     }
 
     private String body(String expectAmount, Integer expectFence) {

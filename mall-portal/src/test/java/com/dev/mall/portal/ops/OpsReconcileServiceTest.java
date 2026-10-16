@@ -22,8 +22,8 @@ class OpsReconcileServiceTest {
     @Test
     @DisplayName("① 冻结参数的取值：字符串金额 / 数字 pay_type / 缺键 ⇒ null（由调用方判为 PRECONDITION_FAILED）")
     void extractsFrozenParams() {
-        String snapshot = "{\"expect_amount\":\"99.00\",\"pay_type\":2}";
-        assertThat(OpsReconcileServiceImpl.extract(snapshot, "expect_amount")).isEqualTo("99.00");
+        String snapshot = "{\"amount\":\"99.00\",\"pay_type\":2}";
+        assertThat(OpsReconcileServiceImpl.extract(snapshot, "amount")).isEqualTo("99.00");
         assertThat(OpsReconcileServiceImpl.extract(snapshot, "pay_type")).isEqualTo("2");
         assertThat(OpsReconcileServiceImpl.extract(snapshot, "nope")).isNull();
         assertThat(OpsReconcileServiceImpl.readAmount(snapshot)).isEqualTo("99.00");
@@ -35,7 +35,7 @@ class OpsReconcileServiceTest {
     void missingAmountIsRejected() {
         assertThatThrownBy(() -> OpsReconcileServiceImpl.readAmount("{\"pay_type\":2}"))
                 .isInstanceOf(OpsReconcileServiceImpl.Rejected.class)
-                .hasMessageContaining("expect_amount");
+                .hasMessageContaining("没有 amount");
     }
 
     @Test
