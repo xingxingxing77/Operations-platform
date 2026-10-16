@@ -338,6 +338,18 @@ public class OpsRepairPlanController {
             List<Map<String, Object>> checks = new ArrayList<>();
             List<String> blocking = new ArrayList<>();
 
+            // 权威重读 0：动作已注册且已启用（注册 ≠ 允许执行；09 §3 边界 4 / 卡 M10 判据「禁用档不可执行」）。
+            // fail-closed：查不到 or enabled=false ⇒ 进 blocking，⛔ 不签发预检令牌（execute 无令牌 ⇒ 到不了执行）
+            String action = str(plan.get("action"));
+            Map<String, Object> registeredAction = findRegisteredAction(action);
+            boolean actionOk = registeredAction != null && Boolean.TRUE.equals(registeredAction.get("enabled"));
+            checks.add(check("action_registered_and_enabled", actionOk, actionDetail(action, registeredAction)));
+            if (!actionOk) {
+                blocking.add(registeredAction == null
+                        ? "动作未注册（不在 document/ops/actions.yaml）：" + action
+                        : "动作未启用（enabled=false，status=" + str(registeredAction.get("status")) + "）：" + action);
+            }
+
             // 权威重读 1：计划状态可预检（1 起草 / 2 已预检 / 3 待审 / 4 已批 ⇒ 都可发令牌；≥5 已进入执行/终态）
             boolean statusOk = status >= 1 && status <= 4;
             checks.add(check("plan_status_precheckable", statusOk, "status_name=" + statusName(status)));
@@ -668,6 +680,27 @@ public class OpsRepairPlanController {
         m.put("passed", passed);
         m.put("detail", detail);
         return m;
+    }
+
+    /** 从注册表取某动作视图（`document/ops/actions.yaml` 唯一真源；⛔ 不在本类养第二份清单，04 §A6）。未注册 ⇒ null。 */
+    private Map<String, Object> findRegisteredAction(String action) {
+        if (action == null || action.isBlank()) {
+            return null;
+        }
+        for (Map<String, Object> item : actionRegistry.list()) {
+            if (action.equals(str(item.get("name")))) {
+                return item;
+            }
+        }
+        return null;
+    }
+
+    private static String actionDetail(String action, Map<String, Object> registered) {
+        if (registered == null) {
+            return "action=" + action + "；未注册";
+        }
+        return "action=" + action + "；enabled=" + registered.get("enabled")
+                + "；status=" + str(registered.get("status"));
     }
 
     private static String entryName(Object entry) {

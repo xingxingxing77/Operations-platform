@@ -118,11 +118,13 @@ class ActionRegistryIT {
         }
 
         // 阳性对照：抽查一条已知动作的逐字段读数（防"19 条全是壳"）
+        // 🔴 MO-M10b：`reconcile_order_payment` 已由 MO-M7f（2026-10-16 07:35，用户令）翻 `enabled=true`
+        //    ⇒ 本条从「未启用示范」变成「唯一非只读的启用档动作」（注册表翻任何 enabled 都要连带改本类计数）。
         JsonNode demo = find(items, "reconcile_order_payment");
         assertThat(demo).as("示范动作在目录里").isNotNull();
         assertThat(demo.path("domain").asText()).isEqualTo("A");
         assertThat(demo.path("risk_level").asInt()).isEqualTo(2);
-        assertThat(demo.path("enabled").asBoolean()).isFalse();
+        assertThat(demo.path("enabled").asBoolean()).as("MO-M7f 已翻启用").isTrue();
         assertThat(demo.path("status").asText()).isEqualTo("demo");
         assertThat(demo.path("status_reason").asText()).contains("示范");
         assertThat(demo.path("approval_required").asBoolean()).isTrue();
@@ -132,7 +134,7 @@ class ActionRegistryIT {
     }
 
     @Test
-    @DisplayName("未启用动作全量回显：15 条 enabled=false 各带档位与原因；阳性对照=只读 4 条在启用档")
+    @DisplayName("未启用动作全量回显：14 条 enabled=false 各带档位与原因；阳性对照=5 条在启用档（4 只读 + reconcile_order_payment）")
     void disabledActionsEchoedWithStatusAndReason() throws Exception {
         JsonNode items = fetch("/ops/actions").get("data");
         List<String> disabledStatuses = new ArrayList<>();
@@ -146,10 +148,11 @@ class ActionRegistryIT {
             assertThat(it.path("status_reason").asText())
                     .as(it.path("name").asText() + " 未启用必须带原因").isNotBlank();
         }
-        assertThat(items.size() - enabled).as("未启用条数").isEqualTo(15);
+        assertThat(items.size() - enabled).as("未启用条数").isEqualTo(14);
         assertThat(disabledStatuses).as("四种\"不能改\"档位都在回显里")
                 .contains("l3_forbidden", "awaiting_user", "needs_guard", "needs_api");
-        assertThat(enabled).as("阳性对照：只读档 4 条在启用态（⛔ 不是把一切标 false）").isEqualTo(4);
+        assertThat(enabled).as("阳性对照：启用档 5 条 = 只读 4 条 + 示范动作 reconcile_order_payment（⛔ 不是把一切标 false）")
+                .isEqualTo(5);
     }
 
     @Test
