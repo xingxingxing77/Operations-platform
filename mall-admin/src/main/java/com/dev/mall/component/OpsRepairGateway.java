@@ -114,6 +114,16 @@ public class OpsRepairGateway implements ApplicationRunner {
     private final PortalOpsClient portalOpsClient;
     /** 动作注册表（唯一真源）：执行侧**独立**复核「动作已注册且已启用」（与 precheck 那半正交）。 */
     private final ActionRegistry actionRegistry;
+
+    /**
+     * 🔴 网关**已落端点**的动作（动作 → 执行器 路由表；MO-M10d 把隐式写死显式化）。
+     *
+     * <p>此前路由是**隐式**的：{@code :362} 无条件调 {@code portalOpsClient.reconcileOrderPayment} ⇒ 多启用一个动作
+     * 就会被**误送到支付端点**。今天只有示范动作 {@code reconcile_order_payment} 有端点；其余动作即便
+     * {@code enabled=true} 也 ⛔ 不许落到这里（fail-closed，见 ②-1 守卫）。
+     * 🟠 偏离：路由表暂落在**代码**里（逐个动作随 §B2 端点落定后补），⛔ 不改 FROZEN 的 {@code Plan1/04}。
+     */
+    private static final java.util.Set<String> EXECUTORS = java.util.Set.of("reconcile_order_payment");
     private final int staleMinutes;
     private final int recoveryLeaseSeconds;
     private final long precheckTtlMillis;
@@ -256,6 +266,16 @@ public class OpsRepairGateway implements ApplicationRunner {
                         registeredAction == null
                                 ? "动作未注册（不在 document/ops/actions.yaml）：" + action
                                 : "动作未启用（enabled=false，status=" + str(registeredAction.get("status")) + "）：" + action);
+            }
+
+            // ②-1 守卫：动作**有网关执行器**（🔴 MO-M10d：「注册表启用了」≠「网关会执行它」）。
+            //      此前路由隐式写死（:362 无条件调 reconcileOrderPayment）⇒ 多启用一个动作就**误送到支付端点**。
+            //      fail-closed：无执行器 ⇒ 直接失败；⛔ 不落地执行、⛔ 不调任何业务端点（与 ②-0 同一位置口径）。
+            if (!EXECUTORS.contains(action)) {
+                LOGGER.warn("动作无网关执行器（{}）⇒ 拒绝执行计划 {}（⛔ 不落到任何业务端点）", action, planId);
+                auditSecurity(c, incidentId, actor, requestId, "OPS_ACTION_NO_EXECUTOR");
+                return Outcome.failure(CODE_CONFLICT, "OPS_ACTION_NO_EXECUTOR",
+                        "动作已注册且已启用，但网关尚无执行器（路由表未登记）：" + action);
             }
 
             // ② 守卫：状态 / 版本

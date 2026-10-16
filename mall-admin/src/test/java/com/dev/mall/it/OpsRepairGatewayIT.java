@@ -80,6 +80,9 @@ class OpsRepairGatewayIT {
     private static final String ACTION_DISABLED = "reconcile_receive_status";
     /** MO-M10c 反证锚点：不在 `document/ops/actions.yaml` 里的动作名（注册 ≠ 允许执行）。 */
     private static final String ACTION_UNKNOWN = "not_a_registered_action";
+
+    /** 🔴 MO-M10d：**已启用**但网关无执行器的动作（`flag_low_stock`：registry `enabled=true` / `status=readonly`）。 */
+    private static final String ACTION_NO_EXECUTOR = "flag_low_stock";
     private static final String AMOUNT = "10.00";
 
     /** portal 侧 4xx 契约信封的真实形状（`InternalOpsReconcileController.envelope`：{@code {code,message,data}}）。 */
@@ -758,6 +761,48 @@ class OpsRepairGatewayIT {
         Path tmp = Files.createTempFile("actions-schema-bump-", ".yaml");
         Files.writeString(tmp, bumped, StandardCharsets.UTF_8);
         return ActionRegistry.fromFile(tmp);
+    }
+
+    /**
+     * 组 14：🔴 MO-M10d —— 动作**有网关执行器**才许执行（「注册表启用了」≠「网关会执行它」）。
+     * 此前路由隐式写死（网关无条件调 {@code reconcileOrderPayment}）⇒ 多启用一个动作会被**误送到支付端点**。
+     * 阳性对照 = 示范动作照走 202；反证 = 一枚**已启用**但网关无执行器的动作 ⇒ `OPS_ACTION_NO_EXECUTOR`、零副作用。
+     */
+    @Test
+    @Order(14)
+    @DisplayName("组14 动作→执行器路由：注册表启用了但网关无端点 ⇒ OPS_ACTION_NO_EXECUTOR、零副作用")
+    void actionWithoutGatewayExecutorIsRefused() {
+        portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
+
+        // (a) 阳性对照：有执行器的示范动作照走（证明下面那发不是被别的守卫拦的）
+        long[] ok = newApprovedPlan(2);
+        long okPlan = ok[2];
+        int callsBefore = portal.calls.get();
+        OpsRepairGateway.Outcome okOut = gateway.execute(okPlan, 1, validPrecheck(okPlan, 1),
+                "actor-E1", "idem-14a", "req-14a");
+        assertThat(okOut.code).as("阳性对照：有执行器 ⇒ 受理 202").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(portal.calls.get()).as("阳性对照：桩恰被调一次").isEqualTo(callsBefore + 1);
+
+        // (b) 反证：`flag_low_stock` 注册表 enabled=true（readonly）但网关无执行器 ⇒ 必须被拦
+        assertThat(gateway.schemaVersionOf(ACTION_NO_EXECUTOR))
+                .as("前置：注册表认得该动作（有参数契约，⛔ 不是「未注册」那条）").isGreaterThan(0);
+        long[] noExec = newApprovedPlan(2, "human:ops", ACTION_NO_EXECUTOR);
+        long noExecPlan = noExec[2];
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + noExecPlan))
+                .as("前置：该计划确为 APPROVED(4)（⛔ 不是状态守卫拒的）").isEqualTo(4);
+        int callsBeforeNoExec = portal.calls.get();
+        OpsRepairGateway.Outcome noExecOut = gateway.execute(noExecPlan, 1, validPrecheck(noExecPlan, 1),
+                "actor-E2", "idem-14b", "req-14b");
+        assertThat(noExecOut.code).as("无执行器 ⇒ 409").isEqualTo(OpsRepairGateway.CODE_CONFLICT);
+        assertThat(noExecOut.resultCode).as("具名拒执码（⛔ 不是 OPS_ACTION_NOT_EXECUTABLE）")
+                .isEqualTo("OPS_ACTION_NO_EXECUTOR");
+        assertThat(noExecOut.message).as("回显原因：网关无执行器").contains("执行器");
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + noExecPlan))
+                .as("零副作用：不落执行记录").isEqualTo(0);
+        assertThat(portal.calls.get()).as("🔴 零副作用：⛔ 不调 portal（否则就是把它误送到支付端点）")
+                .isEqualTo(callsBeforeNoExec);
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + noExecPlan))
+                .as("零副作用：计划停在 APPROVED(4)").isEqualTo(4);
     }
 
     /** 组 9/组 10 共用工装：把一枚合成响应交给**生产** {@code ErrorDecoder} 解码。 */
