@@ -69,10 +69,10 @@ actions:
     approval_required: false
     recovery_policy: "单条失败 ⇒ 该单回滚、留待下一轮扫描（不中断同批其余）"
     verifier: "扫描计数 == 库中应超时未关集合；逐单 status 0→4 行数可复算"
-    impl_ref: "OmsPortalOrderServiceImpl.java:415-442 + PortalOrderDao.xml:78-88；生产触发口=NEEDS-API（M11 工单 11-5；当前仅 dev 门控 OmsPortalOrderDevOpsController.java:26）"
-    enabled: false
+    impl_ref: "OmsPortalOrderServiceImpl.java:414-442 + PortalOrderDao.xml:36-61；生产触发口=/internal/ops/orders/timeout-cancel（InternalOpsOrderMaintenanceController.java:50-73，X-Mall-Internal-Token + mall.ops.enabled 门控）"
+    enabled: true
     status: candidate
-    status_reason: "逻辑已具备但触发口 dev-only ⇒ M11 转正前不标可用"
+    status_reason: "卡 M11 第五件（2026-10-16）：触发口由 MO-M11 工单 11-5 转正为受控 internal 口；本件补网关执行器分派（Feign 直调，冻结 batch_limit 下发）+ 判定集 W1/V6 + IT 三发制 ⇒ 过该动作安全验收后翻 enabled。🟠 偏离：批量动作无单目标 ⇒ ⛔ 不套用订单粒度 ops_lock_execution_auth（见 PortalOpsClient#timeoutCancelSweep 注释）；注册表 params.batch_limit 落 PortalOrderDao 可选 LIMIT"
 
   - action_id: reconcile_receive_status
     domain: A

@@ -48,6 +48,7 @@ public class OpsRepairVerifier {
     public static final String ACTION_RETURN_COUPON_BY_ORDER = "return_coupon_by_order";
     public static final String ACTION_RECONCILE_SECKILL_STOCK = "reconcile_seckill_stock";
     public static final String ACTION_REPLAY_ES_SYNC_FAILURE = "replay_es_sync_failure";
+    public static final String ACTION_RUN_TIMEOUT_CANCEL_SWEEP = "run_timeout_cancel_sweep";
 
     /** 单条不变量读数（{invariant_id, pass, actual}；与 execution.verify_result 的 JSON 形状对齐）。 */
     public static final class InvariantReading {
@@ -131,6 +132,18 @@ public class OpsRepairVerifier {
          * 读不到成功信封 ⇒ 抛（⇒ 上层 INCONCLUSIVE，⛔ 不把「读不到」当成「ES 里没有」）。
          */
         Set<Long> esExistingDocIds(List<Long> ids) throws Exception;
+
+        /**
+         * `run_timeout_cancel_sweep` 的 W1 界：**本次执行行的 `create_time`** —— 它 ≤ 扫描时刻（网关先落执行行
+         * 再发起执行口）⇒ 以它为界取到的「应超时未关」集合是**扫描集合的子集**，判据不会因「新越界的单」误报。
+         */
+        Timestamp executionCreateTime(long executionId) throws SQLException;
+
+        /** W1 的窗宽：`oms_order_setting.normal_order_overtime`（分钟）；读不到 ⇒ 上层 INCONCLUSIVE。 */
+        Integer normalOrderOvertime() throws SQLException;
+
+        /** W1 右读数：以 {@code boundary} 为界的「应超时未关」单数（0 = 该窗口已扫干净）。 */
+        long overdueUnclosedOrderCount(Timestamp boundary) throws SQLException;
     }
 
     private final Readings readings;
@@ -163,6 +176,9 @@ public class OpsRepairVerifier {
         }
         if (ACTION_REPLAY_ES_SYNC_FAILURE.equals(action)) {
             return verifyEsSyncReplay(executionId);
+        }
+        if (ACTION_RUN_TIMEOUT_CANCEL_SWEEP.equals(action)) {
+            return verifyTimeoutCancelSweep(executionId);
         }
         if (ACTION_RECONCILE_ORDER_PAYMENT.equals(action)) {
             return verifyOrderPayment(targetId, executionId, idempotencyKey);
@@ -356,9 +372,56 @@ public class OpsRepairVerifier {
         }
     }
 
+    /**
+     * 判定集 W1/V6（超时关单扫描，`run_timeout_cancel_sweep`，L1；注册表 `verifier` = 「扫描计数 == 库中
+     * 应超时未关集合；逐单 status 0→4 行数可复算」的**库侧可判形式**）。
+     *
+     * <p>本动作是**批量**（无单订单目标）：`execution.order_id` 落 NULL ⇒ 本判定集只吃 `executionId`。
+     *
+     * <p><b>W1 = 「应超时未关」集合在本轮窗口内清零</b>：重跑扫描谓词
+     * （{@code status=0 AND IFNULL(order_type,0)=0 AND create_time < 界}），界 = **本次执行行 create_time 往前
+     * {@code oms_order_setting.normal_order_overtime} 分钟**。
+     * 🔴 界的取法及理由（为什么要拿执行行的时间而不是「现在」）：执行行由网关在扫描**之前**落 ⇒
+     * {@code execution.create_time ≤ 扫描时刻} ⇒ 本判定集取的集合**是扫描集合的子集** ⇒ 扫描真成功 ⇒ 残余必为 0；
+     * 反过来，扫描之后才越界的单**不进**本集合 ⇒ ⛔ 不会把「新到期的单」误判成「没扫干净」。
+     * 残余 &gt; 0 = 真有单没被关掉（例如它账实不符被 {@code REQUIRES_NEW} 回滚）⇒ FAILED（有牙）。
+     *
+     * <p>V6 = 本次执行的网关审计行存在（形制同其余动作）。读不到权威读数（SQL 异常 / 缺设置行 /
+     * 执行行不存在）⇒ INCONCLUSIVE（⛔ 不当作通过、也不当作失败）。
+     */
+    private Result verifyTimeoutCancelSweep(long executionId) {
+        List<InvariantReading> rs = new ArrayList<>();
+        try {
+            Timestamp executedAt = readings.executionCreateTime(executionId);
+            Integer overtime = readings.normalOrderOvertime();
+            if (executedAt == null || overtime == null || overtime <= 0) {
+                // 缺界/缺窗宽 ⇒ 不可确认（⛔ 不拿「读不到」当「扫干净了」）
+                return new Result(INCONCLUSIVE, rs);
+            }
+            Timestamp boundary = new Timestamp(executedAt.getTime() - overtime * 60_000L);
+            long residual = readings.overdueUnclosedOrderCount(boundary);
+            boolean w1 = residual == 0L;
+            Map<String, Object> w1a = new LinkedHashMap<>();
+            w1a.put("execution_create_time", executedAt.toString());
+            w1a.put("timeout_minutes", overtime);
+            w1a.put("boundary_exclusive", boundary.toString());
+            w1a.put("overdue_unclosed_remaining", residual);
+            rs.add(new InvariantReading("W1", w1, w1a));
+
+            long audits = readings.auditCount(executionId);
+            boolean v6 = audits >= 1L;
+            Map<String, Object> v6a = new LinkedHashMap<>();
+            v6a.put("audits", audits);
+            rs.add(new InvariantReading("V6", v6, v6a));
+
+            return new Result(w1 && v6 ? VERIFIED : FAILED, rs);
+        } catch (SQLException e) {
+            return new Result(INCONCLUSIVE, rs);
+        }
+    }
+
     /** 默认读数实现：ops_ 与 oms_ 表裸 JDBC 只读，值一律走占位符（形制照 OpsIncidentController）。 */
     static final class JdbcReadings implements Readings {
-
         private final DataSource dataSource;
         private final StringRedisTemplate redisTemplate;
         private final String namespace;
@@ -501,6 +564,34 @@ public class OpsRepairVerifier {
                 throw new SQLException("ES 对账口未回成功信封：code=" + (r == null ? "null" : r.getCode()));
             }
             return new HashSet<>(r.getData());
+        }
+
+        @Override
+        public Timestamp executionCreateTime(long executionId) throws SQLException {
+            Object v = scalar("SELECT create_time FROM ops_repair_execution WHERE id = ?", executionId);
+            if (v instanceof Timestamp) {
+                return (Timestamp) v;
+            }
+            // 同 paymentTime：Connector/J 8 对 DATETIME 返回 LocalDateTime
+            if (v instanceof java.time.LocalDateTime) {
+                return Timestamp.valueOf((java.time.LocalDateTime) v);
+            }
+            return null;
+        }
+
+        @Override
+        public Integer normalOrderOvertime() throws SQLException {
+            Object v = scalar("SELECT normal_order_overtime FROM oms_order_setting WHERE id = 1");
+            return v == null ? null : ((Number) v).intValue();
+        }
+
+        @Override
+        public long overdueUnclosedOrderCount(Timestamp boundary) throws SQLException {
+            // 与 `PortalOrderDao.xml#getTimeOutOrders` 同谓词（⛔ 独立重算，不复用 portal DAO）；
+            // 界由调用方算好传进来（⛔ 不在 SQL 里用 NOW()，否则判定集就不是「以执行行为界」了）
+            Object v = scalar("SELECT COUNT(*) FROM oms_order o WHERE o.status = 0"
+                    + " AND IFNULL(o.order_type, 0) = 0 AND o.create_time < ?", boundary);
+            return v == null ? 0L : ((Number) v).longValue();
         }
 
         private Object scalar(String sql, Object... args) throws SQLException {

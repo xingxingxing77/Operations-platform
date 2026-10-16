@@ -61,10 +61,22 @@ public interface OmsPortalOrderService {
     void checkOrderOwner(Long orderId);
 
     /**
-     * 自动取消超时订单
+     * 自动取消超时订单（不设上限：定时器与 dev 端点照旧全扫，与改前逐字一致）
      */
     @Transactional
     Integer cancelTimeOutOrder();
+
+    /**
+     * 自动取消超时订单，**本轮最多扫描 {@code batchLimit} 单**（{@code null} = 不设上限）。
+     *
+     * <p>MO-M11 工单 11-5 + 卡 M11 第五件：受控触发口的 {@code batch_limit} —— 注册表
+     * {@code run_timeout_cancel_sweep.params_schema} 声明的那枚参数落在这里。其余行为与
+     * {@link #cancelTimeOutOrder()} 逐字相同（逐单 {@code REQUIRES_NEW} + {@code status 0→4} 条件 CAS）。
+     *
+     * @param batchLimit 本轮批量上限（1~500 由入口校验；{@code null} = 不限）
+     */
+    @Transactional
+    Integer cancelTimeOutOrder(Integer batchLimit);
 
     /**
      * 取消单个超时订单

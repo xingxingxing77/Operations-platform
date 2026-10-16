@@ -119,6 +119,9 @@ class InternalOpsTimeoutCancelIT {
     void cleanup() {
         jdbc.update("DELETE FROM oms_order_item WHERE order_id = ?", ORDER_ID);
         jdbc.update("DELETE FROM oms_order WHERE id = ?", ORDER_ID);
+        // 11-5⑥ 的有界扫描夹具（两条固定号）也一并删净
+        jdbc.update("DELETE FROM oms_order_item WHERE order_id IN (995941, 995942)");
+        jdbc.update("DELETE FROM oms_order WHERE id IN (995941, 995942)");
     }
 
     @Test
@@ -165,5 +168,76 @@ class InternalOpsTimeoutCancelIT {
         mockMvc.perform(get(CONTROL_PATH).param("orderSn", "IT-M11-NOT-EXIST").param("orderId", "995931")
                         .header("X-Mall-Internal-Token", TOKEN))
                 .andExpect(jsonPath("$.code").exists());
+    }
+
+    /**
+     * 🔴 卡 M11 第五件：注册表 `run_timeout_cancel_sweep.params_schema` 声明的 `batch_limit` 必须在**真 SQL**上有牙
+     * ——有界扫描只关这么多个，剩下的留待下一轮。
+     *
+     * <p>做法（为了确定性）：先把库里**当前**的超时集合清零（`closeAllOverdueNow()`），再种 2 张确已超时的单
+     * ⇒ 超时集合恰为本用例那 2 张 ⇒ `batch_limit=1` 时**必然**只关 1 张（否则别的种子单会把名额抢走）。
+     *
+     * <p>🔴 变异靶：把 `PortalOrderDao.xml#getTimeOutOrders` 的 {@code <if test="limit != null">LIMIT</if>} 摘掉
+     * ⇒ 这一格恰红（2 张全被关）。
+     */
+    @Test
+    @DisplayName("11-5⑥：batch_limit 有界扫描 —— 只关 1 张（剩下的留待下一轮；证明注册表声明的参数真有牙）")
+    void batchLimitBoundsTheSweep() throws Exception {
+        closeAllOverdueNow();
+        // 🔴 两张单都要有 `oms_order_item` + 足量 lock_stock：取消要「解除锁定」，而
+        //   `releaseSkuStockLockOrRollBack` 带 `lock_stock - n >= 0` 守卫 —— 缺要素的那张会被回滚、根本关不掉
+        //   （同 11-5③ 的夹具面注释）。两张共用一行 SKU、把 lock_stock 抬到 2 ⇒ 各释放 1 都够。
+        Long sku = jdbc.queryForObject("SELECT id FROM pms_sku_stock ORDER BY id LIMIT 1", Long.class);
+        assertThat(sku).as("夹具库要有至少一行 pms_sku_stock").isNotNull();
+        jdbc.update("UPDATE pms_sku_stock SET lock_stock = GREATEST(IFNULL(lock_stock, 0), 2) WHERE id = ?", sku);
+        seedOverdueOrder(995_941L, "IT-M11-995941", sku);
+        seedOverdueOrder(995_942L, "IT-M11-995942", sku);
+        assertThat(scalarLong("SELECT COUNT(*) FROM oms_order WHERE status=0 AND IFNULL(order_type,0)=0"
+                + " AND create_time < DATE_SUB(NOW(), INTERVAL " + normalOrderOvertime() + " MINUTE)"))
+                .as("前置：库里恰有本用例种进去的 2 张应超时未关单").isEqualTo(2);
+
+        mockMvc.perform(post(PATH).contentType("application/json").content("{\"batch_limit\":1}")
+                        .header("X-Mall-Internal-Token", TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data").value(1));
+        assertThat(scalarLong("SELECT COUNT(*) FROM oms_order WHERE id IN (995941,995942) AND status=4"))
+                .as("有界扫描只关掉 1 张（LIMIT 有牙）").isEqualTo(1);
+        assertThat(scalarLong("SELECT COUNT(*) FROM oms_order WHERE id IN (995941,995942) AND status=0"))
+                .as("另一张留待下一轮").isEqualTo(1);
+    }
+
+    /**
+     * 造一张**确已超时**的待付款单（带一条订单行）。
+     * 🔴 `create_time` 前推 {@code normal_order_overtime + 60} 分钟现算 —— `mall.sql:852` 种子的窗宽是 **120** 分钟
+     * （不是 60），写死「2 小时」会恰好压在边界上、该单根本不算超时。
+     */
+    private void seedOverdueOrder(long orderId, String orderSn, long sku) {
+        jdbc.update("INSERT INTO oms_order (id, member_id, order_sn, create_time, status, pay_type, order_type,"
+                + " source_type, total_amount, pay_amount, confirm_status, delete_status, receiver_name, receiver_phone)"
+                + " VALUES (?, ?, ?, DATE_SUB(NOW(), INTERVAL " + (normalOrderOvertime() + 60) + " MINUTE),"
+                + " 0, 2, 0, 1, 10.00, 10.00, 0, 0, 'IT-11-5-BL', '19900000000')",
+                orderId, MEMBER_ID, orderSn);
+        jdbc.update("INSERT INTO oms_order_item (order_id, order_sn, product_id, product_sku_id, product_quantity,"
+                + " product_name, product_price, product_sku_code) VALUES (?, ?, ?, ?, 1, 'IT-11-5 商品', ?, 'IT-11-5-SKU')",
+                orderId, orderSn, 1L, sku, new BigDecimal("10.00"));
+    }
+
+    /** 把**当前**「应超时未关」的单先全部关掉 ⇒ 本用例种进去的那几张成为唯一候选（判据才确定）。 */
+    private void closeAllOverdueNow() {
+        jdbc.update("UPDATE oms_order SET status=4 WHERE status=0 AND IFNULL(order_type,0)=0"
+                + " AND create_time < DATE_SUB(NOW(), INTERVAL " + normalOrderOvertime() + " MINUTE)");
+    }
+
+    /** `oms_order_setting.normal_order_overtime`（种子 = 120 分钟；读不到就 fail-loud，⛔ 不猜默认值）。 */
+    private long normalOrderOvertime() {
+        Long v = jdbc.queryForObject("SELECT normal_order_overtime FROM oms_order_setting WHERE id = 1", Long.class);
+        assertThat(v).as("夹具库必须有 order_setting 第 1 行（超时窗宽的唯一来源）").isNotNull();
+        return v;
+    }
+
+    private long scalarLong(String sql) {
+        Long v = jdbc.queryForObject(sql, Long.class);
+        return v == null ? 0L : v;
     }
 }

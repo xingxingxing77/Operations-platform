@@ -86,6 +86,25 @@ public interface PortalOpsClient {
                                             @RequestBody Map<String, Object> request);
 
     /**
+     * 触发 portal 侧受控**超时关单扫描**（L1 动作 {@code run_timeout_cancel_sweep}，卡 M11 第五件）。
+     *
+     * <pre>
+     * POST /internal/ops/orders/timeout-cancel
+     * Headers: X-Mall-Internal-Token; X-Mall-Idempotency-Key: {plan_id}:{action}:{attempt}
+     * body { "batch_limit":50, "plan_id":88, "execution_id":45 }
+     * → 200 {code:200, message:"已取消超时订单 N 单", data:N}
+     * </pre>
+     *
+     * <p>🟠 偏离（记账）：本动作是**批量**扫描（无单订单目标），⛔ 不走 `ops_lock_execution_auth` 订单粒度授权锁
+     * ——注册表该动作的 {@code lock_rule} 自己写的就是「逐单 oms_order 行 CAS；无跨单长事务」。受控靠
+     * {@code /internal/**} 前缀门 + {@code mall.ops.enabled} 门控（MO-M11 工单 11-5 交付时的同形）。
+     * 冻结的 {@code batch_limit} 由网关从计划 params 读出下发（`ActionExecutor` ⑨），本口按 1~500 复校。
+     */
+    @RequestMapping(value = "/internal/ops/orders/timeout-cancel", method = RequestMethod.POST)
+    Map<String, Object> timeoutCancelSweep(@RequestHeader("X-Mall-Idempotency-Key") String idempotencyKey,
+                                           @RequestBody Map<String, Object> request);
+
+    /**
      * portal 以 **4xx 契约信封**明确拒绝时由 {@link FeignConfig#portalOpsErrorDecoder()} 抛出。
      *
      * <p>存在理由（MO-M7h 修 §5-7f-D）：默认 {@code ErrorDecoder} 把 4xx 一律抛成**不带 body** 的裸

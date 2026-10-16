@@ -138,6 +138,11 @@ public class OpsRepairGateway implements ApplicationRunner {
     private static final String ACTION_RECONCILE_SECKILL_STOCK = "reconcile_seckill_stock";
     /** E-1（`replay_es_sync_failure`）：失败账重放（params 只有 `limit`）。 */
     private static final String ACTION_REPLAY_ES_SYNC_FAILURE = "replay_es_sync_failure";
+    /**
+     * A-3（`run_timeout_cancel_sweep`）：本动作**没有单目标**（批量扫描超时未付单）⇒ 计划 params 只有
+     * `batch_limit`，`order_id`/`relation_id` 都抽不到（`execution.order_id` 落 NULL 是预期，⟦⛔ 报错⟧）。
+     */
+    private static final String ACTION_RUN_TIMEOUT_CANCEL_SWEEP = "run_timeout_cancel_sweep";
 
     /**
      * 🔴 **异步动作**集合：这些动作的**执行口只入队就返回**，库侧终态由**别的线程**稍后落
@@ -275,6 +280,16 @@ public class OpsRepairGateway implements ApplicationRunner {
             envelope.put("message", "失败账重放已受理：取到 " + replay.pendingProducts() + " 个欠账商品、入队 "
                     + replay.enqueued() + " 个（终态由异步刷单落账，网关轮询收口）");
             return envelope;
+        });
+        // 🔴 A-3 `run_timeout_cancel_sweep`（卡 M11 第五件）：执行口在 portal（`InternalOpsOrderMaintenanceController`，
+        //    MO-M11 工单 11-5 已转正的受控口）⇒ 走 Feign。冻结的 `batch_limit` 从计划 params 读出下发（有界扫描），
+        //    ⛔ 体里只放入口身份线索；成败一律读 body.code（本口回 `CommonResult` = 同形的 {code,message,data}）。
+        map.put(ACTION_RUN_TIMEOUT_CANCEL_SWEEP, (planId, executionId, serviceKey, plan) -> {
+            Map<String, Object> request = new LinkedHashMap<>();
+            request.put("plan_id", planId);
+            request.put("execution_id", executionId);
+            request.put("batch_limit", parseLong(plan.get("batch_limit_raw")));
+            return portalOpsClient.timeoutCancelSweep(serviceKey, request);
         });
         return map;
     }
@@ -909,7 +924,8 @@ public class OpsRepairGateway implements ApplicationRunner {
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.amount')) AS amount_raw,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.currency')) AS currency_raw,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.relation_id')) AS relation_id_raw,"
-                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.limit')) AS limit_raw"
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.limit')) AS limit_raw,"
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.batch_limit')) AS batch_limit_raw"
                         + " FROM ops_repair_plan p WHERE p.id = ?")) {
             ps.setLong(1, planId);
             try (ResultSet rs = ps.executeQuery()) {

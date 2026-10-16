@@ -86,7 +86,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>测试顺序用 {@code @Order(1..10)} 钉死：各组共享同一个库，乱序会让幂等/恢复计数互相污染。
  */
 @Tag("integration")
-@DisplayName("MO-M7b-2b 网关八组 + M7h 组9/10 + M10c 组11/12 + M10d 组13/14 + 卡M10启用段 组15 + 卡M11 组16/组17（专属 mall 容器 + CLI 灌 ops 用户脚本 + 直构网关）")
+@DisplayName("MO-M7b-2b 网关八组 + M7h 组9/10 + M10c 组11/12 + M10d 组13/14 + 卡M10启用段 组15 + 卡M11 组16/组17/组18（专属 mall 容器 + CLI 灌 ops 用户脚本 + 直构网关）")
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class OpsRepairGatewayIT {
 
@@ -103,6 +103,8 @@ class OpsRepairGatewayIT {
     private static final String SECKILL_NAMESPACE = "it-m11-seckill-ns";
     /** 卡 M11 第三件（E-1）：**异步**动作 `replay_es_sync_failure`（执行口 = admin 自己的 internal 口）。 */
     private static final String ACTION_ES_SYNC = "replay_es_sync_failure";
+    /** 卡 M11 第五件（A-3）：**批量**动作 `run_timeout_cancel_sweep`（执行口 = portal 的受控 internal 口）。 */
+    private static final String ACTION_SWEEP = "run_timeout_cancel_sweep";
     /** MO-M10c 反证锚点：注册表里 `enabled=false`（`status=needs_guard`）的动作。 */
     private static final String ACTION_DISABLED = "reconcile_receive_status";
     /** MO-M10c 反证锚点：不在 `document/ops/actions.yaml` 里的动作名（注册 ≠ 允许执行）。 */
@@ -1215,6 +1217,102 @@ class OpsRepairGatewayIT {
         }
     }
 
+    /**
+     * 组 18：🔴 卡 M11 第五件（A-3 `run_timeout_cancel_sweep`）—— 注册表 `verifier` = 「扫描计数 == 库中
+     * 应超时未关集合；逐单 status 0→4 行数可复算」的库侧可判形式（判定集 **W1/V6**）。
+     *
+     * <p><b>(a) 阳性对照</b>：库的超时集合先清零，再种 2 张确已超时的单 ⇒ 网关执行（冻结 `batch_limit=50`）
+     * ⇒ 两单都 `0→4`、残余 0 ⇒ execution VERIFIED(4) / 计划 RESOLVED(7) / incident RESOLVED(4)，
+     * 且**桩记下的 `lastBatchLimit=50`**（证明注册表声明的参数真从计划 params 流到执行口）。
+     * <b>(b) 反证 1</b>：同动作 `risk_level=2` ⇒ 网关孪生守卫拒（`OPS_PLAN_NOT_APPROVED`，点名 risk_level）+ 零副作用。
+     * <b>(c) 反证 2（W1 单独承重）</b>：执行口回 200 信封但**不写库** ⇒ 那 2 单仍是待付款 ⇒ 残余 2 ⇒ W1 必报 fail
+     * ⇒ 终态 FAILED(5)（⛔ 不拿 HTTP 200 判成功）。
+     *
+     * <p>🔴 <b>变异靶</b>：M1 摘 `verifyTimeoutCancelSweep` 的 W1 残余判定（恒真）⇒ (c) 变绿（恰红）；
+     * M2 摘掉网关 `run_timeout_cancel_sweep` 执行器分派 ⇒ (a) 报 `OPS_ACTION_NO_EXECUTOR` 恰红。
+     * 🟠 边界如实标注：本判定集的残余必须是 0 ⇒ 若计划把 `batch_limit` 设得**小于**当时的欠账数，
+     * 一轮必然扫不完 ⇒ 判 FAILED（「未扫完」不是实现缺陷；下一轮再扫）—— 这是**保守方向**（⛔ 不会假绿）。
+     */
+    @Test
+    @Order(18)
+    @DisplayName("组18 A-3 超时关单扫描：W1 残余清零 + 冻结 batch_limit 流到执行口；risk≠1 被拒；W1 单独承重")
+    void timeoutCancelSweepJudgesOverdueSetAndFlowsFrozenBatchLimit() {
+        // (a) 阳性对照：库的超时集合从零开始 ⇒ 种进去的两张就是唯一候选
+        closeAllOverdueOrdersNow();
+        long o1 = seedOverdueOrder();
+        long o2 = seedOverdueOrder();
+        assertThat(overdueUnclosedNow()).as("前置：库里恰有本用例的 2 张应超时未关单（否则 W1 恒真、判据没对象）")
+                .isEqualTo(2);
+        long incA = seedIncident();
+        long planA = seedSweepPlan(incA, 1, 50);
+        driveToPrechecked(planA);
+        int callsBefore = portal.calls.get();
+        portal.lastBatchLimit = null;
+
+        OpsRepairGateway.Outcome outA = gateway.execute(planA, 1, validPrecheck(planA, 1),
+                "actor-W1", "idem-18a", "req-18a");
+        assertThat(outA.code).as("免审批档受理 202").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(outA.executionStatus).as("终态 VERIFIED(4)").isEqualTo(OpsRepairGateway.EXEC_VERIFIED);
+        assertThat(readExec(outA.executionId, "outcome_code")).as("结果码 RECONCILED（读库）").isEqualTo("RECONCILED");
+        assertThat(callsBefore + 1).as("阳性对照：扫描执行口恰调一次").isEqualTo(portal.calls.get());
+        assertThat(portal.lastBatchLimit).as("🔴 冻结的 batch_limit 真流到执行口（注册表声明的参数契约没落空）")
+                .isEqualTo(50L);
+        assertThat(scalarLong("SELECT status FROM oms_order WHERE id=" + o1)).as("超时单 1 被条件关闭（0→4）").isEqualTo(4);
+        assertThat(scalarLong("SELECT status FROM oms_order WHERE id=" + o2)).as("超时单 2 被条件关闭（0→4）").isEqualTo(4);
+        assertThat(overdueUnclosedNow()).as("W1 前提：窗口内已无残余").isEqualTo(0);
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planA)).as("计划 RESOLVED(7)").isEqualTo(7);
+        assertThat(scalarLong("SELECT status FROM ops_incident WHERE id=" + incA)).as("incident RESOLVED(4)").isEqualTo(4);
+
+        OpsRepairVerifier.Result vrA = verifier.verifyForAction(ACTION_SWEEP, -1L, outA.executionId,
+                planA + ":" + ACTION_SWEEP + ":1");
+        assertThat(vrA.conclusion).as("按动作分派 ⇒ VERIFIED").isEqualTo(OpsRepairVerifier.VERIFIED);
+        assertThat(vrA.readings).extracting(r -> r.invariantId).as("扫描动作的判定集恰为 W1/V6").containsExactly("W1", "V6");
+        assertThat(vrA.readings).as("两条都 pass").allMatch(r -> "pass".equals(r.pass));
+
+        // (b) 反证 1：同一动作、同一入口态，但 risk_level=2 ⇒ 网关孪生守卫先拒（数据库侧那条边也只对 risk=1 开）
+        closeAllOverdueOrdersNow();
+        seedOverdueOrder();
+        long planB = seedSweepPlan(seedIncident(), 2, 50);
+        driveToPrechecked(planB);
+        int callsB = portal.calls.get();
+        OpsRepairGateway.Outcome outB = gateway.execute(planB, 1, validPrecheck(planB, 1),
+                "actor-W2", "idem-18b", "req-18b");
+        assertThat(outB.code).as("risk≠1 ⇒ 409").isEqualTo(OpsRepairGateway.CODE_CONFLICT);
+        assertThat(outB.resultCode).as("具名码").isEqualTo("OPS_PLAN_NOT_APPROVED");
+        assertThat(outB.message).as("报文点名 risk_level（⛔ 不是被状态守卫拒的）").contains("risk_level");
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + planB))
+                .as("零副作用：不落执行").isEqualTo(0);
+        assertThat(portal.calls.get()).as("零副作用：不调扫描执行口").isEqualTo(callsB);
+
+        // (c) 反证 2（W1 单独承重）：执行口回 200 信封但不写库 ⇒ 残余 2 ⇒ W1 必报 fail ⇒ FAILED
+        closeAllOverdueOrdersNow();
+        long c1 = seedOverdueOrder();
+        long c2 = seedOverdueOrder();
+        long planC = seedSweepPlan(seedIncident(), 1, 50);
+        driveToPrechecked(planC);
+        portal.sweepNoEffect = true;
+        try {
+            OpsRepairGateway.Outcome outC = gateway.execute(planC, 1, validPrecheck(planC, 1),
+                    "actor-W3", "idem-18c", "req-18c");
+            assertThat(outC.code).as("受理仍 202").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+            assertThat(outC.executionStatus).as("W1 未过（应超时未关集合仍有 2 张）⇒ FAILED(5)")
+                    .isEqualTo(OpsRepairGateway.EXEC_FAILED);
+            assertThat(readExec(outC.executionId, "outcome_code")).as("结果码 NOT_EFFECTIVE").isEqualTo("NOT_EFFECTIVE");
+            assertThat(scalarLong("SELECT status FROM oms_order WHERE id=" + c1)).as("桩没写库 ⇒ 单 1 仍待付款").isEqualTo(0);
+            assertThat(scalarLong("SELECT status FROM oms_order WHERE id=" + c2)).as("桩没写库 ⇒ 单 2 仍待付款").isEqualTo(0);
+            OpsRepairVerifier.Result vrC = verifier.verifyForAction(ACTION_SWEEP, -1L, outC.executionId,
+                    planC + ":" + ACTION_SWEEP + ":1");
+            assertThat(vrC.conclusion).as("W1 判 fail 是这一格红的原因").isEqualTo(OpsRepairVerifier.FAILED);
+            assertThat(vrC.readings).as("W1 fail / V6 pass（W1 单独承重）")
+                    .anyMatch(r -> "W1".equals(r.invariantId) && "fail".equals(r.pass));
+            assertThat(vrC.readings).as("审计行仍在 ⇒ V6 过（证明这一格红是 W1 承的重）")
+                    .anyMatch(r -> "V6".equals(r.invariantId) && "pass".equals(r.pass));
+            assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planC)).as("计划 FAILED(8)").isEqualTo(8);
+        } finally {
+            portal.sweepNoEffect = false;
+        }
+    }
+
     /** 组 9/组 10 共用工装：把一枚合成响应交给**生产** {@code ErrorDecoder} 解码。 */
     private static Exception decodePortalResponse(int status, String body) {
         feign.Request request = feign.Request.create(feign.Request.HttpMethod.POST,
@@ -1251,6 +1349,10 @@ class OpsRepairGatewayIT {
         private final DataSource ds;
         private final AtomicInteger calls = new AtomicInteger();
         volatile Behavior behavior = Behavior.COMMIT_SUCCESS;
+        /** 组 18：`run_timeout_cancel_sweep` 的执行口**只回 200 信封、不写库**（W1 单独承重用的那口）。 */
+        volatile boolean sweepNoEffect = false;
+        /** 组 18 阳性对照：把网关下发的冻结 `batch_limit` 记下来（证明注册表声明的参数真的流到了执行口）。 */
+        volatile Long lastBatchLimit = null;
 
         StubPortal(DataSource ds) {
             this.ds = ds;
@@ -1303,6 +1405,37 @@ class OpsRepairGatewayIT {
                     int rows = returnCouponRows(orderId);
                     return envelope(200, rows > 0 ? "RECONCILED" : "NOTHING_TO_RETURN", "桩：已归还 " + rows + " 行");
                 }
+            }
+        }
+
+        /**
+         * 超时关单扫描执行口（卡 M11 第五件）：与 portal 桩的其余三支同形 —— 直捣**真表**，
+         * 逐单 `status 0→4` 条件取消（本桩不建 {@code oms_order_item} ⇒ 不模拟释放库存那一层，
+         * 那一层由 portal 自己的 {@code InternalOpsTimeoutCancelIT} / {@code PaymentCallbackIT} 覆盖）。
+         * `batch_limit` 非空 ⇒ 有界扫描（最多关这么多单），空 ⇒ 全扫 —— 与生产 SQL 同口径。
+         */
+        @Override
+        public Map<String, Object> timeoutCancelSweep(String idempotencyKey, Map<String, Object> request) {
+            calls.incrementAndGet();
+            Object rawLimit = request.get("batch_limit");
+            Long limit = rawLimit == null ? null : ((Number) rawLimit).longValue();
+            lastBatchLimit = limit;
+            if (sweepNoEffect) {
+                return envelope(200, "SWEEP_ACCEPTED", "桩：回 200 信封但未写库");
+            }
+            int closed = closeOverdueOrders(limit);
+            return envelope(200, "SWEEPED", "桩：已关闭 " + closed + " 单");
+        }
+
+        private int closeOverdueOrders(Long limit) {
+            long overtime = scalarLong("SELECT normal_order_overtime FROM oms_order_setting WHERE id = 1");
+            String sql = "UPDATE oms_order SET status=4 WHERE status=0 AND IFNULL(order_type,0)=0"
+                    + " AND create_time < DATE_SUB(NOW(), INTERVAL " + overtime + " MINUTE)"
+                    + (limit == null ? "" : " LIMIT " + limit);
+            try (Connection c = ds.getConnection(); Statement s = c.createStatement()) {
+                return s.executeUpdate(sql);
+            } catch (SQLException e) {
+                throw new IllegalStateException("桩超时关单失败：" + e.getMessage(), e);
             }
         }
 
@@ -1588,6 +1721,49 @@ class OpsRepairGatewayIT {
     /** 把 Redis 余量键种成指定值（阳性对照要「Redis 与 DB 不一致」，否则服务提前返回、判据没对象）。 */
     private static void seedRedisRemaining(long sessionId, long productId, String value) {
         redis.opsForValue().set(seckillKey(sessionId, productId), value);
+    }
+
+    /**
+     * 组 18 前置：把**当前**「应超时未关」的单全部先关掉 ⇒ 库里的超时集合从零开始，
+     * 随后种进去的那几张夹具就是**唯一**的超时候选（否则别的组遗留的种子单会把 `batch_limit=1` 抢走 ⇒ 判据不确定）。
+     * ⚠️ 组 18 是最大 {@code @Order}（最后跑）⇒ 这一步不会影响任何别的组的断言。
+     */
+    private static void closeAllOverdueOrdersNow() {
+        long overtime = scalarLong("SELECT normal_order_overtime FROM oms_order_setting WHERE id = 1");
+        update("UPDATE oms_order SET status=4 WHERE status=0 AND IFNULL(order_type,0)=0"
+                + " AND create_time < DATE_SUB(NOW(), INTERVAL " + overtime + " MINUTE)");
+    }
+
+    /**
+     * 造一行**确已超时**的待付款单：`create_time` 前推 {@code normal_order_overtime + 60} 分钟
+     * （🔴 `mall.sql:852` 种子的 `normal_order_overtime` 是 **120** 分钟 ⇒ 前推 2 小时恰好压在边界上、
+     * `create_time < NOW() - 120min` 为假 ⇒ 用「窗宽 + 60」现算，⛔ 不写死时钟数）。
+     */
+    private static long seedOverdueOrder() {
+        long orderId = STUB_ORDER.incrementAndGet();
+        long overtime = scalarLong("SELECT normal_order_overtime FROM oms_order_setting WHERE id = 1");
+        update("INSERT INTO oms_order (id, member_id, order_sn, create_time, status, pay_type, order_type,"
+                + " source_type, total_amount, pay_amount, confirm_status, delete_status, receiver_name,"
+                + " receiver_phone, integration, growth)"
+                + " VALUES (" + orderId + ", 995604, 'IT-M11-SWEEP-" + orderId + "',"
+                + " NOW() - INTERVAL " + (overtime + 60) + " MINUTE,"
+                + " 0, 2, 0, 1, " + AMOUNT + ", " + AMOUNT + ", 0, 0, 'IT-M11-SWEEP', '19900000000', 0, 0)");
+        return orderId;
+    }
+
+    /** 超时关单扫描动作的计划：params 只带 `batch_limit`（该动作 `params_schema` 只声明它）。 */
+    private static long seedSweepPlan(long incidentId, int riskLevel, int batchLimit) {
+        String params = "{\"batch_limit\":" + batchLimit + "}";
+        return insertReturningId("INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,"
+                + "risk_level,reason,created_by) VALUES(" + incidentId + ",1,'" + ACTION_SWEEP + "',"
+                + "'{\"backlog\":true}'," + q(params) + "," + riskLevel + ",'IT-M11-SWEEP','agent')");
+    }
+
+    /** 当前「应超时未关」单数（与验证器 W1 同谓词；用例侧复核读数，⛔ 不替代判定集）。 */
+    private static long overdueUnclosedNow() {
+        long overtime = scalarLong("SELECT normal_order_overtime FROM oms_order_setting WHERE id = 1");
+        return scalarLong("SELECT COUNT(*) FROM oms_order WHERE status=0 AND IFNULL(order_type,0)=0"
+                + " AND create_time < DATE_SUB(NOW(), INTERVAL " + overtime + " MINUTE)");
     }
 
     /** 推到 {@code PRECHECKED(2)}（L1 免审批档的入口态；⛔ 不进 AWAITING_APPROVAL）。 */

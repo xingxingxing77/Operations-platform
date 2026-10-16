@@ -34,6 +34,10 @@ class OpsRepairVerifierTest {
         long esSyncPending = 0L;
         java.util.List<Long> esResolved = java.util.List.of();
         java.util.Set<Long> esExisting = java.util.Set.of();
+        /** 超时关单扫描判定集（W1/V6）默认全通过：执行行 create_time + 窗宽都有，残余 0。 */
+        Timestamp executionCreateTime = new Timestamp(System.currentTimeMillis());
+        Integer normalOrderOvertime = 60;
+        long overdueUnclosed = 0L;
 
         @Override
         public Long orderStatus(long orderId) throws SQLException {
@@ -101,6 +105,21 @@ class OpsRepairVerifierTest {
         @Override
         public java.util.Set<Long> esExistingDocIds(java.util.List<Long> ids) {
             return esExisting;
+        }
+
+        @Override
+        public Timestamp executionCreateTime(long executionId) {
+            return executionCreateTime;
+        }
+
+        @Override
+        public Integer normalOrderOvertime() {
+            return normalOrderOvertime;
+        }
+
+        @Override
+        public long overdueUnclosedOrderCount(Timestamp boundary) {
+            return overdueUnclosed;
         }
     }
 
@@ -196,5 +215,45 @@ class OpsRepairVerifierTest {
         f.throwOnOrder = true;
         OpsRepairVerifier.Result r = run(f);
         assertEquals(OpsRepairVerifier.INCONCLUSIVE, r.conclusion);
+    }
+
+    // ---------------- 卡 M11 第五件：超时关单扫描判定集 W1/V6 ----------------
+
+    private OpsRepairVerifier.Result runSweep(Fake f) {
+        return new OpsRepairVerifier(f).verifyForAction(
+                OpsRepairVerifier.ACTION_RUN_TIMEOUT_CANCEL_SWEEP, -1L, 7L, "1:run_timeout_cancel_sweep:1");
+    }
+
+    /** 阳性对照：窗口内残余 0 ⇒ W1/V6 两格都 pass ⇒ VERIFIED。 */
+    @Test
+    void sweepVerifiedWhenNothingOverdueRemains() {
+        OpsRepairVerifier.Result r = runSweep(new Fake());
+        assertEquals(OpsRepairVerifier.VERIFIED, r.conclusion);
+        assertEquals(2, r.readings.size());
+        assertEquals("pass", passOf(r, "W1"));
+        assertEquals("pass", passOf(r, "V6"));
+    }
+
+    /** W1 单独承重：残余 &gt; 0 ⇒ W1 fail（V6 仍 pass，证明不是审计格承的重）⇒ FAILED。 */
+    @Test
+    void sweepFailsWhenOverdueRemains() {
+        Fake f = new Fake();
+        f.overdueUnclosed = 2L;
+        OpsRepairVerifier.Result r = runSweep(f);
+        assertEquals("fail", passOf(r, "W1"));
+        assertEquals("pass", passOf(r, "V6"));
+        assertEquals(OpsRepairVerifier.FAILED, r.conclusion);
+    }
+
+    /** 缺界（执行行读不到 create_time）/ 缺窗宽 ⇒ 不可确认（&#x26D4; 不当作通过）。 */
+    @Test
+    void sweepInconclusiveWhenBoundaryUnreadable() {
+        Fake f = new Fake();
+        f.executionCreateTime = null;
+        assertEquals(OpsRepairVerifier.INCONCLUSIVE, runSweep(f).conclusion);
+
+        Fake g = new Fake();
+        g.normalOrderOvertime = null;
+        assertEquals(OpsRepairVerifier.INCONCLUSIVE, runSweep(g).conclusion);
     }
 }

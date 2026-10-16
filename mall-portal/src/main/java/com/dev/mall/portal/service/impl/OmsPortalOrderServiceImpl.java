@@ -414,10 +414,18 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     @Override
     @Transactional
     public Integer cancelTimeOutOrder() {
+        // 不设上限 = 定时器与 dev 端点的原有语义（与改前逐字一致）
+        return cancelTimeOutOrder(null);
+    }
+
+    @Override
+    @Transactional
+    public Integer cancelTimeOutOrder(Integer batchLimit) {
         Integer count=0;
         OmsOrderSetting orderSetting = orderSettingMapper.selectByPrimaryKey(1L);
         //查询超时、未支付的订单及订单详情
-        List<OmsOrderDetail> timeOutOrders = portalOrderDao.getTimeOutOrders(orderSetting.getNormalOrderOvertime());
+        // 🔴 卡 M11 第五件：batchLimit 非空 = 本轮有界扫描（受控触发口的 `batch_limit`）；空 = 全扫
+        List<OmsOrderDetail> timeOutOrders = portalOrderDao.getTimeOutOrders(orderSetting.getNormalOrderOvertime(), batchLimit);
         if (CollectionUtils.isEmpty(timeOutOrders)) {
             return count;
         }

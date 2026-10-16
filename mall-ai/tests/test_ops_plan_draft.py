@@ -94,9 +94,10 @@ def test_draft_preconditions_serialize_as_json_object_for_digest():
 def test_draft_spec_refuses_unregistered_and_disabled_actions():
     """起草白名单 = 注册表里 `enabled=true` 的动作（`ops_actions` 顶部口径）：未注册与未启用都拒。"""
     assert ops_actions.draft_spec("no_such_action_at_all") is None
-    # 已注册但 enabled=false（run_timeout_cancel_sweep）⇒ 同样不在起草白名单
-    assert ops_actions.action_status("run_timeout_cancel_sweep") is not None
-    assert ops_actions.draft_spec("run_timeout_cancel_sweep") is None
+    # 已注册但 enabled=false（reconcile_receive_status，status=needs_guard）⇒ 同样不在起草白名单
+    # （🔴 卡 M11 第五件：负样本从 `run_timeout_cancel_sweep` 换成它 —— 前者已翻 `enabled=true`）
+    assert ops_actions.action_status("reconcile_receive_status") is not None
+    assert ops_actions.draft_spec("reconcile_receive_status") is None
 
 
 def test_reconcile_action_params_contract_declares_amount():

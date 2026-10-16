@@ -126,7 +126,7 @@ class CouponReleaseByOrderTest {
         detail.setMemberId(MEMBER_ID);
         detail.setCouponId(COUPON_ID);
         detail.setOrderItemList(new ArrayList<>());
-        when(portalOrderDao.getTimeOutOrders(anyInt())).thenReturn(List.of(detail));
+        when(portalOrderDao.getTimeOutOrders(anyInt(), any())).thenReturn(List.of(detail));
         when(portalOrderDao.updateOrderStatus(any(), anyInt(), anyInt())).thenReturn(1);
         when(((org.springframework.transaction.PlatformTransactionManager)
                 ReflectionTestUtils.getField(service, "transactionManager")).getTransaction(any()))

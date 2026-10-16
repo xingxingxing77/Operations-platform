@@ -30,11 +30,17 @@
 > 判据：`ConfirmReceiveOrderCasIT`（4 格，含**并发恰一次**——改前实测 `expected 1 but was 2`）。
 > **11-5 超时关单转正**：§1.1 那条 dev 专用的 `/order/cancelTimeOutOrder` 已另开**受控口**
 > `POST /internal/ops/orders/timeout-cancel`（`/internal/**` 前缀门要 `X-Mall-Internal-Token` +
-> `mall.ops.enabled` 门控注册），业务语义一行不改。判据：`InternalOpsTimeoutCancelIT`（5 格）。
+> `mall.ops.enabled` 门控注册），业务语义一行不改。判据：`InternalOpsTimeoutCancelIT`（6 格）。
+> 🔴 **2026-10-16 MO-M11card4 补**：该口现收**可选** body `{ "batch_limit": 1~500 }`（注册表
+> `run_timeout_cancel_sweep.params_schema` 声明的那枚）—— 有它 = **本轮有界扫描**（最多关这么多单、
+> 其余留待下一轮），体缺席 = 逐字退回原全扫语义；越界/非整数 ⇒ `code:404` 校验失败且**不触发扫描**。
+> `mall-admin` 网关（`PortalOpsClient#timeoutCancelSweep`）下发的就是这个冻结值（取自计划 `params`）。
+> 该动作已翻 `enabled=true`，判定集 = 验证器 **W1**（以「执行行 `create_time − normal_order_overtime`」
+> 为界重跑扫描谓词、残余必须为 0）+ **V6**。
 > 另两条不属本页：**11-4 后台软删补状态门**（`mall-admin` 的 `OmsOrderServiceImpl#delete` 补
 > `status IN (3,4)`，与 §1 里会员侧 `POST /order/deleteOrder` 同口径；判据 `OmsOrderSoftDeleteGuardIT`）、
 > **11-2 退货处理状态门 + 事务**（见 [t48-return-tracking-guard-design.md](../backend/t48-return-tracking-guard-design.md)）。
-> 四条工单的 `enabled` 翻转**未做**（卡要求先跑 8.13 十条横门）。
+> 🔴 **`enabled` 翻转现状（2026-10-16 MO-M11card4 更正）**：**11-5 对应的 `run_timeout_cancel_sweep` 已翻 `enabled=true`**（网关执行器 + 判定集 W1/V6 + 组 18 IT，卡 M11 第五件）；11-2 / 11-3 / 11-4 三条的 `enabled` **仍未翻**（横门 8.13 十条未过）。
 
 ### 1.1 两条 dev 专用端点（D30）
 

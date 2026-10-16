@@ -134,7 +134,7 @@ class ActionRegistryIT {
     }
 
     @Test
-    @DisplayName("未启用动作全量回显：11 条 enabled=false 各带档位与原因；阳性对照=8 条在启用档（4 只读 + reconcile_order_payment + return_coupon_by_order + reconcile_seckill_stock + replay_es_sync_failure）")
+    @DisplayName("未启用动作全量回显：10 条 enabled=false 各带档位与原因；阳性对照=9 条在启用档（4 只读 + reconcile_order_payment + return_coupon_by_order + reconcile_seckill_stock + replay_es_sync_failure + run_timeout_cancel_sweep）")
     void disabledActionsEchoedWithStatusAndReason() throws Exception {
         JsonNode items = fetch("/ops/actions").get("data");
         List<String> disabledStatuses = new ArrayList<>();
@@ -148,11 +148,11 @@ class ActionRegistryIT {
             assertThat(it.path("status_reason").asText())
                     .as(it.path("name").asText() + " 未启用必须带原因").isNotBlank();
         }
-        assertThat(items.size() - enabled).as("未启用条数").isEqualTo(11);
+        assertThat(items.size() - enabled).as("未启用条数").isEqualTo(10);
         assertThat(disabledStatuses).as("四种\"不能改\"档位都在回显里")
                 .contains("l3_forbidden", "awaiting_user", "needs_guard", "needs_api");
-        assertThat(enabled).as("阳性对照：启用档 8 条 = 只读 4 条 + reconcile_order_payment + return_coupon_by_order + reconcile_seckill_stock + replay_es_sync_failure（⛔ 不是把一切标 false）")
-                .isEqualTo(8);
+        assertThat(enabled).as("阳性对照：启用档 9 条 = 只读 4 条 + reconcile_order_payment + return_coupon_by_order + reconcile_seckill_stock + replay_es_sync_failure + run_timeout_cancel_sweep（⛔ 不是把一切标 false）")
+                .isEqualTo(9);
     }
 
     @Test

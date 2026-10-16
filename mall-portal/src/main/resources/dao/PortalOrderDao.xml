@@ -52,7 +52,12 @@
         WHERE
             o.status = 0
             AND IFNULL(o.order_type, 0) = 0
-            AND o.create_time &lt; date_add(NOW(), INTERVAL -#{minute} MINUTE);
+            AND o.create_time &lt; date_add(NOW(), INTERVAL -#{minute} MINUTE)
+        <!-- 受控触发口的 batch_limit（注册表声明的参数契约）：不设上限时逐字退回改前形状（定时器/dev 端点照旧全扫）。
+             有界扫描是给「一轮最多关几单」用的：剩下的留待下一轮，与 recovery_policy「单条失败留待下一轮」同口径。 -->
+        <if test="limit != null">
+            LIMIT #{limit}
+        </if>
     </select>
 
     <!-- 丙档：支付实扣按单个 SKU 一行一条，带 stock 与 lock_stock 两道下限守卫。

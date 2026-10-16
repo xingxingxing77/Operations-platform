@@ -25,8 +25,10 @@ public interface PortalOrderDao {
     /**
      * 获取超时订单
      * @param minute 超时时间（分）
+     * @param limit  本轮最多取几单（{@code null} = 不设上限，与改前逐字一致）；受控触发口的
+     *               {@code batch_limit} 落在这里（注册表 `run_timeout_cancel_sweep.params_schema` 声明的那枚）
      */
-    List<OmsOrderDetail> getTimeOutOrders(@Param("minute") Integer minute);
+    List<OmsOrderDetail> getTimeOutOrders(@Param("minute") Integer minute, @Param("limit") Integer limit);
 
     /**
      * 带剩余库存守卫地锁定单个 SKU 库存。

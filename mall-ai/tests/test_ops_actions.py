@@ -19,14 +19,17 @@ from app import ops_actions
 #: （网关本地执行器分派 + Redis 读数缝 S1/V6 判定集 + 组16 四腿 IT）⇒ 白名单 6 → **7** 条。
 #: 🔴 2026-10-16（卡 M11 第三件）：L1 第三件 `replay_es_sync_failure` 翻 `enabled=true`
 #: （网关本地执行器 + 判定集 E1/V6 + 「异步动作」非终态轮询收口 + 组17 IT）⇒ 白名单 7 → **8** 条。
+#: 🔴 2026-10-16（卡 M11 第五件）：L1 第四件 `run_timeout_cancel_sweep` 翻 `enabled=true`
+#: （触发口 MO-M11 工单 11-5 转正 + 网关 Feign 执行器分派 + 判定集 W1/V6 + 组18 IT）⇒ 白名单 8 → **9** 条。
 #: ⚠️ 本行是**冻结口径**：注册表里翻任何 `enabled` 都要连带改这里（MO-M7f 当时漏了，M7j 补账）。
 _ENABLED = {"flag_stale_unshipped", "flag_refund_amount_mismatch",
             "flag_low_stock", "flag_return_refund_mismatch", "reconcile_order_payment",
-            "return_coupon_by_order", "reconcile_seckill_stock", "replay_es_sync_failure"}
+            "return_coupon_by_order", "reconcile_seckill_stock", "replay_es_sync_failure",
+            "run_timeout_cancel_sweep"}
 
 
 def test_enabled_actions_match_registry():
-    """起草白名单 = 注册表里 enabled=true 的 8 条（4 只读 + 示范动作 + 两个 L1 动作 + ES 失败账重放；盘上文件实读）。"""
+    """起草白名单 = 注册表里 enabled=true 的 9 条（4 只读 + 示范动作 + 三个 L1 动作 + ES 失败账重放 + 超时关单扫描；盘上文件实读）。"""
     assert ops_actions.enabled_action_names() == frozenset(_ENABLED)
     assert len(ops_actions.load_actions()) == 19
 
