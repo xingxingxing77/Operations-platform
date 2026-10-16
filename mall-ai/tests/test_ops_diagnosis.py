@@ -729,11 +729,13 @@ class RoleQueueExecutor:
     def __init__(self, queues: dict) -> None:
         self.queues = {k: list(v) for k, v in queues.items()}
         self.calls: list[str] = []
+        self.messages: list[tuple[str, list[dict]]] = []   # (角色, 那一发的 messages)；判据查话术内容用
 
     async def __call__(self, messages):
         system = messages[0]["content"]
         role = next((r for r, marker in _ROLE_MARKERS if marker in system), "?")
         self.calls.append(role)
+        self.messages.append((role, messages))
         queue = self.queues.get(role)
         if not queue:
             raise AssertionError(f"角色 {role} 无更多响应（calls={self.calls}）")
@@ -1079,6 +1081,32 @@ async def test_graph_load_incident_failure_fails_loud():
     h = _Harness({"coordinator": []}, load_incident=lambda run_id: None)
     with pytest.raises(RuntimeError):
         await h.run()
+
+
+async def test_analyst_receives_evidence_content_digest():
+    """🔴 MO-M7o（7f-G 甲）：分析节点必须看到证据**内容**（`id → 事实`）**与动作白名单**。
+
+    缺口（端到端 run 11 首次定位）：分析节点原只吃各域 `investigations`（含整数 `evidence_ids`，
+    **不含证据内容**）⇒ 通道 `TRADE_SUCCESS` 那条事实就在证据里、分析师却说「未获取支付回调凭证」
+    ⇒ 5 假设全 `unknown` ⇒ `recommended_action=null` ⇒ 草稿空。本格钉住「证据内容 + 动作白名单进分析话术」。
+    """
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("b-inv", "B"))],
+        "B": [_req(("active_pay_query", {"order_sn": "SO-G-1"})),
+              lambda: _final_doc("B", log.ids_for("B")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("B")[0]])])],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log)
+    await h.run()
+    analyst = [m for r, m in h.executor.messages if r == "analyst"]
+    assert analyst, "分析师未被调用（夹具前提）"
+    text = "\n".join(m["content"] for m in analyst[0])
+    assert "各域调查结果" in text                        # 阳性对照：原有那半仍在
+    assert "可用证据" in text                            # 本批新增的证据内容摘要段
+    assert "TRADE_SUCCESS" in text                      # 证据**事实**（pay 查单 payload）；原话术不出现
+    assert str(log.ids_for("B")[0]) in text             # 证据 id 也在（供 findings 引用）
+    assert "可用动作" in text and "reconcile_order_payment" in text   # 动作白名单也下发（原分析师段没有）
 
 
 # ===========================================================================

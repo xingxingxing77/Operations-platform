@@ -144,6 +144,25 @@ def _incident_facts(incident: Mapping[str, Any]) -> dict:
             if incident.get(key) is not None}
 
 
+#: 进分析话术的证据摘要行数上限（防上下文膨胀）
+ANALYST_EVIDENCE_MAX_ROWS = 40
+
+
+def _evidence_digest(evidence_log) -> list[dict]:
+    """证据账 → 分析节点可见的「`id → 事实`」摘要（🔴 MO-M7o · 7f-G 甲）。
+
+    原型缺口：分析节点只吃各域 findings 的整数 `evidence_ids`、**看不到证据内容** ⇒ 通道
+    `TRADE_SUCCESS` 这类事实拿不到 ⇒ 假设无从支撑 ⇒ `recommended_action=null`。本函数把证据行的
+    `domain/source_type/reference_id/payload` 一并带进话术（⛔ 不改分析师输出契约与提示词语义）。
+    """
+    rows = evidence_log.rows_by_id()
+    return [{"evidence_id": eid, "domain": rows[eid].get("domain"),
+             "source_type": rows[eid].get("source_type"),
+             "reference_id": rows[eid].get("reference_id"),
+             "fact": rows[eid].get("payload")}
+            for eid in sorted(rows)[:ANALYST_EVIDENCE_MAX_ROWS]]
+
+
 def _parse_task_plan(raw: str) -> ops_state.TaskPlan | None:
     """逐候选试校验：第一个过 TaskPlan 的即用（json_extract 口径）。"""
     for candidate in json_extract.iter_candidates(raw or ""):
@@ -321,6 +340,13 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                                                    ensure_ascii=False, default=str)
                 + "\n各域调查结果：" + json.dumps(state.get("investigations", []), ensure_ascii=False,
                                                  default=str)
+                # 🔴 MO-M7o（7f-G 甲）：证据**内容**一并进话术（原先只有整数 evidence_ids）
+                + "\n可用证据（id → 事实；findings 只能引用这些 id）："
+                + json.dumps(_evidence_digest(evidence_log), ensure_ascii=False, default=str)
+                # 🔴 MO-M7o（7f-G 甲）：动作白名单也下发 —— 提示词要求「recommended_action 只能取给定
+                # 白名单」，但此前从未真的给过（规划师那段有、分析师这段漏了）⇒ 模型只能给 null
+                + "\n可用动作（白名单，recommended_action 只能取其中之一或 null）："
+                + ", ".join(sorted(allowed))
                 + "\n假设清单（05 §4）：" + json.dumps(ops_state.SCENARIO_A_HYPOTHESES, ensure_ascii=False)
                 + f"\n当前补查轮次：{rounds}/{MAX_FOLLOWUP_ROUNDS}")))
         except ops_state.BudgetExhausted:
