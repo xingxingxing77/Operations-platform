@@ -2,7 +2,9 @@ package com.dev.mall.portal.service.refund;
 
 import com.alibaba.fastjson.JSONObject;
 import com.alipay.api.AlipayClient;
+import com.alipay.api.request.AlipayTradeFastpayRefundQueryRequest;
 import com.alipay.api.request.AlipayTradeRefundRequest;
+import com.alipay.api.response.AlipayTradeFastpayRefundQueryResponse;
 import com.alipay.api.response.AlipayTradeRefundResponse;
 import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.portal.config.AlipayConfig;
@@ -23,10 +25,13 @@ import java.util.Set;
  * 请求体三枚字段（{@code out_trade_no}/{@code out_request_no}/{@code refund_amount}）、
  * 成功判据只有 {@code response.isSuccess()} 一条、异常一律往上抛由调用方按「失败」落库且**不换幂等号**。
  *
- * <p>🔴 {@link #queryRefunded} 恒返回 {@code null}：支付宝侧的退款查询是另一个接口
- * （{@code alipay.trade.fastpay.refund.query}），本仓没有凭据、也就没有一手读数证明过它的返回形状
- * ⇒ 按接缝的约定「说不清」处理，服务侧会照原幂等号重发（通道自己按 {@code out_request_no} 去重，不会二次退钱）。
- * 接上真查询属**通道未验**清单里的一条，别把这句读成「已实现」。
+ * <p>🔴 {@link #queryRefunded} 自 <b>MO-D104-3a</b> 起接的是真接口 {@code alipay.trade.fastpay.refund.query}
+ * （接口名与响应字段名取自本仓实际依赖的那枚 jar：{@code alipay-sdk-java 4.40.630.ALL}，
+ * 由 {@code javap} 现证，⛔ 不是照博客抄的）。但它今天<b>仍然一行一手读数都没有</b>：三样凭据按用户口径不配、
+ * {@code alipay.refund.enabled} 保持 {@code false} ⇒ 可达路径只有单测 {@code AlipayRefundChannelQueryTest}（mock 出来的客户端），
+ * 所以<b>通道未验</b>这顶帽子没摘。决策表只认一个确定信号：{@code refund_status=REFUND_SUCCESS} 才答 {@code TRUE}，
+ * 其余（接口失败 / 没有该字段 / 别的值 / 调用异常）一律答「说不清」{@code null} ——
+ * 接口回 10000 只代表"这次查询成功了"，不代表退款成功（取证与两处二手出处见 {@code docs/api/payment-refund.md} §4.6）。
  *
  * <p><b>批297（A5）为什么给 {@link #ensureUsable()} 补了第二格</b>：原来这一句只回答「开关开了吗」，
  * 而开关是 {@code alipay.refund.enabled}、凭据是那四格配置 —— 两者**互相独立**，于是
@@ -55,6 +60,12 @@ public class AlipayRefundChannel implements RefundChannel {
      * 而"忘换占位符"恰恰是「给凭据即完工」那一步最容易撞的坑（改错了文件、只改了 dev 没改 prod）。
      */
     static final Set<String> REPO_PLACEHOLDERS = Set.of("CHANGE_ME", "your appId", "your alipayPublicKey", "your appPrivateKey");
+
+    /**
+     * 退款查询响应里唯一的成功值（逐值比，⛔ 不做 {@code contains} / 忽略大小写 —— 判据 ⑥ 钉的就是这条）。
+     * 🔴 这一格是<b>文档口径</b>不是一手读数：本仓无凭据，没拿过一次真响应证实它。
+     */
+    private static final String REFUND_STATUS_SUCCESS = "REFUND_SUCCESS";
 
     @Autowired
     private AlipayClient alipayClient;
@@ -138,8 +149,32 @@ public class AlipayRefundChannel implements RefundChannel {
 
     @Override
     public Boolean queryRefunded(RefundContext context) {
-        LOGGER.warn("支付宝退款查单未实现，按「说不清」处理 applyId:{} refundTradeNo:{}",
-                context.getApplyId(), context.getRefundTradeNo());
-        return null;
+        AlipayTradeFastpayRefundQueryRequest request = new AlipayTradeFastpayRefundQueryRequest();
+        JSONObject bizContent = new JSONObject();
+        // 🔴 两枚号必须与当初那次退款**逐字相同**：官方明写 out_request_no 换了照样回成功、但没有退款信息
+        bizContent.put("out_trade_no", context.getOrderSn());
+        bizContent.put("out_request_no", context.getRefundTradeNo());
+        request.setBizContent(bizContent.toString());
+        AlipayTradeFastpayRefundQueryResponse response;
+        try {
+            response = alipayClient.execute(request);
+        } catch (Exception e) {
+            // 查单本身没跑成 ⇒ 只是"问不出结果"，⛔ 不许把异常往上抛：那会把整条退款请求炸在服务侧那一跳
+            LOGGER.error("支付宝退款查单异常，按「说不清」处理 applyId:{} refundTradeNo:{} 异常类型:{}",
+                    context.getApplyId(), context.getRefundTradeNo(), e.getClass().getName(), e);
+            return null;
+        }
+        if (!response.isSuccess()) {
+            LOGGER.warn("支付宝退款查单接口未成功，按「说不清」处理 applyId:{} refundTradeNo:{} code:{} subCode:{} subMsg:{}",
+                    context.getApplyId(), context.getRefundTradeNo(), response.getCode(),
+                    response.getSubCode(), response.getSubMsg());
+            return null;
+        }
+        // 🔴 接口成功 ≠ 退款成功：只有 refund_status 逐值等于 REFUND_SUCCESS 才答 TRUE，其余一律 null
+        boolean confirmed = REFUND_STATUS_SUCCESS.equals(response.getRefundStatus());
+        LOGGER.warn("【通道未验】支付宝退款查单读数 applyId:{} refundTradeNo:{} refundStatus:{} 通道侧退款金额:{} 判定:{}",
+                context.getApplyId(), context.getRefundTradeNo(), response.getRefundStatus(),
+                response.getRefundAmount(), confirmed ? "已退成功" : "说不清");
+        return confirmed ? Boolean.TRUE : null;
     }
 }
