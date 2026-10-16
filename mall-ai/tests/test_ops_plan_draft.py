@@ -99,6 +99,21 @@ def test_draft_spec_refuses_unregistered_and_disabled_actions():
     assert ops_actions.draft_spec("run_timeout_cancel_sweep") is None
 
 
+def test_reconcile_action_params_contract_declares_amount():
+    """🔴 MO-M7r（7f-J）判据：`reconcile_order_payment` 的 params 契约必须声明 `amount`。
+
+    缺口（端到端 run 15 首次定位）：`plan.params` 只有 `order_id`、缺 `amount` ⇒ portal
+    `OpsReconcileServiceImpl.readAmount` 读冻结快照的 `amount` 得空 ⇒ `new BigDecimal(null)` 抛/比不齐
+    ⇒ 拒执 409 ⇒ 执行 `NOT_EFFECTIVE`。而注册表 `params_schema.fields` 原先只声明 `order_id` ⇒
+    7f-H 的注入缝（`_render_actions`）也不会把它带给规划师。
+    """
+    fields = ops_actions.action_param_map()["reconcile_order_payment"]
+    names = [str(f.get("name")) for f in fields]
+    assert names[:2] == ["order_id", "amount"], f"契约缺 amount：{names}"
+    amounts = [f for f in fields if f.get("name") == "amount"]
+    assert amounts[0].get("required") is True and amounts[0].get("type") == "decimal"
+
+
 class _DraftSpy:
     """假 runtime 的起草口：记账 + 可指定返回值/异常（与真实 adapter 同形）。"""
 

@@ -43,7 +43,7 @@ actions:
     target_object: "oms_order.id（单订单）"
     params_schema:
       schema_version: 1
-      fields: [ {name: order_id, type: int, min: 1, required: true} ]
+      fields: [ {name: order_id, type: int, min: 1, required: true}, {name: amount, type: decimal, scale: 2, required: true} ]
     risk_level: 2
     idempotency_scope: "order:{order_id}:reconcile_payment"
     preconditions: ["订单存在且 delete_status=0", "status=0（待付款）", "通道查单 TRADE_SUCCESS", "通道金额 == pay_amount（逐分）", "事实有效期 ≤60s（锁后 CAS 前再查）"]

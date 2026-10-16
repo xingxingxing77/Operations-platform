@@ -163,10 +163,16 @@ class ActionRegistryIT {
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.name").value("reconcile_order_payment"))
                 .andExpect(jsonPath("$.data.schema_version").value(1))
-                .andExpect(jsonPath("$.data.fields.length()").value(1))
+                .andExpect(jsonPath("$.data.fields.length()").value(2))
                 .andExpect(jsonPath("$.data.fields[0].name").value("order_id"))
                 .andExpect(jsonPath("$.data.fields[0].type").value("int"))
                 .andExpect(jsonPath("$.data.fields[0].required").value(true))
+                // 🔴 MO-M7r（7f-J）：契约补 `amount`（portal `OpsReconcileServiceImpl.readAmount` 读冻结快照的它；
+                //    端到端 run 15 执行 `NOT_EFFECTIVE` 的根因即计划 params 缺它）
+                .andExpect(jsonPath("$.data.fields[1].name").value("amount"))
+                .andExpect(jsonPath("$.data.fields[1].type").value("decimal"))
+                .andExpect(jsonPath("$.data.fields[1].scale").value(2))
+                .andExpect(jsonPath("$.data.fields[1].required").value(true))
                 .andExpect(jsonPath("$.data.preconditions.length()").value(5))
                 .andReturn();
         JsonNode data = MAPPER.readTree(r.getResponse().getContentAsString(StandardCharsets.UTF_8)).get("data");
