@@ -359,6 +359,43 @@ class OpsDiagnosisIT {
         assertThat(gate.havingValue()).isEqualTo("true");
     }
 
+    // ------------------------------------------------------------------ ⑩⑪（MO-M7h · 7f-B）
+    @Test
+    @DisplayName("受理诊断 ⇒ incident OPEN(1)→IN_PROGRESS(2)（03 §4.1「系统·建 run 时」）")
+    void diagnoseAdvancesIncidentFromOpenToInProgress() throws Exception {
+        seedIncident();
+        assertThat(scalar("SELECT status FROM ops_incident WHERE id = " + INCIDENT_ID))
+                .as("前置：夹具是 OPEN(1)").isEqualTo(1);
+
+        mockMvc.perform(post("/ops/incidents/" + INCIDENT_NO + "/diagnose"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.data.status").value("QUEUED"));
+
+        assertThat(scalar("SELECT status FROM ops_incident WHERE id = " + INCIDENT_ID))
+                .as("🔴 受理诊断 ⇒ incident 1→2（消掉工装代填；precheck 要求 ∈{2,3} 才过得去）").isEqualTo(2);
+        assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE incident_id = " + INCIDENT_ID))
+                .as("审计仍恰一行：§4.1 该行 原子性=否、不要求单独审计行").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("负向：incident 已 IN_PROGRESS(2) 或终态 ⇒ 受理诊断⛔ 不改状态（条件更新只从 OPEN 推）")
+    void diagnoseDoesNotMoveNonOpenIncident() throws Exception {
+        // (a) 已 IN_PROGRESS(2)：条件更新命中 0 行
+        seedIncident();
+        update("UPDATE ops_incident SET status = 2 WHERE id = " + INCIDENT_ID);
+        mockMvc.perform(post("/ops/incidents/" + INCIDENT_NO + "/diagnose")).andExpect(status().isAccepted());
+        assertThat(scalar("SELECT status FROM ops_incident WHERE id = " + INCIDENT_ID))
+                .as("已 IN_PROGRESS ⇒ 保持 2（⛔ 不回退、不重复推）").isEqualTo(2);
+
+        // (b) 终态 RESOLVED(4) 被误触发：⛔ 不许把它改回 2（重造夹具以走「建 run」那条路而不是去重早返回）
+        removeFixtures();
+        seedIncident();
+        update("UPDATE ops_incident SET status = 4, resolved_at = NOW() WHERE id = " + INCIDENT_ID);
+        mockMvc.perform(post("/ops/incidents/" + INCIDENT_NO + "/diagnose")).andExpect(status().isAccepted());
+        assertThat(scalar("SELECT status FROM ops_incident WHERE id = " + INCIDENT_ID))
+                .as("终态 RESOLVED(4) ⛔ 不被覆盖成 2").isEqualTo(4);
+    }
+
     // ------------------------------------------------------------------ helpers
     private static JsonNode dataOf(MvcResult result) throws Exception {
         JsonNode root = MAPPER.readTree(result.getResponse().getContentAsString());

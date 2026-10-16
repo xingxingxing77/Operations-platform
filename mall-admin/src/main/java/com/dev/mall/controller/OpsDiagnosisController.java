@@ -138,6 +138,7 @@ public class OpsDiagnosisController {
             try {
                 long runId = insertRun(c, incidentId);
                 insertCreateAudit(c, incidentId, incidentNo, runId);
+                advanceIncidentToInProgress(c, incidentId);
                 c.commit();
                 return accepted(Map.of("id", runId, "status", 1));
             } catch (SQLIntegrityConstraintViolationException dup) {
@@ -153,6 +154,22 @@ public class OpsDiagnosisController {
             }
         } catch (SQLException e) {
             return ResponseEntity.ok(CommonResult.failed("WRITE_FAILED：" + e.getMessage()));
+        }
+    }
+
+    /**
+     * 03 §4.1 `incident OPEN(1)→IN_PROGRESS(2)`：触发者 = **系统（建 run 时）**、守卫 = run 已创建、
+     * 原子性 = 否（本实现与建 run 同事务 —— 比「否」更严的一档，回滚时状态一并回退）。
+     *
+     * <p>条件更新 ⇒ **只从 OPEN 推**：incident 已 2/3/4/5 一律命中 0 行不改（重复/并发来的第二次天然 no-op），
+     * ⛔ 不覆盖终态、⛔ 不回退。该行在 §4.1 里**没有**要求单独审计行（`ops_audit_event.action` 枚举里也没有
+     * TRANSITION）——建 run 那条 CREATE 审计的 `detail.trigger` 已把「谁触发」记全。
+     */
+    private void advanceIncidentToInProgress(Connection c, long incidentId) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(
+                "UPDATE ops_incident SET status = 2 WHERE id = ? AND status = 1")) {
+            ps.setLong(1, incidentId);
+            ps.executeUpdate();
         }
     }
 
