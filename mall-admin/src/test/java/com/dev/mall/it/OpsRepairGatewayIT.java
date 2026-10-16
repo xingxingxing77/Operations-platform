@@ -105,6 +105,11 @@ class OpsRepairGatewayIT {
     private static final String ACTION_ES_SYNC = "replay_es_sync_failure";
     /** 卡 M11 第五件（A-3）：**批量**动作 `run_timeout_cancel_sweep`（执行口 = portal 的受控 internal 口）。 */
     private static final String ACTION_SWEEP = "run_timeout_cancel_sweep";
+    /** C-1（MO-M11-6b / D104-1）：库存锁定账修复，判定集 L1/E，L2（需审批）。 */
+    private static final String ACTION_LEDGER = "reconcile_stock_lock_ledger";
+    /** 夹具专用号段（⛔ 不撞 98/102 两枚证据行，也不撞 seedOrder() 那一段）。 */
+    private static final long LEDGER_SKU = 990_201L;
+    private static final long LEDGER_ORDER = 990_301L;
     /** MO-M10c 反证锚点：注册表里 `enabled=false`（`status=needs_guard`）的动作。 */
     private static final String ACTION_DISABLED = "reconcile_receive_status";
     /** MO-M10c 反证锚点：不在 `document/ops/actions.yaml` 里的动作名（注册 ≠ 允许执行）。 */
@@ -1313,6 +1318,106 @@ class OpsRepairGatewayIT {
         }
     }
 
+    /**
+     * 组19（C-1 {@code reconcile_stock_lock_ledger}，MO-M11-6b / D104-1）三腿：
+     * <ul>
+     *   <li>(a) <b>阳性</b>：造一枚真偏差的 SKU ⇒ 走「批准 → 执行」真链 ⇒ execution VERIFIED、账面被修成
+     *       Σ在途、判定集恰为 L1/E 且两格都 pass；外加 🔴 <b>目标主键冻结</b>那一格 —— 证明
+     *       {@code params.sku_id} 真流到了执行口并冻结进 {@code execution.order_id}（与 C-2 的
+     *       {@code relation_id} 同族），没有这一格「网关把 sku_id 弄丢」是读不出来的。</li>
+     *   <li>(b) <b>L1 单独承重</b>：桩回 200 信封但不写库 ⇒ L1 fail / E pass ⇒ FAILED。</li>
+     *   <li>(c) <b>E 承重</b>：桩在修好目标行的同时把证据行 98 洗成 0（正是「摘掉 SQL 里
+     *       {@code id NOT IN (98,102)}」之后的失效形状）⇒ L1 pass / E fail ⇒ FAILED。
+     *       ⛔ 这一腿用完必须把 98 还原成 -24（那是 AGENTS.md §2 的一手证据，⛔ 留在库外就是毁证）。</li>
+     * </ul>
+     */
+    @Test
+    @DisplayName("组19 C-1 锁定账：L1 重算相等 + 证据行未触碰 + sku_id 冻结到执行口；桩不写库⇒L1承重；桩洗98⇒E承重")
+    void stockLockLedgerJudgesRecomputedInflightAndEvidenceRows() {
+        // ---------------- (a) 阳性：真偏差 ⇒ 真链修好
+        seedLedgerSku(LEDGER_SKU, 7, 2);
+        assertThat(scalarLong("SELECT IFNULL(lock_stock,0) FROM pms_sku_stock WHERE id=" + LEDGER_SKU))
+                .as("前置：偏差真在（7 ≠ Σ在途 2），否则 L1 是恒真的绿").isEqualTo(7);
+        long incA = seedIncident();
+        long planA = seedLedgerPlan(incA, 2, LEDGER_SKU);
+        driveToApproved(planA, "human:ops-A");
+        int callsA = portal.calls.get();
+        OpsRepairGateway.Outcome outA = gateway.execute(planA, 1, validPrecheck(planA, 1),
+                "actor-19a", "idem-19a", "req-19a");
+        assertThat(outA.code).as("L2 需审批档：APPROVED(4) 后受理 202").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(outA.executionStatus).as("终态 VERIFIED(4)").isEqualTo(OpsRepairGateway.EXEC_VERIFIED);
+        assertThat(portal.calls.get()).as("阳性对照：执行口恰调一次").isEqualTo(callsA + 1);
+        assertThat(scalarLong("SELECT IFNULL(lock_stock,0) FROM pms_sku_stock WHERE id=" + LEDGER_SKU))
+                .as("账面已被修成 Σ在途（2）").isEqualTo(2);
+        assertThat(scalarLong("SELECT order_id FROM ops_repair_execution WHERE id=" + outA.executionId))
+                .as("🔴 目标主键冻结：params.sku_id 落进 execution.order_id（丢了这一格＝网关没把 sku 送到口上）")
+                .isEqualTo(LEDGER_SKU);
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planA))
+                .as("计划 RESOLVED(7)").isEqualTo(7);
+        assertThat(scalarLong("SELECT status FROM ops_incident WHERE id=" + incA))
+                .as("incident RESOLVED(4)").isEqualTo(4);
+        OpsRepairVerifier.Result vrA = verifier.verifyForAction(ACTION_LEDGER, LEDGER_SKU, outA.executionId,
+                planA + ":" + ACTION_LEDGER + ":1");
+        assertThat(vrA.conclusion).as("按动作分派 ⇒ VERIFIED").isEqualTo(OpsRepairVerifier.VERIFIED);
+        assertThat(vrA.readings).extracting(r -> r.invariantId).as("判定集恰为 L1/E").containsExactly("L1", "E");
+        assertThat(vrA.readings).as("两条都 pass").allMatch(r -> "pass".equals(r.pass));
+
+        // ---------------- (b) L1 单独承重：桩不写库 ⇒ 偏差原样在 ⇒ L1 fail / E pass
+        seedLedgerSku(LEDGER_SKU, 9, 3);
+        long planB = seedLedgerPlan(seedIncident(), 2, LEDGER_SKU);
+        driveToApproved(planB, "human:ops-B");
+        portal.ledgerNoEffect = true;
+        try {
+            OpsRepairGateway.Outcome outB = gateway.execute(planB, 1, validPrecheck(planB, 1),
+                    "actor-19b", "idem-19b", "req-19b");
+            assertThat(outB.code).as("受理仍 202（受理 ≠ 修好）").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+            assertThat(outB.executionStatus).as("L1 未过 ⇒ FAILED(5)").isEqualTo(OpsRepairGateway.EXEC_FAILED);
+            assertThat(readExec(outB.executionId, "outcome_code")).as("结果码 NOT_EFFECTIVE").isEqualTo("NOT_EFFECTIVE");
+            assertThat(scalarLong("SELECT IFNULL(lock_stock,0) FROM pms_sku_stock WHERE id=" + LEDGER_SKU))
+                    .as("桩没写库 ⇒ 账面仍是 9").isEqualTo(9);
+            OpsRepairVerifier.Result vrB = verifier.verifyForAction(ACTION_LEDGER, LEDGER_SKU, outB.executionId,
+                    planB + ":" + ACTION_LEDGER + ":1");
+            assertThat(vrB.conclusion).as("L1 判 fail 是这一格红的原因").isEqualTo(OpsRepairVerifier.FAILED);
+            assertThat(vrB.readings).as("L1 fail / E pass（L1 单独承重）")
+                    .anyMatch(r -> "L1".equals(r.invariantId) && "fail".equals(r.pass));
+            assertThat(vrB.readings).as("证据行没被动 ⇒ E 仍 pass（证明红的是 L1 那一格）")
+                    .anyMatch(r -> "E".equals(r.invariantId) && "pass".equals(r.pass));
+            assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planB))
+                    .as("计划 FAILED(8)").isEqualTo(8);
+        } finally {
+            portal.ledgerNoEffect = false;
+        }
+
+        // ---------------- (c) E 承重：桩把证据行 98 洗成 0 ⇒ L1 pass / E fail
+        seedLedgerSku(LEDGER_SKU, 5, 4);
+        long planC = seedLedgerPlan(seedIncident(), 2, LEDGER_SKU);
+        driveToApproved(planC, "human:ops-C");
+        portal.ledgerWashesEvidence = true;
+        try {
+            OpsRepairGateway.Outcome outC = gateway.execute(planC, 1, validPrecheck(planC, 1),
+                    "actor-19c", "idem-19c", "req-19c");
+            assertThat(outC.executionStatus).as("目标行修好了（L1 pass），但证据行被洗 ⇒ E 承重 ⇒ FAILED(5)")
+                    .isEqualTo(OpsRepairGateway.EXEC_FAILED);
+            assertThat(scalarLong("SELECT IFNULL(lock_stock,0) FROM pms_sku_stock WHERE id=" + LEDGER_SKU))
+                    .as("L1 那一侧确实是过的（账面 = Σ在途 4）—— 否则这一腿红得没有归属").isEqualTo(4);
+            OpsRepairVerifier.Result vrC = verifier.verifyForAction(ACTION_LEDGER, LEDGER_SKU, outC.executionId,
+                    planC + ":" + ACTION_LEDGER + ":1");
+            assertThat(vrC.conclusion).as("E 判 fail ⇒ FAILED").isEqualTo(OpsRepairVerifier.FAILED);
+            assertThat(vrC.readings).as("L1 pass / E fail").anyMatch(r -> "L1".equals(r.invariantId)
+                    && "pass".equals(r.pass));
+            assertThat(vrC.readings).anyMatch(r -> "E".equals(r.invariantId) && "fail".equals(r.pass));
+        } finally {
+            portal.ledgerWashesEvidence = false;
+            // 🔴 毁证还原：98 的 -24 是 AGENTS.md §2 的一手证据，⛔ 不许留在测试造成的状态里
+            update("UPDATE pms_sku_stock SET lock_stock = -24 WHERE id = 98");
+            assertThat(scalarLong("SELECT IFNULL(lock_stock,0) FROM pms_sku_stock WHERE id = 98"))
+                    .as("还原自证：98 必须逐字回到 -24").isEqualTo(-24);
+        }
+        update("DELETE FROM oms_order_item WHERE order_id = " + LEDGER_ORDER,
+                "DELETE FROM oms_order WHERE id = " + LEDGER_ORDER,
+                "DELETE FROM pms_sku_stock WHERE id = " + LEDGER_SKU);
+    }
+
     /** 组 9/组 10 共用工装：把一枚合成响应交给**生产** {@code ErrorDecoder} 解码。 */
     private static Exception decodePortalResponse(int status, String body) {
         feign.Request request = feign.Request.create(feign.Request.HttpMethod.POST,
@@ -1353,6 +1458,10 @@ class OpsRepairGatewayIT {
         volatile boolean sweepNoEffect = false;
         /** 组 18 阳性对照：把网关下发的冻结 `batch_limit` 记下来（证明注册表声明的参数真的流到了执行口）。 */
         volatile Long lastBatchLimit = null;
+        /** 组19(b)：回 200 信封但 ⛔ 不写库 ⇒ 让 L1 单独承重。 */
+        volatile boolean ledgerNoEffect = false;
+        /** 组19(c)：把证据行 98 洗成 0（模拟「摘掉 SQL 里 id NOT IN (98,102)」的失效形状）⇒ 让 E 承重。 */
+        volatile boolean ledgerWashesEvidence = false;
 
         StubPortal(DataSource ds) {
             this.ds = ds;
@@ -1425,6 +1534,33 @@ class OpsRepairGatewayIT {
             }
             int closed = closeOverdueOrders(limit);
             return envelope(200, "SWEEPED", "桩：已关闭 " + closed + " 单");
+        }
+
+        /**
+         * 锁定账修复执行口（组19，C-1）：与 portal 侧等价 —— 按 Σ在途 重算后回写 {@code lock_stock}。
+         * 🔴 目标值 ⛔ 不从请求体取（注册表 params_schema 就只有 sku_id）：桩也走「重算」这条路，
+         *    否则这一格验的是「网关把请求体转抄进库」，不是「账面被修成应然值」。
+         *    Σ在途 谓词与 portal/只读口逐字同源（status=0 AND delete_status=0）。
+         */
+        @Override
+        public Map<String, Object> stockLockLedger(String idempotencyKey, Map<String, Object> request) {
+            calls.incrementAndGet();
+            Object rawSku = request.get("sku_id");
+            if (rawSku == null) {
+                return envelope(409, "PRECONDITION_FAILED", "桩：body 里没有 sku_id");
+            }
+            long sku = ((Number) rawSku).longValue();
+            if (ledgerNoEffect) {
+                return envelope(200, "RECONCILED", "桩：回 200 信封但未写库");
+            }
+            long inflight = scalarLong("SELECT IFNULL(SUM(i.product_quantity), 0) FROM oms_order_item i"
+                    + " JOIN oms_order o ON o.id = i.order_id"
+                    + " WHERE o.status = 0 AND IFNULL(o.delete_status, 0) = 0 AND i.product_sku_id = " + sku);
+            update("UPDATE pms_sku_stock SET lock_stock = " + inflight + " WHERE id = " + sku);
+            if (ledgerWashesEvidence) {
+                update("UPDATE pms_sku_stock SET lock_stock = 0 WHERE id = 98");
+            }
+            return envelope(200, "RECONCILED", "桩：锁定账已按 Σ在途 重算（" + inflight + "）");
         }
 
         private int closeOverdueOrders(Long limit) {
@@ -1757,6 +1893,37 @@ class OpsRepairGatewayIT {
         return insertReturningId("INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,"
                 + "risk_level,reason,created_by) VALUES(" + incidentId + ",1,'" + ACTION_SWEEP + "',"
                 + "'{\"backlog\":true}'," + q(params) + "," + riskLevel + ",'IT-M11-SWEEP','agent')");
+    }
+
+    /**
+     * 造一枚**真偏差**的 SKU：账面 {@code lock_stock} 写成一个不等于 Σ在途的数，再按 {@code inflightQty}
+     * 造一张待付款未删除的订单 + 一条指向它的行。⛔ 不动 98/102（那是证据行）。
+     */
+    private static void seedLedgerSku(long sku, int lockStock, int inflightQty) {
+        update("DELETE FROM oms_order_item WHERE order_id = " + LEDGER_ORDER,
+                "DELETE FROM oms_order WHERE id = " + LEDGER_ORDER,
+                "DELETE FROM pms_sku_stock WHERE id = " + sku);
+        insertReturningId("INSERT INTO pms_sku_stock(id,product_id,sku_code,price,stock,lock_stock)"
+                + " VALUES(" + sku + ",27,'IT-M11-6B-" + sku + "',99.00,100," + lockStock + ")");
+        if (inflightQty > 0) {
+            insertReturningId("INSERT INTO oms_order(id,member_id,order_sn,create_time,status,pay_type,order_type,"
+                    + "source_type,total_amount,pay_amount,confirm_status,delete_status,receiver_name,"
+                    + "receiver_phone,integration,growth) VALUES(" + LEDGER_ORDER + ",990301," + LEDGER_ORDER
+                    + ",NOW() - INTERVAL 1 HOUR,0,2,0,1,9900,9900,0,0,'IT-M11-6B','19900000005',0,0)");
+            insertReturningId("INSERT INTO oms_order_item(order_id,order_sn,product_id,product_sku_id,"
+                    + "product_quantity,product_name,product_price,product_sku_code) VALUES(" + LEDGER_ORDER
+                    + "," + LEDGER_ORDER + "," + sku + "," + sku + "," + inflightQty
+                    + ",'IT-M11-6B 商品',99.00,'IT-M11-6B-" + sku + "')");
+        }
+    }
+
+    /** C-1 的计划：params 只有 {@code sku_id}（注册表 params_schema 声明的就这一枚，⛔ 不塞目标值）。 */
+    private static long seedLedgerPlan(long incidentId, int riskLevel, long sku) {
+        String params = "{\"sku_id\":" + sku + "}";
+        return insertReturningId("INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,"
+                + "risk_level,reason,created_by) VALUES(" + incidentId + ",1,'" + ACTION_LEDGER + "',"
+                + "'{\"lock_ledger_mismatch\":true}'," + q(params) + "," + riskLevel
+                + ",'IT-M11-6B','agent')");
     }
 
     /** 当前「应超时未关」单数（与验证器 W1 同谓词；用例侧复核读数，⛔ 不替代判定集）。 */

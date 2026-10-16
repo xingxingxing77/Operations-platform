@@ -114,6 +114,69 @@ public class InternalOpsReconcileController {
         }
     }
 
+    /**
+     * 库存锁定账修复（受控执行，内部接口；L2 动作 {@code reconcile_stock_lock_ledger}，MO-M11-6b / D104-1）。
+     *
+     * <pre>
+     * POST /internal/ops/reconcile/stock-lock-ledger
+     * Headers: X-Mall-Internal-Token（/internal/** 前缀门，本类不自建第二套凭据）
+     * body { "sku_id":110 }
+     * → 200 {code:200, data:{result:"RECONCILED|ALREADY_CONSISTENT", sku_id, lock_stock_before, inflight, updated_rows, outcome_code}}
+     * → 409 {code:"EVIDENCE_ROW_PROTECTED|CONCURRENT_STATE_CHANGE|PRECONDITION_FAILED", …}
+     * → 404 {code:"SKU_NOT_FOUND", …}
+     * </pre>
+     *
+     * <p>🔴 目标值 ⛔ 不由请求体给：体里只有 {@code sku_id}（注册表 {@code params_schema} 声明的就这一枚），
+     * 要写成多少由服务层按 Σ在途 重算。「运维指定一个数」在这个口上没有入口 —— 那正是 8.51 把写口卡住的原因。
+     *
+     * <p>🟠 偏离（记账，同 {@code timeoutCancelSweep} 那一族）：本动作目标是 **sku 行**不是订单 ⇒ ⛔ 不套
+     * 订单粒度的 {@code ops_lock_execution_auth}（该过程入参含 {@code p_order_id} 且逐项核对，批量/非订单粒度
+     * 目标套不上）。受控 = {@code /internal/**} 前缀门 + 整类 {@code mall.ops.enabled} 门控 + SQL 里的证据行硬拒。
+     */
+    @Operation(summary = "库存锁定账修复（受控执行，内部接口；L2 动作 reconcile_stock_lock_ledger）")
+    @RequestMapping(value = "/stock-lock-ledger", method = RequestMethod.POST)
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> stockLockLedger(
+            @RequestBody(required = false) Map<String, Object> body) {
+        try {
+            OpsReconcileService.StockLockOutcome out =
+                    opsReconcileService.reconcileStockLockLedger(readSkuId(body));
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("result", out.result);
+            data.put("sku_id", out.skuId);
+            data.put("lock_stock_before", out.lockStockBefore);
+            data.put("inflight", out.inflight);
+            data.put("updated_rows", out.updatedRows);
+            data.put("outcome_code", out.outcomeCode);
+            return ResponseEntity.ok(envelope(200, "OK", data));
+        } catch (OpsReconcileServiceImpl.Rejected rejected) {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("code", rejected.code);
+            data.put("failed", rejected.failed == null ? new ArrayList<String>() : new ArrayList<>(rejected.failed));
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("message", rejected.getMessage());
+            data.put("detail", detail);
+            return ResponseEntity.status(rejected.httpStatus)
+                    .body(envelope(rejected.httpStatus, rejected.getMessage(), data));
+        }
+    }
+
+    /** 体里的 {@code sku_id} 只认整数；缺失/非整数一律交回服务层按「缺参」拒（⛔ 两处两套错误码）。 */
+    private static Long readSkuId(Map<String, Object> body) {
+        Object raw = body == null ? null : body.get("sku_id");
+        if (raw instanceof Number) {
+            return ((Number) raw).longValue();
+        }
+        if (raw != null) {
+            try {
+                return Long.valueOf(String.valueOf(raw).trim());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
     private static Map<String, Object> envelope(int code, String message, Object data) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("code", code);

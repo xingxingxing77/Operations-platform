@@ -72,6 +72,9 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
     /** `return_coupon_by_order`（L1）的写口：既有 `PortalCouponDao.returnUsedCouponByOrder`（条件写、天然幂等）。 */
     @Autowired
     private com.dev.mall.portal.dao.PortalCouponDao portalCouponDao;
+    /** `reconcile_stock_lock_ledger`（L2，MO-M11-6b）的三条 SQL：读现值 / 重算 Σ在途 / CAS 回写。 */
+    @Autowired
+    private com.dev.mall.portal.dao.PortalOrderDao portalOrderDao;
     @Autowired
     private TransactionTemplate transactionTemplate;
     /** 审计专用（**REQUIRES_NEW**）：拒绝路径要把审计留在库外于回滚（04 §B2「⛔ 拒绝≠丢审计」）。 */
@@ -227,6 +230,63 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         out.result = rows > 0 ? "RECONCILED" : "NOTHING_TO_RETURN";
         out.outcomeCode = out.result;
         LOGGER.warn("MallOps 券归还（order_id={}，改动 {} 行，execution_id={}）", orderId, rows, request.executionId);
+        return out;
+    }
+
+    /**
+     * MO-M11-6b（D104-1）：库存锁定账修复口的**执行体**。
+     *
+     * <p>三步 = 读现值 → 重算 Σ在途 → CAS 回写，全在**一个事务**里。⛔ 不在事务外算目标：那会给并发下单
+     * 留窗口（读到 5、期间有人锁走 2、我按 5 写回 = 凭空抹掉别人的在途量）。CAS 的 `expectCurrent`
+     * 用的正是本事务刚读到的那一档 ⇒ 中间被别的手法动过账面就 0 行 ⇒ 409，⛔ 拿旧值当成功。
+     *
+     * <p>🔴 现值已等于 Σ在途 ⇒ 不写、直接回 `ALREADY_CONSISTENT`（重复调用幂等；注册表
+     * `recovery_policy=escalate_human` 针对的是「真偏差」，不是「已一致」）。
+     */
+    @Override
+    public StockLockOutcome reconcileStockLockLedger(Long skuId) {
+        if (skuId == null) {
+            throw new Rejected(409, "PRECONDITION_FAILED", List.of("SKU_ID_REQUIRED"), "缺 sku_id");
+        }
+        if (skuId < 1) {
+            throw new Rejected(409, "PRECONDITION_FAILED", List.of("SKU_ID_INVALID"), "sku_id 必须 >= 1：" + skuId);
+        }
+        // 🔴 证据行第一道（AGENTS.md §2）：98 的 -24、102 的 -8 是改前无守卫 SQL 的一手证据。
+        //    SQL 的 WHERE 里还有第二道（PortalOrderDao.xml#casReconcileSkuLockStock）—— 这一道给调用方
+        //    看得懂的错误码，那一道给「以后的别的调用路径」兜底，⛔ 不许合并成一道。
+        if (skuId == 98L || skuId == 102L) {
+            throw new Rejected(409, "EVIDENCE_ROW_PROTECTED", List.of("PROTECTED_EVIDENCE_ROW"),
+                    "sku " + skuId + " 的 lock_stock 是一手证据值，本口按 AGENTS.md §2 硬拒");
+        }
+        return transactionTemplate.execute(status -> doReconcileStockLock(skuId));
+    }
+
+    private StockLockOutcome doReconcileStockLock(Long skuId) {
+        Integer current = portalOrderDao.selectSkuLockStock(skuId);
+        if (current == null) {
+            throw new Rejected(404, "SKU_NOT_FOUND", List.of("SKU_NOT_FOUND"), "SKU 不存在：" + skuId);
+        }
+        int inflight = portalOrderDao.selectSkuInflightQuantity(skuId);
+        StockLockOutcome out = new StockLockOutcome();
+        out.skuId = skuId;
+        out.lockStockBefore = current;
+        out.inflight = inflight;
+        if (current == inflight) {
+            out.result = "ALREADY_CONSISTENT";
+            out.outcomeCode = out.result;
+            out.updatedRows = 0;
+            return out;
+        }
+        int rows = portalOrderDao.casReconcileSkuLockStock(skuId, inflight, current);
+        if (rows == 0) {
+            // CAS 0 行 = 读现值之后账面又被动过（或本行是证据行——服务层已拦，这里是第二道兜底）
+            throw new Rejected(409, "CONCURRENT_STATE_CHANGE", List.of("CAS_ZERO_ROW"),
+                    "锁定账在读取后被改动，本次不回写：sku_id=" + skuId + "，读到 " + current + " 目标 " + inflight);
+        }
+        out.result = "RECONCILED";
+        out.outcomeCode = out.result;
+        out.updatedRows = rows;
+        LOGGER.warn("MallOps 锁定账回写（sku_id={}，{} → {}，Σ在途={}）", skuId, current, inflight, inflight);
         return out;
     }
 

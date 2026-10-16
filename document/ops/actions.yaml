@@ -213,14 +213,14 @@ actions:
     risk_level: 2
     idempotency_scope: "stock:{sku_id}:lock_ledger"
     preconditions: ["只读对账口报异常", "sku_id ∉ {98, 102}（证据行硬跳过）"]
-    lock_rule: "TODO(needs_api)：现仓无写口；需新写口 + 前后对账读数"
+    lock_rule: "单行 CAS：UPDATE pms_sku_stock SET lock_stock=<重算的 Σ在途> WHERE id=? AND id NOT IN (98,102) AND IFNULL(lock_stock,0)=<本事务刚读到的现值>；无跨行长事务。🟠 偏离（记账）：本动作无单订单目标 ⇒ ⛔ 不套 ops_lock_execution_auth（该过程入参含 p_order_id 且逐项核对），形制同 run_timeout_cancel_sweep；受控 = /internal/** 前缀门 + mall.ops.enabled 门控 + SQL 里的证据行硬拒"
     approval_required: true
     recovery_policy: "escalate_human"
     verifier: "重算值 == Σ在途单量；前后对账差值可复算；证据行未被触碰"
-    impl_ref: "只读 StockReconcileController#anomalies:43；写口 MISSING（M11 工单 11-6）"
-    enabled: false
-    status: awaiting_user
-    status_reason: "8.51 已拍：sku 98/102 硬跳过；其他异常行须另行授权 + 先固化证据"
+    impl_ref: "写口 InternalOpsReconcileController#stockLockLedger → OpsReconcileServiceImpl#reconcileStockLockLedger → PortalOrderDao.xml#casReconcileSkuLockStock（Σ在途 与只读口逐字同源）；只读 StockReconcileController#anomalies:43；网关执行器 OpsRepairGateway#buildExecutors（C-1）；判定集 L1/E OpsRepairVerifier#verifyStockLockLedger"
+    enabled: true
+    status: candidate
+    status_reason: "D104-1（用户 2026-10-17 D104 第 1 条授权）写半 MO-M11-6b 已落：目标值由写口按 Σ在途 重算（params 只有 sku_id，⛔ 运维指定数值）、证据行在 SQL WHERE 与服务层预检各一道硬拒、判定集 L1/E 三发制过该动作安全验收 ⇒ 翻 enabled。⚠️ 开发批 ⛔ 不执行现库净化：现库 110/229 两行的回写属运行期 ops 动作，归用户处置"
 
   - action_id: reconcile_order_stock_delta
     domain: C

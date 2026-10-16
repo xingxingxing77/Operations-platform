@@ -143,6 +143,12 @@ public class OpsRepairGateway implements ApplicationRunner {
      * `batch_limit`，`order_id`/`relation_id` 都抽不到（`execution.order_id` 落 NULL 是预期，⟦⛔ 报错⟧）。
      */
     private static final String ACTION_RUN_TIMEOUT_CANCEL_SWEEP = "run_timeout_cancel_sweep";
+    /**
+     * C-1（{@code reconcile_stock_lock_ledger}，MO-M11-6b / D104-1）：锁定账修复。目标主键在计划 params 里叫
+     * {@code sku_id}（= {@code pms_sku_stock.id）}，同样冻结进 {@code ops_repair_execution.order_id} 那一列
+     * （列名沿用，语义 = 目标对象主键，与 C-2 的 {@code relation_id} 同族）。
+     */
+    private static final String ACTION_RECONCILE_STOCK_LOCK_LEDGER = "reconcile_stock_lock_ledger";
 
     /**
      * 🔴 **异步动作**集合：这些动作的**执行口只入队就返回**，库侧终态由**别的线程**稍后落
@@ -291,6 +297,14 @@ public class OpsRepairGateway implements ApplicationRunner {
             request.put("batch_limit", parseLong(plan.get("batch_limit_raw")));
             return portalOpsClient.timeoutCancelSweep(serviceKey, request);
         });
+        // 🔴 C-1 `reconcile_stock_lock_ledger`（MO-M11-6b）：执行口在 portal（本类的 `/internal/ops/reconcile` 控制器），
+        //    体里 ⛔ 只有 `sku_id` —— 目标值由 portal 按 Σ在途 重算，网关不许代填（注册表 params_schema 就声明这一枚）。
+        //    成败一律读 body.code；409 EVIDENCE_ROW_PROTECTED 是「明确拒绝」⇒ 由解码器带回落 code 分支收口。
+        map.put(ACTION_RECONCILE_STOCK_LOCK_LEDGER, (planId, executionId, serviceKey, plan) -> {
+            Map<String, Object> request = new LinkedHashMap<>();
+            request.put("sku_id", parseLong(plan.get("sku_id_raw")));
+            return portalOpsClient.stockLockLedger(serviceKey, request);
+        });
         return map;
     }
 
@@ -371,11 +385,15 @@ public class OpsRepairGateway implements ApplicationRunner {
             final boolean l1Consistent = needApproval || riskLevel == 1;
             final String approvedBy = str(plan.get("approved_by"));
             final String approvedDigest = str(plan.get("approved_command_digest"));
-            // 冻结的目标主键：订单类动作取 params.order_id；秒杀类动作（C-2）取 params.relation_id。
-            // 🟠 两者的主键都冻结进 `ops_repair_execution.order_id` 列（列名沿用，语义 = 目标对象主键）。
+            // 冻结的目标主键：订单类动作取 params.order_id；秒杀类动作（C-2）取 params.relation_id；
+            // 锁定账动作（C-1，MO-M11-6b）取 params.sku_id。
+            // 🟠 三者的主键都冻结进 `ops_repair_execution.order_id` 列（列名沿用，语义 = 目标对象主键）。
             Long orderId = parseLong(plan.get("order_id_raw"));
             if (orderId == null) {
                 orderId = parseLong(plan.get("relation_id_raw"));
+            }
+            if (orderId == null) {
+                orderId = parseLong(plan.get("sku_id_raw"));
             }
             final long incidentId = number(plan.get("incident_id")).longValue();
             final String serviceKey = planId + ":" + action + ":1";
@@ -925,7 +943,8 @@ public class OpsRepairGateway implements ApplicationRunner {
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.currency')) AS currency_raw,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.relation_id')) AS relation_id_raw,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.limit')) AS limit_raw,"
-                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.batch_limit')) AS batch_limit_raw"
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.batch_limit')) AS batch_limit_raw,"
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.sku_id')) AS sku_id_raw"
                         + " FROM ops_repair_plan p WHERE p.id = ?")) {
             ps.setLong(1, planId);
             try (ResultSet rs = ps.executeQuery()) {

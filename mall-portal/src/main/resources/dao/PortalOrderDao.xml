@@ -112,4 +112,31 @@
           AND status IN (0, 1, 2, 3, 4)
         GROUP BY status
     </select>
+    <!-- MO-M11-6b（D104-1）库存锁定账修复口：三条语句 = 读现值 / 重算 Σ在途 / CAS 回写。
+         🔴 Σ在途 的谓词与 mall-admin 只读对账口（PmsSkuStockDao.xml#selectStockAnomalies 的派生表）逐字同源；
+            两处不同步 = 「只读口报的偏差」与「写口算的目标值」对不上，修一次账面脏一次。
+         🔴 证据行 sku 98(-24) / 102(-8) 在 UPDATE 的 WHERE 里硬拒（AGENTS.md §2 的证据保全）——
+            本口哪怕被别的调用路径复用也不许洗掉那两行。
+         IFNULL 不可省：这两列可空，NULL 参与 = 比较会因三值逻辑静默 0 行（看着像 CAS 失败）。 -->
+    <select id="selectSkuLockStock" resultType="java.lang.Integer">
+        SELECT IFNULL(lock_stock, 0)
+        FROM pms_sku_stock
+        WHERE id = #{skuId}
+    </select>
+
+    <select id="selectSkuInflightQuantity" resultType="int">
+        SELECT IFNULL(SUM(i.product_quantity), 0)
+        FROM oms_order_item i
+        JOIN oms_order o ON o.id = i.order_id
+        WHERE o.status = 0 AND IFNULL(o.delete_status, 0) = 0
+          AND i.product_sku_id = #{skuId}
+    </select>
+
+    <update id="casReconcileSkuLockStock">
+        UPDATE pms_sku_stock
+        SET lock_stock = #{target}
+        WHERE id = #{skuId}
+          AND id NOT IN (98, 102)
+          AND IFNULL(lock_stock, 0) = #{expectCurrent}
+    </update>
 </mapper>

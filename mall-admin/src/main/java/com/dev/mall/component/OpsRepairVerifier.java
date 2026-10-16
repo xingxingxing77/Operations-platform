@@ -49,6 +49,13 @@ public class OpsRepairVerifier {
     public static final String ACTION_RECONCILE_SECKILL_STOCK = "reconcile_seckill_stock";
     public static final String ACTION_REPLAY_ES_SYNC_FAILURE = "replay_es_sync_failure";
     public static final String ACTION_RUN_TIMEOUT_CANCEL_SWEEP = "run_timeout_cancel_sweep";
+    /** C-1（MO-M11-6b / D104-1）：库存锁定账修复，判定集 **L1/E**。 */
+    public static final String ACTION_RECONCILE_STOCK_LOCK_LEDGER = "reconcile_stock_lock_ledger";
+    /** 🔴 证据行（AGENTS.md §2）：这两行的 {@code lock_stock} 是改前无守卫 SQL 的一手证据，判定集 E 钉死其值。 */
+    static final long EVIDENCE_SKU_A = 98L;
+    static final int EVIDENCE_LOCK_A = -24;
+    static final long EVIDENCE_SKU_B = 102L;
+    static final int EVIDENCE_LOCK_B = -8;
 
     /** 单条不变量读数（{invariant_id, pass, actual}；与 execution.verify_result 的 JSON 形状对齐）。 */
     public static final class InvariantReading {
@@ -144,6 +151,27 @@ public class OpsRepairVerifier {
 
         /** W1 右读数：以 {@code boundary} 为界的「应超时未关」单数（0 = 该窗口已扫干净）。 */
         long overdueUnclosedOrderCount(Timestamp boundary) throws SQLException;
+
+        /**
+         * C-1（{@code reconcile_stock_lock_ledger}）的 L1 左读数：该 SKU 的 {@code lock_stock} 现值。
+         * 行不存在 ⇒ {@code null}（⇒ 上层 INCONCLUSIVE，⛔ 不把「读不到」当成「账面没问题」）。
+         */
+        Integer stockLockStock(long skuId) throws SQLException;
+
+        /**
+         * L1 右读数：**Σ在途**（该 SKU 名下未支付未删除订单行的量之和）。
+         * 🔴 由本验证器**独立重算**（裸 JDBC），⛔ 不复用 portal 的 DAO —— 两边共用一份 SQL 就等于「用被测件自证」：
+         * 写口口径写错时这里跟着错、判定集照样绿。谓词与 admin 只读对账口逐字同源
+         * （{@code status=0 AND IFNULL(delete_status,0)=0}，秒杀单同样落 oms_order/oms_order_item）。
+         */
+        long stockInflight(long skuId) throws SQLException;
+
+        /**
+         * E：证据行（sku 98 / 102）的 {@code lock_stock} 现值。行不存在 ⇒ {@code null} ⇒ INCONCLUSIVE。
+         * 🔴 钉**绝对值**而不是钉「仍是负数」：负值也会被别的手法改数，而这两行存在的意义就是那几个数
+         * （-24 / -8，AGENTS.md §2）—— 一旦被改动，证据就没了，判 FAILED 让人来看。
+         */
+        Integer protectedEvidenceLockStock(long skuId) throws SQLException;
     }
 
     private final Readings readings;
@@ -179,6 +207,9 @@ public class OpsRepairVerifier {
         }
         if (ACTION_RUN_TIMEOUT_CANCEL_SWEEP.equals(action)) {
             return verifyTimeoutCancelSweep(executionId);
+        }
+        if (ACTION_RECONCILE_STOCK_LOCK_LEDGER.equals(action)) {
+            return verifyStockLockLedger(targetId);
         }
         if (ACTION_RECONCILE_ORDER_PAYMENT.equals(action)) {
             return verifyOrderPayment(targetId, executionId, idempotencyKey);
@@ -420,6 +451,57 @@ public class OpsRepairVerifier {
         }
     }
 
+    /**
+     * 判定集 **L1/E**（库存锁定账修复，{@code reconcile_stock_lock_ledger}，L2；注册表 {@code verifier} =
+     * 「重算值 == Σ在途单量；前后对账差值可复算；证据行未被触碰」的**库侧可判形式**）。
+     *
+     * <p><b>L1 = 该 SKU 的 {@code lock_stock} 现在逐字等于 Σ在途</b>（本验证器独立重算，见
+     * {@link Readings#stockInflight(long)} 的理由）。🔴 并发下单会让这一格在「修复成功后、验证之前」红一次
+     * —— 方向是**保守**的（⛔ 不会假绿：真有偏差才红，误红由人工/下一轮处置），与 W1 的「一轮没扫完也算 FAILED」
+     * 同口径。
+     *
+     * <p><b>E = 证据行 sku 98/102 的 {@code lock_stock} 仍是 -24 / -8</b>。本动作按注册表 {@code preconditions}
+     * 必须硬拒这两行；把 E 放进判定集而不是只写在 SQL 注释里，是因为「摘掉 WHERE 里那道硬拒」这种失效
+     * ⛔ 靠 L1 一格根本测不出来（L1 看的是被修的那个 SKU）。
+     *
+     * <p>读不到行（SKU 不存在 / 证据行不在库里 / SQL 异常）⇒ INCONCLUSIVE（⛔ 不当通过、也不当失败）。
+     * 本动作是**非订单粒度**目标 ⇒ {@code targetId} 就是 {@code pms_sku_stock.id}（网关把 {@code params.sku_id}
+     * 冻结进 {@code execution.order_id} 那一列，与 C-2 的 {@code relation_id} 同族）。
+     */
+    private Result verifyStockLockLedger(long skuId) {
+        List<InvariantReading> rs = new ArrayList<>();
+        try {
+            Integer lock = readings.stockLockStock(skuId);
+            if (lock == null) {
+                return new Result(INCONCLUSIVE, rs);
+            }
+            long inflight = readings.stockInflight(skuId);
+            boolean l1 = lock.longValue() == inflight;
+            Map<String, Object> l1a = new LinkedHashMap<>();
+            l1a.put("sku_id", skuId);
+            l1a.put("lock_stock", lock);
+            l1a.put("inflight", inflight);
+            rs.add(new InvariantReading("L1", l1, l1a));
+
+            Integer a = readings.protectedEvidenceLockStock(EVIDENCE_SKU_A);
+            Integer b = readings.protectedEvidenceLockStock(EVIDENCE_SKU_B);
+            if (a == null || b == null) {
+                // 证据行本身不在库里 ⇒ 「有没有被触碰」无从判 ⇒ 不可确认
+                return new Result(INCONCLUSIVE, rs);
+            }
+            boolean e = a == EVIDENCE_LOCK_A && b == EVIDENCE_LOCK_B;
+            Map<String, Object> ea = new LinkedHashMap<>();
+            ea.put("sku_98_lock_stock", a);
+            ea.put("sku_102_lock_stock", b);
+            ea.put("expected", EVIDENCE_LOCK_A + " / " + EVIDENCE_LOCK_B);
+            rs.add(new InvariantReading("E", e, ea));
+
+            return new Result(l1 && e ? VERIFIED : FAILED, rs);
+        } catch (SQLException ex) {
+            return new Result(INCONCLUSIVE, rs);
+        }
+    }
+
     /** 默认读数实现：ops_ 与 oms_ 表裸 JDBC 只读，值一律走占位符（形制照 OpsIncidentController）。 */
     static final class JdbcReadings implements Readings {
         private final DataSource dataSource;
@@ -592,6 +674,27 @@ public class OpsRepairVerifier {
             Object v = scalar("SELECT COUNT(*) FROM oms_order o WHERE o.status = 0"
                     + " AND IFNULL(o.order_type, 0) = 0 AND o.create_time < ?", boundary);
             return v == null ? 0L : ((Number) v).longValue();
+        }
+
+        @Override
+        public Integer stockLockStock(long skuId) throws SQLException {
+            Object v = scalar("SELECT IFNULL(lock_stock, 0) FROM pms_sku_stock WHERE id = ?", skuId);
+            return v == null ? null : ((Number) v).intValue();
+        }
+
+        @Override
+        public long stockInflight(long skuId) throws SQLException {
+            // ⛔ 不复用 portal 的 DAO：验证器独立重算（两边共用一份 SQL = 用被测件自证，写口口径写错时这里跟着错）
+            Object v = scalar("SELECT IFNULL(SUM(i.product_quantity), 0) FROM oms_order_item i"
+                    + " JOIN oms_order o ON o.id = i.order_id"
+                    + " WHERE o.status = 0 AND IFNULL(o.delete_status, 0) = 0 AND i.product_sku_id = ?", skuId);
+            return v == null ? 0L : ((Number) v).longValue();
+        }
+
+        @Override
+        public Integer protectedEvidenceLockStock(long skuId) throws SQLException {
+            Object v = scalar("SELECT IFNULL(lock_stock, 0) FROM pms_sku_stock WHERE id = ?", skuId);
+            return v == null ? null : ((Number) v).intValue();
         }
 
         private Object scalar(String sql, Object... args) throws SQLException {

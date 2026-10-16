@@ -58,4 +58,32 @@ public interface PortalOrderDao {
      */
     int releaseSkuStockLock(@Param("skuId") Long skuId, @Param("count") Integer count);
 
+    /**
+     * MO-M11-6b（D104-1）锁定账修复口的**现值读数**。行不存在返回 {@code null} ——
+     * ⛔ 不能按 0 处理：「SKU 不存在」与「锁定量为 0」是两回事，后者是合法账面、前者必须拒。
+     */
+    Integer selectSkuLockStock(@Param("skuId") Long skuId);
+
+    /**
+     * MO-M11-6b 的 **Σ在途** 重算：该 SKU 名下「未支付且未删除」订单行的量之和。
+     *
+     * <p>🔴 谓词与 mall-admin 只读对账口 {@code PmsSkuStockDao.xml#selectStockAnomalies} 的派生表**逐字同源**
+     * （{@code status=0 AND IFNULL(delete_status,0)=0}，按 {@code product_sku_id} 求和；秒杀单同样落
+     * {@code oms_order}/{@code oms_order_item} ⇒ 一并覆盖）。两处口径一分叉，「只读口报出的偏差」就和
+     * 「写口算出的目标值」对不上 —— 那等于修一次账面脏一次。
+     */
+    int selectSkuInflightQuantity(@Param("skuId") Long skuId);
+
+    /**
+     * MO-M11-6b 的**回写**：把 {@code lock_stock} 绝对值置为重算出的 Σ在途，带两道守卫。
+     * <ol>
+     *   <li>🔴 {@code id NOT IN (98, 102)}：证据行在 **SQL 的 WHERE 里**硬拒（AGENTS.md §2 —— 那两行的
+     *       {@code -24}/{@code -8} 是改前无守卫 SQL 的一手证据，任何动作都不许洗掉）。服务层那半预检是给
+     *       调用方看得懂的错误码，这一道是给「以后别的调用路径」兜底的，⛔ 二者取一。</li>
+     *   <li>{@code IFNULL(lock_stock,0) = #{expectCurrent}}：CAS —— 只允许「从我刚读到的那一档」改出去。</li>
+     * </ol>
+     * 返回 0 行 = 行不存在 / 是证据行 / 账面已被别的手法动过，调用方 ⛔ 不许当成功。
+     */
+    int casReconcileSkuLockStock(@Param("skuId") Long skuId, @Param("target") Integer target,
+                                 @Param("expectCurrent") Integer expectCurrent);
 }

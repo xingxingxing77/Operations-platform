@@ -134,7 +134,7 @@ class ActionRegistryIT {
     }
 
     @Test
-    @DisplayName("未启用动作全量回显：10 条 enabled=false 各带档位与原因；阳性对照=9 条在启用档（4 只读 + reconcile_order_payment + return_coupon_by_order + reconcile_seckill_stock + replay_es_sync_failure + run_timeout_cancel_sweep）")
+    @DisplayName("未启用动作全量回显：9 条 enabled=false 各带档位与原因；阳性对照=10 条在启用档（4 只读 + reconcile_order_payment + return_coupon_by_order + reconcile_seckill_stock + replay_es_sync_failure + run_timeout_cancel_sweep + reconcile_stock_lock_ledger）")
     void disabledActionsEchoedWithStatusAndReason() throws Exception {
         JsonNode items = fetch("/ops/actions").get("data");
         List<String> disabledStatuses = new ArrayList<>();
@@ -148,11 +148,15 @@ class ActionRegistryIT {
             assertThat(it.path("status_reason").asText())
                     .as(it.path("name").asText() + " 未启用必须带原因").isNotBlank();
         }
-        assertThat(items.size() - enabled).as("未启用条数").isEqualTo(10);
-        assertThat(disabledStatuses).as("四种\"不能改\"档位都在回显里")
-                .contains("l3_forbidden", "awaiting_user", "needs_guard", "needs_api");
-        assertThat(enabled).as("阳性对照：启用档 9 条 = 只读 4 条 + reconcile_order_payment + return_coupon_by_order + reconcile_seckill_stock + replay_es_sync_failure + run_timeout_cancel_sweep（⛔ 不是把一切标 false）")
-                .isEqualTo(9);
+        assertThat(items.size() - enabled).as("未启用条数").isEqualTo(9);
+        // 🔴 D104-1（MO-M11-6b）把 `reconcile_stock_lock_ledger` 从 `awaiting_user` 翻成 `candidate` ⇒
+        //    注册表里 `awaiting_user` 这一档**已无住户**（那一行是它唯一的用户）。档位改判的依据是
+        //    「该动作过了自己的安全验收」（判定集 L1/E 三发制），⛔ 不许为了保住这条断言把一个已验收的动作
+        //    留在 awaiting_user。第四格由 `demo`（execute_approved_refund，资金面未授权）补上。
+        assertThat(disabledStatuses).as("四种\"不可执行\"档位都在回显里")
+                .contains("l3_forbidden", "demo", "needs_guard", "needs_api");
+        assertThat(enabled).as("阳性对照：启用档 10 条 = 只读 4 条 + reconcile_order_payment + return_coupon_by_order + reconcile_seckill_stock + replay_es_sync_failure + run_timeout_cancel_sweep + reconcile_stock_lock_ledger（⛔ 不是把一切标 false）")
+                .isEqualTo(10);
     }
 
     @Test

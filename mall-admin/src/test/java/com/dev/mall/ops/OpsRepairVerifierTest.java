@@ -121,6 +121,30 @@ class OpsRepairVerifierTest {
         public long overdueUnclosedOrderCount(Timestamp boundary) {
             return overdueUnclosed;
         }
+
+        // ---- C-1（reconcile_stock_lock_ledger，MO-M11-6b）的三枚读数 ----
+        Integer stockLockValue = 3;
+        long stockInflightValue = 3;
+        Integer evidence98 = -24;
+        Integer evidence102 = -8;
+
+        @Override
+        public Integer stockLockStock(long skuId) {
+            return stockLockValue;
+        }
+
+        @Override
+        public long stockInflight(long skuId) {
+            return stockInflightValue;
+        }
+
+        @Override
+        public Integer protectedEvidenceLockStock(long skuId) {
+            if (skuId == 98L) {
+                return evidence98;
+            }
+            return skuId == 102L ? evidence102 : null;
+        }
     }
 
     private OpsRepairVerifier.Result run(Fake f) {
@@ -255,5 +279,69 @@ class OpsRepairVerifierTest {
         Fake g = new Fake();
         g.normalOrderOvertime = null;
         assertEquals(OpsRepairVerifier.INCONCLUSIVE, runSweep(g).conclusion);
+    }
+
+    // ================= C-1 `reconcile_stock_lock_ledger`：判定集 L1/E（MO-M11-6b / D104-1）
+
+    private OpsRepairVerifier.Result runLedger(Fake f) {
+        return new OpsRepairVerifier(f).verifyForAction(OpsRepairVerifier.ACTION_RECONCILE_STOCK_LOCK_LEDGER,
+                110L, 9L, "9:reconcile_stock_lock_ledger:1");
+    }
+
+    /** 阳性对照：两格都过 ⇒ VERIFIED，且判定集**恰为** L1/E（⛔ 别把别的动作的格子混进来冒充覆盖）。 */
+    @Test
+    void ledgerVerifiedWhenLockEqualsInflightAndEvidenceIntact() {
+        OpsRepairVerifier.Result r = runLedger(new Fake());
+        assertEquals(OpsRepairVerifier.VERIFIED, r.conclusion);
+        assertEquals(2, r.readings.size());
+        assertEquals("pass", passOf(r, "L1"));
+        assertEquals("pass", passOf(r, "E"));
+    }
+
+    /** L1 单独承重：账面仍不等于 Σ在途 ⇒ L1 fail 而 E 仍 pass ⇒ FAILED（隔壁绿证明红的是这一格）。 */
+    @Test
+    void ledgerFailsWhenLockStillDrifted() {
+        Fake f = new Fake();
+        f.stockLockValue = 7;
+        f.stockInflightValue = 3;
+        OpsRepairVerifier.Result r = runLedger(f);
+        assertEquals("fail", passOf(r, "L1"));
+        assertEquals("pass", passOf(r, "E"));
+        assertEquals(OpsRepairVerifier.FAILED, r.conclusion);
+    }
+
+    /**
+     * E 单独承重：证据行被洗成 0 / 被改成别的负数 ⇒ E fail 而 L1 仍 pass ⇒ FAILED。
+     * 🔴 这一格的存在理由：L1 只看被修的那个 SKU，「摘掉 SQL 里那句 id NOT IN (98,102)」这种失效
+     * 在 L1 上完全读不出来（AGENTS.md §2 的守门员必须是独立的一格）。
+     */
+    @Test
+    void ledgerFailsWhenEvidenceRowWasTouched() {
+        Fake a = new Fake();
+        a.evidence98 = 0;
+        OpsRepairVerifier.Result r = runLedger(a);
+        assertEquals("pass", passOf(r, "L1"));
+        assertEquals("fail", passOf(r, "E"));
+        assertEquals(OpsRepairVerifier.FAILED, r.conclusion);
+
+        Fake b = new Fake();
+        b.evidence102 = -9;
+        assertEquals("fail", passOf(runLedger(b), "E"));
+
+        Fake c = new Fake();
+        c.evidence102 = 8;
+        assertEquals("fail", passOf(runLedger(c), "E"));
+    }
+
+    /** 读不到行（被修的 SKU 不在库里 / 证据行不在库里）⇒ INCONCLUSIVE，⛔ 不能当「账面没问题」。 */
+    @Test
+    void ledgerInconclusiveWhenRowsUnreadable() {
+        Fake a = new Fake();
+        a.stockLockValue = null;
+        assertEquals(OpsRepairVerifier.INCONCLUSIVE, runLedger(a).conclusion);
+
+        Fake b = new Fake();
+        b.evidence98 = null;
+        assertEquals(OpsRepairVerifier.INCONCLUSIVE, runLedger(b).conclusion);
     }
 }

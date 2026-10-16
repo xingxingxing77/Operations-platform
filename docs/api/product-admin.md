@@ -218,3 +218,40 @@
 **两发变异各恰红 1**（M1 摘掉 WHERE 里扩口那半 ⇒ `Expected size: 1 but was: 0`；M2 摘掉 `lock_drift` 标签那半 ⇒ `expected: "lock_drift"`），
 两刀按字节还原 `sha256 93058ef9…5306` 全等 + 复跑绿 **4/0/0/0**；门禁 **614 不变**。
 （`logs/` 已停用 ⇒ 取证落在 `Plan1/AUTOPILOT_STATE.md` §3 + 队列 `cursor` 注记 + 本条。）
+
+## SKU 锁定账受控写口 `/internal/ops/reconcile/stock-lock-ledger`（MO-M11-6b / D104-1，2026-10-17）
+
+`POST`（双门 = `/internal/**` 前缀要 `X-Mall-Internal-Token` + 整类 `@ConditionalOnProperty(mall.ops.enabled=true)`）；
+注册表动作 `reconcile_stock_lock_ledger`（domain C，`risk_level=2`，`approval_required=true` ⇒ 走审批链，不是 L1 免审批档）。
+
+```
+body {"sku_id":110}
+→ 200 {result:"RECONCILED|ALREADY_CONSISTENT", sku_id, lock_stock_before, inflight, updated_rows, outcome_code}
+→ 409 {code:"EVIDENCE_ROW_PROTECTED|CONCURRENT_STATE_CHANGE|PRECONDITION_FAILED", failed:[…]}
+→ 404 {code:"SKU_NOT_FOUND"}
+```
+
+- 🔴 **目标值不由请求体给**：`params_schema` 只声明 `sku_id` —— 「修哪个 SKU」可以点，「修成几」点不出来，
+  要写成多少由写口按 Σ在途 重算（落点 `PortalOrderDao.xml#selectSkuInflightQuantity`，谓词与上面只读口
+  **逐字同源**：`status=0 AND IFNULL(delete_status,0)=0`，普通单 + 秒杀单一并覆盖）。
+- **证据行有两道守卫**（AGENTS.md §2）：① 服务层预检 ⇒ 给调用方一个可分辨的 `EVIDENCE_ROW_PROTECTED`；
+  ② SQL 的 `WHERE … AND id NOT IN (98, 102)` ⇒ 给「以后别的调用路径」兜底。⛔ 二者不许合并成一道，
+  判据也各有一条腿（走服务口的钉错误码，**直调 DAO 的那条**绕开预检、唯一承重的就是 SQL 里那一句）。
+- **CAS**：`AND IFNULL(lock_stock,0) = <本事务刚读到的现值>` ⇒ 读后被人动过账面就 0 行 ⇒ 409 `CONCURRENT_STATE_CHANGE`，
+  ⛔ 拿旧值当成功；现值已等于 Σ在途 ⇒ 不写、回 `ALREADY_CONSISTENT`（重复调用幂等）。
+- **网关与验证**：执行器 `OpsRepairGateway#buildExecutors`（C-1）；`params.sku_id` 冻结进
+  `ops_repair_execution.order_id`（列名沿用、语义 = 目标对象主键，与 C-2 的 `relation_id` 同族）；
+  判定集 **L1/E**（`OpsRepairVerifier#verifyStockLockLedger`）—— L1 = 该 SKU 的 `lock_stock` == Σ在途
+  （验证器**独立重算**，⛔ 不复用 portal 的 DAO），E = 证据行 98/102 的 `lock_stock` 仍**逐字**是 -24 / -8。
+- **读数（本批，2026-10-17）**：portal `StockLockLedgerReconcileIT` 桩档**先红 6 格/5 红** → 首绿 **6/0/0/0 / 39.60 s**
+  → **M1**（摘 SQL 的 `id NOT IN`）**恰红 1**（只有直调 DAO 那条腿红，服务层预检仍挡得住另一条 ⇒ 两道各承重）；
+  **M2+M3+M4**（摘服务层预检 / 摘 CAS 现值 / 摘 Σ在途 的 `delete_status` 那半）**恰红 3**（③④⑥）→ 两枚文件按字节还原
+  sha256 全等（XML `3f325719…` / Impl `9b1e7f26…`）→ **复绿 6/0/0/0 / 43.24 s**。
+  admin：`OpsRepairGatewayIT` 新增**组19 三腿** ⇒ **19/0/0/0**、`ActionRegistryIT` **12/0/0/0**（启用档 9→10 / 未启用 10→9）；
+  **N1**（摘「`sku_id` 下发到执行口」）与 **N2**（摘判定集 E 那格，读数 `but was: 4` = 洗了证据行还判 VERIFIED）各恰红 1，
+  按字节还原 sha256 全等（GW `94d1e888…` / VER `43f7d195…`）⇒ **复绿 31/0/0/0**。
+  门禁 `mvn -o test` **BUILD SUCCESS / 623**（逐模块 45+0+219+48+295+0+16；+4 的唯一来源 = `OpsRepairVerifierTest` 12→16 格）；
+  `mall-ai` 同一条 `pytest -q` **1026 passed / 22 skipped**（本批只把新动作登记进起草白名单 `_ENABLED`，零新增判据格）。
+- ⚠️ **开发批 ⛔ 不执行现库净化**：当场读数 = 现库 `110`(stock 448 / lock **5**)、`229`(99 / **2**) 两行**原样在位**，
+  红线 `98`=85/**-24**、`102`=99/**-8** 逐字未动，`information_schema.tables` = **95**（零 DDL）。
+  把 110/229 回写现库属**运行期 ops 动作**（走审批链 + 该动作自己的验收），归用户处置。

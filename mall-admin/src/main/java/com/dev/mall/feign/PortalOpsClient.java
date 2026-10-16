@@ -105,6 +105,27 @@ public interface PortalOpsClient {
                                            @RequestBody Map<String, Object> request);
 
     /**
+     * 触发 portal 侧受控**库存锁定账修复**（L2 动作 {@code reconcile_stock_lock_ledger}，MO-M11-6b / D104-1）。
+     *
+     * <pre>
+     * POST /internal/ops/reconcile/stock-lock-ledger
+     * Headers: X-Mall-Internal-Token; X-Mall-Idempotency-Key: {plan_id}:{action}:{attempt}
+     * body { "sku_id":110 }
+     * → 200 {code,message,data:{result:"RECONCILED|ALREADY_CONSISTENT", sku_id, lock_stock_before, inflight, updated_rows, outcome_code}}
+     * → 409 {code:"EVIDENCE_ROW_PROTECTED|CONCURRENT_STATE_CHANGE|PRECONDITION_FAILED", …}
+     * → 404 {code:"SKU_NOT_FOUND", …}
+     * </pre>
+     *
+     * <p>🟠 偏离（记账，同 {@link #timeoutCancelSweep}）：本动作目标是 sku 行不是订单 ⇒ ⛔ 不套订单粒度的
+     * {@code ops_lock_execution_auth}；受控靠 {@code /internal/**} 前缀门 + {@code mall.ops.enabled} 门控 +
+     * SQL 里的证据行硬拒。目标值 ⛔ 不在请求体里（注册表 {@code params_schema} 只声明 {@code sku_id}）。
+     * 🟠 同 {@link #returnCouponByOrder}：本端点是 **§B2 执行口的扩面**，按 MO-M10d「代码里落 + 记账」形制落地。
+     */
+    @RequestMapping(value = "/internal/ops/reconcile/stock-lock-ledger", method = RequestMethod.POST)
+    Map<String, Object> stockLockLedger(@RequestHeader("X-Mall-Idempotency-Key") String idempotencyKey,
+                                         @RequestBody Map<String, Object> request);
+
+    /**
      * portal 以 **4xx 契约信封**明确拒绝时由 {@link FeignConfig#portalOpsErrorDecoder()} 抛出。
      *
      * <p>存在理由（MO-M7h 修 §5-7f-D）：默认 {@code ErrorDecoder} 把 4xx 一律抛成**不带 body** 的裸

@@ -74,4 +74,35 @@ public interface OpsReconcileService {
      * 并**额外核对冻结列 `action` 就是本动作** —— 防「执行 B 却调 A 的端点」（与网关侧 `EXECUTORS` 分派同向的第二道）。
      */
     CouponOutcome returnCoupon(Request request, String idempotencyKey);
+
+    /**
+     * 锁定账修复结果（L2 动作 `reconcile_stock_lock_ledger`，MO-M11-6b / D104-1）。
+     *
+     * <p>🔴 目标值不是调用方给的（注册表 `params_schema` 只声明 `sku_id`）：由本口**按 Σ在途 重算**得出，
+     * 调用方只能点名「修哪个 SKU」，点不出「修成几」—— 那正是 8.51 当初把写口卡住的原因。
+     */
+    class StockLockOutcome {
+        /** `RECONCILED`（本次真回写了）/ `ALREADY_CONSISTENT`（账面已等于 Σ在途，0 行、非异常）。 */
+        public String result;
+        public Long skuId;
+        /** 本次读到的改前现值（前后对账差值可复算：注册表 `verifier` 的第二句）。 */
+        public Integer lockStockBefore;
+        /** 重算出的 Σ在途 = 回写后的账面值。 */
+        public Integer inflight;
+        public Integer updatedRows;
+        /** 与 `result` 同名，供网关侧读 `outcome_code`（形制同 §B2）。 */
+        public String outcomeCode;
+    }
+
+    /**
+     * 执行一次「库存锁定账修复」（L2 动作 `reconcile_stock_lock_ledger`，MO-M11-6b / D104-1）。
+     *
+     * <p>🔴 与 {@link #reconcile} / {@link #returnCoupon} 不同：本动作**没有单订单目标**（目标是 sku 行）
+     * ⇒ ⛔ 不套订单粒度的 `ops_lock_execution_auth`（该过程入参含 `p_order_id` 且逐项核对）。受控 =
+     * `/internal/**` 前缀门 + `mall.ops.enabled` 门控 + SQL 里的证据行硬拒，与 `run_timeout_cancel_sweep`
+     * （MO-M11card4）同形，理由记在注册表该动作的 `lock_rule`。
+     *
+     * @param skuId 请求体 `sku_id`；{@code null}/&lt;1 ⇒ 409 `SKU_ID_REQUIRED|SKU_ID_INVALID`
+     */
+    StockLockOutcome reconcileStockLockLedger(Long skuId);
 }
