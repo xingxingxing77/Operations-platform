@@ -24,6 +24,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -595,7 +596,7 @@ public class OpsRepairPlanController {
     @Operation(summary = "受理执行（委托 OpsRepairGateway；202=已受理 ≠ 修复成功）")
     @RequestMapping(value = "/repair-plans/{planId}/execute", method = RequestMethod.POST)
     @ResponseBody
-    public CommonResult<Map<String, Object>> execute(
+    public ResponseEntity<CommonResult<Map<String, Object>>> execute(
             @PathVariable("planId") long planId,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @RequestHeader(value = "If-Match", required = false) String ifMatch,
@@ -603,15 +604,15 @@ public class OpsRepairPlanController {
             @RequestBody(required = false) Map<String, Object> body) {
         UserDto user = currentUser();
         if (user == null) {
-            return CommonResult.failed("未取到后台登录态");
+            return ResponseEntity.ok(CommonResult.failed("未取到后台登录态"));
         }
         if (!AiOperationsPermission.granted(user)) {
-            return CommonResult.failed(AiOperationsPermission.denyMessage());
+            return ResponseEntity.ok(CommonResult.failed(AiOperationsPermission.denyMessage()));
         }
         // 🔴 If-Match 必带（04 §A4）：版本未绑定的旧审批不可用，⛔ 不回落成"读当前版本就当匹配"
         Integer expectedVersion = parseIfMatch(ifMatch);
         if (expectedVersion == null) {
-            return conflict("OPS_IF_MATCH_REQUIRED", "execute 必带 If-Match: <plan.version>");
+            return ResponseEntity.ok(conflict("OPS_IF_MATCH_REQUIRED", "execute 必带 If-Match: <plan.version>"));
         }
         String precheckId = body == null ? null : str(body.get("precheck_id"));
         final String actor = user.getUsername();
@@ -624,7 +625,13 @@ public class OpsRepairPlanController {
         data.put("outcome_code", outcome.outcomeCode);
         data.put("result_code", outcome.resultCode);
         data.put("message", outcome.message);
-        return new CodeResult<>(outcome.code, outcome.resultCode, data);
+        // WO-4：受理 202 带 Location（执行终态走 GET /ops/executions/{id}）；非 202 的 code 由
+        // OpsHttpStatusAdvice 统一翻成真状态码（这里给 200 壳，body 里的 code 仍是契约）
+        ResponseEntity.BodyBuilder builder = outcome.code == 202
+                ? ResponseEntity.status(org.springframework.http.HttpStatus.ACCEPTED)
+                        .header("Location", "/ops/executions/" + outcome.executionId)
+                : ResponseEntity.ok();
+        return builder.body(new CodeResult<>(outcome.code, outcome.resultCode, data));
     }
 
     // ------------------------------------------------------------------

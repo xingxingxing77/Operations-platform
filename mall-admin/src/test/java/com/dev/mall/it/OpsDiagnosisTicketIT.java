@@ -204,7 +204,7 @@ class OpsDiagnosisTicketIT {
     void unknownRunIsRejectedWithoutCallingPortal() throws Exception {
         for (String bad : new String[]{"999999999", "not-a-number"}) {
             mockMvc.perform(post("/ops/diagnosis-tickets/" + bad))
-                    .andExpect(status().isOk())
+                    .andExpect(status().isNotFound())
                     .andExpect(jsonPath("$.code").value(404))
                     .andExpect(jsonPath("$.message")
                             .value(org.hamcrest.Matchers.containsString("OPS_RUN_NOT_FOUND")));
@@ -218,7 +218,7 @@ class OpsDiagnosisTicketIT {
         when(portalAiTicketClient.operator(any())).thenThrow(new RuntimeException("portal down"));
 
         mockMvc.perform(post("/ops/diagnosis-tickets/" + runId))
-                .andExpect(status().isOk())
+                .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.code").value(503))
                 .andExpect(jsonPath("$.message")
                         .value(org.hamcrest.Matchers.containsString("OPS_TICKET_UNAVAILABLE")))
@@ -230,7 +230,7 @@ class OpsDiagnosisTicketIT {
     void portalFailureEnvelopeIsNotTurnedIntoATicket() throws Exception {
         when(portalAiTicketClient.operator(any())).thenReturn(CommonResult.failed("portal says no"));
         mockMvc.perform(post("/ops/diagnosis-tickets/" + runId))
-                .andExpect(status().isOk())
+                .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.code").value(503))
                 .andExpect(jsonPath("$.message")
                         .value(org.hamcrest.Matchers.containsString("OPS_TICKET_UNAVAILABLE")));
@@ -239,7 +239,7 @@ class OpsDiagnosisTicketIT {
         when(portalAiTicketClient.operator(any()))
                 .thenReturn(CommonResult.success(Map.of("sessionId", "s-1")));
         mockMvc.perform(post("/ops/diagnosis-tickets/" + runId))
-                .andExpect(status().isOk())
+                .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.code").value(503))
                 .andExpect(jsonPath("$.message")
                         .value(org.hamcrest.Matchers.containsString("OPS_TICKET_UNAVAILABLE")));

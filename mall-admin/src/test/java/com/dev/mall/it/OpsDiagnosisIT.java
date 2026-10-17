@@ -36,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -173,6 +174,8 @@ class OpsDiagnosisIT {
 
         MvcResult first = mockMvc.perform(post("/ops/incidents/" + INCIDENT_NO + "/diagnose"))
                 .andExpect(status().isAccepted())
+                .andExpect(header().string("Location",
+                        org.hamcrest.Matchers.matchesPattern("/ops/diagnoses/\\d+")))
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.status").value("QUEUED"))
                 .andExpect(jsonPath("$.data.run_id").isNumber())
@@ -357,7 +360,7 @@ class OpsDiagnosisIT {
     @DisplayName("取消①：查无 ⇒ 404 OPS_RUN_NOT_FOUND（过程 NO_SUCH_RUN 分支）")
     void cancelUnknownRunIs404() throws Exception {
         mockMvc.perform(post("/ops/diagnoses/999999999/cancel"))
-                .andExpect(status().isOk())
+                .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(404))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("OPS_RUN_NOT_FOUND")));
     }
@@ -369,7 +372,7 @@ class OpsDiagnosisIT {
         long doneRun = seedRun(3);
 
         mockMvc.perform(post("/ops/diagnoses/" + doneRun + "/cancel"))
-                .andExpect(status().isOk())
+                .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value(409))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("OPS_RUN_NOT_CANCELLABLE")));
 
@@ -390,6 +393,7 @@ class OpsDiagnosisIT {
 
         mockMvc.perform(post("/ops/diagnoses/" + run + "/cancel"))
                 .andExpect(status().isAccepted())
+                .andExpect(header().string("Location", "/ops/diagnoses/" + run))
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.run_id").value((int) run))
                 .andExpect(jsonPath("$.data.status").value("CANCELLING"));
@@ -412,6 +416,7 @@ class OpsDiagnosisIT {
 
         mockMvc.perform(post("/ops/diagnoses/" + run + "/cancel"))
                 .andExpect(status().isAccepted())
+                .andExpect(header().string("Location", "/ops/diagnoses/" + run))
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.status").value("CANCELLED"));
 
@@ -435,6 +440,7 @@ class OpsDiagnosisIT {
 
         mockMvc.perform(post("/ops/diagnoses/" + run + "/cancel"))
                 .andExpect(status().isAccepted())
+                .andExpect(header().string("Location", "/ops/diagnoses/" + run))
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.status").value("CANCELLING"));
 
@@ -454,7 +460,7 @@ class OpsDiagnosisIT {
                 + " lease_until = NOW() + INTERVAL 5 MINUTE WHERE id = " + run);
 
         mockMvc.perform(post("/ops/diagnoses/" + run + "/cancel"))
-                .andExpect(status().isOk())
+                .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value(409))
                 .andExpect(jsonPath("$.message")
                         .value(org.hamcrest.Matchers.containsString("OPS_RUN_CANCEL_CONFLICT")));

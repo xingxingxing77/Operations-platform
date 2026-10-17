@@ -179,7 +179,7 @@ class OpsTraceTimelineIT {
     @DisplayName("查无此单：404 ORDER_NOT_FOUND")
     void unknownOrderSnReads404() throws Exception {
         mockMvc.perform(get("/ops/orders/IT-M3C-NO-SUCH/timeline"))
-                .andExpect(status().isOk())
+                .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(404))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("ORDER_NOT_FOUND")));
     }

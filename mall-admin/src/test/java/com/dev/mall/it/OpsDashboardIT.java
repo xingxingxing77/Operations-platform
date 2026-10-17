@@ -332,11 +332,11 @@ class OpsDashboardIT {
     @DisplayName("⑦非法入参：结构化拒绝 + 稳定机器码（工单 ⑨ 那一族，⛔ 只回中文话术）")
     void invalidParamsRejectedWithMachineCode() throws Exception {
         mockMvc.perform(get("/ops/dashboard").param("range", "13d"))
-                .andExpect(status().isOk())
+                .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("DASHBOARD_RANGE_INVALID")));
         mockMvc.perform(get("/ops/dashboard").param("distWindow", "3h"))
-                .andExpect(status().isOk())
+                .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message")
                         .value(org.hamcrest.Matchers.containsString("DASHBOARD_DIST_WINDOW_INVALID")));

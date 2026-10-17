@@ -242,7 +242,10 @@ public class OpsDiagnosisController {
         data.put("run_id", runId);
         data.put("status", statusName(((Number) run.get("status")).intValue()));
         data.put("poll_url", "/ops/diagnoses/" + runId);
-        return ResponseEntity.status(HttpStatus.ACCEPTED).body(CommonResult.success(data));
+        // WO-4：受理 202 带 Location（轮询口）
+        return ResponseEntity.status(HttpStatus.ACCEPTED)
+                .header("Location", "/ops/diagnoses/" + runId)
+                .body(CommonResult.success(data));
     }
 
     // ------------------------------------------------------------------ GET 群
@@ -403,7 +406,10 @@ public class OpsDiagnosisController {
                 Map<String, Object> data = new LinkedHashMap<>();
                 data.put("run_id", runId);
                 data.put("status", statusName);
-                return ResponseEntity.status(HttpStatus.ACCEPTED).body(CommonResult.success(data));
+                // WO-4：受理 202 带 Location（终态靠 GET 轮询）
+                return ResponseEntity.status(HttpStatus.ACCEPTED)
+                        .header("Location", "/ops/diagnoses/" + runId)
+                        .body(CommonResult.success(data));
             }
             return ResponseEntity.ok(CommonResult.failed("WRITE_FAILED：" + resultCode + " " + reason));
         } catch (SQLException e) {

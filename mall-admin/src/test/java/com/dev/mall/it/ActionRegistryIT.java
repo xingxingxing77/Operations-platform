@@ -202,7 +202,7 @@ class ActionRegistryIT {
     @DisplayName("未注册动作 ⇒ 404 ACTION_NOT_FOUND（⛔ 不是空壳 200）")
     void unknownActionReads404() throws Exception {
         mockMvc.perform(get("/ops/actions/not_a_registered_action/schema"))
-                .andExpect(status().isOk())
+                .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(404))
                 .andExpect(jsonPath("$.message").value("ACTION_NOT_FOUND"));
     }

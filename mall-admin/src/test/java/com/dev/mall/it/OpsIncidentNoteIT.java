@@ -257,7 +257,7 @@ class OpsIncidentNoteIT {
         for (String body : new String[]{"{\"note\":\"   \"}", "{}", "{\"order_sn\":\"" + SN_B + "\"}"}) {
             mockMvc.perform(post("/ops/incidents/" + incidentNo + "/notes")
                             .contentType(MediaType.APPLICATION_JSON).content(body))
-                    .andExpect(status().isOk())
+                    .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.code").value(400))
                     .andExpect(jsonPath("$.message")
                             .value(org.hamcrest.Matchers.containsString("INCIDENT_NOTE_REQUIRED")));
@@ -274,7 +274,7 @@ class OpsIncidentNoteIT {
         mockMvc.perform(post("/ops/incidents/INC-19700101-NOSUCHIT/notes")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"note\":\"不存在的事件\"}"))
-                .andExpect(status().isOk())
+                .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(404))
                 .andExpect(jsonPath("$.message")
                         .value(org.hamcrest.Matchers.containsString("INCIDENT_NOT_FOUND")));

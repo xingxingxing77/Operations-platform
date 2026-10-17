@@ -238,7 +238,7 @@ class OpsIncidentWriteIT {
     void blankTitleIsRejectedWithMachineCodeAndWritesNothing() throws Exception {
         mockMvc.perform(post("/ops/incidents").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"order_sn\":\"" + SN_A + "\",\"title\":\"   \",\"description\":\"有描述没标题\"}"))
-                .andExpect(status().isOk())
+                .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message")
                         .value(org.hamcrest.Matchers.containsString("INCIDENT_TITLE_REQUIRED")));
@@ -251,7 +251,7 @@ class OpsIncidentWriteIT {
     void unknownOrderSnIsRejectedAndWritesNothing() throws Exception {
         mockMvc.perform(post("/ops/incidents").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"order_sn\":\"IT-WO22-NO-SUCH-ORDER\",\"title\":\"编出来的单号\",\"description\":\"x\"}"))
-                .andExpect(status().isOk())
+                .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message")
                         .value(org.hamcrest.Matchers.containsString("INCIDENT_ORDER_SN_UNRESOLVED")));

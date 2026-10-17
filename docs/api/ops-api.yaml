@@ -320,7 +320,7 @@ paths:
             与 list 的 IncidentVo 同形、行里没有 id）+ created（true=新建 / false=同指纹活动态归并回既有）。
             事件号文法 INC-yyyyMMdd-{8 位 Crockford Base32}（决策 1.1，与检测器 new_incident_no 同形；
             撞 uk_ops_incident_no ⇒ 重生成，≤5 次后如实报错）。
-            错误体（CommonResult 包装，HTTP 仍 200 —— 真状态码归工单 ④/WO-4）：title 空 ⇒ code=400 +
+            错误体（CommonResult 包装；🔴 WO-4 起 **HTTP 状态码 = body code**，受理 202 带 Location）：title 空 ⇒ code=400 +
             INCIDENT_TITLE_REQUIRED；order_sn 解析不到订单 ⇒ code=400 + INCIDENT_ORDER_SN_UNRESOLVED；
             两条拒绝路径均零行入库。
 
@@ -347,7 +347,7 @@ paths:
           description: >-
             data = 那条审计行七键（id/actor/action/before_state/after_state/detail/create_time，与 GET
             …/audit 面同形）+ incident_no + duplicate（true=同一条重放、表里仍一行）。
-            错误体（CommonResult 包装，HTTP 仍 200 —— 真状态码归工单 ④/WO-4）：note 空/缺失 ⇒ code=400 +
+            错误体（CommonResult 包装；🔴 WO-4 起 **HTTP 状态码 = body code**，受理 202 带 Location）：note 空/缺失 ⇒ code=400 +
             INCIDENT_NOTE_REQUIRED；incidentNo 解析不到事件 ⇒ code=404 + INCIDENT_NOT_FOUND；
             两条拒绝路径均零行入审计。
 
@@ -374,7 +374,7 @@ paths:
           description: >-
             data = 关单后的事件行九键（incident_no/type/severity/status/title/order_sn/detected_at/
             last_seen_at/detect_count，与 list 的 IncidentVo 同形；status=6）。
-            错误体（CommonResult 包装，HTTP 仍 200 —— 真状态码归工单 ④/WO-4）：reason 空/缺失 ⇒ code=400 +
+            错误体（CommonResult 包装；🔴 WO-4 起 **HTTP 状态码 = body code**，受理 202 带 Location）：reason 空/缺失 ⇒ code=400 +
             INCIDENT_REASON_REQUIRED；incidentNo 解析不到事件 ⇒ code=404 + INCIDENT_NOT_FOUND；
             当前态不在 {RESOLVED, FALSE_POSITIVE} ⇒ code=409 + INCIDENT_NOT_CLOSABLE（message 点名当前态）；
             读后写窗口内状态被并发改变（CAS 0 行）⇒ code=409 + INCIDENT_NOT_CLOSABLE（message 标「并发」）；
@@ -428,7 +428,7 @@ paths:
         '200':
           description: >-
             data = { ticket, expires_in }（expires_in = portal 实际签出的秒数，本口请求 60）。
-            错误体（CommonResult 包装，HTTP 仍 200 —— 真状态码归工单 ④/WO-4）：run 不存在 / runId 非数字 ⇒
+            错误体（CommonResult 包装；🔴 WO-4 起 **HTTP 状态码 = body code**，受理 202 带 Location）：run 不存在 / runId 非数字 ⇒
             code=404 + OPS_RUN_NOT_FOUND；portal 不可用或回非 200 / 缺 ticket ⇒ code=503 + OPS_TICKET_UNAVAILABLE。
             两条拒绝路径均不写库、不下发空票。
 
@@ -659,6 +659,6 @@ paths:
             service_health：靶清单 = 发现面上的服务名 + 配置 mall.ops.dashboard.services（逗号补充，默认空），
             ⛔ 代码里点名端口；探活超时 2s、整段缓存 30s；拿不到读数 ⇒ status=UNKNOWN 且 latency_ms/availability 为 null
             （可用性现库无台账 ⇒ 恒 null，⛔ 编一个 0.999）。
-            错误体（CommonResult 包装，HTTP 仍 200 —— 真状态码归工单 ④/WO-4）：range 非法 code=400 + DASHBOARD_RANGE_INVALID；
+            错误体（CommonResult 包装；🔴 WO-4 起 **HTTP 状态码 = body code**，受理 202 带 Location）：range 非法 code=400 + DASHBOARD_RANGE_INVALID；
             distWindow 非法 code=400 + DASHBOARD_DIST_WINDOW_INVALID；聚合本身失败 code=500 + DASHBOARD_AGGREGATION_FAILED
             （⛔ 回全 0 空壳，那会把「读不到」念成「0 起事件」）

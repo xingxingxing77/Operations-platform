@@ -245,7 +245,7 @@ class OpsIncidentCloseIT {
             setStatus(incidentNo, statuses[i], "NULL");
 
             mockMvc.perform(closeRequest(incidentNo, "{\"reason\":\"试关\"}"))
-                    .andExpect(status().isOk())
+                    .andExpect(status().isConflict())
                     .andExpect(jsonPath("$.code").value(409))
                     .andExpect(jsonPath("$.message")
                             .value(org.hamcrest.Matchers.containsString("INCIDENT_NOT_CLOSABLE")))
@@ -268,7 +268,7 @@ class OpsIncidentCloseIT {
 
         for (String body : new String[]{"{}", "{\"reason\":\"   \"}", "{\"note\":\"理由写错键了\"}"}) {
             mockMvc.perform(closeRequest(incidentNo, body))
-                    .andExpect(status().isOk())
+                    .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.code").value(400))
                     .andExpect(jsonPath("$.message")
                             .value(org.hamcrest.Matchers.containsString("INCIDENT_REASON_REQUIRED")));
@@ -283,7 +283,7 @@ class OpsIncidentCloseIT {
     @DisplayName("⑤incidentNo 不存在 ⇒ 404 + INCIDENT_NOT_FOUND，零审计")
     void unknownIncidentNoIsRejected() throws Exception {
         mockMvc.perform(closeRequest("INC-19700101-NOSUCHIT", "{\"reason\":\"不存在的事件\"}"))
-                .andExpect(status().isOk())
+                .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(404))
                 .andExpect(jsonPath("$.message")
                         .value(org.hamcrest.Matchers.containsString("INCIDENT_NOT_FOUND")));
