@@ -356,7 +356,7 @@ class OpsRepairGatewayIT {
         assertThat(out).contains("PASS 对照表全过");
         // 🔴 前置硬门：六过程 + 一函数必须真在容器里建起来（§0/§4 的临时对象此时应已 DROP）
         assertThat(scalarLong("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"))
-                .as("容器内例程总数（6 过程 + 1 函数）").isEqualTo(7);
+                .as("容器内例程总数（7 过程 + 1 函数；MO-D104-5 起）").isEqualTo(8);
     }
 
     // ------------------------------------------------------------------

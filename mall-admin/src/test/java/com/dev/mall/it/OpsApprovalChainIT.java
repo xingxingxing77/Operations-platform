@@ -236,7 +236,7 @@ class OpsApprovalChainIT {
         assertThat(err).as("stderr 里不许有 ERROR").doesNotContain("ERROR");
         assertThat(out).as("§4/§5 总结闸没过 ⇒ 判「权限迁移未成功」").doesNotContain("FAIL");
         assertThat(scalarLong("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"))
-                .as("容器内例程总数（6 过程 + 1 函数）").isEqualTo(7);
+                .as("容器内例程总数（7 过程 + 1 函数；MO-D104-5 起）").isEqualTo(8);
     }
 
     @AfterAll

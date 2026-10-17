@@ -598,3 +598,174 @@ CREATE TABLE IF NOT EXISTS `ops_trade_event` (
   **T6 未进回归网**（`ops_reader` 对 `ops_trade_event` 的 1142 只在现库量了一次，见下）⇒ 标 🟡。
 - **授权面**：⛔ 本批零 GRANT / 零 REVOKE（`upgrade-ops-user.sql` 逐字节未动）⇒ `ops_reader`/`ops_writer` 对 `ops_trade_event` **无授权行**（判据 T6 的现库读法）。
 
+
+## MO-D104-5 · 活动态取消的受控过程 **`ops_request_cancel(run_id, actor)`**（新增第 8 枚受控例程 · D92 第十轮）· 2026-10-17
+
+**为什么改**（决策 D104 第 5 条 (甲)，用户 2026-10-17 令「1 到 5 当然要做啊」）：`04 §A3` 的 `POST /diagnoses/{runId}/cancel → 202 CANCELLING`
+需要把 `run.status` 从活动态推到 `6`，而 `ops_diagnosis_run.status` **不在任何运行账号的列级清单内**（本批现读
+`information_schema.COLUMN_PRIVILEGES`：`ops_writer_admin` 对该表只有 8 列 INSERT、⛔ 无 `status`、表级 UPDATE **0 行**），
+唯一的合法写口 `ops_run_lifecycle(op=4)` 又要「所有权三件套」（`worker_owner` + 有效 `lease_until` + 申报 `fence`）——
+**请求取消的是人、持租约的是 worker，两者不是同一身份** ⇒ MO-M5e2 才把该口如实收窄成 503 `OPS_CANCEL_UNWIRED`。
+本批补的就是那条缺失的合法通道（受控对象清单 **6 过程 → 7 过程**，同步 `Plan1/03 §5.1`）。
+
+**三条口径（承重理由都从读码来）**
+- `2 RUNNING` ⇒ 只把取消位递到 `6 CANCELLING`：终态仍归持租约的 worker 在节点边界观测后走 `op=4` 的 `6→7`（`OpsRoutineBehaviorIT` 已实测那条边）。
+- 🔴 `1 QUEUED` 且 `worker_owner/lease_until` 双空 ⇒ **同事务把 6 与 7 一起提交**。理由：`ops_run_lifecycle(op=3 夺权)` 的第一道门就是
+  `v_lease IS NULL OR v_lease >= NOW()` ⇒ **从未被领取的行谁也夺不了权**，只写 6 = 留下一条收不了口的 CANCELLING 死档。
+- `3/4/5/7` 终态 ⇒ `REFUSED_TERMINAL` 零写；已在 `6` ⇒ `ALREADY_CANCELLING` 零写（幂等，重复请求不多事件、不多审计）。
+- 写点形状照 `op=4`：判定进 `UPDATE` 的 `WHERE`（⛔ 先查后写）+ 事件与 `last_event_seq` 同事务 + 一条 `ops_audit_event`
+  （`action='CANCEL'`，`event_key = run:{id}:cancel:{来源态}`）；结果集列名与其余过程同制（`result_code`/`reason`/…/`status_name`）。
+
+**语句原文（先登记后发送）**
+
+执行方式 = 整份 `upgrade-ops-user.sql` 幂等重灌（`DROP … IF EXISTS` + `CREATE` + 先撤后授，§4/§5 自带总结闸），发送姿势同 MO-D104-7b：
+
+```
+docker exec -i cm-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" --comments --default-character-set=utf8mb4 mall' < document/sql/upgrade-ops-user.sql
+```
+
+```sql
+-- ---------------------------------------------------------------------
+-- 3.8 过程 ops_request_cancel —— 活动态取消请求的唯一入口（🔴 MO-D104-5，决策 D104 第 5 条 (甲)）
+--   为什么必须有这枚过程：admin 侧对 `ops_diagnosis_run.status` ⛔ 无列级 UPDATE（G-24/G-44/G-85 三张清单里
+--   都没有 status），而 `ops_run_lifecycle(op=4)` 的收口要「所有权三件套」（worker_owner + 有效租约 + 申报
+--   fence）—— 请求取消的是**人**、持租约的是 **worker**，两者不是同一身份 ⇒ admin 无任何合法通道把取消位递过去。
+--   MO-M5e2 因此把 `/cancel` 如实收窄成 503（⛔ 不回假 202）；本过程就是那条补上的合法通道。
+--   三条口径（⛔ 与 worker 那半套并存，本过程不自造第二套取消位）：
+--     ① `2 RUNNING` ⇒ 只把取消位递到 `6 CANCELLING`；终态仍由持租约的 worker 在节点边界观测后走 op=4 的 6→7
+--        （`jobs/ops_diagnose.py` 的 `except RunCancelled` 那一支 + `OpsRoutineBehaviorIT` 已实测的 6→7 合法边）。
+--     ② `1 QUEUED` 且 `worker_owner/lease_until` 双空（从未被领取）⇒ **同事务直接收敛到 7 CANCELLED**：
+--        没有租约持有者就没有能应答的人，`op=3 夺权`对「租约从未生效」的行一律 TAKEOVER_REFUSED ⇒ 只写 6 会留下
+--        **谁也收不了口的 CANCELLING 死档**（现证：`ops_run_lifecycle` 的 op=3 第一道门就是 `v_lease IS NULL`）。
+--     ③ 终态 3/4/5/7 ⇒ `REFUSED_TERMINAL` 零写；已在 `6` ⇒ `ALREADY_CANCELLING` 零写（重复点「取消」不产生第二条事件）。
+--   写点形状与 op=4 同制：一条 CAS UPDATE（判定进 WHERE，⛔ 先查后写）+ 事件与序号水位同事务 + 一条审计行。
+-- ---------------------------------------------------------------------
+DROP PROCEDURE IF EXISTS `mall`.`ops_request_cancel`;
+DELIMITER $$
+CREATE DEFINER = `ops_definer`@`%` PROCEDURE `mall`.`ops_request_cancel`(
+  IN p_run_id  BIGINT UNSIGNED,
+  IN p_actor   VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
+  SQL SECURITY DEFINER
+  COMMENT '活动态取消请求的唯一入口（人工轨，非 worker）：2 RUNNING→6 CANCELLING 把取消位递给持租约的 worker；1 QUEUED 且从未被领取⇒同事务收敛到 7 CANCELLED（⛔ 留无人能收口的死档）；终态拒、6 幂等零写'
+BEGIN
+  /** run 的 status 不在任何运行账号的列级清单内 ⇒ 除本过程与 ops_run_lifecycle 无第二条写路径 */
+  DECLARE v_found     INT          DEFAULT 1;
+  DECLARE v_status    TINYINT      DEFAULT NULL;
+  DECLARE v_owner     VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci  DEFAULT NULL;
+  DECLARE v_lease     DATETIME     DEFAULT NULL;
+  DECLARE v_incident  BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_seq       BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_new_seq   BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_rc        INT          DEFAULT 0;
+  DECLARE v_ev_rc     INT          DEFAULT 0;
+  DECLARE v_code      VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci  DEFAULT NULL;
+  DECLARE v_reason    VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_found = 0;
+
+  SELECT `status`, `worker_owner`, `lease_until`, `last_event_seq`, `incident_id`
+    INTO v_status, v_owner, v_lease, v_seq, v_incident
+    FROM mall.ops_diagnosis_run WHERE id = p_run_id FOR UPDATE;
+
+  IF v_found = 0 THEN
+    SET v_code = 'NO_SUCH_RUN'; SET v_reason = CONCAT('run_id=', p_run_id);
+  ELSEIF p_actor IS NULL OR p_actor = '' THEN
+    SET v_code = 'PRECONDITION_FAILED';
+    SET v_reason = 'p_actor 必填（服务端身份 admin:<sa-token-uid>，⛔ 请求体/模型输出）';
+  ELSEIF v_status IN (3, 4, 5, 7) THEN
+    SET v_code = 'REFUSED_TERMINAL';
+    SET v_reason = CONCAT('status=', v_status, ' 已终态 ⇒ 取消口⛔ 覆盖终态、⛔ 写事件（03 §4.3「不得重放终态」）');
+  ELSEIF v_status = 6 THEN
+    SET v_code = 'ALREADY_CANCELLING';
+    SET v_reason = '取消请求已在途 ⇒ 零写回读（重复请求不产生第二条事件与审计行）';
+  ELSEIF v_status = 2 THEN
+    UPDATE mall.ops_diagnosis_run
+       SET `status` = 6, `last_event_seq` = `last_event_seq` + 1
+     WHERE id = p_run_id AND `status` = 2;
+    SET v_rc = ROW_COUNT();
+    IF v_rc = 0 THEN
+      SET v_code = 'CONFLICT'; SET v_reason = '条件更新 0 行（并发里已被他人收口）';
+    ELSE
+      SET v_new_seq = v_seq + 1;
+      INSERT INTO mall.ops_diagnosis_event (run_id, seq, event_type, agent_id, payload)
+      VALUES (p_run_id, v_new_seq, 'run_cancelling', p_actor,
+              JSON_OBJECT('actor', p_actor, 'from_status', 2, 'trigger', 'ops_request_cancel'));
+      SET v_ev_rc = ROW_COUNT();
+      INSERT INTO mall.ops_audit_event
+            (incident_id, actor, `action`, before_state, after_state, detail, event_key)
+      VALUES (v_incident, p_actor, 'CANCEL', '2', '6',
+              JSON_OBJECT('run_id', p_run_id, 'trigger', 'POST /ops/diagnoses/{runId}/cancel'),
+              CONCAT('run:', p_run_id, ':cancel:2'));
+      SET v_ev_rc = v_ev_rc + ROW_COUNT();
+      SET v_code = 'CANCEL_REQUESTED';
+      SET v_reason = '取消位已递到 CANCELLING(6) ⇒ 收敛由 worker 观测后走 op=4 的 6→7';
+      SET v_status = 6;
+    END IF;
+  ELSE
+    -- v_status = 1 QUEUED：只有「从未被领取」（owner 与租约双空）才由本口当场收敛
+    UPDATE mall.ops_diagnosis_run
+       SET `status` = 6, `last_event_seq` = `last_event_seq` + 1
+     WHERE id = p_run_id AND `status` = 1
+       AND `worker_owner` IS NULL AND `lease_until` IS NULL;
+    SET v_rc = ROW_COUNT();
+    IF v_rc = 0 THEN
+      SET v_code = 'CONFLICT';
+      SET v_reason = '条件更新 0 行（并发里已被领取，或 QUEUED 却已带 owner/租约的畸形行 ⇒ 交恢复面）';
+    ELSE
+      INSERT INTO mall.ops_diagnosis_event (run_id, seq, event_type, agent_id, payload)
+      VALUES (p_run_id, v_seq + 1, 'run_cancelling', p_actor,
+              JSON_OBJECT('actor', p_actor, 'from_status', 1, 'trigger', 'ops_request_cancel'));
+      SET v_ev_rc = ROW_COUNT();
+      UPDATE mall.ops_diagnosis_run
+         SET `status` = 7, `finished_at` = NOW(), `last_event_seq` = `last_event_seq` + 1
+       WHERE id = p_run_id AND `status` = 6;
+      SET v_new_seq = v_seq + 2;
+      INSERT INTO mall.ops_diagnosis_event (run_id, seq, event_type, agent_id, payload)
+      VALUES (p_run_id, v_new_seq, 'run_cancelled', p_actor,
+              JSON_OBJECT('actor', p_actor, 'reason', '取消请求到达时无人领取 ⇒ 本口当场收敛'));
+      SET v_ev_rc = v_ev_rc + ROW_COUNT();
+      INSERT INTO mall.ops_audit_event
+            (incident_id, actor, `action`, before_state, after_state, detail, event_key)
+      VALUES (v_incident, p_actor, 'CANCEL', '1', '7',
+              JSON_OBJECT('run_id', p_run_id, 'trigger', 'POST /ops/diagnoses/{runId}/cancel',
+                          'converged_by', 'ops_request_cancel'),
+              CONCAT('run:', p_run_id, ':cancel:1'));
+      SET v_ev_rc = v_ev_rc + ROW_COUNT();
+      SET v_code = 'CANCELLED_UNSTARTED';
+      SET v_reason = 'QUEUED 无在途持有者 ⇒ 6 与 7 同事务提交（⛔ 不留谁也收不了口的 CANCELLING 死档）';
+      SET v_status = 7;
+    END IF;
+  END IF;
+
+  SELECT v_code AS result_code, v_reason AS reason, p_run_id AS run_id,
+         v_status AS actual_status, v_owner AS actual_owner, v_lease AS actual_lease_until,
+         v_new_seq AS event_seq, v_rc AS affected_rows, v_ev_rc AS event_rows,
+         CASE v_status WHEN 1 THEN 'QUEUED' WHEN 2 THEN 'RUNNING' WHEN 3 THEN 'DONE'
+                       WHEN 4 THEN 'FAILED' WHEN 5 THEN 'INSUFFICIENT_EVIDENCE'
+                       WHEN 6 THEN 'CANCELLING' WHEN 7 THEN 'CANCELLED' ELSE NULL END AS status_name;
+END$$
+DELIMITER ;
+```
+
+**授权账本新增五行（`§2 先撤` 三行 + `§6 后授` 两行，逐字）**
+
+```sql
+('revoke', 'R-65', "REVOKE EXECUTE ON PROCEDURE mall.ops_request_cancel FROM 'ops_reader'@'%'")
+('revoke', 'R-66', "REVOKE EXECUTE ON PROCEDURE mall.ops_request_cancel FROM 'ops_writer'@'%'")
+('revoke', 'R-67', "REVOKE EXECUTE ON PROCEDURE mall.ops_request_cancel FROM 'ops_writer_admin'@'%'")
+('grant', 'G-77', "GRANT EXECUTE ON PROCEDURE mall.ops_request_cancel TO 'ops_definer'@'%'")
+('grant', 'G-86', "GRANT EXECUTE ON PROCEDURE mall.ops_request_cancel TO 'ops_writer_admin'@'%'")
+```
+
+- `G-77`（定义者自授）⛔ 漏不得：本仓实测「例程的定义者自己没有 EXECUTE ⇒ 任何调用者含 root 都报 1370」。
+- `G-86` 给 `ops_writer_admin` ⇒ 与 `G-83`/`G-84` 同族（「权限收紧之后必须留一条 admin 侧合法入口」）。四枚运行/定义账号口令⛔ 不动（`CREATE USER IF NOT EXISTS` + 占位符未替换 ⇒ 只跳过建号）。
+- `R-65/66/67` 跑在 §2，此刻第 8 枚过程尚未创建 ⇒ 按脚本既有口径落进容错集 **1403「无此项授权」** 并逐行记账（与 R-50~R-62 同形制，⛔ 不是错误）。
+
+| 执行件 | 字节 | sha256 | 说明 |
+|---|---|---|---|
+| 改前 `document/sql/upgrade-ops-user.sql` | 137,857 | `3a4c109fd11dbb90…` | = HEAD blob（`git cat-file blob` 逐字节，纯 LF） |
+| 改后 `document/sql/upgrade-ops-user.sql` | 146,983 | `b1320a3738d44daa…494c14d9` | 新增 §3.8 + 账本五行 + §5-③ 对照表一行 + 四处计数钉 + 头注对象计数与回滚逆序 |
+
+**对象集**：现库 `mall` 由 **7 枚例程（6 过程 + 1 函数）→ 8 枚（7 过程 + 1 函数）**；表 **95 枚不变**；账号 **4 枚不变**。
+**变化面**：只新增一枚 `SQL SECURITY DEFINER` 过程 + 它的 EXECUTE 授权；⛔ 改任何既有例程的定义、⛔ 动任何表与列、⛔ 动任何口令。
+**回滚**（逆序清单见脚本头注）：`DROP PROCEDURE mall.ops_request_cancel;` 即回到改前对象集（连带它的 `R/G` 授权消失，重灌 HEAD 脚本可整批重建）；
+兜底 = 步①那份 `H:\mall-cloud-backup\daily\2026-10-17\mall-2026-10-17.sql.gz`（**08:26:36 / ok=5 fail=0 skip=0 / exit 0 / 101,721 B / 对象数 95**）。

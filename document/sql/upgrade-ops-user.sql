@@ -1,9 +1,9 @@
 -- =====================================================================
--- upgrade-ops-user.sql — MallOps Autopilot 底座：三账号 + 专用 DEFINER 账户 + 6 过程 + 1 函数
+-- upgrade-ops-user.sql — MallOps Autopilot 底座：三账号 + 专用 DEFINER 账户 + 7 过程 + 1 函数
 --
 -- 来源（唯一真源，逐节抄，⛔ 本文不复制判据以外的内容）：
 --   `Plan1/03-数据库设计文档.md` §5（355-491 行，账号授权）
---   `Plan1/03` §5.1（492-524 行，受控写入路径 = 6 过程 + 1 函数）
+--   `Plan1/03` §5.1（492-524 行，受控写入路径 = 7 过程 + 1 函数；🔴 MO-D104-5 由 6 枚扩到 7 枚）
 --   `Plan1/03` §5.1.1（525-560 行，预算 op 迁移矩阵）
 --   `Plan1/03` §5.2（561-593 行，授权迁移的强制后置校验）
 --   卡片 `Plan1/cards/M1-底座-九表与账号.md` 步骤 2 与判据 ①~㉗
@@ -11,15 +11,17 @@
 -- 对象计数（M1 计数与回滚顺序的**唯一口径** = 03 §5.1 前言，⛔ 沿用「3 过程」旧口径）：
 --   表 9 枚：在另一份脚本 `document/sql/upgrade-ops-tables.sql`（本脚本不建表）
 --   账号 4 枚：`ops_reader` / `ops_writer` / `ops_writer_admin` + 专用定义者 `ops_definer`
---   过程 6 枚：`ops_lock_execution_auth` / `ops_approve_plan` / `ops_plan_transition`
+--   过程 7 枚：`ops_lock_execution_auth` / `ops_approve_plan` / `ops_plan_transition`
 --              / `ops_event_append` / `ops_budget_apply` / `ops_run_lifecycle`
+--              / 🔴 `ops_request_cancel`（MO-D104-5，D104 第 5 条 (甲)：活动态取消请求的唯一入口）
 --   函数 1 枚：`ops_compute_command_digest`
 --   临时对象 2 枚（**用完即 DROP，不在上面的计数里**）：`ops_preflight_tmp` / `ops_priv_executor_tmp`
 --
 -- 回滚顺序（03 §5.1 前言的逆序清单；先函数后过程、最后撤账号）：
 --   1) DROP FUNCTION  mall.ops_compute_command_digest;              -- ⛔ 不能先撤它
---   2) DROP PROCEDURE mall.ops_run_lifecycle, mall.ops_budget_apply, mall.ops_event_append,
---                     mall.ops_plan_transition, mall.ops_approve_plan, mall.ops_lock_execution_auth;
+--   2) DROP PROCEDURE mall.ops_request_cancel, mall.ops_run_lifecycle, mall.ops_budget_apply,
+--                     mall.ops_event_append, mall.ops_plan_transition, mall.ops_approve_plan,
+--                     mall.ops_lock_execution_auth;
 --      （`ops_approve_plan` 体内调用那枚函数 ⇒ 函数必须最后建、最先删）
 --   3) DROP USER 'ops_reader'@'%', 'ops_writer'@'%', 'ops_writer_admin'@'%', 'ops_definer'@'%';
 --   表 9 枚的回滚见 `upgrade-ops-tables.sql` 头注（逆序 DROP TABLE，登记在 docs/database/schema-changes.md）。
@@ -302,7 +304,10 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('revoke', 'R-61', "REVOKE EXECUTE ON FUNCTION mall.ops_compute_command_digest FROM 'ops_writer'@'%'"),
  ('revoke', 'R-62', "REVOKE EXECUTE ON FUNCTION mall.ops_compute_command_digest FROM 'ops_writer_admin'@'%'"),
  ('revoke', 'R-63', "REVOKE CREATE ROUTINE, ALTER ROUTINE ON mall.* FROM 'ops_writer'@'%'"),
- ('revoke', 'R-64', "REVOKE CREATE ROUTINE, ALTER ROUTINE ON mall.* FROM 'ops_writer_admin'@'%'");
+ ('revoke', 'R-64', "REVOKE CREATE ROUTINE, ALTER ROUTINE ON mall.* FROM 'ops_writer_admin'@'%'"),
+ ('revoke', 'R-65', "REVOKE EXECUTE ON PROCEDURE mall.ops_request_cancel FROM 'ops_reader'@'%'"),
+ ('revoke', 'R-66', "REVOKE EXECUTE ON PROCEDURE mall.ops_request_cancel FROM 'ops_writer'@'%'"),
+ ('revoke', 'R-67', "REVOKE EXECUTE ON PROCEDURE mall.ops_request_cancel FROM 'ops_writer_admin'@'%'");
 
 -- ⑤ GRANT 阶段（03 §5 逐条；表级与列级分两条）
 -- ops_reader：白名单表级 SELECT（不给整库，最小暴露）
@@ -372,7 +377,8 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-73', "GRANT EXECUTE ON PROCEDURE mall.ops_event_append TO 'ops_definer'@'%'"),
  ('grant', 'G-74', "GRANT EXECUTE ON PROCEDURE mall.ops_budget_apply TO 'ops_definer'@'%'"),
  ('grant', 'G-75', "GRANT EXECUTE ON PROCEDURE mall.ops_run_lifecycle TO 'ops_definer'@'%'"),
- ('grant', 'G-76', "GRANT EXECUTE ON FUNCTION mall.ops_compute_command_digest TO 'ops_definer'@'%'");
+ ('grant', 'G-76', "GRANT EXECUTE ON FUNCTION mall.ops_compute_command_digest TO 'ops_definer'@'%'"),
+ ('grant', 'G-77', "GRANT EXECUTE ON PROCEDURE mall.ops_request_cancel TO 'ops_definer'@'%'");
 
 -- 🔴 运行账号的 EXECUTE（03 §5 原文 414/415/420/464/465 行；上一棒半截脚本只有 §2 ④ 的逐条 REVOKE、
 --   没有这五条 GRANT ⇒ 授权迁移会把「唯一合法写入入口」一起撤干净：mall-ai 调不动 ops_run_lifecycle/
@@ -384,7 +390,8 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-81', "GRANT EXECUTE ON PROCEDURE mall.ops_run_lifecycle TO 'ops_writer'@'%'"),
  ('grant', 'G-82', "GRANT EXECUTE ON PROCEDURE mall.ops_budget_apply TO 'ops_writer'@'%'"),
  ('grant', 'G-83', "GRANT EXECUTE ON PROCEDURE mall.ops_approve_plan TO 'ops_writer_admin'@'%'"),
- ('grant', 'G-84', "GRANT EXECUTE ON PROCEDURE mall.ops_plan_transition TO 'ops_writer_admin'@'%'");
+ ('grant', 'G-84', "GRANT EXECUTE ON PROCEDURE mall.ops_plan_transition TO 'ops_writer_admin'@'%'"),
+ ('grant', 'G-86', "GRANT EXECUTE ON PROCEDURE mall.ops_request_cancel TO 'ops_writer_admin'@'%'");
 
 -- 🔴 MO-M5e（D92 第五轮）授权修缺：卡 M5 步骤 4「Controller 只建 run 记录」需要 mall-admin 对
 --   `ops_diagnosis_run` 有 INSERT，而 G-44 只给了 SELECT ⇒ admin 侧无人持有建 run 的通道
@@ -404,7 +411,7 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('sql', 'S-05', "ALTER USER 'ops_definer'@'%' ACCOUNT LOCK");
 
 -- =====================================================================
--- §3 受控写入对象：**1 函数 + 6 过程**（03 §5.1 前言的对象计数唯一口径）
+-- §3 受控写入对象：**1 函数 + 7 过程**（03 §5.1 前言的对象计数唯一口径）
 --   全部 `SQL SECURITY DEFINER`、定义者 = `ops_definer`@`%`；⛔ 第十枚对象、⛔ 第二枚函数
 --   （辅助逻辑一律写进过程体/函数体内 —— 多一枚函数就把「摘要只有一个实现」这条破口重新打开）
 --
@@ -1403,12 +1410,132 @@ BEGIN
 END$$
 DELIMITER ;
 
+-- ---------------------------------------------------------------------
+-- 3.8 过程 ops_request_cancel —— 活动态取消请求的唯一入口（🔴 MO-D104-5，决策 D104 第 5 条 (甲)）
+--   为什么必须有这枚过程：admin 侧对 `ops_diagnosis_run.status` ⛔ 无列级 UPDATE（G-24/G-44/G-85 三张清单里
+--   都没有 status），而 `ops_run_lifecycle(op=4)` 的收口要「所有权三件套」（worker_owner + 有效租约 + 申报
+--   fence）—— 请求取消的是**人**、持租约的是 **worker**，两者不是同一身份 ⇒ admin 无任何合法通道把取消位递过去。
+--   MO-M5e2 因此把 `/cancel` 如实收窄成 503（⛔ 不回假 202）；本过程就是那条补上的合法通道。
+--   三条口径（⛔ 与 worker 那半套并存，本过程不自造第二套取消位）：
+--     ① `2 RUNNING` ⇒ 只把取消位递到 `6 CANCELLING`；终态仍由持租约的 worker 在节点边界观测后走 op=4 的 6→7
+--        （`jobs/ops_diagnose.py` 的 `except RunCancelled` 那一支 + `OpsRoutineBehaviorIT` 已实测的 6→7 合法边）。
+--     ② `1 QUEUED` 且 `worker_owner/lease_until` 双空（从未被领取）⇒ **同事务直接收敛到 7 CANCELLED**：
+--        没有租约持有者就没有能应答的人，`op=3 夺权`对「租约从未生效」的行一律 TAKEOVER_REFUSED ⇒ 只写 6 会留下
+--        **谁也收不了口的 CANCELLING 死档**（现证：`ops_run_lifecycle` 的 op=3 第一道门就是 `v_lease IS NULL`）。
+--     ③ 终态 3/4/5/7 ⇒ `REFUSED_TERMINAL` 零写；已在 `6` ⇒ `ALREADY_CANCELLING` 零写（重复点「取消」不产生第二条事件）。
+--   写点形状与 op=4 同制：一条 CAS UPDATE（判定进 WHERE，⛔ 先查后写）+ 事件与序号水位同事务 + 一条审计行。
+-- ---------------------------------------------------------------------
+DROP PROCEDURE IF EXISTS `mall`.`ops_request_cancel`;
+DELIMITER $$
+CREATE DEFINER = `ops_definer`@`%` PROCEDURE `mall`.`ops_request_cancel`(
+  IN p_run_id  BIGINT UNSIGNED,
+  IN p_actor   VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
+  SQL SECURITY DEFINER
+  COMMENT '活动态取消请求的唯一入口（人工轨，非 worker）：2 RUNNING→6 CANCELLING 把取消位递给持租约的 worker；1 QUEUED 且从未被领取⇒同事务收敛到 7 CANCELLED（⛔ 留无人能收口的死档）；终态拒、6 幂等零写'
+BEGIN
+  /** run 的 status 不在任何运行账号的列级清单内 ⇒ 除本过程与 ops_run_lifecycle 无第二条写路径 */
+  DECLARE v_found     INT          DEFAULT 1;
+  DECLARE v_status    TINYINT      DEFAULT NULL;
+  DECLARE v_owner     VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci  DEFAULT NULL;
+  DECLARE v_lease     DATETIME     DEFAULT NULL;
+  DECLARE v_incident  BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_seq       BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_new_seq   BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_rc        INT          DEFAULT 0;
+  DECLARE v_ev_rc     INT          DEFAULT 0;
+  DECLARE v_code      VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci  DEFAULT NULL;
+  DECLARE v_reason    VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_found = 0;
+
+  SELECT `status`, `worker_owner`, `lease_until`, `last_event_seq`, `incident_id`
+    INTO v_status, v_owner, v_lease, v_seq, v_incident
+    FROM mall.ops_diagnosis_run WHERE id = p_run_id FOR UPDATE;
+
+  IF v_found = 0 THEN
+    SET v_code = 'NO_SUCH_RUN'; SET v_reason = CONCAT('run_id=', p_run_id);
+  ELSEIF p_actor IS NULL OR p_actor = '' THEN
+    SET v_code = 'PRECONDITION_FAILED';
+    SET v_reason = 'p_actor 必填（服务端身份 admin:<sa-token-uid>，⛔ 请求体/模型输出）';
+  ELSEIF v_status IN (3, 4, 5, 7) THEN
+    SET v_code = 'REFUSED_TERMINAL';
+    SET v_reason = CONCAT('status=', v_status, ' 已终态 ⇒ 取消口⛔ 覆盖终态、⛔ 写事件（03 §4.3「不得重放终态」）');
+  ELSEIF v_status = 6 THEN
+    SET v_code = 'ALREADY_CANCELLING';
+    SET v_reason = '取消请求已在途 ⇒ 零写回读（重复请求不产生第二条事件与审计行）';
+  ELSEIF v_status = 2 THEN
+    UPDATE mall.ops_diagnosis_run
+       SET `status` = 6, `last_event_seq` = `last_event_seq` + 1
+     WHERE id = p_run_id AND `status` = 2;
+    SET v_rc = ROW_COUNT();
+    IF v_rc = 0 THEN
+      SET v_code = 'CONFLICT'; SET v_reason = '条件更新 0 行（并发里已被他人收口）';
+    ELSE
+      SET v_new_seq = v_seq + 1;
+      INSERT INTO mall.ops_diagnosis_event (run_id, seq, event_type, agent_id, payload)
+      VALUES (p_run_id, v_new_seq, 'run_cancelling', p_actor,
+              JSON_OBJECT('actor', p_actor, 'from_status', 2, 'trigger', 'ops_request_cancel'));
+      SET v_ev_rc = ROW_COUNT();
+      INSERT INTO mall.ops_audit_event
+            (incident_id, actor, `action`, before_state, after_state, detail, event_key)
+      VALUES (v_incident, p_actor, 'CANCEL', '2', '6',
+              JSON_OBJECT('run_id', p_run_id, 'trigger', 'POST /ops/diagnoses/{runId}/cancel'),
+              CONCAT('run:', p_run_id, ':cancel:2'));
+      SET v_ev_rc = v_ev_rc + ROW_COUNT();
+      SET v_code = 'CANCEL_REQUESTED';
+      SET v_reason = '取消位已递到 CANCELLING(6) ⇒ 收敛由 worker 观测后走 op=4 的 6→7';
+      SET v_status = 6;
+    END IF;
+  ELSE
+    -- v_status = 1 QUEUED：只有「从未被领取」（owner 与租约双空）才由本口当场收敛
+    UPDATE mall.ops_diagnosis_run
+       SET `status` = 6, `last_event_seq` = `last_event_seq` + 1
+     WHERE id = p_run_id AND `status` = 1
+       AND `worker_owner` IS NULL AND `lease_until` IS NULL;
+    SET v_rc = ROW_COUNT();
+    IF v_rc = 0 THEN
+      SET v_code = 'CONFLICT';
+      SET v_reason = '条件更新 0 行（并发里已被领取，或 QUEUED 却已带 owner/租约的畸形行 ⇒ 交恢复面）';
+    ELSE
+      INSERT INTO mall.ops_diagnosis_event (run_id, seq, event_type, agent_id, payload)
+      VALUES (p_run_id, v_seq + 1, 'run_cancelling', p_actor,
+              JSON_OBJECT('actor', p_actor, 'from_status', 1, 'trigger', 'ops_request_cancel'));
+      SET v_ev_rc = ROW_COUNT();
+      UPDATE mall.ops_diagnosis_run
+         SET `status` = 7, `finished_at` = NOW(), `last_event_seq` = `last_event_seq` + 1
+       WHERE id = p_run_id AND `status` = 6;
+      SET v_new_seq = v_seq + 2;
+      INSERT INTO mall.ops_diagnosis_event (run_id, seq, event_type, agent_id, payload)
+      VALUES (p_run_id, v_new_seq, 'run_cancelled', p_actor,
+              JSON_OBJECT('actor', p_actor, 'reason', '取消请求到达时无人领取 ⇒ 本口当场收敛'));
+      SET v_ev_rc = v_ev_rc + ROW_COUNT();
+      INSERT INTO mall.ops_audit_event
+            (incident_id, actor, `action`, before_state, after_state, detail, event_key)
+      VALUES (v_incident, p_actor, 'CANCEL', '1', '7',
+              JSON_OBJECT('run_id', p_run_id, 'trigger', 'POST /ops/diagnoses/{runId}/cancel',
+                          'converged_by', 'ops_request_cancel'),
+              CONCAT('run:', p_run_id, ':cancel:1'));
+      SET v_ev_rc = v_ev_rc + ROW_COUNT();
+      SET v_code = 'CANCELLED_UNSTARTED';
+      SET v_reason = 'QUEUED 无在途持有者 ⇒ 6 与 7 同事务提交（⛔ 不留谁也收不了口的 CANCELLING 死档）';
+      SET v_status = 7;
+    END IF;
+  END IF;
+
+  SELECT v_code AS result_code, v_reason AS reason, p_run_id AS run_id,
+         v_status AS actual_status, v_owner AS actual_owner, v_lease AS actual_lease_until,
+         v_new_seq AS event_seq, v_rc AS affected_rows, v_ev_rc AS event_rows,
+         CASE v_status WHEN 1 THEN 'QUEUED' WHEN 2 THEN 'RUNNING' WHEN 3 THEN 'DONE'
+                       WHEN 4 THEN 'FAILED' WHEN 5 THEN 'INSUFFICIENT_EVIDENCE'
+                       WHEN 6 THEN 'CANCELLING' WHEN 7 THEN 'CANCELLED' ELSE NULL END AS status_name;
+END$$
+DELIMITER ;
+
 -- =====================================================================
 -- §4 应用授权账本（一次 CALL ⇒ 按 seq 逐条 PREPARE/EXECUTE ⇒ 逐行回写结果）
 --   执行器是 `SQL SECURITY INVOKER` ⇒ 它不给任何账号扩权，动态语句按调用者（root/DBA）的权限执行；
 --   只有 1141/1147/1403 被跳过并记账，其余错误当场 RESIGNAL ⇒ 整份脚本中止（exit 1）——
 --   于是「先撤后授」不可能带着没撤干净的宽泛授权跑到 §5（这条就是 03 §5 v1.12「有限容错」的落点）。
---   🔴 排在本节之前的 §3 已把七枚例程建好 ⇒ 这里 G-70~G-84 的 GRANT EXECUTE 不会撞 1305。
+--   🔴 排在本节之前的 §3 已把八枚例程建好 ⇒ 这里 G-70~G-86 的 GRANT EXECUTE 不会撞 1305。
 -- =====================================================================
 CALL `mall`.`ops_priv_executor_tmp`(@ops_applied, @ops_skipped);
 
@@ -1579,7 +1706,7 @@ INSERT INTO `mall`.`ops_priv_map_tmp` (grantee, table_name, column_name, pchanne
  ('ops_writer','ops_diagnosis_run','worker_owner','Update','absent','ops_run_lifecycle(op=1/3)'),
  ('ops_writer','ops_diagnosis_run','lease_until','Update','absent','ops_run_lifecycle(op=1/2/3)'),
  ('ops_writer','ops_diagnosis_run','fence','Update','absent','ops_run_lifecycle（递增只在领取与夺权）'),
- ('ops_writer','ops_diagnosis_run','status','Update','absent','ops_run_lifecycle'),
+ ('ops_writer','ops_diagnosis_run','status','Update','absent','ops_run_lifecycle / ops_request_cancel'),
  ('ops_writer','ops_diagnosis_run','status','Insert','absent','DDL 默认 1 QUEUED'),
  ('ops_writer','ops_diagnosis_run','finished_at','Update','absent','ops_run_lifecycle(op=4)'),
  ('ops_writer','ops_diagnosis_run','diagnosis','Update','present','G-25 列级 UPDATE（诊断正文）'),
@@ -1620,6 +1747,8 @@ INSERT INTO `mall`.`ops_priv_map_tmp` (grantee, table_name, column_name, pchanne
  --    与同列 status/Insert=absent 并存不矛盾（同列不同 pchannel：建得出行 ≠ 能指定状态/预算初值）。
  ('ops_writer_admin','ops_diagnosis_run','incident_id','Insert','present','G-85 列级 INSERT（Controller 建 run 只带 incident_id）'),
  ('ops_writer_admin','ops_diagnosis_run','status','Insert','absent','DDL 默认 1 QUEUED（G-85 不含 status）'),
+ -- 🔴 MO-D104-5：admin 想取消也**直写不动** status ⇒ 取消只能走 §3.8 那枚受控过程（本行就是那条前提的现证）
+ ('ops_writer_admin','ops_diagnosis_run','status','Update','absent','ops_request_cancel（取消请求）/ ops_run_lifecycle（worker 收口）'),
  ('ops_writer_admin','ops_diagnosis_run','budget_limit','Insert','absent','DDL 默认 2.0000（G-85 不含预算列；op=5 才可改）'),
  -- 定义者：过程体需要的列必须给到（否则任何调用者都报 1142/1370）
  ('ops_definer','ops_repair_plan','status','Update','present','G-60 §3.3/§3.4 的条件写'),
@@ -1669,8 +1798,8 @@ SELECT COUNT(*) AS mapping_rows,
             ON tp.USER = m.grantee AND tp.HOST = '%' AND tp.Db = 'mall' AND tp.Table_name = m.table_name
   ) x;
 
--- ---------- §5-④ 例程定义核对（6 过程 + 1 函数；定义者 / 无事务控制语句 / 函数无写副作用） ----------
--- 判读口径：七行、定义者全 = ops_definer@%、SECURITY_TYPE 全 = DEFINER；
+-- ---------- §5-④ 例程定义核对（7 过程 + 1 函数；定义者 / 无事务控制语句 / 函数无写副作用） ----------
+-- 判读口径：八行、定义者全 = ops_definer@%、SECURITY_TYPE 全 = DEFINER；
 --   函数那行必须 READS SQL DATA + NOT DETERMINISTIC（03 §5.1 v1.14-⑧，⛔ 谎报 DETERMINISTIC/NO SQL）；
 --   带【硬】标记的三列（有写 / 有事务控制 / 摘要规则可见）逐条按预期取值。
 SELECT ROUTINE_NAME, ROUTINE_TYPE, DEFINER, SECURITY_TYPE, SQL_DATA_ACCESS, IS_DETERMINISTIC,
@@ -1687,7 +1816,8 @@ SELECT ROUTINE_NAME, ROUTINE_TYPE, DEFINER, SECURITY_TYPE, SQL_DATA_ACCESS, IS_D
   FROM information_schema.ROUTINES
  WHERE ROUTINE_SCHEMA = 'mall'
    AND ROUTINE_NAME IN ('ops_compute_command_digest','ops_lock_execution_auth','ops_approve_plan',
-                        'ops_plan_transition','ops_event_append','ops_run_lifecycle','ops_budget_apply')
+                        'ops_plan_transition','ops_event_append','ops_run_lifecycle','ops_budget_apply',
+                        'ops_request_cancel')
  ORDER BY ROUTINE_TYPE DESC, ROUTINE_NAME;
 
 -- 阳性对照（AGENTS.md §6.2 变异证明的静态版）：证明上面两条 REGEXP 真的能抓到，不是恒假
@@ -1695,24 +1825,25 @@ SELECT 'BEGIN SET a=1; COMMIT; END'        REGEXP '(^|[^A-Za-z_])(COMMIT|ROLLBAC
        'BEGIN INSERT INTO t VALUES (1); END' REGEXP '(^|[^A-Za-z_])(INSERT|UPDATE|DELETE|REPLACE|DROP|CREATE)([^A-Za-z_]|$)' AS write_scan_must_be_1,
        'BEGIN SELECT 1 INTO a; END'          REGEXP '(^|[^A-Za-z_])(INSERT|UPDATE|DELETE|REPLACE|DROP|CREATE)([^A-Za-z_]|$)' AS read_only_should_be_0;
 
--- 七枚受控对象的在册核对（03 §5.1 前言的唯一口径；⛔ 沿用「3 过程」旧口径就是少核一枚）
+-- 八枚受控对象的在册核对（03 §5.1 前言的唯一口径；⛔ 沿用「3 过程」旧口径就是少核一枚）
 -- ⚠️ 本节跑在 §6 之前 ⇒ 两枚临时工装此时**仍在册**（`ops_preflight_tmp` / `ops_priv_executor_tmp`），
---    所以这里的期望是「受控 6+1 全在 + 临时 2 在」；§6 DROP 之后还有一段复测，两段的期望值不同，⛔ 混着判读。
+--    所以这里的期望是「受控 7+1 全在 + 临时 2 在」；§6 DROP 之后还有一段复测，两段的期望值不同，⛔ 混着判读。
 SELECT (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_TYPE='PROCEDURE'
          AND ROUTINE_NAME IN ('ops_lock_execution_auth','ops_approve_plan','ops_plan_transition',
-                              'ops_event_append','ops_budget_apply','ops_run_lifecycle')) AS controlled_procs_expected_6,
+                              'ops_event_append','ops_budget_apply','ops_run_lifecycle',
+                              'ops_request_cancel')) AS controlled_procs_expected_7,
        (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_TYPE='FUNCTION'
          AND ROUTINE_NAME = 'ops_compute_command_digest') AS controlled_func_expected_1,
        (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'
          AND ROUTINE_NAME IN ('ops_preflight_tmp','ops_priv_executor_tmp')) AS tmp_tools_still_present_expected_2,
-       (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall') AS all_routines_in_mall_expected_9;
+       (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall') AS all_routines_in_mall_expected_10;
 
 -- 🔴 例程字符序「三件同批」闸（D-M1e2-1；M1f 只量 COLLATION_CONNECTION 就宣布「对象可用」是假绿，口径已改成三件同批）
 --   ① PARAMETERS.COLLATION_NAME = 形参/返回值的真字符序（**跟的是库默认，不跟 collation_connection**，本批实测）
 --   ② ROUTINES.COLLATION_CONNECTION = §3 开头 SET NAMES 钉的那枚
 --   ③ 库默认只作**对照**用：它若是 0900 而 ① 仍全 unicode_ci ⇒ 证明对象不再依赖「这台机的库默认恰好对」这种运气
 SELECT (SELECT COUNT(*) FROM information_schema.PARAMETERS
-         WHERE SPECIFIC_SCHEMA='mall' AND COLLATION_NAME IS NOT NULL)          AS string_iface_expected_12,
+         WHERE SPECIFIC_SCHEMA='mall' AND COLLATION_NAME IS NOT NULL)          AS string_iface_expected_13,
        (SELECT COUNT(*) FROM information_schema.PARAMETERS
          WHERE SPECIFIC_SCHEMA='mall' AND COLLATION_NAME IS NOT NULL
            AND COLLATION_NAME <> 'utf8mb4_unicode_ci')                          AS wrong_collation_iface_expected_0,
@@ -1814,13 +1945,14 @@ SELECT 'execution 冻结八列的 UPDATE（只许 INSERT 时写定）' AS subjec
                        'params_digest', 'preconditions_snapshot', 'idempotency_key')
    AND PRIVILEGE_TYPE = 'Update';
 
-SELECT '入口例程的 EXECUTE 行数（序号双入口 + 预算 + 审批 + 迁移 + 授权锁）' AS subject,
+SELECT '入口例程的 EXECUTE 行数（序号双入口 + 预算 + 审批 + 迁移 + 授权锁 + 取消请求）' AS subject,
        COUNT(*) AS execute_grant_rows,
-       COUNT(DISTINCT Routine_name) AS distinct_entry_routines_expected_6
+       COUNT(DISTINCT Routine_name) AS distinct_entry_routines_expected_7
   FROM mysql.procs_priv
  WHERE Db = 'mall'
    AND Routine_name IN ('ops_event_append', 'ops_run_lifecycle', 'ops_budget_apply',
-                        'ops_approve_plan', 'ops_plan_transition', 'ops_lock_execution_auth');
+                        'ops_approve_plan', 'ops_plan_transition', 'ops_lock_execution_auth',
+                        'ops_request_cancel');
 
 -- ---------- §5-⑥ 定义者账户（独立 + 最小权限 + 口令不给出 + ACCOUNT LOCK） ----------
 -- 判读口径：ops_definer 的全部授权应恰好等于 §2 G-60~G-76 那批；多一条（尤其库级/全局/业务表）就是「扩权」。
@@ -1860,13 +1992,13 @@ DROP TEMPORARY TABLE IF EXISTS `mall`.`ops_priv_ledger`;
 DROP TEMPORARY TABLE IF EXISTS `mall`.`ops_priv_map_tmp`;
 SET @sql = NULL;
 
--- §6 尾：清理之后的复测（🔴 这里才是「在册对象 = 6 过程 + 1 函数」的读数点；§5 那一段跑在 DROP 之前，
---   两处期望值差两枚临时工装，⛔ 拿 §5 的 9 去判 §6 的 7 会把自己绕晕）
+-- §6 尾：清理之后的复测（🔴 这里才是「在册对象 = 7 过程 + 1 函数」的读数点；§5 那一段跑在 DROP 之前，
+--   两处期望值差两枚临时工装，⛔ 拿 §5 的 10 去判 §6 的 8 会把自己绕晕）
 SELECT (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'
-         AND ROUTINE_TYPE='PROCEDURE') AS procs_in_mall_expected_6,
+         AND ROUTINE_TYPE='PROCEDURE') AS procs_in_mall_expected_7,
        (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'
          AND ROUTINE_TYPE='FUNCTION')  AS funcs_in_mall_expected_1,
-       (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall') AS total_expected_7,
+       (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall') AS total_expected_8,
        (SELECT COUNT(*) FROM mysql.procs_priv WHERE Db='mall'
          AND Routine_name IN ('ops_preflight_tmp','ops_priv_executor_tmp')) AS tmp_grants_expected_0;
 

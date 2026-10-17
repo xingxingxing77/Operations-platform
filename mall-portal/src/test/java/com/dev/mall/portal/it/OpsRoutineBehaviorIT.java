@@ -304,7 +304,7 @@ class OpsRoutineBehaviorIT {
         assertThat(out).contains("PASS 对照表全过");
         // 🔴 前置硬门：七枚对象必须真在容器里建起来（缺任一枚 ⇒ 后面每一格都红在别处，读不出过程行为）
         assertThat(scalarLong("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"))
-                .as("容器内例程总数（6 过程 + 1 函数；§0/§4 的临时对象此时应已 DROP）").isEqualTo(7);
+                .as("容器内例程总数（7 过程 + 1 函数；§0/§4 的临时对象此时应已 DROP）").isEqualTo(8);
     }
 
     // ------------------------------------------------------------------
@@ -1514,15 +1514,15 @@ class OpsRoutineBehaviorIT {
                 .as("🔴 承重读数翻转：修复前这里 = utf8mb4_0900_ai_ci（跟库默认），现在必须是表那一枚")
                 .isEqualTo("utf8mb4_unicode_ci");
         assertThat(shippedStringInterfaceCount)
-                .as("字符接口枚数 = 11 枚字符串形参 + 1 枚函数返回值（真源 PARAMETERS，⛔ 数 ROUTINES 会漏返回值）")
-                .isEqualTo("12");
+                .as("字符接口枚数 = 12 枚字符串形参 + 1 枚函数返回值（真源 PARAMETERS，⛔ 数 ROUTINES 会漏返回值；MO-D104-5 加了 p_actor）")
+                .isEqualTo("13");
         assertThat(shippedCollationMismatchCount)
                 .as("🔴 与 ops 列排序规则不同的接口枚数 ⇒ 修复前 = 12，现在必须 0")
                 .isEqualTo("0");
         // 仓内级证据：交付脚本原文里的钉数，以及那条曾经静默漏网的 RETURNS（工具自报 46 处、实际只落 46 里的 45 处）
         String script = MallMysqlContainer.readSql(USER_SCRIPT);
         assertThat(countMatches(Pattern.compile("CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"), script))
-                .as("§3 显式字符序处数 = 11 形参 + 1 返回值 + 35 局部变量").isEqualTo(47);
+                .as("§3 显式字符序处数 = 12 形参 + 1 返回值 + 38 局部变量（MO-D104-5 的 §3.8 带 1 形参 + 3 局部变量）").isEqualTo(51);
         assertThat(script).as("返回值那一枚是工具自报读数里漏过的那一行 ⇒ 单独立一条原文判据")
                 .contains("RETURNS CHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
         // 🔴 行为侧（三件同批的第三件）：原先当场 1267 的两条 CALL，现在两个身份都得跑通
@@ -2104,8 +2104,8 @@ class OpsRoutineBehaviorIT {
         assertThat(scalar("SELECT GROUP_CONCAT(CONCAT(ROUTINE_TYPE,'=',c) ORDER BY ROUTINE_TYPE)"
                 + " FROM (SELECT ROUTINE_TYPE, COUNT(*) c FROM information_schema.ROUTINES"
                 + " WHERE ROUTINE_SCHEMA='mall' GROUP BY ROUTINE_TYPE) t"))
-                .as("在册对象计数口径（03 §5.1 前言：6 过程 + 1 函数，⛔ 第十枚、⛔ 第二枚函数）")
-                .isEqualTo("FUNCTION=1,PROCEDURE=6");
+                .as("在册对象计数口径（03 §5.1 前言：7 过程 + 1 函数，⛔ 第十一枚、⛔ 第二枚函数）")
+                .isEqualTo("FUNCTION=1,PROCEDURE=7");
 
         Map<String, String> readings = new LinkedHashMap<>();
         long run = newRun();
@@ -2123,6 +2123,7 @@ class OpsRoutineBehaviorIT {
             readings.put("ops_lock_execution_auth", callOn(c, "ops_lock_execution_auth",
                     q1(exec), q1(plan), "1", "41", "0").get("auth_code"));
         }
+        readings.put("ops_request_cancel", cancel(run, "human:it-d104-5").get("result_code"));
         readings.put(FUNC, digestOf(plan));
 
         for (Map.Entry<String, String> e : readings.entrySet()) {
@@ -2130,7 +2131,9 @@ class OpsRoutineBehaviorIT {
             assertThat(e.getValue()).as("%s 必须真被调用过并回得读数（⛔ null/空 = 那枚对象没调到）",
                     e.getKey()).isNotNull().isNotEmpty();
         }
-        assertThat(readings.keySet()).as("七枚在册对象逐枚有读数，⛔ 少一枚就是没覆盖").hasSize(7);
+        assertThat(readings.keySet()).as("八枚在册对象逐枚有读数，⛔ 少一枚就是没覆盖").hasSize(8);
+        assertThat(readings.get("ops_request_cancel")).as("MO-D104-5：在册第八枚也真发过一发（2 RUNNING ⇒ 只递位不写终态）")
+                .isEqualTo("CANCEL_REQUESTED");
         assertThat(readings.get("ops_run_lifecycle")).isEqualTo("CLAIMED");
         assertThat(readings.get("ops_event_append")).isEqualTo("APPENDED");
         assertThat(readings.get("ops_budget_apply")).isEqualTo("RESERVED");
@@ -2138,6 +2141,111 @@ class OpsRoutineBehaviorIT {
         assertThat(readings.get("ops_approve_plan")).isEqualTo("APPROVED");
         assertThat(readings.get("ops_lock_execution_auth")).isEqualTo("AUTH_OK");
         assertThat(readings.get(FUNC)).as("摘要函数一发 = 64 位十六进制").matches("[0-9a-f]{64}");
+    }
+
+    // ------------------------------------------------------------------
+    // MO-D104-5：ops_request_cancel —— 活动态取消的唯一入口（四格）
+    //   判据先行的形态 = 「过程还不存在」（HEAD 那份脚本里没有 §3.8 ⇒ 四格各红在 1305），⛔ 冒充桩档先红。
+    //   账号一律走真账号（ops_writer_admin 有 G-86 的 EXECUTE、ops_writer/ops_reader 没有），⛔ 拿 root 调 ⇒ 授权面读不出东西。
+    // ------------------------------------------------------------------
+
+    /** 以 ops_writer_admin 真账号发一发取消请求（actor = 人工轨身份，⛔ 请求体）。 */
+    private static Map<String, String> cancel(long runId, String actor) throws SQLException {
+        try (Connection c = as("ops_writer_admin", writerAdminPwd)) {
+            return call(c, "ops_request_cancel", q1(runId), q(actor));
+        }
+    }
+
+    /** 库侧现证（⛔ 只信过程返回码 —— 返回码是过程自己算的，库里的事件/水位/终态才是被改的东西）。 */
+    private static long runColumn(long runId, String column) {
+        return scalarLong("SELECT `" + column + "` FROM mall.ops_diagnosis_run WHERE id = " + runId);
+    }
+
+    private static long eventRowsOf(long runId) {
+        return scalarLong("SELECT COUNT(*) FROM mall.ops_diagnosis_event WHERE run_id = " + runId);
+    }
+
+    private static String eventTypesOf(long runId) {
+        return scalar("SELECT GROUP_CONCAT(event_type ORDER BY seq) FROM mall.ops_diagnosis_event"
+                + " WHERE run_id = " + runId);
+    }
+
+    @Test
+    @DisplayName("D104-5 ①：QUEUED 且从未被领取 ⇒ 同事务当场收敛到 CANCELLED(7)；重复调被终态门挡回且零写")
+    void cancelOnUnclaimedRunConvergesToCancelledInOneCall() throws Exception {
+        long run = newRun();
+        Map<String, String> r = cancel(run, "admin:it-d104-5");
+        assertThat(r.get("result_code")).as("无人认领 ⇒ 本口当场收敛（⛔ 只写 6 会留下谁也收不了口的死档：op=3 第一道门就是 v_lease IS NULL）")
+                .isEqualTo("CANCELLED_UNSTARTED");
+        assertThat(r.get("status_name")).as("返回的终态名").isEqualTo("CANCELLED");
+        assertThat(r.get("event_rows")).as("写侧行数 = 两条事件 + 一条审计 = 3").isEqualTo("3");
+        assertThat(runColumn(run, "status")).as("库侧现证 status=7（⛔ 只信过程返回码）").isEqualTo(7L);
+        assertThat(runColumn(run, "last_event_seq")).as("序号水位与两条事件同事务前移到 2").isEqualTo(2L);
+        assertThat(scalar("SELECT CONCAT(`finished_at` IS NOT NULL) FROM mall.ops_diagnosis_run WHERE id = " + run))
+                .as("终态盖 finished_at（与 op=4 同形制）").isEqualTo("1");
+        assertThat(eventTypesOf(run)).as("两条事件按序落库").isEqualTo("run_cancelling,run_cancelled");
+        assertThat(scalarLong("SELECT COUNT(*) FROM mall.ops_audit_event WHERE event_key = 'run:" + run + ":cancel:1'"))
+                .as("审计恰好一条（event_key 自带来源态 ⇒ 重复调既不撞键也不多写）").isEqualTo(1L);
+
+        Map<String, String> again = cancel(run, "admin:it-d104-5");
+        assertThat(again.get("result_code")).as("第二次落在终态门上 ⇒ 拒").isEqualTo("REFUSED_TERMINAL");
+        assertThat(again.get("event_rows")).as("挡回那一发零写").isEqualTo("0");
+        assertThat(eventRowsOf(run)).as("事件表仍 2 行（阳性对照：上一条刚读到两条）").isEqualTo(2L);
+    }
+
+    @Test
+    @DisplayName("D104-5 ②：RUNNING ⇒ 只递取消位到 CANCELLING(6)，重复调零写幂等，终态仍由持租约的 worker 走 op=4 的 6→7")
+    void cancelOnRunningRunLeavesTheConvergenceToTheWorker() throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0).get("result_code")).as("前置：worker 先领取（status 2、fence 1）")
+                .isEqualTo("CLAIMED");
+        Map<String, String> r = cancel(run, "admin:it-d104-5");
+        assertThat(r.get("result_code")).as("在途 ⇒ 只递位").isEqualTo("CANCEL_REQUESTED");
+        assertThat(r.get("status_name")).as("本口⛔ 替 worker 写终态").isEqualTo("CANCELLING");
+        assertThat(runColumn(run, "status")).as("库侧现证 status=6").isEqualTo(6L);
+        assertThat(runColumn(run, "fence")).as("取消请求不动 fence（递增只发生在领取与夺权）").isEqualTo(1L);
+        assertThat(eventTypesOf(run)).as("admin 那一跳留下 run_cancelling").isEqualTo("run_cancelling");
+
+        Map<String, String> dup = cancel(run, "admin:it-d104-5");
+        assertThat(dup.get("result_code")).as("已在 6 ⇒ 幂等零写").isEqualTo("ALREADY_CANCELLING");
+        assertThat(dup.get("event_rows")).as("幂等那一发写侧零行").isEqualTo("0");
+        assertThat(eventRowsOf(run)).as("重复请求不产生第二条事件（阳性对照：上一条刚读到 1 行）").isEqualTo(1L);
+
+        Map<String, String> done = lifecycle(run, 4, "worker-A", 600, 1, 7, null);
+        assertThat(done.get("result_code")).as("worker 那半套：6→7 仍归 ops_run_lifecycle(op=4)").isEqualTo("FINISHED");
+        assertThat(runColumn(run, "status")).as("收敛后库侧 status=7").isEqualTo(7L);
+        assertThat(eventTypesOf(run)).as("递位与收敛各留一条事件，序号连续不重号").isEqualTo("run_cancelling,run_cancelled");
+    }
+
+    @Test
+    @DisplayName("D104-5 ③：非活动态被拒（DONE=3 ⇒ REFUSED_TERMINAL 零写、状态分毫未动）+ 查无此单 NO_SUCH_RUN")
+    void cancelRejectsTerminalRunsAndMissingRuns() throws Exception {
+        long run = newRun();
+        try (Connection c = root(); Statement st = c.createStatement()) {
+            st.executeUpdate("UPDATE mall.ops_diagnosis_run SET `status` = 3 WHERE id = " + run);
+        }
+        assertThat(runColumn(run, "status")).as("前置：root 把行钉成 DONE(3)").isEqualTo(3L);
+        Map<String, String> r = cancel(run, "admin:it-d104-5");
+        assertThat(r.get("result_code")).as("终态 ⇒ 拒").isEqualTo("REFUSED_TERMINAL");
+        assertThat(r.get("affected_rows")).as("拒那一发零写").isEqualTo("0");
+        assertThat(runColumn(run, "status")).as("⛔ 取消口覆盖终态：状态仍是 3").isEqualTo(3L);
+        assertThat(eventRowsOf(run)).as("终态那一发连事件都没写（0 行）").isEqualTo(0L);
+
+        Map<String, String> ghost = cancel(987654321L, "admin:it-d104-5");
+        assertThat(ghost.get("result_code")).as("查无此单").isEqualTo("NO_SUCH_RUN");
+        assertThat(ghost.get("affected_rows")).as("查无一发同样零写").isEqualTo("0");
+    }
+
+    @Test
+    @DisplayName("D104-5 ④：EXECUTE 只在 admin 侧（ops_writer / ops_reader 各报 1370；阳性对照 = 同一发由 ops_writer_admin 打得通）")
+    void cancelExecutePrivilegeSitsOnAdminAccountOnly() throws Exception {
+        long run = newRun();
+        assertThat(cancel(run, "admin:it-d104-5").get("result_code"))
+                .as("阳性对照：G-86 那枚 GRANT 真落到 ops_writer_admin 身上").isEqualTo("CANCELLED_UNSTARTED");
+        String byWriter = errorOfCall("ops_writer", writerPwd, "ops_request_cancel", q1(run), q("worker:no-right"));
+        assertThat(byWriter).as("ops_writer ⛔ 没有 EXECUTE（R-66 撤过、G- 系列也没授）").contains("1370");
+        String byReader = errorOfCall("ops_reader", readerPwd, "ops_request_cancel", q1(run), q("reader:no-right"));
+        assertThat(byReader).as("ops_reader ⛔ 没有 EXECUTE（R-65 撤过）").contains("1370");
     }
 
     /** 写语句形状的正则（只认语句形态，⛔ 把 JSON_UNQUOTE / CEILING 这类函数名误算成写操作）。 */

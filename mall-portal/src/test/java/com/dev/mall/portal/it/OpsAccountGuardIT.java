@@ -288,16 +288,16 @@ class OpsAccountGuardIT {
         assertThat(one("SELECT GROUP_CONCAT(ROUTINE_NAME ORDER BY ROUTINE_NAME)"
                 + " FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"
                 + " AND ROUTINE_NAME IN ('ops_lock_execution_auth','ops_approve_plan','ops_plan_transition',"
-                + "'ops_event_append','ops_budget_apply','ops_run_lifecycle','ops_compute_command_digest')"))
-                .as("6 过程 + 1 函数，一枚不多一枚不少")
+                + "'ops_event_append','ops_budget_apply','ops_request_cancel','ops_run_lifecycle','ops_compute_command_digest')"))
+                .as("7 过程 + 1 函数，一枚不多一枚不少")
                 .isEqualTo("ops_approve_plan,ops_budget_apply,ops_compute_command_digest,ops_event_append,"
-                        + "ops_lock_execution_auth,ops_plan_transition,ops_run_lifecycle");
+                        + "ops_lock_execution_auth,ops_plan_transition,ops_request_cancel,ops_run_lifecycle");
         assertThat(one("SELECT GROUP_CONCAT(DISTINCT ROUTINE_TYPE) FROM information_schema.ROUTINES"
                 + " WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME LIKE 'ops\\_%'"))
                 .as("过程与函数的类型别写反").isEqualTo("FUNCTION,PROCEDURE");
         assertThat(one("SELECT GROUP_CONCAT(DISTINCT DEFINER) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"
                 + " AND ROUTINE_NAME IN ('ops_approve_plan','ops_plan_transition','ops_lock_execution_auth',"
-                + "'ops_event_append','ops_budget_apply','ops_run_lifecycle','ops_compute_command_digest')"))
+                + "'ops_event_append','ops_budget_apply','ops_request_cancel','ops_run_lifecycle','ops_compute_command_digest')"))
                 .as("七枚对象定义者同一").isEqualTo("ops_definer@%");
         assertThat(count("SELECT COUNT(*) FROM mysql.user WHERE user IN ('ops_reader','ops_writer','ops_writer_admin','ops_definer')"))
                 .isEqualTo(4);
