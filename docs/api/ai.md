@@ -581,6 +581,10 @@ D74 裁「FA4 本轮只做**评价 AI 分析**面板」，而那面板在 admin 
     ⛔ 不靠「拿负号去查会员、查到空」自然拒 —— 运营会把「这不是给你看的」读成「确实没有」。
   - ⛔ **入参不许为负**：`-(-3) = 3` 会签出一张「**带 `ai:operations` 的会员票**」（越权形状），
     `AiTicketService.issueForOperator` 显式拒 `adminId <= 0`。
+  - 🔴 **TTL 只许收窄（MO-D104-WO-2.5）**：内部口入参新增可选 `ttlSeconds`（1 ~ `mall.ai.ticket-ttl-seconds`，
+    缺省/null = 300 s）；越界与负 `adminId` 一并回结构化失败（⛔ 静默夹到上限）。
+    用途 = 04 §A3:66 的 SSE 一次性票（mall-admin `POST /ops/diagnosis-tickets/{runId}` 固定请求 **60 s**）；
+    营销换票口 `POST /ai/ticket` 不传该字段 ⇒ 行为逐字不变。
   - 一手读数：pytest **286→290**、门禁 **265→269**；两发变异各有牙；两条阳性对照（会员票行为逐字不变）。
 - **换票口已交（批77-3）**：`POST /mall-admin/ai/ticket` —— **后台登录态**（⛔ 不在 `/internal/**`、⛔ 不在网关白名单），
   由 mall-admin 转调上面的内部口（内部凭据只在服务端）。

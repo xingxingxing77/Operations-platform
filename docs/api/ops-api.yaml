@@ -415,6 +415,23 @@ paths:
         '202': { description: "已受理（data: run_id/status/poll_url；已有活动 run 时返回该 run）" }
         '200': { description: "错误体（code=404 OPS_INCIDENT_NOT_FOUND 等，CommonResult 包装）" }
 
+  /ops/diagnosis-tickets/{runId}:
+    post:
+      tags: [diagnosis]
+      summary: 签发诊断 SSE 短期票（60 s；仅有效 run）
+      description: "04 §A3:66；卡 M7 步骤 4（MO-D104-WO-2.5）。前端 ops-sse.ts 每次建流第一步就发这口，票随 SSE query 送 mall-ai 的 GET /ops/diagnosis/{runId}/events。🔴 签发端仍只有 portal 一处：本口用 Sa-Token 会话里的 adminId 转调 portal 内部换票口（X-Mall-Internal-Token 由 Feign 配置在服务端带），TTL 按契约收窄到 60 s（portal 只许收窄到 1~配置值 300，⛔ 放宽）。run 不存在 / runId 非数字 ⇒ code=404 OPS_RUN_NOT_FOUND 且一次都不转调 portal；portal 不可用 / 回非 200 / 缺 ticket ⇒ code=503 OPS_TICKET_UNAVAILABLE（⛔ 500、⛔ 空票）。⚠️ 票不绑定 runId（portal 换票形状无 run 维度）；「一次性」的后端承重点本批未新增（既有 verify 不消费票），一次性/60 s/二次连接拒绝的判据在 M7 步骤 4 的前端 spec。判据 = OpsDiagnosisTicketIT 四格（四刀变异各恰红一格：run 存在门/身份来源/TTL 60/异常兜底）"
+      x-mallops-batch: WO-2.5
+      x-mallops-status: implemented
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, description: "ops_diagnosis_run.id（数字）；非数字按不存在处理" } }
+      responses:
+        '200':
+          description: >-
+            data = { ticket, expires_in }（expires_in = portal 实际签出的秒数，本口请求 60）。
+            错误体（CommonResult 包装，HTTP 仍 200 —— 真状态码归工单 ④/WO-4）：run 不存在 / runId 非数字 ⇒
+            code=404 + OPS_RUN_NOT_FOUND；portal 不可用或回非 200 / 缺 ticket ⇒ code=503 + OPS_TICKET_UNAVAILABLE。
+            两条拒绝路径均不写库、不下发空票。
+
   /ops/diagnoses/{runId}:
     get:
       tags: [diagnosis]

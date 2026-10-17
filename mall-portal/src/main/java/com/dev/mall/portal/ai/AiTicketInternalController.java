@@ -51,6 +51,11 @@ public class AiTicketInternalController {
         if (param == null || param.adminId() == null) {
             return CommonResult.failed("adminId 必填");
         }
-        return CommonResult.success(aiTicketService.issueForOperator(param.adminId()));
+        try {
+            return CommonResult.success(aiTicketService.issueForOperator(param.adminId(), param.ttlSeconds()));
+        } catch (IllegalArgumentException e) {
+            // 负 adminId / TTL 越界：结构化拒绝，⛔ 500 冒给调用方（MO-D104-WO-2.5 随 TTL 入参一并收口）
+            return CommonResult.failed(e.getMessage());
+        }
     }
 }

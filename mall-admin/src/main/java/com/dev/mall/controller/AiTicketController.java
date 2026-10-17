@@ -56,6 +56,6 @@ public class AiTicketController {
         if (!AiOperationsPermission.granted(user)) {
             return CommonResult.failed(AiOperationsPermission.denyMessage());
         }
-        return portalAiTicketClient.operator(new AiTicketOperatorRequest(user.getId()));
+        return portalAiTicketClient.operator(new AiTicketOperatorRequest(user.getId(), null));
     }
 }

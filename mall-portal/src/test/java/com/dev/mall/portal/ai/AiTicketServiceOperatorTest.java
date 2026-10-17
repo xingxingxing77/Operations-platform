@@ -55,6 +55,22 @@ class AiTicketServiceOperatorTest {
     }
 
     @Test
+    void operatorTtlCanBeNarrowedButNeverWidened() {
+        // MO-D104-WO-2.5：04 §A3:66 的 SSE 一次性票要 60 s 短票；缺省仍是 300 s（上一格）
+        AiTicket shortTicket = service.issueForOperator(7L, 60);
+
+        assertEquals(60L, shortTicket.expiresIn());
+        assertTrue(service.verify(shortTicket.ticket()).valid(), "收窄后的票必须仍然可用");
+
+        int before = service.activeTicketCount();
+        assertThrows(IllegalArgumentException.class, () -> service.issueForOperator(7L, 301),
+                "⛔ 借入参把票签得比配置的 300 s 更久");
+        assertThrows(IllegalArgumentException.class, () -> service.issueForOperator(7L, 0));
+        assertThrows(IllegalArgumentException.class, () -> service.issueForOperator(7L, -1));
+        assertEquals(before, service.activeTicketCount(), "越界拒绝时⛔ 留下半张票");
+    }
+
+    @Test
     void negativeAdminIdIsRejectedInsteadOfBecomingAMemberTicket() {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> service.issueForOperator(-7L));

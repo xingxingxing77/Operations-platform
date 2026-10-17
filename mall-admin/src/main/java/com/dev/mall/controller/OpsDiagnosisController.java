@@ -6,6 +6,8 @@ import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.IErrorCode;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.dev.mall.dto.AiTicketOperatorRequest;
+import com.dev.mall.feign.PortalAiTicketClient;
 
 import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
@@ -99,6 +101,20 @@ public class OpsDiagnosisController {
             return "OPS_CANCEL_UNWIRED";
         }
     };
+    /** 签票口拿不到票（portal 不可用 / 回非 200 / 缺 ticket）⇒ 结构化 503，⛔ 500、⛔ 空票。 */
+    private static final IErrorCode TICKET_UNAVAILABLE = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 503;
+        }
+
+        @Override
+        public String getMessage() {
+            return "OPS_TICKET_UNAVAILABLE";
+        }
+    };
+    /** 04 §A3:66 的 SSE 一次性票 TTL（秒）—— 短票，⛔ 沿用运营票默认 300 s */
+    private static final int SSE_TICKET_TTL_SECONDS = 60;
 
     /** run 状态字典（03 §3.3）：1 QUEUED / 2 RUNNING / 3 DONE / 4 FAILED / 5 INSUFFICIENT_EVIDENCE / 6 CANCELLING / 7 CANCELLED */
     private static final Map<Integer, String> RUN_STATUS = Map.of(
@@ -112,6 +128,8 @@ public class OpsDiagnosisController {
 
     @Autowired
     private DataSource dataSource;
+    @Autowired
+    private PortalAiTicketClient portalAiTicketClient;
 
     // ------------------------------------------------------------------ POST 建 run
 
@@ -352,6 +370,56 @@ public class OpsDiagnosisController {
         } catch (SQLException e) {
             return CommonResult.failed("READ_FAILED：" + e.getMessage());
         }
+    }
+
+    // ------------------------------------------------------------------ POST SSE 票
+
+    /**
+     * 诊断 SSE 的一次性短期票（04 §A3:66；卡 M7 步骤 4）：body 无、路径只有 {@code runId}。
+     *
+     * <p>🔴 签发端**仍然只有 portal 一处**（Java 侧不读 {@code ticket-secret}，见
+     * {@code PortalAiTicketClient} 的注释）⇒ 本口只做三件事：① 证明 run 真的存在（不存在 ⇒ 404，
+     * ⛔ 给任意 id 签票）；② 从 Sa-Token 会话取 adminId 转调内部换票口，TTL 按契约收窄到 60 s；
+     * ③ 把 portal 的 {@code ticket/expiresIn} 翻成 04 的 {@code {ticket, expires_in}}。
+     * 拿不到票（portal 不可用 / 回非 200 / 缺 ticket）⇒ 503 {@code OPS_TICKET_UNAVAILABLE}，
+     * ⛔ 把异常 500 抛给前端、⛔ 下发一枚空票。
+     *
+     * <p>⚠️ 口径（deviation，已记 {@code AUTOPILOT_STATE}）：票<b>不绑定 runId</b> —— portal 换票形状里
+     * 没有 run 维度，mall-ai 只验票的有效性（一次性/60 s/二次连接拒绝的判据在 M7 步骤 4 的前端 spec）；
+     * 「一次性」的后端承重点本批未新增（既有 verify 不消费票，消费会打断 AI 对话的同票多口复用）。
+     */
+    @Operation(summary = "签发诊断 SSE 短期票（60 s；仅有效 run）")
+    @RequestMapping(value = "/diagnosis-tickets/{runId}", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> diagnosisTicket(@PathVariable("runId") String runId) {
+        long id;
+        try {
+            id = Long.parseLong(runId == null ? "" : runId.trim());
+        } catch (NumberFormatException e) {
+            return CommonResult.failed(RUN_NOT_FOUND);
+        }
+        try (Connection c = dataSource.getConnection()) {
+            if (jdbcOne(c, "SELECT id FROM ops_diagnosis_run WHERE id = ?", id) == null) {
+                return CommonResult.failed(RUN_NOT_FOUND);
+            }
+        } catch (SQLException e) {
+            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+        }
+        CommonResult<Map<String, Object>> issued;
+        try {
+            issued = portalAiTicketClient.operator(
+                    new AiTicketOperatorRequest(StpUtil.getLoginIdAsLong(), SSE_TICKET_TTL_SECONDS));
+        } catch (Exception e) {
+            return CommonResult.failed(TICKET_UNAVAILABLE);
+        }
+        Object ticket = issued == null || issued.getData() == null ? null : issued.getData().get("ticket");
+        if (issued == null || issued.getCode() != 200 || ticket == null) {
+            return CommonResult.failed(TICKET_UNAVAILABLE);
+        }
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("ticket", ticket);
+        data.put("expires_in", issued.getData().get("expiresIn"));
+        return CommonResult.success(data);
     }
 
     // ------------------------------------------------------------------ 组装与工具

@@ -113,18 +113,31 @@ public class AiTicketService {
      * 那正是这条链最该防的越权形状，所以这里显式挡住，而不是"相信调用方"。
      */
     public AiTicket issueForOperator(long adminId) {
+        return issueForOperator(adminId, null);
+    }
+
+    /**
+     * 运营换票（可收窄 TTL）。{@code requestedTtlSeconds == null} ⇒ 沿用 {@code mall.ai.ticket-ttl-seconds}（300 s）；
+     * 非空 ⇒ 必须落在 <b>1 ~ 配置值</b> 之间 —— 只许收窄，⛔ 借入参放宽（那会让一张运营票比既定安全档活得更久）。
+     * 越界 fail-loud（调用方把它翻成结构化拒绝，⛔ 静默夹到上限）。
+     */
+    public AiTicket issueForOperator(long adminId, Integer requestedTtlSeconds) {
         if (adminId <= 0) {
             throw new IllegalArgumentException("adminId 必须为正：保留负段是运营票的标记，⛔ 不许由调用方指定");
+        }
+        long ttl = requestedTtlSeconds == null ? ttlSeconds : requestedTtlSeconds;
+        if (ttl <= 0 || ttl > ttlSeconds) {
+            throw new IllegalArgumentException("ttlSeconds 必须在 1~" + ttlSeconds + " 秒之间");
         }
         long now = System.currentTimeMillis();
         sweepExpired(now);
         String ticket = newOpaqueValue();
         String sessionId = UUID.randomUUID().toString();
         long subject = -adminId;
-        grants.put(ticket, new Grant(subject, sessionId, OPERATOR_SCOPE, now + ttlSeconds * 1000L));
+        grants.put(ticket, new Grant(subject, sessionId, OPERATOR_SCOPE, now + ttl * 1000L));
         LOGGER.info("AI 换票(运营) admin_id={} subject={} session_id={} ttl={}s scope={} 在发票数={}",
-                adminId, subject, sessionId, ttlSeconds, OPERATOR_SCOPE, grants.size());
-        return new AiTicket(ticket, ttlSeconds, sessionId, OPERATOR_SCOPE);
+                adminId, subject, sessionId, ttl, OPERATOR_SCOPE, grants.size());
+        return new AiTicket(ticket, ttl, sessionId, OPERATOR_SCOPE);
     }
 
     /** 校验：查不到 / 已过期都返回 {@code valid=false}，且区别 expired 这一位给前端分岔用。 */
