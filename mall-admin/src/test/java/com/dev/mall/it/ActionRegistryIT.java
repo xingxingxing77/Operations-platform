@@ -193,6 +193,26 @@ class ActionRegistryIT {
     }
 
     @Test
+    @DisplayName("Q9：reconcile_coupon_quota 档位按现形（写口已建）+ enabled 仍 false + 同行两处过期文案同批裁决")
+    void couponQuotaRowMatchesTheBuiltWriteFace() throws Exception {
+        JsonNode items = fetch("/ops/actions").get("data");
+        JsonNode quota = find(items, "reconcile_coupon_quota");
+        assertThat(quota).as("注册表必须有 reconcile_coupon_quota").isNotNull();
+        assertThat(quota.path("status").asText())
+                .as("D104-3c 写口已建 ⇒ 不再是 needs_api").isEqualTo("candidate");
+        assertThat(quota.path("status_reason").asText())
+                .as("界面直接上屏 ⇒ 不许再念「没入口」").doesNotContain("无入口");
+        assertThat(quota.path("impl_ref").asText())
+                .as("impl_ref 不再标 MISSING").doesNotContain("MISSING");
+        assertThat(quota.path("enabled").asBoolean())
+                .as("缺 HTTP 档 + 审批链端到端 ⇒ ⛔ 翻 enabled").isFalse();
+
+        JsonNode schema = fetch("/ops/actions/reconcile_coupon_quota/schema").get("data");
+        assertThat(schema.path("lock_rule").asText())
+                .as("lock_rule 的「补发/回收=NEEDS-API」与写口现形同源过期").doesNotContain("NEEDS-API");
+    }
+
+    @Test
     @DisplayName("schema 口：参数契约逐字（schema_version/fields/preconditions/recovery_policy/lock_rule）")
     void schemaServesParamsContract() throws Exception {
         MvcResult r = mockMvc.perform(get("/ops/actions/reconcile_order_payment/schema"))

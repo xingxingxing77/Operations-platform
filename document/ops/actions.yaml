@@ -295,14 +295,14 @@ actions:
     risk_level: 2
     idempotency_scope: "coupon:{coupon_id}:quota"
     preconditions: ["发放数与剩余可复算不一致"]
-    lock_rule: "只读复算可（decreaseCount 原子扣减）；补发/回收=NEEDS-API"
+    lock_rule: "只读复算可（decreaseCount 原子扣减）；补发/回收真源=sms_coupon_history 行数，drift=0 不写 + 负剩余 409 + 双列 CAS"
     approval_required: true
     recovery_policy: "escalate_human"
     verifier: "发放数 + 剩余 == 总量（逐券模板可复算）"
-    impl_ref: "PortalCouponDao.xml:6-15,20-29（只读复算）；后台发放/回收口 MISSING（M11 候选）"
+    impl_ref: "PortalCouponDao.xml:6-15,20-29（只读复算）；写口 InternalOpsReconcileController.java:225,243（POST /internal/ops/reconcile/coupon-quota）"
     enabled: false
-    status: needs_api
-    status_reason: "人工补发/回收无入口；复算部分随 T1 只读"
+    status: candidate
+    status_reason: "写口已建成（服务间补发/回收口）；缺 HTTP 档 + 审批链端到端 ⇒ 暂不翻 enabled"
 
   - action_id: reconcile_member_integration
     domain: D
