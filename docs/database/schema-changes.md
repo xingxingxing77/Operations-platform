@@ -769,3 +769,32 @@ DELIMITER ;
 **变化面**：只新增一枚 `SQL SECURITY DEFINER` 过程 + 它的 EXECUTE 授权；⛔ 改任何既有例程的定义、⛔ 动任何表与列、⛔ 动任何口令。
 **回滚**（逆序清单见脚本头注）：`DROP PROCEDURE mall.ops_request_cancel;` 即回到改前对象集（连带它的 `R/G` 授权消失，重灌 HEAD 脚本可整批重建）；
 兜底 = 步①那份 `H:\mall-cloud-backup\daily\2026-10-17\mall-2026-10-17.sql.gz`（**08:26:36 / ok=5 fail=0 skip=0 / exit 0 / 101,721 B / 对象数 95**）。
+
+## MO-D104-PRIV · `ops_writer_admin` 对 `oms_order` 补列级 SELECT（授权修缺 · D92 第十一轮）· 2026-10-17
+
+**为什么需要**：人工报障口 `POST /ops/incidents` 解析 `order_sn` 的第一跳是 `SELECT id FROM oms_order WHERE order_sn = ?`（`OpsIncidentController.java:269`），而 `G-40~G-51` 只覆盖 `ops_*` 表 ⇒ `ops_writer_admin` 对 `oms_order` 无任何 SELECT。真账号判据先行实测（2026-10-17 23:10）：`1142 SELECT command denied to user 'ops_writer_admin'@'172.17.0.1' for table 'oms_order'`。与 G-52/G-85 同族，方向是**读**（收紧之后没留合法读口）。
+
+**授权面 = 报障口的真实读面，恰好两列**：`id`（选择列）+ `order_sn`（WHERE 列）；⛔ 表级 SELECT、⛔ `SELECT *`/全列。反向对照 = 同表 `member_username` 仍 `1143`（证明不是顺手放开整表）。
+
+**账本（`document/sql/upgrade-ops-user.sql`，逐字）**
+
+```sql
+('revoke', 'R-68', "REVOKE SELECT (id, order_sn) ON mall.oms_order FROM 'ops_writer_admin'@'%'")
+('grant',  'G-87', "GRANT SELECT (id, order_sn) ON mall.oms_order TO 'ops_writer_admin'@'%'")
+```
+
+- `R-68` 按**列名**撤（表级 `REVOKE SELECT` 不撤列级授权 —— M1 十轮 ⑩ 的同一陷阱，那边是 UPDATE、这边是 SELECT）；此刻没授过 ⇒ 1141 落容错集并记账。
+- `G-87` 只授两列 ⇒ 与 `ops_*` 表的既有收紧面不冲突（`oms_order` 的 INSERT/UPDATE/DELETE 仍由 R-41 撤净）。
+- 文件字节：改前 **148,772 B / sha256 `61ee096a345987c5da42d9620acaf4c85ffcc98e30fa8edf5c27371427a687c8`**（纯 LF）；改动面 = 账本两行 + §5-③ 对照表三行（两 present + 一 absent）+ 两段注。
+
+**对象集**：不变（95 表 + 4 账号 + 7 过程 + 1 函数）；**变化面** = 一条列级 SELECT 授权（2 列）。
+**回滚**：`REVOKE SELECT (id, order_sn) ON mall.oms_order FROM 'ops_writer_admin'@'%';`（回滚后人工报障的 `order_sn→id` 解析以 1142 fail-closed、不脏写；要恢复须重发 G-87）。
+
+**执行读数（D92 步③/④，2026-10-17 23:0x）**：
+- 步① 备份：`bash document/sh/local-backup.sh` **23:08 exit 0**（成功 5 / 失败 0 / 跳过 0；mysql `mall-2026-10-17.sql.gz` 102,749 B / 对象数 95=95）——改前回滚点。`cm-mongo`/`cm-minio`/`cm-es` 为取完整备份由本会话起点，用完停净。
+- 步② 本登记先于执行书写（23:3x），随后发。
+- 步③ 执行：`docker exec -i cm-mysql … mysql -uroot --comments … mall < .qoder-tmp/d104priv/injected.sql` ⇒ **rc=0**；`ERROR ` 行 **0**、`| FAIL` 行 **0**；自带四闸全中（`PASS 可以继续 §5` / `PASS 先撤后授` / `PASS 对照表全过` **65 行**（62+3，阳性 19）/ `PASS 登录不激活任何角色`）。账本里 `G-87` 三行（id/order_sn present、member_username absent）逐行 PASS。
+- 步④ 两栏：**结构栏** —— `SHOW GRANTS FOR 'ops_writer_admin'@'%'` 现读 ``GRANT SELECT (`id`, `order_sn`) ON `mall`.`oms_order` ``；`COLUMN_PRIVILEGES` 该账号×该表**恰好 2 行**（id / order_sn，均 SELECT）；`mysql.tables_priv` 的 `Table_priv` 为**空**、`Column_priv=Select` ⇒ **无表级兜底**；既有 `ops_*` 授权面与 `R-41` 的写撤面一字未动。**内容栏** —— 起一次性容器 `mo-d104priv-verify` 还原步①那份 dump，两侧 **93/93 张基表 `COUNT(*)` + `CHECKSUM TABLE` 全等（差异 0）**（`mall` 95 个对象 = 93 基表 + 2 视图）；`oms_order` **115 行**两侧同 checksum；红线 `pms_sku_stock` **98=85/-24**、**102=99/-8** 逐字节在位。
+- **真账号判据（卡行判据；口令走临时 defaults 文件，用完删）**：`CURRENT_USER()` = `ops_writer_admin@%`；**阳性** `SELECT id FROM mall.oms_order WHERE order_sn='202610080101000014'` ⇒ **285**；**反向** `SELECT member_username …` ⇒ **1143**（for column）；**写** `UPDATE …` ⇒ **1142**（for table）；既有 `SELECT COUNT(*) FROM ops_incident` ⇒ 0（旧授权未回退）。
+- **现库变异（同批两发，回落用登记的 R-68/G-87）**：`REVOKE SELECT (id, order_sn) …` ⇒ 同一阳性查询 **1142**；`GRANT SELECT (id, order_sn) …` ⇒ **285**。
+- 三格全 ✅ ⇒ 临时件：`mo-d104priv-verify` 已 `docker rm -f`；`.qoder-tmp/d104priv/` 留档（备份/执行 stdout/四发 IT 日志/比对脚本）；`H:\mall-cloud-backup\daily\2026-10-17\` 按 14 天保留。

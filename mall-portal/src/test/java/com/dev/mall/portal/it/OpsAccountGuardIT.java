@@ -239,6 +239,41 @@ class OpsAccountGuardIT {
         }
     }
 
+    /** 列级授权面逐列回读（`列:权限` 逗号串），用于「恰好两列」这类集合断言。 */
+    private static String columnPrivilegeMap(String grantee, String table) {
+        try (Connection c = root(); PreparedStatement ps = c.prepareStatement(
+                "SELECT CONCAT(COLUMN_NAME, ':', PRIVILEGE_TYPE) FROM information_schema.COLUMN_PRIVILEGES"
+                        + " WHERE GRANTEE = ? AND TABLE_SCHEMA = 'mall' AND TABLE_NAME = ? ORDER BY COLUMN_NAME")) {
+            ps.setString(1, "'" + grantee + "'@'%'");
+            ps.setString(2, table);
+            List<String> out = new ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(rs.getString(1));
+                }
+            }
+            return String.join(",", out);
+        } catch (SQLException e) {
+            throw new IllegalStateException("COLUMN_PRIVILEGES 回读失败：" + e.getMessage(), e);
+        }
+    }
+
+    /** 表级授权行数（列级授权不落这张视图 ⇒ 用它证「没有表级兜底」）。 */
+    private static long tablePrivilegeCount(String grantee, String table) {
+        try (Connection c = root(); PreparedStatement ps = c.prepareStatement(
+                "SELECT COUNT(*) FROM information_schema.TABLE_PRIVILEGES"
+                        + " WHERE GRANTEE = ? AND TABLE_SCHEMA = 'mall' AND TABLE_NAME = ?")) {
+            ps.setString(1, "'" + grantee + "'@'%'");
+            ps.setString(2, table);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("TABLE_PRIVILEGES 回读失败：" + e.getMessage(), e);
+        }
+    }
+
     private static long planRows() {
         try (Connection c = root(); Statement s = c.createStatement();
              ResultSet rs = s.executeQuery("SELECT COUNT(*) FROM mall.ops_repair_plan")) {
@@ -313,6 +348,70 @@ class OpsAccountGuardIT {
                 .as("白名单外的业务表（卡步骤①第一条）").matches("(1142|1143):.*");
         assertThat(errorOf("ops_reader", readerPwd, "UPDATE mall.ops_incident SET title='x' WHERE id=1"))
                 .matches("(1142|1143):.*");
+    }
+
+    @Test
+    void writerAdminReadsTheReportOrderFace() {
+        provision();
+        long orderId = seedReportOrder();
+        try {
+            // 阳性对照：人工报障口的真实读面 `SELECT id ... WHERE order_sn=?`（OpsIncidentController:269）
+            assertThat(errorOf("ops_writer_admin", writerAdminPwd,
+                    "SELECT id FROM mall.oms_order WHERE order_sn = '" + REPORT_ORDER_SN + "' ORDER BY id LIMIT 1"))
+                    .as("报障口读面（id + WHERE order_sn）").isNull();
+            // 授权面自证：id/order_sn 两列都真的授了（精确集合由 D92 现库两栏验证钉住）
+            assertThat(columnPrivilegeMap("ops_writer_admin", "oms_order"))
+                    .as("列级授权面").contains("id:SELECT", "order_sn:SELECT");
+        } finally {
+            deleteReportOrder(orderId);
+        }
+    }
+
+    @Test
+    void writerAdminCannotReadOtherOrderColumns() {
+        provision();
+        long orderId = seedReportOrder();
+        try {
+            // 反向：同一张表的未授权列仍被拒（证明是列级授权，不是顺手放开了整表）
+            assertDenied(errorOf("ops_writer_admin", writerAdminPwd,
+                    "SELECT member_username FROM mall.oms_order WHERE id = " + orderId),
+                    "for column 'member_username'");
+            // 写通道仍关（R-41 的表级 REVOKE 不与本授权相干）
+            assertDenied(errorOf("ops_writer_admin", writerAdminPwd,
+                    "UPDATE mall.oms_order SET status = status WHERE id = " + orderId),
+                    "for table 'oms_order'");
+            assertThat(tablePrivilegeCount("ops_writer_admin", "oms_order"))
+                    .as("表级 SELECT 兜底").isZero();
+            assertThat(columnPrivilegeMap("ops_writer_admin", "oms_order"))
+                    .as("未授权列不在授权面").doesNotContain("member_username");
+        } finally {
+            deleteReportOrder(orderId);
+        }
+    }
+
+    private static final String REPORT_ORDER_SN = "D104PRIV-ORDER-1";
+    private static final long REPORT_ORDER_ID = 9700001L;
+
+    private static long seedReportOrder() {
+        try (Connection c = root(); Statement s = c.createStatement()) {
+            s.executeUpdate("DELETE FROM mall.oms_order WHERE id = " + REPORT_ORDER_ID);
+            s.executeUpdate("INSERT INTO mall.oms_order (id, member_id, order_sn, create_time, status, pay_type,"
+                    + " order_type, source_type, total_amount, pay_amount, confirm_status, delete_status,"
+                    + " receiver_name, receiver_phone)"
+                    + " VALUES (" + REPORT_ORDER_ID + ", 1, '" + REPORT_ORDER_SN + "', NOW(), 0, 0, 0, 1, 1.00, 1.00, 0, 0,"
+                    + " 'IT d104priv', '19900099600')");
+            return REPORT_ORDER_ID;
+        } catch (SQLException e) {
+            throw new IllegalStateException("造单失败：" + e.getMessage(), e);
+        }
+    }
+
+    private static void deleteReportOrder(long orderId) {
+        try (Connection c = root(); Statement s = c.createStatement()) {
+            s.executeUpdate("DELETE FROM mall.oms_order WHERE id = " + orderId);
+        } catch (SQLException ignored) {
+            // 收尾不掩盖判据失败
+        }
     }
 
     @Test

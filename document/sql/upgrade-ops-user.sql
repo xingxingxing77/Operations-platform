@@ -309,6 +309,12 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('revoke', 'R-66', "REVOKE EXECUTE ON PROCEDURE mall.ops_request_cancel FROM 'ops_writer'@'%'"),
  ('revoke', 'R-67', "REVOKE EXECUTE ON PROCEDURE mall.ops_request_cancel FROM 'ops_writer_admin'@'%'");
 
+-- ⑥ 幂等重跑：把 D104-PRIV 的列级 SELECT 来源先撤干净（MO-D104-PRIV，2026-10-17）
+--    🔴 按**列名**撤：表级 `REVOKE SELECT ON mall.oms_order` 不撤列级授权（M1 十轮 ⑩ 实测的同一陷阱，
+--      那边是 UPDATE、这边是 SELECT）；此刻没授过 ⇒ 1141「无此项授权」落进容错集并记账。
+INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
+ ('revoke', 'R-68', "REVOKE SELECT (id, order_sn) ON mall.oms_order FROM 'ops_writer_admin'@'%'");
+
 -- ⑤ GRANT 阶段（03 §5 逐条；表级与列级分两条）
 -- ops_reader：白名单表级 SELECT（不给整库，最小暴露）
 INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
@@ -401,6 +407,13 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
 --   `ops_budget_apply`，既有收紧面一点不动（负向读数为证：INSERT 显式带 status/预算 ⇒ 1143）。
 INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-85', "GRANT INSERT (incident_id, hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, model_version) ON mall.ops_diagnosis_run TO 'ops_writer_admin'@'%'");
+
+-- 🔴 MO-D104-PRIV（D92 第十一轮）：人工报障口解析 `order_sn` 要读 `oms_order`，而 G-40~G-51 只覆盖
+--   `ops_*` 表 ⇒ 真账号实测 1142（「权限收紧之后没留合法读口」，与 G-52/G-85 同族，方向是读）。
+--   只授**报障口的真实读面**：`SELECT id ... WHERE order_sn=?` ⇒ `id`（选择列）+ `order_sn`（WHERE 列）；
+--   ⛔ 不给表级 SELECT、⛔ 不给 `SELECT *`/全列 —— 反向判据 = 同一张表的 `member_username` 仍 1143（IT 承重）。
+INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
+ ('grant', 'G-87', "GRANT SELECT (id, order_sn) ON mall.oms_order TO 'ops_writer_admin'@'%'");
 
 -- 角色激活口径（03 §5.2-2 / §7-6）：三枚运行账号⛔ 默认激活任何角色 —— 登录即激活的角色能把"已撤销"的宽泛授权补回来
 INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
@@ -1750,6 +1763,11 @@ INSERT INTO `mall`.`ops_priv_map_tmp` (grantee, table_name, column_name, pchanne
  -- 🔴 MO-D104-5：admin 想取消也**直写不动** status ⇒ 取消只能走 §3.8 那枚受控过程（本行就是那条前提的现证）
  ('ops_writer_admin','ops_diagnosis_run','status','Update','absent','ops_request_cancel（取消请求）/ ops_run_lifecycle（worker 收口）'),
  ('ops_writer_admin','ops_diagnosis_run','budget_limit','Insert','absent','DDL 默认 2.0000（G-85 不含预算列；op=5 才可改）'),
+ -- 🔴 MO-D104-PRIV（D92 第十一轮）：报障口的列级 SELECT 恰好两列（present 是阳性对照）；
+ --    同一张表的其它列仍 absent ⇒ 证明是列级授权、不是顺手放开整表（反向读 1143，IT 承重）。
+ ('ops_writer_admin','oms_order','id','Select','present','G-87 列级 SELECT（报障口的选择列）'),
+ ('ops_writer_admin','oms_order','order_sn','Select','present','G-87 列级 SELECT（报障口的 WHERE 列）'),
+ ('ops_writer_admin','oms_order','member_username','Select','absent','G-87 只授 id/order_sn；读整行仍 1143'),
  -- 定义者：过程体需要的列必须给到（否则任何调用者都报 1142/1370）
  ('ops_definer','ops_repair_plan','status','Update','present','G-60 §3.3/§3.4 的条件写'),
  ('ops_definer','ops_diagnosis_run','budget_currency','Update','present','G-61 op=5 四道门里同事务写币种（D-M1e-2 补漏：缺它则成功支路 1143）'),
