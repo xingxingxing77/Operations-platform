@@ -4,7 +4,7 @@
 # ----------------------------------------------------------------------------
 # 备份什么（都是"本机独有/不可再生"的那几样）：
 #   1. MySQL  `mall` 全库（含 2 视图）——手工判据数据、秒杀场次、订单行都在里面
-#   2. Nacos  11 个 yaml dataId（含 jasypt 密文；主钥另存，见下）——🔴 2026-10-17 D104-7b 校准 7→11，见 §2 那一段的注
+#   2. Nacos  7 个 yaml dataId（含 jasypt 密文；主钥另存，见下）——🔴 期望值沿革 7→11→7，**理由与事故出处全在 §2 那一段的注**
 #   3. Mongo  `mall-port`（会员收藏/关注/浏览历史，MySQL 无第二份）
 #   4. MinIO  桶 `mall` 的对象（用户上传的商品图，只有本机这一份）
 #   5. ES     五索引的 settings/mapping + docs.count（**数据本身可重建**：pms 靠 importAll、
@@ -49,10 +49,15 @@ if running cm-mysql; then
        --single-transaction --routines --triggers --set-gtid-purged=OFF \
        --default-character-set=utf8mb4 --databases mall' 2>/dev/null | gzip > "$DEST/mall-$D.sql.gz"; then
     n=$(docker exec cm-mysql sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql -uroot -N -B -e "select count(*) from information_schema.tables where table_schema=\"mall\""')
-    say "  [OK] mysql  $DEST/mall-$D.sql.gz  $(stat -c %s "$DEST/mall-$D.sql.gz") B  对象数=$n（期望 94）"
+    say "  [OK] mysql  $DEST/mall-$D.sql.gz  $(stat -c %s "$DEST/mall-$D.sql.gz") B  对象数=$n（期望 95）"
     # 🔴 MO-M1f 校准：期望值 85 → **94**（MallOps 的 ops 九表自 MO-M1d 起在册，见 docs/database/schema-changes.md 的 MO-M1 节）。
-    #    ⛔ 再把期望改回 85 去「让备份绿」——那等于用假期望掩盖漏表；这一行的用途就是数对不对。
-    n=$((n+0)); [ "$n" = 94 ] || { say "  [!!] MySQL 对象数不是 94，检查"; fail=$((fail+1)); }
+    # 🔴 2026-10-17 08:1x 校准：94 → **95**。多出的那一枚 = `ops_trade_event`（D104-7b 落库，M9 支付域事件台账表），
+    #    出处 = `docs/database/schema-changes.md:587` 那句「改前/改后 information_schema.tables **逐名 diff：只多 ops_trade_event**」
+    #    + 现库 `ops_%` 名单十条（audit_event / diagnosis_event / diagnosis_run / fault_injection / incident /
+    #      incident_evidence / reconcile_receipt / repair_execution / repair_plan / trade_event）。方向是**多一张在册表**，
+    #    不是漏 ⇒ 与下面那条「⛔ 别用假期望掩盖漏表」不冲突：期望值跟着已登记的 DDL 走，每次调都要能指回登记行。
+    #    ⛔ 再把期望改回 85/94 去「让备份绿」——那等于用假期望掩盖漏表；这一行的用途就是数对不对。
+    n=$((n+0)); [ "$n" = 95 ] || { say "  [!!] MySQL 对象数不是 95，检查"; fail=$((fail+1)); }
     need_size mysql "$DEST/mall-$D.sql.gz" 20000
   else
     say "  [!!] mysqldump 失败"; fail=$((fail+1))
@@ -65,15 +70,24 @@ fi
 if running cm-nacos; then
   docker exec cm-nacos tar czf - -C /home/nacos/data tenant-config-data > "$DEST/nacos-$D.tar.gz" 2>/dev/null
   c=$(tar -tzf "$DEST/nacos-$D.tar.gz" 2>/dev/null | grep -c '\.yaml$')
-  say "  [OK] nacos  $DEST/nacos-$D.tar.gz  $(stat -c %s "$DEST/nacos-$D.tar.gz") B  dataId=$c（期望 11）"
-  # 🔴 2026-10-17 D104-7b 校准：期望 7 → **11**。一手对照 = 前一日那份 tar 的逐字差集
-  #   （`/h/mall-cloud-backup/daily/2026-10-16` 的 yaml 数 = 7；今日 = 11。多出的四枚是
-  #   `mall-admin-probe-dev` / `mall-portal-dev2` / `mall-probe-ascii` / `mall-probe-cn` —— 本仓限流探测线
-  #   （RL1~RL3 / 批305~310）留下的配置，容器目录现数也是 11 枚 yaml ⇒ 与 tar 同值）。
-  #   变化方向是**多备份了**而不是漏备份 ⇒ 安全侧；⛔ 别把期望改回 7 去「让备份绿」，那等于把四枚配置划出备份。
-  #   ⚠️ 未独立证实的一半：差异出现在 cm-nacos 重启之后，「重启把 derby 里的配置再物化成文件」只是候选解释，
-  #   没拿第二枚读口（v3 API  guessed path 404）交叉过 ⇒ 只当"期望值过期"处理，别引成结论。
-  [ "$c" = 11 ] || { say "  [!!] dataId 不是 11 个"; fail=$((fail+1)); }
+  say "  [OK] nacos  $DEST/nacos-$D.tar.gz  $(stat -c %s "$DEST/nacos-$D.tar.gz") B  dataId=$c（期望 7）"
+  # 🔴 2026-10-17 08:2x 校准：期望 11 → **7**（D104-7b 那次写的「7→11」是把**瞬态**当成了基线，现按实况更正）。
+  #   11 那枚数是 02:11 那一刻的真实文件数，多出的四枚全是**实验件**：`mall-admin-probe-dev.yaml` /
+  #   `mall-portal-dev2.yaml` / `mall-probe-ascii.yaml` / `mall-probe-cn.yaml`（前端线 MO-F4r 为 WO-6 根因
+  #   做的四组交叉判别，按它自己的收口条款「删掉自己发的每一把」应当删掉）。
+  #   07:48 那一跑读到 5 枚 = **一次误删事故**，不是脚本坏：前端线把「覆盖式发布」当成了「我发的」——
+  #   它先按同一 dataId 覆盖了 `mall-admin-dev.yaml` / `mall-portal-dev.yaml` 的正文（去中文注释的实验版），
+  #   收口时把这六把一起删了，于是**两枚后端真配置跟着没了**。出处：
+  #   `E:\java-agent\mall-admin-web\logs\2026-10-17-MO-F4r-WO6根因与窗口走查.md:29` 与同文件 `:63`
+  #   （原文「删掉我发的六把…全回 true」⇒ 数 11-6=5 与本行那次读数逐枚对上）。
+  #   已于 08:1x 按 `daily/2026-10-16/nacos-2026-10-16.tar.gz` 的正文回灌两枚，读口回读 **sha256 与源件全等**
+  #   （admin 2903 B / ENC 8 处，portal 1633 B / ENC 5 处），五枚在线的未受影响 ⇒ 稳态 = 7 枚 yaml。
+  #   ⛔ 别再拿这个数当「随便调」的口：要改期望值必须先答「少的那几枚是实验件还是真配置」，
+  #     答不出就按本行这样先取**第二枚读口**交叉（见下条更正）。
+  #   ✅ 上一版那句「未独立证实：v1/v3 读口没交叉过」现已证实并**推翻了两处结论**：`GET /nacos/v1/cs/configs`
+  #   读的是 dump 出来的文件树（不是 derby），**写后有滞后**（现证：POST 回 `true` 后同 dataId GET 回 404，
+  #   约 1 分钟内 dump 追上后回 200）⇒ 「读口 404」既不能证「配置被删」，也不能证「内容非 ASCII 所以不存在」。
+  [ "$c" = 7 ] || { say "  [!!] dataId 不是 7 个"; fail=$((fail+1)); }
   need_size nacos "$DEST/nacos-$D.tar.gz" 1000
 else
   say "  [--] cm-nacos 没在跑，跳过"; skip=$((skip+1))
