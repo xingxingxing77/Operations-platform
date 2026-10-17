@@ -94,6 +94,31 @@ public class OpsIncidentController {
         }
     };
 
+    private static final IErrorCode REASON_REQUIRED = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INCIDENT_REASON_REQUIRED: reason 不能为空";
+        }
+    };
+
+    /** 关单的不可关态拒绝码（WO-9 那一族的第一枚 409；⛔ 复用已表示别的含义的码） */
+    private static final IErrorCode NOT_CLOSABLE = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 409;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INCIDENT_NOT_CLOSABLE: 仅 RESOLVED/FALSE_POSITIVE 可关";
+        }
+    };
+
     private static final IErrorCode ORDER_SN_UNRESOLVED = new IErrorCode() {
         @Override
         public long getCode() {
@@ -124,8 +149,17 @@ public class OpsIncidentController {
     /** 备注口回读的列 = {@code audit} 面那七键（⛔ 吐裸表全列） */
     private static final String NOTE_SELECT = "SELECT id, actor, action, before_state, after_state, detail,"
             + " create_time";
-    /** {@code event_key} 判别项取备注文本摘要的位数（列上限 128，留足前缀余量） */
-    private static final int NOTE_DIGEST_CHARS = 16;
+    /** {@code event_key} 判别项取文本摘要的位数（列上限 128，留足前缀余量） */
+    private static final int AUDIT_DIGEST_CHARS = 16;
+
+    /**
+     * 关单的合法来源 = 目标态 6 CLOSED 那一行的「按目标态各自来源」（03 §4.1）。
+     * body 只有 {@code reason}（04 §A2）⇒ 目标态不可由请求体选，本口唯一目标态 = CLOSED；
+     * 来源集逐字 = §A2「仅 RESOLVED/FALSE_POSITIVE 可关」。⛔ 拿一个 if 罩住别的目标态。
+     */
+    private static final String CLOSE_SOURCE_STATUSES = "4, 7";
+    private static final int CLOSED_STATUS = 6;
+    /** 活动态集合已在 {@link #ACTIVE_SET}；关单是终态之间的人工收敛（4/7 ⇒ 6），不碰指纹活跃坑 */
 
     /** 事件号文法 {@code INC-{yyyyMMdd}-{8 位 Crockford Base32}}（决策 1.1，与检测器 new_incident_no 同形） */
     private static final String CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -385,7 +419,7 @@ public class OpsIncidentController {
             }
             long incidentId = ((Number) incident.get("id")).longValue();
             String actor = "admin:" + StpUtil.getLoginIdAsString();
-            String eventKey = "incident:" + incidentId + ":NOTE:" + actor + ":" + noteDigest(note);
+            String eventKey = "incident:" + incidentId + ":NOTE:" + actor + ":" + textDigest(note);
             boolean duplicate;
             try {
                 insertNoteAudit(c, incidentId, actor, incidentNo, note, eventKey);
@@ -428,13 +462,13 @@ public class OpsIncidentController {
         }
     }
 
-    /** 判别项 = 备注文本的 SHA-256 前 16 位（确定性 ⇒ 重放同键；⛔ 用随机串，那等于放弃审计幂等） */
-    private static String noteDigest(String note) throws SQLException {
+    /** 判别项 = 文本的 SHA-256 前 16 位（确定性 ⇒ 重放同键；⛔ 用随机串，那等于放弃审计幂等） */
+    private static String textDigest(String text) throws SQLException {
         try {
-            byte[] hash = MessageDigest.getInstance("SHA-256").digest(note.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(NOTE_DIGEST_CHARS);
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(AUDIT_DIGEST_CHARS);
             for (byte b : hash) {
-                if (hex.length() == NOTE_DIGEST_CHARS) {
+                if (hex.length() == AUDIT_DIGEST_CHARS) {
                     break;
                 }
                 hex.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
@@ -442,6 +476,123 @@ public class OpsIncidentController {
             return hex.toString();
         } catch (NoSuchAlgorithmException e) {
             throw new SQLException("SHA-256 不可用：" + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 关单（04 §A2，卡 M13 第三枚写口）：body 只有 {@code {reason}} ⇒ 目标态固定 6 CLOSED，
+     * 合法来源 = {4 RESOLVED, 7 FALSE_POSITIVE}（04 §A2「仅 RESOLVED/FALSE_POSITIVE 可关」；
+     * 03 §4.1 的「按目标态各自的合法来源」在本口只剩这一个目标态）。
+     *
+     * <p>裁决权在<b>原子 CAS</b>：{@code UPDATE … WHERE incident_no = ? AND status IN (4,7)}，
+     * 更新数 0 ⇒ 结构化 409。先读那一次只用来区分「404 / 给出当前态 / 审计 before_state」，
+     * ⛔ 不拿它当写守卫 —— 读后写窗口里状态被别人改走 ⇒ CAS 0 行 ⇒ 拒绝且不覆盖。
+     *
+     * <p>列面 = G-42 的 {@code UPDATE(status, resolved_at)} 两列，⛔ 顺手改 title/severity。
+     * {@code resolved_at} 走 {@code COALESCE(resolved_at, NOW())}：既有值保留（它是 MTTR 终点，
+     * close 不是新的解决时间），只有 FALSE_POSITIVE 这类没填过的才补。审计 actor 只从 Sa-Token 会话取。
+     */
+    @Operation(summary = "事件关单（仅 RESOLVED/FALSE_POSITIVE ⇒ CLOSED）")
+    @RequestMapping(value = "/{incidentNo}/close", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> close(@PathVariable("incidentNo") String incidentNo,
+                                                   @RequestBody(required = false) Map<String, Object> body) {
+        String reason = trimToNull(body == null ? null : body.get("reason"));
+        if (reason == null) {
+            return CommonResult.failed(REASON_REQUIRED);
+        }
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                Map<String, Object> incident = jdbcOne(c,
+                        "SELECT id, status FROM ops_incident WHERE incident_no = ?", incidentNo);
+                if (incident == null) {
+                    c.rollback();
+                    return CommonResult.failed(INCIDENT_NOT_FOUND);
+                }
+                long incidentId = ((Number) incident.get("id")).longValue();
+                int current = ((Number) incident.get("status")).intValue();
+                if (!closableFrom(current)) {
+                    c.rollback();
+                    return CommonResult.failed(NOT_CLOSABLE,
+                            NOT_CLOSABLE.getMessage() + "（当前状态 " + stateName(current) + "）");
+                }
+                int updated;
+                try (PreparedStatement ps = c.prepareStatement("UPDATE ops_incident SET status = "
+                        + CLOSED_STATUS + ", resolved_at = COALESCE(resolved_at, NOW())"
+                        + " WHERE incident_no = ? AND status IN (" + CLOSE_SOURCE_STATUSES + ")")) {
+                    ps.setString(1, incidentNo);
+                    updated = ps.executeUpdate();
+                }
+                if (updated == 0) {
+                    c.rollback();
+                    return CommonResult.failed(NOT_CLOSABLE,
+                            NOT_CLOSABLE.getMessage() + "（并发：读取后事件状态已改变）");
+                }
+                String actor = "admin:" + StpUtil.getLoginIdAsString();
+                String eventKey = "incident:" + incidentId + ":CLOSE:" + actor + ":" + textDigest(reason);
+                try {
+                    insertCloseAudit(c, incidentId, actor, incidentNo, stateName(current), reason, eventKey);
+                } catch (SQLIntegrityConstraintViolationException dup) {
+                    String message = dup.getMessage() == null ? "" : dup.getMessage();
+                    if (!message.contains("uk_ops_audit_event_key")) {
+                        throw dup;
+                    }
+                    // 同 actor 同理由的关单重放 ⇒ 审计保持一行（事件已在本次事务里收敛到 CLOSED）
+                }
+                c.commit();
+                return CommonResult.success(incidentRow(c, incidentNo));
+            } finally {
+                c.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            return CommonResult.failed("WRITE_FAILED：" + e.getMessage());
+        }
+    }
+
+    /** 目标态 6 CLOSED 的合法来源（04 §A2）；新增目标态时按各自来源加一行，⛔ 一个 if 罩住所有目标态 */
+    private static boolean closableFrom(int status) {
+        return status == 4 || status == 7;
+    }
+
+    /** 状态码 → 03 §3.1 的状态名（审计 before_state 与拒绝报文用） */
+    private static String stateName(int status) {
+        switch (status) {
+            case 1:
+                return "OPEN";
+            case 2:
+                return "IN_PROGRESS";
+            case 3:
+                return "WAITING_REPAIR";
+            case 4:
+                return "RESOLVED";
+            case 5:
+                return "ESCALATED";
+            case 6:
+                return "CLOSED";
+            case 7:
+                return "FALSE_POSITIVE";
+            default:
+                return "UNKNOWN(" + status + ")";
+        }
+    }
+
+    /** 关单审计（只增不改；before/after 记来源态与目标态，理由进 detail） */
+    private void insertCloseAudit(Connection c, long incidentId, String actor, String incidentNo,
+                                  String beforeState, String reason, String eventKey) throws SQLException {
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("incident_no", incidentNo);
+        detail.put("reason", reason);
+        detail.put("trigger", "POST /ops/incidents/" + incidentNo + "/close");
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO ops_audit_event (incident_id, actor,"
+                + " action, before_state, after_state, detail, event_key)"
+                + " VALUES (?, ?, 'CLOSE', ?, 'CLOSED', ?, ?)")) {
+            ps.setLong(1, incidentId);
+            ps.setString(2, actor);
+            ps.setString(3, beforeState);
+            ps.setString(4, json(detail));
+            ps.setString(5, eventKey);
+            ps.executeUpdate();
         }
     }
 

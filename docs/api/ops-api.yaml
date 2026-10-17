@@ -351,6 +351,35 @@ paths:
             INCIDENT_NOTE_REQUIRED；incidentNo 解析不到事件 ⇒ code=404 + INCIDENT_NOT_FOUND；
             两条拒绝路径均零行入审计。
 
+  /ops/incidents/{incidentNo}/close:
+    post:
+      tags: [incidents]
+      summary: 事件关单（仅 RESOLVED/FALSE_POSITIVE ⇒ CLOSED，写 ops_audit_event action=CLOSE）
+      description: "04 §A2；卡 M13 第三枚写口（MO-D104-WO-2.4）。body 只有 reason 一枚键 ⇒ 目标态不可由请求体选：唯一目标态 = 6 CLOSED，合法来源 = {4 RESOLVED, 7 FALSE_POSITIVE}（04 §A2「仅 RESOLVED/FALSE_POSITIVE 可关」+ 03 §4.1「incident →CLOSED/FALSE_POSITIVE 人工 close」；⛔ 不自造第三种如 body 带 target）。裁决权在原子 CAS：UPDATE … WHERE incident_no=? AND status IN (4,7)，更新数 0 ⇒ 结构化 409（⛔ 先读后写无守卫；读只用于 404 / 当前态 / 审计 before_state）。列面 = G-42 的 UPDATE(status, resolved_at)，⛔ 顺手改 title/severity；resolved_at 走 COALESCE(resolved_at, NOW()) 保留既有解决时间（MTTR 终点，close 不是新的解决时间），FALSE_POSITIVE 没填过的才补。审计：action='CLOSE'、before_state=来源态名、after_state='CLOSED'、detail 存 {incident_no, reason, trigger}；actor 只从 Sa-Token 会话取，请求体自报一律忽略；event_key 走人工轨文法 {obj}:{id}:{action}:{actor}:{判别项}，判别项=reason 文本 SHA-256 前 16 位（同 actor 同理由重放审计仍一行）。判据 = OpsIncidentCloseIT 七格（四刀变异各恰红一格：状态门/CAS 谓词/reason 非空门/身份来源；并发格用行锁把读后写窗口做成确定性）"
+      x-mallops-batch: WO-2.4
+      x-mallops-status: implemented
+      parameters:
+        - { name: incidentNo, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, description: "关单理由（trim 后不得为空 ⇒ INCIDENT_REASON_REQUIRED）" }
+      responses:
+        '200':
+          description: >-
+            data = 关单后的事件行九键（incident_no/type/severity/status/title/order_sn/detected_at/
+            last_seen_at/detect_count，与 list 的 IncidentVo 同形；status=6）。
+            错误体（CommonResult 包装，HTTP 仍 200 —— 真状态码归工单 ④/WO-4）：reason 空/缺失 ⇒ code=400 +
+            INCIDENT_REASON_REQUIRED；incidentNo 解析不到事件 ⇒ code=404 + INCIDENT_NOT_FOUND；
+            当前态不在 {RESOLVED, FALSE_POSITIVE} ⇒ code=409 + INCIDENT_NOT_CLOSABLE（message 点名当前态）；
+            读后写窗口内状态被并发改变（CAS 0 行）⇒ code=409 + INCIDENT_NOT_CLOSABLE（message 标「并发」）；
+            全部拒绝路径均零行入库、零行审计。
+
   /ops/incidents/{id}:
     get:
       tags: [incidents]
