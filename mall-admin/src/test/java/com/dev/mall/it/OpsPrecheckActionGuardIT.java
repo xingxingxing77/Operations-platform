@@ -35,6 +35,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -62,6 +63,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * <p>🔴 <b>变异靶</b>：摘掉 {@code precheck} 里那段 {@code action_registered_and_enabled} 守卫 ⇒
  * 组 2/组 3 恰红（{@code passed} 变 true、{@code blocking_reasons} 空），组 1 阳性对照仍绿。
  * <b>每刀按字节还原 + sha256 回读</b>。
+ *
+ * <p>🔴 <b>MO-D104-WO-3 追加（同一 precheck 面）</b>：`command_digest_computable` 的输入形状矩阵 ——
+ * 规划器形状（params/preconditions 都是 JSON 对象）与前端试过的四种 params 形状**都能算出摘要**；
+ * 数组前置 / 嵌套参数 / 非零金额折叠到 0 是函数 SIGNAL 的三条真实拒因。判据直接调产品函数
+ * `ops_compute_command_digest(?, ?)` 取错误文本，再走一遍 precheck 端点证它翻成 `passed=false`。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -126,6 +132,9 @@ class OpsPrecheckActionGuardIT {
 
     private long planId;
     private long incidentId;
+    /** WO-3 起同一用例会造多行计划 ⇒ 清理按列表逐行删（原单值字段留给既有三组）。 */
+    private final List<Long> planIds = new ArrayList<>();
+    private final List<Long> incidentIds = new ArrayList<>();
 
     // ------------------------------------------------------------------
     // 容器：专属 mall 库 + 业务表 + CLI 灌 ops 用户脚本（6 过程 1 函数）
@@ -238,12 +247,19 @@ class OpsPrecheckActionGuardIT {
 
     @AfterEach
     void cleanUp() throws Exception {
-        if (planId > 0) {
-            try (Connection c = root(); Statement s = c.createStatement()) {
-                s.execute("DELETE FROM ops_audit_event WHERE detail LIKE '%\"plan_id\": " + planId + "%'");
-                s.execute("DELETE FROM ops_repair_plan WHERE id = " + planId);
-                s.execute("DELETE FROM ops_incident WHERE id = " + incidentId);
+        try (Connection c = root(); Statement s = c.createStatement()) {
+            for (long p : planIds) {
+                s.execute("DELETE FROM ops_audit_event WHERE detail LIKE '%\"plan_id\": " + p + "%'");
+                s.execute("DELETE FROM ops_repair_plan WHERE id = " + p);
             }
+            for (long i : incidentIds) {
+                s.execute("DELETE FROM ops_incident WHERE id = " + i);
+            }
+        } finally {
+            planIds.clear();
+            incidentIds.clear();
+            planId = 0;
+            incidentId = 0;
         }
     }
 
@@ -316,6 +332,157 @@ class OpsPrecheckActionGuardIT {
     }
 
     // ------------------------------------------------------------------
+    // 组 4~7（MO-D104-WO-3）：命令摘要的输入形状矩阵
+    // ------------------------------------------------------------------
+
+    @Test
+    @Order(4)
+    @DisplayName("组4 WO-3：前端四种 params 形状都能算出摘要（command_digest_computable=true）——params 形状不是卡点")
+    void digestComputesForAllFourFrontendParamsShapes() throws Exception {
+        String[] shapes = {
+                "JSON_OBJECT('order_id', 1, 'amount', 198.00)",
+                "JSON_OBJECT('order_id', 1, 'amount', CAST('198.00' AS DECIMAL(10,2)))",
+                "JSON_OBJECT('order_id', 1, 'amount', '198.00')",
+                "JSON_OBJECT('order_id', 1)",
+        };
+        for (String shape : shapes) {
+            long plan = seedPlanRaw(ACTION_ENABLED, "JSON_OBJECT('paid', false)", shape);
+            JsonNode body = precheck(plan);
+            JsonNode data = body.path("data");
+            JsonNode digestCheck = findCheck(data.path("checks"), "command_digest_computable");
+            assertThat(digestCheck).as("必须有摘要 check（shape=%s）", shape).isNotNull();
+            assertThat(digestCheck.path("passed").asBoolean())
+                    .as("四种 params 形状都应可算（shape=%s，body=%s）", shape, body).isTrue();
+            assertThat(data.path("passed").asBoolean()).as("整体预检应通过（shape=%s）", shape).isTrue();
+            assertThat(data.path("precheck_id").asText()).as("必须真签到令牌（shape=%s）", shape).isNotBlank();
+            assertThat(digestOrError(plan, 1)).as("直接调函数也必须回 64 位摘要（shape=%s）", shape)
+                    .matches("[0-9a-f]{64}");
+        }
+        // 三种 amount 承载的 JSON 类型（按本机 8.0 实测记账；🔴 前端 ③ 的读数里「字面量 ⇒ DOUBLE」在本容器
+        // 不复现 —— 两条 CAST/字面量都落 DECIMAL；函数对 DECIMAL/DOUBLE 走同一支，二者都可算）
+        assertThat(scalar("SELECT JSON_TYPE(JSON_EXTRACT(params, '$.amount')) FROM ops_repair_plan"
+                + " WHERE id = " + planIds.get(planIds.size() - 4))).as("字面量 198.00").isIn("DECIMAL", "DOUBLE");
+        assertThat(scalar("SELECT JSON_TYPE(JSON_EXTRACT(params, '$.amount')) FROM ops_repair_plan"
+                + " WHERE id = " + planIds.get(planIds.size() - 3))).as("CAST DECIMAL").isIn("DECIMAL", "DOUBLE");
+        assertThat(scalar("SELECT JSON_TYPE(JSON_EXTRACT(params, '$.amount')) FROM ops_repair_plan"
+                + " WHERE id = " + planIds.get(planIds.size() - 2))).as("字符串").isEqualTo("STRING");
+    }
+
+    @Test
+    @Order(5)
+    @DisplayName("组5 WO-3：preconditions 是数组（手工造计划的自然形状）⇒ 函数 SIGNAL「顶层必须是 JSON 对象」⇒ precheck passed=false 且无令牌")
+    void arrayPreconditionsMakeDigestUncomputable() throws Exception {
+        long plan = seedPlanRaw(ACTION_ENABLED,
+                "JSON_ARRAY('订单存在且 delete_status=0', 'status=0（待付款）')",
+                "JSON_OBJECT('order_id', 1, 'amount', 198.00)");
+
+        String direct = digestOrError(plan, 1);
+        assertThat(direct).as("数组前置必须被函数拒绝").startsWith("ERROR:");
+        assertThat(direct).as("拒因原文（这是「不可重算」的真因）").contains("顶层必须是 JSON 对象");
+
+        JsonNode data = precheck(plan).path("data");
+        assertThat(findCheck(data.path("checks"), "command_digest_computable").path("passed").asBoolean())
+                .as("precheck 的摘要 check 必须为红").isFalse();
+        assertThat(data.path("passed").asBoolean()).as("整体预检不通过").isFalse();
+        assertThat(data.path("precheck_id").isNull() || data.path("precheck_id").asText().isEmpty())
+                .as("⛔ 不许签发预检令牌").isTrue();
+        assertThat(data.path("blocking_reasons").toString()).as("blocking 点名摘要重算失败")
+                .contains("命令摘要重算失败");
+    }
+
+    @Test
+    @Order(6)
+    @DisplayName("组6 WO-3：params 含嵌套对象 ⇒ 函数 SIGNAL「参数形状超出 v1 编码规则」")
+    void nestedParamsMakeDigestUncomputable() throws Exception {
+        long plan = seedPlanRaw(ACTION_ENABLED, "JSON_OBJECT('paid', false)",
+                "JSON_OBJECT('order_id', 1, 'meta', JSON_OBJECT('x', 1))");
+
+        String direct = digestOrError(plan, 1);
+        assertThat(direct).startsWith("ERROR:");
+        assertThat(direct).as("嵌套深度 ≥2 必须被拒（⛔ 静默压平）").contains("参数形状超出 v1 编码规则");
+
+        JsonNode data = precheck(plan).path("data");
+        assertThat(findCheck(data.path("checks"), "command_digest_computable").path("passed").asBoolean()).isFalse();
+        assertThat(data.path("passed").asBoolean()).isFalse();
+    }
+
+    @Test
+    @Order(7)
+    @DisplayName("组7 WO-3：非零金额折叠到 0（0.00001）⇒ 函数 SIGNAL；且「数字/字符串/缺失」三种 amount 摘要各不相同")
+    void amountScaleAndTypeTagRules() throws Exception {
+        long collapsed = seedPlanRaw(ACTION_ENABLED, "JSON_OBJECT('paid', false)",
+                "JSON_OBJECT('order_id', 1, 'amount', 0.00001)");
+        String direct = digestOrError(collapsed, 1);
+        assertThat(direct).startsWith("ERROR:");
+        assertThat(direct).contains("金额非零却归一到 0.0000");
+
+        long number = seedPlanRaw(ACTION_ENABLED, "JSON_OBJECT('paid', false)",
+                "JSON_OBJECT('order_id', 1, 'amount', 198.00)");
+        long string = seedPlanRaw(ACTION_ENABLED, "JSON_OBJECT('paid', false)",
+                "JSON_OBJECT('order_id', 1, 'amount', '198.00')");
+        long absent = seedPlanRaw(ACTION_ENABLED, "JSON_OBJECT('paid', false)",
+                "JSON_OBJECT('order_id', 1)");
+        String dNumber = digestOrError(number, 1);
+        String dString = digestOrError(string, 1);
+        String dAbsent = digestOrError(absent, 1);
+        assertThat(dNumber).matches("[0-9a-f]{64}");
+        assertThat(dString).matches("[0-9a-f]{64}");
+        assertThat(dAbsent).matches("[0-9a-f]{64}");
+        assertThat(dNumber).as("数字 198.00 编 DEC；字符串 \"198.00\" 编 STR ⇒ 摘要必须不同（类型标签固定）")
+                .isNotEqualTo(dString);
+        assertThat(dNumber).as("缺 amount 编 ABSENT ⇒ 与有值不同").isNotEqualTo(dAbsent);
+    }
+
+    /** 造 incident(2) + plan(3)；preconditions/params 直接给 SQL 表达式，便于摆形状（⛔ 走被测口造形状）。 */
+    private long seedPlanRaw(String action, String preconditionsSql, String paramsSql) throws Exception {
+        long incident;
+        long plan;
+        try (Connection c = root()) {
+            try (PreparedStatement ps = c.prepareStatement(
+                    "INSERT INTO ops_incident (incident_no, fingerprint, type, title, detected_at, status)"
+                            + " VALUES (?, ?, 'PAY_ORDER_MISMATCH', 'IT-WO3', NOW(), 2)",
+                    Statement.RETURN_GENERATED_KEYS)) {
+                ps.setString(1, "INC-ITWO3-" + UUID.randomUUID().toString().substring(0, 12));
+                ps.setString(2, "fp-itwo3:" + UUID.randomUUID());
+                ps.executeUpdate();
+                try (ResultSet rs = ps.getGeneratedKeys()) {
+                    rs.next();
+                    incident = rs.getLong(1);
+                }
+            }
+            try (Statement s = c.createStatement()) {
+                s.executeUpdate("INSERT INTO ops_repair_plan (incident_id, version, action, preconditions, params,"
+                                + " risk_level, created_by, status) VALUES (" + incident + ", 1, '" + action + "', "
+                                + preconditionsSql + ", " + paramsSql + ", 2, 'it-wo3', 3)",
+                        Statement.RETURN_GENERATED_KEYS);
+                try (ResultSet rs = s.getGeneratedKeys()) {
+                    rs.next();
+                    plan = rs.getLong(1);
+                }
+            }
+        }
+        incidentId = incident;
+        planId = plan;
+        incidentIds.add(incident);
+        planIds.add(plan);
+        return plan;
+    }
+
+    /** 直接调产品函数：成功回 64 位摘要，SIGNAL 回 "ERROR: <拒因原文>"（判据要的是原文，⛔ 只看 null）。 */
+    private static String digestOrError(long planId, int schemaVersion) {
+        try (Connection c = root();
+             PreparedStatement ps = c.prepareStatement("SELECT ops_compute_command_digest(?, ?)")) {
+            ps.setLong(1, planId);
+            ps.setInt(2, schemaVersion);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString(1) : "ERROR: 空结果";
+            }
+        } catch (SQLException e) {
+            return "ERROR: " + e.getMessage();
+        }
+    }
+
+    // ------------------------------------------------------------------
     // 夹具 / 工装
     // ------------------------------------------------------------------
 
@@ -352,6 +519,8 @@ class OpsPrecheckActionGuardIT {
         }
         incidentId = incident;
         planId = plan;
+        incidentIds.add(incident);
+        planIds.add(plan);
         return plan;
     }
 
