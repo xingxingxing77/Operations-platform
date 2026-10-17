@@ -599,6 +599,13 @@ CREATE TABLE IF NOT EXISTS `ops_trade_event` (
 - **授权面**：⛔ 本批零 GRANT / 零 REVOKE（`upgrade-ops-user.sql` 逐字节未动）⇒ `ops_reader`/`ops_writer` 对 `ops_trade_event` **无授权行**（判据 T6 的现库读法）。
 
 
+**内容栏补测（2026-10-17 23:5x，会话 `mallops-m9-recalc-20261017-2337`，卡 M9 收口件）**：
+
+- 🔴 **前提更正**：本节步③ 写的「对步①那份 dump 逐表 count/md5」**已不可回溯** —— 步① 那份 02:11 的 `mall-2026-10-17.sql.gz`（101,476 B）**被同日后续两次备份覆盖了同名文件**（21:0x D104-LIVE 102,742 B、23:08 D104-PRIV 102,749 B）。这是**备份脚本的真缺陷**：mysql 产物按日命名 ⇒ 同一天多次备份互相覆盖，把前一枚 DDL 的「当场新备份」回滚点一起销毁。
+- **本批交付的那一档**：把 23:08 的 dump 解压（560,038 B）灌进一次性 `mysql:8.0`（空密码、`CREATE DATABASE mall` utf8mb4）⇒ 还原 **rc=0 / stderr 空**；两侧基表集合 **93 = 93**、`only_live=[] / only_restore=[]`；**93/93 表 `COUNT(*)` 全等**；**93/93 表 `CHECKSUM TABLE` 全等**（样例 `oms_order` 115 = 115、`pms_sku_stock` 96 = 96、checksum `1136179785` / `2620856122`）。量完 `docker rm -f m9-ddl-verify`。
+- **它证明什么 / 不证明什么**：✅ 备份可还原、无缺表、当前库内容与备份逐表一致（顺带把「看着像成功的空备份」那一族再钉一格）；⛔ **不**证明「02:11 建表那一刻内容未变」—— 那一格只能靠结构栏（步③ 原文：只多一张、老表 0 漂移）+ 当时逐表 table_rows 推断，现已无法回到当时现场。
+- **修法（未执行，⛔ 本批不顺手改脚本）**：`document/sh/local-backup.sh` 的 mysql 产物改时间戳命名（或在同日目录里保留 `-HHMM` 后缀）；改之前**先**把既有依赖该文件名的读链（含本台账里的命令块）一起改，并给一条「同日两跑产物不相等且都在位」的判据。归备份/运维面单独成批。
+
 ## MO-D104-5 · 活动态取消的受控过程 **`ops_request_cancel(run_id, actor)`**（新增第 8 枚受控例程 · D92 第十轮）· 2026-10-17
 
 **为什么改**（决策 D104 第 5 条 (甲)，用户 2026-10-17 令「1 到 5 当然要做啊」）：`04 §A3` 的 `POST /diagnoses/{runId}/cancel → 202 CANCELLING`
