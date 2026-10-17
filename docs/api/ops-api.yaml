@@ -296,6 +296,34 @@ paths:
                     properties:
                       data: { allOf: [ { $ref: '#/components/schemas/CommonPage' }, { type: object, properties: { list: { type: array, items: { $ref: '#/components/schemas/Incident' } } } } ] }
 
+    post:
+      tags: [incidents]
+      summary: 人工报障（source=2）
+      description: "04 §A2；卡 M13 第一枚写口（MO-D104-WO-2.2）。落库列清单逐字 = upgrade-ops-user.sql 的 G-41 列级 INSERT 授权 ⇒ status 取 DDL 默认 1 OPEN、severity 取默认 2 High（⛔ 创建口插不出终态，v1.16 十三轮 P1-1）。归并指纹沿用检测器文法 {rule}:{对象主键}:{对象表名}，人工轨的 rule 位固定 MANUAL ⇒ MANUAL:{oms_order.id}:oms_order（第二段是主键，⛔ order_sn）。同指纹还在活动集 {1,2,3,5} ⇒ INSERT 撞 uk_ops_incident_fp_active ⇒ 读回落既有事件（created=false，⛔ 新建第二行，⛔ 顺手补 detect_count/last_seen_at：那两列的 UPDATE 授权在检测器账号 G-21，admin 只有 UPDATE(status,resolved_at)）；那条已终态 ⇒ 生成列 fingerprint_active 为 NULL ⇒ 建新事件。description 落成一条证据（source_type=1、collected_by=human、reference_id=oms_order:{id}），⛔ 静默丢掉；事件另写一条 CREATE 审计，actor 只从 Sa-Token 会话取，⛔ 采信请求体自报身份。判据 = OpsIncidentWriteIT 八格"
+      x-mallops-batch: WO-2.2
+      x-mallops-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order_sn, title]
+              properties:
+                order_sn: { type: string, description: "要能解析到 oms_order.id；解析不到 ⇒ 结构化拒绝（归并指纹第二段要的是主键）" }
+                title: { type: string }
+                description: { type: string, description: "报障正文 ⇒ 写进证据行 payload" }
+      responses:
+        '200':
+          description: >-
+            data = 事件行九键（incident_no/type/severity/status/title/order_sn/detected_at/last_seen_at/detect_count，
+            与 list 的 IncidentVo 同形、行里没有 id）+ created（true=新建 / false=同指纹活动态归并回既有）。
+            事件号文法 INC-yyyyMMdd-{8 位 Crockford Base32}（决策 1.1，与检测器 new_incident_no 同形；
+            撞 uk_ops_incident_no ⇒ 重生成，≤5 次后如实报错）。
+            错误体（CommonResult 包装，HTTP 仍 200 —— 真状态码归工单 ④/WO-4）：title 空 ⇒ code=400 +
+            INCIDENT_TITLE_REQUIRED；order_sn 解析不到订单 ⇒ code=400 + INCIDENT_ORDER_SN_UNRESOLVED；
+            两条拒绝路径均零行入库。
+
   /ops/incidents/{id}:
     get:
       tags: [incidents]

@@ -4,6 +4,8 @@ import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.IErrorCode;
 
+import cn.dev33.satoken.stp.StpUtil;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -11,34 +13,44 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 
 import javax.sql.DataSource;
+import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
+import java.sql.Statement;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * MallOps 异常事件的**只读** GET 群（04 §A2；F2 事件线消费）。
+ * MallOps 异常事件面（04 §A2；F2 事件线消费）。
  *
- * <p>五个口：列表（筛选 + 分页）/ 详情（主卡 + 最新计划/诊断摘要）/ 证据 / 诊断 / 审计。
- * 写口（人工报障/备注/关单）不在本批（卡 M3 只交付只读面）；⛔ 本类无任何 INSERT/UPDATE。
+ * <p>五个读口：列表（筛选 + 分页）/ 详情（主卡 + 最新计划/诊断摘要）/ 证据 / 诊断 / 审计。
+ * 一枚写口 {@code POST /ops/incidents} = 人工报障（卡 M13 第一枚，MO-D104-{@code WO-2.2}）；
+ * 备注与关单（{@code /notes}、{@code /close}）在后续批（{@code WO-2.3}/{@code WO-2.4}）。
  *
- * <p>ops_* 表无 MBG 映射 ⇒ 裸 JDBC 只读（值一律走占位符；WHERE 片段是静态字符串）。
- * 整类 {@code @ConditionalOnProperty(mall.ops.enabled=true)}：门控关闭 ⇒ 路由不注册（404 语义）。
+ * <p>ops_* 表无 MBG 映射 ⇒ 裸 JDBC（值一律走占位符；WHERE 片段是静态字符串）。
+ * 写口的列清单逐字 = {@code document/sql/upgrade-ops-user.sql} 的 <b>G-41</b>（列级 INSERT 授权面），
+ * ⛔ 多一列就 1143 —— {@code status}/{@code severity}/{@code detect_count} 都不在里面，前两者取 DDL 默认。
+ *
+ * <p>整类 {@code @ConditionalOnProperty(mall.ops.enabled=true)}：门控关闭 ⇒ 路由不注册（404 语义）。
  */
 @Controller
 @Hidden
-@Tag(name = "OpsIncidentController", description = "MallOps 异常事件只读接口")
+@Tag(name = "OpsIncidentController", description = "MallOps 异常事件接口")
 @RequestMapping("/ops/incidents")
 @ConditionalOnProperty(name = "mall.ops.enabled", havingValue = "true")
 public class OpsIncidentController {
@@ -54,6 +66,51 @@ public class OpsIncidentController {
             return "INCIDENT_NOT_FOUND";
         }
     };
+
+    private static final IErrorCode TITLE_REQUIRED = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INCIDENT_TITLE_REQUIRED: title 不能为空";
+        }
+    };
+
+    private static final IErrorCode ORDER_SN_UNRESOLVED = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INCIDENT_ORDER_SN_UNRESOLVED: order_sn 解析不到订单（归并指纹第二段要的是主键）";
+        }
+    };
+
+    /**
+     * 人工轨的归并指纹占位：文法逐字沿用检测器 {@code mall-ai/app/ops_rules.py#fingerprint}
+     * 的 {@code {rule}:{对象主键}:{对象表名}}，只是 rule 位取固定串 {@code MANUAL}。
+     * 本类⛔ 不自造算法 —— 检测器那套是唯一的指纹真源，人工报障只是往同一口坑位里再放一个键名。
+     */
+    private static final String MANUAL_RULE_SLOT = "MANUAL";
+    private static final String MANUAL_OBJECT_TABLE = "oms_order";
+    /** 人工报障的事件类型（type 列 NOT NULL；检测器那侧的类型来自规则表，人工轨没有规则 ⇒ 固定一档） */
+    private static final String MANUAL_REPORT_TYPE = "MANUAL_REPORT";
+    /** 活动集（03 §4.2 v1.12：ESCALATED 计入）——与 {@code fingerprint_active} 生成列同口径 */
+    private static final String ACTIVE_SET = "(1, 2, 3, 5)";
+    /** 写口回读的列 = {@code list} 的 IncidentVo 那九键（04 §A2；⛔ 把裸表全列当契约吐给前端） */
+    private static final String INCIDENT_SELECT = "SELECT incident_no, type, severity, status, title, order_sn,"
+            + " detected_at, last_seen_at, detect_count";
+
+    /** 事件号文法 {@code INC-{yyyyMMdd}-{8 位 Crockford Base32}}（决策 1.1，与检测器 new_incident_no 同形） */
+    private static final String CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyyMMdd");
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Autowired
     private DataSource dataSource;
@@ -112,6 +169,171 @@ public class OpsIncidentController {
         } catch (SQLException e) {
             return CommonResult.failed("READ_FAILED：" + e.getMessage());
         }
+    }
+
+    /**
+     * 人工报障（04 §A2，卡 M13）：body 三枚键 {@code {order_sn, title, description}} ⇒ 落 {@code source=2} 的事件。
+     *
+     * <p><b>归并不由本口算，由数据库算</b>：本口按检测器文法填一枚 {@code MANUAL:{订单主键}:oms_order} 指纹，
+     * 同指纹还在活动集里 ⇒ INSERT 撞 {@code uk_ops_incident_fp_active}（1062）⇒ 读回落既有事件
+     * （{@code created=false}），⛔ 新建第二行；那条已终态 ⇒ 生成列已是 NULL，插入天然成功 ⇒ 新事件。
+     * 归并分支<b>只读不写</b>：mall-admin 的 {@code ops_writer_admin} 只有 {@code UPDATE(status, resolved_at)}，
+     * {@code last_seen_at}/{@code detect_count} 的补计授权在检测器账号（G-21）那侧 ⇒ 本口碰不到那两列。
+     *
+     * <p>三件事同事务：事件行 + 一条证据（{@code collected_by=human}，接住 description）
+     * + 一条 CREATE 审计（actor <b>只</b>从 Sa-Token 会话取，⛔ 采信请求体自报身份）。
+     */
+    @Operation(summary = "人工报障（source=2；同指纹活动态归并回既有事件）")
+    @RequestMapping(value = "", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> report(@RequestBody(required = false) Map<String, Object> body) {
+        String orderSn = trimToNull(body == null ? null : body.get("order_sn"));
+        String title = trimToNull(body == null ? null : body.get("title"));
+        String description = trimToNull(body == null ? null : body.get("description"));
+        if (title == null) {
+            return CommonResult.failed(TITLE_REQUIRED);
+        }
+        try (Connection c = dataSource.getConnection()) {
+            Map<String, Object> order = jdbcOne(c,
+                    "SELECT id FROM oms_order WHERE order_sn = ? ORDER BY id LIMIT 1", orderSn);
+            if (order == null) {
+                return CommonResult.failed(ORDER_SN_UNRESOLVED);
+            }
+            long orderId = ((Number) order.get("id")).longValue();
+            String fingerprint = MANUAL_RULE_SLOT + ":" + orderId + ":" + MANUAL_OBJECT_TABLE;
+
+            c.setAutoCommit(false);
+            try {
+                SQLIntegrityConstraintViolationException last = null;
+                for (int attempt = 0; attempt < 6; attempt++) {
+                    String incidentNo = newIncidentNo();
+                    try {
+                        long incidentId = insertIncident(c, incidentNo, fingerprint, orderId, orderSn, title);
+                        insertReportEvidence(c, incidentId, orderId, orderSn, title, description);
+                        insertReportAudit(c, incidentId, incidentNo, orderSn);
+                        c.commit();
+                        Map<String, Object> data = incidentRow(c, incidentNo);
+                        data.put("created", true);
+                        return CommonResult.success(data);
+                    } catch (SQLIntegrityConstraintViolationException dup) {
+                        c.rollback();
+                        last = dup;
+                        String message = dup.getMessage() == null ? "" : dup.getMessage();
+                        if (message.contains("uk_ops_incident_fp_active")) {
+                            Map<String, Object> winner = jdbcOne(c, INCIDENT_SELECT + " FROM ops_incident"
+                                    + " WHERE fingerprint = ? AND status IN " + ACTIVE_SET + " LIMIT 1", fingerprint);
+                            if (winner != null) {
+                                winner.put("created", false);
+                                return CommonResult.success(winner);
+                            }
+                            continue; // 活动坑恰在此刻被让出（转终态）⇒ 重试插入
+                        }
+                        if (!message.contains("uk_ops_incident_no")) {
+                            throw dup;
+                        }
+                    } // 事件号撞 uk_ops_incident_no ⇒ 重生成（决策 1.1：≤5 次后如实报错）
+                }
+                return CommonResult.failed("WRITE_FAILED：事件号重生成超限/归并互斥未收敛 "
+                        + (last == null ? "" : last.getMessage()));
+            } finally {
+                c.setAutoCommit(true);
+            }
+        } catch (SQLException e) {
+            return CommonResult.failed("WRITE_FAILED：" + e.getMessage());
+        }
+    }
+
+    /** 列清单逐字 = G-41 的列级 INSERT 授权（不含 severity/status/detect_count，全部取 DDL 默认） */
+    private long insertIncident(Connection c, String incidentNo, String fingerprint, long orderId,
+                                String orderSn, String title) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO ops_incident (incident_no, fingerprint,"
+                + " type, order_id, order_sn, title, detected_at, source) VALUES (?, ?, ?, ?, ?, ?, NOW(), 2)",
+                Statement.RETURN_GENERATED_KEYS)) {
+            ps.setString(1, incidentNo);
+            ps.setString(2, fingerprint);
+            ps.setString(3, MANUAL_REPORT_TYPE);
+            ps.setLong(4, orderId);
+            ps.setString(5, orderSn);
+            ps.setString(6, title);
+            ps.executeUpdate();
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                if (!keys.next()) {
+                    throw new SQLException("报障未取得自增 id");
+                }
+                return keys.getLong(1);
+            }
+        }
+    }
+
+    /** 报障正文落成一条人工采集的证据（source_type=1 / collected_by=human，⛔ 冒充 detector，⛔ 丢掉 description） */
+    private void insertReportEvidence(Connection c, long incidentId, long orderId, String orderSn,
+                                      String title, String description) throws SQLException {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("order_sn", orderSn);
+        payload.put("title", title);
+        payload.put("description", description);
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO ops_incident_evidence (incident_id,"
+                + " source_type, reference_id, payload, observed_at, collected_by)"
+                + " VALUES (?, 1, ?, ?, NOW(), 'human')")) {
+            ps.setLong(1, incidentId);
+            ps.setString(2, MANUAL_OBJECT_TABLE + ":" + orderId);
+            ps.setString(3, json(payload));
+            ps.executeUpdate();
+        }
+    }
+
+    /** 建单审计（人工轨；actor 只从 Sa-Token 可信上下文取，⛔ 请求体 —— 同 OpsDiagnosisController 的口径） */
+    private void insertReportAudit(Connection c, long incidentId, String incidentNo, String orderSn)
+            throws SQLException {
+        String actor = "admin:" + StpUtil.getLoginIdAsString();
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("incident_no", incidentNo);
+        detail.put("order_sn", orderSn);
+        detail.put("trigger", "POST /ops/incidents");
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO ops_audit_event (incident_id, actor,"
+                + " action, before_state, after_state, detail, event_key)"
+                + " VALUES (?, ?, 'CREATE', NULL, 'OPEN', ?, ?)")) {
+            ps.setLong(1, incidentId);
+            ps.setString(2, actor);
+            ps.setString(3, json(detail));
+            ps.setString(4, "incident:" + incidentId + ":CREATE:" + actor + ":manual-report");
+            ps.executeUpdate();
+        }
+    }
+
+    /** 回读刚落的那条，列与 {@code list} 的 IncidentVo 同形（04 §A2；MO-F4n：行里没有 id） */
+    private Map<String, Object> incidentRow(Connection c, String incidentNo) throws SQLException {
+        Map<String, Object> row = jdbcOne(c, INCIDENT_SELECT + " FROM ops_incident WHERE incident_no = ?",
+                incidentNo);
+        if (row == null) {
+            throw new SQLException("报障回读失败：" + incidentNo);
+        }
+        return row;
+    }
+
+    private static String json(Map<String, Object> value) throws SQLException {
+        try {
+            return MAPPER.writeValueAsString(value);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new SQLException("JSON 序列化失败：" + e.getMessage(), e);
+        }
+    }
+
+    /** 事件号 = {@code INC-{yyyyMMdd}-{8 位 Crockford Base32}}（唯一性由 uk_ops_incident_no 兜，撞号在调用侧重生成） */
+    private static String newIncidentNo() {
+        StringBuilder code = new StringBuilder(8);
+        for (int i = 0; i < 8; i++) {
+            code.append(CROCKFORD.charAt(RANDOM.nextInt(CROCKFORD.length())));
+        }
+        return "INC-" + LocalDate.now().format(DAY) + "-" + code;
+    }
+
+    private static String trimToNull(Object value) {
+        if (value == null) {
+            return null;
+        }
+        String s = String.valueOf(value).trim();
+        return s.isEmpty() ? null : s;
     }
 
     /** 详情：主卡 + 最新一版计划摘要 + 最新一次诊断摘要 */
@@ -181,10 +403,17 @@ public class OpsIncidentController {
         }
     }
 
-    /** ops_* 表的裸 JDBC 只读查询（列名→小写键的 Map 行） */
+    /** ops_* 表的裸 JDBC 查询（列名→小写键的 Map 行）；自开连接，供只读 GET 面用 */
     private List<Map<String, Object>> jdbcQuery(String sql, List<Object> args) throws SQLException {
-        try (Connection c = dataSource.getConnection();
-             PreparedStatement ps = c.prepareStatement(sql)) {
+        try (Connection c = dataSource.getConnection()) {
+            return jdbcQuery(c, sql, args);
+        }
+    }
+
+    /** 同一条查询跑在调用方给的那枚连接上（写口要用它 ⇒ 与 INSERT 同事务、且看得见刚提交的行） */
+    private static List<Map<String, Object>> jdbcQuery(Connection c, String sql, List<Object> args)
+            throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement(sql)) {
             bind(ps, args);
             try (ResultSet rs = ps.executeQuery()) {
                 ResultSetMetaData meta = rs.getMetaData();
@@ -214,6 +443,15 @@ public class OpsIncidentController {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
+    private static Map<String, Object> jdbcOne(Connection c, String sql, Object... args) throws SQLException {
+        List<Object> list = new ArrayList<>();
+        for (Object a : args) {
+            list.add(a);
+        }
+        List<Map<String, Object>> rows = jdbcQuery(c, sql, list);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
     private Long jdbcScalar(String sql, List<Object> args) throws SQLException {
         List<Map<String, Object>> rows = jdbcQuery(sql, args);
         if (rows.isEmpty()) {
@@ -223,7 +461,7 @@ public class OpsIncidentController {
         return value == null ? 0L : ((Number) value).longValue();
     }
 
-    private void bind(PreparedStatement ps, List<Object> args) throws SQLException {
+    private static void bind(PreparedStatement ps, List<Object> args) throws SQLException {
         for (int i = 0; i < args.size(); i++) {
             ps.setObject(i + 1, args.get(i));
         }
