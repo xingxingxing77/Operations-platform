@@ -9,11 +9,13 @@ import org.springframework.stereotype.Component;
 import org.yaml.snakeyaml.Yaml;
 
 import java.io.IOException;
-import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +42,8 @@ public class ActionRegistry {
 
     private final List<Map<String, Object>> items;
     private final Map<String, Map<String, Object>> schemas;
+    /** MO-D104-WO-7：注册表内容指纹（SHA-256 of 原文，去 CR 归一）—— `registry_version` 不随内容涨，指纹才是漂移凭据。 */
+    private final String fingerprint;
 
     @Autowired
     public ActionRegistry(@Value("${mall.ops.actions.location:}") String location) {
@@ -53,8 +57,12 @@ public class ActionRegistry {
 
     private ActionRegistry(Path path) {
         Object loaded;
-        try (Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
-            loaded = new Yaml().load(reader);
+        String text;
+        try {
+            // WO-7：指纹口径 = 原文去 CR 后取 SHA-256（跨平台换行归一；任何一行内容变化 ⇒ 指纹必变）
+            text = new String(Files.readAllBytes(path), StandardCharsets.UTF_8).replace("\r", "");
+            this.fingerprint = sha256Hex(text);
+            loaded = new Yaml().load(text);
         } catch (IOException e) {
             throw new IllegalStateException("动作注册表读取失败：" + path.toAbsolutePath() + "：" + e.getMessage(), e);
         } catch (RuntimeException e) {
@@ -114,6 +122,20 @@ public class ActionRegistry {
     /** 注册表全量视图（04 §A6 ActionItem[]：含未启用动作与档位、原因）。 */
     public List<Map<String, Object>> list() {
         return items;
+    }
+
+    /** 注册表内容指纹（64 位小写 hex；同一份文件恒等、改一行必变 —— WO-7 的漂移凭据）。 */
+    public String fingerprint() {
+        return fingerprint;
+    }
+
+    private static String sha256Hex(String text) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 不可用：" + e.getMessage(), e);
+        }
     }
 
     /** 某动作的参数契约视图（04 §A6 ActionSchema）；未注册 ⇒ null。 */

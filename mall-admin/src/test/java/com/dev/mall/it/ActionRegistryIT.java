@@ -27,6 +27,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -93,13 +94,27 @@ class ActionRegistryIT {
     // ---------- 接口面（§A6 两口） ----------
 
     @Test
-    @DisplayName("目录口径：19 条全量回显 + 逐条不缺格、域/档位取值合法")
+    @DisplayName("目录口径：19 条全量回显 + 逐条不缺格、域/档位取值合法 + registry_fingerprint 下发（行+头一致）")
     void listEchoesAllRegisteredActions() throws Exception {
-        JsonNode body = fetch("/ops/actions");
+        MvcResult response = mockMvc.perform(get("/ops/actions"))
+                .andExpect(status().isOk())
+                .andExpect(header().exists("X-Ops-Registry-Fingerprint"))
+                .andReturn();
+        JsonNode body = MAPPER.readTree(response.getResponse().getContentAsString(StandardCharsets.UTF_8));
         assertThat(body.get("code").asInt()).as("CommonResult.code").isEqualTo(200);
         JsonNode items = body.get("data");
         assertThat(items.isArray()).as("data 是数组").isTrue();
         assertThat(items.size()).as("注册表动作条数（document/ops/actions.yaml）").isEqualTo(19);
+
+        // WO-7：内容指纹 —— 每行一枚且全等，响应头与行内一致（registry_version 不随内容涨）
+        String fp = items.get(0).path("registry_fingerprint").asText();
+        assertThat(fp).as("registry_fingerprint 是 64 位 hex").matches("[0-9a-f]{64}");
+        for (JsonNode it : items) {
+            assertThat(it.path("registry_fingerprint").asText())
+                    .as(it.path("name").asText() + " 的指纹 = 全表同一枚").isEqualTo(fp);
+        }
+        assertThat(response.getResponse().getHeader("X-Ops-Registry-Fingerprint"))
+                .as("响应头与行内指纹一致").isEqualTo(fp);
 
         List<String> domains = List.of("A", "B", "C", "D", "E");
         List<String> statuses = List.of("candidate", "demo", "needs_guard", "needs_api",

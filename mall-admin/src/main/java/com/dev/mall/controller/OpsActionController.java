@@ -9,12 +9,15 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.ResponseBody;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -48,12 +51,26 @@ public class OpsActionController {
     @Autowired
     private ActionRegistry actionRegistry;
 
-    /** 动作目录：注册表全量（含未启用动作与原因） */
-    @Operation(summary = "动作目录（注册表全量，含未启用动作与原因）")
+    /**
+     * 动作目录：注册表全量（含未启用动作与原因）。
+     *
+     * <p>MO-D104-WO-7：响应里下发 {@code registry_fingerprint}（每行一枚 + 同名响应头）—— `registry_version`
+     * 不随内容涨，前端「夹具没漂」只能靠这枚内容指纹（同一份文件恒等、改一行必变）。
+     */
+    @Operation(summary = "动作目录（注册表全量，含未启用动作与原因 + registry_fingerprint）")
     @RequestMapping(value = "", method = RequestMethod.GET)
     @ResponseBody
-    public CommonResult<List<Map<String, Object>>> list() {
-        return CommonResult.success(actionRegistry.list());
+    public ResponseEntity<CommonResult<List<Map<String, Object>>>> list() {
+        String fp = actionRegistry.fingerprint();
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> item : actionRegistry.list()) {
+            Map<String, Object> row = new LinkedHashMap<>(item);
+            row.put("registry_fingerprint", fp);
+            rows.add(row);
+        }
+        return ResponseEntity.ok()
+                .header("X-Ops-Registry-Fingerprint", fp)
+                .body(CommonResult.success(rows));
     }
 
     /** 参数 Schema + schema_version + 前置条件清单 + 恢复策略（未注册动作 ⇒ 404） */
