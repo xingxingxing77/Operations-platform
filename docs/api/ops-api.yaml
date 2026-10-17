@@ -41,6 +41,85 @@ tags:
   - name: audit
     description: 审计（B4）
 
+  /ops/incidents/{incidentNo}/evidence:
+    get:
+      tags: [incidents]
+      summary: 事件证据列表（v1.20 EvidenceVo：kind 由 source_type 派生）
+      x-mallops-batch: WO-5
+      x-mallops-status: implemented
+      parameters: [ { name: incidentNo, in: path, required: true, schema: { type: string } } ]
+      responses:
+        '200': { description: "data = EvidenceVo[]（04 §A2.1）；查无事件 ⇒ code=404 INCIDENT_NOT_FOUND" }
+
+  /ops/incidents/{incidentNo}/diagnoses:
+    get:
+      tags: [incidents]
+      summary: 事件下的诊断运行列表
+      x-mallops-batch: MO-M5e
+      x-mallops-status: implemented
+      parameters: [ { name: incidentNo, in: path, required: true, schema: { type: string } } ]
+      responses:
+        '200': { description: "data = [{id,status,create_time,finished_at,model_version}]" }
+
+  /ops/incidents/{incidentNo}/audit:
+    get:
+      tags: [incidents]
+      summary: 事件审计轨迹（ops_audit_event 流）
+      x-mallops-batch: MO-M5e
+      x-mallops-status: implemented
+      parameters: [ { name: incidentNo, in: path, required: true, schema: { type: string } } ]
+      responses:
+        '200': { description: "data = [{id,actor,action,before_state,after_state,detail,create_time}]" }
+
+  /ops/policy:
+    get:
+      tags: [actions]
+      summary: 只读策略回显（L0-L3 / stale/grace / 动作风险级）
+      x-mallops-batch: MO-M5e
+      x-mallops-status: implemented
+      responses:
+        '200': { description: "data = {levels,max_auto_level,stale_minutes,grace_minutes,actions}" }
+
+  /ops/repair-plans/{planId}:
+    get:
+      tags: [repair-plans]
+      summary: 修复计划详情（逐条前置 + params + 状态机 + version）
+      x-mallops-batch: MO-M6
+      x-mallops-status: implemented
+      parameters: [ { name: planId, in: path, required: true, schema: { type: integer } } ]
+      responses:
+        '200': { description: "data = PlanSummary + preconditions/params；查无 ⇒ 404 OPS_PLAN_NOT_FOUND" }
+
+  /ops/repair-plans/{planId}/precheck:
+    post:
+      tags: [repair-plans]
+      summary: 预检（服务端权威重读；通过 ⇒ precheck_id）
+      x-mallops-batch: MO-M7
+      x-mallops-status: implemented
+      parameters: [ { name: planId, in: path, required: true, schema: { type: integer } } ]
+      responses:
+        '200': { description: "data = {precheck_id, passed, checks[], blocking_reasons[]}；真 HTTP 状态码（WO-4）" }
+
+  /ops/repair-plans/{planId}/reject:
+    post:
+      tags: [repair-plans]
+      summary: 驳回（Idempotency-Key；body {reason}）
+      x-mallops-batch: MO-M7
+      x-mallops-status: implemented
+      parameters: [ { name: planId, in: path, required: true, schema: { type: integer } } ]
+      responses:
+        '200': { description: "AWAITING_APPROVAL→REJECTED；错误走真 HTTP 状态码（WO-4）" }
+
+  /ops/orders/{orderSn}/timeline:
+    get:
+      tags: [trace]
+      summary: 订单维度链路（订单/历史/售后/事件/执行）
+      x-mallops-batch: B2
+      x-mallops-status: implemented
+      parameters: [ { name: orderSn, in: path, required: true, schema: { type: string } } ]
+      responses:
+        '200': { description: "data = {order,history,returns,incidents,executions,matched}；404 ORDER_NOT_FOUND" }
+
 components:
 
   securitySchemes:
@@ -387,12 +466,12 @@ paths:
             读后写窗口内状态被并发改变（CAS 0 行）⇒ code=409 + INCIDENT_NOT_CLOSABLE（message 标「并发」）；
             全部拒绝路径均零行入库、零行审计。
 
-  /ops/incidents/{id}:
+  /ops/incidents/{incidentNo}:
     get:
       tags: [incidents]
       summary: 异常详情（含证据与时间线入口）
       x-mallops-batch: B2
-      x-mallops-status: planned
+      x-mallops-status: implemented
       parameters: [ { name: id, in: path, required: true, schema: { type: integer } } ]
       responses:
         '200':
@@ -507,7 +586,7 @@ paths:
       tags: [repair-plans]
       summary: 修复计划列表
       x-mallops-batch: B4
-      x-mallops-status: planned
+      x-mallops-status: implemented
       responses:
         '200':
           description: OK
@@ -526,7 +605,7 @@ paths:
       summary: 取审批一次性挑战（⛔ 客户端布尔不算二次确认）
       description: "v1.16 契约；决策 8.43。令牌存 Redis，服务端原子消费。"
       x-mallops-batch: B4
-      x-mallops-status: planned
+      x-mallops-status: implemented
       parameters: [ { name: planId, in: path, required: true, schema: { type: integer } } ]
       responses:
         '200':
@@ -544,7 +623,7 @@ paths:
       tags: [repair-plans]
       summary: 批准计划（必带 Idempotency-Key + confirmation_token）
       x-mallops-batch: B4
-      x-mallops-status: planned
+      x-mallops-status: implemented
       parameters:
         - { name: planId, in: path, required: true, schema: { type: integer } }
         - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
@@ -567,7 +646,7 @@ paths:
       tags: [repair-plans]
       summary: 执行已批准计划（→202；终态见 /ops/executions）
       x-mallops-batch: B4
-      x-mallops-status: planned
+      x-mallops-status: implemented
       parameters:
         - { name: planId, in: path, required: true, schema: { type: integer } }
         - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
@@ -580,7 +659,7 @@ paths:
       tags: [executions]
       summary: 执行记录列表
       x-mallops-batch: B4
-      x-mallops-status: planned
+      x-mallops-status: implemented
       parameters:
         - { name: planId, in: query, schema: { type: integer } }
         - { name: status, in: query, schema: { type: integer } }
@@ -601,7 +680,7 @@ paths:
       tags: [executions]
       summary: 执行详情（precheck 逐条 + before/after + verify_result）
       x-mallops-batch: B4
-      x-mallops-status: planned
+      x-mallops-status: implemented
       parameters: [ { name: executionId, in: path, required: true, schema: { type: integer } } ]
       responses:
         '200':
@@ -619,7 +698,7 @@ paths:
       tags: [audit]
       summary: 审计流水（人工轨/服务轨可辨）
       x-mallops-batch: B4
-      x-mallops-status: planned
+      x-mallops-status: implemented
       parameters:
         - { name: actor, in: query, schema: { type: string } }
         - { name: action, in: query, schema: { type: string } }
