@@ -529,8 +529,33 @@ paths:
   /ops/dashboard:
     get:
       tags: [incidents]
-      summary: 运营总览（KPI/趋势/分布/服务健康）
-      x-mallops-batch: B2
-      x-mallops-status: planned
+      summary: 运营总览（04 §A1 六段：KPI/趋势/类型分布/服务健康/修复结果/最近事件）
+      x-mallops-batch: WO-2.1
+      x-mallops-status: implemented
+      parameters:
+        - name: range
+          in: query
+          schema: { type: string, enum: [24h, 7d], default: 24h }
+          description: "窗口；并决定 trend 桶粒度（24h⇒小时/24 桶，7d⇒天/7 桶）。桶字段名是 bucket（v1.3 由 date 改）"
+        - name: distWindow
+          in: query
+          schema: { type: string, enum: [1h, 6h, 12h], default: 6h }
+          description: "⛔ 只影响 type_distribution：1h⇒5min、6h⇒30min、12h⇒1h，三档各 12 桶，空桶按 0（⛔ 不插值、⛔ 不省略）"
       responses:
-        '200': { description: "OK；service_health 取不到=UNKNOWN，⛔ 不美化" }
+        '200':
+          description: >-
+            六段 data = kpis{open_incidents,opened_today,repair_success_rate,avg_handle_minutes} /
+            trend[{bucket,created,resolved,false_positive}] / type_distribution[{bucket,type,count}] /
+            service_health[{service,status,latency_ms,availability}] /
+            repair_outcomes{verified,failed,already_paid_other,not_effective,inconclusive,total_terminal} /
+            recent[{incident_no,title,severity,status,detected_at}]。
+            口径（判据 = OpsDashboardIT 九格）：open_incidents 只数活动态 status∈{1,2,3,5}（03 §4.2 v1.12 含 ESCALATED）；
+            repair_success_rate = VERIFIED ÷ (VERIFIED+FAILED)，202 受理态、1/2/3 非终态与 6 ESCALATED 都不入分子分母；
+            他方完成/未生效/不确定单列在 repair_outcomes，同屏给 total_terminal 防「成功率显得乐观」；分母 0 ⇒ null；
+            窗口锚点取 DB NOW()（⛔ 宿主时钟：DB 时区与 JVM 差数小时时窗口静默错位），时间字段输出 ISO8601 本地时间串。
+            service_health：靶清单 = 发现面上的服务名 + 配置 mall.ops.dashboard.services（逗号补充，默认空），
+            ⛔ 代码里点名端口；探活超时 2s、整段缓存 30s；拿不到读数 ⇒ status=UNKNOWN 且 latency_ms/availability 为 null
+            （可用性现库无台账 ⇒ 恒 null，⛔ 编一个 0.999）。
+            错误体（CommonResult 包装，HTTP 仍 200 —— 真状态码归工单 ④/WO-4）：range 非法 code=400 + DASHBOARD_RANGE_INVALID；
+            distWindow 非法 code=400 + DASHBOARD_DIST_WINDOW_INVALID；聚合本身失败 code=500 + DASHBOARD_AGGREGATION_FAILED
+            （⛔ 回全 0 空壳，那会把「读不到」念成「0 起事件」）

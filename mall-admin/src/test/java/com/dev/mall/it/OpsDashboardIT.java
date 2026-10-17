@@ -1,0 +1,453 @@
+package com.dev.mall.it;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * MO-D104-{@code WO-2.1}：运维总览口 {@code GET /ops/dashboard}（04 §A1 六段）的行为判据。
+ *
+ * <p>🔴 判据钉的是 <b>§A1 的口径钉子</b>，不是「返回了个 JSON」：
+ * <ol>
+ *   <li>六段键名齐（kpis / trend / type_distribution / service_health / repair_outcomes / recent）；</li>
+ *   <li>{@code open_incidents} 只数活动态 {1,2,3,5}（03 §4.2 v1.12：ESCALATED 计入活动集），⛔ 含终态；</li>
+ *   <li>{@code repair_success_rate = VERIFIED ÷ (VERIFIED+FAILED)}：202 受理态、EXECUTING/VERIFYING/RECOVERING
+ *       与 ESCALATED <b>都不进分母</b>；{@code already_paid_other}/{@code not_effective} ⛔ 混进成功分子，
+ *       且同屏出 {@code total_terminal} 防「成功率显得乐观」；</li>
+ *   <li>时间窗口随 {@code range} 生效（同一批夹具在 24h／7d 两档读数必须<b>不同</b>——不然窗口是假的）；</li>
+ *   <li>{@code trend} 字段名是 {@code bucket}（v1.3 由 {@code date} 改），桶粒度随 range（24h⇒小时、7d⇒天）；</li>
+ *   <li>{@code distWindow} <b>只</b>影响 {@code type_distribution}：三档各 12 桶、桶宽 5min/30min/1h、
+ *       空桶按 0 返回（⛔ 不插值），且 {@code trend} 在三档之间逐字不变；</li>
+ *   <li>非法 {@code range}/{@code distWindow} ⇒ 结构化拒绝 + 稳定机器码（配合工单 ⑨，⛔ 只回中文话术）；</li>
+ *   <li>{@code service_health} 拿不到读数 ⇒ {@code UNKNOWN}，且 {@code latency_ms}/{@code availability} 为
+ *       null（⛔ 不许编健康值：0 与 99.9% 都是编的）；</li>
+ *   <li>{@code recent} 每行五键齐（incident_no/title/severity/status/detected_at）。</li>
+ * </ol>
+ *
+ * <p>🔴 时钟口径：窗口锚点一律取 <b>数据库 NOW()</b>（⛔ 宿主本地时间与容器 UTC 差 8 小时，
+ * 拿 {@code LocalDateTime.now()} 当锚点会让所有窗口断言在容器档下静默错位）。夹具时间同样由 DB 锚点推出来。
+ * 桶归属断言用「哪个返回桶包含这条时间」而不是「第几个桶」⇒ 锚点跨分钟边界漂移不会假红。
+ *
+ * <p>夹具号段 993_0xx（incident）/ 993_1xx（plan）/ 993_2xx（execution 的 order_id）；
+ * `@BeforeEach` 先断「本号段之外 ops_incident / ops_repair_execution 零行」= 全局聚合的前置成立，
+ * ⛔ 别人残留会让 {@code open_incidents} 这类全表口径假绿。`@AfterEach` 删净 + 回读为零。
+ */
+@Tag("integration")
+@ActiveProfiles("it")
+@SpringBootTest(properties = {
+        "mall.ops.enabled=true",
+        // 服务健康靶：IT 档发现面是关着的 ⇒ 这枚靶必然「拿不到读数」⇒ 正好钉 UNKNOWN 那档
+        "mall.ops.dashboard.services=it-unreachable-svc",
+        "mall.internal.token=it-wo21-placeholder-not-a-secret",
+        "mall.ops.repair.precheck-secret=it-wo21-precheck-secret-placeholder-not-a-secret",
+        "spring.cloud.nacos.config.enabled=false",
+        "spring.cloud.nacos.discovery.enabled=false",
+        "management.tracing.enabled=false",
+})
+@AutoConfigureMockMvc
+@Import(AdminItAuthSeam.class) // /ops/** 在 admin 登录守卫内（同 OpsTraceTimelineIT 的 seam）
+class OpsDashboardIT {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final DateTimeFormatter DB_TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final DateTimeFormatter ISO_SEC = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
+
+    private static final long INCIDENT_BASE = 993_001L;
+    private static final long EXEC_PLAN_BASE = 993_101L;
+    private static final long EXEC_ORDER_BASE = 993_201L;
+    private static final String SYNTH_TYPE = "IT_DASHBOARD_SYNTH";
+    private static final String NOISE_TYPE = "PAY_ORDER_MISMATCH";
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @DynamicPropertySource
+    static void middleware(DynamicPropertyRegistry registry) {
+        AdminItMiddleware.start();
+        registry.add("spring.datasource.url", AdminItMiddleware::jdbcUrl);
+        registry.add("spring.datasource.username", AdminItMiddleware::username);
+        registry.add("spring.datasource.password", AdminItMiddleware::password);
+        registry.add("spring.data.redis.host", AdminItMiddleware::redisHost);
+        registry.add("spring.data.redis.port", () -> String.valueOf(AdminItMiddleware.redisPort()));
+    }
+
+    /** 锚点 = 容器里的 DB 时钟（每枪各取一次，夹具与判据同源） */
+    private LocalDateTime anchor;
+    /** 落进 5 分钟桶的那行（type_distribution 用）；桶归属按「返回桶里哪个包含它」定位，不靠序号 */
+    private LocalDateTime synthAt;
+    /** 本枪期望的「今天」事件数：夹具里 detected_at >= 当日 00:00 的行数（跨零点跑也不会假红） */
+    private long expectedOpenedToday;
+
+    @BeforeEach
+    void fixtures() {
+        removeFixtures();
+        anchor = dbNow().truncatedTo(ChronoUnit.MINUTES);
+        LocalDateTime hourStart = anchor.truncatedTo(ChronoUnit.HOURS);
+        synthAt = anchor.withMinute(anchor.getMinute() - (anchor.getMinute() % 5));
+        LocalDate dayStart = anchor.toLocalDate();
+
+        // id, status, type, detected_at, resolved_at（八行覆盖 incident 状态字典 1..7）
+        seedIncident(1, 1, NOISE_TYPE, hourStart, null);
+        seedIncident(2, 2, NOISE_TYPE, hourStart.minusHours(1), null);
+        seedIncident(3, 3, NOISE_TYPE, hourStart.minusHours(2), null);
+        seedIncident(4, 5, NOISE_TYPE, hourStart.minusHours(3), null);
+        seedIncident(5, 4, NOISE_TYPE, hourStart.minusHours(3), hourStart);   // 处理时长 180 分钟
+        seedIncident(6, 6, NOISE_TYPE, hourStart.minusHours(1), null);
+        seedIncident(7, 7, NOISE_TYPE, hourStart.minusHours(2), hourStart);   // 120 分钟 ⇒ 平均 150
+        seedIncident(8, 1, SYNTH_TYPE, synthAt, null);
+
+        expectedOpenedToday = List.of(hourStart, hourStart.minusHours(1), hourStart.minusHours(2),
+                        hourStart.minusHours(3), hourStart.minusHours(3), hourStart.minusHours(1),
+                        hourStart.minusHours(2), synthAt)
+                .stream().filter(t -> !t.isBefore(dayStart.atStartOfDay())).count();
+
+        // 修复结果八行：4 VERIFIED×2 + 5 FAILED×1 + 6 ESCALATED×3（三种结果码）+ 非终态×2
+        seedExecution(1, 4, "RECONCILED", null);
+        seedExecution(2, 4, "RECONCILED", null);
+        seedExecution(3, 5, null, "PORTAL_CAS_MISS");
+        seedExecution(4, 6, "ALREADY_PAID_OTHER", null);
+        seedExecution(5, 6, "NOT_EFFECTIVE", null);
+        seedExecution(6, 6, "INCONCLUSIVE", null);
+        seedExecution(7, 1, null, null);
+        seedExecution(8, 2, null, null);
+        // 第 9 行：已结算但在 24h 窗口之外（30 小时前）⇒ range=7d 才计数 ⇒ 钉「窗口内」这条口径
+        seedExecution(9, 4, "RECONCILED", null, anchor.minusHours(30));
+
+        // 🔴 前置成立证明：全表口径只认「除我之外没有别人」，否则 open_incidents 的绝对值是假绿
+        assertThat(scalar("SELECT COUNT(*) FROM ops_incident WHERE id NOT BETWEEN "
+                + INCIDENT_BASE + " AND " + (INCIDENT_BASE + 99))).as("ops_incident 本号段之外的残留").isZero();
+        assertThat(scalar("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id NOT BETWEEN "
+                + EXEC_PLAN_BASE + " AND " + (EXEC_PLAN_BASE + 99))).as("ops_repair_execution 残留").isZero();
+    }
+
+    @AfterEach
+    void tearDown() {
+        removeFixtures();
+        assertThat(scalar("SELECT COUNT(*) FROM ops_incident WHERE id BETWEEN "
+                + INCIDENT_BASE + " AND " + (INCIDENT_BASE + 99))).as("ops_incident 残留").isZero();
+        assertThat(scalar("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id BETWEEN "
+                + EXEC_PLAN_BASE + " AND " + (EXEC_PLAN_BASE + 99))).as("ops_repair_execution 残留").isZero();
+    }
+
+    private static void removeFixtures() {
+        update("DELETE FROM ops_repair_execution WHERE plan_id BETWEEN " + EXEC_PLAN_BASE + " AND " + (EXEC_PLAN_BASE + 99),
+                "DELETE FROM ops_incident WHERE id BETWEEN " + INCIDENT_BASE + " AND " + (INCIDENT_BASE + 99));
+    }
+
+    private void seedIncident(int seq, int status, String type, LocalDateTime detectedAt, LocalDateTime resolvedAt) {
+        String resolved = resolvedAt == null ? "NULL" : "'" + DB_TS.format(resolvedAt) + "'";
+        update("INSERT INTO ops_incident (id, incident_no, fingerprint, type, severity, status, order_id, order_sn,"
+                + " title, detected_at, last_seen_at, detect_count, resolved_at, source)"
+                + " VALUES (" + (INCIDENT_BASE + seq) + ", 'INC-ITWO21-" + UUID.randomUUID().toString().substring(0, 8)
+                + "-" + seq + "', 'FP-ITWO21-" + seq + "', '" + type + "', 2, " + status + ", " + (EXEC_ORDER_BASE + seq)
+                + ", 'IT-WO21-" + seq + "', 'IT 总览夹具事件 " + seq + "', '" + DB_TS.format(detectedAt) + "', '"
+                + DB_TS.format(detectedAt) + "', 1, " + resolved + ", 1)");
+    }
+
+    private void seedExecution(int seq, int status, String outcomeCode, String errorCode) {
+        seedExecution(seq, status, outcomeCode, errorCode, null);
+    }
+
+    private void seedExecution(int seq, int status, String outcomeCode, String errorCode, LocalDateTime finishedAt) {
+        String finished = finishedAt == null ? "NOW()" : "'" + DB_TS.format(finishedAt) + "'";
+        String outcome = outcomeCode == null ? "NULL" : "'" + outcomeCode + "'";
+        String err = errorCode == null ? "NULL" : "'" + errorCode + "'";
+        update("INSERT INTO ops_repair_execution (plan_id, plan_version, order_id, action, params_digest,"
+                + " params_snapshot, idempotency_key, status, precheck_result, outcome_code, error_code, finished_at)"
+                + " VALUES (" + (EXEC_PLAN_BASE + seq) + ", 1, " + (EXEC_ORDER_BASE + seq) + ", 'reconcile_order_payment',"
+                + " REPEAT('a', 64), '{}', 'IT-WO21-" + seq + ":reconcile_order_payment:1', " + status + ", '{}', "
+                + outcome + ", " + err + ", " + finished + ")");
+    }
+
+    // ---------------- 判据 ----------------
+
+    @Test
+    @DisplayName("①六段齐：kpis/trend/type_distribution/service_health/repair_outcomes/recent 一少就红（04 §A1）")
+    void sixSectionsAreAllPresent() throws Exception {
+        JsonNode data = dashboard(null, null);
+        for (String key : List.of("kpis", "trend", "type_distribution", "service_health", "repair_outcomes", "recent")) {
+            assertThat(data.has(key)).as("缺段 " + key).isTrue();
+        }
+        assertThat(data.get("kpis").isObject()).as("kpis 是对象").isTrue();
+        assertThat(data.get("repair_outcomes").isObject()).as("repair_outcomes 是对象").isTrue();
+        assertThat(data.get("trend").isArray()).as("trend 是数组").isTrue();
+        assertThat(data.get("type_distribution").isArray()).as("type_distribution 是数组").isTrue();
+        assertThat(data.get("service_health").isArray()).as("service_health 是数组").isTrue();
+        assertThat(data.get("recent").isArray()).as("recent 是数组").isTrue();
+
+        JsonNode kpis = data.get("kpis");
+        for (String key : List.of("open_incidents", "opened_today", "repair_success_rate", "avg_handle_minutes")) {
+            assertThat(kpis.has(key)).as("kpis 缺 " + key).isTrue();
+        }
+        JsonNode outcomes = data.get("repair_outcomes");
+        for (String key : List.of("verified", "failed", "already_paid_other", "not_effective", "inconclusive",
+                "total_terminal")) {
+            assertThat(outcomes.has(key)).as("repair_outcomes 缺 " + key).isTrue();
+        }
+    }
+
+    @Test
+    @DisplayName("②open_incidents 只数活动态 {1,2,3,5}；opened_today 按当日 00:00 起算")
+    void openIncidentsCountsActiveSetOnly() throws Exception {
+        JsonNode kpis = dashboard(null, null).get("kpis");
+        // 夹具七个状态行：1/2/3/5 各一 = 4；终态 4/6/7 三行 + SYNTH 那行（status=1）⇒ 活动集共 5
+        assertThat(kpis.get("open_incidents").asInt()).as("活动集 {1,2,3,5} 共 5 行（含 SYNTH）").isEqualTo(5);
+        assertThat(kpis.get("opened_today").asLong()).as("opened_today 随当日界").isEqualTo(expectedOpenedToday);
+        assertThat(kpis.get("avg_handle_minutes").asDouble()).as("avg(resolved_at-detected_at)=150")
+                .isCloseTo(150.0, org.assertj.core.data.Offset.offset(0.01));
+    }
+
+    @Test
+    @DisplayName("③repair_success_rate = VERIFIED÷(VERIFIED+FAILED)：非终态与 ESCALATED 不入分母，他方完成不入分子")
+    void repairSuccessRateDenominator() throws Exception {
+        JsonNode data = dashboard("24h", null);
+        JsonNode outcomes = data.get("repair_outcomes");
+        assertThat(outcomes.get("verified").asLong()).isEqualTo(2L);
+        assertThat(outcomes.get("failed").asLong()).isEqualTo(1L);
+        assertThat(outcomes.get("already_paid_other").asLong()).isEqualTo(1L);
+        assertThat(outcomes.get("not_effective").asLong()).isEqualTo(1L);
+        assertThat(outcomes.get("inconclusive").asLong()).isEqualTo(1L);
+        // 终结量 = 4/5/6 三档共 6 行（⛔ 不是表内 9 行）⇒ 「成功率显得乐观」的防呆靠这一列
+        assertThat(outcomes.get("total_terminal").asLong()).as("terminal = VERIFIED+FAILED+ESCALATED").isEqualTo(6L);
+        assertThat(data.get("kpis").get("repair_success_rate").asDouble())
+                .as("2/(2+1)，ESCALATED 三行既不入分子也不入分母")
+                .isCloseTo(2.0 / 3.0, org.assertj.core.data.Offset.offset(1e-6));
+    }
+
+    @Test
+    @DisplayName("④窗口随 range 生效：同一批夹具在 24h 与 7d 两档必须读出不同的 verified")
+    void rangeWindowIsActuallyApplied() throws Exception {
+        JsonNode d24 = dashboard("24h", null);
+        JsonNode d7 = dashboard("7d", null);
+        assertThat(d24.get("repair_outcomes").get("verified").asLong()).as("24h 档不含 30 小时前那行").isEqualTo(2L);
+        assertThat(d7.get("repair_outcomes").get("verified").asLong()).as("7d 档含那一行").isEqualTo(3L);
+        assertThat(d7.get("repair_outcomes").get("total_terminal").asLong()).isEqualTo(7L);
+        assertThat(d7.get("kpis").get("repair_success_rate").asDouble())
+                .as("3/(3+1)").isCloseTo(0.75, org.assertj.core.data.Offset.offset(1e-6));
+    }
+
+    @Test
+    @DisplayName("⑤trend：字段名 bucket（⛔ 不是 date），24h⇒24 个每小时桶，7d⇒7 个每天桶")
+    void trendBucketFieldAndGranularity() throws Exception {
+        JsonNode hourly = dashboard("24h", null).get("trend");
+        assertThat(hourly.size()).as("24h ⇒ 24 个小时桶").isEqualTo(24);
+        for (JsonNode row : hourly) {
+            assertThat(row.has("bucket")).as("桶字段名必须是 bucket").isTrue();
+            assertThat(row.has("date")).as("⛔ 不许再叫 date").isFalse();
+            assertThat(row.has("created")).isTrue();
+            assertThat(row.has("resolved")).isTrue();
+            assertThat(row.has("false_positive")).isTrue();
+        }
+        assertThat(ChronoUnit.HOURS.between(parseBucket(hourly.get(0).get("bucket").asText()),
+                parseBucket(hourly.get(1).get("bucket").asText()))).as("相邻桶差 1 小时").isEqualTo(1L);
+
+        // 事件归属：hourStart 那一桶 = created 2（I1+I8? I8 在 5 分钟桶内，同属该小时）+ resolved 2 + false_positive 1
+        JsonNode currentHour = bucketContaining(hourly, anchor.truncatedTo(ChronoUnit.HOURS));
+        assertThat(currentHour.get("created").asLong()).as("本小时检出 I1 + SYNTH").isEqualTo(2L);
+        assertThat(currentHour.get("resolved").asLong()).as("resolved 只认 status=4 那行（I7 归 false_positive 列）").isEqualTo(1L);
+        assertThat(currentHour.get("false_positive").asLong()).as("只有 status=7 那行算误报").isEqualTo(1L);
+
+        JsonNode daily = dashboard("7d", null).get("trend");
+        assertThat(daily.size()).as("7d ⇒ 7 个天桶").isEqualTo(7);
+        assertThat(ChronoUnit.DAYS.between(parseBucket(daily.get(0).get("bucket").asText()),
+                parseBucket(daily.get(1).get("bucket").asText()))).as("相邻桶差 1 天").isEqualTo(1L);
+        long createdSum = 0L;
+        for (JsonNode row : daily) {
+            createdSum += row.get("created").asLong();
+        }
+        assertThat(createdSum).as("天桶求和 = 全部 8 行").isEqualTo(8L);
+    }
+
+    @Test
+    @DisplayName("⑥distWindow 只动 type_distribution：三档各 12 桶（5min/30min/1h），空桶按 0 不插值，trend 逐字不变")
+    void distWindowAffectsOnlyTypeDistribution() throws Exception {
+        JsonNode trendBaseline = dashboard("24h", "6h").get("trend");
+
+        assertDistWindow("1h", ChronoUnit.MINUTES, 5);
+        assertDistWindow("6h", ChronoUnit.MINUTES, 30);
+        assertDistWindow("12h", ChronoUnit.HOURS, 1);
+
+        assertThat(dashboard("24h", "1h").get("trend").toString())
+                .as("⛔ distWindow 泄漏进 trend").isEqualTo(trendBaseline.toString());
+    }
+
+    private void assertDistWindow(String window, ChronoUnit unit, long width) throws Exception {
+        JsonNode dist = dashboard("24h", window).get("type_distribution");
+        List<JsonNode> synth = new ArrayList<>();
+        for (JsonNode row : dist) {
+            assertThat(row.has("bucket")).as("分布段也要 bucket 字段").isTrue();
+            assertThat(row.has("type")).isTrue();
+            assertThat(row.has("count")).isTrue();
+            if (SYNTH_TYPE.equals(row.get("type").asText())) {
+                synth.add(row);
+            }
+        }
+        assertThat(synth.size()).as(window + " ⇒ 该类型必须铺满 12 个桶（空桶按 0）").isEqualTo(12);
+        long hits = 0L;
+        for (JsonNode row : synth) {
+            LocalDateTime bucket = parseBucket(row.get("bucket").asText());
+            boolean contains = !bucket.isAfter(synthAt) && bucket.plus(width, unit).isAfter(synthAt);
+            if (contains) {
+                assertThat(row.get("count").asLong()).as(window + " 那唯一一条要落在包含它的桶里").isEqualTo(1L);
+                hits++;
+            } else {
+                assertThat(row.get("count").asLong()).as(window + " 空桶必须回 0，⛔ 不许省略").isZero();
+            }
+        }
+        assertThat(hits).as("有且只有一个桶计数为 1").isEqualTo(1L);
+        // 桶宽：相邻桶的间距必须等于窗口宽度
+        assertThat(unit.between(parseBucket(synth.get(0).get("bucket").asText()),
+                parseBucket(synth.get(1).get("bucket").asText()))).as(window + " 的桶宽").isEqualTo(width);
+    }
+
+    @Test
+    @DisplayName("⑦非法入参：结构化拒绝 + 稳定机器码（工单 ⑨ 那一族，⛔ 只回中文话术）")
+    void invalidParamsRejectedWithMachineCode() throws Exception {
+        mockMvc.perform(get("/ops/dashboard").param("range", "13d"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("DASHBOARD_RANGE_INVALID")));
+        mockMvc.perform(get("/ops/dashboard").param("distWindow", "3h"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message")
+                        .value(org.hamcrest.Matchers.containsString("DASHBOARD_DIST_WINDOW_INVALID")));
+    }
+
+    @Test
+    @DisplayName("⑧service_health 拿不到读数 ⇒ UNKNOWN，且 latency_ms/availability 为 null（⛔ 不许编健康值）")
+    void unreachableServiceReadsUnknownWithoutInventedNumbers() throws Exception {
+        JsonNode health = dashboard("24h", null).get("service_health");
+        List<String> names = new ArrayList<>();
+        for (JsonNode row : health) {
+            names.add(row.get("service").asText());
+        }
+        assertThat(names).as("配置的靶必须在清单里（发现面关着也要按 UNKNOWN 报出，⛔ 静默丢弃）")
+                .contains("it-unreachable-svc");
+        for (JsonNode row : health) {
+            if ("it-unreachable-svc".equals(row.get("service").asText())) {
+                assertThat(row.get("status").asText()).as("拿不到读数 ⇒ UNKNOWN").isEqualTo("UNKNOWN");
+                assertThat(row.has("latency_ms")).as("latency_ms 这一键要在（值是 null）").isTrue();
+                assertThat(row.get("latency_ms").isNull()).as("⛔ 拿不到不许填 0").isTrue();
+                assertThat(row.has("availability")).isTrue();
+                assertThat(row.get("availability").isNull()).as("⛔ 拿不到不许编 0.999").isTrue();
+                return;
+            }
+        }
+        throw new AssertionError("service_health 里没有 it-unreachable-svc：" + health);
+    }
+
+    @Test
+    @DisplayName("⑨recent：每行五键齐 + 按 detected_at 倒序")
+    void recentRowsHaveFiveKeysAndAreNewestFirst() throws Exception {
+        JsonNode recent = dashboard("24h", null).get("recent");
+        assertThat(recent.size()).as("夹具共 8 行，未超上限 10").isEqualTo(8);
+        for (JsonNode row : recent) {
+            for (String key : List.of("incident_no", "title", "severity", "status", "detected_at")) {
+                assertThat(row.has(key)).as("recent 缺 " + key).isTrue();
+            }
+        }
+        assertThat(parseTime(recent.get(0).get("detected_at").asText()))
+                .as("首行是最新检出").isEqualTo(synthAt);
+        assertThat(parseTime(recent.get(0).get("detected_at").asText()))
+                .isAfterOrEqualTo(parseTime(recent.get(1).get("detected_at").asText()));
+    }
+
+    // ---------------- 工装 ----------------
+
+    private JsonNode dashboard(String range, String distWindow) throws Exception {
+        var builder = get("/ops/dashboard");
+        if (range != null) {
+            builder = builder.param("range", range);
+        }
+        if (distWindow != null) {
+            builder = builder.param("distWindow", distWindow);
+        }
+        String body = mockMvc.perform(builder)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString();
+        return JSON.readTree(body).get("data");
+    }
+
+    private static LocalDateTime parseBucket(String iso) {
+        return LocalDateTime.parse(iso, ISO_SEC);
+    }
+
+    private static LocalDateTime parseTime(String iso) {
+        String s = iso.replace(' ', 'T');
+        if (s.length() == 16) {
+            s = s + ":00"; // LocalDateTime.toString() 在秒为 0 时会省掉秒，夹具不靠这个
+        }
+        return LocalDateTime.parse(s.substring(0, 19), ISO_SEC);
+    }
+
+    private static JsonNode bucketContaining(JsonNode buckets, LocalDateTime at) {
+        for (JsonNode row : buckets) {
+            LocalDateTime start = parseBucket(row.get("bucket").asText());
+            if (!start.isAfter(at) && start.plusHours(1).isAfter(at)) {
+                return row;
+            }
+        }
+        throw new AssertionError("没有任何桶包含 " + at + " ⇒ 窗口锚点或桶铺法错了：" + buckets);
+    }
+
+    private static LocalDateTime dbNow() {
+        try (Connection c = AdminItMiddleware.connect();
+             Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery("SELECT NOW()")) {
+            rs.next();
+            return rs.getTimestamp(1).toLocalDateTime();
+        } catch (Exception e) {
+            throw new IllegalStateException("读 DB 时钟失败: " + e.getMessage(), e);
+        }
+    }
+
+    private static void update(String... sqls) {
+        try (Connection c = AdminItMiddleware.connect(); Statement s = c.createStatement()) {
+            for (String sql : sqls) {
+                s.executeUpdate(sql);
+            }
+        } catch (Exception e) {
+            throw new IllegalStateException("夹具写失败: " + e.getMessage(), e);
+        }
+    }
+
+    private static long scalar(String sql) {
+        try (Connection c = AdminItMiddleware.connect();
+             Statement s = c.createStatement();
+             ResultSet rs = s.executeQuery(sql)) {
+            return rs.next() ? rs.getLong(1) : -1L;
+        } catch (Exception e) {
+            throw new IllegalStateException("探针查询失败: " + sql, e);
+        }
+    }
+}
