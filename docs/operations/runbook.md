@@ -76,6 +76,16 @@ mvn -o -pl mall-gateway spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m
 mvn -o -pl mall-portal  spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"
 mvn -o -pl mall-search  spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"
 mvn -o -pl mall-admin   spring-boot:run -Dspring-boot.run.jvmArguments="-Xmx512m -Dfile.encoding=UTF-8"   # 8080，B2 起纳入常用集
+#    🔴 **WO-1（2026-10-17 09:0x 现测）：上面那枚 `-Dfile.encoding=UTF-8` 对「读 Nacos dataId」这一环是承重的，⛔ 别当装饰**。
+#    同一枚 `mall-portal-dev.yaml`（含中文注释、1633 B、95 个非 ASCII 字节、5 处 `ENC(...)`）做 2×2 四枪：
+#      含中文 × 带 flag   ⇒ `Load config[...] success` + `Started MallPortalApplication in 11.197 s` + 8085 + `/actuator/health` UP（db UP）
+#      含中文 × **不带** flag ⇒ **`APPLICATION FAILED TO START` / `Config data resource 'NacosConfigDataResource{...encode='UTF-8'...}' does not exist`**
+#      ASCII 版 × 带 flag   ⇒ success（10.654 s）    ASCII 版 × 不带 flag ⇒ success（24.325 s）
+#    ⇒ 红只出现在「内容含非 ASCII × JVM 默认字符集 GBK」那一格（`java -XshowSettings:properties -version` 现证本机默认 `file.encoding=GBK`，Java 17 无 JEP 400）。
+#    ⚠️ 两条**不要照抄**的过期归因：① 「非 ASCII ⇒ 配置不存在」缺一半自变量（服务端与 HTTP 读口不承重：`GET /nacos/v1/cs/configs` 回 `200` + `Content-Type: text/plain;charset=UTF-8`，
+#    取回内容 sha256 与容器内 dump 文件 `/home/nacos/data/tenant-config-data/public/DEFAULT_GROUP/<dataId>` **逐字节全等**）；
+#    ② 那枚 `spring.cloud.nacos.config.encode: UTF-8`（六份 `application-dev.yml:9`）**挡不住这一格** —— 失败报文里它自己就印着 `encode='UTF-8'`。
+#    具体在 nacos-client 哪一行把内容判成「不存在」＝本批未定位（INFO 档客户端没打取回失败行）。
 #    🔴 批235 · T-46 起：dataId 含 ENC(...) 值的服务，启动前必须先注入主钥（jasypt.encryptor.password 的
 #    环境变量形式，⛔ 不进命令行参数——进程列表可见）。dev 的注入通道 = 本仓未跟踪目录里的密钥文件：
 #      JASYPT_ENCRYPTOR_PASSWORD=$(cat .qoder-tmp/b235/master.key) mvn -o -pl mall-gateway spring-boot:run ...
