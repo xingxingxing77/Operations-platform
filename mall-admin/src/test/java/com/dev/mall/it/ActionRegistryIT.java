@@ -186,8 +186,10 @@ class ActionRegistryIT {
         //    注册表里 `awaiting_user` 这一档**已无住户**（那一行是它唯一的用户）。档位改判的依据是
         //    「该动作过了自己的安全验收」（判定集 L1/E 三发制），⛔ 不许为了保住这条断言把一个已验收的动作
         //    留在 awaiting_user。第四格由 `demo`（execute_approved_refund，资金面未授权）补上。
-        assertThat(disabledStatuses).as("四种\"不可执行\"档位都在回显里")
-                .contains("l3_forbidden", "demo", "needs_guard", "needs_api");
+        // 🔴 MO-M11 复算（2026-10-18）：11-1~11-4 的守卫/写口已落 ⇒ 那四行按现形改 `candidate`（见下方四格）。
+        //     本格只钉「仍有三档不可执行档位在回显里」；某行回退由它自己那格承重（四格互不串红）。
+        assertThat(disabledStatuses).as("三种\"不可执行\"档位都在回显里")
+                .contains("l3_forbidden", "demo", "needs_api");
         assertThat(enabled).as("阳性对照：启用档 10 条 = 只读 4 条 + reconcile_order_payment + return_coupon_by_order + reconcile_seckill_stock + replay_es_sync_failure + run_timeout_cancel_sweep + reconcile_stock_lock_ledger（⛔ 不是把一切标 false）")
                 .isEqualTo(10);
     }
@@ -210,6 +212,74 @@ class ActionRegistryIT {
         JsonNode schema = fetch("/ops/actions/reconcile_coupon_quota/schema").get("data");
         assertThat(schema.path("lock_rule").asText())
                 .as("lock_rule 的「补发/回收=NEEDS-API」与写口现形同源过期").doesNotContain("NEEDS-API");
+    }
+
+    @Test
+    @DisplayName("M11 复算 11-1：退款结果查询已接真接口 ⇒ 不再是 needs_api，但通道未验 ⇒ ⛔ 翻 enabled")
+    void m11RefundStatusRowMatchesTheBuiltQuery() throws Exception {
+        JsonNode row = find(fetch("/ops/actions").get("data"), "reconcile_refund_status");
+        assertThat(row).as("注册表必须有 reconcile_refund_status").isNotNull();
+        assertThat(row.path("status").asText())
+                .as("MO-D104-3a 真查询已接 ⇒ 不再是 needs_api").isEqualTo("candidate");
+        assertThat(row.path("status_reason").asText())
+                .as("界面直接上屏 ⇒ 不许再念「未实现」").doesNotContain("未实现");
+        assertThat(row.path("impl_ref").asText())
+                .as("impl_ref 不再标 NEEDS-API / 恒返回 null").doesNotContain("NEEDS-API").doesNotContain("恒返回 null");
+        assertThat(row.path("lock_rule").asText())
+                .as("lock_rule 不再挂 TODO(needs_api)").doesNotContain("TODO(needs_api)");
+        assertThat(row.path("enabled").asBoolean())
+                .as("通道未验 + 缺审批链端到端 ⇒ ⛔ 翻 enabled").isFalse();
+    }
+
+    @Test
+    @DisplayName("M11 复算 11-2：退货处理已有事务 + 分目标态守卫 ⇒ 不再是 needs_guard，⛔ 翻 enabled")
+    void m11HandleReturnRowMatchesThePatchedGuards() throws Exception {
+        JsonNode row = find(fetch("/ops/actions").get("data"), "handle_return_apply");
+        assertThat(row).as("注册表必须有 handle_return_apply").isNotNull();
+        assertThat(row.path("status").asText())
+                .as("D104-2c 事务 + 分目标态状态门已落 ⇒ 不再是 needs_guard").isEqualTo("candidate");
+        assertThat(row.path("status_reason").asText())
+                .as("界面直接上屏 ⇒ 不许再念「无事务、无状态 CAS」").doesNotContain("无事务").doesNotContain("无状态 CAS");
+        assertThat(row.path("impl_ref").asText())
+                .as("impl_ref 不再标 NEEDS-GUARD").doesNotContain("NEEDS-GUARD");
+        assertThat(row.path("lock_rule").asText())
+                .as("lock_rule 不再挂 TODO(needs_guard)").doesNotContain("TODO(needs_guard)");
+        assertThat(row.path("enabled").asBoolean())
+                .as("缺 HTTP 档 + 审批链端到端 ⇒ ⛔ 翻 enabled").isFalse();
+    }
+
+    @Test
+    @DisplayName("M11 复算 11-3：收货已是条件更新 ⇒ 不再是 needs_guard，⛔ 翻 enabled")
+    void m11ReceiveStatusRowMatchesThePatchedCas() throws Exception {
+        JsonNode row = find(fetch("/ops/actions").get("data"), "reconcile_receive_status");
+        assertThat(row).as("注册表必须有 reconcile_receive_status").isNotNull();
+        assertThat(row.path("status").asText())
+                .as("D104-2a 条件更新已落 ⇒ 不再是 needs_guard").isEqualTo("candidate");
+        assertThat(row.path("status_reason").asText())
+                .as("界面直接上屏 ⇒ 不许再念「无状态 CAS」").doesNotContain("无状态 CAS");
+        assertThat(row.path("impl_ref").asText())
+                .as("impl_ref 不再标 NEEDS-GUARD").doesNotContain("NEEDS-GUARD");
+        assertThat(row.path("lock_rule").asText())
+                .as("lock_rule 不再挂 TODO(needs_guard)").doesNotContain("TODO(needs_guard)");
+        assertThat(row.path("enabled").asBoolean())
+                .as("缺 HTTP 档 + 审批链端到端 ⇒ ⛔ 翻 enabled").isFalse();
+    }
+
+    @Test
+    @DisplayName("M11 复算 11-4：后台软删已有已付款整批拒门 + CAS ⇒ 不再是 needs_guard，⛔ 翻 enabled")
+    void m11RestoreVisibilityRowMatchesThePatchedGate() throws Exception {
+        JsonNode row = find(fetch("/ops/actions").get("data"), "restore_order_visibility");
+        assertThat(row).as("注册表必须有 restore_order_visibility").isNotNull();
+        assertThat(row.path("status").asText())
+                .as("D104-2b 状态门 + CAS 已落 ⇒ 不再是 needs_guard").isEqualTo("candidate");
+        assertThat(row.path("status_reason").asText())
+                .as("界面直接上屏 ⇒ 不许再念「任意状态可被删」").doesNotContain("任意状态");
+        assertThat(row.path("impl_ref").asText())
+                .as("impl_ref 不再标 NEEDS-GUARD").doesNotContain("NEEDS-GUARD");
+        assertThat(row.path("lock_rule").asText())
+                .as("lock_rule 不再挂 TODO(needs_guard)").doesNotContain("TODO(needs_guard)");
+        assertThat(row.path("enabled").asBoolean())
+                .as("缺 HTTP 档 + 审批链端到端 ⇒ ⛔ 翻 enabled").isFalse();
     }
 
     @Test

@@ -81,14 +81,14 @@ actions:
     risk_level: 2
     idempotency_scope: "order:{order_id}:reconcile_receive"
     preconditions: ["status=2（已发货）"]
-    lock_rule: "TODO(needs_guard)：现仓 :615 为全行无条件 UPDATE"
+    lock_rule: "单行 CAS：UPDATE oms_order SET status=3,confirm_status=1,receive_time=<本次> WHERE id=? AND status=2 AND delete_status=0；0 行 = 并发已抢或状态不符 ⇒ 拒绝（M11 工单 11-3 / D104-2a）"
     approval_required: true
-    recovery_policy: "escalate_human（缺 CAS 前不做自动重试）"
+    recovery_policy: "escalate_human（0 行 = 状态已变，不做自动重试）"
     verifier: "重读 status=3 且 confirm_status=1 且 receive_time 由本次 CAS 写入"
-    impl_ref: "OmsPortalOrderServiceImpl.java:596-616（NEEDS-GUARD；M11 工单 11-3）"
+    impl_ref: "OmsPortalOrderServiceImpl.java:640-655（M11 工单 11-3 条件更新 + 0 行兜底；D104-2a）"
     enabled: false
-    status: needs_guard
-    status_reason: "收货路径无状态 CAS，重复调用会重写 receive_time"
+    status: candidate
+    status_reason: "11-3 已补条件更新（WHERE status=2 AND delete_status=0）与 0 行兜底；缺 HTTP 档 + 审批链端到端 ⇒ 暂不翻 enabled"
 
   - action_id: restore_order_visibility
     domain: A
@@ -97,14 +97,14 @@ actions:
     risk_level: 2
     idempotency_scope: "order:{order_id}:restore_visibility"
     preconditions: ["delete_status=1", "status ∈ {1,2,3}（进行中）"]
-    lock_rule: "TODO(needs_guard)：现仓后台删除无状态门"
+    lock_rule: "删除方向先查「已付款未完成」（oms_order.status IN (1,2) 且未软删）命中 ⇒ 整批拒；CAS 谓词 delete_status <> 目标值 与 IS NULL 两组相或（M11 工单 11-4 / D104-2b）"
     approval_required: true
     recovery_policy: "escalate_human"
     verifier: "重读 delete_status=0 且 status 未被顺带改动"
-    impl_ref: "OmsOrderServiceImpl.java:150-158（NEEDS-GUARD；M11 工单 11-4）"
+    impl_ref: "OmsOrderServiceImpl.java:156-160（M11 工单 11-4 已付款整批拒门 + CAS；D104-2b）"
     enabled: false
-    status: needs_guard
-    status_reason: "后台软删只带 delete_status=0，任意状态（含已付款）可被删"
+    status: candidate
+    status_reason: "11-4 已补「已付款未完成整批拒」与 CAS；缺 HTTP 档 + 审批链端到端 ⇒ 暂不翻 enabled"
 
   - action_id: flag_stale_unshipped
     domain: A
@@ -149,14 +149,14 @@ actions:
     risk_level: 2
     idempotency_scope: "refund:{apply_id}:reconcile"
     preconditions: ["refund_trade_no 非空", "refund_status=0 且超过阈值时长"]
-    lock_rule: "TODO(needs_api)：依赖通道退款查询读数"
+    lock_rule: "只读通道查询（alipay.trade.fastpay.refund.query）；回填落库由执行链按 CAS 承担（M11 工单 11-1 / MO-D104-3a）"
     approval_required: true
     recovery_policy: "查不到 ⇒ 保持 unknown（不猜）"
     verifier: "以通道查询为权威回填；unknown 也是合法终态"
-    impl_ref: "AlipayRefundChannel.java:140-144 查询恒返回 null（NEEDS-API；M11 工单 11-1）"
+    impl_ref: "AlipayRefundChannel.java:151-176（MO-D104-3a 真查询；refund_status=REFUND_SUCCESS 才答 TRUE，其余 null）"
     enabled: false
-    status: needs_api
-    status_reason: "退款结果查询未实现 ⇒ 无法取证"
+    status: candidate
+    status_reason: "11-1 退款结果查询已接真接口；通道未验（无凭据）+ 缺 HTTP 档 + 审批链端到端 ⇒ 暂不翻 enabled"
 
   - action_id: close_refund_request
     domain: B
@@ -279,14 +279,14 @@ actions:
     risk_level: 2
     idempotency_scope: "return:{apply_id}:handle"
     preconditions: ["status=0（待处理）"]
-    lock_rule: "TODO(needs_guard)：现仓 updateByPrimaryKeySelective 盲写、无 @Transactional"
+    lock_rule: "单行 CAS：UPDATE oms_order_return_apply SET … WHERE id=? AND status IN (<目标态各自的合法来源>)；事务由 @Transactional 承担（M11 工单 11-2 / D104-2c）"
     approval_required: true
     recovery_policy: "escalate_human"
     verifier: "重读 status=1 且 handle_time/handle_man 由本次写；返回金额 ≤ pay_amount"
-    impl_ref: "OmsOrderReturnApplyServiceImpl.java:48-86（NEEDS-GUARD；M11 工单 11-2）"
+    impl_ref: "OmsOrderReturnApplyServiceImpl.java:49-103（M11 工单 11-2 事务 + 分目标态状态门；D104-2c）"
     enabled: false
-    status: needs_guard
-    status_reason: "无事务、无状态 CAS、只处理 status=1 分支"
+    status: candidate
+    status_reason: "11-2 已有事务 + 按目标态各自的合法来源（确认 1←{0}／完成 2←{0,1}／拒绝 3←{0}）；缺 HTTP 档 + 审批链端到端 ⇒ 暂不翻 enabled"
 
   - action_id: reconcile_coupon_quota
     domain: D

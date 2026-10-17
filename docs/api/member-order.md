@@ -41,6 +41,7 @@
 > `status IN (3,4)`，与 §1 里会员侧 `POST /order/deleteOrder` 同口径；判据 `OmsOrderSoftDeleteGuardIT`）、
 > **11-2 退货处理状态门 + 事务**（见 [t48-return-tracking-guard-design.md](../backend/t48-return-tracking-guard-design.md)）。
 > 🔴 **`enabled` 翻转现状（2026-10-16 MO-M11card4 更正）**：**11-5 对应的 `run_timeout_cancel_sweep` 已翻 `enabled=true`**（网关执行器 + 判定集 W1/V6 + 组 18 IT，卡 M11 第五件）；11-2 / 11-3 / 11-4 三条的 `enabled` **仍未翻**（横门 8.13 十条未过）。
+> 🔴 **档位补记（MO-M11 复算，2026-10-18）**：11-1~11-4 的守卫/写口已由 `D104-3a` / `D104-2c` / `D104-2a` / `D104-2b` 落码 ⇒ 注册表四行从 `needs_api`/`needs_guard` 按现形改为 **`candidate`**（`enabled` 仍 `false`：缺 HTTP 档 + 审批链端到端）；`needs_guard` 这一档自此无住户。判据 = `ActionRegistryIT` 四格（2026-10-18 首绿 17/0/0/0，四刀各恰红一格）。
 
 ### 1.1 两条 dev 专用端点（D30）
 
