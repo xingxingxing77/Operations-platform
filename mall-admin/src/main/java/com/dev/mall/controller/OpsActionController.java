@@ -3,6 +3,7 @@ package com.dev.mall.controller;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.IErrorCode;
 import com.dev.mall.ops.ActionRegistry;
+import com.dev.mall.ops.RegistryDisplay;
 
 import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
@@ -66,6 +67,10 @@ public class OpsActionController {
         for (Map<String, Object> item : actionRegistry.list()) {
             Map<String, Object> row = new LinkedHashMap<>(item);
             row.put("registry_fingerprint", fp);
+            // WO-8：展示串去内部凭据名/内部口路径/记号族（注册表真源不动）
+            row.put("status_reason", safeOf(item.get("status_reason")));
+            row.put("verifier", safeOf(item.get("verifier")));
+            row.put("impl_ref", safeOf(item.get("impl_ref")));
             rows.add(row);
         }
         return ResponseEntity.ok()
@@ -82,6 +87,22 @@ public class OpsActionController {
         if (schema == null) {
             return CommonResult.failed(ACTION_NOT_FOUND);
         }
-        return CommonResult.success(schema);
+        // WO-8：schema 的展示串同样过净化（fields 是机器契约，原样不动）
+        Map<String, Object> view = new LinkedHashMap<>(schema);
+        view.put("recovery_policy", safeOf(view.get("recovery_policy")));
+        view.put("lock_rule", safeOf(view.get("lock_rule")));
+        Object preconditions = view.get("preconditions");
+        if (preconditions instanceof List) {
+            List<Object> cleaned = new ArrayList<>();
+            for (Object entry : (List<?>) preconditions) {
+                cleaned.add(entry instanceof String ? RegistryDisplay.safe((String) entry) : entry);
+            }
+            view.put("preconditions", cleaned);
+        }
+        return CommonResult.success(view);
+    }
+
+    private static String safeOf(Object value) {
+        return value == null ? null : RegistryDisplay.safe(String.valueOf(value));
     }
 }

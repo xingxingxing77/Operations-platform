@@ -130,6 +130,14 @@ class ActionRegistryIT {
             assertThat(it.path("idempotency_scope").asText()).as(name + " idempotency_scope 非空").isNotBlank();
             assertThat(it.path("verifier").asText()).as(name + " verifier 非空").isNotBlank();
             assertThat(it.path("impl_ref").asText()).as(name + " impl_ref 非空").isNotBlank();
+            // WO-8：展示串⛔ 印内部凭据头名与 /internal/ 路径（安全缺陷）
+            for (String field : List.of("status_reason", "verifier", "impl_ref")) {
+                String text = it.path(field).asText();
+                assertThat(text).as(name + "." + field + " ⛔ 含内部凭据头名")
+                        .doesNotContain("X-Mall-Internal-Token");
+                assertThat(text).as(name + "." + field + " ⛔ 含 /internal/ 内部口路径")
+                        .doesNotContain("/internal/");
+            }
         }
 
         // 阳性对照：抽查一条已知动作的逐字段读数（防"19 条全是壳"）
