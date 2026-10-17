@@ -24,6 +24,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 
 import javax.sql.DataSource;
+import java.sql.CallableStatement;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -39,9 +40,10 @@ import java.util.Map;
 /**
  * MallOps 诊断触发与多 Agent 运行视图（04 §A3 v1.2；卡 M5 步骤 4，M5e）。
  *
- * <p>五口：POST 建 run（202 受理；`active_incident` 生成列兜并发去重——重复/并发请求返回已有 run_id）+
+ * <p>六口：POST 建 run（202 受理；`active_incident` 生成列兜并发去重——重复/并发请求返回已有 run_id）+
  * GET 详情 / `/agents` / `/messages`（后两者**读时组装**，源 = `ops_diagnosis_event` 事件流）+
- * `/cancel`（v1 语义如实收窄：活动 run 无取消通道 ⇒ 503，⛔ 不写假 CANCELLING；已终态 ⇒ 409）。
+ * `/cancel`（MO-D104-WO-2.6 接真：CALL 受控过程 `ops_request_cancel`，2→6 / 1 未领取⇒7 / 终态 409）+
+ * `POST /ops/diagnosis-tickets/{runId}`（SSE 短期票，MO-D104-WO-2.5）。
  *
  * <p>触发按决策 4.1=P2：Controller **只建 run 记录**（QUEUED），拉起由外部 CLI（`jobs.ops_diagnose`）执行；
  * 写操作审计（04 §A3「写操作审计」）：建 run 与 `ops_audit_event` 行**同事务**提交（人工轨 actor 只从
@@ -89,16 +91,16 @@ public class OpsDiagnosisController {
             return "OPS_RUN_NOT_CANCELLABLE";
         }
     };
-    /** v1 如实收窄（M5d2 预勘缺口②）：活动 run 的协作式取消缺「递取消请求」写入通道 ⇒ ⛔ 假受理。 */
-    private static final IErrorCode CANCEL_UNWIRED = new IErrorCode() {
+    /** 取消冲突（过程 CONFLICT 分支：并发里状态已变 / QUEUED 却带 owner 的畸形行）⇒ 409，⛔ 当成功受理。 */
+    private static final IErrorCode CANCEL_CONFLICT = new IErrorCode() {
         @Override
         public long getCode() {
-            return 503;
+            return 409;
         }
 
         @Override
         public String getMessage() {
-            return "OPS_CANCEL_UNWIRED";
+            return "OPS_RUN_CANCEL_CONFLICT";
         }
     };
     /** 签票口拿不到票（portal 不可用 / 回非 200 / 缺 ticket）⇒ 结构化 503，⛔ 500、⛔ 空票。 */
@@ -120,9 +122,8 @@ public class OpsDiagnosisController {
     private static final Map<Integer, String> RUN_STATUS = Map.of(
             1, "QUEUED", 2, "RUNNING", 3, "DONE", 4, "FAILED",
             5, "INSUFFICIENT_EVIDENCE", 6, "CANCELLING", 7, "CANCELLED");
-    /** 活动集（与 `active_incident` 生成列同口径）；终态 ⇒ 取消口回 409 */
+    /** 活动集（与 `active_incident` 生成列同口径） */
     private static final String ACTIVE_SET = "(1, 2, 6)";
-    private static final java.util.Set<Integer> TERMINAL_STATUS = java.util.Set.of(3, 4, 5, 7);
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -348,27 +349,65 @@ public class OpsDiagnosisController {
     // ------------------------------------------------------------------ POST 取消
 
     /**
-     * 协作式取消（v1 如实收窄）：查无 404｜已终态 409｜活动态 503 `OPS_CANCEL_UNWIRED`。
-     * 活动态三态（QUEUED/RUNNING/CANCELLING）需要把取消请求递给持租约的 worker，而 run.status 只由
-     * `ops_run_lifecycle` 写、admin 侧无任何写入通道（事件表 admin 只读）⇒ 回 202 就是假受理。
-     * 收窄口径与回退方案（新受控过程 `ops_request_cancel`）已记 `AUTOPILOT_STATE.md` §5 / M5d2 节。
+     * 协作式取消（04:60；MO-D104-WO-2.6 接真）：写通道 = 受控过程
+     * {@code ops_request_cancel(p_run_id, p_actor)} —— run 的 status 不在任何运行账号的列级清单里，
+     * 本口**只 CALL、不 UPDATE**。
+     *
+     * <p>过程的裁决逐支映射：`NO_SUCH_RUN` ⇒ 404；`REFUSED_TERMINAL` ⇒ 409；`CONFLICT` ⇒ 409
+     * （并发里已被领取/收口，或 QUEUED 却带 owner 的畸形行）；`CANCEL_REQUESTED`（2→6）/
+     * `ALREADY_CANCELLING`（6 幂等零写）/ `CANCELLED_UNSTARTED`（1 未被领取 ⇒ 同事务 6→7）
+     * ⇒ **202 + 实际状态名**（受理 ≠ 完成，终态靠轮询）。`p_actor` 只从 Sa-Token 会话取，
+     * ⛔ 请求体/模型输出。
      */
-    @Operation(summary = "协作式取消（v1 如实收窄：活动态 503）")
+    @Operation(summary = "协作式取消（受控过程 ops_request_cancel；202=受理≠完成）")
     @RequestMapping(value = "/diagnoses/{runId}/cancel", method = RequestMethod.POST)
     @ResponseBody
-    public CommonResult<Map<String, Object>> cancel(@PathVariable("runId") Long runId) {
-        try (Connection c = dataSource.getConnection()) {
-            Map<String, Object> run = jdbcOne(c, "SELECT id, status FROM ops_diagnosis_run WHERE id = ?", runId);
-            if (run == null) {
-                return CommonResult.failed(RUN_NOT_FOUND);
+    public ResponseEntity<CommonResult<Map<String, Object>>> cancel(@PathVariable("runId") Long runId) {
+        String actor = "admin:" + StpUtil.getLoginIdAsString();
+        try (Connection c = dataSource.getConnection();
+             CallableStatement cs = c.prepareCall("{CALL ops_request_cancel(?, ?)}")) {
+            cs.setLong(1, runId);
+            cs.setString(2, actor);
+            cs.execute();
+            ResultSet rs = cs.getResultSet();
+            while (rs == null && cs.getMoreResults()) {
+                rs = cs.getResultSet(); // 驱动可能先回 update count ⇒ 往后翻到过程末尾那条 SELECT
             }
-            int status = ((Number) run.get("status")).intValue();
-            if (TERMINAL_STATUS.contains(status)) {
-                return CommonResult.failed(RUN_NOT_CANCELLABLE);
+            String resultCode;
+            String reason;
+            String statusName;
+            if (rs == null) {
+                return ResponseEntity.ok(CommonResult.failed(
+                        "WRITE_FAILED：ops_request_cancel 未返回结果"));
             }
-            return CommonResult.failed(CANCEL_UNWIRED);
+            try (ResultSet result = rs) {
+                if (!result.next()) {
+                    return ResponseEntity.ok(CommonResult.failed(
+                            "WRITE_FAILED：ops_request_cancel 结果为空"));
+                }
+                resultCode = result.getString("result_code");
+                reason = result.getString("reason");
+                statusName = result.getString("status_name");
+            }
+            if ("NO_SUCH_RUN".equals(resultCode)) {
+                return ResponseEntity.ok(CommonResult.failed(RUN_NOT_FOUND));
+            }
+            if ("REFUSED_TERMINAL".equals(resultCode)) {
+                return ResponseEntity.ok(CommonResult.failed(RUN_NOT_CANCELLABLE));
+            }
+            if ("CONFLICT".equals(resultCode)) {
+                return ResponseEntity.ok(CommonResult.failed(CANCEL_CONFLICT));
+            }
+            if ("CANCEL_REQUESTED".equals(resultCode) || "ALREADY_CANCELLING".equals(resultCode)
+                    || "CANCELLED_UNSTARTED".equals(resultCode)) {
+                Map<String, Object> data = new LinkedHashMap<>();
+                data.put("run_id", runId);
+                data.put("status", statusName);
+                return ResponseEntity.status(HttpStatus.ACCEPTED).body(CommonResult.success(data));
+            }
+            return ResponseEntity.ok(CommonResult.failed("WRITE_FAILED：" + resultCode + " " + reason));
         } catch (SQLException e) {
-            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+            return ResponseEntity.ok(CommonResult.failed("WRITE_FAILED：" + e.getMessage()));
         }
     }
 

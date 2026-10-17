@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
@@ -12,12 +13,15 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.util.StreamUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -84,6 +88,36 @@ class OpsDiagnosisIT {
         registry.add("spring.datasource.password", AdminItMiddleware::password);
         registry.add("spring.data.redis.host", AdminItMiddleware::redisHost);
         registry.add("spring.data.redis.port", () -> String.valueOf(AdminItMiddleware.redisPort()));
+    }
+
+    /**
+     * 夹具库要有产品件 `ops_request_cancel`（表在 `upgrade-ops-tables.sql`，过程在 `upgrade-ops-user.sql` §3）。
+     * ⛔ 不能整份灌那份脚本（有 `DELIMITER` 与「占位符未替换即中止」的闸）⇒ 只抽出那一枚 CREATE 单独执行，
+     * 形制逐字沿用 portal `OpsReconcileIT.ensureAuthProcedure`（验的是产品件本身，不是替身）。
+     */
+    @BeforeAll
+    static void ensureCancelProcedure() throws Exception {
+        AdminItMiddleware.start(); // @BeforeAll 早于 @DynamicPropertySource 的上下文装配 ⇒ 这里显式起（幂等）
+        if (scalar("SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema = DATABASE()"
+                + " AND routine_name = 'ops_request_cancel'") > 0) {
+            return;
+        }
+        String sql = StreamUtils.copyToString(
+                new FileSystemResource("../document/sql/upgrade-ops-user.sql").getInputStream(),
+                StandardCharsets.UTF_8);
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?is)CREATE\\s+DEFINER[^\\n]*PROCEDURE[^\\n]*ops_request_cancel.*?\\nEND\\s*\\$\\$")
+                .matcher(sql);
+        assertThat(m.find()).as("必须在产品脚本里找到 ops_request_cancel 的 CREATE 语句").isTrue();
+        // 三处改写：① 去 DEFINER（夹具库没有 ops_definer）② 去 schema 前缀 ③ `$$` 换普通 `;`
+        String ddl = m.group()
+                .replaceAll("(?is)^CREATE\\s+DEFINER\\s*=\\s*`[^`]+`@`[^`]+`\\s*", "CREATE ")
+                .replace("`mall`.", "")
+                .replace("mall.", "")
+                .replaceAll("(?s)\\$\\$\\s*$", ";");
+        execute(ddl);
+        assertThat(scalar("SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema = DATABASE()"
+                + " AND routine_name = 'ops_request_cancel'")).as("过程必须真的建进夹具库").isGreaterThan(0);
     }
 
     @BeforeEach
@@ -317,34 +351,117 @@ class OpsDiagnosisIT {
                 .andExpect(jsonPath("$.data.list[0].seq").value(3));
     }
 
-    // ------------------------------------------------------------------ ⑥⑦⑧
-    @Test
-    @DisplayName("/cancel 三态：查无 404 / 已终态 409 OPS_RUN_NOT_CANCELLABLE / 活动态 v1 如实收窄 503（⛔ 不写假 CANCELLING）")
-    void cancelDistinguishesThreeStates() throws Exception {
-        seedIncident();
+    // ------------------------------------------------------------------ ⑥ 取消（WO-2.6 接真）
 
-        // 查无 → 404
+    @Test
+    @DisplayName("取消①：查无 ⇒ 404 OPS_RUN_NOT_FOUND（过程 NO_SUCH_RUN 分支）")
+    void cancelUnknownRunIs404() throws Exception {
         mockMvc.perform(post("/ops/diagnoses/999999999/cancel"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(404))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("OPS_RUN_NOT_FOUND")));
+    }
 
-        // 已终态（DONE=3）→ 409，且状态分毫不动
+    @Test
+    @DisplayName("取消②：已终态 ⇒ 409 OPS_RUN_NOT_CANCELLABLE，状态/事件/审计零变化")
+    void cancelTerminalRunIs409WithoutWrites() throws Exception {
+        seedIncident();
         long doneRun = seedRun(3);
+
         mockMvc.perform(post("/ops/diagnoses/" + doneRun + "/cancel"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(409))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("OPS_RUN_NOT_CANCELLABLE")));
-        assertThat(scalar("SELECT status FROM ops_diagnosis_run WHERE id = " + doneRun)).isEqualTo(3);
 
-        // 活动态（QUEUED=1）→ 503 如实收窄：v1 无取消通道 ⇒ ⛔ 不许回 202/CANCELLING 假受理
-        long queuedRun = seedRun(1);
-        mockMvc.perform(post("/ops/diagnoses/" + queuedRun + "/cancel"))
+        assertThat(scalar("SELECT status FROM ops_diagnosis_run WHERE id = " + doneRun)).isEqualTo(3);
+        assertThat(scalar("SELECT COUNT(*) FROM ops_diagnosis_event WHERE run_id = " + doneRun))
+                .as("终态拒绝不得写事件").isZero();
+        assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE incident_id = " + INCIDENT_ID))
+                .as("终态拒绝不得写审计").isZero();
+    }
+
+    @Test
+    @DisplayName("取消③：RUNNING ⇒ 202 + CANCELLING，状态落 6 + run_cancelling 事件 + CANCEL 审计（actor=会话身份）")
+    void cancelRunningRunRequestsCancelling() throws Exception {
+        seedIncident();
+        long run = seedRun(2);
+        update("UPDATE ops_diagnosis_run SET worker_owner = 'svc:it-worker',"
+                + " lease_until = NOW() + INTERVAL 5 MINUTE, heartbeat_at = NOW() WHERE id = " + run);
+
+        mockMvc.perform(post("/ops/diagnoses/" + run + "/cancel"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.run_id").value((int) run))
+                .andExpect(jsonPath("$.data.status").value("CANCELLING"));
+
+        assertThat(scalar("SELECT status FROM ops_diagnosis_run WHERE id = " + run)).isEqualTo(6);
+        assertThat(scalar("SELECT COUNT(*) FROM ops_diagnosis_event WHERE run_id = " + run
+                + " AND event_type = 'run_cancelling' AND agent_id = '" + ACTOR + "'"))
+                .as("事件 actor 只从会话取").isEqualTo(1);
+        assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE incident_id = " + INCIDENT_ID
+                + " AND action = 'CANCEL' AND actor = '" + ACTOR + "'"
+                + " AND before_state = '2' AND after_state = '6'"))
+                .as("CANCEL 审计 2→6、署名是会话身份").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("取消④：QUEUED 未被领取 ⇒ 202 + CANCELLED，6/7 同事务收敛（⛔ 留死档）")
+    void cancelUnclaimedQueuedRunConvergesToCancelled() throws Exception {
+        seedIncident();
+        long run = seedRun(1);
+
+        mockMvc.perform(post("/ops/diagnoses/" + run + "/cancel"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value("CANCELLED"));
+
+        assertThat(scalar("SELECT status FROM ops_diagnosis_run WHERE id = " + run))
+                .as("无人领取 ⇒ 当场收敛到 CANCELLED(7)").isEqualTo(7);
+        assertThat(scalar("SELECT COUNT(*) FROM ops_diagnosis_run WHERE id = " + run
+                + " AND finished_at IS NOT NULL")).as("终态时间要落").isEqualTo(1);
+        assertThat(scalar("SELECT COUNT(*) FROM ops_diagnosis_event WHERE run_id = " + run
+                + " AND event_type IN ('run_cancelling', 'run_cancelled')"))
+                .as("run_cancelling + run_cancelled 两条事件").isEqualTo(2);
+        assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE incident_id = " + INCIDENT_ID
+                + " AND action = 'CANCEL' AND before_state = '1' AND after_state = '7'"))
+                .as("CANCEL 审计 1→7").isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("取消⑤：CANCELLING 重放 ⇒ 202 幂等，零新事件/零新审计")
+    void cancelAlreadyCancellingIsIdempotent() throws Exception {
+        seedIncident();
+        long run = seedRun(6);
+
+        mockMvc.perform(post("/ops/diagnoses/" + run + "/cancel"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value("CANCELLING"));
+
+        assertThat(scalar("SELECT status FROM ops_diagnosis_run WHERE id = " + run)).isEqualTo(6);
+        assertThat(scalar("SELECT COUNT(*) FROM ops_diagnosis_event WHERE run_id = " + run))
+                .as("重复取消不产生第二条事件").isZero();
+        assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE incident_id = " + INCIDENT_ID))
+                .as("重复取消不产生第二条审计").isZero();
+    }
+
+    @Test
+    @DisplayName("取消⑥：QUEUED 却已带 owner/租约（畸形）⇒ 409 OPS_RUN_CANCEL_CONFLICT，零写入")
+    void cancelQueuedWithOwnerIsConflict() throws Exception {
+        seedIncident();
+        long run = seedRun(1);
+        update("UPDATE ops_diagnosis_run SET worker_owner = 'svc:it-worker',"
+                + " lease_until = NOW() + INTERVAL 5 MINUTE WHERE id = " + run);
+
+        mockMvc.perform(post("/ops/diagnoses/" + run + "/cancel"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(503))
-                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("OPS_CANCEL_UNWIRED")));
-        assertThat(scalar("SELECT status FROM ops_diagnosis_run WHERE id = " + queuedRun))
-                .as("503 之后 run 仍是 QUEUED（⛔ 无假 CANCELLING）").isEqualTo(1);
+                .andExpect(jsonPath("$.code").value(409))
+                .andExpect(jsonPath("$.message")
+                        .value(org.hamcrest.Matchers.containsString("OPS_RUN_CANCEL_CONFLICT")));
+
+        assertThat(scalar("SELECT status FROM ops_diagnosis_run WHERE id = " + run))
+                .as("冲突分支零写").isEqualTo(1);
+        assertThat(scalar("SELECT COUNT(*) FROM ops_diagnosis_event WHERE run_id = " + run)).isZero();
     }
 
     // ------------------------------------------------------------------ ⑨
@@ -400,6 +517,15 @@ class OpsDiagnosisIT {
     private static JsonNode dataOf(MvcResult result) throws Exception {
         JsonNode root = MAPPER.readTree(result.getResponse().getContentAsString());
         return root.get("data");
+    }
+
+    /** 单条 DDL（过程体里带分号 ⇒ 不能走 {@code update()} 的 executeUpdate 批量语义） */
+    private static void execute(String sql) {
+        try (Connection c = AdminItMiddleware.connect(); Statement s = c.createStatement()) {
+            s.execute(sql);
+        } catch (Exception e) {
+            throw new IllegalStateException("夹具 DDL 失败: " + e.getMessage(), e);
+        }
     }
 
     private static void update(String... sqls) {

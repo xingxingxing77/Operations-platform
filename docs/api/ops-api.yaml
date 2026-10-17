@@ -478,19 +478,21 @@ paths:
   /ops/diagnoses/{runId}/cancel:
     post:
       tags: [diagnosis]
-      summary: 协作式取消（🔴 v1 如实收窄：活动态 503 OPS_CANCEL_UNWIRED）
+      summary: 协作式取消（受控过程 ops_request_cancel；202=受理≠完成）
       description: |
-        查无 ⇒ 404 OPS_RUN_NOT_FOUND；已终态 ⇒ 409 OPS_RUN_NOT_CANCELLABLE；
-        **活动态（QUEUED/RUNNING/CANCELLING）⇒ 503 OPS_CANCEL_UNWIRED** —— v1 无「把取消请求递给
-        持租约 worker」的写入通道（run.status 只由 ops_run_lifecycle 写、admin 对事件表只读）⇒
-        ⛔ 不写假 CANCELLING、⛔ 不回假 202。恢复完整取消 = 新受控过程 `ops_request_cancel`
-        （对象清单 6→7，计划线待拍）；前端 F3 对 503 降级展示。
-      x-mallops-batch: B4
+        MO-D104-WO-2.6 接真（04:60）。写通道 = 受控过程 `ops_request_cancel(p_run_id, p_actor)`：
+        run.status 不在任何运行账号的列级清单里 ⇒ 本口只 CALL、不 UPDATE；`p_actor` 只从 Sa-Token
+        会话取（`admin:{loginId}`），⛔ 请求体。逐支映射：RUNNING(2) ⇒ 202 CANCELLING（取消位递给
+        持租约 worker，收敛由 worker 走 6→7）；QUEUED(1) 且从未被领取 ⇒ 202 CANCELLED（6/7 同事务，
+        ⛔ 留谁也收不了口的死档）；CANCELLING(6) 重放 ⇒ 202 幂等零写；已终态(3/4/5/7) ⇒ 409
+        OPS_RUN_NOT_CANCELLABLE；查无 ⇒ 404 OPS_RUN_NOT_FOUND；并发里状态已变 / QUEUED 却带 owner
+        的畸形行 ⇒ 409 OPS_RUN_CANCEL_CONFLICT（零写）。判据 = OpsDiagnosisIT 取消六格（五刀变异各红一格）。
+      x-mallops-batch: WO-2.6
       x-mallops-status: implemented
       parameters: [ { name: runId, in: path, required: true, schema: { type: integer } } ]
       responses:
-        '202': { description: "契约目标态（协作式取消受理 ⇒ CANCELLING）——v1 未接线，⛔ 前端按 202 预期渲染已取消前先看 503" }
-        '200': { description: "错误体：code=404/409/503（CommonResult 口径）" }
+        '202': { description: "已受理（data: run_id + 实际状态名 CANCELLING/CANCELLED；受理≠完成，终态靠 GET 轮询）" }
+        '200': { description: "错误体：code=404/409（CommonResult 口径；真状态码归 WO-4）" }
 
   /ops/repair-plans:
     get:
