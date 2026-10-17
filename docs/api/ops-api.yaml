@@ -324,6 +324,33 @@ paths:
             INCIDENT_TITLE_REQUIRED；order_sn 解析不到订单 ⇒ code=400 + INCIDENT_ORDER_SN_UNRESOLVED；
             两条拒绝路径均零行入库。
 
+  /ops/incidents/{incidentNo}/notes:
+    post:
+      tags: [incidents]
+      summary: 事件处理备注（写 ops_audit_event，action=NOTE）
+      description: "04 §A2 v1.3；卡 M13 第二枚写口（MO-D104-WO-2.3）。body 只有 note 一枚键 ⇒ ⛔ 动业务表：事件的 status/title 一字不动、不另开证据行（本口不是 close、不是报障）。落点只有 ops_audit_event（只增不改，G-49 只授 SELECT+INSERT）：action='NOTE'、before_state/after_state 留 NULL（备注不改状态）、detail 存 {incident_no, note, trigger}。🔴 actor 只从 Sa-Token 会话取（人工轨 v1.16 十三轮 P1-3），请求体自报 actor/created_by 一律忽略。event_key 走人工轨文法 {obj}:{id}:{action}:{actor}:{判别项}，判别项=备注文本 SHA-256 前 16 位 ⇒ 同一条重放撞 uk_ops_audit_event_key 回读既有行（duplicate=true，⛔ 重复入账），换一句话就是新一次可追溯备注。incident_id 由 incident_no 反查（与 GET 面同一口径）；查不到事件 ⇒ INCIDENT_NOT_FOUND 且零行入审计。判据 = OpsIncidentNoteIT 七格（四刀变异各恰红一格：身份来源/事件存在门/空白门/判别项固定串）"
+      x-mallops-batch: WO-2.3
+      x-mallops-status: implemented
+      parameters:
+        - { name: incidentNo, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                note: { type: string, description: "备注正文（trim 后不得为空 ⇒ INCIDENT_NOTE_REQUIRED）" }
+      responses:
+        '200':
+          description: >-
+            data = 那条审计行七键（id/actor/action/before_state/after_state/detail/create_time，与 GET
+            …/audit 面同形）+ incident_no + duplicate（true=同一条重放、表里仍一行）。
+            错误体（CommonResult 包装，HTTP 仍 200 —— 真状态码归工单 ④/WO-4）：note 空/缺失 ⇒ code=400 +
+            INCIDENT_NOTE_REQUIRED；incidentNo 解析不到事件 ⇒ code=404 + INCIDENT_NOT_FOUND；
+            两条拒绝路径均零行入审计。
+
   /ops/incidents/{id}:
     get:
       tags: [incidents]

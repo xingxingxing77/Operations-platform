@@ -20,6 +20,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 
 import javax.sql.DataSource;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -39,8 +42,8 @@ import java.util.Map;
  * MallOps 异常事件面（04 §A2；F2 事件线消费）。
  *
  * <p>五个读口：列表（筛选 + 分页）/ 详情（主卡 + 最新计划/诊断摘要）/ 证据 / 诊断 / 审计。
- * 一枚写口 {@code POST /ops/incidents} = 人工报障（卡 M13 第一枚，MO-D104-{@code WO-2.2}）；
- * 备注与关单（{@code /notes}、{@code /close}）在后续批（{@code WO-2.3}/{@code WO-2.4}）。
+ * 两枚写口 {@code POST /ops/incidents}（人工报障）与 {@code POST /ops/incidents/{no}/notes}（处理备注），
+ * 逐字对应卡 M13 的第一、二枚（MO-D104-{@code WO-2.2}/{@code WO-2.3}）；关单（{@code /close}）在 {@code WO-2.4}。
  *
  * <p>ops_* 表无 MBG 映射 ⇒ 裸 JDBC（值一律走占位符；WHERE 片段是静态字符串）。
  * 写口的列清单逐字 = {@code document/sql/upgrade-ops-user.sql} 的 <b>G-41</b>（列级 INSERT 授权面），
@@ -79,6 +82,18 @@ public class OpsIncidentController {
         }
     };
 
+    private static final IErrorCode NOTE_REQUIRED = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 400;
+        }
+
+        @Override
+        public String getMessage() {
+            return "INCIDENT_NOTE_REQUIRED: note 不能为空";
+        }
+    };
+
     private static final IErrorCode ORDER_SN_UNRESOLVED = new IErrorCode() {
         @Override
         public long getCode() {
@@ -105,6 +120,12 @@ public class OpsIncidentController {
     /** 写口回读的列 = {@code list} 的 IncidentVo 那九键（04 §A2；⛔ 把裸表全列当契约吐给前端） */
     private static final String INCIDENT_SELECT = "SELECT incident_no, type, severity, status, title, order_sn,"
             + " detected_at, last_seen_at, detect_count";
+
+    /** 备注口回读的列 = {@code audit} 面那七键（⛔ 吐裸表全列） */
+    private static final String NOTE_SELECT = "SELECT id, actor, action, before_state, after_state, detail,"
+            + " create_time";
+    /** {@code event_key} 判别项取备注文本摘要的位数（列上限 128，留足前缀余量） */
+    private static final int NOTE_DIGEST_CHARS = 16;
 
     /** 事件号文法 {@code INC-{yyyyMMdd}-{8 位 Crockford Base32}}（决策 1.1，与检测器 new_incident_no 同形） */
     private static final String CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -334,6 +355,94 @@ public class OpsIncidentController {
         }
         String s = String.valueOf(value).trim();
         return s.isEmpty() ? null : s;
+    }
+
+    /**
+     * 处理备注（04 §A2 v1.3，卡 M13 第二枚写口）：body 只有 {@code {note}} ⇒ 写一条
+     * {@code ops_audit_event(action=NOTE)}，⛔ 动业务表（本口不是 close、不是报障，事件的
+     * status/title 一字不动，也不另开证据行）。
+     *
+     * <p>三处口径跟着 {@code ops_audit_event} 的列注释走：① <b>actor 只从 Sa-Token 会话取</b>
+     * （人工轨，请求体自报身份一律忽略）；② {@code event_key} 必填且唯一（v1.13 十轮 P1-5），
+     * 文法 {@code {obj}:{id}:{action}:{actor}:{判别项}}，判别项本口取<b>备注文本摘要</b> ——
+     * 同一条重放撞 {@code uk_ops_audit_event_key} ⇒ 回读既有行（{@code duplicate=true}，⛔ 重复入账），
+     * 换一句话就是新一次可追溯的备注；③ 备注不改状态 ⇒ {@code before_state}/{@code after_state} 留 NULL。
+     */
+    @Operation(summary = "事件处理备注（写审计 action=NOTE；同一条重放幂等）")
+    @RequestMapping(value = "/{incidentNo}/notes", method = RequestMethod.POST)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> note(@PathVariable("incidentNo") String incidentNo,
+                                                  @RequestBody(required = false) Map<String, Object> body) {
+        String note = trimToNull(body == null ? null : body.get("note"));
+        if (note == null) {
+            return CommonResult.failed(NOTE_REQUIRED);
+        }
+        try (Connection c = dataSource.getConnection()) {
+            Map<String, Object> incident = jdbcOne(c, "SELECT id FROM ops_incident WHERE incident_no = ?",
+                    incidentNo);
+            if (incident == null) {
+                return CommonResult.failed(INCIDENT_NOT_FOUND);
+            }
+            long incidentId = ((Number) incident.get("id")).longValue();
+            String actor = "admin:" + StpUtil.getLoginIdAsString();
+            String eventKey = "incident:" + incidentId + ":NOTE:" + actor + ":" + noteDigest(note);
+            boolean duplicate;
+            try {
+                insertNoteAudit(c, incidentId, actor, incidentNo, note, eventKey);
+                duplicate = false;
+            } catch (SQLIntegrityConstraintViolationException dup) {
+                String message = dup.getMessage() == null ? "" : dup.getMessage();
+                if (!message.contains("uk_ops_audit_event_key")) {
+                    throw dup;
+                }
+                duplicate = true; // 同一条备注重放 ⇒ 审计保持一行，回读既有那条
+            }
+            Map<String, Object> row = jdbcOne(c, NOTE_SELECT + " FROM ops_audit_event WHERE event_key = ?",
+                    eventKey);
+            if (row == null) {
+                throw new SQLException("备注回读失败：" + eventKey);
+            }
+            row.put("incident_no", incidentNo);
+            row.put("duplicate", duplicate);
+            return CommonResult.success(row);
+        } catch (SQLException e) {
+            return CommonResult.failed("WRITE_FAILED：" + e.getMessage());
+        }
+    }
+
+    /** 备注审计（只增不改表的 INSERT；列与 {@code audit} 面读得到的那七键同形） */
+    private void insertNoteAudit(Connection c, long incidentId, String actor, String incidentNo, String note,
+                                 String eventKey) throws SQLException {
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("incident_no", incidentNo);
+        detail.put("note", note);
+        detail.put("trigger", "POST /ops/incidents/" + incidentNo + "/notes");
+        try (PreparedStatement ps = c.prepareStatement("INSERT INTO ops_audit_event (incident_id, actor,"
+                + " action, before_state, after_state, detail, event_key)"
+                + " VALUES (?, ?, 'NOTE', NULL, NULL, ?, ?)")) {
+            ps.setLong(1, incidentId);
+            ps.setString(2, actor);
+            ps.setString(3, json(detail));
+            ps.setString(4, eventKey);
+            ps.executeUpdate();
+        }
+    }
+
+    /** 判别项 = 备注文本的 SHA-256 前 16 位（确定性 ⇒ 重放同键；⛔ 用随机串，那等于放弃审计幂等） */
+    private static String noteDigest(String note) throws SQLException {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(note.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(NOTE_DIGEST_CHARS);
+            for (byte b : hash) {
+                if (hex.length() == NOTE_DIGEST_CHARS) {
+                    break;
+                }
+                hex.append(Character.forDigit((b >> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new SQLException("SHA-256 不可用：" + e.getMessage(), e);
+        }
     }
 
     /** 详情：主卡 + 最新一版计划摘要 + 最新一次诊断摘要 */
