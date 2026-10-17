@@ -122,40 +122,43 @@ components:
     Incident:
       type: object
       properties:
-        id: { type: integer }
+        id: { type: integer, description: "仅详情（列表 ⛔ 回）" }
         incident_no: { type: string, example: INC-20261015-7K3M9Q2B }
-        domain: { type: string, enum: [A, B, C, D, E] }
+        domain: { type: string, enum: [A, B, C, D, E, UNKNOWN], description: "v1.20：服务端按指纹规则前缀派生（MANUAL→A），零 DDL；⛔ 前端猜" }
         type: { type: string }
         severity: { type: integer, description: "1 Critical / 2 High / 3 Medium / 4 Low" }
         status: { type: integer, description: "1 OPEN / 2 IN_PROGRESS / 3 WAITING_REPAIR / 4 RESOLVED / 5 ESCALATED / 6 CLOSED / 7 FALSE_POSITIVE" }
-        order_id: { type: integer, nullable: true }
+        order_id: { type: integer, nullable: true, description: "仅详情" }
         order_sn: { type: string, nullable: true }
         title: { type: string }
         detected_at: { type: string, format: date-time }
         last_seen_at: { type: string, format: date-time, nullable: true }
         detect_count: { type: integer }
+        plan_status: { type: integer, nullable: true, description: "仅列表：当前活动计划 status" }
 
     Evidence:
       type: object
+      description: "v1.20 定稿（04 §A2.1）：前端用 reference_id/observed_at；⛔ 旧键 source/fact_at/expires_at（数据模型无来源）"
       properties:
         id: { type: integer }
         incident_id: { type: integer }
-        kind: { type: string, description: "payment_fact / order_state / stock_delta / mq / es_sync / …" }
-        source: { type: string, description: "权威来源（表/接口），前端只展示" }
-        payload: { type: object }
-        fact_at: { type: string, format: date-time }
-        expires_at: { type: string, format: date-time, nullable: true }
+        kind: { type: string, enum: [db_snapshot, external_api, rag, audit], nullable: true, description: "source_type 1~4 的稳定名；未登记 ⇒ null" }
+        source_type: { type: integer, description: "1 DB_SNAPSHOT / 2 EXTERNAL_API / 3 RAG / 4 AUDIT（03 §3.2）" }
+        reference_id: { type: string, description: "表名:主键 或 接口+参数摘要" }
+        payload: { type: string, description: "存储快照原文（JSON 编码字符串）；客户端解析" }
+        observed_at: { type: string, format: date-time }
+        collected_by: { type: string, description: "detector / diagnoser / verifier / human" }
 
     DiagnosisRun:
       type: object
       properties:
-        id: { type: integer }
+        run_id: { type: integer, description: "⛔ id（与 poll_url 同一键名）" }
         incident_id: { type: integer }
-        status: { type: integer, description: "1 QUEUED / 2 RUNNING / 3 DONE / 4 FAILED / 5 INSUFFICIENT_EVIDENCE / 6 CANCELLING / 7 CANCELLED" }
-        agents: { type: array, items: { type: object }, nullable: true, description: "五调查域 A~E 各自状态" }
-        diagnosis: { type: object, nullable: true }
-        missing_evidence: { type: array, items: { type: string }, nullable: true, description: "含 not_investigated_budget 等如实标注" }
+        status: { type: string, enum: [QUEUED, RUNNING, DONE, FAILED, INSUFFICIENT_EVIDENCE, CANCELLING, CANCELLED], description: "状态名（⛔ int）" }
+        hypotheses: { type: array, items: { type: object }, nullable: true, description: "七键 {id,statement,owner,state,supporting_evidence_ids,contradicting_evidence_ids,why}" }
         step_trace: { type: array, items: { type: object }, nullable: true }
+        agents_summary: { type: array, items: { type: object }, nullable: true, description: "[{agent_id, role, status}]（⛔ agents 全量）" }
+        missing_evidence: { type: array, items: { type: string }, nullable: true, description: "含 not_investigated_budget 等如实标注" }
 
     PlanSummary:
       type: object
@@ -189,7 +192,8 @@ components:
         action: { type: string }
         status: { type: integer, description: "1 EXECUTING / 2 VERIFYING / 3 RECOVERING / 4 VERIFIED / 5 FAILED / 6 ESCALATED" }
         outcome_code: { type: string, nullable: true, description: "RECONCILED / ALREADY_PAID_OTHER / NOT_EFFECTIVE / INCONCLUSIVE" }
-        verify_result: { type: array, items: { type: object }, nullable: true, description: "{invariant_id, pass, actual}[]" }
+        verify_result: { type: array, items: { type: object }, nullable: true, description: "落库原文（历史形状含 pass:\"pass\"/\"fail\" 字符串，诊断用）" }
+        verify_result_parsed: { type: array, nullable: true, description: "v1.20 读面：前端只读这套；元素 {invariant_id, pass: boolean, actual: object}（pass 由读面归一）" }
         before_state: { type: object, nullable: true }
         after_state: { type: object, nullable: true }
         finished_at: { type: string, format: date-time, nullable: true }
@@ -276,12 +280,15 @@ paths:
     get:
       tags: [incidents]
       summary: 异常列表（五域筛选）
-      description: "domain 取值 A~E；status 见 Incident。x-mallops-batch: B2"
+      description: "v1.20：domain 由服务端按指纹规则前缀派生（MANUAL→A）；筛选与字段同一表达式；status 见 Incident。"
       x-mallops-batch: B2
-      x-mallops-status: planned
+      x-mallops-status: implemented
       parameters:
-        - { name: domain, in: query, schema: { type: string, enum: [A, B, C, D, E] } }
+        - { name: domain, in: query, schema: { type: string, enum: [A, B, C, D, E, UNKNOWN] } }
         - { name: status, in: query, schema: { type: integer } }
+        - { name: severity, in: query, schema: { type: integer } }
+        - { name: type, in: query, schema: { type: string } }
+        - { name: keyword, in: query, schema: { type: string, description: "incident_no / order_sn / title 模糊" } }
         - { name: pageNum, in: query, schema: { type: integer, default: 1 } }
         - { name: pageSize, in: query, schema: { type: integer, default: 10, maximum: 100 } }
       responses:
@@ -401,7 +408,8 @@ paths:
                         type: object
                         properties:
                           incident: { $ref: '#/components/schemas/Incident' }
-                          evidence: { type: array, items: { $ref: '#/components/schemas/Evidence' } }
+                          latest_plan: { type: object, nullable: true, description: "最新计划摘要 {id,version,action,risk_level,status,approval_eligible,reason,create_time}" }
+                          latest_diagnosis: { type: object, nullable: true, description: "最新诊断摘要 {id,status,create_time,finished_at}" }
 
   /ops/incidents/{incidentNo}/diagnose:
     post:

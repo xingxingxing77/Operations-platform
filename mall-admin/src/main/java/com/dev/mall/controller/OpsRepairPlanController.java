@@ -245,7 +245,7 @@ public class OpsRepairPlanController {
             }
             Map<String, Object> data = new LinkedHashMap<>(row);
             data.put("precheck_result_parsed", parseJson(row.get("precheck_result")));
-            data.put("verify_result_parsed", parseJson(row.get("verify_result")));
+            data.put("verify_result_parsed", normalizeVerifyResult(parseJson(row.get("verify_result"))));
             data.put("before_state_parsed", parseJson(row.get("before_state")));
             data.put("after_state_parsed", parseJson(row.get("after_state")));
             return CommonResult.success(data);
@@ -724,6 +724,29 @@ public class OpsRepairPlanController {
             }
         }
         return String.valueOf(entry);
+    }
+
+    /**
+     * MO-D104-WO-5：`verify_result` 的落库形状是 `[{invariant_id, pass:"pass"|"fail", actual}]`
+     * （`OpsRepairVerifier.InvariantReading` 的历史形状），而 04 v1.20 的**读面契约**是 `pass: boolean`
+     * —— 前端把字符串 `"fail"` 当 truthy 会把「校验没过」渲染成「校验过了」。
+     *
+     * <p>只改读面：裸列 `verify_result` 仍原样回（诊断用），`verify_result_parsed` 逐条把 `pass` 翻成布尔。
+     * ⛔ 不改落库方与历史行（改存储形状会波及验证器与既有 execution 行）。
+     */
+    static Object normalizeVerifyResult(Object parsed) {
+        if (parsed instanceof JSONArray) {
+            for (Object item : (JSONArray) parsed) {
+                if (item instanceof JSONObject) {
+                    JSONObject obj = (JSONObject) item;
+                    Object raw = obj.get("pass");
+                    if (raw != null && !(raw instanceof Boolean)) {
+                        obj.set("pass", "pass".equalsIgnoreCase(String.valueOf(raw)));
+                    }
+                }
+            }
+        }
+        return parsed;
     }
 
     private static JSON parseJson(Object text) {

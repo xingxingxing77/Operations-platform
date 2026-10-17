@@ -167,6 +167,35 @@ class OpsIncidentWriteIT {
             readable |= incidentNo.equals(row.get("incident_no").asText());
         }
         assertThat(readable).as("GET /ops/incidents 必须读得到刚报的那条：" + list).isTrue();
+
+        // WO-5：domain 由指纹的规则前缀派生（MANUAL ⇒ A）；筛选参数与字段同一口径
+        JsonNode row = null;
+        for (JsonNode r : list) {
+            if (incidentNo.equals(r.get("incident_no").asText())) {
+                row = r;
+            }
+        }
+        assertThat(row).as("列表里应有刚报那条").isNotNull();
+        assertThat(row.get("domain").asText()).as("人工报障 ⇒ 订单域 A").isEqualTo("A");
+        mockMvc.perform(get("/ops/incidents").param("domain", "A").param("keyword", SN_A))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1));
+        mockMvc.perform(get("/ops/incidents").param("domain", "B").param("keyword", SN_A))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(0));
+    }
+
+    @Test
+    @DisplayName("①b WO-5：domain 按指纹规则前缀派生（B3:… ⇒ B），筛选 domain=B 命中")
+    void domainIsDerivedFromFingerprintRulePrefix() throws Exception {
+        update("INSERT INTO ops_incident (incident_no, fingerprint, type, severity, status, order_id, order_sn,"
+                + " title, detected_at, last_seen_at, detect_count) VALUES ('INC-ITWO5-B3', 'B3:991403:oms_order',"
+                + " 'REFUND_NOT_INITIATED', 2, 2, " + ORDER_C + ", '" + SN_C + "', 'WO-5 域派生靶', NOW(), NOW(), 1)");
+
+        mockMvc.perform(get("/ops/incidents").param("domain", "B"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.list[0].domain").value("B"));
     }
 
     @Test
@@ -180,6 +209,8 @@ class OpsIncidentWriteIT {
         assertThat(rows.size()).as("报障应留下一条证据，⛔ 把 description 静默丢掉").isEqualTo(1);
         JsonNode ev = rows.get(0);
         assertThat(ev.get("source_type").asInt()).isEqualTo(1);
+        assertThat(ev.get("kind").asText()).as("WO-5：source_type=1 ⇒ kind=db_snapshot")
+                .isEqualTo("db_snapshot");
         assertThat(ev.get("collected_by").asText()).as("人工采集的证据标 human，⛔ 冒充 detector")
                 .isEqualTo("human");
         assertThat(ev.get("reference_id").asText()).isEqualTo("oms_order:" + ORDER_B);

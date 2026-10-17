@@ -142,9 +142,18 @@ public class OpsIncidentController {
     private static final String MANUAL_REPORT_TYPE = "MANUAL_REPORT";
     /** 活动集（03 §4.2 v1.12：ESCALATED 计入）——与 {@code fingerprint_active} 生成列同口径 */
     private static final String ACTIVE_SET = "(1, 2, 3, 5)";
+    /**
+     * MO-D104-WO-5：业务域（A~E）**读取时派生**，零 DDL、零第二份 type→domain 表 ——
+     * 真源是检测器的规则 id（指纹文法 `{rule_id}:{对象主键}:{对象表名}`，`A1:`/`B3:`… 的首字母就是域）；
+     * 人工报障的 rule 位固定 `MANUAL`（订单域 A）。⛔ 改库加 domain 列（03 §3.1 无此列，改了就是两份真值）。
+     */
+    private static final String DOMAIN_EXPR = "CASE WHEN fingerprint LIKE 'MANUAL:%' THEN 'A'"
+            + " WHEN LEFT(fingerprint, 1) IN ('A', 'B', 'C', 'D', 'E') THEN LEFT(fingerprint, 1)"
+            + " ELSE 'UNKNOWN' END";
+
     /** 写口回读的列 = {@code list} 的 IncidentVo 那九键（04 §A2；⛔ 把裸表全列当契约吐给前端） */
     private static final String INCIDENT_SELECT = "SELECT incident_no, type, severity, status, title, order_sn,"
-            + " detected_at, last_seen_at, detect_count";
+            + " detected_at, last_seen_at, detect_count, " + DOMAIN_EXPR + " AS domain";
 
     /** 备注口回读的列 = {@code audit} 面那七键（⛔ 吐裸表全列） */
     private static final String NOTE_SELECT = "SELECT id, actor, action, before_state, after_state, detail,"
@@ -178,6 +187,7 @@ public class OpsIncidentController {
             @RequestParam(value = "status", required = false) Integer status,
             @RequestParam(value = "severity", required = false) Integer severity,
             @RequestParam(value = "type", required = false) String type,
+            @RequestParam(value = "domain", required = false) String domain,
             @RequestParam(value = "keyword", required = false) String keyword,
             @RequestParam(value = "pageNum", required = false, defaultValue = "1") Integer pageNum,
             @RequestParam(value = "pageSize", required = false, defaultValue = "20") Integer pageSize) {
@@ -195,6 +205,11 @@ public class OpsIncidentController {
             where.append(" AND i.type = ?");
             args.add(type);
         }
+        if (domain != null && !domain.isEmpty()) {
+            // 域筛选与字段同一条派生表达式（A~E / UNKNOWN；大小写按调用方原样，契约要求大写）
+            where.append(" AND ").append(DOMAIN_EXPR.replace("fingerprint", "i.fingerprint")).append(" = ?");
+            args.add(domain);
+        }
         if (keyword != null && !keyword.isEmpty()) {
             where.append(" AND (i.incident_no LIKE ? OR i.order_sn LIKE ? OR i.title LIKE ?)");
             String like = "%" + keyword + "%";
@@ -209,7 +224,8 @@ public class OpsIncidentController {
             pageArgs.add((pageNum - 1) * pageSize);
             List<Map<String, Object>> rows = jdbcQuery(
                     "SELECT i.incident_no, i.type, i.severity, i.status, i.title, i.order_sn,"
-                            + " i.detected_at, i.last_seen_at, i.detect_count,"
+                            + " i.detected_at, i.last_seen_at, i.detect_count, "
+                            + DOMAIN_EXPR.replace("fingerprint", "i.fingerprint") + " AS domain,"
                             + " (SELECT p.status FROM ops_repair_plan p WHERE p.incident_id = i.id"
                             + "  AND p.plan_active IS NOT NULL ORDER BY p.id DESC LIMIT 1) AS plan_status"
                             + " FROM ops_incident i" + where + " ORDER BY i.id DESC LIMIT ? OFFSET ?",
@@ -602,7 +618,8 @@ public class OpsIncidentController {
     @ResponseBody
     public CommonResult<Map<String, Object>> detail(@PathVariable("incidentNo") String incidentNo) {
         try {
-            Map<String, Object> incident = jdbcOne("SELECT * FROM ops_incident WHERE incident_no = ?",
+            Map<String, Object> incident = jdbcOne("SELECT *, " + DOMAIN_EXPR + " AS domain"
+                            + " FROM ops_incident WHERE incident_no = ?",
                     incidentNo);
             if (incident == null) {
                 return CommonResult.failed(INCIDENT_NOT_FOUND);
@@ -626,9 +643,36 @@ public class OpsIncidentController {
     @RequestMapping(value = "/{incidentNo}/evidence", method = RequestMethod.GET)
     @ResponseBody
     public CommonResult<List<Map<String, Object>>> evidence(@PathVariable("incidentNo") String incidentNo) {
-        return scoped(incidentNo, "SELECT e.id, e.source_type, e.reference_id, e.payload,"
-                + " e.observed_at, e.collected_by FROM ops_incident_evidence e WHERE e.incident_id = ?"
-                + " ORDER BY e.id ASC");
+        CommonResult<List<Map<String, Object>>> result = scoped(incidentNo,
+                "SELECT e.id, e.source_type, e.reference_id, e.payload,"
+                        + " e.observed_at, e.collected_by FROM ops_incident_evidence e WHERE e.incident_id = ?"
+                        + " ORDER BY e.id ASC");
+        // MO-D104-WO-5：kind 由 source_type 派生（03 §3.2 的枚举 1~4），与裸列并列回（前端不必猜）
+        if (result.getData() != null) {
+            for (Map<String, Object> row : result.getData()) {
+                row.put("kind", kindOf(row.get("source_type")));
+            }
+        }
+        return result;
+    }
+
+    /** source_type（1 DB_SNAPSHOT / 2 EXTERNAL_API / 3 RAG / 4 AUDIT）→ 04 v1.20 的稳定 kind；未登记 ⇒ null */
+    static String kindOf(Object sourceType) {
+        if (!(sourceType instanceof Number)) {
+            return null;
+        }
+        switch (((Number) sourceType).intValue()) {
+            case 1:
+                return "db_snapshot";
+            case 2:
+                return "external_api";
+            case 3:
+                return "rag";
+            case 4:
+                return "audit";
+            default:
+                return null;
+        }
     }
 
     /** 诊断运行列表 */
