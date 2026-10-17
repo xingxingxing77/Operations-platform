@@ -312,6 +312,8 @@ public class ActionRegistry {
         item.put("idempotency_scope", a.get("idempotency_scope"));
         item.put("verifier", a.get("verifier"));
         item.put("impl_ref", a.get("impl_ref"));
+        // WO-9：可机器判定的禁用原因码（如 REFUND_CHANNEL_UNVERIFIED；无 ⇒ null）
+        item.put("disabled_reason_code", a.get("disabled_reason_code"));
         return item;
     }
 

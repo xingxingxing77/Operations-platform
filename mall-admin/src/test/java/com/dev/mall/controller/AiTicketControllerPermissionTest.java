@@ -61,6 +61,9 @@ class AiTicketControllerPermissionTest {
         assertNotNull(result);
         assertTrue(result.getCode() != 200, "没有营销权限必须拒，实际 code=" + result.getCode());
         assertTrue(String.valueOf(result.getMessage()).contains("营销权限"), "话要说清缺什么：" + result.getMessage());
+        // WO-9：拒因必须带稳定机器码（前端按码归类，⛔ 匹配中文）
+        assertTrue(String.valueOf(result.getMessage()).startsWith("OPS_PERMISSION_DENIED"),
+                "拒因缺稳定码：" + result.getMessage());
         verify(portalAiTicketClient, never()).operator(any());
     }
 

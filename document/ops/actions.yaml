@@ -140,6 +140,7 @@ actions:
     enabled: false
     status: demo
     status_reason: "守卫齐备但通道未验（alipay.refund.enabled=false）⇒ 先过本地桩 + 安全验收（阶段 5 第二梯队）"
+    disabled_reason_code: REFUND_CHANNEL_UNVERIFIED
 
   - action_id: reconcile_refund_status
     domain: B

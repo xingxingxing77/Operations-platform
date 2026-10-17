@@ -322,7 +322,7 @@ public class OpsRepairPlanController {
                                                       @RequestHeader(value = "X-Request-Id", required = false) String requestId) {
         UserDto user = currentUser();
         if (user == null) {
-            return CommonResult.failed("未取到后台登录态");
+            return CommonResult.failed("OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
         if (!AiOperationsPermission.granted(user)) {
             return CommonResult.failed(AiOperationsPermission.denyMessage());
@@ -435,7 +435,7 @@ public class OpsRepairPlanController {
     public CommonResult<Map<String, Object>> approvalChallenge(@PathVariable("planId") long planId) {
         UserDto user = currentUser();
         if (user == null) {
-            return CommonResult.failed("未取到后台登录态");
+            return CommonResult.failed("OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
         if (!AiOperationsPermission.granted(user)) {
             return CommonResult.failed(AiOperationsPermission.denyMessage());
@@ -486,7 +486,7 @@ public class OpsRepairPlanController {
             @RequestBody(required = false) Map<String, Object> body) {
         UserDto user = currentUser();
         if (user == null) {
-            return CommonResult.failed("未取到后台登录态");
+            return CommonResult.failed("OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
         if (!AiOperationsPermission.granted(user)) {
             return CommonResult.failed(AiOperationsPermission.denyMessage());
@@ -565,7 +565,7 @@ public class OpsRepairPlanController {
             @RequestBody(required = false) Map<String, Object> body) {
         UserDto user = currentUser();
         if (user == null) {
-            return CommonResult.failed("未取到后台登录态");
+            return CommonResult.failed("OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
         if (!AiOperationsPermission.granted(user)) {
             return CommonResult.failed(AiOperationsPermission.denyMessage());
@@ -573,7 +573,7 @@ public class OpsRepairPlanController {
         final String actor = user.getUsername();
         String reason = body == null ? null : str(body.get("reason"));
         if (reason == null || reason.isBlank()) {
-            return CommonResult.failed("驳回理由必填");
+            return CommonResult.failed("OPS_REJECT_REASON_REQUIRED: 驳回理由必填");
         }
         try {
             Map<String, Object> plan = readPlanRow(planId);
@@ -604,7 +604,7 @@ public class OpsRepairPlanController {
             @RequestBody(required = false) Map<String, Object> body) {
         UserDto user = currentUser();
         if (user == null) {
-            return ResponseEntity.ok(CommonResult.failed("未取到后台登录态"));
+            return ResponseEntity.ok(CommonResult.failed("OPS_LOGIN_REQUIRED: 未取到后台登录态"));
         }
         if (!AiOperationsPermission.granted(user)) {
             return ResponseEntity.ok(CommonResult.failed(AiOperationsPermission.denyMessage()));

@@ -51,7 +51,7 @@ public class AiTicketController {
     public CommonResult<Map<String, Object>> ticket() {
         UserDto user = umsAdminService.getCurrentUserDto();
         if (user == null || user.getId() == null) {
-            return CommonResult.failed("未取到后台登录态");
+            return CommonResult.failed("OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
         if (!AiOperationsPermission.granted(user)) {
             return CommonResult.failed(AiOperationsPermission.denyMessage());

@@ -173,6 +173,8 @@ components:
         verifier: { type: string }
         impl_ref: { type: string }
         tier: { type: string, nullable: true }
+        registry_fingerprint: { type: string, description: "WO-7：注册表内容 SHA-256（每行同值 + 响应头 X-Ops-Registry-Fingerprint）" }
+        disabled_reason_code: { type: string, nullable: true, description: "WO-9：未启用原因的机器码（当前 execute_approved_refund=REFUND_CHANNEL_UNVERIFIED；无专属码时用 status 档位）" }
 
     ActionSchema:
       type: object

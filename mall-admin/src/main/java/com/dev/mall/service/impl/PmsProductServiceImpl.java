@@ -559,7 +559,7 @@ public class PmsProductServiceImpl implements PmsProductService {
         if (Integer.valueOf(1).equals(deleteStatus)) {
             List<Long> blocked = productDao.listIdsWithPaidUnfinishedOrder(ids);
             if (blocked != null && !blocked.isEmpty()) {
-                Asserts.fail("以下商品存在已付款未完成的订单，不能删除：" + blocked);
+                Asserts.fail("PMS_PRODUCT_DELETE_PAID_ORDER: 以下商品存在已付款未完成的订单，不能删除：" + blocked);
             }
         }
         PmsProduct record = new PmsProduct();

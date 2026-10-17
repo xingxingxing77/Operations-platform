@@ -28,7 +28,7 @@ public final class AiOperationsPermission {
 
     /** 拒绝时对外说的话：⛔ 不只是"失败"，要说清**缺什么**，运营才知道去找谁开。 */
     public static String denyMessage() {
-        return "当前账号没有营销权限（" + String.join(" / ", PERMISSION_NAMES) + "），不能使用 AI 营销能力";
+        return "OPS_PERMISSION_DENIED: 当前账号没有营销权限（" + String.join(" / ", PERMISSION_NAMES) + "），不能使用 AI 营销能力";
     }
 
     /**

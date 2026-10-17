@@ -142,12 +142,12 @@ public class PmsSkuStockServiceImpl implements PmsSkuStockService {
         if (exist == null) {
             reason = "SKU 不存在或已被并发删除：" + skuId;
         } else if (!pid.equals(exist.getProductId())) {
-            reason = "SKU " + skuId + " 不属于商品 " + pid;
+            reason = "PMS_SKU_NOT_IN_PRODUCT: SKU " + skuId + " 不属于商品 " + pid;
         } else {
             Integer lockStock = exist.getLockStock();
             reason = lockStock != null && lockStock > 0
-                    ? "该 SKU 仍有锁定库存 " + lockStock + "（在途订单占用），不能删除：" + exist.getSkuCode()
-                    : "该 SKU 账面异常（lock_stock=" + lockStock + "），这类行由只读对账点名，本入口不删：" + exist.getSkuCode();
+                    ? "PMS_SKU_DELETE_LOCKED: 该 SKU 仍有锁定库存 " + lockStock + "（在途订单占用），不能删除：" + exist.getSkuCode()
+                    : "PMS_SKU_DELETE_LEDGER_ANOMALY: 该 SKU 账面异常（lock_stock=" + lockStock + "），这类行由只读对账点名，本入口不删：" + exist.getSkuCode();
         }
         Asserts.fail(reason);
         return deleted;

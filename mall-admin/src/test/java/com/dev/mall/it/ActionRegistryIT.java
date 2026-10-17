@@ -140,6 +140,16 @@ class ActionRegistryIT {
             }
         }
 
+        // WO-9：未启用原因码必须可机器判定（通道未验 ⛔ 只写在中文 status_reason 里）
+        JsonNode refund = find(items, "execute_approved_refund");
+        assertThat(refund).as("注册表必须有 execute_approved_refund").isNotNull();
+        assertThat(refund.path("disabled_reason_code").asText())
+                .as("通道未验的机器码").isEqualTo("REFUND_CHANNEL_UNVERIFIED");
+        JsonNode enabledAction = find(items, "reconcile_order_payment");
+        assertThat(enabledAction.path("disabled_reason_code").isNull()
+                || enabledAction.path("disabled_reason_code").isMissingNode())
+                .as("已启用动作无禁用原因码").isTrue();
+
         // 阳性对照：抽查一条已知动作的逐字段读数（防"19 条全是壳"）
         // 🔴 MO-M10b：`reconcile_order_payment` 已由 MO-M7f（2026-10-16 07:35，用户令）翻 `enabled=true`
         //    ⇒ 本条从「未启用示范」变成「唯一非只读的启用档动作」（注册表翻任何 enabled 都要连带改本类计数）。
