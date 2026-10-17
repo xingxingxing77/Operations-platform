@@ -149,8 +149,11 @@ RULES: tuple[Rule, ...] = (
         object_name="pms_sku_stock", key_field="skuId", source="http",
         sql=None, params=(),
         title_tpl="账面已坏：SKU {skuCode}（stock={stock} lock_stock={lockStock}）",
-        tier="READ-ONLY", risk_level=2, repairable=False,
-        impl_ref="Plan1/08 C-1（复用 /internal/stock/anomalies，StockReconcileController.java:43；sku 98/102 硬跳过）",
+        tier="REUSABLE", risk_level=2, repairable=True,
+        impl_ref=(
+            "Plan1/08 C-1（只读复用 /internal/stock/anomalies，StockReconcileController.java:43；"
+            "D104-1 写半 /internal/ops/reconcile/stock-lock-ledger 已启用；sku 98/102 硬跳过）"
+        ),
     ),
     Rule(
         rule_id="C2", domain="C", incident_type="SECKILL_STOCK_MISMATCH", severity=3,

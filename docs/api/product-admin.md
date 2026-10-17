@@ -212,7 +212,7 @@
 🟠 清洗归**受控写口**（M11-6 写半）+ 用户处置；本口仍**只读**（`PmsSkuStockServiceImpl.anomalies` 注释：
 「这里没有、也不该有『顺手把 lock_stock 改对』的写方法」）。
 ⚠️ 下游 **C1 检测器**（`ops_rules.py:148`，`source=http`）**复用本口** ⇒ 扩口后 `110/229` 会被 C1 报成
-`STOCK_LOCK_LEDGER_MISMATCH` 事件（C1 仍 `tier=READ-ONLY / repairable=False` ⇒ **只看得见、不起草修复**）。
+`STOCK_LOCK_LEDGER_MISMATCH` 事件。🔴 **2026-10-17 D104-6 起 C1 = `tier=REUSABLE / repairable=True`**（D104-1 写半 `/internal/ops/reconcile/stock-lock-ledger` 已启用 ⇒ 可起草修复）；证据行 98/102 仍由写口在 SQL `WHERE` 与服务层预检硬拒，⛔ 翻档不等于放开一手证据行。
 
 **判据**：`ProductUpdateGuardIT#reconcileEndpointIsGuardedAndReadOnly` —— 无凭据 401 / 三类标签各断言 / 干净行不混入 / 报完账面原样；
 **两发变异各恰红 1**（M1 摘掉 WHERE 里扩口那半 ⇒ `Expected size: 1 but was: 0`；M2 摘掉 `lock_drift` 标签那半 ⇒ `expected: "lock_drift"`），

@@ -29,7 +29,7 @@ import time
 
 import pytest
 
-from app import db_ops, ops_rules
+from app import db_ops, ops_actions, ops_rules
 from app.config import parse_config
 from jobs import ops_detect
 
@@ -104,6 +104,32 @@ def test_needs_grant_and_alias_are_frozen():
             assert "授权" in rule.impl_ref or "grant" in rule.impl_ref.lower()
     aliases = {r.rule_id: r.alias_of for r in ops_rules.RULES if r.source == "alias"}
     assert aliases == {"E2": "A6"}, "E2（取消消息未消费）= A6 扫描兜底，08 E-2 自述经 A-3"
+
+
+def test_c1_is_repairable_now_that_the_write_face_is_enabled():
+    """D104-6（用户 2026-10-17 19:0x 拍「甲：翻」）：C1 的可执行修复口由 D104-1 写半提供并已启用。
+
+    翻档的前提必须**同批钉住**（否则「可起草修复」会漂成无写口的空档）：
+    ① 注册表里 `reconcile_stock_lock_ledger` 现读 `enabled=true`；
+    ② 证据行（sku 98/102）仍由写口在 SQL 里硬拒 —— 翻 `repairable` ⛔ 顺带放开一手证据行。
+    """
+    rule = ops_rules.RULES_BY_ID["C1"]
+    action = ops_actions.action_status("reconcile_stock_lock_ledger")
+    assert action is not None, "C1 的修复写口未在注册表里登记"
+    assert action.get("enabled") is True, "前提不成立：修复写口未启用 ⇒ 不得翻 repairable"
+    assert rule.repairable is True, "D104-6：写口已启用 ⇒ C1 必须可起草修复（⛔ 退回只看得见）"
+    assert rule.tier == "REUSABLE", "tier 与 repairable 同口径：有可执行写口 = REUSABLE"
+    import re
+    lock_rule = str(action.get("lock_rule") or "")
+    assert re.search(r"NOT\s+IN\s*\(\s*98\s*,\s*102\s*\)", lock_rule), \
+        "证据行 98/102 的硬拒丢了 —— 翻档 ⛔ 顺带放开一手证据行"
+
+
+def test_repairable_is_exactly_the_reusable_tier():
+    """档位不变式：repairable ⇔ tier == REUSABLE（⛔「READ-ONLY 却可修复」/「REUSABLE 却不可修复」两形都算漂）。"""
+    drift = [(r.rule_id, r.tier, r.repairable) for r in ops_rules.RULES
+             if r.repairable != (r.tier == "REUSABLE")]
+    assert not drift, f"tier/repairable 不同口径：{drift}"
 
 
 def test_classify_three_way_and_edges():
