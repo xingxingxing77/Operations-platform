@@ -259,6 +259,36 @@ def test_judge_isolation_and_handoff():
     assert not bad2["ok"] and 424242 in bad2["dangling"]
 
 
+def test_task_ids_from_messages_excludes_placeholder_events():
+    """任务集从 messages 推：广播行（`to="all"`）与分析师「补查请求事件」都不是任务。
+
+    一手出处（MO-M8-D4 探针，真模型档 `cl-dupe-01` / `nd-trade-02`）：协调器 `parse_failed`
+    降级时写 `to="all" / task_id="dispatch"` 的 note；分析师请求补查时写 `to="B" /
+    task_id="followup"` 的 followup 事件，而**真任务带轮次号** `followup-1-B`
+    （`app/agents/ops_diagnosis.py:306` 生任务、`:425` 写请求事件）⇒ 只按 `to != "all"`
+    过滤会把请求事件当任务，交接判据**假红**（M8-D2 真模型臂 4/8 即此形状）。
+    """
+    messages = [
+        {"task_id": "dispatch", "to": "all", "kind": "note",
+         "summary": "分派降级（parse_failed）：默认三分派 A/B/E"},
+        {"task_id": "default-A", "to": "A", "kind": "dispatch", "summary": "派单：默认分派（parse_failed）"},
+        {"task_id": "default-A", "to": "coordinator", "kind": "result", "summary": "调查完成"},
+        {"task_id": "default-B", "to": "B", "kind": "dispatch", "summary": "派单：默认分派（parse_failed）"},
+        {"task_id": "default-B", "to": "coordinator", "kind": "result", "summary": "调查完成"},
+        {"task_id": "followup", "to": "B", "kind": "followup", "summary": "请求补查（B）"},
+        {"task_id": "followup-1-B", "to": "B", "kind": "dispatch", "summary": "派单：补查"},
+        {"task_id": "followup-1-B", "to": "B", "kind": "result", "summary": "补查完成"},
+    ]
+    ids = eval_job.task_ids_from_messages(messages)
+    assert ids == ["default-A", "default-B", "followup-1-B"]
+    # 反证：请求事件入任务集时交接判据必红（假红的形状），排除后必须绿。
+    poisoned = ["default-A", "default-B", "followup", "followup-1-B"]
+    assert eval_job.score_handoff(
+        _view(tasks=[{"task_id": t} for t in poisoned], messages=messages))["unpaired"] == ["followup"]
+    view = _view(tasks=[{"task_id": t} for t in ids], messages=messages)
+    assert eval_job.score_handoff(view)["ok"] and eval_job.score_handoff(view)["unpaired"] == []
+
+
 # ---------------------------------------------------------------------------
 # C 组：端到端离线档
 # ---------------------------------------------------------------------------

@@ -630,6 +630,25 @@ def _load_json_cell(value) -> Any:
     return json.loads(value) if isinstance(value, str) else value
 
 
+#: 占位 `task_id`（⛔ 不是任务）：① `to="all"` 的分派降级 note 用 `dispatch`；
+#: ② 分析师的**补查请求事件**用 `followup`（`app/agents/ops_diagnosis.py:425`）——真任务
+#: 带轮次号与域后缀（`followup-1-B`，同文件 `:306` 生成），所以按名字排除不会误伤真任务。
+PLACEHOLDER_TASK_IDS = frozenset({"dispatch", "followup"})
+
+
+def task_ids_from_messages(messages: Sequence[Mapping[str, Any]]) -> list[str]:
+    """从 messages 推任务集（`tasks` 不落库）：排除广播行（`to="all"`）与占位 `task_id`。
+
+    ⚠️ 本函数是**判据口径**、不是产品逻辑：漏排 `followup` 会让「补查请求被派单了」的
+    正常运行在交接判据上**假红**（M8-D2 真模型臂 4/8 就是这个形状，见 MO-M8-D4）。
+    """
+    return sorted({str(m.get("task_id")) for m in messages
+                   if m.get("task_id")
+                   and str(m.get("to")) != "all"
+                   and str(m.get("task_id")) not in PLACEHOLDER_TASK_IDS})
+
+
+
 def _view_from_db(cfg: db_ops.DbConfig, incident_id: int, run_id: int,
                   result: Mapping[str, Any], assembled: Mapping[str, set]) -> RunView:
     """从库读回组装判分视图（内容列 + 快照列 + 证据表 + agents 推域集）。
@@ -647,10 +666,8 @@ def _view_from_db(cfg: db_ops.DbConfig, incident_id: int, run_id: int,
     tool_calls = _load_json_cell(row.get("step_trace")) or []
     evidence_ids = {int(r["id"]) for r in _db_all(
         cfg, "SELECT id FROM ops_incident_evidence WHERE incident_id = %s", (incident_id,))}
-    # 任务集从 messages 推（`tasks` 不落库）：排除 to=="all" 的行——分派降级 note 的
-    # task_id 是占位字面量 "dispatch"（to="all"），⛔ 不是任务（真库档首跑在此误报 unpaired 已修）。
-    task_ids = sorted({str(m.get("task_id")) for m in messages
-                       if m.get("task_id") and str(m.get("to")) != "all"})
+    # 任务集从 messages 推（`tasks` 不落库）——过滤规则见 `task_ids_from_messages`。
+    task_ids = task_ids_from_messages(messages)
     return RunView(
         diagnosis=diagnosis if isinstance(diagnosis, dict) else {},
         hypotheses=hypotheses, tasks=[{"task_id": tid} for tid in task_ids], messages=messages,

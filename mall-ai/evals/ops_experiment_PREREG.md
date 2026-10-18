@@ -35,3 +35,10 @@
 ## 3. ⛔ 禁改
 
 - 跑完 ⛔ 改抽样名单、⛔ 改指标口径、⛔ 只报涨的（`量化效果/README.md` 三纪律）；负结果与"没有提升"照表入册。
+
+## 4. 复算与探针（MO-M8-D4，2026-10-18 19:5x）
+
+- **只读复算**：`.qoder-tmp/m8d4/agg.py` 对 §1/§2 原始读数逐判聚合 ⇒ 补齐本注册表未登的三判（`dispatch` / `unknown` / `handoff`）。B 臂现读 **分派 0/8、交接 4/8、unknown 6/8、`passed` 0/8**。
+- **探针**（`.qoder-tmp/m8d4/probe_msgs.py`，2 案，**0.0477 元**，累计 **0.3003 / 2 元**）：确认 **降级分因 = `parse_failed`**（原文「分派降级（parse_failed）：默认三分派 A/B/E」）⇒ §1 B 臂实际跑的是**降级固定三分派**，多 Agent 协同增量本批**未被测到**（负结果，照实登记）。
+- **判据口径修**：真模型臂 `handoff` 红 4/8 系评测器把「补查请求事件」（`task_id="followup"`）当任务 ⇒ 已修 `jobs/ops_diagnose_eval.task_ids_from_messages()`，判据 `test_task_ids_from_messages_excludes_placeholder_events`。
+- 五指标表 = `量化效果/2026-10-18-MallOps七判逐判复算与五指标表.md`（两行「未测」明写缺口，⛔ 不填推算值）。
