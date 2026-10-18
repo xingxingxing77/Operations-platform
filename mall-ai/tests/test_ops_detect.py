@@ -37,9 +37,10 @@ from jobs import ops_detect
 # 纯逻辑档
 # ---------------------------------------------------------------------------
 
-#: 十六格冻结清单（卡 M3 判据：A2/A4/A5/A6/B3/B4/C1/C2/C4/D1/D3/D5/D6/E1/E2 + 原 A1）
+#: 冻结清单（卡 M3 判据：A2/A4/A5/A6/B3/B4/C1/C2/C4/D1/D3/D5/D6/E1/E2 + 原 A1；
+#: 🔴 2026-10-18 M8 子批 A（用户令「按推荐做」= 黄线确认）扩入 **B6**，16→**17** 格）
 FROZEN_RULE_IDS = {
-    "A1", "A2", "A4", "A5", "A6", "B3", "B4", "C1", "C2", "C4",
+    "A1", "A2", "A4", "A5", "A6", "B3", "B4", "B6", "C1", "C2", "C4",
     "D1", "D3", "D5", "D6", "E1", "E2",
 }
 
@@ -55,11 +56,34 @@ VALID_TIERS = {"REUSABLE", "NEEDS-GUARD", "NEEDS-API", "READ-ONLY"}
 VALID_SOURCES = {"sql", "http", "alias", "needs_grant"}
 
 
-def test_registry_is_the_frozen_sixteen():
+def test_registry_matches_frozen_grid():
     ids = {r.rule_id for r in ops_rules.RULES}
     assert ids == FROZEN_RULE_IDS, f"注册表与冻结清单不一致：缺失 {FROZEN_RULE_IDS - ids}，多出 {ids - FROZEN_RULE_IDS}"
     assert {r.domain for r in ops_rules.RULES} == {"A", "B", "C", "D", "E"}
     assert len(ops_rules.RULES) == len(ids), "rule_id 重复"
+
+
+def test_b6_matches_scenario_c_and_stays_readonly():
+    """M8 子批 A（2026-10-18）：场景 C「退款成功仍挂处理中」的只读检测格。
+
+    实况（源码级）：`markRefundSuccessOnce` 只 SET `refund_status=1`
+    （PortalPaymentDao.xml:41-46），`apply.status`/`handle_time` **无任何推进者**
+    ⇒ 01 §5 场景 C 的异常组合真实成立。收口是 close_refund_request（L3 审批链）的活，
+    本格 ⛔ 挂执行权（tier=READ-ONLY / repairable=False / risk 0）。
+    """
+    rule = ops_rules.RULES_BY_ID["B6"]
+    assert rule.domain == "B" and rule.incident_type == "REFUND_DONE_STILL_PROCESSING"
+    sql = rule.sql or ""
+    for frag in ("refund_status = 1", "status = 1", "handle_time IS NULL"):
+        assert frag in sql, f"B6 的 SQL 缺场景 C 异常组合列：{frag}"
+    assert rule.tier == "READ-ONLY" and rule.repairable is False
+    assert rule.risk_level == 0 and rule.verdict == "detect"
+    assert "close_refund_request" in rule.impl_ref, "收口动作名必须写进 impl_ref（可寻址）"
+
+
+def test_b6_fingerprint_uses_apply_id():
+    fp = ops_rules.fingerprint(ops_rules.RULES_BY_ID["B6"], {"id": 77})
+    assert fp == "B6:77:oms_order_return_apply"
 
 
 def test_registry_fields_complete_and_sql_is_readonly():
@@ -308,6 +332,30 @@ def test_a1_scan_hit(live):
     _insert_order(writer, made, sn=sn_new, hours_ago=0)
     rows2 = db_ops.scan(reader, ops_rules.RULES_BY_ID["A1"].sql, _params())
     assert not any(r["order_sn"] == sn_new for r in rows2), "宽限窗内的单不是异常"
+
+
+def test_b6_scan_fires_only_on_the_exact_combo(live):
+    """B6 真库档：正例命中 + 两个阳性对照不误报（已处理 / 已完成）。"""
+    reader, writer, made = live
+    sn_hit, sn_neg, sn_other = _new_sn("b6hit"), _new_sn("b6neg"), _new_sn("b6oth")
+    try:
+        with writer.cursor() as cur:
+            cur.execute(
+                "INSERT INTO oms_order_return_apply (order_id, order_sn, status, refund_status, handle_time)"
+                " VALUES (900001, %s, 1, 1, NULL)", (sn_hit,))
+            cur.execute(
+                "INSERT INTO oms_order_return_apply (order_id, order_sn, status, refund_status, handle_time)"
+                " VALUES (900002, %s, 1, 1, NOW())", (sn_neg,))
+            cur.execute(
+                "INSERT INTO oms_order_return_apply (order_id, order_sn, status, refund_status, handle_time)"
+                " VALUES (900003, %s, 2, 1, NULL)", (sn_other,))
+        hits = {r["order_sn"] for r in db_ops.scan(reader, ops_rules.RULES_BY_ID["B6"].sql, _params())}
+        assert sn_hit in hits, "B6 必须命中「退款成功仍挂处理中」"
+        assert sn_neg not in hits and sn_other not in hits, "阳性对照：已处理/已完成的不得误报"
+    finally:
+        with writer.cursor() as cur:
+            cur.execute("DELETE FROM oms_order_return_apply WHERE order_sn IN (%s,%s,%s)",
+                        (sn_hit, sn_neg, sn_other))
 
 
 def test_split_success_match_creates_incident_with_two_evidence(live):

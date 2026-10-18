@@ -145,6 +145,22 @@ RULES: tuple[Rule, ...] = (
         impl_ref="Plan1/08 B-4（AlipayRefundChannel.java:140-144 查询恒 null ⇒ 只能报 unknown，⛔ 不猜成功）",
     ),
     Rule(
+        rule_id="B6", domain="B", incident_type="REFUND_DONE_STILL_PROCESSING", severity=3,
+        object_name="oms_order_return_apply", key_field="id", source="sql",
+        sql=(
+            "SELECT id, order_id, order_sn, status, refund_status, handle_time"
+            " FROM oms_order_return_apply"
+            " WHERE refund_status = 1 AND status = 1 AND handle_time IS NULL"
+            " ORDER BY id LIMIT %(batch)s"
+        ),
+        params=("batch",),
+        title_tpl="退款已到账仍挂处理中：售后单 {order_sn}（refund_status=1，status={status}）",
+        tier="READ-ONLY", risk_level=0, repairable=False, verdict="detect",
+        impl_ref="M8 子批 A（2026-10-18 用户令「按推荐做」）· 01 §5 场景 C 实况 = markRefundSuccessOnce"
+                 " 只 SET refund_status（PortalPaymentDao.xml:41-46），apply.status/handle_time 无推进者；"
+                 " 收口走 close_refund_request（08 B-5，L3 审批链）⇒ 检测只读、⛔ 本格不挂执行权",
+    ),
+    Rule(
         rule_id="C1", domain="C", incident_type="STOCK_LOCK_LEDGER_MISMATCH", severity=2,
         object_name="pms_sku_stock", key_field="skuId", source="http",
         sql=None, params=(),
