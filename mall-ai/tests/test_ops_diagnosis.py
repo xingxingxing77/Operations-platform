@@ -86,6 +86,24 @@ def test_scenario_a_hypothesis_ownership_is_frozen():
 # 结构化输出（05 §5）
 # ---------------------------------------------------------------------------
 
+def test_coordinator_plan_parses_prompt_shaped_tasks_without_rationale():
+    """协调器按**提示词契约**给的形状（只有 `tasks`）必须能解析 —— 不许因缺 `rationale` 整单降级。
+
+    一手（MO-M8-D4b 探针，10/10 案同一错）：`COORDINATOR_SYSTEM`
+    （`app/agents/ops_diagnosis.py:43-51`）的输出契约只示范 `{"tasks":[...]}`，从不要求 `rationale`；
+    而 `TaskPlan.rationale` 原为**必需** ⇒ 模型老老实实照提示词输出，反而 10/10 `parse_failed`、
+    整单降级默认三分派（M8-D2/D3d 的「多 Agent」读数因此名不副实）。
+    """
+    raw = '{"tasks":[{"task_id":"A-1","domain":"A","objective":"查订单","tool_hints":[]}]}'
+    plan = ops_diagnosis._parse_task_plan(raw)
+    assert plan is not None, "提示词形状的 TaskPlan 被整份拒了（rationale 缺失不应致拒）"
+    assert plan.rationale == "" and [t.task_id for t in plan.tasks] == ["A-1"]
+    assert ops_state.decide_dispatch(plan, allowed_tools=TOOLS).degraded is False
+    # 给了 rationale 就照留（⛔ 不要把模型写的理由吞掉）
+    kept = ops_diagnosis._parse_task_plan('{"tasks":[],"rationale":"已覆盖"}')
+    assert kept is not None and kept.rationale == "已覆盖"
+
+
 def test_structured_outputs_forbid_extra_and_bind_domain_codes():
     """extra='forbid' + 五域 Literal + risk_hint 值域：模型多写字段/写错域，进 State 前当场拒。"""
     with pytest.raises(ValidationError):

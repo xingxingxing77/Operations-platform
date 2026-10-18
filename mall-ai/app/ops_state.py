@@ -86,7 +86,12 @@ class TaskPlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     tasks: list[TaskSpec]
-    rationale: str
+    #: 🔴 `rationale` 只是展示/审计用的自由文本，**不是派单正确性的载荷** ⇒ 缺省允许为空串。
+    #: 一手缺陷（MO-M8-D4b 探针，2026-10-18）：`COORDINATOR_SYSTEM` 的输出契约只示范
+    #: `{"tasks":[...]}`、从不要求 `rationale`，而本字段原为**必需** ⇒ 真模型照提示词输出反而
+    #: 10/10 判 `parse_failed`、整单降级默认三分派（M8-D2/D3d 的「多 Agent」读数名不副实）。
+    #: 修法选**解析层容错**（⛔ 不改提示词语义）：本字段设默认值，缺了不拒、给了照留。
+    rationale: str = ""
 
 
 class Finding(BaseModel):
