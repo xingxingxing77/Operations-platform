@@ -49,6 +49,8 @@ public class OpsRepairVerifier {
     public static final String ACTION_RECONCILE_SECKILL_STOCK = "reconcile_seckill_stock";
     public static final String ACTION_REPLAY_ES_SYNC_FAILURE = "replay_es_sync_failure";
     public static final String ACTION_RUN_TIMEOUT_CANCEL_SWEEP = "run_timeout_cancel_sweep";
+    /** G-1（MO-M12a-1/M12a-2）：已支付订单收口，判定集 **C1**（订单 status=4）。 */
+    public static final String ACTION_CLOSE_PAID_ORDER = "close_paid_order";
     /** C-1（MO-M11-6b / D104-1）：库存锁定账修复，判定集 **L1/E**。 */
     public static final String ACTION_RECONCILE_STOCK_LOCK_LEDGER = "reconcile_stock_lock_ledger";
     /** 🔴 证据行（AGENTS.md §2）：这两行的 {@code lock_stock} 是改前无守卫 SQL 的一手证据，判定集 E 钉死其值。 */
@@ -213,6 +215,9 @@ public class OpsRepairVerifier {
         }
         if (ACTION_RECONCILE_ORDER_PAYMENT.equals(action)) {
             return verifyOrderPayment(targetId, executionId, idempotencyKey);
+        }
+        if (ACTION_CLOSE_PAID_ORDER.equals(action)) {
+            return verifyPaidOrderClosed(targetId);
         }
         return new Result(INCONCLUSIVE, List.of());
     }
@@ -468,6 +473,31 @@ public class OpsRepairVerifier {
      * 本动作是**非订单粒度**目标 ⇒ {@code targetId} 就是 {@code pms_sku_stock.id}（网关把 {@code params.sku_id}
      * 冻结进 {@code execution.order_id} 那一列，与 C-2 的 {@code relation_id} 同族）。
      */
+    /**
+     * G-1 判定集（{@code close_paid_order}）—— **C1**：订单 `status=4`（已关闭）。
+     *
+     * <p>🔴 只看库读数、⛔ 不看 portal 的 HTTP 响应（验证分离，同 V1~V6 的口径）；
+     * 读不到权威读数 = INCONCLUSIVE（⇒ 上层转 ESCALATED，⛔ 当通过）。
+     */
+    private Result verifyPaidOrderClosed(long orderId) {
+        List<InvariantReading> rs = new ArrayList<>();
+        try {
+            Long status = readings.orderStatus(orderId);
+            if (status == null) {
+                return new Result(INCONCLUSIVE, rs);
+            }
+            boolean c1 = status == 4L;
+            Map<String, Object> actual = new LinkedHashMap<>();
+            actual.put("order_id", orderId);
+            actual.put("status", status);
+            actual.put("expect", 4);
+            rs.add(new InvariantReading("C1", c1, actual));
+            return new Result(c1 ? VERIFIED : FAILED, rs);
+        } catch (SQLException ex) {
+            return new Result(INCONCLUSIVE, rs);
+        }
+    }
+
     private Result verifyStockLockLedger(long skuId) {
         List<InvariantReading> rs = new ArrayList<>();
         try {

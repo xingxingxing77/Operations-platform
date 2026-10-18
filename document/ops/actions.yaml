@@ -122,6 +122,22 @@ actions:
     status: readonly
     status_reason: "只读检测，随 T1 全域覆盖交付"
 
+  - action_id: close_paid_order
+    domain: A
+    target_object: "oms_order.id（已支付、未完成的订单：status=1 待发货 / 2 已发货）"
+    params_schema: { schema_version: 1, fields: [ {name: order_id, type: int, min: 1, required: true}, {name: expect_status, type: int, min: 1, max: 2, required: true} ] }
+    risk_level: 2
+    idempotency_scope: "order:{order_id}:close"
+    preconditions: ["订单存在且 delete_status=0", "status 等于 expect_status（只接受 1 待发货 / 2 已发货；已完成/待付款/已关闭一律拒）", "S1 退款已终态 —— 由 M12 工作流前置保证，本动作自己不判定退款"]
+    lock_rule: "锁 oms_order 行（UPDATE ... WHERE id AND status=#{expect_status} AND delete_status=0 条件写即锁；0 行 ⇒ 读当前态分流幂等/409）"
+    approval_required: true
+    recovery_policy: "超时/响应丢失 ⇒ 读订单权威状态收敛（已是 4 ⇒ 视为已生效；仍等于 expect_status ⇒ 可重放同一条条件写；其余 ⇒ 转人工）"
+    verifier: "C1：订单 status=4（重读库；⛔ 不看 HTTP 响应）"
+    impl_ref: "InternalOpsOrderCloseController.java:63-90 + OpsOrderCloseServiceImpl.java:44-78 + OpsOrderCloseDao.xml:7-13（MO-M12a-1）"
+    enabled: false
+    status: candidate
+    status_reason: "写口本体已落（MO-M12a-1，IT 5/5 + 两刀变异）；缺该动作自己的安全验收（审批/执行/验证端到端 + 恢复扫描）⇒ 暂不翻 enabled"
+
   # ---------------- B 支付资金 ----------------
   - action_id: execute_approved_refund
     domain: B

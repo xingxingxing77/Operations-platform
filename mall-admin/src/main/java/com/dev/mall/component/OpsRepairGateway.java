@@ -148,6 +148,12 @@ public class OpsRepairGateway implements ApplicationRunner {
      * {@code sku_id}（= {@code pms_sku_stock.id）}，同样冻结进 {@code ops_repair_execution.order_id} 那一列
      * （列名沿用，语义 = 目标对象主键，与 C-2 的 {@code relation_id} 同族）。
      */
+    /**
+     * G-1（{@code close_paid_order}，MO-M12a-1/M12a-2）：已支付订单**收口**（M12 工作流 S5）。
+     * 执行口在 portal 的订单收口控制器（⛔ 不是 §B2 原有那两口）。
+     */
+    private static final String ACTION_CLOSE_PAID_ORDER = "close_paid_order";
+
     private static final String ACTION_RECONCILE_STOCK_LOCK_LEDGER = "reconcile_stock_lock_ledger";
 
     /**
@@ -245,6 +251,14 @@ public class OpsRepairGateway implements ApplicationRunner {
             request.put("order_id", parseLong(plan.get("order_id_raw")));
             request.put("expect_amount", str(plan.get("amount_raw")));
             return portalOpsClient.reconcileOrderPayment(serviceKey, request);
+        });
+        // 🔴 G-1 `close_paid_order`：⛔ 只送 `order_id` + `expect_status` 两项（portal 侧请求体只声明这两个键；
+        //    本口不需要 execution 授权绑定 —— 它不是 §B2 那条带 ops_lock_execution_auth 的受控执行口）。
+        map.put(ACTION_CLOSE_PAID_ORDER, (planId, executionId, serviceKey, plan) -> {
+            Map<String, Object> request = new LinkedHashMap<>();
+            request.put("order_id", parseLong(plan.get("order_id_raw")));
+            request.put("expect_status", number(plan.get("expect_status_raw")).intValue());
+            return portalOpsClient.closePaidOrder(serviceKey, request);
         });
         map.put(ACTION_RETURN_COUPON_BY_ORDER, (planId, executionId, serviceKey, plan) -> {
             Map<String, Object> request = new LinkedHashMap<>();
@@ -944,7 +958,8 @@ public class OpsRepairGateway implements ApplicationRunner {
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.relation_id')) AS relation_id_raw,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.limit')) AS limit_raw,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.batch_limit')) AS batch_limit_raw,"
-                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.sku_id')) AS sku_id_raw"
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.sku_id')) AS sku_id_raw,"
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.expect_status')) AS expect_status_raw"
                         + " FROM ops_repair_plan p WHERE p.id = ?")) {
             ps.setLong(1, planId);
             try (ResultSet rs = ps.executeQuery()) {

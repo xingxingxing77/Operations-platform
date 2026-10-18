@@ -36,7 +36,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *
  * <p>两块：
  * <ol>
- *   <li><b>接口面</b>（真 HTTP 栈 + 真会话）：`GET /ops/actions` 全量回显 19 条（未启用动作带档位与原因）、
+ *   <li><b>接口面</b>（真 HTTP 栈 + 真会话）：`GET /ops/actions` 全量回显 20 条（未启用动作带档位与原因）、
  *       `GET /ops/actions/{name}/schema` 逐字返回参数契约（未启用动作也回显）、未注册动作 ⇒ 404 ACTION_NOT_FOUND；</li>
  *   <li><b>装载校验</b>（`ActionRegistry.fromFile` 直调）：缺格 / 重名 / `impl_ref` 空 / risk_level 越界 /
  *       idempotency_scope 形状非法 / l3_forbidden+enabled=true ⇒ 一律 `IllegalStateException`（fail-loud）；
@@ -94,7 +94,7 @@ class ActionRegistryIT {
     // ---------- 接口面（§A6 两口） ----------
 
     @Test
-    @DisplayName("目录口径：19 条全量回显 + 逐条不缺格、域/档位取值合法 + registry_fingerprint 下发（行+头一致）")
+    @DisplayName("目录口径：20 条全量回显 + 逐条不缺格、域/档位取值合法 + registry_fingerprint 下发（行+头一致）")
     void listEchoesAllRegisteredActions() throws Exception {
         MvcResult response = mockMvc.perform(get("/ops/actions"))
                 .andExpect(status().isOk())
@@ -104,7 +104,7 @@ class ActionRegistryIT {
         assertThat(body.get("code").asInt()).as("CommonResult.code").isEqualTo(200);
         JsonNode items = body.get("data");
         assertThat(items.isArray()).as("data 是数组").isTrue();
-        assertThat(items.size()).as("注册表动作条数（document/ops/actions.yaml）").isEqualTo(19);
+        assertThat(items.size()).as("注册表动作条数（document/ops/actions.yaml）").isEqualTo(20);
 
         // WO-7：内容指纹 —— 每行一枚且全等，响应头与行内一致（registry_version 不随内容涨）
         String fp = items.get(0).path("registry_fingerprint").asText();
@@ -150,7 +150,7 @@ class ActionRegistryIT {
                 || enabledAction.path("disabled_reason_code").isMissingNode())
                 .as("已启用动作无禁用原因码").isTrue();
 
-        // 阳性对照：抽查一条已知动作的逐字段读数（防"19 条全是壳"）
+        // 阳性对照：抽查一条已知动作的逐字段读数（防"20 条全是壳"）
         // 🔴 MO-M10b：`reconcile_order_payment` 已由 MO-M7f（2026-10-16 07:35，用户令）翻 `enabled=true`
         //    ⇒ 本条从「未启用示范」变成「唯一非只读的启用档动作」（注册表翻任何 enabled 都要连带改本类计数）。
         JsonNode demo = find(items, "reconcile_order_payment");

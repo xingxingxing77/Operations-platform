@@ -86,6 +86,27 @@ public interface PortalOpsClient {
                                             @RequestBody Map<String, Object> request);
 
     /**
+     * 触发 portal 侧受控**已支付订单收口**（MO-M12a-1 写口；M12 跨域工作流 S5 的落点）。
+     *
+     * <pre>
+     * POST /internal/ops/orders/close
+     * Headers: X-Mall-Internal-Token; X-Mall-Idempotency-Key: {plan_id}:{action}:{attempt}
+     * body { "order_id":1024, "expect_status":1 }
+     * → 200 envelope {code,message,data:{result:"CLOSED|IDEMPOTENT_SKIP", order_id, order_status, changed}}
+     * → 404 / 409 envelope {code:"ORDER_NOT_FOUND|PRECONDITION_FAILED|CONCURRENT_STATE_CHANGE", failed:[…]}
+     * </pre>
+     *
+     * <p>🔴 本口**只改订单状态**（`status=4` 已关闭）：⛔ 不释放库存锁、⛔ 不退券、⛔ 不冲正积分 ——
+     * 那三件是 M12 的 S2~S4 各自独立动作。`expect_status` 只接受 1（待发货）/ 2（已发货）。
+     *
+     * <p>🟠 偏离（记账）：本端点不在 FROZEN `Plan1/04` §B2 原有执行口清单里 ⇒ 与 {@link #returnCouponByOrder}
+     * 同形「代码里落 + 记账 + 契约升版」（2026-10-19 04 升 v1.21 补动作目录行）。
+     */
+    @RequestMapping(value = "/internal/ops/orders/close", method = RequestMethod.POST)
+    Map<String, Object> closePaidOrder(@RequestHeader("X-Mall-Idempotency-Key") String idempotencyKey,
+                                       @RequestBody Map<String, Object> request);
+
+    /**
      * 触发 portal 侧受控**超时关单扫描**（L1 动作 {@code run_timeout_cancel_sweep}，卡 M11 第五件）。
      *
      * <pre>

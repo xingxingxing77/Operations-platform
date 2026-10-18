@@ -1611,6 +1611,47 @@ class OpsRepairGatewayIT {
         }
 
         /**
+         * 已支付订单收口执行口（MO-M12a-2，G-1）：与 portal 侧等价的**目标态 CAS**。
+         *
+         * <p>语义照 `OpsOrderCloseServiceImpl`：CAS 1 行 ⇒ CLOSED；已是 4 ⇒ IDEMPOTENT_SKIP；
+         * 其余（状态漂移）⇒ 契约拒绝码 `CONCURRENT_STATE_CHANGE`。⛔ 桩不碰库存/券/积分（本口边界）。
+         */
+        @Override
+        public Map<String, Object> closePaidOrder(String idempotencyKey, Map<String, Object> request) {
+            calls.incrementAndGet();
+            long orderId = ((Number) request.get("order_id")).longValue();
+            int expect = ((Number) request.get("expect_status")).intValue();
+            switch (behavior) {
+                case NO_EFFECT:
+                    return envelope(200, "IDEMPOTENT_SKIP", "桩：回 200 信封但未写库");
+                case COMMIT_THEN_THROW:
+                    closeOrderRow(orderId, expect);
+                    throw new RuntimeException("模拟响应丢失（副作用已提交）");
+                case CONTRACT_REJECT_409: {
+                    Exception decoded = decodePortalResponse(409, REJECT_409_ENVELOPE);
+                    if (decoded instanceof RuntimeException) {
+                        throw (RuntimeException) decoded;
+                    }
+                    throw new IllegalStateException("解码器返回了受检异常（不该发生）：" + decoded, decoded);
+                }
+                default: {
+                    long before = scalarLong("SELECT IFNULL(status, -1) FROM oms_order WHERE id = " + orderId);
+                    closeOrderRow(orderId, expect);
+                    long after = scalarLong("SELECT IFNULL(status, -1) FROM oms_order WHERE id = " + orderId);
+                    String result = before == 4L ? "IDEMPOTENT_SKIP"
+                            : (after == 4L ? "CLOSED" : "CONCURRENT_STATE_CHANGE");
+                    return envelope(200, result, "桩：收口 result=" + result);
+                }
+            }
+        }
+
+        /** 目标态 CAS（⛔ 只看 status + delete_status，不碰其它列 —— 与本口边界一致）。 */
+        private static void closeOrderRow(long orderId, int expect) {
+            update("UPDATE oms_order SET status = 4 WHERE id = " + orderId
+                    + " AND status = " + expect + " AND delete_status = 0");
+        }
+
+        /**
          * 超时关单扫描执行口（卡 M11 第五件）：与 portal 桩的其余三支同形 —— 直捣**真表**，
          * 逐单 `status 0→4` 条件取消（本桩不建 {@code oms_order_item} ⇒ 不模拟释放库存那一层，
          * 那一层由 portal 自己的 {@code InternalOpsTimeoutCancelIT} / {@code PaymentCallbackIT} 覆盖）。
