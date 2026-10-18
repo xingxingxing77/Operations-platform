@@ -364,6 +364,27 @@ def test_safe_dsn_lock_rejects_fact_source():
     eval_job._assert_safe_dsn(db_ops.DbConfig(host="127.0.0.1", port=3307, database="mall_it"))
 
 
+def test_cleanup_case_deletes_repair_plan(monkeypatch):
+    """MO-M8-D3a：`_cleanup_case` 必须清 `ops_repair_plan`（M8-D2 真模型档实测漏清 = 2 行残留）。
+
+    纯函数格（monkeypatch 记录清场语句，⛔ 不连库）：阳性对照 = 四张既表 DELETE 仍在（不是被替换掉），
+    负半 = 语句集必含 `ops_repair_plan` 的 DELETE 且回读字典含 `plan` 计数。
+    """
+    calls: list = []
+    monkeypatch.setattr(eval_job, "_db_exec", lambda cfg, sql, args=(): calls.append(sql))
+    monkeypatch.setattr(eval_job, "_db_one", lambda cfg, sql, args=(): {"c": 0})
+
+    out = eval_job._cleanup_case(object(), 11, 22)
+
+    joined = "\n".join(calls)
+    for table in ("ops_diagnosis_event", "ops_audit_event", "ops_incident_evidence",
+                  "ops_diagnosis_run", "ops_incident"):   # 阳性对照：既表一张不少
+        assert table in joined, calls
+    assert "ops_repair_plan" in joined, calls            # 本批新增：计划残留表也在
+    assert out["plan"] == 0, out
+    assert out["incident"] == 0 and out["run"] == 0
+
+
 @pytest.fixture(scope="module")
 def real_cfg():
     url = os.environ.get(REAL_DB_ENV, "")
@@ -397,7 +418,8 @@ def test_real_db_eval_smoke_two_cases(corpus, real_cfg):
         assert rb["run_result"] == "DONE", rb
         assert rb["budget_calls"] >= 5, rb
         assert rb["evidence_rows"] >= 1 and rb["event_rows"] >= 5, rb
-        assert rb["cleanup"] == {"incident": 0, "run": 0, "evidence": 0, "events": 0}, rb["cleanup"]
+        assert rb["cleanup"] == {"incident": 0, "run": 0, "evidence": 0, "events": 0,
+                                 "plan": 0}, rb["cleanup"]   # MO-M8-D3a：计划残留表同清
         assert row["judged"]["passed"] is True
     assert report["judgments"]["by_class"]  # 汇总栏在场
 

@@ -596,10 +596,16 @@ def _seed_case_rows(cfg: db_ops.DbConfig, case: Case) -> tuple[int, int, int, st
 
 
 def _cleanup_case(cfg: db_ops.DbConfig, incident_id: int, run_id: int) -> dict:
-    """清场并回读残留计数（照 M5d2 tests 的 _cleanup 形制）。"""
+    """清场并回读残留计数（照 M5d2 tests 的 _cleanup 形制）。
+
+    🔴 MO-M8-D3a：清场清单必须含 `ops_repair_plan` —— M8-D2 真模型两臂实测抓到「真模型 plan_draft
+    会真写 `ops_repair_plan`」而本函数不清它（跑后残留 **2 行**）⇒ 补 DELETE + `plan` 计数回读
+    （阴性对照见 `tests/test_ops_diagnosis_eval.py::test_cleanup_case_deletes_repair_plan`）。
+    """
     _db_exec(cfg, "DELETE FROM ops_diagnosis_event WHERE run_id = %s", (run_id,))
     _db_exec(cfg, "DELETE FROM ops_audit_event WHERE event_key LIKE %s", (f"run:{run_id}:%",))
     _db_exec(cfg, "DELETE FROM ops_incident_evidence WHERE incident_id = %s", (incident_id,))
+    _db_exec(cfg, "DELETE FROM ops_repair_plan WHERE incident_id = %s", (incident_id,))
     _db_exec(cfg, "DELETE FROM ops_diagnosis_run WHERE id = %s", (run_id,))
     _db_exec(cfg, "DELETE FROM ops_incident WHERE id = %s", (incident_id,))
     return {
@@ -611,6 +617,8 @@ def _cleanup_case(cfg: db_ops.DbConfig, incident_id: int, run_id: int) -> dict:
                                      " WHERE incident_id = %s", (incident_id,))["c"]),
         "events": int(_db_one(cfg, "SELECT COUNT(*) AS c FROM ops_diagnosis_event WHERE run_id = %s",
                               (run_id,))["c"]),
+        "plan": int(_db_one(cfg, "SELECT COUNT(*) AS c FROM ops_repair_plan WHERE incident_id = %s",
+                            (incident_id,))["c"]),
     }
 
 
