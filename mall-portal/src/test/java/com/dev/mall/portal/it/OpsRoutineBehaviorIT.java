@@ -135,7 +135,7 @@ class OpsRoutineBehaviorIT {
         rootPw = null;
     }
 
-    /** 业务表 + ops 九表：授权与过程引用的对象必须真实存在，否则 1146 会被读成「判据红」。 */
+    /** 业务表 + ops 十表（M9-fixtures 起）：授权与过程引用的对象必须真实存在，否则 1146 会被读成「判据红」。 */
     private static void applyBusinessSchema() throws SQLException, java.io.IOException {
         List<String> scripts = new ArrayList<>(MallMysqlContainer.SCHEMA_SCRIPTS);
         if (!scripts.contains("upgrade-es-sync-fail.sql")) {
@@ -148,7 +148,7 @@ class OpsRoutineBehaviorIT {
                     // 排空多结果集（与共享夹具同一条处理）
                 }
             }
-            assertThat(tableCount(s, "ops_%")).as("ops 九表在位（真源=%s）", TABLE_SCRIPT).isEqualTo(9);
+            assertThat(tableCount(s, "ops_%")).as("ops 十表在位（真源=%s；M9-fixtures 起含 ops_trade_event）", TABLE_SCRIPT).isEqualTo(10);
         }
     }
 

@@ -121,6 +121,33 @@ class ContainerSmokeIT {
     }
 
     /**
+     * 🔴 M9-fixtures 收口批：`ops_trade_event`（MO-D104-7b）进**共享夹具**后的点名断言。
+     * 两半各有牙：上半在裸 8.0 容器里真灌这份 DDL 并逐列点名形状（脚本坏了当场红）；
+     * 下半钉共享清单必须含这一行 —— 摘掉 {@code MallMysqlContainer.SCHEMA_SCRIPTS} 里那条
+     * ⇒ 这半红，且 portal/admin 全部 IT 的表数断言（90→91 / 92→93）跟着红（漏点名 = 判据恒真，本仓踩过）。
+     */
+    @Test
+    void tradeEventLedgerBuildsAndIsHookedIntoSharedFixture() throws Exception {
+        assertThat(MYSQL.isRunning()).isTrue();
+        try (Connection c = driverConnect(); Statement s = c.createStatement()) {
+            executeScript(s, readSql("upgrade-trade-event-ledger.sql"));
+            assertThat(hasTable(s, "ops_trade_event")).as("ops_trade_event 应存在（03 §3.10）").isTrue();
+            assertThat(countOf(s, "SELECT COUNT(*) FROM information_schema.statistics"
+                    + " WHERE table_schema = DATABASE() AND table_name = 'ops_trade_event'"
+                    + " AND index_name = 'uk_trade_event_idempotency' AND non_unique = 0"))
+                    .as("幂等唯一键 uk_trade_event_idempotency").isEqualTo(1);
+            assertThat(countOf(s, "SELECT COUNT(*) FROM information_schema.columns"
+                    + " WHERE table_schema = DATABASE() AND table_name = 'ops_trade_event'"
+                    + " AND collation_name = 'utf8mb4_unicode_ci' AND character_set_name = 'utf8mb4'"
+                    + " AND character_set_name IS NOT NULL"))
+                    .as("字符串列全部显式 utf8mb4_unicode_ci（OpsRoutineBehaviorIT 的 DISTINCT 排序规则子查询只许一种）")
+                    .isEqualTo(5);
+        }
+        assertThat(MallMysqlContainer.SCHEMA_SCRIPTS).as("共享夹具必须点名这份脚本")
+                .contains("upgrade-trade-event-ledger.sql");
+    }
+
+    /**
      * 整脚本一次发出去，靠服务端解析语句边界。
      * 不按 ';' 自己切是因为 dump 里的 INSERT 值中含分号（商品描述），朴素切分会把语句切坏。
      */

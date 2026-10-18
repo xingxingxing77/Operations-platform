@@ -21,7 +21,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * MO-M1（卡 M1 步骤①「判据先行」的结构半边）：ops 九表在夹具库里必须**建成 03 §3 那个形状**。
+ * MO-M1（卡 M1 步骤①「判据先行」的结构半边）：ops 表在夹具库里必须**建成 03 §3 那个形状**。
+ *
+ * <p>🔴 枚数沿革：M1 期钉的是**九表**（03 §3.1-3.9）。第十张 `ops_trade_event`（MO-D104-7b，现库 2026-10-18
+ * 一手读数 = `ops_%` **10 张**）已进共享夹具 ⇒ 本类口径随之改为**十表**（`M9-fixtures` 收口批）。
  *
  * <p>🔴 口径：本类只测**结构与数据库原生约束**（表在不在 / 公共列补齐 / 生成列 STORED / CHECK 真强制 /
  * 默认值 / 唯一键引用列 / 并发同指纹只一行）。三账号与 6 过程 1 函数的**授权负向不在本类**——
@@ -32,13 +35,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * 数据一律打自己的 ops 行并在 {@link #cleanOpsRows()} 里清净，⛔ 不碰业务表与禁改的证据行。
  */
 @Tag("integration")
-@DisplayName("MO-M1 ops 九表结构守卫：建形 / 默认值 / CHECK 强制 / 生成列唯一键")
+@DisplayName("MO-M1 ops 十表结构守卫：建形 / 默认值 / CHECK 强制 / 生成列唯一键")
 class OpsSchemaGuardIT {
 
     private static final List<String> OPS_TABLES = List.of(
             "ops_incident", "ops_incident_evidence", "ops_diagnosis_run", "ops_repair_plan",
             "ops_repair_execution", "ops_audit_event", "ops_fault_injection", "ops_diagnosis_event",
-            "ops_reconcile_receipt");
+            "ops_reconcile_receipt", "ops_trade_event");
 
     /** 取一条标量读数；读不到就抛，⛔ 让调用方拿 null 去"等于零"地假绿。 */
     private static String one(String sql) {
@@ -72,24 +75,24 @@ class OpsSchemaGuardIT {
     }
 
     @Test
-    void nineTablesExistWithCommonColumns() {
+    void tenTablesExistWithCommonColumns() {
         String names = one("SELECT GROUP_CONCAT(table_name ORDER BY table_name) FROM information_schema.tables"
                 + " WHERE table_schema = DATABASE() AND table_name LIKE 'ops\\_%'");
-        assertThat(names).as("03 §3.1-3.9 的九表清单").isEqualTo(String.join(",",
+        assertThat(names).as("03 §3.1-3.10 的十表清单").isEqualTo(String.join(",",
                 List.of("ops_audit_event", "ops_diagnosis_event", "ops_diagnosis_run", "ops_fault_injection",
                         "ops_incident", "ops_incident_evidence", "ops_reconcile_receipt",
-                        "ops_repair_execution", "ops_repair_plan")));
+                        "ops_repair_execution", "ops_repair_plan", "ops_trade_event")));
 
         // 公共列补齐（03 §3 片段省略不写 ⇒ 施工脚本必须显式加，漏了这里就红）
         assertThat(count("SELECT COUNT(*) FROM (SELECT table_name FROM information_schema.columns"
                 + " WHERE table_schema = DATABASE() AND table_name LIKE 'ops\\_%'"
                 + " AND column_name IN ('id','create_time','update_time')"
                 + " GROUP BY table_name HAVING COUNT(DISTINCT column_name) = 3) t"))
-                .as("九表都要有 id/create_time/update_time").isEqualTo(9);
+                .as("十表都要有 id/create_time/update_time").isEqualTo(10);
 
         assertThat(count("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE()"
                 + " AND table_name LIKE 'ops\\_%' AND column_name = 'update_time'"
-                + " AND extra LIKE '%on update CURRENT_TIMESTAMP%'")).isEqualTo(9);
+                + " AND extra LIKE '%on update CURRENT_TIMESTAMP%'")).isEqualTo(10);
     }
 
     @Test

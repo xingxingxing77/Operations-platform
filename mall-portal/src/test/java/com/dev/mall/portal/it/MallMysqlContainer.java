@@ -67,12 +67,18 @@ final class MallMysqlContainer {
             //    整份**零 DDL**（只有一条 `INSERT ... SELECT`，从 `oms_order` 取前 10 条 id）⇒ 表数不变，
             //    ⛔ `EXPECTED_TABLES` 保持 90（本行只多一份脚本）。表上**没有** scenario 唯一键
             //    ⇒ 幂等靠逐行 `NOT EXISTS` 守卫（一次性容器里干跑过：正跑 10 行 / 复跑仍 10 / 只 5 条订单的库落 5 行）。
-            "ops-seed-faults.sql");
+            "ops-seed-faults.sql",
+            // 🔴 M9-fixtures（MO-D104-7b 收口批）：支付域事件台账 `ops_trade_event`（兼事务性 Outbox）。
+            //    整份零 `DROP TABLE`、只有 `CREATE TABLE IF NOT EXISTS` ⇒ 夹具安全；表数 +1 ⇒ 90→**91**。
+            //    「ops 九表」契约枚数随之改**十表**（现库 2026-10-18 一手读数 = `ops_%` 10 张，本表 0 行）；
+            //    两个自灌档（`TradeEventOutboxIT`/`TradeEventReadApiIT`）随本行退役，共享夹具从此是唯一来源。
+            "upgrade-trade-event-ledger.sql");
 
     /** T0 实测读数：MySQL 5.7 的 dump + 若干 upgrade 灌进 mysql:8.0 = 78 张表；🔴 批76 加 T-56 那张表 ⇒ **79**；
      *  🔴 批142 加 T-53 那张表（抽出来的建表段夹具）⇒ **80**；🔴 批200 加批165 失败账那张表 ⇒ **81**；
-     *  🔴 MO-M1 加 MallOps 的 ops 九表 ⇒ **90**（`OpsSchemaGuardIT` 逐表点名核对形状） */
-    private static final int EXPECTED_TABLES = 90;
+     *  🔴 MO-M1 加 MallOps 的 ops 九表 ⇒ **90**（`OpsSchemaGuardIT` 逐表点名核对形状）；
+     *  🔴 M9-fixtures 加 `ops_trade_event` ⇒ **91**（十表口径，守卫三处计数 9→10 同批）。 */
+    private static final int EXPECTED_TABLES = 91;
 
     private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
             .withDatabaseName("mall_it")

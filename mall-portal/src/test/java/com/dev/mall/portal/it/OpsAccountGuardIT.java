@@ -84,7 +84,7 @@ class OpsAccountGuardIT {
         writerAdminPwd = null;
     }
 
-    /** 业务表 + ops 九表：授权目标表必须真实存在，否则脚本会撞 1146（那是夹具缺件，不是产品病）。 */
+    /** 业务表 + ops 十表（M9-fixtures 起）：授权目标表必须真实存在，否则脚本会撞 1146（那是夹具缺件，不是产品病）。 */
     private static void applyBusinessSchema() throws SQLException, IOException {
         List<String> scripts = new ArrayList<>(MallMysqlContainer.SCHEMA_SCRIPTS);
         // pms_es_sync_fail_log 只出现在 admin 那份清单里，而 03 §5 给了 ops_reader SELECT ⇒ 本容器也得灌它
@@ -319,7 +319,7 @@ class OpsAccountGuardIT {
     void objectsAndAccountsMatchTheLedgerAfterScript() {
         provision();
         assertThat(count("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='mall' AND TABLE_NAME LIKE 'ops\\_%'"))
-                .as("九表").isEqualTo(9);
+                .as("十表（M9-fixtures 起：ops 九表 + ops_trade_event）").isEqualTo(10);
         assertThat(one("SELECT GROUP_CONCAT(ROUTINE_NAME ORDER BY ROUTINE_NAME)"
                 + " FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"
                 + " AND ROUTINE_NAME IN ('ops_lock_execution_auth','ops_approve_plan','ops_plan_transition',"

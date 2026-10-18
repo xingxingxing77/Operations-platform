@@ -16,7 +16,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
-import java.sql.Statement;
+import java.sql.ResultSet;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -28,12 +28,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * MO-D104-7b 支付域事件台账（兼事务性 Outbox）的落库判据，逐条对着细化稿 §5 的 T1~T5 打。
  *
- * <p>🔴 <strong>夹具取档</strong>：本表<b>刻意没挂进</b> {@link MallMysqlContainer#SCHEMA_SCRIPTS} ——
- * 那张清单一旦被加表，会连带三枚 M1 期的判据变红（{@code OpsSchemaGuardIT:76} 拿
- * {@code GROUP_CONCAT(... LIKE 'ops\_%')} 逐字钉「03 §3.1-3.9 的<b>九表</b>清单」）。
- * ⇒ 本类照 {@code OpsReconcileIT:106} 的先例，<b>自己灌</b> {@code upgrade-trade-event-ledger.sql}
- * （脚本是 {@code CREATE TABLE IF NOT EXISTS}，幂等；共享夹具的 90 张表与那条「九表」断言一行不动）。
- * 代价与翻案口径记在 {@code docs/database/schema-changes.md} 的 MO-D104-7b 一节。
+ * <p>🔴 <strong>夹具取档（M9-fixtures 批改写）</strong>：本表<b>已挂进</b> {@link MallMysqlContainer#SCHEMA_SCRIPTS}
+ * —— 共享夹具从此是唯一灌表来源；M1 期那三枚守卫（{@code OpsSchemaGuardIT} / {@code OpsAccountGuardIT} /
+ * {@code OpsRoutineBehaviorIT}）的枚数口径同批 9→10（现库 2026-10-18 一手读数 = `ops_%` 十张）。
+ * 历史口径（自灌、九表不动）记在 {@code docs/database/schema-changes.md} 的 MO-D104-7b 一节。
  *
  * <p>🔴 开关：本类用 {@code mall.trade-event.enabled=true} 起舱（细化稿 D6「dev/IT 显式开」），
  * T1 的关档对照靠 {@link #t1_disabledSwitchKeepsMainFlowByteIdentical()} 里反射翻 bean 那一段。
@@ -56,7 +54,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class TradeEventOutboxIT {
 
     private static final String TEST_ONLY_JWT_SECRET = "it-transient-" + UUID.randomUUID();
-    private static final String LEDGER_SCRIPT = "upgrade-trade-event-ledger.sql";
 
     private static final long PRODUCT_ID = 996_001L;
     private static final long MEMBER_ID = 996_301L;
@@ -104,19 +101,13 @@ class TradeEventOutboxIT {
         registry.add("sa-token.jwt-secret-key", () -> TEST_ONLY_JWT_SECRET);
     }
 
-    /** 自灌脚本；表数只在本类自己的读数里数，⛔ 不动共享夹具的 90 与「九表」断言 */
+    /** 🔴 M9-fixtures 起：灌表责任在共享夹具（{@code MallMysqlContainer.SCHEMA_SCRIPTS} 点名），本类只留存在断言。 */
     @BeforeAll
-    static void loadLedgerTable() throws Exception {
+    static void loadLedgerTable() {
         MallMysqlContainer.ensureSchemaLoaded();
-        try (java.sql.Connection c = MallMysqlContainer.connect(); Statement s = c.createStatement()) {
-            s.execute(MallMysqlContainer.readSql(LEDGER_SCRIPT));
-            while (s.getMoreResults() || s.getUpdateCount() != -1) {
-                // 排空多结果集（与共享夹具同一条处理）
-            }
-        }
         assertThat(scalar("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()"
                 + " AND table_name = 'ops_trade_event'"))
-                .as("脚本灌完，表必须在位（红在这里 = 夹具缺件，不是产品病）").isEqualTo(1L);
+                .as("表必须在位（红在这里 = 夹具缺件，不是产品病）").isEqualTo(1L);
     }
 
     @AfterEach

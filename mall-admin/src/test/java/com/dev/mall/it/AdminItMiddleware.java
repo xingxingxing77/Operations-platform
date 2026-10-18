@@ -70,15 +70,19 @@ final class AdminItMiddleware {
             // 🔴 MO-M1（MallOps 线）：ops 九表，与 mall-portal 夹具同一份脚本、同一条理由（整份零 DROP ⇒ 安全）。
             //    ⛔ 同批不挂 `upgrade-ops-user.sql`（`mall.` 限定的表级授权在 `mall_admin_it` 里跑不动，
             //    实测 1227/1146 ⇒ 落点待拍，见 `Plan1/AUTOPILOT_STATE.md` §5-Q1）。
-            "upgrade-ops-tables.sql");
+            "upgrade-ops-tables.sql",
+            // 🔴 M9-fixtures（MO-D104-7b 收口批）：支付域事件台账 `ops_trade_event`，与 mall-portal 夹具同一份脚本、
+            //    同一条理由（整份零 DROP ⇒ 安全）；表数 +1 ⇒ 92→**93**。授权面刻意不动：本表不进任何 GRANT 段
+            //    （`ops_reader`/`ops_writer` 对它 1142 是判据，见 `OpsAccountGuardIT` T6 读数）。
+            "upgrade-trade-event-ledger.sql");
 
     /**
      * 与 mall-portal 的 ContainerSmokeIT、mall-search 的 SearchItMiddleware 同一条实测读数：那份夹具是四份 SQL 灌完 = 78 张表。
      * 🔴 admin 多一份（批24 的 {@code upgrade-es-sync-fail.sql}）⇒ 本模块 79；🔴 批76 再加 2 表 + 2 视图 ⇒ <b>83</b>；
-     * 🔴 MO-M1 加 ops 九表 ⇒ <b>92</b>。
+     * 🔴 MO-M1 加 ops 九表 ⇒ <b>92</b>；🔴 M9-fixtures 加 `ops_trade_event` ⇒ <b>93</b>。
      * <strong>别"顺手统一"成一个数</strong>：三个模块各自灌什么不一样，把三处改成同一个数就是拿断言去迁就当假设定。
      */
-    private static final int EXPECTED_TABLES = 92;
+    private static final int EXPECTED_TABLES = 93;
 
     private static volatile boolean started;
 

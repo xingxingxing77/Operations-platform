@@ -42,8 +42,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * （查不到才谈得上「拒」），那一行只有 {@code order_sn}、{@code order_id} 是 NULL。
  * ⇒ 只按 {@code order_id} 过滤 ⇒ H2 那一行永远读不到 ⇒ 「转实」是假的。变异刀 M1 摘的就是这一半。
  *
- * <p>夹具取档照 {@code TradeEventOutboxIT}：本表**没挂进** {@link MallMysqlContainer#SCHEMA_SCRIPTS}
- * （挂了会红三枚 M1 期「九表」守卫），由本类自己灌 {@code upgrade-trade-event-ledger.sql}。
+ * <p>夹具取档照 {@code TradeEventOutboxIT}（M9-fixtures 批改写）：本表<b>已挂进</b>
+ * {@link MallMysqlContainer#SCHEMA_SCRIPTS}，共享夹具是唯一灌表来源；三枚 M1 期守卫的枚数口径同批 9→10。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -61,7 +61,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @DisplayName("MO-D104-7c GET /internal/ops/trade-events 只读口（双门 / H2 转实 / 入账可读 / limit）")
 class TradeEventReadApiIT {
 
-    private static final String LEDGER_SCRIPT = "upgrade-trade-event-ledger.sql";
     private static final String TOKEN = "it-trans-placeholder-not-a-secret";
     private static final String PATH = "/internal/ops/trade-events";
     private static final String TEST_ONLY_JWT_SECRET = "it-transient-" + UUID.randomUUID();
@@ -103,17 +102,11 @@ class TradeEventReadApiIT {
     }
 
     @BeforeAll
-    static void loadLedgerTable() throws Exception {
+    static void loadLedgerTable() {
         MallMysqlContainer.ensureSchemaLoaded();
-        try (java.sql.Connection c = MallMysqlContainer.connect(); java.sql.Statement s = c.createStatement()) {
-            s.execute(MallMysqlContainer.readSql(LEDGER_SCRIPT));
-            while (s.getMoreResults() || s.getUpdateCount() != -1) {
-                // 排空多结果集（与共享夹具同一条处理）
-            }
-        }
         assertThat(MallMysqlContainer.scalarLong("SELECT COUNT(*) FROM information_schema.tables"
                 + " WHERE table_schema = DATABASE() AND table_name = 'ops_trade_event'"))
-                .as("脚本灌完，表必须在位（红在这里 = 夹具缺件，不是产品病）").isEqualTo(1L);
+                .as("表必须在位（红在这里 = 夹具缺件，不是产品病）").isEqualTo(1L);
     }
 
     @BeforeEach
