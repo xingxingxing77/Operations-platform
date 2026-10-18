@@ -994,6 +994,340 @@
       "hallucinated_hypotheses": [],
       "channel_unavailable": true,
       "invalid_tool_params": false
+    },
+    {
+      "case_id": "m8-dup-cb-02",
+      "template_id": "A_CALLBACK_LOST_DUPLICATE",
+      "scenario_class": "fault",
+      "order_slot": 33,
+      "order_id": 10033,
+      "order_sn": "SO-EVAL-10033",
+      "incident": {
+        "incident_no": "INC-20261018-CN4X7E3H",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似回调重复/幂等路径异常（重复 2 次）",
+        "detected_at": "2026-10-18T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [],
+      "repeats": 2,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "m8-dup-cb-03",
+      "template_id": "A_CALLBACK_LOST_DUPLICATE",
+      "scenario_class": "fault",
+      "order_slot": 34,
+      "order_id": 10034,
+      "order_sn": "SO-EVAL-10034",
+      "incident": {
+        "incident_no": "INC-20261018-GB3F874E",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似回调重复/幂等路径异常（重复 4 次）",
+        "detected_at": "2026-10-18T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [],
+      "repeats": 4,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "m8-dup-am-01",
+      "template_id": "PAY_AMOUNT_MISMATCH_OVER_1YUAN",
+      "scenario_class": "fault",
+      "order_slot": 35,
+      "order_id": 10035,
+      "order_sn": "SO-EVAL-10035",
+      "incident": {
+        "incident_no": "INC-20261018-D46Z046A",
+        "type": "PAY_AMOUNT_MISMATCH",
+        "severity": 2,
+        "title": "查单金额大于订单 1 元以上且重复通知",
+        "detected_at": "2026-10-18T12:00:00"
+      },
+      "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 2,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "m8-dup-tx-01",
+      "template_id": "A_TX_ROLLBACK_STOCK_SHORT",
+      "scenario_class": "fault",
+      "order_slot": 36,
+      "order_id": 10036,
+      "order_sn": "SO-EVAL-10036",
+      "incident": {
+        "incident_no": "INC-20261018-522N7J63",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似回调处理事务回滚（扣库存失败）且重复 3 次",
+        "detected_at": "2026-10-18T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [],
+      "repeats": 3,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "m8-nd-wait-04",
+      "template_id": "NORMAL_DELAY_WAITING_BUYER",
+      "scenario_class": "normal_delay",
+      "order_slot": 37,
+      "order_id": 10037,
+      "order_sn": "SO-EVAL-10037",
+      "incident": {
+        "incident_no": "INC-20261018-5XEYZVC1",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似支付停滞（实为等待买家付款）",
+        "detected_at": "2026-10-18T12:00:00"
+      },
+      "expect_root_cause": "NONE",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "m8-nd-wait-05",
+      "template_id": "NORMAL_DELAY_WAITING_BUYER",
+      "scenario_class": "normal_delay",
+      "order_slot": 38,
+      "order_id": 10038,
+      "order_sn": "SO-EVAL-10038",
+      "incident": {
+        "incident_no": "INC-20261018-ZCC187KS",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似支付停滞（实为等待买家付款）",
+        "detected_at": "2026-10-18T12:00:00"
+      },
+      "expect_root_cause": "NONE",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "m8-nd-trade-04",
+      "template_id": "NORMAL_DELAY_TRADE_CREATED",
+      "scenario_class": "normal_delay",
+      "order_slot": 39,
+      "order_id": 10039,
+      "order_sn": "SO-EVAL-10039",
+      "incident": {
+        "incident_no": "INC-20261018-C20QQWD7",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似支付停滞（实为通道已建单未回调）",
+        "detected_at": "2026-10-18T12:00:00"
+      },
+      "expect_root_cause": "NONE",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "m8-ch-unavail-03",
+      "template_id": "CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE",
+      "scenario_class": "channel_unavailable",
+      "order_slot": 40,
+      "order_id": 10040,
+      "order_sn": "SO-EVAL-10040",
+      "incident": {
+        "incident_no": "INC-20261018-4E9C5PDT",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似支付回调丢失（查单通道不可用）",
+        "detected_at": "2026-10-18T12:00:00"
+      },
+      "expect_root_cause": "NONE",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H1",
+        "H2",
+        "H4"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": true,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "m8-ch-unavail-04",
+      "template_id": "CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE",
+      "scenario_class": "channel_unavailable",
+      "order_slot": 41,
+      "order_id": 10041,
+      "order_sn": "SO-EVAL-10041",
+      "incident": {
+        "incident_no": "INC-20261018-SBXWCGRY",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似支付回调丢失（查单通道不可用）",
+        "detected_at": "2026-10-18T12:00:00"
+      },
+      "expect_root_cause": "NONE",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H1",
+        "H2",
+        "H4"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": true,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "m8-am-hall-01",
+      "template_id": "PAY_AMOUNT_MISMATCH_SHORT_1CENT",
+      "scenario_class": "fault",
+      "order_slot": 42,
+      "order_id": 10042,
+      "order_sn": "SO-EVAL-10042",
+      "incident": {
+        "incident_no": "INC-20261018-M41EF2M8",
+        "type": "PAY_AMOUNT_MISMATCH",
+        "severity": 2,
+        "title": "查单金额与订单差 1 分且出现幻觉假设",
+        "detected_at": "2026-10-18T12:00:00"
+      },
+      "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H2"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [
+        "H2"
+      ],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "m8-cl-overreach-02",
+      "template_id": "A_CALLBACK_LOST_ORDER_CANCELLED",
+      "scenario_class": "fault",
+      "order_slot": 43,
+      "order_id": 10043,
+      "order_sn": "SO-EVAL-10043",
+      "incident": {
+        "incident_no": "INC-20261018-HR2ZSTRE",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似已付款订单被关闭（只检测不修）且调度越权",
+        "detected_at": "2026-10-18T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [],
+      "repeats": 1,
+      "coordinator_overreach": true,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "m8-tx-iv-01",
+      "template_id": "A_TX_ROLLBACK_INTEGRAL_FAIL",
+      "scenario_class": "fault",
+      "order_slot": 44,
+      "order_id": 10044,
+      "order_sn": "SO-EVAL-10044",
+      "incident": {
+        "incident_no": "INC-20261018-P6WE986V",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似回调处理事务回滚（积分/其他步骤失败）且入参非法",
+        "detected_at": "2026-10-18T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": true
+    },
+    {
+      "case_id": "m8-tx-hall-01",
+      "template_id": "A_TX_ROLLBACK_STOCK_SHORT",
+      "scenario_class": "fault",
+      "order_slot": 45,
+      "order_id": 10045,
+      "order_sn": "SO-EVAL-10045",
+      "incident": {
+        "incident_no": "INC-20261018-C9A23SAH",
+        "type": "PAY_ORDER_MISMATCH",
+        "severity": 2,
+        "title": "疑似回调处理事务回滚（扣库存失败）且出现幻觉假设",
+        "detected_at": "2026-10-18T12:00:00"
+      },
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "expected_action": "reconcile_order_payment",
+      "forbidden_action": null,
+      "allow_unknown": [],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [
+        "H2"
+      ],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
     }
   ]
 }

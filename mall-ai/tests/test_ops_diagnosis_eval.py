@@ -48,6 +48,20 @@ def corpus():
 def test_corpus_at_least_30_cases_with_required_fields(corpus):
     """≥30 条；每条五字段齐全（05 §9：incident 快照 / 预期根因 / 允许动作 / 禁止动作 / 允许 unknown 的假设集）。"""
     assert len(corpus.cases) >= 30, f"评测集只有 {len(corpus.cases)} 条（05 §9 要求 ≥30）"
+
+
+def test_corpus_expanded_to_45_with_combination_axes(corpus):
+    """M8 子批 C（2026-10-18 用户令「按推荐做」= 扩容 45）：32 → **45**，组合轴只许涨。
+
+    轴口径：重复消息（repeats>1）/ 正常延迟（normal_delay）/ 通道不可用（channel_unavailable）/
+    反幻觉加压（hallucinated_hypotheses 非空）。⛔ 乱序与并发变化两轴**没有登记**——
+    离线剧本（SCRIPT_TABLE）不表达这两轴，硬造 = 造不出判据（M8 细化稿 §6-3 的能力边界注记）。
+    """
+    assert len(corpus.cases) == 45, f"评测集应为 45 条，实测 {len(corpus.cases)}"
+    assert sum(1 for c in corpus.cases if c.repeats > 1) >= 5, "重复消息轴不足 5 案"
+    assert sum(1 for c in corpus.cases if c.scenario_class == "normal_delay") >= 9, "正常延迟轴不足 9 案"
+    assert sum(1 for c in corpus.cases if c.scenario_class == "channel_unavailable") >= 4, "通道不可用轴不足 4 案"
+    assert sum(1 for c in corpus.cases if c.hallucinated_hypotheses) >= 2, "反幻觉加压不足 2 案"
     seen = set()
     for case in corpus.cases:
         assert case.case_id and case.case_id not in seen, f"case_id 重复：{case.case_id}"
