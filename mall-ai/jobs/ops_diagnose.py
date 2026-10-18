@@ -278,6 +278,26 @@ def recover_expired_run(run_id: int, *, runtime: DiagnosisRuntime) -> dict:
             "code": done.get("result_code")}
 
 
+def _db_cancel_check(runtime: DiagnosisRuntime, run_id: int) -> Callable[[], bool]:
+    """进程侧取消观测缝：每次调用读一次 `run.status`；6(CANCELLING) ⇒ True，其余/读不到 ⇒ False。
+
+    🔴 MO-M8-D3e（MO-D104-5 收口欠账）：`run_diagnosis` 与图节点边界的 `_check_cancelled`
+    （`ops_diagnosis.py:264`，三处边界）早已收/用 `cancel_check`，但 CLI 的 `main()` 从不传它
+    ⇒ 真跑起来的 worker 观测不到库里的 6（只有 `--recover` 那一路会收 CANCELLING）。
+    本函数把已有那半接上：⛔ 不新造第二套取消位，只把 `load_run` 返回的 `status` 读出来。
+    读不到（连接失败/行缺）⇒ 失败关闭返回 False（⛔ 不把观测失败当取消，也不打断诊断主流程）。
+    """
+    def check() -> bool:
+        try:
+            run = runtime.load_run(run_id)
+        except Exception:   # 观测失败按「未取消」继续（诊断主流程的成败由它自己的分支决定）
+            LOGGER.warning("取消观测读库失败（失败关闭按未取消继续）：run_id=%s", run_id)
+            return False
+        return int(run.get("status") or 0) == 6
+
+    return check
+
+
 #: 04 §B1 查单口的 HTTP 超时（秒）
 PAY_QUERY_TIMEOUT = 5.0
 
@@ -507,7 +527,9 @@ def main(argv: list[str] | None = None) -> int:
                 llm = product_app.state.llm
                 return await run_diagnosis(
                     args.run_id, runtime=runtime, executor=stream_text_executor(llm),
-                    usage_getter=lambda: llm.last_usage, model_version=settings.llm_model)
+                    usage_getter=lambda: llm.last_usage, model_version=settings.llm_model,
+                    # 🔴 MO-M8-D3e：把图节点边界的取消观测接上（库态 6 ⇒ CANCELLING 收敛）
+                    cancel_check=_db_cancel_check(runtime, args.run_id))
 
         result = asyncio.run(_amain())
     print(json.dumps(result, ensure_ascii=False, default=str))

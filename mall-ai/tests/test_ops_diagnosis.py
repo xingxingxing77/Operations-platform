@@ -1418,6 +1418,78 @@ async def test_run_diagnosis_cancellation_converges_to_cancelled():
     assert finals == [6, 7]
 
 
+def test_db_cancel_check_observes_cancelling_only():
+    """MO-M8-D3e：进程侧取消观测 —— 库态 6(CANCELLING) ⇒ True；其余态/读不到 ⇒ False（失败关闭）。
+
+    `run_diagnosis` 与图节点边界的 `_check_cancelled` 早已在位，唯一缺的是 CLI `main()` 不传
+    `cancel_check`（MO-D104-5 收口欠账）⇒ 真跑 worker 观测不到库里的 6。本格钉 `_db_cancel_check`：
+    ① run_status=6 ⇒ True（阳性对照）；② RUNNING(2)/终态 ⇒ False（⛔ 不把运行态当取消）；
+    ③ `load_run` 抛（连不上/行缺）⇒ False（失败关闭，⛔ 不把观测失败当取消）。
+    """
+    rt, _ = _make_rt_and_log()
+    rt.run_status = 6
+    assert ops_job._db_cancel_check(rt, 9)() is True       # ① 阳性对照
+    rt.run_status = 2
+    assert ops_job._db_cancel_check(rt, 9)() is False      # ② 运行态不是取消
+    rt.run_status = 7
+    assert ops_job._db_cancel_check(rt, 9)() is False
+
+    class _Boom(FakeRuntime):
+        def load_run(self, run_id: int) -> dict:
+            raise RuntimeError("db down")
+
+    assert ops_job._db_cancel_check(_Boom(), 9)() is False  # ③ 失败关闭
+
+
+def test_cli_main_wires_cancel_check_into_run_diagnosis(monkeypatch):
+    """MO-M8-D3e：CLI `main()` 必须把取消观测缝真传给 `run_diagnosis`（否则 6→7 收敛在进程侧永不触发）。
+
+    装配缝全桩化（`app.main.lifespan` / `_db_runtime` / `run_diagnosis`），⛔ 不连真库、⛔ 不起真 LLM；
+    变异（从 `main()` 的 `run_diagnosis(...)` 摘掉 `cancel_check=_db_cancel_check(...)` 那枚实参）⇒ 本格恰红。
+    """
+    from contextlib import asynccontextmanager
+
+    import types
+
+    import app.main as app_main
+
+    captured: dict = {}
+    rt, _ = _make_rt_and_log()
+
+    monkeypatch.setattr(ops_job, "_db_runtime", lambda settings: rt)
+    monkeypatch.setattr("app.config.load_settings",
+                        lambda: types.SimpleNamespace(llm_model="stub-model"))
+
+    async def fake_run(run_id, *, runtime, executor, usage_getter=None,
+                       cancel_check=None, model_version="", evidence_log=None):
+        captured["cancel_check"] = cancel_check
+        return {"result": "DONE"}
+
+    monkeypatch.setattr(ops_job, "run_diagnosis", fake_run)
+
+    class _State:
+        llm = object()
+
+    class _App:
+        state = _State()
+
+    @asynccontextmanager
+    async def fake_lifespan(_app):
+        yield
+
+    monkeypatch.setattr(app_main, "app", _App())
+    monkeypatch.setattr(app_main, "lifespan", fake_lifespan)
+
+    rc = ops_job.main(["--run-id", "9"])
+    assert rc == 0
+    cancel_check = captured.get("cancel_check")
+    assert callable(cancel_check), "main() 未把 cancel_check 传给 run_diagnosis"
+    rt.run_status = 6          # 传进来的缝确实读该 run 的库状态：6 ⇒ True
+    assert cancel_check() is True
+    rt.run_status = 2          # 运行态 ⇒ False（阳性对照的另一半）
+    assert cancel_check() is False
+
+
 async def test_recover_expired_run_takes_over_and_finishes():
     """崩溃恢复：RUNNING 且租约过期 ⇒ 夺权(op=3)+收口 FAILED(4)；CANCELLING ⇒ 收敛 CANCELLED(7)；⛔ 不重跑。"""
     rt, _ = _make_rt_and_log()
