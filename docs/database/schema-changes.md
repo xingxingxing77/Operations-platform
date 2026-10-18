@@ -542,6 +542,8 @@ ALTER TABLE `oms_seckill_purchase`
 `MallMysqlContainer.SCHEMA_SCRIPTS`，这三枚 M1 期判据当场红，且它们数的「9」是**契约 §3 的枚数**、不是现库表数。
 本批取「⛔ 不改共享夹具清单、由新 IT 自己灌这份 DDL」这一档（形制先例 = `OpsReconcileIT:106` 直灌 `upgrade-ops-tables.sql`），
 代价 = 「夹具认识新脚本」那条横门在本表上**只由 IT 自灌满足**、共享夹具仍 90 张 ⇒ 翻案时改回挂清单要同批把三枚守卫的 9 改成 10 并同步 `EXPECTED_TABLES`。
+>
+> ✅ **翻案已落（`MO-M9FIXTURES` 收口批，2026-10-18，用户令「开工做这些」）**：本表已挂进共享夹具（portal `MallMysqlContainer` 90→**91** / admin `AdminItMiddleware` 92→**93**）；三枚 M1 期守卫枚数 9→**10**（`OpsSchemaGuardIT` 十表清单逐字点名 / `OpsAccountGuardIT:321` / `OpsRoutineBehaviorIT:151`）；`ContainerSmokeIT` 新增点名断言（裸容器真灌 DDL + 共享清单 `contains`）；两个自灌档退役为「只断存在」。一手读数：判据先行首跑红 4 格（= 摘夹具行的等价态）→ 挂载后 portal 六类 IT **78/0/0/0**（2:51 min）+ admin 单类 `OpsApprovalChainIT` **2/0/0/0**（夹具 93 张现证，1:22 min）；变异两刀各恰红一格（唯一键改名 → 「幂等唯一键」格；`source` 排序规则改坏 → 「字符串列」格），sha256 还原全等；门禁 **650 / BUILD SUCCESS / 50.764 s**。计划侧 = `Plan1/03` 新增 **§3.10**（十表口径 + 与 8.50「⛔ 新增第十张表」的定界：那是动作注册表、本表是事件台账）。现库一手读数（2026-10-18）：`mall.ops_%` = **10 张**。
 
 
 **待发语句原文（D92 步②「先登记再发」，与 `document/sql/upgrade-trade-event-ledger.sql` 末段逐字一致）**：
