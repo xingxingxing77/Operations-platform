@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.portal.dao.OpsOrderCloseDao">
+
+    <!-- G-1（MO-M12a）收口闸门：目标态精确 CAS。status 0=待付款 / 1=待发货 / 2=已发货 / 3=已完成 / 4=已关闭。
+         ⛔ 不在这里释放库存锁、退券、退积分 —— 那三件是 S2~S4 各自的独立动作。 -->
+    <update id="closePaidOrder">
+        UPDATE oms_order
+        SET status = 4
+        WHERE id = #{orderId}
+          AND status = #{expectStatus}
+          AND delete_status = 0
+    </update>
+
+    <select id="selectStatus" resultType="java.lang.Integer">
+        SELECT status FROM oms_order WHERE id = #{orderId} AND delete_status = 0
+    </select>
+
+</mapper>
