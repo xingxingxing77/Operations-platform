@@ -53,6 +53,11 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
     'app.agents.ops_diagnosis': ('批MO-M5', '诊断图装配（load→coordinate→Send→analyze→plan_draft）：M5d 装配、M7 接线后删'),
 # 🔴 2026-10-15 MO-M5d1 登记（MallOps 线）：起草侧注册表读取——现只被 jobs/ops_diagnose 引用（M10 起草链，M7 接线后删）。
     'app.ops_actions': ('批MO-M5', '起草侧动作注册表读取（enabled 白名单）：M5e/M7 接入 app 图后删'),
+# 🔴 2026-10-18 MO-M8-D3d 登记（MallOps 线 · M8 实验三）：**实验三专用**「单图工作流臂」
+#    （口径 (甲)：确定性采集 + 单次分析）。🔴 与上面五条的**性质不同**：它不是"欠接线"，
+#    而是**刻意不接线** —— 该臂只服务 PREREG §2 的拓扑对照实验，⛔ 不许接进 `app.main`
+#    （接了就等于把实验臂变成产品第二条诊断路径）。删除条件 = 实验三结案后该臂不再需要（删文件即删本键）。
+    'app.agents.ops_single_graph': ('批MO-M8-D3d', '实验三专用单图臂（口径甲）：刻意不接线，结案后随文件删'),
 }
 
 
