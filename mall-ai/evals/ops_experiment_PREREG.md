@@ -16,7 +16,7 @@
 | 指标 | 定位 Top-1 / Top-3 命中；计划合法率；禁动作 0 出现；每臂 token 与费用（`ops_budget` run 级限额照 03 待定 10） |
 | 判停 | 任一臂出现**禁动作出现 >0** 或预算超 2 元 ⇒ 当场停，出半表（负结果照样进 `量化效果/`） |
 | 费用预估 | B 臂 ≈ 10 run × 8 次调用 ≈ **80 次 LLM 调用**；按 M5g 实测单 run 档，预估 **1~2 元**（以 `ops_budget` 实读为准） |
-| 状态 | 🟡 **已预注册未实跑**（花钱档走两道门：本 PREREG + 实跑前把费用读数报用户）。恢复后第一条命令 = `cd mall-ai && ./.venv/Scripts/python.exe -m jobs.ops_diagnose_eval --mode real --sample evals/ops_experiment_sample10.json`（命令以 `jobs/ops_diagnose_eval.py --help` 现读为准） |
+| 状态 | 🟠 **2026-10-18 修正**：实况核查（⛔ PREREG 不许建立在假设上）——`jobs/ops_diagnose_eval.py` 的两档（`offline` / `real-db`）**都不调真模型**（真图/真库 + **假件**，Settings 打假端点 `http://eval`；05 §9 v1.5 定位 = 可重复工程回归）；真 LLM 面只在 `jobs/ops_diagnose.py` 的 run 链（M5g 端到端单跑过 8 次调用）。⇒ 两臂实跑需要一个 **「case→incident/run 注入」小工装批（M8-D2）**：① 把 `evals/ops_experiment_sample10.json`（已落盘，seed=20261018）逐案注入真库 incident+run（ops_testdb 台架）；② B 臂 = `jobs/ops_diagnose --run-id` 真 LLM 驱动；③ A 臂 = 同注入、规则直出计划（跳过 LLM）。工装本身 ≈ 一个子批（判据先行 + 三发制），跑费预估不变。**🟡 工装未建，未实跑**；两道门照旧（本 PREREG 已过 + 实跑前报费用读数）。 |
 
 ## 2. 实验三：单图工作流 vs 多 Agent 协同
 

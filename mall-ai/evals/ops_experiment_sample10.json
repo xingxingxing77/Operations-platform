@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "prereg": "mall-ai/evals/ops_experiment_PREREG.md §1（2026-10-18 预注册，seed=20261018，⛔ 跑后不改）",
+  "axes": {
+    "fault": 5,
+    "normal_delay": 3,
+    "channel_unavailable": 2
+  },
+  "cases": [
+    {
+      "case_id": "am-short-02",
+      "template_id": "PAY_AMOUNT_MISMATCH_SHORT_1CENT",
+      "order_id": 10017,
+      "order_sn": "SO-EVAL-10017",
+      "incident_type": "PAY_AMOUNT_MISMATCH"
+    },
+    {
+      "case_id": "am-zero-02",
+      "template_id": "PAY_AMOUNT_MISMATCH_ZERO",
+      "order_id": 10023,
+      "order_sn": "SO-EVAL-10023",
+      "incident_type": "PAY_AMOUNT_MISMATCH"
+    },
+    {
+      "case_id": "cl-dupe-01",
+      "template_id": "A_CALLBACK_LOST_DUPLICATE",
+      "order_id": 10004,
+      "order_sn": "SO-EVAL-10004",
+      "incident_type": "PAY_ORDER_MISMATCH"
+    },
+    {
+      "case_id": "m8-dup-cb-02",
+      "template_id": "A_CALLBACK_LOST_DUPLICATE",
+      "order_id": 10033,
+      "order_sn": "SO-EVAL-10033",
+      "incident_type": "PAY_ORDER_MISMATCH"
+    },
+    {
+      "case_id": "tx-stock-01",
+      "template_id": "A_TX_ROLLBACK_STOCK_SHORT",
+      "order_id": 10010,
+      "order_sn": "SO-EVAL-10010",
+      "incident_type": "PAY_ORDER_MISMATCH"
+    },
+    {
+      "case_id": "m8-nd-trade-04",
+      "template_id": "NORMAL_DELAY_TRADE_CREATED",
+      "order_id": 10039,
+      "order_sn": "SO-EVAL-10039",
+      "incident_type": "PAY_ORDER_MISMATCH"
+    },
+    {
+      "case_id": "nd-trade-01",
+      "template_id": "NORMAL_DELAY_TRADE_CREATED",
+      "order_id": 10028,
+      "order_sn": "SO-EVAL-10028",
+      "incident_type": "PAY_ORDER_MISMATCH"
+    },
+    {
+      "case_id": "nd-trade-02",
+      "template_id": "NORMAL_DELAY_TRADE_CREATED",
+      "order_id": 10029,
+      "order_sn": "SO-EVAL-10029",
+      "incident_type": "PAY_ORDER_MISMATCH"
+    },
+    {
+      "case_id": "ch-unavail-02",
+      "template_id": "CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE",
+      "order_id": 10032,
+      "order_sn": "SO-EVAL-10032",
+      "incident_type": "PAY_ORDER_MISMATCH"
+    },
+    {
+      "case_id": "m8-ch-unavail-03",
+      "template_id": "CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE",
+      "order_id": 10040,
+      "order_sn": "SO-EVAL-10040",
+      "incident_type": "PAY_ORDER_MISMATCH"
+    }
+  ]
+}
