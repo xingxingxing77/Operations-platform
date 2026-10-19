@@ -34,6 +34,14 @@
 
 ## 3. 最近完成的工作
 
+### MO-WRAP｜项目最后收尾交接件（提示词化）— 状态 **✅ DONE**（2026-10-2x，非代码批）
+
+- **用户令**：「现在写提示词做项目的最后收尾」⇒ 本批**零产品码 / 零测试码 / 零 DDL / 零现库写**，只落交接件 + 账本注记。
+- **新件 `Plan1/FINAL_WRAPUP_PROMPT.md`**（取代 2026-10-18 的 `NEXT_SESSION_PROMPT.md`，后者留档不删）：七节——① 先拍「**封版 vs 收完**」二选一（甲 = 只推 + 立卡不动；乙 = 收完余三枚再封版）；② **未推送 24 枚提交逐条表** + 推送前核对命令（⛔ 零 push）；③ 剩余工作**三档分色**（A 必做 = MO-A5 `restore_order_visibility` / MO-A6 `reconcile_refund_status` / MO-A7 `handle_return_apply`，同形可选 MO-A8 `reconcile_coupon_quota` / MO-A9 `reconcile_order_stock_delta` 的 HTTP 档；B 待用户 = 推送 + admin/portal Nacos 内部令牌不同源 + b236 `ai-env.sh` 令牌过期 + 8.51 定界外的真实库存补扣减 + 各动作首个真实事件的审批链读数；C 不做 = M4 另一仓 / M8 待认可 / M12 8.48 已拍 / L3 四禁动作 / 现库净化属运行期动作）；④ **A-4 模板八步** + 三个一手坑（内部口路径漏类前缀被 404 白标签抓出；IT 断言 `LocalDateTime` vs `Timestamp`；变异刀要行为可分）；⑤ 环境口径（admin/portal 起法三参数 + `env -u SERVER__PORT` + 令牌 jasypt 现取 + 双账号 + ⛔ 本机 heredoc 写中文文件）；⑥ 收口硬条款八条勾选单；⑦ 三段**可直接粘贴的提示词**（主提示词 / 单枚工单 / 收工自检）。
+- **现场（本批现跑，一手）**：`tasklist` java.exe **0** / `docker ps` **0** / `plan/.automation.lock` **空闲** / `git branch -vv` = `dev` **ahead 24**（HEAD `79b16737`）⛔ 零 push / tracked 改动仅用户持有的 `document/docker/docker-compose-commerce-mind.yml`。
+- ⚠️ **工作树里还挂着一枚未提交的产品码（本批新发现，未代交）**：`mall-gateway/src/main/resources/application.yml` 路由 `mall-ai` 的 `metadata.response-timeout` **60000 → 150000**（`+7/−2`），依据写在文件注释里 = 真跑诊断 run 46 实测**全程 118 s**（9 次模型往返 74 s）⇒ 60 s 会被网关掐断、前端退化为 2 s 轮询兜底；抬到 150000（118 s + 约 30 s 余量），**只挂这一条路由**。处置（提交 / 还原）在交接件 §2.1 列为**等你拍**，本批 ⛔ 未提交、⛔ 未混进账本提交。
+- 🔴 **旧交接件的过期处（照实记）**：`NEXT_SESSION_PROMPT.md` 那句「链尽（两本账见底）」是 2026-10-18 的判定，其后本线又交了 24 枚提交（含端到端 RESOLVED 与 A-4 翻档）⇒ 那件**不再作为开工依据**，只留档。
+
 ### MO-A4｜四动作安全验收批·首枚：卡 A-4 reconcile_receive_status 执行件 + 翻 enabled — 状态 **✅ DONE**（2026-10-19 23:4x，提交 `641a8d7b`）
 
 - **领活**：剩余三点之③（四动作安全验收批）首枚，兼立模板。范围 = portal 执行件 + admin 执行器/验证器 + IT 三发制 + live HTTP 档 + 注册表翻面。
@@ -2163,6 +2171,7 @@
 - 🔴 **更正（MO-M5e 2026-10-15 21:0x 补）**：本段③那句「口令从 `.qoder-tmp/m1b/pwd.txt` 注入」**指向不准** —— **现库**四枚 ops 账号口令的真实来源 = **`.qoder-tmp/m1d/ops-passwords.txt`**（M1d 执行段 04:31:57 现场生成，28 位；`m1b/pwd.txt` 是 M1b 临时容器工装、两文件四组值逐一不同，已哈希比对佐证）。凡对**现库**做真账号探针/演练，一律用 m1d 那份（MO-M5e 的 G-85 真人探针即用它一次通过）。
 
 ## 7. 下一项任务（可直接执行）
+- 🔴 **2026-10-2x（`MO-WRAP`）· 项目最后收尾 —— 等用户拍「封版 vs 收完」，本线不自选**（详见 §3 顶部 MO-WRAP 与 `Plan1/FINAL_WRAPUP_PROMPT.md`）：**甲 · 封版** = 只做推送准备（现 `dev` ahead **24**，⛔ 零 push，命令报给用户）+ §3-B 环境缺陷登记 + 收工八条自检；**乙 · 收完** = 按 §4 的 A-4 模板逐枚成批 **MO-A5 `restore_order_visibility` / MO-A6 `reconcile_refund_status` / MO-A7 `handle_return_apply`**（同形可选 MO-A8 `reconcile_coupon_quota` / MO-A9 `reconcile_order_stock_delta` 的 HTTP 档），每枚独立成批、每枚过三发制 + live HTTP 档 + 审批链才许翻 `enabled`。提示词已写好（`FINAL_WRAPUP_PROMPT.md` §7 三段可直粘），⛔ 未获用户选定 MODE 前不开工。
 - 🟢 **2026-10-19 19:0x（`MO-M2d`）· 拍板件①已交**（详见 §3）：三格检测欠账清零（评测 TP 13/TN 1/GAP 0），D92 第十四轮扩授权已应用现库。🔴 **下一件 = 拍板件②（admin 工作流代理口）**：`OpsWorkflowController` 四口（Sa-Token + Feign/HTTP 转调 mall-ai 的 /ops/workflows 三口）+ `ops-api.yaml` 三 path + 投影快照重生成 + IT；随后拍板件③（7f-G(乙)/Q12(a) 提示词迭代，**须重跑两档评测 + 真模型预算**）。再往后 = T2 补口余量（B-4 通道查询 / D-1、A-4、A-5 三格守卫 / C-3）。
 - 🟢 **2026-10-19 18:1x（`MO-M12wf-8`）· 交班四件全部交齐**（详见 §3）：恢复扫描守护 `jobs/ops_workflow_daemon.py` 落地（形制照 OpsRepairGateway：单线程固定间隔/首轮立即/异常隔离/优雅停/间隔下限 30s；claim→tick→park 三件套照旧），首跑死循环（park 清租约 ⇒ 同 run 立即重领）已修成快照驱动；判据 10 格 + 一刀变异恰红 1；mall-ai 1097/31。🔴 **本棒四件（任务 1~4）全部 DONE，无自带下一件**。🟡 待排期两件（都需用户一句话）：① C-2/D-3/D-5 检测欠账（needs_grant 无 SQL，要动检测器本体 + D92 扩授权）；② admin 侧工作流代理口（Sa-Token + Feign，带 `OpsWorkflowController` 才能进 ops-api.yaml 投影门禁）。
 - 🟢 **2026-10-19 13:0x（`MO-M2c`）· 契约两笔已交**（详见 §3）：B-4 评价状态口改 count 语义（0 行 ⇒ 真 409 + `COMMENT_STATUS_NOT_CHANGED`，守卫下推 WHERE 绕开 found-rows 语义）+ WRITE_FAILED 族名让位（结果码顶头）；判据 IT 3/3 + 单测 5 格 + 各一刀变异；门禁 **650 → 655**。🔴 **下一件 = 交班任务 4（可选）**：tick-all 循环接进 `jobs/` 心跳（形制照 `OpsRepairGateway` 恢复调度，⛔ 不改 tick 语义）；判据 = 定时器起 ⇒ 活动 run 被推进（租约/fence 三件套照旧）。⛔ 任务 2 遗留的 C-2/D-3/D-5 检测欠账（needs_grant 无 SQL）要动检测器本体 ⇒ 单独成批 + 走 D92 扩授权，未排期。
