@@ -48,7 +48,7 @@
 
 | # | 项 | 现值（审查件现读） | 谁拍 |
 |---|---|---|---|
-| **F-1** | **notes / close 两口无页面入口（真欠账）** | `src/apis/ops.ts:755 addOpsIncidentNoteAPI`、`:764 closeOpsIncidentAPI` 已建，但 `grep -rn "addOpsIncidentNoteAPI\|closeOpsIncidentAPI" src/views/` = **0 命中** | **可直做**（前端线在册欠账） |
+| **F-1** | ~~notes / close 两口无页面入口（真欠账）~~ ✅ **已交（MO-F6，2026-10-20 07:1x）** | 详情页新增「人工处理」卡：备注输入 + 登记按钮（只写审计）、关闭按钮（仅可关状态渲染）；措辞与谓词收进 `ops.ts` 单点（`opsIncidentClosable` / `opsIncidentNoteReceiptText` / `…NoteFailureText` / `…CloseFailureText`）；判据 `tests/unit/ops-incident-actions.spec.ts` **8 格**，首红 7/8 → 首绿 8/8，两刀变异各恰红 1、sha 还原全等；五道门全绿（vitest **97 文件 / 1211 格**、`node --test` 129/127/0/2、audit `pass:true`、`cssBytes 393318→393793`、build rc0 24.04s、eslint rc0） | ✅ 已闭 |
 | **F-2** | `/ai/ticket` 超时不统一 | `apis/aiMarketing.ts:60` 仍吃 `utils/http.ts:9` 全局 5000，而 `apis/workflow.ts:48` 是 10 s | 待授权（越 F5 白名单） |
 | **F-3** | 60 s vs 70 s 先例 | `apis/comment.ts:95` 既有先例 = 服务端 60 s + 余量 = **70 s**，本轮落的是 60 s 整 ⇒ 真超时大概率念 axios 库话而非网关 504 原文 | 需真延时装读数（portal 没起 ⇒ 判不了） |
 | **F-4** | `/ops/detail/:no` 高亮档 | 分组会展开但十条菜单项里没有对应项 ⇒ `is-active=false`（补它 = 发明一条不对应页面的菜单项） | 待拍（⛔ 擅自加） |

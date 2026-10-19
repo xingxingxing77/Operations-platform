@@ -53,6 +53,16 @@
 - **门禁**：`mvn -o test` **658 / BUILD SUCCESS / 36.272 s**（45+0+**247**+48+302+0+16；admin 244→247 = 本批 +3）⇒ 基线 655→**658** 只涨不降。
 - ⛔ 未做的：R6③（PlanSummary 投影 9 态 vs 真源 11 态）属**契约改动**，需前后端同改 ⇒ 单独成批；F-1~F-6 归前端仓（跨仓，需抢锁）。
 
+### MO-F6（跨仓）｜F-1 接线：事件详情页人工处理两口（notes 备注 / close 关闭）— 状态 **✅ DONE**（2026-10-20 07:1x，前端仓 `615b093` + 放锁 `8769224`）
+
+- **越仓依据**：用户令「连着前后端一起做，你可以跨仓工作」（2026-10-20 06:0x）。**单写者协议照前端仓规矩执行**：认现场（顶笔 `9e9210e` / tracked 0 / `lock_owner` 原值 none）⇒ 抢锁笔 `42693a6` ⇒ 原子件 `615b093` ⇒ **产物先提交才放锁**（`8769224`）。
+- **落码**：`src/views/ops/incidents/detail.vue` 新增「人工处理」卡 —— 备注输入 + 登记按钮（只写审计、不动业务表）、关闭按钮（`opsIncidentClosable` 为真才渲染，后端只许 RESOLVED(4)/FALSE_POSITIVE(7) 关）；空内容 ⛔ 发请求；失败一律带服务端原文；关闭成功以**服务端回读那一行**换掉本页主信息（⛔ 本地改状态假装已关）。`src/apis/ops.ts` 新增谓词与措辞单点四个（`opsIncidentClosable` / `opsIncidentNoteReceiptText` / `opsIncidentNoteFailureText` / `opsIncidentCloseFailureText`）—— 页面 ⛔ 状态数字比较、⛔ 自拼拒因（照 `opsManualReportFailureText` 与「计划状态谓词三枚」同层口径）；`duplicate` 三态念成三句。
+- **判据**：新增 `tests/unit/ops-incident-actions.spec.ts` **8 格** —— 空备注零请求 / 填了才发一次且 body 对 / `duplicate=true` 不冒充新写 / 失败带服务端原文 / 不可关状态无按钮且零请求 / 可关状态发一发且成功后重读 / 409 被拒不念成已关闭 / **静态接线格**（详情页真 import 了两口）。首红 **7/8**（只有「不可关状态」那格因尚未接线而绿）⇒ 接线 ⇒ 首绿 **8/8**；**变异刀 M1**（`opsIncidentClosable` 恒真）恰红 1、**M2**（摘空内容短路）恰红 1；还原 sha256 `ops.ts 557ff45f3ad29cea` / `detail.vue 51a04e0db0afeaf2` 逐字节全等、复跑 8/8。
+- **门禁（全部带 `CODEBUDDY_SAFE_DELETE_ENABLED=0`）**：vue-tsc **rc0** / vitest **96→97 文件、1203→1211 格** / `node --test` **129/127/0/2** / design-audit **`pass:true`、`failures:[]`、hex 0、`cssBytes 393318→393793`（+475 = 本批新 CSS，如实记）** / build **rc0 24.04 s** / eslint 点名三件 **rc0**。
+- 🔴 **被前端仓静态闸咬住一次（如实记）**：该仓有闸「ops 面**渲染文本**不许带 ⛔/🔴 记号」（`node --test` 第 111 格）⇒ 我写在 `placeholder` 与说明文案里的 ⛔ 会被渲染给用户 ⇒ 改成陈述句（script 注释里的记号不算渲染文本）；改前 `node --test` 129/**126**/1/2，改后 129/**127**/0/2。
+- **顺带回写台账滞后两条**（`api_status`：「POST /ops/incidents 成功新建」「SSE 真流」两句已过期 —— 实际 §15.1/§16.2 已验；`node --test` 在册 125/123 → 129/127）+ F-1 欠账关闭。
+- 🟡 **F-6 剩半件未做**：F4 卡面白名单两枚组件（`PreconditionChecklist` / `RiskBadge`）的 DEV-31 理由回填。⛔ F-2/F-3/F-4/F-5 属待拍或待授权，本批未动。
+
 ### MO-WRAP-R6c｜R6③ 投影状态字典错位修正（PlanSummary 9 态 → 11 态）— 状态 **✅ DONE**（2026-10-20 06:4x）
 
 - **领活**：前端审查件 §5.3 第 3 组「投影回改」+ 本仓 v2.2 盘点把它判成真缺陷 ⇒ 优先级高于继续加新动作。
