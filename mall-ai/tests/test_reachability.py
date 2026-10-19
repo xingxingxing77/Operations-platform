@@ -65,6 +65,9 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
 # 🔴 2026-10-19 MO-M12wf-4 登记（MallOps 线）：run/step 的**落库层**（列白名单 + 租约/fence 条件写）。
 #    真库档判据只经由 `tests/test_ops_workflow_store.py`；编排循环（`jobs/` 或 CLI）接线后删本键。
     'app.ops_workflow_store': ('批MO-M12wf-4', '工作流落库层（列白名单 + 条件写）：编排循环接线后删'),
+# 🔴 2026-10-19 MO-M12wf-5 登记（MallOps 线）：**编排循环**（tick：建计划 → 观察执行行 → 步/run 收口）。
+#    现阶段只被真库档判据引用；接入 `jobs/`（心跳 tick）或人工触发口后删本键。
+    'app.ops_workflow_runner': ('批MO-M12wf-5', '编排循环（一步一计划 + 执行观察 + 收口）：接进 jobs 后删'),
 }
 
 

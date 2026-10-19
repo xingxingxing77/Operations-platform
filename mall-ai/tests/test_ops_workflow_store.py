@@ -32,7 +32,9 @@ def test_writable_columns_match_granted_columns():
         "recovery_lease_until", "fence", "finished_at"}
     assert store.WRITABLE_STEP_COLUMNS == {
         "status", "verify_result", "outcome_code", "error_code", "error_msg",
-        "started_at", "finished_at"}
+        "started_at", "finished_at",
+        # MO-M12wf-4b：步行与计划/执行行互链的两个指针列
+        "plan_id", "execution_id"}
 
 
 def test_out_of_whitelist_column_is_rejected_before_sql():

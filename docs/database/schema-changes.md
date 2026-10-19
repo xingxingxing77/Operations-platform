@@ -858,3 +858,17 @@ DELIMITER ;
   - **四条负向（全 0）**：两表 `DELETE` = **0**；`ops_writer` 表级 `UPDATE` = **0**；`ops_writer_admin` 写权（INSERT/UPDATE/DELETE）= **0**。⇒「只增不删 + writer 只拿列级 + admin 只读」当场成立。
   - **脚本侧同批承重**：`OpsAccountGuardIT` **9/9 绿**（该 IT 在夹具库**整跑** `upgrade-ops-user.sql` 并现算口令 ⇒ 10 条 GRANT 的语法与账本顺序也验过，不只是现库手发成功）。
   - **门禁**：**650 / 0 / 0 / 0 / BUILD SUCCESS**。
+
+### MO-M12wf-4b · 步表授权补两列 `plan_id` / `execution_id`（G-93 扩列 · **待现库执行**）· 2026-10-19 09:3x
+
+**为什么**：编排器（MO-M12wf-5）建计划后要把 `plan_id`（以及执行回填的 `execution_id`）写进步行，而 G-93 原来的 7 列**不含这两个指针列** ⇒ 写必 1143。指针列是「步行与计划/执行行互链」的唯一合法写入点（反向可从 execution.plan_id 查，但正向一列搞定且幂等键唯一）。
+
+**语句（两条，已备好 `.qoder-tmp/m12wf/grants_93ext.sql`；脚本账本 G-93 已同步扩列）**：
+```sql
+REVOKE UPDATE (status, verify_result, outcome_code, error_code, error_msg, started_at, finished_at) ON mall.ops_workflow_step FROM 'ops_writer'@'%';
+GRANT UPDATE (status, verify_result, outcome_code, error_code, error_msg, started_at, finished_at, plan_id, execution_id) ON mall.ops_workflow_step TO 'ops_writer'@'%';
+```
+
+**⚠️ 现库状态**：执行时 `cm-mysql` 已被用户停掉（09:3x Exited 0）⇒ **两条语句未发**，现库 `ops_writer` 仍是 7 列旧授权；脚本（账本）已是 9 列 ⇒ **两侧暂有差异**，录在本节防后来人误判。补发前置 = `cm-mysql` 在位，然后：
+`docker exec -i -e MYSQL_PWD=… cm-mysql mysql -uroot mall < .qoder-tmp/m12wf/grants_93ext.sql`
+验证 = `SHOW GRANTS FOR 'ops_writer'@'%'` 的 step 行含 9 列。

@@ -29,6 +29,8 @@ WRITABLE_RUN_COLUMNS = frozenset({
 WRITABLE_STEP_COLUMNS = frozenset({
     "status", "verify_result", "outcome_code", "error_code", "error_msg",
     "started_at", "finished_at",
+    # 🔴 MO-M12wf-4b：步行与计划/执行行互链的两个指针列（G-93 已扩；写作时一次定型）
+    "plan_id", "execution_id",
 })
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -83,17 +85,21 @@ def load(conn: pymysql.connections.Connection, run_id: int) -> tuple[wf.RunView,
     调用方须传 **DictCursor** 连接（`cursorclass=pymysql.cursors.DictCursor`）。
     """
     with conn.cursor() as cur:
-        cur.execute("SELECT id, run_no, status, current_step FROM ops_workflow_run WHERE id = %s",
-                    (run_id,))
+        cur.execute("SELECT id, run_no, status, current_step, scenario, incident_id, order_id"
+                    " FROM ops_workflow_run WHERE id = %s", (run_id,))
         row = cur.fetchone()
         if row is None:
             raise StoreError(f"run 不存在：{run_id}")
-        cur.execute("SELECT step_no, status, action_id FROM ops_workflow_step"
+        cur.execute("SELECT step_no, status, action_id, plan_id FROM ops_workflow_step"
                     " WHERE run_id = %s ORDER BY step_no", (run_id,))
         steps = tuple(wf.StepView(step_no=int(r["step_no"]), status=int(r["status"]),
-                                  action_id=r["action_id"]) for r in cur.fetchall())
+                                  action_id=r["action_id"],
+                                  plan_id=(int(r["plan_id"]) if r["plan_id"] is not None else None))
+                      for r in cur.fetchall())
     return wf.RunView(run_id=int(row["id"]), run_no=row["run_no"], status=int(row["status"]),
-                      current_step=int(row["current_step"])), steps
+                      current_step=int(row["current_step"]), scenario=row["scenario"],
+                      incident_id=int(row["incident_id"]),
+                      order_id=int(row["order_id"])), steps
 
 
 # ---------------------------------------------------------------------------

@@ -425,7 +425,7 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-90', "GRANT INSERT ON mall.ops_workflow_run TO 'ops_writer'@'%'"),
  ('grant', 'G-91', "GRANT INSERT ON mall.ops_workflow_step TO 'ops_writer'@'%'"),
  ('grant', 'G-92', "GRANT UPDATE (status, current_step, outcome_code, recovery_owner, recovery_lease_until, fence, finished_at) ON mall.ops_workflow_run TO 'ops_writer'@'%'"),
- ('grant', 'G-93', "GRANT UPDATE (status, verify_result, outcome_code, error_code, error_msg, started_at, finished_at) ON mall.ops_workflow_step TO 'ops_writer'@'%'"),
+ ('grant', 'G-93', "GRANT UPDATE (status, verify_result, outcome_code, error_code, error_msg, started_at, finished_at, plan_id, execution_id) ON mall.ops_workflow_step TO 'ops_writer'@'%'"),  -- 🔴 MO-M12wf-4b 补 plan_id/execution_id：步行与计划/执行行互链的唯一合法写入点
  ('grant', 'G-94', "GRANT SELECT ON mall.ops_workflow_run TO 'ops_writer_admin'@'%'"),
  ('grant', 'G-95', "GRANT SELECT ON mall.ops_workflow_step TO 'ops_writer_admin'@'%'"),
  ('grant', 'G-96', "GRANT SELECT, INSERT, UPDATE ON mall.ops_workflow_run TO 'ops_definer'@'%'"),

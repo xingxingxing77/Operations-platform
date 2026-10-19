@@ -139,6 +139,7 @@ class StepView:
     step_no: int
     status: int
     action_id: str
+    plan_id: int | None = None    # 编排器读执行行用（建计划时写回）
 
 
 @dataclass(frozen=True)
@@ -147,6 +148,9 @@ class RunView:
     run_no: str
     status: int
     current_step: int = 0
+    scenario: str = ""        # tick 里取该场景的冻结步骤用
+    incident_id: int = 0      # 编排器建计划要用（一步一计划）
+    order_id: int = 0         # S2/S5 的 order_id 自动补参来源
 
 
 @dataclass(frozen=True)
