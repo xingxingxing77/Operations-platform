@@ -117,6 +117,8 @@ class OpsRepairGatewayIT {
 
     /** 🔴 MO-M10d：**已启用**但网关无执行器的动作（`flag_low_stock`：registry `enabled=true` / `status=readonly`）。 */
     private static final String ACTION_NO_EXECUTOR = "flag_low_stock";
+    /** G-1（MO-M12a）：已支付订单收口（portal 侧写口 + 判定集 C1）。 */
+    private static final String ACTION_CLOSE_PAID_ORDER = "close_paid_order";
     private static final String AMOUNT = "10.00";
 
     /** portal 侧 4xx 契约信封的真实形状（`InternalOpsReconcileController.envelope`：{@code {code,message,data}}）。 */
@@ -1511,6 +1513,62 @@ class OpsRepairGatewayIT {
                 + " not_effective=" + notEffective + " needs_human=5");
     }
 
+    /**
+     * 组20（MO-M12a-3 · G-1 安全验收）：`close_paid_order` 走完整闭环 —— 批准 → 执行 → **独立验证 C1**；
+     * 另加同键重放幂等腿（⛔ 第二次不再调 portal）。
+     *
+     * <p>判据口径：① 执行受理 202（≠ 修复成功）；② 终态 **VERIFIED(4)** 且 `outcome_code=CLOSED`；
+     * ③ 库读三处：订单 `status=4`、计划 `RESOLVED(7)`、事件 `RESOLVED(4)`；④ 验证器**独立复判** VERIFIED
+     * 且判定集恰为 **C1**；⑤ 同键重放返回同一 execution 且桩调用数不增。
+     *
+     * <p>🔴 边界：本组只证「写入落库 + 独立验证判对」；库存/券/积分**不在本动作**（S2~S4 各自独立动作），
+     *    故本组不造那三张表的夹具 —— 那三块各自有自己的 IT。
+     */
+    @Test
+    @Order(20)
+    @DisplayName("组20（G-1 验收）close_paid_order：批准→执行→C1=VERIFIED + 三处库读 + 同键重放幂等")
+    void closePaidOrderRunsTheWholeLoop() {
+        portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
+        long orderId = seedOrder();
+        // 已支付待发货（本动作的可收口来源态之一；status=0 待付款不在此列）
+        update("UPDATE oms_order SET status = 1, payment_time = NOW() WHERE id = " + orderId);
+        long incidentId = seedIncident();
+        long planId = seedClosePlan(incidentId, 2, orderId, 1);
+        driveToApproved(planId, "human:ops-m12a");
+
+        int stubBefore = portal.calls.get();
+        OpsRepairGateway.Outcome out = gateway.execute(planId, 1, validPrecheck(planId, 1),
+                "actor-m12a", "idem-m12a-20", "req-m12a-20");
+        assertThat(out.code).as("已受理 = 202（≠ 修复成功）").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(out.executionId).as("必须落一条执行记录").isNotNull();
+        long execId = out.executionId;
+        assertThat(out.executionStatus).as("C1 落地 ⇒ VERIFIED(4)；verify_result=%s", readExec(execId, "verify_result"))
+                .isEqualTo(OpsRepairGateway.EXEC_VERIFIED);
+        assertThat(portal.calls.get()).as("桩被调用恰一次（阳性对照）").isEqualTo(stubBefore + 1);
+
+        // 🔴 网关的 `outcome_code` 是**四分结论词表**（RECONCILED / IDEMPOTENT_SKIP / ALREADY_PAID_OTHER /
+        //    NOT_EFFECTIVE，04 §B2），⛔ 不是 portal 的业务 result（"CLOSED"/"IDEMPOTENT_SKIP" 那一层在远端响应里）。
+        assertThat(readExec(execId, "outcome_code")).as("成功收口 = RECONCILED").isEqualTo("RECONCILED");
+        assertThat(readExec(execId, "status")).as("执行终态").isEqualTo("4");
+        assertThat(scalarLong("SELECT status FROM oms_order WHERE id = " + orderId))
+                .as("订单收口 = 4").isEqualTo(4);
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id = " + planId))
+                .as("计划 RESOLVED(7)").isEqualTo(7);
+        assertThat(scalarLong("SELECT status FROM ops_incident WHERE id = " + incidentId))
+                .as("事件 RESOLVED(4)").isEqualTo(4);
+
+        OpsRepairVerifier.Result vr = verifier.verifyForAction(ACTION_CLOSE_PAID_ORDER, orderId, execId,
+                planId + ":" + ACTION_CLOSE_PAID_ORDER + ":1");
+        assertThat(vr.conclusion).as("独立复判（读库不看 HTTP）").isEqualTo(OpsRepairVerifier.VERIFIED);
+        assertThat(vr.readings).extracting(r -> r.invariantId).as("判定集恰为 C1").containsExactly("C1");
+
+        int afterFirst = portal.calls.get();
+        OpsRepairGateway.Outcome again = gateway.execute(planId, 1, validPrecheck(planId, 1),
+                "actor-m12a", "idem-m12a-20", "req-m12a-20b");
+        assertThat(again.executionId).as("同键 ⇒ 同一 execution").isEqualTo(execId);
+        assertThat(portal.calls.get()).as("幂等：⛔ 再调 portal").isEqualTo(afterFirst);
+    }
+
     /** 组 9/组 10 共用工装：把一枚合成响应交给**生产** {@code ErrorDecoder} 解码。 */
     private static Exception decodePortalResponse(int status, String body) {
         feign.Request request = feign.Request.create(feign.Request.HttpMethod.POST,
@@ -1896,6 +1954,17 @@ class OpsRepairGatewayIT {
         return insertReturningId("INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,"
                 + "risk_level,reason,created_by) VALUES(" + incidentId + ",1,'" + action + "','{\"paid\":false}',"
                 + q(params) + "," + riskLevel + ",'IT-M7B2B','agent')");
+    }
+
+    /**
+     * G-1 计划（MO-M12a-3）：`params` 只带 `order_id` + `expect_status`（注册表 `params_schema` 就这两枚）。
+     * 目标态由计划给定 ⇒ CAS 用精确 `expect_status`（`OpsOrderCloseDao.xml` 同口径）。
+     */
+    private static long seedClosePlan(long incidentId, int riskLevel, long orderId, int expectStatus) {
+        String params = "{\"order_id\":" + orderId + ",\"expect_status\":" + expectStatus + "}";
+        return insertReturningId("INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,"
+                + "risk_level,reason,created_by) VALUES(" + incidentId + ",1,'" + ACTION_CLOSE_PAID_ORDER + "',"
+                + "'{\"paid\":true}'," + q(params) + "," + riskLevel + ",'IT-M12A','agent')");
     }
 
     /** 券动作的计划：params 只带 `order_id`（该动作 `params_schema` 只声明它，⛔ 不塞 amount/currency）。 */

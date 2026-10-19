@@ -613,9 +613,9 @@ cron 改 `${mall.order.timeout-cancel.cron:0 0/10 * ? * ?}`；② `application.y
 
 **取证决定的分档**（`decisions.md:346` 给这一轮定的开工前置：先抓真实 payload）：
 `mall-admin-web` 提交的是 `GET /product/updateInfo/{id}` 拿回的对象本体，七个子表键**恒在**，
-页面清空送的是 `[]`，删一行规格**改前**是 `ProductAttrDetail.vue:448-455` 的 `splice`（现行形状见下一段）。
+页面清空送的是 `[]`，删一行规格**改前**是 `ProductAttrDetail.vue:448-455` 的 `splice`（🔴 2026-10-19 现读：**改前位置已不可寻** —— 该区间现在指向别的代码；现行 splice 只在 `:471`（新增未入库那一路）与 `:479`（摘行），见下一段）。
 ⚠️ **2026-10-07 更正（跨仓注释同步，由 `mall-admin-web` 会话代做）**：上面那半句记的是**当时抓到的 payload 形状**，现在已变——
-前端仓 `4e66f2d`（其批22）把"删一行规格"改成**显式调 `DELETE /sku/delete/{pid}/{skuId}`**（现行位置 `ProductAttrDetail.vue:464`，摘行按身份不按旧下标 `:467-468`），
+前端仓 `4e66f2d`（其批22）把"删一行规格"改成**显式调 `DELETE /sku/delete/{pid}/{skuId}`**（现行位置 `src/views/pms/product/components/ProductAttrDetail.vue:475`，摘行按身份不按旧下标 `:478-479`），
 不再靠 `splice` 到空来表达。⇒ `[]` 这一档**仍然可达**（逐行删到底后保存就是空数组），分档判据与判据②照旧成立；变的只是表达方式。
 ⇒ 所以 `null`（没提交这一类）与 `[]`（明确清空）**必须分档**：只收前者，后者是后台正在用的能力，
 一起关掉就是拿功能换账面（判据②专门钉这一档）。
@@ -1941,3 +1941,18 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 - **卡 M8 收口**：`plan/2026-10-18-M8-阶段5-细化稿.md` §9 八条全勾 ⇒ **M8 由 GATED 转 CLOSED**；十三张卡现算 = **CLOSED 11**（M1/M2/M3/M5/M6/M7/M8/M9/M10/M11/M13）+ **GATED 2**（M4 另一仓 / M12 已拍暂不实现）⇒ 本线再度链尽。
 - **`Q12`（分派「域集不齐」）**：解析修好后 `degraded=False` 8/8，但模型选的域集（`A/B`×6、`A/B/C/E`×1、`A/B/C/D/E`×1）与剧本 `expect_domains`（多为 `A/B/E`）不一致 ⇒ `score_dispatch` 仍 0/8。**按 (c) 登记为已知缺口**：⛔ 未改判据、⛔ 未改提示词、⛔ 未改剧本；复评条件 = 出现「协调器按什么规则选域」的产品口径时另批。
 - **基线**：门禁 **650 / 0 / 0 / 0 / BUILD SUCCESS / 56.065 s**；`mall-ai` pytest **1040 → 1042 passed / 23 skipped**（各批 +1/+1）；实验二 IT 单方法 **1 / 0 fail / 31.06 s**（未合跑）。零 DDL / 零现库写（一次性库已销毁）/ ⛔ 未 push。
+
+## D109(MallOps 跨仓对账批 MO-F4bv 五条契约裁决 + M12a 安全验收翻 enabled + M12b 拍乙) 2026-10-19 用户令「现在做这个文件的内容再按你安排的1到3做」⇒ 本会话落档
+- **A 九处行号债**：按前端仓 `git show HEAD:` 现读重取后同步本仓 —— `PmsProductServiceImpl.java`（4 处代码注释）、`ProductUpdateGuardIT.java:39`、`docs/api/product-admin.md:49`、`docs/decisions.md:618`、`docs/security-review.md:232`、`docs/backend/t48-return-tracking-guard-design.md:84`、`plan/09:15`（coupon 三处）。
+  - 🔴 **两处「不是差几行」的更正**：① 第 3 条的 `mergeProductAttrValue` 整段挪位（前端 `:415-433`，置空行 `:416`；原写的 `:404-421`/`:405` 现已落到**别的函数**）；② `decisions.md`/`security-review.md` 引的「改前 splice `:448-455`」**已不可寻**（现代码里 splice 只在 `:471`/`:479`）⇒ 已按「改前位置已不可寻，现行见 `:475`/`:478-479`」改写。
+  - 🟠 **口径新增**：跨仓引用一律写**带目录**的路径（前端仓有两枚 `ProductAttrDetail.vue`：`components/` 648 行 = 真正宿主，`productAttr/` 237 行 = 另一页）⇒ 本批起本仓引用全部带目录。
+- **B 五条契约面**：落 `Plan1/04§H` + `docs/api/error-codes.md`（04 由 v1.20 升 **v1.21**）。
+  - B-1 `ai/help` 删除口保持 **GET**（后端 `CmsHelpController.java:76` 本就是 GET，两端一致 ⇒ ⛔ 列为缺陷；REST 化要三处同步 + 回归判据，单独立批）。
+  - B-2 `data:null`（没读到）vs `[]`（确实没有）分档 —— **后端认**；背书 = 聚合失败走 `DASHBOARD_AGGREGATION_FAILED`、服务健康走单格 UNKNOWN、全仓无「异常咽成空数组」的口（两搜 0 命中）。
+  - B-3 错误码形状：① 半角/全角冒号**两种都算**（`OpsDiagnosisController` 七处是全角）；② `WRITE_FAILED：<SUBCODE> <reason>` 语义码取**子码**（通用族名顶在专名前的写法登记待修债）；③ `OpsRepairPlanController` 那族 `message` = **裸码**（`CodeResult(code,resultCode,data)`），⛔ 期待中文；④ 本清单只管 `/ops/**` + §C 四枚，旧链不推广。
+  - B-4 `POST /comment/{id}/status` 契约改为「回 `int count`，`count==0` ⇒ 409 + `COMMENT_STATUS_NOT_CHANGED`」；**代码本批不改**（对账件边界），实施另批，码已预登记。
+  - B-5 前端报的四条 404 经现读**更正**：`/ops/dashboard`、`/ops/incidents/{incidentNo}/notes`、`/{incidentNo}/close`、`POST /ops/diagnosis-tickets/{runId}` **后端都已存在**（原因多为**路径键用 id 而契约是 incidentNo**、或 method 不符）；`POST /ops/incidents`（人工报障）**确实未落**（零 `@PostMapping` 于集合口）；WO-1/WO-6 仍开。
+- **M12a 安全验收（MO-M12a-3）**：`OpsRepairGatewayIT` 组20 —— 批准→执行→**独立验证 C1** 全绿（202 / VERIFIED(4) / `outcome_code=RECONCILED` / 订单 4 · 计划 7 · 事件 4 / 判定集恰 C1 / 同键重放不重调桩）⇒ `close_paid_order` **`enabled: true`**（`status` 仍 `candidate`，同 M11 翻档口径）；`ActionRegistryIT` 19→20 条、未启用 9→10 条。
+  - 🔴 首跑三红都是真缺陷：`JSON_UNQUOTE` 出 String 却用 `number()`（`(Number)` 强转）⇒ `ClassCastException` ⇒ 网关把明确拒绝误记 `REMOTE_UNKNOWN`（改 `parseLong`）；断言误把网关四分词表当 portal 业务 `result`；注册表未启用条数未跟改。
+- **M12b 拍乙**：维持整单级出库口径，`oms_order_item` **不加**出库状态列 ⇒「部分出库」永久降维；零 DDL、零夹具复核；翻案条件 = 出现「同单多 item 分批出库」真实需求（D92 四步另批）。
+- **边界**：⛔ 未动前端仓任何文件；⛔ `git push`；⛔ 未动后端**行为**代码（只改注释/契约文档；唯一的执行器修正是本批自己新加的 `closePaidOrder` 路由）。

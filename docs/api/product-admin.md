@@ -46,7 +46,7 @@
 | **批305 · T-42 同族的第三处** | `POST /productCategory/update/{id}` | payload **没带** `productAttributeIdList` ⇒ 该分类的筛选属性**保持原样**（改前是"缺键"与"空数组"挤在同一支 ⇒ **静默清空**）；带了 `[]` ⇒ 清空；带了非空 ⇒ 替换。落点 `PmsProductCategoryServiceImpl.update`，判据 `PmsProductCategoryUpdateGuardTest` **3 条**（缺键不删 / 空数组删不插 / 非空替换，两发变异各自有牙）。⚠️ 同族里**另两处判为非缺陷**：`UmsRoleServiceImpl.allocMenu/allocResource`（**专用 alloc 端点**，参数本身就是全量关系表；且 `null ⇒ NPE 500` 响亮，事务在接口上）、`SmsCouponServiceImpl.update:140-154`（`useType` 门控 + `null ⇒ NPE 500`，**响度不同**） |
 | **批22** | `DELETE /sku/delete/{pid}/{skuId}` | **点名**删一行 ⇒ 只删那一行 |
 
-页面侧因此改成了：删除按钮先点名删、成功后才把行从本地列表摘掉（`ProductAttrDetail.vue:448-468`）。旧写法 `splice` 之后随整份表单提交，在批15 之后会表现成「提示保存成功、规格还在」。
+页面侧因此改成了：删除按钮先点名删、成功后才把行从本地列表摘掉（`src/views/pms/product/components/ProductAttrDetail.vue:459-479`）。旧写法 `splice` 之后随整份表单提交，在批15 之后会表现成「提示保存成功、规格还在」。
 `[]` 那一档仍然有效且与本条不冲突：全删就是逐条点名删完，此时提交 `[]` 清的是空集。
 
 ## 5. 未验清单

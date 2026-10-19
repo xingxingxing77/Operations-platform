@@ -81,7 +81,7 @@ ALTER TABLE `oms_order_return_apply`
    - 🔴 队列口径明确**不许**「用后台手工点一下已签收糊过去」⇒ **只做 (b) 等于把第二道证据退化成第三个管理员动作**，不满足批复原意；(b) 只作 (a) 的补录口。
    - `mall-admin-web/src/views/oms/apply/applyDetail.vue` 详情页加单号展示/录入（该仓开工前先 `git status`，09-23 已三次实锤有并发写手）。
 3. **文案同步**：`docs/api/payment-refund.md` §4「四道门」表（现在 ③ = `APPLY_FINISHED=2`，行 `:59`）要补第 ⑤ 道门，
-   并把 `mall-admin-web/src/apis/returnApply.ts:48-51` 的注释从「只有 `status=2`（已完成）才允许退款」改成「`status=2` **且** 退货物流单号非空」。
+   并把 `mall-admin-web/src/apis/returnApply.ts:43-50` 的注释从「只有 `status=2`（已完成）才允许退款」改成「`status=2` **且** 退货物流单号非空」。
 4. **两处「形状」文件要一起改**（照 `T-19` 甲档的先例）：
    - 新增 `document/sql/upgrade-return-tracking.sql`（§3 的两条 `ALTER` 原文 + 「已有库升级路径归 §3、执行归用户/DBA」的注释）；
    - `document/sql/mall.sql:749-778` 的全量建表补上这两列（**只动这一张表**，别顺手重排别的表）。

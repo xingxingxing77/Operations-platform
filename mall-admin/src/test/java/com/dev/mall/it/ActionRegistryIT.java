@@ -181,7 +181,8 @@ class ActionRegistryIT {
             assertThat(it.path("status_reason").asText())
                     .as(it.path("name").asText() + " 未启用必须带原因").isNotBlank();
         }
-        assertThat(items.size() - enabled).as("未启用条数").isEqualTo(9);
+        assertThat(items.size() - enabled).as("未启用条数（20 条 − 11 条已启用；close_paid_order 于 MO-M12a-3 翻 enabled）")
+                .isEqualTo(9);
         // 🔴 D104-1（MO-M11-6b）把 `reconcile_stock_lock_ledger` 从 `awaiting_user` 翻成 `candidate` ⇒
         //    注册表里 `awaiting_user` 这一档**已无住户**（那一行是它唯一的用户）。档位改判的依据是
         //    「该动作过了自己的安全验收」（判定集 L1/E 三发制），⛔ 不许为了保住这条断言把一个已验收的动作
@@ -190,8 +191,10 @@ class ActionRegistryIT {
         //     本格只钉「仍有三档不可执行档位在回显里」；某行回退由它自己那格承重（四格互不串红）。
         assertThat(disabledStatuses).as("三种\"不可执行\"档位都在回显里")
                 .contains("l3_forbidden", "demo", "needs_api");
-        assertThat(enabled).as("阳性对照：启用档 10 条 = 只读 4 条 + reconcile_order_payment + return_coupon_by_order + reconcile_seckill_stock + replay_es_sync_failure + run_timeout_cancel_sweep + reconcile_stock_lock_ledger（⛔ 不是把一切标 false）")
-                .isEqualTo(10);
+        assertThat(enabled).as("阳性对照：启用档 11 条 = 只读 4 条 + reconcile_order_payment + return_coupon_by_order"
+                        + " + reconcile_seckill_stock + replay_es_sync_failure + run_timeout_cancel_sweep"
+                        + " + reconcile_stock_lock_ledger + close_paid_order（MO-M12a-3 翻档；⛔ 不是把一切标 false）")
+                .isEqualTo(11);
     }
 
     @Test

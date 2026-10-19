@@ -134,9 +134,9 @@ actions:
     recovery_policy: "超时/响应丢失 ⇒ 读订单权威状态收敛（已是 4 ⇒ 视为已生效；仍等于 expect_status ⇒ 可重放同一条条件写；其余 ⇒ 转人工）"
     verifier: "C1：订单 status=4（重读库；⛔ 不看 HTTP 响应）"
     impl_ref: "InternalOpsOrderCloseController.java:63-90 + OpsOrderCloseServiceImpl.java:44-78 + OpsOrderCloseDao.xml:7-13（MO-M12a-1）"
-    enabled: false
+    enabled: true
     status: candidate
-    status_reason: "写口本体已落（MO-M12a-1，IT 5/5 + 两刀变异）；缺该动作自己的安全验收（审批/执行/验证端到端 + 恢复扫描）⇒ 暂不翻 enabled"
+    status_reason: "写口本体（MO-M12a-1，IT 5/5 + 两刀变异）+ 网关接线（MO-M12a-2）+ 安全验收（MO-M12a-3：OpsRepairGatewayIT 组20 批准→执行→独立验证 C1=VERIFIED、同键重放幂等）⇒ 2026-10-19 翻 enabled"
 
   # ---------------- B 支付资金 ----------------
   - action_id: execute_approved_refund

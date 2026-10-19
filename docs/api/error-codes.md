@@ -5,6 +5,9 @@
 >
 > **码在哪一层**（按接口而定，前端按此取，⛔ 猜）：
 > 1. **`CommonResult.message` 的前缀** = `CODE: 人读中文`（多数 ops 拒绝；HTTP 状态码 = body `code`，见 WO-4）；
+>    🔴 **2026-10-19 对账补充（MO-F4bv）**：现值有**两种冒号** —— 半角 `": "`（`AiMarketingController:59`、`AiTicketController:54`、`OpsDashboardController:159`）与**全角 `"："`**（`OpsDiagnosisController:175/288/303/348/414/416/451`）⇒ **两种都算**，前端按 `[:：]` 切（⛔ 只按 `": "` 切，那 7 处会切不到）；
+>    🔴 **`WRITE_FAILED：` 那族后面还跟一枚专名子码**（`OpsDiagnosisController:414` = `"WRITE_FAILED：" + resultCode + " " + reason`，`resultCode` ∈ `CONFLICT / REFUSED_TERMINAL / NO_SUCH_RUN`，判于同文件 `:395-405`）⇒ 语义码取**第二个位置**那枚，`WRITE_FAILED` 只作族名；
+>    🔴 **`OpsRepairPlanController` 那族 `message` = 纯机器码、没有中文**（`:634` = `new CodeResult<>(outcome.code, outcome.resultCode, data)`，`CodeResult` 定义于同文件 `:925`），同一枚码**又**在 `data.result_code`（`:626`）出现一次 ⇒ 前端按 §A 的建议措辞表念，⛔ 从 message 里找中文；
 > 2. **`data.result_code`** = 执行/预检的结果码（`OPS_EXECUTION_ACCEPTED` / `RECONCILED` / `ALREADY_PAID_OTHER` / `NOT_EFFECTIVE` / `INCONCLUSIVE`）；
 > 3. **`data[].disabled_reason_code`** = 动作目录里「为什么没启用」的专属码（本批新增，见 §B）；
 > 4. **`status`** = 动作档位（`candidate/demo/needs_guard/needs_api/readonly/awaiting_user/l3_forbidden`）——
@@ -60,6 +63,7 @@
 | `PMS_SKU_NOT_IN_PRODUCT` | SKU 不属于该商品 | 这个 SKU 不属于该商品 | `message` 前缀（`PmsSkuStockServiceImpl`） |
 | `PMS_SKU_DELETE_LOCKED` | SKU 有在途锁定库存，禁止删除 | 这个 SKU 还有在途订单占着库存，不能删 | `message` 前缀 |
 | `PMS_SKU_DELETE_LEDGER_ANOMALY` | SKU 账面异常（负锁定等），本入口不删 | 这个 SKU 账面异常，已交只读对账，不再从这里删 | `message` 前缀 |
+| `COMMENT_STATUS_NOT_CHANGED` | 评价显示状态未变（`updateShowStatus` 影响 0 行） | 这条评价不存在或状态没有变化，请刷新后重试 | **预登记**（2026-10-19 §H-4 已批契约；代码待实施：`AdminCommentController:59-62` 现读无条件 `success(null)`） |
 
 > 退款/退货的**执行**拒绝统一走动作层（§B）与 `OPS_*` 族（§A）；`AlipayRefundChannel` / `LocalStubRefundChannel` 里的「通道未验」是**读数标注**（日志/验证结论），⛔ 不是拒绝码；前端要机器判定「通道未验」，读动作目录的 `disabled_reason_code`。
 
@@ -68,4 +72,14 @@
 1. **码一旦下发不改字**（新增可以，改名等于破坏前端分类）；人读中文可随时改。
 2. **⛔ 一码两义**：例如 `OPS_RUN_NOT_CANCELLABLE`（已终态）不能拿来表示「并发冲突」（后者 = `OPS_RUN_CANCEL_CONFLICT`）。
 3. 新增码要同时改：本文件 + `Plan1/04` 相应小节 + `docs/api/ops-api.yaml`（`x-mallops` 注记）+ 发出它的那条判据。
-4. 现库/现网「通道未验」的读数纪律（D104-3a）：读数一律标「通道未验」，⛔ 写成「退款成功已实测」。
+4. **本清单只管 `/ops/**`（§A/§B）+ §C 那四枚守卫码**（2026-10-19 补）。`/comment/**`、`/menu/**` 等**旧链写口**现读是裸 `CommonResult.failed()`（`UmsMenuController:36/49/69/99`）⇒ **无码可归**，⛔ 把 `CODE: ` 前缀推广到旧链（那是另一件事，要按 §D-3 三处同步）；前端按码归类只覆盖 ops 面即可结案、⛔ 再猜。
+5. 现库/现网「通道未验」的读数纪律（D104-3a）：读数一律标「通道未验」，⛔ 写成「退款成功已实测」。
+
+## E. 数据形状：`null` 与 `[]` 不是一回事（2026-10-19 MO-F4bv 对账批·B-2 定档）
+
+| 形状 | 语义 | 前端处理 | 后端背书（本仓现读） |
+|---|---|---|---|
+| 取体失败 / `data` 为 `null` | **没读到**（不是"没有数据"） | 挂常驻横幅，⛔ 当空列表 | 聚合失败走 `CommonResult.failed("DASHBOARD_AGGREGATION_FAILED: …")`（`OpsDashboardController:158-160`）；服务健康拿不到读数走**单格 UNKNOWN** 而非空清单（同文件 `:292-294`、`:342-344`） |
+| 列表 / 候选下拉 `[]` | 服务端答"**确实没有**" | ⛔ 挂横幅，走表格自身空态 | 全仓现读**未发现**「异常被咽成空数组」的口（`success(Collections.emptyList())` / catch 内返回空集合 两搜皆 0 命中） |
+
+> 🔴 若后续新增口出现「聚合失败被咽成 `[]`」⇒ 必须在此登记并翻转该口的判据（前端现在把 `[]` 当诚实读数）。

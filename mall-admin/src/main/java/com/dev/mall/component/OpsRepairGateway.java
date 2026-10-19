@@ -257,7 +257,10 @@ public class OpsRepairGateway implements ApplicationRunner {
         map.put(ACTION_CLOSE_PAID_ORDER, (planId, executionId, serviceKey, plan) -> {
             Map<String, Object> request = new LinkedHashMap<>();
             request.put("order_id", parseLong(plan.get("order_id_raw")));
-            request.put("expect_status", number(plan.get("expect_status_raw")).intValue());
+            // 🔴 `JSON_UNQUOTE(JSON_EXTRACT(...))` 出来的是**字符串** ⇒ ⛔ 用 `number()`（它做 (Number) 强转，
+            //    对 String 会抛 ClassCastException ⇒ 网关会把明确拒绝误记成 REMOTE_UNKNOWN；IT 首跑即踩到）
+            Long expectStatus = parseLong(plan.get("expect_status_raw"));
+            request.put("expect_status", expectStatus == null ? null : expectStatus.intValue());
             return portalOpsClient.closePaidOrder(serviceKey, request);
         });
         map.put(ACTION_RETURN_COUPON_BY_ORDER, (planId, executionId, serviceKey, plan) -> {
