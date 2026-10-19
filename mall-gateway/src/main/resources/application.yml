@@ -51,7 +51,12 @@ spring:
             # 不注册服务（D43 裁决 3），所以 lb://mall-ai 永远解析不到实例，写上去就是 503。
             # metadata.response-timeout 是 B-F5 要求「显式配置并实测长连接不被掐」的那一格：
             # 不给这一行就吃全局默认（全局没配 = 不设上限），给了它才有一个可证伪的数可以摘掉重跑。
-            # 值按「一轮真流式对话」的最坏时长给（60 s），只挂在这条路由上，不影响其余五条。
+            # 🔴 2026-10-20 按实测改：原值 60000 是"按一轮真流式对话的最坏时长给"，而真跑一条诊断 run
+            #    （`jobs.ops_diagnose --run-id 46`）读到 **全程 118 s（9 次模型往返 74 s）** ⇒ SSE
+            #    `GET /mall-ai/ops/diagnosis/{runId}/events` 这条长连接会在 60 s 被网关掐断、
+            #    而服务端那一轮还要再跑近一分钟（前端只能退回 2 s 轮询兜底，"实时"名存实亡）。
+            #    ⇒ 抬到 **150000**（118 s 实测 + 约 30 s 余量）；仍只挂在这一条路由上。
+            #    ⚠️ 要再动这个数，先重跑一轮真 run 拿新的全程耗时，⛔ 按感觉加。
             - id: mall-ai
               uri: http://127.0.0.1:8000
               predicates:
@@ -59,7 +64,7 @@ spring:
               filters:
                 - StripPrefix=1
               metadata:
-                response-timeout: 60000
+                response-timeout: 150000
                 connect-timeout: 5000
     sentinel:
       eager: true
