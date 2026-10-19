@@ -182,9 +182,11 @@ def _process_hit(rule: Rule, row: dict, portal_query, writer,
 
 
 def run_detection(reader, writer, portal_query, *, stock_anomalies=None,
+                  seckill_mismatches=None,
                   rule_ids: list[str] | None = None, params: dict | None = None,
                   dry_run: bool = False) -> Report:
-    """扫一轮库。`portal_query(order_id, order_sn) -> QueryFact`；`stock_anomalies() -> list[dict]`。"""
+    """扫一轮库。`portal_query(order_id, order_sn) -> QueryFact`；`stock_anomalies() -> list[dict]`；
+    `seckill_mismatches() -> list[dict]`（C2 的 http 取数器，MO-M2d）。"""
     if rule_ids:
         unknown_ids = set(rule_ids) - set(RULES_BY_ID)
         if unknown_ids:
@@ -205,11 +207,12 @@ def run_detection(reader, writer, portal_query, *, stock_anomalies=None,
             continue
         try:
             if rule.source == "http":
-                if stock_anomalies is None:
+                fetcher = {"C1": stock_anomalies, "C2": seckill_mismatches}.get(rule.rule_id)
+                if fetcher is None:
                     rr.status = "failed"
                     rr.note = "未接 http 取数器（admin 面缺席）"
                     continue
-                rows = stock_anomalies()
+                rows = fetcher()
             else:
                 rows = db_ops.scan(reader, rule.sql or "", _rule_params(rule, params))
         except Exception as exc:
@@ -262,6 +265,17 @@ def http_stock_anomalies(http: httpx.Client, admin_base: str, internal_token: st
     return list(body.get("data") or [])
 
 
+def http_seckill_mismatches(http: httpx.Client, admin_base: str, internal_token: str) -> list[dict]:
+    """走只读对账口：`GET /internal/seckill/stock/mismatches`（C2，MO-M2d 新增；⛔ 不重写比对逻辑）。"""
+    resp = http.get(f"{admin_base.rstrip('/')}/internal/seckill/stock/mismatches",
+                    headers={"X-Mall-Internal-Token": internal_token}, timeout=QUERY_TIMEOUT)
+    resp.raise_for_status()
+    body = resp.json()
+    if body.get("code") != 200:
+        raise RuntimeError(f"seckill mismatches 非 200：code={body.get('code')}:{body.get('message')}")
+    return list(body.get("data") or [])
+
+
 # ---------------------------------------------------------------------------
 # CLI（决策 2.2：手动单次）
 # ---------------------------------------------------------------------------
@@ -301,7 +315,14 @@ def main(argv: list[str] | None = None) -> int:
                     raise RuntimeError("未配 mall.ai.admin.base-url ⇒ C1 取数器缺席")
                 return http_stock_anomalies(http, settings.admin_base_url, settings.internal_token)
 
-            report = run_detection(reader, writer, portal_query, stock_anomalies=stock_anomalies,
+            def seckill_mismatches() -> list[dict]:
+                if not settings.admin_base_url:
+                    raise RuntimeError("未配 mall.ai.admin.base-url ⇒ C2 取数器缺席")
+                return http_seckill_mismatches(http, settings.admin_base_url, settings.internal_token)
+
+            report = run_detection(reader, writer, portal_query,
+                                   stock_anomalies=stock_anomalies,
+                                   seckill_mismatches=seckill_mismatches,
                                    rule_ids=args.rule, params=params, dry_run=args.dry_run)
     finally:
         reader.close()

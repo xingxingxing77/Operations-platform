@@ -49,7 +49,7 @@ if running cm-mysql; then
        --single-transaction --routines --triggers --set-gtid-purged=OFF \
        --default-character-set=utf8mb4 --databases mall' 2>/dev/null | gzip > "$DEST/mall-$D.sql.gz"; then
     n=$(docker exec cm-mysql sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql -uroot -N -B -e "select count(*) from information_schema.tables where table_schema=\"mall\""')
-    say "  [OK] mysql  $DEST/mall-$D.sql.gz  $(stat -c %s "$DEST/mall-$D.sql.gz") B  对象数=$n（期望 95）"
+    say "  [OK] mysql  $DEST/mall-$D.sql.gz  $(stat -c %s "$DEST/mall-$D.sql.gz") B  对象数=$n（期望 97）"
     # 🔴 MO-M1f 校准：期望值 85 → **94**（MallOps 的 ops 九表自 MO-M1d 起在册，见 docs/database/schema-changes.md 的 MO-M1 节）。
     # 🔴 2026-10-17 08:1x 校准：94 → **95**。多出的那一枚 = `ops_trade_event`（D104-7b 落库，M9 支付域事件台账表），
     #    出处 = `docs/database/schema-changes.md:587` 那句「改前/改后 information_schema.tables **逐名 diff：只多 ops_trade_event**」
@@ -57,7 +57,9 @@ if running cm-mysql; then
     #      incident_evidence / reconcile_receipt / repair_execution / repair_plan / trade_event）。方向是**多一张在册表**，
     #    不是漏 ⇒ 与下面那条「⛔ 别用假期望掩盖漏表」不冲突：期望值跟着已登记的 DDL 走，每次调都要能指回登记行。
     #    ⛔ 再把期望改回 85/94 去「让备份绿」——那等于用假期望掩盖漏表；这一行的用途就是数对不对。
-    n=$((n+0)); [ "$n" = 95 ] || { say "  [!!] MySQL 对象数不是 95，检查"; fail=$((fail+1)); }
+    # 🔴 2026-10-19 18:4x 校准：95 → **97**。多出的两枚 = `ops_workflow_run` / `ops_workflow_step`
+    #    （M12 跨域工作流两表，D92 第十二轮落库、第十三轮授权，出处 docs/database/schema-changes.md 的 MO-M12wf / MO-M12wf-2 节）。
+    n=$((n+0)); [ "$n" = 97 ] || { say "  [!!] MySQL 对象数不是 97，检查"; fail=$((fail+1)); }
     need_size mysql "$DEST/mall-$D.sql.gz" 20000
   else
     say "  [!!] mysqldump 失败"; fail=$((fail+1))

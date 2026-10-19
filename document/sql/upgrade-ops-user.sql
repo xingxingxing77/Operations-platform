@@ -328,7 +328,12 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-08', "GRANT SELECT ON mall.oms_order_return_apply TO 'ops_reader'@'%'"),
  ('grant', 'G-09', "GRANT SELECT ON mall.pms_sku_stock TO 'ops_reader'@'%'"),
  ('grant', 'G-10', "GRANT SELECT ON mall.pms_es_sync_fail_log TO 'ops_reader'@'%'"),
- ('grant', 'G-11', "GRANT SELECT ON mall.pms_comment_ai_fail_log TO 'ops_reader'@'%'");
+ ('grant', 'G-11', "GRANT SELECT ON mall.pms_comment_ai_fail_log TO 'ops_reader'@'%'"),
+ -- 🔴 MO-M2d（2026-10-19 用户拍板推翻 Q4(乙)）：检测档 C-2/D-3/D-5 补 SQL 所需的三表 SELECT
+ --    （D92 第十四轮；翻案 = REVOKE 这三条，三格规则须同步退回 needs_grant）
+ ('grant', 'G-98', "GRANT SELECT ON mall.sms_coupon_history TO 'ops_reader'@'%'"),
+ ('grant', 'G-99', "GRANT SELECT ON mall.ums_member TO 'ops_reader'@'%'"),
+ ('grant', 'G-100', "GRANT SELECT ON mall.ums_integration_change_history TO 'ops_reader'@'%'");
 
 -- ops_writer = mall-ai 专用（检测/诊断/计划起草；⛔ 无 plan 的 UPDATE、无 execution 任何权限）
 INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES

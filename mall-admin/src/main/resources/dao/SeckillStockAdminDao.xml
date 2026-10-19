@@ -29,6 +29,38 @@
         WHERE r.id = #{seckillGoodsId}
     </select>
 
+    <!--
+      MO-M2d（C-2 检测面）：活动促销（日期窗内 + 上线）的**全部**关联的库存视图。
+      与 selectStockView 同一取数口径（occupied 排已取消单 / sessionLive / TTL），
+      只去掉按 id 过滤 ⇒ 逐行由服务层比对 Redis 余量（Redis 侧不进 SQL）。
+    -->
+    <select id="selectActiveStockViews" resultType="com.dev.mall.dto.SeckillStockView">
+        SELECT r.id                                     seckillGoodsId,
+               r.flash_promotion_session_id             sessionId,
+               r.product_id                            productId,
+               r.flash_promotion_count                 totalStock,
+               IFNULL((SELECT SUM(p.quantity)
+                       FROM oms_seckill_purchase p
+                       WHERE p.session_id = r.flash_promotion_session_id
+                         AND p.product_id = r.product_id
+                         AND p.cancelled = 0), 0)       occupied,
+               (CASE
+                    WHEN pr.id IS NOT NULL AND CURTIME() BETWEEN s.start_time AND s.end_time THEN 1
+                    ELSE 0 END)                         sessionLive,
+               GREATEST(TIME_TO_SEC(s.end_time) - TIME_TO_SEC(CURTIME()) + 1800, 60) ttlSeconds
+        FROM sms_flash_promotion_product_relation r
+                 JOIN sms_flash_promotion_session s ON s.id = r.flash_promotion_session_id
+                 LEFT JOIN sms_flash_promotion pr
+                           ON pr.id = r.flash_promotion_id
+                               AND pr.status = 1
+                               AND pr.start_date &lt;= CURDATE()
+                               AND pr.end_date &gt;= CURDATE()
+        WHERE pr.id IS NOT NULL
+          AND r.flash_promotion_count IS NOT NULL   <!-- 未配置可售量的半成品关系（种子库大量在册）⇒ load() 本就拒绝预热，扫描跳过 -->
+        ORDER BY r.id
+        LIMIT #{limit}
+    </select>
+
     <insert id="insertAudit">
         INSERT INTO oms_seckill_stock_audit (seckill_goods_id, session_id, product_id, operator, mode,
                                              old_value, new_value, create_time)

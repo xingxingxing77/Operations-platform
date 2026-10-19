@@ -44,12 +44,14 @@ FROZEN_RULE_IDS = {
     "D1", "D3", "D5", "D6", "E1", "E2",
 }
 
-#: ops_reader 的授权表清单（M1 · 03 §5 G-01..G-11 的十一张）——
-#: 规则的 SELECT 只能落在这些表上；引用未授权表必须走 needs_grant 而不是硬闯 1142。
+#: ops_reader 的授权表清单（M1 · 03 §5 G-01..G-11 十一张 + MO-M2d 扩授权 G-98/G-99/G-100 三张）
+#: —— 规则的 SELECT 只能落在这些表上；引用未授权表必须走 needs_grant 而不是硬闯 1142。
 GRANTED_TABLES = {
     "ops_incident", "ops_incident_evidence", "ops_diagnosis_run", "ops_fault_injection",
     "oms_order", "oms_order_item", "oms_order_operate_history", "oms_order_return_apply",
     "pms_sku_stock", "pms_es_sync_fail_log", "pms_comment_ai_fail_log",
+    # MO-M2d（2026-10-19 用户拍板推翻 Q4(乙)）：检测档 C-2/D-3/D-5 补 SQL 所需（D92 第十四轮）
+    "sms_coupon_history", "ums_member", "ums_integration_change_history",
 }
 
 VALID_TIERS = {"REUSABLE", "NEEDS-GUARD", "NEEDS-API", "READ-ONLY"}
@@ -120,12 +122,9 @@ def test_registry_fields_complete_and_sql_is_readonly():
 
 def test_needs_grant_and_alias_are_frozen():
     needs_grant = {r.rule_id for r in ops_rules.RULES if r.source == "needs_grant"}
-    # C2/D3/D5：现仓 ops_reader 无 sms_flash_promotion_product_relation / sms_coupon_history /
-    # ums_member 的 SELECT（1142 是 M1 的验收负向）⇒ 只登记、不硬闯。扩授权走 D92 另批。
-    assert needs_grant == {"C2", "D3", "D5"}
-    for rule in ops_rules.RULES:
-        if rule.source == "needs_grant":
-            assert "授权" in rule.impl_ref or "grant" in rule.impl_ref.lower()
+    # 🔴 2026-10-19 MO-M2d（用户拍板推翻 Q4(乙)）：三表 SELECT 已扩（G-98/G-99/G-100，D92 第十四轮）
+    #    ⇒ C2 改走 http 对账口、D3/D5 落 SQL，needs_grant 档清空。翻案 = REVOKE 三条 + 规则退回。
+    assert needs_grant == set()
     aliases = {r.rule_id: r.alias_of for r in ops_rules.RULES if r.source == "alias"}
     assert aliases == {"E2": "A6"}, "E2（取消消息未消费）= A6 扫描兜底，08 E-2 自述经 A-3"
 

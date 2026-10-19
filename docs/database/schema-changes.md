@@ -870,3 +870,21 @@ GRANT UPDATE (status, verify_result, outcome_code, error_code, error_msg, starte
 ```
 
 **✅ 补发完成（09:5x，`cm-mysql` 回到 Up healthy 后第一条命令）**：`docker exec -i cm-mysql mysql -uroot mall < .qoder-tmp/m12wf/grants_93ext.sql` ⇒ **rc=0**；现读 `SHOW GRANTS FOR 'ops_writer'@'%'` 的 step 行 = **9 列**（error_code/error_msg/execution_id/finished_at/outcome_code/plan_id/started_at/status/verify_result），`COLUMN_PRIVILEGES` 计数 **9** ⇒ **两侧差异消除**，本节从「待执行」转 ✅。
+
+## MO-M2d · `ops_reader` 白名单扩三表（纯 GRANT · D92 第十四轮）· 2026-10-19
+
+**为什么要动授权**：检测档 C-2/D-3/D-5 三格在 M3 时登记为 `needs_grant`（Q4(乙) 定案"只登记不硬闯"）；2026-10-19 用户拍板推翻 (乙) ⇒ 补三格规则的 SELECT 授权。C-2 走 http 对账口（`GET /internal/seckill/stock/mismatches`，MO-M2d 新增，Redis↔DB 比对无法用 SQL 表达）**不占授权**；实际需要授权的是 D-3（`sms_coupon_history`）与 D-5（`ums_member` + `ums_integration_change_history`）。
+
+**语句（3 条 GRANT，已应用于本机 dev 库 `mall`）**：
+
+```sql
+GRANT SELECT ON mall.sms_coupon_history TO 'ops_reader'@'%';                 -- G-98
+GRANT SELECT ON mall.ums_member TO 'ops_reader'@'%';                         -- G-99
+GRANT SELECT ON mall.ums_integration_change_history TO 'ops_reader'@'%';     -- G-100
+```
+
+**四步读数**：① 备份 `local-backup.sh` = ok=2 fail=0 skip=3（🔴 skip 的三段 = cm-mongo/minio/es 在本批开工前就未在跑、非本批所停；本批只动 mysql 授权，mysql/nacos 两段成功；🔴 脚本期望值同批校准 95→**97**，多出的两枚 = `ops_workflow_run`/`ops_workflow_step`，出处 MO-M12wf 节）；② 本节 + `upgrade-ops-user.sql` G-98~G-100 + `Plan1/03` §5 三行 = 登记；③ 三条 GRANT 已应用（`SHOW GRANTS FOR 'ops_reader'@'%'` 回读 17 张表级 SELECT）；④ 验证 = `information_schema.table_privileges` 三行在场 + `OpsAccountGuardIT` **9/9**（原 `ums_member` 1142 负向例翻成阳性对照、负向例换 `pms_product`）+ 检测评测 **TP 13 / TN 1 / GAP 0**（原 GAP 3 清零）。
+
+**回滚**：`REVOKE SELECT ON mall.sms_coupon_history, mall.ums_member, mall.ums_integration_change_history FROM 'ops_reader'@'%';`（三条各自独立；回滚后三格规则须同步退回 `needs_grant`，否则检测器 1143）。M1 验收负向例随扩授权从 `ums_member` 换为 `pms_product`（仍是"白名单外业务表 1142"的同一条性质）。
+
+**M1 负向例变更（安全性质的对账）**：原「ops_reader 对 `ums_member` 必须 1142」这条性质随本批**解除**；替代性质 =「对 `pms_product`（及一切未点名表）仍 1142」。三表的 SELECT 是只读、且各格动作档位不变（D-5 仍 READ-ONLY/L3 ⛔ 不自动改分）⇒ 最小暴露原则未破（白名单从 11 张点到 14 张，逐表点名口径照旧）。

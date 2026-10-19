@@ -1,7 +1,10 @@
 package com.dev.mall.dao;
 
+import com.dev.mall.dto.SeckillStockMismatchRow;
 import com.dev.mall.dto.SeckillStockView;
 import org.apache.ibatis.annotations.Param;
+
+import java.util.List;
 
 /**
  * 秒杀库存预热所需的只读/审计 SQL（B4）。
@@ -10,6 +13,12 @@ import org.apache.ibatis.annotations.Param;
 public interface SeckillStockAdminDao {
 
     SeckillStockView selectStockView(@Param("seckillGoodsId") Long seckillGoodsId);
+
+    /**
+     * MO-M2d（C-2 检测面）：促销日期在窗内（{@code pr.status=1 AND start_date<=CURDATE()<=end_date}）
+     * 的**全部**活动关联的库存视图，按 id 升序 —— 逐行再由服务层比对 Redis 余量（Redis 侧不进 SQL）。
+     */
+    List<SeckillStockView> selectActiveStockViews(@Param("limit") int limit);
 
     int insertAudit(@Param("seckillGoodsId") Long seckillGoodsId,
                     @Param("sessionId") Long sessionId,

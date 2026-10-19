@@ -344,8 +344,18 @@ class OpsAccountGuardIT {
         provision();
         assertThat(errorOf("ops_reader", readerPwd, "SELECT COUNT(*) FROM mall.oms_order")).isNull();
         assertThat(errorOf("ops_reader", readerPwd, "SELECT COUNT(*) FROM mall.ops_incident")).isNull();
+        // 🔴 MO-M2d（2026-10-19 用户拍板推翻 §5-Q4(乙)）：三表 SELECT 已扩（G-98/G-99/G-100，D92 第十四轮）
+        //    ⇒ 原负向例 ums_member 翻成**阳性对照**（有授权必须真读得通，⛔ 不拿"没报错"当"权限对"）；
+        //    负向例换仍在外面那张业务表 pms_product。
+        assertThat(errorOf("ops_reader", readerPwd, "SELECT COUNT(*) FROM mall.sms_coupon_history"))
+                .as("MO-M2d 扩授权阳性对照（G-98）").isNull();
         assertThat(errorOf("ops_reader", readerPwd, "SELECT COUNT(*) FROM mall.ums_member"))
-                .as("白名单外的业务表（卡步骤①第一条）").matches("(1142|1143):.*");
+                .as("MO-M2d 扩授权阳性对照（G-99）").isNull();
+        assertThat(errorOf("ops_reader", readerPwd, "SELECT COUNT(*) FROM mall.ums_integration_change_history"))
+                .as("MO-M2d 扩授权阳性对照（G-100）").isNull();
+        assertThat(errorOf("ops_reader", readerPwd, "SELECT COUNT(*) FROM mall.pms_product"))
+                .as("白名单外的业务表（原 ums_member 例随扩授权翻阳，负向换 pms_product）")
+                .matches("(1142|1143):.*");
         assertThat(errorOf("ops_reader", readerPwd, "UPDATE mall.ops_incident SET title='x' WHERE id=1"))
                 .matches("(1142|1143):.*");
     }

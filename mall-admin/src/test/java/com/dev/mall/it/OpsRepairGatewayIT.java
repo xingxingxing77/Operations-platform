@@ -1834,6 +1834,11 @@ class OpsRepairGatewayIT {
         }
 
         @Override
+        public java.util.List<com.dev.mall.dto.SeckillStockMismatchRow> mismatches(int limit) {
+            return java.util.List.of();  // MO-M2d 新接口方法：审计-only 桩不承载 C-2 检测面
+        }
+
+        @Override
         public SeckillStockView preheat(Long seckillGoodsId, Integer expectedRemaining, String operator) {
             return null;
         }

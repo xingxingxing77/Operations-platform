@@ -173,11 +173,12 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         rule_id="C2", domain="C", incident_type="SECKILL_STOCK_MISMATCH", severity=3,
-        object_name="sms_flash_promotion_product_relation", key_field="id", source="needs_grant",
+        object_name="sms_flash_promotion_product_relation", key_field="seckillGoodsId", source="http",
         sql=None, params=(),
-        title_tpl="秒杀库存不一致：关系 {id}",
+        title_tpl="秒杀库存不一致：关联 {seckillGoodsId}（{reason}）",
         tier="REUSABLE", risk_level=1, repairable=True,
-        impl_ref="Plan1/08 C-2；needs_grant：ops_reader 无 sms_flash_promotion_product_relation 的 SELECT 授权（M1 G-01..G-11 清单）",
+        impl_ref="Plan1/08 C-2 + MO-M2d：检测面 = admin 只读对账口 GET /internal/seckill/stock/mismatches"
+                 "（InternalSeckillStockController；Redis↔DB 两侧比对无法用 SQL 表达，照 C-1 的 http 形制）",
     ),
     Rule(
         rule_id="C4", domain="C", incident_type="LOW_STOCK", severity=4,
@@ -207,19 +208,33 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         rule_id="D3", domain="D", incident_type="COUPON_NOT_RETURNED", severity=3,
-        object_name="sms_coupon_history", key_field="id", source="needs_grant",
-        sql=None, params=(),
-        title_tpl="券未回退：核销记录 {id}",
+        object_name="sms_coupon_history", key_field="id", source="sql",
+        sql=(
+            "SELECT h.id, h.member_id, h.coupon_id, h.order_id, h.order_sn"
+            " FROM sms_coupon_history h JOIN oms_order o ON o.id = h.order_id"
+            " WHERE h.use_status = 1 AND o.status = 4"
+            " ORDER BY h.id LIMIT %(batch)s"
+        ),
+        params=("batch",),
+        title_tpl="券未回退：核销记录 {id}（order_sn={order_sn}）",
         tier="REUSABLE", risk_level=1, repairable=True,
-        impl_ref="Plan1/08 D-3；needs_grant：ops_reader 无 sms_coupon_history 的 SELECT 授权（M1 G-01..G-11 清单）",
+        impl_ref="Plan1/08 D-3 + MO-M2d 扩授权 G-98：取消链（会员/超时）都应回退券 ⇒"
+                 " 已核销（use_status=1）而订单已关闭（status=4）= 回退被漏；归还口 return_coupon_by_order 已启用",
     ),
     Rule(
         rule_id="D5", domain="D", incident_type="POINTS_LEDGER_MISSING", severity=3,
-        object_name="ums_member", key_field="id", source="needs_grant",
-        sql=None, params=(),
-        title_tpl="积分账实待对：会员 {id}",
+        object_name="ums_member", key_field="id", source="sql",
+        sql=(
+            "SELECT m.id, m.username, m.integration FROM ums_member m"
+            " WHERE IFNULL(m.integration, 0) <> 0"
+            "   AND NOT EXISTS (SELECT 1 FROM ums_integration_change_history h WHERE h.member_id = m.id)"
+            " ORDER BY m.id LIMIT %(batch)s"
+        ),
+        params=("batch",),
+        title_tpl="积分有值无明细：会员 {id}（integration={integration}）",
         tier="READ-ONLY", risk_level=3, repairable=False,
-        impl_ref="Plan1/08 D-5 + 决策 8.51；needs_grant：ops_reader 无 ums_member 的 SELECT 授权（且 ums_member 的 1142 是 M1 验收负向）",
+        impl_ref="Plan1/08 D-5 + 决策 8.51 + MO-M2d 扩授权 G-99/G-100：明细账零写入者 ⇒"
+                 " 有积分值而无任何明细行 = 账不可追溯（每会员一枚指纹归并；READ-ONLY，⛔ 不自动改分）",
     ),
     Rule(
         rule_id="D6", domain="D", incident_type="RETURN_REFUND_MISMATCH", severity=2,
