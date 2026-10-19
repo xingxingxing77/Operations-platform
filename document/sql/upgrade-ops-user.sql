@@ -431,6 +431,17 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-96', "GRANT SELECT, INSERT, UPDATE ON mall.ops_workflow_run TO 'ops_definer'@'%'"),
  ('grant', 'G-97', "GRANT SELECT, INSERT, UPDATE ON mall.ops_workflow_step TO 'ops_definer'@'%'");
 
+-- 🔴 MO-F4bw3（2026-10-19 真机发现，前端工作流/SSE 验证轮）：两条**运行面读口**缺口。
+--   ① 诊断 SSE（`GET /ops/diagnosis/{runId}/events`）用 `ops_reader` 读 `ops_diagnosis_event`，而 G-01~G-11
+--      没有这张表、G-26 只给了 writer ⇒ 真账号 1142「SELECT command denied」。
+--   ② 工作流 `tick` 复用 `runner.tick`，它用 **writer 连接**读回 run/step 状态，而 G-90/G-91 只给 INSERT、
+--      G-92/G-93 只给列级 UPDATE ⇒ 真账号 tick 回 503 `WORKFLOW_DB_UNAVAILABLE`。
+--   两条都是「权限收紧之后没留合法读口」（与 G-52/G-85/G-87 同族）；只补 SELECT，⛔ 不放开任何写面。
+INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
+ ('grant', 'G-98', "GRANT SELECT ON mall.ops_diagnosis_event TO 'ops_reader'@'%'"),
+ ('grant', 'G-99', "GRANT SELECT ON mall.ops_workflow_run TO 'ops_writer'@'%'"),
+ ('grant', 'G-100', "GRANT SELECT ON mall.ops_workflow_step TO 'ops_writer'@'%'");
+
 -- 角色激活口径（03 §5.2-2 / §7-6）：三枚运行账号⛔ 默认激活任何角色 —— 登录即激活的角色能把"已撤销"的宽泛授权补回来
 INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('sql', 'S-01', "SET DEFAULT ROLE NONE TO 'ops_reader'@'%'"),
