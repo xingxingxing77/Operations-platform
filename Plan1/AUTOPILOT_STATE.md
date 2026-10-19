@@ -34,6 +34,15 @@
 
 ## 3. 最近完成的工作
 
+### MO-A4｜四动作安全验收批·首枚：卡 A-4 reconcile_receive_status 执行件 + 翻 enabled — 状态 **✅ DONE**（2026-10-19 23:4x，提交 `641a8d7b`）
+
+- **领活**：剩余三点之③（四动作安全验收批）首枚，兼立模板。范围 = portal 执行件 + admin 执行器/验证器 + IT 三发制 + live HTTP 档 + 注册表翻面。
+- **落码**（`641a8d7b`，13 文件 +457/−14，零 DDL）：portal `repairReceiveStatus`（CAS = 注册表 lock_rule 逐字 `SET status=3,confirm_status=1,receive_time=NOW() WHERE status=2 AND delete_status=0`；幂等=收货完成态零写入；其余档 409 ORDER_NOT_RECEIVABLE）+ `POST /internal/ops/reconcile/receive-status`（⚠️ 首版路径写漏类前缀 `/reconcile`，live 探针 404 白标签当场抓出改正——教训：新内部口先对类级 `@RequestMapping` 拼全路径再探）；admin `PortalOpsClient#receiveStatus` + 网关执行器（A-4 项）+ 判定集 **R1/R2**（`Readings#orderReceiveState` 独立重算）。
+- **三发制**：`OrderReceiveStatusRepairIT` 4 格——首红=编译级（stash 法）→ 首绿 4/4 → **变异刀1 摘软删预检恰红③ / 刀2 摘幂等短路恰红①**（sha256 `8a028858…` 还原全等）；IT 自伤一笔（receive_time 断言按 Timestamp 强转，驱动器实回 LocalDateTime ⇒ 改断言，非产品码问题）。
+- **live HTTP 档四形状**（真机 portal，收口停净）：匿名 **401** / **200 RECONCILED**（live 单 990401 status 2→3 + receive_time 落库）/ **200 ALREADY_CONSISTENT**（幂等）/ **409 ORDER_NOT_RECEIVABLE**（status=4 单）+ **404 ORDER_NOT_FOUND**。
+- **注册表翻面**：`reconcile_receive_status` **enabled=true**（D104-1 先例：三发制 + 变异 + live HTTP 档即安全验收）；ActionRegistryIT 随翻面同步三格（计数 11→12 / 9→8、11-3 冻结格翻面、`needs_api` 档无住户改判——最后一格现证 11-6 已把 needs_api 清空）；单类 **17/17**；门禁 **655 BUILD SUCCESS**。
+- **剩余三枚**（restore_visibility / refund_status / return_apply）照本枚模板续做，每枚独立成批；🟡 各自的审批链端到端真机读数随首个真实事件补（审批/执行机器已由 MO-PD3b 全链现证，动作无关）。
+
 ### MO-PD3b｜7f-G(乙) 二次迭代 + 端到端 RESOLVED + M5(乙) 勾账 — 状态 **✅ DONE**（2026-10-19 22:5x，提交 `f211506b`）
 
 - **用户令**：「开始做后端剩余的三点」——① M5(乙) 剥键/别名归一 ② 7f-G 端到端 RESOLVED ③ 四动作安全验收。
