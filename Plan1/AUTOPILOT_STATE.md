@@ -34,6 +34,19 @@
 
 ## 3. 最近完成的工作
 
+### MO-M2c｜契约两笔实施（B-4 评价状态 409 + WRITE_FAILED 族名让位）— 状态 **✅ DONE**（2026-10-19 13:0x）
+
+- **上下文**：交班说明任务 3（04 §H 已批、代码未落；B-4 契约 = MO-F4bv 对账批拍）。
+- **第一笔 B-4**（`POST /comment/{id}/status`）：控制器改回 `int count` 语义 —— 0 行 ⇒ 真 **409**（`ResponseEntity`；本口在 `/comment/**`，⛔ 不在 `OpsHttpStatusAdvice` 的 `/ops/` 映射范围，⛔ 不靠 body code 反推）+ `COMMENT_STATUS_NOT_CHANGED`（error-codes §C 预登记码）；成功回 `data=count`。
+  - 🔴 **首跑红 = 真缺口**：「重复置同一状态 ⇒ 0 行」在 Connector/J 缺省 **found-rows** 语义下不成立（值没变的 UPDATE 回 **1**，实测 200）⇒ 按本仓「守卫在 WHERE 里」成例（`markPaidById` 的 `status=0` 闸、`OpsOrderCloseDao` 的 `expectStatus` CAS、`SmsDeleteGuardIT` 的「先查再删会给并发下单留窗口」注释，同款形状）把守卫下推：新建 `PmsCommentStatusDao.updateShowStatusIfChanged`（`WHERE id=? AND (show_status IS NULL OR show_status <> 目标)`；NULL 分支不可省——历史行第一次置 1 也是真变化）⇒ 0 行同时覆盖「id 不存在」与「已是目标值」且**零写**。⛔ 不改驱动配置（`useAffectedRows` 一动，全应用所有 `count>0` 判据的语义都翻面）。
+  - **判据**：`AdminCommentStatusIT` 三发（合法改 ⇒ 200+`data=1`+库真翻 / 不存在 id ⇒ 409+专名码+零写 / 重复置同状态 ⇒ 409+专名码）—— **3/3 绿**；**一刀变异**（摘控制器 `count==0` 分支）⇒ **恰红 2**（两个 409 用例，阳性那条仍绿），按字节还原复绿。
+- **第二笔 WRITE_FAILED 族名让位**：`OpsDiagnosisController` 取消过程 fallthrough（原 `:414`）从 `"WRITE_FAILED：" + resultCode + " " + reason`（族名抢先、语义码要取第二个位置）改为**专名子码顶头** `resultCode + "：" + reason`（缺码回退族码，第一 token 规则仍成立）；抽包内纯函数 `cancelUnmappedResultMessage`。
+  - 🔴 **范围对账（交班称"七处"，现仓不是，如实记）**：`OpsDiagnosisController` 的 FAILED 族消息共 **9 处**（WRITE 5 + READ 4）；「族名顶在专名之前」的债务形状**只 414 一处**（= error-codes.md 第 9 行那笔债的具名落点）；`:384/:389` 是族名+过程散文、其余六处是 §A 表已注册的通用族码（500 含异常摘要）⇒ 按 §D-1「码一旦下发不改字」**保持原样**，前端第一 token 规则对它们本就成立。修完后全族一致，⛔ 不再需要"取第二个位置"的特例。
+  - **判据**：`OpsDiagnosisCancelMessageTest` **5 格**（无容器、进默认门禁；该支真库几乎不可达——已知六码在上游各支已拦截 ⇒ IT 打不到，抽纯函数才钉得住）；**一刀变异**（helper 改回旧形状）⇒ **5 断言全红**（注意：第一刀误把 Python 注释写进 Java ⇒ 编译红，已重做成合法 Java 的断言红），还原复绿。`OpsDiagnosisIT` **14/14** 回归绿。
+- **连带**：`docs/api/error-codes.md` 两行同批更新（§C 的 `COMMENT_STATUS_NOT_CHANGED`：预登记 ⇒ **已实施**（含 found-rows 实现注记）；第 9 行债务行 ⇒ **已修**（含范围对账））。
+- **基线**：Java 门禁 **650 → 655**（+5 全属本批单测；IT 不进默认网、单跑另计：`AdminCommentStatusIT` 3/3、`OpsDiagnosisIT` 14/14）；mall-ai 不动（1088/30）。零 DDL、零现库写、⛔ 未动别的码。
+- 🟡 **交班四件的状态**：任务 1（MO-M12wf-7）/ 任务 2（MO-M2b）/ 任务 3（本批）已交；任务 4（tick-all 接 jobs 心跳，可选）未开 —— 见 §7。
+
 ### MO-M2b｜检测档 B/C/D/E 扩行（评测事实源 10 → 24 行）— 状态 **✅ DONE（3 格 GAP 已登记）**（2026-10-19 12:0x）
 
 - **用户令**：「确认扩行（14 条）」—— 交班说明任务 2 的前置确认（扩 M2 评测事实源）2026-10-19 取得。
@@ -2086,6 +2099,7 @@
 - 🔴 **更正（MO-M5e 2026-10-15 21:0x 补）**：本段③那句「口令从 `.qoder-tmp/m1b/pwd.txt` 注入」**指向不准** —— **现库**四枚 ops 账号口令的真实来源 = **`.qoder-tmp/m1d/ops-passwords.txt`**（M1d 执行段 04:31:57 现场生成，28 位；`m1b/pwd.txt` 是 M1b 临时容器工装、两文件四组值逐一不同，已哈希比对佐证）。凡对**现库**做真账号探针/演练，一律用 m1d 那份（MO-M5e 的 G-85 真人探针即用它一次通过）。
 
 ## 7. 下一项任务（可直接执行）
+- 🟢 **2026-10-19 13:0x（`MO-M2c`）· 契约两笔已交**（详见 §3）：B-4 评价状态口改 count 语义（0 行 ⇒ 真 409 + `COMMENT_STATUS_NOT_CHANGED`，守卫下推 WHERE 绕开 found-rows 语义）+ WRITE_FAILED 族名让位（结果码顶头）；判据 IT 3/3 + 单测 5 格 + 各一刀变异；门禁 **650 → 655**。🔴 **下一件 = 交班任务 4（可选）**：tick-all 循环接进 `jobs/` 心跳（形制照 `OpsRepairGateway` 恢复调度，⛔ 不改 tick 语义）；判据 = 定时器起 ⇒ 活动 run 被推进（租约/fence 三件套照旧）。⛔ 任务 2 遗留的 C-2/D-3/D-5 检测欠账（needs_grant 无 SQL）要动检测器本体 ⇒ 单独成批 + 走 D92 扩授权，未排期。
 - 🟢 **2026-10-19 12:0x（`MO-M2b`）· 评测事实源扩行已交**（详见 §3）：用户确认「扩 M2 评测事实源」⇒ `ops_fault_injection` 10 → **24 行**（B/C/D/E 十四格），检测档判据 TP 10 / TN 1 / GAP 3 / FN 0 / FP 0 + 指纹不串；两处守卫同批更新 + 两刀变异各恰红；门禁 650 不动。🔴 **下一件 = 交班任务 3**（契约两笔：B-4 + WRITE_FAILED 族修债），随后可选任务 4。⛔ C-2/D-3/D-5 三格 GAP（needs_grant 无 SQL）是检测器欠账，要动检测器本体 ⇒ 单独成批 + 走 D92 扩授权。
 - 🟢 **2026-10-19 11:0x（`MO-M12wf-7`）· M12wf 线 HTTP 三口已闭环**（详见 §3 顶）：`POST/GET /ops/workflows` + `GET /ops/workflows/{id}` + `POST /ops/workflows/{id}/tick` 全落，判据 21 格 + 四刀变异，门禁 650 不动；契约面在 `docs/api/ai.md` §29（🔴 ops-api.yaml 加 path 的交班要求被投影门禁判不可行，偏差已登记）。🔴 **下一件 = 交班说明的任务 2/3**（检测档 B/C/D/E 扩行**先问用户一句**「扩 M2 评测事实源」；契约两笔 B-4 + WRITE_FAILED 族修债），任务 4（tick-all 接 jobs 心跳）时间富余再做。⛔ 未问用户不自开任务 2。
 - 🟢 **2026-10-19 08:5x（`MO-F4bv` 对账 + `MO-M12a-3` + `MO-M12b`）**：跨仓九处行号债同步完（含两处「整段挪位/已不可寻」更正）+ 五条契约面落 `04 §H`（v1.21）与 `error-codes §E`；`close_paid_order` 过**组20**安全验收后翻 `enabled: true`（网关 21/21、注册表 17/17、门禁 650）；M12b 拍乙结案。🔴 **下一件**：M12 工作流的**开工判定** —— 前置 G-1 已验收、G-2 已降维，8.48「暂不实现」是唯一闸门；要不要开工、以及按 (a) 复用 execution 加步骤列还是 (b) 新增两表，仍需用户一句话（本线 ⛔ 自选）。- 🟢 **2026-10-19 07:4x（`MO-M12a-2`）· G-1 接线已交**：`close_paid_order` 注册（`enabled=false`/`candidate`）+ `PortalOpsClient#closePaidOrder` + 网关执行器分派 + 验证器判定集 **C1**（`status=4`）+ `ActionRegistryIT` 19→20；门禁 **650** 绿、注册表无容器校验 20 条唯一且 13 项必填齐全。🔴 **两条待办**：① `ActionRegistryIT` 待 Docker 引擎恢复后补跑（本机引擎已停；⛔ 不自启引擎）；② 该动作自己的**安全验收 + 翻 `enabled`**（审批/执行/验证端到端 + 恢复扫描 + 8.13 十条），⛔ 未验收不翻。依据 = `plan/2026-10-19-M12a-已支付订单受控收口写口-施工细化稿.md` §9。

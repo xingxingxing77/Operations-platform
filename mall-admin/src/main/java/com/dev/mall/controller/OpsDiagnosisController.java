@@ -411,10 +411,28 @@ public class OpsDiagnosisController {
                         .header("Location", "/ops/diagnoses/" + runId)
                         .body(CommonResult.success(data));
             }
-            return ResponseEntity.ok(CommonResult.failed("WRITE_FAILED：" + resultCode + " " + reason));
+            return ResponseEntity.ok(CommonResult.failed(cancelUnmappedResultMessage(resultCode, reason)));
         } catch (SQLException e) {
             return ResponseEntity.ok(CommonResult.failed("WRITE_FAILED：" + e.getMessage()));
         }
+    }
+
+    /**
+     * 取消过程返回**未登记结果码**时的消息（{@code CALL ops_request_cancel} 的 fallthrough 支；
+     * 已知六码在上面各支已拦截，走到这里的都是过程契约外的新码/缺码）。
+     *
+     * <p>🔴 待修债修复（{@code docs/api/error-codes.md} 第 9 行 / 04 §H-3：**族名不再顶在专名之前**）：
+     * 过程的结果码就是语义码 ⇒ **顶头**。前端「按 {@code [:：]} 切、第一 token = 机器码」的规则
+     * 由此对全族一致成立，⛔ 不再需要为 WRITE_FAILED 族开「取第二个位置」的特例
+     * （那条特例正是「一码两义」的同族债）。结果码缺失（null/空）时没有专名可用 ⇒ 回退族码
+     * {@code WRITE_FAILED}（第一 token 规则仍成立）；冒号保留全角，与既有一致
+     * （清单已写「全角/半角两种都算」，⛔ 不作为判据）。
+     */
+    static String cancelUnmappedResultMessage(String resultCode, String reason) {
+        String head = (resultCode == null || resultCode.isEmpty()) ? "WRITE_FAILED" : resultCode;
+        String detail = (reason == null || reason.isEmpty())
+                ? "ops_request_cancel 返回未登记结果" : reason;
+        return head + "：" + detail;
     }
 
     // ------------------------------------------------------------------ POST SSE 票

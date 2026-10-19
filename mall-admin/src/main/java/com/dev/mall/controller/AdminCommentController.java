@@ -2,6 +2,7 @@ package com.dev.mall.controller;
 
 import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
+import com.dev.mall.common.api.IErrorCode;
 import com.dev.mall.common.api.ResultCode;
 import com.dev.mall.dto.PmsCommentWithAi;
 import com.dev.mall.service.CommentAiReanalysisService;
@@ -9,6 +10,8 @@ import com.dev.mall.service.PmsCommentService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -53,12 +56,41 @@ public class AdminCommentController {
         return CommonResult.success(commentService.list(productId, showStatus, brandId, pageSize, pageNum));
     }
 
+    /**
+     * 影响 0 行的拒绝码（04 §H-4 · MO-F4bv 对账批已批；码预登记于 {@code docs/api/error-codes.md} §C）。
+     * 两种 0 行共用它：id 不存在 / 重复置同一状态（MySQL 对"值没变"的 UPDATE 记 0 行）。
+     */
+    private static final IErrorCode COMMENT_STATUS_NOT_CHANGED = new IErrorCode() {
+        @Override
+        public long getCode() {
+            return 409;
+        }
+
+        @Override
+        public String getMessage() {
+            return "COMMENT_STATUS_NOT_CHANGED: 这条评价不存在或状态没有变化，请刷新后重试";
+        }
+    };
+
+    /**
+     * 修改评价显示状态：0-&gt;不显示；1-&gt;显示。
+     *
+     * <p>🔴 04 §H-4（2026-10-19 MO-F4bv 对账批已批，代码本批实施）：回 {@code int count}，
+     * {@code count == 0} ⇒ **409 + {@code COMMENT_STATUS_NOT_CHANGED}**（error-codes §C 预登记）——
+     * 改前是「影响行数不回、id 不存在也 200」，前端只能按「200 即改成功」处理。
+     * 本口在 {@code /comment/**}（⛔ 不在 {@code OpsHttpStatusAdvice} 的 {@code /ops/} 映射范围）
+     * ⇒ 真 409 由 {@link ResponseEntity} 直接给，⛔ 不靠 body code 反推。
+     */
     @Operation(summary = "修改评价显示状态：0->不显示；1->显示")
     @RequestMapping(value = "/{id}/status", method = RequestMethod.POST)
     @ResponseBody
-    public CommonResult updateStatus(@PathVariable Long id, @RequestParam Integer showStatus) {
-        commentService.updateShowStatus(id, showStatus);
-        return CommonResult.success(null);
+    public ResponseEntity<CommonResult<?>> updateStatus(@PathVariable Long id, @RequestParam Integer showStatus) {
+        int count = commentService.updateShowStatus(id, showStatus);
+        if (count == 0) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(CommonResult.failed(COMMENT_STATUS_NOT_CHANGED));
+        }
+        return ResponseEntity.ok(CommonResult.success(count));
     }
 
     /**

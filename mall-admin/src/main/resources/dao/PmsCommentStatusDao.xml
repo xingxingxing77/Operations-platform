@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.dev.mall.dao.PmsCommentStatusDao">
+
+    <!--
+      评价显示状态的带守卫写入（04 §H-4；Dao 注释有完整缘由，⛔ 别删守卫图省事）。
+      🔴 两个 0 行源共用这一条 WHERE：id 不存在（匹配不到）/ 已是目标值（show_status <> 失败）
+         —— 上层 AdminCommentController.updateStatus 对 count==0 一律回 409 +
+         COMMENT_STATUS_NOT_CHANGED（error-codes.md §C 预登记）。
+      🔴 show_status 可为 NULL（种子行有）：NULL <> 1 是三值里的 NULL（不成立）⇒ 必须显式
+         IS NULL 分支，否则历史行"第一次置 1"会被误判成 0 行而 409。
+    -->
+    <update id="updateShowStatusIfChanged">
+        UPDATE pms_comment
+        SET show_status = #{showStatus}
+        WHERE id = #{id}
+          AND (show_status IS NULL OR show_status &lt;&gt; #{showStatus})
+    </update>
+</mapper>

@@ -3,9 +3,8 @@ package com.dev.mall.service.impl;
 import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.dao.PmsCommentAiAspectDao;
 import com.dev.mall.dao.PmsCommentAiListDao;
+import com.dev.mall.dao.PmsCommentStatusDao;
 import com.dev.mall.dto.PmsCommentWithAi;
-import com.dev.mall.mapper.PmsCommentMapper;
-import com.dev.mall.model.PmsComment;
 import com.dev.mall.service.PmsCommentService;
 import com.github.pagehelper.PageHelper;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,13 +21,13 @@ import java.util.Map;
 public class PmsCommentServiceImpl implements PmsCommentService {
 
     @Autowired
-    private PmsCommentMapper commentMapper;
-
-    @Autowired
     private PmsCommentAiAspectDao commentAiAspectDao;
 
     @Autowired
     private PmsCommentAiListDao commentAiListDao;
+
+    @Autowired
+    private PmsCommentStatusDao commentStatusDao;
 
     @Override
     public CommonPage<PmsCommentWithAi> list(Long productId, Integer showStatus, Integer pageSize, Integer pageNum) {
@@ -48,10 +47,10 @@ public class PmsCommentServiceImpl implements PmsCommentService {
 
     @Override
     public int updateShowStatus(Long id, Integer showStatus) {
-        PmsComment comment = new PmsComment();
-        comment.setId(id);
-        comment.setShowStatus(showStatus);
-        return commentMapper.updateByPrimaryKeySelective(comment);
+        // 🔴 04 §H-4（MO-M2c）：改走带守卫的 DAO —— MBG 那条 updateByPrimaryKeySelective 在
+        //    Connector/J 的 found-rows 语义下对「重复置同一状态」回 1（不是 0），契约的
+        //    「count==0 ⇒ 409」第二发会永远不成立。守卫在 WHERE 里（见 PmsCommentStatusDao 注释）。
+        return commentStatusDao.updateShowStatusIfChanged(id, showStatus);
     }
 
     @Override

@@ -6,7 +6,7 @@
 > **码在哪一层**（按接口而定，前端按此取，⛔ 猜）：
 > 1. **`CommonResult.message` 的前缀** = `CODE: 人读中文`（多数 ops 拒绝；HTTP 状态码 = body `code`，见 WO-4）；
 >    🔴 **2026-10-19 对账补充（MO-F4bv）**：现值有**两种冒号** —— 半角 `": "`（`AiMarketingController:59`、`AiTicketController:54`、`OpsDashboardController:159`）与**全角 `"："`**（`OpsDiagnosisController:175/288/303/348/414/416/451`）⇒ **两种都算**，前端按 `[:：]` 切（⛔ 只按 `": "` 切，那 7 处会切不到）；
->    🔴 **`WRITE_FAILED：` 那族后面还跟一枚专名子码**（`OpsDiagnosisController:414` = `"WRITE_FAILED：" + resultCode + " " + reason`，`resultCode` ∈ `CONFLICT / REFUSED_TERMINAL / NO_SUCH_RUN`，判于同文件 `:395-405`）⇒ 语义码取**第二个位置**那枚，`WRITE_FAILED` 只作族名；
+>    ✅ **`WRITE_FAILED：` 族名顶在专名之前 —— 已修（2026-10-19 MO-M2c）**：原 `OpsDiagnosisController:414` = `"WRITE_FAILED：" + resultCode + " " + reason`（族名抢先、语义码要取第二个位置）⇒ 改为**专名子码顶头**（`resultCode + "：" + reason`；结果码缺失时回退族码 `WRITE_FAILED`，第一 token 规则仍成立）。修法 = 包内纯函数 `OpsDiagnosisController.cancelUnmappedResultMessage`（该支在真库几乎不可达 ⇒ IT 打不到，用无容器单测 `OpsDiagnosisCancelMessageTest` 5 格钉住 + 一刀变异 5 红）。🔴 **范围说明（对账用）**：本债的形状（族名 + 专名子码）在全仓只此一处；同文件其余 FAILED 族消息（`:175/:288/:303/:348/:416/:451` 及 `:384/:389`）是 §A 表已注册的通用族码（500 含异常摘要/过程散文），按 §D-1「码一旦下发不改字」**保持原样**，前端第一 token 规则对它们本就成立；
 >    🔴 **`OpsRepairPlanController` 那族 `message` = 纯机器码、没有中文**（`:634` = `new CodeResult<>(outcome.code, outcome.resultCode, data)`，`CodeResult` 定义于同文件 `:925`），同一枚码**又**在 `data.result_code`（`:626`）出现一次 ⇒ 前端按 §A 的建议措辞表念，⛔ 从 message 里找中文；
 > 2. **`data.result_code`** = 执行/预检的结果码（`OPS_EXECUTION_ACCEPTED` / `RECONCILED` / `ALREADY_PAID_OTHER` / `NOT_EFFECTIVE` / `INCONCLUSIVE`）；
 > 3. **`data[].disabled_reason_code`** = 动作目录里「为什么没启用」的专属码（本批新增，见 §B）；
@@ -63,7 +63,7 @@
 | `PMS_SKU_NOT_IN_PRODUCT` | SKU 不属于该商品 | 这个 SKU 不属于该商品 | `message` 前缀（`PmsSkuStockServiceImpl`） |
 | `PMS_SKU_DELETE_LOCKED` | SKU 有在途锁定库存，禁止删除 | 这个 SKU 还有在途订单占着库存，不能删 | `message` 前缀 |
 | `PMS_SKU_DELETE_LEDGER_ANOMALY` | SKU 账面异常（负锁定等），本入口不删 | 这个 SKU 账面异常，已交只读对账，不再从这里删 | `message` 前缀 |
-| `COMMENT_STATUS_NOT_CHANGED` | 评价显示状态未变（`updateShowStatus` 影响 0 行） | 这条评价不存在或状态没有变化，请刷新后重试 | **预登记**（2026-10-19 §H-4 已批契约；代码待实施：`AdminCommentController:59-62` 现读无条件 `success(null)`） |
+| `COMMENT_STATUS_NOT_CHANGED` | 评价显示状态未变（`updateShowStatus` 影响 0 行） | 这条评价不存在或状态没有变化，请刷新后重试 | **已实施**（2026-10-19 MO-M2c）：`AdminCommentController.updateStatus` 回 `int count`、0 行 ⇒ 真 **409**（`ResponseEntity`，本口在 `/comment/**` ⛔ 不在 OpsHttpStatusAdvice 范围）；判据 `AdminCommentStatusIT` 三发（合法改 200+count=1 / 不存在 id 409+零写 / 重复置同状态 409）+ 一刀变异。🔴 实现注记： Connector/J 缺省 found-rows 语义下"值没变"的 UPDATE 回 1 不回 0 ⇒ 守卫下推 WHERE（`PmsCommentStatusDao.updateShowStatusIfChanged`，`show_status IS NULL OR show_status <> 目标`），⛔ 不改驱动配置（`useAffectedRows` 一动全应用的 count>0 判据都翻面） |
 
 > 退款/退货的**执行**拒绝统一走动作层（§B）与 `OPS_*` 族（§A）；`AlipayRefundChannel` / `LocalStubRefundChannel` 里的「通道未验」是**读数标注**（日志/验证结论），⛔ 不是拒绝码；前端要机器判定「通道未验」，读动作目录的 `disabled_reason_code`。
 
