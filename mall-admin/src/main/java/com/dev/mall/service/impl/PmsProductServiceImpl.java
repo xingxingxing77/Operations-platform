@@ -282,7 +282,7 @@ public class PmsProductServiceImpl implements PmsProductService {
      * 现在是一行一次点名调 {@code DELETE /sku/delete/{pid}/{skuId}}（前端 `src/views/pms/product/components/ProductAttrDetail.vue:475`，摘行按身份不按旧下标 `:478-479`），
      * 逐行删完 ⇒ 保存时带着空数组提交 ⇒ {@code []} 这一档<b>仍可达</b>，⛔ 摘掉；
      * 属性值那一类仍是"merge 前置空"的形状（`src/views/pms/product/components/ProductAttrDetail.vue:415-433`，置空那一行是 `:416`），
-     * 且该页提交的是从 {@code GET /product/updateInfo/{id}} 拿回的<b>全量对象本体</b>（`src/views/pms/product/components/ProductDetail.vue:87` 读、`:134` 写 —— 前端仓批78 起原 `:124` 已下移，2026-10-19 现读 :134）
+     * 且该页提交的是从 {@code GET /product/updateInfo/{id}} 拿回的<b>全量对象本体</b>（`src/views/pms/product/components/ProductDetail.vue:96` 读、`:143` 写 —— 前端仓批78 起原 `:124` 已下移，2026-10-19 现读 :143）
      * ⇒ 正常保存永远带着这七把键，收窄只挡住"第三方/脚本少提交键"这一种形状。
      *
      * <p>⚪ 没有一并改的：{@code create()} 同样是多表裸写序列而无事务（新建中途失败会留下半件商品），
