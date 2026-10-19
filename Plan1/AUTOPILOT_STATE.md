@@ -34,6 +34,14 @@
 
 ## 3. 最近完成的工作
 
+### MO-M12wf-8｜工作流恢复扫描守护（tick-all 接进心跳，交班任务 4）— 状态 **✅ DONE**（2026-10-19 18:1x）
+
+- **落码**：`mall-ai/jobs/ops_workflow_daemon.py` —— 把 tick-all 的循环接进心跳（`python -m jobs.ops_workflow_daemon`，DSN 走 `MALL_OPS_*`）。**形制逐条照 mall-admin `OpsRepairGateway` 的恢复调度**：单线程固定间隔（Java 的 `scheduleWithFixedDelay` ⇒ daemon 线程 `while + Event.wait`，wait 可被停止事件唤醒）/ 首轮立即（delay=0）/ 每轮异常隔离（`scanSafely` 同款，一轮抛 ⛔ 不死循环）/ 优雅停（SIGINT/SIGTERM ⇒ 置停止事件）/ 间隔下限 30 s（`max(30, N)` 抽成纯函数 `effective_interval` 才钉得住）。**租约/fence 三件套照旧**：先取活动 run 快照再逐个 `claim_for_recovery`（条件领取，被抢/租约未过期 ⇒ 跳过）⇒ `runner.tick`（**语义原样**，⛔ 不改）⇒ `park_run` 交回（fence ⛔ 不清）。
+- 🔴 **首跑红 = 真缺陷（死循环，如实记）**：初版 sweep 写成"claim 到空为止"的滚动领取 —— 但 **park 会清租约**，同一个 run 被立即重新领取 ⇒ 死循环（实测一次性库 run 的 fence 被刷到 **27947**、进程撞超时被 SIGTERM、清理代码没跑留下 7 行残留 run）。修法 = 先取活动 run **快照**再逐个 claim（与 CLI tick-all 同一取集）⇒ 每轮每 run 至多一次；park 清租约后要到**下一轮**心跳才再被推进（这正是恢复扫描的本意）。
+- **判据**：`tests/test_ops_workflow_daemon.py` **10 格** = 零服务 9（间隔下限钳制 5 参数化 + 主循环真的用钳制值（spy event 记 `wait` 超时）/ 首轮立即 + 异常隔离 / 停止即退 / worker_id 带 pid）+ 真库档 1（定时器起 ⇒ S2 起计划、步 WAITING_APPROVAL、plan_id 在位；**三件套照旧**：fence 领取 +1、park 后 run 回 RUNNING、租约清空、fence 不清）。**一刀变异**（摘 park）⇒ **恰红 1**（三件套那条），还原复绿。
+- **基线**：mall-ai 默认档 **1088 → 1097** / 31 skipped（+9 零服务 +1 真库档 skip）；真库档全量 1120 passed（8 红 = 既有例程缺口，与本批无关，见 MO-M2b 的 stash 实证）。Java 门禁不动（655）。零 DDL、零现库写。
+- 🟡 **交班四件全部状态**：任务 1（MO-M12wf-7）/ 2（MO-M2b）/ 3（MO-M2c）/ 4（本批）已交；C-2/D-3/D-5 检测欠账（needs_grant 无 SQL）与 admin 侧工作流代理口仍待排期（见 §7）。
+
 ### MO-M2c｜契约两笔实施（B-4 评价状态 409 + WRITE_FAILED 族名让位）— 状态 **✅ DONE**（2026-10-19 13:0x）
 
 - **上下文**：交班说明任务 3（04 §H 已批、代码未落；B-4 契约 = MO-F4bv 对账批拍）。
@@ -2099,6 +2107,7 @@
 - 🔴 **更正（MO-M5e 2026-10-15 21:0x 补）**：本段③那句「口令从 `.qoder-tmp/m1b/pwd.txt` 注入」**指向不准** —— **现库**四枚 ops 账号口令的真实来源 = **`.qoder-tmp/m1d/ops-passwords.txt`**（M1d 执行段 04:31:57 现场生成，28 位；`m1b/pwd.txt` 是 M1b 临时容器工装、两文件四组值逐一不同，已哈希比对佐证）。凡对**现库**做真账号探针/演练，一律用 m1d 那份（MO-M5e 的 G-85 真人探针即用它一次通过）。
 
 ## 7. 下一项任务（可直接执行）
+- 🟢 **2026-10-19 18:1x（`MO-M12wf-8`）· 交班四件全部交齐**（详见 §3）：恢复扫描守护 `jobs/ops_workflow_daemon.py` 落地（形制照 OpsRepairGateway：单线程固定间隔/首轮立即/异常隔离/优雅停/间隔下限 30s；claim→tick→park 三件套照旧），首跑死循环（park 清租约 ⇒ 同 run 立即重领）已修成快照驱动；判据 10 格 + 一刀变异恰红 1；mall-ai 1097/31。🔴 **本棒四件（任务 1~4）全部 DONE，无自带下一件**。🟡 待排期两件（都需用户一句话）：① C-2/D-3/D-5 检测欠账（needs_grant 无 SQL，要动检测器本体 + D92 扩授权）；② admin 侧工作流代理口（Sa-Token + Feign，带 `OpsWorkflowController` 才能进 ops-api.yaml 投影门禁）。
 - 🟢 **2026-10-19 13:0x（`MO-M2c`）· 契约两笔已交**（详见 §3）：B-4 评价状态口改 count 语义（0 行 ⇒ 真 409 + `COMMENT_STATUS_NOT_CHANGED`，守卫下推 WHERE 绕开 found-rows 语义）+ WRITE_FAILED 族名让位（结果码顶头）；判据 IT 3/3 + 单测 5 格 + 各一刀变异；门禁 **650 → 655**。🔴 **下一件 = 交班任务 4（可选）**：tick-all 循环接进 `jobs/` 心跳（形制照 `OpsRepairGateway` 恢复调度，⛔ 不改 tick 语义）；判据 = 定时器起 ⇒ 活动 run 被推进（租约/fence 三件套照旧）。⛔ 任务 2 遗留的 C-2/D-3/D-5 检测欠账（needs_grant 无 SQL）要动检测器本体 ⇒ 单独成批 + 走 D92 扩授权，未排期。
 - 🟢 **2026-10-19 12:0x（`MO-M2b`）· 评测事实源扩行已交**（详见 §3）：用户确认「扩 M2 评测事实源」⇒ `ops_fault_injection` 10 → **24 行**（B/C/D/E 十四格），检测档判据 TP 10 / TN 1 / GAP 3 / FN 0 / FP 0 + 指纹不串；两处守卫同批更新 + 两刀变异各恰红；门禁 650 不动。🔴 **下一件 = 交班任务 3**（契约两笔：B-4 + WRITE_FAILED 族修债），随后可选任务 4。⛔ C-2/D-3/D-5 三格 GAP（needs_grant 无 SQL）是检测器欠账，要动检测器本体 ⇒ 单独成批 + 走 D92 扩授权。
 - 🟢 **2026-10-19 11:0x（`MO-M12wf-7`）· M12wf 线 HTTP 三口已闭环**（详见 §3 顶）：`POST/GET /ops/workflows` + `GET /ops/workflows/{id}` + `POST /ops/workflows/{id}/tick` 全落，判据 21 格 + 四刀变异，门禁 650 不动；契约面在 `docs/api/ai.md` §29（🔴 ops-api.yaml 加 path 的交班要求被投影门禁判不可行，偏差已登记）。🔴 **下一件 = 交班说明的任务 2/3**（检测档 B/C/D/E 扩行**先问用户一句**「扩 M2 评测事实源」；契约两笔 B-4 + WRITE_FAILED 族修债），任务 4（tick-all 接 jobs 心跳）时间富余再做。⛔ 未问用户不自开任务 2。
