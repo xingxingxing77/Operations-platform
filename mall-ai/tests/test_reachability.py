@@ -62,6 +62,9 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
 #    现阶段只被 `tests/test_ops_workflow.py` 引用 —— 落库读写与编排循环（下一子批）才会接线；
 #    删除条件 = 编排器接进 `jobs/` 或 `app.main` 之后（接线即删；删早/没删都会红）。
     'app.ops_workflow': ('批MO-M12wf-3', '工作流状态机纯逻辑层：编排器落库/接线后删'),
+# 🔴 2026-10-19 MO-M12wf-4 登记（MallOps 线）：run/step 的**落库层**（列白名单 + 租约/fence 条件写）。
+#    真库档判据只经由 `tests/test_ops_workflow_store.py`；编排循环（`jobs/` 或 CLI）接线后删本键。
+    'app.ops_workflow_store': ('批MO-M12wf-4', '工作流落库层（列白名单 + 条件写）：编排循环接线后删'),
 }
 
 
