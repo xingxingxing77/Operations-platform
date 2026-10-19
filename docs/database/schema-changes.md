@@ -869,6 +869,4 @@ REVOKE UPDATE (status, verify_result, outcome_code, error_code, error_msg, start
 GRANT UPDATE (status, verify_result, outcome_code, error_code, error_msg, started_at, finished_at, plan_id, execution_id) ON mall.ops_workflow_step TO 'ops_writer'@'%';
 ```
 
-**⚠️ 现库状态**：执行时 `cm-mysql` 已被用户停掉（09:3x Exited 0）⇒ **两条语句未发**，现库 `ops_writer` 仍是 7 列旧授权；脚本（账本）已是 9 列 ⇒ **两侧暂有差异**，录在本节防后来人误判。补发前置 = `cm-mysql` 在位，然后：
-`docker exec -i -e MYSQL_PWD=… cm-mysql mysql -uroot mall < .qoder-tmp/m12wf/grants_93ext.sql`
-验证 = `SHOW GRANTS FOR 'ops_writer'@'%'` 的 step 行含 9 列。
+**✅ 补发完成（09:5x，`cm-mysql` 回到 Up healthy 后第一条命令）**：`docker exec -i cm-mysql mysql -uroot mall < .qoder-tmp/m12wf/grants_93ext.sql` ⇒ **rc=0**；现读 `SHOW GRANTS FOR 'ops_writer'@'%'` 的 step 行 = **9 列**（error_code/error_msg/execution_id/finished_at/outcome_code/plan_id/started_at/status/verify_result），`COLUMN_PRIVILEGES` 计数 **9** ⇒ **两侧差异消除**，本节从「待执行」转 ✅。
