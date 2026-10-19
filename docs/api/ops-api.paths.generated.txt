@@ -29,3 +29,7 @@ POST /ops/repair-plans/{planId}/approve
 POST /ops/repair-plans/{planId}/execute
 POST /ops/repair-plans/{planId}/precheck
 POST /ops/repair-plans/{planId}/reject
+GET /ops/workflows
+POST /ops/workflows
+GET /ops/workflows/{runId}
+POST /ops/workflows/{runId}/tick

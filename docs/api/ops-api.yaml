@@ -751,3 +751,85 @@ paths:
             错误体（CommonResult 包装；🔴 WO-4 起 **HTTP 状态码 = body code**，受理 202 带 Location）：range 非法 code=400 + DASHBOARD_RANGE_INVALID；
             distWindow 非法 code=400 + DASHBOARD_DIST_WINDOW_INVALID；聚合本身失败 code=500 + DASHBOARD_AGGREGATION_FAILED
             （⛔ 回全 0 空壳，那会把「读不到」念成「0 起事件」）
+
+  /ops/workflows:
+    post:
+      tags: [workflows]
+      summary: 建跨域工作流 run（202 + Location；代理 mall-ai）
+      description: |
+        MO-M12wf-9（拍板件②）。前端（Sa-Token）→ mall-admin `OpsWorkflowController` 纯转发 →
+        mall-ai `POST /ops/workflows`（服务轨：`X-Mall-Internal-Token` + `X-Mall-Actor: admin:{loginId}`，
+        actor 只从 Sa-Token 会话取、⛔ 请求体自报）。body = {incident_id, order_id, scenario?, step_params?}。
+        守卫/裁决全部在 mall-ai 侧（场景未登记 400 / incident 不存在 404 / 一 incident 一活动 run 409 /
+        DB 不可用 503），本口**原样透传**状态码与信封，⛔ 不吞错。
+      x-mallops-batch: MO-M12wf-9
+      x-mallops-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [incident_id, order_id]
+              properties:
+                incident_id: { type: integer }
+                order_id: { type: integer }
+                scenario: { type: string, default: "cancel_paid_partially_shipped_order" }
+                step_params: { type: object }
+      responses:
+        '202':
+          description: "已受理；Location = /ops/workflows/{run_id}；data = {run_id, run_no, scenario, total_steps, actor}"
+        '400': { description: "场景未登记 / step_params 形状错（透传 mall-ai 40001）" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: "incident 不存在（透传 40400）" }
+        '409': { description: "同一 incident 已有活动 run（透传 40900）" }
+        '503': { description: "工作流库不可用（透传 50301）" }
+    get:
+      tags: [workflows]
+      summary: 列工作流 run（只读）
+      x-mallops-batch: MO-M12wf-9
+      x-mallops-status: implemented
+      responses:
+        '200': { description: "data = {runs: [run 投影…]}（id 倒序）" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503': { description: "工作流库不可用（透传 50301）" }
+
+  /ops/workflows/{runId}:
+    get:
+      tags: [workflows]
+      summary: 工作流详情（run + steps，只读）
+      x-mallops-batch: MO-M12wf-9
+      x-mallops-status: implemented
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: "data = {run: {...}, steps: [...]}" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: "run 不存在（透传 40400）" }
+        '503': { description: "工作流库不可用（透传 50301）" }
+
+  /ops/workflows/{runId}/tick:
+    post:
+      tags: [workflows]
+      summary: 推进一步（代理 mall-ai 编排循环；⛔ 不新增执行语义）
+      description: |
+        body 可省或 {step_params}。行为与幂等口径同 mall-ai 侧（kind 词表冻结；未启用动作
+        fail-closed ⇒ ACTION_DISABLED；缺参数 ⇒ PARAMS_MISSING 零写）。
+      x-mallops-batch: MO-M12wf-9
+      x-mallops-status: implemented
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                step_params: { type: object }
+      responses:
+        '200': { description: "data = {run_id, kind, step_no, detail, actor}" }
+        '400': { description: "step_params 形状错（透传 40001）" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: "run 不存在（透传 40400）" }
+        '503': { description: "工作流库不可用（透传 50301）" }

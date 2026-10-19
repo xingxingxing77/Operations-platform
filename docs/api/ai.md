@@ -1157,6 +1157,6 @@ MO-M12wf-3~6 已全绿，本批只做 HTTP 接线）。**三 path 四操作**：
 - 🔴 **一 incident 一活动 run**：建 run 前用 ops_reader 查 incident 存在 + 无 `status IN (1,2)` 的活动 run（03 §3.11「由编排层在读时判」的**人工入口落点**；CLI `jobs/ops_workflow.py create` 是低层过程入口、不做这道门）。
 - ⚠️ **形状注记**：鉴权在处理器内（与 `POST /ops/diagnose` 同形）⇒ 匿名 + **合法体** ⇒ 401；匿名 + 畸形体 ⇒ 422（pydantic 先跑）。本面是内网口，端点存在性非秘密，按此形制。
 
-🟢 **判据**：`mall-ai/tests/test_ops_workflow_routes.py` —— 零服务档 **18 格**（契约形状 / 四口缺票 401 / 坏票 401 / 404 / 场景 400 / 参数形状 400 / 身份只从会话取 / DB 不可用 503）+ 真库档 **3 格**（`MALL_OPS_TEST_MYSQL` 指向一次性容器；incident 不存在 404 / 建后步全 PENDING 双对账 / tick 后 ACTION_DISABLED 且零 plan 行 / 反复 tick 幂等）。**四刀变异各恰红**（未登录门 / incident 门 / Location / actor），字节还原后复绿。
+🟢 **判据**：`mall-ai/tests/test_ops_workflow_routes.py` —— 零服务档 **21 格**（契约形状 / 四口缺票 401 / 坏票 401 / 404 / 场景 400 / 参数形状 400 / 身份只从会话取 / DB 不可用 503 / **双轨 3 格：服务轨（内网令牌+可信 actor 头，MO-M12wf-9）/ 缺 actor 回退 svc:admin-proxy / 错令牌不回退票通道**）+ 真库档 **3 格**（`MALL_OPS_TEST_MYSQL` 指向一次性容器；incident 不存在 404 / 建后步全 PENDING 双对账 / tick 后 ACTION_DISABLED 且零 plan 行 / 反复 tick 幂等）。**四刀变异各恰红**（未登录门 / incident 门 / Location / actor），字节还原后复绿。
 
 🔴 **契约面落点说明（与交班说明的一处偏差，如实记）**：交班说明要求把三 path 加进 `docs/api/ops-api.yaml`，但该文件被**活门禁** `OpsApiProjectionGateTest.yamlPathsMatchControllerMappings`（mall-admin，跑在默认 `mvn -o test` 里）与 **mall-admin 控制器映射双向钉死** —— 无控制器的 path 加进去即破门禁（实测：加完门禁 650 → 1 红）。三 path 由 **mall-ai 承载**（`app/routes_ops.py`），按本仓既有形制（§28 的 `/ops/diagnose`、SSE 两口同样只在 ai.md 记、不进 ops-api.yaml）改记本文件 §1 表 + 本节。若将来要 admin 侧代理口（Sa-Token + Feign 转调），那是**另一批**（带 `OpsWorkflowController` + 控制器映射自然进 ops-api.yaml + 守卫重生成快照）。

@@ -34,6 +34,15 @@
 
 ## 3. 最近完成的工作
 
+### MO-M12wf-9｜admin 工作流代理口（拍板件② · 前端走 Sa-Token 网关面）— 状态 **✅ DONE**（2026-10-19 19:3x）
+
+- **用户令**：拍板件②（本会话发现的 ops-api.yaml 投影门禁冲突的正解——**带控制器才能进 yaml 投影**）。
+- **mall-ai 侧（双轨鉴权）**：`routes_ops` 工作流口的会话解析改双轨——① 服务轨 = `X-Mall-Internal-Token` 有效 ⇒ 免票，actor 取 `X-Mall-Actor` 头（**仅令牌有效时采信**；缺头回退 `svc:admin-proxy`）；② 人工轨 = 一次性票（原样）。🔴 fail-closed：令牌在场但错 ⇒ 401，**⛔ 不许落回票通道绕行**（判据钉死：错令牌+好票 也是 401）。
+- **mall-admin 侧（代理口）**：`OpsWorkflowController`（`/ops/workflows` 四口，Sa-Token 登录面）+ `MallAiOpsClient`（JDK HttpClient 转发——**为什么不用 Feign**：建 run 的 202+`Location` 头要原样转发，Feign 解码模型拿不到头）。actor = `admin:{loginId}` 随 `X-Mall-Actor` 头走；状态码/Location/信封**原样透传**（⛔ 不吞错、⛔ 不改写裁决）。
+- **判据**：`OpsWorkflowProxyIT` **4/4**（真 HttpServer 桩扮 mall-ai：建 run 透传 202+Location+actor=Sa-Token 会话且压过请求体自报 / 匿名 401 桩零请求 / 404/409 原样透传 / list-detail-tick 路径与 step_params 原样）；mall-ai 双轨 **3 格**；**一刀变异**（actor 改常量）⇒ 建 run 那发红、还原复绿。投影门禁：yaml 三 path + `OpsWorkflowController` 四映射 ⇒ **快照重生成后 2/2 绿**（新增一次性工装 `RegenerateSnapshot` 跑 `generate()`）。
+- **基线**：Java 门禁 **655** 不回退（IT 不进默认网，单跑另计）；mall-ai **1097 → 1100**/31（+3 双轨格）。零 DDL、零现库写。
+- 🟡 交班件剩余：③ 7f-G(乙)/Q12(a) 提示词迭代（要重跑两档评测 + 真模型预算）——见 §7。
+
 ### MO-M2d｜检测欠账 C-2/D-3/D-5 清零（拍板件① · D92 第十四轮扩授权）— 状态 **✅ DONE**（2026-10-19 19:0x）
 
 - **用户令**：「先拍板那三件，然后做剩下的全部内容」⇒ 三件闸门按可行路径全开；本批是第①件（推翻 §5-Q4(乙)，Q4 行已记翻案）。

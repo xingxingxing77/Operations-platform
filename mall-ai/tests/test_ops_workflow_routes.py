@@ -27,7 +27,7 @@ import pytest
 import app.routes_ops as routes_ops
 from app import db_ops, ops_workflow as wf
 from app import ops_workflow_runner as runner
-from conftest import GOOD_TICKET, SESSION_ID
+from conftest import GOOD_TICKET, INTERNAL_TOKEN, SESSION_ID
 
 TEST_URL_ENV = "MALL_OPS_TEST_MYSQL"
 
@@ -93,12 +93,15 @@ class _FakeGateway:
         return runner.TickOutcome(runner.TICK_ACTION_DISABLED, 1, "假件：S1 未启用")
 
 
-async def _req(app, method: str, path: str, *, ticket=GOOD_TICKET, json_body=None):
-    """走真 ASGI 一发，返回 (status, json_body|None, headers)。"""
-    headers = {} if ticket is None else {"X-AI-Ticket": ticket}
+async def _req(app, method: str, path: str, *, ticket=GOOD_TICKET, json_body=None,
+               headers=None):
+    """走真 ASGI 一发，返回 (status, json_body|None, headers)。headers 可叠加自定义头。"""
+    h = {} if ticket is None else {"X-AI-Ticket": ticket}
+    if headers:
+        h.update(headers)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://ai.invalid") as c:
-        r = await c.request(method, path, headers=headers, json=json_body)
+        r = await c.request(method, path, headers=h, json=json_body)
         try:
             body = r.json()
         except Exception:  # noqa: BLE001 —— 空体/非 JSON 一律 None，由调用方断状态码
@@ -210,6 +213,40 @@ async def test_missing_ticket_is_401_on_every_endpoint(build_app, method, path, 
 async def test_invalid_ticket_is_401(build_app):
     app = _app_with(build_app, _FakeGateway(), valid=False)
     status, _, _ = await _req(app, "POST", "/ops/workflows",
+                              json_body={"incident_id": 88, "order_id": 1024})
+    assert status == 401
+
+
+# ② bis 服务轨（MO-M12wf-9：mall-admin 代理口转发）--------------------------------
+
+async def test_internal_token_service_track_with_trusted_actor_header(build_app):
+    """服务轨：内网令牌有效 ⇒ 免票；actor 取 X-Mall-Actor 头（仅令牌有效时采信）。"""
+    gate = _FakeGateway()
+    app = _app_with(build_app, gate)
+    status, body, _ = await _req(app, "POST", "/ops/workflows",
+                                 ticket=None,
+                                 headers={"X-Mall-Internal-Token": INTERNAL_TOKEN,
+                                          "X-Mall-Actor": "admin:123"},
+                                 json_body={"incident_id": 88, "order_id": 1024})
+    assert status == 202
+    assert body["data"]["actor"] == "admin:123", "服务轨 actor = 转发的会话身份"
+
+
+async def test_internal_token_without_actor_header_defaults_to_service_actor(build_app):
+    app = _app_with(build_app, _FakeGateway())
+    status, body, _ = await _req(app, "POST", "/ops/workflows", ticket=None,
+                                 headers={"X-Mall-Internal-Token": INTERNAL_TOKEN},
+                                 json_body={"incident_id": 88, "order_id": 1024})
+    assert status == 202
+    assert body["data"]["actor"] == "svc:admin-proxy"
+
+
+async def test_invalid_internal_token_is_401_even_with_a_valid_ticket(build_app):
+    """fail-closed：令牌在场但错 ⇒ 401，⛔ 不许落回票通道绕行（有票也救不了）。"""
+    gate = _FakeGateway()
+    app = _app_with(build_app, gate, valid=True)
+    status, _, _ = await _req(app, "POST", "/ops/workflows", ticket=GOOD_TICKET,
+                              headers={"X-Mall-Internal-Token": INTERNAL_TOKEN + "-wrong"},
                               json_body={"incident_id": 88, "order_id": 1024})
     assert status == 401
 

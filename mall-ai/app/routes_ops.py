@@ -418,15 +418,26 @@ def _workflow_gateway(request: Request):
 
 
 async def _resolve_workflow_session(request: Request, trace_id: str):
-    """运营会话 = 一次性票（`X-AI-Ticket`；mall-ai 侧唯一的登录态）。
+    """运营会话解析（**双轨**）：① 服务轨 = 内网令牌（mall-admin 工作流代理口转发，MO-M12wf-9）；
+    ② 人工轨 = 一次性票（`X-AI-Ticket`；mall-ai 侧唯一的直接登录态）。
 
     返回 `(grant, None)`；被拒/通道断返回 `(None, JSONResponse)`。
-    🔴 actor 只从这里取（`grant.session_id`）——⛔ 请求体自报身份一律忽略（H-4 同族纪律）。
+    🔴 actor 两轨都有可信来源：服务轨取 `X-Mall-Actor` 头（**仅在内网令牌有效时采信**，
+    ⛔ 无令牌时该头不读——伪造请求体/头的"自报身份"一律无效）；人工轨取票的 `sessionId`。
     ⚠️ 形状注记：鉴权在处理器内（与 `/ops/diagnose` 同形）⇒ 匿名 + **合法体** ⇒ 401；
        匿名 + 畸形体 ⇒ 422（pydantic 先跑）。本面是内网口，端点存在性非秘密，按此形制。
     """
-    from app.main import _reject_ticket
-    from app.ticket import PortalUnreachable, TicketRejected, resolve_ticket
+    from app.main import _internal_token_matches, _reject_ticket
+    from app.ticket import Grant, PortalUnreachable, TicketRejected, resolve_ticket
+
+    got_token = request.headers.get("X-Mall-Internal-Token")
+    if got_token:
+        # 服务轨：令牌在场 ⇒ 必须匹配（fail-closed，⛔ 令牌错了不许落回票通道绕行）
+        if not _internal_token_matches(got_token, request.app.state.settings.internal_token):
+            LOGGER.warning("trace_id=%s 工作流口：内网令牌不匹配 ⇒ 401", trace_id)
+            return None, _reject_ticket("internal-token-mismatch", trace_id)
+        actor = request.headers.get("X-Mall-Actor") or "svc:admin-proxy"
+        return Grant(member_id=0, session_id=actor, scope=("ops",), expires_in=0), None
 
     settings = request.app.state.settings
     try:
