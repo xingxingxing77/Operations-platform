@@ -148,6 +148,36 @@ class ContainerSmokeIT {
     }
 
     /**
+     * 🔴 MO-M12wf（2026-10-19）：M12 工作流两表进**共享夹具**后的点名断言（形制照 `ops_trade_event` 那半）。
+     * 两半各有牙：上半在裸 8.0 容器里真灌 `upgrade-ops-tables.sql` 并逐项点名形状（唯一键/字符序）；
+     * 下半钉共享清单必须含这份脚本 —— 摘掉那条 ⇒ 全部 IT 的表数断言（91→93 / 93→95）跟着红。
+     */
+    @Test
+    void workflowTablesBuildAndAreHookedIntoSharedFixture() throws Exception {
+        assertThat(MYSQL.isRunning()).isTrue();
+        try (Connection c = driverConnect(); Statement s = c.createStatement()) {
+            executeScript(s, readSql("upgrade-ops-tables.sql"));
+            assertThat(hasTable(s, "ops_workflow_run")).as("ops_workflow_run 应存在（03 §3.11）").isTrue();
+            assertThat(hasTable(s, "ops_workflow_step")).as("ops_workflow_step 应存在（03 §3.12）").isTrue();
+            assertThat(countOf(s, "SELECT COUNT(*) FROM information_schema.statistics"
+                    + " WHERE table_schema = DATABASE() AND table_name = 'ops_workflow_run'"
+                    + " AND index_name = 'uk_ops_wf_run_no' AND non_unique = 0"))
+                    .as("运行号唯一键 uk_ops_wf_run_no").isEqualTo(1);
+            // 注意 statistics 是「一索引一列一行」⇒ 数索引要 DISTINCT（uk_ops_wf_step 是两列 ⇒ 2 行）
+            assertThat(countOf(s, "SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics"
+                    + " WHERE table_schema = DATABASE() AND table_name = 'ops_workflow_step'"
+                    + " AND index_name IN ('uk_ops_wf_step', 'uk_ops_wf_step_idem') AND non_unique = 0"))
+                    .as("步骤账两个唯一键（run+step / 幂等键）").isEqualTo(2);
+            assertThat(countOf(s, "SELECT COUNT(*) FROM information_schema.columns"
+                    + " WHERE table_schema = DATABASE() AND table_name IN ('ops_workflow_run','ops_workflow_step')"
+                    + " AND collation_name IS NOT NULL AND collation_name <> 'utf8mb4_unicode_ci'"))
+                    .as("两表字符串列必须一律 utf8mb4_unicode_ci（与其余 ops 表同字符序）").isZero();
+        }
+        assertThat(MallMysqlContainer.SCHEMA_SCRIPTS).as("共享夹具必须点名 ops DDL 这份脚本")
+                .contains("upgrade-ops-tables.sql");
+    }
+
+    /**
      * 整脚本一次发出去，靠服务端解析语句边界。
      * 不按 ';' 自己切是因为 dump 里的 INSERT 值中含分号（商品描述），朴素切分会把语句切坏。
      */

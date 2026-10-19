@@ -807,3 +807,26 @@ DELIMITER ;
 - **真账号判据（卡行判据；口令走临时 defaults 文件，用完删）**：`CURRENT_USER()` = `ops_writer_admin@%`；**阳性** `SELECT id FROM mall.oms_order WHERE order_sn='202610080101000014'` ⇒ **285**；**反向** `SELECT member_username …` ⇒ **1143**（for column）；**写** `UPDATE …` ⇒ **1142**（for table）；既有 `SELECT COUNT(*) FROM ops_incident` ⇒ 0（旧授权未回退）。
 - **现库变异（同批两发，回落用登记的 R-68/G-87）**：`REVOKE SELECT (id, order_sn) …` ⇒ 同一阳性查询 **1142**；`GRANT SELECT (id, order_sn) …` ⇒ **285**。
 - 三格全 ✅ ⇒ 临时件：`mo-d104priv-verify` 已 `docker rm -f`；`.qoder-tmp/d104priv/` 留档（备份/执行 stdout/四发 IT 日志/比对脚本）；`H:\mall-cloud-backup\daily\2026-10-17\` 按 14 天保留。
+
+## MO-M12wf · M12 跨域工作流两表 `ops_workflow_run` + `ops_workflow_step`（新表 · DDL · D92 第十二轮）· 2026-10-19
+
+**为什么要动库**：决策 8.48 拍 **(b)**（新增两表，⛔ 不动 `ops_repair_execution` 的 `uk_ops_exec_plan`）⇒ M12 工作流的 run/step 需要持久化载体；表结构真源 = `Plan1/03` §3.11/§3.12（本批新写）。
+
+**语句（零 ALTER、零 DROP、零 MODIFY；两处 `CREATE TABLE IF NOT EXISTS`）**：`document/sql/upgrade-ops-tables.sql` 尾部 §3.11/§3.12 —— 追加进**既有** ops DDL 文件（共享夹具两份脚本都点名它，⛔ 不新增第三个文件）。
+
+**授权面（同批写进 `document/sql/upgrade-ops-user.sql` 账本）**：`ops_reader` 两表 SELECT；`ops_writer` 两表 INSERT + 步表 7 列 / run 表 7 列列级 UPDATE；`ops_writer_admin` 两表 SELECT；`ops_definer` ALL；**⛔ 任何账号无 DELETE**（步骤账只增不删）。
+
+**回滚段**：`DROP TABLE ops_workflow_step, ops_workflow_run;`（先进后出；两表无外键、无既有数据 ⇒ 回滚无损）。
+
+**执行读数（D92 四步，2026-10-19 08:3x~08:4x）**
+- 步① 备份：`bash document/sh/local-backup.sh` **08:37 exit 0**（成功 **5** / 失败 0 / **跳过 0**；mysql `mall-2026-10-19.sql.gz` **102,748 B** / 对象数 **95=95**）—— 改前回滚点。`cm-mongo`/`cm-minio`/`cm-es` 为取完整备份由本会话起点，收口时停净。
+- 步② 本登记**先于执行**书写（08:38），随后发；只动本机 `cm-mysql` 的 `mall`。
+- 步③ 执行：`docker exec -i cm-mysql mysql -uroot --comments mall < .qoder-tmp/m12wf/ddl.sql` ⇒ **rc=0**，`ERROR` 行 **0**。
+  - ⚠️ **首次发曾 1064**（`.qoder-tmp` 里那份切片把 §3.10 注释从中间截断）—— 该次 `rc≠0` 且**零 DDL 生效**（表数仍 10），改用「按整行起点切片」后重发成功；记在这里免得后来人以为发过一次成功。
+  - 执行后 `ops\_%` 现读 = **12**；两表在 `information_schema.tables` 中均 `TABLE_ROWS=0`、`ENGINE=InnoDB`、`COLLATION=utf8mb4_unicode_ci`。
+- 步④ 两栏验证：
+  - **结构栏**：`OpsSchemaGuardIT`（清单 12 表 + `id/create_time/update_time` 计数 12 + `ON UPDATE` 计数 12）、`OpsAccountGuardIT`（12）、`OpsRoutineBehaviorIT`（12）**三枚全绿 63/63**；`ContainerSmokeIT#workflowTablesBuildAndAreHookedIntoSharedFixture` **1/1**（裸 8.0 容器真灌 DDL：两表存在、`uk_ops_wf_run_no` 1 枚、步骤账 2 枚唯一键、字符串列全 `utf8mb4_unicode_ci`）。
+  - **内容栏**：起一次性容器 `mo-m12wf-verify` 还原步①那份 dump（**93 张基表**），与现库（**95 张**）逐表 `COUNT(*)` + `CHECKSUM TABLE` 比对 ⇒ **新增恰为 `ops_workflow_run` / `ops_workflow_step` 两张、缺失 0、93 张共有表读数不一致 0** ⇒ `CONTENT_VERDICT PASS`。红线复核：`pms_sku_stock` **98=85/-24**、**102=99/-8** 逐字节在位。比对产物 `.qoder-tmp/m12wf/sums_{now,old}.txt`。
+    - ⚠️ 工装小坑（记下来）：比对脚本前两版把路径写成 `/tmp/...` 与 `/h/mall-cloud-backup/...` —— **Windows Python 不认 MSYS 路径**（bash 认），两次都是「数据取到了、写文件失败」；改仓库相对路径后一次过。
+  - 三格全 ✅ ⇒ 临时件：`mo-m12wf-verify` 已 `docker rm -f`；`H://mall-cloud-backup//daily//2026-10-19//` 按 14 天保留（**本轮不删**）；`cm-mongo`/`cm-minio`/`cm-es` 为取完整备份由本会话起点，收口停净。
+  - 🟡 **本批未含**：两表的**授权面**（`upgrade-ops-user.sql` 账本 8 条 GRANT）—— 该脚本 §2/§5 自带 65 行对照表与「无意外授权」判据，同批改要连改三处口径，估 40~60 min；且**现无任何代码写这两张表**（编排器未落）⇒ 授权归下一子批 `MO-M12wf-2`，届时一并跑 `OpsAccountGuardIT` 的授权矩阵判据。

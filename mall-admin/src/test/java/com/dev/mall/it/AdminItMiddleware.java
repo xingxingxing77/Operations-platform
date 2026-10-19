@@ -82,7 +82,7 @@ final class AdminItMiddleware {
      * 🔴 MO-M1 加 ops 九表 ⇒ <b>92</b>；🔴 M9-fixtures 加 `ops_trade_event` ⇒ <b>93</b>。
      * <strong>别"顺手统一"成一个数</strong>：三个模块各自灌什么不一样，把三处改成同一个数就是拿断言去迁就当假设定。
      */
-    private static final int EXPECTED_TABLES = 93;
+    private static final int EXPECTED_TABLES = 95;   // MO-M12wf：+ ops_workflow_run / ops_workflow_step
 
     private static volatile boolean started;
 

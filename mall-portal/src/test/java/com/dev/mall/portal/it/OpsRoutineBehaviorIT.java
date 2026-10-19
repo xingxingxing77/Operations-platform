@@ -148,7 +148,7 @@ class OpsRoutineBehaviorIT {
                     // 排空多结果集（与共享夹具同一条处理）
                 }
             }
-            assertThat(tableCount(s, "ops_%")).as("ops 十表在位（真源=%s；M9-fixtures 起含 ops_trade_event）", TABLE_SCRIPT).isEqualTo(10);
+            assertThat(tableCount(s, "ops_%")).as("ops 十二表在位（真源=%s；MO-M12wf 起含 ops_trade_event + 工作流两表）", TABLE_SCRIPT).isEqualTo(12);
         }
     }
 

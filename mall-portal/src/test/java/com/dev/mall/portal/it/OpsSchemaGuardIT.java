@@ -41,7 +41,7 @@ class OpsSchemaGuardIT {
     private static final List<String> OPS_TABLES = List.of(
             "ops_incident", "ops_incident_evidence", "ops_diagnosis_run", "ops_repair_plan",
             "ops_repair_execution", "ops_audit_event", "ops_fault_injection", "ops_diagnosis_event",
-            "ops_reconcile_receipt", "ops_trade_event");
+            "ops_reconcile_receipt", "ops_trade_event", "ops_workflow_run", "ops_workflow_step");
 
     /** 取一条标量读数；读不到就抛，⛔ 让调用方拿 null 去"等于零"地假绿。 */
     private static String one(String sql) {
@@ -78,21 +78,22 @@ class OpsSchemaGuardIT {
     void tenTablesExistWithCommonColumns() {
         String names = one("SELECT GROUP_CONCAT(table_name ORDER BY table_name) FROM information_schema.tables"
                 + " WHERE table_schema = DATABASE() AND table_name LIKE 'ops\\_%'");
-        assertThat(names).as("03 §3.1-3.10 的十表清单").isEqualTo(String.join(",",
+        assertThat(names).as("03 §3.1-3.12 的十二表清单").isEqualTo(String.join(",",
                 List.of("ops_audit_event", "ops_diagnosis_event", "ops_diagnosis_run", "ops_fault_injection",
                         "ops_incident", "ops_incident_evidence", "ops_reconcile_receipt",
-                        "ops_repair_execution", "ops_repair_plan", "ops_trade_event")));
+                        "ops_repair_execution", "ops_repair_plan", "ops_trade_event",
+                        "ops_workflow_run", "ops_workflow_step")));
 
         // 公共列补齐（03 §3 片段省略不写 ⇒ 施工脚本必须显式加，漏了这里就红）
         assertThat(count("SELECT COUNT(*) FROM (SELECT table_name FROM information_schema.columns"
                 + " WHERE table_schema = DATABASE() AND table_name LIKE 'ops\\_%'"
                 + " AND column_name IN ('id','create_time','update_time')"
                 + " GROUP BY table_name HAVING COUNT(DISTINCT column_name) = 3) t"))
-                .as("十表都要有 id/create_time/update_time").isEqualTo(10);
+                .as("十二表都要有 id/create_time/update_time").isEqualTo(12);
 
         assertThat(count("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE()"
                 + " AND table_name LIKE 'ops\\_%' AND column_name = 'update_time'"
-                + " AND extra LIKE '%on update CURRENT_TIMESTAMP%'")).isEqualTo(10);
+                + " AND extra LIKE '%on update CURRENT_TIMESTAMP%'")).isEqualTo(12);
     }
 
     @Test

@@ -77,8 +77,9 @@ final class MallMysqlContainer {
     /** T0 实测读数：MySQL 5.7 的 dump + 若干 upgrade 灌进 mysql:8.0 = 78 张表；🔴 批76 加 T-56 那张表 ⇒ **79**；
      *  🔴 批142 加 T-53 那张表（抽出来的建表段夹具）⇒ **80**；🔴 批200 加批165 失败账那张表 ⇒ **81**；
      *  🔴 MO-M1 加 MallOps 的 ops 九表 ⇒ **90**（`OpsSchemaGuardIT` 逐表点名核对形状）；
-     *  🔴 M9-fixtures 加 `ops_trade_event` ⇒ **91**（十表口径，守卫三处计数 9→10 同批）。 */
-    private static final int EXPECTED_TABLES = 91;
+     *  🔴 M9-fixtures 加 `ops_trade_event` ⇒ **91**（十表口径，守卫三处计数 9→10 同批）。
+     *  🔴 MO-M12wf（2026-10-19）加 `ops_workflow_run` / `ops_workflow_step` ⇒ **93**（十二表口径，守卫三处计数 10→12 同批）。 */
+    private static final int EXPECTED_TABLES = 93;
 
     private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
             .withDatabaseName("mall_it")

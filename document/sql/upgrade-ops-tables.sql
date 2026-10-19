@@ -1,5 +1,5 @@
 -- =====================================================================
--- upgrade-ops-tables.sql — MallOps Autopilot 底座：ops 九表（阶段1 / 卡 M1）
+-- upgrade-ops-tables.sql — MallOps Autopilot 底座：ops 九表（阶段1 / 卡 M1）+ §3.11/§3.12 工作流两表（M12 / 8.48(b)，2026-10-19）
 --
 -- 逐字来源 = 仓内计划 `Plan1/03-数据库设计文档.md` §3.1-3.9（v1.18 十五轮定稿）。
 -- 与参考层的两处刻意差异，都是 §3 开头自己规定的施工口径：
@@ -7,7 +7,8 @@
 --   ② `CREATE TABLE IF NOT EXISTS` —— 结构逐字不变，只为 D92 重跑与 IT 夹具灌入的幂等
 --      （同 `upgrade-es-sync-fail.sql` / `upgrade-comment-ai-fail.sql` 的夹具纪律：整份零 `DROP TABLE`）。
 -- 回滚（逆序，登记在 docs/database/schema-changes.md）：
---   DROP TABLE ops_reconcile_receipt, ops_diagnosis_event, ops_fault_injection, ops_audit_event,
+--   DROP TABLE ops_workflow_step, ops_workflow_run,     -- ← 2026-10-19 追加（先进后出：先删步骤账再删运行）
+--              ops_reconcile_receipt, ops_diagnosis_event, ops_fault_injection, ops_audit_event,
 --              ops_repair_execution, ops_repair_plan, ops_diagnosis_run, ops_incident_evidence, ops_incident;
 -- ⛔ 不改本文件里的任何结构 = 卡 M1「本卡禁做」第 3 条；要改先改 03 §3 再来这儿同步。
 -- =====================================================================
@@ -258,3 +259,57 @@ CREATE TABLE IF NOT EXISTS `ops_reconcile_receipt` (
   KEY `idx_ops_receipt_order` (`order_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='portal 侧修复回执（与订单 CAS 同一本地事务提交；区分「本次修复已提交」与「他方完成」的权威凭据）';
+
+-- ----------------------------
+-- 3.11 ops_workflow_run — 跨域工作流运行（M12 / 决策 8.48 (b)，2026-10-19）
+-- ----------------------------
+-- 一条订单 × 一个场景 = 一个 run；S1~S6 六步在 run 下顺序推进。
+-- 🔴 一个 run 不承载任何业务写：每步仍走自己的注册动作与审批（⛔ 工作流层不代放行）。
+CREATE TABLE IF NOT EXISTS `ops_workflow_run` (
+  `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `run_no` VARCHAR(40) NOT NULL COMMENT 'WF-{yyyyMMdd}-{8 位 Crockford}',
+  `incident_id` BIGINT UNSIGNED NOT NULL COMMENT '事件主键（逻辑外键，⛔ 不建 FK：与既有九表同形）',
+  `order_id` BIGINT UNSIGNED NOT NULL COMMENT '工作流目标订单（全步骤同一目标）',
+  `scenario` VARCHAR(64) NOT NULL COMMENT '场景码，如 cancel_paid_partially_shipped_order',
+  `status` TINYINT NOT NULL DEFAULT 1 COMMENT '1 RUNNING / 2 STEP_VERIFYING / 4 DONE / 5 BLOCKED（转人工） / 6 CANCELLED',
+  `current_step` TINYINT NOT NULL DEFAULT 0 COMMENT '已推进到的步号（0 = 未开始）',
+  `total_steps` TINYINT NOT NULL COMMENT '本场景步数（S1~S6 = 6）',
+  `outcome_code` VARCHAR(32) NULL COMMENT 'ALL_STEPS_VERIFIED / BLOCKED_AT_STEP / CANCELLED_BY_HUMAN',
+  `recovery_owner` VARCHAR(64) NULL COMMENT '恢复扫描持有者（租约）',
+  `recovery_lease_until` DATETIME NULL COMMENT '租约到期',
+  `fence` INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '所有权令牌：每次领取 +1；状态/恢复更新须条件更新并带 fence',
+  `finished_at` DATETIME NULL,
+  UNIQUE KEY `uk_ops_wf_run_no` (`run_no`),
+  KEY `idx_ops_wf_run_incident` (`incident_id`),
+  KEY `idx_ops_wf_run_active` (`status`, `recovery_lease_until`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='跨域工作流运行（M12；一 run = 一条订单的一个场景；⛔ 不承载业务写）';
+
+-- ----------------------------
+-- 3.12 ops_workflow_step — 工作流步骤账（每步一行 = 可恢复的最小单位）
+-- ----------------------------
+CREATE TABLE IF NOT EXISTS `ops_workflow_step` (
+  `id` BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `run_id` BIGINT UNSIGNED NOT NULL COMMENT 'ops_workflow_run.id',
+  `step_no` TINYINT NOT NULL COMMENT 'S1=1 … S6=6（与 M12 纸面稿的步骤契约一致）',
+  `action_id` VARCHAR(64) NOT NULL COMMENT '该步钉的注册动作名（⛔ 凭空造动作）',
+  `plan_id` BIGINT UNSIGNED NULL COMMENT '该步落到哪个计划（一步一计划）',
+  `execution_id` BIGINT UNSIGNED NULL COMMENT '该步的执行记录（复用 ops_repair_execution）',
+  `idempotency_key` VARCHAR(128) NOT NULL COMMENT '{run_no}:{step_no}:{注册表 scope}',
+  `status` TINYINT NOT NULL DEFAULT 1 COMMENT '1 PENDING / 2 RUNNING / 3 WAITING_APPROVAL / 4 VERIFIED / 5 FAILED / 6 ESCALATED / 7 SKIPPED',
+  `precheck_result` JSON NULL,
+  `verify_result` JSON NULL COMMENT '步级独立验证读数：{invariant_id, pass, actual}[]',
+  `outcome_code` VARCHAR(32) NULL,
+  `error_code` VARCHAR(32) NULL,
+  `error_msg` VARCHAR(500) NULL,
+  `started_at` DATETIME NULL,
+  `finished_at` DATETIME NULL,
+  UNIQUE KEY `uk_ops_wf_step` (`run_id`, `step_no`),
+  UNIQUE KEY `uk_ops_wf_step_idem` (`idempotency_key`),
+  KEY `idx_ops_wf_step_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='工作流步骤账（M12；每步一行；生效判据只读权威业务事实）';

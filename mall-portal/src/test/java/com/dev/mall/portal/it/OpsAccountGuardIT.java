@@ -319,7 +319,7 @@ class OpsAccountGuardIT {
     void objectsAndAccountsMatchTheLedgerAfterScript() {
         provision();
         assertThat(count("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='mall' AND TABLE_NAME LIKE 'ops\\_%'"))
-                .as("十表（M9-fixtures 起：ops 九表 + ops_trade_event）").isEqualTo(10);
+                .as("十二表（MO-M12wf 起：ops 九表 + ops_trade_event + 工作流两表）").isEqualTo(12);
         assertThat(one("SELECT GROUP_CONCAT(ROUTINE_NAME ORDER BY ROUTINE_NAME)"
                 + " FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"
                 + " AND ROUTINE_NAME IN ('ops_lock_execution_auth','ops_approve_plan','ops_plan_transition',"
