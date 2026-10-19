@@ -88,6 +88,14 @@ public interface PortalOrderDao {
                                  @Param("expectCurrent") Integer expectCurrent);
 
     /**
+     * MO-A4（{@code reconcile_receive_status} 执行件）：收货修复的单行 CAS（注册表 lock_rule 逐字同源，
+     * 谓词与 M11 工单 11-3 的会员侧条件更新同一形状）。
+     *
+     * <p>返回 0 行 = 并发已抢或状态不符（订单已不是「已发货」）⇒ 调用方按 409 拒，⛔ 不当成功。
+     */
+    int casRepairReceiveStatus(@Param("orderId") Long orderId);
+
+    /**
      * MO-D104-3b（逐单库存偏差复算口）的**唯一一条读**：这单的账面行 + 订单自身的状态两列。
      *
      * <p>{@code FROM oms_order LEFT JOIN oms_order_item} —— 🔴 驱动表是订单不是行，所以：

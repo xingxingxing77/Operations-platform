@@ -150,6 +150,11 @@ class OpsRepairVerifierTest {
         public java.util.List<Long> orderItemSkus(long orderId) {
             return java.util.List.of();   // 本件判据不涉 C-3 判定集；满足接口形状即可
         }
+
+        @Override
+        public java.util.Map<String, Object> orderReceiveState(long orderId) {
+            return null;   // 本件判据不涉 A-4 判定集；满足接口形状即可
+        }
     }
 
     private OpsRepairVerifier.Result run(Fake f) {

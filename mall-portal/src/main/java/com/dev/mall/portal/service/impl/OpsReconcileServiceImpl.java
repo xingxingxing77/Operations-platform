@@ -533,6 +533,64 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         return out;
     }
 
+    /**
+     * MO-A4（卡 A-4 执行件）：收货状态修复。
+     *
+     * <p>与会员侧 {@code confirmReceiveOrder}（11-3）同一把 CAS 谓词，差别只有三件：① 身份 =
+     * `/internal/**` 内部门（不取会员上下文，⛔ 无「不能确认他人订单」判定——受控执行面本就无会员主体）；
+     * ② 幂等口径 = 「已是收货完成态」零写入（重入落 {@code ALREADY_CONSISTENT}）；③ 状态机其余档
+     * （0/1/4/5…）不猜 ⇒ 409 {@code ORDER_NOT_RECEIVABLE}。
+     */
+    @Override
+    public com.dev.mall.portal.service.OpsReconcileService.ReceiveStatusOutcome repairReceiveStatus(Long orderId) {
+        if (orderId == null) {
+            throw new Rejected(409, "PRECONDITION_FAILED", List.of("ORDER_ID_REQUIRED"), "缺 order_id");
+        }
+        if (orderId < 1) {
+            throw new Rejected(409, "PRECONDITION_FAILED", List.of("ORDER_ID_INVALID"), "order_id 必须 >= 1：" + orderId);
+        }
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT status, confirm_status, receive_time, IFNULL(delete_status, 0) AS delete_status"
+                        + " FROM oms_order WHERE id = ?", orderId);
+        if (rows.isEmpty()) {
+            throw new Rejected(404, "ORDER_NOT_FOUND", List.of("ORDER_NOT_FOUND"), "订单不存在：" + orderId);
+        }
+        Map<String, Object> o = rows.get(0);
+        int status = intVal(o.get("status"));
+        int confirmStatus = intVal(o.get("confirm_status"));
+        Object receiveTime = o.get("receive_time");
+        if (intVal(o.get("delete_status")) == 1) {
+            throw new Rejected(409, "SOFT_DELETED", List.of("SOFT_DELETED"), "订单已软删：" + orderId);
+        }
+        com.dev.mall.portal.service.OpsReconcileService.ReceiveStatusOutcome out =
+                new com.dev.mall.portal.service.OpsReconcileService.ReceiveStatusOutcome();
+        out.orderId = orderId;
+        out.statusBefore = status;
+        out.receiveTime = receiveTime == null ? null : String.valueOf(receiveTime);
+        if (status == 3 && confirmStatus == 1 && receiveTime != null) {
+            out.result = "ALREADY_CONSISTENT";
+            out.outcomeCode = out.result;
+            out.updatedRows = 0;
+            return out;
+        }
+        if (status != 2) {
+            throw new Rejected(409, "ORDER_NOT_RECEIVABLE", List.of("ORDER_NOT_RECEIVABLE"),
+                    "订单非「已发货」（status=" + status + "），收货修复只认 status=2");
+        }
+        int updated = portalOrderDao.casRepairReceiveStatus(orderId);
+        if (updated == 0) {
+            throw new Rejected(409, "CONCURRENT_STATE_CHANGE", List.of("CAS_ZERO_ROW"),
+                    "收货 CAS 零行（并发已抢或状态已变）：order_id=" + orderId);
+        }
+        out.updatedRows = updated;
+        out.result = "RECONCILED";
+        out.outcomeCode = out.result;
+        out.receiveTime = String.valueOf(jdbc.queryForMap(
+                "SELECT receive_time FROM oms_order WHERE id = ?", orderId).get("receive_time"));
+        LOGGER.warn("MallOps 收货状态修复（order_id={}，2→3，receive_time={}）", orderId, out.receiveTime);
+        return out;
+    }
+
     private Map<String, Object> callLockExecutionAuth(Request request) {
         return jdbc.execute((ConnectionCallback<Map<String, Object>>) con -> {
             // 🔴 过程名**不带 schema 前缀**：JDBC 的 `{call}` 转义在"库名非 mall"的环境（如 IT 夹具库）下，

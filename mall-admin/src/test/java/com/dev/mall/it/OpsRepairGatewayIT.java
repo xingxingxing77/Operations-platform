@@ -1765,6 +1765,17 @@ class OpsRepairGatewayIT {
             return envelope(200, "RECONCILED", "桩：逐单库存偏差已按 Σ在途 修复");
         }
 
+        /** 卡 A-4 执行件桩：判据在 portal IT 与真机 live 档，这里只需满足接口形状。 */
+        @Override
+        public Map<String, Object> receiveStatus(String idempotencyKey, Map<String, Object> request) {
+            calls.incrementAndGet();
+            Object rawOrder = request.get("order_id");
+            if (rawOrder == null) {
+                return envelope(409, "PRECONDITION_FAILED", "桩：body 里没有 order_id");
+            }
+            return envelope(200, "RECONCILED", "桩：收货状态已按 CAS 修复");
+        }
+
         private int closeOverdueOrders(Long limit) {
             long overtime = scalarLong("SELECT normal_order_overtime FROM oms_order_setting WHERE id = 1");
             String sql = "UPDATE oms_order SET status=4 WHERE status=0 AND IFNULL(order_type,0)=0"

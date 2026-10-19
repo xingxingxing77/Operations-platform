@@ -85,10 +85,10 @@ actions:
     approval_required: true
     recovery_policy: "escalate_human（0 行 = 状态已变，不做自动重试）"
     verifier: "重读 status=3 且 confirm_status=1 且 receive_time 由本次 CAS 写入"
-    impl_ref: "OmsPortalOrderServiceImpl.java:640-655（M11 工单 11-3 条件更新 + 0 行兜底；D104-2a）"
-    enabled: false
+    impl_ref: "执行件（MO-A4）：InternalOpsReconcileController#receiveStatus → OpsReconcileServiceImpl#repairReceiveStatus → PortalOrderDao.xml#casRepairReceiveStatus（lock_rule 逐字同源）；既有会员侧条件更新 = OmsPortalOrderServiceImpl.java:640-655（M11 工单 11-3）；网关执行器 OpsRepairGateway#buildExecutors（A-4 项）；判定集 R1/R2 OpsRepairVerifier#verifyReceiveStatus"
+    enabled: true
     status: candidate
-    status_reason: "11-3 已补条件更新（WHERE status=2 AND delete_status=0）与 0 行兜底；缺 HTTP 档 + 审批链端到端 ⇒ 暂不翻 enabled"
+    status_reason: "MO-A4（2026-10-19）：执行件 + 判据 OrderReceiveStatusRepairIT 4 格三发制（首红=编译级 → 首绿 4/4 → 变异刀1 摘软删预检恰红③ / 刀2 摘幂等短路恰红①，sha256 8a028858… 还原全等）+ live HTTP 档四形状（匿名 401 / 200 RECONCILED / 幂等 ALREADY_CONSISTENT / 409 ORDER_NOT_RECEIVABLE + 404）⇒ 按 D104-1 先例翻 enabled。🟡 本动作自己的审批链端到端真机读数随首个真实事件补（审批/执行机器已由 MO-PD3b 全链现证）"
 
   - action_id: restore_order_visibility
     domain: A

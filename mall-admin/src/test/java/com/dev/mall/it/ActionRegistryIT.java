@@ -167,7 +167,7 @@ class ActionRegistryIT {
     }
 
     @Test
-    @DisplayName("未启用动作全量回显：9 条 enabled=false 各带档位与原因；阳性对照=10 条在启用档（4 只读 + reconcile_order_payment + return_coupon_by_order + reconcile_seckill_stock + replay_es_sync_failure + run_timeout_cancel_sweep + reconcile_stock_lock_ledger）")
+    @DisplayName("未启用动作全量回显：8 条 enabled=false 各带档位与原因；阳性对照=12 条在启用档（4 只读 + reconcile_order_payment + return_coupon_by_order + reconcile_seckill_stock + replay_es_sync_failure + run_timeout_cancel_sweep + reconcile_stock_lock_ledger + close_paid_order + reconcile_order_stock_delta + reconcile_receive_status）")
     void disabledActionsEchoedWithStatusAndReason() throws Exception {
         JsonNode items = fetch("/ops/actions").get("data");
         List<String> disabledStatuses = new ArrayList<>();
@@ -181,20 +181,25 @@ class ActionRegistryIT {
             assertThat(it.path("status_reason").asText())
                     .as(it.path("name").asText() + " 未启用必须带原因").isNotBlank();
         }
-        assertThat(items.size() - enabled).as("未启用条数（20 条 − 11 条已启用；close_paid_order 于 MO-M12a-3 翻 enabled）")
-                .isEqualTo(9);
+        assertThat(items.size() - enabled).as("未启用条数（20 条 − 12 条已启用；reconcile_receive_status 于 MO-A4 翻 enabled）")
+                .isEqualTo(8);
         // 🔴 D104-1（MO-M11-6b）把 `reconcile_stock_lock_ledger` 从 `awaiting_user` 翻成 `candidate` ⇒
         //    注册表里 `awaiting_user` 这一档**已无住户**（那一行是它唯一的用户）。档位改判的依据是
         //    「该动作过了自己的安全验收」（判定集 L1/E 三发制），⛔ 不许为了保住这条断言把一个已验收的动作
         //    留在 awaiting_user。第四格由 `demo`（execute_approved_refund，资金面未授权）补上。
         // 🔴 MO-M11 复算（2026-10-18）：11-1~11-4 的守卫/写口已落 ⇒ 那四行按现形改 `candidate`（见下方四格）。
         //     本格只钉「仍有三档不可执行档位在回显里」；某行回退由它自己那格承重（四格互不串红）。
-        assertThat(disabledStatuses).as("三种\"不可执行\"档位都在回显里")
-                .contains("l3_forbidden", "demo", "needs_api");
-        assertThat(enabled).as("阳性对照：启用档 11 条 = 只读 4 条 + reconcile_order_payment + return_coupon_by_order"
+        // 🔴 MO-M11-6c（2026-10-19）：reconcile_order_stock_delta 由 needs_api 翻 candidate（写半已落）⇒
+        //    `needs_api` 档**已无住户**（那一行是它唯一的用户）⇒ 本格改钉「l3_forbidden + demo 两档在回显里」；
+        //    某 action 的档位回退由它自己那格承重（互不串红）。
+        assertThat(disabledStatuses).as("两种\"不可执行\"档位都在回显里")
+                .contains("l3_forbidden", "demo");
+        assertThat(enabled).as("阳性对照：启用档 12 条 = 只读 4 条 + reconcile_order_payment + return_coupon_by_order"
                         + " + reconcile_seckill_stock + replay_es_sync_failure + run_timeout_cancel_sweep"
-                        + " + reconcile_stock_lock_ledger + close_paid_order（MO-M12a-3 翻档；⛔ 不是把一切标 false）")
-                .isEqualTo(11);
+                        + " + reconcile_stock_lock_ledger + close_paid_order（MO-M12a-3 翻档）"
+                        + " + reconcile_order_stock_delta（MO-M11-6c 翻档）"
+                        + " + reconcile_receive_status（MO-A4 翻档；⛔ 不是把一切标 false）")
+                .isEqualTo(12);
     }
 
     @Test
@@ -252,7 +257,7 @@ class ActionRegistryIT {
     }
 
     @Test
-    @DisplayName("M11 复算 11-3：收货已是条件更新 ⇒ 不再是 needs_guard，⛔ 翻 enabled")
+    @DisplayName("M11 复算 11-3：收货已是条件更新 ⇒ 不再是 needs_guard；MO-A4 补执行件 + HTTP 档 ⇒ 翻 enabled")
     void m11ReceiveStatusRowMatchesThePatchedCas() throws Exception {
         JsonNode row = find(fetch("/ops/actions").get("data"), "reconcile_receive_status");
         assertThat(row).as("注册表必须有 reconcile_receive_status").isNotNull();
@@ -261,11 +266,11 @@ class ActionRegistryIT {
         assertThat(row.path("status_reason").asText())
                 .as("界面直接上屏 ⇒ 不许再念「无状态 CAS」").doesNotContain("无状态 CAS");
         assertThat(row.path("impl_ref").asText())
-                .as("impl_ref 不再标 NEEDS-GUARD").doesNotContain("NEEDS-GUARD");
+                .as("impl_ref 指向 MO-A4 执行件").contains("repairReceiveStatus");
         assertThat(row.path("lock_rule").asText())
                 .as("lock_rule 不再挂 TODO(needs_guard)").doesNotContain("TODO(needs_guard)");
         assertThat(row.path("enabled").asBoolean())
-                .as("缺 HTTP 档 + 审批链端到端 ⇒ ⛔ 翻 enabled").isFalse();
+                .as("MO-A4：执行件 + IT 三发制 + live HTTP 档四形状 ⇒ 翻 enabled（D104-1 先例）").isTrue();
     }
 
     @Test

@@ -166,6 +166,24 @@ public interface PortalOpsClient {
                                          @RequestBody Map<String, Object> request);
 
     /**
+     * 收货状态修复（卡 A-4 执行件，{@code reconcile_receive_status}；MO-A4）。
+     *
+     * <pre>
+     * POST /internal/ops/receive-status
+     * → 200 {code,message,data:{result:"RECONCILED|ALREADY_CONSISTENT", order_id, status_before,
+     *        receive_time, updated_rows, outcome_code}}
+     * → 409 {code:"PRECONDITION_FAILED|ORDER_NOT_RECEIVABLE|SOFT_DELETED|CONCURRENT_STATE_CHANGE", …}
+     * → 404 {code:"ORDER_NOT_FOUND"}
+     * </pre>
+     *
+     * <p>🟠 偏离（记账，同 {@link #stockLockLedger}）：受控靠 {@code /internal/**} 前缀门 +
+     * {@code mall.ops.enabled} 门控；目标值 ⛔ 不在请求体里（注册表 {@code params_schema} 只声明 {@code order_id}）。
+     */
+    @RequestMapping(value = "/internal/ops/reconcile/receive-status", method = RequestMethod.POST)
+    Map<String, Object> receiveStatus(@RequestHeader("X-Mall-Idempotency-Key") String idempotencyKey,
+                                       @RequestBody Map<String, Object> request);
+
+    /**
      * portal 以 **4xx 契约信封**明确拒绝时由 {@link FeignConfig#portalOpsErrorDecoder()} 抛出。
      *
      * <p>存在理由（MO-M7h 修 §5-7f-D）：默认 {@code ErrorDecoder} 把 4xx 一律抛成**不带 body** 的裸

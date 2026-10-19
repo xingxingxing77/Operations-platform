@@ -277,6 +277,49 @@ public class InternalOpsReconcileController {
     }
 
     /**
+     * 收货状态修复（受控执行，内部接口；L2 动作 {@code reconcile_receive_status} 执行件，MO-A4）。
+     *
+     * <pre>
+     * POST /internal/ops/receive-status
+     * Headers: X-Mall-Internal-Token
+     * body { "order_id":9000012 }
+     * → 200 {code:200, data:{result:"RECONCILED|ALREADY_CONSISTENT", order_id, status_before,
+     *                        receive_time, updated_rows, outcome_code}}
+     * → 409 {code:"PRECONDITION_FAILED|ORDER_NOT_RECEIVABLE|SOFT_DELETED|CONCURRENT_STATE_CHANGE", …}
+     * → 404 {code:"ORDER_NOT_FOUND"}
+     * </pre>
+     *
+     * <p>CAS 谓词与 M11 11-3 会员侧条件更新逐字同源；幂等 = 已是收货完成态零写入。
+     */
+    @Operation(summary = "收货状态修复（受控执行，内部接口；L2 动作 reconcile_receive_status 执行件）")
+    @RequestMapping(value = "/receive-status", method = RequestMethod.POST)
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> receiveStatus(
+            @RequestBody(required = false) Map<String, Object> body) {
+        try {
+            Long orderId = readOrderId(body);
+            OpsReconcileService.ReceiveStatusOutcome out = opsReconcileService.repairReceiveStatus(orderId);
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("result", out.result);
+            data.put("order_id", out.orderId);
+            data.put("status_before", out.statusBefore);
+            data.put("receive_time", out.receiveTime);
+            data.put("updated_rows", out.updatedRows);
+            data.put("outcome_code", out.outcomeCode);
+            return ResponseEntity.ok(envelope(200, "OK", data));
+        } catch (OpsReconcileServiceImpl.Rejected rejected) {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("code", rejected.code);
+            data.put("failed", rejected.failed == null ? new ArrayList<String>() : new ArrayList<>(rejected.failed));
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("message", rejected.getMessage());
+            data.put("detail", detail);
+            return ResponseEntity.status(rejected.httpStatus)
+                    .body(envelope(rejected.httpStatus, rejected.getMessage(), data));
+        }
+    }
+
+    /**
      * 券额度补发/回收（受控执行，内部接口；L2 动作 {@code reconcile_coupon_quota}，MO-D104-3c）。
      *
      * <pre>

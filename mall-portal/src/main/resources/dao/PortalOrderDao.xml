@@ -152,4 +152,17 @@
         WHERE o.id = #{orderId}
         ORDER BY i.product_sku_id
     </select>
+
+    <!-- MO-A4（reconcile_receive_status 执行件）：收货修复单行 CAS。谓词 = 注册表 lock_rule 逐字同源
+         （status=2 AND delete_status=0），与 M11 工单 11-3 会员侧条件更新同一形状；
+         0 行 = 并发已抢或状态不符，调用方按 409 拒。receive_time 取数据库时间（本次 = CAS 时刻）。 -->
+    <update id="casRepairReceiveStatus">
+        UPDATE oms_order
+        SET status = 3,
+            confirm_status = 1,
+            receive_time = NOW()
+        WHERE id = #{orderId}
+          AND status = 2
+          AND delete_status = 0
+    </update>
 </mapper>

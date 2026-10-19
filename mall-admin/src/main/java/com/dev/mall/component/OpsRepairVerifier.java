@@ -55,6 +55,8 @@ public class OpsRepairVerifier {
     public static final String ACTION_RECONCILE_STOCK_LOCK_LEDGER = "reconcile_stock_lock_ledger";
 
     public static final String ACTION_RECONCILE_ORDER_STOCK_DELTA = "reconcile_order_stock_delta";
+
+    public static final String ACTION_RECEIVE_STATUS = "reconcile_receive_status";
     /** 🔴 证据行（AGENTS.md §2）：这两行的 {@code lock_stock} 是改前无守卫 SQL 的一手证据，判定集 E 钉死其值。 */
     static final long EVIDENCE_SKU_A = 98L;
     static final int EVIDENCE_LOCK_A = -24;
@@ -171,6 +173,13 @@ public class OpsRepairVerifier {
         long stockInflight(long skuId) throws SQLException;
 
         /**
+         * 卡 A-4（{@code reconcile_receive_status}）的 R1/R2 读数：订单的
+         * {@code status / confirm_status / receive_time}（行不存在 ⇒ {@code null}）。
+         * 🔴 独立重算（裸 JDBC），⛔ 不复用 portal DAO —— 与 7f-G 同一条纪律。
+         */
+        java.util.Map<String, Object> orderReceiveState(long orderId) throws SQLException;
+
+        /**
          * C-3（{@code reconcile_order_stock_delta} 写半）的 L1 读数对象：该订单名下的 sku 清单
          * （去重升序；无商品行的订单 ⇒ 空清单）。驱动表 = {@code oms_order_item}
          * （⇔ 只读复算半的 {@code selectOrderStockDeltaRows} 同源取行，⛔ 不复用 portal DAO —— 验证器独立重算）。
@@ -224,6 +233,9 @@ public class OpsRepairVerifier {
         }
         if (ACTION_RECONCILE_ORDER_STOCK_DELTA.equals(action)) {
             return verifyOrderStockDelta(targetId);
+        }
+        if (ACTION_RECEIVE_STATUS.equals(action)) {
+            return verifyReceiveStatus(targetId);
         }
         if (ACTION_RECONCILE_ORDER_PAYMENT.equals(action)) {
             return verifyOrderPayment(targetId, executionId, idempotencyKey);
@@ -505,6 +517,36 @@ public class OpsRepairVerifier {
             actual.put("expect", 4);
             rs.add(new InvariantReading("C1", c1, actual));
             return new Result(c1 ? VERIFIED : FAILED, rs);
+        } catch (SQLException ex) {
+            return new Result(INCONCLUSIVE, rs);
+        }
+    }
+
+    /** 判定集 R1/R2（收货状态修复，卡 A-4 执行件 MO-A4）。 */
+    private Result verifyReceiveStatus(long orderId) {
+        List<InvariantReading> rs = new ArrayList<>();
+        try {
+            java.util.Map<String, Object> st = readings.orderReceiveState(orderId);
+            if (st == null) {
+                return new Result(INCONCLUSIVE, rs);
+            }
+            long status = ((Number) st.get("status")).longValue();
+            long confirm = ((Number) st.get("confirm_status")).longValue();
+            Object receiveTime = st.get("receive_time");
+            // R1：订单已到「已收货」（status=3）
+            boolean r1 = status == 3L;
+            Map<String, Object> r1a = new LinkedHashMap<>();
+            r1a.put("order_id", orderId);
+            r1a.put("status", status);
+            r1a.put("expect", 3);
+            rs.add(new InvariantReading("R1", r1, r1a));
+            // R2：收货完成位齐（confirm_status=1 且 receive_time 非空）—— 注册表 verifier 的「完成态」读数形状
+            boolean r2 = confirm == 1L && receiveTime != null;
+            Map<String, Object> r2a = new LinkedHashMap<>();
+            r2a.put("confirm_status", confirm);
+            r2a.put("receive_time", String.valueOf(receiveTime));
+            rs.add(new InvariantReading("R2", r2, r2a));
+            return new Result(r1 && r2 ? VERIFIED : FAILED, rs);
         } catch (SQLException ex) {
             return new Result(INCONCLUSIVE, rs);
         }
@@ -796,6 +838,26 @@ public class OpsRepairVerifier {
                 }
             }
             return out;
+        }
+
+        @Override
+        public java.util.Map<String, Object> orderReceiveState(long orderId) throws SQLException {
+            try (java.sql.Connection con = dataSource.getConnection();
+                 java.sql.PreparedStatement ps = con.prepareStatement(
+                         "SELECT status, IFNULL(confirm_status, 0) AS confirm_status, receive_time"
+                                 + " FROM oms_order WHERE id = ?")) {
+                ps.setLong(1, orderId);
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return null;
+                    }
+                    java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("status", rs.getLong("status"));
+                    m.put("confirm_status", rs.getLong("confirm_status"));
+                    m.put("receive_time", rs.getTimestamp("receive_time"));
+                    return m;
+                }
+            }
         }
 
         @Override

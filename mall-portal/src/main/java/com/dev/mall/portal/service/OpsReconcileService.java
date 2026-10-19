@@ -186,6 +186,36 @@ public interface OpsReconcileService {
      */
     StockDeltaRepairOutcome repairOrderStockDelta(Long orderId);
 
+    /**
+     * 执行一次「收货状态修复」（L2 动作 {@code reconcile_receive_status} 的执行件，
+     * MO-A4 · 卡 A-4；2026-10-19 立模板批）。
+     *
+     * <p>语义 = 注册表 lock_rule 逐字：单行 CAS {@code SET status=3, confirm_status=1,
+     * receive_time=NOW() WHERE id=? AND status=2 AND delete_status=0}；0 行 = 并发已抢或状态不符
+     * ⇒ 409 {@code CONCURRENT_STATE_CHANGE}。幂等：订单已是「已收货完成态」
+     * （status=3 且 confirm_status=1 且 receive_time 非空）⇒ {@code ALREADY_CONSISTENT} 零写入。
+     * 非「已发货」且未收货的状态（0/1/4/5…）⇒ 409 {@code ORDER_NOT_RECEIVABLE}（⛔ 不猜状态机）。
+     *
+     * <p>🔴 目标值不由请求体给（body 只有 {@code order_id}）；受控 = {@code /internal/**} 前缀门 +
+     * {@code mall.ops.enabled} 门控。无单商品行依赖 ⇒ 无库存/商品行前置。
+     *
+     * @param orderId 请求体 {@code order_id}；{@code null}/&lt;1 ⇒ 409、订单不存在 ⇒ 404
+     */
+    ReceiveStatusOutcome repairReceiveStatus(Long orderId);
+
+    /** 收货状态修复结果（形制同 §B2）。 */
+    class ReceiveStatusOutcome {
+        /** {@code RECONCILED}（CAS 真回写）/ {@code ALREADY_CONSISTENT}（已是收货完成态）。 */
+        public String result;
+        public Long orderId;
+        /** 修复前的订单状态（0/1/2/3/…；ALREADY_CONSISTENT 时 = 3）。 */
+        public Integer statusBefore;
+        /** CAS 写入的 receive_time（ISO 字符串；ALREADY_CONSISTENT = 库里原值）。 */
+        public String receiveTime;
+        public int updatedRows;
+        public String outcomeCode;
+    }
+
     /** 逐单修复的一行结果（一行 = 一个 sku）。 */
     class StockDeltaRepairRow {
         public Long skuId;
