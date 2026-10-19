@@ -51,23 +51,23 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
     'app.agents.ops_investigators': ('批MO-M5', '五域调查 Agent 运行时：M5c2 装配、M7 routes_ops 接线后删'),
 # 🔴 2026-10-15 MO-M5c2 登记（MallOps 线）：诊断图装配（同上欠接线；真接线在 M5d 作业与 M7 routes_ops）。
     'app.agents.ops_diagnosis': ('批MO-M5', '诊断图装配（load→coordinate→Send→analyze→plan_draft）：M5d 装配、M7 接线后删'),
-# 🔴 2026-10-15 MO-M5d1 登记（MallOps 线）：起草侧注册表读取——现只被 jobs/ops_diagnose 引用（M10 起草链，M7 接线后删）。
-    'app.ops_actions': ('批MO-M5', '起草侧动作注册表读取（enabled 白名单）：M5e/M7 接入 app 图后删'),
 # 🔴 2026-10-18 MO-M8-D3d 登记（MallOps 线 · M8 实验三）：**实验三专用**「单图工作流臂」
 #    （口径 (甲)：确定性采集 + 单次分析）。🔴 与上面五条的**性质不同**：它不是"欠接线"，
 #    而是**刻意不接线** —— 该臂只服务 PREREG §2 的拓扑对照实验，⛔ 不许接进 `app.main`
 #    （接了就等于把实验臂变成产品第二条诊断路径）。删除条件 = 实验三结案后该臂不再需要（删文件即删本键）。
     'app.agents.ops_single_graph': ('批MO-M8-D3d', '实验三专用单图臂（口径甲）：刻意不接线，结案后随文件删'),
-# 🔴 2026-10-19 MO-M12wf-3 登记（MallOps 线 · M12 工作流）：run/step 的**状态机纯逻辑层**。
-#    现阶段只被 `tests/test_ops_workflow.py` 引用 —— 落库读写与编排循环（下一子批）才会接线；
-#    删除条件 = 编排器接进 `jobs/` 或 `app.main` 之后（接线即删；删早/没删都会红）。
-# 🔴 2026-10-19 MO-M12wf-6 更新（MallOps 线）：三枚的 CLI `jobs/ops_workflow`（create/tick/tick-all）**已建**，
-#    但**判据图的根不含 `jobs/`**（与 `app.ops_actions` 当年同形：jobs 引用 ≠ 接线）⇒ 三枚维持登记，
-#    删除条件改为 = `app.main`/`routes_ops` 一侧接入（HTTP 面或过程入口）之后。首跑已红一次
-#    （wf-4 报「新增死代码 app.ops_workflow」）⇒ 机制有效。
-    'app.ops_workflow': ('批MO-M12wf-3', '工作流状态机纯逻辑层：jobs CLI 已建、判据图根不含 jobs ⇒ 维持登记，routes 接线后删'),
-    'app.ops_workflow_store': ('批MO-M12wf-4', '工作流落库层（列白名单 + 条件写）：routes 接线后删'),
-    'app.ops_workflow_runner': ('批MO-M12wf-5', '编排循环（一步一计划 + 执行观察 + 收口）：routes 接线后删'),
+# 🔴 2026-10-19 MO-M12wf-7 清账记录（MallOps 线 · M12 工作流 HTTP 三口）：四枚**已接线** ⇒ 从表里删除。
+#    路径 = `app.main` → `app.routes_ops`（MO-M7c 那一行 include_router 不变）→ 本批新增的工作流三口：
+#    路由的场面校验 `from app import ops_workflow`（§场景门）⇒ 带出 `app.ops_workflow`；
+#    门 `_DbWorkflowGateway` 的 create/tick `from app import ops_workflow_store` / `ops_workflow_runner`
+#    （DSN/口令 fail-loud，读写走 ops_reader/ops_writer，与 G-88~G-97 对齐）。
+#    🟠 第四枚 `app.ops_actions` 是**连带翻面**（不是本批直接 import）：runner 顶部
+#    `from app import db_ops, ops_actions`（读注册表契约）⇒ 它随 runner 一起进图 ——
+#    其原登记条件「M5e/M7 接入 app 图后删」就此满足，⛔ 不能因为"不是本批直接接的"就把它留在表里
+#    （留着 = 「已接线却没清账」那一头红，机制当场验过）。
+#    ⚠️ 删之前这条判据**当场红过一次**（报的正是这四枚）⇒ 与批71/批73/MO-M12wf-6 同形，机制有效。
+#    ⚠️ 只清了"可达"这一头：工作流三口的**判据**（tests/test_ops_workflow_routes.py，21 格）与
+#    契约面（docs/api/ops-api.yaml 三 path）是本批另落的，⛔ 别把本表当"交付清单"读。
 }
 
 

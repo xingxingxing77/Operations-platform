@@ -22,7 +22,7 @@
 | 对象 | 现仓事实 | 判法 |
 |---|---|---|
 | MallOps 的 Java 代码 | **已落**：portal = `OpsFaultDevOpsController`/`InternalOpsPayQueryController`/`LocalStubPayQuery`；admin = `OpsIncidentController`/`OpsTraceController` + **M10a 的 `ops/ActionRegistry` 与 `controller/OpsActionController`** + **M5e 的 `controller/OpsDiagnosisController`**（POST 建 run 202+去重 / GET 详情+`/agents`+`/messages` 读时组装 / `/cancel` 404/409/503）；网关/执行域/验证器仍未建（M6/M7） | 2026-10-15 MO-M5e 收口读 |
-| mall-ai 侧 | **M3a/M5a~f1 已落**：`app/{ops_rules,db_ops,ops_state,ops_events,ops_actions,config}.py`（config 含 `mall.ops.worker-id` + `mall.ops.diagnosis.*` 八键）+ `app/tools/ops_tools.py` + `app/agents/{ops_investigators,ops_diagnosis}.py` + `jobs/{ops_detect,ops_diagnose,ops_diagnose_eval}.py` + `evals/ops_diagnosis_cases.json`（32 场景）+ 判据文件（M5f1 后另 +16 格；全量 967+16 现证）；`routes_ops` 仍未建（M7）；CLI 真库档（`--dsn`）未接（M5f2） | 2026-10-15 MO-M5f1 收口读 |
+| mall-ai 侧 | **M3a/M5a~f1 + M7c + M12wf-3~7 已落**：`app/{ops_rules,db_ops,ops_state,ops_events,ops_actions,config}.py`（config 含 `mall.ops.worker-id` + `mall.ops.diagnosis.*` 八键）+ `app/tools/ops_tools.py` + `app/agents/{ops_investigators,ops_diagnosis}.py` + `jobs/{ops_detect,ops_diagnose,ops_diagnose_eval,ops_workflow}.py` + `evals/ops_diagnosis_cases.json`（32 场景）+ 判据文件（全量 1088+30 现证，2026-10-19 11:0x）；**`app/routes_ops.py` 已建**（M7c：`POST /ops/diagnose` + SSE；**M12wf-7：工作流三口** `/ops/workflows` 建/列/详情/tick，契约见 `docs/api/ai.md` §29）；M12 工作流逻辑层四件（`ops_workflow{,_store,_runner}.py` + jobs CLI）全绿 | 2026-10-19 11:0x MO-M12wf-7 收口读 |
 | `document/sql/upgrade-ops-tables.sql` | 九表 DDL（M1a）+ 两夹具已挂（M1a2/M2a） | `git status` |
 | `document/sql/upgrade-ops-user.sql` | 已写并经 **D92 三轮**落库（M1d/M1i/M1g）；**D-M1i-1 已修**（MO-M1i-1 `a685ade8`：§0 闸顺序 + 与替换工装解耦 + 四步牙） | `logs/2026-10-15-MO-M1*` |
 | `document/ops/actions.yaml` | 存在（19 条真源）；**B3 已装载**（M10a：启动校验 + §A6 两口；起草侧未接） | `ls -la document/ops/` |
@@ -33,6 +33,17 @@
 > ⚠️ 夹具两份的库名是 `mall_it` / `mall_admin_it`（不是 `mall`）——这条直接决定 §5 的待拍问题。
 
 ## 3. 最近完成的工作
+
+### MO-M12wf-7｜工作流 HTTP 三口（`routes_ops`：建/列/详情/tick）— 状态 **✅ DONE**（2026-10-19 11:0x）
+
+- **落码**：`mall-ai/app/routes_ops.py` 追加三 path 四操作 —— `POST /ops/workflows`（建 run ⇒ **202 + `Location`**；`store.create_run` 原样复用）/ `GET /ops/workflows`（列，只读）/ `GET /ops/workflows/{id}`（详情 run+steps，只读）/ `POST /ops/workflows/{id}/tick`（`runner.tick` 原样复用）。新件 `_DbWorkflowGateway`（DSN 走 `MALL_OPS_*` fail-loud；读 ops_reader / 写 ops_writer，与 G-88~G-97 对齐）+ `_parse_step_params_json`（JSON 版 `步号:键=值`，形状律同 CLI）。
+- **三条真口径**：① **actor 只从会话取**（一次性票 = mall-ai 侧登录态；请求体自报 `actor`/`created_by` 被 `extra="ignore"` 丢弃）⇒ 缺/坏票 401 `code:40101`；② tick ⛔ 不新增执行语义（不调网关执行口、不跳审批、一步一计划）；③ 建 run 前查 incident 存在（404）+ **一 incident 一活动 run**（409，03 §3.11「查询兜」的人工入口落点，已回记 03 §3.11）。
+- **两处首跑红（真缺陷，已修）**：① 匿名 + 空体先撞 pydantic **422** 再谈鉴权 —— 试过 `Depends` 依赖方案，FastAPI 子依赖先跑但**请求体校验失败仍先于处理器返回 422** ⇒ 按 `/ops/diagnose` 既有形制回到处理器内鉴权（匿名+合法体 ⇒ 401；形状注记写进 ai.md §29）；② `JSONResponse` **不带 `default=str`**，详情口 DATETIME 列裸奔 500 ⇒ 网关投影加 `_jsonable`（ISO 串）。
+- **判据**：`mall-ai/tests/test_ops_workflow_routes.py` **21 格** = 零服务 18（契约形状/四口缺票 401/坏票 401/404×2/场景 400/参数形状 400 五形/身份只从会话取/DB 不可用 503 不带口令）+ 真库档 3（`MALL_OPS_TEST_MYSQL`；incident 不存在 404 / 建后步全 PENDING **HTTP 读口+直连库双对账** / tick 后 ACTION_DISABLED 且零 plan 行 / 两 run 两轮全扫幂等）。**四刀变异各恰红**（未登录门 4 红 / incident 门 1 红 / Location 2 红 / actor 1 红），二进制 IO 还原 sha256 全等，复绿。
+- **连带**：`tests/test_reachability.py` 清 **四键**（wf 三枚 + `app.ops_actions` **连带翻面** —— runner 顶部 import 它读注册表；删前判据当场红过这四枚，机制有效）；`docs/api/ai.md` §1 表 +11~13 行、新增 **§29**；`Plan1/03` §3.11 执行点注记。
+- 🔴 **与交班说明的一处偏差（如实记）**：交班要求把三 path 加进 `docs/api/ops-api.yaml`，但该文件被活门禁 `OpsApiProjectionGateTest.yamlPathsMatchControllerMappings`（mall-admin，默认门禁内）与**控制器映射双向钉死** —— 实测加完即 **650 → 1 红** ⇒ 撤回 yaml 改动，三 path 按本仓既有形制（§28 的 diagnose/SSE 两口同样只在 ai.md）改记 ai.md。若要 admin 侧代理口（Sa-Token + Feign）需**另立批**（带 `OpsWorkflowController`，映射自然进 yaml + 重生成快照）。
+- **基线**：mall-ai 全量 **1088 passed / 30 skipped**（上档 1070/27；+18 零服务常绿、+3 真库档随 `MALL_OPS_TEST_MYSQL` 转绿）；Java 门禁 **650 / 0 / 0 / 0 / BUILD SUCCESS**（yaml 撤回前后各跑一次确认）。零 DDL、零现库写、零容器新增（复用一次性库 `mo-m3-testdb` 的 `wf_it` native 账号）。
+- 🟡 **M12wf 线余账**：① 编排循环接 `jobs/` 心跳（任务 4，可选）；② admin 侧代理口（上一段，需用户一句话）；③ 真库档判据的日常化（`mo-m3-testdb` 是一次性容器，口令在容器内，⛔ 不进仓）。
 
 ### MO-M12wf-3｜工作流状态机纯逻辑层（`app/ops_workflow.py`）— 状态 **✅ DONE**（2026-10-19 09:1x）
 
@@ -2064,6 +2075,7 @@
 - 🔴 **更正（MO-M5e 2026-10-15 21:0x 补）**：本段③那句「口令从 `.qoder-tmp/m1b/pwd.txt` 注入」**指向不准** —— **现库**四枚 ops 账号口令的真实来源 = **`.qoder-tmp/m1d/ops-passwords.txt`**（M1d 执行段 04:31:57 现场生成，28 位；`m1b/pwd.txt` 是 M1b 临时容器工装、两文件四组值逐一不同，已哈希比对佐证）。凡对**现库**做真账号探针/演练，一律用 m1d 那份（MO-M5e 的 G-85 真人探针即用它一次通过）。
 
 ## 7. 下一项任务（可直接执行）
+- 🟢 **2026-10-19 11:0x（`MO-M12wf-7`）· M12wf 线 HTTP 三口已闭环**（详见 §3 顶）：`POST/GET /ops/workflows` + `GET /ops/workflows/{id}` + `POST /ops/workflows/{id}/tick` 全落，判据 21 格 + 四刀变异，门禁 650 不动；契约面在 `docs/api/ai.md` §29（🔴 ops-api.yaml 加 path 的交班要求被投影门禁判不可行，偏差已登记）。🔴 **下一件 = 交班说明的任务 2/3**（检测档 B/C/D/E 扩行**先问用户一句**「扩 M2 评测事实源」；契约两笔 B-4 + WRITE_FAILED 族修债），任务 4（tick-all 接 jobs 心跳）时间富余再做。⛔ 未问用户不自开任务 2。
 - 🟢 **2026-10-19 08:5x（`MO-F4bv` 对账 + `MO-M12a-3` + `MO-M12b`）**：跨仓九处行号债同步完（含两处「整段挪位/已不可寻」更正）+ 五条契约面落 `04 §H`（v1.21）与 `error-codes §E`；`close_paid_order` 过**组20**安全验收后翻 `enabled: true`（网关 21/21、注册表 17/17、门禁 650）；M12b 拍乙结案。🔴 **下一件**：M12 工作流的**开工判定** —— 前置 G-1 已验收、G-2 已降维，8.48「暂不实现」是唯一闸门；要不要开工、以及按 (a) 复用 execution 加步骤列还是 (b) 新增两表，仍需用户一句话（本线 ⛔ 自选）。- 🟢 **2026-10-19 07:4x（`MO-M12a-2`）· G-1 接线已交**：`close_paid_order` 注册（`enabled=false`/`candidate`）+ `PortalOpsClient#closePaidOrder` + 网关执行器分派 + 验证器判定集 **C1**（`status=4`）+ `ActionRegistryIT` 19→20；门禁 **650** 绿、注册表无容器校验 20 条唯一且 13 项必填齐全。🔴 **两条待办**：① `ActionRegistryIT` 待 Docker 引擎恢复后补跑（本机引擎已停；⛔ 不自启引擎）；② 该动作自己的**安全验收 + 翻 `enabled`**（审批/执行/验证端到端 + 恢复扫描 + 8.13 十条），⛔ 未验收不翻。依据 = `plan/2026-10-19-M12a-已支付订单受控收口写口-施工细化稿.md` §9。
 - 🟢 **2026-10-19 00:5x（`MO-M12a-1`）· G-1 写口本体已交**：`POST /internal/ops/orders/close`（CAS 1/2→4 + 幂等 SKIP + 409 分流），`OpsOrderCloseIT` **5/5** + 两刀变异（刀1 2 红 / 刀2 恰红 1）+ 门禁 **650 / 45.411 s**。
 - 🟢 **2026-10-18 21:5x（`MO-M8-D5`）· 实验三复跑（三枪）+ 卡 M8 收口**：协调器修复后同口径三枪 ⇒ 多 Agent Top-1 均值 **2.67（1~5）** / 单图 **3.67（3~5）**，**极差重叠 ⇒ 8 案判不出优劣**（第三枪多 Agent 5/8 反超；本会话早先"方向不变"的说法已更正）；成本 ≈5.0× 调用 / 3.0× token **稳健**。卡 M8 **八条全勾 ⇒ CLOSED**；十三张卡 = **11 CLOSED + 2 GATED（M4 另一仓 / M12 已拍暂不实现）** ⇒ **本线再度链尽**。Q12（分派域集不齐）按用户令 (c) 登记为已知缺口（见 §5 `Q12`）。⛔ 本线不再自动领卡；下一件若要开 = 扩样本判实验三优劣 / M12 前置开工，均需用户一句话。

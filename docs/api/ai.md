@@ -20,6 +20,9 @@
 | 8 | `GET /mall-admin/risk/event/list` | **后台登录态**（⛔ 不是 `/internal/**`） | 🔴 **A6.1 下游的读面**（FA4「SQL 拒绝态 / 审计留痕」两面板的输入）。入参 `eventType?`/`pageNum`/`pageSize` → `CommonPage<RiskEvent>`（11 列）。`eventType` 缺省 = **不限**（两面板共用这一条口，各传自己的：`ai_text2sql` / 不传）。⚠️ **读写两面的鉴权不同**：写面在 `/internal/**`（要内部凭据，服务间），读面在登录态下（给运营看）；内部凭据**进不了浏览器产物** |
 | 9 | `POST /mall-ai/ops/diagnose` | `X-Mall-Internal-Token`（D41，缺/错 ⇒ 真 401 `code:40101`） | 🔴 **04 §C0/§D 的服务间触发口**（MO-M7c）：`{run_id}` → **202** `data{run_id, dispatch}`；派发挂点未装配 ⇒ P2 降级 `dispatch:"cli-p2-degrade"`（由 CLI `jobs/ops_diagnose.py --run-id N` 承担）。⛔ 不进网关白名单（只给 mall-admin 服务间调） |
 | 10 | `GET /mall-ai/ops/diagnosis/{runId}/events` | **一次性票据 `ticket`**（URL 查询参数；A3 签发、**复用 AI 票形制** `resolve_ticket`） | 🔴 **04 §C1 SSE**（MO-M7c）：见 §28。事件源 = `ops_diagnosis_event`，`Last-Event-ID`=seq 重放、`id:{seq}` 帧、终态关流；票通道不可用 ⇒ 503 `code:50300` |
+| 11 | `POST /mall-ai/ops/workflows` | `X-AI-Ticket`（一次性票 = 运营会话；缺/坏 ⇒ 401 `code:40101`） | 🔴 **M12 工作流建 run**（MO-M12wf-7，见 §29）：`{incident_id, order_id, scenario?, step_params?}` → **202** + `Location: /ops/workflows/{id}`，`data{run_id, run_no, scenario, total_steps, actor}`。⛔ actor 只从会话取（请求体自报一律忽略） |
+| 12 | `GET /mall-ai/ops/workflows` · `GET /mall-ai/ops/workflows/{id}` | 同 11 | 🔴 列 run / 详情（run + steps，只读；见 §29）。run 不存在 ⇒ 404 `code:40400` |
+| 13 | `POST /mall-ai/ops/workflows/{id}/tick` | 同 11 | 🔴 推进一步（复用 `ops_workflow_runner.tick`，⛔ 不新增执行语义；见 §29）。`{step_params?}` → `data{run_id, kind, step_no, detail, actor}` |
 
 **A6.1 四道闸门**（批76；白名单真源在 Java 的 `AiQueryGate`）：① `v_ai_*` 视图/列白名单（两片视图合计 14 列）② 只读账号（缺配置 ⇒ 拒，⛔ 不回落主账号）③ `limit ≤ 200`（超上界**拒**而非截断）+ 语句超时 5s ④ 脱敏黑名单（列名含 `member/phone/nick/password/icon/ip/content` 即拒）。P99 增耗口径 = **四道闸门的纯开销**（用户 2026-09-30 裁定），实测 **0.0026 ms**。
 
@@ -1133,3 +1136,27 @@ N=20/50/100 ⇒ 3.5/8.7/17.5 s），所以把候选池对半砍是**最省事**�
 ⚠️ 事件类型不在 §C1 词表 ⇒ 仍按原样推（⛔ 不丢帧），只落一条 WARNING（词表是前端消费契约，服务端不擅自改词）。
 
 🟡 **本批零服务**：判据全在 `mall-ai/tests/test_ops_routes.py`（**22 条**，ASGI + 注入事件源，⛔ 不起真定时器/真库）⇒ **live SSE 真流读数**（真票 + 真库 + 断线续传）与「票据一次性/60s/二次连接拒绝」归前端 `ops-sse.spec.ts`（卡 M7 步骤 4），留部署面。
+
+## 29. M12 跨域工作流三口 `POST/GET /ops/workflows`（MO-M12wf-7 · 2026-10-19 落码）
+
+**这一格是 M12 跨域工作流在 mall-ai 侧的运营入口**（卡 M12 / 03 §3.11/§3.12 两表 + 状态机/落库层/编排循环
+MO-M12wf-3~6 已全绿，本批只做 HTTP 接线）。**三 path 四操作**：
+
+| 操作 | 路径（直连 `:8000`） | 鉴权 | 入参 → 出参与守卫 |
+|---|---|---|---|
+| 建 run | `POST /ops/workflows` | `X-AI-Ticket`（缺/坏 ⇒ **401** `code:40101`） | `{incident_id, order_id, scenario?, step_params?}` → **202** + `Location: /ops/workflows/{id}`；`data{run_id, run_no, scenario, total_steps, actor}`。守卫：场景未登记 ⇒ 400 `code:40001`；`step_params` 形状错 ⇒ 400（本口**只验形状不落库**，权威载体是 tick 口）；incident 不存在 ⇒ **404** `code:40400`；同一 incident 已有活动 run ⇒ **409** `code:40900`（03 §3.11 查询兜）；DB 不可用 ⇒ **503** `code:50301` |
+| 列 run | `GET /ops/workflows` | 同左 | `data{runs:[…]}`（id 倒序；投影列 = id/run_no/incident_id/order_id/scenario/status/current_step/total_steps/outcome_code/create_time/finished_at；恢复三件套⛔不进运营面；DATETIME 出 ISO 串） |
+| 详情 | `GET /ops/workflows/{id}` | 同左 | `data{run, steps}`（steps 按 step_no 升序，含 plan_id/execution_id/idempotency_key/verify_result）；run 不存在 ⇒ 404 `code:40400` |
+| 推进 | `POST /ops/workflows/{id}/tick` | 同左 | `{step_params?}` → `data{run_id, kind, step_no, detail, actor}`；kind 词表 = CREATED_PLAN / WAITED_APPROVAL / WAIT_VERIFY / STEP_SETTLED / RUN_DONE / RUN_BLOCKED / TERMINAL / PARAMS_MISSING / PLAN_COLLISION / ACTION_DISABLED（冻结，⛔ 自造） |
+
+五条硬口径：
+
+- 🔴 **actor 只从会话取**：票的 `sessionId` 进日志与回显；请求体自报 `actor`/`created_by` 一律被 `extra="ignore"` 丢弃（判据钉死：塞 `self-reported` 回显仍是票会话）。mall-ai 无 Sa-Token，**票就是登录态**（Java 侧叫 Sa-Token 会话的那条链的下游等价物）。
+- 🔴 **tick 不新增任何执行语义**：就是 `ops_workflow_runner.tick` 的 HTTP 包装 —— 仍**一步一计划**、每步仍走各自审批、**从不调网关执行口**、从不跳过审批；未启用动作 fail-closed ⇒ `ACTION_DISABLED`（该步停住等人，⛔ 编排层代起计划）。
+- 🔴 **读写分账号**：读走 `ops_reader`（G-01/G-88/G-89）、写走 `ops_writer`（G-90~G-93）；DSN 走 `MALL_OPS_*` 环境变量、口令 fail-loud（形制照 §28 的事件源）。
+- 🔴 **一 incident 一活动 run**：建 run 前用 ops_reader 查 incident 存在 + 无 `status IN (1,2)` 的活动 run（03 §3.11「由编排层在读时判」的**人工入口落点**；CLI `jobs/ops_workflow.py create` 是低层过程入口、不做这道门）。
+- ⚠️ **形状注记**：鉴权在处理器内（与 `POST /ops/diagnose` 同形）⇒ 匿名 + **合法体** ⇒ 401；匿名 + 畸形体 ⇒ 422（pydantic 先跑）。本面是内网口，端点存在性非秘密，按此形制。
+
+🟢 **判据**：`mall-ai/tests/test_ops_workflow_routes.py` —— 零服务档 **18 格**（契约形状 / 四口缺票 401 / 坏票 401 / 404 / 场景 400 / 参数形状 400 / 身份只从会话取 / DB 不可用 503）+ 真库档 **3 格**（`MALL_OPS_TEST_MYSQL` 指向一次性容器；incident 不存在 404 / 建后步全 PENDING 双对账 / tick 后 ACTION_DISABLED 且零 plan 行 / 反复 tick 幂等）。**四刀变异各恰红**（未登录门 / incident 门 / Location / actor），字节还原后复绿。
+
+🔴 **契约面落点说明（与交班说明的一处偏差，如实记）**：交班说明要求把三 path 加进 `docs/api/ops-api.yaml`，但该文件被**活门禁** `OpsApiProjectionGateTest.yamlPathsMatchControllerMappings`（mall-admin，跑在默认 `mvn -o test` 里）与 **mall-admin 控制器映射双向钉死** —— 无控制器的 path 加进去即破门禁（实测：加完门禁 650 → 1 红）。三 path 由 **mall-ai 承载**（`app/routes_ops.py`），按本仓既有形制（§28 的 `/ops/diagnose`、SSE 两口同样只在 ai.md 记、不进 ops-api.yaml）改记本文件 §1 表 + 本节。若将来要 admin 侧代理口（Sa-Token + Feign 转调），那是**另一批**（带 `OpsWorkflowController` + 控制器映射自然进 ops-api.yaml + 守卫重生成快照）。
