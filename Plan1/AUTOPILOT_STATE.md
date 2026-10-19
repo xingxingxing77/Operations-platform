@@ -44,6 +44,15 @@
 - 🔴 **旧交接件的过期处（照实记）**：`NEXT_SESSION_PROMPT.md` 那句「链尽（两本账见底）」是 2026-10-18 的判定，其后本线又交了 24 枚提交（含端到端 RESOLVED 与 A-4 翻档）⇒ 那件**不再作为开工依据**，只留档。
 - 🔴 **v2 盘点（2026-10-20 05:5x，用户令「按总计划项目要全部完成了吗」⇒ 重盘）**：交接件 `FINAL_WRAPUP_PROMPT.md` **v2 取代 v1** —— 按 `Plan1/09` 的 **B1~B6** + `00` 阶段 0~6 + 前端 F1~F5 + 旧主线 `plan/09`/`plan/05` 四本账重盘，结论 = **🔴 没有全部完成**。已完成：B1~B4（含端到端 RESOLVED）、M9 落码、前端 F1~F5 代码面。**剩余 10 项（R1~R10）**：R1 五枚动作未启用（注册表 20 条：true 12 / false 8，其中 3 枚 L3 永禁 ⇒ 可翻 5 枚 = `restore_order_visibility`/`reconcile_refund_status`/`reconcile_order_stock_delta`/`handle_return_apply`/`reconcile_coupon_quota`）；R2 B6 差三格（权限绕过只有旁证——portal 数据源仍是 root／四态+迟响应缺跨服务编排 IT／五组硬门无逐组汇总）；R3 评测 45 例**全是场景 A**（B/C 零实例，真模型档七判全过 0/8）；R4 场景 B 的订单维度预占台账未建表（**等用户拍**）；R5 M9 夹具未进共享库；R6 跨仓契约面（`actions.yaml` 散文未净化：`/internal/` 6 处 + 记号族 12 处；`registry_fingerprint` 已落 ⇒ 前端那句登记已过期需回写；PlanSummary 态数待核）；R7 前端生产构建回落 mock（他仓）；R9 未推送（dev ahead 26）；R10 环境缺陷两则。🔴 **R8（旧主线 `plan/05` 档 A：T-42/T-48/T-19/T-46/P-42）已于 2026-10-20 06:0x 由用户令裁出范围** —— 「旧主线的不要做了只保留新的主线任务的」⇒ 旧主线（批号制：`plan/05` 档 A + `plan/09` 三仓剩余里的 FA2/`pics`）**不做、不排期、不再报**；⛔ 唯一例外登记：T-46 的 Nacos 明文口令属安全面，将来要动另行提出。⇒ **本线范围定界 = 只做 `Plan1/` 体系的 MallOps 新主线**（B1~B6 / 阶段 0~6 / 卡 M1~M13 / 前端 F1~F5）。开工提示词 = 交接件 §5（P1~P6，一批一贴）。
 
+### MO-WRAP-R6a｜R6① 散文净化与指纹的**可复验判据**（跨仓审查件核对后的第一批）— 状态 **✅ DONE**（2026-10-20 06:2x）
+
+- **领活**：用户令「分析前端审查件，一并加入，连着前后端一起做」⇒ 先做本仓零风险的一格。
+- 🔴 **核到字段级，推翻审查件两条**（一手）：① **散文净化已落（WO-8）** —— `OpsActionController.java:71-73` list 口过 `safeOf` 的三字段（status_reason/verifier/impl_ref）+ `:92-93` schema 口（recovery_policy/lock_rule/preconditions），且 `ActionRegistry.itemView():302-316` **本就不下发 lock_rule** ⇒ 真源里那 6 处 `/internal/`（impl_ref×2 / status_reason×2 / lock_rule×2）两口**都已覆盖**；`RegistryDisplay.safe()` 剥三类：凭据头名（`X-Mall-Internal-Token`/`MALL_INTERNAL_TOKEN`/`mall.internal.token`）、`/internal/` 路径、记号族 emoji + `**`。② **`registry_fingerprint` 已落**（`:69` 行内 put + `:78` 响应头 `X-Ops-Registry-Fingerprint` + `ops-api.yaml:176`）⇒ 审查件「缺指纹」登记已过期。③ **动作数以本仓为准 = 20 条**（`^  - action_id:` 20 / `^    enabled:` 20 = true **12** / false **8**，装载日志现读「20 个动作」）；审查件「13 true / 8 false（19 条）」= awk 把第 9 行注释里的 `enabled: true` 算进去了（13+8=21≠19 自相矛盾）。
+- **落码**：新增 `mall-admin/src/test/java/com/dev/mall/ops/ActionRegistryDisplaySafeTest.java` **3 格**（无容器）——① 目录口响应体不含 `/internal/` / 凭据头名 / 记号族 / `**` + 每行与响应头都带同一枚指纹；② Schema 口逐个动作（≥20）同上；③ **阳性对照**：真源 yaml 里 `/internal/` 与记号族**必须还在**（谁把真源洗了这格立刻红）。
+- **三发制**：首绿 **3/3**（实现在位 ⇒ 直接绿，如实记）；**变异刀 MO-WRAP-M1** = `RegistryDisplay.safe()` 直接 `return text` ⇒ **恰红 2**（list / schema 两格，报「⛔ 不得出现 /internal/ 内部口路径」），**格③真源对照不红**（刀只咬该咬的）；还原 sha256 `7380ab1f19ee9ee3` 逐字节全等、`git diff` 空；复跑 **3/3**。
+- **门禁**：`mvn -o test` **658 / BUILD SUCCESS / 36.272 s**（45+0+**247**+48+302+0+16；admin 244→247 = 本批 +3）⇒ 基线 655→**658** 只涨不降。
+- ⛔ 未做的：R6③（PlanSummary 投影 9 态 vs 真源 11 态）属**契约改动**，需前后端同改 ⇒ 单独成批；F-1~F-6 归前端仓（跨仓，需抢锁）。
+
 ### MO-A4｜四动作安全验收批·首枚：卡 A-4 reconcile_receive_status 执行件 + 翻 enabled — 状态 **✅ DONE**（2026-10-19 23:4x，提交 `641a8d7b`）
 
 - **领活**：剩余三点之③（四动作安全验收批）首枚，兼立模板。范围 = portal 执行件 + admin 执行器/验证器 + IT 三发制 + live HTTP 档 + 注册表翻面。
