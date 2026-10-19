@@ -61,13 +61,13 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
 # 🔴 2026-10-19 MO-M12wf-3 登记（MallOps 线 · M12 工作流）：run/step 的**状态机纯逻辑层**。
 #    现阶段只被 `tests/test_ops_workflow.py` 引用 —— 落库读写与编排循环（下一子批）才会接线；
 #    删除条件 = 编排器接进 `jobs/` 或 `app.main` 之后（接线即删；删早/没删都会红）。
-    'app.ops_workflow': ('批MO-M12wf-3', '工作流状态机纯逻辑层：编排器落库/接线后删'),
-# 🔴 2026-10-19 MO-M12wf-4 登记（MallOps 线）：run/step 的**落库层**（列白名单 + 租约/fence 条件写）。
-#    真库档判据只经由 `tests/test_ops_workflow_store.py`；编排循环（`jobs/` 或 CLI）接线后删本键。
-    'app.ops_workflow_store': ('批MO-M12wf-4', '工作流落库层（列白名单 + 条件写）：编排循环接线后删'),
-# 🔴 2026-10-19 MO-M12wf-5 登记（MallOps 线）：**编排循环**（tick：建计划 → 观察执行行 → 步/run 收口）。
-#    现阶段只被真库档判据引用；接入 `jobs/`（心跳 tick）或人工触发口后删本键。
-    'app.ops_workflow_runner': ('批MO-M12wf-5', '编排循环（一步一计划 + 执行观察 + 收口）：接进 jobs 后删'),
+# 🔴 2026-10-19 MO-M12wf-6 更新（MallOps 线）：三枚的 CLI `jobs/ops_workflow`（create/tick/tick-all）**已建**，
+#    但**判据图的根不含 `jobs/`**（与 `app.ops_actions` 当年同形：jobs 引用 ≠ 接线）⇒ 三枚维持登记，
+#    删除条件改为 = `app.main`/`routes_ops` 一侧接入（HTTP 面或过程入口）之后。首跑已红一次
+#    （wf-4 报「新增死代码 app.ops_workflow」）⇒ 机制有效。
+    'app.ops_workflow': ('批MO-M12wf-3', '工作流状态机纯逻辑层：jobs CLI 已建、判据图根不含 jobs ⇒ 维持登记，routes 接线后删'),
+    'app.ops_workflow_store': ('批MO-M12wf-4', '工作流落库层（列白名单 + 条件写）：routes 接线后删'),
+    'app.ops_workflow_runner': ('批MO-M12wf-5', '编排循环（一步一计划 + 执行观察 + 收口）：routes 接线后删'),
 }
 
 
