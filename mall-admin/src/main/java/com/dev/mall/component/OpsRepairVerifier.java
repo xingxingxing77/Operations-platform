@@ -53,6 +53,8 @@ public class OpsRepairVerifier {
     public static final String ACTION_CLOSE_PAID_ORDER = "close_paid_order";
     /** C-1（MO-M11-6b / D104-1）：库存锁定账修复，判定集 **L1/E**。 */
     public static final String ACTION_RECONCILE_STOCK_LOCK_LEDGER = "reconcile_stock_lock_ledger";
+
+    public static final String ACTION_RECONCILE_ORDER_STOCK_DELTA = "reconcile_order_stock_delta";
     /** 🔴 证据行（AGENTS.md §2）：这两行的 {@code lock_stock} 是改前无守卫 SQL 的一手证据，判定集 E 钉死其值。 */
     static final long EVIDENCE_SKU_A = 98L;
     static final int EVIDENCE_LOCK_A = -24;
@@ -169,6 +171,13 @@ public class OpsRepairVerifier {
         long stockInflight(long skuId) throws SQLException;
 
         /**
+         * C-3（{@code reconcile_order_stock_delta} 写半）的 L1 读数对象：该订单名下的 sku 清单
+         * （去重升序；无商品行的订单 ⇒ 空清单）。驱动表 = {@code oms_order_item}
+         * （⇔ 只读复算半的 {@code selectOrderStockDeltaRows} 同源取行，⛔ 不复用 portal DAO —— 验证器独立重算）。
+         */
+        java.util.List<Long> orderItemSkus(long orderId) throws SQLException;
+
+        /**
          * E：证据行（sku 98 / 102）的 {@code lock_stock} 现值。行不存在 ⇒ {@code null} ⇒ INCONCLUSIVE。
          * 🔴 钉**绝对值**而不是钉「仍是负数」：负值也会被别的手法改数，而这两行存在的意义就是那几个数
          * （-24 / -8，AGENTS.md §2）—— 一旦被改动，证据就没了，判 FAILED 让人来看。
@@ -212,6 +221,9 @@ public class OpsRepairVerifier {
         }
         if (ACTION_RECONCILE_STOCK_LOCK_LEDGER.equals(action)) {
             return verifyStockLockLedger(targetId);
+        }
+        if (ACTION_RECONCILE_ORDER_STOCK_DELTA.equals(action)) {
+            return verifyOrderStockDelta(targetId);
         }
         if (ACTION_RECONCILE_ORDER_PAYMENT.equals(action)) {
             return verifyOrderPayment(targetId, executionId, idempotencyKey);
@@ -532,6 +544,53 @@ public class OpsRepairVerifier {
         }
     }
 
+    /**
+     * 判定集 L1/E（逐单库存偏差修复，C-3 写半 MO-M11-6c）。
+     *
+     * <p>L1 = 该单每个 sku 的 {@code lock_stock} == 该 sku 的 Σ在途（独立重算，谓词与只读口逐字同源）。
+     * 单里没有商品行 ⇒ L1 没有读数对象 ⇒ INCONCLUSIVE（⛔ 不当作通过）。E = 证据行绝对值未被触碰（同 C-1）。
+     */
+    private Result verifyOrderStockDelta(long orderId) {
+        List<InvariantReading> rs = new ArrayList<>();
+        try {
+            java.util.List<Long> skus = readings.orderItemSkus(orderId);
+            if (skus == null || skus.isEmpty()) {
+                return new Result(INCONCLUSIVE, rs);
+            }
+            boolean l1 = true;
+            Map<String, Object> l1a = new LinkedHashMap<>();
+            l1a.put("order_id", orderId);
+            for (long skuId : skus) {
+                if (skuId == EVIDENCE_SKU_A || skuId == EVIDENCE_SKU_B) {
+                    continue;   // 证据行不参与 L1（E 那条单独钉绝对值）
+                }
+                Integer lock = readings.stockLockStock(skuId);
+                if (lock == null) {
+                    return new Result(INCONCLUSIVE, rs);
+                }
+                long inflight = readings.stockInflight(skuId);
+                l1 &= lock.longValue() == inflight;
+                l1a.put("sku_" + skuId, lock + " vs Σ在途 " + inflight);
+            }
+            rs.add(new InvariantReading("L1", l1, l1a));
+
+            Integer a = readings.protectedEvidenceLockStock(EVIDENCE_SKU_A);
+            Integer b = readings.protectedEvidenceLockStock(EVIDENCE_SKU_B);
+            if (a == null || b == null) {
+                return new Result(INCONCLUSIVE, rs);
+            }
+            boolean e = a == EVIDENCE_LOCK_A && b == EVIDENCE_LOCK_B;
+            Map<String, Object> ea = new LinkedHashMap<>();
+            ea.put("sku_98_lock_stock", a);
+            ea.put("sku_102_lock_stock", b);
+            ea.put("expected", EVIDENCE_LOCK_A + " / " + EVIDENCE_LOCK_B);
+            rs.add(new InvariantReading("E", e, ea));
+
+            return new Result(l1 && e ? VERIFIED : FAILED, rs);
+        } catch (SQLException ex) {
+            return new Result(INCONCLUSIVE, rs);
+        }
+    }
     /** 默认读数实现：ops_ 与 oms_ 表裸 JDBC 只读，值一律走占位符（形制照 OpsIncidentController）。 */
     static final class JdbcReadings implements Readings {
         private final DataSource dataSource;
@@ -719,6 +778,24 @@ public class OpsRepairVerifier {
                     + " JOIN oms_order o ON o.id = i.order_id"
                     + " WHERE o.status = 0 AND IFNULL(o.delete_status, 0) = 0 AND i.product_sku_id = ?", skuId);
             return v == null ? 0L : ((Number) v).longValue();
+        }
+
+        @Override
+        public java.util.List<Long> orderItemSkus(long orderId) throws SQLException {
+            java.util.List<Long> out = new java.util.ArrayList<>();
+            try (java.sql.Connection con = dataSource.getConnection();
+                 java.sql.PreparedStatement ps = con.prepareStatement(
+                         "SELECT DISTINCT i.product_sku_id FROM oms_order_item i"
+                                 + " WHERE i.order_id = ? AND i.product_sku_id IS NOT NULL"
+                                 + " ORDER BY i.product_sku_id")) {
+                ps.setLong(1, orderId);
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(rs.getLong(1));
+                    }
+                }
+            }
+            return out;
         }
 
         @Override

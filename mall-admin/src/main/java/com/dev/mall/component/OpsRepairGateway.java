@@ -156,6 +156,8 @@ public class OpsRepairGateway implements ApplicationRunner {
 
     private static final String ACTION_RECONCILE_STOCK_LOCK_LEDGER = "reconcile_stock_lock_ledger";
 
+    private static final String ACTION_RECONCILE_ORDER_STOCK_DELTA = "reconcile_order_stock_delta";
+
     /**
      * 🔴 **异步动作**集合：这些动作的**执行口只入队就返回**，库侧终态由**别的线程**稍后落
      * （`replay_es_sync_failure` = `replayPending` 入队 → `es-index-sync` 线程刷成功才销账）。
@@ -321,6 +323,15 @@ public class OpsRepairGateway implements ApplicationRunner {
             Map<String, Object> request = new LinkedHashMap<>();
             request.put("sku_id", parseLong(plan.get("sku_id_raw")));
             return portalOpsClient.stockLockLedger(serviceKey, request);
+        });
+        // 🔴 C-3 `reconcile_order_stock_delta` 写半（MO-M11-6c / 工单 11-6，2026-10-19 用户授权）：
+        //    执行口在 portal（`/internal/ops/reconcile/order-stock-delta`），体里 ⛔ 只有 `order_id`
+        //    —— 目标值由 portal 事务内按 Σ在途 现算（与 D104-1 写口/只读复算口逐字同源），网关不许代填。
+        //    409 CONCURRENT_STATE_CHANGE / EVIDENCE_ROW_* 是「明确拒绝」⇒ 解码器带回落 code 分支收口。
+        map.put(ACTION_RECONCILE_ORDER_STOCK_DELTA, (planId, executionId, serviceKey, plan) -> {
+            Map<String, Object> request = new LinkedHashMap<>();
+            request.put("order_id", parseLong(plan.get("order_id_raw")));
+            return portalOpsClient.orderStockDelta(serviceKey, request);
         });
         return map;
     }

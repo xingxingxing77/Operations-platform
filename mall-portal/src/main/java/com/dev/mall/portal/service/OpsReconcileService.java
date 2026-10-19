@@ -165,6 +165,54 @@ public interface OpsReconcileService {
     StockDeltaOutcome inspectOrderStockDelta(Long orderId);
 
     /**
+     * 执行一次「逐单库存偏差**修复**」（L2 动作 {@code reconcile_order_stock_delta} 的**写半**，
+     * MO-M11-6c / 工单 11-6；2026-10-19 用户授权）。
+     *
+     * <p>🔴 <b>目标值 ⛔ 不由请求体给</b>（与 {@link #reconcileStockLockLedger} 同一条铁律）：体里只有
+     * {@code order_id}，写成多少由服务层在事务内按 Σ在途 现算 —— 口径与 D104-1 写口/只读复算口
+     * <b>逐字同源</b>（未付款且未软删才占锁）。偏差行的修复 = 把该 sku 的 {@code lock_stock} CAS 回
+     * Σ在途（{@code expectCurrent} = 本事务刚读到的现值），全单**全有或全无**：任一行 CAS 0 行
+     * ⇒ 整单 409 {@code CONCURRENT_STATE_CHANGE}，⛔ 拿半截现场交账。
+     *
+     * <p>🟠 <b>范围定界（8.51，照实记）</b>：本口只修**锁定账方向**（lock_stock → Σ在途）。
+     * C-3 那条 TODO 里的 {@code stock>=n}（支付实扣没落真实库存的「补扣减」形状）触**真实库存**，
+     * 属业务规则面（8.51：退款回补库存=业务规则不擅自假设）⇒ 本批 ⛔ 不做、注册表 {@code status_reason}
+     * 照实挂「真实库存补扣减未含」。
+     *
+     * <p>⛔ 证据行 98/102 硬跳（inspect 已把它们标 {@code protectedEvidenceRow=true}，本口对它们零写入，
+     * SQL WHERE 里还有第二道 {@code id NOT IN (98,102)}）。
+     *
+     * @param orderId 请求体 {@code order_id}；{@code null}/&lt;1 ⇒ 409、订单不存在 ⇒ 404（与复算半同形状）
+     */
+    StockDeltaRepairOutcome repairOrderStockDelta(Long orderId);
+
+    /** 逐单修复的一行结果（一行 = 一个 sku）。 */
+    class StockDeltaRepairRow {
+        public Long skuId;
+        /** 事务内刚读到的 {@code lock_stock} 现值（CAS 的 {@code expectCurrent}）。 */
+        public Integer lockStockBefore;
+        /** 事务内现算的 Σ在途（CAS 目标值）。 */
+        public Integer target;
+        /** 本行 CAS 实际改动行数（0 = 该行本已一致，跳过）。 */
+        public Integer updatedRows;
+        /** 证据行（98/102）：恒 true 且零写入。 */
+        public boolean protectedEvidenceRow;
+    }
+
+    /** 逐单修复结果（形制同 §B2；{@code outcome_code} 供网关读）。 */
+    class StockDeltaRepairOutcome {
+        /** {@code RECONCILED}（至少一行真回写）/ {@code ALREADY_CONSISTENT}（全单零偏差）/ {@code NO_STOCK_ROWS}。 */
+        public String result;
+        public Long orderId;
+        public Integer orderStatus;
+        public Integer orderDeleteStatus;
+        public java.util.List<StockDeltaRepairRow> rows;
+        /** 全单 CAS 改动行数合计。 */
+        public int updatedRows;
+        public String outcomeCode;
+    }
+
+    /**
      * 券额度守恒复算结果（L2 动作 {@code reconcile_coupon_quota} 的补发/回收半，MO-D104-3c）。
      *
      * <p>🔴 前后两组的 {@code quotaTotal}（= {@code count + receive_count}）<b>必须逐值相等</b> ——

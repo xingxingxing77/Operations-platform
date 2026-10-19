@@ -145,6 +145,11 @@ class OpsRepairVerifierTest {
             }
             return skuId == 102L ? evidence102 : null;
         }
+
+        @Override
+        public java.util.List<Long> orderItemSkus(long orderId) {
+            return java.util.List.of();   // 本件判据不涉 C-3 判定集；满足接口形状即可
+        }
     }
 
     private OpsRepairVerifier.Result run(Fake f) {

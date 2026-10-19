@@ -448,6 +448,91 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         return out;
     }
 
+    /**
+     * MO-M11-6c（工单 11-6 写半，2026-10-19 用户授权）：逐单库存偏差**修复口**的执行体。
+     *
+     * <p>三步 = 复算归因（同 {@link #inspectOrderStockDelta}，本事务内现读）→ 对偏差行逐行
+     * CAS 回写（{@code expectCurrent}=本事务刚读的现值、目标=现算 Σ在途）→ 全单全有或全无。
+     * 🔴 现值已等于 Σ在途的行直接跳过（幂等重入落在 {@code ALREADY_CONSISTENT}）；证据行
+     * 98/102 恒零写入（服务层清单外 + SQL WHERE 双道）。
+     */
+    @Override
+    public com.dev.mall.portal.service.OpsReconcileService.StockDeltaRepairOutcome repairOrderStockDelta(Long orderId) {
+        if (orderId == null) {
+            throw new Rejected(409, "PRECONDITION_FAILED", List.of("ORDER_ID_REQUIRED"), "缺 order_id");
+        }
+        if (orderId < 1) {
+            throw new Rejected(409, "PRECONDITION_FAILED", List.of("ORDER_ID_INVALID"), "order_id 必须 >= 1：" + orderId);
+        }
+        com.dev.mall.portal.service.OpsReconcileService.StockDeltaOutcome ins = inspectOrderStockDelta(orderId);
+        if ("NO_STOCK_ROWS".equals(ins.result)) {
+            // 订单存在但没有商品行：对锁定账的贡献恒为 0，没有可修的东西（⛔ 不是 404 —— 订单在）
+            com.dev.mall.portal.service.OpsReconcileService.StockDeltaRepairOutcome out =
+                    new com.dev.mall.portal.service.OpsReconcileService.StockDeltaRepairOutcome();
+            out.orderId = ins.orderId;
+            out.orderStatus = ins.orderStatus;
+            out.orderDeleteStatus = ins.orderDeleteStatus;
+            out.rows = new ArrayList<>();
+            out.result = "NO_STOCK_ROWS";
+            out.outcomeCode = out.result;
+            return out;
+        }
+        return transactionTemplate.execute(status -> doRepairOrderStockDelta(orderId, ins));
+    }
+
+    private com.dev.mall.portal.service.OpsReconcileService.StockDeltaRepairOutcome doRepairOrderStockDelta(
+            Long orderId, com.dev.mall.portal.service.OpsReconcileService.StockDeltaOutcome ins) {
+        com.dev.mall.portal.service.OpsReconcileService.StockDeltaRepairOutcome out =
+                new com.dev.mall.portal.service.OpsReconcileService.StockDeltaRepairOutcome();
+        out.orderId = ins.orderId;
+        out.orderStatus = ins.orderStatus;
+        out.orderDeleteStatus = ins.orderDeleteStatus;
+        out.rows = new ArrayList<>();
+        int totalRows = 0;
+        for (com.dev.mall.portal.service.OpsReconcileService.StockDeltaRow r : ins.rows) {
+            com.dev.mall.portal.service.OpsReconcileService.StockDeltaRepairRow row =
+                    new com.dev.mall.portal.service.OpsReconcileService.StockDeltaRepairRow();
+            row.skuId = r.skuId;
+            row.protectedEvidenceRow = r.protectedEvidenceRow;
+            if (r.protectedEvidenceRow) {
+                // 证据行：无结论列（lockDelta=null）⇒ 不进修复、零写入（SQL WHERE 还有第二道）
+                row.lockStockBefore = r.lockStock;
+                row.target = r.inflight;
+                row.updatedRows = 0;
+                out.rows.add(row);
+                continue;
+            }
+            // 事务内现读现写：inspect 的读数只用于「哪行有偏差」的归因，CAS 现值必须是本事务的一手读数
+            Integer current = portalOrderDao.selectSkuLockStock(r.skuId);
+            if (current == null) {
+                // inspect 之后 sku 行没了：整单放弃（全有或全无），⛔ 拿半截现场交账
+                throw new Rejected(409, "CONCURRENT_STATE_CHANGE", List.of("SKU_ROW_GONE"),
+                        "修复事务内 sku 行消失：order_id=" + orderId + "，sku_id=" + r.skuId);
+            }
+            int inflight = portalOrderDao.selectSkuInflightQuantity(r.skuId);
+            row.lockStockBefore = current;
+            row.target = inflight;
+            int rows = 0;
+            if (current != inflight) {
+                rows = portalOrderDao.casReconcileSkuLockStock(r.skuId, inflight, current);
+                if (rows == 0) {
+                    throw new Rejected(409, "CONCURRENT_STATE_CHANGE", List.of("CAS_ZERO_ROW"),
+                            "锁定账在事务内被改动，本单整单不回写：order_id=" + orderId
+                                    + "，sku_id=" + r.skuId + "，读到 " + current);
+                }
+            }
+            row.updatedRows = rows;
+            totalRows += rows;
+            out.rows.add(row);
+        }
+        out.updatedRows = totalRows;
+        out.result = totalRows > 0 ? "RECONCILED" : "ALREADY_CONSISTENT";
+        out.outcomeCode = out.result;
+        LOGGER.warn("MallOps 逐单库存修复（order_id={}，{} 行回写，status={}）",
+                orderId, totalRows, out.orderStatus);
+        return out;
+    }
+
     private Map<String, Object> callLockExecutionAuth(Request request) {
         return jdbc.execute((ConnectionCallback<Map<String, Object>>) con -> {
             // 🔴 过程名**不带 schema 前缀**：JDBC 的 `{call}` 转义在"库名非 mall"的环境（如 IT 夹具库）下，

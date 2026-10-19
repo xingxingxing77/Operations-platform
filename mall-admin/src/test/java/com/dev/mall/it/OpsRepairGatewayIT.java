@@ -1741,8 +1741,7 @@ class OpsRepairGatewayIT {
             if (rawSku == null) {
                 return envelope(409, "PRECONDITION_FAILED", "桩：body 里没有 sku_id");
             }
-            long sku = ((Number) rawSku).longValue();
-            if (ledgerNoEffect) {
+            long sku = ((Number) rawSku).longValue();            if (ledgerNoEffect) {
                 return envelope(200, "RECONCILED", "桩：回 200 信封但未写库");
             }
             long inflight = scalarLong("SELECT IFNULL(SUM(i.product_quantity), 0) FROM oms_order_item i"
@@ -1753,6 +1752,17 @@ class OpsRepairGatewayIT {
                 update("UPDATE pms_sku_stock SET lock_stock = 0 WHERE id = 98");
             }
             return envelope(200, "RECONCILED", "桩：锁定账已按 Σ在途 重算（" + inflight + "）");
+        }
+
+        /** 11-6 写半桩：本件判据全在网关/验证器侧之外（portal IT），这里只需满足接口形状。 */
+        @Override
+        public Map<String, Object> orderStockDelta(String idempotencyKey, Map<String, Object> request) {
+            calls.incrementAndGet();
+            Object rawOrder = request.get("order_id");
+            if (rawOrder == null) {
+                return envelope(409, "PRECONDITION_FAILED", "桩：body 里没有 order_id");
+            }
+            return envelope(200, "RECONCILED", "桩：逐单库存偏差已按 Σ在途 修复");
         }
 
         private int closeOverdueOrders(Long limit) {

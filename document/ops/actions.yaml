@@ -246,14 +246,14 @@ actions:
     risk_level: 2
     idempotency_scope: "order:{order_id}:stock_delta"
     preconditions: ["对账确认偏差存在", "订单处于允许的状态集合"]
-    lock_rule: "TODO(needs_api)：需带 stock>=n AND lock_stock>=n 守卫的写口"
+    lock_rule: "全单全有或全无：只读复算归因（未付款且未软删才占锁，与 Σ在途 同源）→ 偏差行逐行 CAS（lock_stock=<现算 Σ在途> WHERE id=? AND id NOT IN (98,102) AND IFNULL(lock_stock,0)=<本事务刚读现值>）；任一行 0 行 ⇒ 整单 409 不回写。🟠 偏离（记账）：受控 = /internal/** 前缀门 + mall.ops.enabled 门控 + 服务层/SQL 证据行双道硬拒；⛔ 不套 ops_lock_execution_auth（形制同 C-1）。🔴 范围定界（8.51）：只修锁定账方向；真实库存「补扣减」（stock>=n 形状）属业务规则面 ⛔ 未含"
     approval_required: true
     recovery_policy: "escalate_human（MQ 路径 log-only 偏差只报账）"
-    verifier: "逐 sku 守卫更新行数=1 且订单终态不变"
-    impl_ref: "NEEDS-API（M11 候选；现状见 OmsPortalOrderServiceImpl.java:560-561,574,583）"
+    verifier: "逐 sku 守卫更新行数=1 且订单终态不变（L1 = 逐 sku lock_stock==Σ在途 独立重算；E = 证据行绝对值）"
+    impl_ref: "写半 InternalOpsReconcileController#orderStockDelta → OpsReconcileServiceImpl#repairOrderStockDelta（复用 PortalOrderDao.xml#casReconcileSkuLockStock 与 selectSkuInflightQuantity 逐字同源）；只读复算半 = 同控制器 GET /stock-delta（MO-D104-3b）；网关执行器 OpsRepairGateway#buildExecutors（C-3）；判定集 L1/E OpsRepairVerifier#verifyOrderStockDelta"
     enabled: false
-    status: needs_api
-    status_reason: "库存偏差无安全写口"
+    status: candidate
+    status_reason: "11-6 写半已落（2026-10-19 用户授权）+ 判据 OrderStockDeltaRepairIT 5 格三发制（服务档）+ 变异两刀各恰红。🔴 缺 HTTP 运行时档（令牌 401 / 门控 404 的运行时读数）与审批链端到端 ⇒ 暂不翻 enabled（同族四动作同口径，翻档=假绿）。🔴 8.51 定界：真实库存补扣减未含（业务规则面，另行授权）；证据行 98/102 硬跳"
 
   - action_id: flag_low_stock
     domain: C

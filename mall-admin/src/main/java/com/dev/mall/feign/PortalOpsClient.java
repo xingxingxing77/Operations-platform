@@ -147,6 +147,25 @@ public interface PortalOpsClient {
                                          @RequestBody Map<String, Object> request);
 
     /**
+     * 逐单库存偏差修复（C-3 / 工单 11-6 写半，MO-M11-6c；{@code reconcile_order_stock_delta}）。
+     *
+     * <pre>
+     * POST /internal/ops/reconcile/order-stock-delta
+     * → 200 {code,message,data:{result:"RECONCILED|ALREADY_CONSISTENT|NO_STOCK_ROWS", order_id,
+     *        order_status, order_delete_status, updated_rows, rows:[…], outcome_code}}
+     * → 409 {code:"PRECONDITION_FAILED|CONCURRENT_STATE_CHANGE", …}
+     * → 404 {code:"ORDER_NOT_FOUND"}
+     * </pre>
+     *
+     * <p>🟠 偏离（记账，同 {@link #stockLockLedger}）：受控靠 {@code /internal/**} 前缀门 +
+     * {@code mall.ops.enabled} 门控 + 服务层/SQL 证据行硬拒；目标值 ⛔ 不在请求体里
+     * （注册表 {@code params_schema} 只声明 {@code order_id}）。
+     */
+    @RequestMapping(value = "/internal/ops/reconcile/order-stock-delta", method = RequestMethod.POST)
+    Map<String, Object> orderStockDelta(@RequestHeader("X-Mall-Idempotency-Key") String idempotencyKey,
+                                         @RequestBody Map<String, Object> request);
+
+    /**
      * portal 以 **4xx 契约信封**明确拒绝时由 {@link FeignConfig#portalOpsErrorDecoder()} 抛出。
      *
      * <p>存在理由（MO-M7h 修 §5-7f-D）：默认 {@code ErrorDecoder} 把 4xx 一律抛成**不带 body** 的裸

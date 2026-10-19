@@ -219,6 +219,64 @@ public class InternalOpsReconcileController {
     }
 
     /**
+     * 逐单库存偏差**修复**（受控执行，内部接口；L2 动作 {@code reconcile_order_stock_delta} 的写半，
+     * MO-M11-6c / 工单 11-6，2026-10-19 用户授权）。
+     *
+     * <pre>
+     * POST /internal/ops/reconcile/order-stock-delta
+     * Headers: X-Mall-Internal-Token（/internal/** 前缀门，本类不自建第二套凭据）
+     * body { "order_id":1024 }
+     * → 200 {code:200, data:{result:"RECONCILED|ALREADY_CONSISTENT|NO_STOCK_ROWS", order_id, order_status,
+     *                        order_delete_status, updated_rows, rows:[{sku_id, lock_stock_before, target,
+     *                        updated_rows, protected_evidence_row}], outcome_code}}
+     * → 409 {code:"PRECONDITION_FAILED|CONCURRENT_STATE_CHANGE", …}
+     * → 404 {code:"ORDER_NOT_FOUND"}
+     * </pre>
+     *
+     * <p>🔴 目标值 ⛔ 不由请求体给（体里只有 {@code order_id}）——写成多少由服务层在事务内按 Σ在途 现算
+     * （与 D104-1 写口/只读复算口逐字同源）。全单全有或全无：任一行 CAS 0 行 ⇒ 409 整单不回写。
+     * 🟠 范围定界（8.51）：只修锁定账方向；真实库存的「补扣减」形状 ⛔ 未含（业务规则面）。
+     */
+    @Operation(summary = "逐单库存偏差修复（受控执行，内部接口；L2 动作 reconcile_order_stock_delta 的写半）")
+    @RequestMapping(value = "/order-stock-delta", method = RequestMethod.POST)
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> orderStockDelta(
+            @RequestBody(required = false) Map<String, Object> body) {
+        try {
+            Long orderId = readOrderId(body);
+            OpsReconcileService.StockDeltaRepairOutcome out = opsReconcileService.repairOrderStockDelta(orderId);
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("result", out.result);
+            data.put("order_id", out.orderId);
+            data.put("order_status", out.orderStatus);
+            data.put("order_delete_status", out.orderDeleteStatus);
+            data.put("updated_rows", out.updatedRows);
+            List<Map<String, Object>> rows = new ArrayList<>();
+            for (OpsReconcileService.StockDeltaRepairRow r : out.rows) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("sku_id", r.skuId);
+                row.put("lock_stock_before", r.lockStockBefore);
+                row.put("target", r.target);
+                row.put("updated_rows", r.updatedRows);
+                row.put("protected_evidence_row", r.protectedEvidenceRow);
+                rows.add(row);
+            }
+            data.put("rows", rows);
+            data.put("outcome_code", out.outcomeCode);
+            return ResponseEntity.ok(envelope(200, "OK", data));
+        } catch (OpsReconcileServiceImpl.Rejected rejected) {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("code", rejected.code);
+            data.put("failed", rejected.failed == null ? new ArrayList<String>() : new ArrayList<>(rejected.failed));
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("message", rejected.getMessage());
+            data.put("detail", detail);
+            return ResponseEntity.status(rejected.httpStatus)
+                    .body(envelope(rejected.httpStatus, rejected.getMessage(), data));
+        }
+    }
+
+    /**
      * 券额度补发/回收（受控执行，内部接口；L2 动作 {@code reconcile_coupon_quota}，MO-D104-3c）。
      *
      * <pre>
@@ -275,6 +333,11 @@ public class InternalOpsReconcileController {
     /** 体里的 {@code sku_id} 只认整数；缺失/非整数一律交回服务层按「缺参」拒（⛔ 两处两套错误码）。 */
     private static Long readSkuId(Map<String, Object> body) {
         return readLong(body, "sku_id");
+    }
+
+    /** 体里的 {@code order_id} 只认整数（与 {@link #readSkuId} 同一套口径）。 */
+    private static Long readOrderId(Map<String, Object> body) {
+        return readLong(body, "order_id");
     }
 
     /** 内部口的 id 类参数一律「只认整数」：{@code null}/非数字都交回服务层按缺参拒（与 {@link #readSkuId} 同一套错误码）。 */

@@ -686,3 +686,14 @@ C 端**不可达**（`/internal/**` 前缀不经网关对外），登记在本�
 - **形状**：body 只有 `coupon_id`（注册表 `params_schema` 声明的就这一枚）⇒ **偏差值不由请求体给**，运维点不出「补成几」（与 `stock-lock-ledger`/D104-1 同一口径）。`409 COUPON_ID_REQUIRED|COUPON_ID_INVALID`；`404 COUPON_NOT_FOUND`。⚪ 同族偏离照旧：目标是券模板行不是订单 ⇒ ⛔ 不套订单粒度的 `ops_lock_execution_auth`。
 - **判据**：`CouponQuotaReconcileIT` **7 格**（Testcontainers 真 MySQL，夹具号段 996_0xx，⛔ 不动现库）：①补发方向 + 守恒 ②回收方向 + 守恒 ③已一致 ⇒ 0 行账面不动（阳性对照）④**重复调用 0 行**（流程件原判据原文）⑤回收超剩余 ⇒ 拒且账面逐字不动 ⑥两列 NULL 不算偏差（`COALESCE` 那半没接线就报假偏差）⑦入参三形状。变异读数：**M0 改前形态**（本口存在但不复算 ⇒ `drift=0`）⇒ 红 **①②④⑤**；**M1 方向反** ⇒ 恰红 3（①②⑤）；**M2 摘掉负剩余预检** ⇒ 恰红 1（⑤，剩下 SQL 那道挡 ⇒ 错误码变成 `CONCURRENT_STATE_CHANGE`，证明两道各有承重）；**M3 摘掉「已一致不写」** ⇒ 恰红 3（③④⑥）。
 - ⚠️ **残余（如实登记）**：① 判据走 service 直调，**没有 HTTP 档** ⇒ `mall.ops.enabled` 门控与 `/internal/**` 令牌对它是结构级成立（本线 🟡 第 ⑪ 格）；② 注册表那枚动作已由 **`Q9`（2026-10-17 20:0x）** 按现形改 `status: candidate`，`status_reason` / `lock_rule` / `impl_ref` 三处同源过期文案同批改（`ActionRegistryIT.couponQuotaRowMatchesTheBuiltWriteFace` 钉住，`enabled` 仍 `false`）；③ `enabled` 照旧 `false` 未翻 —— 翻它的前置缺「HTTP 档 + 审批链端到端」两格，⛔ 拿 7 格直调绿翻档就是假绿。
+
+## 逐单库存偏差修复口 `POST /internal/ops/reconcile/order-stock-delta`（MO-M11-6c / 工单 11-6 写半，2026-10-19）
+
+- **管的账**：C-3 那类「支付实扣/取消释放偏差」——订单已不在「未付款且未软删」态、却仍占着 `lock_stock`（取消后锁未释放 / 已付款残留）。只读复算半（`GET /stock-delta`，MO-D104-3b）已能「归因到单」；本口把偏差行拉回真源。
+- 🔴 **目标值不由请求体给**：body 只有 `order_id`（注册表 `params_schema` 就这一枚）；写成多少 = 服务层**事务内**现算的 Σ在途（与 D104-1 写口 / 只读复算口**逐字同源**：`status=0 AND IFNULL(delete_status,0)=0` 才占锁）。运维点不出「补成几」。
+- **全有或全无**：逐行 CAS（`expectCurrent` = 本事务刚读的现值，目标 = Σ在途），任一行 0 行 ⇒ 整单 409 `CONCURRENT_STATE_CHANGE`，⛔ 拿半截现场交账；已一致的行直接跳过（重入落 `ALREADY_CONSISTENT`）。复用 `casReconcileSkuLockStock`，**零 DDL**。
+- **证据行 98/102**：服务层清单外 + SQL `id NOT IN (98,102)` 双道硬拒（AGENTS.md §2），恒零写入；单只引用证据行 ⇒ 结果 `ALREADY_CONSISTENT`（证据行不出结论，⛔ 不是偏差也不是 404）。
+- 🟠 **8.51 范围定界**：只修**锁定账方向**（lock_stock → Σ在途）。C-3 TODO 里 `stock>=n` 那半（支付实扣没落真实库存的「补扣减」）触**真实库存**，属业务规则面 ⇒ 未含，另行授权。
+- **形状**：`409 PRECONDITION_FAILED(ORDER_ID_REQUIRED|ORDER_ID_INVALID)`；`404 ORDER_NOT_FOUND`（⛔ 零行不许读成「一致」）；无商品行 ⇒ `NO_STOCK_ROWS`（订单在、没东西可修）。
+- **判据**：`OrderStockDeltaRepairIT` **5 格**（Testcontainers，夹具 990_00x/990_30x 段，⛔ 不动 98/102）：①真偏差修复 + 幂等 ②已付款/软删口径 ③证据行零触碰 ④入参三形状 + 404 ⑤NO_STOCK_ROWS。首红=编译级 → 首绿 5/5；变异**刀1 摘证据行分支**恰红 ③、**刀2 摘写半**恰红 ①②，还原 sha256 `594684d3…` 全等。门禁 655 持平。
+- ⚠️ **残余（如实登记）**：判据走 service 直调，**HTTP 运行时档**（令牌 401 / 门控 404 的运行时读数）与**审批链端到端**两格未补 ⇒ 注册表 `enabled` 照旧 `false`（翻档=假绿，同族四动作同口径）；admin 侧执行器（`OpsRepairGateway#buildExecutors` C-3 项）与验证器（`OpsRepairVerifier#verifyOrderStockDelta` 判定集 L1/E + `Readings#orderItemSkus` 独立重算）已落，端到端验收归安全验收批。
