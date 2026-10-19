@@ -34,6 +34,16 @@
 
 ## 3. 最近完成的工作
 
+### MO-PD3b｜7f-G(乙) 二次迭代 + 端到端 RESOLVED + M5(乙) 勾账 — 状态 **✅ DONE**（2026-10-19 22:5x，提交 `f211506b`）
+
+- **用户令**：「开始做后端剩余的三点」——① M5(乙) 剥键/别名归一 ② 7f-G 端到端 RESOLVED ③ 四动作安全验收。
+- **① 定性勾账（过期账）**：(乙) 已由 **MO-Q7b** 两笔交齐（`f7fafcef` 保守版剥键 + `5be1324e` 键名变体/枚举大小写归一，判据在 `tests/test_ops_diagnosis.py` 尾段 ①②③④ 四格）；M5 卡面 🟡 遗留翻 ✅。
+- **② 端到端 RESOLVED 达成（真 HTTP + 真 LLM，incident 46 / run 45 / plan 29 / execution 10）**：诊断（预算结算 **0.0241 元**）→ plan 29 起草 → precheck **passed**（全格含 digest 2dddfe8f 同源）→ APPROVE（admin）→ EXECUTE（**test**，执行人≠审批人）→ portal reconcile → **VERIFIED / RECONCILED** → **plan 27→7 RESOLVED / incident→4 / 订单 9000011 真实落库 `status=1 + payment_time=22:49:09`**；审计链 120→128 全序列（CREATE/PRECHECK/SUBMIT_APPROVAL/APPROVE/EXECUTE×2/VERIFY/RESOLVE/success）。读数 `.qoder-tmp/pd3-e2e/e2e-resolved.txt`。
+- **🔴 二次迭代（提示词，仍属 (乙) 授权）**：run 42 现证「只给陈述不配判据」⇒ 模型把「通道 SUCCESS + 本地待付」读成 H1 的「投递异常记录缺失」而非配对判据 ⇒ `SCENARIO_A_HYPOTHESIS_STATEMENTS` 并入 05 §4 第 4 列判据（H4 被 run 42 真证据驳倒 = 语义在起作用的旁证）。判据 3 格随文本更新全绿；mall-ai **1103/31** 不回退。
+- **环境口径（后续所有 ops 真机档照抄）**：admin 起法 = `--mall.ops.enabled=true --mall.ops.repair.precheck-secret=<一次性串>`（两条缺一即 404/fail-loud，Nacos 现无此二键）；portal = `--mall.ops.enabled=true --mall.ops.pay-query.channel=local --mall.order.timeout-cancel.enabled=false`（末条 ⛔ 缺它演示单会被超时扫描关掉）；🔴 **b236 ai-env.sh 的 `MALL_AI_INTERNAL_TOKEN` 已过期**（Nacos ENC 轮换，66→48 字符）⇒ 真机链令牌一律 jasypt 解密 Nacos 现取（admin/portal 两 dataId **明文不一致**——🟠 环境缺陷登记：跨服务单令牌设计下两侧密文解不出同值，本批以 portal 运行时参数对齐 admin 侧值绕行，归用户/运维处置）；WorkBuddy 注入的 `SERVER__PORT` ⛔ 必须先 unset（否则 JVM 起在 58689）。双账号口径：审批=admin/macro123、执行=test/123456（⛔ 同人）。
+- **清场（m7m 形制）**：2 JVM 全停留 0 件；incident 46/run 35~45/evidence/plans 24,26,27,29/executions 7~10/审计/专用单 9000011+items/专属 SKU 990001/台账行 41 全删；inj 回种子 **10**；红线 **98=-24/85、102=-8/99 逐字节在位**。⚪ 残留 1 条 inc/run/plan（incident 24/plan 9，created_by=agent）= **M12wf 线既有数据，非本批残留，未动**。
+- **③ 四动作安全验收批**：本棒未开工（模板已由本棒端到端立好：HTTP 运行时档 + 双账号审批链 + 三发制 + 变异）——**另立批逐动作做**（reconcile_receive_status / restore_order_visibility / reconcile_refund_status / handle_return_apply），未排期。
+
 ### MO-M11-6c｜11-6 逐单库存偏差修复口写半 + 批350 装载证明 + RL3 勾账 — 状态 **✅ DONE**（2026-10-19 21:1x，提交 `7d9021b3`）
 
 - **用户令**：11-6 单点授权（RL3 与 T2 余量同轮授权，定性见下）。
