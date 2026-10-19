@@ -415,6 +415,22 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
 INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-87', "GRANT SELECT (id, order_sn) ON mall.oms_order TO 'ops_writer_admin'@'%'");
 
+-- 🔴 MO-M12wf-2（D92 第十三轮，2026-10-19）：M12 工作流两表的授权面（表由 MO-M12wf 建）。
+--   口径：reader 只读；writer 两表 INSERT + **列级** UPDATE（⛔ 不给表级 UPDATE，⛔ 任何账号无 DELETE
+--   —— 步骤账只增不删）；writer_admin 只读（与 execution 同档：admin 不写状态）；definer 供将来的受控过程用。
+--   ⛔ 不动 G-40~G-87 任何一行。
+INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
+ ('grant', 'G-88', "GRANT SELECT ON mall.ops_workflow_run TO 'ops_reader'@'%'"),
+ ('grant', 'G-89', "GRANT SELECT ON mall.ops_workflow_step TO 'ops_reader'@'%'"),
+ ('grant', 'G-90', "GRANT INSERT ON mall.ops_workflow_run TO 'ops_writer'@'%'"),
+ ('grant', 'G-91', "GRANT INSERT ON mall.ops_workflow_step TO 'ops_writer'@'%'"),
+ ('grant', 'G-92', "GRANT UPDATE (status, current_step, outcome_code, recovery_owner, recovery_lease_until, fence, finished_at) ON mall.ops_workflow_run TO 'ops_writer'@'%'"),
+ ('grant', 'G-93', "GRANT UPDATE (status, verify_result, outcome_code, error_code, error_msg, started_at, finished_at) ON mall.ops_workflow_step TO 'ops_writer'@'%'"),
+ ('grant', 'G-94', "GRANT SELECT ON mall.ops_workflow_run TO 'ops_writer_admin'@'%'"),
+ ('grant', 'G-95', "GRANT SELECT ON mall.ops_workflow_step TO 'ops_writer_admin'@'%'"),
+ ('grant', 'G-96', "GRANT SELECT, INSERT, UPDATE ON mall.ops_workflow_run TO 'ops_definer'@'%'"),
+ ('grant', 'G-97', "GRANT SELECT, INSERT, UPDATE ON mall.ops_workflow_step TO 'ops_definer'@'%'");
+
 -- 角色激活口径（03 §5.2-2 / §7-6）：三枚运行账号⛔ 默认激活任何角色 —— 登录即激活的角色能把"已撤销"的宽泛授权补回来
 INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('sql', 'S-01', "SET DEFAULT ROLE NONE TO 'ops_reader'@'%'"),

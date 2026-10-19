@@ -830,3 +830,31 @@ DELIMITER ;
     - ⚠️ 工装小坑（记下来）：比对脚本前两版把路径写成 `/tmp/...` 与 `/h/mall-cloud-backup/...` —— **Windows Python 不认 MSYS 路径**（bash 认），两次都是「数据取到了、写文件失败」；改仓库相对路径后一次过。
   - 三格全 ✅ ⇒ 临时件：`mo-m12wf-verify` 已 `docker rm -f`；`H://mall-cloud-backup//daily//2026-10-19//` 按 14 天保留（**本轮不删**）；`cm-mongo`/`cm-minio`/`cm-es` 为取完整备份由本会话起点，收口停净。
   - 🟡 **本批未含**：两表的**授权面**（`upgrade-ops-user.sql` 账本 8 条 GRANT）—— 该脚本 §2/§5 自带 65 行对照表与「无意外授权」判据，同批改要连改三处口径，估 40~60 min；且**现无任何代码写这两张表**（编排器未落）⇒ 授权归下一子批 `MO-M12wf-2`，届时一并跑 `OpsAccountGuardIT` 的授权矩阵判据。
+
+## MO-M12wf-2 · 工作流两表的授权面（纯 GRANT · 10 条 · D92 第十三轮）· 2026-10-19
+
+**为什么要动授权**：`MO-M12wf` 只建了两张表（`ops_workflow_run` / `ops_workflow_step`），四枚 ops 账号对它们**一条权限都没有** ⇒ 将来的编排器读不了也写不了（`1142` 一族）。
+
+**语句（`document/sql/upgrade-ops-user.sql` §2 账本，**G-88~G-97**；⛔ 不动 G-40~G-87 任何一行）**
+
+| 账号 | `ops_workflow_run` | `ops_workflow_step` |
+|---|---|---|
+| `ops_reader` | SELECT（G-88） | SELECT（G-89） |
+| `ops_writer` | INSERT（G-90）+ UPDATE 7 列（G-92：status/current_step/outcome_code/recovery_owner/recovery_lease_until/fence/finished_at） | INSERT（G-91）+ UPDATE 7 列（G-93：status/verify_result/outcome_code/error_code/error_msg/started_at/finished_at） |
+| `ops_writer_admin` | SELECT（G-94） | SELECT（G-95） |
+| `ops_definer` | SELECT, INSERT, UPDATE（G-96） | SELECT, INSERT, UPDATE（G-97） |
+
+**⛔ 四条负向**：任何账号**无 DELETE**；`ops_writer` **无表级 UPDATE**（只给列级）；`ops_writer_admin` **无写权**（与 `ops_repair_execution` 同档）；不给 `SELECT *`/全列以外的读面。
+
+**回滚段**：`REVOKE SELECT, INSERT, UPDATE ON mall.ops_workflow_run FROM 'ops_reader'@'%','ops_writer'@'%','ops_writer_admin'@'%','ops_definer'@'%';`（step 表同形）；或整跑脚本重建（R-00a..d 先净身）。
+
+**执行读数（D92 四步）**
+- 步① 备份：**本变更不触碰库结构与数据**（纯 GRANT；且 `mysqldump` 本就不含用户/授权 —— 备份脚本头注原文「MySQL 的用户/授权带不出」）⇒ 沿用同日 **08:37 exit 0** 那份（`mall-2026-10-19.sql.gz` 102,748 B / 95 对象）。⛔ 这不是省步骤：备份对 GRANT 没有可恢复内容，回滚靠上面的 REVOKE 段。
+- 步② 本登记**先于执行**书写（09:0x）。
+- 步③ 执行：只发 10 条 GRANT（⛔ **不整跑脚本** —— 整跑会用占位口令重建四枚账号，把正在跑的服务打死）⇒ `docker exec -i cm-mysql mysql -uroot mall < .qoder-tmp/m12wf/grants.sql`，**rc=0**、`ERROR` 行 **0**。
+- 步④ 两栏：
+  - **结构栏（`SHOW GRANTS` 逐账号现读）**：`ops_reader` = 两表 `SELECT`；`ops_writer` = `INSERT, UPDATE (current_step, fence, finished_at, outcome_code, recovery_lease_until, recovery_owner, status)` on run + `INSERT, UPDATE (error_code, error_msg, finished_at, outcome_code, started_at, status, verify_result)` on step；`ops_writer_admin` = 两表 `SELECT`；`ops_definer` = 两表 `SELECT, INSERT, UPDATE`。
+  - **列级读数**：`COLUMN_PRIVILEGES` 中 `ops_writer` 对两表各 **7 列**（合计 14 行），与设计逐字一致。
+  - **四条负向（全 0）**：两表 `DELETE` = **0**；`ops_writer` 表级 `UPDATE` = **0**；`ops_writer_admin` 写权（INSERT/UPDATE/DELETE）= **0**。⇒「只增不删 + writer 只拿列级 + admin 只读」当场成立。
+  - **脚本侧同批承重**：`OpsAccountGuardIT` **9/9 绿**（该 IT 在夹具库**整跑** `upgrade-ops-user.sql` 并现算口令 ⇒ 10 条 GRANT 的语法与账本顺序也验过，不只是现库手发成功）。
+  - **门禁**：**650 / 0 / 0 / 0 / BUILD SUCCESS**。
