@@ -1,230 +1,175 @@
-# Plan1/FINAL_WRAPUP_PROMPT.md — 项目最后收尾交接件
+# Plan1/FINAL_WRAPUP_PROMPT.md — 按总计划的完成度盘点 + 剩余项开工提示词（v2 · 2026-10-20）
 
-> **立件时刻**：2026-10-19 夜（MO-A4 模板批落地后）｜**立件人**：本会话
-> **给谁**：① 用户本人（决定「封版还是收完」）；② 下一个接手会话（直接复制 §7 的提示词开跑）
-> **本件的地位**：**交接件，不是读数副本**。一手读数在 `Plan1/AUTOPILOT_STATE.md` §3 顶部各节与各 commit message；本件只给**现场、边界、模板、可直接粘贴的提示词**。
-> **配套件**：`Plan1/AUTOPILOT_STATE.md`（状态真源）· `Plan1/AUTOPILOT.md`（怎么跑）· `document/ops/actions.yaml`（19 条动作真源）· `Plan1/NEXT_SESSION_PROMPT.md`（2026-10-18 旧交接件，**已被本件取代**，留档不删）
-
----
-
-## 0. 先要你拍的一件事：封版 vs 收完
-
-| 方案 | 做什么 | 代价 | 适用 |
-|---|---|---|---|
-| **甲 · 现在就封版**（推荐若你不再投入） | 只做 §2 推送 + §3-B 的环境缺陷登记 + 本件留档；余三枚**立卡不动** | 19 条动作里 4 条仍是 `enabled=false`，运维侧拿不到它们 | 项目到此为止，后续不再迭代 |
-| **乙 · 收完余三枚再封版** | 按 §4 模板逐枚成批（`restore_order_visibility` / `reconcile_refund_status` / `handle_return_apply`），同形两枚（`reconcile_coupon_quota` / `reconcile_order_stock_delta` 的 HTTP 档）可选 | 每枚 ≈ A-4 的量（13 文件 / 半天），五枚合计 3~5 批 | 这条线要做到「动作注册表可用」 |
-
-**两方案的共同前提**：⛔ 都不新增需求、⛔ 不碰前端仓 `mall-admin-web`、⛔ 不翻 L3 禁动作。
-选甲 ⇒ 复制 §7.1（主提示词，改 `MODE=封版`）;选乙 ⇒ 复制 §7.1 + §7.2（逐枚）。
+> **v2 取代 v1**（v1 = 2026-10-19 那版「封版 vs 收完」，只盘了 MO 线账本；**v2 按总计划口径重盘**，v1 结论作废，只留作沿革）。
+> **一句话答案**：🔴 **没有全部完成**。后端主工作流 B1~B4 已达成交付标准，**B5 收尾差 5 枚动作未启用、B6 差 3 格证据**；阶段 5（M8 场景 B/C）**只做了纸面与评测框架，场景实例 0 条**；阶段 6（M9）落码已交、夹具未进；跨仓契约面欠 2 组半；前端 F1~F5 代码面已交但**生产构建回落 mock**。
+> **本件的用法**：§3 是剩余清单，§5 是**可直接粘贴的开工提示词**（一批一贴）。
 
 ---
 
-## 1. 现场读数（2026-10-19 收工时一手；复跑前照 §6 重核，⛔ 不照引）
+## 1. 盘点口径（四本账，逐本核过）
 
-| 项 | 现值 | 取证 |
+| 口径 | 真源 | 核法 |
 |---|---|---|
-| Java 门禁 `mvn -o test` | **655 / BUILD SUCCESS**（`baseline_gate` 键仍写 598，已过期，⛔ 未擅改主链数字） | MO-A4 收口跑 |
-| `ActionRegistryIT` | **17/17** | 随 A-4 翻面同步三格（计数 11→12 / 9→8、11-3 冻结格翻面、`needs_api` 档无住户改判） |
-| `OrderReceiveStatusRepairIT` | **4/4**（三发制 + 两刀变异） | MO-A4 |
-| `OrderStockDeltaRepairIT` | **5/5**（三发制 + 两刀变异） | MO-M11-6c |
-| `ApiDocCoverageIT` | **2/2 / 56.8 s**（批350 装载证明，🟡 翻 ✅） | MO-M11-6c |
-| mall-ai `pytest -q` | **1103 passed / 31 skipped** | MO-PD3b |
-| 端到端 | **RESOLVED 已达成**（真 HTTP + 真 LLM，诊断 0.0241 元，plan 29→7 / incident 46→4 / 订单 9000011 真实落库） | `.qoder-tmp/pd3-e2e/e2e-resolved.txt` |
-| JVM / 容器 / 锁 | java.exe **0** / `docker ps` **0** / `plan/.automation.lock` **空闲** | 本会话 2026-10-2x 现跑 |
-| 🔴 红线两行（`pms_sku_stock`） | **98 = -24/85**、**102 = -8/99** 逐字节在位 | `AGENTS.md` §2 证据行红线 |
-| 注入台账 | 回种子 **10** | MO-PD3b 清场 |
-| git | `dev` **ahead 24**（`79b16737` 为 HEAD），⛔ 零 push；tracked 改动 3 处 = 本件注记 + 用户持有的 compose + **一枚未提交的产品码（网关 SSE 超时 60s→150s，见 §2.1）** | `git status` / `git branch -vv` |
+| 后端交付批次 **B1~B6** | `Plan1/09-后端主工作流.md` §1 | 逐批对交付标准找证据 |
+| 阶段门 **阶段0~6** + 卡 **M1~M13** | `Plan1/00-施工总纲.md` §2 | 卡面状态 + 现仓代码 |
+| 前端卡 **F1~F5** | `E:\java-agent\mall-admin-web\plan\cards\` | 该仓 `git log` + 代码 grep |
+| 旧主线三仓剩余 | `plan/09-收尾清单-三仓剩余与归属.md`、`plan/05-待拍板与移交件.md` 档 A | 逐行看是否已被后续批次结掉 |
 
 ---
 
-## 2. 未推送的 24 个提交（等你推；推送命令在下）
+## 2. 已经完成的（一眼带过，都是一手读数）
 
-```bash
-cd /e/java-agent/mall-dev
-git log --oneline origin/dev..HEAD      # 期望 24 行，与下表逐条一致
-git status --porcelain | grep -v '^??'  # 期望只剩用户持有的 compose 那一行
-git push origin dev                     # ⛔ 未经你点头不执行
-```
-
-| # | 提交 | 内容 |
-|---|---|---|
-| 1 | `e15ddf7a` | M12wf 工作流两表落库（8.48 拍 b） |
-| 2 | `ca6f240d` | M12wf 纸面稿与占位卡 |
-| 3 | `b5cdcf00` | M12wf-2 两表授权面（D92 第十二/十三轮） |
-| 4 | `daf0d7e6` | M12wf-3 状态机纯逻辑层（17 格） |
-| 5 | `7458b2b9` | M12wf-4 工作流落库层（列白名单硬闸 + 租约/fence） |
-| 6 | `b96558d3` | M12wf-5 编排循环 tick |
-| 7 | `794f6672` | M12wf-6 CLI 作业 jobs/ops_workflow |
-| 8 | `0a40394e` | M12wf-4b 步表授权补列（9 列现读一致） |
-| 9 | `f9018de1` | 下一棒任务说明（开工提示词） |
-| 10 | `d1ad67ff` | M12wf-7 工作流 HTTP 三口闭环（21 格 + 四刀变异） |
-| 11 | `b48e0ab0` | M2b 评测事实源扩 B/C/D/E 十四行标注 |
-| 12 | `6576a7e9` | M2c 契约两笔实施（评价状态口 409 + WRITE_FAILED 族名让位） |
-| 13 | `156d26d9` | M12wf-8 工作流恢复扫描守护（tick-all 接心跳） |
-| 14 | `cbe85dc2` | 授权脚本补三条运行面 SELECT |
-| 15 | `128f096c` | **拍板件①** M2d 检测欠账 C-2/D-3/D-5 清零 |
-| 16 | `ab776912` | **拍板件②** M12wf-9 admin 工作流代理口 |
-| 17 | `b0b35b1d` | docs：同步 ProductDetail.vue 行号引用 |
-| 18 | `013952d4` | **拍板件③** MO-PD3 提示词迭代（7f-G(乙) + Q12(a)） |
-| 19 | `7d9021b3` | 11-6 逐单库存偏差修复口写半 |
-| 20 | `64193bbf` | 账本：11-6 / 批350 装载证明 / RL3 勾账 |
-| 21 | `f211506b` | MO-PD3b 端到端 RESOLVED + 提示词二次迭代 |
-| 22 | `1b0bb808` | 账本：剩余三点收口 |
-| 23 | `641a8d7b` | **MO-A4** 四动作验收批首枚（模板批） |
-| 24 | `79b16737` | 账本：MO-A4 |
-
-### 2.1 ⚠️ 工作树里还有一枚**未提交的产品码改动**（收尾前必须处置）
-
-`mall-gateway/src/main/resources/application.yml`（`+7/−2`，tracked 已改未提交）：
-
-- 路由 `mall-ai`（SSE `GET /mall-ai/ops/diagnosis/{runId}/events`）的 `metadata.response-timeout` **60000 → 150000**。
-- 依据（写在文件注释里）：真跑一条诊断 run（`jobs.ops_diagnose --run-id 46`）实测**全程 118 s**（9 次模型往返 74 s）⇒ 60 s 会被网关掐断，前端只能退回 2 s 轮询兜底，「实时」名存实亡；抬到 150000 = 118 s + 约 30 s 余量，**只挂在这一条路由上**。
-- ⚠️ 注释里自己写的规矩：再动这个数**先重跑一轮真 run 拿新的全程耗时**，⛔ 按感觉加。
-- **处置二选一**（我没替你提交）：① 单独成一枚提交（`git add mall-gateway/src/main/resources/application.yml`）；② 还原（`git checkout -- …`）。⛔ 不混进账本提交里。
-
-⛔ **不代交的**：用户持有的 `document/docker/docker-compose-commerce-mind.yml`；`docs/decisions.md` 等共享台账若挂着别人 hunk（交前 `git diff` 逐个看）。
+- **B1 安全基础**：ops 九表 + 三账号 + 6 过程 1 函数 + D92 多轮 + 03 §5.2 授权后置校验。
+- **B2 只读覆盖**：`mall-ai/app/ops_rules.py` **17 条规则**（A 域 5 / B 域 3 / C 域 3 / D 域 4 / E 域 2）；检测评测 TP 13 / TN 1 / GAP 0。
+- **B3 动作注册与契约**：`actions.yaml` 装载 + `/ops/actions` + `/schema` 两口；前端动作目录只读这两口（合规闸 `ops-single-source.test.mjs`）。
+- **B4 受控执行主链路**：示范动作 `reconcile_order_payment` **端到端 RESOLVED 已达成**（真 HTTP + 真 LLM，诊断 0.0241 元，plan 29→7 / incident 46→4 / 订单 9000011 真实落库，审计链 120→128）。
+- **M9 落码**：`ops_trade_event` DDL 在 `document/sql/upgrade-trade-event-ledger.sql`（含 `uk_trade_event_idempotency`），`TradeEventRecorder` 已落并有判据。
+- **门禁**：`mvn -o test` **655** / mall-ai pytest **1103 passed / 31 skipped** / 前端 vitest **96 文件 1200 格**。
 
 ---
 
-## 3. 收尾剩余工作（三档分色）
+## 3. 🔴 剩余清单（还没完成的，逐条带证据）
 
-### A 档 · 必做（无授权障碍，可直接领）
+| # | 项 | 属于哪条口径 | 归属 | 现值 / 证据 | 谁拍板 |
+|---|---|---|---|---|---|
+| **R1** | **5 枚动作未启用** | B5 收尾（「补完…安全验收后才翻 `enabled=true`」） | 本仓 | 注册表 **20 条**：`enabled:true` 12 / `false` 8；false 中 3 枚永禁（`close_refund_request`、`reconcile_member_integration` = l3_forbidden，`execute_approved_refund` = 资金等价 L3）⇒ **真正可翻 5 枚**：`restore_order_visibility`、`reconcile_refund_status`、`reconcile_order_stock_delta`、`handle_return_apply`、`reconcile_coupon_quota` | 可直做（每枚走 A-4 模板） |
+| **R2** | **B6 差 3 格** | B6「并发/重复执行、**权限绕过**、四态+迟响应、五组硬门全绿」 | 本仓 | ① **权限绕过只有旁证**：`OpsAccountGuardIT` 能证 ops 账号被 1142 拒，但 **portal 开发数据源仍是 root** ⇒ 数据库侧最小权限约束不成立；② **四态+迟响应缺一条跨服务编排 IT**（「恢复先夺权 → 迟到 portal 409 零写」只有分侧证据）；③ **五组硬门找不到逐组全绿汇总**（只有 41 格全绿 + 8.13 十条映射） | 可直做 |
+| **R3** | **评测只覆盖场景 A** | B6「≥30 实例」+ 阶段 5（M8） | 本仓 | `evals/ops_diagnosis_cases.json` **45 例**，但 incident_type 只有 `PAY_ORDER_MISMATCH` 34 / `PAY_AMOUNT_MISMATCH` 11 ⇒ **场景 B/C 实例 0 条**；真模型档七判全过 **0/8**（离线档 45/45 全过） | 可直做（离线档） |
+| **R4** | **场景 B 的「订单维度预占台账」未建表** | 阶段 5（M8 决策点 2） | 🔴 **用户拍板** | `document/sql/` 下 ops 表 11 张，**无预占台账表**；`reconcile_stock_lock_ledger` 走的是 `lock_stock` 账实比对（C1），不是订单维度台账 | **必须你拍**（M8 卡原话：先拍板预占台账方案，无台账不写总账对账规则） |
+| **R5** | **M9 夹具未进共享库** | 阶段 6（M9） | 本仓（测试面） | `ops_trade_event` 未进 `MallMysqlContainer`/`AdminItMiddleware` 的 `EXPECTED_TABLES`；前置 = 在 `Plan1/03` 补第 10 张 ops 表登记 | 可直做 |
+| **R6** | **跨仓契约面欠 2 组半** | `04` 契约 + 前端台账 §16.3 | 本仓（后端拍板） | ① `actions.yaml` **散文未净化**：`/internal/` 路径 **6 处** + emoji 记号族 **12 处**（前端 display-safe 要求去凭据头名/内部口路径/记号族）；② **`registry_fingerprint` 已落**（`OpsActionController.java:58-69` + `ops-api.yaml:176`）⇒ 前端那条「缺 registry_fingerprint」登记**已过期，需回写**；③ PlanSummary 态数（9 vs 11）与 run 详情键名类型 —— **待核**（未找到 `PlanSummary` 类，先定位再判） | 可直做 |
+| **R7** | **前端生产构建回落 mock** | 前端 F1~F5 收尾 | 前端仓 | F1~F5 代码面全交、dev 接真（`.env.development:8` `VITE_USE_MOCK_OPS=false`）；但 **`.env` 与 `.env.production` 都未定义该键** ⇒ 生产打包走 mock | 前端仓会话（⛔ 本仓不越界） |
+| **R8** | **旧主线 `plan/05` 档 A 未结项** | 旧主线（非 MallOps） | 🔴 **用户拍板** | `T-42`（后台 `product/update` 先删后插）、`T-48`（退款前置加物流单号门）、`T-19`（秒杀取消可重买，需唯一键 DDL）、`T-46`（Nacos 明文口令 Jasypt/KMS）、`P-42`（PC 仓报来八行） | **必须你拍**（业务口径 / DBA） |
+| **R9** | **未推送** | 收尾 | 🔴 用户 | `mall-dev` **dev ahead 26**（HEAD `50bcc5fa`，⛔ 零 push）；前端仓无 `origin/master` 引用 ⇒ 推送状态未知 | **你推** |
+| **R10** | **环境缺陷两则** | 环境线 | 你/运维 | ① admin/portal 两份 Nacos `MALL_AI_INTERNAL_TOKEN` 密文解不出同值（跨服务单令牌设计缺陷）；② b236 `ai-env.sh` 那把令牌已过期（ENC 轮换 66→48），真机链须 jasypt 现取 | 你/运维 |
 
-| 批号（建议） | action_id | domain | 现成 impl_ref | 缺什么（照 §4 模板补） |
-|---|---|---|---|---|
-| **MO-A5** | `restore_order_visibility` | A | `OmsOrderServiceImpl.java:156-160`（11-4 已付款整批拒门 + CAS） | portal 受控执行口 + admin 执行器/验证器 + IT 三发制 + live HTTP 档 + 审批链 ⇒ 翻 `enabled` |
-| **MO-A6** | `reconcile_refund_status` | B | `AlipayRefundChannel.java:151-176`（11-1 真查询） | 同上；🔴 通道无凭据 ⇒ HTTP 档走 **local 桩**，并在 `status_reason` 写清「真通道未验」 |
-| **MO-A7** | `handle_return_apply` | D | `OmsOrderReturnApplyServiceImpl.java:49-103`（11-2 事务 + 分目标态状态门） | 同上；params 三键（`apply_id`/`return_amount`/`company_address_id`）⇒ 网关体里 ⛔ 只转发这三键 |
-| MO-A8（同形·可选） | `reconcile_coupon_quota` | D | `InternalOpsReconcileController.java:225,243` 写口已建成 | 只缺 HTTP 档 + 审批链 |
-| MO-A9（同形·可选） | `reconcile_order_stock_delta` | — | `OpsReconcileService#repairOrderStockDelta` 已落（11-6） | 只缺 HTTP 运行时档 + 审批链 ⇒ 补完即可翻 `enabled` |
+### 3.1 ⛔ 不做（已拍 / 他仓 / 黄线，别再问）
 
-### B 档 · 待你处置（⛔ agent 不自决）
-
-1. **推送 24 枚**（§2）。
-2. 🟠 **环境缺陷：admin / portal 两份 Nacos 密文解不出同一个内部令牌**（跨服务单令牌设计，两侧 `MALL_AI_INTERNAL_TOKEN` ENC 明文不一致）。本线以「portal 运行时参数对齐 admin 侧值」绕行；正解归你/运维（统一 dataId 或改双令牌）。
-3. 🟠 **b236 `ai-env.sh` 里的 `MALL_AI_INTERNAL_TOKEN` 已过期**（Nacos ENC 轮换 66→48 字符）。真机档令牌一律 jasypt 现取。
-4. 🟠 **8.51 定界外的业务规则**：真实库存「补扣减」（`stock>=n` 形状）未含，属业务规则面，需另行授权。
-5. 🟡 **各动作首个真实事件的审批链读数**：审批/执行机器已由 MO-PD3b 全链现证（动作无关），但每枚动作自己的那条端到端要随首个真实事件补 —— 事件自然发生或你造单后才拿得到，⛔ 不许为凑读数造假单后不清理。
-
-### C 档 · 不做（黄线 / 他仓 / 已拍）
-
-- **M4 前端**：另一仓 `mall-admin-web`，本线 ⛔ 写前端。
-- **M8**：「阶段 4 出口经用户认可后」方可开工，未获认可。
-- **M12 工作流**：8.48 已拍「暂不实现」（交班四件已交齐的是 M12wf 子线，不等于翻案）。
-- **L3 禁动作**（永不自主执行 / 永久只读）：`execute_approved_refund`、`close_refund_request`、`reconcile_member_integration`、`flag_refund_amount_mismatch`。
-- 真实库存净化：现库 `pms_sku_stock` 110/229 两行回写属**运行期 ops 动作**，开发批 ⛔ 不执行。
+- **M12 跨域工作流**：8.48 已拍「暂不实现」（M12wf 子线交的是 mall-ai 侧，不是翻案）。
+- **FA2 四条像素判据**：`plan/09` §2.2 已改判 ⚪ 死账（H5 仓不在范围）。
+- **L3 四禁动作**：永不自主执行（`execute_approved_refund` / `close_refund_request` / `reconcile_member_integration` / `flag_refund_amount_mismatch`）。
+- **现库净化**：`pms_sku_stock` 110/229 两行回写属**运行期 ops 动作**，开发批不做。
+- **M4 前端联调**：前端仓 F1~F5 已交，本仓侧只剩 R6 的契约净化。
 
 ---
 
-## 4. A-4 模板（余枚逐字照抄的 8 步）
+## 4. 建议开工顺序（先小块、再大块）
 
-> 模板出处：`641a8d7b`（`reconcile_receive_status` 整枚走通并翻 `enabled=true`）。
-
-1. **读注册表条目**：把 `action_id` 的 `lock_rule` / `preconditions` / `idempotency_scope` / `verifier` **逐字**当成实现规格（A-4 的 CAS 谓词就是 `lock_rule` 的原句）。⛔ 不许自己发明状态机。
-2. **portal 执行件**：Service 方法（事务内现算 + CAS 全有或全无 + 幂等短路 + 状态机外档 409）+ DAO/Mapper（既有 DAO 优先复用）+ `InternalOpsReconcileController` 的新 POST 口。
-   🔴 **坑**：新内部口先拼「类级 `@RequestMapping` + 方法级」全路径再去探活 —— A-4 首版写成 `/internal/ops/receive-status`（漏 `/reconcile`）被 live 探针 404 白标签当场抓出。
-3. **admin 三件套**：`PortalOpsClient` 新方法 + `OpsRepairGateway` 执行器（体里 ⛔ 只有动作自己的 params）+ `OpsRepairVerifier` 判定集（`Readings#xxx` **独立重算**，⛔ 不复用 portal DAO）。测试桩同步：`OpsRepairGatewayIT.StubPortal`、`OpsRepairVerifierTest.Fake`。
-4. **IT 三发制**：首红（编译级 = `git stash` 实现后 `test-compile` 红）→ 首绿 → **变异两刀各恰红**（刀要「行为可分」——11-6 那次「摘已一致跳过短路」不可分，改成「写半永假」才咬住）→ sha256 按字节还原 → 复跑终态。
-   🔴 **坑（IT 自伤两笔）**：种子数据要与被测口径自洽（Σ在途 2 就别种 7）；`receive_time` 断言别按 `java.sql.Timestamp` 强转 —— 驱动器实回 `LocalDateTime`。
-5. **live HTTP 档**（真机，收工停净）：匿名 **401** / 错令牌 **401** / 门控未开 **404** / 正案 **200 修复** / 重放 **200 幂等** / 状态机外 **409** / 目标不存在 **404**。A-4 实测五形状齐全。
-6. **审批链端到端**：报障 → 诊断 → plan → precheck → approval-challenge → **APPROVE（admin/macro123）** → **EXECUTE（test/123456，⛔ 同人）**，execute 必带 `If-Match: <plan.version>` → verify → RESOLVED。
-7. **注册表翻面**：`enabled=false→true`，同时翻新 `impl_ref` / `lock_rule` / `status_reason`（写清「三发制 + 变异 + live HTTP 档 + 审批链」= D104-1 先例的翻档前置）。⛔ 缺 HTTP 档或审批链而翻档 = **假绿**。
-8. **同步 + 门禁**：`ActionRegistryIT` 计数随翻面同步（启用 +1 / 未启用 −1 / 冻结格翻面 / `needs_api` 档无住户改判）；`mvn -o test` **≥655**；mall-ai `pytest -q` **≥1103/31**；`docs/api/` 同步新口。
+`R6`（半批·契约净化 + 回写）→ `R5`（夹具，半批）→ `R2`（B6 三格，1~2 批）→ `R1`（五枚动作，每枚一批）→ `R3`（评测扩 B/C，1~2 批）→ `R4`/`R8`（等你拍）→ `R9`（你推）。
 
 ---
 
-## 5. 环境口径（真机档照抄，每一条都是踩出来的）
+## 5. 开工提示词（一批一贴，⛔ 别几批混一起发）
 
-```bash
-# 起 admin（两条缺一即 404 / fail-loud）
-java -jar mall-admin.jar --mall.ops.enabled=true --mall.ops.repair.precheck-secret=<一次性串>
-# 起 portal（三条都要；末条缺了演示单会被超时扫描关成 status=4）
-java -jar mall-portal.jar --mall.ops.enabled=true \
-     --mall.ops.pay-query.channel=local --mall.order.timeout-cancel.enabled=false
-```
-
-- 🔴 **先 `env -u SERVER__PORT`**：WorkBuddy 注入的 `SERVER__PORT` 会让 JVM 起在 58689。
-- 🔴 **令牌现取**：`MALL_AI_INTERNAL_TOKEN` 走 jasypt 解密 Nacos 现取（b236 `ai-env.sh` 那份已过期）。
-- 🔴 **双账号**：审批 = `admin/macro123`，执行 = `test/123456`（`OPS_EXECUTOR_IS_APPROVER` 会拒同人）。
-- 🔴 **鉴权头**：`Authorization: Bearer <token>`（漏了 = `OPS_LOGIN_REQUIRED`）。
-- 🟠 **容器**：`cm-mysql` / `cm-nacos` 是用户起的，⛔ 代停；用完只停自己起的 JVM。
-- 🔴 **本机工装铁律**：bash heredoc 写含中文的 UTF-8 文件**会写坏**（NEL 字节 + 行序错乱，本日连犯两次）⇒ 一律用 Edit/Write 工具；真用 heredoc 前先验证，坏了从 HEAD 还原并用 `comm` 行集对账证无第三方 hunk 丢失。
-
----
-
-## 6. 收口硬条款（每批收工前逐条打勾）
-
-- [ ] 自己起的 JVM **全停**（`tasklist //FI "IMAGENAME eq java.exe"` ⇒ 0）
-- [ ] 演示数据全清（incident / run / plan / execution / 审计 / 专用单 / 专用 SKU / 台账行）
-- [ ] 注入台账回种子 **10**
-- [ ] 🔴 红线两行**逐字节在位**：`SELECT id,stock,lock_stock FROM pms_sku_stock WHERE id IN (98,102)` ⇒ **98=-24/85**、**102=-8/99**
-- [ ] 门禁不回退：`mvn -o test` **≥655**；mall-ai **≥1103/31**
-- [ ] 零 DDL / 零现库写（要写现库 ⇒ 先跑 `document/sh/local-backup.sh`，走 D92 四步）
-- [ ] `document/ops/actions.yaml` 与 `ActionRegistryIT` 同步翻面
-- [ ] ⛔ 零 push（等你推）；⛔ 不代交别人的 hunk
-
----
-
-## 7. 可直接粘贴的提示词
-
-### 7.1 主提示词（收尾总令）
+### 5.0 通用前置（每批开头都带上）
 
 ```text
-你在 /e/java-agent/mall-dev（MallOps 后端线）接着做最后收尾。先读四件真源：
-Plan1/FINAL_WRAPUP_PROMPT.md（本交接件）、Plan1/AUTOPILOT_STATE.md（状态）、
-Plan1/AUTOPILOT.md（怎么跑）、document/ops/actions.yaml（19 条动作）。
-AGENTS.md 最优先；有冲突以 AGENTS.md 为准。
-
-MODE=__（封版 / 收完）
-
-若 MODE=封版：
-  1) 只做交接件 §2 的推送准备（git log --oneline origin/dev..HEAD 核对 24 行、git status 核对
-     只剩用户持有的 compose），把推送命令报给我，⛔ 不许自己 push；
-  2) 把 §3-B 的环境缺陷逐条登记进 AUTOPILOT_STATE.md §7；
-  3) 收工自检走 §6 八条，逐条给一手读数。
-
-若 MODE=收完：
-  按 §4 的 A-4 模板，逐枚独立成批做 MO-A5 / MO-A6 / MO-A7（可选 MO-A8 / MO-A9），
-  每枚一提交 + 一账本节；每枚开工前先把该动作的注册表条目原文念一遍，收工前走 §6 八条。
-
-全程硬约束：
-· 三发制（判据先行 → 首红 → 首绿 → 变异恰红 → sha256 按字节还原 → 复跑终态），⛔ 无判据不写码；
-· 翻 enabled 的前置 = 三发制 + 变异 + live HTTP 运行时档 + 审批链端到端，缺任一项即假绿，不许翻；
-· 门禁 ≥655、mall-ai ≥1103/31，不回退；零 DDL、零现库写；
+你在 E:\java-agent\mall-dev（MallOps 后端线），分支 dev，AGENTS.md 最优先。
+先读：Plan1/FINAL_WRAPUP_PROMPT.md（剩余清单）→ Plan1/AUTOPILOT_STATE.md §3 顶部 → 本批要动的卡/文件。
+硬约束（违反即事故）：
+· 三发制：判据先行 → 首红 → 首绿 → 变异恰红 → sha256 按字节还原 → 复跑终态；
+· 门禁 ≥655、mall-ai ≥1103/31，只涨不降；零 DDL（要落库走 D92 四步 + document/sh/local-backup.sh）；
 · 红线 pms_sku_stock 98=-24/85、102=-8/99 逐字节不动；
-· 本机 ⛔ 用 bash heredoc 写含中文的文件（会写坏），一律用 Edit/Write 工具；
-· 起 JVM 前先 env -u SERVER__PORT；令牌走 jasypt 解密 Nacos 现取；审批/执行双账号不同人；
-· ⛔ 零 push，⛔ 不代交别人的 hunk，⛔ 不扩自己的授权（AGENTS.md §2）。
+· 翻 enabled 的前置 = 三发制 + 变异 + live HTTP 运行时档 + 审批链端到端，缺一即假绿；
+· 本机 ⛔ bash heredoc 写含中文文件（会写坏），一律 Edit/Write；起 JVM 前 env -u SERVER__PORT；
+· 令牌 jasypt 解密 Nacos 现取；审批 admin/macro123、执行 test/123456（⛔ 同人）；
+· ⛔ 零 push、⛔ 不代交别人 hunk、⛔ 不扩自己的授权。
+收工：自己起的 JVM 全停、演示数据清、注入台账回种子 10、红线两行复验、门禁复跑、git status 只看本批该动的。
 ```
 
-### 7.2 单枚工单提示词（把 `{ACTION}` / `{批号}` 替换；逐枚单独发）
+### 5.1 P1 — R6 跨仓契约面（最小的一批，建议先做）
 
 ```text
-做 {批号}：四动作安全验收批的下一枚 —— 动作 `{ACTION}`。
-开工前：读 document/ops/actions.yaml 里该 action_id 的整条（lock_rule / preconditions /
-idempotency_scope / verifier / impl_ref / params_schema），把 lock_rule 逐字当实现规格。
-已落的现成实现在 impl_ref 那一行写的位置，先读它，⛔ 别另起炉灶。
+做 R6：跨仓契约面收尾（后端欠前端的三组里，两组在本仓）。
+① actions.yaml 散文净化（display-safe）：把 document/ops/actions.yaml 里对外下发会带出去的
+   `/internal/` 内部口路径（现 6 处）与 emoji 记号族（🟠🔴⛔⚠️🟡 现 12 处）从「对外可读字段」
+   里剥出去 —— 判据：/ops/actions 与 /ops/actions/{name}/schema 两口的响应体里
+   ⛔ 不含 /internal/ 字串、⛔ 不含记号族 emoji；原有语义一字不许改（impl_ref/lock_rule 照旧），
+   净化只作用在投影层或对外字段，⛔ 别把真源信息删没。三发制 + 一刀变异（撤净化 ⇒ 恰红）。
+② 回写前端台账：mall-admin-web 的 plan/AUTOPILOT_STATE.md §16.3 里「缺 registry_fingerprint」
+   那条已过期 —— 现证 = mall-dev OpsActionController.java:58-69 已下发 registry_fingerprint
+   （且 ops-api.yaml:176 有声明）。⛔ 不要改前端仓的代码/台账（那是别人工作区），
+   只把这条结论写进本仓 AUTOPILOT_STATE.md §7，并留一句「请前端会话按 HEAD 复核」。
+③ 定位 PlanSummary：本仓 grep 不到 `class PlanSummary`，先把「计划列表/详情的 DTO 与状态枚举」
+   定位出来，量出它对外下发的态数到底是 9 还是 11、run 详情的键名与类型是什么，
+   把读数写进 §7；⛔ 读数没取到之前不许改契约（不许按前端那句「11 态」直接改）。
+```
 
-按 Plan1/FINAL_WRAPUP_PROMPT.md §4 的八步做：
-① portal 受控执行件（Service + DAO/Mapper + InternalOpsReconcileController 的 POST 口，
-   路径先拼「类级 @RequestMapping + 方法级」全路径再探活）；
+### 5.2 P2 — R5 M9 夹具进共享库
+
+```text
+做 R5：把 ops_trade_event 进 IT 共享夹具。
+· 现状：DDL 在 document/sql/upgrade-trade-event-ledger.sql（含 uk_trade_event_idempotency），
+  但 MallMysqlContainer / AdminItMiddleware 的 EXPECTED_TABLES 与 SCHEMA_SCRIPTS 没点名它。
+· 做法：两份夹具清单各加一行 + 表数断言同步（⛔ 别整份重灌 mall.sql —— 那是 2023 上游样板，
+  重灌会把运行时数据灌进基线并把 upgrade-*.sql 增量链打成重复列，此坑批335 已踩过）。
+· 判据：扩一格 IT，证「夹具库起来后 ops_trade_event 在位且可写可读」+ 装载断言；
+  三发制 + 一刀变异（摘清单那一行 ⇒ 恰红）。
+· 顺带：在 Plan1/03 数据库设计文档里补 ops_trade_event 那一张（第 10 张 ops 表）的登记。
+· ⛔ 不动现库；⛔ 不改 upgrade-trade-event-ledger.sql 的表结构。
+```
+
+### 5.3 P3 — R2 B6 三格补齐
+
+```text
+做 R2：B6（安全与效果验收）欠的三格证据，逐格成批，一格一提交。
+① 权限绕过那格（真缺口）：portal 开发数据源现仍是 root ⇒ 数据库侧最小权限约束不成立。
+   先只读量清楚「portal 运行时到底用哪个账号连库、有没有 ops_* 之外的写权限」，把读数写进 §7，
+   ⛔ 不许直接改数据源配置（那是环境/运维面，改了会让别人会话连不上）。
+   判据补法：在 OpsAccountGuardIT 里加一格「应用账号（非 root）直写业务表被拒」的活体判据；
+   若本机结构上做不到，就如实标 🟡 并写明「为什么做不到、要谁才能做到」。
+② 四态 + 迟响应那格：补一条**跨服务编排** IT —— 「恢复扫描先夺权 ⇒ 迟到的 portal 回调 409 零写」
+   （现只有分侧证据）。判据要指名到「迟到那发回什么码、库里零变化」。
+③ 五组硬门：把「五组」逐组列出来（照 Plan1/00 §2 横门四条 + 8.13 十条归组），
+   每组给一个可复跑的命令 + 现值读数，写进 AUTOPILOT_STATE.md §7；缺哪组就标 🟡 并写明缺什么。
+   三发制照旧；⛔ 不许把 41 格全绿当成「五组全绿」充数。
+```
+
+### 5.4 P4 — R1 五枚动作启用（每枚单独一批，模板照 A-4）
+
+```text
+做 R1 的第 N 枚：动作 `{ACTION}`（可选集合：restore_order_visibility / reconcile_refund_status /
+reconcile_order_stock_delta / handle_return_apply / reconcile_coupon_quota）。
+开工前先读 document/ops/actions.yaml 里该 action_id 整条，把 lock_rule / preconditions /
+idempotency_scope / verifier 逐字当实现规格；现成实现在 impl_ref 那一行，先读它 ⛔ 别另起炉灶。
+八步（模板出处 = 提交 641a8d7b 的 reconcile_receive_status）：
+① portal 受控执行件（Service + DAO/Mapper + InternalOpsReconcileController 的 POST 口；
+   路径先拼「类级 @RequestMapping + 方法级」再探活 —— A-4 曾漏 /reconcile 前缀被 404 抓出）；
 ② admin：PortalOpsClient 新方法 + OpsRepairGateway 执行器（体里只有 params 的键）
-   + OpsRepairVerifier 判定集（Readings 独立重算，⛔ 不复用 portal DAO）
-   + 两个测试桩同步；
+   + OpsRepairVerifier 判定集（Readings 独立重算，⛔ 复用 portal DAO）
+   + 两个测试桩（OpsRepairGatewayIT.StubPortal / OpsRepairVerifierTest.Fake）同步；
 ③ 新建 IT：三发制（首红=编译级 stash 法 → 首绿 → 两刀变异各恰红 → sha256 还原全等 → 复跑终态），
-   刀要行为可分，恰红要指名到格；
+   刀要行为可分（11-6 那次「摘已一致跳过短路」不可分，改成「写半永假」才咬住）；
 ④ live HTTP 档：匿名 401 / 错令牌 401 / 门控 404 / 200 正案 / 200 幂等 / 409 状态机外 / 404 目标不存在；
 ⑤ 审批链端到端（admin 审批、test 执行，execute 带 If-Match: plan.version）；
 ⑥ 翻 enabled=false→true，同时翻新 impl_ref / lock_rule / status_reason；
-⑦ ActionRegistryIT 计数同步 + 门禁 ≥655 + mall-ai ≥1103/31 + docs/api 同步；
-⑧ 收工走 §6 八条，逐条给一手读数，⛔ 零 push。
+⑦ ActionRegistryIT 计数同步（启用 +1 / 未启用 −1 / 冻结格翻面 / needs_api 档无住户改判）
+   + 门禁 ≥655 + mall-ai ≥1103/31 + docs/api 同步；
+⑧ 收工八条。
+🔴 每枚只做一枚，做完就提交，⛔ 顺手做下一枚。
 ```
 
-### 7.3 收工自检提示词（每批末尾单独发）
+### 5.5 P5 — R3 评测扩到场景 B/C
+
+```text
+做 R3：评测集扩到场景 B（订单取消库存未释放）与场景 C（退款成功售后未推进）。
+· 现状：evals/ops_diagnosis_cases.json 45 例，incident_type 只有 PAY_ORDER_MISMATCH(34) 与
+  PAY_AMOUNT_MISMATCH(11) ⇒ 场景 B/C 实例 0 条。检测规则侧已有：C1 STOCK_LOCK_LEDGER_MISMATCH
+  （场景 B）、B6 REFUND_DONE_STILL_PROCESSING（场景 C，只读档）。
+· 做法：按 05 §4 的形制补 B/C 两族模板与实例（先各 6~8 例，⛔ 一次铺 30 例），
+  每例自带 expected_action 与判据；离线档跑通再谈真模型档。
+· 判据：扩 test_ops_diagnosis_eval.py 的格，证「B/C 两族各自被检出且归并指纹不串」；
+  三发制 + 一刀变异（摘 B6 或 C1 的规则条件 ⇒ 恰红对应族）。
+· 🔴 真模型档七判全过现为 0/8 —— 那是既有读数，⛔ 本批不许为了「让它变绿」改判分器或剧本；
+  要动判分语义属黄线，先停下问。
+· ⛔ 不建「订单维度预占台账」（那是 R4，等用户拍）。
+```
+
+### 5.6 P6 — 收工自检（每批末尾单独发）
 
 ```text
 收工自检，逐条给一手读数（⛔ 不许照引上一棒、不许写"应该"）：
-1) tasklist java.exe 是否 0；docker ps 里我起过的容器是否收掉（用户起的 cm-mysql/cm-nacos ⛔ 不动）；
+1) tasklist java.exe 是否 0；我起过的容器是否收掉（用户起的 cm-mysql/cm-nacos/cm-redis/cm-rabbitmq ⛔ 不动）；
 2) 演示数据是否清干净（incident / run / plan / execution / 审计 / 专用单 / 专用 SKU / 台账行）；
 3) 注入台账种子是否 = 10；
 4) SELECT id,stock,lock_stock FROM pms_sku_stock WHERE id IN (98,102) ⇒ 是否仍 98=-24/85、102=-8/99；
@@ -234,3 +179,12 @@ idempotency_scope / verifier / impl_ref / params_schema），把 lock_rule 逐�
 8) git status：tracked 改动是否只有本批该动的，⛔ 无 push。
 有一条打不上勾就当场补，补不完如实标 🟡 并写明卡在哪。
 ```
+
+---
+
+## 6. 现场（2026-10-20 05:5x 本会话现跑）
+
+- `git log -1` = **`50bcc5fa`**（2026-10-20 05:46:43，`fix(gateway): /mall-ai/** response-timeout 60000→150000`）⇒ 🔴 **有并发会话在本仓提交**（v1 里「网关超时那枚未提交等你拍」那条**已被别人提交**，工作树现已干净）。
+- `dev` **ahead 26**，⛔ 零 push；tracked 未提交只剩用户持有的 `document/docker/docker-compose-commerce-mind.yml`。
+- java 进程 0 / 容器 0 / `plan/.automation.lock` 空闲。
+- 前端仓 `mall-admin-web` 末笔 `9e9210e`（05:47:28，F5 SSE 超时实测），工作区只有 4 项未跟踪。
