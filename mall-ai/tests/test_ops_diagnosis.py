@@ -1961,13 +1961,17 @@ async def test_analyst_prompt_carries_hypothesis_statements():
 
 
 def test_hypothesis_statements_match_05_section4():
-    """新常量与 05 §4 :75-79 逐格一致（归属仍由 SCENARIO_A_HYPOTHESES 冻结，这里钉陈述文本）。"""
+    """新常量与 05 §4 :75-79 逐格一致（第 2 列陈述 + 第 4 列证据判据；归属仍由 SCENARIO_A_HYPOTHESES 冻结）。
+
+    二次迭代（run 42 现证）：只给陈述不配判据 ⇒ 「通道 SUCCESS + 本地待付」无法配对到 H1
+    （模型把它读成 H1 的「投递异常记录缺失」）⇒ 判据列必须一并进话术。
+    """
     assert ops_state.SCENARIO_A_HYPOTHESIS_STATEMENTS == {
-        "H1": "支付宝回调未送达（通知丢失）",
-        "H2": "回调到达但被验签/校验拒绝",
-        "H3": "回调处理事务回滚（如库存守卫抛异常）",
-        "H4": "金额不一致被拒更新",
-        "H5": "状态被并发流程覆盖/回拨",
+        "H1": "支付宝回调未送达（通知丢失）。判据：通道查单 SUCCESS + 本地订单仍待支付且无任何支付痕迹 ⇒ 支持本假设",
+        "H2": "回调到达但被验签/校验拒绝。判据：结构化日志/错误码（v1 证据弱，允许标 unknown）",
+        "H3": "回调处理事务回滚（如库存守卫抛异常）。判据：deductSkuStockForPayment 失败痕迹；库存读数异常",
+        "H4": "金额不一致被拒更新。判据：通道查单金额 ≠ 订单金额",
+        "H5": "状态被并发流程覆盖/回拨。判据：operate_history 有异常轨迹（无异常轨迹则证伪）",
     }
     assert set(ops_state.SCENARIO_A_HYPOTHESIS_STATEMENTS) == set(ops_state.SCENARIO_A_HYPOTHESES)
 
