@@ -58,6 +58,10 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
 #    而是**刻意不接线** —— 该臂只服务 PREREG §2 的拓扑对照实验，⛔ 不许接进 `app.main`
 #    （接了就等于把实验臂变成产品第二条诊断路径）。删除条件 = 实验三结案后该臂不再需要（删文件即删本键）。
     'app.agents.ops_single_graph': ('批MO-M8-D3d', '实验三专用单图臂（口径甲）：刻意不接线，结案后随文件删'),
+# 🔴 2026-10-19 MO-M12wf-3 登记（MallOps 线 · M12 工作流）：run/step 的**状态机纯逻辑层**。
+#    现阶段只被 `tests/test_ops_workflow.py` 引用 —— 落库读写与编排循环（下一子批）才会接线；
+#    删除条件 = 编排器接进 `jobs/` 或 `app.main` 之后（接线即删；删早/没删都会红）。
+    'app.ops_workflow': ('批MO-M12wf-3', '工作流状态机纯逻辑层：编排器落库/接线后删'),
 }
 
 

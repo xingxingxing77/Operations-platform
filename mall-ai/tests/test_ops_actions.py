@@ -25,13 +25,15 @@ from app import ops_actions
 _ENABLED = {"flag_stale_unshipped", "flag_refund_amount_mismatch",
             "flag_low_stock", "flag_return_refund_mismatch", "reconcile_order_payment",
             "return_coupon_by_order", "reconcile_seckill_stock", "replay_es_sync_failure",
-            "run_timeout_cancel_sweep", "reconcile_stock_lock_ledger"}
+            "run_timeout_cancel_sweep", "reconcile_stock_lock_ledger",
+            # 🔴 2026-10-19 MO-M12a-3：`close_paid_order` 过组20 端到端验收后翻 enabled ⇒ 10 → 11 条
+            "close_paid_order"}
 
 
 def test_enabled_actions_match_registry():
-    """起草白名单 = 注册表里 enabled=true 的 10 条（4 只读 + 示范动作 + 三个 L1 动作 + ES 失败账重放 + 超时关单扫描 + 锁定账修复；盘上文件实读）。"""
+    """起草白名单 = 注册表里 enabled=true 的 11 条（4 只读 + 示范动作 + 三个 L1 动作 + ES 失败账重放 + 超时关单扫描 + 锁定账修复 + 订单收口；盘上文件实读）。"""
     assert ops_actions.enabled_action_names() == frozenset(_ENABLED)
-    assert len(ops_actions.load_actions()) == 19
+    assert len(ops_actions.load_actions()) == 20
 
 
 def test_disabled_action_echoes_reason_and_stays_out_of_whitelist():
