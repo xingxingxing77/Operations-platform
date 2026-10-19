@@ -249,7 +249,7 @@ components:
         version: { type: integer }
         action: { type: string }
         risk_level: { type: integer }
-        status: { type: integer, description: "1 PLAN_READY / 2 PRECHECKED / 3 AWAITING_APPROVAL / 4 APPROVED / 5 EXECUTING / 6 VERIFYING / 7 RESOLVED / 8 REJECTED / 9 STALE" }
+        status: { type: integer, description: "1 PLAN_READY / 2 PRECHECKED / 3 AWAITING_APPROVAL / 4 APPROVED / 5 EXECUTING / 6 VERIFYING / 7 RESOLVED / 8 FAILED / 9 ESCALATED / 10 STALE / 11 REJECTED" }
         created_by: { type: string }
         created_at: { type: string, format: date-time }
 

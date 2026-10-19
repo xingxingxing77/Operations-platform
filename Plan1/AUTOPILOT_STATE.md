@@ -53,6 +53,15 @@
 - **门禁**：`mvn -o test` **658 / BUILD SUCCESS / 36.272 s**（45+0+**247**+48+302+0+16；admin 244→247 = 本批 +3）⇒ 基线 655→**658** 只涨不降。
 - ⛔ 未做的：R6③（PlanSummary 投影 9 态 vs 真源 11 态）属**契约改动**，需前后端同改 ⇒ 单独成批；F-1~F-6 归前端仓（跨仓，需抢锁）。
 
+### MO-WRAP-R6c｜R6③ 投影状态字典错位修正（PlanSummary 9 态 → 11 态）— 状态 **✅ DONE**（2026-10-20 06:4x）
+
+- **领活**：前端审查件 §5.3 第 3 组「投影回改」+ 本仓 v2.2 盘点把它判成真缺陷 ⇒ 优先级高于继续加新动作。
+- 🔴 **定界（核到字段级，比审查件写的更准）**：**错位只在 `docs/api/ops-api.yaml:252` 一处** —— 前端 `src/apis/ops.ts` 的 `OPS_PLAN_STATUS_TEXT` **本来就是 11 态全表**（含 11 REJECTED）、后端 `OpsRepairGateway:86-95` 常量也是 11 态（PLAN_FAILED=8 / PLAN_ESCALATED=9 / PLAN_STALE=10）、`Plan1/04` 里没有计划状态字典（引 03 §4.3）⇒ **运行时不受影响**（前端用自己的表），⛔ 不许去改前端。真缺陷性质 = 投影与真源不一致（会误导按契约实现的第三方/新页面）。
+- **落码**：`ops-api.yaml:252` description 由「…7 RESOLVED / 8 REJECTED / 9 STALE」改为「…7 RESOLVED / **8 FAILED / 9 ESCALATED / 10 STALE / 11 REJECTED**」（1 行）。⚠️ 工装自伤一笔：初版在注释里又写了旧编号串「8 REJECTED / 9 STALE」，被判据的 `(\d+)\s+([A-Z_]+)` 一并抽走 ⇒ 8/9 号态被覆盖、修完仍红 ⇒ 注释里 ⛔ 再出现「数字+大写」组合。
+- **判据**：新增 `OpsApiStatusDictTest` **3 格**（无容器，读 yaml 文本）——计划 **11 态** / 执行 **6 态**（含 RECOVERING）/ 事件 **7 态** 逐格钉编号。**首红恰红 1 格**（只有 `planStatusDictMatchesSourceOfTruth` 红，另两格绿 ⇒ 证明执行/事件字典本来就对）⇒ 修 ⇒ **首绿 3/3**；**变异刀 MO-WRAP-M2** = 把 `8 FAILED` 改回 `8 REJECTED` ⇒ **恰红 1**（同一格）；还原 sha256 `3230c7210000435b` 全等（diff 只剩正当的 9→11 修正）；复跑 3/3。
+- **门禁**：`mvn -o test` **661 / BUILD SUCCESS / 35.599 s**（45+0+**250**+48+302+0+16；admin 247→250 = 本批 +3）⇒ 基线 658→**661** 只涨不降。零 DDL / 零现库写 / 零 Java 产品码改动。
+- 🟡 **R6④ 未做**：run 详情键名 `run_id`+string vs 投影 `id`+int、计划列表缺 `created_by` —— 待核（另立批）。
+
 ### MO-A4｜四动作安全验收批·首枚：卡 A-4 reconcile_receive_status 执行件 + 翻 enabled — 状态 **✅ DONE**（2026-10-19 23:4x，提交 `641a8d7b`）
 
 - **领活**：剩余三点之③（四动作安全验收批）首枚，兼立模板。范围 = portal 执行件 + admin 执行器/验证器 + IT 三发制 + live HTTP 档 + 注册表翻面。
