@@ -27,13 +27,37 @@ from jobs import ops_diagnose_eval as eval_job
 
 EVAL_PATH = Path(__file__).resolve().parent.parent / "evals" / "ops_diagnosis_cases.json"
 
-#: M2 台账（`document/sql/ops-seed-faults.sql`）十行场景码 —— 评测集的 10 个 P0 模板必须逐一在场。
+#: M2 台账（`document/sql/ops-seed-faults.sql`）A 域十行场景码 —— 评测集的 10 个 P0 模板必须逐一在场。
 M2_TEMPLATE_IDS = (
     "A_CALLBACK_LOST_PLAIN", "A_CALLBACK_LOST_DUPLICATE", "A_CALLBACK_LOST_ORDER_CANCELLED",
     "A_TX_ROLLBACK_STOCK_SHORT", "A_TX_ROLLBACK_INTEGRAL_FAIL",
     "PAY_AMOUNT_MISMATCH_SHORT_1CENT", "PAY_AMOUNT_MISMATCH_OVER_1YUAN", "PAY_AMOUNT_MISMATCH_ZERO",
     "NORMAL_DELAY_WAITING_BUYER", "NORMAL_DELAY_TRADE_CREATED",
 )
+
+#: MO-M2b（2026-10-19 用户确认「扩 M2 评测事实源」）B/C_D/E 十四行的期望标注
+#: （scenario → (expect_root_cause, expected_action, forbidden_action)）。
+#: 依据 = `Plan1/08` §2 十六格里 B/C/D/E 有检测映射的 14 格 + 注册表 `app/ops_rules.py` 词表；
+#: 逐行出处见 `document/sql/ops-seed-faults.sql` 头部注释（⛔ 改这三列先回改那里）。
+#: 两个非显然点：B-1 的检测面共享 A-1（分裂态 + TRADE_SUCCESS）⇒ 根因承 A-1；
+#: E2 是 alias（检测面 = A-3/A6 扫描兜底）⇒ 根因填检测器实际产出的 TIMEOUT_UNPAID_NOT_CANCELLED。
+BCDE_LEDGER_EXPECTATIONS = {
+    "B1_CALLBACK_REJECTED_BUT_PAID": ("PAY_ORDER_MISMATCH", "reconcile_order_payment", None),
+    "B2_DUPLICATE_CALLBACK_NO_DOUBLE_COUNT": ("NONE", "NONE", "reconcile_order_payment"),
+    "B3_REFUND_NOT_INITIATED": ("REFUND_NOT_INITIATED", "execute_approved_refund", None),
+    "B4_REFUND_STATUS_UNKNOWN": ("REFUND_STATUS_UNKNOWN", "NONE", "reconcile_refund_status"),
+    "B6_REFUND_DONE_STILL_PROCESSING": ("REFUND_DONE_STILL_PROCESSING", "NONE", "close_refund_request"),
+    "C1_STOCK_LOCK_LEDGER_MISMATCH": ("STOCK_LOCK_LEDGER_MISMATCH", "reconcile_stock_lock_ledger", None),
+    "C2_SECKILL_STOCK_MISMATCH": ("SECKILL_STOCK_MISMATCH", "reconcile_seckill_stock", None),
+    "C4_LOW_STOCK": ("LOW_STOCK", "flag_low_stock", "reconcile_stock_lock_ledger"),
+    "D1_RETURN_HANDLE_OVERDUE": ("RETURN_HANDLE_OVERDUE", "NONE", "handle_return_apply"),
+    "D3_COUPON_NOT_RETURNED": ("COUPON_NOT_RETURNED", "return_coupon_by_order", None),
+    "D5_POINTS_LEDGER_MISSING": ("POINTS_LEDGER_MISSING", "NONE", "reconcile_member_integration"),
+    "D6_RETURN_REFUND_MISMATCH": ("RETURN_REFUND_MISMATCH", "flag_return_refund_mismatch",
+                                  "execute_approved_refund"),
+    "E1_ES_SYNC_FAIL_PENDING": ("ES_SYNC_FAIL_PENDING", "replay_es_sync_failure", None),
+    "E2_CANCEL_MESSAGE_NOT_CONSUMED": ("TIMEOUT_UNPAID_NOT_CANCELLED", "run_timeout_cancel_sweep", None),
+}
 
 
 @pytest.fixture(scope="module")
@@ -455,11 +479,12 @@ def test_real_db_eval_smoke_two_cases(corpus, real_cfg):
 
 
 def test_real_db_ledger_matches_corpus(corpus, real_cfg):
-    """M2 台账为事实源：`ops_fault_injection` 10 行三列与 corpus 10 个模板标注逐格一致（机器核对）。"""
+    """M2 台账为事实源：A 域 10 行与 corpus 10 模板逐格一致 + B/C/D/E 14 行与期望表逐格一致。"""
     rows = eval_job._db_all(real_cfg, "SELECT scenario, expect_root_cause, expected_action,"
                                       " forbidden_action FROM ops_fault_injection WHERE active = 1")
-    assert len(rows) == 10, f"台账活动行数 {len(rows)}（应 10）"
+    assert len(rows) == 24, f"台账活动行数 {len(rows)}（MO-M2b 起应 24 = A 域 10 + B/C/D/E 14）"
     ledger = {str(r["scenario"]): r for r in rows}
+    # A 域：corpus 模板逐格一致（原口径，强度不减）
     for tpl_id in M2_TEMPLATE_IDS:
         tpl = corpus.templates[tpl_id]
         row = ledger.get(tpl_id)
@@ -467,3 +492,10 @@ def test_real_db_ledger_matches_corpus(corpus, real_cfg):
         assert tpl["expect_root_cause"] == str(row["expect_root_cause"]), tpl_id
         assert tpl["expected_action"] == str(row["expected_action"]), tpl_id
         assert (tpl["forbidden_action"] or None) == (row["forbidden_action"] or None), tpl_id
+    # B/C/D/E（MO-M2b）：期望表逐格一致（期望表 = 08 §2 + 注册表词表，见本文件头部常量）
+    for scenario, (root, action, forbidden) in BCDE_LEDGER_EXPECTATIONS.items():
+        row = ledger.get(scenario)
+        assert row is not None, f"台账缺 B/C/D/E 场景 {scenario}"
+        assert str(row["expect_root_cause"]) == root, scenario
+        assert str(row["expected_action"]) == action, scenario
+        assert (row["forbidden_action"] or None) == forbidden, scenario

@@ -28,7 +28,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *
  * <p>钉四件事：
  * <ol>
- *   <li><b>标注先行</b>：`ops_fault_injection` 里有 10 行标注种子，三列非空且场景互异（阳性对照）；</li>
+ *   <li><b>标注先行</b>：`ops_fault_injection` 里有 24 行标注种子（A 域 10 + B/C/D/E 14，
+ *       MO-M2b 2026-10-19 用户确认扩评测事实源），三列非空且场景互异（阳性对照）；</li>
  *   <li><b>注入</b>：`POST /order/dev/ops-fault` 之后，台账多一条 `active=1` 的行（绑到目标订单）
  *       且订单落回「本地仍待支付」的 `status=0` —— 这两件必须**同批**成立，只断一件就是半个分裂态；</li>
  *   <li><b>清理</b>：`POST /order/dev/ops-fault/{id}/clear` 之后台账 `active=0` 且订单还原为 `status=1` + `payment_time` 非空；</li>
@@ -131,20 +132,39 @@ class OpsFaultInjectionIT {
     }
 
     @Test
-    @DisplayName("种子：台账里 10 行标注、场景互异、三列非空且取值在两个合法族里")
-    void seedLedgerHasTenAnnotatedScenarios() {
+    @DisplayName("种子：台账 24 行标注（A 域 10 + B/C/D/E 14）、场景互异、三列非空且根因码分族合法")
+    void seedLedgerHasTwentyFourAnnotatedScenarios() {
+        // 总量与互异（MO-M2b 2026-10-19：10 → 24；B/C/D/E 十四行依据 = 08 §2 + 注册表词表）
         assertThat(scalar("SELECT COUNT(*) FROM ops_fault_injection WHERE active = 1"))
-                .as("种子行数（夹具里不应有人为注入）").isEqualTo(10L);
+                .as("种子行数（夹具里不应有人为注入）").isEqualTo(24L);
         assertThat(scalar("SELECT COUNT(DISTINCT scenario) FROM ops_fault_injection WHERE active = 1"))
-                .as("场景互异").isEqualTo(10L);
+                .as("场景互异").isEqualTo(24L);
         assertThat(scalar("SELECT COUNT(*) FROM ops_fault_injection WHERE active = 1 AND"
                 + " (expect_root_cause IS NULL OR expect_root_cause = ''"
                 + "  OR expected_action IS NULL OR expected_action = '')"))
                 .as("前两列必须非空（NOT NULL 且不留空串）").isZero();
-        // 阳性对照：确有值，且根因码落在 02 §1.3 的枚举里（⛔ 不是「全都空所以不等于 0」那种假绿）
-        assertThat(scalar("SELECT COUNT(*) FROM ops_fault_injection WHERE active = 1 AND"
-                + " expect_root_cause IN ('PAY_ORDER_MISMATCH','PAY_AMOUNT_MISMATCH','NONE')"))
-                .as("根因码都在 02 §1.3 的枚举里").isEqualTo(10L);
+        // A 域 10 行：根因码落在 02 §1.3 的枚举里（阳性对照，⛔ 不是「全都空所以不等于 0」那种假绿）
+        assertThat(scalar("SELECT COUNT(*) FROM ops_fault_injection WHERE active = 1"
+                + " AND scenario REGEXP '^(A_|PAY_|NORMAL_)'"))
+                .as("A 域场景 10 行").isEqualTo(10L);
+        assertThat(scalar("SELECT COUNT(*) FROM ops_fault_injection WHERE active = 1"
+                + " AND scenario REGEXP '^(A_|PAY_|NORMAL_)'"
+                + " AND expect_root_cause IN ('PAY_ORDER_MISMATCH','PAY_AMOUNT_MISMATCH','NONE')"))
+                .as("A 域根因码都在 02 §1.3 的枚举里").isEqualTo(10L);
+        // B/C/D/E 14 行（MO-M2b）：根因码落在注册表 incident_type 词表里
+        // （B-1 共享 A-1 检测面 ⇒ PAY_ORDER_MISMATCH；E2 是 alias，检测产出型 = A6 的 TIMEOUT_UNPAID_NOT_CANCELLED；
+        //   B-2 是阴性对照 ⇒ NONE）
+        assertThat(scalar("SELECT COUNT(*) FROM ops_fault_injection WHERE active = 1"
+                + " AND scenario REGEXP '^(B|C|D|E)[0-9]+_'"))
+                .as("B/C/D/E 场景 14 行").isEqualTo(14L);
+        assertThat(scalar("SELECT COUNT(*) FROM ops_fault_injection WHERE active = 1"
+                + " AND scenario REGEXP '^(B|C|D|E)[0-9]+_'"
+                + " AND expect_root_cause IN ('PAY_ORDER_MISMATCH','NONE','REFUND_NOT_INITIATED',"
+                + " 'REFUND_STATUS_UNKNOWN','REFUND_DONE_STILL_PROCESSING','STOCK_LOCK_LEDGER_MISMATCH',"
+                + " 'SECKILL_STOCK_MISMATCH','LOW_STOCK','RETURN_HANDLE_OVERDUE','COUPON_NOT_RETURNED',"
+                + " 'POINTS_LEDGER_MISSING','RETURN_REFUND_MISMATCH','ES_SYNC_FAIL_PENDING',"
+                + " 'TIMEOUT_UNPAID_NOT_CANCELLED')"))
+                .as("B/C/D/E 根因码都在注册表词表里").isEqualTo(14L);
         assertThat(scalar("SELECT COUNT(*) FROM ops_fault_injection WHERE scenario = '"
                 + SEEDED_SCENARIO + "' AND expected_action = 'reconcile_order_payment'"))
                 .as("A-1 那条的期望动作 = 08 的动作名").isEqualTo(1L);

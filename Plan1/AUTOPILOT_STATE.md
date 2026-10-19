@@ -34,6 +34,17 @@
 
 ## 3. 最近完成的工作
 
+### MO-M2b｜检测档 B/C/D/E 扩行（评测事实源 10 → 24 行）— 状态 **✅ DONE（3 格 GAP 已登记）**（2026-10-19 12:0x）
+
+- **用户令**：「确认扩行（14 条）」—— 交班说明任务 2 的前置确认（扩 M2 评测事实源）2026-10-19 取得。
+- **落码**：`document/sql/ops-seed-faults.sql` 追加 **14 行标注**（rn 11~24，按 `oms_order` 行号绑名义关联单；B/C/D/E 行受影响对象多为售后单/SKU/券/失败账，⛔ 不只是订单）—— 取 `Plan1/08` §2 十六格里 B/C/D/E **有检测映射的 14 格**：B-1/B-2/B-3/B-4/B-6 + C-1/C-2/C-4 + D-1/D-3/D-5/D-6 + E-1/E-2。三列口径承 A 域先例（`NONE` 不用 NULL/空串；期望动作取该格注册动作；不可修格 forbidden = 该格修复动作）。两个非显然点：**B-1 检测面共享 A-1**（分裂态 + TRADE_SUCCESS）⇒ 根因承 A-1；**E2 是 alias**（检测面 = A-3/A6 扫描兜底）⇒ 根因填检测器实际产出的 `TIMEOUT_UNPAID_NOT_CANCELLED`，⛔ 不按 E2 自报的 incident_type 标注。
+- **判据（照 A 域先例；工装 `.qoder-tmp/m2b/detect_eval_bcde.py`）**：14 场景真库档（一次性库 `mo-m3-testdb` / native 账号 `wf_it`）⇒ **TP 10 / TN 1（B-2 阴性：重复回调不双入账）/ GAP 3 / FN 0 / FP 0 / 类型错 0**；每场景配误报对照（回中和态期望规则对目标零命中，11/11 PASS）；全量中性复核零残留（⛔ sku 98/102 两行脏值连一次性副本也不中和——AGENTS §2 一手证据）；**指纹不串**（每个命中指纹逐条 == `{rule}:{key}:{object}`，跨规则共用指纹为空集）。
+- 🔴 **3 格 GAP = 检测器欠账（⛔ 本批不修，按交班纪律单独成批）**：C-2/D-3/D-5 是 `needs_grant` 档——注册表**无 SQL**（`ops_reader` 无 `sms_flash_promotion_product_relation` / `sms_coupon_history` / `ums_member` 授权）⇒ 结构性不命中。修法 = 扩授权（D92 另批）+ 补规则 SQL，属检测器本体改动。
+- **守卫同批更新（两处：把"台账 = 10 行"的旧事实改成 24 行新事实，⛔ 只改判据不改产品码）**：① Java `OpsFaultInjectionIT` 种子断言 → 24 行分族（A 域 10 行根因在 02 §1.3 枚举 + B/C/D/E 14 行根因在注册表词表）——单跑 **4/4 绿**（64~73 s）；② Python `test_real_db_ledger_matches_corpus` → A 域 10 行与 corpus 逐格（原强度不减）+ B/C/D/E 14 行与期望表逐格（期望表 = 08 §2 + 注册表词表，逐行出处见种子头部注释）——真库档绿。**两刀变异各恰红**：刀 A（库级把 B3 期望动作改 BOGUS）⇒ ledger 守卫红、还原复绿；刀 B（种子把 B3 根因码改 BOGUS）⇒ Java IT 词汇表断言红（4 跑 1 红）、按字节还原复绿。
+- 🟡 **预存缺口（stash 实证与本批无关）**：m3 一次性容器按设计不灌 `upgrade-ops-user.sql` 的例程 ⇒ `test_ops_diagnosis` 7 条真库档 + `test_real_db_eval_smoke_two_cases` 在该容器结构性红（`PROCEDURE mall_it.ops_run_lifecycle does not exist`）；stash 掉本批改动后同样红 ⇒ 环境欠账（容器 provisioning），非代码缺陷；本批的真库档证据（检测工事 + ledger 守卫）不依赖例程、全绿。
+- **基线**：mall-ai 默认档 **1088 passed / 30 skipped** 不动；Java 门禁 **650 / 0 / 0 / 0 / BUILD SUCCESS** 不回退（`OpsFaultInjectionIT` 4/4、`OpsPayQueryIT` 8/8 单跑另计——后者是另一个碰台账的 IT，同批回归）。零 DDL、零现库写、零检测器代码改动。
+- 🟡 **下一批 = 交班任务 3**（契约两笔：B-4 `AdminCommentController.updateStatus` + WRITE_FAILED 族修债，04 §H 已批、代码未落）+ 可选任务 4（tick-all 接 jobs 心跳）；C-2/D-3/D-5 检测欠账待用户排期。
+
 ### MO-M12wf-7｜工作流 HTTP 三口（`routes_ops`：建/列/详情/tick）— 状态 **✅ DONE**（2026-10-19 11:0x）
 
 - **落码**：`mall-ai/app/routes_ops.py` 追加三 path 四操作 —— `POST /ops/workflows`（建 run ⇒ **202 + `Location`**；`store.create_run` 原样复用）/ `GET /ops/workflows`（列，只读）/ `GET /ops/workflows/{id}`（详情 run+steps，只读）/ `POST /ops/workflows/{id}/tick`（`runner.tick` 原样复用）。新件 `_DbWorkflowGateway`（DSN 走 `MALL_OPS_*` fail-loud；读 ops_reader / 写 ops_writer，与 G-88~G-97 对齐）+ `_parse_step_params_json`（JSON 版 `步号:键=值`，形状律同 CLI）。
@@ -2075,6 +2086,7 @@
 - 🔴 **更正（MO-M5e 2026-10-15 21:0x 补）**：本段③那句「口令从 `.qoder-tmp/m1b/pwd.txt` 注入」**指向不准** —— **现库**四枚 ops 账号口令的真实来源 = **`.qoder-tmp/m1d/ops-passwords.txt`**（M1d 执行段 04:31:57 现场生成，28 位；`m1b/pwd.txt` 是 M1b 临时容器工装、两文件四组值逐一不同，已哈希比对佐证）。凡对**现库**做真账号探针/演练，一律用 m1d 那份（MO-M5e 的 G-85 真人探针即用它一次通过）。
 
 ## 7. 下一项任务（可直接执行）
+- 🟢 **2026-10-19 12:0x（`MO-M2b`）· 评测事实源扩行已交**（详见 §3）：用户确认「扩 M2 评测事实源」⇒ `ops_fault_injection` 10 → **24 行**（B/C/D/E 十四格），检测档判据 TP 10 / TN 1 / GAP 3 / FN 0 / FP 0 + 指纹不串；两处守卫同批更新 + 两刀变异各恰红；门禁 650 不动。🔴 **下一件 = 交班任务 3**（契约两笔：B-4 + WRITE_FAILED 族修债），随后可选任务 4。⛔ C-2/D-3/D-5 三格 GAP（needs_grant 无 SQL）是检测器欠账，要动检测器本体 ⇒ 单独成批 + 走 D92 扩授权。
 - 🟢 **2026-10-19 11:0x（`MO-M12wf-7`）· M12wf 线 HTTP 三口已闭环**（详见 §3 顶）：`POST/GET /ops/workflows` + `GET /ops/workflows/{id}` + `POST /ops/workflows/{id}/tick` 全落，判据 21 格 + 四刀变异，门禁 650 不动；契约面在 `docs/api/ai.md` §29（🔴 ops-api.yaml 加 path 的交班要求被投影门禁判不可行，偏差已登记）。🔴 **下一件 = 交班说明的任务 2/3**（检测档 B/C/D/E 扩行**先问用户一句**「扩 M2 评测事实源」；契约两笔 B-4 + WRITE_FAILED 族修债），任务 4（tick-all 接 jobs 心跳）时间富余再做。⛔ 未问用户不自开任务 2。
 - 🟢 **2026-10-19 08:5x（`MO-F4bv` 对账 + `MO-M12a-3` + `MO-M12b`）**：跨仓九处行号债同步完（含两处「整段挪位/已不可寻」更正）+ 五条契约面落 `04 §H`（v1.21）与 `error-codes §E`；`close_paid_order` 过**组20**安全验收后翻 `enabled: true`（网关 21/21、注册表 17/17、门禁 650）；M12b 拍乙结案。🔴 **下一件**：M12 工作流的**开工判定** —— 前置 G-1 已验收、G-2 已降维，8.48「暂不实现」是唯一闸门；要不要开工、以及按 (a) 复用 execution 加步骤列还是 (b) 新增两表，仍需用户一句话（本线 ⛔ 自选）。- 🟢 **2026-10-19 07:4x（`MO-M12a-2`）· G-1 接线已交**：`close_paid_order` 注册（`enabled=false`/`candidate`）+ `PortalOpsClient#closePaidOrder` + 网关执行器分派 + 验证器判定集 **C1**（`status=4`）+ `ActionRegistryIT` 19→20；门禁 **650** 绿、注册表无容器校验 20 条唯一且 13 项必填齐全。🔴 **两条待办**：① `ActionRegistryIT` 待 Docker 引擎恢复后补跑（本机引擎已停；⛔ 不自启引擎）；② 该动作自己的**安全验收 + 翻 `enabled`**（审批/执行/验证端到端 + 恢复扫描 + 8.13 十条），⛔ 未验收不翻。依据 = `plan/2026-10-19-M12a-已支付订单受控收口写口-施工细化稿.md` §9。
 - 🟢 **2026-10-19 00:5x（`MO-M12a-1`）· G-1 写口本体已交**：`POST /internal/ops/orders/close`（CAS 1/2→4 + 幂等 SKIP + 409 分流），`OpsOrderCloseIT` **5/5** + 两刀变异（刀1 2 红 / 刀2 恰红 1）+ 门禁 **650 / 45.411 s**。
