@@ -37,10 +37,29 @@
 | **R3** | **评测只覆盖场景 A** | B6「≥30 实例」+ 阶段 5（M8） | 本仓 | `evals/ops_diagnosis_cases.json` **45 例**，但 incident_type 只有 `PAY_ORDER_MISMATCH` 34 / `PAY_AMOUNT_MISMATCH` 11 ⇒ **场景 B/C 实例 0 条**；真模型档七判全过 **0/8**（离线档 45/45 全过） | 可直做（离线档） |
 | **R4** | **场景 B 的「订单维度预占台账」未建表** | 阶段 5（M8 决策点 2） | 🔴 **用户拍板** | `document/sql/` 下 ops 表 11 张，**无预占台账表**；`reconcile_stock_lock_ledger` 走的是 `lock_stock` 账实比对（C1），不是订单维度台账 | **必须你拍**（M8 卡原话：先拍板预占台账方案，无台账不写总账对账规则） |
 | **R5** | **M9 夹具未进共享库** | 阶段 6（M9） | 本仓（测试面） | `ops_trade_event` 未进 `MallMysqlContainer`/`AdminItMiddleware` 的 `EXPECTED_TABLES`；前置 = 在 `Plan1/03` 补第 10 张 ops 表登记 | 可直做 |
-| **R6** | **跨仓契约面欠 2 组半** | `04` 契约 + 前端台账 §16.3 | 本仓（后端拍板） | ① `actions.yaml` **散文未净化**：`/internal/` 路径 **6 处** + emoji 记号族 **12 处**（前端 display-safe 要求去凭据头名/内部口路径/记号族）；② **`registry_fingerprint` 已落**（`OpsActionController.java:58-69` + `ops-api.yaml:176`）⇒ 前端那条「缺 registry_fingerprint」登记**已过期，需回写**；③ PlanSummary 态数（9 vs 11）与 run 详情键名类型 —— **待核**（未找到 `PlanSummary` 类，先定位再判） | 可直做 |
+| **R6** | **跨仓契约面（2026-10-20 已逐条核到字段级）** | `04` 契约 + 前端审查件 §5.3 | 本仓（后端拍板） | ① **散文净化已落**（WO-8）：`OpsActionController` list 口过 `safeOf` 的字段 = status_reason/verifier/impl_ref（:71-73），schema 口 = recovery_policy/lock_rule（:92-93）；`ActionRegistry.itemView()`（:302-316）**本就不下发 lock_rule** ⇒ 真源 yaml 里那 6 处 `/internal/`（impl_ref×2 / status_reason×2 / lock_rule×2）**两口都已覆盖**，⛔ 别去删真源。⇒ 本条改成「补可复验判据 + 回写前端台账」；② **`registry_fingerprint` 已落**（:69 `row.put` + :78 响应头 `X-Ops-Registry-Fingerprint` + `ops-api.yaml:176`）⇒ 前端审查件「缺 registry_fingerprint」登记**已过期**；③ 🔴 **PlanSummary 态数是真缺陷**：`ops-api.yaml:252` 投影写 **9 态**「…7 RESOLVED / 8 REJECTED / 9 STALE」，而真源（`Plan1/03:121` DDL 注释）是 **11 态**「7 RESOLVED / 8 FAILED / 9 ESCALATED / 10 STALE / 11 REJECTED」⇒ **编号错位**（前端会把 FAILED 念成 REJECTED、ESCALATED 念成 STALE，真 STALE/REJECTED 显示不出来）；④ run 详情键名 `run_id`+string vs 投影 `id`+int、计划列表缺 `created_by` —— 待核 | ③ **必修**（契约拍板） |
 | **R7** | **前端生产构建回落 mock** | 前端 F1~F5 收尾 | 前端仓 | F1~F5 代码面全交、dev 接真（`.env.development:8` `VITE_USE_MOCK_OPS=false`）；但 **`.env` 与 `.env.production` 都未定义该键** ⇒ 生产打包走 mock | 前端仓会话（⛔ 本仓不越界） |
 | **R9** | **未推送** | 收尾 | 🔴 用户 | `mall-dev` **dev ahead 26**（HEAD `50bcc5fa`，⛔ 零 push）；前端仓无 `origin/master` 引用 ⇒ 推送状态未知 | **你推** |
 | **R10** | **环境缺陷两则** | 环境线 | 你/运维 | ① admin/portal 两份 Nacos `MALL_AI_INTERNAL_TOKEN` 密文解不出同值（跨服务单令牌设计缺陷）；② b236 `ai-env.sh` 那把令牌已过期（ENC 轮换 66→48），真机链须 jasypt 现取 | 你/运维 |
+
+### 3.0bis 🟦 前端仓剩余 6 项（跨仓 · 出处 = `mall-admin-web/logs/2026-10-20-项目审查-前端线总计划与后端联调.md` §4）
+
+> 前端 F1~F5 **代码面与判据已全交、八道门本轮现跑全绿**（vitest **96 文件/1203 格**、`node --test` **129/127/0/2**、build rc0、audit `pass:true`），⛔ 不是零尾巴。
+
+| # | 项 | 现值（审查件现读） | 谁拍 |
+|---|---|---|---|
+| **F-1** | **notes / close 两口无页面入口（真欠账）** | `src/apis/ops.ts:755 addOpsIncidentNoteAPI`、`:764 closeOpsIncidentAPI` 已建，但 `grep -rn "addOpsIncidentNoteAPI\|closeOpsIncidentAPI" src/views/` = **0 命中** | **可直做**（前端线在册欠账） |
+| **F-2** | `/ai/ticket` 超时不统一 | `apis/aiMarketing.ts:60` 仍吃 `utils/http.ts:9` 全局 5000，而 `apis/workflow.ts:48` 是 10 s | 待授权（越 F5 白名单） |
+| **F-3** | 60 s vs 70 s 先例 | `apis/comment.ts:95` 既有先例 = 服务端 60 s + 余量 = **70 s**，本轮落的是 60 s 整 ⇒ 真超时大概率念 axios 库话而非网关 504 原文 | 需真延时装读数（portal 没起 ⇒ 判不了） |
+| **F-4** | `/ops/detail/:no` 高亮档 | 分组会展开但十条菜单项里没有对应项 ⇒ `is-active=false`（补它 = 发明一条不对应页面的菜单项） | 待拍（⛔ 擅自加） |
+| **F-5** | `openGroupOf` 未注册 index 会抛 | EP `menu.mjs:304-308` 解构 undefined；可达形状 = token 清空 + 折叠翻转那一序 | 待拍（⛔ 加投机 try 咽掉真错误） |
+| **F-6** | F4 卡面白名单两枚组件未建 | `PreconditionChecklist` / `RiskBadge` `find` **0 命中**，已在 `plan/AUTOPILOT_STATE.md:1716` 的 **DEV-31** 登记（已并入 `repairs/index.vue`） | 只需回填卡面理由 |
+
+另两条**台账滞后**（顺手回写）：状态头 `api_status`（第 736 行）仍写「POST /ops/incidents 成功新建路径、SSE 真流未验」—— 实际 §15.1/§16.2 已验；`node --test` 在册 125/123 → 现值 **129/127**。
+
+🔴 **跨仓工装陷阱（必记）**：WorkBuddy 注入的 `CODEBUDDY_SAFE_DELETE_ENABLED=1` 会让前端 `node --test` 假红 **36 fail**、`vite build` **rc 1**（夹具 `rmSync` 撞 `genie-trash.exe ETIMEDOUT`、构建撞 `SAFE_DELETE_BULK_CONFIRM_REQUIRED count:291`）⇒ **跑前端门一律先 `CODEBUDDY_SAFE_DELETE_ENABLED=0`**，判红前先看栈里有没有 `node-safe-delete-shim.cjs`。
+
+🔴 **跨仓纪律**：前端仓有单写者锁（`plan/AUTOPILOT_STATE.md` 的 `lock_owner` 键，现读 **none**）⇒ 动前端仓**先抢锁、提交后放锁**；⛔ 不碰它的排程作业；读数只认 `git log`（HEAD）。
 
 ### 3.1 ⛔ 不做（已拍 / 他仓 / 黄线 / 已裁出范围，别再问）
 
@@ -55,7 +74,9 @@
 
 ## 4. 建议开工顺序（先小块、再大块）
 
-`R6`（半批·契约净化 + 回写）→ `R5`（夹具，半批）→ `R2`（B6 三格，1~2 批）→ `R1`（五枚动作，每枚一批）→ `R3`（评测扩 B/C，1~2 批）→ `R4`（等你拍：场景 B 预占台账）→ `R9`（你推）。
+`R6`（判据补证 + 回写 + **PlanSummary 态数修正**）→ `F-1`（前端 notes/close 接线，跨仓）→ `R5`（夹具，半批）→ `R2`（B6 三格，1~2 批）→ `R1`（五枚动作，每枚一批）→ `R3`（评测扩 B/C，1~2 批）→ `R4`（等你拍：场景 B 预占台账）→ `R9`（你推）。
+
+> 🔴 **为什么 R6 提到最前**：③ 那格是**真缺陷**（投影 9 态 vs 真源 11 态、编号错位），前端按投影渲染会把 FAILED/ESCALATED/STALE/REJECTED 全显示错 —— 优先级高于"继续加新动作"。
 
 > 🔴 **范围定界（2026-10-20 用户令）**：**只做 MallOps 新主线**（`Plan1/` 体系：B1~B6 / 阶段 0~6 / 卡 M1~M13 / 前端 F1~F5）。旧主线（批号制那条：`plan/05` 档 A、`plan/09` 三仓剩余）**全部裁出范围**。
 
@@ -79,22 +100,26 @@
 收工：自己起的 JVM 全停、演示数据清、注入台账回种子 10、红线两行复验、门禁复跑、git status 只看本批该动的。
 ```
 
-### 5.1 P1 — R6 跨仓契约面（最小的一批，建议先做）
+### 5.1 P1 — R6 跨仓契约面（最优先：③ 是真缺陷）
 
 ```text
-做 R6：跨仓契约面收尾（后端欠前端的三组里，两组在本仓）。
-① actions.yaml 散文净化（display-safe）：把 document/ops/actions.yaml 里对外下发会带出去的
-   `/internal/` 内部口路径（现 6 处）与 emoji 记号族（🟠🔴⛔⚠️🟡 现 12 处）从「对外可读字段」
-   里剥出去 —— 判据：/ops/actions 与 /ops/actions/{name}/schema 两口的响应体里
-   ⛔ 不含 /internal/ 字串、⛔ 不含记号族 emoji；原有语义一字不许改（impl_ref/lock_rule 照旧），
-   净化只作用在投影层或对外字段，⛔ 别把真源信息删没。三发制 + 一刀变异（撤净化 ⇒ 恰红）。
-② 回写前端台账：mall-admin-web 的 plan/AUTOPILOT_STATE.md §16.3 里「缺 registry_fingerprint」
-   那条已过期 —— 现证 = mall-dev OpsActionController.java:58-69 已下发 registry_fingerprint
-   （且 ops-api.yaml:176 有声明）。⛔ 不要改前端仓的代码/台账（那是别人工作区），
-   只把这条结论写进本仓 AUTOPILOT_STATE.md §7，并留一句「请前端会话按 HEAD 复核」。
-③ 定位 PlanSummary：本仓 grep 不到 `class PlanSummary`，先把「计划列表/详情的 DTO 与状态枚举」
-   定位出来，量出它对外下发的态数到底是 9 还是 11、run 详情的键名与类型是什么，
-   把读数写进 §7；⛔ 读数没取到之前不许改契约（不许按前端那句「11 态」直接改）。
+做 R6：跨仓契约面收尾（2026-10-20 已核到字段级 ⛔ 别照旧稿重做）。
+① 补判据（⛔ 不改真源）：证 GET /ops/actions 与 GET /ops/actions/{name}/schema 两口响应体里
+   ⛔ 不含 "/internal/" 字串、⛔ 不含记号族 emoji（🟠🔴⛔⚠️🟡）。
+   依据 = OpsActionController.java:71-73（list 过 safeOf 三字段 status_reason/verifier/impl_ref）
+   + :92-93（schema 的 recovery_policy/lock_rule）+ ActionRegistry.itemView():302-316
+   本就不下发 lock_rule ⇒ 真源里那 6 处 /internal/ 两口都已覆盖。
+   判据落在既有 ActionRegistry/OpsActionController 测上，三发制 + 一刀变异（撤 safeOf ⇒ 恰红）。
+   ⛔ 不许去删 actions.yaml 真源里的 /internal/ 与 emoji（那是运维要看的实现线索，净化只许在投影层）。
+② 回写（只写本仓台账）：前端审查件「缺 registry_fingerprint」「散文未净化」两条**已过期** ——
+   现证 = OpsActionController.java:69 row.put + :78 响应头 X-Ops-Registry-Fingerprint
+   + ops-api.yaml:176。结论写进本仓 AUTOPILOT_STATE.md §7，⛔ 不改前端仓文件（改它走 P7 抢锁批）。
+③ 🔴 PlanSummary 态数（真缺陷，必修）：ops-api.yaml:252 投影 = 9 态「…7 RESOLVED / 8 REJECTED /
+   9 STALE」，真源 Plan1/03:121（DDL 注释）= 11 态「7 RESOLVED / 8 FAILED / 9 ESCALATED /
+   10 STALE / 11 REJECTED」⇒ **编号错位**。先把「后端实际下发的 status 取值域」量出来
+   （Java 侧计划状态常量 + 真库字典 + 一手 HTTP 读数），再按真源改投影（04 + ops-api.yaml 同步），
+   并同步前端那张状态渲染表（跨仓 ⇒ 走 P7）。⛔ 只改一头 = 显示继续错。
+④ run 详情键名 run_id+string vs 投影 id+int、计划列表缺 created_by ⇒ 同批定位，读数先落 §7 再改。
 ```
 
 ### 5.2 P2 — R5 M9 夹具进共享库
@@ -167,7 +192,34 @@ idempotency_scope / verifier 逐字当实现规格；现成实现在 impl_ref �
 · ⛔ 不建「订单维度预占台账」（那是 R4，等用户拍）。
 ```
 
-### 5.6 P6 — 收工自检（每批末尾单独发）
+### 5.6 P7 — 前端仓那一批（跨仓 · 单写者锁）
+
+```text
+做前端仓那一批（跨仓，E:\java-agent\mall-admin-web，分支 master）。
+开工前（认现场 + 抢锁，⛔ 跳过即撞车）：
+· git log --oneline -1 + git status --porcelain（tracked 改动须为 0，现值只有 4 项在册 ??）；
+· 读 plan/AUTOPILOT_STATE.md 的 lock_owner 键现读（须为 none，否则停下报我）；
+  抢锁 = 整行写成 lock_owner: MO-FX-<ISO时刻>；收口**产物先提交才放锁**（放锁笔与产物同批可核）；
+· ⛔ 不动它的排程作业；⛔ 不动别人的 hunk；⛔ 不 push。
+门禁一律带 CODEBUDDY_SAFE_DELETE_ENABLED=0 跑（否则 node --test 假红 36、vite build rc1）：
+  node node_modules/vue-tsc/bin/vue-tsc.js --build         # rc 0
+  node node_modules/vitest/vitest.mjs run                  # 现值 96 文件 / 1203 格
+  node --test                                              # 现值 129/127/0/2
+  node scripts/design-audit.mjs --json                     # 现值 pass:true / cssBytes 393318
+  node node_modules/vite/bin/vite.js build                 # rc 0
+本批可选件（一件一批）：
+· F-1 notes/close 接线（真欠账）：src/views/ops/incidents/detail.vue 接
+  addOpsIncidentNoteAPI(ops.ts:755) 与 closeOpsIncidentAPI(:764)；判据 = 新 spec 证
+  「点了才发请求 / 服务端原文上屏 / 失败不假装成功」+ 变异（撤调用 ⇒ 红）+ 接线格。
+· F-6 卡面与台账回填：把 DEV-31 的理由（PreconditionChecklist/RiskBadge 已并入 repairs/index.vue）
+  回填到 cards/F4；回写状态头 api_status（POST /ops/incidents 与 SSE 已验）与 node --test 129/127。
+· R6③ 的前端半边：若后端已把 PlanSummary 投影改成 11 态，本批同步前端状态渲染表（⛔ 单边改）。
+· ⛔ F-2（/ai/ticket 超时）/ F-3（60 vs 70 s）/ F-4（detail 高亮）/ F-5（openGroupOf 抛错）
+  属待拍或待授权，本批不许顺手做。
+收工：放锁 + 提交、git status 归零、自己起的 vite/浏览器进程停净。
+```
+
+### 5.7 P8 — 收工自检（每批末尾单独发）
 
 ```text
 收工自检，逐条给一手读数（⛔ 不许照引上一棒、不许写"应该"）：
