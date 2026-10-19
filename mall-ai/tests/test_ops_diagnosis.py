@@ -1919,3 +1919,55 @@ def test_normalize_accepts_key_write_variants_and_enum_case() -> None:
     with pytest.raises(ValidationError):
         ops_state.TaskPlan.model_validate(missing)
 
+
+# ---------------------------------------------------------------------------
+# 拍板件③（7f-G 乙 / Q12 a）提示词迭代 —— 判据先行（2026-10-19 用户授权，黄线已过）
+# ---------------------------------------------------------------------------
+
+def test_coordinator_prompt_has_dispatch_rule():
+    """Q12(a)：协调器提示词必须带「按什么规则选域」的产品口径。
+
+    一手（Q12，2026-10-18 `.qoder-tmp/m8d4/report_after.json`）：解析修好后真模型仍 6/8 案只派
+    A/B、缺 E ⇒ `score_dispatch` 0/8。缺的不是能力是**口径** —— 提示词从未告诉它「默认三域
+    A/B/E（= `DEFAULT_DISPATCH_DOMAINS`，与降级路径同源）+ 明确库存/售后特征才扩 C/D」。
+    """
+    text = ops_diagnosis.COORDINATOR_SYSTEM
+    assert "默认三域" in text, "缺「默认三域」规则句"
+    assert "A/B/E" in text, "缺默认域集 A/B/E"
+    assert "C/D" in text, "缺 C/D 扩派条件"
+
+
+async def test_analyst_prompt_carries_hypothesis_statements():
+    """7f-G(乙)：分析话术必须带 H1–H5 的**陈述原文**（05 §4），不许只有 id→域映射。
+
+    一手（run 11 / M8-D3b）：旧话术只给 `{"H1":"E",...}` ⇒ 模型拿不到「H4 = 金额不一致被拒更新」
+    这类语义 ⇒ 证据无从对应假设 ⇒ 五条全 unknown ⇒ recommended_action=null ⇒ 草稿空。
+    """
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
+        "planner": [json.dumps({"action": "reconcile_order_payment", "params": {"order_id": 11}, "reason": "x"})],
+    }, log=log)
+    await h.run()
+    analyst_msgs = [msgs for role, msgs in h.executor.messages if role == "analyst"]
+    assert analyst_msgs, "分析师没被调用"
+    text = "\n".join(m["content"] for m in analyst_msgs[-1])
+    for hid, stmt in ops_state.SCENARIO_A_HYPOTHESIS_STATEMENTS.items():
+        assert stmt in text, f"假设 {hid} 的陈述缺失：{stmt}"
+    assert "H4" in text and "金额不一致" in text
+
+
+def test_hypothesis_statements_match_05_section4():
+    """新常量与 05 §4 :75-79 逐格一致（归属仍由 SCENARIO_A_HYPOTHESES 冻结，这里钉陈述文本）。"""
+    assert ops_state.SCENARIO_A_HYPOTHESIS_STATEMENTS == {
+        "H1": "支付宝回调未送达（通知丢失）",
+        "H2": "回调到达但被验签/校验拒绝",
+        "H3": "回调处理事务回滚（如库存守卫抛异常）",
+        "H4": "金额不一致被拒更新",
+        "H5": "状态被并发流程覆盖/回拨",
+    }
+    assert set(ops_state.SCENARIO_A_HYPOTHESIS_STATEMENTS) == set(ops_state.SCENARIO_A_HYPOTHESES)
+

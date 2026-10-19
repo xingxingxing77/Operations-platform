@@ -47,6 +47,17 @@ SCENARIO_A_HYPOTHESES: dict[str, str] = {
     "H4": DOMAIN_PAYMENT, "H5": DOMAIN_ORDER,
 }
 
+#: 场景 A 假设陈述（05 §4 :75-79 原文；🔴 拍板件③ 7f-G(乙)，2026-10-19 用户授权过黄线）。
+#: 分析话术此前只渲染 id→域映射，模型拿不到「H4 = 金额不一致被拒更新」这类语义
+#: ⇒ 证据无从对应假设 ⇒ 五条全 unknown ⇒ recommended_action=null ⇒ 草稿空（run 11 一手）。
+SCENARIO_A_HYPOTHESIS_STATEMENTS: dict[str, str] = {
+    "H1": "支付宝回调未送达（通知丢失）",
+    "H2": "回调到达但被验签/校验拒绝",
+    "H3": "回调处理事务回滚（如库存守卫抛异常）",
+    "H4": "金额不一致被拒更新",
+    "H5": "状态被并发流程覆盖/回拨",
+}
+
 
 class EvidenceGateViolation(RuntimeError):
     """证据闸不过：id 不存在 / 跨 incident / 越出 Agent 可见域。"""

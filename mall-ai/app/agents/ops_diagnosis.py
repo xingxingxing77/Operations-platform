@@ -43,6 +43,9 @@ DOMAIN_TOOLS: dict[str, frozenset[str]] = {
 COORDINATOR_SYSTEM = (
     "你是 MallOps 的诊断协调器。阅读 incident 摘要后，决定派哪些调查域（五域字母：A 订单/B 支付/C 库存/"
     "D 售后/E 消息）并只输出 TaskPlan JSON。\n"
+    "分派规则（产品口径）：A 订单/B 支付/E 消息是支付回调链路的主域 ⇒ **默认三域 A/B/E 全派**；"
+    "只有 incident 摘要明确指向库存（如库存对账不符/超卖）或售后（如退款/退货纠纷）特征时才扩派 C/D；"
+    "拿不准就按默认三域派。\n"
     "输出契约（🔴 严格：只输出 JSON 本体，⛔ 不要 markdown 代码块、⛔ 不要任何解释文字）：\n"
     "{\"tasks\":[{\"task_id\":\"A-1\",\"domain\":\"A\",\"objective\":\"一句话目标\",\"tool_hints\":[]}]}\n"
     "- tasks 的元素**只许这四个键**（task_id/domain/objective/tool_hints），多一个键整份被拒；\n"
@@ -397,7 +400,13 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                 # 白名单」，但此前从未真的给过（规划师那段有、分析师这段漏了）⇒ 模型只能给 null
                 + "\n可用动作（白名单 + params 契约，recommended_action 只能取其中之一或 null）："
                 + _render_actions(allowed, action_params)
-                + "\n假设清单（05 §4）：" + json.dumps(ops_state.SCENARIO_A_HYPOTHESES, ensure_ascii=False)
+                # 🔴 拍板件③（7f-G 乙，2026-10-19 用户授权）：假设**陈述原文**一并进话术（05 §4）
+                # —— 此前只有 id→域映射，模型无从把证据对应到假设 ⇒ 全 unknown（run 11 一手）
+                + "\n假设清单（05 §4；id → 域 + 陈述）："
+                + json.dumps({hid: {"domain": dom,
+                                    "statement": ops_state.SCENARIO_A_HYPOTHESIS_STATEMENTS.get(hid, "")}
+                              for hid, dom in ops_state.SCENARIO_A_HYPOTHESES.items()},
+                             ensure_ascii=False)
                 + f"\n当前补查轮次：{rounds}/{MAX_FOLLOWUP_ROUNDS}")))
         except ops_state.BudgetExhausted:
             raise   # 钱闸拒绝穿透到作业侧（⛔ 不折成 analyst 失败）
