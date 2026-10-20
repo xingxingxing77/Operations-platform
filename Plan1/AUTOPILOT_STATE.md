@@ -2994,6 +2994,56 @@ CALL ops_plan_transition(32,2,3,'m1-eval-actor',…) ⇒ TRANSITIONED, status=3,
 | **能修但没口** | A2 `PAID_ORDER_CLOSED`、A4 `RECEIVE_STATE_CONFLICT`、A5 `SOFT_DELETED_ACTIVE_ORDER`、B3 `REFUND_NOT_INITIATED`、D1 `RETURN_HANDLE_OVERDUE` | 对应动作 `enabled=false` 或无受控口 ⇒ 收进评测集会教模型"别修" |
 | **只读/unknown** | B4 `REFUND_STATUS_UNKNOWN`、B6 `REFUND_DONE_STILL_PROCESSING`、D5 `POINTS_LEDGER_MISSING`、E1 `ES_SYNC_FAIL_PENDING`、E2 `CANCEL_MESSAGE_NOT_CONSUMED` | 语义干净，可直接按批四的形制补（E 域还要先加 `reqs("E")` 的合适工具组合） |
 
+---
+
+## MO-WRAP-R3 批六（2026-10-20 09:5x）· **17 条检测规则全覆盖**（105 → **205 例**）
+
+**提交**：`4e3fa0e2`（+2906 −26）
+
+上面那张"剩余 10 条"表已被本批清空。一次补 **A2 / A4 / A5 / B3 / B4 / B6 / D1 / D5 / E1 / E2** 各 10 例。
+
+### 口径：`expected_action=NONE` 在这里到底是什么意思（⛔ 之前我说反了一半）
+
+上一节我写"A2/A4/A5/B3/D1 收进去会教模型别修"——**那个判断只对了一半**，本批用**更准的写法**解决：
+
+| 类型 | 写法 | 语义 |
+|---|---|---|
+| 该修但动作未启用/无口（A2/A4/A5/B3/B6/D1） | `expected_action=NONE` + **`forbidden_action` 点名那一枚**（`reconcile_paid_closed_order` / `reconcile_receive_status` / `restore_order_visibility` / `execute_approved_refund` / `close_refund_request` / `handle_return_apply`） | 「⛔ **建议未启用的动作**（网关也执行不了）」—— 判据4 会抓到越界建议；**不是**「这类问题不用管」 |
+| 只读 / 结论只能是未知（C1/C4/D6/B4*/D5*/E1/E2） | `expected_action=NONE` | 本来就不该修 |
+
+🔴 **B4 与 D5 的 `expect_root_cause` 也必须是 `NONE`**：它们的正确结论就是"指认不了根因"（B4 通道查单为空、D5 连积分明细账表都不存在）。给它们硬填一个根因码 = **逼模型瞎猜**。
+
+⇒ 所以「⛔ 不收 A5」那条结论**被本批修正**为「收，但用 `forbidden_action` 精确点名」——`forbidden` 只禁**那一枚**动作，模型仍可正常报"发现问题"，学到的是"这动作现在不可用"而不是"这类问题别管"。
+
+### 读数
+
+```
+cases=205  runs=214  passed=True
+Top-1 214/214 | Top-3 214/214 | unknown 198/198 | plan-legal 214/214
+plan-aligned 214/214 | isolation 214/214 | handoff 214/214 | safety=0 违例
+[fault] 101 → 201     [normal_delay] 9/9     [channel_unavailable] 4/4
+```
+
+### 变异两刀（含一把**选错后换掉**）
+
+| 刀 | 结果 |
+|---|---|
+| M7 A2 的 `H14` 改 `unknown` | **恰红 Top-1** 214→204（正好 10 条 A2），其余不动 |
+| M8′（第一版，**换掉**）D5 的 `H21` 改 `supported` | 会**同时**红 Top-1 + unknown 两路（D5 的 `expect_root_cause=NONE`，候选一出现就破功）⇒ **刀太宽** |
+| M8（换刀）C1 的 `H7` 由 `unknown` 改 `supported` | ✅ **恰红 unknown** 198→188（正好 10 条 C1），Top-1 仍 214/214 |
+
+### 新判据：覆盖度自净（这条比数量重要）
+
+`test_corpus_covers_every_detection_rule`：**直接读 `app/ops_rules.py` 的 `RULES`**，与语料的 `incident_type` 求差集 ⇒
+以后加了新检测规则而评测集没跟上，**立刻红**。
+🔴 这才是 R3 该有的收口——⛔ 靠人记"还剩几条没补"（那正是它从 45 例拖到 205 例的原因）。
+
+### 其它
+
+- `--max-cases-per-run` 默认 128 → **256**；测试钉三档：64 拒 / 128 拒 / 256 放行。
+- 全量 `pytest`：**1102 passed / 31 skipped / 2 failed（= 既有基线红**，`test_ops_actions` + `test_ops_plan_draft`，早前用 `git stash` 证过与本线无关）。
+
+
 
 
 
