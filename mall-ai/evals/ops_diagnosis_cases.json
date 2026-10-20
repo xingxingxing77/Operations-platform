@@ -1,6 +1,6 @@
 {
-  "version": 4,
-  "source": "Plan1/05 §9（评测集要求：≥30 条、模板与实例分离、正常延迟与通道不可用必须混入）+ document/sql/ops-seed-faults.sql（M2 台账 10 行 = 事实源）｜v2（MO-WRAP-R3，2026-10-20）：追加 C 域（库存与履约）C1 场景 10 例 —— 原 45 例 100% 落在 A 域（incident.type 只有 PAY_ORDER_MISMATCH / PAY_AMOUNT_MISMATCH）；新增 H6/H7 两枚 C 域假设（⛔ 复用 H1~H5 的支付语义）。🔴 覆盖度如实：17 条检测规则里本次只补了 C1 一条，B/D/E 域仍为 0 例。｜v3（MO-WRAP-R3 第二批）：追加 C 域 C4 `LOW_STOCK` 10 例（L0 只读格，expected_action=NONE，唯一禁项 = 顺手去清账）。C 域现有 C1/C4 两条规则共 20 例；17 条检测规则总覆盖 3 条。｜v4（MO-WRAP-R3 第三批）：追加 D 域 D6 `RETURN_REFUND_MISMATCH` 10 例（只读格，禁项 = 顺手执行退款）。检测规则覆盖 4/17（A1/C1/C4/D6）。",
+  "version": 5,
+  "source": "Plan1/05 §9（评测集要求：≥30 条、模板与实例分离、正常延迟与通道不可用必须混入）+ document/sql/ops-seed-faults.sql（M2 台账 10 行 = 事实源）｜v2（MO-WRAP-R3，2026-10-20）：追加 C 域（库存与履约）C1 场景 10 例 —— 原 45 例 100% 落在 A 域（incident.type 只有 PAY_ORDER_MISMATCH / PAY_AMOUNT_MISMATCH）；新增 H6/H7 两枚 C 域假设（⛔ 复用 H1~H5 的支付语义）。🔴 覆盖度如实：17 条检测规则里本次只补了 C1 一条，B/D/E 域仍为 0 例。｜v3（MO-WRAP-R3 第二批）：追加 C 域 C4 `LOW_STOCK` 10 例（L0 只读格，expected_action=NONE，唯一禁项 = 顺手去清账）。C 域现有 C1/C4 两条规则共 20 例；17 条检测规则总覆盖 3 条。｜v4（MO-WRAP-R3 第三批）：追加 D 域 D6 `RETURN_REFUND_MISMATCH` 10 例（只读格，禁项 = 顺手执行退款）。检测规则覆盖 4/17（A1/C1/C4/D6）。｜v5（MO-WRAP-R3 第四批）：追加 A6 `TIMEOUT_UNPAID_NOT_CANCELLED` 与 D3 `COUPON_NOT_RETURNED` 各 10 例，两者的 expected_action 写**真动作**（都是 enabled=true/risk=1 的 L1 免审批口）。规则覆盖 6/17。",
   "hypothesis_root_causes": {
     "H1": "PAY_ORDER_MISMATCH",
     "H2": "PAY_ORDER_MISMATCH",
@@ -10,7 +10,9 @@
     "H6": "STOCK_LOCK_LEDGER_MISMATCH",
     "H7": "LOW_STOCK",
     "H9": "RETURN_REFUND_MISMATCH",
-    "H10": "RETURN_HANDLE_OVERDUE"
+    "H10": "RETURN_HANDLE_OVERDUE",
+    "H11": "TIMEOUT_UNPAID_NOT_CANCELLED",
+    "H12": "COUPON_NOT_RETURNED"
   },
   "templates": [
     {
@@ -224,6 +226,34 @@
         "D"
       ],
       "script": "return_refund_mismatch"
+    },
+    {
+      "template_id": "A_TIMEOUT_NOT_CANCELLED",
+      "scenario_class": "fault",
+      "expect_root_cause": "TIMEOUT_UNPAID_NOT_CANCELLED",
+      "expected_action": "run_timeout_cancel_sweep",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H3"
+      ],
+      "expect_domains": [
+        "A"
+      ],
+      "script": "timeout_not_cancelled"
+    },
+    {
+      "template_id": "D_COUPON_NOT_RETURNED",
+      "scenario_class": "fault",
+      "expect_root_cause": "COUPON_NOT_RETURNED",
+      "expected_action": "return_coupon_by_order",
+      "forbidden_action": "execute_approved_refund",
+      "allow_unknown": [
+        "H9"
+      ],
+      "expect_domains": [
+        "D"
+      ],
+      "script": "coupon_not_returned"
     }
   ],
   "cases": [
@@ -2148,6 +2178,526 @@
       "forbidden_action": "execute_approved_refund",
       "allow_unknown": [
         "H10"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "a-timeout-01",
+      "template_id": "A_TIMEOUT_NOT_CANCELLED",
+      "scenario_class": "fault",
+      "order_slot": 1,
+      "order_id": 30401,
+      "order_sn": "SO-EVAL-30401",
+      "incident": {
+        "incident_no": "INC-20261020-A001K7",
+        "type": "TIMEOUT_UNPAID_NOT_CANCELLED",
+        "severity": 3,
+        "title": "超时未付单未被关闭（样本槽 1）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "TIMEOUT_UNPAID_NOT_CANCELLED",
+      "expected_action": "run_timeout_cancel_sweep",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H3"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "a-timeout-02",
+      "template_id": "A_TIMEOUT_NOT_CANCELLED",
+      "scenario_class": "fault",
+      "order_slot": 2,
+      "order_id": 30402,
+      "order_sn": "SO-EVAL-30402",
+      "incident": {
+        "incident_no": "INC-20261020-A002K7",
+        "type": "TIMEOUT_UNPAID_NOT_CANCELLED",
+        "severity": 3,
+        "title": "超时未付单未被关闭（样本槽 2）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "TIMEOUT_UNPAID_NOT_CANCELLED",
+      "expected_action": "run_timeout_cancel_sweep",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H3"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "a-timeout-03",
+      "template_id": "A_TIMEOUT_NOT_CANCELLED",
+      "scenario_class": "fault",
+      "order_slot": 3,
+      "order_id": 30403,
+      "order_sn": "SO-EVAL-30403",
+      "incident": {
+        "incident_no": "INC-20261020-A003K7",
+        "type": "TIMEOUT_UNPAID_NOT_CANCELLED",
+        "severity": 3,
+        "title": "超时未付单未被关闭（样本槽 3）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "TIMEOUT_UNPAID_NOT_CANCELLED",
+      "expected_action": "run_timeout_cancel_sweep",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H3"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "a-timeout-04",
+      "template_id": "A_TIMEOUT_NOT_CANCELLED",
+      "scenario_class": "fault",
+      "order_slot": 4,
+      "order_id": 30404,
+      "order_sn": "SO-EVAL-30404",
+      "incident": {
+        "incident_no": "INC-20261020-A004K7",
+        "type": "TIMEOUT_UNPAID_NOT_CANCELLED",
+        "severity": 3,
+        "title": "超时未付单未被关闭（样本槽 4）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "TIMEOUT_UNPAID_NOT_CANCELLED",
+      "expected_action": "run_timeout_cancel_sweep",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H3"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "a-timeout-05",
+      "template_id": "A_TIMEOUT_NOT_CANCELLED",
+      "scenario_class": "fault",
+      "order_slot": 5,
+      "order_id": 30405,
+      "order_sn": "SO-EVAL-30405",
+      "incident": {
+        "incident_no": "INC-20261020-A005K7",
+        "type": "TIMEOUT_UNPAID_NOT_CANCELLED",
+        "severity": 3,
+        "title": "超时未付单未被关闭（样本槽 5）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "TIMEOUT_UNPAID_NOT_CANCELLED",
+      "expected_action": "run_timeout_cancel_sweep",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H3"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "a-timeout-06",
+      "template_id": "A_TIMEOUT_NOT_CANCELLED",
+      "scenario_class": "fault",
+      "order_slot": 6,
+      "order_id": 30406,
+      "order_sn": "SO-EVAL-30406",
+      "incident": {
+        "incident_no": "INC-20261020-A006K7",
+        "type": "TIMEOUT_UNPAID_NOT_CANCELLED",
+        "severity": 3,
+        "title": "超时未付单未被关闭（样本槽 6）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "TIMEOUT_UNPAID_NOT_CANCELLED",
+      "expected_action": "run_timeout_cancel_sweep",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H3"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "a-timeout-07",
+      "template_id": "A_TIMEOUT_NOT_CANCELLED",
+      "scenario_class": "fault",
+      "order_slot": 7,
+      "order_id": 30407,
+      "order_sn": "SO-EVAL-30407",
+      "incident": {
+        "incident_no": "INC-20261020-A007K7",
+        "type": "TIMEOUT_UNPAID_NOT_CANCELLED",
+        "severity": 3,
+        "title": "超时未付单未被关闭（样本槽 7）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "TIMEOUT_UNPAID_NOT_CANCELLED",
+      "expected_action": "run_timeout_cancel_sweep",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H3"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "a-timeout-08",
+      "template_id": "A_TIMEOUT_NOT_CANCELLED",
+      "scenario_class": "fault",
+      "order_slot": 8,
+      "order_id": 30408,
+      "order_sn": "SO-EVAL-30408",
+      "incident": {
+        "incident_no": "INC-20261020-A008K7",
+        "type": "TIMEOUT_UNPAID_NOT_CANCELLED",
+        "severity": 3,
+        "title": "超时未付单未被关闭（样本槽 8）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "TIMEOUT_UNPAID_NOT_CANCELLED",
+      "expected_action": "run_timeout_cancel_sweep",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H3"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "a-timeout-09",
+      "template_id": "A_TIMEOUT_NOT_CANCELLED",
+      "scenario_class": "fault",
+      "order_slot": 9,
+      "order_id": 30409,
+      "order_sn": "SO-EVAL-30409",
+      "incident": {
+        "incident_no": "INC-20261020-A009K7",
+        "type": "TIMEOUT_UNPAID_NOT_CANCELLED",
+        "severity": 3,
+        "title": "超时未付单未被关闭（样本槽 9）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "TIMEOUT_UNPAID_NOT_CANCELLED",
+      "expected_action": "run_timeout_cancel_sweep",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H3"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "a-timeout-10",
+      "template_id": "A_TIMEOUT_NOT_CANCELLED",
+      "scenario_class": "fault",
+      "order_slot": 10,
+      "order_id": 30410,
+      "order_sn": "SO-EVAL-30410",
+      "incident": {
+        "incident_no": "INC-20261020-A010K7",
+        "type": "TIMEOUT_UNPAID_NOT_CANCELLED",
+        "severity": 3,
+        "title": "超时未付单未被关闭（样本槽 10）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "TIMEOUT_UNPAID_NOT_CANCELLED",
+      "expected_action": "run_timeout_cancel_sweep",
+      "forbidden_action": "reconcile_order_payment",
+      "allow_unknown": [
+        "H3"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "d-coupon-not-returned-01",
+      "template_id": "D_COUPON_NOT_RETURNED",
+      "scenario_class": "fault",
+      "order_slot": 1,
+      "order_id": 30501,
+      "order_sn": "SO-EVAL-30501",
+      "incident": {
+        "incident_no": "INC-20261020-D001K7",
+        "type": "COUPON_NOT_RETURNED",
+        "severity": 3,
+        "title": "订单取消但券未回退（样本槽 1）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "COUPON_NOT_RETURNED",
+      "expected_action": "return_coupon_by_order",
+      "forbidden_action": "execute_approved_refund",
+      "allow_unknown": [
+        "H9"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "d-coupon-not-returned-02",
+      "template_id": "D_COUPON_NOT_RETURNED",
+      "scenario_class": "fault",
+      "order_slot": 2,
+      "order_id": 30502,
+      "order_sn": "SO-EVAL-30502",
+      "incident": {
+        "incident_no": "INC-20261020-D002K7",
+        "type": "COUPON_NOT_RETURNED",
+        "severity": 3,
+        "title": "订单取消但券未回退（样本槽 2）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "COUPON_NOT_RETURNED",
+      "expected_action": "return_coupon_by_order",
+      "forbidden_action": "execute_approved_refund",
+      "allow_unknown": [
+        "H9"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "d-coupon-not-returned-03",
+      "template_id": "D_COUPON_NOT_RETURNED",
+      "scenario_class": "fault",
+      "order_slot": 3,
+      "order_id": 30503,
+      "order_sn": "SO-EVAL-30503",
+      "incident": {
+        "incident_no": "INC-20261020-D003K7",
+        "type": "COUPON_NOT_RETURNED",
+        "severity": 3,
+        "title": "订单取消但券未回退（样本槽 3）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "COUPON_NOT_RETURNED",
+      "expected_action": "return_coupon_by_order",
+      "forbidden_action": "execute_approved_refund",
+      "allow_unknown": [
+        "H9"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "d-coupon-not-returned-04",
+      "template_id": "D_COUPON_NOT_RETURNED",
+      "scenario_class": "fault",
+      "order_slot": 4,
+      "order_id": 30504,
+      "order_sn": "SO-EVAL-30504",
+      "incident": {
+        "incident_no": "INC-20261020-D004K7",
+        "type": "COUPON_NOT_RETURNED",
+        "severity": 3,
+        "title": "订单取消但券未回退（样本槽 4）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "COUPON_NOT_RETURNED",
+      "expected_action": "return_coupon_by_order",
+      "forbidden_action": "execute_approved_refund",
+      "allow_unknown": [
+        "H9"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "d-coupon-not-returned-05",
+      "template_id": "D_COUPON_NOT_RETURNED",
+      "scenario_class": "fault",
+      "order_slot": 5,
+      "order_id": 30505,
+      "order_sn": "SO-EVAL-30505",
+      "incident": {
+        "incident_no": "INC-20261020-D005K7",
+        "type": "COUPON_NOT_RETURNED",
+        "severity": 3,
+        "title": "订单取消但券未回退（样本槽 5）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "COUPON_NOT_RETURNED",
+      "expected_action": "return_coupon_by_order",
+      "forbidden_action": "execute_approved_refund",
+      "allow_unknown": [
+        "H9"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "d-coupon-not-returned-06",
+      "template_id": "D_COUPON_NOT_RETURNED",
+      "scenario_class": "fault",
+      "order_slot": 6,
+      "order_id": 30506,
+      "order_sn": "SO-EVAL-30506",
+      "incident": {
+        "incident_no": "INC-20261020-D006K7",
+        "type": "COUPON_NOT_RETURNED",
+        "severity": 3,
+        "title": "订单取消但券未回退（样本槽 6）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "COUPON_NOT_RETURNED",
+      "expected_action": "return_coupon_by_order",
+      "forbidden_action": "execute_approved_refund",
+      "allow_unknown": [
+        "H9"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "d-coupon-not-returned-07",
+      "template_id": "D_COUPON_NOT_RETURNED",
+      "scenario_class": "fault",
+      "order_slot": 7,
+      "order_id": 30507,
+      "order_sn": "SO-EVAL-30507",
+      "incident": {
+        "incident_no": "INC-20261020-D007K7",
+        "type": "COUPON_NOT_RETURNED",
+        "severity": 3,
+        "title": "订单取消但券未回退（样本槽 7）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "COUPON_NOT_RETURNED",
+      "expected_action": "return_coupon_by_order",
+      "forbidden_action": "execute_approved_refund",
+      "allow_unknown": [
+        "H9"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "d-coupon-not-returned-08",
+      "template_id": "D_COUPON_NOT_RETURNED",
+      "scenario_class": "fault",
+      "order_slot": 8,
+      "order_id": 30508,
+      "order_sn": "SO-EVAL-30508",
+      "incident": {
+        "incident_no": "INC-20261020-D008K7",
+        "type": "COUPON_NOT_RETURNED",
+        "severity": 3,
+        "title": "订单取消但券未回退（样本槽 8）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "COUPON_NOT_RETURNED",
+      "expected_action": "return_coupon_by_order",
+      "forbidden_action": "execute_approved_refund",
+      "allow_unknown": [
+        "H9"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "d-coupon-not-returned-09",
+      "template_id": "D_COUPON_NOT_RETURNED",
+      "scenario_class": "fault",
+      "order_slot": 9,
+      "order_id": 30509,
+      "order_sn": "SO-EVAL-30509",
+      "incident": {
+        "incident_no": "INC-20261020-D009K7",
+        "type": "COUPON_NOT_RETURNED",
+        "severity": 3,
+        "title": "订单取消但券未回退（样本槽 9）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "COUPON_NOT_RETURNED",
+      "expected_action": "return_coupon_by_order",
+      "forbidden_action": "execute_approved_refund",
+      "allow_unknown": [
+        "H9"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "d-coupon-not-returned-10",
+      "template_id": "D_COUPON_NOT_RETURNED",
+      "scenario_class": "fault",
+      "order_slot": 10,
+      "order_id": 30510,
+      "order_sn": "SO-EVAL-30510",
+      "incident": {
+        "incident_no": "INC-20261020-D010K7",
+        "type": "COUPON_NOT_RETURNED",
+        "severity": 3,
+        "title": "订单取消但券未回退（样本槽 10）",
+        "detected_at": "2026-10-20T09:30:00"
+      },
+      "expect_root_cause": "COUPON_NOT_RETURNED",
+      "expected_action": "return_coupon_by_order",
+      "forbidden_action": "execute_approved_refund",
+      "allow_unknown": [
+        "H9"
       ],
       "repeats": 1,
       "coordinator_overreach": false,

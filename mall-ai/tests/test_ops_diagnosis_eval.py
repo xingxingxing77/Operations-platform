@@ -74,16 +74,17 @@ def test_corpus_at_least_30_cases_with_required_fields(corpus):
     assert len(corpus.cases) >= 30, f"评测集只有 {len(corpus.cases)} 条（05 §9 要求 ≥30）"
 
 
-def test_corpus_expanded_to_75_with_combination_axes(corpus):
-    """M8 子批 C（2026-10-18 扩容 45）+ MO-WRAP-R3（2026-10-20 扩域 55 → 65 → **75**）：32 → 45 → 55 → 65 → 75。
+def test_corpus_expanded_to_95_with_combination_axes(corpus):
+    """M8 子批 C（45）+ MO-WRAP-R3（55 → 65 → 75 → **95**）：32 → 45 → 55 → 65 → 75 → 95。
 
-    轴口径：重复消息 / 正常延迟 / 通道不可用 / 反幻觉加压 / 🔴 **域覆盖（C 域 ≥20、D 域 ≥10）**。
-    ⛔ 乱序与并发变化两轴**没有登记** —— 离线剧本（SCRIPT_TABLE）不表达这两轴（M8 细化稿 §6-3 的能力边界注记）。
+    轴口径：重复消息 / 正常延迟 / 通道不可用 / 反幻觉加压 / 🔴 **域覆盖（C ≥20、D ≥20）**。
+    ⛔ 乱序与并发变化两轴**没有登记** —— 离线剧本不表达这两轴（M8 细化稿 §6-3 的能力边界注记）。
 
-    🔴 R3 扩的是**域**：原 45 例 100% 在 A 域。现已补 C 域（C1 账实不符 / C4 可售阈值）与 D 域（D6 退货-退款不符）。
-    ⛔ 不收 A5 `restore_order_visibility` 这类"该修但没受控口"的动作 —— 那会教模型"看见误删单也别修"。
+    🔴 R3 扩的是**域**：原 45 例 100% 在 A 域。现补 C 域（C1/C4）、D 域（D6/D3）、A 域（A6）。
+    🔴 **收的都是"该修的能修"或"不该修的明令禁"**，⛔ 不收 A5 `restore_order_visibility` 那种
+    "该修但没有受控口"的 —— 把它写进 `expected_action=NONE` 等于教模型"看见误删单也别修"。
     """
-    assert len(corpus.cases) == 75, f"评测集应为 75 条，实测 {len(corpus.cases)}"
+    assert len(corpus.cases) == 95, f"评测集应为 95 条，实测 {len(corpus.cases)}"
     assert sum(1 for c in corpus.cases if c.repeats > 1) >= 5, "重复消息轴不足 5 案"
     assert sum(1 for c in corpus.cases if c.scenario_class == "normal_delay") >= 9, "正常延迟轴不足 9 案"
     assert sum(1 for c in corpus.cases if c.scenario_class == "channel_unavailable") >= 4, "通道不可用轴不足 4 案"
@@ -91,10 +92,14 @@ def test_corpus_expanded_to_75_with_combination_axes(corpus):
     c_domain = [c for c in corpus.cases
                 if c.incident.get("type") in ("STOCK_LOCK_LEDGER_MISMATCH", "LOW_STOCK")]
     assert len(c_domain) >= 20, f"C 域实例不足 20 条（实测 {len(c_domain)}）—— 扩域不许被悄悄退回去"
-    d_domain = [c for c in corpus.cases if c.incident.get("type") == "RETURN_REFUND_MISMATCH"]
-    assert len(d_domain) >= 10, f"D 域实例不足 10 条（实测 {len(d_domain)}）"
+    d_domain = [c for c in corpus.cases
+                if c.incident.get("type") in ("RETURN_REFUND_MISMATCH", "COUPON_NOT_RETURNED")]
+    assert len(d_domain) >= 20, f"D 域实例不足 20 条（实测 {len(d_domain)}）"
+    # 能修的两条必须真的带着动作（⛔ 退化成 NONE 就等于"这些也不修了"）
+    assert [c for c in corpus.cases if c.incident.get("type") == "TIMEOUT_UNPAID_NOT_CANCELLED"
+            and c.expected_action == "run_timeout_cancel_sweep"], "A6 的超时关单实例丢了真动作"
     seen = set()
-    allowed_hyp = ("H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8", "H9", "H10")
+    allowed_hyp = ("H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8", "H9", "H10", "H11", "H12")
     for case in corpus.cases:
         assert case.case_id and case.case_id not in seen, f"case_id 重复：{case.case_id}"
         seen.add(case.case_id)
@@ -385,10 +390,10 @@ def test_injected_whitelist_drives_real_plan_draft(corpus):
 def test_budget_gate_and_exit_codes(corpus):
     """预算闸纯函数（照 nightly 形制）：空语料 / 超单轮上限 / 日轮数越限 ⇒ 拒；退出码三态。
 
-    🔴 MO-WRAP-R3：语料 45 → 65 条后，**旧的默认上限 64 已经跑不动自带语料**（实测"本轮 65 条 > 单轮上限 64 ⇒ 停"）
-    ⇒ 默认抬到 80。这里把两个档都钉住：64 拒（证明闸有牙）、80 放行（证明默认档能跑完仓库语料）。
+    🔴 MO-WRAP-R3：语料 45 → 65 → 95 条后，**旧的默认上限 64 已经跑不动自带语料**（实测"本轮 N 条 > 单轮上限"）
+    ⇒ 默认抬到 128。这里把两个档都钉住：64 拒（证明闸有牙）、128 放行（证明默认档能跑完仓库语料）。
     """
-    budget = eval_job.EvalBudget(max_cases_per_run=80, max_runs_per_day=1)
+    budget = eval_job.EvalBudget(max_cases_per_run=128, max_runs_per_day=1)
     assert eval_job.allow_run(budget, corpus.cases, 0)[0] is True
     assert eval_job.allow_run(eval_job.EvalBudget(max_cases_per_run=64), corpus.cases, 0)[0] is False, \
         "64 条上限下必须拒（语料已 65 条）—— ⛔ 把这条删掉，成本闸就没人钉了"

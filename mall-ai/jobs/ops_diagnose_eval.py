@@ -156,7 +156,9 @@ _ROLE_MARKERS = (
 _HYP_OWNER = {"H1": "E", "H2": "E", "H3": "A", "H4": "B", "H5": "A",
               "H6": "C", "H7": "C", "H8": "B",
               # H9/H10 = D 域（售后）：退货单状态与退款事实不符
-              "H9": "D", "H10": "D"}
+              "H9": "D", "H10": "D",
+              # H11 = A 域（超时未关单）；H12 = D 域（券未回退）
+              "H11": "A", "H12": "D"}
 
 #: 剧本表：script 键 → 各角色行为。「@域N」= 运行时解析为该域第 N 个证据 id。
 SCRIPT_TABLE: dict[str, dict] = {
@@ -312,6 +314,26 @@ SCRIPT_TABLE: dict[str, dict] = {
         "incident_type": "RETURN_REFUND_MISMATCH", "action": None,
         "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
     },
+    # 🔴 MO-WRAP-R3 第四批：**A6 + D3**。这两条与前几条最大的不同 = **动作真的能修**：
+    #    `run_timeout_cancel_sweep` / `return_coupon_by_order` 在注册表里都是 `enabled=true, risk=1`（L1 免审批），
+    #    且各自有受控口（`/internal/ops/orders/timeout-cancel`、`/internal/ops/reconcile/return-coupon`）
+    #    ⇒ `expected_action` 写**真动作**，判据3 的 plan-legal / aligned 才有意义（⛔ 不是"反正都不修"）。
+    "timeout_not_cancelled": {
+        "domains": ("A",),
+        "findings": {"A": "订单 status=0（待付款）且 create_time 已超时仍未关闭 ⇒ 超时关单任务没跑或消息丢；"
+                          "可走受控扫描口 run_timeout_cancel_sweep（L1 免审批）"},
+        "hypotheses": {"H11": ("supported", "@A0"), "H3": "unknown"},
+        "incident_type": "TIMEOUT_UNPAID_NOT_CANCELLED", "action": "run_timeout_cancel_sweep",
+        "pay": {"trade_status": "WAIT_BUYER_PAY", "amount_consistent": True},
+    },
+    "coupon_not_returned": {
+        "domains": ("D",),
+        "findings": {"D": "订单已取消但券 use_status 仍=1、order_id/order_sn 未清 ⇒ 券未回退；"
+                          "可走受控口 return_coupon_by_order（L1 免审批，按 order_id 精确归还 + 天然幂等）"},
+        "hypotheses": {"H12": ("supported", "@D0"), "H9": "unknown"},
+        "incident_type": "COUPON_NOT_RETURNED", "action": "return_coupon_by_order",
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
 }
 
 # 剧本键 → 模板（加载期对照用；⛔ 保持 SCRIPT_TABLE 是唯一剧本源）
@@ -332,6 +354,9 @@ _TEMPLATE_SCRIPT = {
     "C_LOW_STOCK": "low_stock_flag",
     # 🔴 MO-WRAP-R3：D 域（售后与营销）
     "D_RETURN_REFUND_MISMATCH": "return_refund_mismatch",
+    # 🔴 MO-WRAP-R3 第四批：能修的两条
+    "A_TIMEOUT_NOT_CANCELLED": "timeout_not_cancelled",
+    "D_COUPON_NOT_RETURNED": "coupon_not_returned",
 }
 
 
@@ -1158,10 +1183,10 @@ async def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="MallOps 诊断评测（语料 + 脚本化假件 + 七判据）")
     ap.add_argument("--cases", default="evals/ops_diagnosis_cases.json", help="评测集路径")
     ap.add_argument("--marker", default=".ops_eval_runs.json", help="当天轮数记号（日上限用）")
-    # 🔴 MO-WRAP-R3：默认上限 64 → **80**。语料已涨到 65 条（C 域补 C1+C4 各 10 例）
-    #    ⇒ 旧默认档连仓库自带的语料都跑不动（"本轮 65 条 > 单轮上限 64 ⇒ 停"）。
-    #    成本闸的意图没变（防一次烧穿），只是把口径抬到"能跑完自带语料"。
-    ap.add_argument("--max-cases-per-run", type=int, default=80)
+    # 🔴 MO-WRAP-R3：默认上限 64 → 80 → **128**。语料已涨到 95 条（C 域 C1+C4、D 域 D6+D3、A 域 A6）
+    #    ⇒ 旧默认档连仓库自带的语料都跑不动（"本轮 95 条 > 单轮上限 80 ⇒ 停"）。
+    #    成本闸的意图没变（防一次烧穿），只是把口径抬到"能跑完自带语料 + 一倍余量"。
+    ap.add_argument("--max-cases-per-run", type=int, default=128)
     ap.add_argument("--max-runs-per-day", type=int, default=1)
     ap.add_argument("--limit", type=int, default=None, help="只跑前 N 条（调试/真库档子集）")
     ap.add_argument("--mode", choices=["offline", "real-db"], default="offline")
