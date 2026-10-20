@@ -88,6 +88,60 @@ class OpsRepairPlanListFieldParityTest {
     }
 
     @Test
+    void detailShipsApprovalRequired() throws Exception {
+        Path root = OpsApiProjectionGenerator.findRoot();
+        String src = Files.readString(root.resolve(
+                "mall-admin/src/main/java/com/dev/mall/controller/OpsRepairPlanController.java"),
+                StandardCharsets.UTF_8);
+        int head = src.indexOf("public CommonResult<Map<String, Object>> repairPlanDetail(");
+        assertThat(head).as("找不到详情口 repairPlanDetail（锚点过期，先量清楚新形状）").isGreaterThanOrEqualTo(0);
+        int next = src.indexOf("@RequestMapping", head);
+        String body = stripLineComments(src.substring(head, next < 0 ? src.length() : next));
+
+        // 🔴 R1（F-02）：详情口必须把「该动作要不要审批」投影给页面 —— 免审批 L1 动作停在 PRECHECKED(2)，
+        //    页面少了这一格就只认 APPROVED(4)，那条 2→5 的免审批边在后台界面永远点不到。
+        assertThat(body)
+                .as("详情口没回 approval_required ⇒ 前端只能按需审批处理（fail-closed），L1 动作在页面上不可执行")
+                .contains("data.put(\"approval_required\"")
+                .contains("actionRegistry.approvalRequired(");
+    }
+
+    /**
+     * 去掉 `//` 行注释与 `/* … *&#47;` 块注释 —— 🔴 变异实锤：本闸首版直接扫原文，
+     * 把 {@code data.put("approval_required", …)} 注释掉后**仍然全绿**（命中的是注释里的同一串）
+     * ⇒ 判据恒真。注释掉代码必须真的掉出射程。
+     */
+    private static String stripLineComments(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        boolean inBlock = false;
+        for (String line : text.split("\n", -1)) {
+            String trimmed = line.trim();
+            if (inBlock) {
+                int close = trimmed.indexOf("*/");
+                if (close < 0) {
+                    out.append('\n');
+                    continue;
+                }
+                inBlock = false;
+            }
+            if (trimmed.startsWith("//")) {
+                out.append('\n');
+                continue;
+            }
+            if (trimmed.startsWith("/*")) {
+                if (!trimmed.contains("*/")) {
+                    inBlock = true;
+                }
+                out.append('\n');
+                continue;
+            }
+            int idx = line.indexOf("//");
+            out.append(idx >= 0 ? line.substring(0, idx) : line).append('\n');
+        }
+        return out.toString();
+    }
+
+    @Test
     void notShippedLedgerHasNoStaleEntry() throws Exception {
         List<String> columns = listColumns();
         List<String> stale = new ArrayList<>();

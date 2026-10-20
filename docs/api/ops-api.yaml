@@ -88,7 +88,7 @@ tags:
       x-mallops-status: implemented
       parameters: [ { name: planId, in: path, required: true, schema: { type: integer } } ]
       responses:
-        '200': { description: "data = PlanSummary + preconditions/params；查无 ⇒ 404 OPS_PLAN_NOT_FOUND" }
+        '200': { description: "data = PlanSummary + preconditions/params + approval_required（该动作要不要人工审批，取自注册表 approval_required 格，未注册 ⇒ true 失败关闭）；查无 ⇒ 404 OPS_PLAN_NOT_FOUND" }
 
   /ops/repair-plans/{planId}/precheck:
     post:

@@ -197,6 +197,11 @@ public class OpsRepairPlanController {
             data.put("params", parseJson(plan.get("params")));
             data.put("risk_level", plan.get("risk_level"));
             data.put("version", plan.get("version"));
+            // 🔴 R1（F-02）：把该动作「要不要人工审批」投影给页面 —— 免审批的 L1 动作停在
+            //    PRECHECKED(2) 等执行（03 §4.1 的 2→5 边），页面少了这一格就只认 APPROVED(4)
+            //    ⇒ 那条免审批边在后台界面永远点不到（只能走 curl）。未注册 ⇒ `approvalRequired`
+            //    失败关闭返回 true（页面按需审批处理，⛔ 猜成免审批）。
+            data.put("approval_required", actionRegistry.approvalRequired(str(plan.get("action"))));
             data.put("status_history", jdbcQuery(
                     "SELECT a.actor, a.action, a.before_state, a.after_state, a.detail, a.event_key, a.create_time"
                             + " FROM ops_audit_event a"

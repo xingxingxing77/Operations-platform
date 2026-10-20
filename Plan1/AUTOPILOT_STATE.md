@@ -34,6 +34,15 @@
 
 ## 3. 最近完成的工作
 
+### R1｜Bug 审查批 R1：P1 前端审批链（F-01 / F-02，跨仓）— 状态 **✅ DONE**（2026-10-20 22:3x）
+
+- **跨仓**：前端仓 `E:\java-agent\mall-admin-web` 按单写者协议执行（抢锁 → 原子件 → 放锁，产物先提交才放锁）。
+- **F-01（预检/批准/驳回后不刷新详情）**：新增 `refreshDetail(planId)`，三条写口成功路径全部重读 `GET /ops/repair-plans/{id}`；批准口的过程结果（`result_code`/`actual_status`，**没有** `status`）不再被当档位念 —— 重读失败时明说「未确认」，⛔ 兜成已批准。
+- **F-02（L1 免审批动作永远不可执行）**：后端详情口补 `approval_required`（`actionRegistry.approvalRequired`，未注册 ⇒ true 失败关闭）；前端 `executeReady` = `APPROVED(4) || (PRECHECKED(2) && approval_required === false)`，档位数字仍只出现在 `apis/ops.ts` 的谓词里（页面 ⛔ 数字比较，源码守卫扫红）。
+- **读数**：前端 `ops-approve.spec` **38 → 44 格**、全量 vitest **1214 → 1220 格 / 98 文件全绿**、vue-tsc rc0、build rc0 22.79s、design-audit PASS（`cssBytes 393793` 零漂移）、`node --test` 131/0/2 同值、eslint 点名 rc0；后端门禁 **696 → 697**（admin 282→283，新增 `detailShipsApprovalRequired` 源码闸）/ BUILD SUCCESS / 49.007 s。
+- **变异三刀**：A 摘 `refreshDetail` ⇒ 4 格恰红；B 摘 L1 入口 ⇒ 1 格恰红；C 摘后端投影 ⇒ 新闸恰红。🔴 **刀C 首跑是绿的** —— 源码闸扫到了被注释掉的同一串（判据恒真）⇒ 补 `stripLineComments` 后才恰红，教训已写进判据注释。
+- **契约同步**：`docs/api/ops-api.yaml` 详情口说明 + `Plan1/04` §A4 补 `approval_required`（失败关闭口径一并写明）。
+
 ### R0｜Bug 审查批 R0：P1 资金与终态（B-01 / B-02）— 状态 **✅ DONE**（2026-10-20 22:0x）
 
 - **依据**：`Plan1/11-Bug审查与修复计划-2026-10-20.md` §6 R0（用户令：no-op 算"他方完成"、`comment` 进审计、L1 开后台入口、按 R0→R1… 顺序推进 ⇒ 本批只做 R0）。
@@ -2242,7 +2251,7 @@
 - 🔴 **更正（MO-M5e 2026-10-15 21:0x 补）**：本段③那句「口令从 `.qoder-tmp/m1b/pwd.txt` 注入」**指向不准** —— **现库**四枚 ops 账号口令的真实来源 = **`.qoder-tmp/m1d/ops-passwords.txt`**（M1d 执行段 04:31:57 现场生成，28 位；`m1b/pwd.txt` 是 M1b 临时容器工装、两文件四组值逐一不同，已哈希比对佐证）。凡对**现库**做真账号探针/演练，一律用 m1d 那份（MO-M5e 的 G-85 真人探针即用它一次通过）。
 
 ## 7. 下一项任务（可直接执行）
-- 🔴 **2026-10-20 22:0x（Bug 审查批 R0 已交）· 下一批 = R1（前端 P1 审批链，跨仓需抢锁）**：依据 `Plan1/11-Bug审查与修复计划-2026-10-20.md` §6 R1（F-01 预检/批准/驳回后刷新详情 + `actual_status` 对齐；F-02 L1 动作 `status=2 & approval_required=false` 可执行）。用户已给顺序令 **R0→R1→R2→…**，且已拍：幂等 no-op 记「他方完成」不入成功分子（R3）、审批 `comment` 进审计（R2）、L1 开放后台入口（R1）。⚠️ R1 在前端仓 `E:\java-agent\mall-admin-web`，须先抢锁（`Plan1/AUTOPILOT_STATE.md` 的 `lock_owner` 原值 none）→ 原子件 → 产物先提交才放锁；门一律 `CODEBUDDY_SAFE_DELETE_ENABLED=0`。
+- 🔴 **2026-10-20 22:3x（Bug 审查批 R1 已交）· 下一批 = R2（P2 安全/契约/门控，后端）**：依据 `Plan1/11-Bug审查与修复计划-2026-10-20.md` §6 R2 —— B-03（`/ops` 登录/权限/校验失败走 `failed(String)` ⇒ HTTP 500，应改显式 401/403/400）、B-12（内部异常原文直出响应体）、B-16（`OpsWorkflowController` 缺 `@ConditionalOnProperty(mall.ops.enabled=true)`）、B-17（审批 `comment` 被静默丢弃 ⇒ 按用户令进审计）。用户已拍：`comment` 进审计。⚠️ B-17 若扩过程 ⇒ D92 四步硬序（备份先行/登记/两栏验证/三格全 ✅）。后续顺序 R3 → R4 → R5 → R6。
 - 🔴 **2026-10-20 05:5x（`MO-WRAP` v2）· 按总计划重盘 ⇒ 「没有全部完成」，下一批 = R6（跨仓契约面，最小的一批）**（详见 §3 顶部 MO-WRAP 的 v2 盘点行与 `Plan1/FINAL_WRAPUP_PROMPT.md`）：剩余 **R1~R7 / R9~R10** 九项（R8 已裁出），其中 **R4（场景 B 预占台账方案）必须用户拍**，R7 归前端仓、R9 等用户推、R10 归运维。🔴 **范围只含 `Plan1/` 体系的 MallOps 新主线**（B1~B6 / 阶段 0~6 / 卡 M1~M13 / 前端 F1~F5）；旧主线已裁出。可直做的顺序 = **R6 → R5 → R2 → R1（五枚逐枚）→ R3**。提示词在交接件 §5（P1~P6），⛔ 一批一贴、⛔ 不混批。⚠️ v1 那条「封版 vs 收完」的二选一**已作废**（v1 只盘 MO 线账本，漏了 B6 三格与场景 B/C）。
 - 🟢 **2026-10-19 19:0x（`MO-M2d`）· 拍板件①已交**（详见 §3）：三格检测欠账清零（评测 TP 13/TN 1/GAP 0），D92 第十四轮扩授权已应用现库。🔴 **下一件 = 拍板件②（admin 工作流代理口）**：`OpsWorkflowController` 四口（Sa-Token + Feign/HTTP 转调 mall-ai 的 /ops/workflows 三口）+ `ops-api.yaml` 三 path + 投影快照重生成 + IT；随后拍板件③（7f-G(乙)/Q12(a) 提示词迭代，**须重跑两档评测 + 真模型预算**）。再往后 = T2 补口余量（B-4 通道查询 / D-1、A-4、A-5 三格守卫 / C-3）。
 - 🟢 **2026-10-19 18:1x（`MO-M12wf-8`）· 交班四件全部交齐**（详见 §3）：恢复扫描守护 `jobs/ops_workflow_daemon.py` 落地（形制照 OpsRepairGateway：单线程固定间隔/首轮立即/异常隔离/优雅停/间隔下限 30s；claim→tick→park 三件套照旧），首跑死循环（park 清租约 ⇒ 同 run 立即重领）已修成快照驱动；判据 10 格 + 一刀变异恰红 1；mall-ai 1097/31。🔴 **本棒四件（任务 1~4）全部 DONE，无自带下一件**。🟡 待排期两件（都需用户一句话）：① C-2/D-3/D-5 检测欠账（needs_grant 无 SQL，要动检测器本体 + D92 扩授权）；② admin 侧工作流代理口（Sa-Token + Feign，带 `OpsWorkflowController` 才能进 ops-api.yaml 投影门禁）。
