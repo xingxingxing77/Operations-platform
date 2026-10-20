@@ -173,6 +173,8 @@ public class OpsRepairGateway implements ApplicationRunner {
     private static final String ACTION_RESTORE_ORDER_VISIBILITY = "restore_order_visibility";
     /** 🔴 MO-WRAP-W3：D-1 处理退货申请（确认退货 0→1，params: apply_id / return_amount / company_address_id）。 */
     private static final String ACTION_HANDLE_RETURN_APPLY = "handle_return_apply";
+    /** 🔴 MO-WRAP-W4：B-4 退款结果对账（params: apply_id；执行口在 portal，读通道权威读数回填）。 */
+    private static final String ACTION_RECONCILE_REFUND_STATUS = "reconcile_refund_status";
 
     /**
      * 🔴 **异步动作**集合：这些动作的**执行口只入队就返回**，库侧终态由**别的线程**稍后落
@@ -462,6 +464,15 @@ public class OpsRepairGateway implements ApplicationRunner {
                     ? "确认退货已写入（status 0→1，return_amount=" + amount + "，handle_man=ops:" + executionId + "）"
                     : "0 行：申请单状态在本事务外已变化 ⇒ escalate_human");
             return envelope;
+        });
+        // 🔴 B-4 `reconcile_refund_status`（MO-WRAP-W4 方案甲）：执行口在 portal
+        //    （`/internal/ops/reconcile/refund-status`），体里 ⛔ 只有 `apply_id`——权威读数由 portal
+        //    问通道（按幂等号）得出，网关 ⛔ 代填结果。404/409 契约码是「明确拒绝」⇒ 解码器回落分支收口；
+        //    信封 result=UNKNOWN（通道说不清）是合法终态 ⇒ 验证器把 refund_status=0 读作 INCONCLUSIVE。
+        map.put(ACTION_RECONCILE_REFUND_STATUS, (planId, executionId, serviceKey, plan) -> {
+            Map<String, Object> request = new LinkedHashMap<>();
+            request.put("apply_id", parseLong(plan.get("apply_id_raw")));
+            return portalOpsClient.refundStatus(serviceKey, request);
         });
         return map;
     }

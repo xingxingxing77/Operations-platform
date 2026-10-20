@@ -1721,8 +1721,16 @@ class OpsRepairGatewayIT {
             }
         }
 
-        /** 双列 CAS 对齐（总量守恒）：`receive_count`=history 行数，`count`=原总量 − history 行数。 */
-        private int alignCouponQuota(long couponId) {
+        /**
+         * 退款结果对账执行口（B-4，MO-WRAP-W4 随行的桩）：本 IT 不触发它（动作 enabled=false 不进执行路径），
+         * 但接口形状必须齐 —— 被调用即 fail-loud。
+         */
+        @Override
+        public Map<String, Object> refundStatus(String idempotencyKey, Map<String, Object> request) {
+            throw new UnsupportedOperationException("本 IT 不触发 refundStatus（B-4 通道未验不翻档）");
+        }
+
+        /** 双列 CAS 对齐（总量守恒）：`receive_count`=history 行数，`count`=原总量 − history 行数。 */        private int alignCouponQuota(long couponId) {
             try (Connection c = ds.getConnection()) {
                 c.setAutoCommit(false);
                 int rows;

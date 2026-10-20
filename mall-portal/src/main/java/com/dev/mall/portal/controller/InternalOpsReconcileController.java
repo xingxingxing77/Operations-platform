@@ -383,6 +383,54 @@ public class InternalOpsReconcileController {
         return readLong(body, "order_id");
     }
 
+    /**
+     * 退款结果对账（受控执行，内部接口；L2 动作 {@code reconcile_refund_status}，MO-WRAP-W4 方案甲）。
+     *
+     * <pre>
+     * POST /internal/ops/reconcile/refund-status
+     * Headers: X-Mall-Internal-Token（/internal/** 前缀门）
+     * body { "apply_id": 996001 }
+     * → 200 {code:200, data:{result:"RECONCILED|REFUND_FAILED_CONFIRMED|ALREADY_CONSISTENT|UNKNOWN",
+     *                        apply_id, refund_status_before, refund_status_after, channel_answer, channel, updated_rows, outcome_code}}
+     * → 409 {code:"PRECONDITION_FAILED|REFUND_TRADE_NO_MISSING|REFUND_NOT_PENDING", …}
+     * → 404 {code:"REFUND_APPLY_NOT_FOUND", …}
+     * </pre>
+     *
+     * <p>🔴 权威读数 = 通道查询（{@code RefundChannel#queryRefunded}，按幂等号），⛔ 拿申请单原状当答案；
+     * {@code UNKNOWN}（通道说不清）是合法终态 ⇒ 保持 refund_status=0 原状，⛔ 不猜。
+     * dev/IT 走 {@code mall.refund.channel=local} 本地桩 ⇒ 读数一律标「通道未验」。
+     */
+    @Operation(summary = "退款结果对账（受控执行，内部接口；L2 动作 reconcile_refund_status）")
+    @RequestMapping(value = "/refund-status", method = RequestMethod.POST)
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> refundStatus(
+            @RequestBody(required = false) Map<String, Object> body) {
+        try {
+            OpsReconcileService.RefundStatusOutcome out =
+                    opsReconcileService.reconcileRefundStatus(readLong(body, "apply_id"));
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("result", out.result);
+            data.put("apply_id", out.applyId);
+            data.put("refund_status_before", out.refundStatusBefore);
+            data.put("refund_status_after", out.refundStatusAfter);
+            data.put("channel_answer", out.channelAnswer);
+            data.put("channel", out.channel);
+            data.put("updated_rows", out.updatedRows);
+            data.put("outcome_code", out.outcomeCode);
+            return ResponseEntity.ok(envelope(200, "OK", data));
+        } catch (OpsReconcileServiceImpl.Rejected rejected) {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("code", rejected.code);
+            data.put("failed", rejected.failed == null ? new ArrayList<String>() : new ArrayList<>(rejected.failed));
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("message", rejected.getMessage());
+            data.put("detail", detail);
+            return ResponseEntity.status(rejected.httpStatus)
+                    .body(envelope(rejected.httpStatus, rejected.getMessage(), data));
+        }
+    }
+
+
     /** 内部口的 id 类参数一律「只认整数」：{@code null}/非数字都交回服务层按缺参拒（与 {@link #readSkuId} 同一套错误码）。 */
     private static Long readLong(Map<String, Object> body, String key) {
         Object raw = body == null ? null : body.get(key);

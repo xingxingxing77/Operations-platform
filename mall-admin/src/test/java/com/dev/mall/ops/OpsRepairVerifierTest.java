@@ -184,6 +184,15 @@ class OpsRepairVerifierTest {
         public java.util.Map<String, Object> returnApplyState(long applyId) {
             return returnApply;
         }
+
+        // ---- B-4（reconcile_refund_status）读数：默认已收敛（refund_status=1 成功 + 幂等号在位） ----
+        java.util.Map<String, Object> refundStatus = new java.util.LinkedHashMap<>(java.util.Map.of(
+                "refund_status", 1L, "refund_trade_no", "RF995901-1"));
+
+        @Override
+        public java.util.Map<String, Object> refundStatusState(long applyId) {
+            return refundStatus;
+        }
     }
 
     private OpsRepairVerifier.Result run(Fake f) {
@@ -487,5 +496,50 @@ class OpsRepairVerifierTest {
         Fake f = new Fake();
         f.returnApply = null;
         assertEquals(OpsRepairVerifier.INCONCLUSIVE, runHandleReturn(f).conclusion);
+    }
+
+    // ==================== B-4（reconcile_refund_status）判定集 V1/V2 ====================
+
+    private OpsRepairVerifier.Result runRefundStatus(Fake f) {
+        return new OpsRepairVerifier(f).verifyForAction(
+                OpsRepairVerifier.ACTION_RECONCILE_REFUND_STATUS, 995901L, 7L, null);
+    }
+
+    /** 阳性对照：通道答 TRUE 回填成功（refund_status=1）+ 幂等号在位 ⇒ VERIFIED，恰好 V1/V2 两格。 */
+    @Test
+    void refundStatusVerifiedWhenConverged() {
+        OpsRepairVerifier.Result r = runRefundStatus(new Fake());
+        assertEquals(OpsRepairVerifier.VERIFIED, r.conclusion);
+        assertEquals("pass", passOf(r, "V1"));
+        assertEquals("pass", passOf(r, "V2"));
+        assertEquals(2, r.readings.size());
+    }
+
+    /** 通道答 FALSE 回填「明确失败」(2) —— 也是收敛出的终态 ⇒ VERIFIED（比永远 unknown 好）。 */
+    @Test
+    void refundStatusVerifiedWhenFailedConfirmed() {
+        Fake f = new Fake();
+        f.refundStatus.put("refund_status", 2L);
+        OpsRepairVerifier.Result r = runRefundStatus(f);
+        assertEquals(OpsRepairVerifier.VERIFIED, r.conclusion);
+        assertEquals("pass", passOf(r, "V1"));
+    }
+
+    /** 承重格：通道说不清 ⇒ refund_status 仍是 0 ⇒ INCONCLUSIVE（unknown 是合法终态，⛔ 不落 FAILED）。 */
+    @Test
+    void refundStatusInconclusiveWhenStillUnknown() {
+        Fake f = new Fake();
+        f.refundStatus.put("refund_status", 0L);
+        OpsRepairVerifier.Result r = runRefundStatus(f);
+        assertEquals("fail", passOf(r, "V1"));
+        assertEquals(OpsRepairVerifier.INCONCLUSIVE, r.conclusion);
+    }
+
+    /** 行不存在 ⇒ INCONCLUSIVE。 */
+    @Test
+    void refundStatusInconclusiveWhenRowMissing() {
+        Fake f = new Fake();
+        f.refundStatus = null;
+        assertEquals(OpsRepairVerifier.INCONCLUSIVE, runRefundStatus(f).conclusion);
     }
 }

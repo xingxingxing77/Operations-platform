@@ -170,10 +170,10 @@ actions:
     approval_required: true
     recovery_policy: "查不到 ⇒ 保持 unknown（不猜）"
     verifier: "以通道查询为权威回填；unknown 也是合法终态"
-    impl_ref: "AlipayRefundChannel.java:151-176（MO-D104-3a 真查询；refund_status=REFUND_SUCCESS 才答 TRUE，其余 null）"
+    impl_ref: "执行件（MO-WRAP-W4 方案甲）：portal InternalOpsReconcileController#refundStatus → OpsReconcileServiceImpl#reconcileRefundStatus（通道查询 TRUE→1 / FALSE→2 / null→保持 unknown）→ 通道 AlipayRefundChannel.java:151-176（MO-D104-3a 真查询）；admin 侧 PortalOpsClient#refundStatus + 网关执行器 OpsRepairGateway#buildExecutors（B-4 项）；判定集 V1/V2 OpsRepairVerifier#verifyRefundStatus（Readings#refundStatusState）；IT=RefundStatusRepairIT 4 格（本地桩档）"
     enabled: false
     status: candidate
-    status_reason: "11-1 退款结果查询已接真接口；通道未验（无凭据）+ 缺 HTTP 档 + 审批链端到端 ⇒ 暂不翻 enabled"
+    status_reason: "MO-WRAP-W4（2026-10-20）执行链已齐：portal 查询+回填口（本地桩 4 格三发制：首绿 4/4、刀摘 TRUE 回写恰红②、sha 还原全等）+ admin 执行器/验证器（判定格 4 枚：首红=摘分支恰红 3 → 首绿 29/29 → 刀摘 unknown-INCONCLUSIVE 早退恰红 1）。🔴 enabled 保持 false 是正确形态非欠账（D104 第 4 条）：翻档前置 = 支付宝三样凭据配齐 + 真通道一手读数 + 审批链端到端，届时独立成批"
 
   - action_id: close_refund_request
     domain: B

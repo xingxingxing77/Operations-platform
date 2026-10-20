@@ -203,6 +203,26 @@ public interface OpsReconcileService {
      */
     ReceiveStatusOutcome repairReceiveStatus(Long orderId);
 
+    /** 退款结果对账（B-4 / MO-WRAP-W4，方案甲）：以通道查询为权威读数 CAS 回填。 */
+    RefundStatusOutcome reconcileRefundStatus(Long applyId);
+
+    /** 退款结果对账结果（形制同 §B2）。 */
+    class RefundStatusOutcome {
+        /** {@code RECONCILED}（通道答 TRUE，refund_status 0→1）/ {@code REFUND_FAILED_CONFIRMED}（通道答 FALSE，0→2）
+         *  / {@code ALREADY_CONSISTENT}（已是 1）/ {@code UNKNOWN}（通道说不清 ⇒ 保持 0，⛔ 不猜）。 */
+        public String result;
+        public Long applyId;
+        /** 修复前的 refund_status（0 未知 / 1 成功 / 2 明确失败）。 */
+        public Integer refundStatusBefore;
+        public Integer refundStatusAfter;
+        /** 通道对这次查询的原始回答：TRUE / FALSE / null（说不清）。 */
+        public String channelAnswer;
+        /** 受访通道名（{@code local}=本地桩 ⇒ 读数一律标「通道未验」）。 */
+        public String channel;
+        public int updatedRows;
+        public String outcomeCode;
+    }
+
     /** 收货状态修复结果（形制同 §B2）。 */
     class ReceiveStatusOutcome {
         /** {@code RECONCILED}（CAS 真回写）/ {@code ALREADY_CONSISTENT}（已是收货完成态）。 */

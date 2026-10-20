@@ -108,6 +108,24 @@ public interface PortalOpsClient {
                                     @RequestBody Map<String, Object> request);
 
     /**
+     * 触发 portal 侧受控**退款结果对账**（B-4 `reconcile_refund_status` 的执行口，MO-WRAP-W4 方案甲）。
+     *
+     * <pre>
+     * POST /internal/ops/reconcile/refund-status
+     * body { "apply_id": 996001 }
+     * → 200 envelope {code, data:{result:"RECONCILED|REFUND_FAILED_CONFIRMED|ALREADY_CONSISTENT|UNKNOWN",
+     *                             refund_status_before/after, channel_answer, channel, updated_rows, outcome_code}}
+     * → 404 / 409 envelope {code:"REFUND_APPLY_NOT_FOUND|REFUND_TRADE_NO_MISSING|REFUND_NOT_PENDING", …}
+     * </pre>
+     *
+     * <p>🔴 权威读数 = 通道查询（按幂等号）；{@code UNKNOWN}（通道说不清）是合法终态 ⇒ 保持 refund_status=0，
+     * 网关侧验证器把 0 读作 INCONCLUSIVE（转人工/复查），⛔ 不把「没查到」当「没退成」。
+     */
+    @RequestMapping(value = "/internal/ops/reconcile/refund-status", method = RequestMethod.POST)
+    Map<String, Object> refundStatus(@RequestHeader("X-Mall-Idempotency-Key") String idempotencyKey,
+                                     @RequestBody Map<String, Object> request);
+
+    /**
      * 触发 portal 侧受控**已支付订单收口**（MO-M12a-1 写口；M12 跨域工作流 S5 的落点）。
      *
      * <pre>

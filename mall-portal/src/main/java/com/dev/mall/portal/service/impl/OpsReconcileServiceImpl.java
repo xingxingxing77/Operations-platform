@@ -1,5 +1,6 @@
 package com.dev.mall.portal.service.impl;
 
+import com.dev.mall.portal.domain.RefundContext;
 import com.dev.mall.portal.service.OpsReconcileService;
 import com.dev.mall.portal.service.OmsPortalOrderService;
 
@@ -75,6 +76,9 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
     /** `reconcile_stock_lock_ledger`（L2，MO-M11-6b）的三条 SQL：读现值 / 重算 Σ在途 / CAS 回写。 */
     @Autowired
     private com.dev.mall.portal.dao.PortalOrderDao portalOrderDao;
+    /** 🔴 B-4（MO-WRAP-W4）：退款查询通道（{@code mall.refund.channel} 选 local 桩 / alipay，两实现互斥）。 */
+    @Autowired
+    private com.dev.mall.portal.service.refund.RefundChannel refundChannel;
     @Autowired
     private TransactionTemplate transactionTemplate;
     /** 审计专用（**REQUIRES_NEW**）：拒绝路径要把审计留在库外于回滚（04 §B2「⛔ 拒绝≠丢审计」）。 */
@@ -530,6 +534,98 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         out.outcomeCode = out.result;
         LOGGER.warn("MallOps 逐单库存修复（order_id={}，{} 行回写，status={}）",
                 orderId, totalRows, out.orderStatus);
+        return out;
+    }
+
+    /**
+     * 🔴 B-4 `reconcile_refund_status` 的执行件（MO-WRAP-W4，方案甲）：以**通道查询为权威读数**，
+     * CAS 回填 `oms_order_return_apply.refund_status`。
+     *
+     * <p>三支回答（{@link com.dev.mall.portal.service.refund.RefundChannel#queryRefunded}）：
+     * {@code TRUE} ⇒ 0→1（成功，条件写；幂等重放 0 行 ⇒ ALREADY_CONSISTENT）；
+     * {@code FALSE} ⇒ 0→2（通道明确说没退成 —— 把"未知"收敛成"明确失败"，比永远 unknown 好）；
+     * {@code null} ⇒ 保持 0 原状不动（**unknown 也是合法终态**，⛔ 不猜 —— 注册表 recovery_policy 逐字）。
+     *
+     * <p>⛔ 本口**只回填退款状态**：券回退 / 积分冲销是 {@code execute_approved_refund}（L2，通道未验）
+     * 的执行链语义，⛔ 塞进来"顺手做"（08 D-2 的教训：业务缺口不许 ops 补）。
+     *
+     * <p>🔴 通道未验：dev/IT 走 {@code mall.refund.channel=local} 本地桩（读数一律标「通道未验」），
+     * 真通道（alipay）在凭据配齐前 {@code ensureUsable} 直接抛 ⇒ 本口整链可达路径只有桩与单测。
+     */
+    @Override
+    public com.dev.mall.portal.service.OpsReconcileService.RefundStatusOutcome reconcileRefundStatus(Long applyId) {
+        if (applyId == null || applyId < 1) {
+            throw new Rejected(409, "PRECONDITION_FAILED", List.of("APPLY_ID_REQUIRED"), "缺 apply_id 或非法：" + applyId);
+        }
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT refund_status, refund_trade_no, order_id FROM oms_order_return_apply WHERE id = ?", applyId);
+        if (rows.isEmpty()) {
+            throw new Rejected(404, "REFUND_APPLY_NOT_FOUND", List.of("REFUND_APPLY_NOT_FOUND"),
+                    "申请单不存在：" + applyId);
+        }
+        Map<String, Object> a = rows.get(0);
+        Integer statusBefore = a.get("refund_status") == null ? null : intVal(a.get("refund_status"));
+        String tradeNo = (String) a.get("refund_trade_no");
+        Long orderId = a.get("order_id") == null ? null : ((Number) a.get("order_id")).longValue();
+        if (tradeNo == null || tradeNo.isBlank()) {
+            throw new Rejected(409, "REFUND_TRADE_NO_MISSING", List.of("REFUND_TRADE_NO_MISSING"),
+                    "申请单还没绑幂等号（从未发过通道），无号可查：apply_id=" + applyId);
+        }
+
+        com.dev.mall.portal.service.OpsReconcileService.RefundStatusOutcome out =
+                new com.dev.mall.portal.service.OpsReconcileService.RefundStatusOutcome();
+        out.applyId = applyId;
+        out.refundStatusBefore = statusBefore;
+
+        if (statusBefore != null && statusBefore == 1) {
+            out.result = "ALREADY_CONSISTENT";
+            out.outcomeCode = out.result;
+            out.refundStatusAfter = 1;
+            out.updatedRows = 0;
+            return out;
+        }
+        if (statusBefore == null || statusBefore != 0) {
+            throw new Rejected(409, "REFUND_NOT_PENDING", List.of("REFUND_NOT_PENDING"),
+                    "申请单 refund_status 不在「已发起未知(0)」（实际=" + statusBefore + "），对账只查这一态");
+        }
+
+        // 订单号取来构造通道查询上下文（查询按幂等号，订单号只是随行字段）
+        String orderSn = jdbc.queryForObject(
+                "SELECT order_sn FROM oms_order WHERE id = ?", String.class, orderId);
+        java.math.BigDecimal refundAmount = jdbc.queryForObject(
+                "SELECT IFNULL(return_amount, 0) FROM oms_order_return_apply WHERE id = ?",
+                java.math.BigDecimal.class, applyId);
+        RefundContext ctx = new RefundContext();
+        ctx.setApplyId(applyId);
+        ctx.setOrderId(orderId);
+        ctx.setOrderSn(orderSn);
+        ctx.setRefundTradeNo(tradeNo);
+        ctx.setRefundAmount(refundAmount);
+
+        Boolean answer = refundChannel.queryRefunded(ctx);
+        out.channel = refundChannel.name();
+        out.channelAnswer = String.valueOf(answer);
+
+        int updated;
+        if (Boolean.TRUE.equals(answer)) {
+            updated = jdbc.update("UPDATE oms_order_return_apply SET refund_status = 1"
+                    + " WHERE id = ? AND (refund_status IS NULL OR refund_status = 0)", applyId);
+            out.refundStatusAfter = 1;
+            out.result = updated == 1 ? "RECONCILED" : "ALREADY_CONSISTENT";
+        } else if (Boolean.FALSE.equals(answer)) {
+            updated = jdbc.update("UPDATE oms_order_return_apply SET refund_status = 2"
+                    + " WHERE id = ? AND (refund_status IS NULL OR refund_status = 0)", applyId);
+            out.refundStatusAfter = 2;
+            out.result = updated == 1 ? "REFUND_FAILED_CONFIRMED" : "ALREADY_CONSISTENT";
+        } else {
+            updated = 0;
+            out.refundStatusAfter = 0;
+            out.result = "UNKNOWN";
+        }
+        out.updatedRows = updated;
+        out.outcomeCode = out.result;
+        LOGGER.warn("MallOps 退款结果对账（apply_id={}，channel={}，answer={}，{} → {}，updated={}）【通道未验】",
+                applyId, out.channel, out.channelAnswer, statusBefore, out.refundStatusAfter, updated);
         return out;
     }
 
