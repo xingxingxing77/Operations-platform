@@ -789,7 +789,10 @@ public class OpsRepairGateway implements ApplicationRunner {
             }
 
             final long bodyCode = bodyCode(response);
-            final String portalOutcome = bodyString(response, "outcome_code");
+            // 🔴 R3（B-04）：portal 各口把 `outcome_code` 放在 **data 里**（`InternalOpsReconcileController:74`、
+            //    关单口同形）⇒ 只读顶层等于永远拿不到 ⇒ settle 的「他方完成」分支从来不会触发。
+            //    先读顶层、再退到 data（两种形状都认）。
+            final String portalOutcome = portalOutcomeOf(response);
             final String portalMsg = bodyString(response, "message");
             final boolean success = bodyCode == 200L;
 
@@ -1162,6 +1165,12 @@ public class OpsRepairGateway implements ApplicationRunner {
      */
     private Settlement settle(OpsRepairVerifier.Result vr, String portalOutcome, boolean asyncPending) {
         if (vr.isVerified()) {
+            // 🔴 R3（B-04，用户令）：幂等 no-op = 「他方完成」⇒ 结果码单列，⛔ 不入成功分子
+            //    （仪表盘 `verified` 只数 `status=4 AND outcome_code='RECONCILED'` 那一支）。
+            //    业务目标确实达成了（订单已关/已付）⇒ 状态仍是 VERIFIED / 计划 RESOLVED，⛔ 不升级成 ESCALATED。
+            if ("ALREADY_PAID_OTHER".equals(portalOutcome)) {
+                return new Settlement(EXEC_VERIFIED, PLAN_RESOLVED, "ALREADY_PAID_OTHER", INCIDENT_RESOLVED);
+            }
             return new Settlement(EXEC_VERIFIED, PLAN_RESOLVED, "RECONCILED", INCIDENT_RESOLVED);
         }
         if (OpsRepairVerifier.FAILED.equals(vr.conclusion)) {
@@ -1522,6 +1531,24 @@ public class OpsRepairGateway implements ApplicationRunner {
             return null;
         }
         return String.valueOf(response.get(key));
+    }
+
+    /** 信封 {@code data} 里的同名键（portal 各口的业务结果码都在这一层）。 */
+    private static String bodyDataString(Map<String, Object> response, String key) {
+        Object data = response == null ? null : response.get("data");
+        if (data instanceof Map<?, ?> map && map.get(key) != null) {
+            return String.valueOf(map.get(key));
+        }
+        return null;
+    }
+
+    /**
+     * 🔴 R3（B-04）：portal 的 `outcome_code` 两种形状都认 —— 顶层（网关自造信封）与 `data.*`（portal 各口）。
+     * 原先只读顶层 ⇒ 对 portal 真实回包永远拿到 null ⇒ settle 的「他方完成」分支是死代码。
+     */
+    static String portalOutcomeOf(Map<String, Object> response) {
+        String top = bodyString(response, "outcome_code");
+        return top != null ? top : bodyDataString(response, "outcome_code");
     }
 
     // ------------------------------------------------------------------

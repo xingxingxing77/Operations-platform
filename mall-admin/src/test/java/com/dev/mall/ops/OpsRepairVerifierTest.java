@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * M7a 判据：{@link OpsRepairVerifier} 的有效判定集 V1/V2/V4/V5/V6 逐条（02 §4.1）。
@@ -32,6 +33,8 @@ class OpsRepairVerifierTest {
         long seckillAudits = 1L;
         /** ES 失败账重放判定集（E1/E2/V6）默认全通过。 */
         long esSyncPending = 0L;
+        /** R3（B-06）：最后一次 E1 读数拿到的 executionId（证明窗口是按本次执行取的，不是全局口径）。 */
+        long lastEsPendingExecutionId = -1L;
         java.util.List<Long> esResolved = java.util.List.of();
         java.util.Set<Long> esExisting = java.util.Set.of();
         /** 超时关单扫描判定集（W1/V6）默认全通过：执行行 create_time + 窗宽都有，残余 0。 */
@@ -93,7 +96,8 @@ class OpsRepairVerifierTest {
         }
 
         @Override
-        public long esSyncPendingCount() {
+        public long esSyncPendingCount(long executionId) {
+            lastEsPendingExecutionId = executionId;
             return esSyncPending;
         }
 
@@ -146,9 +150,12 @@ class OpsRepairVerifierTest {
             return skuId == 102L ? evidence102 : null;
         }
 
+        /** R3（B-07）：该单的商品 SKU 清单（默认空 = 不涉 C-3 判定集）。 */
+        java.util.List<Long> orderSkus = java.util.List.of();
+
         @Override
         public java.util.List<Long> orderItemSkus(long orderId) {
-            return java.util.List.of();   // 本件判据不涉 C-3 判定集；满足接口形状即可
+            return orderSkus;
         }
 
         @Override
@@ -281,13 +288,21 @@ class OpsRepairVerifierTest {
         assertEquals("fail", passOf(r, "V5"));
     }
 
+    /**
+     * 🔴 R3（B-05）：V6 只作读数留痕，**不参与判定**。
+     *
+     * <p>原用例 `v6FailsWhenAuditMissing` 断言"审计缺失 ⇒ FAILED"，但它测的是恒真路径：
+     * 受理审计 `exec:{id}:attempt:0` 由网关在验证前必写，`audits=0` 在真链上不可能出现
+     * （= 判据在钉一个不会发生的分支）。现在钉反过来：即使读数造出 0，结论也必须由业务读数决定。
+     */
     @Test
-    void v6FailsWhenAuditMissing() {
+    void v6IsRecordedButDoesNotDecide() {
         Fake f = new Fake();
         f.audits = 0L;
         OpsRepairVerifier.Result r = run(f);
-        assertEquals("fail", passOf(r, "V6"));
-        assertEquals(OpsRepairVerifier.FAILED, r.conclusion);
+        assertEquals("fail", passOf(r, "V6"), "读数本身仍如实回照（0 行）");
+        assertEquals(OpsRepairVerifier.VERIFIED, r.conclusion,
+                "V6 不参与判定：其余业务读数全过 ⇒ 仍是 VERIFIED（⛔ 拿恒真格当门槛）");
     }
 
     @Test
@@ -296,6 +311,71 @@ class OpsRepairVerifierTest {
         f.throwOnOrder = true;
         OpsRepairVerifier.Result r = run(f);
         assertEquals(OpsRepairVerifier.INCONCLUSIVE, r.conclusion);
+    }
+
+    // ---------------- R3：B-06 / B-07 ----------------
+
+    /** 🔴 R3（B-06）：E1 的 PENDING 读数必须按**本次执行**取（原实现是全局 COUNT(*)，与执行无关）。 */
+    @Test
+    void esPendingIsScopedToThisExecution() {
+        Fake f = new Fake();
+        new OpsRepairVerifier(f).verifyForAction(
+                OpsRepairVerifier.ACTION_REPLAY_ES_SYNC_FAILURE, -1L, 42L, "1:replay_es_sync_failure:1");
+        assertEquals(42L, f.lastEsPendingExecutionId,
+                "E1 的读数口必须收到本次 executionId（全局口径会把执行之后新欠的行也算进来）");
+    }
+
+    /**
+     * 🔴 R3（B-06）的接线闸：读数口签名的参数必须**真被 SQL 用上**。
+     * 只看"调用时传了 id"不够（实现可以收下就丢），⛔ 那是判据恒真；这里钉 SQL 里必须有执行行子查询。
+     */
+    @Test
+    void esPendingQueryUsesTheExecutionWindow() throws Exception {
+        // cwd = mall-admin 模块目录（单模块跑）或仓库根（reactor 跑）⇒ 两个候选都试，⛔ 找不到就明说
+        java.nio.file.Path target = null;
+        for (java.nio.file.Path candidate : java.util.List.of(
+                java.nio.file.Path.of("src/main/java/com/dev/mall/component/OpsRepairVerifier.java"),
+                java.nio.file.Path.of("mall-admin/src/main/java/com/dev/mall/component/OpsRepairVerifier.java"))) {
+            if (java.nio.file.Files.isRegularFile(candidate)) {
+                target = candidate;
+                break;
+            }
+        }
+        assertTrue(target != null, "找不到 OpsRepairVerifier.java（cwd=" + java.nio.file.Path.of(".").toAbsolutePath() + "）");
+        String src = java.nio.file.Files.readString(target, java.nio.charset.StandardCharsets.UTF_8);
+        int head = src.indexOf("public long esSyncPendingCount(long executionId)");
+        assertTrue(head >= 0, "找不到 esSyncPendingCount 实现（锚点过期，先量清楚新形状）");
+        int end = src.indexOf("public List<Long> esSyncResolvedProductIds", head);
+        String body = src.substring(head, end < 0 ? src.length() : end);
+        assertTrue(body.contains("ops_repair_execution"),
+                "E1 的 SQL 没引用执行行 ⇒ 又退回全局口径了（执行之后新欠的行会把 E1 永久压成 false）：" + body);
+    }
+
+    /**
+     * 🔴 R3（B-07）：订单只含证据 SKU（98/102）时，L1 循环一次都没比 —— 原实现 `true && 空` 念成通过。
+     * 现在必须 INCONCLUSIVE（"这单没有可判对象" ≠ "账实相符"）。
+     */
+    @Test
+    void orderStockDeltaInconclusiveWhenOnlyEvidenceSkus() {
+        Fake f = new Fake();
+        f.orderSkus = java.util.List.of(98L, 102L);
+        OpsRepairVerifier.Result r = new OpsRepairVerifier(f).verifyForAction(
+                OpsRepairVerifier.ACTION_RECONCILE_ORDER_STOCK_DELTA, 100L, 7L, "1:reconcile_order_stock_delta:1");
+        assertEquals(OpsRepairVerifier.INCONCLUSIVE, r.conclusion);
+        assertEquals("fail", passOf(r, "L1"));
+    }
+
+    /** 阳性对照：同一判定集在"有可判 SKU 且账实相符"时仍是 VERIFIED（否则上面那条只是恒红）。 */
+    @Test
+    void orderStockDeltaVerifiedWhenComparableSkuMatches() {
+        Fake f = new Fake();
+        f.orderSkus = java.util.List.of(98L, 201L);
+        f.stockLockValue = 3;
+        f.stockInflightValue = 3;
+        OpsRepairVerifier.Result r = new OpsRepairVerifier(f).verifyForAction(
+                OpsRepairVerifier.ACTION_RECONCILE_ORDER_STOCK_DELTA, 100L, 7L, "1:reconcile_order_stock_delta:1");
+        assertEquals(OpsRepairVerifier.VERIFIED, r.conclusion);
+        assertEquals("pass", passOf(r, "L1"));
     }
 
     // ---------------- 卡 M11 第五件：超时关单扫描判定集 W1/V6 ----------------

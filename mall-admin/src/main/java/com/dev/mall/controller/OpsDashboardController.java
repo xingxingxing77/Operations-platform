@@ -381,7 +381,9 @@ public class OpsDashboardController {
             throws Exception {
         long[] values = new long[6];
         try (PreparedStatement ps = conn.prepareStatement("SELECT"
-                + " COALESCE(SUM(status = 4), 0),"
+                // 🔴 R3（B-04，用户令）：成功分子只数「本次已提交」那一支 —— `ALREADY_PAID_OTHER`（他方完成）
+                //    即使状态是 VERIFIED(4) 也不进成功分子（04 §A1 的分列口径）；它在下一条单列计数。
+                + " COALESCE(SUM(status = 4 AND outcome_code = 'RECONCILED'), 0),"
                 + " COALESCE(SUM(status = 5), 0),"
                 + " COALESCE(SUM(outcome_code = 'ALREADY_PAID_OTHER'), 0),"
                 + " COALESCE(SUM(outcome_code = 'NOT_EFFECTIVE'), 0),"

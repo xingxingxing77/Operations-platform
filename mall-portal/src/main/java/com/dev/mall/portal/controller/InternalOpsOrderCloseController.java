@@ -63,6 +63,10 @@ public class InternalOpsOrderCloseController {
             data.put("order_id", out.orderId);
             data.put("order_status", out.orderStatus);
             data.put("changed", out.changed);
+            // 🔴 R3（B-04）：把「本次收口的」与「他方完成的」在**结果码**上分开（04 §A1 / 契约第 341 行：
+            //    ALREADY_PAID_OTHER 与 IDEMPOTENT_SKIP 分列，⛔ 不把「他方完成」记为本次修复成功）。
+            //    网关读顶层 `outcome_code`（它不认识 data.result）⇒ 不在这里补，B-04 那条"他方完成计入成功"关不掉。
+            data.put("outcome_code", "IDEMPOTENT_SKIP".equals(out.result) ? "ALREADY_PAID_OTHER" : "RECONCILED");
             return ResponseEntity.ok(envelope(200, "OK", data));
         } catch (OpsOrderCloseServiceImpl.Rejected rejected) {
             Map<String, Object> data = new LinkedHashMap<>();

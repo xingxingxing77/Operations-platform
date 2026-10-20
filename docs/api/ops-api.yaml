@@ -272,7 +272,7 @@ components:
         order_id: { type: integer }
         action: { type: string }
         status: { type: integer, description: "1 EXECUTING / 2 VERIFYING / 3 RECOVERING / 4 VERIFIED / 5 FAILED / 6 ESCALATED" }
-        outcome_code: { type: string, nullable: true, description: "RECONCILED / ALREADY_PAID_OTHER / NOT_EFFECTIVE / INCONCLUSIVE" }
+        outcome_code: { type: string, nullable: true, description: "RECONCILED / ALREADY_PAID_OTHER（他方完成，含幂等 no-op；🔴 R3 起即使 status=VERIFIED 也不进成功分子） / NOT_EFFECTIVE / INCONCLUSIVE" }
         verify_result: { type: array, items: { type: object }, nullable: true, description: "落库原文（历史形状含 pass:\"pass\"/\"fail\" 字符串，诊断用）" }
         verify_result_parsed: { type: array, nullable: true, description: "v1.20 读面：前端只读这套；元素 {invariant_id, pass: boolean, actual: object}（pass 由读面归一）" }
         before_state: { type: object, nullable: true }

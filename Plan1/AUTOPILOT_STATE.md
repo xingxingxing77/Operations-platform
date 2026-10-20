@@ -34,6 +34,15 @@
 
 ## 3. 最近完成的工作
 
+### R3｜Bug 审查批 R3：P2 验证器正确性（B-04 / B-05 / B-06 / B-07）— 状态 **✅ DONE**（2026-10-20 23:1x，零 DDL）
+
+- **B-04（他方完成不入成功分子，用户令）**：portal 关单口 `IDEMPOTENT_SKIP ⇒ data.outcome_code=ALREADY_PAID_OTHER`；网关新增 `portalOutcomeOf()` 认「顶层 + `data.*`」两种信封形状（原只读顶层 ⇒ 该分支对 portal 真实回包是死代码）；`settle` 在验证通过 + 他方完成时落 `ALREADY_PAID_OTHER`（状态仍 VERIFIED/RESOLVED）；仪表盘 `verified` 改 `status=4 AND outcome_code='RECONCILED'`。
+- **B-05（V6 恒真）**：`auditCount ≥ 1` 恒成立（受理审计 `exec:{id}:attempt:0` 在验证前必写）⇒ 从 payment / returnCoupon / esReplay / timeoutSweep 四处摘出判定，只留读数 + 注记；seckill 的 V6 走动作自身审计表，保持为门槛。
+- **B-06（E1 全局口径）**：`esSyncPendingCount(executionId)` 改按 `create_time ≤ execution.create_time` 取窗口。
+- **B-07（L1 空真）**：`reconcile_order_stock_delta` 只剩证据 SKU ⇒ `INCONCLUSIVE`（原 `true && 空` 念成通过）。
+- **读数**：门禁 **706 → 716 / BUILD SUCCESS / 01:00 min**（admin 292→300、portal 305→307）。变异四刀各恰红 1（settle 分支 / V6 回判定 / E1 回全局 SQL / B-07 空集早退）。
+- **残留**：`actions.yaml` 的 verifier 文案仍写 V6（不改注册表，撞指纹闸）；语义以代码注释与本条为准。⛔ 未 push、零容器。
+
 ### R2｜Bug 审查批 R2：P2 安全/契约/门控（B-03 / B-12 / B-16 / B-17）— 状态 **✅ DONE**（2026-10-20 23:0x，零 DDL）
 
 - **B-03**：登录/权限/驳回校验三档改显式码（401 / 403 / 400），经 `OpsHttpStatusAdvice` 落真 HTTP 状态；原先一律 `failed(String)` ⇒ HTTP 500。
@@ -2261,7 +2270,7 @@
 - 🔴 **更正（MO-M5e 2026-10-15 21:0x 补）**：本段③那句「口令从 `.qoder-tmp/m1b/pwd.txt` 注入」**指向不准** —— **现库**四枚 ops 账号口令的真实来源 = **`.qoder-tmp/m1d/ops-passwords.txt`**（M1d 执行段 04:31:57 现场生成，28 位；`m1b/pwd.txt` 是 M1b 临时容器工装、两文件四组值逐一不同，已哈希比对佐证）。凡对**现库**做真账号探针/演练，一律用 m1d 那份（MO-M5e 的 G-85 真人探针即用它一次通过）。
 
 ## 7. 下一项任务（可直接执行）
-- 🔴 **2026-10-20 23:0x（Bug 审查批 R2 已交）· 下一批 = R3（P2 验证器正确性，后端）**：依据 `Plan1/11-Bug审查与修复计划-2026-10-20.md` §6 R3 —— B-04（`close_paid_order` 等判定集既不绑"本次执行痕迹"、也不区分"他方完成"）、B-05（V6 审计判据恒真）、B-06（`esSyncPendingCount()` 全局口径）、B-07（`reconcile_order_stock_delta` 在只含证据 SKU 时空真）。🔴 **用户已拍口径**：幂等 no-op 记「他方完成」，⛔ 不入成功分子。后续 R4 → R5 → R6。
+- 🔴 **2026-10-20 23:1x（Bug 审查批 R3 已交）· 下一批 = R4（P2 幂等/参数/超时/恢复，后端）**：依据 `Plan1/11-Bug审查与修复计划-2026-10-20.md` §6 R4 —— B-08（`isDuplicateKey` 过宽：任意 `23xxx` 都当"并发同计划"）、B-09（`Idempotency-Key` 形参未使用 / 幂等预检与受理不同原子边界）、B-10（目标主键缺失 ⇒ `order_id` 落 0，应前置 409）、B-11（批量动作套 5s Feign 超时）、B-13（恢复扫描无逐条隔离）。后续 R5（前端）→ R6（台账/文档）。
 - 🔴 **2026-10-20 05:5x（`MO-WRAP` v2）· 按总计划重盘 ⇒ 「没有全部完成」，下一批 = R6（跨仓契约面，最小的一批）**（详见 §3 顶部 MO-WRAP 的 v2 盘点行与 `Plan1/FINAL_WRAPUP_PROMPT.md`）：剩余 **R1~R7 / R9~R10** 九项（R8 已裁出），其中 **R4（场景 B 预占台账方案）必须用户拍**，R7 归前端仓、R9 等用户推、R10 归运维。🔴 **范围只含 `Plan1/` 体系的 MallOps 新主线**（B1~B6 / 阶段 0~6 / 卡 M1~M13 / 前端 F1~F5）；旧主线已裁出。可直做的顺序 = **R6 → R5 → R2 → R1（五枚逐枚）→ R3**。提示词在交接件 §5（P1~P6），⛔ 一批一贴、⛔ 不混批。⚠️ v1 那条「封版 vs 收完」的二选一**已作废**（v1 只盘 MO 线账本，漏了 B6 三格与场景 B/C）。
 - 🟢 **2026-10-19 19:0x（`MO-M2d`）· 拍板件①已交**（详见 §3）：三格检测欠账清零（评测 TP 13/TN 1/GAP 0），D92 第十四轮扩授权已应用现库。🔴 **下一件 = 拍板件②（admin 工作流代理口）**：`OpsWorkflowController` 四口（Sa-Token + Feign/HTTP 转调 mall-ai 的 /ops/workflows 三口）+ `ops-api.yaml` 三 path + 投影快照重生成 + IT；随后拍板件③（7f-G(乙)/Q12(a) 提示词迭代，**须重跑两档评测 + 真模型预算**）。再往后 = T2 补口余量（B-4 通道查询 / D-1、A-4、A-5 三格守卫 / C-3）。
 - 🟢 **2026-10-19 18:1x（`MO-M12wf-8`）· 交班四件全部交齐**（详见 §3）：恢复扫描守护 `jobs/ops_workflow_daemon.py` 落地（形制照 OpsRepairGateway：单线程固定间隔/首轮立即/异常隔离/优雅停/间隔下限 30s；claim→tick→park 三件套照旧），首跑死循环（park 清租约 ⇒ 同 run 立即重领）已修成快照驱动；判据 10 格 + 一刀变异恰红 1；mall-ai 1097/31。🔴 **本棒四件（任务 1~4）全部 DONE，无自带下一件**。🟡 待排期两件（都需用户一句话）：① C-2/D-3/D-5 检测欠账（needs_grant 无 SQL，要动检测器本体 + D92 扩授权）；② admin 侧工作流代理口（Sa-Token + Feign，带 `OpsWorkflowController` 才能进 ops-api.yaml 投影门禁）。

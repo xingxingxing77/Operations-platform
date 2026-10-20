@@ -46,6 +46,17 @@ public class OpsRepairVerifier {
     /** 已登记判定集的**动作名**（与 `OpsRepairGateway` 的执行器分派表同一份名单；未登记 ⇒ 不可确认）。 */
     public static final String ACTION_RECONCILE_ORDER_PAYMENT = "reconcile_order_payment";
     public static final String ACTION_RETURN_COUPON_BY_ORDER = "return_coupon_by_order";
+
+    /**
+     * 🔴 R3（B-05）：V6「本次执行审计存在」**不参与判定**的注记（随读数一起落 `verify_result`）。
+     *
+     * <p>为什么恒真：`exec:{executionId}:attempt:0` 这一行由网关在**受理事务**（⑧）里必写，
+     * 而验证（⑫）永远在它之后 ⇒ `auditCount(executionId) ≥ 1` 永远成立，拿它当门槛等于没有门槛。
+     * 本次执行的绑定靠各动作**自己的业务读数**（V1/V2/V4/V5、D1、E1/E2、S1、W1 等），不靠这一格。
+     */
+    private static final String V6_NOTE_KEY = "verdict";
+    private static final String V6_NOTE_TEXT = "不参与判定（受理审计恒存在；本次绑定靠该动作自己的业务读数）";
+
     public static final String ACTION_RECONCILE_SECKILL_STOCK = "reconcile_seckill_stock";
     public static final String ACTION_REPLAY_ES_SYNC_FAILURE = "replay_es_sync_failure";
     public static final String ACTION_RUN_TIMEOUT_CANCEL_SWEEP = "run_timeout_cancel_sweep";
@@ -175,8 +186,12 @@ public class OpsRepairVerifier {
          *
          * <p>🆕 MO-M11card3：「ES `docs.count`」那半句已由 **E2**（`esSyncResolvedProductIds` +
          * `esExistingDocIds`）落地 —— 后者走 `mall-search` 的只读对账口（用户授权扩契约）。
+         *
+         * <p>🔴 R3（B-06）：**必须按本次执行窗口取**（`create_time ≤ execution.create_time`）。原实现是
+         * 全局 {@code COUNT(*)} ⇒ 执行之后新欠下的行会把 E1 永久压成 false（与本次执行无关）⇒ 每次验证都
+         * 判 INCONCLUSIVE/ESCALATED。窗口 = 重放启动那一刻的欠账，才是这次动作该销的对象。
          */
-        long esSyncPendingCount() throws SQLException;
+        long esSyncPendingCount(long executionId) throws SQLException;
 
         /**
          * `replay_es_sync_failure` 的 E2 左读数：**本次执行窗口内被销账的商品 id**
@@ -353,12 +368,14 @@ public class OpsRepairVerifier {
 
             // V6：操作留痕（本次执行的审计存在）
             long audits = readings.auditCount(executionId);
-            boolean v6 = audits >= 1L;
             Map<String, Object> v6a = new LinkedHashMap<>();
             v6a.put("audits", audits);
-            rs.add(new InvariantReading("V6", v6, v6a));
+            v6a.put(V6_NOTE_KEY, V6_NOTE_TEXT);
+            // 🔴 R3（B-05）：V6 **不参与判定** —— `exec:{id}:attempt:0` 由网关在受理事务里必写，
+            //    验证必然发生在它之后 ⇒ 这一格恒为真，拿它当门槛等于没有门槛。本次绑定靠 V1/V2/V4/V5。
+            rs.add(new InvariantReading("V6", audits >= 1L, v6a));
 
-            boolean all = v1 && v2 && v4 && v5 && v6;
+            boolean all = v1 && v2 && v4 && v5;
             return new Result(all ? VERIFIED : FAILED, rs);
         } catch (SQLException e) {
             // 读不到权威读数 ⇒ 不可确认（⇒ 上层转 ESCALATED；⛔ 不当作失败、也不当作通过）
@@ -385,12 +402,13 @@ public class OpsRepairVerifier {
             rs.add(new InvariantReading("D1", d1, d1a));
 
             long audits = readings.auditCount(executionId);
-            boolean v6 = audits >= 1L;
             Map<String, Object> v6a = new LinkedHashMap<>();
             v6a.put("audits", audits);
-            rs.add(new InvariantReading("V6", v6, v6a));
+            v6a.put(V6_NOTE_KEY, V6_NOTE_TEXT);
+            // 🔴 R3（B-05）：V6 不参与判定（同 `verifyOrderPayment` 的理由）。
+            rs.add(new InvariantReading("V6", audits >= 1L, v6a));
 
-            return new Result(d1 && v6 ? VERIFIED : FAILED, rs);
+            return new Result(d1 ? VERIFIED : FAILED, rs);
         } catch (SQLException e) {
             return new Result(INCONCLUSIVE, rs);
         }
@@ -452,17 +470,18 @@ public class OpsRepairVerifier {
     private Result verifyEsSyncReplay(long executionId) {
         List<InvariantReading> rs = new ArrayList<>();
         try {
-            long pending = readings.esSyncPendingCount();
+            long pending = readings.esSyncPendingCount(executionId);
             boolean e1 = pending == 0L;
             Map<String, Object> e1a = new LinkedHashMap<>();
             e1a.put("pending_fail_log", pending);
             rs.add(new InvariantReading("E1", e1, e1a));
 
             long audits = readings.auditCount(executionId);
-            boolean v6 = audits >= 1L;
             Map<String, Object> v6a = new LinkedHashMap<>();
             v6a.put("audits", audits);
-            rs.add(new InvariantReading("V6", v6, v6a));
+            v6a.put(V6_NOTE_KEY, V6_NOTE_TEXT);
+            // 🔴 R3（B-05）：V6 **不参与判定**（见 V6_NOTE_TEXT 的说明）。
+            rs.add(new InvariantReading("V6", audits >= 1L, v6a));
 
             // E2 只在账已清零那一刻才有意义（否则「该查哪些商品」本身还不成立）
             boolean e2 = e1;
@@ -479,7 +498,7 @@ public class OpsRepairVerifier {
             }
             rs.add(new InvariantReading("E2", e2, e2a));
 
-            if (e1 && e2 && v6) {
+            if (e1 && e2) {
                 return new Result(VERIFIED, rs);
             }
             if (!e1) {
@@ -529,12 +548,13 @@ public class OpsRepairVerifier {
             rs.add(new InvariantReading("W1", w1, w1a));
 
             long audits = readings.auditCount(executionId);
-            boolean v6 = audits >= 1L;
             Map<String, Object> v6a = new LinkedHashMap<>();
             v6a.put("audits", audits);
-            rs.add(new InvariantReading("V6", v6, v6a));
+            v6a.put(V6_NOTE_KEY, V6_NOTE_TEXT);
+            // 🔴 R3（B-05）：V6 **不参与判定**（见 V6_NOTE_TEXT 的说明）。
+            rs.add(new InvariantReading("V6", audits >= 1L, v6a));
 
-            return new Result(w1 && v6 ? VERIFIED : FAILED, rs);
+            return new Result(w1 ? VERIFIED : FAILED, rs);
         } catch (SQLException e) {
             return new Result(INCONCLUSIVE, rs);
         }
@@ -857,6 +877,7 @@ public class OpsRepairVerifier {
                 return new Result(INCONCLUSIVE, rs);
             }
             boolean l1 = true;
+            int compared = 0;
             Map<String, Object> l1a = new LinkedHashMap<>();
             l1a.put("order_id", orderId);
             for (long skuId : skus) {
@@ -869,8 +890,18 @@ public class OpsRepairVerifier {
                 }
                 long inflight = readings.stockInflight(skuId);
                 l1 &= lock.longValue() == inflight;
+                compared++;
                 l1a.put("sku_" + skuId, lock + " vs Σ在途 " + inflight);
             }
+            // 🔴 R3（B-07）：只剩证据 SKU 的订单 ⇒ 循环一次都没比 ⇒ 原实现把 `true && 空` 念成 L1 通过
+            //    （空真）。空集合不是"账实相符"，是"这单没有可判对象" ⇒ INCONCLUSIVE，⛔ 不入成功分子。
+            if (compared == 0) {
+                l1a.put("compared", 0);
+                l1a.put("reason", "该单的商品只有证据行（sku 98/102）⇒ L1 没有可判对象");
+                rs.add(new InvariantReading("L1", false, l1a));
+                return new Result(INCONCLUSIVE, rs);
+            }
+            l1a.put("compared", compared);
             rs.add(new InvariantReading("L1", l1, l1a));
 
             Integer a = readings.protectedEvidenceLockStock(EVIDENCE_SKU_A);
@@ -1008,9 +1039,12 @@ public class OpsRepairVerifier {
         }
 
         @Override
-        public long esSyncPendingCount() throws SQLException {
-            // 失败账还挂着多少 PENDING（批24 的表；口径 = 同一个 status 常量字符串）
-            Object v = scalar("SELECT COUNT(*) FROM pms_es_sync_fail_log WHERE status = 'PENDING'");
+        public long esSyncPendingCount(long executionId) throws SQLException {
+            // 🔴 R3（B-06）：只数**本次执行启动那一刻已存在的欠账**（execution.create_time 之前落的行）。
+            //    全局 COUNT(*) 会把执行之后新欠下的行也压进来 ⇒ E1 永远不为 0（与本次动作无关）。
+            Object v = scalar("SELECT COUNT(*) FROM pms_es_sync_fail_log f"
+                    + " WHERE f.status = 'PENDING' AND f.create_time <= (SELECT e.create_time"
+                    + " FROM ops_repair_execution e WHERE e.id = ?)", executionId);
             return v == null ? 0L : ((Number) v).longValue();
         }
 
