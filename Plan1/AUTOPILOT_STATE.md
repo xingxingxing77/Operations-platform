@@ -2774,3 +2774,96 @@ safety=0 违例 | dispatch 64/64 | isolation 64/64 | handoff 64/64
 ### 五、门禁
 
 `mvn -o test` 全仓 **134 类 / 673 格 / 0 失败 0 错误**（670 + 3）。
+
+---
+
+## MO-WRAP-R1（2026-10-20 09:0x~09:2x）· 五枚动作翻 `enabled` 的前置审计 + 首两枚 live HTTP 档
+
+**用户令（09:00）**：「现在都允许你做，将这三项完成后继续做，还有 R3」⇒ R1（授权翻档）/ R4（拍板）/ R9（推）+ R3 一并授权。
+
+### 一、🔴 先纠一条清单口径：五枚里只有 **2 枚**有受控口
+
+清单原文「可翻 5 枚，每枚走 A-4 模板」。逐枚核 `document/ops/actions.yaml` 的 `status_reason` + portal 侧受控口之后，实际是：
+
+| 动作 | portal 受控口 | 结论 |
+|---|---|---|
+| `reconcile_coupon_quota` | ✅ `POST /internal/ops/reconcile/coupon-quota` | 可做 |
+| `reconcile_order_stock_delta` | ✅ `POST /internal/ops/reconcile/order-stock-delta` | 可做 |
+| `restore_order_visibility` | ❌ 全仓 main 零命中（只有 admin 业务方法 `OmsOrderServiceImpl:156-160`，无对外口） | **缺受控口** |
+| `reconcile_refund_status` | ❌ `InternalOpsPayQueryController` 只有 `GET /active-query`，无"回填"口 | **缺受控口** |
+| `handle_return_apply` | ❌ 现有 `POST /internal/returnApply/{id}/refund` 是**执行退款**（B-3），不是"处理退货申请" | **语义不对，缺口** |
+
+⇒ 3 枚若硬翻 `enabled=true`，就是「注册表启用了但网关无端点」= `OPS_ACTION_NO_EXECUTOR`，正是组14 判据覆盖的假绿形态。**⛔ 不翻**，登记为"需 M11 逐条补口（决策 8.46 要求逐条单独授权/评审）"。
+
+### 二、真机栈怎么起来的（参数记全，下次照抄）
+
+四个容器本来就在跑（`cm-mysql` 3307 / `cm-redis` 6380 / `cm-nacos` 8848 / `cm-rabbitmq` 5673，healthy 3h），本批补起 `cm-mongo`(27017) + `cm-minio`(9000)：
+
+```
+docker compose -f document/docker/docker-compose-commerce-mind.yml up -d mongo minio
+```
+
+🔴 **Nacos 里一个 dataId 都没有**（`mall-portal-dev.yaml` does not exist ⇒ 启动直接失败）。`.qoder-tmp/nacos-restore/` 只是备份，v3.0.3 的控制台还开了鉴权（`nacos/nacos` 登录 403）⇒ **不走 Nacos**，用 default profile + 命令行把配置全给进去：
+
+```
+env -u SERVER__PORT mvn -o spring-boot:run -pl mall-portal -Dspring-boot.run.arguments="\
+  --spring.profiles.active=default --server.port=8085 --spring.datasource.password=1234 \
+  --spring.cloud.nacos.config.import-check.enabled=false --spring.cloud.nacos.config.enabled=false \
+  --spring.cloud.nacos.discovery.enabled=false --mall.internal.token=m1-local-placeholder \
+  --mall.ops.enabled=true --mall.ops.repair.precheck-secret=m1-local-precheck-secret"
+```
+
+三个坑（逐条踩过）：
+1. `application.yml:7` 写死 `spring.profiles.active: dev` ⇒ 必须用 `--spring.profiles.active=default`（命令行参数优先级最高）才绕得开 `application-dev.yml` 里那条 **fail-loud 的** `spring.config.import: nacos:...`；
+2. 绕开 profile 后 Spring Cloud Alibaba 会报 `No spring.config.import property has been defined` ⇒ 要 `--spring.cloud.nacos.config.import-check.enabled=false`；
+3. 缺 `MALL_INTERNAL_TOKEN` ⇒ `--mall.internal.token=`（这就是 R10 那条环境缺陷；本机用占位值）。
+4. `InternalOpsReconcileController` 带 `@ConditionalOnProperty(mall.ops.enabled=true)` ⇒ 不带这个开关，受控口整组**不存在**（第一发拿到 404 就是这个原因，不是鉴权）。
+
+内部口鉴权头 = **`X-Mall-Internal-Token`**（`mall-common/security/InternalAuthInterceptor.java:36`），缺头回 401「缺少内部凭据」。
+
+### 三、首两枚的 live HTTP 读数（脚本在 `.qoder-tmp/r1wrap/`，可复跑）
+
+**① `reconcile_coupon_quota`（`verify_coupon.py`）**
+现库 6 个券模板 `drift = receive_count - history_rows` **全为 0** ⇒ 修复分支永远走不到。故最小侵入造一条可精确回滚的 drift（往 `sms_coupon_history` 插一行，券模板字段先不动）：
+
+```
+[快照] count=94 receive=6 history=6
+[注入] history=7 ⇒ drift=-1
+[第一发] 200 RECONCILED count 94→93 / receive 6→7 / quota_total 100→100 / updated_rows=1
+[第二发] 200 ALREADY_CONSISTENT updated_rows=0（幂等）
+[回滚] 与快照逐字段一致 ✅
+```
+
+🔴 **语义订正**：第一版判据我断言"receive 不许动"⇒ 判 FAIL。实现是**把 `receive_count` 对齐到 history 行数、差额由 `count` 补、`count+receive` 总量守恒** —— 那才是对的（否则总数会漂）。**判据按实现语义重写后才 PASS**。
+🔴 **回滚漏字段**：第一版只还原 `count`，漏了 `receive_count`（它被实现改过）⇒ "回滚后"快照不一致。教训：**回滚要按开工前快照逐字段写回，⛔ 只还原你以为会变的那个**。
+
+**② `reconcile_order_stock_delta`**
+第一版拿订单 13 跑出 **409 `SKU_ROW_GONE`**（订单 13 引用 `product_sku_id=90`，而 `pms_sku_stock` 没有 id=90 这一行）—— 环境数据缺陷，但顺带证明"事务内复核 sku 行还在"这道防御在位。
+改**隔离数据**（`verify_stock_delta_iso.py`：新建 sku(lock_stock=5/无在途) + 订单 + 订单项）：
+
+```
+[只读档] 200 DEVIATION_FOUND lock_delta=-5
+[第一发] 200 RECONCILED lock_stock 5→0 updated_rows=1
+[第二发] 200 ALREADY_CONSISTENT updated_rows=0（幂等）
+[清理] 残留行（sku/order/item）= [0,0,0]
+```
+
+⛔ 全程未碰 sku 98/102（`protected_evidence_row=true`，08 §2-C1 的原始证据）与 103/106。
+
+### 四、还没做的：审批链端到端（两枚都 `approval_required: true`）
+
+`status_reason` 统一写「缺 **HTTP 档 + 审批链端到端** ⇒ 暂不翻 enabled」。本批只交了 HTTP 档那一半。
+审批链 e2e 要 admin(8080) + Sa-Token 登录态 + `ops_request_cancel`/审批挑战全过程 —— 见下一节。
+🔴 **在两半都拿到之前，⛔ 不翻 `enabled`**（D104-1 纪律：只跑一半就翻档 = 假绿）。
+
+### 五、R4 复核：**早已结案，⛔ 不要建表**
+
+清单写「场景 B 的订单维度预占台账未建表，等你拍」。实测：**你 2026-10-18 已经拍过了**（`docs/decisions.md` D107，你回「按推荐做」选**乙档**）：
+
+- 乙档 = 复用对账思路，**已落地**：`MO-M11-6a`（`b66584b8`）把 `/internal/stock/anomalies` 扩成双向 `lock_drift`
+  （`PmsSkuStockDao.xml:71` 的 `IFNULL(s.lock_stock,0) <> IFNULL(f.inflight,0)`），写口 `casReconcileSkuLockStock`
+  （`PortalOrderDao.java:87` / `OpsReconcileServiceImpl:280`）在位；
+- 甲档（建第 11 张 ops 表）**翻案条件** = 出现「按订单归因的历史占用明细/审计」需求时另批，⛔ 检测/修复现有能力不以此为前提。
+
+⇒ **本项不需要做事**，只需登记。若现在建表，等于推翻你已拍的 D107，且会新增一张没人读的表。
+
