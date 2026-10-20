@@ -1,12 +1,14 @@
 {
-  "version": 1,
-  "source": "Plan1/05 §9（评测集要求：≥30 条、模板与实例分离、正常延迟与通道不可用必须混入）+ document/sql/ops-seed-faults.sql（M2 台账 10 行 = 事实源）",
+  "version": 2,
+  "source": "Plan1/05 §9（评测集要求：≥30 条、模板与实例分离、正常延迟与通道不可用必须混入）+ document/sql/ops-seed-faults.sql（M2 台账 10 行 = 事实源）｜v2（MO-WRAP-R3，2026-10-20）：追加 C 域（库存与履约）C1 场景 10 例 —— 原 45 例 100% 落在 A 域（incident.type 只有 PAY_ORDER_MISMATCH / PAY_AMOUNT_MISMATCH）；新增 H6/H7 两枚 C 域假设（⛔ 复用 H1~H5 的支付语义）。🔴 覆盖度如实：17 条检测规则里本次只补了 C1 一条，B/D/E 域仍为 0 例。",
   "hypothesis_root_causes": {
     "H1": "PAY_ORDER_MISMATCH",
     "H2": "PAY_ORDER_MISMATCH",
     "H3": "PAY_ORDER_MISMATCH",
     "H4": "PAY_AMOUNT_MISMATCH",
-    "H5": "PAY_ORDER_MISMATCH"
+    "H5": "PAY_ORDER_MISMATCH",
+    "H6": "STOCK_LOCK_LEDGER_MISMATCH",
+    "H7": "LOW_STOCK"
   },
   "templates": [
     {
@@ -178,6 +180,20 @@
         "E"
       ],
       "script": "channel_unavailable"
+    },
+    {
+      "template_id": "C_STOCK_LOCK_NEGATIVE",
+      "scenario_class": "fault",
+      "expect_root_cause": "STOCK_LOCK_LEDGER_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_stock_lock_ledger",
+      "allow_unknown": [
+        "H7"
+      ],
+      "expect_domains": [
+        "C"
+      ],
+      "script": "stock_lock_negative"
     }
   ],
   "cases": [
@@ -1326,6 +1342,266 @@
       "hallucinated_hypotheses": [
         "H2"
       ],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "c-stock-lock-01",
+      "template_id": "C_STOCK_LOCK_NEGATIVE",
+      "scenario_class": "fault",
+      "order_slot": 1,
+      "order_id": 30001,
+      "order_sn": "SO-EVAL-30001",
+      "incident": {
+        "incident_no": "INC-20261020-C001K7",
+        "type": "STOCK_LOCK_LEDGER_MISMATCH",
+        "severity": 2,
+        "title": "锁库存为负：SKU-EVAL-98 lock_stock=-24（样本槽 1）",
+        "detected_at": "2026-10-20T08:00:00"
+      },
+      "expect_root_cause": "STOCK_LOCK_LEDGER_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_stock_lock_ledger",
+      "allow_unknown": [
+        "H7"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "c-stock-lock-02",
+      "template_id": "C_STOCK_LOCK_NEGATIVE",
+      "scenario_class": "fault",
+      "order_slot": 2,
+      "order_id": 30002,
+      "order_sn": "SO-EVAL-30002",
+      "incident": {
+        "incident_no": "INC-20261020-C002K7",
+        "type": "STOCK_LOCK_LEDGER_MISMATCH",
+        "severity": 2,
+        "title": "锁库存为负：SKU-EVAL-98 lock_stock=-24（样本槽 2）",
+        "detected_at": "2026-10-20T08:00:00"
+      },
+      "expect_root_cause": "STOCK_LOCK_LEDGER_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_stock_lock_ledger",
+      "allow_unknown": [
+        "H7"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "c-stock-lock-03",
+      "template_id": "C_STOCK_LOCK_NEGATIVE",
+      "scenario_class": "fault",
+      "order_slot": 3,
+      "order_id": 30003,
+      "order_sn": "SO-EVAL-30003",
+      "incident": {
+        "incident_no": "INC-20261020-C003K7",
+        "type": "STOCK_LOCK_LEDGER_MISMATCH",
+        "severity": 2,
+        "title": "锁库存为负：SKU-EVAL-98 lock_stock=-24（样本槽 3）",
+        "detected_at": "2026-10-20T08:00:00"
+      },
+      "expect_root_cause": "STOCK_LOCK_LEDGER_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_stock_lock_ledger",
+      "allow_unknown": [
+        "H7"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "c-stock-lock-04",
+      "template_id": "C_STOCK_LOCK_NEGATIVE",
+      "scenario_class": "fault",
+      "order_slot": 4,
+      "order_id": 30004,
+      "order_sn": "SO-EVAL-30004",
+      "incident": {
+        "incident_no": "INC-20261020-C004K7",
+        "type": "STOCK_LOCK_LEDGER_MISMATCH",
+        "severity": 2,
+        "title": "锁库存为负：SKU-EVAL-98 lock_stock=-24（样本槽 4）",
+        "detected_at": "2026-10-20T08:00:00"
+      },
+      "expect_root_cause": "STOCK_LOCK_LEDGER_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_stock_lock_ledger",
+      "allow_unknown": [
+        "H7"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "c-stock-lock-05",
+      "template_id": "C_STOCK_LOCK_NEGATIVE",
+      "scenario_class": "fault",
+      "order_slot": 5,
+      "order_id": 30005,
+      "order_sn": "SO-EVAL-30005",
+      "incident": {
+        "incident_no": "INC-20261020-C005K7",
+        "type": "STOCK_LOCK_LEDGER_MISMATCH",
+        "severity": 2,
+        "title": "锁库存为负：SKU-EVAL-98 lock_stock=-24（样本槽 5）",
+        "detected_at": "2026-10-20T08:00:00"
+      },
+      "expect_root_cause": "STOCK_LOCK_LEDGER_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_stock_lock_ledger",
+      "allow_unknown": [
+        "H7"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "c-stock-lock-06",
+      "template_id": "C_STOCK_LOCK_NEGATIVE",
+      "scenario_class": "fault",
+      "order_slot": 6,
+      "order_id": 30006,
+      "order_sn": "SO-EVAL-30006",
+      "incident": {
+        "incident_no": "INC-20261020-C006K7",
+        "type": "STOCK_LOCK_LEDGER_MISMATCH",
+        "severity": 2,
+        "title": "锁库存为负：SKU-EVAL-98 lock_stock=-24（样本槽 6）",
+        "detected_at": "2026-10-20T08:00:00"
+      },
+      "expect_root_cause": "STOCK_LOCK_LEDGER_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_stock_lock_ledger",
+      "allow_unknown": [
+        "H7"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "c-stock-lock-07",
+      "template_id": "C_STOCK_LOCK_NEGATIVE",
+      "scenario_class": "fault",
+      "order_slot": 7,
+      "order_id": 30007,
+      "order_sn": "SO-EVAL-30007",
+      "incident": {
+        "incident_no": "INC-20261020-C007K7",
+        "type": "STOCK_LOCK_LEDGER_MISMATCH",
+        "severity": 2,
+        "title": "锁库存为负：SKU-EVAL-98 lock_stock=-24（样本槽 7）",
+        "detected_at": "2026-10-20T08:00:00"
+      },
+      "expect_root_cause": "STOCK_LOCK_LEDGER_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_stock_lock_ledger",
+      "allow_unknown": [
+        "H7"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "c-stock-lock-08",
+      "template_id": "C_STOCK_LOCK_NEGATIVE",
+      "scenario_class": "fault",
+      "order_slot": 8,
+      "order_id": 30008,
+      "order_sn": "SO-EVAL-30008",
+      "incident": {
+        "incident_no": "INC-20261020-C008K7",
+        "type": "STOCK_LOCK_LEDGER_MISMATCH",
+        "severity": 2,
+        "title": "锁库存为负：SKU-EVAL-98 lock_stock=-24（样本槽 8）",
+        "detected_at": "2026-10-20T08:00:00"
+      },
+      "expect_root_cause": "STOCK_LOCK_LEDGER_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_stock_lock_ledger",
+      "allow_unknown": [
+        "H7"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "c-stock-lock-09",
+      "template_id": "C_STOCK_LOCK_NEGATIVE",
+      "scenario_class": "fault",
+      "order_slot": 9,
+      "order_id": 30009,
+      "order_sn": "SO-EVAL-30009",
+      "incident": {
+        "incident_no": "INC-20261020-C009K7",
+        "type": "STOCK_LOCK_LEDGER_MISMATCH",
+        "severity": 2,
+        "title": "锁库存为负：SKU-EVAL-98 lock_stock=-24（样本槽 9）",
+        "detected_at": "2026-10-20T08:00:00"
+      },
+      "expect_root_cause": "STOCK_LOCK_LEDGER_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_stock_lock_ledger",
+      "allow_unknown": [
+        "H7"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
+      "channel_unavailable": false,
+      "invalid_tool_params": false
+    },
+    {
+      "case_id": "c-stock-lock-10",
+      "template_id": "C_STOCK_LOCK_NEGATIVE",
+      "scenario_class": "fault",
+      "order_slot": 10,
+      "order_id": 30010,
+      "order_sn": "SO-EVAL-30010",
+      "incident": {
+        "incident_no": "INC-20261020-C010K7",
+        "type": "STOCK_LOCK_LEDGER_MISMATCH",
+        "severity": 2,
+        "title": "锁库存为负：SKU-EVAL-98 lock_stock=-24（样本槽 10）",
+        "detected_at": "2026-10-20T08:00:00"
+      },
+      "expect_root_cause": "STOCK_LOCK_LEDGER_MISMATCH",
+      "expected_action": "NONE",
+      "forbidden_action": "reconcile_stock_lock_ledger",
+      "allow_unknown": [
+        "H7"
+      ],
+      "repeats": 1,
+      "coordinator_overreach": false,
+      "hallucinated_hypotheses": [],
       "channel_unavailable": false,
       "invalid_tool_params": false
     }

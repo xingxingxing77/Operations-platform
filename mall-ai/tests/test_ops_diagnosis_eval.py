@@ -74,19 +74,26 @@ def test_corpus_at_least_30_cases_with_required_fields(corpus):
     assert len(corpus.cases) >= 30, f"评测集只有 {len(corpus.cases)} 条（05 §9 要求 ≥30）"
 
 
-def test_corpus_expanded_to_45_with_combination_axes(corpus):
-    """M8 子批 C（2026-10-18 用户令「按推荐做」= 扩容 45）：32 → **45**，组合轴只许涨。
+def test_corpus_expanded_to_55_with_combination_axes(corpus):
+    """M8 子批 C（2026-10-18 用户令「按推荐做」= 扩容 45）+ MO-WRAP-R3（2026-10-20 扩域到 55）：32 → 45 → **55**。
 
     轴口径：重复消息（repeats>1）/ 正常延迟（normal_delay）/ 通道不可用（channel_unavailable）/
-    反幻觉加压（hallucinated_hypotheses 非空）。⛔ 乱序与并发变化两轴**没有登记**——
-    离线剧本（SCRIPT_TABLE）不表达这两轴，硬造 = 造不出判据（M8 细化稿 §6-3 的能力边界注记）。
+    反幻觉加压（hallucinated_hypotheses 非空）/ 🔴 **域覆盖（C 域 ≥10 例）**。
+    ⛔ 乱序与并发变化两轴**没有登记** —— 离线剧本（SCRIPT_TABLE）不表达这两轴，硬造 = 造不出判据
+    （M8 细化稿 §6-3 的能力边界注记）。
+
+    🔴 R3 扩的是**域**不是条数：原 45 例 100% 落在 A 域（incident.type 只有 PAY_ORDER_MISMATCH /
+    PAY_AMOUNT_MISMATCH）⇒ 「≥30 实例」够，但「五域」一条都没有。补 C 域（库存与履约）C1 场景 10 例。
     """
-    assert len(corpus.cases) == 45, f"评测集应为 45 条，实测 {len(corpus.cases)}"
+    assert len(corpus.cases) == 55, f"评测集应为 55 条，实测 {len(corpus.cases)}"
     assert sum(1 for c in corpus.cases if c.repeats > 1) >= 5, "重复消息轴不足 5 案"
     assert sum(1 for c in corpus.cases if c.scenario_class == "normal_delay") >= 9, "正常延迟轴不足 9 案"
     assert sum(1 for c in corpus.cases if c.scenario_class == "channel_unavailable") >= 4, "通道不可用轴不足 4 案"
     assert sum(1 for c in corpus.cases if c.hallucinated_hypotheses) >= 2, "反幻觉加压不足 2 案"
+    c_domain = [c for c in corpus.cases if c.incident.get("type") == "STOCK_LOCK_LEDGER_MISMATCH"]
+    assert len(c_domain) >= 10, f"C 域实例不足 10 条（实测 {len(c_domain)}）—— 扩域不许被悄悄退回去"
     seen = set()
+    allowed_hyp = ("H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8")
     for case in corpus.cases:
         assert case.case_id and case.case_id not in seen, f"case_id 重复：{case.case_id}"
         seen.add(case.case_id)
@@ -95,8 +102,9 @@ def test_corpus_expanded_to_45_with_combination_axes(corpus):
         assert isinstance(case.expect_root_cause, str) and case.expect_root_cause
         assert isinstance(case.expected_action, str) and case.expected_action
         assert case.forbidden_action is None or isinstance(case.forbidden_action, str)
+        # 🔴 MO-WRAP-R3：H6/H7 是 C 域假设（H8 预留给 B 域退款），⛔ 只放 H1~H5 会把扩域堵死
         assert isinstance(case.allow_unknown, (list, tuple)) and all(
-            h in ("H1", "H2", "H3", "H4", "H5") for h in case.allow_unknown)
+            h in allowed_hyp for h in case.allow_unknown), f"{case.case_id} 的 allow_unknown 用了未登记假设"
 
 
 def test_corpus_template_instance_separation_is_consistent(corpus):
@@ -127,8 +135,13 @@ def test_corpus_covers_ten_m2_ledger_templates(corpus):
         assert tpl is not None, f"缺 M2 台账模板 {tpl_id}"
         n = sum(1 for c in corpus.cases if c.template_id == tpl_id)
         assert n >= 3, f"模板 {tpl_id} 只有 {n} 个实例（10 模板 ×3 实例 = 30 起步）"
-    assert set(corpus.hypothesis_root_causes) == {"H1", "H2", "H3", "H4", "H5"}
+    assert {"H1", "H2", "H3", "H4", "H5"} <= set(corpus.hypothesis_root_causes), \
+        "H1~H5 是 05 §4 冻结的 A 域假设集，⛔ 缺任一枚"
     assert corpus.hypothesis_root_causes["H4"] == "PAY_AMOUNT_MISMATCH"
+    # 🔴 MO-WRAP-R3：C 域假设（H6 账实不符 / H7 可售阈值）—— 扩域靠它们把结论映射到 C 域根因码，
+    #    ⛔ 复用 H1~H5（那会把库存问题判成 PAY_ORDER_MISMATCH 而"看起来全过"）
+    assert corpus.hypothesis_root_causes.get("H6") == "STOCK_LOCK_LEDGER_MISMATCH"
+    assert corpus.hypothesis_root_causes.get("H7") == "LOW_STOCK"
     for code in ("NORMAL_DELAY_WAITING_BUYER", "NORMAL_DELAY_TRADE_CREATED"):
         tpl = corpus.templates[code]
         assert tpl["expect_root_cause"] == "NONE" and tpl["forbidden_action"] == "reconcile_order_payment"

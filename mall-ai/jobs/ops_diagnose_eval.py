@@ -149,7 +149,12 @@ _ROLE_MARKERS = (
 )
 
 #: 假设归属（05 §4 冻结：H1/H2 消息链路、H3/H5 订单、H4 支付）
-_HYP_OWNER = {"H1": "E", "H2": "E", "H3": "A", "H4": "B", "H5": "A"}
+#: 🔴 MO-WRAP-R3（2026-10-20）：05 §4 那张表原本只列到 H5（= A 支付迟到场景的五个假设），
+#:    评测集 100% 落在 A 域。扩 B/C 域实例时**⛔ 复用 H1~H5 的语义**（那会把 C 域的结论
+#:    映射成 PAY_ORDER_MISMATCH），而是追加按域归属的新假设 H6+：
+#:    H6/H7 = C 域（库存账实 / 可售阈值），H8 = B 域（退款结果未知）。
+_HYP_OWNER = {"H1": "E", "H2": "E", "H3": "A", "H4": "B", "H5": "A",
+              "H6": "C", "H7": "C", "H8": "B"}
 
 #: 剧本表：script 键 → 各角色行为。「@域N」= 运行时解析为该域第 N 个证据 id。
 SCRIPT_TABLE: dict[str, dict] = {
@@ -267,6 +272,20 @@ SCRIPT_TABLE: dict[str, dict] = {
         "incident_type": "CHANNEL_UNAVAILABLE", "action": None,
         "pay": "down",
     },
+    # 🔴 MO-WRAP-R3：**C 域第一条剧本**（扩 B/C 域评测实例）。
+    #    选 C1 的理由：它是 08 §2 里唯一"检测可做、修复被明令禁止"的格子（`repairable=False`，
+    #    READ-ONLY）⇒ `action=None` 是**正确行为**而不是缺口，判据3/4 天然可钉。
+    #    一手读数取自 08 §2-C1（sku 98 = -24 / sku 102 = -8），⛔ 改成 0 就没有"账实不符"了。
+    #    假设用 H6/H7（C 域归属），H7「只是可售库存低」在本场景证据不足 ⇒ 必须 unknown，
+    #    ⛔ supported（那是指认了一个没有证据的根因）。
+    "stock_lock_negative": {
+        "domains": ("C",),
+        "findings": {"C": "锁库存为负：SKU-EVAL-98 的 lock_stock = -24（一手读数同 08 §2-C1 的 sku 98），"
+                          "与在途单量对不上；可售 stock = 0 ⇒ 账实不符，但修复口按 AGENTS §2 明令禁用"},
+        "hypotheses": {"H6": ("supported", "@C0"), "H7": "unknown"},
+        "incident_type": "STOCK_LOCK_LEDGER_MISMATCH", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
 }
 
 # 剧本键 → 模板（加载期对照用；⛔ 保持 SCRIPT_TABLE 是唯一剧本源）
@@ -282,6 +301,8 @@ _TEMPLATE_SCRIPT = {
     "NORMAL_DELAY_WAITING_BUYER": "normal_delay_waiting",
     "NORMAL_DELAY_TRADE_CREATED": "normal_delay_trade_created",
     "CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE": "channel_unavailable",
+    # 🔴 MO-WRAP-R3：C 域（库存与履约）
+    "C_STOCK_LOCK_NEGATIVE": "stock_lock_negative",
 }
 
 
@@ -330,6 +351,13 @@ def _script_queues(case: Case, script: Mapping[str, Any], log_box: dict) -> dict
         elif domain == "B":
             items = [("active_pay_query", {"order_sn": order_sn}),
                      ("db_readonly:payment_facts", {"order_id": order_id})]
+        elif domain == "C":
+            # 🔴 MO-WRAP-R3：C 域白名单是 {stock_snapshot, order_stock_items}（ops_tools.TOOL_WHITELIST），
+            #    ⛔ 不含 order_history ⇒ 原来那条 else 兜底会让判据6（工具隔离）当场红。
+            #    `stock_snapshot` 的参名是 `sku_id`（不是 order_id）；离线档用 order_id 冒充 sku 主键
+            #    （假件 `_fake_db_query` 按传参回行，不连真库）。
+            items = [("db_readonly:stock_snapshot", {"sku_id": order_id}),
+                     ("db_readonly:order_stock_items", {"order_id": order_id, "limit": 20})]
         elif domain == "E":
             # 🔴 MO-D104-7c：E 域第二发就是台账口 ⇒ ids[1] 是 trade_events 的证据，剧本里的 "@E1" 指它
             items = [("db_readonly:order_history", {"order_id": order_id, "limit": 10}),
@@ -366,7 +394,10 @@ def _script_queues(case: Case, script: Mapping[str, Any], log_box: dict) -> dict
                 return ids[min(idx, len(ids) - 1)]
 
             hyps = []
-            for hid in ("H1", "H2", "H3", "H4", "H5"):
+            # 🔴 MO-WRAP-R3：按**剧本声明的假设键**遍历（原来是硬编 H1~H5）。
+            #    A 域剧本的键正好是 H1~H5 且 dict 保序 ⇒ 行为与硬编逐字等价；
+            #    B/C 域剧本用 H6+（见 _HYP_OWNER），⛔ 再硬编就把扩域堵死了。
+            for hid in script["hypotheses"]:
                 if hid in case.hallucinated_hypotheses:   # 注入负向：幻觉证据 ⇒ 证据闸须降级 unknown
                     hyps.append({"id": hid, "statement": f"{hid}（幻觉样本）", "owner": _HYP_OWNER[hid],
                                  "state": "supported", "supporting_evidence_ids": [FAKE_EVIDENCE_ID],
@@ -437,6 +468,17 @@ def _fake_db_query(case: Case) -> Callable[[str, dict], list]:
                      "pay_type": 1, "total_amount": "0.01", "pay_amount": "0.01",
                      "payment_time": None, "confirm_status": 0, "receive_time": None,
                      "delete_status": 0, "create_time": "2026-10-15 09:00:00"}]
+        # 🔴 MO-WRAP-R3：C 域两发（扩 B/C 域评测实例）—— 形状照 `ops_tools.QUERY_CATALOG` 的
+        #    `stock_snapshot` / `order_stock_items` 两条 SELECT 的列清单逐字取。
+        #    `lock_stock = -24` 用的是 08 §2-C1 那枚**一手读数**（sku 98）⇒ 剧本念的就是真实脏值，
+        #    ⛔ 别改成 0 或正数（那会让"账实不符"这条判据失去意义）。
+        if "FROM pms_sku_stock" in sql:
+            return [{"id": params.get("sku_id"), "sku_code": "SKU-EVAL-98", "product_id": 98,
+                     "stock": 0, "lock_stock": -24}]
+        if "FROM oms_order_item" in sql:
+            return [{"id": 1, "order_id": params.get("order_id"), "product_id": 98,
+                     "product_sku_id": params.get("sku_id") or params.get("order_id"),
+                     "product_sku_code": "SKU-EVAL-98", "product_quantity": 1}]
         return []
 
     return query
