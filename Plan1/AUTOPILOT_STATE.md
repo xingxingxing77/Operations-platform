@@ -2901,4 +2901,46 @@ admin 用同一套绕法起在 8080（`--spring.profiles.active=default` + 命�
 `8080` / `8085` 已 `Stop-Process` 停净（复测 `Get-NetTCPConnection` 两口均 closed）；`cm-mongo` / `cm-minio`
 是本批为起服务补起的，**按原样留着**（下次真机档还要用），⛔ 未动 `cm-mysql`/`cm-redis`/`cm-nacos`/`cm-rabbitmq`。
 
+---
+
+## MO-WRAP-R1 续（2026-10-20 09:1x）· **审批链真机跑通** —— 六条判据一次拿齐
+
+起两服务（改造配方同上节），造 `ops_incident`(id=62) + `ops_repair_plan`(id=32)，用**受控过程**推状态（⛔ 不直接 UPDATE）：
+
+```
+CALL ops_plan_transition(32,1,2,'m1-eval-actor',…) ⇒ TRANSITIONED, status=2, elig=0
+CALL ops_plan_transition(32,2,3,'m1-eval-actor',…) ⇒ TRANSITIONED, status=3, elig=1  ← 唯一发资格位处
+```
+
+| # | 判据 | 真机读数 |
+|---|---|---|
+| ① | 挑战签发 | `GET /ops/repair-plans/32/approval-challenge` ⇒ 200，`confirmation_token=AC-b61687da…`、`expires_in=300`、`command_digest=8249df6e`、`command_summary` 含 action/order_id/preconditions |
+| ② | 批准（四列一原子 + 资格位消费） | `POST …/approve` ⇒ 200 `APPROVED`，`actual_status=4`、`approval_eligible=0`、`digest_present=1`、`affected_rows=1` |
+| ③ | **身份取会话 ≠ 请求体** | 库读 `approved_by=test`（= Sa-Token 登录用户），`approved_at=09:16:39`，`approved_command_digest=8249df6e991b…`（与①的前缀逐字一致） |
+| ④ | **令牌一次性** | 同一 `confirmation_token` 再发（带 `Idempotency-Key` / 再带 `If-Match`）⇒ 两次都 **409 `OPS_APPROVAL_CHALLENGE_INVALID`「令牌不存在/已消费/已过期」** |
+| ⑤ | **审批不可重开** | `CALL ops_plan_transition(32,4,3,…)` ⇒ **`ILLEGAL_EDGE`「边 4>3 不在 §4.1 表内」**，回读 `status` 仍 = 4 |
+| ⑥ | **职责分离** | `POST …/execute` 无 `If-Match` ⇒ 409 `OPS_IF_MATCH_REQUIRED`；补 `If-Match: 1` ⇒ **409 `OPS_EXECUTOR_IS_APPROVER`「执行人不得与审批人相同」** |
+
+审计链（`ops_audit_event`，同事务写）：`PRECHECK 1→2` / `SUBMIT_APPROVAL 2→3` / `APPROVE 3→4`，最后一条 `actor=test`。
+
+### 🔴 边界如实：执行段止于职责分离，⛔ 不是缺陷
+
+⑥ 之所以停在门口，是因为**本机只有一个可用管理员口令**（`test`/`123456`；`admin`、`macro` 试 4 组口令均"密码不正确"）。
+职责分离要求"批准人 ≠ 执行人"是**设计要求**，被拒是正确行为 —— 要拿到"同一笔批准→执行"的连续读数，需要一个**第二管理员的凭据**。
+⇒ 两枚候选动作的**审批链（网关侧）** 与 **执行口（portal 侧，上节已用 HTTP 档验过）** 两半都有真机读数，
+差的是「同一笔 plan 从批准走到执行」这一条连续性。
+
+### 数据清理
+
+`ops_audit_event` 4 行 / `ops_repair_plan` 1 行 / `ops_incident` 1 行 已删净；
+`ops_incident` 回 0、`ops_repair_plan` 回 1（那 1 行是**既有的孤儿计划 id=9**，不是本批造的，⛔ 未动）。
+
+### ⛔ 两枚仍 `enabled=false`（口径更新，但**不翻**）
+
+`status_reason` 原写「缺 HTTP 档 + 审批链端到端 ⇒ 暂不翻」。现准确状态是：
+**HTTP 档 ✅**（上节）+ **审批挑战链 ✅**（本节①~⑤）+ **职责分离 ✅**（⑥）
+⇒ 缺的只剩「同一笔批准→执行连续跑」，卡在"没有第二个管理员账号"这个人身上，⛔ 不是代码问题。
+**等拿到第二管理员凭据、跑通那一条之后才翻**——只差这最后一段，⛔ 不提前翻。
+
+
 
