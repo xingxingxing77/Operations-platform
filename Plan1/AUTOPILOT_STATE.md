@@ -34,6 +34,14 @@
 
 ## 3. 最近完成的工作
 
+### R0｜Bug 审查批 R0：P1 资金与终态（B-01 / B-02）— 状态 **✅ DONE**（2026-10-20 22:0x）
+
+- **依据**：`Plan1/11-Bug审查与修复计划-2026-10-20.md` §6 R0（用户令：no-op 算"他方完成"、`comment` 进审计、L1 开后台入口、按 R0→R1… 顺序推进 ⇒ 本批只做 R0）。
+- **落码三处**：① `OpsRepairGateway.executeApprovedRefund` **只 catch `ApiException`**（Feign 超时/解码/IO 一律上抛 ⇒ ⑩b 转 `RECOVERING`，⛔ 不再误判成业务拒绝后落 FAILED）；② 终态回写（**同步 + 异步两支**）判 `moveExecution` 返回值，0 行 ⇒ rollback 并回 `accepted(库内实际状态, "…被恢复流程接管…")`，⛔ 不再改 incident/写审计/宣布"终态已回写"（原缺陷可把恢复方判定的 `ESCALATED(5)` 覆写成 `RESOLVED(4)`）；③ `OpsRepairVerifier.verifyExecuteApprovedRefund` 补 `refundStatus==0 ⇒ INCONCLUSIVE`（"还没看到结果" ≠ 失败）。
+- **判据**：单测 **39/39**（`OpsRepairVerifierTest` 34 + 新建 `OpsRepairGatewayRefundExecutorTest` 5）｜IT 新增 `OpsRepairGatewayIT#takenOverTerminalWriteDoesNotOverwriteIncident` **1/1**（30.17 s，真库 Testcontainers + 阻塞验证器模拟恢复夺权）｜门禁 **690 → 696 / BUILD SUCCESS**（45+0+282+48+305+0+16；admin 276→282 = +6 全属本批）。
+- **变异两刀 + 一次判据先行**：刀1 catch 改回 `Exception` ⇒ `responseLossIsRethrownNotSwallowed` 恰红 1；刀2 摘掉 `moveExecution` 返回值判断 ⇒ 新 IT 恰红 1（报文落 `"终态已回写：RECONCILED"` 而非「接管」）；第 3 发以**判据先行首红**代替刀（新格先红 `expected: <INCONCLUSIVE> but was: <FAILED>`）。还原后单测 39/39、IT 1/1 复绿。
+- **环境**：Docker 引擎本会话冷启动（`docker version --format` = 27.5.1）；IT 走 Testcontainers 自起自收，收口 `docker ps` 为空（未起任何 `cm-*` 常驻件）；⛔ 未停引擎（AGENTS §2）。⛔ 未 push。
+
 ### MO-R10｜环境缺陷两则收口 + 真模型档评测复跑（用户令「开始做②③」）— 状态 **✅ DONE**（2026-10-20 20:3x~21:1x）
 
 - **① 对齐已现证**：admin/portal 两份 Nacos `mall.internal.token` 密文（jasypt 主钥 `.qoder-tmp/b235/master.key` 现解）解出**同值**（4 字节 dev 占位，sha8 `03ac6742`）——「解不出同值」已随某轮轮换对齐，缺陷不复现。
@@ -2234,6 +2242,7 @@
 - 🔴 **更正（MO-M5e 2026-10-15 21:0x 补）**：本段③那句「口令从 `.qoder-tmp/m1b/pwd.txt` 注入」**指向不准** —— **现库**四枚 ops 账号口令的真实来源 = **`.qoder-tmp/m1d/ops-passwords.txt`**（M1d 执行段 04:31:57 现场生成，28 位；`m1b/pwd.txt` 是 M1b 临时容器工装、两文件四组值逐一不同，已哈希比对佐证）。凡对**现库**做真账号探针/演练，一律用 m1d 那份（MO-M5e 的 G-85 真人探针即用它一次通过）。
 
 ## 7. 下一项任务（可直接执行）
+- 🔴 **2026-10-20 22:0x（Bug 审查批 R0 已交）· 下一批 = R1（前端 P1 审批链，跨仓需抢锁）**：依据 `Plan1/11-Bug审查与修复计划-2026-10-20.md` §6 R1（F-01 预检/批准/驳回后刷新详情 + `actual_status` 对齐；F-02 L1 动作 `status=2 & approval_required=false` 可执行）。用户已给顺序令 **R0→R1→R2→…**，且已拍：幂等 no-op 记「他方完成」不入成功分子（R3）、审批 `comment` 进审计（R2）、L1 开放后台入口（R1）。⚠️ R1 在前端仓 `E:\java-agent\mall-admin-web`，须先抢锁（`Plan1/AUTOPILOT_STATE.md` 的 `lock_owner` 原值 none）→ 原子件 → 产物先提交才放锁；门一律 `CODEBUDDY_SAFE_DELETE_ENABLED=0`。
 - 🔴 **2026-10-20 05:5x（`MO-WRAP` v2）· 按总计划重盘 ⇒ 「没有全部完成」，下一批 = R6（跨仓契约面，最小的一批）**（详见 §3 顶部 MO-WRAP 的 v2 盘点行与 `Plan1/FINAL_WRAPUP_PROMPT.md`）：剩余 **R1~R7 / R9~R10** 九项（R8 已裁出），其中 **R4（场景 B 预占台账方案）必须用户拍**，R7 归前端仓、R9 等用户推、R10 归运维。🔴 **范围只含 `Plan1/` 体系的 MallOps 新主线**（B1~B6 / 阶段 0~6 / 卡 M1~M13 / 前端 F1~F5）；旧主线已裁出。可直做的顺序 = **R6 → R5 → R2 → R1（五枚逐枚）→ R3**。提示词在交接件 §5（P1~P6），⛔ 一批一贴、⛔ 不混批。⚠️ v1 那条「封版 vs 收完」的二选一**已作废**（v1 只盘 MO 线账本，漏了 B6 三格与场景 B/C）。
 - 🟢 **2026-10-19 19:0x（`MO-M2d`）· 拍板件①已交**（详见 §3）：三格检测欠账清零（评测 TP 13/TN 1/GAP 0），D92 第十四轮扩授权已应用现库。🔴 **下一件 = 拍板件②（admin 工作流代理口）**：`OpsWorkflowController` 四口（Sa-Token + Feign/HTTP 转调 mall-ai 的 /ops/workflows 三口）+ `ops-api.yaml` 三 path + 投影快照重生成 + IT；随后拍板件③（7f-G(乙)/Q12(a) 提示词迭代，**须重跑两档评测 + 真模型预算**）。再往后 = T2 补口余量（B-4 通道查询 / D-1、A-4、A-5 三格守卫 / C-3）。
 - 🟢 **2026-10-19 18:1x（`MO-M12wf-8`）· 交班四件全部交齐**（详见 §3）：恢复扫描守护 `jobs/ops_workflow_daemon.py` 落地（形制照 OpsRepairGateway：单线程固定间隔/首轮立即/异常隔离/优雅停/间隔下限 30s；claim→tick→park 三件套照旧），首跑死循环（park 清租约 ⇒ 同 run 立即重领）已修成快照驱动；判据 10 格 + 一刀变异恰红 1；mall-ai 1097/31。🔴 **本棒四件（任务 1~4）全部 DONE，无自带下一件**。🟡 待排期两件（都需用户一句话）：① C-2/D-3/D-5 检测欠账（needs_grant 无 SQL，要动检测器本体 + D92 扩授权）；② admin 侧工作流代理口（Sa-Token + Feign，带 `OpsWorkflowController` 才能进 ops-api.yaml 投影门禁）。

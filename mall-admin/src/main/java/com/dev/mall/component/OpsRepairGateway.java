@@ -485,32 +485,48 @@ public class OpsRepairGateway implements ApplicationRunner {
         });
         // 🔴 B-3 `execute_approved_refund`（MO-WRAP-W5，本地桩形状档）：执行链经本模块退款服务转调
         //    portal（幂等号/状态门/物流单号门/金额门全在 portal 侧，⛔ 网关不重复造第二份判据）。
-        //    业务门拒绝（Asserts ⇒ 异常）= **明确拒绝** ⇒ 就地落 409 信封，⛔ 抛出去被 ⑩b 误读成"响应丢失"。
-        map.put(ACTION_EXECUTE_APPROVED_REFUND, (planId, executionId, serviceKey, plan) -> {
-            Map<String, Object> envelope = new LinkedHashMap<>();
-            Long applyId = parseLong(plan.get("apply_id_raw"));
-            if (applyId == null) {
-                envelope.put("code", CODE_CONFLICT);
-                envelope.put("outcome_code", "CANDIDATE_REJECTED");
-                envelope.put("message", "计划 params 缺 apply_id（注册表 params_schema 就这一枚）");
-                return envelope;
-            }
-            try {
-                PortalRefundResult r = returnApplyService.refund(applyId, "ops:" + executionId);
-                boolean ok = r != null && r.getRefundStatus() != null && r.getRefundStatus() == 1;
-                envelope.put("code", 200L);
-                envelope.put("outcome_code", ok ? "RECONCILED" : "NOT_EFFECTIVE");
-                envelope.put("message", ok
-                        ? "退款已执行成功（refundTradeNo=" + r.getRefundTradeNo() + "，券回退/积分冲销随成功收口）"
-                        : "portal 返回非成功态（refundStatus=" + (r == null ? "null" : r.getRefundStatus()) + "）");
-            } catch (Exception e) {
-                envelope.put("code", CODE_CONFLICT);
-                envelope.put("outcome_code", "CANDIDATE_REJECTED");
-                envelope.put("message", "portal 业务门明确拒绝：" + e.getMessage());
-            }
-            return envelope;
-        });
+        //    🔴 R0-B01：**只接明确拒绝**（ApiException）；超时/IO/解码失败一律上抛走 ⑩b。
+        map.put(ACTION_EXECUTE_APPROVED_REFUND, (planId, executionId, serviceKey, plan) ->
+                executeApprovedRefund(returnApplyService, executionId, plan));
         return map;
+    }
+
+    /**
+     * `execute_approved_refund` 的执行体（R0-B01）。
+     *
+     * <p>只有 {@link ApiException} = portal **明确拒绝**（`OmsOrderReturnApplyServiceImpl#refund` 把
+     * `body.code != 200` 转成它）⇒ 就地落 409 信封。⛔ 不再 `catch (Exception)`：Feign 超时/连接失败/
+     * 解码失败都可能是「副作用已提交而响应丢失」，必须向上抛，由 {@code execute()} ⑩b 转
+     * {@code RECOVERING} 复查收口（⛔ 把"未知"写成"业务拒绝"）。
+     *
+     * <p>包内可见 + 静态：让单测直接钉「明确拒绝 vs 响应丢失」两分类，不必绕过执行守卫造 L3/未启用动作。
+     */
+    static Map<String, Object> executeApprovedRefund(OmsOrderReturnApplyService returnApplyService,
+                                                     long executionId, Map<String, Object> plan) {
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        Long applyId = parseLong(plan.get("apply_id_raw"));
+        if (applyId == null) {
+            envelope.put("code", CODE_CONFLICT);
+            envelope.put("outcome_code", "CANDIDATE_REJECTED");
+            envelope.put("message", "计划 params 缺 apply_id（注册表 params_schema 就这一枚）");
+            return envelope;
+        }
+        try {
+            PortalRefundResult r = returnApplyService.refund(applyId, "ops:" + executionId);
+            boolean ok = r != null && r.getRefundStatus() != null && r.getRefundStatus() == 1;
+            envelope.put("code", 200L);
+            envelope.put("outcome_code", ok ? "RECONCILED" : "NOT_EFFECTIVE");
+            envelope.put("message", ok
+                    ? "退款已执行成功（refundTradeNo=" + r.getRefundTradeNo() + "，券回退/积分冲销随成功收口）"
+                    : "portal 返回非成功态（refundStatus=" + (r == null ? "null" : r.getRefundStatus()) + "）");
+        } catch (ApiException e) {
+            // 明确拒绝：portal 已回「业务门拒绝」的信封（状态门/物流单号门/金额门）
+            envelope.put("code", CODE_CONFLICT);
+            envelope.put("outcome_code", "CANDIDATE_REJECTED");
+            envelope.put("message", "portal 业务门明确拒绝：" + e.getMessage());
+        }
+        // ⛔ 其余异常不接：Feign 超时/IO/解码失败 ⇒ 交给 execute() ⑩b 转 RECOVERING（响应丢失 ≠ 业务失败）
+        return envelope;
     }
 
     /** 启动/定时触发（卡面「启动 + 每 5 分钟」）：异常一律吞在调度线程内，⛔ 不因一次扫描失败打断调度。 */
@@ -801,15 +817,29 @@ public class OpsRepairGateway implements ApplicationRunner {
                     // 🔴 异步动作「未排空」：⛔ 不落终态 —— execution 回非终态 RECOVERING(3) 并**续租**，
                     //    计划留在 VERIFYING(6)、incident 不动；由恢复扫描轮询到排空（VERIFIED）或超窗（ESCALATED）。
                     //    ⛔ 不写 outcome_code/verify_result 等终态列（读出来应仍是「未定」，02 §3.5）。
-                    moveExecution(c, executionId, EXEC_VERIFYING, EXEC_RECOVERING, 0, null);
+                    //    🔴 R0-B02：被恢复流程夺权（fence 已变）⇒ 本条 0 行，⛔ 不续租、不写审计、不报"已收口"。
+                    if (!moveExecution(c, executionId, EXEC_VERIFYING, EXEC_RECOVERING, 0, null)) {
+                        c.rollback();
+                        c.setAutoCommit(true);
+                        return Outcome.accepted(executionId, currentExecutionStatus(c, executionId),
+                                "执行已被恢复流程接管，本次不覆盖其状态");
+                    }
                     updateRecoveryLease(c, executionId, 0, recoveryLeaseSeconds);
                     insertAudit(c, incidentId, SVC_GATEWAY, "RECOVER_PENDING", "2", "3",
                             jsonObj("execution_id", executionId, "plan_id", planId, "outcome_code", settlement.outcomeCode,
                                     "fence", 0, "reason", "ASYNC_AWAITING", "portal_body_code", bodyCode),
                             "exec:" + executionId + ":async:0", requestId);
                 } else {
-                    moveExecution(c, executionId, EXEC_VERIFYING, settlement.execStatus, 0,
-                            new Terminal(settlement.outcomeCode, verifyJson, afterJson, errorCode, errorMsg));
+                    // 🔴 R0-B02：终态写必须带 fence 条件并判返回值。被恢复扫描领先领取（fence+1）后，
+                    //    本条 0 行 ⇒ 立刻回滚返回，⛔ 不得再改 incident/写审计/对外宣布"终态已回写"
+                    //    （否则可把对方判定的 ESCALATED(5) 覆写成 RESOLVED(4)，计划/事件自相矛盾）。
+                    if (!moveExecution(c, executionId, EXEC_VERIFYING, settlement.execStatus, 0,
+                            new Terminal(settlement.outcomeCode, verifyJson, afterJson, errorCode, errorMsg))) {
+                        c.rollback();
+                        c.setAutoCommit(true);
+                        return Outcome.accepted(executionId, currentExecutionStatus(c, executionId),
+                                "执行已被恢复流程接管，本次不覆盖其状态");
+                    }
                     closePlan(c, planId, settlement.planTo, SVC_GATEWAY, "独立验证收口");
                     updateIncident(c, incidentId, settlement.incidentStatus);
                     insertAudit(c, incidentId, success ? SVC_VERIFIER : SVC_GATEWAY,

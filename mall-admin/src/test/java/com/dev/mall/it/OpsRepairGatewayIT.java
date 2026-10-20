@@ -1593,6 +1593,81 @@ class OpsRepairGatewayIT {
         assertThat(portal.calls.get()).as("幂等：⛔ 再调 portal").isEqualTo(afterFirst);
     }
 
+    /**
+     * 🔴 R0-B02：恢复扫描在 ⑪（VERIFYING）之后、⑬（终态回写）之前夺取执行行（fence+1）⇒
+     * 原线程的终态写 0 行，**⛔ 不得再改 incident / 写审计 / 对外宣布"终态已回写"**。
+     *
+     * <p>缺陷原形：`moveExecution` 返回值被忽略 ⇒ 原线程继续 `updateIncident(RESOLVED)`，
+     * 而它的条件允许 `status IN (2,3,5)` ⇒ 把恢复方判定的 `ESCALATED(5)` 覆写成 `RESOLVED(4)`。
+     *
+     * <p>手段：给验证器套一层阻塞读数（只在 `orderStatus` 上停一次），在它阻塞期间用 root 连接
+     * 模拟恢复方领取并落 ESCALATED；释放后断言事件仍为 5、计划仍 9、执行仍 2。
+     */
+    @Test
+    @Order(99)
+    @DisplayName("R0-B02 终态写被夺权：fence+1 后原线程不得覆写 ESCALATED")
+    void takenOverTerminalWriteDoesNotOverwriteIncident() throws Exception {
+        portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
+        long[] ctx = newApprovedPlan(2);
+        long incidentId = ctx[1];
+        long planId = ctx[2];
+
+        // 新网关构造期会做一次「启动即扫」；先把历史非终态执行全部续租到 1 小时后，保证它扫不到。
+        update("UPDATE ops_repair_execution SET recovery_lease_until = DATE_ADD(NOW(), INTERVAL 1 HOUR)"
+                + " WHERE status IN (1,2,3)");
+
+        OpsRepairVerifier.Readings real =
+                (OpsRepairVerifier.Readings) ReflectionTestUtils.getField(verifier, "readings");
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        OpsRepairVerifier.Readings blocking = (OpsRepairVerifier.Readings) java.lang.reflect.Proxy.newProxyInstance(
+                OpsRepairVerifier.Readings.class.getClassLoader(),
+                new Class<?>[]{OpsRepairVerifier.Readings.class},
+                (p, m, a) -> {
+                    if ("orderStatus".equals(m.getName())) {
+                        entered.countDown();
+                        release.await(30, TimeUnit.SECONDS);
+                    }
+                    try {
+                        return m.invoke(real, a);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+
+        OpsRepairGateway g = new OpsRepairGateway(dataSource, new OpsRepairVerifier(blocking), portal,
+                registry(), seckillService, esReplayService, noopOrderService(), noopReturnApplyService(),
+                30, 1, 86_400L, 300L, PRECHECK_SECRET);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            java.util.concurrent.Future<OpsRepairGateway.Outcome> future = pool.submit(() ->
+                    g.execute(planId, 1, validPrecheck(planId, 1), "actor-R0", "idem-R0", "req-R0"));
+            assertThat(entered.await(30, TimeUnit.SECONDS))
+                    .as("验证器已开始读（前置：⑪ 已把执行推进到 VERIFYING(2)）").isTrue();
+
+            long execId = scalarLong("SELECT id FROM ops_repair_execution WHERE plan_id=" + planId);
+            update("UPDATE ops_repair_execution SET fence=1, status=2, outcome_code='INCONCLUSIVE' WHERE id=" + execId,
+                    "UPDATE ops_repair_plan SET status=9 WHERE id=" + planId,
+                    "UPDATE ops_incident SET status=5 WHERE id=" + incidentId);
+            release.countDown();
+
+            OpsRepairGateway.Outcome out = future.get(30, TimeUnit.SECONDS);
+            assertThat(out.code).as("受理语义不变（202）").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+            assertThat(out.message).as("具名回显：被恢复流程接管").contains("接管");
+            assertThat(out.executionStatus).as("返回库内实际状态（2），⛔ 不是没写进去的终态")
+                    .isEqualTo(OpsRepairGateway.EXEC_VERIFYING);
+            assertThat(scalarLong("SELECT status FROM ops_incident WHERE id=" + incidentId))
+                    .as("🔴 不得把恢复方判定的 ESCALATED(5) 覆写成 RESOLVED(4)").isEqualTo(5);
+            assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planId))
+                    .as("计划仍 ESCALATED(9)").isEqualTo(9);
+            assertThat(readExec(execId, "status")).as("执行行仍由恢复方持有（2）").isEqualTo("2");
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+            g.shutdown();
+        }
+    }
+
     /** 组 9/组 10 共用工装：把一枚合成响应交给**生产** {@code ErrorDecoder} 解码。 */
     private static Exception decodePortalResponse(int status, String body) {
         feign.Request request = feign.Request.create(feign.Request.HttpMethod.POST,

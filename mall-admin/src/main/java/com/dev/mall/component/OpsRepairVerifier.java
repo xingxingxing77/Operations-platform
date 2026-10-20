@@ -742,6 +742,11 @@ public class OpsRepairVerifier {
                 v2a.put("expect", 0);
             }
             rs.add(new InvariantReading("V2", couponOk, v2a));
+            // 🔴 R0-B01：unknown(0) = 还没看到结果（执行口可能已提交而响应丢失）⇒ 不可确认。
+            //    ⛔ 判 FAILED 会把"钱可能已退"写成"未生效"；与 verifyRefundStatus 的同口径分支一致。
+            if (refundStatus == 0L) {
+                return new Result(INCONCLUSIVE, rs);
+            }
             return new Result(refundStatus == 1L && couponOk ? VERIFIED : FAILED, rs);
         } catch (Exception ex) {
             return new Result(INCONCLUSIVE, rs);

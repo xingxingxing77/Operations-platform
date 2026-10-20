@@ -569,16 +569,30 @@ class OpsRepairVerifierTest {
         assertEquals(2, r.readings.size());
     }
 
-    /** V1 承重：通道明确失败（2）/ 未知（0）⇒ FAILED —— 成功只许一次。 */
+    /** V1 承重：通道明确失败（2）⇒ FAILED —— 成功只许一次。 */
     @Test
-    void executeRefundFailsWhenRefundNotSuccess() {
+    void executeRefundFailsWhenChannelExplicitlyFailed() {
         Fake a = new Fake();
         a.refundExec.put("refund_status", 2L);
-        assertEquals("fail", passOf(runExecuteRefund(a), "V1"));
+        OpsRepairVerifier.Result r = runExecuteRefund(a);
+        assertEquals("fail", passOf(r, "V1"));
+        assertEquals(OpsRepairVerifier.FAILED, r.conclusion);
+    }
 
+    /**
+     * 🔴 R0-B01：`refund_status=0`（unknown / 尚未落账）⇒ **INCONCLUSIVE**，⛔ 不是 FAILED。
+     *
+     * <p>理由：执行口可能已提交而响应丢失（网关转 RECOVERING 后会再来），此刻读到的 0 只说明
+     * 「还没看到结果」，不是「退款失败」。把它判 FAILED 会把"钱可能已退"写成"未生效"。
+     * 与 `reconcile_refund_status` 的同口径分支（`verifyRefundStatus`）逐字一致。
+     */
+    @Test
+    void executeRefundInconclusiveWhenRefundStatusUnknown() {
         Fake b = new Fake();
         b.refundExec.put("refund_status", 0L);
-        assertEquals(OpsRepairVerifier.FAILED, runExecuteRefund(b).conclusion);
+        OpsRepairVerifier.Result r = runExecuteRefund(b);
+        assertEquals("fail", passOf(r, "V1"));
+        assertEquals(OpsRepairVerifier.INCONCLUSIVE, r.conclusion);
     }
 
     /** V2 承重：退款成功但券还挂着（未回退 1 枚）⇒ FAILED —— "钱退了券没退"不许被验证器放行。 */
