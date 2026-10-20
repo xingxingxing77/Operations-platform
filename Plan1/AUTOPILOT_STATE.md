@@ -34,6 +34,14 @@
 
 ## 3. 最近完成的工作
 
+### MO-F8｜前端仓 F-2/F-3/F-4 三件收口（用户令「按推荐做」）— 状态 **✅ DONE**（2026-10-20 19:4x，跨仓三笔：抢锁 `30c6f90` → 原子件 `330ab94` → 放锁 `bcf579f`）
+
+- **F-2**：`getAiTicketAPI` 补 timeout 10s（与 `apis/workflow.ts` 同端点同档；此前吃全局 5000 会前端先掐）。判据 `ops-ai-ticket-timeout-parity.spec` 2 格（真发 config 断言 + 两调用方逐字相等）。
+- **F-3**：`OPS_AI_TIMEOUT_MS` 60s→**160s**（网关 `50bcc5fa` 已把 `/mall-ai/**` response-timeout 60000→150000；实测真链路 SSE 63.5s 越过旧上限 ⇒ 客户端必须 > 服务端，先例口径 comment.ts:95 = 服务端时长+余量）。`workflow-api.spec` 4 格随翻。
+- **F-4**：`groupIndexes.ts` 新增 `activeMenuOf`（`/ops/detail/*` ⇒ `/ops/incidents` **高亮父级**，⛔ 发明菜单项）+ Sidebar `:default-active` 接线。**F-5 经核已修**（MO-F5fix `5da6ec2` 渲染集参数）——审查件的"待拍"清单滞后。
+- **门禁**（全带 `CODEBUDDY_SAFE_DELETE_ENABLED=0`）：vue-tsc rc0 / vitest **98 文件 1214 格**（+3）/ node --test 131/0/2 同值 / build rc0 / audit PASS `cssBytes 393793` 零漂移 / eslint 点名 rc0。变异三刀：F-3 常量退 60s 恰红 4 / F-2 摘 timeout 恰红 2 / F-4 映射摘除恰红 1，还原 sha 全等。跨仓纪律照旧（抢锁→原子件→放锁，产物先提交才放锁）。
+- ⬜ **新主线至此只剩**：R9 推送（你执行；dev ahead 34 + 前端仓 ahead）、R10 环境缺陷两则（你/运维）。前端"待拍"清单清零。
+
 ### MO-WRAP-W1~W4｜注册表 false 6 条收口（用户令「持续完成 W1 到 W4」）— 状态 **✅ DONE**（2026-10-20 10:4x~12:1x，四批四提交）
 
 **六条 false 的终态清单**（收口后注册表 20 条 = true 16 / false 4）：
