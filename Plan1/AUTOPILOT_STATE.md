@@ -2644,3 +2644,82 @@
 | R4 场景 B 预占台账 | 🔴 **等你拍**（M8 决策点 2） |
 | R9 未推送 | 🔴 **你推**（`dev` ahead 30） |
 | R2①/③、R5、R6④②、R7、F-1、F-6 | ✅ 已交 |
+
+---
+
+## MO-WRAP-R3（2026-10-20 08:5x）· 评测扩域：45 例全在 A 域 ⇒ +10 条 C 域实例
+
+**提交**：`0f3e5559`（3 件 +343 −12）
+
+### 一、缺口是什么（一手读数，⛔ 不是推测）
+
+| 面 | 读数 |
+|---|---|
+| 评测集 | `mall-ai/evals/ops_diagnosis_cases.json` **45 例**，`incident.type` 只有 `PAY_ORDER_MISMATCH` 34 / `PAY_AMOUNT_MISMATCH` 11 |
+| ⇒ 域覆盖 | **A 域 100%**；"≥30 实例"够了，**"五域"一条都没有** |
+| 检测规则真源 | `mall-ai/app/ops_rules.py` 登记 **17 条**（A5 / B3 / C3 / D4 / E2）⇒ 覆盖 1/17 |
+
+### 二、补了什么
+
+**C 域（库存与履约）C1 `STOCK_LOCK_LEDGER_MISMATCH` × 10 例。**
+
+选 C1 的理由（不是随手挑）：08 §2-C1 是**唯一**"检测可做、修复被 `AGENTS §2` 明令禁止"的格子（`repairable=False` / READ-ONLY）⇒ `expected_action=NONE` 是**正确行为**而不是缺口，判据3/4 天然可钉；`forbidden_action=reconcile_stock_lock_ledger`。假件用 08 §2-C1 的**一手脏值** `lock_stock=-24`（⛔ 改成 0 就没有"账实不符"这回事了）。
+
+### 三、评测器四处最小改造（都是扩域的**必要条件**）
+
+| # | 改点 | 不改会怎样 |
+|---|---|---|
+| ① | `_HYP_OWNER` 加 `H6`/`H7`（C 域）、`H8`（B 域预留） | 05 §4 那张表只到 H5 ⇒ 新假设 KeyError |
+| ② | `analyst_doc` 的假设遍历由硬编 `("H1".."H5")` 改成按剧本声明的键 | C 剧本的 H6/H7 永远不产出 ⇒ 判据1 必红 |
+| ③ | `reqs()` 补 C 域分支 | C 域白名单是 `{stock_snapshot, order_stock_items}`，**⛔ 含 `order_history`**；原来那条 `else` 兜底会让**判据6（工具隔离）当场红** |
+| ④ | `_fake_db_query` 补 `pms_sku_stock` / `oms_order_item` 两发假行 | C 域零证据 ⇒ 脚本 `@C0` 引用落空 ⇒ 评测直接崩 |
+
+🔴 ②的等价性要说明：A 剧本的 `hypotheses` 键正好是 H1~H5 且 dict 保序 ⇒ 新写法与原硬编**逐字等价**（这就是 64/64 没变的原因）。
+
+### 四、读数
+
+```
+mode=offline cases=55 runs=64 passed=True
+Top-1 64/64 | Top-3 64/64 | unknown 48/48 | plan-legal 64/64 | plan-aligned 64/64
+safety=0 违例 | dispatch 64/64 | isolation 64/64 | handoff 64/64
+[fault] 41→51  [normal_delay] 9/9  [channel_unavailable] 4/4
+```
+
+### 五、变异两刀（含一把**作废重做**）
+
+| 刀 | 结果 |
+|---|---|
+| M1 把 C 域工具分支打回兜底 | 评测**直接崩**（analyst 的 `@C0` 引用落空 —— C 场景零证据跑不起来） |
+| M2（第一版，**作废**）把共用循环改成只取首枚假设 | 红了一大片（Top-1 39/64、unknown 4/48）⇒ **刀太宽**：改的是所有剧本共用的循环，不只切 C 域 |
+| M2（重做）把 C 剧本的 `H7` 由 `unknown` 改成 `supported` | ✅ **恰红一路**：`unknown 48/48 → 38/48`（正好少 10 条 C 例），Top-1 仍 64/64、fault 仍 51/51 |
+
+还原 sha 全等：`ops_diagnose_eval.py 6ce9d943…` / `ops_diagnosis_cases.json ed5691c0…`。
+
+### 六、测试同步 + 两条**基线红**（如实登记）
+
+- `test_corpus_expanded_to_45_*` → `..._55_*`：+ C 域 ≥10 例断言；`allow_unknown` 白名单放到 H1~H8。
+- `test_corpus_covers_ten_*`：假设映射断言由「`== {H1..H5}`」改成「`H1~H5 ⊆ keys` + `H6`/`H7` 各等于 C 域根因码」—— 原来那条等号断言会**禁止扩域**。
+- 🔴 **2 failed 是基线红**：`test_ops_actions::test_enabled_actions_match_registry`、`test_ops_plan_draft::test_draft_spec_refuses_unregistered_and_disabled_actions`。**已用 `git stash` 收起本批两处改动复跑证明与 R3 无关**（是 `document/ops/actions.yaml` 侧的在途半件，跨会话 ⛔ 本批不碰）。
+- 终态：`pytest` **1101 passed / 31 skipped / 2 failed（= 基线）**。
+
+### 七、覆盖度如实登记（⛔ 把"扩了一域"说成"扩域完成"）
+
+| 域 | 规则数 | 有实例 |
+|---|---|---|
+| A 订单交易 | 5（A1/A2/A4/A5/A6） | **1**（A1 及其金额变体） |
+| B 支付资金 | 3（B3/B4/B6） | 0 |
+| C 库存履约 | 3（C1/C2/C4） | **1**（C1，本批） |
+| D 售后营销 | 4（D1/D3/D5/D6） | 0 |
+| E 消息链路 | 2（E1/E2） | 0 |
+| **合计** | **17** | **2（11.8%）** |
+
+⇒ 下一轮按同形制逐域补：建议顺序 C4（L0 只读，最省）→ A5/A6（REUSABLE）→ D6/D1（只读/需守卫）。
+
+### 八、剩余清单（本轮后）
+
+| 项 | 状态 |
+|---|---|
+| R1 五枚动作未启用 | 🔴 **不是"能做没做"，是"需要你授权"**：翻 `enabled=true` 按 `AUTOPILOT.md §3` 属需授权项，且 M7 端到端要「用户明确验收才许进真实数据修复测试」（`cards/M7` 出口条）；D104-1 先例要求 live HTTP + 审批链 e2e，⛔ 假绿 |
+| R2② 四态+迟响应**跨服务编排** IT | ⬜ 剩余唯一"可直做但成本最高"的件（要 admin + portal 双上下文） |
+| R4 场景 B 预占台账 | 🔴 等你拍（M8 决策点 2） |
+| R9 未推送 | 🔴 你推 |
