@@ -2596,3 +2596,51 @@
 | ② 计划列表缺 `created_by` | ✅ **成立，待修** | 表有 `created_by VARCHAR(32) NOT NULL DEFAULT 'agent'`（`upgrade-ops-tables.sql:120`），但 `OpsRepairPlanController.java:167` 的列表 SELECT **未取该列**（取的是 `approved_by` / `create_time`）⇒ 前端 `src/apis/ops.ts:520-524` 只能念"发起人未回传"（那一层归一是 MO-F4n 真机证过后的兜底，**不是**缺陷） |
 
 ⇒ 下一批 = 列表 SELECT 补 `p.created_by` + 一条判据（**前端不用动**，归一层已就位）。
+
+---
+
+## MO-WRAP-R6d/R2（2026-10-20 08:1x~08:4x）· 三批落地：R6④② 修 + R2① 缺口闸 + R2③ 五组汇总
+
+**门禁终态**：`mvn -o test` 全仓 **133 类 / 670 格 / 0 失败 0 错误**（起点 661 ⇒ 三轮各 +3）。
+
+### 一、R6④② ✅ `fca56a98` —— 计划列表补 `created_by`
+
+| 面 | 读数 |
+|---|---|
+| 缺陷 | 真源表**一直有** `created_by`（`upgrade-ops-tables.sql:120`），投影 `PlanSummary` 也声明了（`ops-api.yaml:253`），**唯独列表 SELECT 没取** ⇒ 前端只能念"发起人未回传" |
+| 修 | `OpsRepairPlanController` 列表 SELECT 加 `p.created_by`（+6 行批注写清"⛔ 别顺手写成 created_at"） |
+| 前端 | **零改动** —— 归一函数 `src/apis/ops.ts:1060` 直接读该键，接上即生效 |
+| 判据 | `OpsRepairPlanListFieldParityTest` 3 格：①投影声明了就得回传（未回必须登记 `NOT_SHIPPED` 并写理由）②本字段必取 ③**白名单自净**（已回却还挂着 ⇒ 红） |
+| 三发制 | 首红 2 格；变异 M1 摘列 ⇒ 恰红 2（格1/格2）、格3 不动；变异 M2 把 `created_by` 塞进白名单 ⇒ 恰红 1（格3）；还原 sha `55b05930…` / `7e8b7cc7…` 全等 |
+| 🔴 教训 | **首版判据自身有 bug**：锚点 `FROM ops_repair_plan p` 同时命中同接口的分页 COUNT（位置更靠前）⇒ 抓到 `SELECT COUNT(*)`、红得不对。改成"锚点 + 调用者 `jdbcQuery(` 才认"（count 走 `jdbcScalar(`）后列清单才正确。**判据要自证它读的是对的那段** |
+
+### 二、R2① ✅ `0a3aabca` —— portal 连库账号缺口闸
+
+| 面 | 读数（⛔ 未改任何配置，P3 明令） |
+|---|---|
+| 仓内基线 | `mall-portal/src/main/resources/application.yml:36` = `username: root` |
+| Nacos 侧 | `DEFAULT_GROUP/mall-portal-dev.yaml:4` 也是 `root`（留档 `.qoder-tmp/nacos-restore/…`；⚠️ 临时目录⛔当长期依据） |
+| 结论 | **portal 用 root 连库 ⇒ 数据库侧最小权限对 portal 不成立**（不是"旁证不足"，是**已确认不成立**） |
+| 正交声明 | `OpsAccountGuardIT` 那 9 格证的是 `ops_reader/ops_writer/ops_writer_admin` 三账号负向 ⇒ ⛔ 拿它当"权限绕过已封"的证据 |
+| 闸 | `OpsPortalDatasourceAccountTest` 3 格：钉现值 + 账实一致（缺口关了就必须红，逼着翻 🟡→✅ 并补活体）+ 检查 dev/prod 档没有覆盖（防空转） |
+| 变异 | `username` 临时改成 `mall_portal_app_m1` ⇒ 恰红 2 格；还原 sha `f2dd5002…` 全等、git status 零改动 |
+| 🟡 翻 ✅ 三条件 | ①两侧都不是 root ②`OpsAccountGuardIT` 补一格"该账号直写 `oms_order` 被拒 1143"③portal 既有写路径全绿 |
+
+### 三、R2③ ✅ `15eff127` —— 五组硬门逐组汇总
+
+- **「五组」定界**：`09 §1` B6 列六项，**评测**的判据是七判据、交付物是 evals JSON ⇒ 单列 R3；五组 = 剩下五项（失败注入／并发重复／权限绕过／审计／四态迟响应）。⛔ 把评测塞进五组凑数。
+- 表落 **`Plan1/10-B6五组硬门汇总.md`**：五组 × 依据（8.13 条号）× **9 枚承重类**（去重）/ 100 格下限 × 8.13 十条逐条映射；单列一节「本表不证明什么」。
+- 闸 `OpsAcceptanceGroupsLedgerTest` 3 格：承重类还在 / 格数不少于下限（只拦删）/ **8.13 十条被五组全覆盖 + 组数恰为 5**。
+- 首绿 3/3；变异 M1（下限 45→46）恰红 1；变异 M2（组⑤依据 `{3,4,5,10}`→`{3}`）恰红 1；还原 sha `3b948dc8…` 全等。
+- 🔴 **顺带纠一个漂**：台账原记 `OpsRoutineBehaviorIT` **41 格**，现值 **45**（+4）；`OpsAccountGuardIT` 记 7、现值 **9**。⇒ "一个总数"不能当验收依据，这组漂就是证据。
+
+### 四、剩余清单（本轮后）
+
+| 项 | 状态 |
+|---|---|
+| R1 五枚动作未启用 | ⬜ 待做（每枚一批，走 A-4 八步 + live HTTP + 审批链 e2e） |
+| R2② 四态+迟响应**跨服务编排** IT | ⬜ 待做（要 admin + portal 双上下文，成本最高） |
+| R3 评测只覆盖场景 A | ⬜ 待做（45 例全 A；B/C 零实例；真模型档 0/8） |
+| R4 场景 B 预占台账 | 🔴 **等你拍**（M8 决策点 2） |
+| R9 未推送 | 🔴 **你推**（`dev` ahead 30） |
+| R2①/③、R5、R6④②、R7、F-1、F-6 | ✅ 已交 |
