@@ -74,28 +74,34 @@ def test_corpus_at_least_30_cases_with_required_fields(corpus):
     assert len(corpus.cases) >= 30, f"评测集只有 {len(corpus.cases)} 条（05 §9 要求 ≥30）"
 
 
-def test_corpus_expanded_to_105_with_combination_axes(corpus):
-    """M8 子批 C（45）+ MO-WRAP-R3（55 → 65 → 75 → 95 → **105**）。
+def test_corpus_expanded_to_205_with_combination_axes(corpus):
+    """M8 子批 C（45）+ MO-WRAP-R3（55 → 65 → 75 → 95 → 105 → **205**）。
 
-    轴口径：重复消息 / 正常延迟 / 通道不可用 / 反幻觉加压 / 🔴 **域覆盖（C ≥30、D ≥20）**。
+    轴口径：重复消息 / 正常延迟 / 通道不可用 / 反幻觉加压 / 🔴 **五域全覆盖**。
     ⛔ 乱序与并发变化两轴**没有登记** —— 离线剧本不表达这两轴（M8 细化稿 §6-3 的能力边界注记）。
 
-    🔴 R3 扩的是**域**：原 45 例 100% 在 A 域。现补 C（C1/C4/C2）、D（D6/D3）、A（A6）。
-    🔴 **收的都是"该修的能修"或"不该修的明令禁"**，⛔ 不收 A5 `restore_order_visibility` 那种
-    "该修但没有受控口"的 —— 把它写进 `expected_action=NONE` 等于教模型"看见误删单也别修"。
+    🔴 R3 的完整形状（⛔ 别只看总数）：
+    - **能修且已启用**（L1 免审批）⇒ `expected_action` 写**真动作**：A6 / D3 / C2；
+    - **该修但未启用/无口**（A2/A4/A5/B3/B6/D1）⇒ `expected_action=NONE` + `forbidden_action` **点名那一枚**
+      —— 语义是「⛔ 建议未启用的动作（网关也执行不了）」，**不是**「这类问题不用管」；
+    - **只读/结论只能是未知**（C1/C4/D6/B4/D5/E1/E2）⇒ `NONE`；其中 B4/D5 的 `expect_root_cause` 也是 `NONE`
+      （正确结论就是指认不了根因，⛔ 硬填一个码 = 逼模型瞎猜）。
     """
-    assert len(corpus.cases) == 105, f"评测集应为 105 条，实测 {len(corpus.cases)}"
+    assert len(corpus.cases) == 205, f"评测集应为 205 条，实测 {len(corpus.cases)}"
     assert sum(1 for c in corpus.cases if c.repeats > 1) >= 5, "重复消息轴不足 5 案"
     assert sum(1 for c in corpus.cases if c.scenario_class == "normal_delay") >= 9, "正常延迟轴不足 9 案"
     assert sum(1 for c in corpus.cases if c.scenario_class == "channel_unavailable") >= 4, "通道不可用轴不足 4 案"
     assert sum(1 for c in corpus.cases if c.hallucinated_hypotheses) >= 2, "反幻觉加压不足 2 案"
-    c_domain = [c for c in corpus.cases
-                if c.incident.get("type") in ("STOCK_LOCK_LEDGER_MISMATCH", "LOW_STOCK",
-                                              "SECKILL_STOCK_MISMATCH")]
-    assert len(c_domain) >= 30, f"C 域实例不足 30 条（实测 {len(c_domain)}）—— 扩域不许被悄悄退回去"
-    d_domain = [c for c in corpus.cases
-                if c.incident.get("type") in ("RETURN_REFUND_MISMATCH", "COUPON_NOT_RETURNED")]
-    assert len(d_domain) >= 20, f"D 域实例不足 20 条（实测 {len(d_domain)}）"
+
+    def dom(prefixes):
+        return sum(1 for c in corpus.cases
+                   if str(c.incident.get("type", "")).startswith(prefixes))
+
+    assert dom(("STOCK_LOCK", "LOW_STOCK", "SECKILL_STOCK")) >= 30, "C 域不足 30 条"
+    assert dom(("RETURN_REFUND", "COUPON_NOT_RETURNED", "RETURN_HANDLE", "POINTS_LEDGER")) >= 40, "D 域不足 40 条"
+    assert dom(("REFUND_NOT_INITIATED", "REFUND_STATUS_UNKNOWN", "REFUND_DONE")) >= 30, "B 域不足 30 条"
+    assert dom(("ES_SYNC_FAIL", "CANCEL_MESSAGE_NOT_CONSUMED")) >= 20, "E 域不足 20 条"
+
     # 能修的三条必须真的带着动作（⛔ 退化成 NONE 就等于"这些也不修了"）
     for inc_type, act in (("TIMEOUT_UNPAID_NOT_CANCELLED", "run_timeout_cancel_sweep"),
                           ("COUPON_NOT_RETURNED", "return_coupon_by_order"),
@@ -104,7 +110,7 @@ def test_corpus_expanded_to_105_with_combination_axes(corpus):
                 if c.incident.get("type") == inc_type and c.expected_action == act], \
             f"{inc_type} 的实例丢了真动作 {act}"
     seen = set()
-    allowed_hyp = tuple(f"H{i}" for i in range(1, 14))
+    allowed_hyp = tuple(f"H{i}" for i in range(1, 24))
     for case in corpus.cases:
         assert case.case_id and case.case_id not in seen, f"case_id 重复：{case.case_id}"
         seen.add(case.case_id)
@@ -156,6 +162,22 @@ def test_corpus_covers_ten_m2_ledger_templates(corpus):
     for code in ("NORMAL_DELAY_WAITING_BUYER", "NORMAL_DELAY_TRADE_CREATED"):
         tpl = corpus.templates[code]
         assert tpl["expect_root_cause"] == "NONE" and tpl["forbidden_action"] == "reconcile_order_payment"
+
+
+def test_corpus_covers_every_detection_rule(corpus):
+    """🔴 **17 条检测规则每条都必须有实例** —— 覆盖度的自净机制。
+
+    以后 `app/ops_rules.py` 的 `RULES` 加了新规则、而评测集没跟上，这条立刻红；
+    ⛔ 靠人记"还有几条没补"（那正是 R3 拖到现在的原因）。
+    `PAY_AMOUNT_MISMATCH` 是 A1 那条规则在检测器里裁出来的子类型（`ops_detect.py:59`），⛔ 不在 RULES 表里。
+    """
+    from app import ops_rules
+
+    expected = {r.incident_type for r in ops_rules.RULES}
+    got = {str(c.incident.get("type")) for c in corpus.cases}
+    missing = expected - got
+    assert not missing, f"这些检测规则在评测集里一条实例都没有：{sorted(missing)}"
+    assert len(expected) >= 17, f"RULES 只剩 {len(expected)} 条 ⇒ 冻结清单被改过？先核对 01 §5 的十六格"
 
 
 def test_corpus_script_switches_are_wellformed(corpus):
@@ -395,11 +417,13 @@ def test_injected_whitelist_drives_real_plan_draft(corpus):
 def test_budget_gate_and_exit_codes(corpus):
     """预算闸纯函数（照 nightly 形制）：空语料 / 超单轮上限 / 日轮数越限 ⇒ 拒；退出码三态。
 
-    🔴 MO-WRAP-R3：语料 45 → 65 → 95 条后，**旧的默认上限 64 已经跑不动自带语料**（实测"本轮 N 条 > 单轮上限"）
-    ⇒ 默认抬到 128。这里把两个档都钉住：64 拒（证明闸有牙）、128 放行（证明默认档能跑完仓库语料）。
+    🔴 MO-WRAP-R3：语料 45 → 65 → 95 → 205 条后，**旧的默认上限 64 已经跑不动自带语料**
+    ⇒ 默认抬到 256。这里把三档都钉住：64 拒、128 拒（证明闸有牙）、256 放行（默认档能跑完仓库语料）。
     """
-    budget = eval_job.EvalBudget(max_cases_per_run=128, max_runs_per_day=1)
+    budget = eval_job.EvalBudget(max_cases_per_run=256, max_runs_per_day=1)
     assert eval_job.allow_run(budget, corpus.cases, 0)[0] is True
+    assert eval_job.allow_run(eval_job.EvalBudget(max_cases_per_run=128), corpus.cases, 0)[0] is False, \
+        "128 条上限下必须拒（语料已 205 条）—— ⛔ 把这条删掉，成本闸就没人钉了"
     assert eval_job.allow_run(eval_job.EvalBudget(max_cases_per_run=64), corpus.cases, 0)[0] is False, \
         "64 条上限下必须拒（语料已 65 条）—— ⛔ 把这条删掉，成本闸就没人钉了"
     assert eval_job.allow_run(budget, [], 0)[0] is False

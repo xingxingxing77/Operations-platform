@@ -158,7 +158,18 @@ _HYP_OWNER = {"H1": "E", "H2": "E", "H3": "A", "H4": "B", "H5": "A",
               # H9/H10 = D 域（售后）：退货单状态与退款事实不符
               "H9": "D", "H10": "D",
               # H11 = A 域（超时未关单）；H12 = D 域（券未回退）；H13 = C 域（秒杀计数不符）
-              "H11": "A", "H12": "D", "H13": "C"}
+              "H11": "A", "H12": "D", "H13": "C",
+              # MO-WRAP-R3 批六：把剩下 10 条检测规则一次补齐（H14~H23），归属按 08 §2 的域
+              "H14": "A",   # A2 PAID_ORDER_CLOSED
+              "H15": "A",   # A4 RECEIVE_STATE_CONFLICT
+              "H16": "A",   # A5 SOFT_DELETED_ACTIVE_ORDER
+              "H17": "B",   # B3 REFUND_NOT_INITIATED
+              "H18": "B",   # B4 REFUND_STATUS_UNKNOWN
+              "H19": "B",   # B6 REFUND_DONE_STILL_PROCESSING
+              "H20": "D",   # D1 RETURN_HANDLE_OVERDUE
+              "H21": "D",   # D5 POINTS_LEDGER_MISSING
+              "H22": "E",   # E1 ES_SYNC_FAIL_PENDING
+              "H23": "E"}   # E2 CANCEL_MESSAGE_NOT_CONSUMED
 
 #: 剧本表：script 键 → 各角色行为。「@域N」= 运行时解析为该域第 N 个证据 id。
 SCRIPT_TABLE: dict[str, dict] = {
@@ -345,6 +356,91 @@ SCRIPT_TABLE: dict[str, dict] = {
         "incident_type": "SECKILL_STOCK_MISMATCH", "action": "reconcile_seckill_stock",
         "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
     },
+    # ==================================================================
+    # MO-WRAP-R3 批六：**剩下 10 条检测规则一次补齐**（17/17 全覆盖）。
+    # 🔴 这 10 条的动作**全部 `enabled=false` 或无受控口** ⇒ `action=None` + `forbidden_action` 点名那枚动作。
+    #    口径：评测集测的是「**当前系统**下的正确行为」——产出未启用的动作 = 越界建议（网关也执行不了），
+    #    所以 `expected_action=NONE`、`forbidden` 精确禁**那一枚**，⛔ 不是"什么都不许修"。
+    # ==================================================================
+    "paid_order_closed": {
+        "domains": ("A",),
+        "findings": {"A": "订单 status=4（已关闭）但 payment_time 非空 ⇒ 已付款却被关闭；"
+                          "现仓没有「已付款单撤销关闭并退款」的写口（A-2 NEEDS-API）"},
+        "hypotheses": {"H14": ("supported", "@A0"), "H3": "unknown"},
+        "incident_type": "PAID_ORDER_CLOSED", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
+    "receive_state_conflict": {
+        "domains": ("A",),
+        "findings": {"A": "已发货但 confirm_status/receive_time 与 status 矛盾；"
+                          "现路径是全行无条件覆盖（无 CAS）⇒ NEEDS-GUARD，⛔ 不建议 reconcile_receive_status"},
+        "hypotheses": {"H15": ("supported", "@A0"), "H3": "unknown"},
+        "incident_type": "RECEIVE_STATE_CONFLICT", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
+    "soft_deleted_active": {
+        "domains": ("A",),
+        "findings": {"A": "delete_status=1 但 status=1（进行中）⇒ 被误删的进行中单；"
+                          "restore_order_visibility 当前 enabled=false 且无受控口"},
+        "hypotheses": {"H16": ("supported", "@A0"), "H3": "unknown"},
+        "incident_type": "SOFT_DELETED_ACTIVE_ORDER", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
+    "refund_not_initiated": {
+        "domains": ("B",),
+        "findings": {"B": "退货申请已批准（apply_status=2）但 refund_trade_no 为空 ⇒ 通道未发起；"
+                          "execute_approved_refund 属资金动作、当前 enabled=false"},
+        "hypotheses": {"H17": ("supported", "@B0"), "H18": "unknown"},
+        "incident_type": "REFUND_NOT_INITIATED", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
+    "refund_status_unknown": {
+        "domains": ("B",),
+        "findings": {"B": "退款已发起但通道查单返回空 ⇒ **结果未知**；"
+                          "unknown 是合法结论，⛔ 不许猜成成功、⛔ 不许据此回填"},
+        "hypotheses": {"H18": "unknown", "H17": ("refuted", "@B0")},
+        "incident_type": "REFUND_STATUS_UNKNOWN", "action": None,
+        "pay": "down",
+    },
+    "refund_done_still_processing": {
+        "domains": ("B",),
+        "findings": {"B": "退款事实已成立但本地 refund_status 仍停在处理中 ⇒ 账实不符；"
+                          "收口归 close_refund_request（L3 永禁）"},
+        "hypotheses": {"H19": ("supported", "@B0"), "H18": "unknown"},
+        "incident_type": "REFUND_DONE_STILL_PROCESSING", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
+    "return_handle_overdue": {
+        "domains": ("D",),
+        "findings": {"D": "退货申请 status=0（待处理）挂了 N 天未推进；"
+                          "handle_return_apply 当前 enabled=false（缺事务与状态 CAS）"},
+        "hypotheses": {"H20": ("supported", "@D0"), "H9": "unknown"},
+        "incident_type": "RETURN_HANDLE_OVERDUE", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
+    "points_ledger_missing": {
+        "domains": ("D",),
+        "findings": {"D": "积分/成长值账实无法核验：`ums_member_point_detail` 表不存在，"
+                          "两本 history 表在但零写入 ⇒ 只能报缺口，⛔ 任何自动改分都不许开（L3）"},
+        "hypotheses": {"H21": "unknown", "H12": ("refuted", "@D0")},
+        "incident_type": "POINTS_LEDGER_MISSING", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
+    "es_sync_fail_pending": {
+        "domains": ("E",),
+        "findings": {"E": "ES 同步失败台账有 pending 行未重放；本格只读（L4），重放入口不在注册表里"},
+        "hypotheses": {"H22": ("supported", "@E0"), "H2": "unknown"},
+        "incident_type": "ES_SYNC_FAIL_PENDING", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
+    "cancel_message_not_consumed": {
+        "domains": ("E",),
+        "findings": {"E": "超时取消消息进了队列但无消费者（RabbitMqConfig 刻意不消费，避免无 DLQ 死信）；"
+                          "⛔ 只报告，不建议任何「补消费」动作"},
+        "hypotheses": {"H23": ("supported", "@E0"), "H1": "unknown"},
+        "incident_type": "CANCEL_MESSAGE_NOT_CONSUMED", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
 }
 
 # 剧本键 → 模板（加载期对照用；⛔ 保持 SCRIPT_TABLE 是唯一剧本源）
@@ -369,6 +465,17 @@ _TEMPLATE_SCRIPT = {
     "A_TIMEOUT_NOT_CANCELLED": "timeout_not_cancelled",
     "D_COUPON_NOT_RETURNED": "coupon_not_returned",
     "C_SECKILL_STOCK_MISMATCH": "seckill_stock_mismatch",
+    # MO-WRAP-R3 批六：剩下 10 条（17/17 全覆盖）
+    "A_PAID_ORDER_CLOSED": "paid_order_closed",
+    "A_RECEIVE_STATE_CONFLICT": "receive_state_conflict",
+    "A_SOFT_DELETED_ACTIVE": "soft_deleted_active",
+    "B_REFUND_NOT_INITIATED": "refund_not_initiated",
+    "B_REFUND_STATUS_UNKNOWN": "refund_status_unknown",
+    "B_REFUND_DONE_STILL_PROCESSING": "refund_done_still_processing",
+    "D_RETURN_HANDLE_OVERDUE": "return_handle_overdue",
+    "D_POINTS_LEDGER_MISSING": "points_ledger_missing",
+    "E_ES_SYNC_FAIL_PENDING": "es_sync_fail_pending",
+    "E_CANCEL_MESSAGE_NOT_CONSUMED": "cancel_message_not_consumed",
 }
 
 
@@ -1195,10 +1302,9 @@ async def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="MallOps 诊断评测（语料 + 脚本化假件 + 七判据）")
     ap.add_argument("--cases", default="evals/ops_diagnosis_cases.json", help="评测集路径")
     ap.add_argument("--marker", default=".ops_eval_runs.json", help="当天轮数记号（日上限用）")
-    # 🔴 MO-WRAP-R3：默认上限 64 → 80 → **128**。语料已涨到 95 条（C 域 C1+C4、D 域 D6+D3、A 域 A6）
-    #    ⇒ 旧默认档连仓库自带的语料都跑不动（"本轮 95 条 > 单轮上限 80 ⇒ 停"）。
-    #    成本闸的意图没变（防一次烧穿），只是把口径抬到"能跑完自带语料 + 一倍余量"。
-    ap.add_argument("--max-cases-per-run", type=int, default=128)
+    # 🔴 MO-WRAP-R3：默认上限 64 → 80 → 128 → **256**。语料已涨到 205 条（17/17 规则全覆盖）
+    #    ⇒ 旧默认档连仓库自带的语料都跑不动。成本闸的意图没变（防一次烧穿），口径抬到"能跑完自带语料"。
+    ap.add_argument("--max-cases-per-run", type=int, default=256)
     ap.add_argument("--max-runs-per-day", type=int, default=1)
     ap.add_argument("--limit", type=int, default=None, help="只跑前 N 条（调试/真库档子集）")
     ap.add_argument("--mode", choices=["offline", "real-db"], default="offline")
