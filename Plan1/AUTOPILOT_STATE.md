@@ -2723,3 +2723,54 @@ safety=0 违例 | dispatch 64/64 | isolation 64/64 | handoff 64/64
 | R2② 四态+迟响应**跨服务编排** IT | ⬜ 剩余唯一"可直做但成本最高"的件（要 admin + portal 双上下文） |
 | R4 场景 B 预占台账 | 🔴 等你拍（M8 决策点 2） |
 | R9 未推送 | 🔴 你推 |
+
+---
+
+## MO-WRAP-R2②（2026-10-20 09:0x）· 「跨服务编排 IT」的**结构约束**与可交付的最强形态
+
+### 一、先纠一条清单口径：它不是"排期问题"
+
+`FINAL_WRAPUP_PROMPT` 原写「四态+迟响应缺一条**跨服务编排 IT**」。逐处核过之后要更正：
+
+> 🔴 **仓里做不出"同一个测试里真跨两个服务"的 IT。** Maven 模块隔离 —— `mall-admin` 不依赖 `mall-portal`、反之亦然，
+> 一个测试类的 classpath 里只有一侧的应用类。硬造的"跨服务 IT"只能把另一侧换成一枚桩 ⇒ 那就是"分侧证据"换了个名字。
+> ⇒ 这条**不是没做，是结构上做不成**。⛔ 再排期也是同一个结论。
+
+### 二、那能拿到的最强证据是什么：把链拆成四段，逐段钉死
+
+`OpsCrossServiceChainLedgerTest`（无容器，3 格）：
+
+| 段 | 谁做 | 证据格 |
+|---|---|---|
+| ① 响应丢失 ⇒ 进 RECOVERING | admin `OpsRepairGateway` | `OpsRepairGatewayIT.lostResponseEntersRecoveringAndRecoversWithoutSecondSideEffect` |
+| ② 恢复扫描领取过期 EXECUTING（**夺权 = fence 前进**），迟到者拿终态不回放 | admin | `OpsRepairGatewayIT.recoveryScanClaimsExpiredExecutingAndLateRequestReturnsTerminalState` |
+| ③ fence 不符 ⇒ **409 `EXECUTION_NOT_AUTHORIZED` 且订单/回执零变化** | portal `OpsReconcileServiceImpl` | `OpsReconcileIT.fenceMismatchIsNotAuthorized` |
+| ④ admin 真发 HTTP 打 portal 的 409 契约信封 ⇒ 解成 `ContractRejectionException`（⛔ 不是"响应丢失"） | 契约 | `PortalOpsClientFeignWiringIT.realHttp409BecomesContractRejection` |
+
+**外加编排之所以成立的那一条前提 —— 授权判据单点**：
+
+| 格 | 断言 |
+|---|---|
+| 2 正向 | `OpsReconcileServiceImpl` 里**真的** `CALL ops_lock_execution_auth`（DEFINER 过程，`FOR UPDATE` 锁执行行 + 五项核对） |
+| 2 负向 | `OpsRepairGateway`（admin）里**不许**出现该调用 —— 两套判据必然漂移，且 admin 那份拿不到 `FOR UPDATE` 的锁语义 |
+| 3 | 夺权（admin 写 fence）与校验（portal 核 fence）落在**同一张表** `ops_repair_execution` 上，否则"409"只是各自家的说法 |
+
+### 三、变异两刀（正负两个方向各一刀，都恰红 1 格）
+
+| 刀 | 结果 |
+|---|---|
+| M1 把 portal 的 `{call ops_lock_execution_auth` 改成 `{call ops_lock_exec_M1` | 恰红 1（格2 正向断言） |
+| 🔴 M1 第一版（改成 `ops_lock_execution_auth_M1`）**没红** —— 因为原串是新串的**前缀**，`contains` 仍为真。这是"变异刀自身选错"的教科书例子，已重做 | — |
+| M2 在 admin 的 `OpsRepairGateway` 加一行含该调用的常量 | 恰红 1（格2 负向断言） |
+
+还原 sha 全等：`OpsReconcileServiceImpl 8a028858…` / `OpsRepairGateway 2f5125c6…`；`git status` = 0 行。
+
+### 四、还要什么才算真闭环（⛔ 本闸不冒充）
+
+**D 档"真起"**：起 `mysql + redis + nacos + rabbitmq` + portal/admin 两个 JVM（🔴 本机须显式 `-Dserver.port=`）⇒
+跑「注入 → 检测 → 诊断 → 批准 → 执行 → 恢复夺权 → 迟到请求」全程，落 ops 表读数。
+这条**与 R1 同一道门槛**（要用户验收 + 授权），见本文件 `MO-M7e` 那节。
+
+### 五、门禁
+
+`mvn -o test` 全仓 **134 类 / 673 格 / 0 失败 0 错误**（670 + 3）。
