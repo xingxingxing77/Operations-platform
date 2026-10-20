@@ -34,6 +34,16 @@
 
 ## 3. 最近完成的工作
 
+### R7｜B-04 口径翻面：修好就算成功（用户 2026-10-21 追加）— 状态 **✅ DONE**（后端数值格 🟡 待 Docker）
+
+- **口径**：推翻 2026-10-20 的「他方完成不入成功分子」。**业务目标达成（验证通过）即算成功**，不论是谁完成的。
+- **后端**：`OpsDashboardController.repairAggregates` 的 `verified` 由 `SUM(status = 4 AND outcome_code = 'RECONCILED')` → **`SUM(status = 4)`**；`repair_success_rate` 分子同步。`already_paid_other` 仍单列，但成为 `verified` 的**子集**（⛔ 相加）。
+- **前端**：`isOpsOutcomeRepairSuccess` = `RECONCILED || ALREADY_PAID_OTHER`；执行页结论措辞随谓词（他方完成那行念「计入成功分子」）；`.vue` 不写契约枚举字面量（源码闸抓过一次，已改写成中文措辞）。
+- **契约**：`04 §A1` 聚合口径 + §A2 零行分类 + `ops-api.yaml` 两处描述，四处同值；原句留档。
+- **读数**：后端门禁 **725 不回退 / BUILD SUCCESS / 53.636 s**；前端六门全绿（vue-tsc rc0 / vitest 1230 / node --test 131-0-2 / build 15.45s / audit PASS `cssBytes 393793` 零漂移 / eslint rc0）。
+- **变异**：前端 M2（谓词退回只认 `RECONCILED`）⇒ `ops-executions` 恰红 2 格，还原后 60 格全绿。🟡 **后端 M1（SQL 退回旧式）未跑**：`OpsDashboardIT` 需容器，而 Docker 引擎两探皆失败（`docker version` 与 `DOCKER_API_VERSION=1.43` 均 `Internal Server Error`）⇒ 恢复后第一条命令写在 `Plan1/11` §R7。
+- **提交**：前端 `15c9bdc`（抢锁）+ `252ac27`（原子件）+ 放锁笔；后端 `OpsDashboardController` / `OpsDashboardIT` / `04` / `ops-api.yaml`。⛔ 未 push。
+
 ### R6｜Bug 审查批 R6：P3 台账与文档（B-14 / B-15 / C-01 / C-02）— 状态 **✅ DONE**（2026-10-21 00:1x，零 DDL）
 
 - **B-14（phase 文法）**：`async:0` / `async:{fence}` → `pending:0` / `pending:{fence}`；`enterRecovering` 的 1→3 `failure:{fence}` → `recovery:{fence}`（1→3 是进入恢复，不是失败判决）。文法扩为五值 `attempt | success | failure | recovery | pending`，四处同值：`03` §3.6、`upgrade-ops-tables.sql` 的 `event_key` 注释、`04` §16、`OpsRepairGateway` 类注释。
@@ -63,6 +73,8 @@
 - 🟡 **未验**：`OpsRepairGatewayIT` 组18 的两格 live 读数 —— Docker 引擎现读 `Internal Server Error`（非本会话所停，⛔ 不停/重启）；恢复后第一条命令见 `Plan1/11` §R4 状态行。⛔ 未 push。
 
 ### R3｜Bug 审查批 R3：P2 验证器正确性（B-04 / B-05 / B-06 / B-07）— 状态 **✅ DONE**（2026-10-20 23:1x，零 DDL）
+
+- 🔴 **2026-10-21 口径更新（R7）**：本节 B-04 的「他方完成不入成功分子」**已被用户推翻** ⇒ 现口径 = **修好就算成功**（`ALREADY_PAID_OTHER` 落 VERIFIED 且计入 `verified`；结果码仍单列）。以下原文留档，⛔ 当现行口径读。
 
 - **B-04（他方完成不入成功分子，用户令）**：portal 关单口 `IDEMPOTENT_SKIP ⇒ data.outcome_code=ALREADY_PAID_OTHER`；网关新增 `portalOutcomeOf()` 认「顶层 + `data.*`」两种信封形状（原只读顶层 ⇒ 该分支对 portal 真实回包是死代码）；`settle` 在验证通过 + 他方完成时落 `ALREADY_PAID_OTHER`（状态仍 VERIFIED/RESOLVED）；仪表盘 `verified` 改 `status=4 AND outcome_code='RECONCILED'`。
 - **B-05（V6 恒真）**：`auditCount ≥ 1` 恒成立（受理审计 `exec:{id}:attempt:0` 在验证前必写）⇒ 从 payment / returnCoupon / esReplay / timeoutSweep 四处摘出判定，只留读数 + 注记；seckill 的 V6 走动作自身审计表，保持为门槛。
@@ -2298,8 +2310,8 @@
 - 🔴 **更正（MO-M5e 2026-10-15 21:0x 补）**：本段③那句「口令从 `.qoder-tmp/m1b/pwd.txt` 注入」**指向不准** —— **现库**四枚 ops 账号口令的真实来源 = **`.qoder-tmp/m1d/ops-passwords.txt`**（M1d 执行段 04:31:57 现场生成，28 位；`m1b/pwd.txt` 是 M1b 临时容器工装、两文件四组值逐一不同，已哈希比对佐证）。凡对**现库**做真账号探针/演练，一律用 m1d 那份（MO-M5e 的 G-85 真人探针即用它一次通过）。
 
 ## 7. 下一项任务（可直接执行）
-- 🔴 **2026-10-21 00:1x（Bug 审查批 R6 已交）· R0~R6 全部收口 ⇒ 本 Bug 批无下一项**：19 条缺陷（P1×3 / P2×12 / P3×4）按 R0~R6 七批修完，门禁 **690 → 725**、前端 **1214 → 1230**（Batches R1/R5 跨仓）。🟡 **唯一遗留 = R4 的 B-11 live 读数**（`OpsRepairGatewayIT` 组18 两格，需 Docker；见下一条）。⚠️ **主链队列未动（如实记）**：本 Bug 批沿 R0~R4 的既有做法，进度只落在 `Plan1/11` 与本件，⛔ 未在 `plan/automation-queue.md` 的 `cursor` 打注记 —— 那份文件由主链持有（`mode: complete`、`baseline_gate 598` 是 10-14 的账面），改它会把另一条线的六把键一起带偏。后续若要继续：按 `Plan1/11` §7 的验收表逐条取真数，或回主链队列领下一批。
-- 🟡 **待环境恢复**：R4 的 B-11 live 判据（`OpsRepairGatewayIT` 组18 两格）需 Docker；引擎现读 `Internal Server Error`（非本会话所停）。恢复后第一条命令见 `Plan1/11` §R4 状态行。
+- 🔴 **2026-10-21 00:4x（B-04 口径翻面 R7 已交）· 本 Bug 批全部落地，剩两处 live 读数待 Docker**：① `OpsDashboardIT` ③/④（R7 的 verified 3/4、rate 0.75/0.8）；② `OpsRepairGatewayIT` 组18 两格（R4 的 B-11）。引擎两探皆 `Internal Server Error`（`docker version` / `DOCKER_API_VERSION=1.43`）⇒ ⛔ 未启停；恢复后命令分别写在 `Plan1/11` §R7 与 §R4 状态行。**其余 19 条缺陷 + B-04 口径翻面已全部落码并提交**（后端门禁 725、前端 1230）。
+- 🟡 **待环境恢复（R4）**：B-11 的 live 判据（`OpsRepairGatewayIT` 组18 两格）需 Docker；恢复后第一条命令见 `Plan1/11` §R4 状态行。
 - 🔴 **2026-10-20 05:5x（`MO-WRAP` v2）· 按总计划重盘 ⇒ 「没有全部完成」，下一批 = R6（跨仓契约面，最小的一批）**（详见 §3 顶部 MO-WRAP 的 v2 盘点行与 `Plan1/FINAL_WRAPUP_PROMPT.md`）：剩余 **R1~R7 / R9~R10** 九项（R8 已裁出），其中 **R4（场景 B 预占台账方案）必须用户拍**，R7 归前端仓、R9 等用户推、R10 归运维。🔴 **范围只含 `Plan1/` 体系的 MallOps 新主线**（B1~B6 / 阶段 0~6 / 卡 M1~M13 / 前端 F1~F5）；旧主线已裁出。可直做的顺序 = **R6 → R5 → R2 → R1（五枚逐枚）→ R3**。提示词在交接件 §5（P1~P6），⛔ 一批一贴、⛔ 不混批。⚠️ v1 那条「封版 vs 收完」的二选一**已作废**（v1 只盘 MO 线账本，漏了 B6 三格与场景 B/C）。
 - 🟢 **2026-10-19 19:0x（`MO-M2d`）· 拍板件①已交**（详见 §3）：三格检测欠账清零（评测 TP 13/TN 1/GAP 0），D92 第十四轮扩授权已应用现库。🔴 **下一件 = 拍板件②（admin 工作流代理口）**：`OpsWorkflowController` 四口（Sa-Token + Feign/HTTP 转调 mall-ai 的 /ops/workflows 三口）+ `ops-api.yaml` 三 path + 投影快照重生成 + IT；随后拍板件③（7f-G(乙)/Q12(a) 提示词迭代，**须重跑两档评测 + 真模型预算**）。再往后 = T2 补口余量（B-4 通道查询 / D-1、A-4、A-5 三格守卫 / C-3）。
 - 🟢 **2026-10-19 18:1x（`MO-M12wf-8`）· 交班四件全部交齐**（详见 §3）：恢复扫描守护 `jobs/ops_workflow_daemon.py` 落地（形制照 OpsRepairGateway：单线程固定间隔/首轮立即/异常隔离/优雅停/间隔下限 30s；claim→tick→park 三件套照旧），首跑死循环（park 清租约 ⇒ 同 run 立即重领）已修成快照驱动；判据 10 格 + 一刀变异恰红 1；mall-ai 1097/31。🔴 **本棒四件（任务 1~4）全部 DONE，无自带下一件**。🟡 待排期两件（都需用户一句话）：① C-2/D-3/D-5 检测欠账（needs_grant 无 SQL，要动检测器本体 + D92 扩授权）；② admin 侧工作流代理口（Sa-Token + Feign，带 `OpsWorkflowController` 才能进 ops-api.yaml 投影门禁）。
