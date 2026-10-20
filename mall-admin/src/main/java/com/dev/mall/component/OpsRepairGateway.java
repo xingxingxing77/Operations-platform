@@ -63,6 +63,10 @@ import java.util.concurrent.TimeUnit;
  *       {@code ops_plan_transition}（{@code ops_writer_admin} 对 plan 无 UPDATE，⛔ 想直写也写不动）。</li>
  *   <li><b>审计身份两轨</b>：执行链的服务轨固定 {@code svc:gateway} / {@code svc:recovery-worker}，细节写 {@code detail}；
  *       发起该次执行的登录人写进 {@code detail.operator}，⛔ 后台动作不冒充登录用户名（03 §3.6 v1.16）。</li>
+ *   <li><b>审计幂等键文法</b>：执行链一律 {@code exec:{execution_id}:{phase}:{fence}}，
+ *       {@code phase ∈ attempt | success | failure | recovery | pending}（03 §3.6 v1.16 + 🔴 R6 登记 {@code pending}：
+ *       「仍在 RECOVERING 等异步动作排空」这一类既不是终局 failure 也不是领取 recovery，原写法 {@code async} 在文法外）。
+ *       ⛔ 不新增第六种写法。</li>
  *   <li><b>fencing</b>：所有执行状态更新都是条件更新（{@code WHERE id=? AND status=? AND fence=?}）；
  *       恢复先**成功领取**（条件更新 + {@code fence+1} + {@code recovery_owner}）才允许下结论，⛔ 未收回授权前只能保持
  *       {@code RECOVERING}（读超时 ≠ 远端操作已终止）。</li>
@@ -223,6 +227,8 @@ public class OpsRepairGateway implements ApplicationRunner {
     private final Map<String, ActionExecutor> executors;
     private final int staleMinutes;
     private final int recoveryLeaseSeconds;
+    /** 🔴 R6（B-15）：调度**实际生效**的扫描间隔（秒，已套 30s 下限）；启动日志与建调度器读同一枚。 */
+    private final long recoveryScanIntervalSeconds;
     private final long precheckTtlMillis;
     private final String precheckSecret;
     private final String workerId;
@@ -254,6 +260,7 @@ public class OpsRepairGateway implements ApplicationRunner {
         this.executors = buildExecutors();
         this.staleMinutes = staleMinutes;
         this.recoveryLeaseSeconds = recoveryLeaseSeconds;
+        this.recoveryScanIntervalSeconds = Math.max(30L, recoveryScanSeconds);
         this.precheckTtlMillis = precheckTtlSeconds * 1000L;
         this.precheckSecret = precheckSecret;
         this.workerId = SVC_RECOVERY_WORKER + "@" + ProcessHandle.current().pid();
@@ -265,7 +272,7 @@ public class OpsRepairGateway implements ApplicationRunner {
         this.recoveryTimer = Executors.newSingleThreadScheduledExecutor(factory);
         // 「启动 + 每 N 分钟」用**一套**机制：单线程调度器，首次 delay=0（启动即扫），其后固定间隔。
         this.recoveryTimer.scheduleWithFixedDelay(this::scanSafely, 0L,
-                Math.max(30L, recoveryScanSeconds), TimeUnit.SECONDS);
+                recoveryScanIntervalSeconds, TimeUnit.SECONDS);
     }
 
     @PreDestroy
@@ -541,8 +548,10 @@ public class OpsRepairGateway implements ApplicationRunner {
     /** 启动/定时触发（卡面「启动 + 每 5 分钟」）：异常一律吞在调度线程内，⛔ 不因一次扫描失败打断调度。 */
     @Override
     public void run(ApplicationArguments args) {
+        // 🔴 R6（B-15）：原来这里写死 `Math.max(30L, 300L)` —— 与调度实际用的配置值可能不同，
+        //    排障按日志推算轮询节奏会算错。改成打印建调度器读的**同一枚字段**，日志与真实节奏单一来源。
         LOGGER.info("MallOps 恢复扫描调度已启动（worker={}，间隔={}s）", workerId,
-                Math.max(30L, 300L));
+                recoveryScanIntervalSeconds);
     }
 
     private void scanSafely() {
@@ -854,7 +863,7 @@ public class OpsRepairGateway implements ApplicationRunner {
                     insertAudit(c, incidentId, SVC_GATEWAY, "RECOVER_PENDING", "2", "3",
                             jsonObj("execution_id", executionId, "plan_id", planId, "outcome_code", settlement.outcomeCode,
                                     "fence", 0, "reason", "ASYNC_AWAITING", "portal_body_code", bodyCode),
-                            "exec:" + executionId + ":async:0", requestId);
+                            "exec:" + executionId + ":pending:0", requestId);
                 } else {
                     // 🔴 R0-B02：终态写必须带 fence 条件并判返回值。被恢复扫描领先领取（fence+1）后，
                     //    本条 0 行 ⇒ 立刻回滚返回，⛔ 不得再改 incident/写审计/对外宣布"终态已回写"
@@ -930,7 +939,13 @@ public class OpsRepairGateway implements ApplicationRunner {
         return done;
     }
 
-    /** 对单条执行做复查收口（领取成功 = 授权已收回，才允许下结论）。 */
+    /**
+     * 对单条执行做复查收口（领取成功 = 授权已收回，才允许下结论）。
+     *
+     * <p>🔴 R6（B-15）：这是**单条手工/测试入口** —— 生产调度只走 {@link #recoverExpired}（扫描候选 + 逐条隔离）。
+     * 保留它的原因：IT 与人工排障要能对指定 execution 立刻跑一轮而不用等扫描窗口。⛔ 不要把它接进定时器：
+     * 它不做候选筛选，等于绕过「租约失效才能领」这条前置。
+     */
     public Outcome recover(long executionId, String workerId, String trigger) {
         int fence;
         try (Connection c = dataSource.getConnection()) {
@@ -1102,7 +1117,7 @@ public class OpsRepairGateway implements ApplicationRunner {
                         String.valueOf(EXEC_RECOVERING), String.valueOf(EXEC_RECOVERING),
                         jsonObj("execution_id", executionId, "plan_id", planId, "outcome_code", settlement.outcomeCode,
                                 "fence", newFence, "reason", "ASYNC_AWAITING", "trigger", trigger),
-                        "exec:" + executionId + ":async:" + newFence, null);
+                        "exec:" + executionId + ":pending:" + newFence, null);
                 c.commit();
                 c.setAutoCommit(true);
                 return true;
@@ -1153,7 +1168,7 @@ public class OpsRepairGateway implements ApplicationRunner {
                 insertAudit(c, incidentId, SVC_GATEWAY, "RECOVER_PENDING", "1", "3",
                         jsonObj("execution_id", executionId, "plan_id", planId, "order_id", orderId,
                                 "operator", actor, "fence", fence, "reason", reason),
-                        "exec:" + executionId + ":failure:" + fence, requestId);
+                        "exec:" + executionId + ":recovery:" + fence, requestId);
             }
             c.commit();
             c.setAutoCommit(true);

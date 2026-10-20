@@ -251,7 +251,10 @@ components:
         risk_level: { type: integer }
         status: { type: integer, description: "1 PLAN_READY / 2 PRECHECKED / 3 AWAITING_APPROVAL / 4 APPROVED / 5 EXECUTING / 6 VERIFYING / 7 RESOLVED / 8 FAILED / 9 ESCALATED / 10 STALE / 11 REJECTED" }
         created_by: { type: string }
-        created_at: { type: string, format: date-time }
+        created_at:
+          type: string
+          format: date-time
+          description: "🔴 R6（C-01）：后端裸列名是 `create_time`（ops 全族一致，列表/详情 SELECT 原样回 `create_time`）⇒ 本投影名 `created_at` 由前端归一层映射（`ops.ts` 的 normalizeOpsRepairPlanDetail）。接真时两种键都要认，⛔ 把 `created_at` 当成后端一定回的名字"
 
     ApprovalChallenge:
       type: object
@@ -284,9 +287,15 @@ components:
       properties:
         id: { type: integer }
         actor: { type: string, description: "人工轨=Sa-Token 主体；服务轨=svc:recovery-worker 等（前端可据此区分人/机）" }
-        action: { type: string }
-        before_state: { type: string, nullable: true }
-        after_state: { type: string, nullable: true }
+        action: { type: string, description: "CREATE/APPROVE/REJECT/EXECUTE/VERIFY/CLOSE/ESCALATE/RECOVER/RECOVER_PENDING/NOTE…" }
+        before_state:
+          type: string
+          nullable: true
+          description: "🔴 R6（B-14）域由 `action` 决定，⛔ 跨 action 比数字：EXECUTE 行是**计划态**（4→5），VERIFY/RECOVER/RECOVER_PENDING 行是**执行态**（1..6），CLOSE/事件行是事件态名。同一数字两义（`5` = 计划 EXECUTING / 执行 FAILED）"
+        after_state:
+          type: string
+          nullable: true
+          description: "同上（域随 action）"
         detail: { type: object, nullable: true }
         create_time: { type: string, format: date-time }
 
@@ -624,6 +633,7 @@ paths:
     post:
       tags: [repair-plans]
       summary: 批准计划（必带 Idempotency-Key + confirmation_token）
+      description: "🔴 R6（C-02）：`If-Match` 在本口**不校验**（收了不用）；版本一致性由 `confirmation_token` 绑定的 plan_id/version/命令摘要逐字节比对 + 原子消费保证。execute 那口才真校验 If-Match。"
       x-mallops-batch: B4
       x-mallops-status: implemented
       parameters:

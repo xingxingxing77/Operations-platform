@@ -172,7 +172,7 @@ CREATE TABLE IF NOT EXISTS `ops_audit_event` (
   `detail` JSON NULL COMMENT '理由、参数摘要等',
   `request_id` VARCHAR(64) NULL COMMENT 'X-Request-Id（v1.1 对账采纳）',
   `trace_id` VARCHAR(64) NULL COMMENT 'traceparent 关联（v1.1）',
-  `event_key` VARCHAR(128) NOT NULL COMMENT '审计幂等键（v1.10；🔴 **v1.13 十轮 P1-5：改 NOT NULL**——唯一索引允许多条 NULL，可空就等于给"本应幂等的审计"留了绕过口）。派生规则（写入方必须显式给值，⛔ 不留空）：🔴 **v1.16（十三轮 P1-3）执行链统一成一条文法 `exec:{execution_id}:{phase}:{fence}`，`phase ∈ attempt | success | failure | recovery`**——⛔ 全篇再并存两种写法（v1.10 的 `exec:{id}:{phase}` 不带 fence、v1.14 只给 recovery 补 fence）：并存的结果必然是某条实现沿用旧格式，同一 execution 的第二次尝试/收口撞唯一键被吞（**唯一性范围定稿：同一 fence 内重放幂等、换 fence 即新一次可追溯尝试**）；审批/驳回/执行请求 `{obj}:{id}:{action}:{actor}:{Idempotency-Key}`（🔴 **人工轨专用**：后台服务轨审计⛔ 拼 `actor`+Idempotency-Key，改用 `svc:{service}:{execution_id}:{action}:{fence}`）；安全拒绝与无法定域的事件 `sec:{request_id}:{action}`。补记失败 ⇒ 待恢复/告警，⛔ 不伪装完整',
+  `event_key` VARCHAR(128) NOT NULL COMMENT '审计幂等键（v1.10；🔴 **v1.13 十轮 P1-5：改 NOT NULL**——唯一索引允许多条 NULL，可空就等于给"本应幂等的审计"留了绕过口）。派生规则（写入方必须显式给值，⛔ 不留空）：🔴 **v1.16（十三轮 P1-3）执行链统一成一条文法 `exec:{execution_id}:{phase}:{fence}`，`phase ∈ attempt | success | failure | recovery | pending`**——⛔ 全篇再并存两种写法（v1.10 的 `exec:{id}:{phase}` 不带 fence、v1.14 只给 recovery 补 fence）：并存的结果必然是某条实现沿用旧格式，同一 execution 的第二次尝试/收口撞唯一键被吞（**唯一性范围定稿：同一 fence 内重放幂等、换 fence 即新一次可追溯尝试**）；审批/驳回/执行请求 `{obj}:{id}:{action}:{actor}:{Idempotency-Key}`（🔴 **人工轨专用**：后台服务轨审计⛔ 拼 `actor`+Idempotency-Key，改用 `svc:{service}:{execution_id}:{action}:{fence}`）；安全拒绝与无法定域的事件 `sec:{request_id}:{action}`。补记失败 ⇒ 待恢复/告警，⛔ 不伪装完整',
   `before_hash` CHAR(64) NULL COMMENT '变更前状态摘要哈希（审计链，v1.1；哈希链 v1 不承诺，挂 P4）',
   `after_hash` CHAR(64) NULL COMMENT '变更后状态摘要哈希（审计链，v1.1）',
   UNIQUE KEY `uk_ops_audit_event_key` (`event_key`),
