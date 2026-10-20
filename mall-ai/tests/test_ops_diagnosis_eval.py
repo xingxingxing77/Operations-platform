@@ -74,19 +74,16 @@ def test_corpus_at_least_30_cases_with_required_fields(corpus):
     assert len(corpus.cases) >= 30, f"评测集只有 {len(corpus.cases)} 条（05 §9 要求 ≥30）"
 
 
-def test_corpus_expanded_to_65_with_combination_axes(corpus):
-    """M8 子批 C（2026-10-18 扩容 45）+ MO-WRAP-R3（2026-10-20 扩域 55 → **65**）：32 → 45 → 55 → 65。
+def test_corpus_expanded_to_75_with_combination_axes(corpus):
+    """M8 子批 C（2026-10-18 扩容 45）+ MO-WRAP-R3（2026-10-20 扩域 55 → 65 → **75**）：32 → 45 → 55 → 65 → 75。
 
-    轴口径：重复消息（repeats>1）/ 正常延迟（normal_delay）/ 通道不可用（channel_unavailable）/
-    反幻觉加压（hallucinated_hypotheses 非空）/ 🔴 **域覆盖（C 域 ≥20 例）**。
-    ⛔ 乱序与并发变化两轴**没有登记** —— 离线剧本（SCRIPT_TABLE）不表达这两轴，硬造 = 造不出判据
-    （M8 细化稿 §6-3 的能力边界注记）。
+    轴口径：重复消息 / 正常延迟 / 通道不可用 / 反幻觉加压 / 🔴 **域覆盖（C 域 ≥20、D 域 ≥10）**。
+    ⛔ 乱序与并发变化两轴**没有登记** —— 离线剧本（SCRIPT_TABLE）不表达这两轴（M8 细化稿 §6-3 的能力边界注记）。
 
-    🔴 R3 扩的是**域**不是条数：原 45 例 100% 落在 A 域（incident.type 只有 PAY_ORDER_MISMATCH /
-    PAY_AMOUNT_MISMATCH）⇒ 「≥30 实例」够，但「五域」一条都没有。C 域先补 C1（账实不符）10 例，
-    再补 C4（可售阈值，L0 只读）10 例。
+    🔴 R3 扩的是**域**：原 45 例 100% 在 A 域。现已补 C 域（C1 账实不符 / C4 可售阈值）与 D 域（D6 退货-退款不符）。
+    ⛔ 不收 A5 `restore_order_visibility` 这类"该修但没受控口"的动作 —— 那会教模型"看见误删单也别修"。
     """
-    assert len(corpus.cases) == 65, f"评测集应为 65 条，实测 {len(corpus.cases)}"
+    assert len(corpus.cases) == 75, f"评测集应为 75 条，实测 {len(corpus.cases)}"
     assert sum(1 for c in corpus.cases if c.repeats > 1) >= 5, "重复消息轴不足 5 案"
     assert sum(1 for c in corpus.cases if c.scenario_class == "normal_delay") >= 9, "正常延迟轴不足 9 案"
     assert sum(1 for c in corpus.cases if c.scenario_class == "channel_unavailable") >= 4, "通道不可用轴不足 4 案"
@@ -94,8 +91,10 @@ def test_corpus_expanded_to_65_with_combination_axes(corpus):
     c_domain = [c for c in corpus.cases
                 if c.incident.get("type") in ("STOCK_LOCK_LEDGER_MISMATCH", "LOW_STOCK")]
     assert len(c_domain) >= 20, f"C 域实例不足 20 条（实测 {len(c_domain)}）—— 扩域不许被悄悄退回去"
+    d_domain = [c for c in corpus.cases if c.incident.get("type") == "RETURN_REFUND_MISMATCH"]
+    assert len(d_domain) >= 10, f"D 域实例不足 10 条（实测 {len(d_domain)}）"
     seen = set()
-    allowed_hyp = ("H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8")
+    allowed_hyp = ("H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8", "H9", "H10")
     for case in corpus.cases:
         assert case.case_id and case.case_id not in seen, f"case_id 重复：{case.case_id}"
         seen.add(case.case_id)
