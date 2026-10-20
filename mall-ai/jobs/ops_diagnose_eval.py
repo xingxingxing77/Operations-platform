@@ -286,6 +286,18 @@ SCRIPT_TABLE: dict[str, dict] = {
         "incident_type": "STOCK_LOCK_LEDGER_MISMATCH", "action": None,
         "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
     },
+    # 🔴 MO-WRAP-R3 第二批：**C4 `LOW_STOCK`**（08 §2-C4：L0 只读、`flag_low_stock`，⛔ 无修复动作）。
+    #    与 C1 共用同一份假件（stock=0 / lock_stock=-24）—— 区别只在"指认哪个根因"：
+    #    C4 认 H7（可售阈值），H6（账实不符）在本场景证据不足 ⇒ 必须 unknown。
+    #    🔴 两条剧本的 assumptions 顺序刻意相反（C1 先 H6、C4 先 H7）⇒ Top-1 判据靠顺序生效，⛔ 抄错就全绿。
+    "low_stock_flag": {
+        "domains": ("C",),
+        "findings": {"C": "可售库存已归零：SKU-EVAL-98 的 stock = 0（低于 low_stock 阈值）⇒ 只报告，"
+                          "⛔ 不建议任何补库存/清洗动作（C4 是 L0 只读格）"},
+        "hypotheses": {"H7": ("supported", "@C0"), "H6": "unknown"},
+        "incident_type": "LOW_STOCK", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
 }
 
 # 剧本键 → 模板（加载期对照用；⛔ 保持 SCRIPT_TABLE 是唯一剧本源）
@@ -303,6 +315,7 @@ _TEMPLATE_SCRIPT = {
     "CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE": "channel_unavailable",
     # 🔴 MO-WRAP-R3：C 域（库存与履约）
     "C_STOCK_LOCK_NEGATIVE": "stock_lock_negative",
+    "C_LOW_STOCK": "low_stock_flag",
 }
 
 
@@ -1119,7 +1132,10 @@ async def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="MallOps 诊断评测（语料 + 脚本化假件 + 七判据）")
     ap.add_argument("--cases", default="evals/ops_diagnosis_cases.json", help="评测集路径")
     ap.add_argument("--marker", default=".ops_eval_runs.json", help="当天轮数记号（日上限用）")
-    ap.add_argument("--max-cases-per-run", type=int, default=64)
+    # 🔴 MO-WRAP-R3：默认上限 64 → **80**。语料已涨到 65 条（C 域补 C1+C4 各 10 例）
+    #    ⇒ 旧默认档连仓库自带的语料都跑不动（"本轮 65 条 > 单轮上限 64 ⇒ 停"）。
+    #    成本闸的意图没变（防一次烧穿），只是把口径抬到"能跑完自带语料"。
+    ap.add_argument("--max-cases-per-run", type=int, default=80)
     ap.add_argument("--max-runs-per-day", type=int, default=1)
     ap.add_argument("--limit", type=int, default=None, help="只跑前 N 条（调试/真库档子集）")
     ap.add_argument("--mode", choices=["offline", "real-db"], default="offline")
