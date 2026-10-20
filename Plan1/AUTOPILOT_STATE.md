@@ -3014,6 +3014,54 @@ R2② 那节当时只有分侧证据，这条是它的**真机补丁**。
 `ums_admin` 账号 1 个 + 角色关系 1 行 —— **全部删净**（复测 `ops_incident=0`、`execution=0`、`m1exec=0`；
 `ops_repair_plan` 剩的 1 行是既有孤儿 id=9，未动）。8080/8085 已停并复测 closed。
 
+---
+
+## MO-WRAP-R1 收口二（2026-10-20 09:4x）· **两条候选动作端到端跑通并翻 `enabled`**
+
+| 提交 | 动作 | 真机读数 |
+|---|---|---|
+| `166b7d7d` | **`reconcile_coupon_quota`** | 批准(`approved_by=test`) → precheck **5 项全 passed** → 执行 202 → 券 `count 92→91 / receive 8→9`（drift 归零）→ 验证器 Q1/Q2 → `RECONCILED` / `status=4 VERIFIED` / 计划 `7 RESOLVED` |
+| `f0daee92` | **`reconcile_order_stock_delta`** | 同上六段；`sku lock_stock 5→0`（按 Σ在途 **现算**）→ `RECONCILED` / `VERIFIED` / `RESOLVED` |
+
+### 🔴 三处"翻档前必须有、但当时都没有"的缺口（券配额那条）
+
+| # | 缺口 | 不补会怎样 |
+|---|---|---|
+| ① | `OpsRepairGateway#buildExecutors` **没有该动作** | 翻档后执行落 `409 OPS_ACTION_NO_EXECUTOR`（组14 判据守这个） |
+| ② | `OpsRepairVerifier#verifyForAction` **没有该分支** | **执行真的把账改对了，也判 `INCONCLUSIVE` 并升 `ESCALATED(9)`** —— 现场遇到才补，这是本批最有价值的发现：**"执行成功"与"验证认不认"是两件事** |
+| ③ | `status_enum` **没有"已启用"这一档** | 门禁红（`status 不在 status_enum`）。新增 `enabled` 档，⛔ 硬套 `demo`（那是"示范动作"）语义不对 |
+
+附带两处：plan 加载 SQL 补 `coupon_id_raw`（漏了执行器永远拿 `null`）、targetId 解析补 `coupon_id` 分支（券动作既不是订单也不是 sku）。
+
+### 🔴 一处重要更正：`REMOTE_UNKNOWN` 的真因不是"通道桩不可用"
+
+上一节我写「`alipay` 是桩 ⇒ portal 5xx ⇒ 远端响应丢失」——**那个归因是错的**。
+
+真因：`@FeignClient(name = "mall-portal")` **没写 `url`**，走 Nacos 服务发现；而我为了绕开 Nacos 配了
+`spring.cloud.nacos.discovery.enabled=false` ⇒ **Feign 根本找不到 portal** ⇒ `ServiceUnavailable`。
+加上下面这个参数后立刻通了：
+
+```
+--spring.cloud.openfeign.client.config.portalOps.url=http://localhost:8085
+```
+
+⇒ **本机起 admin 跑执行链必须带它**（已并入上节配方）。⛔ 别再把"Feign 连不上"读成"业务拒绝"——
+两者在 `error_msg` 里都长得像 `ServiceUnavailable`，区别要看 portal 侧有没有收到请求。
+
+### 反向验证：注册表门与执行门是两道独立的闸
+
+第一次跑 `reconcile_order_stock_delta` 时它还没翻档 ⇒ precheck 的 `action_registered_and_enabled` **不通过** ⇒
+执行 `409 OPS_ACTION_NOT_EXECUTABLE`、`sku lock_stock` 仍 5（零写）。翻档后同一笔 plan 才走通。
+⇒ 这两道门各自独立生效，⛔ 不是"翻档就等于能跑"。
+
+### 现状
+
+- 注册表：**20 条 / `enabled=true` 14 / `false` 6**（原 12/8）。
+- 剩余 `false` 的 6 条 = 3 枚 L3 永禁（`close_refund_request` / `reconcile_member_integration` / `execute_approved_refund`）
+  + 3 枚**缺受控口**（`restore_order_visibility` / `reconcile_refund_status` / `handle_return_apply`，需 M11 补口）。
+- 门禁 **134 类 / 673 格 / 0 失败**；数据全清、服务停净。
+
+
 
 ---
 
