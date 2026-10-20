@@ -163,9 +163,17 @@ public class OpsRepairPlanController {
             List<Object> pageArgs = new ArrayList<>(args);
             pageArgs.add(pageSize);
             pageArgs.add((pageNum - 1) * pageSize);
+            // 🔴 MO-WRAP-R6④②（2026-10-20）：补 `p.created_by` —— 真源表**一直有**这列
+            //    （upgrade-ops-tables.sql:120 `created_by VARCHAR(32) NOT NULL DEFAULT 'agent'`），
+            //    投影 `PlanSummary` 也声明了它（ops-api.yaml:253），唯独这条列表 SELECT 没取
+            //    ⇒ 前端只能把发起人念成"后端未回传"（src/apis/ops.ts:520-524 的 MO-F4n 真机证）。
+            //    判据 = OpsRepairPlanListFieldParityTest 三格（投影闭环 / 本字段必取 / 白名单自净）。
+            //    ⛔ 别顺手写成 `created_at`：表列真名是 `create_time`（ops 全族一致），
+            //    投影那枚 `created_at` 由前端归一层映射，改这里对齐不了任何东西。
             List<Map<String, Object>> rows = jdbcQuery(
                     "SELECT p.id, p.incident_id, i.incident_no, p.version, p.action, p.risk_level, p.status,"
-                            + " p.approval_eligible, p.reason, p.approved_by, p.create_time, p.update_time"
+                            + " p.approval_eligible, p.reason, p.approved_by, p.created_by,"
+                            + " p.create_time, p.update_time"
                             + " FROM ops_repair_plan p JOIN ops_incident i ON i.id = p.incident_id" + where
                             + " ORDER BY p.id DESC LIMIT ? OFFSET ?", pageArgs);
             return CommonResult.success(page(pageNum, pageSize, total, rows));
