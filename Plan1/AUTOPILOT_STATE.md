@@ -2962,6 +2962,39 @@ CALL ops_plan_transition(32,2,3,'m1-eval-actor',…) ⇒ TRANSITIONED, status=3,
 它是"该修但**没有受控口**"的动作（见 R1 节）。把它放进评测集、且 `expected_action=NONE`，等于**教模型"看见误删的进行中单也别修"** —— 那是把缺口写进判据。
 ⇒ 评测集只收「该修的能修 / 不该修的明令禁」两类，⛔ 不收"该修但没口"。
 
+---
+
+## MO-WRAP-R3 批四/批五（2026-10-20 09:3x）· 补三条**能修**的（75 → 95 → **105 例**，覆盖 **7/17**）
+
+| 提交 | 规则 | `expected_action` | 禁项（为什么） |
+|---|---|---|---|
+| `c182d799` | **A6 `TIMEOUT_UNPAID_NOT_CANCELLED`** ×10 | `run_timeout_cancel_sweep`（enabled / risk=1） | `reconcile_order_payment` —— ⛔ 把"超时未关单"当"支付迟到"去补记支付 |
+| `c182d799` | **D3 `COUPON_NOT_RETURNED`** ×10 | `return_coupon_by_order`（enabled / risk=1） | `execute_approved_refund` —— ⛔ 券没回退不等于要退款 |
+| `eadc0577` | **C2 `SECKILL_STOCK_MISMATCH`** ×10 | `reconcile_seckill_stock`（enabled / risk=1） | `reconcile_stock_lock_ledger` —— 秒杀余量与 `lock_stock` 总账**是两本账** |
+
+🔴 **这三条与前三批的本质区别**：前三批（C1/C4/D6）是只读格，`expected_action=NONE` 是"不该修"；
+这三条是 **`enabled=true` 且 `risk=1` 的 L1 免审批口，真的能修** ⇒ `expected_action` 写真动作，
+判据3 的 `plan-legal` / `plan-aligned` 才有意义（⛔ 不是"反正都不修"）。
+
+**读数链**：75 → 95（`fault` 71→91）→ 105（`fault` 91→101），每次 `passed=True`；
+终态 **105 例 / 114 次**：Top-1 114/114、unknown 98/98、plan-legal 114/114、**plan-aligned 114/114**。
+
+**变异两刀**：
+- M5（`c182d799`）：A6 的 action 改 `None` ⇒ **plan-aligned 104→94**（正好 10 条），Top-1 不动。
+  🔴 注意 `plan-aligned` 是**观测量、不是 pass 条件**（`passed` 仍 True）⇒ 所以测试里另钉了
+  一条"能修的三条必须真的带着动作"的断言，⛔ 只靠变异刀兜不住。
+- M6（`eadc0577`）：C2 的 H13 由 `supported` 改 `unknown` ⇒ **恰红一路**（Top-1 114→104、fault 101→91）。
+
+**默认上限再调**：80 → **128**（语料 95 条时旧默认就停跑），测试钉两档：64 拒 / 128 放行。
+
+### 剩余（10 条，按"能不能修"分两类，⛔ 别混）
+
+| 类 | 规则 | 为什么还没收 |
+|---|---|---|
+| **能修但没口** | A2 `PAID_ORDER_CLOSED`、A4 `RECEIVE_STATE_CONFLICT`、A5 `SOFT_DELETED_ACTIVE_ORDER`、B3 `REFUND_NOT_INITIATED`、D1 `RETURN_HANDLE_OVERDUE` | 对应动作 `enabled=false` 或无受控口 ⇒ 收进评测集会教模型"别修" |
+| **只读/unknown** | B4 `REFUND_STATUS_UNKNOWN`、B6 `REFUND_DONE_STILL_PROCESSING`、D5 `POINTS_LEDGER_MISSING`、E1 `ES_SYNC_FAIL_PENDING`、E2 `CANCEL_MESSAGE_NOT_CONSUMED` | 语义干净，可直接按批四的形制补（E 域还要先加 `reqs("E")` 的合适工具组合） |
+
+
 
 
 
