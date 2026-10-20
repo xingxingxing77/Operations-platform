@@ -2942,5 +2942,26 @@ CALL ops_plan_transition(32,2,3,'m1-eval-actor',…) ⇒ TRANSITIONED, status=3,
 ⇒ 缺的只剩「同一笔批准→执行连续跑」，卡在"没有第二个管理员账号"这个人身上，⛔ 不是代码问题。
 **等拿到第二管理员凭据、跑通那一条之后才翻**——只差这最后一段，⛔ 不提前翻。
 
+---
+
+## MO-WRAP-R3 批三（2026-10-20 09:2x）· 评测跨到 **D 域**（65 → **75 例**）
+
+**提交**：`8eb786c8`
+
+| 面 | 读数 |
+|---|---|
+| 新增 | **D6 `RETURN_REFUND_MISMATCH`** 10 例（08 §2-D6，READ-ONLY ⇒ `expected_action=NONE` 是**正确语义**） |
+| 禁项 | `execute_approved_refund` —— 看见"该退款没退"就顺手去退款（那属 B-3 资金动作，要审批） |
+| 换域配方（三件） | ① `_HYP_OWNER` 加 H9/H10（D 域）② `reqs` 加 D 分支（白名单只有 `return_apply_state`，⛔ 含 `order_history`）③ `_fake_db_query` 加 `oms_order_return_apply` 假行（`status=2` 而 `refund_status=0` = 两侧不符） |
+| 评测 | `cases=75 runs=84 passed=True`；Top-1 84/84 / unknown 68/68 / isolation 84/84 / handoff 84/84；fault 61→71 |
+| 变异 M4 | D6 的 H10 由 `unknown` 改成 `supported` ⇒ **恰红一路**（unknown 68→58，正好 10 条 D6），Top-1 仍 84/84 |
+| 覆盖度 | **4/17**（A1 / C1 / C4 / D6） |
+
+### 🔴 一条刻意不做的：⛔ 不收 A5 `restore_order_visibility`
+
+它是"该修但**没有受控口**"的动作（见 R1 节）。把它放进评测集、且 `expected_action=NONE`，等于**教模型"看见误删的进行中单也别修"** —— 那是把缺口写进判据。
+⇒ 评测集只收「该修的能修 / 不该修的明令禁」两类，⛔ 不收"该修但没口"。
+
+
 
 
