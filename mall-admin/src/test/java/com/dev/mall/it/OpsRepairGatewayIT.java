@@ -11,6 +11,7 @@ import com.dev.mall.dto.SeckillStockView;
 import com.dev.mall.feign.PortalOpsClient;
 import com.dev.mall.feign.SearchIndexClient;
 import com.dev.mall.ops.ActionRegistry;
+import com.dev.mall.service.OmsOrderReturnApplyService;
 import com.dev.mall.service.OmsOrderService;
 import com.dev.mall.service.ProductIndexSyncService;
 import com.dev.mall.service.SeckillStockAdminService;
@@ -196,7 +197,7 @@ class OpsRepairGatewayIT {
         // recoveryLeaseSeconds=1 ⇒ 租约 1 秒可过期；recovery-scan-seconds 给 86400（构造期 delay=0 先扫一次，
         // 那一刻库里无种子 ⇒ 无候选，之后 24h 内不再自扫，把「谁扫」完全交给用例显式调用）。
         gateway = new OpsRepairGateway(dataSource, verifier, portal, registry(), seckillService, esReplayService,
-                noopOrderService(), 30, 1, 86_400L, 300L, PRECHECK_SECRET);
+                noopOrderService(), noopReturnApplyService(), 30, 1, 86_400L, 300L, PRECHECK_SECRET);
         provisioned = true;
     }
 
@@ -243,11 +244,21 @@ class OpsRepairGatewayIT {
      * ⛔ 不触发 A-5 执行件 —— 一旦有用例真的走到它，立刻抛而不是静默返回假成功。
      */
     private static OmsOrderService noopOrderService() {
-        return (OmsOrderService) java.lang.reflect.Proxy.newProxyInstance(
-                OmsOrderService.class.getClassLoader(), new Class<?>[]{OmsOrderService.class},
+        return noopProxy(OmsOrderService.class);
+    }
+
+    /** {@code OmsOrderReturnApplyService} 的 fail-loud 桩（W3 同款纪律）。 */
+    private static OmsOrderReturnApplyService noopReturnApplyService() {
+        return noopProxy(OmsOrderReturnApplyService.class);
+    }
+
+    /** 通用 fail-loud 代理：任何方法被调用即抛（本 IT 不触发直调型执行件）。 */
+    private static <T> T noopProxy(Class<T> iface) {
+        return iface.cast(java.lang.reflect.Proxy.newProxyInstance(
+                iface.getClassLoader(), new Class<?>[]{iface},
                 (p, m, a) -> {
-                    throw new UnsupportedOperationException("本 IT 不触发 OmsOrderService." + m.getName());
-                });
+                    throw new UnsupportedOperationException("本 IT 不触发 " + iface.getSimpleName() + "." + m.getName());
+                }));
     }
 
     /**
@@ -825,7 +836,7 @@ class OpsRepairGatewayIT {
         int callsBeforeBad = portal.calls.get();
 
         OpsRepairGateway bumped = new OpsRepairGateway(dataSource, verifier, portal, bumpedRegistry(),
-                seckillService, esReplayService, noopOrderService(), 30, 1, 86_400L, 300L, PRECHECK_SECRET);
+                seckillService, esReplayService, noopOrderService(), noopReturnApplyService(), 30, 1, 86_400L, 300L, PRECHECK_SECRET);
         try {
             OpsRepairGateway.Outcome badOut = bumped.execute(badPlan, 1, validPrecheck(badPlan, 1),
                     "actor-S2", "idem-13b", "req-13b");
@@ -1083,7 +1094,7 @@ class OpsRepairGatewayIT {
         driveToPrechecked(planC);
         seedRedisRemaining(sessC, prodC, "40");
         OpsRepairGateway auditOnly = new OpsRepairGateway(dataSource, verifier, portal, registry(),
-                new AuditOnlySeckillService(dataSource), esReplayService, noopOrderService(), 30, 1, 86_400L, 300L, PRECHECK_SECRET);
+                new AuditOnlySeckillService(dataSource), esReplayService, noopOrderService(), noopReturnApplyService(), 30, 1, 86_400L, 300L, PRECHECK_SECRET);
         try {
             OpsRepairGateway.Outcome outC = auditOnly.execute(planC, 1, validPrecheck(planC, 1),
                     "actor-K3", "idem-16c", "req-16c");
@@ -1174,7 +1185,7 @@ class OpsRepairGatewayIT {
         long planC = seedEsReplayPlan(incC, 1);
         driveToPrechecked(planC);
         OpsRepairGateway noDrain = new OpsRepairGateway(dataSource, verifier, portal, registry(),
-                seckillService, new StubEsReplayService(false), noopOrderService(), 30, 1, 86_400L, 300L, PRECHECK_SECRET);
+                seckillService, new StubEsReplayService(false), noopOrderService(), noopReturnApplyService(), 30, 1, 86_400L, 300L, PRECHECK_SECRET);
         try {
             OpsRepairGateway.Outcome outC = noDrain.execute(planC, 1, validPrecheck(planC, 1),
                     "actor-E3", "idem-17c", "req-17c");

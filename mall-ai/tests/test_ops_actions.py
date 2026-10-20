@@ -27,11 +27,16 @@ _ENABLED = {"flag_stale_unshipped", "flag_refund_amount_mismatch",
             "return_coupon_by_order", "reconcile_seckill_stock", "replay_es_sync_failure",
             "run_timeout_cancel_sweep", "reconcile_stock_lock_ledger",
             # 🔴 2026-10-19 MO-M12a-3：`close_paid_order` 过组20 端到端验收后翻 enabled ⇒ 10 → 11 条
-            "close_paid_order"}
+            "close_paid_order",
+            # 🔴 2026-10-20 第八轮/MO-WRAP-W2/W3：端到端验收后翻 enabled ⇒ 11 → 15 条
+            "reconcile_coupon_quota", "reconcile_order_stock_delta",
+            "restore_order_visibility", "handle_return_apply",
+            # 🔴 MO-A4（2026-10-19）翻 enabled 但白名单漏更 ⇒ 16 条（本批勾账）
+            "reconcile_receive_status"}
 
 
 def test_enabled_actions_match_registry():
-    """起草白名单 = 注册表里 enabled=true 的 11 条（4 只读 + 示范动作 + 三个 L1 动作 + ES 失败账重放 + 超时关单扫描 + 锁定账修复 + 订单收口；盘上文件实读）。"""
+    """起草白名单 = 注册表里 enabled=true 的 15 条（4 只读 + 示范动作 + 三个 L1 动作 + ES 失败账重放 + 超时关单扫描 + 锁定账修复 + 订单收口 + 券配额 + 订单库存差 + 恢复可见性 + 处理退货申请；盘上文件实读）。"""
     assert ops_actions.enabled_action_names() == frozenset(_ENABLED)
     assert len(ops_actions.load_actions()) == 20
 

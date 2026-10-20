@@ -300,10 +300,10 @@ actions:
     approval_required: true
     recovery_policy: "escalate_human"
     verifier: "重读 status=1 且 handle_time/handle_man 由本次写；返回金额 ≤ pay_amount"
-    impl_ref: "OmsOrderReturnApplyServiceImpl.java:49-103（M11 工单 11-2 事务 + 分目标态状态门；D104-2c）"
-    enabled: false
-    status: candidate
-    status_reason: "11-2 已有事务 + 按目标态各自的合法来源（确认 1←{0}／完成 2←{0,1}／拒绝 3←{0}）；缺 HTTP 档 + 审批链端到端 ⇒ 暂不翻 enabled"
+    impl_ref: "OmsOrderReturnApplyServiceImpl.java:49-103（M11 工单 11-2 事务 + 分目标态状态门；D104-2c）；网关执行器 OpsRepairGateway#buildExecutors（D-1 项，本地直调 ⛔ 不经 portal，执行侧金额门 + status=0 门）；判定集 V1/V2/V3 OpsRepairVerifier#verifyHandleReturnApply（Readings#returnApplyState 独立重读）"
+    enabled: true
+    status: enabled
+    status_reason: "MO-WRAP-W3（2026-10-20）端到端真机过：负向腿（return_amount=999>pay_amount ⇒ 409 RETURN_AMOUNT_INVALID、申请单零写）+ 正向腿（批准(admin)→执行 202(test)→RECONCILED：status 0→1、handle_man=ops:<execId>）→ 独立验证器 V1/V2/V3 全 pass ⇒ RESOLVED(7)。判定格 5 枚三发制：首红=摘分支 4 红 → 首绿 25/25 → 刀摘 V3 承重恰红 1（sha256 c936b15123dea534 还原全等）"
 
   - action_id: reconcile_coupon_quota
     domain: D

@@ -3,6 +3,8 @@ package com.dev.mall.component;
 import com.dev.mall.common.exception.ApiException;
 import com.dev.mall.feign.PortalOpsClient;
 import com.dev.mall.ops.ActionRegistry;
+import com.dev.mall.dto.OmsUpdateStatusParam;
+import com.dev.mall.service.OmsOrderReturnApplyService;
 import com.dev.mall.service.OmsOrderService;
 import com.dev.mall.service.ProductIndexSyncService;
 import com.dev.mall.service.SeckillStockAdminService;
@@ -21,6 +23,7 @@ import org.springframework.stereotype.Component;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import javax.sql.DataSource;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.sql.CallableStatement;
@@ -126,6 +129,8 @@ public class OpsRepairGateway implements ApplicationRunner {
     private final ProductIndexSyncService productIndexSyncService;
     /** 🔴 MO-WRAP-R1：A-5「恢复被误软删的进行中单」的执行件 —— 同在 admin 内，⛔ 不经 portal、⛔ 不发 HTTP。 */
     private final OmsOrderService omsOrderService;
+    /** 🔴 MO-WRAP-W3：D-1「处理退货申请（确认退货 0→1）」的执行件 —— 同在 admin 内（11-2 写口），⛔ 不经 portal。 */
+    private final OmsOrderReturnApplyService returnApplyService;
 
     /**
      * 🔴 网关**已落端点**的动作 → 执行器 路由表（MO-M10d 把隐式写死显式化；**本批泛化为分派**）。
@@ -166,6 +171,8 @@ public class OpsRepairGateway implements ApplicationRunner {
     private static final String ACTION_RECONCILE_COUPON_QUOTA = "reconcile_coupon_quota";
     /** 🔴 MO-WRAP-R1：A-5 恢复可见性。此前全仓 main 零命中（只有业务方法，没有受控口）。 */
     private static final String ACTION_RESTORE_ORDER_VISIBILITY = "restore_order_visibility";
+    /** 🔴 MO-WRAP-W3：D-1 处理退货申请（确认退货 0→1，params: apply_id / return_amount / company_address_id）。 */
+    private static final String ACTION_HANDLE_RETURN_APPLY = "handle_return_apply";
 
     /**
      * 🔴 **异步动作**集合：这些动作的**执行口只入队就返回**，库侧终态由**别的线程**稍后落
@@ -211,6 +218,7 @@ public class OpsRepairGateway implements ApplicationRunner {
                             SeckillStockAdminService seckillStockAdminService,
                             ProductIndexSyncService productIndexSyncService,
                             OmsOrderService omsOrderService,
+                            OmsOrderReturnApplyService returnApplyService,
                             @Value("${mall.ops.repair.stale-minutes:30}") int staleMinutes,
                             @Value("${mall.ops.repair.recovery-lease-seconds:90}") int recoveryLeaseSeconds,
                             @Value("${mall.ops.repair.recovery-scan-seconds:300}") long recoveryScanSeconds,
@@ -223,6 +231,7 @@ public class OpsRepairGateway implements ApplicationRunner {
         this.seckillStockAdminService = seckillStockAdminService;
         this.productIndexSyncService = productIndexSyncService;
         this.omsOrderService = omsOrderService;
+        this.returnApplyService = returnApplyService;
         this.executors = buildExecutors();
         this.staleMinutes = staleMinutes;
         this.recoveryLeaseSeconds = recoveryLeaseSeconds;
@@ -380,6 +389,80 @@ public class OpsRepairGateway implements ApplicationRunner {
                     : "0 行：该订单不是「进行中被软删」的状态（已恢复过 / 不是进行中 / 不存在）");
             return envelope;
         });
+        // 🔴 D-1 `handle_return_apply`（MO-WRAP-W3 补口）：执行口在本模块
+        //    （`OmsOrderReturnApplyServiceImpl#updateStatus`，11-2 写口：事务 + 按目标态 CAS），
+        //    ⛔ 不经 portal、⛔ 不发 HTTP（形制同 A-5）。本动作固定"确认退货"（status 0→1）——
+        //    完成退货(2)/拒绝(3)是下游人工动作，⛔ 不归这个自主动作管。
+        //    执行侧权威门（verifier 独立复核，两层口径互相独立）：
+        //      ① 申请单必须 status=0（待处理）——0 行/已处理 ⇒ 409 CONCURRENT_STATE_CHANGE（escalate_human）；
+        //      ② 金额门：0 < return_amount ≤ pay_amount（注册表 preconditions；超额即 409，⛔ 不写后靠验证器兜）。
+        //    handle_man 写 "ops:<executionId>"：验证器 V2 以「由本次执行写」承重（⛔ 不是随便谁都能改）。
+        map.put(ACTION_HANDLE_RETURN_APPLY, (planId, executionId, serviceKey, plan) -> {
+            Map<String, Object> envelope = new LinkedHashMap<>();
+            Long applyId = parseLong(plan.get("apply_id_raw"));
+            String amountText = str(plan.get("return_amount_raw"));
+            Long addressId = parseLong(plan.get("company_address_id_raw"));
+            if (applyId == null || amountText == null || addressId == null) {
+                envelope.put("code", CODE_CONFLICT);
+                envelope.put("outcome_code", "CANDIDATE_REJECTED");
+                envelope.put("message", "计划 params 缺 apply_id / return_amount / company_address_id（注册表 params_schema 三枚全必填）");
+                return envelope;
+            }
+            BigDecimal amount;
+            try {
+                amount = new BigDecimal(amountText.trim());
+            } catch (NumberFormatException e) {
+                envelope.put("code", CODE_CONFLICT);
+                envelope.put("outcome_code", "CANDIDATE_REJECTED");
+                envelope.put("message", "return_amount 不是合法十进制数：" + amountText);
+                return envelope;
+            }
+            long applyStatus;
+            BigDecimal payAmount;
+            try (Connection c = dataSource.getConnection();
+                 PreparedStatement ps = c.prepareStatement(
+                         "SELECT a.status, o.pay_amount FROM oms_order_return_apply a"
+                                 + " JOIN oms_order o ON o.id = a.order_id WHERE a.id = ?")) {
+                ps.setLong(1, applyId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        envelope.put("code", CODE_NOT_FOUND);
+                        envelope.put("outcome_code", "APPLY_NOT_FOUND");
+                        envelope.put("message", "申请单不存在（或其订单已被物理删除）：" + applyId);
+                        return envelope;
+                    }
+                    applyStatus = rs.getLong(1);
+                    payAmount = rs.getBigDecimal(2);
+                }
+            } catch (SQLException e) {
+                throw new IllegalStateException("读申请单前置失败：" + e.getMessage(), e);
+            }
+            if (applyStatus != 0L) {
+                envelope.put("code", CODE_CONFLICT);
+                envelope.put("outcome_code", "CONCURRENT_STATE_CHANGE");
+                envelope.put("message", "申请单不在待处理态（status=" + applyStatus + "，须 0）⇒ escalate_human");
+                return envelope;
+            }
+            if (amount.signum() <= 0 || payAmount == null || amount.compareTo(payAmount) > 0) {
+                envelope.put("code", CODE_CONFLICT);
+                envelope.put("outcome_code", "RETURN_AMOUNT_INVALID");
+                envelope.put("message", "return_amount 必须 >0 且 ≤ pay_amount（pay_amount=" + payAmount + "，申报=" + amount + "）");
+                return envelope;
+            }
+            OmsUpdateStatusParam param = new OmsUpdateStatusParam();
+            param.setStatus(1);
+            param.setReturnAmount(amount);
+            param.setCompanyAddressId(addressId);
+            param.setHandleMan("ops:" + executionId);
+            param.setHandleNote("MallOps 计划 " + planId + " 确认退货（受控执行）");
+            int rows = returnApplyService.updateStatus(applyId, param);
+            envelope.put("code", 200L);
+            envelope.put("outcome_code", rows == 1 ? "RECONCILED" : "CONCURRENT_STATE_CHANGE");
+            envelope.put("message", rows == 1
+                    ? "确认退货已写入（status 0→1，return_amount=" + amount + "，handle_man=ops:" + executionId + "）"
+                    : "0 行：申请单状态在本事务外已变化 ⇒ escalate_human");
+            return envelope;
+        });
         return map;
     }
 
@@ -474,6 +557,11 @@ public class OpsRepairGateway implements ApplicationRunner {
             //    不加这一支 ⇒ targetId 落 null ⇒ 后面 NPE 或被当成"无目标"。
             if (orderId == null) {
                 orderId = parseLong(plan.get("coupon_id_raw"));
+            }
+            // 🔴 MO-WRAP-W3：处理退货申请的目标是**申请单**（D-1）。不加这一支 ⇒ targetId=0 ⇒
+            //    验证器读不到行 ⇒ INCONCLUSIVE（负向腿真机踩到：409 拒绝被误收口成"不可确认"）。
+            if (orderId == null) {
+                orderId = parseLong(plan.get("apply_id_raw"));
             }
             final long incidentId = number(plan.get("incident_id")).longValue();
             final String serviceKey = planId + ":" + action + ":1";
@@ -1028,7 +1116,11 @@ public class OpsRepairGateway implements ApplicationRunner {
                         // 🔴 MO-WRAP-R1：D-4 券配额回写的目标键。⛔ 漏这一行 ⇒ 执行器里 `coupon_id_raw`
                         //    永远是 null ⇒ 请求体 `coupon_id=null` ⇒ portal 侧读成"缺参"而不是"券不存在"。
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.coupon_id')) AS coupon_id_raw,"
-                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.expect_status')) AS expect_status_raw"
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.expect_status')) AS expect_status_raw,"
+                        // 🔴 MO-WRAP-W3：D-1 处理退货申请的三枚参数键（漏了 ⇒ 执行器读成"缺参"而不是"申请单不存在"）。
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.apply_id')) AS apply_id_raw,"
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.return_amount')) AS return_amount_raw,"
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.company_address_id')) AS company_address_id_raw"
                         + " FROM ops_repair_plan p WHERE p.id = ?")) {
             ps.setLong(1, planId);
             try (ResultSet rs = ps.executeQuery()) {

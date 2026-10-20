@@ -66,6 +66,8 @@ public class OpsRepairVerifier {
     public static final String ACTION_RECONCILE_COUPON_QUOTA = "reconcile_coupon_quota";
     /** 🔴 MO-WRAP-R1：A-5 恢复可见性（同批补的第二个执行口）。 */
     public static final String ACTION_RESTORE_ORDER_VISIBILITY = "restore_order_visibility";
+    /** 🔴 MO-WRAP-W3：D-1 处理退货申请（确认退货 0→1）。 */
+    public static final String ACTION_HANDLE_RETURN_APPLY = "handle_return_apply";
     /** 🔴 证据行（AGENTS.md §2）：这两行的 {@code lock_stock} 是改前无守卫 SQL 的一手证据，判定集 E 钉死其值。 */
     static final long EVIDENCE_SKU_A = 98L;
     static final int EVIDENCE_LOCK_A = -24;
@@ -128,6 +130,12 @@ public class OpsRepairVerifier {
          * 行不存在 ⇒ {@code null} ⇒ INCONCLUSIVE。
          */
         java.util.Map<String, Object> orderVisibilityState(long orderId) throws SQLException;
+
+        /**
+         * `handle_return_apply` 的读数：申请单的 `status` / `handle_man` / `return_amount` 与
+         * 其订单的 `pay_amount`（金额门独立复核）。行不存在 ⇒ {@code null} ⇒ INCONCLUSIVE。
+         */
+        java.util.Map<String, Object> returnApplyState(long applyId) throws SQLException;
 
         /**
          * `reconcile_seckill_stock` 的 S1 左读数：Redis 里该场次商品余量键的当前值
@@ -269,6 +277,9 @@ public class OpsRepairVerifier {
         }
         if (ACTION_RESTORE_ORDER_VISIBILITY.equals(action)) {
             return verifyRestoreVisibility(targetId);
+        }
+        if (ACTION_HANDLE_RETURN_APPLY.equals(action)) {
+            return verifyHandleReturnApply(targetId, executionId);
         }
         return new Result(INCONCLUSIVE, List.of());
     }
@@ -586,6 +597,50 @@ public class OpsRepairVerifier {
             v2a.put("expect", "1|2（⛔ 未被顺手动）");
             rs.add(new InvariantReading("V2", status == 1L || status == 2L, v2a));
             return new Result(del == 0L && (status == 1L || status == 2L) ? VERIFIED : FAILED, rs);
+        } catch (SQLException ex) {
+            return new Result(INCONCLUSIVE, rs);
+        }
+    }
+
+    /**
+     * 判定集（处理退货申请，`handle_return_apply`，L2）：
+     * <ul>
+     *   <li><b>V1</b> 申请单 `status` 已到 1（确认退货生效）；</li>
+     *   <li><b>V2</b> `handle_man` == {@code ops:<executionId>} —— **由本次受控执行写**；
+     *       ⛔ 后台人工口写的 handle_man 是操作人名，不该被这个动作的验证器认作自己的产物；</li>
+     *   <li><b>V3</b> `return_amount` >0 且 ≤ 订单 `pay_amount`（金额门独立复核 —— 执行器已有一道，
+     *       这里是第二道；两层口径互相独立，谁失效都不会互相背书）。</li>
+     * </ul>
+     */
+    private Result verifyHandleReturnApply(long applyId, long executionId) {
+        List<InvariantReading> rs = new ArrayList<>();
+        try {
+            Map<String, Object> st = readings.returnApplyState(applyId);
+            if (st == null) {
+                return new Result(INCONCLUSIVE, rs);
+            }
+            long status = ((Number) st.get("status")).longValue();
+            String handleMan = (String) st.get("handle_man");
+            java.math.BigDecimal amount = (java.math.BigDecimal) st.get("return_amount");
+            java.math.BigDecimal payAmount = (java.math.BigDecimal) st.get("pay_amount");
+            Map<String, Object> v1a = new LinkedHashMap<>();
+            v1a.put("apply_id", applyId);
+            v1a.put("status", status);
+            v1a.put("expect", 1);
+            rs.add(new InvariantReading("V1", status == 1L, v1a));
+            String expectMan = "ops:" + executionId;
+            Map<String, Object> v2a = new LinkedHashMap<>();
+            v2a.put("handle_man", handleMan);
+            v2a.put("expect", expectMan);
+            rs.add(new InvariantReading("V2", expectMan.equals(handleMan), v2a));
+            boolean amountOk = amount != null && amount.signum() > 0
+                    && payAmount != null && amount.compareTo(payAmount) <= 0;
+            Map<String, Object> v3a = new LinkedHashMap<>();
+            v3a.put("return_amount", amount);
+            v3a.put("pay_amount", payAmount);
+            v3a.put("expect", ">0 且 ≤ pay_amount");
+            rs.add(new InvariantReading("V3", amountOk, v3a));
+            return new Result(status == 1L && expectMan.equals(handleMan) && amountOk ? VERIFIED : FAILED, rs);
         } catch (SQLException ex) {
             return new Result(INCONCLUSIVE, rs);
         }
@@ -968,6 +1023,28 @@ public class OpsRepairVerifier {
                     java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
                     m.put("delete_status", rs.getLong("delete_status"));
                     m.put("status", rs.getLong("status"));
+                    return m;
+                }
+            }
+        }
+
+        @Override
+        public java.util.Map<String, Object> returnApplyState(long applyId) throws SQLException {
+            try (java.sql.Connection con = dataSource.getConnection();
+                 java.sql.PreparedStatement ps = con.prepareStatement(
+                         "SELECT a.status, a.handle_man, a.return_amount, o.pay_amount"
+                                 + " FROM oms_order_return_apply a LEFT JOIN oms_order o ON o.id = a.order_id"
+                                 + " WHERE a.id = ?")) {
+                ps.setLong(1, applyId);
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return null;
+                    }
+                    java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("status", rs.getLong("status"));
+                    m.put("handle_man", rs.getString("handle_man"));
+                    m.put("return_amount", rs.getBigDecimal("return_amount"));
+                    m.put("pay_amount", rs.getBigDecimal("pay_amount"));
                     return m;
                 }
             }

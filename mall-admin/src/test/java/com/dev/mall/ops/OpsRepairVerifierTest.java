@@ -173,6 +173,17 @@ class OpsRepairVerifierTest {
         public java.util.Map<String, Object> orderVisibilityState(long orderId) {
             return visibility;
         }
+
+        // ---- D-1（handle_return_apply）读数：默认全通过（status=1、handle_man=ops:7、金额 10 ≤ pay 10） ----
+        java.util.Map<String, Object> returnApply = new java.util.LinkedHashMap<>(java.util.Map.of(
+                "status", 1L, "handle_man", "ops:7",
+                "return_amount", new java.math.BigDecimal("10.00"),
+                "pay_amount", new java.math.BigDecimal("10.00")));
+
+        @Override
+        public java.util.Map<String, Object> returnApplyState(long applyId) {
+            return returnApply;
+        }
     }
 
     private OpsRepairVerifier.Result run(Fake f) {
@@ -417,5 +428,64 @@ class OpsRepairVerifierTest {
         Fake f = new Fake();
         f.visibility = null;
         assertEquals(OpsRepairVerifier.INCONCLUSIVE, runVisibility(f).conclusion);
+    }
+
+    // ==================== D-1（handle_return_apply）判定集 V1/V2/V3 ====================
+
+    private OpsRepairVerifier.Result runHandleReturn(Fake f) {
+        return new OpsRepairVerifier(f).verifyForAction(
+                OpsRepairVerifier.ACTION_HANDLE_RETURN_APPLY, 995901L, 7L, null);
+    }
+
+    /** 阳性对照：status=1 + handle_man=ops:7 + 金额 10 ≤ pay 10 ⇒ VERIFIED，恰好 V1/V2/V3 三格。 */
+    @Test
+    void handleReturnVerifiedWhenConfirmedByThisExecution() {
+        OpsRepairVerifier.Result r = runHandleReturn(new Fake());
+        assertEquals(OpsRepairVerifier.VERIFIED, r.conclusion);
+        assertEquals("pass", passOf(r, "V1"));
+        assertEquals("pass", passOf(r, "V2"));
+        assertEquals("pass", passOf(r, "V3"));
+        assertEquals(3, r.readings.size());
+    }
+
+    /** V1 承重：申请单还在待处理（0）——确认退货没生效 ⇒ FAILED。 */
+    @Test
+    void handleReturnFailsWhenStatusNotConfirmed() {
+        Fake f = new Fake();
+        f.returnApply.put("status", 0L);
+        OpsRepairVerifier.Result r = runHandleReturn(f);
+        assertEquals("fail", passOf(r, "V1"));
+        assertEquals(OpsRepairVerifier.FAILED, r.conclusion);
+    }
+
+    /** V2 承重（本动作核心纪律）：handle_man 不是本次受控执行写的标识（后台人工口写的）⇒ FAILED。 */
+    @Test
+    void handleReturnFailsWhenHandleManNotThisExecution() {
+        Fake f = new Fake();
+        f.returnApply.put("handle_man", "admin");
+        OpsRepairVerifier.Result r = runHandleReturn(f);
+        assertEquals("pass", passOf(r, "V1"));
+        assertEquals("fail", passOf(r, "V2"));
+        assertEquals(OpsRepairVerifier.FAILED, r.conclusion);
+    }
+
+    /** V3 承重（金额门独立复核）：return_amount 超 pay_amount ⇒ FAILED —— 执行器那道门失效时这里必须顶住。 */
+    @Test
+    void handleReturnFailsWhenAmountExceedsPayable() {
+        Fake f = new Fake();
+        f.returnApply.put("return_amount", new java.math.BigDecimal("99.00"));
+        OpsRepairVerifier.Result r = runHandleReturn(f);
+        assertEquals("pass", passOf(r, "V1"));
+        assertEquals("pass", passOf(r, "V2"));
+        assertEquals("fail", passOf(r, "V3"));
+        assertEquals(OpsRepairVerifier.FAILED, r.conclusion);
+    }
+
+    /** 行不存在 ⇒ INCONCLUSIVE。 */
+    @Test
+    void handleReturnInconclusiveWhenRowMissing() {
+        Fake f = new Fake();
+        f.returnApply = null;
+        assertEquals(OpsRepairVerifier.INCONCLUSIVE, runHandleReturn(f).conclusion);
     }
 }
