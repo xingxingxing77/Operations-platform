@@ -157,8 +157,8 @@ _HYP_OWNER = {"H1": "E", "H2": "E", "H3": "A", "H4": "B", "H5": "A",
               "H6": "C", "H7": "C", "H8": "B",
               # H9/H10 = D 域（售后）：退货单状态与退款事实不符
               "H9": "D", "H10": "D",
-              # H11 = A 域（超时未关单）；H12 = D 域（券未回退）
-              "H11": "A", "H12": "D"}
+              # H11 = A 域（超时未关单）；H12 = D 域（券未回退）；H13 = C 域（秒杀计数不符）
+              "H11": "A", "H12": "D", "H13": "C"}
 
 #: 剧本表：script 键 → 各角色行为。「@域N」= 运行时解析为该域第 N 个证据 id。
 SCRIPT_TABLE: dict[str, dict] = {
@@ -334,6 +334,17 @@ SCRIPT_TABLE: dict[str, dict] = {
         "incident_type": "COUPON_NOT_RETURNED", "action": "return_coupon_by_order",
         "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
     },
+    # 🔴 MO-WRAP-R3 第五批：**C2 秒杀计数不符** —— 又一条 `enabled=true / risk=1` 的能修项
+    #    （`reconcile_seckill_stock`，08 §2-C2：CAS 重推后两侧读数相等 + 审计行留下）。
+    #    ⛔ 禁项是"顺手去动总账"（`reconcile_stock_lock_ledger`）—— 秒杀余量与 lock_stock 是两本账。
+    "seckill_stock_mismatch": {
+        "domains": ("C",),
+        "findings": {"C": "秒杀余量 Redis 计数与 DB 行不一致（CAS 重推后可收敛）；"
+                          "⚠️ 与 lock_stock 总账是两本账，⛔ 不拿锁账的修复口来收这一格"},
+        "hypotheses": {"H13": ("supported", "@C0"), "H6": "unknown"},
+        "incident_type": "SECKILL_STOCK_MISMATCH", "action": "reconcile_seckill_stock",
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
 }
 
 # 剧本键 → 模板（加载期对照用；⛔ 保持 SCRIPT_TABLE 是唯一剧本源）
@@ -357,6 +368,7 @@ _TEMPLATE_SCRIPT = {
     # 🔴 MO-WRAP-R3 第四批：能修的两条
     "A_TIMEOUT_NOT_CANCELLED": "timeout_not_cancelled",
     "D_COUPON_NOT_RETURNED": "coupon_not_returned",
+    "C_SECKILL_STOCK_MISMATCH": "seckill_stock_mismatch",
 }
 
 

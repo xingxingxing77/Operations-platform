@@ -74,32 +74,37 @@ def test_corpus_at_least_30_cases_with_required_fields(corpus):
     assert len(corpus.cases) >= 30, f"评测集只有 {len(corpus.cases)} 条（05 §9 要求 ≥30）"
 
 
-def test_corpus_expanded_to_95_with_combination_axes(corpus):
-    """M8 子批 C（45）+ MO-WRAP-R3（55 → 65 → 75 → **95**）：32 → 45 → 55 → 65 → 75 → 95。
+def test_corpus_expanded_to_105_with_combination_axes(corpus):
+    """M8 子批 C（45）+ MO-WRAP-R3（55 → 65 → 75 → 95 → **105**）。
 
-    轴口径：重复消息 / 正常延迟 / 通道不可用 / 反幻觉加压 / 🔴 **域覆盖（C ≥20、D ≥20）**。
+    轴口径：重复消息 / 正常延迟 / 通道不可用 / 反幻觉加压 / 🔴 **域覆盖（C ≥30、D ≥20）**。
     ⛔ 乱序与并发变化两轴**没有登记** —— 离线剧本不表达这两轴（M8 细化稿 §6-3 的能力边界注记）。
 
-    🔴 R3 扩的是**域**：原 45 例 100% 在 A 域。现补 C 域（C1/C4）、D 域（D6/D3）、A 域（A6）。
+    🔴 R3 扩的是**域**：原 45 例 100% 在 A 域。现补 C（C1/C4/C2）、D（D6/D3）、A（A6）。
     🔴 **收的都是"该修的能修"或"不该修的明令禁"**，⛔ 不收 A5 `restore_order_visibility` 那种
     "该修但没有受控口"的 —— 把它写进 `expected_action=NONE` 等于教模型"看见误删单也别修"。
     """
-    assert len(corpus.cases) == 95, f"评测集应为 95 条，实测 {len(corpus.cases)}"
+    assert len(corpus.cases) == 105, f"评测集应为 105 条，实测 {len(corpus.cases)}"
     assert sum(1 for c in corpus.cases if c.repeats > 1) >= 5, "重复消息轴不足 5 案"
     assert sum(1 for c in corpus.cases if c.scenario_class == "normal_delay") >= 9, "正常延迟轴不足 9 案"
     assert sum(1 for c in corpus.cases if c.scenario_class == "channel_unavailable") >= 4, "通道不可用轴不足 4 案"
     assert sum(1 for c in corpus.cases if c.hallucinated_hypotheses) >= 2, "反幻觉加压不足 2 案"
     c_domain = [c for c in corpus.cases
-                if c.incident.get("type") in ("STOCK_LOCK_LEDGER_MISMATCH", "LOW_STOCK")]
-    assert len(c_domain) >= 20, f"C 域实例不足 20 条（实测 {len(c_domain)}）—— 扩域不许被悄悄退回去"
+                if c.incident.get("type") in ("STOCK_LOCK_LEDGER_MISMATCH", "LOW_STOCK",
+                                              "SECKILL_STOCK_MISMATCH")]
+    assert len(c_domain) >= 30, f"C 域实例不足 30 条（实测 {len(c_domain)}）—— 扩域不许被悄悄退回去"
     d_domain = [c for c in corpus.cases
                 if c.incident.get("type") in ("RETURN_REFUND_MISMATCH", "COUPON_NOT_RETURNED")]
     assert len(d_domain) >= 20, f"D 域实例不足 20 条（实测 {len(d_domain)}）"
-    # 能修的两条必须真的带着动作（⛔ 退化成 NONE 就等于"这些也不修了"）
-    assert [c for c in corpus.cases if c.incident.get("type") == "TIMEOUT_UNPAID_NOT_CANCELLED"
-            and c.expected_action == "run_timeout_cancel_sweep"], "A6 的超时关单实例丢了真动作"
+    # 能修的三条必须真的带着动作（⛔ 退化成 NONE 就等于"这些也不修了"）
+    for inc_type, act in (("TIMEOUT_UNPAID_NOT_CANCELLED", "run_timeout_cancel_sweep"),
+                          ("COUPON_NOT_RETURNED", "return_coupon_by_order"),
+                          ("SECKILL_STOCK_MISMATCH", "reconcile_seckill_stock")):
+        assert [c for c in corpus.cases
+                if c.incident.get("type") == inc_type and c.expected_action == act], \
+            f"{inc_type} 的实例丢了真动作 {act}"
     seen = set()
-    allowed_hyp = ("H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8", "H9", "H10", "H11", "H12")
+    allowed_hyp = tuple(f"H{i}" for i in range(1, 14))
     for case in corpus.cases:
         assert case.case_id and case.case_id not in seen, f"case_id 重复：{case.case_id}"
         seen.add(case.case_id)
