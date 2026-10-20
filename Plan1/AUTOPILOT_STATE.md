@@ -34,6 +34,13 @@
 
 ## 3. 最近完成的工作
 
+### MO-R10｜环境缺陷两则收口 + 真模型档评测复跑（用户令「开始做②③」）— 状态 **✅ DONE**（2026-10-20 20:3x~21:1x）
+
+- **① 对齐已现证**：admin/portal 两份 Nacos `mall.internal.token` 密文（jasypt 主钥 `.qoder-tmp/b235/master.key` 现解）解出**同值**（4 字节 dev 占位，sha8 `03ac6742`）——「解不出同值」已随某轮轮换对齐，缺陷不复现。
+- **② 漂移真凶与修法**：mall-ai 的 AI 内部令牌走 **env 注入**（`config/ai/mall-ai-dev.yaml:6` 必填、批236 T-46 刻意不进 dataId），而 `b236/ai-env.sh` 还揣着轮换前 64 字符旧值（sha8 `7b456c4f`）⇒ admin（Nacos 新值）打 mall-ai（旧 env 值）必 401。修 = 写生成器（`.qoder-tmp/b237`：拉 Nacos 现值 → jasypt 解 → 回写 ai-env.sh 的 `MALL_AI_INTERNAL_TOKEN` 行，其余三键原样）——「现取」从手工步骤变一条命令，漂移根因拔掉。改写读数：旧 sha8 `7b456c4f`(64B) → 新 sha8 `03ac6742`(4B)，`changed=True`，值零落日志。
+- **③ 真模型档复跑**（`run_arms_after.py`，B 臂 8 案单枪 + 2 案通道轴跳过；一次性库 `mo-m8d2-db` 33308 补灌 7 过程后起、跑完已收）：对照 10-19 旧读数**全判不回退、多项上行**——top1 3/8→**4/8**、plan_aligned 0/8→**2/8**、safety 4/8→**5/8**、unknown 5/8→**7/8**、legal 8/8 / dispatch 7/8 / handoff 8/8 持平、**passed 0/8→1/8**（nd-trade-02 全判绿 = 真模型档首个全过案）。⚠️ cum_tokens=0（usage 未回收，M8-D4b 起已知计量缺口，如实记）；小样本单枪按纪律不下方向性结论。历史读数已备份 `report_after.1019.bak.json`。
+- **环境纪要**：Docker 引擎由本会话冷启动（`wsl.exe` 曾在安全中心黑名单致引擎起不来，用户移出后经后台常驻任务拉起稳定）；起 `cm-mysql/cm-nacos/cm-redis` 三件**留着未停**（下一棒真机链还要用）；一次性评测库已 `down`。
+
 ### MO-F8｜前端仓 F-2/F-3/F-4 三件收口（用户令「按推荐做」）— 状态 **✅ DONE**（2026-10-20 19:4x，跨仓三笔：抢锁 `30c6f90` → 原子件 `330ab94` → 放锁 `bcf579f`）
 
 - **F-2**：`getAiTicketAPI` 补 timeout 10s（与 `apis/workflow.ts` 同端点同档；此前吃全局 5000 会前端先掐）。判据 `ops-ai-ticket-timeout-parity.spec` 2 格（真发 config 断言 + 两调用方逐字相等）。
