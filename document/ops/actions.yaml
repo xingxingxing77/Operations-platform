@@ -252,9 +252,9 @@ actions:
     recovery_policy: "escalate_human（MQ 路径 log-only 偏差只报账）"
     verifier: "逐 sku 守卫更新行数=1 且订单终态不变（L1 = 逐 sku lock_stock==Σ在途 独立重算；E = 证据行绝对值）"
     impl_ref: "写半 InternalOpsReconcileController#orderStockDelta → OpsReconcileServiceImpl#repairOrderStockDelta（复用 PortalOrderDao.xml#casReconcileSkuLockStock 与 selectSkuInflightQuantity 逐字同源）；只读复算半 = 同控制器 GET /stock-delta（MO-D104-3b）；网关执行器 OpsRepairGateway#buildExecutors（C-3）；判定集 L1/E OpsRepairVerifier#verifyOrderStockDelta"
-    enabled: false
-    status: candidate
-    status_reason: "11-6 写半已落（2026-10-19 用户授权）+ 判据 OrderStockDeltaRepairIT 5 格三发制（服务档）+ 变异两刀各恰红。🔴 缺 HTTP 运行时档（令牌 401 / 门控 404 的运行时读数）与审批链端到端 ⇒ 暂不翻 enabled（同族四动作同口径，翻档=假绿）。🔴 8.51 定界：真实库存补扣减未含（业务规则面，另行授权）；证据行 98/102 硬跳"
+    enabled: true
+    status: enabled
+    status_reason: "🔴 MO-WRAP-R1（2026-10-20）端到端真机过：批准(approved_by=test) → precheck 全 passed → 执行 202 → sku lock_stock 5→0（按 Σ在途 现算）→ 独立验证器 L1/E 判定 ⇒ outcome=RECONCILED → 计划 RESOLVED(7)。执行器（buildExecutors）与验证器（verifyOrderStockDelta）此前已在位。🔴 8.51 定界不变：只修锁定账方向，真实库存补扣减未含；证据行 98/102 硬跳。"
 
   - action_id: flag_low_stock
     domain: C
