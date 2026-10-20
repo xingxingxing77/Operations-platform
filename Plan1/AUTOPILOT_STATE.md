@@ -34,6 +34,15 @@
 
 ## 3. 最近完成的工作
 
+### R5｜Bug 审查批 R5：P2/P3 前端列表与健壮性（F-03 / F-04 / F-05）— 状态 **✅ DONE**（2026-10-20 23:5x，跨仓 · 零 DDL）
+
+- **F-03**：`repairs/index.vue` 与 `executions/index.vue` 的 `pageNum` 原写死 1（列表永远只读第一页 20 条且没有翻页器）⇒ `pageNum/pageSize` 状态 + `changePage`（越界先夹）+ `el-pagination`（`data-role="plans-pager"` / `executions-pager`）。
+- **F-04**：`parseOpsSseFrame` 多行 `data:` 原 `join('')` ⇒ 按 WHATWG 规范 `join('\n')`，值只去冒号后一个可选空格；重试原立即重跑 ⇒ `opsSseRetryDelayMs` 指数退避（500/1000/2000，封顶 4000），`close()` 清退避定时器。
+- **F-05**：`normalizeOpsRepairPlanDetail` 原 `?? 1` 把缺档位兜成 `PLAN_READY` ⇒ 归一为 `null`；`opsPlanBadge` 与详情读数念「档位未回传」，批准/驳回按钮保持灰。
+- **读数**：前端全量 **1220 → 1230 格**（98 文件）/ vue-tsc rc0 / build rc0 18.42s / audit PASS `cssBytes 393793` 零漂移 / node --test 131-0-2 同值 / eslint rc0；`ops-approve.spec` 44→48、`ops-sse.spec` 12→18。
+- **变异四刀**：A `join('')` / B `delay=0` / C `?? 1` / D `pageNum:1` ⇒ 各恰红 1；还原后两文件 66 格全绿。🔴 C 刀首跑**抓不到**（页面级用例走 `@/apis/ops` 桩、不经归一函数）⇒ 补归一函数直测（阳性对照覆盖嵌套/平铺两形状）后方恰红。
+- **提交**：前端仓 `5ee1a5a`（原子件）+ `e88af3c`（放锁）。⛔ 未 push、零容器零 JVM。
+
 ### R4｜Bug 审查批 R4：P2 幂等/参数/超时/恢复（B-08 / B-09 / B-10 / B-11 / B-13）— 状态 **✅ DONE**（2026-10-20 23:2x，零 DDL · B-11 的 live 读数 🟡）
 
 - **B-08**：`isDuplicateKey` 收窄为 `SQLState=="23000" && errorCode==1062`（原 `startsWith("23")` 把外键/非空/check 失败都当"并发同计划"）。
@@ -2280,7 +2289,7 @@
 - 🔴 **更正（MO-M5e 2026-10-15 21:0x 补）**：本段③那句「口令从 `.qoder-tmp/m1b/pwd.txt` 注入」**指向不准** —— **现库**四枚 ops 账号口令的真实来源 = **`.qoder-tmp/m1d/ops-passwords.txt`**（M1d 执行段 04:31:57 现场生成，28 位；`m1b/pwd.txt` 是 M1b 临时容器工装、两文件四组值逐一不同，已哈希比对佐证）。凡对**现库**做真账号探针/演练，一律用 m1d 那份（MO-M5e 的 G-85 真人探针即用它一次通过）。
 
 ## 7. 下一项任务（可直接执行）
-- 🔴 **2026-10-20 23:2x（Bug 审查批 R4 已交）· 下一批 = R5（P2/P3 前端列表与健壮性）**：依据 `Plan1/11-Bug审查与修复计划-2026-10-20.md` §6 R5 —— F-03（修复计划/执行记录列表只取第一页 20 条且无分页器）、F-04（SSE 多行 `data:` 未按规范换行拼接 + 重试无退避）、F-05（计划详情 `status` 缺失时默认 1）。⚠️ 前端仓 `E:\java-agent\mall-admin-web`，须先抢锁 → 原子件 → 放锁；门一律 `CODEBUDDY_SAFE_DELETE_ENABLED=0`。之后 R6（台账/文档）。
+- 🔴 **2026-10-20 23:5x（Bug 审查批 R5 已交）· 下一批 = R6（P3 台账与文档）**：依据 `Plan1/11-Bug审查与修复计划-2026-10-20.md` §R6 —— B-14（审计 `phase` 文法只剩四值）、B-15（日志字段写死 300s / `recover()` 仅测试调用）、C-01/C-02（契约漂移回写）。判据「无代码行为变化 + `grep` 证 phase 四值 + 文档改动带锚点」；按纪律 `docs/` 与 `Plan1/04` 同步，⛔ 改注册表（撞指纹闸）。R6 做完后 Bug 审查批全 7 批（R0~R6）收口。
 - 🟡 **待环境恢复**：R4 的 B-11 live 判据（`OpsRepairGatewayIT` 组18 两格）需 Docker；引擎现读 `Internal Server Error`（非本会话所停）。恢复后第一条命令见 `Plan1/11` §R4 状态行。
 - 🔴 **2026-10-20 05:5x（`MO-WRAP` v2）· 按总计划重盘 ⇒ 「没有全部完成」，下一批 = R6（跨仓契约面，最小的一批）**（详见 §3 顶部 MO-WRAP 的 v2 盘点行与 `Plan1/FINAL_WRAPUP_PROMPT.md`）：剩余 **R1~R7 / R9~R10** 九项（R8 已裁出），其中 **R4（场景 B 预占台账方案）必须用户拍**，R7 归前端仓、R9 等用户推、R10 归运维。🔴 **范围只含 `Plan1/` 体系的 MallOps 新主线**（B1~B6 / 阶段 0~6 / 卡 M1~M13 / 前端 F1~F5）；旧主线已裁出。可直做的顺序 = **R6 → R5 → R2 → R1（五枚逐枚）→ R3**。提示词在交接件 §5（P1~P6），⛔ 一批一贴、⛔ 不混批。⚠️ v1 那条「封版 vs 收完」的二选一**已作废**（v1 只盘 MO 线账本，漏了 B6 三格与场景 B/C）。
 - 🟢 **2026-10-19 19:0x（`MO-M2d`）· 拍板件①已交**（详见 §3）：三格检测欠账清零（评测 TP 13/TN 1/GAP 0），D92 第十四轮扩授权已应用现库。🔴 **下一件 = 拍板件②（admin 工作流代理口）**：`OpsWorkflowController` 四口（Sa-Token + Feign/HTTP 转调 mall-ai 的 /ops/workflows 三口）+ `ops-api.yaml` 三 path + 投影快照重生成 + IT；随后拍板件③（7f-G(乙)/Q12(a) 提示词迭代，**须重跑两档评测 + 真模型预算**）。再往后 = T2 补口余量（B-4 通道查询 / D-1、A-4、A-5 三格守卫 / C-3）。
