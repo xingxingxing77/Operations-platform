@@ -40,8 +40,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *   <li>六段键名齐（kpis / trend / type_distribution / service_health / repair_outcomes / recent）；</li>
  *   <li>{@code open_incidents} 只数活动态 {1,2,3,5}（03 §4.2 v1.12：ESCALATED 计入活动集），⛔ 含终态；</li>
  *   <li>{@code repair_success_rate = VERIFIED ÷ (VERIFIED+FAILED)}：202 受理态、EXECUTING/VERIFYING/RECOVERING
- *       与 ESCALATED <b>都不进分母</b>；{@code already_paid_other}/{@code not_effective} ⛔ 混进成功分子，
- *       且同屏出 {@code total_terminal} 防「成功率显得乐观」；</li>
+ *       与 ESCALATED <b>都不进分母</b>；🔴 2026-10-21 用户改口径「修好就算成功」⇒ {@code ALREADY_PAID_OTHER}
+ *       （他方完成，落 VERIFIED）**进成功分子**；{@code not_effective}/{@code inconclusive} 仍不进；
+ *       同屏出 {@code total_terminal} 防「成功率显得乐观」；</li>
  *   <li>时间窗口随 {@code range} 生效（同一批夹具在 24h／7d 两档读数必须<b>不同</b>——不然窗口是假的）；</li>
  *   <li>{@code trend} 字段名是 {@code bucket}（v1.3 由 {@code date} 改），桶粒度随 range（24h⇒小时、7d⇒天）；</li>
  *   <li>{@code distWindow} <b>只</b>影响 {@code type_distribution}：三档各 12 桶、桶宽 5min/30min/1h、
@@ -129,11 +130,14 @@ class OpsDashboardIT {
                         hourStart.minusHours(2), synthAt)
                 .stream().filter(t -> !t.isBefore(dayStart.atStartOfDay())).count();
 
-        // 修复结果八行：4 VERIFIED×2 + 5 FAILED×1 + 6 ESCALATED×3（三种结果码）+ 非终态×2
+        // 修复结果八行：4 VERIFIED×3（其中一行 outcome=ALREADY_PAID_OTHER，见 2026-10-21 改口径）
+        //                + 5 FAILED×1 + 6 ESCALATED×2（三种结果码）+ 非终态×2
         seedExecution(1, 4, "RECONCILED", null);
         seedExecution(2, 4, "RECONCILED", null);
         seedExecution(3, 5, null, "PORTAL_CAS_MISS");
-        seedExecution(4, 6, "ALREADY_PAID_OTHER", null);
+        // 🔴 2026-10-21 用户改口径「修好就算成功」：他方完成（幂等 no-op）落 VERIFIED(4) ⇒ **进成功分子**。
+        //    这一行是判别项：旧口径（只数 RECONCILED）下 verified 会读 2，新口径读 3。
+        seedExecution(4, 4, "ALREADY_PAID_OTHER", null);
         seedExecution(5, 6, "NOT_EFFECTIVE", null);
         seedExecution(6, 6, "INCONCLUSIVE", null);
         seedExecution(7, 1, null, null);
@@ -226,20 +230,21 @@ class OpsDashboardIT {
     }
 
     @Test
-    @DisplayName("③repair_success_rate = VERIFIED÷(VERIFIED+FAILED)：非终态与 ESCALATED 不入分母，他方完成不入分子")
+    @DisplayName("③repair_success_rate = VERIFIED÷(VERIFIED+FAILED)：非终态与 ESCALATED 不入分母；他方完成计入成功分子")
     void repairSuccessRateDenominator() throws Exception {
         JsonNode data = dashboard("24h", null);
         JsonNode outcomes = data.get("repair_outcomes");
-        assertThat(outcomes.get("verified").asLong()).isEqualTo(2L);
+        assertThat(outcomes.get("verified").asLong()).isEqualTo(3L);
         assertThat(outcomes.get("failed").asLong()).isEqualTo(1L);
+        // 他方完成仍单列（是 verified 的子集，⛔ 与 verified 相加）
         assertThat(outcomes.get("already_paid_other").asLong()).isEqualTo(1L);
         assertThat(outcomes.get("not_effective").asLong()).isEqualTo(1L);
         assertThat(outcomes.get("inconclusive").asLong()).isEqualTo(1L);
         // 终结量 = 4/5/6 三档共 6 行（⛔ 不是表内 9 行）⇒ 「成功率显得乐观」的防呆靠这一列
         assertThat(outcomes.get("total_terminal").asLong()).as("terminal = VERIFIED+FAILED+ESCALATED").isEqualTo(6L);
         assertThat(data.get("kpis").get("repair_success_rate").asDouble())
-                .as("2/(2+1)，ESCALATED 三行既不入分子也不入分母")
-                .isCloseTo(2.0 / 3.0, org.assertj.core.data.Offset.offset(1e-6));
+                .as("3/(3+1)：ESCALATED 两行既不入分子也不入分母")
+                .isCloseTo(3.0 / 4.0, org.assertj.core.data.Offset.offset(1e-6));
     }
 
     @Test
@@ -247,11 +252,11 @@ class OpsDashboardIT {
     void rangeWindowIsActuallyApplied() throws Exception {
         JsonNode d24 = dashboard("24h", null);
         JsonNode d7 = dashboard("7d", null);
-        assertThat(d24.get("repair_outcomes").get("verified").asLong()).as("24h 档不含 30 小时前那行").isEqualTo(2L);
-        assertThat(d7.get("repair_outcomes").get("verified").asLong()).as("7d 档含那一行").isEqualTo(3L);
+        assertThat(d24.get("repair_outcomes").get("verified").asLong()).as("24h 档不含 30 小时前那行").isEqualTo(3L);
+        assertThat(d7.get("repair_outcomes").get("verified").asLong()).as("7d 档含那一行").isEqualTo(4L);
         assertThat(d7.get("repair_outcomes").get("total_terminal").asLong()).isEqualTo(7L);
         assertThat(d7.get("kpis").get("repair_success_rate").asDouble())
-                .as("3/(3+1)").isCloseTo(0.75, org.assertj.core.data.Offset.offset(1e-6));
+                .as("4/(4+1)").isCloseTo(0.8, org.assertj.core.data.Offset.offset(1e-6));
     }
 
     @Test

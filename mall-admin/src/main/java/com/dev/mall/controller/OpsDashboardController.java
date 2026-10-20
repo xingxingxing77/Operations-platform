@@ -360,7 +360,7 @@ public class OpsDashboardController {
         }
     }
 
-    /** 段 5：repair_outcomes —— 结果码分列（v1.6：他方完成/未生效 ⛔ 混进成功分子；同屏 total_terminal 防乐观） */
+    /** 段 5：repair_outcomes —— 结果码分列（v1.6；🔴 2026-10-21 改口径：验证通过即成功） */
     private Map<String, Object> repairOutcomes(long[] repair) {
         Map<String, Object> outcomes = new LinkedHashMap<>();
         outcomes.put("verified", repair[0]);
@@ -381,9 +381,11 @@ public class OpsDashboardController {
             throws Exception {
         long[] values = new long[6];
         try (PreparedStatement ps = conn.prepareStatement("SELECT"
-                // 🔴 R3（B-04，用户令）：成功分子只数「本次已提交」那一支 —— `ALREADY_PAID_OTHER`（他方完成）
-                //    即使状态是 VERIFIED(4) 也不进成功分子（04 §A1 的分列口径）；它在下一条单列计数。
-                + " COALESCE(SUM(status = 4 AND outcome_code = 'RECONCILED'), 0),"
+                // 🔴 2026-10-21 用户改口径（推翻 R3 的同名决定）：**修好就算成功** —— 成功分子 = `status=4 VERIFIED`
+                //    （含 `outcome_code='ALREADY_PAID_OTHER'` 那一支：他方先把它修好了，业务目标同样达成）。
+                //    `already_paid_other` 仍单列，但它是 verified 的**子集**（两列重叠，⛔ 再把四列相加）。
+                //    未生效/不可确认仍不进分子（它们连 VERIFIED 都没到）。
+                + " COALESCE(SUM(status = 4), 0),"
                 + " COALESCE(SUM(status = 5), 0),"
                 + " COALESCE(SUM(outcome_code = 'ALREADY_PAID_OTHER'), 0),"
                 + " COALESCE(SUM(outcome_code = 'NOT_EFFECTIVE'), 0),"

@@ -275,7 +275,7 @@ components:
         order_id: { type: integer }
         action: { type: string }
         status: { type: integer, description: "1 EXECUTING / 2 VERIFYING / 3 RECOVERING / 4 VERIFIED / 5 FAILED / 6 ESCALATED" }
-        outcome_code: { type: string, nullable: true, description: "RECONCILED / ALREADY_PAID_OTHER（他方完成，含幂等 no-op；🔴 R3 起即使 status=VERIFIED 也不进成功分子） / NOT_EFFECTIVE / INCONCLUSIVE" }
+        outcome_code: { type: string, nullable: true, description: "RECONCILED / ALREADY_PAID_OTHER（他方完成，含幂等 no-op；🔴 2026-10-21 改口径「修好就算成功」⇒ 落 VERIFIED 且**计入成功分子**，但仍与 RECONCILED 分列） / NOT_EFFECTIVE / INCONCLUSIVE" }
         verify_result: { type: array, items: { type: object }, nullable: true, description: "落库原文（历史形状含 pass:\"pass\"/\"fail\" 字符串，诊断用）" }
         verify_result_parsed: { type: array, nullable: true, description: "v1.20 读面：前端只读这套；元素 {invariant_id, pass: boolean, actual: object}（pass 由读面归一）" }
         before_state: { type: object, nullable: true }
@@ -753,7 +753,9 @@ paths:
             recent[{incident_no,title,severity,status,detected_at}]。
             口径（判据 = OpsDashboardIT 九格）：open_incidents 只数活动态 status∈{1,2,3,5}（03 §4.2 v1.12 含 ESCALATED）；
             repair_success_rate = VERIFIED ÷ (VERIFIED+FAILED)，202 受理态、1/2/3 非终态与 6 ESCALATED 都不入分子分母；
-            他方完成/未生效/不确定单列在 repair_outcomes，同屏给 total_terminal 防「成功率显得乐观」；分母 0 ⇒ null；
+            🔴 2026-10-21 改口径「修好就算成功」：VERIFIED 按 status=4 数（**含他方完成 ALREADY_PAID_OTHER**）；
+            already_paid_other 仍单列，但它是 verified 的子集（⛔ 相加）；未生效/不可确认不进分子。
+            同屏给 total_terminal 防「成功率显得乐观」；分母 0 ⇒ null；
             窗口锚点取 DB NOW()（⛔ 宿主时钟：DB 时区与 JVM 差数小时时窗口静默错位），时间字段输出 ISO8601 本地时间串。
             service_health：靶清单 = 发现面上的服务名 + 配置 mall.ops.dashboard.services（逗号补充，默认空），
             ⛔ 代码里点名端口；探活超时 2s、整段缓存 30s；拿不到读数 ⇒ status=UNKNOWN 且 latency_ms/availability 为 null
