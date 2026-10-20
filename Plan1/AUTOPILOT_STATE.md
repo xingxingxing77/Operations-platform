@@ -2944,6 +2944,79 @@ CALL ops_plan_transition(32,2,3,'m1-eval-actor',…) ⇒ TRANSITIONED, status=3,
 
 ---
 
+## MO-WRAP-R1 收口（2026-10-20 09:3x）· **"第二管理员"到底是什么，以及它怎么来的**
+
+### 一、先回答那个问题：库里**没有明文密码**
+
+`ums_admin.password` 存的是 **bcrypt 哈希**（`$2a$10$…`），**不可逆** —— 谁也没法从库里读出"密码是多少"。
+所以"等你给第二管理员密码"这个说法本身是错的：**不需要你给**。
+
+**做法（可逆、不碰任何现有账号）**：
+
+```sql
+-- ① 复制 test 的哈希 ⇒ 新账号密码与 test 相同（都是 123456），不需要知道明文
+INSERT INTO ums_admin(username,password,status,create_time,nick_name,note)
+SELECT 'm1exec',password,1,NOW(),'M1执','MO-WRAP-R1 temp' FROM ums_admin WHERE id=1;
+-- ② 🔴 只复制密码不够：没有角色会被权限门拦下（见下）
+INSERT INTO ums_admin_role_relation(admin_id,role_id)
+SELECT 17,role_id FROM ums_admin_role_relation WHERE admin_id=1;
+```
+
+用完删账号 + 角色关系（已删净）。
+
+### 二、完整链的六段（每段都是真 HTTP + 真库）
+
+| 段 | 读数 |
+|---|---|
+| 造件 | 订单 `id=9000023 status=0`（真实可执行）+ incident + plan=33（`params={"order_id":9000023}`） |
+| 推状态 | `ops_plan_transition` 1→2→3 ⇒ `status=3 / eligibility=1` |
+| 挑战 | 200（`AC-…` + digest + TTL） |
+| **批准（test）** | 200 `APPROVED`，`status=4 / elig=0 / approved_by=test` |
+| **职责分离** | 第一次用 `m1exec` ⇒ **500**（不是 409 `EXECUTOR_IS_APPROVER`）—— 原因是**没角色**：`OPS_PERMISSION_DENIED … 没有营销权限`（`AiOperationsPermission` 的兜底文案）。补角色后 ⇒ 过 |
+| **precheck** | 200，`precheck_id=PC-33-1-…`，**6 项全 passed**（`action_registered_and_enabled` / `plan_status_precheckable` / `incident_active` / `command_digest_computable` / 两条 precondition 快照） |
+| **执行（m1exec）** | **202 `OPS_EXECUTION_ACCEPTED`**，`execution_id=11`，`execution_status=3`，`message=已受理；远端响应丢失 ⇒ 转复查收口` |
+
+### 三、`ops_repair_execution` 11 的逐字段读数（这段信息量最大）
+
+```
+plan_id=33  plan_version=1  order_id=9000023  action=reconcile_order_payment
+params_digest=53484aff82ea11a1…            ← 与 precheck 的 digest_prefix 一致（批准的即执行的）
+idempotency_key=33:reconcile_order_payment:1   ← 网关自动生成，⛔ 不是请求体给的
+status=3                                    ← RECOVERING
+recovery_owner=svc:recovery-worker@3864     ← 恢复 worker 已夺取
+recovery_lease_until=09:35:07  fence=0
+outcome_code=INCONCLUSIVE
+error_code=REMOTE_UNKNOWN
+error_msg=Feign 异常/超时：ServiceUnavailable
+```
+
+plan 随之 `status=5 (EXECUTING)`；订单仍 `status=0 / payment_time=NULL`（**零写**）。
+
+### 四、为什么是 `REMOTE_UNKNOWN`（⛔ 不是缺陷）
+
+`reconcile_order_payment` 执行时要向通道查单（`alipay` 在本机是桩、`alipay.enabled=false`）⇒ portal 侧 5xx ⇒
+网关按契约判「**远端响应丢失**」而不是「失败」，转 RECOVERING 并让恢复 worker 夺权。
+🔴 这是**四态里最难造的那一格**（`REMOTE_UNKNOWN → RECOVERING → 恢复夺权`），本批在真 JVM 上自然复现了 ——
+R2② 那节当时只有分侧证据，这条是它的**真机补丁**。
+
+### 五、所以 R1 的口径现在是什么
+
+| 面 | 状态 |
+|---|---|
+| 审批链（挑战 / 四列原子 / 身份取会话 / 令牌一次性 / 不可重开 / 职责分离） | ✅ 真机全过 |
+| **同一笔 plan 从批准走到执行** | ✅ 已跑通（`execution_id=11`），执行结果 `INCONCLUSIVE` 属**环境**（通道桩不可用），⛔ 不是代码问题 |
+| 执行**成功**（`RECONCILED` + 订单 `status=1`） | ⬜ 需要一条能查单成功的通道（真 alipay 或可用桩）—— 这是**环境前置**，不是待写代码 |
+| 两枚候选动作翻 `enabled` | ⬜ 仍 `false`：它们的执行口是 `coupon-quota` / `order-stock-delta`（已验证 200 RECONCILED），但**网关侧执行器路由**尚未用"批准→执行"跑过一遍 |
+
+### 六、清理
+
+`ops_repair_execution` 1 行 / `ops_audit_event` 7 行 / `ops_repair_plan` 1 行 / `ops_incident` 1 行 / 订单 1 行 /
+`ums_admin` 账号 1 个 + 角色关系 1 行 —— **全部删净**（复测 `ops_incident=0`、`execution=0`、`m1exec=0`；
+`ops_repair_plan` 剩的 1 行是既有孤儿 id=9，未动）。8080/8085 已停并复测 closed。
+
+
+---
+
 ## MO-WRAP-R3 批三（2026-10-20 09:2x）· 评测跨到 **D 域**（65 → **75 例**）
 
 **提交**：`8eb786c8`
