@@ -2558,3 +2558,41 @@
 | 卡「目标」段的**账号计数** | 卡面写 **3 账号**，实际落 **4 账号**（+ DEFINER `ops_definer@%`，03 §5 v1.8 定义者账户） | 🟠 口径更正已入 M1d 台账，⛔ 不按卡面改库 |
 
 **卡 M1 结论**：⛔ **暂不标"完成"** —— 待 MO-M1j 的 `PaymentCallbackIT` **单类跑**读数与第 29 行收口核对落盘后判定（🔴 合跑已被用户令冻结，⛔ 不拿它当收口条件）；即便全绿，卡面 §判据 那句「**"审批状态旁路已封死"与"预算 2 元硬闸已由数据库保证"两条只许标 🟡**」在九条未全绿前照旧生效 —— 现九条已全绿，可翻 ✅。
+
+---
+
+## MO-F7（2026-10-20 08:0x）· 跨仓：前端 F-6 + R7 已交；R5 复核后确认**早已落地**（清单陈旧项）
+
+### 一、前端仓（`E:\java-agent\mall-admin-web`）交付
+
+链：抢锁 `ebedee4` → 原子件 `5b85045`（7 件 +67 −3）→ 放锁 `13496d0`（放锁笔与原子件同批可核）。
+
+1. **R7「生产构建回落 mock」—— 已修**：`.env` / `.env.production` 各补 `VITE_USE_MOCK_OPS = false` + 说明（`resolveOpsMockMode` 缺省语义是"开"，⇒ **留空等于开**，生产打包会照出「演示数据」角标而"后端到底接没接真"在屏幕上看不出来）；`.env.development:8` 本就是 `false`。
+2. **新增静态闸** `scripts/unit/ops-mock-switch.test.mjs`（4 格）：三档 env 必须显式 `false`；第 4 格是**正证**（`src/apis/ops.mock.ts` 仍在），防"关掉 mock"被做成"删掉 mock 文件"。
+3. **三处「MOCK 态」判据改为格内自证**（`ops-dashboard` / `ops-incident-pages` / `ops-diagnosis`）：它们原先是**隐性依赖 `.env` 恰好开着**（MO-F4n 那批留下的假耦合），改 `.env` 就红。现用 `vi.stubEnv('VITE_USE_MOCK_OPS','true')` 写在格子里 + `afterEach` 统一 `vi.unstubAllEnvs()`。**这条是本批的方法学收获：格子的前提要写在格子里**。
+4. **F-6 F4 卡面回填**：白名单行注明 `PreconditionChecklist` / `RiskBadge` 已并入 `repairs/index.vue`（DEV-31；白名单是"可动哪些文件"，不是"必须新建几个文件"）。
+5. 门禁：vue-tsc rc0 / vitest **97 文件 1211 格全绿** / node --test **133-131-0-2**（+4 = 新静态闸）/ design-audit `pass:true` `cssBytes 393793` / build rc0 28.51 s / eslint rc0。
+6. 三发制：首红 **2 格**（改 `.env` 后 dashboard「未接入（演示数据）」+ incidents「自称演示数据」= 判据确实钉在生产行为上）；变异 M1（注释掉 `.env` 的 `false`）⇒ 恰红 1（静态闸「通用基线」格）；变异 M2（去掉 incidents 格内 `stubEnv`）⇒ 恰红 1 且其余 21 格不动；还原 sha `.env 48c4fa20…`、`ops-incident-pages.spec.ts c366bf2a…` 全等。
+
+### 二、本仓：**R5 复核 ⇒ 陈旧项，早已落地**
+
+原文判「`ops_trade_event` 未进 `MallMysqlContainer` / `AdminItMiddleware` 的 `EXPECTED_TABLES`，前置 = `Plan1/03` 补登记」，**实测不成立**：
+
+| 面 | 读数 | 证据 |
+|---|---|---|
+| portal 夹具 | `SCHEMA_SCRIPTS` 末行点名 `upgrade-trade-event-ledger.sql`；`EXPECTED_TABLES = 93` | `MallMysqlContainer.java:75` / `:82` |
+| admin 夹具 | 同上；`EXPECTED_TABLES = 95` | `AdminItMiddleware.java:77` / `:85` |
+| 自灌档退役 | 两类的 `@BeforeAll` 均为 `MallMysqlContainer.ensureSchemaLoaded()`，类内 `CREATE TABLE` = **0** | `TradeEventOutboxIT:104-107` / `TradeEventReadApiIT:104-106` |
+| 文档登记 | `Plan1/03` 出现 `ops_trade_event` **4 处** | `grep -c` |
+
+⇒ 已把 `FINAL_WRAPUP_PROMPT.md` 的 R5 行标 ✅、P2 提示词标**作废**（保留原文留档 + 附复核命令，防后来者"再挂一次"导致 `ensureSchemaLoaded` 重复执行同一份脚本）。
+🔴 判错根因：审计当时只读了 `EXPECTED_TABLES` 行的批注头，**没读 `SCHEMA_SCRIPTS` 数组末行**。
+
+### 三、R6④ 核实结果（两半，**一伪一真**）
+
+| 项 | 判 | 证据 |
+|---|---|---|
+| ① run 详情键名 `run_id`+string vs 投影 `id`+int | ❌ **不成立** | `OpsDiagnosisController.java:266` `data.put("run_id", run.get("id"))`；`ops-api.yaml:236` `run_id: { type: integer, description: "⛔ id（与 poll_url 同一键名）" }` ⇒ 键名与类型**都一致** |
+| ② 计划列表缺 `created_by` | ✅ **成立，待修** | 表有 `created_by VARCHAR(32) NOT NULL DEFAULT 'agent'`（`upgrade-ops-tables.sql:120`），但 `OpsRepairPlanController.java:167` 的列表 SELECT **未取该列**（取的是 `approved_by` / `create_time`）⇒ 前端 `src/apis/ops.ts:520-524` 只能念"发起人未回传"（那一层归一是 MO-F4n 真机证过后的兜底，**不是**缺陷） |
+
+⇒ 下一批 = 列表 SELECT 补 `p.created_by` + 一条判据（**前端不用动**，归一层已就位）。

@@ -36,7 +36,7 @@
 | **R2** | **B6 差 3 格** | B6「并发/重复执行、**权限绕过**、四态+迟响应、五组硬门全绿」 | 本仓 | ① **权限绕过只有旁证**：`OpsAccountGuardIT` 能证 ops 账号被 1142 拒，但 **portal 开发数据源仍是 root** ⇒ 数据库侧最小权限约束不成立；② **四态+迟响应缺一条跨服务编排 IT**（「恢复先夺权 → 迟到 portal 409 零写」只有分侧证据）；③ **五组硬门找不到逐组全绿汇总**（只有 41 格全绿 + 8.13 十条映射） | 可直做 |
 | **R3** | **评测只覆盖场景 A** | B6「≥30 实例」+ 阶段 5（M8） | 本仓 | `evals/ops_diagnosis_cases.json` **45 例**，但 incident_type 只有 `PAY_ORDER_MISMATCH` 34 / `PAY_AMOUNT_MISMATCH` 11 ⇒ **场景 B/C 实例 0 条**；真模型档七判全过 **0/8**（离线档 45/45 全过） | 可直做（离线档） |
 | **R4** | **场景 B 的「订单维度预占台账」未建表** | 阶段 5（M8 决策点 2） | 🔴 **用户拍板** | `document/sql/` 下 ops 表 11 张，**无预占台账表**；`reconcile_stock_lock_ledger` 走的是 `lock_stock` 账实比对（C1），不是订单维度台账 | **必须你拍**（M8 卡原话：先拍板预占台账方案，无台账不写总账对账规则） |
-| **R5** | **M9 夹具未进共享库** | 阶段 6（M9） | 本仓（测试面） | `ops_trade_event` 未进 `MallMysqlContainer`/`AdminItMiddleware` 的 `EXPECTED_TABLES`；前置 = 在 `Plan1/03` 补第 10 张 ops 表登记 | 可直做 |
+| ~~**R5**~~ ✅ | **M9 夹具未进共享库** | 阶段 6（M9） | 本仓（测试面） | ✅ **已完成 —— 本行原为陈旧项（2026-10-20 逐处复核实测）**：① `upgrade-trade-event-ledger.sql` **已在两份夹具清单末行点名** —— `MallMysqlContainer`（`EXPECTED_TABLES = 93`，93 行批注写明 "M9-fixtures 加 `ops_trade_event` ⇒ 91"，之后 MO-M12wf 再加两张 workflow 表 ⇒ 93）、`AdminItMiddleware`（`= 95`）；② 两个自灌档**装载责任已交还共享夹具**：`TradeEventOutboxIT` / `TradeEventReadApiIT` 的 `@BeforeAll` 均为 `MallMysqlContainer.ensureSchemaLoaded()`，类内 `CREATE TABLE` 计数 **0**；③ `Plan1/03-数据库设计文档.md` 已登记 `ops_trade_event` **4 处**。⇒ **无需再做**，P2 提示词作废 | ✅ 已落 |
 | **R6** | **跨仓契约面（2026-10-20 已逐条核到字段级）** | `04` 契约 + 前端审查件 §5.3 | 本仓（后端拍板） | ① **散文净化已落**（WO-8）：`OpsActionController` list 口过 `safeOf` 的字段 = status_reason/verifier/impl_ref（:71-73），schema 口 = recovery_policy/lock_rule（:92-93）；`ActionRegistry.itemView()`（:302-316）**本就不下发 lock_rule** ⇒ 真源 yaml 里那 6 处 `/internal/`（impl_ref×2 / status_reason×2 / lock_rule×2）**两口都已覆盖**，⛔ 别去删真源。⇒ 本条改成「补可复验判据 + 回写前端台账」；② **`registry_fingerprint` 已落**（:69 `row.put` + :78 响应头 `X-Ops-Registry-Fingerprint` + `ops-api.yaml:176`）⇒ 前端审查件「缺 registry_fingerprint」登记**已过期**；③ ✅ **PlanSummary 态数已修（MO-WRAP-R6c，2026-10-20）**：`ops-api.yaml:252` 由 9 态「8 REJECTED / 9 STALE」改成真源 **11 态**「8 FAILED / 9 ESCALATED / 10 STALE / 11 REJECTED」；🔴 定界（核到字段级）：**前端 `OPS_PLAN_STATUS_TEXT` 本来就是 11 态全表、后端 `OpsRepairGateway` 常量也是 11 态、04 契约文本无此字典** ⇒ 错位**只在投影一处、不影响运行时**，⛔ 别去改前端。判据 = `OpsApiStatusDictTest` 三格（计划 11 / 执行 6 / 事件 7），首红恰红 1 格（只有计划态）⇒ 修 ⇒ 绿，变异（把 8 FAILED 改回 8 REJECTED）恰红 1、还原 sha `3230c721…` 全等；④ run 详情键名 `run_id`+string vs 投影 `id`+int、计划列表缺 `created_by` —— **待核** | ④ 可直做 |
 | **R7** | **前端生产构建回落 mock** | 前端 F1~F5 收尾 | 前端仓 | F1~F5 代码面全交、dev 接真（`.env.development:8` `VITE_USE_MOCK_OPS=false`）；但 **`.env` 与 `.env.production` 都未定义该键** ⇒ 生产打包走 mock | 前端仓会话（⛔ 本仓不越界） |
 | **R9** | **未推送** | 收尾 | 🔴 用户 | `mall-dev` **dev ahead 26**（HEAD `50bcc5fa`，⛔ 零 push）；前端仓无 `origin/master` 引用 ⇒ 推送状态未知 | **你推** |
@@ -74,7 +74,10 @@
 
 ## 4. 建议开工顺序（先小块、再大块）
 
-`R6`（判据补证 + 回写 + **PlanSummary 态数修正**）→ `F-1`（前端 notes/close 接线，跨仓）→ `R5`（夹具，半批）→ `R2`（B6 三格，1~2 批）→ `R1`（五枚动作，每枚一批）→ `R3`（评测扩 B/C，1~2 批）→ `R4`（等你拍：场景 B 预占台账）→ `R9`（你推）。
+`R6`（判据补证 + 回写 + **PlanSummary 态数修正**）→ `F-1`（前端 notes/close 接线，跨仓）→ ~~`R5`（夹具，半批）~~ **已落·陈旧项** → `R2`（B6 三格，1~2 批）→ `R1`（五枚动作，每枚一批）→ `R3`（评测扩 B/C，1~2 批）→ `R4`（等你拍：场景 B 预占台账）→ `R9`（你推）。
+
+> **2026-10-20 进度**：`R6`（R6a/R6c 两批）✅、`F-1`（跨仓 F-6 批）✅、`R7`（前端生产 mock 三档显式关 + 静态闸）✅、`R5` 复核后确认早已落地 ✅
+> ⇒ **剩余可直做 = `R6④`（run 详情键名/计划列表字段）、`R2`（B6 三格）、`R1`（五枚逐枚）、`R3`（评测扩 B/C）**；`R4` 等你拍，`R9` 你推。
 
 > 🔴 **为什么 R6 提到最前**：③ 那格是**真缺陷**（投影 9 态 vs 真源 11 态、编号错位），前端按投影渲染会把 FAILED/ESCALATED/STALE/REJECTED 全显示错 —— 优先级高于"继续加新动作"。
 
@@ -122,7 +125,14 @@
 ④ run 详情键名 run_id+string vs 投影 id+int、计划列表缺 created_by ⇒ 同批定位，读数先落 §7 再改。
 ```
 
-### 5.2 P2 — R5 M9 夹具进共享库
+### 5.2 ~~P2~~ — R5 已落（提示词作废，⛔ 别照抄执行）
+
+> **2026-10-20 复核更正**：本提示词描述的三件事**在仓里都已成立**（夹具两处点名 + 表数 93/95、
+> 两个 IT 改走 `ensureSchemaLoaded()`、`Plan1/03` 登记 4 处）。
+> 当时判它"未做"，是因为审计只读了 `EXPECTED_TABLES` 行的批注头、没读 `SCHEMA_SCRIPTS` 数组末行。
+> **保留原文仅为留档**：如果将来有人再判"夹具缺 `ops_trade_event`"，请先跑
+> `grep -n "upgrade-trade-event-ledger.sql" mall-portal/src/test/java/com/dev/mall/portal/it/MallMysqlContainer.java mall-admin/src/test/java/com/dev/mall/it/AdminItMiddleware.java`
+> 看到两行命中就说明已落，⛔ 不要重复"再挂一次"（重复挂会在 `ensureSchemaLoaded` 里重复执行同一份脚本）。
 
 ```text
 做 R5：把 ops_trade_event 进 IT 共享夹具。
