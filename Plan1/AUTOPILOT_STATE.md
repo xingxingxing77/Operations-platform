@@ -34,6 +34,17 @@
 
 ## 3. 最近完成的工作
 
+### MO-WRAP-W1~W4｜注册表 false 6 条收口（用户令「持续完成 W1 到 W4」）— 状态 **✅ DONE**（2026-10-20 10:4x~12:1x，四批四提交）
+
+**六条 false 的终态清单**（收口后注册表 20 条 = true 16 / false 4）：
+- **3 枚 L3 永禁（W1 固化，零行为变化）**：`close_refund_request`（L3：处分用户售后权 + 现仓无人工口 + verifier n/a）、`reconcile_member_integration`（L3：无积分明细账 ⇒ 无权威变更依据、不可审计，8.51 已拍）、`execute_approved_refund`（risk2 但 REFUND_CHANNEL_UNVERIFIED：凭据不配 ⇒ 翻档前置永不成立，D104 第 4 条 false=正确形态）。**防误翻闸已在位且有判据**：`ActionRegistry` 启动校验 `l3_forbidden ⇒ enabled 必须 false`（`ActionRegistryIT#l3ForbiddenCannotBeEnabled` 带阳性对照），本批核实补记，零新码。
+- **3 枚缺口（W2/W3 端到端翻档 + W4 执行链齐）**：
+  - **W2 `restore_order_visibility` ✅ 翻 enabled**（提交 `cd06d91a`）：**收编上一棒在途半件**（执行件/执行器/验证器此前未提交且编译不过——缺 import、缺 JdbcReadings 实现），补齐三发制（RestoreOrderVisibilityRepairIT 4 格：首绿 4/4 → 刀1 摘反向门恰红③ / 刀2 摘 CAS 谓词恰红④，sha `77f0447dc9c75eb8` 还原全等）+ 端到端真机（incident 68 / plan 38 / exec 16：precheck 4 格 passed → 批准 admin → 执行 test → RECONCILED/VERIFIED V1+V2 → RESOLVED(7)，delete_status 1→0 一字未动其它列）。
+  - **W3 `handle_return_apply` ✅ 翻 enabled**（提交 `b78bd7db`）：补网关执行器（本地直调 11-2 写口，固定"确认退货"0→1；执行侧门 = status=0 + 金额 0<amount≤pay_amount + handle_man=ops:<execId>）+ 验证器 V1/V2/V3 + readPlan 三枚 params 抽取 + **目标键分派补 apply_id**（漏了 ⇒ 验证器拿 0 读不到行，负向腿真机踩到后修）。三发制：判定格 5 枚（首红=摘分支恰红 4 → 首绿 25/25 → 刀摘 V3 恰红 1，sha `c936b15123dea534`）+ 端到端双腿（负向 plan 42/exec 18：999>pay ⇒ 409 FAILED/NOT_EFFECTIVE 零写；正向 plan 43/exec 19：RECONCILED、handle_man=ops:19、V1/V2/V3 全 pass ⇒ RESOLVED(7)）。
+  - **W4 `reconcile_refund_status` 执行链齐、enabled 保持 false**（提交 `4b0b0e02` 区段，方案甲）：portal `POST /internal/ops/reconcile/refund-status`（通道查询 TRUE→1 / FALSE→2 / null→保持 unknown）+ admin 执行器/验证器 V1/V2（refund_status=0 ⇒ INCONCLUSIVE，unknown 合法终态）。三发制：portal RefundStatusRepairIT 4 格（本地桩档，标「通道未验」；刀摘 TRUE 回写恰红②）+ admin 判定格 4 枚（刀摘 unknown-INCONCLUSIVE 早退恰红 1）。翻档前置 = 凭据配齐 + 真通道一手读数 + 审批链端到端，届时独立成批。
+
+**连带收清**：mall-ai 起草白名单 11→16（`test_enabled_actions_match_registry` 是登记在案的基线红——第八轮两枚 + MO-A4 的 `reconcile_receive_status` 漏更 + 本批两枚，一并勾账）。**门禁 673 → 686**（admin 268→272，+14 判定格）/ BUILD SUCCESS / mall-ai test_ops_actions 3/3。**工装教训两条**：① 接口加抽象方法后实现类/测试桩没跟上时，Maven 增量编译会**假绿**（OpsRepairVerifierTest.Fake 缺实现也"通过"），判红前先强制真重编译；② Git Bash `curl -d` 内联中文 JSON 会被吃引号/坏编码 ⇒ 真机调用一律**文件传体 + ASCII 标题**，事件建单有「同指纹活动态归并」⇒ 夹具每腿换独立 order_sn。
+
 ### MO-WRAP｜项目最后收尾交接件（提示词化）— 状态 **✅ DONE**（2026-10-2x，非代码批）
 
 - **用户令**：「现在写提示词做项目的最后收尾」⇒ 本批**零产品码 / 零测试码 / 零 DDL / 零现库写**，只落交接件 + 账本注记。
