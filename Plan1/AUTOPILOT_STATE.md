@@ -2867,3 +2867,38 @@ env -u SERVER__PORT mvn -o spring-boot:run -pl mall-portal -Dspring-boot.run.arg
 
 ⇒ **本项不需要做事**，只需登记。若现在建表，等于推翻你已拍的 D107，且会新增一张没人读的表。
 
+### 六、admin 真机在线读数（审批链的前置，已验到"面在线"为止）
+
+admin 用同一套绕法起在 8080（`--spring.profiles.active=default` + 命令行 datasource/token/ops 开关），`/actuator/health` UP。
+登录口是 `POST /admin/login`（**JSON**，form 会 415）；本机可用账号 = **`test` / `123456`**（`admin`/`macro` 的口令非默认值，试 4 组合均"密码不正确"）。
+
+带 `Authorization: Bearer <token>` 打 ops 面，四口全 200：
+
+| 口 | 读数 |
+|---|---|
+| `GET /ops/policy` | 200，四级档位表（L0 read_only / L1 auto / L2 …） |
+| `GET /ops/repair-plans` | 200，`total=0`（库里 `ops_repair_plan` 有 1 行但 incident 缺失 ⇒ JOIN 后为空） |
+| `GET /ops/actions` | 200，注册表可读（`reconcile_order_payment` enabled=true / status=demo） |
+| `GET /ops/dashboard` | 200，KPIs + 趋势桶 |
+
+⇒ **admin 的 ops 面在真 JVM + 真 HTTP 上在线**，这比 IT 档（MockMvc）进了一层。
+
+### 七、⛔ 审批链端到端**本批未做**（如实登记，⛔ 不冒充）
+
+两枚候选动作都 `approval_required: true`，`status_reason` 写的就是「缺 HTTP 档 **+ 审批链端到端**」。本批只交了 HTTP 档那一半。
+
+没做的原因（成本，不是不愿意）：审批链要先把 ops 三段数据造齐 ——
+`ops_incident`(status=3) → `ops_repair_plan`(status=1) → 用 `ops_plan_transition` 走到 `AWAITING_APPROVAL`
+（`approval_eligible=1` **只能由该过程在合法迁移里置位**，⛔ 直接 UPDATE 不算）→ `GET /approval-challenge` 拿一次性令牌
+→ `POST /approve`（`Idempotency-Key` + `If-Match` + `confirmation_token`）→ `POST /execute` → 验库。
+现库 `ops_incident` **0 行**、`ops_repair_execution` **0 行**，`ops_repair_plan` 那 1 行还是孤儿 ⇒ 等于从零造三段。
+
+⇒ **下一批 = 审批链 e2e**（起两服务 + 造三段 + 走挑战/批准/执行），做完才允许把这两枚翻 `enabled=true`。
+🔴 本轮**两枚都保持 `enabled=false`** —— 只跑一半就翻档是 D104-1 明令禁止的假绿。
+
+### 八、收口（不留残留）
+
+`8080` / `8085` 已 `Stop-Process` 停净（复测 `Get-NetTCPConnection` 两口均 closed）；`cm-mongo` / `cm-minio`
+是本批为起服务补起的，**按原样留着**（下次真机档还要用），⛔ 未动 `cm-mysql`/`cm-redis`/`cm-nacos`/`cm-rabbitmq`。
+
+
