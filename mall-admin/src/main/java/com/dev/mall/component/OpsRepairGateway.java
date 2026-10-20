@@ -159,6 +159,8 @@ public class OpsRepairGateway implements ApplicationRunner {
     private static final String ACTION_RECONCILE_ORDER_STOCK_DELTA = "reconcile_order_stock_delta";
 
     private static final String ACTION_RECEIVE_STATUS = "reconcile_receive_status";
+    /** 🔴 MO-WRAP-R1：券配额对账回写（D-4）。此前**没有**网关执行器 ⇒ 翻 enabled 会落 `OPS_ACTION_NO_EXECUTOR`。 */
+    private static final String ACTION_RECONCILE_COUPON_QUOTA = "reconcile_coupon_quota";
 
     /**
      * 🔴 **异步动作**集合：这些动作的**执行口只入队就返回**，库侧终态由**别的线程**稍后落
@@ -343,6 +345,17 @@ public class OpsRepairGateway implements ApplicationRunner {
             request.put("order_id", parseLong(plan.get("order_id_raw")));
             return portalOpsClient.receiveStatus(serviceKey, request);
         });
+        // 🔴 MO-WRAP-R1：D-4 `reconcile_coupon_quota` 执行件。此前**没有**这条登记 ⇒ 即使注册表
+        //    把 enabled 翻成 true，执行也会 fail-closed 落 `409 OPS_ACTION_NO_EXECUTOR`（组14 判据在守这个）。
+        //    体里 ⛔ 只有 `coupon_id`：目标值由 portal 事务内按 `receive_count − history_rows` 现算，
+        //    网关代填 `count/receive_count` = 让调用方决定写多少（账本类动作最要防的越界）。
+        //    404 COUPON_NOT_FOUND / 409 CONCURRENT_STATE_CHANGE / QUOTA_RECLAIM_EXCEEDS_REMAINING
+        //    都是「明确拒绝」⇒ 解码器带回落 code 分支收口，⛔ 不落进"响应丢失 ⇒ RECOVERING"。
+        map.put(ACTION_RECONCILE_COUPON_QUOTA, (planId, executionId, serviceKey, plan) -> {
+            Map<String, Object> request = new LinkedHashMap<>();
+            request.put("coupon_id", parseLong(plan.get("coupon_id_raw")));
+            return portalOpsClient.couponQuota(serviceKey, request);
+        });
         return map;
     }
 
@@ -432,6 +445,11 @@ public class OpsRepairGateway implements ApplicationRunner {
             }
             if (orderId == null) {
                 orderId = parseLong(plan.get("sku_id_raw"));
+            }
+            // 🔴 MO-WRAP-R1：券配额动作的目标是**券模板**（D-4），既不是订单也不是 sku。
+            //    不加这一支 ⇒ targetId 落 null ⇒ 后面 NPE 或被当成"无目标"。
+            if (orderId == null) {
+                orderId = parseLong(plan.get("coupon_id_raw"));
             }
             final long incidentId = number(plan.get("incident_id")).longValue();
             final String serviceKey = planId + ":" + action + ":1";
@@ -983,6 +1001,9 @@ public class OpsRepairGateway implements ApplicationRunner {
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.limit')) AS limit_raw,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.batch_limit')) AS batch_limit_raw,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.sku_id')) AS sku_id_raw,"
+                        // 🔴 MO-WRAP-R1：D-4 券配额回写的目标键。⛔ 漏这一行 ⇒ 执行器里 `coupon_id_raw`
+                        //    永远是 null ⇒ 请求体 `coupon_id=null` ⇒ portal 侧读成"缺参"而不是"券不存在"。
+                        + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.coupon_id')) AS coupon_id_raw,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.expect_status')) AS expect_status_raw"
                         + " FROM ops_repair_plan p WHERE p.id = ?")) {
             ps.setLong(1, planId);

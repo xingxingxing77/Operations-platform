@@ -86,6 +86,28 @@ public interface PortalOpsClient {
                                             @RequestBody Map<String, Object> request);
 
     /**
+     * 触发 portal 侧受控「券配额对账回写」（L2 动作 {@code reconcile_coupon_quota}，MO-WRAP-R1 补的执行口）。
+     *
+     * <pre>
+     * POST /internal/ops/reconcile/coupon-quota
+     * Headers: X-Mall-Internal-Token; X-Mall-Idempotency-Key: {plan_id}:{action}:{attempt}
+     * body { "coupon_id":27 }
+     * → 200 envelope {code,data:{result:"RECONCILED|ALREADY_CONSISTENT", count_before/after,
+     *                          receive_before/after, quota_total_before/after, updated_rows, outcome_code}}
+     * → 404 / 409 envelope {code:"COUPON_NOT_FOUND|PRECONDITION_FAILED|CONCURRENT_STATE_CHANGE", …}
+     * </pre>
+     *
+     * <p>🔴 体里**只有 `coupon_id`**：目标值由 portal 事务内按 `receive_count − history_rows` 现算，
+     * 网关 ⛔ 代填 `count/receive_count` —— 那等于让调用方决定"写多少"，是账本类动作最要防的越界。
+     *
+     * <p>🟠 与 {@link #returnCouponByOrder} 同类：本端点是 **§B2 执行口的扩面**（FROZEN `Plan1/04` 只写了
+     * `order-payment` 一条），按 MO-M10d 已立的「代码里落 + 记账」形制落地，⛔ 未改 FROZEN 契约文件。
+     */
+    @RequestMapping(value = "/internal/ops/reconcile/coupon-quota", method = RequestMethod.POST)
+    Map<String, Object> couponQuota(@RequestHeader("X-Mall-Idempotency-Key") String idempotencyKey,
+                                    @RequestBody Map<String, Object> request);
+
+    /**
      * 触发 portal 侧受控**已支付订单收口**（MO-M12a-1 写口；M12 跨域工作流 S5 的落点）。
      *
      * <pre>

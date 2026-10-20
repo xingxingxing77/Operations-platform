@@ -57,6 +57,13 @@ public class OpsRepairVerifier {
     public static final String ACTION_RECONCILE_ORDER_STOCK_DELTA = "reconcile_order_stock_delta";
 
     public static final String ACTION_RECEIVE_STATUS = "reconcile_receive_status";
+    /**
+     * 🔴 MO-WRAP-R1：D-4 券配额回写。补它是因为**本批现场遇到真事故** —— 执行真的把券账改对了
+     * （`count 94→92 / receive 6→8`，drift 归零），但验证器没有这个动作的分支 ⇒ 落默认
+     * `INCONCLUSIVE` ⇒ 计划被判 `ESCALATED(9)`。**"执行成功"与"验证认不认"是两件事**，
+     * ⛔ 别以为写了执行器就够了。
+     */
+    public static final String ACTION_RECONCILE_COUPON_QUOTA = "reconcile_coupon_quota";
     /** 🔴 证据行（AGENTS.md §2）：这两行的 {@code lock_stock} 是改前无守卫 SQL 的一手证据，判定集 E 钉死其值。 */
     static final long EVIDENCE_SKU_A = 98L;
     static final int EVIDENCE_LOCK_A = -24;
@@ -107,6 +114,12 @@ public class OpsRepairVerifier {
 
         /** `return_coupon_by_order` 的 D1：该订单名下**仍未归还**的券行数（`use_status=1`）必须归零。 */
         long unreturnedCouponCount(long orderId) throws SQLException;
+
+        /**
+         * `reconcile_coupon_quota` 的读数：券模板的 `count` / `receive_count` 与 `sms_coupon_history` 行数。
+         * 行不存在 ⇒ {@code null} ⇒ INCONCLUSIVE（⛔ 不许把"查不到"当成"已修好"）。
+         */
+        java.util.Map<String, Object> couponQuotaState(long couponId) throws SQLException;
 
         /**
          * `reconcile_seckill_stock` 的 S1 左读数：Redis 里该场次商品余量键的当前值
@@ -242,6 +255,9 @@ public class OpsRepairVerifier {
         }
         if (ACTION_CLOSE_PAID_ORDER.equals(action)) {
             return verifyPaidOrderClosed(targetId);
+        }
+        if (ACTION_RECONCILE_COUPON_QUOTA.equals(action)) {
+            return verifyCouponQuota(targetId);
         }
         return new Result(INCONCLUSIVE, List.of());
     }
@@ -523,6 +539,42 @@ public class OpsRepairVerifier {
     }
 
     /** 判定集 R1/R2（收货状态修复，卡 A-4 执行件 MO-A4）。 */
+    /**
+     * 判定集（券配额对账，`reconcile_coupon_quota`，L2）：
+     * <ul>
+     *   <li><b>Q1</b> `drift = receive_count − history_rows` 必须归零（账实相符才是"修好了"）；</li>
+     *   <li><b>Q2</b> 剩余 `count ≥ 0`（负剩余 = 凭空多出一个发券口子，⛔ 一律判失败）。</li>
+     * </ul>
+     * 🔴 刻意**不判"总量守恒"**：守恒是 portal 写入口径（`count+receive` 不变），验证侧只看**结果可不可信**——
+     * 把写入实现细节抄进验证器，等于让两边一起错还互相背书。
+     */
+    private Result verifyCouponQuota(long couponId) {
+        List<InvariantReading> rs = new ArrayList<>();
+        try {
+            Map<String, Object> st = readings.couponQuotaState(couponId);
+            if (st == null) {
+                return new Result(INCONCLUSIVE, rs);
+            }
+            long count = ((Number) st.get("count")).longValue();
+            long receive = ((Number) st.get("receive_count")).longValue();
+            long hist = ((Number) st.get("history_rows")).longValue();
+            long drift = receive - hist;
+            Map<String, Object> q1a = new LinkedHashMap<>();
+            q1a.put("coupon_id", couponId);
+            q1a.put("receive_count", receive);
+            q1a.put("history_rows", hist);
+            q1a.put("drift", drift);
+            rs.add(new InvariantReading("Q1", drift == 0L, q1a));
+            Map<String, Object> q2a = new LinkedHashMap<>();
+            q2a.put("count", count);
+            q2a.put("expect", ">= 0");
+            rs.add(new InvariantReading("Q2", count >= 0L, q2a));
+            return new Result(drift == 0L && count >= 0L ? VERIFIED : FAILED, rs);
+        } catch (SQLException ex) {
+            return new Result(INCONCLUSIVE, rs);
+        }
+    }
+
     private Result verifyReceiveStatus(long orderId) {
         List<InvariantReading> rs = new ArrayList<>();
         try {
@@ -855,6 +907,27 @@ public class OpsRepairVerifier {
                     m.put("status", rs.getLong("status"));
                     m.put("confirm_status", rs.getLong("confirm_status"));
                     m.put("receive_time", rs.getTimestamp("receive_time"));
+                    return m;
+                }
+            }
+        }
+
+        @Override
+        public java.util.Map<String, Object> couponQuotaState(long couponId) throws SQLException {
+            try (java.sql.Connection con = dataSource.getConnection();
+                 java.sql.PreparedStatement ps = con.prepareStatement(
+                         "SELECT c.count, c.receive_count,"
+                                 + " (SELECT COUNT(*) FROM sms_coupon_history h WHERE h.coupon_id = c.id)"
+                                 + " AS history_rows FROM sms_coupon c WHERE c.id = ?")) {
+                ps.setLong(1, couponId);
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return null;
+                    }
+                    java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("count", rs.getLong("count"));
+                    m.put("receive_count", rs.getLong("receive_count"));
+                    m.put("history_rows", rs.getLong("history_rows"));
                     return m;
                 }
             }

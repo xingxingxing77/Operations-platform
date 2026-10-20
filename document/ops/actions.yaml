@@ -29,6 +29,7 @@ domains:
 status_enum:
   candidate:      "首批候选：写口已具备，待过该动作安全验收后可翻 enabled"
   demo:           "示范动作：走阶段 4 完整闭环（审批/执行/验证/恢复），完成后翻 enabled"
+  enabled:        "已启用：过完该动作安全验收 + 跑通闭环（审批/precheck/执行/独立验证），与 enabled:true 成对出现"
   needs_guard:    "缺守卫：写口存在但缺状态 CAS/事务/幂等之一 ⇒ 先走 M11"
   needs_api:      "缺安全写口：业务服务未提供 ⇒ 先走 M11"
   readonly:       "只读能力：可检测/可诊断，不提供执行档"
@@ -315,10 +316,10 @@ actions:
     approval_required: true
     recovery_policy: "escalate_human"
     verifier: "发放数 + 剩余 == 总量（逐券模板可复算）"
-    impl_ref: "PortalCouponDao.xml:6-15,20-29（只读复算）；写口 InternalOpsReconcileController.java:225,243（POST /internal/ops/reconcile/coupon-quota）"
-    enabled: false
-    status: candidate
-    status_reason: "写口已建成（服务间补发/回收口）；缺 HTTP 档 + 审批链端到端 ⇒ 暂不翻 enabled"
+    impl_ref: "PortalCouponDao.xml:6-15,20-29（只读复算）；写口 InternalOpsReconcileController.java:225,243（POST /internal/ops/reconcile/coupon-quota）；网关执行器 OpsRepairGateway#buildExecutors（MO-WRAP-R1 补）"
+    enabled: true
+    status: enabled
+    status_reason: "🔴 MO-WRAP-R1（2026-10-20）端到端真机过：批准(approved_by=test) → precheck 5 项全 passed → 执行 202 → 券 count 92→91 / receive_count 8→9（drift 归零）→ 独立验证器 VERIFIED / outcome=RECONCILED → 计划 RESOLVED(7)。本批同时补齐**网关执行器**（buildExecutors 此前无此动作 ⇒ 翻档会落 OPS_ACTION_NO_EXECUTOR）与**独立验证器**（verifyForAction 此前无此分支 ⇒ 执行成功也判 INCONCLUSIVE 并升 ESCALATED，现场遇到后补）。"
 
   - action_id: reconcile_member_integration
     domain: D
