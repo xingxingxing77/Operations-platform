@@ -102,10 +102,10 @@ actions:
     approval_required: true
     recovery_policy: "escalate_human"
     verifier: "重读 delete_status=0 且 status 未被顺带改动"
-    impl_ref: "OmsOrderServiceImpl.java:156-160（M11 工单 11-4 已付款整批拒门 + CAS；D104-2b）"
-    enabled: false
-    status: candidate
-    status_reason: "11-4 已补「已付款未完成整批拒」与 CAS；缺 HTTP 档 + 审批链端到端 ⇒ 暂不翻 enabled"
+    impl_ref: "OmsOrderServiceImpl.java:156-160（M11 工单 11-4 已付款整批拒门 + CAS；D104-2b）；网关执行器 OpsRepairGateway#buildExecutors（A-5 项，本地直调 ⛔ 不经 portal）；判定集 V1/V2 OpsRepairVerifier#verifyRestoreVisibility（Readings#orderVisibilityState 独立重读）"
+    enabled: true
+    status: enabled
+    status_reason: "MO-WRAP-W2（2026-10-20）端到端真机过：批准(admin)→precheck 全 passed→执行 202→delete_status 1→0（status/payment_time 一字未动）→独立验证器 V1/V2 判定⇒RESOLVED(7)。写口=11-4（CAS+反向门），执行件+执行器+验证器=MO-WRAP-R1 在途半件收编（RestoreOrderVisibilityRepairIT 4 格三发制：首绿 4/4、刀1 摘反向门恰红③、刀2 摘 CAS 谓词恰红④，sha256 77f0447dc9c75eb8 还原全等）"
 
   - action_id: flag_stale_unshipped
     domain: A

@@ -64,6 +64,8 @@ public class OpsRepairVerifier {
      * ⛔ 别以为写了执行器就够了。
      */
     public static final String ACTION_RECONCILE_COUPON_QUOTA = "reconcile_coupon_quota";
+    /** 🔴 MO-WRAP-R1：A-5 恢复可见性（同批补的第二个执行口）。 */
+    public static final String ACTION_RESTORE_ORDER_VISIBILITY = "restore_order_visibility";
     /** 🔴 证据行（AGENTS.md §2）：这两行的 {@code lock_stock} 是改前无守卫 SQL 的一手证据，判定集 E 钉死其值。 */
     static final long EVIDENCE_SKU_A = 98L;
     static final int EVIDENCE_LOCK_A = -24;
@@ -120,6 +122,12 @@ public class OpsRepairVerifier {
          * 行不存在 ⇒ {@code null} ⇒ INCONCLUSIVE（⛔ 不许把"查不到"当成"已修好"）。
          */
         java.util.Map<String, Object> couponQuotaState(long couponId) throws SQLException;
+
+        /**
+         * `restore_order_visibility` 的读数：订单的 `delete_status` 与 `status`。
+         * 行不存在 ⇒ {@code null} ⇒ INCONCLUSIVE。
+         */
+        java.util.Map<String, Object> orderVisibilityState(long orderId) throws SQLException;
 
         /**
          * `reconcile_seckill_stock` 的 S1 左读数：Redis 里该场次商品余量键的当前值
@@ -258,6 +266,9 @@ public class OpsRepairVerifier {
         }
         if (ACTION_RECONCILE_COUPON_QUOTA.equals(action)) {
             return verifyCouponQuota(targetId);
+        }
+        if (ACTION_RESTORE_ORDER_VISIBILITY.equals(action)) {
+            return verifyRestoreVisibility(targetId);
         }
         return new Result(INCONCLUSIVE, List.of());
     }
@@ -548,6 +559,38 @@ public class OpsRepairVerifier {
      * 🔴 刻意**不判"总量守恒"**：守恒是 portal 写入口径（`count+receive` 不变），验证侧只看**结果可不可信**——
      * 把写入实现细节抄进验证器，等于让两边一起错还互相背书。
      */
+    /**
+     * 判定集（恢复可见性，`restore_order_visibility`，L2）：
+     * <ul>
+     *   <li><b>V1</b> `delete_status` 已归 0（订单重新可见）；</li>
+     *   <li><b>V2</b> `status` 仍在 {1,2} —— **⛔ 没被顺手动过**。这一条是本动作的核心纪律：
+     *       "只回滚可见性"意味着状态位不许被试手改，V2 就是防那个的。</li>
+     * </ul>
+     */
+    private Result verifyRestoreVisibility(long orderId) {
+        List<InvariantReading> rs = new ArrayList<>();
+        try {
+            Map<String, Object> st = readings.orderVisibilityState(orderId);
+            if (st == null) {
+                return new Result(INCONCLUSIVE, rs);
+            }
+            long del = ((Number) st.get("delete_status")).longValue();
+            long status = ((Number) st.get("status")).longValue();
+            Map<String, Object> v1a = new LinkedHashMap<>();
+            v1a.put("order_id", orderId);
+            v1a.put("delete_status", del);
+            v1a.put("expect", 0);
+            rs.add(new InvariantReading("V1", del == 0L, v1a));
+            Map<String, Object> v2a = new LinkedHashMap<>();
+            v2a.put("status", status);
+            v2a.put("expect", "1|2（⛔ 未被顺手动）");
+            rs.add(new InvariantReading("V2", status == 1L || status == 2L, v2a));
+            return new Result(del == 0L && (status == 1L || status == 2L) ? VERIFIED : FAILED, rs);
+        } catch (SQLException ex) {
+            return new Result(INCONCLUSIVE, rs);
+        }
+    }
+
     private Result verifyCouponQuota(long couponId) {
         List<InvariantReading> rs = new ArrayList<>();
         try {
@@ -907,6 +950,24 @@ public class OpsRepairVerifier {
                     m.put("status", rs.getLong("status"));
                     m.put("confirm_status", rs.getLong("confirm_status"));
                     m.put("receive_time", rs.getTimestamp("receive_time"));
+                    return m;
+                }
+            }
+        }
+
+        @Override
+        public java.util.Map<String, Object> orderVisibilityState(long orderId) throws SQLException {
+            try (java.sql.Connection con = dataSource.getConnection();
+                 java.sql.PreparedStatement ps = con.prepareStatement(
+                         "SELECT delete_status, status FROM oms_order WHERE id = ?")) {
+                ps.setLong(1, orderId);
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return null;
+                    }
+                    java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("delete_status", rs.getLong("delete_status"));
+                    m.put("status", rs.getLong("status"));
                     return m;
                 }
             }

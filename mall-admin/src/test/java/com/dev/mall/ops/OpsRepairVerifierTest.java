@@ -155,6 +155,24 @@ class OpsRepairVerifierTest {
         public java.util.Map<String, Object> orderReceiveState(long orderId) {
             return null;   // 本件判据不涉 A-4 判定集；满足接口形状即可
         }
+
+        // ---- D-4（reconcile_coupon_quota）读数：默认全通过（count+receive == 总量、history 对齐） ----
+        java.util.Map<String, Object> couponQuota = java.util.Map.of(
+                "count", 9L, "receive_count", 1L, "history_rows", 1L);
+
+        @Override
+        public java.util.Map<String, Object> couponQuotaState(long couponId) {
+            return couponQuota;
+        }
+
+        // ---- A-5（restore_order_visibility）读数：默认已恢复（delete_status=0 且 status=1 进行中） ----
+        java.util.Map<String, Object> visibility =
+                java.util.Map.of("delete_status", 0L, "status", 1L);
+
+        @Override
+        public java.util.Map<String, Object> orderVisibilityState(long orderId) {
+            return visibility;
+        }
     }
 
     private OpsRepairVerifier.Result run(Fake f) {
@@ -353,5 +371,51 @@ class OpsRepairVerifierTest {
         Fake b = new Fake();
         b.evidence98 = null;
         assertEquals(OpsRepairVerifier.INCONCLUSIVE, runLedger(b).conclusion);
+    }
+
+    // ==================== A-5（restore_order_visibility）判定集 V1/V2 ====================
+
+    private OpsRepairVerifier.Result runVisibility(Fake f) {
+        return new OpsRepairVerifier(f).verifyForAction(
+                OpsRepairVerifier.ACTION_RESTORE_ORDER_VISIBILITY, 995801L, 7L, null);
+    }
+
+    /** 阳性对照：delete_status=0 且 status 仍进行中(1) ⇒ VERIFIED，且恰好 V1/V2 两格。 */
+    @Test
+    void visibilityVerifiedWhenRestoredAndStatusUntouched() {
+        OpsRepairVerifier.Result r = runVisibility(new Fake());
+        assertEquals(OpsRepairVerifier.VERIFIED, r.conclusion);
+        assertEquals("pass", passOf(r, "V1"));
+        assertEquals("pass", passOf(r, "V2"));
+        assertEquals(2, r.readings.size());
+    }
+
+    /** V1 承重：delete_status 还是 1（恢复没生效）⇒ FAILED。 */
+    @Test
+    void visibilityFailsWhenDeleteStatusNotRestored() {
+        Fake f = new Fake();
+        f.visibility = java.util.Map.of("delete_status", 1L, "status", 1L);
+        OpsRepairVerifier.Result r = runVisibility(f);
+        assertEquals("fail", passOf(r, "V1"));
+        assertEquals(OpsRepairVerifier.FAILED, r.conclusion);
+    }
+
+    /** V2 承重（本动作核心纪律）：status 被顺手动到 3 ⇒ FAILED —— "只回滚可见性"不许碰状态位。 */
+    @Test
+    void visibilityFailsWhenStatusWasTouched() {
+        Fake f = new Fake();
+        f.visibility = java.util.Map.of("delete_status", 0L, "status", 3L);
+        OpsRepairVerifier.Result r = runVisibility(f);
+        assertEquals("pass", passOf(r, "V1"));
+        assertEquals("fail", passOf(r, "V2"));
+        assertEquals(OpsRepairVerifier.FAILED, r.conclusion);
+    }
+
+    /** 行不存在（订单被物理删了）⇒ INCONCLUSIVE，⛔ 不当「已恢复」。 */
+    @Test
+    void visibilityInconclusiveWhenRowMissing() {
+        Fake f = new Fake();
+        f.visibility = null;
+        assertEquals(OpsRepairVerifier.INCONCLUSIVE, runVisibility(f).conclusion);
     }
 }

@@ -33,6 +33,17 @@ public interface OmsOrderService {
     int delete(List<Long> ids);
 
     /**
+     * 🔴 MallOps 动作 {@code restore_order_visibility} 的执行件（MO-WRAP-R1 补口）：
+     * **只把 {@code delete_status} 由 1 回滚到 0**，⛔ 不动 {@code status} / 金额 / {@code payment_time}。
+     *
+     * <p>反向门（与 {@link #delete} 刻意相反）：只允许「进行中（1 待发货 / 2 已发货）」被恢复 ——
+     * 已完成(3) / 已关闭(4) 被软删是**正常业务态**，不该被这个动作碰。
+     *
+     * @return 受影响行数；0 = 不满足前置（已恢复过 / 不是进行中 / 不存在）
+     */
+    int restoreVisibility(Long id);
+
+    /**
      * 获取指定订单详情
      */
     OmsOrderDetail detail(Long id);

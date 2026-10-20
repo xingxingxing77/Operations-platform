@@ -3,6 +3,7 @@ package com.dev.mall.component;
 import com.dev.mall.common.exception.ApiException;
 import com.dev.mall.feign.PortalOpsClient;
 import com.dev.mall.ops.ActionRegistry;
+import com.dev.mall.service.OmsOrderService;
 import com.dev.mall.service.ProductIndexSyncService;
 import com.dev.mall.service.SeckillStockAdminService;
 
@@ -123,6 +124,8 @@ public class OpsRepairGateway implements ApplicationRunner {
     private final SeckillStockAdminService seckillStockAdminService;
     /** ES 失败账重放动作（E-1）的执行口：同在 mall-admin 内（`InternalProductIndexSyncController` 是 admin 自己的 internal 口）。 */
     private final ProductIndexSyncService productIndexSyncService;
+    /** 🔴 MO-WRAP-R1：A-5「恢复被误软删的进行中单」的执行件 —— 同在 admin 内，⛔ 不经 portal、⛔ 不发 HTTP。 */
+    private final OmsOrderService omsOrderService;
 
     /**
      * 🔴 网关**已落端点**的动作 → 执行器 路由表（MO-M10d 把隐式写死显式化；**本批泛化为分派**）。
@@ -161,6 +164,8 @@ public class OpsRepairGateway implements ApplicationRunner {
     private static final String ACTION_RECEIVE_STATUS = "reconcile_receive_status";
     /** 🔴 MO-WRAP-R1：券配额对账回写（D-4）。此前**没有**网关执行器 ⇒ 翻 enabled 会落 `OPS_ACTION_NO_EXECUTOR`。 */
     private static final String ACTION_RECONCILE_COUPON_QUOTA = "reconcile_coupon_quota";
+    /** 🔴 MO-WRAP-R1：A-5 恢复可见性。此前全仓 main 零命中（只有业务方法，没有受控口）。 */
+    private static final String ACTION_RESTORE_ORDER_VISIBILITY = "restore_order_visibility";
 
     /**
      * 🔴 **异步动作**集合：这些动作的**执行口只入队就返回**，库侧终态由**别的线程**稍后落
@@ -205,6 +210,7 @@ public class OpsRepairGateway implements ApplicationRunner {
                             ActionRegistry actionRegistry,
                             SeckillStockAdminService seckillStockAdminService,
                             ProductIndexSyncService productIndexSyncService,
+                            OmsOrderService omsOrderService,
                             @Value("${mall.ops.repair.stale-minutes:30}") int staleMinutes,
                             @Value("${mall.ops.repair.recovery-lease-seconds:90}") int recoveryLeaseSeconds,
                             @Value("${mall.ops.repair.recovery-scan-seconds:300}") long recoveryScanSeconds,
@@ -216,6 +222,7 @@ public class OpsRepairGateway implements ApplicationRunner {
         this.actionRegistry = actionRegistry;
         this.seckillStockAdminService = seckillStockAdminService;
         this.productIndexSyncService = productIndexSyncService;
+        this.omsOrderService = omsOrderService;
         this.executors = buildExecutors();
         this.staleMinutes = staleMinutes;
         this.recoveryLeaseSeconds = recoveryLeaseSeconds;
@@ -355,6 +362,23 @@ public class OpsRepairGateway implements ApplicationRunner {
             Map<String, Object> request = new LinkedHashMap<>();
             request.put("coupon_id", parseLong(plan.get("coupon_id_raw")));
             return portalOpsClient.couponQuota(serviceKey, request);
+        });
+        // 🔴 A-5 `restore_order_visibility`（MO-WRAP-R1 补口）：执行口在本模块
+        //    （`OmsOrderServiceImpl#restoreVisibility`），⛔ 不经 portal、⛔ 不发 HTTP（形制同 C-2）。
+        //    只回滚 `delete_status`，且**反向门**要求 `status ∈ {1,2}`（进行中）——
+        //    已完成/已关闭被软删是正常业务态，回滚它反而是破坏。
+        //    0 行 ⇒ `NOTHING_TO_RESTORE`（幂等档：重复执行就落这里），仍返 200 走同一条收口路径，
+        //    真伪由独立验证器重读 `delete_status` 判，⛔ 不在这里自证。
+        map.put(ACTION_RESTORE_ORDER_VISIBILITY, (planId, executionId, serviceKey, plan) -> {
+            Map<String, Object> envelope = new LinkedHashMap<>();
+            Long orderId = parseLong(plan.get("order_id_raw"));
+            int rows = omsOrderService.restoreVisibility(orderId == null ? -1L : orderId);
+            envelope.put("code", 200L);
+            envelope.put("outcome_code", rows == 1 ? "RECONCILED" : "NOTHING_TO_RESTORE");
+            envelope.put("message", rows == 1
+                    ? "已把 delete_status 由 1 回滚到 0（status / 金额 / payment_time 一字未动）"
+                    : "0 行：该订单不是「进行中被软删」的状态（已恢复过 / 不是进行中 / 不存在）");
+            return envelope;
         });
         return map;
     }

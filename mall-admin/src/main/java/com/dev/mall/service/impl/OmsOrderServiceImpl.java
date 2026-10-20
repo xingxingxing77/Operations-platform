@@ -162,6 +162,25 @@ public class OmsOrderServiceImpl implements OmsOrderService {
         return orderMapper.updateByExampleSelective(record, example);
     }
 
+    /**
+     * 🔴 MallOps 动作 {@code restore_order_visibility}（MO-WRAP-R1 补口）：只回滚 {@code delete_status}。
+     *
+     * <p>反向门（与 {@link #delete} 刻意相反）：只允许「进行中（1 待发货 / 2 已发货）」被恢复 ——
+     * 已完成(3)/已关闭(4) 被软删是正常业务态，⛔ 不该被这个动作碰。
+     * <p>⛔ 不碰 {@code status} / 金额 / {@code payment_time}：那三样属别的动作（A-1/A-2），
+     * 混进这里就成了"一个动作顺手改三件事"，出事无法定界。
+     */
+    @Override
+    public int restoreVisibility(Long id) {
+        OmsOrder record = new OmsOrder();
+        record.setDeleteStatus(0);
+        OmsOrderExample example = new OmsOrderExample();
+        example.createCriteria().andDeleteStatusEqualTo(1)
+                .andStatusIn(java.util.Arrays.asList(1, 2))
+                .andIdEqualTo(id);
+        return orderMapper.updateByExampleSelective(record, example);
+    }
+
     @Override
     public OmsOrderDetail detail(Long id) {
         return orderDao.getDetail(id);

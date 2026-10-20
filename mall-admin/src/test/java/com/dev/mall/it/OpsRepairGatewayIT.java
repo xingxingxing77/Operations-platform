@@ -11,6 +11,7 @@ import com.dev.mall.dto.SeckillStockView;
 import com.dev.mall.feign.PortalOpsClient;
 import com.dev.mall.feign.SearchIndexClient;
 import com.dev.mall.ops.ActionRegistry;
+import com.dev.mall.service.OmsOrderService;
 import com.dev.mall.service.ProductIndexSyncService;
 import com.dev.mall.service.SeckillStockAdminService;
 import com.dev.mall.service.impl.SeckillStockAdminServiceImpl;
@@ -195,7 +196,7 @@ class OpsRepairGatewayIT {
         // recoveryLeaseSeconds=1 ⇒ 租约 1 秒可过期；recovery-scan-seconds 给 86400（构造期 delay=0 先扫一次，
         // 那一刻库里无种子 ⇒ 无候选，之后 24h 内不再自扫，把「谁扫」完全交给用例显式调用）。
         gateway = new OpsRepairGateway(dataSource, verifier, portal, registry(), seckillService, esReplayService,
-                30, 1, 86_400L, 300L, PRECHECK_SECRET);
+                noopOrderService(), 30, 1, 86_400L, 300L, PRECHECK_SECRET);
         provisioned = true;
     }
 
@@ -235,6 +236,18 @@ class OpsRepairGatewayIT {
         } catch (Exception e) {
             throw new IllegalStateException("秒杀真实服务装配失败（MyBatis 映射装载）：" + e.getMessage(), e);
         }
+    }
+
+    /**
+     * {@code OmsOrderService} 的 fail-loud 桩：本 IT 直构网关只是为了测分派/收口/恢复机器，
+     * ⛔ 不触发 A-5 执行件 —— 一旦有用例真的走到它，立刻抛而不是静默返回假成功。
+     */
+    private static OmsOrderService noopOrderService() {
+        return (OmsOrderService) java.lang.reflect.Proxy.newProxyInstance(
+                OmsOrderService.class.getClassLoader(), new Class<?>[]{OmsOrderService.class},
+                (p, m, a) -> {
+                    throw new UnsupportedOperationException("本 IT 不触发 OmsOrderService." + m.getName());
+                });
     }
 
     /**
@@ -812,7 +825,7 @@ class OpsRepairGatewayIT {
         int callsBeforeBad = portal.calls.get();
 
         OpsRepairGateway bumped = new OpsRepairGateway(dataSource, verifier, portal, bumpedRegistry(),
-                seckillService, esReplayService, 30, 1, 86_400L, 300L, PRECHECK_SECRET);
+                seckillService, esReplayService, noopOrderService(), 30, 1, 86_400L, 300L, PRECHECK_SECRET);
         try {
             OpsRepairGateway.Outcome badOut = bumped.execute(badPlan, 1, validPrecheck(badPlan, 1),
                     "actor-S2", "idem-13b", "req-13b");
@@ -1070,7 +1083,7 @@ class OpsRepairGatewayIT {
         driveToPrechecked(planC);
         seedRedisRemaining(sessC, prodC, "40");
         OpsRepairGateway auditOnly = new OpsRepairGateway(dataSource, verifier, portal, registry(),
-                new AuditOnlySeckillService(dataSource), esReplayService, 30, 1, 86_400L, 300L, PRECHECK_SECRET);
+                new AuditOnlySeckillService(dataSource), esReplayService, noopOrderService(), 30, 1, 86_400L, 300L, PRECHECK_SECRET);
         try {
             OpsRepairGateway.Outcome outC = auditOnly.execute(planC, 1, validPrecheck(planC, 1),
                     "actor-K3", "idem-16c", "req-16c");
@@ -1161,7 +1174,7 @@ class OpsRepairGatewayIT {
         long planC = seedEsReplayPlan(incC, 1);
         driveToPrechecked(planC);
         OpsRepairGateway noDrain = new OpsRepairGateway(dataSource, verifier, portal, registry(),
-                seckillService, new StubEsReplayService(false), 30, 1, 86_400L, 300L, PRECHECK_SECRET);
+                seckillService, new StubEsReplayService(false), noopOrderService(), 30, 1, 86_400L, 300L, PRECHECK_SECRET);
         try {
             OpsRepairGateway.Outcome outC = noDrain.execute(planC, 1, validPrecheck(planC, 1),
                     "actor-E3", "idem-17c", "req-17c");
@@ -1665,6 +1678,72 @@ class OpsRepairGatewayIT {
                     int rows = returnCouponRows(orderId);
                     return envelope(200, rows > 0 ? "RECONCILED" : "NOTHING_TO_RETURN", "桩：已归还 " + rows + " 行");
                 }
+            }
+        }
+
+        /**
+         * 券配额对账回写执行口（D-4，MO-WRAP-R1 网关接线随行的桩）：与 portal 侧等价的**双列对齐** ——
+         * `receive_count` := history 真源行数、`count` := 总量 − 真源行数（总量守恒，语义照注册表 `lock_rule`）。
+         * 桩只服务分派/收口机器的判据，判定集 L1（drift=0）由真机端到端覆盖。
+         */
+        @Override
+        public Map<String, Object> couponQuota(String idempotencyKey, Map<String, Object> request) {
+            calls.incrementAndGet();
+            long couponId = ((Number) request.get("coupon_id")).longValue();
+            switch (behavior) {
+                case NO_EFFECT:
+                    return envelope(200, "RECONCILED", "桩：回 200 信封但未写库");
+                case COMMIT_THEN_THROW:
+                    alignCouponQuota(couponId);
+                    throw new RuntimeException("模拟响应丢失（副作用已提交）");
+                case CONTRACT_REJECT_409: {
+                    Exception decoded = decodePortalResponse(409, REJECT_409_ENVELOPE);
+                    if (decoded instanceof RuntimeException) {
+                        throw (RuntimeException) decoded;
+                    }
+                    throw new IllegalStateException("解码器返回了受检异常（不该发生）：" + decoded, decoded);
+                }
+                default: {
+                    int rows = alignCouponQuota(couponId);
+                    return envelope(200, rows > 0 ? "RECONCILED" : "NOTHING_TO_RESTORE", "桩：已对齐 " + rows + " 行");
+                }
+            }
+        }
+
+        /** 双列 CAS 对齐（总量守恒）：`receive_count`=history 行数，`count`=原总量 − history 行数。 */
+        private int alignCouponQuota(long couponId) {
+            try (Connection c = ds.getConnection()) {
+                c.setAutoCommit(false);
+                int rows;
+                try (PreparedStatement ps = c.prepareStatement("UPDATE sms_coupon"
+                        + " SET receive_count = ?, count = ? WHERE id = ?")) {
+                    long history;
+                    try (PreparedStatement q = c.prepareStatement(
+                            "SELECT COUNT(*) FROM sms_coupon_history WHERE coupon_id = ?")) {
+                        q.setLong(1, couponId);
+                        try (java.sql.ResultSet rs = q.executeQuery()) {
+                            rs.next();
+                            history = rs.getLong(1);
+                        }
+                    }
+                    long total;
+                    try (PreparedStatement q = c.prepareStatement(
+                            "SELECT IFNULL(count,0) + IFNULL(receive_count,0) FROM sms_coupon WHERE id = ?")) {
+                        q.setLong(1, couponId);
+                        try (java.sql.ResultSet rs = q.executeQuery()) {
+                            rs.next();
+                            total = rs.getLong(1);
+                        }
+                    }
+                    ps.setLong(1, history);
+                    ps.setLong(2, total - history);
+                    ps.setLong(3, couponId);
+                    rows = ps.executeUpdate();
+                }
+                c.commit();
+                return rows;
+            } catch (SQLException e) {
+                throw new IllegalStateException("桩券配额对齐失败：" + e.getMessage(), e);
             }
         }
 
