@@ -70,6 +70,8 @@ public class OpsRepairVerifier {
     public static final String ACTION_HANDLE_RETURN_APPLY = "handle_return_apply";
     /** 🔴 MO-WRAP-W4：B-4 退款结果对账（通道权威读数回填）。 */
     public static final String ACTION_RECONCILE_REFUND_STATUS = "reconcile_refund_status";
+    /** 🔴 MO-WRAP-W5：B-3 执行已批准的退款（本地桩形状档；enabled 保持 false）。 */
+    public static final String ACTION_EXECUTE_APPROVED_REFUND = "execute_approved_refund";
     /** 🔴 证据行（AGENTS.md §2）：这两行的 {@code lock_stock} 是改前无守卫 SQL 的一手证据，判定集 E 钉死其值。 */
     static final long EVIDENCE_SKU_A = 98L;
     static final int EVIDENCE_LOCK_A = -24;
@@ -144,6 +146,12 @@ public class OpsRepairVerifier {
          * 行不存在 ⇒ {@code null} ⇒ INCONCLUSIVE。
          */
         java.util.Map<String, Object> refundStatusState(long applyId) throws SQLException;
+
+        /**
+         * `execute_approved_refund` 的读数：申请单的 `refund_status` 与 `order_id`
+         * （券回退判定要用订单号）。行不存在 ⇒ {@code null} ⇒ INCONCLUSIVE。
+         */
+        java.util.Map<String, Object> refundExecutionState(long applyId) throws SQLException;
 
         /**
          * `reconcile_seckill_stock` 的 S1 左读数：Redis 里该场次商品余量键的当前值
@@ -291,6 +299,9 @@ public class OpsRepairVerifier {
         }
         if (ACTION_RECONCILE_REFUND_STATUS.equals(action)) {
             return verifyRefundStatus(targetId);
+        }
+        if (ACTION_EXECUTE_APPROVED_REFUND.equals(action)) {
+            return verifyExecuteApprovedRefund(targetId);
         }
         return new Result(INCONCLUSIVE, List.of());
     }
@@ -689,6 +700,50 @@ public class OpsRepairVerifier {
             }
             return new Result(refundStatus == 1L || refundStatus == 2L ? VERIFIED : FAILED, rs);
         } catch (SQLException ex) {
+            return new Result(INCONCLUSIVE, rs);
+        }
+    }
+
+    /**
+     * 判定集（执行已批准的退款，`execute_approved_refund`，本地桩形状档）：
+     * <ul>
+     *   <li><b>V1</b> `refund_status` == 1（markRefundSuccessOnce 的 CAS 只允许成功一次）；</li>
+     *   <li><b>V2</b> 该订单名下**已无未归还的已核销券**（`unreturnedCouponCount == 0` —— 退款成功收口
+     *       {@code markRefunded} 的券回退那半；无券订单天然 0，不算假绿）。</li>
+     * </ul>
+     * 🔴 **积分冲销没有 V3**：冲销是 `ums_member.integration/growth` 的纯增量直写、**无明细账**
+     * （D-5 同根）⇒ 无独立可验读数，⛔ 硬凑一格只能抄写口的动作列表自证。偏差已记进注册表 verifier 格。
+     */
+    private Result verifyExecuteApprovedRefund(long applyId) {
+        List<InvariantReading> rs = new ArrayList<>();
+        try {
+            Map<String, Object> st = readings.refundExecutionState(applyId);
+            if (st == null) {
+                return new Result(INCONCLUSIVE, rs);
+            }
+            long refundStatus = ((Number) st.get("refund_status")).longValue();
+            Long orderId = st.get("order_id") == null ? null : ((Number) st.get("order_id")).longValue();
+            Map<String, Object> v1a = new LinkedHashMap<>();
+            v1a.put("apply_id", applyId);
+            v1a.put("refund_status", refundStatus);
+            v1a.put("expect", 1);
+            rs.add(new InvariantReading("V1", refundStatus == 1L, v1a));
+            boolean couponOk;
+            Map<String, Object> v2a = new LinkedHashMap<>();
+            if (orderId == null) {
+                couponOk = false;
+                v2a.put("order_id", null);
+                v2a.put("expect", "订单可读（券回退以订单为界）");
+            } else {
+                long unreturned = readings.unreturnedCouponCount(orderId);
+                couponOk = unreturned == 0L;
+                v2a.put("order_id", orderId);
+                v2a.put("unreturned_coupons", unreturned);
+                v2a.put("expect", 0);
+            }
+            rs.add(new InvariantReading("V2", couponOk, v2a));
+            return new Result(refundStatus == 1L && couponOk ? VERIFIED : FAILED, rs);
+        } catch (Exception ex) {
             return new Result(INCONCLUSIVE, rs);
         }
     }
@@ -1111,6 +1166,25 @@ public class OpsRepairVerifier {
                     java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
                     m.put("refund_status", rs.getLong("refund_status"));
                     m.put("refund_trade_no", rs.getString("refund_trade_no"));
+                    return m;
+                }
+            }
+        }
+
+        @Override
+        public java.util.Map<String, Object> refundExecutionState(long applyId) throws SQLException {
+            try (java.sql.Connection con = dataSource.getConnection();
+                 java.sql.PreparedStatement ps = con.prepareStatement(
+                         "SELECT IFNULL(refund_status, 0) AS refund_status, order_id"
+                                 + " FROM oms_order_return_apply WHERE id = ?")) {
+                ps.setLong(1, applyId);
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return null;
+                    }
+                    java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("refund_status", rs.getLong("refund_status"));
+                    m.put("order_id", rs.getObject("order_id") == null ? null : rs.getLong("order_id"));
                     return m;
                 }
             }

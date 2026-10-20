@@ -152,11 +152,11 @@ actions:
     lock_rule: "bindRefundTrade 条件写（WHERE refund_trade_no IS NULL）作幂等闸；抢输者 0 行=处理中"
     approval_required: true
     recovery_policy: "已发通道未回 ⇒ 报 unknown 待 B-4 查询能力（不猜成功）；同键重放安全"
-    verifier: "refund_status 由非 1→1 只成功一次（markRefundSuccessOnce）；券已回退；积分已冲销"
-    impl_ref: "AlipayRefundServiceImpl.java:64-124 + PortalPaymentDao.xml:24-31,41-46"
+    verifier: "V1：refund_status==1（markRefundSuccessOnce 的 CAS，成功只一次）；V2：该订单名下已无未归还的已核销券（markRefunded 的券回退半）。🟠 偏差（如实记）：积分/成长值冲销**没有独立验证读数**——冲销是 ums_member.integration/growth 纯增量直写、无明细账（D-5 同根），⛔ 硬凑第三格只能抄写口自证"
+    impl_ref: "执行链（MO-WRAP-W5 本地桩形状档）：网关执行器 OpsRepairGateway#buildExecutors（B-3 项，本地调 OmsOrderReturnApplyService#refund → Feign → portal /internal/returnApply/{id}/refund）→ AlipayRefundServiceImpl.java:64-124（状态门/物流单号门/金额门/bindRefundTrade 幂等）+ PortalPaymentDao.xml:24-31,41-46；判定集 V1/V2 OpsRepairVerifier#verifyExecuteApprovedRefund（Readings#refundExecutionState）；IT=ExecuteApprovedRefundStubIT 4 格（本地桩档）"
     enabled: false
     status: demo
-    status_reason: "守卫齐备但通道未验（alipay.refund.enabled=false）⇒ 先过本地桩 + 安全验收（阶段 5 第二梯队）"
+    status_reason: "MO-WRAP-W5（2026-10-20）本地桩形状档已过（阶段 5 第二梯队，用户令「按推荐做」）：ExecuteApprovedRefundStubIT 4 格（成功链/幂等重放/状态门拒/物流单号门拒，刀=桩返 false 恰红①②）+ admin 执行器/验证器（判定格 4 枚，刀摘 V2 恰红 1）。🔴 enabled 保持 false（REFUND_CHANNEL_UNVERIFIED）：翻档前置 = 三样凭据配齐 + 真通道一手读数 + 审批链端到端，届时独立成批"
     disabled_reason_code: REFUND_CHANNEL_UNVERIFIED
 
   - action_id: reconcile_refund_status

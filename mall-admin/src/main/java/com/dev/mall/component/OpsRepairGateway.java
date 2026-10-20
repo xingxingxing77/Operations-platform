@@ -4,6 +4,7 @@ import com.dev.mall.common.exception.ApiException;
 import com.dev.mall.feign.PortalOpsClient;
 import com.dev.mall.ops.ActionRegistry;
 import com.dev.mall.dto.OmsUpdateStatusParam;
+import com.dev.mall.dto.PortalRefundResult;
 import com.dev.mall.service.OmsOrderReturnApplyService;
 import com.dev.mall.service.OmsOrderService;
 import com.dev.mall.service.ProductIndexSyncService;
@@ -175,6 +176,14 @@ public class OpsRepairGateway implements ApplicationRunner {
     private static final String ACTION_HANDLE_RETURN_APPLY = "handle_return_apply";
     /** 🔴 MO-WRAP-W4：B-4 退款结果对账（params: apply_id；执行口在 portal，读通道权威读数回填）。 */
     private static final String ACTION_RECONCILE_REFUND_STATUS = "reconcile_refund_status";
+    /**
+     * 🔴 MO-WRAP-W5（D-1 本地桩形状档）：B-3 执行已批准的退款。执行链 = 本模块
+     * {@code OmsOrderReturnApplyService#refund} → Feign → portal `/internal/returnApply/{id}/refund`
+     * （状态门/物流单号门/金额门/幂等号 bindRefundTrade 全在 portal 侧）。
+     * 🔴 enabled 保持 false（REFUND_CHANNEL_UNVERIFIED）：本执行器只服务**本地桩形状档**，
+     * 真通道凭据配齐前不许翻档。业务门拒绝（Asserts.fail ⇒ 异常）是**明确拒绝**，⛔ 不许落 RECOVERING。
+     */
+    private static final String ACTION_EXECUTE_APPROVED_REFUND = "execute_approved_refund";
 
     /**
      * 🔴 **异步动作**集合：这些动作的**执行口只入队就返回**，库侧终态由**别的线程**稍后落
@@ -473,6 +482,33 @@ public class OpsRepairGateway implements ApplicationRunner {
             Map<String, Object> request = new LinkedHashMap<>();
             request.put("apply_id", parseLong(plan.get("apply_id_raw")));
             return portalOpsClient.refundStatus(serviceKey, request);
+        });
+        // 🔴 B-3 `execute_approved_refund`（MO-WRAP-W5，本地桩形状档）：执行链经本模块退款服务转调
+        //    portal（幂等号/状态门/物流单号门/金额门全在 portal 侧，⛔ 网关不重复造第二份判据）。
+        //    业务门拒绝（Asserts ⇒ 异常）= **明确拒绝** ⇒ 就地落 409 信封，⛔ 抛出去被 ⑩b 误读成"响应丢失"。
+        map.put(ACTION_EXECUTE_APPROVED_REFUND, (planId, executionId, serviceKey, plan) -> {
+            Map<String, Object> envelope = new LinkedHashMap<>();
+            Long applyId = parseLong(plan.get("apply_id_raw"));
+            if (applyId == null) {
+                envelope.put("code", CODE_CONFLICT);
+                envelope.put("outcome_code", "CANDIDATE_REJECTED");
+                envelope.put("message", "计划 params 缺 apply_id（注册表 params_schema 就这一枚）");
+                return envelope;
+            }
+            try {
+                PortalRefundResult r = returnApplyService.refund(applyId, "ops:" + executionId);
+                boolean ok = r != null && r.getRefundStatus() != null && r.getRefundStatus() == 1;
+                envelope.put("code", 200L);
+                envelope.put("outcome_code", ok ? "RECONCILED" : "NOT_EFFECTIVE");
+                envelope.put("message", ok
+                        ? "退款已执行成功（refundTradeNo=" + r.getRefundTradeNo() + "，券回退/积分冲销随成功收口）"
+                        : "portal 返回非成功态（refundStatus=" + (r == null ? "null" : r.getRefundStatus()) + "）");
+            } catch (Exception e) {
+                envelope.put("code", CODE_CONFLICT);
+                envelope.put("outcome_code", "CANDIDATE_REJECTED");
+                envelope.put("message", "portal 业务门明确拒绝：" + e.getMessage());
+            }
+            return envelope;
         });
         return map;
     }

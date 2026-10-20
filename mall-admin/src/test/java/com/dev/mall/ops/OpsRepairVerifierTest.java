@@ -193,6 +193,15 @@ class OpsRepairVerifierTest {
         public java.util.Map<String, Object> refundStatusState(long applyId) {
             return refundStatus;
         }
+
+        // ---- B-3（execute_approved_refund）读数：默认成功（refund_status=1）且券已回退（order 995601 无未还券） ----
+        java.util.Map<String, Object> refundExec = new java.util.LinkedHashMap<>(java.util.Map.of(
+                "refund_status", 1L, "order_id", 995_601L));
+
+        @Override
+        public java.util.Map<String, Object> refundExecutionState(long applyId) {
+            return refundExec;
+        }
     }
 
     private OpsRepairVerifier.Result run(Fake f) {
@@ -541,5 +550,53 @@ class OpsRepairVerifierTest {
         Fake f = new Fake();
         f.refundStatus = null;
         assertEquals(OpsRepairVerifier.INCONCLUSIVE, runRefundStatus(f).conclusion);
+    }
+
+    // ==================== B-3（execute_approved_refund）判定集 V1/V2 ====================
+
+    private OpsRepairVerifier.Result runExecuteRefund(Fake f) {
+        return new OpsRepairVerifier(f).verifyForAction(
+                OpsRepairVerifier.ACTION_EXECUTE_APPROVED_REFUND, 995601L, 7L, null);
+    }
+
+    /** 阳性对照：refund_status=1 + 券已回退（0 未还）⇒ VERIFIED，恰好 V1/V2 两格。 */
+    @Test
+    void executeRefundVerifiedWhenSuccessAndCouponsReturned() {
+        OpsRepairVerifier.Result r = runExecuteRefund(new Fake());
+        assertEquals(OpsRepairVerifier.VERIFIED, r.conclusion);
+        assertEquals("pass", passOf(r, "V1"));
+        assertEquals("pass", passOf(r, "V2"));
+        assertEquals(2, r.readings.size());
+    }
+
+    /** V1 承重：通道明确失败（2）/ 未知（0）⇒ FAILED —— 成功只许一次。 */
+    @Test
+    void executeRefundFailsWhenRefundNotSuccess() {
+        Fake a = new Fake();
+        a.refundExec.put("refund_status", 2L);
+        assertEquals("fail", passOf(runExecuteRefund(a), "V1"));
+
+        Fake b = new Fake();
+        b.refundExec.put("refund_status", 0L);
+        assertEquals(OpsRepairVerifier.FAILED, runExecuteRefund(b).conclusion);
+    }
+
+    /** V2 承重：退款成功但券还挂着（未回退 1 枚）⇒ FAILED —— "钱退了券没退"不许被验证器放行。 */
+    @Test
+    void executeRefundFailsWhenCouponNotReturned() {
+        Fake f = new Fake();
+        f.unreturnedCoupons = 1L;
+        OpsRepairVerifier.Result r = runExecuteRefund(f);
+        assertEquals("pass", passOf(r, "V1"));
+        assertEquals("fail", passOf(r, "V2"));
+        assertEquals(OpsRepairVerifier.FAILED, r.conclusion);
+    }
+
+    /** 行不存在 ⇒ INCONCLUSIVE。 */
+    @Test
+    void executeRefundInconclusiveWhenRowMissing() {
+        Fake f = new Fake();
+        f.refundExec = null;
+        assertEquals(OpsRepairVerifier.INCONCLUSIVE, runExecuteRefund(f).conclusion);
     }
 }

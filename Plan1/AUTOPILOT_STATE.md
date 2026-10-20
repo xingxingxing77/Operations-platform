@@ -45,6 +45,13 @@
 
 **连带收清**：mall-ai 起草白名单 11→16（`test_enabled_actions_match_registry` 是登记在案的基线红——第八轮两枚 + MO-A4 的 `reconcile_receive_status` 漏更 + 本批两枚，一并勾账）。**门禁 673 → 686**（admin 268→272，+14 判定格）/ BUILD SUCCESS / mall-ai test_ops_actions 3/3。**工装教训两条**：① 接口加抽象方法后实现类/测试桩没跟上时，Maven 增量编译会**假绿**（OpsRepairVerifierTest.Fake 缺实现也"通过"），判红前先强制真重编译；② Git Bash `curl -d` 内联中文 JSON 会被吃引号/坏编码 ⇒ 真机调用一律**文件传体 + ASCII 标题**，事件建单有「同指纹活动态归并」⇒ 夹具每腿换独立 order_sn。
 
+### MO-WRAP-W5｜D-1 落定：execute_approved_refund 本地桩形状档（用户令「不需要我拍板，按推荐做」）— 状态 **✅ DONE**（2026-10-20 12:2x）
+
+- **范围**：D-2 已随 W4 落甲；本批做 D-1 推荐路径 = 注册表写明的「先过本地桩 + 安全验收（阶段 5 第二梯队）」。**enabled 保持 false（REFUND_CHANNEL_UNVERIFIED）**：桩档证明的是我方链路形状，不是"退款成功"。
+- **落码**：网关执行器（本地调 `OmsOrderReturnApplyService#refund` → Feign → portal `/internal/returnApply/{id}/refund`；**业务门拒绝就地落 409 信封**，⛔ 抛出去被 ⑩b 误读成"响应丢失"转 RECOVERING）+ 验证器 V1/V2（refund_status==1 CAS / 券已回退 `unreturnedCouponCount==0`）+ Readings#refundExecutionState。🔴 **验证器只落两格的偏差如实记**：积分/成长值冲销是 `ums_member` 纯增量直写、**无明细账**（D-5 同根）⇒ 无独立可验读数，⛔ 硬凑第三格只能抄写口自证——注册表 verifier 格同步改写。
+- **三发制**：portal `ExecuteApprovedRefundStubIT` 4 格（成功链/幂等重放/状态门拒/物流单号门拒，拒因腿零写且不占幂等号）首绿 4/4 → **刀=桩返 false 恰红①②**（拒因腿仍绿，归因干净）→ 还原全等；admin 判定格 4 枚首绿 33/33 → **刀摘 V2 恒真恰红 1** → 还原全等。
+- **门禁 686 → 690**（admin 272→276）/ BUILD SUCCESS / mall-ai 3/3。六条 false 终态至此全部落定：3 枚 L3 永禁（防误翻闸在位）+ execute_approved_refund（桩档过、等真通道）+ reconcile_refund_status（执行链齐、等真通道）——**false 的 4 条全部是"正确形态非欠账"**。
+
 ### MO-WRAP｜项目最后收尾交接件（提示词化）— 状态 **✅ DONE**（2026-10-2x，非代码批）
 
 - **用户令**：「现在写提示词做项目的最后收尾」⇒ 本批**零产品码 / 零测试码 / 零 DDL / 零现库写**，只落交接件 + 账本注记。
