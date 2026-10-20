@@ -1288,6 +1288,9 @@ class OpsRepairGatewayIT {
         assertThat(callsBefore + 1).as("阳性对照：扫描执行口恰调一次").isEqualTo(portal.calls.get());
         assertThat(portal.lastBatchLimit).as("🔴 冻结的 batch_limit 真流到执行口（注册表声明的参数契约没落空）")
                 .isEqualTo(50L);
+        assertThat(portal.lastSweepOptions).as("🔴 R4（B-11）：批量口必须带独立超时（null = 套了默认 5s）").isNotNull();
+        assertThat(portal.lastSweepOptions.readTimeoutMillis()).as("批量读超时 120s（⛔ 默认 5000ms）")
+                .isEqualTo(120_000);
         assertThat(scalarLong("SELECT status FROM oms_order WHERE id=" + o1)).as("超时单 1 被条件关闭（0→4）").isEqualTo(4);
         assertThat(scalarLong("SELECT status FROM oms_order WHERE id=" + o2)).as("超时单 2 被条件关闭（0→4）").isEqualTo(4);
         assertThat(overdueUnclosedNow()).as("W1 前提：窗口内已无残余").isEqualTo(0);
@@ -1708,6 +1711,8 @@ class OpsRepairGatewayIT {
         volatile boolean sweepNoEffect = false;
         /** 组 18 阳性对照：把网关下发的冻结 `batch_limit` 记下来（证明注册表声明的参数真的流到了执行口）。 */
         volatile Long lastBatchLimit = null;
+        /** 🔴 R4（B-11）：批量口收到的 per-request 超时（null = 用了客户端默认 5s ⇒ 本格判红）。 */
+        volatile feign.Request.Options lastSweepOptions = null;
         /** 组19(b)：回 200 信封但 ⛔ 不写库 ⇒ 让 L1 单独承重。 */
         volatile boolean ledgerNoEffect = false;
         /** 组19(c)：把证据行 98 洗成 0（模拟「摘掉 SQL 里 id NOT IN (98,102)」的失效形状）⇒ 让 E 承重。 */
@@ -1889,8 +1894,11 @@ class OpsRepairGatewayIT {
          * `batch_limit` 非空 ⇒ 有界扫描（最多关这么多单），空 ⇒ 全扫 —— 与生产 SQL 同口径。
          */
         @Override
-        public Map<String, Object> timeoutCancelSweep(String idempotencyKey, Map<String, Object> request) {
+        public Map<String, Object> timeoutCancelSweep(String idempotencyKey, Map<String, Object> request,
+                                                      feign.Request.Options options) {
             calls.incrementAndGet();
+            // 🔴 R4（B-11）：批量口必须收到**独立超时**（⛔ 客户端默认 5s）；这里留读数供判据断言
+            lastSweepOptions = options;
             Object rawLimit = request.get("batch_limit");
             Long limit = rawLimit == null ? null : ((Number) rawLimit).longValue();
             lastBatchLimit = limit;

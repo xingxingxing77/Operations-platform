@@ -43,6 +43,7 @@
 | `OPS_DIGEST_UNCOMPUTABLE` / `OPS_DIGEST_MISMATCH` / `OPS_DIGEST_RECOMPUTE_FAILED` | 命令摘要不可重算/不匹配 | 计划内容与批准时不一致，不能执行 | `message`/`result_code` |
 | `OPS_ACTION_NOT_EXECUTABLE` / `OPS_ACTION_NO_EXECUTOR` / `OPS_RISK_FORBIDDEN` / `OPS_RISK_FORBIDDEN_L3` | 动作档位/风险级禁止执行 | 这个动作当前不允许执行（看动作目录的档位原因） | `message`/`result_code` |
 | `OPS_EXECUTION_CONFLICT` / `OPS_RECOVERY_NOT_CLAIMED` / `OPS_TX_FAILED` / `OPS_GATEWAY_ERROR` | 并发/恢复/事务/网关失败 | 执行暂时没成功，请按执行记录重试或转人工 | `message`/`result_code` |
+| `OPS_TARGET_ID_MISSING` | 计划 params 里没有任何可用目标主键（`order_id`/`relation_id`/`sku_id`/`coupon_id`/`apply_id` 全缺） | 这条计划没有可执行的目标对象，请修正计划参数后重走审批 | `result_code`（execute）；🔴 R4 起前置 409，⛔ 不再落 `order_id=0` 走完整条链 |
 | `READ_FAILED` / `WRITE_FAILED` / `PRECHECK_FAILED` / `APPROVE_FAILED` / `REJECT_FAILED` / `CHALLENGE_FAILED` | 服务端失败（500） | 服务暂时不可用，请稍后重试（码：…） | `message` 前缀；🔴 **R2 起 message 只有稳定码，⛔ 不再拼接原异常摘要**（表名/列名/SQL 片段一律进服务端日志） |
 | `ORDER_NOT_FOUND` | 链路查询的订单号不存在 | 这个订单号不存在 | `message` 前缀（timeline） |
 

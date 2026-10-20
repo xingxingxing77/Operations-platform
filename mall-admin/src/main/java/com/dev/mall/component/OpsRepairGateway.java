@@ -200,6 +200,14 @@ public class OpsRepairGateway implements ApplicationRunner {
     private static final int MAX_ASYNC_RECOVERY_ATTEMPTS = 5;
 
     /**
+     * 🔴 R4（B-11）：**批量动作**的执行口独立超时（30s 连接 / 120s 读取）。
+     * 客户端默认 5s/5s 是给单对象动作的量级；批量扫描的时长与批大小成正比，套默认值会把
+     * 「批次没跑完」误判成响应丢失 ⇒ 恢复扫描再扫同一批（重复处理）。仍是有界值。
+     */
+    static final feign.Request.Options BATCH_CALL_OPTIONS =
+            new feign.Request.Options(30, TimeUnit.SECONDS, 120, TimeUnit.SECONDS, true);
+
+    /**
      * 单个动作的执行器：把**已注册且已启用**的动作落到它自己的执行口，返回契约信封
      * {@code {code,message,data}}（成败一律读 {@code code}，⛔ 不看 HTTP 状态码）。
      *
@@ -345,7 +353,8 @@ public class OpsRepairGateway implements ApplicationRunner {
             request.put("plan_id", planId);
             request.put("execution_id", executionId);
             request.put("batch_limit", parseLong(plan.get("batch_limit_raw")));
-            return portalOpsClient.timeoutCancelSweep(serviceKey, request);
+            // 🔴 R4（B-11）：批量扫描给独立超时（30s 连接 / 120s 读取），⛔ 套客户端默认 5s。
+            return portalOpsClient.timeoutCancelSweep(serviceKey, request, BATCH_CALL_OPTIONS);
         });
         // 🔴 C-1 `reconcile_stock_lock_ledger`（MO-M11-6b）：执行口在 portal（本类的 `/internal/ops/reconcile` 控制器），
         //    体里 ⛔ 只有 `sku_id` —— 目标值由 portal 按 Σ在途 重算，网关不许代填（注册表 params_schema 就声明这一枚）。
@@ -584,8 +593,9 @@ public class OpsRepairGateway implements ApplicationRunner {
      * 受理一次执行（02 §3.4 完整时序）。同步走完「短事务受理 → 事务外 Feign → 独立验证 → 终态回写」；
      * 返回 {@code 202} = **已受理**（≠ 修复成功，终态见 execution 行）。
      *
-     * @param idempotencyKey 请求头 Idempotency-Key：**仅用于拒绝类审计的请求作用域**，
-     *                       业务幂等键由服务端生成 {@code {plan_id}:{action}:1}（⛔ 客户端不可改号）
+     * @param idempotencyKey 请求头 Idempotency-Key：**只留痕，不参与业务幂等**。业务幂等键由服务端生成
+     *                        {@code {plan_id}:{action}:1}（⛔ 客户端不可改号）；本键进执行审计的
+     *                        {@code client_idempotency_key} 字段，供排障时与调用方的重试对齐（R4/B-09）
      */
     public Outcome execute(long planId, int expectedVersion, String precheckId, String actor,
                            String idempotencyKey, String requestId) {
@@ -629,6 +639,7 @@ public class OpsRepairGateway implements ApplicationRunner {
             final long incidentId = number(plan.get("incident_id")).longValue();
             final String serviceKey = planId + ":" + action + ":1";
 
+            // 🔴 R4（B-10）：五条目标键分支都没命中 ⇒ 后面的前置 409 会叫停（⛔ 不再让 order_id 落 0）。
             // ① 幂等预检：同键 ⇒ 返回已有 execution_id（⛔ 不回执行）；同计划异键 ⇒ 409
             Map<String, Object> existing = readExecutionByPlan(c, planId);
             if (existing != null) {
@@ -639,6 +650,13 @@ public class OpsRepairGateway implements ApplicationRunner {
                 }
                 return Outcome.failure(CODE_CONFLICT, "OPS_EXECUTION_CONFLICT",
                         "该计划已存在另一条执行（idempotency_key 不一致，UNIQUE(plan_id) 兜底）");
+            }
+
+            // 🔴 R4（B-10）落点：目标主键全缺 ⇒ 前置 409（幂等命中路径已在上一步返回，⛔ 不受影响）
+            if (orderId == null) {
+                auditSecurity(c, incidentId, actor, requestId, "OPS_TARGET_ID_MISSING");
+                return Outcome.failure(CODE_CONFLICT, "OPS_TARGET_ID_MISSING",
+                        "计划 params 里没有可用的目标主键（order_id/relation_id/sku_id/coupon_id/apply_id 全缺）");
             }
 
             // ②-0 守卫：动作已注册且已启用（注册 ≠ 允许执行；`Plan1/09 §3` 边界 4 / 卡 M10 §判据「禁用档不可执行」）。
@@ -752,7 +770,11 @@ public class OpsRepairGateway implements ApplicationRunner {
                 updateRecoveryLease(c, executionId, null, recoveryLeaseSeconds);
                 insertAudit(c, incidentId, SVC_GATEWAY, "EXECUTE", "4", "5",
                         jsonObj("plan_id", planId, "plan_version", version, "order_id", orderId,
-                                "operator", actor, "idempotency_key", serviceKey, "fence", 0),
+                                "operator", actor, "idempotency_key", serviceKey, "fence", 0,
+                                // 🔴 R4（B-09）：请求头那枚键**不当业务幂等键**（服务端生成 `serviceKey`，
+                                //    客户端不可改号），但必须留痕 —— 原实现收下就丢，排障时无法把这一次执行
+                                //    与调用方那一次重试对上。留 null 时写空串（JSON 里 ⛔ 写 null 值）。
+                                "client_idempotency_key", idempotencyKey == null ? "" : idempotencyKey),
                         "exec:" + executionId + ":attempt:0", requestId);
                 c.commit();
                 c.setAutoCommit(true);
@@ -894,8 +916,15 @@ public class OpsRepairGateway implements ApplicationRunner {
         }
         int done = 0;
         for (Object[] row : candidates) {
-            if (recoverOne(((Number) row[0]).longValue(), ((Number) row[1]).intValue(), workerId, trigger)) {
-                done++;
+            // 🔴 R4（B-13）：逐条隔离 —— 单条坏行（租约/状态被并发改、库瞬断、验证器抛）⛔ 不许中断整轮，
+            //    否则它后面的候选这一轮全部不处理，而调度器只会说「本轮领取 0 条」（看起来像没事）。
+            try {
+                if (recoverOne(((Number) row[0]).longValue(), ((Number) row[1]).intValue(), workerId, trigger)) {
+                    done++;
+                }
+            } catch (RuntimeException e) {
+                LOGGER.error("恢复扫描单条收口失败（execution_id={}，本轮继续处理其余候选）：{}",
+                        row[0], e.getMessage(), e);
             }
         }
         return done;
@@ -1304,7 +1333,7 @@ public class OpsRepairGateway implements ApplicationRunner {
                         + " VALUES (?,?,?,?,?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS)) {
             ps.setLong(1, number(plan.get("id")).longValue());
             ps.setInt(2, version);
-            ps.setLong(3, orderId == null ? 0L : orderId);
+            ps.setLong(3, orderId);
             ps.setString(4, action);
             ps.setString(5, digest);
             ps.setString(6, str(plan.get("params_text")));
@@ -1615,9 +1644,16 @@ public class OpsRepairGateway implements ApplicationRunner {
         }
     }
 
+    /**
+     * 只把 MySQL **1062（Duplicate entry）** 当作「并发同计划」的兜底信号。
+     *
+     * <p>🔴 R4（B-08）：原实现是 `SQLState.startsWith("23")` —— 23xxx 整族（23000 完整性约束里的
+     * 1452 外键、3819 check、1048 非空…）都会被当"并发"接住 ⇒ 真错误被静默改写成
+     * 「幂等命中 / 返回已有执行」，运维读不到那次失败。这里按 **vendor code 1062 + SQLState 23000** 双条件收窄。
+     */
     private static boolean isDuplicateKey(SQLException e) {
         String state = e.getSQLState();
-        return state != null && state.startsWith("23");
+        return "23000".equals(state) && e.getErrorCode() == 1062;
     }
 
     /** 极简 JSON 构造（⛔ 不引第三方序列化，也⛔ 让语言默认序列化决定顺序）。 */

@@ -160,10 +160,15 @@ public interface PortalOpsClient {
      * ——注册表该动作的 {@code lock_rule} 自己写的就是「逐单 oms_order 行 CAS；无跨单长事务」。受控靠
      * {@code /internal/**} 前缀门 + {@code mall.ops.enabled} 门控（MO-M11 工单 11-5 交付时的同形）。
      * 冻结的 {@code batch_limit} 由网关从计划 params 读出下发（`ActionExecutor` ⑨），本口按 1~500 复校。
+     *
+     * <p>🔴 R4（B-11）：**本口用独立的超时**（方法参数 {@link Request.Options} 覆写客户端默认的 5s/5s）。
+     * 它扫的是一批订单，逐单 CAS 的累计时长与批量大小成正比；套 5s 会让"批次没跑完"被误判成响应丢失
+     * （⑩b 转 RECOVERING），下一轮恢复扫描**再扫一遍同一批** ⇒ 同一批订单被重复处理。上限 30s 连接 / 120s 读取。
      */
     @RequestMapping(value = "/internal/ops/orders/timeout-cancel", method = RequestMethod.POST)
     Map<String, Object> timeoutCancelSweep(@RequestHeader("X-Mall-Idempotency-Key") String idempotencyKey,
-                                           @RequestBody Map<String, Object> request);
+                                           @RequestBody Map<String, Object> request,
+                                           Request.Options options);
 
     /**
      * 触发 portal 侧受控**库存锁定账修复**（L2 动作 {@code reconcile_stock_lock_ledger}，MO-M11-6b / D104-1）。
