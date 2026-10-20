@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -60,6 +62,8 @@ import java.util.TreeSet;
 @RequestMapping("/ops/dashboard")
 @ConditionalOnProperty(name = "mall.ops.enabled", havingValue = "true")
 public class OpsDashboardController {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(OpsDashboardController.class);
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final DateTimeFormatter ISO_SEC = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
@@ -156,8 +160,8 @@ public class OpsDashboardController {
             data.put("repair_outcomes", repairOutcomes(repair));
             data.put("recent", recent(conn));
         } catch (Exception e) {
-            return CommonResult.failed("DASHBOARD_AGGREGATION_FAILED: "
-                    + e.getClass().getSimpleName() + ": " + e.getMessage());
+            LOGGER.error("DASHBOARD_AGGREGATION_FAILED（详见服务端日志）", e);
+            return CommonResult.failed("DASHBOARD_AGGREGATION_FAILED");
         }
         return CommonResult.success(data);
     }

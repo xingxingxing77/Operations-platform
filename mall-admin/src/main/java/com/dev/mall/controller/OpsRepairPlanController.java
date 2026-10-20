@@ -8,6 +8,7 @@ import cn.hutool.json.JSONUtil;
 import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.IErrorCode;
+import com.dev.mall.common.api.ResultCode;
 import com.dev.mall.common.dto.UserDto;
 import com.dev.mall.component.AiOperationsPermission;
 import com.dev.mall.component.OpsRepairGateway;
@@ -63,7 +64,9 @@ import java.util.concurrent.TimeUnit;
  *       命令摘要 + TTL」写 Redis（⛔ 不存 ops 表）；{@code approve} 用 **GETDEL（Lua 原子）**消费，
  *       ⛔ 不用「先查后删」两步（并发两请求都批准就是那个洞）。</li>
  *   <li><b>计划状态只走两枚过程</b>：批准 = {@code CALL ops_approve_plan}；precheck 推进 = {@code CALL ops_plan_transition}；
- *       本类**无任何直写 plan/execution/audit 的 SQL**（{@code ops_writer_admin} 对 plan 无 UPDATE，想写也写不动）。</li>
+ *       本类**对 plan/execution 无任何直写 SQL**（{@code ops_writer_admin} 对 plan 无 UPDATE，想写也写不动）。
+ *       唯一一处直写是 {@code persistApprovalComment}：批准成功后把审批说明落一条 {@code action=NOTE} 的审计行
+ *       （R2/B-17；审计表本就走 INSERT 授权 G-49，且只增不改）。</li>
  *   <li><b>执行编排在 {@link OpsRepairGateway}</b>：{@code execute} 只做权限门 + If-Match/Idempotency-Key 解出 + 委托。</li>
  *   <li><b>{@code /ops/policy} 的 {@code actions} 只从 {@link ActionRegistry#list()} 取</b>：⛔ 不在本类养第二份动作清单。</li>
  * </ul>
@@ -178,7 +181,8 @@ public class OpsRepairPlanController {
                             + " ORDER BY p.id DESC LIMIT ? OFFSET ?", pageArgs);
             return CommonResult.success(page(pageNum, pageSize, total, rows));
         } catch (SQLException e) {
-            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+            LOGGER.error("READ_FAILED（ops 修复计划面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
         }
     }
 
@@ -210,7 +214,8 @@ public class OpsRepairPlanController {
                     String.valueOf(planId), "plan:" + planId + ":%"));
             return CommonResult.success(data);
         } catch (SQLException e) {
-            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+            LOGGER.error("READ_FAILED（ops 修复计划面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
         }
     }
 
@@ -243,7 +248,8 @@ public class OpsRepairPlanController {
                             + " ORDER BY e.id DESC LIMIT ? OFFSET ?", pageArgs);
             return CommonResult.success(page(pageNum, pageSize, total, rows));
         } catch (SQLException e) {
-            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+            LOGGER.error("READ_FAILED（ops 修复计划面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
         }
     }
 
@@ -263,7 +269,8 @@ public class OpsRepairPlanController {
             data.put("after_state_parsed", parseJson(row.get("after_state")));
             return CommonResult.success(data);
         } catch (SQLException e) {
-            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+            LOGGER.error("READ_FAILED（ops 修复计划面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
         }
     }
 
@@ -306,7 +313,8 @@ public class OpsRepairPlanController {
                             + " ORDER BY a.id DESC LIMIT ? OFFSET ?", pageArgs);
             return CommonResult.success(page(pageNum, pageSize, total, rows));
         } catch (SQLException e) {
-            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+            LOGGER.error("READ_FAILED（ops 修复计划面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
         }
     }
 
@@ -335,10 +343,10 @@ public class OpsRepairPlanController {
                                                       @RequestHeader(value = "X-Request-Id", required = false) String requestId) {
         UserDto user = currentUser();
         if (user == null) {
-            return CommonResult.failed("OPS_LOGIN_REQUIRED: 未取到后台登录态");
+            return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
         if (!AiOperationsPermission.granted(user)) {
-            return CommonResult.failed(AiOperationsPermission.denyMessage());
+            return CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage());
         }
         final String actor = user.getUsername();
         try {
@@ -438,7 +446,8 @@ public class OpsRepairPlanController {
             LOGGER.info("precheck 通过（plan_id={}，actor={}，version={}，request_id={}）", planId, actor, version, requestId);
             return CommonResult.success(data);
         } catch (SQLException e) {
-            return CommonResult.failed("PRECHECK_FAILED：" + e.getMessage());
+            LOGGER.error("PRECHECK_FAILED（详见服务端日志）", e);
+            return CommonResult.failed("PRECHECK_FAILED");
         }
     }
 
@@ -448,10 +457,10 @@ public class OpsRepairPlanController {
     public CommonResult<Map<String, Object>> approvalChallenge(@PathVariable("planId") long planId) {
         UserDto user = currentUser();
         if (user == null) {
-            return CommonResult.failed("OPS_LOGIN_REQUIRED: 未取到后台登录态");
+            return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
         if (!AiOperationsPermission.granted(user)) {
-            return CommonResult.failed(AiOperationsPermission.denyMessage());
+            return CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage());
         }
         final String subject = user.getUsername();
         try {
@@ -485,7 +494,8 @@ public class OpsRepairPlanController {
             data.put("command_digest", digest.substring(0, Math.min(8, digest.length())));
             return CommonResult.success(data);
         } catch (SQLException e) {
-            return CommonResult.failed("CHALLENGE_FAILED：" + e.getMessage());
+            LOGGER.error("CHALLENGE_FAILED（详见服务端日志）", e);
+            return CommonResult.failed("CHALLENGE_FAILED");
         }
     }
 
@@ -499,10 +509,10 @@ public class OpsRepairPlanController {
             @RequestBody(required = false) Map<String, Object> body) {
         UserDto user = currentUser();
         if (user == null) {
-            return CommonResult.failed("OPS_LOGIN_REQUIRED: 未取到后台登录态");
+            return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
         if (!AiOperationsPermission.granted(user)) {
-            return CommonResult.failed(AiOperationsPermission.denyMessage());
+            return CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage());
         }
         final String approver = user.getUsername();
         try {
@@ -512,6 +522,10 @@ public class OpsRepairPlanController {
             }
             // 🔴 二次确认：令牌必填；⛔ `confirmed:true` 这类客户端布尔不作通过条件（卡 v1.16 ⑳㉑）
             String token = body == null ? null : str(body.get("confirmation_token"));
+            // 🔴 R2（B-17）：契约要求、前端也提交的审批说明 —— 原先被静默丢弃。
+            //    过程 `ops_approve_plan` 的 detail 只有 plan_id/version/approver/digest（无 comment 形参），
+            //    所以批准成功后另落一条 NOTE 审计行（见 persistApprovalComment；⛔ 不改过程 ⇒ 本批零 DDL）。
+            String comment = body == null ? null : str(body.get("comment"));
             if (token == null || token.isBlank()) {
                 return conflict("OPS_APPROVAL_CHALLENGE_MISSING",
                         "自报布尔/无令牌一律不构成二次确认；须先 GET /approval-challenge 取得令牌");
@@ -561,11 +575,13 @@ public class OpsRepairPlanController {
             String rc = result == null ? null : str(result.get("result_code"));
             if ("APPROVED".equals(rc)) {
                 LOGGER.info("approve 成功（plan_id={}，approver={}，idempotency_key={}）", planId, approver, idempotencyKey);
+                persistApprovalComment(planId, version, plan, approver, comment);
                 return CommonResult.success(result);
             }
             return new CodeResult<>(409L, rc == null ? "OPS_APPROVE_FAILED" : rc, result);
         } catch (SQLException e) {
-            return CommonResult.failed("APPROVE_FAILED：" + e.getMessage());
+            LOGGER.error("APPROVE_FAILED（详见服务端日志）", e);
+            return CommonResult.failed("APPROVE_FAILED");
         }
     }
 
@@ -578,15 +594,15 @@ public class OpsRepairPlanController {
             @RequestBody(required = false) Map<String, Object> body) {
         UserDto user = currentUser();
         if (user == null) {
-            return CommonResult.failed("OPS_LOGIN_REQUIRED: 未取到后台登录态");
+            return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
         if (!AiOperationsPermission.granted(user)) {
-            return CommonResult.failed(AiOperationsPermission.denyMessage());
+            return CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage());
         }
         final String actor = user.getUsername();
         String reason = body == null ? null : str(body.get("reason"));
         if (reason == null || reason.isBlank()) {
-            return CommonResult.failed("OPS_REJECT_REASON_REQUIRED: 驳回理由必填");
+            return new CodeResult<>(400L, "OPS_REJECT_REASON_REQUIRED: 驳回理由必填", null);
         }
         try {
             Map<String, Object> plan = readPlanRow(planId);
@@ -602,7 +618,8 @@ public class OpsRepairPlanController {
             }
             return new CodeResult<>(409L, rc == null ? "OPS_REJECT_FAILED" : rc, result);
         } catch (SQLException e) {
-            return CommonResult.failed("REJECT_FAILED：" + e.getMessage());
+            LOGGER.error("REJECT_FAILED（详见服务端日志）", e);
+            return CommonResult.failed("REJECT_FAILED");
         }
     }
 
@@ -617,10 +634,10 @@ public class OpsRepairPlanController {
             @RequestBody(required = false) Map<String, Object> body) {
         UserDto user = currentUser();
         if (user == null) {
-            return ResponseEntity.ok(CommonResult.failed("OPS_LOGIN_REQUIRED: 未取到后台登录态"));
+            return ResponseEntity.ok(CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态"));
         }
         if (!AiOperationsPermission.granted(user)) {
-            return ResponseEntity.ok(CommonResult.failed(AiOperationsPermission.denyMessage()));
+            return ResponseEntity.ok(CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage()));
         }
         // 🔴 If-Match 必带（04 §A4）：版本未绑定的旧审批不可用，⛔ 不回落成"读当前版本就当匹配"
         Integer expectedVersion = parseIfMatch(ifMatch);
@@ -666,6 +683,46 @@ public class OpsRepairPlanController {
 
     private UserDto currentUser() {
         return umsAdminService.getCurrentUserDto();
+    }
+
+    /**
+     * 🔴 R2（B-17）：把审批说明落进审计（`action=NOTE`，`detail.about=APPROVE`）。
+     *
+     * <p>为什么另起一行而不是改过程：{@code ops_approve_plan} 的入参里没有 comment，过程 detail 只有
+     * plan_id/version/approver/digest —— 要把 comment 塞进那条 APPROVE 行必须改过程体（DDL，走 D92 四步）
+     * ⇒ 本批不改库，改为批准成功后再落一条独立的 NOTE 行（审计表本就只增不改；action 取值在
+     * {@code upgrade-ops-tables.sql:169} 的登记集内）。
+     *
+     * <p>失败语义：批准**已经生效**（过程已提交），评论落库失败只能告警，⛔ 不回滚批准、⛔ 不把 200 改 500。
+     * {@code event_key} 按「计划+版本+人」造（同一版本的批准只可能成功一次）⇒ 重放撞唯一键即天然幂等。
+     */
+    private void persistApprovalComment(long planId, int version, Map<String, Object> plan,
+                                        String approver, String comment) {
+        if (comment == null || comment.isBlank()) {
+            return;
+        }
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "INSERT INTO ops_audit_event (incident_id, actor, action, before_state, after_state,"
+                             + " detail, event_key) VALUES (?,?,?,?,?,CAST(? AS JSON),?)")) {
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("plan_id", planId);
+            detail.put("version", version);
+            detail.put("approver", approver);
+            detail.put("comment", comment);
+            detail.put("about", "APPROVE");
+            ps.setLong(1, number(plan.get("incident_id")));
+            ps.setString(2, approver);
+            ps.setString(3, "NOTE");
+            ps.setString(4, "4");
+            ps.setString(5, "4");
+            ps.setString(6, JSONUtil.toJsonStr(detail));
+            ps.setString(7, "plan:" + planId + ":APPROVE_COMMENT:" + approver + ":v" + version);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            LOGGER.warn("审批说明落审计失败（批准已生效，不回滚；plan_id={}，approver={}）：{}",
+                    planId, approver, e.getMessage());
+        }
     }
 
     private Map<String, Object> readPlanRow(long planId) throws SQLException {

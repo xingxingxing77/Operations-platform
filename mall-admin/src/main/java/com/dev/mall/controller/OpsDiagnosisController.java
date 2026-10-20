@@ -12,6 +12,8 @@ import com.dev.mall.feign.PortalAiTicketClient;
 import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
@@ -57,6 +59,8 @@ import java.util.Map;
 @RequestMapping("/ops")
 @ConditionalOnProperty(name = "mall.ops.enabled", havingValue = "true")
 public class OpsDiagnosisController {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(OpsDiagnosisController.class);
 
     private static final IErrorCode INCIDENT_NOT_FOUND = new IErrorCode() {
         @Override
@@ -172,7 +176,8 @@ public class OpsDiagnosisController {
                 c.setAutoCommit(true);
             }
         } catch (SQLException e) {
-            return ResponseEntity.ok(CommonResult.failed("WRITE_FAILED：" + e.getMessage()));
+            LOGGER.error("WRITE_FAILED（ops 诊断面，详见服务端日志）", e);
+            return ResponseEntity.ok(CommonResult.failed("WRITE_FAILED"));
         }
     }
 
@@ -285,7 +290,8 @@ public class OpsDiagnosisController {
             data.put("agents_summary", summary);
             return CommonResult.success(data);
         } catch (SQLException e) {
-            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+            LOGGER.error("READ_FAILED（ops 诊断面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
         }
     }
 
@@ -300,7 +306,8 @@ public class OpsDiagnosisController {
             }
             return CommonResult.success(assembleAgents(c, runId));
         } catch (SQLException e) {
-            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+            LOGGER.error("READ_FAILED（ops 诊断面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
         }
     }
 
@@ -345,7 +352,8 @@ public class OpsDiagnosisController {
             page.setList(new ArrayList<>(all.subList(from, to)));
             return CommonResult.success(page);
         } catch (SQLException e) {
-            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+            LOGGER.error("READ_FAILED（ops 诊断面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
         }
     }
 
@@ -413,7 +421,8 @@ public class OpsDiagnosisController {
             }
             return ResponseEntity.ok(CommonResult.failed(cancelUnmappedResultMessage(resultCode, reason)));
         } catch (SQLException e) {
-            return ResponseEntity.ok(CommonResult.failed("WRITE_FAILED：" + e.getMessage()));
+            LOGGER.error("WRITE_FAILED（ops 诊断面，详见服务端日志）", e);
+            return ResponseEntity.ok(CommonResult.failed("WRITE_FAILED"));
         }
     }
 
@@ -466,7 +475,8 @@ public class OpsDiagnosisController {
                 return CommonResult.failed(RUN_NOT_FOUND);
             }
         } catch (SQLException e) {
-            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+            LOGGER.error("READ_FAILED（ops 诊断面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
         }
         CommonResult<Map<String, Object>> issued;
         try {

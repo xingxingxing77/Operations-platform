@@ -4,6 +4,7 @@ import com.dev.mall.component.MallAiOpsClient;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -29,6 +30,9 @@ import java.util.Map;
 @Controller
 @Tag(name = "OpsWorkflowController", description = "M12 跨域工作流（代理 mall-ai）")
 @RequestMapping("/ops/workflows")
+// 🔴 R2（B-16）：与其余 /ops 控制器同一道开关 —— `mall.ops.enabled=false` 时整组路由不注册（404 语义），
+//    否则关着 ops 面却独留三枚工作流代理口（还会去敲 mall-ai）。
+@ConditionalOnProperty(name = "mall.ops.enabled", havingValue = "true")
 public class OpsWorkflowController {
 
     @Autowired

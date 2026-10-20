@@ -766,7 +766,8 @@ public class OpsRepairGateway implements ApplicationRunner {
                                 number(dup.get("status")).intValue(), "并发同计划：返回已存在执行");
                     }
                 }
-                return Outcome.failure(CODE_SERVER_ERROR, "OPS_TX_FAILED", "受理事务失败：" + e.getMessage());
+                LOGGER.error("受理事务失败（plan_id={}）：{}", planId, e.getMessage(), e);
+                return Outcome.failure(CODE_SERVER_ERROR, "OPS_TX_FAILED", "受理事务失败（详见服务端日志）");
             }
 
             // ⑨ 事务外调**本动作自己的执行口**（分派表；0 重试 5s 超时）；成败一律读 body.code，⛔ 只看 HTTP 状态码
@@ -860,7 +861,7 @@ public class OpsRepairGateway implements ApplicationRunner {
                             : "已受理（终态已回写：" + settlement.outcomeCode + "）");
         } catch (SQLException e) {
             LOGGER.error("execute 失败（plan_id={}）：{}", planId, e.getMessage());
-            return Outcome.failure(CODE_SERVER_ERROR, "OPS_GATEWAY_ERROR", "网关异常：" + e.getMessage());
+            return Outcome.failure(CODE_SERVER_ERROR, "OPS_GATEWAY_ERROR", "网关内部异常（详见服务端日志）");
         }
     }
 
@@ -907,7 +908,8 @@ public class OpsRepairGateway implements ApplicationRunner {
             }
             fence = number(row.get("fence")).intValue();
         } catch (SQLException e) {
-            return Outcome.failure(CODE_SERVER_ERROR, "OPS_GATEWAY_ERROR", "读取执行失败：" + e.getMessage());
+            LOGGER.error("读取执行失败（execution_id={}）：{}", executionId, e.getMessage(), e);
+            return Outcome.failure(CODE_SERVER_ERROR, "OPS_GATEWAY_ERROR", "读取执行失败（详见服务端日志）");
         }
         return recoverOne(executionId, fence, workerId, trigger)
                 ? Outcome.accepted(executionId, null, "复查已领取并收口")

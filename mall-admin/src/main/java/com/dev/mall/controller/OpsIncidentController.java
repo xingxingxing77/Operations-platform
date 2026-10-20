@@ -9,6 +9,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Controller;
@@ -57,6 +59,8 @@ import java.util.Map;
 @RequestMapping("/ops/incidents")
 @ConditionalOnProperty(name = "mall.ops.enabled", havingValue = "true")
 public class OpsIncidentController {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(OpsIncidentController.class);
 
     private static final IErrorCode INCIDENT_NOT_FOUND = new IErrorCode() {
         @Override
@@ -238,7 +242,8 @@ public class OpsIncidentController {
             page.setList(rows);
             return CommonResult.success(page);
         } catch (SQLException e) {
-            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+            LOGGER.error("READ_FAILED（ops 事件面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
         }
     }
 
@@ -304,13 +309,14 @@ public class OpsIncidentController {
                         }
                     } // 事件号撞 uk_ops_incident_no ⇒ 重生成（决策 1.1：≤5 次后如实报错）
                 }
-                return CommonResult.failed("WRITE_FAILED：事件号重生成超限/归并互斥未收敛 "
-                        + (last == null ? "" : last.getMessage()));
+                LOGGER.error("WRITE_FAILED：事件号重生成超限/归并互斥未收敛", last);
+                return CommonResult.failed("WRITE_FAILED：事件号重生成超限/归并互斥未收敛");
             } finally {
                 c.setAutoCommit(true);
             }
         } catch (SQLException e) {
-            return CommonResult.failed("WRITE_FAILED：" + e.getMessage());
+            LOGGER.error("WRITE_FAILED（ops 事件面，详见服务端日志）", e);
+            return CommonResult.failed("WRITE_FAILED");
         }
     }
 
@@ -456,7 +462,8 @@ public class OpsIncidentController {
             row.put("duplicate", duplicate);
             return CommonResult.success(row);
         } catch (SQLException e) {
-            return CommonResult.failed("WRITE_FAILED：" + e.getMessage());
+            LOGGER.error("WRITE_FAILED（ops 事件面，详见服务端日志）", e);
+            return CommonResult.failed("WRITE_FAILED");
         }
     }
 
@@ -562,7 +569,8 @@ public class OpsIncidentController {
                 c.setAutoCommit(true);
             }
         } catch (SQLException e) {
-            return CommonResult.failed("WRITE_FAILED：" + e.getMessage());
+            LOGGER.error("WRITE_FAILED（ops 事件面，详见服务端日志）", e);
+            return CommonResult.failed("WRITE_FAILED");
         }
     }
 
@@ -634,7 +642,8 @@ public class OpsIncidentController {
                     + " FROM ops_diagnosis_run WHERE incident_id = ? ORDER BY id DESC LIMIT 1", incidentId));
             return CommonResult.success(data);
         } catch (SQLException e) {
-            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+            LOGGER.error("READ_FAILED（ops 事件面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
         }
     }
 
@@ -703,7 +712,8 @@ public class OpsIncidentController {
             }
             return CommonResult.success(jdbcQuery(sql, ((Number) incident.get("id")).longValue()));
         } catch (SQLException e) {
-            return CommonResult.failed("READ_FAILED：" + e.getMessage());
+            LOGGER.error("READ_FAILED（ops 事件面，详见服务端日志）", e);
+            return CommonResult.failed("READ_FAILED");
         }
     }
 

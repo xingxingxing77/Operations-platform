@@ -34,6 +34,16 @@
 
 ## 3. 最近完成的工作
 
+### R2｜Bug 审查批 R2：P2 安全/契约/门控（B-03 / B-12 / B-16 / B-17）— 状态 **✅ DONE**（2026-10-20 23:0x，零 DDL）
+
+- **B-03**：登录/权限/驳回校验三档改显式码（401 / 403 / 400），经 `OpsHttpStatusAdvice` 落真 HTTP 状态；原先一律 `failed(String)` ⇒ HTTP 500。
+- **B-12**：四枚 `/ops` 控制器的失败分支改「稳定码 + `LOGGER.error(原文)`」，⛔ 异常原文不再进响应体（事件面重试耗尽分支、网关三处 `Outcome.failure` 同改）。
+- **B-16**：`OpsWorkflowController` 补 `@ConditionalOnProperty(mall.ops.enabled=true)`（关着 ops 面不再独留三枚会去敲 mall-ai 的代理口）。
+- **B-17**：批准成功后 `persistApprovalComment` 落 `action=NOTE` 审计行（`detail.about=APPROVE`、`event_key=plan:{id}:APPROVE_COMMENT:{actor}:v{version}`）；⛔ 不改过程 ⇒ 零 DDL；落库失败只告警（批准已生效，不回滚）。
+- **读数**：门禁 **697 → 706 / BUILD SUCCESS / 50.546 s**（admin 283→292，+9 = `OpsRepairPlanAuthStatusTest` 5 + `OpsErrorLeakGateTest` 3 + `OpsApprovalCommentWiringTest` 1）。
+- **变异四刀**（各恰红 1）：A 把 401 改回 `failed(String)` → `noLoginIsUnauthorizedNotServerError`；B 摘工作流门控 → `workflowControllerIsBehindTheOpsSwitch`；C 事件面泄露回流 → `opsControllersDoNotPutExceptionTextIntoResponse`；D 摘掉批准后的落审计调用 → `approvedPathCallsPersistApprovalComment`。
+- **契约台账**：`docs/api/error-codes.md` §A 三行改写；⛔ 未 push、未起容器。
+
 ### R1｜Bug 审查批 R1：P1 前端审批链（F-01 / F-02，跨仓）— 状态 **✅ DONE**（2026-10-20 22:3x）
 
 - **跨仓**：前端仓 `E:\java-agent\mall-admin-web` 按单写者协议执行（抢锁 → 原子件 → 放锁，产物先提交才放锁）。
@@ -2251,7 +2261,7 @@
 - 🔴 **更正（MO-M5e 2026-10-15 21:0x 补）**：本段③那句「口令从 `.qoder-tmp/m1b/pwd.txt` 注入」**指向不准** —— **现库**四枚 ops 账号口令的真实来源 = **`.qoder-tmp/m1d/ops-passwords.txt`**（M1d 执行段 04:31:57 现场生成，28 位；`m1b/pwd.txt` 是 M1b 临时容器工装、两文件四组值逐一不同，已哈希比对佐证）。凡对**现库**做真账号探针/演练，一律用 m1d 那份（MO-M5e 的 G-85 真人探针即用它一次通过）。
 
 ## 7. 下一项任务（可直接执行）
-- 🔴 **2026-10-20 22:3x（Bug 审查批 R1 已交）· 下一批 = R2（P2 安全/契约/门控，后端）**：依据 `Plan1/11-Bug审查与修复计划-2026-10-20.md` §6 R2 —— B-03（`/ops` 登录/权限/校验失败走 `failed(String)` ⇒ HTTP 500，应改显式 401/403/400）、B-12（内部异常原文直出响应体）、B-16（`OpsWorkflowController` 缺 `@ConditionalOnProperty(mall.ops.enabled=true)`）、B-17（审批 `comment` 被静默丢弃 ⇒ 按用户令进审计）。用户已拍：`comment` 进审计。⚠️ B-17 若扩过程 ⇒ D92 四步硬序（备份先行/登记/两栏验证/三格全 ✅）。后续顺序 R3 → R4 → R5 → R6。
+- 🔴 **2026-10-20 23:0x（Bug 审查批 R2 已交）· 下一批 = R3（P2 验证器正确性，后端）**：依据 `Plan1/11-Bug审查与修复计划-2026-10-20.md` §6 R3 —— B-04（`close_paid_order` 等判定集既不绑"本次执行痕迹"、也不区分"他方完成"）、B-05（V6 审计判据恒真）、B-06（`esSyncPendingCount()` 全局口径）、B-07（`reconcile_order_stock_delta` 在只含证据 SKU 时空真）。🔴 **用户已拍口径**：幂等 no-op 记「他方完成」，⛔ 不入成功分子。后续 R4 → R5 → R6。
 - 🔴 **2026-10-20 05:5x（`MO-WRAP` v2）· 按总计划重盘 ⇒ 「没有全部完成」，下一批 = R6（跨仓契约面，最小的一批）**（详见 §3 顶部 MO-WRAP 的 v2 盘点行与 `Plan1/FINAL_WRAPUP_PROMPT.md`）：剩余 **R1~R7 / R9~R10** 九项（R8 已裁出），其中 **R4（场景 B 预占台账方案）必须用户拍**，R7 归前端仓、R9 等用户推、R10 归运维。🔴 **范围只含 `Plan1/` 体系的 MallOps 新主线**（B1~B6 / 阶段 0~6 / 卡 M1~M13 / 前端 F1~F5）；旧主线已裁出。可直做的顺序 = **R6 → R5 → R2 → R1（五枚逐枚）→ R3**。提示词在交接件 §5（P1~P6），⛔ 一批一贴、⛔ 不混批。⚠️ v1 那条「封版 vs 收完」的二选一**已作废**（v1 只盘 MO 线账本，漏了 B6 三格与场景 B/C）。
 - 🟢 **2026-10-19 19:0x（`MO-M2d`）· 拍板件①已交**（详见 §3）：三格检测欠账清零（评测 TP 13/TN 1/GAP 0），D92 第十四轮扩授权已应用现库。🔴 **下一件 = 拍板件②（admin 工作流代理口）**：`OpsWorkflowController` 四口（Sa-Token + Feign/HTTP 转调 mall-ai 的 /ops/workflows 三口）+ `ops-api.yaml` 三 path + 投影快照重生成 + IT；随后拍板件③（7f-G(乙)/Q12(a) 提示词迭代，**须重跑两档评测 + 真模型预算**）。再往后 = T2 补口余量（B-4 通道查询 / D-1、A-4、A-5 三格守卫 / C-3）。
 - 🟢 **2026-10-19 18:1x（`MO-M12wf-8`）· 交班四件全部交齐**（详见 §3）：恢复扫描守护 `jobs/ops_workflow_daemon.py` 落地（形制照 OpsRepairGateway：单线程固定间隔/首轮立即/异常隔离/优雅停/间隔下限 30s；claim→tick→park 三件套照旧），首跑死循环（park 清租约 ⇒ 同 run 立即重领）已修成快照驱动；判据 10 格 + 一刀变异恰红 1；mall-ai 1097/31。🔴 **本棒四件（任务 1~4）全部 DONE，无自带下一件**。🟡 待排期两件（都需用户一句话）：① C-2/D-3/D-5 检测欠账（needs_grant 无 SQL，要动检测器本体 + D92 扩授权）；② admin 侧工作流代理口（Sa-Token + Feign，带 `OpsWorkflowController` 才能进 ops-api.yaml 投影门禁）。

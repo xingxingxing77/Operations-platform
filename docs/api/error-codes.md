@@ -19,9 +19,9 @@
 
 | 码 | 语义 | 建议界面措辞 | 落点 |
 |---|---|---|---|
-| `OPS_PERMISSION_DENIED` | 账号缺营销/AI 权限（`AiOperationsPermission`） | 当前账号没有营销权限，不能使用 AI 营销能力 | `message` 前缀（`AiOperationsPermission.denyMessage`） |
-| `OPS_LOGIN_REQUIRED` | 取不到后台会话（正常被登录守卫先拦，兜底） | 登录已失效，请重新登录 | `message` 前缀 |
-| `OPS_REJECT_REASON_REQUIRED` | 驳回理由为空 | 驳回必须填写理由 | `message` 前缀（reject 口） |
+| `OPS_PERMISSION_DENIED` | 账号缺营销/AI 权限（`AiOperationsPermission`） | 当前账号没有营销权限，不能使用 AI 营销能力 | `message` 前缀；🔴 R2 起 body code=**403** ⇒ HTTP 403（原 500） |
+| `OPS_LOGIN_REQUIRED` | 取不到后台会话（正常被登录守卫先拦，兜底） | 登录已失效，请重新登录 | `message` 前缀；🔴 R2 起 body code=**401** ⇒ HTTP 401（原 500） |
+| `OPS_REJECT_REASON_REQUIRED` | 驳回理由为空 | 驳回必须填写理由 | `message` 前缀（reject 口）；🔴 R2 起 body code=**400** ⇒ HTTP 400 |
 | `INCIDENT_TITLE_REQUIRED` | 人工报障 title 空 | 报障标题不能为空 | `message` 前缀（report 口） |
 | `INCIDENT_ORDER_SN_UNRESOLVED` | `order_sn` 解析不到订单 | 这个订单号查不到订单，事件没有创建 | `message` 前缀（report 口） |
 | `INCIDENT_NOTE_REQUIRED` | 备注正文空 | 备注不能为空 | `message` 前缀（notes 口） |
@@ -43,7 +43,7 @@
 | `OPS_DIGEST_UNCOMPUTABLE` / `OPS_DIGEST_MISMATCH` / `OPS_DIGEST_RECOMPUTE_FAILED` | 命令摘要不可重算/不匹配 | 计划内容与批准时不一致，不能执行 | `message`/`result_code` |
 | `OPS_ACTION_NOT_EXECUTABLE` / `OPS_ACTION_NO_EXECUTOR` / `OPS_RISK_FORBIDDEN` / `OPS_RISK_FORBIDDEN_L3` | 动作档位/风险级禁止执行 | 这个动作当前不允许执行（看动作目录的档位原因） | `message`/`result_code` |
 | `OPS_EXECUTION_CONFLICT` / `OPS_RECOVERY_NOT_CLAIMED` / `OPS_TX_FAILED` / `OPS_GATEWAY_ERROR` | 并发/恢复/事务/网关失败 | 执行暂时没成功，请按执行记录重试或转人工 | `message`/`result_code` |
-| `READ_FAILED` / `WRITE_FAILED` / `PRECHECK_FAILED` / `APPROVE_FAILED` / `REJECT_FAILED` / `CHALLENGE_FAILED` | 服务端失败（500；含原异常摘要） | 服务暂时不可用，请稍后重试（码：…） | `message` 前缀 |
+| `READ_FAILED` / `WRITE_FAILED` / `PRECHECK_FAILED` / `APPROVE_FAILED` / `REJECT_FAILED` / `CHALLENGE_FAILED` | 服务端失败（500） | 服务暂时不可用，请稍后重试（码：…） | `message` 前缀；🔴 **R2 起 message 只有稳定码，⛔ 不再拼接原异常摘要**（表名/列名/SQL 片段一律进服务端日志） |
 | `ORDER_NOT_FOUND` | 链路查询的订单号不存在 | 这个订单号不存在 | `message` 前缀（timeline） |
 
 ## B. 动作层「未启用原因」（`GET /ops/actions`）
