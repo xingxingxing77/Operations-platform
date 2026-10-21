@@ -134,7 +134,7 @@ CREATE TABLE IF NOT EXISTS `ops_repair_execution` (
   `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `plan_id` BIGINT UNSIGNED NOT NULL,
   `plan_version` INT NOT NULL COMMENT '不可变绑定（v1.8）：创建时定格；portal 授权校验以此执行记录为准，⛔ 请求体不是唯一来源',
-  `order_id` BIGINT UNSIGNED NOT NULL COMMENT '不可变目标订单绑定（v1.8）',
+  `order_id` BIGINT UNSIGNED NOT NULL COMMENT '不可变目标主键绑定（v1.8；列名沿用「订单」）。🔴 2026-10-21：0 = 注册表声明为无单目标的批量动作（run_timeout_cancel_sweep / replay_es_sync_failure）；缺目标键不会落 0（网关前置 409 已叫停）',
   `action` VARCHAR(64) NOT NULL COMMENT '冻结动作名（v1.9）：批准的即执行的，⛔ 不得执行后来被改的计划动作',
   `params_digest` CHAR(64) NOT NULL COMMENT '规范化参数摘要（v1.9）：action+params 归一化后 sha256；portal 校验请求 params 的 hash 必须匹配——防「审批 A 执行 B」',
   `params_snapshot` JSON NOT NULL COMMENT '规范化参数快照（v1.10 方案A）：与 digest 一起冻结；portal 经授权过程取得（⛔ 摘要不可反推、请求体不是来源）；确定性编码=固定字段序 JSON、金额十进制字符串',

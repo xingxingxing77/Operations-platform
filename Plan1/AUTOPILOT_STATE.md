@@ -34,7 +34,7 @@
 
 ## 3. 最近完成的工作
 
-### R7｜B-04 口径翻面：修好就算成功（用户 2026-10-21 追加）— 状态 **✅ DONE**（后端数值格 🟡 待 Docker）
+### R7｜B-04 口径翻面：修好就算成功（用户 2026-10-21 追加）— 状态 **✅ DONE**（后端数值格与后端变异已于 2026-10-21 17:0x 补齐，见下 R7b）
 
 - **口径**：推翻 2026-10-20 的「他方完成不入成功分子」。**业务目标达成（验证通过）即算成功**，不论是谁完成的。
 - **后端**：`OpsDashboardController.repairAggregates` 的 `verified` 由 `SUM(status = 4 AND outcome_code = 'RECONCILED')` → **`SUM(status = 4)`**；`repair_success_rate` 分子同步。`already_paid_other` 仍单列，但成为 `verified` 的**子集**（⛔ 相加）。
@@ -43,6 +43,17 @@
 - **读数**：后端门禁 **725 不回退 / BUILD SUCCESS / 53.636 s**；前端六门全绿（vue-tsc rc0 / vitest 1230 / node --test 131-0-2 / build 15.45s / audit PASS `cssBytes 393793` 零漂移 / eslint rc0）。
 - **变异**：前端 M2（谓词退回只认 `RECONCILED`）⇒ `ops-executions` 恰红 2 格，还原后 60 格全绿。🟡 **后端 M1（SQL 退回旧式）未跑**：`OpsDashboardIT` 需容器，而 Docker 引擎两探皆失败（`docker version` 与 `DOCKER_API_VERSION=1.43` 均 `Internal Server Error`）⇒ 恢复后第一条命令写在 `Plan1/11` §R7。
 - **提交**：前端 `15c9bdc`（抢锁）+ `252ac27`（原子件）+ 放锁笔；后端 `OpsDashboardController` / `OpsDashboardIT` / `04` / `ops-api.yaml`。⛔ 未 push。
+
+### R7b｜Docker 恢复后补跑：两处 live 读数 + B-10 回归修复 — 状态 **✅ DONE**（2026-10-21 16:2x~17:0x，零 DDL）
+
+- **引擎恢复**：用户 16:2x 授权重启。实测 `Docker Desktop` 旧进程已全部退出（`docker desktop stop` 读「未运行」）、`docker-desktop` WSL 发行版 `Stopped` ⇒ 直接拉起 `E:\Docker\Docker Desktop.exe`，**60 s** 后 `docker version --format '{{.Server.Version}}'` = **27.5.1**。七件容器**零自起**（`restart:"no"` 口径生效），IT 全部由 Testcontainers 自起自收。
+- **live 读数（全部一手）**：`OpsDashboardIT` **9/9**（新口径：`repairSuccessRateDenominator` verified=3 / failed=1 / rate=0.75；`rangeWindowIsActuallyApplied` 7d verified=4 / total_terminal=7 / rate=0.8）；`OpsRepairGatewayIT#timeoutCancelSweep…` **1/1**（`lastSweepOptions` 非空、`readTimeoutMillis=120000`）→ 整类 **22/22**；`OpsPrecheckActionGuardIT` **7/7**。
+- **后端变异 M1（R7 补跑）**：`verified` 退回 `SUM(status = 4 AND outcome_code = 'RECONCILED')` ⇒ **恰红 2 格**（两格都读 2 ≠ 3）；还原后复跑 9/9 绿。
+- **首跑现证 B-10 回归（R4 引入）**：① 无条件「目标主键全缺 ⇒ 409」把两条**无单目标**批量动作（`run_timeout_cancel_sweep` / `replay_es_sync_failure`，params 只有 `batch_limit`/`limit`）挡在入口 —— 组18 读 409 而非 202；② 把前置换 scoped 后，`insertExecution` 又以 `order_id` NPE（列 NOT NULL，原 null→0 兜底被 B-10 一并删了）。修法：前置按注册表 `params_schema.fields` **只对声明了单目标（order_id/relation_id/sku_id/coupon_id/apply_id）的动作生效**；无单目标动作写具名 sentinel `NO_SINGLE_TARGET_ID=0`（缺目标键走不到这，前置已叫停）。判据：`OpsGatewayR4GuardTest` **5→6 格**（新增 `targetlessBatchActionsAreNotSubjectToTheTargetIdGuard`：两条批量动作反证 + 五条目标键逐条阳性对照 + 未注册不适用）。
+- **夹具沉账（Docker 停摆期漏网）**：`OpsRepairGatewayIT` 与 `OpsPrecheckActionGuardIT` 的 `enabled=false` 反证锚原用 `reconcile_receive_status`，该动作已由 MO-A4 翻 `enabled=true`（`ActionRegistryIT` 当日已改，这两处没跟）⇒ 组11 读 202、组2 读通过；换锚 `reconcile_refund_status`（`status=candidate`，仍 `enabled=false`）后两处复跑全绿。
+- **读数**：门禁 **725 → 726 / BUILD SUCCESS / 47.994 s / F=E=S=0**。纸面同步 `03 §3.5`、`upgrade-ops-tables.sql`、`ops-api.yaml` 的 `order_id`（0 = 无单目标批量动作；⛔ 未对现库发 COMMENT DDL）。
+- **未跑**：三模块 IT 合跑（成本 ~45 分钟；本轮只动 admin 的 IT 夹具与网关守卫）⇒ `baseline_it_combined` 未更新。⛔ 未 push。
+
 
 ### R6｜Bug 审查批 R6：P3 台账与文档（B-14 / B-15 / C-01 / C-02）— 状态 **✅ DONE**（2026-10-21 00:1x，零 DDL）
 

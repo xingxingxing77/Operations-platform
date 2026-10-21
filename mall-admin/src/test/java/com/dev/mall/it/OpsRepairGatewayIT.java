@@ -112,8 +112,10 @@ class OpsRepairGatewayIT {
     /** 夹具专用号段（⛔ 不撞 98/102 两枚证据行，也不撞 seedOrder() 那一段）。 */
     private static final long LEDGER_SKU = 990_201L;
     private static final long LEDGER_ORDER = 990_301L;
-    /** MO-M10c 反证锚点：注册表里 `enabled=false`（`status=needs_guard`）的动作。 */
-    private static final String ACTION_DISABLED = "reconcile_receive_status";
+    /** MO-M10c 反证锚点：注册表里 `enabled=false`（`status=candidate`）的动作。
+     *  🔴 2026-10-21 换锚：原锚 `reconcile_receive_status` 已由 MO-A4 翻 `enabled=true`
+     *  （`ActionRegistryIT` 同日已更新，本类与 `OpsPrecheckActionGuardIT` 两处夹具当时漏改 ⇒ 组11 会误判 202）。 */
+    private static final String ACTION_DISABLED = "reconcile_refund_status";
     /** MO-M10c 反证锚点：不在 `document/ops/actions.yaml` 里的动作名（注册 ≠ 允许执行）。 */
     private static final String ACTION_UNKNOWN = "not_a_registered_action";
 
@@ -763,7 +765,7 @@ class OpsRepairGatewayIT {
         assertThat(okOut.executionId).as("阳性对照：真落一条执行").isNotNull();
         assertThat(portal.calls.get()).as("阳性对照：桩恰被调一次").isEqualTo(callsBefore + 1);
 
-        // (b) 反证：已注册但 enabled=false（needs_guard）—— 令牌是**真签**的，被拒只可能来自注册表复核
+        // (b) 反证：已注册但 enabled=false（candidate）—— 令牌是**真签**的，被拒只可能来自注册表复核
         long[] disabled = newApprovedPlan(2, "human:ops", ACTION_DISABLED);
         long disabledPlan = disabled[2];
         assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + disabledPlan))

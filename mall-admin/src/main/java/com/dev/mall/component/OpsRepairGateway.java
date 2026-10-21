@@ -661,12 +661,21 @@ public class OpsRepairGateway implements ApplicationRunner {
                         "该计划已存在另一条执行（idempotency_key 不一致，UNIQUE(plan_id) 兜底）");
             }
 
-            // 🔴 R4（B-10）落点：目标主键全缺 ⇒ 前置 409（幂等命中路径已在上一步返回，⛔ 不受影响）
-            if (orderId == null) {
+            // 🔴 R4（B-10）落点：目标主键全缺 ⇒ 前置 409（幂等命中路径已在上一步返回，⛔ 不受影响）。
+            // 🔴 2026-10-21 补：本前置**只适用于注册表声明了单目标的动作** —— 批量/无单目标动作
+            //    （`run_timeout_cancel_sweep` 只有 batch_limit、`replay_es_sync_failure` 只有 limit）
+            //    本来就没有目标键；旧写法无条件叫停 ⇒ 这两动作一律 409（组18 live 首跑现证：
+            //    受理 202 被读成 409，批量动作整条链断在入口）。判据：动作的 `params_schema.fields`
+            //    里有没有五条目标键之一；注册表未声明 ⇒ 本前置不适用（后面 ②-0 的「未注册」闸照旧兜）。
+            if (orderId == null && declaresSingleTarget(actionRegistry.schema(action))) {
                 auditSecurity(c, incidentId, actor, requestId, "OPS_TARGET_ID_MISSING");
                 return Outcome.failure(CODE_CONFLICT, "OPS_TARGET_ID_MISSING",
                         "计划 params 里没有可用的目标主键（order_id/relation_id/sku_id/coupon_id/apply_id 全缺）");
             }
+            // 🔴 执行行 `order_id` 是 NOT NULL（03 §3.5）⇒ 注册表声明为**无单目标**的批量动作写 sentinel 0。
+            //    ⛔ 这不是「缺目标兜底」：声明了目标的动作缺键时上一行已 409 叫停，到不了这里
+            //    （B-10 原写法把兜底一并删掉 ⇒ 批量动作在 insertExecution 里 NPE，组18 live 首跑现证）。
+            final long targetId = orderId == null ? NO_SINGLE_TARGET_ID : orderId;
 
             // ②-0 守卫：动作已注册且已启用（注册 ≠ 允许执行；`Plan1/09 §3` 边界 4 / 卡 M10 §判据「禁用档不可执行」）。
             //      与 precheck 那半**正交**：⛔ 不拿「precheck 已经拦过」当前提（预检令牌是另一个面、可被别的路径签出）。
@@ -774,11 +783,11 @@ public class OpsRepairGateway implements ApplicationRunner {
                     return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_NOT_APPROVED",
                             "计划转执行态失败（条件更新未命中）：" + describe(t));
                 }
-                executionId = insertExecution(c, plan, version, orderId, action, currentDigest, precheckId, serviceKey);
+                executionId = insertExecution(c, plan, version, targetId, action, currentDigest, precheckId, serviceKey);
                 // 执行租约字段（EXECUTING 期用作超时截止；G-47 的 INSERT 清单不含它 ⇒ 同事务内 UPDATE）
                 updateRecoveryLease(c, executionId, null, recoveryLeaseSeconds);
                 insertAudit(c, incidentId, SVC_GATEWAY, "EXECUTE", "4", "5",
-                        jsonObj("plan_id", planId, "plan_version", version, "order_id", orderId,
+                        jsonObj("plan_id", planId, "plan_version", version, "order_id", targetId,
                                 "operator", actor, "idempotency_key", serviceKey, "fence", 0,
                                 // 🔴 R4（B-09）：请求头那枚键**不当业务幂等键**（服务端生成 `serviceKey`，
                                 //    客户端不可改号），但必须留痕 —— 原实现收下就丢，排障时无法把这一次执行
@@ -814,7 +823,7 @@ public class OpsRepairGateway implements ApplicationRunner {
             } catch (Exception e) {
                 // ⑩b 真异常（超时/IO/连接失败/无信封响应）⇒ ⛔ 不判失败：执行 1→3 RECOVERING（条件更新带 fence）
                 LOGGER.warn("portal 修复调用异常 ⇒ 执行 {} 转 RECOVERING（⛔ 不判失败）", executionId);
-                enterRecovering(c, incidentId, executionId, planId, orderId, serviceKey, 0, actor, requestId,
+                enterRecovering(c, incidentId, executionId, planId, targetId, serviceKey, 0, actor, requestId,
                         e.getClass().getSimpleName());
                 return Outcome.accepted(executionId, EXEC_RECOVERING, "已受理；远端响应丢失 ⇒ 转复查收口");
             }
@@ -1339,7 +1348,7 @@ public class OpsRepairGateway implements ApplicationRunner {
         }
     }
 
-    private long insertExecution(Connection c, Map<String, Object> plan, int version, Long orderId, String action,
+    private long insertExecution(Connection c, Map<String, Object> plan, int version, long targetId, String action,
                                  String digest, String precheckId, String serviceKey) throws SQLException {
         // 🔴 只插 G-47 授权清单里的 9 列（status 不在清单 ⇒ 新建只能是 EXECUTING(1)，由 DDL 默认给）
         try (PreparedStatement ps = c.prepareStatement(
@@ -1348,7 +1357,9 @@ public class OpsRepairGateway implements ApplicationRunner {
                         + " VALUES (?,?,?,?,?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS)) {
             ps.setLong(1, number(plan.get("id")).longValue());
             ps.setInt(2, version);
-            ps.setLong(3, orderId);
+            // 声明了单目标的动作 ⇒ 真目标主键；无单目标批量动作 ⇒ NO_SINGLE_TARGET_ID（0），
+            // 不存在「目标键缺了却落 0」的路径（那一路在 execute 的前置 409 已叫停）。
+            ps.setLong(3, targetId);
             ps.setString(4, action);
             ps.setString(5, digest);
             ps.setString(6, str(plan.get("params_text")));
@@ -1633,6 +1644,39 @@ public class OpsRepairGateway implements ApplicationRunner {
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    /** 🔴 R4（B-10）前置的适用范围：注册表 `params_schema.fields` 声明了这五条单目标键之一才算「有目标」。 */
+    static final Set<String> SINGLE_TARGET_PARAM_KEYS =
+            Set.of("order_id", "relation_id", "sku_id", "coupon_id", "apply_id");
+
+    /** 无单目标动作在执行行 `order_id`（NOT NULL）里落的值：0 = 批量动作没有单个目标对象。 */
+    static final long NO_SINGLE_TARGET_ID = 0L;
+
+    /**
+     * 该动作在注册表里是否**声明了单目标**（`params_schema.fields` 含 {@link #SINGLE_TARGET_PARAM_KEYS} 之一）。
+     *
+     * <p>批量/无单目标动作（`run_timeout_cancel_sweep` 只声明 `batch_limit`、`replay_es_sync_failure`
+     * 只声明 `limit`）返回 false ⇒ 目标主键前置不适用；未注册（schema=null）同样 false，
+     * 由后面的「未注册」闸兜底（⛔ 不把「未注册」误报成「缺目标」）。
+     */
+    static boolean declaresSingleTarget(Map<String, Object> schema) {
+        if (schema == null) {
+            return false;
+        }
+        Object fields = schema.get("fields");
+        if (!(fields instanceof List<?> list)) {
+            return false;
+        }
+        for (Object raw : list) {
+            if (raw instanceof Map<?, ?> field) {
+                Object name = field.get("name");
+                if (name != null && SINGLE_TARGET_PARAM_KEYS.contains(String.valueOf(name))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static String truncate(String v, int max) {

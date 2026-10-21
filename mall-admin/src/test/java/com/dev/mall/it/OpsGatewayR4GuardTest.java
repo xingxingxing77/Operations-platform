@@ -104,34 +104,56 @@ class OpsGatewayR4GuardTest {
     void missingTargetIdIsRejectedBeforeTheExecutionRowIsCreated() throws Exception {
         String src = gatewaySource();
         // 🔴 只查字符串会恒真（`if (false) { … OPS_TARGET_ID_MISSING … }` 也命中 —— 首刀实测踩到）；
-        //    而按第一个 `if (orderId == null) {` 定位会落到**赋值分支**（relation_id / sku_id / …）——
-        //    本闸要找的是「不赋值、直接拒」那一个，所以逐个扫、挑分支体里没有 `orderId = parseLong` 的。
-        String guardBranch = null;
-        int from = 0;
-        while (true) {
-            int cond = src.indexOf("if (orderId == null) {", from);
-            if (cond < 0) {
-                break;
-            }
-            String branch = src.substring(cond, Math.min(src.length(), cond + 400));
-            if (!branch.contains("orderId = parseLong")) {
-                guardBranch = branch;
-                break;
-            }
-            from = cond + 1;
-        }
-        assertThat(guardBranch).as("找不到「目标主键全缺 ⇒ 直接拒」的分支 —— 说明前置 409 被摘了（order_id 又会落 0）")
-                .isNotNull();
-        assertThat(guardBranch)
-                .as("该分支体里必须返回 OPS_TARGET_ID_MISSING：" + guardBranch)
-                .contains("OPS_TARGET_ID_MISSING")
-                .contains("return Outcome.failure");
+        //    而按第一个 `if (orderId == null)` 定位会落到**赋值分支**（relation_id / sku_id / …）——
+        //    本闸要找的是「不赋值、直接拒」那一个，所以从 OPS_TARGET_ID_MISSING 回溯到它所在的 if 分支。
+        int reject = src.indexOf("OPS_TARGET_ID_MISSING");
+        assertThat(reject).as("找不到「目标主键全缺 ⇒ 直接拒」的落点 —— 说明前置 409 被摘了（order_id 又会落 0）")
+                .isGreaterThanOrEqualTo(0);
+        int cond = src.lastIndexOf("if (", reject);
+        assertThat(cond).as("OPS_TARGET_ID_MISSING 没有包在 if 分支里").isGreaterThanOrEqualTo(0);
+        String condition = src.substring(cond, src.indexOf(") {", cond) + 1);
+        assertThat(condition)
+                .as("该分支的条件必须仍是「目标主键为空 ⇒ 拒」：" + condition)
+                .contains("orderId == null")
+                // 🔴 2026-10-21 补：**只对注册表声明了单目标的动作**成立 —— 无条件的旧写法会让批量动作
+                //    （sweep 只有 batch_limit / replay 只有 limit）一律 409，组18 live 首跑即现证。
+                .contains("declaresSingleTarget(actionRegistry.schema(action))");
         assertThat(src)
-                .as("insertExecution 不许再把 null 兜成 0（那正是 order_id 落 0 的产地）")
-                .doesNotContain("orderId == null ? 0L : orderId");
-        int guard = src.indexOf("OPS_TARGET_ID_MISSING");
-        int insert = src.indexOf("ps.setLong(3, orderId)");
-        assertThat(guard).as("前置拒绝必须在写执行行之前（否则 409 与落 0 并存）").isLessThan(insert);
+                .as("insertExecution 不许再把 null 兜成 0（那正是 order_id 落 0 的产地）；批量动作走具名 sentinel")
+                .doesNotContain("orderId == null ? 0L : orderId")
+                .contains("orderId == null ? NO_SINGLE_TARGET_ID : orderId")
+                .contains("ps.setLong(3, targetId)");
+        int insert = src.indexOf("ps.setLong(3, targetId)");
+        assertThat(reject).as("前置拒绝必须在写执行行之前（否则 409 与落 0 并存）").isLessThan(insert);
+    }
+
+    @Test
+    void targetlessBatchActionsAreNotSubjectToTheTargetIdGuard() {
+        // 注册表两条批量动作的 `params_schema.fields`（逐字取自 document/ops/actions.yaml）：
+        // 只有 batch_limit / limit ⇒ 它们没有单目标，目标主键前置不适用。
+        assertThat(declaresSingleTarget(schema("batch_limit")))
+                .as("run_timeout_cancel_sweep 只有 batch_limit ⇒ ⛔ 套目标主键前置").isFalse();
+        assertThat(declaresSingleTarget(schema("limit")))
+                .as("replay_es_sync_failure 只有 limit ⇒ ⛔ 套目标主键前置").isFalse();
+        // 阳性对照：单目标动作照旧要目标（五条键逐条钉，⛔ 只测 order_id 一种）
+        for (String key : new String[]{"order_id", "relation_id", "sku_id", "coupon_id", "apply_id"}) {
+            assertThat(declaresSingleTarget(schema(key)))
+                    .as("声明了 " + key + " 的动作必须仍受目标主键前置约束").isTrue();
+        }
+        assertThat(declaresSingleTarget(null)).as("未注册（schema=null）⇒ 不适用（由「未注册」闸兜底）").isFalse();
+    }
+
+    private static java.util.Map<String, Object> schema(String... fieldNames) {
+        java.util.List<java.util.Map<String, Object>> fields = new java.util.ArrayList<>();
+        for (String name : fieldNames) {
+            fields.add(java.util.Map.of("name", name, "type", "int", "required", true));
+        }
+        return java.util.Map.of("fields", fields);
+    }
+
+    private static boolean declaresSingleTarget(java.util.Map<String, Object> schema) {
+        Boolean hit = ReflectionTestUtils.invokeMethod(OpsRepairGateway.class, "declaresSingleTarget", schema);
+        return Boolean.TRUE.equals(hit);
     }
 
     // ---------------- B-13 ----------------

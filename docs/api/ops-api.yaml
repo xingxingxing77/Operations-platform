@@ -272,7 +272,7 @@ components:
         id: { type: integer }
         plan_id: { type: integer }
         plan_version: { type: integer }
-        order_id: { type: integer }
+        order_id: { type: integer, description: "冻结的目标主键（列名沿用，语义=目标对象主键）：订单 / 秒杀关系 / sku / 券模板 / 退货申请单；0 = 注册表声明为**无单目标**的批量动作（run_timeout_cancel_sweep / replay_es_sync_failure）—— 缺目标键不会落 0（那一路在网关前置 409 已叫停）" }
         action: { type: string }
         status: { type: integer, description: "1 EXECUTING / 2 VERIFYING / 3 RECOVERING / 4 VERIFIED / 5 FAILED / 6 ESCALATED" }
         outcome_code: { type: string, nullable: true, description: "RECONCILED / ALREADY_PAID_OTHER（他方完成，含幂等 no-op；🔴 2026-10-21 改口径「修好就算成功」⇒ 落 VERIFIED 且**计入成功分子**，但仍与 RECONCILED 分列） / NOT_EFFECTIVE / INCONCLUSIVE" }

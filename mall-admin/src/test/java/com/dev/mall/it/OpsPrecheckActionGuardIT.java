@@ -52,7 +52,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * {@code precondition_snapshot:*}），**没有一条**核「plan 的 action 在注册表里且 {@code enabled=true}」；
  * 而 Java 侧全仓只有 {@code actionRegistry.list()}/{@code schema()} 两个读点（{@code OpsActionController}
  * 两口与 {@code /ops/policy}），无任何 {@code enabled} 的**执行前**判定 ⇒ 一条指向
- * {@code enabled=false} 动作（如 {@code reconcile_receive_status}，档位 {@code needs_guard}）的计划
+ * {@code enabled=false} 动作（原锚 {@code reconcile_receive_status} 已由 MO-A4 翻 enabled；现锚
+ * {@code reconcile_refund_status}，档位 {@code candidate}）的计划
  * **照样能过 precheck、拿到预检令牌**，只靠 execute 侧失败来兜底。
  *
  * <p>形制 = {@code OpsApprovalChainIT} 的专属容器（{@code withDatabaseName("mall")} + root 灌业务表 +
@@ -88,8 +89,9 @@ class OpsPrecheckActionGuardIT {
 
     /** 注册表里 enabled=true 的示范动作（阳性对照锚点）。 */
     private static final String ACTION_ENABLED = "reconcile_order_payment";
-    /** 注册表里 enabled=false / status=needs_guard 的动作（反证锚点）。 */
-    private static final String ACTION_DISABLED = "reconcile_receive_status";
+    /** 注册表里 enabled=false / status=candidate 的动作（反证锚点）。
+     *  🔴 2026-10-21 换锚：原锚 `reconcile_receive_status` 已翻 `enabled=true`（MO-A4）。 */
+    private static final String ACTION_DISABLED = "reconcile_refund_status";
     /** 不在 `document/ops/actions.yaml` 里的动作名（反证锚点：注册 ≠ 允许执行）。 */
     private static final String ACTION_UNKNOWN = "not_a_registered_action";
 
@@ -291,7 +293,7 @@ class OpsPrecheckActionGuardIT {
 
     @Test
     @Order(2)
-    @DisplayName("组2 反证：action=reconcile_receive_status(enabled=false/needs_guard) ⇒ passed=false + blocking 点名该动作")
+    @DisplayName("组2 反证：action=reconcile_refund_status(enabled=false/candidate) ⇒ passed=false + blocking 点名该动作")
     void disabledActionIsBlockedWithNamedReason() throws Exception {
         long plan = seedPlan(ACTION_DISABLED);
 
