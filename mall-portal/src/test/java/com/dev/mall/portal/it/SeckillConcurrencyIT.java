@@ -133,6 +133,7 @@ class SeckillConcurrencyIT {
      */
     @AfterEach
     void removeFixtures() throws Exception {
+        exec("UPDATE sms_flash_promotion SET status = 1 WHERE id = 14");   // 恢复种子活动（本类某格临时停过）
         exec("DELETE FROM oms_seckill_purchase WHERE session_id = " + SESSION_ID);
         exec("DELETE FROM sms_flash_promotion WHERE id = " + PROMOTION_ID);
         // 🔴 A/B/E 三条是**经真 HTTP 建单**的，`oms_order` 里会留下 grab 生成的订单：按本类自己的会员号段删干净。
@@ -909,6 +910,10 @@ class SeckillConcurrencyIT {
         // （本轮实测 05:46 插的行 start/end 都成 09-21，而 currentPromotion() 用的是 JVM 的 LocalDate.now()=09-22
         // ⇒ end_date >= today 不成立 ⇒ 活动取不到、reconcile 整段空转）。end 多给一天，避开跑到跨日边界时的假红。
         java.time.LocalDate today = java.time.LocalDate.now();
+        // 🔴 2026-10-21 合跑暴露：种子活动 14（2026-09-01~2026-12-31，status=1）今天就是"当前活动"，
+        //    而 currentPromotion() 是不带 ORDER BY 的 get(0) ⇒ 它抢在 id 更大的夹具活动前面。
+        //    本格先停掉种子活动（@AfterEach 恢复 status=1），让 currentPromotion() 落到本夹具那一枚。
+        exec("UPDATE sms_flash_promotion SET status = 0 WHERE id = 14");
         exec("INSERT INTO sms_flash_promotion (id, title, start_date, end_date, status, create_time)"
                 + " VALUES (" + PROMOTION_ID + ", 'IT-promotion', '" + today + "', '" + today.plusDays(1) + "', 1, NOW())");
         var promo = sessionService.currentPromotion();

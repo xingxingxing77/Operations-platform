@@ -2,6 +2,7 @@ package com.dev.mall.portal.it;
 
 import com.dev.mall.mapper.UmsMemberLevelMapper;
 import com.dev.mall.mapper.UmsMemberMapper;
+import com.dev.mall.portal.dao.UmsMemberDao;
 import com.dev.mall.portal.service.UmsMemberCacheService;
 import com.dev.mall.portal.service.impl.UmsMemberServiceImpl;
 
@@ -42,6 +43,8 @@ class MemberLevelPromotionIT {
     private UmsMemberMapper memberMapper;
     @Autowired
     private UmsMemberLevelMapper memberLevelMapper;
+    @Autowired
+    private UmsMemberDao umsMemberDao;   // 🔴 2026-10-21 合跑暴露：服务新增该注入点，手装 service 时必须一并注入（否则 NPE）
 
     private UmsMemberServiceImpl service;
 
@@ -50,6 +53,7 @@ class MemberLevelPromotionIT {
         service = new UmsMemberServiceImpl();
         ReflectionTestUtils.setField(service, "memberMapper", memberMapper);
         ReflectionTestUtils.setField(service, "memberLevelMapper", memberLevelMapper);
+        ReflectionTestUtils.setField(service, "umsMemberDao", umsMemberDao);
         ReflectionTestUtils.setField(service, "memberCacheService", Mockito.mock(UmsMemberCacheService.class));
 
         removeFixtures();

@@ -47,6 +47,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 @Tag("integration")
 @ActiveProfiles("it")
 @SpringBootTest(properties = {
+        "mall.ops.enabled=true",   // 🔴 R2(B-16)：OpsWorkflowController 加了 @ConditionalOnProperty(mall.ops.enabled=true)；
+                                   //    本 IT 测的是代理口本体 ⇒ 必须把门控打开（关门那格由别的判据承重）
+        "mall.ops.repair.precheck-secret=it-m12wf9-precheck-placeholder-not-a-secret",  // 打开 ops 面后 OpsRepairGateway 的 fail-loud 必填项
         "mall.internal.token=it-m12wf9-proxy-placeholder-not-a-secret",
         "mall.ai.base-url=http://127.0.0.1:0",   // 真端口由 DynamicPropertySource 回填
         "spring.cloud.nacos.config.enabled=false",

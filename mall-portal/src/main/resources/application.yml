@@ -33,8 +33,8 @@ spring:
       max-request-size: 12MB #整请求上限，留出 multipart 边界与字段本身的余量
   datasource:
     url: jdbc:mysql://localhost:3307/mall?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai&useSSL=false
-    username: root
-    password: CHANGE_ME   # 本地容器口令只在 Nacos/env，仓库不写真实口令
+    username: mall_portal
+    password: CHANGE_ME   # 本地容器口令只在 Nacos/env，仓库不写真实口令（R2①：非 root 最小权限账号）
     druid:
       initial-size: 5 #连接池初始化大小
       min-idle: 10 #最小空闲连接数

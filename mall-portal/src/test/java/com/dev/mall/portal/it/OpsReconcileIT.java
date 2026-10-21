@@ -164,7 +164,7 @@ class OpsReconcileIT {
         jdbc.update("DELETE FROM ops_repair_execution WHERE id = ?", EXECUTION_ID);
         jdbc.update("DELETE FROM oms_order_item WHERE order_id = ?", ORDER_ID);
         jdbc.update("DELETE FROM oms_order WHERE id = ?", ORDER_ID);
-        Long sku = jdbc.queryForObject("SELECT id FROM pms_sku_stock ORDER BY id LIMIT 1", Long.class);
+        Long sku = jdbc.queryForObject("SELECT id FROM pms_sku_stock WHERE id NOT IN (98, 102) ORDER BY id LIMIT 1", Long.class);
         assertThat(sku).as("夹具库要有至少一行 pms_sku_stock").isNotNull();
         skuId = sku;
         jdbc.update("UPDATE pms_sku_stock SET lock_stock = GREATEST(IFNULL(lock_stock, 0), 1),"

@@ -14,61 +14,65 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 
 /**
- * MO-WRAP-R2①：**portal 运行时连库账号的已知缺口闸**（无容器，跑在默认门禁 {@code mvn -o test} 里）。
+ * MO-WRAP-R2①：**portal 运行时连库账号的最小权限闸**（无容器，跑在默认门禁 {@code mvn -o test} 里）。
  *
- * <p>卡 B6 要的第三格之一是「权限绕过」的活体判据。2026-10-20 只读取数（⛔ 未改任何配置，那是环境/运维面）：
- * <ul>
- *   <li>仓内基线 {@code mall-portal/src/main/resources/application.yml:36} = {@code username: root}；</li>
- *   <li>Nacos 侧 {@code DEFAULT_GROUP/mall-portal-dev.yaml:4} 也是 {@code username: root}
- *       （留档在 {@code .qoder-tmp/nacos-restore/tenant-config-data/public/DEFAULT_GROUP/mall-portal-dev.yaml}，
- *       ⚠️ 那是临时目录，⛔ 当长期依据；本闸只钉仓内基线）；</li>
- *   <li>⇒ **portal 进程用 root 连库，数据库侧最小权限对 portal 不成立** —— 这**不是"旁证不足"，
- *       是已确认不成立**。{@code OpsAccountGuardIT} 那 8 格证的是 {@code ops_reader/ops_writer/ops_writer_admin}
- *       三账号的授权负向，与本缺口正交（⛔ 拿它当"权限绕过已封"的证据）。</li>
- * </ul>
+ * <p>2026-10-20 只读盘点时，portal 基线（{@code application.yml}）与 Nacos dev dataId 两侧都是
+ * {@code username: root} ⇒ 数据库侧最小权限对 portal 不成立。2026-10-21 已按 D92 四步建独立账号
+ * {@code mall_portal}（脚本 {@code document/sql/upgrade-portal-user.sql}），并将两侧配置同批换号。
  *
- * <p>所以本闸不假装能修它，只做两件事：<b>把现值钉住</b>（缺口不许悄悄漂成"看着像修了"）、
- * <b>把验收条件写死在闸里</b>（一旦有人把账号换掉，本闸立刻红并告诉他还差什么）。
- *
- * <p>🟡 翻 ✅ 的三个条件（缺一格 ⛔ 翻）：
+ * <p>本闸钉三件事（⛔ 让缺口悄悄漂回 root，也 ⛔ 只改常量了事）：
  * <ol>
- *   <li>基线 + Nacos 两侧的 {@code spring.datasource.username} 都不是 {@code root}；</li>
- *   <li>该账号对 {@code ops_*} 之外的表**无写权限**（在 {@code OpsAccountGuardIT} 里补一格活体：
- *       用该账号直写 {@code oms_order} 必须被拒 1142/1143）；</li>
- *   <li>portal 的既有写路径（下单/退款/库存…）在该账号下全绿 —— 否则就是"锁了库、断了业务"。</li>
+ *   <li><b>基线档</b>：{@code application.yml} 的 {@code spring.datasource.username} = {@code mall_portal}；</li>
+ *   <li><b>Nacos 仓库副本</b>：{@code config/portal/mall-portal-dev.yaml} 的 {@code username} 同值
+ *       （两侧同批改，⛔ 一边 root 一边非 root 的"假收口"）；</li>
+ *   <li><b>口令不落仓</b>：基线档 {@code password} 必须是 {@code CHANGE_ME} 占位（真实口令只在 Nacos ENC / env）。</li>
  * </ol>
  *
- * <p>变异靶：把 {@code application.yml} 的 {@code username} 改成非 {@code root}（或删掉该行）⇒
- * 第 1 格与第 2 格的"缺口仍在"判定都会变 ⇒ 至少一格红（⛔ 让人以为改个字符串就把 B6 那格收了）。
+ * <p>活体判据（职责外 ops 表零写、零 DDL、业务写面可执行）在
+ * {@code PortalDatasourceLeastPrivilegeIT}（{@code @Tag("integration")}，需容器）。
+ * 全量 portal IT 本身跑在非 root 的夹具账号 {@code mall_it} 上，作为"业务写路径在非 root 下全绿"的旁证。
+ *
+ * <p>变异靶：把基线或 Nacos 副本任一 {@code username} 改回 {@code root} ⇒ 对应格恰红；
+ * 把 {@code password} 改成真实值 ⇒ 第 3 格恰红。
  */
 class OpsPortalDatasourceAccountTest {
 
-    /** 当前已知缺口：portal 基线连库账号。🔴 改成别的值 ⇒ 先读本类头 §🟡 那三条，⛔ 只改常量。 */
-    private static final String KNOWN_GAP_ACCOUNT = "root";
+    /** 运行时连库账号（最小权限档；脚本 = {@code document/sql/upgrade-portal-user.sql}）。 */
+    private static final String LEAST_PRIVILEGE_ACCOUNT = "mall_portal";
+    private static final String PLACEHOLDER_PASSWORD = "CHANGE_ME";
 
     private static final Pattern BASELINE_USERNAME = Pattern.compile("(?m)^    username:\\s*(\\S+)\\s*$");
+    private static final Pattern BASELINE_PASSWORD = Pattern.compile("(?m)^    password:\\s*(\\S+)");
+    private static final Pattern NACOS_USERNAME = Pattern.compile("(?m)^    username:\\s*(\\S+)\\s*$");
 
     @Test
-    void baselineDatasourceAccountIsStillTheKnownGap() throws Exception {
-        String account = baselineAccount();
+    void baselineDatasourceAccountIsTheLeastPrivilegeAccount() throws Exception {
+        String account = firstGroup(BASELINE_USERNAME, baselineText(), "application.yml 缺 `    username:` 行");
         assertThat(account)
-                .as("portal 基线连库账号（application.yml 的 spring.datasource.username）读数变了：旧 = %s、现 = %s。"
-                        + "若你正在收 R2①，读完本类头那三条再走 —— ⛔ 只改本测试的常量了事",
-                        KNOWN_GAP_ACCOUNT, account)
-                .isEqualTo(KNOWN_GAP_ACCOUNT);
+                .as("portal 基线连库账号（application.yml 的 spring.datasource.username）应恒为 %s；"
+                        + "现值 %s ⇒ 有人把 R2① 的收口回退了（⛔ 只改本测试常量了事）",
+                        LEAST_PRIVILEGE_ACCOUNT, account)
+                .isEqualTo(LEAST_PRIVILEGE_ACCOUNT);
     }
 
     @Test
-    void gapIsStillOpenSoAccountGuardCannotClaimTheBypassCell() throws Exception {
-        // 本格是"账实一致"格：缺口开着（账号 = root）⇒ B6 那格只能标 🟡；
-        // 缺口真关了（账号 ≠ root）⇒ 本格强制红，提醒把 🟡 翻成 ✅ 并补活体判据。
-        boolean gapOpen = KNOWN_GAP_ACCOUNT.equals(baselineAccount());
-        assertThat(gapOpen)
-                .as("portal 连库账号已不是 root ⇒ R2① 的数据库侧最小权限缺口**具备了收口前提**："
-                        + "① 在 OpsAccountGuardIT 补一格「该账号直写 oms_order 被拒 1143」；"
-                        + "② 跑 portal 既有写路径回归；③ 之后才把 Plan1 里 B6 那格从 🟡 翻 ✅、"
-                        + "并把本测试（连同 KNOWN_GAP 这个形状）一起删掉或改写")
-                .isTrue();
+    void nacosRepoCopyUsesTheSameAccount() throws Exception {
+        Path p = findRoot().resolve("config/portal/mall-portal-dev.yaml");
+        String account = firstGroup(NACOS_USERNAME, Files.readString(p, StandardCharsets.UTF_8),
+                "Nacos 仓库副本缺 `    username:` 行");
+        assertThat(account)
+                .as("Nacos 仓库副本（%s）的 spring.datasource.username 应与基线档同值 %s；现值 %s",
+                        p, LEAST_PRIVILEGE_ACCOUNT, account)
+                .isEqualTo(LEAST_PRIVILEGE_ACCOUNT);
+    }
+
+    @Test
+    void baselinePasswordStaysAPlaceholder() throws Exception {
+        String password = firstGroup(BASELINE_PASSWORD, baselineText(), "application.yml 缺 `    password:` 行");
+        assertThat(password)
+                .as("仓库基线档的连库口令必须是占位 %s（真实口令只在 Nacos ENC / 环境变量）",
+                        PLACEHOLDER_PASSWORD)
+                .isEqualTo(PLACEHOLDER_PASSWORD);
     }
 
     @Test
@@ -89,12 +93,15 @@ class OpsPortalDatasourceAccountTest {
 
     // ------------------------------------------------------------------
 
-    private static String baselineAccount() throws Exception {
-        Path p = findRoot().resolve("mall-portal/src/main/resources/application.yml");
-        String text = Files.readString(p, StandardCharsets.UTF_8);
-        Matcher m = BASELINE_USERNAME.matcher(text);
+    private static String baselineText() throws Exception {
+        return Files.readString(findRoot().resolve("mall-portal/src/main/resources/application.yml"),
+                StandardCharsets.UTF_8);
+    }
+
+    private static String firstGroup(Pattern pattern, String text, String missingMessage) {
+        Matcher m = pattern.matcher(text);
         if (!m.find()) {
-            fail("在 " + p + " 里找不到 `    username:` 行 ⇒ 数据源配置形状变了，本闸要跟着改");
+            fail(missingMessage + " ⇒ 配置形状变了，本闸要跟着改");
         }
         return m.group(1);
     }

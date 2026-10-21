@@ -888,3 +888,32 @@ GRANT SELECT ON mall.ums_integration_change_history TO 'ops_reader'@'%';     -- 
 **回滚**：`REVOKE SELECT ON mall.sms_coupon_history, mall.ums_member, mall.ums_integration_change_history FROM 'ops_reader'@'%';`（三条各自独立；回滚后三格规则须同步退回 `needs_grant`，否则检测器 1143）。M1 验收负向例随扩授权从 `ums_member` 换为 `pms_product`（仍是"白名单外业务表 1142"的同一条性质）。
 
 **M1 负向例变更（安全性质的对账）**：原「ops_reader 对 `ums_member` 必须 1142」这条性质随本批**解除**；替代性质 =「对 `pms_product`（及一切未点名表）仍 1142」。三表的 SELECT 是只读、且各格动作档位不变（D-5 仍 READ-ONLY/L3 ⛔ 不自动改分）⇒ 最小暴露原则未破（白名单从 11 张点到 14 张，逐表点名口径照旧）。
+## MO-R2① · portal 运行时连库账号最小权限化（非 root · D92 第十五轮）· 2026-10-21
+
+**为什么动**：R2① 的「权限绕过」格在 2026-10-20 只读盘点时确认**不成立** —— portal 基线 `mall-portal/src/main/resources/application.yml:36` 与 Nacos dev dataId `mall-portal-dev.yaml:4` 双侧都是 `username: root`。本批建独立账号 `mall_portal@'%'`，把 portal 运行时从 root 降到最小权限面。
+
+**语句（整份脚本 `document/sql/upgrade-portal-user.sql`，10,866 B / sha256 前缀 `07c3c9d47081de7a`）**：
+- 账号：`DROP USER IF EXISTS 'mall_portal'@'%'` + `CREATE USER 'mall_portal'@'%' IDENTIFIED BY '<运行时注入>'`（重跑即净身重建；⛔ 真实口令不入仓）
+- 占位闸：临时过程 `portal_preflight_tmp`，口令未替换 ⇒ `SIGNAL 45000` 中止
+- DML：**83 张业务表** + **4 张 portal 自身确需写的 ops 表**（`ops_audit_event` / `ops_fault_injection` / `ops_reconcile_receipt` / `ops_trade_event`），逐表 `GRANT SELECT, INSERT, UPDATE, DELETE`
+- 过程：`GRANT EXECUTE ON PROCEDURE mall.ops_lock_execution_auth`（portal reconcile 的授权锁）
+- 零 DDL / 零 GRANT OPTION；其余 **8 张 ops 表**（`ops_incident` / `ops_incident_evidence` / `ops_diagnosis_run` / `ops_repair_plan` / `ops_repair_execution` / `ops_diagnosis_event` / `ops_workflow_run` / `ops_workflow_step`）**零授权**
+- 后置断言：`information_schema.user_privileges` 里该账号 **不得**出现 `ALL PRIVILEGES` / `GRANT OPTION`
+
+**为什么逐表而不是库级**：MySQL 没有负授权；库级 DML 无法排除 `ops_*`。⛔ 不给 portal 任何诊断/计划/执行/事件台账的读写。
+
+**回滚**：`DROP USER IF EXISTS 'mall_portal'@'%'`；两侧配置退回 `root`（Nacos 现值备份 `.qoder-tmp/portal-account/nacos-before.yaml`，⛔ 入仓）。
+
+**执行读数（D92 四步）**
+- 步① 备份：`document/sh/local-backup.sh` **2026-10-21 19:57:33 / exit 0 / ok=5 fail=0 skip=0**；mysql `mall-2026-10-21.sql.gz` **104,344 B / 对象 97（期望 97）**、nacos 2,855 B / dataId 7、minio 20,063,066 B / 对象 239、mongo/es 各成功。
+- 步② 本节**先于执行**书写（19:5x）。
+- 步③ 执行：`docker exec -i cm-mysql mysql -uroot … --comments mall < apply.sql` ⇒ **rc=0 / stderr ERROR 行 0 / 后置断言 `bad_grants=0`**。
+  - **结构栏**：`mall_portal@'%'` 在场；`SHOW GRANTS` **89 行** = USAGE + **87 张表**（348 条表级 privilege = 87×4）+ **1 条过程 EXECUTE**（`ops_lock_execution_auth`）；`ALL PRIVILEGES` / `GRANT OPTION` 命中 **0**；ops 授权恰 **4 张**（audit_event / fault_injection / reconcile_receipt / trade_event），其余 **8 张 ops 零授权**。
+  - **内容栏**：**95 张基础表** `CHECKSUM TABLE` 改前/改后**逐表零差异**（集合 sha256 前缀 `d05ea0b5e11bc08d`）；对象数 **97→97**；红线 `98=85/-24`、`102=99/-8`、`110=448/+5`、`229=99/+2` 逐字。
+  - **活体探针**：5 条负向全 `1142 denied`（`CREATE TABLE` / `GRANT` / `ops_incident` UPDATE / `ops_repair_plan` UPDATE / `ops_diagnosis_run` SELECT）；5 条正向（`oms_order` / `pms_sku_stock` / `sms_coupon_history` 写 + `ops_audit_event`/`ops_trade_event` INSERT）全 rc=0（事务回滚，零残留）。
+- 步④ 临时件：本轮用当日 `daily/` 那份当回滚点，**无额外临时备份件可删**；`H:\mall-cloud-backup\daily\2026-10-21\` 照留 14 天。
+
+**Nacos 侧（同一批）**：`mall-portal-dev.yaml` 发布前 1,633 B / md5 `d22ae3a0` → 发布后 **1,683 B / md5 `6e33ce5c`**，`publish_resp=true`，30 s 回读**逐字节相等**；现读 `username: mall_portal`、`password: ENC(...)` 解密 == 库口令（只回布尔，⛔ 不落值）。回滚件 `.qoder-tmp/portal-account/nacos-before.yaml`。
+
+**判据**：`OpsPortalDatasourceAccountTest` **4 格**（基线账号 / Nacos 仓库副本 / 口令占位 / 无 profile 覆盖）+ `PortalDatasourceLeastPrivilegeIT` **4 格**（业务写阳性 / 8 张敏感 ops 零写 / 零 DDL+GRANT OPTION / 生产脚本同源）。默认门禁 **727 / 0 / 0 / 0 / BUILD SUCCESS**；三模块 IT 合跑 **602 条**（admin 225 / portal 372 / search 5；首跑暴露 8 格陈旧夹具，修复后逐类复跑全绿）。
+

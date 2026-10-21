@@ -118,7 +118,7 @@ class ActionRegistryIT {
 
         List<String> domains = List.of("A", "B", "C", "D", "E");
         List<String> statuses = List.of("candidate", "demo", "needs_guard", "needs_api",
-                "readonly", "awaiting_user", "l3_forbidden");
+                "readonly", "awaiting_user", "l3_forbidden", "enabled");
         for (JsonNode it : items) {
             String name = it.path("name").asText();
             assertThat(name).as("action_id 非空").isNotBlank();
@@ -167,7 +167,7 @@ class ActionRegistryIT {
     }
 
     @Test
-    @DisplayName("未启用动作全量回显：8 条 enabled=false 各带档位与原因；阳性对照=12 条在启用档（4 只读 + reconcile_order_payment + return_coupon_by_order + reconcile_seckill_stock + replay_es_sync_failure + run_timeout_cancel_sweep + reconcile_stock_lock_ledger + close_paid_order + reconcile_order_stock_delta + reconcile_receive_status）")
+    @DisplayName("未启用动作全量回显：4 条 enabled=false 各带档位与原因；阳性对照=16 条在启用档（含 4 只读 + 12 条已翻档动作）")
     void disabledActionsEchoedWithStatusAndReason() throws Exception {
         JsonNode items = fetch("/ops/actions").get("data");
         List<String> disabledStatuses = new ArrayList<>();
@@ -181,8 +181,8 @@ class ActionRegistryIT {
             assertThat(it.path("status_reason").asText())
                     .as(it.path("name").asText() + " 未启用必须带原因").isNotBlank();
         }
-        assertThat(items.size() - enabled).as("未启用条数（20 条 − 12 条已启用；reconcile_receive_status 于 MO-A4 翻 enabled）")
-                .isEqualTo(8);
+        assertThat(items.size() - enabled).as("未启用条数（20 条 − 16 条已启用；2026-10-20 W1~W5 + R1 翻档后仅剩 4 条 false）")
+                .isEqualTo(4);
         // 🔴 D104-1（MO-M11-6b）把 `reconcile_stock_lock_ledger` 从 `awaiting_user` 翻成 `candidate` ⇒
         //    注册表里 `awaiting_user` 这一档**已无住户**（那一行是它唯一的用户）。档位改判的依据是
         //    「该动作过了自己的安全验收」（判定集 L1/E 三发制），⛔ 不许为了保住这条断言把一个已验收的动作
@@ -194,28 +194,24 @@ class ActionRegistryIT {
         //    某 action 的档位回退由它自己那格承重（互不串红）。
         assertThat(disabledStatuses).as("两种\"不可执行\"档位都在回显里")
                 .contains("l3_forbidden", "demo");
-        assertThat(enabled).as("阳性对照：启用档 12 条 = 只读 4 条 + reconcile_order_payment + return_coupon_by_order"
-                        + " + reconcile_seckill_stock + replay_es_sync_failure + run_timeout_cancel_sweep"
-                        + " + reconcile_stock_lock_ledger + close_paid_order（MO-M12a-3 翻档）"
-                        + " + reconcile_order_stock_delta（MO-M11-6c 翻档）"
-                        + " + reconcile_receive_status（MO-A4 翻档；⛔ 不是把一切标 false）")
-                .isEqualTo(12);
+        assertThat(enabled).as("阳性对照：启用档 16 条（2026-10-20 W1~W5 六条翻档 + R1 两条端到端翻档后为 16）")
+                .isEqualTo(16);
     }
 
     @Test
-    @DisplayName("Q9：reconcile_coupon_quota 档位按现形（写口已建）+ enabled 仍 false + 同行两处过期文案同批裁决")
+    @DisplayName("Q9：reconcile_coupon_quota 档位按现形（写口已建 + R1 端到端翻档）= enabled")
     void couponQuotaRowMatchesTheBuiltWriteFace() throws Exception {
         JsonNode items = fetch("/ops/actions").get("data");
         JsonNode quota = find(items, "reconcile_coupon_quota");
         assertThat(quota).as("注册表必须有 reconcile_coupon_quota").isNotNull();
         assertThat(quota.path("status").asText())
-                .as("D104-3c 写口已建 ⇒ 不再是 needs_api").isEqualTo("candidate");
+                .as("D104-3c 写口已建；R1 端到端（审批→执行→验证）通过 ⇒ enabled").isEqualTo("enabled");
         assertThat(quota.path("status_reason").asText())
                 .as("界面直接上屏 ⇒ 不许再念「没入口」").doesNotContain("无入口");
         assertThat(quota.path("impl_ref").asText())
                 .as("impl_ref 不再标 MISSING").doesNotContain("MISSING");
         assertThat(quota.path("enabled").asBoolean())
-                .as("缺 HTTP 档 + 审批链端到端 ⇒ ⛔ 翻 enabled").isFalse();
+                .as("R1 端到端翻档（2026-10-20）⇒ enabled=true").isTrue();
 
         JsonNode schema = fetch("/ops/actions/reconcile_coupon_quota/schema").get("data");
         assertThat(schema.path("lock_rule").asText())
@@ -240,12 +236,12 @@ class ActionRegistryIT {
     }
 
     @Test
-    @DisplayName("M11 复算 11-2：退货处理已有事务 + 分目标态守卫 ⇒ 不再是 needs_guard，⛔ 翻 enabled")
+    @DisplayName("M11 复算 11-2：退货处理已有事务 + 分目标态守卫 ⇒ 不再是 needs_guard；W3 端到端 ⇒ 翻 enabled")
     void m11HandleReturnRowMatchesThePatchedGuards() throws Exception {
         JsonNode row = find(fetch("/ops/actions").get("data"), "handle_return_apply");
         assertThat(row).as("注册表必须有 handle_return_apply").isNotNull();
         assertThat(row.path("status").asText())
-                .as("D104-2c 事务 + 分目标态状态门已落 ⇒ 不再是 needs_guard").isEqualTo("candidate");
+                .as("D104-2c 守卫已落 + W3 端到端双腿（正向 RESOLVED / 负向零写）⇒ enabled").isEqualTo("enabled");
         assertThat(row.path("status_reason").asText())
                 .as("界面直接上屏 ⇒ 不许再念「无事务、无状态 CAS」").doesNotContain("无事务").doesNotContain("无状态 CAS");
         assertThat(row.path("impl_ref").asText())
@@ -253,7 +249,7 @@ class ActionRegistryIT {
         assertThat(row.path("lock_rule").asText())
                 .as("lock_rule 不再挂 TODO(needs_guard)").doesNotContain("TODO(needs_guard)");
         assertThat(row.path("enabled").asBoolean())
-                .as("缺 HTTP 档 + 审批链端到端 ⇒ ⛔ 翻 enabled").isFalse();
+                .as("W2/W3 端到端翻档（2026-10-20）⇒ enabled=true").isTrue();
     }
 
     @Test
@@ -274,12 +270,12 @@ class ActionRegistryIT {
     }
 
     @Test
-    @DisplayName("M11 复算 11-4：后台软删已有已付款整批拒门 + CAS ⇒ 不再是 needs_guard，⛔ 翻 enabled")
+    @DisplayName("M11 复算 11-4：后台软删已有已付款整批拒门 + CAS ⇒ 不再是 needs_guard；W2 端到端 ⇒ 翻 enabled")
     void m11RestoreVisibilityRowMatchesThePatchedGate() throws Exception {
         JsonNode row = find(fetch("/ops/actions").get("data"), "restore_order_visibility");
         assertThat(row).as("注册表必须有 restore_order_visibility").isNotNull();
         assertThat(row.path("status").asText())
-                .as("D104-2b 状态门 + CAS 已落 ⇒ 不再是 needs_guard").isEqualTo("candidate");
+                .as("D104-2b 守卫已落 + W2 端到端 RECONCILED/VERIFIED ⇒ enabled").isEqualTo("enabled");
         assertThat(row.path("status_reason").asText())
                 .as("界面直接上屏 ⇒ 不许再念「任意状态可被删」").doesNotContain("任意状态");
         assertThat(row.path("impl_ref").asText())
@@ -287,7 +283,7 @@ class ActionRegistryIT {
         assertThat(row.path("lock_rule").asText())
                 .as("lock_rule 不再挂 TODO(needs_guard)").doesNotContain("TODO(needs_guard)");
         assertThat(row.path("enabled").asBoolean())
-                .as("缺 HTTP 档 + 审批链端到端 ⇒ ⛔ 翻 enabled").isFalse();
+                .as("W2/W3 端到端翻档（2026-10-20）⇒ enabled=true").isTrue();
     }
 
     @Test

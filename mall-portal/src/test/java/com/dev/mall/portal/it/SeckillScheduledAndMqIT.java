@@ -139,6 +139,9 @@ class SeckillScheduledAndMqIT {
                 + " VALUES (" + SKU_ID + ", " + PRODUCT_ID + ", 'IT-SKU-994102', 1999.00, 50, 0)");
         // 🔴 当天活动（列名是 title 不是 name）：种子活动全是 2017~2022，currentPromotion() 取不到就整体
         //    return，预热/校对两档会「静默假绿」
+        // 🔴 2026-10-21 合跑暴露：种子活动 14 已改成 2026-09-01~2026-12-31（今天在窗内）⇒ get(0) 会取到它，
+        //    本夹具活动反而取不到。先停种子活动（@AfterEach 恢复 status=1），再插本夹具那一枚。
+        exec("UPDATE sms_flash_promotion SET status = 0 WHERE id = 14");
         exec("INSERT INTO sms_flash_promotion (id, title, start_date, end_date, status, create_time)"
                 + " VALUES (" + PROMOTION_ID + ", 'IT-sched-promotion', '" + LocalDate.now() + "', '"
                 + LocalDate.now() + "', 1, NOW())");
@@ -148,6 +151,7 @@ class SeckillScheduledAndMqIT {
 
     @AfterEach
     void removeFixtures() throws Exception {
+        exec("UPDATE sms_flash_promotion SET status = 1 WHERE id = 14");   // 恢复种子活动
         exec("DELETE FROM oms_seckill_purchase WHERE session_id IN (" + SESSION_ID + ", " + PREHEAT_SESSION_ID + ")");
         exec("DELETE FROM oms_order_item WHERE product_sku_id = " + SKU_ID);
         // 真 HTTP 建单产生的订单按本批会员号段删（不自造主键，AUTO_INCREMENT 归容器自己）

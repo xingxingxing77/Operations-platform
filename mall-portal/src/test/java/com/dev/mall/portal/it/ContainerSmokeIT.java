@@ -102,6 +102,9 @@ class ContainerSmokeIT {
     @Test
     void repositorySchemaLoadsIntoMysql8() throws Exception {
         try (Connection c = driverConnect(); Statement s = c.createStatement()) {
+            // 🔴 2026-10-21 合跑暴露：本类另一格会把 ops DDL 灌进**同一个** mall 容器 ⇒ 表数断言被它污染的
+            //    78+11=89。先清空本库再灌自己的六份脚本，断言才只量这六份（跨格隔离，⛔ 改期望值凑绿）。
+            dropAllTables(s);
             for (String file : List.of("mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
                     "upgrade-return-tracking.sql", "upgrade-cms-help.sql")) {
                 executeScript(s, readSql(file));
@@ -208,6 +211,25 @@ class ContainerSmokeIT {
         try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery("SELECT VERSION()")) {
             rs.next();
             return rs.getString(1);
+        }
+    }
+
+    /** 清空本容器当前库的全部表（跨格隔离用；⛔ 只跑在 Testcontainers 的一次性库上）。 */
+    private static void dropAllTables(Statement s) throws Exception {
+        List<String> tables = new java.util.ArrayList<>();
+        try (ResultSet rs = s.executeQuery(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()")) {
+            while (rs.next()) {
+                tables.add(rs.getString(1));
+            }
+        }
+        s.execute("SET FOREIGN_KEY_CHECKS = 0");
+        try {
+            for (String table : tables) {
+                s.execute("DROP TABLE IF EXISTS `" + table + "`");
+            }
+        } finally {
+            s.execute("SET FOREIGN_KEY_CHECKS = 1");
         }
     }
 
