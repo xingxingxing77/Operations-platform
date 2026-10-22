@@ -1,21 +1,20 @@
-"""多轮指代标注集生成器 + 覆盖面探针（批289 · B6 的前置件，⛔ 零成本、零网络、零检索）。
+"""多轮指代标注集的生成器，附带一个零成本的覆盖面探针（不发请求、不做检索、不调模型）。
 
-**为什么要这一枚**（一手读数，2026-10-11 01:5x）：现成的 999 条标注集
-（`bench/out/queries.json`，字段 `id/type/text/relevant/expectZero/sourceDocs`）里
-**带指代或省略词的行数 = 0/999**，而且整张表**没有任何历史字段** ⇒ 纸面方案 §5 那一枪
-（「999 条批量改写 ⇒ 改写集 vs 原话集」）**按现有集测不出 B6 到底修了什么**：
-一句话本来就没有悬空指代，模型只会把它同义复述一遍，指标位移纯属噪声。
-⇒ 先造一张**多轮**集（构造即标注），再谈钱。
+为什么需要这张表：现成的 999 条标注集（`bench/out/queries.json`，字段
+`id/type/text/relevant/expectZero/sourceDocs`）里，带指代或省略词的行数为 0，
+而且整张表没有任何对话历史字段。直接拿这批单轮 query 做"改写集 vs 原话集"的对比，
+测不出多轮改写究竟改变了什么：每句话本来就没有悬空指代，模型只会同义复述一遍，指标位移属于噪声。
+所以先生成一张多轮集（每条 case 在构造时就确定正确答案），再考虑花钱评测。
 
-三种正类 + 一种负类（负类是尺子的牙）：
-- `anaphora` 「这个多少钱」／`cheaper` 「那有便宜点的吗」／`ellipsis` 「通勤的呢」 ⇒ 都要求上一轮画像里**有话题**；
-- `cross-topic` 换题后仍带指代词 ⇒ **期望改写被丢弃**（话题指纹失效那条守卫），⛔ 不许拿旧话题去检索。
+三种正类加一种负类，负类用来检查守卫是否真的生效：
+- `anaphora`「这个多少钱」／`cheaper`「那有便宜点的吗」／`ellipsis`「通勤的呢」，都要求上一轮画像里已经有话题；
+- `cross-topic`：换了话题但话里仍带指代词，期望兜底改写被丢弃（话题冲突那条守卫），不能拿旧话题去检索。
 
-探针给两个读数：
-① **案 C 命中率**（零 LLM 兜底能覆盖多少正类、以及它在负类上必须回空）；
-② **词面闸代理**：同一条 case，把原话喂进 `has_evidence` 与把改写式喂进去，通过率差多少
-   —— ⚠️ 这是**机理代理**（词面重叠），⛔ 不是 nDCG；真指标那一枪要 ES + ollama（免费，但不要钱），
-   由 `jobs/bench_eval.py` 在下一批按这张表跑。
+探针输出两个读数：
+① 零 LLM 兜底 `fallback_query` 能覆盖多少正类，以及它在负类上必须返回空；
+② 词面重叠的代理指标：同一条 case 分别把原话和改写后的话喂进 `has_evidence`，通过率差多少。
+   这只是词面层面的代理，不是 nDCG；真实指标需要连 ES 和 ollama 一起跑，
+   由 `jobs/bench_eval.py` 用这张表完成。
 """
 from __future__ import annotations
 
@@ -33,13 +32,13 @@ from app.agents.query_rewrite import ANAPHORA, fallback_query          # noqa: E
 CORPUS = Path("bench/out/corpus.jsonl")
 OUT_DEFAULT = Path("evals/multi_turn.json")
 SCENES = ("通勤", "运动", "游戏", "办公", "跑步")
-# 每种正类的说法模板 + 期望的 standalone 改写怎么拼（构造即标注：锚点就是这里定的）
+# 每种正类的说法模板，以及期望的独立改写怎么拼：锚点在这里定义，所以每条 case 自带真值
 KINDS = {
     "anaphora": ["这个多少钱", "这个怎么样", "它续航多久"],
     "cheaper": ["那有便宜点的吗", "有没有更便宜的", "太贵了 换个便宜的"],
     "ellipsis": ["通勤的呢", "跑步的呢", "游戏的呢"],
 }
-# 负类：上一轮画像是一类东西，本轮明显换了另一类 ⇒ 期望兜底**不**拿旧话题去补
+# 负类：上一轮画像是一类商品，本轮明显换成另一类，期望兜底不要用旧话题补齐
 CROSS_TEMPLATES = ["那这款手机多少钱", "换个笔记本电脑看看", "有没有好的平板推荐"]
 
 
@@ -49,7 +48,7 @@ def _scene_of(doc: dict, rng: random.Random) -> str:
 
 
 def generate(corpus_path: Path, n: int, seed: int) -> list[dict]:
-    """构造即标注。⛔ 不猜品类、⛔ 不让模型参与 —— 锚点由这里定义，所以每条都自带真值。"""
+    """生成标注集：品类直接取自语料，正确答案在这里拼出来，不让模型参与，所以每条 case 都自带真值。"""
     docs = [json.loads(line) for line in corpus_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     by_cat: dict[str, list[dict]] = {}
     for d in docs:
@@ -64,11 +63,12 @@ def generate(corpus_path: Path, n: int, seed: int) -> list[dict]:
         pool = sorted(by_cat[cat], key=lambda d: -int(d.get("sale") or 0))[:50]
         anchor = pool[i % len(pool)]
         scene = _scene_of(anchor, rng)
-        # C 案的产物形状固定为「类目 场景 原话」——锚点在这里定，所以下游不需要模型参与
+        # 兜底改写的产物形状固定为「类目 场景 原话」，锚点在这里确定，所以期望值可以直接算出来
         utter = rng.choice(KINDS[kind])
         profile = {"category": cat, "scene": scene, "budget": 500}
         if kind == "ellipsis":
-            # 「通勤的呢」：本轮要的**场景写在话里**、类目在画像里 ⇒ 锚点的场景取话里那个（⛔ 不是画像里旧的）
+            # 「通勤的呢」这类省略：场景写在本轮话里，类目来自上一轮画像；
+            # 期望值取话里的那个场景，不用画像里的旧场景
             wanted = utter.split("的呢")[0]
             profile["scene"] = rng.choice([sc for sc in SCENES if sc != wanted])
             gold = f"{cat} {wanted} {utter}"
@@ -80,13 +80,13 @@ def generate(corpus_path: Path, n: int, seed: int) -> list[dict]:
             "prevProfile": profile,
             "utterance": utter,
             "goldRewrite": gold,
-            # 标注 = 锚点所在的类目+场景全池（同 corpus_gen 的「集合型档 = 同词面全池」口径）
+            # 标注的相关集合 = 锚点所在类目按销量取前 50 的商品（与 corpus_gen 一样的集合型标注：整池都算相关，锚点分更高）
             "relevant": {str(d["id"]): (3 if d["id"] == anchor["id"] else 2) for d in pool},
             "expectDropped": False,
         })
-    # 负类：画像里是 A 类、本轮话术**明确点到 B 类** ⇒ 兜底若拿 A 去补就是错的（本集的牙）。
-    # 🔴 模板的类目必须**抽得出来且与 A 不同**：第一版随机配 ⇒ 偶尔画像与话里同类（那不算换题，
-    #    补它是对的），于是"负类全丢"这条判据被夹具自己污染（批289 现证 2 条）。
+    # 负类：画像里是 A 类、本轮话术明确点到 B 类，此时兜底若用 A 类补齐就是错的。
+    #    模板能抽出的类目必须真的与 A 不同：早先随机配对时，偶尔会出现画像与话里同类（那不算换话题，
+    #    补齐反而是正确的），"负类全部丢弃"这个结论就会被夹具自身污染（当时有 2 条如此）。
     neg_pool = [(t, str((shopping_guide.extract(t) or {}).get("category") or "")) for t in CROSS_TEMPLATES]
     neg_pool = [(t, c) for t, c in neg_pool if c]
     assert neg_pool, "换题模板一个类目都抽不出来，负类档就没法构造"
@@ -109,10 +109,10 @@ def generate(corpus_path: Path, n: int, seed: int) -> list[dict]:
 
 
 def probe(cases: list[dict]) -> dict:
-    """①案 C 覆盖面 ②词面闸代理。全部离线，⛔ 不发检索、不发模型。"""
+    """统计两件事：零 LLM 兜底对正类的覆盖面，以及换话题的负类有没有被丢弃。全程离线，不发检索请求，也不调模型。"""
     pos = [c for c in cases if not c["expectDropped"]]
     neg = [c for c in cases if c["expectDropped"]]
-    # 与生产同一道守卫：conflict = 只从这句话抽出来的类目（`cs.py:shop_node` 就是这么传的）
+    # 与生产链路同一道守卫：conflict 传只从本轮话里抽出的类目，app/agents/cs.py 的 shop_node 就是这么调的
     def _c(c):
         said = str((shopping_guide.extract(c["utterance"]) or {}).get("category") or "")
         return fallback_query(c["utterance"], c["prevProfile"], conflict=said)
@@ -123,7 +123,7 @@ def probe(cases: list[dict]) -> dict:
         "cases": len(cases), "positive": len(pos), "negative": len(neg),
         "cHitRate": round(len(hits) / len(pos), 4) if pos else None,
         "cHitsByKind": {k: sum(1 for c in hits if c["kind"] == k) for k in sorted(KINDS)},
-        "negativeNotDropped": len(neg_kept),              # 期望 0：换题的负类必须被丢掉
+        "negativeNotDropped": len(neg_kept),              # 期望为 0：换了话题的负类必须被丢弃
         "note": "② 词面闸代理需要真检索（下一批按这张表跑 bench_eval），本函数只给①与负类守卫",
     }
 

@@ -1,15 +1,17 @@
-"""从模型输出里抠 JSON 对象 —— **一处实现**，供各条链复用。
+"""从模型输出中提取 JSON 对象——唯一实现，供各条链路复用。
 
-🔴 为什么要有这个模块（2026-10-05 批186）：这段「找平衡大括号」的算法在本仓一度有 **5 份拷贝**
-（`jobs/nightly_eval.py` / `app/text2sql.py` / `app/chains/marketing.py` / `app/analysis/comment_analysis.py`
-/ `app/retrieval/rerank_l2.py`），而每一份都各自带着同一族缺陷：
+为什么需要独立模块：这段"找平衡大括号"的算法曾被复制到
+`jobs/nightly_eval.py`、`app/text2sql.py`、`app/chains/marketing.py`、
+`app/analysis/comment_analysis.py`、`app/retrieval/rerank_l2.py` 等多处，
+每一份拷贝都带着同一族缺陷：
 
-1. **贪婪版**（`text.find("{")..text.rfind("}")`）：把「推理/散文里出现的花括号」与真对象**连成一段**
-   ⇒ `json.loads` 失败（批184 在评估工装、批185 在产品链各修了一次）；
-2. **朴素平衡版**（只数 `{` / `}`）：**不认字符串字面量** ⇒ 字符串里落单的一个 `{` 或 `}` 就把计数带偏
-   （批186 现证：`{"...":"reason 里写了 }"}` 会被截成半个对象）。
+1. 贪婪版（`text.find("{")..text.rfind("}")`）：把推理或散文里出现的花括号与真正的 JSON
+   对象连成一段，导致 `json.loads` 解析失败；
+2. 朴素平衡版（只数 `{` / `}`）：不识别字符串字面量，字符串里一个单独的 `{` 或 `}`
+   就会带偏计数，把完整的对象截成一半。
 
-把算法收成**一处**并在这里把它做对：**认字符串 + 认转义**。⛔ 各链路不要再自己手搓这个扫描。
+本模块只实现一次并做对：扫描时识别字符串字面量和转义符。各链路请直接调用这里，
+不要再手写同类扫描。
 """
 
 from __future__ import annotations
@@ -17,15 +19,15 @@ from __future__ import annotations
 import re
 from typing import Iterator
 
-#: ```json ... ``` 围栏（内容作为**第一个**候选；正文里配对的那些随后补上）。
+#: ```json ... ``` 围栏；围栏内容作为第一个候选，正文里配对完整的对象随后补上。
 _FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
 
 def iter_json_objects(text: str) -> Iterator[str]:
-    """按出现顺序产出 `text` 里**括号各自配对**的 `{...}` 片段。
+    """按出现顺序产出 text 里括号配对完整的 `{...}` 片段。
 
-    🔴 字符串字面量里的 `{` / `}` **不计数**（认 `"`、认 `\\` 转义）—— 这是与朴素版唯一的区别，
-    也是它存在的理由。未闭合的对象（depth 没回到 0）不产出。
+    关键点：字符串字面量里的 `{` / `}` 不参与计数（识别 `"` 边界和 `\\` 转义）——
+    这是与朴素计数版的本质区别。未闭合的对象（深度没有回到 0）不会产出。
     """
     depth = 0
     start = -1
@@ -53,9 +55,9 @@ def iter_json_objects(text: str) -> Iterator[str]:
 
 
 def iter_candidates(raw: str) -> Iterator[str]:
-    """候选顺序：**围栏里的内容排第一**，其后是正文里逐个配对的 `{...}`（按原文去重）。
+    """产出候选 JSON 片段：围栏里的内容排第一，其后是正文里逐个配对完整的 `{...}`（按原文去重）。
 
-    各链路的调用口径：逐个候选试**完整**校验、取第一个通过的（⛔ 不在候选里挑"半对的"）。
+    调用方的正确用法：对每个候选做完整校验，取第一个通过的；不要在候选里接受只有一部分合法的。
     """
     text = (raw or "").strip()
     seen: set[str] = set()
@@ -71,8 +73,8 @@ def iter_candidates(raw: str) -> Iterator[str]:
 
 
 def first_json_object(text: str) -> str | None:
-    """只取**第一个**配对的 `{...}`（没围栏特殊处理）；抠不出回 `None`。
+    """只取第一个括号配对完整的 `{...}`，不做围栏特殊处理；找不到返回 None。
 
-    给「先抠形状、再单独校验」的调用方用（`comment_analysis` / `rerank_l2`）。
+    供「先取形状、再单独校验」的调用方使用（`comment_analysis` / `rerank_l2`）。
     """
     return next(iter_json_objects(text), None)

@@ -1,23 +1,23 @@
 # -*- coding: utf-8 -*-
-"""MO-M3a 判据：检测器（卡 M3 · 步骤 2 六组 + 注册表完整性 + 真库档）。
+"""检测器（jobs/ops_detect）测试：规则注册表完整性、三分流判定、指纹、配置装载与真库写入行为。
 
-两档设计（与卡面「pytest 全绿含变异」对齐）：
+两档设计：
 
-- **纯逻辑档**（永远跑）：注册表完整性 / 十六格冻结清单 / 分流判定 / 指纹 / 配置装载 /
+- **纯逻辑档**（永远跑）：注册表完整性 / 冻结的规则 id 清单 / 三分流判定 / 指纹 / 配置装载 /
   `scan` 的 SELECT-only 守卫。不连任何外部依赖。
 - **真库档**（`MALL_OPS_TEST_MYSQL` 缺省即 skip）：A1 扫描命中 / 三分流落库与首批证据 /
-  重复扫归并 detect_count+1 / **并发归并（两线程同指纹 ⇒ 唯一键兜底单行）** /
-  金额不一致建 Critical / **ESCALATED(5) 占坑只归并不新建** / 终态后可再建。
+  重复扫归并 detect_count+1 / 并发归并（两线程同指纹 ⇒ 唯一键兜底单行）/
+  金额不一致建 Critical / ESCALATED(5) 占坑只归并不新建 / 终态后可再建。
 
-🔴 真库档只认 `MALL_OPS_TEST_MYSQL`（`mysql://user:pw@host:port/db`），且**安全联锁拒绝**指向
-   `mall` 库（那是评测事实源，卡 M3 禁做）。临时库由 `.qoder-tmp/m3/ops_testdb.sh` 起一枚
-   `mysql:8.0` 容器灌 `mall.sql` + `upgrade-ops-tables.sql`（零 DROP、幂等）得到。
-   每条用例在 teardown 删净自造行（事件/证据/订单），保证同批多次复跑不串。
+真库档只认 `MALL_OPS_TEST_MYSQL`（`mysql://user:pw@host:port/db`），且安全联锁拒绝指向
+`mall` 库的 DSN（那是评测事实源，测试禁止写它）。临时库由 `.qoder-tmp/m3/ops_testdb.sh` 起一枚
+`mysql:8.0` 容器灌 `mall.sql` + `upgrade-ops-tables.sql`（零 DROP、幂等）得到。
+每条用例在 teardown 删净自造行（事件/证据/订单），保证多次复跑不互相污染。
 
-批级变异（不在本文件、由收口脚本执行并留 sha256 回读）：
-  M-A 摘 upsert 的 1062 归并分支 ⇒ 重复扫/并发两条红；M-B `ACTIVE_STATUSES` 摘 5 ⇒ ESCALATED 红；
-  M-C `classify` 金额比较取反 ⇒ 三分流红；M-D（DB 级）`DROP INDEX uk_ops_incident_fp_active`
-  ⇒ 并发那条双行红（临时容器上做，做完还原）。
+关键守卫另有对照说明（另行操作时验证，不在本文件内自动执行）：
+摘掉 upsert 的 1062 归并分支 ⇒ 重复扫/并发两条用例失败；`ACTIVE_STATUSES` 去掉 5 ⇒ ESCALATED 那条失败；
+`classify` 金额比较取反 ⇒ 三分流那条失败；在临时库上 `DROP INDEX uk_ops_incident_fp_active`（做完还原）
+⇒ 并发那条出现双行失败。
 """
 
 from __future__ import annotations
@@ -37,20 +37,21 @@ from jobs import ops_detect
 # 纯逻辑档
 # ---------------------------------------------------------------------------
 
-#: 冻结清单（卡 M3 判据：A2/A4/A5/A6/B3/B4/C1/C2/C4/D1/D3/D5/D6/E1/E2 + 原 A1；
-#: 🔴 2026-10-18 M8 子批 A（用户令「按推荐做」= 黄线确认）扩入 **B6**，16→**17** 格）
+#: 冻结的规则 id 清单（注册表必须与之一致：A1/A2/A4/A5/A6/B3/B4/C1/C2/C4/D1/D3/D5/D6/E1/E2；
+#: 2026-10-18 新增 B6 后由 16 格变 17 格）
 FROZEN_RULE_IDS = {
     "A1", "A2", "A4", "A5", "A6", "B3", "B4", "B6", "C1", "C2", "C4",
     "D1", "D3", "D5", "D6", "E1", "E2",
 }
 
-#: ops_reader 的授权表清单（M1 · 03 §5 G-01..G-11 十一张 + MO-M2d 扩授权 G-98/G-99/G-100 三张）
-#: —— 规则的 SELECT 只能落在这些表上；引用未授权表必须走 needs_grant 而不是硬闯 1142。
+#: ops_reader 的授权表清单（基础十一张 + 2026-10-19 扩授权的 sms_coupon_history/ums_member/
+#: ums_integration_change_history 三张）—— 规则的 SELECT 只能落在这些表上；
+#: 引用未授权表必须走 needs_grant 声明，而不是运行时硬撞 MySQL 1142 权限错误。
 GRANTED_TABLES = {
     "ops_incident", "ops_incident_evidence", "ops_diagnosis_run", "ops_fault_injection",
     "oms_order", "oms_order_item", "oms_order_operate_history", "oms_order_return_apply",
     "pms_sku_stock", "pms_es_sync_fail_log", "pms_comment_ai_fail_log",
-    # MO-M2d（2026-10-19 用户拍板推翻 Q4(乙)）：检测档 C-2/D-3/D-5 补 SQL 所需（D92 第十四轮）
+    # 2026-10-19 扩授权：库存/会员/积分检测规则（C-2/D-3/D-5 对应 SQL）需要这三张表的 SELECT
     "sms_coupon_history", "ums_member", "ums_integration_change_history",
 }
 
@@ -66,12 +67,12 @@ def test_registry_matches_frozen_grid():
 
 
 def test_b6_matches_scenario_c_and_stays_readonly():
-    """M8 子批 A（2026-10-18）：场景 C「退款成功仍挂处理中」的只读检测格。
+    """B6：场景「退款成功仍挂处理中」的只读检测规则。
 
-    实况（源码级）：`markRefundSuccessOnce` 只 SET `refund_status=1`
-    （PortalPaymentDao.xml:41-46），`apply.status`/`handle_time` **无任何推进者**
-    ⇒ 01 §5 场景 C 的异常组合真实成立。收口是 close_refund_request（L3 审批链）的活，
-    本格 ⛔ 挂执行权（tier=READ-ONLY / repairable=False / risk 0）。
+    源码事实：`markRefundSuccessOnce` 只 SET `refund_status=1`
+    （PortalPaymentDao.xml），`apply.status`/`handle_time` 没有任何代码推进
+    ⇒ 该异常组合真实可现。申请单的关闭动作是 close_refund_request（审批链）的职责，
+    本规则不带执行权（tier=READ-ONLY / repairable=False / risk 0）。
     """
     rule = ops_rules.RULES_BY_ID["B6"]
     assert rule.domain == "B" and rule.incident_type == "REFUND_DONE_STILL_PROCESSING"
@@ -122,19 +123,19 @@ def test_registry_fields_complete_and_sql_is_readonly():
 
 def test_needs_grant_and_alias_are_frozen():
     needs_grant = {r.rule_id for r in ops_rules.RULES if r.source == "needs_grant"}
-    # 🔴 2026-10-19 MO-M2d（用户拍板推翻 Q4(乙)）：三表 SELECT 已扩（G-98/G-99/G-100，D92 第十四轮）
-    #    ⇒ C2 改走 http 对账口、D3/D5 落 SQL，needs_grant 档清空。翻案 = REVOKE 三条 + 规则退回。
+    # 2026-10-19：三表 SELECT 授权已扩 ⇒ C2 改走 http 对账口、D3/D5 落 SQL，needs_grant 档清空。
+    # 若撤销这三条授权（REVOKE），对应规则必须退回 needs_grant。
     assert needs_grant == set()
     aliases = {r.rule_id: r.alias_of for r in ops_rules.RULES if r.source == "alias"}
     assert aliases == {"E2": "A6"}, "E2（取消消息未消费）= A6 扫描兜底，08 E-2 自述经 A-3"
 
 
 def test_c1_is_repairable_now_that_the_write_face_is_enabled():
-    """D104-6（用户 2026-10-17 19:0x 拍「甲：翻」）：C1 的可执行修复口由 D104-1 写半提供并已启用。
+    """C1 现在是可修复档：它的执行修复口 `reconcile_stock_lock_ledger` 已实现并启用（2026-10-17 决定）。
 
-    翻档的前提必须**同批钉住**（否则「可起草修复」会漂成无写口的空档）：
+    翻档的前提必须在本用例里同时钉住（否则「可起草修复」会漂成没有写口的空档）：
     ① 注册表里 `reconcile_stock_lock_ledger` 现读 `enabled=true`；
-    ② 证据行（sku 98/102）仍由写口在 SQL 里硬拒 —— 翻 `repairable` ⛔ 顺带放开一手证据行。
+    ② 证据行（sku 98/102）仍由写口在 SQL 里硬拒 —— 放开 repairable 时不许连带放开这两行历史证据。
     """
     rule = ops_rules.RULES_BY_ID["C1"]
     action = ops_actions.action_status("reconcile_stock_lock_ledger")
@@ -149,7 +150,7 @@ def test_c1_is_repairable_now_that_the_write_face_is_enabled():
 
 
 def test_repairable_is_exactly_the_reusable_tier():
-    """档位不变式：repairable ⇔ tier == REUSABLE（⛔「READ-ONLY 却可修复」/「REUSABLE 却不可修复」两形都算漂）。"""
+    """档位不变式：repairable ⇔ tier == REUSABLE；「READ-ONLY 却可修复」与「REUSABLE 却不可修复」两种漂移都不允许。"""
     drift = [(r.rule_id, r.tier, r.repairable) for r in ops_rules.RULES
              if r.repairable != (r.tier == "REUSABLE")]
     assert not drift, f"tier/repairable 不同口径：{drift}"
@@ -236,7 +237,7 @@ def live_cfg():
 
 @pytest.fixture()
 def live(live_cfg):
-    """reader/writer 一对 + `made` 清账本（teardown 删净本用例自造的事件/证据/订单）。"""
+    """reader/writer 一对 + `made` 记录清单（teardown 删净本用例自造的事件/证据/订单）。"""
     reader = db_ops.open_reader(live_cfg)
     writer = db_ops.open_writer(live_cfg)
     made = {"orders": [], "fps": []}
@@ -326,7 +327,7 @@ def test_a1_scan_hit(live):
     oid = _insert_order(writer, made, sn=sn)
     rows = db_ops.scan(reader, ops_rules.RULES_BY_ID["A1"].sql, _params())
     assert any(r["id"] == oid and r["order_sn"] == sn for r in rows), "A1 必须扫到刚落的分裂单"
-    # 阳性对照的另一半：新单（未过宽限窗）不得进扫描集
+    # 同一用例的反向确认：新建的单（未过宽限窗）不得进入扫描集
     sn_new = _new_sn("fresh")
     _insert_order(writer, made, sn=sn_new, hours_ago=0)
     rows2 = db_ops.scan(reader, ops_rules.RULES_BY_ID["A1"].sql, _params())
@@ -334,7 +335,7 @@ def test_a1_scan_hit(live):
 
 
 def test_b6_scan_fires_only_on_the_exact_combo(live):
-    """B6 真库档：正例命中 + 两个阳性对照不误报（已处理 / 已完成）。"""
+    """B6 真库档：正例命中；「已处理」「已完成」两种情况不误报（反向对照）。"""
     reader, writer, made = live
     sn_hit, sn_neg, sn_other = _new_sn("b6hit"), _new_sn("b6neg"), _new_sn("b6oth")
     try:
@@ -420,7 +421,7 @@ def test_repeat_scan_merges_detect_count(live):
 
 
 def test_concurrent_merge_single_row(live_cfg):
-    """两线程同指纹并发 ⇒ fingerprint_active 唯一键兜底只建一行（批级变异 M-D：摘唯一键 ⇒ 双行红）。"""
+    """两线程同指纹并发 ⇒ fingerprint_active 唯一键兜底只建一行；若在临时库上摘掉该唯一索引，本用例会读出双行并失败。"""
     reader = db_ops.open_reader(live_cfg)
     writer1 = db_ops.open_writer(live_cfg)
     writer2 = db_ops.open_writer(live_cfg)
@@ -461,7 +462,7 @@ def test_concurrent_merge_single_row(live_cfg):
 
 
 def test_escalated_occupies_active_slot(live):
-    """v1.12：ESCALATED(5) 计入活动集 ⇒ 同指纹再检出只归并（批级变异 M-B：摘 5 ⇒ 双行红）。"""
+    """ESCALATED(5) 计入活动状态集 ⇒ 同指纹再次检出时只归并不新建；若从 ACTIVE_STATUSES 中去掉 5，本用例会失败。"""
     reader, writer, made = live
     fp = f"A1:{_NONCE}888:oms_order"
     made["fps"].append(fp)

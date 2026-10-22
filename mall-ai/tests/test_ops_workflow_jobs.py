@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""MO-M12wf-6 判据：CLI 作业（`jobs/ops_workflow.py`）。
+"""工作流 CLI 作业（`jobs/ops_workflow.py`）的测试。
 
-- **纯逻辑档**：`--param 步号:键=值` 的解析（合法 / 形状错当场 SystemExit）；
-- **真库档**（`MALL_OPS_TEST_MYSQL` 缺省即 skip，安全联锁拒绝 `mall` 库）：
-  `create` 真建 run（六步 PENDING、run_no 唯一）⇒ `tick` 无参推进（S1 未启用 ⇒ ACTION_DISABLED、零写）
-  ⇒ 清理。⛔ 判据里不出现任何口令字面量（DSN 全走环境变量）。
+- 纯逻辑用例：`--param 步号:键=值` 的解析——合法输入正常解析，形状错误当场 SystemExit；
+- 真库用例：默认跳过，需设置环境变量 `MALL_OPS_TEST_MYSQL` 才执行；安全联锁拒绝
+  指向 `mall` 库。流程为 `create` 真实建 run（六步全部 PENDING、run_no 唯一）
+  ⇒ `tick` 无参推进（步骤 S1 的动作未启用 ⇒ 返回 ACTION_DISABLED，零写入）⇒ 清理测试数据。
+  测试代码里不出现任何口令字面量，DSN 全部来自环境变量。
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ TEST_URL_ENV = "MALL_OPS_TEST_MYSQL"
 
 
 # ---------------------------------------------------------------------------
-# 纯逻辑档
+# 纯逻辑用例
 # ---------------------------------------------------------------------------
 
 def test_parse_step_params_ok():
@@ -39,7 +40,7 @@ def test_parse_step_params_rejects_bad_shape(bad):
 
 
 # ---------------------------------------------------------------------------
-# 真库档
+# 真库用例（需 MALL_OPS_TEST_MYSQL）
 # ---------------------------------------------------------------------------
 
 def _url() -> str:
@@ -76,7 +77,7 @@ def test_create_and_tick_through_cli_helpers():
             r = cur.fetchone()
         assert r["n"] == 6 and r["pending"] == 6
 
-        # tick：S1 未启用 ⇒ ACTION_DISABLED 且零写（无 plan 行）
+        # tick 无参推进：S1 的动作未启用 ⇒ 返回 ACTION_DISABLED，不写任何数据（ops_repair_plan 也无行）
         rc = job._run_one_tick(cfg, run_id, {})
         assert rc == 0
         with conn.cursor() as cur:
@@ -92,7 +93,7 @@ def test_create_and_tick_through_cli_helpers():
 
 
 class argparse_ns:
-    """最小 Namespace（⛔ 不引 argparse 全家桶）。"""
+    """最小 argparse.Namespace 替身，避免构造完整解析器。"""
 
     def __init__(self, *, incident_id: int, order_id: int):
         self.incident_id = incident_id

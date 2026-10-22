@@ -1,9 +1,9 @@
-"""M7 · 成本分账与告警的判据（卡在 `plan/08` 卡·批80，判据 1~6 全部**离线**可跑）。
+"""成本分账与告警的测试，全部离线可跑。
 
-三条口径各有一条读数：
-1. 按能力累加、**互不污染**；
-2. 🔴 **没有 usage 要单独记**（`calls` 与 `calls_without_usage` 分开）—— 账上 0 ≠ 没花钱；
-3. 不配阈值 ⇒ 一条都不报；配了就点名，且**同一处只报一次**。
+三条规则各有一条检查：
+1. 按能力分别累加，互不污染；
+2. 没有 usage 的调用要单独计数（`calls` 与 `calls_without_usage` 分开）—— 账上 0 个 token 不等于没花钱；
+3. 没配阈值时一条告警都不报；配了就点名是哪条规则触发的，并且同一处只报一次。
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ def test_totals_accumulate_per_capability_without_leaking() -> None:
     assert snap["chat"] == {"calls": 2, "calls_without_usage": 0, "prompt_tokens": 20,
                             "completion_tokens": 63, "total_tokens": 83}
     assert snap["insight"]["calls"] == 1 and snap["insight"]["total_tokens"] == 10
-    # 阳性对照：没被记到的能力头上是干净的 0（而不是"少算一点"）
+    # 同时确认没被记到的能力是一串干净的 0，而不是"少算一点"
     assert snap["marketing"] == {"calls": 0, "calls_without_usage": 0, "prompt_tokens": 0,
                                  "completion_tokens": 0, "total_tokens": 0}
 
@@ -65,20 +65,20 @@ def test_unknown_capability_goes_to_its_own_bucket_and_warns(caplog) -> None:
 
 def test_alerts_fire_at_threshold_and_only_once(caplog) -> None:
     led = UsageLedger()
-    # 线定在 2 次调用 / 200 token：3 发 × 80 token = 240 ⇒ 两条规则都该到线
+    # 阈值定在 2 次调用 / 200 token：三次 × 80 token = 240，两条规则都应当触发
     led.configure(max_calls_per_capability=2, max_total_tokens=200)
 
     assert led.alerts(max_calls_per_capability=2, max_total_tokens=200) == [], "还没到线"
 
     with caplog.at_level(logging.WARNING, logger="mall-ai.cost"):
         led.record("chat", CHAT_USAGE)
-        led.record("chat", CHAT_USAGE)              # 第 2 发到线
-        led.record("chat", CHAT_USAGE)              # 第 3 发仍在线上
+        led.record("chat", CHAT_USAGE)              # 第二次到达阈值
+        led.record("chat", CHAT_USAGE)              # 第三次仍然超过阈值
 
     alerts = led.alerts(max_calls_per_capability=2, max_total_tokens=200)
     assert any(item.startswith("calls[chat]") for item in alerts), alerts
     assert any(item.startswith("total-tokens") for item in alerts), alerts
-    # 🔴 去重（按**规则**去、不按消息去）：三发 × 两条规则 ⇒ 恰好两条告警，⛔ 不是"每发一条"（3 发会变 6 条）
+    # 告警按规则去重，不按消息去重：三次调用乘两条规则，恰好两条告警，而不是每次调用一条（那样会有 6 条）
     lines = [r.getMessage() for r in caplog.records if "cost 告警" in r.getMessage()]
     assert len(lines) == 2, lines
     assert sum(1 for x in lines if x.startswith("cost 告警（chat 触发）：calls[chat]")) == 1, lines
@@ -120,7 +120,7 @@ async def test_the_real_chat_stream_records_one_call_with_its_tokens(build_app) 
 
 
 async def test_the_real_chat_stream_without_usage_counts_the_gap(build_app) -> None:
-    """阳性对照的反面：夹具**不设** usage（= 停在首 token 之前那种）⇒ 缺口要看得见。"""
+    """与上一条相反：夹具不设 usage（相当于流式响应停在首个 token 之前），这时缺口的计数必须可见。"""
     from app.cost import LEDGER
     from tests.conftest import open_stream
 
@@ -133,5 +133,5 @@ async def test_the_real_chat_stream_without_usage_counts_the_gap(build_app) -> N
 
 
 def test_every_declared_capability_has_a_row() -> None:
-    """⛔ 加能力要同时在调用点接上记账 —— 这里保证"清单里的每一档都至少有个桶可读"。"""
+    """新增能力时必须同时在调用点接上记账；这里保证 `CAPABILITIES` 里每一项在快照中都有一个可读的桶。"""
     assert set(UsageLedger().snapshot()) == set(CAPABILITIES) | {"unknown"}

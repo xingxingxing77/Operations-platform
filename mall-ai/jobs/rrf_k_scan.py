@@ -1,15 +1,15 @@
-"""B4-1 · `rrf_k` 三档以上扫描 —— 一趟真链路取回两路 id，离线在**生产那枚 `rrf_merge`** 上换 k。
+"""`rrf_k` 多档扫描：跑一趟真实检索链路取回两路结果 id，之后离线在生产同款 `rrf_merge` 上换 k 重算。
 
-为什么允许离线扫（这一条不写清楚就是"探针数当落码读数"）：`rrf_k` 只出现在 `service.py:172` 融合那一步，
-两路的请求体与它无关 ⇒ 一趟真链路（999 条 × 一次嵌入 + 两次 ES）足以造出所有档 k 的读数，
-成本与单档相同。🔴 代价是"离线重算"可能与真链路不等（趟取与融合之间还有精排在动顺序，
-而同分裁定取决于 id 的类型）。所以本件自带一道对撞：base 档离线重算出的 top-10 要逐位等于
-真链路带回来的 `hits`（`baseVsReal` 栏），不等就整份报告作废（⛔ 不许拿它当 A/B 读数）。
+为什么允许离线扫：`rrf_k` 只影响 `service.py` 里融合那一步，两路的请求体与 k 无关，
+一趟真链路（999 条查询 × 一次嵌入 + 两次 ES）足以算出所有 k 档的结果，成本与单档相同。
+代价是离线重算可能与真链路不等（趟取与融合之间还有精排在动顺序，而同分裁定取决于 id 的类型），
+所以本脚本自带一致性校验：base 档离线重算出的 top-10 要逐位等于真链路返回的 `hits`
+（`baseVsReal` 栏），不等就整份报告作废，不能拿去当 A/B 对比读数。
 
-口径三条：
-  1. 前后**同一份**查询集（`bench/out/queries.json`，999 条九档），只换 k；
-  2. 可比的是 `ndcg` 与 `precision`（批262 立的口径：同词面全池标注下 `recall@10` 被 `k/|池|` 绑住）；
-  3. 门槛① = 目标切片相对涨 ≥5% **且**其余任一切片不跌 >2%，`noanswer` 的克制栏另算（⛔ 不许变差）。
+约束三条：
+  1. 前后用同一份查询集（`bench/out/queries.json`，999 条九类），只换 k；
+  2. 可比的是 `ndcg` 与 `precision`：同词面全池标注下 `recall@10` 被 `k/|池|` 的规模比绑住，反映不了排序质量；
+  3. 通过条件：目标切片相对涨 ≥5% 且其余任一切片不跌 >2%；`noanswer` 的克制栏单独算，不许变差。
 
 用法：
     ./.venv/Scripts/python.exe jobs/rrf_k_scan.py --bench-index ai_bench_product_vector \\
@@ -33,17 +33,17 @@ from app.retrieval.fusion import DEFAULT_RRF_K, rrf_merge  # noqa: E402
 from evals.retrieval_metrics import aggregate_by, evaluate_graded  # noqa: E402
 from jobs.bench_eval import _mean, build_search, load_cases, score_case  # noqa: E402
 
-# 扫描网格：60 = 现网缺省（基准档），两端各留开一档看单调性，中间密取防止"只测了相邻两档"
+# 扫描网格：60 = 现网默认值（基准档），两端各留开一档看单调性，中间密取防止只测了相邻两档
 DEFAULT_GRID = (1, 3, 10, 20, 30, 45, 60, 80, 100, 150, 250, 500)
 
 
 def fused_ids(bm25_ids: list[Any], knn_ids: list[Any], *, rrf_k: int, size: int) -> list[Any]:
-    """按生产同一枚 `rrf_merge` 融出一档 top-`size`。
+    """用生产同款 `rrf_merge` 融出一档 top-`size`。
 
-    🔴 两个不许"顺手改一下"的点：
-      - ⛔ 不在这里重推公式 —— 重推一份就等于量了另一个东西（判据里有一发专门钉这一条）；
-      - ⛔ 不把 id 先转成 str：`service.py:172` 拿到的是 `es_hybrid` 回来的 **int 列表**，
-        而同分裁定按 id 比大小，换类型就是换顺序（`fusion.py:8-9` 那条 tie-break 是判据⑤-2 的落点）。
+    两个不能"顺手改一下"的点：
+      - 不在这里重写公式——另写一份就等于在量另一个东西；
+      - 不把 id 先转成 str：真链路里 `service.py` 拿到的是 `es_hybrid` 返回的 int 列表，
+        而同分裁定按 id 比大小，换类型就是换顺序（`fusion.py` 的 tie-break 规则必须原样生效）。
     """
     return [doc for doc, _ in rrf_merge([list(bm25_ids), list(knn_ids)], k=rrf_k, top_n=size)]
 
@@ -52,9 +52,9 @@ def scan_tiers(records: list[dict], *, grid: tuple[int, ...] | list[int], size: 
                top_k: int) -> dict[int, dict]:
     """逐档 k 重算指标。`records` = 一趟真链路取回的两路 id + 标注。
 
-    🔴 两路归因栏（`bm25Leg*` / `knnLeg*`）按构造与 k **无关**（两路请求体里没有 rrf_k），
-    所以这里每条算一次、逐档复用同一个值 —— 摆进报告之后它就成了「只有融合那一步在动」的不变量：
-    哪一档这两栏跟着变了，说明离线重算污染了趟取，读数当场不可信。
+    两路归因栏（`bm25Leg*` / `knnLeg*`）按构造与 k 无关（两路请求体里没有 rrf_k），
+    所以每条只算一次、逐档复用同一个值——摆进报告后它就成了"只有融合那一步在动"的不变量：
+    哪一档这两栏跟着变了，说明离线重算被趟取污染，读数当场不可信。
     """
     for rec in records:
         zero = rec['expectZero']
@@ -80,12 +80,12 @@ def scan_tiers(records: list[dict], *, grid: tuple[int, ...] | list[int], size: 
 
 def blast_radius(base_orders: dict[str, list], cand_orders: dict[str, list],
                  type_of: dict[str, str]) -> dict:
-    """改 k 的**影响面**（动手之前先量这一格，批266/267 同一条纪律）：多少条查询的 top-`size` 真变了、
-    变在哪些档、逐位换掉几个席位。全 0 ⇒ 这份语料上 k 根本不动顺序，指标门槛达不到是构造性的。
+    """改 k 的影响面（动手之前先量这个）：多少条查询的 top-`size` 真变了、变在哪些类、逐位换掉几个席位。
+    全 0 说明这份语料上 k 根本不动顺序，指标门槛达不到是构造性结果。
 
-    🔴 两栏分母不同、⛔ 混引就是耍赖：`changedCases` 数的是**顺序**变了（同分裁定与两路权重都随 k 走），
-    `setChangedCases` 数的是**前 `size` 个位子里的文档批次**变了。只有前者在动、后者不动 ⇒
-    `precision@k`（读的是"位子有没有花在池内"）按构造不可能动，能动的只有 nDCG/MRR 这类顺序量。
+    两栏分母不同、不能混着引：`changedCases` 数的是顺序变了（同分裁定与两路权重都随 k 走），
+    `setChangedCases` 数的是前 `size` 个位置里的文档集合变了。只有前者在动、后者不动时，
+    `precision`（读的是"位置有没有花在标注池内"）按构造不可能变，能动的只有 nDCG/MRR 这类顺序量。
     """
     changed = set_changed = slots = 0
     by_type: dict[str, int] = {}
@@ -102,8 +102,8 @@ def blast_radius(base_orders: dict[str, list], cand_orders: dict[str, list],
 
 
 def leg_union_stats(records: list[dict], *, size: int) -> dict:
-    """两路并集的大小分布 —— 解释「precision 一栏为什么整档不动」的那一栏。
-    并集 ≤ `size` ⇒ 融合只是给**同一批**文档换个顺序，"位子有没有花在池内"按构造不可能变，
+    """两路并集的大小分布——解释 precision 一栏为什么整档不动。
+    并集 ≤ `size` 时融合只是给同一批文档换个顺序，"位置有没有花在池内"按构造不可能变，
     能变的只剩 nDCG / MRR 这类顺序量（`setChangedCases` 那一栏是它的对偶证明）。"""
     sizes = [len(set(r['bm25']) | set(r['knn'])) for r in records]
     return {'cases': len(sizes), 'unionMin': min(sizes), 'unionMax': max(sizes),
@@ -113,7 +113,7 @@ def leg_union_stats(records: list[dict], *, size: int) -> dict:
 
 def slice_deltas(base_by_type: dict, cand_by_type: dict,
                  metrics: tuple[str, ...] = ('ndcg', 'precision', 'mrr')) -> dict:
-    """逐切片相对增减。基数为 0 ⇒ `rel` 记 **None**（不可比），⛔ 不许写成 0 或 inf。"""
+    """逐切片算相对增减。基数为 0 时 `rel` 记 None（不可比），不写成 0 或 inf。"""
     out: dict[str, dict] = {}
     for typ, row in base_by_type.items():
         cand = cand_by_type.get(typ) or {}
@@ -133,10 +133,11 @@ def slice_deltas(base_by_type: dict, cand_by_type: dict,
 
 def gate_verdict(deltas: dict, targets: tuple[str, ...], *, metric: str = 'ndcg',
                  min_gain: float = 0.05, max_drop: float = 0.02) -> dict:
-    """战役 §7.3 门槛①。目标切片之外**全部**当护栏（含没标注增益的那一档）。
+    """判定是否通过改动门槛：目标切片相对涨 ≥ `min_gain`，目标之外的切片全部当护栏，跌不得超过 `max_drop`
+    （含没标注增益的那一档）。
 
     `noanswer` 那一档不参与 `metric` 的增减判定（它的 ndcg/recall 按构造恒 0，是反方向的量），
-    改成单独钉它的克制栏：`noanswer` 均值**不许低于基准**。
+    改成单独看它的克制栏：`noanswer` 均值不许低于基准。
     """
     reasons: list[str] = []
     target_gains: dict[str, Any] = {}
@@ -167,14 +168,14 @@ def gate_verdict(deltas: dict, targets: tuple[str, ...], *, metric: str = 'ndcg'
 
 
 async def collect_legs(search: Any, cases: list[dict], *, top_k: int, limit: int | None) -> dict:
-    """一趟真链路：每条查询取回**两路 id + 真链路自己的 top-10 + 真链路读数**。
-    后两者是 `baseVsReal` 那道对撞的原料，⛔ 不许省。"""
+    """一趟真链路：每条查询取回两路 id + 真链路自己的 top-10 + 真链路读数。
+    后两者是 base 档一致性校验的原料，不能省。"""
     records, real_rows, real_orders, slices = [], [], {}, []
     skipped, errors = 0, []
     for case in (cases[:limit] if limit else cases):
         try:
             result = await search.search(case['text'], case.get('corpus') or 'product', top_k=top_k)
-        except Exception as e:  # noqa: BLE001 - 环境类失败整条计入 skip，⛔ 不算 0 分
+        except Exception as e:  # noqa: BLE001 - 环境类失败整条计入 skip，不按 0 分计算
             skipped += 1
             if len(errors) < 3:
                 errors.append(f"{case['id']}: {type(e).__name__}: {str(e)[:120]}")
@@ -212,10 +213,10 @@ async def run(args) -> dict:
     tiers = scan_tiers(records, grid=grid, size=args.size, top_k=args.k)
     base = tiers[args.base_rrf_k]
 
-    # 🔴 对撞一：base 档离线重算的 top-`size` 前 k 位 == 真链路 `hits`（不等 ⇒ 离线档不可信）
+    # 一致性校验一：base 档离线重算的 top-`size` 前 k 位要等于真链路 `hits`（不等则离线档不可信）
     order_mismatch = sum(1 for cid, ids in base['orders'].items()
                          if [str(x) for x in ids[:args.k]] != [str(x) for x in real_orders[cid]])
-    # 对撞二：base 档离线重算的逐案 ndcg == 真链路 score_case 的 ndcg
+    # 一致性校验二：base 档离线重算的逐案 ndcg 要等于真链路 score_case 的 ndcg
     ndcg_mismatch = 0
     for rec, got in zip(records, real_rows):
         off = tiers[args.base_rrf_k]['orders'][rec['id']]

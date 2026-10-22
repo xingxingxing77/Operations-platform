@@ -1,9 +1,9 @@
-"""批186 · `app/json_extract.py` 的判据。
+"""`app/json_extract.py` 的测试。
 
-这个模块的存在理由有两条，各配读数：
-1. **一处实现** —— 同一段「找平衡大括号」的算法原来在 5 个文件里各抄了一份（每份各带缺陷）；
-2. **做对** —— 认字符串字面量（`"` + `\\` 转义）：字符串里落单的 `{` / `}` 不带偏计数
-   （`{\"reason\":\"按 } 收口\"}` 这种，朴素计数版会截成半个对象）。
+这个模块存在的两个理由：
+1. 一处实现——同一段"找平衡大括号"的算法原来在 5 个文件里各抄了一份，每份各带缺陷；
+2. 做对——识别字符串字面量（`"` 加 `\\` 转义）：字符串里落单的 `{` / `}` 不会带偏计数。
+   比如 `{"reason":"按 } 收口"}`，朴素的花括号计数版会把它截成半个对象。
 """
 
 from __future__ import annotations
@@ -16,18 +16,18 @@ def test_plain_object() -> None:
 
 
 def test_ignores_prose_braces_that_are_not_objects() -> None:
-    # 围栏外的散文里出现花括号 ⇒ 只产出各自配对的对象
+    # 散文里出现的花括号也按独立配对提取，不会把无关内容并进对象
     assert list(iter_json_objects('先说明 {不是对象} 再给 {"a":1}')) == ['{不是对象}', '{"a":1}']
 
 
 def test_lone_closing_brace_inside_string_does_not_truncate() -> None:
-    # 🔴 朴素计数版在这里会截成 '{"reason":"按 }' ⇒ 解析失败；认字符串后应拿到完整对象
+    # 朴素计数版在这里会把对象截断解析失败；识别字符串字面量后应拿到完整对象
     raw = '{"reason":"按 } 收口"}'
     assert list(iter_json_objects(raw)) == [raw]
 
 
 def test_lone_opening_brace_inside_string_does_not_swallow() -> None:
-    # 落单的 `{` 在朴素版里会让 depth 永远回不到 0 ⇒ 一个候选都产不出
+    # 落单的 `{` 在朴素计数版里会让深度永远回不到 0，一个候选都产不出
     raw = '{"reason":"按 { 起手"}'
     assert list(iter_json_objects(raw)) == [raw]
 

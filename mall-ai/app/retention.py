@@ -1,26 +1,25 @@
-"""checkpoint 保留期（批256 · `plan/04` §8 第 1 行改判后的真实待办）。
+"""按保留期清理 LangGraph checkpoint（对话快照）。
 
-为什么这件事换成了保留期而不是后端：归档 v3.0 计划把 prod 档写成 Postgres（`AI_CHECKPOINTER` 开关），
-那一档从未落地，而"换后端"此刻买不到任何能力 —— 单实例假设同时坐在**四个进程内的面**上
-（SQLite 快照 / `retrieval/cache.py` / `cost.py` / SSE 长连接），只换第一个仍然是一 worker。
-真正的洞是这里：**`app/checkpoint.py` 全文 35 行，零 ttl、零 purge、零 VACUUM**，而快照里存着
-`user_text` 与 `grounding.text`（渲染后的订单事实：单号/实付/收发货时间，`app/state.py:38-40`）。
-作为 gitignored 的本机文件可接受，一旦进共享库就是无界 PII 存储 ⇒ 保留期排在任何后端搬迁**之前**。
+为什么先做保留期而不是换存储后端：生产档的 Postgres 方案（`AI_CHECKPOINTER` 开关）从未落地，
+而单换后端此刻买不到任何能力——单实例假设同时坐在四个进程内状态上
+（SQLite 快照 / `retrieval/cache.py` / `cost.py` / SSE 长连接），只换第一个仍然是单 worker。
+真正的风险是快照无限增长：`app/checkpoint.py` 没有任何 ttl、purge、VACUUM，而快照里存着
+`user_text` 与 `grounding.text`（渲染后的订单事实：单号、实付、收发货时间，见 `app/state.py`）。
+作为 gitignored 的本机文件尚可接受，一旦进共享库就是无界的 PII 存储 ⇒ 保留期排在任何后端搬迁之前。
 
-三条形状是抄自家的：进程内对象挂在 `app.state`（同批255 的 `member_limiter`）、
-惰性判时不看墙钟定时器（同 `rerank_l2._roll_day`：⛔ 不起 `asyncio.Task`、不加常驻进程）、
-返回报告不抛异常（同 `Decision`/`RerankOutcome`）。
+三个设计选择沿用了仓内既有惯例：进程内对象挂在 `app.state`（同 `member_limiter`）；
+惰性判时、不起常驻定时任务（同 `rerank_l2._roll_day`）；方法返回报告对象而不是抛异常。
 
-🔴 两条一手事实决定了实现形状（`.qoder-tmp/w2-probe-schema.py` 现证，别照猜改）：
-1. `checkpoints` 只有两张表（`checkpoints` + `writes`，**没有 blobs 表**），
-   且 `adelete_thread` 一次把两张一起清 ⇒ 判据要断的是"两张都查不到"，不是三张。
-2. `checkpoint` 那一列是 **msgpack 二进制不是 JSON**（首字节 `\\x87` = 七键 fixmap），
-   `json_extract(checkpoint,'$.ts')` 三条 SQL 全 `FAIL malformed JSON` ⇒
-   ⛔ 不许写 SQL 侧取时间戳，必须走 saver 自己的读口 `aget_tuple()` 拿 `checkpoint["ts"]`。
+两条磁盘上的实际结构决定了实现形状（改动前请先核实，别照通用 schema 猜）：
+1. 快照库只有 `checkpoints` 和 `writes` 两张表（没有 blobs 表），且 `adelete_thread` 一次
+   把两张一起清 ⇒ 测试要断言的是"两张都查不到"，不是三张。
+2. `checkpoint` 列是 msgpack 二进制不是 JSON（首字节 0x87 = 七键 fixmap），用 SQL 的
+   `json_extract` 取时间戳会直接失败 ⇒ 不许在 SQL 侧取时间戳，必须走 saver 自己的读口
+   `aget_tuple()` 拿 `checkpoint["ts"]`。
 
-⚠️ 表达能力边界（写在这里而不是等谁来发现）：每轮扫的是**全部 thread**（几百条本地读，毫秒级），
-一天只真跑一次（`interval_seconds` 门）。thread 数上万时这一条要改成按 `MAX(rowid)` 分组取最新行、
-或直接换共享存储 —— 那是另一个批的事，别在今天顺手加"分片扫描"的开关。
+已知的规模边界：每轮扫描全部 thread（几百条本地读，毫秒级），一天只真跑一次
+（`interval_seconds` 闸门）。thread 数上万时这一条要改成按 `MAX(rowid)` 分组取最新行、
+或直接换共享存储——那是后续的事，不要现在顺手加"分片扫描"的开关。
 """
 
 from __future__ import annotations
@@ -52,7 +51,7 @@ class CheckpointRetention:
 
     def __init__(self, *, days: int = 30, interval_seconds: float = 86_400.0,
                  clock=time.monotonic) -> None:
-        self._days = max(0, int(days))          # 0 = 关闭（与成本告警线同口径，⚠️ 与批255 那两枚不同）
+        self._days = max(0, int(days))          # 0 表示关闭清理（与成本告警阈值的取值规则相同）
         self._interval = float(interval_seconds)
         self._clock = clock
         self._last_run: float | None = None
@@ -66,8 +65,8 @@ class CheckpointRetention:
                 "ran_yet": self._last_run is not None}
 
     async def maybe_run(self, saver) -> PurgeReport:
-        """闸门：没装配 saver / 关闭 / 未到间隔 ⇒ 什么都不做。落点在流结束的 `finally`，
-        所以用户那一轮的帧序与首字延迟不受影响（一天只有那一次真跑会落进某个请求的尾巴上）。"""
+        """入口闸门：没装配 saver、功能关闭、未到间隔 ⇒ 什么都不做。调用点在流结束的 `finally`，
+        所以不影响用户这一轮的帧序与首字延迟（清理一天只真跑一次，落在某个请求的尾巴上）。"""
         if saver is None:
             return PurgeReport(skipped="no-saver")
         if not self.armed:
@@ -83,7 +82,7 @@ class CheckpointRetention:
         return report
 
     async def purge(self, saver, *, now: datetime | None = None) -> PurgeReport:
-        """真正干活的那半（独立成方法就是为了让判据能直接喂两个 thread，不用等间隔）。"""
+        """真正的删除逻辑。独立成方法是为了让测试可以直接喂 thread 验证，不用等间隔闸门。"""
         moment = now or datetime.now(timezone.utc)
         cutoff = moment - timedelta(days=self._days)
         async with saver.conn.execute("SELECT DISTINCT thread_id FROM checkpoints") as cur:
@@ -93,8 +92,9 @@ class CheckpointRetention:
         for (thread_id,) in rows:
             stamp = await self._newest_ts(saver, thread_id)
             if stamp is None:
-                # 🔴 读不出时间就**不删**：把"解析失败"演成"这轮过期了"等于无声删数据。
-                #    这一档必须能在日志里看见（判据里有阳性对照：真删掉的那格与这一格同时断言）。
+                # 读不出时间就不删：把"解析失败"当成"这一轮过期"等于无声删数据。
+                #    这一档会进 PurgeReport 的 undated 字段并出现在日志里，测试同时断言
+                #    "真被删掉的 thread"与"因无时间戳被跳过的 thread"两种结果。
                 undated.append(thread_id)
                 continue
             if stamp < cutoff:
@@ -115,5 +115,5 @@ class CheckpointRetention:
             stamp = datetime.fromisoformat(raw.strip())
         except ValueError:
             return None
-        # ⛔ naive/aware 混比会 TypeError ⇒ 缺 tz 一律按 UTC 解释（LangGraph 写的就是 UTC）
+        # naive/aware 混比会抛 TypeError ⇒ 缺时区一律按 UTC 解释（LangGraph 写入的就是 UTC）
         return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)

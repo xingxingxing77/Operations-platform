@@ -1,21 +1,19 @@
-"""合成语料生成器 —— AI/RAG 优化战役 阶段0-1 的数据面。
+"""合成语料生成器：批量生成商品数据与带标注的查询，用于检索质量测试。
 
-为什么要有它（一手读数，不是推断）：可检语料现在是**商品 20 / FAQ 16 / 评价 0**
-（`plan/04` §6.5①，种子 `document/sql/mall.sql` 里 `pms_product` 只有 38 行），
-而 `plan/04` §6.5② 拍板 B 原话是「语料 <300 条时测出来的是噪声」「语料只有 20 条时阶段一等于空转」
-⇒ 在这份语料上，`rrf_k` / 候选池 / 字段权重 / 精排 这些调参点**改与不改都读不出差别**，
-优化就成了信仰。本文件解决的就是「没有数据量去证伪」这一件事。
+为什么需要它：仓库自带的种子数据（`document/sql/mall.sql`）里 `pms_product` 只有几十行，
+在这么小的语料上，`rrf_k`、候选池大小、字段权重、精排这些调参点看不出差别，
+必须先把语料规模做大，调参才有可测量的依据。
 
-🔴 **构造即标注**：查询不是事后找人标的，而是**从已知文档反推**出来的 —— 生成那一刻就知道
-ground truth（该命中哪几条、各值多少分）。这是唯一能在零人工、零 LLM 花费下把标注集做到千条级的路子，
-也是 L1 检索指标（recall@k / MRR / nDCG@k）能成立的前提。
+构造即标注：查询不是事后人工标注的，而是从已知文档反推出来的 —— 生成那一刻就知道
+每条查询该命中哪些文档、各文档的相关性得分。这样零人工成本就能得到千条级的标注集，
+recall@k / MRR / nDCG@k 这类检索指标才有意义。
 
-三条口径：
-  1. **确定性**：同一个 `--seed` 两次生成逐字节相同（判据①）⇒ 语料产物不进 git，只进 seed + 计数。
-  2. **零服务、零 LLM、零 DDL**：本文件只写本地文件；灌库/灌索引是**另一批**，且执行权在用户
-     （`--emit-sql` 只产纸面 SQL 与回滚脚本，⛔ 不连库）。
-  3. **判别力自带阳性对照**：`price` 类查询的标注集里必须**同时存在**超预算的同品类文档
-     （判据④），否则「按预算筛」那条断言恒真、测不出东西 —— 这正是本仓 §6.2「变异证明」的口径。
+三个特性：
+  1. 确定性：同一个 --seed 两次运行产物逐字节相同；语料产物不进版本库，只记录 seed 与计数。
+  2. 不依赖服务：本文件只写本地文件，不起服务、不调用大模型、不写数据库；--emit-sql 只生成
+     INSERT 与回滚脚本，不连库，是否执行由调用方决定。
+  3. 自带反例：限预算类查询会同时标注同品类但超预算的文档，保证"按预算筛"这条规则
+     可被观测，避免测试恒过。
 
 用法：
     python jobs/corpus_gen.py --products 10000 --queries 1000 --seed 20261009 --out bench/out
@@ -32,26 +30,26 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# 🔴 专用 id 段位：远高于种子库的 AUTO_INCREMENT=46（现值 id 1~45），
-#    于是「回滚」是一条带双守卫的 DELETE（id 段位 AND 货号前缀），⛔ 不需要人工挑行。
+# 合成数据使用专用 ID 段位，远高于种子库中已有的 id，
+# 这样回滚就是一条带两个条件的 DELETE（id 段位 AND product_sn 前缀），不需要人工挑行。
 ID_FLOOR = 900_001
 ID_CEIL = 999_999
 SN_PREFIX = "AIBENCH"
 
-# 类目骨架取自真种子（`document/sql/mall.sql` 的 `pms_product_category`，40 行里的叶子名逐字照抄）
-# ⇒ 生成的语料与库里那 38 行**同一个类目词表**，`normalize` 的类目拆词才量得准。
+# 类目骨架取自真实种子数据（document/sql/mall.sql 的 pms_product_category 表）的叶子类目名，
+# 保证生成语料与库中数据使用同一套类目词表，检索时的类目分词与匹配才接近真实行为。
 
 
 @dataclass(frozen=True)
 class LeafCat:
     """一个叶子类目 = 一组同分布的商品。"""
 
-    name: str                       # 真类目名（逐字来自种子）
+    name: str                       # 类目名，与 pms_product_category 中的名称一致
     parent: str
-    brands: tuple[tuple[str, str], ...]   # (中文名, 英文名/型号词) —— 英文名喂 crosslingual 查询
+    brands: tuple[tuple[str, str], ...]   # (中文名, 英文名/型号词)；英文名用于生成跨语言查询
     price: tuple[float, float]
-    attrs: tuple[str, ...]          # 规格/功能词（进 name 与 keywords）
-    scenes: tuple[str, ...]         # 场景词（进 sub_title；与 `shopping_guide.SCENE_WORDS` 有交集）
+    attrs: tuple[str, ...]          # 规格/功能词，会写进商品标题与 keywords 字段
+    scenes: tuple[str, ...]         # 场景词，会写进 sub_title（与 shopping_guide.SCENE_WORDS 有交集）
     unit: str = "件"
 
 
@@ -154,8 +152,8 @@ LEAVES: tuple[LeafCat, ...] = (
             ("办公", "游戏", "学生")),
 )
 
-# 别名/同义表：既喂 `keywords`（BM25 的 keywords^2 与归一层的 lexicon 材料），
-# 也用来生成 `paraphrase` 类查询。⚠️ 只放**真同义**，不放"相关"—— 放相关词会让标注失去意义。
+# 同义词表：既写进商品的 keywords 字段（BM25 匹配时该字段权重为 2），
+# 也用于生成同义改写类查询。只放真正的同义词，不放"相关词"——相关词会让标注失去意义。
 ALIASES: dict[str, tuple[str, ...]] = {
     "手机通讯": ("智能手机", "移动电话", "手机"),
     "笔记本": ("手提电脑", "笔记本电脑", "笔电"),
@@ -171,13 +169,13 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "硬盘": ("固态硬盘", "移动硬盘", "SSD"),
 }
 
-# 形近/同音错字表（typo 类查询用）。⛔ 只做单字替换，不改词长 —— 改词长会把"错别字"变成"另一个词"。
+# 形近/同音错字表（错字类查询用）。只做单字替换、不改词长：改词长会把错别字变成另一个词。
 TYPO_MAP: dict[str, str] = {
     "机": "鸡", "脑": "恼", "耳": "而", "鞋": "斜", "衫": "山", "箱": "湘", "调": "条",
     "盘": "盆", "灯": "登", "床": "窗", "沙": "纱", "刀": "到", "刷": "耍", "视": "是",
 }
 
-# 口语包装模板（colloquial 类）：真实用户不会说"蓝牙耳机 主动降噪"，会说一整句。
+# 口语化包装模板（口语类查询）：真实用户很少堆关键词，而是说一整句话。
 COLLOQUIAL: tuple[str, ...] = (
     "有没有{price_hint}{scene}用的{q}啊",
     "我想买个{q}，主要{scene}用，{price_hint}有推荐吗",
@@ -186,9 +184,9 @@ COLLOQUIAL: tuple[str, ...] = (
     "麻烦推荐一下{scene}能用的{q}",
 )
 
-# 不存在的品类（noanswer 类）：🔴 这一类的价值是**测"该说没有的时候有没有说没有"**，
-#    标注里 relevant 恒为空 ⇒ 任何非空召回都是错。仓里 `cs.py:54` 那条 SHOP_NOT_FOUND_PHRASE
-#    就是为了这个形状（2026-10-01 活体现证：库里 0 耳机时 kNN 仍给 5 条，端出了鞋和 T 恤）。
+# 不存在的品类（无答案类查询）：这一类查询的标注集中相关文档恒为空，任何非空召回都算错。
+# 它用来测"该说没有的时候有没有说没有"——向量检索在库里没有目标内容时仍会硬凑出相似结果，
+# 客服话术里的"找不到的商品"兜底（cs.py 的 SHOP_NOT_FOUND_PHRASE）就是为处理这种情况而设的。
 NO_ANSWER: tuple[str, ...] = (
     "有没有卖火箭的", "宠物恐龙多少钱", "二手拖拉机", "有没有宇航服",
     "核反应堆家用款", "恐龙化石摆件", "时光机", "有没有卖直升机的",
@@ -197,7 +195,7 @@ NO_ANSWER: tuple[str, ...] = (
 
 @dataclass
 class Doc:
-    """一条合成商品（字段面与 `ai_product_vector` / `pms` 索引对齐，⛔ 不发明新字段）。"""
+    """一条合成商品，字段面与 pms / ai_product_vector 索引对齐，不发明新字段。"""
 
     id: int
     name: str
@@ -219,12 +217,12 @@ class Doc:
 
 
 def _price(rng: random.Random, lo: float, hi: float) -> float:
-    """对数均匀分布：真实价格不是均匀的（便宜的多、贵的少），均匀分布会让"按预算筛"的判据失真。"""
+    """按对数均匀分布生成价格：真实商品价格是低价多、高价少，均匀分布会让预算筛选的测试结果失真。"""
     return round(math.exp(rng.uniform(math.log(lo), math.log(hi))), 2)
 
 
 def _name(rng: random.Random, leaf: LeafCat, brand_cn: str, attrs: tuple[str, ...]) -> str:
-    """四种标题形态，覆盖真实电商的写法差异（形态单一会让 BM25 白捡便宜）。"""
+    """随机选四种标题写法之一，覆盖真实电商标题的风格差异，避免形态过于单一让 BM25 测试结果偏乐观。"""
     a = list(attrs)
     kind = rng.randrange(4)
     if kind == 0:
@@ -240,20 +238,20 @@ def gen_products(count: int, seed: int, *, off_shelf_ratio: float = 0.03,
                  deleted_ratio: float = 0.01) -> list[Doc]:
     """生成 `count` 条商品。
 
-    🔴 **刻意混进下架与已删除的文档**（`off_shelf_ratio` / `deleted_ratio`）：
-       `es_hybrid.knn()` 那一路**不带 filter**（`app/retrieval/es_hybrid.py:114-118`，
-       只有 `bm25()` 带 `publish_status=1 / delete_status=0`），语料里没有下架品 ⇒ 这个缺口
-       **永远测不出来**（判据恒真）。这就是 §6.2「变异证明」在数据面的同一条口径。
+    会按比例混入下架与已删除的文档（off_shelf_ratio / deleted_ratio）：
+    app/retrieval/es_hybrid.py 里的 knn() 检索不带 publish_status / delete_status 过滤
+    （只有 bm25() 带 publish_status=1、delete_status=0），如果语料里没有下架品，
+    这个过滤缺失就永远测不出来。
     """
     rng = random.Random(seed)
     docs: list[Doc] = []
     seen_names: set[str] = set()
     for i in range(count):
-        leaf = LEAVES[i % len(LEAVES)]            # 轮转取样 ⇒ 各类目条数均衡，⛔ 不按权重（权重会让长尾类目召不到）
+        leaf = LEAVES[i % len(LEAVES)]            # 类目轮转取样，各类目条数均衡；按权重取样会让长尾类目召不到
         brand_cn, brand_en = leaf.brands[rng.randrange(len(leaf.brands))]
         attrs = tuple(rng.sample(leaf.attrs, k=min(len(leaf.attrs), rng.randint(2, 4))))
         name = _name(rng, leaf, brand_cn, attrs)
-        while name in seen_names:                   # 重名会让"精确标题查询"的 ground truth 变成多条 ⇒ 必须唯一
+        while name in seen_names:                   # 商品名必须唯一：重名会让"精确标题查询"的目标文档变成多条
             name = _name(rng, leaf, brand_cn, attrs) + f" {rng.randrange(2, 99)}代"
         seen_names.add(name)
         scenes = tuple(rng.sample(leaf.scenes, k=min(len(leaf.scenes), rng.randint(1, 2))))
@@ -277,7 +275,7 @@ def gen_products(count: int, seed: int, *, off_shelf_ratio: float = 0.03,
 
 
 def _live(docs: list[Doc]) -> list[Doc]:
-    """只在**上架且未删除**的文档里选 ground truth —— 标注必须与商品面的 filter 同口径。"""
+    """只在已上架且未删除的文档里选标注答案，与商品面检索的过滤条件保持一致。"""
     return [d for d in docs if d.publish_status == 1 and d.delete_status == 0]
 
 
@@ -295,29 +293,27 @@ def _paraphrase(rng: random.Random, leaf_name: str) -> str:
 
 
 def _by_sale(docs: Iterable[Doc]) -> list[Doc]:
-    """按销量降序。**只为输出稳定**（判据①确定性），⛔ 不再是「取前几条」的截断位。
+    """按销量降序排列，目的只是让输出稳定（同一 seed 结果可复现），不做条数截断。
 
-    🔴 **批262 取消了这里的封顶**（原值 `MAX_RELEVANT_PER_QUERY = 8`）—— 那是量具缺陷，不是相关性好。
-    一手读数（1 万条基准索引，`plan/04` §7.5 批261 那一行）：封顶时只标了「销量前 8」，而同词面在索引里
-    真有 **303~2696** 条候选（21 条抽样：`attr-94` 12/1601、`colloquial-46` 9/2696、`price-43` 8/303），
-    检索器没有任何依据知道是哪 8 条 ⇒ recall@10 量的是「有没有恰好撞到我挑的那 8 条」，
-    期望 ≈ `10/N`（`attr` 观测 0.0413 正对上 N≈300 的预测 0.033），⛔ 不是排序质量。
-    补齐成**同词面全池**之后：nDCG@10 不再被分母绑住（IDCG 取理想前 10 ⇒ 前 10 名都在池内即满分），
-    recall@10 仍有 `k/N` 的结构上限，但那一档由 `evals/retrieval_metrics.py` 的 `recallCeiling` 同栏摆出来，
-    加上不受分母绑住的 `precision`（= 前 k 名里落在池内的比例），A/B 就看这两栏。
-    ⛔ 分级规则（3/2/1 各档**指什么**）本批一字未动，只去掉截断位 —— 前后差要能归因到「封顶」这一件事。
+    标注不再封顶（早期版本只标销量前 8 条，会让指标失真）：同一个词面在索引里
+    真实存在成百上千条候选，只标前 8 条时，检索器没有任何依据知道该命中哪 8 条，
+    recall@10 量出的就变成"有没有恰好撞进那 8 条"（期望约等于 10/候选总数），
+    而不是排序质量。改成标注同词面全部候选后：nDCG@10 的理想排序取前 10 名，
+    候选都在池内时仍能拿满分；recall@10 存在 k/池子大小 的结构上限，
+    该上限由 evals/retrieval_metrics.py 的 recallCeiling 栏与 precision 栏并列输出，
+    对比调参结果时应看这两栏。相关性分级规则（3/2/1 各档的含义）保持不变。
     """
     return sorted(docs, key=lambda d: -d.sale)
 
 
 def gen_queries(docs: list[Doc], count: int, seed: int) -> list[dict]:
-    """按 9 类难度反推标注查询。每类**等量**（除不尽的余数摊给前几类）。
+    """按 9 类难度反推标注查询，每类条数大致相等（除不尽的余数分给前几类）。
 
-    标注形状：`relevant = {str(doc_id): gain}`，gain 分级（3=完全对题 / 2=同品类对题 / 1=弱相关）
-    ⇒ nDCG@k 才有意义（二元标注下 nDCG 退化成 recall 的变体）。
-    🔴 集合型那几档（attr/paraphrase/colloquial/price/crosslingual）的标注 = **同词面全池**，⛔ 不封顶
-       （批262；理由与读数见 `_by_sale` 的说明）。后果要在指标侧同读两栏才看得清：`recall@10` 的结构上限
-       是 `k/|pool|`（池子几百条时必然 tiny），而 nDCG@10 的上限仍是 1.0 ⇒ A/B 认 nDCG 与 precision。
+    标注格式：relevant = {doc_id 字符串: 相关性得分}，得分分三档（3=完全符合 / 2=同品类符合 / 1=弱相关），
+    这样 nDCG@k 才有意义（二值标注下 nDCG 会退化成 recall 的变体）。
+    集合型类别（attr/paraphrase/colloquial/price/crosslingual）的标注是该词面的全部候选、不封顶，
+    因此 recall@10 有 k/候选数 的结构上限（候选几百条时数值天然偏低），而 nDCG@10 上限仍是 1.0，
+    对比调参结果时应看 nDCG 与 precision。
     """
     rng = random.Random(seed + 7919)
     pool = _live(docs)
@@ -325,7 +321,7 @@ def gen_queries(docs: list[Doc], count: int, seed: int) -> list[dict]:
     for d in pool:
         by_leaf.setdefault(d.category_name, []).append(d)
     leaf_of = {leaf.name: leaf for leaf in LEAVES}
-    # 🔴 小语料（几十条）时不是每个类目都够 4 条 ⇒ 退到"有文档的类目"，⛔ 不许 IndexError 崩掉整个生成
+    # 语料很小时不是每个类目都有 4 条以上文档，退回到"有文档的类目"，避免 IndexError 中断整个生成
     usable = [k for k, v in by_leaf.items() if len(v) >= 4] or [k for k, v in by_leaf.items() if v]
     if not usable:
         return []
@@ -334,9 +330,9 @@ def gen_queries(docs: list[Doc], count: int, seed: int) -> list[dict]:
     per = max(1, count // len(types))
     out: list[dict] = []
     seq: dict[str, int] = {}
-    # 🔴 所有 id 一律落成**字符串**（`relevant` 的键、`sourceDocs`、`overBudgetDocs`）。
-    #    批211 活体现证过这个坑：真 ES 回 int、标注文件写 str ⇒ `{26} & {"26"} = ∅`，每条 recall 假 0，
-    #    而那会被读成"检索质量差"。归一只在这一处做，⛔ 不许让消费方各自 str()。
+    # 所有文档 ID 统一转成字符串（relevant 的键、sourceDocs、overBudgetDocs）。
+    #    ES 返回的是整数，标注文件里如果保持整数，两边做集合交集时 {26} 与 {"26"} 永不相等，
+    #    recall 会被误算成 0，看起来像检索质量差。归一只在这一处做，消费方不要再各自转。
     id_keys = ("sourceDocs", "overBudgetDocs")
 
     def emit(qtype: str, text: str, relevant: dict[str, int], **extra) -> None:
@@ -362,7 +358,7 @@ def gen_queries(docs: list[Doc], count: int, seed: int) -> list[dict]:
                 attr = rng.choice(leaf_of[leaf].attrs)
                 strong = [d for d in group if attr in d.attrs]
                 if not strong:
-                    continue                      # 这个类目里没人带这个属性 ⇒ 标注会是空的，跳过（不硬凑）
+                    continue                      # 这个类目里没有带该属性的文档，标注会是空的，跳过不硬凑
                 weak = [d for d in group if d not in strong]
                 emit("attr", f"{leaf} {attr}",
                      {**{d.id: 3 for d in _by_sale(strong)}, **{d.id: 1 for d in _by_sale(weak)}},
@@ -370,17 +366,17 @@ def gen_queries(docs: list[Doc], count: int, seed: int) -> list[dict]:
             elif qtype == "paraphrase":
                 d = rng.choice(group)
                 head = d.attrs[0] if d.attrs else ""
-                # 🔴 成员判定 = 「带着 head 这个词」，⛔ 不是「head 恰好在 attrs[0]」：查询文本里出现的就是
-                #    这个词本身，属性排在第 2、3 位的文档同样对题。按位置判会把**检索对了的文档标成无关**
-                #    （量具反过来惩罚正确结果）；截断位一去掉，这条不修就长成新的封顶来源。
+                # 是否算"同词面候选"看的是文档有没有带这个词，而不是它恰好排在属性第几位：
+                #    查询文本里出现的就是这个词本身，属性排在第 2、3 位的文档同样符合题意。
+                #    按位置判定会把检索对了的文档标成无关，反而惩罚正确结果。
                 peers = [x for x in group if x is not d and head and head in x.attrs]
                 emit("paraphrase", f"{_paraphrase(rng, leaf)} {head}".strip(),
                      {d.id: 3, **{x.id: 2 for x in _by_sale(peers)}},
                      sourceDocs=[d.id])
             elif qtype == "typo":
-                # 🔴 只在"标题里真有可改错字"的文档里挑：否则 `_typo` 原样返回，
-                #    这一类就退化成 exact 的副本（判据恒真、没有牙）⇒ 宁缺勿假。
-                #    本类目里没有就**退到全池**挑（1 万条语料上按类目挑只有 80/111 条，样本白丢三成）。
+                # 只在标题里确实有可替换字符的文档中选，否则 _typo 会原样返回，
+                #    这一类就退化成精确标题查询的复制品，测不出任何东西。
+                #    本类目没有可替换的文档时退到全部在线文档里选，避免白白损失样本。
                 cands = [d for d in group if any(ch in TYPO_MAP for ch in d.name)] or \
                         [d for d in pool if any(ch in TYPO_MAP for ch in d.name)]
                 if not cands:
@@ -398,8 +394,8 @@ def gen_queries(docs: list[Doc], count: int, seed: int) -> list[dict]:
                 emit("colloquial", text, {d.id: 3, **{x.id: 2 for x in _by_sale(peers)}},
                      sourceDocs=[d.id], budget=budget)
             elif qtype == "price":
-                # 🔴 阳性对照在这：`over` 是**同品类但超预算**的文档，必须存在（判据④）——
-                #    没有它们，"按预算筛"这条查询就没有判别力，召回全对也可能是运气。
+                # over 是"同品类但超预算"的文档清单，必须存在：没有这些反例，
+                #    "按预算筛选"这条规则就没有可观测性，召回全对也可能只是碰巧。
                 cap = _price(rng, *leaf_of[leaf].price)
                 within = [d for d in group if d.price <= cap]
                 over = [d for d in group if d.price > cap]
@@ -430,22 +426,22 @@ _SQL_COLS = ("id", "brand_id", "product_category_id", "name", "pic", "product_sn
 
 
 def _q(v: object) -> str:
-    """SQL 字符串转义。🔴 只处理单引号与反斜杠 —— 合成语料里没有别的控制字符，
-    ⛔ 不做"通用转义"（那会把口径搞成谁也说不清）。"""
+    """SQL 字符串转义：只处理单引号与反斜杠。
+    合成语料只由本文件生成，不含其他控制字符，因此不做通用转义。"""
     return "'" + str(v).replace("\\", "\\\\").replace("'", "''") + "'"
 
 
 def emit_sql(docs: list[Doc], out_dir: Path) -> tuple[Path, Path]:
-    """产 INSERT 与**回滚** SQL（纸面件，⛔ 本文件不连库、不执行）。"""
+    """生成 INSERT 与回滚 SQL 文件；本文件只写文件，不连接、也不执行数据库操作。"""
     ins = out_dir / "bench_insert.sql"
     rb = out_dir / "bench_rollback.sql"
     with ins.open("w", encoding="utf-8") as f:
         f.write("-- AI 基准语料（合成）。执行权在用户；回滚见 bench_rollback.sql\n")
         f.write("-- 🔴 双守卫标记：id 段位 %d~%d AND product_sn LIKE '%s-%%'\n" % (ID_FLOOR, ID_CEIL, SN_PREFIX))
         for i, d in enumerate(docs):
-            # 🔴 brand_id / product_category_id 写 NULL：合成语料**不指向**真品牌与真类目行
-            #    （指 0 会造出一个库里不存在的 id ⇒ admin 的类目/品牌筛选与 join 会读出怪东西）。
-            #    类目**名**照写（`product_category_name`），那是 AI 商品面真正用到的那一列。
+            # brand_id / product_category_id 写 NULL：合成数据不指向真实品牌与类目行
+            #    （写假 id 会引用库里不存在的记录，admin 的类目/品牌筛选与关联查询会读到异常数据）。
+            #    类目名称照常写入 product_category_name，那是 AI 检索商品面真正使用的列。
             vals = (d.id, "NULL", "NULL", _q(d.name), _q(d.pic), _q(f"{SN_PREFIX}-{d.id}"),
                     d.delete_status, d.publish_status, 0, 0, 1, 0, d.sale,
                     f"{d.price:.2f}", "NULL", _q(d.sub_title), f"{d.price * 1.2:.2f}", d.stock,
@@ -460,7 +456,7 @@ def emit_sql(docs: list[Doc], out_dir: Path) -> tuple[Path, Path]:
 
 
 def es_docs(docs: list[Doc]) -> list[dict]:
-    """ES 文档形状（与 `jobs/embedding_job.py` 落的那几列同名；`vec` 由灌索引那批补）。"""
+    """转成 ES 文档格式，字段名与 jobs/embedding_job.py 写入的一致；vec 向量字段由灌索引的步骤补充。"""
     return [{"id": d.id, "product_id": d.id, "name": d.name, "subTitle": d.sub_title,
              "keywords": d.keywords, "categoryName": d.category_name, "price": d.price,
              "pic": d.pic, "publish_status": d.publish_status, "delete_status": d.delete_status,
@@ -507,8 +503,8 @@ def main(argv: list[str] | None = None) -> int:
         "queriesPerType": per_type,
         "avgRelevantPerQuery": round(sum(len(q["relevant"]) for q in queries) / max(1, len(queries)), 2),
         "priceQueriesWithPositiveControl": sum(1 for q in queries if q.get("overBudgetDocs")),
-        # 🔴 批262：标注池的**逐档尺寸**（取消封顶之后这一栏就是"池子有多大"的一手读数）。
-        #    它决定哪一栏能当 A/B 判据：`recall@10` 的结构上限 = 10/池子，池子几百条时 recall 天然 tiny。
+        # 每类标注集的池子大小（取消封顶后，这一栏就是"候选有多少条"的直接读数）。
+        #    它决定该看哪个指标：recall@10 的结构上限 = 10/池子大小，池子几百条时 recall 必然偏低。
         "labelPoolPerType": {
             t: {"cases": len(v), "avg": round(sum(v) / len(v), 1), "max": max(v),
                 "recallAt10Ceiling": round(sum(min(1.0, 10.0 / s) for s in v) / len(v), 4)}

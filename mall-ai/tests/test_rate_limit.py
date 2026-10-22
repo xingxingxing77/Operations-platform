@@ -1,14 +1,20 @@
-"""批255 · 会员级请求闸的判据（`plan/04` §8 第 13 行那格真欠账）。
+"""会员级限流闸（每会员每分钟请求数上限）的测试。
 
-分工照 `test_insight.py` 那套：单元档量「建不建桶、滚不滚窗口、键是谁」，端点档量「状态码 / 响应头 /
-配额到底被哪一发消耗」。🔴 最关键的是 R2（红的那一发零花费）与 R4（桶按会员不按会话）——
-前者是「闸真的在钱前面」的唯一证据，后者钉的是 `AiTicketService.java:74` 那条一手事实
-（每次发票换新 sessionId ⇒ 会话键等于免费重置配额）。
+分工与 `test_insight.py` 相同：单元档验证"建不建桶、窗口滚不滚动、键是谁"，端点档验证
+"状态码 / 响应头 / 配额被哪一发请求消耗"。最重要的是两条：被拦截的请求零成本，
+以及桶按会员而非按会话计数——后者钉的是 Java 侧 `AiTicketService` 的事实：
+每次换票都生成新的 sessionId，按会话限流等于让人换一次票就重置配额。
 
-变异位（§6 第 2 条）：M1 摘掉 `if not decision.allowed` ⇒ R1/R2/R4/R10 一起红；
-M2 把闸挪到 `ainvoke` 之后 ⇒ R2 红；M3 桶键换成 `grant.session_id` ⇒ R4 红；
-M4 摘掉窗口滚动 ⇒ R5 红；M5 把 0 当"拦光" ⇒ R6 红；M6 把闸挪到票/权限之前 ⇒ R7 红；
-M7 键换成常量 ⇒ R8 红；M8 摘掉 LRU 收敛 ⇒ R9 红；M9 把 429 包成 `200 + code` ⇒ R10 红。
+反向验证对照表（若实现被改成这样，对应断言应当失败）：
+  1. 摘掉 `if not decision.allowed` 判断 ⇒ 拦截与零成本相关断言一起失败；
+  2. 把闸挪到 `ainvoke` 之后 ⇒ "被拦的那发不调模型"失败；
+  3. 桶键换成 `grant.session_id` ⇒ "换票后同会员仍被拦"失败；
+  4. 摘掉窗口滚动 ⇒ "窗口过后配额恢复"失败；
+  5. 把 0 当"全部拦截" ⇒ "0=关闭"失败；
+  6. 把闸挪到票/权限校验之前 ⇒ "坏票不消耗配额"失败；
+  7. 键换成常量（全局单桶）⇒ "各会员独立"失败；
+  8. 摘掉 LRU 收敛 ⇒ "跟踪会员数上限"失败；
+  9. 把 429 包成 `200 + code` ⇒ "真 HTTP 429"失败。
 """
 
 from __future__ import annotations
@@ -47,14 +53,14 @@ def test_limiter_counts_within_window_then_rejects():
 
 
 def test_retry_after_is_always_positive():
-    """`Retry-After` 不许算出 0 或负数 —— 那等于叫客户端立刻重打。"""
+    """`Retry-After` 不许算出 0 或负数——那等于叫客户端立刻重试。"""
     limiter = MemberRateLimiter(max_requests=1, window_seconds=60.0, clock=lambda: 1000.0)
     limiter.try_acquire(7)
     assert limiter.try_acquire(7).retry_after_seconds > 0
 
 
 def test_zero_means_off_and_creates_no_bucket():
-    """M5 的靶：0 = 关闭（不是"拦光"），且关闭时一个桶都不建（匿名洪峰不许能把 Map 填满）。"""
+    """0 表示关闭（不是"全部拦截"），且关闭时一个桶都不建：大量匿名请求不许把 Map 填满。"""
     limiter = MemberRateLimiter(max_requests=0)
     for _ in range(30):
         assert limiter.try_acquire(1).allowed is True
@@ -63,7 +69,7 @@ def test_zero_means_off_and_creates_no_bucket():
 
 
 def test_window_rolls_and_quota_comes_back():
-    """M4 的靶：注入 clock 前进 61 s ⇒ 同一会员重新放行（固定窗口，与 `_roll_day` 同手法）。"""
+    """注入时钟前进 61 秒后，同一会员重新放行（固定窗口，与 `_roll_day` 同一手法）。"""
     now = [1000.0]
     limiter = MemberRateLimiter(max_requests=1, window_seconds=60.0, clock=lambda: now[0])
     limiter.try_acquire(9)
@@ -73,7 +79,7 @@ def test_window_rolls_and_quota_comes_back():
 
 
 def test_buckets_are_per_member_not_one_global():
-    """M7 的靶：会员 1 打满不许连坐会员 2，运营票（负号段）也自成一体。"""
+    """不同会员互不影响：会员 1 打满不许连坐会员 2；运营票（负号段身份）也独立计数。"""
     limiter = MemberRateLimiter(max_requests=1, window_seconds=60.0, clock=lambda: 500.0)
     limiter.try_acquire(1)
     assert limiter.try_acquire(1).allowed is False
@@ -82,7 +88,7 @@ def test_buckets_are_per_member_not_one_global():
 
 
 def test_lru_bound_drops_oldest_bucket():
-    """M8 的靶：`max_tracked` 是真边界，不是注释里写着好看。"""
+    """`max_tracked` 是强制边界，不是注释装饰。"""
     now = [0.0]
     limiter = MemberRateLimiter(max_requests=5, window_seconds=60.0, max_tracked=8,
                                 clock=lambda: now[0])
@@ -105,7 +111,7 @@ def test_decision_is_frozen_and_machine_readable():
 
 
 async def test_chat_stream_returns_real_429_with_42901_and_retry_after(build_app):
-    """M1 + M9 的靶：真 HTTP 429（⛔ 不是 200 + code，D18 保留原生码），码 = 42901。"""
+    """返回真 HTTP 429（不许包成 200 + 业务码），响应体业务码 = 42901。"""
     app = build_app(member_rpm=2)
     for _ in range(2):
         status, _, _ = await open_stream(app)
@@ -118,13 +124,12 @@ async def test_chat_stream_returns_real_429_with_42901_and_retry_after(build_app
 
 
 async def test_limited_turn_costs_zero_llm_calls(build_app, monkeypatch):
-    """M2 的靶（这批最有牙的一条）：被拦的那一发**一次模型都不调**、账上一个字节都不涨。
+    """被限流拦下的那一次请求：一次模型都不调、账上一个字节都不涨。
 
-    🔴 两条形状是修出来的，不是天生对的：
-    ① 计数版 `stream_text` 必须在 `build_app()` **之后**再 patch —— 夹具里的 `install_llm` 也
-       patch 同一个类属性，先 patch 会被它盖掉，于是 `calls` 恒空、这条断言**恒真**
-       （§6.2 抓的就是"摘掉守卫照样绿"）；
-    ② `before` 必须取在**放行那一轮之后** —— 放行轮本来就该记 1 次 chat，取在它前面会把
+    下面两条是调试出来的必要形状，不是天然正确：
+    ① 计数版 `stream_text` 必须在 `build_app()` 之后再替换——夹具里的 `install_llm` 也
+       替换同一个类属性，先替换会被它覆盖，于是 `calls` 恒空、这条断言恒真；
+    ② `before` 必须取在放行那一轮之后——放行轮本来就该记 1 次 chat，取在它前面会把
        正常记账读成"没花钱"。
     """
     app = build_app(member_rpm=1)
@@ -146,7 +151,7 @@ async def test_limited_turn_costs_zero_llm_calls(build_app, monkeypatch):
 
 
 async def test_within_limit_frame_shape_is_unchanged(build_app):
-    """R3 阳性对照：限额内仍是 `delta×N + done` 那套帧序（R1/R2 不是恒真分支）。"""
+    """对照用例：限额内仍是 `delta×N + done` 那套帧序，证明上面两条拦截用例不是恒真分支。"""
     app = build_app(member_rpm=5)
     status, headers, text = await open_stream(app, content="你好呀")
     assert status == 200
@@ -155,7 +160,7 @@ async def test_within_limit_frame_shape_is_unchanged(build_app):
 
 
 async def test_bucket_keys_on_member_across_two_different_tickets(build_app):
-    """M3 的靶：同会员换一张票（新 sessionId）仍被拦 —— 这条钉的是发票就换 session 那个事实。"""
+    """桶按会员计：同会员换一张票（新 sessionId）仍被拦——依赖"换票就换新 session"的实现事实。"""
     app = build_app(member_rpm=1, session_id=SESSION_ID)
     assert (await open_stream(app))[0] == 200
     # 换一票：member 不变、session 变（真环境里 POST /ticket 每次都是这个形状）
@@ -167,7 +172,7 @@ async def test_bucket_keys_on_member_across_two_different_tickets(build_app):
 
 
 async def test_rejected_ticket_and_scope_denied_do_not_consume_quota(build_app):
-    """M6 的靶：闸在票与权限**之后** ⇒ 坏票/缺 scope 都不进桶，配额留给真请求。"""
+    """限流闸位于票与权限校验之后：坏票/缺 scope 都不进桶，配额留给合法请求。"""
     app = build_app(member_rpm=1, valid=False)
     for _ in range(10):
         assert (await open_stream(app))[0] == 401
@@ -194,7 +199,7 @@ async def _post_insight(app, *, ticket: str = GOOD_TICKET) -> int:
 
 
 async def test_insight_shares_the_member_bucket(build_app):
-    """两口径共用一桶：分端点限额会被"换个口打"绕开（钱是同一本账）。"""
+    """两个端点共用同一个桶：按端点分别限额会被"换个端点打"绕开（成本记的是同一本账）。"""
     app = build_app(member_rpm=2, scope=("chat", "search"))
     assert (await open_stream(app))[0] == 200
     assert await _post_insight(app) == 200
@@ -213,14 +218,14 @@ def test_rate_limited_code_does_not_borrow_existing_codes():
 
 
 def test_limiter_defaults_when_keys_absent():
-    """未配也必须有天花板（缺省 20/60）—— 与 `ai_cost_alert_*` 那两枚「0=关闭」的区别就在这格。"""
+    """未配置也必须有天花板（缺省 20/60）；这不同于 `ai_cost_alert_*` 那类"0=关闭"的配置键。"""
     s = parse_config(GOOD_YAML, env=ENV_OK)
     assert s.member_requests_per_minute == 20
     assert s.rate_limit_window_seconds == 60.0
 
 
 def test_limiter_values_come_from_the_data_id():
-    """阳性对照（同 `test_config.py` 那对形状）：配了就必须读到，⛔ 不许恒回默认值。"""
+    """对照用例（与 `test_config.py` 里成对的形状相同）：配置了就必须读到新值，不许恒回默认值。"""
     tuned = GOOD_YAML + """    rate-limit:
       member:
         requests-per-minute: 3

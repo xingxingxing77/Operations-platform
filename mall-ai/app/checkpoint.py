@@ -1,11 +1,10 @@
-"""checkpoint：图状态落盘（批70-3）。
+"""checkpoint：把图状态持久化到本地 SQLite。
 
-🔴 **只用 SQLite（:class:`AsyncSqliteSaver`），禁用 RedisSaver**（仓内 grep 自证）：
-本仓 Sa-Token 的会话态就在那个 Redis 上，把"对话态"与"登录态"塞进同一实例后，
-**一次误 FLUSHDB 会同时杀掉两者**（`Plan-humun.md` §13 末的原话）。
-SQLite 落本机文件，与 Redis 无耦合面。
+刻意只用 SQLite（`AsyncSqliteSaver`），不用 RedisSaver：Sa-Token 的登录会话态就在同一个
+Redis 实例上，把对话态和登录态塞进同一实例，一次误 FLUSHDB 会同时毁掉两者。
+SQLite 落本机文件，与 Redis 没有耦合面。
 
-⚠️ checkpoint 里**不存画像**（§3.4 记忆红线第 4 条）—— State 里就没有画像字段（见 ``app/state.py``）。
+checkpoint 里不存用户画像——MallState 本来就没有画像字段（见 `app/state.py`）。
 """
 
 from __future__ import annotations
@@ -21,7 +20,7 @@ DEFAULT_PATH = ".qoder-tmp/mall-ai-checkpoints.sqlite"
 
 
 def is_redis_backend() -> bool:
-    """判据⑧的机器可读位：本模块的选型断言。"""
+    """存储选型的机器可读标记：测试用它断言 checkpoint 后端不是 Redis（当前实现固定为 SQLite）。"""
     return BACKEND.lower().startswith("redis")
 
 

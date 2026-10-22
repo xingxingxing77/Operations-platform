@@ -1,10 +1,10 @@
-"""判据⑦的机器可读形态：请求内不许现建现关 httpx 客户端。
+"""把一条规则固化成测试：请求处理过程中不许临时创建并关闭 httpx 客户端。
 
-判据原文是「`grep` 自证：全仓无请求内 `async with httpx.AsyncClient()` 现建现关」。
-写成测试而不是只在日志里跑一次 grep，是为了让下一棒改代码时**当场红**。
+规则内容：`app/` 下所有源码都不出现请求内 `async with httpx.AsyncClient()` 现建现关的写法。
+写成测试而不是一次性 grep，是为了以后改代码时当场暴露违规。
 
-🔴 配阳性对照：同一把扫描器必须在 `tests/` 下**能扫到**这个形状（`conftest.open_stream` 就是现成例子），
-否则"app/ 下 0 命中"可能只是扫描器写的谓词永远不匹配。
+配套自检：同一个扫描器必须在 `tests/` 下能扫到这种写法（`conftest.py` 的 `open_stream` 就是例子），
+否则"app/ 下 0 命中"可能只是扫描条件永远不匹配造成的假通过。
 """
 
 from __future__ import annotations

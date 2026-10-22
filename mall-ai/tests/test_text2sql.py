@@ -1,15 +1,15 @@
-"""批76 · A6.1 Text-to-SQL 规划半件的判据。
+"""Text-to-SQL 规划器的测试：模型只产出结构化查询对象，不产出 SQL。
 
-三件事各有一条读数，合起来才是"LLM 只产结构化对象"这条口径：
+覆盖三件事：
 
-1. **形状校验在本地**：畸形对象 ⇒ `stage=shape` 且 **Java 侧零请求**（判据⑥ 的核心 —— 不是
-   "发过去被拒"，是**根本没发**）；
-2. **闸门拒绝要保住原因**：Java 回 `code:500 + rejectedGate` ⇒ 本层要把它透出来，
-   ⛔ 不许拍平成 `code=500`（那与"服务坏了"分不开）；
-3. **视图/列名单与 Java 侧不漂**：`VIEWS` 是提示词副本，本文件把它钉成 14 列。
+1. **形状校验在本地完成**：模型返回畸形对象时，响应是 `stage=shape`，并且**不向 Java 侧发出任何请求**。
+   重点是"根本没发"，而不是"发过去被拒"；
+2. **闸门拒绝要保留原因**：Java 返回 `code:500` 并在 data 里带 `rejectedGate` 时，本层要把它透出来，
+   不能压成 `code=500`（那样和"服务本身故障"分不开）；
+3. **视图与列名单和 Java 侧保持一致**：`VIEWS` 只是提示词里的副本，本用例把它固定为 14 列。
 
-⛔ 不打真模型、不连 Java：`LlmStream.stream_text` 由 conftest 的 `install_llm` 脚本化，
-Java 侧用 `httpx.MockTransport`。
+不打真实模型，也不连 Java：`LlmStream.stream_text` 由 conftest 的 `install_llm` 脚本化，
+Java 侧用 `httpx.MockTransport` 模拟。
 """
 
 from __future__ import annotations
@@ -33,12 +33,12 @@ from app.text2sql import (
 BODY = {"question": "卖得最好的 5 个商品是什么"}
 
 
-# --------------------------------------------------------------------- 纯解析档
+# --------------------------------------------------------------------- 纯解析
 
 
 def test_views_mirror_the_java_whitelist() -> None:
-    # 🔴 漂移哨：这 14 列与 mall-dev 的 AiQueryGate.VIEW_COLUMNS 是两份手抄。
-    #    任何一边改了列，这条必须红 —— 它存在的唯一意义就是逼人两边一起改。
+    # 这 14 列与 mall-admin 侧 AiQueryGate.VIEW_COLUMNS 是各自手抄的两份，会分别漂移。
+    #    本用例的唯一作用就是：任何一边改了列，这里就会失败，逼着两边一起改。
     assert set(VIEWS) == {"v_ai_product_overview", "v_ai_comment_aspect"}
     assert sum(len(c) for c in VIEWS.values()) == 14
     assert VIEWS["v_ai_product_overview"] == (
@@ -61,8 +61,9 @@ def test_parses_fenced_json_and_camel_order_by() -> None:
 
 
 def test_tolerates_brace_preamble_before_the_object() -> None:
-    # 🔴 批185：思考型模型先在推理里出现花括号，再给真正的对象 —— 旧的贪婪 find/rfind 会把两段
-    #     连成一段 ⇒ json.loads 失败。逐候选解析应挑出真对象（前导那个缺 columns/多 sql 会被 shape 校验拒）。
+    # 思考型模型会先在推理内容里出现花括号，之后才给出真正的对象。
+    # 旧的贪婪 find/rfind 会把两段连成一段，导致 json.loads 失败；
+    # 逐候选解析要挑出真正的对象：前导那段缺 columns、多了 sql，会被形状校验拒绝。
     raw = ('参考格式 {"view":"..","sql":".."} 仅示意。\n最终：'
            '{"view":"v_ai_product_overview","columns":["product_id"],"limit":10}')
     got = parse_query_object(raw)
@@ -70,7 +71,7 @@ def test_tolerates_brace_preamble_before_the_object() -> None:
 
 
 def test_tolerates_lone_brace_inside_a_string_value() -> None:
-    # 🔴 批186：like 值里落单的 `{` 不该把括号计数带偏（朴素计数版会一个候选都产不出）
+    # like 的值里出现落单的 `{` 时，不该把括号计数带偏；朴素计数版会一个候选都产不出来。
     raw = ('{"view":"v_ai_product_overview","columns":["product_id"],'
            '"filters":[{"col":"product_name","op":"like","value":"%{华为%"}],"limit":5}')
     got = parse_query_object(raw)
@@ -86,22 +87,23 @@ def test_tolerates_lone_brace_inside_a_string_value() -> None:
     '{"view":"v","columns":["a"],"limit":5,"orderBy":[{"col":"a","dir":"desc; drop"}]}',
     '{"view":"v","columns":["a"],"limit":5,"filters":[{"col":"a","op":"in","value":"1,2"}]}',
     '{"view":"v","columns":["a"],"limit":5,"filters":[{"col":"a","op":"eq","value":[1,2]}]}',
-    '{"view":"v","columns":["a"],"limit":5,"sql":"SELECT * FROM t"}',      # ⛔ 多出来的键一律拒
+    '{"view":"v","columns":["a"],"limit":5,"sql":"SELECT * FROM t"}',      # 多出来的键一律拒绝
 ])
 def test_shape_violations_are_rejected_locally(raw: str) -> None:
     with pytest.raises(QueryShapeInvalid):
         parse_query_object(raw)
 
 
-# --------------------------------------------------------------------- 修复轮档
+# --------------------------------------------------------------------- 修复轮
 
 
 class _ScriptedLlm:
-    """按调用次序喂脚本的替身；每次调用留一份 messages（判"回灌了什么"）与一发 `max_tokens`（判"上限传没传下去"）。
+    """按调用次序回放预设文本的替身。
 
-    脚本用完了就**一直重放最后一发** ⇒ 写 `[(BAD,)]` 就等于"这个人永远修不好"。
-    `finish_reasons`（批314·TB3）逐发设置 `last_finish_reason`（生产 `LlmStream` 的同名属性，plan() 读它分 A/B）；
-    缺省 None = 不设（同"服务端没回收尾块"那一档）。
+    每次调用记录一份 messages（用于检查回灌了什么）和一份 `max_tokens`（用于检查上限有没有真的传下去）。
+    脚本用完后一直重放最后一项，因此写成 `[(BAD,)]` 就等于"这个模型永远修不好"。
+    `finish_reasons` 按次序设置 `last_finish_reason`（与生产 `LlmStream` 的同名属性一致，
+    plan() 读它区分截断与非截断）；不传则保持 None，等同于服务端没返回结束原因。
     """
 
     def __init__(self, scripts: tuple[tuple[str, ...], ...],
@@ -123,9 +125,9 @@ class _ScriptedLlm:
 
 
 class _FaultyLlm:
-    """C 类分流用：按次序**抛**给定异常（末项重放）；该档是 `None` 就改回一段合规 JSON。
+    """接口故障场景用：按次序抛出给定异常（末项重放）；对应位置是 `None` 时改为返回一段合规 JSON。
 
-    抛的必须是**真 openai 异常**（`_is_retryable_api_fault` 按类型族谱判，⛔ 名字像不算）。
+    抛出的必须是真正的 openai 异常类型 —— `_is_retryable_api_fault` 按类型继承关系判断，类名像不算。
     """
 
     def __init__(self, faults: tuple[BaseException | None, ...], success: str | None = None) -> None:
@@ -143,23 +145,23 @@ class _FaultyLlm:
 
 
 def _openai_error(cls: type, status: int):
-    """构造真 openai 状态类异常（429/401 各自成族，见 `_RETRYABLE_API_FAULTS`）。"""
+    """构造真实的 openai 状态码异常；429 与 401 属于不同的可重试族，见 `_RETRYABLE_API_FAULTS`。"""
     import httpx as _httpx
 
     return cls("simulated", response=_httpx.Response(
         status, request=_httpx.Request("POST", "http://example.invalid/v1/chat/completions")), body=None)
 
 
-BAD_OBJECT = '{"view":"v_ai_product_overview"}'          # 缺 columns（判据① 用过的那个形状）
+BAD_OBJECT = '{"view":"v_ai_product_overview"}'          # 缺 columns 的畸形对象
 GOOD_QUERY = ('{"view":"v_ai_product_overview","columns":["product_id","product_name"],'
               '"orderBy":[{"col":"sale","dir":"desc"}],"limit":5}')
 
 
 async def test_shape_failure_gets_one_repair_round_with_the_validator_message():
-    """第一发畸形 ⇒ 把**校验器那句话**和上一次的原输出一起回灌，再发一发就成。
+    """第一次产出畸形对象时，把校验器的报错和上一次的原始输出一起回灌，第二次即可成功。
 
-    🔴 判据的核心不是"它能修好"，而是**回灌的内容**：少带原输出 ⇒ 模型不知道改哪儿；
-    少带校验文案 ⇒ 变成盲重发（等于拿钱买随机性）。
+    重点不是"它能修好"，而是回灌的内容：不带原始输出，模型不知道要改哪里；
+    不带校验报错，就退化成盲目重发。
     """
     llm = _ScriptedLlm([(BAD_OBJECT,), (GOOD_QUERY,)])
     got = await Text2SqlPlanner(llm).plan("卖得最好的 5 个商品是什么")
@@ -174,7 +176,7 @@ async def test_shape_failure_gets_one_repair_round_with_the_validator_message():
 
 
 async def test_repair_round_is_bounded_to_one_extra_call():
-    """⛔ 不许无限修：修不好就是修不好，上限压在一发（脚本恒回同一发畸形）。"""
+    """修复轮不能无限进行：最多补一次，仍不合格就抛出异常（替身始终回放同一个畸形对象）。"""
     llm = _ScriptedLlm([(BAD_OBJECT,)])
     with pytest.raises(QueryShapeInvalid):
         await Text2SqlPlanner(llm).plan("卖得最好的 5 个商品是什么")
@@ -182,32 +184,33 @@ async def test_repair_round_is_bounded_to_one_extra_call():
 
 
 async def test_repair_round_can_be_turned_off():
-    """差量对照：`max_shape_repairs=0` ⇒ 只发一发就抛 ⇒ 证明"2 发"确实是修复轮带来的。"""
+    """把 `max_shape_repairs=0` 关掉修复轮，只请求一次就抛异常，说明第二次请求确实来自修复轮。"""
     llm = _ScriptedLlm([(BAD_OBJECT,), (GOOD_QUERY,)])
     with pytest.raises(QueryShapeInvalid):
         await Text2SqlPlanner(llm, max_shape_repairs=0).plan("卖得最好的 5 个商品是什么")
     assert len(llm.calls) == 1
 
 
-# --------------------------------------------------------------------- 空正文可重试档
+# --------------------------------------------------------------------- 空正文可重试
 
 
 async def test_empty_generation_gets_one_more_shot():
-    """🔴 空正文（模型只出推理、不出可见正文）**再发一发**就能救回来。
+    """模型只输出推理、可见正文为空时，重发一次通常就能拿到结果。
 
-    实测依据（真模型两枪）：1200 档 4/33 = 12%、200k 档 5/32 = 16% 的调用正文为空，
-    **放宽预算治不了**（不是被截断）⇒ 只能重试。这条判据钉"重试真的发生了、且只发两发"。
+    真模型实测：预算 1200 时 4/33 次调用正文为空，预算 200000 时 5/32 次为空；
+    提高预算并不能降低这个比例（不是截断造成的），只能靠重试。
+    本用例检查重试确实发生，且总共只请求两次。
     """
-    llm = _ScriptedLlm([("",), (GOOD_QUERY,)])          # 第一发空正文，第二发合规
+    llm = _ScriptedLlm([("",), (GOOD_QUERY,)])          # 第一次返回空正文，第二次返回合规对象
     got = await Text2SqlPlanner(llm).plan("卖得最好的 5 个商品是什么")
     assert got.view == "v_ai_product_overview"
     assert len(llm.calls) == 2, "空正文应触发一次重试"
-    # ⛔ 空正文不是形状问题 ⇒ **不回灌**（第二发的 messages 与第一发逐字相同）
+    # 空正文不是形状问题，因此重试时不回灌：第二次的 messages 与第一次逐字相同
     assert llm.calls[0] == llm.calls[1], "空正文的重试必须原样重发，⛔ 不追加回灌消息"
 
 
 async def test_always_empty_generation_is_bounded():
-    """阳性对照的反面：**一直空** ⇒ 仍只发两发就抛（⛔ 不许无限重试），且归 **B 档**（非截断空正文）。"""
+    """每次都返回空正文时，仍然只请求两次就抛异常（不无限重试），并归类为非截断的空正文。"""
     from app.text2sql import PlannerUnavailable
 
     llm = _ScriptedLlm([("",)])
@@ -217,17 +220,19 @@ async def test_always_empty_generation_is_bounded():
     assert ei.value.retry_reason == "B-empty", "fr 非 length 的空正文归 B 档（TB3 分流）"
 
 
-# --------------------------------------------------------------------- 预算档（批314·TB2）
+# --------------------------------------------------------------------- 输出 token 上限
 
 
 async def test_default_budget_is_4000_and_is_forwarded_to_the_model():
-    """默认上限 = **4000**（防跑飞那道闸的现值）且**真的被传下去**（`_collect` 的 `max_tokens=self._max_tokens`）。
+    """默认上限是 4000，并且真的传给了模型（`_collect` 用 `max_tokens=self._max_tokens` 发出）。
 
-    为什么要这两条：① 常量 1200 → 200000 → 8000 → 4000 四次改动里，前两次**没有任何判据钉住它** ⇒ 值可以再次静默漂走；
-    ② 「常量对了、但没传下去」是同一类假绿（上限写进常量、发出去的却是空 kwargs = 闸没接上）——
-    TB1 已现证"预算偏小会出 `finish_reason=length` 的空正文"，闸没接上时这条防线无声消失。
-    4000 的来路：TB4 四档对照（1200/4000/8000/12000，预登记 `evals/text2sql_budget_PREREG.md`）——
-    1200 截断率 9.09% 不胜任、4000/8000/12000 截断率全 0 ⇒ 取"最小合规档"。
+    为什么要同时检查这两点：
+    ① 这个常量先后改成过 1200、200000、8000、4000，此前没有任何用例固定它，值可以再次静默漂移；
+    ② "常量正确但没传下去"是同一类假通过——预算写进了常量，发请求时 kwargs 却是空的，等于限制没生效。
+    已实测预算过小会产生 `finish_reason=length` 的空正文，限制没接上时这道防线会无声消失。
+
+    4000 的来历：在 1200/4000/8000/12000 四个取值下对比截断率，1200 的截断率 9.09% 不够用，
+    其余三个取值截断率都是 0，因此选其中最小的 4000。
     """
     from app.text2sql import DEFAULT_MAX_TOKENS
 
@@ -240,17 +245,18 @@ async def test_default_budget_is_4000_and_is_forwarded_to_the_model():
     assert llm2.maxtokens == [1234], "显式传的上限也必须被原样带下去"
 
 
-# --------------------------------------------------------------------- 失败分流档（批314·TB3）
+# --------------------------------------------------------------------- 失败分类与重试
 
 
 async def test_length_truncation_escalates_budget_and_never_echoes():
-    """A 类（`fr=length`）：**加预算**重发，⛔ 不回灌半截 JSON。TB1 现证它有两种形状，这条把两种都钉住：
+    """因 `finish_reason=length` 被截断时，提高预算重发，且不回灌半截 JSON。两种表现都要覆盖：
 
-    ① 正文非空但截断在 JSON 中途（TB1 的 `S4#1`，c=30）⇒ 第二发预算 ×2（8000 → 16000）、messages 逐字不动、拿到对象；
-    ② 正文空 + `ct` 吃满上限（TB1 的 A06/A07）⇒ 同样加预算重发；两次都截断 ⇒ 抛且带 `retry_reason='A-length'`。
+    ① 正文非空但 JSON 只输出了一半：第二次预算翻倍，messages 逐字不变，最终拿到对象；
+    ② 正文为空但 token 用量已经吃满上限：同样提高预算重发；两次都被截断则抛异常，
+       并带上 `retry_reason='A-length'`。
 
-    ⚠️ 期望值从 `DEFAULT_MAX_TOKENS` **推导**（首版写死 8000/16000，TB4 把常量调到 4000 时当场红 ——
-    那条红是"判据里有第二处硬编码"，不是行为回归；常量本身的钉子由预算档那条判据管）。
+    期望值从 `DEFAULT_MAX_TOKENS` 推导而不是写死数字，这样调整常量时不必改用例；
+    常量本身的取值由上面那条默认上限的用例负责。
     """
     from app.text2sql import _RETRY_BUDGET_CEILING, DEFAULT_MAX_TOKENS, PlannerUnavailable
 
@@ -271,10 +277,10 @@ async def test_length_truncation_escalates_budget_and_never_echoes():
 
 
 async def test_api_fault_backs_off_only_for_the_retryable_family(monkeypatch):
-    """C 类：429 这族**有上限退避**（最多补 2 发），401 这族**一发都不重试**。
+    """429 这类限流错误做有上限的退避（最多补发两次），401 这类鉴权错误一次都不重试。
 
-    「429 与 401 不同族」是卡上原文：限流是"过一会儿就好"，鉴权坏了是"每秒重发都拿同一个拒绝"。
-    退避**时长**不是本判据的对象 ⇒ 补丁成 (0,0) 免得白等 1.5 s（调用次数才是对象）。
+    两者不能归为同一类：限流是过一会儿就能成功，鉴权失败则重发多少次拿到的都是同一个拒绝。
+    本用例只关心调用次数，不关心退避时长，因此把延迟改成 (0, 0)，免得白等 1.5 秒。
     """
     import openai
 
@@ -285,18 +291,18 @@ async def test_api_fault_backs_off_only_for_the_retryable_family(monkeypatch):
     rate = _openai_error(openai.RateLimitError, 429)
     auth = _openai_error(openai.AuthenticationError, 401)
 
-    llm = _FaultyLlm((rate, rate, None))                # 429 两发退避后第三发成功（退避真能救回来）
+    llm = _FaultyLlm((rate, rate, None))                # 429 退避两次后第三次成功，说明退避确实能救回来
     got = await Text2SqlPlanner(llm).plan("卖得最好的 5 个商品是什么")
     assert got.limit == 5
     assert len(llm.calls) == 3, "429 ⇒ 1 发 + 2 次退避重发"
 
-    llm2 = _FaultyLlm((rate,))                          # 429 到底 ⇒ 恰 3 发后停
+    llm2 = _FaultyLlm((rate,))                          # 一直返回 429 时，恰好请求三次后停止
     with pytest.raises(PlannerUnavailable) as ei:
         await Text2SqlPlanner(llm2).plan("卖得最好的 5 个商品是什么")
     assert ei.value.retry_reason == "C-api"
     assert len(llm2.calls) == 3, "上限 = 2 次退避，⛔ 不许无限重试"
 
-    llm3 = _FaultyLlm((auth,))                          # 401 ⇒ 不可重试，一发即停
+    llm3 = _FaultyLlm((auth,))                          # 401 属于不可重试的一类，请求一次就停
     with pytest.raises(PlannerUnavailable) as ei3:
         await Text2SqlPlanner(llm3).plan("卖得最好的 5 个商品是什么")
     assert ei3.value.retry_reason == "C-fatal"
@@ -304,9 +310,9 @@ async def test_api_fault_backs_off_only_for_the_retryable_family(monkeypatch):
 
 
 async def test_all_fault_classes_exit_through_the_same_two_doors(monkeypatch):
-    """⛔ 不新增第三种出口：三档故障各自穷尽后抛的都是**恰好** `PlannerUnavailable`（不是新的异常类型）。
+    """三类故障各自重试穷尽后，抛出的都必须恰好是 `PlannerUnavailable`，不能引入新的异常类型。
 
-    另一扇门（`QueryShapeInvalid`）由既有 `test_repair_round_is_bounded_to_one_extra_call` 把着。
+    形状不合格走的是另一个异常 `QueryShapeInvalid`，由 `test_repair_round_is_bounded_to_one_extra_call` 覆盖。
     """
     import openai
 
@@ -324,11 +330,11 @@ async def test_all_fault_classes_exit_through_the_same_two_doors(monkeypatch):
         assert ei.value.retry_reason in {"A-length", "B-empty", "C-api"}, f"{tag} 档没带分流档"
 
 
-# --------------------------------------------------------------------- 端点档
+# --------------------------------------------------------------------- HTTP 端点
 
 
 def _install(app: object, *, admin_handler, pieces: tuple[str, ...] = ()) -> list:
-    """把 http / java / text2sql 三处装成与 lifespan 同形；返回**请求记录表**（判"有没有发往 Java"）。"""
+    """按 lifespan 的结构装配 http / java / text2sql 三处依赖，并返回请求记录，用于检查请求有没有真的发往 Java。"""
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -377,23 +383,23 @@ async def test_happy_path_returns_rows_and_reaches_java(build_app) -> None:
     assert data["rows"] == rows and data["rowCount"] == 1
     assert data["query"]["orderBy"] == [{"col": "sale", "dir": "desc"}]
     assert len(seen) == 1 and str(seen[0].url) == "http://admin.invalid/internal/ai/query"
-    # 真发了 /internal/ai/query ⇒ 必须带内部凭据头（不然 Java 侧会 401）
+    # 请求确实发到了 /internal/ai/query，那就必须带内部令牌请求头，否则 Java 侧会返回 401
     assert seen[0].headers.get("X-Mall-Internal-Token") == app.state.settings.internal_token
     assert "x-ai-fallback" not in headers
 
 
 async def test_malformed_first_shot_is_repaired_before_java_sees_anything(build_app) -> None:
-    """端到端：第一发畸形、第二发合规 ⇒ 回 `ok=True`，且 Java 侧**只看到那个合规对象**。
+    """端到端：第一次产出畸形对象、第二次合规时返回 `ok=True`，且 Java 侧只收到那个合规对象。
 
-    🔴 与 `test_malformed_object_never_reaches_java` 是一对：那条钉「畸形的不发」，
-    这条钉「修完再发、且发出去的**不是**畸形那一个」—— 修复轮不许把不合格的对象漏出去。
+    与 `test_malformed_object_never_reaches_java` 成对：那条检查畸形对象不发出，
+    这条检查修复之后才发出，而且发出去的不是畸形的第一个。
     """
     app = build_app()
     rows = [{"product_id": 26, "product_name": "Redmi K50"}]
     seen = _install(app, admin_handler=lambda req: httpx.Response(
         200, json={"code": 200, "message": "success", "data": {"rows": rows, "rowCount": 1}}))
     llm = _ScriptedLlm([(BAD_OBJECT,), (GOOD_QUERY,)])
-    app.state.text2sql = Text2SqlPlanner(llm)      # ⛔ 必须在 `_install` 之后覆盖（它装的是夹具那枚）
+    app.state.text2sql = Text2SqlPlanner(llm)      # 必须在 `_install` 之后覆盖，它装的是夹具自带的规划器
 
     status, _, data = await _post(app, token=app.state.settings.internal_token)
 
@@ -404,7 +410,7 @@ async def test_malformed_first_shot_is_repaired_before_java_sees_anything(build_
 
 
 async def test_malformed_object_never_reaches_java(build_app) -> None:
-    # 🔴 判据⑥ 的核心：模型产了个缺 columns 的对象 ⇒ 本地拦下，Java 侧**一个请求都没有**
+    # 模型产出缺 columns 的对象时在本地拦下，Java 侧不应收到任何请求
     app = build_app(pieces=('{"view":"v_ai_product_overview"}',))
     seen = _install(app, admin_handler=lambda req: httpx.Response(
         200, json={"code": 200, "message": "success", "data": {"rows": [], "rowCount": 0}}))
@@ -417,7 +423,7 @@ async def test_malformed_object_never_reaches_java(build_app) -> None:
 
 
 async def test_gate_rejection_keeps_rejected_gate(build_app) -> None:
-    # Java 侧闸门③拒：code=500 但 data 里带着 rejectedGate/reason —— 本层必须透出来
+    # Java 侧查询闸门拒绝时返回 code=500，data 里带 rejectedGate 和 reason，本层必须原样透出
     app = build_app(pieces=(GOOD_QUERY,))
     _install(app, admin_handler=lambda req: httpx.Response(200, json={
         "code": 500, "message": "AI 查询被闸门拒绝",
@@ -446,7 +452,7 @@ async def test_planner_unavailable_degrades_without_calling_java(build_app) -> N
 async def test_admin_channel_not_configured_is_channel_stage(build_app) -> None:
     app = build_app(pieces=(GOOD_QUERY,))
     seen = _install(app, admin_handler=lambda req: httpx.Response(200, json={"code": 200, "data": {}}))
-    # 把 admin 基址摘掉 ⇒ 通道级降级（与 _get 的 base-url 分支同档）
+    # 去掉 admin 基址后走通道级降级，与 JavaClient 里 base-url 缺失的分支一致
     app.state.java = JavaClient(app.state.http, "http://portal.invalid", None,
                                 internal_token=app.state.settings.internal_token)
 

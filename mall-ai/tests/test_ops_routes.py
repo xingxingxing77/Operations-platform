@@ -1,17 +1,16 @@
 # -*- coding: utf-8 -*-
-"""MO-M7c 判据：mall-ai 侧的 MallOps 网关入口（卡 M7 白名单两件；04 §C0/§C1）。
+"""mall-ai 侧运维诊断网关入口的单元测试，覆盖两个端点：
 
-两件被测行为面：
-- `POST /ops/diagnose`：服务间触发口——内网令牌 fail-closed（形制照既有 internal 口）。
-- `GET /ops/diagnosis/{runId}/events`：SSE 事件流——票据校验走既有 `resolve_ticket`；
-  事件从 `ops_diagnosis_event`（03 §3.8）读发；`Last-Event-ID` = seq 断线重放；
-  帧带 `id:{seq}`（浏览器据此自动带 Last-Event-ID 重连）。
+- `POST /ops/diagnose`：服务间触发入口，用内部令牌校验，校验失败即拒绝（fail-closed，与既有 internal 接口同一做法）。
+- `GET /ops/diagnosis/{runId}/events`：SSE 事件流——票据校验复用 `resolve_ticket`；
+  事件从 `ops_diagnosis_event` 表读取；请求头 `Last-Event-ID` 是 seq 游标，断线后只重放游标之后的事件；
+  每帧带 `id:{seq}`，浏览器据此在重连时自动携带 Last-Event-ID。
 
-零服务：事件源与触发派发都用注入的假件（`app.state.ops_events_source` /
-`app.state.ops_diagnose_dispatch`），不连 DB；票走 conftest 的 MockTransport（扮 portal）。
+测试不连数据库：事件源与触发派发都使用注入的假件（`app.state.ops_events_source` /
+`app.state.ops_diagnose_dispatch`）；票据校验走 conftest 的 MockTransport（模拟 portal 响应）。
 
-🔴 一次性/60s/二次连接拒绝的判据**不在这里**——卡 M7 步骤 4 明写归前端 `ops-sse.spec.ts`
-（mall-ai 侧只做有效性校验，票形制复用 AI ticket，见 04 §A3/§6）。
+票据一次性、60 秒有效期、二次连接拒绝等校验不在本文件：那些属于前端 `ops-sse.spec.ts` 的测试范围
+（mall-ai 侧只做有效性校验，票据复用 AI ticket 机制）。
 """
 
 from __future__ import annotations
@@ -26,12 +25,12 @@ from app.ops_events import EVENT_TYPES
 from conftest import GOOD_TICKET, INTERNAL_TOKEN
 
 RUN_ID = 123
-# 04 §C1 v1.2 词表里必在的几类（多 Agent 增补 + 既有九类抽样）
+# 运维事件词表中必须存在的类型（含多 Agent 事件与基础事件）；须与 ops_events.EVENT_TYPES 保持一致
 C1_VOCABULARY = ("run_queued", "agent.started", "agent.handoff", "tool.completed",
                  "evidence.added", "agent.message", "agent.completed", "agent.failed",
                  "run_cancelled", "diagnosis_completed")
 
-# 一批最小事件（终态 diagnosis_completed 收尾）
+# 一批最小事件（以终态事件 diagnosis_completed 收尾）
 EVENTS = [
     {"run_id": RUN_ID, "seq": 1, "event_type": "run_queued", "agent_id": None, "task_id": None,
      "payload": {"runId": RUN_ID}},
@@ -47,7 +46,7 @@ EVENTS = [
 
 
 def _fake_source(rows, *, calls=None):
-    """事件源假件：形状 = 生产件的 `fetch(run_id, since_seq) -> list[dict]`。"""
+    """事件源的模拟实现，签名与生产实现一致：`fetch(run_id, since_seq) -> list[dict]`。"""
 
     def fetch(run_id: int, since_seq: int) -> list[dict]:
         if calls is not None:
@@ -90,7 +89,7 @@ async def _trigger(app, *, token=INTERNAL_TOKEN, payload=None):
 
 
 # ---------------------------------------------------------------------------
-# 1. 事件词表对齐（04 §C1 v1.2 ↔ ops_events.EVENT_TYPES）
+# 1. 事件词表对齐（C1_VOCABULARY ↔ ops_events.EVENT_TYPES）
 # ---------------------------------------------------------------------------
 
 def test_terminal_events_are_a_subset_of_the_C1_vocabulary():
@@ -122,7 +121,7 @@ async def test_sse_with_invalid_ticket_is_rejected(build_app):
 
 
 async def test_sse_with_valid_ticket_streams_the_frames(build_app):
-    """阳性对照：有效票 + 事件表有行 ⇒ 200/SSE 头 + 逐帧（含 id/event/data 三行）。"""
+    """正常路径对照：有效票 + 事件表有数据 ⇒ 200、SSE 响应头、逐帧输出（每帧含 id/event/data 三行）。"""
     app = build_app()
     _install(app, EVENTS)
     status, headers, body = await _sse(app, RUN_ID)
@@ -160,7 +159,7 @@ async def test_missing_last_event_id_replays_from_the_beginning(build_app):
 
 
 async def test_stream_closes_on_terminal_event_without_extra_polls(build_app):
-    """终态事件到达即关流（⛔ 不无限 poll）：游标 2 ⇒ 首帧就是诊断定稿 ⇒ 只取一次。"""
+    """终态事件到达即关流，不做无限轮询：游标 2 时首帧就是诊断定稿事件 ⇒ 事件源只被调用一次。"""
     app = build_app()
     calls: list = []
     _install(app, EVENTS, calls=calls)
@@ -173,11 +172,11 @@ async def test_stream_closes_on_terminal_event_without_extra_polls(build_app):
 # ---------------------------------------------------------------------------
 
 async def test_ticket_value_never_enters_the_application_logs(build_app, caplog):
-    """🔴 判据只钉**本应用**（logger 名以 `mall-ai` 开头）的日志。
+    """本测试只检查 mall-ai 应用自身（logger 名以 `mall-ai` 开头）的日志。
 
-    ⛔ 不扫 httpx/uvicorn 的访问日志：本判据走 in-process ASGITransport，httpx 客户端自身会把
-    请求 URL（含 `?ticket=`）按 INFO 打一行 —— 那是**测试工装**的行，不是服务端访问日志；
-    真正的「网关/反代访问日志排除票据参数」是部署面配置（04 §C1 的红线，前端 `.spec.ts` 另有判据）。
+    不扫描 httpx/uvicorn 的访问日志：本测试走 in-process ASGITransport，httpx 客户端自身会把
+    请求 URL（含 `?ticket=`）按 INFO 打一行——那是测试工装的输出，不是服务端日志。
+    "网关/反代访问日志排除票据参数"属于部署侧配置，另有前端 `.spec.ts` 测试覆盖。
     """
     sentinel = "OPS-TICKET-SENTINEL-4271"
     app = build_app()          # portal 假件对任意非空票都判有效
@@ -209,7 +208,7 @@ async def test_trigger_with_wrong_internal_token_is_rejected(build_app):
 
 
 async def test_trigger_with_correct_token_is_accepted(build_app):
-    """阳性对照：正确内网令牌 ⇒ 202 受理 + 回显 run_id。"""
+    """正常路径对照：正确的内部令牌 ⇒ 202 受理，响应回显 run_id。"""
     app = build_app()
     _install(app, EVENTS)
     status, body = await _trigger(app)
@@ -218,7 +217,7 @@ async def test_trigger_with_correct_token_is_accepted(build_app):
 
 
 async def test_trigger_dispatches_through_the_injected_hook(build_app):
-    """派发挂点被调用（拿真 run_id）；⛔ 端点不自己 import jobs（P2 降级由 CLI 拉起）。"""
+    """验证派发挂点被调用且拿到真实 run_id；端点代码不直接 import jobs，降级执行由 CLI 侧负责拉起。"""
     seen: list = []
 
     def dispatch(run_id: int) -> dict:

@@ -1,26 +1,26 @@
-"""批207 · 收敛工具：问题账本 → golden_set **草案**（自进化闭环的"账变回归集"那一环）。
+"""把问题账本（JSONL）收集成 golden_set 测试用例草案的离线工具。
 
-用法（仓根 mall-ai 下）::
+用法（在仓根 mall-ai 下执行）::
 
     .venv/Scripts/python.exe -m jobs.harvest_cases              # 默认路径
     .venv/Scripts/python.exe -m jobs.harvest_cases --min-times 2 --out evals/harvested_draft.json
 
-规则四条（每条都有判据，见 `tests/test_harvest.py`）：
+四条规则（每条都有对应测试，见 `tests/test_harvest.py`）：
 
-1. **只收没收过的**：账本行带 `harvested` 位，收过的不再重复出草案；收完**整份回写**账本
-   （`ProblemLedger.save`，临时文件+替换）。
-2. **⛔ 草案不进 golden_set.json**：产出缺省落在**账本同目录**（`data/harvested_draft.json`；要落 `evals/` 得显式 `--out`），
-   `expect` 一律 `null` —— 期望值必须**人审补写**（哪一问该路由到哪、该答什么，是口径决定，不是工具猜的）。
-   这与 golden_set 自己那条 note 同族：⛔ 不许把缺口当"期望"读。
-3. **分桶限量**：按 `(kind, intent_rule)` 分桶，每桶最多 3 条样例（带源 traceId 清单），
-   防一次故障风暴把草案撑成另一本流水账。
-4. 🔴 **草案是合并不是覆盖**（批211 现证的缺陷：旧版每轮整份重写 ⇒ 上一轮立案、**尚未人审**的条目被抹掉）：
-   读旧草案 ⇒ 按 `sig`（`kind|rule|首条 traceId`）去重合并 ⇒ 新案**续号追加**；
-   旧草案读不出（坏 JSON / 缺 `cases`）⇒ **中止并回 2**，⛔ 不许在人审文件损坏时把它盖掉。
+1. **只收未收集过的**：账本行带 `harvested` 标记位，收过的不再重复出草案；收集完成后整份回写账本
+   （`ProblemLedger.save`，临时文件 + 原子替换）。
+2. **草案不会自动进 golden_set.json**：默认输出到账本同目录（`data/harvested_draft.json`；
+   要写到 `evals/` 必须显式传 `--out`）。`expect` 一律为 `null`——期望值（该路由到哪、该答什么）
+   必须由人工审定后补写，工具不做猜测；带 knownGap 语义的条目不能当"期望"读。
+3. **按桶限量**：按 `(kind, intent_rule)` 分桶，每桶最多 3 条样例（附来源 traceId 清单），
+   避免一次故障高峰把草案撑成流水账。
+4. **与旧草案合并不是覆盖**：读取旧草案 ⇒ 按 `sig`（`kind|rule|首条 traceId`）去重后追加新条目、
+   id 续号；此前每轮整份重写会抹掉上一轮生成、尚未人审的条目。
+   旧草案读不出（JSON 损坏 / 缺 `cases` 数组）⇒ 中止并返回 2，不允许覆盖可能含人工内容的人审文件。
 
-退出码：0 = 跑通（含零案例）；2 = 账本读不出等工具级失败。🔴 控制台是 GBK —— `main()` 第一行
-就 `reconfigure(errors="replace")`（批204 现证：摘要里的 `⇒` 能让**跑通的两段**退出码变 1，
-自动化只看退出码就被误红）。
+退出码：0 = 成功（包括零案例）；2 = 账本读不出等工具级失败。
+注意 Windows 控制台默认 GBK 编码，打印可能让已成功的运行在退出码上失真，
+所以 `main()` 开头先 `reconfigure(errors="replace")`。
 """
 
 from __future__ import annotations
@@ -32,11 +32,11 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # 仓根入 path（直接跑本文件也能 import app.*）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # 把仓根加入 sys.path，直接运行本文件也能 import app.*
 
 from app.problem_ledger import CONTENT_CHARS, KINDS, PROBLEMS  # noqa: E402
 
-#: 参与收敛的失败类型（全集；加了新 kind 不用改这里 —— 收敛面就是"所有问题"）
+#: 参与收集的失败类型（收录全部 KINDS；以后新增 kind 自动进入收集范围，不用改这里）
 HARVESTABLE_KINDS: frozenset[str] = frozenset(KINDS)
 
 #: 每个桶最多带几条样例进草案
@@ -75,7 +75,7 @@ def harvest(rows: list[dict], *, min_times: int = 1) -> tuple[list[dict], list[d
             "check": "intent",
             "sig": f"{kind}|{rule}|{traces[0] if traces else ''}",
             "text": str(sample.get("content") or "")[:CONTENT_CHARS] or None,
-            "expect": None,                      # ⛔ 人审补写，工具不猜
+            "expect": None,                      # 期望值留空，由人工审定后补写，工具不猜
             "note": (f"kind={kind} rule={rule} 出现 {len(group)} 次；"
                      f"finishReason={group[0].get('finishReason') or '-'}；"
                      f"样例 traceId={traces}；error={str(group[0].get('error') or '-')[:120]}"),
@@ -85,11 +85,12 @@ def harvest(rows: list[dict], *, min_times: int = 1) -> tuple[list[dict], list[d
 
 
 def merge_cases(existing: list[dict], fresh: list[dict], *, today: str | None = None) -> list[dict]:
-    """🔴 合并而不是覆盖（批211 现证的缺陷 #3：旧版每轮整份重写草案 ⇒ 上一轮立案、尚未人审的条目被抹掉）。
+    """把新草案与已有草案合并，而不是整份覆盖。
 
-    - 已存在的条目**逐字保留**（人已补写的 `expect` 永远不被工具改回去）；
-    - 新案按 `sig` 去重后**追加**，id **续号**（接着现存今天那批的最大序号往后编，⛔ 不复用 ⇒ 不与旧案撞号）；
-    - 没带 `sig` 的历史条目按 `id` 兜底去重。
+    此前每轮整份重写，会把上一轮生成、尚未人工审核的条目抹掉。规则：
+    - 已存在的条目逐字保留（人工补写的 `expect` 不会被工具改回去）；
+    - 新条目按 `sig` 去重后追加，id 续号：接现存当天批次里最大序号往后编，不复用，避免和旧条目撞号；
+    - 没有 `sig` 的历史条目退化为按 `id` 去重。
     """
     out = [dict(c) for c in existing]
     seen_sig = {c.get("sig") for c in out if c.get("sig")}
@@ -115,7 +116,7 @@ def merge_cases(existing: list[dict], fresh: list[dict], *, today: str | None = 
 
 
 def _mark_collected(rows: list[dict], collected: list[dict]) -> list[dict]:
-    """按**对象身份**标记本次收掉的行（id() 比 traceId 稳：同一 traceId 理论上只有一行，但不赌）。"""
+    """按对象身份（id()）标记本次收集的行。理论上同一 traceId 只有一行，但不依赖这个假设，用身份更稳。"""
     collected_ids = {id(r) for r in collected}
     out = []
     for row in rows:
@@ -129,7 +130,7 @@ def _mark_collected(rows: list[dict], collected: list[dict]) -> list[dict]:
 
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="replace")   # 批204：GBK 控制台不许让退出码误红
+        sys.stdout.reconfigure(errors="replace")   # Windows GBK 控制台：不可编码字符不应影响退出码
         sys.stderr.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(description="问题账本 → golden_set 草案")
     ap.add_argument("--ledger", default=str(PROBLEMS.path), help="问题账本 JSONL 路径")
@@ -144,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
 
     out_path = Path(args.out) if args.out else PROBLEMS.path.parent / "harvested_draft.json"
 
-    # 🔴 读旧草案 ⇒ 合并（批211 缺陷 #3 的修法）。读不出**就中止**，⛔ 不许把人审文件当成"没有"再整份盖掉。
+    # 先读旧草案再合并。读不出时直接中止，不能把损坏的人审文件当成"没有"然后整份覆盖。
     prior_cases: list[dict] = []
     if out_path.exists():
         try:

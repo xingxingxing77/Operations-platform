@@ -1,12 +1,11 @@
-"""配置装载判据（批66-4 的判据⑦：三键缺一 ⇒ fail-loud 起不来；本文件只测 `parse_config` 这一层）。
+"""配置装载的单元测试：必填配置键缺失时 `parse_config` 必须报错并点名缺哪一把；本文件只测解析层。
 
-纯函数、零网络、零凭据：真进程读数（起服务、读 Nacos、`mall-ai 就绪 {apiKeyLength: 54}`）走
-验证单的 E 档，不在这份单测里冒充。
+纯函数测试，不依赖网络与真实凭据；进程级读数（启动服务、连 Nacos、就绪日志）不在本文件覆盖范围。
 
-🔴 批236 · T-46 改了取值的**来源**（不是改了「缺就起不来」这条性质）：
-`mall.ai.llm.api-key` / `mall.ai.internal.token` / `mall.ai.langfuse.secret-key` / `mall.ai.ticket.secret`（续推轮第四把）
-的值不再进 dataId，改环境变量注入（`ENV_KEY_SOURCE`）；dataId 里**还带着**这些键 ⇒ 也拒绝启动（防有人把明文发回去）。
-前两项必填，后两项是「缺 = 能力/观测降级，不是起不来」——通道换了、性质没换，两条各有判据。
+凭据类配置键 `mall.ai.llm.api-key` / `mall.ai.internal.token` / `mall.ai.langfuse.secret-key` /
+`mall.ai.ticket.secret` 的值不再写入 Nacos dataId，改为环境变量注入（`ENV_KEY_SOURCE`）；
+dataId 里若仍带有这些键则拒绝启动，防止有人把明文密钥发回配置中心。
+前两项必填、缺一即起不来；后两项缺失只是对应能力/观测降级、不阻止启动 —— 来源换了，性质没换。
 """
 
 from __future__ import annotations
@@ -25,7 +24,7 @@ mall:
       base-url: http://127.0.0.1:8085
 """
 
-# 批236：两把必填凭据的环境变量注入形态（测试用假值；⛔ 真值不许进这份文件）
+# 两把必填凭据的环境变量注入形态（测试用假值，真实值不得出现在这份文件里）
 ENV_OK = {"MALL_AI_LLM_API_KEY": "k", "MALL_AI_INTERNAL_TOKEN": "t"}
 
 
@@ -38,7 +37,7 @@ def test_complete_config_parses():
 
 
 def test_missing_dataid_key_fails_loud_and_names_it():
-    """判据⑦的 dataId 半边：缺键不许给默认值，要炸，且要点名缺的是哪把键。"""
+    """dataId 侧：缺必填配置键不给默认值，直接报错并点名缺的是哪把键。"""
     broken = GOOD.replace("      base-url: https://api.stepfun.com/v1\n", "")
     with pytest.raises(ConfigError) as e:
         parse_config(broken, env=ENV_OK)
@@ -46,7 +45,7 @@ def test_missing_dataid_key_fails_loud_and_names_it():
 
 
 def test_missing_env_key_fails_loud_and_names_it():
-    """判据⑦的 env 半边（批236 新增）：环境变量缺一把 ⇒ 炸，且同时点名 env 变量名与它对应的配置键。"""
+    """环境变量侧：缺一把环境变量即报错，同时点名环境变量名与它对应的配置键。"""
     with pytest.raises(ConfigError) as e:
         parse_config(GOOD, env={"MALL_AI_INTERNAL_TOKEN": "t"})
     msg = str(e.value)
@@ -70,16 +69,16 @@ def test_blank_env_value_counts_as_missing():
     ("mall.ai.ticket.secret", GOOD + "    ticket:\n      secret: leaked\n"),
 ])
 def test_dataid_still_carrying_a_secret_key_is_rejected(dotted, dataid_text):
-    """批236 的牙：这些键的值只许待在环境变量里。dataId 里出现即拒绝 —— ⛔ 不许「悄悄忽略多出来的键」，
-    那会让一次误发明文变成一次无人察觉的回归。"""
+    """这些凭据键的值只允许来自环境变量，dataId 里出现即拒绝 —— 不允许悄悄忽略多余的密钥键，
+    否则一次误发明文会变成无人察觉的回归。"""
     with pytest.raises(ConfigError) as e:
         parse_config(dataid_text, env=ENV_OK)
     assert dotted in str(e.value)
 
 
 def test_ticket_secret_channel_changed_but_not_its_nature():
-    """续推轮那一把（第四把环境变量）的两向：env 给了 ⇒ `ticketSecretSet=Y`；env 不给 ⇒ **服务照常解析成功**、
-    只是标 N（批70 的降级路「票回源问 Java」不许被改成启动失败 —— 换的是通道不是性质）。"""
+    """`MALL_AI_TICKET_SECRET` 的两个方向：给了 ⇒ `ticketSecretSet=Y`；不给 ⇒ 解析照常成功、只是标 N。
+    票校验的降级路径（回源询问 Java 侧）不允许被改成启动失败 —— 换的是注入来源，不是性质。"""
     s_on = parse_config(GOOD, env=dict(ENV_OK, MALL_AI_TICKET_SECRET="s" * 32))
     assert s_on.ticket_secret == "s" * 32 and s_on.fingerprint()["ticketSecretSet"] == "Y"
     s_off = parse_config(GOOD, env=ENV_OK)
@@ -87,8 +86,8 @@ def test_ticket_secret_channel_changed_but_not_its_nature():
 
 
 def test_langfuse_secret_missing_only_closes_observation_plane():
-    """批132 乙案那格不许回归：langfuse 三键不齐 ⇒ 观测面关闭、服务照常起。
-    阳性对照在下面这条（三键齐 ⇒ KeysSet=Y）。"""
+    """langfuse 三键不齐 ⇒ 观测面关闭、服务照常启动，这一行为不允许回归。
+    对照用例见下一条（三键齐全 ⇒ KeysSet=Y）。"""
     s = parse_config(GOOD + "    langfuse:\n      host: http://127.0.0.1:3000\n      public-key: pk-lf-1\n",
                      env=ENV_OK)
     assert s.langfuse_secret_key is None
@@ -96,12 +95,12 @@ def test_langfuse_secret_missing_only_closes_observation_plane():
 
 
 def test_langfuse_three_sources_together_set_keys_flag():
-    """阳性对照：host+public-key 来自 dataId、secret-key 来自 env ⇒ 三键齐才 Y。"""
+    """对照用例：host+public-key 来自 dataId、secret-key 来自环境变量，三键齐全才置 Y。"""
     s = parse_config(GOOD + "    langfuse:\n      host: http://127.0.0.1:3000\n      public-key: pk-lf-1\n",
                      env=dict(ENV_OK, MALL_AI_LANGFUSE_SECRET_KEY="sk-lf-1"))
     assert s.langfuse_secret_key == "sk-lf-1"
     assert s.fingerprint()["langfuseKeysSet"] == "Y"
-    # fingerprint 只报长度不报值（批233 遮 member_username 同族纪律）
+    # fingerprint 只报告密钥长度、不报告明文值
     assert s.fingerprint()["apiKeyLength"] == "1"
 
 
@@ -113,20 +112,20 @@ def test_non_yaml_fails_loud_without_leaking_content():
     assert "broken" not in str(e.value) or "mall" not in str(e.value).split("YAML")[0]
 
 
-# ---------- 精排候选池缺省（A2.2 L1：批72-补4 曾 20 → 10 换延迟；批271 按 999 条标注集读数收回 20）----------
+# ---------- 精排候选池默认值（曾为换取延迟把 20 调成 10，后依据 999 条标注集的实测读数改回 20）----------
 
 def test_rerank_candidates_default_is_twenty():
-    """缺省必须是 20（沿革：卡面 100 → 20 → 10 → 20）。这不是"顺手改的数"：
-    批72-补4 的 20 → 10 是拿召回宽度换延迟；批271 第一次量出那条取舍的代价 = pool 10 → 20 后
-    `longtail` nDCG 相对 +42.10% → **+65.78%**、`precision@10` +2.28%、护栏最差 -0.21%
-    （同一份 999 条标注集，见 `docs/testing.md` §90 与 `.qoder-tmp/b271-full.json`）。"""
+    """默认值必须是 20（历史演变：100 → 20 → 10 → 20）。这不是随手定的数：
+    20 → 10 是拿召回宽度换延迟；实测把候选池从 10 恢复到 20 后，
+    同一份 999 条标注集上 `longtail` nDCG 的相对提升从 +42.10% 变为 +65.78%，
+    `precision@10` +2.28%，最差护栏 -0.21%。"""
     s = parse_config(GOOD, env=ENV_OK)
     assert s.rerank_candidates == 20
     assert s.fingerprint()['rerankCandidates'] == '20'
 
 
 def test_rerank_candidates_read_from_config_not_hardcoded():
-    """阳性对照：配了就得用配的。缺了这条，上面那条对"缺省"的断言可能是恒真的假读数。"""
+    """对照用例：配置了就必须生效。缺了这条，上面那条对默认值的断言可能恒真、失去意义。"""
     s = parse_config(GOOD + "    rerank:\n      candidates: 30\n", env=ENV_OK)
     assert s.rerank_candidates == 30
     assert s.fingerprint()['rerankCandidates'] == '30'
@@ -175,10 +174,10 @@ def test_lexicon_wrong_shape_is_config_error():
 """, env=ENV_OK)
 
 
-# ---------- M7 成本告警线两键（批249：装载点补齐 —— 此前字段/指纹/configure 都在，唯独 parse 没接） ----------
+# ---------- 成本告警线两键（此前字段/指纹/configure 都在，唯独解析装载没接上，现已补齐） ----------
 
 def test_cost_alert_defaults_are_off():
-    """缺省必须是 0（0 = 关闭；⛔ 不因没配就报，也不因没配就起不来）。"""
+    """默认值必须是 0（0 = 关闭）：未配置时不告警，也不阻止启动。"""
     s = parse_config(GOOD, env=ENV_OK)
     assert s.ai_cost_alert_total_tokens == 0
     assert s.ai_cost_alert_calls_per_capability == 0
@@ -187,7 +186,7 @@ def test_cost_alert_defaults_are_off():
 
 
 def test_cost_alert_read_from_config_not_hardcoded():
-    """阳性对照：配了就得用配的（缺这条，上面那条"缺省 0"可能是恒真的假读数）。"""
+    """对照用例：配置了就必须生效（缺这条，上面那条"默认 0"的断言可能恒真、失去意义）。"""
     s = parse_config(GOOD + "    cost-alert-total-tokens: 300000\n    cost-alert-calls-per-capability: 12\n",
                      env=ENV_OK)
     assert s.ai_cost_alert_total_tokens == 300000

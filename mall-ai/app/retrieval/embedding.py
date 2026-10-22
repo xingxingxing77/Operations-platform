@@ -1,8 +1,9 @@
-"""本地 embedding（A2.1 前置 · 🔴 只用本机 bge-m3，云端那把 embedding 用户明令不用）。
+"""本地 embedding：只调用本机 Ollama 的 bge-m3，不使用云端 embedding 服务（用户明确要求）。
 
-单条端点是 Ollama 的 `/api/embeddings`（实测 `bge-m3:latest` 出 **1024 维**，与 §6.5 定的 `dims=1024` 对得上）；
-批量档是 `/api/embed`（`input` 传数组，批252 实测 bs=64 比逐条快 **8~9.5 倍**，批268 落码进对齐作业）。
-httpx 客户端**由调用方注入**（判据⑦：请求内不现建现关）。
+单条端点是 Ollama 的 `/api/embeddings`，实测 `bge-m3:latest` 输出 1024 维，
+与 ES 索引声明的向量维度一致。批量端点是 `/api/embed`（`input` 传数组），
+实测 64 条一批比逐条快约 8~9.5 倍，向量对齐作业走批量端点。
+httpx 客户端由调用方注入，不在请求路径内临时创建和关闭。
 """
 
 from __future__ import annotations
@@ -12,8 +13,8 @@ from typing import Sequence
 import httpx
 
 BGE_M3_DIMS = 1024
-#: 批量档一片的条数。取 64 = 批252 实测的最优档（bs=32 57.93 doc/s、bs=64 67.02 doc/s）。
-#: ⛔ 不是 Nacos 键（D22 授权范围里没这一把），改它要走批次而不是改配置。
+#: 批量端点单片的条数。64 是实测吞吐最优值（bs=32 时 57.93 doc/s、bs=64 时 67.02 doc/s）。
+#: 这是代码常量而不是配置中心键（配置里没有对应项），调整需要改代码发布。
 EMBED_BATCH_SIZE = 64
 
 
@@ -43,13 +44,13 @@ class Embedder:
         return vector
 
     async def embed_many(self, texts: Sequence[str]) -> list[list[float]]:
-        """批量嵌入，按 `batch_size` 分片，返回**与 `texts` 逐位对应**的向量。
+        """批量嵌入，按 `batch_size` 分片，返回与 `texts` 逐位对应的向量。
 
-        🔴 位置就是数据：`/api/embed` 的 `embeddings` 是纯位置数组，错一位 = 向量张冠李戴，
-           而 `src_hash` 查重**看不出来**（文档拿到的是"某条"1024 维向量，只是不是它自己那条）。
-           两件事分开钉：片内对应关系由批268 的探针实测钉住（同一批文本 单条档 vs 批量档 逐位余弦），
-           这里只守条数与维度这两道 fail-loud 闸 —— 对不上就抛，⛔ 不许"少一条接着写"。
-        整批失败 ⇒ 抛给调用方（对齐作业因此一条都不写、一条都不删），⛔ 不静默丢条目。
+        位置就是数据：`/api/embed` 返回的 `embeddings` 是纯位置数组，错一位就等于向量配错了
+        文档，而 `src_hash` 查重建不出这种错误——文档拿到的是"某条"1024 维向量，只是不是它自己那条。
+        片内的对应关系已由实测钉住（同一批文本走单条端点与批量端点，逐位余弦一致）；
+        这里只守条数与维度两道 fail-loud 闸：对不上就抛，不允许"少一条接着写"。
+        某片整体失败时抛给调用方（向量对齐作业因此一条不写、一条不删），不静默丢条目。
         """
         out: list[list[float]] = []
         for start in range(0, len(texts), self.batch_size):

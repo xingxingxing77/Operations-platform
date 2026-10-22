@@ -1,31 +1,32 @@
-"""B4-3 · L1 精排**候选池**扫描 —— 每档 = 真链路 + 真 sidecar（与 B4-2 同族：都只能走真链路）。
+"""L1 精排候选池（rerank_pool）扫描工具：每个档位都走真实链路 + 真实精排 sidecar 做对比。
 
-机理（读结果时必须带着，否则会把"只改顺序"读成"精排没用"）：接缝在 `HybridSearch` 构造处
-（`reranker` + `rerank_pool`，`service.py:70/84`）。候选池参数**同时**决定三件事：
-  1. 两路 recall 宽度 = `max(k, rerank_pool)`（`service.py:166`，只有装了精排才放宽）；
-  2. 融合后保留长度 = `rrf_merge` 的 `top_n`（`service.py:191`）；
-  3. 精排输入池大小。
-⇒ `pool == k` 时精排**只改顺序**（输入池就是融合 top-10，成员集合与 base 相同）——这是 B4-1
-   `rrf_k` 的同族格：precision 按构造动不了，能动的是 nDCG/MRR 这类顺序量；
-   `pool > k` 时精排**可以换成员**（rrf 排 11..pool 名的文档能被 cross-encoder 提进 top-10）
-   ⇒ `setChangedCases` 打开空间，`precision@10` 才可能动。这也正是批269 留的 🟡②
-   「`--size`（融合后保留长度）× k 的交互」那一格。
+理解结果时必须带着的机理（否则会误把"只改顺序"读成"精排没用"）：
+接缝在 `HybridSearch` 构造处（`reranker` + `rerank_pool` 参数，service.py:70/84）。
+候选池参数同时决定三件事：
+  1. 两路召回宽度 = `max(k, rerank_pool)`（service.py:166，只有配置了精排才会放宽）；
+  2. 融合后保留长度 = `rrf_merge` 的 `top_n`（service.py:191）；
+  3. 精排的输入池大小。
+因此 `pool == k` 时精排只能改变顺序：输入池就是融合 top-10，成员集合与 base 档相同，
+precision 按构造不会变，会变的是 nDCG/MRR 这类顺序相关的指标；
+`pool > k` 时精排可以更换成员（RRF 排第 11..pool 名的文档能被 cross-encoder 提进 top-10），
+`setChangedCases` 有了变化空间，`precision@10` 才可能变化。
 
-只属于本量具的失效模式，各配一栏自证：
-  1. **sidecar 没接上 / 挂了**（全档 `rerankApplied=false`）⇒ 各档"没差别"是量具坏了。
-     自证 = 每档 `rerank.appliedCases`，候选档全 0 ⇒ `seam.suspect=true`，整份报告只当"没测到"。
-  2. **池宽档与 base 的腿前缀漂移**（bm25 是确定性打分 ⇒ pool>k 只该让腿变长，前 k 位应逐字相同）：
-     自证 = `legPrefix.bm25PrefixDiff`。knn 走 HNSW approx（`num_candidates` 随宽度变）⇒ 同样收读数，
-     ⚠️ 但**不设硬 gate**（归因强度不得超过证据：批267 那次的"近似噪声"假设被 40/40 逐字相同的探针推翻过）。
+本工具特有的两种失效模式，各配一栏自证字段：
+  1. 精排 sidecar 没接上或已宕机（所有档 `rerankApplied=false`），此时"各档没差别"说明量具坏了。
+     自证 = 每档 `rerank.appliedCases`：候选档全为 0 时 `seam.suspect=true`，整份报告只能当作"没测到"。
+  2. 宽池档与 base 档两路结果的前缀漂移：bm25 是确定性打分，pool>k 只应让结果变长、
+     前 k 位应逐字相同，自证 = `legPrefix.bm25PrefixDiff`。knn 走 HNSW 近似检索
+     （`num_candidates` 随宽度变化），同样如实记录读数，但不设硬性门槛——近似检索的
+     前缀差异不能直接归因，此前实测过 40/40 逐字相同的情况。
 
-口径三条（沿用战役 §7.3 / 批262 / 批269）：
-  1. 前后**同一份**查询集（`bench/out/queries.json`，999 条九档），只换候选池；
-  2. 可比的是 `ndcg` 与 `precision`（`recall@10` 被 `k/|池|` 绑住）；
-  3. 门槛① = 目标切片相对涨 ≥5% **且**其余任一片不跌 >2%，`noanswer` 的克制栏另算。
-     🔴 目标切片**跑前声明** = `longtail`（九档里 nDCG 最低 = 排序深度缺口最大，批262 的同一把尺；
-     ⛔ 不许跑完再挑涨得多的那一档当目标）。
+使用约束三条：
+  1. 各档使用同一份查询集（`bench/out/queries.json`，999 条、九个类别），只换候选池；
+  2. 可比的是 `ndcg` 与 `precision`（`recall@10` 被 `k/|池|` 绑定，不可比）；
+  3. 通过标准 = 目标切片相对上涨 >=5% 且其余任一切片下跌不超过 2%，`noanswer` 的指标单独看。
+     目标切片在跑之前声明为 `longtail`（九个类别中 nDCG 最低、排序深度缺口最大的一类），
+     不允许跑完之后挑涨得最多的那一档当作目标。
 
-token：`MALL_INTERNAL_TOKEN` 环境变量（sidecar 是 fail-closed，⛔ 不进 CLI/报告/日志）。
+token：从 `MALL_INTERNAL_TOKEN` 环境变量读取（sidecar 缺少令牌时拒绝服务；令牌不写入命令行参数、报告或日志）。
 
 用法：
     MALL_INTERNAL_TOKEN=... ./.venv/Scripts/python.exe jobs/rerank_pool_scan.py \\
@@ -48,7 +49,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from jobs.bench_eval import _mean, build_search, load_cases, score_case  # noqa: E402
-from jobs.rrf_k_scan import (  # noqa: E402  🔴 影响面/门槛/切片增减/并集四把尺与 B4-1 **共用同一份实现**
+from jobs.rrf_k_scan import (  # noqa: E402  影响面、门槛、切片增减、并集四个统计函数与 rrf_k 扫描工具共用同一实现
     blast_radius, gate_verdict, leg_union_stats, slice_deltas,
 )
 from evals.retrieval_metrics import aggregate_by  # noqa: E402
@@ -62,15 +63,16 @@ def tier_names(pools: tuple[int, ...] | list[int]) -> list[str]:
 
 async def collect_legs_rr(search: Any, cases: list[dict], *, top_k: int, limit: int | None,
                           concurrency: int = 1) -> dict:
-    """镜像批269 `collect_legs`（两路 id + 真链路 top-k + 真链路读数），另收**精排栏**。
+    """收集两路召回 id、真实链路 top-k 结果与逐条得分，外加精排状态一栏。
 
-    ⛔ 与批269 那份不合并：那份的字段形状被 B4-1 的存档与判据钉着，这里只多收不改动。
+    与 jobs/rrf_k_scan.py 里的 collect_legs 相似但刻意不合并：那份的字段形状被已有的存档报告
+    和测试依赖，这里只做增量收集、不改动它。
 
-    `concurrency` = 同时在飞的查询数。链路每查询要等 3 次 ES + 1 次嵌入 + 1 次精排（全是 IO 等待），
-    串行跑一档 999 条要按小时记 ⇒ 这里是 IO 并发、⛔ 不改任何一次请求的**形状**：
-      - 每条查询仍是一次独立的 `search()`（自家 cache 键、自家两路请求、自家精排请求）；
-      - 结果**按输入序**组装（`gather` 保序），记录顺序与串行逐字相同；
-      - 同一查询只跑一次 ⇒ ⛔ 不存在"同查询并发"的竞态面。
+    `concurrency` = 同时在飞的查询数。链路每条查询要等 3 次 ES 请求 + 1 次嵌入 + 1 次精排（全是 IO 等待），
+    串行跑完一档 999 条要按小时计，因此这里做 IO 并发；并发不改变任何一次请求的内容：
+      - 每条查询仍是一次独立的 `search()`（各自的 cache 键、各自的两路请求、各自的精排请求）；
+      - 结果按输入顺序组装（`asyncio.gather` 保序），记录顺序与串行完全相同；
+      - 同一条查询只执行一次，不存在同一查询并发执行的竞态。
     """
     targets = cases[:limit] if limit else cases
     sem = asyncio.Semaphore(max(1, int(concurrency)))
@@ -80,7 +82,7 @@ async def collect_legs_rr(search: Any, cases: list[dict], *, top_k: int, limit: 
             try:
                 result = await search.search(case['text'], case.get('corpus') or 'product',
                                              top_k=top_k)
-            except Exception as e:  # noqa: BLE001 - 环境类失败整条计入 skip，⛔ 不算 0 分
+            except Exception as e:  # noqa: BLE001 - 环境类失败整条计入 skip，不计为 0 分
                 return {'ok': False, 'error': f"{case['id']}: {type(e).__name__}: {str(e)[:120]}"}
             return {'ok': True, 'case': case, 'result': result,
                     'got': score_case(result, case, k=top_k)}
@@ -112,7 +114,7 @@ async def collect_legs_rr(search: Any, cases: list[dict], *, top_k: int, limit: 
 
 
 def rerank_stats(rerank_rows: list[dict]) -> dict:
-    """精排生效栏：`appliedCases` 是接缝证据（应 == 评到的条数），`reasons` 是回落归因。"""
+    """汇总精排生效情况：`appliedCases` 证明精排接缝真的被走到（应等于评到的条数），`reasons` 记录未生效的回退原因。"""
     applied = sum(1 for r in rerank_rows if r['applied'])
     cands = [int(r['candidates']) for r in rerank_rows if r['candidates']]
     kinds = sorted({r['scoreKind'] for r in rerank_rows if r['scoreKind']})
@@ -125,7 +127,7 @@ def rerank_stats(rerank_rows: list[dict]) -> dict:
 
 
 def seam_verdict(stats_by_tier: dict[str, dict]) -> dict:
-    """精排接缝判定：**所有**候选档 appliedCases == 0 ⇒ sidecar 没接上 ⇒ 整份报告不是 A/B 读数。"""
+    """判断精排接缝是否真的生效：只要所有候选档的 appliedCases 都为 0，就认定 sidecar 没接上，整份报告不能作为对比结论。"""
     suspects = [name for name, s in stats_by_tier.items() if s['appliedCases'] == 0]
     return {'candidateTiers': len(stats_by_tier), 'tiersWithNoRerank': suspects,
             'suspect': bool(stats_by_tier) and len(suspects) == len(stats_by_tier),
@@ -135,10 +137,10 @@ def seam_verdict(stats_by_tier: dict[str, dict]) -> dict:
 
 
 def leg_prefix_compare(base_records: list[dict], cand_records: list[dict], *, k: int) -> dict:
-    """候选档两路腿的**前 k 位**与 base 腿（= k 长）逐条比。
+    """把候选档两路结果的前 k 条与 base 档结果（长度即 k）逐条比较。
 
-    `pool == k` 档 ⇒ 前缀就是全腿（严格 diff）。bm25 是确定性打分 ⇒ 应 0；
-    knn 走 HNSW approx（`num_candidates` 随宽度变）⇒ 如实报、⛔ 不设硬 gate。
+    `pool == k` 的档前缀就是全部结果（等价于严格比较）。bm25 是确定性打分，前缀差异应为 0；
+    knn 走 HNSW 近似检索（`num_candidates` 随宽度变化），如实上报差异，但不设硬性门槛。
     """
     base_by_id = {r['id']: r for r in base_records}
     compared = bm25_pref = knn_pref = 0
@@ -173,8 +175,8 @@ async def run(args) -> dict:
     stats_by_tier: dict[str, dict] = {}
     for name in names:
         pool = pools[name]
-        # 🔴 每档**新建**一枚 HybridSearch（`service.py:81` 的 QueryCache 是进程内的）
-        #    与一枚新 sidecar 客户端实例。共用的话第二条档会命中第一条档的红利，档间读数必然失真。
+        # 每个档位新建一枚 HybridSearch（service.py:81 的 QueryCache 是进程内缓存）
+        # 和一枚新的 sidecar 客户端实例。如果跨档共用，后跑的档会命中前一个档的缓存结果，档间对比必然失真。
         search, client = build_search(args.es, args.ollama, args.bench_index or None,
                                       top_k=args.k,
                                       rerank_base=None if name == 'base' else args.rerank_base,

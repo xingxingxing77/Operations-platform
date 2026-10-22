@@ -1,15 +1,17 @@
-"""A6.2 · 营销建议链（**单次流水线，不是 Agent**）。
+"""营销建议链：单次流水线产出一条优惠券建议，不是多轮 Agent。
 
-🔴 归 `chains/` 而不是 `agents/`：它**没有多轮对话状态**（低频 + 运营确认），
-与 A5 的评价分析、A6.1 的归因同族。评审说过「把函数叫成 Agent 会诱导别人给它建 StateGraph 状态与 prompt 模板」。
+归入 `chains/` 而不是 `agents/`：它没有多轮对话状态（低频场景，且必须经运营确认），
+与评价分析、销量归因同族。名字刻意不叫 Agent，是为了避免后来者给它配 `StateGraph`
+状态机与面向对话的 prompt 模板。
 
-🔴 **本模块只产「建议」，一个字节都不落库、不发券。**
-   真正落库在 Java 侧的 `AiMarketingController`，而且**必须等运营点确认**（A6.2 原文：AI 不直接改表/发券）。
+本模块只产建议，不写库、不发券。真正落库在 Java 侧的 `AiMarketingController`，
+且必须等运营在后台点确认——AI 不直接改表或发券。
 
-出参形状是**有界且可机检**的（`{name, discountKind, amount, percent, minPoint, days, scopeProductId, rationale}`）：
-- 每个字段都过范围校验，不合规整条作废（`analyzed=False`），⛔ 不拿默认值去顶；
-- `days` 而不是绝对日期 —— 让模型别去编「2026-09-31」那种东西，落在哪个时间窗由 Java 侧按「现在」算；
-- `rationale` 只做**展示**，⛔ 不许流进任何落库字段。
+出参形状有界且可机检（`{name, discountKind, amount, percent, minPoint, days, scopeProductId, rationale}`）：
+- 每个字段都过范围校验，任一不合规整条作废（`analyzed=False`），不拿默认值补齐；
+- 给 `days`（有效天数）而不是绝对日期，避免模型编造"2026-09-31"这类不存在的日期，
+  实际时间窗由 Java 侧按当前时间计算；
+- `rationale` 只用于展示，不许流进任何落库字段。
 """
 
 from __future__ import annotations
@@ -24,27 +26,28 @@ from app.cost import BudgetExceeded, record_usage
 from app.json_extract import iter_candidates
 from app.security.prompt_boundary import wrap_user_data
 
-#: 卡片类型。⚠️ 前端（H5/admin）有 `card.kind` 白名单 —— 新增 kind 要**两端同批**改，
-#: 否则会被降级成 `note` 文本（B-F3/FA0 契约：不在白名单就不猜结构）。
+#: 卡片类型。前端（H5/admin）有 `card.kind` 白名单——新增 kind 要两端同批加白名单，
+#: 否则会被降级成 `note` 文本（白名单外的 kind 不猜测其结构）。
 CARD_KIND = "marketing"
 
-#: 券名白名单字符集（`sms_coupon.name` 是展示串，⛔ 不给它塞 free-form 文本）
+#: 券名白名单字符集（`sms_coupon.name` 是展示串，不接受自由格式文本）
 NAME_SAFE = re.compile(r"[^0-9A-Za-z\u4e00-\u9fa5_\-（）() ]")
 MAX_NAME = 32
 MAX_RATIONALE = 200
 MAX_QUESTION_CHARS = 200
 
-#: 建议的两种形态：0 = 满减（按 `amount`）／1 = 折扣（按 `percent`）。
-#: 🔴 **这不是 `sms_coupon.type`** —— 那一列是**券的种类**（0 全场赠券／1 会员赠券／2 购物赠券／3 注册赠券），
-#: 与本字段无关。（批77-1 这里写成"与 `sms_coupon.type` 同义"是**误读**，批77-4 落库时才照出来，就地更正。）
-#: ⚠️ 由此还有一条硬事实：本仓的券**只有满减语义**（`OmsPortalOrderServiceImpl.calcPerCouponAmount`
-#: 拿 `amount` 按比例分摊），**折扣券在 `sms_coupon` 里没有落库位** ⇒ 落库那条链（Java 的
-#: `MarketingCouponBuilder`）对 `discountKind=1` **明确拒**，而不是错映射成 `type=1`（那会静默建出一张会员赠券）。
+#: 建议的两种形态：0 = 满减（按 `amount`）/ 1 = 折扣（按 `percent`）。
+#: 这不是 `sms_coupon.type`——那一列是券的种类（0 全场赠券 / 1 会员赠券 / 2 购物赠券 / 3 注册赠券），
+#: 与本字段无关，两者不可互相映射。
+#: 由此还有一条硬事实：本项目的券目前只有满减语义（`OmsPortalOrderServiceImpl.calcPerCouponAmount`
+#: 拿 `amount` 按比例分摊），折扣券在 `sms_coupon` 里没有落库位置。因此 Java 侧的落库链
+#: （`MarketingCouponBuilder`）对 `discountKind=1` 明确拒绝，而不是错映射成 `type=1`
+#: （那会静默建出一张会员赠券）。
 DISCOUNT_AMOUNT = 0
 DISCOUNT_PERCENT = 1
 
-#: 卡片上那句"这是建议、还没落库"的说明。🔴 走 **card.note** 而不是再发一帧 `llm`：
-#: `llm` 帧的文字会被模型重新组织，而"确认后才落库"是一句**不许被改写的**安全说明。
+#: 卡片上那句"这是建议、还没落库"的说明。走 card.note 而不是再发一帧 `llm`：
+#: `llm` 帧的文字会被模型重新组织，而"确认后才落库"是不许被改写的固定安全说明。
 MARKETING_HINT = "以上是建议，我没有改动任何数据。请核对后在后台点「确认」——落库由后台按现有营销接口执行。"
 
 AMOUNT_MIN, AMOUNT_MAX = 1.0, 10_000.0
@@ -69,12 +72,12 @@ SYSTEM_PROMPT = (
 
 
 class ProposalUnavailable(RuntimeError):
-    """模型这一侧不可用（429/超时/非 JSON/不合规）。调用方据此**不出建议**。"""
+    """模型这一侧不可用（429/超时/返回非 JSON/内容不合规）。调用方据此不产出建议。"""
 
 
 @dataclass(frozen=True)
 class Proposal:
-    """一条**有界**的营销建议。`analyzed=False` ⇒ 其余字段无意义。"""
+    """一条字段有界的营销建议。`analyzed=False` 时其余字段无意义。"""
 
     analyzed: bool
     name: str = ""
@@ -90,29 +93,30 @@ class Proposal:
 
 
 def parse_proposal(raw: str) -> Proposal:
-    """把模型输出**严格**解析成合规建议；任何不合规都抛 `ProposalUnavailable`。
+    """把模型输出严格解析成合规建议；任何不合规都抛 `ProposalUnavailable`。
 
-    🔴 「不合规就整条作废」而不是"取能用的那半"：一条半对的券建议比没有更危险
-    （运营点确认时看到的是完整的话术，落库的却是另一组数）。
+    不合规就整条作废，而不是"取能用的那半"：一条半对的券建议比没有更危险——
+    运营点确认时看到的是完整话术，落库的却是另一组数。
     """
     payload = _first_valid_json(raw, _validate)
     return payload
 
 
 def _json_candidates(raw: str) -> list[str]:
-    """候选：围栏里的排第一，其后是正文里逐个配对的 `{...}`。
+    """模型输出里的 JSON 候选：代码围栏里的排第一，其后是正文中逐个配对的 `{...}`。
 
-    🔴 批184/185 曾各自手搓这个扫描（贪婪版会把推理里的花括号与真对象连成一段）；
-    批186 收进 `app.json_extract` 一处并做对（**认字符串字面量** —— 字符串里落单的 `{`/`}` 不再带偏计数）。
+    扫描统一由 `app.json_extract.iter_candidates` 提供：它识别字符串字面量，
+    字符串里落单的 `{`/`}` 不会带偏花括号计数（粗暴的贪婪扫描会把推理文字里的
+    花括号和真正的对象连成一段）。
     """
     return list(iter_candidates(raw))
 
 
 def _first_valid_json(raw: str, validate: Callable[[dict[str, Any]], Proposal]) -> Proposal:
-    """逐个「配对对象」候选试**完整**校验（`_validate`），取第一个通过的；都不通过才抛。
+    """逐个对候选做完整校验（`_validate`），返回第一个通过的；全部不通过才抛异常。
 
-    🔴 「不合规就整条作废」这条口径**不变** —— 候选只用来跳过"推理里的花括号"，⛔ 不放宽任何字段校验，
-    也⛔ 不在候选里挑"半对的"。失败时抛最后一个候选的错误（真答复通常在最后）。
+    候选只用来跳过"推理里的花括号"，不因此放宽任何字段校验，也不在候选里挑半合规的。
+    失败时抛最后一个候选的错误（模型的正式答复通常在输出末尾）。
     """
     last: ProposalUnavailable | None = None
     seen = False
@@ -151,8 +155,8 @@ def _validate(payload: dict[str, Any]) -> Proposal:
         percent = _num(payload.get("percent"), PERCENT_MIN, PERCENT_MAX, "percent")
         amount = None
 
-    # 🔴 null 与缺省同档 ⇒ 0：旧写法先 `_num(payload.get("minPoint", 0))` —— key 在但值是 null 时拿到
-    # 的是 None，`_num` 先抛 ⇒ 下面那行 `isinstance(..., NoneType)` 的"null→0"分支**永远不可达**（批116 修）。
+    # minPoint 为 null 与缺省同等对待，记 0。不能写成 payload.get("minPoint", 0)：
+    # key 存在但值是 null 时拿到的是 None，_num 会先抛错，导致下面那条 null→0 分支永远走不到。
     raw_min = payload.get("minPoint")
     min_point = 0.0 if raw_min is None else _num(raw_min, MINPOINT_MIN, MINPOINT_MAX, "minPoint")
 
@@ -202,7 +206,7 @@ class MarketingPlanner:
             raw = await asyncio.wait_for(self._collect(messages), timeout=self._timeout)
         except asyncio.TimeoutError as e:
             raise ProposalUnavailable("timeout") from e
-        except BudgetExceeded:                  # 🔴 钱闸是**策略停**（本次运行到此为止），⛔ 不许被折叠成「建议不可用」
+        except BudgetExceeded:                  # 预算越线是策略性停止（本次运行到此为止），不能被折叠成「建议不可用」
             raise
         except Exception as e:  # noqa: BLE001 —— 429/网络/鉴权都收敛成"建议不可用"
             raise ProposalUnavailable(type(e).__name__) from e
@@ -214,15 +218,15 @@ class MarketingPlanner:
         pieces: list[str] = []
         async for piece in self._llm.stream_text(messages, max_tokens=self._max_tokens):
             pieces.append(piece)
-        record_usage("marketing", self._llm)   # M7 成本分账
+        record_usage("marketing", self._llm)   # 按调用方分账成本
         return "".join(pieces)
 
 
 def card_payload(proposal: Proposal) -> dict[str, Any]:
-    """卡片载荷。🔴 **只带可展示的字段**，且 `rationale` 明确标成展示用。
+    """卡片载荷：只带可展示的字段，`rationale` 明确标为展示用。
 
-    ⛔ 这里出的是给**人看**的建议；落库 payload 由 Java 侧在运营确认后**自己重建**
-    （前端回传的字段一律不信 —— 同批 P-25/P-26 那条口径）。
+    这里出的是给人看的建议；真正落库的 payload 由 Java 侧在运营确认后自己重建，
+    前端回传的字段一律不信。
     """
     item: dict[str, Any] = {
         "name": proposal.name,

@@ -1,9 +1,9 @@
-"""A2.1 混合召回（ES 双路 + 客户端 RRF）。
+"""混合召回：向 ES 发两路独立查询，再在应用侧用 RRF 融合结果。
 
-🔴 两路各发一次**独立请求**再在应用里融合，是因为服务端没有 retriever（批71 探针⑤ 现证：
-`retriever.rrf` 与只含 `standard` 的形状同报 `Unknown key for a START_OBJECT in [retriever]`）。
-`num_candidates ≥ 10 × top-k`（卡上硬要求）在 `_knn` 里断言，不靠调用方自觉。
-阶段一**不设任何分数下限**（卡原文）⇒ 分数只用于排序与「证据不足」判断。
+两路各发一次独立请求，是因为这套 ES 版本不支持 retriever 查询语法：
+`retriever.rrf` 和只含 `standard` 的请求体都报 `Unknown key for a START_OBJECT in [retriever]`。
+`num_candidates >= 10 × top-k` 是召回余量的硬性要求，在代码里断言，不依赖调用方自觉。
+第一阶段不设任何分数下限，分数只用于排序和"证据不足"的判断。
 """
 
 from __future__ import annotations
@@ -19,11 +19,11 @@ MAPPING = {
             'name': {'type': 'text', 'analyzer': 'ik_max_word', 'search_analyzer': 'ik_smart'},
             'sub_title': {'type': 'text', 'analyzer': 'ik_max_word', 'search_analyzer': 'ik_smart'},
             'keywords': {'type': 'text', 'analyzer': 'ik_max_word', 'search_analyzer': 'ik_smart'},
-            # 源字段指纹：`jobs/embedding_job.py` 靠它判断「这条要不要重 embed」（🔴 只 embed 变化集）
+            # 源字段指纹：`jobs/embedding_job.py` 靠它判断哪些文档需要重新 embed，只处理有变化的那部分
             'src_hash': {'type': 'keyword'},
             'category_name': {'type': 'keyword'},
             'price': {'type': 'scaled_float', 'scaling_factor': 100},
-            # 卡片渲染字段：只存不索引（A4 的卡片要它，见 `shopping_guide.card_items`）
+            # 卡片渲染字段：只存不索引，检索结果的卡片需要它（见 `shopping_guide.card_items`）
             'pic': {'type': 'keyword', 'index': False},
             'publish_status': {'type': 'integer'},
             'delete_status': {'type': 'integer'},
@@ -46,7 +46,7 @@ class EsHybrid:
         self.index = index
         self.rrf_k = rrf_k
         self.top_k = top_k
-        # 业务主键字段名，按语料面传。🔴 故意不复用 ES 的 `_id`：faq 面的 `_id` 是 chunk 键（一条切三块）
+        # 业务主键字段名，按语料面传入。刻意不复用 ES 的 `_id`：faq 面的 `_id` 是分块键，一条 FAQ 会被切成多块
         self.id_field = id_field
 
     async def _call(self, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
@@ -57,9 +57,9 @@ class EsHybrid:
             return resp.status_code, {'raw': resp.text[:300]}
 
     async def ensure_index(self, mapping: dict | None = None) -> dict:
-        """幂等建索引：已存在就只回读状态，不重建（重建会丢已 embed 的向量）。
+        """幂等建索引：索引已存在就只回读状态，不重建（重建会丢掉已经写好的向量）。
 
-        `mapping` 省参 = 商品面那份；`faq`/`comment` 面各自的字段不同，由调用方传整份 mappings 进来。
+        `mapping` 不传时用商品面那份；`faq` / `comment` 面的字段各不相同，由调用方把整份 mappings 传进来。
         """
         code, _ = await self._call('GET', f'/{self.index}')
         if code == 200:
@@ -85,14 +85,14 @@ class EsHybrid:
 
     async def bm25(self, text: str, size: int | None = None,
                    fields: list[str] | None = None, filters: list[dict] | None = None) -> list[int]:
-        """BM25 那一路。`fields` / `filters` 由语料面各自传（商品面默认带 publish/delete 闸门）。
+        """BM25 这一路。`fields` 和 `filters` 由各语料面分别传入（商品面默认带 publish/delete 过滤条件）。
 
-        🔴 `fields` **必传**（批270 / B4-2）：这里原来还写着一份 `['name^3', ...]` 兜底值 ⇒ 与
-        `service.FACES['product'].fields` 是**同一件事的两份副本**，调权重时改一处漏一处，
-        读数与线上就分叉（与批267 那条"两路各存一份闸门"同族）。兜底删掉，副本归一到 `FACES` 一份。
+        `fields` 必传：这里原来还留着一份 `['name^3', ...]` 兜底值，与
+        `service.FACES['product'].fields` 是同一件事的两份副本，调权重时改一处漏一处，
+        评测读到的和线上跑的就分叉。兜底值已删除，权重只保留 `FACES` 一处来源。
 
-        🔴 取的是 `_source` 里的 `self.id_field`（构造时按语料面传）——不复用 ES 的 `_id`：
-           faq 面的 `_id` 是 chunk 键（一条 FAQ 切三块），业务主键是 `faq_id`。
+        取的是 `_source` 里的 `self.id_field`（构造时按语料面传入），不复用 ES 的 `_id`：
+        faq 面的 `_id` 是分块键（一条 FAQ 切成三块），业务主键是 `faq_id`。
         """
         if not fields:
             raise EsError('bm25 必须显式传 fields（权重单一来源 = service.FACES，⛔ 这里不许有兜底值）')
@@ -112,15 +112,15 @@ class EsHybrid:
     async def knn(self, vector: list[float], k: int | None = None,
                   num_candidates: int | None = None,
                   filters: list[dict] | None = None) -> list[int]:
-        """向量那一路。`filters` = 附加到 `knn.filter` 的**前置闸**（ES 8 在 knn 对象里支持 `filter`，
-        而数组是 **AND** 语义 ⇒ 批267 只读现证：同传三把自相矛盾的闸 = 0 命中，所以它不是「看着像筛了」。
+        """向量这一路。`filters` 是附加到 `knn.filter` 的前置过滤条件（ES 8 在 knn 对象里支持 `filter`）。
+        多个条件之间是 AND 语义，所以同时传几把互相矛盾的闸门会得到 0 命中，而不是"看起来筛过了"。
 
-        ⚠️ 缺省 `None` = 不带任何闸 ⇒ 请求体与批266 之前逐字相同。
-        🔴 在售闸由**调用方**传（`service.py` 里与 BM25 那一路共用同一份 `gates` = 批267 / B2）；
-        ⛔ 不在这里再写一份默认值 —— 两路各存一份就允许它们分叉。
+        缺省 `None` 表示不带任何过滤条件，请求体与引入该参数之前逐字相同。
+        在售过滤条件由调用方传入（`service.py` 里 BM25 和 kNN 两路共用同一份 `gates`）；
+        这里不再写一份默认值，两路各存一份就允许它们分叉。
         """
         k = k or self.top_k
-        nc = num_candidates or max(k * 10, k)          # 🔴 卡上硬要求 ≥ 10 × top-k
+        nc = num_candidates or max(k * 10, k)          # 召回余量：num_candidates 至少是 top_k 的 10 倍
         if nc < 10 * k:
             raise EsError(f'num_candidates={nc} 低于 10×top_k({k}) ⇒ 召回余量没生效')
         body = {
@@ -136,7 +136,7 @@ class EsHybrid:
         return [int(h['_source'][self.id_field]) for h in resp['hits']['hits']]
 
     async def fetch_fields(self, ids: list[int], fields: list[str]) -> dict[int, dict]:
-        """按业务主键批量取**命名字段**（原值，不拼接）。A4 的卡片要 `price` 这类元数据，不能混进精排文本。"""
+        """按业务主键批量取指定字段的原值（不做拼接）。结果卡片需要 `price` 这类元数据，不能混进精排文本。"""
         if not ids:
             return {}
         code, body = await self._call('POST', f'/{self.index}/_search', {
@@ -153,11 +153,11 @@ class EsHybrid:
         return out
 
     async def fetch_texts(self, ids: list[int], fields: list[str]) -> dict[int, str]:
-        """按业务主键批量取**精排用的文本**（A2.2 L1）；`fields` 由语料面各自传。
+        """按业务主键批量取拼接后的文本，供精排使用；`fields` 由各语料面分别传入。
 
-        🔴 用 `terms` 查 `id_field` 而不是 `_mget`：faq/comment 面的 ES `_id` 是 chunk 键、业务主键在 `_source` 里
-        （与 `bm25`/`knn` 取 id 的姿势保持一致，少一套对不上的假设）。
-        ⛔ 取不到的行**不出现**在返回里 ⇒ 调用方按原顺序跳过它，别拿空串去精排。
+        用 `terms` 查 `id_field` 而不是 `_mget`：faq/comment 面的 ES `_id` 是分块键，业务主键在 `_source` 里，
+        这样与 `bm25` / `knn` 取 id 的方式保持一致，少一套对不上的假设。
+        取不到的 id 不会出现在返回结果里，调用方按原顺序跳过它，不要拿空串去精排。
         """
         raw = await self.fetch_fields(ids, fields)
         return {doc_id: ' '.join(str(v or '') for v in values.values()).strip()

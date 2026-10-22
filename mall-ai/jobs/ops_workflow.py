@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""M12 跨域工作流作业（MO-M12wf-6 · jobs/ops_workflow）：CLI 入口 = 建 run / 推 tick。
+"""跨域运维工作流作业：CLI 入口，创建工作流 run 并逐步推进执行。
 
-三个子命令（DSN 走 `MALL_OPS_*` 环境变量，与 `jobs/ops_diagnose` 同一套）：
+三个子命令（数据库连接参数走 `MALL_OPS_*` 环境变量，与 `jobs/ops_diagnose` 同一套）：
 
   python jobs/ops_workflow.py create --incident-id 88 --order-id 1024 \\
       --scenario cancel_paid_partially_shipped_order \\
@@ -9,12 +9,12 @@
   python jobs/ops_workflow.py tick  --run-id 7
   python jobs/ops_workflow.py tick-all
 
-🔴 三条铁律（承 `ops_workflow_runner`，在此重申）：
-- **每步仍走自己的审批**：本作业只「建计划 + 观察执行行」，⛔ 从不调网关执行口、⛔ 从不跳过审批；
-- **未启用动作 fail-closed**：`ACTION_DISABLED` ⇒ 该步停住等人（S1 通道未验 / S3 禁改分 / S6 = L3）；
-- **缺参数零写**：`PARAMS_MISSING` ⇒ 计划行一行都不落，报缺哪些再补。
+三条安全边界（与 `ops_workflow_runner` 的约定一致）：
+- 每一步仍走各自的审批：本作业只创建计划、观察执行行，从不调用网关执行入口，也从不跳过审批；
+- 动作未启用时拒绝执行（fail-closed）：`ACTION_DISABLED` 表示该步停住、等待人工处理；
+- 缺少参数时零写入：`PARAMS_MISSING` 表示一行计划都不写，先报缺哪些参数再补齐。
 
-`tick-all` = 对所有 `status IN (1,2)` 的 run 各推一步（恢复扫描接进心跳前的手工档）。
+`tick-all` 对所有 `status IN (1, 2)` 的 run 各推进一步，用于自动恢复扫描接入心跳之前的人工兜底。
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ LOGGER = logging.getLogger("mall-ai.ops_workflow")
 
 
 def _parse_step_params(raw: list[str]) -> dict[int, dict[str, str]]:
-    """`--param 步号:键=值`（可重复）⇒ `{步号: {键: 值}}`；形状不对当场死。"""
+    """把 `--param 步号:键=值`（可重复）解析成 `{步号: {键: 值}}`；格式不对当场报错退出。"""
     out: dict[int, dict[str, str]] = {}
     for one in raw:
         head, _, kv = one.partition(":")
@@ -62,7 +62,7 @@ def _run_one_tick(cfg: db_ops.DbConfig, run_id: int,
         out = runner.tick(conn, run_id, step_params)
         print(json.dumps({"run_id": run_id, "kind": out.kind,
                           "step_no": out.step_no, "detail": out.detail}, ensure_ascii=False))
-        # 退出码：RUN_DONE/RUN_BLOCKED/TERMINAL = 0（终态即正常收敛）；其余受理类 = 0；⛔ 非零只留给异常
+        # 退出码：RUN_DONE/RUN_BLOCKED/TERMINAL 是正常收敛返回 0；受理类推进也返回 0；非零只留给异常情况
         return 0
     finally:
         conn.close()
@@ -97,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = db_ops.DbConfig.from_env()
 
     if args.command == "create":
-        _parse_step_params(args.param)   # 建 run 本身不消费参数；此处只做形状校验防呆
+        _parse_step_params(args.param)   # create run 本身不消费参数，这一步只做格式校验防止传错
         return _cmd_create(cfg, args)
 
     if args.command == "tick":

@@ -1,13 +1,12 @@
 # -*- coding: utf-8 -*-
-"""MO-M7n（7f-F）判据：CLI 运行时必须把 04 §B1 查单口接进 `active_pay_query` 工具。
+"""把支付渠道查单口接进 `active_pay_query` 工具的测试。
 
-缺口（MO-M7m 端到端 run 10 首次定位）：`jobs/ops_diagnose._db_runtime.tools_for` 把 `pay_query`
-写死成 `None`（`pay_query=None  # 随 M5g（现 fail-soft）`）⇒ 支付域 `active_pay_query` 恒
-`channel-not-configured` ⇒ 拿不到权威通道读数 ⇒ 分析师判证据不足 ⇒ `recommended_action=null`
-⇒ 无计划可起草 ⇒ 端到端到不了 `RESOLVED`（run 10：6/8 工具 ok，两处失败恰含 active_pay_query）。
+曾被修复的缺口：`jobs/ops_diagnose._db_runtime.tools_for` 把 `pay_query` 写死成 `None` ⇒ 支付域
+`active_pay_query` 恒返回 `channel-not-configured` ⇒ 拿不到权威渠道读数 ⇒ 分析师判证据不足
+⇒ `recommended_action=null` ⇒ 无修复计划可起草 ⇒ 端到端走不到 `RESOLVED`。
 
-判据：`_portal_pay_query(portal_base, token)` 的契约封装（ok/失败三形状 + 请求形制），
-以及它接进工具层后的信封（工具落证据、`ok` 在）。
+保护的行为：`_portal_pay_query(portal_base, token)` 的契约封装（成功信封、三种失败形状、请求形制），
+以及它接进工具层后的信封（工具落一条证据、`ok` 字段在）。
 """
 
 from __future__ import annotations
@@ -66,7 +65,7 @@ def _query(monkeypatch, resp: _Resp):
 
 
 def test_pay_query_maps_contract_envelope_ok(monkeypatch):
-    """正案：200 + code=200 ⇒ ok 信封带 trade_status/amount/channel；请求形制照 §B1（orderSn + 内部令牌头）。"""
+    """成功案：200 + code=200 ⇒ ok 信封带 trade_status/amount/channel；请求形制为 orderSn 查询参数 + 内部令牌头。"""
     out, fake = _query(monkeypatch, _Resp(200, {"code": 200, "data": {
         "order_id": 9000011, "order_sn": "SO-1", "trade_status": "TRADE_SUCCESS",
         "amount": "198.00", "channel": "local_stub"}}))
@@ -79,7 +78,7 @@ def test_pay_query_maps_contract_envelope_ok(monkeypatch):
 
 
 def test_pay_query_fails_soft_on_all_failure_shapes(monkeypatch):
-    """失败三形状一律 ok=False + 可读 reason（工具层承诺 fail-soft，⛔ 不抛）。"""
+    """三种失败形状一律返回 ok=False + 可读 reason（工具层承诺 fail-soft，不向外抛异常）。"""
     cases = [
         (_Resp(409, {"code": 409}), "channel-http:409"),
         (_Resp(200, {"code": 409, "message": "CHANNEL_UNAVAILABLE"}), "channel-code:409"),
@@ -89,7 +88,7 @@ def test_pay_query_fails_soft_on_all_failure_shapes(monkeypatch):
         out, _ = _query(monkeypatch, resp)
         assert out["ok"] is False and out["reason"] == expect, (resp.status_code, out)
 
-    # 连接异常（HTTPError）⇒ channel-error（照 §B1 的「503 OPS_CHANNEL_UNAVAILABLE」纪律：⛔ 静默调真渠道）
+    # 连接异常（httpx.ConnectError）⇒ reason 记为 channel-error；遵守"渠道不可用就明确失败（503 OPS_CHANNEL_UNAVAILABLE），绝不静默改调真实渠道"的约定
     class _Boom(_FakeClient):
         def get(self, url, params=None, headers=None):
             raise httpx.ConnectError("refused")
@@ -100,7 +99,7 @@ def test_pay_query_fails_soft_on_all_failure_shapes(monkeypatch):
 
 
 def test_wired_pay_query_feeds_tool_envelope_and_evidence(monkeypatch):
-    """接进工具层：`active_pay_query` 出 ok 信封 + 真落一条证据（阳性对照=未接线时是 channel-not-configured）。"""
+    """接进工具层：`active_pay_query` 返回 ok 信封并真落一条证据；未接线时同一调用返回 channel-not-configured。"""
     _install(monkeypatch, _Resp(200, {"code": 200, "data": {
         "trade_status": "TRADE_SUCCESS", "amount": "198.00", "channel": "local_stub"}}))
     records: list = []
@@ -116,15 +115,15 @@ def test_wired_pay_query_feeds_tool_envelope_and_evidence(monkeypatch):
     assert out["ok"] is True and out["evidence_id"] == 91
     assert records == [{"domain": "B", "source_type": 2, "reference_id": "SO-1",
                         "payload": {"trade_status": "TRADE_SUCCESS", "amount": "198.00"}}]
-    # 阳性对照：未接线（pay_query=None）时同一调用是 channel-not-configured —— 正是被修的缺口形状
+    # 反向对照：未接线（pay_query=None）时同一调用返回 channel-not-configured —— 正是被修复的缺口形状
     bare = ops_tools.build_domain_tools("B", evidence_sink=sink)
     assert asyncio.run(bare["active_pay_query"]({"order_sn": "SO-1"}))["reason"] == "channel-not-configured"
 
 
 def test_runtime_tools_for_wires_pay_query_into_domain_b(monkeypatch):
-    """🔴 本批承重格：`_db_runtime(...).tools_for("B")` 的 `active_pay_query` **不再**是 None 接线。
+    """`_db_runtime(...).tools_for("B")` 必须真正接好 `active_pay_query`，而不是留 None。
 
-    变异（把 `tools_for` 的 `pay_query` 改回 `None`）⇒ 本格恰红（实得 `channel-not-configured`）。
+    如果把 `tools_for` 的 `pay_query` 改回 `None`，本用例会立刻失败（实得 `channel-not-configured`）。
     """
     monkeypatch.setenv("MALL_OPS_READER_PASSWORD", "fake-reader-pw")
     monkeypatch.setenv("MALL_OPS_WRITER_PASSWORD", "fake-writer-pw")

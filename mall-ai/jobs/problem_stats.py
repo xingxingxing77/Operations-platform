@@ -1,33 +1,34 @@
-"""批295 · 战役 C3：**零结果率 / 降级率的取法**（一条命令，按原因分类计数）。
+"""统计零结果率 / 降级率的取法（一条命令，按原因分类计数）。
 
 用法（仓根 mall-ai 下）::
 
-    .venv/Scripts/python.exe -m jobs.problem_stats                       # 只量账本
+    .venv/Scripts/python.exe -m jobs.problem_stats                       # 只读问题账本
     .venv/Scripts/python.exe -m jobs.problem_stats --log ../.qoder-tmp/b295/mall-ai.log
     .venv/Scripts/python.exe -m jobs.problem_stats --ledger data/problems.jsonl --log A.log --json
 
-**为什么是两个来源**（⛔ 一本账答不了两个问题）：
+为什么要两个数据来源（一个来源回答不了两个问题）：
 
-- **账本**（`app/problem_ledger.py` 的 `PROBLEMS`，落盘 `data/problems.jsonl`）= 「这一轮**没按设计走**」
-  的清单 ⇒ 它给的是**降级分子**。设计内的结果（`*-not-found`、限流、scope 被拒）**刻意不进账**，
-  所以账本里的 0 永远读不成「这类问题不存在」。
-- **每轮日志行**（`app/main.py:928` 那条 `LOGGER.info`，逐轮一行 `finish=`/`degraded=`/`source=`/`hit=`）
-  = 分母 ⇒ 零结果率与降级率都要它才除得出来。检索侧另在 `app/main.py:410` 那行
-  （`rerankApplied=`/`rerankReason=`）——**精排没生效的原因**只有这一处能按原因计数。
+- 账本（`app/problem_ledger.py` 的 `PROBLEMS`，存在 `data/problems.jsonl`）：记录"这一轮没按设计走"
+  的事件，给出降级的分子。设计内的结果（`*-not-found`、限流、scope 被拒）刻意不记账，
+  所以账本里的 0 不能读成「这类问题不存在」。
+- 每轮日志行（`app/main.py:928` 那条 `LOGGER.info`，逐轮一行 `finish=`/`degraded=`/`source=`/`hit=`）：
+  是分母，零结果率与降级率都要它才除得出来。检索侧另在 `app/main.py:410` 那行
+  （`rerankApplied=`/`rerankReason=`）——精排没生效的原因只有这一处能按原因计数。
 
-五条口径（每条都对应 `tests/test_problem_stats.py` 里的判据）：
+规则（与 tests/test_problem_stats.py 的断言一致）：
 
-1. 🔴 **`0` 与「未观测」分开**。账本文件不存在 ⇒ 全部 kind 报 `未观测`（不是 0）；文件存在但某 kind
-   一条没有 ⇒ 报 `0`，并**同时列出哪些 kind 出现过**（出现过的 kind 就是「记账这条路是活的」的阳性对照，
-   没出现的那些才允许读成「这个窗口里没发生过」）。
-2. ⛔ **不新造分类名**。桶的键**逐字**取账本的 `kind` / 日志的 `finish=` / 检索行的 `rerankReason=`；
-   账本里出现 `KINDS` 之外的 kind ⇒ 单列「账本外 kind」桶并打印，⛔ 不吞、也不并进已登记的那几档
-   （与 `app/cost.py` 的 `unknown` 同一条纪律）。
-3. **每个比率都必须带分母**。只报「降级 3 轮」会被读成率；这里一律 `3/12`，分母为 0 时报 `—` 而不是 `0%`。
-4. **窗口 = 传进来的这两份件 themselves**。账本是 append-only 的**全量**（可用 `--since` 收窗口），
-   日志文件是**这一段进程**的 —— 两者的时间范围通常不相等，所以两张表各打自己的时间跨度，⛔ 不合成一个数。
-5. ⛔ 这个工具**不改任何东西**（只读；不标 `harvested`、不回写、不动 golden_set）。收敛案例是
-   `jobs/harvest_cases.py` 的事，两件事混在一起就会有人以为"看过就算处理过"。
+1. `0` 与「未观测」分开。账本文件不存在 ⇒ 全部 kind 报「未观测」（而不是 0）；文件存在但某 kind
+   一条没有 ⇒ 报 0，并同时列出哪些 kind 出现过。只有出现过的 kind 才能证明记账这条链路是通的，
+   其余 kind 的 0 才允许读成「这个窗口里没发生过」。
+2. 不新造分类名。桶的键逐字取账本的 `kind` / 日志的 `finish=` / 检索行的 `rerankReason=`；
+   账本里出现 `KINDS` 之外的 kind ⇒ 单列「账本外 kind」桶并打印，不吞掉、也不并入已登记的那几档
+   （与 `app/cost.py` 的 `unknown` 同一条规则）。
+3. 每个比率都必须带分母。只报「降级 3 轮」会被读成率；这里一律 `3/12`，分母为 0 时报 `—` 而不是 `0%`。
+4. 统计窗口 = 传进来的这两份文件自身。账本是 append-only 的全量（可用 `--since` 收窄窗口），
+   日志文件只是一段进程运行期的。两者的时间范围通常不相等，所以两张表各打自己的时间跨度，
+   不合并成一个数。
+5. 这个工具只读，不改任何东西：不标 `harvested`、不回写、不动 golden_set。收敛案例是
+   `jobs/harvest_cases.py` 的职责，两件事分开做，避免"看过就算处理过"的误解。
 
 退出码：0 = 跑通（含零行）；2 = 工具级失败（`--json` 写不出、`--since` 格式不对）。
 """
@@ -46,8 +47,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # 仓根入 path�
 
 from app.problem_ledger import KINDS, ProblemLedger  # noqa: E402
 
-#: 每轮一行的锚点（`app/main.py:928`）。⛔ 不匹配整行形状就一条也不解析 —— 解析器静默数到 0
-#: 是这个工具最坏的失效方式，所以判据里配了一条"同形状必须回数"的阳性对照。
+#: 每轮一行的锚点（`app/main.py:928`）。整行形状不匹配就一条也不解析 —— 解析器静默数到 0
+#: 是这个工具最坏的失效方式，所以测试里配了一条"同形状必须解析出数"的反向用例。
 TURN_RE = re.compile(r"intent=(?P<intent>\S+)\s+rule=(?P<rule>\S+)\s+source=(?P<source>\S+)\s+"
                      r"hit=(?P<hit>\S+)\s+plan=(?P<plan>\S+)\s+finish=(?P<finish>\S+)\s+"
                      r"retry=(?P<retry>\S+)\s+degraded=(?P<degraded>\S+)")
@@ -56,8 +57,8 @@ TURN_RE = re.compile(r"intent=(?P<intent>\S+)\s+rule=(?P<rule>\S+)\s+source=(?P<
 RERANK_RE = re.compile(r"rerankApplied=(?P<applied>\S+)\s+rerankReason=(?P<reason>\S+)\s+"
                        r"rerankCandidates=(?P<candidates>\S+)")
 
-#: 零结果那一族的**形状**（不是新名字）：`finish=` 以 `-not-found` 结尾的现有码
-#: （现证来自 `app/agents/cs.py:226` 的 `shop-{finish|not-found}` 与 :244 的 `policy-not-found`）。
+#: 零结果那一族的形状（不是新名字）：`finish=` 以 `-not-found` 结尾的现有码
+#: （取自 `app/agents/cs.py:226` 的 `shop-{finish|not-found}` 与 :244 的 `policy-not-found`）。
 ZERO_RESULT_SUFFIX = "-not-found"
 
 
@@ -72,7 +73,7 @@ def _ts(value: object) -> datetime | None:
 def ledger_counts(path: Path, since: datetime | None = None) -> dict:
     """账本 → 按 `kind` 计数（`turn-degraded` 再按 `finishReason` 细分、故障类按 `error` 细分）。
 
-    读盘走 `ProblemLedger.load()` 本身（⛔ 不在这里另写一份 JSONL 解析 —— 坏行跳过的口径只留一处）。
+    读盘走 `ProblemLedger.load()` 本身（不在这里另写一份 JSONL 解析 —— 坏行跳过的规则只留一处）。
     """
     ledger = ProblemLedger()
     ledger.configure(path=path)
@@ -244,7 +245,7 @@ def render(led: dict, logs: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    try:  # Windows 控制台是 GBK：⇒ 这类字符能让跑通的命令变退出码 1（批204 现证）
+    try:  # Windows 控制台是 GBK 编码：某些字符会让跑通的命令退出码变 1，这里放开输出的编码错误
         sys.stdout.reconfigure(errors="replace")  # type: ignore[union-attr]
     except Exception:
         pass

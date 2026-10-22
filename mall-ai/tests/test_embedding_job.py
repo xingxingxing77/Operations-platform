@@ -1,11 +1,14 @@
-"""`jobs/embedding_job.py` 的离线判据：🔴 **只重刷变化集**（这是 ⑤-4 能不能进 1 分钟的关键形状）。
+"""测试 `jobs/embedding_job.py`：它只应重刷内容有变化的文档，而不是每次全量重算向量。
 
-假 ES 是有状态的（PUT/DELETE 真的改内存里的索引），所以第二趟必须量到 0 次 embed；
-若把 `src_hash` 比对摘掉，第二趟就会全量重 embed ⇒ 判据当场红。
+夹具里的假 ES 是有状态的（PUT/DELETE 真的改内存里的索引 dict），所以内容未变时第二趟一次 embed 都不发；
+如果去掉 `src_hash` 比对，第二趟就会全量重新嵌入，相关测试当场失败。
 
-🔴 批268 起，对齐作业走**批量**档（`Embedder.embed_many` → `/api/embed`），所以这一篇里
-旧的那把尺 `env.embed_calls`（单条 `/api/embeddings`）换成 `env.batch_calls` / `env.batch_docs`；
-`embed_calls` 留着当**绊线** —— 作业再退回逐条 embed，"它必须是 0"那几条就红。
+嵌入作业走批量接口（`Embedder.embed_many` → Ollama 的 `/api/embed`），因此计数断言看
+`env.batch_calls`（请求次数）和 `env.batch_docs`（送出条数）。`env.embed_calls` 记录单条端点
+`/api/embeddings` 的调用次数，只作回归哨兵：作业若退回逐条嵌入，断言它必须为 0 的测试就会失败。
+
+作业按"面"（face）分别同步三类数据，由 `job.run_faces` 的 `--face` 参数选择：
+商品（`pms` → `ai_product_vector`）、FAQ（`cms_help` → `ai_faq_vector`）、评价（`pms_comment` → `ai_comment_vector`）。
 """
 
 from __future__ import annotations
@@ -28,17 +31,18 @@ PMS = {1: {'name': '小米8 全面屏游戏智能手机', 'subTitle': '6GB+64GB 
 
 
 def fake_vec(text: str) -> list[float]:
-    """按**内容**派一条 1024 维向量（⛔ 不按位置派）。
+    """按文本内容派一条 1024 维向量，而不是按请求里的位置派。
 
-    批量档的失效方式是"向量张冠李戴"，而 `src_hash` 查重看不出来 ⇒ 只有让每条向量都由它自己的
-    文本决定，`zip` 错一位才会被断言读出来。两条文本只差一个字 ⇒ 向量必然不同。
+    批量嵌入最容易出的错是向量与文档张冠李戴，而这种错位靠 `src_hash` 比对看不出来。
+    让每条向量只由它自己的文本决定，`zip` 错一位才会被断言读出来；两条文本哪怕只差一个字，
+    向量也必然不同。
     """
     seed = int(hashlib.sha1(text.encode('utf-8')).hexdigest()[:8], 16)
     return [float((seed + i * 37) % 997) / 997 for i in range(1024)]
 
 
 def _fake_or_bad(text: str, dims: int | None) -> list[float]:
-    """`dims` 给定 ⇒ 扮"模型出的向量维度与索引不匹配"；否则按内容派正解。"""
+    """给了 `dims` 就返回该维度的向量，模拟模型输出维度与索引不匹配；否则按内容派正常向量。"""
     return fake_vec(text) if dims is None else [0.5] * dims
 
 
@@ -48,8 +52,10 @@ def _settings(tmp_url: str) -> Settings:
 
 
 def _chunk_hits(index: dict[str, dict]) -> list[dict]:
-    """块级面的假 hits：`sort` 值 = `doc_id` 的 `(行id, 块号)` **数值**对，列表按它排序（真 ES 的口径）。
-    ⛔ 别拿 `sorted(index.items())` 的字符串序充数 —— '10-0' < '2-0' 的字典序会把游标测试带进假绿。"""
+    """块级索引的假 hits：每条的 `sort` 值是 `doc_id` 拆出的 `(行id, 块号)` 数值对，列表按它排序。
+
+    真实 ES 按 sort 键的顺序返回，所以不能改用 `sorted(index.items())` 的字符串序
+    （'10-0' < '2-0'），否则游标翻页的测试会在错误的顺序上通过。"""
     out = []
     for doc_id, d in index.items():
         row, chunk = (int(x) for x in doc_id.split('-'))
@@ -58,7 +64,7 @@ def _chunk_hits(index: dict[str, dict]) -> list[dict]:
 
 
 class FakeEs:
-    """一个传输层同时扮 ES 与 Ollama，向量索引是有状态的 dict。"""
+    """一个 httpx 传输层同时模拟 ES 与 Ollama，向量索引是内存里有状态的 dict。"""
 
     def __init__(self, pms: dict[int, dict[str, str]]):
         self.pms = pms
@@ -67,44 +73,45 @@ class FakeEs:
         self.put_calls = 0
         self.delete_calls = 0
         self.created = 0
-        # 批量档（批268）：调用次数 / 送出条数 / 每次送进来的文本（分片与顺序的证据）
+        # 批量嵌入：请求次数 / 送出条数 / 每次送进来的文本，用于核对分片形状与顺序
         self.batch_calls = 0
         self.batch_docs = 0
         self.batch_seen: list[list[str]] = []
         self.batch_status = 200
-        self.batch_dims: int | None = None      # 给定 ⇒ 返回这个维度（扮"模型与索引 dims 不匹配"）
-        self.batch_short_by = 0                  # >0 ⇒ 少回那么多条（扮"向量与文档错位"）
-        # 写入档（批274 / B3b）：主写改 `_bulk` 后的计数与形状；`put_calls`/`delete_calls`（逐条端点）
-        # 降级为**绊线**（主写再退回逐条就红，与批268 的 `embed_calls` 同款）。
+        self.batch_dims: int | None = None      # 指定时返回该维度，模拟模型与索引的维度不匹配
+        self.batch_short_by = 0                  # >0 时少返回那么多条，模拟向量与文档错位
+        # 写入走 `_bulk` 之后的计数与请求形状；`put_calls`/`delete_calls`（逐条端点）只作回归哨兵：
+        # 主写若退回逐条 PUT/DELETE，断言它们为 0 的测试就会失败，与上面的 `embed_calls` 同理。
         self.bulk_calls = 0
         self.bulk_indexed = 0
         self.bulk_deleted = 0
         self.bulk_seen: list[list[dict]] = []
         self.bulk_status = 200
-        self.bulk_error_ids: set[str] = set()   # 这些 _id 回 items 级 error（扮 ES 的"部分成功"）
+        self.bulk_error_ids: set[str] = set()   # 这些 _id 返回条目级错误，模拟 ES 的部分成功
         self.refresh_calls = 0
-        # faq 面：源行（admin 内部口回的），索引按块级文档 id
+        # FAQ 同步：源数据行（由 admin 内部接口返回），索引按块级文档 id 组织
         self.faq_rows: list[dict] = []
         self.faq_index: dict[str, dict] = {}
         self.faq_put_calls = 0
         self.faq_delete_calls = 0
         self.faq_created = 0
         self.faq_unreachable = False
-        # comment 面
+        # 评价同步：源数据行（由 portal 的内部只读接口 `/internal/comment/for-index` 返回），索引按块级文档 id 组织
         self.comment_rows: list[dict] = []
         self.comment_index: dict[str, dict] = {}
         self.comment_put_calls = 0
         self.comment_delete_calls = 0
         self.comment_created = 0
         self.comment_unreachable = False
-        # 批272：每次 `_search` 的请求体（翻页游标推进的证据栏）
+        # 每次 `_search` 的请求体，用于核对翻页游标是否真的推进
         self.search_bodies: list[dict] = []
 
     def _page(self, req: httpx.Request, hits: list[dict]) -> httpx.Response:
-        """照真 ES 的 `search_after` 口径翻页：每条 hit 自带 `sort` 值（构造处补），
-        `search_after` 过滤出 sort 值在游标**之后**的条目，再按 `size` 切片。
-        ⛔ 不做游标过滤的话分页路径测不出来（会无限翻页）；⛔ 不按 sort 键排序的话给的是
-        "字符串序也走通"的假信心（真 ES 按 sort 键序回，块级面 `doc_id` 字符串序 ≠ 数值序）。"""
+        """按真实 ES 的 `search_after` 语义翻页：每条 hit 在构造处自带 `sort` 值，
+        有 `search_after` 时只保留 sort 值大于游标的条目，再按 `size` 切片返回。
+
+        少了游标过滤就测不出翻页逻辑（会无限翻页）；不先按 sort 键排序给出的是假信心
+        （真实 ES 按 sort 键顺序返回，块级索引里 `doc_id` 的字符串序不等于数值序）。"""
         body = json.loads(req.content.decode() or '{}')
         self.search_bodies.append(body)
         size = int(body.get('size') or 10)
@@ -122,8 +129,9 @@ class FakeEs:
         return self.index, True
 
     def _bulk(self, req: httpx.Request) -> httpx.Response:
-        """`_bulk` NDJSON（`{"index": {...}}`+doc 行 / `{"delete": {...}}` 行**混批**）。
-        记录形状与计数；`bulk_error_ids` 里的 `_id` 回 items 级 error 且**不写入** —— 扮 ES 的"部分成功"。"""
+        """处理 `_bulk` 的 NDJSON 请求：`{"index": {...}}` 后跟文档行，`{"delete": {...}}` 只有一行，
+        两种动作允许混在同一批里。记录请求形状与计数；`bulk_error_ids` 里的 `_id` 返回条目级错误
+        且不写入内存索引，用来模拟 ES 的部分成功。"""
         self.bulk_calls += 1
         lines = [json.loads(ln) for ln in req.content.decode().strip().split('\n')]
         self.bulk_seen.append(lines)
@@ -205,7 +213,7 @@ class FakeEs:
             if method == 'PUT' and path.rstrip('/') == '/ai_product_vector':
                 self.created += 1
                 return httpx.Response(200, json={'acknowledged': True})
-            # ===== faq 面（A2.1 第二张面）=====
+            # ===== faq 面：cms_help 内容同步到 ai_faq_vector =====
             if path == '/internal/help/faq':
                 if self.faq_unreachable:
                     return httpx.Response(503, json={'code': 500, 'message': 'internal guard'})
@@ -227,7 +235,7 @@ class FakeEs:
             if method == 'PUT' and path.rstrip('/') == '/ai_faq_vector':
                 self.faq_created += 1
                 return httpx.Response(200, json={'acknowledged': True})
-            # ===== comment 面（A2.1 第三张面）=====
+            # ===== comment 面：pms_comment 评价同步到 ai_comment_vector =====
             if path == '/internal/comment/for-index':
                 if self.comment_unreachable:
                     return httpx.Response(500, json={'code': 500, 'message': 'boom'})
@@ -255,9 +263,9 @@ class FakeEs:
 
 @pytest.fixture()
 def env(monkeypatch):
-    # 🔴 逐行拷一份（原先是 `dict(PMS)` 浅拷贝）：`test_only_the_changed_product_is_reembedded`
-    # 会就地改 `env.pms[2]['name']`，浅拷贝下那改的正是模块级 `PMS` 里的那枚 dict ⇒ 后面的测试
-    # 拿到的是"已经被改过"的种子行，"我改了一条所以它该重刷"的对照就不再成立（批268 现证）。
+    # 逐行拷一份（原先是 `dict(PMS)` 浅拷贝）：`test_only_the_changed_product_is_reembedded`
+    # 会就地改 `env.pms[2]['name']`，浅拷贝下改到的正是模块级 `PMS` 里的那个 dict，后续测试拿到的
+    # 就是已经改过的种子行，"我改了一条所以它该重刷"的对照不再成立。
     fake = FakeEs({pid: dict(row) for pid, row in PMS.items()})
 
     class Client(httpx.AsyncClient):
@@ -279,16 +287,16 @@ async def test_first_tick_embeds_all_and_creates_index(env):
     res = await _tick(env)
     assert (res.pms_docs, res.embedded, res.to_embed) == (2, 2, 2)
     assert env.created == 1
-    # 🔴 批274 / B3b：主写走 `_bulk`（两条一批写完）；逐条 `put_calls` 降级成**绊线**（退回逐条就红）。
+    # 主写走 `_bulk`：两条数据一次批量写完；逐条 `put_calls` 只作回归哨兵，退回逐条写入就会失败。
     assert (env.bulk_calls, env.bulk_indexed) == (1, 2), '两条应一次 _bulk 写完'
     assert env.put_calls == 0, '绊线：主写不许退回逐条 PUT'
-    # 🔴 批268 推翻的旧形状：原先这里是 `env.embed_calls == 2`（两条 = 两次单条请求）。
+    # 两条数据走批量请求：只发一次 `/api/embed`、送出两条；改成逐条嵌入时这里的 embed_calls 会是 2。
     assert (env.batch_calls, env.batch_docs) == (1, 2), f'两条 < 一片 ⇒ 只许发一次批量请求'
     assert env.embed_calls == 0, '绊线：对齐作业不许再退回逐条 /api/embeddings'
 
 
 async def test_second_tick_embeds_nothing(env):
-    """🔴 全篇最要紧的一条：没变化就一次 embed 都不许发（否则每次全量重刷，⑤-4 必然超时）。"""
+    """增量同步的核心约束：内容没变化时一次 embed 都不发，否则每轮全量重刷，作业必然超时。"""
     await _tick(env)
     env.embed_calls = env.put_calls = env.batch_calls = env.batch_docs = 0
     env.bulk_calls = env.bulk_indexed = env.bulk_deleted = 0
@@ -313,11 +321,11 @@ async def test_only_the_changed_product_is_reembedded(env):
 
 
 async def test_category_name_lands_in_the_vector_doc(env):
-    """🔴 RAG5：`pms` 的 `productCategoryName` 必须**落进**向量索引的 `category_name`。
+    """商品源里的 `productCategoryName` 必须写进向量索引的 `category_name` 字段。
 
-    原缺陷（2026-10-12 RAG4 真索引复评现证）：构文档那一行把 `'category_name': ''` **写死**，
-    且 `fetch_pms` 的 `_source` 里根本没请求这个字段 ⇒ **生产向量索引该字段恒空**、商品面那条 BM25 字段
-    在生产上永不参与匹配。⛔ 这条判据钉的是"值真的传过去了"，不是"那行写了"。
+    曾经的缺陷：构造索引文档时把 `'category_name': ''` 写死，且 `fetch_pms` 的 `_source` 里根本没请求
+    这个字段，结果是生产索引里该字段恒为空，商品面那条按类目匹配的 BM25 字段永远不参与检索。
+    这里断言的是值真的写进了索引文档，而不是代码里那行存在。
     """
     await _tick(env)
     assert env.index[1]['category_name'] == '手机'
@@ -325,10 +333,10 @@ async def test_category_name_lands_in_the_vector_doc(env):
 
 
 async def test_category_only_edit_reembeds_that_doc(env):
-    """阳性对照的反面：**只改类目**也必须重写那一篇 —— `src_hash` 的四段口径要求如此。
+    """只改类目也必须重写那一篇文档 —— 内容指纹 `src_hash` 由四段拼成，类目是其中一段。
 
-    ⚠️ 类目**不进嵌入文本**（向量只由 name/sub_title/keywords 决定）⇒ 若它也不进指纹，
-    "只改类目"这件事就**永远不落库**（文档停在旧值上，且 `unchanged` 会把它算成没变）。
+    类目不进嵌入文本（向量只由 name/sub_title/keywords 决定），所以它必须进指纹；否则
+    "只改类目"永远写不进索引：文档停在旧值上，还会被统计成未变化。
     """
     await _tick(env)
     env.embed_calls = env.put_calls = env.batch_calls = env.batch_docs = 0
@@ -341,7 +349,7 @@ async def test_category_only_edit_reembeds_that_doc(env):
 
 
 async def test_unpublished_product_gets_deleted_from_vector_index(env):
-    """下架的商品在 `pms` 里已经没了（importAll 有 publish 闸门）⇒ 向量索引必须跟着删，⛔ 不许留脏向量。"""
+    """商品下架后就不再出现在 `pms` 源查询结果里（源侧按发布状态过滤），向量索引里的对应文档必须跟着删除，不留脏向量。"""
     await _tick(env)
     env.pms.pop(1)
     res = await _tick(env)
@@ -363,12 +371,12 @@ async def test_missing_endpoints_fail_loud(monkeypatch):
         await job.run_tick(s)
 
 
-# ===== 批116：分页拉全量（⛔ 单页截断会把有效行当"下架"真删） =====
+# ===== 分页读全量（只读一页会把没出现在该页的有效数据当成"已下架"真删） =====
 
 
 async def test_search_readers_page_through_when_page_size_is_smaller_than_corpus(env, monkeypatch):
-    """把页大小压到 2（假 ES 照 `search_after` 游标切片）逼出**循环本身**：
-    商品面、向量状态面两条读路径都要翻页拉到 5 条，第二趟 0 重刷 0 误删。"""
+    """把页大小压到 2（假 ES 按 `search_after` 游标切片）来逼出翻页循环本身：
+    商品源和已有向量状态这两条读路径都要翻页取满 5 条，第二趟既不重刷也不误删。"""
     monkeypatch.setattr(job, '_SEARCH_PAGE', 2)
     env.pms = {i: {'name': f'商品{i}', 'subTitle': f'副{i}', 'keywords': f'k{i}'} for i in range(1, 6)}
 
@@ -385,11 +393,11 @@ async def test_search_readers_page_through_when_page_size_is_smaller_than_corpus
 
 
 async def test_more_than_one_page_of_products_never_deletes_valid_vectors(env):
-    """🔴 被审出来的那一支（批116）：单页 size=100 的旧写法下，低 id 新品入列会把高 id 商品**挤出首页**
-    ⇒ 首页里"没有"它们 ⇒ `gone` 把它们当"下架"**真删**（有效向量被清掉）。
+    """只读一页时，按 id 升序的首页会被新上架的低 id 商品占满，id 较大的在售商品被挤出该页，
+    于是被判定为"已下架"并真删，清掉的却是仍然有效的向量。
 
-    语料 100 条起步（旧单页刚好装满），第二趟前面插进 99 条新品（共 199）。守卫 = 拉全量后 0 删除；
-    旧码在这条上会删掉 101~199 共 99 条有效向量（本仓变异现证）。
+    语料 100 条起步（刚好装满旧的单页），第二趟在前面插进 99 条新品（共 199 条）。
+    期望是读完全部数据之后 0 删除；换成只读一页的写法会误删 id 101~199 这 99 条有效向量。
     """
     env.pms = {i: {'name': f'商品{i}', 'subTitle': '', 'keywords': f'k{i}'} for i in range(100, 200)}
     await _tick(env)
@@ -406,13 +414,14 @@ async def test_more_than_one_page_of_products_never_deletes_valid_vectors(env):
 
 
 async def test_comment_chunk_state_reads_past_one_thousand(env):
-    """块级面同族：comment 一条评价一块，**超过旧单页 1000** 时单页读法漏读 ⇒ 那些块被当"待重刷"。
-    语料 1001 条：第一趟全量 embed；第二趟守卫 = 0 重刷（旧码会重刷最后那 1 块，变异现证）。"""
+    """同一类问题出现在块级索引：一条评价切一块，块数超过旧的单页上限 1000 时状态读不全，
+    漏掉的块会被当成需要重刷。语料 1001 块：第一趟全量嵌入，第二趟应当 0 重刷
+    （只读一页的写法会重刷最后那 1 块）。"""
     env.comment_rows = [{'id': i, 'productId': 26, 'productName': 'P', 'content': f'评价{i}', 'star': 5}
                         for i in range(1, 1002)]
     first = await job.run_comment_tick(_faq_settings(None))
     assert first.comment_embedded == 1001 and len(env.comment_index) == 1001
-    # 1001 块 / 一片 64 = 16 次批量请求（批252 最优档），⛔ 不是 1001 次单条
+    # 1001 块按每批 64 条切分 = 16 次批量请求，而不是 1001 次单条请求
     assert env.embed_calls == 0 and env.batch_calls == 16 and env.batch_docs == 1001
 
     before = (env.batch_calls, env.batch_docs)
@@ -421,12 +430,12 @@ async def test_comment_chunk_state_reads_past_one_thousand(env):
     assert (env.batch_calls, env.batch_docs) == before
 
 
-# ===== 批272 / B5：`from/size` → `search_after`（解 1 万条窗口顶；三条不变量） =====
+# ===== 翻页从 `from/size` 改为 `search_after`（突破单次 1 万条的结果窗口上限） =====
 
 
 async def test_reader_pulls_past_the_old_from_size_window(env, monkeypatch):
-    """旧实现在 `offset+page_size > 10000` 时 raise（`_MAX_RESULT_WINDOW`）⇒ 10500 条根本拉不动。
-    新实现无窗口概念：页 500 ⇒ 21 页全量拉到、无重复（`set` 逐条对账）。"""
+    """用 `from/size` 翻页时 `offset+page_size > 10000` 会抛错（`_MAX_RESULT_WINDOW`），10500 条根本读不完。
+    改成 `search_after` 之后没有窗口上限：页大小 500，21 页读完且不重复（用 `set` 逐条比对）。"""
     monkeypatch.setattr(job, '_SEARCH_PAGE', 500)
     env.pms = {i: {'name': f'商品{i}', 'subTitle': '', 'keywords': f'k{i}'} for i in range(1, 10501)}
     async with httpx.AsyncClient() as client:
@@ -437,8 +446,8 @@ async def test_reader_pulls_past_the_old_from_size_window(env, monkeypatch):
 
 
 async def test_reader_sends_the_cursor_from_the_previous_pages_last_hit(env, monkeypatch):
-    """游标推进的**请求体**现证：第 1 页不带 `search_after`；第 2 页的 `search_after` ==
-    第 1 页末条的 `sort` 值（从回包取的，⛔ 不是本地重算）。"""
+    """从请求体核对游标推进：第 1 页不带 `search_after`，第 2 页的 `search_after` 等于第 1 页最后一条的
+    `sort` 值 —— 这个值取自上一轮的响应，而不是在本地重新算出来的。"""
     monkeypatch.setattr(job, '_SEARCH_PAGE', 2)
     env.pms = {i: {'name': f'商品{i}', 'subTitle': '', 'keywords': f'k{i}'} for i in range(1, 6)}
     async with httpx.AsyncClient() as client:
@@ -451,7 +460,8 @@ async def test_reader_sends_the_cursor_from_the_previous_pages_last_hit(env, mon
 
 
 async def test_search_all_refuses_a_missing_sort_before_sending_anything(monkeypatch):
-    """sort 是游标的来源 ⇒ 缺了就是"拉一半停不下来"的隐患，当场拒收（一条请求都不发）。"""
+    """每条结果的 sort 值是下一页游标的来源，查询没带显式 sort 就无法推进翻页，
+    因此在发出任何请求之前直接拒绝。"""
     calls: list = []
 
     def handle(req: httpx.Request) -> httpx.Response:
@@ -465,10 +475,9 @@ async def test_search_all_refuses_a_missing_sort_before_sending_anything(monkeyp
 
 
 async def test_search_all_refuses_a_stalled_cursor_instead_of_looping_forever():
-    """后端忽略 `search_after`（每页同内容）⇒ 第二页与第一页末条相同 ⇒ 停滞守卫 raise。
+    """后端忽略 `search_after` 时每页返回同样内容，第二页末尾的 sort 值和第一页相同，此时必须判定游标停滞并抛错。
 
-    ⛔ 不许放它继续翻 —— 旧写法顶多拉错数据，这一支会死循环（批272 的容量实测里真出现过
-    同族的"熔断期每发必超时"形状，死循环对长驻作业比报错危险得多）。
+    不能放任它继续翻页：读错数据还能纠正，长驻作业陷入无限循环比当场报错严重得多。
     """
     def handle(req: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={'hits': {'hits': [
@@ -480,7 +489,8 @@ async def test_search_all_refuses_a_stalled_cursor_instead_of_looping_forever():
 
 
 async def test_search_all_refuses_a_full_page_whose_last_hit_has_no_sort_value():
-    """页满但回包不带 `sort` 值 ⇒ 拿不到游标 ⇒ raise（症状：sort 没真发进请求体 / 后端不回游标）。"""
+    """一页返回满但每条结果都不带 `sort` 值时拿不到下一页游标，必须抛错
+    （常见原因是 sort 没真正发进请求体，或后端没把 sort 值回传）。"""
     def handle(req: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={'hits': {'hits': [{'_source': {}}, {'_source': {}}]}})
 
@@ -489,7 +499,7 @@ async def test_search_all_refuses_a_full_page_whose_last_hit_has_no_sort_value()
             await job._search_all(client, 'http://x', 'idx', {'sort': [{'id': 'asc'}]}, page_size=2)
 
 
-# ===== faq 面（A2.1 第二张面：cms_help → ai_faq_vector）=====
+# ===== FAQ 面：把 cms_help 内容切块同步到 ai_faq_vector 向量索引 =====
 
 FAQ_ROWS = [
     {'id': 7, 'category': '售后', 'title': '怎么退货', 'content': '七天无理由退货。\n超过七天请联系客服。'},
@@ -510,16 +520,16 @@ async def test_faq_first_tick_builds_index_and_embeds_every_chunk(env):
     assert (res.faq_rows, res.faq_embedded, res.faq_deleted, res.faq_unchanged) == (2, 3, 0, 0)
     assert env.faq_created == 1, "索引不存在时要建一次"
     assert sorted(env.faq_index) == ['7-0', '7-1', '8-0'], f"块级文档 id 不对：{sorted(env.faq_index)}"
-    # 🔴 批268 推翻的旧形状：原先是 `env.embed_calls == 3`（三块 = 三次单条请求）。
+    # 旧形状是 embed_calls == 3（三块 = 三次单条请求）；批量请求下三块一次送完。
     assert (env.batch_calls, env.batch_docs) == (1, 3), '三块一片装得下 ⇒ 一次批量请求'
     assert env.embed_calls == 0, '绊线：faq 面与商品面共用同一条批量档'
-    # 逐位对应：每块拿到的向量必须由**它自己的文本**决定（错位 = 张冠李戴，src_hash 看不出来）
+    # 逐位对应：每块拿到的向量必须由它自己的文本决定，错位时 src_hash 比对看不出来
     for c in job._faq_chunks(env.faq_rows):
         assert env.faq_index[c['doc_id']]['vec'] == fake_vec(c['embed_text']), c['doc_id']
 
 
 async def test_faq_second_tick_embeds_nothing(env):
-    """🔴 增量不重刷：第二趟一次 embed 都不发（真读数，靠有状态假 ES）。"""
+    """增量不重刷：内容没变的第二趟一次 embed 都不发，计数来自有状态的假 ES。"""
     env.faq_rows = [dict(r) for r in FAQ_ROWS]
     await job.run_faq_tick(_faq_settings())
     before = (env.batch_calls, env.batch_docs)
@@ -530,7 +540,7 @@ async def test_faq_second_tick_embeds_nothing(env):
 
 
 async def test_faq_changed_paragraph_only_reembeds_that_chunk(env):
-    """改一条 FAQ 的两段里的一段 ⇒ 只有那一块重刷（块级指纹的意义）。"""
+    """一条 FAQ 切成两块，只改其中一段就只重刷那一块 —— 按块算指纹才有这个效果。"""
     env.faq_rows = [dict(r) for r in FAQ_ROWS]
     await job.run_faq_tick(_faq_settings())
     before = env.batch_docs
@@ -542,19 +552,19 @@ async def test_faq_changed_paragraph_only_reembeds_that_chunk(env):
 
 
 async def test_faq_removed_row_deletes_its_chunks(env):
-    """FAQ 被删/下架（源里没了）⇒ 它的块必须从向量索引删掉，⛔ 不许留脏向量。"""
+    """FAQ 被删除或下架（源接口不再返回它）时，它切出的块必须从向量索引里一并删掉，不留脏向量。"""
     env.faq_rows = [dict(r) for r in FAQ_ROWS]
     await job.run_faq_tick(_faq_settings())
     env.faq_rows = [dict(FAQ_ROWS[1])]
     res = await job.run_faq_tick(_faq_settings())
 
-    # faq_docs 是**本轮读到的**向量数（与商品面的 vector_docs 同义）⇒ 3 不是 1；删除后看索引状态
+    # faq_docs 统计本轮读到的向量文档数（与商品面的 vector_docs 同义），所以是 3 而不是 1；删除结果看索引状态
     assert (res.faq_deleted, res.faq_docs) == (2, 3)
     assert sorted(env.faq_index) == ['8-0']
 
 
 async def test_faq_face_skips_when_source_not_configured(env):
-    """⚠️ 没配 `mall.ai.admin.base-url` = 这一面没开：faq 面跳过（不抛），商品面照常 —— 与降级同形。"""
+    """没配置 `mall.ai.admin.base-url` 时视为 FAQ 同步未启用：跳过且不抛错，其余同步照常运行。"""
     env.faq_rows = [dict(r) for r in FAQ_ROWS]
     res = await job.run_faq_tick(_faq_settings(admin=None))
 
@@ -563,7 +573,7 @@ async def test_faq_face_skips_when_source_not_configured(env):
 
 
 async def test_faq_source_error_fails_loud(env):
-    """源口 503 ⇒ 抛（让那一趟明确失败），⛔ 不许静默当成"没有 FAQ"（那会把整面悄悄清空）。"""
+    """FAQ 源接口返回 503 时这一趟要明确失败并抛出，不能当成"没有 FAQ"，否则会把整个索引悄悄清空。"""
     env.faq_rows = [dict(r) for r in FAQ_ROWS]
     env.faq_unreachable = True
     with pytest.raises(RuntimeError) as e:
@@ -571,7 +581,7 @@ async def test_faq_source_error_fails_loud(env):
     assert 'FAQ 源失败' in str(e.value) or 'HTTP 503' in str(e.value), str(e.value)
 
 
-# ===== comment 面（A2.1 第三张面：pms_comment → ai_comment_vector）=====
+# ===== 评价面：把 pms_comment 的评论同步到 ai_comment_vector 向量索引 =====
 
 COMMENT_ROWS = [
     {'id': 5, 'productId': 41, 'productName': 'Redmi K50', 'content': '续航很顶，重度用一天还剩 30%。', 'star': 5},
@@ -586,7 +596,7 @@ async def test_comment_first_tick_builds_index_one_doc_per_comment(env):
     assert (res.comment_rows, res.comment_embedded, res.comment_deleted, res.comment_unchanged) == (2, 2, 0, 0)
     assert env.comment_created == 1, "索引不存在时要建一次"
     assert sorted(env.comment_index) == ['5-0', '6-0'], f"一条评论一块：{sorted(env.comment_index)}"
-    # 🔴 批268 推翻的旧形状：原先是 `env.embed_calls == 2`。
+    # 旧写法是 embed_calls == 2（两条 = 两次单条请求）；批量请求把两条合成一次送出。
     assert env.embed_calls == 0 and (env.batch_calls, env.batch_docs) == (1, 2)
     doc = env.comment_index['5-0']
     assert doc['content'].startswith('续航很顶') and doc['product_name'] == 'Redmi K50' and doc['star'] == 5
@@ -616,7 +626,7 @@ async def test_comment_edit_reembeds_only_that_doc(env):
 
 
 async def test_comment_blanked_content_deletes_its_doc(env):
-    """正文被清空（或整条被删）⇒ 它在向量索引里必须消失，⛔ 不许留脏向量。"""
+    """评价正文被清空（或整条被删）时，它在向量索引里的文档必须一并消失，不留脏向量。"""
     env.comment_rows = [dict(r) for r in COMMENT_ROWS]
     await job.run_comment_tick(_faq_settings(None))
     env.comment_rows = [dict(COMMENT_ROWS[1])]
@@ -627,7 +637,7 @@ async def test_comment_blanked_content_deletes_its_doc(env):
 
 
 async def test_comment_source_error_fails_loud(env):
-    """源口 500 ⇒ 抛（那一趟明确失败），⛔ 不许静默当成没有评价（那会把整面清空）。"""
+    """评价源接口返回 500 时这一趟要明确失败并抛出，不能当成"没有评价"，否则会把整个索引清空。"""
     env.comment_rows = [dict(r) for r in COMMENT_ROWS]
     env.comment_unreachable = True
     with pytest.raises(RuntimeError) as e:
@@ -636,7 +646,7 @@ async def test_comment_source_error_fails_loud(env):
 
 
 async def test_comment_face_runs_alongside_the_other_two(env):
-    """三张面各跑各的：`--face all` 时不互相干扰（商品面/faq 面的计数各自独立）。"""
+    """三面各跑各的：用 `--face all` 一次跑完时互不干扰，商品面、faq 面、评价面的计数各自独立。"""
     env.faq_rows = [dict(r) for r in FAQ_ROWS]
     env.comment_rows = [dict(r) for r in COMMENT_ROWS]
     outs = await job.run_faces('all', _faq_settings())
@@ -646,8 +656,8 @@ async def test_comment_face_runs_alongside_the_other_two(env):
 
 
 async def test_one_broken_face_does_not_starve_the_others(env):
-    """🔴 现场抓到的那条：faq 面连不上源时，排在它后面的 comment 面**仍要跑**。
-    原写法三面串行且不兜错 ⇒ faq 每趟抛异常 ⇒ comment 永远轮不到（一张面坏掉静默拖停另一张）。"""
+    """faq 面连不上源时，排在它后面的 comment 面仍要跑完。
+    三面串行且不做容错时，faq 面每趟都抛异常，comment 面永远轮不到 —— 一面坏掉会静默拖停另一面。"""
     env.faq_rows = [dict(r) for r in FAQ_ROWS]
     env.faq_unreachable = True
     env.comment_rows = [dict(r) for r in COMMENT_ROWS]
@@ -655,26 +665,26 @@ async def test_one_broken_face_does_not_starve_the_others(env):
 
     assert [o.comment_embedded for o in outs if o.comment_rows] == [2], 'faq 失败不该饿死 comment 面'
     with pytest.raises(RuntimeError):
-        await job.run_faces('all', _faq_settings())      # 一次性测量档：失败要看得见
+        await job.run_faces('all', _faq_settings())      # 不开容错时：某一面失败要向上抛出，不能被吞掉
 
 
-# ===== 批268 · Wave B / B3：批量嵌入落码（`Embedder.embed_many` → `/api/embed`）=====
+# ===== 批量嵌入（`Embedder.embed_many` → Ollama 的 `/api/embed`）=====
 
 
 def _product_text(row: dict[str, str]) -> str:
-    """对齐作业喂给模型的那句文本 = `pms` 源行的 `name + subTitle + keywords`。
+    """嵌入作业喂给模型的文本 = `pms` 源行的 `name + subTitle + keywords` 拼接。
 
-    ⚠️ 与主干的表达式重复了一次，是刻意的：判据要能**独立**说出"哪条向量属于哪条文本文本"，
-    拿主干的表达式去验主干就永远验不出错位。
+    这里刻意重复了生产代码里的表达式：测试要能独立说出"哪条向量对应哪段文本"，
+    用生产代码自己的表达式去验证它，就永远发现不了错位。
     """
     return f"{row['name']} {row['subTitle'] or ''} {row['keywords']}".strip()
 
 
 async def test_batch_vectors_are_positionally_matched_to_their_own_product(env):
-    """🔴 位置就是数据（简报把这条列为 B3 的第一格）：每条文档的向量必须由它自己的文本决定。
+    """批量响应按位置对应文档，所以每条文档的向量必须由它自己的文本决定。
 
-    这个失效方式是**静默**的 —— 错位的文档照样拿到 1024 维向量、照样过 `src_hash` 查重，
-    ES 也不报错 ⇒ 只有"向量 ↔ 自己的文本"这一条断言抓得住。
+    错位是静默的 —— 拿错向量的文档照样是 1024 维、照样通过 `src_hash` 比对，ES 也不报错，
+    只有"这条向量等于这段文本算出来的向量"这一条断言能发现它。
     """
     env.pms = {i: {'name': f'无线降噪耳机 型号{i}', 'subTitle': f'批次-{i}', 'keywords': f'耳机 降噪 {i}'}
                for i in (1, 2, 3)}
@@ -686,7 +696,7 @@ async def test_batch_vectors_are_positionally_matched_to_their_own_product(env):
 
 
 async def test_batches_are_chunked_and_order_survives_the_chunk_boundary(env, monkeypatch):
-    """一片 2 条 × 5 条 = 三片：分片边界上逐位对应不许断（`extend` 写反、每片重置都会红）。"""
+    """每次请求 2 条、共 5 条 = 三批：批次边界上也要逐位对应，拼接写反或每批重置下标都会让这条断言失败。"""
     monkeypatch.setattr(job, 'Embedder', functools.partial(Embedder, batch_size=2))
     env.pms = {i: {'name': f'商品 编号{i}', 'subTitle': f'副标题{i}', 'keywords': f'kw{i}'} for i in range(1, 6)}
     await _tick(env)
@@ -698,10 +708,11 @@ async def test_batches_are_chunked_and_order_survives_the_chunk_boundary(env, mo
 
 
 async def test_failed_batch_writes_nothing_and_deletes_nothing(env):
-    """🔴「别让一次批量失败演成一批删除」（简报点名的第三个坑）。
+    """一次批量失败不能演变成一批索引改动。
 
-    这一趟同时有"要 embed 的行"和"要删的行"，把批量端点打坏 ⇒ 整趟必须抛，且⛔一条都不写、一条都不删。
-    阳性对照 = 端点修好后同一份语料重跑 ⇒ 该删的真删掉、该写的真写进去（否则"0 删除"是恒真的）。
+    这一趟同时有"要重新嵌入的行"和"要删的行"，把批量端点打坏时整趟必须抛错，且一条都不写、一条都不删。
+    随后把端点恢复正常再跑同一份数据，验证该删的真删掉、该写的真写进去 ——
+    否则"0 删除"这个断言会因为压根没走到删除分支而恒成立。
     """
     await _tick(env)
     assert set(env.index) == {1, 2}
@@ -723,7 +734,7 @@ async def test_failed_batch_writes_nothing_and_deletes_nothing(env):
 
 
 async def test_batch_short_response_fails_loud_instead_of_zipping_wrong(env):
-    """少回一条 = 错位 ⇒ 停（⛔ 不许"拿到几条算几条"，那正好把 B3 最大的坑放过去）。"""
+    """模型少返回一条向量就意味着文档与向量错位，必须抛错停下；"拿到几条算几条"恰好会放过这种错位。"""
     env.batch_short_by = 1
     with pytest.raises(RuntimeError, match='≠ 送出'):
         await _tick(env)
@@ -732,7 +743,7 @@ async def test_batch_short_response_fails_loud_instead_of_zipping_wrong(env):
 
 
 async def test_batch_wrong_dims_fails_loud(env):
-    """维度闸与单条档同一条尺（§6.5 定稿 dims=1024）：批量档不许绕过它。"""
+    """批量嵌入要和单条嵌入一样校验向量维度（索引约定 1024 维），批量路径不许绕过这个校验。"""
     env.batch_dims = 3
     with pytest.raises(RuntimeError, match='维度'):
         await _tick(env)
@@ -740,22 +751,22 @@ async def test_batch_wrong_dims_fails_loud(env):
 
 
 async def test_missing_batch_endpoint_fails_loud_instead_of_faking_success(env):
-    """老版 ollama 没有 `/api/embed` ⇒ 照实抛。⛔ 不许"自动退回逐条"把这一趟蒙成绿：
-    战役登记的读数是"批量档落地"，退回单条就等于没落地（批252 那档 7.03~7.23 doc/s 是**前**读数）。"""
+    """老版 Ollama 没有 `/api/embed` 时照实抛错，不许自动退回逐条嵌入让这一趟看起来成功：
+    环境里根本没有批量接口就说明批量嵌入用不了，退回单条会把问题藏起来，之前按批量算出的吞吐数据也不再适用。"""
     env.batch_status = 404
     with pytest.raises(RuntimeError, match='/api/embed'):
         await _tick(env)
     assert env.put_calls == 0 and env.bulk_calls == 0 and env.embed_calls == 0, '不许悄悄退回单条档'
 
 
-# ===== 批274 · Wave B / B3b：写入档 `_bulk`（+ 写后一次 refresh） =====
+# ===== 写入走 `_bulk`（写后显式 refresh 一次） =====
 
 
 async def test_writes_go_through_one_bulk_with_ndjson_shape(env):
-    """批274 的形状现证：主写是**一次 `_bulk`**（`need` 的 upsert 与 `gone` 的 delete 合成一批），
-    NDJSON 里动作行带 `{"index"/"delete": {...}}`、index 行后跟文档行。"""
-    await _tick(env)                                 # 先建基（PMS 种子 1/2 两条）
-    env.pms.pop(1)                                   # 1 下架 ⇒ 同趟既要有写也要有删
+    """写入形状：一轮同步里的新增与删除合成一次 `_bulk` 请求，
+    NDJSON 里动作头是 `{"index": {...}}` 或 `{"delete": {...}}`，index 动作后面紧跟文档行。"""
+    await _tick(env)                                 # 先跑一轮，把种子里的 1、2 两条写进索引
+    env.pms.pop(1)                                   # 下架 1 号，让同一轮里既有写入也有删除
     env.pms[3] = {'name': '新到的 Redmi K50', 'subTitle': '旗舰', 'keywords': '手机'}
     env.bulk_seen.clear()
     res = await _tick(env)
@@ -771,9 +782,9 @@ async def test_writes_go_through_one_bulk_with_ndjson_shape(env):
 
 
 async def test_bulk_partial_failure_raises_and_self_heals_next_tick(env):
-    """`_bulk` 是**部分成功**（与 embed 档"批量失败 ⇒ 一条不写"语义不同，⛔ 别混）：
-    注入 1 条 items 级失败 ⇒ 整趟 fail-loud 抛出（消息含失败条目）；
-    已写的**不回滚**（阳性对照），失败的那条 `src_hash` 未对上 ⇒ **下个 tick 被重刷**（自愈）。"""
+    """`_bulk` 允许部分成功，语义与嵌入的"批量失败就一条都不写"不同，不要混用：
+    注入 1 条条目级失败时整趟抛错，错误信息里带上失败的条目；已经写进去的不回滚。
+    失败那条因为 `src_hash` 没对上，下一个 tick 会把它重新写入。"""
     env.pms = {1: {'name': 'A', 'subTitle': '', 'keywords': 'k1'},
                2: {'name': 'B', 'subTitle': '', 'keywords': 'k2'}}
     env.bulk_error_ids = {'1'}
@@ -786,8 +797,8 @@ async def test_bulk_partial_failure_raises_and_self_heals_next_tick(env):
 
 
 async def test_refresh_is_sent_once_after_writes_and_never_when_idle(env):
-    """写后**显式 refresh 一次**（这就是"可见性 16 ms"档的来源）；幂等第二发**一次都不发**
-    （没有新文档要可见 —— refresh 也是开销）。"""
+    """写入之后显式 refresh 一次，让新文档马上可被检索；第二趟没有写入，一次都不发
+    （没有新文档需要可见，而 refresh 本身也有开销）。"""
     await _tick(env)
     assert env.refresh_calls == 1, '建索引那一趟写完应 refresh 一次'
     res = await _tick(env)
@@ -795,7 +806,7 @@ async def test_refresh_is_sent_once_after_writes_and_never_when_idle(env):
 
 
 async def test_bulk_chunk_splits_large_tranches(env, monkeypatch):
-    """分片：把 `_BULK_CHUNK` 压到 2，5 条 need ⇒ 3 批（"一次全发"的写法在这条上红）。"""
+    """把 `_BULK_CHUNK` 压到 2，5 条待写数据应拆成 3 批发送；一次全发的写法在这条断言上会失败。"""
     monkeypatch.setattr(job, '_BULK_CHUNK', 2)
     env.pms = {i: {'name': f'商品{i}', 'subTitle': '', 'keywords': f'k{i}'} for i in range(1, 6)}
     await _tick(env)

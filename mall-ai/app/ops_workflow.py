@@ -1,18 +1,19 @@
 # -*- coding: utf-8 -*-
-"""M12 跨域工作流 —— **状态机纯逻辑层**（MO-M12wf-3；表由 MO-M12wf 建、授权由 MO-M12wf-2 给）。
+"""跨域修复工作流的状态机纯逻辑层。
 
-本模块只回答两件事，⛔ 不连库、⛔ 不建计划、⛔ 不调网关：
+表结构由落库层维护，授权在执行计划审批环节给出；本模块只做两件事，不访问数据库、不创建执行计划、不调用网关：
 
-1. **下一步该干什么**（`next_move`）：给定 run 与各步的当前状态 ⇒ 开步 / 等人审批 / 等验证 / 阻塞转人工 / 收口；
-2. **迁移合不合法**（`assert_step_transition` / `assert_run_transition`）：03 §3.11/§3.12 的边，非法当场 raise。
+1. **决定下一步动作**（`next_move`）：给定 run 与各步的当前状态，输出 开步 / 等人工审批 / 等验证 / 阻塞转人工 / 完成；
+2. **校验状态迁移是否合法**（`assert_step_transition` / `assert_run_transition`）：只允许迁移表内的边，非法迁移当场抛异常。
 
-🔴 三条口径（照 M12 纸面稿 §2/§3）：
-- **一步一计划**：每个 step 到点后由编排层新建一个 `ops_repair_plan`（⛔ 工作流层不代放行审批，每步仍走自己的 `approval_required`）；
-- **步的"生效没有"只读权威业务事实**（`oms_order_return_apply.refund_status` / `pms_sku_stock.lock_stock` / `oms_order.status` …），
-  ⛔ 不用 run 的中间态推断；
-- **无安全补偿 ⇒ 只能转人工**：`FAILED` / `ESCALATED` 一律 `BLOCKED`（⛔ 不存在"回滚整个 run"）。
+三条规则：
+- 一步一计划：每个 step 到达执行点后，由编排层为它单独创建一个 `ops_repair_plan`；
+  工作流层不代替审批，每一步仍要走自己的 `approval_required`；
+- 判断某步是否生效，只读权威业务事实（`oms_order_return_apply.refund_status`、`pms_sku_stock.lock_stock`、
+  `oms_order.status` 等字段），不用 run 的中间状态推断；
+- 没有安全的补偿手段时只能转人工：步骤 `FAILED` / `ESCALATED` 时整个 run 进入 `BLOCKED`，不存在自动回滚。
 
-状态码与 DDL 逐字一致（`document/sql/upgrade-ops-tables.sql` §3.11/§3.12）。
+状态码取值与 `document/sql/upgrade-ops-tables.sql` 中的 DDL 定义一致。
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from dataclasses import dataclass
 from typing import Iterable, Mapping, Sequence
 
 # ---------------------------------------------------------------------------
-# 状态码（与 DDL COMMENT 逐字一致）
+# 状态码（与 DDL COMMENT 中的定义逐字一致）
 # ---------------------------------------------------------------------------
 
 RUN_RUNNING = 1
@@ -44,7 +45,7 @@ STEP_SKIPPED = 7
 
 STEP_SETTLED = frozenset({STEP_VERIFIED, STEP_SKIPPED})
 
-#: 决策种类（前端/日志只认这几个字面量，⛔ 别自造）
+#: 决策种类：前端与日志只识别这几个字面量，不要新增自造的值
 MOVE_START_STEP = "START_STEP"
 MOVE_WAIT_APPROVAL = "WAIT_APPROVAL"
 MOVE_WAIT_VERIFY = "WAIT_VERIFY"
@@ -52,7 +53,7 @@ MOVE_BLOCKED = "BLOCKED"
 MOVE_DONE = "DONE"
 MOVE_TERMINAL = "TERMINAL"
 
-#: 合法边（03 §3.11/§3.12；⛔ 表外一律拒）
+#: 合法的状态迁移边；不在表内的迁移一律拒绝
 _STEP_EDGES = frozenset({
     (STEP_PENDING, STEP_RUNNING),
     (STEP_PENDING, STEP_SKIPPED),
@@ -76,15 +77,15 @@ _RUN_EDGES = frozenset({
 
 
 class IllegalTransition(Exception):
-    """状态迁移越界（03 §3.11/§3.12 的边之外）。"""
+    """状态迁移不在合法迁移表内。"""
 
 
 class MalformedSteps(Exception):
-    """步骤集畸形（空 / 步号不连续 / 重复） —— ⛔ 猜不得，当场拒。"""
+    """步骤集合不合法（为空 / 步号不连续 / 步号重复）：直接拒绝，不做猜测。"""
 
 
 # ---------------------------------------------------------------------------
-# 场景 → 步骤清单（M12 纸面稿 §2 逐字；scope = 注册表 idempotency_scope 原样）
+# 场景 → 步骤清单（scope 字段必须与动作注册表的 idempotency_scope 逐字一致）
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -94,7 +95,8 @@ class StepSpec:
     scope: str
 
 
-#: `cancel_paid_partially_shipped_order`（M12 唯一在册场景；降维版 = 整单已发货后取消）
+#: `cancel_paid_partially_shipped_order`：目前唯一登记在册的场景，
+#: 覆盖"已支付订单部分发货后取消"的退款、还券、积分、库存、关单等收尾动作
 SCENARIO_STEPS: Mapping[str, tuple[StepSpec, ...]] = {
     "cancel_paid_partially_shipped_order": (
         StepSpec(1, "execute_approved_refund", "refund:{apply_id}:execute"),
@@ -108,7 +110,7 @@ SCENARIO_STEPS: Mapping[str, tuple[StepSpec, ...]] = {
 
 
 def steps_for(scenario: str) -> tuple[StepSpec, ...]:
-    """取场景的冻结步骤序列；未登记场景 ⇒ KeyError（⛔ 猜）。"""
+    """取场景对应的固定步骤序列；未登记的场景抛 KeyError，不做猜测。"""
     return SCENARIO_STEPS[scenario]
 
 
@@ -120,18 +122,19 @@ _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
 def new_run_no(now: dt.datetime | None = None) -> str:
-    """`WF-{yyyyMMdd}-{8 位 Crockford}`（唯一键 `uk_ops_wf_run_no` 兜底，撞号重生成由落库层做）。"""
+    """生成 `WF-{yyyyMMdd}-{8 位 Crockford}` 格式的 run 编号。
+    数据库唯一键 `uk_ops_wf_run_no` 兜底；撞号后的重新生成由写库层负责。"""
     day = (now or dt.datetime.now()).strftime("%Y%m%d")
     return "WF-" + day + "-" + "".join(secrets.choice(_CROCKFORD) for _ in range(8))
 
 
 def step_idempotency_key(run_no: str, step_no: int, scope: str) -> str:
-    """`{run_no}:{step_no}:{注册表 scope}`：注册表原 scope 保证单动作幂等，前缀区分是哪一次 run 的哪一步。"""
+    """格式 `{run_no}:{step_no}:{注册表 scope}`：注册表原 scope 保证单个动作幂等，前缀区分属于哪次 run 的哪一步。"""
     return f"{run_no}:{step_no}:{scope}"
 
 
 # ---------------------------------------------------------------------------
-# 视图（落库层的行 → 本层输入）
+# 视图（把落库层读出的行转换为本模块的输入）
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -139,7 +142,7 @@ class StepView:
     step_no: int
     status: int
     action_id: str
-    plan_id: int | None = None    # 编排器读执行行用（建计划时写回）
+    plan_id: int | None = None    # 创建执行计划时写回，供编排器读取对应执行行
 
 
 @dataclass(frozen=True)
@@ -148,9 +151,9 @@ class RunView:
     run_no: str
     status: int
     current_step: int = 0
-    scenario: str = ""        # tick 里取该场景的冻结步骤用
-    incident_id: int = 0      # 编排器建计划要用（一步一计划）
-    order_id: int = 0         # S2/S5 的 order_id 自动补参来源
+    scenario: str = ""        # 决策时按场景取对应的固定步骤序列
+    incident_id: int = 0      # 编排器为该步创建执行计划时需要（一步一计划）
+    order_id: int = 0         # 第 2、5 步 order_id 参数的自动补全来源
 
 
 @dataclass(frozen=True)
@@ -177,11 +180,11 @@ def _validate(steps: Sequence[StepView]) -> list[StepView]:
 
 
 def next_move(run: RunView, steps: Sequence[StepView]) -> Move:
-    """决定下一步。返回 `Move(kind, step_no, reason)`；畸形输入 ⇒ `MalformedSteps`。
+    """决定下一步，返回 `Move(kind, step_no, reason)`；输入不合法时抛 `MalformedSteps`。
 
-    判定序：run 终态 ⇒ TERMINAL；否则取**第一个未结算步**（`VERIFIED`/`SKIPPED` 算结算）：
-    `PENDING` ⇒ START_STEP；`WAITING_APPROVAL` ⇒ WAIT_APPROVAL；`RUNNING` ⇒ WAIT_VERIFY；
-    `FAILED`/`ESCALATED` ⇒ BLOCKED（带人读原因）；全部结算 ⇒ DONE。
+    判定顺序：run 已是终态 ⇒ TERMINAL；否则取第一个未结算的步骤
+    （`VERIFIED`/`SKIPPED` 视为已结算）：`PENDING` ⇒ START_STEP；`WAITING_APPROVAL` ⇒ WAIT_APPROVAL；
+    `RUNNING` ⇒ WAIT_VERIFY；`FAILED`/`ESCALATED` ⇒ BLOCKED（附人工可读的原因）；全部结算 ⇒ DONE。
     """
     ordered = _validate(steps)
     if run.status in RUN_TERMINAL:
@@ -214,7 +217,7 @@ def assert_run_transition(frm: int, to: int) -> None:
 
 
 def ready_steps(steps: Iterable[StepView]) -> list[StepView]:
-    """可以**新建计划**的步：`PENDING` 且其前面全部已结算（依赖序：S1 之前全挂起）。"""
+    """返回可以新建执行计划的步骤：状态为 `PENDING` 且其前面所有步骤都已结算（按序执行：第 1 步完成前其余步骤都处于挂起）。"""
     ordered = _validate(list(steps))
     out: list[StepView] = []
     for step in ordered:
@@ -222,5 +225,5 @@ def ready_steps(steps: Iterable[StepView]) -> list[StepView]:
             continue
         if step.status == STEP_PENDING:
             out.append(step)
-        break          # 遇到第一个未结算步就停（⛔ 并发开步由上层决定，本层不越权）
+        break          # 遇到第一个未结算步骤就停止；是否并行开步由上层调度决定，本层不做该决定
     return out

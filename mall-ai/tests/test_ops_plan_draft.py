@@ -1,26 +1,23 @@
 # -*- coding: utf-8 -*-
-"""MO-M7j 判据：诊断收尾起草 `ops_repair_plan`（7f-A · 走 (乙) mall-ai 起草）。
+"""诊断结束后起草修复计划（写入 `ops_repair_plan`）的测试。
 
-缺口形状（MO-M7f §3 缺口 A / MO-M7i 侦察结论）：端到端「诊断 → 批准」之间**没有计划起草件**
-——`INSERT INTO ops_repair_plan` 生产码零命中，链路第 4 步一直由 e2e 工装代填。
-权限面已把这件事**唯一地**派给 mall-ai（`upgrade-ops-user.sql` 的 **R-29/R-30** 撤了
-`ops_writer_admin` 的 plan INSERT、**G-29** 把 9 列列级 INSERT 授给 `ops_writer`）⇒ 本节测的就是那条路。
+背景：端到端「诊断 → 批准」之间原本没有计划起草环节——生产代码里 `INSERT INTO ops_repair_plan`
+零命中，链路一直由端到端工装代填。数据库授权已把这条 INSERT 唯一地分配给 mall-ai：
+`upgrade-ops-user.sql` 撤掉了 `ops_writer_admin` 的 plan INSERT 权限，把 9 列列级 INSERT
+授予 `ops_writer` ⇒ 本文件测的就是这条路。
 
-两档设计（照 `test_ops_detect.py` 形制）：
+两档设计（与 `test_ops_detect.py` 同一结构）：
 
-- **纯逻辑档**（永远跑）：SQL 模板列清单 = G-29 的 9 列（⛔ 不含 `status`/资格位/审批三列）、
-  动作必须来自注册表（未注册/未启用 ⇒ 不落库）、注册表字段（`risk_level`/`preconditions`）确实被带出来、
-  事件 `repair_plan_created` 在起草成功后落。
-- **真库档**（`MALL_OPS_TEST_MYSQL` 缺省即 skip）：`status` 由 DDL 默认落 `PLAN_READY(1)`、
-  审批四列全 NULL、资格位 0、`plan_active` 生成列 = incident_id、**终态后可再起草 ⇒ 版号递增**、
-  **已有活动计划 ⇒ 拒绝起草（一 incident 一活动计划）**、非法动作一行都不落。
+- 纯逻辑档（永远跑）：SQL 模板的列清单 = 授权的 9 列（不得含 `status`/资格位/审批三列）；
+  动作必须来自注册表（未注册或未启用 ⇒ 不写库）；注册表字段（`risk_level`/`preconditions`）
+  确实被带出；起草成功后写入 `repair_plan_created` 事件。
+- 真库档（未设 `MALL_OPS_TEST_MYSQL` 时 skip）：`status` 由建表默认值落 `PLAN_READY(1)`、
+  审批四列全 NULL、资格位 0、生成列 `plan_active` = incident_id；终态后可再起草且版号递增；
+  已有活动计划时拒绝起草（一个 incident 只允许一个活动计划）；非法动作一行都不写。
 
-🔴 真库档只认 `MALL_OPS_TEST_MYSQL`（`mysql://user:pw@host:port/db`），安全联锁拒绝指向
-  本机评测事实源（`cm-mysql` 3307/mall，与 MO-M5d2 同一条）。判据容器已现成：
-  `bash .qoder-tmp/m5d2/ops_procdb.sh up`（库名 `mall`，整份 `upgrade-ops-user.sql` 落库）。
-
-批级变异（不落进本文件，收口时脚本执行 + sha256 回读）：M1 摘掉起草白名单校验（⇒ 未注册动作那条红）；
-M2 把 `status` 塞回 INSERT 列清单（⇒ 模板形状那条红 + 真库档 1143）。
+真库档只认环境变量 `MALL_OPS_TEST_MYSQL`（`mysql://user:pw@host:port/db`），并有安全联锁：
+拒绝指向本机评测库（`cm-mysql` 3307/mall）。测试库启动命令：
+`bash .qoder-tmp/m5d2/ops_procdb.sh up`（库名 `mall`，完整执行 `upgrade-ops-user.sql`）。
 """
 
 from __future__ import annotations
@@ -37,11 +34,11 @@ from jobs import ops_diagnose as ops_job
 # 纯逻辑档
 # ---------------------------------------------------------------------------
 
-#: 🔴 列清单逐字 = `upgrade-ops-user.sql` G-29（9 列）。任何一列的增减都会改变授权面。
+#: 列清单必须与 `upgrade-ops-user.sql` 授予 ops_writer 的 9 列逐字一致；增减任何一列都改变授权范围。
 G29_COLUMNS = ["incident_id", "version", "action", "preconditions", "params",
                "risk_level", "risk_hint", "reason", "created_by"]
 
-#: 授权外列（⛔ 出现即 1143）：DDL 默认兜住的 status/资格位 + 审批三列 + 生成列
+#: 授权外的列（出现在 INSERT 里会报 1143）：由建表默认值兜住的 status/资格位 + 审批三列 + 生成列
 FORBIDDEN_COLUMNS = ["status", "approval_eligible", "approved_by", "approved_at",
                      "approved_command_digest", "plan_active"]
 
@@ -52,15 +49,15 @@ def _insert_columns(sql: str) -> list[str]:
 
 
 def test_plan_insert_columns_are_exactly_the_authorised_nine():
-    """起草语句的列清单 = G-29 授权面本身；⛔ 多一列就 1143，⛔ 少一列就丢信息。"""
+    """起草语句的列清单 = 数据库账号的授权范围本身；多一列报 1143，少一列会丢信息。"""
     assert _insert_columns(db_ops.SQL_REPAIR_PLAN_INSERT) == G29_COLUMNS
 
 
 def test_plan_insert_never_carries_status_nor_approval_columns():
-    """🔴 v1.15 十二轮 P0-2：`status` **不在** mall-ai 的列级 INSERT 清单里。
+    """`status` 不得出现在 mall-ai 的列级 INSERT 清单里。
 
-    列级 INSERT 只决定"能不能赋值"、不限定值域 ⇒ 语句里带上 `status` 就等于能插出
-    「一出生就是 APPROVED」的计划，整条审批链被绕过。资格位/审批三列同理。
+    列级 INSERT 权限只决定"能不能写这一列"，不限定值域 ⇒ 语句里带上 `status` 就等于能插出
+    "一出生就是 APPROVED"的计划，整条审批链被绕过。资格位和审批列同理。
     """
     columns = _insert_columns(db_ops.SQL_REPAIR_PLAN_INSERT)
     for forbidden in FORBIDDEN_COLUMNS:
@@ -68,7 +65,7 @@ def test_plan_insert_never_carries_status_nor_approval_columns():
 
 
 def test_draft_spec_reads_risk_level_and_preconditions_from_registry():
-    """起草所需的 `risk_level`（服务端定档）与 `preconditions`（计划时快照）只有注册表一个来源。"""
+    """起草所需的 `risk_level`（由服务端定档）与 `preconditions`（起草时的快照）只能来自注册表。"""
     spec = ops_actions.draft_spec("reconcile_order_payment")
     assert spec is not None
     assert spec["risk_level"] == 2
@@ -78,10 +75,10 @@ def test_draft_spec_reads_risk_level_and_preconditions_from_registry():
 
 
 def test_draft_preconditions_serialize_as_json_object_for_digest():
-    """🔴 MO-M7q（7f-I）判据：计划行 `preconditions` 必须是 **JSON 对象**。
+    """计划行的 `preconditions` 必须是 JSON 对象。
 
-    摘要函数 `ops_compute_command_digest` 的 v1 编码对数组 `SIGNAL`「params/preconditions 顶层必须是
-    JSON 对象」——端到端 run 14 预检 `command_digest_computable=false` 的真因即此（起草侧原写数组）。
+    摘要函数 `ops_compute_command_digest` 的 v1 编码遇到顶层数组会 SIGNAL「params/preconditions
+    必须是 JSON 对象」——曾因起草侧写的是数组，端到端预检读到了 `command_digest_computable=false`。
     """
     spec = ops_actions.draft_spec("reconcile_order_payment")
     dumped = json.dumps(spec["preconditions"], ensure_ascii=False, default=str)
@@ -92,21 +89,21 @@ def test_draft_preconditions_serialize_as_json_object_for_digest():
 
 
 def test_draft_spec_refuses_unregistered_and_disabled_actions():
-    """起草白名单 = 注册表里 `enabled=true` 的动作（`ops_actions` 顶部口径）：未注册与未启用都拒。"""
+    """起草白名单 = 注册表中 `enabled=true` 的动作：未注册与未启用都拒绝。"""
     assert ops_actions.draft_spec("no_such_action_at_all") is None
     # 已注册但 enabled=false（reconcile_receive_status，status=needs_guard）⇒ 同样不在起草白名单
-    # （🔴 卡 M11 第五件：负样本从 `run_timeout_cancel_sweep` 换成它 —— 前者已翻 `enabled=true`）
+    # （原负样本 run_timeout_cancel_sweep 后来被启用，改用这个动作做负样本）
     assert ops_actions.action_status("reconcile_receive_status") is not None
     assert ops_actions.draft_spec("reconcile_receive_status") is None
 
 
 def test_reconcile_action_params_contract_declares_amount():
-    """🔴 MO-M7r（7f-J）判据：`reconcile_order_payment` 的 params 契约必须声明 `amount`。
+    """`reconcile_order_payment` 的 params 契约必须声明 `amount`。
 
-    缺口（端到端 run 15 首次定位）：`plan.params` 只有 `order_id`、缺 `amount` ⇒ portal
-    `OpsReconcileServiceImpl.readAmount` 读冻结快照的 `amount` 得空 ⇒ `new BigDecimal(null)` 抛/比不齐
-    ⇒ 拒执 409 ⇒ 执行 `NOT_EFFECTIVE`。而注册表 `params_schema.fields` 原先只声明 `order_id` ⇒
-    7f-H 的注入缝（`_render_actions`）也不会把它带给规划师。
+    若 `plan.params` 只有 `order_id` 而缺 `amount`：portal 的 `OpsReconcileServiceImpl.readAmount`
+    从冻结快照读到的 `amount` 为空 ⇒ `new BigDecimal(null)` 抛异常或金额比不齐 ⇒ 拒绝执行 409
+    ⇒ 执行结果 `NOT_EFFECTIVE`。注册表 `params_schema.fields` 若只声明 `order_id`，
+    注入缝（`_render_actions`）也不会把 amount 带给规划师。
     """
     fields = ops_actions.action_param_map()["reconcile_order_payment"]
     names = [str(f.get("name")) for f in fields]
@@ -116,7 +113,7 @@ def test_reconcile_action_params_contract_declares_amount():
 
 
 class _DraftSpy:
-    """假 runtime 的起草口：记账 + 可指定返回值/异常（与真实 adapter 同形）。"""
+    """替身 runtime 的起草口：记录调用参数，可指定返回值或异常，接口与真实 adapter 相同。"""
 
     def __init__(self, *, plan_id: int | None = 88, boom: Exception | None = None) -> None:
         self.plan_id = plan_id
@@ -143,7 +140,7 @@ class _EventSpy:
 
 
 def test_best_effort_draft_passes_registry_fields_and_emits_created_event():
-    """正案：草稿合法 ⇒ 按注册表定档起草 + 落 `repair_plan_created`。"""
+    """草稿合法时：按注册表定档起草，并写入 `repair_plan_created` 事件。"""
     spy, events = _DraftSpy(), _EventSpy()
     plan_id = ops_job.draft_plan_best_effort(
         runtime=spy, events=events, run_id=9, incident_id=7,
@@ -152,8 +149,8 @@ def test_best_effort_draft_passes_registry_fields_and_emits_created_event():
     assert plan_id == 88
     assert len(spy.calls) == 1
     assert spy.calls[0]["incident_id"] == 7 and spy.calls[0]["action"] == "reconcile_order_payment"
-    assert spy.calls[0]["risk_level"] == 2                       # 来自注册表，⛔ 不是模型给的
-    assert len(spy.calls[0]["preconditions"]) == 5               # 计划时快照
+    assert spy.calls[0]["risk_level"] == 2                       # 数值由注册表决定，不是模型给的
+    assert len(spy.calls[0]["preconditions"]) == 5               # 起草时的条件快照
     assert spy.calls[0]["params"] == {"order_id": 11}
     assert spy.calls[0]["risk_hint"] == "L2" and spy.calls[0]["reason"] == "通道已扣款"
     assert [e["event"] for e in events.events] == ["repair_plan_created"]
@@ -161,7 +158,7 @@ def test_best_effort_draft_passes_registry_fields_and_emits_created_event():
 
 
 def test_best_effort_draft_skips_unregistered_action_without_touching_db():
-    """🔴 04 §A6：Agent 引用注册表外的动作名一律拒 ⇒ 一行都不落、也不发事件。"""
+    """Agent 引用注册表外的动作名时一律拒绝：一行都不写库，也不发事件。"""
     spy, events = _DraftSpy(), _EventSpy()
     plan_id = ops_job.draft_plan_best_effort(
         runtime=spy, events=events, run_id=9, incident_id=7,
@@ -171,7 +168,7 @@ def test_best_effort_draft_skips_unregistered_action_without_touching_db():
 
 
 def test_best_effort_draft_is_noop_without_a_draft():
-    """诊断没产出动作建议（如启用档外）⇒ 不起草、不报错（MO-M7f 之前就是这个行为）。"""
+    """诊断没有产出动作建议时：不起草、不报错（起草功能加入之前也是这个行为）。"""
     spy, events = _DraftSpy(), _EventSpy()
     assert ops_job.draft_plan_best_effort(runtime=spy, events=events, run_id=9,
                                          incident_id=7, draft=None) is None
@@ -179,7 +176,7 @@ def test_best_effort_draft_is_noop_without_a_draft():
 
 
 def test_best_effort_draft_failure_does_not_raise():
-    """起草失败只记日志：run 的终态由诊断结果决定，⛔ 不被旁账写入带崩（与心跳续租同一条口径）。"""
+    """起草失败只记日志：run 的终态由诊断结果决定，不被计划写入带崩（与心跳续租同一规则）。"""
     spy, events = _DraftSpy(boom=RuntimeError("boom")), _EventSpy()
     plan_id = ops_job.draft_plan_best_effort(
         runtime=spy, events=events, run_id=9, incident_id=7,
@@ -207,7 +204,7 @@ def real_cfg():
 
 @pytest.fixture()
 def live(real_cfg):
-    """一笔 writer 连接 + 自造行清账本（teardown 按 incident_id 删净）。"""
+    """一笔 writer 连接；teardown 按 incident_id 删净本用例写入的行。"""
     conn = db_ops.open_writer(real_cfg)
     made: list[int] = []
     yield conn, made
@@ -224,7 +221,7 @@ def _read_plans(conn, incident_id: int) -> list[dict]:
 
 
 def test_live_draft_lands_plan_ready_row(live):
-    """阳性格：一行真落库，且 `status` 只能取 DDL 默认 PLAN_READY(1)（语句里根本没这一列）。"""
+    """正向用例：一行真正写入库，且 `status` 只能取建表默认值 PLAN_READY(1)（INSERT 语句里没有这一列）。"""
     conn, made = live
     incident_id = 770001
     made.append(incident_id)
@@ -237,7 +234,7 @@ def test_live_draft_lands_plan_ready_row(live):
     assert len(rows) == 1
     row = rows[0]
     assert int(row["id"]) == plan_id
-    assert int(row["status"]) == 1               # PLAN_READY —— 授权面 + DDL 默认双兜住
+    assert int(row["status"]) == 1               # PLAN_READY：列级授权与建表默认值共同保证
     assert int(row["version"]) == 1
     assert int(row["approval_eligible"]) == 0
     assert row["approved_by"] is None and row["approved_at"] is None
@@ -251,14 +248,14 @@ def test_live_draft_lands_plan_ready_row(live):
 
 
 def test_live_version_increases_after_terminal(live):
-    """终态（STALE）让出活动唯一键 ⇒ 同 incident 可再起草，版号递增（`uk_ops_plan_version`）。"""
+    """终态（STALE）释放活动唯一键 ⇒ 同一 incident 可再起草，版号递增（`uk_ops_plan_version`）。"""
     conn, made = live
     incident_id = 770002
     made.append(incident_id)
     first = db_ops.draft_repair_plan(
         conn, incident_id=incident_id, action="reconcile_order_payment",
         preconditions={}, params={"order_id": 11}, risk_level=2)
-    with conn.cursor() as cur:      # 直接推到终态（TP 里这一步由 ops_plan_transition 走）
+    with conn.cursor() as cur:      # 直接把状态推到终态；生产中这一步由 ops_plan_transition 完成
         cur.execute("UPDATE ops_repair_plan SET status = 10 WHERE id = %s", (first,))
     second = db_ops.draft_repair_plan(
         conn, incident_id=incident_id, action="reconcile_order_payment",
@@ -269,7 +266,7 @@ def test_live_version_increases_after_terminal(live):
 
 
 def test_live_draft_refused_while_active_plan_exists(live):
-    """🔴 一 incident 一活动计划：已有非终态行 ⇒ 第二次起草放弃（返回 None、库里仍只有一行）。"""
+    """一个 incident 只允许一个活动计划：已有非终态行时，第二次起草放弃（返回 None，库里仍只有一行）。"""
     conn, made = live
     incident_id = 770003
     made.append(incident_id)
@@ -283,7 +280,7 @@ def test_live_draft_refused_while_active_plan_exists(live):
 
 
 def test_live_best_effort_refuses_unregistered_action(live):
-    """真库档负向 + 阳性对照：同一路径下合法动作落一行，未注册动作一行都不落。"""
+    """真库负向用例，并在同一路径下做正向对比：合法动作写一行，未注册动作一行都不写。"""
     conn, made = live
     positive_id, negative_id = 770004, 770005
     made += [positive_id, negative_id]

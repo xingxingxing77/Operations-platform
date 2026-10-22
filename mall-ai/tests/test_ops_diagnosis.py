@@ -1,17 +1,22 @@
 # -*- coding: utf-8 -*-
-"""MO-M5 判据：多 Agent 诊断（卡 M5）。随子批生长——MO-M5a 先落**纯逻辑档**（无 LLM、无 DB）：
+"""多 Agent 运维诊断的测试。
 
-- 结构化输出（05 §5 全家族：`extra='forbid'` + 五域 Literal + `from` 别名 + risk_hint/confidence 值域）
-- 证据闸三拒绝：证据 id 不存在 / 跨 incident / 越域（+ 可见域阳性对照）
-- finding 必带 `evidence_id`（结构级）；假设态变更（supported/refuted）必带证据（函数级）
-- 分派校验：合法计划通过（阳性对照）/ `tool_hints` 越权降级 / 四类结构故障（超时·解析失败·重复 task_id·空列表）
-  降级=**默认三分派 A/B/E**（v1.4 判据字面；v1.17 五域是"正常 planner 路径"的能力口径）
-- 补查契约：`FollowupRequest` ⛔ 无工具扩张（extra 字段直接非法）+ 域/缺口校验
-- 状态冻结清单：`OpsDiagnosisState` 字段集（05 §2）与 H1–H5 归属（05 §4）
+保护的行为：
+- 结构化输出契约：模型输出用 `extra='forbid'`；域码限定 A/B/C/D/E；`from` 作为对外键别名；
+  risk_hint 与 confidence 有固定取值范围
+- 证据校验的三类拒绝：证据 id 不存在、跨 incident 引用、跨域引用
+- finding 必须带 `evidence_id`（结构层）；假设改为 supported/refuted 时必须带证据（函数层）
+- 分派校验：合法计划原样通过；`tool_hints` 越权与四类结构故障（超时、解析失败、
+  重复 task_id、空列表）都降级为默认三分派 A/B/E
+- 补查契约：`FollowupRequest` 结构上放不进工具字段，并校验域与缺口清单
+- `OpsDiagnosisState` 的字段集合与 H1–H5 的域归属固定，防止共享状态被悄悄扩展
 
-🔴 批级变异（收口脚本执行、留 sha256 回读）：**刀A** 摘证据闸的 incident 归属检查 ⇒ 跨 incident 格恰红；
-  **刀B** 摘 `tool_hints` 子集检查 ⇒ 越权降级格恰红。
-真库档（`MALL_OPS_TEST_MYSQL`）与图/CLI 判据按卡分给 MO-M5c~e，本文件后续子批追加。
+两条用例各自盯住一个守卫：跨 incident 引用被拒靠证据校验里的 incident 归属检查，
+越权降级靠 `tool_hints` 的子集检查；移除任一检查，对应用例就会失败。
+
+夹具约束：
+- 逻辑用例不接真实模型与数据库，模型输出与工具执行都由测试桩注入
+- 访问真实 MySQL 的用例由环境变量 `MALL_OPS_TEST_MYSQL` 开关，未设置时跳过
 """
 
 from __future__ import annotations
@@ -37,7 +42,7 @@ from app.tools import ops_tools
 from jobs import ops_diagnose as ops_job
 
 # ---------------------------------------------------------------------------
-# 夹具：证据索引（不可变引用；91/92 属 incident 7，93 属 incident 8=跨 incident 样本）
+# 夹具：证据索引（只读引用；91/92 属 incident 7，93 属 incident 8，用于跨 incident 用例）
 # ---------------------------------------------------------------------------
 
 INDEX = {
@@ -46,7 +51,7 @@ INDEX = {
     93: ops_state.EvidenceRef(id=93, incident_id=8, domain="A"),
 }
 
-#: 测试用域→工具白名单（真注册表在 MO-M5b 的 ops_tools 里；本层只吃"注入的映射"）
+#: 测试用的域→工具白名单；真实注册表在 ops_tools 里，这里只验证"白名单由外部注入"的逻辑
 TOOLS = {
     "A": frozenset({"db_readonly", "order_timeline"}),
     "B": frozenset({"active_pay_query", "db_readonly"}),
@@ -61,11 +66,11 @@ def task(domain: str, *, task_id: str | None = None, hints: list[str] | None = N
 
 
 # ---------------------------------------------------------------------------
-# 状态与冻结清单
+# 共享状态字段与域归属
 # ---------------------------------------------------------------------------
 
 def test_state_fields_are_frozen():
-    """05 §2 的 13 个字段 = 全部且仅有；新增字段必须回写 05（防共享状态长出第二套语义）。"""
+    """OpsDiagnosisState 的 13 个字段就是全部；新增字段要同步改这里的约定，避免共享状态长出第二套语义。"""
     fields = set(ops_state.OpsDiagnosisState.__annotations__)
     assert fields == {
         "incident", "task_plan", "tasks", "investigations", "evidence", "hypotheses",
@@ -74,7 +79,7 @@ def test_state_fields_are_frozen():
 
 
 def test_scenario_a_hypothesis_ownership_is_frozen():
-    """H1–H5 归属与 05 §4 逐格一致（H1/H2 消息链路、H3/H5 订单、H4 支付）。"""
+    """H1–H5 的域归属固定：H1/H2 属消息链路，H3/H5 属订单，H4 属支付。"""
     assert ops_state.SCENARIO_A_HYPOTHESES == {
         "H1": "E", "H2": "E", "H3": "A", "H4": "B", "H5": "A",
     }
@@ -83,29 +88,28 @@ def test_scenario_a_hypothesis_ownership_is_frozen():
 
 
 # ---------------------------------------------------------------------------
-# 结构化输出（05 §5）
+# 结构化输出契约
 # ---------------------------------------------------------------------------
 
 def test_coordinator_plan_parses_prompt_shaped_tasks_without_rationale():
-    """协调器按**提示词契约**给的形状（只有 `tasks`）必须能解析 —— 不许因缺 `rationale` 整单降级。
+    """协调器只回 `{"tasks": [...]}` 这一种输出时必须能解析，不能因为缺 `rationale` 就把整单降级。
 
-    一手（MO-M8-D4b 探针，10/10 案同一错）：`COORDINATOR_SYSTEM`
-    （`app/agents/ops_diagnosis.py:43-51`）的输出契约只示范 `{"tasks":[...]}`，从不要求 `rationale`；
-    而 `TaskPlan.rationale` 原为**必需** ⇒ 模型老老实实照提示词输出，反而 10/10 `parse_failed`、
-    整单降级默认三分派（M8-D2/D3d 的「多 Agent」读数因此名不副实）。
+    提示词 `ops_diagnosis.COORDINATOR_SYSTEM` 的输出示例只有 `{"tasks": [...]}`，从不要求 `rationale`；
+    如果 `TaskPlan.rationale` 是必填，模型老实照提示词输出反而会稳定解析失败，
+    整单退化成默认三分派，多 Agent 调查等于没跑起来。
     """
     raw = '{"tasks":[{"task_id":"A-1","domain":"A","objective":"查订单","tool_hints":[]}]}'
     plan = ops_diagnosis._parse_task_plan(raw)
     assert plan is not None, "提示词形状的 TaskPlan 被整份拒了（rationale 缺失不应致拒）"
     assert plan.rationale == "" and [t.task_id for t in plan.tasks] == ["A-1"]
     assert ops_state.decide_dispatch(plan, allowed_tools=TOOLS).degraded is False
-    # 给了 rationale 就照留（⛔ 不要把模型写的理由吞掉）
+    # 提供了 rationale 就原样保留，不丢掉模型写的理由
     kept = ops_diagnosis._parse_task_plan('{"tasks":[],"rationale":"已覆盖"}')
     assert kept is not None and kept.rationale == "已覆盖"
 
 
 def test_structured_outputs_forbid_extra_and_bind_domain_codes():
-    """extra='forbid' + 五域 Literal + risk_hint 值域：模型多写字段/写错域，进 State 前当场拒。"""
+    """extra='forbid' + 域码 Literal + risk_hint/confidence 取值范围：模型多写字段或写错取值，写入共享状态前就拒掉。"""
     with pytest.raises(ValidationError):
         ops_state.TaskPlan(tasks=[task("A")], rationale="r", surprise="x")
     with pytest.raises(ValidationError):
@@ -119,7 +123,7 @@ def test_structured_outputs_forbid_extra_and_bind_domain_codes():
 
 
 def test_investigation_result_shape_and_finding_requires_evidence_field():
-    """findings 的每一条必须带 evidence_ids（结构级 min_length=1）；unresolved/missing_evidence 在位。"""
+    """每条 finding 必须带 evidence_ids（结构层 min_length=1）；unresolved 与 missing_evidence 字段必须存在。"""
     ok = ops_state.InvestigationResult(domain="A", findings=[
         ops_state.Finding(statement="订单仍待支付", evidence_ids=[91], confidence_note="读数为据")],
         unresolved=[], missing_evidence=[])
@@ -131,7 +135,7 @@ def test_investigation_result_shape_and_finding_requires_evidence_field():
 
 
 def test_handoff_message_serializes_from_alias_and_restricts_kind():
-    """`from` 是前端/落库的键（04 §A3）；kind 只许 dispatch/result/followup/note。"""
+    """对外序列化时用 `from` 这个键名（前端和数据库都读它）；kind 只允许 dispatch/result/followup/note。"""
     msg = ops_state.HandoffMessage(from_="coordinator", to="order", task_id="order-investigation",
                                    kind="dispatch", summary="派单")
     dumped = msg.model_dump(by_alias=True)
@@ -141,11 +145,11 @@ def test_handoff_message_serializes_from_alias_and_restricts_kind():
 
 
 # ---------------------------------------------------------------------------
-# 证据闸（三拒绝 + 阳性对照）
+# 证据校验：三类拒绝，以及合法输入的放行
 # ---------------------------------------------------------------------------
 
 def test_evidence_gate_passes_visible_ids_positive_control():
-    """阳性对照：合法与否由"三拒绝"分开证——先证闸对合法输入放行（防三条拒绝恒真）。"""
+    """先证明校验对合法输入放行：否则下面三条拒绝的用例即使守卫被移除也不会失败。"""
     ops_state.assert_evidence_ids([91, 92], index=INDEX, incident_id=7,
                                   visible_domains=frozenset({"A", "B"}))
     ops_state.assert_evidence_ids([], index=INDEX, incident_id=7, visible_domains=frozenset({"A"}))
@@ -172,7 +176,7 @@ def test_evidence_gate_rejects_cross_domain_id():
 
 
 def test_validate_investigation_result_applies_gate_to_every_finding():
-    """逐条 finding 过闸：合法整体通过；任一条引用越域 id ⇒ 整份结果拒。"""
+    """逐条校验 finding：合法的整体通过；任一条引用越域 id 就整份结果被拒。"""
     good = ops_state.InvestigationResult(domain="B", findings=[
         ops_state.Finding(statement="查单 SUCCESS", evidence_ids=[92], confidence_note="")], 
         unresolved=[], missing_evidence=[])
@@ -187,7 +191,7 @@ def test_validate_investigation_result_applies_gate_to_every_finding():
 
 
 def test_hypothesis_state_change_requires_evidence():
-    """supported⇒≥1 支持证据、refuted⇒≥1 反向证据且一律过三拒绝；unknown 允许空但引用的证据仍须合法。"""
+    """supported 要至少一条支持证据、refuted 要至少一条反向证据，且引用都要通过证据校验；unknown 允许两边为空，但一旦引用仍须合法。"""
     ok = ops_state.HypothesisVerdict(id="H4", statement="金额不一致", owner="B", state="supported",
                                      supporting_evidence_ids=[92], contradicting_evidence_ids=[], why="")
     ops_state.validate_hypothesis_verdict(ok, index=INDEX, incident_id=7,
@@ -209,11 +213,11 @@ def test_hypothesis_state_change_requires_evidence():
 
 
 # ---------------------------------------------------------------------------
-# 分派校验与降级（v1.4 四类故障 + 越权）
+# 分派校验与降级（四类结构故障 + 工具越权）
 # ---------------------------------------------------------------------------
 
 def test_dispatch_accepts_legal_planner_plan():
-    """阳性对照：合法 TaskPlan（域在注册集、tool_hints ⊆ 域白名单、task_id 唯一）原样通过。"""
+    """对照用例：合法 TaskPlan（域在注册表内、tool_hints 属于该域白名单、task_id 唯一）原样通过。"""
     plan = ops_state.TaskPlan(tasks=[
         ops_state.TaskSpec(**task("A", hints=["order_timeline"])),
         ops_state.TaskSpec(**task("B", hints=["active_pay_query"]))], rationale="r")
@@ -231,7 +235,7 @@ def test_dispatch_rejects_tool_overreach_and_degrades_to_default_three():
     assert "overreach" in (decision.reason or "")
     assert [t.domain for t in decision.tasks] == ["A", "B", "E"]
     assert all(t.tool_hints == [] for t in decision.tasks)
-    # 域不在注册集同样拒（"C" 是合法域码但不在本表）
+    # 域不在注入的白名单表里同样被拒（"C" 是合法域码，但 TOOLS 里没有它）
     decision2 = ops_state.decide_dispatch(
         ops_state.TaskPlan(tasks=[ops_state.TaskSpec(**task("C"))], rationale="r"), allowed_tools=TOOLS)
     assert decision2.degraded is True
@@ -254,7 +258,7 @@ def test_four_structural_failures_degrade_to_default_three():
 
 
 def test_followup_request_cannot_carry_tools_and_validates_domain():
-    """补查契约：FollowupRequest 结构上放不下工具（⛔ 无工具扩张）；域未注册/缺口清单空 ⇒ 拒。"""
+    """补查契约：FollowupRequest 结构上放不下工具字段（多写 tools 直接非法）；域未注册或缺口清单为空 ⇒ 拒。"""
     with pytest.raises(ValidationError):
         ops_state.FollowupRequest(domain="B", missing_evidence_kinds=["channel_query"], questions=[],
                                   reason="r", tools=["db_readonly"])  # 多写 tools 当场非法
@@ -274,7 +278,7 @@ def test_followup_request_cannot_carry_tools_and_validates_domain():
 # ---------------------------------------------------------------------------
 
 def test_merge_tasks_keeps_sibling_updates_from_parallel_branches():
-    """并行扇出语义：两调查节点各自把 status 推向 done 时，⛔ 不得互相覆盖另一条任务。"""
+    """并行扇出时，两个调查节点各自推进自己那条任务的 status，合并后不能把另一条任务覆盖掉。"""
     left = [{"task_id": "order-investigation", "status": "running"},
             {"task_id": "payment-investigation", "status": "pending"}]
     right = [{"task_id": "payment-investigation", "status": "done"}]
@@ -286,7 +290,7 @@ def test_merge_tasks_keeps_sibling_updates_from_parallel_branches():
 
 
 # ===========================================================================
-# MO-M5b：事件层（ops_events）——04 §C1 词表构造器 + 单写者
+# 事件层（ops_events）：事件类型词表的构造器 + 单写者写入
 # ===========================================================================
 
 C1_EVENT_TYPES = {
@@ -298,7 +302,7 @@ C1_EVENT_TYPES = {
 
 
 def test_event_constructor_vocabulary_is_frozen_to_c1():
-    """§C1 词表逐型都要有构造器，且不多不少（新增事件必须回写 §C1 再进注册表）。"""
+    """事件类型词表里每一种都要有构造器，既不多也不少；新增事件类型要同时补构造器和 EVENT_TYPES。"""
     built = {
         ops_events.run_queued(7)["event"],
         ops_events.agent_started(7, "order", "INVESTIGATOR", "order-investigation")["event"],
@@ -323,7 +327,7 @@ def test_event_constructor_vocabulary_is_frozen_to_c1():
 
 
 def test_event_payload_keys_follow_c1_camel_case():
-    """data 键名照 §C1 逐字（camelCase）；⛔ seq/ts 不在构造器盖章（单写者统一盖）。"""
+    """data 的键名用 camelCase 且与事件词表逐字一致；seq 与 ts 由写入器统一补上，构造器不填。"""
     assert ops_events.run_queued(7)["data"] == {"runId": 7}
     assert ops_events.agent_started(7, "order", "INVESTIGATOR", "order-investigation")["data"] == \
         {"runId": 7, "agentId": "order", "role": "INVESTIGATOR", "taskId": "order-investigation"}
@@ -344,7 +348,7 @@ FIXED_TS = dt.datetime(2026, 10, 15, 18, 30, 0)
 
 
 def test_event_writer_stamps_seq_ts_and_replays_by_cursor():
-    """单写者：落库给 seq → 盖章（seq/ts）→ 进缓冲；replay(since) 只回游标之后（重连补齐用）。"""
+    """单写者顺序：先持久化拿到 seq → 给事件盖 seq/ts → 再进缓冲；replay(since_seq) 只返回游标之后的事件，供重连补齐。"""
     persisted: list = []
 
     def persist(event: dict) -> int:
@@ -357,14 +361,14 @@ def test_event_writer_stamps_seq_ts_and_replays_by_cursor():
     e3 = writer.append(ops_events.agent_completed(7, "order", "DONE", "x"))
     assert [e1["data"]["seq"], e2["data"]["seq"], e3["data"]["seq"]] == [1, 2, 3]
     assert e1["data"]["ts"] == FIXED_TS.isoformat()
-    assert len(persisted) == 3  # 先落库
+    assert len(persisted) == 3  # 三条都已先完成持久化
     assert [e["data"]["seq"] for e in writer.replay()] == [1, 2, 3]
     assert [e["data"]["seq"] for e in writer.replay(since_seq=2)] == [3]
     assert writer.replay(since_seq=99) == []
 
 
 def test_event_writer_persist_failure_is_not_buffered():
-    """落库失败 ⇒ 抛且不进缓冲（先落库再推流）；下一发照常。"""
+    """持久化失败就抛异常且不进缓冲（先持久化再推送）；下一次写入正常进行。"""
     calls = {"n": 0}
 
     def persist(event: dict) -> int:
@@ -382,7 +386,7 @@ def test_event_writer_persist_failure_is_not_buffered():
 
 
 def test_event_writer_refuses_duplicate_seq_loudly():
-    """seq 非严格递增（唯一键冲突形状）⇒ 当场抛（v1.6 ⛔ 不静默忽略）。"""
+    """persist 返回的 seq 不是严格递增时（等价于数据库唯一键冲突）当场抛异常，不静默忽略。"""
 
     def persist(event: dict) -> int:
         return 1
@@ -395,7 +399,7 @@ def test_event_writer_refuses_duplicate_seq_loudly():
 
 
 def test_event_writer_push_failure_does_not_lose_persisted_event():
-    """推流崩 ⇒ ⛔ 不影响已落库事件（重连按游标从缓冲/库重放）。"""
+    """推送回调抛错不影响已持久化的事件：客户端重连后仍可按游标从缓冲或库重放。"""
 
     def persist(event: dict) -> int:
         return 1
@@ -410,11 +414,11 @@ def test_event_writer_push_failure_does_not_lose_persisted_event():
 
 
 # ===========================================================================
-# MO-M5b：工具层（tools/ops_tools）——按域分权 + 输入边界 + 证据落 sink
+# 工具层（tools/ops_tools）：按域授权 + 入参边界 + 证据写入 sink
 # ===========================================================================
 
 def test_domain_tool_whitelist_is_frozen_and_isolated():
-    """装配期分权：角色→工具名精确白名单（Δ 任一集合都红）；调查域之间工具⛔ 互借。"""
+    """装配期授权：角色到工具名是精确白名单，任一集合变化都应失败；各调查域的工具不得互相借用。"""
     assert ops_tools.TOOL_WHITELIST["A"] == frozenset(
         {"db_readonly:order_snapshot", "db_readonly:order_history", "order_timeline"})
     assert ops_tools.TOOL_WHITELIST["B"] == frozenset(
@@ -424,10 +428,10 @@ def test_domain_tool_whitelist_is_frozen_and_isolated():
     assert ops_tools.TOOL_WHITELIST["D"] == frozenset({"db_readonly:return_apply_state"})
     assert ops_tools.TOOL_WHITELIST["E"] == frozenset(
         {"db_readonly:order_history", "db_readonly:es_sync_fail_list", "db_readonly:comment_ai_fail_list",
-         "trade_events"})   # MO-D104-7c：台账只读口挂进 E 域（H2 转实的取数路）
+         "trade_events"})   # 事件与失败日志类只读查询挂在消息链路域，供排查消息投递时取数
     assert ops_tools.TOOL_WHITELIST["analyst"] == frozenset({"search_runbook"})
     assert ops_tools.TOOL_WHITELIST["planner"] == frozenset({"search_runbook"})
-    # 隔离负向（阳性对照 = 上面逐集合精确相等：非空且分权）
+    # 隔离的负向断言：配合上面逐集合精确相等，证明白名单非空且确实按域切开
     assert "active_pay_query" not in ops_tools.TOOL_WHITELIST["A"]
     assert "order_timeline" not in ops_tools.TOOL_WHITELIST["B"]
 
@@ -452,7 +456,7 @@ _GRANTED_TABLES = {
 
 
 def test_query_catalog_is_select_only_on_granted_tables():
-    """查询目录纪律（照 test_ops_detect 的授权表规则）：只 SELECT、只碰 G-01..G-11 十一张、参占位符齐。"""
+    """查询目录规则：只允许 SELECT、只能访问 _GRANTED_TABLES 列出的那 11 张表、声明的每个参数都要有占位符。"""
     import re
     for spec in ops_tools.QUERY_CATALOG:
         assert spec.sql.lstrip().upper().startswith("SELECT"), spec.query_id
@@ -488,7 +492,7 @@ async def test_db_tool_validates_params_and_records_evidence_only_on_success():
     for bad in ({}, {"order_id": "abc"}, {"order_id": 1, "x": 2}, {"order_id": 0}):
         res = await snap(bad)
         assert res["ok"] is False and res["reason"].startswith("invalid-params"), bad
-    assert len(records) == 1  # 失败不落证据
+    assert len(records) == 1  # 调用失败时不写证据记录
 
     hist = tools["db_readonly:order_history"]
     assert (await hist({"order_id": 1, "limit": 500}))["ok"] is False
@@ -502,7 +506,7 @@ async def test_db_tool_fails_soft_when_dep_absent_or_raises():
     tools = ops_tools.build_domain_tools("A", db_query=db_query)
     res = await tools["db_readonly:order_snapshot"]({"order_id": 1})
     assert res["ok"] is False and res["reason"] == "db-error:RuntimeError"
-    bare = ops_tools.build_domain_tools("A")  # 依赖没配 ⇒ 信封降级（⛔ 不抛）
+    bare = ops_tools.build_domain_tools("A")  # 依赖没注入 ⇒ 返回失败信封，不抛异常
     res2 = await bare["db_readonly:order_snapshot"]({"order_id": 1})
     assert res2["ok"] is False and res2["reason"] == "db-not-configured"
 
@@ -531,7 +535,7 @@ async def test_pay_query_and_timeline_validate_and_pass_through():
 
 
 async def test_search_runbook_word_overlap_gate():
-    """手册检索 = 背景知识；词面证据闸复用 faq 的 has_evidence（无据不许引用）。"""
+    """运维手册检索属于背景知识：沿用 faq 的词面匹配校验（has_evidence），没有依据的内容不返回给模型。"""
 
     class FakeSearch:
         async def search_texts(self, query: str, index: str, top_k: int = 3) -> list:
@@ -556,7 +560,7 @@ def test_build_domain_tools_only_whitelisted_and_rejects_unknown_role():
 
 
 # ===========================================================================
-# MO-M5c1：五域调查员运行时（ops_investigators）——两相循环：工具请求→注入执行→结构化终稿
+# 五域调查员运行时（ops_investigators）：两相循环——工具请求 → 注入执行 → 结构化终稿
 # ===========================================================================
 
 def _incident() -> dict:
@@ -575,7 +579,7 @@ def _index_with(evid: int = 91, domain: str = "A", incident_id: int = 7) -> dict
 
 
 class SeqExecutor:
-    """假 LLM 执行器：按序吐响应、记录每次 messages（注入缝=与 LlmStream.stream_text 同形）。"""
+    """假模型执行器：按顺序返回预设响应并记录每次收到的 messages；调用签名与 LlmStream.stream_text 一致，可直接注入。"""
 
     def __init__(self, responses: list[str]) -> None:
         self.responses = list(responses)
@@ -595,7 +599,7 @@ _FINAL_A = (
 
 
 async def test_investigator_positive_tool_loop():
-    """正案：第一相给工具请求 → 注入执行 → 第二相出结构化终稿；工具结果与调用都回到信封。"""
+    """正常路径：第一相给出工具请求 → 注入的工具执行 → 第二相输出结构化终稿；工具结果与执行情况都回到返回信封。"""
     calls = []
 
     def db_query(sql: str, params: dict) -> list:
@@ -611,14 +615,14 @@ async def test_investigator_positive_tool_loop():
         index=_index_with(), incident_id=7)
     assert result["ok"] is True and result["result"].domain == "A"
     assert result["result"].findings[0].evidence_ids == [91]
-    assert calls == [{"order_id": 11}]                      # 工具真被执行（注入件）
+    assert calls == [{"order_id": 11}]                      # 注入的查询工具确实被执行
     assert result["tool_results"][0]["tool"] == "db_readonly:order_snapshot"
     assert result["tool_results"][0]["ok"] is True
-    assert len(executor.calls) == 2                          # 两相各一发
+    assert len(executor.calls) == 2                          # 两相各调用一次
 
 
 async def test_investigator_accepts_direct_final_result():
-    """第一相直接给终稿（不调工具）⇒ 只一发、照常过闸。"""
+    """第一相直接给终稿（不调工具）时只调用一次模型，并照常校验证据。"""
     executor = SeqExecutor([_FINAL_A])
     result = await ops_investigators.run_investigator(
         "A", incident=_incident(), task=_task(), executor=executor,
@@ -627,7 +631,7 @@ async def test_investigator_accepts_direct_final_result():
 
 
 async def test_investigator_drops_non_whitelisted_tool_requests():
-    """越权工具请求**整条丢弃**（⛔ 不执行、不进 tool_results），其余照跑。"""
+    """越权工具请求整条丢弃：既不执行也不进 tool_results，其余请求照常跑。"""
     seen_tools: list = []
 
     def db_query(sql: str, params: dict) -> list:
@@ -644,12 +648,12 @@ async def test_investigator_drops_non_whitelisted_tool_requests():
         index=_index_with(), incident_id=7)
     assert result["ok"] is True
     names = [r["tool"] for r in result["tool_results"]]
-    assert names == ["db_readonly:order_snapshot"]          # 越权那条连尝试都没有
+    assert names == ["db_readonly:order_snapshot"]          # 越权那条完全没有被尝试执行
     assert seen_tools == ["db_readonly:order_snapshot"]
 
 
 async def test_investigator_rejects_out_of_scope_evidence():
-    """终稿引用的证据 id 不过三拒绝（越域/不存在/跨 incident）⇒ 该域整体 failed。"""
+    """终稿引用的证据 id 没通过证据校验（越域/不存在/跨 incident）时，该域整体 failed。"""
     executor = SeqExecutor(['{"tool_requests":[]}', _FINAL_A])
     result = await ops_investigators.run_investigator(
         "A", incident=_incident(), task=_task(), executor=executor,
@@ -659,7 +663,7 @@ async def test_investigator_rejects_out_of_scope_evidence():
 
 
 async def test_investigator_rejects_domain_mismatch():
-    """终稿的 domain 与运行时域不符（跨域串证据的入口）⇒ 拒。"""
+    """终稿的 domain 与运行时域不符时直接拒绝——这是跨域串证据的入口。"""
     wrong = _FINAL_A.replace('"domain":"A"', '"domain":"B"')
     executor = SeqExecutor(['{"tool_requests":[]}', wrong])
     result = await ops_investigators.run_investigator(
@@ -669,7 +673,7 @@ async def test_investigator_rejects_domain_mismatch():
 
 
 async def test_investigator_invalid_output_fails_domain():
-    """终稿抠不出合法 JSON / 过不了 Pydantic ⇒ 该域 failed（⛔ 不硬编结果）。"""
+    """终稿解析不出合法 JSON 或过不了模型校验时该域 failed，不允许伪造一份结果顶上。"""
     executor = SeqExecutor(['{"tool_requests":[]}', "今天天气不错，没有 JSON"])
     result = await ops_investigators.run_investigator(
         "A", incident=_incident(), task=_task(), executor=executor,
@@ -678,7 +682,7 @@ async def test_investigator_invalid_output_fails_domain():
 
 
 async def test_investigator_executor_error_fails_domain():
-    """执行器抛错（模型超时等）⇒ 该域 failed（其余域在图上照跑）。"""
+    """执行器抛错（比如模型超时）时该域 failed，其余域在图上继续执行。"""
 
     async def boom(messages):
         raise RuntimeError("llm timeout")
@@ -690,15 +694,15 @@ async def test_investigator_executor_error_fails_domain():
 
 
 async def test_investigator_prompt_minimizes_incident_fields():
-    """数据最小化（05 §9）：进模型的话术只含白名单字段，敏感/无关字段⛔ 不出门。"""
+    """数据最小化：发给模型的话术只含白名单字段，敏感或无关字段不外送。"""
     executor = SeqExecutor(['{"tool_requests":[]}', _FINAL_A])
     await ops_investigators.run_investigator(
         "A", incident=_incident(), task=_task(), executor=executor,
         tools=ops_tools.build_domain_tools("A"), index=_index_with(), incident_id=7)
     text = "\n".join(m["content"] for m in executor.calls[0])
     assert "PAY_ORDER_MISMATCH" in text and "SO-IT-1" in text and "核验订单与支付事实" in text
-    assert "db_readonly:order_snapshot" in text              # 本域工具清单可见
-    assert "active_pay_query" not in text                    # 越域工具名⛔ 不出现
+    assert "db_readonly:order_snapshot" in text              # 本域工具清单对模型可见
+    assert "active_pay_query" not in text                    # 其他域的工具名不出现在话术里
     assert "13800000000" not in text and "不该发给模型" not in text
 
 
@@ -730,7 +734,7 @@ async def test_investigator_caps_tool_requests():
 
 
 # ===========================================================================
-# MO-M5c2：图装配（ops_diagnosis）——load_incident → coordinate →（Send 扇出）→ analyze → plan_draft
+# 图装配（ops_diagnosis）：load_incident → coordinate →（Send 扇出）→ analyze → plan_draft
 # ===========================================================================
 
 _INC_G1 = {"id": 7, "incident_no": "INC-20261015-G1", "type": "PAY_ORDER_MISMATCH", "severity": 2,
@@ -744,12 +748,12 @@ _ROLE_MARKERS = (
 
 
 class RoleQueueExecutor:
-    """按角色（由系统提示词识别）排队吐响应；条目可为 callable（运行时求值）或 Exception（抛出）。"""
+    """按角色排队返回预设响应（角色由系统提示词里的标记识别）；条目可为 callable（调用时求值）或 Exception（直接抛出）。"""
 
     def __init__(self, queues: dict) -> None:
         self.queues = {k: list(v) for k, v in queues.items()}
         self.calls: list[str] = []
-        self.messages: list[tuple[str, list[dict]]] = []   # (角色, 那一发的 messages)；判据查话术内容用
+        self.messages: list[tuple[str, list[dict]]] = []   # (角色, 该次调用的 messages)；用于断言发给模型的话术内容
 
     async def __call__(self, messages):
         system = messages[0]["content"]
@@ -803,7 +807,7 @@ def _hyp(hid: str, state: str, ids: list, *, why: str = "IT") -> dict:
 
 
 class _Harness:
-    """一套图工装：证据账 + 按角色排队假执行器 + 可观察的 tools_for + 装配好的图。"""
+    """一套图测试工装：证据记录 + 按角色排队的假执行器 + 可观察调用域的 tools_for + 装配好的图。"""
 
     def __init__(self, queues: dict, *, log=None, allowed_actions=("reconcile_order_payment",),
                  load_incident=None, events=None, incident=None, action_params=None):
@@ -835,7 +839,7 @@ class _Harness:
 
 
 async def test_graph_happy_path_full_chain():
-    """正案全链：派单 A/E → 两域调查 → 根因（带证假设）→ 修复计划（白名单动作）。"""
+    """正常全链：派单 A/E → 两域调查 → 根因分析（带证据的假设）→ 生成白名单动作的修复计划草稿。"""
     log = ops_diagnosis.EvidenceLog(incident_id=7)
     h = _Harness({
         "coordinator": [_coord_plan(_g_task("a-inv", "A", ["order_timeline"]), _g_task("e-inv", "E"))],
@@ -853,7 +857,7 @@ async def test_graph_happy_path_full_chain():
     assert final["diagnosis"]["confidence"] == 0.8
     assert final["plan_draft"]["action"] == "reconcile_order_payment"
     assert final.get("rounds", 0) == 0
-    assert not any("分派降级" in m["summary"] for m in final["messages"])   # 阳性对照：没走降级
+    assert not any("分派降级" in m["summary"] for m in final["messages"])   # 对照：正常计划没有走降级路径
 
 
 async def test_graph_overreach_plan_degrades_to_default_three():
@@ -874,7 +878,7 @@ async def test_graph_overreach_plan_degrades_to_default_three():
 
 
 async def test_graph_coordinator_failure_degrades_both_shapes():
-    """解析失败与执行器超时两形状 ⇒ 一律默认三分派（原因可审计）。"""
+    """协调器输出解析失败与执行器超时这两种情况都降级为默认三分派，并把原因写进可审计的 note。"""
     for queues_coord, expect in ((["黄页目录"], "parse_failed"), ([TimeoutError("llm")], "timeout")):
         log = ops_diagnosis.EvidenceLog(incident_id=7)
         h = _Harness({
@@ -937,7 +941,7 @@ async def test_graph_followup_capped_at_three_rounds():
 
 
 async def test_graph_handoff_pairs_and_evidence_refs_hit():
-    """交接完整性：每个已完成任务 dispatch↔result 各一条；终稿引用的证据 id 全在证据账里。"""
+    """交接完整性：每个已完成任务各有 dispatch 与 result 一条；终稿引用的证据 id 全部在证据记录里。"""
     log = ops_diagnosis.EvidenceLog(incident_id=7)
     h = _Harness({
         "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("e-inv", "E"))],
@@ -955,14 +959,14 @@ async def test_graph_handoff_pairs_and_evidence_refs_hit():
 
 
 async def test_graph_downgrades_hallucinated_evidence_to_unknown():
-    """证据闸在图上：引不存在证据的 supported 假设被降级为 unknown（阳性对照=带真证的同轮假设保住）。"""
+    """图上的证据校验：引用不存在证据的 supported 假设被降为 unknown，同轮引用真实证据的假设仍保持 supported。"""
     log = ops_diagnosis.EvidenceLog(incident_id=7)
     h = _Harness({
         "coordinator": [_coord_plan(_g_task("a-inv", "A"))],
         "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
         "analyst": [lambda: _hyp_doc(hypotheses=[
-            _hyp("H4", "supported", [999]),                                    # 幻觉证据
-            _hyp("H3", "supported", [log.ids_for("A")[0]]),                    # 真证据（阳性对照）
+            _hyp("H4", "supported", [999]),                                    # 模型编造的证据 id
+            _hyp("H3", "supported", [log.ids_for("A")[0]]),                    # 真实证据（对照组）
         ])],
         "planner": [json.dumps({"action": None, "params": {}})],
     }, log=log)
@@ -973,7 +977,7 @@ async def test_graph_downgrades_hallucinated_evidence_to_unknown():
 
 
 async def test_graph_plan_draft_guards():
-    """计划环节两道确定性闸：动作不在白名单 ⇒ None；分析师没推荐动作 ⇒ 规划师不被调用。"""
+    """计划环节有两道确定性校验：动作不在白名单时草稿为 None；分析师没推荐动作时不调用规划师。"""
     log = ops_diagnosis.EvidenceLog(incident_id=7)
     h = _Harness({
         "coordinator": [_coord_plan(_g_task("a-inv", "A"))],
@@ -997,7 +1001,7 @@ async def test_graph_plan_draft_guards():
 
 
 async def test_graph_emits_core_events_when_writer_present():
-    """事件面（注入写者时）：handoff/completed 随任务、diagnosis_completed 随定稿。"""
+    """注入事件写者时：handoff/completed 跟随每个任务发出，diagnosis_completed 在定稿时发出。"""
     log = ops_diagnosis.EvidenceLog(incident_id=7)
     collected: list = []
 
@@ -1022,12 +1026,13 @@ async def test_graph_emits_core_events_when_writer_present():
 
 
 async def test_graph_emits_tool_and_evidence_events():
-    """🔴 MO-M5t：图必须发射 `tool.completed` / `evidence.added` —— 这是读侧 `/agents`
-    `tool_calls` / `evidence_ids` 的**唯一**数据源（此前构造器在、发射点零 ⇒ 两字段结构性恒 0，run 17 现证）。
+    """图必须发射 `tool.completed` 与 `evidence.added`：读侧 `/agents` 的 `tool_calls` 和
+    `evidence_ids` 只有这一个数据源。此前构造器存在但没有任何发射点，这两个字段因此恒为 0。
 
-    三层断言：① 每条真跑的工具恰发一条 `tool.completed`（agentId=域、tool/digest/ms 齐）；
-    ② 每条真落库的证据恰发一条 `evidence.added`（与证据账配平、sourceType/trustLevel 齐）；
-    ③ 按读侧口径（数 `tool.completed` + 收 `evidence.added`）复算的 A/E 两枚 agent 两字段**均非零**。
+    三层断言：① 每个真正执行过的工具恰发一条 `tool.completed`（agentId 是域，tool/digest/ms 齐全）；
+    ② 每条真正写入的证据恰发一条 `evidence.added`（与证据记录数量配平，sourceType/trustLevel 齐全）；
+    ③ 按读侧的聚合方式复算（数 `tool.completed` + 收 `evidence.added`），A 与 E 两个 agent
+    的这两个字段都非零。
     """
     log = ops_diagnosis.EvidenceLog(incident_id=7)
     collected: list = []
@@ -1049,18 +1054,18 @@ async def test_graph_emits_tool_and_evidence_events():
     tool_evts = [e["data"] for e in collected if e["event"] == "tool.completed"]
     evid_evts = [e["data"] for e in collected if e["event"] == "evidence.added"]
 
-    # ① 工具事件：A/E 各一发（正案每域恰调一个工具）
+    # ① 工具事件：A/E 各一条（正常流程每个域恰好调用一个工具）
     assert len(tool_evts) == 2, tool_evts
     assert {d["agentId"] for d in tool_evts} == {"A", "E"}
     assert all(d["tool"] and d["digest"] and isinstance(d["ms"], int) and d["ms"] >= 0 for d in tool_evts)
 
-    # ② 证据事件：与真落库证据账**配平**（数量 + 每条的 evidenceId 是真 id + 字段齐）
+    # ② 证据事件：与真实写入的证据一一对应（数量相等、每条 evidenceId 是真实 id、字段齐全）
     real_ids = set(log.rows_by_id())
     assert real_ids and sorted(d["evidenceId"] for d in evid_evts) == sorted(real_ids)
     assert all(d["agentId"] in ("A", "E") and d["sourceType"] in ("DB_SNAPSHOT", "EXTERNAL_API")
                and d["trustLevel"] for d in evid_evts)
 
-    # ③ 读侧口径复算（Java `/agents` 组装逻辑的等价物）：两字段都必须非零（缺口正是"恒 0"）
+    # ③ 按读侧聚合逻辑（Java /agents 那套组装的等价实现）复算：两个字段都必须非零，此前的缺陷是恒为 0
     read_agents: dict = {}
     for e in collected:
         d = e["data"]
@@ -1075,8 +1080,8 @@ async def test_graph_emits_tool_and_evidence_events():
 
 
 async def test_graph_agent_message_events_pair_with_state_messages():
-    """消息与事件同源：状态 messages（kind ∈ {result,note,followup}）逐条有恰一条 agent.message 事件配对，
-    且 ⛔ 无 kind=dispatch 的 agent.message（dispatch 由 agent.handoff 代表——双发=重复行，M5e-2 裁定）。"""
+    """状态消息与事件同源：kind 属于 result/note/followup 的每条状态消息都有恰一条 agent.message 事件配对；
+    dispatch 不重复发 agent.message，它由 agent.handoff 表示，否则读侧会出现两条同样内容。"""
     log = ops_diagnosis.EvidenceLog(incident_id=7)
     collected: list = []
 
@@ -1095,16 +1100,16 @@ async def test_graph_agent_message_events_pair_with_state_messages():
     final = await h.run()
     emitted = [e["data"] for e in collected if e["event"] == "agent.message"]
     paired = [m for m in final["messages"] if m["kind"] in ("result", "note", "followup")]
-    assert len(paired) >= 2                                   # 阳性下限：两条 result 必在
+    assert len(paired) >= 2                                   # 至少有两条 result 消息参与配对
     state_keys = sorted((m["from"], m["to"], m["task_id"], m["kind"], m["summary"]) for m in paired)
     event_keys = sorted((d.get("from"), d.get("to"), d.get("taskId"), d.get("kind"), d.get("summary"))
                         for d in emitted)
-    assert state_keys == event_keys                            # 双向配平（⛔ 不是"至少覆盖"）
+    assert state_keys == event_keys                            # 两侧逐条相等，不是"事件至少覆盖状态消息"
     assert not [d for d in emitted if d.get("kind") == "dispatch"]
 
 
 async def test_graph_degrade_note_also_becomes_agent_message_event():
-    """降级 note 也在事件流里：分派降级 ⇒ 状态 note 与事件恰一条配对（from/to/taskId 逐字一致）。"""
+    """分派降级产生的 note 也进事件流：状态里的 note 与 agent.message 事件恰有一条配对，from/to/taskId 逐字一致。"""
     log = ops_diagnosis.EvidenceLog(incident_id=7)
     collected: list = []
 
@@ -1126,7 +1131,7 @@ async def test_graph_degrade_note_also_becomes_agent_message_event():
     assert degrade, "降级 note 未生成（夹具前提）"
     hits = [e["data"] for e in collected if e["event"] == "agent.message"
             and e["data"].get("kind") == "note" and "分派降级" in e["data"].get("summary", "")]
-    assert len(hits) == 1                                      # 恰一条配对（⛔ 无重复行）
+    assert len(hits) == 1                                      # 恰有一条配对，没有重复行
     assert (hits[0]["from"], hits[0]["to"], hits[0]["taskId"]) == (
         degrade[0]["from"], degrade[0]["to"], degrade[0]["task_id"])
 
@@ -1150,18 +1155,19 @@ async def test_graph_investigator_gets_only_its_domain_tools():
 
 
 async def test_graph_load_incident_failure_fails_loud():
-    """载入 incident 失败 ⇒ 当场抛（fail-loud，⛔ 不拿空 incident 继续跑）。"""
+    """载入 incident 失败时当场抛异常（fail-loud），不带着空 incident 继续往下跑。"""
     h = _Harness({"coordinator": []}, load_incident=lambda run_id: None)
     with pytest.raises(RuntimeError):
         await h.run()
 
 
 async def test_analyst_receives_evidence_content_digest():
-    """🔴 MO-M7o（7f-G 甲）：分析节点必须看到证据**内容**（`id → 事实`）**与动作白名单**。
+    """分析节点的话术必须带上证据内容（证据 id 对应的事实）和可用动作白名单。
 
-    缺口（端到端 run 11 首次定位）：分析节点原只吃各域 `investigations`（含整数 `evidence_ids`，
-    **不含证据内容**）⇒ 通道 `TRADE_SUCCESS` 那条事实就在证据里、分析师却说「未获取支付回调凭证」
-    ⇒ 5 假设全 `unknown` ⇒ `recommended_action=null` ⇒ 草稿空。本格钉住「证据内容 + 动作白名单进分析话术」。
+    此前分析节点只收到各域 `investigations`，里面只有整数 `evidence_ids`、没有证据正文，
+    于是"通道查单 TRADE_SUCCESS"这条事实明明在证据里，分析师却说「未获取支付回调凭证」，
+    五个假设全部标 unknown，`recommended_action` 为 null，修复计划草稿也是空的。
+    本用例保证证据内容摘要与动作白名单确实出现在分析话术里。
     """
     log = ops_diagnosis.EvidenceLog(incident_id=7)
     h = _Harness({
@@ -1175,19 +1181,19 @@ async def test_analyst_receives_evidence_content_digest():
     analyst = [m for r, m in h.executor.messages if r == "analyst"]
     assert analyst, "分析师未被调用（夹具前提）"
     text = "\n".join(m["content"] for m in analyst[0])
-    assert "各域调查结果" in text                        # 阳性对照：原有那半仍在
-    assert "可用证据" in text                            # 本批新增的证据内容摘要段
-    assert "TRADE_SUCCESS" in text                      # 证据**事实**（pay 查单 payload）；原话术不出现
-    assert str(log.ids_for("B")[0]) in text             # 证据 id 也在（供 findings 引用）
-    assert "可用动作" in text and "reconcile_order_payment" in text   # 动作白名单也下发（原分析师段没有）
+    assert "各域调查结果" in text                        # 对照组：原有的各域调查结果段落仍在
+    assert "可用证据" in text                            # 证据内容摘要段
+    assert "TRADE_SUCCESS" in text                      # 证据里的事实（支付查单返回值），旧话术里不会出现
+    assert str(log.ids_for("B")[0]) in text             # 证据 id 也在，供 findings 引用
+    assert "可用动作" in text and "reconcile_order_payment" in text   # 动作白名单一并下发
 
 
 async def test_planner_receives_action_params_contract():
-    """🔴 MO-M7p（7f-H）：规划师话术必须带**动作参数契约**（否则给空 `params` ⇒ 摘要不可重算 ⇒ 预检卡住）。
+    """规划师话术必须带上动作的参数契约，否则它会输出空的 `params`，命令摘要无法重算，预检一直过不去。
 
-    缺口（端到端 run 13 首次定位）：`POST /precheck` 200 但 `passed=false`，唯 `command_digest_computable=false`
-    —— 规划师输出 `params={}`，而 `ops_compute_command_digest(planId)` 对空/缺键 params 回 NULL。
-    规划师提示词写「action 只能取白名单」，但**动作的参数契约从未下发**（与 7f-G 同族）。
+    实际出现过的情形：`POST /precheck` 返回 200 但 `passed=false`，只有 `command_digest_computable=false`——
+    规划师给了 `params={}`，而 `ops_compute_command_digest(planId)` 对空或缺键的 params 返回 NULL。
+    提示词里只写了「action 只能取白名单」，动作需要哪些参数从来没下发给模型。
     """
     log = ops_diagnosis.EvidenceLog(incident_id=7)
     h = _Harness({
@@ -1208,11 +1214,11 @@ async def test_planner_receives_action_params_contract():
 
 
 # ===========================================================================
-# MO-M5d1：诊断作业（jobs/ops_diagnose）—— 钱闸 + run 生命周期编排（注入 adapter，纯逻辑档）
+# 诊断作业（jobs/ops_diagnose）：预算控制 + run 生命周期编排（注入 adapter，不连数据库）
 # ===========================================================================
 
 class FakeRuntime:
-    """判据用假 adapter：与 `DiagnosisRuntime` 同接口；calls 记全部调用供断言。"""
+    """测试用的假 adapter：接口与 `DiagnosisRuntime` 一致；calls 记录全部调用内容供断言。"""
 
     worker_id = "it-worker-1"
     lease_seconds = 600
@@ -1280,7 +1286,7 @@ class FakeRuntime:
 
     def draft_plan(self, *, incident_id, action, preconditions, params, risk_level,
                    risk_hint, reason) -> int:
-        """7f-A 起草口（MO-M7j）：记账 + 回一枚假 plan_id（真实件走 G-29 的 9 列 INSERT）。"""
+        """修复计划草稿写入口：记录入参并返回一个假 plan_id；真实实现走数据库 INSERT。"""
         self.calls["drafts"].append({"incident_id": incident_id, "action": action,
                                      "preconditions": preconditions, "params": params,
                                      "risk_level": risk_level, "risk_hint": risk_hint,
@@ -1295,7 +1301,7 @@ def _make_rt_and_log() -> tuple:
 
 
 def _ae_queues(log, *, slow_s: float | None = None) -> dict:
-    """A/E 正案的两域脚本；`slow_s` 让 A 的第二相拖出心跳窗口。"""
+    """A/E 正常流程下两域的响应脚本；`slow_s` 让 A 的第二相耗时超过心跳间隔。"""
     a_final = (lambda: _final_doc("A", log.ids_for("A")[0])) if slow_s is None else None
     if slow_s is not None:
         async def a_final():
@@ -1312,7 +1318,7 @@ def _ae_queues(log, *, slow_s: float | None = None) -> dict:
 
 
 def test_budget_estimate_ceiling_never_underestimates():
-    """预留 = CEILING(预估×10⁴)/10⁴：0.00144 ⇒ 0.0015；被拒方向（ROUND_HALF_UP ⇒ 0.0014）并排落盘。"""
+    """预留额按上界取整：CEILING(预估×10⁴)/10⁴，0.00144 ⇒ 0.0015；同时断言四舍五入方向（0.0014）更小，即预留不会低估。"""
     est = ops_job.estimate_call_cost_cny(1000, 200, price_per_1k_cny="0.0012")
     assert str(est) == "0.0015"
     rounded = (decimal.Decimal(1200) / 1000 * decimal.Decimal("0.0012")).quantize(
@@ -1340,7 +1346,7 @@ async def test_budget_gate_reserves_then_settles_same_reservation():
 
 
 async def test_budget_gate_refuses_before_calling_llm():
-    """预留被拒 ⇒ BudgetExhausted 且**模型调用不得发出**；只到预留、没有结算。"""
+    """预留被拒时抛 BudgetExhausted，且模型调用一次都不发出；预算记录只到预留，没有结算。"""
     rt, _ = _make_rt_and_log()
     rt.refuse_at = 1
     called: list = []
@@ -1358,7 +1364,7 @@ async def test_budget_gate_refuses_before_calling_llm():
 
 
 async def test_run_diagnosis_happy_path_claims_runs_finishes():
-    """正案：claim（owner=进程身份）→ 全链 → 内容四列 → op=4(3) 快照；预算逐发两断。"""
+    """正常流程：领取（owner=进程身份）→ 跑完整链 → 写四个内容列 → op=4 结束为 DONE(3) 并带快照；每次模型调用预留与结算各一笔。"""
     rt, log = _make_rt_and_log()
     result = await ops_job.run_diagnosis(
         9, runtime=rt, executor=RoleQueueExecutor(_ae_queues(log)),
@@ -1374,11 +1380,11 @@ async def test_run_diagnosis_happy_path_claims_runs_finishes():
     assert set(updated) == {"diagnosis", "hypotheses", "missing_evidence", "model_version"}
     assert updated["model_version"] == "it-model"
     assert result["budget_calls"] == 7         # coordinator 1 + A 2 + E 2 + analyst 1 + planner 1
-    assert rt.calls["events"] and rt.calls["evidence"]   # 事件与证据都过注入口
-    # MO-M7j（7f-A）：草稿非空 ⇒ 起草一行 PLAN_READY；⚠️ 必须排在 op=4 收口**之前**（收口即失权、事件写不进）
+    assert rt.calls["events"] and rt.calls["evidence"]   # 事件与证据都通过注入的写入口
+    # 草稿非空时把 plan 状态写成 PLAN_READY；必须排在 op=4 结束运行之前，那之后租约已释放、事件写不进去
     assert result["plan_id"] == 88
     assert [d["incident_id"] for d in rt.calls["drafts"]] == [7]
-    assert rt.calls["drafts"][0]["risk_level"] == 2      # 档位来自注册表，⛔ 不是模型给的
+    assert rt.calls["drafts"][0]["risk_level"] == 2      # 风险档位来自动作注册表，不是模型给的
     assert [e["event"] for e in rt.calls["events"]][-1] == "repair_plan_created"
     assert life[-1]["op"] == 4 and rt.calls["events"][-1]["event"] == "repair_plan_created"
 
@@ -1400,7 +1406,7 @@ async def test_run_diagnosis_claim_refused_stops_before_graph():
 
 
 async def test_run_diagnosis_graph_error_finishes_failed():
-    """图失败（分析师输出不可解析）⇒ op=4 收口 FAILED(4)，⛔ 不留永久 RUNNING。"""
+    """图执行失败（分析师输出无法解析）时用 op=4 结束为 FAILED(4)，不会把 run 永久留在 RUNNING。"""
     rt, log = _make_rt_and_log()
     queues = {
         "coordinator": [_coord_plan(_g_task("a-inv", "A"))],
@@ -1415,9 +1421,9 @@ async def test_run_diagnosis_graph_error_finishes_failed():
 
 
 async def test_run_diagnosis_budget_exhaustion_finishes_insufficient_evidence():
-    """钱闸拒绝 ⇒ 明确终态 INSUFFICIENT_EVIDENCE(5) + `missing_evidence` 标注「预算耗尽未补查」。"""
+    """预算预留被拒时进入明确终态 INSUFFICIENT_EVIDENCE(5)，并在 `missing_evidence` 里标注「预算耗尽未补查」。"""
     rt, log = _make_rt_and_log()
-    rt.refuse_at = 3          # 前两发放行，第 3 发起拒
+    rt.refuse_at = 3          # 前两次预留放行，第三次起拒绝
     result = await ops_job.run_diagnosis(9, runtime=rt, executor=RoleQueueExecutor(_ae_queues(log)),
                                          evidence_log=log)
     assert result["result"] == "BUDGET_EXHAUSTED"
@@ -1427,7 +1433,7 @@ async def test_run_diagnosis_budget_exhaustion_finishes_insufficient_evidence():
 
 
 async def test_run_diagnosis_cancellation_converges_to_cancelled():
-    """协作式取消：节点边界观测 ⇒ CANCELLING(6) 再收敛 CANCELLED(7)（同一 owner/fence 两发 op=4）。"""
+    """协作式取消：节点边界观测到取消意图 ⇒ 先转 CANCELLING(6) 再收敛 CANCELLED(7)（同一 owner/fence 两次 op=4）。"""
     rt, log = _make_rt_and_log()
     result = await ops_job.run_diagnosis(9, runtime=rt, executor=RoleQueueExecutor(_ae_queues(log)),
                                          cancel_check=lambda: True, evidence_log=log)
@@ -1437,18 +1443,18 @@ async def test_run_diagnosis_cancellation_converges_to_cancelled():
 
 
 def test_db_cancel_check_observes_cancelling_only():
-    """MO-M8-D3e：进程侧取消观测 —— 库态 6(CANCELLING) ⇒ True；其余态/读不到 ⇒ False（失败关闭）。
+    """进程侧的取消观测：库里是 6(CANCELLING) 才返回 True，其余状态或读不到都返回 False（读不到时不取消）。
 
-    `run_diagnosis` 与图节点边界的 `_check_cancelled` 早已在位，唯一缺的是 CLI `main()` 不传
-    `cancel_check`（MO-D104-5 收口欠账）⇒ 真跑 worker 观测不到库里的 6。本格钉 `_db_cancel_check`：
-    ① run_status=6 ⇒ True（阳性对照）；② RUNNING(2)/终态 ⇒ False（⛔ 不把运行态当取消）；
-    ③ `load_run` 抛（连不上/行缺）⇒ False（失败关闭，⛔ 不把观测失败当取消）。
+    `run_diagnosis` 与图节点边界的 `_check_cancelled` 早已在位，缺的是 CLI `main()` 没传 `cancel_check`，
+    真实 worker 因此观测不到库里的 6。这里覆盖 `_db_cancel_check` 的三种情形：
+    ① run_status=6 ⇒ True；② RUNNING(2) 或终态 ⇒ False（不把运行中当成取消）；
+    ③ `load_run` 抛异常（连不上或行缺失）⇒ False（不把读取失败当成取消）。
     """
     rt, _ = _make_rt_and_log()
     rt.run_status = 6
-    assert ops_job._db_cancel_check(rt, 9)() is True       # ① 阳性对照
+    assert ops_job._db_cancel_check(rt, 9)() is True       # ① 库里是 CANCELLING 才为 True
     rt.run_status = 2
-    assert ops_job._db_cancel_check(rt, 9)() is False      # ② 运行态不是取消
+    assert ops_job._db_cancel_check(rt, 9)() is False      # ② 运行中不算取消
     rt.run_status = 7
     assert ops_job._db_cancel_check(rt, 9)() is False
 
@@ -1456,14 +1462,14 @@ def test_db_cancel_check_observes_cancelling_only():
         def load_run(self, run_id: int) -> dict:
             raise RuntimeError("db down")
 
-    assert ops_job._db_cancel_check(_Boom(), 9)() is False  # ③ 失败关闭
+    assert ops_job._db_cancel_check(_Boom(), 9)() is False  # ③ 读取失败时不取消
 
 
 def test_cli_main_wires_cancel_check_into_run_diagnosis(monkeypatch):
-    """MO-M8-D3e：CLI `main()` 必须把取消观测缝真传给 `run_diagnosis`（否则 6→7 收敛在进程侧永不触发）。
+    """CLI 的 `main()` 必须把取消观测函数真传给 `run_diagnosis`，否则 6→7 的收敛在进程侧永远不会触发。
 
-    装配缝全桩化（`app.main.lifespan` / `_db_runtime` / `run_diagnosis`），⛔ 不连真库、⛔ 不起真 LLM；
-    变异（从 `main()` 的 `run_diagnosis(...)` 摘掉 `cancel_check=_db_cancel_check(...)` 那枚实参）⇒ 本格恰红。
+    装配环节全部打桩（`app.main.lifespan` / `_db_runtime` / `run_diagnosis`），不连数据库也不起真实模型；
+    若从 `main()` 调用 `run_diagnosis(...)` 处删掉 `cancel_check=_db_cancel_check(...)` 这个实参，本用例就会失败。
     """
     from contextlib import asynccontextmanager
 
@@ -1502,20 +1508,20 @@ def test_cli_main_wires_cancel_check_into_run_diagnosis(monkeypatch):
     assert rc == 0
     cancel_check = captured.get("cancel_check")
     assert callable(cancel_check), "main() 未把 cancel_check 传给 run_diagnosis"
-    rt.run_status = 6          # 传进来的缝确实读该 run 的库状态：6 ⇒ True
+    rt.run_status = 6          # 传进去的回调确实读这个 run 的库状态：6 ⇒ True
     assert cancel_check() is True
-    rt.run_status = 2          # 运行态 ⇒ False（阳性对照的另一半）
+    rt.run_status = 2          # 运行中 ⇒ False（另一半对照）
     assert cancel_check() is False
 
 
 async def test_recover_expired_run_takes_over_and_finishes():
-    """崩溃恢复：RUNNING 且租约过期 ⇒ 夺权(op=3)+收口 FAILED(4)；CANCELLING ⇒ 收敛 CANCELLED(7)；⛔ 不重跑。"""
+    """崩溃恢复：RUNNING 且租约过期时先夺权(op=3) 再结束为 FAILED(4)；CANCELLING 收敛为 CANCELLED(7)；不重跑诊断。"""
     rt, _ = _make_rt_and_log()
     rt.run_status = 2
     out = ops_job.recover_expired_run(9, runtime=rt)
     assert out["result"] == "RECOVERED" and out["final_status"] == 4
     assert [c["op"] for c in rt.calls["lifecycle"]] == [3, 4]
-    assert rt.calls["lifecycle"][1]["fence"] == 9      # 收口用夺权后的新 fence
+    assert rt.calls["lifecycle"][1]["fence"] == 9      # 结束运行时用夺权后的新 fence
 
     rt2, _ = _make_rt_and_log()
     rt2.run_status = 6
@@ -1525,7 +1531,7 @@ async def test_recover_expired_run_takes_over_and_finishes():
     rt3, _ = _make_rt_and_log()
     rt3.run_status = 1
     assert ops_job.recover_expired_run(9, runtime=rt3)["result"] == "SKIPPED"
-    assert rt3.calls["lifecycle"] == []                 # 阳性对照：非残留不动手
+    assert rt3.calls["lifecycle"] == []                 # 对照：不是残留状态就什么都不做
 
     rt4, _ = _make_rt_and_log()
     rt4.run_status = 2
@@ -1546,8 +1552,10 @@ async def test_run_diagnosis_heartbeat_renews_lease():
 
 
 # ===========================================================================
-# MO-M5d2：真库档（六过程 + 真 adapter 端到端；MALL_OPS_TEST_MYSQL 缺省即 skip）
-# 判据容器：bash .qoder-tmp/m5d2/ops_procdb.sh up（库名就叫 mall，upgrade-ops-user.sql 逐字整份）
+# 真实数据库档：存储过程 + 真 adapter 的端到端验证
+# 未设置环境变量 MALL_OPS_TEST_MYSQL 时这组用例跳过；要跑就得给一份一次性 MySQL：
+# 库名 mall，完整执行 document/sql/upgrade-ops-tables.sql 与 document/sql/upgrade-ops-user.sql
+# （建表、读写账号与存储过程）；不要指向承载评测事实源的那个常用库
 # ===========================================================================
 
 REAL_DB_ENV = "MALL_OPS_TEST_MYSQL"
@@ -1565,7 +1573,8 @@ def real_cfg():
 
 
 def _db(cfg, sql, args=()):
-    # 走 db_ops.open_reader：MySQL8 的 caching_sha2 非 TLS 全量认证要 cryptography（本仓不装）⇒ 必须同 db_ops 走 TLS 分支
+    # 走 db_ops.open_reader：MySQL8 的 caching_sha2 认证在非 TLS 全量握手时要 cryptography（本项目不装），
+    # 所以这里的连接方式必须和 db_ops 一致，走 TLS 分支
     conn = db_ops.open_reader(cfg)
     try:
         with conn.cursor() as cur:
@@ -1581,7 +1590,7 @@ def _db_one(cfg, sql, args=()):
 
 
 def _seed_run(cfg):
-    """造一枚 incident + QUEUED run（自造号段：uuid 后 8 位；清场按 cuptured id 删净）。"""
+    """插入一条 incident 和一条 QUEUED 的 run（单号后缀取 uuid 前 8 位，避免与已有数据撞号）；清理时按这两个 id 删除。"""
     token = uuid.uuid4().hex[:8].upper()
     _db(cfg, "INSERT INTO ops_incident (incident_no, fingerprint, type, severity, status, order_id,"
              " order_sn, title, detected_at, last_seen_at, detect_count) VALUES"
@@ -1615,7 +1624,7 @@ def _settings_for(cfg, monkeypatch, worker="it-worker-d2"):
 
 
 async def test_real_chain_diagnosis_end_to_end_without_llm(real_cfg, monkeypatch):
-    """真库全链（无 LLM）：claim→调查（真 db 工具 + 真证据行）→分析→内容列→op=4 快照；事件 seq 连续。"""
+    """真库全链（不接模型）：领取 → 调查（真实只读工具 + 真实证据行）→ 分析 → 写内容列 → op=4 结束并写快照；事件 seq 连续。"""
     settings = _settings_for(real_cfg, monkeypatch)
     incident_id, run_id = _seed_run(real_cfg)
     try:
@@ -1645,18 +1654,18 @@ async def test_real_chain_diagnosis_end_to_end_without_llm(real_cfg, monkeypatch
         events = _db(real_cfg, "SELECT seq, event_type FROM ops_diagnosis_event WHERE run_id = %s"
                                " ORDER BY seq", (run_id,))
         seqs = [int(e["seq"]) for e in events]
-        assert seqs == list(range(1, len(seqs) + 1))                    # 连续有序（单写者 + 过程分配）
-        assert "run_completed" in {e["event_type"] for e in events}     # 终态事件与收口同事务
+        assert seqs == list(range(1, len(seqs) + 1))                    # seq 连续有序（单写者 + 存储过程分配）
+        assert "run_completed" in {e["event_type"] for e in events}     # 终态事件与最终状态在同一事务写入
         assert int(row["last_event_seq"]) == seqs[-1]
         count = _db_one(real_cfg, "SELECT COUNT(*) AS n FROM ops_incident_evidence"
                                   " WHERE incident_id = %s", (incident_id,))["n"]
-        assert int(count) >= 2                                          # A/E 两域工具各落一条真证据行
+        assert int(count) >= 2                                          # A/E 两域的工具各写入一条证据行
     finally:
         _cleanup(real_cfg, run_id, incident_id)
 
 
 def test_real_lifecycle_claim_conflict_renew_and_terminal_guard(real_cfg, monkeypatch):
-    """过程面：领取唯一、续租要三件套、终态不可覆盖（首个终态转换获胜）。"""
+    """存储过程侧行为：同一条 run 只能被领取一次；续租要 owner/fence/租约三者都对得上；进入终态后不可覆盖，第一个终态转换获胜。"""
     settings = _settings_for(real_cfg, monkeypatch)
     incident_id, run_id = _seed_run(real_cfg)
     try:
@@ -1670,10 +1679,10 @@ def test_real_lifecycle_claim_conflict_renew_and_terminal_guard(real_cfg, monkey
         bad_fence = runtime.lifecycle(run_id=run_id, op=2, owner="w1", lease_seconds=300,
                                       expect_fence=99, final_status=None, snapshot=None)
         assert bad_fence["result_code"] == "LEASE_NOT_HELD"
-        # 🔴 D-M5d2-1 **已修**（MO-M5d2-1）：op=2 原先用 `ROW_COUNT` 判"改了几行"——**同秒续租**时
-        # lease/heartbeat 新值与旧值逐字节相同 ⇒ MySQL 计 0 行 ⇒ 误判 LEASE_NOT_HELD（本格当初为此睡了 1.2s）。
-        # 过程已改为**更新后复读三件套**定判 ⇒ 本格**不再需要避开同秒窗**（去掉了 sleep；若过程回退成
-        # ROW_COUNT 版，本格在同秒窗内会恰红 —— 这就是它现在承重的那颗牙）。
+        # 续租原本用 `ROW_COUNT` 判断改了几行：同一秒内续租时 lease/heartbeat 的新值与旧值完全相同，
+        # MySQL 计 0 行，于是被误判成 LEASE_NOT_HELD（当初这里为此睡了 1.2 秒）。
+        # 存储过程 `ops_run_lifecycle` 改成更新后回读 owner/fence/租约三者来定判，
+        # 所以本用例不再需要特意避开同一秒；若存储过程退回 `ROW_COUNT` 版本，同一秒内续租就会失败。
         renew = runtime.lifecycle(run_id=run_id, op=2, owner="w1", lease_seconds=300,
                                   expect_fence=1, final_status=None, snapshot=None)
         assert renew["result_code"] == "RENEWED"
@@ -1683,7 +1692,7 @@ def test_real_lifecycle_claim_conflict_renew_and_terminal_guard(real_cfg, monkey
         assert done["result_code"] == "FINISHED" and int(done["actual_status"]) == 3
         replay = runtime.lifecycle(run_id=run_id, op=4, owner="w1", lease_seconds=300, expect_fence=1,
                                    final_status=4, snapshot=None)
-        assert replay["result_code"] == "ILLEGAL_EDGE"      # 3 为终态 ⇒ 表外非法边，⛔ 覆盖不了
+        assert replay["result_code"] == "ILLEGAL_EDGE"      # 3 是终态：状态机表外的非法边，覆盖不了
         row = _db_one(real_cfg, "SELECT status, agents FROM ops_diagnosis_run WHERE id = %s", (run_id,))
         assert row["status"] == 3 and json.loads(row["agents"]) == [{"a": 1}]   # JSON 列经 pymysql 是字符串
     finally:
@@ -1691,7 +1700,7 @@ def test_real_lifecycle_claim_conflict_renew_and_terminal_guard(real_cfg, monkey
 
 
 def test_real_budget_overrun_sets_stop_bit_and_survives_new_connection(real_cfg, monkeypatch):
-    """超额结算如实入账 + 同事务置持久停止位；**新连接（重启等价）后预留仍被拒**。"""
+    """超额结算如实记账，并在同一事务置上持久停止位；换新连接（等价于进程重启）后预留仍被拒绝。"""
     settings = _settings_for(real_cfg, monkeypatch)
     incident_id, run_id = _seed_run(real_cfg)
     try:
@@ -1716,7 +1725,7 @@ def test_real_budget_overrun_sets_stop_bit_and_survives_new_connection(real_cfg,
 
 
 def test_real_budget_double_settlement_rejected_and_aggregates_frozen(real_cfg, monkeypatch):
-    """同预留二次结算 ⇒ 数据库级拒（ALREADY_SETTLED），且聚合值**逐字节不变**。"""
+    """同一条预留重复结算时由数据库拒绝（ALREADY_SETTLED），且预算聚合值逐字节不变。"""
     settings = _settings_for(real_cfg, monkeypatch)
     incident_id, run_id = _seed_run(real_cfg)
     try:
@@ -1743,7 +1752,7 @@ def test_real_budget_double_settlement_rejected_and_aggregates_frozen(real_cfg, 
 
 
 def test_real_event_append_owned_and_ordered(real_cfg, monkeypatch):
-    """事件单写者：seq 由过程分配（1、2 递增）；失权 owner 的 append 落库失败。"""
+    """事件由单写者写入：seq 由存储过程分配（1、2 递增）；已失权的 owner 写事件会失败。"""
     settings = _settings_for(real_cfg, monkeypatch)
     incident_id, run_id = _seed_run(real_cfg)
     try:
@@ -1753,7 +1762,7 @@ def test_real_event_append_owned_and_ordered(real_cfg, monkeypatch):
         persist = runtime.event_persist_factory(run_id, "w1", 1)
         assert persist(ops_events.run_queued(run_id)) == 1
         assert persist(ops_events.node_started(run_id, "load_incident")) == 2
-        stolen = runtime.event_persist_factory(run_id, "w2", 1)          # 失权旧 worker 的等价形状
+        stolen = runtime.event_persist_factory(run_id, "w2", 1)          # 模拟已失权的另一个 worker
         with pytest.raises(RuntimeError) as excinfo:
             stolen(ops_events.run_queued(run_id))
         assert "LEASE_NOT_HELD" in str(excinfo.value)
@@ -1764,7 +1773,7 @@ def test_real_event_append_owned_and_ordered(real_cfg, monkeypatch):
 
 
 def test_real_concurrent_claim_single_winner(real_cfg, monkeypatch):
-    """并发两路领取 ⇒ 恰一个 CLAIMED、fence 只 +1 一次（条件更新兜底）。"""
+    """并发两路领取时恰有一个返回 CLAIMED，fence 只加一次（由条件更新保证）。"""
     settings = _settings_for(real_cfg, monkeypatch)
     incident_id, run_id = _seed_run(real_cfg)
     try:
@@ -1781,7 +1790,7 @@ def test_real_concurrent_claim_single_winner(real_cfg, monkeypatch):
         for t in threads:
             t.join()
         codes = sorted(r["result_code"] for r in results)
-        # 竞态两形状都合法：先读后写交错 ⇒ ALREADY_CLAIMED（条件更新 0 行）；后到者读到 RUNNING ⇒ NOT_CLAIMABLE
+        # 竞态下两种失败结果都合法：先读后写交错 ⇒ ALREADY_CLAIMED（条件更新 0 行）；后到者读到 RUNNING ⇒ NOT_CLAIMABLE
         assert codes[0] == "CLAIMED" and codes[1] in ("NOT_CLAIMABLE", "ALREADY_CLAIMED")
         row = _db_one(real_cfg, "SELECT fence, worker_owner FROM ops_diagnosis_run WHERE id = %s", (run_id,))
         assert int(row["fence"]) == 1 and row["worker_owner"] in ("wa", "wb")
@@ -1790,7 +1799,7 @@ def test_real_concurrent_claim_single_winner(real_cfg, monkeypatch):
 
 
 def test_real_recover_expired_run_takes_over_and_fails(real_cfg, monkeypatch):
-    """崩溃恢复（真库）：租约过期的 RUNNING ⇒ 夺权审计行 + 收口 FAILED(4)。"""
+    """崩溃恢复（真库）：租约过期的 RUNNING ⇒ 写一条夺权审计，并把 run 结束为 FAILED(4)。"""
     settings = _settings_for(real_cfg, monkeypatch)
     incident_id, run_id = _seed_run(real_cfg)
     try:
@@ -1798,28 +1807,28 @@ def test_real_recover_expired_run_takes_over_and_fails(real_cfg, monkeypatch):
         runtime.lifecycle(run_id=run_id, op=1, owner="w-asleep", lease_seconds=300,
                           expect_fence=0, final_status=None, snapshot=None)
         _db(real_cfg, "UPDATE ops_diagnosis_run SET lease_until = NOW() - INTERVAL 10 SECOND"
-                      " WHERE id = %s", (run_id,))           # 夹具面：模拟租约过期（root）
+                      " WHERE id = %s", (run_id,))           # 夹具直接用 root 把租约改到已过期
         out = ops_job.recover_expired_run(run_id, runtime=runtime)
         assert out["result"] == "RECOVERED" and out["final_status"] == 4
         row = _db_one(real_cfg, "SELECT status FROM ops_diagnosis_run WHERE id = %s", (run_id,))
         assert row["status"] == 4
         audit = _db_one(real_cfg, "SELECT COUNT(*) AS n FROM ops_audit_event WHERE event_key LIKE %s",
                         (f"run:{run_id}:takeover:%",))
-        assert int(audit["n"]) == 1                          # 夺权留审计（唯一授权撤销点）
+        assert int(audit["n"]) == 1                          # 夺权写一条审计事件（唯一能撤销租约授权的入口）
     finally:
         _cleanup(real_cfg, run_id, incident_id)
 
 
 # ---------------------------------------------------------------------------
-# 🔴 D-M5g-1 回归格（MO-M5g 真跑暴露）：CLI 真跑入口引用的 `app.main` 名字必须存在
+# 回归用例：CLI 入口引用的 app.main 名字必须存在
 # ---------------------------------------------------------------------------
 
 def test_cli_entrypoint_imports_existing_app_main_names() -> None:
-    """`jobs.ops_diagnose.main` 里 `from app.main import <X>` 的每个 X 必须在 `app.main` 存在。
+    """`jobs.ops_diagnose.main` 里每个 `from app.main import <X>` 的 X 都必须在 `app.main` 中存在。
 
-    MO-M5g 首次真跑 `python -m jobs.ops_diagnose` 即 ImportError（引用的 `product_app` /
-    `product_lifespan` 在 `app.main` 里不存在——产品侧真名是 `app` / `lifespan`）。本格把它钉成
-    回归判据；变异（把导入名改回无效名）⇒ 本格恰红。
+    这条用例的来源：`python -m jobs.ops_diagnose` 一运行就 ImportError，入口引用了
+    `product_app` / `product_lifespan`，而 `app.main` 里的实际名字是 `app` / `lifespan`。
+    把导入名改回不存在的名字，本用例就会失败。
     """
     import app.main as app_main
     import jobs.ops_diagnose as ops_job
@@ -1831,12 +1840,12 @@ def test_cli_entrypoint_imports_existing_app_main_names() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 🔴 MO-Q7 (乙) 保守版归一：`strip_extra_keys` 的边界（只剥键；⛔ 不改值、⛔ 不补缺失）
+# 模型输出归一化：strip_extra_keys 只删除契约外的键，不改值、不补缺失键
 # ---------------------------------------------------------------------------
 
 def test_strip_extra_keys_removes_only_contract_foreign_keys() -> None:
-    """四格：① 多余键被剥且契约内键原样保留 ② 剥键**不掩盖值错误** ③ 必需键缺失**不替模型补** ④ 准许的附加键不被误剥。"""
-    # ① 顶层自造键 + tasks 元素里的自造键都被剥；契约内的键逐字保留
+    """四种情形：① 多余键被删除且契约内的键原样保留 ② 删键不掩盖取值错误 ③ 缺失的必需键不替模型补 ④ 显式保留的附加键不被误删。"""
+    # ① 顶层和 tasks 元素里的自造键都被删掉；契约内的键逐字保留
     plan = ops_state.strip_extra_keys(
         {"tasks": [{"task_id": "A-1", "domain": "A", "objective": "x", "tool_hints": [], "reason": "自造"}],
          "rationale": "契约内必填", "self_note": "自造"},
@@ -1845,7 +1854,7 @@ def test_strip_extra_keys_removes_only_contract_foreign_keys() -> None:
                     "rationale": "契约内必填"}
     assert ops_state.TaskPlan.model_validate(plan).tasks[0].task_id == "A-1"
 
-    # ② 剥键**不掩盖值错误**：state="excluded" 不是合法枚举 ⇒ 剥完仍必须被拒
+    # ② 删键不掩盖取值错误：state="excluded" 不是合法枚举 ⇒ 删完键仍必须被拒
     bad_state = ops_state.strip_extra_keys(
         {"incident_type": "X",
          "hypotheses": [{"id": "H1", "statement": "s", "owner": "order", "state": "excluded",
@@ -1856,14 +1865,14 @@ def test_strip_extra_keys_removes_only_contract_foreign_keys() -> None:
     with pytest.raises(ValidationError):
         ops_state.OpsDiagnosis.model_validate(bad_state)
 
-    # ③ 必需键缺失**不替模型补** ⇒ 仍拒（这条防「剥了键就当合规」）
+    # ③ 缺失的必需键不替模型补 ⇒ 仍然被拒（防止"删掉键就当成合规"）
     missing = ops_state.strip_extra_keys(
         {"incident_type": "X", "missing_evidence": [], "risk_hint": "L2", "confidence": 0.1},
         ops_state.OpsDiagnosis, list_fields={"hypotheses": ops_state.HypothesisVerdict})
     with pytest.raises(ValidationError):
         ops_state.OpsDiagnosis.model_validate(missing)
 
-    # ④ `followup_request` 是**准许的附加字段**（不在 OpsDiagnosis 契约里）⇒ 显式 keep 后不被误剥
+    # ④ `followup_request` 不在 OpsDiagnosis 契约里，属于允许的附加字段 ⇒ 显式 keep 之后不能被删掉
     kept = ops_state.strip_extra_keys(
         {"incident_type": "X", "hypotheses": [], "missing_evidence": [], "risk_hint": "L2", "confidence": 0.1,
          "followup_request": {"domain": "A", "missing_evidence_kinds": [], "questions": [], "reason": "r"}},
@@ -1874,8 +1883,8 @@ def test_strip_extra_keys_removes_only_contract_foreign_keys() -> None:
 
 
 def test_normalize_accepts_key_write_variants_and_enum_case() -> None:
-    """🔴 MO-Q7b（(乙) 余半）：**只做同一字段的写法变体** —— 驼峰键名（`taskId`→`task_id`）+ 枚举**大小写**；
-    ⛔ 边界照旧：**不做同义映射 / 不把非法枚举救回来**（归一后仍非法 ⇒ 仍拒）。
+    """只做同一字段的写法变体归一：驼峰键名（`taskId`→`task_id`）与枚举大小写。
+    边界不变：不做同义字段映射，也不把非法枚举值改回合法值，归一后仍不合法就照旧拒绝。
     """
     # ① 驼峰键名 + 小写域码：TaskPlan/TaskSpec
     plan = ops_state.strip_extra_keys(
@@ -1901,7 +1910,7 @@ def test_normalize_accepts_key_write_variants_and_enum_case() -> None:
     assert dx.risk_hint == "L2", "l2 应归一成 L2"
     assert dx.incident_type == "t", "incidentType 应被认成 incident_type"
 
-    # ③ ⛔ 边界：非法枚举**不救** —— 归一后仍非法 ⇒ 照旧拒（离 (丙) 只差一步的那条线）
+    # ③ 边界：非法枚举值不救 —— 归一后仍不合法 ⇒ 照旧拒绝
     bad = ops_state.strip_extra_keys(
         {"incidentType": "t", "hypotheses": [{"id": "H1", "statement": "s", "owner": "order",
                                               "state": "EXCLUDED", "supporting_evidence_ids": [],
@@ -1912,7 +1921,7 @@ def test_normalize_accepts_key_write_variants_and_enum_case() -> None:
     with pytest.raises(ValidationError):
         ops_state.OpsDiagnosis.model_validate(bad)
 
-    # ④ ⛔ 边界：缺失的必需键**不替模型补**（写法变体只认「同一个字段」，不认「像另一个字段」）
+    # ④ 边界：缺失的必需键不替模型补（写法变体只认「同一个字段」，不认「长得像的另一个字段」）
     missing = ops_state.strip_extra_keys(
         {"tasks": [{"domain": "A", "objective": "x", "tool_hints": []}], "rationale": "r"},
         ops_state.TaskPlan, list_fields={"tasks": ops_state.TaskSpec})
@@ -1921,15 +1930,15 @@ def test_normalize_accepts_key_write_variants_and_enum_case() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 拍板件③（7f-G 乙 / Q12 a）提示词迭代 —— 判据先行（2026-10-19 用户授权，黄线已过）
+# 提示词内容约定：协调器的选域规则、分析器的假设语义
 # ---------------------------------------------------------------------------
 
 def test_coordinator_prompt_has_dispatch_rule():
-    """Q12(a)：协调器提示词必须带「按什么规则选域」的产品口径。
+    """协调器提示词必须写清按什么规则选域。
 
-    一手（Q12，2026-10-18 `.qoder-tmp/m8d4/report_after.json`）：解析修好后真模型仍 6/8 案只派
-    A/B、缺 E ⇒ `score_dispatch` 0/8。缺的不是能力是**口径** —— 提示词从未告诉它「默认三域
-    A/B/E（= `DEFAULT_DISPATCH_DOMAINS`，与降级路径同源）+ 明确库存/售后特征才扩 C/D」。
+    解析问题修好后，真实模型仍多次只派 A/B 两域、漏掉 E，选域打分一直是 0。
+    缺的不是能力而是规则：提示词从没告诉它「默认三域 A/B/E（= `DEFAULT_DISPATCH_DOMAINS`，
+    与降级路径同源），只有明确的库存或售后特征才扩到 C/D」。
     """
     text = ops_diagnosis.COORDINATOR_SYSTEM
     assert "默认三域" in text, "缺「默认三域」规则句"
@@ -1938,10 +1947,10 @@ def test_coordinator_prompt_has_dispatch_rule():
 
 
 async def test_analyst_prompt_carries_hypothesis_statements():
-    """7f-G(乙)：分析话术必须带 H1–H5 的**陈述原文**（05 §4），不许只有 id→域映射。
+    """分析话术必须带 H1–H5 的陈述原文，不能只给 id 到域的映射。
 
-    一手（run 11 / M8-D3b）：旧话术只给 `{"H1":"E",...}` ⇒ 模型拿不到「H4 = 金额不一致被拒更新」
-    这类语义 ⇒ 证据无从对应假设 ⇒ 五条全 unknown ⇒ recommended_action=null ⇒ 草稿空。
+    旧话术只给 `{"H1":"E",...}`，模型拿不到「H4 = 金额不一致被拒更新」这类语义，
+    证据无从对应到假设 ⇒ 五条全部 unknown ⇒ recommended_action=null ⇒ 修复计划草稿为空。
     """
     log = ops_diagnosis.EvidenceLog(incident_id=7)
     h = _Harness({
@@ -1961,10 +1970,10 @@ async def test_analyst_prompt_carries_hypothesis_statements():
 
 
 def test_hypothesis_statements_match_05_section4():
-    """新常量与 05 §4 :75-79 逐格一致（第 2 列陈述 + 第 4 列证据判据；归属仍由 SCENARIO_A_HYPOTHESES 冻结）。
+    """假设陈述常量与 SCENARIO_A_HYPOTHESES 的 id 集合一一对应，每条既写陈述也写认定条件。
 
-    二次迭代（run 42 现证）：只给陈述不配判据 ⇒ 「通道 SUCCESS + 本地待付」无法配对到 H1
-    （模型把它读成 H1 的「投递异常记录缺失」）⇒ 判据列必须一并进话术。
+    只给陈述不给认定条件时，「通道查单 SUCCESS + 本地订单仍待支付」这类读数配对不到 H1
+    （模型会把它读成 H1 里的「投递异常记录缺失」），所以认定条件要和陈述一起进入话术。
     """
     assert ops_state.SCENARIO_A_HYPOTHESIS_STATEMENTS == {
         "H1": "支付宝回调未送达（通知丢失）。判据：通道查单 SUCCESS + 本地订单仍待支付且无任何支付痕迹 ⇒ 支持本假设",

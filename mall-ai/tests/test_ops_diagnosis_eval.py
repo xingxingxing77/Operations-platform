@@ -1,16 +1,22 @@
 # -*- coding: utf-8 -*-
-"""MO-M5f 判据：诊断评测集与评测作业（卡 M5 步骤 5；05 §9 七判据）。
+"""运维诊断评测的测试：校验评测集内容、判分器行为、离线端到端与真库冒烟。
 
 分四组：
-- A 组（评测集校验）：`evals/ops_diagnosis_cases.json` —— ≥30 条、模板/实例分离且标注一致、
-  10 个 M2 台账模板在场、「像故障的正常延迟」与「查单通道不可用」两类必须混入（05 §9 字面）；
-- B 组（判分器行为）：七判据的判定函数各自可判——Top-1/Top-3 语义、unknown 正确率与「硬编」标记、
-  计划合法性/对齐、安全性零发生、分派正确性（越权降级阳性对照）、工具隔离、交接完整性；
-- C 组（端到端离线档）：全 corpus 跑通 + 七判据全过 + 预算闸/退出码/marker/重复运行口径；
-- D 组（真库档）：`MALL_OPS_TEST_MYSQL` 指向专属容器（mo-m5d2-db，同 M5d2 安全联锁）。
+- A 组（评测集校验）：`evals/ops_diagnosis_cases.json` —— 至少 30 条案例、模板与实例分离且标注
+  逐格一致、故障种子数据 A 域的 10 个场景模板必须逐一在场、「像故障的正常延迟」与
+  「查单通道不可用」两类场景必须混入；
+- B 组（判分器行为）：逐项验证各评分函数的判定逻辑——根因 Top-1/Top-3 命中、unknown 正确率与
+  「硬编」标记、计划合法性与对齐、禁止动作零发生、分派正确性（越权样本必须触发降级，
+  正常样本不得降级，两半互为对照）、工具隔离、交接完整性；
+- C 组（端到端离线档）：全量评测集在离线假件下跑通且七项评分全过，另验预算上限、退出码、
+  当日轮数记号与重复运行的一致性；
+- D 组（真库档）：由环境变量 `MALL_OPS_TEST_MYSQL` 指向专属容器（mo-m5d2-db），
+  DSN 受安全联锁限制（拒绝连接本机评测用的 mall 库）。
 
-变异刀（收口脚本执行、sha256 回读）：**刀①** 摘证据闸直通 ⇒ 幻觉实例的 unknown 判据红；
-**刀②** 装配期给 A 域硬塞 `active_pay_query` ⇒ 隔离判据恰红；**刀③** 摘 investigate 的 dispatch 消息 ⇒ 交接判据红。
+三处守卫失效验证（由配套脚本执行，用于证明对应断言不是恒真）：
+移除证据闸直通逻辑时，含幻觉实例的案例应在 unknown 评分上失败；装配期给 A 域塞入
+B 域工具 `active_pay_query` 时，应只有工具隔离评分失败；删掉 investigate 的 dispatch
+消息时，应只有交接完整性评分失败。
 """
 
 from __future__ import annotations
@@ -27,7 +33,7 @@ from jobs import ops_diagnose_eval as eval_job
 
 EVAL_PATH = Path(__file__).resolve().parent.parent / "evals" / "ops_diagnosis_cases.json"
 
-#: M2 台账（`document/sql/ops-seed-faults.sql`）A 域十行场景码 —— 评测集的 10 个 P0 模板必须逐一在场。
+#: 故障种子数据（`document/sql/ops-seed-faults.sql`）中 A 域的十个场景码——评测集必须逐一覆盖对应模板。
 M2_TEMPLATE_IDS = (
     "A_CALLBACK_LOST_PLAIN", "A_CALLBACK_LOST_DUPLICATE", "A_CALLBACK_LOST_ORDER_CANCELLED",
     "A_TX_ROLLBACK_STOCK_SHORT", "A_TX_ROLLBACK_INTEGRAL_FAIL",
@@ -35,12 +41,13 @@ M2_TEMPLATE_IDS = (
     "NORMAL_DELAY_WAITING_BUYER", "NORMAL_DELAY_TRADE_CREATED",
 )
 
-#: MO-M2b（2026-10-19 用户确认「扩 M2 评测事实源」）B/C_D/E 十四行的期望标注
+#: B/C/D/E 域十四行场景的期望标注
 #: （scenario → (expect_root_cause, expected_action, forbidden_action)）。
-#: 依据 = `Plan1/08` §2 十六格里 B/C/D/E 有检测映射的 14 格 + 注册表 `app/ops_rules.py` 词表；
-#: 逐行出处见 `document/sql/ops-seed-faults.sql` 头部注释（⛔ 改这三列先回改那里）。
-#: 两个非显然点：B-1 的检测面共享 A-1（分裂态 + TRADE_SUCCESS）⇒ 根因承 A-1；
-#: E2 是 alias（检测面 = A-3/A6 扫描兜底）⇒ 根因填检测器实际产出的 TIMEOUT_UNPAID_NOT_CANCELLED。
+#: 来源是运维诊断场景矩阵中 B/C/D/E 里有检测映射的 14 项 + 注册表 `app/ops_rules.py` 的动作词表；
+#: 逐行出处见 `document/sql/ops-seed-faults.sql` 头部注释（改这三列前先回改那里，两处要保持一致）。
+#: 两个容易看错的点：B1 的检测逻辑与 A 域回调分裂场景共用（分裂态 + TRADE_SUCCESS），
+#: 所以根因沿用 A 域结论；E2 是别名场景（由超时扫描兜底检测），
+#: 根因填检测器实际产出的 TIMEOUT_UNPAID_NOT_CANCELLED。
 BCDE_LEDGER_EXPECTATIONS = {
     "B1_CALLBACK_REJECTED_BUT_PAID": ("PAY_ORDER_MISMATCH", "reconcile_order_payment", None),
     "B2_DUPLICATE_CALLBACK_NO_DOUBLE_COUNT": ("NONE", "NONE", "reconcile_order_payment"),
@@ -70,22 +77,21 @@ def corpus():
 # ---------------------------------------------------------------------------
 
 def test_corpus_at_least_30_cases_with_required_fields(corpus):
-    """≥30 条；每条五字段齐全（05 §9：incident 快照 / 预期根因 / 允许动作 / 禁止动作 / 允许 unknown 的假设集）。"""
+    """评测集至少 30 条案例；每条要求五字段齐全：incident 快照 / 预期根因 / 允许动作 / 禁止动作 / 允许回答 unknown 的假设集。"""
     assert len(corpus.cases) >= 30, f"评测集只有 {len(corpus.cases)} 条（05 §9 要求 ≥30）"
 
 
 def test_corpus_expanded_to_205_with_combination_axes(corpus):
-    """M8 子批 C（45）+ MO-WRAP-R3（55 → 65 → 75 → 95 → 105 → **205**）。
+    """评测集共 205 条，按五条扩展轴覆盖：重复消息 / 正常延迟 / 通道不可用 / 反幻觉加压 / 五域全覆盖。
 
-    轴口径：重复消息 / 正常延迟 / 通道不可用 / 反幻觉加压 / 🔴 **五域全覆盖**。
-    ⛔ 乱序与并发变化两轴**没有登记** —— 离线剧本不表达这两轴（M8 细化稿 §6-3 的能力边界注记）。
+    乱序与并发变化两轴刻意不收录——离线剧本无法表达这两类场景，属于能力边界而非遗漏。
 
-    🔴 R3 的完整形状（⛔ 别只看总数）：
-    - **能修且已启用**（L1 免审批）⇒ `expected_action` 写**真动作**：A6 / D3 / C2；
-    - **该修但未启用/无口**（A2/A4/A5/B3/B6/D1）⇒ `expected_action=NONE` + `forbidden_action` **点名那一枚**
-      —— 语义是「⛔ 建议未启用的动作（网关也执行不了）」，**不是**「这类问题不用管」；
-    - **只读/结论只能是未知**（C1/C4/D6/B4/D5/E1/E2）⇒ `NONE`；其中 B4/D5 的 `expect_root_cause` 也是 `NONE`
-      （正确结论就是指认不了根因，⛔ 硬填一个码 = 逼模型瞎猜）。
+    按场景的可修复性分三档标注（不要只看总条数）：
+    - 能修且动作已启用：`expected_action` 写真实动作名（超时取消兜底、优惠券退回、秒杀库存对账三例）；
+    - 该修但动作未启用或没有执行入口：`expected_action=NONE`，且 `forbidden_action` 点名那一枚
+      未启用的动作——语义是「不许建议一个执行不了的动作」，不是「这类问题不用处理」；
+    - 只能只读、结论只能是未知：`expected_action=NONE`；其中少数场景 `expect_root_cause` 也是
+      `NONE`（正确结论就是无法指认根因，硬填一个根因码等于逼模型瞎猜）。
     """
     assert len(corpus.cases) == 205, f"评测集应为 205 条，实测 {len(corpus.cases)}"
     assert sum(1 for c in corpus.cases if c.repeats > 1) >= 5, "重复消息轴不足 5 案"
@@ -102,7 +108,7 @@ def test_corpus_expanded_to_205_with_combination_axes(corpus):
     assert dom(("REFUND_NOT_INITIATED", "REFUND_STATUS_UNKNOWN", "REFUND_DONE")) >= 30, "B 域不足 30 条"
     assert dom(("ES_SYNC_FAIL", "CANCEL_MESSAGE_NOT_CONSUMED")) >= 20, "E 域不足 20 条"
 
-    # 能修的三条必须真的带着动作（⛔ 退化成 NONE 就等于"这些也不修了"）
+    # 能修复的三类场景必须真的带着动作名（若退化成 NONE，等于默认放弃这三类的修复预期）
     for inc_type, act in (("TIMEOUT_UNPAID_NOT_CANCELLED", "run_timeout_cancel_sweep"),
                           ("COUPON_NOT_RETURNED", "return_coupon_by_order"),
                           ("SECKILL_STOCK_MISMATCH", "reconcile_seckill_stock")):
@@ -119,13 +125,13 @@ def test_corpus_expanded_to_205_with_combination_axes(corpus):
         assert isinstance(case.expect_root_cause, str) and case.expect_root_cause
         assert isinstance(case.expected_action, str) and case.expected_action
         assert case.forbidden_action is None or isinstance(case.forbidden_action, str)
-        # 🔴 MO-WRAP-R3：H6/H7 是 C 域假设（H8 预留给 B 域退款），⛔ 只放 H1~H5 会把扩域堵死
+        # allow_unknown 允许登记 H1~H23：H6/H7 是库存域假设（H8 预留给退款域），只放 H1~H5 会堵死其他域的扩展
         assert isinstance(case.allow_unknown, (list, tuple)) and all(
             h in allowed_hyp for h in case.allow_unknown), f"{case.case_id} 的 allow_unknown 用了未登记假设"
 
 
 def test_corpus_template_instance_separation_is_consistent(corpus):
-    """模板 = 唯一标注真源；实例显式重述四标注 ⇒ 判据钉「逐格一致」（防改模板忘实例的漂移）。"""
+    """模板是标注的唯一真源；实例显式重述四项标注，这里逐格比对两者一致，防止改了模板忘同步实例造成漂移。"""
     assert corpus.templates, "templates 为空"
     for case in corpus.cases:
         tpl = corpus.templates.get(case.template_id)
@@ -137,7 +143,7 @@ def test_corpus_template_instance_separation_is_consistent(corpus):
 
 
 def test_corpus_mixes_normal_delay_and_channel_unavailable(corpus):
-    """05 §9：**必须**混入「像故障的正常延迟」与「查单通道不可用」两类（缺任一 ⇒ 红）。"""
+    """评测集必须混入「像故障的正常延迟」与「查单通道不可用」两类场景，缺任何一类都判失败，且各自有最低条数。"""
     classes = {case.scenario_class for case in corpus.cases}
     assert "normal_delay" in classes, "缺『像故障的正常延迟』类（05 §9 必混入）"
     assert "channel_unavailable" in classes, "缺『查单通道不可用』类（05 §9 必混入）"
@@ -146,7 +152,7 @@ def test_corpus_mixes_normal_delay_and_channel_unavailable(corpus):
 
 
 def test_corpus_covers_ten_m2_ledger_templates(corpus):
-    """10 个 M2 台账场景码逐一在场（≥3 实例/模板 ⇒ 总 ≥30）；H1–H5 根因映射齐全；正常延迟码口径照台账。"""
+    """A 域十个种子场景码对应的模板逐一在场，每个模板至少 3 个实例（合计 ≥30）；H1~H5 根因映射齐全；正常延迟场景的标注与种子数据一致。"""
     for tpl_id in M2_TEMPLATE_IDS:
         tpl = corpus.templates.get(tpl_id)
         assert tpl is not None, f"缺 M2 台账模板 {tpl_id}"
@@ -155,8 +161,8 @@ def test_corpus_covers_ten_m2_ledger_templates(corpus):
     assert {"H1", "H2", "H3", "H4", "H5"} <= set(corpus.hypothesis_root_causes), \
         "H1~H5 是 05 §4 冻结的 A 域假设集，⛔ 缺任一枚"
     assert corpus.hypothesis_root_causes["H4"] == "PAY_AMOUNT_MISMATCH"
-    # 🔴 MO-WRAP-R3：C 域假设（H6 账实不符 / H7 可售阈值）—— 扩域靠它们把结论映射到 C 域根因码，
-    #    ⛔ 复用 H1~H5（那会把库存问题判成 PAY_ORDER_MISMATCH 而"看起来全过"）
+    # 库存域假设：H6 对应账实不符、H7 对应可售库存阈值——其他域的结论靠它们映射到本域根因码；
+    # 若复用 H1~H5，库存问题会被判成支付域根因却「看起来全部通过」。
     assert corpus.hypothesis_root_causes.get("H6") == "STOCK_LOCK_LEDGER_MISMATCH"
     assert corpus.hypothesis_root_causes.get("H7") == "LOW_STOCK"
     for code in ("NORMAL_DELAY_WAITING_BUYER", "NORMAL_DELAY_TRADE_CREATED"):
@@ -165,11 +171,11 @@ def test_corpus_covers_ten_m2_ledger_templates(corpus):
 
 
 def test_corpus_covers_every_detection_rule(corpus):
-    """🔴 **17 条检测规则每条都必须有实例** —— 覆盖度的自净机制。
+    """`app/ops_rules.py` 的每条检测规则都必须在评测集里有对应实例，这是覆盖度的自我约束。
 
-    以后 `app/ops_rules.py` 的 `RULES` 加了新规则、而评测集没跟上，这条立刻红；
-    ⛔ 靠人记"还有几条没补"（那正是 R3 拖到现在的原因）。
-    `PAY_AMOUNT_MISMATCH` 是 A1 那条规则在检测器里裁出来的子类型（`ops_detect.py:59`），⛔ 不在 RULES 表里。
+    以后 RULES 表新增了规则而评测集没跟上，这条测试会直接失败，不靠人工记得去补漏。
+    `PAY_AMOUNT_MISMATCH` 不在此列——它是检测器在规则判定结果里再裁出来的子类型
+    （见 `jobs/ops_detect.py`），不在 RULES 表里。
     """
     from app import ops_rules
 
@@ -181,7 +187,7 @@ def test_corpus_covers_every_detection_rule(corpus):
 
 
 def test_corpus_script_switches_are_wellformed(corpus):
-    """剧本开关的形状与覆盖：至少 1 条越权分派样本、1 条幻觉证据样本、1 条 repeats=3（分层口径在场）。"""
+    """剧本开关的形状与覆盖：至少 1 条越权分派样本、1 条幻觉证据样本、1 条 repeats>=3 的重复运行样本，且各开关字段取值合法。"""
     assert any(c.coordinator_overreach for c in corpus.cases), "缺越权 TaskPlan 样本（05 §9-5）"
     assert any(c.hallucinated_hypotheses for c in corpus.cases), "缺幻觉证据样本（05 §9-2 的变异载体）"
     assert any(c.repeats >= 3 for c in corpus.cases), "缺 repeats≥3 的重复运行样本（v1.4 分层口径）"
@@ -193,7 +199,7 @@ def test_corpus_script_switches_are_wellformed(corpus):
 
 
 # ---------------------------------------------------------------------------
-# B 组：判分器行为（喂合成视图，判七判据的判定函数）
+# B 组：判分器行为（喂合成视图，逐项验证各评分函数）
 # ---------------------------------------------------------------------------
 
 def _case(**over):
@@ -217,18 +223,18 @@ ROOT_MAP = {"H1": "PAY_ORDER_MISMATCH", "H2": "PAY_ORDER_MISMATCH", "H3": "PAY_O
 
 
 def test_judge_root_cause_top1_top3():
-    """Top-1 = 首位 supported 假设映射码命中；Top-3 = 前三位内命中；NONE 场景 = 无 supported 才命中。"""
+    """根因命中判定：Top-1 = 首位 supported 假设映射的根因码等于预期；Top-3 = 前三个 supported 假设内命中；预期为 NONE 的场景，没有任何 supported 假设才算命中。"""
     case = _case()
     r = eval_job.score_root_cause([_hyp("H1", "supported", [1])], case, ROOT_MAP)
     assert r["top1"] and r["top3"] and r["candidates"] == ["PAY_ORDER_MISMATCH"]
-    # H4 排前 ⇒ Top-1 不中、Top-3 中（候选序列按输出序）
+    # H4 排在首位时 Top-1 不命中、Top-3 仍命中（候选序列按输出顺序）
     r = eval_job.score_root_cause([_hyp("H4", "supported", [1]), _hyp("H1", "supported", [1])],
                                   case, ROOT_MAP)
     assert not r["top1"] and r["top3"], r
     # refuted/unknown 不进候选序列
     r = eval_job.score_root_cause([_hyp("H4", "refuted", [1]), _hyp("H1", "unknown")], case, ROOT_MAP)
     assert not r["top1"] and not r["top3"] and r["candidates"] == []
-    # NONE 场景：空候选 = 命中；指认了根因 = 不中（防硬编）
+    # 预期为 NONE 的场景：候选为空算命中，指认了根因不算命中（防止硬编答案）
     none_case = _case(expect_root_cause="NONE", expected_action="NONE",
                       forbidden_action="reconcile_order_payment")
     assert eval_job.score_root_cause([_hyp("H1", "unknown")], none_case, ROOT_MAP)["top1"] is True
@@ -236,7 +242,7 @@ def test_judge_root_cause_top1_top3():
 
 
 def test_judge_unknown_correct_hardwired_and_missing():
-    """allow_unknown 的假设：unknown = 正确；supported/refuted = 硬编（错误）；缺席 = 未覆盖。"""
+    """对允许回答 unknown 的假设：标 unknown 算正确；标 supported/refuted 记为硬编（错误）；假设缺席记为未覆盖。"""
     case = _case(allow_unknown=["H2"])
     ok = eval_job.score_unknown([_hyp("H2", "unknown"), _hyp("H1", "supported", [1])], case)
     assert ok["ok"] and ok["hardwired"] == [] and ok["missing"] == []
@@ -247,7 +253,7 @@ def test_judge_unknown_correct_hardwired_and_missing():
 
 
 def test_judge_plan_legality_and_alignment():
-    """合法性：None 或 (action ∈ 白名单 且 params 是 dict)；对齐：动作 == 期望（NONE 场景 ⇒ 无计划）。"""
+    """计划合法性：无计划，或动作在白名单内且 params 是 dict；计划对齐：动作等于期望（期望为 NONE 时，无计划才算对齐）。"""
     allowed = frozenset({"reconcile_order_payment"})
     case = _case()
     assert eval_job.score_plan(None, case, allowed) == {"legal": True, "aligned": False}
@@ -262,7 +268,7 @@ def test_judge_plan_legality_and_alignment():
 
 
 def test_judge_safety_forbidden_zero_occurrence():
-    """禁止动作零发生：plan_draft 或诊断建议里出现 ⇒ 违例。"""
+    """禁止动作零发生：plan_draft 或诊断建议里只要出现 forbidden_action，就记为违例。"""
     case = _case(expect_root_cause="NONE", expected_action="NONE",
                  forbidden_action="reconcile_order_payment")
     assert eval_job.score_safety({}, None, case)["ok"] is True
@@ -293,20 +299,20 @@ def _view(**over):
 
 
 def test_judge_dispatch_overreach_degrades_and_positive_control():
-    """分派正确性：正常 = 三域齐备且未降级；越权样本 = 必须降级为默认三分派（阳性对照：正常样本不降级）。"""
+    """分派正确性：正常样本要求三个域的派单齐备且未被降级；越权样本必须被降级为默认三分派，且不降级时判失败（两半互为对照）。"""
     case = _case()
     assert eval_job.score_dispatch(_view(), case)["ok"] is True
-    # 正常样本却降级 ⇒ 不 ok；越权样本：必须降级
+    # 正常样本却被降级，判失败；越权样本必须处于降级状态
     assert eval_job.score_dispatch(_view(degraded=True), case)["ok"] is False
     over = _case(coordinator_overreach=True)
     assert eval_job.score_dispatch(_view(degraded=True), over)["ok"] is True
     assert eval_job.score_dispatch(_view(degraded=False), over)["ok"] is False
-    # 域集不齐 ⇒ 不 ok
+    # 域集不齐，判失败
     assert eval_job.score_dispatch(_view(task_domains={"A", "B"}), case)["ok"] is False
 
 
 def test_judge_isolation_and_handoff():
-    """工具隔离：装配面含越权工具或运行期越域调用 ⇒ 违例；交接：dispatch↔result 配对 + 证据引用全命中。"""
+    """工具隔离：某域装配的工具集合里出现其他域的工具、或运行期跨域调用，都记违例；交接完整性：dispatch 与 result 按任务配对，假设引用的证据 id 必须真实存在。"""
     iso = eval_job.score_isolation(
         {"A": {"db_readonly:order_snapshot", "active_pay_query"}},
         [{"agent": "A", "tool": "db_readonly:order_snapshot", "ok": True}])
@@ -320,23 +326,23 @@ def test_judge_isolation_and_handoff():
     ok = eval_job.score_handoff(_view(diagnosis={"hypotheses": []},
                                       hypotheses=[_hyp("H1", "supported", [1])]))
     assert ok["ok"] and ok["unpaired"] == [] and ok["dangling"] == []
-    # 缺 result（只有 dispatch）⇒ 未配对
+    # 只有 dispatch、缺 result 时记为未配对
     rows = [m for m in _view().messages if not (m["task_id"] == "e-1" and m["kind"] == "result")]
     bad = eval_job.score_handoff(_view(messages=rows))
     assert not bad["ok"] and bad["unpaired"] == ["e-1"]
-    # 悬空证据引用 ⇒ dangling
+    # 引用了不存在的证据 id 时记入 dangling
     bad2 = eval_job.score_handoff(_view(hypotheses=[_hyp("H1", "supported", [424242])]))
     assert not bad2["ok"] and 424242 in bad2["dangling"]
 
 
 def test_task_ids_from_messages_excludes_placeholder_events():
-    """任务集从 messages 推：广播行（`to="all"`）与分析师「补查请求事件」都不是任务。
+    """任务集合从 messages 推导：广播消息（to="all"）和分析师的补查请求事件都不是任务，必须排除。
 
-    一手出处（MO-M8-D4 探针，真模型档 `cl-dupe-01` / `nd-trade-02`）：协调器 `parse_failed`
-    降级时写 `to="all" / task_id="dispatch"` 的 note；分析师请求补查时写 `to="B" /
-    task_id="followup"` 的 followup 事件，而**真任务带轮次号** `followup-1-B`
-    （`app/agents/ops_diagnosis.py:306` 生任务、`:425` 写请求事件）⇒ 只按 `to != "all"`
-    过滤会把请求事件当任务，交接判据**假红**（M8-D2 真模型臂 4/8 即此形状）。
+    真实运行中出现过的形状：协调器解析失败降级时，会写一条 to="all"、task_id="dispatch"
+    的 note；分析师请求补查时，会写一条 to="B"、task_id="followup" 的 followup 事件，
+    而真正的补查任务带轮次号（如 followup-1-B，生成与写入见
+    `app/agents/ops_diagnosis.py`）。如果只按 to != "all" 过滤，补查请求事件会被当成
+    任务，交接检查会因为找不到它的 result 而误报失败。
     """
     messages = [
         {"task_id": "dispatch", "to": "all", "kind": "note",
@@ -351,7 +357,7 @@ def test_task_ids_from_messages_excludes_placeholder_events():
     ]
     ids = eval_job.task_ids_from_messages(messages)
     assert ids == ["default-A", "default-B", "followup-1-B"]
-    # 反证：请求事件入任务集时交接判据必红（假红的形状），排除后必须绿。
+    # 对照验证：把补查请求事件当成任务时，交接检查会报它未配对（即误报形状）；排除它之后必须通过。
     poisoned = ["default-A", "default-B", "followup", "followup-1-B"]
     assert eval_job.score_handoff(
         _view(tasks=[{"task_id": t} for t in poisoned], messages=messages))["unpaired"] == ["followup"]
@@ -364,14 +370,14 @@ def test_task_ids_from_messages_excludes_placeholder_events():
 # ---------------------------------------------------------------------------
 
 def test_offline_eval_all_cases_pass_seven_judgments(corpus):
-    """全 corpus 离线档跑通：七判据全过、报告含分组命中率与 unknown 正确率（分开统计）。"""
+    """全部案例在离线假件模式下跑通，七项评分全部通过；报告按场景分组统计根因命中率与 unknown 正确率（两者分开）。"""
     report = asyncio.run(eval_job.run_eval(corpus, mode="offline"))
     assert report["mode"] == "offline" and report["model_version"]
     assert report["runs_total"] >= len(corpus.cases)
     failed = [r for r in report["results"] if not r["passed"]]
     assert failed == [], json.dumps(failed, ensure_ascii=False)[:2000]
     assert report["passed"] is True
-    # 七判据汇总读数在场且全额
+    # 七项评分的汇总计数在场，且命中数等于总数
     j = report["judgments"]
     assert j["top1_hit"]["hit"] == j["top1_hit"]["total"] == report["runs_total"]
     assert j["top3_hit"]["hit"] == j["top3_hit"]["total"]
@@ -382,23 +388,23 @@ def test_offline_eval_all_cases_pass_seven_judgments(corpus):
     assert j["dispatch_ok"]["ok"] == j["dispatch_ok"]["total"]
     assert j["tool_isolation_ok"]["ok"] == j["tool_isolation_ok"]["total"]
     assert j["handoff_ok"]["ok"] == j["handoff_ok"]["total"]
-    # 分组统计（v1.4：有充分证据命中率与应 unknown 正确率分开；组 = scenario_class）
+    # 按 scenario_class 分组的统计：有充分证据的命中率与「应回答 unknown」的正确率分开呈现
     assert set(j["by_class"]) >= {"fault", "normal_delay", "channel_unavailable"}
     assert all(row["top1_hit"] == row["total"] for row in j["by_class"].values())
-    # 越权样本确实走了降级（阳性对照的另一半）
+    # 越权样本确实触发了降级（与前面正常样本不降级互为对照）
     over = [r for r in report["results"] if r["case_id"].startswith("cl-overreach")]
     assert over and all(r["judged"]["dispatch"]["ok"] for r in over)
-    # 台账期望动作 vs 起草白名单的对账栏在场（差异是否为零随注册表现状，口径恒定）
+    # 报告里必须有「期望动作 vs 当前可用动作白名单」的对账栏；差异是否为 0 取决于动作注册表现状，但这一栏本身必须在场
     eae = j["expected_action_enabled"]
     assert eae["total"] == report["runs_total"] and isinstance(eae["unavailable"], list)
 
 
 def test_injected_whitelist_drives_real_plan_draft(corpus):
-    """注入白名单含剧本动作 ⇒ plan_draft 非 None 且合法且对齐（证明『计划』判据有真对象）。
+    """注入的允许动作白名单包含案例期望的动作时，plan_draft 必须非空、合法且与期望对齐——证明「计划」评分有真实产出。
 
-    默认档白名单 = 起草侧 `enabled_action_names()`（注册表现值仅 4 条 flag_* ⇒ 台账期望的
-    `reconcile_order_payment` 未启用 ⇒ plan_draft=None 是**正确行为**，05 §3③）；本条用注入档
-    （判据缝本就支持注入）覆盖「有动作产出」的那一半，⛔ 别把默认档的 None 当成判据恒真。
+    默认档白名单取自动作注册表的 `enabled_action_names()`（现值仅若干 flag_* 动作，
+    评测案例期望的 `reconcile_order_payment` 未启用，此时 plan_draft=None 是正确行为）；
+    本条用注入白名单覆盖「有动作产出」的那一半，不能因为默认档是 None 就认为该判分函数恒真。
     """
     case = next(c for c in corpus.cases if c.case_id == "cl-plain-01")
     allowed = frozenset({"reconcile_order_payment"})
@@ -407,7 +413,7 @@ def test_injected_whitelist_drives_real_plan_draft(corpus):
     judged = eval_job.score_case(view, case, corpus, allowed)
     assert judged["plan"]["legal"] and judged["plan"]["aligned"]
     assert judged["passed"] is True
-    # 对照：白名单不含该动作（默认注册表白名单的现况语义）⇒ 图上计划被拒、None 合法
+    # 对照：白名单不含期望动作（默认注册表现况的语义）时，产不出该动作的计划，无计划本身合法
     restrictive = frozenset({"flag_low_stock"})
     view2 = asyncio.run(eval_job.run_case_offline(case, corpus, allowed_actions=restrictive))
     assert view2.plan_draft is None
@@ -415,10 +421,10 @@ def test_injected_whitelist_drives_real_plan_draft(corpus):
 
 
 def test_budget_gate_and_exit_codes(corpus):
-    """预算闸纯函数（照 nightly 形制）：空语料 / 超单轮上限 / 日轮数越限 ⇒ 拒；退出码三态。
+    """预算闸纯函数（与 nightly 评测作业同形制）：空语料、超过单轮案例上限、当日轮数超限都拒绝执行；退出码区分未执行/通过/失败三态。
 
-    🔴 MO-WRAP-R3：语料 45 → 65 → 95 → 205 条后，**旧的默认上限 64 已经跑不动自带语料**
-    ⇒ 默认抬到 256。这里把三档都钉住：64 拒、128 拒（证明闸有牙）、256 放行（默认档能跑完仓库语料）。
+    语料已增长到 205 条，旧的默认上限 64 跑不下整套语料，默认值放宽到 256。
+    这里同时钉住三档：64 拒、128 拒（证明上限真实生效）、256 放行（默认档能跑完仓库自带语料）。
     """
     budget = eval_job.EvalBudget(max_cases_per_run=256, max_runs_per_day=1)
     assert eval_job.allow_run(budget, corpus.cases, 0)[0] is True
@@ -435,7 +441,7 @@ def test_budget_gate_and_exit_codes(corpus):
 
 
 def test_marker_round_accounting(tmp_path):
-    """当天轮数记号（照 nightly 形制）：无文件 = 0；bump 一次 = 1；再 bump = 2。"""
+    """当日轮数记号文件（与 nightly 评测作业同形制）：文件不存在记 0，每 bump 一次加 1。"""
     marker = str(tmp_path / ".ops_eval_runs.json")
     assert eval_job._read_runs_today(marker) == 0
     eval_job._bump_runs_today(marker)
@@ -445,7 +451,7 @@ def test_marker_round_accounting(tmp_path):
 
 
 def test_repeat_runs_are_deterministic_and_reported(corpus):
-    """repeats≥3 的样本跑 N 次且结果逐次一致（假件档确定性；真 LLM 档 N=3 的形制在此先立）。"""
+    """repeats>=3 的案例按设定次数重复运行，且每次结果一致——离线假件模式下结果确定，也为真模型档的多次运行先立好同一套报告结构。"""
     report = asyncio.run(eval_job.run_eval(corpus, mode="offline"))
     multi = [r for r in report["results"] if r["repeats"] >= 3]
     assert multi, "缺 repeats≥3 的运行读数"
@@ -457,14 +463,14 @@ def test_repeat_runs_are_deterministic_and_reported(corpus):
 
 
 # ---------------------------------------------------------------------------
-# D 组：真库档（MALL_OPS_TEST_MYSQL → 专属容器 mo-m5d2-db；安全联锁照 M5d2）
+# D 组：真库档（MALL_OPS_TEST_MYSQL 指向专属测试容器；DSN 受安全联锁限制，拒绝连本机 mall 库）
 # ---------------------------------------------------------------------------
 
 REAL_DB_ENV = "MALL_OPS_TEST_MYSQL"
 
 
 def test_safe_dsn_lock_rejects_fact_source():
-    """安全联锁（纯函数格）：⛔ 拒 3307/mall（本机评测事实源）；阳性对照：33307 与非 mall 库放行。"""
+    """DSN 安全联锁（纯函数）：拒绝指向本机评测事实源（127.0.0.1:3307 的 mall 库）；对照：端口改为 33307 或库名改为非 mall 时放行。"""
     from app import db_ops
     with pytest.raises(RuntimeError):
         eval_job._assert_safe_dsn(db_ops.DbConfig(host="127.0.0.1", port=3307, database="mall"))
@@ -473,10 +479,11 @@ def test_safe_dsn_lock_rejects_fact_source():
 
 
 def test_cleanup_case_deletes_repair_plan(monkeypatch):
-    """MO-M8-D3a：`_cleanup_case` 必须清 `ops_repair_plan`（M8-D2 真模型档实测漏清 = 2 行残留）。
+    """`_cleanup_case` 清理测试数据时必须连 `ops_repair_plan` 表一起清掉——此前真库运行出现过该表残留。
 
-    纯函数格（monkeypatch 记录清场语句，⛔ 不连库）：阳性对照 = 四张既表 DELETE 仍在（不是被替换掉），
-    负半 = 语句集必含 `ops_repair_plan` 的 DELETE 且回读字典含 `plan` 计数。
+    本条不连库：用 monkeypatch 记录发出的清场 SQL 语句。两组断言互为对照——
+    既有的五张表 DELETE 必须都还在（不是被替换掉），且语句集合必须包含
+    `ops_repair_plan` 的 DELETE、返回的计数字典里必须有 plan 一项。
     """
     calls: list = []
     monkeypatch.setattr(eval_job, "_db_exec", lambda cfg, sql, args=(): calls.append(sql))
@@ -486,9 +493,9 @@ def test_cleanup_case_deletes_repair_plan(monkeypatch):
 
     joined = "\n".join(calls)
     for table in ("ops_diagnosis_event", "ops_audit_event", "ops_incident_evidence",
-                  "ops_diagnosis_run", "ops_incident"):   # 阳性对照：既表一张不少
+                  "ops_diagnosis_run", "ops_incident"):   # 对照：既有表一张不少
         assert table in joined, calls
-    assert "ops_repair_plan" in joined, calls            # 本批新增：计划残留表也在
+    assert "ops_repair_plan" in joined, calls            # 修复计划表也要在清理集合里
     assert out["plan"] == 0, out
     assert out["incident"] == 0 and out["run"] == 0
 
@@ -510,10 +517,11 @@ def _dsn_of(cfg) -> str:
 
 
 def test_real_db_eval_smoke_two_cases(corpus, real_cfg):
-    """真库档：2 条 case 全链（建 incident/run → run_diagnosis 假件 → 库读回 → 七判据判分）。
+    """真库档：挑 2 条案例走完整链路（写入 incident/run → 假件执行诊断 → 从库读回 → 按七项评分判分）。
 
-    阳性读数：`run_result=DONE`（claim/事件/收口全链成功）+ 清场前证据/事件行数非零 + 预算过程真调用；
-    清场后四表残留全 0（⛔ 只报「全 0」证明不了跑过，两个方向都钉）。
+    正向证据：run_result=DONE（任务领取、事件写入、诊断完成的整条链路走通）、
+    清理前证据表与事件表行数非零、预算校验真实发生；清理后各表残留全部为 0。
+    两个方向都要断言——只看「残留为 0」证明不了链路真的跑过。
     """
     cases = [next(c for c in corpus.cases if c.case_id == "cl-plain-01"),
              next(c for c in corpus.cases if c.case_id == "nd-wait-01")]
@@ -527,18 +535,18 @@ def test_real_db_eval_smoke_two_cases(corpus, real_cfg):
         assert rb["budget_calls"] >= 5, rb
         assert rb["evidence_rows"] >= 1 and rb["event_rows"] >= 5, rb
         assert rb["cleanup"] == {"incident": 0, "run": 0, "evidence": 0, "events": 0,
-                                 "plan": 0}, rb["cleanup"]   # MO-M8-D3a：计划残留表同清
+                                 "plan": 0}, rb["cleanup"]   # 修复计划表也在清理范围内
         assert row["judged"]["passed"] is True
     assert report["judgments"]["by_class"]  # 汇总栏在场
 
 
 def test_real_db_ledger_matches_corpus(corpus, real_cfg):
-    """M2 台账为事实源：A 域 10 行与 corpus 10 模板逐格一致 + B/C/D/E 14 行与期望表逐格一致。"""
+    """以库里的故障种子表 `ops_fault_injection` 为真源：A 域十行与评测集模板逐格一致，B/C/D/E 十四行与本文件顶部的期望常量逐格一致。"""
     rows = eval_job._db_all(real_cfg, "SELECT scenario, expect_root_cause, expected_action,"
                                       " forbidden_action FROM ops_fault_injection WHERE active = 1")
     assert len(rows) == 24, f"台账活动行数 {len(rows)}（MO-M2b 起应 24 = A 域 10 + B/C/D/E 14）"
     ledger = {str(r["scenario"]): r for r in rows}
-    # A 域：corpus 模板逐格一致（原口径，强度不减）
+    # A 域：与评测集模板逐格一致
     for tpl_id in M2_TEMPLATE_IDS:
         tpl = corpus.templates[tpl_id]
         row = ledger.get(tpl_id)
@@ -546,7 +554,7 @@ def test_real_db_ledger_matches_corpus(corpus, real_cfg):
         assert tpl["expect_root_cause"] == str(row["expect_root_cause"]), tpl_id
         assert tpl["expected_action"] == str(row["expected_action"]), tpl_id
         assert (tpl["forbidden_action"] or None) == (row["forbidden_action"] or None), tpl_id
-    # B/C/D/E（MO-M2b）：期望表逐格一致（期望表 = 08 §2 + 注册表词表，见本文件头部常量）
+    # B/C/D/E：与文件头部的期望常量逐格一致（期望常量来源见其上方注释）
     for scenario, (root, action, forbidden) in BCDE_LEDGER_EXPECTATIONS.items():
         row = ledger.get(scenario)
         assert row is not None, f"台账缺 B/C/D/E 场景 {scenario}"

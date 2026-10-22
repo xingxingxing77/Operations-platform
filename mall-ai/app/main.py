@@ -1,10 +1,10 @@
-"""mall-ai 侧车进程（批66-1 骨架）。
+"""mall-ai 服务入口：以 sidecar 进程形态提供 AI 能力，对话入口只有一个。
 
-一个进程、一个对话入口（D43 裁决 1/4：路由知识不许复制进 Java 或浏览器）。本批只交
-「能收流」那一半：SSE 四类帧编码 + 票校验 + 真流式 + 断连侧实测；State/checkpoint/
-redact/prompt boundary 在批70。
+路由与意图判断的知识只存在于此服务，不复制到 Java 侧或浏览器侧。
+对话链路包含 SSE 四类帧编码（delta/ask/card/done）、短期票校验、真流式输出与客户端断连处理。
 
-启动顺序是刻意的 fail-loud：先读 Nacos，读不到就抛，服务不起 ⇒ 判据⑥⑦量的正是这一段。
+启动时刻意 fail-loud：先读 Nacos 配置，读不到就抛异常、服务不起，
+避免用默认值悄悄起来后对外表现成“能力异常”。
 """
 
 from __future__ import annotations
@@ -25,10 +25,10 @@ from app.analysis.comment_analysis import CommentAnalyzer, AnalysisUnavailable
 from app.config import load_settings
 from app.frames import ask, card, delta, done
 from app.java_client import JavaClient
-from app.agents import query_rewrite          # 批288 · B6 查询改写（案 A 搭车 + 案 C 兜底）
+from app.agents import query_rewrite          # 查询改写：搭在对话那一发模型调用里做，不新增调用，结果供下一轮使用
 from app.langfuse_report import build_client, start_turn
-# 🔴 必须别名：本文件下方另有一个同名常量 FALLBACK_TEXT（对话降级话术）⇒ 不别名会被它盖掉，
-#    洞察降级就会说出「按普通搜索用着」那句对话话术（本轮由判据先红后修抓到）。
+# 必须保留别名：本文件下方另有一个同名常量 FALLBACK_TEXT（对话降级话术），
+# 不别名会被它覆盖，洞察降级就会错用成对话那句“按普通搜索用着”的话术。
 from app.insight import FALLBACK_TEXT as INSIGHT_FALLBACK_TEXT
 from app.insight import MAX_HITS, InsightUnavailable, InsightWriter
 from app.llm import LlmStream
@@ -50,14 +50,13 @@ from app.retention import CheckpointRetention
 from app.security.auth import SCOPE_CHAT, SCOPE_SEARCH, Auditor, ScopeDenied, require_scope
 from app.security.prompt_boundary import wrap_user_data
 from app.ticket import Grant, PortalUnreachable, TicketRejected, resolve_ticket
-from app.routes_ops import router as ops_router   # MO-M7c：MallOps 网关入口（04 §C0/§C1）+ 一行 include_router
+from app.routes_ops import router as ops_router   # MallOps 网关的路由定义在 app/routes_ops.py，挂载见下方 include_router
 
 LOGGER = logging.getLogger("mall-ai")
 
-# 🔴 显式配 handler：Python 的 lastResort handler 只把 WARNING+ 打到 stderr，
-# 而 D68 第 3 条要的是「自生成 traceId 同写日志」——那行是 INFO（帧数/首字延迟/断连位）。
-# 本批第一枪就栽过：ai.log 里只有「票被拒」「首 token 失败」两条 WARNING，三条 INFO 全丢，
-# 判据③ 拿不到读数。pytest 的 caplog 会自带 handler，所以单测挡住了这个错。
+# 显式配置 handler：Python 自带的 lastResort handler 只输出 WARNING 及以上，
+# 而下面记录帧数、首字延迟、是否断连的那几行是 INFO，也需要连同自生成的 trace_id 一起写进日志；
+# 不配 handler 时它们全部丢失。pytest 的 caplog 会自带 handler，所以单测发现不了这个问题。
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s %(message)s",
                     datefmt="%H:%M:%S")
@@ -66,10 +65,11 @@ SYSTEM_PROMPT = "你是 mall 商城的 AI 助手。只用中文简短回答；�
 
 
 def _grounding_block(grounding: dict) -> str:
-    """把客服图给的**依据**塞进 system prompt。
+    """把客服图给出的依据追加到 system prompt 末尾；没有依据时返回空串。
 
-    🔴 两条：① 有据才塞 —— 没据时塞一句"本轮没有依据"反而是在教模型往那个方向编；
-    ② 依据是**业务事实/库内原文**（订单事实行、`cms_help` 那行），所以紧跟着一句"只依据以上依据回答"。
+    只在确实取到依据时才拼接：没有依据却写一句“本轮没有依据”，等于暗示模型往那个方向编造。
+    依据内容是库内原文（订单事实行、cms_help 表的文章行），所以紧跟一句限制，
+    要求模型只按依据回答，依据之外的信息直说不知道。
     """
     text = (grounding or {}).get("text") or ""
     if not text:
@@ -77,23 +77,25 @@ def _grounding_block(grounding: dict) -> str:
     return ("\n\n【本轮依据】\n" + text +
             "\n只依据以上依据回答；依据里没有的信息直说不知道，不要补充你没看到的政策、时间或金额。")
 
-# 前端 textarea 的 maxlength 就是 500（详细设计 §2.5），服务端取同一个上限而不是更松，
-# 否则「前端拦得住」会变成唯一的守卫
+# 与前端 textarea 的 maxlength 取同一个值 500，服务端不放宽，
+# 否则“前端拦得住”会变成唯一的入参守卫
 MAX_CONTENT_CHARS = 500
 
-TICKET_EXPIRED_CODE = 40101  # B-F2：真 HTTP 401 + 这个码 = 票过期 ⇒ 前端只重换票，不登出
+# 真 HTTP 401 配这个业务码表示票不可用：前端据此只重新换票，不做登出
+TICKET_EXPIRED_CODE = 40101
 SCOPE_DENIED_CODE = 40301
-BAD_REQUEST_CODE = 40000  # 用法错（未知语料面等），与票/权限两类码分开  # 批70 判据②：scope 不足是 403，**不是** 401（重换票也换不来权限）
-# 批255 会员级请求闸（`app/rate_limit.py`）。🔴 码位**取自 D18**（`docs/decisions.md:87` 那句"若将来要
-# 同壳 429，具名句柄是 42901"）⇒ 不是新发明的码；而 D18 的另一半同样成立：**保留真 429**，
-# ⛔ 不许包成 `200 + code`（判据 R10 钉这一格）。前端契约不变：`apis/ai.ts` 只按 status 判 429、
-# 不解析 body、不重试 ⇒ 这一发的 body 是给 curl 与日志看的，不是给前端看的。
+# 用法错误（如未知语料面），与票、权限两类码分开；scope 不足走 403 而不是 401，重换票换不来权限
+BAD_REQUEST_CODE = 40000
+# 会员级请求闸（实现见 app/rate_limit.py）的业务码。限流保留真 HTTP 429，不包成 200 + code。
+# 前端 apis/ai.ts 只按 status 判 429、不解析 body、不重试，
+# 所以这一发的 body 是给 curl 和日志看的，前端不消费它。
 RATE_LIMITED_CODE = 42901
-# 批70-③：降级话术只有一份 —— 模型断（首 token 失败）与 Java 通道断（票根问不到）同一条文案
+# 降级话术只有一份：模型不可用（首 token 失败）与 Java 通道不可用（票验证不到）用同一条文案
 FALLBACK_TEXT = "AI 现在不可用，先按普通搜索用着，稍后再试。"
 
 
 class ChatBody(BaseModel):
+    """`POST /chat/stream` 的请求体：sessionId 只用于与票对账，resume 是对上一轮追问的回答。"""
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     session_id: str | None = Field(default=None, alias="sessionId")
@@ -102,7 +104,7 @@ class ChatBody(BaseModel):
 
 
 class SearchBody(BaseModel):
-    """`/retrieval/search` 的请求体。`corpus` 的取值面在 `retrieval.service.FACES`，未知值回 400（不是降级）。"""
+    """`POST /retrieval/search` 的请求体；corpus 的合法取值见 retrieval.service.FACES，未知取值回 400 而不是降级。"""
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     query: str = Field(min_length=1, max_length=200)
@@ -110,10 +112,13 @@ class SearchBody(BaseModel):
 
 
 async def _load_categories(java: JavaClient) -> list[str]:
-    """启动期从 `/product/categoryTreeList` 取类目名，展平成词表。失败 ⇒ 空表 + WARNING（服务照常起）。"""
+    """启动期从 portal 的 `/product/categoryTreeList` 取类目树，展平成类目名词表。
+
+    取数失败或返回空时只记 WARNING 并返回空表，服务照常启动；后果是查询归一化时不拆复合词。
+    """
     try:
         res = await java.product_categories()
-    except Exception as e:  # noqa: BLE001 任何取数失败都只是"词表为空"这一档降级
+    except Exception as e:  # noqa: BLE001 任何取数失败都只降级成“词表为空”这一档
         LOGGER.warning('类目词表取数失败 ⇒ 归一按空词表起步：%s: %s', type(e).__name__, str(e)[:120])
         return []
     data = getattr(res, 'data', None)
@@ -140,53 +145,59 @@ async def _load_categories(java: JavaClient) -> list[str]:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """启动时按顺序装配各能力对象并挂到 app.state，关闭时释放 checkpoint 与 HTTP 客户端。"""
     settings = load_settings()
     app.state.settings = settings
     app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=3.0), trust_env=False)
-    # 🔴 trust_env=False 是必需的：httpx 默认会读 Windows 系统代理（registry），把发给
-    #    127.0.0.1:9200/8848 这类**本机隧道**的请求也丢进代理 ⇒ 代理回 502 空体，看起来像 ES 挂了。
-    #    2026-09-29 in-situ 现证：同一请求 trust_env=True 得 502/len0，False 得 200/len1137。
+    # trust_env=False 是必需的：httpx 默认会读 Windows 系统代理（registry），
+    # 把发给 127.0.0.1:9200、127.0.0.1:8848 这类本机地址的请求也交给代理，
+    # 代理回 502 空 body，现象看起来像 ES 或 Nacos 挂了。
+    # 实测同一请求 True 得 502 空体、False 得 200 正常响应。
     app.state.llm = LlmStream(settings)
-    # 🔴 D75 裁决一（2026-09-30 执行）：**两枚客户端，两种重试策略**。
-    #    `llm` = 用户盯屏的流式（chat）⇒ 保留 SDK 默认重试（一遇 429 就断给用户看，比多打两枪更坏）；
-    #    `llm_no_retry` = 可缺省的旁路生成（洞察 / 评价分析 / L2 精排）⇒ `max_retries=0` **快失败**，
-    #    一次 429 就是一发，立刻走各自的降级（200 + fallback）。⛔ 别把 chat 那一路也改成 0。
+    # 两个 LLM 客户端、两种重试策略，不要合并：
+    #   llm = 用户盯屏的流式对话，保留 SDK 默认重试（一遇 429 就中断给用户看，比多试两次更糟）；
+    #   llm_no_retry = 可缺省的旁路生成（洞察、评价分析、摘要、回复建议、精排、Text2SQL、营销建议），
+    #     max_retries=0 快失败：一次 429 就立刻走各自的降级（200 + fallback）。
+    # 别把 chat 这一路也改成 max_retries=0。
     app.state.llm_no_retry = LlmStream(settings, max_retries=0)
-    # 批132（乙）：Langfuse trace 上报的客户端。🔴 三键缺任一 = 整格关闭（None），
-    # 对话链路照常 —— ⛔ 观测面不是启动条件（配齐五键起得来那格不许回归）。
-    # 关联键就是下面各接口自生成的 `trace_id`（D68 第 3 条：不改字段、只让它两边同指一条链）。
+    # Langfuse trace 上报客户端：三把配置键缺任一即整体关闭（值为 None），对话链路照常。
+    # 观测面不是启动条件，不能因为它缺失而让服务起不来。
+    # 关联键就是下面各接口自生成的 trace_id：对外字段不变，只让它与 Langfuse 里那条 trace 同指一个 id。
     app.state.langfuse = build_client(settings)
     LOGGER.info("Langfuse 观测面=%s host=%s（缺三键即关闭，不影响对话）",
                 "开" if app.state.langfuse else "关",
                 (settings.langfuse_host or "-"))
-    # FA3：洞察这一跳的生成器。两个闸（单发 token 上限，缺省 800 / 单次等待上限，缺省 8s）从配置读 —— 800 那一档是端到端现证的（200 会被思考型模型的推理吃光 ⇒ 静默回空）。
-    # A5：评价分析器（与洞察用**同一枚快失败客户端**；两个闸缺省 800 / 12s）
+    # 洞察与评价分析的生成器：两个闸（单发 token 上限、单次等待上限）都从配置读，
+    # 缺省分别是 800 token / 8 秒（洞察）和 800 token / 12 秒（评价分析）。
+    # 800 这一档来自端到端实测：设成 200 时思考型模型的推理会占满额度，表现为静默返回空内容。
+    # 两者共用上面的快失败客户端 llm_no_retry。
     app.state.analyzer = CommentAnalyzer(app.state.llm_no_retry, max_tokens=settings.analysis_max_tokens,
                                          timeout_seconds=settings.analysis_timeout_seconds)
     app.state.insight = InsightWriter(app.state.llm_no_retry, max_tokens=settings.insight_max_tokens,
                                       timeout_seconds=settings.insight_timeout_seconds)
-    # 批169 A5「摘要」：与洞察同一枚**快失败**客户端（D75 裁决一同口径），缓存是既有那枚进程内 QueryCache
+    # 商品摘要生成器：同样用 llm_no_retry，缓存复用已有的进程内 QueryCache
     app.state.summary = ProductSummaryWriter(app.state.llm_no_retry, max_tokens=settings.summary_max_tokens,
                                            timeout_seconds=settings.summary_timeout_seconds,
                                            min_comments=settings.summary_min_comments)
     app.state.summary_cache = QueryCache(ttl_seconds=settings.summary_cache_ttl_seconds)
-    # 只读通道（批70-2）：5 个只读接口的出口。客户端复用上一条 http（判据⑦：不在请求内现建现关）。
-    # 批73：内部口（如 `/internal/order/query`）要走内部凭据 ⇒ 把 token 一起交给它。
+    # Java 侧只读通道：访问 portal / search / admin 的出口统一走它。
+    # 客户端复用上面那个 httpx 实例，不在每次请求里临时创建和关闭。
+    # 调用 `/internal/order/query` 这类内部接口要带内部令牌，因此把 token 一并交给它。
     app.state.java = JavaClient(app.state.http, settings.portal_base_url, settings.search_base_url,
                                 admin_base_url=settings.admin_base_url,
                                 internal_token=settings.internal_token)
-    # A6.1：Text-to-SQL 的规划半件。⚠️ 用**快失败**那枚（与洞察/评价分析同一个理由：
-    # 它也是可缺省的旁路生成，429 一发就降级，别攥着用户等重试）。
+    # Text-to-SQL 规划器：也用快失败那个客户端。它同样是可缺省的旁路生成，
+    # 一次 429 就降级，不该让调用方一直等着重试。
     app.state.text2sql = Text2SqlPlanner(app.state.llm_no_retry)
-    # 批71 第四段：混合检索装配层。🔴 `mall.ai.es.base-url` 是**可选键** —— 没配就不建这层，
-    # /retrieval/search 直接回"能力未配置"的降级形状（200 + fallback），⛔ 不许因此起不来（批66 判据⑥）。
+    # 混合检索装配层。mall.ai.es.base-url 是可选配置键：没配就不建这一层，
+    # /retrieval/search 直接返回“能力未配置”的降级形状（200 + fallback），服务仍要能正常启动。
     app.state.search = None
     if settings.es_base_url:
-        # 类目词表：从 portal 取一次树（🔴 启动期取，不进每请求 ⇒ 不是"再接一次 Java"，是装配依赖）。
-        # 取不到就空表起步 —— 那时复合词不拆、部分措辞 BM25 会召 0，属于**看得见的能力降级**（本轮就是这么现证的），
-        # ⛔ 不许拿一张硬编码小表塞进去把判据做绿。
+        # 类目词表在启动期从 portal 取一次树，不在每次请求里取：这是装配期依赖，不是运行期调用。
+        # 取不到就以空表起步：此时复合词不拆分、部分措辞的 BM25 召回为 0，
+        # 属于可观察到的能力降级，不能用一张硬编码小表来掩盖。
         categories = await _load_categories(app.state.java)
-        # A2.2 L1 精排：配了 sidecar 基址才装配（⛔ 不配 = 不启用，检索照常按 RRF 排序，不是启动失败）
+        # L1 精排：只有配了 rerank sidecar 基址才装配。不配即不启用，检索仍按 RRF 排序，不算启动失败。
         reranker = None
         if settings.rerank_base_url:
             reranker = CrossEncoderReranker(app.state.http, settings.rerank_base_url,
@@ -202,44 +213,44 @@ async def lifespan(app: FastAPI):
                     settings.rerank_base_url or '未配（按 RRF 排序）', settings.rerank_candidates)
     else:
         LOGGER.warning('未配 mall.ai.es.base-url ⇒ /retrieval/search 走降级（服务照常起）')
-    # 批73 A3：客服图。🔴 checkpointer 用 SQLite（⛔ 不用 Redis：那上面是 Sa-Token 的会话态，
-    # 一次误 FLUSHDB 会把登录态与对话态一起杀掉，见 app/checkpoint.py）。判据② 靠它按 thread_id 恢复。
+    # 客服对话图。checkpointer 用 SQLite 而不是 Redis：Redis 上存的是 Sa-Token 的登录会话态，
+    # 一次误 FLUSHDB 会把登录态和对话态一起清掉（细节见 app/checkpoint.py）。
+    # 它按 thread_id 恢复多轮对话状态。
     app.state.checkpoint_cm = open_checkpoint()
-    # A4/§3.4：记忆接缝（读/写会员 AI 跨会话偏好，走 portal 的内部口）。
-    # 🔴 表是真相；读超时/通道断 ⇒ 这一轮回"无画像"并标降级，⛔ 不翻 500。
+    # 会员偏好记忆：读写会员跨会话的 AI 偏好，走 portal 的内部接口。
+    # 数据库表是唯一事实来源；读超时或通道断开时这一轮按“无画像”处理并标记降级，不返回 500。
     app.state.memory = PreferenceStore(app.state.java)
-    # M7 成本分账：把告警线装进账（0 = 关闭）。记账本身在各调用点，这里只负责把线接上。
+    # 成本分账：把两条告警阈值装进账本（配 0 表示关闭）。实际记账发生在各调用点，这里只负责接阈值。
     LEDGER.configure(max_total_tokens=settings.ai_cost_alert_total_tokens,
                      max_calls_per_capability=settings.ai_cost_alert_calls_per_capability)
-    # 批255 会员级请求闸：**装在 app.state 上而不是模块单例**（与 LEDGER 不同 —— 单例需要测试里
-    # autouse 重置，放在 state 上则每枚夹具自带一份，不会串测）。两枚数都从配置读。
+    # 会员级请求闸挂在 app.state 上而不是模块单例（与 LEDGER 不同）：
+    # 单例需要测试里额外重置，放在 state 上则每个测试夹具自带一份，不会互相串状态。两个阈值都从配置读。
     app.state.member_limiter = MemberRateLimiter(
         max_requests=settings.member_requests_per_minute,
         window_seconds=settings.rate_limit_window_seconds)
     LOGGER.info('会员级请求闸=%s（%d 次/分钟，窗口 %ss）⚠️ 生效半径是每 worker',
                 "开" if app.state.member_limiter.armed else "关（配 0 = 不拦）",
                 settings.member_requests_per_minute, settings.rate_limit_window_seconds)
-    # A2.2 L2：云端 listwise 精排（**只**给 A4 最终推荐）。🔴 与洞察/分析器**共用同一枚快失败客户端**
-    #   （`app.state.llm_no_retry`，D75 裁决一已执行 ⇒ 这里从 `llm` 换成它）。
-    #   五道闸从配置读（缺省即代码默认值）：并发 / 日发数 / 日 token / 单发 / 单次等待。
+    # L2 云端 listwise 精排：只用于导购的最终推荐，与洞察、评价分析共用 llm_no_retry 这个快失败客户端。
+    # 五道闸从配置读（不配即用代码默认值）：并发数、每日调用次数、每日 token、单发 token、单次等待时长。
     app.state.l2 = CloudListwiseReranker(
         app.state.llm_no_retry, max_concurrency=settings.l2_max_concurrency,
         max_calls_per_day=settings.l2_max_calls_per_day,
         max_tokens_per_day=settings.l2_max_tokens_per_day,
         max_tokens=settings.l2_max_tokens, timeout_seconds=settings.l2_timeout_seconds)
-    # 批77 A6.2：营销建议链（单次流水线）。同样用**快失败**那枚 —— 它也是可缺省的旁路生成。
+    # 营销方案建议链（单次流水线，无多轮）。同样用快失败客户端：它也是可缺省的旁路生成。
     app.state.marketing = MarketingPlanner(app.state.llm_no_retry)
-    # 批259 A5 第三片：商家回复建议起草（🔴 只回文本、零写库）。两个上限沿用评价分析那把一手读数，
-    #    同一 prompt 家族、⛔ 不另拍新数（见 app/chains/reply_suggestion.py 抬头注释）。
+    # 商家回复建议起草：只返回文本、不写任何库。两个上限沿用评价分析的配置键，
+    # 因为两者同属一个 prompt 家族，不另外拍一组新值（细节见 app/chains/reply_suggestion.py）。
     app.state.suggester = ReplySuggester(app.state.llm_no_retry,
                                        max_tokens=settings.analysis_max_tokens,
                                        timeout_seconds=settings.analysis_timeout_seconds)
     app.state.cs_graph = build_graph(app.state.java, app.state.search, app.state.memory,
                                      l2=app.state.l2, marketing=app.state.marketing,
                                      checkpointer=await app.state.checkpoint_cm.__aenter__())
-    # 批256 checkpoint 保留期：saver 从 cm 里取出来再挂一份到 state（判据与 sweep 都要直接摸它）。
-    # 🔴 启动先扫一次 ⇒ 进程只要重启过就一定扫过；运行中再按 `interval_seconds` 惰性补扫，
-    #    落点在**流结束的 finally**（用户那一轮的帧序与首字延迟一点不受影响）。
+    # checkpoint 保留期清理：把 saver 从上下文管理器里取出来另挂一份到 state，清理逻辑要直接用它。
+    # 启动时先扫一次，因此进程只要重启过就一定扫过；运行中按 interval_seconds 惰性补扫，
+    # 执行时机在流结束后的 finally，不影响用户这一轮的帧序和首字延迟。
     app.state.checkpoint_saver = app.state.cs_graph.checkpointer
     app.state.retention = CheckpointRetention(days=settings.checkpoint_retention_days,
                                               interval_seconds=settings.checkpoint_sweep_interval_seconds)
@@ -258,21 +269,23 @@ async def lifespan(app: FastAPI):
         await app.state.http.aclose()
 
 
-# 批243（T-59 同源口径）：FastAPI 自带文档面关闭（/docs、/redoc、/openapi.json 一律不挂）。
-# 理由与读数见 docs/api/ai.md §16：全仓零消费（Java/两前端/knife4j/测试都不读它），且不新增默认开放的开关；
-# 复议触发点 = 需要给外部/前端提供 AI 面交互文档，或本服务第一次以非 dev 形态部署时（按 T-59 三档重议）。
+# 关闭 FastAPI 自带文档面：/docs、/redoc、/openapi.json 一律不挂载。
+# 现有调用方（Java 侧、两个前端、knife4j、测试）都不读它，多挂一个默认开放的端点只会增加暴露面。
+# 需要对外提供 AI 接口的交互文档，或者本服务首次以非开发形态部署时，再重新评估是否开放。
 app = FastAPI(title="mall-ai", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
-# MO-M7c（卡 M7）：MallOps 网关入口接线 —— 白名单要求"仅追加这一行"（04 §C0 触发 + §C1 SSE）。
+# MallOps 网关入口：路由定义在 app/routes_ops.py，这里只追加一行挂载。
 app.include_router(ops_router)
 
 
 def _request_id(request: Request) -> str:
+    """沿用请求头 X-Request-Id，缺失时本地生成一个。"""
     return request.headers.get("X-Request-Id") or uuid4().hex
 
 
 @app.get("/health")
 def health(request: Request) -> JSONResponse:
+    """存活检查接口：返回配置指纹与请求 id，不校验票。"""
     return JSONResponse({
         "code": 200,
         "message": "success",
@@ -281,7 +294,10 @@ def health(request: Request) -> JSONResponse:
 
 
 def _reject_ticket(reason: str, trace_id: str) -> JSONResponse:
-    # 401 在这一条通道上只有「票要重换」一个含义（B-F2），所以四种票问题都收敛到 40101
+    """票不可用时返回真 HTTP 401 + TICKET_EXPIRED_CODE。
+
+    401 在这条通道上只有“票需要重新换”一个含义，因此各种票问题都收敛到同一个业务码。
+    """
     LOGGER.warning("trace_id=%s 票被拒 reason=%s", trace_id, reason)
     return JSONResponse(
         status_code=401,
@@ -291,12 +307,11 @@ def _reject_ticket(reason: str, trace_id: str) -> JSONResponse:
 
 
 def _internal_token_matches(got: str | None, expected: str) -> bool:
-    """内部凭据比对（批342 · 台账 B 段 21 行）。
+    """比对请求头里的内部令牌与配置值，用 hmac.compare_digest 做恒时比较。
 
-    改前四处都是 `request.headers.get(...) != state.settings.internal_token` —— 非恒时比较，
-    与 Java 侧 `InternalAuthInterceptor:76` 的 `MessageDigest.isEqual` 不对称。
-    现在两侧都过 `hmac.compare_digest`（长度/内容对时间的依赖与逐字节相等检查脱钩）。
-    fail-closed：未配置（expected 空）或头缺失一律不匹配（与逐处旧守卫对缺失头的行为一致）。
+    Java 侧 InternalAuthInterceptor 用的是 MessageDigest.isEqual，两侧比较方式保持一致，
+    避免直接用 != 时耗时随长度和内容变化。
+    fail-closed：令牌未配置（expected 为空）或请求头缺失都判为不匹配。
     """
     if not got or not expected:
         return False
@@ -304,11 +319,12 @@ def _internal_token_matches(got: str | None, expected: str) -> bool:
 
 
 def _reject_rate_limited(decision, trace_id: str) -> JSONResponse:
-    """批255：会员被限流那一发的响应形状（理由与被拦不拦的口径见 `app/rate_limit.py` 抬头）。"""
-    # 🔴 **不进 PROBLEMS 台账**：限流是策略结果，与 scope 被拒、营销无权限同一族 —— 那两格也刻意不记，
-    #    记了就是把设计里的东西当缺陷刷给运维。读数面 = 调用处那行 WARNING + `limiter.stats()`。
-    # ⛔ 不包成 `200 + code`：D18 保留真 429（判据 R10 钉这一格）；`Retry-After` 是建议位
-    #    （前端契约：只按 status 判 429、不解析 body）。
+    """会员被限流时的响应：真 HTTP 429 + RATE_LIMITED_CODE + Retry-After（判定规则见 app/rate_limit.py）。"""
+    # 限流不写进 PROBLEMS 问题账本：它是策略预期结果，与 scope 被拒、营销动作无权限同一类，
+    # 那两种情况也刻意不记，记进去等于把设计行为当缺陷推给运维。
+    # 可观测的数据只有调用处那行 WARNING 加 limiter.stats()。
+    # 不包成 200 + code：429 必须是真状态码；Retry-After 只是建议位，
+    # 前端契约是只按 status 判 429、不解析 body。
     return JSONResponse(
         status_code=429,
         content={"code": RATE_LIMITED_CODE, "message": "AI 现在太快了，稍后再试。", "data": None},
@@ -317,14 +333,15 @@ def _reject_rate_limited(decision, trace_id: str) -> JSONResponse:
 
 
 def _stream_headers(request_id: str, trace_id: str, *, fallback: bool = False) -> dict[str, str]:
+    """SSE 响应的公共响应头：链路标识与禁缓存；降级时额外加 X-AI-Fallback。"""
     headers = {
         "Cache-Control": "no-cache",
-        "X-Accel-Buffering": "no",  # 本机无反向代理 ⇒ 这一行是空操作，留着是给 prod 的 nginx 看的（§8.1 待验 3）
+        "X-Accel-Buffering": "no",  # 本地没有反向代理时这一行不起作用，留着是给生产环境的 nginx 看的，禁止代理缓冲 SSE 流
         "X-Trace-Id": trace_id,
         "X-Request-Id": request_id,
     }
     if fallback:
-        headers["X-AI-Fallback"] = "true"  # B-F6：与 done.aiFallback 同义
+        headers["X-AI-Fallback"] = "true"  # 与 done 帧里的 aiFallback 同义，前端不看 body 也能识别降级
     return headers
 
 
@@ -332,8 +349,11 @@ def _trace_meta(*, thread_id: str, frames: int, finish: str | None, fallback: bo
                 disconnected: bool, started: float, usage: dict | None = None,
                 error: str | None = None, first_ms: int | None = None,
                 endpoint: str = "/chat/stream") -> dict:
-    """批206：trace root 的 metadata 统一形状（原先三处内联各写一份，漂一格 UI 就少一格筛）。
-    `started` 是 `time.monotonic()` 起点；`usage` 缺省 = 零生成轮次的空账（⛔ 不补假数）。"""
+    """构造 trace 根节点的 metadata，各处调用共用同一份字段形状，避免分别内联写出后字段漂移。
+
+    started 传 time.monotonic() 的起点用于算总耗时；usage 缺省是空账，表示这一轮确实没调用模型，
+    不用假数据补齐。
+    """
     meta: dict = {"endpoint": endpoint, "threadId": thread_id, "frames": frames,
                   "finishReason": finish, "aiFallback": fallback, "disconnected": disconnected,
                   "firstTokenMs": first_ms, "totalMs": int((time.monotonic() - started) * 1000),
@@ -344,12 +364,12 @@ def _trace_meta(*, thread_id: str, frames: int, finish: str | None, fallback: bo
 
 
 def _degraded_stream(request_id: str, trace_id: str) -> StreamingResponse:
-    """下游不可用时的统一降级形状（批70-③）：200 + `X-AI-Fallback: true` + `delta(话术)` + `done(fallback)`。
+    """下游不可用时的统一降级响应：HTTP 200 + `X-AI-Fallback: true` + delta(固定话术) + done(fallback)。
 
-    两条下游断（模型首 token 失败 / Java 票根问不到）走同一条对外形状 —— A1 验收原文那句
-    「不是 500」的落点。原「503 + code:50300」一档按实测撤掉：FA0 冻结契约（`plan/04` §6
-    错误判别行）里没有它，前端对 503 只有一句通用「AI 服务异常（503）」（`apis/ai.ts`），
-    而 200+fallback 是 B-F6 的一等公民（渲染成「正常气泡 + 降级标识」）。运维面靠 ERROR/WARN 日志留痕。
+    模型首 token 失败和 Java 票验证通道不可用都走这一种形状，对前端始终不出现 5xx。
+    早期设计的 503 + code:50300 已取消：前端接口契约里没有这一档，遇到 503 只弹通用的
+    “AI 服务异常（503）”，而 200 + fallback 是既定形态，渲染成正常气泡加降级标识。
+    故障细节只留在 ERROR 和 WARNING 日志里。
     """
 
     async def stream():
@@ -364,11 +384,11 @@ def _degraded_stream(request_id: str, trace_id: str) -> StreamingResponse:
 
 
 class InsightBody(BaseModel):
-    """`/retrieval/insight` 的请求体。
+    """`POST /retrieval/insight` 的请求体。
 
-    `hits` 是**调用方已经渲染的那批结果**（`[{name, price?}]`，条数上限 `MAX_HITS`）：
-    这一跳不再检索一次 —— 省一次 embedding + ES，且保证洞察描述的就是用户屏幕上那份清单。
-    ⛔ 空 `hits` 不是错误，而是「证据不足」这条判据的触发位（见 `app/insight.py`）。
+    hits 是调用方已经渲染出来的那批结果，形如 [{name, price?}]，条数上限 MAX_HITS。
+    这一跳不再检索一次：既省掉一次 embedding 和 ES 查询，也保证洞察描述的就是用户屏幕上那份清单。
+    空 hits 不是参数错误，表示证据不足、服务端直接跳过生成（规则见 app/insight.py）。
     """
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
@@ -379,13 +399,14 @@ class InsightBody(BaseModel):
 
 @app.post("/retrieval/search", response_model=None)
 async def retrieval_search(request: Request, body: SearchBody):
-    """A2 检索能力口（**非对话口**，D43 裁决 4 只管对话入口，这条不受"不得按 Agent 拆"的限制）。
+    """混合检索能力接口，不是对话接口，只由服务端调用。
 
-    三条口径写在这里，因为它们都是本轮现证过形状的：
-    - 鉴权同 `/chat/stream`（`X-AI-Ticket`），但要的是 `search` scope，不是 `chat`；
-    - 🔴 **任何下游不可用（票通道断 / ES 挂 / embedding 挂 / 没配 es-base-url）都回 200 + `X-AI-Fallback: true` + 空 hits**，
-      与 D72、批70 那条「不是 500」同形；⛔ 不许把"检索拿不到"伪装成"你的票过期"（那是 401 的唯一含义）。
-    - 返回体带 `rrfK`/`numCandidates`/`topK`/`cacheKey`/`cacheHit` ⇒ 判据⑤-2「k 从配置读并打日志」在这里可被外部核对。
+    - 鉴权与 `/chat/stream` 相同（请求头 X-AI-Ticket），但要求票上带 search 作用域而不是 chat。
+    - 任何下游不可用（票验证通道断、ES 不可用、embedding 不可用、未配 mall.ai.es.base-url）
+      都返回 200 + `X-AI-Fallback: true` + 空 hits，不返回 5xx；
+      也不能把“检索拿不到”报成 401 —— 401 在这条通道上只表示票需要重新换。
+    - 未知 corpus 取值属于用法错误，返回 400。
+    - 响应带 rrfK、numCandidates、topK、cacheKey、cacheHit，便于外部核对配置是否真的生效。
     """
     state = request.app.state
     trace_id = uuid4().hex
@@ -417,7 +438,7 @@ async def retrieval_search(request: Request, body: SearchBody):
 
     try:
         result = await state.search.search(body.query, body.corpus)
-    except ValueError as e:                       # 用法错（未知语料面），不是故障 ⇒ 不降级、直接 400
+    except ValueError as e:                       # 用法错误（未知语料面），不是故障：不降级，直接 400
         return JSONResponse({"code": BAD_REQUEST_CODE, "message": str(e)[:160], "data": None}, status_code=400)
     except SearchUnavailable as e:
         LOGGER.warning("trace_id=%s 检索下游不可用：%s", trace_id, str(e)[:200])
@@ -436,16 +457,15 @@ async def retrieval_search(request: Request, body: SearchBody):
 
 @app.post("/retrieval/insight", response_model=None)
 async def retrieval_insight(request: Request, body: InsightBody) -> JSONResponse:
-    """FA3 搜索面的 AI 洞察（判据⑤-6 + D73 那格「云端 429」的落点）。
+    """对已渲染的检索结果生成一段 AI 洞察，独立端点、独立超时与降级。
 
-    三条口径（每条都有机器可验的形状，见 `tests/test_insight.py`）：
-    - 🔴 **独立端点**：`/retrieval/search` 那条链路必须零 generation（判据⑤-1）⇒ 洞察是**另一跳**，
-      带自己的超时与降级；它坏了不影响结果列表。
-    - 🔴 **证据不足不编**：`hits` 为空 ⇒ 200 + 固定话术 + `generated=false/reason=no-evidence`，
-      **一次 LLM 都不发**。⚠️ 这一档**不带** `X-AI-Fallback` 头 —— 它不是"下游不可用"，
-      而是"按设计不生成"，前端两种显示（普通文案 / 降级标识）就此分开。
-    - 🔴 **模型不可用**（429 / 超时 / 5xx / 空 content）⇒ 200 + `X-AI-Fallback: true` + 固定话术 +
-      `reason=model-<类型名>`（那一位就是 429 的可见位），⛔ 不是 5xx。
+    - 独立端点：`/retrieval/search` 那条链路必须零模型生成，洞察是另一次调用，
+      有自己的超时和降级；它坏了不影响结果列表。
+    - 证据不足不编造：hits 为空时返回 200 + 固定话术 + generated=false、reason=no-evidence，
+      一次模型都不调用。这一档不带 X-AI-Fallback 头 —— 它不是下游不可用，而是按设计不生成，
+      前端据此把普通文案与降级标识两种显示分开。
+    - 模型不可用（429、超时、5xx、空 content）返回 200 + `X-AI-Fallback: true` + 固定话术 +
+      reason=model-<异常类型名>，这一位就是 429 的可见位置；不返回 5xx。
     """
     state = request.app.state
     trace_id = uuid4().hex
@@ -458,7 +478,7 @@ async def retrieval_insight(request: Request, body: InsightBody) -> JSONResponse
     except TicketRejected as e:
         return _reject_ticket(e.reason, trace_id)
     except PortalUnreachable as e:
-        # 与检索口同形：票通道断 ⇒ 降级（不是 401，也不是 5xx）
+        # 与检索接口一致：票验证通道不可用时降级，既不返回 401 也不返回 5xx
         LOGGER.warning("trace_id=%s 洞察口：票通道不可用（%s）⇒ 对外降级", trace_id, type(e).__name__)
         return _insight_body(INSIGHT_FALLBACK_TEXT, False, "ticket-channel-unreachable", trace_id, body, fallback_headers)
 
@@ -468,8 +488,9 @@ async def retrieval_insight(request: Request, body: InsightBody) -> JSONResponse
         return JSONResponse({"code": SCOPE_DENIED_CODE, "message": "当前票不含该能力", "data": None},
                             status_code=403, headers={"X-Trace-Id": trace_id})
 
-    # 批255：洞察口与对话口**共用同一枚会员桶**（钱是同一本账，分端点限会被"换口打"绕开）。
-    # ⛔ `/retrieval/search` 不接：它零生成（判据⑤-1），最坏成本是本机 embedding，不是云端 token。
+    # 洞察与对话共用同一个会员限流桶：两者花的是同一笔云端 token 预算，
+    # 按端点分桶会被“换一个端点打”绕开。
+    # `/retrieval/search` 不接限流：它零模型生成，最坏成本是本机 embedding，不消耗云端 token。
     rate_decision = state.member_limiter.try_acquire(grant.member_id)
     if not rate_decision.allowed:
         LOGGER.warning("trace_id=%s 会员被限流（洞察口）member_id=%s count=%s reason=%s",
@@ -484,7 +505,7 @@ async def retrieval_insight(request: Request, body: InsightBody) -> JSONResponse
 
     headers = {"X-Trace-Id": trace_id}
     if not insight.generated and insight.reason == "no-evidence":
-        # 证据不足是**正常结果**（没有 X-AI-Fallback），只把原因带回给前端
+        # 证据不足是正常结果，不带 X-AI-Fallback，只把原因回给前端
         LOGGER.info("trace_id=%s 洞察跳过生成（证据不足）corpus=%s hits=0 ticket_via=%s", trace_id, body.corpus, ticket_via)
     else:
         LOGGER.info("trace_id=%s 洞察生成 corpus=%s hits=%d usage=%s ticket_via=%s",
@@ -498,8 +519,7 @@ async def retrieval_insight(request: Request, body: InsightBody) -> JSONResponse
 
 def _insight_body(text: str, generated: bool, reason: str, trace_id: str,
                   body: InsightBody, headers: dict[str, str]) -> JSONResponse:
-    """降级那一支的统一返回（固定话术 + `X-AI-Fallback`）。抽出来是为了四支降级**逐字同形**，
-    少一个字段就是少一条前端判据。"""
+    """洞察各条降级分支的统一返回体：固定话术加 X-AI-Fallback，字段逐项一致，前端只需一套判断。"""
     return JSONResponse({"code": 200, "message": "success",
                          "data": {"text": text, "generated": generated, "reason": reason,
                                   "traceId": trace_id, "corpus": body.corpus,
@@ -509,7 +529,7 @@ def _insight_body(text: str, generated: bool, reason: str, trace_id: str,
 
 
 class CommentAnalysisBody(BaseModel):
-    """`POST /analysis/comment` 的请求体（调用方是 mall-portal 的**服务间**调用）。"""
+    """`POST /analysis/comment` 的请求体，调用方是 mall-portal 的服务间调用。"""
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     comment_id: int = Field(alias="commentId", gt=0)
@@ -521,18 +541,19 @@ class CommentAnalysisBody(BaseModel):
 
 @app.post("/analysis/comment", response_model=None)
 async def analyze_comment(request: Request, body: CommentAnalysisBody) -> JSONResponse:
-    """A5 第一片：一条评价 → 结构化结论（sentiment / quality / aspects / keywords）。
+    """把一条评价文本转成结构化结论：sentiment、quality、aspects、keywords。
 
-    - 🔴 **入站鉴权是内部凭据**（`X-Mall-Internal-Token`，D41 同一枚）：调用方是 mall-portal 的
-      afterCommit 触发器，**不是**浏览器；⛔ 这里没有 C 端入口（评价分析不该被会员直接驱动花费）。
-    - 🔴 **解析不出合规结构 / 模型不可用 ⇒ 200 + `analyzed=false` + reason**，由调用方决定不写回
-      （⛔ 不许拿中性值去顶 —— 那等于把"没分析成"写成"分析结果是中性"）。
-    - 返回体带 `model`，便于回写时记 `ai_model`（M7 分账要按模型对账）。
+    - 入站鉴权用内部令牌（请求头 X-Mall-Internal-Token）：调用方是 mall-portal 的 afterCommit
+      触发器而不是浏览器，因此这里没有面向会员的入口 —— 评价分析按次消耗云端 token，
+      不该由会员侧直接驱动。
+    - 解析不出合规结构或模型不可用时返回 200 + analyzed=false + reason，由调用方决定不写回；
+      不用中性值兜底，那等于把“没分析成”写成“分析结果是中性”。
+    - 响应带 model 字段，方便调用方回写时记录 ai_model，并按模型对账 token 成本。
     """
     state = request.app.state
     trace_id = uuid4().hex
     if not _internal_token_matches(request.headers.get("X-Mall-Internal-Token"), state.settings.internal_token):
-        # 与 mall-search 的内部守卫同形：不回显凭据值，也不说"你猜对了没有"
+        # 与 mall-search 的内部鉴权守卫一致：不回显凭据值，也不提示传入值是否部分正确
         return JSONResponse({"code": 401, "message": "缺少内部凭据", "data": None},
                             status_code=401, headers={"X-Trace-Id": trace_id})
     try:
@@ -549,7 +570,7 @@ async def analyze_comment(request: Request, body: CommentAnalysisBody) -> JSONRe
     return JSONResponse({"code": 200, "message": "success",
                          "data": {"analyzed": got.analyzed, "sentiment": got.sentiment, "quality": got.quality,
                                   "aspects": got.aspects, "keywords": got.keywords,
-                                  # 批257：`null` 必须是"没判定"，⛔ 不许在这里替它填 'normal'（编结论）
+                                  # null 表示“未判定”，不能在这里补成 'normal'，那是替模型编造结论
                                   "suspicion": got.suspicion,
                                   "model": state.settings.llm_model, "reason": got.reason,
                                   "commentId": body.comment_id, "traceId": trace_id}},
@@ -557,11 +578,11 @@ async def analyze_comment(request: Request, body: CommentAnalysisBody) -> JSONRe
 
 
 class ReplySuggestionBody(BaseModel):
-    """`POST /analysis/reply-suggestion` 的请求体（批259）。
+    """`POST /analysis/reply-suggestion` 的请求体。
 
-    🔴 调用方是 mall-admin（经 portal 的内部口），⛔ 没有 C 端入口 —— 这一跳按次花钱，
-    让浏览器直接驱动它等于把"点一下按钮"变成"花一次云端 token"。
-    `extra="ignore"` ⇒ 多塞的键丢掉（与 `/analysis/summary` 同一结构性口径）。
+    调用方是 mall-admin（经 mall-portal 的内部接口转发），没有面向浏览器的入口：
+    这一跳按次消耗云端 token，让浏览器直接驱动它等于把“点一下按钮”变成“花一次钱”。
+    extra="ignore" 会丢弃多传的字段，与 /analysis/summary 同样是结构性约束。
     """
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
@@ -572,12 +593,12 @@ class ReplySuggestionBody(BaseModel):
 
 @app.post("/analysis/reply-suggestion", response_model=None)
 async def suggest_reply(request: Request, body: ReplySuggestionBody) -> JSONResponse:
-    """A5 第三片：给一条评价起草**商家回复建议**。🔴 **只回文本、一个字节都不写库**（写库要加列 = DDL，
-    而这一格的需求是"有句话可改"，起草完当场复制就够 —— 与 A6.2 营销建议同形）。
+    """为一条评价起草商家回复建议，只返回文本，不写任何库。
 
-    - 入站鉴权 = 内部凭据（D41 同一枚），⛔ 不给浏览器。
-    - 不合规（造数字 / 替商家承诺 / 超长 / 非 JSON）⇒ **200 + `ok=false` + reason**，
-      ⛔ 不许回一句通用客气话顶上（那把"没做成"包装成"做成了但平庸"）。
+    持久化需要加列（DDL），而当前需求只是“有句话可以改”，起草完由商家当场复制即可，形状与营销建议接口一致。
+    - 入站鉴权用内部令牌（X-Mall-Internal-Token），不开放给浏览器。
+    - 内容不合规（编造数字、替商家承诺、超长、非 JSON）时返回 200 + ok=false + reason；
+      不用通用客气话兜底，那会把“没做成”包装成“做成了但平庸”。
     """
     state = request.app.state
     trace_id = uuid4().hex
@@ -603,14 +624,14 @@ async def suggest_reply(request: Request, body: ReplySuggestionBody) -> JSONResp
 
 
 class Text2SqlBody(BaseModel):
-    """`POST /text2sql/query` 的请求体（调用方是服务间，⛔ 无浏览器入口）。"""
+    """`POST /text2sql/query` 的请求体；调用方是服务间调用，无浏览器入口。"""
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     question: str = Field(min_length=1, max_length=200)
 
 
 class SummaryAspectRow(BaseModel):
-    """`pms_comment_ai_aspect` 的一行（调用方读好再送来，⛔ mall-ai 不直连库）。"""
+    """对应 pms_comment_ai_aspect 表的一行聚合结果，由调用方读好后送来；mall-ai 不直连数据库。"""
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
@@ -620,10 +641,10 @@ class SummaryAspectRow(BaseModel):
 
 
 class SummaryBody(BaseModel):
-    """`POST /analysis/summary` 的请求体（批169 A5「摘要」，调用方是**服务间**）。
+    """`POST /analysis/summary` 的请求体，调用方是服务间调用。
 
-    🔴 这里**没有**任何装评价原文 / 昵称 / 手机号的字段，且 `extra="ignore"` ⇒ 调用方多塞的键一律丢掉
-    ⇒ 「脱敏」是结构性的（判据⑤ 用一个塞了标记串的调用去咬它），不是靠纪律。
+    字段里没有评价原文、会员昵称或手机号，且 extra="ignore" 会丢弃调用方多传的键。
+    因此“不把个人信息送进模型”由请求体结构保证，不依赖调用方自觉。
     """
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
@@ -635,13 +656,14 @@ class SummaryBody(BaseModel):
 
 
 class SummaryInvalidateBody(BaseModel):
+    """`POST /analysis/summary/invalidate` 的请求体，只需要 productId。"""
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     product_id: int = Field(alias="productId", gt=0)
 
 
 def _summary_gate(request: Request) -> JSONResponse | None:
-    """内部凭据门（D41 同一枚），与 `/analysis/comment` 逐字同形：不回显凭据值、真 HTTP 401。"""
+    """内部令牌校验：通过返回 None，否则返回真 HTTP 401，形状与 /analysis/comment 一致（不回显凭据值）。"""
     state = request.app.state
     if not _internal_token_matches(request.headers.get("X-Mall-Internal-Token"), state.settings.internal_token):
         return JSONResponse({"code": 401, "message": "缺少内部凭据", "data": None}, status_code=401,
@@ -651,21 +673,21 @@ def _summary_gate(request: Request) -> JSONResponse | None:
 
 @app.post("/analysis/summary", response_model=None)
 async def product_summary(request: Request, body: SummaryBody) -> JSONResponse:
-    """A5 第二片：把某商品的**评价聚合结果**写成一句人读摘要（`plan/04b` 草案，批169）。
+    """把某商品的评价聚合结果写成一句人可读的摘要。
 
-    - 🔴 **入站鉴权是内部凭据**（`X-Mall-Internal-Token`）：调用方是服务端（A4 导购 / 运营巡检），
-      ⛔ 不给 C 端直挂 —— 摘要会花钱，且草案 §7① 本批拍的是「先只做内部」。
-    - 🔴 **条数不够 ⇒ `data:null` + `reason=insufficient-evidence`，一次 LLM 都不发**（判据① 的阳性对照）。
-    - 🔴 **模型不可用 ⇒ 200 + `X-AI-Fallback: true` + `data:null`**（不是 5xx，降级帧与洞察同形）。
-    - 🔴 **缓存命中回 `cached:true` 且零 LLM 发**（判据③）；命中与否用 `QueryCache.hits` 的**增量**判，
-      ⛔ 不靠"看起来第二次快一点"。
+    - 入站鉴权用内部令牌（X-Mall-Internal-Token）：调用方是服务端（导购、运营巡检），
+      不向会员端开放 —— 摘要按次消耗云端 token，当前只做内部调用。
+    - 已分析条数不足时返回 data=null + reason=insufficient-evidence，一次模型都不调用。
+    - 模型不可用时返回 200 + `X-AI-Fallback: true` + data=null，不返回 5xx，降级形状与洞察一致。
+    - 命中缓存时返回 cached=true 且不发起模型调用；是否命中按 QueryCache.hits 计数的增量判断，
+      不靠“看起来第二次快一点”。
     """
     denied = _summary_gate(request)
     if denied is not None:
         return denied
     state = request.app.state
     trace_id = uuid4().hex
-    rows = [r.model_dump(by_alias=True) for r in body.aspects]   # 🔴 by_alias：`_facts` 读的是对外键名 positiveCount/negativeCount
+    rows = [r.model_dump(by_alias=True) for r in body.aspects]   # 必须 by_alias：下游 _facts 读的是对外字段名 positiveCount/negativeCount
     cache: QueryCache = state.summary_cache
     key = f"summary:{body.product_id}"
 
@@ -683,7 +705,7 @@ async def product_summary(request: Request, body: SummaryBody) -> JSONResponse:
     cached = cache.hits > hits_before
 
     if got.data is None:
-        # 两档「按设计不出话」：不带 X-AI-Fallback（那不是下游坏了）
+        # 按设计不生成（如证据不足）：不带 X-AI-Fallback，因为下游并没有坏
         LOGGER.info("trace_id=%s 摘要跳过生成 reason=%s product_id=%d analyzed=%d cached=%s",
                     trace_id, got.reason, body.product_id, body.analyzed_count, cached)
         return JSONResponse({"code": 200, "message": "success", "data": None, "reason": got.reason,
@@ -700,10 +722,10 @@ async def product_summary(request: Request, body: SummaryBody) -> JSONResponse:
 
 @app.post("/analysis/summary/invalidate", response_model=None)
 async def product_summary_invalidate(request: Request, body: SummaryInvalidateBody) -> JSONResponse:
-    """让某商品的摘要缓存立即作废（草案 §4「新评论落库后删该键」的那半，进程内版）。
+    """让某个商品的摘要缓存立即作废（键 summary:<productId>，进程内实现）。
 
-    🔴 本批**只有这个口**，portal 侧「分析完成 → 调它」的接线没做 ⇒ 记 🟡（见 logs/批169）。
-    ⛔ 这里不发 LLM、不碰库：删一个键不该有成本。
+    目前只有这个端点；mall-portal 侧“新评论分析完成后调用它”的接线尚未完成。
+    本接口不调用模型、不读写数据库：删除一个缓存键不应该有额外成本。
     """
     denied = _summary_gate(request)
     if denied is not None:
@@ -716,15 +738,15 @@ async def product_summary_invalidate(request: Request, body: SummaryInvalidateBo
 
 @app.post("/text2sql/query", response_model=None)
 async def text2sql_query(request: Request, body: Text2SqlBody) -> JSONResponse:
-    """A6.1：自然语言 → 结构化查询对象 → 过 Java 侧四道闸门 → 回行集。
+    """自然语言问题转成结构化查询对象，交给 Java 侧校验闸门执行，返回行集。
 
-    🔴 **鉴权是内部凭据**（`X-Mall-Internal-Token`，D41 同一枚）：这条口会读到 `v_ai_*` 视图，
-    ⛔ 不给 C 端入口（同 `/analysis/comment` 的理由）。
+    入站鉴权用内部令牌（请求头 X-Mall-Internal-Token）：这条接口会读到 v_ai_* 视图，
+    不向会员端开放，理由与 /analysis/comment 相同。
 
-    🔴 **形状不合格的三种失败要分得开**（调用方据此决定要不要重试）：
-    - `shape`：模型产的对象不合形状 ⇒ **根本没发往 Java**（`sentToJava=false`）⇒ 重试无用；
-    - `gate`：Java 侧闸门拒（带 `rejectedGate`）⇒ 同样是"这个对象不行"，重试无用；
-    - 通道/模型不可用：`X-AI-Fallback: true` ⇒ 这一发不是"对象不行"，换个时刻可能就好了。
+    三种失败要区分开，调用方据此判断能不能重试：
+    - stage=shape：模型产出的对象不合形状，根本没发往 Java（sentToJava=false），重试无用；
+    - stage=gate：Java 侧闸门拒绝（响应带 rejectedGate），同样是这个对象不行，重试无用；
+    - 通道或模型不可用：响应带 `X-AI-Fallback: true`，这一发不是对象本身的问题，换个时刻可能就好了。
     """
     state = request.app.state
     trace_id = uuid4().hex
@@ -735,7 +757,7 @@ async def text2sql_query(request: Request, body: Text2SqlBody) -> JSONResponse:
     try:
         query = await state.text2sql.plan(body.question)
     except QueryShapeInvalid as e:
-        # 🔴 本地就拦下了 —— 判据⑥ 的那条「畸形对象 ⇒ Java 侧 ums_risk_event 零新增」看的就是这个分支
+        # 在本地就被拦下、没有发往 Java：Java 侧 ums_risk_event 表因此不会新增风控记录
         LOGGER.warning("trace_id=%s text2sql 形状不合格：%s", trace_id, str(e)[:120])
         return JSONResponse({"code": 200, "message": "success",
                              "data": {"ok": False, "stage": "shape", "sentToJava": False,
@@ -769,6 +791,10 @@ async def text2sql_query(request: Request, body: Text2SqlBody) -> JSONResponse:
 
 @app.post("/chat/stream", response_model=None)
 async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | JSONResponse:
+    """对话主入口：校验票与作用域、跑客服图，用 SSE 流式返回帧；鉴权或限流失败时返回 JSONResponse。
+
+    成功时是 text/event-stream；票无效 401、作用域不足 403、被限流 429、下游不可用则走降级流。
+    """
     state = request.app.state
     trace_id = uuid4().hex
     request_id = _request_id(request)
@@ -781,16 +807,16 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
     except TicketRejected as e:
         return _reject_ticket(e.reason, trace_id)
     except PortalUnreachable as e:
-        # 批70-③：Java 通道断（票根问不到）不再是 503 —— 前端面对 503 只做「稍后重试」、
-        # 不渲染降级标识，而这条通路的正确语义是「**通道不可用 ⇒ 降级**」，与模型断同一形状：
-        # HTTP 200 + `X-AI-Fallback: true` + `delta(话术)` + `done(finishReason=fallback)`。
-        # 原来那句「不能让前端把部署断了误读成票过期」仍然成立 —— 换的是降级，不是换 401。
+        # Java 通道不可用（票验证不到）不返回 503：前端遇到 503 只提示“稍后重试”、不渲染降级标识。
+        # 这条通路的语义是“通道不可用即降级”，响应形状与模型不可用一致：
+        # HTTP 200 + `X-AI-Fallback: true` + delta(固定话术) + done(finishReason=fallback)。
+        # 同时它也不能报成 401 —— 那会让前端把服务不可用误读成票过期，只会白白重换一次票。
         LOGGER.warning("trace_id=%s Java 通道不可用（%s）⇒ 对外降级", trace_id, type(e).__name__)
         PROBLEMS.record("channel-degraded", trace_id=trace_id, content=body.content,
                         error=type(e).__name__)
-        # 🔴 批232：降级轮也要有观测面记录 —— 票根问不到发生在 start_turn（:692）之前，此前这一支
-        # **整轮不进 Langfuse**（Langfuse 甲判据③现场照出：降级轮的 traceId 在 events 表查不到）。
-        # 补一枚同形 root（aiFallback=true ⇒ end() 自动补 degraded 分）；threadId 取不到（票没验过）。
+        # 降级轮同样要有观测记录：这个分支发生在下面 start_turn 之前，早期整轮不进 Langfuse
+        # （降级轮的 traceId 在 Langfuse 的事件表里查不到）。这里补一条形状相同的根节点，
+        # aiFallback=true 时 end() 会自动记 degraded 评分；threadId 取不到，因为票还没验证成功。
         _rec = start_turn(getattr(state, "langfuse", None), trace_id=trace_id, name="chat-turn",
                           input_text=body.content)
         _rec.end(metadata=_trace_meta(thread_id="(ticket-unverified)", frames=2, finish="fallback",
@@ -798,8 +824,8 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                                       usage={}, error=f"{type(e).__name__}: {e}"))
         return _degraded_stream(request_id, trace_id)
 
-    # 批70-1 判据②：权限只按票上的 scope 判（D43 裁决 4），不足 ⇒ 403 + 审计留痕。
-    # 用 403 而不是 401 —— 401 在本通道已被 B-F2 锁死成「重换票」，而 scope 不足重换也没用。
+    # 权限只看票上的作用域，不足则 403 并留审计记录。
+    # 用 403 而不是 401：401 在这条通道上的含义已固定为“重新换票”，而作用域不足重换票也解决不了。
     auditor = Auditor()
     try:
         require_scope(grant, SCOPE_CHAT, auditor)
@@ -810,11 +836,11 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
             headers={"X-Trace-Id": trace_id},
         )
 
-    # 批255 会员级请求闸。🔴 位置是判据 R7 的全部内容：**在 scope 门之后、thread 与任何花费之前** ——
-    # 坏票（401）与无权限（403）都不该消耗配额，而红的那一发必须一次模型都不调（同 L2 那五道闸
-    # 「闸在发请求之前决断：红的是闸不是模型」，`retrieval/rerank_l2.py:114-121`）。
-    # ⚠️ 代价写在这里：被拦的这一轮 `start_turn` 还没发生 ⇒ **不进 Langfuse**（批232 学过这条的痛）。
-    #    选择是接受，因为限流轮不是一次模型往返，而它的读数面是下面那行 WARNING + `stats()`。
+    # 会员级限流的位置是接口契约的一部分：必须在作用域校验之后、thread 拼装和任何模型花费之前 ——
+    # 坏票（401）与无权限（403）都不该消耗配额，而被拦下的这一发必须一次模型都不调用
+    # （与 L2 精排的五道闸同理：闸在发出请求之前决断，拦下来的是闸不是模型）。
+    # 代价：被拦时下面的 start_turn 还没执行，这一轮不进 Langfuse。这一点是接受的，
+    # 因为限流轮不是一次模型往返，它的可观测数据是下面那行 WARNING 加 limiter.stats()。
     rate_decision = state.member_limiter.try_acquire(grant.member_id)
     if not rate_decision.allowed:
         LOGGER.warning("trace_id=%s 会员被限流 member_id=%s count=%s reason=%s stats=%s",
@@ -822,59 +848,57 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                        state.member_limiter.stats())
         return _reject_rate_limited(rate_decision, trace_id)
 
-    # 🔴 服务端权威：thread 只由票里的 sessionId 决定。前端 body 里那位只用来对账，
-    # 不一致时以票为准并留一行读数（客户端永远没有「替别人/替另一个会话挑 thread」这条路）
+    # thread 只由票里的 sessionId 决定，以服务端为准；请求体里的 sessionId 只用于对账。
+    # 两者不一致时按票处理并留一行日志，客户端因此没有“替别人或替另一个会话挑 thread”的可能。
     if body.session_id and body.session_id != grant.session_id:
         LOGGER.warning("trace_id=%s body.sessionId 与票不一致，按票为准 body=%s ticket=%s",
                        trace_id, body.session_id, grant.session_id)
     thread_id = f"{grant.member_id}:{grant.session_id}"
 
-    # 批132（乙）→ 批206：这一轮的 trace 生命周期。🔴 关联键 = 上面那个 `trace_id` 原样
-    # （D68 第 3 条：契约 `done.traceId` 不改字段，只让它与 Langfuse UI 里那条 trace 同指一个 id）。
-    # root 开在轮次起点（ticket/scope 两门之后），子 span（图 / LLM 生成）挂在它下面；
-    # ⛔ 不在这条路上加任何必答项：观测面没配就整格关闭、SDK 抛错也只记日志（见 app/langfuse_report.py）。
+    # 这一轮的 trace 生命周期。关联键就是上面那个 trace_id 的原值：
+    # 对外契约的 done.traceId 字段不变，只让它与 Langfuse 界面里那条 trace 指向同一个 id。
+    # 根节点开在轮次起点（票校验与作用域校验之后），图调用和 LLM 生成作为子 span 挂在它下面。
+    # 观测面不允许变成对话的必答依赖：没配置就整体关闭，SDK 抛错也只记日志（见 app/langfuse_report.py）。
     recorder = start_turn(getattr(state, "langfuse", None), trace_id=trace_id, name="chat-turn",
                           input_text=body.content,
-                          # 批324 甲 · session 归组：票里的 sid 是**服务端权威会话号**（同一会话的多轮
-                          # 在 Langfuse「Sessions」视图归到一组）；⛔ 不用 body.sessionId（它只是被校验过）。
+                          # 会话归组用票里的 sessionId：它是服务端权威会话号，同一会话的多轮
+                          # 才能在 Langfuse 的 Sessions 视图里归到一组；不用请求体的 sessionId（它只是被比对过）。
                           session_id=grant.session_id)
-    # 批206：图子 span —— 一条 trace 里看得出「这一轮路由到哪、依据来源是什么」。
+    # 图调用的子 span：让一条 trace 能看出这一轮路由到哪个节点、依据来自哪里。
     graph_span = recorder.child("cs-graph", as_type="chain", input={"questionChars": len(body.content)})
-    # 🔴 收口轮（2026-09-28）补两个观察位：W2/W3 的 H5 判据要拿「resume 走了没」「首轮文本里有没有商品上下文」，
-    # 原来那行只有 thread/scope ⇒ 换成真服务后没有 mock 那份日志可对，这两格判不了。
-    # content 用 %r：换行/制表符会被转义，用户输入不会把这一行打断；dev 侧车打全文（生产化时另立口径）。
+    # 这一行额外记录 resume 与用户输入原文：排查时要能判断续答有没有走到、首轮文本里带没带商品上下文。
+    # content 用 %r 输出：换行和制表符被转义，用户输入不会把日志行打断；
+    # 开发形态下打印全文，转生产前要按隐私要求另行限制。
     LOGGER.info("trace_id=%s request_id=%s thread=%s scope=%s ticket_via=%s resume=%s content=%r 开始流式",
                 trace_id, request_id, thread_id, grant.scope, ticket_via, "Y" if body.resume else "N", body.content)
 
-    # —— A3/A4：先跑对话图拿**路由 + 依据 + 帧**，再决定这一轮怎么渲染 ——
-    # 🔴 member_id 只从票来（`grant.member_id`）；⛔ 绝不从 body 里取（那是越权的入口）。
-    # 🔴 `sink` 走**运行期 configurable** 而不是 state：A4 的 ask/card 载荷含用户偏好值，
-    #    而 state 会被 SQLite 落盘 —— §3.4 红线要求画像不进快照（判据⑦ 用哨兵串在库里查 0 命中）。
+    # 先跑对话图，拿到路由、依据和现成帧，再决定这一轮怎么渲染。
+    # member_id 只从票里取（grant.member_id）：请求体里的会员标识一律不信，那是越权入口。
+    # sink 通过运行期 configurable 传递而不是写进图 state：ask/card 的载荷含会员偏好值，
+    # 而 state 会被 SQLite checkpoint 持久化，画像不能进快照。
     sink: dict = {}
-    # 批205：对话图这一段是本端点**唯一没有出口的内部环节**——上游票/权限、下游首 token、
-    # 流中途异常各有兜底（分别落 401/降级/`done(error)`），唯独 node 里未捕的异常会从
-    # `ainvoke` 裸穿成 HTTP 500，推翻 A1「不是 500」的验收。所以这一段整体兜成降级形状
-    # （200 + `X-AI-Fallback` + `done(finishReason=fallback)`），运维面 ERROR 日志 + trace
-    # metadata 里 `finishReason=graph-error` 留痕。⛔ 不接成 catch-all 全局：404/405/400 的
-    # 语义仍归 FastAPI（与 Java 侧 `GlobalExceptionHandler` 同一条裁决）。
+    # 对话图这一段是端点内唯一没有兜底的内部环节：上游票与权限、下游首 token、流中途异常都各有出口
+    # （分别对应 401、降级、done(error)），只有图节点里的未捕获异常会直接从 ainvoke 穿成 HTTP 500。
+    # 因此整段兜成降级形状（200 + X-AI-Fallback + done(finishReason=fallback)），
+    # 运维侧靠 ERROR 日志和 trace metadata 里的 finishReason=graph-error 留痕。
+    # 不改成全局 catch-all：404/405/400 的语义仍归 FastAPI 框架，与 Java 侧 GlobalExceptionHandler 一致。
     try:
-        # 批258 续答通道。🔴 **先探再投**：探针② 现证「线程上没有挂起的追问时把答复投进去，不报错、
-        #   而是被当一轮新对话从头跑掉」—— 那会让用户以为"我答了她没收到"。所以这里读一次持久化状态，
-        #   只有上一轮**确实停在导购追问**（`pending_topic == 'shopping'`）才把 `resume` 当槽位答案用，
-        #   否则原样忽略并留一行 WARNING（可对着日志查"为什么我这句没生效"）。
-        # ⛔ 不用 `Command(resume=...)`/`interrupt()`：探针③ 现证挂起时**节点不 return ⇒
-        #   `pending_topic` 与 `ask_retry` 都不落盘**（`docs/api/ai.md` 探针④ 那句"interrupt 期间它的状态
-        #   没落盘"是同一件事），于是下一句"500 以内"不再被接住、`MAX_ASK_RETRY` 也永远走不到；
-        #   而 resume 语义要的"结构答案直接进槽位"这层价值，走 `configurable` 就拿到了，
-        #   还顺带守住"值不进快照"。理由与两条探针读数记在 D88。
+        # 续答（resume）先探测再投递：实测线程上没有挂起追问时把答复投进去并不报错，
+        # 而是被当成一轮新对话从头跑掉，用户会以为“回答了却没被收到”。
+        # 因此先读一次持久化状态，只有上一轮确实停在导购追问（pending_topic == 'shopping'）
+        # 才把 resume 当槽位答案使用，否则原样忽略并留一行 WARNING，便于排查“这句为什么没生效”。
+        # 不用 LangGraph 的 Command(resume=...) 和 interrupt()：挂起时节点不 return，
+        # pending_topic 与 ask_retry 都不会写进 checkpoint，于是下一句“500 以内”接不住、MAX_ASK_RETRY 也永远走不到。
+        # 而 resume 需要的“结构化答案直接写进槽位”这层效果，走 configurable 同样能拿到，
+        # 还顺带保证这些值不进快照。
         resume_value = (body.resume or "").strip()
         slot_answer = ""
         if resume_value:
             if getattr(state, "checkpoint_saver", None) is None:
-                # 没装 checkpointer ⇒ 线程上没有任何跨轮状态可探（探针实测 `aget_state` 直接抛
-                # `ValueError: No checkpointer set`）。这一路只有夹具与"不落盘的 dev 装配"会走到，
-                # 直接把 resume 当槽位答案用；⛔ 不许让它抛异常 —— 那会被下面整体兜成降级轮次，
-                # 用户看到的是"AI 不可用"，实际只是我探错了东西。
+                # 没有 checkpointer 时线程上不存在跨轮状态，aget_state 会直接抛
+                # ValueError: No checkpointer set。这条分支只在测试夹具和不持久化 checkpoint 的开发装配下走到，
+                # 此时直接把 resume 当槽位答案用；不能让异常冒出去 —— 那会被下面兜成降级轮次，
+                # 用户看到“AI 不可用”，实际只是探测方式不适用于当前装配。
                 slot_answer = resume_value
             else:
                 snap = await state.cs_graph.aget_state({"configurable": {"thread_id": thread_id}})
@@ -883,19 +907,19 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                 else:
                     LOGGER.warning("trace_id=%s 收到 resume 但该线程没停在导购追问（pending=%s）⇒ 按普通轮次跑",
                                    trace_id, (snap.values or {}).get("pending_topic"))
-        # 🔴 载体 = `sink`（探针④：configurable 顶层的标量会被连 metadata 一起落盘，见下面 ainvoke 那段注释）
+        # 载体用 sink 而不是 configurable 顶层键：顶层的标量值会连同 metadata 一起写进 checkpoint（见下面 ainvoke 的注释）
         if slot_answer:
             sink["slot_answer"] = slot_answer
         cs = await state.cs_graph.ainvoke(
             {"user_text": body.content, "thread_id": thread_id, "member_id": grant.member_id,
              "session_id": grant.session_id, "scope": tuple(grant.scope)},
-            # 🔴 `scopes` 也走运行期 configurable（同 `sink` 的理由：不进快照/checkpoint）。
-            #    A6.2 的权限门在 `marketing_node` 里读它 —— 顶层入口分不出意图，判不了这个。
-            # 🔴 批258：续答值搭在 **`sink` 里面**而不是顶层键 —— 探针④ 现证这版 LangGraph 会把
-            #    configurable 的**标量**值连 metadata 一起写进 checkpoint（复合值不会），
-            #    所以"configurable 不落盘"这个前提只对 `sink`/`scopes` 这种形状成立。
+            # scopes 同样走运行期 configurable，理由与 sink 一致：不进快照和 checkpoint。
+            # 营销动作的权限门在 marketing_node 里读它 —— 顶层入口分不出意图，判不了这个权限。
+            # 续答值也放在 sink 里面而不是 configurable 顶层键：当前版本的 LangGraph 会把
+            # configurable 里的标量值连同 metadata 一起写进 checkpoint（dict、list 等复合值不会），
+            # 所以“configurable 不会被持久化”这个前提只对 sink 和 scopes 这种复合形状成立。
             config={"configurable": {"thread_id": thread_id, "sink": sink, "scopes": tuple(grant.scope or ())}})
-    except Exception as e:  # noqa: BLE001 图内 bug 也必须落成用户可见的降级，不是 500
+    except Exception as e:  # noqa: BLE001 图内部的 bug 也要落成用户可见的降级，不能是 500
         LOGGER.error("trace_id=%s 对话图未捕异常 ⇒ 降级（不是 500）：%s: %s",
                      trace_id, type(e).__name__, str(e)[:200])
         graph_span.end(level="ERROR", status_message=f"{type(e).__name__}: {e}"[:200])
@@ -906,8 +930,8 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                                           usage={}, error=f"{type(e).__name__}: {e}"),
                      level="ERROR", status_message=f"{type(e).__name__}: {e}"[:200])
         return _degraded_stream(request_id, trace_id)
-    # 计划消化段也在同一个 try 里：图产出畸形结构（replies 形状不对等）与图本身崩同属一类
-    # ——都是「代码内部坏了」，对外都该是同一个降级形状，而不是 500。
+    # 解析图输出这段与跑图共用同一套兜底：图产出畸形结构（如 replies 形状不对）和图本身崩溃
+    # 同属“内部代码坏了”，对外都应该是同一个降级形状而不是 500。
     try:
         plan = cs.get("replies") or [["llm", {"text": ""}]]
         grounding = cs.get("grounding") or {}
@@ -936,7 +960,7 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
         graph_span.end(output={"intent": cs.get("intent"), "rule": cs.get("intent_rule"),
                                "agentPath": ">".join(cs.get("agent_path") or []),
                                "finishReason": finish_reason, "degraded": degraded})
-    except Exception as e:  # noqa: BLE001 同上：畸形计划落降级，不是 500
+    except Exception as e:  # noqa: BLE001 同上：畸形输出落降级，不是 500
         LOGGER.error("trace_id=%s 图计划消化异常 ⇒ 降级（不是 500）：%s: %s",
                      trace_id, type(e).__name__, str(e)[:200])
         graph_span.end(level="ERROR", status_message=f"{type(e).__name__}: {e}"[:200])
@@ -947,18 +971,18 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                                           usage={}, error=f"{type(e).__name__}: {e}"),
                      level="ERROR", status_message=f"{type(e).__name__}: {e}"[:200])
         return _degraded_stream(request_id, trace_id)
-    # 判据⑦：意图分类的读数就落这一行（intent + 命中的规则名 + 依据来源 + 有没有据 + 追问次数 + 降级位）
+    # 意图分类的排查信息集中在这一行：意图、命中的规则名、依据来源、是否取到依据、追问次数、降级标记
     LOGGER.info("trace_id=%s intent=%s rule=%s source=%s hit=%s plan=%s finish=%s retry=%s degraded=%s path=%s",
                 trace_id, cs.get("intent"), cs.get("intent_rule"), grounding.get("source"), grounding.get("hit"),
                 "+".join(kind for kind, _ in plan), finish_reason, cs.get("ask_retry"), degraded,
                 ">".join(cs.get("agent_path") or []))
 
     if not wants_llm:
-        # 全是现成帧（政策原文 / 固定话术 / 追问 / 卡片）⇒ **零生成**，直接发完收尾。
+        # 本轮全是现成帧（政策原文、固定话术、追问、卡片）：零模型生成，发完直接收尾。
         async def plain_stream():
-            # 批205：断连也要留痕。原来只在**正常走完**才报——客户端在零生成那一支中途走掉
-            # （拿完追问条就关页）的话，这一轮在 trace 里整条消失。形状照抄 event_stream：
-            # 探针⑥ 现证取消走 CancelledError 这条通道，单列一档再放行。
+            # 客户端断连也要留痕：早期只在正常走完时上报，客户端在这个分支中途离开（拿完追问条就关页）
+            # 会让整轮在 trace 里消失。结构与下面的 event_stream 保持一致 ——
+            # 取消是通过 CancelledError 传进来的，必须单列一档处理后再放行。
             frames = 0
             disconnected = False
             try:
@@ -966,22 +990,23 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                     frames += 1
                     yield frame
                 yield done(finish_reason, degraded, trace_id)
-                frames += 1          # done 也是一帧：数「实际发出的」，中断时不含没发出去的
+                frames += 1          # done 也算一帧：这里数的是实际发出的帧，中断时不计没发出去的
             except asyncio.CancelledError:
                 disconnected = True
                 raise
             finally:
-                # ⛔ 这一路**不报 usage**：`state.llm.last_usage` 是应用级可变量，零生成的轮次没打模型，
-                # 读它会上一轮的 token 记到这一轮头上（宁可缺这一格，也不要一条假的成本读数）。
+                # 这一路不报 usage：state.llm.last_usage 是应用级可变状态，零生成的轮次没调过模型，
+                # 读它会把你上一轮的 token 记到这一轮头上；宁可缺这一项，也不要一条假的成本数据。
                 if degraded:
-                    # 批207：图自己标的降级也是"没按设计走"的问题轮 —— 进账本给 harvest 收
+                    # 图自己标记的降级也算“没按设计走”的问题轮次，记进问题账本供后续聚合
                     PROBLEMS.record("turn-degraded", trace_id=trace_id, content=body.content,
                                     intent=cs.get("intent"), rule=cs.get("intent_rule"),
                                     finishReason=finish_reason,
-                                    # 欠账批③（⑤#2）：**为什么降级** —— 改前这一格没有，于是"精排坏了"与"精排没装"
-                                    # 在账本里长得一模一样（都是 `degraded=True`）。🔴 走 **sink** 不走 state：
-                                    # LangGraph 的 state 只认 schema 里声明过的键（实测 `out` 里多挂的键会被丢掉），
-                                    # 而 sink 本来就是"运行期载荷、不进快照"那条通道。来源见 `agents/cs.py`。
+                                    # 必须记录降级原因：缺这个字段时“精排调用失败”和“精排没装配”
+                                    # 在账本里长得一模一样（都只有 degraded=True）。
+                                    # 原因走 sink 而不是图 state：LangGraph 的 state 只认 schema 里声明过的键，
+                                    # 多挂的键会被丢掉；而 sink 本来就是“运行期载荷、不进快照”那条通道。
+                                    # 赋值位置见 app/agents/cs.py。
                                     degradedReason=sink.get("degraded_reason"))
                 recorder.end(metadata=_trace_meta(thread_id=thread_id, frames=frames,
                                                   finish=finish_reason, fallback=degraded,
@@ -991,22 +1016,22 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
         return StreamingResponse(plain_stream(), media_type="text/event-stream",
                                  headers=_stream_headers(request_id, trace_id, fallback=degraded))
 
-    # 批288 · B6 案 A：**只有 A4 导购轮**（图里走过 shop 节点、且这一发本来就要调 LLM）才加改写协议
-    # ⇒ 零新增调用（纸面 §7 D 定稿"不额外加调用"没被破），闲聊/政策/工单轮的 prompt 一字不变。
+    # 查询改写只加在导购轮上（图里走过 shop 节点，且这一发本来就要调用模型）：
+    # 不新增任何模型调用，闲聊、政策、工单轮的 prompt 一字不变。
     rewrite_expected = "shop" in (cs.get("agent_path") or [])
     system_prompt = SYSTEM_PROMPT + _grounding_block({"text": llm_grounding})
     if rewrite_expected:
         system_prompt += query_rewrite.REWRITE_INSTRUCTION
     messages = [
         {"role": "system", "content": system_prompt},
-        # 批70-1 判据④：不可信输入包进 <user_data>（尖括号已转义，用户塞 </user_data> 也出不去边界）
+        # 用户输入是不可信内容，包进 <user_data> 边界再送模型：尖括号已转义，用户伪造 </user_data> 也越不出边界
         {"role": "user", "content": wrap_user_data(body.content)},
     ]
 
-    # 先把首 token 拿在手里再决定响应头：X-AI-Fallback（B-F6 与 done.aiFallback 同义）必须在头里，
-    # 而头一旦随第一帧发出就改不了了。首 token 失败 ⇒ 这一条降级链在头里就交代清楚。
-    # 批206：生成子 span —— usage 在最后一个流式块才到，end 落在 event_stream 的 finally
-    # （与 record_usage 同一个位置）；首 token 就失败的那发在 finally 里按 ERROR 收。
+    # 先取到首 token 再决定响应头：X-AI-Fallback 与 done 帧里的 aiFallback 同义，必须在头里给出，
+    # 而响应头一旦随第一帧发出就改不了。首 token 就失败时，降级信息在头里已经交代清楚。
+    # 生成的子 span 在这里开、在 event_stream 的 finally 里结束：usage 只在最后一个流式块才到，
+    # 结束位置要与 record_usage 一致；首 token 就失败的那一发按 ERROR 结束。
     gen_span = recorder.child("llm-chat", as_type="generation",
                               input={"questionChars": len(body.content),
                                      "groundingChars": len(llm_grounding)})
@@ -1030,29 +1055,31 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                         error=type(preflight_error).__name__)
 
     async def event_stream():
+        """产出这一轮的 SSE 帧，并在结束时记录帧数、耗时、token 用量与是否断连。"""
         frames = 0
         ai_fallback = fallback_at_headers
         disconnected = False
         stream_finish = "stop"
-        # 批288 · B6：回答正文开头那行 `<rewrite>…</rewrite>` 是**给系统的**，⛔ 不进用户可见流。
-        # 非 A4 轮 `strip is None` ⇒ 这一路的字节行为与今天逐字相同（案 A 的影响面只有 A4）。
+        # 正文开头那行 <rewrite>…</rewrite> 是给下游系统用的指令，不发给用户可见的流。
+        # 非导购轮 strip 为 None，这一路的输出与不做改写时完全一致，影响面只在导购轮。
         strip = query_rewrite.HeadStripper() if rewrite_expected else None
         vis_chars = 0
 
         def visible(piece: str) -> str:
+            """剥掉给系统的改写指令行，并累计用户实际可见的字符数。"""
             nonlocal vis_chars
             out = strip.feed(piece) if strip is not None else piece
             vis_chars += len(out)
             return out
 
         try:
-            # A4：先把图算出来的现成帧发出去（追问条 / 商品卡）。放在最前面是因为
-            # 它们**不依赖模型** —— 模型挂了也不该把已算好的候选藏起来。
+            # 先把图算好的现成帧（追问条、商品卡）发出去：它们不依赖模型，
+            # 即使模型不可用也不该把已经算出来的候选藏起来。
             for frame in pre_frames:
                 frames += 1
                 yield frame
             if preflight_error is not None:
-                # 首 token 就失败：头里的 X-AI-Fallback 已经是 true，这里只补帧（B-F6 两边同义）
+                # 首 token 就失败：头里的 X-AI-Fallback 已经是 true，这里只补齐帧序列
                 yield delta(FALLBACK_TEXT)
                 yield done("fallback", True, trace_id)
                 frames += 1
@@ -1064,8 +1091,8 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                     frames += 1
                     yield delta(head)
             async for piece in agen:
-                # 保留这一格轮询是为了「客户端优雅关闭（FIN）而任务没被取消」那种形状；
-                # 承重的仍是上面那档 CancelledError（探针⑥ 的 RST 读数里轮询没触发）
+                # 保留这层轮询是为了覆盖“客户端优雅关闭（FIN）但任务没被取消”这种情况；
+                # 主要依赖的仍是 except asyncio.CancelledError 那一档 —— 实测客户端发 RST 时轮询并没有触发。
                 if await request.is_disconnected():
                     disconnected = True
                     break
@@ -1074,25 +1101,25 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                     frames += 1
                     yield delta(rest)
             if not disconnected:
-                # 批288 · B6：协议没等到闭标签时开头还压在缓冲里（模型不按协议那种形状）⇒ 原样放行，
-                # ⛔ 不许把正文吞在缓冲里。放行之后才判"这一轮到底有没有正文"。
+                # 模型没按协议输出闭标签时，开头那段还压在缓冲里：此时原样放行，
+                # 不能把正文留在缓冲里吞掉。放行之后再判断这一轮到底有没有正文。
                 tail = strip.flush() if strip is not None else ""
                 if tail:
                     vis_chars += len(tail)
                     frames += 1
                     yield delta(tail)
                 if strip is not None and strip.rewrite:
-                    # "下一轮生效"：按**本轮 prefs 的话题指纹**存，下一轮同指纹才取得走（一轮有效）。
+                    # 改写结果下一轮生效：按本轮的话题指纹存，下一轮指纹相同才取走，只有效一轮。
                     query_rewrite.cache.put(thread_id, str((sink or {}).get("topic_fp") or ""),
                                             strip.rewrite)
-                # 批206：模型零内容（无异常、0 个 delta）—— llm.py:63 现证的「思考型模型
-                # max_tokens 太小 ⇒ 静默回空」这格必须看得见（账本记 llm-empty-reply）。
-                # 🔴 批224（用户 blanket 授权）：对外形状从「空 done(stop)」改成**降级话术帧** ——
-                # 空白回答对用户就是"什么都没发生"；而这一支与 B-F6 的两支（首 token 失败 / 票根问不到）
-                # 本质同类：模型这一轮交不出内容。⇒ 复用既有降级形状（delta(话术) + done(fallback, true)，
-                # 对前端**零新增形状**），用户拿到「正常气泡 + 降级标识」+ 一句可理解的话。
-                # ⛔ 账本分类不变（仍单记 llm-empty-reply，与 first-token-fail 分开）。
-                # 🔴 批288 把同一形状扩到「只吐改写行、正文 0 字」那种读法（有 delta 但可见正文为空）。
+                # 模型零内容（没抛异常、0 个 delta）：实测过的“思考型模型 max_tokens 设太小会静默返回空”，
+                # 这种情况必须看得见，问题账本记为 llm-empty-reply。
+                # 对外形状用降级话术帧，而不是空 done(stop)：空白回答对用户就是什么都没发生，
+                # 而这个分支与首 token 失败、票验证通道不可用本质同类 —— 模型这一轮交不出内容。
+                # 复用已有的降级形状（delta(固定话术) + done(fallback, true)），前端不需要新增分支，
+                # 用户拿到的是正常气泡加降级标识和一句可理解的话。
+                # 账本分类保持不变：仍单记 llm-empty-reply，不与 first-token-fail 合并。
+                # 同一形状也覆盖“只输出改写行、可见正文 0 字”的情况（有 delta 但可见正文为空）。
                 if first_piece is None or vis_chars == 0:
                     LOGGER.warning("trace_id=%s 模型零内容返回（delta 档=%s 可见正文=%d 字符）",
                                    trace_id, "无" if first_piece is None else "有", vis_chars)
@@ -1106,16 +1133,16 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                 yield done("stop", ai_fallback, trace_id)
                 frames += 1
         except asyncio.CancelledError:
-            # 🔴 探针⑥（p6_disconnect.py）现证：客户端 RST 之后，uvicorn 走的是**任务取消**这条通道，
-            # `await request.is_disconnected()` 轮询在那次读数里从没触发（is_disconnected_at=-1）。
-            # CancelledError 继承自 BaseException 而不是 Exception，所以它必须单列一档，
-            # 否则下面那档接不住，日志里就看不见「是客户端走的、不是模型断的」。
-            # 人不在了，done 帧发不出去也不补发 —— 靠 finally 的那行 disconnect=true 落账。
+            # 实测客户端发 RST 之后，uvicorn 走的是任务取消这条通道，
+            # request.is_disconnected() 轮询在那次实测里一次都没有触发。
+            # CancelledError 继承自 BaseException 而不是 Exception，必须单列一档，
+            # 否则下面那档接不住，日志里就分不清“是客户端走的”还是“模型断了”。
+            # 客户端已离开时 done 帧发不出去也不补发，只靠 finally 里那行 disconnect=true 记录。
             disconnected = True
             raise
         except Exception as e:
-            # 中途断：头已经随第一帧发出去了，补不了 X-AI-Fallback，只能在 done 帧里交代
-            # （这是响应头时序的表达能力边界，不是缺陷；批70 的心跳帧会把它挪到头之后）
+            # 流中途出错：响应头已随第一帧发出，补不了 X-AI-Fallback，只能在 done 帧里交代降级。
+            # 这是响应头时序的表达能力边界，不是缺陷。
             LOGGER.error("trace_id=%s 流中途异常：%s: %s", trace_id, type(e).__name__, e)
             PROBLEMS.record("mid-stream-error", trace_id=trace_id, content=body.content,
                             error=f"{type(e).__name__}: {e}")
@@ -1125,17 +1152,17 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                 stream_finish = "error"
         finally:
             await agen.aclose()
-            record_usage("chat", state.llm)   # M7 成本分账（⛔ 必须在这 —— usage 在最后一块才到）
+            record_usage("chat", state.llm)   # 成本分账必须落在这里：usage 只在最后一个流式块才到
             usage = state.llm.last_usage or {}
             LOGGER.info("trace_id=%s frames=%d first_token_ms=%d total_ms=%d disconnect=%s "
                         "prompt_tokens=%s completion_tokens=%s total_tokens=%s",
                         trace_id, frames, first_token_ms, int((time.monotonic() - started) * 1000), disconnected,
                         usage.get('prompt_tokens', '-'), usage.get('completion_tokens', '-'),
                         usage.get('total_tokens', '-'))
-            # 批132（乙）→ 批206：这一行报完紧接着把同一批读数落成 trace —— ⛔ 关联键用的就是
-            # 上面那行日志里的 trace_id（原样、不再生成一个），UI 与日志因此指同一条链。
-            # 落点是 finally：客户端 RST 走的是任务取消那条通道，done 帧发不出去也要留这一笔。
-            # 子 span 先收、root 后收；首 token 就失败的那发按 ERROR 收（usage 必然为空）。
+            # 上面那行日志之后紧接着把同一组数据写成一条 trace：关联键用的就是日志里的 trace_id 原值，
+            # 不再生成新的 id，界面与日志因此指向同一条链路。
+            # 必须写在 finally 里：客户端发 RST 时走的是任务取消通道，done 帧发不出去也要留下这一笔。
+            # 子 span 先结束、根节点后结束；首 token 就失败的那一发按 ERROR 结束，此时 usage 必然为空。
             if preflight_error is not None:
                 gen_span.end(level="ERROR",
                              status_message=f"{type(preflight_error).__name__}: {preflight_error}")
@@ -1149,9 +1176,9 @@ async def chat_stream(request: Request, body: ChatBody) -> StreamingResponse | J
                                               fallback=ai_fallback, disconnected=disconnected,
                                               started=started, usage=usage, first_ms=first_token_ms),
                          level="WARNING" if ai_fallback else None)
-            # 批256：保留期的运行中补扫放在**这一轮彻底落账之后**（finally 的最后一步）。
-            # 未到间隔时它只是一次浮点比较就返回（`skipped="not-due"`），所以一天里只有
-            # 一个倒霉请求会真的扫 —— 而那一次用户的帧序已经发完了，⛔ 不影响首字延迟。
+            # checkpoint 保留期的运行中补扫放在这一轮彻底记录之后（finally 的最后一步）。
+            # 未到间隔时它只做一次时间比较就返回（skipped 为 not-due），
+            # 因此每次真正执行清理的只是间隔到期后的那一个请求，而它的帧序已经发完，不影响首字延迟。
             await state.retention.maybe_run(state.checkpoint_saver)
 
     headers = _stream_headers(request_id, trace_id, fallback=fallback_at_headers)

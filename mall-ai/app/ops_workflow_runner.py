@@ -1,20 +1,20 @@
 # -*- coding: utf-8 -*-
-"""M12 跨域工作流 —— **编排循环**（MO-M12wf-5；表/授权/状态机/落库层都已就位）。
+"""跨域运营工作流的编排循环（数据表、数据库授权、状态机和落库层由其他模块提供）。
 
-`tick()` = 调一次 `ops_workflow.next_move`，把决策落到库：
-- `START_STEP`  ⇒ 「一步一计划」：按注册表契约校验冻结参数 → `db_ops.draft_repair_plan`
-  （`created_by = workflow:{run_no}`；⛔ 工作流层不代放行审批）→ 步 `PENDING→RUNNING→WAITING_APPROVAL`
-  并写 `plan_id` 指针；
-- `WAIT_APPROVAL` / `WAIT_VERIFY` ⇒ 读该步计划**最新的执行行**：终态 `VERIFIED` ⇒ 步结算 `VERIFIED`
-  （带上执行行的 `verify_result`/`outcome_code`）；`FAILED`/`ESCALATED` ⇒ 步同态 + **run 转 BLOCKED**；
-  其余 ⇒ 继续等；
-- `BLOCKED` / `DONE` ⇒ `settle_run` 收口。
+`tick()` 调用一次 `ops_workflow.next_move` 拿到决策，再把决策写进数据库：
+- `START_STEP`：一步一计划。先按动作注册表的契约校验参数，再调 `db_ops.draft_repair_plan` 起草
+  （`created_by` 记成 `workflow:{run_no}`），然后把步骤依次推进 `PENDING→RUNNING→WAITING_APPROVAL`
+  并写入 `plan_id` 指针。工作流层不代替审批放行。
+- `WAIT_APPROVAL` / `WAIT_VERIFY`：读该步骤计划最新的执行行。执行行到终态 `VERIFIED` 就把步骤结算为
+  `VERIFIED`（连同执行行的 `verify_result` 和 `outcome_code`）；`FAILED` 或 `ESCALATED` 则步骤进入同一种状态，
+  并把 run 转为 BLOCKED；其他状态继续等待。
+- `BLOCKED` / `DONE`：调 `settle_run` 收尾。
 
-🔴 三条铁律（照 M12 纸面稿 §2/§3）：
-- **每步仍走自己的审批**（编排层 ⛔ 不得调网关执行口 —— 执行由人按既有流程触发，本循环只**观察**执行行）；
-- **步的"生效没有"只读权威业务事实** —— 本层不推断，`verify_result` 原样从执行行搬进步行；
-- **参数必须按注册表契约给全**（`action_param_map` 的 `required` 字段），缺一枚 ⇒ `PARAMS_MISSING`
-  且**零写**（`order_id` 例外：run 上就有，自动补）。
+三条约束：
+- 每一步仍然各自走审批。这一层不调用网关的执行接口，执行由人按既有流程触发，循环只观察执行行。
+- 步骤是否生效只以权威业务事实为准：本层不做推断，`verify_result` 原样从执行行搬到步骤行。
+- 参数必须按注册表契约（`action_param_map` 里各字段的 `required`）给全，缺任意一个就返回 `PARAMS_MISSING`
+  并且不写任何数据；`order_id` 例外，run 上本来就有，自动补上。
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from app import db_ops, ops_actions
 from app import ops_workflow as wf
 from app import ops_workflow_store as store
 
-#: tick 的结论种类（日志/判据只认这几个字面量）
+#: tick 的结论种类，调用方和日志只认这几个字面量
 TICK_CREATED_PLAN = "CREATED_PLAN"
 TICK_WAITED_APPROVAL = "WAITED_APPROVAL"
 TICK_WAIT_VERIFY = "WAIT_VERIFY"
@@ -49,7 +49,7 @@ class TickOutcome:
 
 
 def required_params(action: str, *, configured: str | None = None) -> list[str]:
-    """注册表契约里该动作的**必填**参数名（`params_schema.fields[].required=true`）。"""
+    """注册表契约里该动作的必填参数名（`params_schema.fields[].required=true`）。"""
     fields = ops_actions.action_param_map(configured).get(action, [])
     return [str(f["name"]) for f in fields if f.get("required")]
 
@@ -57,7 +57,7 @@ def required_params(action: str, *, configured: str | None = None) -> list[str]:
 def missing_params(action: str, params: Mapping[str, Any], *,
                    auto: Mapping[str, Any] | None = None,
                    configured: str | None = None) -> list[str]:
-    """缺哪些必填参数。`auto`（如 run 自带的 `order_id`）先补再比，补完仍缺才算缺。"""
+    """还缺哪些必填参数；先用 `auto`（例如 run 自带的 `order_id`）补齐再比较，补完仍缺才算缺。"""
     merged = dict(params or {})
     merged.update(auto or {})
     have = {k for k, v in merged.items() if v is not None}
@@ -65,6 +65,7 @@ def missing_params(action: str, params: Mapping[str, Any], *,
 
 
 def _latest_execution(conn: pymysql.connections.Connection, plan_id: int | None) -> dict[str, Any] | None:
+    """取某个计划最新的一条执行行，用于观察审批和执行结果；没有计划时返回 None。"""
     if plan_id is None:
         return None
     with conn.cursor() as cur:
@@ -77,7 +78,7 @@ def _latest_execution(conn: pymysql.connections.Connection, plan_id: int | None)
 def tick(conn: pymysql.connections.Connection, run_id: int,
          step_params: Mapping[int, Mapping[str, Any]], *,
          configured: str | None = None) -> TickOutcome:
-    """推进一步。返回 `TickOutcome`；⛔ 本函数**从不调网关执行口**，也从不跳过审批。"""
+    """推进一步并返回 `TickOutcome`。本函数不调用网关的执行接口，也不跳过任何审批环节。"""
     run, steps = store.load(conn, run_id)
     move = wf.next_move(run, steps)
 
@@ -101,16 +102,16 @@ def tick(conn: pymysql.connections.Connection, run_id: int,
     spec = wf.steps_for(run.scenario)[move.step_no - 1]
 
     if move.kind == wf.MOVE_START_STEP:
-        # 🔴 先判动作档位（enabled）再判参数：档位是「能不能做」，参数是「怎么做」——次序反了会把
-        #    「未启用」误报成「缺参数」（首跑即踩：S1 通道未验被报成缺 apply_id）
+        # 先判断动作是否启用，再校验参数：启用与否决定"能不能做"，参数决定"怎么做"。
+        # 顺序反过来会把"动作未启用"误报成"缺参数"，例如退款通道还没验证过，却报成缺 apply_id。
         registry = ops_actions.draft_spec(spec.action_id, configured=configured)
         if registry is None:
-            # 未注册或**未启用**（如 S1 退款=通道未验、S3 积分=禁改分、S6 关售后单=L3）
-            # ⇒ 该步按口径只能 **SKIPPED/转人工**，编排层 ⛔ 代起计划（fail-closed，与起草白名单同一闸）
+            # 动作没注册或没启用（例如退款通道未验证、调整积分被禁止、关闭售后单是 L3 高风险动作）：
+            # 这一步只能跳过或转人工，编排层不能替它起草计划，与起草白名单用的是同一道闸门。
             return TickOutcome(TICK_ACTION_DISABLED, move.step_no,
                                f"动作 {spec.action_id} 未注册或未启用（⛔ 计划不落库；该步须转人工或按场景显式 SKIPPED）")
         params = dict(step_params.get(move.step_no) or {})
-        params.setdefault("order_id", run.order_id)          # run 上就有 ⇒ 自动补
+        params.setdefault("order_id", run.order_id)          # run 上已有该值，直接补上
         missing = missing_params(spec.action_id, params, configured=configured)
         if missing:
             return TickOutcome(TICK_PARAMS_MISSING, move.step_no,
@@ -130,7 +131,7 @@ def tick(conn: pymysql.connections.Connection, run_id: int,
                            from_status=wf.STEP_RUNNING, to_status=wf.STEP_WAITING_APPROVAL)
         return TickOutcome(TICK_CREATED_PLAN, move.step_no, f"plan_id={plan_id}")
 
-    # WAIT_APPROVAL / WAIT_VERIFY：观察该步计划的执行行（⛔ 编排层不触发执行）
+    # WAIT_APPROVAL / WAIT_VERIFY：只观察该步计划的执行行，编排层不触发执行
     if move.kind in (wf.MOVE_WAIT_APPROVAL, wf.MOVE_WAIT_VERIFY):
         execution = _latest_execution(conn, step.plan_id)
         if execution is None or int(execution["status"]) not in (4, 5, 6):
@@ -153,7 +154,7 @@ def tick(conn: pymysql.connections.Connection, run_id: int,
                 return TickOutcome(TICK_RUN_DONE, None, "末步结算 ⇒ run DONE")
             return TickOutcome(TICK_STEP_SETTLED, move.step_no,
                                f"执行行 VERIFIED（outcome={execution['outcome_code']}）⇒ 步 VERIFIED")
-        # FAILED / ESCALATED ⇒ 步同态，run 转 BLOCKED（⛔ 无安全补偿，转人工）
+        # 执行失败或升级人工：步骤进入同一状态，run 转 BLOCKED。这里没有自动补偿动作，只能转人工。
         target = wf.STEP_FAILED if exec_status == 5 else wf.STEP_ESCALATED
         store.advance_step(conn, run_id=run.run_id, step_no=move.step_no,
                            from_status=step.status, to_status=wf.STEP_RUNNING)

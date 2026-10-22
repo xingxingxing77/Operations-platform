@@ -1,28 +1,30 @@
-"""B4-2 · 商品面 BM25 **字段权重**扫描 —— 每档都走真链路（与 B4-1 不同族，这一条决定了量具形状）。
+"""商品面 BM25 字段权重扫描：每组权重都走一遍真实检索链路。
 
-🔴 为什么不能像 `rrf_k` 那样离线重算：权重写在 **BM25 请求体**里（`app/retrieval/es_hybrid.py:99-102`
-的 `multi_match.fields`，值来自 `service.py:46` 的 `FACES['product'].fields`），
-它改变的是**那一路召回哪些文档**，不是融合怎么排两路 ⇒ 每档必须真发一次 ES 查询。
-接缝落在 `HybridSearch.bm25_fields()`（评测器传 `field_overrides`，生产装配点不传 ⇒ 线上请求体一字不变）。
+为什么不能像 `rrf_k` 那样离线重算：字段权重写在 BM25 请求体里
+（`app/retrieval/es_hybrid.py` 的 `multi_match.fields`，取值来自 `app/retrieval/service.py` 的
+`FACES['product'].fields`），它改变的是这一路召回哪些文档，而不是融合阶段怎么排两路结果，
+所以每组权重都必须真的向 ES 发一次查询。接缝在 `HybridSearch.bm25_fields()`：
+评测器传 `field_overrides`，生产装配点不传，因此线上请求体不变。
 
-机理（读结果时必须带着，否则会把"没动"读成"权重没用"）：`multi_match` 没写 `type` ⇒ ES 缺省
-`best_fields` = 各字段里**最高**的那一个（不是相加），且默认 `or` 语义 + `minimum_should_match: 1`。
-所以调权重改的是「哪个字段赢」，而 ⛔ 不是「总分变高」。`category_name` 是 `keyword` 型（映射见
-`es_hybrid.py:24`）⇒ 它的匹配是**整值相等**，不是分词命中，这一档（`no_category`）量的是它到底有没有在贡献。
+理解结果时必须知道的机理，否则会把"没起作用"读成"权重没用"：`multi_match` 没写 `type`，
+ES 默认用 `best_fields`，即取各字段里最高的那一个得分（不是相加），再配上默认 or 语义和
+`minimum_should_match: 1`。因此调权重改变的是"哪个字段胜出"，而不是"总分变高"。
+`category_name` 是 `keyword` 类型，匹配要求整值相等而不是分词命中，
+`no_category` 这组权重量的是它到底有没有在贡献结果。
 
-两条只属于本量具的失效模式，各配一栏自证：
-  1. **覆盖没落到请求体**（接缝写坏了）⇒ 四档读出来逐字相同，看着像"权重无关"（等价变异体假绿）。
-     自证 = 每档的 `legs.bm25DiffCases`（与 base 档 BM25 腿不同的条数）全为 0 ⇒ `seam.suspect=true`，
-     整份报告只当"没测到"，⛔ 不许当 A/B 读数。
-  2. **kNN 那一路被顺手动了**（档位之间还差别的变量）⇒ 自证 = `legs.knnMismatches`：
-     kNN 请求体里没有 `fields`（`es_hybrid.py:122-128`），按构造与权重无关 ⇒ 跨档非零就是量具坏了。
+这个脚本自身有两种失效方式，各配一个自检字段：
+  1. 覆盖没落到请求体（接缝写坏）：四组权重读出来逐字相同，看起来像"权重无关"。
+     自检 = 每组的 `legs.bm25DiffCases`（与 base 组 BM25 腿不同的条数）全为 0 时置 `seam.suspect=true`，
+     整份报告只能当作"没测到"，不能当 A/B 结论。
+  2. kNN 那一路被连带改动（组之间还差别的变量）：自检 = `legs.knnMismatches`。
+     kNN 请求体里没有 `fields`，按构造与权重无关，跨组非零就说明工装坏了。
 
-口径三条（沿用战役 §7.3 / 批262 / 批269）：
-  1. 前后**同一份**查询集（`bench/out/queries.json`，999 条九档），只换一组权重；
-  2. 可比的是 `ndcg` 与 `precision`（`recall@10` 被 `k/|池|` 绑住）；
-  3. 门槛① = 目标切片相对涨 ≥5% **且**其余任一切片不跌 >2%，`noanswer` 的克制栏另算。
-     🔴 目标切片**跑前声明** = `longtail`（九档里 nDCG 最低 = 排序深度缺口最大，批262 的同一把尺；
-     ⛔ 不许跑完再挑涨得多的那一档当目标）。
+比较的前提三条：
+  1. 前后用同一份查询集（`bench/out/queries.json`，999 条，覆盖九种查询类型），只换一组权重；
+  2. 可比的是 `ndcg` 与 `precision`（`recall@10` 受 `k/|候选池|` 限制）；
+  3. 通过条件 = 目标切片相对涨幅 ≥5%，且其余任一切片跌幅不超过 2%，`noanswer` 的抑制项单独统计。
+     目标切片在跑之前就定为 `longtail`（九种类型里 nDCG 最低，排序深度缺口最大），
+     不允许跑完之后再挑涨得多的那类当目标。
 
 用法：
     ./.venv/Scripts/python.exe jobs/field_weight_scan.py --bench-index ai_bench_product_vector \\
@@ -44,30 +46,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.retrieval.service import FACES  # noqa: E402
 from jobs.bench_eval import _mean, build_search, load_cases  # noqa: E402
-from jobs.rrf_k_scan import (  # noqa: E402  🔴 影响面/门槛/切片增减三把尺与 B4-1 **共用同一份实现**
+from jobs.rrf_k_scan import (  # noqa: E402  影响面、通过条件、切片增减这几处计算与 rrf_k_scan 共用同一份实现
     blast_radius, collect_legs, gate_verdict, leg_union_stats, slice_deltas,
 )
 from evals.retrieval_metrics import aggregate_by  # noqa: E402
 
-PROD_FACE = 'product'          # 本批只动商品面一组权重（战役 §7.3：一次一个点）
+PROD_FACE = 'product'          # 只扫描商品面这一组权重，一次只改一个变量
 
-# 🔴 批270 落码之前的商品面权重（`service.py:46` 的原值）。它现在是**候选档**而不是基准档：
-#    基准 = `FACES` 那份（扁平），这一档 = 把 boost 加回去 ⇒ 复跑扫描读到的 `pre_batch270` 应当是
-#    `longtail` **-12.36%**（本批 +14.11% 的反向，同一把尺同一个查询集）。
-#    一手读数见 `.qoder-tmp/b270-full.json` 与 `docs/testing.md` §89。
+# 加上字段 boost 之前的商品面权重（`service.py` 里 `FACES['product'].fields` 的旧值）。
+# 常量名和候选组名 `pre_batch270` 里的 270 只是历史标记，指"改权重之前"那一份配置。
+# 它现在是候选组之一，而不是基准组：基准 = `FACES` 当前那份（不带 boost），这一组 = 把 boost 加回去。
+# 因此重跑扫描时 `pre_batch270` 在 `longtail` 上的相对变化应当约为 -12.36%
+# （与当初去掉 boost 得到的 +14.11% 互为反向，用的是同一套查询集和同一个算法）。
 PRE_BATCH270_FIELDS = ['name^3', 'sub_title^2', 'keywords^2', 'category_name']
 
 
 def build_tiers(production: list[str]) -> dict[str, list[str] | None]:
-    """四档 = `base` + 三条**各只动一个轴**的候选档。
+    """返回 base 组加三组候选权重，每组只改一个变量。
 
-    🔴 `base` 的值是 **None**（不传覆盖 ⇒ 走 `FACES` 那份），这样"基准档 = 现网"是结构性事实，
-    ⛔ 不是我抄了一份权重当基准（抄的那份会跟着 `FACES` 漂移而对不上）。
-    其余三档里只有 `pre_batch270` 是常量（它必须钉死成历史值，⛔ 不许跟着 `FACES` 走，
-    否则落码之后它会变成基准自己），另外两档从 `production` **推导** ⇒ 每档相对基准只差一个可陈述的东西：
-      - `pre_batch270`：批270 摘掉的那组 boost（轴 = boost 到底赚没赚到）
-      - `name_6`：只把 `name` 的 boost 抬到 6（轴 = 标题独裁，`best_fields` 取最高 ⇒ 更常由标题胜出）
-      - `no_category`：去掉 `keyword` 型的 `category_name`（轴 = 整值相等那种命中是不是噪声）
+    `base` 的值是 None（不传覆盖，直接用 `FACES` 那份），这样"基准组就是现网配置"是结构性事实，
+    而不是抄了一份权重当基准（抄的那份会跟着 `FACES` 漂移而对不上）。
+    三组候选里只有 `pre_batch270` 是常量：它必须钉死成历史值，不跟着 `FACES` 走，
+    否则改完权重之后它就变成基准组自己。另外两组从 `production` 推导，
+    因此每组相对基准组只差一个可以说清楚的东西：
+      - `pre_batch270`：改权重之前的那组 boost（验证 boost 到底有没有带来收益）
+      - `name_6`：只把 `name` 的 boost 抬到 6（验证标题独裁：`best_fields` 取最高分，标题会更常胜出）
+      - `no_category`：去掉 `keyword` 类型的 `category_name`（验证整值相等那种命中是不是噪声）
     """
 
     def _reboost(field: str, weight: int) -> list[str]:
@@ -87,11 +91,12 @@ def build_tiers(production: list[str]) -> dict[str, list[str] | None]:
 
 
 def leg_compare(base_records: list[dict], cand_records: list[dict]) -> dict:
-    """与基准档逐条对读两路腿（只比**两档都跑成**的那些条）。
+    """与基准组逐条对比两路召回结果（只比两组都跑成功的那些条）。
 
-    🔴 两栏方向相反、都不许省：`bm25DiffCases` 是接缝的证据（应当 > 0，否则覆盖没落地），
-    `knnMismatches` 是不变量（应当 == 0，否则档间还混进了别的变量）。
-    条数不等 = 环境类失败在不同档间跳了，单独记 `skippedDifferential`，⛔ 不许静默按交集当全量。
+    两个字段方向相反，都不能省：`bm25DiffCases` 证明覆盖真的生效了（应当大于 0，否则覆盖没落到请求体），
+    `knnMismatches` 是不变量（应当等于 0，否则两组之间还混进了别的变量）。
+    条数不等说明环境类失败在各组之间分布不同，单独记 `skippedDifferential`，
+    不能静默地只按交集当成全量结果。
     """
     base_by_id = {r['id']: r for r in base_records}
     compared = bm25_diff = knn_diff = 0
@@ -109,7 +114,7 @@ def leg_compare(base_records: list[dict], cand_records: list[dict]) -> dict:
 
 
 def seam_verdict(legs_by_tier: dict[str, dict]) -> dict:
-    """接缝判定：**所有**候选档的 BM25 腿都与基准档逐字相同 ⇒ 覆盖没落到请求体（等价变异体假绿）。"""
+    """接缝自检：只要所有候选组的 BM25 结果都与基准组逐字相同，就说明覆盖没落到请求体，读数不可信。"""
     suspects = [name for name, legs in legs_by_tier.items() if legs['bm25DiffCases'] == 0]
     return {'candidateTiers': len(legs_by_tier), 'tiersWithNoBm25Change': suspects,
             'suspect': bool(legs_by_tier) and len(suspects) == len(legs_by_tier),
@@ -118,10 +123,10 @@ def seam_verdict(legs_by_tier: dict[str, dict]) -> dict:
 
 
 async def run_tier(search: Any, cases: list[dict], *, k: int, limit: int | None) -> dict:
-    """一档 = 一趟真链路（归一 → 嵌入 → BM25 + kNN → RRF），读数与顺序都取自真链路自己。
+    """一组权重 = 一趟真实链路（归一 → 嵌入 → BM25 + kNN → RRF），指标和排序都取自链路本身。
 
-    🔴 与 B4-1 的分工差异：那里是"离线换 k + 与真链路对撞"，这里每档**都是**真链路，
-    所以 `orders` 直接就是链路交出去的 top-k（⛔ 不需要也不许在这里重算融合）。
+    与 rrf_k_scan 的分工差别：那里是离线换个 k 值再与真链路结果对撞，这里每一组都是真链路，
+    所以 `orders` 直接就是链路返回的 top-k，不在这里重算融合。
     """
     t0 = time.monotonic()
     legs = await collect_legs(search, cases, top_k=k, limit=limit)
@@ -152,8 +157,8 @@ async def run(args) -> dict:
     results: dict[str, dict] = {}
     for name in names:
         fields = tiers[name]
-        # 🔴 每档**新建**一枚 HybridSearch ⇒ 各自的 QueryCache（`service.py:81`）。
-        #    共用一台缓存的话第二条档会命中第一条档存进去的腿，四档读出来必然逐字相同。
+        # 每组权重新建一枚 HybridSearch，因此各自持有自己的 QueryCache（`service.py` 里的 `QueryCache`）。
+        #    共用一台缓存的话，第二组会命中第一组写进去的召回结果，四组读出来必然逐字相同。
         search, client = build_search(args.es, args.ollama, args.bench_index or None,
                                       top_k=args.k, field_overrides=None if fields is None
                                       else {PROD_FACE: fields})
@@ -163,7 +168,7 @@ async def run(args) -> dict:
             await client.aclose()
         tier['fields'] = production if fields is None else list(fields)
         tier['isProductionPath'] = fields is None
-        tier['rrfK'] = search.rrf_k                  # 与现网同值（本批不动融合常数）
+        tier['rrfK'] = search.rrf_k                  # 与现网同值，本脚本不改融合常数
         results[name] = tier
 
     base = results['base']

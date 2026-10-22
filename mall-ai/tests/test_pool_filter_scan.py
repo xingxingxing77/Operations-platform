@@ -1,20 +1,21 @@
-"""①-1（批321）评测器**候选池限制到标注 id 空间** —— `filter_overrides` 接缝的判据。
+"""评测器「候选池限制到标注 id 空间」的测试 —— 守护 `filter_overrides` 这个扩展点。
 
-动机（D100 / 批318 四臂）：标注集引用的合成 id 全在 900001~910000；往 bench 池里只加那 20 条
-**无标注**真商品（id 26-45）⇒ colloquial nDCG -9.02%（0.6707 → 0.6102）。池闸把候选池限制回
-标注 id 空间（`product_id >= 900000`），就只剩 20 条真商品之外那一个变量可被观测。
+背景：标注集引用的合成 id 全在 900001~910000；往 bench 池里加那 20 条无标注的真实商品
+（id 26-45）会让 colloquial 切片的 nDCG 下降 9.02%（0.6707 → 0.6102），因为它们占用 top-k 席位
+却没有标注。候选池过滤把池限制回标注 id 空间（`product_id >= 900000`），就只剩一个变量可被观测。
 
-这件接缝的失效模式只有三条，判据照着摆：
-  1. **池闸没落到请求体**（BM25 或 kNN 任一路）⇒ 四臂读出来和"没加闸"逐字相同，看着像"闸没用"
-     ⇒ 甲组直接钉两路的请求体（`bool.filter` / `knn.filter`）；
-  2. **缺省路径悄悄变了** ⇒ "不带闸 = 生产逐字同形"的承诺破了（批270 defaults 纪律的同一条）
-     ⇒ 乙组是阳性对照：缺省时两路都是那两把在售闸、且 `filter_overrides` 为空表；
-  3. **池闸漏到别的面**（面隔离破了）⇒ faq/comment 的请求体跟着被改 ⇒ 丙组钉死。
+这个扩展点的失效模式只有三种，测试按此组织：
+  1. 过滤条件没落到请求体（BM25 或 kNN 任一路）—— 读数会与"没加过滤"完全相同，看似"过滤没用"
+     ⇒ 第一组直接断言两路的请求体（`bool.filter` / `knn.filter`）；
+  2. 缺省路径被悄悄改变 —— "不传参数 = 与生产请求逐字一致"的承诺失效
+     ⇒ 第二组是反向对照：缺省时两路都只带那两把在售过滤条件、且 `filter_overrides` 为空表；
+  3. 过滤条件漏到别的检索面（面隔离被破）—— faq/comment 的请求体跟着被改
+     ⇒ 第三组断言锁死。
 
-变异位（收口时逐发跑，读数见 `logs/2026-10-12-批321-*.md`）：
-  M1 `service.py` 的 `gates` 不接 `filter_overrides`（回到 `[*face.filters, *price_filters]`） ⇒ 甲组红
-  M2 `jobs/bench_eval.py:pool_filter_overrides` 恒返回 `None` ⇒ 丁组红（档位推导两条）
-  M3 闸不按面取、所有面共用同一份覆盖 ⇒ 丙组红
+验证这些测试有判别力的反向改动（手工破坏守卫逻辑后，对应组应当失败）：
+  · `service.py` 的 `gates` 不接 `filter_overrides`（回到 `[*face.filters, *price_filters]`）⇒ 第一组失败
+  · `jobs/bench_eval.py` 的 `pool_filter_overrides` 恒返回 `None` ⇒ 第四组失败（档位推导两条）
+  · 过滤条件不按面取、所有面共用同一份覆盖 ⇒ 第三组失败
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from app.retrieval.service import FACES, HybridSearch  # noqa: E402
 from jobs.bench_eval import build_search, pool_filter_overrides  # noqa: E402
 
 PROD_FACE = 'product'
-PROD_GATES = list(FACES[PROD_FACE].filters)      # 批266 起的线上两把闸（publish/delete）
+PROD_GATES = list(FACES[PROD_FACE].filters)      # 线上在用的两把在售过滤（publish/delete）
 POOL_GATE = {'range': {'product_id': {'gte': 900000}}}
 EMBED = [0.0] * 1024
 
@@ -57,7 +58,7 @@ class FakeEs:
 
 
 def _bm25_filter_sent(fake: FakeEs, index_hint: str) -> list[dict]:
-    """从记下来的 body 里取那一面 BM25 请求实际发出的 `bool.filter`（⛔ 不看任何内存里的变量）。"""
+    """从记录下来的请求体里取该面 BM25 实际发出的 `bool.filter`（只断言发出去的报文，不看内存变量）。"""
     for path, body in fake.bodies:
         if path.endswith('/_search') and index_hint in path and 'knn' not in body:
             return body['query']['bool']['filter']
@@ -65,7 +66,7 @@ def _bm25_filter_sent(fake: FakeEs, index_hint: str) -> list[dict]:
 
 
 def _knn_filter_sent(fake: FakeEs, index_hint: str) -> list[dict] | None:
-    """kNN 那一路的 `knn.filter`（缺省不带闸时这个键**不存在**，与批266 之前逐字同形）。"""
+    """kNN 一路的 `knn.filter`；不传过滤时这个键不存在，保持与加入该参数之前逐字同形。"""
     for path, body in fake.bodies:
         if path.endswith('/_search') and index_hint in path and 'knn' in body:
             return (body['knn'] or {}).get('filter')
@@ -76,7 +77,7 @@ async def _run(search: HybridSearch, corpus: str = PROD_FACE) -> None:
     await search.search('空调 1.5匹', corpus, top_k=3)
 
 
-# ——— 甲、池闸必须落到**两路**请求体 ————————————————————————————————
+# ——— 一、候选池过滤必须落到 BM25 与 kNN 两路请求体 ——————————————————
 
 async def test_pool_filter_reaches_both_legs_of_the_product_face():
     fake = FakeEs()
@@ -89,10 +90,10 @@ async def test_pool_filter_reaches_both_legs_of_the_product_face():
     assert _knn_filter_sent(fake, 'ai_product_vector') == expected
 
 
-# ——— 乙、阳性对照：缺省必须与"加这个参数之前"逐字同形 ————————————————
+# ——— 二、反向对照：缺省必须与"加入该参数之前"逐字同形 ————————————————
 
 async def test_without_override_both_legs_carry_exactly_the_production_gates():
-    """不传覆盖 ⇒ 请求体就是 `FACES` 那两把在售闸（线上行为与批321 之前逐字相同）。"""
+    """不传覆盖 ⇒ 请求体就是 `FACES` 里那两把在售过滤，线上行为与加入该参数之前逐字相同。"""
     fake = FakeEs()
     search = HybridSearch(httpx.AsyncClient(transport=fake.transport()), 'http://es.test',
                           'http://ollama.test', top_k=3)
@@ -102,23 +103,23 @@ async def test_without_override_both_legs_carry_exactly_the_production_gates():
     assert search.filter_overrides == {}
 
 
-# ——— 丙、面隔离：只许动它点名的那一面 ————————————————————————————————
+# ——— 三、面隔离：只修改点名的那个检索面 ——————————————————————————————
 
 async def test_override_is_confined_to_the_face_it_names():
-    """给 product 加池闸之后，faq 面的两路请求体必须仍是它自己那份（faq 无闸 ⇒ 空表/无键）。"""
+    """给 product 面加候选池过滤后，faq 面的两路请求体必须仍是它自己那份（faq 无过滤 ⇒ 空列表/无该键）。"""
     fake = FakeEs()
     search = HybridSearch(httpx.AsyncClient(transport=fake.transport()), 'http://es.test',
                           'http://ollama.test', top_k=3,
                           filter_overrides={PROD_FACE: [POOL_GATE]})
     await _run(search, corpus='faq')
     assert _bm25_filter_sent(fake, 'ai_faq_vector') == list(FACES['faq'].filters) == []
-    assert _knn_filter_sent(fake, 'ai_faq_vector') is None      # 空闸 ⇒ 不写 `knn.filter` 键
+    assert _knn_filter_sent(fake, 'ai_faq_vector') is None      # 无过滤条件时不写 `knn.filter` 键
 
 
-# ——— 丁、档位推导与透传 ————————————————————————————————————————
+# ——— 四、档位推导与参数透传 ————————————————————————————————————————
 
 def test_pool_min_id_zero_means_no_override_and_positive_pins_the_literal_shape():
-    """0 = 关（`None`，⛔ 不是空 dict——空 dict 与 None 在装配层同效，但 `None` 是"产线形状"的显式声明）。"""
+    """0 = 关闭时返回 `None` 而不是空 dict —— 两者在装配层效果相同，但 `None` 显式声明"保持生产请求形状"。"""
     assert pool_filter_overrides(0) is None
     assert pool_filter_overrides(900000) == {PROD_FACE: [POOL_GATE]}
 
@@ -135,12 +136,12 @@ def test_build_search_passes_pool_filter_into_the_layer():
     search2, client2 = build_search('http://es.test', 'http://ollama.test', None,
                                     top_k=10, filter_overrides=pool_filter_overrides(0))
     try:
-        assert search2.filter_overrides == {}                 # 缺省档：一层空表，逐字走生产
+        assert search2.filter_overrides == {}                 # 缺省档：空表，逐字使用生产配置
     finally:
         asyncio.run(client2.aclose())
 
 
 def test_production_assembly_never_passes_filter_overrides():
-    """接缝是评测器专用的 ⇒ 生产装配点（`app/main.py`）里出现它，线上就可能按池闸筛文档。"""
+    """这个扩展点只供评测器使用 ⇒ 生产装配点（`app/main.py`）里若出现它，线上就可能按池过滤筛选文档。"""
     source = (Path(__file__).resolve().parents[1] / 'app' / 'main.py').read_text(encoding='utf-8')
     assert 'filter_overrides' not in source

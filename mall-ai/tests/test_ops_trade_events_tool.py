@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""MO-D104-7c 判据：`trade_events(order_id)` 只读工具（台账口的 mall-ai 侧接线）。
+"""`trade_events(order_id)` 只读工具的测试：mall-ai 侧的装配、参数校验、返回信封与证据记录。
 
-它验的是「H2 能不能从工具层读到」这一条链的后半：portal 那半（`GET /internal/ops/trade-events`）
-由 `TradeEventReadApiIT` 打，本文件打装配/参数/信封/sink 这半。
+这条链路分两半：portal 侧的 `GET /internal/ops/trade-events` 由 Java 的 `TradeEventReadApiIT` 覆盖，
+本文件覆盖 mall-ai 这一半。
 
-🔴 反证格都配阳性对照（§6-1）：「读不到」有三档（未接线 / 抛 / 业务码非 200），⛔ 任何一档都不许
-被写成「台账里没有事件」—— 那是把工具坏了伪装成业务结论，正是 7f-F 那族缺陷的形状。
+每种"读不到"都配一条正常场景的用例：读不到有三种原因（工具没接线、调用抛异常、业务码非 200），
+任何一种都不许被当成"这个订单没有交易事件"——那是把工具故障说成业务结论。
 """
 
 from __future__ import annotations
@@ -28,29 +28,29 @@ def _rows():
              "order_sn": "SO-1", "payload": {"stage": "sign"}}]
 
 
-# ------------------------------------------------------------------ 装配面
+# ------------------------------------------------------------------ 装配
 
 def test_trade_events_is_wired_only_into_domain_e():
-    """装配面：`trade_events` 只挂 E 域（消息与链路）；A~D 装配不到它 = 越权工具在装配期就不出现。"""
+    """`trade_events` 只挂在 E 域（消息与链路诊断），A~D 域装配不到它；越权工具在装配阶段就不出现。"""
     assert "trade_events" in ops_tools.TOOL_WHITELIST["E"]
     e_tools = set(ops_tools.build_domain_tools("E"))
     assert "trade_events" in e_tools, f"E 域装配集缺台账口：{sorted(e_tools)}"
     for domain in ("A", "B", "C", "D"):
         assert "trade_events" not in ops_tools.build_domain_tools(domain), domain
-    # 阳性对照：E 域其余三件照旧在位（摘掉白名单里别的名字也会红，这条防止「只剩新工具」的假装配）
+    # 同时确认 E 域其余三件工具仍在位：白名单里删掉别的名字这里也会失败，避免出现"只剩新工具"的假装配
     assert {"db_readonly:order_history", "db_readonly:es_sync_fail_list",
             "db_readonly:comment_ai_fail_list"} <= e_tools
 
 
 def test_investigator_script_knows_the_tool_param_name():
-    """7f-E 那条纪律的同族：话术必须渲染出 `order_id`，否则模型给不出合法键集、每次调用都被拒。"""
+    """给模型看的工具说明必须带参数名 `order_id`，否则模型构造不出合法的参数键集，每次调用都会被校验拒绝。"""
     assert ops_tools.tool_param_names("trade_events") == ("order_id",)
 
 
 # ------------------------------------------------------------------ 参数守卫
 
 def test_params_are_exact_key_set():
-    """键集精确相等 + 正整数（bool 不算）：多给/少给/负数/布尔一律 invalid-params，⛔ 不发请求。"""
+    """参数键集必须精确相等，且 `order_id` 是正整数（bool 不算）：多给、少给、负数、布尔都返回 invalid-params，不发请求。"""
     calls = []
 
     async def spy(order_id):
@@ -67,17 +67,17 @@ def test_params_are_exact_key_set():
     assert calls == [7], f"非法参数不该发出请求：{calls}"
 
 
-# ------------------------------------------------------------------ 三档失败各有读数
+# ------------------------------------------------------------------ 三种失败各有可区分的读数
 
 def test_unconfigured_is_reported_as_not_configured_not_empty():
-    """未接线（trade_events=None）⇒ `portal-not-configured`，⛔ 不许回成「台账空」。"""
+    """工具没接线（`trade_events=None`）时返回 `portal-not-configured`，不能返回成"没有事件记录"。"""
     tool = ops_tools._trade_events_tool(None, None)
     res = _run(tool, {"order_id": 7})
     assert res == {"ok": False, "tool": "trade_events", "reason": "portal-not-configured"}
 
 
 def test_read_failure_and_bad_shape_are_envelopes_not_exceptions():
-    """抛 / 返回非 Mapping ⇒ 都收成失败信封（工具层承诺 ⛔ 不抛给节点），且 reason 分得开。"""
+    """调用抛异常、或返回的不是 Mapping，都收敛成失败信封返回给调用方（不向 Agent 节点抛异常），两种情况的 reason 可以区分。"""
     async def boom(_order_id):
         raise RuntimeError("connect-timeout")
     assert _run(ops_tools._trade_events_tool(boom, None), {"order_id": 7})["reason"] == "read-error:RuntimeError"
@@ -88,7 +88,7 @@ def test_read_failure_and_bad_shape_are_envelopes_not_exceptions():
 
 
 def test_business_rejection_passes_through_with_its_reason():
-    """门控关（404）/ token 坏（401）这类下游结论原样透传：ok=False + 那一档的 reason，不写证据。"""
+    """下游给出的业务结论（接口未开放返回 404、内部令牌不对返回 401）原样透传：ok=False 加对应的 reason，并且不记录证据。"""
     sunk = []
 
     def sink(record):
@@ -106,7 +106,7 @@ def test_business_rejection_passes_through_with_its_reason():
 # ------------------------------------------------------------------ 成功路径与证据
 
 def test_success_returns_rows_and_sinks_evidence_with_types():
-    """成功 ⇒ data 原样带回 + 证据落 E 域、payload 里是「事件数 + 事件类型集」（诊断读它就能分 H1/H2）。"""
+    """成功时 data 原样带回，同时记录一条 E 域证据，payload 里是事件条数和事件类型集合；诊断只看这条证据就能区分"没有回调事件"和"回调被拒"。"""
     sunk = []
 
     def sink(record):
@@ -125,7 +125,7 @@ def test_success_returns_rows_and_sinks_evidence_with_types():
 
 
 def test_empty_ledger_is_a_real_reading_and_still_evidence():
-    """空台账是**合法读数**（H1 场景就是「没有任何回调行」）⇒ 仍算成功、仍落证据，event_count=0。"""
+    """订单没有任何交易事件记录是合法结果（返回空列表）：仍算成功、仍记录证据，`event_count` 为 0。"""
     sunk = []
 
     def sink(record):
@@ -140,7 +140,7 @@ def test_empty_ledger_is_a_real_reading_and_still_evidence():
     assert sunk[0]["payload"] == {"event_count": 0, "event_types": []}
 
 
-# ------------------------------------------------------------------ CLI 接线（承重格）
+# ------------------------------------------------------------------ CLI 侧的 HTTP 接线
 
 class _Resp:
     def __init__(self, status: int, body) -> None:
@@ -154,7 +154,7 @@ class _Resp:
 
 
 class _FakeClient:
-    """假 httpx.Client：记录请求、按预设返回（形制照 tests/test_ops_pay_query_wiring.py）。"""
+    """假 httpx.Client：记录发出的请求，并按预设返回响应，写法与 tests/test_ops_pay_query_wiring.py 一致。"""
 
     def __init__(self, resp: _Resp) -> None:
         self.resp = resp
@@ -179,7 +179,7 @@ def _install(monkeypatch, resp: _Resp) -> _FakeClient:
 
 
 def test_portal_trade_events_maps_the_contract_envelope(monkeypatch):
-    """正案：200 + code=200 ⇒ `{"ok": True, "data": [行…]}`；请求形制 = `/internal/ops/trade-events` + `orderId` + 内部令牌头。"""
+    """正常情况：HTTP 200 且 code=200 时返回 `{"ok": True, "data": [行…]}`；请求打到 `/internal/ops/trade-events`，参数带 `orderId`，并带内部令牌请求头。"""
     fake = _install(monkeypatch, _Resp(200, {"code": 200, "data": _rows()}))
     out = asyncio.run(ops_diagnose._portal_trade_events("http://portal:8085/", TOKEN)(7))
     assert out == {"ok": True, "data": _rows()}
@@ -188,7 +188,7 @@ def test_portal_trade_events_maps_the_contract_envelope(monkeypatch):
     assert call["params"]["orderId"] == 7 and call["params"]["limit"] == 50
     assert call["headers"]["X-Mall-Internal-Token"] == TOKEN
 
-    # 失败四形状一律 ok=False + 分得开的 reason（⛔ 不许回成「台账空」）
+    # 下面几种失败一律 ok=False，且 reason 能区分开，不能返回成"没有事件记录"
     for resp, expect in ((_Resp(404, {"code": 404}), "read-http:404"),
                          (_Resp(200, {"code": 404, "message": "limit 必须在 1~200 之间"}), "read-code:404"),
                          (_Resp(200, ValueError("boom")), "read-bad-json")):
@@ -198,10 +198,10 @@ def test_portal_trade_events_maps_the_contract_envelope(monkeypatch):
 
 
 def test_runtime_tools_for_wires_trade_events_into_domain_e(monkeypatch):
-    """🔴 本批承重格（7f-F 同族）：`_db_runtime(...).tools_for("E")` 的 `trade_events` 不是 None 接线。
+    """`_db_runtime(...).tools_for("E")` 装配出来的 `trade_events` 必须是真实接线，而不是 None。
 
-    变异（把 `tools_for` 里的 `trade_events=` 改回 `None`）⇒ 本格恰红（实得 `portal-not-configured`）；
-    写死 None 的那一版读数是「工具恒失败」，而失败信封长得很像「业务上查不到」⇒ H2 转实白做。
+    如果这里退化成 None，工具只会返回 `portal-not-configured`，而这个失败信封看起来和"业务上查不到"很像，
+    诊断结论就会被误导。本用例用真实的配置对象加假的 httpx 客户端，一路读到返回的数据。
     """
     monkeypatch.setenv("MALL_OPS_READER_PASSWORD", "fake-reader-pw")
     monkeypatch.setenv("MALL_OPS_WRITER_PASSWORD", "fake-writer-pw")

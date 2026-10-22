@@ -1,8 +1,8 @@
-"""A5：评价分析的判据（单元 + 端点）。
+"""评价分析（comment_analysis）的测试：单元测试与端点测试两层。
 
-🔴 最要紧的两条：
-  - **不编**：`keywords` 必须能在原文里逐字找到、`aspect` 必须在白名单里 —— 这是「不编」在 A5 里的可检验形式；
-  - **没分析成 ≠ 中性**：不合规/不可用一律抛 `AnalysisUnavailable`，⛔ 不许拿默认值顶。
+最要紧的两条行为：
+  - 不编造：`keywords` 必须能在原文里逐字找到、`aspect` 必须在白名单里；
+  - 没分析成不等于中性：不合规/不可用一律抛 `AnalysisUnavailable`，不许拿默认值顶替。
 """
 
 from __future__ import annotations
@@ -61,7 +61,7 @@ async def test_happy_path_parses_structured_result():
 
 
 async def test_keywords_not_in_source_are_dropped():
-    """🔴 不编：模型"总结"出原文没有的词 ⇒ 丢掉（这是这条红线在 A5 的可检验形式）。"""
+    """模型"总结"出原文没有的词时该词要被丢掉，这是"不编造"在评价分析里的可检验形式。"""
     payload = dict(GOOD, keywords=['物流很快', '屏幕很好', '性价比之王'])
     got = await CommentAnalyzer(FakeLlm(pieces=(json_text(payload),))).analyze(SRC)
 
@@ -109,7 +109,8 @@ async def test_no_json_is_a_failure():
 
 
 async def test_empty_content_costs_no_generation():
-    """空正文 ⇒ 不花一次生成（与 insight 的「证据不足不编」同形）。阳性对照见 happy path 的 calls==1。"""
+    """空正文不调用模型：`analyzed=False`、`reason='empty-content'`，且不产生任何 LLM 调用。
+    有正文时确实调用一次（见 happy path 的 `calls == 1`）。"""
     llm = FakeLlm(pieces=(json_text(GOOD),))
     got = await CommentAnalyzer(llm).analyze('   ')
 
@@ -154,7 +155,7 @@ BODY = {'commentId': 7, 'productId': 27, 'productName': '小米8', 'content': SR
 
 
 async def test_missing_internal_token_is_401(build_app):
-    """⛔ C 端不该驱动花费：分析口只要内部凭据。"""
+    """分析端点只接受带内部令牌的请求：C 端用户不应能驱动模型花费。"""
     status, _, _ = await post_analysis(build_app(), token=None, payload=BODY)
     assert status == 401
 
@@ -175,7 +176,7 @@ async def test_model_failure_degrades_without_writing_anything(build_app):
     assert status == 200 and data['analyzed'] is False and data['reason'] == 'model-no-json'
     assert headers.get('x-ai-fallback') == 'true'
 
-# ===== 批257 · 可疑面（W5）：取值面有界 + 没判定不许读成正常 =====
+# ===== 可疑标记：取值范围有界 + 没判定不许读成正常 =====
 
 
 def test_suspicion_in_whitelist_passes_through():
@@ -184,15 +185,16 @@ def test_suspicion_in_whitelist_passes_through():
 
 
 def test_suspicion_outside_face_becomes_none_not_normal():
-    """🔴 这批最有牙的一条：模型造出一个面外的值（比如它自己写 shua-dan），
-    处理必须是「这一项没判定」，⛔ 不许回落到 `normal` —— 那等于替这条评价编一个结论。"""
+    """模型造出取值范围之外的值（比如它自己写 shua-dan）时，处理必须是"这一项没判定"
+    （`suspicion is None`），不许回落到 `normal`——那等于替这条评价编一个结论；
+    同时整条分析也不许因为这个新字段被判定失败。"""
     got = parse_analysis(json_text({**GOOD, 'suspicion': 'shua-dan'}), SRC)
     assert got.suspicion is None, '面外值回落 normal 就是编造'
     assert got.analyzed is True, '但整条分析不许因此打死（这一列是新增面，不是既有判据的前提）'
 
 
 def test_missing_suspicion_is_none_while_analysis_still_succeeds():
-    """阳性对照 + 回归护栏：老形状（不带这一项）照样分析成功，且 `suspicion` 是 None。"""
+    """回归护栏：不带 `suspicion` 字段的老形状照样分析成功，且 `suspicion` 是 None。"""
     got = parse_analysis(json_text(GOOD), SRC)
     assert got.analyzed is True and got.suspicion is None
     assert (got.sentiment, got.quality) == ('positive', 4), '既有三条判据不许因为我加一列而变'
@@ -204,11 +206,10 @@ def test_suspicion_is_case_and_space_normalized():
 
 
 def test_prompt_lists_every_suspicion_value_and_forbids_the_conclusion():
-    """取值面必须写进 prompt 的**约束行**里（不写就等于让模型自由发挥）。
-    🔴 断言刻意钉在「`suspicion 只能取这些值：` 这一句 + 紧跟其后的那一段」上，⛔ 不写
-    `value in SYSTEM_PROMPT` 那种散点断言 —— 本批第一版就是这么写的，结果我把六个值同时在
-    约束行和括号说明里各列了一遍，变异 MW3 摘掉约束行后**六个值仍然在 prompt 里**、判据照样绿
-    （§6.2 的"摘掉守卫仍全绿"，根因是同一事实被写了两处 = 两个真相）。"""
+    """取值范围必须完整写进 prompt 的约束行里（不写就等于让模型自由发挥）。
+    断言刻意只钉"`suspicion 只能取这些值：` 这一行 + 紧跟其后的那一段"，不写成
+    `value in SYSTEM_PROMPT` 那种散点断言：同一个值若在 prompt 多处出现，散点断言在
+    约束行被删掉后仍然通过，测试就失效了——真相只能有一个来源。"""
     marker = 'suspicion 只能取这些值：'
     assert marker in SYSTEM_PROMPT, '约束行整行不见了，判据必须当场红'
     face = SYSTEM_PROMPT.split(marker, 1)[1].split('\n', 1)[0]
@@ -218,8 +219,8 @@ def test_prompt_lists_every_suspicion_value_and_forbids_the_conclusion():
 
 
 async def test_endpoint_returns_suspicion_and_keeps_null_honest(build_app, monkeypatch):
-    """端点面两档都要量：带值得回来；没带必须回 `null` 而⛔ 不是 'normal'。
-    （Java 侧 `CommentAiService` 直接拿这个字段写库 ⇒ 这一格是那条 UPDATE 的上游。）"""
+    """端点两种情况都要覆盖：模型给了值要原样返回；没给值必须返回 null，不能回 'normal'。
+    Java 侧 `CommentAiService` 直接拿这个字段写库，所以这里是那条 UPDATE 的上游。"""
     app = build_app()
     install_llm(monkeypatch, pieces=(json_text({**GOOD, 'suspicion': 'ad'}),))
     _, _, data = await post_analysis(app, token='pytest-internal-token', payload=BODY)

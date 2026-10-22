@@ -1,9 +1,9 @@
-"""A4 购物助手 + 记忆接缝的判据（全部离线：`java` / `search` / `memory` 都是替身）。
+"""购物助手与偏好记忆接线的测试（全部离线：`java` / `search` / `memory` 都是替身）。
 
-覆盖卡上那八条里能离线判的部分：
-  ① 追问闭环（「买耳机」→ 追问预算 →「500 以内」→ 追问场景 → 出卡片）｜②「太贵了」只动 budget 且中位价下降｜
-  ③ 跨会话不追问预算（表里有 ⇒ 直接出卡片）｜④ 越权（member_id 只从 state 来）｜
-  ⑤ 清除后回到追问｜⑥ 画像超时 ⇒ 降级位（不抛、不 500）｜⑦ 画像值**不进 state**（哨兵在返回的 state 里 0 命中）｜
+保护的行为：
+  ① 追问闭环（「买耳机」→ 追问预算 →「500 以内」→ 追问场景 → 出卡片）｜②「太贵了」只调低 budget 且重荐结果中位价下降｜
+  ③ 已存偏好跨会话生效、不重复追问｜④ 越权防护（member_id 只从 state 取，不信用户话术）｜
+  ⑤ 会员清除画像后回到追问｜⑥ 画像读取超时 ⇒ 置降级位（不抛异常、不 500）｜⑦ 画像值不进 state（避免被 checkpoint 持久化）｜
   ⑧ `ask` 帧的 `collected`/`retryCount` 逐字回显。
 """
 
@@ -20,7 +20,7 @@ PRICES = (120.0, 280.0, 460.0, 980.0, 1500.0)
 
 
 class StubMemory:
-    """替身：回一份可配的偏好，并记下每次读写的入参（越权判据要看它收到了谁的 member_id）。"""
+    """替身：回一份可配置的偏好，并记下每次读写的入参（权限相关的用例要看它收到的是谁的 member_id）。"""
 
     def __init__(self, prefs=None, degraded=False):
         self.prefs = dict(prefs or {})
@@ -39,9 +39,9 @@ class StubMemory:
 
 
 class StubJava:
-    """订单路径不需要真数；商品详情替身给的是**卡片渲染字段**（价/图/名/副标题）。
-    🔴 这份字段现在有**两条**来源：向量索引的 `meta`（首选）与 portal 的 `/product/detail/{id}`（兜底）。
-    替身只模拟后者 ⇒ 「零回源」那条判据靠 `detail_calls` 为空来断（见下面 `StubSearchWithMeta`）。
+    """订单路径不需要真数；商品详情替身给的是卡片渲染字段（价/图/名/副标题）。
+    这些字段有两个来源：向量索引的 `meta`（首选）与 portal 的 `/product/detail/{id}`（兜底）。
+    替身只模拟后者 ⇒ 「零回源」的断言靠 `detail_calls` 为空来成立（见下面 `StubSearchWithMeta`）。
     """
 
     def __init__(self, detail_missing_for=()):
@@ -61,8 +61,8 @@ class StubJava:
         self.detail_calls.append(product_id)
         if product_id in self.detail_missing_for:
             return ReadResult("product_detail", ok=False, fallback=FallbackLevel.PARTIAL, detail="stub")
-        # 🔴 形状照抄真口：商品字段嵌在 `product` 下（本批栽过一次 —— 直接读 data["price"] 恒 None，
-        #    于是"按预算筛"静默失效）。替身必须复现真形状，否则这条判据测不到那个 bug。
+        # 形状照抄真实接口：商品字段嵌在 `product` 下（若直接读 data["price"] 会恒为 None，"按预算筛"静默失效）。
+        # 替身必须复现真实形状，才能测到这类问题。
         return ReadResult("product_detail", ok=True, data={"product": {
             "id": product_id, "name": f"商品{product_id}", "subTitle": f"副标题{product_id}",
             "price": PRICES[product_id - 100], "pic": f"pic{product_id}.jpg"}})
@@ -77,8 +77,8 @@ class StubSearch:
 
     async def search_texts(self, query, corpus="product", *, top_k=None, meta_fields=None):
         self.queries.append(query)
-        # 🔴 文本要**像真文档**：商品面现在有「词面重叠」闸（`recommend` 里的 `no-evidence`），
-        #    替身若回"商品100"这种与 query 零重叠的串，整条推荐都会被闸掉（本批第一版就是这么红的）。
+        # 文本要像真实文档：商品面有「词面重叠」闸（`recommend` 里的 `no-evidence`），
+        # 替身若返回与 query 零重叠的串（如"商品100"），整条推荐都会被闸掉。
         return [{"id": i, "score": 0.5, "text": f"{query} 商品{i}", "meta": {}} for i in self.ids]
 
 
@@ -91,9 +91,9 @@ async def _ask(graph, text, *, sink=None, member_id=12, **extra):
     return await graph.ainvoke(payload, config={"configurable": {"sink": sink if sink is not None else {}}})
 
 
-# ---------- 词面重叠闸（批80-7） ----------
-# 2026-10-01 A4 活体现证：库里**没有耳机**时，kNN 仍回 5 条 ⇒ 旧逻辑照端一张卡，
-# 里面是**耐克运动鞋 + 海澜之家 T 恤**（与那条 query 词面零重叠）。⇒ 与 FA3 洞察同一把尺：不编。
+# ---------- 词面重叠闸 ----------
+# 真实场景：库里没有匹配商品时，kNN 仍会返回 5 条结果，旧逻辑会照样端出一张卡，
+# 里面是与那条 query 词面零重叠的无关商品。因此推荐前加词面重叠校验，与洞察面同一条规则：无依据不编造。
 
 
 class StubSearchNoOverlap:
@@ -113,13 +113,13 @@ async def test_zero_overlap_candidates_are_not_recommended():
 
 
 async def test_overlapping_candidates_are_kept():
-    """✅ 阳性对照：文档里有 query 的字面词 ⇒ 照常召回（证明上面那条闸的是「离题」，不是「召回」本身）。"""
+    """反向对照：文档里有 query 的字面词 ⇒ 照常召回，证明上面那条闸拦的是「离题」，不是「召回」本身。"""
     got = await sg.recommend(StubSearchNoOverlap(("蓝牙耳机 通勤款",)), {"budget": 500, "category": "耳机"})
     assert got["hit"] is True and len(got["items"]) == 1
 
 
 async def test_graph_answers_not_found_instead_of_showing_an_unrelated_card():
-    """图这一层：零重叠 ⇒ 回复计划是**固定话术**（零生成），⛔ 不是一张装着鞋/T 恤的卡。"""
+    """图这一层：零重叠 ⇒ 回复计划是固定话术（零生成），不许输出一张装着无关商品的卡片。"""
     graph = _graph(StubMemory(), StubSearchNoOverlap())
     sink: dict = {}
     out = await _ask(graph, "帮我推荐一副 500 元以内的蓝牙耳机，通勤用", sink=sink)
@@ -143,14 +143,14 @@ def test_extract_merges_without_clobbering():
 
 
 def test_extract_does_not_treat_a_bare_number_as_budget():
-    """🔴 批116：后缀可选（且整段可选）的旧正则把「iPhone 15」「2024 年」里的裸数字也抽成预算
-    ⇒ 追问闭环会拿它当预算去筛价（把用户随口提到的型号/年份当成钱数）。"""
+    """旧正则把金额后缀做成可选，「iPhone 15」「2024 年」里的裸数字也会被抽成预算 ⇒
+    追问闭环会拿用户随口提到的型号/年份当钱数去筛价，现在必须不再命中。"""
     assert "budget" not in sg.extract("iPhone 15 怎么样")
     assert "budget" not in sg.extract("2024 年出的新款")
 
 
 def test_extract_still_reads_money_marked_budgets():
-    """阳性对照：两条备选（钱字在前 / 钱后缀在后）都必须照抽 —— ⛔ 不是把预算识别一起关掉。"""
+    """反向对照：两条备选写法（钱字在前 / 钱后缀在后）都必须照抽 —— 不能把预算识别一起关掉。"""
     assert sg.extract("预算 500")["budget"] == 500
     assert sg.extract("预算是 800 的耳机")["budget"] == 800
     assert sg.extract("300 以内")["budget"] == 300
@@ -159,7 +159,7 @@ def test_extract_still_reads_money_marked_budgets():
 
 def test_cheaper_only_touches_budget_and_lands_below_previous_median():
     out = sg.cheaper({"budget": 1000, "scene": "通勤", "category": "耳机"}, [120.0, 280.0, 460.0])
-    assert out["scene"] == "通勤" and out["category"] == "耳机"          # ②：只动 budget
+    assert out["scene"] == "通勤" and out["category"] == "耳机"          # 只动 budget
     assert out["budget"] < 280.0                                        # 严格低于上一轮中位
 
 
@@ -216,7 +216,7 @@ async def test_too_expensive_lowers_budget_and_the_recommendation_median():
                        ask_retry=before["ask_retry"], last_prices=before["last_prices"])
     after_prices = [it["price"] for it in sink["frames"][0]["items"]]
     assert after["grounding"]["source"] == "shop"
-    # ②：只更新 budget（scene/category 原样写回），且重荐结果的中位价确实降了
+    # 只更新 budget（scene/category 原样写回），且重荐结果的中位价确实降了
     assert memory.saves[-1][1]["scene"] == "通勤" and memory.saves[-1][1]["category"] == "耳机"
     assert memory.saves[-1][1]["budget"] < 1000
     if after_prices:
@@ -295,7 +295,7 @@ async def test_preference_values_never_land_in_state():
     out = await _ask(graph, "买耳机")
     dumped = repr(out)
     assert SENTINEL not in dumped, "画像值进了 state ⇒ 会被 checkpointer 落盘（§3.4 红线）"
-    # 阳性对照：哨兵确实**存在**（在上面的替身里），否则这条断言可能是假绿
+    # 反向确认：哨兵确实存在（在上面的替身里），否则这条断言可能只是空转
     assert memory.prefs["scene"] == SENTINEL
 
 
@@ -323,10 +323,10 @@ def test_max_ask_retry_is_five():
 
 
 async def test_sentinel_never_lands_in_the_sqlite_checkpoint(tmp_path):
-    """判据⑦ 的**落盘那一半**：真开一个 SQLite checkpointer，跑两轮带画像的会话，
-    然后直接在**库文件的字节里**找那个哨兵串 —— 0 命中。
+    """画像值不会被持久化：真开一个 SQLite checkpointer，跑两轮带画像的会话，
+    然后直接在库文件的字节里找那个哨兵串 —— 应当 0 命中。
 
-    🔴 阳性对照不能省：同一次还要断言库文件里**确实有别的会话状态**（否则"0 命中"可能只是因为库是空的）。
+    同一次还要断言库文件里确实存有别的会话状态，否则"0 命中"可能只是因为库是空的。
     """
     from app.checkpoint import open_checkpoint
 
@@ -386,8 +386,8 @@ class StubSearchWithMeta:
 
 
 async def test_degraded_profile_read_never_overwrites_the_stored_profile():
-    """🔴 批85 现证的缺陷：读降级 ⇒ `stored` 空 ⇒ 那一写会把画像**截断**成"这句抽到的键"。
-    守卫 = 读降级时**根本不写**（`saves` 必须为空）。阳性对照在下一个用例里。"""
+    """要防的缺陷：画像读取降级时 stored 为空，若照常写回会把画像截断成"这句抽到的键"。
+    守卫 = 读降级时根本不写（`saves` 必须为空）；读正常时仍写回的对照用例在下面一个。"""
     mem = StubMemory(degraded=True)
     graph = _graph(memory=mem)
     await _ask(graph, "我要买手机，通勤用", member_id=12)
@@ -395,7 +395,7 @@ async def test_degraded_profile_read_never_overwrites_the_stored_profile():
 
 
 async def test_healthy_profile_read_still_writes_back():
-    """阳性对照：读正常时该写还是写（⛔ 没把功能一起关掉）。"""
+    """反向对照：读正常时该写还是写（不能把功能一起关掉）。"""
     mem = StubMemory()
     graph = _graph(memory=mem)
     await _ask(graph, "我要买手机，通勤用", member_id=12)
@@ -403,11 +403,11 @@ async def test_healthy_profile_read_still_writes_back():
 
 
 async def test_card_items_uses_index_meta_and_never_calls_the_portal():
-    """🔴 主判据：渲染字段随索引带回 ⇒ **一次都不回源**（`detail_calls` 为空是硬读数）。"""
+    """核心断言：渲染字段随索引带回时，一次都不回源（`detail_calls` 为空是硬读数）。"""
     java = StubJava()
     hits = await StubSearchWithMeta().search_texts("耳机", "product")
     items = await sg.card_items(java, hits, {"budget": 500})
-    assert java.detail_calls == []                                    # ⛔ 零回源
+    assert java.detail_calls == []                                    # 零回源
     assert [it["price"] for it in items] == [120.0, 280.0, 460.0]     # 980 被预算筛掉
     assert items[0]["name"] == "商品100" and items[0]["subTitle"] == "副标题100"
     assert items[0]["pic"] == "pic100.jpg" and items[0]["grounded"] is True
@@ -423,7 +423,7 @@ async def test_card_items_from_index_meta_alone_still_filters_by_budget():
 
 
 async def test_card_items_falls_back_to_the_portal_when_index_lacks_the_fields():
-    """阳性对照：命中没带 `meta`（存量文档 / 别的语料面）⇒ 老路照走，**回源那一次必须真发生**。"""
+    """反向对照：命中没带 `meta`（存量文档 / 别的语料面）⇒ 老路照走，回源那一次必须真发生。"""
     java = StubJava()
     items = await sg.card_items(java, [{"id": 100, "text": "商品100"}], {"budget": 500})
     assert java.detail_calls == [100]
@@ -431,7 +431,7 @@ async def test_card_items_falls_back_to_the_portal_when_index_lacks_the_fields()
 
 
 async def test_recommend_asks_for_the_card_fields_in_meta():
-    """口径：`recommend` 必须显式请求那四列 —— 漏了就静默退回"整页回源"（读数=回源次数变多）。"""
+    """`recommend` 必须显式请求那四列 —— 漏了就静默退回"整页回源"（表现为回源次数变多）。"""
     s = StubSearchWithMeta()
     out = await sg.recommend(s, {"budget": 500, "scene": "通勤", "category": "耳机"})
     assert out["hit"] is True

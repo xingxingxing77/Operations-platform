@@ -1,21 +1,19 @@
-"""批310：真模型下 `text2sql` 形状修复轮的**实测枪**（补批309 那个 🟡）——**带 CNY 总闸**。
+"""用真实模型测量 text2sql「形状修复轮」效果的探针脚本（带费用上限闸门）。
 
-批314·TB4 扩展：逐发留观测（`{maxTokens, finish, outcome, usage, costCny}`）+ 每 plan 成本 +
-**六栏汇总**（空正文率/形状成功率/截断率/重试成功率/平均成本/P95 成本）—— 四档预算对照用。
-预登记：`evals/text2sql_budget_PREREG.md`（跑前落笔）；六栏定义与决策规则以那份为准。
+要回答的问题：本地形状校验失败后，会把"上次原输出 + 逐字段校验说明"回灌给模型再修一次。
+机制本身（回灌内容、最多补 1 发、畸形对象不发给 Java）已由离线测试证明，零花费；
+但「真实模型拿到校验说明之后到底会不会修」是模型的行为，用假 LLM 测不出来，只能真发请求。
+本脚本只补这一条离线测试证不了的事实。
 
-判据与门槛**跑之前**已落笔在 `evals/text2sql_repair_PREREG.md`，⛔ 跑完不改。
+逐发记录观测（`{maxTokens, finish, outcome, usage, costCny}`）、每 plan 成本，并汇总六个指标
+（空正文率/形状成功率/截断率/重试成功率/平均成本/P95 成本），用于不同预算档位的对比；
+指标定义见 `evals/text2sql_budget_PREREG.md`，通过标准见 `evals/text2sql_repair_PREREG.md`
+（两份都在跑之前写好，跑完不改）。
 
-🔴 本枪与离线判据的分工（⛔ 别拿它替代那 7 条）：
-- 离线（批309，零花费）：证明**机制** —— 回灌的是"上次原输出 + 逐字段校验文案"、上限恰恰 1 发、
-  畸形对象一个都没发给 Java。
-- 本枪（真模型，花钱）：只补一条**离线证不了**的 —— **真模型拿到那句校验文案之后，到底会不会修**。
-  这是模型的性质，用假 LLM 怎么测都测不出来。
-
-两臂（见 PREREG）：
-- 臂 A：10 条问法走**未改**的真 `plan()` ⇒ 自然首发畸形率（背景读数）。
-- 臂 B：5 种现实畸形形态 × N 次 ⇒ **修复率**（本枪结论）。子类只替换**第一发**的输出，
-  其后每一发与回灌消息的装配**全走真代码**。
+两臂设计：
+- 臂 A：10 条问法走未修改的真 `plan()`，测量首发畸形率（背景数据）。
+- 臂 B：多种现实中常见的畸形形态各试 N 次，测量修复率（本脚本的主要结论）。
+  子类只替换第一发的输出，其后每一发与回灌消息的装配全走真代码。
 
 用法（缺省 dry-run，零请求）：
     python jobs/text2sql_repair_probe.py                 # 只报计划与预估
@@ -48,8 +46,8 @@ from app.text2sql import (                                              # noqa: 
 PRICE_IN_PER_1M = 0.7
 PRICE_OUT_PER_1M = 2.1
 
-#: 臂 A 的问法：前 2 条 = `evals/nightly_structured.json` 的真 case（原文），后 8 条**本枪自拟**
-#: （同域、商品/评价统计类；⛔ 不冒充既有语料，PREREG 已声明）。
+#: 臂 A 的问法：前 2 条取自 `evals/nightly_structured.json` 的真实用例（原文），
+#: 后 8 条为本脚本自拟（同为商品/评价统计类问法，不冒充既有语料，已在 PREREG 中声明）。
 QUESTIONS: tuple[str, ...] = (
     "帮我查一下上架商品里价格最高的 5 件商品的名字和价格",
     "看看每个商品的好评和差评各有多少条",
@@ -63,10 +61,11 @@ QUESTIONS: tuple[str, ...] = (
     "差评数比好评数还多的商品",
 )
 
-#: 臂 B 的畸形形态（模型真实会犯的滑手；`why` 进报告，便于读者判"这条像不像真的"）。
-#: 🔴 **S1~S5 = 第一轮（批310）那五种，原样保留以求可比**；S6~S11 是第二轮（RAG3）新加的 6 种。
-#: ⛔ 选型纪律：**每一条都必须真的过不了本地形状校验**（探针里有断言），⛔ 不选"本地能过、只有 Java 闸门会拒"
-#: 的形状（如 `columns` 里混不存在的列）—— 那不是形状错，修复轮不该管它。
+#: 臂 B 的畸形形态（模型真实会犯的错；`why` 字段进报告，便于读者判断"这条像不像真的"）。
+#: S1~S5 是第一轮用的五种，原样保留以求前后对比可比；S6~S11 是第二轮新增的 6 种。
+#: 选形约束：每一条都必须真的过不了本地形状校验（脚本里有断言验证这一点）；
+#: 不选"本地能过、只有 Java 侧闸门会拒"的形状（如 `columns` 里混不存在的列）——
+#: 那不是形状错误，修复轮不管它。
 BROKEN_SHAPES: tuple[tuple[str, str, str], ...] = (
     ("S1", '{"view":"v_ai_product_overview"}', "缺 columns（只给了 view）"),
     ("S2", '{"view":"v_ai_product_overview","columns":["product_id"],"limit":0}', "limit 越下界"),
@@ -94,15 +93,16 @@ BROKEN_SHAPES: tuple[tuple[str, str, str], ...] = (
     ("S11", "我建议查商品概览视图，取 product_id 这一列，限制 5 条。", "整段输出是散文，一个 JSON 都没有"),
 )
 
-#: 臂 B 用哪条问法（要能稳定引出合规对象，才看得到"修回来的那一发"好不好）
+#: 臂 B 统一使用的问法（要能稳定引出合规对象，才看得到"修回来的那一发"的效果）
 ARM_B_QUESTION = "卖得最好的 5 个商品是什么"
 
 
 class _CountingPlanner(Text2SqlPlanner):
-    """臂 A 用：只数 `_generate` 发了几发（真代码，一字不改）+ **逐发留一份观测**（TB4 六栏的原料）。
+    """臂 A 用：统计 `_generate` 实际发了几发（真代码，一字不改），并逐发记录观测数据。
 
-    观测行只记**真发出的**（臂 B 那条被替换的首发不算发）：`maxTokens` 是这一发实际带的预算
-    （A 类截断重发时会被 TB3 翻倍）⇒ 由它才能看出"发到第几发时预算已经加过"。
+    观测行只记真发出的请求（臂 B 那条被本地替换的首发不算发出）：
+    `maxTokens` 是这一发实际带的预算（截断重发时会被翻倍），由它才能看出
+    "发到第几发时预算已经加过"。
     """
 
     def __init__(self, *args, **kwargs) -> None:
@@ -116,7 +116,7 @@ class _CountingPlanner(Text2SqlPlanner):
         ct = usage.get("completion_tokens")
         self.sends.append({
             "maxTokens": budget,
-            "finish": getattr(self._llm, "last_finish_reason", None),   # TB3 的观测位
+            "finish": getattr(self._llm, "last_finish_reason", None),   # 记录结束原因，供截断率统计
             "outcome": outcome,
             "promptTokens": pt,
             "completionTokens": ct,
@@ -137,14 +137,14 @@ class _CountingPlanner(Text2SqlPlanner):
 
 
 class _FirstShotBroken(_CountingPlanner):
-    """臂 B 用：**只**把第一发换成给定的畸形串；其后每一发走真 `_generate`（真模型）。
+    """臂 B 用：只把第一发换成给定的畸形串，其后每一发走真 `_generate`（真模型）。
 
-    🔴 这是本枪能做到的最强形状：回灌的消息由**真 `plan()`** 装配（不是本文件重写一遍），
-    ⇒ 被测物 = 真回灌装配 + 真模型回应；唯一被替换的是"模拟的首发失败"本身。
+    这样回灌的消息由真 `plan()` 装配（而不是本文件重写一遍装配逻辑），
+    被测对象 = 真回灌装配 + 真模型回应，唯一被替换的是"模拟的首发失败"本身。
 
-    ⚠️ TB4 修正（工装缺陷，现成教训）：其后每一发必须走 **`_CountingPlanner._generate`**（带观测的父类），
-    ⛔ 不能直穿 `Text2SqlPlanner._generate` —— 首跑就是直穿，臂 B 的真发全没进 `sends`，
-    六栏的分母只剩臂 A（11 vs 实发 35）⇒ 那一枪作废重跑。
+    注意：其后每一发必须走带观测的父类 `_CountingPlanner._generate`，
+    不能直接调用 `Text2SqlPlanner._generate` —— 否则臂 B 的真实请求不会记进 `sends`，
+    汇总指标的分母只剩臂 A，结果失真。
     """
 
     def __init__(self, *args, broken: str, **kwargs) -> None:
@@ -152,7 +152,7 @@ class _FirstShotBroken(_CountingPlanner):
         self._broken = broken
 
     async def _generate(self, messages: list[dict], *, max_tokens: int | None = None) -> str:
-        if self.generates == 0:                     # 第一发：本地替换 ⇒ 数一发、⛔ 不记观测（没真发出去）
+        if self.generates == 0:                     # 第一发：本地替换，计数但不记观测（没有真发出去）
             self.generates += 1
             return self._broken
         return await _CountingPlanner._generate(self, messages, max_tokens=max_tokens)
@@ -165,11 +165,12 @@ def prompt_chars_est(question: str, *, repair_extra: bool) -> float:
 
 async def _guarded_plan(planner: Text2SqlPlanner, question: str, *, repair_extra: bool,
                         max_tokens: int) -> tuple[object | None, str, bool]:
-    """发前过闸 → 走 plan()。返回 `(对象|None, 停因, 是否闸停)`。
+    """发送前先过费用预算闸门，再走 plan()。返回 `(对象|None, 停止原因, 是否被闸门拦停)`。
 
-    ⚠️ 已知口径（本批⚪ 观察、⛔ 未改生产码）：`_generate` 用 `except Exception` 把 `_collect` 里的
-    一切收敛成 `PlannerUnavailable` ⇒ 钱闸在**生产代码内部**触发时会被读成"模型不可用"。
-    本枪靠**发前 `allow_next()`** 拿真停因；下面那半只是兜住"万一先被记账闸拦下"。
+    已知行为（本脚本不改生产代码）：`_generate` 用 `except Exception` 把内部收集的一切异常
+    收敛成 `PlannerUnavailable`，所以费用闸门在生产代码内部触发时会被读成"模型不可用"。
+    本脚本靠发送前调用 `allow_next()` 拿到真实的停止原因；下面捕获 `BudgetExceeded`
+    的那一支只是兜住"先被记账闸门拦下"的情况。
     """
     ok, reason = LEDGER.allow_next(prompt_chars_est(question, repair_extra=repair_extra),
                                    max_tokens)
@@ -198,7 +199,7 @@ async def run(*, go: bool, max_cny: float, max_calls: int, max_tokens: int, tria
         return 0
 
     settings = load_settings()
-    llm = LlmStream(settings, max_retries=0)         # 快失败那一枚（与旁路生成件同形）
+    llm = LlmStream(settings, max_retries=0)         # 快失败配置（重试在脚本层控制）
     LEDGER.configure(max_cny=max_cny, max_calls_run=max_calls,
                      price_cny_per_1m_prompt=PRICE_IN_PER_1M,
                      price_cny_per_1m_completion=PRICE_OUT_PER_1M)
@@ -209,7 +210,7 @@ async def run(*, go: bool, max_cny: float, max_calls: int, max_tokens: int, tria
         spent_before = LEDGER.spent_cny
         try:
             obj, stop, gated = await _guarded_plan(planner, q, repair_extra=False, max_tokens=max_tokens)
-        except Exception as e:                                          # noqa: BLE001 单发失败不带停整批
+        except Exception as e:                                          # noqa: BLE001 单次失败不停整批
             arm_a.append({"question": q, "error": f"{type(e).__name__}: {e}", "generates": planner.generates,
                           "sends": planner.sends, "costCny": round(LEDGER.spent_cny - spent_before, 6)})
             print(f"  [A] {q[:16]:<16} 环境失败 {type(e).__name__}")
@@ -228,7 +229,7 @@ async def run(*, go: bool, max_cny: float, max_calls: int, max_tokens: int, tria
 
     arm_b: list[dict] = []
     for shape_id, broken, why in BROKEN_SHAPES:
-        # 先本地算出**真**校验文案（回灌用的就是它），顺带证明这条串确实不合规
+        # 先在本地算出真实的校验文案（回灌给模型的就是它），顺带证明这条串确实不合规
         try:
             parse_query_object(broken)
             raise AssertionError(f"{shape_id} 竟然通过了本地校验 —— 夹具坏了，本枪作废")
@@ -265,16 +266,15 @@ async def run(*, go: bool, max_cny: float, max_calls: int, max_tokens: int, tria
     repaired = sum(1 for r in scored if r.get("repaired"))
     rate = round(repaired / max(1, len(scored)), 4)
     a_scored = [r for r in arm_a if "error" not in r and "gateStopped" not in r]
-    # 🔴 首发畸形看 `generates > 1`（= 修复轮真跑过），⛔ **不是**看 `shapeOk` —— 后者答的是
-    #    "**最终**是否合规"，修复成功之后它恒 True。第一版就按 shapeOk 数，把 10 条里那条
-    #    真畸形数成了 0（本枪首刷现证并把这一格更正）。
+    # 首发畸形看 `generates > 1`（说明修复轮真的跑过），不能看 `shapeOk` ——
+    # 后者回答的是"最终是否合规"，修复成功之后它恒为 True；按 shapeOk 数会把畸形数成 0。
     a_bad = sum(1 for r in a_scored if int(r.get("generates") or 0) > 1)
 
-    # —— TB4 六栏（定义逐字照 evals/text2sql_budget_PREREG.md，跑前已落笔）——
+    # —— 六栏汇总（定义见 evals/text2sql_budget_PREREG.md，跑前写好）——
     all_rows = [*arm_a, *arm_b]
     scorable = [r for r in all_rows if "error" not in r and "gateStopped" not in r]
-    # 🔴 发级指标的分母 = **全部真发**（含失败 plan 的发）—— 只算"计分 plan 的发"会悄悄把
-    #    "把 plan 打死的空正文/截断"从分母删掉（幸存者偏差；本枪首刷现证过一版，见日志）。
+    # 发级指标的分母 = 全部真发出的请求（含最终失败的 plan 的发）——
+    # 只统计"计分 plan 的发"会把被空正文/截断打死的 plan 从分母里悄悄删掉（幸存者偏差）。
     all_sends = [s for r in all_rows for s in r.get("sends", [])]
     finished = [s for s in all_sends if s["finish"] is not None]
     plans_ok = sum(1 for r in scorable if r.get("shapeOk") or r.get("repaired"))

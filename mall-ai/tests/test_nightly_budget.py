@@ -1,7 +1,7 @@
-"""链上第 11 行（B1）的离线判据：**¥ 死闸 + 发数闸 + 每两天一次**。
+"""夜间评测任务（jobs/nightly_eval.py）成本护栏的离线测试：金额上限、调用次数上限、每两天一次的运行间隔。
 
-口径：**先证明刹得住，再踩油门** —— 全部用假件（零请求、零容器、零真模型）。真模型那一步由规则文件里
-的闸值兜底，本文件只证「越线就停」这件事本身有牙。
+测试思路：先验证限制能生效，再验证放行条件。全部用模拟数据（零请求、零容器、不调用真实模型），
+只证明"超限即停"这件事本身有效；实际模型调用的成本由规则文件中的限额值兜底。
 """
 import datetime
 import json
@@ -14,7 +14,7 @@ from jobs.nightly_eval import (RC_BUDGET, due_to_run, estimate_run_cny, load_rul
 
 @pytest.fixture(autouse=True)
 def _clean_ledger():
-    """账本是模块级单例（D43 单进程口径）⇒ 每个判据前后都要复位，⛔ 别把闸带进别的用例。"""
+    """账本是模块级单例、进程内全局共享 ⇒ 每个测试前后都要复位，避免限额状态泄漏到其他用例。"""
     LEDGER.reset()
     LEDGER.configure()
     yield
@@ -31,10 +31,10 @@ USAGE = {"prompt_tokens": 2000, "completion_tokens": 2000, "total_tokens": 4000}
 
 
 # --------------------------------------------------------------------------------------
-# 一、¥ 闸：记账那一刻越线就 raise（只 raise，⛔ 不 exit）
+# 一、金额上限：记账时超限即抛异常（只 raise，不退出进程）
 # --------------------------------------------------------------------------------------
 def test_cny_cap_raises_at_record_time():
-    _arm(max_cny=0.001)                              # 2000/2000 tokens 单发 ≈ CNY0.0056 > 0.001
+    _arm(max_cny=0.001)                              # 2000/2000 tokens 单次调用 ≈ 0.0056 元 > 0.001
     with pytest.raises(BudgetExceeded) as ei:
         LEDGER.record("chat", USAGE)
     assert ei.value.spent_cny > 0.001
@@ -46,35 +46,35 @@ def test_allow_next_projects_the_next_call_before_it_is_made():
     _arm(max_cny=0.001)
     ok, why = LEDGER.allow_next(prompt_chars=2000, max_tokens=2000)
     assert ok is False and "投影" in why
-    assert LEDGER.total_calls() == 0                # 纯读：闸不放行也**没有**产生任何调用
+    assert LEDGER.total_calls() == 0                # allow_next 是纯读操作：不放行也不会产生任何调用
 
 
 def test_zero_price_makes_the_money_gate_a_no_op():
-    """🔴 只给上限不配单价 ⇒ 金额恒 0 = 没闸（**假绿**）。这条钉住那个坑，防止有人把单价删了还当闸在。"""
+    """只配金额上限、不配单价 ⇒ 花费恒按 0 计，等于没有金额限制。这条测试钉住这个坑：删掉单价不等于限制还在生效。"""
     _arm(max_cny=0.001, price_in=0.0, price_out=0.0)
     for _ in range(5):
-        LEDGER.record("chat", USAGE)                 # ⛔ 不抛：因为折算出来永远是 0
+        LEDGER.record("chat", USAGE)                 # 不抛异常：折算金额永远是 0
     assert LEDGER.spent_cny == 0.0
 
 
 # --------------------------------------------------------------------------------------
-# 二、发数闸：停在首 token 前 usage 不回填 ⇒ 只靠金额会漏计，所以发数独立设限
+# 二、调用次数上限：调用在收到首 token 前中断时 usage 不会回填，仅靠金额统计会漏计，所以次数要独立限制
 # --------------------------------------------------------------------------------------
 def test_call_cap_stops_even_when_usage_never_comes_back():
-    _arm(max_cny=0.0, max_calls_run=2)               # 关金额、只留发数
-    LEDGER.record("chat", None)                      # 停在首 token 前（usage 不回填）
+    _arm(max_cny=0.0, max_calls_run=2)               # 关闭金额限制，只留调用次数限制
+    LEDGER.record("chat", None)                      # 调用在收到首 token 前中断（usage 未回填）
     LEDGER.record("chat", None)
     ok, why = LEDGER.allow_next(10, 10)
     assert ok is False and "发数" in why
-    assert LEDGER.total_calls() == 2                 # **算两发**，哪怕 spent 还是 0
-    assert LEDGER.spent_cny == 0.0                   # 🔴 账上 0 ≠ 没花钱
+    assert LEDGER.total_calls() == 2                 # 已中断的调用也计入次数，哪怕 spent 仍是 0
+    assert LEDGER.spent_cny == 0.0                   # 账面上是 0，不代表没有发生过调用
 
 
 # --------------------------------------------------------------------------------------
-# 三、假件跑一次：越线即停，且**后续不再发**（这就是「假件跑一次超闸即停」）
+# 三、模拟跑一次完整流程：超限即停，之后的调用不再发出
 # --------------------------------------------------------------------------------------
 def test_fake_run_stops_at_the_crossing_and_issues_nothing_after():
-    _arm(max_cny=0.02, max_calls_run=1000)           # 单发 ≈ 0.0056 ⇒ 第 4 发**发前估**就把它挡下
+    _arm(max_cny=0.02, max_calls_run=1000)           # 单次调用 ≈ 0.0056 元 ⇒ 第 4 次在发前估算时被挡下
     calls, stopped = 0, ""
     try:
         for _ in range(100):
@@ -88,11 +88,11 @@ def test_fake_run_stops_at_the_crossing_and_issues_nothing_after():
         stopped = exc.reason
     assert calls == 3, f"应在第 4 发被发前估挡下（前三发已花 0.0168），实发 {calls}"
     assert stopped and "投影" in stopped
-    assert calls < 100                               # ⛔ 100 次循环没有被跑满 = 真刹住了
+    assert calls < 100                               # 循环没有跑满 100 次 = 限制确实起了作用
 
 
 def test_positive_control_gate_off_by_default_never_raises():
-    """阳性对照：闸没配（默认 0）时，同样的超大量调用**不抛** ⇒ 上面那些 raise 确实是闸给的，不是记账本身会炸。"""
+    """对照用例：限额未配置（默认 0 = 不限制）时，同样大量的调用不抛异常 ⇒ 前面的 raise 确实来自限额判断，而不是记账本身会出错。"""
     LEDGER.configure()
     for _ in range(10):
         LEDGER.record("chat", USAGE)
@@ -117,19 +117,19 @@ def test_due_to_run_is_true_after_two_days():
 
 
 def test_due_to_run_fails_open_on_missing_or_bad_record():
-    assert due_to_run(None, 48)[0] is True                      # 无记录 ⇒ 放行
-    assert due_to_run("不是时间", 48)[0] is True                 # 坏记录 ⇒ 放行（⛔ 不永久卡死）
+    assert due_to_run(None, 48)[0] is True                      # 没有记录 ⇒ 放行
+    assert due_to_run("不是时间", 48)[0] is True                 # 记录损坏也放行，避免任务被永久卡住
 
 
 # --------------------------------------------------------------------------------------
-# 五、发前估 与 规则文件
+# 五、调用前的成本估算 与 规则文件
 # --------------------------------------------------------------------------------------
 def test_estimate_counts_two_calls_per_smoke_case_and_one_per_structured_case():
     smoke = [type("C", (), {"prompt": "x" * 100})()]
     structured = [type("C", (), {"prompt": "y" * 100})()]
     est = estimate_run_cny(smoke, structured, answer_max_tokens=2000, judge_max_tokens=2000,
                            estimate=lambda chars, mt: (chars + mt) / 1_000_000)
-    # 自然语言段两条调用（700+2000 与 700+2000） + 结构化段一条（700+2000）
+    # 自然语言用例每次两条调用（提问 + 评审），结构化用例每次一条
     assert est == pytest.approx((2700 + 2700 + 2700) / 1_000_000)
 
 
@@ -138,11 +138,11 @@ def test_load_rules_reads_a_file_and_defaults_missing_keys(tmp_path):
     f.write_text(json.dumps({"every_hours": 24, "max_cny_per_run": 1.5}), encoding="utf-8")
     rules = load_rules(str(f))
     assert rules.every_hours == 24 and rules.max_cny_per_run == 1.5
-    assert rules.max_calls_per_run == 40             # 缺键走缺省
+    assert rules.max_calls_per_run == 40             # 缺失的键取默认值
 
 
 def test_repo_rules_file_parses_and_sets_48h(tmp_path):
-    """仓里那份规则文件必须能读、且「每两天一次」就写在这里（⛔ 别在别处再写一份数字）。"""
+    """仓库里的 nightly_rules.json 必须可解析，且"每两天一次"等限额只写在这份文件里（不要在代码或其他文件重复配置）。"""
     rules = load_rules("nightly_rules.json")
     assert rules.every_hours == 48
     assert rules.max_cny_per_run > 0 and rules.max_calls_per_run > 0

@@ -1,14 +1,13 @@
 # -*- coding: utf-8 -*-
-"""MO-M7m（7f-E 甲）判据：调查员话术必须渲染「工具名 + 参数清单」。
+"""调查员话术测试：话术必须渲染「工具名 + 参数清单」。
 
-缺口（7f-E，MO-M7k 首次定位）：`ops_investigators._build_messages` 只渲染工具**名**
-（该文件 `limit` 出现 0 次），而 `ops_tools._validate_params` 要求**键集精确相等**
-⇒ 9 只工具里 7 只要模型从未被告知的参数 ⇒ 真模型 6/6 工具调用被拒 ⇒ 诊断零证据
-⇒ `recommended_action=null` ⇒ 无计划可起草 ⇒ 端到端到不了 `RESOLVED`。
+防的缺口：`ops_investigators._build_messages` 曾只渲染工具名，而 `ops_tools._validate_params`
+要求参数键集精确相等——白名单里的工具大多需要模型从未被告知的参数（如 `limit`），
+真实模型的工具调用因此全部被拒，诊断拿不到证据，最终没有计划可起草，端到端走不到 `RESOLVED`。
 
-本文件两格：
-① 逐域逐工具断言话术里那条工具行列出了该工具的**全部**参数名；
-② 话术给出的键集必须**恰**是校验器接受的键集（给齐不判非法 / 少一键即判非法）——防话术与校验器两处漂。
+本文件两个断言面：
+① 逐域逐工具检查话术里那条工具行列出了该工具的全部参数名；
+② 话术给出的键集必须恰好是校验器接受的键集（给齐不判非法 / 少一键即判非法）——防话术与校验器两处漂移。
 """
 
 from __future__ import annotations
@@ -40,7 +39,7 @@ def _user_text(domain: str, tools) -> str:
 
 
 def _catalog(text: str) -> dict[str, str]:
-    """抽出话术里 `- <工具名>  params: …` 的逐行映射（工具名 → 参数串）。"""
+    """从话术里抽出 `- <工具名>  params: …` 的逐行映射（工具名 → 参数串）。"""
     out: dict[str, str] = {}
     for raw in text.splitlines():
         m = _PARAM_LINE.match(raw.strip())
@@ -51,7 +50,7 @@ def _catalog(text: str) -> dict[str, str]:
 
 @pytest.mark.parametrize("domain", ["A", "B", "C", "D", "E"])
 def test_investigator_catalog_lists_every_tool_with_all_its_params(domain):
-    """① 白名单每一工具都有一行、且列出它的**全部**参数名（7f-E：此前只列名、参数全缺）。"""
+    """白名单里每个工具都在话术中占一行，且列出它的全部参数名（此前只列名、参数缺失）。"""
     tools = ops_tools.build_domain_tools(domain)          # 无依赖：装配即得白名单工具集
     assert tools, f"域 {domain} 应有白名单工具（阳性对照，防空集恒真）"
     catalog = _catalog(_user_text(domain, tools))
@@ -62,7 +61,7 @@ def test_investigator_catalog_lists_every_tool_with_all_its_params(domain):
 
 
 def test_rendered_params_match_validator_key_set():
-    """② 话术键集 == 校验器接受键集：给齐 ⇒ 非 invalid-params；少一键 ⇒ invalid-params 必现。"""
+    """话术键集与校验器接受键集一致：给齐不判 invalid-params；少一键必现 invalid-params。"""
     for domain in ("A", "B", "C", "D", "E"):
         for name, call in ops_tools.build_domain_tools(domain).items():
             params = ops_tools.tool_param_names(name)

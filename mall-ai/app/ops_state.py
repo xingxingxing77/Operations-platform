@@ -1,16 +1,18 @@
 # -*- coding: utf-8 -*-
-"""MallOps 诊断图的状态与输出契约层（卡 M5 · ops_state）。
+"""MallOps 诊断图的状态与输出契约层。
 
-内容 = 05 §2 的 `OpsDiagnosisState` + 05 §5 结构化输出全家族（Pydantic `extra='forbid'`）+ 三层确定性校验：
-- **证据闸**（05 §6）：证据 id 必须存在、属于本 incident、且在 Agent 可见域内 —— 任一不过即拒；
-- **分派校验**（05 §3）：TaskPlan 域 ∈ 注册集、`tool_hints ⊆ 域白名单`；违规或四类结构故障 ⇒ 降级默认三分派；
-- **补查校验**（v1.4）：`FollowupRequest` 结构上放不下工具（⛔ 无工具扩张），域/缺口清单再校验。
+内容 = `OpsDiagnosisState` 状态定义 + 结构化输出模型（Pydantic，全部 `extra='forbid'`）+ 三层确定性校验：
+- 证据闸：证据 id 必须存在、属于本 incident、且在当前 Agent 的可见域内 —— 任一不满足即拒绝；
+- 分派校验：TaskPlan 的域必须属于注册集、`tool_hints` 必须是域白名单的子集；
+  违规或发生四类结构性故障时，降级为默认三分派；
+- 补查校验：`FollowupRequest` 在结构上不含工具字段（不允许借补查扩张工具面），域与缺口清单另行校验。
 
-🔴 归属归位（卡白名单无独立"模型/校验"文件）：§5 模型与三组校验放本模块——它们是"State 承载的词汇表"本身
-（05 §2 的 state 列里就列着 InvestigationResult/HypothesisVerdict 等）。真注册表（域→工具白名单）在 MO-M5b 的
-`tools/ops_tools.py`，本层一律**注入** `allowed_tools` 映射，⛔ 不内置第二份清单。
+模型与校验放在本模块，是因为它们属于"State 承载的词汇表"本身（State 字段里就列着
+InvestigationResult/HypothesisVerdict 等）。真正的注册表（域 → 工具白名单）在 `tools/ops_tools.py`，
+本层一律通过参数注入 `allowed_tools` 映射，不内置第二份清单。
 
-域码 = 五域字母（A 订单/B 支付/C 库存/D 售后/E 消息），与检测器 `ops_rules` 及 `actions.yaml` 同一套码。
+域码 = 五个大写字母（A 订单 / B 支付 / C 库存 / D 售后 / E 消息），
+与检测器 `ops_rules` 及 `actions.yaml` 使用同一套编码。
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from typing import Annotated, Literal, Mapping, TypedDict
 from pydantic import BaseModel, ConfigDict, Field
 
 # ---------------------------------------------------------------------------
-# 域与冻结清单
+# 域与固定清单
 # ---------------------------------------------------------------------------
 
 Domain = Literal["A", "B", "C", "D", "E"]
@@ -35,23 +37,23 @@ DOMAIN_MESSAGE = "E"
 
 ALL_DOMAINS: tuple[str, ...] = ("A", "B", "C", "D", "E")
 
-#: 默认分派 = v1.4 判据的"默认三分派"（订单/支付/消息链路）；v1.17 五域是正常 planner 路径的能力口径。
+#: 默认分派覆盖订单/支付/消息三条链路；五域完整分派由 planner 在正常路径上给出。
 DEFAULT_DISPATCH_DOMAINS: tuple[str, ...] = (DOMAIN_ORDER, DOMAIN_PAYMENT, DOMAIN_MESSAGE)
 
-#: 四类结构故障：Coordinator 超时 / TaskPlan 解析失败 / 重复 task_id / 空任务列表（v1.4 判据逐枪）。
+#: 四类结构性故障：Coordinator 超时 / TaskPlan 解析失败 / 重复 task_id / 空任务列表。
 DEGRADE_REASONS: tuple[str, ...] = ("timeout", "parse_failed", "duplicate_task_id", "empty_tasks")
 
-#: 场景 A 的 H1–H5 归属（05 §4 逐格冻结：H1/H2 消息链路、H3/H5 订单、H4 支付）。
+#: 场景 A 的 H1–H5 归属：H1/H2 消息链路、H3/H5 订单、H4 支付。
 SCENARIO_A_HYPOTHESES: dict[str, str] = {
     "H1": DOMAIN_MESSAGE, "H2": DOMAIN_MESSAGE, "H3": DOMAIN_ORDER,
     "H4": DOMAIN_PAYMENT, "H5": DOMAIN_ORDER,
 }
 
-#: 场景 A 假设陈述（05 §4 :75-79 原文第 2 列 + 第 4 列「证据判据」；🔴 拍板件③ 7f-G(乙)，2026-10-19 用户授权过黄线）。
-#: 分析话术此前只渲染 id→域映射，模型拿不到「H4 = 金额不一致被拒更新」这类语义
-#: ⇒ 证据无从对应假设 ⇒ 五条全 unknown ⇒ recommended_action=null ⇒ 草稿空（run 11 一手）。
-#: 二次迭代（MO-PD3 端到端复跑现证）：只给陈述不配判据 ⇒ H1 该支持而不支持（run 42：
-#: 模型把「通道 SUCCESS + 本地待付」读成了 H1 的「投递异常记录缺失」而非配对判据）⇒ 判据列一并进话术。
+#: 场景 A 各假设的陈述与对应证据说明（随提示词进入分析话术）。
+#: 为什么要带陈述：此前只给 id→域 映射，模型拿不到「H4 = 金额不一致被拒更新」这类语义，
+#: 证据就无从对应假设，五条全被判 unknown、recommended_action 为空，最后产不出草稿。
+#: 为什么要连证据说明一起给：端到端复跑发现，只给陈述时模型会把配对的证据读错对象
+#: （例如把「通道 SUCCESS + 本地待付」当成 H1 的「投递异常记录缺失」）。
 SCENARIO_A_HYPOTHESIS_STATEMENTS: dict[str, str] = {
     "H1": "支付宝回调未送达（通知丢失）。判据：通道查单 SUCCESS + 本地订单仍待支付且无任何支付痕迹 ⇒ 支持本假设",
     "H2": "回调到达但被验签/校验拒绝。判据：结构化日志/错误码（v1 证据弱，允许标 unknown）",
@@ -70,7 +72,8 @@ class FollowupViolation(RuntimeError):
 
 
 class BudgetExhausted(RuntimeError):
-    """模型调用被钱闸拒（预留失败/结算失败）：⛔ 该次调用不得发出；调查员与图上节点都必须**重抛**。"""
+    """模型调用被费用预算闸门拒绝（预留失败/结算失败）。被拒的这次调用不得发出；
+    调查员与图上各节点捕获后必须继续向上抛出，不允许静默降级。"""
 
     def __init__(self, code: str, reason: str) -> None:
         super().__init__(f"{code}: {reason}")
@@ -79,7 +82,7 @@ class BudgetExhausted(RuntimeError):
 
 
 # ---------------------------------------------------------------------------
-# 结构化输出（05 §5；extra='forbid' 照 text2sql 形制）
+# 结构化输出（Pydantic，extra='forbid'）
 # ---------------------------------------------------------------------------
 
 class TaskSpec(BaseModel):
@@ -94,21 +97,20 @@ class TaskSpec(BaseModel):
 
 
 class TaskPlan(BaseModel):
-    """Coordinator 的结构化分派产出（确定性代码校验后方可扇出）。"""
+    """Coordinator 的结构化分派产出（经确定性代码校验后方可扇出）。"""
 
     model_config = ConfigDict(extra="forbid")
 
     tasks: list[TaskSpec]
-    #: 🔴 `rationale` 只是展示/审计用的自由文本，**不是派单正确性的载荷** ⇒ 缺省允许为空串。
-    #: 一手缺陷（MO-M8-D4b 探针，2026-10-18）：`COORDINATOR_SYSTEM` 的输出契约只示范
-    #: `{"tasks":[...]}`、从不要求 `rationale`，而本字段原为**必需** ⇒ 真模型照提示词输出反而
-    #: 10/10 判 `parse_failed`、整单降级默认三分派（M8-D2/D3d 的「多 Agent」读数名不副实）。
-    #: 修法选**解析层容错**（⛔ 不改提示词语义）：本字段设默认值，缺了不拒、给了照留。
+    #: `rationale` 只是展示/审计用的自由文本，不是派单正确性的依据，缺省允许为空串。
+    #: 曾把它设为必填：而 `COORDINATOR_SYSTEM` 的输出契约只示范 `{"tasks":[...]}`、从不要求
+    #: `rationale`，真实模型照提示词输出反而每次都判 `parse_failed`、整单降级默认三分派。
+    #: 修法选在解析层容错（不改提示词语义）：本字段给默认值，缺了不拒、给了照留。
     rationale: str = ""
 
 
 class Finding(BaseModel):
-    """一条带证据的发现（evidence_ids 结构级 ≥1——无 id 的断言当场非法，05 §6 证据闸）。"""
+    """一条带证据的发现（evidence_ids 结构上至少 1 个 —— 没有 id 的断言无法通过校验，配合证据闸使用）。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -129,7 +131,7 @@ class InvestigationResult(BaseModel):
 
 
 class FollowupRequest(BaseModel):
-    """根因分析的补查请求——只许声明缺口类型，结构上放不下工具（⛔ 无工具扩张）。"""
+    """根因分析的补查请求——只允许声明缺口类型，结构上没有工具字段（不允许借补查扩张工具面）。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -140,7 +142,7 @@ class FollowupRequest(BaseModel):
 
 
 class HandoffMessage(BaseModel):
-    """Agent 间交接消息（落 messages + SSE；JSON 键 = `from`，04 §A3）。"""
+    """Agent 间交接消息（写入 messages 并推送 SSE；JSON 键名为 `from`）。"""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -180,7 +182,7 @@ class OpsDiagnosis(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# 证据闸（05 §6：存在 / 属本 incident / 在可见域内）
+# 证据闸：存在 / 属本 incident / 在可见域内
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -192,7 +194,7 @@ class EvidenceRef:
     domain: str
 
 
-#: 枚举字段的**大小写归一方向**（🔴 MO-Q7b：只改大小写、⛔ 不改词；归一后仍非法 ⇒ 照旧拒）
+#: 枚举字段的大小写归一方向（只调大小写、不改词；归一后仍不合法就照常拒绝）
 _ENUM_CASE: dict[tuple[type[BaseModel], str], str] = {
     (TaskSpec, "domain"): "upper",
     (InvestigationResult, "domain"): "upper",
@@ -202,7 +204,7 @@ _ENUM_CASE: dict[tuple[type[BaseModel], str], str] = {
 
 
 def _field_variants(model: type[BaseModel]) -> dict[str, str]:
-    """字段名的**写法变体**索引（去掉下划线后小写 ⇒ 真字段名）；一变体命中多字段 ⇒ 弃（⛔ 不猜）。"""
+    """字段名写法变体的索引（去掉下划线后小写 → 真实字段名）；一个变体命中多个字段时放弃该变体（不做猜测）。"""
     idx: dict[str, str] = {}
     dup: set[str] = set()
     for name in model.model_fields:
@@ -216,7 +218,7 @@ def _field_variants(model: type[BaseModel]) -> dict[str, str]:
 
 
 def _case_normalize(value, direction: str | None):
-    """只对字符串做大小写归一（⛔ 不改词、⛔ 不换词）。"""
+    """只对字符串做大小写归一（不改词、不换词）。"""
     if direction is None or not isinstance(value, str):
         return value
     return value.upper() if direction == "upper" else value.lower()
@@ -225,18 +227,19 @@ def _case_normalize(value, direction: str | None):
 def strip_extra_keys(payload: dict, model: type[BaseModel], *,
                      list_fields: Mapping[str, type[BaseModel]] | None = None,
                      keep: frozenset[str] = frozenset()) -> dict:
-    """**保守版归一（MO-Q7 的 (乙) → MO-Q7b 补齐余半）**：① 剥掉契约外的键；② 把**同一字段的写法变体**
-    认回来（键名去下划线后大小写无关：`taskId`→`task_id`、`supportingEvidenceIds`→`supporting_evidence_ids`）；
-    ③ 按 `_ENUM_CASE` 对枚举字段做**大小写**归一（`SUPPORTED`→`supported`、`l2`→`L2`）。
+    """对模型输出做保守归一：① 剥掉契约之外的键；② 认出同一字段的写法变体
+    （键名去掉下划线后大小写无关：`taskId`→`task_id`、`supportingEvidenceIds`→`supporting_evidence_ids`）；
+    ③ 按 `_ENUM_CASE` 对枚举字段做大小写归一（`SUPPORTED`→`supported`、`l2`→`L2`）。
 
-    🔴 为什么：真模型偶尔多带自造键（本仓模型全是 `extra="forbid"` ⇒ 整份被拒），也偶尔把键名写成驼峰、
-    枚举写成大小写变体 —— 后两者是**同一个字段的写法变体**，认回来即可保住"必需字段齐全"的输出。
-    ⛔ **边界（照旧 —— 离 Q7 明否的 (丙) 只差一步的那条线）**：不做**同义/语义映射**（`excluded` 这类非法枚举
-    归一后仍非法 ⇒ **仍拒**，⛔ 不把产品缺陷伪装成正常）、⛔ 不替模型补缺失的必需键（补=猜）。
+    为什么需要：真实模型偶尔多带自造的键（本项目的契约模型全部 `extra="forbid"`，
+    多一个键就会导致整份被拒），也偶尔把键名写成驼峰、把枚举值写成大小写变体 ——
+    后两类是同一个字段的写法变体，认回来即可保住"必需字段齐全"的输出。
+    边界：不做同义/语义映射（像 `excluded` 这种非法枚举值，归一后仍非法，照常拒绝，
+    不把问题输出伪装成正常）；也不替模型补缺失的必需键（补就是猜）。
 
     :param model: 顶层契约模型（以其字段名做白名单 + 写法变体索引）
-    :param list_fields: `{字段名: 元素模型}` —— 只对**列表元素**再走一层同一规则
-    :param keep: 额外允许保留的键（如 analyst 准许附加的 `followup_request`；⛔ 不走变体索引）
+    :param list_fields: `{字段名: 元素模型}` —— 只对列表元素再走一层同一规则
+    :param keep: 额外允许保留的键（如 analyst 准许附加的 `followup_request`；这些键不走变体索引）
     """
     allowed = set(model.model_fields)
     variants = _field_variants(model)
@@ -260,7 +263,7 @@ def strip_extra_keys(payload: dict, model: type[BaseModel], *,
 
 def assert_evidence_ids(ids: list[int], *, index: Mapping[int, EvidenceRef], incident_id: int,
                         visible_domains: frozenset[str]) -> None:
-    """三拒绝：不存在 / 跨 incident / 越出可见域——任一不过即抛（正向：合法 id 静默放行）。"""
+    """三种拒绝情形：不存在 / 跨 incident / 越出可见域 —— 任一命中即抛异常；合法 id 静默放行。"""
     for eid in ids:
         ref = index.get(eid)
         if ref is None:
@@ -275,7 +278,7 @@ def assert_evidence_ids(ids: list[int], *, index: Mapping[int, EvidenceRef], inc
 
 def validate_investigation_result(result: InvestigationResult, *, index: Mapping[int, EvidenceRef],
                                   incident_id: int, visible_domains: frozenset[str]) -> None:
-    """整份调查结果逐条 finding 过证据闸（任一条不过 ⇒ 整份拒，不混入 State）。"""
+    """整份调查结果逐条 finding 过证据闸（任何一条不过，整份拒绝，不混入 State）。"""
     for finding in result.findings:
         try:
             assert_evidence_ids(finding.evidence_ids, index=index, incident_id=incident_id,
@@ -296,7 +299,7 @@ def validate_hypothesis_verdict(verdict: HypothesisVerdict, *, index: Mapping[in
 
 
 # ---------------------------------------------------------------------------
-# 分派校验与降级（05 §3；v1.4 四类故障）
+# 分派校验与降级（四类结构性故障）
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -309,7 +312,7 @@ class DispatchDecision:
 
 
 def _default_dispatch(reason: str) -> DispatchDecision:
-    """默认三分派（A/B/E，tool_hints 为空——各 Agent 用本域全白名单）。"""
+    """默认三分派（A/B/E，tool_hints 为空——各 Agent 使用本域的全部白名单工具）。"""
     tasks = [TaskSpec(task_id=f"default-{domain}", domain=domain,
                       objective=f"默认分派（{reason}）", tool_hints=[])
              for domain in DEFAULT_DISPATCH_DOMAINS]
@@ -318,7 +321,7 @@ def _default_dispatch(reason: str) -> DispatchDecision:
 
 def decide_dispatch(plan: TaskPlan | None, *, failure: str | None = None,
                     allowed_tools: Mapping[str, frozenset[str]]) -> DispatchDecision:
-    """确定性校验：域 ∈ 注册集、tool_hints ⊆ 域白名单、task_id 唯一；违规/故障 ⇒ 整单拒 + 默认三分派。"""
+    """确定性校验：域 ∈ 注册集、tool_hints ⊆ 域白名单、task_id 唯一；任何违规或结构性故障都整单拒绝并回退默认三分派。"""
     if plan is None or failure is not None:
         return _default_dispatch(failure or "parse_failed")
     if not plan.tasks:
@@ -339,7 +342,7 @@ def decide_dispatch(plan: TaskPlan | None, *, failure: str | None = None,
 
 def validate_followup_request(request: FollowupRequest, *,
                               allowed_tools: Mapping[str, frozenset[str]]) -> None:
-    """补查经 Coordinator 校验（v1.4）：域 ∈ 注册集、缺口清单非空；工具面结构上不存在。"""
+    """补查请求须经 Coordinator 校验：域 ∈ 注册集、缺口清单非空；结构上不存在可扩张的工具字段。"""
     if request.domain not in allowed_tools:
         raise FollowupViolation(f"补查域未注册：{request.domain}（注册集 {sorted(allowed_tools)}）")
     if not request.missing_evidence_kinds:
@@ -347,11 +350,11 @@ def validate_followup_request(request: FollowupRequest, *,
 
 
 # ---------------------------------------------------------------------------
-# 状态（05 §2；并行扇出字段带 reducer）
+# 状态（并行扇出字段带 reducer）
 # ---------------------------------------------------------------------------
 
 def merge_tasks(left: list, right: list) -> list:
-    """tasks 的合并 reducer：按 task_id 只更新各自那条，⛔ 不覆盖兄弟任务（保持首现顺序）。"""
+    """tasks 的合并 reducer：按 task_id 只更新各自那条，不覆盖兄弟任务（保持首次出现顺序）。"""
     merged: dict[str, dict] = {}
     for row in list(left or []) + list(right or []):
         key = row["task_id"]
@@ -360,7 +363,7 @@ def merge_tasks(left: list, right: list) -> list:
 
 
 class OpsDiagnosisState(TypedDict, total=False):
-    """多 Agent 诊断图状态（05 §2 的 13 字段）。并行扇出字段：list 追加、tasks 按 id 合并。"""
+    """多 Agent 诊断图的状态字典。并行扇出的字段：list 用追加合并，tasks 按 task_id 合并。"""
 
     incident: dict
     task_plan: dict

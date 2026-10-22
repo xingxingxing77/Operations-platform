@@ -1,26 +1,21 @@
-"""批132（乙）→ 批206 判据：`trace_id` 与 Langfuse trace 的**关联键** + 全程 recorder 形状
-（全离线，⛔ 不发任何网络请求）。
+"""Langfuse 上报的关联键与 recorder 行为测试（全离线，不发任何网络请求）。
 
-D68 第 3 条要的是「契约 `done.traceId` 不改字段、只换生产者……接上 Langfuse 时用同一个 id 做关联键」。
-批206 把批132 的「turn 级单节点」升级成「root 开在轮次起点 + 子 span（图/生成）+ 降级自动打分」，
-判据跟着换代：
+验证对话轮次的 trace_id 如何作为关联键传给 Langfuse SDK，覆盖以下契约：
 
-1. 关联键**原样**递给 SDK（日志里那个 id == trace 的 id，中间不再生成第二个）；
-2. 🔴 形状守门：`langfuse==4.15.4` 收到 36 位带连字符的 id 时报的是
-   「not a valid 32 lowercase hex … **Ignoring trace ID**」⇒ 它是**静默另起一条 trace**，
-   不是报错。所以"两边指同一条链"这件事只能自己守，⛔ 不能指望 SDK 拒；
-3. 未配三键 ⇒ 不构造客户端、上报零调用（**能力关闭**，不是启动失败）；
-4. 配齐三键 ⇒ 恰好构造一次；
-5. SDK 抛异常 ⇒ 上报失败**不许**改变对话结果（与批79「副作用不许打断主流程」同族）；
-6. metadata 出门前过 `redact()` ⇒ `security/redact.py` 表内那些凭据键不打出去，表外的业务词照原文
-   （第一版我拿表外的 `ticket` 当靶子，那格是**假判据** —— 见该条正文）；
-7. 🔴 接线：`/chat/stream` 真流路上 root + 两条子 span（cs-graph / llm-chat）全部挂在**同一个**
-   trace id 下，子 span 的 `parent_span_id` == root 的 id —— 那条"死代码而 97 条判据全绿"
-   的病（批70）只能靠这条真流路判据治；
-8. 降级轮自动补一枚 `degraded` 布尔分（UI 筛坏轮次的一等入口），正常轮**不许**多打。
+1. 关联键原样递给 SDK：日志里的 trace id 与上报的 trace id 相同，中间不再生成第二个；
+2. id 形状守门：langfuse==4.15.4 收到 36 位带连字符的 id 时只打印一句忽略并静默另起一条 trace，
+   并不会抛错，所以"日志与 UI 指同一条链"必须自己先校验 id 形状，不能指望 SDK 拒绝；
+3. 未配齐三把密钥时不构造客户端、零上报，服务仍正常启动（属于能力关闭，不是启动失败）；
+4. 配齐三把密钥时恰好构造一次客户端；
+5. SDK 抛异常时上报失败不改变对话结果，观测面的故障与主流程隔离；
+6. metadata 递给 SDK 之前先过 security/redact.py 的脱敏表：表内的凭据键被打码，表外的业务词保持原文；
+7. /chat/stream 真实流式链路上 root 与两条子 span（cs-graph、llm-chat）挂在同一个 trace id 下，
+   子 span 的 parent_span_id 等于 root 的 span id；前面的用例只测桥接件本身，桥接件实现正确但没有
+   被调用时照样通过，所以必须有这条走真实链路的用例；
+8. 降级轮自动补一枚 degraded 布尔打分，方便在 UI 里筛出坏轮次；正常轮不多打。
 
-探针③ 的读数（同批实测，记进 `docs/backend/observability.md` §7.1）：4.15.4 里
-`from langfuse.decorators import observe` ⇒ **ModuleNotFoundError**，`from langfuse import observe` 可用。
+关于 SDK 的实测约束：4.15.4 中 from langfuse.decorators import observe 会 ModuleNotFoundError，
+只有 from langfuse import observe 可用。
 """
 
 from __future__ import annotations
@@ -46,7 +41,7 @@ mall:
       base-url: http://127.0.0.1:8085
 """
 
-# 🔴 批236 · T-46：api-key / internal token / langfuse secret-key 三键不再进 dataId，改环境变量注入
+# api-key、internal token、langfuse secret-key 三把密钥只从环境变量注入，不写进配置文件
 ENV_OK = {"MALL_AI_LLM_API_KEY": "k", "MALL_AI_INTERNAL_TOKEN": "t"}
 ENV_LANGFUSE = dict(ENV_OK, MALL_AI_LANGFUSE_SECRET_KEY="sk-lf-1")
 
@@ -55,13 +50,13 @@ LANGFUSE_ON = GOOD + """    langfuse:
       public-key: pk-lf-1
 """
 
-# SDK 认的 trace id 形状（实测：uuid4().hex 原样被接受、observation.trace_id 逐字相等）
+# SDK 接受的 trace id 形状：32 位小写十六进制（uuid4 去掉连字符），实测原样被接受且逐字相等
 TID = "c35aecce733f4f9491f24942d9e36b4f"
 
 
 class RecordingClient:
-    """替身：记下每一次 start_observation / create_score 的入参，⛔ 不发网络。
-    `raises` = 每个方法都炸（判据⑤ 的"观测面挂了"）。"""
+    """Langfuse 客户端替身：记录每次 start_observation / create_score 的入参，不发网络请求。
+    raises 传入异常时，每个方法都会抛出该异常，用于模拟观测端故障。"""
 
     def __init__(self, raises: Exception | None = None):
         self.calls: list[dict] = []
@@ -98,41 +93,41 @@ class RecordingClient:
 
 
 def test_1_correlation_key_is_passed_verbatim():
-    """判据① 关联键原样：root 收到的 trace_id == 我们日志/帧里那个，一个字符都不许多或少。"""
+    """关联键原样传递：root 收到的 trace_id 与日志、帧里的那枚完全一致，一个字符都不许多或少。"""
     c = RecordingClient()
     r = start_turn(c, trace_id=TID, name="chat-turn", input_text="有没有降噪的耳机")
     assert r.alive
     assert r.end(metadata={"frames": 3}) is True
     assert len(c.calls) == 1
-    # 🔴 断的是**传进去的那枚上下文里的 id**，不是"客户端里有个 id"——后者对"SDK 自己另生成一个"照样绿
+    # 断言的是传进 trace_context 的那枚 id，而不是"客户端里存在某个 id"——后者在 SDK 自行另生成时也会通过
     assert c.calls[0]["trace_context"]["trace_id"] == TID
     assert c.calls[0]["name"] == "chat-turn"
     assert c.ended == 1, "开了不结 = trace 永远不落盘"
 
 
 def test_2_malformed_id_is_refused_before_the_sdk():
-    """判据② 形状守门（阳性对照：同一个 client，合法 id 照发）。
+    """id 形状守门：非法形状的 id 在递给 SDK 之前就被拒绝（同一个 client 用合法 id 作正向对照）。
 
-    不守这格的后果不是报错，是**静默分家**：SDK 会 Ignoring trace ID 然后自己起一条，
-    日志里的 trace_id 与 UI 里的 trace 再也对不上，而这批判据① 那条会红在"两边同指一条链"上。
+    不守这一条的后果不是报错，而是静默分家：SDK 会忽略这枚 id 并自己另起一条 trace，
+    日志里的 trace_id 与 UI 里的 trace 再也对不上。
     """
     c = RecordingClient()
-    hyphenated = str(uuid4())          # 36 位带连字符 —— SDK 实测会"忽略并另起"
+    hyphenated = str(uuid4())          # 36 位带连字符的 uuid，SDK 会忽略它并另起一条 trace
     assert TRACE_ID_SHAPE.match(hyphenated) is None
     r = start_turn(c, trace_id=hyphenated, name="chat-turn", input_text="x")
     assert not r.alive
     assert r.end(metadata={"a": 1}) is False
     assert c.calls == [], "非法形状不许递给 SDK"
 
-    r2 = start_turn(c, trace_id=TID, name="chat-turn", input_text="x")   # 阳性对照
+    r2 = start_turn(c, trace_id=TID, name="chat-turn", input_text="x")   # 正向对照：合法 id 仍能正常上报
     assert r2.end() is True
     assert len(c.calls) == 1
 
 
 def test_3_unconfigured_means_no_client_and_no_send():
-    """判据③ 未配三键 ⇒ 不构造、零上报，且**配置本身照常解析**（服务起得来那格不许回归）。
+    """未配齐三把密钥时不构造客户端、零上报，且配置本身照常解析（服务仍能启动）。
 
-    反证类断言（"没上报"）不配正向对照就等于没测 —— 正向对照在判据④。
+    "没有上报"这类反向断言要配一条正向对照才有意义，正向对照见下一个用例。
     """
     s = parse_config(GOOD, env=ENV_OK)             # 一个 langfuse 键都没有
     assert s.langfuse_host is None and s.langfuse_public_key is None
@@ -147,7 +142,7 @@ def test_3_unconfigured_means_no_client_and_no_send():
 
 
 def test_4_all_three_keys_build_exactly_one_client(monkeypatch):
-    """判据④ 阳性对照：三键齐 ⇒ 构造一次，且 host/两把 key 都送到构造函数里。"""
+    """正向对照：三把密钥齐备时构造且只构造一次客户端，host 与两把 key 都传进构造函数。"""
     built: list[dict] = []
 
     class FakeLangfuse:
@@ -164,13 +159,13 @@ def test_4_all_three_keys_build_exactly_one_client(monkeypatch):
     assert built[0]["public_key"] == "pk-lf-1" and built[0]["secret_key"] == "sk-lf-1"
     assert s.fingerprint()["langfuseKeysSet"] == "Y"
     assert s.fingerprint()["langfuseBaseHost"] == "127.0.0.1:3000"
-    # 🔴 指纹里不许出现 key 的值或长度（新增的观测面按这条口径，不沿用旧的 apiKeyLength 写法）
+    # 指纹摘要里不能出现密钥的值或长度，避免把凭据信息带进日志
     blob = repr(s.fingerprint())
     assert "pk-lf-1" not in blob and "sk-lf-1" not in blob
 
 
 def test_5_sdk_failure_does_not_break_the_turn(caplog):
-    """判据⑤ 副作用不许打断主流程：SDK 炸了（root/子span/打分/收口全路径），只记 WARNING、不抛。"""
+    """观测端故障不打断主流程：SDK 在 root、子 span、打分、结束等任一路径抛异常，都只记 WARNING、不向上抛。"""
     boom = RuntimeError("clickhouse 没起")
     c = RecordingClient(raises=boom)
     with caplog.at_level(logging.WARNING):
@@ -188,11 +183,11 @@ def test_5_sdk_failure_does_not_break_the_turn(caplog):
 
 
 def test_6_metadata_is_redacted_before_leaving():
-    """判据⑥ 出门脱敏：metadata 过 `security/redact.py` 那道表再递给 SDK。
+    """出门前脱敏：metadata 递给 SDK 之前先过 security/redact.py 那道脱敏表。
 
-    🔴 键名照 redact **实际的清单**来（`apikey/internaltoken/secret/password/authorization/...`），
-    ⛔ 不是我想象的那份 —— 第一版我拿 `ticket` 试，它不在表里、照样原文出去，那格其实是假判据。
-    顺带钉住 `token` 那档歧义口径：它既当凭据键也当业务词（优惠券/分享 token），只在值像长凭据串时打码。
+    断言用的键名取自脱敏表的实际清单（apikey、internaltoken、secret、password、authorization 等），
+    不能凭印象编造：ticket 不在表内，会原文出去，因此不能拿它当脱敏靶子。
+    token 一词存在歧义：它既可能是凭据键也可能是业务词（优惠券、分享 token），只在值看起来是长凭据串时打码。
     """
     c = RecordingClient()
     r = start_turn(c, trace_id=TID, name="chat-turn", input_text="x")
@@ -208,8 +203,8 @@ def test_6_metadata_is_redacted_before_leaving():
 
 
 def test_8_children_nest_under_the_root_span():
-    """判据⑧（批206 新增）：子 span 带同一 trace_id + `parent_span_id` == root 的 id ——
-    UI 里树形挂靠靠的就是这两个字段；root 没起来时子 span 必须是 no-op（不许裸挂到别的 trace 上）。"""
+    """子 span 挂在 root 下：带同一个 trace_id，且 parent_span_id 等于 root 的 span id。
+    UI 里的树形结构就靠这两个字段；root 没起来时子 span 必须是空操作，不能裸挂到别的 trace 上。"""
     c = RecordingClient()
     r = start_turn(c, trace_id=TID, name="chat-turn", input_text="x")
     root_id = "obs-1"          # 替身按调用序编号，root 是第一条
@@ -229,8 +224,8 @@ def test_8_children_nest_under_the_root_span():
 
 
 def test_9_degraded_turn_auto_scores_boolean():
-    """判据⑨（批206 新增）：metadata.aiFallback 为真 ⇒ end 自动补一枚 `degraded` BOOLEAN 分，
-    comment 带 finishReason；正常轮**不许**多打（阳性对照在同一个用例里）。"""
+    """降级轮自动补打分：metadata.aiFallback 为真时，end 自动补一枚 degraded 布尔分，
+    comment 带 finishReason；正常轮不多打。两种情况写在同一个用例里互为对照。"""
     c = RecordingClient()
     r = start_turn(c, trace_id=TID, name="chat-turn", input_text="x")
     r.end(metadata={"finishReason": "fallback", "aiFallback": True})
@@ -247,7 +242,7 @@ def test_9_degraded_turn_auto_scores_boolean():
 
 
 def test_10_end_is_idempotent():
-    """幂等：收两次只落一次（finally 与错误路径都可能摸到 end，重复收不许把账写两遍）。"""
+    """end 幂等：调用两次只生效一次。finally 与错误处理路径都可能触发 end，重复调用不能重复上报。"""
     c = RecordingClient()
     r = start_turn(c, trace_id=TID, name="chat-turn", input_text="x")
     assert r.end(metadata={"n": 1}) is True
@@ -256,23 +251,24 @@ def test_10_end_is_idempotent():
 
 
 async def test_7_the_real_turn_reports_under_the_frames_own_trace_id(build_app):
-    """判据⑦ 接线（本批的重头）：走**真流路**一轮，`done` 帧里那个 traceId 必须就是递给 SDK 的 id，
-    且 root + 两条子 span 全在同一个 id 下。
+    """真实链路接线（本文件的重点）：走 /chat/stream 完整一轮，done 帧里的 traceId 必须就是递给 SDK 的 id，
+    且 root 与两条子 span 全挂在同一个 id 下。
 
-    前面的判据测的都是桥接件本身 —— 桥接件写对了但**没人调**，账面照样全绿。这不是假想：
-    批70 的自签票验签四件就曾在主干上是死代码而 97 条判据全绿（`tests/test_reachability.py` 的由来）。
-    所以这条不测形状，只测一件事：`/chat/stream` 真的把这一轮交给了这个关联键。
-    🔴 它同时是「同一 traceId 在日志与 UI 两边指同一条链」的**离线那一半**；UI 那一半属甲（要真起 Langfuse）。
+    前面的用例测的都是桥接件本身；桥接件实现正确但没有被调用时，那些用例照样全通过。
+    这不是假想：验签逻辑曾一度在主流程里是死代码，却因为只测桥接件而全部通过。
+    所以这条不测形状，只验证一件事：/chat/stream 真的把这一轮交给了这个关联键。
+    它同时覆盖"同一个 traceId 在日志与 UI 两边指同一条链"里可离线验证的那一半；
+    UI 那一半需要真实运行 Langfuse 才能验证。
     """
     app = build_app(pieces=("你", "好", "，我是 AI 助手"))
     spy = RecordingClient()
-    app.state.langfuse = spy                      # 夹具里没有这一格（生产由 lifespan 装配）
+    app.state.langfuse = spy                      # 测试夹具默认不带 langfuse，这里手动注入（生产环境由 lifespan 装配）
 
     status, headers, body = await open_stream(app)
     assert status == 200, body
     frames = parse_frames(body)
     assert frames[-1][0] == "done", frames
-    trace_in_frame = frames[-1][1]["traceId"]     # D68 第 3 条：契约字段不动
+    trace_in_frame = frames[-1][1]["traceId"]     # done 帧的 traceId 字段名保持不变
 
     names = [k["name"] for k in spy.calls]
     assert names == ["chat-turn", "cs-graph", "llm-chat"], f"root+图+生成 三条，实得 {names}"
@@ -290,9 +286,10 @@ async def test_7_the_real_turn_reports_under_the_frames_own_trace_id(build_app):
 
 
 async def test_10_ticket_unreachable_degrades_with_a_trace(build_app, monkeypatch):
-    """判据⑩（批232 新增）：票根问不到（`PortalUnreachable`）的**降级轮也必须有观测面 root** ——
-    此前这一支在 `start_turn`（main.py:692）之前就 return ⇒ 整轮不进 Langfuse
-    （批232 Langfuse 甲 判据③ 现场照出的缺口：降级轮的 done.traceId 在 events 表里 count=0）。"""
+    """降级轮也要有观测面：问不到票根（PortalUnreachable）时，这一轮仍必须在 Langfuse 留下 root。
+
+    如果这一支在 start_turn 之前就返回，整轮都不进 Langfuse，
+    降级轮的 done.traceId 在事件表里就查不到记录。"""
     app = build_app(pieces=("x",))
     spy = RecordingClient()
     app.state.langfuse = spy
@@ -321,10 +318,10 @@ async def test_10_ticket_unreachable_degrades_with_a_trace(build_app, monkeypatc
     assert meta["frames"] == 2
 
 
-# ————— 批324 甲 · session 归组（propagate_attributes 接线）———————————————————
+# —— session 归组（propagate_attributes 接线）——
 
 class _AttrSpy:
-    """替身 `propagate_attributes`：记下每次进出的 session_id（⛔ 不发网络）。"""
+    """propagate_attributes 的测试替身：记录每次进入与退出时携带的 session_id，不发网络请求。"""
 
     def __init__(self, raises: Exception | None = None):
         self.entered: list[str | None] = []
@@ -349,8 +346,9 @@ class _AttrSpy:
 
 
 def test_11_session_id_is_propagated_around_every_observation(monkeypatch):
-    """判据⑪：给了 session_id ⇒ root 与**每个**子 span 的创建都发生在
-    `propagate_attributes(session_id=…)` 里（v4 的归组读的是事件上的属性，只给 root 带就赌实现细节了）。"""
+    """提供 session_id 时，root 与每一个子 span 的创建都要发生在
+    propagate_attributes(session_id=…) 上下文里：v4 的归组读的是事件上的属性，
+    只在 root 上带 session_id 等于在赌实现细节。"""
     import langfuse
 
     spy = _AttrSpy()
@@ -365,7 +363,7 @@ def test_11_session_id_is_propagated_around_every_observation(monkeypatch):
 
 
 def test_12_without_session_id_nothing_is_propagated_positive_control(monkeypatch):
-    """判据⑫（阳性对照）：不给 session_id ⇒ 一次都不碰 propagate_attributes，观测照常开。"""
+    """正向对照：不提供 session_id 时，一次都不调用 propagate_attributes，观测照常开启。"""
     import langfuse
 
     spy = _AttrSpy()
@@ -379,7 +377,8 @@ def test_12_without_session_id_nothing_is_propagated_positive_control(monkeypatc
 
 
 def test_13_broken_propagate_hook_does_not_disable_the_observation_face(monkeypatch):
-    """判据⑬：归组件炸了 ⇒ 退回无 session 上报，⛔ 本轮**不许**把 root 一起带没（批79 同族：观测面失败不改对话结果）。"""
+    """归组钩子本身抛异常时，退回无 session 上报，不影响本轮观测：root 仍要起来、仍要结束。
+    观测面的故障不改变对话结果。"""
     import langfuse
 
     monkeypatch.setattr(langfuse, "propagate_attributes", _AttrSpy(raises=RuntimeError("boom")))
@@ -390,5 +389,5 @@ def test_13_broken_propagate_hook_does_not_disable_the_observation_face(monkeypa
     assert len(c.calls) == 1
 
 
-if __name__ == "__main__":                     # noqa: 只给手工单跑用
+if __name__ == "__main__":                     # noqa: 供命令行直接运行本文件时启用 pytest
     raise SystemExit(pytest.main([__file__, "-q"]))

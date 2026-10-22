@@ -1,7 +1,9 @@
-"""批71 A2.3 归一层 + A2.1 客户端 RRF 的离线判据。
+"""查询归一层与客户端 RRF 融合的离线测试。
 
-对应 `plan/04` §6.5 ④ 与 ⑤ 的两条归一判据（同义不同措辞命中**同一**缓存项、热路径零 generation span 的代码级那一半）。
-🔴 每条反证类断言都配阳性对照；`"零 LLM"` 那条只证到**源码级**，运行时那半（Langfuse span 计数）归批69，别在这里当已实测。
+覆盖两条规则：同义不同措辞的查询必须命中同一个缓存项；检索的热路径不调用生成模型。
+反证类的断言都配了正向对照，避免"因为压根没执行到所以通过"。
+其中"热路径零 LLM"只能在源码层面证明（扫描 import 和调用点），运行时层面要看观测平台里的
+generation span 数量，那是另一处检查，不在这里断言。
 """
 
 from __future__ import annotations
@@ -64,7 +66,7 @@ def test_fullwidth_and_case_fold_into_same_key():
 
 def test_edge_particles_stripped_but_protected_words_survive():
     assert normalize_query('耳机了的').text == '耳机'
-    # 🔴 这条是「剥语气词」的阴性对照：两字词块不剥，所以 目的（确实以 的 收尾）不能变成 目
+    # 剥语气词的规则不碰两字词块，所以以"的"收尾的 目的 不能被剥成 目
     assert normalize_query('目的').text == '目的'
     assert normalize_query('便宜的耳机').text == '便宜的耳机'
 
@@ -83,12 +85,12 @@ def test_alias_and_canonical_map_to_the_same_category():
 
 
 def test_overlapping_same_length_terms_do_not_drift_across_processes():
-    """批265：同长度的重叠词面（别名 `智能手机` 与类目 `手机配件`）谁先吃重合段必须是**确定**的。
+    """长度相同的重叠词面（别名 `智能手机` 与类目 `手机配件`）谁先吃掉重合部分必须是确定的。
 
-    旧写法 `sorted(folded, key=len, reverse=True)` 是稳定排序 ⇒ 平局保持 `set` 的插入序，
-    而字符串集合的迭代序随 `PYTHONHASHSEED` 变 ⇒ 缓存键与 BM25 检索式一起随重启翻转。
-    这条判据只能跨进程量，所以起子进程逐个 seed 跑（本仓 `python -c` 的转义坑只发生在 shell 里，
-    这里传的是 argv 列表，不吃 shell）。
+    旧写法 `sorted(folded, key=len, reverse=True)` 是稳定排序，平局时保持 `set` 的插入顺序，
+    而字符串集合的迭代顺序随 `PYTHONHASHSEED` 变化，于是缓存键和 BM25 检索式会随进程重启而改变。
+    这个性质只能在进程之间比较，所以起子进程逐个 seed 跑；这里传的是 argv 列表，不经 shell，
+    不存在命令行转义问题。
     """
     root = Path(__file__).resolve().parents[1]
     code = ("from app.retrieval.normalize import normalize_query as n; "
@@ -100,10 +102,10 @@ def test_overlapping_same_length_terms_do_not_drift_across_processes():
                               env=dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONHASHSEED=seed))
         assert proc.returncode == 0, proc.stderr
         seen.add(proc.stdout.strip())
-    assert seen == {'无线 智能|手机配件||'}, seen        # 只有一个值：类目名先吃，残余留修饰词
+    assert seen == {'无线 智能|手机配件||'}, seen        # 六次结果只有一个值：类目名先匹配，残余留下修饰词
 
 
-# ---------- 🔴 判据：同义不同措辞命中同一缓存项 ----------
+# ---------- 同义不同措辞命中同一个缓存项 ----------
 
 def test_four_phrasings_of_one_intent_share_one_cache_key():
     keys = {normalize_query(p, LEXICON).cache_key() for p in (
@@ -171,7 +173,7 @@ def test_failed_fill_is_not_cached():
     assert cache.get_or_fill('k', lambda: 'ok') == 'ok'
 
 
-# ---------- 缓存容量（批342 · 台账 B 段 22 行：无上限 + 过期不清 ⇒ 驻留进程只涨不减） ----------
+# ---------- 缓存容量（条目没有上限、过期又不主动清理时，进程存活期间只会增长） ----------
 
 def test_cache_never_exceeds_cap_and_evicts_oldest():
     now = {'t': 1000.0}
@@ -182,7 +184,7 @@ def test_cache_never_exceeds_cap_and_evicts_oldest():
     assert len(cache) == 3, "超容必须被收住（变异 M7 去掉收容量 ⇒ 5）"
     assert cache.get_or_fill('k4', lambda: 'NEW') == 'v4'      # 最新那条还活着
     assert cache.get_or_fill('k2', lambda: 'NEW') == 'v2'      # 窗口内的还活着
-    assert cache.get_or_fill('k0', lambda: 'NEW') == 'NEW'     # 最老的被淘汰 ⇒ 重算（这一发会再顶掉 k2）
+    assert cache.get_or_fill('k0', lambda: 'NEW') == 'NEW'     # 最老的已被淘汰，这里重算（并顺带顶掉 k2）
 
 
 def test_cache_purges_expired_before_evicting_live_ones():
@@ -190,8 +192,8 @@ def test_cache_purges_expired_before_evicting_live_ones():
     cache = QueryCache(ttl_seconds=10.0, max_items=2, clock=lambda: now['t'])
     cache.get_or_fill('a', lambda: 1)
     cache.get_or_fill('b', lambda: 2)
-    now['t'] += 11                                            # 两条都过期
-    assert cache.get_or_fill('a', lambda: 11) == 11            # 访问过期键 ⇒ 重算
+    now['t'] += 11                                            # 两条都已过期
+    assert cache.get_or_fill('a', lambda: 11) == 11            # 访问过期键时重新计算
     cache.get_or_fill('c', lambda: 3)                          # 顶爆容量：先清过期（b），不是丢活条目
 
     assert len(cache) == 2
@@ -230,28 +232,30 @@ def test_rrf_is_position_stable_across_repeated_calls():
     lists = [['d1', 'd2', 'd3'], ['d3', 'd1', 'd2']]
     first = rrf_merge(lists, top_n=20)
     for _ in range(50):
-        assert rrf_merge(lists, top_n=20) == first      # 判据 §6.5 ⑤-2 的离线那半
+        assert rrf_merge(lists, top_n=20) == first      # 同样的输入反复融合，排序结果必须一致
     scores = [s for _, s in first]
     assert scores == sorted(scores, reverse=True)
 
 
 def test_rrf_ties_break_by_doc_id_ascending():
-    merged = rrf_merge([['d9', 'z'], ['d1', 'z']], k=60)   # d9 与 d1 各自在自己那路排 1 ⇒ 真同分
+    merged = rrf_merge([['d9', 'z'], ['d1', 'z']], k=60)   # d9 和 d1 各自在自己那一路上排第一，分数真的相同
     assert [doc for doc, _ in merged] == ['z', 'd1', 'd9']
-    # ↑ z 两路都第 2（2/62）压过单路第 1（1/61），这是 RRF 该有的形状；d1/d9 同分才轮到按 id 升序裁
+    # z 在两路上都是第二（合计 2/62），高过单路第一（1/61），这是 RRF 应有的行为；
+    # 只有 d1/d9 这种同分情况才轮到按文档 id 升序裁决
 
 
 def test_rrf_keeps_documents_that_only_one_path_recalled():
-    """召回侧「宁多不漏」的结构不变量：只出现在一路的文档不能被融合吃掉。"""
+    """融合不能丢文档：只被一路召回的文档也要出现在结果里。"""
     merged = {doc for doc, _ in rrf_merge([['a', 'b'], ['z']])}
     assert merged == {'a', 'b', 'z'}
 
 
-# ---------- 🔴 热路径零 LLM / 零网络（源码级 + 阳性对照） ----------
-# 两条守卫分管两件事，别混成一条：
-#   A) **规则层**（归一/融合/缓存）不许碰网络与模型 —— 它是每条 query 都走的热路径；
-#   B) **整个包**不许出现 generation 客户端（openai/langchain/`app.llm`）—— §6.5 ④ 的原话是「零 LLM 调用」，
-#      而 bge-m3 的 embedding 与 ES 的检索请求**都不是 generation**（本地、零花费），把它们一起挡掉就是守卫过宽。
+# ---------- 热路径不碰模型、不碰网络（源码扫描 + 正向对照） ----------
+# 两道扫描各管一件事，不要混成一道：
+#   A) 规则层（归一/融合/缓存）不许碰网络与模型，它是每条查询都会走的热路径；
+#   B) 整个 retrieval 包不许出现生成模型的客户端（openai/langchain/`app.llm`）。
+#      bge-m3 的 embedding 调用和 ES 的检索请求都不算生成模型（本地部署、不产生模型费用），
+#      把它们一起挡掉就是守卫过宽。
 RETRIEVAL_DIR = Path(__file__).resolve().parent.parent / 'app' / 'retrieval'
 HOT_PATH_FILES = ('normalize.py', 'fusion.py', 'cache.py')
 NETWORK_TOKENS = ('httpx', 'openai', 'AsyncClient', 'from app.llm', 'import app.llm')
@@ -276,7 +280,7 @@ def _all_py(under: Path) -> list[Path]:
 
 
 def test_positive_control_scanners_can_see_both_kinds():
-    """两条扫描器都必须能在一枚已知有罪的文件上抓到东西，否则"0 命中"是假绿。"""
+    """先确认两道扫描器在已知含有目标的文件上能扫到东西，否则下面的"0 命中"可能只是谓词永远不成立。"""
     app_dir = RETRIEVAL_DIR.parent
     assert _tokens_in(_all_py(app_dir), NETWORK_TOKENS), '网络扫描器谓词恒假'
     assert _tokens_in(_all_py(app_dir), GENERATION_TOKENS), 'generation 扫描器谓词恒假'
@@ -288,12 +292,13 @@ def test_hot_path_rule_layer_touches_no_network_or_model():
 
 
 def test_retrieval_package_has_no_generation_client():
-    """embedding/ES 传输允许，**生成模型**不许进热路径（§6.5 ④ 的 LLM 改写已移到 A4）。"""
+    """允许 embedding 与 ES 的网络调用，但不允许生成模型的客户端进入检索包。"""
     assert _tokens_in(_all_py(RETRIEVAL_DIR), GENERATION_TOKENS) == []
 
 
 async def test_async_cache_variant_awaits_and_reuses():
-    """`aget_or_fill` 必须**真的 await**（同步版会把协程当值存进去 = 静默假绿）。"""
+    """`aget_or_fill` 必须真的 await 填充函数；照同步版直接调用会把协程对象当成值缓存下来，
+    看起来通过、实际取到的是没执行过的协程。"""
     cache = QueryCache()
     calls = []
 

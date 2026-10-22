@@ -1,18 +1,19 @@
 # -*- coding: utf-8 -*-
-"""MallOps 检测作业（卡 M3 · `python -m jobs.ops_detect [--rule A1] [--dry-run]`）。
+"""MallOps 检测作业（手动单次 CLI：`python -m jobs.ops_detect [--rule A1] [--dry-run]`）。
 
-一跑做三件事：扫库（`ops_reader` 白名单 SQL）→ A1 走主动查单三分流（与 `AlipayServiceImpl.query`
-同源的判定口径：TRADE_SUCCESS + 金额一致 ⇒ 真实异常）→ 建/归并 incident + 首批证据（`ops_writer`）。
+一跑做三件事：扫库（`ops_reader` 白名单 SQL）→ A1 规则走主动查单三分流（判定语义与 Java 侧
+`AlipayServiceImpl.query` 一致：TRADE_SUCCESS + 金额相符才算真实异常）→ 建/归并 incident
+并附首批证据（`ops_writer`）。
 
-决策 2.2：v1 只做**手动单次 CLI**，⛔ 不布定时调度。查单失败/通道不可用 ⇒ 记扫描失败，不建事件（fail-closed）。
+约束：v1 只做手动单次，不布定时调度。查单失败/通道不可用记为扫描失败，不建事件（fail-closed）。
 
-计数口径（RuleReport，判据与日志都读它）：
-- `scanned/hits`：SQL 扫到 / 逐行处理的行数；
-- `created/merged`：新建事件 / 归并进既有事件；
-- `normal`：分流判为正常（等待付款、已关闭）；
-- `unknown`：判为 unknown 的行（非判定态、金额不可确认 —— ⛔ 不写"已修复"）；
-- `failed`：查单失败/通道不可用条数（连续失败告警走日志）。
-`status='failed'` 只在规则自身的 SQL/取数抛异常时出现（与上面 `failed` 计数区分开）。
+RuleReport 各计数字段的含义：
+- `scanned/hits`：SQL 扫到的行数 / 逐行处理的行数；
+- `created/merged`：新建事件数 / 归并进既有事件的条数；
+- `normal`：分流判为正常（等待付款、已关闭）的条数；
+- `unknown`：判为 unknown 的行（非判定态、金额不可确认——不算异常，也不写"已修复"）；
+- `failed`：查单失败/通道不可用的条数（连续失败的告警走日志）。
+`status='failed'` 只在规则自身的 SQL/取数抛异常时出现（与上面的 `failed` 计数是两回事）。
 """
 
 from __future__ import annotations
@@ -28,12 +29,12 @@ import httpx
 from app import db_ops, ops_rules
 from app.ops_rules import RULES, RULES_BY_ID, Rule
 
-#: 单次查单等待上限（闸，不是花销）
+#: 单次主动查单的超时上限（秒），用于尽快失败而不是拖慢整轮扫描
 QUERY_TIMEOUT = 5.0
 
 
 # ---------------------------------------------------------------------------
-# 分流判定（纯函数：判据的承重面，变异锚点）
+# 分流判定（纯函数，不涉及 IO，可独立测试）
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -45,7 +46,7 @@ class Verdict:
 
 
 def classify(trade_status: str | None, channel_amount, local_pay_amount) -> Verdict:
-    """三分流：与 `AlipayServiceImpl.query` 同源语义（:143-153，金额比较用 Decimal 不用浮点）。"""
+    """三分流判定：语义对齐 Java 侧 `AlipayServiceImpl.query`，金额比较用 Decimal 不用浮点。"""
     if trade_status == "TRADE_SUCCESS":
         try:
             got = None if channel_amount is None else Decimal(str(channel_amount))
@@ -64,7 +65,7 @@ def classify(trade_status: str | None, channel_amount, local_pay_amount) -> Verd
 
 @dataclass(frozen=True)
 class QueryFact:
-    """主动查单的一条事实（B1 形状）。`ok=False` = 通道不可用/查不到，走失败计数。"""
+    """主动查单返回的一条事实。`ok=False` 表示通道不可用/查不到，计入失败而不是建事件。"""
     ok: bool
     trade_status: str | None = None
     amount: str | None = None
@@ -114,7 +115,7 @@ def _rule_params(rule: Rule, params: dict) -> dict:
 
 def _title(rule: Rule, row: dict) -> str:
     class _Tolerant(dict):
-        def __missing__(self, key):  # noqa: D105 - 缺列不炸，留 ? 标记
+        def __missing__(self, key):  # noqa: D105 - 行里缺列时返回占位标记，不抛错
             return f"?{key}?"
 
     try:
@@ -124,7 +125,8 @@ def _title(rule: Rule, row: dict) -> str:
 
 
 def _evidence_snapshot_row(rule: Rule, row: dict) -> tuple[int, str, dict]:
-    """DB_SNAPSHOT 证据：源表 + 主键引用 + 整行快照（快照原则：不留"再去查"的引用）。"""
+    """DB_SNAPSHOT 证据：源表 + 主键引用 + 整行快照。证据里存快照而不是"事后再去查"的引用，
+    因为源行随时可能被改。"""
     key = row.get(rule.key_field)
     return 1, f"{rule.object_name}:{key}", {"rule": rule.rule_id, "row": row}
 
@@ -173,7 +175,7 @@ def _process_hit(rule: Rule, row: dict, portal_query, writer,
         order_sn=row.get("order_sn"))
     if created:
         rr.created += 1
-        # 首批证据只在新建时落（02 §1.5）；合并分支拿不到 id（ops_writer 对 ops_incident 无 SELECT）
+        # 首批证据只在事件新建时写入；归并分支拿不到事件 id（ops_writer 对 ops_incident 没有 SELECT 权限）
         for source_type, reference_id, payload in evidences:
             db_ops.append_evidence(writer, incident_id=incident_id, source_type=source_type,
                                    reference_id=reference_id, payload=payload)
@@ -185,8 +187,9 @@ def run_detection(reader, writer, portal_query, *, stock_anomalies=None,
                   seckill_mismatches=None,
                   rule_ids: list[str] | None = None, params: dict | None = None,
                   dry_run: bool = False) -> Report:
-    """扫一轮库。`portal_query(order_id, order_sn) -> QueryFact`；`stock_anomalies() -> list[dict]`；
-    `seckill_mismatches() -> list[dict]`（C2 的 http 取数器，MO-M2d）。"""
+    """扫一轮库。回调约定：`portal_query(order_id, order_sn) -> QueryFact` 主动查单；
+    `stock_anomalies() -> list[dict]` 与 `seckill_mismatches() -> list[dict]` 分别是 C1/C2 规则的
+    HTTP 取数器，未传入时对应规则记为 failed。"""
     if rule_ids:
         unknown_ids = set(rule_ids) - set(RULES_BY_ID)
         if unknown_ids:
@@ -236,7 +239,9 @@ def run_detection(reader, writer, portal_query, *, stock_anomalies=None,
 
 def http_query_fact(http: httpx.Client, portal_base: str, internal_token: str,
                     order_id: int, order_sn: str) -> QueryFact:
-    """走 B1：`GET /internal/ops/payments/active-query`（portal 侧 local 桩）。"""
+    """调 portal 的主动查单内部接口 `GET /internal/ops/payments/active-query`
+    （portal 侧为 local 桩，不真实请求支付通道）。网络异常、HTTP 非 200、业务 code 非 200
+    都收敛成 `ok=False`，由调用方计入失败而不是中断整轮扫描。"""
     try:
         resp = http.get(f"{portal_base.rstrip('/')}/internal/ops/payments/active-query",
                         params={"orderSn": order_sn, "orderId": order_id},
@@ -255,7 +260,8 @@ def http_query_fact(http: httpx.Client, portal_base: str, internal_token: str,
 
 
 def http_stock_anomalies(http: httpx.Client, admin_base: str, internal_token: str) -> list[dict]:
-    """走现成只读对账口：`GET /internal/stock/anomalies`（C1，⛔ 不重写异常检测 SQL）。"""
+    """调 admin 现成的只读对账接口 `GET /internal/stock/anomalies`（C1 规则），
+    复用其库存异常检测，不在这里重写比对 SQL。"""
     resp = http.get(f"{admin_base.rstrip('/')}/internal/stock/anomalies",
                     headers={"X-Mall-Internal-Token": internal_token}, timeout=QUERY_TIMEOUT)
     resp.raise_for_status()
@@ -266,7 +272,8 @@ def http_stock_anomalies(http: httpx.Client, admin_base: str, internal_token: st
 
 
 def http_seckill_mismatches(http: httpx.Client, admin_base: str, internal_token: str) -> list[dict]:
-    """走只读对账口：`GET /internal/seckill/stock/mismatches`（C2，MO-M2d 新增；⛔ 不重写比对逻辑）。"""
+    """调 admin 的只读对账接口 `GET /internal/seckill/stock/mismatches`（C2 规则），
+    复用其库存比对结果，不在这里重写比对逻辑。"""
     resp = http.get(f"{admin_base.rstrip('/')}/internal/seckill/stock/mismatches",
                     headers={"X-Mall-Internal-Token": internal_token}, timeout=QUERY_TIMEOUT)
     resp.raise_for_status()
@@ -277,7 +284,7 @@ def http_seckill_mismatches(http: httpx.Client, admin_base: str, internal_token:
 
 
 # ---------------------------------------------------------------------------
-# CLI（决策 2.2：手动单次）
+# CLI 入口（手动单次，无定时调度）
 # ---------------------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> int:
@@ -343,6 +350,6 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":  # pragma: no cover
     from pathlib import Path
 
-    # `python jobs/ops_detect.py` 时 `jobs/` 进了 sys.path ⇒ 仓根不在 ⇒ `app` 找不到；这里补上（同 nightly 形制）
+    # 直接 `python jobs/ops_detect.py` 时 sys.path 里只有 `jobs/`、没有仓根，`app` 会找不到；这里补上仓根
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     raise SystemExit(main())

@@ -1,18 +1,18 @@
 # -*- coding: utf-8 -*-
-"""MO-M12wf-5 判据：**编排循环**（`app/ops_workflow_runner.py`）。
+"""工作流编排循环（`app/ops_workflow_runner.py`）的测试。
 
-- **纯逻辑档**（永远跑）：必填参数从**真注册表**现读（S1 要 `apply_id`、S5 要 `order_id`+`expect_status`…）；
-  `order_id` 自动补参（run 上就有）。
-- **真库档**（`MALL_OPS_TEST_MYSQL` 缺省即 skip）：全链 ——
-  建 run → tick ⇒ `CREATED_PLAN`（计划 PLAN_READY、步 WAITING_APPROVAL、plan_id 指针在位）
-  → tick ⇒ `WAITED_APPROVAL`（无执行行）→ 人批准并执行（判据里以**直插执行行**模拟，⛔ 编排层不触发）
+- 纯逻辑档（永远跑）：必填参数从真实注册表现读（S1 要 `apply_id`，S5 要 `order_id`+`expect_status` 等）；
+  `order_id` 自动补参（run 上就有这个值）。
+- 真库档（未设 `MALL_OPS_TEST_MYSQL` 时 skip）：全链——
+  建 run → tick ⇒ `CREATED_PLAN`（计划 PLAN_READY、步 WAITING_APPROVAL、plan_id 指针写入）
+  → tick ⇒ `WAITED_APPROVAL`（无执行行）→ 人批准并执行（测试里以直插执行行模拟，编排层自己不触发执行）
   → tick ⇒ `STEP_SETTLED`（步 VERIFIED、verify_result 搬运）→ … → `RUN_DONE`。
-  另两条：缺参数 ⇒ `PARAMS_MISSING` 且**零写**；动作未启用（S1 退款=通道未验 / S3 积分=禁改分 / S6=L3）
-  ⇒ `ACTION_DISABLED` 且**零写**（该步只能 SKIPPED 或转人工，⛔ 编排层代起计划）。
+  另两条：缺参数 ⇒ `PARAMS_MISSING` 且不写任何数据；动作未启用 ⇒ `ACTION_DISABLED` 且不写任何数据
+  （该步只能 SKIPPED 或转人工处理，编排层不代为起草计划）。
 
-🔴 启用档现读（2026-10-19，`actions.yaml`）：六步里只有 **S2/S4/S5 enabled**；
-   S1（execute_approved_refund）/S3（reconcile_member_integration）/S6（close_refund_request）均 false
-   ⇒ 真库档按「SKIPPED 绕行」走全链（这就是"降维可用路径"的实证）。
+当前注册表的启用状态（见 `actions.yaml`）：六步里只有 S2/S4/S5 启用；
+S1（execute_approved_refund）/S3（reconcile_member_integration）/S6（close_refund_request）均未启用
+⇒ 真库档按"SKIPPED 绕行"走完整个链，这也验证了未启用步骤的降级路径可用。
 """
 
 from __future__ import annotations
@@ -82,9 +82,10 @@ def _plan_count(conn, incident_id: int) -> int:
 
 def _insert_execution(conn, plan_id: int, order_id: int, action: str,
                       outcome: str = "RECONCILED", failed: bool = False) -> None:
-    """模拟「人批准 + 网关执行」的终态：插执行行 **并把计划一并推到终态**（真实流里是网关做的：
-    VERIFIED ⇒ 计划 RESOLVED(7)；FAILED ⇒ 计划 FAILED(8)。漏了这半边，下一步起草会撞
-    `uk_ops_plan_active`（一 incident 一活动计划）⇒ PLAN_COLLISION —— 首跑即踩）。"""
+    """模拟「人批准 + 网关执行」的最终状态：插入执行行并把计划一并推到终态。
+    真实流程里推终态这一步由网关完成：执行 VERIFIED ⇒ 计划 RESOLVED(7)；FAILED ⇒ 计划 FAILED(8)。
+    漏了这半边，下一步起草会因唯一键 `uk_ops_plan_active`（一个 incident 只允许一个活动计划）
+    冲突而得到 PLAN_COLLISION。"""
     with conn.cursor() as cur:
         cur.execute(
             "INSERT INTO ops_repair_execution (plan_id, plan_version, order_id, action,"
@@ -111,7 +112,7 @@ def _cleanup(conn, run_id: int, incident_id: int) -> None:
 
 @pytest.mark.skipif(not _url(), reason=f"缺 {TEST_URL_ENV}（真库档）")
 def test_action_disabled_and_params_missing_are_both_zero_write():
-    """S1 未启用（通道未验）⇒ ACTION_DISABLED；S4 缺 sku_id ⇒ PARAMS_MISSING —— 两腿都 ⛔ 零写。"""
+    """S1 未启用（退款通道尚未接通）⇒ ACTION_DISABLED；S4 缺 sku_id ⇒ PARAMS_MISSING——两种情况都不许写库。"""
     conn = _conn()
     run_id = None
     try:
@@ -119,13 +120,13 @@ def test_action_disabled_and_params_missing_are_both_zero_write():
                                      scenario="cancel_paid_partially_shipped_order")
         out1 = runner.tick(conn, run_id, step_params={})       # S1 execute_approved_refund = false
         assert out1.kind == runner.TICK_ACTION_DISABLED and out1.step_no == 1
-        assert _plan_count(conn, 990041) == 0                  # ⛔ 零写
+        assert _plan_count(conn, 990041) == 0                  # 未写任何计划
         _skip(conn, run_id, 1)
         _skip(conn, run_id, 2)
         _skip(conn, run_id, 3)
         out2 = runner.tick(conn, run_id, step_params={})       # S4 缺 sku_id
         assert out2.kind == runner.TICK_PARAMS_MISSING and out2.step_no == 4
-        assert _plan_count(conn, 990041) == 0                  # ⛔ 零写
+        assert _plan_count(conn, 990041) == 0                  # 未写任何计划
     finally:
         if run_id is not None:
             _cleanup(conn, run_id, 990041)
@@ -139,7 +140,7 @@ def test_full_loop_s2_s4_s5_reaches_done_with_s1_s3_s6_skipped():
     try:
         run_id, _ = store.create_run(conn, incident_id=990051, order_id=990052,
                                      scenario="cancel_paid_partially_shipped_order")
-        _skip(conn, run_id, 1)                                 # S1 通道未验 ⇒ 本轮绕行
+        _skip(conn, run_id, 1)                                 # S1 未启用 ⇒ 本轮绕行
 
         # S2：order_id 自动补（空 dict）⇒ 建计划；步 WAITING_APPROVAL + plan_id 指针
         out1 = runner.tick(conn, run_id, step_params={})
@@ -157,14 +158,14 @@ def test_full_loop_s2_s4_s5_reaches_done_with_s1_s3_s6_skipped():
         assert plan["status"] == 1 and plan["action"] == "return_coupon_by_order"
         assert plan["created_by"].startswith("workflow:WF-")
 
-        # 无执行行 ⇒ 等（⛔ 编排层不触发执行）
+        # 计划没有对应执行行 ⇒ 继续等待；编排层不触发执行
         assert runner.tick(conn, run_id, step_params={}).kind == runner.TICK_WAITED_APPROVAL
 
         # 人执行（直插执行行模拟）⇒ 步 VERIFIED
         _insert_execution(conn, plan2, 990052, "return_coupon_by_order")
         assert runner.tick(conn, run_id, step_params={}).kind == runner.TICK_STEP_SETTLED
 
-        # S3 未启用（禁改分）⇒ ACTION_DISABLED；SKIPPED 绕行
+        # S3 未启用 ⇒ ACTION_DISABLED；SKIPPED 绕行
         out2 = runner.tick(conn, run_id, step_params={})
         assert out2.kind == runner.TICK_ACTION_DISABLED and out2.step_no == 3
         _skip(conn, run_id, 3)
@@ -180,7 +181,7 @@ def test_full_loop_s2_s4_s5_reaches_done_with_s1_s3_s6_skipped():
         out4 = runner.tick(conn, run_id, step_params={5: {"expect_status": 1}})
         assert out4.kind == runner.TICK_CREATED_PLAN and out4.step_no == 5
         plan5 = int(out4.detail.split("=")[1])
-        _skip(conn, run_id, 6)                                 # S6 = L3 永不自主 ⇒ 绕行
+        _skip(conn, run_id, 6)                                 # S6 风险等级为 L3，永不自动执行 ⇒ 绕行
         _insert_execution(conn, plan5, 990052, "close_paid_order")
         # 末步结算 ⇒ 同一 tick 直接 DONE
         out5 = runner.tick(conn, run_id, step_params={})

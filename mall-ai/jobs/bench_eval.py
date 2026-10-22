@@ -1,25 +1,26 @@
-"""阶段0-3b：基准检索评测器 —— 999 条标注查询 × 9 类难度 → 「优化前」全切片基线。
+"""基准检索评测器：在 999 条标注查询 × 9 类难度的标注集上，量出检索优化前的全切片基线。
 
-与 `jobs/retrieval_eval.py`（批208）的分工：那件量的是**融合数学**（离线案 + 5 条活体案），
-本件量的是**大规模标注集上的相对改进** —— 战役阶段1 每一个调参点（`rrf_k`、候选池、字段权重、
-价格下推、kNN 补 filter、精排开关、查询改写）都要在这份读数上留下"改前 / 改后"两栏，
-⛔ 没有这份基线就不许动手（`plan/04` §7.3 那条铁律，也是 AGENTS.md §6.2「变异证明」的同一条口径）。
+与 `jobs/retrieval_eval.py` 的分工：后者量的是融合算法本身（离线用例加少量线上用例），
+本脚本量的是大规模标注集上的相对改进。每一个调参点（`rrf_k`、候选池、字段权重、
+价格下推、kNN 补 filter、精排开关、查询改写）都要在这份读数上留下改前/改后两栏，
+没有这份基线就不应先改动检索参数。
 
-三条口径：
-  1. **走真链路**：`HybridSearch.search()`（归一 → 缓存 → BM25 + kNN 两次独立请求 → RRF → L1 精排）。
-     离线假列表证不了这些环节，⛔ 本件不吃 `lists` 那种合成输入。
-  2. **切片是主角，总体只是脚注**：`aggregate_by` 按 `type` 分列。总体 recall 0.90 没有可行动性 ——
-     它可能是「exact 1.00 / typo 0.95 / crosslingual 0.20」，两种病根修法完全不同。
-  3. **零命中 ≠ 失败**：`noanswer` 那 111 条**期望**是零召回（量的是克制）。⛔ 不许把它们并进 recall 的均值。
-  4. 🔴 **哪些栏能当 A/B 判据（批262 起的口径，写在报告抬头是因为它会过期）**：标注集现在是**同词面全池**
-     （几百条量级，见每片 `relevantAvg`），k=10 时 `recall@10` 的结构上限只有 `k/|pool|`，那一档就摆在
-     `recallCeiling` 栏里。⇒ 可比的是 **`ndcg`** 与 **`precision`**（分母 = k，不受池子大小绑），
-     `recall` 只用来和 `recallCeiling` 对着看（贴住上限 = 位子给满了，⛔ 不是"检索差"）。
-     两路归因同理：`bm25LegPrecision` / `knnLegPrecision` 才是分得清哪一路在漏池外文档的那一栏。
+约定：
+  1. 走真实链路：`HybridSearch.search()`（归一 → 缓存 → BM25 + kNN 两次独立请求 → RRF → 精排）。
+     离线构造的假列表覆盖不了这些环节，本脚本不接受合成输入。
+  2. 按难度切片是主要产出，总体均值只是参考：`aggregate_by` 按 `type` 分列。总体 recall 0.90
+     没有可行动性 —— 它可能是「exact 1.00 / typo 0.95 / crosslingual 0.20」，不同切片的病因和修法完全不同。
+  3. 零命中 ≠ 失败：`noanswer` 那 111 条期望就是零召回（量的是检索的克制），不并入 recall 的均值。
+  4. 哪些指标适合做改前/改后对比：标注集现在是同词面全池（几百条量级，见每片 `relevantAvg`），
+     k=10 时 `recall@10` 的结构上限只有 `k/|pool|`，该上限记录在 `recallCeiling` 栏。
+     可比的是 `ndcg` 与 `precision`（分母 = k，不受池子大小限制）；
+     `recall` 只用来和 `recallCeiling` 对照着看（贴住上限 = 席位已用满，不代表检索差）。
+     单通道归因看 `bm25LegPrecision` / `knnLegPrecision`，用来分辨哪一路在漏池外文档。
 
-退出码沿用批208：0 = 至少评了一条｜3 = 环境不可用**零条**跑成（⛔ 假装绿是 nightly 那次的反面教材）｜2 = 输入错。
-索引选择：`--bench-index` 给了就只把**商品面**指到基准索引（faq/comment 仍走生产名）；不给就走生产三面
-—— 这正是判据②那条阳性对照的开关：同一批查询打在 20 条的生产索引上必须显著更差，否则说明它没真打到基准索引。
+退出码：0 = 至少评了一条；3 = 环境不可用且零条跑成（不把环境故障误报为成功）；2 = 输入错误。
+索引选择：`--bench-index` 给出时只把商品面指向基准索引（faq/comment 仍用生产索引名）；
+不给则走生产三个索引 —— 这同时是一档自检：同一批查询打在生产索引上必须显著更差，
+否则说明请求没有真正打到基准索引。
 
 用法：
     python jobs/bench_eval.py --queries bench/out/queries.json --bench-index ai_bench_product_vector \\
@@ -46,7 +47,7 @@ RC_OK, RC_BAD_INPUT, RC_ENV_DOWN = 0, 2, 3
 
 
 def load_cases(path: Path) -> list[dict]:
-    """读标注集。形状不符就是**输入错**（rc=2），⛔ 不许当成"零条跑成"混进 rc=3。"""
+    """读取标注集。形状不符按输入错误处理（rc=2），不算作环境不可用（rc=3）。"""
     data = json.loads(path.read_text(encoding="utf-8"))
     cases = data["cases"] if isinstance(data, dict) else data
     if not isinstance(cases, list) or not cases:
@@ -58,16 +59,16 @@ def load_cases(path: Path) -> list[dict]:
 
 
 def score_case(result: dict[str, Any], case: dict, *, k: int) -> dict:
-    """一条案的读数：排序取 `hits[].id`，相关性取 `relevant`（gain 分级）。"""
+    """单条查询的指标读数：排序取 `hits[].id`，相关性取 `relevant`（按 gain 分级）。"""
     ids = [str(h["id"]) for h in result.get("hits") or []]
     gains = {str(d): float(g) for d, g in (case.get("relevant") or {}).items()}
     got = evaluate_graded(ids, gains, k, expect_zero=bool(case.get("expectZero")))
     got["id"] = case["id"]
     got["type"] = case["type"]
     got["query"] = case["text"]
-    # 🔴 两路单通道读数：调参点改的是哪一路，要靠这几栏归因（只看融合后的顺序就分不清了）。
-    #    每路各留 recall 与 precision 两栏：批262 之后标注是同词面全池 ⇒ 路的 recall 同样被 `k/|pool|` 绑住，
-    #    precision 那一栏才是「这一路召回的东西在不在池内」的可比读数。
+    # 单通道读数：分辨调参点改的是哪一路，只看融合后的顺序无法归因。
+    #    每路各留 recall 与 precision 两栏：标注集是同词面全池，各路 recall 同样受 `k/|pool|` 上限约束，
+    #    precision 才是「这一路召回的内容在不在池内」的可比读数。
     zero = bool(case.get("expectZero"))
     bm25 = evaluate_graded([str(i) for i in result.get("bm25Ids") or []], gains, k, expect_zero=zero)
     knn = evaluate_graded([str(i) for i in result.get("knnIds") or []], gains, k, expect_zero=zero)
@@ -80,7 +81,7 @@ def score_case(result: dict[str, Any], case: dict, *, k: int) -> dict:
 
 async def run_eval(search: Any, cases: list[dict], *, k: int, limit: int | None = None,
                    sleep_between: float = 0.0) -> dict:
-    """逐条走真链路。`SearchUnavailable` ⇒ 整批不评（返回 `ran=0` ⇒ 调用方落 rc=3）。"""
+    """逐条走真实检索链路。环境不可用（`SearchUnavailable`）时整批不评（返回 `ran=0`，调用方据此返回 rc=3）。"""
     per_case: list[dict] = []
     slices: list[str] = []
     skipped = 0
@@ -92,7 +93,7 @@ async def run_eval(search: Any, cases: list[dict], *, k: int, limit: int | None 
     for case in targets:
         try:
             result = await search.search(case["text"], case.get("corpus") or "product", top_k=k)
-        except Exception as e:  # noqa: BLE001 - 环境类失败整条计入 skip，⛔ 不算 0 分
+        except Exception as e:  # noqa: BLE001 - 环境类失败整条计入 skipped，不计为 0 分
             skipped += 1
             if len(errors) < 3:
                 errors.append(f"{case['id']}: {type(e).__name__}: {str(e)[:120]}")
@@ -110,7 +111,7 @@ async def run_eval(search: Any, cases: list[dict], *, k: int, limit: int | None 
         "k": k, "queried": len(targets), "evaluated": len(per_case), "skippedEnv": skipped,
         "wallSeconds": round(time.monotonic() - t0, 2),
         "errorsSample": errors,
-        # 🔴 B4-3 的证据栏：精排真生效的条数 + 候选池分布（全 0 ⇒ "精排没接上"，⛔ 别把"没差别"读成"没用"）
+        # 精排生效的证据栏：精排真正命中的条数 + 候选池分布（全 0 说明精排没接上，别把"没差别"读成"没用"）
         "rerankAppliedCases": rerank_applied,
         "rerankCandidates": ({"min": min(rerank_candidates), "max": max(rerank_candidates),
                               "mean": round(sum(rerank_candidates) / len(rerank_candidates), 2)}
@@ -122,7 +123,7 @@ async def run_eval(search: Any, cases: list[dict], *, k: int, limit: int | None 
 
 
 def _mean(per_case: list[dict]) -> dict:
-    """总体脚注（⛔ 不是结论）。`noanswer` 单列，⛔ 不并进 recall。"""
+    """总体均值，仅供参考、不是结论；`noanswer` 单独成列，不并入 recall。"""
     if not per_case:
         return {"cases": 0, "recall": 0.0, "mrr": 0.0, "ndcg": 0.0}
     n = len(per_case)
@@ -131,8 +132,8 @@ def _mean(per_case: list[dict]) -> dict:
         vals = [c[key] for c in per_case if c.get(key) is not None]
         return round(sum(vals) / len(vals), 4) if vals else None
 
-    # 批346（E 段复核）：**增益均值只算 expectZero=False 的案** —— docstring 写着"⛔ 不并进"，
-    # 改前却把 noanswer 例的 0 一并拉进来（113 行注释的历史读数因此被压低）。全批都是 expectZero ⇒ None（不适用）。
+    # 增益均值只统计 expectZero=False 的查询 —— noanswer 的 0 若一并计入，总体读数会被系统性压低。
+    # 全批都是 expectZero 时返回 None（不适用）。
     scored = [c for c in per_case if not c.get("expectZero")]
     m = len(scored) or 1  # 仅用于防止除零；m==0 时下面各格统一 None
     def _mean_scored(key: str):
@@ -150,12 +151,12 @@ def _mean(per_case: list[dict]) -> dict:
 
 
 def pool_filter_overrides(pool_min_id: int) -> dict[str, list[dict]] | None:
-    """`--pool-min-id` ⇒ 商品面候选池的 id 下限闸（①-1 / 批321）。
+    """按 `--pool-min-id` 生成商品面候选池的 id 下限过滤条件。
 
-    0 = 关（返回 `None`，请求体与生产逐字相同）；>0 ⇒ **只给 product 面**加 `range(product_id >= min)`。
-    动机（D100 / 批318 四臂）：标注集引用的合成 id 全在 900001~910000，生产池里那 20 条真商品
-    （id 26-45）**没有标注**却会占 top-k 席位 ⇒ 对照被系统性压低（colloquial -9.02%）。
-    闸只追加在评测器这一侧，⛔ 生产检索不带它（`app/main.py` 从不传 `filter_overrides`）。
+    0 = 关闭（返回 `None`，请求体与生产完全一致）；>0 时只给 product 面追加 `range(product_id >= min)`。
+    原因：标注集引用的合成 id 全在 900001~910000，生产池里那 20 条真实商品（id 26-45）没有标注
+    却会占用 top-k 席位，把对比读数系统性压低（colloquial 切片 -9.02%）。
+    该过滤只加在评测器这一侧，生产检索不带它（`app/main.py` 从不传 `filter_overrides`）。
     """
     if not pool_min_id:
         return None
@@ -167,16 +168,16 @@ def build_search(es: str, ollama: str, bench_index: str | None, *, top_k: int,
                  filter_overrides: dict[str, list[dict]] | None = None,
                  rerank_base: str | None = None, rerank_pool: int = 10,
                  rerank_token: str = ""):
-    """装配真检索层。类目词表取不到 ⇒ 空表起步（能力降级，看得见），⛔ 不许内置硬编码表。
+    """装配真实检索层。类目词表取不到时以空表起步（能力降级但结果可见），不内置硬编码词表。
 
-    `rrf_k` 给了才覆盖（B4-1 扫描那一格），缺省 = `fusion.DEFAULT_RRF_K` ⇒ 与生产装配点同值。
-    `field_overrides` 同理给 B4-2 用（字段权重写在 BM25 请求体里 ⇒ 只能走真链路换）；
-    ⛔ 本函数**不自己决定权重**，原样透传给 `HybridSearch`，缺省 `None` = 逐字走 `FACES`。
-    `filter_overrides` 给 ①-1 / 批321 用（候选池限制到标注 id 空间），缺省 `None` = 逐字走生产的
-    两把在售闸；⛔ 同样不自己发明闸，原样透传。
-    `rerank_base` 给了才装 L1 精排（B4-3 那一格），缺省 `None` = 不装 ⇒ 与批261 起的基线逐字同形；
-    `rerank_pool` = 融合后保留的候选池（= `rrf_merge` 的 top_n、也是两路 recall 宽度），
-    ⛔ 只在装了精排时才有意义（`service.py:166`：不装精排时 recall 恒 = k）。
+    `rrf_k` 仅在传入时覆盖，缺省 = `fusion.DEFAULT_RRF_K`，与生产装配点同值。
+    `field_overrides` 用于字段权重实验（权重写在 BM25 请求体里，只能通过真实链路替换）；
+    本函数不自己决定权重，原样透传给 `HybridSearch`，缺省 `None` = 逐字使用 `FACES` 的配置。
+    `filter_overrides` 用于把候选池限制到标注 id 空间，缺省 `None` = 逐字使用生产的
+    两把在售过滤条件，同样只透传、不自造。
+    `rerank_base` 传入时才挂上精排，缺省 `None` = 不挂，与既有基线同形；
+    `rerank_pool` = 融合后保留的候选池长度（= `rrf_merge` 的 top_n，也是两路 recall 的宽度），
+    仅在启用精排时有意义（不启用精排时 recall 恒等于 k）。
     """
     import httpx
 
@@ -199,7 +200,7 @@ def build_search(es: str, ollama: str, bench_index: str | None, *, top_k: int,
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(errors="replace")      # Windows 控制台 GBK（批204 同款缺陷）
+            stream.reconfigure(errors="replace")      # Windows 控制台默认 GBK，替换非法字符避免输出崩溃
     ap = argparse.ArgumentParser(description="基准检索评测器（全切片基线）")
     ap.add_argument("--queries", default="bench/out/queries.json")
     ap.add_argument("--es", default="http://localhost:9200")
@@ -224,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"输入错：{type(e).__name__}: {e}", file=sys.stderr)
         return RC_BAD_INPUT
 
-    # 🔴 sidecar 的内部凭据只从环境变量读（⛔ 不进 CLI/报告/日志 —— 命令行与会话存档都会落盘）。
+    # sidecar 的内部令牌只从环境变量读取，不写进命令行参数、报告或日志（这些位置都可能被留存）。
     token = os.environ.get("MALL_INTERNAL_TOKEN", "")
     if args.rerank_base and not token:
         print("--rerank-base 已给但 MALL_INTERNAL_TOKEN 未配（sidecar 是 fail-closed）", file=sys.stderr)
@@ -235,10 +236,10 @@ def main(argv: list[str] | None = None) -> int:
                                   rerank_base=args.rerank_base or None,
                                   rerank_pool=args.rerank_pool, rerank_token=token)
 
-    # 🔴 评测与关连接必须在**同一枚 event loop**里（批261 第一枪现证）：`httpx.AsyncClient` 的连接绑在
-    #    建立它的那枚 loop 上，而 `asyncio.run()` 一返回就把 loop 关掉 —— 再拿第二个 `asyncio.run(client.aclose())`
-    #    去关，Windows 的 proactor 后端直接抛 `RuntimeError: Event loop is closed`，且因为它在 `finally` 里
-    #    **会把已经评完的报告一起吞掉**（999 条跑完、`--out` 一个字节没落，症状看着像 ES 坏了）。
+    # 评测与关闭连接必须在同一个 event loop 里：`httpx.AsyncClient` 的连接绑定在创建它的那个
+    #    loop 上，而 `asyncio.run()` 一返回就把 loop 关掉 —— 再用第二个 `asyncio.run(client.aclose())`
+    #    去关，Windows 的 proactor 后端会直接抛 `RuntimeError: Event loop is closed`，且异常发生在 `finally` 里，
+    #    会把已经评完的报告一起吞掉（999 条跑完、`--out` 却没写出，症状看着像 ES 坏了）。
     async def _run_and_close():
         try:
             return await run_eval(search, cases, k=args.k, limit=args.limit or None)
@@ -248,8 +249,8 @@ def main(argv: list[str] | None = None) -> int:
     report = asyncio.run(_run_and_close())
     report["benchIndex"] = args.bench_index or "(生产索引：阳性对照档)"
     report["queriesFile"] = args.queries
-    report["rrfK"] = search.rrf_k          # 🔴 存档要写清是哪一档 k 跑出来的（B4 扫描之后这几份档案互相之间就差这一个数）
-    report["poolMinId"] = args.pool_min_id  # 池闸档位（0 = 关）—— 同 rrfK 的理由：档案要自证是哪一档
+    report["rrfK"] = search.rrf_k          # 报告要记录实际生效的 rrf_k，不同参数档位的存档之间只差这一个数
+    report["poolMinId"] = args.pool_min_id  # 池过滤档位（0 = 关闭），理由同 rrfK：报告要能自证参数
     report["rerankBase"] = args.rerank_base or "(未装精排)"
     report["rerankPool"] = args.rerank_pool if args.rerank_base else None
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)

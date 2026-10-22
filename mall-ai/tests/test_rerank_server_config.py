@@ -1,9 +1,9 @@
-"""批72-补（2026-10-01）：L1 精排 sidecar 的量化档位解析与 /health 暴露。
+"""L1 精排 sidecar 的量化档位解析与 /health 暴露的测试。
 
-为什么这几条值得留在主套件里：`rerank_server/` 是**可选**组件（torch 不在主 requirements），
-但**这个文件不 import torch** —— 它只钉「档位怎么解析」「档位有没有从 /health 露出来」这两件
-纯逻辑，坏掉的表现恰恰是"静默用了错的档"或"运维看不到用了哪一档"。
-真正的延迟/质量读数（fp32 vs int8 的 2.20× 与排名不变）是**一次性实测**，进不了 CI，取证在 `logs/`。
+为什么这几条值得留在主套件里：`rerank_server/` 是可选组件（torch 不在主 requirements），
+但这个文件也不 import torch——它只验证两件纯逻辑：档位怎么解析、档位有没有从 /health 暴露出来。
+这两处坏掉的表现为"静默使用了错误的档位"或"运维看不到当前用了哪一档"。
+真正的延迟/质量对比（fp32 与 int8）是一次性人工实测，无法进 CI，因此不在本文件断言。
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from rerank_server import server as rs
 
 
 def test_default_mode_is_int8():
-    """缺省/空 ⇒ int8（延迟是卡上那条未达标项，缺省就该是修好的那一档）。"""
+    """未配置或空白时默认 int8（int8 是延迟优化后的推荐档位，应作为缺省）。"""
     assert rs.resolve_quantize_mode(None) == "int8"
     assert rs.resolve_quantize_mode("") == "int8"
     assert rs.resolve_quantize_mode("   ") == "int8"
@@ -31,7 +31,7 @@ def test_explicit_modes_are_normalised():
 
 
 def test_unknown_mode_fails_loud_per_setting():
-    """未知档位当场报错 —— ⛔ 不许静默挑一个近似档（与主服务「缺配置起不来」同口径）。"""
+    """未知档位当场报错，不允许静默退化成近似档位（与主服务「缺配置就启动失败」的显式失败原则一致）。"""
     with pytest.raises(ValueError, match="MALL_RERANK_QUANTIZE"):
         rs.resolve_quantize_mode("fp16")
     with pytest.raises(ValueError, match="MALL_RERANK_QUANTIZE"):
@@ -39,7 +39,7 @@ def test_unknown_mode_fails_loud_per_setting():
 
 
 def test_module_level_mode_matches_env_default():
-    """模块级常量必须是**解析后的**档位（解析函数被绕过 ⇒ 这里红）。"""
+    """模块级常量必须经过解析函数归一（如果哪里绕过了归一逻辑，这条断言会失败）。"""
     assert rs.QUANTIZE_MODE == rs.resolve_quantize_mode(rs.QUANTIZE_MODE)
     assert rs.QUANTIZE_MODE in rs.QUANTIZE_MODES
 
@@ -52,15 +52,15 @@ def test_health_exposes_quantize_mode_and_state():
     assert "quantized" in body and "quantizeError" in body
 
 
-# ---------- 批116：未配凭据 = fail-closed（⛔ 不匿名服务） ----------
+# ---------- 未配置内部令牌 = fail-closed（不允许匿名提供服务） ----------
 
 
 def test_missing_token_fails_closed(monkeypatch, tmp_path):
-    """🔴 旧写法 `if INTERNAL_TOKEN and x != token` 在**未配置**时把守卫整段跳过 ⇒ 匿名可调这个
-    会吃 CPU 的口。守卫 = 没配就 503（调用方按非 200 走熔断回落，rerank.py:74）。
+    """未配置令牌时守卫必须直接返回 503，而不是跳过校验让匿名请求调用这个高 CPU 开销接口。
+    调用方（app/retrieval/rerank.py）看到非 200 会走熔断回落。
 
-    `MODEL_DIR` 钉到不存在的路径：让"过没过守卫"与"模型在不在"两档 503 分得开 ——
-    不钉的话旧码会真的去 `_load()`（变异跑时本机在 torch 里硬崩过，0xC0000005）。"""
+    `MODEL_DIR` 指向不存在的路径，是为了把"是否通过令牌守卫"与"模型是否存在"两类 503 区分开：
+    不这样做的话，通过守卫的请求会真的调用 `_load()` 加载模型，在某些环境里导致进程崩溃。"""
     monkeypatch.setattr(rs, "INTERNAL_TOKEN", "")
     monkeypatch.setattr(rs, "MODEL_DIR", tmp_path / "not-there")
     resp = TestClient(rs.app).post("/rerank", json={"query": "q", "documents": ["a"]})
@@ -69,8 +69,8 @@ def test_missing_token_fails_closed(monkeypatch, tmp_path):
 
 
 def test_wrong_token_401_and_correct_token_passes_the_guard(monkeypatch, tmp_path):
-    """配了凭据 ⇒ 缺/错一律 401；凭据对 ⇒ 过守卫，落在下一道"模型目录不存在"的 503
-    （两档分开断，证明 401 不是恒真）。"""
+    """配置了令牌后：缺令牌或错令牌一律 401；令牌正确则通过守卫，落到下一道检查
+    （模型目录不存在 ⇒ 503）。分别断言两类响应，证明 401 的判定确实依赖令牌内容。"""
     monkeypatch.setattr(rs, "INTERNAL_TOKEN", "sekrit")
     monkeypatch.setattr(rs, "MODEL_DIR", tmp_path / "not-there")
     client = TestClient(rs.app)

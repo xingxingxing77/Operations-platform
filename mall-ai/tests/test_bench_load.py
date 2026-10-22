@@ -1,7 +1,7 @@
-"""阶段0-3a 判据：基准语料灌载器 + 评测器索引名接缝。
+"""基准语料灌载器 + 评测器索引名替换参数的单元测试。
 
-全部走假传输（不打真 ES / 真 ollama）—— 这里测的是**我方发出去的请求形状、护栏与对账口径**；
-真索引上的读数在 `jobs/bench_load.py` 跑起来那一刻落盘（隧道恢复后）。
+全部走模拟传输（不请求真实 ES / ollama）—— 这里测的是我方发出的请求形状、防护栏与对账逻辑；
+对真实索引的写入读数产生于运行 `jobs/bench_load.py` 之时，不在本文件覆盖范围。
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ PROPS = set(MAPPING["mappings"]["properties"])
 
 
 class FakeEs:
-    """一枚假 ES + 假 ollama，把每次请求记下来供断言。"""
+    """模拟 ES 与模拟 ollama，把每次请求记下来供断言。"""
 
     def __init__(self, *, index_exists=False, count=None, vectors="ok", bulk_errors=False,
                  embed_status=200):
@@ -40,7 +40,7 @@ class FakeEs:
             path, method = request.url.path, request.method
             self.requests.append((method, path))
             if path.endswith("/api/embed"):
-                if self.embed_status != 200:      # 扮"这版 ollama 没有 /api/embed"
+                if self.embed_status != 200:      # 模拟这版 ollama 不支持 /api/embed
                     return httpx.Response(self.embed_status, text="404 page not found")
                 body = json.loads(request.content.decode())
                 n = len(body["input"])
@@ -85,7 +85,7 @@ class FakeEs:
 
 @pytest.mark.parametrize("bad", [PROD_PRODUCT_INDEX, FAQ_INDEX, COMMENT_INDEX, "pms"])
 def test_guard_refuses_every_production_index(bad):
-    """🔴 四条生产索引逐条点名拒收。摘掉这层护栏，`--recreate` 就会去删线上的 RAG 面。"""
+    """四条生产索引逐一点名拒写；去掉这层护栏，`--recreate` 就会去删线上的 RAG 索引。"""
     with pytest.raises(bl.LoadError, match="拒写生产索引"):
         bl.guard_index(bad)
 
@@ -95,14 +95,14 @@ def test_guard_accepts_the_bench_index():
 
 
 def test_vector_doc_writes_only_mapped_fields():
-    """字段面必须 ⊆ MAPPING：多写一个键 ⇒ ES 动态映射出新字段，基准索引就比生产"更好"，A/B 失去意义。"""
+    """写入字段必须都在 MAPPING 内：多写一个键 ⇒ ES 动态映射出新字段，基准索引结构比生产"更好"，对比实验失去意义。"""
     doc = cg.gen_products(1, seed=7)[0]
     assert set(bl.vector_doc(doc)) - {"vec"} <= PROPS
 
 
 def test_vector_doc_keeps_real_publish_and_delete_flags():
-    """🔴 变异证明位：若这里像 `embedding_job.py:220-221` 那样硬编 1/0，下架文档的标记就丢了，
-    「kNN 不带 filter 会召回下架品」那条判据又变成没有东西可召的恒真。"""
+    """反向验证位：如果这里像 `embedding_job.py` 那样把上下架标记硬编码为 1/0，下架文档的标记就丢了，
+    "kNN 不带 filter 会召回下架商品"那条测试将因无数据可召而恒真。"""
     off = [d for d in cg.gen_products(200, seed=7) if d.publish_status == 0][0]
     got = bl.vector_doc(off)
     assert got["publish_status"] == 0 and got["product_id"] == off.id
@@ -144,7 +144,7 @@ async def test_embed_batch_404_is_reported_not_faked():
 
 @pytest.mark.asyncio
 async def test_flush_bulk_surfaces_item_errors():
-    """`errors=true` 必须把失败原因抛出来，⛔ 不许"HTTP 200 就当写成功了"。"""
+    """`errors=true` 时必须把失败原因抛出来，不能因为 HTTP 200 就当作写入成功。"""
     fake = FakeEs(bulk_errors=True)
     async with fake.client() as client:
         with pytest.raises(bl.LoadError, match="mapper_parsing"):
@@ -184,7 +184,7 @@ async def test_run_end_to_end_chunks_and_reconciles():
 
 @pytest.mark.asyncio
 async def test_run_fails_loud_when_count_is_short():
-    """对账不过必须红 —— 「写了多少」不看自己的请求计数，要问索引本身。"""
+    """对账不通过时测试必须失败 —— 「写了多少」不信任本地请求计数，要以索引自身的 count 为准。"""
     fake = FakeEs(count=5)
     async with fake.client() as client:
         report = await bl.run(8, 7, "ai_bench_product_vector", "http://e", "http://o", "bge-m3:latest",
@@ -202,14 +202,14 @@ async def test_run_refuses_protected_index_before_any_request():
     assert fake.requests == [], "拒收之前就已经发过请求了"
 
 
-# —— 评测器的索引名接缝（`HybridSearch`）——
+# —— 评测器的索引名替换参数（`HybridSearch`）——
 
 def _service(recorder_client: httpx.AsyncClient, **kw) -> HybridSearch:
     return HybridSearch(recorder_client, "http://es", "http://ollama", **kw)
 
 
 def test_index_overrides_apply_per_face_and_leave_the_others_alone():
-    """只override商品面 ⇒ faq / comment 仍走生产索引名（⛔ 不许一把梭换掉三面）。"""
+    """只覆盖商品面的索引名 ⇒ faq / comment 仍走生产索引名，不允许一次替换全部三面。"""
     client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})),
                                trust_env=False)
     svc = _service(client, index_overrides={"product": "ai_bench_product_vector"})
@@ -218,7 +218,7 @@ def test_index_overrides_apply_per_face_and_leave_the_others_alone():
 
 
 def test_default_construction_is_byte_identical_to_production_indices():
-    """🔴 阳性对照：不传 overrides ⇒ 三面索引名逐字等于 `FACES` 里那三份 ⇒ 线上行为一字没变。"""
+    """对照用例：不传 overrides ⇒ 三面索引名逐字等于 `FACES` 里配置的三份 ⇒ 线上行为一字没变。"""
     client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})),
                                trust_env=False)
     svc = _service(client)

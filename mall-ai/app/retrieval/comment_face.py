@@ -1,11 +1,11 @@
-"""`comment` 面的**单一定义**：索引名、mapping、切块、指纹、以及源（portal 的内部只读口）。
+"""`comment` 语料面的单一定义：索引名、mapping、切块、内容指纹、以及数据源（portal 的内部只读口）。
 
-🔴 与 faq 面同形（源是服务间 HTTP 口，不是 ES 读模型）：`pms_comment` 没有镜像进 ES，
-而 Python 侧车既没有 DB 驱动、也不该拿库口令 ⇒ 走 `GET /mall-portal/internal/comment/for-index`
-（`X-Mall-Internal-Token`，D41）。
+与 faq 面同形：源是服务间 HTTP 口，不是 ES 读模型。`pms_comment` 没有镜像进 ES，
+而 Python 侧车既没有 DB 驱动、也不该持有库口令，因此走
+`GET /mall-portal/internal/comment/for-index`（带 `X-Mall-Internal-Token` 头）。
 
-切块口径：**一条评价一块**（评价正文是短文本，拆段反而把一句话切碎）；
-文档 id 仍按 `{评价 id}-{块号}` 编（与 faq 面同一套，作业的差集逻辑因此可以共用）。
+切块规则：一条评价一块（评价正文是短文本，拆段反而把一句话切碎）；
+文档 id 仍按 `{评价 id}-{块号}` 编（与 faq 面同一套，索引作业的差集逻辑因此可以共用）。
 """
 
 from __future__ import annotations

@@ -1,12 +1,12 @@
-"""批259 · 商家回复建议起草的判据（§8 第 9 行那格；🔴 只回文本、一个字节都不写库）。
+"""商家回复建议起草的测试：只返回文本，不写任何数据库字段。
 
-三条守卫生死：
-  G1 不编的具体形式 = 草稿里每串数字都必须在输入里逐字找得到（订单号/金额/日期/电话全靠数字承载）；
-  G2 不许替商家承诺 = 禁词命中即整条不可用，且 reason 要带出撞了哪个词（可对账：是守卫拦的，不是模型坏了）；
-  G3 失败不许回一句通用客气话顶上（那把「没做成」包装成「做成了但平庸」，与「解析不出 ≠ 中性」同族）。
+三条守卫：
+  1. 不编造：草稿里每一串数字都必须在输入里逐字找得到（订单号/金额/日期/电话全靠数字承载）；
+  2. 不许替商家承诺：禁词命中即整条判不可用，且 reason 要带出撞了哪个词（可回溯：是守卫拦的，不是模型坏了）；
+  3. 失败不许回一句通用客气话顶上——那是把"没做成"包装成"做成了但平庸"。
 
-变异位：HG1 摘掉数字可核 ⇒ G1 红 | HG2 禁词表清空 ⇒ G2 红 | HG3 空正文也去调模型 ⇒ G4 红
-       | HG4 成本能力名不注册 ⇒ G6 红 | HG5 端点不校验内部凭据 ⇒ G7 红
+各守卫都有专门用例盯住：数字可核、禁词表非空、空正文不调模型、成本能力名注册、端点校验内部令牌；
+任何一条被拆掉，对应用例都会失败。
 """
 
 from __future__ import annotations
@@ -59,23 +59,22 @@ async def test_happy_path_keeps_verifiable_numbers():
 
 
 async def test_invented_number_is_rejected_and_named():
-    """HG1 的靶：模型写了个输入里根本没有的工单号 ⇒ 整条不可用，reason 里带出那串数字。
-    ⚠️ 例句刻意**不含任何承诺词** —— 第一版写了「退款 30 元」，结果先撞 G2 禁词守卫，
-    这条判据当时测的根本不是数字可核（是同批的变异轮才发现的，记进日志）。"""
+    """模型写了输入里根本不存在的工单号：整条判不可用，reason 里要带出那串数字。
+    例句刻意不含任何承诺词——否则会先撞禁词守卫，这条用例测到的就不是数字可核了。"""
     with pytest.raises(SuggestionUnavailable) as e:
         parse_suggestion(payload("已为您登记工单 88991122，稍后由店铺跟进。"), SOURCE)
     assert "invented-number:88991122" in str(e.value)
 
 
 async def test_number_taken_from_the_input_is_allowed():
-    """上一条的阳性对照：数字**来自输入**就必须放过去（否则守卫是在拦事实，不是在拦编造）。"""
+    """上一条的补充用例：数字来自输入就必须放过去——守卫拦的是编造，不是事实。"""
     got = parse_suggestion(payload("您 2024 年买的这款耳机的问题我们记下了，会改进包装。"),
                            "小米耳机\n耳机很好，2024 年买的。")
     assert got.ok is True
 
 
 async def test_forbidden_promise_blocks_and_reports_the_word():
-    """HG2 的靶：承诺类词一个都不许出现，且 reason 要点名撞了哪个（可对账）。"""
+    """承诺类词一个都不许出现，且 reason 要点名撞了哪个禁词，方便回溯是守卫拦的。"""
     for word in ("退款", "补偿", "保证"):
         with pytest.raises(SuggestionUnavailable) as e:
             parse_suggestion(payload(f"给您{word}，请放心。"), SOURCE)
@@ -101,7 +100,7 @@ async def test_fenced_json_still_parses_but_garbage_does_not():
 
 
 async def test_empty_content_never_spends_a_generation():
-    """HG3 的靶：空正文压根不该调模型（与 insight/analysis 的「证据不足不生成」同一条纪律）。"""
+    """空正文根本不该调模型（与 insight/analysis 的"证据不足不生成"是同一条纪律）。"""
     llm = FakeLlm(pieces=(payload("不该被调用"),))
     got = await suggester(llm).draft("   ", "小米耳机")
     assert got.ok is False and got.reason == "empty-content"
@@ -115,8 +114,8 @@ async def test_model_failure_becomes_unavailable_not_a_placeholder():
 
 
 async def test_usage_is_recorded_under_its_own_capability():
-    """HG4 的靶：这一格必须**单列**在成本账上（不注册进 CAPABILITIES 就永远不在账上，
-    会被读成「这个能力没用过」）。"""
+    """这一能力的用量必须单独上账：能力名没注册进 cost.CAPABILITIES 就永远不会出现在成本统计里，
+    会被误读成"这个能力没用过"。"""
     LEDGER.reset()
     llm = FakeLlm(pieces=(payload("感谢反馈，我们会改进包装。"),))
     llm.last_usage = {"prompt_tokens": 40, "completion_tokens": 10, "total_tokens": 50}
@@ -127,7 +126,7 @@ async def test_usage_is_recorded_under_its_own_capability():
     assert snap["reply_suggestion"]["total_tokens"] == 50
 
 
-# ===== 端点面（内部凭据那一跳）=====
+# ===== 端点部分（内部令牌校验）=====
 
 BODY = {"commentId": 7001, "content": SRC, "productName": "小米耳机"}
 
@@ -142,7 +141,7 @@ async def _post(app, *, token: str | None = "pytest-internal-token", body: dict 
 
 
 async def test_endpoint_requires_internal_token(build_app):
-    """HG5 的靶：没有内部凭据就是 401，⛔ 不许"忘了校验也照样能用"。"""
+    """没有内部令牌就是 401，不允许"忘了校验也照样能用"。"""
     app = build_app()
     status, _, _ = await _post(app, token=None)
     assert status == 401
@@ -151,8 +150,8 @@ async def test_endpoint_requires_internal_token(build_app):
 
 
 async def test_endpoint_returns_text_only_and_marks_failure_honestly(build_app, monkeypatch):
-    """两档一起量：成功回 `ok=true` + 文本；不可用回 **200 + ok=false + X-AI-Fallback**（不是 5xx、
-    也不是"回一句客气话"）。"""
+    """两种情况一起量：成功回 `ok=true` + 文本；不可用回 200 + ok=false + X-AI-Fallback 头
+    （不是 5xx，也不是回一句客气话顶替）。"""
     app = build_app()
     install_llm(monkeypatch, pieces=(payload("感谢反馈，物流与包装的问题我们已反馈店铺核实。"),))
     status, headers, data = await _post(app)
@@ -169,7 +168,7 @@ async def test_endpoint_returns_text_only_and_marks_failure_honestly(build_app, 
 
 
 async def test_endpoint_rejects_oversized_content_by_contract(build_app):
-    """入参守卫（不是模型守卫）：正文超 500 字在进模型之前就被 422 挡下 ⇒ 一次都不花钱。"""
+    """入参校验（不是输出校验）：正文超 500 字在进入模型之前就被 422 挡下，不产生任何费用。"""
     app = build_app()
     status, _, _ = await _post(app, body={**BODY, "content": "长" * 501})
     assert status == 422

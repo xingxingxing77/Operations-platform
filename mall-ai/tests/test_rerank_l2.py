@@ -1,17 +1,18 @@
-"""A2.2 **L2 云端 listwise 精排**（`CloudListwiseReranker`）的判据。
+"""L2 云端 listwise 精排（`CloudListwiseReranker`）的测试。
 
-与 `tests/test_rerank.py`（L1）同一套路：**全部离线**，模型那一侧用一个"逐发脚本化"的替身
-（它站在 `app.llm.LlmStream.stream_text` 这处接缝上）。真云端那几发（含真 429）的读数在
-`logs/2026-09-30-批72-L2云端listwise精排.md`，不在这里。
+与 `tests/test_rerank.py`（L1）同一套路：全部离线，模型侧用一个逐发脚本化的替身，
+站在 `app.llm.LlmStream.stream_text` 这个接缝上。真实云端调用的行为（含真实 429）
+不在本文件验证。
 
-七条口径各自有牙：
-  ① 生效时**只改顺序、不改条数**（回落态也一样断条数不变）；
-  ② 并发闸：拉到 >5 才红，**红的是闸不是模型**（零云端调用）；
-  ③ 429 收敛成 `http-429`（判据③ 的可见位）；
-  ④ 熔断四口径：阈值 / 冷却 / 成功复位 / **熔断期内零请求**；
-  ⑤ 回落 ⇒ 对外仍是 HTTP 200 + `X-AI-Fallback: true`（测到 `/chat/stream` 那一层）；
-  ⑥ **唯一调用点**：全仓 `listwise_rerank(` 的调用点只有 A4 一处（白名单 = A4/A5）；
-  ⑦ 日预算闸：闸内放行、闸外**不发请求**（阳性对照 + 变异见日志）。
+保护的行为：
+  - 精排生效时只改顺序、不改条数（回落态同样断言条数不变）；
+  - 并发闸：在途请求超限直接拒绝，且模型侧零调用；
+  - 429 收敛为 reason `http-429`；
+  - 熔断四条件：阈值 / 冷却 / 成功复位 / 熔断期内零请求；
+  - 回落时对外仍是 HTTP 200 + `X-AI-Fallback: true`（测到 `/chat/stream` 那一层）；
+  - 唯一调用点：`app/` 里 `listwise_rerank` 只有导购链路一处调用，
+    检索热路径对 L2 零引用；
+  - 日预算闸：限额内放行，限额外不发请求。
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ EMBED = [0.0] * 1024
 
 
 class StubLlm:
-    """扮 `LlmStream`：`script` 逐发消费，元素是 err（抛）就抛，其余当正文。"""
+    """扮 `LlmStream`：`script` 按调用逐条消费，元素是异常就抛出，其余当正文吐回。"""
 
     def __init__(self, script: list[object]) -> None:
         self.script = list(script)
@@ -61,13 +62,13 @@ def _l2(script, **kw) -> CloudListwiseReranker:
     return CloudListwiseReranker(StubLlm(script), **kw)
 
 
-# ---------- ① 只改顺序、不改条数 ----------
+# ---------- 只改顺序、不改条数 ----------
 
 async def test_applied_reorders_and_keeps_count():
     out = await _l2(['{"order":[3,1,2]}']).listwise_rerank("降噪", [(11, "a"), (22, "b"), (33, "c")], 3)
     assert out.applied is True and out.reason is None
     assert out.ids == [33, 11, 22]
-    assert len(out.ids) == 3                       # 🔴 只改顺序：条数与输入逐字相等
+    assert len(out.ids) == 3                       # 只改顺序：条数与输入严格相等
 
 
 async def test_one_based_positions_are_mapped_back_to_real_ids():
@@ -90,7 +91,7 @@ async def test_candidate_pool_is_capped_at_max_candidates():
     assert f"{MAX_CANDIDATES + 1}." not in sent    # 只把前 10 条送进模型
 
 
-# ---------- ② 并发闸 ----------
+# ---------- 并发闸 ----------
 
 class BlockingLlm:
     """一直挂着直到 `release`：用来把并发窗口撑开。"""
@@ -111,14 +112,14 @@ async def test_concurrency_gate_rejects_the_sixth_without_calling_model():
     llm = BlockingLlm()
     r = CloudListwiseReranker(llm, max_concurrency=5)
     parked = [asyncio.create_task(r.listwise_rerank("q", [(1, "a"), (2, "b")], 2)) for _ in range(5)]
-    for _ in range(200):                            # 等这 5 发真的进到"在途"
+    for _ in range(200):                            # 等这 5 个请求真正进入在途状态
         if llm.started >= 5:
             break
         await asyncio.sleep(0)
     assert llm.started == 5 and r.stats.in_flight == 5
 
     sixth = await r.listwise_rerank("q", [(1, "a"), (2, "b")], 2)
-    # 🔴 红的是**闸**：理由是 concurrency-limited，且模型一侧的调用数**没有增加**
+    # 拒绝来自并发闸本身：理由是 concurrency-limited，且模型侧的调用数没有增加
     assert sixth.applied is False and sixth.reason == "concurrency-limited"
     assert llm.started == 5 and r.stats.calls == 5
 
@@ -127,7 +128,7 @@ async def test_concurrency_gate_rejects_the_sixth_without_calling_model():
     assert all(d.applied for d in done) and r.stats.in_flight == 0
 
 
-# ---------- ③ 429 收敛 ----------
+# ---------- 429 收敛 ----------
 
 async def test_rate_limit_maps_to_http_429():
     out = await _l2([RateLimited()]).listwise_rerank("q", [(11, "a")], 1)
@@ -151,7 +152,7 @@ async def test_timeout_degrades():
     assert out.applied is False and out.reason == "timeout"
 
 
-# ---------- ④ 熔断四口径 ----------
+# ---------- 熔断四条件 ----------
 
 async def test_circuit_opens_after_threshold_and_stops_calling():
     llm = StubLlm([RateLimited(), RateLimited(), RateLimited()])
@@ -160,7 +161,7 @@ async def test_circuit_opens_after_threshold_and_stops_calling():
     assert (await r.listwise_rerank("q", [(1, "a")], 1)).reason == "http-429"
     assert r.circuit_open is True
     assert (await r.listwise_rerank("q", [(1, "a")], 1)).reason == "circuit-open"
-    assert len(llm.calls) == 2                     # 🔴 熔断期内零请求（不是每发白等一次超时）
+    assert len(llm.calls) == 2                     # 熔断期内零请求，不再每轮白等一次超时
 
 
 async def test_circuit_closes_after_cooldown():
@@ -179,24 +180,24 @@ async def test_success_resets_failure_counter():
     r = CloudListwiseReranker(llm, failure_threshold=2, clock=lambda: 1000.0)
     await r.listwise_rerank("q", [(1, "a")], 1)
     assert (await r.listwise_rerank("q", [(1, "a")], 1)).applied is True
-    await r.listwise_rerank("q", [(1, "a")], 1)    # 计数已复位 ⇒ 这一发还不到阈值
+    await r.listwise_rerank("q", [(1, "a")], 1)    # 计数已复位，这一次还不触发阈值
     assert r.circuit_open is False
 
 
-# ---------- ⑦ 日预算闸（阳性对照 + 变异） ----------
+# ---------- 日预算闸 ----------
 
 async def test_daily_call_cap_blocks_without_calling_model():
     llm = StubLlm(['{"order":[1]}', '{"order":[1]}'])
     r = CloudListwiseReranker(llm, max_calls_per_day=1)
-    assert (await r.listwise_rerank("q", [(1, "a")], 1)).applied is True   # 阳性对照：闸内放行
+    assert (await r.listwise_rerank("q", [(1, "a")], 1)).applied is True   # 对照用例：限额内放行
     out = await r.listwise_rerank("q", [(1, "a")], 1)
     assert out.applied is False and out.reason == "budget-exhausted"
-    assert len(llm.calls) == 1                     # 🔴 闸外**不发请求**（不是发完再报错）
+    assert len(llm.calls) == 1                     # 限额外不发请求，而不是发完再报错
 
 
 async def test_daily_token_cap_accumulates_after_each_call():
     llm = StubLlm(['{"order":[1]}', '{"order":[1]}'])
-    r = CloudListwiseReranker(llm, max_tokens_per_day=100)   # 单发 usage 记 120 ⇒ 一发就超
+    r = CloudListwiseReranker(llm, max_tokens_per_day=100)   # 单次 usage 记 120，一发即超限
     assert (await r.listwise_rerank("q", [(1, "a")], 1)).applied is True
     assert r.stats.tokens_today == 120
     assert (await r.listwise_rerank("q", [(1, "a")], 1)).reason == "budget-exhausted"
@@ -213,13 +214,13 @@ async def test_budget_rolls_over_on_a_new_day():
     assert (await r.listwise_rerank("q", [(1, "a")], 1)).applied is True
 
 
-# ---------- ⑥ 唯一调用点 + 不在热路径 ----------
+# ---------- 唯一调用点 + 不在热路径 ----------
 
-ALLOWED_CONSUMERS = {"agents/shopping_guide.py", "analysis/comment_analysis.py"}   # A4 / A5
+ALLOWED_CONSUMERS = {"agents/shopping_guide.py", "analysis/comment_analysis.py"}   # 允许消费 L2 的模块
 
 
 def test_single_call_site_and_only_in_allowed_consumers():
-    """判据⑥（照批73 那条 `classify` 的做法）：只认**赋值/返回形状**的调用点，⛔ 不数字符串出现次数。"""
+    """扫描调用点时只认赋值/返回形状的调用，不数字符串出现次数——函数名、注释里的提及都不算。"""
     call_sites, definitions, importers = [], [], set()
     for path in APP.rglob("*.py"):
         rel = path.relative_to(APP).as_posix()
@@ -238,8 +239,8 @@ def test_single_call_site_and_only_in_allowed_consumers():
 
 
 def test_not_referenced_by_the_search_hot_path():
-    """判据③ 的代码级半边：`retrieval/service.py`（`/retrieval/search` 与 `/aiSearch` 共用的那条链）
-    里对 L2 **零引用** —— generation 为 0 是结构事实，不是"这轮没跑到"。"""
+    """从源码层面确认：`retrieval/service.py`（`/retrieval/search` 与 `/aiSearch` 共用的那条链）
+    和 `retrieval/es_hybrid.py` 对 L2 零引用——检索不调精排是代码结构保证的，不依赖某次运行没走到。"""
     hot = (APP / "retrieval" / "service.py").read_text(encoding="utf-8")
     assert "rerank_l2" not in hot and "listwise" not in hot
     es = (APP / "retrieval" / "es_hybrid.py").read_text(encoding="utf-8")
@@ -278,10 +279,10 @@ class _RecordingLlm:
 
 
 async def test_real_retrieval_request_touches_l2_zero_times(build_app):
-    """判据③ 的**两侧读数**：真发一发 `/retrieval/search`，一边读 HTTP 响应、一边读 L2 的调用数。
+    """真发一发 `/retrieval/search`，两侧同时读：HTTP 响应照常出结果，L2 自己的调用计数为 0。
 
-    ⛔ 不用 Langfuse 当仪器（那是批69，现在没起）：这里读的是 L2 自己的计数器 —— 它就是"这一跳有没有
-    云端生成"的桩，比外部 trace 更直接。
+    这里不依赖 Langfuse 等外部追踪系统：L2 的计数器本身就是"这一跳有没有发生云端生成"的
+    直接探针，比外部 trace 更贴近被测对象。
     """
     from conftest import GOOD_TICKET
 
@@ -299,7 +300,7 @@ async def test_real_retrieval_request_touches_l2_zero_times(build_app):
     assert llm.calls == 0 and app.state.l2.stats.calls == 0                 # 另一侧：L2 一次都没被调
 
 
-# ---------- ⑤ 回落 ⇒ HTTP 200 + X-AI-Fallback（测到 /chat/stream 那一层） ----------
+# ---------- 回落 ⇒ HTTP 200 + X-AI-Fallback（测到 /chat/stream 那一层） ----------
 
 class _Mem:
     async def load(self, member_id):
@@ -318,7 +319,7 @@ class _Java:
 
 class _Search:
     async def search_texts(self, query, corpus="product", *, top_k=None, meta_fields=None):
-        # 同 A4 夹具：文本要与 query 有字面重叠（闸看的是这个词面），否则会被判 no-evidence
+        # 检索文本与 query 必须有字面重叠（证据闸按词面判定），否则会被判 no-evidence
         return [{"id": 1, "text": f"{query} 耳机一", "score": 0.5, "meta": {}},
                 {"id": 2, "text": f"{query} 耳机二", "score": 0.4, "meta": {}}]
 
@@ -342,20 +343,20 @@ def _card(frames) -> dict:
 async def test_l2_applied_reorders_cards_and_leaves_no_fallback_header(build_app):
     status, headers, frames = await _stream_with_l2(build_app, _l2(['{"order":[2,1]}']))
     assert status == 200
-    assert headers.get("x-ai-fallback") is None            # 阳性对照：L2 生效时**不**打降级标记
-    assert [it["productId"] for it in _card(frames)["items"]] == [2, 1]   # 🔴 生效时改序可观察
+    assert headers.get("x-ai-fallback") is None            # 对照：L2 生效时不打降级标记
+    assert [it["productId"] for it in _card(frames)["items"]] == [2, 1]   # L2 生效时，卡片顺序变化可观察
 
 
 async def test_l2_fallback_is_http_200_with_ai_fallback_header(build_app):
     status, headers, frames = await _stream_with_l2(build_app, _l2([RateLimited()], failure_threshold=1))
     assert status == 200
-    assert headers.get("x-ai-fallback") == "true"          # 判据⑤：降级走 200 + 响应头，不是 5xx
+    assert headers.get("x-ai-fallback") == "true"          # 降级走 200 + 响应头，不是 5xx
     items = _card(frames)["items"]
     assert [it["productId"] for it in items] == [1, 2]     # 回落态：上游顺序 + 条数不变
     assert len(items) == 2
 
 
-# ---------- A4 接线（单元层，与图的那条路互证） ----------
+# ---------- 导购链路接线（单元层，与图的那条路互相印证） ----------
 
 async def test_recommend_without_l2_keeps_upstream_order():
     prefs = {"budget": 500, "scene": "通勤"}

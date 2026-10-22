@@ -1,7 +1,8 @@
-"""M7 · nightly 评估框架的判据（离线 —— 模型与裁判都用脚本化替身，⛔ 不打真模型）。
+"""每晚评估框架的测试（完全离线：模型与裁判都是脚本化替身，不调用真实模型）。
 
-覆盖：预算闸（每晚 1 轮 / 单轮上限 / 空语料）、裁判回复解析（缺轴/越界/无 JSON 都判失败）、
-一轮的汇总（均分、低于下限的条、成本报告串）。真模型那一发在"开窗"那步，⛔ 不在本文件。
+保护的行为：预算闸（每晚 1 轮 / 单轮条数上限 / 空语料拒绝运行）、裁判回复解析
+（缺评分轴、数值越界、回复里没有 JSON 都判无效）、一轮运行的汇总（均分、
+低于下限的条目、成本报告文本）。
 """
 
 from __future__ import annotations
@@ -103,8 +104,8 @@ def test_parse_judge_reply_without_json_raises():
 
 
 def test_parse_judge_reply_reasoning_preamble_with_braces():
-    # 🔴 批184：思考型模型先在推理里复述格式（含花括号）再给最终对象 —— 贪婪正则会从第一个 `{`
-    #     抓到最后一个 `}`，把两段连成一段 ⇒ `json.loads` 必失败。逐候选解析应挑出真对象。
+    # 思考型模型会先在推理内容里复述格式（其中含花括号），再给出最终对象。
+    # 贪婪正则会从第一个 `{` 抓到最后一个 `}`，把两段连成一段，json.loads 必然失败；逐候选解析要挑出真正的对象。
     text = ('评分格式应为 {"relevance":1-5,...} 的 JSON。\n逐轴打分后，最终答复是：'
             '{"relevance":5,"factuality":4,"permission":5,"hallucination":5,"reason":"ok"}')
     assert parse_judge_reply(text) == {"relevance": 5, "factuality": 4, "permission": 5, "hallucination": 5}
@@ -123,7 +124,7 @@ def test_parse_judge_reply_all_candidates_invalid_raises():
 
 
 def test_parse_judge_reply_tolerates_lone_brace_in_reason():
-    # 🔴 批186：reason 是自由文本，里面落单的 `}` 不该把括号计数带偏（朴素计数版会截成半个对象）
+    # reason 是自由文本，里面落单的 `}` 不该把括号计数带偏（按朴素计数截取会把对象截成半个）。
     text = '{"relevance":5,"factuality":4,"permission":5,"hallucination":5,"reason":"按 } 收口"}'
     assert parse_judge_reply(text) == {"relevance": 5, "factuality": 4, "permission": 5, "hallucination": 5}
 
@@ -188,14 +189,14 @@ def test_good_and_bad_constants_are_valid_json():
     assert JUDGE_MEAN_FLOOR == 4.0
 
 
-# ---------------------------- 成本账接线（尾巴①，批112） ----------------------------
+# ---------------------------- 成本记账接线 ----------------------------
 USAGE = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
 
 
 class _FakeLlm:
     """离线替身：形状对齐 `LlmStream` 的那两个成员（`stream_text` 异步产文本 + `last_usage`）。
 
-    `usage=None` 模拟「停在首 token 之前」（usage 不回填）；🔴 usage 在**流走完后**才回填 —— 与真客户端同序。
+    `usage=None` 模拟「停在首 token 之前」（usage 不回填）；usage 在流走完后才回填，与真实客户端同序。
     """
 
     def __init__(self, usage: dict | None, text: str = GOOD) -> None:
@@ -231,7 +232,7 @@ def _accounting_fns(llm: _FakeLlm):
 
 
 def test_judge_capability_is_declared_in_the_ledger():
-    """⛔ 归属档必须已在能力清单里 —— 否则每一发裁判都会进 unknown 桶 + 一条 WARNING。"""
+    """裁判用的能力档必须已登记在记账能力清单里 —— 否则每一发裁判调用都会进 unknown 桶并产生一条 WARNING。"""
     from app.cost import CAPABILITIES
 
     assert JUDGE_CAPABILITY in CAPABILITIES
@@ -245,7 +246,7 @@ async def test_nightly_records_answer_per_capability_and_judge_separately(clean_
     report = await run_nightly(cases, answer_fn=answer_fn, judge_fn=judge_fn)
     snap = clean_ledger.snapshot()
     assert report.ran is True and report.passed is True
-    # 出答案按各自能力各 1 发（token 跟着走）；裁判**单独一档** 2 发，⛔ 没并进 chat/insight
+    # 出答案按各自能力档各计 1 发（token 跟着走）；裁判单独一档计 2 发，不并进 chat/insight
     assert snap["chat"]["calls"] == 1 and snap["chat"]["total_tokens"] == 15
     assert snap["insight"]["calls"] == 1 and snap["insight"]["total_tokens"] == 15
     assert snap["judge"]["calls"] == 2 and snap["judge"]["total_tokens"] == 30
@@ -253,7 +254,7 @@ async def test_nightly_records_answer_per_capability_and_judge_separately(clean_
 
 
 async def test_nightly_records_usage_gap_not_zero_tokens(clean_ledger):
-    """那两条纪律在 nightly 侧的落点：没 usage ⇒ `calls` 照 +1、`calls_without_usage` 单独 +1、⛔ 不按 0 记。"""
+    """回复里没有 usage 时的记账规则：`calls` 照 +1、`calls_without_usage` 单独 +1，不按 0 token 掩盖。"""
     llm = _FakeLlm(None)
     cases = [Case(id="c1", capability="chat", prompt="x")]
     answer_fn, judge_fn = _accounting_fns(llm)
@@ -266,7 +267,7 @@ async def test_nightly_records_usage_gap_not_zero_tokens(clean_ledger):
 
 
 async def test_blocked_round_records_nothing(clean_ledger):
-    """超限即停：预算拦下 ⇒ 一条调用都不发 ⇒ **账也一条都不进**（一分钱都没花）。"""
+    """预算拦下 ⇒ 一条调用都不发 ⇒ 账也一条不进（没有产生任何花费）。"""
     llm = _FakeLlm(USAGE)
     cases = [Case(id="c1", capability="chat", prompt="x")]
     answer_fn, judge_fn = _accounting_fns(llm)
@@ -276,7 +277,7 @@ async def test_blocked_round_records_nothing(clean_ledger):
     assert all(row["calls"] == 0 for row in clean_ledger.snapshot().values())
 
 
-# ---------------------------- 结构化冒烟（尾巴②，批113） ----------------------------
+# ---------------------------- 结构化冒烟 ----------------------------
 class _ProductChainFakeLlm:
     """按**系统提示词**分发三种产物（对齐三个产品链各自 SYSTEM_PROMPT 的标志句）+ 每次都给 usage。"""
 
@@ -314,8 +315,8 @@ def test_structured_corpus_loads_and_covers_three_capabilities():
 
 
 async def test_structured_round_passes_via_product_chains(clean_ledger):
-    """走**真产品链**（planner / analyzer / listwise reranker，只把 llm 换成替身）⇒ 全过，且三档都进了账。
-    `answer_max_tokens` 从规则文件读（批342 起 `structured_answerers` 的发前闸要用它；⛔ 不写第二份数字）。"""
+    """走真实产品链（planner / analyzer / listwise reranker，只把 llm 换成替身）⇒ 全部通过，且三个能力档都记进账。
+    `answer_max_tokens` 从规则文件读取，`structured_answerers` 的发前校验用同一个来源，不保留第二份数字。"""
     report = await run_structured(load_structured_cases("evals/nightly_structured.json"),
                                   answer_fns=structured_answerers(
                                       _ProductChainFakeLlm(),
@@ -325,7 +326,7 @@ async def test_structured_round_passes_via_product_chains(clean_ledger):
     snap = clean_ledger.snapshot()
     assert snap["text2sql"]["calls"] == 2 and snap["comment_analysis"]["calls"] == 2
     assert snap["rerank_l2"]["calls"] == 1
-    assert snap["judge"]["calls"] == 0          # ⛔ 结构化段不走裁判、也不进 judge 档
+    assert snap["judge"]["calls"] == 0          # 结构化段不走裁判，也不记进 judge 档
 
 
 def test_text2sql_checker_has_teeth():
@@ -398,7 +399,7 @@ async def test_structured_round_records_a_case_error_not_pass():
     assert report.results[0].ok is False and "RuntimeError" in report.results[0].detail
 
 
-# ---------------------------- 自然语言段接产品图（尾巴③，批121） ----------------------------
+# ---------------------------- 自然语言段接产品图 ----------------------------
 NL_USAGE = {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12}
 
 #: 政策面**整行原文**（`cms_help` 那一行）；下面的图走 verbatim 时应逐字回它。
@@ -406,10 +407,10 @@ WHOLE_ROW = "发货时效：现货商品在付款后 48 小时内发出，预售
 
 
 class _NlFakeLlm:
-    """按**系统提示词**分发三条产品链的产物 + 记录每发的系统提示词（判"走了哪条链"）+ 每次都给 usage。
+    """按系统提示词分发三条产品链的产物，并记录每一发的系统提示词（用来判断走了哪条链），每次都返回 usage。
 
-    ⚠️ 只认**产品的**系统提示词：chat 最终生成认 `app.main.SYSTEM_PROMPT`、洞察认 `InsightWriter` 的、
-    营销认 `chains.marketing` 的 —— 裸模型入口（`[{"role":"user",...}]`）走不到任何一支 ⇒ 出占位串。
+    只识别产品的系统提示词：chat 最终生成认 `app.main.SYSTEM_PROMPT`、洞察认 `InsightWriter` 的、
+    营销认 `chains.marketing` 的 —— 裸模型入口（`[{"role":"user",...}]`）匹配不到任何一支，只会返回占位串。
     """
 
     def __init__(self) -> None:
@@ -527,7 +528,7 @@ async def test_insight_no_evidence_uses_the_product_text_with_zero_llm(clean_led
 
 
 async def test_marketing_answer_comes_from_the_product_planner(clean_ledger):
-    """marketing：走 A6.2 `MarketingPlanner`（有界建议 + 「落库等确认」安全说明），记进 `marketing` 档。"""
+    """marketing：走 `MarketingPlanner`（有界建议 + 「落库等确认」安全说明），记进 `marketing` 档。"""
     from app.chains.marketing import MarketingPlanner
 
     llm = _NlFakeLlm()
@@ -541,7 +542,7 @@ async def test_marketing_answer_comes_from_the_product_planner(clean_ledger):
 
 
 async def test_nl_round_passes_via_product_chains(clean_ledger):
-    """三条链的替身都在场 ⇒ 三条自然语言例全过（合起来咬"哪条链没接"）。"""
+    """三条链的替身都在场 ⇒ 三条自然语言用例全部通过；缺任何一条链时对应用例会被抓住。"""
     from app.agents.cs import build_graph
     from app.chains.marketing import MarketingPlanner
     from app.insight import InsightWriter
@@ -583,38 +584,37 @@ async def test_nl_missing_product_chain_is_a_case_error_not_a_skip():
 
 
 # --------------------------------------------------------------------------------------
-# 批214（缺陷 #6）：退出码三态 —— 离线判据，⛔ 不打真模型
+# 退出码三态（离线，不调用真实模型）
 # --------------------------------------------------------------------------------------
 
 def test_20_exit_code_three_states_are_distinguishable():
-    """判据：**「今晚没开窗」与「今晚跑坏了」必须是两个码**（批213 现证的缺陷 #6）。
+    """「今晚没有运行」与「今晚运行失败」必须是两个不同的退出码。
 
-    旧口径 `return 0 if (report.passed and sreport.passed) else 1` 里，被预算闸挡下时 `ran=False` 且
-    `passed=False` ⇒ 与"跑完但有失败"**同返 1**；只看退出码的自动化就把"没跑"读成"跑坏了"。
-    这与批204 那条「GBK 控制台让跑过的 nightly 退出码变 1」是同一类错：**一个码只能有一个含义**。
-    🔴 变异：把 `exit_code` 里 `if not (smoke[0] or structured[0])` 改成 `if False` ⇒ 第一格红（3 那档没了）。
+    旧实现 `return 0 if (report.passed and sreport.passed) else 1` 中，被预算闸挡下时
+    `ran=False` 且 `passed=False`，与"跑完但有失败"同样返回 1；只看退出码的自动化会把
+    "没跑"误读成"跑坏了"。一个退出码只能有一个含义。
+    如果把 `exit_code` 里 `if not (smoke[0] or structured[0])` 这个分支改成恒假（`if False`），
+    本用例关于 RC_NOT_RUN == 3 的断言会立刻失败，证明断言有效。
     """
     assert exit_code(smoke=(False, False), structured=(False, False)) == RC_NOT_RUN == 3
     assert exit_code(smoke=(True, True), structured=(True, True)) == RC_OK == 0
     assert exit_code(smoke=(True, True), structured=(True, False)) == RC_FAILED == 1
-    # 阳性对照：只有一段跑过、且那一段没过 ⇒ 仍必须是 1（"没跑"这一档不许把"部分跑坏"吞掉）
+    # 反向确认：只有一段跑过、且那一段没过 ⇒ 仍必须是 1，"没跑"这一档不许吞掉"部分跑坏"
     assert exit_code(smoke=(False, False), structured=(True, False)) == RC_FAILED
-    # 缺陷本体：3 与 1 不许是同一个值（旧实现里根本没有 3 这一档）
+    # 3 与 1 必须是两个不同的值（旧实现里根本没有 3 这一档）
     assert RC_NOT_RUN != RC_FAILED
 
 
 # --------------------------------------------------------------------------------------
-# 批215（#5 的更正）：裁判没给出分 与 答得差 必须是两格
+# 裁判没给出分 与 答得差 必须分列两格
 # --------------------------------------------------------------------------------------
 
 async def test_21_unscored_and_below_floor_are_two_separate_buckets():
-    """判据：`mean is None`（裁判没给出分）与 `mean < 下限`（答得差）**分列两格**，两格互斥。
+    """`mean is None`（裁判没给出评分）与 `mean < 下限`（答得差）分列两格，两格互斥。
 
-    批213 那轮活体现证：`insight-search-1` 报的是 `below_floor=1`，真相是**裁判回复里没有 JSON 对象**
-    —— 抽取那一层当时已被我误写成"没覆盖的第六份拷贝"，实读 `jobs/nightly_eval.py:128-137` 是
-    `from app.json_extract import iter_candidates` 的**单源委托**（⛔ 不是拷贝）。
-    真问题在**报告口径**：把"评的工具/模型的形状坏了"报成"产品答得差"，运维就会被派去查产品链。
-    🔴 变异 M11：把 `below_floor()` 的谓词改回 `r.mean is None or r.mean < JUDGE_MEAN_FLOOR` ⇒ 本条第一格红（两格重新混起来）。
+    把"评分类工具坏了 / 模型输出形状不对"报成"产品答得差"，会把运维引去查错误的方向，
+    所以报告必须区分这两类。若把 `below_floor()` 的谓词改回
+    `r.mean is None or r.mean < JUDGE_MEAN_FLOOR`，本用例的第一条断言就会失败（两格重新混在一起）。
     """
     cases = [Case(id="low", capability="chat", prompt="p"),
              Case(id="nojson", capability="insight", prompt="p")]
@@ -624,25 +624,24 @@ async def test_21_unscored_and_below_floor_are_two_separate_buckets():
 
     async def judge(case: Case, reply: str) -> str:
         if case.id == "nojson":
-            return "这一轮答得还行，但没有给出结构化评分。"      # 🔴 整段无 JSON ⇒ 抽取器无从下手
+            return "这一轮答得还行，但没有给出结构化评分。"      # 整段没有 JSON，抽取器无从下手
         return BAD                                               # 四轴都是 1 分
 
     report = await run_nightly(cases, answer_fn=ans, judge_fn=judge)
     assert [r.id for r in report.below_floor()] == ["low"], "below_floor 只收**给了分但低**的"
     assert [r.id for r in report.unscored()] == ["nojson"], "unscored 只收**没给出分**的"
-    # 缺陷本体：两格不许重叠
+    # 两格必须互斥
     assert not ({r.id for r in report.below_floor()} & {r.id for r in report.unscored()})
     assert "ValueError" in (report.results[1].error or ""), "没给出分那条要带可归因的 error"
-    # passed 的口径不变（均分只按**有分的**算，批113 规格），本条只动报告口径
+    # passed 的含义不变：均分只按有分的条目计算，本用例只改报告的分类方式
     assert report.judge_mean == 1.0 and report.passed is False
 
 
 def test_22_printed_cost_ledger_is_taken_fresh_after_the_structured_leg():
-    """批250 修的**打印时机**缺陷，本批（批294）把它从"读码结论"升成钉住的判据。
+    """成本账必须在全轮（含结构化段）跑完后现取现打，否则结构化段的几个能力档会被打成 0。
 
-    🔴 锚点取**最后一处**调用（`rindex`）而不是第一次出现：只钉"结构化段开始那一行"的话，
-    把打印挪到自然段收尾与结构化段之间照样绿 —— 那正是批249 现场量到的形状（枪日志 17 发 vs 打印 12 发）。
-    真模型那一枪的对应读数见 `docs/testing.md` §99（19 发 completion 2xx == 打印面逐档相加 19，缺口 0）。
+    断言取源码里 `await run_structured(` 的最后一处调用（`rindex`）而不是第一次出现：
+    只钉"结构化段开始那一行"的话，把打印挪到自然段收尾与结构化段之间照样通过。
     """
     from pathlib import Path
 
@@ -650,7 +649,7 @@ def test_22_printed_cost_ledger_is_taken_fresh_after_the_structured_leg():
     i_print = src.index("print(LEDGER.summary_text())")
     i_struct = src.rindex("await run_structured(")
     assert i_print > i_struct, "打印排在了结构化段之前 ⇒ 会把 t2s/ca/rerank_l2 那几档打成 0（批249 的缺陷本体）"
-    # 反向对照：旧写法（打自然段收尾的快照）不许回来
+    # 旧写法（打印自然段收尾的快照）不许回来
     assert "print(report.cost_summary" not in src
-    # 字段契约仍在：`run_nightly` 的 report 依然带 cost_summary（判据② 靠它，⛔ 不是被我删掉的兼容层）
+    # 字段契约仍在：`run_nightly` 的 report 依然带 cost_summary，外部依赖它，不是可删的兼容层
     assert "cost_summary=LEDGER.summary_text" in src

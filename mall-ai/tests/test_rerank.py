@@ -1,10 +1,13 @@
-"""A2.2 L1 精排（`CrossEncoderReranker`）与它在检索装配里那一步的判据。
+"""L1 精排器（`CrossEncoderReranker`）与它在检索装配里那一步的测试。
 
-全部走假传输：sidecar 用一个 MockTransport 扮，ES/Ollama 用另一个 —— 这里测的是**编排与降级口径**，
-真模型上的 CPU 读数在探针⑦（`probes/`、一手读数落 `logs/`）。
+全部走模拟传输：精排 sidecar 由一枚 MockTransport 模拟，ES/Ollama 由另一枚——这里测的是
+编排与降级逻辑，模型本身的推理性能需要真环境另行测量，不在本文件。
 
-四条口径各自有牙：① 只改顺序不改候选集；② 不可用 ⇒ 回落 RRF 顺序、**对外仍是 200**；
-③ 熔断打开后**不再发请求**（不是每发都白等一次超时）；④ 成功一次就复位失败计数（不因历史失败误开）。
+四条契约行为各有对应断言：
+- 只重排顺序，不改候选集；
+- 精排不可用 ⇒ 回落 RRF 顺序，对外仍返回 200；
+- 熔断打开后不再发请求（不是每次都白等一次超时）；
+- 成功一次就复位失败计数（不因历史失败误开熔断）。
 """
 
 from __future__ import annotations
@@ -37,7 +40,7 @@ def _err(status: int):
     return handler
 
 
-# ---------- 口径① 只改顺序 ----------
+# ---------- 契约一：只改顺序 ----------
 
 async def test_scores_reorder_and_truncate_to_top_k():
     r = _reranker(_ok([0.1, 0.9, 0.5]))
@@ -53,7 +56,7 @@ async def test_tie_breaks_by_id_so_result_is_stable():
     assert out.ids == [3, 5, 9]
 
 
-# ---------- 口径② 不可用即回落 ----------
+# ---------- 契约二：不可用即回落 ----------
 
 @pytest.mark.parametrize('status', [500, 503, 401])
 async def test_http_error_degrades_instead_of_raising(status):
@@ -85,7 +88,7 @@ async def test_empty_candidates_short_circuits_without_calling_sidecar():
     assert out.reason == 'no-candidates' and called == []
 
 
-# ---------- 口径③ 熔断：打开后不再发请求 ----------
+# ---------- 契约三：熔断，打开后不再发请求 ----------
 
 async def test_circuit_opens_after_threshold_and_stops_calling():
     hits = []
@@ -97,9 +100,9 @@ async def test_circuit_opens_after_threshold_and_stops_calling():
     assert (await r.rerank('q', [(1, 'a')], 5)).reason == 'http-500'
     assert (await r.rerank('q', [(1, 'a')], 5)).reason == 'http-500'
     assert len(hits) == 2
-    out = await r.rerank('q', [(1, 'a')], 5)      # 第 3 发：熔断期内直接跳过
+    out = await r.rerank('q', [(1, 'a')], 5)      # 第 3 次调用：熔断期内直接跳过
     assert out.reason == 'circuit-open'
-    assert len(hits) == 2                         # 🔴 没有第三次真请求 —— 熔断的意义就在这里
+    assert len(hits) == 2                         # 没有发出第三次真请求——熔断的意义就在这里
 
 
 async def test_circuit_closes_after_cooldown():
@@ -116,7 +119,7 @@ async def test_circuit_closes_after_cooldown():
     assert len(hits) == 2                         # 冷却后重新试（不是永久熔断）
 
 
-# ---------- 口径④ 成功即复位 ----------
+# ---------- 契约四：成功即复位 ----------
 
 async def test_success_resets_failure_counter():
     state = {'fail': True}
@@ -130,14 +133,14 @@ async def test_success_resets_failure_counter():
     state['fail'] = False
     assert (await r.rerank('q', [(1, 'a')], 5)).applied is True
     state['fail'] = True
-    await r.rerank('q', [(1, 'a')], 5)             # 计数已复位 ⇒ 这一发还不到阈值
+    await r.rerank('q', [(1, 'a')], 5)             # 失败计数已复位 ⇒ 这一次失败还没到阈值
     assert r.circuit_open is False
 
 
 # ---------- 装配层：精排接进去之后的两侧读数 ----------
 
 class _Stub:
-    """一个传输层扮 ES + Ollama + 精排 sidecar：ES 回**带正文**的 _source（精排要吃文本）。"""
+    """一枚传输层同时模拟 ES、Ollama 和精排 sidecar：ES 返回带正文的 _source（精排需要吃文本）。"""
 
     def __init__(self, rerank_status=200, scores=(0.1, 0.9)):
         self.requests: list[tuple[str, dict]] = []
@@ -154,7 +157,7 @@ class _Stub:
                 if self.rerank_status != 200:
                     return httpx.Response(self.rerank_status, text='sidecar down')
                 return httpx.Response(200, json={'code': 200, 'scores': self.scores})
-            if 'terms' in body.get('query', {}):           # 精排取文本那一发
+            if 'terms' in body.get('query', {}):           # 精排取正文的那次请求
                 ids = body['query']['terms']['product_id']
                 return httpx.Response(200, json={'hits': {'hits': [
                     {'_id': str(i), '_source': {'product_id': i, 'name': f'商品{i}',
@@ -178,8 +181,9 @@ def _wired(stub: _Stub, **kw) -> HybridSearch:
 
 
 async def test_default_pool_widens_recall_to_twenty():
-    """批271：不传 `rerank_pool` 时（新缺省 20），启用精排会把 BM25 那一路的召回宽度从 `k` 放宽到 **20**。
-    钉的是"缺省值真的走到召回宽度上"（不是只钉一个属性）—— 旧缺省 10、或没启用精排（宽度=k=2）都会让这条红。"""
+    """不传 `rerank_pool` 时（缺省 20），启用精排会把 BM25 那一路的召回宽度从 `k` 放宽到 20。
+    钉的是"缺省值真的作用到召回宽度上"（不是只钉一个属性）—— 改回旧缺省 10、
+    或没启用精排（宽度=k=2），这条断言都会失败。"""
     stub = _Stub(scores=(0.6, 0.4))
     client = httpx.AsyncClient(transport=stub.transport())
     reranker = CrossEncoderReranker(client, 'http://rerank.test', 'tok')
@@ -207,4 +211,4 @@ async def test_sidecar_down_keeps_rrf_order_and_still_returns_200():
     assert out['scoreKind'] == 'rrf'
     assert out['rerankCandidates'] == 0
     ids = [h['id'] for h in out['hits']]
-    assert len(ids) == 2                          # 🔴 精排坏了不影响结果集大小
+    assert len(ids) == 2                          # 精排故障不影响结果集大小

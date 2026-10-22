@@ -1,18 +1,20 @@
 # -*- coding: utf-8 -*-
-"""MallOps 诊断作业（卡 M5d · jobs/ops_diagnose）：CLI + 钱闸 + run 生命周期。
+"""MallOps 诊断作业：命令行入口、预算闸与 run 生命周期管理。
 
-一次 run 的固定序（03 §5.1 三过程是唯一写入面）：
-  load_run(ops_reader) → `ops_run_lifecycle(op=1)` 领取（owner = 进程身份 `mall.ops.worker-id`，⛔ 请求体/模型输出）
-  → [后台心跳 op=2 续租] → 跑图（executor 被**钱闸包**：每次调用前 `ops_budget_apply(op=1)` 预留保守上界、
-    调用后 op=2 结算且沿用同一预留记录）→ 内容四列直接 UPDATE（G-25 授权面）
-  → `op=4` 收口（终态快照 agents/messages/step_trace + 终态 status + 终态事件同事务）
+一次 run 的固定顺序（存储过程是唯一写入接口）：
+  load_run(ops_reader) → `ops_run_lifecycle(op=1)` 领取（owner = 进程身份 `mall.ops.worker-id`，不取请求体或模型输出）
+  → [后台心跳 op=2 续租] → 跑图（executor 被预算闸包住：每次调用前 `ops_budget_apply(op=1)` 预留保守上界、
+    调用后 op=2 结算且沿用同一预留记录）→ 内容列直接 UPDATE（数据库账号只有列级写授权）
+  → `op=4` 终结（终态快照 agents/messages/step_trace + 终态 status + 终态事件同事务）
 
-终态分派：图正常 ⇒ DONE(3)｜BudgetExhausted ⇒ INSUFFICIENT_EVIDENCE(5) + `missing_evidence` 标注
-（"预算耗尽未补查"）｜RunCancelled ⇒ CANCELLING(6) 再收敛 CANCELLED(7)（首个终态转换获胜由过程条件更新兜底）
-｜其余异常 ⇒ FAILED(4)。`recover_expired_run`：租约过期的 RUNNING ⇒ 夺权(op=3) + 收口 FAILED（⛔ 不自动重跑）。
+终态分派：图正常执行完 ⇒ DONE(3)｜BudgetExhausted ⇒ INSUFFICIENT_EVIDENCE(5) 并在 `missing_evidence`
+标注（预算耗尽、调查未完成）｜RunCancelled ⇒ CANCELLING(6) 再收敛 CANCELLED(7)（首个终态转换生效，
+由存储过程的条件更新保证）｜其余异常 ⇒ FAILED(4)。`recover_expired_run`：租约过期的 RUNNING ⇒
+夺权(op=3) + 终结 FAILED（不自动重跑）。
 
-依赖全注入（`DiagnosisRuntime`）：判据用假件；真件 `_db_runtime()` 逐条对齐授权面（reader 读 / writer 写）。
-⛔ 本模块不建 HTTP 客户端：查单与时间线两工具的依赖由 M5g 接（现传 None ⇒ 工具信封化降级，fail-soft）。
+依赖全部注入（`DiagnosisRuntime`）：生产用 `_db_runtime()`，外部逻辑可用同接口替身。
+支付查单与支付事件表通过 portal 内部 HTTP 接口接入；订单时间线端点尚未实现，现传 None，
+工具会带错误信封降级。
 """
 
 from __future__ import annotations
@@ -33,19 +35,19 @@ LOGGER = logging.getLogger("mall-ai.ops_diagnose")
 
 _FOUR = decimal.Decimal("0.0001")
 
-#: 预算耗尽终态时写进 `missing_evidence` 的标注（卡：达上限 ⇒ 明确终态 + 如实标注）
+#: 预算耗尽进入终态时写进 `missing_evidence` 的标注，表示调查未完成
 BUDGET_EXHAUSTED_MARKER = "budget_exhausted_not_fully_investigated"
 
-#: 钱闸拒绝异常（定义在 `ops_state` 的 app 层——调查员/图上节点要能识别并重抛；此处仅重导出）
+#: 预算闸拒绝时抛出的异常（定义在 app 层 `ops_state`——调查员/图上节点要能识别并重抛；此处仅重新导出）
 BudgetExhausted = ops_state.BudgetExhausted
 
-#: `update_content` 允许的列（逐字 = G-25 的列级 UPDATE 授权面；⛔ 多一列就 1143）
+#: `update_content` 允许的列（必须与数据库账号的列级 UPDATE 授权逐字一致；多写一列会报 1143）
 _CONTENT_COLUMNS = frozenset({"hypotheses", "missing_evidence", "diagnosis",
                               "step_trace", "agents", "messages", "model_version"})
 
 
 def estimate_call_cost_cny(input_tokens: int, output_tokens: int, *, price_per_1k_cny: str) -> decimal.Decimal:
-    """单次调用预留 = CEILING((in+out)/1000×单价 ×10⁴)/10⁴（v1.13：⛔ ROUND 半进位会低估 ⇒ 可超支）。"""
+    """单次调用预留金额 = (in+out)/1000×单价，向上取整到 4 位小数（取整会低估，可能导致超支）。"""
     raw = (decimal.Decimal(input_tokens + output_tokens) / decimal.Decimal(1000)
            * decimal.Decimal(price_per_1k_cny))
     return raw.quantize(_FOUR, rounding=decimal.ROUND_CEILING)
@@ -53,7 +55,7 @@ def estimate_call_cost_cny(input_tokens: int, output_tokens: int, *, price_per_1
 
 @dataclass
 class DiagnosisRuntime:
-    """adapter 组：真件 = `_db_runtime()`；判据用假件（同一接口）。"""
+    """适配器组：全部依赖以回调注入；生产实现见 `_db_runtime()`，替身实现须走同一接口。"""
 
     worker_id: str
     lease_seconds: int
@@ -64,7 +66,7 @@ class DiagnosisRuntime:
     price_table_version: str
     fx_rate_version: str
     allowed_actions: frozenset
-    action_params: dict          # 🔴 MO-M7p（7f-H）：action_id → params_schema.fields（规划师填 params 用）
+    action_params: dict          # action_id → params_schema.fields，供规划师填写 params 时参考
     load_run: Callable[[int], dict]
     load_incident: Callable[[int], dict | None]
     lifecycle: Callable[..., dict]
@@ -77,7 +79,7 @@ class DiagnosisRuntime:
 
 
 class BudgetGate:
-    """把 executor 包起来：**先预留后调用再结算**；预留被拒 ⇒ BudgetExhausted（⛔ 不发出调用）。"""
+    """把 executor 包起来：先预留、后调用、再结算；预留被拒 ⇒ 抛 BudgetExhausted，不发出调用。"""
 
     def __init__(self, *, run_id: int, fence: int, runtime: DiagnosisRuntime,
                  usage_getter: Callable[[], dict | None] | None = None) -> None:
@@ -96,11 +98,11 @@ class BudgetGate:
             fx_rate_version=self._runtime.fx_rate_version)
 
     def wrap(self, executor: Callable) -> Callable:
-        """包出预算版 executor：预留上界 → 调用 → 按实际用量结算（缺用量按预留额结算，⛔ 不回放）。"""
+        """包出预算版 executor：预留上界 → 调用 → 按实际用量结算（拿不到用量时按预留额结算）。"""
 
         async def budgeted(messages: list[dict]) -> str:
             self._seq += 1
-            reservation_id = f"{self._run_id}-{self._seq}"   # reservation_id = run_id + 单调序号
+            reservation_id = f"{self._run_id}-{self._seq}"   # reservation_id = run_id + 单调递增序号
             estimate = estimate_call_cost_cny(
                 self._runtime.max_input_tokens, self._runtime.max_output_tokens,
                 price_per_1k_cny=self._runtime.price_per_1k_cny)
@@ -109,7 +111,7 @@ class BudgetGate:
                 raise BudgetExhausted(str(reserved.get("result_code")), str(reserved.get("reason")))
             reply = await executor(messages)
             usage = self._usage_getter() if self._usage_getter is not None else None
-            # 超时/未获用量 ⇒ 按已预留上限结算（v1.10：预备不回放；⛔ 不凭空释放）
+            # 超时或拿不到用量：按已预留的上限结算，不凭空释放
             actual = estimate if usage is None else estimate_call_cost_cny(
                 int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0),
                 price_per_1k_cny=self._runtime.price_per_1k_cny)
@@ -136,12 +138,12 @@ def stream_text_executor(llm: Any) -> Callable:
 
 def draft_plan_best_effort(*, runtime, events, run_id: int, incident_id: int,
                            draft: dict | None) -> int | None:
-    """终态 DONE 且草稿非空 ⇒ 起草一行 `PLAN_READY(1)` 计划（7f-A：mall-ai 是起草的唯一权限方）。
+    """诊断正常完成（DONE）且草稿非空时，起草一行 `PLAN_READY(1)` 计划；mall-ai 是唯一的起草方。
 
-    - `action` 必须来自注册表白名单（`ops_actions.draft_spec`；04 §A6：引用注册表外名字一律拒）——
-      ⛔ 不硬编码动作名，`risk_level`/`preconditions` 两格也只从注册表取（⛔ 不信模型给的档位）。
-    - 已有活动计划（一 incident 一活动计划）⇒ 返回 None，**不算失败**。
-    - 起草失败只记日志、⛔ 不打断主流程（与心跳续租同一条口径：run 的终态由诊断结果决定）。
+    - `action` 必须来自注册表白名单（`ops_actions.draft_spec`）；引用注册表外的动作名一律拒绝。
+      `risk_level`/`preconditions` 也只从注册表取，不采信模型给出的档位。
+    - 已有活动计划（一个 incident 只允许一个活动计划）⇒ 返回 None，不算失败。
+    - 起草失败只记日志，不影响 run 的终态（run 的终态由诊断结果决定；与心跳续租同一规则）。
     """
     action = draft.get("action") if isinstance(draft, dict) else None
     if not action:
@@ -159,7 +161,7 @@ def draft_plan_best_effort(*, runtime, events, run_id: int, incident_id: int,
         LOGGER.exception("起草修复计划失败（⛔ 不改 run 终态）：action=%s incident_id=%s", action, incident_id)
         return None
     if plan_id is not None:
-        # 🔴 必须排在 `op=4` 收口之前：事件写入要 owner+租约+fence 三件套（收口即失权）
+        # 必须排在 `op=4` 终结之前：事件写入要求 owner+租约+fence 三件套，终结即失去持有权
         events.append(ops_events.repair_plan_created(run_id, int(plan_id), str(action), spec["risk_level"]))
     return None if plan_id is None else int(plan_id)
 
@@ -169,7 +171,7 @@ async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime, executor: Cal
                         cancel_check: Callable[[], bool] | None = None,
                         model_version: str = "",
                         evidence_log: ops_diagnosis.EvidenceLog | None = None) -> dict:
-    """领取 → 跑图（钱闸包着 executor）→ 内容落库 → op=4 收口；返回终态读数 dict。"""
+    """领取 → 跑图（executor 被预算闸包住）→ 内容写入数据库 → op=4 终结；返回终态读数 dict。"""
     if not runtime.worker_id:
         raise RuntimeError("缺配置 mall.ops.worker-id（进程身份；⛔ 请求体/模型输出）")
     run = runtime.load_run(run_id)
@@ -198,7 +200,7 @@ async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime, executor: Cal
                     runtime.lifecycle(run_id=run_id, op=2, owner=runtime.worker_id,
                                       lease_seconds=runtime.lease_seconds, expect_fence=fence,
                                       final_status=None, snapshot=None)
-                except Exception:   # 续租失败只记日志：租约到期后由恢复面收敛（⛔ 卡死主流程）
+                except Exception:   # 续租失败只记日志：租约到期后由 recover_expired_run 收敛，不阻塞主流程
                     LOGGER.exception("心跳续租失败：run_id=%s", run_id)
 
     beat_task = asyncio.create_task(beat())
@@ -218,7 +220,7 @@ async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime, executor: Cal
             cancel_check=cancel_check)
         final = await graph.ainvoke({"run_id": run_id})
     except ops_diagnosis.RunCancelled:
-        finish(6, None)   # CANCELLING（协作式取消受理）
+        finish(6, None)   # CANCELLING（受理协作式取消请求）
         done = finish(7, None)
         return {"result": "CANCELLED", "run_id": run_id, "code": done.get("result_code"),
                 "status": done.get("actual_status"), "budget_calls": gate.calls}
@@ -227,7 +229,7 @@ async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime, executor: Cal
         done = finish(5, None)
         return {"result": "BUDGET_EXHAUSTED", "run_id": run_id, "code": exc.code,
                 "finish_code": done.get("result_code"), "budget_calls": gate.calls}
-    except Exception as exc:   # 任何未归因失败 ⇒ FAILED 终态（⛔ 留永久 RUNNING）
+    except Exception as exc:   # 其余任何失败 ⇒ FAILED 终态，不留永久 RUNNING
         LOGGER.exception("ops_diagnose 运行失败：run_id=%s", run_id)
         done = finish(4, None)
         return {"result": "FAILED", "run_id": run_id, "error": f"{type(exc).__name__}: {exc}",
@@ -246,7 +248,7 @@ async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime, executor: Cal
     snapshot = {"agents": final.get("agents") or [],
                 "messages": final.get("messages") or [],
                 "step_trace": final.get("tool_calls") or []}
-    # 🔴 起草排在收口之前：事件落库要持有租约；起草失败只记日志（⛔ 不改 run 终态）
+    # 起草必须排在终结之前：事件写入要持有租约；起草失败只记日志，不改 run 终态
     plan_id = draft_plan_best_effort(runtime=runtime, events=writer, run_id=run_id,
                                      incident_id=int(run["incident_id"]),
                                      draft=final.get("plan_draft"))
@@ -257,7 +259,7 @@ async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime, executor: Cal
 
 
 def recover_expired_run(run_id: int, *, runtime: DiagnosisRuntime) -> dict:
-    """崩溃恢复：租约过期的 RUNNING(2) ⇒ 夺权(op=3) + 收口 FAILED(4)；CANCELLING(6) ⇒ 夺权 + 收敛 CANCELLED(7)；⛔ 不自动重跑。"""
+    """崩溃恢复：租约过期的 RUNNING(2) ⇒ 夺权(op=3) + 终结 FAILED(4)；CANCELLING(6) ⇒ 夺权 + 收敛 CANCELLED(7)；不自动重跑。"""
     run = runtime.load_run(run_id)
     status = int(run.get("status") or 0)
     if status not in (2, 6):
@@ -279,13 +281,12 @@ def recover_expired_run(run_id: int, *, runtime: DiagnosisRuntime) -> dict:
 
 
 def _db_cancel_check(runtime: DiagnosisRuntime, run_id: int) -> Callable[[], bool]:
-    """进程侧取消观测缝：每次调用读一次 `run.status`；6(CANCELLING) ⇒ True，其余/读不到 ⇒ False。
+    """进程侧取消观测：每次调用读一次 `run.status`；6(CANCELLING) ⇒ True，其余或读不到 ⇒ False。
 
-    🔴 MO-M8-D3e（MO-D104-5 收口欠账）：`run_diagnosis` 与图节点边界的 `_check_cancelled`
-    （`ops_diagnosis.py:264`，三处边界）早已收/用 `cancel_check`，但 CLI 的 `main()` 从不传它
-    ⇒ 真跑起来的 worker 观测不到库里的 6（只有 `--recover` 那一路会收 CANCELLING）。
-    本函数把已有那半接上：⛔ 不新造第二套取消位，只把 `load_run` 返回的 `status` 读出来。
-    读不到（连接失败/行缺）⇒ 失败关闭返回 False（⛔ 不把观测失败当取消，也不打断诊断主流程）。
+    图节点边界的 `_check_cancelled`（`ops_diagnosis.py`，三处边界）早已接收并使用 `cancel_check`，
+    但之前 CLI 的 `main()` 从不传它 ⇒ 真正跑起来的 worker 观测不到库里的 6（只有 `--recover` 那一路
+    会收敛 CANCELLING）。本函数把这半接上：不新造第二套取消机制，只读 `load_run` 返回的 `status`。
+    读不到（连接失败/行缺失）时返回 False：观测失败按未取消处理，不打断诊断主流程。
     """
     def check() -> bool:
         try:
@@ -298,17 +299,17 @@ def _db_cancel_check(runtime: DiagnosisRuntime, run_id: int) -> Callable[[], boo
     return check
 
 
-#: 04 §B1 查单口的 HTTP 超时（秒）
+#: 支付查单内部接口的 HTTP 超时（秒）
 PAY_QUERY_TIMEOUT = 5.0
 
 
 def _portal_pay_query(portal_base: str, internal_token: str):
-    """`active_pay_query(order_sn)` 的真接线（04 §B1：`GET /internal/ops/payments/active-query`）。
+    """`active_pay_query(order_sn)` 的生产实现：`GET /internal/ops/payments/active-query`。
 
-    🔴 MO-M7n（7f-F）：此前 CLI 侧 `tools_for` 把 `pay_query` 写死 `None` ⇒ 支付域恒
-    `channel-not-configured` ⇒ 拿不到权威通道读数 ⇒ 分析师判证据不足 ⇒ 无计划可起草。
-    本函数返回工具层信封形状（`ops_tools._pay_query_tool` 吃的 `{"ok":…,"data":…}`）；
-    通道不可用/查无订单一律 `ok=False` + reason（⛔ 不抛 —— 工具层承诺 fail-soft）。
+    此前 CLI 侧 `tools_for` 把 `pay_query` 写死 `None` ⇒ 支付域恒返回 channel-not-configured，
+    拿不到权威通道读数 ⇒ 分析师判证据不足 ⇒ 无计划可起草。本函数返回工具层的信封形状
+    （`ops_tools._pay_query_tool` 接收 `{"ok":…,"data":…}`）；通道不可用或查无订单一律
+    `ok=False` + reason，不抛异常——工具层约定失败时降级而不中断。
     """
     base = portal_base.rstrip("/")
 
@@ -319,7 +320,7 @@ def _portal_pay_query(portal_base: str, internal_token: str):
                 resp = http.get(base + "/internal/ops/payments/active-query",
                                 params={"orderSn": order_sn},
                                 headers={"X-Mall-Internal-Token": internal_token})
-        except Exception as exc:   # 连不上/超时 ⇒ 失败关闭（⛔ 不静默改走真渠道）
+        except Exception as exc:   # 连不上/超时 ⇒ 失败关闭，不静默改走真实支付渠道
             return {"ok": False, "reason": f"channel-error:{type(exc).__name__}"}
         if resp.status_code != 200:
             return {"ok": False, "reason": f"channel-http:{resp.status_code}"}
@@ -338,12 +339,12 @@ def _portal_pay_query(portal_base: str, internal_token: str):
 
 
 def _portal_trade_events(portal_base: str, internal_token: str, limit: int = 50):
-    """`trade_events(order_id)` 的真接线（MO-D104-7c：`GET /internal/ops/trade-events`）。
+    """`trade_events(order_id)` 的生产实现：`GET /internal/ops/trade-events`。
 
-    台账口的价值全在「H1 与 H2 分得开」，而 `ops_trade_event` 对 `ops_reader` **零授权**（7b 的 T6）⇒
-    mall-ai 只能走这条 HTTP 口，⛔ 不许为了少一枚端点去给 ops 账号放权。
-    返回工具层信封形状（`ops_tools._trade_events_tool` 吃 `{"ok":…,"data":[…行]}`）；
-    门控关（`mall.ops.enabled=false` ⇒ 路由不注册 404）与业务码非 200 一律 `ok=False` + reason（⛔ 不抛）。
+    区分不同故障假设要靠支付事件记录，而 `ops_trade_event` 表对 `ops_reader` 账号没有任何授权，
+    mall-ai 只能走这条 HTTP 只读口；不要为了少一个端点给 ops 账号放权。
+    返回工具层的信封形状（`ops_tools._trade_events_tool` 接收 `{"ok":…,"data":[…行]}`）；
+    功能关闭（`mall.ops.enabled=false` ⇒ 路由不注册 404）与业务码非 200 一律 `ok=False` + reason，不抛。
     """
     base = portal_base.rstrip("/")
 
@@ -370,7 +371,7 @@ def _portal_trade_events(portal_base: str, internal_token: str, limit: int = 50)
 
 
 def _db_runtime(settings) -> DiagnosisRuntime:
-    """真件：ops_reader 读 / ops_writer 写；逐条对齐 03 §5 授权面（过程 CALL + G-22/24/25/27 列级面）。"""
+    """生产实现：ops_reader 读 / ops_writer 写；与数据库账号授权逐条对齐（只 CALL 已授权的存储过程，只写已授权的列）。"""
     cfg = db_ops.DbConfig.from_env(host=settings.ops_db_host, port=settings.ops_db_port,
                                    database=settings.ops_db_name)
 
@@ -420,7 +421,7 @@ def _db_runtime(settings) -> DiagnosisRuntime:
         columns = [k for k in fields if k in _CONTENT_COLUMNS]
         if not columns:
             return
-        sets = ", ".join(f"`{column}` = %s" for column in columns)   # 列名来自冻结白名单，⛔ 非用户输入
+        sets = ", ".join(f"`{column}` = %s" for column in columns)   # 列名来自代码内固定白名单，不是用户输入
         args = [fields[c] if c == "model_version"
                 else json.dumps(fields[c], ensure_ascii=False, default=str) for c in columns]
         conn = db_ops.open_writer(cfg)
@@ -444,11 +445,11 @@ def _db_runtime(settings) -> DiagnosisRuntime:
         from app.tools import ops_tools
         return ops_tools.build_domain_tools(
             domain, db_query=lambda sql, params: _reader_query(cfg, sql, params),
-            # 🔴 MO-M7n（7f-F）：04 §B1 查单口真接线（portal local 桩只读事实口）——
+            # 支付查单口：走 portal 的内部只读接口获取权威通道读数——
             # 此前写死 None ⇒ 支付域恒 channel-not-configured ⇒ 分析师无权威读数 ⇒ 无计划可起草
             pay_query=_portal_pay_query(settings.portal_base_url, settings.internal_token),
-            order_timeline=None,     # 04 §B3 时间线：portal 侧端点尚未实现（另立批），现 fail-soft
-            # 🔴 MO-D104-7c：支付域事件台账只读口真接线（H2 从 unknown 转实的那半证据源）
+            order_timeline=None,     # 订单时间线：portal 侧端点尚未实现，现传 None，工具降级
+            # 支付事件表只读口：区分不同故障假设所需的证据来源
             trade_events=_portal_trade_events(settings.portal_base_url, settings.internal_token),
             evidence_sink=evidence_sink)
 
@@ -466,7 +467,7 @@ def _db_runtime(settings) -> DiagnosisRuntime:
 
     def draft_plan(*, incident_id, action, preconditions, params, risk_level,
                    risk_hint, reason) -> int | None:
-        """起草口：`ops_writer` 的 9 列列级 INSERT（G-29）—— mall-ai 是这条 INSERT 的唯一持有者。"""
+        """起草入口：`ops_writer` 账号持有的 9 列列级 INSERT——mall-ai 是这条 INSERT 权限的唯一持有者。"""
         conn = db_ops.open_writer(cfg)
         try:
             return db_ops.draft_repair_plan(
@@ -513,14 +514,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     from app.config import load_settings
     settings = load_settings()
-    if args.worker_id:   # 进程身份只从「配置或本参数」来；⛔ 请求体/模型输出永不当 owner
+    if args.worker_id:   # 进程身份只来自配置或本参数；请求体和模型输出永远不能作为 owner
         settings = dataclasses.replace(settings, ops_worker_id=args.worker_id)
     runtime = _db_runtime(settings)
     if args.recover:
         result = recover_expired_run(args.run_id, runtime=runtime)
     else:
         from app.main import app as product_app
-        from app.main import lifespan as product_lifespan   # 与产品同一套装配（nightly 同款 lifespan）
+        from app.main import lifespan as product_lifespan   # 与产品服务同一套装配（经 FastAPI lifespan 起依赖）
 
         async def _amain() -> dict:
             async with product_lifespan(product_app):
@@ -528,7 +529,7 @@ def main(argv: list[str] | None = None) -> int:
                 return await run_diagnosis(
                     args.run_id, runtime=runtime, executor=stream_text_executor(llm),
                     usage_getter=lambda: llm.last_usage, model_version=settings.llm_model,
-                    # 🔴 MO-M8-D3e：把图节点边界的取消观测接上（库态 6 ⇒ CANCELLING 收敛）
+                    # 接上图节点边界的取消观测：库中出现状态 6(CANCELLING) 时收敛为已取消
                     cancel_check=_db_cancel_check(runtime, args.run_id))
 
         result = asyncio.run(_amain())

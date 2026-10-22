@@ -1,9 +1,12 @@
-"""批288 · B6 查询改写接线（案 A 搭车 + 案 C 兜底）的判据。
+"""查询改写接线的测试：检索式的两个来源——案 A（模型上一轮顺手续写改写、本轮检索复用）与
+案 C（零 LLM，用画像补全指代）；优先级先 C，C 补不出来才轮到 A。
 
-对应纸面方案 `docs/operations/query-rewrite-plan.md` §5 那四层：
-① 接线真实（假检索记入参）② 降级逐字等于今天 ③ `<rewrite>` 不进用户可见流
-④ 案 A 不变量 = main 的 LLM 调用处数**没变**（⛔ 不是"看着像没变"，是源码扫描钉死）。
-钱：本文件零真模型调用、零网络、零容器（效果那一层的 999 条批量改写仍冻结等拍）。
+断言四件事：
+- 接线真实：假检索记录收到的那一句检索式；
+- 降级一致：没有缓存、没有指代时，检索式与接线前逐字相同；
+- 协议隔离：`<rewrite>` 行不进用户可见流；
+- 零新增 LLM 调用：改写没有引入新的调用处，由源码扫描钉死，不凭印象。
+全部用例零真模型调用、零网络、零容器；大批量改写的效果评估不在本文件范围。
 """
 import logging
 from pathlib import Path
@@ -22,7 +25,8 @@ REWRITE = "500 元以内 跑步用 蓝牙耳机"
 
 
 class StubJava:
-    """形状照抄 `tests/test_shopping_guide.py`（商品字段嵌在 `data['product']` 下 —— 替身走形会静默失效）。"""
+    """Java 客户端替身：商品字段嵌在 `data['product']` 下，与真实返回形状一致——
+    替身形状走形会让被测分支静默失效。"""
 
     PRICES = (120.0, 280.0, 460.0, 980.0, 1500.0)
 
@@ -58,7 +62,8 @@ class StubMemory:
 
 
 class StubSearch:
-    """商品面替身：记下发给检索的**那一句**（判据 ① 就钉在这里）。文本带 query 原文 ⇒ 词面闸不会误杀。"""
+    """商品检索替身：记录发给检索的**那一句**（"接线真实"的断言就钉在这里）。
+    返回的文本带上 query 原文，避免候选被词面过滤误杀。"""
 
     def __init__(self):
         self.queries: list[str] = []
@@ -81,10 +86,10 @@ def _clean_cache():
     qr.cache._store.clear()
 
 
-# ---------- ① 接线真实 + ② 降级逐字等于今天（两半放一起，互为阳性对照）----------
+# ---------- 接线真实 + 降级逐字不变（两条互为对照） ----------
 
 async def test_cached_rewrite_replaces_the_slot_query():
-    """上一轮产的改写、本轮同话题 ⇒ 检索式**就是改写式**，不是槽位串。"""
+    """上一轮产的改写、本轮同话题 ⇒ 检索式就是改写式，不是槽位串。"""
     search = StubSearch()
     graph = build_graph(StubJava(), search, StubMemory())
     fp = qr.topic_fingerprint(sg.extract(UTTER))
@@ -96,9 +101,9 @@ async def test_cached_rewrite_replaces_the_slot_query():
 
 
 async def test_without_rewrite_the_query_is_today_behavior_verbatim():
-    """⛔ 没缓存没指代 ⇒ 一个字都不许多改：检索式必须逐字等于 `build_query`（'通勤 耳机'）。
+    """没有缓存、没有指代 ⇒ 一个字都不许多改：检索式必须逐字等于 `build_query`（'通勤 耳机'）。
 
-    这一发就是上面那条的阳性对照 —— 若两条都回改写式，上面那条等于没测。
+    这一条就是上面那条的对照断言——若两条都回改写式，上面那条等于没测。
     """
     search = StubSearch()
     graph = build_graph(StubJava(), search, StubMemory())
@@ -119,7 +124,7 @@ def test_c_fallback_completes_anaphora_only_from_profile_topic():
     assert qr.fallback_query("", {"category": "耳机"}) == ""
 
 
-# ---------- ③ 前缀隔离：`<rewrite>` 行不许进用户可见流 ----------
+# ---------- 前缀隔离：`<rewrite>` 行不许进用户可见流 ----------
 
 @pytest.mark.parametrize("splits", [
     ["<rewrite>500 元以内 蓝牙耳机</rewrite>\n这款有货。"],                    # 一整块
@@ -134,7 +139,7 @@ def test_strip_removes_the_protocol_line_whatever_the_chunking(splits):
 
 
 def test_model_ignoring_the_protocol_loses_no_body_text():
-    """模型不按协议（今天起就这样回）⇒ 正文一个字不能少，且这一轮没有改写（⛔ 不许吞缓冲里的正文）。"""
+    """模型不按协议回复（现状如此）⇒ 正文一个字不能少，且这一轮视为没有改写（不许吞缓冲里的正文）。"""
     text = "这款耳机 500 元以内可以买到，续航三十小时。"
     strip = qr.HeadStripper()
     visible = "".join(strip.feed(text[i:i + 5]) for i in range(0, len(text), 5)) + strip.flush()
@@ -176,7 +181,7 @@ def test_cache_is_bounded():
     assert len(store) == 3
 
 
-# ---------- ④ 案 A 不变量：LLM 调用处数没变（源码扫描钉死，⛔ 不是"我记得没加"）----------
+# ---------- 案 A 不变量：LLM 调用处数没变（用源码扫描钉死，不凭记忆） ----------
 
 def test_case_a_adds_zero_llm_call_sites_and_the_module_is_pure():
     main_src = (APP / "main.py").read_text(encoding="utf-8")
@@ -190,14 +195,14 @@ def test_case_a_adds_zero_llm_call_sites_and_the_module_is_pure():
 
 
 def test_instruction_is_attached_only_to_the_shopping_turn():
-    """改写协议只加在走过 shop 节点的那一发 ⇒ 闲聊/政策轮的 prompt 一字不变。"""
+    """改写协议只加在走过 shop 节点的那次生成上 ⇒ 闲聊/政策轮的 prompt 一字不变。"""
     main_src = (APP / "main.py").read_text(encoding="utf-8")
     gate = 'rewrite_expected = "shop" in (cs.get("agent_path") or [])'
     assert gate in main_src
     assert main_src.index(gate) < main_src.index("REWRITE_INSTRUCTION"), "门必须在拼 prompt 之前"
 
 
-# ---------- 红线：日志只记长度与 hash，⛔ 不记原话/改写全文 ----------
+# ---------- 红线：日志只记长度与 hash，不记原话或改写全文 ----------
 
 def test_logs_never_contain_the_rewrite_text(caplog):
     store = qr.RewriteCache()
@@ -210,11 +215,12 @@ def test_logs_never_contain_the_rewrite_text(caplog):
 
 
 
-# ---------- 批291：优先级由检索读数定 —— 先 C，C 补不出来才轮到 A ----------
+# ---------- 优先级由检索效果读数决定：先 C，C 补不出来才轮到 A ----------
 
 async def test_case_c_wins_when_both_are_available():
-    """画像齐（C 能补）+ 缓存里另有案 A 的改写 => 用 **C**。
-    依据是实测：同一张 bench 索引上 A 总体 nDCG@10 = 0.0582 vs C = 0.0950（-38.7%，见 docs/testing.md 第 97 节）。
+    """画像齐（C 能补）+ 缓存里另有案 A 的改写 ⇒ 用 C。
+    依据是批量实测：同一张 bench 索引上案 A 总体 nDCG@10 = 0.0582，案 C = 0.0950
+    （A 比 C 低 38.7%），所以 C 优先。
     """
     search = StubSearch()
     graph = build_graph(StubJava(), search, StubMemory({"category": "耳机", "scene": "跑步", "budget": 500}))

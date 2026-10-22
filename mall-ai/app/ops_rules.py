@@ -1,50 +1,50 @@
 # -*- coding: utf-8 -*-
-"""MallOps 检测规则注册表（卡 M3 · 五域十六格）。
+"""MallOps 巡检规则注册表：五个业务域、十六条检测规则。
 
-每条规则自带四件（卡判据①）：**只读 SQL（或显式来源）/ 归并指纹 / 判定档位 / impl_ref**。
-⛔ 规则名进注册表但没有 impl_ref 的一律不许登记（`test_ops_detect.py` 有牙）。
+每条规则自带四件东西：只读 SQL（或显式来源）、归并指纹规则、判定档位、impl_ref。
+没有 impl_ref（出处说明）的规则不许登记进表——`test_ops_detect.py` 会检查这一点。
 
-来源四档（`source`）：
-- `sql`：SQL 落在 `ops_reader` 授权表上（G-01..G-11 十一张），真跑；
-- `http`：复用现成的只读对账口（⛔ 不重写一套异常检测 SQL，如 C1 走 `/internal/stock/anomalies`）；
-- `needs_grant`：判据所需表**当前不在 ops_reader 授权清单**（`sms_coupon_history` /
-  `sms_flash_promotion_product_relation` / `ums_member`）⇒ 只登记、不硬闯 1142；
-  扩授权走 D92 另批（见 AUTOPILOT_STATE §5 的 🟠 现场新增点记录）；
-- `alias`：检测面与另一条规则同源（E2「取消消息未消费」经 A-3 扫描兜底 ⇒ 挂 A6）。
+来源分四档（`source` 字段）：
+- `sql`：SQL 跑在 `ops_reader` 有读权限的表上，直接执行取数；
+- `http`：复用现成的只读对账接口，不重写一套异常检测 SQL（例如 C1 走 `/internal/stock/anomalies`）；
+- `needs_grant`：检测所需表当前不在 `ops_reader` 的授权清单里
+  （`sms_coupon_history` / `sms_flash_promotion_product_relation` / `ums_member`），只登记、暂不执行；
+  扩大数据库读权限需要另行审批；
+- `alias`：检测面与另一条规则同源（例如 E2"取消消息未消费"实际由 A6 的超时扫描兜底，故挂到 A6）。
 
-🔴 检测扩域 ⛔ 顺带扩执行权：`repairable=False` 的格子（NEEDS-API/READ-ONLY/L3）只是"看得见"，
-起草修复计划的拒绝由 M5/M10 的起草侧按 `tier/repairable` 执行（本卡无起草侧文件）。
+扩大检测范围不等于扩大执行权限：`repairable=False` 的规则（NEEDS-API/READ-ONLY/高风险档）
+只是"看得见"，起草修复计划会被按 `tier`/`repairable` 拒绝。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-#: 单规则单次扫描的行数上限（可用 `mall.ops.detect.batch` 覆盖）
+#: 单条规则单次扫描的行数上限（可用配置键 `mall.ops.detect.batch` 覆盖）
 DEFAULT_BATCH = 200
 
-#: fingerprint_active 活动集（决策 8.20 / 03 §4.2）：ESCALATED(5) 计入 ⇒ 升级中同指纹只归并不新建
+#: 活动指纹集合：ESCALATED(5) 也算活动 ⇒ 处于升级中的同指纹事件只归并、不新建
 ACTIVE_STATUSES = (1, 2, 3, 5)
 
 
 @dataclass(frozen=True)
 class Rule:
-    rule_id: str            # A1 / A2 / …（十六格冻结清单的一员）
+    rule_id: str            # A1 / A2 / … 规则编号
     domain: str             # A 订单 / B 支付 / C 库存 / D 售后 / E 消息
     incident_type: str      # ops_incident.type 取值
     severity: int           # 1 Critical / 2 High / 3 Medium / 4 Low
-    object_name: str        # 指纹第三段（受影响对象表名）
+    object_name: str        # 指纹第三段：受影响对象的表名
     key_field: str          # 指纹第二段取哪一列（受影响对象主键）
     source: str             # sql / http / alias / needs_grant
-    sql: str | None         # 只读 SELECT（source=sql 时必填；pymysql 命名占位符）
+    sql: str | None         # 只读 SELECT；source=sql 时必填，用 pymysql 命名占位符
     params: tuple[str, ...]  # SQL 用到的参名（与占位符逐一对应）
-    title_tpl: str          # 事件标题模板（{列名} 从行里取）
-    tier: str               # REUSABLE / NEEDS-GUARD / NEEDS-API / READ-ONLY（08 §2 判定档位）
-    risk_level: int         # 0-3（01 §5 的 L0-L3）
-    repairable: bool        # False = 该格没有可执行修复口（扩域⛔ 顺带扩执行权）
-    impl_ref: str           # 现仓出处 file:line / 判定档位说明
-    alias_of: str | None = None   # source=alias 时指向承载检测的规则
-    verdict: str = "detect"       # detect / unknown_only（⛔ 无权威事实时不写"已修复"）
+    title_tpl: str          # 事件标题模板（{列名} 从查询结果行里取）
+    tier: str               # REUSABLE / NEEDS-GUARD / NEEDS-API / READ-ONLY：修复动作的可行性档位
+    risk_level: int         # 0-3，数值越大风险越高
+    repairable: bool        # False 表示该规则没有可执行的修复口；检测扩域不带出执行权限
+    impl_ref: str           # 出处说明（仓库内代码 file:line 或档位判定依据）
+    alias_of: str | None = None   # source=alias 时指向实际承载检测的那条规则
+    verdict: str = "detect"       # detect / unknown_only：没有权威事实依据时不写"已修复"
 
 
 RULES: tuple[Rule, ...] = (
@@ -277,6 +277,6 @@ RULES_BY_ID: dict[str, Rule] = {r.rule_id: r for r in RULES}
 
 
 def fingerprint(rule: Rule, row: dict) -> str:
-    """归并指纹 = `{rule_id}:{受影响对象主键}:{对象}`（⛔ 用主键不用 order_sn，02 §1.4）。"""
+    """归并指纹 = `{rule_id}:{受影响对象主键}:{对象表名}`；第二段取主键列（`key_field`），不用 order_sn。"""
     key = row.get(rule.key_field)
     return f"{rule.rule_id}:{key}:{rule.object_name}"

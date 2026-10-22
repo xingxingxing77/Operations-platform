@@ -1,19 +1,19 @@
 # -*- coding: utf-8 -*-
-"""MO-M12wf-7 判据：M12 工作流 **HTTP 三口**（`app/routes_ops.py`；M12wf 线闭环）。
+"""运营工作流 HTTP 接口（`app/routes_ops.py`）的测试。
 
-- **零服务档**（永远跑；假件注入 `app.state.ops_workflow_gateway`，不连 DB）：
+- 零服务档（永远跑；替身注入 `app.state.ops_workflow_gateway`，不连数据库）：
   ① 契约形状——建 run 202 + `Location` + 回显（run_no/total_steps/actor）、列表、详情、tick 回显；
-  ② 未登录 401——四个口缺票全 401、坏票 401；
+  ② 未登录 401——四个接口缺票全 401、坏票 401；
   ③ 未知 run 404、场景未登记 400、`step_params` 形状错 400；
-  ④ 身份只从会话取——请求体自报 `actor`/`created_by` 被丢弃，回显 actor = 票会话；
-  ⑤ DB 不可用 ⇒ 503（真门 + 连不上的端口 ⇒ 翻译，⛔ 不是 500、⛔ 不带 DSN/口令）。
-- **真库档**（`MALL_OPS_TEST_MYSQL` 缺省 skip；临时库 = `bash .qoder-tmp/m3/ops_testdb.sh up`，
-  一次性容器含工作流两表；venv 禁装 cryptography ⇒ DSN 用 mysql_native_password 专用账号）：
-  ⑥ incident 不存在 404；⑦ 建后步全 PENDING（HTTP 读口 + 直连库双对账）；
-  ⑧ tick 后 `ACTION_DISABLED`（S1 未启用）且**零 plan 行**、步仍 PENDING（零写）；
-  ⑨ 反复 tick（tick-all 口径：对全部活动 run 各推一步 × 两轮）幂等。
+  ④ 身份只从会话取——请求体自报的 `actor`/`created_by` 被丢弃，回显 actor = 票会话；
+  ⑤ 数据库不可用 ⇒ 503（真门 + 连不上的端口都会转换，不返回 500，响应不带 DSN/口令）。
+- 真库档（未设 `MALL_OPS_TEST_MYSQL` 时 skip；临时库启动：`bash .qoder-tmp/m3/ops_testdb.sh up`，
+  一次性容器含工作流两表；venv 禁止安装 cryptography ⇒ DSN 用 mysql_native_password 专用账号）：
+  ⑥ incident 不存在 404；⑦ 建 run 后所有步骤 PENDING（HTTP 读口 + 直连库双重核对）；
+  ⑧ tick 后返回 `ACTION_DISABLED`（S1 未启用）且没有 plan 行、步骤仍 PENDING（完全不写）；
+  ⑨ 反复 tick 幂等（对所有活动 run 各推一步 × 两轮）。
 
-🔴 本文件⛔ 不出现任何口令字面量（DSN 全走环境变量）；判据自连只用 DSN 账号。
+本文件不出现任何口令字面量（DSN 全走环境变量）；直连库只用 DSN 里的账号。
 """
 
 from __future__ import annotations
@@ -33,20 +33,20 @@ TEST_URL_ENV = "MALL_OPS_TEST_MYSQL"
 
 SCENARIO = "cancel_paid_partially_shipped_order"
 
-# 六步冻结清单（M12 纸面稿 §2；与 ops_workflow.SCENARIO_STEPS 逐字对齐）
+# 六个步骤的固定清单：与 ops_workflow.SCENARIO_STEPS 逐字对齐
 STEP_ACTIONS = ("execute_approved_refund", "return_coupon_by_order",
                 "reconcile_member_integration", "reconcile_stock_lock_ledger",
                 "close_paid_order", "close_refund_request")
 
 
 # ---------------------------------------------------------------------------
-# 零服务档：假件 + HTTP 小工装
+# 零服务档：替身 + HTTP 测试辅助
 # ---------------------------------------------------------------------------
 
 class _FakeGateway:
-    """零服务档假件：四法与 `_DbWorkflowGateway` 同形（create/list_runs/load/tick）。
+    """零服务档替身：四个方法与 `_DbWorkflowGateway` 接口相同（create/list_runs/load/tick）。
 
-    `missing_incident` 命中的 incident ⇒ `WorkflowNotFound`（扮"incident 不存在"）。
+    指定的 `missing_incident` ⇒ 抛 `WorkflowNotFound`，用于模拟 "incident 不存在"。
     """
 
     def __init__(self, *, missing_incident: int | None = None):
@@ -110,7 +110,7 @@ async def _req(app, method: str, path: str, *, ticket=GOOD_TICKET, json_body=Non
 
 
 def _app_with(build_app, gateway, **kwargs) -> object:
-    """build_app 夹具 + 假件门；kwargs 透传（如 valid=False 扮坏票）。"""
+    """在 build_app 产物上挂替身网关；kwargs 透传（如 valid=False 模拟坏票）。"""
     app = build_app(**kwargs)
     app.state.ops_workflow_gateway = gateway
     return app
@@ -119,13 +119,13 @@ def _app_with(build_app, gateway, **kwargs) -> object:
 # ① 契约形状 ------------------------------------------------------------------
 
 async def test_create_returns_202_with_location_and_session_actor(build_app):
-    """建 run ⇒ 202 + Location + 回显；⛔ 请求体自报身份被丢弃（actor = 票会话）。"""
+    """建 run 返回 202 + Location + 回显；请求体自报身份被丢弃（actor 取自票会话）。"""
     gate = _FakeGateway()
     app = _app_with(build_app, gate)
     status, body, headers = await _req(
         app, "POST", "/ops/workflows",
         json_body={"incident_id": 88, "order_id": 1024, "scenario": SCENARIO,
-                   # ⛔ 请求体自报身份：必须被 extra="ignore" 丢弃
+                   # 请求体自报身份：必须被 extra="ignore" 丢弃
                    "actor": "self-reported", "created_by": "attacker"})
 
     assert status == 202
@@ -139,7 +139,7 @@ async def test_create_returns_202_with_location_and_session_actor(build_app):
 
 
 async def test_create_defaults_scenario_and_accepts_step_params_shape(build_app):
-    """scenario 缺省 = 唯一在册场景；step_params 形状合法时照收（建 run 口只验形状）。"""
+    """scenario 缺省 = 唯一在册场景；step_params 形状合法时照常接受（建 run 接口只验形状）。"""
     gate = _FakeGateway()
     app = _app_with(build_app, gate)
     status, body, _ = await _req(app, "POST", "/ops/workflows",
@@ -159,7 +159,7 @@ async def test_list_runs_returns_projection(build_app):
     runs = body["data"]["runs"]
     assert len(runs) == 1 and runs[0]["run_no"] == "WF-20261019-FAKE01"
     assert runs[0]["status"] == wf.RUN_RUNNING and runs[0]["total_steps"] == 6
-    # 恢复三件套⛔不进运营面投影
+    # 恢复三件套不出现在运营面投影里
     assert not {"recovery_owner", "recovery_lease_until", "fence"} & set(runs[0])
 
 
@@ -197,7 +197,7 @@ async def test_tick_echoes_runner_outcome(build_app):
 # ② 未登录 401 ----------------------------------------------------------------
 
 @pytest.mark.parametrize("method,path,payload", [
-    # ⚠️ 鉴权在处理器内（与 /ops/diagnose 同形）⇒ 401 判据发**合法体**（畸形体先撞 422）
+    # 鉴权在处理器内（与 /ops/diagnose 同形）⇒ 401 用例要发合法体（畸形体会先触发 422）
     ("POST", "/ops/workflows", {"incident_id": 88, "order_id": 1024}),
     ("GET", "/ops/workflows", None),
     ("GET", "/ops/workflows/1", None),
@@ -217,7 +217,7 @@ async def test_invalid_ticket_is_401(build_app):
     assert status == 401
 
 
-# ② bis 服务轨（MO-M12wf-9：mall-admin 代理口转发）--------------------------------
+# ② bis 服务轨（mall-admin 代理转发）------------------------------------------------
 
 async def test_internal_token_service_track_with_trusted_actor_header(build_app):
     """服务轨：内网令牌有效 ⇒ 免票；actor 取 X-Mall-Actor 头（仅令牌有效时采信）。"""
@@ -242,7 +242,7 @@ async def test_internal_token_without_actor_header_defaults_to_service_actor(bui
 
 
 async def test_invalid_internal_token_is_401_even_with_a_valid_ticket(build_app):
-    """fail-closed：令牌在场但错 ⇒ 401，⛔ 不许落回票通道绕行（有票也救不了）。"""
+    """fail-closed：令牌存在但错误 ⇒ 401，不允许退回票通道绕行（即使票本身有效）。"""
     gate = _FakeGateway()
     app = _app_with(build_app, gate, valid=True)
     status, _, _ = await _req(app, "POST", "/ops/workflows", ticket=GOOD_TICKET,
@@ -273,7 +273,7 @@ async def test_unknown_scenario_is_400(build_app):
 @pytest.mark.parametrize("bad", [{"x": {"a": 1}}, {"0": {"a": 1}}, {"1": "not-an-object"},
                                  {"1": {}}, {"1": None}])
 async def test_bad_step_params_shape_is_400(build_app, bad):
-    """形状律与 CLI 同族：键须正整数步号、值须非空对象（⛔ 不猜、不补）。"""
+    """校验规则与 CLI 一致：键必须是正整数步号、值必须是非空对象（不猜测、不补全）。"""
     app = _app_with(build_app, _FakeGateway())
     for method, path in (("POST", "/ops/workflows"), ("POST", "/ops/workflows/1/tick")):
         status, body, _ = await _req(app, method, path,
@@ -286,7 +286,7 @@ async def test_bad_step_params_shape_is_400(build_app, bad):
 # ⑤ DB 不可用 ⇒ 503（不是 500）--------------------------------------------------
 
 async def test_db_unavailable_is_503_not_500(build_app):
-    """真门 + 连不上的端口：DbError/pymysql 全线必须译成 503，⛔ 不捂 500、⛔ 不带 DSN/口令。"""
+    """真门 + 连不上的端口：DbError/pymysql 异常一律转换为 503，不返回 500，响应不含 DSN/口令。"""
     cfg = db_ops.DbConfig(host="127.0.0.1", port=1, database="mall_it",
                           reader_password="irrelevant", writer_password="irrelevant")
     app = _app_with(build_app, routes_ops._DbWorkflowGateway(cfg))
@@ -305,7 +305,7 @@ def _url() -> str:
 
 
 def _direct_conn():
-    """判据自连（DSN 账号；非 TLS —— mysql_native_password 专用账号，venv 禁装 cryptography）。"""
+    """测试直连（用 DSN 里的账号；不走 TLS——专用账号用 mysql_native_password，venv 禁止安装 cryptography）。"""
     url = _url()
     assert url, "缺 MALL_OPS_TEST_MYSQL"
     parts = url.split("://", 1)[1]
@@ -356,7 +356,7 @@ def _cleanup(conn, incident_ids: list[int], run_ids: list[int]) -> None:
 
 @pytest.mark.skipif(not _url(), reason=f"缺 {TEST_URL_ENV}（真库档）")
 async def test_incident_missing_404_create_then_all_steps_pending(build_app):
-    """⑥⑦：incident 不存在 ⇒ 404；建 run ⇒ 202 + 六步全 PENDING（HTTP 读口 + 直连库双对账）。"""
+    """⑥⑦：incident 不存在 ⇒ 404；建 run ⇒ 202 + 六步全 PENDING（HTTP 读口与直连库双重核对）。"""
     conn = _direct_conn()
     run_id = None
     incident_id = None
@@ -366,7 +366,7 @@ async def test_incident_missing_404_create_then_all_steps_pending(build_app):
         app = build_app()
         _install_real_gateway(app)
 
-        # ⑥ incident 不存在 ⇒ 404（零写：两表都不该有新行）
+        # ⑥ incident 不存在 ⇒ 404（不写库：两张表都不应有新行）
         status, body, _ = await _req(app, "POST", "/ops/workflows",
                                      json_body={"incident_id": incident_id + 10 ** 6,
                                                 "order_id": order_id})
@@ -390,7 +390,7 @@ async def test_incident_missing_404_create_then_all_steps_pending(build_app):
         assert [s["step_no"] for s in detail["data"]["steps"]] == [1, 2, 3, 4, 5, 6]
         assert all(s["status"] == wf.STEP_PENDING for s in detail["data"]["steps"])
 
-        # 直连库对账（⛔ 不只信 HTTP 读口）
+        # 直连库核对，不只信 HTTP 读口
         with conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) AS n, SUM(status=%s) AS pending,"
                         " SUM(action_id=%s) AS s1 FROM ops_workflow_step WHERE run_id=%s",
@@ -414,7 +414,7 @@ async def test_incident_missing_404_create_then_all_steps_pending(build_app):
 
 @pytest.mark.skipif(not _url(), reason=f"缺 {TEST_URL_ENV}（真库档）")
 async def test_tick_reports_action_disabled_with_zero_writes(build_app):
-    """⑧：tick ⇒ ACTION_DISABLED（S1 未启用：通道未验）且零 plan 行、步仍 PENDING。"""
+    """⑧：tick ⇒ ACTION_DISABLED（S1 未启用），且没有 plan 行、步骤仍 PENDING。"""
     conn = _direct_conn()
     run_id = None
     incident_id = None
@@ -434,7 +434,7 @@ async def test_tick_reports_action_disabled_with_zero_writes(build_app):
         assert body["data"]["step_no"] == 1
         assert "execute_approved_refund" in body["data"]["detail"]
 
-        # 零写：零 plan 行 + 步仍 PENDING + run 仍 RUNNING
+        # 完全不写：无 plan 行 + 步骤仍 PENDING + run 仍 RUNNING
         assert _plan_count(conn, incident_id) == 0
         with conn.cursor() as cur:
             cur.execute("SELECT status FROM ops_workflow_step WHERE run_id=%s AND step_no=1",
@@ -451,10 +451,10 @@ async def test_tick_reports_action_disabled_with_zero_writes(build_app):
 
 @pytest.mark.skipif(not _url(), reason=f"缺 {TEST_URL_ENV}（真库档）")
 async def test_repeated_ticks_over_all_active_runs_are_idempotent(build_app):
-    """⑨ tick-all 幂等（HTTP 面口径）：对全部活动 run 各推一步 × 两轮 ⇒ 零 plan 行、步仍 PENDING。
+    """⑨ 反复 tick 幂等：对全部活动 run 各推一步 × 两轮 ⇒ 没有 plan 行、步骤仍 PENDING。
 
-    HTTP 面无 tick-all 专用口（三口/三 path 是交班定的）⇒ 以"对每个活动 run 各发一次 tick"
-    模拟一次全扫；两轮全扫后库状态必须与一发相同（幂等的定义）。
+    HTTP 接口没有单独的 tick-all 端点（只有三个路径）⇒ 用"对每个活动 run 各发一次 tick"
+    模拟一次全量推进；两轮全量推进后数据库状态必须与一轮相同（这就是幂等的定义）。
     """
     conn = _direct_conn()
     incident_a = incident_b = None
@@ -475,7 +475,7 @@ async def test_repeated_ticks_over_all_active_runs_are_idempotent(build_app):
             else:
                 run_b = int(body["data"]["run_id"])
 
-        # 一次"全扫" = 对全部活动 run 各推一步；连扫两轮
+        # 一次"全量推进" = 对全部活动 run 各推一步；连续两轮
         for _round in range(2):
             for run_id in (run_a, run_b):
                 status, body, _ = await _req(app, "POST", f"/ops/workflows/{run_id}/tick",
@@ -483,7 +483,7 @@ async def test_repeated_ticks_over_all_active_runs_are_idempotent(build_app):
                 assert status == 200
                 assert body["data"]["kind"] == runner.TICK_ACTION_DISABLED
 
-        # 两轮全扫后：仍是"零 plan、六步全 PENDING"（与一发等价）
+        # 两轮之后：仍是"无 plan 行、六步全 PENDING"（与一轮等价）
         assert _plan_count(conn, incident_a) == 0
         assert _plan_count(conn, incident_b) == 0
         for run_id in (run_a, run_b):

@@ -1,16 +1,17 @@
-"""A1 的前后读数工装：意图分层在 2409 条问法集（`evals/intent_set.json`）上的**覆盖率 / 精度 / 误伤率**（含阈值扫描）。
+"""意图分层优化前后的读数脚本：在 2409 条问法集（`evals/intent_set.json`）上量覆盖率 / 精度 / 误伤率（含阈值扫描）。
 
-一张表三个轴（口径写在这里，⛔ 不在台账里复述）：
-  · `fast` = 规则 fast-path 命中（`rule != "default"`）——「前」档就是这一条；
-  · `near` = 第二层词面近邻兜住（前 miss、后命中）——「后」档涨出来的部分就是它；
-  · 每档都配 **precision**（命中里意图对不对）与**误伤 FP**（`free`/`holdout` 里那些"本来就该回 default"的
-    闲聊句被兜走的条数）⇒ ⛔ 只报覆盖率不报 precision 的分层是耍赖（把闲聊也改成导购就叫"覆盖涨了"）。
-  · `holdout` 档（手写、不参与选型）**单独看一档**：阈值是在 `free` 上扫的，同集外那一档掉多少精度
-    才是"这层能不能出仓"的数 —— 本批现测：`free` 侧兜住 460/1894，`holdout` 侧 3/34 且零错。
+一张表三个维度（说明只写在这里，不在别处重复）：
+  · `fast` = 规则 fast-path 命中（`rule != "default"`）——「优化前」的水平就是这一条；
+  · `near` = 第二层词面近邻兜住（之前落空、之后命中）——「优化后」涨出来的部分就是它；
+  · 每档都同时看精度（命中的里意图对不对）与误伤 FP（`free`/`holdout` 里那些本来就该回 default 的
+    闲聊句被兜走的条数）。只报覆盖率不报精度的分层没有意义 —— 把闲聊也判成导购同样算"覆盖涨了"。
+  · `holdout` 档（人工手写、不参与调参）单独一档看：阈值是在 `free` 档上扫的，
+    同集之外的 `holdout` 掉多少精度才决定这一层能不能上生产。参考读数：`free` 侧兜住 460/1894，
+    `holdout` 侧 3/34 且零分类错误。
 
 跑法：
-    python jobs/intent_coverage.py                    # 前后 + 分切片
-    python jobs/intent_coverage.py --scan             # 阈值扫描（选 `NN_MIN_SCORE` / `NN_MIN_MARGIN` 用）
+    python jobs/intent_coverage.py                    # 优化前后 + 分切片
+    python jobs/intent_coverage.py --scan             # 阈值扫描（用于选择 `NN_MIN_SCORE` / `NN_MIN_MARGIN`）
     python jobs/intent_coverage.py --out bench/out/intent_coverage.json
 """
 
@@ -36,7 +37,7 @@ DEFAULT_RULE = "default"
 def _tally(rows: list[dict]) -> dict:
     """rows = `[{expect, got, rule, tier}]` ⇒ 命中率 + 命中精度，按 `tier:expect` 切片。
 
-    两个口径要分清（⛔ 别混着报）：`hitRate` = 规则表 + 近邻层的**总命中**；`nearestRate` = 只数近邻层那部分。
+    两个指标含义不同，引用时别混用：`hitRate` = 规则表 + 近邻层的总命中；`nearestRate` = 只统计近邻层命中的部分。
     """
     hit = [r for r in rows if r["rule"] != DEFAULT_RULE]
     by: dict[str, dict[str, int]] = {}
@@ -83,17 +84,17 @@ def measure(cases: list[dict]) -> dict:
             "fired": len(changed),
             "firedPrecision": round(near_ok / len(changed), 4) if changed else None,
             "chitchatFalsePositive": fp,
-            "ruleTierChanged": kept,          # ⛔ 必须为 0：第二层只在整表落空时才跑，动了 fast-path 就是破口径
+            "ruleTierChanged": kept,          # 必须为 0：第二层只在规则整表落空时才跑，改动 fast-path 的归属会破坏行为一致性
             "byFamily": dict(Counter(f"{r['tier']}:{r['family']}" for r in changed)),
         },
     }
 
 
 def scan(cases: list[dict]) -> list[dict]:
-    """阈值扫描：只喂 `free` + `holdout` 两档（都是 fast-path 必落空的盲区），⛔ 选型不看 `keyword`/`misroute`。
+    """阈值扫描：只喂 `free` + `holdout` 两档（都是 fast-path 必然落空的盲区），选型不看 `keyword`/`misroute` 档。
 
-    两道闸各扫一轴（另一轴保持在当前值）——「这道闸在当前取值下有没有牙」就是靠这张表判的，
-    批263 因此先把余量闸摘了、量出它有牙之后又装回来（读数进 `docs/testing.md`）。
+    两道阈值闸各扫一个轴（另一个轴保持在当前值）——「这道闸在当前取值下是否有效」就是靠这张表判断的。
+    曾把余量闸临时关闭，验证它确有作用（关掉后精度明显变差）之后又恢复。
     """
     blind = [c for c in cases if c["tier"] in (FREE_TIER, HOLDOUT_TIER)]
     rows = []

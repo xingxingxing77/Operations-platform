@@ -1,27 +1,28 @@
-"""意图问法集生成器 —— AI/RAG 战役 Wave A / A1 的**量具**（`plan/04` §7.3）。
+"""意图问法集生成器：为意图分类器生成一份带标注的评测问法集。
 
-为什么要有它（一手口径，不是推断）：意图分类器现在只有一张**固定词面**的规则表
-（`app/agents/cs.py` 的 `RULES`），而它的评测底账是 `evals/golden_set.json` 的 **28 条人工 case**
-⇒ "规则表覆盖了多少真实问法"这件事**从来没有过读数**，只有印象。要分层（规则 fast-path + 近邻兜底）
-就得先有一张够大的问法集，否则前后对比是噪声（§6.5② 拍板 B 原话：语料不到 ≥300 条测出来的是噪声）。
+为什么要有它：意图分类器目前只有一张固定词面的规则表（`app/agents/cs.py` 的 `RULES`），
+评测底账只有 `evals/golden_set.json` 的 28 条人工用例，"规则表覆盖了多少真实问法"
+一直没有量化数据。要做分层（规则快路径 + 近邻兜底），先得有一张足够大的问法集，
+否则前后对比只是噪声（经验值：语料少于约 300 条时测出来的差异不可信）。
 
-三条口径：
-  1. **构造即标注 + 全序确定**：一条 case 的期望意图来自**模板属于哪个意图族**（写在哪个族下就是哪个），
-     ⛔ 不是事后人标的；展开顺序 = 模板序 × 类目序 × 填充序，不用随机数排序 ⇒ 同一份代码两次生成逐字节相同
-     （`--seed` 只影响价格族的取值，同样可复现）。判据里第一条就是"重跑一遍字节相同"。
-  2. **三档（`tier`）是这张集的设计核心**：
-     - `keyword` = 句子里**带**规则词，且 fast-path 给的意图**正确**（应当命中）；
-     - `free` = 句子**不带**任何规则词（fast-path 必落空 ⇒ 这一档就是"规则表的盲区"，也是第二层唯一能改进的档）；
-     - `misroute` = 带规则词但 fast-path 给的意图**是错的**（例：「买的{cat}什么时候能到手」含「买」⇒ 落 PRODUCT，
-       而用户问的是订单）。这一档是 fast-path 的**结构性代价**，第二层碰不到它（只在整表落空时才跑）⇒ 故意留着，
-       ⛔ 不许为了让"命中率"好看把它删掉。
-     生成器**自己验这三条**：`free` 档逐条对照从 `RULES` 现取的词表（⛔ 不抄第二份），出现任何一个规则词就当场红；
-     `keyword`/`misroute` 档则拿 `classify(layered=False)` 现判，档位与实测不符就红。
-  3. 词表复用 `jobs/corpus_gen.py` 的 `LEAVES`（32 个真叶子类目 + 属性/场景/品牌），⛔ 不另编一套类目词。
+三条设计原则：
+  1. 构造即标注 + 全序确定：一条用例的期望意图由它来自哪个意图族模板决定，不是事后人标；
+     展开顺序 = 模板序 × 类目序 × 填充序，不引入随机排序，同一份代码两次生成逐字节相同
+     （`--seed` 只影响价格族的取值，同样可复现）。自检第一项就是"重跑一遍字节相同"。
+  2. 三档（`tier`）是这张集的设计核心：
+     - `keyword` = 句子里带规则词，且快路径给出的意图正确（应当命中）；
+     - `free` = 句子不带任何规则词，快路径必然落空——这一档就是规则表的盲区，也是第二层唯一能改进的档；
+     - `misroute` = 带规则词但快路径给出的意图是错的（例：「买的{cat}什么时候能到手」含「买」，
+       会先落到 PRODUCT，而用户问的是订单）。这是快路径的结构性代价，第二层（只在整表落空时才跑）
+       碰不到它；这一档故意保留，不能为了命中率好看而删掉。
+     生成器自己校验这三条：`free` 档逐条对照直接取自 `RULES` 的词表（不另抄一份），
+     出现任何一个规则词就报错；`keyword`/`misroute` 档用 `classify(layered=False)` 实测，
+     档位与实测不符同样报错。
+  3. 词表复用 `jobs/corpus_gen.py` 的 `LEAVES`（32 个真实叶子类目 + 属性/场景/品牌），不另编一套类目词。
 
 用法：
     python jobs/intent_set_gen.py --out evals/intent_set.json
-    python jobs/intent_set_gen.py --check-only          # 不落盘，只跑自检并打计数
+    python jobs/intent_set_gen.py --check-only          # 不写文件，只跑自检并打印计数
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.agents.cs import (  # noqa: E402  意图常量与规则表 = 这张集的定义来源（单一真值）
+from app.agents.cs import (  # noqa: E402  意图常量与规则表：这张问法集的定义来源（单一真值）
     INTENT_CHITCHAT,
     INTENT_MARKETING,
     INTENT_ORDER,
@@ -49,19 +50,19 @@ from jobs.corpus_gen import LEAVES  # noqa: E402
 KEYWORD_TIER = "keyword"
 FREE_TIER = "free"
 MISROUTE_TIER = "misroute"
-HOLDOUT_TIER = "holdout"      # 手写的同集外问法：阈值是在模板族上扫出来的，这一档专治"在自家考卷上调参"
+HOLDOUT_TIER = "holdout"      # 手写的同集外问法：阈值只在模板族上扫出，这一档用来检验"在自家考卷上调参"之外的真实表现
 
-#: 全仓就这五个意图 ⇒ 期望值不许写出第六种。
+#: 项目定义的意图只有这五个；期望值不许写出集合之外的第六种。
 VALID_INTENTS = frozenset({INTENT_ORDER, INTENT_POLICY, INTENT_PRODUCT, INTENT_MARKETING, INTENT_CHITCHAT})
 
 MIN_TOTAL = 2000
 
-#: 规则词表从 `RULES` 现取（⛔ 不抄第二份）—— `free` 档"不许出现任何一个"就拿这张表判。
+#: 规则词表直接取自 `RULES`，不另抄第二份；`free` 档"句子里不许出现任何规则词"就拿这张表判。
 RULE_WORDS = tuple(sorted({kw for rule in RULES for kw in rule.keywords}))
 
 # --------------------------------------------------------------------------------------
-# 模板族：`(family, intent, template, kind)`。kind 决定填充口径；模板只能用 {cat} 与该 kind 提供的槽位。
-# `free` 族的每一句都不许带规则词（自检会逐条查，带了就红 —— 那才是这张集诚实的地方）。
+# 模板族：`(family, intent, template, kind)`。kind 决定填充方式；模板只能用 {cat} 与该 kind 提供的槽位。
+# `free` 族的每一句都不许带规则词；自检会逐条检查，带了就报错——这是这张集可信的前提。
 # --------------------------------------------------------------------------------------
 PRODUCT_FREE = (
     ("prod-free-attr", "求一款{attr}的{cat}", "attr"),
@@ -137,9 +138,9 @@ CHITCHAT_FREE = (
     "附近有什么好玩的地方",
 )
 
-# 🔴 `holdout` 档 = **手写的、不在任何模板表里**的问法（选型扫描只喂 `free` 档 ⇒ 这一档是同集之外的对照）。
-# 为什么需要它：`NN_MIN_SCORE` 是在生成集上扫出来的（in-sample），只报那一档的 precision 会骗人；
-# 这一档一个模板都没用过，它掉下来的 precision 才是"这层到底能不能出仓"的那个数。
+# `holdout` 档 = 手写的、不在任何模板表里的问法（选型扫描只用 `free` 档 ⇒ 这一档始终在样本之外）。
+# 为什么需要它：`NN_MIN_SCORE` 是在生成集上扫出来的（in-sample），只报那一档的 precision 会偏乐观；
+# 这一档没用过任何模板，它给出的 precision 才能反映近邻层是否真的可用。
 HOLDOUT_CASES = (
     ("holdout-order-1", INTENT_ORDER, "在你们这儿下的那笔，什么时候能够到手"),
     ("holdout-order-2", INTENT_ORDER, "钱已经划过去了，货还没瞧见"),
@@ -177,7 +178,7 @@ HOLDOUT_CASES = (
     ("holdout-chitchat-6", INTENT_CHITCHAT, "算了不弄了"),
 )
 
-# `(family, intent, template)`：带规则词且 fast-path **给对**意图的族（第二层不许改变它们的归属）。
+# `(family, intent, template)`：带规则词且快路径给出正确意图的族（第二层不许改变它们的归属）。
 KEYWORD_CASES = (
     ("kw-order-self", INTENT_ORDER, "帮我查订单，{cat}那一笔"),
     ("kw-order-where", INTENT_ORDER, "{cat}物流到哪了"),
@@ -194,7 +195,7 @@ KEYWORD_CASES = (
     ("kw-marketing-plan", INTENT_MARKETING, "帮我做个{cat}的发券方案"),
 )
 
-# 带规则词但 fast-path **给错**意图的族 —— 结构性代价，故意留在集里当反向读数。
+# 带规则词但快路径给出错误意图的族 —— 快路径的结构性代价，故意留在集里作为反向测量点。
 MISROUTE_CASES = (
     ("mis-order-buy", INTENT_ORDER, "买的{cat}什么时候能到手"),        # 「买」→ product-buy 先命中
     ("mis-order-paid", INTENT_ORDER, "买的那笔{cat}钱都付了"),          # 同上
@@ -213,11 +214,11 @@ def _slot_lists(leaf) -> dict[str, list[str]]:
 
 
 def _combos(leaf, kind: str, rng: random.Random) -> list[dict[str, str]]:
-    """把某一族的填充口径展开成具体的槽位字典。
+    """把某一族的填充方式展开成具体的槽位字典。
 
-    两条约束：① 成对族要求两个词不同（⛔ 不生成「挑耐克还是耐克」这种自相矛盾的句子）；
-    ② 每族每类目**限量**（属性取前 3、场景取前 2、品牌取前 2）—— 不限的话 `PRODUCT` 一族会占掉
-     全集七成，前后对比就变成"只看导购档"了。上限取的是**词表顺序的前几项**（确定性），⛔ 不是随机抽样。
+    两条约束：① 成对族要求两个词不同，不生成「挑耐克还是耐克」这种自相矛盾的句子；
+    ② 每族每类目限量（属性取前 3、场景取前 2、品牌取前 2）——不限量的话 PRODUCT 一族会占掉
+    全集七成，对比结果会全被导购类问题主导。限量取词表顺序的前几项以保证确定性，不做随机抽样。
     """
     s = _slot_lists(leaf)
     attrs, scenes, brands = s["attr"][:3], s["scene"][:2], s["brand"][:2]
@@ -241,7 +242,7 @@ def _combos(leaf, kind: str, rng: random.Random) -> list[dict[str, str]]:
 
 
 def rule_words_in(text: str) -> list[str]:
-    """文本里出现的规则词（用来判一条 case 到底属于哪一档 —— ⛔ 与 `classify` 同一张词表）。"""
+    """返回文本里出现的规则词，用于判断一条用例属于哪一档；依据的词表与 `classify` 同一张。"""
     return [kw for kw in RULE_WORDS if kw in text]
 
 
@@ -253,7 +254,7 @@ def gen_cases(seed: int) -> tuple[list[dict], int]:
 
     def push(family: str, intent: str, tier: str, text: str) -> None:
         nonlocal dup
-        if text in seen:      # 同一句话数两遍 = 切片被重复句 dominate ⇒ 去重，且把去重量报出来
+        if text in seen:      # 同一句话数两遍会让重复句主导统计 ⇒ 去重，并把去重量报出来
             dup += 1
             return
         seen.add(text)
@@ -269,8 +270,8 @@ def gen_cases(seed: int) -> tuple[list[dict], int]:
     for families, intent in free_groups:
         for family, tpl, kind in families:
             if kind == "none" and "{cat}" not in tpl:
-                # 不带槽位的句子**一条就是一条**：跟着 32 个类目跑 32 遍 = 同一句话被数 32 次
-                # （本文件第一版实测到的缺陷，⛔ 不是假想）。
+                # 不带槽位的句子只生成一条：否则会对 32 个类目重复 32 遍，同一句话被数 32 次
+                # （这是本文件第一版真实发生过的缺陷，不是假想）。
                 push(family, intent, FREE_TIER, tpl)
                 continue
             for leaf in LEAVES:
@@ -305,7 +306,7 @@ def gen_cases(seed: int) -> tuple[list[dict], int]:
 
 
 def self_check(cases: list[dict]) -> dict:
-    """三档的定义**由实测反查**（不是靠模板写法自证）：档位与 `classify(layered=False)` 的结果不符就红。"""
+    """三档的定义用实测反查（不靠模板写法自证）：档位与 `classify(layered=False)` 的结果不符就报错。"""
     free_with_rule_word, keyword_not_hit, keyword_wrong, misroute_not_wrong, bad_intent = [], [], [], [], []
     for case in cases:
         text, tier, expect = case["text"], case["tier"], case["expect"]

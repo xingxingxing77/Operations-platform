@@ -1,17 +1,19 @@
 # -*- coding: utf-8 -*-
-"""诊断图装配（卡 M5 · ops_diagnosis；05 §3 拓扑 + §1 硬口径④）。
+"""运维诊断 LangGraph 图的装配。
 
-拓扑：`load_incident → coordinate →（Send 并行扇出五域）→ analyze →（补查 rounds≤3 回 coordinate）→ plan_draft → END`。
+拓扑：`load_incident → coordinate →（Send 并行扇出五个调查域）→ analyze →（补查 rounds≤3 时回到 coordinate）→ plan_draft → END`。
 
-三条确定性闸（⛔ 不交给模型）：
-- **分派校验**：coordinate 的 TaskPlan 过 `ops_state.decide_dispatch`（域 ∈ 注册集、`tool_hints ⊆ 域白名单`）；
-  解析失败/超时/重名/空列表 ⇒ 降级**默认三分派 A/B/E** + note（原因可审计）；
-- **证据闸**：analyst 的假设裁决逐条过 `ops_state.validate_hypothesis_verdict`——引不存在/跨 incident/越域证据的
-  裁决**降级为 unknown**（why 记拒因）；
-- **计划白名单**：plan_draft 的 `action` 必须 ∈ 注入的 `allowed_actions`（真件 = 起草侧注册表，M5d 接），否则 `plan_draft=None`。
+三道确定性校验由代码完成，不交给模型：
+- 分派校验：coordinate 产出的 TaskPlan 先过 `ops_state.decide_dispatch`（域必须在注册集内、
+  `tool_hints` 必须是该域白名单的子集）；解析失败、超时、任务重名或列表为空时，
+  降级为默认的 A/B/E 三分派并记录 note，降级原因可审计；
+- 证据校验：分析师的每条假设裁决都过 `ops_state.validate_hypothesis_verdict`；
+  引用不存在、属于其他 incident 或越出域范围的证据会让该裁决降级为 unknown，并在 why 里记录拒绝原因；
+- 动作白名单：plan_draft 产出的 `action` 必须在注入的 `allowed_actions` 内（由调用方从动作注册表传入），
+  否则 `plan_draft=None`。
 
-依赖全注入（与 `run_investigator` 同形）：executor（LLM 缝）/ load_incident / tools_for / allowed_actions /
-evidence_log / events（可选）。本模块 ⛔ 不连库、⛔ 不建 HTTP、⛔ 无全局态（每次 run 装配一枚图）。
+所有依赖通过参数注入（与 `run_investigator` 的用法一致）：executor（LLM 调用缝）、load_incident、tools_for、
+allowed_actions、evidence_log、events（可选）。本模块不直接连数据库、不发 HTTP、不使用全局状态；每次运行装配一个独立的图。
 """
 
 from __future__ import annotations
@@ -28,13 +30,13 @@ from app import json_extract, ops_events, ops_state
 from app.agents import ops_investigators
 from app.tools import ops_tools
 
-#: 补查轮次到顶被拒时写进 `missing_evidence` 的标记（05 §3：rounds 硬上限 3）
+#: 补查轮次达到上限被拒绝时，写进 `missing_evidence` 的标记（补查轮次硬上限为 3）
 FOLLOWUP_CAP_MARKER = "followup_rejected_rounds_cap"
 
-#: 补查硬上限（轮）
+#: 补查轮次的硬上限（超过后不再派补查）
 MAX_FOLLOWUP_ROUNDS = 3
 
-#: 域 → 工具名白名单（派生自 ops_tools 唯一真源；⛔ 不另养一份）
+#: 域 → 工具名白名单；直接取自 ops_tools 的唯一定义，不再维护第二份副本
 DOMAIN_TOOLS: dict[str, frozenset[str]] = {
     domain: ops_tools.TOOL_WHITELIST[domain]
     for domain in ops_investigators.INVESTIGATOR_DOMAINS
@@ -79,7 +81,8 @@ PLANNER_SYSTEM = (
 
 
 class EvidenceLog:
-    """run 内证据账：sink 记一行（persist 给了就用 DB id，没有就本地自增——判据档）。"""
+    """单次运行内的证据账本。sink 记一条证据：注入了 persist 回调就用数据库返回的 id，
+    否则本地自增编号（供测试和未接库的场景使用）。"""
 
     def __init__(self, incident_id: int, persist: Callable[[dict], int] | None = None) -> None:
         self.incident_id = incident_id
@@ -88,7 +91,7 @@ class EvidenceLog:
         self._next = itertools.count(1)
 
     def sink(self, record: dict) -> int:
-        """记一条证据并返回 id（真件 persist = `ops_incident_evidence` 的 lastrowid，M5d 接）。"""
+        """记录一条证据并返回其 id（接数据库时 persist 返回 `ops_incident_evidence` 的 lastrowid）。"""
         if self._persist is not None:
             row_id = int(self._persist({**record, "incident_id": self.incident_id}))
         else:
@@ -97,41 +100,41 @@ class EvidenceLog:
         return row_id
 
     def index(self) -> dict[int, ops_state.EvidenceRef]:
-        """证据闸用的 `{id: EvidenceRef}` 快照——**每次现算**（本轮新落的证据也要算进可见集）。"""
+        """供证据校验用的 `{id: EvidenceRef}` 快照——每次调用时现算，保证本轮刚写入的证据也在可见集合里。"""
         return {row_id: ops_state.EvidenceRef(id=row_id, incident_id=self.incident_id, domain=row["domain"])
                 for row_id, row in self._rows.items()}
 
     def rows_by_id(self) -> dict[int, dict]:
-        """全量证据行（终态快照/判据用）。"""
+        """返回全量证据行，供终态快照和测试断言使用。"""
         return dict(self._rows)
 
     def ids_for(self, domain: str) -> list[int]:
-        """某域已落证据的 id 列表（按序；判据与调试用）。"""
+        """某个域已记录证据的 id 列表（升序），供测试断言和调试使用。"""
         return sorted(row_id for row_id, row in self._rows.items() if row["domain"] == domain)
 
 
 def _resolve_index(index) -> Mapping[int, ops_state.EvidenceRef]:
-    """index 可为映射或可调用（图上传 `EvidenceLog.index`，闸验证时现算）。"""
+    """index 参数既可以是映射也可以是可调用对象（图里传的是 `EvidenceLog.index`，校验时现算）。"""
     return index() if callable(index) else index
 
 
 def _emit(events, event: dict) -> None:
-    """事件写者存在才发（`OpsEventWriter` 或列表——本层测试用假件）。"""
+    """事件写者存在时才发送（events 可以是 `OpsEventWriter` 或列表——测试里传列表收集事件）。"""
     if events is not None:
         events.append(event)
 
 
 def _msg(from_: str, to: str, task_id: str, kind: str, summary: str) -> dict:
-    """交接消息一行（JSON 键 = `from`，与 04 §A3/§C1 同构）。"""
+    """构造一条交接消息（JSON 键为 `from`，与 `ops_state.HandoffMessage` 的序列化格式一致）。"""
     return ops_state.HandoffMessage(from_=from_, to=to, task_id=task_id, kind=kind,
                                     summary=summary).model_dump(mode="json", by_alias=True)
 
 
 def _msg_evt(events, run_id: int, from_: str, to: str, task_id: str, kind: str, summary: str) -> dict:
-    """交接消息 + 同内容 `agent.message` 事件（`/messages` 读时组装的源）。
+    """构造交接消息，并同步发出内容相同的 `agent.message` 事件（`/messages` 接口读取时的数据来源）。
 
-    🔴 dispatch 消息**不**经本函数发射——它们在 /messages 里由 `agent.handoff` 事件代表，
-    双发会出重复行（M5e-2 裁定，判据钉「无 kind=dispatch 的 agent.message」）。
+    注意：dispatch 消息不在这里发射——它们在 /messages 里由 `agent.handoff` 事件代表，
+    两边都发会产生重复行（测试断言保证不存在 kind=dispatch 的 agent.message 事件）。
     """
     _emit(events, ops_events.agent_message(run_id, from_, to, task_id, kind, summary))
     return _msg(from_, to, task_id, kind, summary)
@@ -142,21 +145,22 @@ def _llm_messages(system: str, user: str) -> list[dict]:
 
 
 def _incident_facts(incident: Mapping[str, Any]) -> dict:
-    """进模型的最小化 incident 字段（与调查员同一条白名单）。"""
+    """只保留允许进入提示词的 incident 字段（与调查员使用同一份字段白名单）。"""
     return {key: incident.get(key) for key in ops_investigators.PROMPT_INCIDENT_FIELDS
             if incident.get(key) is not None}
 
 
-#: 进分析话术的证据摘要行数上限（防上下文膨胀）
+#: 进入分析提示词的证据摘要行数上限（防止提示词上下文无界膨胀）
 ANALYST_EVIDENCE_MAX_ROWS = 40
 
 
 def _evidence_digest(evidence_log) -> list[dict]:
-    """证据账 → 分析节点可见的「`id → 事实`」摘要（🔴 MO-M7o · 7f-G 甲）。
+    """把证据账本转成分析节点可见的 `{id: 事实}` 摘要列表。
 
-    原型缺口：分析节点只吃各域 findings 的整数 `evidence_ids`、**看不到证据内容** ⇒ 通道
-    `TRADE_SUCCESS` 这类事实拿不到 ⇒ 假设无从支撑 ⇒ `recommended_action=null`。本函数把证据行的
-    `domain/source_type/reference_id/payload` 一并带进话术（⛔ 不改分析师输出契约与提示词语义）。
+    背景：分析节点此前只收到各域 findings 里的整数 `evidence_ids`，看不到证据内容，
+    导致像支付通道 `TRADE_SUCCESS` 这样的事实无法支撑任何假设，输出只能是 `recommended_action=null`。
+    本函数把证据行的 `domain/source_type/reference_id/payload` 一并带进提示词；
+    分析师的输出契约与提示词语义本身不变。
     """
     rows = evidence_log.rows_by_id()
     return [{"evidence_id": eid, "domain": rows[eid].get("domain"),
@@ -166,12 +170,12 @@ def _evidence_digest(evidence_log) -> list[dict]:
             for eid in sorted(rows)[:ANALYST_EVIDENCE_MAX_ROWS]]
 
 
-#: 证据 `source_type` 整数 → §C1 事件面字面量（03 §evidence 表注释：1 DB_SNAPSHOT / 2 EXTERNAL_API / 3 RAG / 4 AUDIT）
+#: 证据 `source_type` 整数与事件面字面量的对应关系（1 DB_SNAPSHOT / 2 EXTERNAL_API / 3 RAG / 4 AUDIT）
 _EVIDENCE_SOURCE_TYPE_NAMES: dict[int, str] = {1: "DB_SNAPSHOT", 2: "EXTERNAL_API", 3: "RAG", 4: "AUDIT"}
 
 
 def _tool_digest(row: Mapping[str, Any]) -> str:
-    """一次工具调用的可读摘要（§C1 `tool.completed.digest`；⛔ 不塞全量 payload）。"""
+    """生成一次工具调用的简短摘要（用于 `tool.completed` 事件的 digest 字段；只记规模，不放完整 payload）。"""
     if not row.get("ok"):
         return f"failed:{row.get('reason')}"
     data = row.get("data")
@@ -180,10 +184,10 @@ def _tool_digest(row: Mapping[str, Any]) -> str:
 
 
 def _render_actions(allowed, action_params) -> str:
-    """动作白名单 + 各自 `params` 契约（🔴 MO-M7p · 7f-H：供规划师/分析师按契约填 `params`）。
+    """渲染动作白名单及各动作的 `params` 契约，供规划师/分析师按契约填写 `params`。
 
-    契约 = 注册表 `params_schema.fields`（如 `reconcile_order_payment` 要 `order_id`）；拿不到契约时
-    退回只列动作名（⛔ 不发明参数）。
+    契约来自动作注册表的 `params_schema.fields`（例如 `reconcile_order_payment` 需要 `order_id`）；
+    拿不到契约时退回只列动作名，不凭空发明参数。
     """
     parts = []
     for name in sorted(allowed):
@@ -198,15 +202,15 @@ def _render_actions(allowed, action_params) -> str:
 
 
 def _parse_task_plan(raw: str) -> ops_state.TaskPlan | None:
-    """逐候选试校验：第一个过 TaskPlan 的即用（json_extract 口径）。"""
+    """从模型原始输出里逐个尝试 JSON 候选，取第一个能通过 TaskPlan 校验的（解析策略见 json_extract）。"""
     for candidate in json_extract.iter_candidates(raw or ""):
         try:
             payload = json.loads(candidate)
         except (ValueError, TypeError):
             continue
         try:
-            # (乙) 保守版归一（MO-Q7）：先剥掉契约外的键 —— ⛔ 不改值、⛔ 不补缺失；
-            # 值不合法（枚举/类型）或必需键缺失时，下面这句仍会抛 ValidationError ⇒ 照旧拒绝
+            # 先剥掉契约之外的多余键（宽松归一）：只删键，不改已有值、不补缺失键；
+            # 若值本身不合法（枚举/类型）或缺少必需键，下面这句仍会抛 ValidationError，照常拒绝该候选
             payload = ops_state.strip_extra_keys(payload, ops_state.TaskPlan,
                                                  list_fields={"tasks": ops_state.TaskSpec})
             return ops_state.TaskPlan.model_validate(payload)
@@ -216,14 +220,14 @@ def _parse_task_plan(raw: str) -> ops_state.TaskPlan | None:
 
 
 def _parse_diagnosis_payload(raw: str) -> dict | None:
-    """分析师的原始产出里找第一个带 `hypotheses` 的对象（followup 是它的附加字段）。"""
+    """从分析师的原始产出里找第一个包含 `hypotheses` 键的对象（补查请求是它的可选附加字段）。"""
     for candidate in json_extract.iter_candidates(raw or ""):
         try:
             payload = json.loads(candidate)
         except (ValueError, TypeError):
             continue
         if isinstance(payload, dict) and "hypotheses" in payload:
-            # (乙) 保守版归一（MO-Q7）：剥契约外的键；`followup_request` 是**准许的附加**字段 ⇒ 显式保留
+            # 剥掉契约之外的多余键；`followup_request` 是允许保留的附加字段，显式列入 keep
             return ops_state.strip_extra_keys(payload, ops_state.OpsDiagnosis,
                                               list_fields={"hypotheses": ops_state.HypothesisVerdict},
                                               keep=frozenset({"followup_request"}))
@@ -242,7 +246,7 @@ def _parse_plan_draft(raw: str) -> dict | None:
 
 
 def _evidence_gate_error(verdict: ops_state.HypothesisVerdict, *, index, incident_id: int) -> str | None:
-    """假设裁决过证据闸：不过返回拒因（分析师可见全域）。"""
+    """校验一条假设裁决引用的证据；不通过时返回拒绝原因字符串（分析师可见全部域的引用证据）。"""
     try:
         ops_state.validate_hypothesis_verdict(
             verdict, index=_resolve_index(index), incident_id=incident_id,
@@ -253,7 +257,7 @@ def _evidence_gate_error(verdict: ops_state.HypothesisVerdict, *, index, inciden
 
 
 def _gate_verdict(verdict: ops_state.HypothesisVerdict, *, index, incident_id: int) -> ops_state.HypothesisVerdict:
-    """闸不过 ⇒ 降级 unknown（why 记拒因）；⛔ 不把幻觉证据的裁决留成 supported。"""
+    """证据校验不通过时把裁决降级为 unknown 并在 why 里记录原因，避免引用了不存在证据的裁决被保留为 supported。"""
     gate_error = _evidence_gate_error(verdict, index=index, incident_id=incident_id)
     if gate_error is None:
         return verdict
@@ -261,11 +265,12 @@ def _gate_verdict(verdict: ops_state.HypothesisVerdict, *, index, incident_id: i
 
 
 class RunCancelled(RuntimeError):
-    """协作式取消：节点边界观测到取消位 ⇒ 停后续工作（作业侧收口成 CANCELLING→CANCELLED）。"""
+    """协作式取消信号：节点边界检测到取消标志后抛出，用于停止后续工作；
+    调用方（作业侧）捕获后把运行状态收敛为 CANCELLING→CANCELLED。"""
 
 
 def _check_cancelled(cancel_check: Callable[[], bool] | None) -> None:
-    """节点边界检查取消位（协作式；检查点只在节点开始处）。"""
+    """在节点入口处检查取消标志（协作式取消；节点执行中途不会检查）。"""
     if cancel_check is not None and cancel_check():
         raise RunCancelled("协作式取消：节点边界观测到取消位")
 
@@ -278,10 +283,10 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                           action_params: Mapping[str, Any] | None = None,
                           events=None,
                           cancel_check: Callable[[], bool] | None = None):
-    """装配并编译诊断图（每次 run 一枚；依赖全闭包绑定）。
+    """装配并编译诊断图（每次运行构造一个独立的图，依赖全部通过闭包绑定）。
 
-    `action_params` = `action_id → params 契约字段表`（真件由 `ops_actions` 从注册表装配，
-    🔴 MO-M7p · 7f-H：规划师/分析师此前拿不到它 ⇒ 给空 `params` ⇒ 命令摘要不可重算）。
+    `action_params` 是 `action_id → params 契约字段表`，由调用方从动作注册表装配传入；
+    缺少它时规划师/分析师拿不到参数契约，只会给出空 `params`，导致命令摘要不可复算。
     """
     allowed = frozenset(allowed_actions)
 
@@ -304,7 +309,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                     request = ops_state.FollowupRequest.model_validate(request_doc)
                     ops_state.validate_followup_request(request, allowed_tools=DOMAIN_TOOLS)
                 except (ValidationError, ops_state.FollowupViolation):
-                    continue   # 坏补查请求丢弃（域/工具面在这一步就收口——⛔ 工具扩张）
+                    continue   # 非法补查请求直接丢弃，域和工具范围在这一步就收敛，不允许扩大工具授权
                 task = ops_state.TaskSpec(
                     task_id=f"followup-{state.get('rounds', 1)}-{request.domain}", domain=request.domain,
                     objective="补查：" + "；".join(request.missing_evidence_kinds), tool_hints=[])
@@ -353,9 +358,9 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
         tool_calls = [{"agent": domain, "tool": row["tool"], "params": row.get("params"),
                        "ok": row["ok"], "evidence_id": row.get("evidence_id")}
                       for row in result.get("tool_results", [])]
-        # 🔴 MO-M5t：把「工具真调过」与「证据真入库」发成 §C1 事件 —— 读侧 `/agents` 的
-        # `tool_calls`（数 `tool.completed`）与 `evidence_ids`（收 `evidence.added`）此前**构造器在、
-        # 发射点零** ⇒ 两字段结构性恒 0（run 17 现证）。这里补齐唯一发射点。
+        # 把「工具真实调用过」和「证据真实入库」发成事件：`/agents` 接口的 `tool_calls`
+        # 统计 `tool.completed` 事件数、`evidence_ids` 收集 `evidence.added` 事件；
+        # 此前这两个事件只有构造器、没有发射点，导致两个字段恒为 0。这里是唯一的发射点。
         evidence_rows = evidence_log.rows_by_id()
         for row in result.get("tool_results", []):
             _emit(events, ops_events.tool_completed(run_id, domain, row["tool"],
@@ -393,15 +398,15 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                                                    ensure_ascii=False, default=str)
                 + "\n各域调查结果：" + json.dumps(state.get("investigations", []), ensure_ascii=False,
                                                  default=str)
-                # 🔴 MO-M7o（7f-G 甲）：证据**内容**一并进话术（原先只有整数 evidence_ids）
+                # 把证据内容一并写进提示词（此前只给整数 evidence_ids，分析师看不到证据本身）
                 + "\n可用证据（id → 事实；findings 只能引用这些 id）："
                 + json.dumps(_evidence_digest(evidence_log), ensure_ascii=False, default=str)
-                # 🔴 MO-M7o（7f-G 甲）：动作白名单也下发 —— 提示词要求「recommended_action 只能取给定
-                # 白名单」，但此前从未真的给过（规划师那段有、分析师这段漏了）⇒ 模型只能给 null
+                # 把动作白名单也下发给分析师：提示词要求 recommended_action 只能取白名单内的动作，
+                # 但此前只有规划师那段拿到白名单、分析师这段没给，模型只能输出 null
                 + "\n可用动作（白名单 + params 契约，recommended_action 只能取其中之一或 null）："
                 + _render_actions(allowed, action_params)
-                # 🔴 拍板件③（7f-G 乙，2026-10-19 用户授权）：假设**陈述原文**一并进话术（05 §4）
-                # —— 此前只有 id→域映射，模型无从把证据对应到假设 ⇒ 全 unknown（run 11 一手）
+                # 把每条假设的陈述原文也写进提示词：此前只有 id→域映射，
+                # 模型无法把证据对应到具体假设，导致所有假设都只能标为 unknown
                 + "\n假设清单（05 §4；id → 域 + 陈述）："
                 + json.dumps({hid: {"domain": dom,
                                     "statement": ops_state.SCENARIO_A_HYPOTHESIS_STATEMENTS.get(hid, "")}
@@ -409,7 +414,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                              ensure_ascii=False)
                 + f"\n当前补查轮次：{rounds}/{MAX_FOLLOWUP_ROUNDS}")))
         except ops_state.BudgetExhausted:
-            raise   # 钱闸拒绝穿透到作业侧（⛔ 不折成 analyst 失败）
+            raise   # 预算耗尽异常原样向上传递给作业侧，不转成分析师节点的普通失败
         except Exception as exc:
             raise RuntimeError(f"analyst 调用失败：{type(exc).__name__}") from exc
         payload = _parse_diagnosis_payload(raw)
@@ -422,7 +427,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                 followup = ops_state.FollowupRequest.model_validate(followup_doc)
                 ops_state.validate_followup_request(followup, allowed_tools=DOMAIN_TOOLS)
             except (ValidationError, ops_state.FollowupViolation):
-                followup = None   # 坏补查请求丢弃（⛔ 工具扩张）
+                followup = None   # 非法补查请求丢弃，不允许借补查扩大工具授权
         try:
             diagnosis = ops_state.OpsDiagnosis.model_validate(payload)
         except ValidationError as exc:
@@ -438,7 +443,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
         gated = [_gate_verdict(v, index=evidence_log.index, incident_id=incident_id)
                  for v in diagnosis.hypotheses]
         missing = list(diagnosis.missing_evidence)
-        if followup is not None:   # 到顶才走到这：如实记上限，⛔ 不再派
+        if followup is not None:   # 只有轮次已达上限才会走到这里：如实记录上限标记，不再派补查
             missing.append(FOLLOWUP_CAP_MARKER)
             notes.append(_msg_evt(events, run_id, "analyst", followup.domain, "followup", "note",
                                   f"补查超轮次上限（{MAX_FOLLOWUP_ROUNDS}）被拒：{followup.reason}"))
@@ -465,7 +470,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                     "诊断结论：" + json.dumps(diagnosis, ensure_ascii=False, default=str)
                     + "\n可用动作（白名单 + params 契约）：" + _render_actions(allowed, action_params))))
             except ops_state.BudgetExhausted:
-                raise   # 同上：钱闸拒绝穿透
+                raise   # 同 analyze 节点：预算耗尽异常原样上抛
             except Exception as exc:
                 raise RuntimeError(f"planner 调用失败：{type(exc).__name__}") from exc
             draft = _parse_plan_draft(raw)

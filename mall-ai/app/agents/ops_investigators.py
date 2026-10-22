@@ -1,15 +1,17 @@
 # -*- coding: utf-8 -*-
-"""五域调查 Agent 运行时（卡 M5 · ops_investigators；05 §1 硬口径①③ + §3 + §6）。
+"""五域调查 Agent 运行时：每个调查域一次独立的模型调用。
 
-本文件落地「独立职责/独立上下文/独立结构化输出」三条的一半（另一半是装配期分权，在 `ops_tools`）：
-- 每个域一枚**独立系统提示词**（`INVESTIGATOR_SYSTEM_PROMPTS`）；一次调查的上下文只含本域任务与工具结果；
-- **两相迷你循环**：第一相由模型给 `tool_requests`（只读工具）→ 代码按域白名单执行（**越权整条丢弃**，
-  连尝试都不尝试）→ 第二相回喂工具结果，产 `InvestigationResult`（Pydantic 校验）；
-- 终稿一律过**同域检查**与**证据闸**（存在 / 本 incident / 本域可见）——任一不过 ⇒ 该域 failed 信封
-  （单域失败其余域照跑是图上层的归并规则）。
+实现"独立职责、独立上下文、独立结构化输出"（另一半按域分权在 `ops_tools`）：
+- 每个域一枚独立的系统提示词（`INVESTIGATOR_SYSTEM_PROMPTS`）；一次调查的上下文只含本域任务与工具结果；
+- 两相迷你循环：第一相由模型给出 `tool_requests`（只读工具），代码按域白名单执行，
+  越权请求整条丢弃（连尝试都不尝试）；第二相回喂工具结果，产出 `InvestigationResult`（Pydantic 校验）；
+- 终稿必须通过同域检查与证据校验（证据要存在、属于本 incident、本域可见），任一不过该域返回
+  failed 信封；单域失败不影响其余域，归并规则在图上层。
 
-LLM 执行器 = 注入缝 `executor(messages) -> str`（与 `LlmStream.stream_text` 同形：真实接线 = 收流拼全文，M5d 做）。
-数据最小化（05 §9）：进模型话术只含 `PROMPT_INCIDENT_FIELDS` 白名单字段，⛔ 敏感/无关字段不出门。
+LLM 执行器是注入的 `executor(messages) -> str`，与 `LlmStream.stream_text` 同形：
+真实接线就是收流拼全文。
+数据最小化：进模型话术的 incident 字段只允许 `PROMPT_INCIDENT_FIELDS` 白名单里的，
+手机号、原始载荷等敏感或无关字段不进 prompt。
 """
 
 from __future__ import annotations
@@ -23,18 +25,18 @@ from pydantic import ValidationError
 from app import json_extract, ops_state
 from app.tools import ops_tools
 
-#: 调查域（五域字母；与 ops_rules / actions.yaml 同一套码）
+#: 调查域（五个字母域；与 ops_rules / actions.yaml 里的域码同一套）
 INVESTIGATOR_DOMAINS: tuple[str, ...] = ("A", "B", "C", "D", "E")
 
-#: 第一相工具请求的硬上限（超出丢弃；防"一相刷满工具账"）
+#: 第一相工具请求的硬上限，超出丢弃，防模型一次把工具清单刷满
 MAX_TOOL_REQUESTS = 6
 
-#: 允许进模型话术的 incident 字段（数据最小化白名单；⛔ 手机号/原始载荷等不出门）
+#: 允许进模型话术的 incident 字段（数据最小化白名单；手机号、原始载荷等字段不进 prompt）
 PROMPT_INCIDENT_FIELDS: tuple[str, ...] = (
     "incident_no", "type", "severity", "title", "order_sn", "order_id", "detected_at",
 )
 
-#: 输出契约（**公共一份**；5 个域各自独立上下文，但形状约束只有这一个来源 —— 改契约改这里）
+#: 输出契约（公共一份）：5 个域各自独立上下文，但输出形状约束只有这一个来源，改契约只改这里
 _OUTPUT_CONTRACT = (
     "\n输出契约（🔴 严格：只输出 JSON 本体，⛔ 不要 markdown 代码块、⛔ 不要任何解释文字）：\n"
     "① 第一相：{\"tool_requests\":[{\"tool\":\"<工具名>\",\"params\":{...}}]}\n"
@@ -76,11 +78,11 @@ DIGEST_MAX_ROWS = 20
 
 
 def _render_tool_catalog(tools: Mapping[str, Callable]) -> str:
-    """把本域工具清单连同**每个工具要求的参数名**渲染成话术（🔴 MO-M7m · 7f-E 甲）。
+    """把本域工具清单连同每个工具要求的参数名渲染进模型话术。
 
     工具名与参数名同列一行：`- <工具名>  params: a, b`。参数名取自 `ops_tools.tool_param_names`
-    （与校验器的精确键集同源）——此前只渲染工具名 ⇒ 模型不知道 `limit`/`apply_id` 等键，
-    发出的请求键集不齐被整条拒（真跑 6/6 全拒、诊断零证据）。
+    （与校验器的精确键集同源）——此前只渲染工具名，模型不知道要带 `limit`/`apply_id` 等键，
+    发出的请求因键集不齐被整条拒（真跑时 6 次调用全拒，诊断拿不到证据）。
     """
     lines = []
     for name in sorted(tools):
@@ -107,7 +109,7 @@ def _build_messages(domain: str, incident: Mapping[str, Any], task: ops_state.Ta
 
 
 def _try_final_result(raw: str) -> ops_state.InvestigationResult | None:
-    """逐个候选试完整校验（json_extract 口径）：第一个过 Pydantic 的即终稿；抠不出 ⇒ None。"""
+    """逐个候选试完整校验（`json_extract` 的取候选方式）：第一个过 Pydantic 的即终稿；抠不出返回 None。"""
     for candidate in json_extract.iter_candidates(raw or ""):
         try:
             payload = json.loads(candidate)
@@ -116,7 +118,7 @@ def _try_final_result(raw: str) -> ops_state.InvestigationResult | None:
         if not isinstance(payload, dict) or "tool_requests" in payload:
             continue
         try:
-            # (乙) 保守版归一（MO-Q7）：剥契约外的键（含 findings 元素那一层）；值/必需键问题照旧被拒
+            # 校验前先做保守归一：剥掉契约之外的键（含 findings 元素那一层）；值或必需键的问题照旧被拒
             payload = ops_state.strip_extra_keys(payload, ops_state.InvestigationResult,
                                                  list_fields={"findings": ops_state.Finding})
             return ops_state.InvestigationResult.model_validate(payload)
@@ -126,7 +128,7 @@ def _try_final_result(raw: str) -> ops_state.InvestigationResult | None:
 
 
 def _extract_tool_requests(raw: str) -> list[tuple[str, dict]]:
-    """抠第一相的 `tool_requests`：形状不合的条目整条丢弃（⛔ 不因一条坏请求毁整轮）。"""
+    """抠出第一相的 `tool_requests`：形状不合的条目整条丢弃，不因一条坏请求毁掉整轮。"""
     for candidate in json_extract.iter_candidates(raw or ""):
         try:
             payload = json.loads(candidate)
@@ -147,14 +149,14 @@ def _extract_tool_requests(raw: str) -> list[tuple[str, dict]]:
 
 
 def _resolve_index(index) -> Mapping[int, ops_state.EvidenceRef]:
-    """index 可为映射或可调用（图上直接传证据账的 `index()`——闸验证时现算，含本轮新证据）。"""
+    """index 可以是映射也可以是可调用（图上直接传证据账的 `index()`，校验时现算，含本轮新增的证据）。"""
     return index() if callable(index) else index
 
 
 def _digest_tool_result(envelope: Mapping[str, Any], name: str, params: dict, ms: int = 0) -> dict:
-    """回喂模型前的工具结果摘要（行数封顶 + 保留信封失败原因 + 证据 id 供 findings 引用）。
+    """工具结果回喂模型前的摘要：行数封顶、保留信封里的失败原因、带上证据 id 供 findings 引用。
 
-    `ms` = 本次工具调用的实测墙钟（🔴 MO-M5t：`/agents` 的 `tool.completed.digest/ms` 读侧装配要用）。
+    `ms` 是本次工具调用的实测耗时（毫秒），`/agents` 读侧装配 `tool.completed.digest/ms` 时要用。
     """
     data = envelope.get("data")
     truncated = bool(envelope.get("truncated"))
@@ -174,12 +176,12 @@ async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: op
     if domain not in INVESTIGATOR_DOMAINS:
         raise ValueError(f"未知调查域：{domain}（只有 A~E）")
     messages = _build_messages(domain, incident, task, tools)
-    tool_results: list[dict] = []   # 🔴 MO-M5t：失败信封也带它 ⇒ 图侧照发 tool.completed（工具真跑过）
+    tool_results: list[dict] = []   # 失败信封也带上它：工具确实执行过，图侧据此照发 tool.completed 事件
     try:
         first_raw = await executor(messages)
     except ops_state.BudgetExhausted:
-        raise   # 钱闸拒绝：⛔ 不当"单域失败"吞掉（终态由作业侧统一分派）
-    except Exception as exc:   # 模型超时/连不上 ⇒ 该域 failed（图上按缺失处理）
+        raise   # 预算拒绝属于策略性停止，不当作"单域失败"吞掉（终态由作业侧统一分派）
+    except Exception as exc:   # 模型超时/连不上：该域记 failed，图上层按缺失处理
         return {"ok": False, "domain": domain, "reason": f"executor-error:{type(exc).__name__}",
                 "tool_results": tool_results}
 
@@ -187,12 +189,12 @@ async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: op
     if final is None:
         requests = _extract_tool_requests(first_raw)
         for name, params in requests[:max_tool_requests]:
-            if name not in tools:   # 域白名单（装配期外的名字连尝试都不尝试——三条扩域纪律②）
+            if name not in tools:   # 不在本域白名单里的名字直接丢弃，连尝试都不尝试
                 continue
             started = time.perf_counter()
             try:
                 envelope = await tools[name](params)
-            except Exception as exc:   # 工具信封化承诺之外的兜底
+            except Exception as exc:   # 工具本应返回信封不抛异常，这里是兜底
                 envelope = {"ok": False, "tool": name, "reason": f"tool-error:{type(exc).__name__}"}
             tool_results.append(_digest_tool_result(
                 envelope, name, params, ms=int((time.perf_counter() - started) * 1000)))
@@ -205,7 +207,7 @@ async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: op
         try:
             final = _try_final_result(await executor(messages))
         except ops_state.BudgetExhausted:
-            raise   # 同上：钱闸拒绝必须穿透
+            raise   # 同上：预算拒绝必须向上传播，不能被当成模型失败
         except Exception as exc:
             return {"ok": False, "domain": domain, "reason": f"executor-error:{type(exc).__name__}",
                     "tool_results": tool_results}

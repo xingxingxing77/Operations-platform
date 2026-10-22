@@ -1,14 +1,14 @@
-"""批77-2 · 运营票的判据（(a2) 出票链的「票语义」那一半）。
+"""运营票测试：票的语义与路由层的身份边界。
 
-三条读数：
+保护的行为：
 
-1. **票语义**：运营身份 = `sub` 落在**保留负段**（`-adminId`，见 `app/security/auth.py`），判定只此一处；
-2. 🔴 **运营票只能走营销**：会员域意图（订单/政策/导购）在**路由层**被显式拒，且**零数据访问**
-   —— ⛔ 不许靠"拿负号去查会员查到空"来自然拒（运营会把「这不是给你看的」读成「确实没有」）；
-3. **阳性对照**：同一句话、同一张图，换回会员票仍然走原来的节点（证明第 2 条拒的是身份，不是这句话）。
+1. 运营身份 = 票的 `sub` 落在保留负段（`-adminId`，见 `app/security/auth.py`），判定只此一处；
+2. 运营票只能执行营销动作：会员域意图（订单/政策/导购）在路由层被显式拒绝，且零数据访问
+   —— 不能靠"拿负号去查会员、查到空"来自然拒绝，因为运营会把「这不是给你看的」误读成「确实没有」；
+3. 对照用例：同一句话、同一张图，换回会员票仍然走原来的节点（证明第 2 条拒的是身份，不是这句话）。
 
-⚠️ 运营票**带 `chat`** 是为了能进 `chat_stream`（会员票与运营票共用同一条流入口）；
-"能聊天"因此不等于"能查会员数据" —— 那条界线就是本文件第 2 条。
+运营票带 `chat` 作用域是为了能进入 `chat_stream`（会员票与运营票共用同一条流入口）；
+"能聊天"不等于"能查会员数据" —— 那条界线就是上面第 2 条。
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ def test_operator_id_is_the_reserved_negative_range() -> None:
 
 
 async def test_operator_ticket_reaches_marketing_through_the_real_stream(build_app) -> None:
-    """运营票（负号段）走真 `/chat/stream`：营销建议照常出卡片 —— 这就是 (a2) 的全部目的。"""
+    """运营票（负号身份）走真实 `/chat/stream`：营销建议照常产出卡片。"""
     from tests.conftest import open_stream
 
     app = build_app(scope=("chat", "ai:operations"), member_id=-7, pieces=(OK_AMOUNT,))
@@ -51,7 +51,7 @@ async def test_operator_ticket_is_refused_on_member_intents_without_touching_cha
 
 
 async def test_member_ticket_still_reaches_member_intents() -> None:
-    """阳性对照：同一句话、同一张图，会员票照旧走 `order`（上面那条拒的是身份，不是这句话）。"""
+    """对照用例：同一句话、同一张图，会员票照旧走 `order` 节点（上面拒的是身份，不是这句话）。"""
     java = StubJava([ORDER_NEW, ORDER_OLD])
     graph = build_graph(java, StubSearch())
 

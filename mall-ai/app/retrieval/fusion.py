@@ -1,12 +1,13 @@
-"""客户端 RRF 融合（A2.1）。
+"""客户端实现的 RRF 融合：BM25 与 kNN 各自召回，再在本地合并排序。
 
-🔴 为什么在客户端：本仓云机那枚 ES 8.12.0 **没有服务端 retriever**（批71 探针⑤ 现证：
-`retriever.rrf` 与只含 `standard` 的 `retriever` 两种形状同报 `Unknown key for a START_OBJECT in [retriever]`，
-同索引普通 `query` 回 200 作阳性对照）。⇒ BM25 与 kNN 各发一次独立请求，融合在这里做。
+为什么在客户端做：本项目使用的 ES 8.12.0 没有服务端 retriever——
+`retriever.rrf` 与只含 `standard` 的 `retriever` 两种请求形状都报
+`Unknown key for a START_OBJECT in [retriever]`（同一索引发普通 `query` 返回 200，
+证明不是索引或连接问题）。所以 BM25 与 kNN 各发一次独立请求，融合在这里做。
 
 分数公式是标准 RRF：`score(d) = Σ_lists 1 / (k + rank)`，rank 从 1 起。
-🔴 同分时按 `doc_id` 升序裁定 —— 判据 §6.5 ⑤-2「同 query 连打两次 top-20 逐位相同」靠的就是这一条，
-不写死 tie-break 的话两次结果可能因 dict 顺序或分数并列而换序。
+同分时按 `doc_id` 升序裁定：不固定 tie-break 的话，同一查询连打两次，
+结果可能因 dict 顺序或分数并列而换序；固定之后两次结果逐位一致。
 """
 
 from __future__ import annotations

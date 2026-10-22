@@ -1,13 +1,15 @@
-"""批208 · 检索质量评估器：标注 query 集 → recall@k / MRR 读数（含「融合 vs 单通道」对比）。
+"""检索质量评估器：读取标注好的查询集，计算 recall@k / MRR，并对比融合结果与单通道结果。
 
-两种案子（同一份 cases 文件里混排，按条自选）：
-- **离线案**（带 `lists`：`{"bm25": [...], "knn": [...]}` 合成排序列表）——只证「融合+指标」的数学，
-  ⛔ 不代表真 ES 质量；
-- **活体案**（只有 `query`/`corpus`）——走真 `HybridSearch`（要 ES + embedding 在线；ES 停 ⇒ 该条
-  记 skip）。标注集本身是**人工活**：每条要人写 `relevant`（哪些 productId 算命中）。
+两类用例（同一份 cases 文件里混排，按字段自动区分）：
+- **离线用例**（带 `lists` 字段：`{"bm25": [...], "knn": [...]}` 的合成排序列表）：
+  只验证 RRF 融合与指标计算的数学正确性，不代表真实 ES 的检索质量；
+- **活体用例**（只有 `query`/`corpus` 字段）：走真实 `HybridSearch`，需要 ES 与 embedding 服务在线；
+  ES 不可用时该条记 skip。标注集需要人工维护：每条要人写 `relevant`（哪些 productId 算命中）。
 
-退出码：0 = 至少评估了一条；3 = 环境/配置不可用**零条**跑成（⛔ 不许假装绿）；2 = 文件/参数错。
-🔴 控制台 GBK ⇒ `main()` 第一行 `reconfigure(errors="replace")`（批204 现证的同款缺陷）。
+退出码：0 = 至少评估了一条；2 = 文件/参数错误；3 = 环境或配置不可用导致零条完成
+（一条都没评时不得返回 0）。
+另外：Windows 控制台默认 GBK，`main()` 开头先 `reconfigure(errors="replace")`，
+避免打印不可编码字符导致退出码失真。
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ RC_OK, RC_BAD_INPUT, RC_ENV_DOWN = 0, 2, 3
 
 
 def _fused_ids_offline(lists: dict[str, list[str]], k: int, rrf_k: int) -> list[str]:
-    """离线案：各通道合成列表 → RRF 融合取前 k。"""
+    """离线用例：把各通道的合成列表做 RRF 融合，取前 k 个文档 id。"""
     merged = rrf_merge(list(lists.values()), k=rrf_k, top_n=k)
     return [doc_id for doc_id, _ in merged]
 
@@ -37,7 +39,7 @@ def _fused_ids_live(result: dict) -> list[str]:
 
 
 async def evaluate_live_case(search: object, case: dict, *, k: int, rrf_k: int = DEFAULT_RRF_K) -> dict:
-    """活体案：真检索一次 → 融合读数 + 两路单通道读数（同案对比，一次检索三种口径）。"""
+    """活体用例：真实检索一次，同一次检索分别产出融合结果与 BM25/kNN 两个单通道结果的指标读数，便于对比。"""
     try:
         result = await search.search(case["query"], case.get("corpus", "product"))  # type: ignore[attr-defined]
     except SearchUnavailable as e:

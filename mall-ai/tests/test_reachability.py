@@ -1,13 +1,13 @@
-"""可达性判据：治「写好了没人调」这一类病。
+"""可达性检查：防止"代码写好了却没人接线"这一类腐化。
 
-出处：2026-09-29 侧车 in-situ 轮现证 —— 批70 的自签票验签四件在主干上是死代码，
-而当时 97 条判据**全绿**（假客户端只测被调到的函数，永远不会问"有人调它吗"）。
-⇒ 这条判据不测行为，只测一件事：**从 `app.main` 出发，走 import 图能不能到每一个模块**。
+背景：曾有几枚票据校验模块并入主干后没有任何生产代码导入它们，而当时全部测试照常通过——
+只直接调用函数的用例永远不会问"生产里有人用它吗"。所以本文件不测行为，只测一件事：
+从 `app.main` 出发，沿 import 图能否到达 app/ 下的每一个模块。
 
-🔴 白名单不是免罪金牌：它要求 `不可达集合 == 白名单键集合` **双向相等** ——
-  - 多出一个没登记的死模块 ⇒ 红（新债当场露）；
-  - 白名单里的模块被接上线了却没清账 ⇒ 也红（账不能烂在那儿）。
-每个键都写清归属批，等于把"这批欠接线"这件事变成机器可读的台账。
+白名单不是免罪金牌：它要求"不可达模块集合"与"白名单键集合"双向严格相等——
+- 多出一枚未登记的死模块即失败，新欠账当场暴露；
+- 白名单里的模块已接上线却没删条目也失败，账不许烂在那里。
+每个键都写清归属与原因，把"欠接线"变成机器可读的声明。
 """
 
 from __future__ import annotations
@@ -19,55 +19,48 @@ APP_DIR = Path(__file__).resolve().parent.parent / 'app'
 
 # 未接线的模块 → (归属, 一句话原因)。删条目 = 该模块已接上或已删除，必须同步。
 DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
-# 🔴 2026-10-03 批132（乙）清账记录：`app.security.redact` **已接线** ⇒ 从表里删除。
-#    路径 = `app.main` → `app.langfuse_report` → `security.redact.redact()`，用在 trace metadata 出门前
-#    （判据⑥ 钉的就是这一格：表内凭据键不许顺着 trace 流出去）。
-#    ⚠️ **只清了"可达"这一头，另一头仍欠**：那条债的原句是「日志打码——现在 main.py 直接 LOGGER」，
-#    即**请求日志侧**至今没走 redact（`docs/security-review.md` 末段「把账号名与手机号纳入
-#    @SensitiveField 那套」那笔账还在）。本表是 import 图的二值判定，表达不了"接了一半"⇒
-#    删条目 ≠ 那格交付，别把它当"日志脱敏做完了"读。
-# 🔴 2026-09-30 清账记录（批73 A3）：`app.state` 与 `app.checkpoint` **已接线** ⇒ 从表里删除。
-#    `app.state` 经 `app/agents/cs.py` 的 `MallState` 接进主干；`app.checkpoint` 由 `main.lifespan`
+# 已接线记录（2026-10-03）：`app.security.redact` 已接进主干 ⇒ 条目从表里删除。
+#    路径 = `app.main` → `app.langfuse_report` → `security.redact.redact()`，在 trace metadata
+#    发出前打码，防止表内凭据键顺着 trace 流出去。
+#    注意只完成了"可达"这一半：请求日志侧至今没走 redact，账号名与手机号的 @SensitiveField
+#    脱敏仍未落地。本表是 import 图上的二值判定，表达不了"接了一半"，删条目不等于日志脱敏做完了。
+# 已接线记录（2026-09-30）：`app.state` 与 `app.checkpoint` 已接进主干 ⇒ 条目从表里删除。
+#    `app.state` 经 `app/agents/cs.py` 的 `MallState` 接入主干；`app.checkpoint` 由 `main.lifespan`
 #    用 `open_checkpoint()` 装配、再把 saver 交给 `build_graph(checkpointer=...)`。
-#    ⚠️ 删的时候这条判据**当场红过一次**（"已接线却没清账"那一头，报的正是这两枚）—— 与批71 那次同形，
-#    机制有效：接上了不清账一样红。
-# 🔴 2026-09-29 19:1x 清账记录：批71 第四段把 `app.retrieval.*` 五枚（normalize/fusion/cache/embedding/es_hybrid）
-#    经 `service.py` + `/retrieval/search` 接进主干 ⇒ 这五条债已从表里删除。
-#    删之前这条判据**当场红过一次**（"接上了没清账也红"那一头），正是它证明机制有效。
-# 🔴 2026-10-16 MO-M7c 清账记录（MallOps 线）：`app.db_ops` / `app.ops_rules` / `app.ops_events`
-#    三枚**已接线** ⇒ 从表里删除。路径 = `app.main` →（MO-M7c 新增的一行 `include_router(ops_router)`）
-#    `app.routes_ops`：主干 import `app.ops_events`（词表自证）；事件源真件懒 import `app.db_ops`
-#    ⇒ 再带出 `app.ops_rules`（`db_ops` 顶部 `from app import ops_rules`）。
-#    ⚠️ 本条判据**当场红过一次**（"已接线却没清账"那一头，报的正是这三枚）—— 与批71/批73 同形，机制有效。
-#    上一轮登记（2026-10-15 MO-M3/M5）的原文已随清账删除。
-# 🔴 2026-10-15 MO-M5a 登记（MallOps 线）：`app.ops_state` 是诊断图的状态与输出契约层，现只被
-#    `tests/test_ops_diagnosis.py` 引用；诊断图在 M5 后续子批装配、M7 经 routes_ops 接线 ⇒ 登记为"欠接线"。
-#    删除条件 = M7 接线之后（接线即删；接线没删/删早都会红，两头都有提醒）。
+# 已接线记录（2026-09-29）：`app.retrieval.*` 五枚模块（normalize/fusion/cache/embedding/es_hybrid）
+#    经 `service.py` 与 `/retrieval/search` 接进主干 ⇒ 对应欠账条目已从表里删除。
+# 已接线记录（2026-10-16，MallOps 线）：`app.db_ops` / `app.ops_rules` / `app.ops_events`
+#    三枚已接进主干 ⇒ 条目从表里删除。路径 = `app.main` →（新增的一行 `include_router(ops_router)`）
+#    `app.routes_ops`：路由模块 import `app.ops_events`；事件源真件懒 import `app.db_ops`，
+#    再由 `db_ops` 顶部的 `from app import ops_rules` 带出 `app.ops_rules`。
+# 登记（2026-10-15，MallOps 线）：`app.ops_state` 是诊断图的状态与输出契约层，目前只被
+#    `tests/test_ops_diagnosis.py` 引用；诊断图的装配与 HTTP 接线排在后续阶段 ⇒ 登记为"欠接线"。
+#    删除条件 = 接线完成之后（接上没删、或提前删除，这条检查都会失败）。
     'app.ops_state': ('批MO-M5', '诊断图状态与输出契约层：M5 后续子批装配、M7 routes_ops 接线后删'),
-# 🔴 2026-10-15 MO-M5b 登记（MallOps 线）：工具层（同上欠接线；真接线在 M5c 图装配与 M5d 作业）。
+# 登记（2026-10-15，MallOps 线）：诊断只读工具层（按域分权），同样欠接线；接线随图装配与作业完成。
     'app.tools.ops_tools': ('批MO-M5', '诊断只读工具层（按域分权）：M5c 图装配接线后删'),
-# 🔴 2026-10-15 MO-M5c1 登记（MallOps 线）：五域调查员运行时——M5c2 图装配会引用它，但图模块自身
-#    也只被 jobs/ 引用 ⇒ 到 M7 routes_ops 接线前整条链仍不在 app.main 的 import 图里 ⇒ 删除条件 = M7。
+# 登记（2026-10-15，MallOps 线）：五域调查员运行时——图装配会引用它，但图模块自身目前也只被
+#    jobs/ 引用，因此在 routes_ops 接线之前，整条链都不在 app.main 的 import 图里。删除条件 = 接线完成。
     'app.agents.ops_investigators': ('批MO-M5', '五域调查 Agent 运行时：M5c2 装配、M7 routes_ops 接线后删'),
-# 🔴 2026-10-15 MO-M5c2 登记（MallOps 线）：诊断图装配（同上欠接线；真接线在 M5d 作业与 M7 routes_ops）。
+# 登记（2026-10-15，MallOps 线）：诊断图装配（load→coordinate→Send→analyze→plan_draft），
+#    同上欠接线；随作业装配与 routes_ops 接线一起进入 import 图。
     'app.agents.ops_diagnosis': ('批MO-M5', '诊断图装配（load→coordinate→Send→analyze→plan_draft）：M5d 装配、M7 接线后删'),
-# 🔴 2026-10-18 MO-M8-D3d 登记（MallOps 线 · M8 实验三）：**实验三专用**「单图工作流臂」
-#    （口径 (甲)：确定性采集 + 单次分析）。🔴 与上面五条的**性质不同**：它不是"欠接线"，
-#    而是**刻意不接线** —— 该臂只服务 PREREG §2 的拓扑对照实验，⛔ 不许接进 `app.main`
-#    （接了就等于把实验臂变成产品第二条诊断路径）。删除条件 = 实验三结案后该臂不再需要（删文件即删本键）。
+# 登记（2026-10-18，MallOps 线）：实验专用的「单图工作流臂」（确定性采集 + 单次分析）。
+#    与上面几条性质不同：它不是"欠接线"，而是刻意不接线——该臂只服务离线的诊断拓扑对照实验，
+#    不许导入 `app.main`，否则实验臂会变成产品的第二条诊断路径。
+#    删除条件 = 实验结案后该臂不再需要（删文件即删本键）。
     'app.agents.ops_single_graph': ('批MO-M8-D3d', '实验三专用单图臂（口径甲）：刻意不接线，结案后随文件删'),
-# 🔴 2026-10-19 MO-M12wf-7 清账记录（MallOps 线 · M12 工作流 HTTP 三口）：四枚**已接线** ⇒ 从表里删除。
-#    路径 = `app.main` → `app.routes_ops`（MO-M7c 那一行 include_router 不变）→ 本批新增的工作流三口：
-#    路由的场面校验 `from app import ops_workflow`（§场景门）⇒ 带出 `app.ops_workflow`；
-#    门 `_DbWorkflowGateway` 的 create/tick `from app import ops_workflow_store` / `ops_workflow_runner`
-#    （DSN/口令 fail-loud，读写走 ops_reader/ops_writer，与 G-88~G-97 对齐）。
-#    🟠 第四枚 `app.ops_actions` 是**连带翻面**（不是本批直接 import）：runner 顶部
-#    `from app import db_ops, ops_actions`（读注册表契约）⇒ 它随 runner 一起进图 ——
-#    其原登记条件「M5e/M7 接入 app 图后删」就此满足，⛔ 不能因为"不是本批直接接的"就把它留在表里
-#    （留着 = 「已接线却没清账」那一头红，机制当场验过）。
-#    ⚠️ 删之前这条判据**当场红过一次**（报的正是这四枚）⇒ 与批71/批73/MO-M12wf-6 同形，机制有效。
-#    ⚠️ 只清了"可达"这一头：工作流三口的**判据**（tests/test_ops_workflow_routes.py，21 格）与
-#    契约面（docs/api/ops-api.yaml 三 path）是本批另落的，⛔ 别把本表当"交付清单"读。
+# 已接线记录（2026-10-19，MallOps 线 · 工作流 HTTP 三个接口）：四枚模块已接进主干 ⇒ 条目从表里删除。
+#    路径 = `app.main` → `app.routes_ops` → 新增的三个工作流接口：
+#    路由的场景校验 `from app import ops_workflow` 带出 `app.ops_workflow`；
+#    场景门 `_DbWorkflowGateway` 的 create/tick 分别 import `app.ops_workflow_store` 与
+#    `app.ops_workflow_runner`（DSN/口令缺失即报错不静默，读写走 ops_reader/ops_writer）。
+#    第四枚 `app.ops_actions` 是连带接入（不是路由直接 import）：runner 顶部
+#    `from app import db_ops, ops_actions` 读注册表契约，它随 runner 一起进图，
+#    其原有的欠接线登记条件就此满足——不能因为"不是本处直接接的"就把它留在表里
+#    （留着会触发"已接线却没删条目"那一头的失败）。
+#    注意只清了"可达"这一头：工作流接口的测试（tests/test_ops_workflow_routes.py）与
+#    契约定义（docs/api/ops-api.yaml 的三个 path）是另行交付的，别把本表当"交付清单"读。
 }
 
 
@@ -112,7 +105,7 @@ def _debt(mods: dict[str, set[str]]) -> set[str]:
 
 
 def test_positive_control_the_walker_actually_resolves_edges():
-    """扫描器若恒回"全不可达"，后面那条相等断言会被白名单掩盖成假绿 ⇒ 先证明它能看见边。"""
+    """先证明扫描器真的能解析出边：若它恒回"全不可达"，白名单会把随后的相等断言掩盖成假通过。"""
     mods = _module_graph()
     reach = _reachable(mods)
     for must in ('app.main', 'app.ticket', 'app.security.ai_ticket', 'app.llm', 'app.config', 'app.frames'):
@@ -127,15 +120,16 @@ def test_unreachable_modules_are_exactly_the_registered_debt():
 
 
 def test_every_debt_entry_names_an_owner_batch():
-    """白名单不许写"以后再说"——每条必须指到归属批，否则等于没登记。"""
+    """白名单不许写"以后再说"：每条必须给出归属（断言要求以"批"开头的归属串）和至少一句话的原因，
+    否则等于没登记。"""
     for module, (owner, reason) in DEBT_ALLOWLIST.items():
         assert owner.startswith('批'), (module, owner)
         assert len(reason) >= 8, (module, reason)
 
 
 def test_checkpoint_and_state_stay_off_the_import_path_of_the_ticket_flow():
-    """反向对照（防"顺手全局 import"把死代码变成活代码来糊这条判据）：
-    票校验那条链上不该牵进 LangGraph 状态/快照。"""
+    """反向约束（防止有人"顺手全局 import"把死代码变成可达、绕过这条检查）：
+    票据校验那条链上不该牵进 LangGraph 状态/快照模块。"""
     mods = _module_graph()
     for module in ('app.ticket', 'app.security.ai_ticket', 'app.security.auth'):
         assert not ({'app.state', 'app.checkpoint'} & mods[module]), module

@@ -1,28 +1,31 @@
 # -*- coding: utf-8 -*-
-"""MallOps 网关在 mall-ai 侧的入口（卡 M7 · routes_ops；04 §C0 触发 + §C1 SSE + M12wf 三口）。
+"""mall-ai 侧的运维（MallOps）HTTP 入口，路由由 main.py 通过 include_router 挂载。
 
-白名单两件之一（另一件 = `main.py` 追加 `include_router` 一行）。三组事：
+提供三组接口：
 
-- `POST /ops/diagnose`（04 §D）：服务间触发口。内网令牌 **fail-closed**，比较形制照既有
-  internal 口（复用 `main._internal_token_matches`）。P2 允许降级——mall-admin 不直调、由 CLI
-  `jobs/ops_diagnose.py --run-id N` 拉起（04 §C0）；本端点因此**只受理 + 派发**，派发挂点
-  `app.state.ops_diagnose_dispatch` 可注入（真件由部署面装配，⛔ 本模块不 import `jobs`）。
-- `GET /ops/diagnosis/{runId}/events`（04 §C1）：SSE 实时事件流。票据校验走既有
-  `resolve_ticket`（04 §A3/§6「复用 AI ticket 形制」）；一次性/60s/二次连接拒绝的判据归前端
-  `ops-sse.spec.ts`（卡 M7 步骤 4），本侧只做有效性校验。事件从 `ops_diagnosis_event`
-  （03 §3.8）读发；`Last-Event-ID` = seq，断线/进程重启从事件表重放（游标早于最小 seq
-  ⇒ 从 0 重放、靠 seq 去重）。
-- **M12 跨域工作流三口**（MO-M12wf-7；03 §3.11/§3.12 两表 + 状态机/落库层/编排循环已全绿）：
-  `POST /ops/workflows`（建 run，202 + `Location`）/ `GET /ops/workflows`（列 run，只读）/
-  `GET /ops/workflows/{id}`（详情 run + steps，只读）/ `POST /ops/workflows/{id}/tick`（推进
-  一步，复用 `ops_workflow_runner.tick`）。运营会话 = 一次性票（mall-ai 侧唯一的登录态，
-  Java 侧叫 Sa-Token 会话）⇒ **actor 只从会话取，⛔ 请求体自报身份一律忽略**；未登录 ⇒ 401。
+- `POST /ops/diagnose`：服务间触发诊断。要求内网令牌，缺失或错误一律 401
+  （校验复用 `main._internal_token_matches`，与其他 internal 接口形制相同）。
+  本端点只负责受理与派发：部署面可在 `app.state.ops_diagnose_dispatch` 注入派发函数
+  （可同步可异步）；未注入时仅返回 202 受理，诊断改由 CLI
+  `jobs/ops_diagnose.py --run-id N` 拉起。本模块不 import `jobs`。
+- `GET /ops/diagnosis/{runId}/events`：SSE 实时事件流。访问凭据是一次性票
+  （走 `resolve_ticket`，与 AI 对话票同一套）；票的一次性、60 秒有效期等规则由前端
+  约束，本侧只校验票是否有效。事件从 `ops_diagnosis_event` 表读出后逐帧下发；
+  `Last-Event-ID` 头的值就是游标 seq，断线或进程重启后从事件表重放
+  （游标缺失、非法或早于最小 seq 时从 0 全量重放，靠 seq 去重）。
+- 工作流四口：`POST /ops/workflows`（建 run，202 + `Location`）、
+  `GET /ops/workflows`（列 run，只读）、`GET /ops/workflows/{id}`（详情 run + steps，只读）、
+  `POST /ops/workflows/{id}/tick`（推进一步，转调 `ops_workflow_runner.tick`）。
+  运营身份有两个可信来源：内网令牌（mall-admin 代理转发）或一次性票（`X-AI-Ticket`）；
+  actor 只从这两处取，请求体自报的身份一律忽略，未登录返回 401。
 
-🔴 事件**先落库再推流**（v1.5/v1.6 单写者口径）：SSE 端点是"读库重放"，⛔ 不订阅进程内缓冲
-（写事件的是 CLI 作业进程，与本服务不是一个进程）。
-🔴 帧带 `id:{seq}`：浏览器据 SSE 规范自动在重连时回传 `Last-Event-ID`。
-🔴 工作流三口⛔ 不新增任何执行语义：tick 只是 `runner.tick` 的 HTTP 包装——仍**一步一计划**、
-仍**每步各自审批**、仍**从不调网关执行口**（执行由人按既有流程触发）。
+关键约束：
+
+- 事件先写入数据库、再由本端点读库重放推流。写事件的是 CLI 作业进程，与本服务不是
+  同一个进程，因此 SSE 端点不订阅任何进程内缓冲。
+- 每帧带 `id: {seq}`，浏览器按 SSE 规范在重连时自动回传 `Last-Event-ID`。
+- tick 只是 `runner.tick` 的 HTTP 包装，不新增任何执行语义：仍是一步一个计划、
+  每一步各自审批，从不调用网关的执行接口（实际执行由人按既有流程触发）。
 """
 
 from __future__ import annotations
@@ -45,31 +48,34 @@ LOGGER = logging.getLogger("mall-ai.routes_ops")
 
 router = APIRouter()
 
-#: 收到即关流的终态事件类型（照 04 §C1 词表：诊断定稿 / run 失败 / run 取消）
+#: 收到即关闭推流的终态事件类型：诊断定稿 / run 失败 / run 取消。
 TERMINAL_EVENTS: frozenset[str] = frozenset({"diagnosis_completed", "run_failed", "run_cancelled"})
 
-#: 读事件的列与过滤：逐字取 03 §3.8；`event_class = 1` 只发**普通诊断事件**
-#: （`event_class=2` 是预算账务事件，不在 §C1 词表里、⛔ 不进 SSE）。`payload` 已是脱敏后 JSON。
+#: 读事件的 SQL：`event_class = 1` 只取普通诊断事件；
+#: `event_class = 2` 是预算账务事件，不在 SSE 事件清单里，不下发。
+#: `payload` 列存的已是脱敏后的 JSON。
 _EVENT_SQL = ("SELECT run_id, seq, event_type, agent_id, task_id, payload"
               " FROM ops_diagnosis_event WHERE run_id = %s AND seq > %s AND event_class = 1"
               " ORDER BY seq ASC")
 
-#: SSE 轮询缺省（`ops_sse_poll_interval` / `ops_sse_max_polls` 可注入覆盖，判据据此不起真定时器）
+#: SSE 轮询的缺省间隔与次数上限；可由 `app.state.ops_sse_poll_interval` /
+#: `ops_sse_max_polls` 覆盖（测试据此注入极小值，不依赖真实定时器）。
 _DEFAULT_POLL_INTERVAL = 1.0
-_DEFAULT_MAX_POLLS = 600   # ≈10 分钟上限（对齐诊断租约 600s）；到顶如实关流，⛔ 不无限挂
+_DEFAULT_MAX_POLLS = 600   # 约 10 分钟上限（与诊断租约 600 秒对齐）；到顶后如实关流，不无限挂起连接
 
 
 class DiagnoseBody(BaseModel):
-    """`POST /ops/diagnose` 请求体（04 §D：`{"run_id":123}`）。"""
+    """`POST /ops/diagnose` 的请求体，形如 `{"run_id": 123}`。"""
 
     model_config = ConfigDict(extra="ignore")
     run_id: int
 
 
 def _internal_token_ok(request: Request) -> bool:
-    """内网凭据 fail-closed 校验——**复用** `main._internal_token_matches`（懒 import 避循环）。
+    """校验内网令牌，fail-closed：期望值为空或请求缺头一律不通过。
 
-    形制与既有四个 internal 口逐字一致（`hmac.compare_digest` + 空 expected/缺头一律不匹配）。
+    实现复用 `main._internal_token_matches`（懒 import 避免循环依赖），
+    与既有 internal 接口逐字一致（`hmac.compare_digest` 比较）。
     """
     from app.main import _internal_token_matches
     return _internal_token_matches(request.headers.get("X-Mall-Internal-Token"),
@@ -77,6 +83,7 @@ def _internal_token_ok(request: Request) -> bool:
 
 
 def _unauthorized(trace_id: str) -> JSONResponse:
+    """内部令牌校验失败时的 401 响应（业务码复用票据失效的码位）。"""
     from app.main import TICKET_EXPIRED_CODE
     return JSONResponse(
         status_code=401,
@@ -87,7 +94,7 @@ def _unauthorized(trace_id: str) -> JSONResponse:
 
 @router.post("/ops/diagnose", response_model=None)
 async def ops_diagnose(request: Request, body: DiagnoseBody) -> JSONResponse:
-    """服务间触发：受理 run 的诊断（04 §C0/§D）。令牌 fail-closed，⛔ 缺/错一律 401。"""
+    """服务间触发口：受理指定 run 的诊断。内网令牌 fail-closed，缺失或错误一律 401。"""
     trace_id = uuid4().hex
     if not _internal_token_ok(request):
         LOGGER.warning("trace_id=%s /ops/diagnose 内部令牌被拒", trace_id)
@@ -95,7 +102,7 @@ async def ops_diagnose(request: Request, body: DiagnoseBody) -> JSONResponse:
 
     dispatch = getattr(request.app.state, "ops_diagnose_dispatch", None)
     if dispatch is None:
-        # P2 降级：mall-admin 不直调，诊断由 CLI `jobs/ops_diagnose.py --run-id N` 拉起（04 §C0）
+        # 未注入派发函数：只返回受理，诊断由 CLI `jobs/ops_diagnose.py --run-id N` 另行拉起
         LOGGER.info("trace_id=%s run_id=%s 受理（P2 降级：派发由 CLI 承担）", trace_id, body.run_id)
         return JSONResponse(status_code=202, headers={"X-Trace-Id": trace_id},
                             content={"code": 200, "message": "accepted",
@@ -112,7 +119,10 @@ async def ops_diagnose(request: Request, body: DiagnoseBody) -> JSONResponse:
 
 
 def _default_event_source(request: Request) -> Callable[[int, int], list[dict]]:
-    """真件：`ops_reader` 读 `ops_diagnosis_event`（03 §3.8）。DB 参数/口令缺位 fail-loud（`DbError`）。"""
+    """默认事件源：用只读账号按 seq 升序读 `ops_diagnosis_event` 表。
+
+    数据库连接参数或口令缺失时直接抛 `DbError`（fail-loud），不静默降级。
+    """
     from app import db_ops
 
     settings = request.app.state.settings
@@ -133,12 +143,13 @@ def _default_event_source(request: Request) -> Callable[[int, int], list[dict]]:
 
 
 def _event_source(request: Request) -> Callable[[int, int], list[dict]]:
-    """事件源：注入的假件（判据）优先；缺省走真件（ops_reader 读库）。"""
+    """选择事件源：`app.state.ops_events_source` 有注入时优先使用（测试替身），否则走默认实现。"""
     source = getattr(request.app.state, "ops_events_source", None)
     return source if source is not None else _default_event_source(request)
 
 
 def _decode_payload(row: dict) -> dict[str, Any]:
+    """把事件行的 payload（bytes/str/dict 均可能出现）统一解码成 dict；无法解析时按空 dict 处理。"""
     payload = row.get("payload")
     if isinstance(payload, (bytes, bytearray)):
         payload = payload.decode("utf-8")
@@ -148,7 +159,7 @@ def _decode_payload(row: dict) -> dict[str, Any]:
 
 
 def _frame(row: dict, now_iso: str) -> str:
-    """一行 DB 事件 ⇒ 一帧 SSE（`id:{seq}` + `event:{type}` + `data:{json}` + 空行）。"""
+    """把一行数据库事件转成一帧 SSE 文本：`id:{seq}` + `event:{type}` + `data:{json}` + 空行。"""
     data = _decode_payload(row)
     data.setdefault("runId", int(row["run_id"]))
     data["seq"] = int(row["seq"])
@@ -156,12 +167,12 @@ def _frame(row: dict, now_iso: str) -> str:
         data["agentId"] = row["agent_id"]
     if row.get("task_id") and "taskId" not in data:
         data["taskId"] = row["task_id"]
-    # 🔴 ts 不在库里（`ops_event_append` 按 v1.5 单写者口径落库时去掉了 seq/ts）⇒ 重放帧的 ts
-    #    只能标"读到这一刻"；04 §C1 要求每条事件带 ts，宁可用读数时刻也不省这一格。
+    # 库里不存 ts（写入事件时去掉了），重放帧的时间只能标成"读到这一刻"；
+    # 每条事件都必须带 ts，宁可标注为读取时刻也不能省略这一格。
     data.setdefault("ts", now_iso)
     event_type = str(row["event_type"])
     if event_type not in EVENT_TYPES:
-        # ⛔ 词表外的类型如实照发（丢帧会掩盖写者的越界）+ 留一行警示；04 §C1 词表是冻结清单。
+        # 事件类型清单之外的类型如实照发（丢帧会掩盖写入方的越界写入），并留一行警示。
         LOGGER.warning("诊断事件类型不在 §C1 词表：%s（run_id=%s seq=%s）",
                        event_type, row.get("run_id"), row.get("seq"))
     body = json.dumps(data, ensure_ascii=False, default=str)
@@ -170,7 +181,7 @@ def _frame(row: dict, now_iso: str) -> str:
 
 @router.get("/ops/diagnosis/{run_id}/events", response_model=None)
 async def ops_diagnosis_events(request: Request, run_id: int):
-    """SSE 实时流（04 §C1）：票据校验 + 读事件表重放 + `Last-Event-ID` 续传。"""
+    """SSE 实时事件流：校验票据后从事件表按 seq 重放，支持 `Last-Event-ID` 续传。"""
     from app.main import _reject_ticket, _request_id, _stream_headers
 
     trace_id = uuid4().hex
@@ -182,11 +193,12 @@ async def ops_diagnosis_events(request: Request, run_id: int):
         await resolve_ticket(settings.ticket_secret, state.http, settings.portal_base_url,
                              settings.internal_token, ticket)
     except TicketRejected as exc:
-        # 401 在本通道只有一个含义「票要重换」（同 /chat/stream 的 _reject_ticket）
+        # 本通道的 401 只有一个含义：票需要重新获取（与 /chat/stream 的处理一致）
         return _reject_ticket(exc.reason, trace_id)
     except PortalUnreachable as exc:
-        # 票通道断属服务侧不可用：本通道没有可降级的内容（SSE 要先把票验过才能读），
-        # ⛔ 不伪装成 401「票过期」；返回 503 让前端稍后重试。
+        # 校验票据要回调 portal 服务，它不可用属服务端故障：本通道必须先验票才能读库，
+        # 没有可降级的内容。不伪装成 401「票过期」（那会让前端无限重换票），
+        # 返回 503 让前端稍后重试。
         LOGGER.warning("trace_id=%s 诊断流：票通道不可用（%s）⇒ 503", trace_id, type(exc).__name__)
         return JSONResponse(status_code=503, headers={"X-Trace-Id": trace_id},
                             content={"code": 50300, "message": "票通道不可用，请稍后重试", "data": None})
@@ -194,7 +206,7 @@ async def ops_diagnosis_events(request: Request, run_id: int):
     try:
         since = int(request.headers.get("Last-Event-ID") or 0)
     except ValueError:
-        since = 0   # 坏游标 ⇒ 从 0 重放（靠 seq 去重），⛔ 不因一个头把流打死
+        since = 0   # 游标非法时退回 0 全量重放（靠 seq 去重），不因一个请求头中断整个流
 
     source = _event_source(request)
     interval = float(getattr(state, "ops_sse_poll_interval", _DEFAULT_POLL_INTERVAL))
@@ -216,7 +228,7 @@ async def ops_diagnosis_events(request: Request, run_id: int):
                     if row.get("event_type") in TERMINAL_EVENTS:
                         return
             else:
-                yield ": keep-alive\n\n"   # SSE 注释帧保活（不触发前端事件）
+                yield ": keep-alive\n\n"   # SSE 注释帧，仅用于保活，不触发前端事件
             polls += 1
             if interval > 0:
                 await asyncio.sleep(interval)
@@ -225,32 +237,34 @@ async def ops_diagnosis_events(request: Request, run_id: int):
 
 
 # ---------------------------------------------------------------------------
-# M12 跨域工作流三口（MO-M12wf-7；M12wf 线闭环）
+# 跨域工作流四口
 #
-# 纸面：Plan1/03 §3.11/§3.12（两表 + 状态机 + 恢复三件套）+ M12 纸面稿 §2 铁律。
-# 逻辑层已全绿（状态机 wf-3 / 落库层 wf-4 / 编排循环 wf-5 / CLI wf-6）⇒ 本段只是 HTTP 接线：
-#   POST   /ops/workflows          建 run（202 + Location）
-#   GET    /ops/workflows          列 run（只读）
-#   GET    /ops/workflows/{id}     详情 run + steps（只读）
-#   POST   /ops/workflows/{id}/tick 推进一步（复用 runner.tick）
-# 🔴 三条口径（承 M12 纸面稿 §2，⛔ 本层不许破）：
-#   ① actor 只从会话取（一次性票 = mall-ai 侧登录态），请求体自报身份一律忽略；
-#   ② tick ⛔ 不新增执行语义——不调网关执行口、不跳审批、一步一计划；
-#   ③ 未启用动作 fail-closed（ACTION_DISABLED ⇒ 该步停住等人，⛔ 编排层代起计划）。
+# 数据面是 ops_workflow_run / ops_workflow_step 两张表；状态机、落库层、
+# 编排循环已在 ops_workflow / ops_workflow_store / ops_workflow_runner 实现完毕，
+# 本段只做 HTTP 接线：
+#   POST   /ops/workflows            建 run（202 + Location）
+#   GET    /ops/workflows            列 run（只读）
+#   GET    /ops/workflows/{id}       详情 run + steps（只读）
+#   POST   /ops/workflows/{id}/tick  推进一步（转调 runner.tick）
+# 三条约束（HTTP 层不得破坏）：
+#   ① actor 只从会话取（内网令牌或一次性票），请求体自报身份一律忽略；
+#   ② tick 不新增执行语义——不调网关执行接口、不跳过审批、一步一个计划；
+#   ③ 未启用的动作 fail-closed（ACTION_DISABLED 时该步停住等人处理，
+#      编排层不代为发起计划）。
 # ---------------------------------------------------------------------------
 
-#: 工作流面自有码位（与主链 40101/40000/42901 及 SSE 的 50300 不撞号）
+#: 工作流接口自有的业务码（与主链接口的 40101/40000/42901 及 SSE 的 50300 互不冲突）
 WORKFLOW_BAD_REQUEST_CODE = 40001       # 场景未登记 / step_params 形状错
 WORKFLOW_NOT_FOUND_CODE = 40400         # incident 不存在 / run 不存在
-WORKFLOW_CONFLICT_CODE = 40900          # 同一 incident 已有活动 run（03 §3.11 查询兜）
-WORKFLOW_DB_UNAVAILABLE_CODE = 50301    # DB 连不上 / 凭据缺位（⛔ 消息不带 DSN 与口令）
+WORKFLOW_CONFLICT_CODE = 40900          # 同一 incident 已有进行中的 run
+WORKFLOW_DB_UNAVAILABLE_CODE = 50301    # 数据库连不上 / 连接凭据缺失（响应消息不带 DSN 与口令）
 
-#: 唯一在册场景的缺省值（真源 = `ops_workflow.SCENARIO_STEPS`，⛔ 此处不自造第二份）
+#: 目前唯一登记场景的缺省值；步骤清单的权威来源是 `ops_workflow.SCENARIO_STEPS`，此处不另建一份
 DEFAULT_WORKFLOW_SCENARIO = "cancel_paid_partially_shipped_order"
 
 
 class WorkflowNotFound(Exception):
-    """工作流口的 404 源：incident 不存在 / run 不存在。"""
+    """工作流接口 404 的来源：incident 不存在或 run 不存在。"""
 
     def __init__(self, what: str):
         super().__init__(what)
@@ -258,25 +272,29 @@ class WorkflowNotFound(Exception):
 
 
 class WorkflowConflict(Exception):
-    """工作流口的 409 源：同一 incident 已有活动 run（03 §3.11：查询兜，不建部分唯一索引）。"""
+    """工作流接口 409 的来源：同一 incident 已有进行中的 run。
+
+    唯一性靠建 run 前查询兜底保证，数据库层没有对应的唯一索引。
+    """
 
 
 class WorkflowDbUnavailable(Exception):
-    """工作流口的 503 源：DB 面失败（连接参数缺位 / 连不上 / pymysql 全线）。"""
+    """工作流接口 503 的来源：数据库连接参数缺失、连不上或 pymysql 报错。"""
 
 
 def _db_failure_types() -> tuple[type[BaseException], ...]:
-    """DB 面失败类型（生产与判据同形）：配置缺位 + pymysql 全线（含 1045/1049/1143 等）。"""
+    """归类为"数据库不可用"（503）的异常类型：配置缺失（DbError）+ pymysql 全部错误。"""
     import pymysql.err
     from app import db_ops
     return (db_ops.DbError, pymysql.err.MySQLError)
 
 
 def _parse_step_params_json(raw: dict[str, Any] | None) -> dict[int, dict[str, Any]]:
-    """JSON 版 `步号:键=值`：`{"1": {"apply_id": 321}}` ⇒ `{1: {"apply_id": 321}}`。
+    """把 JSON 形态的 `步号: {参数名: 值}` 转成 `{int: dict}`，如 `{"1": {"apply_id": 321}}`。
 
-    形状律与 CLI 的 `_parse_step_params`（jobs/ops_workflow.py）同族：键必须正整数步号、
-    值必须非空对象；⛔ 不猜类型、不补缺省。形状错 ⇒ `ValueError`（路由译 400，⛔ 不当 500）。
+    规则与 CLI 的 `_parse_step_params`（jobs/ops_workflow.py）一致：键必须是正整数步号，
+    值必须是非空对象；不做类型猜测、不补默认值。形状错误抛 `ValueError`，
+    由路由层翻译成 400，不会当成 500。
     """
     out: dict[int, dict[str, Any]] = {}
     for key, value in (raw or {}).items():
@@ -289,19 +307,21 @@ def _parse_step_params_json(raw: dict[str, Any] | None) -> dict[int, dict[str, A
 
 
 class _DbWorkflowGateway:
-    """工作流 HTTP 口 ↔ 落库层的接缝（判据注入假件即整体换掉本类）。
+    """工作流 HTTP 口与数据库之间的接缝；测试可向 `app.state.ops_workflow_gateway`
+    注入替身，整体替换本类。
 
-    形制照 SSE 事件源（`_default_event_source`）：DSN 走 `db_ops.DbConfig.from_env`
-    （口令 fail-loud），读走 ops_reader、写走 ops_writer —— 与 G-88~G-97 的账号分工逐字对齐。
-    ⛔ 本类不 import `jobs`：CLI 是过程入口、HTTP 是运营入口，两条都⛔不调网关执行口。
-    🔴 读投影是 **HTTP 面自有列集**（⛔ 不是编排视图——那是 `store.load` 的 RunView/StepView，
-    给 next_move 用的）；运营面要看得见 outcome/error/时间，列清单照 03 §3.11/§3.12。
+    连接配置走 `db_ops.DbConfig.from_env`（口令缺失时 fail-loud）；读用 ops_reader
+    账号、写用 ops_writer 账号，与运维面既有的读写账号分工一致。本类不 import `jobs`：
+    CLI 与 HTTP 是两个独立入口，两者都不调用网关的执行接口。
+
+    下面的查询列是本接口自有的展示投影（不是编排层用的 RunView/StepView 视图，
+    那是 `store.load` 供 next_move 使用的）；运营侧需要看到结果码、错误和时间。
     """
 
-    #: run 读投影（03 §3.11；恢复三件套 recovery_owner/lease/fence 是扫描器机械，⛔ 不进运营面）
+    #: run 的读投影列；recovery_owner/lease/fence 等恢复字段供恢复扫描器使用，不对外暴露
     _RUN_COLUMNS = ("id", "run_no", "incident_id", "order_id", "scenario", "status",
                     "current_step", "total_steps", "outcome_code", "create_time", "finished_at")
-    #: step 读投影（03 §3.12；幂等键回显 ⇒ 重放/对账可溯源）
+    #: step 的读投影列；回显幂等键，便于重放与对账时溯源
     _STEP_COLUMNS = ("step_no", "action_id", "status", "plan_id", "execution_id",
                      "idempotency_key", "outcome_code", "error_code", "error_msg",
                      "verify_result", "started_at", "finished_at")
@@ -311,14 +331,14 @@ class _DbWorkflowGateway:
 
     @staticmethod
     def _jsonable(row: dict) -> dict:
-        """投影行 ⇒ JSON 安全：DATETIME ⇒ ISO 串。
+        """把投影行转成 JSON 安全形态：DATETIME 转成 ISO 字符串。
 
-        🔴 必须做：`JSONResponse` 不带 `default=str`（starlette 原样），datetime 裸奔会 500
-        （SSE 那边是手写 `json.dumps(default=str)` 才没暴露这个问题）。
+        必须做这一步：`JSONResponse` 序列化裸 datetime 会直接 500
+        （SSE 帧走的是手写 `json.dumps(default=str)`，才没暴露这个问题）。
         """
         return {k: (v.isoformat() if isinstance(v, dt.datetime) else v) for k, v in row.items()}
 
-    # -- 建：incident 存在门 + 活动 run 唯一门（03 §3.11）+ store.create_run ---------------
+    # -- 创建：先校验 incident 存在、再无进行中的 run，然后 store.create_run ----------------
     def create(self, *, incident_id: int, order_id: int, scenario: str) -> tuple[int, str]:
         from app import db_ops, ops_workflow as wf, ops_workflow_store as store
         try:
@@ -328,8 +348,8 @@ class _DbWorkflowGateway:
                     cur.execute("SELECT id FROM ops_incident WHERE id = %s", (incident_id,))
                     if cur.fetchone() is None:
                         raise WorkflowNotFound(f"incident {incident_id} 不存在")
-                    # 03 §3.11：⛔ 一 incident 同时只许一个活动 run —— 编排层在读时判、查询兜
-                    # （ops_reader 对两表都有 SELECT：G-01 / G-88）
+                    # 同一 incident 同时只允许一个进行中的 run：建 run 前查询兜底
+                    # （读账号对这两张表都有 SELECT 权限）
                     cur.execute("SELECT id FROM ops_workflow_run"
                                 " WHERE incident_id = %s AND status IN (%s, %s) ORDER BY id LIMIT 1",
                                 (incident_id, wf.RUN_RUNNING, wf.RUN_STEP_VERIFYING))
@@ -349,7 +369,7 @@ class _DbWorkflowGateway:
         except _db_failure_types() as exc:
             raise WorkflowDbUnavailable(f"{type(exc).__name__}") from exc
 
-    # -- 读：列 run / 详情（run + steps）---------------------------------------------------
+    # -- 查询：列出 run / run 详情（run + steps）-------------------------------------------
     def list_runs(self) -> list[dict]:
         from app import db_ops
         try:
@@ -386,7 +406,7 @@ class _DbWorkflowGateway:
             raise WorkflowDbUnavailable(f"{type(exc).__name__}") from exc
         return self._jsonable(dict(row)), steps
 
-    # -- 推进一步：复用 runner.tick（⛔ 不新增任何执行语义）---------------------------------
+    # -- 推进一步：转调 runner.tick（不新增执行语义）----------------------------------------
     def tick(self, run_id: int, step_params: dict[int, dict[str, Any]]):
         from app import db_ops, ops_workflow_runner as runner, ops_workflow_store as store
         try:
@@ -396,8 +416,8 @@ class _DbWorkflowGateway:
             finally:
                 conn.close()
         except store.StoreError as exc:
-            # store 的"行不存在"是本口唯一的 404 源；其余 StoreError（列白名单等）是服务侧缺陷
-            # ⇒ 原样上抛（500），⛔ 不捂成 404
+            # store 的"行不存在"是本接口唯一的 404 来源；其余 StoreError
+            # （如列白名单不合法）属服务端缺陷，原样上抛为 500，不伪装成 404
             if str(exc).startswith("run 不存在"):
                 raise WorkflowNotFound(str(exc)) from exc
             raise
@@ -406,7 +426,9 @@ class _DbWorkflowGateway:
 
 
 def _workflow_gateway(request: Request):
-    """工作流门：注入的假件（判据）优先；缺省装配真件（DSN 走 `MALL_OPS_*`，口令 fail-loud）。"""
+    """取工作流接缝对象：`app.state.ops_workflow_gateway` 有注入时优先使用（测试替身），
+    否则按数据库连接配置装配默认实现（口令缺失时 fail-loud）。
+    """
     gate = getattr(request.app.state, "ops_workflow_gateway", None)
     if gate is not None:
         return gate
@@ -418,21 +440,28 @@ def _workflow_gateway(request: Request):
 
 
 async def _resolve_workflow_session(request: Request, trace_id: str):
-    """运营会话解析（**双轨**）：① 服务轨 = 内网令牌（mall-admin 工作流代理口转发，MO-M12wf-9）；
-    ② 人工轨 = 一次性票（`X-AI-Ticket`；mall-ai 侧唯一的直接登录态）。
+    """解析工作流接口的调用方身份，凭据有两种（二选一）：
 
-    返回 `(grant, None)`；被拒/通道断返回 `(None, JSONResponse)`。
-    🔴 actor 两轨都有可信来源：服务轨取 `X-Mall-Actor` 头（**仅在内网令牌有效时采信**，
-    ⛔ 无令牌时该头不读——伪造请求体/头的"自报身份"一律无效）；人工轨取票的 `sessionId`。
-    ⚠️ 形状注记：鉴权在处理器内（与 `/ops/diagnose` 同形）⇒ 匿名 + **合法体** ⇒ 401；
-       匿名 + 畸形体 ⇒ 422（pydantic 先跑）。本面是内网口，端点存在性非秘密，按此形制。
+    ① 内网令牌 `X-Mall-Internal-Token`：mall-admin 的工作流代理接口转发时携带；
+    ② 一次性票 `X-AI-Ticket`：mall-ai 侧唯一的直接登录态。
+
+    成功返回 `(grant, None)`；凭据被拒返回 `(None, 401 响应)`；
+    票校验通道不可用返回 `(None, 503 响应)`。
+
+    两种来源都能给出可信的 actor：令牌轨取 `X-Mall-Actor` 头，且仅在内网令牌校验通过
+    时才采信（令牌缺失时该头根本不读，请求方伪造头或请求体的自报身份一律无效）；
+    票轨取票的 sessionId。
+
+    注意：鉴权在处理器内部执行（与 `/ops/diagnose` 相同），所以未登录 + 合法请求体
+    返回 401，未登录 + 畸形请求体返回 422（Pydantic 校验先执行）。本组接口是内网
+    接口，端点的存在本身不算秘密，按此形态即可。
     """
     from app.main import _internal_token_matches, _reject_ticket
     from app.ticket import Grant, PortalUnreachable, TicketRejected, resolve_ticket
 
     got_token = request.headers.get("X-Mall-Internal-Token")
     if got_token:
-        # 服务轨：令牌在场 ⇒ 必须匹配（fail-closed，⛔ 令牌错了不许落回票通道绕行）
+        # 令牌轨：令牌存在就必须匹配（fail-closed），令牌错误不许退回票通道绕行
         if not _internal_token_matches(got_token, request.app.state.settings.internal_token):
             LOGGER.warning("trace_id=%s 工作流口：内网令牌不匹配 ⇒ 401", trace_id)
             return None, _reject_ticket("internal-token-mismatch", trace_id)
@@ -447,7 +476,7 @@ async def _resolve_workflow_session(request: Request, trace_id: str):
     except TicketRejected as exc:
         return None, _reject_ticket(exc.reason, trace_id)
     except PortalUnreachable as exc:
-        # 票通道断属服务侧不可用：⛔ 不伪装成 401「票过期」（那会让前端无限重换票）
+        # 票校验通道不可用属服务端故障：不伪装成 401「票过期」（那会让前端无限重换票）
         LOGGER.warning("trace_id=%s 工作流口：票通道不可用（%s）⇒ 503", trace_id, type(exc).__name__)
         return None, JSONResponse(status_code=503, headers={"X-Trace-Id": trace_id},
                                   content={"code": 50300, "message": "票通道不可用，请稍后重试",
@@ -456,24 +485,26 @@ async def _resolve_workflow_session(request: Request, trace_id: str):
 
 
 def _workflow_error(trace_id: str, status: int, code: int, message: str) -> JSONResponse:
-    """工作流口的错误信封：HTTP 状态码与 body code 同族（4xx/5xx 同值，承 WO-4 口径）。"""
+    """工作流接口的错误响应：HTTP 状态码与响应体 code 同族（如 404 对应 40400）。"""
     return JSONResponse(status_code=status,
                         content={"code": code, "message": message, "data": None},
                         headers={"X-Trace-Id": trace_id})
 
 
 def _db_unavailable(trace_id: str, exc: WorkflowDbUnavailable) -> JSONResponse:
+    """数据库不可用时统一的 503 响应（消息只带异常类型名，不含连接串与口令）。"""
     return _workflow_error(trace_id, 503, WORKFLOW_DB_UNAVAILABLE_CODE,
                            f"工作流库不可用（{exc}）")
 
 
 class WorkflowCreateBody(BaseModel):
-    """`POST /ops/workflows` 请求体。
+    """`POST /ops/workflows` 的请求体。
 
-    ⛔ `extra="ignore"` + 无任何身份字段：actor 只从会话取，请求体自报 `actor`/`created_by`
-    一律被丢弃（判据钉这一格）。
-    `step_params` 在本口**只做形状校验、不落库**（两表无参数列，⛔ 本批零 DDL）——
-    权威载体是 `POST /ops/workflows/{id}/tick` 的 body（一步开步时按注册表契约校验）。
+    不接收任何身份字段：`extra="ignore"` 保证请求体里自报的 actor/created_by 被直接
+    丢弃，操作者身份只从会话凭据解析。
+    `step_params` 在本接口只做形状校验、不落库（run/step 两张表没有参数列）；
+    参数的正式载体是 `POST /ops/workflows/{id}/tick` 的请求体，每步开始时
+    按动作注册表的契约校验。
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -492,7 +523,7 @@ class WorkflowTickBody(BaseModel):
 
 @router.post("/ops/workflows", response_model=None)
 async def ops_workflow_create(request: Request, body: WorkflowCreateBody) -> JSONResponse:
-    """建一个工作流 run（六步全 PENDING）⇒ 202 + `Location: /ops/workflows/{id}`。"""
+    """创建一个工作流 run（各步骤初始为 PENDING），返回 202 + `Location: /ops/workflows/{id}`。"""
     trace_id = uuid4().hex
     grant, rejected = await _resolve_workflow_session(request, trace_id)
     if rejected is not None:
@@ -529,7 +560,7 @@ async def ops_workflow_create(request: Request, body: WorkflowCreateBody) -> JSO
 
 @router.get("/ops/workflows", response_model=None)
 async def ops_workflow_list(request: Request) -> JSONResponse:
-    """列 run（只读；投影列见 `_DbWorkflowGateway._RUN_COLUMNS`，按 id 倒序）。"""
+    """列出所有 run（只读；返回列见 `_DbWorkflowGateway._RUN_COLUMNS`，按 id 倒序）。"""
     trace_id = uuid4().hex
     grant, rejected = await _resolve_workflow_session(request, trace_id)
     if rejected is not None:
@@ -545,7 +576,7 @@ async def ops_workflow_list(request: Request) -> JSONResponse:
 
 @router.get("/ops/workflows/{run_id}", response_model=None)
 async def ops_workflow_detail(request: Request, run_id: int) -> JSONResponse:
-    """详情：run 一行 + steps（按 step_no 升序；只读）。"""
+    """run 详情：run 一行 + 全部 steps（按 step_no 升序，只读）。"""
     trace_id = uuid4().hex
     grant, rejected = await _resolve_workflow_session(request, trace_id)
     if rejected is not None:
@@ -563,7 +594,7 @@ async def ops_workflow_detail(request: Request, run_id: int) -> JSONResponse:
 
 @router.post("/ops/workflows/{run_id}/tick", response_model=None)
 async def ops_workflow_tick(request: Request, run_id: int, body: WorkflowTickBody) -> JSONResponse:
-    """推进一步（复用 `runner.tick`；⛔ 不新增任何执行语义——仍不调网关执行口、不跳审批）。"""
+    """推进工作流一步：转调 `runner.tick`，不新增执行语义（不调网关执行接口、不跳过审批）。"""
     trace_id = uuid4().hex
     grant, rejected = await _resolve_workflow_session(request, trace_id)
     if rejected is not None:

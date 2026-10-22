@@ -1,14 +1,18 @@
 # -*- coding: utf-8 -*-
-"""M12 跨域工作流 —— **落库层**（MO-M12wf-4；表 = MO-M12wf，授权 = MO-M12wf-2）。
+"""跨域工作流的数据库读写层。
 
-只做 run/step 两表的读写，⛔ 不含编排决策（那是 `app.ops_workflow.next_move`）、⛔ 不建计划、⛔ 不调网关。
+只负责 `ops_workflow_run` / `ops_workflow_step` 两张表的读写，不做任何编排决策
+（那是 `app.ops_workflow.next_move` 的职责），不创建计划，也不调用网关。
 
-🔴 **列白名单是硬约束**：`ops_writer` 的授权只有那 14 列（run 7 / step 7，见 `upgrade-ops-user.sql` G-92/G-93）。
-本模块每次写都过 `_checked()` —— 传了白名单外的列当场 `ValueError`，**不会**等到 MySQL 回 1143 才发现
-（那条错误在 500 字的 error_msg 里很容易被读成"业务失败"）。加列必须**先改授权**再改这里，⛔ 反着来。
+列白名单是硬约束：数据库用户 `ops_writer` 只被授予这 14 列的 UPDATE 权限
+（run 表 7 列 / step 表 7 列，见 `upgrade-ops-user.sql`）。本模块每次写都经过
+`_checked()` 过滤：传入白名单之外的列会当场抛 StoreError，而不是等 MySQL 报 1143
+权限错误——那条错误夹在长 error_msg 里很容易被误读成业务失败。要给某列增加写权限，
+必须先扩数据库授权、再改这里的白名单，顺序不能反。
 
-🔴 恢复扫描口径（03 §3.11）：`status IN (1,2)`（RUNNING / STEP_VERIFYING）且租约空或已过期 ⇒
-`fence + 1` 条件领取；旧持有者的迟到更新因 fence 不匹配而 0 行（与 `ops_repair_execution` 同一套三件套）。
+恢复扫描：`status IN (1,2)`（RUNNING / STEP_VERIFYING）且租约为空或已过期的行，
+用带 `fence + 1` 的条件更新来领取；fence 变过之后，旧持有者的迟到更新只会命中 0 行
+（与 `ops_repair_execution` 使用同一套租约 + fence 机制）。
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ import pymysql
 
 from app import ops_workflow as wf
 
-#: 与 `ops_writer` 的列级 UPDATE 授权逐字一致（G-92 / G-93）
+#: run 表允许写的列，必须与 `ops_writer` 数据库用户的列级 UPDATE 授权保持一致
 WRITABLE_RUN_COLUMNS = frozenset({
     "status", "current_step", "outcome_code",
     "recovery_owner", "recovery_lease_until", "fence", "finished_at",
@@ -29,7 +33,7 @@ WRITABLE_RUN_COLUMNS = frozenset({
 WRITABLE_STEP_COLUMNS = frozenset({
     "status", "verify_result", "outcome_code", "error_code", "error_msg",
     "started_at", "finished_at",
-    # 🔴 MO-M12wf-4b：步行与计划/执行行互链的两个指针列（G-93 已扩；写作时一次定型）
+    # 步骤与修复计划/执行记录互链的两个指针列（数据库授权已包含这两列）
     "plan_id", "execution_id",
 })
 
@@ -37,7 +41,7 @@ _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
 class StoreError(Exception):
-    """落库层拒绝（列越界 / 行不存在 / 条件写 0 行）。"""
+    """存储层拒绝写入或读取：列不在授权白名单内、行不存在、条件更新命中 0 行。"""
 
 
 def _checked(fields: Mapping[str, Any], allowed: frozenset[str]) -> dict[str, Any]:
@@ -59,9 +63,10 @@ def _set_clause(fields: Mapping[str, Any]) -> tuple[str, list[Any]]:
 def create_run(conn: pymysql.connections.Connection, *, incident_id: int, order_id: int,
                scenario: str, steps: Sequence[wf.StepSpec] | None = None,
                run_no: str | None = None) -> tuple[int, str]:
-    """建一个 run + 它的全部步（`PENDING`）。返回 `(run_id, run_no)`。
+    """插入一个 run 及其全部步骤（初始状态 `PENDING`），返回 `(run_id, run_no)`。
 
-    steps 缺省取 `ops_workflow.steps_for(scenario)`（冻结清单）；显式传入只用于判据造形。
+    steps 缺省时取 `ops_workflow.steps_for(scenario)` 的场景固定步骤清单；
+    显式传入 steps 只用于测试中构造特定步骤形状。
     """
     spec = tuple(steps) if steps is not None else wf.steps_for(scenario)
     no = run_no or wf.new_run_no()
@@ -80,9 +85,9 @@ def create_run(conn: pymysql.connections.Connection, *, incident_id: int, order_
 
 
 def load(conn: pymysql.connections.Connection, run_id: int) -> tuple[wf.RunView, tuple[wf.StepView, ...]]:
-    """读回 run 与步（步按 step_no 升序）。run 不存在 ⇒ StoreError。
+    """读回 run 与其步骤（按 step_no 升序）；run 不存在时抛 StoreError。
 
-    调用方须传 **DictCursor** 连接（`cursorclass=pymysql.cursors.DictCursor`）。
+    连接必须是 DictCursor（`cursorclass=pymysql.cursors.DictCursor`），否则按列名取值会失败。
     """
     with conn.cursor() as cur:
         cur.execute("SELECT id, run_no, status, current_step, scenario, incident_id, order_id"
@@ -108,10 +113,10 @@ def load(conn: pymysql.connections.Connection, run_id: int) -> tuple[wf.RunView,
 
 def claim_for_recovery(conn: pymysql.connections.Connection, *, worker: str,
                        lease_seconds: int, run_id: int | None = None) -> int | None:
-    """领取一条可恢复的 run（`status IN (1,2)` 且租约空/过期）⇒ 返回 run_id；抢不到 ⇒ None。
+    """领取一条可恢复的 run（`status IN (1,2)` 且租约为空或已过期），成功返回 run_id，抢不到返回 None。
 
-    两步：先挑候选（`FOR UPDATE SKIP LOCKED` 让并发 worker 不互等），再条件写（带原 fence）——
-    0 行 = 被别的 worker 抢先，返回 None（⛔ 当失败）。
+    分两步：先挑候选行（`FOR UPDATE SKIP LOCKED`，并发 worker 之间互不等待），
+    再带原 fence 做条件更新——更新 0 行说明被别的 worker 抢先，返回 None，这是正常的竞争结果而不是失败。
     """
     pick_sql = (
         "SELECT id, fence FROM ops_workflow_run"
@@ -142,10 +147,11 @@ def claim_for_recovery(conn: pymysql.connections.Connection, *, worker: str,
 
 def advance_step(conn: pymysql.connections.Connection, *, run_id: int, step_no: int,
                  from_status: int, to_status: int, **fields: Any) -> bool:
-    """把某步从 `from_status` 条件改到 `to_status`；合法边由 `assert_step_transition` 先判。
+    """把某个步骤从 `from_status` 条件更新为 `to_status`；合法的状态迁移先由 `assert_step_transition` 校验。
 
-    返回 True = 改到（1 行）；False = 状态已被别人改走（0 行，⛔ 不算失败，交上层重读决策）。
-    列越界 / 非法边 ⇒ `StoreError` / `IllegalTransition`（都发生在发 SQL 之前）。
+    返回 True 表示更新成功（1 行）；返回 False 表示状态已被其他执行者改走（0 行）——
+    这不是失败，调用方应重读当前状态再决定下一步。
+    列不在白名单或状态边非法时抛 StoreError / IllegalTransition，都发生在发出 SQL 之前。
     """
     body = _checked(fields, WRITABLE_STEP_COLUMNS)
     wf.assert_step_transition(from_status, to_status)
@@ -161,7 +167,7 @@ def advance_step(conn: pymysql.connections.Connection, *, run_id: int, step_no: 
 
 def settle_run(conn: pymysql.connections.Connection, *, run_id: int, from_status: int,
                to_status: int, outcome_code: str | None = None) -> bool:
-    """收口 run（`DONE`/`BLOCKED`/`CANCELLED`）；非法边当场 raise。"""
+    """把 run 收敛到终态（`DONE`/`BLOCKED`/`CANCELLED`）；非法的状态迁移当场抛异常。"""
     wf.assert_run_transition(from_status, to_status)
     body = _checked({"status": to_status, "outcome_code": outcome_code,
                      "finished_at": dt.datetime.now()}, WRITABLE_RUN_COLUMNS)
@@ -174,9 +180,9 @@ def settle_run(conn: pymysql.connections.Connection, *, run_id: int, from_status
 
 
 def park_run(conn: pymysql.connections.Connection, *, run_id: int, from_status: int) -> None:
-    """把 run 放回 `RUNNING` 并**释放租约**（本轮推进结束后交回扫描面）。
+    """把 run 状态放回 `RUNNING` 并释放租约，交还给恢复扫描面。
 
-    ⛔ 不清 fence：fence 只在领取时递增，清掉等于让旧持有者的迟到更新重新变合法。
+    注意不清空 fence：fence 只在领取时递增，清掉它会让旧持有者的迟到更新重新变成合法写入。
     """
     if from_status == wf.RUN_STEP_VERIFYING:
         wf.assert_run_transition(from_status, wf.RUN_RUNNING)
