@@ -13,26 +13,26 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * 批332（翻 D27）：热搜去重的「客户端标识」从**只取对端地址**升级为「对端 ∈ 可信集时取 `X-Forwarded-For` 末跳」。
+ * 热搜去重用的"客户端标识"解析：默认取对端地址；对端在可信代理集内时，改取 {@code X-Forwarded-For} 的末跳。
  *
- * <p>D27 当年的证伪读数仍然成立（SCG 4.3.4 对客户端自带的 XFF 既不追加也不清洗 ⇒ 采信末跳 = 让攻击者自选去重桶），
- * 但它的**前置已被 D101 启用路径 b 兑现**：批329 起网关有 `ForwardedHeadersSanitizer`（丢弃客户端携带的 XFF、
- * 改写为**本跳看到的真实对端**，order=1 在内置 `XForwardedHeadersFilter` 之后 ⇒ 改写是最终值）。
- * 于是经网关到达本服务时：`peer` = 网关地址、`X-Forwarded-For` = 网关眼中的真实客户端（单一值）。
+ * <p>之所以只信可信代理：客户端可以自带伪造的 {@code X-Forwarded-For}，而 Spring Cloud Gateway
+ * 对客户端自带的 XFF 既不追加也不清洗，直接采信末跳等于让攻击者自选去重桶。
+ * 前提是网关侧已启用 {@code ForwardedHeadersSanitizer}：它丢弃客户端携带的 XFF、改写为本跳看到的
+ * 真实对端（order=1 排在内置 {@code XForwardedHeadersFilter} 之后，改写即最终值）。于是经网关
+ * 到达本服务时：对端地址 = 网关地址、{@code X-Forwarded-For} = 网关眼中的真实客户端（单一值）。
  *
- * <p>口径与 `mall-admin` 的 `AdminRequestOriginParser`（批325）**逐条同形**：
+ * <p>规则与 {@code mall-admin} 的 {@code AdminRequestOriginParser} 逐条同形：
  * <ul>
- *   <li>对端 ∈ `mall.security.trusted-proxies`（逗号分隔、精确匹配）⇒ 取 XFF **末跳**；</li>
- *   <li>对端 ∉ 可信集 / 无 XFF / 末跳不是 IP 字面量 ⇒ **忽略 XFF**、退回对端地址（伪造头进不了桶键）；</li>
- *   <li>缺省（键未配 / 空串）⇒ 可信集为空 ⇒ **恒取对端地址**，与翻面前逐字相同（未迁移部署零行为变化）。</li>
+ *   <li>对端 ∈ {@code mall.security.trusted-proxies}（逗号分隔、精确匹配）⇒ 取 XFF 末跳；</li>
+ *   <li>对端不在可信集 / 无 XFF / 末跳不是 IP 字面量 ⇒ 忽略 XFF、退回对端地址（伪造头进不了桶键）；</li>
+ *   <li>未配置可信集（键缺失或为空）⇒ 可信集为空 ⇒ 恒取对端地址，与未启用本规则时行为一致。</li>
  * </ul>
  *
- * <p>🔴 两处刻意不共享代码：`looksLikeIpLiteral` 与末跳解析在 admin 侧已有一份同形实现，
- * 提到 `mall-common` 会牵动全部下游工件（§5 的 install 纪律）却只省十几行 ⇒ 本份是**平行的第二份**，
- * 改口径要两处同改。
+ * <p>两处刻意不共享代码：{@code looksLikeIpLiteral} 与末跳解析在 admin 侧已有一份同形实现，
+ * 抽到 {@code mall-common} 会牵动全部下游模块却只省十几行，因此保留平行实现——两处规则需同步修改。
  *
- * <p>⚠️ 桶键基数：本类返回值直接拼进 Redis 键（`…:dedup:<ip>:<词>` 与 `…:dedup:quota:<ip>`，
- * 见 `SearchHotwordServiceImpl`）⇒ 落字校验的目的就是"别把任意字符串做成键"。
+ * <p>注意桶键基数：本类返回值直接拼进 Redis 键（{@code …:dedup:<ip>:<词>} 与 {@code …:dedup:quota:<ip>}，
+ * 见 {@code SearchHotwordServiceImpl}），因此落字校验的目的就是"别把任意字符串做成键"。
  */
 @Component
 public class SearchClientIpResolver {
@@ -51,10 +51,11 @@ public class SearchClientIpResolver {
                 .collect(Collectors.toUnmodifiableSet());
     }
 
+    /** 解析请求的客户端 IP，作为热搜去重的桶键来源。 */
     public String resolveClientIp(HttpServletRequest request) {
         String peer = request.getRemoteAddr();
-        // 🔴 批325 实测（C2）：`getHeader()` 只回**第一行**多值头 ⇒ 必须枚举全部 XFF 行再拼链。
-        //    净化器改写后通常只有一行，但直连/多层代理形态下会是多行，取首行等于把伪造头当末跳。
+        // getHeader() 对多值头只返回第一行，必须枚举全部 XFF 行再拼链：
+        // 净化器改写后通常只有一行，但直连/多层代理形态下会有多行，只取首行会把伪造头当成末跳。
         Enumeration<String> all = request.getHeaders("X-Forwarded-For");
         StringBuilder chain = new StringBuilder();
         while (all.hasMoreElements()) {
@@ -67,7 +68,7 @@ public class SearchClientIpResolver {
             }
         }
         String clientIp = resolve(peer, chain.length() == 0 ? null : chain.toString());
-        // 安全判定留痕（DEBUG）：搜索口不低频，故只在 DEBUG 记；⛔ 不打关键词以外的业务字段。
+        // 安全判定留痕：搜索接口调用频繁，故只在 DEBUG 级别记录，且不输出关键词以外的业务字段。
         LOGGER.debug("search-client-ip peer={} xff={} ⇒ {}", peer, chain, clientIp);
         return clientIp;
     }
@@ -75,7 +76,7 @@ public class SearchClientIpResolver {
     /** 包内可见：给单测直接喂 (peer, xff) 对，不必起 HTTP。 */
     String resolve(String peer, String xffHeader) {
         if (peer == null || !trustedProxies.contains(peer)) {
-            return peer;                       // 对端不可信 ⇒ XFF 一概不采信（D27 口径）
+            return peer;                       // 对端不可信，XFF 一概不采信
         }
         if (xffHeader == null || xffHeader.isBlank()) {
             return peer;
@@ -92,7 +93,7 @@ public class SearchClientIpResolver {
 
     /**
      * 落字校验：只收 IP 字面量字符集（IPv4/IPv6 文本形态），且不超长。
-     * ⛔ 不做完整解析——目的是"别把任意字符串做成 Redis 键"，不是做 IP 校验器；
+     * 刻意不做完整解析——目的是"别把任意字符串做成 Redis 键"，不是做 IP 校验器；
      * 真正的 IP 合法性由网关净化器写入的真实对端保证。
      */
     static boolean looksLikeIpLiteral(String s) {

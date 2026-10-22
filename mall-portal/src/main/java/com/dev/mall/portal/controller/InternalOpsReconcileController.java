@@ -22,7 +22,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * MallOps **受控修复执行**的 portal 侧入口（`Plan1/04` §B2，逐字照契约）。
+ * MallOps 受控修复执行的 portal 侧入口（内部接口，供服务间调用）；
+ * 每个端点对应运维动作注册表中的一个动作，请求/响应形状按契约实现。
  *
  * <pre>
  * POST /internal/ops/reconcile/order-payment
@@ -34,15 +35,15 @@ import java.util.Map;
  * → 409 { "code":"CONCURRENT_STATE_CHANGE", "failed":["ORDER_NOT_PENDING"] }
  * </pre>
  *
- * <p>🔴 受控那一半靠**既有**机制：路径在 {@code /internal/**} 下 ⇒ {@code InternalAuthInterceptor} 自动要
- * {@code X-Mall-Internal-Token}（⛔ 本类不自建第二套凭据校验）；整类 {@code @ConditionalOnProperty(mall.ops.enabled=true)}
- * ⇒ 门控关闭时路由不注册（404 语义）。
+ * <p>鉴权依赖既有机制：路径在 {@code /internal/**} 前缀下，由 {@code InternalAuthInterceptor} 统一校验
+ * {@code X-Mall-Internal-Token}，本类不自建第二套凭据校验；整类挂在 {@code @ConditionalOnProperty(mall.ops.enabled=true)}
+ * 上，开关关闭时路由不注册（表现为 404）。
  *
- * <p>⛔ 本类**不写业务逻辑**（卡禁做项）：请求体反序列化 → 交给 Service → 把结果/拒绝转成契约要求的响应形状；
- * 所有判定都在 {@code OpsReconcileServiceImpl} 的事务里做。
+ * <p>本类不写业务逻辑：请求体反序列化后交给 Service，再把结果或拒绝转成契约要求的响应形状；
+ * 所有判定都在 {@code OpsReconcileServiceImpl} 的事务里完成。
  *
- * <p>⚠️ 请求体里的 {@code order_id}/{@code plan_id}/{@code plan_version} 只作**入口身份线索** ——
- * 真正的执行依据取自授权过程返回的冻结命令字段（04 §B2 v1.9/v1.10）。
+ * <p>请求体里的 {@code order_id}/{@code plan_id}/{@code plan_version} 只作入口身份线索，
+ * 真正的执行参数以授权时确定的命令字段为准。
  */
 @Controller
 @Hidden
@@ -54,6 +55,7 @@ public class InternalOpsReconcileController {
     @Autowired
     private OpsReconcileService opsReconcileService;
 
+    /** 订单支付修复入口，请求/响应契约见类注释。 */
     @Operation(summary = "订单支付修复（受控执行，内部接口）")
     @RequestMapping(value = "/order-payment", method = RequestMethod.POST)
     @ResponseBody
@@ -87,6 +89,7 @@ public class InternalOpsReconcileController {
         }
     }
 
+    /** 按订单归还券，处理流程与 {@link #orderPayment} 相同。 */
     @Operation(summary = "按订单归还券（受控执行，内部接口；L1 动作 return_coupon_by_order）")
     @RequestMapping(value = "/return-coupon", method = RequestMethod.POST)
     @ResponseBody
@@ -115,23 +118,24 @@ public class InternalOpsReconcileController {
     }
 
     /**
-     * 库存锁定账修复（受控执行，内部接口；L2 动作 {@code reconcile_stock_lock_ledger}，MO-M11-6b / D104-1）。
+     * 库存锁定账修复（受控执行，内部接口；L2 动作 {@code reconcile_stock_lock_ledger}）。
      *
      * <pre>
      * POST /internal/ops/reconcile/stock-lock-ledger
-     * Headers: X-Mall-Internal-Token（/internal/** 前缀门，本类不自建第二套凭据）
+     * Headers: X-Mall-Internal-Token（/internal/** 前缀统一鉴权，本类不自建第二套凭据）
      * body { "sku_id":110 }
      * → 200 {code:200, data:{result:"RECONCILED|ALREADY_CONSISTENT", sku_id, lock_stock_before, inflight, updated_rows, outcome_code}}
      * → 409 {code:"EVIDENCE_ROW_PROTECTED|CONCURRENT_STATE_CHANGE|PRECONDITION_FAILED", …}
      * → 404 {code:"SKU_NOT_FOUND", …}
      * </pre>
      *
-     * <p>🔴 目标值 ⛔ 不由请求体给：体里只有 {@code sku_id}（注册表 {@code params_schema} 声明的就这一枚），
-     * 要写成多少由服务层按 Σ在途 重算。「运维指定一个数」在这个口上没有入口 —— 那正是 8.51 把写口卡住的原因。
+     * <p>目标值不由请求体给：体里只有 {@code sku_id}（注册表 {@code params_schema} 声明的唯一入参），
+     * 要写成多少由服务层按在途占用重算。运维指定一个数在这个接口上没有入口，写口因此被刻意收紧。
      *
-     * <p>🟠 偏离（记账，同 {@code timeoutCancelSweep} 那一族）：本动作目标是 **sku 行**不是订单 ⇒ ⛔ 不套
-     * 订单粒度的 {@code ops_lock_execution_auth}（该过程入参含 {@code p_order_id} 且逐项核对，批量/非订单粒度
-     * 目标套不上）。受控 = {@code /internal/**} 前缀门 + 整类 {@code mall.ops.enabled} 门控 + SQL 里的证据行硬拒。
+     * <p>与订单粒度动作的差别（同 {@code timeoutCancelSweep} 一族）：本动作目标是 sku 行不是订单，
+     * 因此不走订单粒度的 {@code ops_lock_execution_auth} 授权存储过程（该过程入参含 {@code p_order_id}
+     * 且逐项核对，批量/非订单粒度目标套不上）。安全约束 = {@code /internal/**} 前缀统一鉴权
+     * + 整类 {@code mall.ops.enabled} 开关 + SQL 里的证据行硬拒。
      */
     @Operation(summary = "库存锁定账修复（受控执行，内部接口；L2 动作 reconcile_stock_lock_ledger）")
     @RequestMapping(value = "/stock-lock-ledger", method = RequestMethod.POST)
@@ -162,7 +166,7 @@ public class InternalOpsReconcileController {
     }
 
     /**
-     * 逐单库存偏差**复算**（只读，内部接口；L2 动作 {@code reconcile_order_stock_delta} 的复算半，MO-D104-3b）。
+     * 逐单库存偏差复算（只读，内部接口；L2 动作 {@code reconcile_order_stock_delta} 的复算半）。
      *
      * <pre>
      * GET /internal/ops/reconcile/stock-delta?order_id=1024
@@ -174,10 +178,10 @@ public class InternalOpsReconcileController {
      * → 404 {code:"ORDER_NOT_FOUND"}
      * </pre>
      *
-     * <p>🔴 <b>这是读口，不是写口</b>：注册表里那枚动作的 {@code lock_rule} 要的是「带
-     * {@code stock>=n AND lock_stock>=n} 守卫的写口」，那半件本批⛔ 没建 ⇒ 动作照旧
-     * {@code status: needs_api} / {@code enabled: false}，⛔ 别拿这一格的绿去翻档。
-     * 它存在的理由是让「110/229 那类偏差是哪单带出来的」这件事<b>可复现</b>（流程件 3b 的判据原文）。
+     * <p><b>这是读接口，不是写接口</b>：注册表对该动作 {@code lock_rule} 的要求是带
+     * {@code stock>=n AND lock_stock>=n} 守卫的写接口，那半个动作尚未实现，因此动作在注册表中
+     * 保持 {@code status: needs_api} / {@code enabled: false}，本接口可用不改变这一状态。
+     * 它存在的意义是让「某类锁定偏差由哪个订单带入」可复现地排查。
      */
     @Operation(summary = "逐单库存偏差复算（只读，内部接口；L2 动作 reconcile_order_stock_delta 的复算半）")
     @RequestMapping(value = "/stock-delta", method = RequestMethod.GET)
@@ -219,12 +223,11 @@ public class InternalOpsReconcileController {
     }
 
     /**
-     * 逐单库存偏差**修复**（受控执行，内部接口；L2 动作 {@code reconcile_order_stock_delta} 的写半，
-     * MO-M11-6c / 工单 11-6，2026-10-19 用户授权）。
+     * 逐单库存偏差修复（受控执行，内部接口；L2 动作 {@code reconcile_order_stock_delta} 的写半）。
      *
      * <pre>
      * POST /internal/ops/reconcile/order-stock-delta
-     * Headers: X-Mall-Internal-Token（/internal/** 前缀门，本类不自建第二套凭据）
+     * Headers: X-Mall-Internal-Token（/internal/** 前缀统一鉴权，本类不自建第二套凭据）
      * body { "order_id":1024 }
      * → 200 {code:200, data:{result:"RECONCILED|ALREADY_CONSISTENT|NO_STOCK_ROWS", order_id, order_status,
      *                        order_delete_status, updated_rows, rows:[{sku_id, lock_stock_before, target,
@@ -233,9 +236,11 @@ public class InternalOpsReconcileController {
      * → 404 {code:"ORDER_NOT_FOUND"}
      * </pre>
      *
-     * <p>🔴 目标值 ⛔ 不由请求体给（体里只有 {@code order_id}）——写成多少由服务层在事务内按 Σ在途 现算
-     * （与 D104-1 写口/只读复算口逐字同源）。全单全有或全无：任一行 CAS 0 行 ⇒ 409 整单不回写。
-     * 🟠 范围定界（8.51）：只修锁定账方向；真实库存的「补扣减」形状 ⛔ 未含（业务规则面）。
+     * <p>目标值不由请求体给（体里只有 {@code order_id}）——写成多少由服务层在事务内按在途占用现算
+     * （与库存锁定账写口/只读复算口同一套算法）。整单全有或全无：任一行 CAS 更新影响 0 行 ⇒ 返回 409，
+     * 整单不回写。
+     *
+     * <p>范围边界：只修锁定账方向；真实库存的补扣减不在本动作范围内。
      */
     @Operation(summary = "逐单库存偏差修复（受控执行，内部接口；L2 动作 reconcile_order_stock_delta 的写半）")
     @RequestMapping(value = "/order-stock-delta", method = RequestMethod.POST)
@@ -277,7 +282,7 @@ public class InternalOpsReconcileController {
     }
 
     /**
-     * 收货状态修复（受控执行，内部接口；L2 动作 {@code reconcile_receive_status} 执行件，MO-A4）。
+     * 收货状态修复（受控执行，内部接口；L2 动作 {@code reconcile_receive_status} 执行件）。
      *
      * <pre>
      * POST /internal/ops/receive-status
@@ -289,7 +294,7 @@ public class InternalOpsReconcileController {
      * → 404 {code:"ORDER_NOT_FOUND"}
      * </pre>
      *
-     * <p>CAS 谓词与 M11 11-3 会员侧条件更新逐字同源；幂等 = 已是收货完成态零写入。
+     * <p>更新用 CAS 条件（与会员侧的条件更新同一套谓词）；幂等语义：订单已是收货完成态时零写入。
      */
     @Operation(summary = "收货状态修复（受控执行，内部接口；L2 动作 reconcile_receive_status 执行件）")
     @RequestMapping(value = "/receive-status", method = RequestMethod.POST)
@@ -320,11 +325,11 @@ public class InternalOpsReconcileController {
     }
 
     /**
-     * 券额度补发/回收（受控执行，内部接口；L2 动作 {@code reconcile_coupon_quota}，MO-D104-3c）。
+     * 券额度补发/回收（受控执行，内部接口；L2 动作 {@code reconcile_coupon_quota}）。
      *
      * <pre>
      * POST /internal/ops/reconcile/coupon-quota
-     * Headers: X-Mall-Internal-Token（/internal/** 前缀门，本类不自建第二套凭据）
+     * Headers: X-Mall-Internal-Token（/internal/** 前缀统一鉴权，本类不自建第二套凭据）
      * body { "coupon_id": 996001 }
      * → 200 {code:200, data:{result:"RECONCILED|ALREADY_CONSISTENT", coupon_id, count_before, receive_before,
      *                        history_rows, count_after, receive_after, quota_total_before, quota_total_after,
@@ -333,12 +338,12 @@ public class InternalOpsReconcileController {
      * → 404 {code:"COUPON_NOT_FOUND", …}
      * </pre>
      *
-     * <p>🔴 偏差<b>值</b>不由请求体给：体里只有 {@code coupon_id}（注册表 {@code params_schema} 声明的就这一枚），
-     * 补多少/收多少由服务层按 {@code sms_coupon_history} 的行数复算 ⇒ 「运维指定一个数」在这个口上没有入口
-     * （与 {@code stock-lock-ledger} 同一口径，D104-1）。
+     * <p>偏差值不由请求体给：体里只有 {@code coupon_id}（注册表 {@code params_schema} 声明的唯一入参），
+     * 补多少/收多少由服务层按 {@code sms_coupon_history} 的行数复算——运维指定一个数在这个接口上没有入口
+     * （与 {@code stock-lock-ledger} 同一约定）。
      *
-     * <p>⚪ 偏离（记账）：目标是券模板行不是订单 ⇒ ⛔ 不套订单粒度的 {@code ops_lock_execution_auth}，
-     * 与 {@code stock-lock-ledger}（D104-1）/ {@code run_timeout_cancel_sweep}（MO-M11card4）同形。
+     * <p>与订单粒度动作的差别：目标是券模板行不是订单，因此不走订单粒度的 {@code ops_lock_execution_auth}
+     * 授权存储过程，与 {@code stock-lock-ledger} / {@code run_timeout_cancel_sweep} 同形。
      */
     @Operation(summary = "券额度补发/回收（受控执行，内部接口；L2 动作 reconcile_coupon_quota）")
     @RequestMapping(value = "/coupon-quota", method = RequestMethod.POST)
@@ -373,22 +378,22 @@ public class InternalOpsReconcileController {
         }
     }
 
-    /** 体里的 {@code sku_id} 只认整数；缺失/非整数一律交回服务层按「缺参」拒（⛔ 两处两套错误码）。 */
+    /** 体里的 {@code sku_id} 只认整数；缺失或非整数一律交回服务层按缺参拒绝（错误码只在服务层定义，避免两处各出一套）。 */
     private static Long readSkuId(Map<String, Object> body) {
         return readLong(body, "sku_id");
     }
 
-    /** 体里的 {@code order_id} 只认整数（与 {@link #readSkuId} 同一套口径）。 */
+    /** 体里的 {@code order_id} 只认整数（与 {@link #readSkuId} 同一约定）。 */
     private static Long readOrderId(Map<String, Object> body) {
         return readLong(body, "order_id");
     }
 
     /**
-     * 退款结果对账（受控执行，内部接口；L2 动作 {@code reconcile_refund_status}，MO-WRAP-W4 方案甲）。
+     * 退款结果对账（受控执行，内部接口；L2 动作 {@code reconcile_refund_status}）。
      *
      * <pre>
      * POST /internal/ops/reconcile/refund-status
-     * Headers: X-Mall-Internal-Token（/internal/** 前缀门）
+     * Headers: X-Mall-Internal-Token（/internal/** 前缀统一鉴权）
      * body { "apply_id": 996001 }
      * → 200 {code:200, data:{result:"RECONCILED|REFUND_FAILED_CONFIRMED|ALREADY_CONSISTENT|UNKNOWN",
      *                        apply_id, refund_status_before, refund_status_after, channel_answer, channel, updated_rows, outcome_code}}
@@ -396,9 +401,9 @@ public class InternalOpsReconcileController {
      * → 404 {code:"REFUND_APPLY_NOT_FOUND", …}
      * </pre>
      *
-     * <p>🔴 权威读数 = 通道查询（{@code RefundChannel#queryRefunded}，按幂等号），⛔ 拿申请单原状当答案；
-     * {@code UNKNOWN}（通道说不清）是合法终态 ⇒ 保持 refund_status=0 原状，⛔ 不猜。
-     * dev/IT 走 {@code mall.refund.channel=local} 本地桩 ⇒ 读数一律标「通道未验」。
+     * <p>权威结果以支付通道查询为准（{@code RefundChannel#queryRefunded}，按幂等号查询），不能拿申请单
+     * 原状当答案；{@code UNKNOWN}（通道说不清）是合法终态，此时保持 refund_status=0 原状，不做猜测。
+     * 开发/测试环境走 {@code mall.refund.channel=local} 本地桩，此时结果未经真实支付通道验证。
      */
     @Operation(summary = "退款结果对账（受控执行，内部接口；L2 动作 reconcile_refund_status）")
     @RequestMapping(value = "/refund-status", method = RequestMethod.POST)

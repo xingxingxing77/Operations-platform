@@ -13,7 +13,7 @@ import org.springframework.util.CollectionUtils;
 import java.util.List;
 
 /**
- * 用户地址管理Service实现类
+ * 用户收货地址管理 Service 实现。所有读写都限定在当前登录会员自己的地址行上。
  */
 @Service
 public class UmsMemberReceiveAddressServiceImpl implements UmsMemberReceiveAddressService {
@@ -25,8 +25,8 @@ public class UmsMemberReceiveAddressServiceImpl implements UmsMemberReceiveAddre
     public int add(UmsMemberReceiveAddress address) {
         UmsMember currentMember = memberService.getCurrentMember();
         address.setMemberId(currentMember.getId());
-        // 批223：补齐批30 P2 登记的缺口 —— update 会清旧默认而 add 不会 ⇒ 库里可攒出多行 default_status=1；
-        // 现网多默认 0 个会员（修前量的），但路径可达 ⇒ 与 update 同语义：新默认落库前先清旧的。
+        // update 设新默认前会清旧默认而 add 原本不会，库里可能攒出多行 default_status=1 的记录；
+        // 与 update 保持同语义：新默认落库前先清掉旧的。
         if (Integer.valueOf(1).equals(address.getDefaultStatus())) {
             clearOldDefault(currentMember.getId());
         }
@@ -55,8 +55,8 @@ public class UmsMemberReceiveAddressServiceImpl implements UmsMemberReceiveAddre
     }
 
     /**
-     * 批223：清掉该会员现有默认地址（add/update 的**唯一落点**）。
-     * ⛔ 两个调用点的判空口径各自保持原样：update 沿用 `==1`（批223 前就这样，没证据说要动），add 用 null 安全比较。
+     * 清掉该会员现有的默认地址，是 add/update 两处清除旧默认的唯一实现。
+     * 两个调用点的判空写法各自保持原样：update 用 {@code ==1}，add 用 null 安全比较。
      */
     private void clearOldDefault(Long memberId) {
         UmsMemberReceiveAddress record = new UmsMemberReceiveAddress();
@@ -89,9 +89,9 @@ public class UmsMemberReceiveAddressServiceImpl implements UmsMemberReceiveAddre
     }
 
     /**
-     * 批30 N-13：默认地址读取口。按 {@code defaultStatus=1} 筛当前会员的行，
-     * 排序固定 id 升序取第一条 —— 不排序的话「取哪一条」由 MySQL 的执行计划决定，
-     * 同一份数据两次请求可能回不同地址（历史脏数据可有多行 defaultStatus=1）。
+     * 默认地址读取口。按 {@code defaultStatus=1} 筛当前会员的行，按 id 升序取第一条：
+     * 不固定排序的话"取哪一条"由 MySQL 的执行计划决定，同一份数据两次请求可能返回不同地址
+     * （历史脏数据可能有多行 defaultStatus=1）。
      */
     @Override
     public UmsMemberReceiveAddress getDefault() {

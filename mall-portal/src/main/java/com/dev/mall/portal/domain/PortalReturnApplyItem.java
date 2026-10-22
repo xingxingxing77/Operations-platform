@@ -7,19 +7,20 @@ import java.math.BigDecimal;
 import java.util.Date;
 
 /**
- * C 端「我的售后」列表/详情投影（批30 N-3）。
+ * C 端"我的售后"列表与详情共用的展示对象（VO）。
  *
- * <p>🔴 两条刻意的形状：
+ * <p>两条刻意的设计：
  * <ol>
- *   <li><b>字段不许照后台那条 list 抄</b>：后台 {@code GET /mall-admin/returnApply/list} 的投影不回
- *       {@code orderId/orderSn/productName/returnAmount/reason}（09-25 22:0x 一手：23/23 行这几列全 null），
- *       而 C 端列表要显示"哪一单、退多少钱、什么原因"⇒ 本类显式带上这几列。</li>
- *   <li><b>不含 {@code returnPhone}</b>（契约点名要裁的字段）：寄回联系电话对"我自己看我的售后"没有用处，
- *       而实体里有它 ⇒ 必须显式映射到 VO，不能图省事直接 return 实体（那等于整份回显，含 {@code memberUsername} 之类）。</li>
+ *   <li><b>字段不照抄后台列表接口</b>：后台 {@code GET /mall-admin/returnApply/list} 的返回不含
+ *       {@code orderId/orderSn/productName/returnAmount/reason} 这几列，
+ *       而 C 端列表要显示"哪一单、退多少钱、什么原因"，因此本类显式携带这几列。</li>
+ *   <li><b>不含 {@code returnPhone}</b>（寄回联系电话）：该字段对"会员查看自己的售后"没有用处，
+ *       而实体里有它，所以必须显式映射到 VO，不能图省事直接返回实体
+ *       （那等于整份回显，会把 {@code memberUsername} 之类的字段也带出去）。</li>
  * </ol>
  *
- * <p>⚪ {@code proofPics} 存的是<b>对象 key 的逗号串</b>（批29 乙组 P-4 口径），展示端自己拼 base；
- * 本口不拼 URL，避免把 host 写进任何回显里。
+ * <p>{@code proofPics} 存的是<b>对象存储 key 的逗号串</b>，由展示端自行拼接访问地址；
+ * 本接口不拼完整 URL，避免把主机地址写进任何回显。
  */
 @Data
 @Schema(title = "PortalReturnApplyItem", description = "C 端退货申请（列表与详情共用，不含 returnPhone）")

@@ -78,15 +78,20 @@ public class SeckillOrderWriter {
         }
         SeckillPurchase purchase = seckillDao.selectPurchaseByOrder(order.getId());
         if (purchase != null && seckillDao.releaseSeckillStock(purchase.getProductSkuId(), purchase.getQuantity()) == 0) {
-            // 守卫是 lock_stock >= qty ⇒ 0 行就是「要归还的量根本不在这行上」。同方法的 :74 那一档是抛（订单状态并发变更，
-            // 重投有机会成功），这里反过来只记错：本方法跑在 MQ 消费线程上而取消队列没有 DLX（T-18 已移交运维），
-            // 抛出去会让这条消息被无限重投成热循环；账面偏差交给 lock_stock 对账处理。
+            // 库存归还的守卫条件是 lock_stock >= qty，0 行说明要归还的量根本不在这行上。与上面订单状态
+            // 并发变更那一档不同（抛异常回滚后消息重投还有机会成功），这里只记错误日志不抛：
+            // 本方法跑在 MQ 消费线程上且取消队列没有死信队列，抛出去会让这条消息被无限重投成热循环；
+            // 账面偏差交给 lock_stock 对账处理。
             LOGGER.error("秒杀库存回退被守卫挡住，不重试 orderId:{} skuId:{} qty:{}", order.getId(),
                     purchase.getProductSkuId(), purchase.getQuantity());
         }
         return purchase;
     }
 
+    /**
+     * 秒杀下单落库：购买记录、库存占用、订单与明细写入同一个事务。
+     * 库存不足时抛 {@link StockUnavailableException}，由调用方负责回退 Redis 侧状态。
+     */
     @Transactional
     public SeckillPurchase place(UmsMember member, UmsMemberReceiveAddress address, SeckillGoods goods,
                                  int quantity, Integer payType, String idempotencyKey, Integer sourceType) {
@@ -120,9 +125,9 @@ public class SeckillOrderWriter {
         order.setMemberUsername(member.getUsername());
         order.setCreateTime(new Date());
         order.setPayType(payType == null ? 0 : payType);
-        //订单来源：0->PC订单；1->app订单 —— 🔴 P-18b（2026-09-30）：这一行以前写死 1，
-        // 于是 PC/H5 抢到的单在库里一律被标成 app，后台那个「来源」下拉永远筛不出秒杀 PC 单。
-        // 口径与普通下单**同一份**（D67：走 body 可选入参、不传保持历史默认 1、脏值拒），⛔ 不各写一套。
+        //订单来源：0->PC订单；1->app订单。以前这里写死 1，PC/H5 抢到的单在库里一律被标成 app，
+        // 后台按「来源」筛选永远查不出秒杀 PC 单。现在与普通下单共用同一份规则：
+        // 来源走 body 可选入参，不传保持历史默认 1，取值由 OrderSourceType.normalize 统一校验。
         order.setSourceType(OrderSourceType.normalize(sourceType));
         order.setStatus(0);
         order.setOrderType(1);
@@ -172,6 +177,7 @@ public class SeckillOrderWriter {
         return item;
     }
 
+    /** 生成订单号：日期 + 两位来源类型 + 两位支付类型 + Redis 自增序号（不足 6 位左补零）。 */
     private String generateOrderSn(OmsOrder order) {
         String date = new SimpleDateFormat("yyyyMMdd").format(new Date());
         Long increment = redisService.incr(redisDatabase + ":" + redisKeyOrderId + date, 1);

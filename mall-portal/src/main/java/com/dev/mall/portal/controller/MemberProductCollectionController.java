@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
 /**
- * 会员收藏管理Controller
+ * 会员商品收藏接口：添加收藏、删除、列表、详情与清空。
  */
 @Controller
 @Tag(name = "MemberCollectionController", description = "会员收藏管理")
@@ -29,9 +29,9 @@ public class MemberProductCollectionController {
     @ResponseBody
     public CommonResult<Integer> add(@RequestBody MemberProductCollection productCollection) {
         int count = memberCollectionService.add(productCollection);
-        // 批30 N-12：改前「早已收藏」走 CommonResult.failed()（code:500，且 message 是通用的「操作失败」），
-        // 前端只能把一种正常业务态当系统故障弹提示。现在两条都是 code:200，用 data=1/0 区分结果，
-        // 措辞由前端定；🔴 这是 H5 在打的端点，行为变更已登记 docs/api/member-order.md。
+        // 改前"早已收藏"走 CommonResult.failed()（code:500，message 是通用的「操作失败」），
+        // 前端会把一种正常业务态当系统故障弹提示。现在两种结果都是 code:200，用 data=1/0 区分，
+        // 提示措辞由前端定。注意这是 H5 正在调用的端点。
         return CommonResult.success(count, count > 0 ? "收藏成功" : "该商品早已收藏");
     }
 

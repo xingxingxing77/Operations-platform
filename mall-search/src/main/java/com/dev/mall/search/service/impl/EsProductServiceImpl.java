@@ -39,7 +39,8 @@ import java.util.stream.Collectors;
 
 
 /**
- * 搜索商品管理Service实现类
+ * 搜索商品的 Elasticsearch 读写服务：负责商品文档的全量/单个导入与删除（数据库到 ES 的同步），
+ * 以及搜索、推荐、聚合与名称高亮查询。
  */
 @Service
 public class EsProductServiceImpl implements EsProductService {
@@ -71,11 +72,11 @@ public class EsProductServiceImpl implements EsProductService {
                 .replace("&lt;em&gt;", "<em>")
                 .replace("&lt;/em&gt;", "</em>");
     }
+    /** 全量导入在售商品到 ES：按主键升序分批写入，返回导入总数。 */
     @Override
     public int importAll() {
-        // 改前是一条 SELECT 全表（还 join 属性表，行数是「商品×属性」）+ 一次 saveAll，
-        // 目录一大就直接 OOM。改成按主键升序分批：每批先只取 id，再整批取文档，
-        // 这样同一个商品的 attrValueList 不可能被切断
+        // 全表一条 SELECT（join 属性表后行数是「商品×属性」）加一次 saveAll，目录一大就会 OOM；
+        // 因此按主键升序分批：每批先只取 id，再整批取文档，保证同一商品的 attrValueList 不被切断
         int total = 0;
         long afterId = 0L;
         int batchSize = importBatchSize <= 0 ? 200 : importBatchSize;
@@ -101,6 +102,7 @@ public class EsProductServiceImpl implements EsProductService {
         productRepository.deleteById(id);
     }
 
+    /** 按 id 从数据库加载商品并写入 ES（单个商品同步）。 */
     @Override
     public EsProduct create(Long id) {
         EsProduct result = null;
@@ -126,11 +128,12 @@ public class EsProductServiceImpl implements EsProductService {
     }
 
     /**
-     * 🔴 批115（审查修复）：ES 结果窗口守卫 —— {@code index.max_result_window} 默认 10000，{@code from+size}
-     * 超了 ES 直接报错；而本模块的入参守卫只限了 {@code pageSize≤100}、{@code pageNum} 无上界，
-     * 于是匿名 {@code GET /esProduct/search?pageSize=100&pageNum=101} 会一路裸抛成 HTTP 500 白标体
-     * （{@code /aiSearch} 的回落走同一入口，一并受保护）。此处提前给业务失败壳
-     * （HTTP 200 + code:500 + 人话），边界留在 {@code from+size == 10000} 上（真实 ES 的放行线）。
+     * ES 结果窗口守卫：{@code index.max_result_window} 默认 10000，{@code from+size} 超限时 ES 直接报错；
+     * 而本模块的入参守卫只限制了 {@code pageSize≤100}，{@code pageNum} 无上界，
+     * 匿名请求 {@code GET /esProduct/search?pageSize=100&pageNum=101} 会以 ES 原始异常抛成
+     * HTTP 500 的通用错误响应（{@code /aiSearch} 的回落走同一入口，一并受保护）。
+     * 此处提前拦截并返回业务失败响应（HTTP 200 + code:500 + 可读错误信息），
+     * 边界取 {@code from+size == 10000}（真实 ES 的放行线）。
      */
     static Pageable guardedPageable(Integer pageNum, Integer pageSize) {
         long from = (long) pageNum * pageSize;
@@ -149,6 +152,7 @@ public class EsProductServiceImpl implements EsProductService {
         return productRepository.findByNameOrSubTitleOrKeywords(keyword, keyword, keyword, pageable);
     }
 
+    /** 多条件搜索：品牌/分类/价格过滤 + 关键字加权打分（名称>副标题>关键词），支持多档排序与名称高亮。 */
     @Override
     public Page<EsProduct> search(String keyword, Long brandId, Long productCategoryId, Integer pageNum, Integer pageSize,
                                   Integer sort, BigDecimal minPrice, BigDecimal maxPrice) {
@@ -165,7 +169,7 @@ public class EsProductServiceImpl implements EsProductService {
         NativeQueryBuilder nativeQueryBuilder = new NativeQueryBuilder();
         //分页
         nativeQueryBuilder.withPageable(pageable);
-        //过滤：品牌/分类/价格区间合进同一个 bool（🔴 不能各写一次 withFilter —— 后者会覆盖前者）
+        //过滤：品牌/分类/价格区间合进同一个 bool（不能各写一次 withFilter——后者会覆盖前者）
         final boolean hasMin = minPrice != null;
         final boolean hasMax = maxPrice != null;
         if (brandId != null || productCategoryId != null || hasMin || hasMax) {
@@ -177,7 +181,7 @@ public class EsProductServiceImpl implements EsProductService {
                     builder.must(QueryBuilders.term(b -> b.field("productCategoryId").value(productCategoryId)));
                 }
                 if (hasMin || hasMax) {
-                    // 批30 N-11：只给一端就是半开区间，与 portal 那条 DB 搜索同语义
+                    // 只给一端就是半开区间，与 portal 的 DB 搜索同语义
                     builder.must(QueryBuilders.range(b -> b.number(n -> {
                         n.field("price");
                         if (hasMin) {
@@ -247,21 +251,22 @@ public class EsProductServiceImpl implements EsProductService {
         return new PageImpl<>(searchProductList,pageable,searchHits.getTotalHits());
     }
 
+    /** 按 id 精确取文档并回填名称高亮片段。 */
     @Override
     public List<EsProductVO> highlightByIds(List<Long> ids, String keyword) {
         if (CollectionUtils.isEmpty(ids)) {
             return ListUtil.empty();
         }
         NativeQueryBuilder nativeQueryBuilder = new NativeQueryBuilder();
-        // 只按 id 取这批文档：用与 term 同族的 should-of-terms（⛔ 不拿 match 去猜 —— 这里要的是"就是这几条"）
+        // 只按 id 取这批文档：每个 id 一个 term 子句放进 should（不拿 match 去猜——这里要的是"就是这几条"）
         List<Query> idClauses = new ArrayList<>(ids.size());
         for (Long id : ids) {
             idClauses.add(QueryBuilders.term(b -> b.field("id").value(id)));
         }
         nativeQueryBuilder.withQuery(QueryBuilders.bool(b -> b.should(idClauses).minimumShouldMatch("1")));
         nativeQueryBuilder.withPageable(PageRequest.of(0, ids.size()));
-        // 🔴 与 /esProduct/search **同一段**高亮构造（抽成 withNameHighlight）：
-        //    两处各写一份的话，改了一处另一处会静默不一致（本仓两条查询构造器给不同结果踩过一次）
+        // 与 /esProduct/search 同一段高亮构造（抽成 withNameHighlight）：
+        //    两处各写一份的话，改了一处另一处会静默不一致
         withNameHighlight(nativeQueryBuilder, keyword);
         SearchHits<EsProduct> hits = elasticsearchTemplate.search(nativeQueryBuilder.build(), EsProduct.class);
         List<EsProductVO> vos = new ArrayList<>(hits.getSearchHits().size());
@@ -271,13 +276,14 @@ public class EsProductServiceImpl implements EsProductService {
         return vos;
     }
 
+    /** 过滤出在 ES 中实际存在的文档 id。 */
     @Override
     public List<Long> existingDocIds(List<Long> ids) {
         if (CollectionUtils.isEmpty(ids)) {
             return ListUtil.empty();
         }
         NativeQueryBuilder nativeQueryBuilder = new NativeQueryBuilder();
-        // 与 highlightByIds 同一段 id 取法（term 的 should-of-terms，⛔ 不拿 match 去猜）：只差不带高亮
+        // 与 highlightByIds 同一段 id 取法（term 子句放进 should，不拿 match 去猜）：只差不带高亮
         List<Query> idClauses = new ArrayList<>(ids.size());
         for (Long id : ids) {
             idClauses.add(QueryBuilders.term(b -> b.field("id").value(id)));
@@ -298,9 +304,9 @@ public class EsProductServiceImpl implements EsProductService {
     /**
      * 名称高亮：给 {@code name} 字段单独指定 {@code highlightQuery}。
      *
-     * <p>为什么必须单独指定：主查询是 function_score 且只带 functions-as-filter，**顶层没有 query**，
-     * 高亮器取不到检索词（document/es 五步 spike 实测）。
-     * 🔴 这段被 {@link #search} 与 {@link #highlightByIds} 共用 —— 两处各写一份就会静默漂移。
+     * <p>为什么必须单独指定：主查询是 function_score 且只带 functions-as-filter，顶层没有 query，
+     * 高亮器取不到检索词（实测验证过）。
+     * 这段被 {@link #search} 与 {@link #highlightByIds} 共用——两处各写一份就会静默漂移。
      */
     private static void withNameHighlight(NativeQueryBuilder nativeQueryBuilder, String keyword) {
         if (StrUtil.isEmpty(keyword)) {
@@ -316,7 +322,7 @@ public class EsProductServiceImpl implements EsProductService {
                 EsProduct.class));
     }
 
-    /** 命中 → 带高亮片段的 VO（`sanitizeHighlight` 是**唯一**允许 `<em>` 透过来的口）。 */
+    /** 命中 → 带高亮片段的 VO（`sanitizeHighlight` 是唯一允许 `<em>` 透过来的出口）。 */
     private static EsProductVO toVoWithHighlight(SearchHit<EsProduct> searchHit) {
         EsProductVO productVO = new EsProductVO();
         BeanUtils.copyProperties(searchHit.getContent(), productVO);
@@ -327,6 +333,7 @@ public class EsProductServiceImpl implements EsProductService {
         return productVO;
     }
 
+    /** 相似商品推荐：以指定商品的名称/副标题/关键词/品牌/分类加权检索，并排除自身。 */
     @Override
     public Page<EsProduct> recommend(Long id, Integer pageNum, Integer pageSize) {
         Pageable pageable = guardedPageable(pageNum, pageSize);
@@ -381,6 +388,7 @@ public class EsProductServiceImpl implements EsProductService {
         return new PageImpl<>(ListUtil.empty());
     }
 
+    /** 聚合出品牌名、分类名与规格属性（type=1）的搜索联想信息。 */
     @Override
     public EsProductRelatedInfo searchRelatedInfo(String keyword) {
         NativeQueryBuilder nativeQueryBuilder = new NativeQueryBuilder();

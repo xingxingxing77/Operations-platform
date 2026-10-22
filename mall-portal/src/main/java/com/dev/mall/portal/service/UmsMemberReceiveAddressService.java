@@ -41,10 +41,10 @@ public interface UmsMemberReceiveAddressService {
     UmsMemberReceiveAddress getItem(Long id);
 
     /**
-     * 批30 N-13：获取当前会员的默认收货地址。
-     * 没有默认地址（含一条地址都没有）返回 {@code null}，不抛错——「没设默认」是正常业务态。
-     * 存在多行 {@code defaultStatus=1} 时取 id 最小的一行（改 {@code add} 不清旧默认值留下的历史脏数据，
-     * 唯一索引属 DDL、本批禁做，这里只保证读取是确定的）。
+     * 获取当前会员的默认收货地址。
+     * 没有默认地址（包括一条地址都没有）时返回 {@code null} 而不抛错——“没设默认”是正常业务态。
+     * 历史上 {@code add} 未清除旧默认值，库里可能存在多行 {@code defaultStatus=1}；
+     * 此时取 id 最小的一行，保证读取结果确定（加唯一索引属于数据库结构变更，不在服务层处理）。
      */
     UmsMemberReceiveAddress getDefault();
 }

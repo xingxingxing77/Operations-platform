@@ -11,36 +11,37 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * A6.1 的四道结构闸门里的<b>三道</b>（①白名单 / ③LIMIT / ④脱敏黑名单），纯函数、无 Spring 依赖。
- * 第②道「只读账号」在执行层（{@code ReadOnlyQueryExecutor}），因为它要真去建连接。
+ * AI 查询的结构校验闸门：白名单、LIMIT 上界、脱敏黑名单这三道（纯函数、无 Spring 依赖）。
+ * 另一道「只读账号」在执行层（{@code ReadOnlyQueryExecutor}），因为它要真正建立数据库连接。
  *
- * <p>🔴 <b>为什么把白名单做成可注入的参数</b>：视图→列 的映射是常量，若 {@link #check} 只认常量，
- * 那么判据「脱敏黑名单有牙」就<b>恒真</b>—— 白名单里根本没有敏感列，第④道永远不会触发。
- * 所以留一个 {@link #check(AiQueryParam, Map)} 重载，让判据能喂一份<b>被塞了敏感列的名单</b>去证它有牙。
+ * <p>为什么把白名单做成可注入的参数：视图到列的映射是常量，若 {@link #check} 只认常量，
+ * 那么脱敏黑名单这道闸在测试里永远无法触发——白名单里根本没有敏感列。
+ * 因此提供 {@link #check(AiQueryParam, Map)} 重载，测试可以传入一份被塞了敏感列的名单，
+ * 验证黑名单确实会拦截。
  *
- * <p>求值顺序（决定结构化体里 {@code rejectedGate} 报哪个号）：
+ * <p>求值顺序（决定被拒时 {@code Decision.gate} 返回哪个闸门的编号）：
  * <ol>
- *   <li>参数本身不合法 ⇒ 1</li>
- *   <li>第④道：所有被引用到的列名先过脱敏黑名单 ⇒ 4（<b>故意排在白名单之前</b>，它是一道与白名单
- *       是否被维护正确<b>无关</b>的地板：将来谁往白名单里加了一个带 {@code member}/{@code phone}
+ *   <li>参数本身不合法，返回 1</li>
+ *   <li>脱敏黑名单：所有被引用到的列名先过黑名单，命中返回 4（故意排在白名单之前，与白名单
+ *       是否维护正确无关：将来谁往白名单里加了一个带 {@code member}/{@code phone}
  *       的列，这道仍会挡住）</li>
- *   <li>第①道：{@code view} 在白名单内、且列/过滤列/排序列都 ⊆ 该视图暴露列 ⇒ 1</li>
- *   <li>第③道：{@code limit} 必填、≥1、≤{@link #MAX_LIMIT}（超上界<b>拒</b>而不是截断 —— 截断会让
- *       调用方以为拿到的是全量）⇒ 3</li>
+ *   <li>白名单：{@code view} 在名单内、且列/过滤列/排序列都属于该视图暴露的列，否则返回 1</li>
+ *   <li>LIMIT：{@code limit} 必填、≥1、≤{@link #MAX_LIMIT}（超上界直接拒绝而不是截断，截断会让
+ *       调用方误以为拿到的是全量），否则返回 3</li>
  * </ol>
  */
 public final class AiQueryGate {
 
-    /** 单次 AI 查询的行数上界（闸门③）。 */
+    /** 单次 AI 查询的行数上界，超限时 gate 返回 3。 */
     public static final int MAX_LIMIT = 200;
 
-    /** 语句超时秒数（闸门③的另一半，由 {@code ReadOnlyQueryExecutor} 施加）。 */
+    /** 查询语句超时秒数，由 {@code ReadOnlyQueryExecutor} 在执行时施加。 */
     public static final int QUERY_TIMEOUT_SECONDS = 5;
 
     /**
-     * 脱敏黑名单（闸门④）：列名含这些子串即拒。
-     * 🔴 与 {@code document/sql/upgrade-t57.sql} §3.3 的 SQL LIKE 名单<b>逐字同集</b>
-     * （member / phone / nick / password / icon / ip / content），改一边必须改另一边。
+     * 脱敏黑名单：列名含这些子串即拒（gate 返回 4）。
+     * 与 {@code document/sql/upgrade-t57.sql} 里的 SQL LIKE 名单是同一组子串
+     * （member / phone / nick / password / icon / ip / content），改一边必须同步改另一边。
      */
     private static final String[] SENSITIVE_TOKENS = {
             "member", "phone", "nick", "password", "icon", "ip", "content"
@@ -52,8 +53,8 @@ public final class AiQueryGate {
                     "eq", "ne", "lt", "le", "gt", "ge", "like", "in")));
 
     /**
-     * 白名单：视图 → 暴露列。逐条对着 {@code document/sql/upgrade-t57.sql} §2 的两片视图抄，
-     * 改视图要回来改这里（⛔ 扩视图 = DDL，归用户/DBA）。
+     * 白名单：视图 → 暴露列。逐条对应 {@code document/sql/upgrade-t57.sql} 中定义的两个数据库视图，
+     * 改视图必须同步改这里（扩视图属于 DDL 变更，需要走数据库变更流程，不在代码里顺手做）。
      */
     private static final Map<String, Set<String>> VIEW_COLUMNS;
 
@@ -75,7 +76,7 @@ public final class AiQueryGate {
         return Collections.unmodifiableSet(new LinkedHashSet<>(List.of(cols)));
     }
 
-    /** 白名单的只读视图（给判据/留痕用）。 */
+    /** 白名单的只读视图，供测试断言与排查使用。 */
     public static Map<String, Set<String>> views() {
         return VIEW_COLUMNS;
     }
@@ -88,8 +89,8 @@ public final class AiQueryGate {
     /**
      * 求值。
      *
-     * @param views 允许用它注入一份被改过的白名单，只为让「闸门④有牙」这条判据可证伪
-     * @return {@link Decision#gate} == 0 表示放行；否则是被哪一道拒的
+     * @param views 允许注入一份修改过的白名单，供测试验证脱敏黑名单确实能拦截敏感列
+     * @return {@link Decision#gate} == 0 表示放行；否则是被哪一道闸拒绝的
      */
     public static Decision check(AiQueryParam param, Map<String, Set<String>> views) {
         if (param == null) {
@@ -114,7 +115,7 @@ public final class AiQueryGate {
             }
         }
 
-        // 第④道：脱敏黑名单（独立于白名单是否被维护正确）
+        // 脱敏黑名单：与白名单是否维护正确无关，先于白名单检查
         for (String col : referenced) {
             String hit = sensitiveToken(col);
             if (hit != null) {
@@ -122,7 +123,7 @@ public final class AiQueryGate {
             }
         }
 
-        // 第①道：视图与列白名单
+        // 视图与列白名单
         Set<String> allowed = param.getView() == null ? null : views.get(param.getView());
         if (allowed == null) {
             return Decision.reject(1, "view 不在白名单：" + param.getView());
@@ -169,7 +170,7 @@ public final class AiQueryGate {
             }
         }
 
-        // 第③道：LIMIT
+        // LIMIT 行数上界
         Integer limit = param.getLimit();
         if (limit == null) {
             return Decision.reject(3, "limit 必填");
@@ -217,7 +218,7 @@ public final class AiQueryGate {
             return new Decision(gate, reason);
         }
 
-        /** 0 = 放行；1/3/4 = 被第几道拒（2 由执行层给）。 */
+        /** 0 = 放行；1/3/4 = 被哪道闸拒绝（2 由执行层的只读账号检查给出）。 */
         public int getGate() {
             return gate;
         }

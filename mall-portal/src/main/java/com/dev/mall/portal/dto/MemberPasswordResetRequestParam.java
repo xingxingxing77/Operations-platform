@@ -3,10 +3,10 @@ package com.dev.mall.portal.dto;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 /**
- * 找回密码第一步入参（批29 第三步 C-2；契约 {@code E:\java-agent\mall-agent-web\plan\06} §2）。
+ * 找回密码第一步入参。
  *
- * <p>🔴 这条口的响应<b>与手机号有没有注册无关</b>（06 §5 反枚举 / 判据 J3）：两个分支返回同一个
- * {@code CommonResult} 实例形状。所以这里不能加「账号是否存在」的回执字段，也不能给已注册的号多回一句话。
+ * <p>该接口的响应与手机号是否已注册无关：注册与否都返回相同形状的 {@code CommonResult}，防止枚举探测账号。
+ * 因此本 DTO 不能添加「账号是否存在」之类的回执字段，响应也不能对已注册号码多透露信息。
  */
 @Schema(description = "找回密码申请入参")
 public class MemberPasswordResetRequestParam {

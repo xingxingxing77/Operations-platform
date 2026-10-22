@@ -34,10 +34,10 @@ public class SeckillWindow {
     /**
      * 开场时刻。场次只带 HH:mm:ss、没有日期，所以日期取自被判断的那个时刻。
      *
-     * 🔴 跨零点场次（{@code end < start}，如 22:00~02:00）的「次日尾巴」——{@code now} 的时分落在 {@code [00:00, end]} 内——
-     * 属于**前一天开的那一场**，所以开场时刻要回退一天；否则 01:30 会算出「今天 22:00 开场」而判成未开始，
-     * 整段凌晨可售卖时间对会员不可用（领证与抢单都被门禁挡掉）。这条规则就是缺陷 T-45 的修法。
-     * 非跨零点场次（含 {@code end == start} 的退化配置）行为逐字不变。
+     * <p>跨零点场次（{@code end < start}，如 22:00~02:00）的「次日尾巴」——{@code now} 的时分落在 {@code [00:00, end]} 内——
+     * 属于前一天开的那一场，所以开场时刻要回退一天；否则 01:30 会算出「今天 22:00 开场」而判成未开始，
+     * 整段凌晨可售卖时间对会员不可用（领通行证与抢单都会被误拒）。
+     * 非跨零点场次（含 {@code end == start} 的退化配置）行为不变。
      */
     public LocalDateTime startAt(Date now) {
         LocalDateTime current = toLocalDateTime(now);
@@ -81,7 +81,7 @@ public class SeckillWindow {
     }
 
     /**
-     * NOT_STARTED / IN_PROGRESS / ENDED —— 全仓唯一一份场次状态判定
+     * NOT_STARTED / IN_PROGRESS / ENDED —— 全项目统一的场次状态判定
      */
     public String statusAt(Date now) {
         LocalDateTime current = toLocalDateTime(now);

@@ -23,12 +23,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * MallOps 动作目录的**只读**两口（04 §A6；B3 契约段）。
+ * MallOps 动作目录的<b>只读</b>两个接口：目录全量回显与单动作参数契约。
  *
- * <p>数据源 = {@link ActionRegistry}（`document/ops/actions.yaml` 唯一真源）：目录全量回显（未启用动作
- * 带档位与原因）、单动作参数契约；⛔ 本类无任何写口，⛔ 不在代码里养第二份动作清单。
+ * <p>数据源是 {@link ActionRegistry}（读取 {@code document/ops/actions.yaml}，动作清单只此一份）：
+ * 目录接口回显全部动作（未启用的动作也返回，带状态档位与原因）。本类没有任何写接口，
+ * 也不在代码里维护第二份动作清单。
  *
- * <p>整类 {@code @ConditionalOnProperty(mall.ops.enabled=true)}：门控关闭 ⇒ 路由不注册（404 语义）。
+ * <p>整类 {@code @ConditionalOnProperty(mall.ops.enabled=true)}：开关关闭时路由不注册（表现为 404）。
  */
 @Controller
 @Hidden
@@ -55,8 +56,8 @@ public class OpsActionController {
     /**
      * 动作目录：注册表全量（含未启用动作与原因）。
      *
-     * <p>MO-D104-WO-7：响应里下发 {@code registry_fingerprint}（每行一枚 + 同名响应头）—— `registry_version`
-     * 不随内容涨，前端「夹具没漂」只能靠这枚内容指纹（同一份文件恒等、改一行必变）。
+     * <p>响应里下发 {@code registry_fingerprint}（每行一份 + 同名响应头）：registry_version
+     * 不随内容变化，前端判断动作清单有没有被改动只能靠这份内容指纹（同一份文件指纹恒等、改一行必变）。
      */
     @Operation(summary = "动作目录（注册表全量，含未启用动作与原因 + registry_fingerprint）")
     @RequestMapping(value = "", method = RequestMethod.GET)
@@ -67,7 +68,7 @@ public class OpsActionController {
         for (Map<String, Object> item : actionRegistry.list()) {
             Map<String, Object> row = new LinkedHashMap<>(item);
             row.put("registry_fingerprint", fp);
-            // WO-8：展示串去内部凭据名/内部口路径/记号族（注册表真源不动）
+            // 展示串做净化：去掉内部凭据名、内部接口路径等记号（注册表源数据不动）
             row.put("status_reason", safeOf(item.get("status_reason")));
             row.put("verifier", safeOf(item.get("verifier")));
             row.put("impl_ref", safeOf(item.get("impl_ref")));
@@ -78,7 +79,7 @@ public class OpsActionController {
                 .body(CommonResult.success(rows));
     }
 
-    /** 参数 Schema + schema_version + 前置条件清单 + 恢复策略（未注册动作 ⇒ 404） */
+    /** 返回动作参数 Schema + schema_version + 前置条件清单 + 恢复策略；未注册的动作返回 404。 */
     @Operation(summary = "动作参数 Schema（含前置条件与恢复策略）")
     @RequestMapping(value = "/{name}/schema", method = RequestMethod.GET)
     @ResponseBody
@@ -87,7 +88,7 @@ public class OpsActionController {
         if (schema == null) {
             return CommonResult.failed(ACTION_NOT_FOUND);
         }
-        // WO-8：schema 的展示串同样过净化（fields 是机器契约，原样不动）
+        // schema 的展示串同样过净化（fields 是机器契约，原样不动）
         Map<String, Object> view = new LinkedHashMap<>(schema);
         view.put("recovery_policy", safeOf(view.get("recovery_policy")));
         view.put("lock_rule", safeOf(view.get("lock_rule")));

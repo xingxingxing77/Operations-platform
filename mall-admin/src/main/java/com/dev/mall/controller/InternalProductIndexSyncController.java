@@ -17,15 +17,14 @@ import org.springframework.web.bind.annotation.ResponseBody;
 import java.util.List;
 
 /**
- * ES 单条同步的<strong>失败账</strong>读与重放（批24；表 {@code pms_es_sync_fail_log}）。
+ * ES 单条同步失败记录的读取与重放（表 {@code pms_es_sync_fail_log}）。
  *
- * <p>为什么要有这一对：批21 乙档把「刷不动」处理成「只告警」，代价是<strong>没人能问出 ES 现在欠谁一次刷新</strong>
- * —— 丢了哪几个商品只留在日志文本里。这张表把那句日志落成行，本端点把那张表露出来。
- * 取舍与代价记 {@code docs/decisions.md}（D54），机制仍见 D53。
+ * <p>为什么要有这一对端点：同步失败如果只靠告警，没人能问出 ES 现在欠哪些商品一次刷新 ——
+ * 丢了哪几个商品只留在日志文本里。这张失败表把那条日志落成行，本控制器把表读出来并提供重放入口。
  *
- * <p>挂 {@code /internal/} 前缀 = 由 mall-common 的 {@code InternalAuthConfig} 统一要
- * {@code X-Mall-Internal-Token}（与 {@code InternalProductSkuController}、{@code StockReconcileController} 同一理由：
- * 不靠人记得逐端点登记）。🔴 因此<strong>页面调不到、也不该调</strong>：重放是给运维/巡检用的，不是给前台用户的。
+ * <p>挂 {@code /internal/} 前缀，由 mall-common 的 {@code InternalAuthConfig} 统一要求
+ * {@code X-Mall-Internal-Token}（与 {@code InternalProductSkuController}、{@code StockReconcileController} 同一机制：
+ * 不靠人记得逐端点登记）。因此页面调不到、也不该调：重放是给运维/巡检用的，不是给前台用户的。
  */
 @Controller
 @Hidden

@@ -19,10 +19,11 @@ import java.time.Duration;
 import java.util.List;
 
 /**
- * 秒杀库存预热管理实现（B4）。
- * 红线：活动中绝不把余量裸重置回场次总量 —— 那等于把已售出的份额还原成可售量，
- * 一个后台按钮就能造出超卖。所以已存在的键只有两条路：带 expectedRemaining 做 CAS，
- * 或走 reconcile 按「总量 - 未取消已购量」重算。
+ * 秒杀库存预热与校准管理实现。
+ *
+ * <p>硬性约束：活动进行中绝不把 Redis 余量直接重置回场次总量——那等于把已售出的份额还原成可售量，
+ * 一个后台操作就能造成超卖。因此对已存在的键只有两条路：携带 expectedRemaining 做 CAS 比对替换，
+ * 或走 reconcile 按「总量 - 未取消的已购量」重算。
  */
 @Service
 public class SeckillStockAdminServiceImpl implements SeckillStockAdminService {
@@ -111,20 +112,19 @@ public class SeckillStockAdminServiceImpl implements SeckillStockAdminService {
     }
 
     /**
-     * MO-M2d（C-2 检测面）：活动促销的只读对账 —— 逐关联比对 Redis 余量与 DB 目标余量。
+     * 活动商品的只读对账：逐条比对 Redis 余量与 DB 目标余量，返回不一致行。
      *
-     * <p>判定 = {@code sessionLive}（当日时间窗内）且 Redis 缺键（KEY_MISSING：抢购 CAS 会失败）
-     * 或余量不等于 {@code totalStock - occupied}（REDIS_DRIFT）。场次不在今日窗内的一律跳过：
-     * 键按 TTL 设计会过期，跨窗比对只会产出陈旧场次的假阳性。
-     * 🔴 只读：重推归 {@link #reconcile}（CAS + 审计行），本方法零写、零审计。
+     * <p>判定条件：场次在当日时间窗内（{@code sessionLive}），且 Redis 缺键（KEY_MISSING，
+     * 此时抢购 CAS 必然失败）或余量不等于 {@code totalStock - occupied}（REDIS_DRIFT）。
+     * 本方法只读，不写任何键也不记审计；修复差异统一走 {@link #reconcile}（CAS + 审计行）。
      */
     @Override
     public List<com.dev.mall.dto.SeckillStockMismatchRow> mismatches(int limit) {
         List<com.dev.mall.dto.SeckillStockMismatchRow> out = new java.util.ArrayList<>();
         for (SeckillStockView view : stockDao.selectActiveStockViews(limit)) {
             if (!Boolean.TRUE.equals(view.getSessionLive()) || view.getTotalStock() == null) {
-                // 场次不在今日窗内：键按 TTL 设计会过期，跨窗比对只会产出陈旧场次的假阳性；
-                // 未配置可售量的半成品关系：load() 本就拒绝预热，同样不进对账。
+                // 场次不在今日窗内：键按 TTL 设计会过期，跨窗比对只会产出过期场次的误报；
+                // 未配置可售量的半成品数据 load() 本就会拒绝，同样不进对账。
                 continue;
             }
             int dbRemaining = view.getTotalStock() - (view.getOccupied() == null ? 0 : view.getOccupied());
@@ -172,8 +172,8 @@ public class SeckillStockAdminServiceImpl implements SeckillStockAdminService {
         if (value == null) {
             return null;
         }
-        // 批345（E 段复核）：键被外部写成非数字（脏值/异序列化遗留）时改前 parseInt 直接 NumberFormatException
-        // ⇒ 看板整页 500。按"读不出"处理（返回 null，口径与键不存在一致），由校准/预热链按 DB 差值重建。
+        // 键被外部写成非数字（脏值或历史遗留）时 parseInt 会直接抛 NumberFormatException，导致看板整页 500。
+        // 这里按"读不到"处理（返回 null，与键不存在走同一分支），由预热/校准链路按 DB 差值重建。
         try {
             return Integer.parseInt(value);
         } catch (NumberFormatException e) {

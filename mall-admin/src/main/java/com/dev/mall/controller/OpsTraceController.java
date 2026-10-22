@@ -32,15 +32,15 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 订单维度的链路时间线（04 §A5，F3 页面消费）：订单 + 操作历史 + 售后 + ops 事件 + 执行。
+ * 订单维度的链路时间线，供运维诊断页面消费：订单 + 操作历史 + 售后 + ops 事件 + 执行。
  *
- * <p>实现 = mall-admin 侧**读时组装**（复用 `Oms*Mapper` + ops_* 裸 JDBC 读；⛔ 不引入新的业务判定）。
+ * <p>在 mall-admin 侧读时组装：复用 {@code Oms*Mapper}，ops_* 表走裸 JDBC 只读；不引入新的业务判定。
  *
- * <p>🔴 `order_sn` 无唯一键（02 §0 事实 9）⇒ 命中多条**取最新一条**（id 最大）并回显 `matched` 条数；
- * 前端须对 `matched > 1` 显式警示（v1.5 口径：修复/诊断上下文一律以 `order_id` 定位）。
+ * <p>{@code order_sn} 没有唯一键约束，命中多条时取最新一条（id 最大）并回显 {@code matched} 条数；
+ * 前端须对 {@code matched > 1} 显式警示，修复/诊断上下文一律以 {@code order_id} 定位。
  *
- * <p>整类 {@code @ConditionalOnProperty(mall.ops.enabled=true)}：门控关闭 ⇒ 路由不注册（404 语义）。
- * `/ops/**` 在 admin 登录守卫内 ⇒ 真机调用需 Sa-Token 会话（IT 走 AdminItAuthSeam）。
+ * <p>整类 {@code @ConditionalOnProperty(mall.ops.enabled=true)}：开关关闭时路由不注册（请求得到 404）。
+ * {@code /ops/**} 在 admin 登录校验范围内，调用需持有效 Sa-Token 会话。
  */
 @Controller
 @Hidden
@@ -111,8 +111,8 @@ public class OpsTraceController {
         data.put("order", orderView);
         data.put("history", historyView);
         try {
-            // 售后段走裸 JDBC：refund_status / refund_trade_no 是 upgrade-payment.sql 后加的列，
-            // MBG 模型里没有它们（退款链路自己也是裸 SQL 读这两列）
+            // 售后段走裸 JDBC：refund_status / refund_trade_no 是后续加列脚本补的列，
+            // MyBatis Generator 生成的模型里没有它们（退款链路自己也是裸 SQL 读这两列）
             data.put("returns", jdbcQuery("SELECT id, status, refund_status, refund_trade_no, handle_time,"
                     + " create_time FROM oms_order_return_apply WHERE order_id = ? ORDER BY id ASC",
                     order.getId()));
@@ -129,7 +129,7 @@ public class OpsTraceController {
         return CommonResult.success(data);
     }
 
-    /** ops_* 表无 MBG 映射 ⇒ 裸 JDBC 只读（白名单语句见卡 M3/04 §A5；值一律走占位符） */
+    /** ops_* 表没有 MyBatis Generator 映射，用裸 JDBC 只读；查询值一律走占位符参数。 */
     private List<Map<String, Object>> jdbcQuery(String sql, Object... args) throws SQLException {
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement(sql)) {

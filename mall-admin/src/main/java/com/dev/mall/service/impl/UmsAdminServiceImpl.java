@@ -38,7 +38,11 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 /**
- * UmsAdminService实现类
+ * 后台管理员账号服务实现：注册、登录（基于 Sa-Token 签发会话）、查询、增删改、
+ * 角色/资源分配与改密。
+ *
+ * <p>关键约束：密码一律 BCrypt 加密存储；查询类接口返回前必须清掉 password 字段，
+ * 不把散列吐给前端；停用或删除账号时要同时吊销其在线会话，否则旧 token 仍然可用。
  */
 @Service
 public class UmsAdminServiceImpl implements UmsAdminService {
@@ -65,6 +69,7 @@ public class UmsAdminServiceImpl implements UmsAdminService {
         return null;
     }
 
+    /** 注册新管理员：用户名重复时返回 null，密码以 BCrypt 加密入库，初始状态为启用。 */
     @Override
     public UmsAdmin register(UmsAdminParam umsAdminParam) {
         UmsAdmin umsAdmin = new UmsAdmin();
@@ -85,6 +90,7 @@ public class UmsAdminServiceImpl implements UmsAdminService {
         return umsAdmin;
     }
 
+    /** 校验用户名、密码与启用状态，成功后经 Sa-Token 签发 token，并把用户信息与权限列表写入会话。 */
     @Override
     public SaTokenInfo login(String username, String password) {
         if(StrUtil.isEmpty(username)||StrUtil.isEmpty(password)){
@@ -146,8 +152,8 @@ public class UmsAdminServiceImpl implements UmsAdminService {
     @Override
     public UmsAdmin getItem(Long id) {
         UmsAdmin admin = adminMapper.selectByPrimaryKey(id);
-        // 批339 · 读侧不吐散列：`UmsAdmin.password` 全仓没有 @JsonIgnore（加它会把**写侧入参**一起吃掉，
-        // 而 register 里显式 `setPassword(null)` 才是这份代码的原意），所以在这里清。
+        // 读接口不外泄密码散列：实体上没有加 @JsonIgnore（加注解会把写侧的注册/更新入参一起吞掉，
+        // register 里显式 setPassword(null) 才是原意），所以在查询接口里手动清空。
         if (admin != null) {
             admin.setPassword(null);
         }
@@ -164,8 +170,8 @@ public class UmsAdminServiceImpl implements UmsAdminService {
             example.or(example.createCriteria().andNickNameLike("%" + keyword + "%"));
         }
         List<UmsAdmin> admins = adminMapper.selectByExample(example);
-        // 批339 · 改前这条口把**全体后台账号的 BCrypt 散列**序列化出去（任何登录管理员，或一枚脚本，
-        // 都能整批拉走离线破解）。⛔ 清在这里、不给 model 加注解：注解会连 /admin/update 的请求体一起吞掉。
+        // 改前这个接口会把全部管理员的 BCrypt 密码散列序列化出去（任何已登录管理员或脚本都能整批拉走
+        // 去离线破解）。清在这里、不给实体加注解：注解会连 /admin/update 的请求体反序列化一起吞掉。
         for (UmsAdmin admin : admins) {
             if (admin != null) {
                 admin.setPassword(null);
@@ -179,7 +185,7 @@ public class UmsAdminServiceImpl implements UmsAdminService {
         admin.setId(id);
         UmsAdmin rawAdmin = adminMapper.selectByPrimaryKey(id);
         if (rawAdmin == null) {
-            // 🔴 批A（审查修复）：id 不存在时改前下一行 rawAdmin.getPassword() 抛 NPE ⇒ 裸 HTTP 500
+            // id 不存在时下一行 rawAdmin.getPassword() 会抛 NPE，变成裸 HTTP 500，这里先拦住
             Asserts.fail("用户不存在");
         }
         if(rawAdmin.getPassword().equals(admin.getPassword())){
@@ -195,9 +201,9 @@ public class UmsAdminServiceImpl implements UmsAdminService {
         }
         int count = adminMapper.updateByPrimaryKeySelective(admin);
         adminCacheService.delAdmin(id);
-        // 🔴 批339 · 停用即吊销：`status` 只在 `login():100` 读一次，而拦截器只做 `StpUtil.checkLogin()`
-        //   （AdminAuthWebConfig:91），`application.yml:125-127` 是 `timeout: 604800` + `active-timeout: -1`
-        //   ⇒ 改前**被停用的账号拿着旧票还有整整 7 天全权**（业务口全通）。
+        // 停用即吊销会话：status 只在 login() 里校验一次，鉴权拦截器只做 StpUtil.checkLogin()，
+        // 而 Sa-Token 的 token 有效期是 7 天（timeout: 604800）且未开活跃超时（active-timeout: -1）
+        // ⇒ 改前被停用的账号拿着旧 token 还有整整 7 天全权访问。
         if (count > 0 && Integer.valueOf(0).equals(admin.getStatus())) {
             revokeAdminSession(id, "停用");
         }
@@ -208,7 +214,7 @@ public class UmsAdminServiceImpl implements UmsAdminService {
     public int delete(Long id) {
         int count = adminMapper.deleteByPrimaryKey(id);
         adminCacheService.delAdmin(id);
-        // 批339 · 删号同样要吊销（人在库里没了、票还能用 = 更坏的一种）
+        // 删号同样要吊销会话（账号已从库里删除、旧 token 还能用是更糟的情形）
         if (count > 0) {
             revokeAdminSession(id, "删除");
         }
@@ -216,13 +222,14 @@ public class UmsAdminServiceImpl implements UmsAdminService {
     }
 
     /**
-     * 批339 · 吊销某个后台账号手里的全部 Sa-Token。抽成 protected 接缝有两个理由：
-     * 单测档没有 Sa-Token 上下文（`StpUtil` 是静态门），只有这一层可注入；
-     * 且吊销失败**必须响亮**——库已经改了、人还在线，是最难事后发现的一种洞，
-     * 所以失败时回一句「改是改了、票还没废」让操作者重试（本方法幂等，重试安全）。
+     * 吊销某个管理员账号的全部在线会话（Sa-Token 按 loginId 注销）。protected 是为了在单元测试中覆写：
+     * StpUtil 是静态调用，测试环境没有 Sa-Token 上下文，只有这一层可替换。
      *
-     * <p>⚠️ 边界：Sa-Token 按 loginId 吊销，与本仓的 JWT-Simple 无状态票据同轴（票据里带 loginId）；
-     * 若哪天换成纯无状态验签（不查服务端会话），这条路会失效，那时必须改成会话黑名单。
+     * <p>吊销失败必须显式报错：库里的账号状态已经改了、人还在线，是最难事后发现的问题之一，
+     * 所以失败时返回提示让操作者重试（本方法幂等，重试安全）。
+     *
+     * <p>边界：当前按 loginId 吊销依赖票据里带 loginId、服务端持有对应会话；若将来换成完全不查
+     * 服务端会话的纯无状态验签，这条路会失效，那时必须改成会话黑名单。
      */
     protected void revokeAdminSession(Long adminId, String reason) {
         try {
@@ -236,8 +243,8 @@ public class UmsAdminServiceImpl implements UmsAdminService {
     }
 
     /**
-     * Sa-Token 那扇静态门单独抽一层：抽出来才能在单测里同时钉住「成功时不打扰」与「失败必须响亮」两格
-     * （{@code StpUtil} 是静态方法，不抽就只能在真容器里证 —— 那一格归 {@code AdminSessionGuardIT}）。
+     * 把 Sa-Token 的静态调用单独包一层：StpUtil 是静态方法，抽出来才能在单元测试中
+     * 同时验证「成功时不额外动作」与「失败必须报错」两种行为。
      */
     protected void logoutByLoginId(Long adminId) {
         StpUtil.logout(adminId);
@@ -274,6 +281,7 @@ public class UmsAdminServiceImpl implements UmsAdminService {
         return adminRoleRelationDao.getResourceList(adminId);
     }
 
+    /** 修改密码：返回 1 成功；-1 入参缺失；-2 用户不存在；-3 旧密码不正确。成功后清掉该账号缓存。 */
     @Override
     public int updatePassword(UpdateAdminPasswordParam param) {
         if(StrUtil.isEmpty(param.getUsername())
@@ -306,9 +314,9 @@ public class UmsAdminServiceImpl implements UmsAdminService {
     public UmsAdmin getCurrentAdmin() {
         UserDto userDto = (UserDto) StpUtil.getSession().get(AuthConstant.STP_ADMIN_INFO);
         if (userDto == null) {
-            // 🔴 批A（审查修复，T-22 同族 admin 半边）：票仍有效但会话里没有 adminInfo（会话被清/换过库）时，
-            //    改前下一行 userDto.getId() 抛 NPE ⇒ 裸 HTTP 500。归到「未登录」口径，
-            //    由 AdminSaTokenExceptionHandler 转 HTTP 200 + code:401（与批105 会员侧同一修法）。
+            // token 仍有效但会话里没有 adminInfo（会话被清空或数据被迁移过）时，
+            // 下一行 userDto.getId() 会抛 NPE 变成裸 HTTP 500。这里按「未登录」处理，
+            // 由 AdminSaTokenExceptionHandler 统一转成 HTTP 200 + code:401（与会员侧同类修法）。
             throw new NotLoginException("会话缺少后台用户信息", StpUtil.getLoginType(), NotLoginException.INVALID_TOKEN);
         }
         UmsAdmin admin = adminCacheService.getAdmin(userDto.getId());
@@ -323,7 +331,7 @@ public class UmsAdminServiceImpl implements UmsAdminService {
         //先清空缓存
         UserDto userDto = (UserDto) StpUtil.getSession().get(AuthConstant.STP_ADMIN_INFO);
         if (userDto == null) {
-            // 🔴 批A（审查修复）：同 getCurrentAdmin 的口径 —— 缺 adminInfo 时改前 userDto.getId() NPE 裸 500
+            // 与 getCurrentAdmin 相同：缺 adminInfo 时下一行 userDto.getId() 会抛 NPE 变成裸 HTTP 500
             throw new NotLoginException("会话缺少后台用户信息", StpUtil.getLoginType(), NotLoginException.INVALID_TOKEN);
         }
         adminCacheService.delAdmin(userDto.getId());

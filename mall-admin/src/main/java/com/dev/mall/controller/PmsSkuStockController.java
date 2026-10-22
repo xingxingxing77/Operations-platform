@@ -13,7 +13,7 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
 /**
- * sku库存Controller
+ * SKU 库存管理接口：按商品查询库存、批量更新库存、显式删除单条 SKU。
  */
 @Controller
 @Tag(name = "PmsSkuStockController", description = "sku商品库存管理")
@@ -42,9 +42,9 @@ public class PmsSkuStockController {
     }
 
     /**
-     * 后台商品页「删掉这一条规格」按钮走这里（批22）。与 {@code /update/{pid}} 同一档暴露面
-     * （mall-admin 自身没有登录鉴权，那是 {@code T-13} 的既有未修项，本条不新增类别、也不在这里顺手修）；
-     * 内部凭据那一版在 {@code DELETE /internal/product/{pid}/sku/{id}}，两段共用同一条守卫。
+     * 后台商品页「删掉这一条规格」按钮走这里。与 {@code /update/{pid}} 的暴露面相同
+     * （mall-admin 自身没有登录鉴权，这是既有现状，本接口不改变它、也不在这里顺手修）；
+     * 带内部凭据的版本在 {@code DELETE /internal/product/{pid}/sku/{id}}，两处共用同一条守卫。
      */
     @Operation(summary = "显式删除单条 SKU（批22：删除按钮不再靠『提交里少一行』表达）")
     @RequestMapping(value = "/delete/{pid}/{skuId}", method = RequestMethod.DELETE)

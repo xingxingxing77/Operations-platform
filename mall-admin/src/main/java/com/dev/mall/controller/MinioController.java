@@ -23,7 +23,11 @@ import java.util.Date;
 import java.util.UUID;
 
 /**
- * MinIO对象存储管理
+ * MinIO 对象存储管理：图片上传与删除。
+ *
+ * <p>上传只接受图片（按文件头魔数判定，不信任客户端提交的 contentType 与文件名后缀），
+ * 对象名由服务端生成，防止路径穿越与同名覆盖；桶不存在时自动创建并设为公开只读。
+ * 上传成功后尽力生成一张固定尺寸的缩略图变体，删除原图时级联删除变体。
  */
 @Tag(name = "MinioController", description = "MinIO对象存储管理")
 @Controller
@@ -32,16 +36,16 @@ public class MinioController {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(MinioController.class);
 
-    /** 缩略图变体尺寸：与会员上传口同口径（`!cc_350x449`，见 `docs/frontend/app.md`）。 */
+    /** 缩略图变体尺寸，与会员上传接口保持一致（变体对象名带 {@code !cc_350x449} 后缀）。 */
     private static final int THUMB_W = 350;
     private static final int THUMB_H = 449;
     @Value("${minio.endpoint}")
     private String ENDPOINT;
     /**
-     * 批30 N-10：只影响<b>回显</b>的 host，上传仍走内网 {@code endpoint}。
-     * 留空 ⇒ 沿用 endpoint（dev 行为不变）。历史上这个 host 被写进过业务数据
-     * （{@code pms_product.pic}、ES 文档、详情 HTML 里 493 处 {@code localhost:9000}），
-     * 换环境就打不开且属于 {@code UPDATE} 业务数据（要授权）⇒ 从此处起新上传的回显才受这个键控制。
+     * 只影响<b>回显</b>给前端的 host，上传与存储仍走内网 {@code endpoint}；留空则沿用 endpoint。
+     * 历史上这个 host 曾被硬编码进业务数据（{@code pms_product.pic}、ES 文档、详情 HTML 里的
+     * {@code localhost:9000}），换环境就打不开，修正又属于改业务数据；
+     * 此键只约束新上传的回显地址，不影响已入库的旧数据。
      */
     @Value("${minio.public-endpoint:}")
     private String PUBLIC_ENDPOINT;
@@ -105,7 +109,7 @@ public class MinioController {
                     .contentType(contentType)
                     .stream(new ByteArrayInputStream(content), content.length, ObjectWriteArgs.MIN_MULTIPART_SIZE).build();
             minioClient.putObject(putObjectArgs);
-            // 缩略图变体（与会员上传口同口径；MinIO 不做按需处理 ⇒ 上传时另存一份）。
+            // 缩略图变体（与会员上传接口同一套尺寸；MinIO 不做按需缩放，上传时另存一份）。
             // 尽力而为：解不了的格式只是不产出变体，不影响原图。
             byte[] thumb = ImageThumbnails.coverCrop(content, realExtension, THUMB_W, THUMB_H);
             if (thumb != null) {
@@ -119,7 +123,7 @@ public class MinioController {
             LOGGER.info("文件上传成功 objectName:{} thumb={}", objectName, thumb != null);
             MinioUploadDto minioUploadDto = new MinioUploadDto();
             minioUploadDto.setName(filename);
-            // 批30 N-10：回显 host 可由 public-endpoint 覆盖（上传路径仍用内网 endpoint）
+            // 回显 host 可由 public-endpoint 覆盖（上传路径仍用内网 endpoint）
             String displayBase = (PUBLIC_ENDPOINT == null || PUBLIC_ENDPOINT.isBlank()) ? ENDPOINT : PUBLIC_ENDPOINT.trim();
             minioUploadDto.setUrl(displayBase + "/" + BUCKET_NAME + "/" + objectName);
             return CommonResult.success(minioUploadDto);
@@ -194,9 +198,9 @@ public class MinioController {
                     .credentials(ACCESS_KEY,SECRET_KEY)
                     .build();
             minioClient.removeObject(RemoveObjectArgs.builder().bucket(BUCKET_NAME).object(objectName).build());
-            //批180 · 级联删缩略图变体：上传侧对图片另存了一份 `key!cc_WxH.ext`，只删原图会留孤儿对象。
-            //变体删除是**尽力而为**：原图已删成功 ⇒ 请求仍算成功，变体删失败只 warn（不留半失败态让前端重试没意义——原图已不在）。
-            //⛔ 不级联"变体的变体"：objectName 本身含 !cc_ 时就是变体，直接删它即可。
+            //级联删除缩略图变体：上传侧对图片另存了一份 `key!cc_WxH.ext`，只删原图会留下孤儿对象。
+            //变体删除是尽力而为：原图已删成功则请求仍算成功，变体删失败只记 warn（原图已不在，让前端重试没有意义）。
+            //不级联"变体的变体"：objectName 本身含 !cc_ 时就是变体，直接删它即可。
             if (!objectName.contains("!cc_")) {
                 int dot = objectName.lastIndexOf('.');
                 if (dot >= 0 && dot < objectName.length() - 1) {

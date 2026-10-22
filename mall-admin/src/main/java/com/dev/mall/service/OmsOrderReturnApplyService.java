@@ -34,8 +34,7 @@ public interface OmsOrderReturnApplyService {
 
     /**
      * 发起退款。<strong>本服务不直接对接支付宝</strong>：通道凭据只配在 mall-portal，
-     * 这里经 Feign 转调 portal 的内部接口 {@code /internal/returnApply/{id}/refund} 执行
-     * （理由与机制见 docs/decisions.md D20、D41）。
+     * 这里经 Feign 转调 portal 的内部接口 {@code /internal/returnApply/{id}/refund} 执行。
      *
      * @param operator 后台管理员用户名，作为审计字段传给 portal；不参与归属判定
      */

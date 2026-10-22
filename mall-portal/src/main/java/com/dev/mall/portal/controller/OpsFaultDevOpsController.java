@@ -23,15 +23,16 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * MallOps 故障注入与清理（目录 `Plan1/cards/M2`·步骤 2）。整类默认不注册，
- * 需要 `mall.order.dev-endpoints.enabled=true` 才存在（形制照 {@code OmsPortalOrderDevOpsController}）。
+ * MallOps 故障注入与清理。整类默认不注册，需要 {@code mall.order.dev-endpoints.enabled=true} 才存在
+ * （形制照 {@code OmsPortalOrderDevOpsController}）。
  *
- * <p>它做两件事：把一笔单**在运行时**改成本地/通道不一致的态（「支付成功但订单仍待支付」），
- * 以及把它改回来。⛔ 它不碰支付通道、不造真实的资金动作 —— 「通道那边已扣款」是台账里的**标注事实**，
- * 由评测方按 `scenario` 解读，不是本端点能制造的。
+ * <p>它做两件事：把一笔订单在运行时改成本地与支付通道不一致的状态（"支付成功但订单仍待支付"），
+ * 以及把它改回来。它不碰支付通道、不产生真实的资金动作——"通道那边已扣款"只是
+ * {@code ops_fault_injection} 里的标注事实，由使用方按 {@code scenario} 解读，不是本端点能制造的。
  *
- * <p>🔴 **标注先行**：`scenario` 必须已经在 `ops_fault_injection` 里有行（即 `document/sql/ops-seed-faults.sql`
- * 那 10 行已灌）。三列标注**从那条种子行拷**，⛔ 不在 Java 里另写一份（两处真值必然漂）。
+ * <p>标注先行：{@code scenario} 必须已经在 {@code ops_fault_injection} 里有行
+ * （由 {@code document/sql/ops-seed-faults.sql} 预置）。三列标注从那条种子行拷贝，
+ * 不在 Java 里另写一份（两处真值必然漂移）。
  */
 @Controller
 @Hidden
@@ -43,6 +44,7 @@ public class OpsFaultDevOpsController {
     @Autowired
     private DataSource dataSource;
 
+    /** 注入一个故障场景：先取该 scenario 的种子标注，再写一条注入记录，并把订单置回"待付款"的分裂态。 */
     @Operation(summary = "注入一个故障场景：插注入台账 + 把订单改成「本地仍待支付」的分裂态（仅 dev）")
     @RequestMapping(value = "/ops-fault", method = RequestMethod.POST)
     @ResponseBody
@@ -89,7 +91,7 @@ public class OpsFaultDevOpsController {
                     ledgerId = keys.getLong(1);
                 }
             }
-            // 分裂态：本地停在「待付款」。通道已扣款那一半是台账里的标注事实，⛔ 本端点不碰通道。
+            // 分裂态：本地停在"待付款"。通道已扣款那一半只是注入记录里的标注事实，本端点不碰支付通道。
             try (PreparedStatement ps = c.prepareStatement("UPDATE oms_order SET status = 0 WHERE id = ?")) {
                 ps.setLong(1, orderId);
                 ps.executeUpdate();
@@ -109,6 +111,7 @@ public class OpsFaultDevOpsController {
         }
     }
 
+    /** 清理一个注入：把订单还原成"已支付"，并把注入记录置为 active=0。 */
     @Operation(summary = "清理一个注入：台账置 active=0 + 把订单还原成「已支付」（仅 dev）")
     @RequestMapping(value = "/ops-fault/{id}/clear", method = RequestMethod.POST)
     @ResponseBody
@@ -125,7 +128,7 @@ public class OpsFaultDevOpsController {
                     orderId = rs.getLong(1);
                 }
             }
-            // 还原 = 让本地与「通道已扣款」一致：status=1 + payment_time 非空。
+            // 还原 = 让本地与"通道已扣款"一致：status=1 + payment_time 非空。
             try (PreparedStatement ps = c.prepareStatement(
                     "UPDATE oms_order SET status = 1, payment_time = NOW() WHERE id = ?")) {
                 ps.setLong(1, orderId);

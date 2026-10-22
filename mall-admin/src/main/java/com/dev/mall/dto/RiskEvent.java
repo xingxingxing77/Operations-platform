@@ -3,13 +3,15 @@ package com.dev.mall.dto;
 import java.time.LocalDateTime;
 
 /**
- * {@code ums_risk_event} 的一行（A6.1 闸门与后台风控面板的落库面）。
+ * 风控事件表 {@code ums_risk_event} 的一行，供风控闸门（秒杀、下单、登录、AI 查询等）
+ * 与后台风控面板写入和读取。
  *
- * <p>表由 {@code document/sql/upgrade-t56.sql}（T-56）建，形态是<b>代定待认可</b>。
- * 放在 admin 侧而不是 {@code com.dev.mall.model}（mall-mbg）：这张表不跑 MBG 重生成
- * （照 {@code pms_es_sync_fail_log} 那件的惯例）。
+ * <p>建表脚本在 {@code document/sql/upgrade-t56.sql}。刻意放在 admin 侧的
+ * {@code com.dev.mall.dto} 而不是 {@code com.dev.mall.model}（mall-mbg）：
+ * 这张表不走 MBG 代码生成（与 {@code pms_es_sync_fail_log} 同一惯例）。
  *
- * <p>🔴 {@code detail} 是<b>白名单字段</b>：只许放命中规则与视图名，⛔ 禁入原始输入文本与手机号。
+ * <p>{@code detail} 是白名单字段：只允许放命中的规则名与视图名，
+ * 禁止放原始输入文本与手机号。
  */
 public class RiskEvent {
 
@@ -26,7 +28,7 @@ public class RiskEvent {
     private Integer riskLevel;
     /** observe|block|degrade|manual */
     private String action;
-    /** json，白名单字段 */
+    /** json 文本，白名单字段：只放命中的规则名与视图名，不放原始输入与手机号 */
     private String detail;
     private LocalDateTime createTime;
     /** 0 未处理 / 1 已处理 */

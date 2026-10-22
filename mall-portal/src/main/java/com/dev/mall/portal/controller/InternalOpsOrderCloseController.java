@@ -21,12 +21,12 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * G-1（MO-M12a）：**已支付订单收口**的 portal 侧内部入口（M12 工作流 S5 的落点）。
+ * 已支付订单收尾关闭的内部接口：把一笔已支付但流程中断的订单推进到终态（关闭）。
  *
  * <pre>
  * POST /internal/ops/orders/close
- * Headers: X-Mall-Internal-Token（/internal/** 前缀门，本类不自建第二套凭据校验）
- *          X-Mall-Idempotency-Key（可选，只留痕；幂等由 CAS 承担 —— 见细化稿 §6-4）
+ * Headers: X-Mall-Internal-Token（/internal/** 前缀由内部令牌统一校验，本类不自建第二套凭据）
+ *          X-Mall-Idempotency-Key（可选，仅用于留痕；幂等由订单状态的 CAS 更新保证）
  * body { "order_id":1024, "expect_status":1 }
  * → 200 {code:200, data:{result:"CLOSED", order_id, order_status:4, changed:true}}
  * → 200 {code:200, data:{result:"IDEMPOTENT_SKIP", order_id, order_status:4, changed:false}}
@@ -35,10 +35,11 @@ import java.util.Map;
  * → 409 {code:"CONCURRENT_STATE_CHANGE", failed:["ORDER_NOT_EXPECTED_STATUS"]}
  * </pre>
  *
- * <p>🔴 边界（卡面原文）：本口**只改订单状态**，⛔ 不释放库存锁 / ⛔ 不退券 / ⛔ 不冲正积分 ——
- * 那三件各自是独立注册动作（S2~S4），在工作流层按 S1→S4→S2→S3→S5→S6 的恢复序编排。
+ * <p>边界：本接口只改订单状态，不释放库存锁、不退优惠券、不冲正积分——
+ * 那三件各自是独立的注册动作，由运维工作流按既定恢复顺序编排，本接口只是其中收尾的一步。
  *
- * <p>门控：整类 {@code @ConditionalOnProperty(mall.ops.enabled=true)}（与 `InternalOpsReconcileController` 同口径）。
+ * <p>门控：整类 {@code @ConditionalOnProperty(mall.ops.enabled=true)}，与 {@code InternalOpsReconcileController}
+ * 用同一个开关；开关关闭时整组路由不注册（表现为 404）。
  */
 @Controller
 @Hidden
@@ -50,6 +51,10 @@ public class InternalOpsOrderCloseController {
     @Autowired
     private OpsOrderCloseService opsOrderCloseService;
 
+    /**
+     * 关闭一笔已支付订单。成功返回 {@code CLOSED} 或 {@code IDEMPOTENT_SKIP}；
+     * 业务拒绝（订单不存在、前置状态不符、并发状态变化）按 {@code Rejected} 携带的 HTTP 状态码返回结构化错误，不抛 500。
+     */
     @Operation(summary = "已支付订单收口（受控执行，内部接口；M12 S5）")
     @RequestMapping(value = "/close", method = RequestMethod.POST)
     @ResponseBody
@@ -63,9 +68,9 @@ public class InternalOpsOrderCloseController {
             data.put("order_id", out.orderId);
             data.put("order_status", out.orderStatus);
             data.put("changed", out.changed);
-            // 🔴 R3（B-04）：把「本次收口的」与「他方完成的」在**结果码**上分开（04 §A1 / 契约第 341 行：
-            //    ALREADY_PAID_OTHER 与 IDEMPOTENT_SKIP 分列，⛔ 不把「他方完成」记为本次修复成功）。
-            //    网关读顶层 `outcome_code`（它不认识 data.result）⇒ 不在这里补，B-04 那条"他方完成计入成功"关不掉。
+            // 把「本次实际执行了关闭」与「他方已先行完成」在结果码上分开：ALREADY_PAID_OTHER 与
+            // IDEMPOTENT_SKIP 分列，不把「他方完成」记为本次修复成功。
+            // 网关只读顶层的 outcome_code（不解析 data.result），所以必须在这里补上这个字段。
             data.put("outcome_code", "IDEMPOTENT_SKIP".equals(out.result) ? "ALREADY_PAID_OTHER" : "RECONCILED");
             return ResponseEntity.ok(envelope(200, "OK", data));
         } catch (OpsOrderCloseServiceImpl.Rejected rejected) {
@@ -75,7 +80,7 @@ public class InternalOpsOrderCloseController {
             Map<String, Object> detail = new LinkedHashMap<>();
             detail.put("message", rejected.getMessage());
             if (idempotencyKey != null) {
-                // 只留痕（响应里带回调用方给的键，便于与网关 execution 行对账）；⛔ 不参与判定
+                // 仅留痕（响应里带回调用方给的键，便于与网关执行记录对账）；幂等判定不依赖它
                 detail.put("idempotency_key", idempotencyKey);
             }
             data.put("detail", detail);

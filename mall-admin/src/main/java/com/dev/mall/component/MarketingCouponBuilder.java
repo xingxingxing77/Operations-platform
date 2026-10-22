@@ -8,32 +8,31 @@ import java.util.Date;
 import java.util.regex.Pattern;
 
 /**
- * A6.2 营销建议 → 优惠券的**服务端重建**（批77-4）。
+ * 把 AI 营销建议重建为优惠券参数 {@code SmsCouponParam} 的服务端构造器。
  *
- * <p>🔴 存在的理由：AI 只出**建议**，落库必须由服务端说了算 —— 请求体来自浏览器，
- * 每一项都重校验（界与 mall-ai 的 {@code parse_proposal} 同一套，Java 侧是**权威**），
- * 然后由本类**自己拼** {@code SmsCouponParam}，⛔ 不把请求体当券直接插。
+ * <p>AI 只出建议，落库必须由服务端说了算：请求体来自浏览器，每一项都重新校验
+ * （校验规则与 mall-ai 的 {@code parse_proposal} 保持同一套，Java 侧是权威），
+ * 然后由本类自己拼 {@code SmsCouponParam}，绝不把请求体当券直接入库。
  *
- * <p>🔴 **本类支持"满减 / 折扣 + 全场通用"**；另外那种形状**明确拒**而不是错映射：
+ * <p>本类支持「满减 / 折扣 + 全场通用」；其余形状明确拒绝而不是错误映射：
  * <ul>
  *   <li>{@code discountKind=0}（满减）：写 {@code amount}（{@code discount} 留 NULL）。</li>
- *   <li>{@code discountKind=1}（折扣）：🔴 **批153 起支持** —— 写 {@code discount}（单位取「折」：{@code 8.50} = 八五折，
- *       与 mall-ai 的 {@code percent} 同口径，界 {@code 1.00~9.90}），{@code amount} **留 NULL**。
- *       落库要靠 {@link AiMarketingCouponWriter} 的**守卫式写口**：列不在（未迁移库）⇒ 在建券**之前**明确拒。
- *       ⛔ 不许把"折扣"写成 {@code sms_coupon.type=1} —— 那是**券的种类**（0 全场赠券/1 会员赠券/2 购物赠券/3 注册赠券），
- *       写了会静默建出一张**会员赠券**（`app/chains/marketing.py` 里那条"与 sms_coupon.type 同义"的注释是误读，批77-4 已就地更正）。</li>
- *   <li>{@code scopeProductId}（限定商品）：要写 {@code sms_coupon_product_relation}，
- *       本版不做 ⇒ 拒，让运营去后台直接建。</li>
+ *   <li>{@code discountKind=1}（折扣）：写 {@code discount}（单位为「折」，{@code 8.50} = 八五折，
+ *       与 mall-ai 的 {@code percent} 含义相同，范围 {@code 1.00~9.90}），{@code amount} 留 NULL。
+ *       落库要靠 {@link AiMarketingCouponWriter} 的守卫式写口：若库表还没有 discount 列，在建券之前明确拒绝。
+ *       不能把"折扣"写进 {@code sms_coupon.type} —— 那是券的种类（0 全场赠券/1 会员赠券/2 购物赠券/3 注册赠券），
+ *       误写会静默建出一张会员赠券（{@code app/chains/marketing.py} 里"与 sms_coupon.type 同义"的注释是误读，已更正）。</li>
+ *   <li>{@code scopeProductId}（限定商品）：要写 {@code sms_coupon_product_relation}，本版不支持，直接拒绝，让运营去后台建。</li>
  * </ul>
  *
- * <p>🔴 **不许漏填 {@code publishCount} / {@code enableTime}**：那两个字段漏了会**静默落 NULL**
- * （本仓踩过那次，见 {@code UmsMemberCouponServiceImpl:174} 的记载），所以本类**显式**写死。
- * {@code enable_time} 的语义是"这个时间之后才能领"（{@code PortalCouponDao.xml:12}），
- * 这里取 {@code now} = 与 {@code start_time} 同刻，建完即可领。
+ * <p>不允许漏填 {@code publishCount} / {@code enableTime}：这两个字段漏了会静默落 NULL
+ * （{@code UmsMemberCouponServiceImpl} 的注释有相关记载），所以本类显式写死。
+ * {@code enable_time} 的语义是"这个时间之后才能领"（见 {@code PortalCouponDao.xml}），
+ * 这里取 {@code now}，与 {@code start_time} 同刻，建完即可领。
  */
 public final class MarketingCouponBuilder {
 
-    /** 建议形态：满减（用 {@code amount}）/ 折扣（用 {@code percent}）。⚠️ 与 {@code sms_coupon.type} **无关**。 */
+    /** 建议形态：满减（用 {@code amount}）/ 折扣（用 {@code percent}）。与 {@code sms_coupon.type}（券的种类）无关。 */
     public static final int KIND_AMOUNT = 0;
     public static final int KIND_PERCENT = 1;
 
@@ -43,15 +42,15 @@ public final class MarketingCouponBuilder {
     private static final int USE_TYPE_ALL = 0;
     /** 使用平台：0 -> 全部。 */
     private static final int PLATFORM_ALL = 0;
-    /** 每人限领：建议里没有这一项 ⇒ 服务端定 1（⛔ 不留给 NULL 变成"不限领"）。 */
+    /** 每人限领：建议里没有这一项，服务端定为 1，不留 NULL（NULL 会被当成"不限领"）。 */
     private static final int PER_LIMIT = 1;
 
     private static final int NAME_MAX = 32;
     private static final BigDecimal AMOUNT_MIN = new BigDecimal("1");
     private static final BigDecimal AMOUNT_MAX = new BigDecimal("10000");
     /**
-     * 折扣的界（批153）：{@code 1.00} = 不打折 / {@code 9.90} = 一折，与 mall-ai 的 {@code percent} **同一套**，
-     * 计算式 = {@code 优惠金额 = 可用商品总价 × (1 − discount / 10)}。双侧都校（⛔ 不放单侧）。
+     * 折扣的取值范围：{@code 1.00} = 不打折 / {@code 9.90} = 一折，与 mall-ai 的 {@code percent} 同一套，
+     * 计算式 = {@code 优惠金额 = 可用商品总价 × (1 − discount / 10)}。上下界都校验，不放单侧。
      */
     private static final BigDecimal DISCOUNT_MIN = new BigDecimal("1.00");
     private static final BigDecimal DISCOUNT_MAX = new BigDecimal("9.90");
@@ -63,10 +62,10 @@ public final class MarketingCouponBuilder {
     private static final int PUBLISH_MAX = 1_000_000;
     private static final long MILLIS_PER_DAY = 24L * 60 * 60 * 1000;
 
-    /** 券名白名单字符集（与 mall-ai 的 `NAME_SAFE` 同一套；展示串，⛔ 不给它塞 free-form 文本）。 */
+    /** 券名白名单字符集（与 mall-ai 的 NAME_SAFE 同一套；券名是展示串，不接收任意文本）。 */
     private static final Pattern NAME_UNSAFE = Pattern.compile("[^0-9A-Za-z\\u4e00-\\u9fa5_\\-（）() ]");
 
-    /** 落库备注**由服务端写死**：⛔ `rationale`（模型给的理由）不许进任何落库字段。 */
+    /** 落库备注由服务端写死：模型给的理由（rationale）不许进任何落库字段。 */
     private static final String NOTE = "AI 营销建议（运营确认后落库）";
 
     private MarketingCouponBuilder() {
@@ -75,8 +74,8 @@ public final class MarketingCouponBuilder {
     /**
      * 重校验并重建券参数。不合规一律抛 {@link IllegalArgumentException}（中文原因直接对运营可见）。
      *
-     * @param now 服务端"现在" —— 时间窗**由服务端算**（{@code [now, now + days]}），
-     *            ⛔ 不用建议里的任何日期（模型只给天数，就是为了不让它编日期）
+     * @param now 服务端当前时间 —— 有效期窗口由服务端计算（{@code [now, now + days]}），
+     *            不使用建议里的任何日期（建议只给天数，就是为了不让模型编日期）
      */
     public static SmsCouponParam build(AiMarketingConfirmRequest request, Date now) {
         if (request == null) {
@@ -94,7 +93,7 @@ public final class MarketingCouponBuilder {
         if (kind != KIND_AMOUNT && kind != KIND_PERCENT) {
             throw new IllegalArgumentException("discountKind 只能是 0（满减）或 1（折扣）");
         }
-        // 批153：kind=1 起支持 —— 校验的是 percent（「折」口径），amount 那一栏**不看也不用**
+        // 折扣券（kind=1）校验的是 percent（按「折」计，8.50 = 八五折），amount 一栏不看也不用
         boolean discountCoupon = kind == KIND_PERCENT;
         if (discountCoupon) {
             requireRange(request.percent(), DISCOUNT_MIN, DISCOUNT_MAX, "percent（折扣，8.50 = 八五折）");
@@ -113,7 +112,7 @@ public final class MarketingCouponBuilder {
         param.setName(name);
         param.setType(COUPON_TYPE_ALL_GIFT);
         param.setPlatform(PLATFORM_ALL);
-        // 🔴 两类券各占一列、另一列必须为 NULL（纸面 §2 口径 2：用 NULL 区分两类券，不加判别列）
+        // 两类券各占一列、另一列必须为 NULL：用 NULL 区分满减/折扣，不加判别列
         param.setAmount(discountCoupon ? null : request.amount());
         if (discountCoupon) {
             param.setDiscount(request.percent());
@@ -132,7 +131,7 @@ public final class MarketingCouponBuilder {
         return param;
     }
 
-    /** 券名：先削掉非白名单字符、再截到 32；削完为空 ⇒ 拒（⛔ 不给它落一个空名字）。 */
+    /** 券名：先删除非白名单字符、再截到 32；删完为空则拒绝，不落一个空名字。 */
     private static String safeName(String raw) {
         if (raw == null) {
             throw new IllegalArgumentException("name（券名）必填");

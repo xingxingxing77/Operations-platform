@@ -5,10 +5,11 @@ import lombok.Getter;
 import lombok.Setter;
 
 /**
- * 会员填写「退货寄回」物流信息（T-48①）。
+ * 会员填写的「退货寄回」物流信息。
  *
- * <p>只在申请单处于 <b>1 退货中</b> 时可填 —— 后台在 `updateStatus(status=1)` 里确认退货并把退货地址给会员，
- * 会员寄回后把快递公司与单号填进来。退款前 `company_no` 必须非空（见 `AlipayRefundServiceImpl.refund`）。
+ * <p>只在售后申请单处于 <b>1 退货中</b> 状态时可填：后台通过 {@code updateStatus(status=1)}
+ * 确认退货并把退货地址提供给会员，会员寄回后把快递公司与单号填进来。
+ * 发起退款前 {@code company_no} 必须非空（见 {@code AlipayRefundServiceImpl.refund}）。
  */
 @Getter
 @Setter

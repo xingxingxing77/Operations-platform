@@ -5,11 +5,11 @@ import java.math.BigDecimal;
 /**
  * 订单日报的一行（后台首页「交易趋势」折线用）。
  *
- * <p>🔴 口径（本类就是口径的唯一落点，改这里要同步 {@code docs/api/README.md}）：
+ * <p>统计规则（本类是统计规则的唯一定义处，改这里要同步接口文档中对应的说明）：
  * <ul>
  *   <li><b>按 {@code oms_order.create_time}（下单日）分组</b> —— 不是支付日；未支付单也计入「订单数」；</li>
- *   <li><b>只算 {@code delete_status = 0}</b> —— 与后台订单列表（{@code OmsOrderDao.getList}）同口径；</li>
- *   <li>{@code orderAmount} = {@code SUM(pay_amount)} ⇒ <b>未支付单计 0</b>（实付口径，不是下单金额）。</li>
+ *   <li><b>只算 {@code delete_status = 0}</b> —— 与后台订单列表（{@code OmsOrderDao.getList}）保持一致；</li>
+ *   <li>{@code orderAmount} = {@code SUM(pay_amount)}，即<b>实付金额</b>：未支付单计 0，不是下单金额。</li>
  * </ul>
  */
 public class OmsOrderDailyTrend {

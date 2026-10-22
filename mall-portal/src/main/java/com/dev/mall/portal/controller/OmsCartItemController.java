@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
 /**
- * 购物车管理Controller
+ * 购物车管理 Controller。列表、改数量、删除、清空等操作均以当前登录会员为操作主体。
  */
 @Controller
 @Tag(name = "OmsCartItemController", description = "购物车管理")
@@ -31,12 +31,9 @@ public class OmsCartItemController {
     @RequestMapping(value = "/add", method = RequestMethod.POST)
     @ResponseBody
     public CommonResult add(@RequestBody OmsCartItem cartItem) {
-        // 批239 · P-42（G-12）：改前回的是"影响行数"这一个数字 ⇒ 前端加完购拿不到 cartId，
-        // PC 侧「立即购买」只能按 productId+productSkuId 再反查一遍购物车（它 04 表 G-12 那条）。
-        // 🔴 data 由 number 变成对象是**响应形状变更**，兼容性靠现证不靠推测：
-        //   H5 `pages/product/product.vue:823` 只读 `res.message`；PC `views/ProductView.vue:155` 直接丢弃返回值
-        //   ⇒ 两侧都不读那个数字（2026-10-08 逐行核过，见本仓日志 批239）。
-        // ⛔ 旧键 `count` 保留（值语义不变 = 影响行数），新增 cartId/quantity/productSkuId 三个可读字段。
+        // 旧版本这里只返回影响行数一个数字，前端加购后拿不到 cartId，只能按 productId+productSkuId 反查购物车。
+        // data 由数字改为对象是响应形状变更，两侧前端都不消费旧数字：H5 商品页只读 res.message，PC 商品页直接丢弃返回值。
+        // 旧键 count 保留（值语义不变，仍表示影响行数），新增 cartId/quantity/productSkuId 三个可读字段。
         OmsCartItem saved = cartItemService.addAndReturn(cartItem);
         if (saved == null || saved.getId() == null) {
             return CommonResult.failed();

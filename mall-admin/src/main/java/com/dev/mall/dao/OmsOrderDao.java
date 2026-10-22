@@ -31,7 +31,7 @@ public interface OmsOrderDao {
 
     /**
      * 订单日报：按 create_time 的「日」聚合（窗口 {@code [from, to)}，只算 delete_status=0）。
-     * 🔴 返回的是**有单的那几天**；零单的日子由 Service 补 0（见 {@code OmsOrderServiceImpl.dailyTrend}）。
+     * 返回的是有订单的那几天；零订单的日子由 Service 层补 0（见 {@code OmsOrderServiceImpl.dailyTrend}）。
      */
     List<OmsOrderDailyTrend> dailyTrend(@Param("from") Date from, @Param("to") Date to);
 }

@@ -18,22 +18,22 @@ import org.springframework.web.bind.annotation.ResponseBody;
 import java.util.List;
 
 /**
- * ES 商品索引的**内部入口**，全部挂在 {@link InternalAuthInterceptor#PATH_PATTERN}（{@code /internal/**}）下。
+ * ES 商品索引的内部维护入口，全部挂在 {@link InternalAuthInterceptor#PATH_PATTERN}（{@code /internal/**}）下，
+ * 由内部令牌统一鉴权。
  *
- * <p>为什么单独一个类而不是在同一条类级 {@code /esProduct} 前缀下加方法：守卫只认路径前缀，
- * 「写侧在不在覆盖面上」这件事必须由类级前缀一眼看出来、并且由
- * {@code EsProductInternalGuardTest} 钉住——把 4 个写方法留在 {@code EsProductController} 里，
- * 任何人都可能在不知情时把新写端点加到 {@code /esProduct} 下而绕过守卫（mall-search 只扫自己的包，
- * 网关的 {@code SaTokenConfig} 兜底也管不到直连 {@code :8081} 的那一跳）。
+ * <p>为什么单独一个类，而不是把写方法留在 {@code /esProduct} 前缀下：内部鉴权只按路径前缀匹配，
+ * "写端点是否在覆盖范围内"必须由类级前缀一眼看出来。若写方法留在 {@code EsProductController} 里，
+ * 后续新增写端点很容易加到 {@code /esProduct} 下而绕过鉴权（mall-search 只扫描自己的包，
+ * 网关的 {@code SaTokenConfig} 兜底也管不到直连 {@code :8081} 的那一跳）；
+ * {@code EsProductInternalGuardTest} 负责钉住这条约束。
  *
- * <p>调用方只有两种：运维手工 curl，与将来 mall-admin 经 Feign 触发（Feign 走服务发现直连、不经网关）。
- * 全仓对旧路径 {@code /esProduct/importAll|delete|create} 的调用点是 0（两个前端仓只用 {@code /esProduct/search*}，
- * 网关白名单也只放行 {@code /mall-search/esProduct/search/**}），故挪动路径不破坏现有页面。
+ * <p>调用方只有两种：运维手工调用，以及 mall-admin 经 Feign 触发（Feign 走服务发现直连、不经网关）。
+ * 旧路径 {@code /esProduct/importAll|delete|create} 已无任何调用方（两个前端仓只用 {@code /esProduct/search*}，
+ * 网关白名单也只放行 {@code /mall-search/esProduct/search/**}），因此挪动路径不影响现有页面。
  *
- * <p>🆕 本批（MO-M11card3）加了一条**只读对账口** {@code GET /exists}：它 <b>⛔ 不改索引</b>，
- * 所以刻意用 <b>GET</b> —— {@code EsProductInternalGuardTest} 的「会改索引的端点**恰为 4 条**」
- * 是按动词判的（GET 一律算读），加这条读口不动那条断言；同时它落在 {@code /internal/} 下
- * 是**故意**的：ES 索引的在位情况是要内部凭据才给看的（⛔ 不是给免登录检索用的）。
+ * <p>{@code GET /exists} 是只读对账口：只查询、不改索引，所以刻意用 GET——
+ * {@code EsProductInternalGuardTest} 按 HTTP 动词断言"会改索引的端点恰好 4 条"（POST 一律算写、GET 一律算读），
+ * 加这条读口不影响该断言；它落在 {@code /internal/} 下也是故意的：ES 索引的在位情况属于内部信息，需要内部凭据才能查看。
  */
 @Controller
 @Hidden
@@ -52,10 +52,10 @@ public class EsProductInternalController {
     }
 
     /**
-     * 只读对账：这批 id 里**在 ES 里有文档**的那些（⛔ 不改索引）。
+     * 只读对账：返回这批 id 中在 ES 里已有文档的那些，不改索引。
      *
-     * <p>为什么用 GET：守卫测试按动词判「会改索引的端点」，POST 会让它数成第 5 条写口 ⇒ 与本口
-     * 「只读」的语义直接矛盾。故本口用 GET + query 参数（与 {@code delete/batch} 的 POST 形成对照）。
+     * <p>用 GET 是刻意的：守卫测试按动词判定"会改索引的端点"，若用 POST 会被数成第 5 条写接口，
+     * 与本接口"只读"的语义直接矛盾。因此本接口用 GET + query 参数，与 {@code delete/batch} 的 POST 形成对照。
      */
     @Operation(summary = "按 id 读这批商品在 ES 里是否有文档（只读对账，内部凭据）")
     @RequestMapping(value = "/exists", method = RequestMethod.GET)

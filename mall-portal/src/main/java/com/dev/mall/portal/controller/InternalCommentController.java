@@ -19,14 +19,15 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 评价语料的**内部只读**口（A2.1 的 comment 面源） + A5 的**重分析**口。
+ * 评价语料的内部只读接口，外加单条评价的 AI 重分析入口。
  *
- * <p>为什么单独开一个口：向量对齐作业（`mall-ai/jobs/embedding_job.py`）要拿"当前可见的评价全量"去和
- * `ai_comment_vector` 比差集，而 C 端那份 `GET /comment/list/{productId}` 是按商品分的、且面向匿名用户，
- * 当全量源既慢又语义不对。⇒ 挂 {@code /internal/} 前缀，由 `InternalAuthConfig` 统一要
- * {@code X-Mall-Internal-Token}（D41）。
+ * <p>为什么单独开这个接口：向量对齐作业（mall-ai/jobs/embedding_job.py）需要"当前全部可见评价"去和
+ * {@code ai_comment_vector} 表比对差集，而 C 端的 {@code GET /comment/list/{productId}} 按商品分页、
+ * 面向匿名用户，拿它当全量数据源既慢又语义不符。因此挂在 {@code /internal/} 前缀下，
+ * 由 InternalAuthConfig 统一校验内部令牌 {@code X-Mall-Internal-Token}。
  *
- * <p>🔴 只读、只回 {@code show_status=1}；写侧仍在 {@code PortalCommentController} 的 `POST /comment/create`。
+ * <p>只读、只返回 {@code show_status=1} 的评价；评价的写入口仍是 {@code PortalCommentController} 的
+ * {@code POST /comment/create}。
  */
 @Controller
 @Hidden
@@ -40,6 +41,9 @@ public class InternalCommentController {
     @Autowired
     private CommentAiService commentAiService;
 
+    /**
+     * 返回全部可见（show_status=1）的评价（含正文），作为向量对齐作业的数据源。
+     */
     @Operation(summary = "读全部可见（show_status=1）的评价，含正文 —— 向量对齐作业的源")
     @RequestMapping(value = "/for-index", method = RequestMethod.GET)
     @ResponseBody
@@ -48,8 +52,8 @@ public class InternalCommentController {
     }
 
     /**
-     * 重跑一条评价的分析（同步；判据④「重复分析 = 覆盖、不翻倍」的活体入口）。
-     * ⚠️ 一次调用会等一个完整的模型往返（当前读超时 50 s），⛔ 不是给用户路径用的。
+     * 重跑一条评价的 AI 分析（同步执行；重复分析会覆盖已有结果，不会产生重复数据）。
+     * 一次调用要等待一个完整的模型往返（当前读超时 50 秒），耗时较长，不能用在用户请求路径上。
      */
     @Operation(summary = "重跑一条评价的 AI 分析（内部接口：需 X-Mall-Internal-Token，运维/巡检用）")
     @RequestMapping(value = "/{id}/reanalyze", method = RequestMethod.POST)

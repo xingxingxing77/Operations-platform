@@ -35,9 +35,9 @@ import java.util.List;
  */
 @Service
 public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderReturnApplyService {
-    /** 退货申请状态：0->退货中；1->已完成；2->退货中关闭 */
+    /** 重复校验的排除值：状态为此值的历史申请不再拦截新的退货申请 */
     private static final int APPLY_CLOSED = 2;
-    /** 建表口径（{@code document/sql/mall.sql:760}）：0->待处理；1->退货中；2->已完成；3->已拒绝 */
+    /** 建表注释里的取值（{@code document/sql/mall.sql:760}）：0->待处理；1->退货中；2->已完成；3->已拒绝 */
     private static final int APPLY_IN_PROGRESS = 1;
 
     @Autowired
@@ -49,6 +49,7 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
     @Autowired
     private UmsMemberService memberService;
 
+    /** 会员对订单中的商品发起退货申请；归属、订单状态与重复申请都在写库前校验。 */
     @Override
     @Transactional
     public int create(OmsOrderReturnApplyParam returnApply) {
@@ -89,7 +90,7 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
         realApply.setReturnPhone(returnApply.getReturnPhone());
         realApply.setReason(returnApply.getReason());
         realApply.setDescription(returnApply.getDescription());
-        // 🔴 批29 乙组 Q1-c：凭证图必须是本账号从 /member/file/upload 传出来的 key（改前这串原样入库 ⇒ 传什么都收）
+        // 凭证图必须是本账号从 /member/file/upload 上传得到的 key（没有这道校验，这串会原样入库，传什么都收）
         MemberMediaKeys.assertOwnedCsv(returnApply.getProofPics(), member.getId());
         realApply.setProofPics(returnApply.getProofPics());
         realApply.setStatus(0);
@@ -97,13 +98,14 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
         return returnApplyMapper.insert(realApply);
     }
 
+    /** 分页查询当前会员的退货申请列表（不含详情字段）。 */
     @Override
     public CommonPage<PortalReturnApplyItem> list(Integer pageSize, Integer pageNum) {
         UmsMember member = memberService.getCurrentMember();
         PageHelper.startPage(pageNum, pageSize);
         OmsOrderReturnApplyExample example = new OmsOrderReturnApplyExample();
-        // 🔴 按会话里的会员名过滤：这张表没有 member_id（零 DDL 前提下只有这一条路），
-        // 而 username 来自会话不是客户端自报 ⇒ 和 create/updateExpress 同一条归属纪律
+        // 按会话里的会员名过滤：这张表没有 member_id 列（不改表结构的前提下只有这一条路），
+        // 而 username 来自登录会话不是客户端自报，与 create/updateExpress 同一条归属校验原则
         example.createCriteria().andMemberUsernameEqualTo(member.getUsername());
         example.setOrderByClause("create_time desc");
         List<OmsOrderReturnApply> rows = returnApplyMapper.selectByExample(example);
@@ -121,22 +123,23 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
         return page;
     }
 
+    /** 查询当前会员的退货申请详情；不存在的或别人的申请一律拒绝。 */
     @Override
     public PortalReturnApplyItem detail(Long id) {
         UmsMember member = memberService.getCurrentMember();
         OmsOrderReturnApply row = returnApplyMapper.selectByPrimaryKey(id);
         if (row == null || !member.getUsername().equals(row.getMemberUsername())) {
-            // 与订单详情那条口同款失败体：不存在的 id 与别人的 id 都拒，不回一份"字段全 null 的空壳"
+            // 与订单详情接口同样的失败语义：不存在的 id 与别人的 id 都拒，不返回一份"字段全 null 的空壳"
             Asserts.fail("退货申请不存在或不属于当前会员");
         }
         return toItem(row, true);
     }
 
     /**
-     * 实体 → 投影 VO。🔴 这里<b>故意逐字段列出来</b>而不是 BeanUtils.copy：实体里有
-     * {@code returnPhone}（寄回联系电话，契约点名要裁）与 {@code memberUsername} 这类不该整体回显的列。
+     * 实体 → 投影 VO。这里故意逐字段列出来而不是 BeanUtils.copy：实体里有
+     * {@code returnPhone}（寄回联系电话，接口约定不回显）与 {@code memberUsername} 这类不该整体回显的列。
      *
-     * @param withDetail true=详情（多 description / proofPics / 公司收货地址 / 物流单号）
+     * @param withDetail true=详情（多返回 description / proofPics / 公司收货地址）
      */
     private static PortalReturnApplyItem toItem(OmsOrderReturnApply row, boolean withDetail) {
         PortalReturnApplyItem item = new PortalReturnApplyItem();
@@ -165,9 +168,9 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
     }
 
     /**
-     * T-48①：会员寄回后填快递公司与单号。三条校验照 {@link #create} 同款 ——
-     * 归属取登录态比对（不接受前端传会员名）、状态必须是 1 退货中（0 还没批、2 已完成、3 已拒绝都不该再填）、
-     * 单号必须非空白（空白串等于没填，退款门那边读出来也是「没有」）。
+     * 会员寄回后填快递公司与单号。三条校验与 {@link #create} 同一原则——
+     * 归属取登录态比对（不接受前端传会员名）、状态必须是 1 退货中（0 待处理、2 已完成、3 已拒绝都不该再填）、
+     * 单号必须非空白（空白串等于没填，退款侧读出来也视为「没有」）。
      */
     @Override
     @Transactional

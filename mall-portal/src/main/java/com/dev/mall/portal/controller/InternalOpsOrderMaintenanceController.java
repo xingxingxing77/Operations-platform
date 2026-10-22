@@ -17,31 +17,30 @@ import org.springframework.web.bind.annotation.ResponseBody;
 import java.util.Map;
 
 /**
- * MallOps 受控触发口：**超时关单扫描**（MO-M11 工单 11-5「把 dev-only 的入口转正」）。
+ * 内部运维触发口：手动触发一轮<b>超时关单扫描</b>。
  *
- * <p>原先这条能力只有一个入口 —— {@code OmsPortalOrderDevOpsController#cancelTimeOutOrder}，而它整类
- * {@code @ConditionalOnProperty(mall.order.dev-endpoints.enabled=true)} ⇒ **只在 application-dev.yml 存在**：
- * 线上没有这个口，运维/triage 想手动扫一遍没有受控入口（只能等定时器）。本口把它转正。
+ * <p>这条能力原先只有 {@code OmsPortalOrderDevOpsController#cancelTimeOutOrder} 一个入口，
+ * 而它整类 {@code @ConditionalOnProperty(mall.order.dev-endpoints.enabled=true)} 只随
+ * application-dev.yml 启用，生产环境没有这个口，运维想手动扫一遍只能等定时器。本接口把它转正为受控入口。
  *
- * <p>🔴 受控的那一半靠**既有**机制，不新造凭据：路径落在 {@code /internal/**} ⇒
+ * <p>受控机制全部复用既有组件，不新造凭据：路径在 {@code /internal/**} 下，
  * {@code InternalAuthInterceptor} 自动要求 {@code X-Mall-Internal-Token}；整类
- * {@code @ConditionalOnProperty(mall.ops.enabled=true)} ⇒ 门控关闭时路由不注册（404 语义）。
+ * {@code @ConditionalOnProperty(mall.ops.enabled=true)}，开关关闭时路由不注册（404 语义）。
  * 与同目录的 {@code InternalOpsPayQueryController} 同形。
  *
- * <p>🔴 它是**写口**（会真关单），语义**完全复用**既有 {@code OmsPortalOrderService#cancelTimeOutOrder()}：
+ * <p>它是<b>写口</b>（会真关单），语义完全复用 {@code OmsPortalOrderService#cancelTimeOutOrder()}：
  * 逐单 {@code REQUIRES_NEW} + {@code status 0→4} 的条件更新（CAS），一单账实不符只回滚它自己。
- * ⛔ 本口**不新增任何业务判断**、⛔ 不改取消规则、⛔ 不做批量无条件置位；返回的就是「这一轮真关掉了几单」
- * （0 亦是正常结果：没有超时单）。
+ * 本口不新增任何业务判断、不改取消规则、不做批量无条件置位；返回值就是"这一轮真关掉了几单"
+ * （0 也是正常结果：没有超时单）。
  *
- * <p>🔴 卡 M11 第五件（`run_timeout_cancel_sweep` 端到端启用）：本口补读注册表声明的 {@code batch_limit}
- * （体可选，1~500）⇒ 有界扫描。⛔ 有界只改「本轮取几单」（{@code PortalOrderDao.xml#getTimeOutOrders} 的
- * 可选 {@code LIMIT}），⛔ 不改取消语义；体缺席时逐字退回 11-5 的全扫。
- * 🟠 偏离（记账）：注册表该动作的 {@code lock_rule} 写「逐单 oms_order 行 CAS；无跨单长事务」⇒ 批量扫描**没有**
- * 单订单目标，故 ⛔ 不套用订单粒度的 {@code ops_lock_execution_auth}（该过程入参含 {@code p_order_id} 且逐项核对）；
- * 受控靠 {@code /internal/**} 前缀门 + {@code mall.ops.enabled} 门控（与 11-5 交付时同形）。
+ * <p>支持可选的 {@code batch_limit}（1~500）做有界扫描：有界只改"本轮取几单"
+ * （{@code PortalOrderDao.xml#getTimeOutOrders} 的可选 {@code LIMIT}），不改取消语义；
+ * 请求体缺省时退回全量扫描。批量扫描没有单个订单目标，因此不套用订单粒度的
+ * {@code ops_lock_execution_auth} 存储过程（其入参含 {@code p_order_id} 且逐项核对），
+ * 受控仍靠 {@code /internal/**} 前缀门 + {@code mall.ops.enabled} 开关两层把关。
  *
- * <p>⛔ 注册 ≠ 允许执行：注册表里 {@code run_timeout_cancel_sweep} 的 {@code enabled} 仍由该动作
- * 自己的安全验收决定（09 §3 边界④「dev-only 触发口转正前 ⛔ 标可用」）。
+ * <p>动作注册 ≠ 允许执行：运维动作注册表里 {@code run_timeout_cancel_sweep} 的 {@code enabled}
+ * 仍由该动作自己的安全验收决定，本接口转正不代表它默认可用。
  */
 @Controller
 @Hidden
@@ -59,8 +58,8 @@ public class InternalOpsOrderMaintenanceController {
     @RequestMapping(value = "/timeout-cancel", method = RequestMethod.POST)
     @ResponseBody
     public CommonResult<Integer> timeoutCancel(@RequestBody(required = false) Map<String, Object> body) {
-        // 🔴 卡 M11 第五件：注册表 `run_timeout_cancel_sweep.params_schema` 声明的 `batch_limit`（1~500）。
-        //    体里有 ⇒ 本轮有界扫描（最多关这么多单，其余留待下一轮）；体里没有 ⇒ 沿用 11-5 的全扫语义。
+        // batch_limit（1~500）来自运维动作注册表 run_timeout_cancel_sweep.params_schema 的声明：
+        // 体里有 => 本轮有界扫描（最多关这么多单，其余留待下一轮）；体里没有 => 沿用全扫语义。
         Integer batchLimit = null;
         if (body != null && body.get("batch_limit") != null) {
             Object raw = body.get("batch_limit");

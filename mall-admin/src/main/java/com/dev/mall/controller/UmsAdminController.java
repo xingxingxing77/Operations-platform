@@ -29,7 +29,10 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
- * 后台用户管理
+ * 后台用户管理接口：注册、登录、个人信息查询、账号增删改、角色分配。
+ *
+ * <p>登录接口在鉴权之前有一道多维权限流前置闸（IP / 账号 / IP+账号），命中即返回 HTTP 429；
+ * 自助注册默认关闭，需显式配置 {@code mall.admin.register-enabled=true} 才开放。
  */
 @Controller
 @Tag(name = "UmsAdminController", description = "后台用户管理")
@@ -43,16 +46,16 @@ public class UmsAdminController {
     @Autowired
     private UmsRoleService roleService;
     /**
-     * 批326 · RL3 第二层「乙」：登录口多维权前置闸（IP / 账号 / IP+账号，Redis 多维奇；D101）。
-     * 放在控制器而不是拦截器：账号要做桶键，而账号在请求体里 —— 拦截器里为读它得包一层
-     * ContentCachingRequestWrapper（对所有请求生效的工装），控制器里它天然是已解析的参数。
+     * 登录口的多维权限流前置闸：按 IP、账号、IP+账号三个维度在 Redis 里分别计数封顶。
+     * 放在控制器而不是拦截器：账号要做计数键，而账号在请求体里，拦截器要读它得额外包一层
+     * ContentCachingRequestWrapper（对所有请求生效），控制器里它天然是已解析的参数。
      */
     @Autowired
     private com.dev.mall.component.AdminLoginRateLimiter loginRateLimiter;
     /**
-     * 批334：限流器键里的 ip 维必须与 Sentinel 来源轴**同口径**（对端 ∈ 可信集才取 XFF 末跳）。
-     * 复用它而不是 `request.getRemoteAddr()` —— 后者经网关时恒为网关地址，ip 维会退化成
-     * **全体用户共享的全局上限**（一个人把 40/min 打满 = 全场登录被挡）。
+     * 限流器键里的 ip 维必须与 Sentinel 的来源解析保持一致（对端在可信代理集内才取 X-Forwarded-For 的末跳）。
+     * 复用它而不是 request.getRemoteAddr()：后者经网关时恒为网关地址，ip 维会退化成
+     * 全体用户共享的一个全局上限（一个人打满限额 = 所有人的登录都被挡）。
      */
     @Autowired
     private com.dev.mall.config.AdminRequestOriginParser adminRequestOriginParser;
@@ -61,6 +64,9 @@ public class UmsAdminController {
     @Value("${mall.admin.register-enabled:false}")
     private boolean registerEnabled;
 
+    /**
+     * 自助注册开关关闭时直接拒绝；成功响应不回显口令哈希。
+     */
     @Operation(summary = "用户注册")
     @RequestMapping(value = "/register", method = RequestMethod.POST)
     @ResponseBody
@@ -77,19 +83,22 @@ public class UmsAdminController {
         return CommonResult.success(umsAdmin);
     }
 
+    /**
+     * 登录成功返回 token 与 tokenHead；限流命中时返回 HTTP 429。
+     */
     @Operation(summary = "登录以后返回token")
     @RequestMapping(value = "/login", method = RequestMethod.POST)
     @ResponseBody
     public ResponseEntity<CommonResult<?>> login(@Validated @RequestBody UmsAdminLoginParam umsAdminLoginParam,
                                                  jakarta.servlet.http.HttpServletRequest request) {
-        // 批326 · RL3 第二层「乙」：前置限流闸 —— 命中任一维封顶 ⇒ **真 HTTP 429 + code:42901**（D18 句柄）。
-        // ⛔ 不改鉴权语义：这道闸只决定"这一发给不给试"，口令校验/发 token 一个字没动。
-        // 批334：ip 维用**可信代理解析后的真实客户端**（与 Sentinel 来源轴同口径）；⛔ 不再用
-        // getRemoteAddr() —— 经网关时它是网关地址，三维里的 ip 维会退化成全局 40/min 的共享桶。
+        // 前置限流闸：命中任一维封顶即返回 HTTP 429（业务码 42901）。它只决定"这一发请求给不给试"，
+        // 不改变鉴权语义，口令校验与 token 签发逻辑不受影响。
+        // ip 维取可信代理解析后的真实客户端地址（与 Sentinel 来源解析一致）；不能用
+        // getRemoteAddr()：经网关时它是网关地址，ip 维会退化成全局共享的同一个计数桶。
         String clientIp = adminRequestOriginParser.clientIp(request);
         String blocked = loginRateLimiter.blockedReason(umsAdminLoginParam.getUsername(), clientIp);
         if (blocked != null) {
-            // ⛔ 维度名只进日志、不进响应体（不给攻击者"哪一维到顶"的探针）
+            // 命中的维度名只进日志、不进响应体，不给攻击者"哪一维到顶"的探针
             LOGGER.info("登录限流命中 dim={} ip={}", blocked, clientIp);
             return ResponseEntity.status(429)
                     .body(CommonResult.failed(com.dev.mall.component.AdminLoginRateLimiter.Verdict.TOO_MANY));
@@ -158,6 +167,9 @@ public class UmsAdminController {
         return CommonResult.failed();
     }
 
+    /**
+     * 修改指定用户密码。service 返回的状态码：-1 参数不合法、-2 用户不存在、-3 旧密码错误。
+     */
     @Operation(summary = "修改指定用户密码")
     @RequestMapping(value = "/updatePassword", method = RequestMethod.POST)
     @ResponseBody

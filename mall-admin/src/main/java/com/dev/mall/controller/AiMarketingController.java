@@ -23,22 +23,23 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * A6.2 营销建议的**落库口**（批77-4）。A6.2 原文：**AI 不直接改表/发券，运营点确认之后才落库**。
+ * AI 营销建议的确认落库入口：AI 不直接改表或发券，运营人员在后台确认之后才真正写库。
  *
- * <p>🔴 三道门，缺一不许落库：
+ * <p>落库前必须通过三道校验，缺一不可：
  * <ol>
- *   <li>**后台登录态**（{@code /ai/**} 由 {@code AdminAuthWebConfig} 的 {@code /**} 守，⛔ 不在 {@code /internal/**}）；
- *       身份（{@code adminId}）只从会话取，⛔ 请求体里压根没有这个字段。</li>
- *   <li>**营销权限**（{@link AiOperationsPermission}，与换票口**同一处**判定）。</li>
- *   <li>**服务端重建 payload**（{@link MarketingCouponBuilder}）：请求体逐字段重校验，
- *       ⛔ 不信浏览器；限定商品那一类本版**明确拒**，不做错映射。</li>
+ *   <li><b>后台登录态</b>（{@code /ai/**} 由 {@code AdminAuthWebConfig} 统一拦截，
+ *       本接口不放在 {@code /internal/**} 下）；身份（{@code adminId}）只从会话取，
+ *       请求体里没有这个字段，无法伪造。</li>
+ *   <li><b>营销权限</b>（{@link AiOperationsPermission}，与 AI 换票接口同一处判定）。</li>
+ *   <li><b>服务端重建券参数</b>（{@link MarketingCouponBuilder}）：对请求体逐字段重新校验，
+ *       不信任浏览器提交的数据；"限定商品"这一类建议本版本明确拒绝，不做错误映射。</li>
  * </ol>
  *
- * <p>⛔ 不新建写口：落库走 {@link AiMarketingCouponWriter}（内部调**现有**的
- * {@code SmsCouponService#create}，与后台 {@code POST /coupon/create} 同一条链）；
- * 🔴 批153 起 `discountKind=1`（折扣）**支持**，折扣列靠该 writer 的**守卫式写口**落
- * （列不在 ⇒ 建券之前就拒）。
- * ⛔ {@code rationale} 不进任何落库字段（备注由 builder 写死）。
+ * <p>写库复用既有链路，不另开写口：经 {@link AiMarketingCouponWriter} 内部调用现有的
+ * {@code SmsCouponService#create}，与后台 {@code POST /coupon/create} 同一条链。
+ * {@code discountKind=1}（折扣券）已支持，折扣字段由该 writer 的守卫式写口写入
+ * （数据库列缺失时在建券之前就拒绝）。
+ * {@code rationale}（建议理由）不写入任何落库字段（券备注由 builder 固定生成）。
  */
 @Controller
 @Tag(name = "AiMarketingController", description = "AI 营销建议落库（运营确认）")
@@ -65,13 +66,13 @@ public class AiMarketingController {
         try {
             param = MarketingCouponBuilder.build(request, new Date());
         } catch (IllegalArgumentException e) {
-            // 重校验失败：把原因原样带出去（那条话是给运营看的），⛔ 不落任何东西
+            // 参数重校验失败：把原因原样返回（消息是写给运营看的），不写入任何数据
             return CommonResult.failed(e.getMessage());
         }
         try {
             couponWriter.write(param);
         } catch (IllegalStateException e) {
-            // 🔴 批153：守卫式写口的拒绝（列不在 / 影响行数 0）也原样带出去 —— 那条话写清了缺什么、去哪儿办
+            // 守卫式写口的拒绝（数据库列缺失 / 影响行数为 0）也原样返回：消息里写清了缺什么、该去找谁
             return CommonResult.failed(e.getMessage());
         }
         Map<String, Object> data = new LinkedHashMap<>();

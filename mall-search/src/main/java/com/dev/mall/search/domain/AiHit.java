@@ -3,8 +3,8 @@ package com.dev.mall.search.domain;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 /**
- * AI 检索的一发命中。{@code id} 是哪张面的主键由 {@code corpus} 决定
- * （{@code product} 面是 {@code product_id}，不是 ES 文档 id —— 两者在本仓恰好同值，但别依赖这一点）。
+ * AI 混合检索的一条命中结果。{@code id} 对应哪个主键由语料面 {@code corpus} 决定：
+ * {@code product} 面对应 {@code product_id}，而不是 ES 文档 id；两者目前恰好同值，但不应依赖这一点。
  */
 @Schema(title = "AiHit", description = "AI 混合检索的一发命中")
 public class AiHit {

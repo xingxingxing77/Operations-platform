@@ -32,10 +32,17 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
- * 商品管理Service实现类
+ * 商品管理：创建、编辑、批量改状态、软删除与分类转移。
+ *
+ * <p>商品主表 pms_product 之外还有会员价、阶梯价、满减、SKU、属性值、专题与优选关联等多张子表。
+ * 创建时它们与主表在同一个事务里写入；更新时只替换调用方明确提交的子表，未提交的保持原样。
+ *
+ * <p>商品内容、上下架、推荐、新品、删除状态与分类归属发生变化后，都会异步刷新该商品在 Elasticsearch
+ * 中的文档；刷新失败只记录告警，不回滚已经提交的数据库写入。
  */
 @Service
 public class PmsProductServiceImpl implements PmsProductService {
+    /** 单个商品一次允许提交的 SKU 上限。 */
     private static final int MAX_SKU_PER_PRODUCT = 100;
     private static final Logger LOGGER = LoggerFactory.getLogger(PmsProductServiceImpl.class);
     @Autowired
@@ -74,30 +81,32 @@ public class PmsProductServiceImpl implements PmsProductService {
     private PmsProductVertifyRecordDao productVertifyRecordDao;
     @Autowired
     private UmsAdminService umsAdminService;
-    /** 批173 · 核验记录的只读口用 MBG 那份 mapper（⛔ 不新增手写 SQL）。 */
+    /** 审核记录查询使用 MyBatis Generator 生成的 mapper，不额外维护手写 SQL。 */
     @Autowired
     private com.dev.mall.mapper.PmsProductVertifyRecordMapper vertifyRecordMapper;
-    /** 批175 · 转移前核验目标分类真实存在（读 MBG 那份 mapper，⛔ 不新增手写 SQL）。 */
+    /** 分类转移前用它确认目标分类真实存在。 */
     @Autowired
     private PmsProductCategoryMapper productCategoryMapper;
-    /** 批178 · 价检操作日志的读写口（MBG 那份 mapper，⛔ 不新增手写 SQL）。 */
+    /** 商品改价操作日志的读写入口。 */
     @Autowired
     private PmsProductOperateLogMapper productOperateLogMapper;
-    /** 批21 乙档：商品写成功后刷单条 ES 文档（只告警、不回滚业务，见 ProductIndexSyncService 的类注释）。 */
+    /** 商品写成功后异步刷新对应的 ES 文档；失败只告警，不影响数据库事务。 */
     @Autowired
     private ProductIndexSyncService productIndexSyncService;
 
+    /**
+     * 创建商品：写入商品主表以及会员价、阶梯价、满减、属性值、SKU、专题与优选关联。
+     *
+     * <p>整体在一个事务内，任一子表写入失败都会回滚，避免留下主表可见、规格不全的半成品。
+     * 刷新 ES 的回调安排在事务提交之后，回滚时不会触发。
+     */
     @Override
-    // 批345（E 段复核）：create 一次写商品主行 + 会员价/阶梯价/满减价/属性值/SKU/关联六族 —— 改前无事务，
-    // 中途任一族失败会留一个"半成品商品"在库里（前台可见、规格不全）。补齐与 update()（:144 那枚）同款的回滚面。
-    // ⚠️ refreshAfterCommit（本方法内）在事务下会延到提交后触发 —— 那正是它名字的语义（未提交就该挂起）。
     @Transactional(rollbackFor = Exception.class)
     public int create(PmsProductParam productParam) {
         int count;
-        //批336 · 阶梯价占位行 = 整件免单，所以建任何关联行之前先拒（口径与 update() 共用 assertLadderRowsUsable）
+        // 阶梯价里的占位行会让商品被零元买走，因此在任何写入之前先拒绝（与 update() 共用同一校验）。
         assertLadderRowsUsable(productParam.getProductLadderList());
-        //批350 · SKU 数上限门：批349 现证 create 无此门而 update 有 ⇒ >100 SKU 的商品「建得进、改不动」。
-        // 统一口径：建单也在任何写之前拒（与 update() 共用同一把门，见 assertSkuCountWithinProductCap）
+        // 建单与改单共用同一个 SKU 数量上限，否则超限商品能创建却再也保存不了。
         assertSkuCountWithinProductCap(productParam.getSkuStockList());
         //创建商品
         PmsProduct product = productParam;
@@ -122,11 +131,12 @@ public class PmsProductServiceImpl implements PmsProductService {
         //关联优选
         relateAndInsertList(prefrenceAreaProductRelationDao, productParam.getPrefrenceAreaProductRelationList(), productId);
         count = 1;
-        //批21：新建也要刷 —— 未发布的商品在这里会走"从 ES 删文档"那一支（此刻本没有文档，删是幂等的）
+        // 新建也要刷新：未上架的商品会走删除 ES 文档的分支，此时本来没有文档，删除是幂等的。
         productIndexSyncService.refreshAfterCommit(productId);
         return count;
     }
 
+    /** 为没有编码的 SKU 生成编码：日期 8 位 + 商品 id 4 位 + 行号 3 位。 */
     private void handleSkuStockCode(List<PmsSkuStock> skuStockList, Long productId) {
         if(CollectionUtils.isEmpty(skuStockList))return;
         for(int i=0;i<skuStockList.size();i++){
@@ -150,34 +160,36 @@ public class PmsProductServiceImpl implements PmsProductService {
         return productDao.getUpdateInfo(id);
     }
 
+    /**
+     * 更新商品：只覆盖本次提交的字段与子表，没提交的部分保持原样。
+     *
+     * <p>整体在一个事务内。提交里没有任何主表字段（只带关联列表或空请求体）时直接拒绝。
+     * 价格、赠积分或积分使用限额发生变化时写一条改价日志；事务提交后再刷新 ES 文档。
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int update(Long id, PmsProductParam productParam) {
         int count;
-        //🔴 批15 实测更正（两次变异，读数以 logs/2026-09-23-批15-*.md §4 为准）：
-        //   事务**不是本批才有的** —— 接口 PmsProductService.update() 上那份 @Transactional 自 748bde5 就在，
-        //   只摘掉本行（M1）四条判据照样全绿；必须接口与本行同时摘掉（M6）才会退化成裸写序列（当场红：
-        //   expected "IT-T42-committed" / but was "IT-T42-should-not-stick"）。
-        //   那这行留着干什么：Spring 自己就不推荐"只在接口上标"（换成 CGLIB 代理或从实现类内部自调用时静默失效），
-        //   所以这里是把既有事务**显式钉在被代理的那个类上**，不是新增能力；判据的价值在"回滚有没有被钉住"这件事上。
+        // 事务注解同时留在接口与实现类上：只标在接口上时，改用 CGLIB 代理或从实现类内部自调用会让事务静默失效，
+        // 这里把它显式固定在实现类上，保证写序列失败时整体回滚。
         PmsProduct dbProduct = productMapper.selectByPrimaryKey(id);
         if (dbProduct == null || Integer.valueOf(1).equals(dbProduct.getDeleteStatus())) {
             Asserts.fail("商品不存在或已删除");
         }
-        //批194 · 空提交早退：MBG 的 updateByPrimaryKeySelective 在**所有列都是 null** 时会生成
-        //   `update pms_product where id = ?`（**没有 SET 子句**）⇒ MySQL 语法错（批193 真库现证）。
-        //   只带 id、或只带那 7 个关联列表（它们不是 pms_product 的列）的提交都算"没有列要写"。
+        // 空提交直接拒绝：MyBatis Generator 的 updateByPrimaryKeySelective 在所有列都为 null 时
+        // 会生成没有 SET 子句的 UPDATE，MySQL 报语法错。只带 id 或只带关联列表都算“没有列要写”。
         if (!hasProductColumnToUpdate(productParam)) {
             Asserts.fail("这次提交里没有任何商品字段要更新（只带关联列表或空 body 都不改 pms_product）");
         }
         validateSkuStockUpdate(id, productParam);
-        //批336 · 与 create() 同一把刀：阶梯价占位行不许进库
+        // 与 create() 相同：阶梯价的占位行不允许入库。
         assertLadderRowsUsable(productParam.getProductLadderList());
         //更新商品信息
         PmsProduct product = productParam;
         product.setId(id);
         productMapper.updateByPrimaryKeySelective(product);
-        //批178 · 价检操作日志：四维任一**真**变化才记一行（selective 语义：param 没提交的维度不会更新，不算变化）
+        // 市场价、销售价、赠积分、积分使用限额四项中任一真实变化才记一行；
+        // 未提交的字段不会被更新，不算变化。
         PmsProductOperateLog operateLog = buildOperateLog(dbProduct, product, currentOperator());
         if (operateLog != null) {
             productOperateLogMapper.insert(operateLog);
@@ -233,21 +245,19 @@ public class PmsProductServiceImpl implements PmsProductService {
                 },
                 list -> relateAndInsertList(prefrenceAreaProductRelationDao, list, id));
         count = 1;
-        //批21：注册在 afterCommit —— 本方法返回时才提交（代理在 PmsProductController.java:53 那一层），
-        //   所以这里不能直接发 Feign：那会读到未提交行，且回滚的写也会去建索引。
+        // 刷新注册在事务提交之后：本方法返回时事务才提交，直接发请求会读到未提交的数据，
+        // 而且已回滚的写入也会去建索引。
         productIndexSyncService.refreshAfterCommit(id);
         return count;
     }
 
     /**
-     * 批194 · 「这次提交里有没有 {@code pms_product} 的**列**要写」。
+     * 判断这次提交里有没有 {@code pms_product} 的列要写。
      *
-     * <p>🔴 存在的理由：MBG 的 {@code updateByPrimaryKeySelective} 逐列生成 {@code <if test="xx != null">}，
-     * 全列皆 null 时那条件句集合为空 ⇒ SQL 变成 {@code update pms_product where id = ?}（**没有 SET**）⇒
-     * MySQL 报语法错（批193 用真库复现）。{@code PmsProductParam} 自己声明的那 7 个 List 字段**不是**
-     * {@code pms_product} 的列（它们走各自的关联表）⇒ 只带列表的提交同样"没有列要写"。
+     * <p>{@code updateByPrimaryKeySelective} 逐列生成 {@code <if test="xx != null">}，所有列都为 null 时
+     * 生成的 SQL 没有 SET 子句，MySQL 会报语法错。{@code PmsProductParam} 声明的关联列表不走主表，不算列。
      *
-     * @return 除 {@code id} 与静态字段外，{@link PmsProduct} 上**任一非 null 字段** ⇒ true
+     * @return 除 {@code id} 与静态字段外，{@link PmsProduct} 上存在任一非 null 字段时返回 true
      */
     static boolean hasProductColumnToUpdate(PmsProduct product) {
         for (java.lang.reflect.Field f : PmsProduct.class.getDeclaredFields()) {
@@ -260,7 +270,7 @@ public class PmsProductServiceImpl implements PmsProductService {
                     return true;
                 }
             } catch (IllegalAccessException e) {
-                // 读不出来的字段按"有"算 —— 宁可让写路径照旧跑（失败也是响亮的），⛔ 不静默吞掉一次真更新
+                // 读不出来的字段按“有”算：宁可让写路径照旧执行并失败，也不静默吞掉一次真实更新
                 return true;
             }
         }
@@ -268,25 +278,13 @@ public class PmsProductServiceImpl implements PmsProductService {
     }
 
     /**
-     * {@code T-42}「只改不删」第一步：删除的范围由**调用方有没有提交这一类**决定。
+     * 按“调用方是否提交了这一类子表”决定怎么处理，避免只改一部分字段时把其他子表清空。
      *
-     * <p>改前这七类关系表是无条件「按 productId 全删 → 按 payload 插」，于是只带 SKU 打一次
-     * {@code /product/update/{id}}，属性值 5 条、满减 1 条、阶梯 2 条就一起清零了，而响应仍是
-     * {@code code:200 操作成功}（一手读数在 {@code docs/security-review.md} 的 T-42 行）。
+     * <p>三种语义：字段为 {@code null}（请求里没有这个键）时整类不碰；空列表表示清空这一类；
+     * 非空列表则整类替换。空列表这一档必须保留：后台把规格逐行删完后保存，提交的就是空数组。
      *
-     * <p>🔴 三档语义要分清，别读成"空数组也不动"：
-     * {@code null}（这个键根本没提交）⇒ <b>整类不碰</b>；
-     * {@code []}（提交了、且是空的）⇒ <b>清空这一类</b>；
-     * 非空 ⇒ 整类替换。中间那一档必须保留，因为后台商品页删规格删到底就是提交空数组，
-     * ⚠️ 但<b>产生方式在 2026-10-06 之后变了</b>（本行原写「splice 到 []」，那条已被前端仓 {@code 4e66f2d} 作废）：
-     * 现在是一行一次点名调 {@code DELETE /sku/delete/{pid}/{skuId}}（前端 `src/views/pms/product/components/ProductAttrDetail.vue:475`，摘行按身份不按旧下标 `:478-479`），
-     * 逐行删完 ⇒ 保存时带着空数组提交 ⇒ {@code []} 这一档<b>仍可达</b>，⛔ 摘掉；
-     * 属性值那一类仍是"merge 前置空"的形状（`src/views/pms/product/components/ProductAttrDetail.vue:415-433`，置空那一行是 `:416`），
-     * 且该页提交的是从 {@code GET /product/updateInfo/{id}} 拿回的<b>全量对象本体</b>（`src/views/pms/product/components/ProductDetail.vue:96` 读、`:143` 写 —— 前端仓批78 起原 `:124` 已下移，2026-10-19 现读 :143）
-     * ⇒ 正常保存永远带着这七把键，收窄只挡住"第三方/脚本少提交键"这一种形状。
-     *
-     * <p>⚪ 没有一并改的：{@code create()} 同样是多表裸写序列而无事务（新建中途失败会留下半件商品），
-     * 但它不在本批验收条款里，登记在批15 日志 §6。
+     * <p>改前这里是无条件“按 productId 全删再插入”，只带 SKU 调一次更新接口，
+     * 属性值、满减、阶梯价也会一起被清零，而响应仍然返回成功。
      */
     private <T> void replaceOnlyWhenSubmitted(String tableName, Long productId, List<T> submitted,
                                               Runnable deleteWholeClass, Consumer<List<T>> insertSubmitted) {
@@ -299,21 +297,9 @@ public class PmsProductServiceImpl implements PmsProductService {
     }
 
     /**
-     * 批336 · 阶梯价行的下限（资损守卫，create 与 update 共用同一份）。
+     * 单个商品一次最多提交 100 条 SKU，create 与 update 共用同一上限。
      *
-     * <p>为什么两列都要钉：后台商品页新增/删空阶梯行时填的是占位值 {@code {count:0,discount:0,price:0}}，
-     * 而门户算价是「按 count 从大到小排，第一行满足 {@code 购买数量 >= count} 就命中」——
-     * {@code count=0} 对任何数量都成立 ⇒ 命中 {@code discount=0} 那行 ⇒ 优惠额 = 原价 − 0×原价 =
-     * <b>整件原价</b>，商品被白拿。故 {@code count >= 1}（占位行不参与命中）且
-     * {@code 0 < discount < 1}（0 = 免单，1 = 不打折）。
-     *
-     * <p>只校验**提交了**的行：null / 空列表按「这次不动阶梯价」处理，与 {@link #replaceOnlyWhenSubmitted} 同口径。
-     */
-    /**
-     * 单个商品的 SKU 数上限门（create 与 update 共用同一把，口径不许各写一套）。
-     * 上限值 `MAX_SKU_PER_PRODUCT` 与用户拍板的安全阈值同族（母仓 `docs/security-review.md:184` 的「单次 SKU 上限 100」）。
-     * 🔴 批350 补的正是 create 这一侧：批349 现证 create 无门而 update 有 ⇒ >100 SKU 的商品「建得进、改不动」
-     * （建单成功，之后商品编辑页整单保存恒被 update 侧同一条上限拒）。
+     * <p>若只在更新时校验，超过上限的商品仍能创建成功，之后在商品编辑页整单保存却永远被拒。
      */
     static void assertSkuCountWithinProductCap(List<PmsSkuStock> skuList) {
         if (!CollectionUtils.isEmpty(skuList) && skuList.size() > MAX_SKU_PER_PRODUCT) {
@@ -321,6 +307,16 @@ public class PmsProductServiceImpl implements PmsProductService {
         }
     }
 
+    /**
+     * 校验阶梯价每一行可用，create 与 update 共用同一份。
+     *
+     * <p>后台新增或删空阶梯行时会留下占位值 {@code {count:0,discount:0,price:0}}。门户算价按数量从大到小匹配，
+     * 第一个满足“购买数量 >= count”的行生效，而 {@code count=0} 对任何数量都成立，会命中 {@code discount=0} 那一行，
+     * 优惠额等于整件原价，商品被零元买走。因此要求 {@code count >= 1}（占位行不参与匹配），
+     * 且 {@code 0 < discount < 1}（0 等于免单，1 等于不打折）。
+     *
+     * <p>只校验提交了的行：null 或空列表表示这次不改阶梯价。
+     */
     static void assertLadderRowsUsable(List<PmsProductLadder> ladderList) {
         if (CollectionUtils.isEmpty(ladderList)) {
             return;
@@ -343,9 +339,11 @@ public class PmsProductServiceImpl implements PmsProductService {
     }
 
     /**
-     * 商品更新前的 SKU 前置校验（与 T-31 同源）。
-     * 仍然排在所有写操作之前：本方法跑在事务里（改坏了会整体回滚），
-     * 但"先拒非法入参"能让失败长在第一行，而不是白跑一遍写入再回滚。
+     * 更新商品前校验 SKU 入参：数量上限、空元素、售价大于 0、库存非负且不低于已锁定数量、
+     * 已有 SKU 必须属于本商品。
+     *
+     * <p>校验排在所有写操作之前：事务虽然会整体回滚，但先拒绝非法入参能让请求立刻失败，
+     * 不必白跑一遍写入再回滚。
      */
     private void validateSkuStockUpdate(Long id, PmsProductParam productParam) {
         List<PmsSkuStock> currSkuList = productParam.getSkuStockList();
@@ -385,15 +383,19 @@ public class PmsProductServiceImpl implements PmsProductService {
         }
     }
 
+    /**
+     * 按提交的 SKU 列表更新库存：新增无 id 的行，更新有 id 的行，库里有但本次没提交的行保持不动。
+     */
     private void handleUpdateSkuStockList(Long id, PmsProductParam productParam) {
         List<PmsSkuStock> currSkuList = productParam.getSkuStockList();
         if (currSkuList == null) {
-            //🔴 T-42 第一步：没提交 skuStockList 这个键 ⇒ 该商品的 SKU 一行都不碰。
-            //改前 null 与 [] 同形，都会走到下面那条"全删"（第三方只改商品头/只带一个 SKU 的 payload 就清零 SKU）
+            // 没提交 skuStockList 时一行都不碰。改前 null 与空列表同形，都会走下面的整类删除，
+            // 第三方只改商品头或只带一个 SKU 的请求就会把其余 SKU 清零。
             LOGGER.info("T-42 只改不删：本次提交未带 skuStockList ⇒ 商品 {} 的 SKU 保持原样（改前是整商品清空）", id);
             return;
         }
-        //提交了但是空数组 = 后台把规格逐行删完（每行点名调 DELETE /sku/delete/{pid}/{skuId}，前端 `src/views/pms/product/components/ProductAttrDetail.vue:475`）后保存时带空数组 ⇒ 这个清空能力必须保留
+        // 提交空数组表示清空该商品的全部 SKU：后台逐行调用 DELETE /sku/delete/{pid}/{skuId} 删完规格后，
+        // 保存时提交的就是空数组，因此这个清空能力必须保留。
         if(CollUtil.isEmpty(currSkuList)){
             PmsSkuStockExample skuStockExample = new PmsSkuStockExample();
             skuStockExample.createCriteria().andProductIdEqualTo(id);
@@ -415,13 +417,10 @@ public class PmsProductServiceImpl implements PmsProductService {
         if(CollUtil.isNotEmpty(insertSkuList)){
             relateAndInsertList(skuStockDao, insertSkuList, id);
         }
-        //🔴 T-42 第一步：这里**不再删除**「库里在、本次没提交」的 SKU 行。
-        //旧写法把"少提交一行"当成"请删掉这一行"，于是任何只带部分 SKU 的调用（脚本、第三方、改一半前端）
-        //都会静默删掉兄弟行，而响应仍是 code:200（09-21 那手读数：商品 27 的 98/99/100 就是这么消失的）。
-        //代价说清楚（🔴 2026-10-07 更正：这条**已经不是"没有能力"了**，本行原写"要恢复必须加显式删除入口"）：
-        //后台"删掉某一行规格"现在走**显式删除端点** `DELETE /sku/delete/{pid}/{skuId}`（与内部口共用同一段守卫，见 D52），
-        //前端 mall-admin-web 的 `src/views/pms/product/components/ProductAttrDetail.vue:475` 逐行点名调它 ⇒ "把那一行从数组里拿掉"不再是删除的表达方式。
-        //⇒ 少提交一行仍然**不等于**删一行，两种意图在接口上是分开的；清空整个商品的 SKU 也仍然可行：提交空数组走上面那条分支。
+        // 这里不再删除“库里有、本次没提交”的 SKU 行。旧写法把“少提交一行”当成“请删掉这一行”，
+        // 任何只带部分 SKU 的调用都会静默删除其余行，而响应仍然成功。
+        // 删除单行有独立入口 DELETE /sku/delete/{pid}/{skuId}，后台规格编辑页逐行调用它，
+        // 因此少提交一行不等于删除；要清空全部 SKU 则提交空数组，走上面的分支。
         List<Long> retainedSkuIds = oriStuList.stream()
                 .map(PmsSkuStock::getId)
                 .filter(skuId -> !updateSkuIds.contains(skuId))
@@ -439,6 +438,7 @@ public class PmsProductServiceImpl implements PmsProductService {
 
     }
 
+    /** 分页查询未删除的商品，可按上下架状态、审核状态、名称、货号、品牌与分类过滤。 */
     @Override
     public List<PmsProduct> list(PmsProductQueryParam productQueryParam, Integer pageSize, Integer pageNum) {
         PageHelper.startPage(pageNum, pageSize);
@@ -467,9 +467,10 @@ public class PmsProductServiceImpl implements PmsProductService {
     }
 
     /**
-     * 批345（E 段复核）：审核留痕的"核验人" —— 改前硬编码 {@code "test"}，审核记录全是假名（审计面失真）。
-     * 取当前后台登录账号的 username；无登录上下文（单测直调 / 未来定时链）或账号已删的行 ⇒ 退回 {@code "system"}。
-     * ⛔ 不抛：本方法挂在改状态的主链上，留痕缺名不该把审核动作整体打回。
+     * 审核记录里的核验人：取当前后台登录账号的用户名。
+     *
+     * <p>没有登录上下文（单测直调或定时任务）或账号已被删除时返回 {@code "system"}。
+     * 这里不抛异常：留痕缺少名字不应该把审核动作整体打回。
      */
     private String currentOperatorName() {
         try {
@@ -480,6 +481,7 @@ public class PmsProductServiceImpl implements PmsProductService {
         }
     }
 
+    /** 批量修改审核状态，并为每个商品写一条审核记录（核验人取当前登录账号）。 */
     @Override
     public int updateVerifyStatus(List<Long> ids, Integer verifyStatus, String detail) {
         PmsProduct product = new PmsProduct();
@@ -502,6 +504,7 @@ public class PmsProductServiceImpl implements PmsProductService {
         return count;
     }
 
+    /** 批量上架或下架商品，并同步刷新 ES 文档。 */
     @Override
     public int updatePublishStatus(List<Long> ids, Integer publishStatus) {
         PmsProduct record = new PmsProduct();
@@ -509,12 +512,13 @@ public class PmsProductServiceImpl implements PmsProductService {
         PmsProductExample example = new PmsProductExample();
         example.createCriteria().andIdIn(ids);
         int count = productMapper.updateByExampleSelective(record, example);
-        //批21：上下架是 ES 侧最看得见的一条 —— search 的取数 SQL 带 publish_status=1，
-        //   不挂钩就是"后台已下架、前台还搜得到"。本方法没有 @Transactional，走 runAfterCommit 的当场分支。
+        // 上下架必须同步到 ES：搜索侧只取 publish_status=1 的商品，
+        // 不同步就会出现后台已下架、前台仍能搜到。本方法没有事务，刷新会当场排队执行。
         productIndexSyncService.refreshAfterCommit(ids);
         return count;
     }
 
+    /** 批量设置推荐状态，并同步刷新 ES 文档。 */
     @Override
     public int updateRecommendStatus(List<Long> ids, Integer recommendStatus) {
         PmsProduct record = new PmsProduct();
@@ -522,12 +526,13 @@ public class PmsProductServiceImpl implements PmsProductService {
         PmsProductExample example = new PmsProductExample();
         example.createCriteria().andIdIn(ids);
         int count = productMapper.updateByExampleSelective(record, example);
-        //批25：`recommand_status` 是 ES 文档里的字段（`mall-search:EsProductDao.xml:28` 取的正是它），
-        //   不挂钩就是后台标了首页推荐、前台按推荐排序搜不到。本方法没有 @Transactional ⇒ 走当场分支。
+        // recommand_status 是 ES 文档中的字段，不同步会出现后台标了首页推荐、前台按推荐排序却搜不到。
+        // 本方法没有事务，刷新会当场排队执行。
         productIndexSyncService.refreshAfterCommit(ids);
         return count;
     }
 
+    /** 批量设置新品状态，并同步刷新 ES 文档。 */
     @Override
     public int updateNewStatus(List<Long> ids, Integer newStatus) {
         PmsProduct record = new PmsProduct();
@@ -535,24 +540,23 @@ public class PmsProductServiceImpl implements PmsProductService {
         PmsProductExample example = new PmsProductExample();
         example.createCriteria().andIdIn(ids);
         int count = productMapper.updateByExampleSelective(record, example);
-        //批25：同上，`new_status` 也在 ES 文档里（`EsProductDao.xml:27`）。
+        // new_status 同样存在于 ES 文档中，需要同步刷新。
         productIndexSyncService.refreshAfterCommit(ids);
         return count;
     }
 
     /**
-     * MO-D104-2b · 商品软删/恢复，两处守卫各管各的失效：
-     * <ul>
-     *   <li>**状态门**只在「删」的方向上查（{@code deleteStatus=1}）：商品头上还挂着已付款未完成的订单 ⇒ 整批拒，
-     *       ⛔ 不出现「拒一半、另一半已经删掉」。恢复方向不查 —— 把已软删的商品放回来正是既有合法路径
-     *       （D104 第 2 条代价①：CAS 让合法路径拿 0 行必须回滚，不是放宽判据）。</li>
-     *   <li>**状态 CAS**（{@code delete_status <> 目标值}）：改前 {@code WHERE id IN (...)} 一句话什么状态都改、
-     *       重复点名第二发照样返回 1 行 ⇒ 调用方分不清「我改的」还是「别人早改好了」。现在第二发拿 0 行。
-     *       用 {@code is null or <>} 是因为这列可空（现库 0 行 NULL，但 {@code IS_NULLABLE=YES}），
-     *       裸 {@code <>} 会把 NULL 行判成「已经是目标值」而静默不删。</li>
-     * </ul>
-     * 残余边界如实写：门是「先查后写」，两句之间新落的一单挡不住 —— 软删商品不动库存账、订单靠自身快照履约，
-     * 没有 SKU 删除那种资损面（那处才把判定塞进 DELETE 的 WHERE，见 {@code PmsSkuStockServiceImpl.deleteSku}）。
+     * 批量软删除或恢复商品。
+     *
+     * <p>删除方向先检查商品是否挂着已付款且未完成的订单，有则整批拒绝，不会出现删一半的情况；
+     * 恢复方向不检查，把已软删除的商品放回来是正常业务。
+     *
+     * <p>更新条件带上“当前状态不等于目标状态”，重复提交同一批时第二次返回 0 行，
+     * 调用方能分清“这次改的”和“早就改好了”。该列可为空，因此条件里额外包含 IS NULL 那一组，
+     * 否则 NULL 行会被判成已经是目标值而漏改。
+     *
+     * <p>检查与写入是两条语句，两步之间新产生的订单拦不住；软删除不改库存，订单按下单时的快照履约，
+     * 没有资金损失风险，因此这里不把判定并入 UPDATE 条件。
      */
     @Override
     public int updateDeleteStatus(List<Long> ids, Integer deleteStatus) {
@@ -564,20 +568,20 @@ public class PmsProductServiceImpl implements PmsProductService {
         }
         PmsProduct record = new PmsProduct();
         record.setDeleteStatus(deleteStatus);
-        // 两个 criteria 相或才是 mbg 的 OR 语义（`criteria.or()` 无参 = 开一组新条件）；
-        // 把 `andDeleteStatusIsNull()` 直接接在同一组后面会 AND 成恒假谓词 ⇒ 谁都删不掉。
+        // 两个 criteria 用 or 组合才是 OR 语义（criteria.or() 无参开启一组新条件）；
+        // 把 andDeleteStatusIsNull() 接在同一组后面会与原条件 AND 成恒假，结果谁都删不掉。
         PmsProductExample example = new PmsProductExample();
         example.createCriteria().andIdIn(ids).andDeleteStatusNotEqualTo(deleteStatus);
         example.or().andIdIn(ids).andDeleteStatusIsNull();
         int count = productMapper.updateByExampleSelective(record, example);
-        //批21：软删同理，文档必须跟着走
+        // 软删除同样要让 ES 文档跟着更新。
         productIndexSyncService.refreshAfterCommit(ids);
         return count;
     }
 
     /**
-     * 批173 · 见接口注释。两步：① 先确认商品在（不存在 ⇒ 空表，⛔ 不带 example 去查子表）；
-     * ② {@code create_time desc} 排序 —— 后台那格要看的是「最近一次核验说了什么」。
+     * 查询某商品的审核记录，按创建时间倒序，最近一次核验在最前。
+     * 商品不存在时返回空列表，不查询子表。
      */
     @Override
     public java.util.List<com.dev.mall.model.PmsProductVertifyRecord> listVertifyRecords(Long productId) {
@@ -591,13 +595,16 @@ public class PmsProductServiceImpl implements PmsProductService {
     }
 
     /**
-     * 批175 · 见接口注释。守卫**先于一切写路径**：缺参 / 源=目标 / 目标分类不存在 ⇒ 原话抛出，
-     * {@code productMapper} 一次都不许被调（⛔ 守卫失守绝不走到 UPDATE，那会把
-     * {@code product_category_id} 写悬空或清空 —— update 族「先删后插静默清兄弟行」的教训）。
-     * 转移本体是一条**定点 UPDATE**（只动 {@code product_category_id} 与冗余列
-     * {@code product_category_name}）；🔴 不按 {@code delete_status} 过滤：分类撤并语义下
-     * 回收站里的商品也必须跟着走，否则「还原」后会挂在已撤并的旧分类上。移动的行随后刷
-     * ES 文档（{@code EsProduct} 两格都带分类字段）。回放幂等：源下已无商品 ⇒ 0 行、不算错。
+     * 把一个分类下的商品整体转移到另一个分类。
+     *
+     * <p>三条前置校验先于任何写入：两个 id 必填、源分类与目标分类不同、目标分类真实存在。
+     * 校验不过直接抛 {@link IllegalArgumentException}，不会把 {@code product_category_id} 写成空值或悬空值。
+     *
+     * <p>只更新 {@code product_category_id} 与冗余列 {@code product_category_name} 两列；不按
+     * {@code delete_status} 过滤，回收站里的商品也要跟着转移，否则恢复后会挂在已撤销的旧分类上。
+     * 转移后刷新这些商品的 ES 文档。
+     *
+     * <p>重复调用是安全的：源分类下已无商品时返回 0，也算成功。
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -616,7 +623,7 @@ public class PmsProductServiceImpl implements PmsProductService {
         queryExample.createCriteria().andProductCategoryIdEqualTo(sourceCategoryId);
         List<PmsProduct> moving = productMapper.selectByExample(queryExample);
         if (moving.isEmpty()) {
-            // 回放（或空源分类）：无事可做就是成功，⛔ 不是 failed
+            // 重复调用或源分类本来就是空的：无事可做就是成功，不当作失败。
             return 0;
         }
         PmsProduct record = new PmsProduct();
@@ -633,8 +640,8 @@ public class PmsProductServiceImpl implements PmsProductService {
     }
 
     /**
-     * 批178 · 价检操作日志的**读侧**。口径与核验记录（批173）同族：先判商品在
-     * （不存在 ⇒ 空表且**一次都不查**子表），按 {@code create_time} 倒序（最近一次改价在最前）。
+     * 查询某商品的改价操作日志，按创建时间倒序，最近一次改价在最前。
+     * 商品不存在时返回空列表，不查询子表。
      */
     @Override
     public java.util.List<PmsProductOperateLog> listOperateLogs(Long productId) {
@@ -648,11 +655,14 @@ public class PmsProductServiceImpl implements PmsProductService {
     }
 
     /**
-     * 批178 · 组一行价检日志；四维都**没真变** ⇒ 返回 null（⛔ 不许每次 update 都记噪声行）。
-     * <p>🔴 selective 语义：{@code updateByPrimaryKeySelective} 只更新 param 里**非 null** 的列
-     * ⇒ param 为 null 的维度根本不会被写进库，不算变化（判据③钉这一格，摘掉这个短路会记假变化行）。
-     * BigDecimal 用 {@code compareTo} 判等（2.00 与 2.0 是同一个价，判据②钉）。
-     * 列映射走宏原设计：price_* ← {@code originalPrice}（市场价）、sale_price_* ← {@code price}（销售价）。
+     * 组装一条改价日志；市场价、销售价、赠积分、积分使用限额四项都没有真实变化时返回 null，
+     * 避免每次更新都写入无意义的记录。
+     *
+     * <p>更新使用 selective 语义，只写非 null 的列，因此新值为 null 表示没有提交、不算变化。
+     * BigDecimal 用 {@code compareTo} 比较，2.00 与 2.0 视为同一个价格。
+     *
+     * <p>列名沿用原设计：{@code price_*} 对应市场价 {@code originalPrice}，
+     * {@code sale_price_*} 对应销售价 {@code price}。
      */
     PmsProductOperateLog buildOperateLog(PmsProduct oldProduct, PmsProduct newProduct, String operator) {
         boolean priceChanged = changedBySelectiveUpdate(oldProduct.getOriginalPrice(), newProduct.getOriginalPrice());
@@ -677,8 +687,7 @@ public class PmsProductServiceImpl implements PmsProductService {
         return log;
     }
 
-    /** selective 更新语义下的「真变化」：新值为 null = 没提交 = 不算变化。 */
-    /** selective 更新语义下的「真变化」（BigDecimal）：新值为 null = 没提交 = 不算变化；compareTo 判等（scale 不是变化）。 */
+    /** selective 更新语义下的“真变化”：新值为 null 表示没提交，不算变化；BigDecimal 用 compareTo 判等，scale 差异不算变化。 */
     static boolean changedBySelectiveUpdate(BigDecimal oldV, BigDecimal newV) {
         if (newV == null) {
             return false;
@@ -694,9 +703,11 @@ public class PmsProductServiceImpl implements PmsProductService {
     }
 
     /**
-     * 批180 · 见接口注释。与批175 同族：守卫先于写路径、两列同改、幂等 0 行也算成功。
-     * 🔴 UPDATE 条件刻意写成「{@code id IN ids AND category <> target} **OR** {@code id IN ids AND category IS NULL}」：
-     * 只写 {@code <>} 会把分类为 NULL 的商品漏在 WHERE 外（SQL 三值逻辑），它们恰好是最需要被指派分类的那批。
+     * 把勾选的商品转移到指定分类，与整类转移共用同一套校验和更新方式。
+     *
+     * <p>只更新 {@code product_category_id} 与 {@code product_category_name} 两列，已在目标分类的商品不参与更新。
+     * 条件写成“category 不等于目标值 OR category 为 NULL”：SQL 的三值逻辑会让 NULL 行在单独使用
+     * {@code <>} 时被漏掉，而这些商品恰恰最需要被指派分类。重复调用返回 0 也算成功。
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -718,14 +729,14 @@ public class PmsProductServiceImpl implements PmsProductService {
         example.createCriteria().andIdIn(ids).andProductCategoryIdNotEqualTo(targetCategoryId);
         example.or(example.createCriteria().andIdIn(ids).andProductCategoryIdIsNull());
         int count = productMapper.updateByExampleSelective(record, example);
-        //已在目标分类的商品也被刷一次文档是刻意省掉的预查——同值刷写无副作用，省一次 SELECT
+        // 已在目标分类的商品也会被刷新一次文档，这是刻意省掉预查：同值重写没有副作用，还能少一次查询。
         productIndexSyncService.refreshAfterCommit(ids);
         LOGGER.info("商品按 ids 转移完成：targetCategoryId={}（{}），勾选 {} 个，移动 {} 行",
                 targetCategoryId, target.getName(), ids.size(), count);
         return count;
     }
 
-    /** 批178 · 操作人取当前后台登录 id；无会话上下文（系统内调用/单测）⇒ "system" 兜底。 */
+    /** 操作人取当前后台登录 id；没有会话上下文（系统内调用或单测）时返回 "system"。 */
     String currentOperator() {
         try {
             return cn.dev33.satoken.stp.StpUtil.getLoginIdAsString();
@@ -734,10 +745,10 @@ public class PmsProductServiceImpl implements PmsProductService {
         }
     }
 
+    /** 按名称或货号模糊查询未删除的商品，最多返回 50 条，供下拉框使用。 */
     @Override
     public List<PmsProduct> list(String keyword) {
-        // 批345（E 段复核）：这条口径是"下拉框模糊查"，改前无分页无上限 —— 关键词打宽（或空）时整表都回来，
-        // 列表页一多就是一次全表搬运。封顶 50 并按 id 倒序（新商品优先，且顺序确定、翻页无意义的下拉不抖）。
+        // 供下拉框使用。关键词很宽或为空时会命中整表，因此限制 50 条并按 id 倒序：新商品优先，顺序稳定。
         PageHelper.startPage(1, 50);
         PmsProductExample productExample = new PmsProductExample();
         PmsProductExample.Criteria criteria = productExample.createCriteria();
@@ -751,7 +762,8 @@ public class PmsProductServiceImpl implements PmsProductService {
     }
 
     /**
-     * 建立和插入关系表操作
+     * 把子表数据挂到商品上并批量插入：先清空每行的 id、写入 productId，再调用 DAO 的 insertList。
+     * 七类关联子表共用这段逻辑，因此通过反射调用读写方法；异常统一转成 RuntimeException 抛出，使调用方事务回滚。
      *
      * @param dao       可以操作的dao
      * @param dataList  要插入的数据

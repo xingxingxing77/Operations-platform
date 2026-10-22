@@ -18,13 +18,13 @@ import org.springframework.web.bind.annotation.ResponseBody;
 import java.util.List;
 
 /**
- * 风控事件的**后台读取口**（批76）—— FA4「SQL 拒绝态 / 审计留痕」两面板的输入。
+ * 风控事件的后台读取接口——「SQL 拒绝态 / 审计留痕」两个运营面板的输入。
  *
- * <p>🔴 **落在后台登录态下（{@code /risk/**}，不在 {@code /internal/**} 里）**：这两格是要给运营看的页面，
- * 而内部凭据（{@code X-Mall-Internal-Token}）**进不了浏览器产物**（admin 仓有一条结构判据
- * `no-internal-token.test.mjs` 正卡着这条）。写面才是内部的（闸门自己写），读面是后台的。
+ * <p>落在后台登录态下（{@code /risk/**}，不在 {@code /internal/**} 里）：数据要展示给运营页面，
+ * 而内部凭据（{@code X-Mall-Internal-Token}）不能进浏览器端代码（admin 前端有结构测试
+ * {@code no-internal-token.test.mjs} 卡着这条）。写事件走内部通道，读取走后台登录态。
  *
- * <p>两面板共用这一条口：各自传自己的 {@code eventType} —— 「SQL 拒绝态」传 {@code ai_text2sql}，
+ * <p>两个面板共用这一接口：各自传自己的 {@code eventType}——「SQL 拒绝态」传 {@code ai_text2sql}，
  * 「审计留痕」传 {@code seckill}；不传 = 全部（运维排查时用）。
  */
 @Controller

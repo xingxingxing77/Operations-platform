@@ -17,7 +17,10 @@ import org.springframework.web.bind.annotation.ResponseBody;
 import org.springframework.web.client.ResourceAccessException;
 
 /**
- * 全局异常处理
+ * 全局异常兜底处理：把业务异常与外部依赖故障统一转成 {@link CommonResult} 响应体。
+ *
+ * <p>刻意只登记明确的异常类型、不加 catch-all：404/405/400 等仍由 Spring 自己返回，保留 HTTP 语义；
+ * 过宽的兜底会把它们吞成 200 + code，破坏前端对状态码的判断。
  */
 @ControllerAdvice
 // 显式排在各服务自己的 advice（portal/admin 的 SaToken advice 是 @Order(0)）之后，
@@ -27,24 +30,23 @@ public class GlobalExceptionHandler {
     private static final Logger LOGGER = LoggerFactory.getLogger(GlobalExceptionHandler.class);
     /**
      * 外部依赖不可用时给调用方的固定文案。
-     * 不带 e.getMessage()：那条里常有连接串、库名、端口，正是要防的外泄面（网关侧 B2 已同样处理）
+     * 不带 e.getMessage()：那条里常有连接串、库名、端口，属于要防的信息外泄面。
      */
     private static final String DEPENDENCY_DOWN_MESSAGE = "服务暂时不可用，请稍后重试";
 
     /**
      * 只兜「外部依赖失败」这一族：DB 连接断、Redis 连不上、下游 HTTP 调用超时/不可达。
-     * 改前它们一路裸抛成 HTTP 500，而 C 端 `utils/http.ts:98` 是先判 statusCode 是否 2xx 再读 code，
-     * 非 2xx 分支里读的 `message` 在 Boot 默认 `include-message=never` 下是空的
-     * ⇒ 用户只看到「请求错误」，我们也拿不到上下文。
-     * 🔴 **没有加 catch-all**：404/405/400 由 Spring 自己发，保留 HTTP 语义
-     * （否则 B1 已实测的「dev 端点门控关掉时 paySuccess 返回 HTTP 404」会被改成 200+code），
-     * 逐类登记见 docs/decisions.md D39。
+     * 改造前它们一路裸抛成 HTTP 500，而前端请求工具是先判 statusCode 是否 2xx 再读 code，
+     * 非 2xx 分支里读的 message 在 Boot 默认 include-message=never 下是空的，
+     * 用户只看到「请求错误」，后端也拿不到上下文。
+     * 刻意不加 catch-all：404/405/400 由 Spring 自己返回，保留 HTTP 语义，
+     * 否则诸如「dev 端点开关关闭时 paySuccess 返回 HTTP 404」的场景会被吞成 200 + code。
      *
-     * 🔴 `TransientDataAccessResourceException` 是 2026-09-22 统一步验 Ⓒ 实测补进来的（缺陷 T-43）：
-     * 停掉 redis **容器**时 Docker 仍占着发布端口，SYN 被黑洞而不是 RST，Lettuce 走的是「命令超时」
-     * （`QueryTimeoutException`，即本类的子类）而不是「连接失败」⇒ 原来那三类一个都不匹配，
-     * 判据 `T-40附带` 当时实测到的是裸 `HTTP 500` + Boot error body。
-     * 故意**不**收 `InvalidDataAccessResourceUsageException`（坏 SQL/语法也在那一支里），免得把真 bug 洗成「服务暂时不可用」。
+     * <p>{@code TransientDataAccessResourceException} 是针对"停掉 Redis 容器但端口仍被 Docker 占用"这一场景补上的：
+     * 此时 SYN 被黑洞而不是 RST，Lettuce 报的是命令超时（{@code QueryTimeoutException}，本类的子类）
+     * 而不是连接失败，原本那三类一个都不匹配，会裸抛 HTTP 500 + Boot 默认错误体。
+     * 刻意<b>不</b>收 {@code InvalidDataAccessResourceUsageException}（坏 SQL/语法也在那一支里），
+     * 免得把真正的代码缺陷洗成「服务暂时不可用」。
      */
     @ResponseBody
     @ExceptionHandler({DataAccessResourceFailureException.class, RedisConnectionFailureException.class,

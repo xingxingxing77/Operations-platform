@@ -23,13 +23,13 @@ public class RefundContext {
     private BigDecimal orderPayAmount;
     /**
      * 退货物流单号（`oms_order_return_apply.company_no`）。
-     * 🔴 T-48①：退款前必须非空 —— 它是「货已经在回程上」的唯一系统证据。
+     * 退款前必须非空：它是“货已经在回程上”的唯一系统证据。
      */
     private String companyNo;
 
     /**
-     * D95 第二半（退款同笔冲销）要用的三格：订单的**会员**与**当初入账的**积分/成长值（`oms_order` 三列）。
-     * 🔴 不从 `ums_member` 现读 —— 那是"现在有多少"，与"本单当初挣了多少"不是一回事。
+     * 退款同笔冲销所需的三格：订单的会员 id，以及当初入账的积分/成长值（`oms_order` 三列）。
+     * 不从 `ums_member` 现读：那里是“现在有多少”，与“本单当初挣了多少”不是一回事。
      */
     private Long memberId;
     private Integer orderIntegration;

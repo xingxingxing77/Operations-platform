@@ -5,21 +5,21 @@ import com.dev.mall.model.UmsMember;
 import java.util.regex.Pattern;
 
 /**
- * A6.1 的 <b>半 B：秒杀拦截用的本地规则引擎</b>。
+ * 秒杀拦截用的本地风控规则引擎。
  *
- * <p>🔴 三条硬约束，改之前先读：
+ * <p>三条硬约束，改之前先读：
  * <ol>
- *   <li><b>纯函数</b> —— ⛔ 不调 LLM、⛔ 不上网、⛔ 不查库、⛔ 不碰 Redis。判据的入参只有
- *       调用方<b>已经在手</b>的会员/商品/请求数据。理由：它挂在秒杀热路径上，「拦截器自己先挂」
+ *   <li><b>纯函数</b>：不调 LLM、不发网络请求、不查库、不碰 Redis。裁决的入参只有
+ *       调用方已经在手的会员/商品/请求数据。理由：它挂在秒杀热路径上，「拦截器自己先挂」
  *       比「拦不住」更糟。</li>
- *   <li><b>规则表是顺序敏感的</b>：先命中的 <b>block</b> 短路返回；没有 block 时取风险级最高的一条
- *       <b>observe</b>（只留痕、不改判）。</li>
- *   <li><b>位置钉死</b>在 {@code SeckillTradeService.grab} 的「所有入参门禁之后、Redis 配额 CAS
- *       之前」—— ⛔ 不拖到建单，那时 Lua 的 {@code GETDEL} 已把通行证吃掉了（批78 那条教训）。</li>
+ *   <li><b>规则表顺序敏感</b>：先命中的 block 短路返回；没有 block 时取风险级最高的一条
+ *       observe（只留痕、不改判）。</li>
+ *   <li><b>调用位置固定</b>在 {@code SeckillTradeService.grab} 的「所有入参校验之后、Redis 配额 CAS
+ *       之前」——不能拖到建单时才判，那时 Lua 的 {@code GETDEL} 已把通行证消费掉了。</li>
  * </ol>
  *
- * <p>做静态工具而不是 {@code @Component}：它的判据是「给定上下文 ⇒ 给定裁决」，不需要 Spring
- * 就能证。
+ * <p>做静态工具而不是 {@code @Component}：行为是「给定上下文得出给定裁决」的纯映射，不需要 Spring
+ * 就能验证。
  */
 public final class RiskRuleEngine {
 
@@ -32,7 +32,7 @@ public final class RiskRuleEngine {
     /** 幂等键形态可疑（观察档，不改判）。客户端正常生成的键是 UUID/时间戳一类的 URL-safe 串。 */
     public static final String RULE_IDEMPOTENCY_KEY_SHAPE = "IDEMPOTENCY_KEY_SHAPE";
 
-    /** 幂等键的合法字符集（与 {@code grab} 的长度门是两件事：长度门在调用方，这里只管形态）。 */
+    /** 幂等键的合法字符集（与 {@code grab} 的长度校验是两件事：长度校验在调用方，这里只管形态）。 */
     private static final Pattern IDEMPOTENCY_SAFE = Pattern.compile("[A-Za-z0-9_-]{1,64}");
 
     private RiskRuleEngine() {
@@ -50,15 +50,15 @@ public final class RiskRuleEngine {
 
         // ---- 规则表（顺序即优先级）----
 
-        // R1 · 会员非正常态 ⇒ 拦。可达性说明：token 不会因为账号被禁用而失效，
-        //      「登录时禁用 ⇒ 拿不到票」挡住了新会话，但**禁用之前发的票**照样能走到这儿。
+        // 会员非正常态 ⇒ 拦。可达性说明：token 不会因为账号被禁用而失效，
+        //      登录校验挡住了禁用后的新会话，但禁用之前签发的 token 照样能走到这里。
         UmsMember member = ctx.getMember();
         if (member != null && !Integer.valueOf(1).equals(member.getStatus())) {
             return new Verdict(RULE_MEMBER_DISABLED, 2, ACTION_BLOCK,
                     "会员状态非正常（status=" + member.getStatus() + "）");
         }
 
-        // R2 · 幂等键形态可疑 ⇒ 只观察。⛔ 不改判：形态可疑不等于作弊，拦了会误伤正常客户端。
+        // 幂等键形态可疑 ⇒ 只观察、不改判：形态可疑不等于作弊，拦了会误伤正常客户端。
         String key = ctx.getIdempotencyKey();
         if (key != null && !key.isEmpty() && !IDEMPOTENCY_SAFE.matcher(key).matches()) {
             return new Verdict(RULE_IDEMPOTENCY_KEY_SHAPE, 0, ACTION_OBSERVE,
@@ -69,8 +69,8 @@ public final class RiskRuleEngine {
     }
 
     /**
-     * 规则引擎的输入 —— 只有调用方已经在手、且当前规则<b>真的用得到</b>的东西。
-     * 加规则时再往里加字段，⛔ 不预先摆没人读的槽位。
+     * 规则引擎的输入：只放调用方已经在手、且当前规则真的用得到的字段。
+     * 加规则时再往里加字段，不预先摆没人读的槽位。
      */
     public static final class Context {
 

@@ -6,14 +6,13 @@ import com.dev.mall.dto.EsSyncReplayResult;
 import java.util.List;
 
 /**
- * 商品 → ES 的单条索引同步（批21 乙档）。
+ * 商品 → ES 的单条索引同步。
  *
- * <p>口径：业务写成功之后<strong>异步</strong>刷那一篇文档；刷失败只告警、不回滚业务，
- * 全量兜底仍是手工 {@code POST /internal/esProduct/importAll}。机制与不做的部分见
- * docs/decisions.md D53 与本批任务卡（plan/08-任务卡.md 卡·批21）。
+ * <p>约定：业务写库成功之后<strong>异步</strong>刷新对应的 ES 文档；刷新失败只告警、不回滚业务，
+ * 全量兜底是手工调用 {@code POST /internal/esProduct/importAll} 重新导入。
  *
- * <p>批24 起补上"可追溯"那一半：刷不动的商品会记进 {@code pms_es_sync_fail_log}，
- * 由 {@link #listFailures} 读出、{@link #replayPending} 重放（D54）。
+ * <p>失败可追溯：刷新一直不成功的商品会记入 {@code pms_es_sync_fail_log} 表，
+ * 通过 {@link #listFailures} 查询、{@link #replayPending} 重新入队重刷。
  */
 public interface ProductIndexSyncService {
 
@@ -30,17 +29,18 @@ public interface ProductIndexSyncService {
     void refreshAfterCommit(List<Long> productIds);
 
     /**
-     * 读失败账。
+     * 查询刷新失败的记录。
      *
      * @param status {@code PENDING} / {@code RESOLVED}，传 null 表示不限状态
      */
     List<EsSyncFailRow> listFailures(String status, int limit);
 
     /**
-     * 把还欠着的商品重新入队（<strong>异步</strong>，本方法不等结果）。
+     * 把尚未刷新成功的商品重新入队（<strong>异步</strong>，本方法不等结果）。
      *
-     * <p>销账由刷成功那一刻自己做 ⇒ 返回值只说明"入队了多少、当前还欠多少"，终态要靠 {@link #listFailures} 复查。
-     * 与开关无关：{@code mall.search.index-sync.enabled=false} 只是不自动刷，运维手工重放照旧能走。
+     * <p>失败记录只有在刷新成功那一刻才会被标记为已解决，所以返回值只说明"入队了多少、当前还积压多少"，
+     * 最终状态要靠 {@link #listFailures} 复查。不受 {@code mall.search.index-sync.enabled} 开关影响：
+     * 开关为 {@code false} 时只是不自动刷新，运维手工重放仍然可用。
      */
     EsSyncReplayResult replayPending(int limit);
 }

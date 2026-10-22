@@ -17,14 +17,16 @@ import org.springframework.web.bind.annotation.ResponseBody;
 import java.util.List;
 
 /**
- * 秒杀库存的**只读**对账入口（MO-M2d · 08 C-2 检测面）。
+ * 秒杀库存的<strong>只读</strong>对账接口。
  *
- * <p>与 {@code StockReconcileController}（C-1）同形：挂在 {@code /internal/} 前缀下
- * （mall-common 的 {@code InternalAuthConfig} 统一要 {@code X-Mall-Internal-Token}），
- * 只 GET、零写 —— Redis 余量的重推归 {@code reconcile}（CAS + 审计行），对账口只让人/检测器看见。
+ * <p>与 {@code StockReconcileController} 同一形态：挂在 {@code /internal/} 前缀下，
+ * 由 mall-common 的 {@code InternalAuthConfig} 统一要求 {@code X-Mall-Internal-Token}。
+ * 本接口只 GET、零写 —— 修正 Redis 余量属于 {@code reconcile} 的职责（CAS 更新并留审计记录），
+ * 对账接口只负责把不一致暴露给人工或检测程序查看。
  *
- * <p>为什么不给 SQL 规则：不一致的两侧一头在 Redis 一头在 DB，SQL 表达不了 ⇒ 照 C-1 的
- * 「http 取数器」形制（mall-ai 检测器经本口取行，⛔ 不重写比对逻辑）。
+ * <p>为什么不做成 SQL 查询：不一致的两侧一头在 Redis、一头在数据库，单条 SQL 表达不了，
+ * 所以沿用 http 取数的方式 —— mall-ai 的检测作业经本接口取行，比对逻辑集中在
+ * {@code SeckillStockAdminService#mismatches}，检测侧不需要自己重复实现。
  */
 @Controller
 @Hidden

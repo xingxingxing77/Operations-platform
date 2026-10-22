@@ -19,7 +19,11 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * 前台订单管理Service实现类
+ * 前台商品查询 Service 实现。
+ *
+ * <p>提供关键词搜索、商品分类树与商品详情聚合（品牌、属性、SKU 库存、阶梯/满减价格、可用优惠券）。
+ * 详情接口在网关匿名白名单（/mall-portal/product/**）内开放，商品不存在或已删除时统一返回业务失败，
+ * 而不是抛出 500。
  */
 @Service
 public class PmsPortalProductServiceImpl implements PmsPortalProductService {
@@ -58,12 +62,12 @@ public class PmsPortalProductServiceImpl implements PmsPortalProductService {
         PmsProductExample example = new PmsProductExample();
         PmsProductExample.Criteria criteria = example.createCriteria();
         criteria.andDeleteStatusEqualTo(0);
-        // 批341 · A11（台账 plan/09 §6）：改前只过 delete_status ⇒ 未上架商品在门户带价可见；
-        // ES 那条搜索（EsProductDao.xml:41）早就是 delete_status = 0 and publish_status = 1
-        // ⇒ 两个搜索口口径归一到这里（publish_status：0->下架；1->上架，mall.sql:1095）。
+        // 只过滤 delete_status 的话，未上架商品也会在门户带价可见；ES 搜索（EsProductDao.xml）同样
+        // 要求 delete_status=0 且 publish_status=1，这里保持同一条件，两个搜索入口结果一致
+        // （publish_status：0->下架；1->上架）。
         criteria.andPublishStatusEqualTo(1);
-        // 批341 · A12：通配符与转义符本身先转掉（同批247 OmsPortalOrderServiceImpl 订单号那条的形状）
-        // ⇒ 用户输 "100%" 搜的是字面量，不会因输入里带 % 变成"整张表都算命中"（MySQL 默认转义符就是反斜杠）。
+        // 通配符（% _）与转义符（\）本身先转义掉，用户输入 "100%" 搜的是字面量，
+        // 不会因输入里带 % 而把任意串都算成命中（MySQL 默认转义符就是反斜杠）。
         String sn = keyword == null ? "" : keyword.trim();
         if (StrUtil.isNotEmpty(sn)) {
             criteria.andNameLike("%" + sn.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%");
@@ -74,7 +78,7 @@ public class PmsPortalProductServiceImpl implements PmsPortalProductService {
         if (productCategoryId != null) {
             criteria.andProductCategoryIdEqualTo(productCategoryId);
         }
-        // 批30 N-11：价格区间。只给一端就是半开区间（不是"两端都得传"那种奇怪约束）
+        // 价格区间允许只传一端，此时为半开区间
         if (minPrice != null) {
             criteria.andPriceGreaterThanOrEqualTo(minPrice);
         }
@@ -109,9 +113,9 @@ public class PmsPortalProductServiceImpl implements PmsPortalProductService {
         PmsPortalProductDetail result = new PmsPortalProductDetail();
         //获取商品信息
         PmsProduct product = productMapper.selectByPrimaryKey(id);
-        // 🔴 批338 · 改前查不到就直接 product.getBrandId() ⇒ 裸 HTTP 500。这条口在网关匿名白名单里
-        //   （/mall-portal/product/**），所以任何一个人扫一个不存在的 id 就能打出一枚 500 与一行堆栈日志。
-        //   形状与后台那侧一致（PmsProductServiceImpl#update：不存在或已删除都归一句业务失败）。
+        // 商品不存在或已删除时返回业务失败，不能直接往下取字段：详情接口在网关匿名白名单
+        // （/mall-portal/product/**）内，直接取 product.getBrandId() 会抛空指针变成裸 500，
+        // 任何人扫一个不存在的 id 就能打出 500 与一行堆栈日志。处理方式与后台 PmsProductServiceImpl#update 一致。
         if (product == null || Integer.valueOf(1).equals(product.getDeleteStatus())) {
             Asserts.fail("商品不存在或已删除");
         }
@@ -138,14 +142,14 @@ public class PmsPortalProductServiceImpl implements PmsPortalProductService {
         skuExample.createCriteria().andProductIdEqualTo(product.getId());
         List<PmsSkuStock> skuStockList = skuStockMapper.selectByExample(skuExample);
         result.setSkuStockList(skuStockList);
-        //商品阶梯价格设置（批338：promotion_type 可空，⛔ 不许再写 ==3 这种拆箱比较）
+        //商品阶梯价格设置（promotion_type 可能为 null，必须用包装类型 equals 比较，避免拆箱空指针）
         if(Integer.valueOf(3).equals(product.getPromotionType())){
             PmsProductLadderExample ladderExample = new PmsProductLadderExample();
             ladderExample.createCriteria().andProductIdEqualTo(product.getId());
             List<PmsProductLadder> productLadderList = productLadderMapper.selectByExample(ladderExample);
             result.setProductLadderList(productLadderList);
         }
-        //商品满减价格设置（批338：同上，NULL 走"不加载该类配置"，不是 500）
+        //商品满减价格设置（同上：promotion_type 为 null 时直接跳过，不加载该类配置，而不是报错）
         if(Integer.valueOf(4).equals(product.getPromotionType())){
             PmsProductFullReductionExample fullReductionExample = new PmsProductFullReductionExample();
             fullReductionExample.createCriteria().andProductIdEqualTo(product.getId());

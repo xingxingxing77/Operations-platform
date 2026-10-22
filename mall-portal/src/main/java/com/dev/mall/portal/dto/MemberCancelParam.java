@@ -3,14 +3,15 @@ package com.dev.mall.portal.dto;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 /**
- * 会员自助注销入参（产品卡 P-35 「会员自助注销」）。
+ * 会员自助注销入参。
  *
- * <p>🔴 这里**故意没有** {@code memberId} 字段：被注销的账号只从会话取
- * （{@code getCurrentMember().getId()}）—— 与改密口（{@code MemberPasswordUpdateParam}）、
- * 资料口（{@code MemberProfileUpdateParam}）同一套纪律，多传的字段被 Jackson 丢掉而不是照办。
+ * <p>故意没有 {@code memberId} 字段：被注销的账号只从登录会话取
+ * （{@code getCurrentMember().getId()}），与改密口（{@code MemberPasswordUpdateParam}）、
+ * 资料口（{@code MemberProfileUpdateParam}）同一套纪律；调用方即使多传会员字段，
+ * 也会被 Jackson 丢弃而不是照办。
  *
- * <p>确认强度（用户口径）：已登录 + 口令再校验（{@code password}，BCrypt 比对）；
- * 短信通道未配 ⇒ 不做 SMS 二次确认，改为要求显式确认字段 {@code confirm=true}。
+ * <p>确认强度：已登录 + 口令再校验（{@code password}，BCrypt 比对）。
+ * 短信通道未接入，因此不做短信二次确认，改为要求显式确认字段 {@code confirm=true}。
  */
 @Schema(description = "会员自助注销入参（口令再校验 + 显式确认）")
 public class MemberCancelParam {

@@ -18,18 +18,18 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 闸门②「只读账号」+ 闸门③的执行半边（语句超时）。
+ * AI 自然语言查询的只读执行器：只用只读账号执行，并对语句施加超时限制（与 {@link AiQueryGate} 的校验半边配套）。
  *
- * <p>🔴 <b>为什么不加第二个 {@code DataSource} bean</b>：Spring Boot 一见到容器里已有 {@code DataSource}
- * 就<b>整体退回</b>自动装配，本项目两个模块都是 Druid 单数据源、零多源先例 —— 为一个低频 AI 端点
- * 去动主数据源的装配，风险与收益不成比例。这里直接用 {@link DriverManager} 按需开一条<b>短连接</b>，
- * 用完即关，主数据源一个字节都不碰。
+ * <p><b>为什么不为只读账号单独声明第二个 {@code DataSource} bean</b>：Spring Boot 一旦发现容器里
+ * 已有 {@code DataSource}，会整体退回数据源自动装配，而本项目两个模块都是 Druid 单数据源、
+ * 没有多数据源先例 —— 为一个低频 AI 端点去动主数据源的装配，风险与收益不成比例。
+ * 这里直接用 {@link DriverManager} 按需开一条<b>短连接</b>，用完即关，完全不经过主数据源。
  *
- * <p>🔴 <b>缺配置时的行为是 fail-loud、不是回落主账号</b>：没配只读账号 ⇒ {@link #configured()} 为假 ⇒
- * 调用方按「闸门②拒绝」处理并留痕。绝不拿主账号顶上去把它做绿（那等于第②道不存在）。
+ * <p><b>缺配置时的行为是 fail-loud、不是回落主账号</b>：没配只读账号时 {@link #configured()} 为假，
+ * 调用方按「未配置只读账号」拒绝请求并留痕。绝不拿主账号顶上去凑可用，否则只读这道防线等于不存在。
  *
  * <p>连接上还额外施加两道与账号无关的护栏：{@code setReadOnly(true)}（驱动层拒绝写）与
- * {@code setQueryTimeout(5)}（闸门③的时间半边）。
+ * {@code setQueryTimeout(5)}（语句超时）。
  */
 @Component
 public class ReadOnlyQueryExecutor {
@@ -43,13 +43,13 @@ public class ReadOnlyQueryExecutor {
     @Value("${mall.ai.query.readonly-password:}")
     private String password;
 
-    /** 只读账号是否已配置（缺 ⇒ 闸门②拒，不回落到主账号）。 */
+    /** 只读账号是否已配置（未配置时由调用方拒绝请求，不回落到主账号）。 */
     public boolean configured() {
         return !isBlank(url) && !isBlank(username);
     }
 
     /**
-     * 执行一条已过闸门的查询。
+     * 执行一条已通过 {@link AiQueryGate} 校验的只读查询。
      *
      * @throws SQLException 连接/执行失败；超时在这里表现为 {@code SQLTimeoutException}（SQLException 子类）
      */
@@ -69,8 +69,8 @@ public class ReadOnlyQueryExecutor {
     }
 
     /**
-     * 拼 SQL。🔴 列名/视图名/运算符<b>只可能来自白名单</b>（调用方已过 {@link AiQueryGate}），
-     * 值一律用 {@code ?} 绑定 ⇒ 这里不、也不需要做任何转义。
+     * 拼 SQL。列名/视图名/运算符只可能来自白名单（调用方已过 {@link AiQueryGate}），
+     * 值一律用 {@code ?} 绑定，因此这里不需要、也不应做任何转义。
      */
     static String buildSql(AiQueryParam param) {
         StringBuilder sb = new StringBuilder("SELECT ");
@@ -125,7 +125,7 @@ public class ReadOnlyQueryExecutor {
             case "in":
                 return "IN";
             default:
-                // 到不了这儿：op 已过白名单枚举
+                // 正常流程到不了这里：op 已经过白名单枚举校验
                 throw new IllegalArgumentException("unsupported op: " + op);
         }
     }

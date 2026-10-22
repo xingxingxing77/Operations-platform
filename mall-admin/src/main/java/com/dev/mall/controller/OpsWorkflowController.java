@@ -17,21 +17,21 @@ import cn.dev33.satoken.stp.StpUtil;
 import java.util.Map;
 
 /**
- * M12 跨域工作流的 **admin 网关代理口**（MO-M12wf-9 · 拍板件②）。
+ * 运维工作流的 mall-admin 代理接口：把前端（Sa-Token 登录态）的请求转发到 mall-ai 的
+ * {@code /ops/workflows} 三个端点。
  *
- * <p>前端（Sa-Token 登录态）→ 本口 → mall-ai 的 {@code /ops/workflows} 三口（服务轨转发）。
- * 为什么由 mall-admin 代理而不是前端直连 mall-ai：与 §A 其余 {@code /ops/**} 口同一登录面、
- * 同一审计与权限边界；mall-ai 侧按**双轨**验内网令牌并采信随行的 {@code X-Mall-Actor}。
+ * <p>由 mall-admin 代理而不是前端直连 mall-ai：与其他 {@code /ops/**} 接口共用同一登录面、
+ * 同一审计与权限边界；mall-ai 侧校验内部令牌，并采信随行请求头 {@code X-Mall-Actor} 里的操作者标识。
  *
- * <p>🔴 actor 取 Sa-Token 会话（{@code admin:{loginId}}），⛔ 请求体自报；
- * 🔴 本口**纯转发**：状态码 / {@code Location} / 信封原样回给前端，⛔ 不改写 mall-ai 的
- * 任何裁决（ 建 run 202、404/409/503 全透传）。
+ * <p>操作者标识取自 Sa-Token 会话（{@code admin:{loginId}}），不信任请求体自报。
+ * 本控制器纯转发：状态码 / {@code Location} / 响应信封原样回给前端，不改写 mall-ai 的任何裁决
+ * （建 run 返回 202，404/409/503 全部透传）。
  */
 @Controller
 @Tag(name = "OpsWorkflowController", description = "M12 跨域工作流（代理 mall-ai）")
 @RequestMapping("/ops/workflows")
-// 🔴 R2（B-16）：与其余 /ops 控制器同一道开关 —— `mall.ops.enabled=false` 时整组路由不注册（404 语义），
-//    否则关着 ops 面却独留三枚工作流代理口（还会去敲 mall-ai）。
+// 与其余 /ops 控制器共用同一道开关：mall.ops.enabled=false 时整组路由不注册（表现为 404），
+//    否则运营面板已关闭却独留三个工作流代理口，还会继续去请求 mall-ai。
 @ConditionalOnProperty(name = "mall.ops.enabled", havingValue = "true")
 public class OpsWorkflowController {
 
@@ -45,7 +45,7 @@ public class OpsWorkflowController {
         return "admin:" + StpUtil.getLoginIdAsString();
     }
 
-    /** mall-ai 的信封（{code,message,data}）原样转 Map —— 🔴 不再包一层（信封即前端契约）。 */
+    /** mall-ai 的响应信封（{code,message,data}）原样转 Map，不再包一层：该信封本身就是前端契约。 */
     @SuppressWarnings("unchecked")
     private Map<String, Object> toMap(MallAiOpsClient.AiResponse r) {
         return objectMapper.convertValue(r.body(), Map.class);

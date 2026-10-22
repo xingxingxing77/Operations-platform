@@ -15,15 +15,15 @@ import org.springframework.web.bind.annotation.ResponseBody;
 import java.util.List;
 
 /**
- * FAQ 语料的**内部只读**口（A2.1 的 faq 面源）。
+ * FAQ 语料的<strong>内部只读</strong>接口，作为向量对齐作业的 FAQ 数据源。
  *
- * <p>为什么要这个口：向量对齐作业（`mall-ai/jobs/embedding_job.py`）要拿"当前可见的 FAQ 全量"去和
- * `ai_faq_vector` 比差集，而 ① Python 侧车没有 DB 驱动、也不该拿库口令；② 后台那份
- * {@code GET /help/list} 在**管理员登录态**后面，作业是**服务间**调用。
- * ⇒ 挂 {@code /internal/} 前缀，由 {@code InternalAuthConfig} 统一要 {@code X-Mall-Internal-Token}（D41），
- * 与 {@code InternalProductIndexSyncController} 同一理由：不靠人记得逐个端点登记守卫。
+ * <p>为什么需要这个接口：向量对齐作业（{@code mall-ai/jobs/embedding_job.py}）要拿"当前可见的 FAQ 全量"
+ * 去和 {@code ai_faq_vector} 表比对差集，而 Python 作业侧没有数据库驱动、也不应持有数据库口令；
+ * 后台的 {@code GET /help/list} 又在<strong>管理员登录态</strong>后面，而作业是<strong>服务间</strong>调用。
+ * 所以挂 {@code /internal/} 前缀，由 {@code InternalAuthConfig} 统一要求 {@code X-Mall-Internal-Token}，
+ * 与 {@code InternalProductIndexSyncController} 同一理由：不靠人工逐个端点登记校验规则。
  *
- * <p>🔴 只读、只回 {@code show_status=1} 的条目，⛔ 不带任何写口 —— 写侧仍在 {@code CmsHelpController}。
+ * <p>只读、只返回 {@code show_status=1} 的条目，不提供任何写接口 —— 写侧仍在 {@code CmsHelpController}。
  */
 @Controller
 @Hidden

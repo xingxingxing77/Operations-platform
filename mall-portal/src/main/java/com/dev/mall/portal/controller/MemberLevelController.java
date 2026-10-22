@@ -12,10 +12,10 @@ import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.ResponseBody;
 
 /**
- * 会员等级与权益读取口（批30 N-1）。
+ * 会员等级与权益查询接口。
  *
- * <p>🔴 挂 {@code /member/**}（天然要登录段）⇒ <b>零新增网关放行</b>；身份只从会话取，
- * 入参里没有 memberId 可自报（与批29 C-1 同一条纪律）。
+ * <p>路径挂在 {@code /member/**} 下，天然要求登录后才能访问，网关不需要为它新增放行规则；
+ * 会员身份只从登录会话中获取，请求参数里没有 memberId，无法冒用他人身份查询。
  */
 @Controller
 @Tag(name = "MemberLevelController", description = "会员等级与权益")

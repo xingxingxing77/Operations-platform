@@ -6,10 +6,10 @@ import com.dev.mall.model.OmsOrderItem;
 import java.util.List;
 
 /**
- * 共用计算段的产物（批30 N-6）：摊派后的订单项 + 已装好金额字段的订单壳子。
+ * 订单金额试算的共用产物：摊派好优惠金额的订单项，加上一个已填充金额字段的订单对象。
  *
- * <p>⚪ 这里的 {@code OmsOrder} <b>只带金额与券/积分</b>，收货人、订单号、状态、时间戳等都还没填
- * ——那是下单路径独有的（试算不该也不需要）。所以它不能直接 insert，只能读金额。
+ * <p>这里的 {@code OmsOrder} <b>只带金额与券/积分字段</b>，收货人、订单号、状态、时间戳等都还没填
+ * ——那些字段只有下单路径才会填，试算阶段不需要。因此该订单对象只能用来读金额，不能直接写入数据库。
  */
 public record ComputedOrder(List<OmsOrderItem> orderItemList, OmsOrder order) {
 }

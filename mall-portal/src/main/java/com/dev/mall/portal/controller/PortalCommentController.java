@@ -28,7 +28,7 @@ public class PortalCommentController {
     @Autowired
     private OmsPortalCommentService commentService;
 
-    /** 批177 · A5 摘要透传（独立服务，⛔ 不扩 CommentAiService 的构造——五处手搓夹具的禁区）。 */
+    /** 评价 AI 摘要的透传服务。刻意独立成类而不扩展 {@code CommentAiService} 的构造：既有测试手工 new 该服务，改构造会连带破坏五处测试夹具。 */
     @Autowired
     private com.dev.mall.portal.service.CommentAiSummaryService commentAiSummaryService;
 
@@ -49,8 +49,9 @@ public class PortalCommentController {
     }
 
     /**
-     * 批239 · P-42（G-2）：我的评价（含未过审行）。🔴 未登录时 {@code getCurrentMember()} 抛 NotLoginException
-     * ⇒ 由 PortalSaTokenExceptionHandler 转 HTTP 200 + code:401（与全站"未登录"口径一致），⛔ 不走网关匿名白名单。
+     * 我的评价（分页，包含未通过审核的行）。未登录时 {@code getCurrentMember()} 抛 NotLoginException，
+     * 由 PortalSaTokenExceptionHandler 统一转成 HTTP 200 + code:401（与全站未登录处理一致）；
+     * 该路径不在网关匿名白名单中，必须携带登录态访问。
      */
     @Operation(summary = "我的评价（分页，含审核中的行）")
     @RequestMapping(value = "/my", method = RequestMethod.GET)
@@ -61,7 +62,8 @@ public class PortalCommentController {
     }
 
     /**
-     * 批239 · P-42（G-2）：待评价的订单商品行。每一行都保证提交口会放行（判据同源，见服务注释）。
+     * 待评价的订单商品行（分页）。返回的每一行都满足评价提交接口的前置条件，
+     * 与提交接口使用同一套校验规则（见服务层注释）。
      */
     @Operation(summary = "待评价的订单商品行（分页）")
     @RequestMapping(value = "/pending", method = RequestMethod.GET)
@@ -73,9 +75,10 @@ public class PortalCommentController {
     }
 
     /**
-     * 批177 · A5 评价摘要（商详页评价区的「大家怎么说」）。匿名可达走网关白名单
-     * （与 {@code /comment/list} 同消费场景）；N=3 门槛、TTL 1h 进程内缓存都在 mall-ai 侧。
-     * ⛔ 始终 code:200 —— 各档降级（未配/条数不足/对端不可达）都以 {@code data.reason} 表达，不打断商详页。
+     * 商品评价的 AI 摘要（商详页评价区的"大家怎么说"）。与 {@code /comment/list} 一样匿名可达
+     * （走网关匿名白名单）；评论条数门槛（N=3）与 1 小时进程内缓存在 mall-ai 侧实现。
+     * 始终返回 code:200：未配置、评论条数不足、下游不可达等各档降级都通过 {@code data.reason}
+     * 字段说明原因，不打断商详页渲染。
      */
     @Operation(summary = "商品评价 AI 摘要（无摘要时 data.reason 说明原因）")
     @RequestMapping(value = "/ai/summary/{productId}", method = RequestMethod.GET)

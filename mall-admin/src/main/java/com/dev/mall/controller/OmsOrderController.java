@@ -16,7 +16,9 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
 /**
- * 订单管理Controller
+ * 后台订单管理接口：查询、批量发货/关闭/删除、详情、收货人与费用修改、备注与订单日报。
+ *
+ * <p>多数写操作返回受影响行数，0 行视为失败（返回 failed）。
  */
 @Controller
 @Tag(name = "OmsOrderController", description = "订单管理")
@@ -116,7 +118,7 @@ public class OmsOrderController {
     @ResponseBody
     public CommonResult<List<OmsOrderDailyTrend>> dailyTrend(
             @RequestParam(value = "days", defaultValue = "7") Integer days) {
-        // 🔴 口径（create_time 下单日 / 只算 delete_status=0 / orderAmount=SUM(pay_amount)）见 DTO 类注释
+        // 统计规则（按 create_time 的下单日 / 只算 delete_status=0 / orderAmount=SUM(pay_amount)）见 DTO 类注释
         return CommonResult.success(orderService.dailyTrend(days));
     }
 }

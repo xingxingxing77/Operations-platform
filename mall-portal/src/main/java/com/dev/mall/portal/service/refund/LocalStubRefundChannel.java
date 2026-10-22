@@ -10,19 +10,19 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 本地退款桩 —— 存在的理由只有一个：<b>在没有支付宝三样凭据的情况下，把「执行→回填→查单」这条链路跑到能看形状</b>。
- * 用户 09-22 拍板 #3 的原话是「先跑通业务」，而真通道那半边在凭据到位前只能停在 {@code Asserts.fail}。
+ * 本地退款桩：在没有支付宝凭据的情况下，把「执行退款 → 回填 → 查单」这条链路完整跑通。
+ * 真通道在凭据配置好之前会在 {@code ensureUsable()} 处直接失败，业务联调需要一个不依赖凭据的替身。
  *
- * <p>🔴 它**不动任何钱**：没有网络、没有签名、没有渠道流水号，成功是它自己答应的。
- * 所以每次退款都打一条 {@code warn} 并把它计入 {@link #refundCalls()}，
- * 读数一律要标「**通道未验**」——不许写成「退款成功已实测」（这条禁令来自队列 09-21 拍板表 B1 那行）。
+ * <p>它不动任何真钱：没有网络调用、没有签名、没有渠道流水号，成功是它自己答应的。
+ * 因此每次退款都打一条 {@code warn} 并计入 {@link #refundCalls()}，
+ * 经此通道得到的结果一律视为「通道未验」，不得当作真实退款成功来对待。
  *
- * <p>只在 {@code mall.refund.channel=local} 时存在（仅 {@code application-dev.yml} 会这么配），
- * 与 {@link AlipayRefundChannel} 互斥 ⇒ 生产 profile 拿不到这枚 bean。
+ * <p>只在 {@code mall.refund.channel=local} 时装配（仅 {@code application-dev.yml} 会这么配），
+ * 与 {@link AlipayRefundChannel} 互斥，生产 profile 拿不到这个 bean。
  *
- * <p>{@link #queryRefunded} 的"记忆"是**进程内**的（一个 {@code refundTradeNo} 集合）：
- * 它模拟的是「通道那边其实收下了、只是我方崩在写回之前」这个窗口，好让查单兜底那条分支有可断言的形状。
- * ⚪ 重启即失忆，这是桩的固有属性，不要把它当对账能力。
+ * <p>{@link #queryRefunded} 的记忆是进程内的（一个 {@code refundTradeNo} 集合）：
+ * 它模拟「通道已收下退款、我方却崩在写回之前」的窗口，让查单兜底分支有可断言的形状。
+ * 重启即失忆，这是桩的固有属性，不能当作对账能力。
  */
 @Component
 @ConditionalOnProperty(name = "mall.refund.channel", havingValue = "local")
@@ -40,7 +40,7 @@ public class LocalStubRefundChannel implements RefundChannel {
 
     @Override
     public void ensureUsable() {
-        // 桩永远可用：这正是要它替真通道跑通链路的原因（三样凭据先不配）
+        // 桩不依赖任何外部凭据，永远可用，因此能替真通道把链路先跑通
     }
 
     @Override
@@ -63,7 +63,7 @@ public class LocalStubRefundChannel implements RefundChannel {
         return settled.get(tradeNo);
     }
 
-    /** 给判据用的只读计数：区分「查单命中所以没重发」与「又发了一次」 */
+    /** 退款执行次数的只读计数：用于区分「查单命中所以没有重发退款」与「又执行了一次退款」。 */
     public int refundCalls() {
         return refundCalls;
     }

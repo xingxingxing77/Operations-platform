@@ -3,17 +3,17 @@ package com.dev.mall.portal.dto;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 /**
- * 会员资料编辑入参（前端仓 `E:\java-agent\mall-agent-web\plan\04` 的 **P-20**，09-28 批54 落地）。
+ * 会员资料编辑入参。
  *
- * <p>🔴 白名单只有这七个字段，全部可选（不传 = 不改）。<b>身份与权益列压根没有 setter</b>：
+ * <p>白名单只有这七个字段，全部可选（不传 = 不改）。身份与权益列<b>压根没有 setter</b>：
  * {@code username}/{@code phone}/{@code password}/{@code status}/{@code memberLevelId}/
  * {@code integration}/{@code growth}/{@code luckeyCount}/{@code sourceType} ——
- * 多传的被 Jackson 丢掉（`FAIL_ON_UNKNOWN_PROPERTIES` 默认关），而不是"照改"，
- * 这条形状本身就是判据（见 {@code MemberProfileUpdateIT} 的越权那一发）。
+ * 多传的字段会被 Jackson 丢掉（`FAIL_ON_UNKNOWN_PROPERTIES` 默认关），而不是"照改"，
+ * 这个白名单形状由 {@code MemberProfileUpdateIT} 的越权用例覆盖。
  *
- * <p>⚠️ 与改密口（{@code MemberPasswordUpdateParam}）同一套纪律：被改的账号只从会话取，
- * 入参里<b>没有</b> {@code memberId}；长度上限来自列宽（{@code ums_member} 现读），
- * 因为库里 {@code sql_mode} 带 {@code STRICT_TRANS_TABLES} ⇒ 超长不是静默截断而是抛错，
+ * <p>与改密口（{@code MemberPasswordUpdateParam}）同一套纪律：被改的账号只从登录会话取，
+ * 入参里<b>没有</b> {@code memberId}；长度上限来自 {@code ums_member} 列宽 ——
+ * 库的 {@code sql_mode} 带 {@code STRICT_TRANS_TABLES}，超长不是静默截断而是抛错，
  * 服务端必须在写之前自己判并给一句人话。
  */
 @Schema(description = "会员资料编辑入参（只允许这七个字段）")

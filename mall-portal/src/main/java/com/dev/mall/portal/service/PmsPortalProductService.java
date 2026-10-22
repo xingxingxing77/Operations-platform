@@ -11,10 +11,7 @@ import java.util.List;
  */
 public interface PmsPortalProductService {
     /**
-     * 综合搜索商品
-     */
-    /**
-     * 综合搜索（批30 N-11 加了价格区间）。
+     * 综合搜索商品，支持按价格区间过滤。
      *
      * @param minPrice/maxPrice 可空；单位是元。给了就按 {@code price} 闭区间筛，
      *                          区间反了（min &gt; max）或带负数一律拒 —— 不静默返回空列表，

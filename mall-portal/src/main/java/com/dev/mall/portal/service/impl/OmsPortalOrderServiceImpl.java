@@ -37,7 +37,13 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 /**
- * 前台订单管理Service
+ * 前台订单服务：结算预览、下单、支付成功入账、取消与超时关单、订单查询与收货确认。
+ *
+ * <p>下单在同一个事务内完成库存锁定、订单与明细落库、优惠券核销、积分扣减和购物车清理；
+ * 超时取消消息只在事务提交后投递，避免回滚后仍发出指向不存在订单的取消消息。
+ *
+ * <p>重复提交由幂等键登记后返回首单；重复支付回调由订单状态 0→1 的条件更新拦住，
+ * 只有把订单从「待付款」改为「已支付」成功的那次才继续扣库存。
  */
 @Service
 public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
@@ -59,7 +65,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     private PortalOrderItemDao orderItemDao;
     @Autowired
     private SmsCouponHistoryMapper couponHistoryMapper;
-    /** 批337 · 退券走订单粒度这一句（与退款那支同一份 SQL：{@code PortalCouponDao#returnUsedCouponByOrder}）。 */
+    /** 退券按订单归还，与退款复用同一条 SQL（{@code PortalCouponDao#returnUsedCouponByOrder}）。 */
     @Autowired
     private PortalCouponDao portalCouponDao;
     @Autowired
@@ -77,9 +83,10 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     @Autowired
     private PaymentIdempotentGuard paymentIdempotentGuard;
     /**
-     * MO-D104-7b：支付域事件台账（兼事务性 Outbox）的唯一写口。
-     * 🔴 开关 `mall.trade-event.enabled` 默认 false ⇒ 本字段为 null 与否都不影响主流程（首行短路），
-     * 既有三条副作用的顺序与语义一行未动（细化稿 §7 第一条禁令）。
+     * 支付事件记录（兼作事务性发件箱 Outbox）的唯一写入口。
+     *
+     * <p>开关 mall.trade-event.enabled 默认关闭，关闭时 recordPaid 在首行直接返回，不影响主流程；
+     * 开启后事件与支付入账在同一事务内提交。
      */
     @Autowired
     private com.dev.mall.portal.component.TradeEventRecorder tradeEventRecorder;
@@ -92,6 +99,10 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     @Autowired
     private CancelOrderSender cancelOrderSender;
 
+    /**
+     * 生成结算确认页数据：购物车商品与活动信息、可用优惠券、收货地址、会员积分与金额预览。
+     * 金额预览只算商品总额与活动优惠，券和积分的抵扣在试算接口中计算。
+     */
     @Override
     public ConfirmOrderResult generateConfirmOrder(List<Long> cartIds) {
         ConfirmOrderResult result = new ConfirmOrderResult();
@@ -116,6 +127,12 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         return result;
     }
 
+    /**
+     * 提交订单：校验地址与可售状态、锁定库存、写入订单与明细、核销优惠券、扣减积分并清理购物车。
+     *
+     * <p>整体在一个事务内完成；带幂等键时，重复请求会返回首单 id。
+     * 超时取消消息注册在事务提交后发送，回滚时不会产生指向不存在订单的消息。
+     */
     @Override
     @Transactional
     public Map<String, Object> generateOrder(OrderParam orderParam, String idempotencyKey) {
@@ -125,8 +142,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         }
         //获取购物车及优惠信息
         UmsMember currentMember = memberService.getCurrentMember();
-        // 🔴 批30 N-7：下单幂等门。刻意排在<b>任何写之前</b>（锁库存、券状态变更、扣积分都在后面），
-        // 重复请求拿回首单 id 直接返回；没带请求头时 claim 返回 null ⇒ 行为与改前一致（H5 现在就不带）。
+        // 下单幂等校验：必须排在任何写操作之前（锁库存、核销券、扣积分都在后面）。
+        // 重复请求直接返回首单 id；请求未带幂等键时不启用幂等，行为与未接入幂等时一致。
         OrderSubmitIdempotentGuard.Claim claim = submitIdempotentGuard.tryClaim(idempotencyKey, currentMember.getId());
         if (claim != null) {
             if (claim.inFlight()) {
@@ -140,7 +157,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             }
         }
         List<CartPromotionItem> cartPromotionItemList = cartItemService.listPromotion(currentMember.getId(), orderParam.getCartIds());
-        // 🔴 批30 N-6：摊派与金额全部走共用段（试算口 calcAmount 调的是同一个方法）
+        // 金额与各项分摊统一走共用方法，结算试算调用的也是它，保证两处算法一致
         ComputedOrder computed = calcAmountOf(cartPromotionItemList, orderParam, currentMember);
         List<OmsOrderItem> orderItemList = computed.orderItemList();
         OmsOrder order = computed.order();
@@ -150,7 +167,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         order.setMemberId(currentMember.getId());
         order.setCreateTime(new Date());
         order.setMemberUsername(currentMember.getUsername());
-        // 批30 N-5：买家留言落库（列早就在 oms_order.note，改前这段赋值不存在）
+        // 买家留言存入 oms_order.note：去空白后超过 500 字拒绝，空串按无留言处理
         String note = orderParam.getNote();
         if (note != null) {
             String trimmed = note.trim();
@@ -161,8 +178,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         }
         //支付方式：0->未支付；1->支付宝；2->微信
         order.setPayType(orderParam.getPayType());
-        //订单来源：0->PC订单；1->app订单 —— 🔴 批55 P-18：这一行以前写死 1 ⇒ PC 单与 H5 单在库里不可区分，
-        //而后台那个「来源」下拉（OmsOrderQueryParam.sourceType + OmsOrderDao.xml 的过滤）自打有 portal 就一直筛不出 PC 单。
+        //订单来源：0->PC订单；1->app订单。取值由 OrderSourceType.normalize 统一归一：null 保留历史值 1，非法值直接拒绝。
+        //以前这里写死 1，导致 PC 单与 H5 单在库里无法区分，后台按来源筛选也筛不出 PC 单。
         order.setSourceType(OrderSourceType.normalize(orderParam.getSourceType()));
         //订单状态：0->待付款；1->待发货；2->已发货；3->已完成；4->已关闭；5->无效订单
         order.setStatus(0);
@@ -171,8 +188,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         //收货人信息：姓名、电话、邮编、地址
         UmsMemberReceiveAddress address = memberReceiveAddressService.getItem(orderParam.getMemberReceiveAddressId());
         if (address == null) {
-            // 🔴 批A（审查修复）：getItem 按「当前会员」过滤，传不存在/不属于本人的地址 id 时返回 null，
-            //    改前下一行 address.getName() 直接 NPE ⇒ 裸 HTTP 500（无兜底）。归到可读的业务失败。
+            // getItem 只按当前会员过滤，传入不存在或不属于本人的地址 id 会返回 null；
+            // 这里转成可读的业务失败，避免下一行取字段时抛空指针变成 500。
             Asserts.fail("收货地址不存在，请重新选择");
         }
         order.setReceiverName(address.getName());
@@ -197,26 +214,26 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             order.setAutoConfirmDay(orderSettings.get(0).getConfirmOvertime());
         }
         // TODO: 2018/9/3 bill_*,delivery_*
-        // 🔴 批A（审查修复）：use_integration 必须在 insert **之前**落到订单对象上。改前只在 insert 之后 set（只改内存），
-        //    oms_order.use_integration 恒 NULL ⇒ 取消（cancelOrder:500）与超时（cancelOneTimeOutOrder:444）两条退分分支
-        //    读 DB 值恒为 null，会员下单用掉的积分取消后永不退还（扣分那半 :202 是真落库的）。
+        // use_integration 必须在 insert 之前写到订单对象上：只在 insert 之后赋值只会改内存，
+        // oms_order.use_integration 仍为 NULL，取消和超时退分时读到 null，会员用掉的积分就永远退不回来
+        // （扣积分那一步是真实写库的）。
         if (orderParam.getUseIntegration() != null) {
             order.setUseIntegration(orderParam.getUseIntegration());
         }
         //插入order表和order_item表
         orderMapper.insert(order);
-        // 🔴 幂等键与首单 id 绑定：后续同键请求据此"回首单"，而不是再生成一单
+        // 幂等键与首单 id 绑定：之后同键请求据此返回首单，而不是再生成一单
         submitIdempotentGuard.rememberOrderId(idempotencyKey, currentMember.getId(), order.getId());
         for (OmsOrderItem orderItem : orderItemList) {
             orderItem.setOrderId(order.getId());
             orderItem.setOrderSn(order.getOrderSn());
         }
         orderItemDao.insertList(orderItemList);
-        //如使用优惠券更新优惠券使用状态（P-36：核销时把券挂到这一单上，会员侧「用在哪单」才有值）
+        //如使用优惠券，更新券的使用状态并挂到本单上，会员侧才能查到「用在哪单」
         if (orderParam.getCouponId() != null) {
             bindCouponToOrder(orderParam.getCouponId(), currentMember.getId(), order.getId(), order.getOrderSn());
         }
-        //如使用积分需要扣除积分（🔴 批A：setUseIntegration 已提到 insert 前，这里只扣分）
+        //如使用积分需要扣除积分（use_integration 已在 insert 前写入订单，这里只扣会员积分）
         if (orderParam.getUseIntegration() != null) {
             if(currentMember.getIntegration()==null){
                 currentMember.setIntegration(0);
@@ -238,16 +255,12 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         return result;
     }
     /**
-     * 下单与试算<b>共用的同一段计算</b>（批30 N-6）：购物车 → orderItem → 券分摊 → 积分分摊 → 实付 → 金额装配。
+     * 下单与结算试算接口共用的金额计算：购物车 → 订单明细 → 优惠券分摊 → 积分分摊 → 实付金额。
      *
-     * <p>🔴 为什么要抽出来：改前这段算术只存在于 {@code generateOrder} 里，而结算页读的
-     * {@code generateConfirmOrder} 走的是另一套（{@code payAmount = total − promotion}，<b>不减券不减积分</b>）
-     * ⇒ 「结算页显示的应付不是最终应付」是结构问题不是笔误，两处各写一遍一定漂（契约 G-11/P-19 同一条根因）。
-     * 抽成一段之后，「试算的 payAmount 与下单后 oms_order.pay_amount 逐分相等」是<b>结构保证</b>。
+     * <p>两处必须共用同一段算术，否则试算展示的应付金额会与下单后写入 oms_order.pay_amount 的金额不一致。
+     * 共用之后两者逐分相等；库存与可售校验也在这里统一执行，不会出现「试算通过、下单报库存不足」。
      *
-     * <p>⚪ 只读库（券详情、积分规则），不写库；库存守卫也共用 ⇒ 不会出现"试算通过、下单报库存不足"的两套口径。
-     * 🔴 P-31 的「这一车能不能买」同样收在这一句里（{@link #assertAllSellable}）—— 守卫写在 {@code generateOrder} 里
-     * 就会漏掉试算口，写在两处迟早漂成两套口径。
+     * <p>只读取优惠券详情与积分规则，不写库；可售校验委托 {@link #assertAllSellable}。
      */
     private ComputedOrder calcAmountOf(List<CartPromotionItem> cartPromotionItemList,
                                        OrderParam orderParam,
@@ -278,7 +291,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         if (!hasStock(cartPromotionItemList)) {
             Asserts.fail("库存不足，无法下单");
         }
-        //判断使用使用了优惠券
+        //判断是否使用了优惠券
         if (orderParam.getCouponId() == null) {
             //不用优惠券
             for (OmsOrderItem orderItem : orderItemList) {
@@ -306,7 +319,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             if (integrationAmount.compareTo(new BigDecimal(0)) == 0) {
                 Asserts.fail("积分不可用");
             } else {
-                //可用情况下分摊到可用商品中
+                //按商品价格占比把积分抵扣额分摊到各明细
                 for (OmsOrderItem orderItem : orderItemList) {
                     BigDecimal perAmount = orderItem.getProductPrice().divide(totalAmount, 3, RoundingMode.HALF_EVEN).multiply(integrationAmount);
                     orderItem.setIntegrationAmount(perAmount);
@@ -339,9 +352,12 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         return new ComputedOrder(orderItemList, order);
     }
 
+    /**
+     * 结算试算：按购物车、优惠券与积分计算应付金额，不写库。
+     */
     @Override
     public com.dev.mall.portal.domain.OrderAmountVo calcAmount(OrderParam orderParam) {
-        // 批30 N-6：试算口。购物车 id 走 body 里的 cartIds（与 generateOrder 同源），身份只从会话取
+        // 结算试算入口：购物车 id 取自请求体 cartIds（与下单一致），会员身份只从登录态取
         UmsMember currentMember = memberService.getCurrentMember();
         if (orderParam == null || orderParam.getCartIds() == null || orderParam.getCartIds().isEmpty()) {
             Asserts.fail("请选择要结算的商品");
@@ -360,16 +376,15 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * P-31：这一车里有不可买的行就整单拒掉，并点名是哪一行、为什么。
+     * 购物车中存在不可购买的商品时整单拒绝，并列出具体商品与原因。
      *
-     * <p>🔴 判据不在这儿重算 —— 直接用 {@code listPromotion} 已经打好的 {@code availability}（批35 的枚举列，
-     * 由 {@code OmsPromotionServiceImpl.availabilityOf} 一处判定）。在这儿再判一遍就是两套口径，迟早漂。
+     * <p>可售状态直接取 listPromotion 写入的 availability，不在这里重新判断，避免同一规则出现两份实现。
      *
-     * <p>🔴 为什么是"整单拒"而不是"跳过那一行"：批31 定过的老规矩 —— 静默丢行等于把「500」换成
-     * 「购物车数量和结算数量对不上」，那是更难查的一种账不平；而下单是<b>写</b>，少一行就是少一件货、还照收别的钱。
+     * <p>选择整单拒绝而不是跳过该行：静默丢行会让购物车数量与结算数量对不上，而下单是写操作，
+     * 少一行就少发一件货却照收其余商品的钱。
      *
-     * <p>⚪ 这一列可能整个是 {@code null}（促销口挂了走裸列表那条路不会到这里；这里是 {@code listPromotion} 之后，
-     * 所以正常都有值）。判不出来就不下结论：只有明确的非 {@code AVAILABLE} 才拦。
+     * <p>availability 可能为 null（正常经 listPromotion 后都有值）；判断不出来时不拦截，
+     * 只有明确不是 AVAILABLE 才拦。
      */
     private void assertAllSellable(List<CartPromotionItem> cartPromotionItemList) {
         List<String> blocked = new ArrayList<>();
@@ -385,6 +400,9 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
 
+    /**
+     * 校验订单存在、未删除且属于当前会员；任一条件不满足抛业务异常。
+     */
     @Override
     public void checkOrderOwner(Long orderId) {
         OmsOrder order = orderMapper.selectByPrimaryKey(orderId);
@@ -400,32 +418,37 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     @Override
     @Transactional
     public Integer paySuccess(Long orderId, Integer payType) {
-        // MO-D104-7b：既有两参入口只做「补一个 unknown 来源」的转发 ⇒ 语义与改前逐字一致
+        // 两参重载只补一个「未知」来源后转发，业务语义不变
         return paySuccess(orderId, payType, com.dev.mall.portal.component.TradeEventRecorder.SOURCE_UNKNOWN);
     }
 
+    /**
+     * 支付成功后的入账处理：把订单标记为已支付，扣减库存，累加会员积分与成长值，并记录支付事件。
+     *
+     * @return 本单商品行数；订单不处于待付款状态或已不存在时返回 0（重复回调也走这条路径）
+     */
     @Override
     @Transactional
     public Integer paySuccess(Long orderId, Integer payType, String source) {
-        // 幂等闸门：只有把订单从「待付款」改成「已支付」的那次调用才允许继续扣库存，
-        // 重复回调拿到 0 行，直接返回，避免二次 updateSkuStock 把库存扣两遍
+        // 幂等保护：只有把订单从「待付款」改成「已支付」的那次调用才继续扣库存；
+        // 重复回调拿到 0 行，直接返回，避免二次扣减库存
         if (!paymentIdempotentGuard.markPaidById(orderId, payType)) {
             return 0;
         }
-        //恢复所有下单商品的锁定库存，扣减真实库存
         OmsOrderDetail orderDetail = portalOrderDao.getDetail(orderId);
         if (orderDetail == null) {
             return 0;
         }
-        // P-23（2026-09-30 批79）：支付成功是**入账时点** —— 把本单挣到的积分与成长值写回会员。
-        // 🔴 幂等靠上面那道闸门（重复回调在 markPaidById 就返回 0 了，走不到这里）；⛔ 不在这里再查一遍。
-        // 未支付单（下单后不付/取消/超时）永远不会经过这一行 ⇒ 没有可回收的账。
+        // 支付成功是积分与成长值的入账时点：把本单应赠的积分和成长值写回会员。
+        // 幂等由上方的状态更新保证，重复回调在 markPaidById 就返回 0，不会走到这里；
+        // 未支付就取消或超时的订单不会经过这一段，因此没有需要回收的账。
         memberService.addIntegrationAndGrowth(orderDetail.getMemberId(),
                 orderDetail.getIntegration(), orderDetail.getGrowth());
+        //扣减真实库存，同时释放下单时锁定的数量（同一条 SQL 同时减 stock 与 lock_stock）
         deductSkuStockForPayment(orderDetail.getOrderItemList(), orderId);
-        // MO-D104-7b 事务性 Outbox：入账事件与上面三处副作用**同事务**（决策 D5）。
-        // 🔴 刻意排在最后一行、且 ⛔ 不包 try/catch —— 台账写不进去就让整笔回滚，靠通道重发通知收敛；
-        //    开关关闭时这行是 no-op（TradeEventRecorder 首行短路），故 T1 的对照组成立。
+        // 事务性发件箱（Outbox）：支付事件与上面三处副作用在同一事务内提交。
+        // 刻意放在最后且不捕获异常——事件写不进去就整笔回滚，由回调方重发收敛；
+        // 开关关闭时这行是空操作（TradeEventRecorder 首行短路）。
         tradeEventRecorder.recordPaid(orderId, orderDetail.getOrderSn(), source, payType,
                 orderDetail.getOrderItemList().size());
         return orderDetail.getOrderItemList().size();
@@ -434,25 +457,28 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     @Override
     @Transactional
     public Integer cancelTimeOutOrder() {
-        // 不设上限 = 定时器与 dev 端点的原有语义（与改前逐字一致）
+        // 不设上限：供定时任务和开发运维入口使用
         return cancelTimeOutOrder(null);
     }
 
+    /**
+     * 关闭已超时的待付款订单，返回成功关闭的订单数；batchLimit 非空时本轮最多处理这么多单。
+     */
     @Override
     @Transactional
     public Integer cancelTimeOutOrder(Integer batchLimit) {
         Integer count=0;
         OmsOrderSetting orderSetting = orderSettingMapper.selectByPrimaryKey(1L);
         //查询超时、未支付的订单及订单详情
-        // 🔴 卡 M11 第五件：batchLimit 非空 = 本轮有界扫描（受控触发口的 `batch_limit`）；空 = 全扫
+        // batchLimit 非空表示本轮最多扫描这么多单（由内部运维接口传入），为空则全量扫描
         List<OmsOrderDetail> timeOutOrders = portalOrderDao.getTimeOutOrders(orderSetting.getNormalOrderOvertime(), batchLimit);
         if (CollectionUtils.isEmpty(timeOutOrders)) {
             return count;
         }
         //逐单条件取消：只有仍处于「待付款」的订单才允许被关闭。
-        //批量无条件置 4 会覆盖并发支付的回调结果——付了钱的单被取消，而库存/券/积分又被释放一遍
-        //🔴 丙档要求每单一个独立事务：一单账实不符只回滚它自己（下一轮扫描还会再来），
-        //   整批共用一个事务的话，一单脏数据会把同批所有好单一起顶回去
+        //批量无条件置 4 会覆盖并发支付的结果——已付款的订单被取消，库存、券、积分还会被再释放一次。
+        //每单使用独立事务：一单账实不符只回滚它自己，下一轮扫描还会再处理；
+        //整批共用一个事务时，一条脏数据会把同批其他正常订单一起回滚。
         TransactionTemplate perOrderTx = new TransactionTemplate(transactionManager);
         perOrderTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         int cancelled = 0;
@@ -462,7 +488,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
                     cancelled++;
                 }
             } catch (RuntimeException e) {
-                // 这一单已经随 REQUIRES_NEW 回滚、留在待付款等下一轮扫描；🔴 不许让它中断同批其余订单
+                // 这一单已随独立事务回滚，留在待付款等下一轮扫描；不能让它中断同批其余订单
                 LOGGER.error("超时取消单条失败已回滚 orderId:" + timeOutOrder.getId() + " 原因:" + e.getMessage(), e);
             }
         }
@@ -470,17 +496,17 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 单个超时单的取消，跑在 {@code cancelTimeOutOrder} 外层事务之外的独立事务里。
+     * 取消单个超时订单，在 cancelTimeOutOrder 的外层事务之外以独立事务执行。
      *
-     * @return false 表示这一单没动它（状态 CAS 拿到 0 行 = 已被并发支付或已被取消）
+     * @return false 表示未做任何处理（状态条件更新影响 0 行，说明已被并发支付或已被取消）
      */
     private boolean cancelOneTimeOutOrder(OmsOrderDetail timeOutOrder) {
         if (portalOrderDao.updateOrderStatus(Collections.singletonList(timeOutOrder.getId()), 4, 0) == 0) {
             return false;
         }
-        //解除订单商品库存锁定：账实不符 ⇒ 抛 ⇒ 该单回滚（扫描下一轮还会挑到它），不拖累同批
+        //解除库存锁定：账实不符时抛异常，只回滚这一单（下一轮扫描还会再挑到它），不影响同批其他订单
         releaseSkuStockLockOrRollBack(timeOutOrder.getOrderItemList(), timeOutOrder.getId());
-        //修改优惠券使用状态（批337：按 order_id 归还，⛔ 不再按（会员,券模板）取 get(0)——那会翻掉同模板另一单的券）
+        //修改优惠券使用状态：按订单 id 归还；按（会员, 券模板）取第一张会误退同模板下其他订单的券
         returnCouponByOrder(timeOutOrder.getId(), timeOutOrder.getCouponId());
         //返还使用积分
         if (timeOutOrder.getUseIntegration() != null) {
@@ -500,6 +526,10 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         cancelOrder(orderId, memberService.getCurrentMember().getId());
     }
 
+    /**
+     * 取消待付款订单并释放库存、优惠券与积分；memberId 非空时只允许取消该会员的订单，
+     * 为 null 表示系统（MQ 超时消息）发起。订单已不是待付款时直接返回。
+     */
     @Override
     @Transactional
     public void cancelOrder(Long orderId, Long memberId) {
@@ -516,9 +546,9 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         }
         OmsOrder cancelOrder = cancelOrderList.get(0);
         if (cancelOrder != null) {
-            //修改订单状态为取消：做成 status 0→4 的条件更新，用它本身当释放闸门。
-            //并发取消/取消与支付回调同时到达时只有一次能拿到 1 行，其余必须跳过下面的库存/券/积分释放，
-            //这样就不需要额外的「释放记录表」
+            //修改订单状态为取消：把 status 0→4 做成条件更新，用它本身决定是否继续释放库存、券和积分。
+            //并发取消或取消与支付回调同时到达时只有一次能更新到 1 行，其余必须跳过下面的库存、券、积分释放，
+            //这样就不需要额外的释放记录表
             OmsOrder cancelRecord = new OmsOrder();
             cancelRecord.setStatus(4);
             if (orderMapper.updateByExampleSelective(cancelRecord, example) == 0) {
@@ -527,8 +557,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             OmsOrderItemExample orderItemExample = new OmsOrderItemExample();
             orderItemExample.createCriteria().andOrderIdEqualTo(orderId);
             List<OmsOrderItem> orderItemList = orderItemMapper.selectByExample(orderItemExample);
-            //解除订单商品库存锁定。memberId 非空 = 会员在界面上点取消（可重试）⇒ 账实不符要整单回滚；
-            //为 null = 只有系统发起（MQ 消费端 CancelOrderReceiver）⇒ 不回滚，见 releaseSkuStockLockOrLogOnly 的理由
+            //解除订单商品库存锁定。memberId 非空表示会员在界面上点取消（可重试），账实不符要整单回滚；
+            //为 null 表示系统发起（MQ 消费端 CancelOrderReceiver），只记录错误不回滚，原因见 releaseSkuStockLockOrLogOnly
             if (!CollectionUtils.isEmpty(orderItemList)) {
                 if (memberId == null) {
                     releaseSkuStockLockOrLogOnly(orderItemList, orderId);
@@ -536,12 +566,12 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
                     releaseSkuStockLockOrRollBack(orderItemList, orderId);
                 }
             }
-            //修改优惠券使用状态（批337：按 order_id 归还；order_id/order_sn 清回 NULL 由那句 SQL 做，见 returnCouponByOrder）
+            //修改优惠券使用状态：按订单 id 归还，order_id/order_sn 的清空也由同一条 SQL 完成（见 returnCouponByOrder）
             returnCouponByOrder(orderId, cancelOrder.getCouponId());
             //返还使用积分
             if (cancelOrder.getUseIntegration() != null) {
                 UmsMember member = memberService.getById(cancelOrder.getMemberId());
-                //会员已不存在时无法退分；此处抛 NPE 会让消费线程重试后把取消消息送进死信，等于订单没被取消
+                //会员已不存在时无法退分；这里抛空指针会让消费线程重试后把消息送进死信，等于订单没有被取消
                 if (member != null && member.getIntegration() != null) {
                     memberService.updateIntegration(cancelOrder.getMemberId(), member.getIntegration() + cancelOrder.getUseIntegration());
                 }
@@ -550,10 +580,10 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 支付实扣：逐行按 {@code (skuId, qty)} 带 {@code stock >= qty AND lock_stock >= qty} 守卫扣减。
+     * 支付实扣：逐行按 (skuId, qty) 扣减，SQL 带 stock >= qty 且 lock_stock >= qty 的守卫。
      *
-     * <p>任一行拿到 0 行就抛 ⇒ 本方法所在事务整体回滚，连幂等闸门那次 {@code status 0→1} 一起退回，
-     * 于是「订单显示已付但库存没扣」这种账实分离不可能留下来，而回调方重试时还能成。
+     * <p>任一行影响 0 行就抛异常，整个事务回滚，连幂等那一步的状态 0→1 一起退回，
+     * 不会留下「订单显示已支付但库存没扣」的不一致；回调方重试时仍能成功。
      */
     private void deductSkuStockForPayment(List<OmsOrderItem> itemList, Long orderId) {
         if (CollectionUtils.isEmpty(itemList)) {
@@ -568,14 +598,14 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 取消释放：逐行按 {@code (skuId, qty)} 带 {@code lock_stock >= qty} 守卫回退锁定量。
+     * 取消释放：逐行按 (skuId, qty) 回退锁定量，SQL 带 lock_stock >= qty 的守卫。
      *
-     * <p>守卫挡的不是「同一单释放两次」—— 那已经被三个入口各自的订单状态 CAS 挡住了；挡的是
-     * <b>要释放的量根本不在这行上</b>（后台改过库存、手工修过数据、SKU 被删、老数据遗留）。
-     * 没有守卫时老写法会把 {@code lock_stock} 写成负数，而可卖量 = {@code stock - lock_stock} ⇒ 负数等于凭空多出库存，方向是超卖。
+     * <p>守卫防的不是同一单重复释放（三个入口各自的订单状态条件更新已经挡住），
+     * 而是要释放的数量根本不在这一行上（后台改过库存、手工修过数据、SKU 被删、历史数据）。
+     * 没有守卫时会把 lock_stock 写成负数，而可售量 = stock - lock_stock，负数等于凭空多出库存，导致超卖。
      *
-     * <p>0 行之后的处置按<b>入口</b>分两档，见 {@link #releaseSkuStockLockOrRollBack} 与
-     * {@link #releaseSkuStockLockOrLogOnly}：能重试的入口（会员、超时扫描）抛回滚，重投会热循环的入口（MQ）只记错。
+     * <p>影响 0 行后的处理按入口分两种：可重试的入口（会员取消、超时扫描）抛异常回滚；
+     * 重投会造成热循环的入口（MQ）只记录错误。
      */
     private void releaseSkuStockLock(List<OmsOrderItem> itemList, Long orderId, boolean rollbackOnShortfall) {
         if (CollectionUtils.isEmpty(itemList)) {
@@ -595,23 +625,25 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 会员主动取消与超时扫描用：账实不符 ⇒ 抛 ⇒ 整单回滚。
-     * 这两个入口都有重试者（会员可以再点一次、扫描每轮还会挑到它），所以回滚是安全的，
-     * 换来的是「{@code status=4} 一定意味着锁定量真的归还了」这条不变式不被破坏。
+     * 会员主动取消与超时扫描使用：账实不符时抛异常，整单回滚。
+     * 这两个入口都有重试者（会员可以再点一次，扫描每轮还会挑到它），回滚是安全的，
+     * 从而保证「status=4 一定意味着锁定量真的归还了」。
      */
     private void releaseSkuStockLockOrRollBack(List<OmsOrderItem> itemList, Long orderId) {
         releaseSkuStockLock(itemList, orderId, true);
     }
 
     /**
-     * MQ 消费线程用：不回滚。🔴 本仓取消队列<b>没有 DLX</b>（{@code T-18} 已移交运维），
-     * 在消费线程里抛异常会让这条<b>永久</b>不成立的消息被无限重投成热循环，那比一个可对账的账面偏差更糟；
-     * 而这一路径的兜底本来就是超时扫描（它会按上一档处理）。
+     * MQ 消费线程使用：不回滚。取消队列没有死信队列，在消费线程抛异常会让这条永远无法成功的消息
+     * 被无限重投，形成热循环，比一个可对账的账面偏差更糟；这一路径的兜底是超时扫描（按可回滚的那档处理）。
      */
     private void releaseSkuStockLockOrLogOnly(List<OmsOrderItem> itemList, Long orderId) {
         releaseSkuStockLock(itemList, orderId, false);
     }
 
+    /**
+     * 按订单设置中的超时分钟数发送延迟消息，到期后由消费者取消订单。
+     */
     @Override
     public void sendDelayMessageCancelOrder(Long orderId) {
         //获取订单超时时间
@@ -621,6 +653,9 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         cancelOrderSender.sendMessage(orderId, delayTimes);
     }
 
+    /**
+     * 会员确认收货：订单需属于当前会员且处于已发货状态，状态更新用条件更新防止并发重复确认。
+     */
     @Override
     public void confirmReceiveOrder(Long orderId) {
         UmsMember member = memberService.getCurrentMember();
@@ -637,10 +672,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         if(!Integer.valueOf(2).equals(order.getStatus())){
             Asserts.fail("该订单还未发货！");
         }
-        // 🔴 MO-M11 工单 11-3（收货改 CAS）：上面的「读 → 校验 → 写」之间**没有条件更新** ⇒ 两发并发
-        //   都能过前置校验、都能写成功（`updateByPrimaryKey` 是按 id 的**全行覆盖**），`receive_time` 被后一发覆盖。
-        //   改成 `WHERE id=? AND status=2 AND delete_status=0` 的条件更新：并发只有一发拿到 1 行。
-        //   SQL 形态照现仓既有守卫（`PortalPaymentDao.xml:14-22`：条件更新 + 状态位）。
+        // 收货用条件更新：直接按 id 全行覆盖时，两发并发都能通过上面的前置校验并写成功，
+        // receive_time 会被后一发覆盖；加上 status=2 且 delete_status=0 的条件后，并发只有一发能更新到 1 行。
         OmsOrderExample receiveExample = new OmsOrderExample();
         receiveExample.createCriteria().andIdEqualTo(orderId)
                 .andStatusEqualTo(2).andDeleteStatusEqualTo(0);
@@ -649,15 +682,18 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         receiveRecord.setConfirmStatus(1);
         receiveRecord.setReceiveTime(new Date());
         if (orderMapper.updateByExampleSelective(receiveRecord, receiveExample) == 0) {
-            // 与前置校验同口径的兜底：并发下这一发没抢到（另一发已把它推到 3）⇒ 按「已不是待收货」拒绝
+            // 兜底与前置校验一致：并发下这一发没抢到（另一发已把状态推到 3），按「已不是待收货」拒绝
             Asserts.fail("该订单还未发货！");
         }
     }
 
+    /**
+     * 当前会员各状态订单数量：返回 all 与 unpaid/unshipped/received/done/closed 各档，没有订单的档为 0。
+     */
     @Override
     public java.util.Map<String, Integer> statusCount() {
         UmsMember member = memberService.getCurrentMember();
-        // 键的顺序与前端 tab 一致；缺档补 0（这里的 0 是"真的没单"，与 N-2 无评价回 null 是两种语义）
+        // 键的顺序与前端 tab 一致；没有订单的档补 0
         java.util.Map<String, Integer> buckets = new java.util.LinkedHashMap<>();
         buckets.put("unpaid", 0);
         buckets.put("unshipped", 0);
@@ -688,8 +724,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 批239 · P-42（G-18）：C 端订单列表多一个按订单号筛的入参。
-     * 会员归属仍只从登录态来（{@code getCurrentMember()}），keyword 只是**收窄自己那一堆单**。
+     * 前台订单列表，支持按订单号模糊筛选。
+     * 会员归属只从登录态获取，keyword 只在本人的订单范围内收窄。
      */
     @Override
     public CommonPage<OmsOrderDetail> list(Integer status, Integer pageNum, Integer pageSize, String keyword) {
@@ -698,13 +734,13 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 按**显式会员 id** 列订单（A3 智能客服的只读口用）。
+     * 按显式会员 id 查询订单，供智能客服的只读接口使用。
      *
-     * <p>与 C 端 {@code list} 的差别**只有一处**：会员从参数来而不是从登录态来 —— 内部凭据通道
-     * （mall-ai → portal）没有会员登录态，所以只能这样。行为（过滤、分页、明细装配）逐字相同。
+     * <p>与前台 list 的唯一差别是会员 id 来自参数而不是登录态：内部凭据通道（mall-ai → portal）
+     * 没有会员登录态。过滤、分页、明细装配的行为完全相同。
      *
-     * <p>🔴 本方法**自己不做授权**：它的保护是 `/internal/**` 那道内部凭据（D41）。调用方（mall-ai）
-     * 必须用**票里解出来的** memberId 调它 —— ⛔ 绝不许把用户请求里的 member_id 直传到这里。
+     * <p>本方法自身不做授权，依赖 /internal/** 路径的内部凭据保护。调用方必须使用票中解析出的 memberId，
+     * 不能把用户请求里的 member_id 直接传进来。
      */
     @Override
     public CommonPage<OmsOrderDetail> listForMember(Long memberId, Integer status, Integer pageNum, Integer pageSize) {
@@ -712,8 +748,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 批239 · P-42（G-18）：带订单号筛选的那一条。四参版本只是 {@code keyword=null} 的别名 ⇒
-     * 不传就跟改前逐字同行为（A3 内部口、H5、admin 侧都不必改）。
+     * 带订单号筛选的版本；四参重载等价于 keyword=null，行为与不加筛选时一致。
      */
     @Override
     public CommonPage<OmsOrderDetail> listForMember(Long memberId, Integer status, Integer pageNum, Integer pageSize, String keyword) {
@@ -731,8 +766,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         if(status!=null){
             criteria.andStatusEqualTo(status);
         }
-        // 批239：订单号筛选。LIKE 的两个通配符与转义符本身先转掉 ⇒ 用户输 "O2024%" 搜的是字面量，
-        // 不会因输入里带 % 变成"整张表都算命中"（MySQL 默认转义符就是反斜杠，Example 的 Like 不带 ESCAPE 子句也能生效）
+        // 订单号筛选：先转义 LIKE 的通配符和转义符本身，用户输入 "O2024%" 时按字面量搜索，
+        // 不会因为输入里带 % 而匹配整张表（MySQL 默认转义符是反斜杠，Example 的 Like 不带 ESCAPE 子句也能生效）
         String sn = keyword == null ? "" : keyword.trim();
         if (!sn.isEmpty()) {
             criteria.andOrderSnLike("%" + sn.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%");
@@ -766,9 +801,12 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         return resultPage;
     }
 
+    /**
+     * 查询当前会员的订单及明细；订单不存在或不属于本人时抛业务异常。
+     */
     @Override
     public OmsOrderDetail detail(Long orderId) {
-        //顺带解决「订单不存在时返回字段全 null 的空明细还报成功」：checkOrderOwner 会把不存在判成失败
+        // 顺带让「订单不存在」返回失败，而不是返回字段全为 null 的明细还报成功
         checkOrderOwner(orderId);
         OmsOrder omsOrder = orderMapper.selectByPrimaryKey(orderId);
         OmsOrderItemExample example = new OmsOrderItemExample();
@@ -780,6 +818,9 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         return orderDetail;
     }
 
+    /**
+     * 软删除订单：仅允许删除已完成或已关闭的订单，置 delete_status=1。
+     */
     @Override
     public void deleteOrder(Long orderId) {
         UmsMember member = memberService.getCurrentMember();
@@ -804,11 +845,13 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
 
     @Override
     public void paySuccessByOrderSn(String orderSn, Integer payType) {
-        // MO-D104-7b：转发补来源，其余逐字不动。🔴 事务边界仍由**接口**上那枚 @Transactional 决定
-        // （M9 步骤 0 已实测：生效的是接口 `OmsPortalOrderService.java` 的注解，实现类这侧本来就没有）。
+        // 事务边界由接口方法上的 @Transactional 提供（实现类的这个方法没有重复标注）
         paySuccessByOrderSn(orderSn, payType, com.dev.mall.portal.component.TradeEventRecorder.SOURCE_UNKNOWN);
     }
 
+    /**
+     * 按订单号找到待付款订单并走支付成功入账；找不到则不做任何事。
+     */
     @Override
     public void paySuccessByOrderSn(String orderSn, Integer payType, String source) {
         OmsOrderExample example =  new OmsOrderExample();
@@ -824,12 +867,13 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 批55 P-18 / P-18b：来源位的归一已抽到 {@link OrderSourceType#normalize}（普通下单与**秒杀建单**共用一份，
-     * ⛔ 不再各写一套）。口径：null 保持历史值 1、脏值拒 —— 细节与 orderSn 的耦合见那一处。
+     * 订单来源归一由 {@link OrderSourceType#normalize} 统一处理（普通下单与秒杀建单共用）：
+     * null 保留历史默认值 1，非法值直接拒绝。
      */
 
     /**
-     * 生成18位订单编号:8位日期+2位平台号码+2位支付方式+6位以上自增id
+     * 生成 18 位订单编号：8 位日期 + 2 位平台来源 + 2 位支付方式 + 6 位以上当日自增序号。
+     * 自增序号来自 Redis 按日期分键的计数器。
      */
     private String generateOrderSn(OmsOrder order) {
         StringBuilder sb = new StringBuilder();
@@ -882,13 +926,13 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 下单核销：把该会员这张券模板下**第一张未使用**的券置为已使用，并挂上本单（P-36：会员侧「用在哪单」才有值）。
+     * 下单核销：把该会员在该券模板下第一张未使用的券置为已使用，并挂上本单，
+     * 会员侧才能查到券用在哪一单。
      *
-     * <p>🔴 批337 起这个口子**只服务核销**。退券那半以前也走这里（{@code useStatus=0} 那一支按
-     * （会员, 券模板, 已使用）取 {@code get(0)}），而同一模板领了两张（{@code per_limit>1}）挂在两张在途订单上时，
-     * 取消 A 单会翻掉 **B 单** 那张券、A 单自己的那张还挂着「已使用」⇒ B 单那笔折扣于是可以被再花一次。
-     * 退券现在走 {@link #returnCouponByOrder}。核销这一支不受那个歧义影响：两张未使用里挑哪张都对、挑中即挂单，
-     * 所以「取 get(0)」在这里是合法实现，⛔ 别顺手"优化"掉。
+     * <p>此方法只用于核销：退券不能走这里。按会员、券模板、未使用取第一条时，
+     * 同一模板领了两张且挂在两张未完成订单上，取消 A 单会误退 B 单的券，而 A 单自己的券仍是已使用，
+     * 导致 B 单的折扣可以被重复使用。退券走 {@link #returnCouponByOrder}。
+     * 核销场景不受该歧义影响：两张未使用的券挑哪张都可以，挑中即挂单，所以这里取第一条是合理的。
      */
     private void bindCouponToOrder(Long couponId, Long memberId, Long orderId, String orderSn) {
         if (couponId == null) return;
@@ -908,10 +952,10 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 取消 / 超时退券：按 **order_id** 精确归还（{@code dao/PortalCouponDao.xml} 的 returnUsedCouponByOrder，
-     * 与退款那支同一份 SQL ⇒ {@code use_status} 一变重复调用即 0 行，天然幂等）。
-     * 把 {@code order_id}/{@code order_sn} 清回 NULL 也在那句里做（P-36 同一口径：Java 侧的 Selective 写不进 NULL）。
-     * 0 行不是异常：这张单本来就没用券，或已经退过。
+     * 取消或超时退券：按 order_id 精确归还（{@code PortalCouponDao#returnUsedCouponByOrder}，
+     * 与退款共用同一条 SQL，use_status 变化后重复调用影响 0 行，天然幂等）。
+     * order_id/order_sn 也在同一条 SQL 里清回 NULL（Java 侧的选择性更新写不进 NULL）。
+     * 影响 0 行不是异常：该订单本来就没用券，或已经退过。
      */
     private void returnCouponByOrder(Long orderId, Long couponId) {
         if (couponId == null) {
@@ -948,25 +992,16 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 计算订单应付金额
+     * 计算订单应付金额：商品总额 + 运费 − 活动优惠 − 优惠券优惠 − 积分抵扣，结果不得为负。
      *
-     * <p>P-25 的第二条（负数闸）。为什么必须在<b>这一处</b>：它是试算与下单共用的唯一收口
-     * （{@link #calcAmountOf} 只在这里给 {@code payAmount} 赋值，{@code /order/calcAmount} 与
-     * {@code generateOrder} 都从那里过），在它下游再判就等于把同一件事写两遍。
+     * <p>负数校验放在这里，因为它是试算与下单共用的唯一出口（calcAmountOf 只在这里给 payAmount 赋值），
+     * 在下游再判等于把同一件事写两遍。
      *
-     * <p>负数为什么真能出来（两条独立事实，09-26 现读）：
-     * ① 券的<b>使用门槛是有的</b>，但它是 {@code sms_coupon.min_point}，比在
-     * {@code UmsMemberCouponServiceImpl.listCart:118-151}（{@code totalAmount.subtract(minPoint) >= 0}），
-     * 管的是"够不够资格用这张券"；<b>没有任何一处管"减完之后不许是负数"</b> ⇒
-     * 一张 {@code min_point=0}（无门槛）而面额高于本单总额的券，式子直接走到负的那一侧。
-     * ② 改前 {@code totalAmount} 还能被客户端压小（第一条，已在 {@code OmsCartItemServiceImpl} 修），
-     * 于是 {@code 04} 里那条 {@code totalAmount=0.01 / payAmount=-199.99} 的读数一路畅通。
-     * 第一条堵住②之后，负数只剩①这一种因 ⇒ 这里按异常报出去，而不是把一张负额订单写进库
-     * （那会让后面每一步对账都对着一个不可能的数）。
+     * <p>负数确实可能出现：优惠券的使用门槛只校验「是否达到门槛」（sms_coupon.min_point），
+     * 没有任何一处约束「减免后不得为负」，因此一张无门槛且面额高于订单总额的券会让算式落到负数。
+     * 这里直接报业务失败，而不是把负金额订单写进库，避免后续对账面对一个不可能的数。
      *
-     * <p>🔴 本闸只保证"负金额的单子出不了这道门"。两件事没在这里顺手改：无门槛券该不该在试算阶段就判不可用
-     * （以及文案）、{@code listCart} 那三处比较用的 {@code .intValue()} 会把小数截掉（20.6 与 20.5 比成相等），
-     * 两条都已另登缺口。
+     * <p>本校验只保证负金额订单出不了这道门；无门槛券是否应在结算阶段就判为不可用，不在本方法处理。
      */
     private BigDecimal calcPayAmount(OmsOrder order) {
         //总金额+运费-促销优惠-优惠券优惠-积分抵扣
@@ -982,7 +1017,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 计算订单优惠券金额
+     * 计算订单的积分抵扣总额：明细单行抵扣额 × 数量后求和。
      */
     private BigDecimal calcIntegrationAmount(List<OmsOrderItem> orderItemList) {
         BigDecimal integrationAmount = new BigDecimal(0);
@@ -1021,16 +1056,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 获取可用积分抵扣金额
-     *
-     * @param useIntegration 使用的积分数量
-     * @param totalAmount    订单总金额
-     * @param currentMember  使用的用户
-     * @param hasCoupon      是否已经使用优惠券
-     */
-    /**
-     * 批338 · 积分可用性的第一条判定（见 {@code getUseIntegrationAmount} 里的注释）。
-     * 入参缺失或持有列为 NULL 都归「不够」⇒ 上层回"积分不可用"这句业务提示，⛔ 不许长成 NPE/500。
+     * 判断会员持有积分是否够本次使用：入参为空或持有积分为 NULL 都按「不够」处理，
+     * 交由上层返回「积分不可用」的业务提示，而不是抛出空指针变成 500。
      */
     static boolean hasEnoughIntegration(Integer useIntegration, Integer heldIntegration) {
         if (useIntegration == null) {
@@ -1039,15 +1066,23 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         return useIntegration <= (heldIntegration == null ? 0 : heldIntegration);
     }
 
+    /**
+     * 计算本次积分可抵扣的金额；不可用时返回 0，由调用方转成「积分不可用」。
+     *
+     * <p>依次校验：持有积分是否足够、与优惠券是否可叠加、是否达到最小使用单位、是否超过单笔最高抵扣比例。
+     * 抵扣金额 = 使用积分 / 使用单位，保留 2 位、HALF_EVEN；超过最高抵扣比例时同样返回 0，不截断到上限。
+     *
+     * @param useIntegration 使用的积分数量
+     * @param totalAmount    订单总金额
+     * @param currentMember  下单会员
+     * @param hasCoupon      本单是否使用优惠券
+     */
     private BigDecimal getUseIntegrationAmount(Integer useIntegration, BigDecimal totalAmount, UmsMember currentMember, boolean hasCoupon) {
         BigDecimal zeroAmount = new BigDecimal(0);
         //判断用户是否有这么多积分
-        // 🔴 批338 · 持有积分按 0 计：`ums_member.integration` 是 `int NULL DEFAULT NULL`（document/sql/mall.sql:2728），
-        //   而 register 只写 username/phone/password/createTime/status（UmsMemberServiceImpl:195-205）⇒ 改前这句
-        //   useIntegration.compareTo(null) 直接 NPE，症状是**新注册会员一勾积分就 500**。同方法 :209 那处
-        //   「null 就当 0」的保护发生在**算完钱之后**，救不了这里。
-        //   🔴 现库读数（2026-10-13 18:0x，本机 cm-mysql 的 mall 库）：46 个会员里 **34 个 integration IS NULL**
-        //   ⇒ 这一条不是潜在形状，是**活体故障**（占七成的会员走到就用不了）。
+        // 持有积分按 0 兜底：ums_member.integration 允许为 NULL，且注册流程不写这一列，
+        // 直接比较会抛空指针，表现为新注册会员一勾选积分就 500。
+        // 下单流程中「null 当 0」的保护发生在算完金额之后，救不了这里的比较。
         if (!hasEnoughIntegration(useIntegration, currentMember.getIntegration())) {
             return zeroAmount;
         }
@@ -1072,10 +1107,9 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 对优惠券优惠进行处理
+     * 按优惠券的适用范围计算各订单明细的券抵扣额。
      *
-     * @param orderItemList       order_item列表
-     * @param couponHistoryDetail 可用优惠券详情
+     * <p>useType：0 全场通用；1 指定分类；2 指定商品。不参与分摊的明细券抵扣额置 0。
      */
     private void handleCouponAmount(List<OmsOrderItem> orderItemList, SmsCouponHistoryDetail couponHistoryDetail) {
         SmsCoupon coupon = couponHistoryDetail.getCoupon();
@@ -1094,13 +1128,11 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 对每个下单商品进行优惠券金额分摊的计算
-     *
-     * @param orderItemList 可用优惠券的下单商品商品
+     * 把券的优惠总额按各明细的商品价格占比分摊；总价为 0 时不分摊。
      */
     private void calcPerCouponAmount(List<OmsOrderItem> orderItemList, SmsCoupon coupon) {
         BigDecimal totalAmount = calcTotalAmount(orderItemList);
-        // 批154：券优惠总额按「有没有折扣位」分岔（满减那条逐字不变）
+        // 券优惠总额按是否为折扣券分岔
         BigDecimal benefit = couponBenefit(totalAmount, coupon);
         for (OmsOrderItem orderItem : orderItemList) {
             //(商品价格/可用商品总价)*券优惠总额；总价为 0 时不分摊，否则除零会抛 ArithmeticException
@@ -1111,15 +1143,13 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 券能减多少（批154 分岔；口径唯一落点 = {@code docs/backend/ai-marketing-discount-change-order.md} §2 口径 1）。
+     * 计算一张券对本单可减免的金额。
      *
      * <ul>
-     *   <li><b>满减券</b>（{@code discount == null}）⇒ {@code amount} —— 与改前**逐字相同**；
-     *       两个都为 null（旧脏数据）⇒ 0，⛔ 不抛（改前这里会 NPE，是顺手收掉的边界）。</li>
-     *   <li><b>折扣券</b>（{@code discount != null}）⇒ {@code 可用商品总价 × (1 − discount/10)}，
-     *       {@code discount} 是「折」：{@code 8.50} = 八五折 ⇒ 减 15%。定标 2 位、**HALF_EVEN**
-     *       （与上面比例那一步同一舍入口径）。界 {@code 1.00~9.90} 由落库侧（admin 的 builder）保证，
-     *       这里只做算术 ⇒ 取值域内 {@code 0.01 ≤ 系数 ≤ 0.90}，优惠**永不超总价**。</li>
+     *   <li><b>满减券</b>（discount 为 null）：取 amount；两者都为 null（历史脏数据）时返回 0 而不抛异常。</li>
+     *   <li><b>折扣券</b>（discount 非 null）：可用商品总价 × (1 − discount/10)，discount 的单位是「折」，
+     *       例如 8.50 表示八五折，减 15%。结果保留 2 位、HALF_EVEN，与分摊比例使用同一舍入方式。
+     *       取值 1.00~9.90 由后台保存时保证，这里只做算术，因此系数落在 0.01~0.90，优惠不会超过总价。</li>
      * </ul>
      */
     private static BigDecimal couponBenefit(BigDecimal totalAmount, SmsCoupon coupon) {
@@ -1132,11 +1162,9 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 获取与优惠券有关系的下单商品
+     * 取出与优惠券适用范围匹配的订单明细，不匹配的明细券抵扣额置 0。
      *
-     * @param couponHistoryDetail 优惠券详情
-     * @param orderItemList       下单商品
-     * @param type                使用关系类型：0->相关分类；1->指定商品
+     * @param type 适用范围类型：0 指定分类；1 指定商品
      */
     private List<OmsOrderItem> getCouponOrderItemByRelation(SmsCouponHistoryDetail couponHistoryDetail, List<OmsOrderItem> orderItemList, int type) {
         List<OmsOrderItem> result = new ArrayList<>();
@@ -1169,10 +1197,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 获取该用户可以使用的优惠券
-     *
-     * @param cartPromotionItemList 购物车优惠列表
-     * @param couponId              使用优惠券id
+     * 从当前购物车可用的券中找出指定券；找不到返回 null，由调用方报「该优惠券不可用」。
      */
     private SmsCouponHistoryDetail getUseCoupon(List<CartPromotionItem> cartPromotionItemList, Long couponId) {
         List<SmsCouponHistoryDetail> couponHistoryDetailList = memberCouponService.listCart(cartPromotionItemList, 1);
@@ -1196,7 +1221,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 锁定下单商品的所有库存
+     * 逐行按购买数量锁定 SKU 库存；数量非法或库存不足时抛业务失败。
      */
     private void lockStock(List<CartPromotionItem> cartPromotionItemList) {
         for (CartPromotionItem cartPromotionItem : cartPromotionItemList) {
@@ -1218,9 +1243,9 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
      */
     private boolean hasStock(List<CartPromotionItem> cartPromotionItemList) {
         for (CartPromotionItem cartPromotionItem : cartPromotionItemList) {
-            if (cartPromotionItem.getRealStock()==null //判断真实库存是否为空
-                    ||cartPromotionItem.getRealStock() <= 0 //判断真实库存是否小于0
-                    || cartPromotionItem.getRealStock() < cartPromotionItem.getQuantity()) //判断真实库存是否小于下单的数量
+            if (cartPromotionItem.getRealStock()==null //真实库存为空
+                    ||cartPromotionItem.getRealStock() <= 0 //库存已耗尽
+                    || cartPromotionItem.getRealStock() < cartPromotionItem.getQuantity()) //库存少于下单数量
             {
                 return false;
             }
@@ -1229,7 +1254,7 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
-     * 计算购物车中商品的价格
+     * 结算确认页的金额预览：只算商品总额与活动优惠，不含优惠券和积分抵扣。
      */
     private ConfirmOrderResult.CalcAmount calcCartAmount(List<CartPromotionItem> cartPromotionItemList) {
         ConfirmOrderResult.CalcAmount calcAmount = new ConfirmOrderResult.CalcAmount();

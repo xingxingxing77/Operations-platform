@@ -26,7 +26,12 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * @description 支付宝支付Service实现类
+ * 支付宝支付实现：电脑/手机网站支付下单、异步回调验签与入账、主动查单。
+ *
+ * <p>回调 {@link #notify} 只在 RSA 验签与业务校验全部通过后才置订单为已支付，
+ * 其余情况一律返回 "failure"（支付宝会按其策略重试），绝不静默认账；
+ * 幂等与库存扣减由订单服务内部保证，重复回调不会重复入账。
+ *
  * @date 2023/9/8
  */
 @Slf4j
@@ -43,11 +48,12 @@ public class AlipayServiceImpl implements AlipayService {
     @Autowired
     private AlipayGuardProperties guardProperties;
     /**
-     * MO-D104-7b：回调面的台账写口（到达 / 被拒两类）。⛔ 本类这几处写**不在事务里** ——
-     * 它们证的是「通道把通知送到了、我方认不认」，与入账的原子性分两档（细化稿 §2 目标 1）。
+     * 回调事件的记录口（到达 / 被拒两类）。这几处写入刻意不放进事务：
+     * 它们记录的是"支付宝把通知送到了、我方是否认可"，与订单入账的原子性是两回事。
      */
     @Autowired
     private com.dev.mall.portal.component.TradeEventRecorder tradeEventRecorder;
+    /** 电脑网站支付下单：组装必传参数，生成支付宝收银台的提交表单 HTML。 */
     @Override
     public String pay(AliPayParam aliPayParam) {
         AlipayTradePagePayRequest request = new AlipayTradePagePayRequest();
@@ -79,6 +85,10 @@ public class AlipayServiceImpl implements AlipayService {
         return formHtml;
     }
 
+    /**
+     * 处理支付宝异步回调：验签 → 业务校验 → 记录到达事件 → 置已支付。
+     * 校验不通过一律返回 "failure"，由支付宝按其策略重试。
+     */
     @Override
     public String notify(Map<String, String> params) {
         boolean signVerified = false;
@@ -90,14 +100,14 @@ public class AlipayServiceImpl implements AlipayService {
         }
         if (!signVerified) {
             log.warn("支付回调签名校验失败！out_trade_no:{}", params.get("out_trade_no"));
-            // MO-D104-7b 判据 T5：验签不过也要落账 —— 不写这一行，诊断域的 H2「回调到达但被拒」永远只有 unknown
+            // 验签不过也要记录事件：不写这一行，"回调到达但被拒"这条诊断信息就永远是空白
             tradeEventRecorder.recordCallbackRejected(params.get("out_trade_no"), "sign",
                     "signature-verify-failed", params);
             return "failure";
         }
         String outTradeNo = params.get("out_trade_no");
-        // 🔴 订单只查一次：把原来塞在 verify(...) 里的 findOrderByOrderSn 提成局部量，
-        //    是为了给到达事件带上 order_id —— 纯取数复用，verify 的入参与判定逐字不变。
+        // 订单只查一次：findOrderByOrderSn 提成局部量传给 verify，是为了给到达事件带上 order_id，
+        // 纯取数复用，verify 的校验逻辑不受影响。
         OmsOrder callbackOrder = findOrderByOrderSn(outTradeNo);
         AlipayCallbackVerifier.Verdict verdict = AlipayCallbackVerifier.verify(params, callbackOrder,
                 alipayConfig.getAppId(), guardProperties.getSellerId(),
@@ -117,6 +127,7 @@ public class AlipayServiceImpl implements AlipayService {
         return "success";
     }
 
+    /** 按订单号查未删除的本地订单，命中多条时取第一条；查不到返回 null。 */
     private OmsOrder findOrderByOrderSn(String orderSn) {
         if (StrUtil.isEmpty(orderSn)) {
             return null;
@@ -127,6 +138,7 @@ public class AlipayServiceImpl implements AlipayService {
         return orderList.isEmpty() ? null : orderList.get(0);
     }
 
+    /** 主动向支付宝查单；查得 TRADE_SUCCESS 且金额与本地订单一致才置为已支付（来源标记 pay-query）。 */
     @Override
     public String query(String outTradeNo, String tradeNo) {
         AlipayTradeQueryRequest request = new AlipayTradeQueryRequest();
@@ -164,7 +176,7 @@ public class AlipayServiceImpl implements AlipayService {
                     log.error("查单金额与订单应付不一致，拒绝置为已支付 out_trade_no:{} 通道金额:{} 订单金额:{}",
                             outTradeNo, response.getTotalAmount(), order.getPayAmount());
                 } else {
-                    // MO-D104-7b 判据 T4：主动查单这一路入账的来源是 pay-query，与通知的 alipay-notify 要在读数上分得开
+                    // 主动查单入账的来源标记是 pay-query，与异步通知的 alipay-notify 区分开，便于对账排查
                     portalOrderService.paySuccessByOrderSn(outTradeNo, 1,
                             com.dev.mall.portal.component.TradeEventRecorder.SOURCE_PAY_QUERY);
                 }
@@ -176,6 +188,7 @@ public class AlipayServiceImpl implements AlipayService {
         return response.getTradeStatus();
     }
 
+    /** 手机网站（WAP）支付下单：与 {@link #pay} 同构，product_code 用 WAP 场景的值。 */
     @Override
     public String webPay(AliPayParam aliPayParam) {
         AlipayTradeWapPayRequest request = new AlipayTradeWapPayRequest ();

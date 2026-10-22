@@ -14,38 +14,39 @@ import org.springframework.stereotype.Component;
 import java.util.Locale;
 
 /**
- * 批326 · RL3 第二层「乙」：`/admin/login` 的 **Redis 多维权（IP / 账号 / IP+账号）**。设计与裁决见 **D101**。
+ * 后台登录接口的第二层限流：按 IP、账号、IP+账号三个维度在 Redis 中做固定窗口计数。
  *
- * <p>治的是第一层剩下的洞：Sentinel 的来源轴只有"对端地址"一维 —— 经网关时全部流量同一桶（自伤面），
- * 换源攻击者 N 源 = N×20/s；且**账号维度**（同一账号从 N 个来源被锤）第一层根本看不见。
- * 本组件在登录控制器**入口**加一道前置闸：三个维度各按固定窗（缺省 60 s）计数，任一维到顶 ⇒ 调用方回
- * **真 HTTP 429 + code:42901**（D18 的具名句柄）。
+ * <p>第一层限流（Sentinel）只按"对端地址"一个维度限制：流量经过网关后全部落在同一个桶里，
+ * 攻击者换 N 个来源就能拿到 N 倍配额；同一账号被多个来源同时撞库它也看不见。
+ * 本组件在登录控制器入口加一道前置闸：三个维度各按固定窗口（默认 60 秒）计数，
+ * 任一维度超限即返回真实 HTTP 429，响应体 code 为 42901。
  *
- * <p>🔴 三条设计线（D101 的爆炸半径表）：
+ * <p>三条设计要点：
  * <ul>
- *   <li><b>隔离</b>：计数落 **独立 logical DB 5**（sa-token 会话在 DB 0）⇒ `FLUSHDB 0` 不碰计数；键前缀
- *       `mall:admin:rl:login:`（⛔ 运维纪律禁 FLUSH，D101 已写）。连接在本组件内自建**不进容器**
- *       （做成第二枚 ConnectionFactory bean 会让 Boot 的自配退让，动到别的 Redis 使用者 —— 那才是真事故）。</li>
- *   <li><b>原子</b>：单条 Lua 里 `INCR` + 首次 `EXPIRE`（固定窗），三键一趟回来 ⇒ 并发下每键计数精确，
- *       "只放行规定数"不靠先读后写。被挡的那几发**同样计数**（继续锤 = 延长锁窗，是刻意语义）。</li>
- *   <li><b>fail-open</b>：Redis 不可达 ⇒ **放行** + WARN（退化成第一层 Sentinel 的每对端 20/s）。
- *       计数是**可重数状态**，宁松毋断 —— 登录口不许被观测/缓存面拖死（批79 同族）。</li>
+ *   <li><b>隔离</b>：计数写入独立的 logical DB 5（Sa-Token 会话在 DB 0），清理会话数据不会误伤计数；
+ *       键前缀 {@code mall:admin:rl:login:}。Redis 连接在本组件内部自建、不注册为 Spring bean——
+ *       若注册为第二个 ConnectionFactory bean，Spring Boot 的自动配置会退让，影响其他 Redis 使用方。</li>
+ *   <li><b>原子</b>：计数与首次过期用单条 Lua 脚本完成（INCR + 首次 EXPIRE），三个键一趟返回，
+ *       并发下每个键的计数精确，"只放行规定数量"不依赖先读后写。被拒绝的请求同样计数——
+ *       持续撞击会不断延长封禁窗口，这是刻意语义。</li>
+ *   <li><b>fail-open</b>：Redis 不可达时放行并记 WARN，退化为第一层 Sentinel 的单地址限流。
+ *       计数是可以重建的状态，宁松毋断——登录入口不能被限流组件自身的故障拖死。</li>
  * </ul>
  *
- * <p>🔴 **批334 翻面**：键里的 IP 由调用方传入 —— 现在是 `AdminRequestOriginParser.clientIp(request)`
- * （**对端 ∈ `mall.security.trusted-proxies` 才取 XFF 末跳**，与 Sentinel 来源轴**同一枚值**），
- * ⛔ 不再传 `request.getRemoteAddr()`。翻面前经网关时它是**网关地址** ⇒ ip 维（40/min）退化成
- * **全体用户共享的全局上限**（一个人打满 = 全场登录被挡）；precondition（网关会洗 XFF）由批329 兑现、
- * 本组件与另两轴（来源轴 / 热搜去重）现在**三轴一口径**。
+ * <p>键中的 IP 由调用方经 {@code AdminRequestOriginParser.clientIp(request)} 传入：
+ * 只有对端在 {@code mall.security.trusted-proxies} 白名单内才取 XFF 末跳，与第一层 Sentinel 的
+ * 来源判定使用同一个值。不要改回 {@code request.getRemoteAddr()}——经过网关时那取到的是网关地址，
+ * IP 维度会退化成全体用户共享的全局上限，一个人打满配额等于全场登录被挡。
  *
- * <p>⚠️ 三个上限值仍是保守缺省（可运维调，见 D101）；本组件**不自己解析** XFF（解析只有一处，避免多份口径）。
+ * <p>三个上限值是保守缺省，可通过 {@code mall.security.login-rate-limit.*} 配置项调整；
+ * 本组件不自行解析 XFF 头（解析逻辑只保留 AdminRequestOriginParser 一处，避免多份实现不一致）。
  */
 @Component
 public class AdminLoginRateLimiter {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(AdminLoginRateLimiter.class);
 
-    /** D18 的具名句柄：真 HTTP 429 的 body code（⛔ 不新发明、⛔ 不包成 200）。 */
+    /** 限流命中时返回的错误码：真实 HTTP 429，body 的 code 固定为 42901，不包成 200 成功响应。 */
     public enum Verdict implements IErrorCode {
         TOO_MANY(42901, "登录尝试过于频繁，请稍后再试");
 
@@ -68,20 +69,20 @@ public class AdminLoginRateLimiter {
         }
     }
 
-    /** 键前缀（D101）；⛔ 不许去掉前缀 —— 它把"这是限流器"写进每个键名。 */
+    /** 计数键前缀。保留它让每个键自述用途，运维排查时不会与其他业务的键混淆。 */
     static final String PREFIX = "mall:admin:rl:login:";
 
-    /** 独立 logical DB（sa-token 在 DB 0）—— D101 隔离设计。 */
+    /** 计数使用的独立 logical DB（Sa-Token 会话在 DB 0），两块数据互不影响。 */
     static final int DB = 5;
 
     /**
-     * 🔴 批326 活体现证：Redis 停服后**不设命令超时**会让登录请求挂到 Lettuce 默认 60 s 才抛
-     * （fail-open 名义存在、体感是"登录口挂了"）。⇒ 本组件连接显式钉短超时：命令 250 ms / 建连 250 ms
-     * —— 超时即走 fail-open 分支（一个登录闸不值得让用户等超过一眨眼）。
+     * Redis 命令/建连的默认超时（毫秒）。不设短超时的话，Redis 停服会让登录请求挂到 Lettuce
+     * 默认的 60 秒才报错，fail-open 形同虚设（用户体感是"登录口挂了"）。
+     * 超时即走 fail-open 放行分支——一个登录闸不值得让用户等更久。
      */
     static final int DEFAULT_TIMEOUT_MS = 250;
 
-    /** 账号键归一后的长度上限：账号由攻击者可控 ⇒ 防键基数/键长失控。 */
+    /** 账号键归一后的长度上限：账号内容由请求方任意提供，截断以防 Redis 键过长、键基数失控。 */
     static final int MAX_ACCT_LEN = 64;
 
     private static final String LUA = """
@@ -106,8 +107,8 @@ public class AdminLoginRateLimiter {
     private final int ipCap;
     private final int ipAcctCap;
 
-    /** 🔴 批260 同族现证（批326 又栽一次）：本类有**两个**构造子后 Spring 无法自行抉择 ⇒ 退回找无参构造 ⇒
-     *  `No default constructor found` 整个上下文起不来。⇒ 生产装配这枚必须显式 {@code @Autowired}。 */
+    /** 本类有两个构造器，Spring 无法自动抉择时会退回找无参构造，导致整个上下文启动失败；
+     *  生产装配这个构造器必须显式标注 {@code @Autowired}。 */
     @org.springframework.beans.factory.annotation.Autowired
     public AdminLoginRateLimiter(@Value("${spring.data.redis.host:localhost}") String host,
                                  @Value("${spring.data.redis.port:6379}") int port,
@@ -148,8 +149,8 @@ public class AdminLoginRateLimiter {
     }
 
     /**
-     * 登录前置闸：`null` = 放行；非空 = 命中封顶的**维度名**（调用方回 429 + {@link Verdict#TOO_MANY}，
-     * ⛔ 维度名只进日志、不进响应体）。
+     * 登录前置闸：返回 {@code null} 表示放行；非空表示命中上限的维度名（acct / ip / ip+acct），
+     * 调用方应回 429 + {@link Verdict#TOO_MANY}。维度名只进日志，不进响应体。
      */
     public String blockedReason(String username, String ip) {
         String acct = normalize(username);
@@ -167,7 +168,7 @@ public class AdminLoginRateLimiter {
             int acctN = ((Number) counts.get(0)).intValue();
             int ipN = ((Number) counts.get(1)).intValue();
             int ipAcctN = ((Number) counts.get(2)).intValue();
-            // cap <= 0 = **关该维**（只停判定，计数照走 —— 键仍在，观察/事后对账不缺数据）
+            // 上限 <= 0 表示关闭该维度的拦截：只停判定，计数照常累加，键仍在，观察与事后对账不缺数据
             if (acctCap > 0 && acctN > acctCap) {
                 return "acct";
             }
@@ -178,7 +179,7 @@ public class AdminLoginRateLimiter {
                 return "ip+acct";
             }
             return null;
-        } catch (Exception e) {   // noqa: fail-open —— 计数是可重数状态，登录口不许被 Redis 拖死（D101）
+        } catch (Exception e) {   // fail-open：计数是可以重建的状态，登录入口不能被 Redis 故障拖死
             LOGGER.warn("登录限流 Redis 不可达 ⇒ fail-open（退化成第一层 Sentinel）：{}: {}",
                     e.getClass().getSimpleName(), String.valueOf(e.getMessage()));
             return null;

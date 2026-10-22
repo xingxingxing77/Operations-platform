@@ -10,10 +10,11 @@ import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ResponseBody;
 
 /**
- * 会员登录态异常的兜底（T-40）。
- * 改前 `StpMemberUtil.getSession()` 在无会员会话时抛 NotLoginException，而 mall-common 的
- * GlobalExceptionHandler 只兜 ApiException/校验类三种 ⇒ 一路裸抛成 HTTP 500（B3 实测过直连 :8085 的形态）。
- * 按本仓约定改成 HTTP 200 + body code:401，与网关侧的未登录响应形状一致。
+ * 会员端未登录异常的兜底处理。
+ *
+ * <p>{@code StpMemberUtil.getSession()} 在无会员会话时抛 NotLoginException，而 mall-common 的
+ * GlobalExceptionHandler 只捕获 ApiException 与参数校验类异常，这个异常放任抛出会变成 HTTP 500。
+ * 这里按本项目约定转成 HTTP 200 + body code:401，与网关侧未登录响应的形状保持一致。
  */
 @ControllerAdvice
 @Order(0)

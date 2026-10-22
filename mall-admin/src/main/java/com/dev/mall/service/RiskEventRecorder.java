@@ -12,11 +12,11 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * 风控事件留痕（A6.1）。所有「拒绝」都要留下一行 —— 不然审计面无从谈起。
+ * 风控事件留痕：所有「拒绝」动作都要落一条记录，否则无从审计。
  *
- * <p>🔴 与 {@code pms_es_sync_fail_log} 同族：这是<b>旁账</b>，写失败不许把业务线程带走
- * （拒绝该拒的还是拒），所以这里 catch 住只记 ERROR。代价说白：写失败时「拒绝必定留痕」这条判据
- * 会红在 IT 上，而不是在用户请求上 —— 这是刻意的取舍，不是漏了。
+ * <p>与 {@code pms_es_sync_fail_log} 一样属于旁路记录表：写入失败不许拖垮业务线程
+ * （该拒绝的请求照常拒绝），所以这里 catch 住只记 ERROR。
+ * 代价是写库失败时这条拒绝不会留痕，缺口只体现在记录侧、不影响用户请求——刻意的取舍，不是遗漏。
  */
 @Component
 public class RiskEventRecorder {
@@ -33,8 +33,8 @@ public class RiskEventRecorder {
     /**
      * 记一条 AI 查询被闸门拒的事件。
      *
-     * @param gate   被第几道拒（1/2/3/4）
-     * @param reason 拒绝原因（⛔ 调用方保证不含原始输入）
+     * @param gate   被哪一道闸门拒绝（1/2/3/4）
+     * @param reason 拒绝原因（调用方保证不含原始输入）
      * @param view   被请求的视图名（可空）
      */
     public void recordAiQueryRejected(int gate, String reason, String view) {
@@ -48,7 +48,7 @@ public class RiskEventRecorder {
     /**
      * 记一条事件。
      *
-     * @param detail 会被序列化成 JSON；🔴 <b>白名单字段</b>，⛔ 禁入原始输入与手机号
+     * @param detail 会被序列化成 JSON；只放白名单字段，禁止放入原始输入与手机号
      */
     public void record(String eventType, String source, int riskLevel, String action, Map<String, Object> detail) {
         try {

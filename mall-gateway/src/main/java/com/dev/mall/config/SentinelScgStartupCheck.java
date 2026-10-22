@@ -8,12 +8,12 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 /**
- * 批316 · 卡·G1：把「网关路由级限流规则到底装了几条」在启动期打出来。
+ * 在启动期打印「网关路由级限流规则到底装了几条」。
  *
- * <p>来历：G1 的教训 = 规则没装上时**全程静默** —— 拦截不发生、指标没有 routeId 条目、日志里没有任何异常，
- * 靠人肉比对两代进程才查得出来。这一行让那种状态在启动日志里**可 grep**：
- * 规则为 0 ⇒ {@code WARN}（附排查指引）；非 0 ⇒ {@code INFO} 带内容。
- * 数据源投递有秒级延迟 ⇒ 最多等 {@link #MAX_WAIT_MS} 毫秒再下结论，避免假警报。
+ * <p>背景：限流规则没装上时全程静默 —— 拦截不发生、指标里没有对应 routeId 条目、日志里没有任何异常，
+ * 只能靠人肉比对两个进程的日志才查得出来。这一行让该状态在启动日志里可直接 grep：
+ * 规则为 0 条时输出 {@code WARN}（附排查指引）；非 0 时输出 {@code INFO} 并带规则内容。
+ * 规则数据源投递有秒级延迟，因此最多等 {@link #MAX_WAIT_MS} 毫秒再下结论，避免假警报。
  */
 @Component
 public class SentinelScgStartupCheck {
@@ -22,6 +22,7 @@ public class SentinelScgStartupCheck {
     private static final int MAX_WAIT_MS = 30_000;
     private static final int STEP_MS = 2_000;
 
+    /** 应用就绪后另起守护线程轮询规则数量，不阻塞启动主线程。 */
     @EventListener(ApplicationReadyEvent.class)
     public void check() {
         Thread t = new Thread(this::pollAndLog, "sentinel-scg-startup-check");
@@ -29,6 +30,7 @@ public class SentinelScgStartupCheck {
         t.start();
     }
 
+    /** 每 {@link #STEP_MS} 毫秒查一次规则数，直到非 0 或超过 {@link #MAX_WAIT_MS}，再按结果输出 INFO/WARN。 */
     private void pollAndLog() {
         int waited = 0;
         while (ruleCount() == 0 && waited < MAX_WAIT_MS) {

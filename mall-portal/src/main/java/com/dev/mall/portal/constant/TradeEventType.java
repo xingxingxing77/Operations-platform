@@ -1,24 +1,24 @@
 package com.dev.mall.portal.constant;
 
 /**
- * 支付域事件台账 {@code ops_trade_event.event_type} 的值域（MO-D104-7b，决策 D104 第 7 条）。
+ * 支付域事件表 {@code ops_trade_event.event_type} 的取值集合。
  *
- * <p>⛔ 库里不用 ENUM（照 {@code pms_es_sync_fail_log} 的既有约定：ENUM 语义放 Java 侧常量），
- * 但值域在代码里有单一来源 ⇒ 写错的类型编译期就拦掉。
+ * <p>数据库列不用 MySQL ENUM，枚举语义放在 Java 侧常量（与 {@code pms_es_sync_fail_log} 的既有约定一致），
+ * 值域在代码里有单一来源，写错的类型在编译期就被拦下。
  *
- * <p>三枚类型的分工（细化稿 §2 目标 1）：入账一条（{@link #ORDER_PAID}）+ 回调面两条
- * （{@link #PAY_CALLBACK_RECEIVED} / {@link #PAY_CALLBACK_REJECTED}）。后两条合起来才是诊断域
- * 里 H1「回调未送达」与 H2「回调到达但被拒」能区分开的那半 —— 只落入账事件补不了 H2。
+ * <p>三种类型的分工：入账一条（{@link #ORDER_PAID}），回调面两条
+ * （{@link #PAY_CALLBACK_RECEIVED} / {@link #PAY_CALLBACK_REJECTED}）。
+ * 有了后两条，诊断时才能区分「回调未送达」与「回调到达但被拒」——只记录入账事件发现不了被拒的回调。
  */
 public enum TradeEventType {
 
-    /** 订单从「待付款」CAS 到「已支付」那一次 ⇒ 与状态写同事务落账（Outbox 的那一跳）。 */
+    /** 订单状态由「待付款」CAS 更新为「已支付」的那一次变更，与状态更新同事务写入事件表（Outbox 模式）。 */
     ORDER_PAID("order.paid"),
 
-    /** 通道通知验签与逐字段核对**都过**、正要入账之前落的一行。与 {@link #ORDER_PAID} 分开是为了钉「到达」。 */
+    /** 支付通道通知通过验签与逐字段核对、即将入账之前记录的一行。与 {@link #ORDER_PAID} 分开记录，用于证明回调确实到达。 */
     PAY_CALLBACK_RECEIVED("pay.callback.received"),
 
-    /** 通道通知被拒（验签失败 / 逐字段核对不过）。⛔ 不写就不可能诊断出 H2。 */
+    /** 支付通道通知被拒（验签失败或逐字段核对不过）。不记录这一类，就无法诊断「回调到达但被拒」的情形。 */
     PAY_CALLBACK_REJECTED("pay.callback.rejected");
 
     private final String code;

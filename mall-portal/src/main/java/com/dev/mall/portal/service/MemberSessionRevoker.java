@@ -3,10 +3,10 @@ package com.dev.mall.portal.service;
 import java.util.List;
 
 /**
- * 会员会话作废的<b>可注入缝</b>（产品卡 P-35）。把 {@code StpMemberUtil} 的静态调用收成一个接口，
- * 使「注销成功后踢掉该会员全部会话」这条判据能在 A 档（零 sa-token 上下文）单测里被断言。
+ * 会员会话作废的可注入接口：把 {@code StpMemberUtil} 的静态调用收拢成一个接口，
+ * 使「注销成功后踢掉该会员全部会话」这类行为能在没有 sa-token 上下文的单元测试中用桩实现验证。
  *
- * <p>🔴 这只是把既有静态调用包了一层，<b>生产语义一字未改</b>：
+ * <p>它只是把既有静态调用包了一层，生产语义不变：
  * 真实实现的每个方法体都等同于 {@code UmsMemberServiceImpl} 原先直接调用的那几行。
  */
 public interface MemberSessionRevoker {

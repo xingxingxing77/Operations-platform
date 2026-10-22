@@ -125,9 +125,9 @@ public class SeckillTradeService {
         if (idempotencyKey == null || idempotencyKey.isBlank() || idempotencyKey.length() > 64) {
             return failed("缺少幂等键");
         }
-        // 🔴 P-18b/D67 口径 3「脏值拒，且守卫排在任何写之前」：来源位在这里就归一（脏值当场抛），
-        //    ⛔ 不能拖到 buildOrder —— 那已经是 Redis 配额 CAS 与 purchase 落库之后了。
-        //    归一实现与普通下单**同一份**（`OrderSourceType`）；写侧那一处保留自校验，两处都只调它。
+        // 来源位必须在这里归一化（脏值当场抛），且守卫要排在任何写之前：
+        // 拖到 buildOrder 就已经在 Redis 配额 CAS 与 purchase 落库之后了。
+        // 归一化实现与普通下单共用同一份 OrderSourceType；写侧那一处保留自校验，两处都只调它。
         OrderSourceType.normalize(sourceType);
         if (memberId == null) {
             return failed("请先登录后再参与本场秒杀");
@@ -136,11 +136,10 @@ public class SeckillTradeService {
         if (member == null) {
             return failed("会员不存在");
         }
-        // 🔴 A6.1 半 B：本地风控规则引擎。位置 = 「入参门禁 + 会员态校验**之后**、任何业务查询（幂等/地址）
-        //    与 Redis 配额 CAS **之前**」。两个理由：
-        //    ① 不该下单的人**越早拦越省** —— 拦在这儿，连"他有没有下过单""地址存不存在"都不用查；
-        //    ② ⛔ 绝不能拖到建单：那时 Lua 的 GETDEL 已经把通行证吃掉了，拦下来也说不清（批78 那条教训）。
-        //    引擎是纯函数（不查库/不联网/不调模型）；命中才落一条 ums_risk_event 旁账。
+        // 本地风控规则引擎，位置在入参校验与会员态校验之后、任何业务查询（幂等/地址）与 Redis 配额 CAS 之前：
+        // ① 不该下单的人越早拦越省——拦在这里，连"有没有下过单""地址存不存在"都不用查；
+        // ② 绝不能拖到建单：那时 Lua 的 GETDEL 已经把通行证消费掉了，再拦就说不清了。
+        // 引擎是纯函数（不查库/不联网/不调模型）；命中才写一条 ums_risk_event 记录。
         RiskRuleEngine.Verdict verdict = RiskRuleEngine.evaluate(
                 new RiskRuleEngine.Context(member, idempotencyKey));
         if (verdict.hit()) {
@@ -149,7 +148,7 @@ public class SeckillTradeService {
         if (verdict.blocked()) {
             return failed("操作被风控拦截，请稍后再试");
         }
-        // B8：幂等键命中别人已用过的记录时不能返回他人订单，直接按新请求继续走唯一索引判定
+        // 幂等键命中别人已用过的记录时不能返回他人订单，直接按新请求继续走唯一索引判定
         SeckillPurchase existing = seckillDao.selectPurchase(memberId, goods.getSessionId(), goods.getProductId());
         if (existing != null && memberId.equals(existing.getMemberId())) {
             return limited(existing);
@@ -196,8 +195,8 @@ public class SeckillTradeService {
     }
 
     /**
-     * B3/B3n：先 O(1) 查 bought Hash 判「参与过」，命中后仍必须读 DB 才能给 orderStatus。
-     * Hash 真但订单还没落库是同步建单的反向窗口，此时返回 IN_FLIGHT 让前端退避重读。
+     * 先 O(1) 查 bought Hash 判断是否参与过，命中后仍必须读 DB 才能给 orderStatus。
+     * Hash 命中但订单还没落库是同步建单的中间窗口，此时返回 IN_FLIGHT 让前端退避重读。
      */
     public SeckillMine mine(Long memberId, Long seckillGoodsId) {
         SeckillMine mine = new SeckillMine();
@@ -254,8 +253,8 @@ public class SeckillTradeService {
         if (purchase == null) {
             return false;
         }
-        // ① 可售量回补（与扣减同一把 CAS）；② bought Hash 退还限购件数（T-19 甲档：超时取消后可重买，
-        //    可用 seckill.return-quota-on-timeout-cancel=false 一键降级回旧口径）；③ 删订单缓存
+        // ① 可售量回补（与扣减同一把 CAS）；② bought Hash 退还限购件数（超时取消后可重买，
+        //    可用 seckill.return-quota-on-timeout-cancel=false 关闭该行为）；③ 删订单缓存
         replenishAfterCancel(message);
         redisTemplate.delete(seckillKeys.order(message.getSessionId(), message.getProductId(), message.getMemberId()));
         LOGGER.info("秒杀订单超时已取消 orderId:{} orderSn:{}", purchase.getOrderId(), purchase.getOrderSn());
@@ -263,9 +262,9 @@ public class SeckillTradeService {
     }
 
     /**
-     * 超时取消之后的额度回补。上限取场次量（{@code flash_promotion_count}），
+     * 超时取消之后的余量回补。上限取场次量（{@code flash_promotion_count}），
      * 所以「反复投递 + 兜底扫描」也不会把余量抬过场次量；键已过期时脚本返回 -4，
-     * 这里只告警不裸建 —— 裸 {@code INCR} 会造出一个没有 TTL 的永久键，重建交给 ensureStock/reconcile。
+     * 这里只告警、不直接建键——直接 {@code INCR} 会造出一个没有 TTL 的永久键，重建交给 ensureStock/reconcile。
      */
     private void replenishAfterCancel(SeckillCancelMessage message) {
         if (message.getQuantity() == null || message.getQuantity() <= 0) {
@@ -282,8 +281,8 @@ public class SeckillTradeService {
         SeckillWindow window = sessionService.window(message.getSessionId());
         long ttlSeconds = window == null ? REPLENISH_FALLBACK_TTL_SECONDS
                 : sessionService.stockTtl(window).getSeconds();
-        // 甲档（T-19）：退还限购件数与回补余量在同一把 Lua 里完成，否则会出现「余量回来了但资格没回来」的中间态。
-        // 幂等闸门在调用方 —— applyTimeoutCancel 的 markCancelled 已经吃掉重复投递，到这里每单只走一次。
+        // 退还限购件数与回补余量在同一把 Lua 里完成，否则会出现「余量回来了但资格没回来」的中间态。
+        // 幂等由调用方保证——applyTimeoutCancel 的 markCancelled 已消费掉重复投递，到这里每单只走一次。
         int boughtUndo = properties.isReturnQuotaOnTimeoutCancel() ? message.getQuantity() : 0;
         long after = quotaCas.replenishStock(redisTemplate,
                 seckillKeys.stock(message.getSessionId(), message.getProductId()),

@@ -35,7 +35,7 @@ public class SaTokenConfig {
 
     /**
      * 未登记进 ums_resource（即 Redis 规则表里没有匹配项）的后台路径是否直接拒绝。
-     * 默认 false 保持现网可用：本仓 165 个后台方法级路径只登记了 31 条资源，一上来就拒绝会让后台大面积 403。
+     * 默认 false 保持现网可用：后台方法级路径（165 个）只登记了 31 条资源，一上来就拒绝会让后台大面积 403。
      */
     @Value("${mall.auth.deny-admin-path-without-rule:false}")
     private boolean denyAdminPathWithoutRule;
@@ -95,14 +95,12 @@ public class SaTokenConfig {
     /**
      * 自定义异常处理。
      *
-     * 🔴 **P-34**：本方法返回的字符串最终由 Sa-Token 落地 ——
-     * `sa-token-reactor-spring-boot3-starter:1.42.0` 的 `SaReactorOperateUtil.writeResult()` 那行是
-     * `bufferFactory().wrap(result.getBytes())`，**`getBytes()` 不带 charset = 取 JVM 默认编码**
-     * （本机 zh-CN Windows 上是 GBK）⇒ 响应头声明 `charset=utf-8`、字节却是 GBK，
-     * 客户端按 utf-8 解就得到 U+FFFD 乱码。之前只是靠「所有 JVM 都带 `-Dfile.encoding=UTF-8`」这一条运行纪律掩盖着。
-     * 本仓**不给上游库打补丁** ⇒ 这里**把非 ASCII 一律转义成 JSON 的反斜杠-u 转义形式**：JSON 的语法字符全是 ASCII，
-     * 转义只会落在字符串内部（语义、解析结果都不变），而 ASCII 字节在 GBK 与 UTF-8 下**逐字节相同**
-     * ⇒ 从此与 JVM 默认编码无关。
+     * <p>本方法返回的字符串最终由 Sa-Token 写出：{@code sa-token-reactor-spring-boot3-starter:1.42.0} 的
+     * {@code SaReactorOperateUtil.writeResult()} 内部调用不带 charset 的 {@code getBytes()}，取的是 JVM 默认编码
+     * （中文 Windows 上是 GBK），于是响应头声明 {@code charset=utf-8}、字节却是 GBK，
+     * 客户端按 utf-8 解码就得到 U+FFFD 乱码。这里不修改上游库，改为把非 ASCII 字符一律转义成 JSON 的
+     * 反斜杠-u 转义形式：JSON 的语法字符全是 ASCII，转义只落在字符串内部（语义、解析结果都不变），
+     * 而 ASCII 字节在 GBK 与 UTF-8 下逐字节相同，输出从此与 JVM 默认编码无关。
      */
     private String handleException(Throwable e) {
         // 跨域响应头只由 GlobalCorsConfig 的 CorsWebFilter 决定：这里再手写一个 Access-Control-Allow-Origin: *

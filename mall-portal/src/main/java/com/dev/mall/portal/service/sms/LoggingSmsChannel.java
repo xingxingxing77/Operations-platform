@@ -11,22 +11,22 @@ import java.util.Deque;
 import java.util.List;
 
 /**
- * 本地通道 —— <b>把凭据打进日志，替掉「打进 HTTP 响应」那个形状</b>（06 §6 对 {@code auth-code-echo} 的处置）。
- * 开发取码从此走控制台：{@code event=sms_send ... credential=xxxxxx}。
+ * 本地短信通道：把验证码凭据写进日志，替代历史上"凭据打进 HTTP 响应体"的做法。
+ * 开发取码走控制台：{@code event=sms_send ... credential=xxxxxx}。
  *
- * <p>🔴 它<b>不发短信</b>，也不假装发过：每次记一条 {@code warn} 并把投递留在进程内（{@link #lastCredential}），
- * 所以读数一律要标「<b>通道未验</b>」——它证明的是我方代码形状，不是「短信送达」。
+ * <p>它不发短信，也不假装发过：每次只记一条 {@code warn} 日志，并把投递留在进程内（{@link #lastCredential}）。
+ * 因此经它发出的凭据只能证明发送链路代码正确，不能证明短信真实送达。
  *
- * <p>装配门：只在 {@code mall.sms.channel=logging} 时存在，而基线 {@code application.yml} 是 {@code disabled}
- * ⇒ 只有 {@code application-dev.yml} 会改成 logging，prod/compose 拿不到这枚 bean。
- * ⚪ 契约原文写的是「仅 dev profile 可装配」，本仓用<b>属性</b>而不是 {@code @Profile} 把关：与退款桩
- * {@code LocalStubRefundChannel} 同一个口径，且 IT 需要装配它来出判据（{@code @ActiveProfiles("it")} 拿不到 dev profile 的 bean）。
+ * <p>装配条件：只在 {@code mall.sms.channel=logging} 时存在；默认 {@code application.yml} 是 {@code disabled}，
+ * 只有 {@code application-dev.yml} 改成 logging，prod/compose 环境拿不到这个 bean。
+ * 契约原文写的是"仅 dev profile 可装配"，这里用属性而不是 {@code @Profile} 把关：与退款桩
+ * {@code LocalStubRefundChannel} 一致，且集成测试用 {@code @ActiveProfiles("it")} 装配时拿不到 dev profile 的 bean。
  */
 @Component
 @ConditionalOnProperty(name = "mall.sms.channel", havingValue = "logging")
 public class LoggingSmsChannel implements SmsChannel {
     private static final Logger LOGGER = LoggerFactory.getLogger(LoggingSmsChannel.class);
-    /** 进程内只留最近这么多条：这是个联调口子，不是消息存储，不能让它无界涨 */
+    /** 进程内只保留最近这么多条：这是联调辅助，不是消息存储，不能让它无界增长 */
     private static final int RECENT_LIMIT = 50;
 
     private final Deque<String[]> recent = new ArrayDeque<>();
@@ -38,7 +38,7 @@ public class LoggingSmsChannel implements SmsChannel {
 
     @Override
     public void ensureUsable() {
-        // 本地通道永远可用：这正是要它替真通道把链路跑到能看形状的原因
+        // 本地通道永远可用：它的职责就是在本地替真通道把发送链路完整跑通
     }
 
     @Override
@@ -52,9 +52,9 @@ public class LoggingSmsChannel implements SmsChannel {
     }
 
     /**
-     * 清空记性。<b>给判据用</b>：取码之前先清一次，之后读到的就必然是<b>这一次</b>投递的凭据 ——
-     * 否则「请求被频控挡下、根本没投递」会读到上一台的残留码，判据就变成假绿。
-     * ⚪ 生产不需要它（记性只是联调口子，容量已经封顶）。
+     * 清空进程内记录。测试用：取码之前先清一次，之后读到的就必然是这一次投递的凭据 ——
+     * 否则"请求被频控挡下、根本没投递"时会读到上一次的残留码，断言就变成假通过。
+     * 生产不需要它（记录只是联调辅助，容量已经封顶）。
      */
     public synchronized void forget() {
         recent.clear();
@@ -62,8 +62,8 @@ public class LoggingSmsChannel implements SmsChannel {
 
     /**
      * 最近一次投递给某场景的凭据；没有则 {@code null}。
-     * 给本地联调（控制台之外的手抄替身）与判据用 —— 判据要断「凭据到了通道、且没进响应体」，
-     * 只能从通道这一侧取，不能从 HTTP 响应里 grep（那正是本类要消灭的形状）。
+     * 供本地联调与测试取用：要断言"凭据到达了通道、且没进响应体"，只能从通道这一侧取，
+     * 不能从 HTTP 响应里搜索（凭据进响应体正是本类要消灭的做法）。
      */
     public synchronized String lastCredential(String scene) {
         List<String[]> snapshot = new ArrayList<>(recent);

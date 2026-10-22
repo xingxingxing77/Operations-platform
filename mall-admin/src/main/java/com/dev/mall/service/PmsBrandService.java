@@ -57,11 +57,11 @@ public interface PmsBrandService {
     int updateFactoryStatus(List<Long> ids, Integer factoryStatus);
 
     /**
-     * 批172 · 按品牌 id 批量取「商品数 / 评价数」（后台品牌列表的两个数字，口径见 {@code PmsBrandCount} 类注释）。
+     * 按品牌 id 批量取「商品数 / 评价数」（后台品牌列表的两个数字，含义见 {@code PmsBrandCount} 类注释）。
      *
      * @param brandIds 当页品牌的 id；null 元素与重复 id 由实现去掉
-     * @return 每个**存在**的品牌一行；不存在的 id 不补零行（0 与"没这个品牌"是两件事）
-     * @throws IllegalArgumentException 去重后仍然超过 200 个 id（⛔ 静默截断会让运营以为"这个数字就是全部"）
+     * @return 每个存在的品牌一行；不存在的 id 不补零行（0 与「没这个品牌」是两件事）
+     * @throws IllegalArgumentException 去重后仍超过 200 个 id（静默截断会让运营误以为这个数字就是全部）
      */
     List<com.dev.mall.dto.PmsBrandCount> countProductsAndComments(List<Long> brandIds);
 }

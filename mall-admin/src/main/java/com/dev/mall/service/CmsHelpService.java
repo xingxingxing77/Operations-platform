@@ -7,7 +7,7 @@ import com.dev.mall.model.CmsHelpCategory;
 import java.util.List;
 
 /**
- * 帮助中心（FAQ）管理Service —— A2.0 落库工装的 admin 侧 CRUD。
+ * 帮助中心（FAQ）的后台管理 Service，提供分类与帮助条目的增删改查。
  */
 public interface CmsHelpService {
 
@@ -42,9 +42,12 @@ public interface CmsHelpService {
     int delete(Long id);
 
     /**
-     * 🔴 **给向量索引对齐用的只读全量**（`show_status=1`，按 id 升序，不分页、不脱字段）：
-     * faq 面的源就在这。为什么不让对齐作业直接读库：Python 侧车没有 DB 驱动、也不该拿库口令；
-     * 为什么不让它调 `/help/list`：那口在后台登录态后面，而作业是服务间调用（走 `/internal/**` 的内部凭据，D41）。
+     * 给向量索引对齐用的只读全量：只取 {@code show_status=1} 的行，按 id 升序，
+     * 不分页、不裁剪字段，FAQ 检索索引的数据源就在这里。
+     *
+     * <p>不让对齐作业直接读库：作业是 Python 进程，没有数据库驱动，也不应持有数据库口令；
+     * 不让它调 {@code /help/list}：那个接口在后台登录态之后，而作业是服务间调用，
+     * 只能走 {@code /internal/**} 前缀的内部令牌。
      */
     List<FaqIndexRow> listVisibleForIndex();
 }

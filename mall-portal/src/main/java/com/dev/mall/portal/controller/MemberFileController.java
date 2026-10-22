@@ -25,20 +25,19 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.ByteArrayInputStream;
 
 /**
- * C 端会员图片上传（批29 乙组 Q1-a/Q1-b）。给「评价带图」与「退货凭证」用，此前全仓唯一的上传实现是后台的
- * {@code mall-admin/.../MinioController.java}，而它挂在后台登录态后面 ⇒ 顾客根本传不了图。
+ * C 端会员图片上传，给「评价带图」与「退货凭证」用。此前系统里唯一的上传实现是后台的
+ * {@code mall-admin/.../MinioController.java}，而它挂在后台登录态后面，顾客根本传不了图，故另建本口。
  *
- * <p>🔴 三处与后台那份<b>刻意不同</b>的：
+ * <p>三处与后台那份<b>刻意不同</b>：
  * <ol>
- *   <li><b>只回对象 key 不回 URL</b>（{@link MemberUploadDto}，Q1-d「库里只存 key、前端拼 base」）；</li>
- *   <li><b>不建桶、不动桶策略</b> —— admin 那份 {@code :66-78} 的建桶+设策略只在"桶不存在"时执行，
- *       现网策略本身是手工活（卡上明令不许动），这里只往既有桶里写；</li>
- *   <li><b>归属只从会话取</b>：key 里的 {@code memberId} 段来自 {@code getCurrentMember()}，
- *       所以评价/退货入库时那句 {@code MemberMediaKeys.assertOwnedKeys(...)} 才拦得住"引用别人的图"。</li>
+ *   <li><b>只返回对象 key 不返回 URL</b>（{@link MemberUploadDto}）：库里只存 key，访问 base 由前端拼接；</li>
+ *   <li><b>不建桶、不改桶策略</b>：桶与桶策略属现网手工维护的基线，不由代码改动，这里只往既有桶里写；</li>
+ *   <li><b>归属只从登录会话取</b>：key 里的 {@code memberId} 段来自 {@code getCurrentMember()}，
+ *       这样评价/退货入库时 {@code MemberMediaKeys.assertOwnedKeys(...)} 才拦得住"引用别人的图"。</li>
  * </ol>
  *
- * <p>⚪ 鉴权形态：portal 服务侧没有拦截器，匿名打进来由 {@code getCurrentMember()} 抛未登录 ⇒
- * 统一失败体；经网关时 {@code /member/**} 本来就不在免登录名单里 ⇒ <b>零新增放行</b>（与批30 那 13 条同一口径）。
+ * <p>鉴权形态：portal 服务侧没有登录拦截器，匿名请求由 {@code getCurrentMember()} 抛未登录、
+ * 返回统一失败体；经网关时 {@code /member/**} 本就不在免登录名单里，没有额外放行。
  */
 @Tag(name = "MemberFileController", description = "C 端会员图片上传")
 @Controller
@@ -46,7 +45,7 @@ import java.io.ByteArrayInputStream;
 public class MemberFileController {
     private static final Logger LOGGER = LoggerFactory.getLogger(MemberFileController.class);
 
-    /** 缩略图变体尺寸：沿用库内既有先例 `!cc_350x449`（`docs/frontend/app.md`「媒体缩略图变体」节，批92 取证）。 */
+    /** 缩略图变体尺寸：沿用既有媒体命名规则中已存在的 `!cc_350x449` 变体。 */
     private static final int THUMB_W = 350;
     private static final int THUMB_H = 449;
 
@@ -70,7 +69,7 @@ public class MemberFileController {
         if (file == null || file.isEmpty()) {
             return CommonResult.validateFailed("文件为空");
         }
-        // 🔴 类型判定只看文件头 12 字节的魔数，不吃客户端 contentType 与文件名后缀（T-36 的口径，见 MemberMediaKeys）
+        // 类型判定只看文件头 12 字节的魔数，不采信客户端提供的 contentType 与文件名后缀
         String realExtension;
         try {
             realExtension = MemberMediaKeys.detectImageExtension(file.getInputStream().readNBytes(12));
@@ -95,8 +94,8 @@ public class MemberFileController {
                     .contentType(contentType)
                     .stream(new ByteArrayInputStream(content), content.length, ObjectWriteArgs.MIN_MULTIPART_SIZE)
                     .build());
-            // 缩略图变体（P-10 同族，用户 2026-10-02 拍板取 (a)）：MinIO 不做按需处理 ⇒ 上传时另存一份，
-            // 键沿用库内先例 `!cc_<w>x<h>.<ext>`。尽力而为：解不了的格式（如 webp）只是不产出变体，不影响原图。
+            // 缩略图变体：MinIO 不做按需缩放，只能在上传时另存一份，键沿用既有媒体命名 `!cc_<w>x<h>.<ext>`。
+            // 尽力而为：解不了的格式（如 webp）只是不产出变体，不影响原图。
             String thumbKey = null;
             byte[] thumb = ImageThumbnails.coverCrop(content, realExtension, THUMB_W, THUMB_H);
             if (thumb != null) {

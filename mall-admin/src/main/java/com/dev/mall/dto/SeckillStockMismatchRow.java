@@ -5,12 +5,15 @@ import lombok.Getter;
 import lombok.Setter;
 
 /**
- * 秒杀库存**只读对账**的一行（MO-M2d · C-2 检测面）：Redis 余量与 DB 目标余量不一致的活动场次日。
+ * 秒杀库存只读对账结果的一行：Redis 余量与数据库目标余量不一致的活动场次。
  *
- * <p>判定口径与 {@code reconcile} 的读侧逐字一致：{@code dbRemaining = totalStock - occupied}
- * （occupied 排除已取消单）；不一致 = 活动场次进行中（{@code sessionLive}）且
- * {@code redisRemaining} 缺失（键丢失/未预热 ⇒ 抢购 CAS 会失败）或不等于 {@code dbRemaining}。
- * ⛔ 本行是读数不是裁决——重推归 {@code reconcile}（CAS + 审计行），对账口只让人看见。
+ * <p>判定规则与库存核对（{@code reconcile}）的读取侧保持一致：
+ * {@code dbRemaining = totalStock - occupied}（occupied 不含已取消订单）；
+ * 记为不一致的条件是场次进行中（{@code sessionLive}）且 {@code redisRemaining} 缺失
+ * （键丢失或未预热，此时抢购的 CAS 扣减会失败），或 {@code redisRemaining} 不等于 {@code dbRemaining}。
+ *
+ * <p>本对象只用于把不一致暴露给人看，不承担修复：重新推送库存由 {@code reconcile} 完成
+ * （CAS 更新加审计记录），对账接口本身不改任何数据。
  */
 @Getter
 @Setter

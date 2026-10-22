@@ -9,21 +9,21 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * 订单超时取消并解锁库存的定时器：普通订单那条链路的兜底。
+ * 订单超时取消并解锁库存的定时器：普通订单链路的兜底手段。
  *
- * <p>正常路径是下单事务提交后投的延时消息（{@code CancelOrderSender} → {@code CancelOrderReceiver}），
- * 但本仓的取消队列<b>没有 DLX</b>（已移交运维的 {@code T-18}），消息丢了没人补 ⇒ 这把兜底必须在场，
+ * <p>正常路径是下单事务提交后投出的延时消息（{@code CancelOrderSender} → {@code CancelOrderReceiver}），
+ * 但取消队列<b>没有配置死信队列（DLX）</b>，消息丢失后没有补偿手段，所以这个兜底必须在场，
  * 否则待付款订单会一直占着 {@code pms_sku_stock.lock_stock}。
  *
- * <p>🔴 秒杀单（{@code oms_order.order_type = 1}）<b>不在扫描范围内</b>，那条路归
- * {@code SeckillPreheatTask.sweepUnpaidExpired}：它除了改订单状态还要回补 Redis 余量并把
- * {@code oms_seckill_purchase} 标 {@code cancelled}。让这把十分钟的扫描去抢秒杀单，会留下
- * 「订单已关闭但 Redis 余量与限购额度都不退」的半截账，比不扫更难收拾。
+ * <p>秒杀单（{@code oms_order.order_type = 1}）<b>不在扫描范围内</b>，那条路由
+ * {@code SeckillPreheatTask.sweepUnpaidExpired} 处理：它除了改订单状态，还要回补 Redis 余量并把
+ * {@code oms_seckill_purchase} 标为 {@code cancelled}。若让这个十分钟扫描去处理秒杀单，会留下
+ * 「订单已关闭但 Redis 余量与限购额度都未释放」的半途状态，比不扫更难收拾。
  *
- * <p>门控 {@code mall.order.timeout-cancel.enabled}：{@code application.yml} 基线 false、
- * dev/prod 各自置 true（IT 用 {@code @ActiveProfiles("it")} ⇒ 拿到的是 false 的基线，
- * 不会有第三条路径在断言中途去扫全站）。多实例同开是安全的：逐单 {@code status 0→4} 条件更新，
- * 只有拿到 1 行的那个实例会释放库存。
+ * <p>由 {@code mall.order.timeout-cancel.enabled} 开关控制：{@code application.yml} 中默认 false、
+ * dev/prod 各自置 true（集成测试用 {@code @ActiveProfiles("it")} 时取到的是默认 false，
+ * 测试断言期间不会有这条路径去扫描全站订单）。多实例同开是安全的：逐单做 {@code status 0→4}
+ * 条件更新，只有更新到 1 行的那个实例会释放库存。
  */
 @Component
 @ConditionalOnProperty(name = "mall.order.timeout-cancel.enabled", havingValue = "true")

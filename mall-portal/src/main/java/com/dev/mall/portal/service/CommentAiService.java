@@ -29,34 +29,32 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * A5 第二片：**评价提交之后**调 mall-ai 做分析，并把结果回写 `pms_comment` 的六列（T-54）+ 重算商品维度聚合（T-55）。
+ * 评价提交后的 AI 分析：调用 mall-ai 的 {@code POST /analysis/comment} 分析评价内容，
+ * 把情感倾向、方面标签、关键词、质量分、可疑面与模型名六个字段回写到 pms_comment，
+ * 并重算商品维度的评价聚合。
  *
- * <p>四条设计约束（与 A5 卡的判据一一对应）：
- * <ol>
- *   <li><b>提交之后才动手</b>：分析要读已提交的评价行，而且**评价提交本身不该被模型拖住**
- *       （判据⑥）⇒ 挂 {@code afterCommit} + 有界线程池，评价接口照常 200。</li>
- *   <li><b>不写"没分析成"</b>（判据③）：只有在响应 `analyzed=true` 时才回写；模型不可用/解析不合规的响应
- *       （`analyzed=false`）**只记日志与计数**，六列保持 NULL —— "没分析成"和"分析结果是中性"在数据上必须能分开。</li>
- *   <li><b>幂等</b>（判据④）：回写是按主键 UPDATE；聚合是**按商品重算**（读该商品全部已分析行再 upsert），
- *       ⛔ 不做增量累加 —— 否则重复分析同一条会重复计数。</li>
- *   <li><b>分析不给用户看的东西兜底</b>：失败只落日志与 metric，⛔ 不抛回业务线程（与 ES 同步那条乙案同分寸）。</li>
- * </ol>
+ * <p>提交触发的分析在事务提交后异步执行：分析需要读到已提交的评价行，而提交评价本身不应被模型调用拖住，
+ * 因此挂在 afterCommit 上、由有界线程池执行，提交评价的接口照常返回。
  *
- * <p>⚠️ 触发源：本类走的是**D53/D54 那条「afterCommit + 异步 HTTP」**，不是卡面写的 MQ（见 A5 卡的冲突登记）。
+ * <p>只有模型明确返回 analyzed=true 时才写库；模型不可用或响应不合规时这六个字段保持 NULL，
+ * 只记日志与失败记录，让“没分析成”与“分析结果是中性”在数据上可以区分。
+ * 回写按主键 UPDATE，聚合按商品全量重算，重复分析同一条评价不会重复计数。
+ * 分析及其后续副作用（聚合重算、摘要作废）失败都不抛回业务线程。
  */
 @Service
 public class CommentAiService {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(CommentAiService.class);
 
-    /** 失败计数指标名；tag 只有 stage，基数有上界（comment_id 留在日志里）。 */
+    /** 分析失败计数的指标名，供监控采集；评价 id 只写日志，不进指标。 */
     static final String METRIC_FAILED = "comment.ai.analyze.fail";
     private static final int KEYWORDS_MAX_CHARS = 200;
     private static final int ASPECT_RECOMPUTE_LIMIT = 500;
     /**
-     * 🔴 批133：按 `product_id` 的**条带锁**，固定 64 枚。
-     * 刻意不是"每个商品一把放 Map 里"——那是无界增长（商品数只涨不回收）；
-     * 条带撞车（两个商品落到同一把）只会让二者短暂互斥，⛔ 不会出错，也不会把不同商品全串起来。
+     * 按 product_id 分片的锁，固定 64 把。
+     *
+     * <p>不用“每个商品一把锁放进 Map”：商品数只增不减，那样的 Map 会无界增长。
+     * 两个商品落到同一把锁只会让它们的聚合短暂互斥，结果不受影响。
      */
     private final Object[] aspectLocks = stripedLocks(64);
 
@@ -71,23 +69,23 @@ public class CommentAiService {
     private final PortalCommentAiDao commentAiDao;
 
     /**
-     * 批200 · 评价 AI 分析的**失败账**（批165 变更单落码；表 {@code pms_comment_ai_fail_log}）。
+     * 评价 AI 分析的失败记录（表 pms_comment_ai_fail_log），可选依赖。
      *
-     * <p>🔴 <b>@Autowired 字段注入，⛔ 不进构造子</b> —— 本类有多处手搓夹具直接 {@code new}（批166 的教训），
-     * 加构造参数会把它们一并打红。为 null 时（夹具没注入）所有写账自动跳过，链照常跑。
+     * <p>刻意用字段注入而不是构造参数：多处测试直接 new 本类，加构造参数会让这些测试无法编译。
+     * 为 null 时（例如测试没有注入）跳过所有失败记录，主链路照常执行。
      */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.dev.mall.portal.dao.CommentAiFailLogDao commentAiFailLogDao;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    /** 配了 base-url 才有客户端；没配 = 这功能没开（⛔ 不是起不来，评价提交照常）。 */
+    /** 配置了 mall.ai.base-url 才有客户端；未配置表示该功能未启用，评价提交照常，只是不做分析。 */
     private final RestClient restClient;
     /**
-     * 批259 · 回复建议专用的第二枚客户端。🔴 不复用 {@link #restClient} 是刻意的：
-     * 分析那一路的读超时（35 s）配的是**后台异步链**，而起草是**运营点一下要当场看到文本**的同步口，
-     * mall-ai 侧单发上限 4000 tok / 等待 45 s（`comment_analysis.py:64-73` 那把一手读数）——
-     * 复用会把这一跳在 35 s 掐断，而 45 s 那一头还在等（症状是"偶尔返回超时"，最难查的那种）。
+     * 回复建议专用的第二个客户端。不复用 {@link #restClient} 是刻意的：
+     * 分析链路的读超时默认 20 秒，面向后台异步；而起草回复建议是运营点击后同步等待文本的接口，
+     * 读超时默认 60 秒。共用客户端会让起草请求先被分析那档超时掐断，而服务端仍在生成，
+     * 表现为偶发超时，很难排查。
      */
     private final RestClient suggestClient;
     private final String internalToken;
@@ -96,18 +94,19 @@ public class CommentAiService {
     private final AtomicLong written = new AtomicLong();
 
     /**
-     * 六参重载：给**手搓夹具**用的（本类注释里那条批166 的教训 —— 加构造参数会把多处
-     * {@code new CommentAiService(...)} 一并打红）。默认值与上面 {@code @Value} 的缺省**逐字相同**，
-     * ⛔ 不是"兼容旧签名"的万金油：生产装配走的还是那个八参构造子。
+     * 六参构造：供测试直接 new 使用，后两个超时取固定默认值。
+     * 生产装配走下面的八参构造。
      */
     public CommentAiService(PortalCommentAiDao commentAiDao, String baseUrl, String internalToken,
                             int connectTimeoutMs, int readTimeoutMs, int queueSize) {
         this(commentAiDao, baseUrl, internalToken, connectTimeoutMs, readTimeoutMs, queueSize, 5000, 60000);
     }
 
-    /** 🔴 批260 现证：本类有**两个**构造子后 Spring 无法自行抉择 ⇒ 退回找无参构造 ⇒ 整个 portal 上下文起不来
-     *     （{@code NoSuchMethodException: CommentAiService.<init>()}，症状是"IT 里全部 Bean 创建失败"，
-     *     而门禁一条不红 —— 单测都是手搓 new）。⇒ 生产装配那枚必须显式 {@code @Autowired}。
+    /**
+     * 生产装配用构造。本类有两个构造器，必须显式标注 {@code @Autowired}，
+     * 否则 Spring 无法判断用哪个，会退回寻找无参构造并导致整个上下文启动失败。
+     *
+     * <p>未配置 mall.ai.base-url 时不创建 HTTP 客户端，分析功能视为关闭。
      */
     @org.springframework.beans.factory.annotation.Autowired
     public CommentAiService(PortalCommentAiDao commentAiDao,
@@ -145,8 +144,8 @@ public class CommentAiService {
     }
 
     /**
-     * 在**事务提交之后**把这条评价排进分析队列。调用方（评价提交）不等待分析结果。
-     * 没有事务上下文时（例如单测直调）立即排队 —— 与 ES 同步那条"尽力"口径一致。
+     * 在事务提交之后把这条评价排入分析队列。调用方（评价提交）不等待分析结果。
+     * 没有事务上下文时（例如单元测试直接调用）立即排队。
      */
     public void analyzeAfterCommit(PmsComment comment) {
         if (restClient == null || comment == null || comment.getId() == null) {
@@ -166,13 +165,12 @@ public class CommentAiService {
     }
 
     /**
-     * 批200 · 写失败账（**旁账**）：先 {@code bumpPending}（已有 PENDING 就累加次数），影响 0 行才 {@code insertFailure}。
+     * 写失败记录（旁路数据）：先累加已有的未决记录，影响 0 行才插入新行。
      *
-     * <p>🔴 整段自包 try：⛔ 不许因为写账失败而把分析结果丢掉，也不许把异常抛回业务线程
-     * （AGENTS「副作用不许打断主流程」，与 {@code invalidateSummary} 同一处置）。
+     * <p>整段自行捕获异常：写失败记录本身失败不能丢掉分析结果，也不能把异常抛回业务线程。
      *
-     * @param attemptedAction 已经判过"该分析还是该跳过"的那一次：analyze / reanalyze；
-     *                        执行之前就被丢的（队列满/停机）传 {@code null} —— ⛔ 不假装知道当时要做哪一步
+     * @param attemptedAction 已经判定要执行的动作（analyze / reanalyze）；
+     *                        执行之前就被丢弃的（队列满、停机）传 {@code null}
      */
     private void recordAnalysisFailure(Long commentId, Long productId, String failReason,
                                        String attemptedAction, String lastError) {
@@ -186,45 +184,45 @@ public class CommentAiService {
                 try {
                     commentAiFailLogDao.insertFailure(commentId, productId, failReason, attemptedAction, err, 1);
                 } catch (org.springframework.dao.DuplicateKeyException e) {
-                    // 🔴 批323 甲：bump 影响 0 行到 insert 之间的并发窗口 —— 另一条链先插了 PENDING，
-                    //    表上的唯一索引（虚拟列 pending_key + uk_pending_comment）把第二条挡在这里。
-                    //    降级回 bump：语义 = 并发两条只留一行、attempts 累加（而不是静默丢掉这一次失败读数）。
+                    // 累加 0 行到插入之间的并发窗口：另一条链先插了未决记录，
+                    // 表上的唯一索引（虚拟列 pending_key + uk_pending_comment）把第二条挡在这里。
+                    // 退回累加：并发时只保留一行，尝试次数照常累加，不丢这次失败。
                     commentAiFailLogDao.bumpPending(commentId, failReason, attemptedAction, err, 1);
                 }
             }
-        } catch (Exception e) {  // noqa: 旁账，⛔ 不许打断主流程
+        } catch (Exception e) {  // noqa: 失败记录是旁路数据，写入失败不影响主流程
             LOGGER.warn("comment_id={} 失败账写入失败（旁账，忽略）：{}", commentId, e.getClass().getSimpleName());
         }
     }
 
-    /** 批200 · 分析成功 ⇒ 销账（标 RESOLVED，行不删）；同样自包 try，⛔ 不许把已成功的分析带回失败。 */
+    /** 分析成功时把这条评价的未决失败记录标为已解决（保留行，不删除）；异常同样自行吞掉，不影响已成功的分析。 */
     private void resolveAnalysisFailure(Long commentId) {
         if (commentAiFailLogDao == null || commentId == null) {
             return;
         }
         try {
             commentAiFailLogDao.resolveByComment(commentId);
-        } catch (Exception e) {  // noqa: 旁账
+        } catch (Exception e) {  // noqa: 旁路数据，标记失败记录失败也不影响主流程
             LOGGER.warn("comment_id={} 失败账销账失败（旁账，忽略）：{}", commentId, e.getClass().getSimpleName());
         }
     }
 
+    /** 把一条评价排入分析队列；队列已满时跳过并记一条失败记录。 */
     private void submit(Long commentId) {
         try {
             submitted.incrementAndGet();
             pool.execute(new AnalyzeTask(commentId));
         } catch (java.util.concurrent.RejectedExecutionException e) {
-            // 有界队列满了：这条评价这次不分析（下次它被重新提交时还有机会；六列保持 NULL 是诚实的）
+            // 有界队列已满：这次不分析，六列保持 NULL；评价下次重新提交时还有机会
             LOGGER.warn("评价分析队列已满，跳过 comment_id={}（已提交 {} 条）", commentId, submitted.get());
-            // 批200 · 记失败账：执行之前就被丢的 ⇒ attempted_action 传 null（⛔ 不假装知道当时要做哪一步）
+            // 尚未执行就被丢弃，attempted_action 只能传 null
             recordAnalysisFailure(commentId, null, "queue_full", null, "RejectedExecutionException（队列已满）");
         }
     }
 
     /**
-     * 排队任务**自带 comment_id**（批216）：`shutdown()` 要把"停机时还没开始跑就被丢的那几条"落成
-     * `fail_reason=shutdown` 的账，而裸 lambda 从 `shutdownNow()` 返回的清单里**取不回**它是哪条评价。
-     * ⛔ 别改回 lambda —— 那会让这一支静默失效（判据 `CommentAiShutdownFailLogIT` 会红）。
+     * 排队任务自带 commentId：停机时 shutdownNow() 返回的是队列里尚未开始的任务，
+     * 需要知道它对应哪条评价才能记失败记录，用 lambda 取不回参数，因此保留这个具名任务类。
      */
     private final class AnalyzeTask implements Runnable {
         private final Long commentId;
@@ -244,11 +242,10 @@ public class CommentAiService {
     }
 
     /**
-     * **同步**重跑一条评价的分析（取值路径与提交触发完全同一条）：取数 → 调分析口 → 回写六列 → 重算聚合。
+     * 同步重跑一条评价的分析，路径与提交触发完全相同：取数 → 调分析接口 → 回写六列 → 重算聚合。
      *
-     * <p>为什么要这个口：提交时的触发是异步的（`afterCommit` + 线程池），跑完什么都不回；
-     * 而"同一条评价重复分析 = 覆盖、不产生重复计数"（判据④）需要有人**当场**把链跑一遍并看到结果 ——
-     * 运维/巡检与 ES 失败账重放同性质。⚠️ 它是同步的，一次调用最长等一个分析往返（当前 50 s）。
+     * <p>提交触发是异步的且不返回结果；需要当场拿到结果时（例如运营手动重跑）走这个入口。
+     * 它是同步的，一次调用最长等一个分析往返。
      */
     public AnalyzeOutcome reanalyze(Long commentId) {
         if (restClient == null) {
@@ -257,22 +254,19 @@ public class CommentAiService {
         return analyzeOne(commentId, "reanalyze");
     }
 
-    /** 一次分析的结果；异步路径忽略它，重分析口用它回报。 */
+    /** 一次分析的结果；异步路径忽略它，同步重分析入口用它回报结果。 */
     public record AnalyzeOutcome(boolean analyzed, String reason, Long productId) {
     }
 
-    /** 批259 · 一次回复建议的结果。`text` 只在 `ok=true` 时有值；失败只回 reason（⛔ 不回占位话术）。 */
+    /** 一次回复建议的结果。text 只在 ok=true 时有值；失败只返回 reason，不用占位话术。 */
     public record SuggestionOutcome(boolean ok, String text, String reason) {
     }
 
     /**
-     * 批259 · 给一条评价起草**商家回复建议**（A5 第三片）。🔴 **一个字节都不写库**：
-     * 归档稿想要的那列 `suggested_reply` 在 `pms_comment` 没有位（加列 = DDL，AGENTS §2 我方无执行权），
-     * 而这一格的真实需求是"运营看着别扭、想有句话可改" ⇒ 起草完当场复制就够，
-     * 与 A6.2 营销建议同形（只出建议，落不落由人决定）。
+     * 给一条评价起草商家回复建议。不写库：pms_comment 没有保存建议回复的列，
+     * 而这个需求只是“运营看着别扭、想有句话可改”，起草完复制即可，是否采用由人决定。
      *
-     * <p>三条不花的钱：{@code suggestClient} 没配（功能没开）/ 取不到正文 ⇒ **一次模型都不打**，
-     * 直接回 reason —— 与「证据不足不生成」那条纪律同源。
+     * <p>功能未开启（未配置 base-url）或取不到评价正文时一次模型都不调用，直接返回失败原因。
      */
     public SuggestionOutcome suggestReply(Long commentId) {
         if (suggestClient == null) {
@@ -300,14 +294,14 @@ public class CommentAiService {
             boolean ok = data.path("ok").asBoolean(false);
             String text = data.path("suggestedReply").asText("");
             String reason = data.path("reason").asText(ok ? "" : "unknown");
-            // 🔴 可用 = 对面说成功 **且** 真有一段可复制的文本。本批自己的判据现证：只判 `ok` 时，
-            //    对面回 `ok=true, suggestedReply="   "` 会把三个空格当草稿一路递到后台弹窗（textarea 里一片空白，
-            //    运营读到的是"起草成功但没有字"）。⇒ 空白也收成不可用，且 reason 由我们起名（blank-draft）。
+            // 可用 = 服务端说成功，且确实有一段可复制的文本。只判 ok 时，
+            // 服务端返回 ok=true、suggestedReply="   " 会把空白当成草稿送到后台弹窗，
+            // 运营看到的是“起草成功但没有字”。空白也算不可用，reason 记作 blank-draft。
             boolean usable = ok && !text.isBlank();
             if (ok && !usable) {
                 reason = "blank-draft";
             }
-            // 🔴 没起草成就只回 reason，⛔ 不许在这里替它编一句"感谢反馈"顶上
+            // 没有起草成功就只返回原因，不在这里编一句“感谢反馈”占位
             LOGGER.info("comment_id={} 回复建议 ok={} usable={} reason={} chars={}", commentId, ok, usable, reason, text.length());
             return new SuggestionOutcome(usable, usable ? text : "", reason);
         } catch (Exception e) {
@@ -317,33 +311,24 @@ public class CommentAiService {
     }
 
     /**
-     * 批166 · **自愈补扫**：把"从没成功试过"的评价重新排进分析队列（由 `CommentAiSweepTask` 定时叫一次）。
+     * 补扫：把从未成功分析过的评价重新排入分析队列，由定时任务调用。
      *
-     * <p>🔴 为什么要有它（也为什么**不**建失败账表）：改前分析失败是彻底静默的 —— 三处失败点
-     * （线程池满 / mall-ai 回非 2xx / 连不上·超时）都只 `log + metric`，那条评价此后再没人管，
-     * 于是"分析失败"与"分析完但没抽出维度"在库里长得一模一样。批165 为此出了一份**纸面**建表单，但用户 10-01
-     * 在 **D77** 已经给过一把尺：「可重算的失败先不建账，重跑即自愈；账只留给业务写必须落账的那类」。
-     * 补扫直接满足那条尺，而且比账多做一件事：它**真的重试**，账只是记录。
+     * <p>分析失败不写“已尝试”标记，因此下一轮还会被捞到并重试；只有终态（评价没有正文）才标记，
+     * 避免反复空跑。排队复用现有的 {@link #submit(Long)}，线程池满就是这一轮没排上，不另建队列。
      *
-     * <p>候选口径见 `PortalCommentAiDao.selectNeverAttemptedIds`（`ai_analyze_time IS NULL` + 过了静默窗口）；
-     * 🔴 失败**不盖章** ⇒ 下一轮还会被捞到（这就是自愈），只有终态（无正文）才盖章。
-     * 排队走既有的 `submit()` ⇒ 复用那个有界池的背压：池满就是这轮没排上，评价仍留在候选集，⛔ 不另造队列。
-     *
-     * @param batch         一轮最多排几条（由调用方 {@code CommentAiSweepTask} 从配置读，⛔ 不放构造子：
-     *                      那会打红五处手搓构造 {@code new CommentAiService(...)} 的既有测试 —— 批154 同形自伤）
-     * @param quietPeriodMs "多旧算过期"：给 `afterCommit` 那条正常路径留余量，⛔ 不抢刚提交的评价
-     * @param maxAttempts   批323 乙 · **重试封顶**（D82 注记）：PENDING 欠账 {@code attempts >= maxAttempts} 的评价
-     *                      不再被补扫捞（<=0 = 不封顶）。⚠️ **未迁移库 fail-open**：失败账表不在（或探测失败）⇒
-     *                      本参数被忽略、SQL 退回与批166 逐字相同的形状 —— 补扫不许因为"表还没有"整体失败。
-     * @return 这一轮实际排进队列的条数（0 = 没有候选，或这功能没配 base-url）
+     * @param batch         一轮最多排入的条数，由调用方从配置读取
+     * @param quietPeriodMs 只捞早于该时长的评价，给刚提交的正常异步路径留出余量
+     * @param maxAttempts   失败记录表存在时生效的重试上限，已尝试次数达到上限的评价不再被捞（小于等于 0 表示不封顶）；
+     *                      表不存在时忽略此参数
+     * @return 这一轮实际排入队列的条数（0 表示没有候选，或分析功能未启用）
      */
     public int requeueUnanalyzed(int batch, long quietPeriodMs, int maxAttempts) {
         if (restClient == null || batch <= 0) {
-            // 没配 base-url = 这功能关着：⛔ 不许空跑打库、更不许把一堆评价刷成"试过但没结果"
+            // 未配置 base-url 表示功能关闭：不空跑查询，也不把评价刷成“试过但没结果”
             return 0;
         }
         java.util.Date before = new java.util.Date(System.currentTimeMillis() - quietPeriodMs);
-        // 🔴 批323 乙：封顶只在**表在位**时生效（探表守卫照 `SmsCouponDiscountDao.countDiscountColumn` 先例）
+        // 重试上限只在失败记录表存在时生效
         Integer cap = maxAttempts > 0 && failLogReady() ? maxAttempts : null;
         java.util.List<Long> ids = commentAiDao.selectNeverAttemptedIds(before, batch, cap);
         int queued = 0;
@@ -361,8 +346,8 @@ public class CommentAiService {
     }
 
     /**
-     * 批323 乙 · 失败账表**在不在**（information_schema 探表，⛔ 不碰业务表 ⇒ 未迁移库上也能安全问）。
-     * 表不在 / 探测自己炸 / 夹具没注入 ⇒ 一律 false ⇒ 调用方 fail-open（退回不封顶，与今天逐字同）。
+     * 判断失败记录表是否存在：只查 information_schema，不读写业务表，因此在未建表的库上也能安全调用。
+     * 表不存在、探测本身抛异常或依赖未注入都返回 false，调用方据此退回不封顶的行为。
      */
     private boolean failLogReady() {
         if (commentAiFailLogDao == null) {
@@ -377,15 +362,12 @@ public class CommentAiService {
     }
 
     /**
-     * 批170 · 通知 mall-ai 让某商品的 A5 摘要缓存立即作废（{@code POST /analysis/summary/invalidate}）。
+     * 通知 mall-ai 立即作废某个商品的评价摘要缓存（{@code POST /analysis/summary/invalidate}）。
      *
-     * <p>🔴 只做**旁账**：整段包 try，任何异常（连不上 / 非 2xx / 超时）只落一行 warn。
-     * 理由与批166 的盖章同族 —— 分析已经成功、六列已经写回，这时候摘要过期失败**不能**把这条链变成失败；
-     * 最坏结果是摘要在 TTL（1 h）后自然过期，那是一个可接受的降级，不是一次事故。
+     * <p>失败只记一行警告：此时分析已经成功、六列已经写回，作废失败不能让整条链变成失败；
+     * 最坏结果是摘要等缓存自然过期，这是可接受的降级。
      *
-     * <p>⚠️ 早退那一行是**字面守卫**（不是判据能观察到的行为）：删掉它的话，功能关着时每条评价都会
-     * 白抛一次 NPE 再被 catch 吞掉 —— 结果一样，但日志被刷脏、且每次都白跑一趟异常路径。
-     * 判据钉的是「这一行在 try 之前存在」，理由写在 {@code CommentAiSummaryInvalidateTest} 里（同 §57 那条「结构上测不出就只能退字面守卫」的口径）。
+     * <p>功能未开启时先返回，避免每条评价都走一遍异常路径、把日志刷满。
      */
     void invalidateSummary(Long productId) {
         if (restClient == null) {
@@ -399,23 +381,23 @@ public class CommentAiService {
                     .body(java.util.Map.of("productId", productId))
                     .retrieve()
                     .toEntity(String.class);
-        } catch (Exception e) {  // noqa: 作废失败只记日志，⛔ 不许冒到已经成功的分析结果上
+        } catch (Exception e) {  // noqa: 作废失败只记日志，不影响已经成功的分析结果
             LOGGER.warn("product_id={} 摘要缓存作废失败（摘要会等 TTL 自然过期）：{}", productId, e.getClass().getSimpleName());
         }
     }
 
-    /** 取一条评价 → 调分析口 → 写回。任何失败都只落日志与 metric。 */
+    /** 取一条评价 → 调分析接口 → 回写六列并重算聚合。任何失败都只记日志与失败记录，不抛给调用方。 */
     AnalyzeOutcome analyzeOne(Long commentId, String attemptedAction) {
-        // 批201 · 「分析已经成功」这个事实一旦成立，后面任何副作用（聚合重算 / 摘要作废）再抛都**不许**重开失败账
-        //   —— 否则同一条评价会同时留下一行 RESOLVED 与一行新的 PENDING（本批 IT 当场抓到过一次）。
+        // 分析一旦成功，后面任何副作用（聚合重算 / 摘要作废）再抛异常都不许重新记一条失败记录，
+        // 否则同一条评价会同时留下一行已解决和一行新的未决。
         boolean succeeded = false;
         try {
             PmsComment comment = commentAiDao.selectForAnalysis(commentId);
             if (comment == null || comment.getContent() == null || comment.getContent().isBlank()) {
                 LOGGER.info("comment_id={} 取不到可分析的正文，跳过", commentId);
-                // 🔴 批166：这一支是**终态**（正文不会自己长出来）⇒ 盖 `ai_analyze_time` 把它从"从没试过"里摘出去，
-                //     否则补扫每一轮都会重新捞它、白打一次链路。⛔ 只盖时间不写五列 ⇒ 聚合口（要求
-                //     `ai_aspects IS NOT NULL`）不会因此吃到空行；盖章本身失败也不许把分析链带崩（§副作用不许打断主流程）
+                // 没有正文是终态（正文不会再出现）：记录分析时间，把它移出补扫候选，
+                // 否则补扫每轮都会重新捞它、白走一次链路。只记时间不写六列，聚合不会读到空行；
+                // 标记本身失败也不影响分析链。
                 try {
                     commentAiDao.markAttempt(commentId);
                 } catch (Exception e) {
@@ -439,7 +421,7 @@ public class CommentAiService {
                     .toEntity(String.class);
             JsonNode data = objectMapper.readTree(response.getBody() == null ? "{}" : response.getBody()).path("data");
             if (!data.path("analyzed").asBoolean(false)) {
-                // 🔴 判据③：没分析成**不写**（六列保持 NULL），只留一行可对账的日志
+                // 模型返回没分析成就不写库（六列保持 NULL），只留一行可核对的日志
                 LOGGER.warn("comment_id={} 未分析成（reason={}）⇒ 不写回", commentId, data.path("reason").asText("?"));
                 return new AnalyzeOutcome(false, data.path("reason").asText("?"), comment.getProductId());
             }
@@ -448,12 +430,12 @@ public class CommentAiService {
                     toAspectsJson(data.path("aspects")),
                     joinKeywords(data.path("keywords")),
                     data.path("quality").isInt() ? data.path("quality").asInt() : null,
-                    // 批257 · 可疑面：🔴 只有 mall-ai 真给了字符串才写；缺字段 / 给 null / 给非文本 ⇒ **写 NULL**
-                    //（= 这一项没判定）。⛔ 不许 `asText("")` 或兜 'normal'：那是每条评价都盖一个"正常"的结论。
+                    // 可疑面只有 mall-ai 真给了字符串才写；缺字段、null 或非文本都写 NULL（表示未判定）。
+                    // 不能用空串或默认 normal 兜底，那等于给每条评价都盖一个“正常”的结论。
                     data.path("suspicion").isTextual() ? data.path("suspicion").asText(null) : null,
                     data.path("model").asText(""));
             written.incrementAndGet();
-            // 批200 · 分析成功 ⇒ 把这条评价名下所有 PENDING 销账（标 RESOLVED，行不删；旁账，自包 try）
+            // 分析成功：把这条评价名下所有未决失败记录标为已解决（保留行，异常自行吞掉）
             resolveAnalysisFailure(commentId);
             succeeded = true;
             LOGGER.info("comment_id={} 分析已回写（rows={} sentiment={} aspects={} keywords={}）",
@@ -461,9 +443,8 @@ public class CommentAiService {
                     data.path("keywords").size());
             if (comment.getProductId() != null) {
                 recomputeAspects(comment.getProductId());
-                // 批170 · 结论变了 ⇒ 该商品的 A5 摘要必须立即过期（⛔ 不许让摘要停在旧结论上直到 TTL）。
-                //         这是**旁账**：失败只记日志，⛔ 不许把已经成功的分析带回失败（AGENTS「副作用不许打断主流程」，
-                //         与批166 那格终态盖章同一处置）。调用点在 productId 非空的分支内 ⇒ 这里不需要再造一个 null 守卫。
+                // 结论变了，商品的评价摘要必须立即过期，不能停在旧结论上直到缓存自然失效。
+                // 作废失败只记日志，不影响已经成功的分析；调用点已在 productId 非空的分支内，无需再判空。
                 invalidateSummary(comment.getProductId());
             }
             return new AnalyzeOutcome(true, null, comment.getProductId());
@@ -474,16 +455,16 @@ public class CommentAiService {
                         "HTTP " + e.getStatusCode().value());
             }
             return new AnalyzeOutcome(false, "http-" + e.getStatusCode().value(), null);
-        } catch (Exception e) {  // noqa: 连不上/超时/形状不对都不许回到业务线程
-            // 🔴 2026-09-29 现证：原来只记最外层类名（`MyBatisSystemException`）⇒ 一线分不出是 SQL 语法、
-            //    JSON 列、还是 MyBatis 的空参数（JdbcType OTHER）问题 —— 与 AiSearchService 那处同一教训。
+        } catch (Exception e) {  // noqa: 连不上、超时、响应形状不对都不抛回业务线程
+            // 只记最外层异常类名分不清根因（例如 MyBatisSystemException 底下可能是 SQL 语法、
+            // JSON 列或空参数问题），因此取到最内层 cause 一并打印。
             Throwable root = e;
             while (root.getCause() != null && root.getCause() != root) {
                 root = root.getCause();
             }
             LOGGER.warn("comment_id={} 分析失败（{}/{}: {}）⇒ 不写回", commentId,
                     e.getClass().getSimpleName(), root.getClass().getSimpleName(), truncate(root.getMessage()));
-            // 批200 · 分两支：连不上/超时/形状不对 = transport；回写六列自己抛（SQL 等）= task_error
+            // 分两类：连接、超时、响应形状问题记为 transport；回写六列本身抛异常（如 SQL 错误）记为 task_error
             String reason = (e instanceof org.springframework.web.client.RestClientException) ? "transport" : "task_error";
             if (!succeeded) {
                 recordAnalysisFailure(commentId, null, reason, attemptedAction,
@@ -494,23 +475,19 @@ public class CommentAiService {
     }
 
     /**
-     * 商品维度的 pros/cons 聚合：**按商品重算**（判据⑤）。
+     * 商品维度的 pros/cons 聚合：按商品全量重算。
      *
-     * <p>重算而不是累加的理由：同一条评价可以被重复分析（改正文后重跑），累加会把同一票算两遍；
-     * 重算的输入永远是"该商品当前全部已分析行"，天然幂等。
+     * <p>重算而不是累加：同一条评价可能被重复分析（正文修改后重跑），累加会把同一票算两遍；
+     * 重算的输入始终是“该商品当前全部已分析的行”，天然幂等。
      *
-     * <p>🔴 **批133：同商品的临界区必须串行**（这条从"已知边界"升成"已修"）。原来那段
-     * 「两个线程同时分析同一商品的两条评价 ⇒ 期间读到的计数可能偏小；下一次任意一条该商品
-     * 评价被分析时会自动纠正」的**后半句是错的**：偏小不是"期间"状态，而是**永久**状态 ——
-     * 谁最后写谁赢，而后写者可能拿着前者提交之前的旧读视图（这段是逐条 upsert、整段无事务）。
-     * 而"再来一条才会纠"在 dev 里很可能永远不来。触发面也不止线程池：
-     * {@link #reanalyze(Long)} 走的是 **HTTP 请求线程**（`InternalCommentController`），
-     * 与池里那条（core=1/**max=2**）天然可以并发 ⇒ 运维点一次"重分析"就能撞上。
+     * <p>同一商品的聚合必须串行：两个线程同时分析同一商品的两条评价时，谁最后写谁赢，
+     * 而后写者可能拿着前者提交之前的旧读视图（逐条 upsert、整段无事务），计数会永久偏小，
+     * 不会因为之后再分析一条而自动纠正。触发面不止线程池：同步重分析走的是 HTTP 请求线程，
+     * 与池内线程天然可以并发。
      *
-     * <p>⛔ 不加分布式锁：本机 portal 是单进程（云机上跑的是中间件，不是 JVM），
-     * 条带锁覆盖的就是全部真实并发；要跨实例得换 DB 侧（`SELECT … FOR UPDATE` 或把重算包进事务），
-     * 那是另一批、另一套判据。条带数固定 64 ⇒ 不同商品**照常并行**（判据② 钉这一格，
-     * 否则"上一把全局大锁"这种过度修法也能变异存活）。
+     * <p>没有加分布式锁：portal 按单进程部署，条带锁覆盖的就是全部真实并发；跨实例部署需要
+     * 换成数据库侧加锁（SELECT ... FOR UPDATE 或把重算包进事务），目前没有做。
+     * 条带数固定 64，不同商品照常并行。
      */
     void recomputeAspects(Long productId) {
         if (productId == null) {
@@ -523,7 +500,7 @@ public class CommentAiService {
 
     private void recomputeLocked(Long productId) {
         List<Map<String, Object>> rows = commentAiDao.selectAnalyzedAspectsByProduct(productId);
-        Map<String, int[]> counts = new HashMap<>();   // aspect -> [positive, negative, sample]
+        Map<String, int[]> counts = new HashMap<>();   // aspect -> [正面数, 负面数, 总数]
         for (Map<String, Object> row : rows) {
             Object raw = row.get("aspectsJson");
             if (raw == null) {
@@ -558,6 +535,7 @@ public class CommentAiService {
         LOGGER.info("product_id={} 聚合已重算：aspects={} 源行={}", productId, counts.size(), rows.size());
     }
 
+    /** 日志里最多保留前 300 个字符，避免整段响应体或异常消息把日志撑大。 */
     private String truncate(String text) {
         if (text == null) {
             return "null";
@@ -565,10 +543,12 @@ public class CommentAiService {
         return text.length() > 300 ? text.substring(0, 300) : text;
     }
 
+    /** 把模型返回的方面数组序列化成 JSON；缺失或不是数组时写空数组，避免落非法内容。 */
     private String toAspectsJson(JsonNode aspects) {
         return aspects == null || !aspects.isArray() ? "[]" : aspects.toString();
     }
 
+    /** 把关键词数组拼成逗号分隔的字符串，最长保留 200 个字符。 */
     private String joinKeywords(JsonNode keywords) {
         if (keywords == null || !keywords.isArray()) {
             return "";
@@ -584,7 +564,7 @@ public class CommentAiService {
         return joined.length() > KEYWORDS_MAX_CHARS ? joined.substring(0, KEYWORDS_MAX_CHARS) : joined;
     }
 
-    /** 只用于判据：提交过几条、真正回写过几条。 */
+    /** 提交到队列的评价条数与成功回写的条数，用于监控与测试。 */
     public long submittedCount() {
         return submitted.get();
     }
@@ -593,6 +573,12 @@ public class CommentAiService {
         return written.get();
     }
 
+    /**
+     * 停止线程池：先等 5 秒，仍未结束后强制中断。
+     *
+     * <p>停机时还在队列里、尚未开始执行的任务按 fail_reason=shutdown 记一条失败记录；
+     * 正在执行的那条会被中断，由分析逻辑自身的异常分支记为 task_error。
+     */
     @PreDestroy
     public void shutdown() {
         pool.shutdown();
@@ -605,9 +591,9 @@ public class CommentAiService {
             dropped = pool.shutdownNow();
             Thread.currentThread().interrupt();
         }
-        // 批216 · 纸面 §5 的 `shutdown` 那一支：停机时**还没开始跑就被丢**的那些排队任务也要落账
-        //   （`attempted_action` 传 null，与 `queue_full` 同口径 —— 那时还没判过该分析还是该跳过）。
-        // ⚠️ 正在跑的那一枚是被打断的，它会走既有异常分支落 `task_error`，⛔ 不在这里改它的归因。
+        // 停机时尚未开始执行就被丢弃的排队任务也要记失败记录（attempted_action 传 null，
+        // 与队列满时相同：那时还没判定该分析还是该跳过）。
+        // 正在执行的那条是被中断的，由分析逻辑的异常分支记为 task_error，不在这里改写它的原因。
         for (Runnable r : dropped) {
             if (r instanceof AnalyzeTask task) {
                 recordAnalysisFailure(task.commentId(), null, "shutdown", null,

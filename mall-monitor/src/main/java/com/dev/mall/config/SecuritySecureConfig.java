@@ -22,7 +22,10 @@ import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 import java.util.UUID;
 
 /**
- * @description Spring Boot Admin的Security相关配置
+ * @description Spring Boot Admin的Security相关配置。
+ *              关键约束：管理账号统一来自 SecurityProperties（口令必须显式配置、无默认值，
+ *              缺配置直接启动失败，不退回默认口令）；静态资源、登录页与健康检查放行，
+ *              其余请求需认证；对实例注册端点（/instances）与 actuator 关闭 CSRF。
  * @date 2024/1/16
  */
 @Configuration(proxyBeanMethods = false)
@@ -37,6 +40,7 @@ public class SecuritySecureConfig {
         this.security = security;
     }
 
+    /** Admin Server 的安全链：静态资源、登录与健康检查端点放行，其余需认证；对实例注册与 actuator 端点关闭 CSRF。 */
     @Bean
     protected SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
         SavedRequestAwareAuthenticationSuccessHandler successHandler = new SavedRequestAwareAuthenticationSuccessHandler();
@@ -73,10 +77,9 @@ public class SecuritySecureConfig {
 
     @Bean
     public InMemoryUserDetailsManager userDetailsService(PasswordEncoder passwordEncoder) {
-        // 🔴 批115（审查修复）：口令/用户名不再硬编码（改前这里是 `macro` / `123456` 一份、
-        // application.yml 的 spring.security.user 里还各有一份）——统一从 SecurityProperties 读，
-        // 而 yml 里的口令是 `${MALL_MONITOR_ADMIN_PASSWORD}` 且**无默认值**（照 mall.internal.token 的
-        // fail-loud 口径：缺配置起不来，而不是悄悄用一个人人皆知的默认口令）。
+        // 用户名/口令统一从 SecurityProperties 读取，不在代码里硬编码。
+        // yml 里的口令是 ${MALL_MONITOR_ADMIN_PASSWORD} 且无默认值：缺配置就启动失败，
+        // 而不是悄悄退回一个人人皆知的默认口令。
         UserDetails user = User.withUsername(security.getUser().getName())
                 .password(passwordEncoder.encode(security.getUser().getPassword()))
                 .roles("USER")

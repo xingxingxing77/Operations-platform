@@ -13,15 +13,15 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * 会员 AI 跨会话偏好实现。三条口径：
+ * 会员 AI 跨会话偏好的读写实现。三条规则：
  *
  * <ol>
  *   <li><b>白名单</b>：只收 {@code budget}(正整数) / {@code scene}(短字符串) / {@code category}(短字符串)，
- *       其余键**丢弃并打一行日志** —— 这个 JSON 是模型抽出来的，不设白名单就是让模型往持久化存储写自由文本。</li>
+ *       其余键丢弃并打一行日志 —— 这份 JSON 由模型抽取，不设白名单等于让模型往持久化存储写自由文本。</li>
  *   <li><b>空值即删除该键</b>：传 {@code {"scene": null}} 等于把 scene 去掉（而不是存一个 null），
- *       否则"用户改了口径"与"这一项没抽到"在读侧分不开。</li>
+ *       否则"用户主动清除"与"这一项没抽到"在读侧分不开。</li>
  *   <li><b>读侧不区分"没有行"与"已清除"</b>：两者都回空 Map —— 对调用方来说语义一样（= 没有可用偏好），
- *       ⛔ 别让上层去猜。</li>
+ *       不让上层去猜。</li>
  * </ol>
  */
 @Service
@@ -54,7 +54,7 @@ public class MemberAiPreferenceServiceImpl implements MemberAiPreferenceService 
             }
             return out;
         } catch (Exception e) {
-            // 库里那份不是合法 JSON：当作"没有偏好"（⛔ 不许让它把整条链路打断），但必须留痕
+            // 库里那份不是合法 JSON：按"没有偏好"处理（不能让它打断整条链路），但必须留痕
             LOGGER.warn("member_id={} 的偏好不是合法 JSON ⇒ 按无偏好处理", memberId);
             return new LinkedHashMap<>();
         }
@@ -65,7 +65,7 @@ public class MemberAiPreferenceServiceImpl implements MemberAiPreferenceService 
         requireMember(memberId);
         Map<String, Object> kept = filter(raw);
         if (kept.isEmpty()) {
-            // 全被过滤掉（或本来就没抽出东西）：不写库 —— ⛔ 别拿空对象把已有偏好覆盖成"空"
+            // 全被过滤掉（或本来就没抽出东西）：不写库，避免拿空对象把已有偏好覆盖成"空"
             LOGGER.info("member_id={} 这次没有可落库的偏好字段 ⇒ 不写", memberId);
             return kept;
         }
@@ -86,7 +86,7 @@ public class MemberAiPreferenceServiceImpl implements MemberAiPreferenceService 
         return rows;
     }
 
-    /** 白名单 + 归一化。返回的这份就是**实际会落库**的内容。 */
+    /** 白名单过滤 + 归一化。返回的内容就是实际会写入数据库的部分。 */
     private Map<String, Object> filter(Map<String, Object> raw) {
         Map<String, Object> kept = new LinkedHashMap<>();
         if (raw == null) {
@@ -100,7 +100,7 @@ public class MemberAiPreferenceServiceImpl implements MemberAiPreferenceService 
                 continue;
             }
             if (value == null) {
-                continue;                       // 见类注释口径②：空值 = 去掉这个键
+                continue;                       // 见类注释规则②：空值 = 去掉这个键
             }
             if ("budget".equals(key)) {
                 Integer budget = asPositiveInt(value);

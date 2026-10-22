@@ -22,7 +22,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * PmsProductCategoryService实现类
+ * 商品分类服务实现：分类的增删改查、层级推导，以及分类与筛选属性的关联维护。
+ *
+ * <p>关键约束：删除分类前必须确认名下没有在册商品、没有子分类，并同步清理分类与
+ * 筛选属性的关系行，避免留下悬空引用；更新分类名称时要同步刷新商品表中的冗余分类名称字段。
  */
 @Service
 public class PmsProductCategoryServiceImpl implements PmsProductCategoryService {
@@ -82,10 +85,9 @@ public class PmsProductCategoryServiceImpl implements PmsProductCategoryService 
         example.createCriteria().andProductCategoryIdEqualTo(id);
         productMapper.updateByExampleSelective(product,example);
         //同时更新筛选属性的信息
-        // 🔴 批305（T-42 同族）：`productAttributeIdList` **没提交**（null）⇒ 这一格**保持原样，⛔ 不清空**。
-        //   改前是 `if(!isEmpty){删+插}else{删}` ⇒ "载荷缺键"与"提交空数组"挤在同一支 ⇒ **静默清空**一圈筛选属性，
-        //   而调用方（脚本/第三方）少提交一个键不会报任何错（与批15/批298 修的那七类同形状；
-        //   那批的 `replaceOnlyWhenSubmitted` 是同一条口径：**键在才动、键不在不碰**）。
+        // productAttributeIdList 未提交（null）时保持原样、不清空：缺键与提交空数组是两种不同意图，
+        // 若把两者挤进同一支处理，调用方（脚本/第三方）少提交一个键就会静默清空全部分类筛选属性关联。
+        // 规则：键在才整体替换（先删后插），键不在不碰。
         List<Long> attrIds = pmsProductCategoryParam.getProductAttributeIdList();
         if (attrIds == null) {
             LOGGER.info("T-42 同族：本次提交未带 productAttributeIdList ⇒ 分类 {} 的筛选属性保持原样（改前是整类清空）", id);
@@ -111,9 +113,9 @@ public class PmsProductCategoryServiceImpl implements PmsProductCategoryService 
 
     @Override
     public int delete(Long id) {
-        // 🔴 批340 · 改前是一句裸 deleteByPrimaryKey：名下有在册商品也照删 ⇒ 每个商品的 product_category_id 悬空
-        //   （分类页、商品编辑页的「分类信息」、门户按分类筛选全部坏掉），子分类也挂在不存在的父级下。
-        //   仓里早把 transferProductCategory（批175/180）定为删前的规定动作，但**没人强制** —— 守卫补在服务端。
+        // 删除前先做服务端守卫：改前这里是一句裸 deleteByPrimaryKey，名下有在册商品也照删，
+        // 每个商品的 product_category_id 悬空（分类页、商品编辑页的「分类信息」、门户按分类筛选全部坏掉），
+        // 子分类也挂在不存在的父级下。规则：必须先通过分类转移接口把商品挪走才能删。
         PmsProductCategory category = productCategoryMapper.selectByPrimaryKey(id);
         if (category == null) {
             Asserts.fail("分类不存在：" + id);
@@ -130,7 +132,7 @@ public class PmsProductCategoryServiceImpl implements PmsProductCategoryService 
         if (children > 0) {
             Asserts.fail("该分类下还有 " + children + " 个子分类，请先处理子分类再删父分类");
         }
-        // 分类↔筛选属性的关系随分类一起走：改前删完分类留下一批悬空行，属性面板会查出已经不存在的分类
+        // 分类与筛选属性的关系随分类一起删：否则会留下一批悬空行，属性面板会查出已经不存在的分类
         PmsProductCategoryAttributeRelationExample relationExample = new PmsProductCategoryAttributeRelationExample();
         relationExample.createCriteria().andProductCategoryIdEqualTo(id);
         productCategoryAttributeRelationMapper.deleteByExample(relationExample);

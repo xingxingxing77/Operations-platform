@@ -15,13 +15,13 @@ import org.springframework.web.bind.annotation.ResponseBody;
 import java.util.Map;
 
 /**
- * 会员侧的 AI 偏好口（FA5 的「按你确认过的偏好」说明条 + 自助清除入口）。
+ * 会员侧的 AI 偏好接口：读自己的跨会话 AI 偏好，以及自助清除入口。
  *
- * <p>🔴 **身份只从会话取**（`getCurrentMember()`），请求里**没有** memberId 这个字段 ——
- * 于是「前端塞别人的 memberId 读/清别人的偏好」这条路在形状上就不存在（与换票口同一条纪律）。
+ * <p>身份只从登录会话取（{@code getCurrentMember()}），请求里没有 memberId 这个字段——
+ * 于是「前端塞别人的 memberId 读/清别人的偏好」这条路在接口形状上就不存在（与换票口同一条纪律）。
  *
- * <p>与内部口（`/internal/ai/preference`，走内部凭据 + memberId 参数）是**两条不同的通道**：
- * 会员侧认登录态、服务侧认内部凭据。这就是 §3.4 那条"双要素鉴权"的落地形状。
+ * <p>与内部口（{@code /internal/ai/preference}，走内部凭据 + memberId 参数）是两条不同的通道：
+ * 会员侧认登录态、服务侧认内部凭据，二者不混用。
  */
 @Controller
 @Tag(name = "MemberAiPreferenceController", description = "会员 AI 跨会话偏好（FA5）")

@@ -26,13 +26,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * A6.1 Text-to-SQL 的<b>执行口</b>：收一个结构化查询对象，过四道闸门，在 {@code v_ai_*} 视图上执行。
+ * AI Text-to-SQL 的<b>执行口</b>：收一个结构化查询对象，过四道闸门，在 {@code v_ai_*} 视图上执行。
  *
- * <p>挂在 {@code /internal/} 前缀下 ⇒ 由 mall-common 的 {@code InternalAuthConfig} 统一要
- * {@code X-Mall-Internal-Token}，不靠人记得逐端点登记。⛔ <b>不许进网关白名单</b>：这条口只给
+ * <p>挂在 {@code /internal/} 前缀下，由 mall-common 的 {@code InternalAuthConfig} 统一要求
+ * {@code X-Mall-Internal-Token}，不靠逐个端点手工登记。<b>不许进网关白名单</b>：这条口只给
  * {@code mall-ai} 服务间调用，浏览器侧永远拿不到它。
  *
- * <p>🔴 <b>被拒时回的<b>不是</b>异常，是一个结构化体</b>（{@code data.rejectedGate} + {@code data.reason}）：
+ * <p><b>被拒时回的<b>不是</b>异常，是一个结构化体</b>（{@code data.rejectedGate} + {@code data.reason}）：
  * 调用方要能区分「LLM 产的对象不合规」和「服务坏了」，前者重试无用、后者才有意义。
  * 每一次拒绝都写一条 {@code ums_risk_event}（{@code event_type='ai_text2sql'}）。
  */
@@ -59,7 +59,7 @@ public class InternalAiQueryController {
             return rejected(decision.getGate(), decision.getReason(), viewOf(param));
         }
 
-        // 闸门②：只读账号。缺配置 ⇒ 拒，⛔ 不回落到主账号（那等于这道不存在）
+        // 闸门 2：只读账号。缺配置就拒，不回落到主账号（那等于这道闸门不存在）
         if (!readOnlyQueryExecutor.configured()) {
             return rejected(2, "只读账号未配置（mall.ai.query.readonly-url 为空）", param.getView());
         }
@@ -71,7 +71,7 @@ public class InternalAiQueryController {
             data.put("rowCount", rows.size());
             return CommonResult.success(data);
         } catch (SQLTimeoutException e) {
-            // 闸门③的时间半边
+            // 闸门 3 的时间半边：语句执行超时
             return rejected(3, "语句超时 " + AiQueryGate.QUERY_TIMEOUT_SECONDS + "s", param.getView());
         } catch (SQLException e) {
             log.error("AI 结构化查询执行失败 view={}", param.getView(), e);

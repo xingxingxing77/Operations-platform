@@ -30,7 +30,11 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * 订单管理Service实现类
+ * 订单管理 Service 实现类：后台的发货、关闭、软删与恢复可见、修改收货人/费用/备注、每日趋势查询。
+ *
+ * <p>关键约束：批量发货/关闭的 UPDATE 与操作历史必须严格限定在同一批订单上，状态条件要写进
+ * UPDATE 的 WHERE（只靠先 SELECT 校验挡不住并发支付回调）；提交期间被并发改状态的订单会让
+ * 整笔操作作废回滚，避免"库未改动、操作日志却记成功"的幽灵记录。
  */
 @Service
 public class OmsOrderServiceImpl implements OmsOrderService {
@@ -50,13 +54,16 @@ public class OmsOrderServiceImpl implements OmsOrderService {
         return orderDao.getList(queryParam);
     }
 
+    /**
+     * 批量发货。只对仍是待发货（status=1）的订单生效，操作历史与实际更新的订单严格同集。
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int delivery(List<OmsOrderDeliveryParam> deliveryParamList) {
-        //批337 · 与 close()（批181）同一条口径：UPDATE 只碰 status=1（`dao/OmsOrderDao.xml:64`），
-        //   而改前的历史行对**全部提交 ids** 照插 ⇒ 未付款/已关闭/已发货的单被记成「完成发货」的幽灵操作记录
-        //   （库里 0 行改动，操作日志里却写着发货完成，对账时看得见、追不回）。
-        //   现在先圈出真会被改到的那批 id，UPDATE 与历史行严格同集。
+        //UPDATE 只会命中 status=1 的订单（见 OmsOrderDao.xml 的 delivery 语句），
+        //   操作历史若按提交的全部 ids 记录，未付款/已关闭/已发货的单会被记成"完成发货"的幽灵操作记录
+        //   （库存没动、操作日志却有，对账时看得见、追不回）。
+        //   所以先查出真会被改到的那批 id，UPDATE 与历史行严格同集。
         if (CollectionUtils.isEmpty(deliveryParamList)) {
             Asserts.fail("没有需要发货的订单");
         }
@@ -98,37 +105,41 @@ public class OmsOrderServiceImpl implements OmsOrderService {
         return count;
     }
 
+    /**
+     * 批量关闭订单（status 0→4）。仅限待付款单；关闭结果与操作历史同集，
+     * 有订单在提交期间被支付则整笔作废回滚。
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int close(List<Long> ids, String note) {
         if (CollectionUtils.isEmpty(ids)) {
-            //批337 · 空集合不再往下走：MBG 的 andIdIn(空列表) 会抛 ⇒ 裸 HTTP 500（后台页有过提交空 ids 的形状）
+            //空集合直接返回：MyBatis Generator 生成的 andIdIn 遇到空列表会抛异常，表现为 HTTP 500
             LOGGER.warn("批量关闭收到空 ids 集合，直接返回 0");
             return 0;
         }
         OmsOrder record = new OmsOrder();
         record.setStatus(4);
         OmsOrderExample example = new OmsOrderExample();
-        //批337 · 第二道 status=0：改前只要 delete_status=0 就能被改成「已关闭」⇒ 已付款/已发货/已退款的单
-        //   也会被静默关掉，而这条路径不放库存、不退券、不退积分、不退款（钱已经收了）。
+        //只允许关闭 status=0（待付款）的订单：否则已付款/已发货/已退款的单也会被静默关掉，
+        //   而这条路径不放库存、不退券、不退积分、不退款（钱已经收了）。
         example.createCriteria().andDeleteStatusEqualTo(0).andStatusEqualTo(0).andIdIn(ids);
-        //批181 · 口径对齐（前端登记件 HANDOFF §6-3）：UPDATE 带 delete_status=0 守卫，历史行却对**全部提交 ids** 插——
-        //已删订单（delete_status=1）UPDATE 匹配 0 行，历史表却多一行幽灵操作记录。先圈出**对得上**的订单，
-        //UPDATE 与历史行都只对这批 ids，两边严格同集。
+        //UPDATE 带 delete_status=0 条件，历史行也必须只对查得出的这批 ids：
+        //已删订单（delete_status=1）UPDATE 匹配 0 行，若按提交 ids 全量插历史，会多出幽灵操作记录。
         List<OmsOrder> closable = orderMapper.selectByExample(example);
         if (closable.isEmpty()) {
             return 0;
         }
         List<Long> closableIds = closable.stream().map(OmsOrder::getId).collect(Collectors.toList());
         OmsOrderExample updateExample = new OmsOrderExample();
-        //🔴 CAS 必须落在 UPDATE 的 WHERE 里：只有上面的 SELECT 筛过 status=0 的话，两句之间支付回调把单改成 1，
-        //   这里照样会把它关成 4 —— 守卫写在读的地方等于没写。
+        //状态条件必须落在 UPDATE 的 WHERE 里：若只靠上面的 SELECT 筛 status=0，两句之间支付回调
+        //   把订单改成已付款，这里仍会把它关掉——守卫写在读的地方等于没写。
         updateExample.createCriteria().andIdIn(closableIds).andStatusEqualTo(0);
         int count = orderMapper.updateByExampleSelective(record, updateExample);
         if (count < closableIds.size()) {
-            //同批里有单在两句之间被支付了 ⇒ 整笔作废（历史行也一起回滚），让运营重新看状态，而不是关掉一条已付款的单。
-            //🔴 回读用的是「本事务自己写得见的视图」：被 CAS 改到的行此刻已是 4，所以**不是 4** 的那些
-            //   才是"在提交期间被别人改过状态"的行（CAS 没碰它们）。
+            //有订单在 SELECT 与 UPDATE 之间被支付：整笔作废（历史行随事务回滚），让运营刷新状态后重试，
+            //而不是关掉一条已付款的单。
+            //回读用的是本事务自己可见的视图：被上面那条 UPDATE 改到的行此刻已是 4，
+            //所以仍不是 4 的才是提交期间被别人改过状态的行（UPDATE 没碰它们）。
             OmsOrderExample flipped = new OmsOrderExample();
             flipped.createCriteria().andIdIn(closableIds).andStatusNotEqualTo(4);
             List<Long> paidIn = orderMapper.selectByExample(flipped).stream()
@@ -148,14 +159,16 @@ public class OmsOrderServiceImpl implements OmsOrderService {
         return count;
     }
 
+    /**
+     * 软删订单（delete_status 0→1）。仅限已完成/已关闭状态，条件见方法内。
+     */
     @Override
     public int delete(List<Long> ids) {
         OmsOrder record = new OmsOrder();
         record.setDeleteStatus(1);
         OmsOrderExample example = new OmsOrderExample();
-        // 🔴 MO-M11 工单 11-4（后台软删补状态门）：原只带 `delete_status = 0` ⇒ **任意状态（含"已付款待发货"）
-        //   都能被后台软删**（订单还在履约、钱已收，软删会让它从后台列表里消失）。补上与会员侧
-        //   `OmsPortalOrderServiceImpl#deleteOrder` 同口径的状态门：只能删「已完成(3) / 已关闭(4)」。
+        //只允许软删已完成(3)/已关闭(4)的订单，与会员侧 OmsPortalOrderServiceImpl#deleteOrder 一致：
+        //   履约中、已收款的单被软删后会从后台列表消失，而钱还没走完流程。
         example.createCriteria().andDeleteStatusEqualTo(0)
                 .andStatusIn(java.util.Arrays.asList(3, 4))
                 .andIdIn(ids);
@@ -163,12 +176,12 @@ public class OmsOrderServiceImpl implements OmsOrderService {
     }
 
     /**
-     * 🔴 MallOps 动作 {@code restore_order_visibility}（MO-WRAP-R1 补口）：只回滚 {@code delete_status}。
+     * 恢复被软删订单的可见性：只把 {@code delete_status} 改回 0。
      *
-     * <p>反向门（与 {@link #delete} 刻意相反）：只允许「进行中（1 待发货 / 2 已发货）」被恢复 ——
-     * 已完成(3)/已关闭(4) 被软删是正常业务态，⛔ 不该被这个动作碰。
-     * <p>⛔ 不碰 {@code status} / 金额 / {@code payment_time}：那三样属别的动作（A-1/A-2），
-     * 混进这里就成了"一个动作顺手改三件事"，出事无法定界。
+     * <p>恢复范围与 {@link #delete} 相反：只允许恢复进行中的订单（1 待发货 / 2 已发货）——
+     * 已完成(3)/已关闭(4) 被软删是正常业务状态，不该被本操作还原。
+     * <p>不碰 {@code status}、金额与 {@code payment_time}：那些由各自的更新操作负责，
+     * 混在一起改会让出问题时无法定位是哪一步改坏的。
      */
     @Override
     public int restoreVisibility(Long id) {
@@ -186,6 +199,7 @@ public class OmsOrderServiceImpl implements OmsOrderService {
         return orderDao.getDetail(id);
     }
 
+    /** 修改收货人信息并记录操作历史。 */
     @Override
     public int updateReceiverInfo(OmsReceiverInfoParam receiverInfoParam) {
         OmsOrder order = new OmsOrder();
@@ -210,6 +224,7 @@ public class OmsOrderServiceImpl implements OmsOrderService {
         return count;
     }
 
+    /** 修改运费与优惠金额并记录操作历史。 */
     @Override
     public int updateMoneyInfo(OmsMoneyInfoParam moneyInfoParam) {
         OmsOrder order = new OmsOrder();
@@ -229,6 +244,7 @@ public class OmsOrderServiceImpl implements OmsOrderService {
         return count;
     }
 
+    /** 修改订单备注并记录操作历史。 */
     @Override
     public int updateNote(Long id, String note, Integer status) {
         OmsOrder order = new OmsOrder();
@@ -246,9 +262,11 @@ public class OmsOrderServiceImpl implements OmsOrderService {
         return count;
     }
 
+    /**
+     * 近 n 天每日订单量与金额趋势。窗口天数由服务端强制限制在 1~365（调用方传什么都不至于把窗口拉爆），缺省 7。
+     */
     @Override
     public List<OmsOrderDailyTrend> dailyTrend(Integer days) {
-        // 🔴 夹逼在服务端做（前端传什么都不至于把窗口拉爆）：1~365，缺省 7
         int n = days == null ? 7 : days;
         if (n < 1) {
             n = 1;
@@ -258,11 +276,11 @@ public class OmsOrderServiceImpl implements OmsOrderService {
         }
         LocalDate fromDay = LocalDate.now().minusDays(n - 1L);
         LocalDate toDayExclusive = LocalDate.now().plusDays(1);
-        // 窗口 [from, to)：左闭右开 ⇒ 不用给 datetime 列做「当天 23:59:59」那种拼接
+        // 窗口 [from, to) 左闭右开：上界取次日零点，避免给 datetime 列拼"当天 23:59:59"
         Date from = java.sql.Timestamp.valueOf(fromDay.atStartOfDay());
         Date to = java.sql.Timestamp.valueOf(toDayExclusive.atStartOfDay());
         List<OmsOrderDailyTrend> rows = orderDao.dailyTrend(from, to);
-        // 🔴 零单的日子必须补 0：SQL 只回有单的那几天，直接下发会让前端横轴断档（折线跳过没单的日子）
+        // 没有订单的日子必须补 0：SQL 只返回有单的日期，直接下发会让前端折线图的横轴断档
         Map<String, OmsOrderDailyTrend> byDate = new LinkedHashMap<>();
         for (OmsOrderDailyTrend r : rows) {
             byDate.put(r.getDate(), r);

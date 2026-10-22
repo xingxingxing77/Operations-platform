@@ -25,31 +25,21 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * MO-M6：受控修复执行的 portal 侧实现（`Plan1/04` §B2，动作 `reconcile_order_payment`）。
+ * 受控修复执行在 portal 侧的实现：把一次已授权的修复动作应用到订单、优惠券或库存账上。
  *
- * <p><b>事务序</b>（04 §B2 定稿，本类逐句照做）：
- * <pre>
- *   授权锁 ops_lock_execution_auth（DEFINER 过程，`FOR UPDATE` 锁执行行，返回冻结命令字段）
- *   → 回执核验（命中且 digest 匹配 ⇒ IDEMPOTENT_SKIP；不匹配 ⇒ 409 IDEMPOTENCY_KEY_CONFLICT）
- *   → 退款复查 #1（只读）
- *   → 按主键锁订单行 FOR UPDATE
- *   → 以锁后权威读数校验（存在性 / 软删 / status=0 / 金额十进制相等）
- *   → 退款复查 #2（只读）—— 期间出现退款 ⇒ 拒 + 审计
- *   → CAS + 释放锁定库存（复用既有 OmsPortalOrderService#paySuccess 链路）
- *   → 写成功回执 → 提交
- * </pre>
- * 🔴 **零行分类在事务外做** —— 04 §B2 写「无回执 + CAS 0 行（**本次事务已回滚**）⇒ 重读分类」，
- * 所以 CAS 0 行时**抛信号**让事务回滚，由外层读最新状态分类（⛔ 不在回滚前的事务里读，那读不到他方的提交）。
+ * <p>支付修复按固定顺序执行：先用存储过程 ops_lock_execution_auth 锁住修复执行记录并取回授权时确定并保存的命令字段，
+ * 再核对幂等回执（同一幂等键且请求摘要一致则直接返回幂等结果，摘要不一致返回 409），做一次只读的退款进度复查，
+ * 按主键锁定订单行，用锁后读到的权威值校验订单存在、未软删且金额与授权时确定的金额一致，再次复查退款，
+ * 然后复用既有的 paySuccess 链路更新支付状态并释放锁定库存，最后写入成功回执并提交。
+ * CAS 更新 0 行时抛出零行信号让整个事务回滚，再由事务外重新读取订单状态做分类；必须在事务外读，
+ * 因为回滚之后才能看到其他事务已提交的结果。
  *
- * <p>🔴 **与卡原设计的一处口径差异（用户 8.10 拍板案 (A)，本批落地）**：卡原想用「锁 `oms_order` 行的统一锁序」保证
- * 「无进行中退款」，但**退款创建路径不拿那把锁**（{@code AlipayRefundServiceImpl} 无 {@code @Transactional}，
- * 只 {@code UPDATE oms_order_return_apply … WHERE refund_trade_no IS NULL}）⇒ 改为
- * 「**两次只读复查 + 检出即拒 + 审计**」：任一次见到 `refund_status ∈ {0,1}` 的进行中退款项即拒
- * （`409 PRECONDITION_FAILED: REFUND_IN_PROGRESS`）并落 `ops_audit_event`。
- * ⚠️ 如实标注：这不是严格互斥（两次复查之间仍有极窄窗口），收益是**零改动既有退款链路**。
+ * <p>退款并发处理：退款创建路径不锁 oms_order 行（AlipayRefundServiceImpl 没有事务注解，只做条件 UPDATE），
+ * 因此无法用订单行锁保证「没有进行中的退款」。这里改为在锁订单前后各做一次只读复查，发现 refund_status
+ * 为 0 或 1 的申请就返回 409 并写审计。两次复查之间仍有一个很窄的窗口，不是严格互斥，好处是不必改动既有退款链路。
  *
- * <p>⛔ 本类不新增任何写 `oms_order` 的路径：改状态与扣库存**全部**走既有 {@code paySuccess}（内含既有 CAS
- * {@code PaymentIdempotentGuard#markPaidById}）；本类只做「卡前校验 + 卡后回执 + 分类」。
+ * <p>本类不新增任何写 oms_order 的路径：状态变更与库存处理全部交给既有的 paySuccess（内部由
+ * PaymentIdempotentGuard#markPaidById 做 CAS），本类只负责调用前校验、成功后回执和零行分类。
  */
 @Service
 public class OpsReconcileServiceImpl implements OpsReconcileService {
@@ -63,25 +53,25 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
     static final int ORDER_CLOSED = 4;
     static final int ORDER_INVALID = 5;
 
-    /** 券归还端点只服务这一个动作（冻结列核对用；与网关 `EXECUTORS` 路由表、注册表同名）。 */
+    /** 券归还端点唯一受理的动作名；执行记录里保存的 action 必须与它一致，网关也按同名动作分派。 */
     static final String ACTION_RETURN_COUPON_BY_ORDER = "return_coupon_by_order";
 
     @Autowired
     private JdbcTemplate jdbc;
     @Autowired
     private OmsPortalOrderService portalOrderService;
-    /** `return_coupon_by_order`（L1）的写口：既有 `PortalCouponDao.returnUsedCouponByOrder`（条件写、天然幂等）。 */
+    /** 券归还动作的写入口：PortalCouponDao#returnUsedCouponByOrder，条件更新，重复执行不会多退。 */
     @Autowired
     private com.dev.mall.portal.dao.PortalCouponDao portalCouponDao;
-    /** `reconcile_stock_lock_ledger`（L2，MO-M11-6b）的三条 SQL：读现值 / 重算 Σ在途 / CAS 回写。 */
+    /** 库存锁定账修复用到的三条 SQL：读取当前 lock_stock、重算在途占用总量、按旧值 CAS 回写。 */
     @Autowired
     private com.dev.mall.portal.dao.PortalOrderDao portalOrderDao;
-    /** 🔴 B-4（MO-WRAP-W4）：退款查询通道（{@code mall.refund.channel} 选 local 桩 / alipay，两实现互斥）。 */
+    /** 退款结果查询通道，由配置 mall.refund.channel 选择：local 为本地桩，alipay 为真实通道，两者互斥。 */
     @Autowired
     private com.dev.mall.portal.service.refund.RefundChannel refundChannel;
     @Autowired
     private TransactionTemplate transactionTemplate;
-    /** 审计专用（**REQUIRES_NEW**）：拒绝路径要把审计留在库外于回滚（04 §B2「⛔ 拒绝≠丢审计」）。 */
+    /** 审计专用事务（REQUIRES_NEW）：拒绝路径必须让审计记录独立提交，不能随主事务一起回滚。 */
     private TransactionTemplate auditTxTemplate;
 
     @jakarta.annotation.PostConstruct
@@ -93,7 +83,7 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
     @Autowired
     private org.springframework.transaction.PlatformTransactionManager transactionManager;
 
-    /** 拒绝（对应 04 §B2 的 409/404 形状）；由 Controller 转成响应体。 */
+    /** 业务拒绝：携带 HTTP 状态码、错误码和失败项列表，由 Controller 转成响应体。 */
     public static class Rejected extends RuntimeException {
         public final int httpStatus;
         public final String code;
@@ -107,7 +97,7 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         }
     }
 
-    /** CAS 0 行信号：抛出即回滚本次事务（含可能的库存动作），由外层在事务外重读分类。 */
+    /** CAS 更新 0 行时抛出的内部信号：抛出即回滚本次事务（连同可能已做的库存动作），由外层在事务外重新读取状态并分类。 */
     private static class ZeroRow extends RuntimeException {
         final long orderId;
         final String idemKey;
@@ -126,20 +116,20 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         try {
             return transactionTemplate.execute(status -> doReconcile(request, idempotencyKey));
         } catch (ZeroRow z) {
-            // 🔴 事务已回滚 ⇒ 事务外重读分类（04 §B2 零行分类表）
+            // 事务已回滚，只能在事务外重新读取订单状态再做分类
             return classifyZeroRow(z.orderId, z.idemKey);
         }
     }
 
     private Outcome doReconcile(Request request, String idempotencyKey) {
-        // ① 授权锁：事务内第一步（DEFINER 过程锁 ops_repair_execution 行）
+        // 第一步：调用存储过程 ops_lock_execution_auth 锁住 ops_repair_execution 的这条执行记录，取回授权时确定并保存的命令字段
         Map<String, Object> auth = callLockExecutionAuth(request);
         if (auth == null || !truthy(auth.get("auth_ok"))) {
             String reason = auth == null ? "NO_SUCH_EXECUTION" : String.valueOf(auth.get("reason"));
             throw new Rejected(409, "EXECUTION_NOT_AUTHORIZED", List.of(reason),
                     "执行授权未通过：" + reason);
         }
-        // 🔴 执行依据 = 冻结返回值（⛔ 请求体同名字段不得覆盖）
+        // 执行依据只取授权时确定并保存的值，请求体里的同名字段不能覆盖
         long orderId = longVal(auth.get("frozen_order_id"));
         String idemKey = String.valueOf(auth.get("idempotency_key"));
         String paramsSnapshot = String.valueOf(auth.get("params_snapshot"));
@@ -147,7 +137,7 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         Integer payType = readPayType(paramsSnapshot);
         String requestDigest = digest(orderId, frozenAmount, request.planId, request.executionId);
 
-        // ② 回执核验（快速路径）
+        // 幂等快速路径：已有回执且请求摘要一致时直接返回
         Map<String, Object> receipt = findReceipt(idemKey);
         if (receipt != null) {
             if (requestDigest.equals(String.valueOf(receipt.get("request_digest")))) {
@@ -157,12 +147,12 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
                     "同幂等键的内容与首次提交不一致");
         }
 
-        // ③ 退款复查 #1（锁前）
+        // 退款复查之一：锁订单行之前
         if (hasRefundInProgress(orderId)) {
             rejectRefundInProgress(orderId, idemKey);
         }
 
-        // ④ 锁订单行 FOR UPDATE（权威读数）
+        // 锁定订单行，后续校验一律使用锁后读到的值
         Map<String, Object> order = lockOrder(orderId);
         if (order == null) {
             throw new Rejected(404, "ORDER_NOT_FOUND", List.of("ORDER_NOT_FOUND"), "订单不存在：" + orderId);
@@ -171,37 +161,36 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
             throw new Rejected(409, "SOFT_DELETED", List.of("SOFT_DELETED"), "订单已软删");
         }
 
-        // ⑤ 以锁后权威读数校验（🔴 只校验「可原子保障」的两件：软删与金额。
-        //    ⛔ **不在这里预判 status** —— 04 §B2 的零行分类表把「已付/已关/已失效」的判定放在
-        //    **CAS 0 行之后**（`status=1`+payment_time ⇒ ALREADY_PAID_OTHER；`status∈{4,5}` ⇒ ORDER_CLOSED），
-        //    预判会把「他方已完成」误报成「状态冲突」）
+        // 只校验能原子判定的两项：软删与金额。这里刻意不预判 status：
+        // 已付款、已关闭、已失效要等 CAS 更新 0 行之后再分类，
+        // 否则别的请求刚完成支付时会被误报成状态冲突。
         int status = intVal(order.get("status"));
         BigDecimal orderAmount = new BigDecimal(String.valueOf(order.get("total_amount")));
         if (orderAmount.compareTo(new BigDecimal(frozenAmount)) != 0) {
-            // 🔴 金额比较一律用 BigDecimal#compareTo（⛔ 禁浮点）
+            // 金额一律用 BigDecimal#compareTo 比较，避免浮点误差
             throw new Rejected(409, "PRECONDITION_FAILED", List.of("AMOUNT_MISMATCH"),
                     "订单金额 " + orderAmount.toPlainString() + " ≠ 冻结期望 " + frozenAmount);
         }
 
-        // ⑥ 退款复查 #2（锁后）—— 期间出现退款 ⇒ 拒 + 审计
+        // 退款复查之二：锁定之后再次确认，期间出现退款就拒绝并写审计
         if (hasRefundInProgress(orderId)) {
             rejectRefundInProgress(orderId, idemKey);
         }
 
-        // ⑦ CAS + 释放锁定库存（复用既有链路；其内部即 markPaidById 主键 CAS）
-        //    MO-D104-7b 判据 T4：MallOps 修复口入账要打 ops-repair 源 ⇒ 「修复动作自己留下可查的事件」（细化稿 D7）
+        // 复用既有支付成功链路更新状态并释放锁定库存，其内部由 markPaidById 做 CAS；
+        // 入账来源标记为 ops-repair，便于事后查到这个修复动作留下的记录
         Integer rows = portalOrderService.paySuccess(orderId, payType == null ? 2 : payType,
                 com.dev.mall.portal.component.TradeEventRecorder.SOURCE_OPS_REPAIR);
         if (rows == null || rows == 0) {
             throw new ZeroRow(orderId, idemKey);
         }
 
-        // ⑧ 写成功回执（⛔ 只在成功路径提交）
+        // 只有成功路径才写回执
         insertReceipt(idemKey, requestDigest, orderId, frozenAmount);
         return reconciled(orderId);
     }
 
-    // ------------------------------------------------------------------ 券归还（L1 动作，卡 M10 启用段）
+    // ------------------------------------------------------------------ 券归还
 
     @Override
     public CouponOutcome returnCoupon(Request request, String idempotencyKey) {
@@ -212,8 +201,8 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
     }
 
     /**
-     * 与 {@link #doReconcile} 共用同一把授权锁；🔴 冻结列 `action` 必须是本动作
-     * —— 防「执行 B 却调 A 的端点」（网关侧 `EXECUTORS` 分派之外的**第二道**，服务端自证）。
+     * 与支付修复共用同一套授权锁，并额外核对执行记录里保存的 action 必须是券归还：
+     * 防止拿着 B 动作的授权调用 A 动作的端点。网关按动作分派之外，服务端再核对一次。
      */
     private CouponOutcome doReturnCoupon(Request request) {
         Map<String, Object> auth = callLockExecutionAuth(request);
@@ -227,7 +216,7 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
                     "执行行的冻结动作 " + frozenAction + " ≠ 本端点动作 " + ACTION_RETURN_COUPON_BY_ORDER);
         }
         long orderId = longVal(auth.get("frozen_order_id"));
-        // 条件写只带 `order_id + use_status=1`（⛔ 不按 member_id/coupon_id 取 get(0)）：重复调用 0 行 = 已归还/本无券
+        // 条件更新只按 order_id 与 use_status=1 匹配，不按 member_id/coupon_id 取首行；0 行表示没有券或已经退过
         int rows = portalCouponDao.returnUsedCouponByOrder(orderId);
         CouponOutcome out = new CouponOutcome();
         out.returnedRows = rows;
@@ -238,14 +227,14 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
     }
 
     /**
-     * MO-M11-6b（D104-1）：库存锁定账修复口的**执行体**。
+     * 把某个 SKU 的锁定库存数量修正为当前在途占用总量。
      *
-     * <p>三步 = 读现值 → 重算 Σ在途 → CAS 回写，全在**一个事务**里。⛔ 不在事务外算目标：那会给并发下单
-     * 留窗口（读到 5、期间有人锁走 2、我按 5 写回 = 凭空抹掉别人的在途量）。CAS 的 `expectCurrent`
-     * 用的正是本事务刚读到的那一档 ⇒ 中间被别的手法动过账面就 0 行 ⇒ 409，⛔ 拿旧值当成功。
+     * <p>读现值、重算在途总量、按旧值 CAS 回写三步在同一个事务内完成。目标值不能放到事务外计算：
+     * 期间若有并发下单，读到的旧值就不再是回写时的现值，会把别人刚锁走的数量覆盖掉。
+     * CAS 的期望值就是本事务刚读到的值，账面被其他请求改动过时更新 0 行，直接返回 409，不拿旧值冒充成功。
      *
-     * <p>🔴 现值已等于 Σ在途 ⇒ 不写、直接回 `ALREADY_CONSISTENT`（重复调用幂等；注册表
-     * `recovery_policy=escalate_human` 针对的是「真偏差」，不是「已一致」）。
+     * <p>现值已经等于在途总量时不做任何写入，返回 ALREADY_CONSISTENT；重复调用因此是幂等的。
+     * 只有真实偏差才需要人工升级处理，已一致不算异常。
      */
     @Override
     public StockLockOutcome reconcileStockLockLedger(Long skuId) {
@@ -255,9 +244,8 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         if (skuId < 1) {
             throw new Rejected(409, "PRECONDITION_FAILED", List.of("SKU_ID_INVALID"), "sku_id 必须 >= 1：" + skuId);
         }
-        // 🔴 证据行第一道（AGENTS.md §2）：98 的 -24、102 的 -8 是改前无守卫 SQL 的一手证据。
-        //    SQL 的 WHERE 里还有第二道（PortalOrderDao.xml#casReconcileSkuLockStock）—— 这一道给调用方
-        //    看得懂的错误码，那一道给「以后的别的调用路径」兜底，⛔ 不许合并成一道。
+        // SKU 98 的 -24 与 102 的 -8 是修复功能上线前无守卫 SQL 留下的现场证据，必须保持原样。
+        // 这里先挡一次是为了给调用方明确的错误码；CAS 语句的 WHERE 里还有同一条排除，防止其他调用路径绕过。
         if (skuId == 98L || skuId == 102L) {
             throw new Rejected(409, "EVIDENCE_ROW_PROTECTED", List.of("PROTECTED_EVIDENCE_ROW"),
                     "sku " + skuId + " 的 lock_stock 是一手证据值，本口按 AGENTS.md §2 硬拒");
@@ -283,7 +271,7 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         }
         int rows = portalOrderDao.casReconcileSkuLockStock(skuId, inflight, current);
         if (rows == 0) {
-            // CAS 0 行 = 读现值之后账面又被动过（或本行是证据行——服务层已拦，这里是第二道兜底）
+            // 更新 0 行说明读取之后账面又被改动；也可能命中了受保护行，这里作为第二道拦截
             throw new Rejected(409, "CONCURRENT_STATE_CHANGE", List.of("CAS_ZERO_ROW"),
                     "锁定账在读取后被改动，本次不回写：sku_id=" + skuId + "，读到 " + current + " 目标 " + inflight);
         }
@@ -295,14 +283,13 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
     }
 
     /**
-     * MO-D104-3c：券额度补发/回收（守恒回写）。
+     * 按领取记录修正券模板的剩余名额与已领取数，保持两者之和不变。
      *
-     * <p>🔴 真源只有一个：{@code sms_coupon_history} 的行数。⛔ 拿账面 {@code receive_count} 复算账面会恒等 0。
-     * 两列<b>同笔</b>写、方向相反 ⇒ {@code count + receive_count} 恒定，这一对前后相等就是注册表
-     * {@code verifier} 要的「额度守恒」的可读数形态。
+     * <p>唯一可信的来源是 sms_coupon_history 的实际行数；用账面 receive_count 去反推账面，偏差恒为 0。
+     * 修正时两列在同一条 UPDATE 里按相反方向改动，count + receive_count 保持不变，前后总额相等即额度守恒。
      *
-     * <p>⚪ 与 2c 那条同口径：方法体只有<b>一枚</b> UPDATE ⇒ 没有可观察的半截现场（MySQL 单语句原子），
-     * 读-写之间的窗口由 CAS 双列现值挡，⛔ 不为此再造第二枚写点。
+     * <p>整个方法只有一条 UPDATE，MySQL 单语句原子，不会出现改了一半的中间状态；
+     * 读取与写入之间的并发改动由 CAS 同时比对两列现值来拦截，不为此再增加第二个写入点。
      */
     @Override
     public com.dev.mall.portal.service.OpsReconcileService.CouponQuotaOutcome reconcileCouponQuota(Long couponId) {
@@ -329,7 +316,7 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         out.historyRows = history;
         out.quotaTotalBefore = count + receive;
         if (drift == 0) {
-            // 已一致 ⇒ 不写、0 行（重复调用就落在这里，注册表 idempotency_scope 靠它）
+            // 已经一致：不写入，重复调用会走到这里
             out.result = "ALREADY_CONSISTENT";
             out.outcomeCode = out.result;
             out.countAfter = count;
@@ -340,7 +327,7 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         }
         int nextCount = count + drift;
         if (nextCount < 0) {
-            // 回收量超过剩余名额 ⇒ 拒（宁可账面不动，也不许出现负剩余 = 凭空多出一个发券口子）
+            // 回收量超过剩余名额就拒绝：宁可账面不动，也不能让剩余名额变成负数，否则等于凭空多出发券额度
             throw new Rejected(409, "PRECONDITION_FAILED", List.of("QUOTA_RECLAIM_EXCEEDS_REMAINING"),
                     "要回收的名额 " + (-drift) + " 超过剩余 " + count + "，不回写：coupon_id=" + couponId
                             + "（账面 receive_count=" + receive + " 而 history 只有 " + history + " 条，缺口补不平）");
@@ -365,21 +352,21 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
     // ------------------------------------------------------------------ 授权 / 回执 / 复查
 
     /**
-     * MO-D104-3b：逐单库存偏差<b>复算</b>（只读）。
+     * 只读复算某个订单对库存锁定账的贡献，并与该 SKU 的账面 lock_stock 比较，给出偏差。
      *
-     * <p>三件承重的事，按顺序：① 入参形状 ⇒ 缺/非法 409、订单不存在 404（⛔ 零行不许读成「一致」）；
-     * ② 逐 sku 合并本单的商品行 ⇒ 「这单该占多少」是<b>归因到单</b>的那一列，而 Σ在途 只是总数；
-     * ③ 与该 sku 的账面现值相减 ⇒ 偏差。
+     * <p>按顺序做三件事：校验入参（缺失或非法返回 409，订单不存在返回 404，查不到行不能当成一致）；
+     * 把本单同一 SKU 的商品行数量合并，得到这单应该占用多少，这是能归因到单的数值，而在途占用总量只是总数；
+     * 再与该 SKU 的账面现值相减得到偏差。
      *
-     * <p>🔴 <b>Σ在途 用的是 D104-1 那枚写口的同一条 SQL</b>（{@code selectSkuInflightQuantity}）：
-     * 两处一旦分叉，「只读复算报出的偏差」就和「写口算出的目标值」对不上 —— 修一次账面脏一次（同 D104-1 的口径）。
+     * <p>在途占用总量使用与库存锁定账修复相同的 SQL（selectSkuInflightQuantity）。两处算法一旦不同，
+     * 只读复算报出的偏差就会和修复时算出的目标值对不上，修一次账面反而脏一次。
      *
-     * <p>⛔ 本方法一行都不写：注册表 {@code reconcile_order_stock_delta} 的 {@code lock_rule} 要的是带
-     * {@code stock>=n AND lock_stock>=n} 双守卫的写口，那半件仍未建 ⇒ 动作照旧 {@code needs_api}/{@code enabled:false}。
+     * <p>本方法不写任何数据。带 stock>=n 与 lock_stock>=n 双守卫的库存修复写入尚未实现，
+     * 因此对应动作仍标记为需要补接口（needs_api）且未启用（enabled:false）。
      *
-     * <p>「不出结论」有三档，一律 {@code lockDelta=null}（⛔ 不是 0 —— 报 0 会被读成「账面已核对过」）：
-     * 证据行 98/102（{@code protectedEvidenceRow=true}）、SKU 行已不存在、以及这两者都不影响
-     * {@code result} 的判定（证据行绝不能把一单干净的账报成偏差，反过来也不许替真偏差遮掉）。
+     * <p>受保护的证据行 98/102 和找不到 SKU 行时不下结论：lockDelta 一律为 null 而不是 0，
+     * 报 0 会被读成「已核对且一致」。证据行也不参与 result 的判定：既不能把干净的单报成偏差，
+     * 也不能替真实偏差遮掩。
      */
     @Override
     public com.dev.mall.portal.service.OpsReconcileService.StockDeltaOutcome inspectOrderStockDelta(Long orderId) {
@@ -395,14 +382,14 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         }
         int orderStatus = intVal(raw.get(0).get("order_status"));
         int deleteStatus = intVal(raw.get(0).get("order_delete_status"));
-        // 只有「未付款且未软删」的单才占锁定账 —— 谓词与 selectSkuInflightQuantity 逐字同一套，⛔ 别只排一半
+        // 只有未付款且未软删的订单才占用锁定库存；判断条件必须与 selectSkuInflightQuantity 完全一致，不能只判一半
         boolean holdsLock = orderStatus == ORDER_PENDING && deleteStatus == 0;
 
         Map<Long, Integer> quantityBySku = new LinkedHashMap<>();
         for (Map<String, Object> r : raw) {
             Object sku = r.get("sku_id");
             if (sku == null) {
-                continue; // LEFT JOIN 驱动表是订单：有行但 sku 为空 = 这单没有商品行
+                continue; // 查询以订单为驱动表，有行但 sku 为空表示这单没有商品行
             }
             int qty = r.get("quantity") == null ? 0 : ((Number) r.get("quantity")).intValue();
             quantityBySku.merge(((Number) sku).longValue(), qty, Integer::sum);
@@ -434,7 +421,7 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
             row.lockStock = lockStock;
             if (lockStock == null) {
                 row.inflight = null;
-                row.lockDelta = null; // SKU 行不在：算不出偏差，⛔ 不许当 0
+                row.lockDelta = null; // SKU 行不存在，算不出偏差，不能记作 0
             } else {
                 int inflight = portalOrderDao.selectSkuInflightQuantity(skuId);
                 row.inflight = inflight;
@@ -453,12 +440,11 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
     }
 
     /**
-     * MO-M11-6c（工单 11-6 写半，2026-10-19 用户授权）：逐单库存偏差**修复口**的执行体。
+     * 修复某个订单涉及的库存锁定账偏差，整单要么全部写入要么全部不写。
      *
-     * <p>三步 = 复算归因（同 {@link #inspectOrderStockDelta}，本事务内现读）→ 对偏差行逐行
-     * CAS 回写（{@code expectCurrent}=本事务刚读的现值、目标=现算 Σ在途）→ 全单全有或全无。
-     * 🔴 现值已等于 Σ在途的行直接跳过（幂等重入落在 {@code ALREADY_CONSISTENT}）；证据行
-     * 98/102 恒零写入（服务层清单外 + SQL WHERE 双道）。
+     * <p>先按订单复算各 SKU 的偏差（与只读复算逻辑相同，读数取自本事务），再对每个偏差行做 CAS 回写：
+     * 期望值是本事务刚读到的 lock_stock，目标值是当前在途占用总量。现值已一致的行直接跳过，
+     * 重复调用会返回 ALREADY_CONSISTENT。受保护的 SKU 98/102 始终不写入：服务层先排除，SQL 的 WHERE 再挡一次。
      */
     @Override
     public com.dev.mall.portal.service.OpsReconcileService.StockDeltaRepairOutcome repairOrderStockDelta(Long orderId) {
@@ -470,7 +456,7 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         }
         com.dev.mall.portal.service.OpsReconcileService.StockDeltaOutcome ins = inspectOrderStockDelta(orderId);
         if ("NO_STOCK_ROWS".equals(ins.result)) {
-            // 订单存在但没有商品行：对锁定账的贡献恒为 0，没有可修的东西（⛔ 不是 404 —— 订单在）
+            // 订单存在但没有商品行，对锁定账的贡献恒为 0，没有可修的内容；这不是 404，订单还在
             com.dev.mall.portal.service.OpsReconcileService.StockDeltaRepairOutcome out =
                     new com.dev.mall.portal.service.OpsReconcileService.StockDeltaRepairOutcome();
             out.orderId = ins.orderId;
@@ -499,17 +485,17 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
             row.skuId = r.skuId;
             row.protectedEvidenceRow = r.protectedEvidenceRow;
             if (r.protectedEvidenceRow) {
-                // 证据行：无结论列（lockDelta=null）⇒ 不进修复、零写入（SQL WHERE 还有第二道）
+                // 受保护的证据行没有结论，跳过修复；SQL 的 WHERE 里还有第二道拦截
                 row.lockStockBefore = r.lockStock;
                 row.target = r.inflight;
                 row.updatedRows = 0;
                 out.rows.add(row);
                 continue;
             }
-            // 事务内现读现写：inspect 的读数只用于「哪行有偏差」的归因，CAS 现值必须是本事务的一手读数
+            // 在事务内重新读取并立即回写：前面的复算只用来定位哪一行有偏差，CAS 的期望值必须是本事务读到的值
             Integer current = portalOrderDao.selectSkuLockStock(r.skuId);
             if (current == null) {
-                // inspect 之后 sku 行没了：整单放弃（全有或全无），⛔ 拿半截现场交账
+                // 复算之后 SKU 行消失：整单放弃，不提交只改了一半的结果
                 throw new Rejected(409, "CONCURRENT_STATE_CHANGE", List.of("SKU_ROW_GONE"),
                         "修复事务内 sku 行消失：order_id=" + orderId + "，sku_id=" + r.skuId);
             }
@@ -538,19 +524,16 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
     }
 
     /**
-     * 🔴 B-4 `reconcile_refund_status` 的执行件（MO-WRAP-W4，方案甲）：以**通道查询为权威读数**，
-     * CAS 回填 `oms_order_return_apply.refund_status`。
+     * 以退款通道的查询结果为准，回填退款申请单 oms_order_return_apply.refund_status。
      *
-     * <p>三支回答（{@link com.dev.mall.portal.service.refund.RefundChannel#queryRefunded}）：
-     * {@code TRUE} ⇒ 0→1（成功，条件写；幂等重放 0 行 ⇒ ALREADY_CONSISTENT）；
-     * {@code FALSE} ⇒ 0→2（通道明确说没退成 —— 把"未知"收敛成"明确失败"，比永远 unknown 好）；
-     * {@code null} ⇒ 保持 0 原状不动（**unknown 也是合法终态**，⛔ 不猜 —— 注册表 recovery_policy 逐字）。
+     * <p>通道回答分三种：TRUE 表示已退款成功，把 0 改为 1，条件更新，重复执行时更新 0 行即视为已一致；
+     * FALSE 表示通道明确说没退成，把 0 改为 2，把「未知」收敛成「明确失败」；
+     * null 表示通道也说不清，保持 0 不动。未知也是合法终态，这里不猜测。
      *
-     * <p>⛔ 本口**只回填退款状态**：券回退 / 积分冲销是 {@code execute_approved_refund}（L2，通道未验）
-     * 的执行链语义，⛔ 塞进来"顺手做"（08 D-2 的教训：业务缺口不许 ops 补）。
+     * <p>本接口只回填退款状态：券回退、积分冲销属于退款执行链路的职责，不在这里顺手处理。
      *
-     * <p>🔴 通道未验：dev/IT 走 {@code mall.refund.channel=local} 本地桩（读数一律标「通道未验」），
-     * 真通道（alipay）在凭据配齐前 {@code ensureUsable} 直接抛 ⇒ 本口整链可达路径只有桩与单测。
+     * <p>真实通道尚未验证：开发和测试环境使用 mall.refund.channel=local 的本地桩，只能验证本地桩的行为；
+     * 支付宝通道在凭据配齐前会在 ensureUsable 处直接抛异常，因此当前可达路径只有桩和单元测试。
      */
     @Override
     public com.dev.mall.portal.service.OpsReconcileService.RefundStatusOutcome reconcileRefundStatus(Long applyId) {
@@ -589,7 +572,7 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
                     "申请单 refund_status 不在「已发起未知(0)」（实际=" + statusBefore + "），对账只查这一态");
         }
 
-        // 订单号取来构造通道查询上下文（查询按幂等号，订单号只是随行字段）
+        // 取订单号只为补齐通道查询上下文；查询本身按退款幂等号进行，订单号只是随行字段
         String orderSn = jdbc.queryForObject(
                 "SELECT order_sn FROM oms_order WHERE id = ?", String.class, orderId);
         java.math.BigDecimal refundAmount = jdbc.queryForObject(
@@ -630,12 +613,11 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
     }
 
     /**
-     * MO-A4（卡 A-4 执行件）：收货状态修复。
+     * 把已发货订单修正为已收货：status 改为 3、confirm_status 改为 1、写入 receive_time。
      *
-     * <p>与会员侧 {@code confirmReceiveOrder}（11-3）同一把 CAS 谓词，差别只有三件：① 身份 =
-     * `/internal/**` 内部门（不取会员上下文，⛔ 无「不能确认他人订单」判定——受控执行面本就无会员主体）；
-     * ② 幂等口径 = 「已是收货完成态」零写入（重入落 {@code ALREADY_CONSISTENT}）；③ 状态机其余档
-     * （0/1/4/5…）不猜 ⇒ 409 {@code ORDER_NOT_RECEIVABLE}。
+     * <p>与会员侧 confirmReceiveOrder 使用同一套 CAS 条件，差别有三点：调用身份来自 /internal/** 内部接口，
+     * 不受理会员上下文，因此没有「不能确认他人订单」的判定；订单已经处于收货完成态时零写入并返回
+     * ALREADY_CONSISTENT；其余状态（0/1/4/5 等）不做推断，一律返回 409 ORDER_NOT_RECEIVABLE。
      */
     @Override
     public com.dev.mall.portal.service.OpsReconcileService.ReceiveStatusOutcome repairReceiveStatus(Long orderId) {
@@ -687,10 +669,11 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         return out;
     }
 
+    /** 调用授权存储过程并返回被锁住的执行行字段；没有结果集时返回 null。 */
     private Map<String, Object> callLockExecutionAuth(Request request) {
         return jdbc.execute((ConnectionCallback<Map<String, Object>>) con -> {
-            // 🔴 过程名**不带 schema 前缀**：JDBC 的 `{call}` 转义在"库名非 mall"的环境（如 IT 夹具库）下，
-            //    带前缀写法会解析失败（实测 BadSqlGrammar）；同库调用不需要前缀
+            // 过程名不带库名前缀：JDBC 的 {call} 转义在库名不是 mall 的环境（例如集成测试库）下
+            // 带前缀会解析失败并报 BadSqlGrammar，同库调用本来也不需要前缀
             try (CallableStatement cs = con.prepareCall("{call ops_lock_execution_auth(?,?,?,?,?)}")) {
                 cs.setObject(1, request.executionId);
                 cs.setObject(2, request.planId);
@@ -730,9 +713,11 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
     }
 
     /**
-     * 进行中退款：`oms_order_return_apply.refund_status ∈ {0(已发起),1(成功?)}` —— 本仓口径：
-     * `NULL`/`≠0,1` 视为「无进行中退款」；`0` = 已占幂等号尚未回写结果、`1` = 通道已成功
-     * ⇒ 两者都**不许**在这张单上做支付修复。
+     * 判断订单是否存在进行中的退款。
+     *
+     * <p>refund_status 为 0 表示已占用退款幂等号但结果尚未回写，为 1 表示通道已退款成功；
+     * 这两种情况下都禁止对该订单做支付修复。状态 0 还要求已经绑定退款幂等号，从未发起过退款的申请不算。
+     * NULL 或其他值视为没有进行中的退款。
      */
     private boolean hasRefundInProgress(long orderId) {
         Integer n = jdbc.queryForObject(
@@ -743,8 +728,8 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
 
     private void rejectRefundInProgress(long orderId, String idemKey) {
         String eventKey = "reconcile_refund_guard:" + idemKey;
-        // 🔴 审计必须**活过本次回滚**（04 §B2：「⛔ 拒绝≠丢审计」）⇒ 走**独立事务**（REQUIRES_NEW）。
-        //    实测教训：第一版把它写在主事务里，主事务因 Rejected 回滚时审计一起没了（判据当场抓到）。
+        // 审计必须活过本次回滚，所以走 REQUIRES_NEW 独立事务。
+        // 早期版本把审计写进主事务，主事务因拒绝而回滚时审计也一起丢失，这里不能退回去。
         auditTxTemplate.execute(status -> jdbc.update(
                 "INSERT INTO ops_audit_event (actor, action, detail, event_key)"
                         + " VALUES ('ops-reconcile', 'REFUND_IN_PROGRESS', ?, ?)",
@@ -783,7 +768,7 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         return out;
     }
 
-    /** 04 §B2 零行分类表（**事务外**执行：本次事务已回滚，读到的是他方的权威落库状态）。 */
+    /** CAS 更新 0 行后的分类，必须在事务外执行：本次事务已回滚，读到的才是别的事务已提交的状态。 */
     private Outcome classifyZeroRow(long orderId, String idemKey) {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT status, delete_status, payment_time FROM oms_order WHERE id = ?", orderId);
@@ -815,9 +800,8 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
     // ------------------------------------------------------------------ 小工具
 
     public static String readAmount(String paramsSnapshotJson) {
-        // 🔴 键名口径（MO-M7g 修 7f-C）：冻结快照 = 计划行 `params` 的**原字节**，其关键三键由
-        //    `ops_compute_command_digest` 固定为 `order_id/amount/currency` ⇒ 这里读 `amount`；
-        //    ⛔ 请求体的 `expect_amount` 只是入口身份线索，执行依据一律取冻结值（04 §B2）。
+        // 授权时保存的参数快照是修复计划行 params 字段的原始内容，固定包含 order_id / amount / currency 三个键，这里取 amount；
+        // 请求体里的 expect_amount 只是入口线索，执行金额一律以授权时确定的值为准。
         String amount = extract(paramsSnapshotJson, "amount");
         if (amount == null || amount.isBlank()) {
             throw new Rejected(409, "PRECONDITION_FAILED", List.of("EXPECT_AMOUNT_MISSING"),
@@ -835,7 +819,7 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         }
     }
 
-    /** 极简 JSON 取值（冻结参数是扁平的固定字段序对象；⛔ 不引第三方 JSON 依赖，避免与既有栈混用）。 */
+    /** 从扁平 JSON 中取一个键的值；授权参数结构固定，因此不引入第三方 JSON 库。 */
     public static String extract(String json, String key) {
         if (json == null) {
             return null;
@@ -868,7 +852,7 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         return json.substring(start, end).trim();
     }
 
-    /** 规范化请求摘要：固定字段序 + 金额十进制字符串（⛔ 不依赖语言默认 JSON 序列化）。 */
+    /** 生成规范化的请求摘要：按固定字段顺序拼接，金额使用十进制字符串，避免依赖默认 JSON 序列化。 */
     public static String digest(long orderId, String amount, Long planId, Long executionId) {
         String canonical = "order_id=" + orderId + "|expect_amount=" + amount + "|plan_id=" + planId
                 + "|execution_id=" + executionId;
@@ -903,7 +887,7 @@ public class OpsReconcileServiceImpl implements OpsReconcileService {
         return v == null ? -1L : Long.parseLong(String.valueOf(v).trim());
     }
 
-    /** 供日志/诊断用：不发任何写（本类唯一的读-only 出口）。 */
+    /** 供日志和诊断使用：只读，不产生任何写入。 */
     static List<String> codesOf(Rejected r) {
         return new ArrayList<>(r.failed);
     }

@@ -22,15 +22,16 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * MallOps 动作注册表：装载 `document/ops/actions.yaml`（唯一真源）并逐条启动校验。
+ * MallOps 动作注册表：装载 {@code document/ops/actions.yaml}（唯一事实来源）并在启动时逐条校验。
  *
- * <p>fail-loud（拒绝启动）的判据：缺格 / 重名 / `impl_ref` 空 / `risk_level` 越界 / `idempotency_scope`
- * 形状非法 / `params_schema` 契约残缺 / `l3_forbidden` 带 `enabled=true` —— 任一即抛
- * `IllegalStateException`；⛔ 无"读内置清单"的降级路径，⛔ 运行时注册/改动作（8.47/8.50 (a)）。
+ * <p>校验失败即拒绝启动（抛 {@link IllegalStateException}）：字段缺失、action_id 重名、{@code impl_ref}
+ * 为空、{@code risk_level} 越界、{@code idempotency_scope} 形状非法、{@code params_schema} 契约残缺、
+ * {@code l3_forbidden} 带 {@code enabled=true}。没有"改读内置清单"的降级路径；动作只在启动时装载，
+ * 不支持运行期注册或修改。
  *
- * <p>整类 {@code @ConditionalOnProperty(mall.ops.enabled=true)}（与 A 组读口同门控；缺省不注册）。
- * 文件位置可用 `mall.ops.actions.location` 覆盖；缺省探测 `../document/ops/actions.yaml` 与
- * `document/ops/actions.yaml` 两个候选（cwd = 模块目录 / 仓库根，同 AdminItMiddleware 的纪律）。
+ * <p>整个类由 {@code @ConditionalOnProperty(mall.ops.enabled=true)} 控制，缺省不注册。
+ * 文件位置可用配置 {@code mall.ops.actions.location} 覆盖；缺省按 {@code ../document/ops/actions.yaml}
+ * 与 {@code document/ops/actions.yaml} 两个候选探测（分别对应工作目录为模块目录 / 仓库根两种情况）。
  */
 @Component
 @ConditionalOnProperty(name = "mall.ops.enabled", havingValue = "true")
@@ -42,7 +43,7 @@ public class ActionRegistry {
 
     private final List<Map<String, Object>> items;
     private final Map<String, Map<String, Object>> schemas;
-    /** MO-D104-WO-7：注册表内容指纹（SHA-256 of 原文，去 CR 归一）—— `registry_version` 不随内容涨，指纹才是漂移凭据。 */
+    /** 注册表内容指纹：原文去掉 CR 后取 SHA-256；{@code registry_version} 不随内容变化，判断内容漂移要看指纹。 */
     private final String fingerprint;
 
     @Autowired
@@ -50,7 +51,7 @@ public class ActionRegistry {
         this(resolveLocation(location));
     }
 
-    /** 供判据与工具按显式路径装载（同一套解析与校验；失败同样抛 {@link IllegalStateException}）。 */
+    /** 供测试与工具按显式路径装载；解析与校验逻辑相同，失败同样抛 {@link IllegalStateException}。 */
     public static ActionRegistry fromFile(Path path) {
         return new ActionRegistry(path);
     }
@@ -59,7 +60,7 @@ public class ActionRegistry {
         Object loaded;
         String text;
         try {
-            // WO-7：指纹口径 = 原文去 CR 后取 SHA-256（跨平台换行归一；任何一行内容变化 ⇒ 指纹必变）
+            // 指纹 = 原文去掉 CR 后取 SHA-256，跨平台换行归一；文件任何一行内容变化指纹必变
             text = new String(Files.readAllBytes(path), StandardCharsets.UTF_8).replace("\r", "");
             this.fingerprint = sha256Hex(text);
             loaded = new Yaml().load(text);
@@ -103,7 +104,7 @@ public class ActionRegistry {
             validateAction(errors, index, action, domains, statusEnum, builtSchemas);
             String name = text(action.get("action_id"));
             if (name == null || name.isBlank() || builtSchemas.containsKey(name)) {
-                continue; // 坏条目/重名条目不带进视图（错误已记，随后整体 fail-loud）
+                continue; // 坏条目/重名条目不带进视图（错误已记录，稍后整体失败退出）
             }
             builtItems.add(itemView(name, action));
             builtSchemas.put(name, schemaView(name, action));
@@ -119,12 +120,12 @@ public class ActionRegistry {
                 builtItems.size(), root.get("registry_version"), path.toAbsolutePath());
     }
 
-    /** 注册表全量视图（04 §A6 ActionItem[]：含未启用动作与档位、原因）。 */
+    /** 注册表全量视图：包含未启用动作及其状态与原因。 */
     public List<Map<String, Object>> list() {
         return items;
     }
 
-    /** 注册表内容指纹（64 位小写 hex；同一份文件恒等、改一行必变 —— WO-7 的漂移凭据）。 */
+    /** 注册表内容指纹（64 位小写 hex）：同一份文件恒等，改动任意一行必变。 */
     public String fingerprint() {
         return fingerprint;
     }
@@ -138,17 +139,17 @@ public class ActionRegistry {
         }
     }
 
-    /** 某动作的参数契约视图（04 §A6 ActionSchema）；未注册 ⇒ null。 */
+    /** 某动作的参数契约视图；未注册返回 {@code null}。 */
     public Map<String, Object> schema(String name) {
         return schemas.get(name);
     }
 
     /**
-     * 该动作**是否需要人工审批**（`approval_required` 格，8.47；L1/L0 = false，L2/L3 = true）。
+     * 该动作是否需要人工审批（读取 {@code approval_required} 字段；L0/L1 为 false，L2/L3 为 true）。
      *
-     * <p>🔴 失败关闭：未注册 / 字段缺失一律返回 {@code true}（= 按需审批那一路，⛔ 不放行免审批执行）。
-     * 网关据此决定执行入口走「APPROVED(4)→EXECUTING(5)」还是「PRECHECKED(2)→EXECUTING(5)」（后者
-     * 是 `Plan1/03 §4.1` 为 L1 新增的免审批边，只在 `risk_level=1` 时数据库侧放行）。
+     * <p>失败关闭：动作未注册或字段缺失一律返回 {@code true}，即按需审批处理，不放行免审批执行。
+     * 网关据此决定执行入口走「APPROVED(4)→EXECUTING(5)」还是「PRECHECKED(2)→EXECUTING(5)」，
+     * 后者（免审批直达执行）只允许 {@code risk_level=1} 的动作在数据库侧放行。
      */
     public boolean approvalRequired(String name) {
         for (Map<String, Object> item : items) {
@@ -159,7 +160,7 @@ public class ActionRegistry {
         return true;
     }
 
-    /** 该动作是否已启用（`enabled` 格）；未注册 / 缺失一律 {@code false}（失败关闭）。 */
+    /** 该动作是否已启用（读取 {@code enabled} 字段）；未注册或字段缺失一律 {@code false}（失败关闭）。 */
     public boolean enabled(String name) {
         for (Map<String, Object> item : items) {
             if (name != null && name.equals(item.get("name"))) {
@@ -312,7 +313,7 @@ public class ActionRegistry {
         item.put("idempotency_scope", a.get("idempotency_scope"));
         item.put("verifier", a.get("verifier"));
         item.put("impl_ref", a.get("impl_ref"));
-        // WO-9：可机器判定的禁用原因码（如 REFUND_CHANNEL_UNVERIFIED；无 ⇒ null）
+        // 可机器判定的禁用原因码（如 REFUND_CHANNEL_UNVERIFIED）；无则为 null
         item.put("disabled_reason_code", a.get("disabled_reason_code"));
         return item;
     }

@@ -18,13 +18,13 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * WebLog 的入参/出参脱敏与截断（T-38）。
- * 纯函数，不依赖容器与中间件，随 mvn test 默认可跑。
+ * WebLog 日志的入参/出参脱敏与截断。
+ * 纯函数，不依赖容器与中间件，单元测试可直接覆盖。
  */
 public final class WebLogSanitizer {
     public static final String MASKED = "******";
     /**
-     * 精确键名（大小写不敏感）。默认覆盖本仓所有会带凭据的字段名，
+     * 精确键名（大小写不敏感）。默认覆盖项目里所有会带凭据的字段名，
      * 新增登录/回调类接口时如果字段名不在这里，就必须补这里
      */
     public static final Set<String> DEFAULT_EXACT_KEYS = Set.of(
@@ -58,7 +58,7 @@ public final class WebLogSanitizer {
     }
 
     /**
-     * 返回一棵**新**的树，绝不改动入参（响应体对象本身还要继续返回给调用方，
+     * 返回一棵全新的树，绝不改动入参（响应体对象本身还要继续返回给调用方，
      * 就地改写会把 token 从响应里抹掉，变成业务故障）
      */
     @SuppressWarnings("unchecked")
@@ -111,7 +111,7 @@ public final class WebLogSanitizer {
         return text.substring(0, maxValueChars) + "...(truncated," + text.length() + ")";
     }
 
-    // ───────────────── 拍板 #10：字段级 @SensitiveField ─────────────────
+    // ───────────────── 字段级 @SensitiveField 支持 ─────────────────
 
     /** 对象图最多看这么多层，防深层嵌套把日志路径拖慢 */
     private static final int MAX_ANNOTATED_DEPTH = 6;
@@ -121,16 +121,16 @@ public final class WebLogSanitizer {
     /**
      * 从对象图里收集 {@link SensitiveField} 标注的字段名（小写）。
      *
-     * <p>🔴 为什么按**运行时对象**递归、而不是扫类结构：响应普遍是 {@code CommonResult<T>} 包一层，
+     * <p>为什么按运行时对象递归、而不是扫类结构：响应普遍是 {@code CommonResult<T>} 包一层，
      * {@code T} 在运行期已被擦除（{@code getClass()} 只看得到 {@code CommonResult}），
      * 扫类结构根本走不到里面那个 DTO。
      *
      * <p>只读字段、不调 getter（不触发懒加载与业务逻辑）；Map/集合/数组按元素展开；
      * JDK 类型（{@code java.*}/{@code jakarta.*}/标量）不再往下走。带深度与节点数双上限。
      *
-     * <p>⚠️ 整段包在 try/catch 里：这是**记日志**路径，反射遇到缺类的字段
+     * <p>整段包在 try/catch 里：这是记日志的路径，反射遇到缺类的字段
      * （{@code getDeclaredFields()} 可能抛 {@code NoClassDefFoundError}）绝不能把业务请求带崩；
-     * 出问题时退化成「只拿到已经收集到的那些键」，其余仍由名字表兜底。
+     * 出问题时退化成只返回已经收集到的键，其余仍由名字表兜底。
      */
     public static Set<String> annotatedSensitiveKeys(Object value) {
         Set<String> keys = new HashSet<>();
@@ -151,8 +151,8 @@ public final class WebLogSanitizer {
                     continue;
                 }
                 seen.add(node);
-                // 🔴 数组要**先于** skip() 处理：切面传进来的实参本身就是一个 Object[]，
-                //    若先走 skip()（它对数组返回 true）则整棵参数树根本不会被扫描
+                // 数组要先于 skip() 处理：切面传进来的实参本身就是一个 Object[]，
+                // 若先走 skip()（它对数组返回 true），整棵参数树根本不会被扫描
                 if (node.getClass().isArray()) {
                     if (depth < MAX_ANNOTATED_DEPTH) {
                         int n = java.lang.reflect.Array.getLength(node);

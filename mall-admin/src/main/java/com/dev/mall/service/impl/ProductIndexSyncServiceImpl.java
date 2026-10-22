@@ -27,25 +27,25 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 商品写成功后刷单条 ES 文档（批21 乙档；为什么不做成定时全量见 D53）。
+ * 商品写库成功后异步刷新对应的单条 ES 文档（不是定时全量重建）。
  *
- * <p>三件要一起看的设计约束：
+ * <p>三条设计约束：
  * <ol>
- *   <li><b>只在提交之后动手</b>：mall-admin 的事务代理是在 service 方法<em>返回时</em>才提交
- *       （{@code PmsProductController.java:53}），所以在事务里直接发 Feign 会读到未提交行、
- *       甚至给一次已回滚的写去建索引 ⇒ 挂 afterCommit。</li>
- *   <li><b>该建还是该删由本类判</b>：search 侧的 {@code create(id)} 对下架/软删商品查不出行，
- *       于是返回 {@code data:null} 并把<strong>旧文档留在 ES 里</strong>
- *       （{@code EsProductServiceImpl.java:99-108} + {@code EsProductDao.xml:41} 的
- *       {@code publish_status = 1} 过滤）。不判就等于「后台下架成功、前台还搜得到」。</li>
- *   <li><b>任何失败都不许回到业务线程</b>：重试到上限只写日志与指标。同步是<strong>尽力</strong>的，
- *       业务写才是既成事实 —— 这是乙档与「失败回滚业务」那条线的分界。</li>
+ *   <li><b>只在事务提交之后动手</b>：mall-admin 的事务在 service 方法<em>返回时</em>才提交
+ *       （见 {@code PmsProductController.java:53}），在事务里直接发 Feign 会读到未提交行，
+ *       甚至给一次已回滚的写去建索引，因此回调挂在 afterCommit 上。</li>
+ *   <li><b>该建还是该删由本类判断</b>：search 侧的 {@code create(id)} 对下架/软删商品查不出行，
+ *       只会返回 {@code data:null} 并把<strong>旧文档留在 ES 里</strong>
+ *       （见 {@code EsProductServiceImpl.java:99-108} 与 {@code EsProductDao.xml:41} 的
+ *       {@code publish_status = 1} 过滤）。不判断就等于"后台下架成功、前台还搜得到"。</li>
+ *   <li><b>任何失败都不许抛回业务线程</b>：重试到上限后只写日志与指标。ES 同步是<strong>尽力而为</strong>的，
+ *       业务写才是既成事实，不因同步失败而回滚。</li>
  * </ol>
  *
- * <p>🔴 批24 把「尽力」补成「尽力且<strong>可追溯</strong>」：四个失败出口（放弃 / 队列满 / 任务抛异常 /
- * 停机残留）各写一行 {@code pms_es_sync_fail_log}，任一商品刷成功就把它名下 PENDING 销账 ⇒
- * 「ES 现在欠谁一次刷新」变成一条可对账的读数，而不是一句只能翻日志的告警。
- * 落表本身也在 try/catch 里 ⇒ <strong>旁账坏了不许把主链路带倒</strong>（D54）。
+ * <p>"尽力而为"同时要求<strong>可追溯</strong>：四个失败出口（重试放弃 / 队列满 / 任务抛异常 /
+ * 停机残留）各写一行 {@code pms_es_sync_fail_log}，任一商品刷新成功就把它名下 PENDING 记录结清，
+ * 让"ES 还欠谁一次刷新"成为可对账的数据，而不是只能翻日志的告警。
+ * 写失败记录本身也包在 try/catch 里：<strong>失败记录不可用时不允许拖垮商品编辑主链路</strong>。
  */
 @Service
 public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
@@ -59,35 +59,35 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
     static final String ACTION_REMOVE = "remove";
     static final String ACTION_DROPPED = "dropped";
 
-    /** 失败账的四种成因（{@code pms_es_sync_fail_log.fail_reason}，不用 ENUM）。 */
+    /** 失败记录的四种成因（写入 {@code pms_es_sync_fail_log.fail_reason}，不用 ENUM）。 */
     static final String REASON_GIVE_UP = "give_up";
     static final String REASON_QUEUE_FULL = "queue_full";
     static final String REASON_TASK_ERROR = "task_error";
     static final String REASON_SHUTDOWN = "shutdown";
     static final String STATUS_PENDING = "PENDING";
 
-    /** 待处理队列上界：单线程 + 200 条，够吸收一次后台批量编辑；再满就丢弃并记一笔账，不阻塞写。 */
+    /** 待处理队列上界：单线程 + 200 条，够吸收一次后台批量编辑；再满就丢弃并写失败记录，不阻塞写。 */
     static final int QUEUE_CAPACITY = 200;
 
     /** 重放一次最多带多少个商品（端点没传 limit 时的默认）：防一次误操作把 200 的队列全占了。 */
     static final int DEFAULT_REPLAY_LIMIT = 50;
 
-    /** 重试 3 次、退避 1s/5s/15s（拍板 #14 ②）⇒ 最坏 4 发 21 秒，都在独立线程上。 */
+    /** 重试 3 次、退避 1s/5s/15s，最坏 4 次尝试共 21 秒，都在独立线程上进行。 */
     private static final long[] DEFAULT_BACKOFF_MS = {1000L, 5000L, 15000L};
 
     private final SearchIndexClient searchIndexClient;
     private final PmsProductMapper productMapper;
-    /** 🔴 批24 新增。构造期注入 = Spring 会先销毁本 bean 再销毁这个 mapper ⇒ {@code @PreDestroy} 里那条停机账还写得进去。 */
+    /** 构造期注入：Spring 会先销毁本 bean 再销毁依赖的 mapper，因此 {@code @PreDestroy} 停机时还能把残留任务写入失败表。 */
     private final EsSyncFailLogDao failLogDao;
-    /** 可为 null：没带 actuator 的服务或纯单测拿不到 MeterRegistry ⇒ 照旧同步，只是不出指标。 */
+    /** 可为 null：没带 actuator 的服务或纯单测拿不到 MeterRegistry，此时照常同步，只是不出指标。 */
     private final MeterRegistry meterRegistry;
     private final boolean enabled;
     private final ExecutorService executor;
 
-    /** 包内可改：判据要跑得快，单测把它设成 0。 */
+    /** 包内可改：单测把它设成 0，跳过退避等待以便立即断言。 */
     private volatile long[] retryBackoffMs = DEFAULT_BACKOFF_MS;
 
-    /** 同上：停机时给待刷任务留多少秒收尾。生产是 5 秒，单测设 0 才能当场拿到"没跑完的那批"。 */
+    /** 同上：停机时给待刷任务留多少秒收尾。生产是 5 秒，单测设 0 才能立即拿到没跑完的那批任务。 */
     private volatile long awaitTerminationSeconds = 5L;
 
     public ProductIndexSyncServiceImpl(SearchIndexClient searchIndexClient,
@@ -99,8 +99,8 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
         this.productMapper = productMapper;
         this.failLogDao = failLogDao;
         this.enabled = enabled;
-        // 🔴 必须优先取 composite：Boot 同时注册 composite 与具体 registry 且都不带 @Primary，
-        // getIfAvailable() 在多候选时静默返回 null ⇒ "日志有失败、指标永远查不到"（同 InternalAuthConfig 的实测教训）。
+        // 必须优先取 composite：Boot 会同时注册 composite 与具体 registry 且都不带 @Primary，
+        // getIfAvailable() 在多候选时静默返回 null，症状是"日志有失败、指标永远查不到"（与 InternalAuthConfig 相同的坑）。
         this.meterRegistry = meterRegistryProvider.orderedStream()
                 .filter(CompositeMeterRegistry.class::isInstance)
                 .findFirst()
@@ -113,8 +113,8 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
                     return thread;
                 },
                 (runnable, pool) -> {
-                    // 🔴 丢的那一条现在会落账（批21 只有一行 error 日志 ⇒ 事后没人知道丢了谁）。
-                    //    取不到 productId 只可能是"塞进池子的不是 IndexTask"，那正是 submit() 的包装陷阱（见 refreshAfterCommit）。
+                    // 被丢的这一条要写入失败表，否则事后没人知道丢了哪个商品。
+                    //    取不到 productId 只可能是塞进池子的不是 IndexTask，那正是 submit() 要规避的包装陷阱（见 refreshAfterCommit）。
                     count(ACTION_DROPPED);
                     Long dropped = runnable instanceof IndexTask task ? task.productId : null;
                     if (dropped != null) {
@@ -140,8 +140,8 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
     }
 
     /**
-     * 🔴 必须用 {@code execute} 而不是 {@code submit}：{@code submit} 会把 Runnable 包成 FutureTask 再交给池，
-     * 于是队列满时的拒绝回调拿到的是 FutureTask，<strong>读不到是哪个商品被丢</strong> —— 那条账就只能记成"丢了 1 条"。
+     * 必须用 {@code execute} 而不是 {@code submit}：{@code submit} 会把 Runnable 包成 FutureTask 再交给池，
+     * 于是队列满时的拒绝回调拿到的是 FutureTask，<strong>读不到是哪个商品被丢</strong>，失败记录只能写成"丢了 1 条"。
      * 本类不取 Future（异步、且异常已在任务内吞掉），换 execute 没有任何损失。
      */
     private void submit(IndexTask task) {
@@ -154,8 +154,8 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
     }
 
     /**
-     * 重放 = 把还欠着的商品<strong>重新入队</strong>，不在本请求线程里逐条等（最坏 4 发 21 秒 × N 会把端点拖成分钟级）。
-     * 跑成功的那条由 {@link #syncOne} 自己销账 ⇒ 端点只报"入队了多少、当前还欠多少"，运维复查 failures 就是终态读数。
+     * 重放 = 把还欠着的商品<strong>重新入队</strong>，不在本请求线程里逐条等（最坏 4 次尝试 21 秒 × N 会把端点拖到分钟级）。
+     * 刷新成功的那条由 {@link #syncOne} 自己结清记录，端点只报"入队了多少、当前还欠多少"，随后复查 failures 即为最终结果。
      */
     @Override
     public EsSyncReplayResult replayPending(int limit) {
@@ -167,7 +167,7 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
                 submit(new IndexTask(productId));
                 enqueued++;
             } catch (RuntimeException e) {
-                // 队列满会被拒绝处理器吞掉并记 queue_full 账；走到这里的是别的意外，账仍是 PENDING。
+                // 队列满会被拒绝处理器处理并记 queue_full；走到这里的是别的意外，该商品的记录仍是 PENDING。
                 LOGGER.error("ES 失败账重放入队失败：productId={} 仍记为 PENDING", productId, e);
             }
         }
@@ -188,9 +188,9 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
     }
 
     /**
-     * 在事务里就登记 afterCommit 回调，不在事务里就当场提交任务。
+     * 在事务里就登记 afterCommit 回调，不在事务里就当场执行任务。
      *
-     * <p>🔴 判据 2 钉的就是这句：注册时机≠执行时机。事务里若直接跑，回滚的写也会去建索引。
+     * <p>注册时机不等于执行时机：事务里若直接执行，已回滚的写也会去建索引。
      */
     static void runAfterCommit(Runnable task) {
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
@@ -206,9 +206,9 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
     }
 
     /**
-     * 刷一个商品：读回<strong>已提交</strong>的那一行 ⇒ 该在 ES 里就重建，不该就删文档。
+     * 刷新一个商品：读回<strong>已提交</strong>的那一行，该在 ES 里就重建，不该在就删文档。
      *
-     * @return 是否同步成功（false = 已告警、已放弃，业务写不回滚）
+     * @return 是否同步成功（false = 已告警并放弃重试，业务写不回滚）
      */
     boolean syncOne(Long productId) {
         PmsProduct product = productMapper.selectByPrimaryKey(productId);
@@ -233,7 +233,7 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
                     if (attempt > 1) {
                         LOGGER.warn("ES 同步第 {} 次尝试成功：productId={}, action={}", attempt, productId, action);
                     }
-                    // 销账：这一篇文档现在是新的 ⇒ 该商品名下所有欠账一并结清（哪怕欠账是别的写路径留下的）。
+                    // 结清：这一篇文档现在是新的，该商品名下所有待刷记录一并销掉（哪怕记录是别的写路径留下的）。
                     resolveQuietly(productId);
                     return true;
                 }
@@ -254,7 +254,7 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
         return false;
     }
 
-    /** 退避等待；被中断则返回 false（停机时不再重试，让 @PreDestroy 收干净）。 */
+    /** 退避等待；被中断则返回 false（停机时不再重试，让 @PreDestroy 收尾干净）。 */
     private boolean waitBefore(int attempt, long millis) {
         try {
             TimeUnit.MILLISECONDS.sleep(millis);
@@ -273,12 +273,12 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
     }
 
     /**
-     * 记一笔欠账。<strong>先 UPDATE 再 INSERT</strong> ⇒ 同一商品反复失败只累加 {@code attempts}，
-     * 不会每重放一次多一行（表不被撑大，运维面也一直指向同一个问题）。
+     * 记一条失败记录。<strong>先 UPDATE 再 INSERT</strong>：同一商品反复失败只累加 {@code attempts}，
+     * 不会每重放一次多一行（表不被撑大，待办也一直指向同一个问题）。
      *
-     * <p>🔴 整段包在 try/catch 里，而且这是本类唯一一处<strong>可能被业务线程执行</strong>的 DB 写
-     * （队列满的拒绝回调就跑在调 {@code refreshAfterCommit} 的那个线程上）⇒ 旁账写不进去时
-     * 只许降级成一行日志，绝不许把商品编辑带倒。判据 4 钉的就是这条护栏。
+     * <p>整段包在 try/catch 里，而且这是本类唯一一处<strong>可能被业务线程执行</strong>的 DB 写
+     * （队列满的拒绝回调就跑在调 {@code refreshAfterCommit} 的那个线程上），因此失败表写不进去时
+     * 只允许降级成一行日志，绝不许把商品编辑拖垮。
      */
     void recordFailure(Long productId, String reason, String attemptedAction, String lastError) {
         if (productId == null) {
@@ -295,7 +295,7 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
         }
     }
 
-    /** 刷成功 ⇒ 该商品的欠账全部结清。同上，异常一律就地吞。 */
+    /** 刷新成功后把该商品的待刷记录全部结清。同上，异常一律就地吞掉。 */
     void resolveQuietly(Long productId) {
         try {
             int resolved = failLogDao.resolveByProduct(productId);
@@ -307,7 +307,7 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
         }
     }
 
-    /** {@code last_error} 列宽 512；Feign 的异常链可能远超，超长会整条 INSERT 失败 ⇒ 在写之前就截。 */
+    /** {@code last_error} 列宽 512；Feign 的异常链可能远超，超长会导致整条 INSERT 失败，因此写入前先截断。 */
     private static String truncate(String text) {
         if (text == null) {
             return null;
@@ -354,7 +354,7 @@ public class ProductIndexSyncServiceImpl implements ProductIndexSyncService {
         try {
             if (!executor.awaitTermination(awaitTerminationSeconds, TimeUnit.SECONDS)) {
                 List<Runnable> pending = executor.shutdownNow();
-                // 批21 的代价①原文：「进程重启时队列里没跑完的刷新会丢，且没有失败表可补」⇒ 现在逐条落账，重启后 replay 补回。
+                // 进程重启时队列里没跑完的刷新会丢，且没有失败表可补——因此逐条写入失败记录，重启后用 replay 补回。
                 for (Runnable runnable : pending) {
                     if (runnable instanceof IndexTask task) {
                         recordFailure(task.productId, REASON_SHUTDOWN, null, "停机时队列里未跑完的待刷任务");

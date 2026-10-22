@@ -10,7 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
 
 /**
- * 后台管理员Service
+ * 后台管理员Service：注册、登录、登出、信息与密码维护、角色/资源关系查询。
  */
 public interface UmsAdminService {
     /**
@@ -31,9 +31,9 @@ public interface UmsAdminService {
     SaTokenInfo login(String username, String password);
 
     /**
-     * 取当前后台登录用户（含权限串）。🔴 权限串是**登录时**写进 Sa-Token 会话的那一份
-     * （{@code UmsAdminServiceImpl:112}）⇒ 角色/资源改绑后要**重新登录**才生效。
-     * 无会话时返回 {@code null}（调用方一律**失败关闭**，⛔ 不许把 null 当"放行"）。
+     * 取当前后台登录用户（含权限串）。权限串是<b>登录时</b>写进 Sa-Token 会话的那一份快照，
+     * 角色/资源改绑后必须重新登录才生效。
+     * 无会话时返回 {@code null}（调用方一律<b>失败关闭</b>，不得把 null 当作"放行"）。
      */
     UserDto getCurrentUserDto();
 

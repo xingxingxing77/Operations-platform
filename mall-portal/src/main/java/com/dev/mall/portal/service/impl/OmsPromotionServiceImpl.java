@@ -19,7 +19,11 @@ import java.math.RoundingMode;
 import java.util.*;
 
 /**
- * 促销管理Service实现类
+ * 购物车促销计算：按 SPU 分组购物车行，按商品的促销类型（单品促销/打折/满减/无优惠）计算优惠金额，
+ * 并给每一行标记可购状态（availability）。
+ *
+ * <p>关键约束：算不出促销的行（商品或规格已失效）不能丢弃，也不允许抛异常打断整页购物车——
+ * 它们按加入购物车时的快照原样返回、优惠记 0，靠 availability 标签区分，让前端能分区展示。
  */
 @Service
 public class OmsPromotionServiceImpl implements OmsPromotionService {
@@ -40,7 +44,7 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
             int from = cartPromotionItemList.size();
             List<OmsCartItem> itemList = splitOffUnusable(entry.getValue(), promotionProduct, cartPromotionItemList);
             if (itemList.isEmpty()) {
-                // 整组都被摘出去时也要打标：这条 continue 曾经把降级行的 availability 全留在 null（P-22-b 单测抓到的）
+                // 整组都被摘出去时也必须打标，否则降级行的 availability 会一直是 null 传给前端
                 stampAvailability(cartPromotionItemList, from, promotionProduct);
                 continue;
             }
@@ -113,21 +117,20 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
                 //无优惠
                 handleNoReduce(cartPromotionItemList, itemList,promotionProduct);
             }
-            //P-22-b：这一组产出的行统一打「能不能买」，只贴标签，不改上面任何金额
+            //本组产出的行统一标记能不能买；只贴标签，不改上面算好的任何金额
             stampAvailability(cartPromotionItemList, from, promotionProduct);
         }
         return cartPromotionItemList;
     }
 
     /**
-     * P-22-a：把「这一行算不出促销」的行从主流程里摘出去，其余照常计算。
+     * 把「这一行算不出促销」的行从主流程里摘出去，其余照常计算。
      *
-     * <p>改前两处会一路 NPE 成 HTTP 500：商品行查不到（被硬删，或购物车里存着 {@code product_id} 对不上任何商品的悬空行），
-     * 以及商品在、但这行的 SKU 已被删／或 {@code product_sku_id} 为 null。症状是整页购物车打不开 ——
-     * 用户连能正常结算的另一半都看不到。
+     * <p>不摘会导致 NPE 并让整个购物车接口返回 500：商品行查不到（被物理删除，或购物车里存着
+     * {@code product_id} 对不上任何商品的悬空行），以及商品还在但这行的 SKU 已被删、或 {@code product_sku_id} 为 null。
      *
-     * <p>🔴 摘出的行必须仍然出现在结果里（见 {@link #addAsUnavailable}）：静默丢掉等于把「500」换成「购物车数量和结算数量对不上」，
-     * 那是更难查的一种账不平。
+     * <p>摘出的行必须仍然出现在结果里（见 {@link #addAsUnavailable}）：静默丢掉会让前端展示的
+     * 购物车数量和实际结算数量对不上，比直接报错更难排查。
      */
     private List<OmsCartItem> splitOffUnusable(List<OmsCartItem> itemList, PromotionProduct promotionProduct,
                                                List<CartPromotionItem> cartPromotionItemList) {
@@ -135,8 +138,8 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
             addAsUnavailable(itemList, cartPromotionItemList, "商品已失效");
             return new ArrayList<>();
         }
-        // 只有按 SKU 定价算优惠的那三类（单品促销/打折/满减）会去取 SKU 价格；promotionType 为 0 走「无优惠」那条，
-        // 它本来就容得下没有规格的行（handleNoReduce 判了 skuStock 为空），不必给人家扣一顶「失效」的帽子。
+        // 只有按 SKU 定价的三类促销（单品促销/打折/满减）才需要取 SKU 价格；promotionType 为 0 走「无优惠」分支，
+        // 本来就允许没有规格的行（handleNoReduce 对 skuStock 做了判空），不能误标成失效。
         if (!pricedBySku(promotionProduct)) {
             return itemList;
         }
@@ -155,7 +158,7 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
 
     /**
      * 降级行沿用加入购物车那一刻存下的快照（{@code oms_cart_item} 上的 price/productName/productPic/quantity），
-     * 优惠记 0；🔴 库存不填 —— {@code realStock} 是「库存−锁定」算出来的，商品都查不到了就没资格报数（留 null）。
+     * 优惠记 0；库存不填——{@code realStock} 由「库存−锁定」算出，商品都查不到了就不报数（留 null）。
      */
     private void addAsUnavailable(List<OmsCartItem> itemList, List<CartPromotionItem> cartPromotionItemList, String message) {
         for (OmsCartItem item : itemList) {
@@ -168,8 +171,8 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
     }
 
     /**
-     * 给本组这一轮新产出的行打状态。🔴 两处出口都要过（整组被摘出去时那条 {@code continue} 也要），
-     * 漏一处就是「降级行带着 null 状态回到前端」——前端只能当它正常行，比不分区还糟。
+     * 给本组这一轮新产出的行补状态。两个出口都必须经过（包括整组被摘出去时的那条 {@code continue}），
+     * 漏掉任何一处都会让降级行带着 null 状态回到前端，前端只能把它当正常行展示，比不分区还糟。
      */
     private void stampAvailability(List<CartPromotionItem> cartPromotionItemList, int from, PromotionProduct promotionProduct) {
         for (int i = from; i < cartPromotionItemList.size(); i++) {
@@ -179,10 +182,10 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
     }
 
     /**
-     * P-22-b：这一行到底能不能买。只贴标签，上面那套金额算法一行都不改（改了就会撞回批31 钉的「降级行仍按快照计价」）。
+     * 判断这一行到底能不能买。只贴标签，不改金额算法——降级行仍按快照计价。
      *
-     * <p>🔴 判不出来的一律回 {@link CartItemAvailability#AVAILABLE}：{@code publish_status}/{@code delete_status}/{@code realStock}
-     * 读不到是「没有这个证据」，不是「它坏了」—— 凭 null 判失效会把一整車好行赶进失效区。
+     * <p>判不出来的一律返回 {@link CartItemAvailability#AVAILABLE}：{@code publish_status}/{@code delete_status}/{@code realStock}
+     * 读不到只说明没有证据，不代表商品坏了；凭 null 就判失效会把大量正常行误标成失效。
      */
     private CartItemAvailability availabilityOf(CartPromotionItem row, PromotionProduct promotionProduct) {
         if (promotionProduct == null) {
@@ -207,7 +210,7 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
 
     /**
      * 「按 SKU 定价算优惠」= 单品促销(1)/打折(3)/满减(4)。
-     * 🔴 批31 的降级判定与 P-22-b 的状态判定必须共用这一个口径，否则会出现「金额按可用算、标签说规格已失效」这种自己打自己的车。
+     * 降级计价与行状态判定必须共用这一个判断，否则会出现「金额按可用算、标签却说规格已失效」的自相矛盾。
      */
     private boolean pricedBySku(PromotionProduct promotionProduct) {
         Integer promotionType = promotionProduct.getPromotionType();
@@ -215,13 +218,12 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
     }
 
     /**
-     * 批338 · 促销类型判定的唯一落点：改前三处都写 {@code promotionType == 1} 这种**拆箱**比较，
-     * 而 {@code pms_product.promotion_type} 是 {@code int(1) NULL DEFAULT NULL}（{@code document/sql/mall.sql:1125}）
-     * 且后台建商品时不保证写它 ⇒ 一旦为 NULL 就 NPE，症状是**整页购物车 / 结算 500**（用户连能正常结算的另一半都看不到）。
-     * 同族坑：{@code PmsPortalProductServiceImpl#detail} 里那两处 {@code ==3}/{@code ==4} 也一并走这里。
+     * 促销类型判定的唯一入口：{@code promotionType} 是 {@code Integer}，直接 {@code ==} 比较会在自动拆箱时 NPE。
+     * {@code pms_product.promotion_type} 列允许为 NULL，且后台建商品不保证写入该值，
+     * 一旦为 NULL 整页购物车 / 结算都会 500（用户连能正常结算的那部分也看不到）。
+     * {@code PmsPortalProductServiceImpl#detail} 里 {@code ==3}/{@code ==4} 的比较也应走这里。
      *
-     * <p>⚠️ 现库读数（2026-10-13 18:0x，本机 {@code cm-mysql} 的 mall 库）：`promotion_type IS NULL` 目前 **0 行**
-     * ⇒ 这一条是**潜在**（列可空 + 写侧不保证 = 形状缺陷），不是今天的活体故障；如实登记。
+     * <p>当前数据里还没有 NULL 行，但「列可空 + 写侧不保证写入」意味着风险是潜在的，判空必须常驻。
      */
     static boolean promotionIs(Integer promotionType, int kind) {
         return promotionType != null && promotionType == kind;
@@ -257,8 +259,8 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
     }
 
     /**
-     * P-38：金额进用户可见句子前剥掉无意义尾零（`500.00` ⇒ `500`、`7.50` ⇒ `7.5`）。
-     * ⚠️ null 维持改前语义（`StringBuilder` 对 null 仍写出 "null" 字面），⛔ 不给这条链引入新的失败面。
+     * 金额进用户可见句子前剥掉无意义尾零（500.00 显示为 500、7.50 显示为 7.5）。
+     * null 维持原语义（StringBuilder 会把 null 写成字面 "null"），不给这条链引入新的失败分支。
      */
     private static String plainAmount(BigDecimal amount) {
         return amount == null ? null : amount.stripTrailingZeros().toPlainString();
@@ -303,13 +305,13 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
         fullReductionList.sort(new Comparator<PmsProductFullReduction>() {
             @Override
             public int compare(PmsProductFullReduction o1, PmsProductFullReduction o2) {
-                //P-30 同族：改前是 `.subtract(...).intValue()`，两档相差不足 1 元时被截成"相等"⇒ 排序不动，
-                // 下游那个"取第一个满足的档"就会按插入顺序取到**低档**（用户少减钱）。compareTo 才是逐值比。
+                //必须用 compareTo 逐值比较：subtract().intValue() 这类向零截断的写法在两档相差不足 1 元时会判成相等，
+                // 排序不动，下游"取第一个满足的档"就会按插入顺序取到低档，用户少减钱。
                 return o2.getFullPrice().compareTo(o1.getFullPrice());
             }
         });
         for(PmsProductFullReduction fullReduction:fullReductionList){
-            //🔴 同上：`totalAmount.subtract(fullPrice).intValue() >= 0` 是向零截断 ⇒ 差不到 1 元也算满足该档
+            //同上：subtract().intValue() >= 0 是向零截断，差不到 1 元也会被算成满足该档
             if(totalAmount.compareTo(fullReduction.getFullPrice())>=0){
                 return fullReduction;
             }
@@ -340,13 +342,13 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
     }
 
     /**
-     * 批336 · 先滤掉坏行再命中（写侧守卫 = mall-admin 的 {@code PmsProductServiceImpl#assertLadderRowsUsable}，
-     * 这一份是算价这侧的下网：库里已经存在的占位行、被直接 SQL 改坏的行、{@code discount} 为 NULL 的行都不许参与命中）。
+     * 先滤掉坏行再命中。后台保存侧有守卫（mall-admin 的 {@code PmsProductServiceImpl#assertLadderRowsUsable}），
+     * 这里是算价侧的第二道防线：库里已存在的占位行、被直接 SQL 改坏的行、{@code discount} 为 NULL 的行都不许参与命中。
      *
-     * <p>为什么读侧也必须挡：命中条件是「购买数量 >= 行的 count」，而 {@code count=0} 的行对任何数量都成立；
-     * 列表里只有它一行时必然命中 ⇒ 优惠额 = 原价 − discount×原价 ⇒
-     * {@code discount=0} 就是<b>整件免单</b>，{@code discount=NULL} 就是这里 NPE 成结算 500。
-     * 两种行都是后台商品页的既有产物（新增/删空阶梯行时填的就是 {@code {count:0,discount:0,price:0}}），不是假想。
+     * <p>读侧也必须挡的原因：命中条件是「购买数量 >= 行的 count」，而 {@code count=0} 的行对任何数量都成立，
+     * 列表里只有它一行时必然命中，优惠额 = 原价 − discount×原价，于是 {@code discount=0} 等于整件免单，
+     * {@code discount=NULL} 会在这里 NPE 让结算 500。这类行是后台商品页新增/清空阶梯行时真实会产生的
+     * （填的就是 {@code {count:0,discount:0,price:0}}），并非假想。
      */
     static PmsProductLadder pickLadder(int count, List<PmsProductLadder> ladderList) {
         if (ladderList == null || ladderList.isEmpty()) {
@@ -406,7 +408,7 @@ public class OmsPromotionServiceImpl implements OmsPromotionService {
      * 获取商品的原价
      */
     private PmsSkuStock getOriginalPrice(PromotionProduct promotionProduct, Long productSkuId) {
-        // 没带规格的购物车行（SPU 级）无从按 SKU 定价 ⇒ 按「查不到」处理，别让 equals 先炸
+        // 没带规格的购物车行（SPU 级）无从按 SKU 定价，按「查不到」处理，避免下面 equals 对 null 调用先抛 NPE
         if (productSkuId == null) {
             return null;
         }

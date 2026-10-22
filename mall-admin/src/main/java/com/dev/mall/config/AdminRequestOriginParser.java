@@ -14,22 +14,23 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * 批317（RL3 第一层）→ 批325（第二层 · 可信代理）：把 Sentinel 的「来源」定义成**真实客户端**。
+ * 把 Sentinel 的限流「来源」定义成真实客户端地址，供后台接口（尤其登录口）按客户端分桶限流。
  *
- * <p>第一层（批317）来源 = 对端地址（`getRemoteAddr()`）—— 直连场景下正确，但经网关时对端恒为**网关地址**，
- * 全部流量落同一个桶（一个攻击者打满 = 全员被挡的自伤面）。本层在**可信代理**前提下恢复每客户端粒度：
+ * <p>只取对端地址（{@code getRemoteAddr()}）在直连场景下是正确的，但经网关时对端恒为
+ * 网关地址，全部流量会落进同一个桶（一个攻击者打满 = 全员被挡）。因此在「可信代理」
+ * 前提下恢复每客户端粒度：
  * <ul>
- *   <li>对端 <b>∈<b> `mall.security.trusted-proxies`（逗号分隔，精确匹配）⇒ 取 `X-Forwarded-For` 的**末跳**
- *       作为来源（网关把真实对端**追加在末位**，实测语义见批325 日志 / D101）；</li>
- *   <li>对端 <b>∉<b> 可信集 / 没有 XFF / 末跳不是 IP 字面量 ⇒ **忽略 XFF**、退回对端地址
- *       （伪造头到不了桶键；⛔ 这是负面判据钉死的那一半，D27 的同一条口径）。</li>
+ *   <li>对端属于 {@code mall.security.trusted-proxies}（逗号分隔，精确匹配）时，
+ *       取 {@code X-Forwarded-For} 的末跳作为来源（网关把真实对端追加在末位）；</li>
+ *   <li>对端不在可信集、没有 XFF、或末跳不是 IP 字面量时，忽略 XFF、退回对端地址
+ *       （伪造的头因此到不了分桶键）。</li>
  * </ul>
  *
- * <p>🔴 缺省（`mall.security.trusted-proxies` 未配 / 空串）⇒ 可信集为空 ⇒ **恒取对端地址**，
- * 与批317 行为逐字相同（未迁移部署零行为变化）。
+ * <p>缺省（{@code mall.security.trusted-proxies} 未配置或为空）时可信集为空，
+ * 恒取对端地址，与未引入本类的行为完全一致，已有部署零行为变化。
  *
- * <p>⚠️ 本机 dev 拓扑的特殊性：网关与直连客户端同在回环网段 ⇒ 配 `127.0.0.1` 后二者不可区分
- * （dev 只能这样测；生产网关与客户端在不同主机，天然可分）。负面判据在 dev 用 **127.0.0.2/.3 直连**取证。
+ * <p>本机开发拓扑里网关与直连客户端同在回环网段，配置 {@code 127.0.0.1} 后二者不可区分
+ * （开发环境只能这样测）；生产环境网关与客户端在不同主机，天然可分。
  */
 @Component
 public class AdminRequestOriginParser implements RequestOriginParser {
@@ -53,22 +54,22 @@ public class AdminRequestOriginParser implements RequestOriginParser {
         String peer = request.getRemoteAddr();
         String chain = xffChain(request);
         String origin = resolve(peer, chain);
-        // 安全判定留痕（DEBUG）：登录口低频，这一行是限流分桶的审计轨迹；⛔ 不打凭据类字段。
+        // 安全判定留痕（DEBUG）：登录频率低，这一行是限流分桶的审计轨迹，不打凭据类字段。
         LOGGER.debug("login-origin peer={} xff={} ⇒ {}", peer, chain, origin);
         return origin;
     }
 
     /**
-     * 批334：**不带留痕的同一口径解析**，给登录限流器用 —— 限流器的 ip 维要在同一个请求里再要一次
-     * 这个值，走 {@link #parseOrigin} 会每请求多打一条 DEBUG。⛔ 两者必须**同口径**：限流分桶的 ip 维
-     * 与 Sentinel 来源轴用的是同一个"真实客户端"，分开了就会出现"挡的是 A、日志记的是 B"。
+     * 与 {@link #parseOrigin} 解析结果相同、但不打 DEBUG 留痕，供登录限流器使用：
+     * 限流器的 ip 维度要在同一个请求里再取一次来源，走 {@link #parseOrigin} 会每请求
+     * 多打一条 DEBUG。两者的结果必须一致，否则会出现「挡的是 A、日志记的是 B」。
      */
     public String clientIp(HttpServletRequest request) {
         return resolve(request.getRemoteAddr(), xffChain(request));
     }
 
-    /** 🔴 批325 实测（C2）：网关追加以**多行头**到达 —— servlet `getHeader()` 只回第一行，
-     *    直接用它等于把伪造头当末跳。⇒ 必须枚举**全部** XFF 行再拼链（与代理链的语义一致）。 */
+    /** 网关追加 XFF 时它可能以多行头到达——servlet 的 {@code getHeader()} 只回第一行，
+     *  直接用它会把伪造头当成末跳；必须枚举全部 XFF 行再拼成完整链条。 */
     private static String xffChain(HttpServletRequest request) {
         java.util.Enumeration<String> all = request.getHeaders("X-Forwarded-For");
         StringBuilder chain = new StringBuilder();
@@ -87,7 +88,7 @@ public class AdminRequestOriginParser implements RequestOriginParser {
     /** 包内可见：给单测直接喂 (peer, xff) 对，不必起 HTTP。 */
     String resolve(String peer, String xffHeader) {
         if (peer == null || !trustedProxies.contains(peer)) {
-            return peer;                       // 对端不可信 ⇒ XFF 一概不采信（D27 口径）
+            return peer;                       // 对端不可信，XFF 一概不采信
         }
         if (xffHeader == null || xffHeader.isBlank()) {
             return peer;
@@ -103,9 +104,9 @@ public class AdminRequestOriginParser implements RequestOriginParser {
     }
 
     /**
-     * 落字校验：只收 IP 字面量字符集（IPv4/IPv6 文本形态），且不超长。
-     * ⛔ 不做完整解析——目的是"别把任意字符串做成桶键"（节点基数失控 / 注入形状），
-     * 不是做 IP 校验器；真正的 IP 合法性由网关侧追加的真实对端保证。
+     * IP 字面量校验：只接受 IP 文本形态的字符集（IPv4/IPv6），且不超长。
+     * 不做完整解析——目的是不把任意字符串做成桶键（节点基数失控 / 注入形状），
+     * 而不是做 IP 合法性校验；真正的 IP 合法性由可信网关追加的真实对端保证。
      */
     static boolean looksLikeIpLiteral(String s) {
         if (s == null || s.isEmpty() || s.length() > MAX_ORIGIN_LEN) {

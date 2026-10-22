@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 商品属性Service实现类
+ * 商品属性服务实现：属性的增删改查，并同步维护属性分类上的属性数/参数数计数。
  */
 @Service
 public class PmsProductAttributeServiceImpl implements PmsProductAttributeService {
@@ -70,10 +70,10 @@ public class PmsProductAttributeServiceImpl implements PmsProductAttributeServic
 
     @Override
     public int delete(List<Long> ids) {
-        // 批345（E 段复核）：改前只读 ids.get(0) 一枚定「分类+类型」——批删跨分类/混着属性与参数时，
-        // 别处的计数根本不减（数量格从此对不上），且那枚是属性而批里含参数时参数计数永不回退；
-        // 另外 ids.get(0) 不存在时旧码在 selectByPrimaryKey 上 NPE、type 为 NULL 时 `type==0` 拆箱 NPE。
-        // 现在按**每枚自己的归属**分桶：先按 ids 整批读回各行的 (分类, 类型)，删完再逐分类把两种计数各自回退。
+        // 批删必须按每行自己的归属回退计数：只看第一行时，跨分类/混有属性与参数的批删
+        // 会把别处的计数减错（属性数与参数数从此对不上）；且第一行不存在会在
+        // selectByPrimaryKey 上 NPE、type 为 NULL 时拆箱也 NPE。
+        // 做法：先按 ids 整批读回各行的 (分类, 类型)，删完再逐分类把两种计数各自回退。
         if (ids == null || ids.isEmpty()) {
             return 0;
         }

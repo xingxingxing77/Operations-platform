@@ -10,28 +10,29 @@ import org.springframework.stereotype.Component;
 import java.util.Map;
 
 /**
- * 支付域事件台账的**唯一写口**（MO-D104-7b）。三处入账写点都只经过它：
- * 入账（{@code paySuccess}）、回调到达、回调被拒（{@code AlipayServiceImpl.notify}）。
+ * 交易事件记录表的唯一写入入口。三处入账写点都只经过它：
+ * 支付入账（{@code paySuccess}）、回调到达、回调被拒（{@code AlipayServiceImpl.notify}）。
  *
- * <p>🔴 开关 {@code mall.trade-event.enabled} 默认 false：关闭时第一行短路 ⇒ 主流程逐字回到改前
- * （细化稿 §8 的代码面回滚，判据 T1 的对照组）。
+ * <p>开关 {@code mall.trade-event.enabled} 默认 false：关闭时写入直接短路，
+ * 业务主流程与引入本组件之前完全一致。
  *
- * <p>🔴 这里**刻意没有 try/catch**：台账写与业务写同事务，写失败就让整笔回滚，靠通道重发通知收敛（决策 D5）。
- * 同仓另一族「旁账不阻断主流程」（{@code ProductIndexSyncServiceImpl} 的失败账）是**钱已扣、账没记**的不可逆分裂，
- * 与这里不同族 ⇒ ⛔ 别把那句口径抄进本类。
+ * <p>这里刻意没有 try/catch：事件写与业务写同在一个数据库事务里，写失败就让整笔业务一起回滚，
+ * 由支付通道重发通知最终补齐。项目中另一族"旁路记录失败不阻断主流程"的处理
+ * （{@code ProductIndexSyncServiceImpl} 的失败账）针对的是无法与本库同事务的外部存储，
+ * 与这里的前提不同，不要照搬那种放行策略。
  */
 @Component
 public class TradeEventRecorder {
 
-    /** 入账入口四条 + 一条兜底（细化稿 §1「入账入口四条」；判据 T4 要的就是这五个值彼此不同） */
+    /** 支付入账的四个来源 + 一条兜底；这五个值必须彼此不同，便于事后区分事件从哪条路径进来。 */
     public static final String SOURCE_ALIPAY_NOTIFY = "alipay-notify";
     public static final String SOURCE_PAY_QUERY = "pay-query";
     public static final String SOURCE_DEV_OPS = "dev-ops";
     public static final String SOURCE_OPS_REPAIR = "ops-repair";
-    /** 走旧的无源入口（两参 {@code paySuccess}）：保留它是为了「没传源」与「传错源」在读数上分得开。 */
+    /** 走旧的无源入口（两参 {@code paySuccess}）的事件：保留它是为了让"没传源"与"传错源"在对账时区分得开。 */
     public static final String SOURCE_UNKNOWN = "unknown";
 
-    /** payload 形状版本（决策 D8）；改结构要升这一枚值。 */
+    /** payload 的结构版本号；字段结构变更时必须递增该值。 */
     public static final String SCHEMA_VERSION = "v1";
 
     @Autowired
@@ -44,7 +45,7 @@ public class TradeEventRecorder {
         return enabled;
     }
 
-    /** 入账事件：只有把订单 CAS 成「已支付」的那一次调用会走到这里 ⇒ 重复通知天然只有一行。 */
+    /** 记录支付成功事件：只有把订单 CAS 更新为"已支付"的那一次调用会走到这里，重复通知天然只产生一行。 */
     public void recordPaid(Long orderId, String orderSn, String source, Integer payType, int itemCount) {
         JSONObject payload = new JSONObject();
         payload.put("pay_type", payType);
@@ -62,8 +63,8 @@ public class TradeEventRecorder {
     }
 
     /**
-     * 回调被拒：{@code stage} 只允许 {@code sign}（验签没过）或 {@code verdict}（逐字段核对没过），
-     * 诊断侧 H2 要区分的就是这两格。
+     * 记录被拒的支付回调。{@code stage} 只允许 {@code sign}（验签未通过）或 {@code verdict}（逐字段核对未通过）
+     * 两种取值，便于按阶段分别排查。
      */
     public void recordCallbackRejected(String outTradeNo, String stage, Object detail, Map<String, String> params) {
         JSONObject payload = new JSONObject();
@@ -83,9 +84,9 @@ public class TradeEventRecorder {
     }
 
     /**
-     * 键取「类型 + 订单主键」，主键缺失（回调查无此单）时退回「类型 + out_trade_no」。
-     * ⚠️ 两者都缺 ⇒ 键退化成 {@code <type>:}，同一阶段的乱串会并成一行；这是刻意的封顶（台账不为垃圾通知无限增长），
-     * 细节留在 payload 里，不做第二枚键。
+     * 幂等键取「类型 + 订单主键」；主键缺失（回调里查无此单）时退回「类型 + out_trade_no」。
+     * 两者都缺时键退化为 {@code <type>:}，同一阶段的垃圾通知会合并成一行——这是刻意的封顶，
+     * 避免事件表被无效通知无限撑大；差异细节都留在 payload 里，不引入第二把键。
      */
     private static String idempotencyKey(TradeEventType type, Long orderId, String orderSn) {
         String target = orderId != null ? String.valueOf(orderId) : (orderSn == null ? "" : orderSn);

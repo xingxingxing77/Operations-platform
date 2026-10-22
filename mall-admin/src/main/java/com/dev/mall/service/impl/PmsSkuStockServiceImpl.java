@@ -87,12 +87,12 @@ public class PmsSkuStockServiceImpl implements PmsSkuStockService {
             skuStock.setProductId(pid);
         }
         int written = skuStockDao.updateList(skuStockList);
-        // 🔴 批336 · 上面那份「stock 不得小于已锁定数量」的守卫是**先 SELECT 再判**，两句之间下单把货锁上，
-        //   判的时候还合法、写的时候就已经坏了。所以真正的下限写在 SQL 的 ON DUPLICATE 里
-        //   （PmsSkuStockDao#updateList：stock = IF(VALUES(stock) >= IFNULL(lock_stock,0), ...)，
-        //   失败方向是「保持原值」，账面结构性不可能再出现负可售 —— 与同文件 deleteByIdIfIdle 一条路子）。
-        //   这里回读只干一件事：把「你改的那一行被并发锁货挡住了、没生效」说成一句人话，并让整笔回滚 ——
-        //   价格进库而库存没进去，比整笔失败更难查。
+        // 上面"库存不得小于已锁定数量"的守卫是先 SELECT 再判，两句之间并发下单可能把货锁上：
+        // 判的时候还合法、写的时候就已经坏了。所以真正的下限写在 SQL 的 ON DUPLICATE 里
+        // （PmsSkuStockDao#updateList：stock = IF(VALUES(stock) >= IFNULL(lock_stock,0), ...)，
+        // 失败方向是保持原值，账面结构性不可能再出现负可售——与同文件 deleteByIdIfIdle 一条路子）。
+        // 这里回读只干一件事：把"你改的那一行被并发锁货挡住了、没生效"说成一句人话，并让整笔事务回滚——
+        // 价格进库而库存没进去，比整笔失败更难查。
         for (PmsSkuStock submitted : skuStockList) {
             PmsSkuStock stored = skuStockMapper.selectByPrimaryKey(submitted.getId());
             if (stored == null || !submitted.getStock().equals(stored.getStock())) {
@@ -104,8 +104,8 @@ public class PmsSkuStockServiceImpl implements PmsSkuStockService {
     }
 
     /**
-     * 只读对账。🔴 这里没有、也不该有"顺手把 lock_stock 改对"的写方法 ——
-     * 锁定库存只由下单/支付/取消链路持有（那三处已有守卫），后台拿到改写能力等于把 T-24/T-31 重新请回来。
+     * 只读对账：列出可售数量与锁定数量不一致的行。刻意不提供"顺手把 lock_stock 改对"的写方法——
+     * 锁定库存只由下单/支付/取消链路持有（那三处已有各自的守卫），后台拿到改写能力会绕过这些守卫。
      * limit 有上界：这个接口是给巡检用的，不是给全表导出的。
      */
     @Override
@@ -115,14 +115,14 @@ public class PmsSkuStockServiceImpl implements PmsSkuStockService {
     }
 
     /**
-     * 批22 · 显式删除单条 SKU。守卫分两处，各管各的失效：
+     * 显式删除单条 SKU。守卫分两处，各管各的失效：
      * <ul>
-     *   <li>商品存在性在删之前查（{@code deleteStatus} 的形状与 {@link #update} 一致，别新造一套）；</li>
-     *   <li>「属于该商品」与「账面不许删」写在 DELETE 的 WHERE 里（见 Dao 注释），
-     *       所以判定与删除是同一句话 —— 先 SELECT 再 DELETE 的话，两句之间下单把货锁上，
-     *       删掉的就是在途订单的货，那正是本条判据要挡的资损。</li>
+     *   <li>商品存在性在删之前查（{@code deleteStatus} 的判断与 {@link #update} 保持一致，不另造一套）；</li>
+     *   <li>"属于该商品"与"锁定库存为 0 才许删"写在 DELETE 的 WHERE 里（见 Dao 注释），
+     *       判定与删除是同一条语句——先 SELECT 再 DELETE 的话，两句之间并发下单可能把货锁上，
+     *       删掉的就是在途订单占用的货。</li>
      * </ul>
-     * 删到 0 行才回读一次归类原因：调用方拿到的是「为什么没删」，不是一句「删除失败」。
+     * 删到 0 行才回读一次归类原因：调用方拿到的是"为什么没删"，而不是一句"删除失败"。
      */
     @Override
     public int deleteSku(Long pid, Long skuId) {

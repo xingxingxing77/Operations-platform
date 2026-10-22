@@ -25,30 +25,30 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * AI 检索（M4 A2.1）在 mall-search 这一侧的薄壳：**转发给 mall-ai，失败就地回落 BM25**。
+ * AI 检索在 mall-search 这一侧的薄壳：转发给 mall-ai，任何失败就地回落本机 BM25。
  *
- * <p>三条口径钉在这里，因为它们都是判据⑤-5/⑤-3 直接量的东西：
+ * <p>三条固定契约：
  * <ol>
- *   <li>🔴 <b>永不 5xx</b>：票没带、mall-ai 连不上、mall-ai 自己降级、上游回 4xx/5xx、响应形状不认识
- *       —— 五种都收敛成「本机 BM25 + {@code fallback=true} + {@code X-AI-Fallback: true}」（D72 的同形口径）；
- *   <li><b>票只透传，不验</b>：{@code X-AI-Ticket} 由调用方给（会员从 {@code POST
- *       /mall-portal/member/ai/ticket} 换），本服务既不签发也不解析 —— 鉴权面唯一在 mall-ai（scope 判定）；
- *   <li><b>{@code insight} 不在这里编</b>：本批恒 {@code null}。判据⑤-6 要的是「证据不足就不生成」，
- *       所以宁可留空字段，也不拿 BM25 的首条商品标题冒充 AI 结论。
+ *   <li><b>永不 5xx</b>：票没带、mall-ai 连不上、mall-ai 自己降级、上游回 4xx/5xx、响应形状不认识
+ *       —— 五种情况都收敛成"本机 BM25 + {@code fallback=true} + {@code X-AI-Fallback: true}"；
+ *   <li><b>票只透传，不验</b>：{@code X-AI-Ticket} 由调用方带来（会员从 {@code POST
+ *       /mall-portal/member/ai/ticket} 换取），本服务既不签发也不解析——鉴权只由 mall-ai 做（scope 判定）；
+ *   <li><b>{@code insight} 不在这里编</b>：恒为 {@code null}。"证据不足就不生成"——
+ *       宁可留空字段，也不拿 BM25 的首条商品标题冒充 AI 结论。
  * </ol>
  *
- * <p>⛔ 本类不许引 generation 能力（LLM 改写已按 §6.5 ④ 移出热路径）：这里只发一次 HTTP，
- * 打的是 mall-ai 的 {@code /retrieval/search}，那条链路自身零 generation（有源码级判据咬住）。
+ * <p>本类不引入生成（generation）能力：这里只发一次 HTTP，调 mall-ai 的 {@code /retrieval/search}，
+ * 该链路本身不含任何 LLM 生成步骤。
  */
 @Service
 public class AiSearchService {
 
-    /** 回落标记头。与 mall-ai 侧同名同义（前端 B-F6 的两处同义就是靠它）。 */
+    /** 回落标记头，与 mall-ai 侧同名同义，前端据此统一识别降级结果。 */
     public static final String FALLBACK_HEADER = "X-AI-Fallback";
     /** 上游 traceId 透传头。 */
     public static final String TRACE_HEADER = "X-Trace-Id";
 
-    /** 商品面。其余面（faq/comment）本机没有对应索引 ⇒ 无法回落，见 {@link #localFallback}。 */
+    /** 商品语料面。其余面（faq/comment）本机没有对应索引，无法回落，见 {@link #localFallback}。 */
     public static final String CORPUS_PRODUCT = "product";
 
     private static final Logger LOGGER = LoggerFactory.getLogger(AiSearchService.class);
@@ -56,7 +56,7 @@ public class AiSearchService {
     private final EsProductService esProductService;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    /** 配了 base-url 才有这个客户端；没配 = 「AI 检索能力未开」，恒回落（⛔ 不是起不来）。 */
+    /** 配了 base-url 才会创建该客户端；未配置表示"AI 检索能力未开启"，请求恒回落（不是故障）。 */
     private final RestClient restClient;
 
     public AiSearchService(EsProductService esProductService,
@@ -78,9 +78,9 @@ public class AiSearchService {
     }
 
     /**
-     * 一次 AI 检索。任何失败都不抛 —— 见类注释第 1 条。
+     * 一次 AI 检索。任何失败都不抛出——见类注释第 1 条。
      *
-     * @param ticket 调用方带来的 {@code X-AI-Ticket}，可为空（空 ⇒ 直接回落，且**不发上游请求**）
+     * @param ticket 调用方带来的 {@code X-AI-Ticket}，可为空（为空则直接回落，且不向上游发请求）
      */
     public AiSearchResult search(String query, String corpus, String ticket, int pageNum, int pageSize) {
         String face = (corpus == null || corpus.isBlank()) ? CORPUS_PRODUCT : corpus.trim();
@@ -115,8 +115,8 @@ public class AiSearchService {
             }
             List<AiHit> hits = parseHits(data.path("hits"));
             if (!data.path("hits").isArray()) {
-                // 🔴 200 但形状不认识（没有 fallback 位、也没有 hits 数组）⇒ 当作不可用，**回落**。
-                //    若在这里走「AI 路径 + 0 条」，搜索页会显示空结果 —— 那看着像结论，其实是没接上。
+                // HTTP 200 但响应形状不认识（没有 fallback 位、也没有 hits 数组）：当作不可用，回落。
+                // 若按"AI 路径 + 0 条"返回，搜索页会显示空结果——看着像没有匹配，其实是没接上。
                 LOGGER.warn("trace_id={} AI 检索响应形状不认识（无 fallback 无 hits）⇒ 本机回落 BM25", traceId);
                 return localFallback(query, face, pageNum, pageSize, "upstream-bad-shape", traceId);
             }
@@ -128,10 +128,9 @@ public class AiSearchService {
             LOGGER.warn("trace_id={} AI 检索上游回 HTTP {} ⇒ 本机回落 BM25", traceId, e.getStatusCode().value());
             return localFallback(query, face, pageNum, pageSize, "upstream-http-" + e.getStatusCode().value(), traceId);
         } catch (Exception e) {
-            // 连不上 / 超时 / 响应不是 JSON：记**最外层类名 + 根因类名 + 一行消息**。
-            // 🔴 2026-09-29 现证：原来只记最外层类名（`RestClientException`）⇒ 一线现场分不出
-            //    「连不上」「读超时」「连接被重置」三者，等于把一次真实的降级变成不可诊断。
-            //    消息里可能带 URL/端口，不带凭据，所以照记（截 200 字）。
+            // 连不上 / 超时 / 响应不是 JSON：同时记最外层异常类名、根因类名与一行消息。
+            // 只记最外层类名（RestClientException）分不清"连不上""读超时""连接被重置"，
+            // 等于把一次真实的降级变成不可诊断。消息里可能带 URL/端口但不含凭据，照记（截 200 字）。
             Throwable root = e;
             while (root.getCause() != null && root.getCause() != root) {
                 root = root.getCause();
@@ -158,14 +157,14 @@ public class AiSearchService {
     }
 
     /**
-     * 按命中顺序展开商品。库里查不到的命中**跳过并告警** —— 那是「向量索引比 pms 新」的症状（下架未对齐）。
+     * 按命中顺序展开商品。库里查不到的命中跳过并告警——那是"向量索引比商品表新"的症状（下架未对齐）。
      *
-     * <p>🔴 <b>展开时带上与 {@code /esProduct/search} 同构的 {@code highlightName}</b>（批72-补）：AI 路径原先只用
-     * {@code findById} 取裸文档 ⇒ 同一个搜索页，**匿名走 BM25 有高亮、登录带票走 AI 路径没高亮**，
-     * 取决于走哪条路。高亮由 {@code EsProductService#highlightByIds} 用**同一段** ES 构造给出，
-     * ⛔ 不在 Java 侧拿 query 去 name 里做替换 —— 那会与真实高亮（IK 分词）不一致。
+     * <p>展开时带上与 {@code /esProduct/search} 同构的 {@code highlightName}：若只用 {@code findById}
+     * 取裸文档，同一个搜索页会出现"匿名走 BM25 有高亮、带票走 AI 路径没高亮"的不一致，取决于走哪条路。
+     * 高亮由 {@code EsProductService#highlightByIds} 用同一段 ES 构造给出，
+     * 不在 Java 侧拿 query 对 name 做字符串替换——那会与真实高亮（IK 分词）不一致。
      *
-     * <p>顺序仍以**命中顺序**为准（ES 不保证按入参顺序回）。
+     * <p>顺序仍以命中顺序为准（ES 不保证按入参顺序返回）。
      */
     private List<EsProduct> expandProducts(List<AiHit> hits, String query, String traceId) {
         List<Long> ids = hits.stream().map(AiHit::getId).filter(Objects::nonNull).toList();
@@ -216,18 +215,17 @@ public class AiSearchService {
     /**
      * 落回本机 BM25。
      *
-     * <p>🔴 <b>pageNum 是 1 基，进服务层要减 1</b>（2026-09-29 现证）：{@code EsProductServiceImpl#search}
-     * 把 pageNum 直接喂给 {@code PageRequest.of(pageNum, …)}（0 基），而 {@code RequestParamGuardInterceptor}
-     * 又拒绝显式传 0（"pageNum 必须从 1 开始"）⇒ 在 HTTP 面上 0 基首页**只能靠"不传"表达**。
-     * 这个口按调用方的直觉收 1 基（与前端的页码状态一致），换算收在这一个点。
-     * ⚠️ 与 {@code GET /esProduct/search} 的裸语义**不同**，两者都记在 docs/api/search.md §8。
+     * <p><b>pageNum 按 1 基接收，进服务层减 1</b>：{@code EsProductServiceImpl#search} 把 pageNum
+     * 直接喂给 {@code PageRequest.of(pageNum, …)}（0 基），而 {@code RequestParamGuardInterceptor}
+     * 又拒绝显式传 0（"pageNum 必须从 1 开始"），所以在 HTTP 面上 0 基首页只能靠"不传"表达。
+     * 本方法按调用方直觉收 1 基（与前端页码状态一致），换算收在这一个点；
+     * 注意与 {@code GET /esProduct/search} 的页码语义不同。
      *
-     * <p>🔴 <b>这里必须调 8 参重载（{@code sort=0}、无 filter），不能调 3 参那个</b>（2026-09-29 实测后定稿）：
+     * <p><b>必须调 8 参重载（{@code sort=0}、无 filter），不能调 3 参那个</b>：
      * 3 参重载走派生查询 {@code findByNameOrSubTitleOrKeywords}（朴素 bool/should），而 C 端搜索页走的
-     * {@code GET /esProduct/search} 是 8 参重载的 **function_score（name×10 / subTitle×5 / keywords×2、minScore 2.0）**
-     * ⇒ 两条路算分不同、排序就不同。实测（`:8081`，同 keyword 同页各连打 5 次）：8 参 → `[28,33,40]`（5/5 稳定）、
-     * 3 参 → `[33,27,28]`（5/5 稳定）—— 各自确定，但**互不相等**。降级的意义是「退回用户本来会看到的那份结果」，
-     * 所以回落必须与正常搜索**同一条查询构造器**。
+     * {@code GET /esProduct/search} 是 8 参重载的 <b>function_score（name×10 / subTitle×5 / keywords×2、minScore 2.0）</b>。
+     * 两条查询算分方式不同，同一关键词的排序结果也不同（各自稳定，但互不相等）。
+     * 降级的意义是"退回用户本来会看到的那份结果"，所以回落必须与正常搜索共用同一条查询构造。
      */
     private AiSearchResult localFallback(String query, String face, int pageNum, int pageSize,
                                          String reason, String traceId) {
@@ -239,8 +237,8 @@ public class AiSearchService {
         result.setPageNum(pageNum);
         result.setPageSize(pageSize);
         if (!CORPUS_PRODUCT.equals(face)) {
-            // 本机只有 pms 这一份索引 ⇒ 非商品面没有可回落的东西。空 list 是**诚实结果**：
-            // 拿商品去顶 faq 的问题，等于给调用方一个看着像答案的错东西（判据⑤-6 的同一条纪律）
+            // 本机只有 pms 这一份索引，非商品面没有可回落的内容。返回空列表是诚实结果：
+            // 拿商品去顶 faq 的问题，等于给调用方一个看着像答案的错误结果
             result.setReason(reason + ";no-local-fallback-for-corpus");
             result.setList(List.of());
             result.setTotal(0);

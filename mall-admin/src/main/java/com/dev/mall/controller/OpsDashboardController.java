@@ -40,21 +40,17 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
- * MallOps 运维总览口（04 §A1，工单 ②-1）：一次回六段 —— kpis / trend / type_distribution /
- * service_health / repair_outcomes / recent。<b>只读</b>，⛔ 本类无任何 INSERT/UPDATE。
+ * MallOps 运维总览接口：一次返回六段数据 —— kpis / trend / type_distribution / service_health /
+ * repair_outcomes / recent。只读，没有任何写库语句；ops_* 表没有 MyBatis 映射，因此直接使用 JDBC，
+ * 参数一律走占位符，WHERE 片段与 DATE_FORMAT 模板都是静态常量，不拼接用户输入。
  *
- * <p>ops_* 表无 MBG 映射 ⇒ 照其余四个 ops 控制器的形制走裸 JDBC（值一律走占位符；WHERE 片段与
- * {@code DATE_FORMAT} 模板是静态常量，⛔ 不拼用户输入）。
+ * <p>窗口锚点取数据库的 NOW()，不使用宿主时钟：数据库时区与 JVM 时区相差数小时时（容器通常跑在 UTC），
+ * 用 LocalDateTime.now() 当锚点会让“窗口内”的判断静默错位。桶骨架由该锚点算出，行归属也在 SQL 侧截断，
+ * 两者边界一致，命中窗口的每一行必然落进已铺出的某个桶。
  *
- * <p>🔴 时钟口径（本口最容易假绿的一处）：窗口锚点取<b>数据库 NOW()</b>，⛔ 不用宿主时钟 ——
- * DB 时区与 JVM 相差数小时时（容器档就是 UTC），拿 {@code LocalDateTime.now()} 当锚点会让
- * 「窗口内」这条口径静默错位。桶骨架由该锚点算出，行归属用 SQL 侧截断，两者边界一致
- * ⇒ 命中窗口的每一行必然落进已铺出的某个桶。
- *
- * <p>🔴 不编数：{@code service_health} 拿不到读数 ⇒ {@code status=UNKNOWN} 且
- * {@code latency_ms}/{@code availability} 为 null（可用性现库无台账 ⇒ 恒 null）；
- * 成功率分母为 0 ⇒ null；聚合查询本身失败 ⇒ 整个口回 {@code DASHBOARD_AGGREGATION_FAILED}，
- * ⛔ 回一个全 0 空壳（工单 ②「⛔ 把读不到念成 0」）。
+ * <p>读不到就报读不到：service_health 拿不到读数时 status=UNKNOWN、latency_ms 与 availability 为 null
+ * （可用性没有数据来源，恒为 null）；成功率分母为 0 时为 null；聚合查询失败时整个接口返回
+ * DASHBOARD_AGGREGATION_FAILED，不返回全 0 的空结果。
  */
 @Controller
 @Hidden
@@ -69,9 +65,9 @@ public class OpsDashboardController {
     private static final DateTimeFormatter ISO_SEC = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
     private static final DateTimeFormatter SQL_SEC = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
-    /** range ⇒ 窗口小时数（04 §A1 v1.3：只有这两档） */
+    /** range 参数对应的窗口小时数，只支持 24h 与 7d 两档。 */
     private static final Map<String, Integer> RANGE_HOURS = Map.of("24h", 24, "7d", 24 * 7);
-    /** distWindow ⇒ (窗口跨度分钟, 桶宽分钟)。⑦ 拍板把三档都定成 12 桶：60/5、360/30、720/60。 */
+    /** distWindow 参数 ⇒（窗口跨度分钟, 桶宽分钟）。三档都切 12 个桶：60/5、360/30、720/60。 */
     private static final Map<String, DistWindow> DIST_WINDOWS = Map.of(
             "1h", new DistWindow(60, 5),
             "6h", new DistWindow(360, 30),
@@ -80,7 +76,7 @@ public class OpsDashboardController {
     private static final String HOUR_FORMAT = "%Y-%m-%d %H:00:00";
     private static final String DAY_FORMAT = "%Y-%m-%d 00:00:00";
     private static final String MINUTE_FORMAT = "%Y-%m-%d %H:%i:00";
-    /** 活动态集合（03 §4.2 v1.12：ESCALATED(5) 计入活动集；终态 4/6/7 不占坑） */
+    /** 活动态事件的状态集合：1、2、3 与升级态 5；终态 4、6、7 不计入。 */
     private static final String ACTIVE_INCIDENT_STATUSES = "1,2,3,5";
     private static final int RECENT_LIMIT = 10;
     private static final int HEALTH_TIMEOUT_MS = 2000;
@@ -113,11 +109,11 @@ public class OpsDashboardController {
     @Autowired
     private DataSource dataSource;
 
-    /** 发现面可缺（IT 档关掉 Nacos；⛔ 本口不硬依赖它）：缺了就只能按配置的靶报 UNKNOWN */
+    /** 服务发现客户端，可以缺失（测试环境会关掉 Nacos）；缺失时目标服务只能报 UNKNOWN。 */
     @Autowired(required = false)
     private DiscoveryClient discoveryClient;
 
-    /** 发现面之外的补充靶（逗号分隔服务名，默认空）；⛔ 不在代码里点名端口 */
+    /** 服务发现之外的补充探活目标，逗号分隔的服务名，默认为空；端口来自服务实例信息，不在代码里写死。 */
     @Value("${mall.ops.dashboard.services:}")
     private String extraHealthTargets;
 
@@ -125,10 +121,11 @@ public class OpsDashboardController {
             .connectTimeout(Duration.ofMillis(HEALTH_TIMEOUT_MS))
             .build();
 
+    /** 最近一次服务健康结果及其构建时间，用于 30 秒缓存。 */
     private volatile List<Map<String, Object>> healthCache;
     private volatile long healthCacheAt;
 
-    /** 04 §A1 六段总览。入参非法 ⇒ 结构化拒绝 + 稳定机器码（工单 ⑨ 那一族）。 */
+    /** 六段总览。参数非法时返回带固定错误码的结构化错误。 */
     @Operation(summary = "运维总览（KPI/趋势/类型分布/服务健康/修复结果/最近事件）")
     @RequestMapping(value = "", method = RequestMethod.GET)
     @ResponseBody
@@ -168,7 +165,7 @@ public class OpsDashboardController {
 
     // ---------------- 六段 ----------------
 
-    /** 段 1：活动态事件数（当下水面，无窗口）/ 当日新建 / 窗口内成功率 / 窗口内平均处理时长 */
+    /** 段 1：活动态事件数（当前值，不受窗口限制）、当日新建数、窗口内修复成功率、窗口内平均处理时长。 */
     private Map<String, Object> kpis(Connection conn, LocalDateTime now, LocalDateTime windowStart,
                                      Double successRate) throws Exception {
         LocalDateTime dayStart = now.toLocalDate().atStartOfDay();
@@ -195,7 +192,7 @@ public class OpsDashboardController {
         return kpis;
     }
 
-    /** 段 2：trend —— 桶粒度随 range（24h⇒小时、7d⇒天），字段名 bucket（v1.3 由 date 改） */
+    /** 段 2：事件趋势。桶粒度随 range 变化（24h 按小时、7d 按天），字段名为 bucket。 */
     private List<Map<String, Object>> trend(Connection conn, LocalDateTime now, int rangeHours) throws Exception {
         boolean hourly = rangeHours <= 24;
         ChronoUnit unit = hourly ? ChronoUnit.HOURS : ChronoUnit.DAYS;
@@ -235,8 +232,8 @@ public class OpsDashboardController {
     }
 
     /**
-     * 段 3：type_distribution —— <b>只</b>受 distWindow 影响。窗口内出现过的每个类型都铺满整段桶，
-     * ⛔ 空桶省略（分布图少一格就把「没有」画成「不知道」），⛔ 不插值。
+     * 段 3：事件类型分布，只受 distWindow 影响。窗口内出现过的每个类型都会铺满整段桶，
+     * 空桶照常输出（少画一格会把“没有”显示成“不知道”），不做插值。
      */
     private List<Map<String, Object>> typeDistribution(Connection conn, LocalDateTime now, DistWindow dist)
             throws Exception {
@@ -267,9 +264,9 @@ public class OpsDashboardController {
     }
 
     /**
-     * 段 4：service_health —— 聚合各服务 {@code /actuator/health}（04 §A1 v1.3；06 §5.1 的「待定聚合口」收敛于此）。
-     * 靶清单 = 发现面上的服务名（⛔ 本仓不点名端口）+ {@code mall.ops.dashboard.services} 补充；
-     * 探活超时 2s、整段缓存 30s。
+     * 段 4：服务健康。聚合各服务的 {@code /actuator/health}。
+     * 目标清单 = 服务发现中的服务名 + {@code mall.ops.dashboard.services} 里的补充项；
+     * 单次探活超时 2 秒，整段结果缓存 30 秒。
      */
     private List<Map<String, Object>> serviceHealth() {
         List<Map<String, Object>> cached = healthCache;
@@ -294,7 +291,7 @@ public class OpsDashboardController {
             try {
                 targets.addAll(discoveryClient.getServices());
             } catch (Exception ignore) {
-                // 发现面本身不可用：下面每枚靶都会读成 UNKNOWN，⛔ 在这里编一份「全健康」清单
+                // 服务发现本身不可用：下面每个目标都会读成 UNKNOWN，不在这里编一份“全健康”清单
             }
         }
         for (String extra : extraHealthTargets.split(",")) {
@@ -309,12 +306,13 @@ public class OpsDashboardController {
         return health;
     }
 
+    /** 探测单个服务的健康状态；任何拿不到读数的情况都返回 UNKNOWN。 */
     private Map<String, Object> probe(String service) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("service", service);
         row.put("status", "UNKNOWN");
         row.put("latency_ms", null);
-        row.put("availability", null); // 现库没有可用性台账 ⇒ 恒 null，⛔ 编一个 0.999
+        row.put("availability", null); // 没有可用性数据来源，恒为 null，不编一个看似合理的数值
 
         ServiceInstance instance = firstInstance(service);
         if (instance == null) {
@@ -329,7 +327,7 @@ public class OpsDashboardController {
             HttpResponse<String> response = healthClient.send(request, HttpResponse.BodyHandlers.ofString());
             long elapsedMs = (System.nanoTime() - beganAt) / 1_000_000L;
             if (response.statusCode() != 200) {
-                return row; // 拿不到可解析的读数 ⇒ 维持 UNKNOWN，⛔ 按状态码反推 DOWN
+                return row; // 拿不到可解析的读数就维持 UNKNOWN，不按状态码反推 DOWN
             }
             String status = JSON.readTree(response.body()).path("status").asText("");
             String mapped = switch (status) {
@@ -340,14 +338,15 @@ public class OpsDashboardController {
             };
             row.put("status", mapped);
             if (!"UNKNOWN".equals(mapped)) {
-                row.put("latency_ms", elapsedMs); // 这一次量到的真实往返；⛔ 没量到就不填
+                row.put("latency_ms", elapsedMs); // 填这一次真实量到的往返耗时，没量到就不填
             }
             return row;
         } catch (Exception e) {
-            return row; // 超时/连不上 ⇒ UNKNOWN（04 §A1「单服务拿不到读数 ⇒ UNKNOWN」）
+            return row; // 超时或连不上 ⇒ 维持 UNKNOWN
         }
     }
 
+    /** 取服务的第一个可用实例；没有服务发现或取不到时返回 null。 */
     private ServiceInstance firstInstance(String service) {
         if (discoveryClient == null) {
             return null;
@@ -360,7 +359,7 @@ public class OpsDashboardController {
         }
     }
 
-    /** 段 5：repair_outcomes —— 结果码分列（v1.6；🔴 2026-10-21 改口径：验证通过即成功） */
+    /** 段 5：修复结果计数，按结果码分列。 */
     private Map<String, Object> repairOutcomes(long[] repair) {
         Map<String, Object> outcomes = new LinkedHashMap<>();
         outcomes.put("verified", repair[0]);
@@ -373,18 +372,17 @@ public class OpsDashboardController {
     }
 
     /**
-     * 修复结果的六道计数，全部只在窗口内取（{@code finished_at} = 进终态那一刻）。
-     * 终结量 = status ∈ {4 VERIFIED, 5 FAILED, 6 ESCALATED}；1/2/3（EXECUTING/VERIFYING/RECOVERING）
-     * 与 202 受理态 ⛔ 计入分子或分母。
+     * 统计窗口内修复执行的六项计数，全部按 finished_at（进入终态的时刻）落在窗口内取。
+     * 终结量 = status 属于 {4 VERIFIED, 5 FAILED, 6 ESCALATED}；1/2/3（执行中、校验中、恢复中）
+     * 与 202 受理态都不计入分子或分母。
      */
     private long[] repairAggregates(Connection conn, LocalDateTime windowStart, LocalDateTime now)
             throws Exception {
         long[] values = new long[6];
         try (PreparedStatement ps = conn.prepareStatement("SELECT"
-                // 🔴 2026-10-21 用户改口径（推翻 R3 的同名决定）：**修好就算成功** —— 成功分子 = `status=4 VERIFIED`
-                //    （含 `outcome_code='ALREADY_PAID_OTHER'` 那一支：他方先把它修好了，业务目标同样达成）。
-                //    `already_paid_other` 仍单列，但它是 verified 的**子集**（两列重叠，⛔ 再把四列相加）。
-                //    未生效/不可确认仍不进分子（它们连 VERIFIED 都没到）。
+                // 成功分子 = status=4 VERIFIED，包含 outcome_code='ALREADY_PAID_OTHER' 的情况：
+                // 他方先把问题修好了，业务目标同样达成。already_paid_other 仍单列，但它是 verified 的子集
+                // （两列重叠，不要把各列相加）。未生效与不可确认连 VERIFIED 都没到，不计入分子。
                 + " COALESCE(SUM(status = 4), 0),"
                 + " COALESCE(SUM(status = 5), 0),"
                 + " COALESCE(SUM(outcome_code = 'ALREADY_PAID_OTHER'), 0),"
@@ -404,7 +402,7 @@ public class OpsDashboardController {
         return values;
     }
 
-    /** 段 6：recent —— 最新十条事件（detected_at 倒序，同刻按 id 倒序保证稳定） */
+    /** 段 6：最近十条事件，按 detected_at 倒序，同一时刻按 id 倒序保证顺序稳定。 */
     private List<Map<String, Object>> recent(Connection conn) throws Exception {
         String sql = "SELECT incident_no, title, severity, status, detected_at FROM ops_incident"
                 + " ORDER BY detected_at DESC, id DESC LIMIT " + RECENT_LIMIT;
@@ -423,11 +421,12 @@ public class OpsDashboardController {
         return recent;
     }
 
-    // ---------------- 工装 ----------------
+    // ---------------- 工具方法 ----------------
 
+    /** 类型分布的时间窗口：总跨度与桶宽，单位都是分钟。 */
     private record DistWindow(int spanMinutes, int stepMinutes) {
 
-        /** 桶截断表达式：只可能是这三种静态串，⛔ 用户输入进不了 SQL */
+        /** 桶截断表达式：只可能是这几种静态字符串，用户输入进不了 SQL。 */
         String expression() {
             if (stepMinutes % 60 == 0) {
                 return "DATE_FORMAT(detected_at, '" + HOUR_FORMAT + "')";
@@ -437,7 +436,7 @@ public class OpsDashboardController {
         }
     }
 
-    /** Java 侧算桶起点，必须和 {@link DistWindow#expression()} 的截断口径逐字一致 */
+    /** Java 侧计算桶起点，必须与 {@link DistWindow#expression()} 的截断方式逐字一致。 */
     private static LocalDateTime truncate(LocalDateTime at, DistWindow dist) {
         LocalDateTime base = at.truncatedTo(ChronoUnit.MINUTES);
         if (dist.stepMinutes() % 60 == 0) {
@@ -450,7 +449,7 @@ public class OpsDashboardController {
         void handle(ResultSet rs) throws Exception;
     }
 
-    /** 分组读数：{@code format} 非空时它是第一个占位符；边界一律走占位符 */
+    /** 执行分组查询：{@code format} 非空时它是第一个占位符；时间边界一律走占位符。 */
     private static void readGrouped(Connection conn, String sql, String format, LocalDateTime from,
                                     LocalDateTime to, RowHandler handler) throws Exception {
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
@@ -468,6 +467,7 @@ public class OpsDashboardController {
         }
     }
 
+    /** 取数据库当前时间，作为所有统计窗口的锚点，避免受 JVM 时区影响。 */
     private static LocalDateTime dbNow(Connection conn) throws Exception {
         try (PreparedStatement ps = conn.prepareStatement("SELECT NOW()"); ResultSet rs = ps.executeQuery()) {
             rs.next();
@@ -475,7 +475,7 @@ public class OpsDashboardController {
         }
     }
 
-    /** DB 侧 "yyyy-MM-dd HH:mm:ss" 串 ⇒ ISO8601（§A1 例子里桶就是这个形状） */
+    /** 数据库返回的 "yyyy-MM-dd HH:mm:ss" 字符串转成 ISO8601，桶字段用这个形状。 */
     private static String iso(String dbText) {
         return dbText == null || dbText.isBlank() ? null : dbText.replace(' ', 'T');
     }

@@ -17,19 +17,20 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 
 /**
- * 退款执行侧的内部接口（只给 mall-admin 经 Feign 调用，不对外）。
+ * 退款执行的内部接口，只给 mall-admin 通过 Feign 调用，不对外暴露。
  *
- * <p>为什么必须有凭据：Feign 走 Nacos 服务发现<strong>直连提供者、不经过网关</strong>，
- * 所以网关的登录态与白名单在这里全部不适用；而 admin 实测绑定 {@code 0.0.0.0:8080} 且可被本机 IP 直连
- * （{@code T-13} 的取证），没有凭据的内部接口等于把资损动作挂在一个不鉴权的端口上。
+ * <p>必须有凭据的原因：Feign 走 Nacos 服务发现<strong>直连提供者、不经过网关</strong>，
+ * 网关的登录态与白名单在这里全部不适用；而服务端口实际可被本机 IP 直连
+ * （mall-admin 实测绑定 {@code 0.0.0.0:8080}），没有凭据的内部接口等于把退款这类资金动作
+ * 挂在一个不鉴权的端口上。
  *
- * <p>凭据校验落在 {@link InternalAuthInterceptor}：路径前缀 {@code /internal/**} 由
- * {@code InternalAuthConfig} 统一注册，新增内部接口不需要再来登记一次。
+ * <p>凭据校验由 {@link InternalAuthInterceptor} 承担：路径前缀 {@code /internal/**} 由
+ * {@code InternalAuthConfig} 统一注册，新增内部接口无需单独登记。
  *
- * <p>⚠️ 与已删除的 C 端入口的区别：这里<strong>不做会员归属校验</strong>（D41/D42）。
+ * <p>与已删除的 C 端退款入口不同，这里<strong>不做会员归属校验</strong>：
  * 操作人是后台管理员，与申请单上的会员用户名不属于同一身份模型；
- * 出钱动作的把关改由「内部凭据 + 后台登录态 + 后台权限」承担，
- * {@code operator} 只作为审计字段落日志。
+ * 资金动作的把关由内部凭据 + 后台登录态 + 后台权限共同承担，
+ * {@code operator} 只作为审计字段记入日志。
  */
 @Controller
 @Hidden

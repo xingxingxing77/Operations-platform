@@ -20,20 +20,20 @@ public interface PmsSkuStockService {
     int update(Long pid, List<PmsSkuStock> skuStockList);
 
     /**
-     * 只读对账：列出账面已坏的 SKU 行（{@code lock_stock<0} 或可售量 {@code stock-lock_stock<0}）。
-     * 🔴 本服务刻意<b>没有</b>配套的"改锁定库存"写接口 —— 锁定量只由下单/支付/取消链路持有（批15 拍板 #5）。
+     * 只读对账：列出库存账面异常的 SKU 行（{@code lock_stock<0}，或可售量 {@code stock-lock_stock<0}）。
+     * 本服务刻意<b>没有</b>配套的「修改锁定库存」写接口：锁定库存只由下单/支付/取消链路变更。
      */
     List<StockAnomalyRow> anomalies(int limit);
 
     /**
-     * 显式删除商品下的单条 SKU（批22）。
+     * 显式删除商品下的单条 SKU。
      *
-     * <p>为什么要有这条：批15 把 {@code /product/update/{id}} 收窄成「payload 里没带的那一类不碰」之后，
-     * 后台「提交里少一行 SKU」不再等于删除，于是**删一条规格**这件事失去了入口 —— 本方法就是那个被补上的
-     * 「明确说删」通道，与批15 的「少提交不删」是两条并存的路，不互相覆盖。
+     * <p>存在原因：{@code /product/update/{id}} 的更新语义是「提交内容里没带的那类 SKU 不动」，
+     * 因此后台提交时少一行 SKU 不再等于删除；删除单条规格需要这样一个明确的入口。
+     * 它与「少提交不删」是两条并存的路径，互不覆盖。
      *
-     * <p>只删点名的那一行：不改 {@code pms_product} 的任何账面、不级联兄弟行、也不给 {@code lock_stock}
-     * 留改写口子（拍板 #5 照旧）。
+     * <p>只删除点名的那一行：不修改 {@code pms_product} 的任何数据、不级联兄弟 SKU 行，
+     * 也不提供修改 {@code lock_stock} 的途径。
      */
     int deleteSku(Long pid, Long skuId);
 }

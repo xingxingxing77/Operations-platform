@@ -11,22 +11,22 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * G-1（MO-M12a）收口写口的实现：**一次条件写 + 三分支分流**，零副作用外溢。
+ * 运营侧关单服务的实现：一次条件更新（CAS）加按结果的分支分流，除订单状态外没有其他副作用。
  *
  * <pre>
  * expect_status ∉ {1,2} ⇒ 409 PRECONDITION_FAILED（EXPECT_STATUS_OUT_OF_SCOPE）
- * CAS 1 行           ⇒ 200 CLOSED
- * CAS 0 行 + 已是 4  ⇒ 200 IDEMPOTENT_SKIP（changed=false）
- * CAS 0 行 + 查无单  ⇒ 404 ORDER_NOT_FOUND
- * CAS 0 行 + 其它态  ⇒ 409 CONCURRENT_STATE_CHANGE（ORDER_NOT_EXPECTED_STATUS）
+ * CAS 命中 1 行        ⇒ 200 CLOSED
+ * CAS 0 行 + 已是 4    ⇒ 200 IDEMPOTENT_SKIP（changed=false）
+ * CAS 0 行 + 查无单    ⇒ 404 ORDER_NOT_FOUND
+ * CAS 0 行 + 其它状态  ⇒ 409 CONCURRENT_STATE_CHANGE（ORDER_NOT_EXPECTED_STATUS）
  * </pre>
  *
- * <p>🔴 「已完成（3）」⛔ 不在可收口范围：已完成的单要取消得走售后，不在 S5 语义内 ⇒ 由 expect_status 白名单挡住。
+ * <p>已完成（3）不在可关单范围：已完成的订单要取消必须走售后流程，由 expect_status 白名单挡住。
  */
 @Service
 public class OpsOrderCloseServiceImpl implements OpsOrderCloseService {
 
-    /** 可收口的来源态：1 待发货 / 2 已发货（已支付但未完成）。 */
+    /** 可关单的来源状态：1 待发货 / 2 已发货（已支付但未完成）。 */
     private static final List<Integer> CLOSABLE_FROM = List.of(1, 2);
 
     private static final int STATUS_CLOSED = 4;
@@ -44,7 +44,7 @@ public class OpsOrderCloseServiceImpl implements OpsOrderCloseService {
                     List.of("ORDER_ID_MISSING"));
         }
         if (expectStatus == null || !CLOSABLE_FROM.contains(expectStatus)) {
-            // 目标态白名单：只允许从「待发货/已发货」收口。已完成(3)/待付款(0)/已关闭(4) 一律拒。
+            // 只允许从「待发货/已发货」关闭：已完成(3)/待付款(0)/已关闭(4) 一律拒，已完成的取消要走售后。
             throw new Rejected(409, "PRECONDITION_FAILED", "expect_status 只接受 1（待发货）或 2（已发货）",
                     List.of("EXPECT_STATUS_OUT_OF_SCOPE"));
         }
@@ -64,7 +64,7 @@ public class OpsOrderCloseServiceImpl implements OpsOrderCloseService {
                 List.of("ORDER_NOT_EXPECTED_STATUS"));
     }
 
-    /** 受控拒绝（与 `OpsReconcileServiceImpl.Rejected` 同形：带 HTTP 码 + 契约 code + 失败清单）。 */
+    /** 受控拒绝：携带 HTTP 状态码、契约错误码 code 与失败原因清单（与 OpsReconcileServiceImpl.Rejected 同构）。 */
     public static class Rejected extends RuntimeException {
         public final int httpStatus;
         public final String code;

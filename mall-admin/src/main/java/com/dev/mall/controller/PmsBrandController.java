@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
 /**
- * 品牌功能Controller
+ * 商品品牌管理接口：品牌的增删改查、按名称分页、按 ids 批量计数、显示/制造商状态批量更新。
  */
 @Controller
 @Tag(name = "PmsBrandController", description = "商品品牌管理")
@@ -91,10 +91,10 @@ public class PmsBrandController {
     }
 
     /**
-     * 批172 · 品牌列表那两个数字：{@code GET /brand/counts?ids=1,2,3}。
+     * 按品牌 id 批量查询商品数与评价数：{@code GET /brand/counts?ids=1,2,3}。
      *
-     * <p>🔴 守卫那句原话要递到调用方（批159 同一口径）：⛔ 不许在这里把它翻译成"参数错误"——
-     * 运营看到的应当是「单次最多查询 200 个品牌的计数，本次 N 个」这种能照着办事的一句话。
+     * <p>参数校验失败时把服务层给出的原始提示原样返回（例如
+     * 「单次最多查询 200 个品牌的计数，本次 N 个」），不在控制器里改写成笼统的"参数错误"。
      */
     @Operation(summary = "品牌商品数/评价数（按 ids 批量，单次上限 200）")
     @RequestMapping(value = "/counts", method = RequestMethod.GET)

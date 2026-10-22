@@ -16,11 +16,13 @@ public interface PmsProductDao {
     PmsProductResult getUpdateInfo(@Param("id") Long id);
 
     /**
-     * MO-D104-2b · 点名商品里，哪些头上还挂着**已付款未完成**的订单
-     * （{@code oms_order.status} 1 待发货 / 2 待收货，且订单自身未软删）。
+     * 查询指定商品中，哪些还挂着已付款未完成的订单
+     * （{@code oms_order.status} 为 1 待发货 / 2 待收货，且订单自身未软删）。
      *
-     * <p>用途只有两个：给调用方「为什么删不掉」而不是一句「操作失败」，以及在写之前把**整批**拒掉
-     * （拒一半留一半是更坏的形态）。它不参与正确性判定本身 —— 判定在 {@code updateDeleteStatus} 的 CAS 谓词里。
+     * <p>用途只有两个：给调用方返回"为什么删不掉"的具体原因，而不是一句"操作失败"；
+     * 以及在执行删除前把整批拒绝（拒一半留一半是更坏的形态）。
+     * 本查询不参与正确性判定本身，真正的防删守卫是 {@code updateDeleteStatus} 的 CAS 谓词
+     * （条件更新：仅当商品仍满足未删除前提时才生效）。
      */
     List<Long> listIdsWithPaidUnfinishedOrder(@Param("ids") List<Long> ids);
 }

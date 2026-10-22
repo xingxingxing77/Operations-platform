@@ -38,21 +38,21 @@ public class PmsCommentServiceImpl implements PmsCommentService {
     public CommonPage<PmsCommentWithAi> list(Long productId, Integer showStatus, Long brandId,
                                             Integer pageSize, Integer pageNum) {
         PageHelper.startPage(pageNum, pageSize);
-        // 🔴 过滤与排序与原来那条 MBG 查询（selectByExampleWithBLOBs + create_time desc）逐字一致，
-        //    只是换成手写 DAO 以便多带 A5 的六列（MBG 的 PmsComment 没有 T-54 那六列）。
-        //    ⛔ 本批只多带列：不加过滤、不改排序、不动分页口径。
+        // 过滤与排序与原 MBG 查询（selectByExampleWithBLOBs + create_time desc）保持一致，
+        // 只是换成手写 DAO，以便在结果中多带六列 AI 分析字段（MBG 生成的 PmsComment 模型没有这几列）。
         List<PmsCommentWithAi> list = commentAiListDao.selectListWithAi(productId, showStatus, brandId);
         return CommonPage.restPage(list);
     }
 
     @Override
     public int updateShowStatus(Long id, Integer showStatus) {
-        // 🔴 04 §H-4（MO-M2c）：改走带守卫的 DAO —— MBG 那条 updateByPrimaryKeySelective 在
-        //    Connector/J 的 found-rows 语义下对「重复置同一状态」回 1（不是 0），契约的
-        //    「count==0 ⇒ 409」第二发会永远不成立。守卫在 WHERE 里（见 PmsCommentStatusDao 注释）。
+        // 改用带守卫的 DAO：MBG 生成的 updateByPrimaryKeySelective 在 Connector/J 的 found-rows 语义下，
+        // 对"重复设置为同一状态"也返回 1 而不是 0，上层"count==0 时返回 409（状态未变化）"的契约就永远判不出来。
+        // 守卫写在 WHERE 条件里，见 PmsCommentStatusDao 的注释。
         return commentStatusDao.updateShowStatusIfChanged(id, showStatus);
     }
 
+    /** 查询某商品评价的 AI 分析维度统计（各维度的正/负面数与样本数）；productId 为空时返回空列表。 */
     @Override
     public List<Map<String, Object>> aiAspects(Long productId) {
         if (productId == null) {

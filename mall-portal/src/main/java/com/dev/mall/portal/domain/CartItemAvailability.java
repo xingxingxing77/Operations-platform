@@ -1,17 +1,18 @@
 package com.dev.mall.portal.domain;
 
 /**
- * P-22-b：购物车这一行到底能不能买。
+ * 购物车一行商品当前能否购买。
  *
- * <p>{@code promotionMessage} 说的是「促销怎么算的」（无优惠/单品促销/满减…），算不出来的行才顺带写了句人话，
- * 所以它**不能**当分区的依据 —— 前端要看这个枚举。判定优先级（先判的赢）：
- * 商品在不在 {@code > } 删了没 {@code > } 下架没 {@code > } 规格还在不在 {@code > } 库存够不够。
+ * <p>{@code promotionMessage} 描述的是促销如何计算（无优惠/单品促销/满减…），只有算不出的行才附带一句
+ * 人话说明，所以它<b>不能</b>当作可买性的判别依据——前端依据的是本枚举。判定优先级（先判的赢）：
+ * 商品存在 > 未删除 > 未下架 > 规格还在 > 库存充足。
  *
- * <p>🔴 两条例子外的规矩：
- * ① 状态来自 {@code PortalProductDao.xml#getPromotionProductList} 新带出来的 {@code publish_status}/{@code delete_status} 两列，
- *    <b>读不到（null）就不下结论</b>，宁可回 {@link #AVAILABLE} 也不许凭 null 判成失效（批31 那条「realStock 是 null 不是 0，不许渲染成无货」同一个道理）；
- * ② 规格这一档沿用批31 的裁决：只有按 SKU 定价算优惠的促销类型（1/3/4）才有资格被判 {@link #SKU_GONE}，
- *    无优惠（0）的 SPU 级行本来就容得下没规格，别给它扣帽子。
+ * <p>两条对所有判定生效的规矩：
+ * ① 状态来自 {@code PortalProductDao.xml#getPromotionProductList} 带出的 {@code publish_status}/{@code delete_status}
+ *    两列，<b>读不到（null）就不下结论</b>：宁可返回 {@link #AVAILABLE}，也不凭 null 判成失效
+ *    （同理，真实库存为 null 表示没查到，不能当成 0 渲染成无货）；
+ * ② 只有按 SKU 定价计算优惠的促销类型（1/3/4）才可能被判成 {@link #SKU_GONE}；无优惠（0）的行是
+ *    SPU 级的，本来就允许没有对应规格，不能因缺规格判失效。
  */
 public enum CartItemAvailability {
     /** 正常可买 */
@@ -26,9 +27,8 @@ public enum CartItemAvailability {
     STOCK_SHORT("库存不足");
 
     /**
-     * 只给<b>服务端错误文案</b>用（P-31 的下单闸门要点名"哪一行为什么不能买"）。
-     * 🔴 接口响应里回的是枚举名，前端自己出话（前端仓 `mall-agent-web` 的 `src/utils/cart-state.ts`）——
-     * 这句话改了不影响前端，反之前端改措辞也不必发版后端。
+     * 仅供服务端错误文案使用（下单校验失败时需要说明哪一行、因为什么不能买）。
+     * 接口响应里返回的是枚举名，展示文案由前端自行生成；因此这句话的改动不影响前端，反之亦然。
      */
     private final String reason;
 

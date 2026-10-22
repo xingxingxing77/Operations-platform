@@ -18,18 +18,21 @@ import org.springframework.util.StringUtils;
 import java.util.List;
 
 /**
- * 商品品牌Service实现类
+ * 商品品牌管理 Service 实现。
+ *
+ * <p>品牌的增删改查与显示/厂商状态批量更新。删除品牌前必须在服务端校验名下没有在册商品
+ * （前端拦截只是提示，不构成保护）；品牌名变更时同步更新商品表中的冗余品牌名。
  */
 @Service
 public class PmsBrandServiceImpl implements PmsBrandService {
 
-    /** 批172 · 一次批量计数的 id 上限（分页 5~20 行的两倍余量；超了必须报错，⛔ 不静默截断）。 */
+    /** 一次批量计数的 id 数上限（覆盖分页 5~20 行的两倍余量；超出必须报错，不静默截断）。 */
     static final int MAX_COUNT_IDS = 200;
     @Autowired
     private PmsBrandMapper brandMapper;
     @Autowired
     private PmsProductMapper productMapper;
-    /** 批172 · 品牌计数的只读 DAO（口径与为什么手写见 {@code PmsBrandCountDao} 的类注释）。 */
+    /** 品牌计数的只读 DAO（计数规则与手写原因见 {@code PmsBrandCountDao} 的类注释）。 */
     @Autowired
     private com.dev.mall.dao.PmsBrandCountDao brandCountDao;
 
@@ -69,15 +72,15 @@ public class PmsBrandServiceImpl implements PmsBrandService {
 
     @Override
     public int deleteBrand(Long id) {
-        // 🔴 批340 · 与分类同一刀：名下有在册商品就拒。改前品牌删掉后商品留着悬空 brand_id 与陈旧 brand_name，
-        //   而仓里那枚 /brand/counts（批172）只是给前端看的提示 —— ⛔ 前端拦不等于服务端受保护。
+        // 删除前置：名下有在册商品就拒绝，否则品牌删掉后商品会留下悬空 brand_id 与陈旧 brand_name；
+        // /brand/counts 只是给前端看的提示，前端拦不等于服务端受保护。
         assertBrandHasNoProducts(id);
         return brandMapper.deleteByPrimaryKey(id);
     }
 
     /**
-     * 批340 · 品牌删除的服务端前置：名下在册商品数必须为 0。
-     * 计数口径与 {@code /brand/counts} 同源（只算 delete_status=0），⛔ 不新造一套「什么算在用」。
+     * 品牌删除的服务端前置校验：名下在册商品数必须为 0。
+     * 计数规则与 {@code /brand/counts} 同源（只算 delete_status=0），不另立一套「什么算在用」。
      */
     private void assertBrandHasNoProducts(Long brandId) {
         PmsProductExample example = new PmsProductExample();
@@ -90,7 +93,7 @@ public class PmsBrandServiceImpl implements PmsBrandService {
 
     @Override
     public int deleteBrand(List<Long> ids) {
-        // 空集合早退：MBG 的 andIdIn(空列表) 抛 RuntimeException ⇒ 裸 HTTP 500
+        // 空集合早退：MBG 的 andIdIn(空列表) 会抛 RuntimeException，表现为裸 HTTP 500
         if (ids == null || ids.isEmpty()) {
             Asserts.fail("没有需要删除的品牌");
         }
@@ -120,10 +123,10 @@ public class PmsBrandServiceImpl implements PmsBrandService {
     }
 
     /**
-     * 批172 · 入参守卫 + 一次批量查（⛔ 不是逐行 count）。
+     * 入参守卫 + 一次批量查（不做逐行 count）。
      *
-     * <p>🔴 为什么先归一化再问库：{@code IN ()} 是语法错（空集合打到 DAO 就是 SQL 异常 ⇒ 运营点一下没选中的行收到 500），
-     * 而 2 万个 id 的 {@code IN} 列表会把这条本来很轻的查询变成一条慢查询。两种都在**发出去之前**挡掉。
+     * <p>为什么先归一化再查库：空集合传给 DAO 会生成 {@code IN ()} 语法错误（SQL 异常，运营没选中任何行也会收到 500），
+     * 而两万个 id 的 {@code IN} 列表会把这条本来很轻的查询拖成慢查询。两种都在发出去之前挡掉。
      */
     @Override
     public java.util.List<com.dev.mall.dto.PmsBrandCount> countProductsAndComments(java.util.List<Long> brandIds) {

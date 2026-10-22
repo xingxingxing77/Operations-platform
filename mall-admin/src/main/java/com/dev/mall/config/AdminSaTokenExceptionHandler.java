@@ -11,9 +11,9 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseBody;
 
 /**
- * 后台登录态/权限异常的兜底（T-40），与 portal 侧同一个缺口：
- * `UmsAdminServiceImpl:245,256` 直接 `StpUtil.getSession()`，无后台会话时抛 NotLoginException 成裸 500。
- * 权限层通常在网关就拦掉了（SaTokenConfig），这里的 NotPermissionException 是给直连后台端口那条路兜底。
+ * 后台登录态/权限异常的兜底，与 portal 侧处理的是同一个缺口：
+ * {@code UmsAdminServiceImpl} 直接调用 {@code StpUtil.getSession()}，无后台会话时抛 NotLoginException 会变成裸 500。
+ * 权限校验通常在网关的 SaTokenConfig 就拦掉了，这里的 NotPermissionException 是给直连后台端口那条路兜底。
  */
 @ControllerAdvice
 @Order(0)

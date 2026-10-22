@@ -11,11 +11,11 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * 风控事件留痕（A6.1 半 B）。命中规则（无论 block 还是 observe）都要落一行 {@code ums_risk_event}。
+ * 风控事件留痕：命中规则的请求（无论 block 还是 observe）都要写一行 {@code ums_risk_event}。
  *
- * <p>🔴 与 {@code pms_es_sync_fail_log} 同族：这是<b>旁账</b>，写失败不许把秒杀热路径带走
- * （该拦的照样拦），所以 catch 住只记 ERROR。代价说白：留痕写失败时会在 IT 的「命中必定留痕」
- * 那条上红，而不是在用户请求上 —— 刻意的取舍。
+ * <p>与 {@code pms_es_sync_fail_log} 同属旁路记录：留痕写失败不许拖垮秒杀热路径（该拦的照样拦），
+ * 所以 catch 住只记 ERROR。代价是留痕写失败时只体现为日志里的 ERROR，用户请求不受影响 ——
+ * 刻意的取舍。
  */
 @Component
 public class RiskEventRecorder {
@@ -45,7 +45,7 @@ public class RiskEventRecorder {
         write("seckill", memberId, productId, "portal", verdict.getRiskLevel(), verdict.getAction(), detail);
     }
 
-    /** 通用写入。{@code detail} 是白名单字段，⛔ 禁入请求原文与手机号。 */
+    /** 通用写入。{@code detail} 只放白名单字段，禁止写入请求原文与手机号。 */
     public void write(String eventType, Long memberId, Long productId, String source,
                       int riskLevel, String action, Map<String, Object> detail) {
         try {

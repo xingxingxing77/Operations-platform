@@ -15,7 +15,8 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
 /**
- * 优惠券管理Controller
+ * 优惠券管理Controller。
+ * create/update 会把业务守卫拒绝的原因（IllegalStateException 的消息）原样返回给调用方，而不是统一吞成 500。
  */
 @Controller
 @Tag(name = "SmsCouponController", description = "优惠券管理")
@@ -31,9 +32,9 @@ public class SmsCouponController {
         try {
             count = couponService.create(couponParam);
         } catch (IllegalStateException e) {
-            // 🔴 批159：守卫的拒绝（列不在 / 两条腿）把话**原样带出去** —— 形状照 AiMarketingController:73-75。
-            //     不加这一层，运营拿到的是裸 HTTP 500 而 message 在 Boot 默认 include-message=never 下是空的
-            //     ⇒ 批156/158 那句"说清缺什么、去哪儿办"只响亮在日志里（⛔ 不做 catch-all，见 GlobalExceptionHandler:39）
+            // 把守卫拒绝的原因（异常消息）原样带出去，响应形状与 AiMarketingController 一致。
+            // 不加这一层，运营拿到的是裸 HTTP 500，而 message 在 Boot 默认 include-message=never 下是空的，
+            // 「缺什么、去哪儿办」只会留在日志里。刻意不做 catch-all，见 GlobalExceptionHandler 的说明。
             return CommonResult.failed(e.getMessage());
         }
         if(count>0){
@@ -61,7 +62,7 @@ public class SmsCouponController {
         try {
             count = couponService.update(id, couponParam);
         } catch (IllegalStateException e) {
-            // 🔴 批159：同 create 一道（批158 那条「两条腿」的拒就发生在这里）
+            // 同 create：把守卫拒绝的原因原样返回给调用方
             return CommonResult.failed(e.getMessage());
         }
         if(count>0){

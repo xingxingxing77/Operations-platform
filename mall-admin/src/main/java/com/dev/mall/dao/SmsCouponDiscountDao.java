@@ -8,13 +8,13 @@ import java.math.BigDecimal;
 import java.util.List;
 
 /**
- * 批153 · {@code sms_coupon.discount} 的**守卫式写口**（配方 = 纸面
- * {@code docs/backend/ai-marketing-discount-change-order.md} §8.2 甲案）。
+ * {@code sms_coupon.discount} 列的专用读写口。
  *
- * <p>🔴 为什么不走 MBG 的 {@code insert}/{@code updateByPrimaryKey}：那两条是**固定列清单**、**无条件引用**列，
- * 而这一列**不是所有库都有**（变更单 §2 的 DDL 只在云机 dev 库执行过）⇒ 把它们加上这一列，
- * 未迁移库上**每一次券查询/建券**都会 {@code Unknown column 'discount'}。所以这一列只在这里、
- * 且**只在探明列存在之后**才被引用（{@link #countDiscountColumn()} 本身不引用该列 ⇒ 未迁移库上也能安全问）。
+ * <p>不走 MBG 生成的 {@code insert}/{@code updateByPrimaryKey} 读写这一列：
+ * 那两条 SQL 的列清单是固定的、无条件引用所有列，而 {@code discount} 列并非所有环境的库都已迁移存在。
+ * 一旦把它加进 MBG 的列清单，未迁移的库上每一次券查询/建券都会抛 {@code Unknown column 'discount'}。
+ * 因此对该列的引用全部收在本 Dao，且只在探明列存在之后才执行
+ * （{@link #countDiscountColumn()} 本身不引用该列，未迁移的库上也能安全调用）。
  */
 public interface SmsCouponDiscountDao {
 
@@ -25,14 +25,15 @@ public interface SmsCouponDiscountDao {
     int updateDiscount(@Param("id") Long id, @Param("discount") BigDecimal discount);
 
     /**
-     * 批158 · 按券 id 批取 {@code discount} 现值（只回 {@code id + discount} 两格，⛔ 不走 {@code Base_Column_List}）。
+     * 按券 id 批量取 {@code discount} 现值，只返回 {@code id} 与 {@code discount} 两列，不使用 {@code Base_Column_List}。
      *
-     * <p>用途有两个，都是「后台那条链原本看不见这一列」引出来的：
+     * <p>两个用途，都源于后台原有链路看不到这一列：
      * <ul>
      *   <li>读侧回显：{@code SmsCouponServiceImpl.list/getItem} 把折扣填进响应，后台才分得清这张券是哪种；</li>
-     *   <li>写侧现值：改券时判断「库里这张券现在是不是折扣券」，拦住"两条腿"的券（见 {@code SmsCouponDiscountWriter}）。</li>
+     *   <li>写侧校验：改券时判断库里这张券当前是不是折扣券，拦住同时带抵扣金额与折扣两种优惠的券
+     *       （见 {@code SmsCouponDiscountWriter}）。</li>
      * </ul>
-     * 🔴 调用方必须先探明列存在（{@link #countDiscountColumn()}）——未迁移库上这一句会 {@code Unknown column}。
+     * 调用方必须先探明列存在（{@link #countDiscountColumn()}）：未迁移的库上执行本查询会抛 {@code Unknown column}。
      */
     List<SmsCoupon> selectDiscounts(@Param("ids") List<Long> ids);
 }

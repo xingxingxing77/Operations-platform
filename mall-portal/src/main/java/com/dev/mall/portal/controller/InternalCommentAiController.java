@@ -21,16 +21,18 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 评价 AI 分析失败账的**运维口**（批165 变更单 §4 · 批201 落码）：只读对账 + 重放。
+ * 评价 AI 分析失败账的运维接口：只读对账 + 重放。
  *
- * <p>挂 {@code /internal/} 前缀 ⇒ 由 mall-common 的 {@code InternalAuthConfig} 统一要
- * {@code X-Mall-Internal-Token}（与 {@code PortalFallbackController} 那批内部口同一理由：运维/巡检面，⛔ 不对浏览器开）。
+ * <p>挂在 {@code /internal/} 前缀下，由 mall-common 的 {@code InternalAuthConfig} 统一要求
+ * {@code X-Mall-Internal-Token}（与 {@code PortalFallbackController} 的内部接口同理：
+ * 属于运维/巡检面，不对浏览器开放）。
  *
- * <p>🔴 <b>与本单原纸面的一处偏差（就地改判并记明）</b>：纸面把这两个口写在 **mall-admin**，
- * 但**账本 DAO 在 mall-portal**（写它的是 portal 的 {@code CommentAiService}）⇒ 放 admin 就得
- * 复制一份 DAO 或绕一圈 Feign。改放 portal：重放**直接调本模块的** {@code CommentAiService.reanalyze}
- * （⛔ 不新建分析逻辑，与纸面口径一致），销账由成功路径自己完成（⛔ 这里不再写一次）。
- * 形状照 {@code mall-admin} 的 {@code InternalProductIndexSyncController}（同一套 {@code /internal} 门与 limit 封顶）。
+ * <p>接口放在 mall-portal 而不是 mall-admin：失败账的 DAO 与写入方（portal 的
+ * {@code CommentAiService}）都在本模块，放 admin 就得复制一份 DAO 或绕一圈 Feign。
+ * 重放直接调用本模块的 {@code CommentAiService.reanalyze}，不另建分析逻辑；
+ * 销账由成功路径自己完成，本控制器不重复写。接口形状与
+ * {@code mall-admin} 的 {@code InternalProductIndexSyncController} 一致
+ * （同一套 {@code /internal} 鉴权与 limit 封顶）。
  */
 @Controller
 @Hidden
@@ -61,9 +63,10 @@ public class InternalCommentAiController {
     }
 
     /**
-     * 批259 · 给一条评价起草**商家回复建议**（A5 第三片）。🔴 只回文本、零写库；
-     * 路径挂在 {@code /internal/comment-ai/**} 下由内部凭据统一守（D41），⛔ 不进网关白名单 ——
-     * 这一跳每次真花模型的钱，浏览器要它必须走 mall-admin 那枚带登录态的代理口。
+     * 给一条评价起草商家回复建议：同步返回，只回文本、不写库。
+     *
+     * <p>挂在 {@code /internal/comment-ai/**} 下由内部令牌统一鉴权，不进网关白名单——
+     * 这一跳每次都真实消耗模型调用，浏览器要使用它必须走 mall-admin 的带登录态代理接口。
      */
     @Operation(summary = "起草一条评价的商家回复建议（同步；只回文本、零写库）")
     @RequestMapping(value = "/reply-suggestion/{id}", method = RequestMethod.POST)

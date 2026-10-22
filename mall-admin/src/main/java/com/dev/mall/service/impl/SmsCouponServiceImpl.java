@@ -26,7 +26,12 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 优惠券管理Service实现类
+ * 优惠券管理Service实现类。
+ *
+ * <p>关键约束：满减（amount）与折扣（discount）两种券型互斥，创建与修改前都先做券型校验；
+ * discount 列在尚未执行升级 DDL 的库上不存在，对它的读写都必须先探测列是否存在
+ * （写侧见 {@link SmsCouponDiscountWriter}，读侧见 {@link #fillDiscounts}）；
+ * 删除优惠券时连带把名下未使用的领取记录置为失效。
  */
 @Service
 public class SmsCouponServiceImpl implements SmsCouponService {
@@ -43,33 +48,35 @@ public class SmsCouponServiceImpl implements SmsCouponService {
     @Autowired
     private SmsCouponDao couponDao;
     /**
-     * 批156：折扣券的**共享守卫**（先探列 → 建/改券 → 补写 discount）。
-     * 🔴 放在这一层而不是各调用方：后台表单（{@code SmsCouponController.create/update}）与 AI 营销落库
-     * （{@code AiMarketingCouponWriter}）**走的是同一个方法** ⇒ 一处修两条链。
+     * 折扣列（discount）的写侧守卫：先探测列是否存在，再建/改券，最后补写 discount。
+     * 放在这一层而不是各调用方：后台表单（{@code SmsCouponController.create/update}）与 AI 营销写库
+     * （{@code AiMarketingCouponWriter}）最终都走本类的同一个方法，在这里拦截即可同时覆盖两条链路。
      */
     @Autowired
     private SmsCouponDiscountWriter discountWriter;
     /**
-     * 批158：读侧回显用的守卫式 DAO（写侧那一半在 {@link SmsCouponDiscountWriter} 里，⛔ 两处都不许直接引用
-     * {@code discount} 列 —— 未迁移库上会 {@code Unknown column}，只有 {@code countDiscountColumn()} 探明之后才读）。
+     * 读侧回显用的守卫式 DAO（写侧那一半在 {@link SmsCouponDiscountWriter}）。两处都不许直接引用
+     * {@code discount} 列——尚未执行升级 DDL 的库上会报 {@code Unknown column}，
+     * 必须先用 {@code countDiscountColumn()} 探明列存在之后才读。
      */
     @Autowired
     private SmsCouponDiscountDao discountDao;
     /**
-     * 批234 · P-41 写侧候选②：删券连带把名下「从未使用」的领取流水置失效（{@code use_status=2}，
-     * schema 注释里的既有失效值；全仓没有第二处按行值写它 ⇒ 不撞语义）。
+     * 删券时连带把名下从未使用的领取记录置为失效（{@code use_status=2}，建表注释里的既有失效值；
+     * 代码中没有其他地方按行值写它，不会与既有语义冲突）。
      */
     @Autowired
     private SmsCouponHistoryMapper historyMapper;
 
+    /** 新建优惠券：先做券型互斥校验，再插入券本体与商品/分类关系，最后补写折扣。 */
     @Override
     public int create(SmsCouponParam couponParam) {
         couponParam.setCount(couponParam.getPublishCount());
         couponParam.setUseCount(0);
         couponParam.setReceiveCount(0);
-        // 🔴 批158：两条腿守卫排在最前（纯判断 ⇒ 未迁移库上一次 SQL 都不多发；建券的新行折扣恒 NULL，不问现值）
+        // 券型互斥校验排在最前：纯内存判断，未升级库上一次 SQL 都不多发；新建券还没有库内现值可比
         discountWriter.assertSingleKind(null, couponParam.getAmount(), couponParam.getDiscount());
-        // 🔴 批156：折扣券的前置守卫 —— 列不在就在 **insert 之前** 拒（零新增；@Transactional 在接口上）
+        // 折扣券的前置守卫：discount 列不存在时必须在 insert 之前拒绝（事务由接口上的 @Transactional 保证回滚）
         discountWriter.assertColumnReady(couponParam.getDiscount());
         //插入优惠券表
         int count = couponMapper.insert(couponParam);
@@ -87,11 +94,12 @@ public class SmsCouponServiceImpl implements SmsCouponService {
             }
             productCategoryRelationDao.insertList(couponParam.getProductCategoryRelationList());
         }
-        // 🔴 批156：折扣**只能另写**（固定列清单的 insert 不含这一列）⇒ 写完之后补；失败即抛、由事务回滚
+        // 折扣只能写入之后单独补写：insert 语句是固定列清单、不含 discount 这一列；补写失败即抛异常，由事务回滚
         discountWriter.applyAfterWrite(couponParam.getId(), couponParam.getDiscount());
         return count;
     }
 
+    /** 删除优惠券及其商品/分类关联，并把名下未使用的领取记录置为失效。 */
     @Override
     public int delete(Long id) {
         //删除优惠券
@@ -100,14 +108,15 @@ public class SmsCouponServiceImpl implements SmsCouponService {
         deleteProductRelation(id);
         //删除商品分类关联
         deleteProductCategoryRelation(id);
-        // 批234 · P-41 候选②：券本体已删，它名下「从未使用」的领取流水就地置失效。
-        // 🔴 只动 use_status=0 的行：use_status=1 连着 order_id/order_sn，是真实使用审计，删券不改写历史。
-        // 🔴 放在三连删之后：若置失效失败，最坏退回「悬空行」形态，结算侧已由
-        //    SmsCouponHistoryDao.getDetailList 的 c.id IS NOT NULL 挡住（批227），不会复活结算页 500。
+        // 券本体已删，名下从未使用的领取记录就地置为失效。
+        // 只动 use_status=0 的行：use_status=1 连着 order_id/order_sn，是真实使用记录，删券不改写历史。
+        // 放在三连删之后：若置失效失败，最坏留下引用已删券的悬空行，结算侧的查询
+        // （SmsCouponHistoryDao.getDetailList 按 c.id IS NOT NULL 过滤）已把悬空行挡在门外，不会让结算页报错。
         invalidateUnusedHistory(id);
         return count;
     }
 
+    /** 把该券名下从未使用（use_status=0）的领取记录批量置为失效（use_status=2）。 */
     private void invalidateUnusedHistory(Long id) {
         SmsCouponHistory record = new SmsCouponHistory();
         record.setUseStatus(2);
@@ -128,26 +137,27 @@ public class SmsCouponServiceImpl implements SmsCouponService {
         productRelationMapper.deleteByExample(productRelationExample);
     }
 
+    /** 修改优惠券：selective 更新 + 关系表先删后插；券不存在、券型混用或缺列都会在改动生效前被拒绝。 */
     @Override
     public int update(Long id, SmsCouponParam couponParam) {
         couponParam.setId(id);
-        // 🔴 批340 · 先确认这张券在：改前不查，`updateByPrimaryKey` 拿不到行只是 count=0，
-        //   而**关系表照删照插** ⇒ 给一枚不存在的券清空了商品/分类关系也没人报错。
+        // 先确认这张券存在：不查就改的话，更新不到行只是返回 count=0，而关系表照删照插，
+        // 给一张不存在的券清空了商品/分类关系也不会有任何报错。
         SmsCoupon stored = couponMapper.selectByPrimaryKey(id);
         if (stored == null) {
             Asserts.fail("优惠券不存在：" + id);
         }
-        // 🔴 批158：库里这张券现值是折扣券、这次却填了抵扣金额 ⇒ 在 update 之前拒（⛔ 不许留下"两条腿"的券：
-        //     updateByPrimaryKey 无条件写 amount，而批156 的补写只在传了折扣时才动 discount 列 ⇒ 改前会静默算错钱）
+        // 库里这张券现值是折扣券、这次却填了满减金额时，必须在更新之前拒绝，不允许一张券同时带两种券型：
+        // 更新会无条件写 amount，而折扣补写只在传了折扣时才动 discount 列，否则改完会静默算错钱
         discountWriter.assertSingleKind(id, couponParam.getAmount(), couponParam.getDiscount());
-        // 🔴 批156：与 create 同一道守卫（后台把满减券改成折扣券时，列不在要**在建/改之前**拒）
+        // 与 create 同一道守卫（后台把满减券改成折扣券时，discount 列不存在必须在改动之前拒绝）
         discountWriter.assertColumnReady(couponParam.getDiscount());
-        // 🔴 批340 · 改前这句是 updateByPrimaryKey（**全行写**）：只改个名字的提交会把
-        //   count / platform / type / publish_count / use_type / start_time / end_time 全清成 NULL 还回 code:200。
-        //   换成 selective = 与本文件上面那套 T-42「键在才动、键不在不碰」、与 PmsProductServiceImpl#replaceOnlyWhenSubmitted 同一条口径。
+        // 必须用 selective 更新而不是全行写：只改名字的提交若走全行更新，会把
+        // count / platform / type / publish_count / use_type / start_time / end_time 全清成 NULL 还返回成功。
+        // 原则是「请求里带了的字段才更新、没带的不碰」（与 PmsProductServiceImpl#replaceOnlyWhenSubmitted 一致）。
         int count = couponMapper.updateByPrimaryKeySelective(couponParam);
-        // use_type 以「本次提交的值优先、没提交就按库里的现值」判定（改前直接 couponParam.getUseType().equals(2)
-        // ⇒ 部分提交的请求在这里 NPE，且「没带列表」被当成「清空关系」）
+        // use_type 以本次提交的值优先、没提交就按库里的现值判定（直接用入参的话，部分提交的请求会在这里 NPE，
+        // 且「没带列表」会被当成「清空关系」）
         Integer useType = couponParam.getUseType() != null ? couponParam.getUseType() : stored.getUseType();
         //删除后插入优惠券和商品关系表（null = 本次没动这一类；空列表 = 显式清空，只删不插）
         if (Integer.valueOf(2).equals(useType) && couponParam.getProductRelationList() != null) {
@@ -169,11 +179,12 @@ public class SmsCouponServiceImpl implements SmsCouponService {
                 productCategoryRelationDao.insertList(couponParam.getProductCategoryRelationList());
             }
         }
-        // 🔴 批156：折扣补写（只在传了折扣时；⛔ 本批不做"清空折扣"那一支 —— 那要表单先有显式的"改为满减"语义）
+        // 折扣补写只在传了折扣时执行；不支持「清空折扣」——那需要表单先提供明确的「改回满减券」语义
         discountWriter.applyAfterWrite(id, couponParam.getDiscount());
         return count;
     }
 
+    /** 分页查询优惠券，按名称与类型过滤，并守卫式回填 discount。 */
     @Override
     public List<SmsCoupon> list(String name, Integer type, Integer pageSize, Integer pageNum) {
         SmsCouponExample example = new SmsCouponExample();
@@ -186,30 +197,31 @@ public class SmsCouponServiceImpl implements SmsCouponService {
         }
         PageHelper.startPage(pageNum,pageSize);
         List<SmsCoupon> coupons = couponMapper.selectByExample(example);
-        // 🔴 批158：把 discount 守卫式填回 —— 这一列不在 Base_Column_List 里（未迁移形态安全，见变更单 §8.2），
-        //     所以后台改前**根本看不见**这张券是不是折扣券
+        // 守卫式回填 discount：这一列不在 Base_Column_List 里（未升级库上查询不会因缺列而失败），
+        // 不回填的话，后台修改前根本看不见这张券是不是折扣券
         fillDiscounts(coupons);
         return coupons;
     }
 
+    /** 查询单张优惠券详情，守卫式回填 discount 供编辑表单回显。 */
     @Override
     public SmsCouponParam getItem(Long id) {
         SmsCouponParam param = couponDao.getItem(id);
-        // 🔴 批158：getItem 虽然 SELECT c.*，但 resultMap 是 extends BaseResultMap（没有 discount 那格映射）
-        //     ⇒ 改前回不来这一列；编辑表单拿不到现值，就既显示不出折扣、也没法显式改回满减
+        // getItem 虽然 SELECT c.*，但 resultMap 继承自 BaseResultMap（没有 discount 的映射），
+        // 查询结果回不来这一列；编辑表单拿不到现值，就既显示不出折扣、也没法显式改回满减
         fillDiscounts(param == null ? null : Collections.singletonList(param));
         return param;
     }
 
     /**
-     * 批158 · 后台券列表/详情的折扣**守卫式回显**（配方 = 批154 mall-portal 的 {@code fillDiscounts}）。
+     * 后台券列表/详情的折扣守卫式回显（与 mall-portal 的 {@code fillDiscounts} 同一做法）。
      *
-     * <p>🔴 为什么不能把这一列加进 {@code Base_Column_List} 或 {@code getItem} 的 resultMap：那两处是
-     * **每一次券查询都会执行**的，而未迁移库（变更单 §2 的 DDL 还没执行的库，⚠️ 含本仓 {@code document/sql/mall.sql}
-     * 与 IT 用的那份种子）上压根没有这一列 ⇒ 每次查询都 {@code Unknown column 'discount'}。
-     * ⇒ 先问 {@code information_schema}（探列本身不引用该列 ⇒ 它自己未迁移形态安全），列在才按 id 批取。
+     * <p>为什么不能把 discount 加进 {@code Base_Column_List} 或 {@code getItem} 的 resultMap：那两处
+     * 每一次券查询都会执行，而尚未执行升级 DDL 的库（含 {@code document/sql/mall.sql} 建表脚本与配套种子数据）
+     * 压根没有这一列，每次查询都会报 {@code Unknown column 'discount'}。因此先查
+     * {@code information_schema}（探列语句本身不引用该列，未升级库上也安全），确认列存在后才按 id 批量取出。
      *
-     * <p>⚠️ 未迁移库上这里只多发一条 {@code countDiscountColumn}，一次都不引用该列 —— 改前行为逐字不变。
+     * <p>未升级库上这里只多发一条 {@code countDiscountColumn} 查询，从不引用该列，原有行为不变。
      */
     private void fillDiscounts(List<SmsCoupon> coupons) {
         if (coupons == null || coupons.isEmpty() || discountDao.countDiscountColumn() == 0) {

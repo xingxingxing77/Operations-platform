@@ -27,7 +27,11 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * 购物车管理Service实现类
+ * 购物车管理 Service 实现类。
+ *
+ * <p>关键约束：加购/换规格写口的价格、商品名、分类等列一律以服务端从库里读到的快照回填，
+ * 客户端提交的对应字段不落库（否则可伪造价格与分类，进而蹭到不该有的分类优惠券）；
+ * 商品与规格的存在性在写侧校验，避免悬空购物车行把读侧页面打死。
  */
 @Service
 public class OmsCartItemServiceImpl implements OmsCartItemService {
@@ -44,19 +48,20 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
     @Autowired
     private UmsMemberService memberService;
 
+    /** 加购：数量校验与服务端快照回填之后，同商品同规格的已有行做数量合并。 */
     @Override
     public int add(OmsCartItem cartItem) {
         int count;
-        // 🔴 批115（审查修复）：数量先自证。改前不校验 ⇒ 首次插入可落 quantity=NULL 的脏行，
+        // 数量先校验：不校验的话首次插入可能落 quantity=NULL 的脏行，
         // 合并分支（下方 existCartItem.getQuantity() + cartItem.getQuantity()）对 null 直接拆箱 NPE；
-        // 0/负数则写出一条「0 件/负件」的购物车行，读侧（券分摊 new BigDecimal(quantity)）跟着烂。
+        // 0/负数则会写出"0 件/负件"的购物车行，读侧（优惠券分摊 new BigDecimal(quantity)）跟着出错。
         Integer quantity = cartItem.getQuantity();
         if (quantity == null || quantity <= 0) {
             Asserts.fail("购买数量必须大于 0");
         }
         UmsMember currentMember =memberService.getCurrentMember();
         CartSnapshot snapshot = loadVerifiedSnapshot(cartItem);
-        // P-25：body 里那些价格/身份列先换成服务端从库里读出来的那一份，再谈落库
+        // 价格/商品身份等列先替换为服务端从库里读出的快照，再落库（见 applyServerSnapshot）
         applyServerSnapshot(cartItem, snapshot);
         cartItem.setMemberId(currentMember.getId());
         cartItem.setMemberNickname(currentMember.getNickname());
@@ -66,8 +71,8 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
             cartItem.setCreateDate(new Date());
             count = cartItemMapper.insert(cartItem);
         } else {
-            // 合并分支写回的是**旧行对象**（只把数量加上来），这次提交的快照进不了库；
-            // 那一行在它自己那次 insert 时已经过 applyServerSnapshot ⇒ 没有"客户端价格趁虚入库"的第二条路。
+            // 合并分支写回的是旧行对象（只累加数量），本次提交的快照不落库；
+            // 该行在首次 insert 时已经过 applyServerSnapshot，不存在"客户端价格趁虚入库"的第二条路。
             cartItem.setModifyDate(new Date());
             existCartItem.setQuantity(existCartItem.getQuantity() + cartItem.getQuantity());
             count = cartItemMapper.updateByPrimaryKey(existCartItem);
@@ -76,12 +81,12 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
     }
 
     /**
-     * 批239 · P-42（G-12）：加购 + 回那一行（带 id）。🔴 一行守卫逻辑都不重写 —— 身份覆写、P-29 的"商品真在不在"、
-     * 合并分支全走 {@link #add}，这里只是"加完再按同一个条件把那一行读回来"（同一个 {@code getCartItem}，
-     * 与加购时判定"是不是已存在那一行"用的是同一份条件）。
+     * 加购并返回落库后的那一行（带 id）。不重写任何守卫逻辑——身份覆写、商品存在性校验、
+     * 合并分支全部复用 {@link #add}，这里只是加完后按同一个 {@code getCartItem} 条件把那一行读回来
+     * （与加购时判定"是否已存在那一行"用的是同一份条件）。
      *
-     * <p>自调用 {@code add(...)} 不经 Spring 代理 ⇒ 事务形态与改前逐字一致（那条 {@code @Transactional} 本来就写在
-     * 接口上，本项目是 CGLIB 类代理，本仓已知它在接口上不生效 —— 本次刻意不动它的形状，免得连带改事务边界）。
+     * <p>注意自调用 {@code add(...)} 不经过 Spring 代理：{@code @Transactional} 写在接口上，
+     * 而本项目使用 CGLIB 类代理，接口上的注解对它不生效——保持现状不改，避免连带改变事务边界。
      */
     @Override
     public OmsCartItem addAndReturn(OmsCartItem cartItem) {
@@ -94,16 +99,17 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
     }
 
     /**
-     * P-29：写侧核一遍入参指向的商品/规格真的在；顺带把取到的两行带出来给 {@link #applyServerSnapshot} 用
-     * （分两步写就要查两遍同一张表，而这两列值必须来自**同一次**读取，否则并发改价时会拿到错位的两份）。
+     * 在写侧核验入参指向的商品/规格确实存在，并把查到的两行带出来给 {@link #applyServerSnapshot} 使用
+     * （商品与规格的值必须来自同一次读取，否则并发改价时会拿到错位的两份）。
      *
-     * <p>改前 {@link #add} 拿 {@code productId} 直接插行，任何数字都能插进去 —— 后果不在这一发 200，
-     * 而在读侧：那条悬空行会让 {@code /cart/list/promotion} 查不到商品而整页 500（{@code OmsPromotionServiceImpl}
-     * 里 P-22-a 那两处 NPE），等于「一个错入参能把这个会员的购物车页长期打死」。写侧挡一道比读侧替它兜便宜。
+     * <p>没有这道校验时 {@link #add} 拿 {@code productId} 直接插行，任何数字都能插进去——
+     * 后果不在写入本身，而在读侧：悬空行会让 {@code /cart/list/promotion} 查不到商品而整页 500
+     * （{@code OmsPromotionServiceImpl} 里的空指针），等于一个错误入参能把该会员的购物车页长期打死。
+     * 在写侧挡一道比在读侧替它兜底更便宜。
      *
-     * <p>只核两件事：商品行在不在；带规格时该规格是不是属于这个商品（不核就会串商品）。
-     * 故意不核 {@code delete_status}/{@code publish_status} —— 那是「能不能下单」的口径，归下单链路，
-     * 本卡要堵的只是「一个错入参把购物车页打死」。
+     * <p>只核两件事：商品行存在；带规格时该规格属于这个商品（不核会串到别的商品）。
+     * 故意不核 {@code delete_status}/{@code publish_status}——那属于"能不能下单"的判断，归下单链路管，
+     * 这里要堵的只是"一个错误入参把购物车页打死"。
      */
     private CartSnapshot loadVerifiedSnapshot(OmsCartItem cartItem) {
         Long productId = cartItem.getProductId();
@@ -126,27 +132,23 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
     }
 
     /**
-     * P-25：加购与换规格（{@link #updateAttr} 内部走的就是 {@link #add}）这两条写口的价格与身份列一律由服务端回填，
-     * 客户端那份只代表"我要加这一件"这个意图。
+     * 加购与换规格（{@link #updateAttr} 内部走的就是 {@link #add}）这两条写口的价格与身份列一律由服务端回填，
+     * 客户端提交的那份只代表"我要加这一件"的意图。
      *
-     * <p>改前 {@code POST /cart/add} 收的是 {@code @RequestBody OmsCartItem}，除 memberId 等三列外原样入库
-     * ⇒ 09-26 22:3x 现证（{@code .qoder-tmp/b33-p25-probe.py before}）：规格 99（现价 2999.00）提交
-     * {@code price=0.01} 之后库里那一行是 {@code price=0.01}、{@code product_name='客户端瞎写的商品名'}、
-     * {@code product_category_id=1}（真值 19）、{@code product_sku_code='CLIENT-SKU-CODE'}，
-     * 拿它去 {@code /order/calcAmount} 得 {@code totalAmount=0.01 payAmount=0.01}。
-     * 🔴 危害不止"一分钱买手机"：{@code productCategoryId} 是<b>分类券判定</b>用的键
-     * （{@code SmsCouponProductCategoryRelation}），能改成任何分类就等于让这一行去蹭它不该蹭的券 ——
-     * 那才是把 {@code payAmount} 做成负数的来路（{@code 04} 里那条 -199.99 的读数走的正是这一步）。
+     * <p>若把 {@code POST /cart/add} 的请求体原样入库，客户端可以提交 {@code price=0.01}、
+     * 伪造 {@code product_name}/{@code product_sku_code}，用一分钱的价格通过 {@code /order/calcAmount}
+     * 算出等额的低应付金额。危害不止低价买贵物：{@code productCategoryId} 是<b>分类优惠券判定</b>用的键
+     * （{@code SmsCouponProductCategoryRelation}），能改成任意分类就等于让这一行去蹭它不该蹭的券，
+     * 甚至把 {@code payAmount} 做成负数。
      *
-     * <p>覆盖是<b>无条件</b>的：不做"库里是 NULL 就留着客户端那份"那种兜底，那等于把洞留在最坏的一支上。
-     * 现网依据（09-26 只读盘点，{@code .qoder-tmp/b33-null-census.py}）：{@code pms_product} 38 行的
-     * name/pic/sub_title/brand_name/product_sn/product_category_id/price <b>全部零 NULL</b>；
-     * {@code pms_sku_stock} 96 行的 price/sku_code 零 NULL，唯 {@code sku.pic} 有 54/96 为 NULL
-     * ⇒ 只有图这一列单独走「规格图空则用商品图」，这是数据形态决定的，不是给它开的后门。
-     * 真出现两张表都没价的商品（现网 0 行）就宁可拒掉这次加购，也不让客户端那个数字进库。
+     * <p>覆盖是<b>无条件</b>的：不做"库里是 NULL 就保留客户端那份"的兜底——那等于把洞留在最坏的一支上。
+     * {@code pms_product} 的名称/图片/副标题/品牌/货号/分类/价格与 {@code pms_sku_stock} 的价格/编码
+     * 在正常数据里都不为 NULL，唯一例外是 {@code sku.pic} 可能为空，所以只有图片单独走
+     * "规格图空则用商品图"；这是数据形态决定的，不是给客户端开的后门。
+     * 真出现两处都取不到价格的商品，宁可拒绝本次加购，也不让客户端提交的数字进库。
      *
-     * <p>{@code productAttr} 故意不覆盖：那是买家勾选的规格描述串（{@code "颜色:白色;内存:64G"}），
-     * 服务端没有可派生的等价物，且它不参与金额与券判定。
+     * <p>{@code productAttr} 故意不覆盖：那是买家勾选的规格描述串（如 {@code "颜色:白色;内存:64G"}），
+     * 服务端没有可派生的等价物，且它不参与金额与优惠券判定。
      */
     private void applyServerSnapshot(OmsCartItem cartItem, CartSnapshot snapshot) {
         PmsProduct product = snapshot.product();
@@ -196,6 +198,7 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
         return cartItemMapper.selectByExample(example);
     }
 
+    /** 查询购物车并计算促销信息；cartIds 非空时只对选中的购物车项计算。 */
     @Override
     public List<CartPromotionItem> listPromotion(Long memberId, List<Long> cartIds) {
         List<OmsCartItem> cartItemList = list(memberId);
@@ -209,11 +212,11 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
         return cartPromotionItemList;
     }
 
+    /** 修改购物车项数量：只允许本人未删除的行，数量必须为正。 */
     @Override
     public int updateQuantity(Long id, Long memberId, Integer quantity) {
-        // 批341 · A19（台账 plan/09 §6）：与 add():53-56 同形守卫。改前不判空/不判正负 ⇒
-        // ?quantity=-5 能把购物车行直接写成负件（下单侧会拒 ⇒ 脏数据档、不是直接资损，
-        // 但读侧券分摊 new BigDecimal(quantity) 与列表展示跟着烂；现库活体脏行 0 条）。
+        // 与 add() 开头同形守卫：不判空/不判正负的话，quantity=-5 能把购物车行直接写成负件
+        // （下单侧会拒，不构成直接资损，但读侧优惠券分摊 new BigDecimal(quantity) 与列表展示跟着出错）。
         if (quantity == null || quantity <= 0) {
             Asserts.fail("购买数量必须大于 0");
         }
@@ -239,6 +242,7 @@ public class OmsCartItemServiceImpl implements OmsCartItemService {
         return productDao.getCartProduct(productId);
     }
 
+    /** 换规格：软删原购物车项后按新规格重新加购；原行不属于当前会员时不做任何修改。 */
     @Override
     public int updateAttr(OmsCartItem cartItem) {
         //删除原购物车信息：必须带上归属条件，否则任何会员都能把别人的购物车项置为已删除

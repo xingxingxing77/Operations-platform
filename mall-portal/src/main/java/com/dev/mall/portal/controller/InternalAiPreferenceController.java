@@ -17,13 +17,14 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * 会员 AI 偏好的**内部读写口**（mall-ai 用）。
+ * 会员 AI 偏好的内部读写接口（供 mall-ai 服务间调用）。
  *
- * <p>挂 {@code /internal/**} ⇒ 由 `InternalAuthConfig` 统一要 `X-Mall-Internal-Token`（D41）。
+ * <p>挂在 {@code /internal/**} 下，由 InternalAuthConfig 统一校验内部令牌 {@code X-Mall-Internal-Token}。
  *
- * <p>🔴 **授权边界**：本口不做登录态校验（服务间调用没有会员登录态），所以 {@code memberId} 是参数。
- * 唯一正确的调用方式 = **mall-ai 从票里解出 memberId 再传**；⛔ 绝不许把用户请求里的 member_id 直传进来。
- * 这与会员侧那条「请求里根本没有 memberId 字段」是同一条边界的两个半边（`plan/08` 批74 判据④ 的越权对照测的就是它）。
+ * <p>授权边界：本接口不做会员登录态校验（服务间调用没有登录态），因此 {@code memberId} 由调用方作为参数传入。
+ * 唯一正确的调用方式是 mall-ai 从 AI 票据中解出 memberId 后传入；绝不能把用户请求里的 member_id 直接转发进来，
+ * 否则等于开放了以任意会员身份读写偏好的越权口。会员侧的对应约束是"换票请求参数里没有 memberId 字段"，
+ * 两者是同一条边界的两个半边。
  */
 @Controller
 @Hidden
@@ -41,6 +42,10 @@ public class InternalAiPreferenceController {
         return CommonResult.success(preferenceService.read(memberId));
     }
 
+    /**
+     * 写某会员的 AI 偏好：从 body 里取 memberId 与 preferences 键值对，转成字符串键的 Map 后交给 service；
+     * 白名单之外的偏好键会被丢弃。
+     */
     @Operation(summary = "写某会员的 AI 偏好（内部接口；白名单外键会被丢弃）")
     @RequestMapping(value = "", method = RequestMethod.POST)
     @ResponseBody

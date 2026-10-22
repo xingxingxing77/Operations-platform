@@ -3,23 +3,24 @@ package com.dev.mall.portal.service;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
- * G-1（MO-M12a）：**已支付订单收口**（把订单按目标态 CAS 改成 `status=4` 已关闭）。
+ * 已支付订单的关闭服务：把订单按 CAS 方式更新为 {@code status=4}（已关闭）。
  *
- * <p>🔴 这是 M12 跨域工作流的 S5 落点，前置条件由**调用方**保证（S1 退款终态）。
- * 本服务只做「订单状态」这一件事：⛔ 不释放库存锁、⛔ 不退券、⛔ 不冲正积分 ——
- * 那三件分别是 `reconcile_stock_lock_ledger` / `return_coupon_by_order` / `reconcile_member_integration`。
+ * <p>前置条件由调用方保证（退款已到终态）。本服务只做「订单状态」这一件事：
+ * 不释放库存锁、不退券、不冲正积分 —— 那三件事分别由
+ * {@code reconcile_stock_lock_ledger} / {@code return_coupon_by_order} / {@code reconcile_member_integration} 负责。
  *
- * <p>⛔ 也不复用 `OmsPortalOrderService#cancelOrder`：那条链只吃待支付单，且在同一事务里顺带做库存/券/积分释放。
+ * <p>也不复用 {@code OmsPortalOrderService#cancelOrder}：那条链只处理待支付订单，
+ * 且会在同一事务里顺带做库存/券/积分释放。
  */
 public interface OpsOrderCloseService {
 
-    /** 收口（幂等：已是 4 ⇒ {@code IDEMPOTENT_SKIP}）。 */
+    /** 关闭订单。幂等：订单已是状态 4 时直接返回 {@code IDEMPOTENT_SKIP}，不做任何变更。 */
     Outcome close(OrderCloseRequest request);
 
-    /** 请求体：`{order_id, expect_status}`（⛔ 只此两项；目标态不由调用方指定，恒为 4）。 */
+    /** 请求体：只有 {@code order_id} 与 {@code expect_status} 两项；目标状态不由调用方指定，恒为 4。 */
     class OrderCloseRequest {
-        // 🔴 契约用 snake_case（`order_id`/`expect_status`），Java 字段是 camelCase ⇒ 逐字段显式
-        //    `@JsonProperty`（本仓未开全局 SNAKE_CASE 策略，不显式标注就绑不上 —— 与 `OpsReconcileService.Request` 同族）
+        // 外部契约用 snake_case（order_id/expect_status），Java 字段是 camelCase；本工程未开启全局
+        //    SNAKE_CASE 命名策略，必须逐字段显式 @JsonProperty 才能绑定上（与 OpsReconcileService.Request 写法一致）
         @JsonProperty("order_id")
         private Long orderId;
         @JsonProperty("expect_status")
@@ -42,7 +43,7 @@ public interface OpsOrderCloseService {
         }
     }
 
-    /** 结果（`result` ∈ `CLOSED` / `IDEMPOTENT_SKIP`）。 */
+    /** 结果：{@code result} 取值为 {@code CLOSED}（已关闭）或 {@code IDEMPOTENT_SKIP}（幂等跳过）。 */
     class Outcome {
         public final String result;
         public final Long orderId;

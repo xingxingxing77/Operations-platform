@@ -3,14 +3,15 @@ package com.dev.mall.ops;
 import java.util.regex.Pattern;
 
 /**
- * MO-D104-{@code WO-8}：注册表**可渲染字段**的 display-safe 净化（只在 API 响应面做，注册表真源不动）。
+ * 注册表展示文本的净化：只在 API 响应面替换敏感内容，注册表数据源（{@code ActionRegistry}）不动。
  *
- * <p>🔴 安全缺陷（WO-8 点名）：`impl_ref` 现读里印着内部凭据头名 {@code X-Mall-Internal-Token} 与
- * {@code /internal/...} 内部口路径，直接送到运维界面 = 把服务间凭据的形状与内网入口告诉浏览器。
- * 本类把这两类字符串与记号族从**展示串**里换掉；`file:line` 这类给开发者看的溯源信息保留。
+ * <p>注册表字段（如 {@code impl_ref}）里会出现内部凭据头名 {@code X-Mall-Internal-Token}、
+ * 配置键 {@code MALL_INTERNAL_TOKEN} 与 {@code /internal/...} 内部接口路径，直接渲染到运维界面
+ * 等于把服务间凭据的形状与内网入口暴露给浏览器。本类把这两类字符串从<b>展示串</b>里替换成占位文案；
+ * {@code file:line} 这类给开发者看的溯源信息保留。
  *
- * <p>⛔ 不在 {@code ActionRegistry} 里洗：那份是唯一真源，网关/校验读的也是它；洗的是**响应视图**。
- * 前端已有一份同样的记号净化（{@code opsRegistryText}）；这里补的是前端洗不到的**凭据/路径**两族。
+ * <p>刻意不在 {@code ActionRegistry} 里清洗：那是唯一数据源，网关与校验读的也是原文，这里洗的只是响应视图。
+ * 前端已有一份同样的标记符号净化（{@code opsRegistryText}）；这里补的是前端洗不到的凭据与路径两类。
  */
 public final class RegistryDisplay {
 
@@ -29,6 +30,7 @@ public final class RegistryDisplay {
     private RegistryDisplay() {
     }
 
+    /** 返回净化后的展示文本；入参为 null 时原样返回 null。 */
     public static String safe(String text) {
         if (text == null) {
             return null;

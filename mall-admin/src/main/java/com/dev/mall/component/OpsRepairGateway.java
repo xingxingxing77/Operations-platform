@@ -44,42 +44,44 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 
 /**
- * MallOps 修复执行网关（卡 M7；02 §3.4 执行时序 / §3.5 崩溃超时恢复协议 / 03 §4.1 状态转移表 / §4.3 状态字典）。
+ * MallOps 修复执行网关：把一条已获准执行的修复计划真正执行完。
  *
- * <p>本件是**编排**：审批已完成后，把「计划转执行态 + 创建并冻结执行记录 + 调 portal + 独立验证 + 计划/事件终态回写」
- * 串成一条链，全程写 {@code ops_repair_execution} 与 {@code ops_audit_event}。⛔ 本件不自己判 {@code RESOLVED}
- * ——终态只由 {@link OpsRepairVerifier} 的读数派生（卡 M7「本卡禁做」）。
+ * <p>一次执行分四步：在短事务里把计划迁到执行态并冻结执行记录，调用动作自己的执行入口，
+ * 由 {@link OpsRepairVerifier} 独立重读业务数据判定结果，最后在同一事务里回写执行记录、计划、事件与审计。
+ * 全程写 {@code ops_repair_execution} 与 {@code ops_audit_event}。网关不自行判定修复是否成功，
+ * 终态只来自验证器的判定结果。
  *
- * <p>🔴 五条硬纪律的落法：
+ * <p>关键约束：
  * <ul>
- *   <li><b>短事务</b>：执行态迁移 + 执行记录冻结 + attempt 审计在**一个短事务**里提交（{@code autoCommit=false}，
- *       ⛔ 不用 Spring {@code @Transactional}——Feign 不在事务内）；提交后才发起 Feign，⛔ 不持执行行锁等外部调用。</li>
- *   <li><b>摘要单一事实源</b>：命令摘要只调 {@code ops_compute_command_digest(plan_id)} 重算比对（与审批同一枚），
- *       ⛔ Java 另写一套规范化（v1.13 十轮⑩）。因此 {@code params_digest} 冻结的就是这一枚读数，
- *       {@code params_snapshot} 冻结的是计划行里 {@code params} 的**原字节文本**（MySQL 规范 JSON 存储，字段序稳定）。
- *       ⇒ 🟠 与任务书里「Java 侧固定字段序 JSON」的口径不同：改成 Java 侧拼 JSON 就等于开第二套规范化，
- *       那正是「审批 A 执行 B」的口子，故按「摘要同源」优先。</li>
- *   <li><b>计划状态只走两枚过程</b>：批准走 {@code ops_approve_plan}（不在本件），其余迁移一律
- *       {@code ops_plan_transition}（{@code ops_writer_admin} 对 plan 无 UPDATE，⛔ 想直写也写不动）。</li>
- *   <li><b>审计身份两轨</b>：执行链的服务轨固定 {@code svc:gateway} / {@code svc:recovery-worker}，细节写 {@code detail}；
- *       发起该次执行的登录人写进 {@code detail.operator}，⛔ 后台动作不冒充登录用户名（03 §3.6 v1.16）。</li>
- *   <li><b>审计幂等键文法</b>：执行链一律 {@code exec:{execution_id}:{phase}:{fence}}，
- *       {@code phase ∈ attempt | success | failure | recovery | pending}（03 §3.6 v1.16 + 🔴 R6 登记 {@code pending}：
- *       「仍在 RECOVERING 等异步动作排空」这一类既不是终局 failure 也不是领取 recovery，原写法 {@code async} 在文法外）。
- *       ⛔ 不新增第六种写法。</li>
- *   <li><b>fencing</b>：所有执行状态更新都是条件更新（{@code WHERE id=? AND status=? AND fence=?}）；
- *       恢复先**成功领取**（条件更新 + {@code fence+1} + {@code recovery_owner}）才允许下结论，⛔ 未收回授权前只能保持
- *       {@code RECOVERING}（读超时 ≠ 远端操作已终止）。</li>
+ *   <li>短事务：状态迁移、执行记录冻结与受理审计在一个事务里提交（{@code autoCommit=false}）。
+ *       不使用 Spring 的 {@code @Transactional}，因为 Feign 调用不在事务内。提交后才发起远端调用，
+ *       不持执行记录的行锁等待外部响应。</li>
+ *   <li>命令摘要只有一个来源：只调用数据库函数 {@code ops_compute_command_digest(plan_id, schema_version)}
+ *       重算，与审批用的是同一个函数，Java 侧不再写第二套规范化。执行记录的 {@code params_digest}
+ *       冻结这次重算的结果，{@code params_snapshot} 冻结计划行 {@code params} 的原始文本
+ *       （MySQL 的 JSON 列会规范化存储，字段顺序稳定）。
+ *       若改成 Java 侧拼 JSON，审批与执行就可能针对不同内容，等于给「审批 A、执行 B」开口子。</li>
+ *   <li>计划状态只能通过存储过程迁移：批准走 {@code ops_approve_plan}（不在本类），其余一律走
+ *       {@code ops_plan_transition}；{@code ops_writer_admin} 账号对计划表没有 UPDATE 权限，直接改也改不动。</li>
+ *   <li>审计身份分两轨：服务自身操作固定记为 {@code svc:gateway} 或 {@code svc:recovery-worker}，
+ *       细节写 {@code detail}；发起本次执行的登录用户写进 {@code detail.operator}，后台动作不冒用登录用户名。</li>
+ *   <li>审计幂等键格式为 {@code exec:{execution_id}:{phase}:{fence}}，
+ *       {@code phase} 只取 {@code attempt}、{@code success}、{@code failure}、{@code recovery}、{@code pending}。
+ *       {@code pending} 表示执行仍在 RECOVERING 等待异步动作排空，既不是终局失败也不是恢复领取，
+ *       不要新增其他取值。</li>
+ *   <li>fencing：所有执行状态更新都是条件更新（{@code WHERE id=? AND status=? AND fence=?}）。
+ *       恢复流程必须先成功领取（条件更新、{@code fence+1}、写入 {@code recovery_owner}）才能下结论；
+ *       未领到之前只能保持 RECOVERING。读超时不等于远端操作已经终止。</li>
  * </ul>
  *
- * <p>🟠 <b>缺配置起不来是刻意的 fail-loud</b>：{@code mall.ops.repair.precheck-secret} 用**不带默认值**的
- * {@code @Value}——本仓 yml 里没有这一键（真值只在 Nacos/环境变量），缺了会直接启动失败。
- * ⛔ 不许硬编码密钥、⛔ 不许在代码里塞一个弱默认值。同理本类整枚门控
- * {@code @ConditionalOnProperty(mall.ops.enabled=true)}：门控关闭时本件不注册 ⇒ 也就不会去要这个密钥。
+ * <p>缺少配置时启动失败是刻意设计：{@code mall.ops.repair.precheck-secret} 的 {@code @Value}
+ * 没有默认值，配置文件里也没有这一项（真实值来自 Nacos 或环境变量），缺失会直接启动失败。
+ * 不要硬编码密钥，也不要补一个弱默认值。整个类由 {@code mall.ops.enabled=true} 控制，
+ * 开关关闭时不会被注册，也就不会要求这个密钥。
  *
- * <p>⚠️ 连带影响（留给下一棒 M7b-2b）：既有的三枚 admin IT（{@code ActionRegistryIT}/{@code OpsDiagnosisIT}/
- * {@code OpsTraceTimelineIT}）把 {@code mall.ops.enabled} 打开 ⇒ 它们现在还必须显式提供
- * {@code mall.ops.repair.precheck-secret}，否则上下文起不来（默认门禁不含 IT，故不影响 `mvn -o test`）。
+ * <p>打开 {@code mall.ops.enabled} 的集成测试必须同时提供 {@code mall.ops.repair.precheck-secret}，
+ * 否则 Spring 上下文无法启动，例如 {@code ActionRegistryIT}、{@code OpsDiagnosisIT}、
+ * {@code OpsTraceTimelineIT}。默认的单元测试不打开该开关，因此不受影响。
  */
 @Component
 @ConditionalOnProperty(name = "mall.ops.enabled", havingValue = "true")
@@ -87,12 +89,12 @@ public class OpsRepairGateway implements ApplicationRunner {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(OpsRepairGateway.class);
 
-    /** 审计身份：服务轨（03 §3.6 v1.16）——⛔ 不冒充登录用户名。 */
+    /** 审计身份：服务自身发起的动作使用固定名字，不冒用登录用户名。 */
     public static final String SVC_GATEWAY = "svc:gateway";
     public static final String SVC_VERIFIER = "svc:verifier";
     public static final String SVC_RECOVERY_WORKER = "svc:recovery-worker";
 
-    /** 计划状态码（03 §4.3）。 */
+    /** 修复计划状态码，与 {@code ops_repair_plan.status} 的取值一致。 */
     public static final int PLAN_READY = 1;
     public static final int PLAN_PRECHECKED = 2;
     public static final int PLAN_APPROVED = 4;
@@ -103,7 +105,7 @@ public class OpsRepairGateway implements ApplicationRunner {
     public static final int PLAN_ESCALATED = 9;
     public static final int PLAN_STALE = 10;
 
-    /** 执行状态码（03 §4.3）。 */
+    /** 执行记录状态码，与 {@code ops_repair_execution.status} 的取值一致。 */
     public static final int EXEC_EXECUTING = 1;
     public static final int EXEC_VERIFYING = 2;
     public static final int EXEC_RECOVERING = 3;
@@ -111,12 +113,13 @@ public class OpsRepairGateway implements ApplicationRunner {
     public static final int EXEC_FAILED = 5;
     public static final int EXEC_ESCALATED = 6;
 
+    /** 事件状态码：处理中 / 等待修复 / 已解决 / 已升级。 */
     private static final int INCIDENT_IN_PROGRESS = 2;
     private static final int INCIDENT_WAITING_REPAIR = 3;
     private static final int INCIDENT_RESOLVED = 4;
     private static final int INCIDENT_ESCALATED = 5;
 
-    /** 结果信封 code（本仓统一失败体 = HTTP 200 + body code；423 = L3 具名句柄）。 */
+    /** 结果信封里的 code：失败也返回 HTTP 200，通过 body 里的 code 区分；423 表示 L3 风险动作被禁止执行。 */
     public static final long CODE_ACCEPTED = 202L;
     public static final long CODE_NOT_FOUND = 404L;
     public static final long CODE_CONFLICT = 409L;
@@ -126,97 +129,96 @@ public class OpsRepairGateway implements ApplicationRunner {
     private final DataSource dataSource;
     private final OpsRepairVerifier verifier;
     private final PortalOpsClient portalOpsClient;
-    /** 动作注册表（唯一真源）：执行侧**独立**复核「动作已注册且已启用」（与 precheck 那半正交）。 */
+    /** 动作注册表：执行前独立复核动作已注册且已启用，不依赖预检阶段是否拦过。 */
     private final ActionRegistry actionRegistry;
-    /** 秒杀余量重推动作（C-2）的执行口：本动作的写口就在 mall-admin 内（⛔ 不经 portal / ⛔ 不发 HTTP）。 */
+    /** 秒杀余量重推动作（reconcile_seckill_stock）的执行入口：写入就在 mall-admin 内，不经 portal，也不发 HTTP。 */
     private final SeckillStockAdminService seckillStockAdminService;
-    /** ES 失败账重放动作（E-1）的执行口：同在 mall-admin 内（`InternalProductIndexSyncController` 是 admin 自己的 internal 口）。 */
+    /** ES 失败账重放动作（replay_es_sync_failure）的执行入口：也在 mall-admin 内，由 InternalProductIndexSyncController 提供。 */
     private final ProductIndexSyncService productIndexSyncService;
-    /** 🔴 MO-WRAP-R1：A-5「恢复被误软删的进行中单」的执行件 —— 同在 admin 内，⛔ 不经 portal、⛔ 不发 HTTP。 */
+    /** 恢复被误软删的进行中订单（restore_order_visibility）的执行件：同在 mall-admin 内，不经 portal，也不发 HTTP。 */
     private final OmsOrderService omsOrderService;
-    /** 🔴 MO-WRAP-W3：D-1「处理退货申请（确认退货 0→1）」的执行件 —— 同在 admin 内（11-2 写口），⛔ 不经 portal。 */
+    /** 处理退货申请（确认退货 0→1）的执行件：写入在 mall-admin 内，不经 portal。 */
     private final OmsOrderReturnApplyService returnApplyService;
 
     /**
-     * 🔴 网关**已落端点**的动作 → 执行器 路由表（MO-M10d 把隐式写死显式化；**本批泛化为分派**）。
+     * 动作名到执行器的路由表。
      *
-     * <p>此前路由是**隐式**的：{@code :362} 无条件调 {@code portalOpsClient.reconcileOrderPayment} ⇒ 多启用一个动作
-     * 就会被**误送到支付端点**。现改为「动作 → 执行器」显式分派，未登记执行器的动作一律 fail-closed
-     * （②-1 守卫 ⇒ {@code 409 OPS_ACTION_NO_EXECUTOR}，零副作用）。
-     * 🟠 偏离：路由表暂落在**代码**里（逐个动作随 §B2 端点落定后补），⛔ 不改 FROZEN 的 {@code Plan1/04}。
+     * <p>早先的路由是隐式的：无论什么动作都调用支付对账接口，多启用一个动作就会被误送到支付端点。
+     * 现在按动作显式分派，未登记执行器的动作一律拒绝（{@code 409 OPS_ACTION_NO_EXECUTOR}，无副作用）。
+     * 路由表暂放在代码里，新增动作时需要在这里登记执行器。
      */
+    /** 订单支付状态对账（reconcile_order_payment）：目标是订单。 */
     private static final String ACTION_RECONCILE_ORDER_PAYMENT = "reconcile_order_payment";
+    /** 按订单退回优惠券（return_coupon_by_order）：目标是订单。 */
     private static final String ACTION_RETURN_COUPON_BY_ORDER = "return_coupon_by_order";
-    /** C-2（`reconcile_seckill_stock`）：目标主键在计划 params 里叫 `relation_id`，执行口收 `seckillGoodsId`。 */
+    /** 秒杀余量重推：目标主键在计划 params 里叫 {@code relation_id}，执行入口接收的参数名是 {@code seckillGoodsId}。 */
     private static final String ACTION_RECONCILE_SECKILL_STOCK = "reconcile_seckill_stock";
-    /** E-1（`replay_es_sync_failure`）：失败账重放（params 只有 `limit`）。 */
+    /** ES 同步失败账重放（replay_es_sync_failure）：计划 params 只有 {@code limit}。 */
     private static final String ACTION_REPLAY_ES_SYNC_FAILURE = "replay_es_sync_failure";
     /**
-     * A-3（`run_timeout_cancel_sweep`）：本动作**没有单目标**（批量扫描超时未付单）⇒ 计划 params 只有
-     * `batch_limit`，`order_id`/`relation_id` 都抽不到（`execution.order_id` 落 NULL 是预期，⟦⛔ 报错⟧）。
+     * 批量扫描并取消超时未支付订单（run_timeout_cancel_sweep）：没有单个目标对象，计划 params 只有
+     * {@code batch_limit}，取不到 {@code order_id} 或 {@code relation_id}，执行记录的 {@code order_id} 落空是预期行为。
      */
     private static final String ACTION_RUN_TIMEOUT_CANCEL_SWEEP = "run_timeout_cancel_sweep";
-    /**
-     * C-1（{@code reconcile_stock_lock_ledger}，MO-M11-6b / D104-1）：锁定账修复。目标主键在计划 params 里叫
-     * {@code sku_id}（= {@code pms_sku_stock.id）}，同样冻结进 {@code ops_repair_execution.order_id} 那一列
-     * （列名沿用，语义 = 目标对象主键，与 C-2 的 {@code relation_id} 同族）。
-     */
-    /**
-     * G-1（{@code close_paid_order}，MO-M12a-1/M12a-2）：已支付订单**收口**（M12 工作流 S5）。
-     * 执行口在 portal 的订单收口控制器（⛔ 不是 §B2 原有那两口）。
-     */
+    /** 已支付订单的关单处理（close_paid_order）：执行入口在 portal 的关单接口，不是通用对账接口。 */
     private static final String ACTION_CLOSE_PAID_ORDER = "close_paid_order";
 
+    /**
+     * 锁定账修复（reconcile_stock_lock_ledger）：目标主键在计划 params 里叫 {@code sku_id}
+     * （即 {@code pms_sku_stock.id}），同样冻结进 {@code ops_repair_execution.order_id} 列
+     * （列名沿用，语义是目标对象主键，与秒杀余量动作的 {@code relation_id} 同类）。
+     */
     private static final String ACTION_RECONCILE_STOCK_LOCK_LEDGER = "reconcile_stock_lock_ledger";
 
+    /** 按订单重算并修正库存变化量（reconcile_order_stock_delta）：目标是订单。 */
     private static final String ACTION_RECONCILE_ORDER_STOCK_DELTA = "reconcile_order_stock_delta";
 
+    /** 修复订单收货状态（reconcile_receive_status）：目标是订单。 */
     private static final String ACTION_RECEIVE_STATUS = "reconcile_receive_status";
-    /** 🔴 MO-WRAP-R1：券配额对账回写（D-4）。此前**没有**网关执行器 ⇒ 翻 enabled 会落 `OPS_ACTION_NO_EXECUTOR`。 */
+    /** 券配额对账回写（reconcile_coupon_quota）：目标是券模板，不是订单或 sku。 */
     private static final String ACTION_RECONCILE_COUPON_QUOTA = "reconcile_coupon_quota";
-    /** 🔴 MO-WRAP-R1：A-5 恢复可见性。此前全仓 main 零命中（只有业务方法，没有受控口）。 */
+    /** 恢复订单可见性（restore_order_visibility）：撤销误加的软删标记。 */
     private static final String ACTION_RESTORE_ORDER_VISIBILITY = "restore_order_visibility";
-    /** 🔴 MO-WRAP-W3：D-1 处理退货申请（确认退货 0→1，params: apply_id / return_amount / company_address_id）。 */
+    /** 处理退货申请（handle_return_apply）：固定为确认退货（status 0→1），params 为 apply_id、return_amount、company_address_id。 */
     private static final String ACTION_HANDLE_RETURN_APPLY = "handle_return_apply";
-    /** 🔴 MO-WRAP-W4：B-4 退款结果对账（params: apply_id；执行口在 portal，读通道权威读数回填）。 */
+    /** 退款结果对账（reconcile_refund_status）：params 只有 apply_id，执行入口在 portal，由它向支付通道查询权威结果。 */
     private static final String ACTION_RECONCILE_REFUND_STATUS = "reconcile_refund_status";
     /**
-     * 🔴 MO-WRAP-W5（D-1 本地桩形状档）：B-3 执行已批准的退款。执行链 = 本模块
-     * {@code OmsOrderReturnApplyService#refund} → Feign → portal `/internal/returnApply/{id}/refund`
-     * （状态门/物流单号门/金额门/幂等号 bindRefundTrade 全在 portal 侧）。
-     * 🔴 enabled 保持 false（REFUND_CHANNEL_UNVERIFIED）：本执行器只服务**本地桩形状档**，
-     * 真通道凭据配齐前不许翻档。业务门拒绝（Asserts.fail ⇒ 异常）是**明确拒绝**，⛔ 不许落 RECOVERING。
+     * 执行已批准的退款（execute_approved_refund）：经本模块的退款服务转调 portal 的
+     * {@code /internal/returnApply/{id}/refund}，状态门、物流单号门、金额门和幂等号都在 portal 侧校验。
+     *
+     * <p>该动作默认保持 {@code enabled=false}，只用于本地桩通道验证流程形状；真实支付通道凭据配齐前不要打开。
+     * portal 返回的业务拒绝（抛 {@link ApiException}）按明确拒绝处理，不进入 RECOVERING。
      */
     private static final String ACTION_EXECUTE_APPROVED_REFUND = "execute_approved_refund";
 
     /**
-     * 🔴 **异步动作**集合：这些动作的**执行口只入队就返回**，库侧终态由**别的线程**稍后落
-     * （`replay_es_sync_failure` = `replayPending` 入队 → `es-index-sync` 线程刷成功才销账）。
-     * ⇒ 网关对它们把「读不到权威终态（INCONCLUSIVE）」**不落终态**，改走**带租约的非终态 RECOVERING**，
-     * 由既有恢复扫描轮询收口（见 {@link #settle} 与 {@link #recoverOne}）。
+     * 异步动作集合：这些动作的执行入口只把任务入队就返回，库里的终态由别的线程稍后写入
+     * （例如失败账重放由 {@code es-index-sync} 线程刷成功后才销账）。
+     * 网关对它们读不到权威终态时不落终态，而是转成带租约的非终态 RECOVERING，
+     * 由恢复扫描轮询直到写终态（见 {@link #settle} 与 {@link #recoverOne}）。
      *
-     * <p>🟠 偏离（记账）：这份名单暂落在**代码**里 —— 与执行器路由表同一族（`Plan1/08` 的「12 格」是计划线
-     * FROZEN 措辞，⛔ 不给注册表私自加第 13 格）。⛔ 不改 `Plan1/04 §F`（该节未规定异步动作的收口语义）。
+     * <p>这份名单放在代码里，与执行器路由表同一处维护；新增异步动作时两处都要登记。
      */
     private static final Set<String> ASYNC_ACTIONS = Set.of(ACTION_REPLAY_ES_SYNC_FAILURE);
 
-    /** 异步动作被恢复扫描重领的**上限**（每次重领 fence+1）⇒ 超过即按「超窗仍不可确认」转终态 ESCALATED，⛔ 不无限轮询。 */
+    /** 异步动作被恢复扫描重领的上限（每次重领 fence 加一）；超过后按「超时仍不可确认」转终态 ESCALATED，不无限轮询。 */
     private static final int MAX_ASYNC_RECOVERY_ATTEMPTS = 5;
 
     /**
-     * 🔴 R4（B-11）：**批量动作**的执行口独立超时（30s 连接 / 120s 读取）。
-     * 客户端默认 5s/5s 是给单对象动作的量级；批量扫描的时长与批大小成正比，套默认值会把
-     * 「批次没跑完」误判成响应丢失 ⇒ 恢复扫描再扫同一批（重复处理）。仍是有界值。
+     * 批量动作的独立超时：连接 30 秒、读取 120 秒。
+     * 客户端默认的 5 秒适合单对象动作；批量扫描的耗时与批大小成正比，套用默认值会把
+     * 「批次还没跑完」误判成响应丢失，导致恢复扫描重复处理同一批。仍然是有界值。
      */
     static final feign.Request.Options BATCH_CALL_OPTIONS =
             new feign.Request.Options(30, TimeUnit.SECONDS, 120, TimeUnit.SECONDS, true);
 
     /**
-     * 单个动作的执行器：把**已注册且已启用**的动作落到它自己的执行口，返回契约信封
-     * {@code {code,message,data}}（成败一律读 {@code code}，⛔ 不看 HTTP 状态码）。
+     * 单个动作的执行器：把已注册且已启用的动作交给它自己的执行入口，返回契约信封
+     * {@code {code,message,data}}，成功与否一律看 {@code code}，不看 HTTP 状态码。
      *
-     * <p>抛异常 = 结果未知（超时/IO/无信封响应）⇒ 网关按「响应丢失」转 {@code RECOVERING}；
-     * 抛 {@link PortalOpsClient.ContractRejectionException} = 远端**明确拒绝** ⇒ 走 {@code body.code} 分支收口。
+     * <p>抛异常表示结果未知（超时、IO、响应无信封），网关按「响应丢失」转 RECOVERING；
+     * 抛 {@link PortalOpsClient.ContractRejectionException} 表示远端明确拒绝，按 {@code body.code} 判断。
      */
     @FunctionalInterface
     interface ActionExecutor {
@@ -227,7 +229,7 @@ public class OpsRepairGateway implements ApplicationRunner {
     private final Map<String, ActionExecutor> executors;
     private final int staleMinutes;
     private final int recoveryLeaseSeconds;
-    /** 🔴 R6（B-15）：调度**实际生效**的扫描间隔（秒，已套 30s 下限）；启动日志与建调度器读同一枚。 */
+    /** 恢复扫描实际生效的间隔（秒，已套 30 秒下限）；启动日志与调度器读同一个字段，便于按日志推算轮询节奏。 */
     private final long recoveryScanIntervalSeconds;
     private final long precheckTtlMillis;
     private final String precheckSecret;
@@ -270,7 +272,7 @@ public class OpsRepairGateway implements ApplicationRunner {
             return t;
         };
         this.recoveryTimer = Executors.newSingleThreadScheduledExecutor(factory);
-        // 「启动 + 每 N 分钟」用**一套**机制：单线程调度器，首次 delay=0（启动即扫），其后固定间隔。
+        // 启动时先扫一次，之后按固定间隔扫描；两者共用同一个单线程调度器。
         this.recoveryTimer.scheduleWithFixedDelay(this::scanSafely, 0L,
                 recoveryScanIntervalSeconds, TimeUnit.SECONDS);
     }
@@ -281,12 +283,12 @@ public class OpsRepairGateway implements ApplicationRunner {
     }
 
     /**
-     * 建「动作 → 执行器」分派表（唯一登记处；⛔ 别在 {@code execute} 里再写 if/else 分支）。
+     * 建「动作 → 执行器」分派表，这里是唯一的登记处，不要在 {@code execute} 里再写分支。
      *
-     * <p>请求体一律**只放入口身份线索**（`plan_id/execution_id/plan_version/expect_fence/order_id/…`），
-     * 真正的执行依据由远端授权过程从冻结字段取（04 §B2 v1.9/v1.10）。🔴 `plan_version` 与 `expect_fence`
-     * **必须带上**：远端 `ops_lock_execution_auth` 的五项核对用 `<>` 比较，参数缺省（NULL）会让
-     * `version`/`fence` 两条核对退化成 NULL ⇒ CONCAT_WS 跳过后**静默判 AUTH_OK**（本批现场发现并补上）。
+     * <p>请求体只放入口身份线索（{@code plan_id}、{@code execution_id}、{@code plan_version}、
+     * {@code expect_fence}、{@code order_id} 等），真正的执行依据由远端从冻结字段中读取。
+     * {@code plan_version} 与 {@code expect_fence} 必须带上：远端 {@code ops_lock_execution_auth}
+     * 会核对这两项，参数缺省（NULL）时对应条件会被跳过，使授权校验静默通过。
      */
     private Map<String, ActionExecutor> buildExecutors() {
         Map<String, ActionExecutor> map = new LinkedHashMap<>();
@@ -300,13 +302,12 @@ public class OpsRepairGateway implements ApplicationRunner {
             request.put("expect_amount", str(plan.get("amount_raw")));
             return portalOpsClient.reconcileOrderPayment(serviceKey, request);
         });
-        // 🔴 G-1 `close_paid_order`：⛔ 只送 `order_id` + `expect_status` 两项（portal 侧请求体只声明这两个键；
-        //    本口不需要 execution 授权绑定 —— 它不是 §B2 那条带 ops_lock_execution_auth 的受控执行口）。
+        // 只送 order_id 与 expect_status：portal 侧请求体只声明这两个键，这个接口也没有 execution 授权绑定。
         map.put(ACTION_CLOSE_PAID_ORDER, (planId, executionId, serviceKey, plan) -> {
             Map<String, Object> request = new LinkedHashMap<>();
             request.put("order_id", parseLong(plan.get("order_id_raw")));
-            // 🔴 `JSON_UNQUOTE(JSON_EXTRACT(...))` 出来的是**字符串** ⇒ ⛔ 用 `number()`（它做 (Number) 强转，
-            //    对 String 会抛 ClassCastException ⇒ 网关会把明确拒绝误记成 REMOTE_UNKNOWN；IT 首跑即踩到）
+            // JSON_UNQUOTE(JSON_EXTRACT(...)) 取出的是字符串，必须用 parseLong；number() 会把它强转成 Number，
+            // 抛 ClassCastException，从而把明确拒绝误记成结果未知。
             Long expectStatus = parseLong(plan.get("expect_status_raw"));
             request.put("expect_status", expectStatus == null ? null : expectStatus.intValue());
             return portalOpsClient.closePaidOrder(serviceKey, request);
@@ -320,14 +321,13 @@ public class OpsRepairGateway implements ApplicationRunner {
             request.put("order_id", parseLong(plan.get("order_id_raw")));
             return portalOpsClient.returnCouponByOrder(serviceKey, request);
         });
-        // 🔴 C-2 `reconcile_seckill_stock`：执行口就在本模块（`SeckillStockAdminServiceImpl#reconcile`），
-        //    ⛔ 不经 portal、⛔ 不发 HTTP ⇒ 直接把本地结果包成契约信封 {code,outcome_code,message}，
-        //    与远端动作同一条「成败一律读 code」的收口路径。业务拒绝（ApiException）= 明确失败（409 信封），
-        //    ⛔ 不让它落进「响应丢失 ⇒ RECOVERING」那条分支。
+        // 执行入口在本模块（SeckillStockAdminServiceImpl#reconcile），不发 HTTP：
+        // 把本地结果包成与远端一致的信封 {code,outcome_code,message}，成功与否只看 code。
+        // 业务拒绝（ApiException）按明确失败返回 409，不进入「响应丢失转 RECOVERING」的分支。
         map.put(ACTION_RECONCILE_SECKILL_STOCK, (planId, executionId, serviceKey, plan) -> {
             Map<String, Object> envelope = new LinkedHashMap<>();
             try {
-                // 键名对齐：计划 params 的 `relation_id` == admin 执行口的 `seckillGoodsId`（🟠 同名不同称，见注册表 impl_ref）
+                // 键名对齐：计划 params 里的 relation_id 就是执行入口的 seckillGoodsId。
                 seckillStockAdminService.reconcile(parseLong(plan.get("relation_id_raw")), SVC_GATEWAY);
                 envelope.put("code", 200L);
                 envelope.put("outcome_code", "RECONCILED");
@@ -339,9 +339,8 @@ public class OpsRepairGateway implements ApplicationRunner {
             }
             return envelope;
         });
-        // 🔴 E-1 `replay_es_sync_failure`（**异步动作**）：执行口同样在 mall-admin 内（admin 自己的 internal 口）。
-        //    `replayPending` 只**入队**、不落任何库侧终态 ⇒ 本执行器只报「已受理」；库侧终态由 `es-index-sync`
-        //    线程稍后落，网关按 ASYNC_ACTIONS 走「非终态 + 租约轮询」收口（见 execute ⑬ 与 recoverOne）。
+        // 异步动作：replayPending 只入队，不写库侧终态，因此这里只报「已受理」；终态由 es-index-sync
+        // 线程稍后写入，网关按 ASYNC_ACTIONS 走「非终态 + 租约轮询」直到写终态。
         map.put(ACTION_REPLAY_ES_SYNC_FAILURE, (planId, executionId, serviceKey, plan) -> {
             Map<String, Object> envelope = new LinkedHashMap<>();
             Long limit = parseLong(plan.get("limit_raw"));
@@ -352,59 +351,53 @@ public class OpsRepairGateway implements ApplicationRunner {
                     + replay.enqueued() + " 个（终态由异步刷单落账，网关轮询收口）");
             return envelope;
         });
-        // 🔴 A-3 `run_timeout_cancel_sweep`（卡 M11 第五件）：执行口在 portal（`InternalOpsOrderMaintenanceController`，
-        //    MO-M11 工单 11-5 已转正的受控口）⇒ 走 Feign。冻结的 `batch_limit` 从计划 params 读出下发（有界扫描），
-        //    ⛔ 体里只放入口身份线索；成败一律读 body.code（本口回 `CommonResult` = 同形的 {code,message,data}）。
+        // 执行入口在 portal 的 InternalOpsOrderMaintenanceController，走 Feign；只下发冻结的 batch_limit
+        // （有界扫描）与入口身份线索，成功与否读 body.code（该接口返回 {code,message,data} 形状）。
         map.put(ACTION_RUN_TIMEOUT_CANCEL_SWEEP, (planId, executionId, serviceKey, plan) -> {
             Map<String, Object> request = new LinkedHashMap<>();
             request.put("plan_id", planId);
             request.put("execution_id", executionId);
             request.put("batch_limit", parseLong(plan.get("batch_limit_raw")));
-            // 🔴 R4（B-11）：批量扫描给独立超时（30s 连接 / 120s 读取），⛔ 套客户端默认 5s。
+            // 批量扫描用独立超时，不用客户端默认的 5 秒。
             return portalOpsClient.timeoutCancelSweep(serviceKey, request, BATCH_CALL_OPTIONS);
         });
-        // 🔴 C-1 `reconcile_stock_lock_ledger`（MO-M11-6b）：执行口在 portal（本类的 `/internal/ops/reconcile` 控制器），
-        //    体里 ⛔ 只有 `sku_id` —— 目标值由 portal 按 Σ在途 重算，网关不许代填（注册表 params_schema 就声明这一枚）。
-        //    成败一律读 body.code；409 EVIDENCE_ROW_PROTECTED 是「明确拒绝」⇒ 由解码器带回落 code 分支收口。
+        // 执行入口在 portal 的 /internal/ops/reconcile 控制器，请求体只有 sku_id：
+        // 目标值由 portal 按在途数量重算，网关不代填。
+        // 409 EVIDENCE_ROW_PROTECTED 表示明确拒绝，按 body.code 判断。
         map.put(ACTION_RECONCILE_STOCK_LOCK_LEDGER, (planId, executionId, serviceKey, plan) -> {
             Map<String, Object> request = new LinkedHashMap<>();
             request.put("sku_id", parseLong(plan.get("sku_id_raw")));
             return portalOpsClient.stockLockLedger(serviceKey, request);
         });
-        // 🔴 C-3 `reconcile_order_stock_delta` 写半（MO-M11-6c / 工单 11-6，2026-10-19 用户授权）：
-        //    执行口在 portal（`/internal/ops/reconcile/order-stock-delta`），体里 ⛔ 只有 `order_id`
-        //    —— 目标值由 portal 事务内按 Σ在途 现算（与 D104-1 写口/只读复算口逐字同源），网关不许代填。
-        //    409 CONCURRENT_STATE_CHANGE / EVIDENCE_ROW_* 是「明确拒绝」⇒ 解码器带回落 code 分支收口。
+        // 执行入口在 portal 的 /internal/ops/reconcile/order-stock-delta，请求体只有 order_id：
+        // 目标值由 portal 在事务内按在途数量现算，网关不代填。
+        // 409 CONCURRENT_STATE_CHANGE / EVIDENCE_ROW_* 表示明确拒绝，按 body.code 判断。
         map.put(ACTION_RECONCILE_ORDER_STOCK_DELTA, (planId, executionId, serviceKey, plan) -> {
             Map<String, Object> request = new LinkedHashMap<>();
             request.put("order_id", parseLong(plan.get("order_id_raw")));
             return portalOpsClient.orderStockDelta(serviceKey, request);
         });
-        // 🔴 卡 A-4 `reconcile_receive_status` 执行件（MO-A4）：执行口在 portal
-        //    （`/internal/ops/receive-status`），体里 ⛔ 只有 `order_id`（注册表 params_schema 就这一枚）。
-        //    409 ORDER_NOT_RECEIVABLE / CONCURRENT_STATE_CHANGE 是「明确拒绝」⇒ 解码器带回落 code 分支收口。
+        // 执行入口在 portal 的 /internal/ops/receive-status，请求体只有 order_id。
+        // 409 ORDER_NOT_RECEIVABLE / CONCURRENT_STATE_CHANGE 表示明确拒绝，按 body.code 判断。
         map.put(ACTION_RECEIVE_STATUS, (planId, executionId, serviceKey, plan) -> {
             Map<String, Object> request = new LinkedHashMap<>();
             request.put("order_id", parseLong(plan.get("order_id_raw")));
             return portalOpsClient.receiveStatus(serviceKey, request);
         });
-        // 🔴 MO-WRAP-R1：D-4 `reconcile_coupon_quota` 执行件。此前**没有**这条登记 ⇒ 即使注册表
-        //    把 enabled 翻成 true，执行也会 fail-closed 落 `409 OPS_ACTION_NO_EXECUTOR`（组14 判据在守这个）。
-        //    体里 ⛔ 只有 `coupon_id`：目标值由 portal 事务内按 `receive_count − history_rows` 现算，
-        //    网关代填 `count/receive_count` = 让调用方决定写多少（账本类动作最要防的越界）。
-        //    404 COUPON_NOT_FOUND / 409 CONCURRENT_STATE_CHANGE / QUOTA_RECLAIM_EXCEEDS_REMAINING
-        //    都是「明确拒绝」⇒ 解码器带回落 code 分支收口，⛔ 不落进"响应丢失 ⇒ RECOVERING"。
+        // 请求体只有 coupon_id：目标值由 portal 在事务内按 receive_count − history_rows 现算。
+        // 网关代填数量等于让调用方决定写多少，账本类动作必须避免这一点。
+        // 404 COUPON_NOT_FOUND / 409 CONCURRENT_STATE_CHANGE / QUOTA_RECLAIM_EXCEEDS_REMAINING
+        // 都是明确拒绝，按 body.code 判断，不进入「响应丢失转 RECOVERING」。
         map.put(ACTION_RECONCILE_COUPON_QUOTA, (planId, executionId, serviceKey, plan) -> {
             Map<String, Object> request = new LinkedHashMap<>();
             request.put("coupon_id", parseLong(plan.get("coupon_id_raw")));
             return portalOpsClient.couponQuota(serviceKey, request);
         });
-        // 🔴 A-5 `restore_order_visibility`（MO-WRAP-R1 补口）：执行口在本模块
-        //    （`OmsOrderServiceImpl#restoreVisibility`），⛔ 不经 portal、⛔ 不发 HTTP（形制同 C-2）。
-        //    只回滚 `delete_status`，且**反向门**要求 `status ∈ {1,2}`（进行中）——
-        //    已完成/已关闭被软删是正常业务态，回滚它反而是破坏。
-        //    0 行 ⇒ `NOTHING_TO_RESTORE`（幂等档：重复执行就落这里），仍返 200 走同一条收口路径，
-        //    真伪由独立验证器重读 `delete_status` 判，⛔ 不在这里自证。
+        // 执行入口在本模块（OmsOrderServiceImpl#restoreVisibility），不发 HTTP。
+        // 只回滚 delete_status，且只对进行中（status 为 1 或 2）的订单生效：
+        // 已完成或已关闭的订单被软删是正常业务态，恢复它反而会破坏数据。
+        // 更新 0 行返回 NOTHING_TO_RESTORE（重复执行落这里），仍走 200 的结束路径，
+        // 真假由验证器重读 delete_status 判断，不在这里自证。
         map.put(ACTION_RESTORE_ORDER_VISIBILITY, (planId, executionId, serviceKey, plan) -> {
             Map<String, Object> envelope = new LinkedHashMap<>();
             Long orderId = parseLong(plan.get("order_id_raw"));
@@ -416,14 +409,12 @@ public class OpsRepairGateway implements ApplicationRunner {
                     : "0 行：该订单不是「进行中被软删」的状态（已恢复过 / 不是进行中 / 不存在）");
             return envelope;
         });
-        // 🔴 D-1 `handle_return_apply`（MO-WRAP-W3 补口）：执行口在本模块
-        //    （`OmsOrderReturnApplyServiceImpl#updateStatus`，11-2 写口：事务 + 按目标态 CAS），
-        //    ⛔ 不经 portal、⛔ 不发 HTTP（形制同 A-5）。本动作固定"确认退货"（status 0→1）——
-        //    完成退货(2)/拒绝(3)是下游人工动作，⛔ 不归这个自主动作管。
-        //    执行侧权威门（verifier 独立复核，两层口径互相独立）：
-        //      ① 申请单必须 status=0（待处理）——0 行/已处理 ⇒ 409 CONCURRENT_STATE_CHANGE（escalate_human）；
-        //      ② 金额门：0 < return_amount ≤ pay_amount（注册表 preconditions；超额即 409，⛔ 不写后靠验证器兜）。
-        //    handle_man 写 "ops:<executionId>"：验证器 V2 以「由本次执行写」承重（⛔ 不是随便谁都能改）。
+        // 执行入口在本模块（OmsOrderReturnApplyServiceImpl#updateStatus，事务内按目标状态做 CAS）。
+        // 动作固定为「确认退货」（status 0→1）；完成退货（2）与拒绝（3）由人工操作，不归这里。
+        // 执行前在本类内再查一次申请单与订单金额，确认申请单仍为待处理（0）、0 < return_amount ≤ pay_amount，
+        // 任一不满足即返回 409 转人工，不写库再靠验证器补救。
+        // 验证器收尾时还会独立复核一次，两层校验互不依赖。
+        // handle_man 写 "ops:<executionId>"，验证器据此确认这条记录是由本次执行写入的。
         map.put(ACTION_HANDLE_RETURN_APPLY, (planId, executionId, serviceKey, plan) -> {
             Map<String, Object> envelope = new LinkedHashMap<>();
             Long applyId = parseLong(plan.get("apply_id_raw"));
@@ -490,32 +481,28 @@ public class OpsRepairGateway implements ApplicationRunner {
                     : "0 行：申请单状态在本事务外已变化 ⇒ escalate_human");
             return envelope;
         });
-        // 🔴 B-4 `reconcile_refund_status`（MO-WRAP-W4 方案甲）：执行口在 portal
-        //    （`/internal/ops/reconcile/refund-status`），体里 ⛔ 只有 `apply_id`——权威读数由 portal
-        //    问通道（按幂等号）得出，网关 ⛔ 代填结果。404/409 契约码是「明确拒绝」⇒ 解码器回落分支收口；
-        //    信封 result=UNKNOWN（通道说不清）是合法终态 ⇒ 验证器把 refund_status=0 读作 INCONCLUSIVE。
+        // 执行入口在 portal 的 /internal/ops/reconcile/refund-status，请求体只有 apply_id：
+        // 权威结果由 portal 按幂等号向支付通道查询，网关不代填。404/409 是明确拒绝；
+        // 通道答复 UNKNOWN 时，验证器把 refund_status=0 读作不可确认。
         map.put(ACTION_RECONCILE_REFUND_STATUS, (planId, executionId, serviceKey, plan) -> {
             Map<String, Object> request = new LinkedHashMap<>();
             request.put("apply_id", parseLong(plan.get("apply_id_raw")));
             return portalOpsClient.refundStatus(serviceKey, request);
         });
-        // 🔴 B-3 `execute_approved_refund`（MO-WRAP-W5，本地桩形状档）：执行链经本模块退款服务转调
-        //    portal（幂等号/状态门/物流单号门/金额门全在 portal 侧，⛔ 网关不重复造第二份判据）。
-        //    🔴 R0-B01：**只接明确拒绝**（ApiException）；超时/IO/解码失败一律上抛走 ⑩b。
+        // 执行链经本模块的退款服务转调 portal，幂等号、状态门、物流单号门、金额门都在 portal 侧校验，
+        // 网关不重复实现。只接明确拒绝（ApiException）；超时、IO、解码失败一律上抛，按响应丢失处理。
         map.put(ACTION_EXECUTE_APPROVED_REFUND, (planId, executionId, serviceKey, plan) ->
                 executeApprovedRefund(returnApplyService, executionId, plan));
         return map;
     }
 
     /**
-     * `execute_approved_refund` 的执行体（R0-B01）。
+     * execute_approved_refund 的执行体：只把 {@link ApiException} 当作 portal 的明确拒绝，就地返回 409 信封。
+     * Feign 超时、连接失败、解码失败都可能是「副作用已提交但响应丢失」，必须向上抛出，
+     * 由调用方转 RECOVERING 复查，不能把结果未知写成业务拒绝。
      *
-     * <p>只有 {@link ApiException} = portal **明确拒绝**（`OmsOrderReturnApplyServiceImpl#refund` 把
-     * `body.code != 200` 转成它）⇒ 就地落 409 信封。⛔ 不再 `catch (Exception)`：Feign 超时/连接失败/
-     * 解码失败都可能是「副作用已提交而响应丢失」，必须向上抛，由 {@code execute()} ⑩b 转
-     * {@code RECOVERING} 复查收口（⛔ 把"未知"写成"业务拒绝"）。
-     *
-     * <p>包内可见 + 静态：让单测直接钉「明确拒绝 vs 响应丢失」两分类，不必绕过执行守卫造 L3/未启用动作。
+     * <p>包内可见且为静态，便于单元测试直接验证「明确拒绝」与「响应丢失」两种分类，
+     * 不必构造 L3 或未启用动作来绕过执行前检查。
      */
     static Map<String, Object> executeApprovedRefund(OmsOrderReturnApplyService returnApplyService,
                                                      long executionId, Map<String, Object> plan) {
@@ -536,20 +523,19 @@ public class OpsRepairGateway implements ApplicationRunner {
                     ? "退款已执行成功（refundTradeNo=" + r.getRefundTradeNo() + "，券回退/积分冲销随成功收口）"
                     : "portal 返回非成功态（refundStatus=" + (r == null ? "null" : r.getRefundStatus()) + "）");
         } catch (ApiException e) {
-            // 明确拒绝：portal 已回「业务门拒绝」的信封（状态门/物流单号门/金额门）
+            // portal 已明确回业务门拒绝（状态门 / 物流单号门 / 金额门）。
             envelope.put("code", CODE_CONFLICT);
             envelope.put("outcome_code", "CANDIDATE_REJECTED");
             envelope.put("message", "portal 业务门明确拒绝：" + e.getMessage());
         }
-        // ⛔ 其余异常不接：Feign 超时/IO/解码失败 ⇒ 交给 execute() ⑩b 转 RECOVERING（响应丢失 ≠ 业务失败）
+        // 其余异常不在这里接：Feign 超时、IO、解码失败交给 execute 转 RECOVERING（响应丢失不等于业务失败）。
         return envelope;
     }
 
-    /** 启动/定时触发（卡面「启动 + 每 5 分钟」）：异常一律吞在调度线程内，⛔ 不因一次扫描失败打断调度。 */
+    /** 启动时记录恢复扫描的调度参数。扫描本身由构造时创建的调度器执行，单次失败不会中断后续轮次。 */
     @Override
     public void run(ApplicationArguments args) {
-        // 🔴 R6（B-15）：原来这里写死 `Math.max(30L, 300L)` —— 与调度实际用的配置值可能不同，
-        //    排障按日志推算轮询节奏会算错。改成打印建调度器读的**同一枚字段**，日志与真实节奏单一来源。
+        // 打印调度器实际使用的间隔字段，避免日志里的数字与真实轮询节奏不一致。
         LOGGER.info("MallOps 恢复扫描调度已启动（worker={}，间隔={}s）", workerId,
                 recoveryScanIntervalSeconds);
     }
@@ -570,7 +556,7 @@ public class OpsRepairGateway implements ApplicationRunner {
     // 对外入口
     // ------------------------------------------------------------------
 
-    /** 执行结果信封：{@code code} 既是 CommonResult 的 code，也是调用方回给前端的判据。 */
+    /** 执行结果信封：{@code code} 同时作为接口返回给前端的 code。 */
     public static final class Outcome {
         public final long code;
         public final String resultCode;
@@ -599,12 +585,12 @@ public class OpsRepairGateway implements ApplicationRunner {
     }
 
     /**
-     * 受理一次执行（02 §3.4 完整时序）。同步走完「短事务受理 → 事务外 Feign → 独立验证 → 终态回写」；
-     * 返回 {@code 202} = **已受理**（≠ 修复成功，终态见 execution 行）。
+     * 受理一次执行：同步走完「短事务受理 → 事务外调用执行入口 → 独立验证 → 终态回写」。
+     * 返回 202 只表示已受理，不代表修复成功，最终状态看执行记录。
      *
-     * @param idempotencyKey 请求头 Idempotency-Key：**只留痕，不参与业务幂等**。业务幂等键由服务端生成
-     *                        {@code {plan_id}:{action}:1}（⛔ 客户端不可改号）；本键进执行审计的
-     *                        {@code client_idempotency_key} 字段，供排障时与调用方的重试对齐（R4/B-09）
+     * @param idempotencyKey 请求头 Idempotency-Key，只用于留痕，不参与业务幂等。
+     *                       业务幂等键由服务端生成为 {plan_id}:{action}:1，客户端不能改；
+     *                       这个键写进执行审计的 {@code client_idempotency_key}，用于排障时与调用方的重试对齐。
      */
     public Outcome execute(long planId, int expectedVersion, String precheckId, String actor,
                            String idempotencyKey, String requestId) {
@@ -617,17 +603,16 @@ public class OpsRepairGateway implements ApplicationRunner {
             final int version = number(plan.get("version")).intValue();
             final int status = number(plan.get("status")).intValue();
             final int riskLevel = number(plan.get("risk_level")).intValue();
-            // 🔴 免审批档（L1，8.49/03 §4.1 新增边）：`approval_required=false` 的动作从 PRECHECKED(2) 直接进 EXECUTING(5)；
-            //    其余（含未注册/缺格）一律走既有「APPROVED(4) → EXECUTING(5)」那一套（失败关闭见 ActionRegistry.approvalRequired）。
+            // 免审批档（L1）：approval_required=false 的动作允许从预检完成（2）直接进入执行中（5）；
+            // 其余动作（含未注册）仍要求已批准（4）。
             final boolean needApproval = actionRegistry.approvalRequired(action);
             final int requiredFrom = needApproval ? PLAN_APPROVED : PLAN_PRECHECKED;
-            // 🔴 免审批档的第二道口径：数据库侧那条新边只在 `risk_level=1` 放行 ⇒ 网关先把口径对齐，给出可分辨的拒绝原因
+            // 数据库里这条捷径只对 risk_level=1 放行，这里先做同样的判断，以便拒绝时给出明确原因。
             final boolean l1Consistent = needApproval || riskLevel == 1;
             final String approvedBy = str(plan.get("approved_by"));
             final String approvedDigest = str(plan.get("approved_command_digest"));
-            // 冻结的目标主键：订单类动作取 params.order_id；秒杀类动作（C-2）取 params.relation_id；
-            // 锁定账动作（C-1，MO-M11-6b）取 params.sku_id。
-            // 🟠 三者的主键都冻结进 `ops_repair_execution.order_id` 列（列名沿用，语义 = 目标对象主键）。
+            // 目标主键：订单类动作取 params.order_id，秒杀类动作取 params.relation_id，锁定账动作取 params.sku_id。
+            // 三者都写进 ops_repair_execution.order_id 列（列名沿用，语义是目标对象主键）。
             Long orderId = parseLong(plan.get("order_id_raw"));
             if (orderId == null) {
                 orderId = parseLong(plan.get("relation_id_raw"));
@@ -635,21 +620,18 @@ public class OpsRepairGateway implements ApplicationRunner {
             if (orderId == null) {
                 orderId = parseLong(plan.get("sku_id_raw"));
             }
-            // 🔴 MO-WRAP-R1：券配额动作的目标是**券模板**（D-4），既不是订单也不是 sku。
-            //    不加这一支 ⇒ targetId 落 null ⇒ 后面 NPE 或被当成"无目标"。
+            // 券配额动作的目标是券模板，不是订单也不是 sku；漏掉这一支会得到空目标。
             if (orderId == null) {
                 orderId = parseLong(plan.get("coupon_id_raw"));
             }
-            // 🔴 MO-WRAP-W3：处理退货申请的目标是**申请单**（D-1）。不加这一支 ⇒ targetId=0 ⇒
-            //    验证器读不到行 ⇒ INCONCLUSIVE（负向腿真机踩到：409 拒绝被误收口成"不可确认"）。
+            // 处理退货申请的目标是申请单；漏掉这一支会取到空目标，验证器读不到行而判为不可确认。
             if (orderId == null) {
                 orderId = parseLong(plan.get("apply_id_raw"));
             }
             final long incidentId = number(plan.get("incident_id")).longValue();
             final String serviceKey = planId + ":" + action + ":1";
 
-            // 🔴 R4（B-10）：五条目标键分支都没命中 ⇒ 后面的前置 409 会叫停（⛔ 不再让 order_id 落 0）。
-            // ① 幂等预检：同键 ⇒ 返回已有 execution_id（⛔ 不回执行）；同计划异键 ⇒ 409
+            // ① 幂等预检：同一幂等键返回已有执行记录，不重复执行；同一计划出现不同幂等键则返回 409。
             Map<String, Object> existing = readExecutionByPlan(c, planId);
             if (existing != null) {
                 if (serviceKey.equals(str(existing.get("idempotency_key")))) {
@@ -661,25 +643,22 @@ public class OpsRepairGateway implements ApplicationRunner {
                         "该计划已存在另一条执行（idempotency_key 不一致，UNIQUE(plan_id) 兜底）");
             }
 
-            // 🔴 R4（B-10）落点：目标主键全缺 ⇒ 前置 409（幂等命中路径已在上一步返回，⛔ 不受影响）。
-            // 🔴 2026-10-21 补：本前置**只适用于注册表声明了单目标的动作** —— 批量/无单目标动作
-            //    （`run_timeout_cancel_sweep` 只有 batch_limit、`replay_es_sync_failure` 只有 limit）
-            //    本来就没有目标键；旧写法无条件叫停 ⇒ 这两动作一律 409（组18 live 首跑现证：
-            //    受理 202 被读成 409，批量动作整条链断在入口）。判据：动作的 `params_schema.fields`
-            //    里有没有五条目标键之一；注册表未声明 ⇒ 本前置不适用（后面 ②-0 的「未注册」闸照旧兜）。
+            // 目标主键全缺时拒绝执行。该检查只适用于注册表声明了单目标的动作：
+            // 批量动作（run_timeout_cancel_sweep 只有 batch_limit，replay_es_sync_failure 只有 limit）本来就没有目标键，
+            // 无条件拒绝会让它们无法执行。判断依据是 params_schema.fields 是否包含五种目标键之一；
+            // 注册表没有声明时本检查不适用，后面「动作未注册」的检查会兜底。
             if (orderId == null && declaresSingleTarget(actionRegistry.schema(action))) {
                 auditSecurity(c, incidentId, actor, requestId, "OPS_TARGET_ID_MISSING");
                 return Outcome.failure(CODE_CONFLICT, "OPS_TARGET_ID_MISSING",
                         "计划 params 里没有可用的目标主键（order_id/relation_id/sku_id/coupon_id/apply_id 全缺）");
             }
-            // 🔴 执行行 `order_id` 是 NOT NULL（03 §3.5）⇒ 注册表声明为**无单目标**的批量动作写 sentinel 0。
-            //    ⛔ 这不是「缺目标兜底」：声明了目标的动作缺键时上一行已 409 叫停，到不了这里
-            //    （B-10 原写法把兜底一并删掉 ⇒ 批量动作在 insertExecution 里 NPE，组18 live 首跑现证）。
+            // 执行记录的 order_id 是 NOT NULL，无单目标的批量动作写 0。
+            // 这不是缺目标的兜底：声明了目标的动作缺键时上一步已经拒绝，走不到这里。
             final long targetId = orderId == null ? NO_SINGLE_TARGET_ID : orderId;
 
-            // ②-0 守卫：动作已注册且已启用（注册 ≠ 允许执行；`Plan1/09 §3` 边界 4 / 卡 M10 §判据「禁用档不可执行」）。
-            //      与 precheck 那半**正交**：⛔ 不拿「precheck 已经拦过」当前提（预检令牌是另一个面、可被别的路径签出）。
-            //      fail-closed：未注册 or enabled=false ⇒ 直接失败；⛔ 不落地执行、⛔ 不调 portal（一切副作用之前）。
+            // ②-0 动作必须已注册且已启用：注册不等于允许执行。
+            // 不拿「预检已经拦过」当前提，因为预检令牌可能由其他路径签发。
+            // 未注册或 enabled=false 时直接失败，此前不产生任何副作用，也不调用 portal。
             Map<String, Object> registeredAction = findRegisteredAction(action);
             if (registeredAction == null || !Boolean.TRUE.equals(registeredAction.get("enabled"))) {
                 LOGGER.warn("动作不可执行（{}）⇒ 拒绝执行计划 {}（action={}，执行侧独立复核注册表）",
@@ -691,9 +670,8 @@ public class OpsRepairGateway implements ApplicationRunner {
                                 : "动作未启用（enabled=false，status=" + str(registeredAction.get("status")) + "）：" + action);
             }
 
-            // ②-1 守卫：动作**有网关执行器**（🔴 MO-M10d：「注册表启用了」≠「网关会执行它」）。
-            //      此前路由隐式写死（:362 无条件调 reconcileOrderPayment）⇒ 多启用一个动作就**误送到支付端点**。
-            //      fail-closed：无执行器 ⇒ 直接失败；⛔ 不落地执行、⛔ 不调任何业务端点（与 ②-0 同一位置口径）。
+            // ②-1 动作必须有网关执行器：注册表启用不等于网关会执行。
+            // 没有执行器时直接失败，不写执行记录，也不调用任何业务接口。
             if (!executors.containsKey(action)) {
                 LOGGER.warn("动作无网关执行器（{}）⇒ 拒绝执行计划 {}（⛔ 不落到任何业务端点）", action, planId);
                 auditSecurity(c, incidentId, actor, requestId, "OPS_ACTION_NO_EXECUTOR");
@@ -701,7 +679,7 @@ public class OpsRepairGateway implements ApplicationRunner {
                         "动作已注册且已启用，但网关尚无执行器（路由表未登记）：" + action);
             }
 
-            // ② 守卫：状态 / 版本（免审批档（L1）接受 PRECHECKED(2)；需审批档仍只认 APPROVED(4)）
+            // ② 状态与版本：免审批档接受预检完成（2），需审批档只接受已批准（4）。
             if (!l1Consistent) {
                 return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_NOT_APPROVED",
                         "免审批档只对 risk_level=1 开放（实际 risk_level=" + riskLevel + "）：" + action);
@@ -715,7 +693,7 @@ public class OpsRepairGateway implements ApplicationRunner {
                         "If-Match 期望 version=" + expectedVersion + " 实际 " + version);
             }
 
-            // ③ 守卫：创建超窗 或 incident 已非 IN_PROGRESS/WAITING_REPAIR ⇒ 转 STALE（过程内同事务写审计）
+            // ③ 计划创建过久，或关联事件已不在处理中 / 等待修复状态时，计划转失效（STALE），并在同一事务里写审计。
             final int ageSeconds = number(plan.get("age_seconds")).intValue();
             final Integer incidentStatus = readIncidentStatus(c, incidentId);
             final boolean incidentOk = incidentStatus != null
@@ -727,9 +705,8 @@ public class OpsRepairGateway implements ApplicationRunner {
                         "计划已失效（转 STALE，⛔ 不落地执行）：" + describe(t));
             }
 
-            // ④ 守卫：摘要重算比对。需审批档（L2/L3）与批准时那枚**逐字节比对**；免审批档（L1）本就没有
-            //    「批准摘要」可比，但**仍必须可重算** —— 算出的这一枚会冻进 `execution.params_digest`，
-            //    成为该次执行唯一的命令绑定（04 §F-42「摘要单一事实源」照旧）。
+            // ④ 摘要重算比对：需审批的动作与批准时的摘要逐字节比较；免审批动作没有批准摘要，
+            // 但仍必须能重算——算出的值会冻结进执行记录的 params_digest，作为本次执行的命令绑定。
             if (needApproval && (approvedDigest == null || approvedDigest.isEmpty())) {
                 return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_NOT_APPROVED", "计划无已批准命令摘要");
             }
@@ -737,7 +714,7 @@ public class OpsRepairGateway implements ApplicationRunner {
             try {
                 currentDigest = computeDigest(c, planId, schemaVersionOf(action));
             } catch (SQLException e) {
-                // 函数 SIGNAL（形状/类型超 v1 规则）也按「不可信」处理：转 STALE + 审计（失败关闭）
+                // 数据库函数抛错（形状或类型不符合规则）同样按不可信处理：转 STALE 并写审计。
                 callTransition(c, planId, requiredFrom, PLAN_STALE, actor, "执行前守卫：摘要重算被拒（规则形状不符）");
                 auditSecurity(c, incidentId, actor, requestId, "OPS_DIGEST_RECOMPUTE_FAILED");
                 return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_STALE", "命令摘要重算失败（转 STALE + 审计）");
@@ -754,25 +731,25 @@ public class OpsRepairGateway implements ApplicationRunner {
                         "命令摘要与批准时不符（转 STALE + 审计）；关键内容变化必须 version+1 重走审批");
             }
 
-            // ⑤ 守卫：L3 永不自主执行 ⇒ 423
+            // ⑤ L3 风险动作永不自主执行，直接返回 423。
             if (riskLevel == 3) {
                 auditSecurity(c, incidentId, actor, requestId, "OPS_RISK_FORBIDDEN_L3");
                 return Outcome.failure(CODE_RISK_FORBIDDEN, "OPS_RISK_FORBIDDEN", "L3 动作不经网关执行（人工/线下）");
             }
 
-            // ⑥ 守卫：职责分离（执行人 ≠ 审批人）
+            // ⑥ 职责分离：执行人不能是审批人。
             if (actor != null && actor.equals(approvedBy)) {
                 auditSecurity(c, incidentId, actor, requestId, "OPS_EXECUTOR_IS_APPROVER");
                 return Outcome.failure(CODE_CONFLICT, "OPS_EXECUTOR_IS_APPROVER", "执行人不得与审批人相同");
             }
 
-            // ⑦ 守卫：precheck 签名令牌（绑 plan_id + version + checked_at，TTL 5 分钟）
+            // ⑦ 预检令牌必须有效：签名绑定 plan_id、计划版本与签发时间，默认有效期 5 分钟。
             if (!verifyPrecheck(precheckId, planId, version)) {
                 auditSecurity(c, incidentId, actor, requestId, "OPS_PRECHECK_INVALID");
                 return Outcome.failure(CODE_CONFLICT, "OPS_PRECHECK_INVALID", "precheck 令牌无效/过期/版本不符");
             }
 
-            // ⑧ 短事务：计划 4→5 + 冻结执行记录 + attempt 审计（提交后才发起 Feign）
+            // ⑧ 短事务：计划转执行态、写入执行记录、写受理审计；提交后才发起外部调用。
             final long executionId;
             try {
                 c.setAutoCommit(false);
@@ -784,14 +761,12 @@ public class OpsRepairGateway implements ApplicationRunner {
                             "计划转执行态失败（条件更新未命中）：" + describe(t));
                 }
                 executionId = insertExecution(c, plan, version, targetId, action, currentDigest, precheckId, serviceKey);
-                // 执行租约字段（EXECUTING 期用作超时截止；G-47 的 INSERT 清单不含它 ⇒ 同事务内 UPDATE）
+                // 恢复租约字段不在插入语句的列清单里，插入后在同一事务内补写。
                 updateRecoveryLease(c, executionId, null, recoveryLeaseSeconds);
                 insertAudit(c, incidentId, SVC_GATEWAY, "EXECUTE", "4", "5",
                         jsonObj("plan_id", planId, "plan_version", version, "order_id", targetId,
                                 "operator", actor, "idempotency_key", serviceKey, "fence", 0,
-                                // 🔴 R4（B-09）：请求头那枚键**不当业务幂等键**（服务端生成 `serviceKey`，
-                                //    客户端不可改号），但必须留痕 —— 原实现收下就丢，排障时无法把这一次执行
-                                //    与调用方那一次重试对上。留 null 时写空串（JSON 里 ⛔ 写 null 值）。
+                                // 请求头里的幂等键不参与业务幂等，但必须留痕，方便把本次执行与调用方的重试对应起来；为空时写空串。
                                 "client_idempotency_key", idempotencyKey == null ? "" : idempotencyKey),
                         "exec:" + executionId + ":attempt:0", requestId);
                 c.commit();
@@ -799,7 +774,7 @@ public class OpsRepairGateway implements ApplicationRunner {
             } catch (SQLException e) {
                 safeRollback(c);
                 if (isDuplicateKey(e)) {
-                    // UNIQUE(plan_id) 兜底：并发同计划 ⇒ 回滚本次事务，读已存在执行并返回（⛔ 不当业务失败）
+                    // 唯一索引兜底：同一计划并发受理时，回滚本次事务并返回已存在的执行记录，不当成业务失败。
                     Map<String, Object> dup = readExecutionByPlan(c, planId);
                     if (dup != null) {
                         return Outcome.accepted(number(dup.get("id")).longValue(),
@@ -810,18 +785,18 @@ public class OpsRepairGateway implements ApplicationRunner {
                 return Outcome.failure(CODE_SERVER_ERROR, "OPS_TX_FAILED", "受理事务失败（详见服务端日志）");
             }
 
-            // ⑨ 事务外调**本动作自己的执行口**（分派表；0 重试 5s 超时）；成败一律读 body.code，⛔ 只看 HTTP 状态码
+            // ⑨ 事务外调用本动作自己的执行入口（按分派表；不重试，默认 5 秒超时）；成功与否只看 body.code，不看 HTTP 状态码。
             Map<String, Object> response;
             try {
                 response = executors.get(action).invoke(planId, executionId, serviceKey, plan);
             } catch (PortalOpsClient.ContractRejectionException e) {
-                // ⑩a portal 以 4xx 契约信封**明确拒绝**（ErrorDecoder 已把 body 解出来）⇒ ⛔ 不是"响应丢失"：
-                //     走既有 body.code 分支按明确失败收口（终态仍由验证器读库得出，⛔ 不拿 HTTP 状态码下结论）。
+                // ⑩a 远端以 4xx 契约信封明确拒绝（ErrorDecoder 已解出 body），不属于响应丢失：
+                // 按 body.code 走明确失败路径，终态仍由验证器读库得出，不拿 HTTP 状态码下结论。
                 LOGGER.info("portal 明确拒绝执行 {}（HTTP {}，body.code={}）⇒ 按业务失败收口（⛔ 不转 RECOVERING）",
                         executionId, e.status(), bodyCode(e.contractBody()));
                 response = e.contractBody();
             } catch (Exception e) {
-                // ⑩b 真异常（超时/IO/连接失败/无信封响应）⇒ ⛔ 不判失败：执行 1→3 RECOVERING（条件更新带 fence）
+                // ⑩b 超时、IO、连接失败或响应无信封：结果未知，不判失败，执行记录转 RECOVERING 等待复查（条件更新带 fence）。
                 LOGGER.warn("portal 修复调用异常 ⇒ 执行 {} 转 RECOVERING（⛔ 不判失败）", executionId);
                 enterRecovering(c, incidentId, executionId, planId, targetId, serviceKey, 0, actor, requestId,
                         e.getClass().getSimpleName());
@@ -829,22 +804,21 @@ public class OpsRepairGateway implements ApplicationRunner {
             }
 
             final long bodyCode = bodyCode(response);
-            // 🔴 R3（B-04）：portal 各口把 `outcome_code` 放在 **data 里**（`InternalOpsReconcileController:74`、
-            //    关单口同形）⇒ 只读顶层等于永远拿不到 ⇒ settle 的「他方完成」分支从来不会触发。
-            //    先读顶层、再退到 data（两种形状都认）。
+            // portal 各接口把 outcome_code 放在 data 里，网关自造的信封放在顶层：
+            // 两种形状都要读，否则拿不到业务结果码，「他方完成」分支永远不会触发。
             final String portalOutcome = portalOutcomeOf(response);
             final String portalMsg = bodyString(response, "message");
             final boolean success = bodyCode == 200L;
 
-            // ⑪ 执行 1→2 VERIFYING（条件更新带 status+fence；被恢复 worker 夺权则 ⛔ 不覆盖）
+            // ⑪ 执行记录从执行中（1）转验证中（2）；条件更新带状态和 fence，若已被恢复流程接管则不覆盖。
             if (!moveExecution(c, executionId, EXEC_EXECUTING, EXEC_VERIFYING, 0, null)) {
                 return Outcome.accepted(executionId, currentExecutionStatus(c, executionId),
                         "执行已被恢复流程接管，本次不覆盖其状态");
             }
-            // 计划 5→6 VERIFYING（过程内同事务写审计）
+            // 计划从执行中（5）转验证中（6），存储过程内部同时写审计。
             callTransition(c, planId, PLAN_EXECUTING, PLAN_VERIFYING, SVC_GATEWAY, "进入独立验证");
 
-            // ⑫ 独立验证器按**动作**重读不变量（订单/券/…各有自己的判定集）；⛔ 网关不用 HTTP 200 判成功
+            // ⑫ 验证器按动作重读各自的不变量（订单、券等各有自己的判定集）；网关不用 HTTP 200 判断成功。
             OpsRepairVerifier.Result vr = verifier.verifyForAction(action, orderId == null ? -1L : orderId,
                     executionId, serviceKey);
             Settlement settlement = settle(vr, portalOutcome, ASYNC_ACTIONS.contains(action));
@@ -854,14 +828,14 @@ public class OpsRepairGateway implements ApplicationRunner {
             final String errorCode = success ? null : truncate(String.valueOf(bodyCode), 32);
             final String errorMsg = success ? null : truncate(portalMsg == null ? "portal 返回非成功码" : portalMsg, 500);
 
-            // ⑬ 终态回写：execution 终态 + 计划 6→终态 + incident + 审计（同一事务）
+            // ⑬ 终态回写：执行记录、计划、事件与审计在同一个事务里提交。
             try {
                 c.setAutoCommit(false);
                 if (settlement.awaitingAsync) {
-                    // 🔴 异步动作「未排空」：⛔ 不落终态 —— execution 回非终态 RECOVERING(3) 并**续租**，
-                    //    计划留在 VERIFYING(6)、incident 不动；由恢复扫描轮询到排空（VERIFIED）或超窗（ESCALATED）。
-                    //    ⛔ 不写 outcome_code/verify_result 等终态列（读出来应仍是「未定」，02 §3.5）。
-                    //    🔴 R0-B02：被恢复流程夺权（fence 已变）⇒ 本条 0 行，⛔ 不续租、不写审计、不报"已收口"。
+                    // 异步动作尚未排空：不落终态。执行记录回到非终态的 RECOVERING（3）并续租，计划停在验证中（6），
+                    // 事件不动；由恢复扫描轮询到排空（VERIFIED）或超过重领上限（ESCALATED）。
+                    // 不写 outcome_code、verify_result 等终态字段，读出来应仍是「未定」。
+                    // 若已被恢复流程接管（fence 已变），更新命中 0 行，此时不续租、不写审计、不宣称已收尾。
                     if (!moveExecution(c, executionId, EXEC_VERIFYING, EXEC_RECOVERING, 0, null)) {
                         c.rollback();
                         c.setAutoCommit(true);
@@ -874,9 +848,8 @@ public class OpsRepairGateway implements ApplicationRunner {
                                     "fence", 0, "reason", "ASYNC_AWAITING", "portal_body_code", bodyCode),
                             "exec:" + executionId + ":pending:0", requestId);
                 } else {
-                    // 🔴 R0-B02：终态写必须带 fence 条件并判返回值。被恢复扫描领先领取（fence+1）后，
-                    //    本条 0 行 ⇒ 立刻回滚返回，⛔ 不得再改 incident/写审计/对外宣布"终态已回写"
-                    //    （否则可把对方判定的 ESCALATED(5) 覆写成 RESOLVED(4)，计划/事件自相矛盾）。
+                    // 终态写必须带 fence 条件并检查返回值：若恢复扫描已先领取（fence 加一），本次更新命中 0 行，
+                    // 立刻回滚，不改事件、不写审计，避免把对方判定的 ESCALATED 覆写成 RESOLVED。
                     if (!moveExecution(c, executionId, EXEC_VERIFYING, settlement.execStatus, 0,
                             new Terminal(settlement.outcomeCode, verifyJson, afterJson, errorCode, errorMsg))) {
                         c.rollback();
@@ -909,10 +882,10 @@ public class OpsRepairGateway implements ApplicationRunner {
     }
 
     /**
-     * 恢复扫描：按 03 §4.3 定稿口径领取租约失效的**全部非终态**（{@code status IN (1,2,3)}），
-     * 领取 = 条件更新 + {@code fence+1}（双 worker 只有一个拿到）；领不到的跳过。
+     * 恢复扫描：领取租约已失效的非终态执行记录（status 为 1、2、3）。
+     * 领取通过条件更新完成并令 fence 加一，多个实例同时扫描时只有一个能领到，领不到的跳过。
      *
-     * @return 本轮真正领取并收口的条数
+     * @return 本轮真正领取并处理完的条数
      */
     public int recoverExpired(String workerId, String trigger) {
         List<Object[]> candidates;
@@ -934,8 +907,8 @@ public class OpsRepairGateway implements ApplicationRunner {
         }
         int done = 0;
         for (Object[] row : candidates) {
-            // 🔴 R4（B-13）：逐条隔离 —— 单条坏行（租约/状态被并发改、库瞬断、验证器抛）⛔ 不许中断整轮，
-            //    否则它后面的候选这一轮全部不处理，而调度器只会说「本轮领取 0 条」（看起来像没事）。
+            // 逐条隔离：单条记录失败（并发改动、数据库瞬断、验证器抛异常）不能中断整轮，
+            // 否则后面的候选本轮都不会被处理，日志却只显示本轮领取 0 条。
             try {
                 if (recoverOne(((Number) row[0]).longValue(), ((Number) row[1]).intValue(), workerId, trigger)) {
                     done++;
@@ -949,11 +922,10 @@ public class OpsRepairGateway implements ApplicationRunner {
     }
 
     /**
-     * 对单条执行做复查收口（领取成功 = 授权已收回，才允许下结论）。
+     * 对指定执行记录手动做一次复查并写结论，只有成功领取（租约失效且 fence 匹配）才会下结论。
      *
-     * <p>🔴 R6（B-15）：这是**单条手工/测试入口** —— 生产调度只走 {@link #recoverExpired}（扫描候选 + 逐条隔离）。
-     * 保留它的原因：IT 与人工排障要能对指定 execution 立刻跑一轮而不用等扫描窗口。⛔ 不要把它接进定时器：
-     * 它不做候选筛选，等于绕过「租约失效才能领」这条前置。
+     * <p>本方法是手工/测试入口，生产调度只走 {@link #recoverExpired}，因为后者会先筛选候选。
+     * 不要把这个方法接进定时器：它不做候选筛选，会绕过「租约失效才能领取」的前置条件。
      */
     public Outcome recover(long executionId, String workerId, String trigger) {
         int fence;
@@ -974,17 +946,17 @@ public class OpsRepairGateway implements ApplicationRunner {
     }
 
     // ------------------------------------------------------------------
-    // precheck 一次性签名令牌（HMAC 绑 plan_id + plan_version + checked_at，TTL 5 分钟）
+    // 预检一次性签名令牌：HMAC 绑定 plan_id、计划版本与签发时间，默认 5 分钟有效
     // ------------------------------------------------------------------
 
-    /** 签发 precheck 令牌 {@code PC-{planId}-{version}-{checkedAt}-{hmac16}}（04 §A4）。 */
+    /** 签发预检令牌，格式为 {@code PC-{planId}-{version}-{checkedAt}-{hmac16}}。 */
     public String signPrecheck(long planId, int version, long checkedAtMillis) {
         String payload = planId + ":" + version + ":" + checkedAtMillis;
         String mac = hmacHex(payload);
         return "PC-" + planId + "-" + version + "-" + checkedAtMillis + "-" + mac.substring(0, 16);
     }
 
-    /** 验签 + 验版本 + 验有效期（5 分钟；允许 60 s 时钟偏移）。 */
+    /** 校验预检令牌：签名、计划 ID、版本与有效期，允许 60 秒时钟偏移。 */
     public boolean verifyPrecheck(String token, long planId, int version) {
         if (token == null || token.isBlank()) {
             return false;
@@ -1015,14 +987,14 @@ public class OpsRepairGateway implements ApplicationRunner {
         return checkedAt <= now + 60_000L && (now - checkedAt) <= precheckTtlMillis;
     }
 
-    /** 动作 `params_schema.schema_version`（🔴 04 §F-42 / 卡 M10：进命令摘要）；未注册或无契约 ⇒ 0（永不匹配的哨兵，失败关闭）。 */
+    /** 动作的 params_schema 版本号，参与命令摘要计算；未注册或没有契约时返回 0，使摘要永远不匹配（失败关闭）。 */
     public int schemaVersionOf(String action) {
         Map<String, Object> schema = (action == null) ? null : actionRegistry.schema(action);
         Object sv = (schema == null) ? null : schema.get("schema_version");
         return (sv instanceof Integer) ? (Integer) sv : 0;
     }
 
-    /** 当前命令摘要（唯一事实源 = SQL 函数；`schema_version` 取自动作注册表 ⇒ 改 Schema 必使旧审批摘要不匹配）。 */
+    /** 按 SQL 函数重算当前命令摘要；schema_version 来自动作注册表，因此改动 schema 会让旧审批的摘要不再匹配。 */
     public String commandDigest(long planId, String action) {
         try (Connection c = dataSource.getConnection()) {
             return computeDigest(c, planId, schemaVersionOf(action));
@@ -1058,7 +1030,7 @@ public class OpsRepairGateway implements ApplicationRunner {
     }
 
     // ------------------------------------------------------------------
-    // 恢复领取与收口
+    // 恢复领取与结论回写
     // ------------------------------------------------------------------
 
     private boolean recoverOne(long executionId, int expectedFence, String workerId, String trigger) {
@@ -1071,7 +1043,7 @@ public class OpsRepairGateway implements ApplicationRunner {
             if (status != EXEC_EXECUTING && status != EXEC_VERIFYING && status != EXEC_RECOVERING) {
                 return false;
             }
-            // 领取（授权收回的唯一时点 = 本事务成功提交）：条件更新 + fence+1 + 新 owner/租约
+            // 领取：条件更新并令 fence 加一、写入新的 owner 和租约；事务提交成功才算真正收回授权。
             c.setAutoCommit(false);
             int rows;
             try (PreparedStatement ps = c.prepareStatement(
@@ -1089,7 +1061,7 @@ public class OpsRepairGateway implements ApplicationRunner {
             if (rows != 1) {
                 c.rollback();
                 c.setAutoCommit(true);
-                return false;    // 双 worker 只有一个拿到；领不到 ⇒ 不重放写
+                return false;    // 多个 worker 同时领取时只有一个能成功；领不到就不再处理
             }
             int newFence = expectedFence + 1;
             long planId = number(row.get("plan_id")).longValue();
@@ -1111,17 +1083,16 @@ public class OpsRepairGateway implements ApplicationRunner {
             c.commit();
             c.setAutoCommit(true);
 
-            // 领取成功后（授权已收回）才跑**本动作的完整判定集**并四分收口
-            // （🔴 动作取自执行行冻结列，⛔ 不猜：同一枚 `recovers` 也要能收非支付动作的残留）
+            // 领取成功后（授权已收回）才按动作跑完整判定集并给出结论；动作取自执行记录冻结的 action 列，不靠推测。
             String action = str(row.get("action"));
             OpsRepairVerifier.Result vr = verifier.verifyForAction(action,
                     orderId == null ? -1L : orderId, executionId, serviceKey);
-            // 🔴 异步动作：还在重领上限内 ⇒ 再续一轮（⛔ 不落终态）；超上限 ⇒ 按「超窗仍不可确认」转终态 ESCALATED
+            // 异步动作在重领上限内再等一轮，不落终态；超过上限按「超时仍不可确认」转 ESCALATED。
             boolean asyncPending = ASYNC_ACTIONS.contains(action) && newFence <= MAX_ASYNC_RECOVERY_ATTEMPTS;
             Settlement settlement = settle(vr, null, asyncPending);
             c.setAutoCommit(false);
             if (settlement.awaitingAsync) {
-                // 本轮仍「未排空」：状态保持 RECOVERING、租约已在上面那次领取 UPDATE 里刷新过 ⇒ 只补审计、收工
+                // 本轮仍未排空：状态保持 RECOVERING，租约在领取时已刷新，只补一条审计。
                 insertAudit(c, incidentId, SVC_RECOVERY_WORKER, "RECOVER_PENDING",
                         String.valueOf(EXEC_RECOVERING), String.valueOf(EXEC_RECOVERING),
                         jsonObj("execution_id", executionId, "plan_id", planId, "outcome_code", settlement.outcomeCode,
@@ -1136,7 +1107,7 @@ public class OpsRepairGateway implements ApplicationRunner {
             if (!moved) {
                 c.rollback();
                 c.setAutoCommit(true);
-                return false;   // 旧请求迟到 / 失权 ⇒ ⛔ 不覆盖终态、⛔ 不发布成功结论
+                return false;   // 旧请求迟到或已失权：不覆盖终态，也不对外宣布成功
             }
             closePlan(c, planId, settlement.planTo, SVC_RECOVERY_WORKER, "复查收口（fence=" + newFence + "）");
             updateIncident(c, incidentId, settlement.incidentStatus);
@@ -1155,7 +1126,7 @@ public class OpsRepairGateway implements ApplicationRunner {
         }
     }
 
-    /** 失败分支：执行 1→3 RECOVERING（条件更新带 fence）+ 审计（⛔ 不判失败）。 */
+    /** 远端结果未知时把执行记录从执行中（1）转 RECOVERING（3）并写审计；此时不判失败。 */
     private void enterRecovering(Connection c, long incidentId, long executionId, long planId, Long orderId,
                                  String serviceKey, int fence, String actor, String requestId, String reason) {
         try {
@@ -1192,7 +1163,7 @@ public class OpsRepairGateway implements ApplicationRunner {
         final int planTo;
         final String outcomeCode;
         final Integer incidentStatus;
-        /** 异步动作「未排空」：**非终态** —— 不落终态字段、计划留在 `VERIFYING(6)`、incident 不动，交恢复扫描轮询。 */
+        /** 异步动作尚未排空：这是非终态，不写终态字段，计划停在验证中（6），事件不动，交给恢复扫描轮询。 */
         final boolean awaitingAsync;
 
         Settlement(int execStatus, int planTo, String outcomeCode, Integer incidentStatus) {
@@ -1209,18 +1180,17 @@ public class OpsRepairGateway implements ApplicationRunner {
     }
 
     /**
-     * 四分结论（02 §3.5：本次已提交 / 他方完成 / 未生效 / 不可确认；「他方完成」⛔ 不入成功分子）。
+     * 由验证结果与远端结果码得出最终结论，共四种：本次执行已生效、他方已完成、未生效、不可确认。
+     * 「他方完成」不计入成功数。
      *
-     * <p>🔴 本批新增第五条分流（🟠 偏离，见 {@link #ASYNC_ACTIONS}）：**异步动作**在「读不到权威终态」时
-     * ⛔ 不落终态 ESCALATED，改走**非终态** {@code awaitingAsync} ⇒ 由恢复扫描带租约轮询，直到排空（VERIFIED）
-     * 或超过 {@link #MAX_ASYNC_RECOVERY_ATTEMPTS} 次重领（转终态 ESCALATED）。理由：异步动作执行口返回时
-     * 库侧**必然**还没落终态 —— 用同步口径判它，等于把「还没跑完」写成「不可确认」（02 §3.5 明禁把未定状态当终态）。
+     * <p>异步动作还有第五种去向：读不到权威终态时不直接落 ESCALATED，而是返回非终态的 awaitingAsync，
+     * 由恢复扫描带租约轮询，直到排空（VERIFIED）或超过重领上限（ESCALATED）。原因是异步动作的执行入口返回时
+     * 库侧终态必然还没写入，用同步标准判断会把「还没跑完」写成「不可确认」。
      */
     private Settlement settle(OpsRepairVerifier.Result vr, String portalOutcome, boolean asyncPending) {
         if (vr.isVerified()) {
-            // 🔴 R3（B-04，用户令）：幂等 no-op = 「他方完成」⇒ 结果码单列，⛔ 不入成功分子
-            //    （仪表盘 `verified` 只数 `status=4 AND outcome_code='RECONCILED'` 那一支）。
-            //    业务目标确实达成了（订单已关/已付）⇒ 状态仍是 VERIFIED / 计划 RESOLVED，⛔ 不升级成 ESCALATED。
+            // 幂等空操作视为「他方已完成」：结果码单独记录，不计入成功数（统计只数 RECONCILED）。
+            // 业务目标已经达成，状态仍记 VERIFIED、计划记 RESOLVED，不升级成 ESCALATED。
             if ("ALREADY_PAID_OTHER".equals(portalOutcome)) {
                 return new Settlement(EXEC_VERIFIED, PLAN_RESOLVED, "ALREADY_PAID_OTHER", INCIDENT_RESOLVED);
             }
@@ -1239,7 +1209,7 @@ public class OpsRepairGateway implements ApplicationRunner {
     }
 
     // ------------------------------------------------------------------
-    // SQL 原语
+    // SQL 操作
     // ------------------------------------------------------------------
 
     private Map<String, Object> readPlan(Connection c, long planId) throws SQLException {
@@ -1254,11 +1224,10 @@ public class OpsRepairGateway implements ApplicationRunner {
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.limit')) AS limit_raw,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.batch_limit')) AS batch_limit_raw,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.sku_id')) AS sku_id_raw,"
-                        // 🔴 MO-WRAP-R1：D-4 券配额回写的目标键。⛔ 漏这一行 ⇒ 执行器里 `coupon_id_raw`
-                        //    永远是 null ⇒ 请求体 `coupon_id=null` ⇒ portal 侧读成"缺参"而不是"券不存在"。
+                        // 券配额动作的目标键；漏掉这一行会让 coupon_id 恒为空，portal 会读成缺参而不是券不存在。
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.coupon_id')) AS coupon_id_raw,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.expect_status')) AS expect_status_raw,"
-                        // 🔴 MO-WRAP-W3：D-1 处理退货申请的三枚参数键（漏了 ⇒ 执行器读成"缺参"而不是"申请单不存在"）。
+                        // 处理退货申请的三个参数键；漏掉会让执行器读成缺参，而不是申请单不存在。
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.apply_id')) AS apply_id_raw,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.return_amount')) AS return_amount_raw,"
                         + " JSON_UNQUOTE(JSON_EXTRACT(p.params, '$.company_address_id')) AS company_address_id_raw"
@@ -1272,7 +1241,7 @@ public class OpsRepairGateway implements ApplicationRunner {
 
     private String computeDigest(Connection c, long planId, int schemaVersion) throws SQLException {
         if (schemaVersion <= 0) {
-            // 动作未注册 / 无 params 契约 ⇒ 无摘要可比 ⇒ ⛔ 不调函数（返回 null = 必不匹配，失败关闭，04 §F-42）
+            // 动作未注册或没有参数契约时没有可比的摘要，直接返回 null，使后续比对必然失败。
             return null;
         }
         try (PreparedStatement ps = c.prepareStatement("SELECT ops_compute_command_digest(?, ?)")) {
@@ -1350,15 +1319,15 @@ public class OpsRepairGateway implements ApplicationRunner {
 
     private long insertExecution(Connection c, Map<String, Object> plan, int version, long targetId, String action,
                                  String digest, String precheckId, String serviceKey) throws SQLException {
-        // 🔴 只插 G-47 授权清单里的 9 列（status 不在清单 ⇒ 新建只能是 EXECUTING(1)，由 DDL 默认给）
+        // 只插入这 9 列；status 不在列清单里，新建记录由表默认值落为执行中（1）。
         try (PreparedStatement ps = c.prepareStatement(
                 "INSERT INTO ops_repair_execution (plan_id, plan_version, order_id, action, params_digest,"
                         + " params_snapshot, preconditions_snapshot, idempotency_key, precheck_result)"
                         + " VALUES (?,?,?,?,?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS)) {
             ps.setLong(1, number(plan.get("id")).longValue());
             ps.setInt(2, version);
-            // 声明了单目标的动作 ⇒ 真目标主键；无单目标批量动作 ⇒ NO_SINGLE_TARGET_ID（0），
-            // 不存在「目标键缺了却落 0」的路径（那一路在 execute 的前置 409 已叫停）。
+            // 声明了单目标的动作写真目标主键；无单目标的批量动作写 NO_SINGLE_TARGET_ID（0）。
+            // 缺目标键的情况在 execute 的前置检查里已经被拒绝，不会走到这里。
             ps.setLong(3, targetId);
             ps.setString(4, action);
             ps.setString(5, digest);
@@ -1407,7 +1376,7 @@ public class OpsRepairGateway implements ApplicationRunner {
         }
     }
 
-    /** 条件更新（status + fence 双条件）；命中 0 行 = 已被他人夺权/已终态 ⇒ ⛔ 不覆盖。 */
+    /** 按状态和 fence 双条件更新；命中 0 行说明已被其他流程接管或已终态，不得覆盖。 */
     private boolean moveExecution(Connection c, long executionId, int fromStatus, int toStatus, int fence,
                                   Terminal terminal) throws SQLException {
         String sql = terminal == null
@@ -1441,7 +1410,7 @@ public class OpsRepairGateway implements ApplicationRunner {
         }
     }
 
-    /** 计划收口：5→6（若仍在 EXECUTING）再 6→终态；已经是终态则不动（幂等）。 */
+    /** 计划收尾：仍在执行中（5）时先转验证中（6），再转终态；已是终态则不动（幂等）。 */
     private void closePlan(Connection c, long planId, int planTo, String actor, String reason) throws SQLException {
         Map<String, Object> row = readPlanState(c, planId);
         if (row == null) {
@@ -1509,7 +1478,7 @@ public class OpsRepairGateway implements ApplicationRunner {
         }
     }
 
-    /** 安全拒绝类审计（{@code sec:{request_id}:{action}}）；失败只告警，⛔ 不掩盖本来的拒绝结论。 */
+    /** 写安全拒绝审计，幂等键为 {@code sec:{request_id}:{action}}；审计写失败只记日志，不改变拒绝结论。 */
     private void auditSecurity(Connection c, long incidentId, String actor, String requestId, String action) {
         String key = "sec:" + (requestId == null || requestId.isBlank() ? "no-req-id" : requestId) + ":" + action;
         try (Connection tx = dataSource.getConnection()) {
@@ -1526,7 +1495,7 @@ public class OpsRepairGateway implements ApplicationRunner {
         return t == null ? "无结果集" : (t.resultCode + "｜" + t.reason + "｜actual_status=" + t.actualStatus);
     }
 
-    /** 按 {@code action_id} 从注册表取条目（唯一真源，⛔ 不在代码里养第二份清单）。未注册 ⇒ {@code null}。 */
+    /** 按动作名从注册表取条目；注册表是唯一来源，代码里不维护第二份清单。未注册返回 {@code null}。 */
     private Map<String, Object> findRegisteredAction(String action) {
         if (action == null || action.isBlank()) {
             return null;
@@ -1588,7 +1557,7 @@ public class OpsRepairGateway implements ApplicationRunner {
         return String.valueOf(response.get(key));
     }
 
-    /** 信封 {@code data} 里的同名键（portal 各口的业务结果码都在这一层）。 */
+    /** 信封 {@code data} 里的同名键（portal 各接口的业务结果码都在这一层）。 */
     private static String bodyDataString(Map<String, Object> response, String key) {
         Object data = response == null ? null : response.get("data");
         if (data instanceof Map<?, ?> map && map.get(key) != null) {
@@ -1598,8 +1567,8 @@ public class OpsRepairGateway implements ApplicationRunner {
     }
 
     /**
-     * 🔴 R3（B-04）：portal 的 `outcome_code` 两种形状都认 —— 顶层（网关自造信封）与 `data.*`（portal 各口）。
-     * 原先只读顶层 ⇒ 对 portal 真实回包永远拿到 null ⇒ settle 的「他方完成」分支是死代码。
+     * 读取远端回包里的 {@code outcome_code}，顶层和 {@code data} 内两种位置都认：
+     * 网关自己造的信封放在顶层，portal 各接口放在 {@code data} 里。
      */
     static String portalOutcomeOf(Map<String, Object> response) {
         String top = bodyString(response, "outcome_code");
@@ -1646,19 +1615,19 @@ public class OpsRepairGateway implements ApplicationRunner {
         }
     }
 
-    /** 🔴 R4（B-10）前置的适用范围：注册表 `params_schema.fields` 声明了这五条单目标键之一才算「有目标」。 */
+    /** 判断动作是否声明了单目标的依据：{@code params_schema.fields} 里出现以下任意一个键。 */
     static final Set<String> SINGLE_TARGET_PARAM_KEYS =
             Set.of("order_id", "relation_id", "sku_id", "coupon_id", "apply_id");
 
-    /** 无单目标动作在执行行 `order_id`（NOT NULL）里落的值：0 = 批量动作没有单个目标对象。 */
+    /** 无单目标动作在 {@code order_id}（NOT NULL）列里写入的值：0 表示批量动作没有单个目标对象。 */
     static final long NO_SINGLE_TARGET_ID = 0L;
 
     /**
-     * 该动作在注册表里是否**声明了单目标**（`params_schema.fields` 含 {@link #SINGLE_TARGET_PARAM_KEYS} 之一）。
+     * 动作在注册表里是否声明了单目标（{@code params_schema.fields} 含五种目标键之一）。
      *
-     * <p>批量/无单目标动作（`run_timeout_cancel_sweep` 只声明 `batch_limit`、`replay_es_sync_failure`
-     * 只声明 `limit`）返回 false ⇒ 目标主键前置不适用；未注册（schema=null）同样 false，
-     * 由后面的「未注册」闸兜底（⛔ 不把「未注册」误报成「缺目标」）。
+     * <p>批量动作（run_timeout_cancel_sweep 只声明 batch_limit，replay_es_sync_failure 只声明 limit）返回 false，
+     * 目标主键检查对它们不适用；未注册（schema 为 null）同样返回 false，由后面的未注册检查兜底，
+     * 避免把「未注册」误报成「缺目标」。
      */
     static boolean declaresSingleTarget(Map<String, Object> schema) {
         if (schema == null) {
@@ -1704,18 +1673,18 @@ public class OpsRepairGateway implements ApplicationRunner {
     }
 
     /**
-     * 只把 MySQL **1062（Duplicate entry）** 当作「并发同计划」的兜底信号。
+     * 只把 MySQL 的 1062（Duplicate entry）当作「同一计划并发受理」的信号。
      *
-     * <p>🔴 R4（B-08）：原实现是 `SQLState.startsWith("23")` —— 23xxx 整族（23000 完整性约束里的
-     * 1452 外键、3819 check、1048 非空…）都会被当"并发"接住 ⇒ 真错误被静默改写成
-     * 「幂等命中 / 返回已有执行」，运维读不到那次失败。这里按 **vendor code 1062 + SQLState 23000** 双条件收窄。
+     * <p>不能用 SQLState 以 23 开头来判断：23000 整族还包括 1452 外键、3819 check、1048 非空等错误，
+     * 那样会把真实错误静默改写成「幂等命中、返回已有执行」，运维读不到失败原因。
+     * 这里要求 SQLState 为 23000 且错误码为 1062。
      */
     private static boolean isDuplicateKey(SQLException e) {
         String state = e.getSQLState();
         return "23000".equals(state) && e.getErrorCode() == 1062;
     }
 
-    /** 极简 JSON 构造（⛔ 不引第三方序列化，也⛔ 让语言默认序列化决定顺序）。 */
+    /** 极简 JSON 构造：不引入第三方序列化，也不依赖默认序列化决定字段顺序。 */
     private static String jsonObj(Object... kv) {
         StringBuilder sb = new StringBuilder("{");
         for (int i = 0; i + 1 < kv.length; i += 2) {

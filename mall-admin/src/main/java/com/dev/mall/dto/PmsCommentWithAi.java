@@ -5,19 +5,19 @@ import com.dev.mall.model.PmsComment;
 import java.util.Date;
 
 /**
- * 后台评价列表行 = {@link PmsComment} + A5 的**六列分析结果**（T-54）。
+ * 后台评价列表行 = {@link PmsComment} + 六列 AI 分析结果。
  *
- * <p>为什么要一个子类而不是直接给 MBG 的 {@code PmsComment} 加六个字段：MBG 的模型是**生成物**，
- * 手工加字段下次重生成就没了；portal 侧回写那六列也是手写 DAO（同因，见 {@code PortalCommentAiDao.xml}）。
- * 继承的目的是让**原有字段一个不少** —— 加列是追加，前端既有字段的 JSON 名与含义都不动。
+ * <p>为什么用子类而不直接给 MBG 生成的 {@code PmsComment} 加六个字段：MBG 模型是生成物，
+ * 手工加的字段下次重新生成就会丢失；portal 侧回写这六列也因此走手写 DAO（{@code PortalCommentAiDao.xml}）。
+ * 用继承是为了让原有字段一个不少——加列是追加，前端既有字段的 JSON 名与含义都不动。
  *
- * <p>🔴 六列都可能为 {@code null}，而且 null 分两种语义，前端靠这个分三态：
+ * <p>六个分析字段都可能为 {@code null}，且 null 分两种语义，前端靠它区分三态：
  * <ul>
- *   <li>{@code aiAnalyzeTime == null} ⇒ **还没分析过**（从未提交过分析）；</li>
- *   <li>{@code aiAnalyzeTime != null} 但 {@code aiSentiment == null} ⇒ **分析过但没分析成**
- *       （回写只落了时间，结论为空 —— 例如模型 429/超时/内容不合规）。</li>
+ *   <li>{@code aiAnalyzeTime == null}：还没分析过（从未提交过分析）；</li>
+ *   <li>{@code aiAnalyzeTime != null} 但 {@code aiSentiment == null}：分析过但没得出结论
+ *       （回写只落了时间，结论为空——例如模型限流/超时/内容不合规）。</li>
  * </ul>
- * ⛔ 不许把"没分析成"渲染成"分析结果是中性"（那正是 A5 那批判据挡的那件事）。
+ * 不要把"没分析成"渲染成"分析结果是中性"——两者对用户是不同的信息。
  */
 public class PmsCommentWithAi extends PmsComment {
 
@@ -26,9 +26,9 @@ public class PmsCommentWithAi extends PmsComment {
     private String aiKeywords;
     private Integer aiQuality;
     /**
-     * 批257 · 可疑面（normal / no-content / template-repeat / mismatch / ad / abuse）。
-     * 🔴 `null` 与 `"normal"` 是两件事：null = 这一项**没判定**（老行，或模型没带 / 带的值不在面内），
-     * `"normal"` = 明确判定看不出可疑 —— 前端⛔ 不许把 null 渲染成「正常」。
+     * 可疑判定结果，取值：normal / no-content / template-repeat / mismatch / ad / abuse。
+     * null 与 "normal" 是两件事：null 表示这一项没有判定结论（历史数据，或模型未返回、返回值不在枚举内）；
+     * "normal" 表示明确判定为无可疑。前端不得把 null 渲染成"正常"。
      */
     private String aiSuspicion;
     private String aiModel;

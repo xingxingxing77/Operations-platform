@@ -25,8 +25,8 @@ import java.util.Date;
 import java.util.List;
 
 /**
- * 秒杀场次与 Redis 余量的装载/校对。库存语义沿用普通下单口径：可售量 = stock - lock_stock，
- * 不做「stock 直接减 + lock_stock 加」的双重扣减。
+ * 秒杀场次与 Redis 余量的装载与校对。库存语义与普通下单一致：可售量 = stock - lock_stock，
+ * 不做"stock 直接减 + lock_stock 加"的双重扣减。
  */
 @Service
 public class SeckillSessionService {
@@ -71,6 +71,7 @@ public class SeckillSessionService {
         return result;
     }
 
+    /** 查询当前进行中的秒杀活动（status=1 且今天在起止日期内），没有则返回 null。 */
     public SmsFlashPromotion currentPromotion() {
         Date today = Date.from(LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant());
         SmsFlashPromotionExample example = new SmsFlashPromotionExample();
@@ -82,6 +83,7 @@ public class SeckillSessionService {
         return list.isEmpty() ? null : list.get(0);
     }
 
+    /** 按 id 查场次并构造时间窗；场次不存在返回 null。 */
     public SeckillWindow window(Long sessionId) {
         if (sessionId == null) {
             return null;
@@ -123,6 +125,7 @@ public class SeckillSessionService {
         return vo;
     }
 
+    /** 会场状态：没有可售商品视为未配置，否则按当前时间是否在窗内判定。 */
     public String sessionStatus(SeckillWindow window, Date now, boolean emptyGoods) {
         if (emptyGoods) {
             return "NOT_CONFIGURED";
@@ -156,13 +159,14 @@ public class SeckillSessionService {
     }
 
     /**
-     * 可售余量 = 场次总量 - 未取消的已占用，与 reconcile 同一口径
+     * 可售余量 = 场次总量 - 未取消的已占用，与 {@link #reconcile} 的目标值算法一致
      */
     private long correctRemaining(SeckillGoods goods) {
         int occupied = seckillDao.countOccupied(goods.getSessionId(), goods.getProductId());
         return Math.max(goods.getFlashPromotionCount() - occupied, 0);
     }
 
+    /** 读取余量键的整数值；键缺失或值不可解析返回 null，由调用方校准。 */
     public Integer readStock(String stockKey) {
         String value = redisTemplate.opsForValue().get(stockKey);
         if (value == null) {
@@ -189,6 +193,7 @@ public class SeckillSessionService {
         }
     }
 
+    /** 余量键的过期时间：场次结束时刻加 30 分钟缓冲，最短 60 秒。 */
     public Duration stockTtl(SeckillWindow window) {
         long seconds = window.secondsToEnd(new Date()) + STOCK_TTL_BUFFER_SECONDS;
         return Duration.ofSeconds(Math.max(seconds, 60L));
@@ -196,13 +201,13 @@ public class SeckillSessionService {
 
     /**
      * 校对：目标余量 = 场次总量 - 未取消的已购量，按差值调整而不是回写总量。
-     * 「已占用」必须排除已取消单，否则与消费端的回补叠成二次扣减。
+     * "已占用"必须排除已取消单，否则与消费端的回补叠成二次扣减。
      *
-     * <p>🔴 批336 · <b>开窗期间只报不写</b>：目标余量取自 {@code countOccupied}（只数**已提交**的购买行），
-     * 而 Redis 那一笔扣减发生建单事务之前（{@code SeckillTradeService#grab} 的 Lua 在 {@code place()} 之前），
-     * 抢单在途时 DB 还看不见它 —— 此刻把 target 回写进 key，等于把刚扣掉的量又添回去，
-     * 卖出量就会超过 {@code flash_promotion_count}（DB 侧 {@code lockSeckillStock} 只挡物理库存，挡不住场次额度）。
-     * 收窗之后不存在在途扣减，回写才安全；窗内的偏差由本方法留一行 WARN 读数，收窗后那一轮自动修。
+     * <p><b>场次进行期间只告警不回写</b>：目标余量取自 {@code countOccupied}（只统计已提交的购买行），
+     * 而 Redis 的扣减发生在建单事务之前（{@code SeckillTradeService#grab} 的 Lua 脚本先于 {@code place()} 执行），
+     * 抢单在途时数据库还看不到这笔占用——此刻把目标值回写进 key，等于把刚扣掉的量又加回去，
+     * 实际卖出量就会超过 {@code flash_promotion_count}（数据库侧 {@code lockSeckillStock} 只挡物理库存，挡不住场次额度）。
+     * 场次结束后不存在在途扣减，回写才安全；进行中的偏差只记一行 WARN，结束后下一轮校对自动修正。
      */
     public int reconcile(Long sessionId) {
         SmsFlashPromotion promotion = currentPromotion();
@@ -247,12 +252,13 @@ public class SeckillSessionService {
     }
 
     /**
-     * 校对有没有回写余量键的资格：只有场次**不在窗内**（开场前或收窗后）才有。见 {@link #reconcile} 的批336 说明。
+     * 校对是否具备回写余量键的资格：只有场次不在进行中（开场前或结束后）才允许，原因见 {@link #reconcile}。
      */
     static boolean mayRewriteStock(SeckillWindow window, Date now) {
         return window != null && !window.inWindow(now);
     }
 
+    /** 商品是否可进入秒杀链路：秒杀价、场次量、限购三项都配齐才可售。 */
     public static boolean isSellable(SeckillGoods goods) {
         return goods != null
                 && goods.getFlashPromotionPrice() != null
@@ -261,7 +267,7 @@ public class SeckillSessionService {
     }
 
     /**
-     * MBG 把 TIME 列映射成 java.sql.Time，它的 toInstant 会抛 UnsupportedOperationException，
+     * MyBatis Generator 把 TIME 列映射成 java.sql.Time，它的 toInstant 会抛 UnsupportedOperationException，
      * 所以统一按 HH:mm:ss 字符串处理（零填充，字典序即时间序）
      */
     public static String hhmmss(Date date) {

@@ -10,19 +10,19 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * C 端会员图片的<b>对象 key 规则</b>（批29 乙组 Q1-b/Q1-c/Q1-d）。三件事都在这一个类里：
- * ① 由文件头魔数判类型；② 服务端生成 key（不吃客户端文件名）；③ 入库前校验"这串确实是本账号上传出来的 key"。
+ * C 端会员图片的对象 key 规则。三件事都在这一个类里：
+ * ① 由文件头魔数判类型；② 服务端生成 key（不使用客户端文件名）；③ 入库前校验"这串确实是本账号上传出来的 key"。
  *
- * <p>🔴 ①②是<b>照搬</b> {@code mall-admin/.../MinioController.java:106-140}（`T-36` 已实测的那套形状），
- * 不是重新发明：为什么只看头 12 字节、不吃后缀与 contentType，理由与残余风险写在 {@code docs/decisions.md:218-219}。
- * ⚠️ 之所以是复制而不是下沉到 {@code mall-common}：改 mall-common 按 {@code AGENTS.md} §5 必须排在<b>下游 JVM 全停</b>之后
- * （Windows 换 jar 会让在跑的进程懒加载 ClassNotFoundException），而 dev 机上常年挂着别的会话的 portal/admin。
- * ⇒ 两处要一起改时记得这两个副本（`grep MemberMediaKeys` 与 `MinioController` 各一处）。
+ * <p>①②与 {@code mall-admin} 的 {@code MinioController} 是同一套形状的两份副本：只看文件头 12 字节判类型，
+ * 完全不信任客户端提供的后缀与 contentType。之所以是复制而不是下沉到 {@code mall-common}：
+ * 改 mall-common 必须在下游 JVM 全部停止后重新 install 本地 jar，否则 Windows 上在跑的进程懒加载会抛
+ * ClassNotFoundException；因此两份副本要一起改，改一处时记得另一处（{@code MemberMediaKeys} 与
+ * {@code MinioController} 各一处）。
  *
- * <p>🔴 ③是这条链路的<b>真正闸门</b>：上传口只收图，但评价/退货的入库字段是<b>客户端自己拼的字符串列表</b>
+ * <p>③是这条链路的真正闸门：上传口只收图，但评价/退货的入库字段是客户端自己拼的字符串列表
  * （现状 {@code OmsPortalCommentServiceImpl} 直接 {@code String.join(",", pics)} 原样入库），
- * 不补这道就等于"上传口白开"——商详页仍能被塞进任意外链图与钓鱼链接。
- * 配合 Q1-d「库里只存 key、前端拼 base」，合法的入库值只有这一种形态：
+ * 不补这道校验，商详页仍能被塞进任意外链图与钓鱼链接。配合"库里只存 key、前端拼 base"的约定，
+ * 合法的入库值只有这一种形态：
  * {@code member/<memberId>/<yyyyMMdd>/<32位十六进制>.<五档扩展名>}。
  */
 public final class MemberMediaKeys {
@@ -40,7 +40,7 @@ public final class MemberMediaKeys {
     private MemberMediaKeys() {
     }
 
-    /** 服务端命名的唯一出口：🔴 完全不吃客户端文件名（带 {@code ../} 的文件名改前能写到桶内任意路径，同名即覆盖） */
+    /** 服务端命名 key 的唯一出口：完全不使用客户端文件名（带 {@code ../} 的文件名可能写到桶内任意路径，同名即覆盖） */
     public static String objectName(long memberId, String extension) {
         String date = new SimpleDateFormat("yyyyMMdd").format(new Date());
         return OWNER_PREFIX + memberId + "/" + date + "/"
@@ -56,9 +56,9 @@ public final class MemberMediaKeys {
         if (!m.matches()) {
             return false;
         }
-        // 批345（E 段复核）：归属段正则放宽到 {1,19} 位，而 19 位数字可能超过 Long 上限（如全 9）
-        // ⇒ 改前 parseLong 直接 NumberFormatException，把一次"不属于你的 key"变成校验面 500。
-        // 认不出数字 ⇒ 与不匹配同口径（不是本账号的 key）。
+        // 归属段正则放宽到 1~19 位，19 位数字可能超过 Long 上限（如全 9），
+        // parseLong 会直接抛 NumberFormatException，把一次"不属于你的 key"变成校验面 500。
+        // 认不出数字与不匹配同样按"不是本账号的 key"处理。
         try {
             return Long.parseLong(m.group(1)) == memberId;
         } catch (NumberFormatException e) {
@@ -68,9 +68,9 @@ public final class MemberMediaKeys {
 
     /**
      * 入库前的整批校验：任意外链（{@code http(s)://…}）、绝对路径、目录回溯、别人的 key、
-     * 带查询串的 URL、扩展名不在五档内 ⇒ 一律拒。
+     * 带查询串的 URL、扩展名不在五档内，一律拒绝。
      *
-     * @param rawCommaSeparated {@code proofPics} 那种「逗号拼好的单串」；null/空白视为「没传图」放行
+     * @param rawCommaSeparated {@code proofPics} 那种"逗号拼好的单串"；null/空白视为"没传图"放行
      */
     public static void assertOwnedCsv(String rawCommaSeparated, long memberId) {
         if (rawCommaSeparated == null || rawCommaSeparated.trim().isEmpty()) {
@@ -79,6 +79,7 @@ public final class MemberMediaKeys {
         assertOwnedKeys(List.of(rawCommaSeparated.split(",")), memberId);
     }
 
+    /** 逐个校验 key 是否属于该会员，全部通过后再校验合计长度不超过落库列宽。 */
     public static void assertOwnedKeys(List<String> keys, long memberId) {
         if (keys == null || keys.isEmpty()) {
             return;
@@ -93,17 +94,16 @@ public final class MemberMediaKeys {
     }
 
     /**
-     * 合计长度守卫。列宽是事实：{@code oms_order_return_apply.proof_pics} 与 {@code pms_comment.pics}
-     * 都是 {@code varchar(1000)}（{@code document/sql/mall.sql:771,935} 现证），
-     * 而库里 {@code sql_mode} 带 {@code STRICT_TRANS_TABLES}（09-26 现读 {@code @@sql_mode}）⇒ 超长不是被截断，是抛错。
+     * 合计长度守卫。{@code oms_order_return_apply.proof_pics} 与 {@code pms_comment.pics}
+     * 都是 {@code varchar(1000)}，且数据库 {@code sql_mode} 带 {@code STRICT_TRANS_TABLES}：
+     * 超长不会被截断，而是直接抛错。
      *
-     * <p>🔴 改前实测：20 枚<b>形状完全合法</b>的 key（join 后 1119 字符）打 {@code POST /comment/create}，
-     * 拿到的是 {@code HTTP 500} 且 <b>body 全空</b>——连 {@code code} 都没有，因为
-     * {@code DataIntegrityViolationException} 不在 {@code GlobalExceptionHandler} 的映射表里（那里刻意不加 catch-all，D39）。
-     * 用户视角就是"提交评价转圈然后报错"，且不知道为什么。
+     * <p>超长触发的 {@code DataIntegrityViolationException} 不在 {@code GlobalExceptionHandler} 的映射表里
+     * （那里刻意不加兜底 catch-all），客户端只会收到一个没有 {@code code} 的空 500 响应，不知道原因；
+     * 所以在这里提前拦下，给出可读的错误信息。
      *
-     * <p>这里故意<b>不另设"最多 N 张"这个常数</b>：张数上限是列宽除以 key 长度算出来的（当前形态一条 55 字符 ⇒ 17 张），
-     * 再往前挪只能改列宽 = DDL，不在我方权限内（{@code AGENTS.md} §2）。前端那两道 5/3 是产品口径，不是这道门。
+     * <p>这里故意不另设"最多 N 张"的常数：张数上限由列宽除以单条 key 长度算出（当前形态一条 55 字符，约 17 张）。
+     * 前端各自的张数限制是产品层约定，不是这道校验。
      */
     private static void assertFitsStoredColumn(List<String> keys) {
         int storedChars = storedChars(keys);
@@ -113,7 +113,7 @@ public final class MemberMediaKeys {
         }
     }
 
-    /** 落库那一串的实际长度（{@code String.join(",", keys)} 的长度）；判据要能自己算一遍，别抄我以为的数 */
+    /** 落库那一串的实际长度，即 {@code String.join(",", keys)} 的长度。 */
     public static int storedChars(List<String> keys) {
         if (keys == null || keys.isEmpty()) {
             return 0;
@@ -121,15 +121,15 @@ public final class MemberMediaKeys {
         return keys.stream().mapToInt(String::length).sum() + keys.size() - 1;
     }
 
-    /** 扩展名白名单（给判据用：确认 KEY 那个式子没有把五档写漏） */
+    /** 扩展名白名单，与 {@link #KEY} 正则里的扩展名分支保持一致，供校验两侧没有写漏。 */
     public static List<String> allowedExtensions() {
         return ALLOWED_EXTENSIONS;
     }
 
     /**
      * 按文件魔数判图片类型，返回落库用的扩展名；认不出即 {@code null}。
-     * 🔴 判定只看文件头：客户端的 contentType 与文件名后缀都是调用方说了算（{@code T-36} 的原话），
-     * 放过去就能把一个 .html / .svg 存进<b>公开只读</b>的桶里。
+     * 判定只看文件头：contentType 与文件名后缀都由调用方提供、不可信，
+     * 放过去就能把一个 .html / .svg 存进公开只读的桶里。
      */
     public static String detectImageExtension(byte[] head) {
         if (head == null || head.length < 4) {

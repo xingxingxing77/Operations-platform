@@ -6,7 +6,7 @@ import com.dev.mall.dto.SeckillStockView;
 import java.util.List;
 
 /**
- * 秒杀库存预热管理（B4）
+ * 秒杀库存预热与对账管理
  */
 public interface SeckillStockAdminService {
 
@@ -26,8 +26,8 @@ public interface SeckillStockAdminService {
     SeckillStockView reconcile(Long seckillGoodsId, String operator);
 
     /**
-     * MO-M2d（C-2 检测面）：活动促销的**只读**对账 —— 逐关联比对 Redis 余量与 DB 目标余量，
-     * 返回不一致行（键丢失 / 漂移）。🔴 只读：重推归 {@link #reconcile}（CAS + 审计行），本方法零写。
+     * 只读对账：逐个秒杀商品关联比对 Redis 余量与数据库目标余量，
+     * 返回不一致的行（键丢失 / 数值漂移）。本方法零写入；要修正余量走 {@link #reconcile}（CAS + 审计记录）。
      */
     List<SeckillStockMismatchRow> mismatches(int limit);
 }

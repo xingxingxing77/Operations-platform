@@ -18,7 +18,11 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
 /**
- * 商品管理Controller
+ * 商品管理后台接口：商品的创建、编辑、分页查询、按名称/货号模糊查询，
+ * 以及审核、上下架、推荐、新品、删除等状态的批量变更。
+ *
+ * <p>写操作统一返回受影响行数，0 行视为失败；商品转移两个接口刻意例外：
+ * 转移 0 行（商品已在目标分类）是合法终态，按成功返回以保证重复提交幂等。
  */
 @Controller
 @Tag(name = "PmsProductController", description = "商品管理")
@@ -135,8 +139,7 @@ public class PmsProductController {
     @ResponseBody
     public CommonResult<java.util.List<com.dev.mall.model.PmsProductVertifyRecord>> vertifyRecords(
             @PathVariable("productId") Long productId) {
-        // 批173 · 「核验详情」按钮的数据落点。⛔ 这里不做分页：单件商品的核验记录条数是个位数，
-        //         分页参数只会让前端多一次往返（真要分页时另立一批，⛔ 现在不要预支）。
+        // 特意不分页：单件商品的核验记录只有个位数条，分页参数只会让前端多一次往返。
         return CommonResult.success(productService.listVertifyRecords(productId));
     }
 
@@ -154,11 +157,12 @@ public class PmsProductController {
     }
 
     /**
-     * 批175 · 分类页「转移商品」按钮：把源分类下的商品整体移到目标分类。
+     * 分类页「转移商品」按钮：把源分类下的商品整体移到目标分类。
      *
-     * <p>守卫那句原话要递到调用方（批159/172 同一口径），⛔ 不许翻译成"参数错误"。
-     * 🔴 刻意**不**照抄上面那族「count&gt;0 否则 failed」：回放同一对参数时源下已无商品，
-     * 0 行是**合法终态**（幂等），回 failed 会把重试变成报错。守卫拒绝走 {@code failed(原话)}。
+     * <p>刻意不沿用上面那族「count&gt;0 否则 failed」的写法：重复提交同一对参数时源分类下已无商品，
+     * 转移 0 行是合法结果（幂等），返回 failed 会把重试变成报错。
+     * 参数校验失败时把 {@link IllegalArgumentException} 的原始消息原样透传给调用方，
+     * 不替换成笼统的"参数错误"，方便直接定位是哪个分类有问题。
      */
     @Operation(summary = "商品转移：把源分类下的商品整体移到目标分类（幂等，0 行也算成功）")
     @RequestMapping(value = "/update/productCategory", method = RequestMethod.POST)
@@ -173,8 +177,8 @@ public class PmsProductController {
     }
 
     /**
-     * 批178 · 商品「价检操作日志」：update 改价（市场价/销售价/赠积分/积分限额）时记的 old→new 行。
-     * 口径同核验记录（批173）：商品不存在 ⇒ 空表、按 create_time 倒序、⛔ 不分页。
+     * 商品「价检操作日志」：update 改价（市场价/销售价/赠积分/积分限额）时记录的 old→new 变更行。
+     * 与核验记录同一条约定：商品不存在时返回空表、按 create_time 倒序、不分页。
      */
     @Operation(summary = "某商品的价检操作日志（按时间倒序；商品不存在 ⇒ 空表）")
     @RequestMapping(value = "/operateLog/{productId}", method = RequestMethod.GET)
@@ -185,8 +189,9 @@ public class PmsProductController {
     }
 
     /**
-     * 批180 · 商品列表「批量操作→转移到分类」（按勾选 ids）：批175 整类形态之外的按 ids 形态。
-     * 守卫原话递调用方（批159/172 同口径）；0 行 = 勾选商品已在目标分类（幂等回放），⛔ 回 success 不回 failed。
+     * 商品列表「批量操作→转移到分类」（按勾选的 ids）：与按整分类转移互补的按 ids 形态。
+     * 返回 0 行表示勾选商品已在目标分类（幂等回放），仍按成功返回，不返回 failed；
+     * 参数校验失败的原始消息原样透传给调用方。
      */
     @Operation(summary = "按 ids 批量转移商品到目标分类（幂等，0 行也算成功）")
     @RequestMapping(value = "/update/productCategoryByIds", method = RequestMethod.POST)

@@ -40,18 +40,17 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * MallOps 诊断触发与多 Agent 运行视图（04 §A3 v1.2；卡 M5 步骤 4，M5e）。
+ * MallOps 诊断的触发入口与多 Agent 运行视图。
  *
- * <p>六口：POST 建 run（202 受理；`active_incident` 生成列兜并发去重——重复/并发请求返回已有 run_id）+
- * GET 详情 / `/agents` / `/messages`（后两者**读时组装**，源 = `ops_diagnosis_event` 事件流）+
- * `/cancel`（MO-D104-WO-2.6 接真：CALL 受控过程 `ops_request_cancel`，2→6 / 1 未领取⇒7 / 终态 409）+
- * `POST /ops/diagnosis-tickets/{runId}`（SSE 短期票，MO-D104-WO-2.5）。
+ * <p>对外六个接口：创建运行（202 表示已受理，不代表已完成；同一故障事件同时只允许一个活动运行，
+ * 重复或并发请求返回已存在的那次运行）、运行详情、各 Agent 状态、任务委派消息（后两者在读取时
+ * 从 ops_diagnosis_event 事件流即时拼装）、取消运行、签发诊断 SSE 用的短期票。
  *
- * <p>触发按决策 4.1=P2：Controller **只建 run 记录**（QUEUED），拉起由外部 CLI（`jobs.ops_diagnose`）执行；
- * 写操作审计（04 §A3「写操作审计」）：建 run 与 `ops_audit_event` 行**同事务**提交（人工轨 actor 只从
- * Sa-Token 可信上下文取）。ops_* 表无 MBG 映射 ⇒ 裸 JDBC（值走占位符；WHERE 片段静态字符串）。
+ * <p>触发只写入运行记录（状态 QUEUED），真正的执行由外部命令行任务 jobs.ops_diagnose 拉起。
+ * 创建运行与 ops_audit_event 审计行在同一事务内提交；操作人只从登录会话取，不接受请求体传入。
+ * ops 系列表没有 MyBatis 映射，因此直接用 JDBC 访问：参数走占位符，SQL 片段都是常量字符串。
  *
- * <p>整类 {@code @ConditionalOnProperty(mall.ops.enabled=true)}：门控关闭 ⇒ 路由不注册（404 语义）。
+ * <p>整个类由配置开关 mall.ops.enabled 控制：开关关闭时该路由不注册，访问得到 404。
  */
 @Controller
 @Hidden
@@ -62,6 +61,7 @@ public class OpsDiagnosisController {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(OpsDiagnosisController.class);
 
+    /** 故障事件不存在，返回 404。 */
     private static final IErrorCode INCIDENT_NOT_FOUND = new IErrorCode() {
         @Override
         public long getCode() {
@@ -73,6 +73,7 @@ public class OpsDiagnosisController {
             return "OPS_INCIDENT_NOT_FOUND";
         }
     };
+    /** 运行记录不存在，返回 404。 */
     private static final IErrorCode RUN_NOT_FOUND = new IErrorCode() {
         @Override
         public long getCode() {
@@ -84,6 +85,7 @@ public class OpsDiagnosisController {
             return "OPS_RUN_NOT_FOUND";
         }
     };
+    /** 运行已处于终态，不允许取消，返回 409。 */
     private static final IErrorCode RUN_NOT_CANCELLABLE = new IErrorCode() {
         @Override
         public long getCode() {
@@ -95,7 +97,7 @@ public class OpsDiagnosisController {
             return "OPS_RUN_NOT_CANCELLABLE";
         }
     };
-    /** 取消冲突（过程 CONFLICT 分支：并发里状态已变 / QUEUED 却带 owner 的畸形行）⇒ 409，⛔ 当成功受理。 */
+    /** 取消冲突：并发中状态已经变化，或出现 QUEUED 却带 owner 的异常行，返回 409，不当作受理成功。 */
     private static final IErrorCode CANCEL_CONFLICT = new IErrorCode() {
         @Override
         public long getCode() {
@@ -107,7 +109,7 @@ public class OpsDiagnosisController {
             return "OPS_RUN_CANCEL_CONFLICT";
         }
     };
-    /** 签票口拿不到票（portal 不可用 / 回非 200 / 缺 ticket）⇒ 结构化 503，⛔ 500、⛔ 空票。 */
+    /** 签发接口拿不到票（portal 不可用、返回非 200、响应缺少 ticket），返回 503，不抛 500，也不下发空票。 */
     private static final IErrorCode TICKET_UNAVAILABLE = new IErrorCode() {
         @Override
         public long getCode() {
@@ -119,16 +121,17 @@ public class OpsDiagnosisController {
             return "OPS_TICKET_UNAVAILABLE";
         }
     };
-    /** 04 §A3:66 的 SSE 一次性票 TTL（秒）—— 短票，⛔ 沿用运营票默认 300 s */
+    /** 诊断 SSE 短期票的有效期（秒）。刻意短于运营票默认的 300 秒。 */
     private static final int SSE_TICKET_TTL_SECONDS = 60;
 
-    /** run 状态字典（03 §3.3）：1 QUEUED / 2 RUNNING / 3 DONE / 4 FAILED / 5 INSUFFICIENT_EVIDENCE / 6 CANCELLING / 7 CANCELLED */
+    /** 运行状态码与名称的对应：1 排队 / 2 运行中 / 3 完成 / 4 失败 / 5 证据不足 / 6 取消中 / 7 已取消。 */
     private static final Map<Integer, String> RUN_STATUS = Map.of(
             1, "QUEUED", 2, "RUNNING", 3, "DONE", 4, "FAILED",
             5, "INSUFFICIENT_EVIDENCE", 6, "CANCELLING", 7, "CANCELLED");
-    /** 活动集（与 `active_incident` 生成列同口径） */
+    /** 视为“仍在进行”的状态集合（1 排队、2 运行中、6 取消中），与 active_incident 生成列的判断保持一致。 */
     private static final String ACTIVE_SET = "(1, 2, 6)";
 
+    /** 仅用于审计明细与事件 payload 的 JSON 读写。 */
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Autowired
@@ -136,9 +139,12 @@ public class OpsDiagnosisController {
     @Autowired
     private PortalAiTicketClient portalAiTicketClient;
 
-    // ------------------------------------------------------------------ POST 建 run
+    // ------------------------------------------------------------------ 创建运行（POST）
 
-    /** 触发诊断：202 受理（run=QUEUED）；重复/并发 ⇒ 返回已有 run_id（去重规则 = 一 incident 一活动 run） */
+    /**
+     * 触发诊断：返回 202 表示已受理，运行状态为 QUEUED。同一故障事件只允许一个活动运行，
+     * 重复或并发请求返回已有的 run_id。
+     */
     @Operation(summary = "触发诊断（建 run；202=受理≠完成）")
     @RequestMapping(value = "/incidents/{incidentNo}/diagnose", method = RequestMethod.POST)
     @ResponseBody
@@ -165,7 +171,8 @@ public class OpsDiagnosisController {
                 c.commit();
                 return accepted(Map.of("id", runId, "status", 1));
             } catch (SQLIntegrityConstraintViolationException dup) {
-                // 并发双发：败者在 uk_ops_run_active 撞 1062（InnoDB 会等胜者提交后报）⇒ 回读胜者返回同一 run
+                // 并发重复提交：后到者违反唯一索引 uk_ops_run_active（MySQL 1062，InnoDB 会等先到者提交后才报错），
+                // 回读先到者的运行并返回同一个 run_id
                 c.rollback();
                 Map<String, Object> winner = activeRun(c, incidentId);
                 if (winner == null) {
@@ -182,12 +189,12 @@ public class OpsDiagnosisController {
     }
 
     /**
-     * 03 §4.1 `incident OPEN(1)→IN_PROGRESS(2)`：触发者 = **系统（建 run 时）**、守卫 = run 已创建、
-     * 原子性 = 否（本实现与建 run 同事务 —— 比「否」更严的一档，回滚时状态一并回退）。
+     * 把故障事件状态从 OPEN(1) 推进到 IN_PROGRESS(2)：触发者记为系统，前提是运行已经创建。
      *
-     * <p>条件更新 ⇒ **只从 OPEN 推**：incident 已 2/3/4/5 一律命中 0 行不改（重复/并发来的第二次天然 no-op），
-     * ⛔ 不覆盖终态、⛔ 不回退。该行在 §4.1 里**没有**要求单独审计行（`ops_audit_event.action` 枚举里也没有
-     * TRANSITION）——建 run 那条 CREATE 审计的 `detail.trigger` 已把「谁触发」记全。
+     * <p>用条件更新实现，只从 OPEN 推进：事件已处于其它状态（2/3/4/5）时命中 0 行、不做修改，
+     * 因此重复或并发触发的第二次天然是空操作，既不覆盖终态也不回退。该方法与创建运行在同一事务内，
+     * 事务回滚时状态一并退回。这里不单独写审计行：审计动作枚举里没有对应的状态流转取值，
+     * 创建运行时那条 CREATE 审计的 detail.trigger 已经记录了触发来源。
      */
     private void advanceIncidentToInProgress(Connection c, long incidentId) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(
@@ -197,6 +204,7 @@ public class OpsDiagnosisController {
         }
     }
 
+    /** 插入一条运行记录并返回自增主键；取不到主键视为失败。 */
     private long insertRun(Connection c, long incidentId) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(
                 "INSERT INTO ops_diagnosis_run (incident_id) VALUES (?)", Statement.RETURN_GENERATED_KEYS)) {
@@ -212,10 +220,10 @@ public class OpsDiagnosisController {
     }
 
     /**
-     * 建 run 的审计行（人工轨；actor 只从 Sa-Token 可信上下文取，⛔ 请求体）。与 run 同事务 ⇒
-     * 「有 run 必有审计」。event_key 文法 = `run:{id}:CREATE:{actor}:trigger`（人工轨
-     * `{obj}:{id}:{action}:{actor}:{判别项}`；本口无 Idempotency-Key，判别项取固定 `trigger`，
-     * 唯一性由 run id 承担——同一 run 的重复建单在去重分支就被挡下，走不到这里）。
+     * 写入创建运行的审计行。操作人只从登录会话取，不读请求体；与运行记录同事务，保证有运行就必有审计。
+     *
+     * <p>event_key 形如 {@code run:{id}:CREATE:{actor}:trigger}。该接口没有幂等键，最后一段固定为 trigger，
+     * 唯一性由运行 id 承担：同一运行的重复创建在去重分支就被拦下，不会走到这里。
      */
     private void insertCreateAudit(Connection c, long incidentId, String incidentNo, long runId) throws SQLException {
         String actor = "admin:" + StpUtil.getLoginIdAsString();
@@ -236,26 +244,28 @@ public class OpsDiagnosisController {
         }
     }
 
+    /** 查询该故障事件当前的活动运行（排队、运行中、取消中之一）。 */
     private Map<String, Object> activeRun(Connection c, long incidentId) throws SQLException {
         return jdbcOne(c, "SELECT id, status FROM ops_diagnosis_run WHERE incident_id = ?"
                 + " AND status IN " + ACTIVE_SET + " LIMIT 1", incidentId);
     }
 
+    /** 组装 202 受理响应：返回 run_id、状态名与轮询地址，并在 Location 头给出同一个轮询地址。 */
     private ResponseEntity<CommonResult<Map<String, Object>>> accepted(Map<String, Object> run) {
         long runId = ((Number) run.get("id")).longValue();
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("run_id", runId);
         data.put("status", statusName(((Number) run.get("status")).intValue()));
         data.put("poll_url", "/ops/diagnoses/" + runId);
-        // WO-4：受理 202 带 Location（轮询口）
+        // 202 响应带 Location 头，指向可用于轮询的详情接口
         return ResponseEntity.status(HttpStatus.ACCEPTED)
                 .header("Location", "/ops/diagnoses/" + runId)
                 .body(CommonResult.success(data));
     }
 
-    // ------------------------------------------------------------------ GET 群
+    // ------------------------------------------------------------------ 查询接口（GET）
 
-    /** 详情（轮询兜底）：status/hypotheses/step_trace + agents 概要（读时组装自事件流） */
+    /** 运行详情，供轮询使用：返回状态、假设、缺失证据、诊断结论、步骤轨迹，以及从事件流即时拼装的 Agent 概要。 */
     @Operation(summary = "诊断运行详情（轮询兜底）")
     @RequestMapping(value = "/diagnoses/{runId}", method = RequestMethod.GET)
     @ResponseBody
@@ -295,7 +305,7 @@ public class OpsDiagnosisController {
         }
     }
 
-    /** 各 Agent 状态视图（v1.2；读时组装：agent.started/handoff/tool.completed/evidence.added/completed/failed） */
+    /** 各 Agent 的状态视图：读取时由 agent.started、agent.handoff、tool.completed、evidence.added、agent.completed、agent.failed 六类事件拼装。 */
     @Operation(summary = "Agent 运行视图（读时组装）")
     @RequestMapping(value = "/diagnoses/{runId}/agents", method = RequestMethod.GET)
     @ResponseBody
@@ -311,7 +321,10 @@ public class OpsDiagnosisController {
         }
     }
 
-    /** 任务委派与结果回传（v1.2；读时组装：agent.handoff → dispatch、agent.message 原样） */
+    /**
+     * 任务委派与结果回传消息：读取时从事件流拼装，agent.handoff 事件转成 dispatch 类型，
+     * agent.message 按原内容返回。分页在内存中完成，页码越界时返回空页而不是报错。
+     */
     @Operation(summary = "任务委派与结果回传（读时组装 + 分页）")
     @RequestMapping(value = "/diagnoses/{runId}/messages", method = RequestMethod.GET)
     @ResponseBody
@@ -357,18 +370,17 @@ public class OpsDiagnosisController {
         }
     }
 
-    // ------------------------------------------------------------------ POST 取消
+    // ------------------------------------------------------------------ 取消运行（POST）
 
     /**
-     * 协作式取消（04:60；MO-D104-WO-2.6 接真）：写通道 = 受控过程
-     * {@code ops_request_cancel(p_run_id, p_actor)} —— run 的 status 不在任何运行账号的列级清单里，
-     * 本口**只 CALL、不 UPDATE**。
+     * 协作式取消：只调用受限存储过程 {@code ops_request_cancel(p_run_id, p_actor)}，不直接 UPDATE 运行状态，
+     * 因为运行状态不在应用账号的列级更新权限内。
      *
-     * <p>过程的裁决逐支映射：`NO_SUCH_RUN` ⇒ 404；`REFUSED_TERMINAL` ⇒ 409；`CONFLICT` ⇒ 409
-     * （并发里已被领取/收口，或 QUEUED 却带 owner 的畸形行）；`CANCEL_REQUESTED`（2→6）/
-     * `ALREADY_CANCELLING`（6 幂等零写）/ `CANCELLED_UNSTARTED`（1 未被领取 ⇒ 同事务 6→7）
-     * ⇒ **202 + 实际状态名**（受理 ≠ 完成，终态靠轮询）。`p_actor` 只从 Sa-Token 会话取，
-     * ⛔ 请求体/模型输出。
+     * <p>过程结果码与响应一一对应：NO_SUCH_RUN 返回 404；REFUSED_TERMINAL 返回 409（已处于终态）；
+     * CONFLICT 返回 409（并发中已被领取或已结束，或出现 QUEUED 却带 owner 的异常行）；
+     * CANCEL_REQUESTED（运行中转为取消中）、ALREADY_CANCELLING（已在取消中，重复调用不写库）、
+     * CANCELLED_UNSTARTED（尚未被领取，直接转为已取消）都返回 202 并带上当前状态名，
+     * 202 只表示请求已受理，终态需要继续轮询。操作人只从登录会话取，不接受请求体或模型输出。
      */
     @Operation(summary = "协作式取消（受控过程 ops_request_cancel；202=受理≠完成）")
     @RequestMapping(value = "/diagnoses/{runId}/cancel", method = RequestMethod.POST)
@@ -382,7 +394,7 @@ public class OpsDiagnosisController {
             cs.execute();
             ResultSet rs = cs.getResultSet();
             while (rs == null && cs.getMoreResults()) {
-                rs = cs.getResultSet(); // 驱动可能先回 update count ⇒ 往后翻到过程末尾那条 SELECT
+                rs = cs.getResultSet(); // 驱动可能先返回更新计数，继续向后取到过程末尾那条 SELECT 结果
             }
             String resultCode;
             String reason;
@@ -414,7 +426,7 @@ public class OpsDiagnosisController {
                 Map<String, Object> data = new LinkedHashMap<>();
                 data.put("run_id", runId);
                 data.put("status", statusName);
-                // WO-4：受理 202 带 Location（终态靠 GET 轮询）
+                // 202 响应带 Location 头；终态需要轮询详情接口获取
                 return ResponseEntity.status(HttpStatus.ACCEPTED)
                         .header("Location", "/ops/diagnoses/" + runId)
                         .body(CommonResult.success(data));
@@ -427,15 +439,11 @@ public class OpsDiagnosisController {
     }
 
     /**
-     * 取消过程返回**未登记结果码**时的消息（{@code CALL ops_request_cancel} 的 fallthrough 支；
-     * 已知六码在上面各支已拦截，走到这里的都是过程契约外的新码/缺码）。
+     * 组装“过程返回未登记结果码”时的错误消息：上面各分支已拦下所有已知结果码，走到这里的都是契约外的新码或缺码。
      *
-     * <p>🔴 待修债修复（{@code docs/api/error-codes.md} 第 9 行 / 04 §H-3：**族名不再顶在专名之前**）：
-     * 过程的结果码就是语义码 ⇒ **顶头**。前端「按 {@code [:：]} 切、第一 token = 机器码」的规则
-     * 由此对全族一致成立，⛔ 不再需要为 WRITE_FAILED 族开「取第二个位置」的特例
-     * （那条特例正是「一码两义」的同族债）。结果码缺失（null/空）时没有专名可用 ⇒ 回退族码
-     * {@code WRITE_FAILED}（第一 token 规则仍成立）；冒号保留全角，与既有一致
-     * （清单已写「全角/半角两种都算」，⛔ 不作为判据）。
+     * <p>消息格式为“结果码：说明”，把语义结果码放在冒号前。前端约定按冒号切分、取第一段作为机器码，
+     * 这样对所有结果码都成立，不需要为 WRITE_FAILED 单独取第二段。结果码缺失（null 或空）时没有具体码可用，
+     * 退回 WRITE_FAILED，第一段仍是机器码。冒号使用全角，与既有消息保持一致。
      */
     static String cancelUnmappedResultMessage(String resultCode, String reason) {
         String head = (resultCode == null || resultCode.isEmpty()) ? "WRITE_FAILED" : resultCode;
@@ -444,21 +452,20 @@ public class OpsDiagnosisController {
         return head + "：" + detail;
     }
 
-    // ------------------------------------------------------------------ POST SSE 票
+    // ------------------------------------------------------------------ 签发 SSE 短期票（POST）
 
     /**
-     * 诊断 SSE 的一次性短期票（04 §A3:66；卡 M7 步骤 4）：body 无、路径只有 {@code runId}。
+     * 签发诊断 SSE 连接用的短期票：请求体为空，路径只带 runId。
      *
-     * <p>🔴 签发端**仍然只有 portal 一处**（Java 侧不读 {@code ticket-secret}，见
-     * {@code PortalAiTicketClient} 的注释）⇒ 本口只做三件事：① 证明 run 真的存在（不存在 ⇒ 404，
-     * ⛔ 给任意 id 签票）；② 从 Sa-Token 会话取 adminId 转调内部换票口，TTL 按契约收窄到 60 s；
-     * ③ 把 portal 的 {@code ticket/expiresIn} 翻成 04 的 {@code {ticket, expires_in}}。
-     * 拿不到票（portal 不可用 / 回非 200 / 缺 ticket）⇒ 503 {@code OPS_TICKET_UNAVAILABLE}，
-     * ⛔ 把异常 500 抛给前端、⛔ 下发一枚空票。
+     * <p>票的签发方只有 portal 一处（本服务不读取签票密钥 ticket-secret，见 PortalAiTicketClient 的说明），
+     * 本接口只做三件事：确认运行确实存在（不存在返回 404，不为任意 id 签票）；从登录会话取管理员 id
+     * 转调内部换票接口，有效期按契约收窄到 60 秒；把 portal 返回的 ticket 与 expiresIn 改名为
+     * ticket 与 expires_in。拿不到票（portal 不可用、返回非 200、缺少 ticket）时返回 503
+     * OPS_TICKET_UNAVAILABLE，不把异常包装成 500，也不下发空票。
      *
-     * <p>⚠️ 口径（deviation，已记 {@code AUTOPILOT_STATE}）：票<b>不绑定 runId</b> —— portal 换票形状里
-     * 没有 run 维度，mall-ai 只验票的有效性（一次性/60 s/二次连接拒绝的判据在 M7 步骤 4 的前端 spec）；
-     * 「一次性」的后端承重点本批未新增（既有 verify 不消费票，消费会打断 AI 对话的同票多口复用）。
+     * <p>注意：票本身不绑定 runId。portal 的换票请求没有运行维度，mall-ai 只校验票是否有效；
+     * 一次性使用、60 秒过期、第二次连接被拒绝这些行为由前端侧校验。后端没有新增“校验即失效”的逻辑，
+     * 因为已有的校验接口不消费票，一旦消费会打断同一张票在多个 AI 对话接口之间的复用。
      */
     @Operation(summary = "签发诊断 SSE 短期票（60 s；仅有效 run）")
     @RequestMapping(value = "/diagnosis-tickets/{runId}", method = RequestMethod.POST)
@@ -495,15 +502,15 @@ public class OpsDiagnosisController {
         return CommonResult.success(data);
     }
 
-    // ------------------------------------------------------------------ 组装与工具
+    // ------------------------------------------------------------------ 视图组装与工具方法
 
-    /** 一次取全 run 事件（seq 升序），交给各视图按需组装——读时视图的唯一源。 */
+    /** 按 seq 升序取出一次运行的全部事件；各读取时视图都只从这一份事件流组装。 */
     private List<Map<String, Object>> events(Connection c, long runId) throws SQLException {
         return jdbcQuery(c, "SELECT seq, event_type, agent_id, task_id, payload, create_time"
                 + " FROM ops_diagnosis_event WHERE run_id = ? ORDER BY seq", runId);
     }
 
-    /** /agents 的组装体：started 建立、handoff 补 objective、tool/evidence 计数、completed/failed 定终态。 */
+    /** 把事件流折叠成 Agent 列表：started 建条目，handoff 补目标，tool 与 evidence 事件累加计数，completed/failed 定终态并计算耗时。 */
     private List<Map<String, Object>> assembleAgents(Connection c, long runId) throws SQLException {
         Map<String, Map<String, Object>> agents = new LinkedHashMap<>();
         for (Map<String, Object> row : events(c, runId)) {
@@ -579,7 +586,7 @@ public class OpsDiagnosisController {
         return name == null ? "UNKNOWN(" + status + ")" : name;
     }
 
-    /** DATETIME 列的裸 JDBC 取值：Connector/J 8 的 getObject 回 LocalDateTime（⛔ 不是 Timestamp）。 */
+    /** 把 DATETIME 列的原始取值转成 ISO 字符串：Connector/J 8 的 getObject 返回 LocalDateTime，这里同时兼容返回 Timestamp 的驱动。 */
     private static String iso(Object value) {
         if (value == null) {
             return null;
@@ -609,8 +616,9 @@ public class OpsDiagnosisController {
         }
     }
 
-    // ------------------------------------------------------------------ 裸 JDBC 工具（形制照 OpsIncidentController）
+    // ------------------------------------------------------------------ JDBC 辅助方法（与 OpsIncidentController 写法一致）
 
+    /** 执行查询，把每行转成“列名小写 → 值”的映射。 */
     private List<Map<String, Object>> jdbcQuery(Connection c, String sql, Object... args) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement(sql)) {
             for (int i = 0; i < args.length; i++) {
@@ -631,6 +639,7 @@ public class OpsDiagnosisController {
         }
     }
 
+    /** 执行查询并返回第一行，没有结果时返回 null。 */
     private Map<String, Object> jdbcOne(Connection c, String sql, Object... args) throws SQLException {
         List<Map<String, Object>> rows = jdbcQuery(c, sql, args);
         return rows.isEmpty() ? null : rows.get(0);

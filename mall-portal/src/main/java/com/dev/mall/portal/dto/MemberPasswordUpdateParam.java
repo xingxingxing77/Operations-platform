@@ -3,12 +3,12 @@ package com.dev.mall.portal.dto;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 /**
- * 已登录改密入参（批29 甲组 C-1；契约 `E:\java-agent\mall-agent-web\plan\06` §2）。
+ * 已登录用户修改密码的入参。
  *
- * <p>🔴 这里**故意没有** {@code telephone}/{@code memberId} 字段：被改账号只从会话取
- * （{@code getCurrentMember().getId()}）。旧端点 {@code /sso/updatePassword} 的形状是
- * 「客户端自报手机号 + 唯一的门是验证码」，而验证码没有投递通道（06 §0.1）⇒ 一旦放白名单就是账号接管。
- * 多传的字段 Jackson 默认忽略，所以「自报别人手机号」的结果是被丢掉而不是报错，更不是照改（判据 J2）。
+ * <p>这里<strong>故意不提供</strong> {@code telephone}/{@code memberId} 字段：被修改的账号只从登录会话取
+ * （{@code getCurrentMember().getId()}）。旧端点 {@code /sso/updatePassword} 允许客户端自报手机号，
+ * 唯一防线是验证码，而验证码没有实际投递通道——一旦自报手机号生效就等于账号接管。
+ * 客户端多传的字段 Jackson 默认忽略，所以“自报他人手机号”的结果是被丢弃而不是报错，更不会被照着改。
  */
 @Schema(description = "已登录改密入参")
 public class MemberPasswordUpdateParam {

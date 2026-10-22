@@ -25,17 +25,17 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * MallOps 主动查单口（04 §B1）：mall-ai 检测器的「外部支付事实」证据源。
+ * MallOps 主动查单口：为 mall-ai 检测器提供"外部支付事实"的只读证据源。
  *
- * <p>🔴 它是**只读事实口**：不改订单、不落地支付 —— 与 {@code AlipayServiceImpl.query} 的
- * 「查单成功即 paySuccessByOrderSn」副作用**刻意不同**（检测器查单不能把要看的异常修掉）；
- * 分流判定（TRADE_SUCCESS + 金额一致 ⇒ 真实异常）由检测器按同一口径自做。
+ * <p>本口<b>只读、无副作用</b>：不改订单、不落地支付——与 {@code AlipayServiceImpl.query} 的
+ * "查单成功即 paySuccessByOrderSn"副作用刻意不同（检测器查单不能顺手把要观察的异常修掉）；
+ * 是否构成真实异常（如 TRADE_SUCCESS 且金额一致）由检测器自行判定。
  *
- * <p>主键贯穿（v1.5）：`order_sn` 无唯一键 ⇒ 命中多条取最新；响应以 `order_id` 为首字段；
- * `orderId` 推荐同传，服务端校验二者指向同一订单（不一致 ⇒ 409 ORDER_IDENTITY_MISMATCH）。
+ * <p>{@code order_sn} 没有唯一索引，命中多条时取最新一条；响应以 {@code order_id} 为首字段，
+ * 建议调用方同传 {@code orderId}，服务端校验二者指向同一订单（不一致返回 409 ORDER_IDENTITY_MISMATCH）。
  *
- * <p>整类 {@code @ConditionalOnProperty(mall.ops.enabled=true)}：门控关闭 ⇒ 路由不注册（404 语义）。
- * 路径在 `/internal/**` 下 ⇒ {@code InternalAuthInterceptor} 自动要 {@code X-Mall-Internal-Token}。
+ * <p>整类 {@code @ConditionalOnProperty(mall.ops.enabled=true)}：开关关闭时路由不注册（表现为 404）。
+ * 路径在 {@code /internal/**} 下，由 {@code InternalAuthInterceptor} 统一校验内部令牌 {@code X-Mall-Internal-Token}。
  */
 @Controller
 @Hidden
@@ -51,11 +51,11 @@ public class InternalOpsPayQueryController {
     @Autowired
     private OmsOrderMapper orderMapper;
 
-    /** local 查单桩；通道未配/桩未启时缺席 ⇒ 本口对任何单都回 409（失败关闭） */
+    /** local 查单桩；通道未配置或桩未启用时本 bean 缺席，此时任何查单都返回 409（失败关闭）。 */
     @Autowired(required = false)
     private LocalStubPayQuery localStubPayQuery;
 
-    /** 主动查单：返回该单的通道事实快照（只读；通道不可用 ⇒ 409，⛔ 不静默调真渠道） */
+    /** 主动查单：返回该订单的通道事实快照。只读；通道不可用时返回 409，绝不静默改调真实支付渠道。 */
     @Operation(summary = "主动查单（内部接口：需 X-Mall-Internal-Token；local 走查单桩）")
     @RequestMapping(value = "/active-query", method = RequestMethod.GET)
     @ResponseBody
@@ -92,7 +92,7 @@ public class InternalOpsPayQueryController {
         return CommonResult.success(data);
     }
 
-    /** 业务码失败（404/409 的语义码走 message 前缀，形制照契约 §B1） */
+    /** 业务码失败：404/409 的语义码放在 message 前缀，后接具体原因。 */
     private static <T> CommonResult<T> fail(IErrorCode code, String detail) {
         CommonResult<T> result = CommonResult.failed(code);
         result.setMessage(code.getMessage() + "：" + detail);

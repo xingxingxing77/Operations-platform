@@ -12,9 +12,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
 /**
- * 列表分页与批量入参的下上界守卫（T-29、T-30）。
- * 只读 query/form 参数（本仓的分页与 ids 一律走 @RequestParam，不放 JSON body），
- * 因此一处拦截即可覆盖各服务的同类接口，不必在 29 个 startPage 调用点上各补一遍。
+ * 列表分页与批量入参的上下界守卫。
+ * 只读 query/form 参数（本项目的分页与 ids 一律走 @RequestParam，不放 JSON body），
+ * 因此一处拦截即可覆盖各服务的同类接口，不必在每个 startPage 调用点上各补一遍。
  */
 public class RequestParamGuardInterceptor implements HandlerInterceptor {
     private static final Logger LOGGER = LoggerFactory.getLogger(RequestParamGuardInterceptor.class);
@@ -74,7 +74,7 @@ public class RequestParamGuardInterceptor implements HandlerInterceptor {
 
     private boolean reject(HttpServletRequest request, HttpServletResponse response, String message) throws IOException {
         LOGGER.warn("入参守卫拦截 uri={} message={}", request.getRequestURI(), message);
-        // 显式按 UTF-8 写字节：不依赖 JVM 默认字符集（B2 实测过网关响应体在 GBK 环境下会乱码）
+        // 显式按 UTF-8 写字节：不依赖 JVM 默认字符集，否则网关响应体在 GBK 环境下会乱码
         response.setStatus(HttpServletResponse.SC_OK);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setContentType("application/json;charset=UTF-8");

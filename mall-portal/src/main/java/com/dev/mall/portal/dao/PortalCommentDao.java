@@ -5,7 +5,7 @@ import org.apache.ibatis.annotations.Param;
 
 /**
  * 评价相关自定义 SQL（参照 UmsMemberReceiveAddressDao 风格）。
- * 列表与审核走 MBG 的 PmsCommentMapper，这里只做 MBG 覆盖不到的两件事。
+ * 列表与审核走 MBG 的 PmsCommentMapper，这里只收录 MBG 覆盖不到的查询。
  */
 public interface PortalCommentDao {
 
@@ -15,24 +15,25 @@ public interface PortalCommentDao {
     CommentOrderItem selectOrderItemForComment(@Param("orderItemId") Long orderItemId,
                                                @Param("memberId") Long memberId);
 
+    /** 统计订单项已有的评价条数，用于判断是否已评价过。 */
     int countByOrderItem(@Param("orderItemId") Long orderItemId);
 
     /**
-     * 批239 · P-42（G-2）：待评价列表。🔴 与 {@link #selectOrderItemForComment} 共用
-     * {@code PortalCommentDao.xml} 里那段 {@code commentablePredicate}（"能不能评价"只有一份定义），
-     * 再叠一条"这条订单项还没评过"。分页由服务层的 PageHelper 负责。
+     * 待评价订单项列表。与 {@link #selectOrderItemForComment} 共用
+     * {@code PortalCommentDao.xml} 里的 {@code commentablePredicate}（“能不能评价”只有一份定义），
+     * 再叠加一条“这条订单项还没评过”。分页由服务层的 PageHelper 负责。
      */
     java.util.List<com.dev.mall.portal.domain.PendingCommentItem> selectPendingOrderItems(@Param("memberId") Long memberId);
 
     /**
-     * 批239 · P-42（G-2）：我的评价列表（含未过审的行，让买家看得见"在审核中"）。
-     * ⛔ memberId 只能来自登录态；SQL 不回 {@code member_ip}。
+     * 我的评价列表（含未过审的记录，让买家看得见“审核中”状态）。
+     * memberId 必须来自登录会话，不能取自请求参数；SQL 不返回 {@code member_ip}。
      */
     java.util.List<com.dev.mall.model.PmsComment> selectByMember(@Param("memberId") Long memberId);
 
     /**
-     * 评价聚合（批30 N-2）。🔴 只算 {@code show_status = 1} 那部分；
-     * 没有可展示评价时 {@code commentCount} 为 0，由服务层翻成「回 null」（契约判据⑦：无数据不许读成 0 分差评）。
+     * 商品评价聚合，只统计 {@code show_status = 1} 的评价。
+     * 没有可展示评价时 {@code commentCount} 为 0，服务层据此返回 null（无数据不能被读成“0 分差评”）。
      */
     com.dev.mall.portal.domain.CommentSummary selectSummary(@Param("productId") Long productId);
 }

@@ -3,13 +3,12 @@ package com.dev.mall.portal.dto;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 /**
- * C 端上传回执（批29 乙组 Q1-d）。
+ * C 端会员资料上传的回执。
  *
- * <p>🔴 <b>只回对象 key，不回 URL</b>：admin 那份 {@code MinioUploadDto} 回的是
- * {@code endpoint/bucket/objectName} 拼出来的绝对地址，host 指向本机 ⇒ 一旦写进 {@code varchar(1000)}
- * 就"只有上传那台机器能看图"，换环境打不开而且清不掉（洗库属 DDL 级禁令）。
- * 用户 09-25 拍的形态是「库里只存 key、前端拼 base」⇒ 展示端要 {@code mediaBase + key} 自己接
- * （回写登记在前端仓 {@code PC-01}/{@code 04} Q1-f）。
+ * <p>只返回对象 key，不返回完整 URL：admin 端的 {@code MinioUploadDto} 返回的是
+ * {@code endpoint/bucket/objectName} 拼出的绝对地址，host 绑定部署环境，一旦写进 {@code varchar(1000)}
+ * 字段，换环境后地址失效且难以批量修正。因此约定库里只存 key，
+ * 展示端用 {@code mediaBase + key} 自行拼接出可访问地址。
  */
 @Schema(description = "C 端上传回执（只含对象 key）")
 public class MemberUploadDto {

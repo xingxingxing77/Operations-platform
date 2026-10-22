@@ -18,16 +18,16 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseBody;
 
 /**
- * AI 检索口（M4 A2.1 的 Java 侧，判据⑤-5/⑤-3）。
+ * AI 检索接口：在 ES 商品检索之上叠加 AI 参与的排序与召回。
  *
- * <p><b>为什么路径是类级根上的 {@code /aiSearch} 而不是 {@code /esProduct/aiSearch}</b>：这个口不是
- * 「ES 商品管理」的一部分（那棵树的语义是索引读写），而且它落在网关白名单
- * {@code /mall-search/esProduct/search/**} 之外 —— 挂进去会变成只有后台登录态才打得开（见 docs/api/search.md §8）。
+ * <p>为什么路径是类级根上的 {@code /aiSearch} 而不是挂在 {@code /esProduct/} 下：它不是"ES 商品管理"
+ * （那部分接口的语义是索引读写）的一部分，而且网关白名单 {@code /mall-search/esProduct/search/**} 只覆盖该前缀 ——
+ * 挂进去会变成只有登录态才打得开，与游客可搜的定位冲突。
  *
- * <p>🔴 契约与 {@code EsProductController#search} 的一致性：<b>同样的 200 + 商品列表</b>，
- * 差别只有「谁给的排序」与一个 {@code fallback} 位 + 响应头。搜索页因此可以一套渲染器吃两条路径。
+ * <p>契约与 {@code EsProductController#search} 对齐：同样是 200 + 商品列表，差别只有排序来源、
+ * 一个 {@code fallback} 标记位和响应头里的降级/追踪标识。搜索页可以用同一套渲染逻辑处理两条路径。
  *
- * <p>⛔ 这里没有 {@code @Transactional}、没有写操作：这个口只读 pms 索引与 mall-ai。
+ * <p>只读：这里没有 {@code @Transactional}、没有写操作，只读 pms 索引与 mall-ai。
  */
 @Controller
 @Tag(name = "AiSearchController", description = "AI 混合检索（A2）")
@@ -51,7 +51,7 @@ public class AiSearchController {
                                                  HttpServletResponse response) {
         AiSearchResult result = aiSearchService.search(query, corpus, ticket, pageNum, pageSize);
         if (result.isFallback()) {
-            // 头与字段同义、同时给：前端有的场景只看头（B-F6 的降级标识就是读它）
+            // 降级信息同时通过响应头和结果字段表达（两者同义）：有的前端场景只读响应头
             response.setHeader(AiSearchService.FALLBACK_HEADER, "true");
         }
         if (result.getTraceId() != null) {

@@ -5,16 +5,17 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.List;
 
 /**
- * {@code GET /aiSearch} 的返回体（M4 A2 · 判据⑤-5）。
+ * {@code GET /aiSearch} 的返回体。
  *
- * <p><b>为什么形状是这样</b>：这个接口的契约是「<b>永不 5xx</b>」——AI 那一侧任何不可用
- * （票没带 / mall-ai 连不上 / ES 或 embedding 挂 / 未配检索能力）都必须**回落本机 BM25**并
- * 在响应头给出 {@code X-AI-Fallback: true}，而不是把搜索页打成错误页。所以
- * {@code fallback} 与 {@code reason} 是一等字段，调用方（搜索页）据此就地换成普通搜索结果。
+ * <p>接口契约是「永不 5xx」：AI 链路任何不可用（未带票 / mall-ai 连不上 /
+ * ES 或 embedding 异常 / 未配置检索能力）都必须回落本机 BM25，并在响应头给出
+ * {@code X-AI-Fallback: true}，而不是把搜索页变成错误页。因此 {@code fallback}
+ * 与 {@code reason} 是一等字段，调用方（搜索页）据此就地换成普通搜索结果。
  *
- * <p>{@code list} 与 {@code hits} 的分工：{@code hits} 是 mall-ai 的原始命中（{@code id}+RRF 分），
- * 任何语料面都有；{@code list} 只在 {@code corpus=product} 时按命中顺序展开成商品，其他面恒为空
- * （faq/comment 的 id 展开不属本批，⛔ 不拿商品去顶）。
+ * <p>{@code list} 与 {@code hits} 的分工：{@code hits} 是 mall-ai 的原始命中
+ * （{@code id} + RRF 分），任何语料面都有；{@code list} 只在 {@code corpus=product}
+ * 时按命中顺序展开成商品，其他语料面恒为空（faq/comment 的命中不做商品展开，
+ * 不拿商品去顶替）。
  */
 @Schema(title = "AiSearchResult", description = "AI 检索结果（含降级标记）")
 public class AiSearchResult {
@@ -35,11 +36,11 @@ public class AiSearchResult {
     private List<AiHit> hits;
 
     /**
-     * corpus=product 时按命中顺序展开的商品。🔴 元素的实际类型是 {@link EsProductVO}
-     * （多带一个 {@code highlightName}）—— 与 {@code /esProduct/search} 同一套做法：
-     * 高亮只回填到 VO、不污染 {@code @Document} 实体，靠 Jackson 按**运行期类型**序列化把它带出去。
-     * 声明成 {@code List<EsProduct>} 是为了让 AI 路径与回落路径能共用这一个字段
-     * （回落那条走的是 {@code Page<EsProduct>}，里面装的也是 VO）。
+     * corpus=product 时按命中顺序展开的商品。元素的实际类型是 {@link EsProductVO}
+     * （额外携带 {@code highlightName}），与 {@code /esProduct/search} 同一套做法：
+     * 高亮只回填到 VO、不污染 {@code @Document} 实体，由 Jackson 按运行期类型序列化带出去。
+     * 声明成 {@code List<EsProduct>} 是为了让 AI 路径与回落路径共用这一个字段
+     * （回落路径来自 {@code Page<EsProduct>}，里面装的也是 VO）。
      */
     @Schema(title = "list", description = "corpus=product 时按命中顺序展开的商品（含 highlightName，与 /esProduct/search 同构）")
     private List<EsProduct> list;

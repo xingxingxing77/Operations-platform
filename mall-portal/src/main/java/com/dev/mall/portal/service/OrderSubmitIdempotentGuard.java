@@ -10,19 +10,19 @@ import java.time.Duration;
 import java.util.regex.Pattern;
 
 /**
- * 下单提交幂等闸门（批30 N-7）。
+ * 下单提交幂等闸门：用 Redis SETNX 防止同一请求重复下单。
  *
- * <p>🔴 为什么必须有：改前连点两次"提交订单"会<b>各生成一单并各锁一份库存</b>——
+ * <p>为什么必须有：此前连点两次"提交订单"会<b>各生成一单并各锁一份库存</b>——
  * {@code OrderParam} 里没有任何幂等字段，锁库存那步（{@code lockSkuStock}）也没有守卫。
- * 契约给的形态是「请求头 {@code X-Mall-Order-Idem} + Redis SETNX，TTL 120 s，重复请求回首单 id」，
- * ⛔ <b>不加数据库唯一索引</b>（那属 DDL，本仓禁令）。
+ * 实现形态：请求头 {@code X-Mall-Order-Idem} 作为幂等键 + Redis SETNX，TTL 默认 120 秒，
+ * 重复请求回首单 id。刻意不加数据库唯一索引（那属于表结构变更，不在应用层做）。
  *
- * <p>⚪ 与支付侧 {@link PaymentIdempotentGuard} 的区别要说清：那一枚靠<b>条件 UPDATE 影响行数</b>做幂等
- * （钱只有一次可扣，DB 天然能判）；下单没有这种"只允许发生一次"的行可改（是新插入），所以只能用外部闸门。
- * 因此<b>这一枚是"尽力而为"</b>：两个请求真并发落在同一毫秒、都在 SETNX 之后各自插入时仍可能各成一单——
- * 想彻底堵只有唯一索引（DDL）。它挡的是"用户连点/前端重发"这个真实场景，不承诺跨进程严格一次。
+ * <p>与支付侧 {@link PaymentIdempotentGuard} 的区别要说清：那一个靠<b>条件 UPDATE 影响行数</b>做幂等
+ * （钱只有一次可扣，数据库天然能判）；下单是新插入，没有这种"只允许发生一次"的行可改，所以只能用外部闸门。
+ * 因此<b>本闸门是"尽力而为"</b>：两个请求真并发落在同一毫秒、都在 SETNX 之后各自插入时仍可能各成一单——
+ * 想彻底堵住只有唯一索引（表结构变更）。它挡的是"用户连点/前端重发"这个真实场景，不承诺跨进程严格一次。
  *
- * <p>🔴 键里必须带 memberId：否则两个人恰好用了同一个字符串当键，后者会拿到前者的订单 id。
+ * <p>幂等键里必须带 memberId：否则两个人恰好用了同一个字符串当键，后者会拿到前者的订单 id。
  */
 @Component
 public class OrderSubmitIdempotentGuard {
@@ -49,7 +49,7 @@ public class OrderSubmitIdempotentGuard {
     /**
      * 尝试占位。
      *
-     * @param rawKey   请求头原值；{@code null}/空白 ⇒ 返回 {@code null} 表示<b>不启用幂等</b>（H5 现在就不带）
+     * @param rawKey  请求头原值；{@code null} 或空白时返回 {@code null}，表示<b>不启用幂等</b>（H5 端目前就不带该头）
      * @return {@code null} = 未启用；否则本次申请的结论
      */
     public Claim tryClaim(String rawKey, Long memberId) {
@@ -76,7 +76,7 @@ public class OrderSubmitIdempotentGuard {
         }
         String key = keyOf(rawKey, memberId);
         Long remain = stringRedisTemplate.getExpire(key);
-        // remain<=0 说明键刚好过期了：重新落一枚，别把 TTL 写成无限
+        // remain<=0 说明键刚好过期了：重新写入并给完整 TTL，别把过期时间写成无限
         stringRedisTemplate.opsForValue().set(key, String.valueOf(orderId),
                 Duration.ofSeconds(remain != null && remain > 0 ? remain : ttlSeconds));
     }

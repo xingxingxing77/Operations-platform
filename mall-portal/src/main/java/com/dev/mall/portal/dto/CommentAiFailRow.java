@@ -3,10 +3,10 @@ package com.dev.mall.portal.dto;
 import java.time.LocalDateTime;
 
 /**
- * {@code pms_comment_ai_fail_log} 的一行：某条评价的 AI 分析<b>欠着</b>（批165 变更单 · 批200 落码）。
+ * {@code pms_comment_ai_fail_log} 的一行：某条评价的 AI 分析失败后的待重放记录。
  *
  * <p>放在 portal 侧而不是 {@code com.dev.mall.model}（mall-mbg）：这张表只有 mall-portal 写，
- * 且按 {@code docs/database/schema-changes.md} 的约定<b>不跑 MBG 重生成</b>（与 {@code EsSyncFailRow} 同一分寸）。
+ * 因此手工维护这个映射类，不走 MBG 代码生成（与 {@code EsSyncFailRow} 同一处理方式）。
  */
 public class CommentAiFailRow {
 

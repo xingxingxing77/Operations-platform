@@ -3,9 +3,9 @@ package com.dev.mall.portal.domain;
 import java.math.BigDecimal;
 
 /**
- * 批154 · 折扣券读侧的一行（{@code sms_coupon.id} + {@code sms_coupon.discount}）。
+ * 优惠券折扣读侧的一行投影（{@code sms_coupon.id} + {@code sms_coupon.discount}）。
  *
- * <p>⛔ 只用于**守卫式**读口：列不在的库里这条语句根本不会被调用（先探列）。
+ * <p>只用于守卫式读口：查询前会先探测库里是否存在 {@code discount} 列，缺列的库上这条语句根本不会被调用。
  */
 public class SmsCouponDiscountRow {
 

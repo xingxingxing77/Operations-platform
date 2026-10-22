@@ -13,12 +13,12 @@ import java.time.Duration;
 import java.util.Map;
 
 /**
- * mall-admin → **mall-ai** 工作流口的转发客户端（MO-M12wf-9 · 拍板件②）。
+ * mall-admin → <b>mall-ai</b> 工作流接口的转发客户端。
  *
- * <p>为什么用 JDK HttpClient 而不是 Feign：建 run 的 **202 + Location 头**必须原样转发给前端
- * （契约：受理 202 带 Location 指向轮询口）⇒ 需要拿到状态码与响应头，Feign 的解码模型拿不到。
- * 鉴权 = `X-Mall-Internal-Token`（服务轨）；actor 以 `X-Mall-Actor` 头随行 ——
- * 🔴 mall-ai 侧只在令牌有效时采信该头（伪造自报无效，见 routes_ops._resolve_workflow_session）。
+ * <p>为什么用 JDK HttpClient 而不是 Feign：创建工作流的 <b>202 + Location 响应头</b>必须原样转发给前端
+ * （契约：受理返回 202，Location 指向轮询接口），需要拿到原始状态码与响应头，Feign 的解码模型拿不到。
+ * 鉴权用 {@code X-Mall-Internal-Token}（服务间内部令牌）；操作者以 {@code X-Mall-Actor} 头随行——
+ * mall-ai 侧只在令牌有效时才采信该头，伪造自报无效（见 mall-ai 的 routes_ops._resolve_workflow_session）。
  */
 @Component
 public class MallAiOpsClient {
@@ -37,7 +37,7 @@ public class MallAiOpsClient {
 
     /** 转发结果：状态码 + 头 + 已解析的 JSON 体（mall-ai 的信封即 CommonResult 形状，原样透传）。 */
     public record AiResponse(int status, Map<String, String> headers, JsonNode body) {
-        /** 大小写不敏感取头（JDK 客户端/服务端对 Location 的大小写处理有过实测差异，⛔ 别赌）。 */
+        /** 大小写不敏感取头（JDK 客户端/服务端对 Location 的大小写处理存在差异，不能假设固定大小写）。 */
         public String location() {
             return headers.entrySet().stream()
                     .filter(e -> "Location".equalsIgnoreCase(e.getKey()))
@@ -63,6 +63,7 @@ public class MallAiOpsClient {
                 mapper.writeValueAsString(body == null ? Map.of() : body));
     }
 
+    /** 统一发送：返回原始状态码、响应头与解析后的 JSON 体；体不是合法 JSON 时置为 null 节点。 */
     private AiResponse send(String method, String path, String actor, String json) throws Exception {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(baseUrl + path))
                 .timeout(Duration.ofSeconds(20))

@@ -21,7 +21,7 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
 /**
- * 订单退货申请管理
+ * 订单退货申请管理：后台对会员退货申请的分页查询、详情、删除、状态修改与发起退款。
  */
 @Controller
 @Tag(name = "OmsOrderReturnApplyController", description = "订单退货申请管理")
@@ -74,10 +74,10 @@ public class OmsOrderReturnApplyController {
 
     /**
      * 发起退款。退款是资损动作，发起权与「审核退货申请」同侧（都在后台），
-     * 因此 C 端会员自助退款那条入口已经摘掉（见 docs/decisions.md D41/D42 与 docs/api/payment-refund.md §4）。
+     * 因此 C 端会员自助退款那条入口已删除，避免会员自行触发资损。
      *
-     * <p>实际执行仍在 mall-portal：通道凭据只配在那一处，这里经 Feign 内部接口转调，
-     * 且需要登录态（本服务所有接口都在 Sa-Token 后台会话之后），操作人用户名作为审计字段传过去。
+     * <p>实际执行仍在 mall-portal：支付通道凭据只配置在那一处，这里经 Feign 内部接口转调。
+     * 需要后台登录态（本服务所有接口都在 Sa-Token 后台会话之后），操作人用户名作为审计字段传过去。
      */
     @Operation(summary = "发起退款（需 alipay.refund.enabled 且申请已处理完成）")
     @RequestMapping(value = "/{id}/refund", method = RequestMethod.POST)

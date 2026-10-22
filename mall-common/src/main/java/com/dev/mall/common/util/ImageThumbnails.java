@@ -11,11 +11,11 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 
 /**
- * 缩略图变体的生成与键规则（P-10/缩略图 (a) 共用，会员上传口与后台上传口同口径）。
+ * 缩略图变体的生成与对象键规则（会员上传口与后台上传口共用同一套）。
  *
- * <p>MinIO **不做按需处理** ⇒ 任何"缩略图变体"都必须是桶里另存的一份对象（后缀进键），
- * 键沿用库内既有先例 {@code <原key>!cc_<w>x<h>.<ext>}（取证见 {@code docs/frontend/app.md}「媒体缩略图变体」节）。
- * 只用 JDK {@code javax.imageio}，⛔ 不引图像处理依赖。
+ * <p>MinIO 不做按需的图像处理，任何"缩略图变体"都必须是桶里另存的一份对象（尺寸后缀进对象键），
+ * 键沿用库内既有格式 {@code <原key>!cc_<w>x<h>.<ext>}。
+ * 只用 JDK 的 {@code javax.imageio}，不引入额外的图像处理依赖。
  */
 public final class ImageThumbnails {
 
@@ -24,7 +24,7 @@ public final class ImageThumbnails {
     private ImageThumbnails() {
     }
 
-    /** 变体键：`<原key>!cc_<w>x<h>.<ext>`（与库内先例同构）。 */
+    /** 变体对象键：{@code <原key>!cc_<w>x<h>.<ext>}。 */
     public static String variantKey(String originalKey, int w, int h, String ext) {
         return originalKey + "!cc_" + w + "x" + h + "." + ext;
     }

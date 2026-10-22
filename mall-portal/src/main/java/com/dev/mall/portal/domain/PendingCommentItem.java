@@ -7,13 +7,13 @@ import java.math.BigDecimal;
 import java.util.Date;
 
 /**
- * 批239 · P-42（G-2 的第二把读口）：一条「可以评价、但还没评价」的订单商品行。
+ * 一条「可以评价、但还没评价」的订单商品行，用于买家侧的待评价列表。
  *
- * <p>🔴 判据同源：哪些行算"可评价"由 {@code PortalCommentDao.xml} 里那段
- * {@code <sql id="commentablePredicate">} 唯一决定 —— 提交评价时校验用的是它，这份列表用的也是它，
- * ⛔ 不许在 Java 侧再抄一份条件（抄一份就多一处会与"提交口实际放行范围"漂移的地方）。
+ * <p>哪些行算「可评价」由 {@code PortalCommentDao.xml} 中的
+ * {@code <sql id="commentablePredicate">} 唯一决定：提交评价时的校验与这份列表查询共用同一段 SQL。
+ * 不要在 Java 侧再复制一份判断条件——多抄一份就多一处会与提交接口实际放行范围漂移的地方。
  *
- * <p>只回买家自己那一单能看见的列（与商详/购物车同源），⛔ 不带收件人姓名/手机/地址（那是另一档隐私面）。
+ * <p>只返回买家自己订单可见的列（与商品详情/购物车同源），不包含收件人姓名、手机号、地址等隐私字段。
  */
 @Getter
 @Setter
@@ -28,7 +28,7 @@ public class PendingCommentItem {
     private String productAttribute;
     private Integer productQuantity;
     private BigDecimal productPrice;
-    /** 订单状态（1~3 才可评价，由谓词保证；回出来给前端显示"待收货/待发货"这类标签） */
+    /** 订单状态（1~3 才可评价，由 commentablePredicate 条件保证；返回给前端显示"待收货/待发货"这类标签） */
     private Integer orderStatus;
     /** 下单时间，排序键 */
     private Date orderCreateTime;

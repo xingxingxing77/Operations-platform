@@ -5,11 +5,11 @@ import lombok.Getter;
 import lombok.Setter;
 
 /**
- * {@code lock_stock} 只读对账的一行（批15 拍板 #5）。
+ * SKU 库存只读对账结果的一行。
  *
- * <p>口径：可售量 = {@code stock - lock_stock} ⇒ {@code lock_stock} 为负、或可售量为负，都说明账面已经坏了
- * （种子库里 sku 98 = {@code -24}、sku 102 = {@code -8} 就是 T-24/T-31 改前那版无守卫 SQL 留下的一手证据）。
- * 这个 DTO 只用来<b>让人看见</b>：后台不因此拿到「直接改锁定库存」的能力，锁定量只由下单/支付/取消链路动。
+ * <p>可售量 = {@code stock - lock_stock}，因此 {@code lock_stock} 为负、或可售量为负，都说明库存账目异常
+ * （种子数据里 sku 98 = {@code -24}、sku 102 = {@code -8} 就是早期无守卫 SQL 直接扣减留下的脏值）。
+ * 这个 DTO 只用来<b>展示异常</b>：后台不因此获得「直接改锁定库存」的能力，锁定量只由下单/支付/取消链路变更。
  */
 @Getter
 @Setter

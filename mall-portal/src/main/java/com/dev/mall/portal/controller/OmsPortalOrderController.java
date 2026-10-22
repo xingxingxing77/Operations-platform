@@ -19,7 +19,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 订单管理Controller
+ * 会员端订单接口：确认单生成、下单、结算试算、取消、收货、删除与查询。
+ *
+ * <p>所有操作只针对当前登录会员自己的订单，归属一律取自登录态，不接受前端传入 memberId。
  */
 @Controller
 @Tag(name = "OmsPortalOrderController", description = "订单管理")
@@ -41,14 +43,16 @@ public class OmsPortalOrderController {
     @ResponseBody
     public CommonResult generateOrder(@RequestBody OrderParam orderParam,
                                       @RequestHeader(value = "X-Mall-Order-Idem", required = false) String idempotencyKey) {
-        // 批30 N-7：请求头可空。没带 = 与改前行为逐字一致（H5 现在就不带），带 = 同人同键 120s 内只成一单
+        // 幂等键可空：不带头时与原行为一致；带头时同一会员同一键 120 秒内只生成一单
         Map<String, Object> result = portalOrderService.generateOrder(orderParam, idempotencyKey);
         return CommonResult.success(result, "下单成功");
     }
 
     /**
-     * 批30 N-6：结算试算。🔴 这是<b>新开端点</b>，没去改 {@code generateConfirmOrder} 的既有形状（H5 在打它），
-     * 也没把金额算法在两处各写一遍——两个端点共用 {@code calcAmountOf} 那一段。
+     * 结算试算：不落库，返回含优惠券与积分抵扣后的应付金额。
+     *
+     * <p>刻意不改 {@code generateConfirmOrder} 的既有返回形状（H5 已在消费它）；
+     * 金额算法与确认单生成共用服务层同一处实现，避免两处各写一遍产生漂移。
      */
     @Operation(summary = "结算试算（含优惠券与积分抵扣后的应付）")
     @RequestMapping(value = "/calcAmount", method = RequestMethod.POST)
@@ -75,16 +79,17 @@ public class OmsPortalOrderController {
     public CommonResult<CommonPage<OmsOrderDetail>> list(@RequestParam Integer status,
                                                    @RequestParam(required = false, defaultValue = "1") Integer pageNum,
                                                    @RequestParam(required = false, defaultValue = "5") Integer pageSize,
-                                                   // 批239 · P-42（G-18）：按订单号筛（LIKE）。不传 = 与改前逐字同行为；
-                                                   // 🔴 只收窄"当前登录会员自己的单"，归属仍取自登录态，⛔ 不接受 memberId 入参
+                                                   // 按订单号模糊筛（LIKE）；不传时与原行为一致，
+                                                   // 只会收窄当前登录会员自己的订单，归属仍取自登录态，不接受 memberId 入参
                                                    @RequestParam(required = false) String keyword) {
         CommonPage<OmsOrderDetail> orderPage = portalOrderService.list(status,pageNum,pageSize,keyword);
         return CommonResult.success(orderPage);
     }
 
     /**
-     * 批30 N-4：订单角标一次问完（前端原来的兜底是打 5 次 {@code /list?status=N&pageSize=1} 取 total）。
-     * 挂 {@code /order/**}（要登录段）⇒ 零新增网关放行。
+     * 按状态统计当前会员的订单数，供前端角标一次取齐（替代逐状态各查一次列表取 total 的旧做法）。
+     *
+     * <p>挂在需要登录的 {@code /order/**} 下，不需要为它新增网关放行规则。
      */
     @Operation(summary = "按状态统计当前会员的订单数（all/unpaid/unshipped/received/done/closed）")
     @RequestMapping(value = "/statusCount", method = RequestMethod.GET)

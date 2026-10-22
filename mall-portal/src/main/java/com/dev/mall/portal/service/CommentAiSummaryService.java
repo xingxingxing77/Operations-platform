@@ -20,25 +20,25 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 批177 · A5 摘要的 **portal 透传**（C 端商详页「评价摘要」的数据源）。
+ * 评价摘要的 portal 侧透传服务（C 端商详页「评价摘要」的数据源）。
  *
- * <p>形状：读本仓聚合面（{@link PortalCommentAiDao#selectAspectRowsForSummary}）+ 已分析条数 + 商品名，
- * 组成 mall-ai `POST /analysis/summary` 认得的四键送过去。🔴 门槛（N=3）与缓存（TTL 1h、进程内）
- * 都在 **mall-ai 侧**（`summary.py`，D82③ 的已定口径）—— portal 只透传，⛔ 不自己另算一套门槛、
- * ⛔ 不引第二份缓存（两个缓存必然漂移）。摘要生成走真模型 ⇒ 是花钱路径：
- * 本服务**不做任何写**、任何失败都降级成 `{reason: …}` 形状（旁账不打断主流程）。
+ * <p>读取本服务的聚合查询（{@link PortalCommentAiDao#selectAspectRowsForSummary}）+ 已分析条数 + 商品名，
+ * 组装成 mall-ai {@code POST /analysis/summary} 认得的请求体送过去。摘要生成的门槛（最少分析条数）
+ * 与缓存（TTL、进程内）都在 mall-ai 侧 —— portal 只透传，不自己另算一套门槛、
+ * 也不引入第二份缓存（两份缓存必然漂移）。摘要生成调用真实模型，属于付费路径：
+ * 本服务不做任何写操作，任何失败都降级成 {@code {reason: …}} 形状（不打断商详页主流程）。
  *
- * <p>🔴 **脱敏边界**：送出去的只有「聚合后的维度计数 + 已分析条数 + 商品名」，
- * ⛔ 不送任何评价原文 / 昵称 / 手机号 —— mall-ai 那侧是结构性脱敏（`SummaryBody` 多塞的键一律丢），
- * 这侧的纪律是**根本不塞**。
+ * <p>脱敏边界：送出去的只有聚合后的维度计数、已分析条数与商品名，
+ * 不送任何评价原文/昵称/手机号 —— mall-ai 侧是结构性脱敏（{@code SummaryBody} 多塞的键一律丢弃），
+ * 这侧的纪律是根本不塞。
  *
- * <p>⛔ 刻意**不**挂在 {@link CommentAiService} 上：那五个手搓构造的测试夹具（批170 卡面明写的禁区）
- * 不为第二个用途扩构造参数；`mall.ai.base-url` 没配 ⇒ 功能未开，回 `{reason: summary-disabled}` 形状。
+ * <p>刻意不挂在 {@link CommentAiService} 上：那几个手搓构造的测试夹具不为第二个用途扩构造参数；
+ * {@code mall.ai.base-url} 未配置时功能视为未开启，返回 {@code {reason: summary-disabled}} 形状。
  */
 @Service
 public class CommentAiSummaryService {
     private static final Logger LOGGER = LoggerFactory.getLogger(CommentAiSummaryService.class);
-    /** mall-ai `SummaryBody.aspects` 的 max_length；SQL 侧已 LIMIT，这里再防御一道（双层不同源，测试可咬）。 */
+    /** mall-ai {@code SummaryBody.aspects} 的 max_length；SQL 侧已 LIMIT，这里再做一层防御（两层独立生效，测试可分别覆盖）。 */
     static final int MAX_ASPECT_ROWS = 50;
 
     private final PortalCommentAiDao commentAiDao;
@@ -70,11 +70,11 @@ public class CommentAiSummaryService {
     }
 
     /**
-     * C 端形状（始终 `code:200`，降级也不断页面）：
+     * C 端返回形状（始终 {@code code:200}，降级也不中断商详页）：
      * <ul>
-     *   <li>有摘要 ⇒ mall-ai 的 `data` **原样透传**（`summary/basedOn/pros/cons/cached/traceId`）；</li>
-     *   <li>按设计不出话 ⇒ `{reason: insufficient-evidence}`（对面零 LLM）；</li>
-     *   <li>功能未配 ⇒ `{reason: summary-disabled}`；对端 5xx/不可达 ⇒ `{reason: http-XXX / unreachable}`（只 warn）。</li>
+     *   <li>有摘要 ⇒ mall-ai 的 {@code data} 原样透传（{@code summary/basedOn/pros/cons/cached/traceId}）；</li>
+     *   <li>分析证据不足 ⇒ {@code {reason: insufficient-evidence}}（该结论不经过模型）；</li>
+     *   <li>功能未配置 ⇒ {@code {reason: summary-disabled}}；对端 5xx/不可达 ⇒ {@code {reason: http-XXX / unreachable}}（只记 warn 日志）。</li>
      * </ul>
      */
     public Map<String, Object> productSummary(Long productId) {

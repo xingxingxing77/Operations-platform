@@ -50,31 +50,29 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /**
- * MallOps 修复计划与审批的 A4 端点群（04 §A4；卡 M7）。
+ * MallOps 修复计划与审批接口。
  *
- * <p>11 个口：repair-plans 列表/详情/precheck/approval-challenge/approve/reject/execute、executions 列表/详情、
- * audit-logs、policy。整类 {@code @ConditionalOnProperty(mall.ops.enabled=true)}：门控关闭 ⇒ 路由不注册（404 语义）。
+ * <p>提供修复计划的列表与详情、预检、审批挑战、批准、驳回、执行受理，以及执行记录、审计轨迹和策略回显，
+ * 共 11 个端点。整类由 {@code mall.ops.enabled=true} 控制：开关关闭时路由不注册，请求按 404 处理。
  *
- * <p>🔴 实现落法（与 04 §A4 / 卡 M7 逐条对齐）：
+ * <p>关键约束：
  * <ul>
- *   <li><b>身份只从 Sa-Token 取</b>：{@code approver}/{@code actor} 一律取
- *       {@link UserDto#getUsername()}（经 {@link UmsAdminService#getCurrentUserDto()}）；请求体自报身份字段**一律忽略**；
- *       {@code confirmed:true} 这类客户端布尔**不作任何通过条件**（卡 v1.16 ⑳㉑）。</li>
- *   <li><b>审批二次确认由服务端签发挑战</b>：{@code GET /approval-challenge} 绑「Sa-Token 主体 + plan_id + version +
- *       命令摘要 + TTL」写 Redis（⛔ 不存 ops 表）；{@code approve} 用 **GETDEL（Lua 原子）**消费，
- *       ⛔ 不用「先查后删」两步（并发两请求都批准就是那个洞）。</li>
- *   <li><b>计划状态只走两枚过程</b>：批准 = {@code CALL ops_approve_plan}；precheck 推进 = {@code CALL ops_plan_transition}；
- *       本类**对 plan/execution 无任何直写 SQL**（{@code ops_writer_admin} 对 plan 无 UPDATE，想写也写不动）。
- *       唯一一处直写是 {@code persistApprovalComment}：批准成功后把审批说明落一条 {@code action=NOTE} 的审计行
- *       （R2/B-17；审计表本就走 INSERT 授权 G-49，且只增不改）。</li>
- *   <li><b>执行编排在 {@link OpsRepairGateway}</b>：{@code execute} 只做权限门 + If-Match/Idempotency-Key 解出 + 委托。</li>
- *   <li><b>{@code /ops/policy} 的 {@code actions} 只从 {@link ActionRegistry#list()} 取</b>：⛔ 不在本类养第二份动作清单。</li>
+ *   <li>操作者身份只从登录态取（Sa-Token，经 {@link UmsAdminService#getCurrentUserDto()}），
+ *       请求体自报的身份字段一律忽略；客户端传来的 {@code confirmed:true} 也不构成任何通过条件。</li>
+ *   <li>审批的二次确认由服务端签发一次性挑战：{@code GET /ops/repair-plans/{planId}/approval-challenge}
+ *       把登录主体、计划、版本、命令摘要和过期时间写进 Redis，键名 {@code mall:ops:approval-challenge:}，
+ *       值形如 {@code subject|plan_id|version|digest|expiresAt}。{@code approve} 用一次 Lua 脚本
+ *       原子地取出并删除令牌，避免并发请求用同一令牌批准两次。</li>
+ *   <li>计划状态只通过存储过程 {@code ops_approve_plan} 和 {@code ops_plan_transition} 推进，
+ *       本类不直接更新计划和执行记录表（数据库写账号对计划表没有 UPDATE 权限）。唯一的直接写入是
+ *       批准成功后追加一条 {@code action=NOTE} 的审计记录，用来保存审批说明；审计表只增不改。</li>
+ *   <li>执行编排在 {@link OpsRepairGateway}：{@code execute} 只做权限校验、请求头解析和委托。</li>
+ *   <li>{@code /ops/policy} 的动作清单只从 {@link ActionRegistry#list()} 取，不在本类维护第二份。</li>
  * </ul>
  *
- * <p>🟠 三处口径（回执报告）：① 权限门挂在**写口 + approval-challenge**（读口 list/detail/executions/audit-logs/policy
- * 不过权限门，与 {@code OpsIncidentController} 只读面同一形制）；② 挑战令牌键名 {@code mall:ops:approval-challenge:}，
- * 值 {@code subject|plan_id|version|digest|expiresAt}；③ {@code execute} 的 {@code If-Match} 按 04 契约**必带**，
- * 缺 ⇒ 409（版本未绑定的旧审批不可用，⛔ 不回落成"读当前版本就当匹配"）。
+ * <p>权限边界：写接口和审批挑战接口要求运营权限；列表、详情、执行记录、审计轨迹和策略这些只读接口
+ * 不校验运营权限，与事件只读接口保持一致。{@code execute} 必须带 {@code If-Match} 指定审批时的计划版本，
+ * 缺失时返回 409，不会退化成拿当前版本当作匹配。
  */
 @Controller
 @Hidden
@@ -109,10 +107,10 @@ public class OpsRepairPlanController {
         }
     };
 
-    /** 审批挑战令牌 Redis 键前缀（⛔ 不与 ops 表混存 —— 同库可读即可伪造）。 */
+    /** 审批挑战令牌的 Redis 键前缀。令牌不写数据库：能读库的人就能读到并复用令牌。 */
     static final String CHALLENGE_KEY_PREFIX = "mall:ops:approval-challenge:";
 
-    /** 原子消费（GET + DEL 一趟 Lua）：⛔ 拆成"先查后删"两步 = 并发两请求都批准（卡 v1.16 ⑳）。 */
+    /** 原子消费：GET 与 DEL 在同一次 Lua 调用内完成，拆成先查后删会让并发请求各批准一次。 */
     private static final String GETDEL_LUA =
             "local v = redis.call('GET', KEYS[1]); if v then redis.call('DEL', KEYS[1]) end; return v;";
     private static final DefaultRedisScript<String> GETDEL =
@@ -139,9 +137,10 @@ public class OpsRepairPlanController {
     private long challengeTtlSeconds;
 
     // ------------------------------------------------------------------
-    // 读口
+    // 只读接口
     // ------------------------------------------------------------------
 
+    /** 分页查询修复计划，可按状态和事件编号筛选；只读接口，不校验运营权限。 */
     @Operation(summary = "修复计划列表（筛选 + 分页）")
     @RequestMapping(value = "/repair-plans", method = RequestMethod.GET)
     @ResponseBody
@@ -166,13 +165,8 @@ public class OpsRepairPlanController {
             List<Object> pageArgs = new ArrayList<>(args);
             pageArgs.add(pageSize);
             pageArgs.add((pageNum - 1) * pageSize);
-            // 🔴 MO-WRAP-R6④②（2026-10-20）：补 `p.created_by` —— 真源表**一直有**这列
-            //    （upgrade-ops-tables.sql:120 `created_by VARCHAR(32) NOT NULL DEFAULT 'agent'`），
-            //    投影 `PlanSummary` 也声明了它（ops-api.yaml:253），唯独这条列表 SELECT 没取
-            //    ⇒ 前端只能把发起人念成"后端未回传"（src/apis/ops.ts:520-524 的 MO-F4n 真机证）。
-            //    判据 = OpsRepairPlanListFieldParityTest 三格（投影闭环 / 本字段必取 / 白名单自净）。
-            //    ⛔ 别顺手写成 `created_at`：表列真名是 `create_time`（ops 全族一致），
-            //    投影那枚 `created_at` 由前端归一层映射，改这里对齐不了任何东西。
+            // 列表要回传发起人，因此必须取 p.created_by；计划表一直有这一列，漏取会让页面无法显示发起人。
+            // 时间列名是 create_time（ops 相关表统一如此），不要写成 created_at。
             List<Map<String, Object>> rows = jdbcQuery(
                     "SELECT p.id, p.incident_id, i.incident_no, p.version, p.action, p.risk_level, p.status,"
                             + " p.approval_eligible, p.reason, p.approved_by, p.created_by,"
@@ -186,6 +180,7 @@ public class OpsRepairPlanController {
         }
     }
 
+    /** 计划详情：计划本体、前置条件、参数、是否需要人工审批以及状态变更轨迹。 */
     @Operation(summary = "修复计划详情（前置条件逐条 + 参数 + 状态机轨迹）")
     @RequestMapping(value = "/repair-plans/{planId}", method = RequestMethod.GET)
     @ResponseBody
@@ -201,10 +196,8 @@ public class OpsRepairPlanController {
             data.put("params", parseJson(plan.get("params")));
             data.put("risk_level", plan.get("risk_level"));
             data.put("version", plan.get("version"));
-            // 🔴 R1（F-02）：把该动作「要不要人工审批」投影给页面 —— 免审批的 L1 动作停在
-            //    PRECHECKED(2) 等执行（03 §4.1 的 2→5 边），页面少了这一格就只认 APPROVED(4)
-            //    ⇒ 那条免审批边在后台界面永远点不到（只能走 curl）。未注册 ⇒ `approvalRequired`
-            //    失败关闭返回 true（页面按需审批处理，⛔ 猜成免审批）。
+            // 把“该动作是否需要人工审批”一并返回：免审批的低风险动作会停在 PRECHECKED(2) 等执行，
+            // 页面若只认 APPROVED(4) 就永远点不到这类计划。动作未注册时按需要审批处理，不猜成免审批。
             data.put("approval_required", actionRegistry.approvalRequired(str(plan.get("action"))));
             data.put("status_history", jdbcQuery(
                     "SELECT a.actor, a.action, a.before_state, a.after_state, a.detail, a.event_key, a.create_time"
@@ -219,6 +212,7 @@ public class OpsRepairPlanController {
         }
     }
 
+    /** 分页查询执行记录，可按计划和执行状态筛选。 */
     @Operation(summary = "执行记录列表（筛选 + 分页）")
     @RequestMapping(value = "/executions", method = RequestMethod.GET)
     @ResponseBody
@@ -253,6 +247,7 @@ public class OpsRepairPlanController {
         }
     }
 
+    /** 执行记录详情，附带解析后的预检结果、前后状态和校验结果。 */
     @Operation(summary = "执行记录详情（precheck 逐条读数 + before/after + verify_result）")
     @RequestMapping(value = "/executions/{executionId}", method = RequestMethod.GET)
     @ResponseBody
@@ -274,6 +269,7 @@ public class OpsRepairPlanController {
         }
     }
 
+    /** 分页查询审计轨迹，可按操作者、动作和时间范围筛选。 */
     @Operation(summary = "审计轨迹（筛选 + 分页）")
     @RequestMapping(value = "/audit-logs", method = RequestMethod.GET)
     @ResponseBody
@@ -318,6 +314,7 @@ public class OpsRepairPlanController {
         }
     }
 
+    /** 回显风险档位、自动执行上限、超时阈值和动作注册表。 */
     @Operation(summary = "MallOps 策略回显（L0-L3 档位 + 阈值 + 动作注册表）")
     @RequestMapping(value = "/policy", method = RequestMethod.GET)
     @ResponseBody
@@ -327,15 +324,16 @@ public class OpsRepairPlanController {
         data.put("max_auto_level", maxAutoLevel);
         data.put("stale_minutes", staleMinutes);
         data.put("grace_minutes", graceMinutes);
-        // 🔴 actions 只从注册表取（`document/ops/actions.yaml` 唯一真源）——⛔ 不在代码里养第二份清单（04 §A6）
+        // 动作清单只从注册表取（document/ops/actions.yaml 是唯一来源），不在代码里维护第二份副本
         data.put("actions", actionRegistry.list());
         return CommonResult.success(data);
     }
 
     // ------------------------------------------------------------------
-    // 写口（全部先过权限门）
+    // 写接口（先校验后台登录态与运营权限）
     // ------------------------------------------------------------------
 
+    /** 执行前预检：重读权威状态逐条核验，全部通过后按状态机推进并签发预检令牌。 */
     @Operation(summary = "执行前预检：服务端重读权威状态逐条核验并签发 precheck 令牌")
     @RequestMapping(value = "/repair-plans/{planId}/precheck", method = RequestMethod.POST)
     @ResponseBody
@@ -360,8 +358,8 @@ public class OpsRepairPlanController {
             List<Map<String, Object>> checks = new ArrayList<>();
             List<String> blocking = new ArrayList<>();
 
-            // 权威重读 0：动作已注册且已启用（注册 ≠ 允许执行；09 §3 边界 4 / 卡 M10 判据「禁用档不可执行」）。
-            // fail-closed：查不到 or enabled=false ⇒ 进 blocking，⛔ 不签发预检令牌（execute 无令牌 ⇒ 到不了执行）
+            // 第一项：动作已注册且处于启用状态。注册不等于允许执行；查不到或 enabled=false 都记入阻塞原因，
+            // 并且不签发预检令牌，执行接口拿不到令牌就无法继续。
             String action = str(plan.get("action"));
             Map<String, Object> registeredAction = findRegisteredAction(action);
             boolean actionOk = registeredAction != null && Boolean.TRUE.equals(registeredAction.get("enabled"));
@@ -372,14 +370,14 @@ public class OpsRepairPlanController {
                         : "动作未启用（enabled=false，status=" + str(registeredAction.get("status")) + "）：" + action);
             }
 
-            // 权威重读 1：计划状态可预检（1 起草 / 2 已预检 / 3 待审 / 4 已批 ⇒ 都可发令牌；≥5 已进入执行/终态）
+            // 第二项：计划状态允许预检。1 起草、2 已预检、3 待审、4 已批都可以发令牌；5 之后已进入执行或终态。
             boolean statusOk = status >= 1 && status <= 4;
             checks.add(check("plan_status_precheckable", statusOk, "status_name=" + statusName(status)));
             if (!statusOk) {
                 blocking.add("计划当前状态不接受预检：" + statusName(status));
             }
 
-            // 权威重读 2：incident 仍在进行（IN_PROGRESS / WAITING_REPAIR）
+            // 第三项：关联事件仍在进行（2 IN_PROGRESS / 3 WAITING_REPAIR）。
             int incidentStatus = number(plan.get("incident_status"));
             boolean incidentOk = incidentStatus == 2 || incidentStatus == 3;
             checks.add(check("incident_active", incidentOk, "incident_status=" + incidentStatus));
@@ -387,7 +385,7 @@ public class OpsRepairPlanController {
                 blocking.add("incident 不在进行态（status=" + incidentStatus + "）");
             }
 
-            // 权威重读 3：命令摘要可重算（唯一事实源 = SQL 函数）
+            // 第四项：命令摘要可重算。摘要只由数据库函数给出，保证同一命令总是得到同一摘要。
             String digest = gateway.commandDigest(planId, str(plan.get("action")));
             boolean digestOk = digest != null && !digest.isEmpty();
             checks.add(check("command_digest_computable", digestOk,
@@ -396,7 +394,7 @@ public class OpsRepairPlanController {
                 blocking.add("命令摘要重算失败（规则形状不符）");
             }
 
-            // 权威重读 4：计划时前置条件快照逐条回显（**真正的逐条权威重验在 execute 由 portal/网关完成**）
+            // 第五项：回显计划生成时记录的前置条件快照；逐条权威重验在执行阶段由下游完成。
             List<Object> declared = parseJsonList(plan.get("preconditions"));
             for (Object entry : declared) {
                 String name = entryName(entry);
@@ -414,9 +412,9 @@ public class OpsRepairPlanController {
                 return CommonResult.success(data);
             }
 
-            // 预检通过 ⇒ 按状态机推进（1→2；**免审批档（L1）到此为止**，3/4 不动）
-            // 🔴 卡 M10 启用段（03 §4.1 新增边）：`approval_required=false` 的动作 ⛔ 不进 AWAITING_APPROVAL
-            //    —— 它走 PRECHECKED(2) →（执行时）EXECUTING(5)，由数据库侧「2→5 且 risk_level=1」那条边放行。
+            // 预检通过后按状态机推进：1→2；免审批的低风险动作到此为止，3、4 保持不变。
+            // 需要审批的动作继续 2→3 进入待审。免审批动作不进入待审，执行时由数据库侧
+            // 允许“2→5 且风险等级为 1”的迁移放行。
             if (status == 1) {
                 Map<String, Object> t1 = callProc("{CALL ops_plan_transition(?,?,?,?,?)}",
                         planId, 1, 2, actor, "预检通过：计划进入 PRECHECKED");
@@ -451,6 +449,7 @@ public class OpsRepairPlanController {
         }
     }
 
+    /** 签发一次性审批挑战令牌，绑定当前登录者、计划版本和命令摘要。 */
     @Operation(summary = "审批挑战签发（服务端绑主体 + 计划 + 摘要的一次性令牌）")
     @RequestMapping(value = "/repair-plans/{planId}/approval-challenge", method = RequestMethod.GET)
     @ResponseBody
@@ -475,7 +474,7 @@ public class OpsRepairPlanController {
             }
             String token = "AC-" + UUID.randomUUID().toString().replace("-", "");
             long expiresAt = System.currentTimeMillis() + challengeTtlSeconds * 1000L;
-            // 绑定：Sa-Token 主体 + plan_id + version + 命令摘要 + TTL（⛔ 存 ops 表 —— 同库可读即可伪造/复用）
+            // 挑战绑定登录主体、计划、版本、命令摘要和过期时间；不写数据库，避免能读库的人伪造或复用令牌。
             String value = subject + "|" + planId + "|" + version + "|" + digest + "|" + expiresAt;
             redis.opsForValue().set(CHALLENGE_KEY_PREFIX + token, value, challengeTtlSeconds, TimeUnit.SECONDS);
 
@@ -499,6 +498,7 @@ public class OpsRepairPlanController {
         }
     }
 
+    /** 批准计划：核对并原子消费挑战令牌后调用存储过程，批准成功后追加审批说明。 */
     @Operation(summary = "批准计划（二次确认令牌 + Sa-Token 身份；CALL ops_approve_plan）")
     @RequestMapping(value = "/repair-plans/{planId}/approve", method = RequestMethod.POST)
     @ResponseBody
@@ -520,17 +520,16 @@ public class OpsRepairPlanController {
             if (plan == null) {
                 return CommonResult.failed(PLAN_NOT_FOUND);
             }
-            // 🔴 二次确认：令牌必填；⛔ `confirmed:true` 这类客户端布尔不作通过条件（卡 v1.16 ⑳㉑）
+            // 二次确认只认服务端签发的令牌；客户端自报的 confirmed:true 之类布尔值一律不作为通过条件。
             String token = body == null ? null : str(body.get("confirmation_token"));
-            // 🔴 R2（B-17）：契约要求、前端也提交的审批说明 —— 原先被静默丢弃。
-            //    过程 `ops_approve_plan` 的 detail 只有 plan_id/version/approver/digest（无 comment 形参），
-            //    所以批准成功后另落一条 NOTE 审计行（见 persistApprovalComment；⛔ 不改过程 ⇒ 本批零 DDL）。
+            // 审批说明是契约字段，但批准过程只接收计划、版本、审批人和摘要，没有 comment 形参，
+            // 因此批准成功后单独追加一条 NOTE 审计记录保存它，避免为此修改存储过程。
             String comment = body == null ? null : str(body.get("comment"));
             if (token == null || token.isBlank()) {
                 return conflict("OPS_APPROVAL_CHALLENGE_MISSING",
                         "自报布尔/无令牌一律不构成二次确认；须先 GET /approval-challenge 取得令牌");
             }
-            // 原子消费（GETDEL 一趟 Lua）；已消费/过期/不存在 ⇒ null
+            // 原子消费令牌；已消费、已过期或不存在都返回 null
             String consumed = consumeChallenge(token);
             if (consumed == null) {
                 return conflict("OPS_APPROVAL_CHALLENGE_INVALID", "令牌不存在/已消费/已过期");
@@ -552,7 +551,7 @@ public class OpsRepairPlanController {
             String boundSubject = parts[0];
             String boundDigest = parts[3];
             int version = number(plan.get("version"));
-            // ① 跨主体 ② 过期 ③ plan_id 不符 ④ version 不符 ⑤ 命令摘要不符 —— 逐条拒（卡 v1.16 ⑳）
+            // 逐条核对令牌绑定：主体、有效期、计划、版本、命令摘要，任一不符即拒绝
             if (!approver.equals(boundSubject)) {
                 return conflict("OPS_APPROVAL_CHALLENGE_SUBJECT_MISMATCH", "令牌主体不是当前登录者");
             }
@@ -569,7 +568,7 @@ public class OpsRepairPlanController {
             if (currentDigest == null || !currentDigest.equals(boundDigest)) {
                 return conflict("OPS_PLAN_STALE", "签发后命令摘要变化 ⇒ 关键内容变化必须 version+1 重走审批");
             }
-            // ⑤ 才 CALL 批准过程（四列一原子 + 资格消费由过程内部完成）
+            // 全部绑定校验通过后才调用批准过程；版本比对与审批资格消费由过程内部原子完成
             Map<String, Object> result = callProc("{CALL ops_approve_plan(?,?,?,?)}", planId, version, approver,
                     gateway.schemaVersionOf(str(plan.get("action"))));
             String rc = result == null ? null : str(result.get("result_code"));
@@ -585,6 +584,7 @@ public class OpsRepairPlanController {
         }
     }
 
+    /** 驳回计划：从待审状态迁到已驳回，驳回理由必填。 */
     @Operation(summary = "驳回计划（CALL ops_plan_transition 3→11）")
     @RequestMapping(value = "/repair-plans/{planId}/reject", method = RequestMethod.POST)
     @ResponseBody
@@ -623,6 +623,7 @@ public class OpsRepairPlanController {
         }
     }
 
+    /** 受理执行：校验权限与 If-Match 后委托给网关；返回 202 只表示已受理，不代表修复成功。 */
     @Operation(summary = "受理执行（委托 OpsRepairGateway；202=已受理 ≠ 修复成功）")
     @RequestMapping(value = "/repair-plans/{planId}/execute", method = RequestMethod.POST)
     @ResponseBody
@@ -639,7 +640,7 @@ public class OpsRepairPlanController {
         if (!AiOperationsPermission.granted(user)) {
             return ResponseEntity.ok(CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage()));
         }
-        // 🔴 If-Match 必带（04 §A4）：版本未绑定的旧审批不可用，⛔ 不回落成"读当前版本就当匹配"
+        // If-Match 必带：执行必须绑定审批时的计划版本；缺失直接拒绝，不拿当前版本顶替
         Integer expectedVersion = parseIfMatch(ifMatch);
         if (expectedVersion == null) {
             return ResponseEntity.ok(conflict("OPS_IF_MATCH_REQUIRED", "execute 必带 If-Match: <plan.version>"));
@@ -655,8 +656,8 @@ public class OpsRepairPlanController {
         data.put("outcome_code", outcome.outcomeCode);
         data.put("result_code", outcome.resultCode);
         data.put("message", outcome.message);
-        // WO-4：受理 202 带 Location（执行终态走 GET /ops/executions/{id}）；非 202 的 code 由
-        // OpsHttpStatusAdvice 统一翻成真状态码（这里给 200 壳，body 里的 code 仍是契约）
+        // 受理成功返回 202 并带 Location，执行终态通过 GET /ops/executions/{id} 查询；
+        // 其他状态码由 OpsHttpStatusAdvice 统一转换，这里统一给 200 外壳，body 里的 code 才是契约值
         ResponseEntity.BodyBuilder builder = outcome.code == 202
                 ? ResponseEntity.status(org.springframework.http.HttpStatus.ACCEPTED)
                         .header("Location", "/ops/executions/" + outcome.executionId)
@@ -668,17 +669,22 @@ public class OpsRepairPlanController {
     // 审批挑战：原子消费
     // ------------------------------------------------------------------
 
+    /**
+     * 取出并删除审批挑战令牌，保证同一令牌只能被消费一次。
+     *
+     * <p>Redis 不可达时返回 null，调用方按拒绝处理，不会退化成无令牌也放行。
+     */
     private String consumeChallenge(String token) {
         try {
             return redis.execute(GETDEL, List.of(CHALLENGE_KEY_PREFIX + token));
         } catch (Exception e) {
             LOGGER.error("审批挑战消费失败（Redis 不可达）：{}: {}", e.getClass().getSimpleName(), e.getMessage());
-            return null;   // 失败关闭：取不到令牌 ⇒ 拒批（⛔ 不回落成"无令牌也放行"）
+            return null;   // 取不到令牌就按拒绝处理，不能退化成放行
         }
     }
 
     // ------------------------------------------------------------------
-    // 工具
+    // 内部工具
     // ------------------------------------------------------------------
 
     private UserDto currentUser() {
@@ -686,15 +692,14 @@ public class OpsRepairPlanController {
     }
 
     /**
-     * 🔴 R2（B-17）：把审批说明落进审计（`action=NOTE`，`detail.about=APPROVE`）。
+     * 把审批说明追加成一条审计记录（{@code action=NOTE}，{@code detail.about=APPROVE}）。
      *
-     * <p>为什么另起一行而不是改过程：{@code ops_approve_plan} 的入参里没有 comment，过程 detail 只有
-     * plan_id/version/approver/digest —— 要把 comment 塞进那条 APPROVE 行必须改过程体（DDL，走 D92 四步）
-     * ⇒ 本批不改库，改为批准成功后再落一条独立的 NOTE 行（审计表本就只增不改；action 取值在
-     * {@code upgrade-ops-tables.sql:169} 的登记集内）。
+     * <p>批准过程没有 comment 入参，detail 里只有计划、版本、审批人和摘要；要把说明并入批准记录
+     * 就得修改存储过程，因此改为在批准成功后再追加一条独立记录。审计表只增不改，action 的取值
+     * 也在既有枚举范围内。
      *
-     * <p>失败语义：批准**已经生效**（过程已提交），评论落库失败只能告警，⛔ 不回滚批准、⛔ 不把 200 改 500。
-     * {@code event_key} 按「计划+版本+人」造（同一版本的批准只可能成功一次）⇒ 重放撞唯一键即天然幂等。
+     * <p>失败语义：此时批准已经生效，审批说明写入失败只记录告警，不回滚批准，也不把成功响应改成 500。
+     * {@code event_key} 由计划、版本和审批人拼成，同一版本只能批准一次，重放会撞唯一键，因此天然幂等。
      */
     private void persistApprovalComment(long planId, int version, Map<String, Object> plan,
                                         String approver, String comment) {
@@ -725,6 +730,7 @@ public class OpsRepairPlanController {
         }
     }
 
+    /** 读取计划及关联事件的当前状态，供预检和审批判断使用。 */
     private Map<String, Object> readPlanRow(long planId) throws SQLException {
         return jdbcOne("SELECT p.id, p.incident_id, p.version, p.action, p.risk_level, p.status, p.approval_eligible,"
                 + " p.approved_by, p.approved_command_digest, p.reason, p.preconditions, p.params,"
@@ -736,6 +742,7 @@ public class OpsRepairPlanController {
                 + " FROM ops_repair_plan p LEFT JOIN ops_incident i ON i.id = p.incident_id WHERE p.id = ?", planId);
     }
 
+    /** 风险档位定义：L0 只读、L1 低风险可自动、L2 需人工审批、L3 禁止自主执行。 */
     private List<Map<String, Object>> levels() {
         List<Map<String, Object>> levels = new ArrayList<>();
         levels.add(level(0, "L0", "read_only", "只读诊断"));
@@ -762,7 +769,7 @@ public class OpsRepairPlanController {
         return m;
     }
 
-    /** 从注册表取某动作视图（`document/ops/actions.yaml` 唯一真源；⛔ 不在本类养第二份清单，04 §A6）。未注册 ⇒ null。 */
+    /** 从动作注册表取动作定义；未注册返回 null，调用方按不可执行处理。 */
     private Map<String, Object> findRegisteredAction(String action) {
         if (action == null || action.isBlank()) {
             return null;
@@ -783,6 +790,7 @@ public class OpsRepairPlanController {
                 + "；status=" + str(registered.get("status"));
     }
 
+    /** 取前置条件条目的名称：优先 name，其次 field，都没有时用整个条目。 */
     private static String entryName(Object entry) {
         if (entry instanceof Map) {
             Object name = ((Map<?, ?>) entry).get("name");
@@ -797,12 +805,13 @@ public class OpsRepairPlanController {
     }
 
     /**
-     * MO-D104-WO-5：`verify_result` 的落库形状是 `[{invariant_id, pass:"pass"|"fail", actual}]`
-     * （`OpsRepairVerifier.InvariantReading` 的历史形状），而 04 v1.20 的**读面契约**是 `pass: boolean`
-     * —— 前端把字符串 `"fail"` 当 truthy 会把「校验没过」渲染成「校验过了」。
+     * 把 {@code verify_result} 中历史遗留的字符串 pass 值规范成布尔，供读接口返回。
      *
-     * <p>只改读面：裸列 `verify_result` 仍原样回（诊断用），`verify_result_parsed` 逐条把 `pass` 翻成布尔。
-     * ⛔ 不改落库方与历史行（改存储形状会波及验证器与既有 execution 行）。
+     * <p>存储形状是 {@code [{invariant_id, pass:"pass"|"fail", actual}]}，而读接口约定 {@code pass}
+     * 是布尔值：前端把字符串 {@code "fail"} 当作真值，会把校验未通过渲染成通过，因此逐条转换。
+     *
+     * <p>只改读取侧：原始列 {@code verify_result} 仍原样返回供诊断，写入方和历史记录都不动，
+     * 以免影响验证器和已有执行记录。
      */
     static Object normalizeVerifyResult(Object parsed) {
         if (parsed instanceof JSONArray) {
@@ -819,6 +828,7 @@ public class OpsRepairPlanController {
         return parsed;
     }
 
+    /** 解析 JSON 文本；空值或格式非法都返回 null，由调用方按缺省处理。 */
     private static JSON parseJson(Object text) {
         if (text == null) {
             return null;
@@ -834,6 +844,7 @@ public class OpsRepairPlanController {
         }
     }
 
+    /** 把 JSON 值规范成列表：数组原样展开，对象转成 name/value 条目。 */
     private static List<Object> parseJsonList(Object text) {
         List<Object> out = new ArrayList<>();
         JSON parsed = parseJson(text);
@@ -851,6 +862,7 @@ public class OpsRepairPlanController {
         return out;
     }
 
+    /** 计划状态码到名称的映射，用于返回值和日志。 */
     private static String statusName(int status) {
         switch (status) {
             case 1: return "PLAN_READY";
@@ -868,6 +880,7 @@ public class OpsRepairPlanController {
         }
     }
 
+    /** 解析 If-Match 头中的版本号；支持 W/ 前缀和引号包裹，解析失败返回 null。 */
     private static Integer parseIfMatch(String header) {
         if (header == null || header.isBlank()) {
             return null;
@@ -886,6 +899,7 @@ public class OpsRepairPlanController {
         }
     }
 
+    /** 把存储过程返回整理成“结果码｜原因”，用于冲突响应。 */
     private static String describe(Map<String, Object> result) {
         if (result == null) {
             return "无结果集";
@@ -893,6 +907,7 @@ public class OpsRepairPlanController {
         return str(result.get("result_code")) + "｜" + str(result.get("reason"));
     }
 
+    /** 构造 409 冲突响应，body 中带机器可读的 result_code。 */
     private CommonResult<Map<String, Object>> conflict(String code, String message) {
         return new CodeResult<>(409L, code, messageMap(code, message));
     }
@@ -916,9 +931,10 @@ public class OpsRepairPlanController {
     }
 
     // ------------------------------------------------------------------
-    // 裸 JDBC（ops_* 表无 MBG 映射；占位符 + 静态 SQL 片段）
+    // 裸 JDBC：ops_* 表没有 MyBatis 生成器映射，SQL 用占位符加静态片段拼接
     // ------------------------------------------------------------------
 
+    /** 执行查询，把每行转成“列名小写 → 值”的有序映射。 */
     private List<Map<String, Object>> jdbcQuery(String sql, List<Object> args) throws SQLException {
         try (Connection c = dataSource.getConnection();
              PreparedStatement ps = c.prepareStatement(sql)) {
@@ -939,11 +955,13 @@ public class OpsRepairPlanController {
         return jdbcQuery(sql, list);
     }
 
+    /** 查询单行；没有结果返回 null。 */
     private Map<String, Object> jdbcOne(String sql, Object... args) throws SQLException {
         List<Map<String, Object>> rows = jdbcQuery(sql, args);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
+    /** 查询单个计数；没有结果按 0 处理。 */
     private Long jdbcScalar(String sql, List<Object> args) throws SQLException {
         List<Map<String, Object>> rows = jdbcQuery(sql, args);
         if (rows.isEmpty()) {
@@ -953,7 +971,7 @@ public class OpsRepairPlanController {
         return value == null ? 0L : ((Number) value).longValue();
     }
 
-    /** CALL 过程：读首个结果集的第一行（列名→小写键）。 */
+    /** 调用存储过程，取首个结果集的第一行，列名统一转小写作为键。 */
     private Map<String, Object> callProc(String call, Object... args) throws SQLException {
         try (Connection c = dataSource.getConnection();
              CallableStatement cs = c.prepareCall(call)) {
@@ -967,6 +985,7 @@ public class OpsRepairPlanController {
         }
     }
 
+    /** 把结果集读成行列表，列名统一转小写，避免不同数据库驱动的大小写差异。 */
     private static List<Map<String, Object>> readRows(ResultSet rs) throws SQLException {
         ResultSetMetaData meta = rs.getMetaData();
         List<Map<String, Object>> rows = new ArrayList<>();
@@ -989,8 +1008,8 @@ public class OpsRepairPlanController {
     }
 
     /**
-     * 信封：HTTP 200 + body {@code code}（本仓统一失败体）。{@link CommonResult} 的构造子是 {@code protected}
-     * ⇒ 跨包要子类才能带自定义 code + data（202 已受理 / 409 / 423）。
+     * 响应信封：HTTP 200 加 body 中的 code，与其他接口的失败体保持一致。
+     * {@link CommonResult} 的构造子是 protected，跨包只能靠子类携带自定义 code 和 data（如 202、409、423）。
      */
     private static final class CodeResult<T> extends CommonResult<T> {
         CodeResult(long code, String message, T data) {
