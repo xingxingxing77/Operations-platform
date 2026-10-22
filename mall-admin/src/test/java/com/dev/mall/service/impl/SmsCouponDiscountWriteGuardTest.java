@@ -23,15 +23,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批156 · 折扣券落库守卫在**券服务层**的判据（A 档零服务、纯 Mockito）。
+ * 折扣券落库守卫在券服务层的单元测试（不起 Spring 容器，纯 Mockito）。
  *
- * <p>为什么单开一类：守卫从批153 的 AI 专用 writer **下沉**到 {@code SmsCouponServiceImpl.create/update}
- * 之后，**后台表单建券**这条链才第一次被覆盖。三条要钉的性质：
+ * <p>为什么单开一类：守卫从 AI 专用的 {@code SmsCouponDiscountWriter} 下沉到
+ * {@code SmsCouponServiceImpl.create/update} 之后，后台表单建券这条链才第一次被覆盖。要钉住的三条性质：
  * <ol>
- *   <li>🔴 **拒在 insert 之前** —— 列不在时 {@code insert} 一次都不许被调（⛔ 不许建出 {@code amount=NULL} 的空壳券）；
- *       这一条只有"顺序"能证，所以判据断的是 {@code verify(never())} 而不是异常类型；</li>
- *   <li>**满减券一行 SQL 都不多发** —— {@code discount == null} 时连"探列"都不该发生（改前行为逐字不变）；</li>
- *   <li>**列在 ⇒ 建完必须补写**；影响行数 0 ⇒ 抛（由接口上的 {@code @Transactional} 回滚，不留半成品）。</li>
+ *   <li>在 insert 之前拒绝——discount 列不存在时 {@code insert} 一次都不许被调（不许建出 {@code amount=NULL} 的空壳券）；
+ *       这一条只能靠调用顺序证明，所以断言用 {@code verify(never())} 而不是异常类型；</li>
+ *   <li>满减券不多发一行 SQL——{@code discount == null} 时连「探测列是否存在」都不应发生（与守卫加入前的行为完全一致）；</li>
+ *   <li>列存在则建券后必须补写折扣；补写影响行数为 0 时抛异常（由接口上的 {@code @Transactional} 回滚，不留半成品）。</li>
  * </ol>
  */
 class SmsCouponDiscountWriteGuardTest {

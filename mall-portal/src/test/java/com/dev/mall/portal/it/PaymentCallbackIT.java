@@ -23,23 +23,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Q5 步骤 4：支付回调的**服务级**幂等进回归网。钉两件事 ——
+ * 支付回调与超时取消的<b>服务级</b>幂等测试。验证两件事 ——
  * <ol>
- *   <li>{@code OmsPortalOrderServiceImpl.paySuccess(orderId, payType)}（{@code :272-287}，带 {@code @Transactional}，
- *       第一行就是 {@code paymentIdempotentGuard.markPaidById}）连打两次 ⇒ 第二次 CAS 拿 0 行直接 {@code return 0}，
- *       {@code portalOrderDao.updateSkuStock} 不再执行 ⇒ {@code pms_sku_stock.stock} 只减一次、
- *       {@code lock_stock} 只释放一次。</li>
- *   <li>{@code cancelTimeOutOrder()}（{@code :289-321}）逐单条件取消，**不得把已支付的单扫掉**
+ *   <li>{@code OmsPortalOrderServiceImpl.paySuccess(orderId, payType)}（带 {@code @Transactional}，
+ *       第一行就是幂等闸门 {@code paymentIdempotentGuard.markPaidById}）对同一订单连打两次：
+ *       第二次的 CAS 更新匹配 0 行直接 {@code return 0}，{@code portalOrderDao.updateSkuStock} 不再执行，
+ *       即 {@code pms_sku_stock.stock} 只减一次、{@code lock_stock} 只释放一次。</li>
+ *   <li>{@code cancelTimeOutOrder()} 逐单条件取消，<b>不得把已支付的单扫掉</b>
  *       （批量无条件置 4 会覆盖并发支付的结果）。</li>
  * </ol>
  *
- * 🔴 这一层不需要会员态：{@code paySuccess}/{@code cancelTimeOutOrder} 都不碰 {@code getCurrentMember()}
- * ⇒ 直接注入 Service 调（sa-token 的上下文只由 web 过滤器建立，Q5-e 那条 {@code RequestContextHolder} 的路已被实测证伪，
- * 见 {@code error/2026-09-22-Q5e轮-sa-token上下文不是RequestContextHolder.md}）。
+ * <p>这一层不需要会员登录态：{@code paySuccess}/{@code cancelTimeOutOrder} 都不读 {@code getCurrentMember()}，
+ * 因此直接注入 Service 调用即可（sa-token 的上下文只由 web 过滤器建立，
+ * 在 Service 层用 {@code RequestContextHolder} 造登录态行不通，已实测证实）。
  *
- * 🔴 号段 99.5 万（99 万段里 {@code SeckillConcurrencyIT} 用的 990_xxx 之外），夹具一律 {@code @AfterEach} 删净 ——
- * {@code SeckillGuardIT} 的收尾守卫是号段级全局断言（{@code oms_order}/{@code pms_sku_stock} 里 {@code id >= 980000}
- * 必须为 0），我的残留会把它的绿变成红。
+ * <p>夹具数据一律使用 99.5 万号段（避开 {@code SeckillConcurrencyIT} 用的 990_xxx 段），并在 {@code @AfterEach} 删净：
+ * {@code SeckillGuardIT} 结尾有号段级全局断言（{@code oms_order}/{@code pms_sku_stock} 里 {@code id >= 980000}
+ * 必须为 0），本类残留任何一条都会让它失败。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -67,17 +67,17 @@ class PaymentCallbackIT {
     private static final long ORDER_RACE = 995_102L;
     private static final long ORDER_TIMEOUT_UNPAID = 995_103L;
     private static final long ORDER_TIMEOUT_PAID = 995_104L;
-    // 批11（网外⑤ 丙档）的三条夹具单：一单测「会员取消遇账实不符要回滚」，两单测「同批里坏单不拖累好单」
+    // 三条夹具单：一单测「会员取消遇账实不符要回滚」，两单测「同批里坏单不拖累好单」
     private static final long SKU_MEMBER_SHORT = 995_005L;
     private static final long ORDER_MEMBER_SHORT = 995_105L;
     private static final long SKU_BATCH_BAD = 995_006L;
     private static final long ORDER_BATCH_BAD = 995_106L;
     private static final long SKU_BATCH_GOOD = 995_007L;
     private static final long ORDER_BATCH_GOOD = 995_107L;
-    // 本批（兜底定时器启用）的夹具单：一条被标成秒杀单的超时待付款，用来钉「全站扫描不碰它」
+    // 夹具单：一条被标成秒杀单的超时待付款订单，用来验证「全站超时扫描不碰它」
     private static final long SKU_SECKILL_TYPE = 995_008L;
     private static final long ORDER_SECKILL_TYPE = 995_108L;
-    // M9 步骤 0（支付域事件化的前置实测）：钉「回调入口 paySuccessByOrderSn 到底有没有事务」用的两条夹具
+    // 两条夹具：用于实测「回调入口 paySuccessByOrderSn 到底有没有事务」（见下方对应测试）
     private static final long SKU_S0_SHORT = 995_009L;
     private static final long ORDER_S0_SHORT = 995_109L;
     private static final long SKU_S0_OK = 995_010L;
@@ -123,8 +123,8 @@ class PaymentCallbackIT {
                         + SKU_S0_SHORT + "," + SKU_S0_OK + ")",
                 "DELETE FROM pms_product WHERE id = " + PRODUCT_ID,
                 "DELETE FROM ums_member WHERE id = " + MEMBER_ID);
-        // 🔴 本类的号段自检：SeckillGuardIT 的收尾守卫是**号段级全局**断言（oms_order / pms_sku_stock 里
-        // id >= 980000 必须为 0），我只删自己点名的 id 不够——留一条它就红 8 条。所以离开前自己数一遍。
+        // 本类的号段自检：SeckillGuardIT 的收尾守卫是号段级全局断言（oms_order / pms_sku_stock 里
+        // id >= 980000 必须为 0），只删自己点名的 id 不够——留一条它就会失败。所以离开前自己数一遍。
         assertThat(selectString("SELECT GROUP_CONCAT(id) FROM oms_order WHERE id >= 980000"))
                 .as("本类不得在 98 万段以上留订单残留").isNull();
         assertThat(selectString("SELECT GROUP_CONCAT(id) FROM pms_sku_stock WHERE id >= 980000"))
@@ -153,7 +153,8 @@ class PaymentCallbackIT {
     /**
      * 一条「已下单未支付」的夹具单：SKU 上挂着 {@code lock_stock=QTY}（下单时锁住的量），
      * 订单 {@code status=0}。{@code coupon_id}/{@code use_integration} 一律留 NULL，
-     * 这样取消路径不会去碰券表和会员表（{@code bindCouponToOrder}/{@code returnCouponByOrder} 的首行就是 {@code couponId == null} 直接返回（批337：退券那支已并到按 order_id 的那句）。
+     * 这样取消路径不会去碰券表和会员表（{@code bindCouponToOrder}/{@code returnCouponByOrder}
+     * 的首行就是 {@code couponId == null} 直接返回，退券逻辑已并入按 order_id 的那支）。
      */
     private void insertUnpaidOrder(long orderId, long skuId, int stock, int lockStock, int qty) {
         MallMysqlContainer.update(
@@ -206,7 +207,7 @@ class PaymentCallbackIT {
         assertThat(orderStatus(ORDER_CALLBACK)).isEqualTo(1);
         assertThat(payType(ORDER_CALLBACK)).isEqualTo(1);
 
-        // 🔴 支付宝回调与主动查单会打同一个订单两次，且两次的 payType 可能不同
+        // 支付宝回调与主动查单会打同一个订单两次，且两次的 payType 可能不同
         Integer second = portalOrderService.paySuccess(ORDER_CALLBACK, 2);
 
         assertThat(second).as("第二次必须走 `markPaidById` 的 0 行分支").isZero();
@@ -216,9 +217,9 @@ class PaymentCallbackIT {
     }
 
     /**
-     * 判据一的并发形：两个线程同时回调同一单（回调与查单同时到达）。
-     * 输的那方 {@code UPDATE ... WHERE status = 0} 会**等行锁**，拿到锁时对方已提交 ⇒ 匹配 0 行 ⇒ {@code return 0}。
-     * 内部连跑 3 轮，整条命令再连跑 3 次（并发/幂等类的交账口径）。
+     * 重复回调验证的并发形态：两个线程同时回调同一单（模拟支付回调与主动查单同时到达）。
+     * 输的那方 {@code UPDATE ... WHERE status = 0} 会<b>等行锁</b>，拿到锁时对方已提交 ⇒ 匹配 0 行 ⇒ {@code return 0}。
+     * 方法内部连跑 3 轮，靠多轮重复覆盖不同的线程交错时序。
      */
     @Test
     @DisplayName("判据一（并发两路回调）：两线程同打一单 -> 恰好一方真扣减，最终 stock=48、lock_stock=0，只写一次")
@@ -256,9 +257,9 @@ class PaymentCallbackIT {
     }
 
     /**
-     * 判据二：{@code cancelTimeOutOrder()} 逐单 {@code updateOrderStatus(ids, 4, 0)} 条件取消。
-     * 🔴 阳性对照是**同批的未付单必须真被扫掉** —— 只断「已付单没被动」的话，
-     * 「扫描根本没跑到」「超时窗口算错」这类失灵也会绿，等于没测。
+     * {@code cancelTimeOutOrder()} 逐单 {@code updateOrderStatus(ids, 4, 0)} 条件取消的行为验证。
+     * 必须同时断言<b>同批的未付单真的被扫掉了</b>（正向对照）—— 只断「已付单没被动」的话，
+     * 「扫描根本没跑到」「超时窗口算错」这类失灵也会通过，等于没测。
      *
      * <p>返回值按「调用前库里到底有多少条超时未付单」来核，而不是硬编码 1：
      * 容器库里 {@code status=0} 的种子订单也在同一张表里被同一次扫描覆盖，
@@ -299,12 +300,12 @@ class PaymentCallbackIT {
     }
 
     /**
-     * 批11 网外⑤ 丙档 · 服务级判据①：会员主动取消时若「要释放的量根本不在这行上」（夹具造的是订单写着 2 件、
-     * SKU 上 {@code lock_stock=0} 的形状），守卫给 0 行 ⇒ 抛 ⇒ <b>整单回滚</b>。
+     * 会员主动取消时若「要释放的量根本不在这行上」（夹具造的是订单写着 2 件、
+     * SKU 上 {@code lock_stock=0} 的形状），守卫更新 0 行 ⇒ 抛异常 ⇒ <b>整单回滚</b>。
      *
-     * <p>🔴 回滚的价值全在「状态 CAS 也一起退回」：只回滚库存不回滚状态，就会留下一条
-     * {@code status=4 但锁定量没归还} 的单 —— 那正是老写法写负数的起点。
-     * 阳性对照用同一套代码走「量够」那一档，缺了它「抛异常」可能只是夹具坏了。
+     * <p>回滚的价值全在「状态 CAS 也一起退回」：只回滚库存不回滚状态，就会留下一条
+     * {@code status=4 但锁定量没归还} 的单 —— 那正是老写法把 lock_stock 写成负数的起点。
+     * 最后用同一套代码走「量够」那一档做正向对照，缺了它「抛异常」可能只是夹具坏了。
      */
     @Test
     @DisplayName("批11丙① 会员取消遇账实不符：抛 + 整单回滚（状态退回待付、不写负），阳性对照量够就照常取消")
@@ -329,24 +330,22 @@ class PaymentCallbackIT {
     }
 
     /**
-     * 🔴 <b>M9（支付域事件化）步骤 0 = 前置实测，不是功能判据</b>。要量的是一件事：
-     * 支付宝回调那条入口 —— {@code AlipayServiceImpl:101/:152 → portalOrderService.paySuccessByOrderSn(...)}
-     * —— <b>到底处不处在一个事务里</b>。
+     * <b>实测支付宝回调的入口 {@code paySuccessByOrderSn} 到底处不处在一个事务里</b>
+     * （调用链：{@code AlipayServiceImpl → portalOrderService.paySuccessByOrderSn(...)}）。
      *
-     * <p>源码两侧互相矛盾，所以只能实测：实现 {@code :785-797} 的 {@code paySuccessByOrderSn} <b>没有</b>
-     * {@code @Transactional}，而它在 {@code :795} 对 {@code paySuccess} 是<b>自调用</b>（绕开代理，那枚注解不生效）；
-     * 接口 {@code OmsPortalOrderService.java:54/:134} 两处<b>都挂着</b> {@code @Transactional}
-     * ⇒ 生效与否取决于「代理是否回退到接口方法上的事务属性」，⛔ 这种事不许推理定案。
+     * <p>源码上无法静态判定，只能靠行为实测：实现里的 {@code paySuccessByOrderSn} <b>没有</b>
+     * {@code @Transactional}，且它对 {@code paySuccess} 是<b>自调用</b>（绕开代理，注解不生效）；
+     * 而接口 {@code OmsPortalOrderService} 的两处声明<b>都挂着</b> {@code @Transactional}
+     * ⇒ 是否生效取决于「代理是否回退到接口方法上的事务属性」。
      *
-     * <p>为什么这一格决定 M9 的方案：Outbox 的全部价值 = 事件行与状态 CAS 同事务原子。
-     * 若这里量到「无事务」⇒ 事务性 Outbox 谈不到（连既有 javadoc
-     * {@code deductSkuStockForPayment:535-537}「连幂等闸门那次 status 0→1 一起退回」那句都是空话），
-     * 本仓就留着「订单显示已付、库存一件没扣」的分裂态 —— 必须<b>停手报用户</b>，⛔ 不在本批动交易事务语义。
+     * <p>这一格很关键：支付扣库存的前提是「幂等闸门把状态置 1 的那次 CAS 与扣库存同在一个事务里」，
+     * 这样扣库存失败时状态才能一起退回。若入口无事务，状态置 1 会先自动提交，
+     * 留下「订单显示已付、库存一件没扣」的分裂态，且重复回调会被幂等闸门挡住，库存再也补不上。
      *
-     * <p>取法 = 行为判别而不是读 {@code TransactionSynchronizationManager}（后者只证明"有同步对象"，
+     * <p>判别方式用行为而不是读 {@code TransactionSynchronizationManager}（后者只能证明"有同步对象"，
      * 前者直接量出"回滚到底有没有发生"）：把 SKU 的 {@code lock_stock} 造成 0（一件都没锁）而订单要 2 件
-     * ⇒ {@code updateSkuStock} 拿 0 行 ⇒ 抛；此时<b>状态必须仍是 0</b>。阳性对照走同一条入口、量够那一档，
-     * 缺了它「三个读数都没变」可能只是这条路径压根没走到。
+     * ⇒ {@code updateSkuStock} 更新 0 行 ⇒ 抛异常；此时<b>订单状态必须仍是 0</b>（有事务才会连同状态一起回滚）。
+     * 最后走同一条入口、库存量够的那一档做正向对照，缺了它「几个读数都没变」可能只是这条路径压根没走到。
      */
     @Test
     @DisplayName("M9 步骤0：回调入口 paySuccessByOrderSn 遇库存守卫挡住 ⇒ 状态 CAS 一起回滚（量这一条入口有没有事务）")
@@ -368,7 +367,7 @@ class PaymentCallbackIT {
         assertThat(lockStock(SKU_S0_SHORT)).as("不许被写成 -" + QTY).isZero();
         assertThat(stock(SKU_S0_SHORT)).as("真实库存一件都不该少").isEqualTo(STOCK_BEFORE);
 
-        // 阳性对照：同一条入口、量够 ⇒ 真的置已付并扣减（证明上面那四个"没变"来自回滚，不来自没走到）
+        // 正向对照：同一条入口、库存量够 ⇒ 真的置已付并扣减（证明上面那几个"没变"来自回滚，不来自没走到）
         insertUnpaidOrder(ORDER_S0_OK, SKU_S0_OK, STOCK_BEFORE, QTY, QTY);
         portalOrderService.paySuccessByOrderSn("IT-PS-" + ORDER_S0_OK, 1);
         assertThat(orderStatus(ORDER_S0_OK)).as("阳性对照：这条入口本身通得到 paySuccess").isEqualTo(1);
@@ -377,9 +376,10 @@ class PaymentCallbackIT {
     }
 
     /**
-     * 批11 网外⑤ 丙档 · 服务级判据④：这条是<b>丙 与「推翻条件」的分界</b> ——
-     * 超时扫描现在<b>每单一个独立事务</b>（{@code REQUIRES_NEW}），所以同批里一条账实不符的坏单
-     * 只回滚它自己，其余好单照常取消。跑不绿就说明丙 选错了，该回到「跳过 + 落一张待人工处理的表」。
+     * 超时扫描<b>每单一个独立事务</b>（{@code REQUIRES_NEW}）：同批里一条账实不符的坏单
+     * 只回滚它自己，其余好单照常取消，坏单不拖累整批。
+     * 若本测试失败（坏单拖垮了同批好单），说明「每单独立事务」的方案不再成立，
+     * 需要改回「跳过坏单并登记待人工处理」的做法。
      */
     @Test
     @DisplayName("批11丙④ 逐单事务：同批两单，坏的单仍待付款、好的单照常取消（坏单不拖累同批）")
@@ -401,17 +401,17 @@ class PaymentCallbackIT {
     }
 
     /**
-     * 本批（兜底定时器 {@code OrderTimeOutCancelTask} 从「注释掉的 @Component」改成「配置开门控」）的分工判据：
-     * 这把全站扫描<b>只扫普通订单</b>，秒杀单（{@code order_type = 1}）留给 {@code SeckillPreheatTask.sweepUnpaidExpired} ——
-     * 只有那条路会同时回补 Redis 余量并标 {@code oms_seckill_purchase.cancelled}。抢过来会留下
-     * 「订单关了、余量与限购额度都不退」的半截账，而 {@code cancelled} 仍是 0 ⇒ 校对还会把它算成已占用，
-     * 那批货就永久卖不出去（{@code T-41} 登记的面，本批把它挡在 SQL 里）。
+     * 兜底定时器 {@code OrderTimeOutCancelTask} 的职责边界：这把全站扫描<b>只扫普通订单</b>，
+     * 秒杀单（{@code order_type = 1}）留给 {@code SeckillPreheatTask.sweepUnpaidExpired} ——
+     * 只有那条路会同时回补 Redis 余量并标 {@code oms_seckill_purchase.cancelled}。若普通扫描把秒杀单也关了，
+     * 会留下「订单关了、余量与限购额度都不退」的半截账，而 {@code cancelled} 仍是 0 ⇒ 校对还会把它算成已占用，
+     * 那批货就永久卖不出去（所以扫描 SQL 里显式排除了秒杀单）。
      *
-     * <p>🔴 阳性对照是同一次调用<b>照常</b>关掉同批的普通单：只断「秒杀单没动」时，
-     * 「扫描压根没跑起来」也会绿，等于没测。
+     * <p>必须同时断言同一次调用<b>照常</b>关掉同批的普通单（正向对照）：只断「秒杀单没动」时，
+     * 「扫描压根没跑起来」也会通过，等于没测。
      *
-     * <p>⚪ 已知边界（不在本条断言范围内）：秒杀单若缺 {@code oms_seckill_purchase} 行，两把扫描都不会再碰它，
-     * 会永久占着 {@code lock_stock} ⇒ 那属于批15 的只读对账要报的形状，不是这里能兜住的。
+     * <p>已知边界（不在本条断言范围内）：秒杀单若缺 {@code oms_seckill_purchase} 行，两把扫描都不会再碰它，
+     * 会永久占着 {@code lock_stock} —— 这要靠对账接口暴露，不是这里能兜住的。
      */
     @Test
     @DisplayName("本批：超时扫描不碰 order_type=1 的秒杀单（状态与 lock_stock 都不动），同批普通单照常被关闭")

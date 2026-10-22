@@ -16,40 +16,39 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 
 /**
- * MO-WRAP-R2②：「四态 + 迟响应」的**跨服务编排证据链闸**（无容器，跑在默认门禁 {@code mvn -o test} 里）。
+ * 运维动作（四态 + 迟响应）跨服务编排链的结构检查（不启动容器，属于默认测试 {@code mvn -o test}）。
  *
- * <p>🔴 <b>先说清一条结构事实（⛔ 别以为本闸在偷懒）</b>：仓里<b>做不出一条"同一个测试里真跨两个服务"的 IT</b> ——
- * Maven 模块隔离（`mall-admin` 不依赖 `mall-portal`，反之亦然），一个测试类的 classpath 里只有一侧的应用类。
- * 所以清单里"缺一条跨服务编排 IT"这条，**不是排期问题，是结构约束**；硬造出来的"跨服务 IT"只能是把
- * 另一侧换成一枚桩 —— 那又退回"分侧证据"，只是换了个名字。
+ * <p>结构约束：mall-admin 与 mall-portal 是两个互不依赖的 Maven 模块，一个测试类的 classpath 里
+ * 只有一侧的应用类，因此写不出"同一个测试里真跨两个服务"的集成测试；强行拼合只能把另一侧换成桩，
+ * 结论仍是分侧成立，只是换了个说法。
  *
- * <p>因此本闸做的是能做的那个最强形态：把编排拆成**四段**，逐段钉住"证据在哪一格的哪个方法里"，
- * 并额外钉住**编排之所以成立的那一条前提** —— 授权判据单点。
+ * <p>因此本测试采用当前可行的最强形态：把编排链拆成四段，逐段确认对应的验证方法（测试类#方法）仍然存在，
+ * 并额外固定编排成立的前提——执行授权只在一处判定。
  *
- * <p>编排链（"恢复先夺权 → 迟到 portal 请求 409 零写"）：
+ * <p>编排链（"恢复时先接管 → 迟到的 portal 请求返回 409 且零写入"）：
  * <ol>
- *   <li>① admin 侧：响应丢失 ⇒ 进 RECOVERING（`OpsRepairGatewayIT.lostResponseEntersRecovering…`）；</li>
- *   <li>② admin 侧：恢复扫描领取过期 EXECUTING（**夺权 = fence 前进**），<b>迟到的原请求拿终态而不回放</b>
- *       （`OpsRepairGatewayIT.recoveryScanClaimsExpiredExecuting…`）；</li>
- *   <li>③ portal 侧：授权过程核对失败（fence 不符）⇒ **409 `EXECUTION_NOT_AUTHORIZED` 且订单/回执零变化**
- *       （`OpsReconcileIT.fenceMismatchIsNotAuthorized`）；</li>
- *   <li>④ 中间那根线：admin 真发 HTTP 打 portal 的 409 契约信封 ⇒ 解成 {@code ContractRejectionException}
- *       （⛔ 不是"响应丢失"）—— `PortalOpsClientFeignWiringIT.realHttp409BecomesContractRejection`。</li>
+ *   <li>admin 侧：响应丢失 ⇒ 进入 RECOVERING（{@code OpsRepairGatewayIT.lostResponseEntersRecovering…}）；</li>
+ *   <li>admin 侧：恢复扫描领取过期的 EXECUTING（接管即把 fence 前进），迟到的原请求直接拿终态、不重放
+ *       （{@code OpsRepairGatewayIT.recoveryScanClaimsExpiredExecuting…}）；</li>
+ *   <li>portal 侧：授权核对失败（fence 不符）⇒ 返回 409 {@code EXECUTION_NOT_AUTHORIZED}，订单/回执零变化
+ *       （{@code OpsReconcileIT.fenceMismatchIsNotAuthorized}）；</li>
+ *   <li>中间的调用线：admin 经真实 HTTP 调 portal、收到 409 契约响应时，解码成
+ *       {@code ContractRejectionException}（而非"响应丢失"）——
+ *       {@code PortalOpsClientFeignWiringIT.realHttp409BecomesContractRejection}。</li>
  * </ol>
  *
- * <p>🔴 <b>本闸钉的是"链还在 + 授权单点"，⛔ 不是"业务已闭环"</b>：真闭环要 D 档起两服务 + 容器跑一遍
- * （属"真起"档，需服务栈）。⛔ 拿本闸冒充端到端读数。
+ * <p>本测试只保证"链路各段仍在 + 授权单点"，不替代端到端验证（后者需要同时启动两个服务与容器跑一遍）。
  *
- * <p>变异靶：给 admin 也加一份 {@code CALL ops_lock_execution_auth}（= 两套判据）⇒ 第 2 格红；
- * 删掉 portal 那格 409 ⇒ 第 1 格红。
+ * <p>反向自检：若给 admin 侧也加上 {@code CALL ops_lock_execution_auth}（授权变成两套），第二个测试失败；
+ * 若删掉 portal 侧那段 409 的验证，第一个测试失败。
  */
 class OpsCrossServiceChainLedgerTest {
 
-    /** 一段证据：(类简单名, 方法名)。闸按 `void <方法名>(` 找，⛔ 按 @DisplayName 找 —— 那句话会改。 */
+    /** 编排链的一段证据：(测试类简单名, 方法名)。按方法签名 {@code void <方法名>(} 匹配，不用 @DisplayName（展示文案可能改）。 */
     private record Segment(String className, String method) {
     }
 
-    // 🔴 用 List 不用 Map：① 与 ② 同属 OpsRepairGatewayIT，Map 后写会顶掉先写（这坑一步就踩到了）。
+    // 用 List 不用 Map：前两段同属 OpsRepairGatewayIT，Map 的 key 相同会互相覆盖。
     private static final List<Segment> CHAIN = List.of(
             new Segment("OpsRepairGatewayIT", "lostResponseEntersRecoveringAndRecoversWithoutSecondSideEffect"),
             new Segment("OpsRepairGatewayIT", "recoveryScanClaimsExpiredExecutingAndLateRequestReturnsTerminalState"),
@@ -91,7 +90,7 @@ class OpsCrossServiceChainLedgerTest {
                 .as("portal 侧必须真的 CALL `ops_lock_execution_auth`（DEFINER 过程，FOR UPDATE 锁执行行 + 五项核对）")
                 .contains(AUTH_CALL);
 
-        // 🔴 负向：admin 侧**不许**自己再校验一份 —— 两套判据必然漂移，且 admin 那份拿不到 FOR UPDATE 的锁语义
+        // 负向断言：admin 侧不许自己再校验一份——两套授权判定必然漂移，且 admin 那份拿不到 FOR UPDATE 的锁语义
         String admin = Files.readString(root.resolve(
                 "mall-admin/src/main/java/com/dev/mall/component/OpsRepairGateway.java"),
                 StandardCharsets.UTF_8);

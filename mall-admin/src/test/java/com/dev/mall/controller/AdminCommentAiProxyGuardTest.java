@@ -21,28 +21,28 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 批76a · 后台**重分析代理**（{@code POST /comment/{id}/ai-reanalyze}）的路径契约单测。
+ * 后台重分析代理（{@code POST /comment/{id}/ai-reanalyze}）的路径契约单测。
  *
- * <p>钉的是形状而不是行为，理由与 portal 侧 {@code InternalCommentControllerGuardTest} 同源：
- * 这条口会**真的花模型的钱**，而它唯一的两道保护都是**结构事实** ——
- * ① 落在 {@code AdminAuthWebConfig} 的守卫覆盖面内（要后台登录态）；② ⛔ 不在 {@code /internal/**} 下。
- * 「端点被挪位置」「白名单里多一条」这两类失败只有从注解读结构才抓得住；手写死路径字符串的断言改了注解也不会红。
+ * <p>验证的是结构而不是运行行为，理由与 portal 侧 {@code InternalCommentControllerGuardTest} 相同：
+ * 这条接口会真的消耗模型调用费用，而它仅有的两道保护都是结构事实 ——
+ * ① 落在 {@code AdminAuthWebConfig} 的守卫覆盖面内（需要后台登录态）；② 不在 {@code /internal/**} 前缀下。
+ * 「端点被挪位置」「白名单里多一条」这两类失败只有从注解读结构才抓得住；手写死路径字符串的断言在注解改动后不会失败。
  *
- * <p>🔴 守卫那半**不是**手抄 {@code "/**"}：这里用一个**记录型 {@code InterceptorRegistry} 替身**接住
+ * <p>守卫那半不是手抄 {@code "/**"}：这里用一个记录型 {@code InterceptorRegistry} 替身接住
  * {@code AdminAuthWebConfig} 真正注册进去的模式（Spring 6.0 的 {@code InterceptorRegistration} 不暴露
- * 读模式的方法，所以走替身而不是反射）—— 改守卫的覆盖面当场红。
+ * 读取模式的方法，所以走替身而不是反射），守卫覆盖面一改测试当场失败。
  *
- * <p>⚠️ 本类只证"**配置层**把这条路径圈进来了"；"匿名真 401 / 带态真 200"由
- * {@code CommentAiListAndProxyIT} 用真 HTTP 量（那条要起中间件，属 IT 档）。
+ * <p>本类只验证「配置层把这条路径圈进来了」；「匿名请求真 401 / 带登录态真 200」由
+ * {@code CommentAiListAndProxyIT} 用真 HTTP 验证（那条要起中间件，属集成测试档）。
  */
 class AdminCommentAiProxyGuardTest {
 
     private static final AntPathMatcher MATCHER = new AntPathMatcher();
     private static final String PROXY_PATH = "/comment/997301/ai-reanalyze";
     /**
-     * 本控制器上**会改数据或真花模型钱**的全部口（批259 起三条）。🔴 从"两条"扩到"三条"不是放宽断言：
-     * 这道守卫的用途恰恰是"新增写口必须在这里登记一次" ⇒ 新增一条就得改一次期望值。
-     * ⛔ 不许改成 containsAll / size 之类松散比较（那等于把守卫拆掉：下一道口悄悄加进来也没人红）。
+     * 本控制器上会改数据或消耗模型费用的全部接口（共三条）。从"两条"扩到"三条"不是放宽断言：
+     * 这道守卫的用途恰恰是"新增写口必须在这里登记一次"，每新增一条就要同步改一次期望值。
+     * 不许改成 containsAll / size 之类松散比较（那等于把守卫拆掉：下一个接口悄悄加进来也不会有测试失败）。
      */
     private static final List<String> MUTATING_PATHS = List.of(
             PROXY_PATH,
@@ -59,7 +59,7 @@ class AdminCommentAiProxyGuardTest {
             }
             mutating.addAll(List.of(mapping.value()));
         }
-        // 阳性对照：GET /list 与 GET /ai-aspect 不算写 ⇒ 一个都没被扫进来（否则这条断言可能因"扫不到"恒真）
+        // 正向校验：GET /list 与 GET /ai-aspect 不算写，一条都没被扫进来（否则这条断言可能因"扫不到"恒真）
         assertEquals(List.of("/{id}/ai-reanalyze", "/{id}/ai-reply-suggestion", "/{id}/status"),
                 mutating.stream().sorted().toList(),
                 "本控制器写端点应恰为这三条（新增要在这里登记一次）：" + mutating);

@@ -23,15 +23,16 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 批22 · SKU 的**显式删除**入口（{@code DELETE /internal/product/{pid}/sku/{id}} 与页面走的
- * {@code DELETE /sku/delete/{pid}/{skuId}}，两段共用 {@code PmsSkuStockService.deleteSku}）。
+ * SKU 显式删除入口的守卫测试：内部接口 {@code DELETE /internal/product/{pid}/sku/{id}} 与页面走的
+ * {@code DELETE /sku/delete/{pid}/{skuId}} 两段路由，共用 {@code PmsSkuStockService.deleteSku}。
  *
- * <p>与批15 的分工（🔴 两条判据并存、不许互相覆盖）：{@code ProductUpdateGuardIT} 钉的是
- * 「{@code /product/update} 的 payload 里少一行 ⇒ 不删」，本类钉的是「明确点名删 ⇒ 真删，
- * 但只删点名的那一行，且在途锁定/账面异常的行删不掉」。
+ * <p>与 {@code ProductUpdateGuardIT} 分工互补、互不覆盖：那边钉的是「{@code /product/update} 的
+ * payload 里少一行 ⇒ 不删」，本类钉的是「明确点名删 ⇒ 真删，但只删点名的那一行，
+ * 且在途锁定 / 账面异常的行删不掉」。
  *
- * <p>夹具自建在 99.8 万段，不碰种子商品 27（它的 sku 98/102 挂着 {@code -24}/{@code -8} 两条一手证据行）；
- * 刻意造一条 {@code lock_stock} 为 NULL 的行，用来把 {@code IFNULL} 那个三值逻辑钉住。
+ * <p>夹具自建在 99.8 万号段，不碰种子商品 27（它名下 sku 98/102 挂着 {@code lock_stock=-24}/-8
+ * 的历史脏数据，那些行只能靠只读对账接口暴露）；刻意造一条 {@code lock_stock} 为 NULL 的行，
+ * 用来把 {@code IFNULL} 的三值逻辑钉住（NULL 表示没人在锁货，应允许删）。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -42,7 +43,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "management.tracing.enabled=false",
 })
 @AutoConfigureMockMvc
-@Import(AdminItAuthSeam.class) // 批28 登录 seam：本类请求默认带已登录 token（业务判据不受鉴权改动影响）
+@Import(AdminItAuthSeam.class) // 登录夹具：本类请求默认带已登录 token（业务断言不受登录鉴权改动影响）
 class SkuDeleteGuardIT {
 
     private static final String TEST_ONLY_JWT_SECRET = "it-b22-" + UUID.randomUUID();
@@ -106,7 +107,7 @@ class SkuDeleteGuardIT {
                 .as("本类不得留下商品残留").isZero();
     }
 
-    /** 发一发删除：本仓失败体是 HTTP 200 + body code，所以 http 码与 body code 都要读。 */
+    /** 发一次删除请求；失败响应也是 HTTP 200 + body code，所以 HTTP 码与 body code 都要读。 */
     private String callDelete(String uri, boolean withToken) throws Exception {
         var request = delete(uri);
         if (withToken) {
@@ -168,14 +169,14 @@ class SkuDeleteGuardIT {
         assertThat(one("SELECT CONCAT(name,'/',stock) FROM pms_product WHERE id = " + PRODUCT))
                 .as("商品头与总库存不受影响").isEqualTo("IT-B22-probe/500");
 
-        // 反向对照 A：不存在的 SKU id
+        // 反向用例 A：不存在的 SKU id
         String missing = callDelete("/internal/product/" + PRODUCT + "/sku/" + NO_SUCH_SKU, true);
         assertThat(codeOf(missing)).as("不存在的 id 不许拿到 200 档，body=" + missing).isEqualTo("500");
         assertThat(JsonPath.<String>read(missing, "$.message")).contains("不存在");
         assertThat(count("SELECT COUNT(*) FROM pms_sku_stock WHERE product_id = " + PRODUCT))
                 .as("被拒之后行数零变化").isEqualTo(4);
 
-        // 反向对照 B：拿本商品去删别家商品的 SKU（跨商品点名）
+        // 反向用例 B：拿本商品的路径去删别家商品的 SKU（跨商品点名）
         String foreign = callDelete("/internal/product/" + PRODUCT + "/sku/" + SKU_OF_OTHER_PRODUCT, true);
         assertThat(codeOf(foreign)).as("别家 SKU 不许删，body=" + foreign).isEqualTo("500");
         assertThat(JsonPath.<String>read(foreign, "$.message")).contains("不属于商品");
@@ -184,7 +185,7 @@ class SkuDeleteGuardIT {
         assertThat(one("SELECT product_id FROM pms_sku_stock WHERE id = " + SKU_OF_OTHER_PRODUCT))
                 .isEqualTo(String.valueOf(OTHER_PRODUCT));
 
-        // 反向对照 C：不存在的商品
+        // 反向用例 C：不存在的商品
         String noProduct = callDelete("/internal/product/" + NO_SUCH_PRODUCT + "/sku/" + SKU_SIBLING, true);
         assertThat(codeOf(noProduct)).as("商品不存在时不许删，body=" + noProduct).isEqualTo("500");
         assertThat(count("SELECT COUNT(*) FROM pms_sku_stock WHERE id = " + SKU_SIBLING))
@@ -212,7 +213,7 @@ class SkuDeleteGuardIT {
         assertThat(count("SELECT COUNT(*) FROM pms_sku_stock WHERE product_id = " + PRODUCT))
                 .as("两次被拒 ⇒ 5 条一行没少").isEqualTo(5);
 
-        // 阳性对照：同一套守卫下，lock_stock 为 NULL 与 =0 的正常行确实删得掉
+        // 正向对照：同一套守卫下，lock_stock 为 NULL 与 =0 的正常行确实删得掉
         String nullLock = callDelete("/internal/product/" + PRODUCT + "/sku/" + SKU_NULL_LOCK, true);
         assertThat(codeOf(nullLock)).as("lock_stock 为 NULL = 没人在锁货，应允许删，body=" + nullLock).isEqualTo("200");
         String idle = callDelete("/internal/product/" + PRODUCT + "/sku/" + SKU_IDLE, true);
@@ -230,7 +231,7 @@ class SkuDeleteGuardIT {
                         .header(InternalAuthInterceptor.HEADER, "wrong-" + TOKEN))
                 .andExpect(status().isUnauthorized());
 
-        // 页面那条路（mall-admin 自身无登录鉴权 = T-13 既有未修项，与 /sku/update 同档暴露面）
+        // 页面路由（mall-admin 自身无登录鉴权，与 /sku/update 属同一暴露面）
         String uiIdle = callDelete("/sku/delete/" + PRODUCT + "/" + SKU_IDLE, false);
         assertThat(codeOf(uiIdle)).as("UI 路由不带内部凭据也应可用，body=" + uiIdle).isEqualTo("200");
         assertThat(count("SELECT COUNT(*) FROM pms_sku_stock WHERE id = " + SKU_IDLE)).isZero();

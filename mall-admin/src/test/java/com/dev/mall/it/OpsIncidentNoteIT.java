@@ -28,21 +28,22 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * MO-D104-{@code WO-2.3}：处理备注口 {@code POST /ops/incidents/{incidentNo}/notes}（04 §A2 v1.3，卡 M13 第二枚写口）。
+ * 运维事件处理备注接口 {@code POST /ops/incidents/{incidentNo}/notes} 的集成测试。
  *
- * <p>🔴 判据钉的是「这句话落在哪、由谁署名、有没有顺手改业务表」，不是「回了个 200」：
+ * <p>验证重点是：备注写到哪里、由谁署名、会不会顺手改动业务数据，而不是只看返回 200：
  * <ol>
- *   <li>备注只写 {@code ops_audit_event(action=NOTE)}，{@code GET …/audit} 读得到那一行（阳性对照）；</li>
- *   <li>{@code actor} 只从 Sa-Token 会话取 ⇒ 请求体自报 {@code "actor":"attacker"} 一律被忽略；</li>
- *   <li><b>⛔ 不写业务表</b>：事件的 status/title 一字不动，证据行数不变（本口不是 close、不是报障）；</li>
- *   <li>{@code event_key} 的判别项取<b>备注文本摘要</b> ⇒ 同一条重放只有一行（审计幂等），
- *       换一句话就多一行（幂等门⛔ 过宽到把第二句吞掉）；</li>
- *   <li>note 空 / incidentNo 不存在 ⇒ 结构化拒绝 + 稳定机器码，且<b>零行入审计</b>。</li>
+ *   <li>备注只写审计表 {@code ops_audit_event}（action=NOTE），并且通过 {@code GET …/audit} 能读回来；</li>
+ *   <li>署名 actor 只取自 Sa-Token 登录会话，请求体里自报的 {@code "actor":"attacker"} 一律被忽略；</li>
+ *   <li><b>不写业务表</b>：事件的 status/title 保持不变，证据行数不变（本接口只记备注，不是关闭事件、也不是补充证据）；</li>
+ *   <li>审计行的 {@code event_key} 以备注文本摘要作为区分项：同一条备注重放只产生一行（审计幂等），
+ *       内容不同就各成一行（防止幂等去重过宽把第二句不同的备注吞掉）；</li>
+ *   <li>note 为空或 incidentNo 不存在时返回结构化错误与稳定的机器码，且审计表零新增行。</li>
  * </ol>
  *
- * <p>夹具：先用 {@code WO-2.2} 那枚真报障口建事件（⇒ 天然带一条 CREATE 审计 + 一条证据，正好当
- * 「本口不多写业务表」的对照基线），号段 991_411~991_413；{@code @BeforeEach} 先断「本号段之外零行」，
- * {@code @AfterEach} 删净 + 回读为零。写库只发生在这枚一次性容器里，⛔ 不碰现库 {@code mall}。
+ * <p>夹具：通过真实的报障建单接口 {@code POST /ops/incidents} 创建事件。事件创建后天然带一条 CREATE 审计
+ * 和一条证据，正好作为「本接口不多写业务表」的对照基线。测试数据使用专用订单 id 991_411~991_413；
+ * {@code @BeforeEach} 先断言号段之外没有残留数据，{@code @AfterEach} 删净夹具并回读为零。
+ * 写库只发生在测试自起的一次性容器里，不碰本机开发库 {@code mall}。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -55,7 +56,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "management.tracing.enabled=false",
 })
 @AutoConfigureMockMvc
-@Import(AdminItAuthSeam.class) // /ops/** 在 admin 登录守卫内（同 OpsIncidentWriteIT 的 seam）
+@Import(AdminItAuthSeam.class) // /ops/** 接口受 admin 登录守卫保护，导入 AdminItAuthSeam 提供测试用登录会话（与 OpsIncidentWriteIT 相同的做法）
 class OpsIncidentNoteIT {
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -86,7 +87,7 @@ class OpsIncidentNoteIT {
         removeFixtures();
         seedOrder(ORDER_A, SN_A);
         seedOrder(ORDER_B, SN_B);
-        // 🔴 前置成立证明：审计计数只认「除我之外没有别人」
+        // 前置校验：先确认审计表里除本夹具建单产生的记录外没有别的 NOTE，后续的行数计数才可信
         assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE action = 'NOTE'"))
                 .as("ops_audit_event 里本夹具之外不得有 NOTE").isZero();
     }
@@ -119,7 +120,7 @@ class OpsIncidentNoteIT {
                 + " 66.00, 66.00, 0, 0, 'IT wo23', '19900099110')");
     }
 
-    /** 用 WO-2.2 那枚真报障口建事件 ⇒ 返回 incident_no（⛔ 手插 ops_incident：那会绕开被测链路自己的落点） */
+    /** 通过真实的报障建单接口创建事件并返回 incident_no。不直接插 ops_incident 表：那样会绕过被测链路自己的审计落点。 */
     private String createIncident(String orderSn, String title) throws Exception {
         String body = mockMvc.perform(post("/ops/incidents").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"order_sn\":\"" + orderSn + "\",\"title\":\"" + title + "\","
@@ -130,7 +131,7 @@ class OpsIncidentNoteIT {
         return JSON.readTree(body).get("data").get("incident_no").asText();
     }
 
-    // ---------------- 判据 ----------------
+    // ---------------- 测试用例 ----------------
 
     @Test
     @DisplayName("①备注落审计：POST 回 200 + action=NOTE + actor=会话身份，且 GET …/audit 读到那一行")
@@ -152,7 +153,7 @@ class OpsIncidentNoteIT {
                 + " (SELECT id FROM ops_incident WHERE incident_no = '" + incidentNo + "')"))
                 .as("备注原文要在 detail 里").contains("核对退款流水");
 
-        // 阳性对照：写进去的那一行，读面念得出来（读不到就是没写进去，别拿 200 当交付）
+        // 写入读回校验：不只要 POST 返回 200，还要 GET 审计接口真能读出这一行，否则等于没写进去
         String audit = mockMvc.perform(get("/ops/incidents/" + incidentNo + "/audit"))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
@@ -282,7 +283,7 @@ class OpsIncidentNoteIT {
                 .as("拒绝路径不得留下半行").isEqualTo(before);
     }
 
-    // ---------------- 工装 ----------------
+    // ---------------- 测试工具方法 ----------------
 
     private static void update(String... sqls) {
         try (Connection c = AdminItMiddleware.connect(); Statement s = c.createStatement()) {

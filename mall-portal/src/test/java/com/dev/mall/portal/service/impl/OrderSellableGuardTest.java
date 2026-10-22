@@ -14,13 +14,13 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * P-31：下单/试算共用的那一句话守卫 —— 车里有不可买的行就整单拒，并点名是哪一行。
+ * 验证下单/试算共用的购物车可售守卫：车里有不可买的行就整单拒绝，并在错误信息里点名是哪一行。
  *
- * <p>为什么守卫不自己判"能不能买"：判据在批35 已经收进 {@code OmsPromotionServiceImpl.availabilityOf} 一处，
- * 这一句只消费它打好的 {@code availability}。在这儿重算就是两套口径，迟早漂（这条正是本仓 G-11/P-19 那族根因）。
+ * <p>守卫不自己判断"能不能买"：该判定统一收在 {@code OmsPromotionServiceImpl.availabilityOf} 一处，
+ * 守卫只消费它算好的 {@code availability}。在守卫里重算就是两套判定逻辑，迟早会不一致。
  *
- * <p>为什么"整单拒"而不是"跳过那一行"：下单是<b>写</b>，静默少一行 = 少一件货还照收别的钱，
- * 比批31 当初拒掉的"整页 500"更难查。
+ * <p>为什么"整单拒"而不是"跳过那一行"：下单是<b>写</b>操作，静默少一行意味着少发一件货却照收
+ * 其他行的钱，比整单报错更难排查。
  */
 class OrderSellableGuardTest {
 

@@ -49,19 +49,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Q5 步骤 3「服务级并发用例」的**第一段**：只覆盖 {@code SeckillTradeService} 里**在取收货地址之前**就能到达的编排分支
- * （通行证门禁、数量/幂等键/会员态门禁、窗口状态、限购回显与被取消单的 -3）。
+ * 秒杀服务级并发与入口校验的集成测试，保护 {@code SeckillTradeService} 在取收货地址之前就能到达的编排分支：
+ * 通行证校验、数量/幂等键/会员态校验、风控拦截、窗口状态、限购回显、Redis 配额 CAS、超时取消回补与 reconcile 校对。
  *
- * 🔴 为什么这一轮只做这一段（下一轮别再重新发现一遍）：
- * {@code grab()} 的第 133 行 {@code memberReceiveAddressService.getItem(addressId)} 内部走
- * {@code memberService.getCurrentMember()} → {@code StpMemberUtil.getSession()}，而 **sa-token 的会话要从请求上下文里取 token**。
- * 直调 Service 的测试线程没有请求上下文 ⇒ 地址这一步必然过不去，所以「Lua 抢库存 + 写单 + 发延时消息」那条真并发链路
- * （A/B/E/F/G 的核心）**必须先解决测试线程内的会员态**：要么用 {@code MockHttpServletRequest} + {@code RequestContextHolder}
- * 把一次真 {@code /sso/login} 拿到的 token 注进去，要么给「当前会员」留一个测试替身接缝（{@code GuardSqlTestConfig} 已经替过一次）。
+ * <p>测试边界：{@code grab()} 内部 {@code memberReceiveAddressService.getItem(addressId)} 会调用
+ * {@code memberService.getCurrentMember()} → {@code StpMemberUtil.getSession()}，而 sa-token 的会话
+ * 必须从请求上下文里取 token。直调 Service 的测试线程没有请求上下文，地址这一步必然抛
+ * {@code SaTokenContextException}，因此「Lua 扣库存 + 写单 + 发延时消息」那条真并发链路全部经由
+ * MockMvc 走真实 HTTP（先 {@code /sso/login} 拿 token 再打 {@code /seckill/pass}、{@code /seckill/grab}）；
+ * 只有到不了地址那一步的分支才允许直调 Service。
  *
- * 上下文口径与 {@code PortalHttpChainIT} 一致（profile 用 {@code it} 绕开 {@code application-dev.yml:12} 那条无 {@code optional:} 前缀的
- * nacos import；监听容器不起；三个 {@code @Scheduled} 推到 1 小时；不给 {@code @AutoConfigureTestDatabase}）。
- * 夹具一律 **99 万段**（95 万=券 / 96 万=SKU·订单 / 97 万=场次 / 98 万=秒杀 已被占用）。
+ * <p>环境约束与 {@code PortalHttpChainIT} 一致：profile 用 {@code it} 绕开 {@code application-dev.yml}
+ * 里无 {@code optional:} 前缀的 nacos import；不起 MQ 监听容器；三个 {@code @Scheduled} 周期推到 1 小时；
+ * 不加 {@code @AutoConfigureTestDatabase}（用真实 MySQL 容器）。中间件容器由 {@code PortalItMiddleware} 统一拉起。
+ *
+ * <p>夹具数据一律用 99 万号段的主键（95 万段=券、96 万段=SKU 与订单、97 万段=场次、98 万段=秒杀已被其他测试占用），
+ * 且每个用例结束后必须清干净，见 {@link #removeFixtures()}。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -126,20 +129,20 @@ class SeckillConcurrencyIT {
     }
 
     /**
-     * 🔴 必须 @AfterEach 也清一遍：{@code SeckillGuardIT} 的收尾断言是**号段级全局**的
-     * （{@code SELECT COUNT(*) FROM pms_sku_stock WHERE id >= 980000} 必须为 0），而 99 万段本身就在它管辖的区间里
-     * ⇒ 「换个号段」不等于隔离，只有用完即删才不互相打红（实测：只在前置删的话，同一趟 mvn 里 {@code SeckillGuardIT} 8 条会因
-     * **本类的** SKU 夹具残留全红）。
+     * 每个用例跑完都要清理：{@code SeckillGuardIT} 有一条号段级全局断言
+     * （{@code SELECT COUNT(*) FROM pms_sku_stock WHERE id >= 980000} 必须为 0），而本类的 99 万段夹具就在它管辖的区间里，
+     * 所以「换个号段」并不等于隔离；只在用例开始前删除还不够，结束后必须再删一遍，
+     * 否则同一次 mvn 里 {@code SeckillGuardIT} 会因本类残留的 SKU 夹具而全部失败。
      */
     @AfterEach
     void removeFixtures() throws Exception {
-        exec("UPDATE sms_flash_promotion SET status = 1 WHERE id = 14");   // 恢复种子活动（本类某格临时停过）
+        exec("UPDATE sms_flash_promotion SET status = 1 WHERE id = 14");   // 恢复种子活动（本类某条用例临时停用过它）
         exec("DELETE FROM oms_seckill_purchase WHERE session_id = " + SESSION_ID);
         exec("DELETE FROM sms_flash_promotion WHERE id = " + PROMOTION_ID);
-        // 🔴 A/B/E 三条是**经真 HTTP 建单**的，`oms_order` 里会留下 grab 生成的订单：按本类自己的会员号段删干净。
-        // 不删的后果不是脏数据而已，而是**顺序依赖**：任何同类先跑并把 oms_order 的 AUTO_INCREMENT 顶过 980000
-        // （本轮是 PaymentCallbackIT 显式插 995_101~104 造成的），SeckillGuardIT 那条号段级全局守卫
-        // （`oms_order WHERE id >= 980000` 必须为 0）就会 8 条全红。
+        // 经真 HTTP 建单的用例会在 `oms_order` 里留下 grab 生成的订单：按本类自己的会员号段删干净。
+        // 不删的后果不只是脏数据，而是顺序依赖：任何测试先跑并把 oms_order 的 AUTO_INCREMENT 顶过 980000
+        // （PaymentCallbackIT 会显式插 995_101~104），SeckillGuardIT 那条号段级全局守卫
+        // （`oms_order WHERE id >= 980000` 必须为 0）就会全部失败。
         exec("DELETE FROM oms_order_item WHERE product_sku_id = " + SKU_ID);
         exec("DELETE FROM oms_order WHERE member_id BETWEEN " + MEMBER_A + " AND " + (MEMBER_A + 9));
         exec("DELETE FROM ums_member_receive_address WHERE id = " + ADDRESS_ID);
@@ -151,7 +154,7 @@ class SeckillConcurrencyIT {
         redisTemplate.delete(seckillKeys.stock(SESSION_ID, PRODUCT_ID));
         redisTemplate.delete(seckillKeys.pass(SESSION_ID, PRODUCT_ID, MEMBER_A));
         redisTemplate.delete(seckillKeys.bought(SESSION_ID, PRODUCT_ID));
-        // A6.1 半 B（批76）：只删**本类夹具商品**名下的旁账行，⛔ 不碰别人写的行
+        // 只删本类夹具商品名下的风控旁账行，不碰其他测试写入的行
         exec("DELETE FROM ums_risk_event WHERE event_type='seckill' AND product_id = " + PRODUCT_ID);
     }
 
@@ -238,12 +241,12 @@ class SeckillConcurrencyIT {
         assertThat(ghost.getMessage()).isEqualTo("会员不存在");
     }
 
-    // ===== A6.1 半 B：本地风控规则引擎（批76）。三条覆盖 拦 / 只观察 / 不命中 三态 =====
+    // ===== 本地风控规则引擎：四条用例覆盖 拦截 / 只观察 / 不命中 / 拦截时序 =====
     //
-    // 🔴 判据⑦ 的原话是「命中 ⇒ grab 被拦且**通行证未被消费**」。要证"未被消费"就得证"拦在 CAS 之前"，
-    //    而 CAS 在地址查询之后、地址查询要 sa-token 会话（直调 Service 的测试线程没有）⇒
-    //    **回的是哪一句文案**就是那件事的可执行形式：回风控那句 = 拦在地址之前 = 必然在 CAS 之前。
-    //    ⛔ 光断"通行证还在"是恒真的（地址那步过不去时它本来就不会被吃），所以这里断的是文案 + 旁账。
+    // 要验证「命中即拦截且通行证未被消费」，关键是证明拦截发生在 Redis 配额 CAS 之前；
+    // 而 CAS 在地址查询之后、地址查询需要 sa-token 会话（直调 Service 的测试线程没有），
+    // 所以「返回哪一句文案」就是这件事的可观察形式：返回风控文案 = 拦在地址之前 = 必然在 CAS 之前。
+    // 只断「通行证还在」是无条件成立的（地址那步过不去时它本来就不会被消费），所以断的是文案 + 风控旁账表。
 
     @Test
     @DisplayName("风控①：禁用会员被拦 —— 回的是风控那句（即拦在地址查询之前），且旁账记一行 block")
@@ -269,11 +272,11 @@ class SeckillConcurrencyIT {
     void riskGateObservesButDoesNotBlock() throws Exception {
         int before = riskRows().size();
 
-        // 长度门过得去（非空、≤64），只是字符集不在 [A-Za-z0-9_-] 里 ⇒ 命中 observe 档
+        // 长度校验过得去（非空、≤64），只是字符集不在 [A-Za-z0-9_-] 里，命中 observe（只观察）档
         //
-        // ⚠️ 这里**不是**在断言异常：直调 Service 的测试线程没有 sa-token 会话，只要**越过了风控点**
-        //    就必然栽在地址那一步（`SaTokenContext` 未初始化，见本类类注释）。所以这条异常恰恰是
-        //    「没被拦」的证据 —— 被拦的话会**正常返回**一个带"风控"字样的结果。
+        // 这里不是在断言业务异常：直调 Service 的测试线程没有 sa-token 会话，只要越过了风控点
+        // 就必然停在地址那一步（SaTokenContext 未初始化，见类注释）。抛出该异常恰恰是「没被拦」的证据——
+        // 被拦的话会正常返回一个带风控字样的结果。
         assertThatThrownBy(() -> tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1,
                 ADDRESS_ID, 0, "odd key!", null))
                 .as("observe 档不许改判 ⇒ 照常往下走")
@@ -296,13 +299,13 @@ class SeckillConcurrencyIT {
     @Test
     @DisplayName("风控④（顺序契约）：风控点必须在 Redis 配额 CAS **之前** —— 不然拦下来时通行证已被 GETDEL 吃掉")
     void riskGateSitsBeforeTheQuotaCas() throws Exception {
-        // 上面三条证的是"被拦"，"拦在 CAS 之前"要靠**源码顺序**钉 —— 因为 CAS 在地址查询之后，
+        // 上面三条验证的是「被拦」；「拦在 CAS 之前」只能靠源码顺序确认——因为 CAS 在地址查询之后，
         // 而地址那步在直调 Service 的测试线程里到不了（拿不到会话）。所以这里读源码比行号。
         List<String> lines = Files.readAllLines(Paths.get(
                 "src/main/java/com/dev/mall/portal/seckill/SeckillTradeService.java"), StandardCharsets.UTF_8);
-        // 🔴 锚点必须是**整道闸门的最后一处**，不能只看 `evaluate(` 那一行：
-        //    第一版就只钉了求值点，变异「把留痕与拦截挪到 CAS 之后」照样全绿（求值还在前面）
-        //    ⇒ 那是**恒真断言**。改成取 {求值 / 留痕 / 拦截} 三处行号的**最大值**。
+        // 锚点必须是整道闸门的最后一处，不能只看 `evaluate(` 那一行：
+        // 若只取求值点，把留痕与拦截挪到 CAS 之后这条断言仍会通过（求值点还在前面），等于没约束；
+        // 因此取求值 / 留痕 / 拦截三处行号的最大值。
         int lastGateLine = -1;
         int cas = -1;
         for (int i = 0; i < lines.size(); i++) {
@@ -340,7 +343,7 @@ class SeckillConcurrencyIT {
         return out;
     }
 
-    // ===== P-18b：秒杀建单也要吃来源位入参（口径与普通下单同一份，D67）=====
+    // ===== 秒杀建单同样接受订单来源位（sourceType）入参，语义与普通下单保持一致 =====
 
     @Test
     @DisplayName("P-18b①：带 sourceType=0 抢中 ⇒ oms_order.source_type=0（PC 单不再被标成 app）")
@@ -371,8 +374,8 @@ class SeckillConcurrencyIT {
 
         assertThat(body).contains("订单来源只能是 0（PC）或 1（app）");
         assertThat(latestOrderSourceType(MEMBER_A)).as("脏值不许落库").isNull();
-        // 🔴 「守卫排在任何写之前」的承载体：CAS 成功会 `GETDEL` 掉通行证（`seckill-quota-cas.lua:62`）
-        //    ⇒ 通行证**还在** = 那一发根本没走到 CAS（也就没消耗配额）。把守卫挪到 `buildOrder` 这条断言必红。
+        // 「守卫排在任何写之前」的可观察载体：CAS 成功会 `GETDEL` 掉通行证（`seckill-quota-cas.lua:62`），
+        // 通行证还在 = 这次请求根本没走到 CAS（也就没消耗配额）。把守卫挪到 `buildOrder` 之后，这条断言必然失败。
         assertThat(redisTemplate.hasKey(seckillKeys.pass(SESSION_ID, PRODUCT_ID, MEMBER_A)))
                 .as("脏值不该消耗通行证（守卫必须在 CAS 之前）").isTrue();
     }
@@ -394,11 +397,11 @@ class SeckillConcurrencyIT {
         assertThat(blocked.getOrderId()).isEqualTo(990500L);
         assertThat(blocked.getOrderSn()).isEqualTo("IT-SN-0000");
 
-        // 超时取消（cancelled=1）：甲档后不再算占位，服务侧必须放行。
-        // 🔴 这一半只断到「不再是 LIMITED/-3」：往下是取收货地址那一步，而直调 Service 的测试线程没有
-        // sa-token 请求上下文（本类类注释写明了这个边界）⇒ 真建单到不了本类。**「真能重买」由两处合钉**：
-        // SeckillGuardIT.timeoutCancelFreesRebuySlotWhileStillActiveRowKeepsBlocking（库侧真因：活性行没了就插得进）
-        // + 本类 E 段（bought 里的限购件数确实退了）。而翻面前，这一半拿到的就是此刻那条 LIMITED。
+        // 超时取消（cancelled=1）的记录不再算占位，服务侧必须放行。
+        // 这一半只断到「不再是 LIMITED/-3」：再往下是取收货地址那一步，而直调 Service 的测试线程没有
+        // sa-token 请求上下文（见类注释），真建单到不了本类。「真能重买」由两处共同保证：
+        // SeckillGuardIT.timeoutCancelFreesRebuySlotWhileStillActiveRowKeepsBlocking（库侧验证：活性行没了就插得进）
+        // 加本类超时回补用例（bought 里的限购件数确实退了）。
         exec("UPDATE oms_seckill_purchase SET cancelled = 1 WHERE session_id = " + SESSION_ID);
         try {
             SeckillGrabResult released = tradeService.grab(MEMBER_A, SECKILL_GOODS_ID, 1, 990_401L, 0,
@@ -414,11 +417,10 @@ class SeckillConcurrencyIT {
     @Test
     @DisplayName("窗口门禁：开场前的单被 NOT_STARTED(-4)、结束后的被 ENDED(-4)，都走 statusAt 同一处判定")
     void windowGate() throws Exception {
-        // 🔴 T-50：那两列是 **TIME、没有日期**（`document/sql/mall.sql:2002-2003`「每日开始/结束时间」），
-        //    旧夹具拿固定钟点 23:50:00~23:59:59 当「未来场次」⇒ 真钟一旦落进那 10 分钟，场次判成
-        //    IN_PROGRESS，红的是 `SaTokenContext` 未初始化，与真实缺陷无关（AGENTS §5 因此加了「23:5x 不跑合跑」）。
-        //    现改成相对当前时刻取窗；前置条件判**回绕**（加减完还得更晚/更早），不发一个绕到错日期的窗口，
-        //    也不拍一个"距午夜留 60 秒"的保守量 —— 那种量不可观察，变异会存活（批53 现证过一次）。
+        // 场次表的时间列是 TIME 类型、没有日期（每日开始/结束时间）。夹具不能拿固定钟点 23:50:00~23:59:59 当「未来场次」：
+        // 真实时钟一旦落进那 10 分钟，场次会被判成 IN_PROGRESS，用例失败在 SaTokenContext 未初始化上，与被测行为无关。
+        // 因此窗口改为相对当前时刻计算，并对计算结果做回绕校验（加减完必须仍然更晚/更早），不发出绕到另一天的窗口；
+        // 也不留「距午夜固定 60 秒」这类保守余量——余量是否够用无法观察，窗口一旦越界前置断言拦不住。
         LocalTime now = LocalTime.now().withNano(0);
         LocalTime futureStart = now.plusSeconds(60);
         assertThat(futureStart)
@@ -445,10 +447,9 @@ class SeckillConcurrencyIT {
     }
 
     /**
-     * 跨零点场次（22:00~02:00）两边都要在进行中：当晚 23:30 是 B3 修的那半，**次日 01:30 是 T-45 修的那半**。
-     * 🔴 本条断言在 03:3x 由「钉住缺陷现状（{@code NOT_STARTED}）」**翻成验收** —— 修法在
-     * {@code SeckillWindow.startAt}：跨零点场次若 {@code now} 的时分落在 {@code [00:00, end]} 内，开场时刻回退一天。
-     * 同一个判定的纯函数版已进 JVM 单测（{@code SeckillContractTest.crossMidnightTailStaysInProgress}），不依赖容器。
+     * 跨零点场次（22:00~02:00）在两个时刻都必须判为进行中：当晚 23:30 与次日 01:30。
+     * 修复位于 {@code SeckillWindow.startAt}：跨零点场次若当前时间的时分落在 {@code [00:00, end]} 内，开场时刻按前一天计算。
+     * 同一个判定的纯函数版本另在 {@code SeckillContractTest.crossMidnightTailStaysInProgress} 有单测，不依赖容器。
      */
     @Test
     @DisplayName("跨零点场次：当晚 23:30 与次日 01:30 都在进行中（B3 + T-45 两边的回归闸门）")
@@ -494,10 +495,11 @@ class SeckillConcurrencyIT {
     }
 
     /**
-     * 缺陷 {@code T-17} 的后半（改后读数「有 1 件占用的商品重建余量 100 → 99」）：键缺失时 {@code ensureStock} 写的是
-     * 「场次量 − 未取消已占用」，不是裸总量。现网此前只有「无占用 ⇒ 余量 = 场次量」这一格（{@code preheatReentrant}），
-     * 所以把 {@code correctRemaining} 改回裸 {@code flashPromotionCount} 当时不会有人红 —— 那正是跨零点键过期后还原成超卖额度的通路。
-     * 两个方向在同一条里：{@code cancelled=0} 算占用、{@code cancelled=1} 不算（与 {@code countOccupied} 同一口径）。
+     * 键缺失时的余量重建规则：{@code ensureStock} 写入的是「场次量 − 未取消的已占用件数」，不是裸的场次总量。
+     * 若只覆盖「无占用 ⇒ 余量 = 场次量」这一种情况（见 {@code preheatReentrant}），把重建值改回裸
+     * {@code flashPromotionCount} 不会被发现——那正是 Redis 键过期后额度被还原成超卖量的通路。
+     * 本条同时覆盖两个方向：{@code cancelled=0} 的记录算占用、{@code cancelled=1} 的不算，
+     * 与 {@code countOccupied} 的统计规则一致。
      */
     @Test
     @DisplayName("键缺失的重建口径：场次量减去未取消的已占用；已取消单不算占用（T-17 的后半）")
@@ -528,9 +530,9 @@ class SeckillConcurrencyIT {
     }
 
     /**
-     * 缺陷 {@code T-23} 的后半：脏值曾让 {@code readStock} 的 {@code Integer.parseInt} 直接抛 ⇒ 会场页整页 HTTP 500
-     * （不是业务失败，是 500）。改后「返回 null 交给 ensureStock 按 DB 差值校准」。这一格现网完全没测过 ——
-     * M0 的脏值是 {@code 9999}（可解析、只超上界），走的是钳位分支不是「不可解析」分支，替不了它。
+     * 余量键被写入不可解析的脏值：此前 {@code readStock} 的 {@code Integer.parseInt} 会直接抛异常，
+     * 会场页整页 HTTP 500（不是业务失败，是服务端错误）。修复后读侧返回 null，由 ensureStock 按 DB 差值校准。
+     * 其他用例用的脏值是 {@code 9999}（可解析、只是超上界），走的是钳位分支，覆盖不了「不可解析」分支，所以单独立一条。
      */
     @Test
     @DisplayName("余量键被写成不可解析的脏值：读侧不抛、写侧按 DB 差值重建并带回 TTL（T-23 后半）")
@@ -557,9 +559,9 @@ class SeckillConcurrencyIT {
     }
 
     /**
-     * 缺陷 {@code T-23} 的 Lua 那一半（脚本注释：「脏值不参与任何算术，两个方向都把键留给 ensureStock/reconcile 重建，
-     * 绝不裸加裸减」）。不钉这一条，将来把 {@code tonumber} 判空「优化」掉就会在脏值上 {@code attempt to compare nil}
-     * 报错，或在脏值上裸 {@code DECR} 出一个更大的脏值。
+     * 配额 CAS Lua 脚本的脏值契约（脚本内注释：「脏值不参与任何算术，两个方向都把键留给 ensureStock/reconcile 重建，
+     * 绝不裸加裸减」）。没有这条约束，将来把 {@code tonumber} 判空「优化」掉，就会在脏值上抛
+     * {@code attempt to compare nil}，或在脏值上裸 {@code DECR} 出一个更大的脏值。
      */
     @Test
     @DisplayName("额度 CAS 遇脏值：扣减方向报「不足」且原值一字不动；合法值同句照旧扣减（T-23 Lua 判空）")
@@ -585,9 +587,9 @@ class SeckillConcurrencyIT {
     }
 
     /**
-     * 批347：bought Hash 的 TTL（E 段收尾那条「Lua 从不 EXPIRE KEYS[3]」）。改前每条抢购记录都留一个永久键，
-     * 而 stock 键是「场次结束 + 1800s」的有限寿命 ⇒ 限购 Hash 必须与它同生同死。
-     * 🔴 这格在改前的脚本上必红（{@code getExpire = -1} 是「键在、永不过期」）—— 读的是真 Redis 的 TTL，不是形状。
+     * 限购 Hash（bought）在扣减路径必须带上 TTL：修复前 Lua 从不 EXPIRE KEYS[3]，每条抢购记录都留一个永久键；
+     * 而 stock 键的寿命是「场次结束 + 1800s」，限购 Hash 必须与它同生同死。
+     * 本条读的是真实 Redis 的 TTL 而不是键的形状：在修复前的脚本上 {@code getExpire} 返回 -1（键在、永不过期），断言必失败。
      */
     @Test
     @DisplayName("扣减路径：bought Hash 带 TTL，且与本次调用的 ttlSeconds 同一档（防永久键）")
@@ -619,8 +621,8 @@ class SeckillConcurrencyIT {
     }
 
     /**
-     * 批347 的第二刀口：退还路径也续期。预置一个**无 TTL 的 bought 旧键**（模拟改前遗留 / 外部裸写），
-     * 补偿完成后值退掉了、TTL 也补上了 —— 只钉扣减那一处的话，这条必红（两处 EXPIRE 各有各的牙）。
+     * 退还路径同样要补 TTL。预置一个无 TTL 的 bought 旧键（模拟修复前的遗留数据或外部裸写），
+     * 补偿完成后限购件数退掉了、TTL 也补上了。只给扣减路径补 TTL 时这条会失败——两处 EXPIRE 要分别存在。
      */
     @Test
     @DisplayName("退还路径同样续期：无 TTL 的 bought 旧键在补偿写入后被补上过期")
@@ -646,19 +648,18 @@ class SeckillConcurrencyIT {
                 .isNotNull().isGreaterThan(0L);
     }
 
-    // ────────── Q5-g：服务级真并发 A / B / E —— 走 MockMvc 分发（Q5-e 的「直调 Service + RequestContextHolder」已被证伪）──────────
+    // ────────── 服务级真并发用例：请求经 MockMvc 完整分发，而不是直调 Service（后者拿不到 sa-token 会话，已实测不可行）──────────
 
     /**
-     * 🔴 为什么绕这一圈：{@code grab()} 里的 {@code memberReceiveAddressService.getItem(addressId)} 第一行是
-     * {@code getCurrentMember() -> StpMemberUtil.getSession()}，而本项目 sa-token 的上下文实现是
-     * {@code SaTokenContextForThreadLocal}，**只由 web 过滤器在建请求时初始化** —— Q5-e 试过
-     * 「RequestContextHolder + MockHttpServletRequest + 直调 Service」，实测抛
-     * {@code SaTokenContextException: SaTokenContext 上下文尚未初始化}
-     * （取证 error/2026-09-22-Q5e轮-sa-token上下文不是RequestContextHolder.md）。
+     * 登录并返回 token。之所以走真实 HTTP：{@code grab()} 里的 {@code memberReceiveAddressService.getItem(addressId)}
+     * 第一行是 {@code getCurrentMember() -> StpMemberUtil.getSession()}，而本项目 sa-token 的上下文实现是
+     * {@code SaTokenContextForThreadLocal}，只由 web 过滤器在建请求时初始化；已实测过
+     * 「RequestContextHolder + MockHttpServletRequest + 直调 Service」的替代方案，仍抛
+     * {@code SaTokenContextException: SaTokenContext 上下文尚未初始化}。
      * 所以这里让请求真走一遍 {@code DispatcherServlet}：{@code /sso/login} 拿 token -> 带
      * {@code Authorization: Bearer <token>} 打 {@code /seckill/pass}、{@code /seckill/grab}；
      * 被测的仍然是服务层编排（Lua 扣量、唯一键、建单、超时回补），没有任何一环被 mock 掉。
-     * 口令用 hutool {@code BCrypt} 现算 —— 种子 hash 的明文不在仓库里，不猜。
+     * 登录口令用 hutool {@code BCrypt} 现场计算——种子数据里口令 hash 的明文不在仓库中，不猜。
      */
     private String loginToken(String username) throws Exception {
         String body = mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
@@ -710,7 +711,7 @@ class SeckillConcurrencyIT {
     }
 
     /**
-     * P-18b：同上，但把 `sourceField` 原样拼进 body ⇒ 一个方法覆盖「带值 / 不传 / 传脏值」三种。
+     * 同上，但把 `sourceField` 原样拼进 body，一个方法覆盖「带值 / 不传 / 传非法值」三种形态。
      * 例：`""`（不传）、`,\"sourceType\":0`、`,\"sourceType\":9`。
      */
     private String grabOnce(String token, long addressId, String idempotencyKey, String sourceField)
@@ -724,7 +725,7 @@ class SeckillConcurrencyIT {
                 .andReturn().getResponse().getContentAsString();
     }
 
-    /** P-18b：该会员**最近一条**订单的来源位（裸 JDBC 读，与被测映射互不背书）；无订单回 null。 */
+    /** 该会员最近一条订单的来源位 source_type（裸 JDBC 直读，不依赖被测代码的写入路径）；无订单返回 null。 */
     private Integer latestOrderSourceType(long memberId) throws Exception {
         try (Connection c = DriverManager.getConnection(MallMysqlContainer.jdbcUrl(),
                 MallMysqlContainer.username(), MallMysqlContainer.password());
@@ -783,13 +784,12 @@ class SeckillConcurrencyIT {
         assertThat(countRows("SELECT COUNT(*) FROM oms_seckill_purchase WHERE session_id = " + SESSION_ID))
                 .isEqualTo(FLASH_COUNT);
         assertThat(sessionService.readStock(stockKey)).isZero();
-        // 🔴 实测到的失败方形态不是 SOLD_OUT 而是 FAILED/-1：两者共用 Lua 的同一个返回码 -1，
-        // 差别只在 `fromLua()` 拿到的 stockBefore 是否已归零（`SeckillTradeService.fromLua`）。
-        // ⇒ 按「码」断而不按「状态名」断，否则等于把一条实现细节当契约钉死。
+        // 失败方拿到的是 FAILED/-1 而不是 SOLD_OUT/-1：两者共用 Lua 的同一个返回码 -1，
+        // 差别只在 `fromLua()` 进 Lua 前读到的余量是否已归零（`SeckillTradeService.fromLua`）。
+        // 因此按返回码断言而不按状态名断言，不把实现细节当成对外的契约。
         assertThat(outcome.values().stream().filter(v -> "SUCCESS/1".equals(v)).count()).isEqualTo(FLASH_COUNT);
-        // 🔴 实测：失败方拿到的是 FAILED/-1 而不是 SOLD_OUT/-1 —— fromLua 只在「进 Lua 前读到的余量已归零」时
-        // 才给 SOLD_OUT，这里 stockBefore 仍是 3 ⇒ 同一个 Lua 码 -1 映射成 FAILED/-1。
-        // 所以按「码」断（-1 = 库存不足），状态名留给实现，别把映射当契约。
+        // fromLua 只在「进 Lua 前读到的余量已归零」时才返回 SOLD_OUT；本用例并发时 stockBefore 仍是 3，
+        // 所以同一个 Lua 返回码 -1 在这里映射成 FAILED/-1。按码断言（-1 = 库存不足），状态名留给实现，别把映射当契约。
         assertThat(outcome.values()).allMatch(v -> "SUCCESS/1".equals(v) || v.endsWith("/-1"));
         assertThat(outcome.values().stream().filter(v -> v.endsWith("/-1")).count())
                 .isEqualTo(6 - FLASH_COUNT);
@@ -821,9 +821,9 @@ class SeckillConcurrencyIT {
         assertThat(success).as("两单结果 %s", outcome).isEqualTo(1L);
         assertThat(countRows("SELECT COUNT(*) FROM oms_seckill_purchase WHERE session_id = " + SESSION_ID))
                 .as("两张唯一键必须只留一行").isEqualTo(1L);
-        // 🔴 实测：第二次拿到的是 NO_PASS/-2 而不是 LIMITED/-3 —— Lua 里通行证是 GETDEL 一次性消费的，
+        // 第二次拿到的是 NO_PASS/-2 而不是 LIMITED/-3：Lua 里通行证是 GETDEL 一次性消费的，
         // 第一单已经把它吃掉，所以「同会员重复参与」在并发路径上先被通行证挡下；
-        // LIMITED/-3 那条分支要等通行证过期/重领后才会走到（已由本类第 5、6 条在直调路径上钉住）。
+        // LIMITED/-3 那条分支要等通行证过期/重领后才会走到（已由本类限购回显用例在直调路径上覆盖）。
         assertThat(outcome.values()).allMatch(v -> "SUCCESS/1".equals(v)
                 || "NO_PASS/-2".equals(v) || "LIMITED/-3".equals(v));
         assertThat(outcome.values().stream().filter(v -> !"SUCCESS/1".equals(v)).count()).isEqualTo(1L);
@@ -857,7 +857,7 @@ class SeckillConcurrencyIT {
         String stockKey = seckillKeys.stock(SESSION_ID, PRODUCT_ID);
         int afterGrab = sessionService.readStock(stockKey);
         assertThat(afterGrab).isEqualTo(FLASH_COUNT - 1);
-        // T-19 甲档的前置读数：抢到时 bought 里该会员计 1（下面两条断它被退还）——
+        // 前置读数：抢到时 bought 里该会员计 1（下面两条断它被退还）——
         // 缺这个前置，「退还成功」与「压根没扣过」在读出来是一样的
         String boughtKey = seckillKeys.bought(SESSION_ID, PRODUCT_ID);
         assertThat(redisTemplate.opsForHash().get(boughtKey, String.valueOf(MEMBER_A)))
@@ -870,15 +870,15 @@ class SeckillConcurrencyIT {
         msg.setSessionId(SESSION_ID);
         msg.setProductId(PRODUCT_ID);
         msg.setQuantity(1);
-        // 🔴 markCancelled(idempotencyKey) 才是「只回补一次」的闸门：键必须与建单时同一个，漏传时第一次就返回 false
+        // markCancelled(idempotencyKey) 才是「只回补一次」的闸门：键必须与建单时同一个，漏传时第一次就返回 false
         msg.setIdempotencyKey(grabKey);
 
         assertThat(tradeService.handleTimeoutCancel(msg)).isTrue();
         assertThat(sessionService.readStock(stockKey)).isEqualTo(afterGrab + 1);
         assertThat(countRows("SELECT COUNT(*) FROM oms_seckill_purchase WHERE order_id = " + orderId
                 + " AND cancelled = 1")).isEqualTo(1L);
-        // 🔴 T-19 甲档（判据③）：限购件数必须与余量在同一把 Lua 里退掉 —— 只退余量不退资格，
-        // 就是「抢到过、超时取消过，就永久买不了」那个洞；顺序反了（先退资格再退余量）也不行，那会留下中间态。
+        // 限购件数必须与余量在同一把 Lua 里退掉——只退余量不退资格，
+        // 就会复现「抢到过、超时取消过，就永久买不了」的缺陷；顺序反了（先退资格再退余量）也不行，那会留下中间态。
         assertThat(redisTemplate.opsForHash().get(boughtKey, String.valueOf(MEMBER_A)))
                 .as("超时取消必须退还限购件数（0=计数归零，null=被 HDEL，两种都算退掉）").isIn(null, "0");
         assertThat(tradeService.handleTimeoutCancel(msg)).as("消费重投/兜底扫描会再来一次").isFalse();
@@ -888,31 +888,30 @@ class SeckillConcurrencyIT {
     }
 
     /**
-     * Q5 步骤 3 点名的最后一格 **G：取消回补之后，{@code reconcile} 不得把回补的那件又扣回去**
-     * （{@code SeckillSessionService.reconcile(Long):197}，口径 = 场次总量 − 未取消已占用，见同文件 {@code :155}/{@code :193-196} 注释）。
+     * 取消回补之后，{@code reconcile} 不得把回补的那件又扣回去
+     * （校对规则 = 场次总量 − 未取消已占用，见 {@code SeckillSessionService.reconcile} 与 {@code countOccupied} 的注释）。
      *
-     * 🔴 两个不做就会白测的点：
-     * ① {@code reconcile} 第一行取 {@code currentPromotion()}（`status=1` 且今天落在 {@code start_date~end_date} 的**第一条**），
-     *    而种子活动全是 2017~2022 ⇒ **不插一条当天的活动，它直接 {@code return 0}**，断「没改动」就成了假绿；
-     * ② 所以②档先做**阳性对照**：把余量凭空写成 9（B3 查出的「活动额度无人看守」形状），
-     *    {@code reconcile} 必须报 {@code adjusted=1} 并把它按 DB 收回真实可售量 —— 有这个正向，
-     *    ①③ 两档的 {@code adjusted=0} 才说明「账本真对」而不是「函数根本没跑」。
+     * <p>两个前置不满足就会白测：
+     * ① {@code reconcile} 第一行取 {@code currentPromotion()}（status=1 且今天落在 start_date~end_date 内的第一条活动），
+     *    而种子活动全是 2017~2022 年的 ⇒ 不插一条当天的活动，它直接 {@code return 0}，断「没改动」就成了假通过；
+     * ② 因此先做正向对照：把余量凭空写成 9（「活动额度无人看守」的脏值形状），
+     *    {@code reconcile} 必须报 {@code adjusted=1} 并把它按 DB 收回真实可售量——有这个正向结果在，
+     *    其余步骤的 {@code adjusted=0} 才说明「账本真对」，而不是「函数根本没跑」。
      *
-     * 🔴 批347 迁移：批336（a1f595a6）给 {@code reconcile} 叠了「开窗期间只报不写」的闸（回写会把在途扣减
-     *    又添回去）⇒ 旧阳性对照「窗内写 9 立刻被收回」从那以后恒红，而合跑被冻 ⇒ 这张网直到本批才补上。
-     *    现拆两段：开窗段断 {@code adjusted=0} 且值一字不动（只报不写的回归钉），
-     *    再把场次改成已收窗口断 {@code adjusted=1} 真收回 —— 两段合起来才是完整阳性对照。
+     * <p>reconcile 在场次开窗期间只报不写（回写会把在途扣减的量又添回去，正是超卖通路），
+     * 所以对照拆成两段：开窗段断 {@code adjusted=0} 且值一字不动；再把场次改成已收窗口，断 {@code adjusted=1} 真收回。
+     * 两段合起来才是完整对照。
      */
     @Test
     @DisplayName("G 取消回补后跑 reconcile：开窗只报不写、收窗才收回（阳性对照两段）；🔴 回补后不得回退成场次量-1")
     void reconcileAfterTimeoutCancelDoesNotRollBackTheReplenish() throws Exception {
-        // 🔴 日期必须由 **JVM** 算：容器时区是 UTC，写 SQL 的 `CURRENT_DATE` 在北京时间凌晨会得到「昨天」
-        // （本轮实测 05:46 插的行 start/end 都成 09-21，而 currentPromotion() 用的是 JVM 的 LocalDate.now()=09-22
-        // ⇒ end_date >= today 不成立 ⇒ 活动取不到、reconcile 整段空转）。end 多给一天，避开跑到跨日边界时的假红。
+        // 日期必须由 JVM 算：MySQL 容器时区是 UTC，SQL 里写 `CURRENT_DATE` 在北京时间凌晨会得到「昨天」，
+        // 而 currentPromotion() 用的是 JVM 的 LocalDate.now()，两边对不上时活动取不到、reconcile 整段空转。
+        // end 多给一天，避开跑到跨日边界时的误报。
         java.time.LocalDate today = java.time.LocalDate.now();
-        // 🔴 2026-10-21 合跑暴露：种子活动 14（2026-09-01~2026-12-31，status=1）今天就是"当前活动"，
-        //    而 currentPromotion() 是不带 ORDER BY 的 get(0) ⇒ 它抢在 id 更大的夹具活动前面。
-        //    本格先停掉种子活动（@AfterEach 恢复 status=1），让 currentPromotion() 落到本夹具那一枚。
+        // 种子活动 14（2026-09-01~2026-12-31，status=1）在当前日期同样满足「当天活动」的条件，
+        // 而 currentPromotion() 是不带 ORDER BY 的 get(0) ⇒ 它会抢在 id 更大的夹具活动前面。
+        // 本用例先停掉种子活动（@AfterEach 恢复 status=1），让 currentPromotion() 落到本夹具这一枚。
         exec("UPDATE sms_flash_promotion SET status = 0 WHERE id = 14");
         exec("INSERT INTO sms_flash_promotion (id, title, start_date, end_date, status, create_time)"
                 + " VALUES (" + PROMOTION_ID + ", 'IT-promotion', '" + today + "', '" + today.plusDays(1) + "', 1, NOW())");
@@ -931,8 +930,8 @@ class SeckillConcurrencyIT {
         assertThat(sessionService.reconcile(SESSION_ID)).as("Redis 与 DB 一致时不该改动任何键").isZero();
         assertThat(sessionService.readStock(stockKey)).as("也不得顺手回涨").isEqualTo(FLASH_COUNT - 1);
 
-        // 🔴 批347 迁移（批336 口径）：reconcile 开窗期间**只报不写** —— 旧阳性对照「窗内写 9 立刻被收回」
-        // 在批336 后恒红（现在这里是 WARN 读数：redis:9 -> target:2 回写:false）。现拆两段：
+        // reconcile 在开窗期间只报不写——旧对照「窗内写 9 立刻被收回」在引入该闸后不再成立
+        // （此刻只会产生 WARN 日志：redis:9 -> target:2 回写:false）。所以对照拆两段：
         // 窗内断「只报不写」，收窗后才断「真收回」。
         redisTemplate.opsForValue().set(stockKey, "9");
         assertThat(sessionService.reconcile(SESSION_ID))
@@ -971,11 +970,10 @@ class SeckillConcurrencyIT {
     }
 
     /**
-     * M0 · 额度的看守进网（运行时判据①的固化）。
-     * 09-21 记录「把 {@code seckill:stock:<sid>:<pid>} 写成 9999 就能超场次量建单」，
-     * 09-22 23:5x 在真服务上复现仍然成立（场次量 3 ⇒ 建出 5 单，订单 100~104，{@code lock_stock} 被真实锁掉 5）。
-     * 🔴 钳位是在 Lua 的原子区里做的，所以这里钉两点：读侧一进门就把脏值压回场次量；压回时要把 TTL 带回来
-     * （外部裸 {@code SET} 会把 TTL 清成 -1，而 {@code DECRBY}/{@code INCR} 都不管这件事）。
+     * 余量键的钳位守卫：外部把 {@code seckill:stock:<sid>:<pid>} 写成 9999 时，曾能直接超出场次量建单
+     * （实测复现：场次量 3 建出 5 单，订单 100~104，{@code lock_stock} 被真实锁掉 5）。钳位在 Lua 的原子区里完成，
+     * 这里验证两点：读侧一进门就把脏值压回场次量；压回时要把 TTL 带回来——外部裸 {@code SET} 会把 TTL 清成 -1，
+     * 而 {@code DECRBY}/{@code INCR} 都不管这件事。
      */
     @Test
     @DisplayName("M0 额度钳位：外部把余量写成 9999 时，ensureStock 压回场次量并带回 TTL，脏值不参与扣减")
@@ -991,16 +989,16 @@ class SeckillConcurrencyIT {
         Long ttl = redisTemplate.getExpire(stockKey, TimeUnit.SECONDS);
         assertThat(ttl).as("钳位写入必须带回 TTL，不能留一个永不过期的额度键").isNotNull().isGreaterThan(0L);
 
-        // 阳性对照：写成合法数值（但没带 TTL）时**不回涨**，只把 TTL 补回来
+        // 对照校验：写成合法数值（但没带 TTL）时不回涨，只把 TTL 补回来
         redisTemplate.opsForValue().set(stockKey, String.valueOf(FLASH_COUNT - 1));
         assertThat(sessionService.ensureStock(goods, window)).as("钳位只往下压，不得把余量回涨成场次量").isEqualTo(FLASH_COUNT - 1);
         assertThat(redisTemplate.getExpire(stockKey, TimeUnit.SECONDS)).as("缺 TTL 的额度键要补回有效期").isNotNull().isGreaterThan(0L);
     }
 
     /**
-     * M0 · 回补方向共用同一把 CAS（运行时判据③的固化）。
-     * 改前 {@code handleTimeoutCancel} 是 {@code redisTemplate.opsForValue().increment(...)}：
-     * 键被写成 9999 时回补得到 10000，键已过期时还会造出没有 TTL 的永久键。
+     * 超时回补与扣减共用同一把带钳位的 CAS：此前 {@code handleTimeoutCancel} 直接
+     * {@code redisTemplate.opsForValue().increment(...)}，键被写成 9999 时回补得到 10000，
+     * 键已过期时还会造出没有 TTL 的永久键。
      */
     @Test
     @DisplayName("M0 回补钳位：真取消的回补与脏值同走一把 CAS ⇒ 余量停在场次量，重投不二次回补")

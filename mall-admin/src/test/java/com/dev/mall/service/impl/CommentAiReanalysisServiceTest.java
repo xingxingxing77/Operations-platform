@@ -12,16 +12,17 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批76a · 重分析代理的**异步**口径（判据②：代理口响应 ≪ 一次模型往返）。
+ * 验证评论重分析代理是异步的：{@code submit} 立即返回，portal 调用在后台线程完成。
  *
- * <p>为什么这条必须有牙：portal 侧那次重分析要等一个完整的模型往返（28~50 s）。若把它写成同步，
- * 接口照样"能跑通"、列表那六列照样会翻 —— 只有**时间**能把它与异步区分开。所以这里让假客户端
- * 一直挂到测试松手，并同时量两件事：
+ * <p>portal 侧的一次重分析要等一个完整的模型往返（约 28~50 秒）。若被写成同步，接口照样"能跑通"、
+ * 列表数据也照样更新——只有时间与线程能把它和异步实现区分开。因此这里让假客户端一直阻塞到测试
+ * 放行，并同时断言两件事：
  * <ol>
- *   <li>{@code submit} 的耗时应远小于客户端挂起的时间（同步实现会在这里等满）；</li>
- *   <li>客户端被调用的**线程名**是后台线程（不是调用方那条）。</li>
+ *   <li>{@code submit} 的耗时应远小于客户端阻塞的时间（同步实现会在这里等满）；</li>
+ *   <li>客户端被调用的线程名是后台线程（不是调用方线程）。</li>
  * </ol>
- * 两条都断，是因为单看时间可能被"恰好很快"蒙对，单看线程名可能被"扔进池子但仍在同线程等"蒙对。
+ * 两个断言都保留，是因为单看时间可能被"恰好很快"蒙过，单看线程名可能被"提交进线程池却仍在
+ * 同一线程等待"蒙过。
  */
 class CommentAiReanalysisServiceTest {
 
@@ -30,9 +31,9 @@ class CommentAiReanalysisServiceTest {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         AtomicReference<String> threadName = new AtomicReference<>();
-        // ⚠️ 批259 起本接口有两个方法（reanalyze + replySuggestion）⇒ 原先那个 lambda 写法不成立了
-        //    （它依赖"单抽象方法"）。replySuggestion 在本测试里**不该被调用**，所以直接抛：
-        //    被调用就是链走错门，会让本测试红，而不是静默通过。
+        // 该接口有两个方法（reanalyze + replySuggestion），无法再用 lambda 实现。
+        // replySuggestion 在本测试中不应被调用，因此直接抛 AssertionError：
+        // 一旦被调用说明链路走错了门，测试应当失败而不是静默通过。
         PortalCommentAiClient blocking = new PortalCommentAiClient() {
             @Override
             public CommonResult<Map<String, Object>> reanalyze(Long commentId) {
@@ -63,7 +64,7 @@ class CommentAiReanalysisServiceTest {
             assertThat(submitMillis).as("submit 必须立即返回（同步实现会等满客户端那次挂起）").isLessThan(1000L);
             assertThat(threadName.get()).as("portal 那一发必须在后台线程上").startsWith("comment-ai-reanalyze");
         } finally {
-            // 先放行再关池：否则 finally 里的 shutdown 会与后台那一发赛跑，日志里留下一条假的"耗时"
+            // 先放行再关线程池：否则 finally 里的 shutdown 会与后台那次调用赛跑，日志里留下一条假的"耗时"
             release.countDown();
             service.shutdown();
         }

@@ -29,16 +29,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * 批30 P1 的两条硬判据（契约 {@code mall-agent-web/plan/pc/PC-01} N-6/N-7 + 母仓卡·批30 判据 ③④）：
- * <b>试算与下单逐分相等</b>、<b>同键连点两次只生成一单，换键必须两单</b>。
+ * 下单链路的两条核心契约：<b>试算（/order/calcAmount）与真实下单算出的应付金额逐分相等</b>、
+ * <b>同一个幂等键（请求头 X-Mall-Order-Idem）连点两次只生成一单并回首单 id，换一个键才生成第二单</b>。
  *
- * <p>🔴 为什么必须真下单：判据③断的是"两个端点算出来的钱一样"，判据④断的是"挡的是键不是手速"。
- * 两者在 mock 层都恒真 —— 只有真走一遍 {@code /order/generateOrder} 并回读 {@code oms_order} 才算数。
+ * <p>为什么必须真下单：这两条契约在只 mock 计算层时都恒成立 —— 只有用 {@code /order/generateOrder}
+ * 真下一单并回读 {@code oms_order}，才验得出「两个端点算的钱一样」与「挡的是键不是手速」。
  *
- * <p>🔴 夹具纪律（本仓 §2 的硬约束）：商品/ sku 用 {@code product 36 / sku 163}，
- * 一是 {@code promotion_type = 0}（避开已知缺陷 G-13：单品促销路径要求 sku 有 promotion_price，否则 NPE），
- * 二是<b>不是</b>被保护的两条一手证据行（{@code pms_sku_stock} id=98/102 的 {@code lock_stock=-24/-8}）——
- * 下单会 {@code lockSkuStock} 真改库存，碰它们就等于毁证据。
+ * <p>夹具固定用 {@code product 36 / sku 163}，约束有二：
+ * 一是该商品 {@code promotion_type = 0}，避开单品促销路径要求 sku 有 promotion_price 否则空指针的缺陷；
+ * 二是绝不碰 {@code pms_sku_stock} 中 id=98/102 那两行 lock_stock 为负、刻意保留用于对账的脏数据 ——
+ * 下单会通过 {@code lockSkuStock} 真实修改库存，碰它们就等于毁掉这批数据。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -52,7 +52,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
         "seckill.preheat-scan-ms=3600000",
         "seckill.cancel-sweep-ms=3600000",
         "seckill.reconcile-scan-ms=3600000",
-        // P-23（批79）：/order/paySuccess 属于 dev-only 运维口，默认不注册映射
+        // /order/paySuccess 属于 dev-only 运维口，默认不注册映射；这里打开才能在测试里模拟支付成功
         "mall.order.dev-endpoints.enabled=true",
 })
 @AutoConfigureMockMvc
@@ -65,7 +65,7 @@ class OrderCalcAndIdempotencyIT {
     private static final long ADDRESS_ID = 997801L;
     private static final long PRODUCT_ID = 36L;
     private static final long SKU_ID = 163L;
-    /** P-31：本类自铺的"已下架商品"落在这段 id，删除按段删，绝不碰种子商品 */
+    /** 本类自铺的"已下架商品"固定落在这段 id；清理时按段删，绝不碰种子商品 */
     private static final long OFFSHELF_PRODUCT_ID = 997960L;
     private static final long OFFSHELF_SKU_ID = 997961L;
     /** 每条用例一枚新购物车行（下单会把用过的购物车行删掉） */
@@ -79,7 +79,7 @@ class OrderCalcAndIdempotencyIT {
     private MockMvc mockMvc;
     @Autowired
     private org.springframework.data.redis.core.StringRedisTemplate redis;
-    /** 批A：会员缓存可能在别的用例里留下旧实体（缓存读优先于 DB）⇒ 本类新用例起手先删它，读到本用例的 fixture */
+    /** 会员缓存可能在别的用例里留下旧实体（缓存读优先于 DB），新用例起手先删掉，确保读到本用例铺的数据 */
     @Autowired
     private com.dev.mall.portal.service.UmsMemberCacheService memberCacheService;
     @Value("${redis.database}")
@@ -108,7 +108,7 @@ class OrderCalcAndIdempotencyIT {
                 "INSERT INTO ums_member (id, username, password, nickname, phone, status, member_level_id, growth, integration, create_time)"
                         + " VALUES (" + MEMBER_ID + ", '" + USERNAME + "', '" + BCrypt.hashpw(PASSWORD, BCrypt.gensalt())
                         + "', '" + USERNAME + "', '199000997801', 1, 1, 0, 1000, NOW())",
-                // 现证列清单（document/sql/mall.sql 的 ums_member_receive_address）：没有 create_time 这一列
+                // ums_member_receive_address 的真实表结构里没有 create_time 这一列，插入语句不能带它
                 "INSERT INTO ums_member_receive_address (id, member_id, name, phone_number, default_status, province,"
                         + " city, region, detail_address, post_code)"
                         + " VALUES (" + ADDRESS_ID + ", " + MEMBER_ID + ", 'IT 收件人', '199000997801', 1,"
@@ -131,15 +131,15 @@ class OrderCalcAndIdempotencyIT {
                 "DELETE FROM oms_cart_item WHERE member_id = " + MEMBER_ID,
                 "DELETE FROM ums_member_receive_address WHERE member_id = " + MEMBER_ID,
                 "DELETE FROM ums_member WHERE id = " + MEMBER_ID,
-                // 🔴 券的清理必须排在会员之后、且按 id 段删：种子券 27~31 与别的会员的领取记录一行都不许碰
+                // 券的清理必须排在会员之后、且按 id 段删：种子券 27~31 与别的会员的领取记录一行都不许碰
                 "DELETE FROM sms_coupon_history WHERE member_id = " + MEMBER_ID,
                 "DELETE FROM sms_coupon_product_relation WHERE coupon_id BETWEEN 997901 AND 997999",
                 "DELETE FROM sms_coupon WHERE id BETWEEN 997901 AND 997999",
-                // P-31 的合成商品同样按段删（997960~997979 这段是本类的，种子商品一行不碰）
+                // 本类自铺的合成商品同样按段删（997960~997979 这段是本类的，种子商品一行不碰）
                 "DELETE FROM pms_sku_stock WHERE id BETWEEN 997960 AND 997979",
                 "DELETE FROM pms_product WHERE id BETWEEN 997960 AND 997979",
-                // P-23（批79）：本类把种子商品 36 的赠送值抬起来跑入账判据 ⇒ 每轮复位回种子值 0/0
-                // （对没改它的用例等价：种子本来就是 0/0，已由"入账前 = 0"那条前置断言现证）
+                // 支付入账用例会把种子商品 36 的赠送成长值/积分抬成非 0，这里每轮复位回种子值 0/0
+                //（对没改它的用例等价：种子本来就是 0/0，且入账用例已有"入账前 = 0"的前置断言）
                 "UPDATE pms_product SET gift_growth = 0, gift_point = 0 WHERE id = " + PRODUCT_ID);
         cartIds.clear();
     }
@@ -152,8 +152,8 @@ class OrderCalcAndIdempotencyIT {
     private long newCartFor(long skuId) {
         long id = cartSeq++;
         cartIds.add(id);
-        // 购物车行的商品字段一律从库里 SELECT 出来，不手抄：手抄会漏列（本类第一版就是这么红的 ——
-        // oms_cart_item 没有 product_price 这一列，促销计算读的是 price + sku 那边）
+        // 购物车行的商品字段一律从库里 SELECT 出来，不手抄：手抄会漏列（本类初版就栽在这里 ——
+        // oms_cart_item 没有 product_price 这一列，促销计算读的是 price 列加上 sku 那边的价格）
         MallMysqlContainer.update("INSERT INTO oms_cart_item (id, member_id, product_id, product_sku_id, quantity,"
                 + " price, product_pic, product_name, product_sub_title, product_sku_code, member_nickname,"
                 + " create_date, delete_status, product_category_id, product_brand, product_sn, product_attr)"
@@ -165,8 +165,8 @@ class OrderCalcAndIdempotencyIT {
 
     /**
      * 铺一张「此刻可用」的券 + 一条本人的未使用领取记录。
-     * 种子券 27~31 的 end_time 全在 2023 年 ⇒ {@code now.before(endTime)} 恒假 ⇒ 一条都用不了，
-     * 这就是批30 P1 当时只能拿积分、拿不到券读数的原因。
+     * 种子券 27~31 的 end_time 全在 2023 年，{@code now.before(endTime)} 恒为假，一条都用不了，
+     * 所以涉及券的用例只能自铺。
      *
      * @param useType   0 全场通用 / 2 指定商品（走 sms_coupon_product_relation）
      * @param productId useType=2 时关联的商品 id；null = 不写关联行
@@ -176,7 +176,7 @@ class OrderCalcAndIdempotencyIT {
         MallMysqlContainer.update(
                 "INSERT INTO sms_coupon (id, type, name, platform, count, amount, per_limit, min_point,"
                         + " start_time, end_time, use_type, note, publish_count, use_count, receive_count, enable_time)"
-                        // 时间窗给 ±30 天：容器是 UTC、JVM 是 +08，只差 8 小时的窗口会被时区 skew 判成过期（假红）
+                        // 时间窗给 ±30 天：容器是 UTC、JVM 是 +08，只差 8 小时的窗口会被时区偏差误判成过期，造成无谓的测试失败
                         + " VALUES (" + id + ", 0, 'IT 券 " + useType + "', 0, 10, " + amount + ", 1, " + minPoint + ","
                         + " NOW() - INTERVAL 30 DAY, NOW() + INTERVAL 30 DAY, " + useType + ", 'it', 10, 0, 0, NOW())",
                 "INSERT INTO sms_coupon_history (coupon_id, member_id, coupon_code, member_nickname, get_type,"
@@ -250,8 +250,8 @@ class OrderCalcAndIdempotencyIT {
 
     /**
      * 下单回执里的订单 id 走 {@code orderSn} 反查。
-     * 🔴 不去 JSON 里抓 {@code "id"}：回执是 {@code {order:{...}, orderItemList:[...]}}，而 HashMap 的序列化顺序
-     * 不保证 ⇒ "第一个 id 就是订单 id" 是猜的；orderSn 是唯一且字段名不撞，反查才是稳的。
+     * 不去 JSON 里抓 {@code "id"}：回执是 {@code {order:{...}, orderItemList:[...]}}，而 HashMap 的序列化顺序
+     * 不保证，"第一个 id 就是订单 id" 只是猜测；orderSn 唯一且字段名不撞，反查才可靠。
      */
     private long orderIdOf(MvcResult r) throws Exception {
         String sn = jsonField(r, "orderSn");
@@ -263,15 +263,15 @@ class OrderCalcAndIdempotencyIT {
         return Integer.parseInt(queryScalar("SELECT COUNT(*) FROM oms_order WHERE member_id=" + MEMBER_ID));
     }
 
-    // ===== 判据③：试算与下单<b>逐分相等</b> =====
+    // ===== 金额契约：试算与下单逐分相等 =====
     @Test
     @DisplayName("N-6 判据③：calcAmount.payAmount 与下单后 oms_order.pay_amount 逐分相等（且这一单真有积分抵扣）")
     void previewAmountEqualsStoredOrderAmount() throws Exception {
         String token = token();
         long cart = newCart();
-        // 🔴 必须带一笔真实抵扣：本类第一版是"无券无积分"，那种夹具下「试算==下单」恒真 ——
-        //    把券/积分从试算里摘掉（变异 J）它照样全绿。积分规则种子：100 积分抵 1 元、单笔上限 50%、
-        //    最小使用单位 100（ums_integration_consume_setting id=1 = 100/50/100/1）⇒ 用 200 积分抵 2.00 元。
+        // 必须带一笔真实抵扣：无券无积分的夹具下「试算==下单」恒成立，把抵扣逻辑改坏这条测试照样全过。
+        // 积分规则（种子数据）：100 积分抵 1 元、单笔上限 50%、最小使用单位 100
+        //（ums_integration_consume_setting id=1 = 100/50/100/1），因此用 200 积分抵 2.00 元。
         String json = body(cart, null, 200);
 
         MvcResult preview = calcAmount(token, json);
@@ -281,7 +281,7 @@ class OrderCalcAndIdempotencyIT {
         assertThat(new java.math.BigDecimal(previewPay))
                 .as("🔴 反恒真前置：抵扣必须真的发生（否则相等断言没对象）")
                 .isLessThan(new java.math.BigDecimal(cartPrice));
-        // 🔴 金额一律按数值比：试算出来的是未舍入的计算值（这里实测是 2.00000），落库才按 decimal(10,2)
+        // 金额一律按数值比：试算出来的是未舍入的计算值（实测出现过 2.00000），落库才按 decimal(10,2) 舍入
         assertThat(new java.math.BigDecimal(jsonField(preview, "integrationAmount")))
                 .as("抵扣额（100 积分 = 1 元 ⇒ 200 积分抵 2 元）").isEqualByComparingTo("2");
         assertThat(jsonField(preview, "integration")).as("实际抵掉的积分数").isEqualTo("200");
@@ -291,14 +291,14 @@ class OrderCalcAndIdempotencyIT {
         assertSameMoney(payAmountOfOrder(orderIdOf(placed)), previewPay);
     }
 
-    /** 逐分相等：比的是金额数值（落库按 decimal(10,2) 舍入，试算是未舍入的计算值 ⇒ 不能比字符串） */
+    /** 逐分相等：比的是金额数值（落库按 decimal(10,2) 舍入，试算是未舍入的计算值，所以不能比字符串） */
     private static void assertSameMoney(String fromDb, String fromPreview) {
         assertThat(new java.math.BigDecimal(fromDb).setScale(2, java.math.RoundingMode.HALF_UP))
                 .as("🔴 试算与下单不同源就会漂（改前正是两套算法：结算页只算 total − promotion）")
                 .isEqualByComparingTo(new java.math.BigDecimal(fromPreview).setScale(2, java.math.RoundingMode.HALF_UP));
     }
 
-    // ===== 批30 P1 欠账：券抵扣端到端（判据③的券分支）=====
+    // ===== 券抵扣端到端（金额契约的券分支）=====
     @Test
     @DisplayName("N-6 判据③-券（全场通用券）：couponAmount 恰等于面额、试算与下单逐分相等、落库 coupon_id/use_status 都对")
     void wholeOrderCouponIsAllocatedAndBothPathsAgree() throws Exception {
@@ -311,8 +311,8 @@ class OrderCalcAndIdempotencyIT {
 
         MvcResult preview = calcAmount(token, json);
         assertThat(codeOf(preview)).as("试算失败，响应=%s", preview.getResponse().getContentAsString()).isEqualTo("200");
-        // 🔴 绝对值断言，不是「两边相等」：共用段一旦把券分摊摘掉，相等照样成立（同 2.00000 那次恒真），
-        //    只有「券必须真的减掉 10 元」这种断言能红。
+        // 用绝对值断言而不是「两边相等」：共用段一旦把券分摊改坏，两边照样相等，
+        // 只有「券必须真的减掉 10 元」这种断言才能暴露问题。
         assertThat(new java.math.BigDecimal(jsonField(preview, "couponAmount")))
                 .as("券分摊结果必须等于面额 10.00").isEqualByComparingTo("10.00");
         assertThat(new java.math.BigDecimal(jsonField(preview, "payAmount")))
@@ -330,7 +330,7 @@ class OrderCalcAndIdempotencyIT {
         assertThat(queryScalar("SELECT CAST(coupon_id AS CHAR) FROM oms_order WHERE id=" + orderId))
                 .as("订单要记得用的是哪张券").isEqualTo(String.valueOf(coupon));
         assertThat(couponUseStatus(coupon)).as("券必须被真消耗掉（use_status 0→1）").isEqualTo("1");
-        // P-36：核销时必须把券挂到这一单上（原来是 NULL ⇒ 会员侧「领取记录·用在哪单」列永远显示 —）
+        // 核销时必须把券挂到这一单上（修复前为 NULL，会员侧「领取记录·用在哪单」列永远显示 —）
         assertThat(queryScalar("SELECT CAST(order_id AS CHAR) FROM sms_coupon_history WHERE coupon_id=" + coupon
                 + " AND member_id=" + MEMBER_ID))
                 .as("P-36：核销后领取记录要记得用在哪单").isEqualTo(String.valueOf(orderId));
@@ -350,7 +350,7 @@ class OrderCalcAndIdempotencyIT {
         MvcResult placed = generateOrder(token, body(cart, coupon, null), "it-p36-cancel-01");
         assertThat(codeOf(placed)).as("下单失败，响应=%s", placed.getResponse().getContentAsString()).isEqualTo("200");
         long orderId = orderIdOf(placed);
-        // 反恒真前置：先证这一轮确实挂上了（否则"清回 NULL"可能只是它本来就没写）
+        // 前置校验：先证这一轮确实挂上了（否则"清回 NULL"可能只是它本来就没写）
         assertThat(couponUseStatus(coupon)).as("前置：券要先被核销").isEqualTo("1");
         assertThat(queryScalar("SELECT CAST(order_id AS CHAR) FROM sms_coupon_history WHERE coupon_id=" + coupon
                 + " AND member_id=" + MEMBER_ID))
@@ -373,7 +373,7 @@ class OrderCalcAndIdempotencyIT {
     @DisplayName("N-6 判据③-券（指定商品券，走 product_relation）：关联命中车里那个商品 ⇒ 与全场券同形状；关联指到别的商品 ⇒ 明确拒且不吃券")
     void productScopedCouponReadsTheRelationTableBothWays() throws Exception {
         String token = token();
-        // ① 阳性对照：关联行指向车里那个商品 ⇒ 可用，减 10 元
+        // ① 正向场景：关联行指向车里那个商品，券可用，减 10 元
         long cartA = newCart();
         long couponOk = newCoupon(2, "10.00", "0.00", PRODUCT_ID);
         MvcResult ok = calcAmount(token, body(cartA, couponOk, null));
@@ -381,7 +381,7 @@ class OrderCalcAndIdempotencyIT {
         assertThat(new java.math.BigDecimal(jsonField(ok, "couponAmount")))
                 .as("指定商品券也得减出面额").isEqualByComparingTo("10.00");
 
-        // ② 阴性对照：形状完全一样，只把关联行指到**另一个商品** ⇒ 券不可用（不是"静默当 0 元券"）
+        // ② 反向场景：形状完全一样，只把关联行指到另一个商品，券必须不可用（而不是静默当 0 元券）
         long cartB = newCart();
         long couponBad = newCoupon(2, "10.00", "0.00", PRODUCT_ID + 500L);
         MvcResult bad = calcAmount(token, body(cartB, couponBad, null));
@@ -392,7 +392,7 @@ class OrderCalcAndIdempotencyIT {
         assertThat(couponUseStatus(couponBad)).as("被拒的那张券不许被消耗").isEqualTo("0");
     }
 
-    // ===== 判据④：同键只一单，换键才两单 =====
+    // ===== 幂等契约：同键只一单，换键才两单 =====
     @Test
     @DisplayName("N-7 判据④：同一 idem 键连点两次只生成一单并回首单 id；换一个键才生成第二单（证明挡的是键不是手速）")
     void sameKeyYieldsOneOrderAndAnotherKeyYieldsTwo() throws Exception {
@@ -405,8 +405,8 @@ class OrderCalcAndIdempotencyIT {
         long firstId = orderIdOf(first);
         assertThat(orderCount()).as("前置：首单确实落库了").isEqualTo(1);
 
-        // 第二次：同键。购物车行已被首单消费掉 ⇒ 如果幂等门没挡住，这一发会因为空车而失败；
-        // 正确形状是"回首单 id + duplicated"，根本不走到购物车
+        // 第二次：同键。购物车行已被首单消费掉，如果幂等校验没挡住，这次请求会因为空车而失败；
+        // 正确行为是"回首单 id + duplicated"，根本不走到购物车
         MvcResult second = generateOrder(token, json, "it-p1-idem-0001");
         assertThat(codeOf(second)).as("重复请求应当是成功回执而不是报错，响应=%s", second.getResponse().getContentAsString())
                 .isEqualTo("200");
@@ -423,7 +423,7 @@ class OrderCalcAndIdempotencyIT {
         assertThat(orderCount()).as("换键后应当有两单").isEqualTo(2);
     }
 
-    // ===== 不带请求头 = 与改前逐字一致（H5 现在就不带）=====
+    // ===== 不带请求头 = 保持旧行为（H5 前端现在就不带这个头）=====
     @Test
     @DisplayName("N-7 兼容性：不带 X-Mall-Order-Idem 时不启用幂等，两次请求各成一单（H5 现状的形状）")
     void absentHeaderKeepsOldBehaviour() throws Exception {
@@ -451,13 +451,13 @@ class OrderCalcAndIdempotencyIT {
                 .as("也不该留下幂等键").isEmpty();
     }
 
-    // ===== 库存守卫共用：试算与下单同一口径 =====
+    // ===== 库存守卫共用：试算与下单给出同样的失败 =====
     @Test
     @DisplayName("N-6 共用段的副作用面：库存不足时试算与下单给同一条失败（不留两套口径）")
     void insufficientStockFailsIdenticallyOnBothPaths() throws Exception {
         String token = token();
         long cart = newCart();
-        // 把这枚 sku 的可用库存压成 0（改的是本容器的克隆库，不是云机 dev 库，也不是禁改的 98/102 两行）
+        // 把这枚 sku 的可用库存压成 0（改的是本测试容器自己的库，不是共享开发库，也不是禁止改动的 98/102 两行）
         String originalStock = queryScalar("SELECT CAST(stock AS CHAR) FROM pms_sku_stock WHERE id=" + SKU_ID);
         String json = body(cart, null, null);
         try {
@@ -467,17 +467,17 @@ class OrderCalcAndIdempotencyIT {
             assertThat(preview).as("试算没给出库存失败").contains("库存不足");
             assertThat(placed).as("两条路径的口径不一致 = 共用段被绕开了").contains("库存不足");
         } finally {
-            // 🔴 容器是跨测试类共用的单例：不还原这一行，后面每条用例都会撞"库存不足"变成假红
+            // MySQL 容器是跨测试类共用的单例：不还原这一行，后面每条用例都会撞"库存不足"而失败
             MallMysqlContainer.update("UPDATE pms_sku_stock SET stock = " + originalStock + " WHERE id=" + SKU_ID);
         }
     }
 
-    // ===== P-31：车里有不可买的行 ⇒ 试算与下单同一句话拒，且一行都不写 =====
+    // ===== 车里有不可买的行（已下架商品）：试算与下单同一句话拒，且一行都不写 =====
     @Test
     @DisplayName("P-31 判据：已下架商品进不了下单链路（试算与下单同口径、拒后 oms_order 零新增、正常行不受影响）")
     void offShelfProductCannotBeOrdered() throws Exception {
         String token = token();
-        // 自铺一枚"已下架"的商品（publish_status=0、delete_status=0）+ 一条 sku；商品行照 IT 既有最小列形状 SELECT 出来，不手抄
+        // 自铺一枚"已下架"的商品（publish_status=0、delete_status=0）+ 一条 sku；商品行列值从种子商品 SELECT 出来，不手抄
         MallMysqlContainer.update(
                 "INSERT INTO pms_product (id, name, product_sn, sub_title, price, stock, promotion_type, publish_status,"
                         + " delete_status, product_category_id, brand_id, brand_name)"
@@ -501,15 +501,15 @@ class OrderCalcAndIdempotencyIT {
         assertThat(queryScalar("SELECT CAST(COUNT(*) AS CHAR) FROM oms_order_item WHERE product_id=" + OFFSHELF_PRODUCT_ID))
                 .as("也不能留下订单项").isEqualTo("0");
 
-        // 阳性对照：同一台会员的正常行照旧下得了单 ⇒ 不是守卫过宽把链路一起关掉
+        // 正向对照：同一会员的正常行照旧下得了单，证明不是守卫过宽把整条链路关掉
         String ok = generateOrder(token, body(goodCart, null, null), "it-p31-normal").getResponse().getContentAsString();
         assertThat(ok).as("阳性对照红 ⇒ 是守卫过宽，不是它生效").contains("\"code\":200");
         assertThat(orderCount()).isEqualTo(before + 1);
     }
 
-    // ===== 批55 P-18：订单来源不再写死 1（PC 单与 H5 单在库里终于分得开，后台那个「来源」下拉也不再永远筛空）=====
+    // ===== 订单来源 sourceType 不再写死 1（PC 单与 H5 单在库里分得开，后台「来源」下拉不再永远筛空）=====
 
-    /** 只多一个可选键的下单体（其余字段与 body() 逐字相同 ⇒ 三条判据之间唯一的自变量就是 sourceType） */
+    /** 只多一个可选键的下单体（其余字段与 body() 逐字相同，让 sourceType 成为这组用例之间唯一的变量） */
     private String bodyWithSource(long cartId, Integer sourceType) {
         return "{\"cartIds\":[" + cartId + "],\"memberReceiveAddressId\":" + ADDRESS_ID
                 + ",\"payType\":0"
@@ -558,17 +558,17 @@ class OrderCalcAndIdempotencyIT {
         assertThat(orderCount()).as("🔴 拒了就不该留下订单（守卫排在任何写之前）").isEqualTo(before);
     }
 
-    // ===== 判据 P-23（批79）：支付成功入账积分/成长值 =====
+    // ===== 支付成功入账积分/成长值 =====
 
-    /** 裸 JDBC 读会员两列（⛔ 不走 /sso/info：那一路是从 Redis 整份实体读的，会读到缓存旧值） */
+    /** 裸 JDBC 读会员两列（不走 /sso/info：那一路是从 Redis 整份实体读的，会读到缓存旧值） */
     private String memberIntegration() throws Exception {
         return queryScalar("SELECT CAST(integration AS CHAR) FROM ums_member WHERE id=" + MEMBER_ID);
     }
 
     /**
-     * P-23 夹具：把 SKU 163 所属商品的「赠送成长值 / 赠送积分」抬到非 0。
-     * 🔴 不抬就是**恒真判据**：种子 `pms_product` 这两列 = 0/0（本类第一条跑出来的实测：
-     * 下单后 `oms_order.integration = 0`）⇒ 入账 +0 = 没变，判据永远绿。复位在 {@link #removeAll()}。
+     * 夹具：把 SKU 163 所属商品的「赠送成长值 / 赠送积分」抬到非 0。
+     * 不抬的话断言恒成立：种子 pms_product 这两列为 0/0，下单后 oms_order.integration = 0，
+     * 入账加 0 等于没变，测试永远通过。复位在 {@link #removeAll()}。
      */
     private void makeOrderEarnable() {
         MallMysqlContainer.update("UPDATE pms_product SET gift_growth = 3, gift_point = 7 WHERE id = " + PRODUCT_ID);
@@ -599,7 +599,7 @@ class OrderCalcAndIdempotencyIT {
         long orderId = placeOneOrder(token);
         String earnedIntegration = queryScalar("SELECT CAST(integration AS CHAR) FROM oms_order WHERE id=" + orderId);
         String earnedGrowth = queryScalar("SELECT CAST(growth AS CHAR) FROM oms_order WHERE id=" + orderId);
-        // 前置：本单确实有可赚的量（否则这条判据恒真 —— 加 0 也是"没变"）
+        // 前置：本单确实有可赚的量（否则断言恒成立 —— 加 0 也是"没变"）
         assertThat(Integer.parseInt(earnedIntegration)).as("夹具没铺出可赚的积分 ⇒ 判据恒真").isGreaterThan(0);
         assertThat(Integer.parseInt(earnedGrowth)).as("夹具没铺出可赚的成长值 ⇒ 判据恒真").isGreaterThan(0);
         assertThat(memberIntegration()).as("未支付前不该动").isEqualTo("1000");
@@ -622,7 +622,7 @@ class OrderCalcAndIdempotencyIT {
         assertThat(codeOf(paySuccess(token, orderId))).as("第一次支付").isEqualTo("200");
         String afterFirstIntegration = memberIntegration();
         String afterFirstGrowth = memberGrowth();
-        // 阳性对照：第一次必须真的加了，否则下面"第二次没变"恒真
+        // 正向校验：第一次必须真的加了，否则下面"第二次没变"恒成立
         assertThat(afterFirstIntegration).isEqualTo(String.valueOf(1000 + Integer.parseInt(earnedIntegration)));
         assertThat(Integer.parseInt(afterFirstGrowth)).isGreaterThan(0);
 
@@ -642,18 +642,16 @@ class OrderCalcAndIdempotencyIT {
         assertThat(memberGrowth()).isEqualTo("0");
     }
 
-    // ===== G-9（2026-10-03 批129）：挣分 → 花分 的**首尾链**（P-23 那三条只证了前半段） =====
+    // ===== 挣分 → 花分 的完整链路（支付入账那三条只证了前半段） =====
 
     /**
-     * 🔴 这条要证的不是"积分能不能花"（批A-P0 已证：夹具那 1000 分能抵 2 元、取消能退回），
-     * 而是<b>产品路径挣到的分，下一单当场就花得掉</b>。
+     * 这条要证的不是"积分能不能花"（夹具预置的 1000 分本来就能抵 2 元、取消能退回），
+     * 而是<b>通过产品路径（支付）挣到的分，下一单当场就花得掉</b>。
      *
-     * <p>为什么必须单独一条：`@BeforeEach` 给会员种了 1000 分 ⇒ 在那种夹具下"能抵扣"永远证明不了分从哪来。
-     * PC 仓据此写下过一条反向结论（`mall-agent-web/plan/04` §202：「会员积分除了直连改库以外没有第二条增长路径」、
-     * §231：「支付完就能用积分抵扣下一单这条链路目前不成立」）—— 批79 落了支付入账之后，
-     * 这条结论<b>只剩"没人真跑过"</b>，而"只剩没跑过"的结论不能靠推理翻面，必须有一条读数。
+     * <p>为什么必须单独一条：{@code @BeforeEach} 给会员预置了 1000 分，在那种夹具下"能抵扣"
+     * 永远证明不了分从哪来；只有把余额清到 0、让积分只能来自本链第一单，这条链才算被证完。
      *
-     * <p>把外部来源断干净之后，余额只可能是本链第一单挣的：<b>0 → +earned → −earned = 0</b>。
+     * <p>排除了外部来源之后，余额只可能是本链第一单挣的：<b>0 → +earned → −earned = 0</b>。
      */
     @Test
     @DisplayName("G-9：会员积分从 0 起 ⇒ 支付挣到的分能被下一单真抵掉钱（⛔ 不靠夹具塞分）")
@@ -665,14 +663,14 @@ class OrderCalcAndIdempotencyIT {
         memberCacheService.delMember(MEMBER_ID);
         assertThat(memberIntegration()).as("前置：起手必须 0 分（否则抵扣成立证明不了分从哪来）").isEqualTo("0");
 
-        // 第一单：不带抵扣 → 支付 → 挣分。gift_point 抬到 200（≥ 最小使用单位 useUnit=100，
-        // 且与批A-P0 那发「200 分抵 2.00 元」同档，落在 50% 上限内）；复位在 removeAll()
+        // 第一单：不带抵扣 → 支付 → 挣分。gift_point 抬到 200（不低于最小使用单位 100，
+        // 与「200 分抵 2.00 元」同档，落在 50% 单笔上限内）；复位在 removeAll()
         MallMysqlContainer.update("UPDATE pms_product SET gift_growth = 3, gift_point = 200 WHERE id = " + PRODUCT_ID);
         long earnOrderId = placeOneOrder(token);
         String earned = queryScalar("SELECT CAST(integration AS CHAR) FROM oms_order WHERE id=" + earnOrderId);
         assertThat(Integer.parseInt(earned)).as("前置：这一单没挣到可抵扣的量 ⇒ 下面的判据恒真").isGreaterThanOrEqualTo(100);
         assertThat(codeOf(paySuccess(token, earnOrderId))).as("模拟支付失败").isEqualTo("200");
-        // 阳性对照：挣的分确实进了会员账（P-23 那条链在这儿必须是通的，否则下一句的"能花"无从谈起）
+        // 正向校验：挣的分确实进了会员账（支付入账链路在这里必须是通的，否则下面的"能花"无从谈起）
         assertThat(memberIntegration()).as("支付入账没发生（P-23 那条链断了）").isEqualTo(earned);
 
         // 第二单：把**同一批分**花掉
@@ -692,30 +690,30 @@ class OrderCalcAndIdempotencyIT {
         assertThat(new java.math.BigDecimal(payAmountOfOrder(spentOrderId)))
                 .as("抵扣必须落到应付金额上（应付 < 商品合计）").isLessThan(
                 new java.math.BigDecimal(queryScalar("SELECT CAST(total_amount AS CHAR) FROM oms_order WHERE id=" + spentOrderId)));
-        // 🔴 归零是这条判据的收口：起点 0、挣 earned、花 earned ⇒ 余额只能回到 0，中间没有任何外部注分
+        // 归零是这条测试的收尾断言：起点 0、挣 earned、花 earned，余额只能回到 0，中间没有任何外部注分
         assertThat(memberIntegration()).as("花完必须归 0（分全程来自第一单）").isEqualTo("0");
     }
 
-    // ===== 批A（2026-10-02 审查修复）：P0 用掉的积分必须落库 + 取消退分 =====
+    // ===== 下单用掉的积分必须落库 + 取消订单后退分 =====
 
     @Test
     @DisplayName("批A-P0：下单用积分 ⇒ oms_order.use_integration 必须落库（改前恒 NULL）；会员取消后按原额退回")
     void usedIntegrationIsPersistedAndRefundedOnCancel() throws Exception {
-        // 反夹具串味：当前会员是「缓存读优先」（getCurrentMember 命中缓存就不回库）⇒
-        // 别的用例 paySuccess 入账后可能把旧实体重新缓存进来，不清它这一条会读到 1007 而不是 fixture 的 1000
+        // 防夹具串味：当前会员是「缓存读优先」（getCurrentMember 命中缓存就不回库），
+        // 别的用例 paySuccess 入账后可能把旧实体重新缓存进来，不清它这条会读到 1007 而不是本用例的 1000
         memberCacheService.delMember(MEMBER_ID);
         String token = token();
         long cart = newCart();
-        // 200 积分 = 2 元（种子规则 100 积分/1 元、单笔上限 50%，与判据③同款夹具）
+        // 200 积分 = 2 元（种子规则 100 积分/1 元、单笔上限 50%，与金额契约那条用例同款夹具）
         String json = body(cart, null, 200);
 
         MvcResult placed = generateOrder(token, json, "it-bA-integration-01");
         assertThat(codeOf(placed)).as("下单失败，响应=%s", placed.getResponse().getContentAsString()).isEqualTo("200");
         long orderId = orderIdOf(placed);
 
-        // 反恒真前置：分真的被扣了（1000 → 800），否则"退回"无从谈起
+        // 前置校验：分真的被扣了（1000 → 800），否则"退回"无从谈起
         assertThat(memberIntegration()).as("前置：下单必须真扣分").isEqualTo("800");
-        // 核心断言：订单行必须记住用了多少积分（改前这一格恒 NULL ⇒ 两条退分分支永不执行）
+        // 核心断言：订单行必须记住用了多少积分（修复前这一格恒 NULL，取消/超时的退分分支永远不会执行）
         assertThat(queryScalar("SELECT CAST(use_integration AS CHAR) FROM oms_order WHERE id=" + orderId))
                 .as("🔴 改前 use_integration 恒 NULL（setter 排在 insert 之后，只改内存）：取消/超时退分分支恒不生效")
                 .isEqualTo("200");
@@ -745,23 +743,20 @@ class OrderCalcAndIdempotencyIT {
         assertThat(r.getResponse().getContentAsString()).contains("收货地址不存在");
     }
 
-    // ===== N-5（批30 P0 五件之一）：买家留言落库 —— 批151 补活体判据 =====
-    // 🔴 为什么现在才补：批30 P0 交码时这条只写到 🟡「落库真点未实测」（当时的理由是 IT 里没有
-    //    非保护区 sku 夹具），此后 9 天零判据 —— `plan/08` 那条 🟡 由批150 台账复核判为真开口。
-    //    本类的真下单夹具（product 36 / sku 163）+ 裸 JDBC 回读正好能把它钉死。
+    // ===== 买家留言（note）落库：用本类的真下单夹具（product 36 / sku 163）+ 裸 JDBC 回读验证 =====
 
-    /** N-5：把一段 Java 字符串转成 JSON 字面量（只转义反斜杠与双引号，够本类用） */
+    /** 把一段 Java 字符串转成 JSON 字面量（只转义反斜杠与双引号，够本类用） */
     private static String jsonString(String raw) {
         return "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
-    /** N-5：带买家留言的下单体（券/积分都不带 ⇒ 与既有夹具同款，只多一个 note 键） */
+    /** 带买家留言的下单体（券/积分都不带，与既有夹具同款，只多一个 note 键） */
     private String bodyWithNote(long cartId, String noteJsonLiteral) {
         return "{\"cartIds\":[" + cartId + "],\"memberReceiveAddressId\":" + ADDRESS_ID
                 + ",\"payType\":0,\"note\":" + noteJsonLiteral + "}";
     }
 
-    /** N-5：订单行上的买家留言（裸 JDBC 回读，NULL 原样回 null） */
+    /** 订单行上的买家留言（裸 JDBC 回读，NULL 原样回 null） */
     private String noteOfOrder(long orderId) throws Exception {
         return queryScalar("SELECT note FROM oms_order WHERE id=" + orderId);
     }
@@ -777,8 +772,8 @@ class OrderCalcAndIdempotencyIT {
         MvcResult placed = generateOrder(token, json, null);
         assertThat(codeOf(placed)).as("下单失败，响应=%s", placed.getResponse().getContentAsString()).isEqualTo("200");
         long orderId = orderIdOf(placed);
-        // 🔴 反恒真前置：这一单真落库了（orderSn 能反查到 id）——否则「note 读到 null」与
-        //    「订单压根没建」在断言上长一样（本仓踩过的形状）
+        // 前置校验：这一单真落库了（orderSn 能反查到 id）——否则「note 读到 null」与
+        //「订单压根没建」在断言上无法区分
         assertThat(queryScalar("SELECT CAST(pay_amount AS CHAR) FROM oms_order WHERE id=" + orderId))
                 .as("前置：订单行必须真在库里").isNotNull();
 
@@ -801,8 +796,8 @@ class OrderCalcAndIdempotencyIT {
         MvcResult r2 = generateOrder(token, bodyWithNote(cart2, jsonString("   ")), null);
         assertThat(codeOf(r2)).as("下单失败，响应=%s", r2.getResponse().getContentAsString()).isEqualTo("200");
         long id2 = orderIdOf(r2);
-        // ③ 阳性对照：同一方法、同一上下文里带内容的留言必须落库 ⇒ 证「写口」本身是活的
-        //    （没有这一发，「读到 NULL」既可能是归一、也可能是整条链路没写）
+        // ③ 正向对照：同一方法、同一上下文里带内容的留言必须落库，证明写入链路本身是通的
+        //    （没有这一条，「读到 NULL」既可能是归一成 NULL、也可能是整条链路没写）
         long cart3 = newCart();
         MvcResult r3 = generateOrder(token, bodyWithNote(cart3, jsonString("对照")), null);
         assertThat(codeOf(r3)).as("下单失败，响应=%s", r3.getResponse().getContentAsString()).isEqualTo("200");
@@ -829,8 +824,8 @@ class OrderCalcAndIdempotencyIT {
         assertThat(rejected.getResponse().getContentAsString()).contains("给商家留言不能超过 500 字");
         assertThat(orderCount()).as("被拒的请求不许留下任何订单行").isEqualTo(0);
 
-        // ② 阳性对照 = 边界的另一侧：正好 500 字必须放行（没有这一发，把守卫写成 `> 0` 也全绿；
-        //    把上界写成 `> 501` 时这一发会红 = 变异 M3）
+        // ② 正向对照 = 边界的另一侧：正好 500 字必须放行（没有这一条，守卫写成 `> 0` 也能全过；
+        //    上界误写成 `> 501` 时这条会失败）
         String exact = "b".repeat(500);
         long cart2 = newCart();
         MvcResult ok = generateOrder(token, bodyWithNote(cart2, jsonString(exact)), null);

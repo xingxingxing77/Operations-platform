@@ -17,27 +17,24 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * MO-D104-ES · 「后台改 SKU 库存要不要刷 ES 文档」这条因果的真值。
- *
- * <p>它钉的不是"挂没挂"，而是<strong>挂与不挂的判断依据</strong>：ES 那篇文档的库存与价格取自
+ * 「后台改 SKU 库存要不要刷新 ES 文档」这条因果关系的守卫：ES 商品文档的库存与价格取自
  * {@code pms_product}（见 mall-search 的 {@code EsProductDao.xml} 的 {@code esProductJoinSelect}），
- * 取数 SQL 里没有 {@code pms_sku_stock}，库里也没有把 SKU 库存汇总回写商品表的触发器/例程
- * （MO-D104-ES 现库实测：{@code information_schema.triggers}=0、{@code routines}=7 且无一条读写
- * {@code pms_sku_stock}/{@code pms_product}）。⇒ 改 {@code pms_sku_stock.stock} 不改动文档里的任何一个字节，
- * 给 SKU 写口补一次刷新，得到的是<strong>把同一篇文档重刷一遍</strong>的空转动作（还占走容量 200 的待刷队列）。
+ * 取数 SQL 里没有 {@code pms_sku_stock}，数据库中也没有把 SKU 库存汇总回写商品表的触发器或存储过程
+ * （对当前库实测：{@code information_schema.triggers}=0、{@code routines}=7 且无一条读写
+ * {@code pms_sku_stock}/{@code pms_product}）。因此改 {@code pms_sku_stock.stock} 不会改动文档的任何一个字节，
+ * 此时若给 SKU 写口补一次刷新，得到的是把同一篇文档重刷一遍的空转动作（还占走容量 200 的待刷队列）。
  *
- * <p>🔴 与 {@code ProductIndexHookCoverageTest}（批25）同形制：那一格钉"字段在不在文档里"来决定
- * {@code verify_status} 该不该挂钩，本类把同一条规则套到 SKU 库存上，并且<strong>双向</strong>都判：
+ * <p>与 {@code ProductIndexHookCoverageTest} 同一套规则：那条以"字段在不在文档里"决定
+ * {@code verify_status} 该不该挂钩，本类把同一条规则套到 SKU 库存上，并且双向都判：
  * <ul>
- *   <li>文档开始读 SKU 级库存而不挂钩 ⇒ 缺触发点（红）；</li>
- *   <li>文档不读 SKU 级库存却挂钩 ⇒ 空转挂钩（红）。</li>
+ *   <li>文档开始读 SKU 级库存而写口不挂钩 ⇒ 缺触发点，测试失败；</li>
+ *   <li>文档不读 SKU 级库存而写口挂钩 ⇒ 空转挂钩，测试失败。</li>
  * </ul>
- * 于是"将来谁把 SKU 库存/聚合价加进文档取数 SQL"必须同时把触发点补上，否则这条判据当场红 ——
- * 这才是「SKU 改库存要刷搜索」真正的守门条件，而不是今天先挂一次空转。
+ * 将来若有人把 SKU 库存/聚合价加进文档取数 SQL，必须同时补上触发点，否则本测试当场失败——
+ * 这才是「SKU 改库存要刷搜索」真正的成立条件，而不是现在先挂一次空转。
  *
- * <p>⚠️ 判据读的是<strong>盘上的取数 SQL 文本</strong>与<strong>类加载后的协作者形状</strong>（反射读字段类型，
- * 不是数花括号），两者都是本仓批25 认定可用的取证形状；文件读不到、SQL 片段切不出来一律 fail-loud 抛，
- * ⛔ 不许把"没读到"当成"没有"。
+ * <p>测试依据是盘上的取数 SQL 文本与类加载后的协作者形状（反射读字段类型，不是数花括号）；
+ * 文件读不到、SQL 片段切不出来一律抛异常，不许把"没读到"当成"没有"。
  */
 class SkuStockIndexSyncCausalTest {
 
@@ -83,7 +80,7 @@ class SkuStockIndexSyncCausalTest {
     @Test
     @DisplayName("活门②：文档按 SKU 聚合库存（只出现 SUM(别名.stock)、表名藏在子查询里）⇒ 同样要报")
     void tripwireAlsoFiresOnSkuSideStockAggregate() throws IOException {
-        // 形状取自"把文档库存改成 SKU 求和"最可能的写法：聚合别名不留表名痕迹 ⇒ 判据不能只认字符串 pms_sku_stock
+        // 形状取自"把文档库存改成 SKU 求和"最可能的写法：聚合别名不留表名痕迹，规则不能只认字符串 pms_sku_stock
         String mutated = docFetchSql().replace("p.stock stock,", "IFNULL(SUM(sk.stock), 0) stock,");
         assertThat(mutated).as("桩本身要真换成聚合形状，否则这条是恒真").doesNotContain("pms_sku_stock");
         assertThat(ruleViolations(mutated, false)).as("聚合形状不出现表名，也要认出来").hasSize(1);
@@ -139,7 +136,7 @@ class SkuStockIndexSyncCausalTest {
         return xml.substring(start, end);
     }
 
-    /** 去空白、去下划线并小写：SQL 里的换行缩进与 {@code pms_sku_stock} 的分行写法都不该让判据漏检。 */
+    /** 去空白、去下划线并小写：SQL 里的换行缩进与 {@code pms_sku_stock} 的分行写法都不该让规则漏检。 */
     private static String normalize(String sql) {
         return sql.replaceAll("\\s+", "").replace("_", "").toLowerCase();
     }

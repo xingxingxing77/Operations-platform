@@ -42,21 +42,22 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * MO-M7d：卡 M7「判据」段 🔴 十三轮 ⑳/㉑ 的**判据承重**——审批挑战四负向 + 「自报布尔不作通过条件」。
+ * 运维修复计划「审批挑战」守卫的集成测试：四个「未通过审批挑战就批准」的拒绝路径，
+ * 加一条「客户端自报布尔不能替代服务端二次确认」的守卫用例。
  *
  * <p>背景：这些守卫在 {@code OpsRepairPlanController}（{@code approvalChallenge} + {@code approve}）已实现，
- * 但**全仓无任何测试承重**（`grep approval-challenge` 在 test 面 0 命中）⇒ 本批把它们钉成 borne-out 判据。
+ * 但此前测试代码里没有任何用例覆盖它们，本类把每条守卫补成可验证的断言。
  *
- * <p>本类刻意**不**做「签发挑战 → 批准成功」的阳性全链：那条路要 `ops_compute_command_digest` /
- * `ops_approve_plan` 两枚过程，而 {@code AdminItMiddleware} 的夹具库 `mall_admin_it` **不装** ops 用户脚本
- * （`Plan1/AUTOPILOT_STATE.md` §5-Q1）；阳性全链留 MO-M7d2（专属 `mall` 容器）。
- * 本类的正向对照 = ① {@code GET /repair-plans/{id}} 200（证明种子/鉴权/接线真发对了）；
- * ② 六个负向落在**六个不同的** result_code 上（MISSING / INVALID / SUBJECT_MISMATCH / EXPIRED /
- * VERSION_MISMATCH），逐条证明的是「该守卫单独因该缺陷而触发」，不是一刀切失败。
+ * <p>本类刻意不做「签发挑战 → 批准成功」的正向全链：那条路要 {@code ops_compute_command_digest} /
+ * {@code ops_approve_plan} 两个存储过程，而 {@code AdminItMiddleware} 的夹具库 {@code mall_admin_it}
+ * 不安装 ops 存储过程脚本，正向全链由使用专属 {@code mall} 库的测试补齐。
+ * 本类的正向用例只有两个：① {@code GET /repair-plans/{id}} 返回 200（证明种子数据、鉴权、路由接线都真的成立）；
+ * ② 六个负向分别落在<b>不同的</b> result_code 上（MISSING / INVALID / SUBJECT_MISMATCH / EXPIRED /
+ * VERSION_MISMATCH），逐条证明「该守卫单独因该缺陷而触发」，而不是一刀切失败。
  *
- * <p>🔴 变异锚点（批级刀，日志记 sha256）：摘掉 `approve` 里的「令牌必填」守卫
- * （`OpsRepairPlanController.java` 的 `if (token == null || token.isBlank())` 整段）⇒
- * `approveWithoutTokenIs409Missing` 与 `selfReportedBooleanIsNotSecondConfirmation` 恰红。
+ * <p>守卫与用例的对应关系：摘掉 {@code approve} 里的「令牌必填」守卫
+ * （{@code OpsRepairPlanController.java} 的 {@code if (token == null || token.isBlank())} 整段），
+ * {@code approveWithoutTokenIs409Missing} 与 {@code selfReportedBooleanIsNotSecondConfirmation} 两条必须失败。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -77,7 +78,7 @@ class OpsApprovalChallengeIT {
     /** 挑战令牌 Redis 键前缀（与 `OpsRepairPlanController.CHALLENGE_KEY_PREFIX` 逐字一致）。 */
     private static final String CHALLENGE_PREFIX = "mall:ops:approval-challenge:";
 
-    /** 本类专用的「已登录 + 有营销权限」管理员（998_999_xxx 段是本仓 IT 夹具保留段）。 */
+    /** 本类专用的「已登录 + 有营销权限」管理员（998_999_xxx 段是本项目 IT 夹具的保留号段）。 */
     static final long IT_OPS_ADMIN_ID = 998_999_002L;
     static final String IT_OPS_ADMIN_NAME = "it-ops-approver";
 
@@ -102,12 +103,12 @@ class OpsApprovalChallengeIT {
     }
 
     /**
-     * 审批集合的「已登录」seam，比 {@link AdminItAuthSeam} 多一步：把带**营销权限**的 {@link UserDto}
+     * 审批接口的「已登录」测试配置，比 {@link AdminItAuthSeam} 多一步：把带<b>营销权限</b>的 {@link UserDto}
      * 写进会话的 {@link AuthConstant#STP_ADMIN_INFO}。
      *
-     * <p>为什么必须多这一步：{@code /ops/repair-plans/**} 的写口过 {@code AiOperationsPermission} 门
-     * （{@code granted(user)} 读 {@code user.getPermissionList()}），而 {@code AdminItAuthSeam} 只造了
-     * 「票有效」这一半、会话里没有 adminInfo ⇒ 写口会先回「未取到后台登录态」而不是我们钉的 409。
+     * <p>为什么必须多这一步：{@code /ops/repair-plans/**} 的写口要过 {@code AiOperationsPermission} 校验
+     * （{@code granted(user)} 读 {@code user.getPermissionList()}），而 {@code AdminItAuthSeam} 只准备了
+     * 「登录有效」这一半、会话里没有 adminInfo，写口会先返回「未取到后台登录态」而不是要验证的 409。
      */
     @TestConfiguration
     static class OpsApprovalAuthSeam {
@@ -119,7 +120,7 @@ class OpsApprovalChallengeIT {
                 UserDto dto = new UserDto();
                 dto.setId(IT_OPS_ADMIN_ID);
                 dto.setUsername(IT_OPS_ADMIN_NAME);
-                // 🔴 权限串形如 "13:优惠券管理"（UmsAdminServiceImpl:109 的拼法）；门按冒号后的名字判。
+                // 权限串形如 "13:优惠券管理"（与 UmsAdminServiceImpl 的拼法一致）；权限校验按冒号后的名字判断。
                 dto.setPermissionList(List.of("13:优惠券管理"));
                 StpUtil.getSessionByLoginId(IT_OPS_ADMIN_ID).set(AuthConstant.STP_ADMIN_INFO, dto);
                 builder.defaultRequest(
@@ -171,10 +172,10 @@ class OpsApprovalChallengeIT {
     }
 
     // ------------------------------------------------------------------
-    // 夹具工装
+    // 测试夹具与工具方法
     // ------------------------------------------------------------------
 
-    /** 按 `OpsRepairPlanController` 的签发形制（`subject|plan_id|version|digest|expiresAt`）直接种一枚令牌。 */
+    /** 按 {@code OpsRepairPlanController} 的签发格式（{@code subject|plan_id|version|digest|expiresAt}）直接写入一枚挑战令牌。 */
     private String seedChallenge(String subject, int version, String digest, long expiresAt) {
         String token = "AC-" + UUID.randomUUID().toString().replace("-", "");
         String key = CHALLENGE_PREFIX + token;
@@ -202,7 +203,7 @@ class OpsApprovalChallengeIT {
     }
 
     // ------------------------------------------------------------------
-    // 正向对照：种子 + 鉴权 + 接线真发对了
+    // 正向用例：种子数据 + 鉴权 + 路由接线都真的成立
     // ------------------------------------------------------------------
 
     @Test
@@ -217,7 +218,7 @@ class OpsApprovalChallengeIT {
     }
 
     // ------------------------------------------------------------------
-    // ⑳ 负向 1：未取挑战直接 approve
+    // 负向用例 1：未取审批挑战直接 approve
     // ------------------------------------------------------------------
 
     @Test
@@ -228,7 +229,7 @@ class OpsApprovalChallengeIT {
     }
 
     // ------------------------------------------------------------------
-    // ㉑：`confirmed:true` 这类客户端布尔不作任何通过条件
+    // 负向用例 2：confirmed:true 这类客户端自报布尔不作任何通过条件
     // ------------------------------------------------------------------
 
     @Test
@@ -239,7 +240,7 @@ class OpsApprovalChallengeIT {
     }
 
     // ------------------------------------------------------------------
-    // ⑳ 负向 2：伪造/不存在令牌（消费即取不到 ⇒ 拒）
+    // 负向用例 3：伪造/不存在的令牌（读取即删，取不到就拒绝）
     // ------------------------------------------------------------------
 
     @Test
@@ -250,7 +251,7 @@ class OpsApprovalChallengeIT {
     }
 
     // ------------------------------------------------------------------
-    // ⑳ 负向 3：签发后 plan.version 变化 ⇒ 旧挑战不可用
+    // 负向用例 4：签发后 plan.version 变化，旧挑战不再可用
     // ------------------------------------------------------------------
 
     @Test
@@ -262,7 +263,7 @@ class OpsApprovalChallengeIT {
     }
 
     // ------------------------------------------------------------------
-    // ⑳ 负向 4a：跨主体（拿别人的令牌）
+    // 负向用例 5a：跨主体（拿别人的令牌）
     // ------------------------------------------------------------------
 
     @Test
@@ -274,7 +275,7 @@ class OpsApprovalChallengeIT {
     }
 
     // ------------------------------------------------------------------
-    // ⑳ 负向 4b：过期
+    // 负向用例 5b：令牌已过期
     // ------------------------------------------------------------------
 
     @Test
@@ -286,7 +287,7 @@ class OpsApprovalChallengeIT {
     }
 
     // ------------------------------------------------------------------
-    // ⑳ 补充：一次性 —— 同令牌二次提交必拒（GETDEL 已消费）
+    // 补充用例：一次性 —— 同一令牌二次提交必须拒绝（GETDEL 读取后已删除）
     // ------------------------------------------------------------------
 
     @Test
@@ -295,10 +296,11 @@ class OpsApprovalChallengeIT {
         String token = seedChallenge(IT_OPS_ADMIN_NAME, 1, "deadbeef", System.currentTimeMillis() + 60_000L);
         String payload = "{\"confirmation_token\":\"" + token + "\"}";
 
-        // 首次：消费成功（绑定全对，但夹具库无 ops 过程 ⇒ 摘要重算取不到，落 STALE 之外任一口径，均非本用例断言）
+        // 首次：令牌正常消费（令牌绑定信息全对；夹具库没有 ops 存储过程，摘要重算取不到，
+        // 所以首次请求最终会落在 STALE 以外的某个结果上，本用例均不作断言）
         json(approve(payload));
 
-        // 二次：同一令牌 ⇒ 已消费 ⇒ 取不到 ⇒ 失败关闭
+        // 二次：同一令牌已被消费、取不到，按失败关闭处理
         JsonNode second = json(approve(payload));
         assertCode(second, 409L, "OPS_APPROVAL_CHALLENGE_INVALID", "重放");
     }

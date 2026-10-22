@@ -23,12 +23,13 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * 批180 · 按 ids 批量转移的判据（A 档 mock；与批175 整类形态同族）。
+ * 按商品 id 列表批量转移分类的验证（纯 mock 单测；与按整类转移的既有用例同族）。
  *
- * <p>钉四件事：① 空 ids / 目标不存在 ⇒ 原话拒绝且写路径零交互；② UPDATE 条件必须是
- * 「id IN ids AND category ≠ target」**OR**「id IN ids AND category IS NULL」——
- * SQL 三值逻辑下只写 {@code <>} 会漏掉分类为 NULL 的商品（它们最需要被指派）；
- * ③ record 两列同改 + ES 刷；④ 回放（全部已在目标分类）⇒ 0 行不算错。
+ * <p>覆盖四点：① 空 ids / 目标分类不存在 ⇒ 用原话拒绝且写路径零交互；② UPDATE 条件必须是
+ * 「id IN ids AND category ≠ target」<strong>OR</strong>「id IN ids AND category IS NULL」——
+ * SQL 三值逻辑下只写 {@code <>} 会漏掉分类为 NULL 的商品（它们恰恰最需要被指派）；
+ * ③ 更新记录同时改 product_category_id 与 product_category_name 两列，并触发 ES 索引刷新；
+ * ④ 回放（商品已全在目标分类）时 update 影响 0 行，返回 0 不算错（幂等）。
  */
 class ProductCategoryTransferByIdsTest {
 

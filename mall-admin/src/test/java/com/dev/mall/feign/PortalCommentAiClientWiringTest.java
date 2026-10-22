@@ -13,18 +13,20 @@ import java.util.Arrays;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批76a · 重分析代理**跨服务那一跳**的接线判据（不起上下文，随 {@code mvn -o test} 默认可跑）。
+ * 评论重分析跨服务调用的接线测试。
  *
- * <p>两件事各有一侧读数，合起来才是判据④ 的"后端侧确实带得上"：
+ * <p>mall-admin 通过 Feign 客户端 {@code PortalCommentAiClient} 调用 mall-portal 的内部接口，
+ * 这里不起 Spring 上下文，验证这条调用的两端接线是否正确：
  * <ol>
- *   <li>注解侧：{@code PortalCommentAiClient} 指到了 {@code /internal/comment/{id}/reanalyze}（POST）、
- *       挂的是 {@link PortalRefundFeignConfig}（凭据注入器）+ 独立的 {@code contextId}；</li>
- *   <li>行为侧：那个注入器**真的**往请求里写了 {@code X-Mall-Internal-Token} 头
- *       —— 光断"挂了配置类"不证明头写得出来。</li>
+ *   <li>注解侧：客户端指向 {@code /internal/comment/{id}/reanalyze}（POST），目标服务是 mall-portal，
+ *       配置类是 {@link PortalRefundFeignConfig}，并声明了独立的 {@code contextId}；</li>
+ *   <li>行为侧：该配置类的拦截器确实会往请求里写入内部令牌请求头 {@code X-Mall-Internal-Token}。
+ *       仅断言"挂了配置类"不能证明请求头会被写出，所以直接调用拦截器验证一次。</li>
  * </ol>
  *
- * <p>🔴 {@code contextId} 不是装饰：本仓已有 {@code PortalRefundClient} 也叫 {@code mall-portal}，
- * 两个同名 {@code @FeignClient} 不区分 contextId 会在启动期撞 {@code FeignClientSpecification} 的 bean 名。
+ * <p>{@code contextId} 不能省略：项目里已有另一个名为 {@code mall-portal} 的
+ * {@code PortalRefundClient}，两个同名 {@code @FeignClient} 不区分 contextId
+ * 会在启动期产生 {@code FeignClientSpecification} 的 bean 命名冲突。
  */
 class PortalCommentAiClientWiringTest {
 

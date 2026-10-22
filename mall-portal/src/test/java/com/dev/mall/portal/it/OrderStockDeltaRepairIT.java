@@ -23,23 +23,24 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * MO-M11-6c（工单 11-6 写半，2026-10-19 用户授权）判据：逐单库存偏差**修复口**
- * （{@code reconcile_order_stock_delta} 的写半；复算半 = {@code StockDeltaInspectIT} 那格，MO-D104-3b）。
+ * 逐单库存偏差修复口的语义测试：{@code OpsReconcileService#repairOrderStockDelta}，即对账动作
+ * {@code reconcile_order_stock_delta} 的写入半边（只读复算的半边由 {@code StockDeltaInspectIT} 覆盖）。
  *
- * <p>判据钉四件事：
+ * <p>钉住四件事：
  * <ol>
- *   <li><b>目标值来自事务内 Σ在途 现算，⛔ 不来自请求体</b>（与 D104-1 写口/只读复算口逐字同源）；
- *   <li><b>幂等</b>：已一致 ⇒ ALREADY_CONSISTENT + 0 行；<b>全有或全无</b>的 Cas 形状由服务层保证
- *       （多行单里任一行 0 行 ⇒ 整单 409，夹具上以「sku 行中途消失」等价类由实现评审承担，IT 以单行档钉主格）；</li>
- *   <li><b>证据行 98/102 恒零触碰</b>：订单引用证据行 ⇒ 返回行 {@code protected_evidence_row=true}，
- *       98/102 的 lock_stock 逐字不动（AGENTS.md §2）；</li>
- *   <li><b>入参形状</b>：缺参/非法 ⇒ 409，订单不存在 ⇒ 404（⛔ 零行不许读成「一致」）。</li>
+ *   <li><b>目标值在事务内现算</b>：目标 lock_stock 等于「在途订单行数量之和」，与请求体无关，
+ *       且与只读复算接口取同一算法；</li>
+ *   <li><b>幂等</b>：已一致时返回 ALREADY_CONSISTENT 且零写入；多行订单「全有或全无」由服务层保证
+ *       （任一行更新 0 行则整单拒绝 409），本类夹具以单行订单钉住主路径；</li>
+ *   <li><b>证据行零触碰</b>：sku 98/102 是一次历史事故遗留的脏数据（lock_stock=-24/-8），刻意保留作对账证据；
+ *       订单引用它们时返回行 {@code protected_evidence_row=true}，两行的 lock_stock 逐字不动；</li>
+ *   <li><b>入参形状</b>：缺参/非法返回 409，订单不存在返回 404；零行不许读成「已一致」。</li>
  * </ol>
  *
- * <p>🔴 本表**只加行**（id 全在 990_00x / 990_10x 段），⛔ 不动证据行 98/102（只读它，绝对值逐字 -24/-8）。
- * 🟡 未覆盖：{@code POST /internal/ops/reconcile/order-stock-delta} 的**运行时**双门读数（内部令牌 401 /
- * 门控关闭 404）—— 挂在既有 {@link InternalOpsReconcileController} 类下，类级门控由既有 IT 断言过；
- * 网关侧执行器/验证器（{@code OpsRepairGateway}/{@code OpsRepairVerifier}）由 admin 侧判定集单测/IT 覆盖。
+ * <p>夹具只新增行（sku id 在 990_00x 段、订单 id 自 990_300 起），不改证据行 98/102（只读校验其绝对值）。
+ * 未覆盖：{@code POST /internal/ops/reconcile/order-stock-delta} 的运行时入口校验读数（缺内部令牌 401 /
+ * 功能开关关闭 404），由挂在 {@link InternalOpsReconcileController} 下的既有集成测试断言；
+ * 网关侧执行器/验证器（{@code OpsRepairGateway}/{@code OpsRepairVerifier}）由 admin 模块的测试覆盖。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -59,7 +60,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 })
 class OrderStockDeltaRepairIT {
 
-    /** 夹具专用号段（⛔ 不撞 98/102，也不撞种子里的任何一行）。 */
+    /** 夹具专用号段：避开证据行 98/102，也不与种子数据中的任何一行重叠。 */
     private static final long SKU = 990_003L;
     private static final long SKU_B = 990_004L;
     private static final long ORDER_BASE = 990_300L;
@@ -88,7 +89,7 @@ class OrderStockDeltaRepairIT {
         registry.add("sa-token.jwt-secret-key", () -> TEST_ONLY_JWT_SECRET);
     }
 
-    /** 前置自证：本批 ⛔ 零 DDL；两枚证据行必须逐字在位（不在 ⇒ 判据没对象）。 */
+    /** 前置自证：本类不执行任何 DDL；两枚证据行必须原样在位（否则后续用例没有校验对象）。 */
     @BeforeAll
     void assertEvidenceRowsAreInSitu() {
         assertThat(scalarLock(EVIDENCE_SKU_A)).as("夹具库里证据行 98 的 -24 在位").isEqualTo(-24);
@@ -143,7 +144,7 @@ class OrderStockDeltaRepairIT {
                 Integer.class, sku);
     }
 
-    // ------------------------------------------------------------------ 判据
+    // ------------------------------------------------------------------ 用例
 
     @Test
     @DisplayName("①阳性：单带偏差（lock 抬高）⇒ RECONCILED + lock 回 Σ在途；再跑 ⇒ ALREADY_CONSISTENT（幂等）")
@@ -152,7 +153,7 @@ class OrderStockDeltaRepairIT {
         seedSku(SKU_B, 2, 100);
         seedOrderWithItem(1, SKU, 2, 0, 0);    // 未付款 ⇒ 占锁 2
         seedOrderWithItem(2, SKU_B, 1, 0, 0);  // 未付款 ⇒ 占锁 1
-        // 造偏差：只把 SKU_B 的账面抬高（模拟「取消后锁未释放」的反向残留——账面比 Σ在途 多）
+        // 造偏差：只把 SKU_B 的账面抬高（模拟「取消后锁未释放」的残留——账面比在途订单行数量之和多）
         jdbc.update("UPDATE pms_sku_stock SET lock_stock = 9 WHERE id = ?", SKU_B);
         assertThat(scalarLock(SKU)).as("前置：SKU 本已一致").isEqualTo(2);
         assertThat(scalarLock(SKU_B)).as("前置：SKU_B 偏差存在（9 vs Σ在途 1）").isEqualTo(9);
@@ -194,7 +195,7 @@ class OrderStockDeltaRepairIT {
         assertThat(out.updatedRows).isEqualTo(1);
         assertThat(scalarLock(SKU)).as("已付款单贡献 0 ⇒ lock_stock 回 Σ在途 = 0").isEqualTo(0);
 
-        // 已软删同形状（口径格的第二半）
+        // 已软删订单同形状：行量同样不计入在途
         seedOrderWithItem(4, SKU, 2, 0, 1);   // 软删单：行量不计入
         OpsReconcileService.StockDeltaRepairOutcome out2 = opsReconcileService.repairOrderStockDelta(ORDER_BASE + 4);
         assertThat(out2.result).as("软删单贡献 0 ⇒ 无偏差可修").isEqualTo("ALREADY_CONSISTENT");

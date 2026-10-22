@@ -21,12 +21,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批345 · E 段复核（后端 E9）：审核留痕的「核验人」= 当前后台登录账号。
+ * 验证商品审核留痕的"核验人"字段取自当前登录的后台管理员。
  *
- * <p>改前 {@code updateVerifyStatus} 里硬编码 {@code setVertifyMan("test")} —— 审核记录全是假名
- * （审计面失真：谁审的、审没审，从留痕里读不出来）。现在取当前登录管理员 username；
- * 无登录上下文（单测直调 / 未来定时链）或账号行已删（{@code getCurrentAdmin} 会回 null）⇒ 退回 {@code "system"}，
- * ⛔ 不上抛（留痕缺名不该把审核动作整体打回，P-23 旁路口径同族）。
+ * <p>此前 {@code updateVerifyStatus} 硬编码 {@code setVertifyMan("test")}，审核记录全是假名，
+ * 从留痕里读不出是谁审的。现在取当前登录管理员的 username；取不到时退回 {@code "system"}：
+ * 无登录上下文（单元测试直调、未来的定时链）或账号已被删除（{@code getCurrentAdmin} 返回 null）
+ * 都算取不到。退回时不抛异常——留痕缺名不应把审核动作整体打回。
  */
 class ProductVerifyOperatorNameTest {
 

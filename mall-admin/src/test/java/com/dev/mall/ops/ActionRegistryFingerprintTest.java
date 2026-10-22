@@ -11,10 +11,11 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * MO-D104-{@code WO-7}：注册表内容指纹（无容器）。
+ * 动作注册表（{@code document/ops/actions.yaml}）的内容指纹，不起容器，只读文件。
  *
- * <p>三格：① 同一份文件两次装载指纹恒等（64 hex）；② **CRLF 副本指纹不变**（跨平台换行归一）；
- * ③ **改一行内容指纹必须变**（`registry_version` 不随内容涨，漂移凭据只能是指纹）。
+ * <p>验证三件事：同一份文件两次装载，指纹恒等且是 64 位十六进制；换成 CRLF 换行的副本，指纹不变
+ * （换行风格不算内容变化）；改一行内容，指纹必须变 —— {@code registry_version} 不会随内容自动增长，
+ * 能发现内容漂移的只有这个指纹。
  */
 class ActionRegistryFingerprintTest {
 

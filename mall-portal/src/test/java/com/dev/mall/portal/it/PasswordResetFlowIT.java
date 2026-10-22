@@ -30,18 +30,18 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * 批29 第三步 C-2/C-3 <b>找回密码链路的端到端形状</b>（契约 {@code E:\java-agent\mall-agent-web\plan\06}
- * §2/§3/§4/§5，判据 J3/J4/J5/J6 的 B 链路那半）。真 MySQL + 真 Redis（{@link PortalItMiddleware}）。
+ * 找回密码链路的端到端形状：申请下发凭据（{@code POST /sso/password/reset/request}）、
+ * 凭据确认改密（{@code POST /sso/password/reset/confirm}）、旧会话与旧口令的失效。真 MySQL + 真 Redis（{@link PortalItMiddleware}）。
  *
- * <p>🔴 为什么这几条必须真上下文：J3 断的是<b>两个分支的响应字节相同</b>（假对象测不到 HTTP 序列化），
- * J5 断的是<b>Redis 侧原子消费</b>（自己写的桩必然恒真），J6 断的是<b>会话真的被踢</b>
- * （{@code StpMemberUtil} 要 sa-token 上下文，纯单测里抛出来的异常形状跟真缺陷一模一样）。
+ * <p>为什么必须真上下文：两个分支的响应要比较字节（假对象测不到 HTTP 序列化）；重置凭据的一次性消费
+ * 发生在 Redis 侧（自己写的桩测不出来）；改密后旧 token 被踢要过 {@code StpMemberUtil}，
+ * 离开 sa-token 上下文时抛出的异常形状跟真缺陷一模一样，纯单测会误判。
  *
- * <p>🔴 夹具纪律（沿用第二步那次假红的教训）：<b>每个用例一台新手机号</b> —— 发码与找回都过 60s 间隔闸门，
- * 复用同号会在断言之前先被产品行为挡下。{@code SEQ} 必须 static（JUnit5 每条方法新建实例）。
+ * <p>夹具纪律：每个用例用一台新手机号 —— 发码与找回都过 60s 发送间隔限制，复用同号会在断言之前
+ * 先被产品行为挡下。{@code SEQ} 必须 static（JUnit5 每条测试方法新建实例）。
  *
- * <p>⚪ 台账口径：本类跑绿只证明<b>我方代码形状</b>。通道是 {@code logging}（凭据进日志不进接口），
- * 真投递「通道未验」；且两条新口<b>没进网关白名单</b> ⇒ 经网关打它们仍是 401，那是第 4 步的事。
+ * <p>覆盖边界：短信通道是 {@code logging}（凭据只进日志、不接真实运营商），真实投递不在本类验证范围；
+ * 这两条接口也没进网关白名单，经网关访问它们仍是 401，网关侧放行另行处理。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -52,7 +52,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
         "spring.cloud.sentinel.eager=false",
         "spring.rabbitmq.listener.simple.auto-startup=false",
         "management.tracing.enabled=false",
-        // 凭据只进日志的本地通道（06 §6 废掉 auth-code-echo 之后的正规开发口子）
+        // 凭据只进日志的本地短信通道（取代早期把凭据印进 HTTP 响应的 echo 通道）
         "mall.sms.channel=logging",
         "seckill.preheat-scan-ms=3600000",
         "seckill.cancel-sweep-ms=3600000",
@@ -65,7 +65,7 @@ class PasswordResetFlowIT {
     private static final long MEMBER_ID = 997_501L;
     private static final String SEED_PASSWORD = "it-seed-" + Long.toHexString(System.nanoTime());
     private static final String NEW_PASSWORD = "it-reset-new-1";
-    /** 号段与本仓其它 IT 错开：本类用 199 + 2xxxxxxx */
+    /** 号段与其它 IT 夹具错开：本类用 199 + 2xxxxxxx */
     private static final AtomicInteger SEQ = new AtomicInteger((int) (System.nanoTime() % 500));
 
     @Autowired
@@ -93,7 +93,7 @@ class PasswordResetFlowIT {
         registry.add("SA_TOKEN_JWT_SECRET", () -> TEST_ONLY_JWT_SECRET);
     }
 
-    /** 落一台会员，返回它的手机号（每个用例一台，避开 60s 间隔闸门） */
+    /** 落一台会员，返回它的手机号（每个用例一台，避开 60s 发送间隔限制） */
     private String newMember() throws Exception {
         String phone = freshPhone();
         MallMysqlContainer.update("DELETE FROM ums_member WHERE id=" + MEMBER_ID);
@@ -118,10 +118,10 @@ class PasswordResetFlowIT {
     }
 
     /**
-     * 从通道那一侧取回刚下发的凭据。
-     * 🔴 只能从通道取，不能从响应体取 —— 「凭据印进 HTTP 响应」正是第三步要消灭的那个形状。
+     * 从短信通道那一侧取回刚下发的凭据。
+     * 只能从通道取，不能从响应体取 —— 重置凭据绝不允许出现在 HTTP 响应里。
      * 先 {@code forget()} 是为了让「读到码」等价于「<b>这次</b>请求真投递了」，而不是上一步的残留
-     * （被频控挡下时通道不会收到东西，不清就会拿旧码继续跑，判据变假绿）。
+     * （请求被频控挡下时通道不会收到东西，不清就会拿旧码继续跑，断言失去对象）。
      */
     private String requestAndTakeToken(String phone) throws Exception {
         loggingSmsChannel.forget();
@@ -176,12 +176,12 @@ class PasswordResetFlowIT {
         phones.clear();
     }
 
-    // ===== J3 · 反枚举：两种手机号的响应<b>逐字节相同</b> =====
+    // ===== 反枚举：已注册与未注册两种手机号的响应逐字节相同 =====
     @Test
     @DisplayName("J3：已注册与未注册手机号打 C-2，响应字节完全相同；但只有已注册的那个真拿到凭据（阳性对照）")
     void requestResponseIsByteIdenticalForBothBranches() throws Exception {
         String registered = newMember();
-        String ghost = freshPhone(); // 库里没有这台号，也不发码 ⇒ 走「静默返回」那一支
+        String ghost = freshPhone(); // 库里没有这台号，也不发码，走「静默返回」那一支
 
         loggingSmsChannel.forget();
         MvcResult hit = requestReset(registered);
@@ -202,7 +202,7 @@ class PasswordResetFlowIT {
                 .as("凭据绝不出现在响应体（那是 auth-code-echo 那颗雷的形状）").doesNotContain(token);
     }
 
-    // ===== 端到端：申请 → 确认 → 新密码可登录、旧密码失效、旧会话被踢（J5/J6 的 B 链路那半）=====
+    // ===== 端到端：申请 → 确认 → 新密码可登录、旧密码失效、旧会话被踢 =====
     @Test
     @DisplayName("B 链路跑通：改到库里、旧口令登不进、新口令能登、改前的 token 立刻 401（J6-B）")
     void resetChainWorksEndToEnd() throws Exception {
@@ -224,7 +224,7 @@ class PasswordResetFlowIT {
         assertThat(staleLogin).as("🔴 旧口令还能登 = 库里根本没改过来，响应=%s", staleLogin).doesNotContain("\"token\"");
     }
 
-    // ===== J5 · 同一枚凭据不能用第二次 =====
+    // ===== 同一枚凭据不能用第二次 =====
     @Test
     @DisplayName("J5：同一枚 reset 凭据消费两次，第二次必须红，且第二次不许把密码又改掉")
     void tokenIsSingleUse() throws Exception {
@@ -239,7 +239,7 @@ class PasswordResetFlowIT {
         assertThat(infoCodeOf(login(NEW_PASSWORD))).as("第二次没改掉密码（新口令仍是第一次那个）").isEqualTo(200);
     }
 
-    // ===== J4 · 场景隔离的<b>服务层完整形态</b>（第二步只钉了缓存层那半）=====
+    // ===== 场景隔离：注册场景的码不能用于找回确认 =====
     @Test
     @DisplayName("J4：register 场景的 6 位码喂进 C-3 必须被拒（两场景凭据不通用），且失败文案与「没这号」同一句")
     void registerCodeCannotOpenTheResetConfirmDoor() throws Exception {
@@ -255,7 +255,7 @@ class PasswordResetFlowIT {
                 .as("🔴 与「token 不对」同一句 —— 不能从文案区分出「这台号有在途凭据」").isEqualTo("重置凭据无效或已过期，请重新申请");
     }
 
-    // ===== 06 §3 弱绑定：来源 IP 变了不拒 =====
+    // ===== 弱绑定：来源 IP 变了不拒 =====
     @Test
     @DisplayName("弱绑定：申请与确认来自不同 IP 仍能改成（现状匿名流量共用源 IP，硬绑会挡死真实用户）")
     void ipChangeDoesNotBlockConfirm() throws Exception {
@@ -276,7 +276,7 @@ class PasswordResetFlowIT {
         assertThat(infoCodeOf(login(NEW_PASSWORD))).isEqualTo(200);
     }
 
-    // ===== 06 §4 · A 链路改密要作废在途的找回凭据 =====
+    // ===== 登录态改密要作废在途的找回凭据 =====
     @Test
     @DisplayName("A 链路改完密，手上那枚还没用掉的找回 token 必须失效（否则旧钥匙留着）")
     void loggedInPasswordChangeRevokesInFlightResetToken() throws Exception {

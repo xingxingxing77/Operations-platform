@@ -25,17 +25,18 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批190 · 批181「订单 close 的同集逻辑」的**真库**判据（C 档 · 独立容器 MySQL）。
+ * 订单关闭「同集」逻辑在真实 MySQL（独立容器）上的行为验证：关闭一批订单时，状态更新与操作历史插入
+ * 必须基于同一个 id 集合 —— 已删订单（delete_status=1）既不被改状态、也不留一行幽灵历史，
+ * 而"对得上"的那批两条路严格同集。
  *
- * <p>🔴 为什么单测不够：批181 的 A 档判据（{@code OrderCloseHistoryTest}）把 mapper 打了桩，
- * 断言的是"两边的 id 集合一样"这件事**在对象上**成立；而这条链真正在真库上跑的是两段 SQL ——
- * `selectByExample(delete_status=0 AND id IN ids)` + `updateByExampleSelective` + 一条**批量 INSERT**
- * （{@code OmsOrderOperateHistoryDao.insertList}，五列写成一句 `VALUES (..),(..)`）。
- * 列名写错一个、批量语句少一列，桩测**一个字都不会红**。
+ * <p>为什么单测不够：{@code OrderCloseHistoryTest} 把 mapper 打了桩，断言的是"两边的 id 集合一样"
+ * 在对象上成立；而这条链真正在真库上跑的是两段 SQL ——
+ * {@code selectByExample(delete_status=0 AND id IN ids)} + {@code updateByExampleSelective} + 一条批量 INSERT
+ * （{@code OmsOrderOperateHistoryDao.insertList}，五列写成一句 {@code VALUES (..),(..)}）。
+ * 列名写错一个、批量语句少一列，桩测一个字都不会报错。
  *
- * <p>本类只做真表才量得到的事：**已删订单（delete_status=1）既不被改状态、也不留幽灵历史行**，
- * 而"对得上"的那批两条路**严格同集**。夹具复制一条种子订单、`order_sn` 带 UUID；
- * 订单 id 由库自增（MBG 的 insert 列清单不含 id）⇒ 读回 {@code getId()} 再用。
+ * <p>夹具复制一条种子订单、{@code order_sn} 带 UUID；订单 id 由数据库自增生成（MBG 生成的 insert
+ * 列清单不含 id）⇒ 读回 {@code getId()} 再使用。
  */
 @Tag("integration")
 @ActiveProfiles("it")

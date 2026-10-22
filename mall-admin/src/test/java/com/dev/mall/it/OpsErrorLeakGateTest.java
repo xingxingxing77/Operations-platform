@@ -14,20 +14,19 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * R2 · 两条**无容器**静态闸（跑在默认门禁 {@code mvn -o test} 里）：
+ * 两条不依赖容器的静态检查（在默认单元测试 {@code mvn -o test} 中运行）。
  *
  * <ul>
- *   <li><b>B-12 异常原文不许进响应</b>：{@code /ops} 四枚控制器的失败分支原先把 {@code e.getMessage()}
- *       直接拼进 body ⇒ 表名/列名/SQL 片段随 500 一起回给前端。现在只回稳定码，原文进服务端日志。</li>
- *   <li><b>B-16 工作流代理口必须有门控</b>：{@code OpsWorkflowController} 原先缺
- *       {@code @ConditionalOnProperty(mall.ops.enabled=true)} ⇒ 关着 ops 面却独留三枚会去敲 mall-ai 的口。</li>
+ *   <li><b>异常原文不许进响应</b>：{@code /ops} 四枚控制器的失败分支原先把 {@code e.getMessage()}
+ *       直接拼进响应体，表名、列名、SQL 片段会随 500 一起返回给前端。现在只返回稳定错误码，原文写服务端日志。</li>
+ *   <li><b>工作流代理接口必须有开关</b>：{@code OpsWorkflowController} 原先缺
+ *       {@code @ConditionalOnProperty(mall.ops.enabled=true)}，运维面关闭时仍留下三个会去调用 mall-ai 的接口。</li>
  * </ul>
  *
- * <p>⚠️ 本闸只证"源码里没有那种写法"，⛔ 不证运行时响应体（那要起 Spring/MockMvc，形制见
- * {@code OpsWorkflowProxyIT}）；口径如实标在这里，⛔ 拿本闸冒充 live 读数。
+ * <p>本类只证明源码里没有那种写法，不证明运行时响应体；运行时的形状由 {@code OpsWorkflowProxyIT} 覆盖。
  *
- * <p>🔴 扫描面**刻意不含** {@code OpsRepairGateway}：那里 {@code envelope.put("message", e.getMessage())}
- * 是 {@code ApiException}（portal 业务门拒因，属契约内容，R0 起只有这一种进入），与"内部异常原文"不是一类。
+ * <p>扫描范围刻意不含 {@code OpsRepairGateway}：那里的 {@code envelope.put("message", e.getMessage())}
+ * 返回的是 {@code ApiException} 的提示语（portal 业务校验的拒绝原因，属于接口契约内容），与内部异常原文不是一类。
  */
 class OpsErrorLeakGateTest {
 
@@ -37,7 +36,7 @@ class OpsErrorLeakGateTest {
             "mall-admin/src/main/java/com/dev/mall/controller/OpsDiagnosisController.java",
             "mall-admin/src/main/java/com/dev/mall/controller/OpsDashboardController.java");
 
-    /** 阳性对照：这条"坏样本"必须被同一个判定函数抓到，否则下面的"零命中"是恒真。 */
+    /** 正向对照：这段「坏写法」必须被同一个判定函数抓到，否则后面的零命中断言等于没测。 */
     private static final String BAD_SAMPLE =
             "            return CommonResult.failed(\"READ_FAILED：\" + e.getMessage());";
 

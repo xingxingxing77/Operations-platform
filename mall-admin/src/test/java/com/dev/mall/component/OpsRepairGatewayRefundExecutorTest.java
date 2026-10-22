@@ -14,20 +14,21 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * R0-B01 判据：`execute_approved_refund` 执行体的**两分类**。
+ * 运维修复网关退款执行体 {@code execute_approved_refund} 的结果两分类：
  *
  * <ul>
- *   <li>portal **明确拒绝**（{@link ApiException}）⇒ 就地 409 信封（{@code CANDIDATE_REJECTED}）；</li>
- *   <li>Feign 超时/连接失败/解码失败（任意其他 RuntimeException）⇒ **向上抛**，由网关 ⑩b 转
- *       {@code RECOVERING}；⛔ 不得被吞成"业务拒绝"（旧形状 = {@code catch (Exception)}）。</li>
+ *   <li>portal 明确拒绝业务（抛 {@link ApiException}）⇒ 就地返回 409 信封（{@code CANDIDATE_REJECTED}）；</li>
+ *   <li>Feign 超时/连接失败/解码失败（任意其他 RuntimeException）⇒ 原样向上抛，由网关转入
+ *       {@code RECOVERING}；不得用 {@code catch (Exception)} 把它吞成"业务拒绝"。</li>
  * </ul>
  *
- * <p>为什么直接钉执行体而不是走 {@code execute()}：该动作现为 `enabled=false`（REFUND_CHANNEL_UNVERIFIED）
- * 且需审批，走全链只能靠临时改注册表 + 造审批链，判据会把"守卫"和"分类"两件事混在一起。
+ * <p>为什么直接测执行体而不走 {@code execute()}：该动作当前默认关闭（{@code enabled=false}，
+ * 原因 REFUND_CHANNEL_UNVERIFIED）且需审批，走全链只能靠临时改注册表 + 造审批记录，
+ * 会把"开关守卫"和"结果分类"两件事混在一起。
  */
 class OpsRepairGatewayRefundExecutorTest {
 
-    /** 只实现本执行体用到的那一个方法（接口还有四枚别的方法 ⇒ 用代理，不被无关签名拖累）。 */
+    /** 用动态代理只实现执行体用到的那一个方法 refund（接口其余方法被调到即抛异常，避免无关签名干扰）。 */
     private static OmsOrderReturnApplyService refundService(AtomicInteger calls, PortalRefundResult result,
                                                              RuntimeException boom) {
         return (OmsOrderReturnApplyService) java.lang.reflect.Proxy.newProxyInstance(
@@ -81,7 +82,7 @@ class OpsRepairGatewayRefundExecutorTest {
         assertEquals("NOT_EFFECTIVE", env.get("outcome_code"));
     }
 
-    /** 明确拒绝：portal 回业务门信封 ⇒ 409 信封（不抛）。 */
+    /** portal 回业务拒绝信封（抛 ApiException）：转为 409 信封，不向上抛。 */
     @Test
     void apiExceptionIsExplicitRejection() {
         AtomicInteger calls = new AtomicInteger();
@@ -96,8 +97,8 @@ class OpsRepairGatewayRefundExecutorTest {
     }
 
     /**
-     * 🔴 B-01 的核心：超时/IO/解码失败**必须上抛**（⇒ 网关 ⑩b 转 RECOVERING）。
-     * 变异刀：把 catch 改回 {@code Exception} ⇒ 本格恰红（返回值而不是抛）。
+     * 核心契约：超时/IO/解码失败必须原样上抛（网关据此转入 RECOVERING）。
+     * 若把执行体的捕获范围改回 {@code Exception}，本用例即失败（异常被吞、变成返回值而不是抛出）。
      */
     @Test
     void responseLossIsRethrownNotSwallowed() {
@@ -112,7 +113,7 @@ class OpsRepairGatewayRefundExecutorTest {
         assertEquals("Read timed out", thrown.getMessage());
     }
 
-    /** 缺 apply_id ⇒ 409 且**不调** portal（参数不全不是"业务拒绝"，更不该发请求）。 */
+    /** 缺 apply_id：返回 409 且不调 portal（参数不全是入参问题，不该把请求发出去）。 */
     @Test
     void missingApplyIdRejectedBeforeCallingPortal() {
         AtomicInteger calls = new AtomicInteger();

@@ -27,20 +27,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * 04 §H-4（MO-F4bv 对账批已批 · 2026-10-19 MO-M2c 实施）：{@code POST /comment/{id}/status}
- * 从「无条件 {@code success(null)}」改为**回 {@code int count}，0 行 ⇒ 409 +
- * {@code COMMENT_STATUS_NOT_CHANGED}**（码预登记于 {@code docs/api/error-codes.md} §C）。
+ * 管理端 {@code POST /comment/{id}/status} 的接口契约：成功时返回受影响行数（{@code int count}）；
+ * 影响行数为 0（id 不存在，或重复置同一状态）时返回 409 + 具名错误码
+ * {@code COMMENT_STATUS_NOT_CHANGED}，而不是 200。
  *
- * <p>为什么非要有这一类：改前影响行数不回、id 不存在也 200 —— 前端只能按「200 即改成功」处理，
- * 「改了一条不存在的评价」与「真的改成了」在响应上完全同形。本类钉三发：
+ * <p>为什么要钉住这个契约：接口曾无条件返回 {@code success(null)}——影响行数不上抛、id 不存在也是 200，
+ * 前端只能把「200 即改成功」当真，「改了一条不存在的评价」与「真的改成了」在响应上完全同形。
+ * 本类覆盖三个场景：
  * <ol>
- *   <li><b>阳性</b>：合法修改 ⇒ 200 + {@code data=1} + 库里真的翻了（否则两条 409 可以是"路径写错"的功劳）；</li>
- *   <li><b>不存在 id</b> ⇒ 409 + 专名码 + **零写**（夹具行的 show_status 逐值不变）；</li>
- *   <li><b>重复置同一状态</b> ⇒ 409 + 专名码（MySQL 对"值没变"的 UPDATE 记 0 行；
- *       ⛔ 若驱动回 found-rows 语义这一发会红 —— 那正是本类要暴露的契约缺口，不是可以绕过的噪声）。</li>
+ *   <li>合法修改 ⇒ 200 + {@code data=1} + 库里 show_status 真的翻转（没有这一条，
+ *       后两个 409 用例即使通过也可能只是路径写错之类的无关原因，证明不了接口真的在改数据）；</li>
+ *   <li>id 不存在 ⇒ 409 + 具名错误码 + 零写入（夹具行的 show_status 逐值不变）；</li>
+ *   <li>重复置同一状态 ⇒ 409 + 同一错误码（MySQL 对"值没变"的 UPDATE 记 0 行；若驱动改成
+ *       返回匹配行数的语义，这个用例会失败——那正是本类要暴露的契约缺口，不是可以绕过的噪声）。</li>
  * </ol>
  *
- * <p>夹具号段 997_35x（本仓 IT 保留段）+ {@code @AfterEach} 删净。
+ * <p>夹具 id 用 997_35x 号段（集成测试夹具的保留号段），{@code @AfterEach} 删净。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -51,7 +53,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
         "management.tracing.enabled=false",
 })
 @AutoConfigureMockMvc
-@Import(AdminItAuthSeam.class) // 业务判据要带登录态（本口在 /comment/** 的 /** 守卫之下）
+@Import(AdminItAuthSeam.class) // 接口位于 /comment/** 的登录守卫之下，业务用例必须带登录态才能调通
 class AdminCommentStatusIT {
 
     private static final String TEST_ONLY_JWT_SECRET = "it-h4-" + UUID.randomUUID();

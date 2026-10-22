@@ -16,11 +16,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批329 · RL3 甲启用路径 b 的判据：入口净化器的四条钉子（全离线，MockServerWebExchange）。
+ * 网关入口 {@code X-Forwarded-For} 净化器（{@link ForwardedHeadersSanitizer}）的单元测试，
+ * 全部离线跑在 MockServerWebExchange 上。
  *
- * <p>钉的失效模式：① 伪造头没被洗掉（= 什么都没做，D101 的洞原样在）；② 没头时不补真值
- * （下游取末跳会拿不到东西）；③ 取不到对端时把伪造值留下（最差形状）；④ 排序不在内置过滤器之后
- * （改写被覆盖 = 静默失效）。
+ * <p>每个用例对应一种实现可能失效的方式：① 伪造头没被替换掉（等于什么都没做）；
+ * ② 没有该头时不补真实对端地址（下游取最后一跳会拿不到值）；③ 取不到对端地址时反而保留
+ * 伪造值（最危险的形态）；④ 过滤器顺序不在内置 {@code XForwardedHeadersFilter} 之后
+ * （改写被覆盖 ⇒ 静默失效）。
  */
 class ForwardedHeadersSanitizerTest {
 
@@ -89,13 +91,13 @@ class ForwardedHeadersSanitizerTest {
 
     @Test
     void orderRunsRightAfterTheBuiltInFilter() {
-        // 内置 XForwardedHeadersFilter 缺省 order = 0（字节码现读）；本过滤器必须严格在其后 ⇒ 改写是最终值
+        // 内置 XForwardedHeadersFilter 的缺省 order 为 0；本过滤器必须严格排在其后，改写才是最终生效值
         assertThat(new ForwardedHeadersSanitizer().getOrder()).isEqualTo(1);
     }
 
     @Test
     void multipleHeaderLinesAreCollapsedToOne() {
-        // 直连侧的多行头（网关实测见过 getHeaders 多行）也一样被 set 收拢
+        // 直连场景也会出现多行头（getHeaders 返回多行），同样被 set 收拢成单一值
         ServerWebExchange seen = run(exchangeWith("127.0.0.2", "a", "b"));
         List<String> values = seen.getRequest().getHeaders().get(ForwardedHeadersSanitizer.XFF);
         assertThat(values).hasSize(1).containsExactly("127.0.0.2");

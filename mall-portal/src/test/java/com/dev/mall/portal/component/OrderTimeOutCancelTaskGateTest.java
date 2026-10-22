@@ -9,14 +9,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
 /**
- * 兜底定时器的门控（D30 代价① 的止血：普通订单超时取消不能再靠「没人跑的这个类」当入口）。
- * 零容器、零 Spring Boot 上下文：只钉「配了 true 才有 bean，没配就没 bean」——
- * {@code @Scheduled} 由宿主类是不是 bean 决定（上一轮的洞正是 {@code //@Component} 让 {@code @Scheduled}
- * 静默失效，见 {@code logs/2026-09-21-BUG-B1-forensics-blocked-env.md}），所以 bean 存在性就是这条链路的开关。
+ * 超时订单自动取消的兜底定时器：注册与执行完全由配置控制。
+ * 不启动 Spring Boot 容器，只验证「配了 true 才有 bean，没配就没 bean」——
+ * {@code @Scheduled} 只在宿主类是 bean 时才会被调度（历史缺陷正是宿主类的
+ * {@code @Component} 被注释掉，导致 {@code @Scheduled} 静默失效、定时器从不执行），
+ * 所以 bean 的存在性就是这条链路的开关。
  *
- * <p>🔴 反向那半同样要钉住：{@code application.yml} 基线是 false，IT 用 {@code @ActiveProfiles("it")}
- * 拿到的就是这个基线 ⇒ 断言中途不会有一条十分钟扫描把夹具吃掉。这条从「靠注释掉的注解」换成「靠配置」，
- * 所以配置必须被断言而不是被相信。
+ * <p>关闭的那一半同样要验证：{@code application.yml} 默认值是 false，集成测试用
+ * {@code @ActiveProfiles("it")} 拿到的就是这个默认值 ⇒ 测试执行期间不会有十分钟一次的
+ * 扫描把测试数据里的订单取消掉。开关从「手工注释注解」改成「由配置控制」后，
+ * 配置决定行为，必须用断言验证而不是想当然相信。
  */
 class OrderTimeOutCancelTaskGateTest {
 

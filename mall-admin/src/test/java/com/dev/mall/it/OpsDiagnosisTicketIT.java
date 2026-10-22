@@ -38,21 +38,22 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * MO-D104-{@code WO-2.5}：SSE 一次性票口 {@code POST /ops/diagnosis-tickets/{runId}}（04 §A3:66，卡 M7 步骤 4）。
+ * SSE 一次性票口 {@code POST /ops/diagnosis-tickets/{runId}} 的集成测试。
  *
- * <p>🔴 判据钉的是「票是谁的、活多久、拿不到票时会不会假装拿到」，不是「回了个 200」：
+ * <p>验证的是票的本质属性（票属于谁、有效期多久、拿不到票时如何失败），而不只是返回 200：
  * <ol>
- *   <li>run 存在 ⇒ 200 + `{ticket, expires_in}`；转调 portal 的**身份只从 Sa-Token 会话取**，⛔ 请求体/路径；
- *       TTL 按契约 **60 s** 收窄（⛔ 静默沿用既有 300 s）；</li>
- *   <li>run 不存在 / runId 非数字 ⇒ 404 `OPS_RUN_NOT_FOUND`，且**一次都不许转调 portal**；</li>
- *   <li>portal 不可用（抛异常）或回非 200 / 缺 ticket ⇒ 结构化 503 `OPS_TICKET_UNAVAILABLE`，⛔ 把异常 500 抛给前端、
- *       ⛔ 返回一枚空票；</li>
- *   <li>本口**不写库**：run/incident 行数与状态在调用前后不变。</li>
+ *   <li>run 存在 ⇒ 200 + `{ticket, expires_in}`；转调 portal 换票时，身份只从 Sa-Token 会话中取，
+ *       不接受请求体或路径参数传入；TTL 按契约收窄为 60 秒，不静默沿用运营票默认的 300 秒；</li>
+ *   <li>run 不存在 / runId 非数字 ⇒ 404 `OPS_RUN_NOT_FOUND`，且完全不转调 portal；</li>
+ *   <li>portal 不可用（抛异常）、返回非 200 或响应缺少 ticket ⇒ 返回结构化 503 `OPS_TICKET_UNAVAILABLE`，
+ *       不把异常原样抛给前端，也不下发一枚空票；</li>
+ *   <li>该接口不写库：run/incident 的行数与状态在调用前后不变。</li>
  * </ol>
  *
- * <p>夹具走产品链：真报障口建事件 ⇒ 真 diagnose 口建 run（202）⇒ 拿 run_id 去签票。portal 只在 IT 里被
- * {@code @MockBean} 顶掉（admin 的一次性容器里没有 portal；换票的**签发侧**判据在 portal 自己的
- * {@code AiTicketServiceOperatorTest}）。号段 991_431；{@code @AfterEach} 删净 + 回读为零。
+ * <p>夹具走真实产品链路：调报障接口建事件 ⇒ 调 diagnose 接口建 run（202 受理）⇒ 用 run_id 签票。
+ * portal 客户端仅在测试中用 {@code @MockBean} 顶替（admin 的测试容器里没有 portal；换票签发侧的
+ * 行为由 portal 自己的 {@code AiTicketServiceOperatorTest} 覆盖）。测试数据使用固定号段 991_431；
+ * {@code @AfterEach} 删除夹具并回读计数为零。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -65,7 +66,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "management.tracing.enabled=false",
 })
 @AutoConfigureMockMvc
-@Import(AdminItAuthSeam.class) // /ops/** 在 admin 登录守卫内（同 OpsIncidentCloseIT 的 seam）
+@Import(AdminItAuthSeam.class) // /ops/** 受 admin 登录守卫保护，注入测试用登录态以通过守卫
 class OpsDiagnosisTicketIT {
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -146,7 +147,7 @@ class OpsDiagnosisTicketIT {
         return JSON.readTree(body).get("data").get("incident_no").asText();
     }
 
-    /** 真 diagnose 口建 run（202 受理）⇒ 返回 run_id（⛔ 手插：建 run 的身份与归并都走被测链路） */
+    /** 调真实的 diagnose 接口建 run（202 受理）并返回 run_id；不直接插库，让建 run 的身份与归属逻辑都走被测链路 */
     private long createRun(String incidentNo) throws Exception {
         String body = mockMvc.perform(post("/ops/incidents/" + incidentNo + "/diagnose"))
                 .andExpect(status().isAccepted())
@@ -155,7 +156,7 @@ class OpsDiagnosisTicketIT {
         return JSON.readTree(body).get("data").get("run_id").asLong();
     }
 
-    // ---------------- 判据 ----------------
+    // ---------------- 核心用例 ----------------
 
     @Test
     @DisplayName("①a run 存在 ⇒ 200 + ticket + expires_in；转调身份只从 Sa-Token 会话取")
@@ -190,7 +191,7 @@ class OpsDiagnosisTicketIT {
                 .as("04 §A3 契约：SSE 票 60 s，⛔ 静默沿用 300 s").isEqualTo(60);
     }
 
-    /** portal 换票口的成功回包（形状 = portal 的 AiTicket：ticket/expiresIn/sessionId/scope） */
+    /** 桩定 portal 换票接口的成功响应，字段形状与 portal 的 AiTicket 一致：ticket/expiresIn/sessionId/scope */
     private void stubTicket(int ttlSeconds) {
         when(portalAiTicketClient.operator(any())).thenReturn(CommonResult.success(Map.of(
                 "ticket", "tk-ops-wo25-1",
@@ -245,7 +246,7 @@ class OpsDiagnosisTicketIT {
                         .value(org.hamcrest.Matchers.containsString("OPS_TICKET_UNAVAILABLE")));
     }
 
-    // ---------------- 工装 ----------------
+    // ---------------- 数据库辅助方法 ----------------
 
     private static void update(String... sqls) {
         try (Connection c = AdminItMiddleware.connect(); Statement s = c.createStatement()) {

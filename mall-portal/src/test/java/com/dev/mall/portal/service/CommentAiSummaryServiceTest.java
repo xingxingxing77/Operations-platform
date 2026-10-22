@@ -27,12 +27,14 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * 批177 · A5 摘要 portal 透传的判据（A 档零容器；对端用 JDK 内置 {@link HttpServer} 起桩口 = 真 HTTP）。
+ * 商详页评论 AI 摘要：mall-portal 对 mall-ai 摘要接口（{@code /analysis/summary}）的透传行为。
+ * mall-ai 对端用 JDK 内置 {@link HttpServer} 起真实 HTTP 桩服务模拟；纯单测，不起容器。
  *
- * <p>钉五件事：① 功能未配（base-url 空）⇒ `summary-disabled` 且**一次都不查库**；
- * ② 送 mall-ai 的请求体**恰好四键**（productId/productName/aspects/analyzedCount）且维度行
- * 用对面的驼峰键名 —— 脱敏纪律是「这边根本不塞原文」；③ 行数超 50 被服务层截断（对面对超长是整条拒）；
- * ④ 对面「按设计不出话」（data:null + reason）原样递给 C 端；⑤ 对面 5xx / 不可达 ⇒ 降级形状、⛔ 不抛。
+ * <p>覆盖五件事：① 功能未配置（base-url 为空）⇒ 返回 `summary-disabled` 且一次都不查库；
+ * ② 发给 mall-ai 的请求体恰好四个键（productId/productName/aspects/analyzedCount），维度行
+ * 用对端的驼峰键名——脱敏纪律是本侧不塞评论原文；③ 维度行超过 50 条由服务层截断（对端对超长输入是整条拒绝）；
+ * ④ 对端按设计拒绝作答（data 为 null + reason）时响应原样透传给调用方；
+ * ⑤ 对端 5xx / 不可达 ⇒ 返回降级形状（http-500 / unreachable），不抛异常。
  */
 class CommentAiSummaryServiceTest {
 

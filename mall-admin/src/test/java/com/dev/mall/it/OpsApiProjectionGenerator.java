@@ -13,14 +13,14 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * MO-D104-{@code WO-6}：{@code /ops/**} 投影的**结构生成器**（无 Spring 上下文、无容器）。
+ * {@code /ops/**} 接口清单投影的结构生成器（无 Spring 上下文、无容器，纯源码扫描）。
  *
  * <p>唯一事实源 = 控制器上的 {@code @RequestMapping}（类级前缀 + 方法级 value/method）；生成物
- * {@code docs/api/ops-api.paths.generated.txt} 是「代码里到底有哪些口」的机器投影，由
- * {@link OpsApiProjectionGateTest} 挂门禁：**生成物与提交内容 diff 为空** + yaml 的 path 集合与代码逐条相等。
+ * {@code docs/api/ops-api.paths.generated.txt} 是「代码里到底有哪些接口」的机器投影，由
+ * {@link OpsApiProjectionGateTest} 守护：生成物与已提交内容 diff 为空，且 yaml 的 path 集合与代码逐条相等。
  *
- * <p>⚠️ 只生成**结构**（method + path）；04 的语义描述与 schema 仍在手写的 {@code ops-api.yaml} 里 ——
- * 两者用本门禁对齐，⛔ 把 04 的语义复制两份。
+ * <p>只生成结构（method + path）；接口的语义描述与 schema 仍在手写的 {@code ops-api.yaml} 里 ——
+ * 两者用上述测试对齐，不要把语义描述复制两份。
  */
 final class OpsApiProjectionGenerator {
 
@@ -58,7 +58,7 @@ final class OpsApiProjectionGenerator {
         return sb.toString();
     }
 
-    /** 控制器目录：仓库根口径是 {@code mall-admin/src/...}，模块目录口径是 {@code src/...}。 */
+    /** 控制器目录：从仓库根跑时是 {@code mall-admin/src/...}，从模块目录跑时是 {@code src/...}。 */
     static Path controllerDir(Path root) {
         for (Path candidate : List.of(root.resolve("mall-admin/src/main/java/com/dev/mall/controller"),
                 root.resolve("src/main/java/com/dev/mall/controller"))) {

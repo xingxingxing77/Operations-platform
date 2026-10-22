@@ -18,17 +18,18 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * BUG-B4 的 {@code T-24}（普通下单锁定的 TOCTOU 超卖）与 {@code T-25}（updateOrderStatus 的状态条件）
- * 从黑盒读数固化成回归网（队列 Q5）。
+ * 普通下单锁定库存的并发（TOCTOU）超卖防护与 {@code updateOrderStatus} 状态条件的回归测试。
  *
- * 断言落在 DAO 而不是 {@code generateOrder}：守卫本身在 SQL 里（{@code PortalOrderDao.xml:71-76}），
- * 而走整条下单链路要把购物车、促销、订单落库与 MQ 全拖进上下文 —— 那是 Q5 步骤 2「MockMvc 链路」的活。
- * 这一层先钉住「守卫挡住/放行」与「下单只加 lock_stock、支付才扣 stock」的口径。
+ * <p>断言直接落在 {@link PortalOrderDao} 的 SQL 上，而不是整条 {@code generateOrder} 下单链路：
+ * 守卫本身写在 SQL 里（{@code PortalOrderDao.xml:71-76}），而走完整链路要把购物车、促销、订单落库与 MQ
+ * 全部拉进测试上下文，成本不成比例。这一层验证的是「守卫挡住/放行」以及
+ * 「下单只加 lock_stock、支付才扣 stock」这两条库存规则。
  *
- * ✅ 本类**同时覆盖** {@code releaseSkuStockLock} 与 {@code updateSkuStock} 的守卫（批11，网外⑤「丙」档落地）：
- * 两条语句从「多行 CASE + {@code id IN(...)}」改成<b>按 (skuId, qty) 单行 + 下限守卫</b>，
- * 于是「账面量不够」从「静默把 {@code lock_stock} 写成负数（= 凭空多出可卖量，超卖方向）」变成「0 行、由调用方决定回滚」。
- * 服务级的两档处置（会员/扫描抛回滚、MQ 只记错）在 {@code PaymentCallbackIT}，本类只钉 SQL 形状。
+ * <p>同时覆盖 {@code releaseSkuStockLock} 与 {@code updateSkuStock} 两个守卫语句：
+ * 它们的写法是<b>按 (skuId, qty) 单行更新 + 数量下限守卫</b>，因此「库存量不够」时结果是
+ * 影响 0 行、由调用方决定回滚，而不是旧写法那样静默把 {@code lock_stock} 写成负数
+ * （负 lock_stock 等于凭空多出可卖量，即超卖方向）。服务层对不同调用方的处置
+ * （会员/扫描路径抛回滚、MQ 路径只记错误）在 {@code PaymentCallbackIT} 验证，本类只盯 SQL 行为。
  */
 @Tag("integration")
 @SpringJUnitConfig(GuardSqlTestConfig.class)
@@ -60,8 +61,8 @@ class OrderStockGuardIT {
     }
 
     /**
-     * T-24 主体：剩余库存 5，20 个线程各锁 1 件 —— 恰好 5 个拿到行数 1，lock_stock 只能到 5，
-     * 且 stock 不动（mall 的口径是下单只加 lock_stock，支付才扣 stock）。连跑 3 轮。
+     * 并发超卖主体场景：剩余库存 5，20 个线程各锁 1 件 —— 恰好 5 个拿到行数 1，lock_stock 只能到 5，
+     * 且 stock 不动（下单只加 lock_stock，支付才扣 stock）。连跑 3 轮。
      */
     @Test
     void lockSkuStockNeverLetsConcurrentOrdersOversell() throws Exception {
@@ -103,10 +104,10 @@ class OrderStockGuardIT {
     }
 
     /**
-     * 丙档释放守卫（网外⑤ 的第 1、2 条判据合并成一条）：守卫挡住时<b>行数 0 且列不变</b>，绝不写负。
+     * 释放守卫：守卫挡住时<b>影响 0 行且各列不变</b>，绝不把 lock_stock 写成负数。
      *
-     * <p>🔴 同形状配<b>阳性对照</b>（{@code lock_stock=2} 释放 1 件必须放行）—— 少了那半边，
-     * 「0 行」完全可能是夹具没插对或映射坏了，而不是守卫在起作用。
+     * <p>同一条测试里配了放行的正向用例（{@code lock_stock=2} 释放 1 件必须成功）——
+     * 少了这一半，「0 行」完全可能是夹具没插对或映射坏了，而不是守卫在起作用。
      */
     @Test
     void releaseGuardRejectsMoreThanWhatIsLocked() {
@@ -126,8 +127,8 @@ class OrderStockGuardIT {
     }
 
     /**
-     * 支付扣减守卫（网外⑤ 的第 3 条 SQL 侧）：{@code stock} 与 {@code lock_stock} 两道下限，
-     * 任一不过就<b>整行不动</b> —— 老写法是两列各自一条 CASE，会出现「扣了 stock 却没回退 lock」这种半截账。
+     * 支付扣减守卫：{@code stock} 与 {@code lock_stock} 两道下限在<b>同一条语句</b>里，
+     * 任一不过就<b>整行不动</b> —— 旧写法是两列各自一条 CASE，会出现「扣了 stock 却没回退 lock」这种半截账。
      */
     @Test
     void updateSkuStockGuardRejectsInsufficientStockOrLock() {
@@ -148,8 +149,8 @@ class OrderStockGuardIT {
     }
 
     /**
-     * T-25 / 支付幂等闸门的形状：expectStatus 不匹配即 0 行，重复回调第二次拿不到行数。
-     * expectStatus 传 null 是无条件改（后台批量操作用的就是这一档），照实钉住现状口径。
+     * 支付回调幂等所依赖的状态条件：expectStatus 与当前状态不匹配即影响 0 行，重复回调第二次拿不到行数。
+     * expectStatus 传 null 表示无条件更新（后台批量操作依赖这一行为），这里照实锁定现状。
      */
     @Test
     void updateOrderStatusOnlyRewritesWhenExpectedStatusMatches() {
@@ -215,7 +216,7 @@ class OrderStockGuardIT {
         return MallMysqlContainer.scalarLong("SELECT lock_stock FROM pms_sku_stock WHERE id = " + skuId);
     }
 
-    /** 夹具行都在 96 万段，负数只会是守卫失守造成的 */
+    /** 夹具行都插在 id 96 万段，这一段出现负数只可能是守卫失守造成的 */
     private long negativeLockRows() {
         return MallMysqlContainer.scalarLong(
                 "SELECT COUNT(*) FROM pms_sku_stock WHERE id >= 960000 AND (lock_stock < 0 OR stock < 0)");

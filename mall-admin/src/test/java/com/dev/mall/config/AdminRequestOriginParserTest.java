@@ -6,11 +6,13 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * 批317（RL3 第一层）→ 批325（第二层 · 可信代理）：来源解析器的钉子。
+ * 请求来源解析器的行为测试，覆盖可信代理两层规则。
  *
- * <p>口径：**仅当对端 ∈ 可信集**才取 `X-Forwarded-For` 的**末跳**；否则忽略 XFF、退回对端（D27 那半）。
- * 缺省空可信集 ⇒ 与批317 行为**逐字相同**（未迁移部署零变化）——
- * 前两条就是批317 的原判据（构造改带参后原样保留：它们现在考的是"缺省态"）。
+ * <p>规则：只有对端地址属于可信代理集合时，才取 {@code X-Forwarded-For} 的末跳；
+ * 否则忽略该头，直接使用对端地址。
+ *
+ * <p>可信集合为空时（默认配置）行为与引入可信代理之前完全一致，未迁移的部署不受影响，
+ * 前两条用例验证的就是这个默认态。
  */
 class AdminRequestOriginParserTest {
 
@@ -27,7 +29,7 @@ class AdminRequestOriginParserTest {
         return r;
     }
 
-    // ————— 缺省（空可信集）＝ 批317 行为逐字不变 —————
+    // ————— 默认配置（可信集为空）：只认对端地址 —————
 
     @Test
     void defaultConfig_takesThePeerAddress() {

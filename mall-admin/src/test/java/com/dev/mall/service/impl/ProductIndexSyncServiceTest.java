@@ -30,14 +30,16 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批21 乙档判据 2：商品写成功后「什么时候刷、刷成什么、刷不动怎么办」这三件事的形状。
+ * 商品写库成功后向 ES 同步索引（ProductIndexSyncServiceImpl）的服务级单测，
+ * 覆盖三个问题：什么时候刷、刷成什么、刷不动怎么办。
  *
- * <p>🔴 这里钉的都是外部看不出来的那几条：
- * afterCommit（在事务里直接发 Feign 会给已回滚的写建索引）、
- * 下架走 delete 而不是 create（search 侧 {@code create(id)} 对下架商品返回 {@code data:null}
- * 且把旧文档留在 ES 里 = 「后台下架了、前台还搜得到」）、
- * 以及本仓特有的失败体 {@code HTTP 200 + body code:500} 也算失败（只读 HTTP 码就是恒绿断言）。
- * 真 ES、真 HTTP 那一条在批21 的 E 档端到端判据里（plan/08-任务卡.md 卡·批21 判据 1）。
+ * <p>这里钉的都是外部看不出来的行为约束：
+ * 同步必须挂在事务 afterCommit 之后（事务内直接发 Feign 调用，会给已回滚的写建索引）；
+ * 下架/软删商品要走 delete 而不是 create（search 侧 {@code create(id)} 对下架商品返回 {@code data:null}，
+ * 旧文档会留在 ES 里，出现「后台下架了、前台还搜得到」）；
+ * 以及失败判定必须看响应体：本项目的 Feign 失败体是 {@code HTTP 200 + body code:500}，
+ * 只读 HTTP 状态码会把失败漏判成成功。
+ * 真实 ES、真实 HTTP 的端到端验证不在本单测范围内（这里用的是内存假客户端）。
  */
 class ProductIndexSyncServiceTest {
 
@@ -45,7 +47,7 @@ class ProductIndexSyncServiceTest {
     private final PmsProductMapper productMapper = mock(PmsProductMapper.class);
     private final FakeFailLogDao failLog = new FakeFailLogDao();
 
-    // ==================== 判据 2①：注册时机 ≠ 执行时机 ====================
+    // ==================== 注册时机 ≠ 执行时机 ====================
 
     @Test
     @DisplayName("事务里登记 ⇒ 提交前一次都不碰 ES（连 DB 都不读），afterCommit 之后才刷")
@@ -83,7 +85,7 @@ class ProductIndexSyncServiceTest {
         assertThat(client.calls).containsExactly("reindex:8");
     }
 
-    // ==================== 判据 2②：该建还是该删 ====================
+    // ==================== 该建索引还是该删文档 ====================
 
     @Test
     @DisplayName("已发布未删 ⇒ 重建文档；下架 / 软删 / 行已不存在 ⇒ 三种都走删除，而不是「返回 null 的假同步」")
@@ -105,7 +107,7 @@ class ProductIndexSyncServiceTest {
         assertThat(client.calls).containsExactly("reindex:11", "remove:12", "remove:13", "remove:14");
     }
 
-    // ==================== 判据 2③：刷不动只告警，不回滚业务 ====================
+    // ==================== 刷不动只告警重试，不回滚业务 ====================
 
     @Test
     @DisplayName("本仓失败体 HTTP 200 + body code:500 ⇒ 判成失败，退避重试共 4 发后放弃、返回 false 并记一次失败指标")
@@ -154,7 +156,7 @@ class ProductIndexSyncServiceTest {
         assertThat(client.calls).containsExactly("reindex:31");
     }
 
-    // ==================== 判据 3（批24）：刷不动要留下「ES 欠谁一次刷新」的账 ====================
+    // ==================== 刷不动要留下「ES 欠谁一次刷新」的失败账（pms_es_sync_fail_log） ====================
 
     @Test
     @DisplayName("重试到上限放弃 ⇒ 落一条 give_up 账（带商品 id、带判过的动作、attempts=4），而不只是一行日志")
@@ -330,7 +332,7 @@ class ProductIndexSyncServiceTest {
         };
     }
 
-    /** 只记实发的调用：走了哪条路由、带的是哪个 id —— 这条判据要断言的就是「实际发出去的是什么」。 */
+    /** 只记录实际发出的调用：走了哪条路由、带的是哪个 id —— 测试要断言的就是「实际发出去的是什么」。 */
     private static final class FakeClient implements com.dev.mall.feign.SearchIndexClient {
 
         final List<String> calls = new CopyOnWriteArrayList<>();
@@ -339,9 +341,9 @@ class ProductIndexSyncServiceTest {
         boolean transportThrows;
         boolean alwaysFailWithBodyCode;
         int failuresRemaining;
-        /** 设了就代表「卡在发送前」：用来把那枚单线程占住，好把待处理队列塞满。 */
+        /** 设了就代表「卡在发送前」：用来把唯一的工作线程占住，好把待处理队列塞满。 */
         volatile CountDownLatch gate;
-        /** gate 生效时，任务一被线程取走就 countDown ⇒ 测试据此判断"独苗线程已占住"（不能等 calls，那条要等 gate 放开）。 */
+        /** gate 生效时，任务一被线程取走就 countDown ⇒ 测试据此判断"工作线程已占住"（不能等 calls，那要等 gate 放开）。 */
         final CountDownLatch workerTaken = new CountDownLatch(1);
 
         boolean awaitAnyCall() throws InterruptedException {
@@ -378,7 +380,7 @@ class ProductIndexSyncServiceTest {
             return record("remove", id);
         }
 
-        /** MO-M11card3 加的只读对账口：本类**不测**它（那条判据在 `OpsRepairGatewayIT` 组17）⇒ 回空即可。 */
+        /** 只读对账接口：本类不测它（由 OpsRepairGatewayIT 覆盖），回空即可。 */
         @Override
         public CommonResult<java.util.List<Long>> existingDocIds(java.util.List<Long> ids) {
             return CommonResult.success(java.util.List.of());
@@ -411,8 +413,9 @@ class ProductIndexSyncServiceTest {
     }
 
     /**
-     * 失败账的内存替身。<strong>故意做成有状态的</strong>：批24 那条「先 UPDATE 命中就不 INSERT」的语义
-     * 只有让 {@code bumpPending} 真返回影响行数才测得出来 —— 返回常量的假对象会让"反复失败不新增行"这条恒真。
+     * 失败账（pms_es_sync_fail_log）的内存替身。<strong>故意做成有状态的</strong>：「已有欠账时先 UPDATE
+     * 累加次数、不再 INSERT」的语义只有让 {@code bumpPending} 真返回影响行数才测得出来 ——
+     * 返回常量的假对象会让"反复失败不新增行"这条断言恒真。
      */
     private static final class FakeFailLogDao implements EsSyncFailLogDao {
 

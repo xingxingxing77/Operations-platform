@@ -41,38 +41,38 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * MO-M5e：诊断触发与多 Agent 运行视图（04 §A3 v1.2）的**运行时行为**判据（卡 M5 步骤 4）。
+ * 诊断触发与多 Agent 运行视图的运行时行为集成测试。
  *
- * <p>覆盖面（9 格）：
+ * <p>覆盖点：
  * <ol>
- *   <li>POST 建 run：202 受理 + `QUEUED` + 落库审计行（人工轨 actor=Sa-Token 身份）；重复请求返回已有 run_id（去重）；</li>
- *   <li>并发两发：同一活动 run 兜底（`active_incident` 唯一键）——两发同 run_id、库里恰一行、审计恰一行；</li>
- *   <li>GET 详情：status 名 + hypotheses/step_trace 回显 + agents 概要；</li>
- *   <li>`/agents` 读时组装：role/objective/status/tool_calls/evidence_ids/duration_ms/parent_task_id 逐项来自事件流；</li>
- *   <li>`/messages` 读时组装：handoff→dispatch、agent.message 原样；seq 序 + 分页；</li>
- *   <li>`/cancel` 三态：查无 404 / 已终态 409 / 活动态按 v1 如实收窄 503（⛔ 不写假 CANCELLING）；</li>
- *   <li>门控声明在位（`mall.ops.enabled` 机械格）。</li>
+ *   <li>POST 触发诊断：返回 202 受理、状态 QUEUED，并写入审计行（审计 actor 取自 Sa-Token 登录身份，不信任请求参数）；同一事件重复触发返回已有 run_id（去重）；</li>
+ *   <li>并发触发同一事件：靠 `active_incident` 唯一键兜底——两个请求拿到同一 run_id，库里恰一行、审计恰一行；</li>
+ *   <li>GET 详情：回显 status 名 + hypotheses/step_trace 字段 + agents 概要；</li>
+ *   <li>`/agents` 视图在读取时组装：role/objective/status/tool_calls/evidence_ids/duration_ms/parent_task_id 逐项来自事件流；</li>
+ *   <li>`/messages` 视图在读取时组装：handoff 事件映射为 dispatch、agent.message 原样透传，按 seq 排序并支持分页；</li>
+ *   <li>`/cancel` 各分支：run 不存在 404 / 已终态 409 / 进行中转 CANCELLING / 未被领取的 QUEUED 直接收敛为 CANCELLED / 重复取消幂等 / 状态与租约矛盾的畸形数据返回 409 冲突；</li>
+ *   <li>控制器开关声明在位：OpsDiagnosisController 必须挂 `mall.ops.enabled` 的 @ConditionalOnProperty。</li>
  * </ol>
  *
- * <p>夹具号段 997_4xx（同 `OpsTraceTimelineIT` 族）；`@AfterEach` 四表删净 + 回读为零。
+ * <p>夹具统一使用 997_4xx 保留号段（与 `OpsTraceTimelineIT` 相同）；`@AfterEach` 删除四张表的夹具数据并断言回读为零。
  */
 @Tag("integration")
 @ActiveProfiles("it")
 @SpringBootTest(properties = {
         "mall.ops.enabled=true",
         "mall.internal.token=it-m5e-diagnosis-placeholder-not-a-secret",
-        // 🔴 MO-M7b-2b：同 ActionRegistryIT——开门 ops 就必须给网关的 fail-loud 密钥。
+        // 与 ActionRegistryIT 一致：开启 ops 功能就必须配置修复预检密钥，缺失时启动直接失败（fail-loud）。
         "mall.ops.repair.precheck-secret=it-m7b2b-precheck-secret-placeholder-not-a-secret",
         "spring.cloud.nacos.config.enabled=false",
         "spring.cloud.nacos.discovery.enabled=false",
         "management.tracing.enabled=false",
 })
 @AutoConfigureMockMvc
-@Import(AdminItAuthSeam.class) // 业务判据要带登录态（/ops/** 在 admin 登录守卫内）
+@Import(AdminItAuthSeam.class) // /ops/** 接口都在 admin 登录守卫内，业务请求必须带登录态
 class OpsDiagnosisIT {
 
     private static final long INCIDENT_ID = 997_401L;
-    /** 取一条真实存在的 incident 不行 —— 本表只要求 incident_id 非空，用保留段自造即可 */
+    /** 无需真实存在的事件：相关表只要求 incident_id 非空，用 997_4xx 保留号段自造即可 */
     private static final String INCIDENT_NO = "INC-ITM5E-0001";
     private static final String ACTOR = "admin:" + AdminItAuthSeam.IT_ADMIN_ID;
 
@@ -92,13 +92,14 @@ class OpsDiagnosisIT {
     }
 
     /**
-     * 夹具库要有产品件 `ops_request_cancel`（表在 `upgrade-ops-tables.sql`，过程在 `upgrade-ops-user.sql` §3）。
-     * ⛔ 不能整份灌那份脚本（有 `DELIMITER` 与「占位符未替换即中止」的闸）⇒ 只抽出那一枚 CREATE 单独执行，
-     * 形制逐字沿用 portal `OpsReconcileIT.ensureAuthProcedure`（验的是产品件本身，不是替身）。
+     * 夹具库需要存储过程 `ops_request_cancel`（表结构在 `upgrade-ops-tables.sql`，过程定义在 `upgrade-ops-user.sql`）。
+     * 该脚本不能整份执行：含 `DELIMITER` 块，且口令占位符未替换时会中止，
+     * 因此只从脚本中抽出这一枚 CREATE 语句单独执行；
+     * 做法沿用 portal 的 `OpsReconcileIT.ensureAuthProcedure`——验证的是产品脚本里的过程定义本身，不是测试替身。
      */
     @BeforeAll
     static void ensureCancelProcedure() throws Exception {
-        AdminItMiddleware.start(); // @BeforeAll 早于 @DynamicPropertySource 的上下文装配 ⇒ 这里显式起（幂等）
+        AdminItMiddleware.start(); // @BeforeAll 早于 Spring 上下文装配触发 @DynamicPropertySource，这里需显式启动（幂等）
         if (scalar("SELECT COUNT(*) FROM information_schema.routines WHERE routine_schema = DATABASE()"
                 + " AND routine_name = 'ops_request_cancel'") > 0) {
             return;
@@ -110,7 +111,7 @@ class OpsDiagnosisIT {
                 .compile("(?is)CREATE\\s+DEFINER[^\\n]*PROCEDURE[^\\n]*ops_request_cancel.*?\\nEND\\s*\\$\\$")
                 .matcher(sql);
         assertThat(m.find()).as("必须在产品脚本里找到 ops_request_cancel 的 CREATE 语句").isTrue();
-        // 三处改写：① 去 DEFINER（夹具库没有 ops_definer）② 去 schema 前缀 ③ `$$` 换普通 `;`
+        // 三处改写：去 DEFINER 子句（夹具库没有 ops_definer 用户）；去 `mall` schema 前缀；语句结束符 `$$` 换回 `;`
         String ddl = m.group()
                 .replaceAll("(?is)^CREATE\\s+DEFINER\\s*=\\s*`[^`]+`@`[^`]+`\\s*", "CREATE ")
                 .replace("`mall`.", "")
@@ -166,7 +167,7 @@ class OpsDiagnosisIT {
                 + payload.replace("'", "''") + "', '" + createTime + "')");
     }
 
-    // ------------------------------------------------------------------ ①
+    // ------------------------------------------------------------------ 触发诊断（建 run 与去重）
     @Test
     @DisplayName("触发诊断：202 受理 + QUEUED 落库 + 审计行（actor=Sa-Token 身份）+ 重复请求返回已有 run_id")
     void diagnoseCreatesQueuedRunWithAuditRowAndDedups() throws Exception {
@@ -186,7 +187,7 @@ class OpsDiagnosisIT {
 
         assertThat(scalar("SELECT COUNT(*) FROM ops_diagnosis_run WHERE incident_id = " + INCIDENT_ID
                 + " AND status = 1")).as("QUEUED run 恰一行").isEqualTo(1);
-        // 审计行：人工轨 actor 只从 Sa-Token 可信上下文取；event_key 唯一、action=CREATE、after=QUEUED
+        // 审计行：actor 只从 Sa-Token 可信上下文取；event_key 唯一、action=CREATE、after_state=QUEUED
         assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE incident_id = " + INCIDENT_ID
                 + " AND actor = '" + ACTOR + "' AND action = 'CREATE' AND after_state = 'QUEUED'"
                 + " AND event_key = 'run:" + runId + ":CREATE:" + ACTOR + ":trigger'"))
@@ -204,7 +205,7 @@ class OpsDiagnosisIT {
                 .as("去重不重复写审计").isEqualTo(1);
     }
 
-    // ------------------------------------------------------------------ ②
+    // ------------------------------------------------------------------ 并发触发兜底
     @Test
     @DisplayName("并发两发：active_incident 兜底 —— 同 run_id、库里恰一行、审计恰一行")
     void concurrentTriggersShareSingleActiveRun() throws Exception {
@@ -237,7 +238,7 @@ class OpsDiagnosisIT {
         }
     }
 
-    // ------------------------------------------------------------------ ③
+    // ------------------------------------------------------------------ run 详情
     @Test
     @DisplayName("详情：status 名 + hypotheses/step_trace 回显 + agents 概要（读时组装）")
     void runDetailEchoesContractFields() throws Exception {
@@ -264,7 +265,7 @@ class OpsDiagnosisIT {
                 .andExpect(jsonPath("$.data.agents_summary[0].status").value("DONE"));
     }
 
-    // ------------------------------------------------------------------ ④
+    // ------------------------------------------------------------------ /agents 视图
     @Test
     @DisplayName("/agents 读时组装：role/objective/status/tool_calls/evidence_ids/duration_ms/parent_task_id 全来自事件流")
     void agentsViewAssemblesFromEventStream() throws Exception {
@@ -317,7 +318,7 @@ class OpsDiagnosisIT {
                 .andExpect(jsonPath("$.data[1].status").value("FAILED"));
     }
 
-    // ------------------------------------------------------------------ ⑤
+    // ------------------------------------------------------------------ /messages 视图
     @Test
     @DisplayName("/messages 读时组装 + 分页：handoff→dispatch、agent.message 原样、seq 升序、CommonPage 形状")
     void messagesViewAssemblesAndPaginates() throws Exception {
@@ -354,7 +355,7 @@ class OpsDiagnosisIT {
                 .andExpect(jsonPath("$.data.list[0].seq").value(3));
     }
 
-    // ------------------------------------------------------------------ ⑥ 取消（WO-2.6 接真）
+    // ------------------------------------------------------------------ 取消状态机
 
     @Test
     @DisplayName("取消①：查无 ⇒ 404 OPS_RUN_NOT_FOUND（过程 NO_SUCH_RUN 分支）")
@@ -470,7 +471,7 @@ class OpsDiagnosisIT {
         assertThat(scalar("SELECT COUNT(*) FROM ops_diagnosis_event WHERE run_id = " + run)).isZero();
     }
 
-    // ------------------------------------------------------------------ ⑨
+    // ------------------------------------------------------------------ 控制器开关声明
     @Test
     @DisplayName("门控声明在位：OpsDiagnosisController 必须挂 mall.ops.enabled=true 的 @ConditionalOnProperty")
     void controllerGateAnnotationDeclaresOpsEnabled() throws Exception {
@@ -482,7 +483,7 @@ class OpsDiagnosisIT {
         assertThat(gate.havingValue()).isEqualTo("true");
     }
 
-    // ------------------------------------------------------------------ ⑩⑪（MO-M7h · 7f-B）
+    // ------------------------------------------------------------------ 受理诊断对 incident 状态的影响
     @Test
     @DisplayName("受理诊断 ⇒ incident OPEN(1)→IN_PROGRESS(2)（03 §4.1「系统·建 run 时」）")
     void diagnoseAdvancesIncidentFromOpenToInProgress() throws Exception {
@@ -510,7 +511,7 @@ class OpsDiagnosisIT {
         assertThat(scalar("SELECT status FROM ops_incident WHERE id = " + INCIDENT_ID))
                 .as("已 IN_PROGRESS ⇒ 保持 2（⛔ 不回退、不重复推）").isEqualTo(2);
 
-        // (b) 终态 RESOLVED(4) 被误触发：⛔ 不许把它改回 2（重造夹具以走「建 run」那条路而不是去重早返回）
+        // (b) 终态 RESOLVED(4) 被误触发：不得被改回 2。重造夹具是为了走「建 run」路径而不是去重早返回
         removeFixtures();
         seedIncident();
         update("UPDATE ops_incident SET status = 4, resolved_at = NOW() WHERE id = " + INCIDENT_ID);
@@ -525,7 +526,7 @@ class OpsDiagnosisIT {
         return root.get("data");
     }
 
-    /** 单条 DDL（过程体里带分号 ⇒ 不能走 {@code update()} 的 executeUpdate 批量语义） */
+    /** 执行单条 DDL。过程体里自带分号，不能走 {@code update(String...)} 那种逐条 executeUpdate 的方式 */
     private static void execute(String sql) {
         try (Connection c = AdminItMiddleware.connect(); Statement s = c.createStatement()) {
             s.execute(sql);

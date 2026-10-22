@@ -15,12 +15,12 @@ import java.sql.Statement;
 import java.util.List;
 
 /**
- * Q5 集成测试共用的 MySQL 容器，JVM 内单例：同一次 mvn 跑多个 IT 类只起一台库。
+ * 集成测试共用的 MySQL 容器，JVM 内单例：同一次构建跑多个 IT 类只起一台库。
  *
- * 镜像与夹具与 T0 冒烟（ContainerSmokeIT）完全一致 —— 镜像必须是本地已有的标准短名，
- * 本机 Docker Hub 直连不通；夹具直接读仓库的 document/sql/*.sql，不往 test resources 复制一份。
+ * 镜像与夹具和冒烟测试 ContainerSmokeIT 完全一致——镜像必须是本地已有的标准短名（本机 Docker Hub 直连不通）；
+ * 夹具直接读仓库的 document/sql/*.sql，不往 test resources 复制一份。
  *
- * 🔴 这台容器与共享的 mall-mysql 无关：dump 里每张表都带 DROP TABLE IF EXISTS，
+ * 这台容器与开发用的共享 mall-mysql 无关：dump 里每张表都带 DROP TABLE IF EXISTS，
  * 跑在共享 mall 库上会清掉秒杀场次、订单与 ums_menu，所以断言一律对着容器里的独立库。
  */
 final class MallMysqlContainer {
@@ -28,57 +28,55 @@ final class MallMysqlContainer {
     static final List<String> SCHEMA_SCRIPTS = List.of(
             "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
             "upgrade-return-tracking.sql",
-            // 🔴 批68：FAQ 语料（只 INSERT cms_help/cms_help_category，零 DDL ⇒ 不改表数）
+            // FAQ 语料（只 INSERT cms_help/cms_help_category，零 DDL，不改表数）
             "upgrade-cms-help.sql",
-            // 🔴 批76（A6.1 半 B）：`ums_risk_event`（T-56）—— 秒杀风控引擎命中后要写它，
-            //    夹具里没有这张表 ⇒ 那几条 IT 会在 INSERT 上报 Table doesn't exist（那是夹具缺件，不是代码病）。
-            //    ⚠️ admin 侧另有一份同名的清单，那边还要 T-55/T-57（视图）⇒ 那边的数是 83，⛔ 别把两处统一。
+            // ums_risk_event（秒杀风控引擎命中后要写它）：夹具里没有这张表的话，
+            //    相关 IT 会在 INSERT 上报 Table doesn't exist（那是夹具缺件，不是代码缺陷）。
+            //    注意 admin 侧另有一份同名清单，那边还含两个视图脚本、表数是 83，两处清单不要强行统一。
             "upgrade-t56.sql",
-            // 🔴 批167：**T-54 那六列**（`pms_comment` 的 A5 回写面：`ai_sentiment/ai_aspects/ai_keywords/ai_quality/ai_model/ai_analyze_time`）。
-            //    挂它不是为了跑业务链，而是批166 的补扫**候选 SQL 与盖章 SQL 就钉在 `ai_analyze_time` 上** ——
-            //    夹具库里没这六列 ⇒ 那条 `WHERE ai_analyze_time IS NULL` 在容器里连"能不能执行"都没被测过（只被 mock 测过）。
-            //    ⛔ 别改挂 `upgrade-t54.sql` 之外的 T-5x 包：这份脚本 §1/§3 是只读 SELECT、§2 是唯一有副作用的一段、
-            //    §4 回滚**保持注释态**，整份零 `DROP TABLE` ⇒ 表数不变（它是 ALTER），所以 `EXPECTED_TABLES` 照旧。
+            // pms_comment 的 AI 回写六列（ai_sentiment/ai_aspects/ai_keywords/ai_quality/ai_model/ai_analyze_time）。
+            //    挂它不是为了跑业务链，而是评论 AI 补扫的候选 SQL 与盖章 SQL 都带 ai_analyze_time 条件——
+            //    夹具库里没这六列的话，WHERE ai_analyze_time IS NULL 这类语句在容器里连"能否执行"都没被测过（只剩 mock 测过）。
+            //    不要换挂其他升级脚本：这一份 §1/§3 是只读 SELECT、§2 是唯一有副作用的一段、
+            //    §4 回滚保持注释态，整份零 DROP TABLE（只是 ALTER），表数不变，EXPECTED_TABLES 照旧。
             "upgrade-t54.sql",
-            // 🔴 批142：T-53 那张 `ums_member_ai_preference` 的**建表段单独抽出来的夹具脚本**。
-            //    ⛔ 不能把 DBA 包 `upgrade-member-ai-preference.sql` 直接挂进来 —— 它 §4 回滚段带
-            //    `DROP TABLE IF EXISTS`，而本类的表数断言在**灌完全部脚本之后**才数 ⇒ 会"建 80 删 79"、
-            //    断言照样绿而表不在（10-04 批141 现证，记 `plan/06` §12）。
+            // ums_member_ai_preference 的建表段单独抽出来的夹具脚本。
+            //    不能把完整包 upgrade-member-ai-preference.sql 直接挂进来——它的回滚段带 DROP TABLE IF EXISTS，
+            //    而本类的表数断言在灌完全部脚本之后才数，会"建完再删"，断言通过而表实际不在（有实测教训）。
+            //    用这份只含建表段的抽件就安全。
             "it-fixture-member-ai-preference.sql",
-            // 🔴 批200：批165 的**评价 AI 分析失败账** `pms_comment_ai_fail_log`（与 `pms_es_sync_fail_log` 同形制）。
-            //    挂它是因为本批新写的 DAO+XML **六条语句全钉在这张表上** —— 夹具库里没有它，
-            //    「语句在真 MySQL 上跑不跑得通」就只剩 mock 测过（同批167 挂 T-54 的理由）。
-            //    整份脚本零 `DROP TABLE`（只有 CREATE IF NOT EXISTS）⇒ 安全进夹具；表数 +1。
-            // 🔴 批257：T-54 那六列之外的**第七列 `ai_suspicion`**（可疑面回写面）。
-            //    必须挂它：本批 `updateCommentAi` 的 SET 里加了这一列 ⇒ 夹具库里没有就直接
-            //    `Unknown column` —— 那是夹具缺件，不是代码病（批167/批200 同一口径）。
-            //    整份脚本只有 §2 一段 ALTER、零 DROP ⇒ 表数不变，`EXPECTED_TABLES` 照旧 81。
+            // 评价 AI 分析失败账 pms_comment_ai_fail_log（与 pms_es_sync_fail_log 同形制）。
+            //    挂它是因为评价 AI 的 DAO+XML 有六条语句全部写在这张表上——夹具库里没有它，
+            //    「语句在真 MySQL 上跑不跑得通」就只剩 mock 测过（与挂 upgrade-t54.sql 同一理由）。
+            //    整份脚本零 DROP TABLE（只有 CREATE IF NOT EXISTS），安全进夹具；表数 +1。
+            // 本脚本还含 pms_comment 的第七列 ai_suspicion（可疑评论回写面）。
+            //    updateCommentAi 的 SET 里带了这一列，夹具库里没有就直接 Unknown column——那是夹具缺件，不是代码缺陷。
+            //    这一段只有一条 ALTER、零 DROP，表数不变，EXPECTED_TABLES 照旧。
             "upgrade-comment-ai-fail.sql",
-            // 🔴 批260 更正：上面这一行**曾被批257 顶掉**（那次是"替换末条"而不是"追加"⇒ 清单少一份脚本、
-            //    表数 81→80，portal 全部 IT 在 `ensureSchemaLoaded` 当场抛）。挂它的原始理由照旧见上一条批注。
+            // 这一份曾被上一条脚本误"顶掉"（那次是替换清单末条而不是追加，清单因此少一份脚本、表数少 1，
+            //    portal 全部 IT 会在 ensureSchemaLoaded 当场抛错）。挂它的理由见 upgrade-comment-ai-fail.sql 那条批注。
             "upgrade-comment-suspicion.sql",
-            // 🔴 MO-M1（MallOps 线，卡面「夹具认识新脚本」）：ops 九表 `document/sql/upgrade-ops-tables.sql`。
-            //    整份零 `DROP TABLE`、只有 `CREATE TABLE IF NOT EXISTS` ⇒ 夹具安全；表数 +9 ⇒ 81→**90**。
-            //    ⛔ 同批**没挂** `upgrade-ops-user.sql`：那份是 `mall.` 限定的表级授权，在名为 `mall_it` 的
-            //    夹具库里既没 `CREATE USER` 权限（实测 1227）也授不动不存在的表（实测 1146）——落点待拍，
-            //    读数与三个选项见 `Plan1/AUTOPILOT_STATE.md` §5-Q1。
+            // MallOps 运维域的九张 ops 表（document/sql/upgrade-ops-tables.sql）。
+            //    整份零 DROP TABLE、只有 CREATE TABLE IF NOT EXISTS，夹具安全；表数 +9。
+            //    注意没有挂 upgrade-ops-user.sql：那份是 mall. 限定的表级授权，在名为 mall_it 的
+            //    夹具库里既没有 CREATE USER 权限（错误码 1227）也授不动不存在的表（错误码 1146）——
+            //    这份授权脚本落在哪里尚未定，先不进夹具。
             "upgrade-ops-tables.sql",
-            // 🔴 MO-M2（卡 M2 步骤 4）：故障注入台账的 **10 场景种子** `document/sql/ops-seed-faults.sql`。
-            //    整份**零 DDL**（只有一条 `INSERT ... SELECT`，从 `oms_order` 取前 10 条 id）⇒ 表数不变，
-            //    ⛔ `EXPECTED_TABLES` 保持 90（本行只多一份脚本）。表上**没有** scenario 唯一键
-            //    ⇒ 幂等靠逐行 `NOT EXISTS` 守卫（一次性容器里干跑过：正跑 10 行 / 复跑仍 10 / 只 5 条订单的库落 5 行）。
+            // 故障注入场景的 10 条种子数据（document/sql/ops-seed-faults.sql）。
+            //    整份零 DDL（只有一条 INSERT ... SELECT，从 oms_order 取前 10 条 id），表数不变，EXPECTED_TABLES 不动。
+            //    表上没有 scenario 唯一键，幂等靠逐行 NOT EXISTS 守卫
+            //    （一次性容器里验证过：首跑 10 行 / 复跑仍 10 行 / 只有 5 条订单的库落 5 行）。
             "ops-seed-faults.sql",
-            // 🔴 M9-fixtures（MO-D104-7b 收口批）：支付域事件台账 `ops_trade_event`（兼事务性 Outbox）。
-            //    整份零 `DROP TABLE`、只有 `CREATE TABLE IF NOT EXISTS` ⇒ 夹具安全；表数 +1 ⇒ 90→**91**。
-            //    「ops 九表」契约枚数随之改**十表**（现库 2026-10-18 一手读数 = `ops_%` 10 张，本表 0 行）；
-            //    两个自灌档（`TradeEventOutboxIT`/`TradeEventReadApiIT`）随本行退役，共享夹具从此是唯一来源。
+            // 支付域事件表 ops_trade_event（兼事务性 Outbox）。
+            //    整份零 DROP TABLE、只有 CREATE TABLE IF NOT EXISTS，夹具安全；表数 +1。
+            //    ops 表契约的枚举数随之从九表改十表；
+            //    原先各自灌库的 TradeEventOutboxIT / TradeEventReadApiIT 已随之移除，共享夹具从此是唯一来源。
             "upgrade-trade-event-ledger.sql");
 
-    /** T0 实测读数：MySQL 5.7 的 dump + 若干 upgrade 灌进 mysql:8.0 = 78 张表；🔴 批76 加 T-56 那张表 ⇒ **79**；
-     *  🔴 批142 加 T-53 那张表（抽出来的建表段夹具）⇒ **80**；🔴 批200 加批165 失败账那张表 ⇒ **81**；
-     *  🔴 MO-M1 加 MallOps 的 ops 九表 ⇒ **90**（`OpsSchemaGuardIT` 逐表点名核对形状）；
-     *  🔴 M9-fixtures 加 `ops_trade_event` ⇒ **91**（十表口径，守卫三处计数 9→10 同批）。
-     *  🔴 MO-M12wf（2026-10-19）加 `ops_workflow_run` / `ops_workflow_step` ⇒ **93**（十二表口径，守卫三处计数 10→12 同批）。 */
+    /** 灌完脚本后的预期表数，随加入的脚本逐次累加：基线 dump = 78；
+     *  加 ums_risk_event = 79；加 ums_member_ai_preference = 80；加 pms_comment_ai_fail_log = 81；
+     *  加 ops 九表 = 90（OpsSchemaGuardIT 逐表点名核对形状）；加 ops_trade_event = 91（ops 契约从九表改十表）；
+     *  加 ops_workflow_run / ops_workflow_step = 93（十二表）。改脚本清单必须同步这个数，否则夹具漂移当场失败。 */
     private static final int EXPECTED_TABLES = 93;
 
     private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
@@ -94,7 +92,7 @@ final class MallMysqlContainer {
     private MallMysqlContainer() {
     }
 
-    /** 起容器并灌四份 SQL，整个过程一台 JVM 只做一次；表数不等于 78 就说明夹具漂了，直接失败 */
+    /** 起容器并灌全部脚本，整个过程一台 JVM 只做一次；表数与预期不符就说明夹具漂了，直接失败 */
     static void ensureSchemaLoaded() {
         if (schemaLoaded) {
             return;
@@ -164,7 +162,7 @@ final class MallMysqlContainer {
 
     /**
      * 与 {@link #scalarLong} 的差别只在"没有结果行"：这里回 null，让调用方的断言去报"那一行根本不存在"，
-     * 而不是让工装先抛一个把判据盖掉的异常。
+     * 而不是让工装先抛一个把断言意图盖掉的异常。
      */
     static String scalarString(String sql) {
         try (Connection c = connect(); Statement s = c.createStatement();
@@ -175,7 +173,7 @@ final class MallMysqlContainer {
         }
     }
 
-    /** 🔴 批60：从 private 收成包内可见 —— 负向夹具（{@link UnmigratedSchemaGuardIT}）要读同一批脚本，不复制第二份路径逻辑。 */
+    /** 包内可见：负向夹具（{@link UnmigratedSchemaGuardIT}）要读同一批脚本，不复制第二份路径逻辑。 */
     static String readSql(String name) throws IOException {
         Path dir = null;
         for (Path candidate : List.of(Paths.get("..", "document", "sql"), Paths.get("document", "sql"))) {

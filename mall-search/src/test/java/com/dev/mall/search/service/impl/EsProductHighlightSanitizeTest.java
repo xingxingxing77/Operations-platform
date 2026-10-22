@@ -7,7 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * 高亮片段消毒单测（不碰 ES/Redis，随 mvn test 默认可跑）。
- * 判据的核心不是「样式对不对」，而是「除我们自己的 em 标签外，还有没有别的标记能活着到前端」——
+ * 这里要验证的不是「样式对不对」，而是「除了我们自己的 em 标签之外，还有没有别的标记能原样到达前端」——
  * C 端 mall-app-web/src/utils/highlight.ts 只做 <em>→<span> 的字符串替换后就把整段交给 rich-text 的 nodes。
  */
 class EsProductHighlightSanitizeTest {

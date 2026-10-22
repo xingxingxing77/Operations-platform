@@ -33,26 +33,25 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * MO-D104-{@code WO-2.4}：关单口 {@code POST /ops/incidents/{incidentNo}/close}（04 §A2，卡 M13 第三枚写口）。
+ * 运维事件关单接口 {@code POST /ops/incidents/{incidentNo}/close} 的行为契约。
  *
- * <p>🔴 口径裁决（本批落地依据，出处已登记进 {@code Plan1/AUTOPILOT_STATE.md} deviations）：
- * 04 §A2 的 body 只有 {@code {reason}} 一枚键 ⇒ 目标态<b>不能</b>由请求体选 ⇒ 关单唯一目标态 = <b>6 CLOSED</b>，
- * 合法来源 = <b>{4 RESOLVED, 7 FALSE_POSITIVE}</b>（04 §A2「仅 RESOLVED/FALSE_POSITIVE 可关」+ 03 §4.1 该行
- * 「incident →CLOSED / FALSE_POSITIVE 人工（close）」。⛔ 不自造第三种（例如 close 带 target）。
+ * <p>请求体只有 {@code reason} 一个字段，目标状态不能由请求体指定：关单的唯一目标态是 6 CLOSED，
+ * 合法来源态只有 4 RESOLVED 与 7 FALSE_POSITIVE，不存在第三种入口（例如 close 带 target 参数）。
  *
- * <p>判据钉的是「该不该关、关了之后库里是什么、拒绝时有没有写脏」，不是「回了个 200」：
+ * <p>覆盖点：「该不该关、关了之后库里是什么、拒绝时有没有写脏」，而不是只看是否返回 200：
  * <ol>
- *   <li>可关态（4/7）⇒ 200 且 status 落库 6；<b>resolved_at 的既有值不被覆盖</b>（它是 MTTR 终点，close 不是新的解决时间）；</li>
- *   <li>不可关态（1/2/3/5/6）⇒ 结构化 409 + 稳定机器码 {@code INCIDENT_NOT_CLOSABLE}，message 里点名当前态，且零写入；</li>
- *   <li>reason 空白/缺失 ⇒ 400 + {@code INCIDENT_REASON_REQUIRED}；事件不存在 ⇒ 404 + {@code INCIDENT_NOT_FOUND}；两条都零写入；</li>
- *   <li>actor 只从 Sa-Token 会话取 ⇒ 请求体自报 {@code actor} 一律被忽略；</li>
- *   <li>🔴 <b>读写之间的并发窗口必须被 CAS 挡住</b>：读时是 RESOLVED、写前被别人改成 OPEN ⇒ 0 行更新 ⇒ 409，
- *       且那条被改的状态<b>不得</b>被覆盖成 CLOSED、审计不得落半行（本格用行锁把窗口做成确定性的，不靠睡等）。</li>
+ *   <li>可关态（4/7）返回 200 且 status 写库为 6；resolved_at 的既有值不被覆盖（它是 MTTR 的终点，
+ *       记录的是问题解决时刻，关单不产生新的解决时间）；</li>
+ *   <li>不可关态（1/2/3/5/6）返回结构化 409 加稳定错误码 {@code INCIDENT_NOT_CLOSABLE}，message 点名当前状态，且零写入；</li>
+ *   <li>reason 空白/缺失返回 400 加 {@code INCIDENT_REASON_REQUIRED}；事件不存在返回 404 加 {@code INCIDENT_NOT_FOUND}；两者都零写入；</li>
+ *   <li>操作人只从 Sa-Token 会话取，请求体自报的 {@code actor} 一律被忽略；</li>
+ *   <li>读写之间的并发窗口必须被条件更新（CAS）挡住：读时是 RESOLVED、写前被别的事务改成 OPEN 时更新命中 0 行并返回 409，
+ *       且那条被改的状态不得被覆盖成 CLOSED、审计不得写入半条（这条用例用行锁把窗口做成确定性的，不靠睡等）。</li>
  * </ol>
  *
- * <p>夹具：先用 {@code WO-2.2} 那枚真报障口建事件（status=1 OPEN），再用夹具 SQL 把 source 态摆成被测档
- * （4/7 等）—— 被测的只有 close 这一口。号段 991_421~991_425；{@code @BeforeEach} 先断本号段之外零行，
- * {@code @AfterEach} 删净 + 回读为零。写库只发生在这枚一次性容器里，⛔ 不碰现库 {@code mall}。
+ * <p>夹具：先通过真实的报障接口 {@code POST /ops/incidents} 创建事件（status=1 OPEN），再用夹具 SQL 把状态摆成
+ * 被测档（4/7 等）——被测的只有 close 这一个接口。订单号段 991_421~991_425；{@code @BeforeEach} 先断言该号段之外零残留，
+ * {@code @AfterEach} 清理后回读为零。所有写库只发生在这枚一次性容器里，不碰真实 {@code mall} 库。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -65,7 +64,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "management.tracing.enabled=false",
 })
 @AutoConfigureMockMvc
-@Import(AdminItAuthSeam.class) // /ops/** 在 admin 登录守卫内（同 OpsIncidentNoteIT 的 seam）
+@Import(AdminItAuthSeam.class) // /ops/** 接口受 admin 登录守卫保护，注入测试专用的登录桩提供会话（与 OpsIncidentNoteIT 相同做法）
 class OpsIncidentCloseIT {
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -85,7 +84,7 @@ class OpsIncidentCloseIT {
 
     private static final String EXPECTED_ACTOR = "admin:" + AdminItAuthSeam.IT_ADMIN_ID;
 
-    /** 4 RESOLVED 时写进库的「解决时间」：关单不得把它改写成 NOW()（那是 MTTR 终点，不是关单时刻） */
+    /** 事件处于 4 RESOLVED 时写库的解决时间：关单不得把它改写成 NOW()（那是 MTTR 终点，不是关单时刻） */
     private static final String RESOLVED_AT = "2026-01-02 03:04:05";
 
     @Autowired
@@ -109,7 +108,7 @@ class OpsIncidentCloseIT {
         seedOrder(ORDER_C, SN_C);
         seedOrder(ORDER_D, SN_D);
         seedOrder(ORDER_E, SN_E);
-        // 🔴 前置成立证明：「零写入」类断言只认「除我之外没有别人」
+        // 先证明前置成立：下面的「零写入」断言只在「除本夹具外没有别的 CLOSE 记录」时才有效
         assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE action = 'CLOSE'"))
                 .as("ops_audit_event 里本夹具之外不得有 CLOSE").isZero();
         assertThat(scalar("SELECT COUNT(*) FROM ops_incident WHERE order_id IN (" + SEG + ")"))
@@ -145,7 +144,7 @@ class OpsIncidentCloseIT {
                 + " 77.00, 77.00, 0, 0, 'IT wo24', '19900099120')");
     }
 
-    /** 用 WO-2.2 那枚真报障口建事件（status=1）⇒ 返回 incident_no（⛔ 手插：被测链路自己的落点要真） */
+    /** 通过真实的报障接口创建事件（status=1）并返回 incident_no；不走 SQL 手插，被测链路的入口数据要保持真实 */
     private String createIncident(String orderSn, String title) throws Exception {
         String body = mockMvc.perform(post("/ops/incidents").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"order_sn\":\"" + orderSn + "\",\"title\":\"" + title + "\","
@@ -156,7 +155,7 @@ class OpsIncidentCloseIT {
         return JSON.readTree(body).get("data").get("incident_no").asText();
     }
 
-    /** 把 source 态摆成被测档（4/7 等）；夹具侧写库，⛔ 走被测口 */
+    /** 用 SQL 直接把事件状态摆成被测档（4/7 等）；这是夹具侧写库，刻意不经过被测接口 */
     private static void setStatus(String incidentNo, int status, String resolvedAtLiteral) {
         update("UPDATE ops_incident SET status = " + status + ", resolved_at = " + resolvedAtLiteral
                 + " WHERE incident_no = '" + incidentNo + "'");
@@ -168,7 +167,7 @@ class OpsIncidentCloseIT {
                 .contentType(MediaType.APPLICATION_JSON).content(body);
     }
 
-    // ---------------- 判据 ----------------
+    // ---------------- 测试用例 ----------------
 
     @Test
     @DisplayName("①RESOLVED 可关：200 + status 落 6 + resolved_at 原值不被覆盖 + 审计 CLOSE（actor/before/after/reason 齐），GET 详情读得到")
@@ -206,7 +205,7 @@ class OpsIncidentCloseIT {
                 + " (SELECT id FROM ops_incident WHERE incident_no = '" + incidentNo + "')"))
                 .as("reason 原文要在 detail 里").contains("线下退款并核对流水");
 
-        // 阳性对照：写进去的终态，读面念得出来（读不到就是没写进去，别拿 200 当交付）
+        // 正向对照：写进去的终态再用读接口确认一遍（读不到就是没写进去，不能只拿 200 当交付）
         mockMvc.perform(get("/ops/incidents/" + incidentNo))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.incident.status").value(6));
@@ -344,7 +343,7 @@ class OpsIncidentCloseIT {
                 .as("CAS 拒绝路径不得留半行审计").isZero();
     }
 
-    /** 等 close 请求真的卡在行锁上（前置不成立就当场红，别用睡等把时序赌过去） */
+    /** 等 close 请求真的卡在行锁上（前置不成立就当场失败，别用固定睡等把时序赌过去） */
     private static void awaitCloseBlockedOnRowLock() throws Exception {
         long deadline = System.currentTimeMillis() + 30_000L;
         while (System.currentTimeMillis() < deadline) {

@@ -44,31 +44,28 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * MO-M10b（M10 启用段首件）：precheck 的「动作已注册且已启用」守卫判据（卡 M10 §判据「禁用档不可执行」
- * + `Plan1/09 §3` 边界 4「注册 ≠ 允许执行」）。
+ * 保护的行为：运维修复计划的 precheck 预检必须核验「计划动作已在注册表中且 enabled=true」，
+ * 禁用档与未注册的动作都不能通过预检、拿不到预检令牌。
  *
- * <p>缺口形状（源码级）：{@code OpsRepairPlanController.precheck} 造的 {@code checks[]} 只有四类
- * （{@code plan_status_precheckable} / {@code incident_active} / {@code command_digest_computable} /
- * {@code precondition_snapshot:*}），**没有一条**核「plan 的 action 在注册表里且 {@code enabled=true}」；
- * 而 Java 侧全仓只有 {@code actionRegistry.list()}/{@code schema()} 两个读点（{@code OpsActionController}
- * 两口与 {@code /ops/policy}），无任何 {@code enabled} 的**执行前**判定 ⇒ 一条指向
- * {@code enabled=false} 动作（原锚 {@code reconcile_receive_status} 已由 MO-A4 翻 enabled；现锚
- * {@code reconcile_refund_status}，档位 {@code candidate}）的计划
- * **照样能过 precheck、拿到预检令牌**，只靠 execute 侧失败来兜底。
+ * <p>precheck 返回的 checks[] 原本只有四类（plan_status_precheckable / incident_active /
+ * command_digest_computable / precondition_snapshot:*），没有一条核验动作的注册与启用状态；
+ * Java 侧对动作注册表只有 actionRegistry.list()/schema() 两个只读入口，也没有任何执行前的
+ * enabled 判定。于是指向 enabled=false 动作（本测试用 reconcile_refund_status，状态 candidate）
+ * 的计划照样能通过 precheck 拿到令牌，只能靠 execute 阶段失败兜底。本测试把这条守卫固定为
+ * checks[] 中的 action_registered_and_enabled 检查项。
  *
- * <p>形制 = {@code OpsApprovalChainIT} 的专属容器（{@code withDatabaseName("mall")} + root 灌业务表 +
- * 容器内 {@code mysql} CLI 灌 {@code upgrade-ops-user.sql}）：precheck 会真调
- * {@code ops_compute_command_digest}，共享夹具库 {@code mall_admin_it} 没装该例程 ⇒ 必须专属容器。
- * 权限门与 Sa-Token 主体照 {@code OpsApprovalChallengeIT.OpsApprovalAuthSeam}。
+ * <p>夹具约束：precheck 会真实调用存储例程 ops_compute_command_digest，共享夹具库
+ * mall_admin_it 未安装该例程，因此本类自建专属 MySQL 容器（库名 mall，root 灌业务表，
+ * 再经容器内 mysql CLI 灌 upgrade-ops-user.sql 建 ops 账号与例程）；登录守卫与 Sa-Token
+ * 主体复用 OpsApprovalChallengeIT.OpsApprovalAuthSeam。
  *
- * <p>🔴 <b>变异靶</b>：摘掉 {@code precheck} 里那段 {@code action_registered_and_enabled} 守卫 ⇒
- * 组 2/组 3 恰红（{@code passed} 变 true、{@code blocking_reasons} 空），组 1 阳性对照仍绿。
- * <b>每刀按字节还原 + sha256 回读</b>。
+ * <p>断言有效性：若把 precheck 中的 action_registered_and_enabled 守卫摘掉，
+ * 第 2、3 组用例必须恰好失败（passed 变 true、blocking_reasons 变空），第 1 组仍通过。
  *
- * <p>🔴 <b>MO-D104-WO-3 追加（同一 precheck 面）</b>：`command_digest_computable` 的输入形状矩阵 ——
- * 规划器形状（params/preconditions 都是 JSON 对象）与前端试过的四种 params 形状**都能算出摘要**；
- * 数组前置 / 嵌套参数 / 非零金额折叠到 0 是函数 SIGNAL 的三条真实拒因。判据直接调产品函数
- * `ops_compute_command_digest(?, ?)` 取错误文本，再走一遍 precheck 端点证它翻成 `passed=false`。
+ * <p>第 4~7 组覆盖命令摘要的输入形状：规划器形状（params/preconditions 都是 JSON 对象）与
+ * 前端试过的四种 params 形状都应能算出摘要；数组前置、嵌套参数、非零金额折叠到 0 是
+ * ops_compute_command_digest 用 SIGNAL 抛出的三条真实拒因。用例先直接调
+ * ops_compute_command_digest(?, ?) 取错误原文，再走 precheck 端点验证其翻成 passed=false。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -87,18 +84,17 @@ class OpsPrecheckActionGuardIT {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    /** 注册表里 enabled=true 的示范动作（阳性对照锚点）。 */
+    /** 注册表里 enabled=true 的动作，用作守卫应放行的正向样例。 */
     private static final String ACTION_ENABLED = "reconcile_order_payment";
-    /** 注册表里 enabled=false / status=candidate 的动作（反证锚点）。
-     *  🔴 2026-10-21 换锚：原锚 `reconcile_receive_status` 已翻 `enabled=true`（MO-A4）。 */
+    /** 注册表里 enabled=false、status=candidate 的动作，用作守卫应拦截的反例。 */
     private static final String ACTION_DISABLED = "reconcile_refund_status";
-    /** 不在 `document/ops/actions.yaml` 里的动作名（反证锚点：注册 ≠ 允许执行）。 */
+    /** 未登记进 document/ops/actions.yaml 的动作名，用作未注册动作的反例（注册不等于允许执行）。 */
     private static final String ACTION_UNKNOWN = "not_a_registered_action";
 
     private static final String PWD_PLACEHOLDER = "'<运行时注入>'";
     private static final String GUARD_CHECK = "action_registered_and_enabled";
 
-    /** 与 OpsApprovalChainIT 逐条同序（ops 用户脚本 §0 前置点名要求 `upgrade-comment-ai-fail.sql`）。 */
+    /** 业务表脚本清单，逐条顺序与 OpsApprovalChainIT 一致（upgrade-ops-user.sql 对这些前置脚本有点名要求）。 */
     private static final List<String> SCHEMA_SCRIPTS = List.of(
             "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
             "upgrade-return-tracking.sql", "upgrade-es-sync-fail.sql", "upgrade-cms-help.sql",
@@ -134,12 +130,12 @@ class OpsPrecheckActionGuardIT {
 
     private long planId;
     private long incidentId;
-    /** WO-3 起同一用例会造多行计划 ⇒ 清理按列表逐行删（原单值字段留给既有三组）。 */
+    /** 摘要形状矩阵用例会一次造多行计划，清理时按列表逐行删；单值字段保留给只造一行的用例。 */
     private final List<Long> planIds = new ArrayList<>();
     private final List<Long> incidentIds = new ArrayList<>();
 
     // ------------------------------------------------------------------
-    // 容器：专属 mall 库 + 业务表 + CLI 灌 ops 用户脚本（6 过程 1 函数）
+    // 容器准备：专属 mall 库 + 业务表 + 经容器内 mysql CLI 灌 ops 用户脚本（6 个存储过程 + 1 个函数）
     // ------------------------------------------------------------------
 
     @DynamicPropertySource
@@ -266,7 +262,7 @@ class OpsPrecheckActionGuardIT {
     }
 
     // ------------------------------------------------------------------
-    // 组 1：阳性对照 —— enabled=true 的动作该条守卫为绿（防"守卫恒 false"的假绿）
+    // 组 1：正向对照 —— enabled=true 的动作应通过守卫（防止守卫恒为 false 时测试仍全部通过）
     // ------------------------------------------------------------------
 
     @Test
@@ -288,7 +284,7 @@ class OpsPrecheckActionGuardIT {
     }
 
     // ------------------------------------------------------------------
-    // 组 2：反证 —— enabled=false 的动作被拒（卡 M10 §判据「禁用档不可执行」）
+    // 组 2：反例 —— enabled=false 的动作被拒（禁用档不可执行）
     // ------------------------------------------------------------------
 
     @Test
@@ -312,7 +308,7 @@ class OpsPrecheckActionGuardIT {
     }
 
     // ------------------------------------------------------------------
-    // 组 3：反证 —— 未注册动作同样被拒（Plan1/09 §3 边界 4「注册 ≠ 允许执行」的反面）
+    // 组 3：反例 —— 未注册动作同样被拒（注册不等于允许执行）
     // ------------------------------------------------------------------
 
     @Test
@@ -334,7 +330,7 @@ class OpsPrecheckActionGuardIT {
     }
 
     // ------------------------------------------------------------------
-    // 组 4~7（MO-D104-WO-3）：命令摘要的输入形状矩阵
+    // 组 4~7：命令摘要的输入形状矩阵
     // ------------------------------------------------------------------
 
     @Test
@@ -360,8 +356,8 @@ class OpsPrecheckActionGuardIT {
             assertThat(digestOrError(plan, 1)).as("直接调函数也必须回 64 位摘要（shape=%s）", shape)
                     .matches("[0-9a-f]{64}");
         }
-        // 三种 amount 承载的 JSON 类型（按本机 8.0 实测记账；🔴 前端 ③ 的读数里「字面量 ⇒ DOUBLE」在本容器
-        // 不复现 —— 两条 CAST/字面量都落 DECIMAL；函数对 DECIMAL/DOUBLE 走同一支，二者都可算）
+        // 回读三种 amount 的 JSON 类型：不同 MySQL 8.0 实例上字面量可能落 DECIMAL 或 DOUBLE，
+        // 函数对两种类型走同一分支、都能算摘要，因此断言接受二者之一；字符串 amount 固定为 STRING
         assertThat(scalar("SELECT JSON_TYPE(JSON_EXTRACT(params, '$.amount')) FROM ops_repair_plan"
                 + " WHERE id = " + planIds.get(planIds.size() - 4))).as("字面量 198.00").isIn("DECIMAL", "DOUBLE");
         assertThat(scalar("SELECT JSON_TYPE(JSON_EXTRACT(params, '$.amount')) FROM ops_repair_plan"
@@ -435,7 +431,7 @@ class OpsPrecheckActionGuardIT {
         assertThat(dNumber).as("缺 amount 编 ABSENT ⇒ 与有值不同").isNotEqualTo(dAbsent);
     }
 
-    /** 造 incident(2) + plan(3)；preconditions/params 直接给 SQL 表达式，便于摆形状（⛔ 走被测口造形状）。 */
+    /** 造 incident(status=2) + plan(status=3)；preconditions/params 以 SQL 表达式直接写入库，便于构造任意 JSON 形状（不经被测接口造数）。 */
     private long seedPlanRaw(String action, String preconditionsSql, String paramsSql) throws Exception {
         long incident;
         long plan;
@@ -470,7 +466,7 @@ class OpsPrecheckActionGuardIT {
         return plan;
     }
 
-    /** 直接调产品函数：成功回 64 位摘要，SIGNAL 回 "ERROR: <拒因原文>"（判据要的是原文，⛔ 只看 null）。 */
+    /** 直接调用存储例程 ops_compute_command_digest：成功返回 64 位摘要，函数 SIGNAL 时返回 "ERROR: <拒因原文>"；保留拒因原文供断言比对，而不是只看结果是否为 null。 */
     private static String digestOrError(long planId, int schemaVersion) {
         try (Connection c = root();
              PreparedStatement ps = c.prepareStatement("SELECT ops_compute_command_digest(?, ?)")) {
@@ -488,7 +484,7 @@ class OpsPrecheckActionGuardIT {
     // 夹具 / 工装
     // ------------------------------------------------------------------
 
-    /** 造「incident(2) + 计划(3 AWAITING_APPROVAL)」——status 直接置 3 以跳过状态机推进（本批判的是守卫那一条）。 */
+    /** 造 incident(status=2) + 计划（status=3，AWAITING_APPROVAL）；状态直接写 3 跳过状态机推进，因为本测试只针对 precheck 的动作守卫。 */
     private long seedPlan(String action) throws Exception {
         long incident;
         long plan;

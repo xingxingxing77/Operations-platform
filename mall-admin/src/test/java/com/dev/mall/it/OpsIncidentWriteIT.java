@@ -29,24 +29,25 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * MO-D104-{@code WO-2.2}：人工报障口 {@code POST /ops/incidents}（04 §A2，卡 M13 第一枚写口）的行为判据。
+ * 人工报障口 {@code POST /ops/incidents} 的行为验证（集成测试）。
  *
- * <p>🔴 判据钉的是「报上去的东西到底落在哪、由谁占坑」，不是「回了个 200」：
+ * <p>验证的重点是「报上去的内容到底落在哪、由谁写入」，而不是只看返回了 200：
  * <ol>
- *   <li>落库 {@code source=2}（人工）+ {@code status} 取 DDL 默认 1 OPEN（v1.16 十三轮 P1-1：
- *       incident 的 status <b>不在</b>任何运行账号的列级 INSERT 清单里 ⇒ ⛔ 插不出「一创建就 RESOLVED」）；</li>
- *   <li>指纹沿用检测器的文法 {@code {rule}:{对象主键}:{对象表名}}（⛔ 第二段用 order_sn，02 §1.4），
- *       人工轨的 rule 位固定 {@code MANUAL}；{@code order_id} 由 order_sn 解析出来后一并落列；</li>
- *   <li><b>归并不新建</b>：同指纹还在活动集 {1,2,3,5} 里 ⇒ 第二次报障返回<b>同一个</b> incident_no、
- *       表里仍只有一行（数据库的 {@code uk_ops_incident_fp_active} 是唯一兜底，应用侧只读回落）；</li>
- *   <li>那条<b>已经终态</b>（status=4）⇒ 同指纹可以再建新事件（终态时生成列置 NULL，坑已让出）；</li>
- *   <li>审计 {@code actor} 只从 Sa-Token 可信上下文取 ⇒ 请求体里塞 {@code "actor":"attacker"} 必须被忽略；</li>
- *   <li>{@code description} 有落点（证据行，{@code collected_by=human}），⛔ 静默丢掉；</li>
- *   <li>title 空 / order_sn 解析不出 ⇒ 结构化拒绝 + 稳定机器码，且<b>零行入库</b>。</li>
+ *   <li>落库 {@code source=2}（人工），{@code status} 取 DDL 默认值 1（OPEN）。status 列不在任何
+ *       运行账号的列级 INSERT 清单里，创建入口插不出「一创建就已解决」的事件；</li>
+ *   <li>指纹沿用自动检测器的文法 {@code {rule}:{对象主键}:{对象表名}}（第二段是订单主键 order_id，
+ *       不是 order_sn），人工轨的 rule 位固定为 {@code MANUAL}；order_id 由 order_sn 解析出来后一并落列；</li>
+ *   <li>归并而不是新建：同一指纹仍处于活动状态集 {1,2,3,5} 时，第二次报障返回<b>同一个</b> incident_no，
+ *       表里仍只有一行。数据库唯一键 {@code uk_ops_incident_fp_active} 是最终兜底，应用侧只做读取回落；</li>
+ *   <li>已有事件是终态（status=4）时，同指纹可以再建新事件（终态行的生成列置 NULL，唯一键的坑位已让出）；</li>
+ *   <li>审计 {@code actor} 只从 Sa-Token 会话取，请求体里伪造的 {@code "actor":"attacker"} 必须被忽略；</li>
+ *   <li>{@code description} 不能静默丢弃，要落到证据行（{@code collected_by=human}）；</li>
+ *   <li>title 为空 / order_sn 解析不到订单时，返回结构化拒绝与稳定的机器码，且零行入库。</li>
  * </ol>
  *
- * <p>夹具号段 991_401~991_403（oms_order.id 与 ops_incident.order_id 同号）；{@code @BeforeEach} 先断
- * 「本号段之外零行」，{@code @AfterEach} 删净 + 回读为零。写库只发生在这枚一次性容器里，⛔ 不碰现库 {@code mall}。
+ * <p>夹具订单号段 991_401~991_403（oms_order.id 与 ops_incident.order_id 使用同一编号）；
+ * {@code @BeforeEach} 先断言「本号段之外零行」，{@code @AfterEach} 删净夹具并回读为零。
+ * 写库只发生在本测试自起的一次性容器里，不碰真实 {@code mall} 库。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -59,7 +60,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "management.tracing.enabled=false",
 })
 @AutoConfigureMockMvc
-@Import(AdminItAuthSeam.class) // /ops/** 在 admin 登录守卫内（同 OpsDashboardIT 的 seam）
+@Import(AdminItAuthSeam.class) // /ops/** 受 admin 登录校验保护，需注入测试用登录态（与 OpsDashboardIT 相同的做法）
 class OpsIncidentWriteIT {
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -73,10 +74,10 @@ class OpsIncidentWriteIT {
     private static final String SN_B = "IT-WO22-991402";
     private static final String SN_C = "IT-WO22-991403";
 
-    /** 检测器文法（{@code mall-ai/app/ops_rules.py:245}）在人工轨上的取值；rule 位 = MANUAL，第二段 = 订单主键 */
+    /** 人工轨指纹的取值：rule 位固定为 MANUAL，第二段是订单主键，第三段是表名；与自动检测器生成指纹的文法一致 */
     private static final String FP_A = "MANUAL:" + ORDER_A + ":oms_order";
 
-    /** 事件号文法 = {@code INC-{yyyyMMdd}-{8 位 Crockford Base32}}（决策 1.1，与检测器 new_incident_no 同形） */
+    /** 事件号文法：{@code INC-{yyyyMMdd}-{8 位 Crockford Base32}}，与检测器生成事件号的 new_incident_no 同形 */
     private static final Pattern INCIDENT_NO = Pattern.compile("^INC-\\d{8}-[0-9A-HJ-KMNPQRSTVWXYZ]{8}$");
 
     @Autowired
@@ -98,7 +99,7 @@ class OpsIncidentWriteIT {
         seedOrder(ORDER_A, SN_A);
         seedOrder(ORDER_B, SN_B);
         seedOrder(ORDER_C, SN_C);
-        // 🔴 前置成立证明：归并/计数类断言只认「除我之外没有别人」
+        // 前提先自证：确认除本夹具外没有别的人工轨事件，后面的归并/计数类断言才成立
         assertThat(scalar("SELECT COUNT(*) FROM ops_incident WHERE fingerprint LIKE 'MANUAL:%'"))
                 .as("ops_incident 里本夹具之外不得有人工轨事件").isZero();
     }
@@ -129,7 +130,7 @@ class OpsIncidentWriteIT {
                 + " 88.00, 88.00, 0, 0, 'IT wo22', '19900099100')");
     }
 
-    /** 预置一条**终态**的人工轨事件（status=4 RESOLVED ⇒ 生成列 fingerprint_active 置 NULL，坑已让出） */
+    /** 预置一条已终态（status=4 RESOLVED）的人工轨事件：生成列 fingerprint_active 随之置 NULL，不再占用唯一键的坑位 */
     private static void seedTerminalIncident(String incidentNo, long orderId, String sn) {
         update("INSERT INTO ops_incident (incident_no, fingerprint, type, severity, status, order_id,"
                 + " order_sn, title, detected_at, last_seen_at, detect_count, resolved_at, source)"
@@ -137,7 +138,7 @@ class OpsIncidentWriteIT {
                 + orderId + ", '" + sn + "', 'IT 终态人工事件', NOW(), NOW(), 1, NOW(), 2)");
     }
 
-    // ---------------- 判据 ----------------
+    // ---------------- 用例 ----------------
 
     @Test
     @DisplayName("①报障落库：POST 回 200 + data.incident_no，source=2/status=1/order_id 与指纹文法齐，且 GET 列表读得到那条")
@@ -156,7 +157,7 @@ class OpsIncidentWriteIT {
         assertThat(text("SELECT fingerprint FROM ops_incident WHERE incident_no = '" + incidentNo + "'"))
                 .as("指纹 = MANUAL:{订单主键}:oms_order（第二段是主键，⛔ 不是 order_sn）").isEqualTo(FP_A);
 
-        // 阳性对照：写口真落库 ⇒ 读面念得出来（读不到就是没写进去，别拿 200 当交付）
+        // 正向对照：写入口真落库后，读接口必须能读到这条（不能只凭返回 200 就认为写入成功）
         String body = mockMvc.perform(get("/ops/incidents").param("keyword", SN_A))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
@@ -168,7 +169,7 @@ class OpsIncidentWriteIT {
         }
         assertThat(readable).as("GET /ops/incidents 必须读得到刚报的那条：" + list).isTrue();
 
-        // WO-5：domain 由指纹的规则前缀派生（MANUAL ⇒ A）；筛选参数与字段同一口径
+        // domain 由指纹的规则前缀派生（MANUAL 前缀对应订单域 A）；列表的筛选参数与返回的 domain 字段取值一致
         JsonNode row = null;
         for (JsonNode r : list) {
             if (incidentNo.equals(r.get("incident_no").asText())) {
@@ -243,7 +244,8 @@ class OpsIncidentWriteIT {
         assertThat(second.get("created").asBoolean()).as("归并分支 created=false").isFalse();
         assertThat(scalar("SELECT COUNT(*) FROM ops_incident WHERE fingerprint = '" + FP_A + "'"))
                 .as("同指纹只占一个活动坑").isEqualTo(1L);
-        // mall-admin 的 ops_writer_admin 只有 UPDATE(status,resolved_at) ⇒ 归并是「读回落」，⛔ 顺手补 detect_count
+        // mall-admin 使用的数据库账号 ops_writer_admin 只有 UPDATE(status, resolved_at) 两列的写权限：
+        // 归并分支只能做「读取回落」，没有权限顺手补计 detect_count
         assertThat(scalar("SELECT detect_count FROM ops_incident WHERE fingerprint = '" + FP_A + "'"))
                 .as("detect_count 仍 1（补计数的授权在检测器那侧）").isEqualTo(1L);
         assertThat(scalar("SELECT COUNT(*) FROM ops_audit_event WHERE incident_id ="
@@ -302,14 +304,14 @@ class OpsIncidentWriteIT {
                 + ORDER_A + "," + ORDER_B + ")")).as("指纹按对象主键分坑").isEqualTo(2L);
     }
 
-    // ---------------- 工装 ----------------
+    // ---------------- 辅助方法 ----------------
 
     private JsonNode report(String orderSn, String title, String description) throws Exception {
         return JSON.readTree(reportRaw("{\"order_sn\":\"" + orderSn + "\",\"title\":\"" + title
                 + "\",\"description\":\"" + description + "\"}")).get("data");
     }
 
-    /** 门槛判据：真机 POST 回 200/201 且 data 带 incident_no（IT 档先钉住状态码与信封形状） */
+    /** 发起报障并断言基本契约：HTTP 200、业务码 200、data 里带 incident_no；本类所有用例都以它为前置，先钉住状态码与响应信封形状 */
     private String reportRaw(String json) throws Exception {
         return mockMvc.perform(post("/ops/incidents").contentType(MediaType.APPLICATION_JSON).content(json))
                 .andExpect(status().isOk())

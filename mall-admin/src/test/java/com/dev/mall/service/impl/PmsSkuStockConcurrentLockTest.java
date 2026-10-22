@@ -24,16 +24,17 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批336 判据③ · 后台改库存的「先查后写」窗口（{@link PmsSkuStockServiceImpl#update}）。
+ * 后台修改库存（{@link PmsSkuStockServiceImpl#update}）的并发守卫测试：先查后写之间的竞态窗口。
  *
- * <p>改前的守卫只长在 Java 里：{@code SELECT} 出 lock_stock 判一次，随后交给
- * {@code PmsSkuStockDao#updateList} 那句 {@code ON DUPLICATE KEY UPDATE stock = VALUES(stock)} ——
- * 两句之间下单把货锁上，写进去的就是 {@code stock < lock_stock} 的负可售账面，
- * 正是同文件下面 {@code anomalies()} 那条对账 SQL 要报的缺陷形状（也是种子库 sku 98/102 的来源）。
+ * <p>该路径分两步：先 {@code SELECT} 读出 lock_stock 做前置校验，再由
+ * {@code PmsSkuStockDao#updateList} 执行 {@code ON DUPLICATE KEY UPDATE stock = VALUES(stock)}。
+ * 两步之间若有下单把货锁走，写进去的就会是 {@code stock < lock_stock} 的负可售账面 ——
+ * 正是 {@code anomalies()} 对账 SQL 要报出的缺陷形状（种子库 sku 98/102 的脏数据即由此产生）。
  *
- * <p>🔴 这一类判据**证不了 SQL 那一半**：{@code IF(VALUES(stock) >= IFNULL(lock_stock,0), ...)} 要真 MySQL 才算得出来，
- * 单测档没有容器。所以本类钉的是「没生效必须说清楚并整笔回滚」这一支（回读比对 + 报错文案 + 写确实发生过），
- * SQL 那一支留给本批的 IT（见 logs 的三分法：那半是 🟡 未实测，恢复后第一条命令写在日志里）。
+ * <p>SQL 侧守卫（{@code IF(VALUES(stock) >= IFNULL(lock_stock,0), ...)}）需要真 MySQL 才能执行，
+ * 纯单元测试覆盖不到；本类只验证 Java 侧的这一半：写后回读比对，发现被并发锁定时整笔作废、
+ * 报错文案说清是哪一行被锁，并确认写操作确实发生过。SQL 侧行为由 {@code SkuStockLockGuardIT}
+ * 在真 MySQL 上覆盖。
  */
 class PmsSkuStockConcurrentLockTest {
 
@@ -83,7 +84,7 @@ class PmsSkuStockConcurrentLockTest {
     @Test
     @DisplayName("判据③a：SELECT 时没人在锁货、写完后已被锁 3 件 ⇒ 本次改量作废并报错（不是静默半套）")
     void concurrentLockMakesTheWriteRefuseAndTheRequestFail() {
-        // 第一读（前置校验）：lock_stock=0 ⇒ 提交 3 合法；第二读（写后回读）：库存仍是 5、已被锁 3
+        // 第一次读（写前校验）：lock_stock=0，提交 3 合法；第二次读（写后回读）：库存仍是 5、已被锁 3
         when(skuStockMapper.selectByPrimaryKey(anyLong()))
                 .thenReturn(sku(5, 0))
                 .thenReturn(sku(5, 3));
@@ -93,7 +94,7 @@ class PmsSkuStockConcurrentLockTest {
                 () -> service.update(PID, Collections.singletonList(submitted(3))));
         assertTrue(e.getMessage().contains("刚被在途订单锁定"), "实得：" + e.getMessage());
         assertTrue(e.getMessage().contains("SKU-500"), "报错要点名是哪一行，实得：" + e.getMessage());
-        // 阳性对照：请求确实走到过写那一步（⛔ 不许是"前置校验就拒了"的假绿）
+        // 同时确认请求确实执行到了写库存那一步，而不是在前置校验就被拒 —— 否则写后回读守卫根本没被触发
         verify(skuStockDao).updateList(any());
     }
 

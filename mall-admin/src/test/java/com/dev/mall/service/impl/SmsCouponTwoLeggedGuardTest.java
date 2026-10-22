@@ -31,18 +31,18 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批158 · 「一张券只能一种类型」这条不变量在**券服务层**的判据（A 档零服务、纯 Mockito）。
+ * 券服务层对「一张券只能是一种类型」这条不变量的守卫测试（纯 Mockito，不启动 Spring）。
  *
- * <p>治的缺陷（不是展示面问题，是静默算错钱）：批153 立了不变量「折扣券 {@code amount=NULL}、满减券
- * {@code discount=NULL}」，但只在 AI 的 builder 里成立；{@code update} 走固定列清单的
- * {@code updateByPrimaryKey}（无条件写 {@code amount}），批156 的补写又只在「传了折扣时」才动 {@code discount}
- * ⇒ 后台给一张折扣券填上抵扣金额，读回来 {@code amount=50} 且 {@code discount=8.50} 同时成立。
- * 而钱路 {@code OmsPortalOrderServiceImpl.couponBenefit} **优先认 discount**，后台读口当时又不回 {@code discount}
- * ⇒ 界面显示"减 50"、实际按八五折算，不报任何错。
+ * <p>防止的缺陷是静默算错钱，不只是展示问题。该不变量要求折扣券 {@code amount=NULL}、满减券
+ * {@code discount=NULL}，此前只在 AI 建券入口成立：后台 {@code update} 走固定列清单的
+ * {@code updateByPrimaryKey}（无条件写 {@code amount}），折扣补写又只在"传了折扣时"才动 {@code discount}，
+ * 因此给一张折扣券填上抵扣金额后，读回来 {@code amount=50} 与 {@code discount=8.50} 会同时成立。
+ * 而下单计费 {@code OmsPortalOrderServiceImpl.couponBenefit} 优先按 discount 计算，后台读接口当时又不返回
+ * discount，结果界面显示"减 50"、实际按八五折算，且不报任何错。
  *
- * <p>🔴 顺序性质按批156 的教训用 {@code verify(never())} 钉，不靠"结果为零"反证 ——
- * {@code SmsCouponService} 接口上有 {@code @Transactional}，守卫晚一步时异常照样抛、写照样回滚，
- * 对调用方长得一模一样，只有"这一条 SQL 到底有没有被调"能分辨。
+ * <p>守卫必须发生在任何写 SQL 之前，因此用 {@code verify(never())} 断言调用顺序，而不是只看"结果为零"：
+ * {@code SmsCouponService} 接口上有 {@code @Transactional}，守卫若晚一步，异常照样抛、写入照样回滚，
+ * 对调用方的可见结果完全相同，只有"这条 SQL 到底有没有被调"能分辨两种实现。
  */
 class SmsCouponTwoLeggedGuardTest {
 
@@ -63,15 +63,15 @@ class SmsCouponTwoLeggedGuardTest {
         ReflectionTestUtils.setField(service, "couponDao", couponDao);
         ReflectionTestUtils.setField(service, "discountWriter", writer);
         ReflectionTestUtils.setField(service, "discountDao", discountDao);
-        // 批340 · update() 现在先确认这张券在（改前不查：给一枚不存在的 id 也会照删关系表、还把全行写空）
-        // ⇒ 夹具补一行「库里现值」，本类的判据（守卫排在任何写之前）本身不变
+        // update() 现在会先确认这张券存在（此前不查：给一个不存在的 id 也会照删关系表、还把整行写空），
+        // 因此夹具补一行"库里现值"；本类要验证的点（守卫排在任何写之前）不受影响
         SmsCoupon existing = new SmsCoupon();
         existing.setId(66L);
         existing.setUseType(0);
         when(couponMapper.selectByPrimaryKey(66L)).thenReturn(existing);
     }
 
-    /** 后台表单形状的最小集：{@code useType=0} 全场通用（{@code update} 会读 {@code getUseType()}，⛔ 不许 null）。 */
+    /** 后台表单形状的最小集：{@code useType=0} 全场通用（{@code update} 会读 {@code getUseType()}，不能为 null）。 */
     private static SmsCouponParam formParam(String amount, String discount) {
         SmsCouponParam p = new SmsCouponParam();
         p.setName("后台券");

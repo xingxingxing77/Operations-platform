@@ -26,14 +26,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批221 · P-39：成长值入账后的**补晋升**（A 档零服务：真 {@code UmsMemberServiceImpl} + 桩三个协作者）。
+ * 成长值入账后的补晋升（单元测试：真实的 {@code UmsMemberServiceImpl} + Mockito 桩掉三个协作者）。
  *
- * <p>缺陷背景（PC 批64 顺出）：`member_level_id` 只在注册那一次写，成长值一路涨而等级永远不动 ⇒
- * 「普通会员 …… 已是最高等级」同屏。本类钉住晋升的四条口径：跨档升 / 未达门槛不升 / **只升不降** / 已是最高档不写库。
+ * <p>背景缺陷：member_level_id 只在注册那次写入，成长值一路增长而等级永远不动，
+ * 出现「普通会员」与「已是最高等级」同屏的矛盾。本类固定晋升的四条规则：
+ * 跨档升 / 未达门槛不升 / 只升不降 / 已是最高档不写库。
  *
- * <p>🔴 桩不是"返回固定表"：它按传进 {@code selectByExample} 的 Example 里的真实条件
- * （`growth_point <=` 的 bound，见 {@code UmsMemberLevelExample:273}）过滤 + 降序——主代码把 bound 传错，
- * 格子就会红。判据⑤另用 ArgumentCaptor 直接钉 SQL 形状（条件串与 orderBy）。
+ * <p>等级查询桩不是返回固定表：它按传进 {@code selectByExample} 的 Example 里的真实条件
+ * （{@code growth_point <=} 的 bound）过滤并降序排列——主代码把 bound 传错，相关用例就会失败。
+ * 另用 ArgumentCaptor 直接断言查询条件串与 orderBy 的形状。
  */
 class MemberLevelPromotionTest {
 
@@ -78,7 +79,7 @@ class MemberLevelPromotionTest {
             }
             return null;
         });
-        // 桩按 Example 里的真实条件模拟 SQL：缺 `growth_point <=` 条件就返回空表（主代码不传 bound 照样红）
+        // 桩按 Example 里的真实条件模拟 SQL：缺 growth_point <= 条件就返回空表——主代码不传 bound 时这里为空，测试会失败
         when(memberLevelMapper.selectByExample(any())).thenAnswer(inv -> {
             UmsMemberLevelExample ex = inv.getArgument(0);
             Integer bound = null;
@@ -106,8 +107,8 @@ class MemberLevelPromotionTest {
         ReflectionTestUtils.setField(service, "memberMapper", memberMapper);
         ReflectionTestUtils.setField(service, "memberLevelMapper", memberLevelMapper);
         ReflectionTestUtils.setField(service, "memberCacheService", Mockito.mock(UmsMemberCacheService.class));
-        // 批345：入账改走原子口（UmsMemberDao 的 SQL 自增）——替身按"真 SQL 会做的事"改这份 member：
-        // 增量落上后再被主代码回读 ⇒ 晋升判断拿到的仍是**新成长值**，本类五格的语义逐字不变。
+        // 入账走 UmsMemberDao 的原子 SQL 自增——替身按"真 SQL 会做的事"直接改这份 member：
+        // 增量加上后再被主代码回读，晋升判断拿到的仍是新成长值，各用例的语义不变。
         umsMemberDao = Mockito.mock(UmsMemberDao.class);
         Mockito.when(umsMemberDao.addIntegrationAndGrowth(any(), any(), any())).thenAnswer(inv -> {
             member.setIntegration(member.getIntegration() + (Integer) inv.getArgument(1));
@@ -117,7 +118,7 @@ class MemberLevelPromotionTest {
         ReflectionTestUtils.setField(service, "umsMemberDao", umsMemberDao);
     }
 
-    /** 捕获 memberMapper 收到的全部更新（[0] = 积分/成长值那笔，[1] = 可能的等级那笔）。 */
+    /** 捕获 memberMapper 收到的全部更新（入账已改走 UmsMemberDao，这里通常只剩等级那一笔）。 */
     private List<UmsMember> capturedUpdates() {
         ArgumentCaptor<UmsMember> captor = ArgumentCaptor.forClass(UmsMember.class);
         verify(memberMapper, Mockito.atLeastOnce()).updateByPrimaryKeySelective(captor.capture());

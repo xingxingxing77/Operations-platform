@@ -50,27 +50,26 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * MO-M7d2：卡 M7 判据 ⑳/㉑ 的**阳性全链**与**原子消费并发**承重。
+ * 审批链路的两块关键覆盖：正向全流程（签发挑战 ⇒ 批准成功）与令牌原子消费的并发正确性。
  *
- * <p>背景：{@code OpsApprovalChallengeIT}（MO-M7d）只覆盖了六个**负向**（无令牌/伪造/version 漂移/跨主体/过期/重放），
- * 它跑在 {@code AdminItMiddleware} 的共享夹具库 {@code mall_admin_it} 上，**该库不装 ops 用户脚本**
- * ⇒ {@code ops_compute_command_digest} / {@code ops_approve_plan} 两枚例程不存在 ⇒ 挑战签发会停在
- * {@code OPS_DIGEST_UNCOMPUTABLE}、批准永远走不到过程调用。🔴 于是「签发挑战 ⇒ 批准成功」这条**正路**
- * 与 ⑳ 末句「消费必须原子（GETDEL/Lua）」在真链路下**都是 0 覆盖** —— 本类把它们钉成 borne-out 判据。
+ * <p>为什么需要单独一个类：{@code OpsApprovalChallengeIT} 只覆盖六个负向分支（无令牌/伪造/version 漂移/跨主体/过期/重放），
+ * 它跑在 {@code AdminItMiddleware} 的共享夹具库 {@code mall_admin_it} 上，而该库不装 ops 用户脚本，
+ * {@code ops_compute_command_digest} 与 {@code ops_approve_plan} 两个例程不存在——挑战签发会停在
+ * {@code OPS_DIGEST_UNCOMPUTABLE}，批准永远走不到存储过程调用。因此「签发挑战 ⇒ 批准成功」这条正向链路
+ * 与「令牌消费必须原子（Redis GETDEL 或一趟 Lua 完成）」在真实链路下没有覆盖，本类补齐这两块。
  *
- * <p>形制 = 两枚先例的合成：
+ * <p>做法沿用两个既有先例：
  * <ul>
- *   <li>专属容器（{@code withDatabaseName("mall")} + root 灌库 + 容器内 {@code mysql} CLI 灌
- *       {@code upgrade-ops-user.sql}）照 {@code OpsRepairGatewayIT}（⛔ 共享夹具库跑不动该脚本：实测 1227/1146）；</li>
- *   <li>Spring + MockMvc + 审批权限 seam 照 {@code OpsApprovalChallengeIT}（⛔ 直构控制器拿不到 Sa-Token 主体）。</li>
+ *   <li>专属 MySQL 容器（{@code withDatabaseName("mall")}，先用 root 灌业务表结构，再经容器内 {@code mysql} CLI 导入
+ *       {@code upgrade-ops-user.sql}），照 {@code OpsRepairGatewayIT}——共享夹具库执行不了该脚本；</li>
+ *   <li>Spring + MockMvc + 审批权限 seam，照 {@code OpsApprovalChallengeIT}——直接 new 控制器拿不到 Sa-Token 主体。</li>
  * </ul>
  *
- * <p>🔴 <b>变异靶（AGENTS.md §6-2 第二条硬规矩）</b>：把 {@code OpsRepairPlanController.consumeChallenge}
- * 的原子 {@code GETDEL}（一趟 Lua）改成**两步** {@code get} + {@code delete} ⇒ 第 2 组「并发双请求」恰红
- * （两枚请求在同一把令牌上同时读到值 ⇒ 都走到 {@code ops_approve_plan}，落败者的结果码不再是
- * {@code OPS_APPROVAL_CHALLENGE_INVALID}）。<b>每刀按字节还原 + sha256 回读</b>。
+ * <p>第 2 组并发用例的断言对实现方式敏感：若把 {@code OpsRepairPlanController.consumeChallenge} 的原子
+ * {@code GETDEL}（一趟 Lua）改成先 {@code get} 后 {@code delete} 两步，两个并发请求会在同一把令牌上同时读到值、
+ * 都进入 {@code ops_approve_plan}，落败一方的结果码将不再是 {@code OPS_APPROVAL_CHALLENGE_INVALID}，该用例随即失败。
  *
- * <p>判据次序用 {@code @Order} 钉死：两组都写同一个库，乱序会让计数互相污染。
+ * <p>用例次序用 {@code @Order} 固定：两组写同一个库，乱序会让计数互相污染。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -95,7 +94,7 @@ class OpsApprovalChainIT {
     private static final String ACTION = "reconcile_order_payment";
     private static final String PWD_PLACEHOLDER = "'<运行时注入>'";
 
-    /** 与 OpsRepairGatewayIT 逐条同序（尾部多一份 `upgrade-comment-ai-fail.sql`：ops 用户脚本 §0 前置点名要求）。 */
+    /** 与 OpsRepairGatewayIT 逐条同序；尾部多一份 `upgrade-comment-ai-fail.sql`，是 ops 用户脚本声明的前置依赖。 */
     private static final List<String> SCHEMA_SCRIPTS = List.of(
             "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
             "upgrade-return-tracking.sql", "upgrade-es-sync-fail.sql", "upgrade-cms-help.sql",
@@ -137,7 +136,7 @@ class OpsApprovalChainIT {
     private long incidentId;
 
     // ------------------------------------------------------------------
-    // 容器：专属 mall 库 + 业务表 + CLI 灌 ops 用户脚本（6 过程 1 函数）
+    // 容器准备：专属 mall 库 + 业务表结构 + 容器内 mysql CLI 导入 ops 用户脚本（6 个存储过程 1 个函数）
     // ------------------------------------------------------------------
 
     @DynamicPropertySource
@@ -178,7 +177,7 @@ class OpsApprovalChainIT {
         }
     }
 
-    /** root 候选口令（照 {@code OpsRepairGatewayIT} / {@code AiQueryGateAuditIT}）：两个都不通 ⇒ fail-loud。 */
+    /** root 口令按 {@code OpsRepairGatewayIT} / {@code AiQueryGateAuditIT} 的候选依次尝试；两个都不通则直接报错（fail-loud）。 */
     private static Connection root() throws SQLException {
         SQLException last = null;
         for (String pw : List.of("test", "mall_it")) {
@@ -194,7 +193,7 @@ class OpsApprovalChainIT {
                 + (last == null ? "?" : last.getMessage()), last);
     }
 
-    /** 替换 4 处 {@code SET @ops_*_pwd} 后走容器内真 mysql CLI（含 {@code DELIMITER $$}，JDBC 整份灌必炸）。 */
+    /** 把脚本里 4 处 {@code SET @ops_*_pwd} 占位符换成随机口令后，经容器内 mysql CLI 导入。脚本含 {@code DELIMITER $$}，JDBC 整份执行必失败，必须走 CLI。 */
     private static void applyUserScriptWithFreshPasswords() throws SQLException, java.io.IOException {
         readerPwd = randomSecret();
         writerPwd = randomSecret();
@@ -260,7 +259,7 @@ class OpsApprovalChainIT {
     }
 
     // ------------------------------------------------------------------
-    // 组 1：阳性全链 —— 签发挑战 ⇒ 批准成功（四列原子 + 资格位一次性消费）
+    // 组 1：正向全链路 —— 签发挑战 ⇒ 批准成功（四列同事务写入 + 资格位一次性消费）
     // ------------------------------------------------------------------
 
     @Test
@@ -269,7 +268,7 @@ class OpsApprovalChainIT {
     void issuedChallengeApprovesPlanThroughRealProcedures() throws Exception {
         long plan = seedAwaitingApproval();
 
-        // (a) 签发挑战：真调 ops_compute_command_digest（若容器缺例程，这里会落 OPS_DIGEST_UNCOMPUTABLE）
+        // (a) 签发挑战：真调存储过程 ops_compute_command_digest（若容器缺该例程，这里会返回 OPS_DIGEST_UNCOMPUTABLE）
         MvcResult challenge = mockMvc.perform(get("/ops/repair-plans/" + plan + "/approval-challenge")).andReturn();
         JsonNode cb = json(challenge);
         assertThat(challenge.getResponse().getStatus()).as("HTTP").isEqualTo(200);
@@ -280,11 +279,11 @@ class OpsApprovalChainIT {
         assertThat(cb.path("data").path("expires_in").asInt()).as("TTL").isEqualTo(300);
         assertThat(cb.path("data").path("command_digest").asText()).as("回显摘要前 8 位").hasSize(8);
 
-        // 🔴 前置对照：令牌真写进了 Redis（否则「消费成功」读出来跟「压根没存」一样）
+        // 前置确认：令牌确实写进了 Redis（否则「消费成功」的读数与「压根没存」无法区分）
         String key = CHALLENGE_PREFIX + token;
         assertThat(redis.hasKey(key)).as("签发后令牌在 Redis 里").isTrue();
 
-        // (b) 批准：真调 ops_approve_plan
+        // (b) 批准：真调存储过程 ops_approve_plan
         MvcResult approve = mockMvc.perform(post("/ops/repair-plans/" + plan + "/approve")
                         .header("If-Match", "1")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -298,7 +297,7 @@ class OpsApprovalChainIT {
         // (c) 令牌一次性：消费后 Redis 键消失
         assertThat(redis.hasKey(key)).as("GETDEL 消费后令牌即删").isFalse();
 
-        // (d) 库侧四列一原子 + 资格位消费（读库，⛔ 不读 HTTP 回包）
+        // (d) 库侧验证：四列同事务写入 + 资格位消费（直接读库断言，不依赖 HTTP 回包）
         assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + plan)).as("计划 APPROVED(4)").isEqualTo(4);
         assertThat(scalar("SELECT approved_by FROM ops_repair_plan WHERE id=" + plan))
                 .as("审批人 = Sa-Token 主体（⛔ 非请求体自报）").isEqualTo(OpsApprovalChallengeIT.IT_OPS_ADMIN_NAME);
@@ -318,9 +317,10 @@ class OpsApprovalChainIT {
     // ------------------------------------------------------------------
 
     /**
-     * ⑳ 末句「消费必须原子（GETDEL/Lua）」的可执行承重：把一枚令牌同时投给两枚并发 approve 请求。
-     * 原子 GETDEL ⇒ 恰一枚拿到令牌（另一枚取不到 ⇒ 失败关闭 {@code OPS_APPROVAL_CHALLENGE_INVALID}）；
-     * 反例（变异靶）＝「先 get 后 delete」两步 ⇒ 两枚都读到值、都走到过程 ⇒ 落败者结果码不再是 INVALID。
+     * 验证「令牌消费必须原子（Redis GETDEL 或一趟 Lua 完成）」：把同一枚令牌同时投给两个并发 approve 请求。
+     * 原子 GETDEL 下恰有一个请求拿到令牌，另一个取不到、失败关闭并返回 {@code OPS_APPROVAL_CHALLENGE_INVALID}；
+     * 若实现退化成「先 get 后 delete」两步，两个请求都会读到值并进入存储过程，落败一方的结果码将不再是
+     * INVALID，本用例随即失败。
      */
     @Test
     @Order(2)
@@ -386,7 +386,7 @@ class OpsApprovalChainIT {
     // 夹具
     // ------------------------------------------------------------------
 
-    /** 造「事件 + 计划(1)」，推到 AWAITING_APPROVAL(3) 且资格位=1；返回 planId。 */
+    /** 造「事件 + 修复计划(状态 1)」，经两次合法状态推进到 AWAITING_APPROVAL(3) 且资格位=1；返回 planId。 */
     private long seedAwaitingApproval() throws Exception {
         long incident;
         long plan;
@@ -430,10 +430,10 @@ class OpsApprovalChainIT {
     }
 
     // ------------------------------------------------------------------
-    // 工装
+    // 测试工具方法
     // ------------------------------------------------------------------
 
-    /** CALL 一枚过程（入参一律收字面量，⛔ 让驱动猜类型）；断言每枚只返回一枚一行结果集。 */
+    /** 调用一个存储过程（入参一律拼成 SQL 字面量，避免 JDBC 驱动猜参数类型）；断言其只返回一个结果集且恰一行。 */
     private static Map<String, String> callProc(String routine, String... literalArgs) {
         String sql = "CALL mall." + routine + "(" + String.join(",", literalArgs) + ")";
         try (Connection c = root(); Statement s = c.createStatement()) {

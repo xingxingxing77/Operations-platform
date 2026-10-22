@@ -19,14 +19,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
 /**
- * 批166 · 评价 AI 分析**自愈补扫**的判据（A 档零服务）。
+ * 评价 AI 分析「自愈补扫」行为的单元测试（纯 Mockito，不起任何真实服务）。
  *
- * <p>要钉的是一条分档：**「从没试过」＝留在候选集里会被重试；「试过但没结果」＝终态，不再重试**。
- * 用的就是 {@code PmsCommentWithAi.java:16-17} 已经写下的那两列语义 ⇒ ⛔ 不建失败账表
- * （那件事的纸面单在 {@code docs/backend/comment-ai-fail-log-change-order.md}，用户 10-01 的
- * {@code D77} 已给过尺：可重算的失败先不建账、重跑即自愈 —— 补扫比账还多做一件事：它真的重试）。
+ * <p>要验证的核心分档：**「从没尝试分析过」的评价留在候选集里，会被补扫再次重试；
+ * 「尝试过但没得出结论」是终态，不再重试**。语义依据 {@code PmsCommentWithAi} 已有的两列定义
+ * （{@code aiAnalyzeTime} 为 null 表示从未分析过；时间非空但 {@code aiSentiment} 为 null 表示分析过但没结果），
+ * 因此不需要另建失败记录表 —— 可重算的失败靠重跑自愈，补扫就是那个重跑动作。
  *
- * <p>⛔ 不引网络：base-url 指必然连不上的环回端口，只借"连接被拒"这一路（同 {@code CommentAiServiceReanalyzeTest}）。
+ * <p>不依赖网络：AI base-url 指向必然连不上的环回端口，只借用「连接被拒」这条失败路径
+ * （与 {@code CommentAiServiceReanalyzeTest} 同一手法）。
  */
 class CommentAiSweepTest {
 
@@ -79,7 +80,7 @@ class CommentAiSweepTest {
         PortalCommentAiDao dao = Mockito.mock(PortalCommentAiDao.class);
         Mockito.when(dao.selectNeverAttemptedIds(Mockito.any(), Mockito.anyInt(), Mockito.any()))
                 .thenReturn(List.of(11L, 12L, 13L));
-        Mockito.when(dao.selectForAnalysis(Mockito.any())).thenReturn(null); // 异步那趟走最短路径，⛔ 不在这里断
+        Mockito.when(dao.selectForAnalysis(Mockito.any())).thenReturn(null); // 异步分析那趟走最短路径，这条测试不断言它
         long before = System.currentTimeMillis();
         CommentAiService service = serviceOn(dao);
         long submittedBefore = service.submittedCount();
@@ -91,14 +92,14 @@ class CommentAiSweepTest {
         ArgumentCaptor<Integer> cap = ArgumentCaptor.forClass(Integer.class);
         Mockito.verify(dao).selectNeverAttemptedIds(cutoff.capture(), limit.capture(), cap.capture());
         assertThat(limit.getValue()).isEqualTo(20);
-        // 🔴 批323：夹具没注入失败账 dao ⇒ fail-open（封顶参数为 null）—— 判据⑨ 把它收成显式断言，这里只跟随
+        // 夹具没注入失败账 dao，服务应 fail-open（封顶参数为 null）；后面的 fail-open 用例对这一行为有显式断言
         assertThat(cap.getValue()).isNull();
-        // 窗口口径：候选必须是"早于 now - quietPeriod"的 ⇒ 截点落在 [before-300s, now-300s] 这一小段里
+        // 窗口规则：候选必须是"早于 now - quietPeriod"的评价 ⇒ 截点应落在 [before-300s, now-300s] 这一小段里
         assertThat(cutoff.getValue().getTime())
                 .isBetween(before - 300_000L - 5_000L, System.currentTimeMillis() - 300_000L + 5_000L);
         assertThat(queued).isEqualTo(3);
-        // 🔴 阳性对照（批166 变异 M8 现证缺它时这条恒真）：返回值 =3 只证明"数了候选"，不证明"排了队"
-        //     ⇒ 排对数进既有有界池要另有一格读数（那才是 `submit()` 真发生了的证据）
+        // 返回值 =3 只证明"数了候选"，不证明"排了队"：再核对提交计数确实 +3，
+        // 才能证明任务真的被 submit 进了既有有界线程池
         assertThat(service.submittedCount() - submittedBefore).isEqualTo(3L);
     }
 
@@ -147,9 +148,9 @@ class CommentAiSweepTest {
         Mockito.verify(service).requeueUnanalyzed(20, 300_000L, 5);
     }
 
-    // ————— 批323 · 乙（重试封顶）与甲（唯一键降级）———————————————————————
+    // ————— 重试封顶与失败记录唯一键降级 ———————————————————————
 
-    /** 生产装配走 @Autowired 字段注入（⛔ 不进构造子）⇒ 这里用同一路注入；ReflectionTestUtils 是本仓既有工装。 */
+    /** 生产装配走 @Autowired 字段注入（不走构造器）⇒ 这里用 ReflectionTestUtils 按同一路径注入，贴近生产行为。 */
     private static CommentAiService serviceWithFailLog(PortalCommentAiDao dao, CommentAiFailLogDao failDao) {
         CommentAiService svc = serviceOn(dao);
         ReflectionTestUtils.setField(svc, "commentAiFailLogDao", failDao);
@@ -169,7 +170,7 @@ class CommentAiSweepTest {
 
         ArgumentCaptor<Integer> cap = ArgumentCaptor.forClass(Integer.class);
         Mockito.verify(dao).selectNeverAttemptedIds(Mockito.any(), Mockito.anyInt(), cap.capture());
-        // 传 7 就得是 7 —— 抄缺省 5 写死、或恒传常量，这一发都红
+        // 传 7 就必须原样传到 7 —— 若把缺省 5 写死、或恒传某个常量，这条断言都会失败
         assertThat(cap.getValue()).isEqualTo(7);
     }
 
@@ -183,7 +184,7 @@ class CommentAiSweepTest {
         Mockito.when(daoA.selectNeverAttemptedIds(Mockito.any(), Mockito.anyInt(), Mockito.any())).thenReturn(List.of());
         serviceWithFailLog(daoA, missing).requeueUnanalyzed(20, 300_000L, 5);
 
-        // ② 探测自己炸了（连接抖动）—— fail-open，⛔ 不许把补扫整轮带死
+        // ② 探测自己抛异常（连接抖动）—— fail-open，不许把整轮补扫带崩
         PortalCommentAiDao daoB = Mockito.mock(PortalCommentAiDao.class);
         CommentAiFailLogDao broken = Mockito.mock(CommentAiFailLogDao.class);
         Mockito.when(broken.countFailLogTable()).thenThrow(new IllegalStateException("connection reset"));
@@ -216,7 +217,8 @@ class CommentAiSweepTest {
 
         assertThatCode(() -> serviceWithFailLog(dao, failDao).reanalyze(7001L)).doesNotThrowAnyException();
 
-        // 🔴 变异（摘掉降级路径）时这条红：那时 bump 只被调 1 次，第二条链的失败读数被外层 catch 静默吞掉
+        // 若降级路径缺失，这条断言就会失败：那时 bumpPending 只被调 1 次，
+        // 第二条链的失败计数会被外层 catch 静默吞掉
         Mockito.verify(failDao, Mockito.times(2)).bumpPending(Mockito.any(), Mockito.any(), Mockito.any(),
                 Mockito.any(), Mockito.anyInt());
     }

@@ -27,20 +27,18 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * 批76a · admin 评价列表带 `ai_*` 六列 + 重分析代理的**真表真 HTTP**读数；
- * 🔴 批260 起把**第七列 `ai_suspicion`**（批257 写入、批259 露出读面）也钉进来 —— 本类存在的理由就是
- * 「少写一个别名会静默映射成 null、门禁一条都不红」，那一列正是这个形状的最新实例。
+ * admin 评价列表的 {@code ai_*} 列（含第七列 {@code ai_suspicion}）与 AI 重分析代理口的真表真 HTTP 集成测试。
  *
- * <p>🔴 为什么非要有这一类：{@code PmsCommentAiListDao} 是**手写 SQL**（MBG 的模型没有 T-54 那六列），
- * 而 mall-admin 没开 {@code map-underscore-to-camel-case} —— 少写一个别名，MyBatis 只会把那个字段
- * **静默映射成 null**，门禁一条都不会红。所以这里量的正是"手写 SQL ↔ 结果类"这两件事的真行为：
- * 七列**逐字**对得上、老字段一个没少、分页/过滤口径没变。
+ * <p>为什么需要这一类：{@code PmsCommentAiListDao} 是手写 SQL（MBG 生成的模型没有这些 ai_ 列），
+ * 而 mall-admin 没开 {@code map-underscore-to-camel-case} —— SQL 里少写一个列别名，MyBatis 会把那个字段
+ * <b>静默映射成 null</b>，而且没有任何断言会因此变红。所以这里量的是"手写 SQL ↔ 结果字段"的真实行为：
+ * 各列的值与库里逐字一致、老字段一个没少、分页/过滤行为不变。
  *
- * <p>夹具用 997_3xx 段（本仓 IT 保留段）。造的两行刻意覆盖**两种 null 语义**：
- * 997_301 = 分析正常（第七列 `ai_suspicion` = 'normal'，即"判过了、看不出可疑"）；
- * 997_302 = **分析过但没分析成**（`ai_analyze_time` 有值、结论列为空）；
- * 997_333 = 从未分析 ⇒ 第七列必须是 **NULL = 没判定**，⛔ 读面不许替它补成 normal。
- * 前端就是靠这个分三态，⛔ 不许把后者渲染成"中性"。
+ * <p>夹具用 997_3xx 段（本项目的 IT 保留段）。造的行刻意覆盖"有没有分析结论"的几种形态：
+ * 分析正常（{@code ai_suspicion} = 'normal'，即"判过了、看不出可疑"）；
+ * 分析过但没分析成（{@code ai_analyze_time} 有值、结论列为空）；
+ * 从未分析 ⇒ {@code ai_suspicion} 必须是 NULL = 没判定，读面不许替它补成 normal。
+ * 前端靠这些形态区分展示，不许把"没判定"渲染成"中性"。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -51,7 +49,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
         "management.tracing.enabled=false",
 })
 @AutoConfigureMockMvc
-@Import(AdminItAuthSeam.class) // 业务判据要带登录态；本类的 401 那一格自己显式换掉 Authorization
+@Import(AdminItAuthSeam.class) // 业务用例要带登录态；本类的 401 用例自己显式换掉 Authorization
 class CommentAiListAndProxyIT {
 
     private static final String TEST_ONLY_JWT_SECRET = "it-b76a-" + UUID.randomUUID();
@@ -60,7 +58,7 @@ class CommentAiListAndProxyIT {
     private static final long COMMENT_BROKEN = 997_331L;
     private static final long COMMENT_PLAIN = 997_332L;      // 从未分析（ai_analyze_time 也是 null）
 
-    /** 批172 · 品牌计数与「按品牌筛评价」的夹具行（挂在**真种子商品**上，因为品牌归属要看 {@code pms_product.brand_id}）。 */
+    /** 品牌计数与「按品牌筛评价」用例的夹具评价行（挂在真种子商品上，因为品牌归属要看 {@code pms_product.brand_id}）。 */
     private static final long BRAND_COMMENT_SHOWN = 997_340L;
     private static final long BRAND_COMMENT_HIDDEN = 997_341L;
     private static final long BRAND_COMMENT_OTHER_BRAND = 997_342L;
@@ -115,29 +113,29 @@ class CommentAiListAndProxyIT {
         assertThat(countFixtures()).as("只还原自己造的行").isZero();
     }
 
-    // ===== 判据⑤：列表那六列与库里逐字一致 + 老字段一个没少 =====
+    // ===== 列表的 ai 列与库里逐字一致 + 老字段一个没少 =====
 
     @Test
     void listCarriesTheSevenAiColumnsVerbatimAndKeepsTheOldOnes() throws Exception {
         JsonNode ok = findRow(COMMENT_OK);
 
-        // 七列逐字比库里那份（下面 readAiColumns 是**裸 JDBC** 读的，与被测映射互不背书）
+        // 七列与库里逐字比对（readAiColumns 用裸 JDBC 直读，与被测的 MyBatis 映射互相独立）
         Object[] fromDb = readAiColumns(COMMENT_OK);
         assertThat(ok.path("aiSentiment").asText(null)).isEqualTo(fromDb[0]);
         assertThat(ok.path("aiAspects").asText(null)).isEqualTo(fromDb[1]);
         assertThat(ok.path("aiKeywords").asText(null)).isEqualTo(fromDb[2]);
         assertThat(ok.path("aiQuality").asInt()).isEqualTo(88);
         assertThat(ok.path("aiModel").asText(null)).isEqualTo("step-3.5-flash");
-        // 🔴 第七列（批260 补）：断字面量而不只断"与库里一致" —— 少别名时 MyBatis 静默给 null，
-        //    上一行那种「两边都是 null」的写法会假绿；字面量 normal 才是「映射真的在」的证据。
+        // 第七列：除"与库里一致"外还要断字面量 —— 少写别名时 MyBatis 静默给 null，
+        // 「两边都是 null」的比较发现不了这种缺失；字面量 normal 才是"别名映射真的在"的证据。
         assertThat(ok.path("aiSuspicion").asText(null)).isEqualTo(fromDb[3]);
         assertThat(ok.path("aiSuspicion").asText(null))
                 .as("读面必须把 ai_suspicion 起别名映射成 aiSuspicion").isEqualTo("normal");
-        // ⚠️ 时间列的 JSON 形状由 Jackson 默认决定（本仓**没有**全局 date-format ⇒ `java.util.Date` 是**数值时间戳**），
-        //    所以这里只断"在/不在"这一层语义，不去比一个字面格式（比了就是把测试钉死在序列化配置上）。
+        // 时间列的 JSON 形状由 Jackson 默认行为决定（本项目没有全局 date-format ⇒ java.util.Date 序列化成数值时间戳），
+        // 所以这里只断"有值/无值"这一层语义，不去比字面格式（比了就是把测试钉死在序列化配置上）。
         assertThat(ok.path("aiAnalyzeTime").isNull()).as("分析过 ⇒ 时间列必须有值").isFalse();
 
-        // 🔴 "只多带列"的反面：老字段一个不能少（重写 SQL 最容易在这里出事 —— 少一列就少一个属性）
+        // "只多带列"的反面：老字段一个不能少（重写 SQL 最容易在这里出事 —— 少一列就少一个属性）
         assertThat(ok.path("productName").asText()).isEqualTo("IT-商品-降噪耳机");
         assertThat(ok.path("memberNickName").asText()).isEqualTo("IT-昵称");
         assertThat(ok.path("star").asInt()).isEqualTo(5);
@@ -157,13 +155,13 @@ class CommentAiListAndProxyIT {
         JsonNode plain = findRow(COMMENT_PLAIN);
         // 「从未分析」：连时间都没有
         assertThat(plain.path("aiAnalyzeTime").isNull()).as("从未分析 ⇒ 时间为空").isTrue();
-        // 🔴 第七列的**语义两档**（批257 那条红线在 HTTP 读面上的形状）：NULL = 没判定；
-        //    映射或读面任何一环替它补 'normal'，就是替每条评价编一个"正常"的结论。
+        // ai_suspicion 的语义红线：NULL = 没判定；
+        // 映射或读面任何一环替它补 'normal'，就是替每条评价编一个"正常"的结论。
         assertThat(plain.path("aiSuspicion").isNull()).as("没判定 ⇒ 读面回 null，不许造 normal").isTrue();
         assertThat(plain.path("aiSuspicion").asText("")).isNotEqualTo("normal");
     }
 
-    /** 判据③ 的"坏 → 有值"在**读层**的承载体：改库再读列表，六列跟着翻（⛔ 不是接口回了 200 就算分析成功）。 */
+    /** "坏行修复 → 列表跟着变"在读层的验证：直接改库再读列表，各列必须跟着翻（不是接口回了 200 就算分析成功）。 */
     @Test
     void theListFollowsTheDatabaseWhenABrokenRowIsRepaired() throws Exception {
         assertThat(findRow(COMMENT_BROKEN).path("aiSentiment").isNull()
@@ -180,18 +178,18 @@ class CommentAiListAndProxyIT {
         assertThat(repaired.path("aiModel").asText()).isEqualTo("it-model");
     }
 
-    // ===== 判据①：代理口的登录态（匿名 401 / 带态 200） =====
+    // ===== 重分析代理口的登录态（匿名 401 / 带态 200） =====
 
     @Test
     void proxyRejectsAnonymousWithReal401() throws Exception {
         MvcResult denied = mockMvc.perform(post("/comment/" + COMMENT_OK + "/ai-reanalyze")
-                        // 显式塞一个坏 token：seam 的 defaultRequest 只在头缺失时补，这里要的是"没登录态"那一侧
+                        // 显式塞一个坏 token：AdminItAuthSeam 的 defaultRequest 只在头缺失时补默认值，这里要模拟"带了无效登录态"的情形
                         .header("Authorization", "Bearer not-a-real-admin-token"))
                 .andReturn();
         assertThat(denied.getResponse().getStatus()).isEqualTo(401);
         assertThat(denied.getResponse().getContentAsString()).contains("缺少后台登录态");
 
-        // 阳性对照：同一条路径带真会话 ⇒ 200（否则上面那条可能只是"路径写错了也 401"之类的恒真）
+        // 正向对照：同一条路径带真会话 ⇒ 200（否则上面那条可能只是"路径写错了也 401"之类的恒真断言）
         MvcResult accepted = mockMvc.perform(post("/comment/" + COMMENT_OK + "/ai-reanalyze")).andReturn();
         assertThat(accepted.getResponse().getStatus()).isEqualTo(200);
         JsonNode data = objectMapper.readTree(accepted.getResponse().getContentAsString()).path("data");
@@ -202,15 +200,15 @@ class CommentAiListAndProxyIT {
     // ===== 夹具 =====
 
     /**
-     * 批172 判据 · 品牌那两个数字与「按品牌筛评价」必须和**裸 JDBC 独立重算**逐格相等。
+     * 品牌的商品数/评价数与「按品牌筛评价」必须和裸 JDBC 独立重算的结果逐格相等。
      *
-     * <p>🔴 为什么不写死数字：种子库里那个品牌下本来就有商品与评价（数量是数据事实，不是本批造成的），
-     * 写死任何数字都是"把夹具当时的样子"当成口径 —— 一旦有人补数据，判据会红成看起来像代码坏了。
-     * 所以两条断言都是 <b>被测 SQL 的结果 vs 独立 SQL 的重算</b>，同口径不同语句（互不背书）。
+     * <p>为什么不写死数字：种子库里那个品牌下本来就有商品与评价（数量是数据事实），
+     * 写死任何数字都会在有人补种子数据时让测试红成"看起来像代码坏了"。
+     * 所以断言一律写成 <b>被测 SQL 的结果 vs 独立 SQL 的重算</b>，同一条规则、不同语句，互相独立。
      *
-     * <p>🔴 三条被钉的口径：① 商品侧只算 {@code delete_status=0}；② 评价侧只算 {@code show_status=1}；
-     * ③ 评价必须经 {@code pms_product} 找品牌（EXISTS，⛔ 不 JOIN —— JOIN 会让分页行数虚高）。
-     * 反向对照挂在**别的品牌**上：它必须不出现在本品牌的列表/计数里，而换一个 brandId 时它必须出现。
+     * <p>三条统计规则：商品侧只算 {@code delete_status=0}；评价侧只算 {@code show_status=1}；
+     * 评价必须经 {@code pms_product} 找品牌（EXISTS，不用 JOIN —— JOIN 会让分页行数虚高）。
+     * 反向对照挂在别的品牌上：那条评价必须不出现在本品牌的列表/计数里，换一个 brandId 时必须出现。
      */
     @Test
     void brandCountsAndBrandScopedListReconcileWithARawRecount() throws Exception {
@@ -236,9 +234,9 @@ class CommentAiListAndProxyIT {
                         + productOfOther + ", 998999002, 997413, 'IT-b172-C', 'IT-别品牌商品', 5, NOW(), 1,"
                         + " 'IT-批172-别品牌可见')");
 
-        // 🔴 变异 B1 现证的夹具形状：这个品牌的底下原本**没有已删除的商品** ⇒ 把 SQL 里的 delete_status 闸门摘掉也读不出差别
-        //     （存活≠代码错，属于"夹具没铺那种形状"那一类，处置是**补形状**）。这里软删该品牌的一件商品（优先删不是承载评价的那件），
-        //     并在 finally 逐字还原 —— ⛔ 不留给别的用例一个被我改过的 delete_status。
+        // 这个品牌下原本没有已删除的商品，夹具不补这种形状的话，把 SQL 里的 delete_status 过滤摘掉也读不出差别
+        // （测试全绿只说明夹具没铺到那个分支，不代表守卫有效）。所以这里软删该品牌的一件商品（优先删不是承载评价的那件），
+        // 并在 finally 逐字还原 —— 不把改过的 delete_status 留给其它用例。
         long softDeleteTarget = scalar("SELECT COALESCE(MAX(p.id), 0) FROM pms_product p WHERE p.brand_id = "
                 + brandId + " AND p.delete_status = 0 AND p.id <> " + productOfBrand);
         if (softDeleteTarget == 0L) {
@@ -246,7 +244,7 @@ class CommentAiListAndProxyIT {
         }
         update("UPDATE pms_product SET delete_status = 1 WHERE id = " + softDeleteTarget);
         try {
-        // ---- ① 计数口：与被测 SQL 不同句子的独立重算 ----
+        // ---- 计数：与被测 SQL 不同语句的独立重算 ----
         java.util.List<com.dev.mall.dto.PmsBrandCount> counts =
                 brandService.countProductsAndComments(java.util.List.of(brandId));
         assertThat(counts).hasSize(1);
@@ -262,7 +260,7 @@ class CommentAiListAndProxyIT {
                 .as("夹具的可见行必须在计数里（否则上面那条等式可以是两个 0）")
                 .isGreaterThanOrEqualTo(1L);
 
-        // ---- ② 按品牌筛评价：返回行的商品归属必须都是这个品牌，且隐藏那条不出现 ----
+        // ---- 按品牌筛评价：返回行的商品归属必须都是这个品牌，且隐藏那条不出现 ----
         com.dev.mall.common.api.CommonPage<com.dev.mall.dto.PmsCommentWithAi> mine =
                 commentService.list(null, 1, brandId, 100, 1);
         assertThat(mine.getList()).as("本品牌列表里必须有我那条可见评价")
@@ -276,13 +274,13 @@ class CommentAiListAndProxyIT {
                     .as("返回的每一行都要真属于这个品牌（EXISTS 没写错位的证明）").isEqualTo(brandId);
         }
 
-        // ---- ③ 反向对照：换另一个 brandId，那条就必须出现（否则"不在结果里"可以是任何条件的功劳）----
+        // ---- 反向对照：换另一个 brandId，那条就必须出现（否则"不在结果里"可以是任何条件的功劳）----
         com.dev.mall.common.api.CommonPage<com.dev.mall.dto.PmsCommentWithAi> other =
                 commentService.list(null, 1, otherBrandId, 100, 1);
         assertThat(other.getList()).as("正向对照：只换 brandId 就该看到别品牌那条")
                 .anySatisfy(row -> assertThat(row.getId()).isEqualTo(BRAND_COMMENT_OTHER_BRAND));
 
-        // ---- ④ 回归对照：brandId 为 null 时与改前逐字同结果（不带品牌条件）----
+        // ---- 回归对照：brandId 为 null 时不带品牌条件，总数须与全量一致 ----
         long unfiltered = commentService.list(null, 1, null, 100, 1).getTotal();
         assertThat(unfiltered).as("brandId=null 时不得改变总数（那条 <if> 整段不进 SQL）")
                 .isEqualTo(scalar("SELECT COUNT(*) FROM pms_comment WHERE show_status = 1"));
@@ -293,7 +291,7 @@ class CommentAiListAndProxyIT {
         }
     }
 
-    /** 裸 JDBC 读一个标量（与 {@code update} 同一台库，与被测 SQL 互不背书）。 */
+    /** 裸 JDBC 读一个标量（与 {@code update} 连同一台库，和被测代码互相独立）。 */
     private long scalar(String sql) throws Exception {
         try (Connection c = AdminItMiddleware.connect();
              Statement st = c.createStatement();
@@ -319,7 +317,7 @@ class CommentAiListAndProxyIT {
         throw new AssertionError("列表里没找到夹具行 " + commentId + "，实得 " + list);
     }
 
-    /** 裸 JDBC 读那六列 —— 与被测映射互不背书（否则"映射坏了"与"夹具坏了"会互相顶罪）。 */
+    /** 裸 JDBC 直读那几个 ai 列 —— 与被测的 MyBatis 映射互相独立（否则"映射坏了"与"夹具坏了"会互相顶罪）。 */
     private Object[] readAiColumns(long commentId) throws Exception {
         try (Connection c = AdminItMiddleware.connect();
              PreparedStatement ps = c.prepareStatement(

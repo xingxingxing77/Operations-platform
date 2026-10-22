@@ -16,13 +16,13 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * 批345 · E 段复核（后端 E8）：秒杀看板读余量遇**非数字脏值**不许整页 500。
+ * 秒杀看板读取剩余库存时，遇到非数字的脏值不能让整个请求返回 500。
  *
- * <p>改前 {@code readRemaining} 直接 {@code Integer.parseInt(value)}：键被外部写坏、
- * 或历史序列化遗留时，后台看板（{@code stock()} 走的就是这条读路）整页抛出。
- * 现在按"读不出"处理（返回 null，与键不存在同口径，交给校准/预热链按 DB 差值重建）。
+ * <p>修改前 {@code readRemaining} 直接 {@code Integer.parseInt(value)}：当 Redis 键被外部写坏、
+ * 或是历史序列化的遗留格式时，后台看板（{@code stock()} 走的正是这条读路径）会整页抛异常。
+ * 现在按"读不出"处理（返回 null，与键不存在时的返回一致，交给库存校准/预热逻辑按数据库差值重建）。
  *
- * <p>零容器：dao 与 redis 模板都是替身；Lua 脚本在构造期从 classpath 加载（真加载，不是桩）。
+ * <p>不启动容器：dao 与 Redis 模板都用替身；Lua 脚本在构造期从 classpath 真实加载，不是桩。
  */
 class SeckillStockRemainingReadTest {
 

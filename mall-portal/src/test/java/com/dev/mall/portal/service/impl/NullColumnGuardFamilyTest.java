@@ -26,19 +26,19 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * 批338 · 三个 NULL 拆箱的 500 家族 + 一条匿名口裸 500（台账 `plan/09` §6 A 段 7/8/9/10 行）。
+ * 四个「可空列遇 NULL 拆箱变 500」同族缺陷的守卫测试，外加一条匿名接口的裸 500。
  *
- * <p>四条同族：列在 DDL 里可空、写侧不保证填它，读侧却用**拆箱**比较或 {@code compareTo(null)}：
+ * <p>四条同族：列在 DDL 里可空、写侧不保证填它，读侧却用拆箱比较或 {@code compareTo(null)}：
  * <ul>
- *   <li>{@code pms_product.promotion_type int(1) NULL}（mall.sql:1125）⇒ {@code promotionType == 1} NPE ⇒ 购物车整页红；</li>
- *   <li>{@code ums_member.integration int NULL}（:2728）+ register 不写它 ⇒ {@code compareTo(null)} NPE ⇒ 勾积分就 500；</li>
- *   <li>{@code sms_coupon.end_time datetime NULL}（:1789）⇒ {@code now.before(null)} NPE ⇒ 结算券列表红；</li>
- *   <li>{@code /product/detail/{坏 id}} 查完不判空就 {@code getBrandId()} ⇒ 匿名可打的裸 500。</li>
+ *   <li>{@code pms_product.promotion_type int(1) NULL}（mall.sql:1125）⇒ {@code promotionType == 1} NPE ⇒ 购物车整页报错；</li>
+ *   <li>{@code ums_member.integration int NULL}（:2728）+ register 不写它 ⇒ {@code compareTo(null)} NPE ⇒ 使用积分就 500；</li>
+ *   <li>{@code sms_coupon.end_time datetime NULL}（:1789）⇒ {@code now.before(null)} NPE ⇒ 结算券列表报错；</li>
+ *   <li>{@code /product/detail/{坏 id}} 查完不判空就 {@code getBrandId()} ⇒ 匿名可触发的裸 500。</li>
  * </ul>
  *
- * <p>🔴 现库读数（2026-10-13 18:0x，本机 {@code cm-mysql} 的 mall 库，口令不出容器）：
- * {@code promotion_type IS NULL} = <b>0</b> 行、{@code sms_coupon.end_time IS NULL} = <b>0</b> 行（潜在形状），
- * 而 {@code ums_member.integration IS NULL} = <b>34 / 46</b> 会员 ⇒ 第二条是**活体故障**，不是假想。
+ * <p>对当前库实测（2026-10-13，本机 mall 库）：{@code promotion_type IS NULL} = <b>0</b> 行、
+ * {@code sms_coupon.end_time IS NULL} = <b>0</b> 行（潜在形状），
+ * 而 {@code ums_member.integration IS NULL} = <b>34 / 46</b> 个会员 ⇒ 第二条是活体故障，不是假想。
  */
 class NullColumnGuardFamilyTest {
 

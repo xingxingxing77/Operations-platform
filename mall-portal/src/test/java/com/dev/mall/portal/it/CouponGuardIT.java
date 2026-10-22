@@ -19,14 +19,14 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * BUG-B4 的 {@code T-27} 与 {@code T-27附带} 两条判据从黑盒读数固化成回归网（队列 Q5）。
+ * 优惠券配额与并发守卫的回归测试：覆盖 decreaseCount 的闸门、注销回退、每人限领，
+ * 以及并发领取不超卖、失败方回滚自己的扣减。
  *
- * 统一步验 23:0x~23:17 拿到的读数是 curl 并发 + SQL 回读（{@code docs/security-review.md} §6），
- * 这里把同一形状搬进 JVM：真 MySQL（Testcontainers，独立库）+ 真 MyBatis 映射 + 真事务代理。
- * 被替换的只有「当前登录会员」的取数方式，见 {@link GuardSqlTestConfig} 的说明。
+ * 运行在真实环境里：真 MySQL（Testcontainers，独立库）+ 真 MyBatis 映射 + 真事务代理。
+ * 被替换的只有“当前登录会员”的取数方式，见 {@link GuardSqlTestConfig} 的说明。
  *
- * 🔴 夹具一律用 95 万段的自增位，不碰种子券 27~31：那批行统一步验已确证 end_time 全在 2022/2023，
- * 拿它们做判据只会得到「时间窗挡住」的假阴性。
+ * 夹具一律用 95 万段的自增 id，不碰种子券 27~31：那些行的 end_time 全在 2022/2023，
+ * 拿它们做用例只会得到“时间窗挡住”的假阴性。
  */
 @Tag("integration")
 @SpringJUnitConfig(GuardSqlTestConfig.class)
@@ -61,8 +61,8 @@ class CouponGuardIT {
 
     /**
      * decreaseCount 的四道闸门：余额 count&gt;0 与 enable/start/end 三段时间窗。
-     * 三条「挡得住」的断言后面都紧跟一条同形状的阳性对照（窗口全过的券必须仍然放行），
-     * 否则表达式写反了也会得到全 0 行的「绿」。
+     * 每条“挡得住”的断言后面都紧跟一条同形状的正向对照（窗口全过的券必须仍然放行），
+     * 否则条件表达式写反了也会得到全 0 行的通过结果。
      */
     @Test
     void decreaseCountOnlyPassesCouponsWithinAllFourGates() {
@@ -97,22 +97,19 @@ class CouponGuardIT {
 
 
     /**
-     * 批135（补批130 留下的 🟡）：P-35 注销回退那条 SQL 的**方向**以前只有源码对照，没有活体判据。
+     * 注销回退那条 SQL 的<b>方向</b>守卫：回退必须与领取逐字抵消。
      *
-     * <p>🔴 为什么单断"两列都变过"不够：方向写反（当年复核真抓到 {@code count} 被误写成 {@code -1}）时
-     * 两列照样"变了"，只有<b>往返恒等</b>与<b>两者之和不变</b>能把它照出来 ——
+     * <p>为什么单断“两列都变过”不够：方向写反（例如 {@code count} 被误写成 {@code -1}）时
+     * 两列照样“变了”，只有<b>往返恒等</b>与<b>两者之和不变</b>能把它照出来——
      * 领取是 {@code count-1 / receive_count+1}，回退必须逐字抵消，
      * 任何一列方向错都会让 {@code count + receive_count} 之和移动 ±2。
      *
-     * <p>这条不变量在 dev 活库上现证过（10-03 23:5x 复测，云机 {@code mall} 库，只读 SQL 见
-     * {@code .qoder-tmp/b135-quota-live*.sql}）：{@code sms_coupon_history} 共 <b>18</b> 行、其中 <b>17</b> 行挂在现存 6 张券上，
-     * <b>逐券</b> {@code receive_count == 该券的历史行数}（不等者 <b>0</b> 张），且 6 张券全部满足
-     * {@code publish_count == count + receive_count}（不等者 <b>0</b> 张）；落在"所属券 {@code receive_count=0}"或
-     * "{@code count=0}"上的历史行也是 <b>0</b> ⇒ 不存在"回退给已回收完的券凭空抬一格名额"的活账。
-     * ⚠️ 唯一那 1 行游离（{@code id=65} 指向已不存在的券 {@code 38}）：注销它时那条回退 UPDATE 会命中 <b>0 行</b>、
-     * 不报错也不写脏数据，正是 {@code WHERE id = #{couponId}} 这个形状决定的。
-     * 下面那条<b>两列之和不变</b>的断言钉的是"领+退"这一对的<b>相对</b>不变量；⛔ 别拿它去比 {@code publish_count}——
-     * 夹具的 {@code publish_count} 固定 100 而初值 {@code count=5 / receive_count=0}，与活库那种种子自洽行不同形。
+     * <p>按 {@code WHERE id = #{couponId}} 这个形状，领取记录指向已不存在的券时，
+     * 回退 UPDATE 会命中 0 行：不报错、也不写脏数据。
+     *
+     * <p>下面那条<b>两列之和不变</b>的断言钉的是“领+退”这一对的<b>相对</b>不变量；
+     * 不要拿它去比 {@code publish_count}——夹具的 {@code publish_count} 固定 100 而初值
+     * {@code count=5 / receive_count=0}，与真实库里 {@code publish_count == count + receive_count} 的自洽数据不同形。
      */
     @Test
     void cancelRollbackExactlyCancelsAClaimAndKeepsQuotaSumInvariant() {
@@ -126,7 +123,7 @@ class CouponGuardIT {
         assertThat(receiveCountOf(couponId)).as("领取 ⇒ receive_count 是【加】").isEqualTo(1);
 
         assertThat(couponDao.rollbackCountsOnHistoryDelete(couponId)).as("回退要真写一行").isEqualTo(1);
-        // 🔴 往返恒等：写反的话这里落 3/2，而"两列都变过"那种断言会照样绿
+        // 往返恒等：方向写反的话这里会落 3/2，而只断“两列都变过”的断言会照样通过
         assertThat(countOf(couponId)).as("回退后 count 逐字回到初值（方向反了会差 2）").isEqualTo(5);
         assertThat(receiveCountOf(couponId)).as("回退后 receive_count 逐字回到初值").isZero();
         assertThat(countOf(couponId) + receiveCountOf(couponId))
@@ -135,12 +132,12 @@ class CouponGuardIT {
 
     /**
      * 回退语句的两个边界：{@code GREATEST} 夹逼（不许出负）与 WHERE 守卫（两列都 0 的空行不写）。
-     * 🔴 每条反向断言后面都跟一条同形状的阳性对照 —— 否则"0 行"这种结果
-     * 既可能是守卫正确，也可能是守卫被写成恒假（本仓 §6 的"数到 0 是最像结论的假绿"）。
+     * 每条反向断言后面都跟一条同形状的正向对照——否则“0 行”这种结果
+     * 既可能是守卫正确，也可能是守卫被写成恒假，两种情况读数相同、无法区分。
      */
     @Test
     void cancelRollbackClampsAtZeroAndSkipsRowsWithNothingToReturn() {
-        // ① 夹逼：receive_count 起点就是 0（seed 行常见），回退时 ⛔ 不许写成 -1，而同一条语句里 count 仍 +1
+        // ① 夹逼：receive_count 起点就是 0（seed 行常见），回退时不许写成 -1，而同一条语句里 count 仍 +1
         long zeroed = newCoupon(3, 10);
         assertThat(couponDao.rollbackCountsOnHistoryDelete(zeroed)).as("count>0 ⇒ 守卫放行").isEqualTo(1);
         assertThat(receiveCountOf(zeroed)).as("GREATEST 夹逼：出现 -1 就是脏数据").isZero();
@@ -151,7 +148,7 @@ class CouponGuardIT {
         assertThat(couponDao.rollbackCountsOnHistoryDelete(empty)).as("两列都 0 ⇒ 0 行").isZero();
         assertThat(countOf(empty)).as("空行的 count 不许被抬成 1").isZero();
 
-        // 阳性对照：count=0 但 receive_count=1 的券必须放行 ⇒ 上面那个"0 行"是守卫生效，不是恒假
+        // 正向对照：count=0 但 receive_count=1 的券必须放行 ⇒ 上面那个“0 行”是守卫生效，不是条件恒假
         long soldOut = newCoupon(1, 10);
         assertThat(couponDao.decreaseCount(soldOut)).as("前置：领到售罄").isEqualTo(1);
         assertThat(countOf(soldOut)).as("前置：count 落 0").isZero();
@@ -185,8 +182,8 @@ class CouponGuardIT {
     }
 
     /**
-     * T-27 主体：只剩一个名额的券，两个会员并发各领一张 —— 恰好一人成功，count 落 0 且不为负。
-     * 队列 Q5 的「并发类用例连续 3 次全绿」在这里是同一场景连跑 3 轮，整条 mvn 命令另跑 3 次。
+     * 只剩一个名额的券，两个会员并发各领一张——恰好一人成功，count 落 0 且不为负。
+     * 同一场景连跑 3 轮，降低并发用例偶发通过/偶发失败的风险。
      */
     @Test
     void concurrentClaimsNeverOversellTheLastCoupon() throws Exception {
@@ -203,9 +200,9 @@ class CouponGuardIT {
     }
 
     /**
-     * T-27附带 的机制断言：同一个人并发发两次 add()，两条 decreaseCount 当时都会 Updates:1
-     * （统一步验的 portal DEBUG 日志实证过），把失败方那条扣减撤销掉靠的是 add() 上的 @Transactional。
-     * 所以最终 count 必须是 10-1=9；写成 8 就是「回滚没生效、名额白丢」。
+     * 机制断言：同一个人并发发两次 add()，两条 decreaseCount 在当时都会更新 1 行，
+     * 把失败方那条扣减撤销掉靠的是 add() 上的 @Transactional。
+     * 所以最终 count 必须是 10-1=9；写成 8 就是“回滚没生效、名额白丢”。
      */
     @Test
     void failedClaimRollsBackItsOwnQuotaDecrement() throws Exception {
@@ -222,9 +219,9 @@ class CouponGuardIT {
     }
 
     /**
-     * per_limit=NULL 走 Service 时的顺序两领：统一步验判过 ③ 档，这里钉成回归（防止闸门被改成「非 1 即拒」）。
-     * 这条同时是 {@code failedClaimRollsBackItsOwnQuotaDecrement} 的**阳性对照**：两次都提交的扣减
-     * 确实会把 count 从 10 打到 8，所以下一条测出的 9 只可能是回滚撤销了失败方那次扣减，而不是「第二条根本没扣」。
+     * per_limit=NULL 走 Service 时的顺序两领：防止限领闸门被改成“非 1 即拒”。
+     * 这条同时是 {@code failedClaimRollsBackItsOwnQuotaDecrement} 的正向对照：两次都提交的扣减
+     * 确实会把 count 从 10 扣到 8，所以那条测试测出的 9 只可能是回滚撤销了失败方那次扣减，而不是“第二条根本没扣”。
      */
     @Test
     void unlimitedCouponAllowsTwoSequentialClaimsBySameMember() {

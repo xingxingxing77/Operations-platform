@@ -21,17 +21,17 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.when;
 
 /**
- * 回归网固化（批123 · `docs/testing.md` §6 网外表最后两条之一）：满减**分摊**那一处
- * `originalPrice.divide(totalAmount, 6, HALF_EVEN).multiply(reducePrice)`（`OmsPromotionServiceImpl.java:102`）。
+ * 满减金额分摊逻辑的单元测试，覆盖 {@code OmsPromotionServiceImpl} 中
+ * {@code originalPrice.divide(totalAmount, 6, HALF_EVEN).multiply(reducePrice)} 这一段。
  *
- * <p>🔴 为什么要有这类：这条链到 2026-10-02 只有 09-21 的 curl 黑盒读数（三件 649/699/649、满 1000 减 120
- * ⇒ Σ(reduceAmount×quantity) = 120.00；**改前 118.80**），一条断言都没进回归网。118.80 正是
- * 「除法 scale 不给 / 给 2，逐件先截断再乘」的必然结果（38.40 + 42.00 + 38.40）—— 变异记录：把 scale 从
- * 6 改回 2，本类判据①当场红（118.80 vs 120.00）。
+ * <p>背景：分摊结果此前只靠手工黑盒检查，没有回归断言。除法 scale 缺省或只给 2 时，
+ * 每件商品的分摊金额会先被截断再相乘，合计比满减档金额少（118.80 而非 120.00）；
+ * 本类用真实计算验证合计恰好等于档位金额。作为灵敏度验证，把除法 scale 从 6 改回 2，
+ * 第一条测试会立刻失败（118.80 对 120.00）。
  *
- * <p>形态：**真** {@code calcCartPromotion}（真分组 / 真选档 / 真分摊）+ 桩 {@code PortalProductDao}
- * （只替「促销商品从库里读回来」这一层）⇒ 零 Spring、零 DB、零 Docker。
- * ⚠️ 它钉的是**算得对不对**；HTTP 黑盒那条（下单后按订单行 `promotion_amount` 求和）仍未进网，见 `docs/testing.md` §6 末。
+ * <p>测试形态：真实的 {@code calcCartPromotion}（真分组、真选档、真分摊），只有
+ * {@code PortalProductDao} 打桩（替掉"促销商品从库里读回来"那一层），零 Spring、零数据库、零 Docker。
+ * 本类只验证金额算得对不对；走 HTTP 接口的端到端校验不在本类范围。
  */
 class CartFullReductionAllocationTest {
 
@@ -79,8 +79,8 @@ class CartFullReductionAllocationTest {
         product.setDeleteStatus(0);
         product.setPublishStatus(1);
         product.setSkuStockList(skus);
-        // 🔴 选档处会 `fullReductionList.sort(...)` **原地改表** ⇒ 必须是可变 List（`List.of` 会抛
-        //    UnsupportedOperationException —— 本类第一枪就是这么红的，与 `CartFullReductionThresholdTest` 同因）。
+        // 选档时会调用 fullReductionList.sort(...)，它原地修改传入的列表，所以这里必须给可变 List；
+        // 换成 List.of 这种不可变列表会在排序时抛 UnsupportedOperationException。
         product.setProductFullReductionList(tiers);
         return product;
     }
@@ -115,7 +115,7 @@ class CartFullReductionAllocationTest {
                 .allMatch(row -> row.getReduceAmount().compareTo(BigDecimal.ZERO) > 0);
         assertThat(rows).as("命中的是 1000 档，不是 500 档")
                 .allSatisfy(row -> assertThat(row.getPromotionMessage())
-                        .isEqualTo("满减优惠：满1000元，减120元"));   // 批218 P-38：文案剥尾零（原「满1000.00元，减120.00元」）
+                        .isEqualTo("满减优惠：满1000元，减120元"));   // 文案会去掉金额的小数补零，旧写法是「满1000.00元，减120.00元」
     }
 
     @Test

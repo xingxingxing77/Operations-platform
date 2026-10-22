@@ -13,13 +13,14 @@ import java.sql.SQLException;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * R4 · 五枚 P2 的**无容器**判据（B-08 / B-09 / B-10 / B-13；B-11 的判据在 `OpsRepairGatewayIT` 组18）。
+ * {@link OpsRepairGateway} 的无容器守卫测试：不启动数据库，要么直接调纯函数，要么对源码做形状扫描。
  *
- * <p>为什么拆成两种口径：
+ * <p>为什么拆成两种测法：
  * <ul>
- *   <li>B-08 是纯函数 ⇒ 直接调真身（反射私有静态方法），三种 SQLState/vendorCode 组合逐格钉；</li>
- *   <li>B-09 / B-10 / B-13 的落点在带 DB 的调用链上（审计 detail / 前置 409 / 逐条隔离），
- *       无容器只能钉**源码形状**（剥注释后扫描）；⚠️ 这类闸只证"写法在"，⛔ 不冒充 live 读数。</li>
+ *   <li>判断 SQLState/vendorCode 是否算重复键是纯函数 ⇒ 通过反射直接调私有静态方法，逐个组合验证；</li>
+ *   <li>审计留痕、目标主键前置拒绝、恢复循环的逐条异常隔离都落在带数据库的调用链上，
+ *       无容器环境只能检查源码里相应写法仍然存在（剥掉注释后扫描）。这类断言只证明「写法在」，
+ *       不能代替运行时验证，端到端行为由 {@code OpsRepairGatewayIT} 覆盖。</li>
  * </ul>
  */
 class OpsGatewayR4GuardTest {
@@ -41,7 +42,7 @@ class OpsGatewayR4GuardTest {
         return stripComments(Files.readString(target, StandardCharsets.UTF_8));
     }
 
-    /** 去掉 `//` 行注释与块注释 —— 否则"注释掉的旧写法"会让闸恒真（R1 变异刀 C 的教训）。 */
+    /** 去掉 {@code //} 行注释与块注释：否则被注释掉的旧写法也会被扫描命中，让断言恒真。 */
     private static String stripComments(String text) {
         StringBuilder out = new StringBuilder(text.length());
         boolean inBlock = false;
@@ -71,7 +72,7 @@ class OpsGatewayR4GuardTest {
         return out.toString();
     }
 
-    // ---------------- B-08 ----------------
+    // ---------------- 重复键判定：isDuplicateKey ----------------
 
     private static boolean duplicateKey(SQLException e) {
         Boolean hit = ReflectionTestUtils.invokeMethod(OpsRepairGateway.class, "isDuplicateKey", e);
@@ -86,8 +87,8 @@ class OpsGatewayR4GuardTest {
 
     @Test
     void otherIntegrityViolationsAreNotTreatedAsConcurrency() {
-        // 1452 外键失败 / 1048 非空 / 3819 check —— 三种都属 23xxx 族，原实现 startsWith("23") 会把它们
-        // 一律当"并发同计划"，于是把真实写入错误静默改写成了"幂等命中 / 返回已有执行"。
+        // 1452 外键失败 / 1048 非空 / 3819 check 都属 23xxx 族：旧实现用 startsWith("23") 判断，
+        // 会把它们一律当“并发同计划”，把真实写入错误静默当成幂等命中返回。
         assertThat(duplicateKey(new SQLException("fk", "23000", 1452)))
                 .as("外键失败不是并发").isFalse();
         assertThat(duplicateKey(new SQLException("not null", "23000", 1048)))
@@ -98,14 +99,14 @@ class OpsGatewayR4GuardTest {
                 .as("死锁不是并发同计划").isFalse();
     }
 
-    // ---------------- B-10 ----------------
+    // ---------------- 目标主键前置拒绝 ----------------
 
     @Test
     void missingTargetIdIsRejectedBeforeTheExecutionRowIsCreated() throws Exception {
         String src = gatewaySource();
-        // 🔴 只查字符串会恒真（`if (false) { … OPS_TARGET_ID_MISSING … }` 也命中 —— 首刀实测踩到）；
-        //    而按第一个 `if (orderId == null)` 定位会落到**赋值分支**（relation_id / sku_id / …）——
-        //    本闸要找的是「不赋值、直接拒」那一个，所以从 OPS_TARGET_ID_MISSING 回溯到它所在的 if 分支。
+        // 只查字符串是否出现会恒真（if (false) { … OPS_TARGET_ID_MISSING … } 也命中）；
+        // 而按第一个 if (orderId == null) 定位会落到赋值兜底分支（relation_id / sku_id 等）。
+        // 这里要找的是“不赋值、直接拒”的分支，所以从 OPS_TARGET_ID_MISSING 回溯到它所在的 if。
         int reject = src.indexOf("OPS_TARGET_ID_MISSING");
         assertThat(reject).as("找不到「目标主键全缺 ⇒ 直接拒」的落点 —— 说明前置 409 被摘了（order_id 又会落 0）")
                 .isGreaterThanOrEqualTo(0);
@@ -115,8 +116,8 @@ class OpsGatewayR4GuardTest {
         assertThat(condition)
                 .as("该分支的条件必须仍是「目标主键为空 ⇒ 拒」：" + condition)
                 .contains("orderId == null")
-                // 🔴 2026-10-21 补：**只对注册表声明了单目标的动作**成立 —— 无条件的旧写法会让批量动作
-                //    （sweep 只有 batch_limit / replay 只有 limit）一律 409，组18 live 首跑即现证。
+                // 前置条件必须带上 declaresSingleTarget(...)：无条件的前置会把没有单目标的批量动作
+                //    （sweep 只有 batch_limit / replay 只有 limit）也一律 409 拒掉。
                 .contains("declaresSingleTarget(actionRegistry.schema(action))");
         assertThat(src)
                 .as("insertExecution 不许再把 null 兜成 0（那正是 order_id 落 0 的产地）；批量动作走具名 sentinel")
@@ -129,13 +130,13 @@ class OpsGatewayR4GuardTest {
 
     @Test
     void targetlessBatchActionsAreNotSubjectToTheTargetIdGuard() {
-        // 注册表两条批量动作的 `params_schema.fields`（逐字取自 document/ops/actions.yaml）：
-        // 只有 batch_limit / limit ⇒ 它们没有单目标，目标主键前置不适用。
+        // 注册表两条批量动作的 params_schema.fields（与 document/ops/actions.yaml 一致）：
+        // 只有 batch_limit / limit，没有单目标字段，目标主键前置对它们不适用。
         assertThat(declaresSingleTarget(schema("batch_limit")))
                 .as("run_timeout_cancel_sweep 只有 batch_limit ⇒ ⛔ 套目标主键前置").isFalse();
         assertThat(declaresSingleTarget(schema("limit")))
                 .as("replay_es_sync_failure 只有 limit ⇒ ⛔ 套目标主键前置").isFalse();
-        // 阳性对照：单目标动作照旧要目标（五条键逐条钉，⛔ 只测 order_id 一种）
+        // 正向对照：声明了单目标的动作仍必须受前置约束（order_id 之外的键也逐个验证，防止实现只认一种）
         for (String key : new String[]{"order_id", "relation_id", "sku_id", "coupon_id", "apply_id"}) {
             assertThat(declaresSingleTarget(schema(key)))
                     .as("声明了 " + key + " 的动作必须仍受目标主键前置约束").isTrue();
@@ -156,7 +157,7 @@ class OpsGatewayR4GuardTest {
         return Boolean.TRUE.equals(hit);
     }
 
-    // ---------------- B-13 ----------------
+    // ---------------- 恢复循环逐条隔离 ----------------
 
     @Test
     void recoveryLoopIsolatesPerCandidateFailures() throws Exception {
@@ -172,7 +173,7 @@ class OpsGatewayR4GuardTest {
                 .contains("catch (RuntimeException");
     }
 
-    // ---------------- B-09 ----------------
+    // ---------------- 审计留痕：客户端幂等键 ----------------
 
     @Test
     void clientIdempotencyKeyIsRecordedInTheAttemptAudit() throws Exception {

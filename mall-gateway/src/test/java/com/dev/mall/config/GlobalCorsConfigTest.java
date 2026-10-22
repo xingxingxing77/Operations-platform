@@ -14,8 +14,8 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * BUG-B2 的 T-12（CORS 任意源带凭证）进回归网。
- * 改前实测：{@code Origin: http://evil.example} 能拿回回显的 ACAO + {@code Allow-Credentials: true}。
+ * 跨域只放行白名单里的来源，防止「任意来源都能带凭证访问」这一类问题重新出现。
+ * 修复前实测：{@code Origin: http://evil.example} 能拿回回显的 ACAO 加 {@code Allow-Credentials: true}。
  */
 class GlobalCorsConfigTest {
 
@@ -30,10 +30,10 @@ class GlobalCorsConfigTest {
     }
 
     private MockServerWebExchange exchangeWithOrigin(String origin) {
-        // 用预检请求做判据：Spring 6.2 的 CorsWebFilter 对「方法/头都是 *」的简单请求会跳过写 CORS 头。
-        // 🔴 预检要带 Access-Control-Request-Headers，且 URI 必须是绝对地址：相对路径的 MockServerHttpRequest
-        // 让 UrlBasedCorsConfigurationSource 匹配不到 "/**"，于是任何 origin 都拿 403 + 无 ACAO，
-        // 会把「工装没配好」读成「跨域清单生效了」。
+        // 用预检请求触发 CORS 头：Spring 6.2 的 CorsWebFilter 对「方法/头都是 *」的简单请求会跳过写 CORS 头。
+        // 预检要带 Access-Control-Request-Headers，且 URI 必须是绝对地址：相对路径的 MockServerHttpRequest
+        // 会让 UrlBasedCorsConfigurationSource 匹配不到 "/**"，于是任何 origin 都拿 403 + 无 ACAO，
+        // 那只能说明请求没构造对，不能当成「跨域清单生效了」。
         MockServerHttpRequest.BaseBuilder<?> request = MockServerHttpRequest.options("http://localhost:8080/mall-admin/brand/list")
                 .header("Access-Control-Request-Method", "GET")
                 .header("Access-Control-Request-Headers", "content-type");
@@ -55,7 +55,7 @@ class GlobalCorsConfigTest {
         MockServerWebExchange h5 = exchangeWithOrigin("http://localhost:5174");
         assertThat(h5.getResponse().getHeaders().getFirst("Access-Control-Allow-Origin")).isEqualTo("http://localhost:5174");
         assertThat(h5.getResponse().getHeaders().getFirst("Access-Control-Allow-Credentials")).isEqualTo("true");
-        // 双 ACAO 头是 B2 那轮否掉的二手断言，这里把它钉成断言：清单命中时只能有一个值
+        // 命中的 origin 只应写一个 ACAO 值；出现两个说明有两处都在设同一个跨域响应头
         assertThat(h5.getResponse().getHeaders().get("Access-Control-Allow-Origin")).hasSize(1);
     }
 }

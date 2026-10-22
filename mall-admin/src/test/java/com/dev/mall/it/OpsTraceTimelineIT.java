@@ -25,33 +25,33 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * MO-M3c：链路时间线口（04 §A5）的**运行时行为**判据（卡 M3 步骤 6 的三发）。
+ * 运维链路时间线接口 {@code GET /ops/orders/{orderSn}/timeline} 的集成测试。
  *
- * <p>三件事：
+ * <p>覆盖三件事：
  * <ol>
- *   <li><b>聚合形状</b>：五段齐（order/history/returns/incidents/executions）——每段都得真的把对上的那一行带出来，
- *       ⛔ 不是"四个空数组也算过"；</li>
- *   <li><b>命中多条取最新并回显 matched</b>：`order_sn` 无唯一键 ⇒ 同号两行时 matched=2 且 order 段是最新那条
- *       （id 最大）——这是 v1.5「修复/诊断上下文一律以 order_id 定位」的界面侧依据；</li>
- *   <li><b>查无 ⇒ 404</b>（ORDER_NOT_FOUND）。</li>
+ *   <li>聚合形状：响应五段（order/history/returns/incidents/executions）必须各自真实带出夹具数据对应的行，
+ *       不允许"四段是空数组也算通过"；</li>
+ *   <li>同号多行：{@code order_sn} 没有唯一约束，命中多条时 matched 回显条数，order 段取最新一条
+ *       （id 最大），保证修复/诊断上下文按最新订单状态展示；</li>
+ *   <li>查无此单返回 404 与 ORDER_NOT_FOUND。</li>
  * </ol>
  *
- * <p>夹具号段 997_3xx（99.7 万段，同 `EsSyncFailLogIT` 族）；`@AfterEach` 五表删净 + 回读为零。
- * 🔴 变异锚点（批级刀）：摘 `matched` 回显 ⇒ 第 2 格恰红。
+ * <p>夹具使用 997_3xx 号段（与 {@code EsSyncFailLogIT} 一族同段隔离），每个用例前后清空相关五张表，
+ * 结束后回读计数必须为零。第 2 条用例对 matched 回显的断言是关键判别点：接口若不再回显 matched，该用例必然失败。
  */
 @Tag("integration")
 @ActiveProfiles("it")
 @SpringBootTest(properties = {
         "mall.ops.enabled=true",
         "mall.internal.token=it-m3c-trace-placeholder-not-a-secret",
-        // 🔴 MO-M7b-2b：同 ActionRegistryIT——开门 ops 就必须给网关的 fail-loud 密钥。
+        // 与 ActionRegistryIT 一致：启用 ops 接口就必须配置该密钥，缺失时要求显式失败（fail-loud）而不是静默放行。
         "mall.ops.repair.precheck-secret=it-m7b2b-precheck-secret-placeholder-not-a-secret",
         "spring.cloud.nacos.config.enabled=false",
         "spring.cloud.nacos.discovery.enabled=false",
         "management.tracing.enabled=false",
 })
 @AutoConfigureMockMvc
-@Import(AdminItAuthSeam.class) // 业务判据要带登录态（/ops/** 在 admin 登录守卫内）
+@Import(AdminItAuthSeam.class) // /ops/** 在 admin 登录守卫内，业务用例需要注入登录态
 class OpsTraceTimelineIT {
 
     private static final long ORDER_ID = 997_301L;

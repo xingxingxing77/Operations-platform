@@ -20,10 +20,11 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
- * MO-D104-7b 台账写口的单测（不进 IT 舱，跑在默认门禁档）。
+ * 交易事件落库写口（{@link TradeEventRecorder}）的单测，用 mock 直接驱动、不需要数据库，不归入集成测试档。
  *
- * <p>它管三件 IT 不好管的事：<b>开关短路</b>（T1 的最里层）、<b>幂等键的构造</b>（退化行为要能单独读出来）、
- * <b>来源常量彼此不等</b>（T4 的四源一旦有人抄错常量，IT 那三格只会报「source 相同」，这里当场报哪一对撞了）。
+ * <p>它覆盖三件集成测试不好验证的事：<b>开关短路</b>（{@code enabled=false} 是最里层的短路）、
+ * <b>幂等键的构造</b>（各退化形态要能单独读出来）、
+ * <b>来源常量彼此不等</b>（四个来源常量一旦有人抄错成相同值，集成测试只会报「source 相同」，这里当场报哪一对撞了）。
  */
 class TradeEventRecorderTest {
 

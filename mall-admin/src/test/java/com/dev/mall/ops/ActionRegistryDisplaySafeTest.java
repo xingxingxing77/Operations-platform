@@ -17,19 +17,18 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * MO-D104-{@code WO-8}：动作目录两口的 **display-safe** 判据（无容器）。
+ * 运维动作目录两个接口响应的展示安全（display-safe，无容器）。
  *
- * <p>为什么要有这一格：注册表真源 {@code actions.yaml} 里印着 {@code /internal/...} 内部口路径与
- * 服务间凭据头名、还有一堆记号族 emoji —— 那是**运维要读的实现线索**（⛔ 不能删），但送到浏览器
- * 就是泄漏。净化只在 {@code OpsActionController} 的响应视图上做（{@code RegistryDisplay.safe}），
- * ⛔ 不许去洗真源。
+ * <p>背景：注册表源文件 {@code actions.yaml} 里包含 {@code /internal/...} 内部接口路径、服务间凭据头名
+ * 与一批提示 emoji——这些是运维排障要读的实现线索，必须保留；但直接送到浏览器就是信息泄漏。
+ * 净化只在 {@code OpsActionController} 的响应视图上做（{@code RegistryDisplay.safe}），不允许清洗源文件本身。
  *
- * <p>三格：① 目录口响应体与指纹；② Schema 口响应体；③ **阳性对照** —— 真源里那两类串仍在
- * （证明净化只发生在投影层，谁把真源洗了这一格立刻红）。
+ * <p>三个用例：目录口响应体与指纹；每个动作的 Schema 口响应体；以及反向对照——源文件里上述串仍然存在，
+ * 证明净化只发生在展示投影层（若有人去清洗源文件，最后一个用例会失败）。
  */
 class ActionRegistryDisplaySafeTest {
 
-    /** 记号族（与 {@code RegistryDisplay.MARKERS} / 前端 {@code opsRegistryText} 同一集合）。 */
+    /** 展示层要剥掉的 emoji 标记集合（与 {@code RegistryDisplay.MARKERS} / 前端 {@code opsRegistryText} 同一集合）。 */
     private static final String MARKERS = "[⛔🔴🟠🆕⚠✅🚧❌❗⏳]";
 
     private static Path registry() {
@@ -49,7 +48,7 @@ class ActionRegistryDisplaySafeTest {
         return controller;
     }
 
-    /** 把响应体里所有字符串值拼成一段，便于整体断言（⛔ 只用于判据，不用于生产）。 */
+    /** 把响应体里所有字符串值拼成一段，便于整体断言（仅供测试使用，不用于生产）。 */
     private static String flatten(Object value) {
         StringBuilder sb = new StringBuilder();
         collect(value, sb);
@@ -103,7 +102,7 @@ class ActionRegistryDisplaySafeTest {
         String body = flatten(rows);
         assertNoInternalSecrets(body, "GET /ops/actions");
 
-        // WO-7：指纹随行下发 + 同名响应头（前端「夹具没漂」的唯一凭据）
+        // 指纹随行下发 + 同名响应头（前端据此确认拿到的目录与本次注册表一致）
         String fp = registry.fingerprint();
         assertThat(resp.getHeaders().getFirst("X-Ops-Registry-Fingerprint"))
                 .as("响应头要带注册表指纹").isEqualTo(fp);

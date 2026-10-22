@@ -21,13 +21,13 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批345 · E 段复核（后端 E5）：属性/参数**批删的计数回退**按每枚自己的归属分桶。
+ * 商品属性/参数批量删除时，各分类的计数回退必须按每条记录自己的归属分桶。
  *
- * <p>改前 {@code delete(ids)} 只读 {@code ids.get(0)} 一枚定「分类 + 类型」，删完只回退那一处的
- * 一个计数 ⇒ 批删跨分类（或混着属性 type=0 与参数 type=1）时，别处的计数根本不减、数量格从此对不上；
- * 首枚不存在时旧码还在 {@code selectByPrimaryKey} 上直接 NPE。
+ * <p>旧实现 {@code delete(ids)} 只读 {@code ids.get(0)} 一条来决定「分类 + 类型」，删完只回退那一处
+ * 的一个计数；批量删除跨分类（或混着属性 type=0 与参数 type=1）时，其余分类的计数不会减少，
+ * 数量从此对不上；首条 id 不存在时旧代码还会在 {@code selectByPrimaryKey} 上直接抛空指针。
  *
- * <p>零容器：两条 mapper 替身 + ArgumentCaptor 读回写入的分类行。
+ * <p>不起 Spring 容器：两个 mapper 用 Mockito 替身，直接断言传入分类对象上的计数字段。
  */
 class ProductAttributeBatchDeleteCountTest {
 

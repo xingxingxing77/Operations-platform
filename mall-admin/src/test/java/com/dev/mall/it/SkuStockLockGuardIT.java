@@ -28,18 +28,19 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 批336 那句 SQL 守卫的真库证明（批338 补的那格 🟡）。
+ * {@code PmsSkuStockDao#updateList} 库存守卫 SQL 的真库集成测试。
  *
- * <p>要证的只有一件事：{@code PmsSkuStockDao#updateList} 里
- * {@code stock = IF(VALUES(stock) >= IFNULL(lock_stock,0), VALUES(stock), stock)} 在**真 MySQL** 上成立 ——
- * 门禁档没有容器，那句表达式评估不了，所以批336 只能把它标 🟡（Java 侧写后回读那一支有变异证明 M4，
- * 但它挡的是「没生效要说清楚」，挡不了账面本身）。
+ * <p>要验证的核心是 DAO 里那句
+ * {@code stock = IF(VALUES(stock) >= IFNULL(lock_stock,0), VALUES(stock), stock)}
+ * 在真实 MySQL 上确实生效 —— 不依赖数据库的测试评估不了这句 SQL 表达式，
+ * Java 层的写后回读验证也覆盖不到它的语义本身，所以需要这一档真库测试。
  *
- * <p>🔴 与同族两类的分工：{@code SkuDeleteGuardIT}（批22）钉删除侧的 WHERE 守卫，
- * {@code ProductUpdateGuardIT}（批15）钉 {@code /product/update} 的「少一行不等于删」，
- * 本类钉**改库存**这一支：在途锁货时写不进去，且写不进去之后 {@code stock >= lock_stock} 这个不变量仍成立。
+ * <p>与同族两类的分工：{@code SkuDeleteGuardIT} 钉删除侧的 WHERE 守卫，
+ * {@code ProductUpdateGuardIT} 钉 {@code /product/update} 的「少一行不等于删」，
+ * 本类钉改库存这一支：在途锁货时写不进去，且写不进去之后 {@code stock >= lock_stock} 这个不变量仍成立。
  *
- * <p>夹具自建在 99.7 万段（⛔ 不碰种子商品 27 的 sku 98/102 —— 那两行 {@code -24}/{@code -8} 是改前无守卫 SQL 的一手证据）。
+ * <p>夹具自建在 99.7 万 ID 段（不碰种子商品 27 的 sku 98/102 —— 那两行 {@code lock_stock=-24}/{@code -8}
+ * 是加守卫之前无保护 SQL 写出的脏数据，按约定保留、不得清洗）。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -56,10 +57,10 @@ class SkuStockLockGuardIT {
     private static final String TEST_ONLY_JWT_SECRET = "it-b338-" + UUID.randomUUID();
 
     private static final long PRODUCT = 997_001L;
-    private static final long SKU_LOCKED = 997_101L;   // stock=10, lock_stock=7 ⇒ 只能写 >=7
+    private static final long SKU_LOCKED = 997_101L;   // stock=10, lock_stock=7：只能写入 >=7 的值
     private static final long SKU_IDLE = 997_102L;     // stock=10, lock_stock=0
-    private static final long SKU_NULL = 997_103L;     // stock=10, lock_stock=NULL（三值逻辑那一坑）
-    private static final long SKU_ANOMALY = 997_104L;  // stock=5, lock_stock=9 ⇒ 造出来的异常行，用来证判据是活的
+    private static final long SKU_NULL = 997_103L;     // stock=10, lock_stock=NULL（验证 NULL 按 0 处理）
+    private static final long SKU_ANOMALY = 997_104L;  // stock=5, lock_stock=9：人为构造的异常行，用来证明断言真实生效
     private static final String ALL_IDS = SKU_LOCKED + "," + SKU_IDLE + "," + SKU_NULL + "," + SKU_ANOMALY;
 
     @Autowired
@@ -93,7 +94,7 @@ class SkuStockLockGuardIT {
                         + " (" + SKU_ANOMALY + ", " + PRODUCT + ", 'IT-SKU-ANOMALY', 99.00, 5, 9)");
         assertThat(count("SELECT COUNT(*) FROM pms_sku_stock WHERE product_id = " + PRODUCT))
                 .as("前置：4 条 SKU").isEqualTo(4);
-        // 阳性对照（必须先有）：没有它，下面那句「异常行数为 0」可以是空匹配
+        // 前置对照（必须先验证）：没有这一步，后面的「异常行数为 0」断言可能因空匹配而恒真
         assertThat(anomalyCount()).as("前置：夹具里必须真有 1 条 stock<lock_stock 的异常行，否则判据4 是空匹配").isEqualTo(1);
     }
 
@@ -121,7 +122,7 @@ class SkuStockLockGuardIT {
         return row;
     }
 
-    /** 只走 DAO：把「IF(...) 那一支」与 Java 前置校验分开证（分开才有归属，混在服务里分不清谁挡的）。 */
+    /** 只走 DAO 调用：把 SQL 里 IF(...) 的拦截与 Java 前置校验分开验证（分开才能确定是哪一层挡下的）。 */
     private void daoWriteOnly(PmsSkuStock row) {
         skuStockDao.updateList(List.of(row));
     }
@@ -209,11 +210,11 @@ class SkuStockLockGuardIT {
     }
 
     /**
-     * 判据7（批349 · E 段「SKU>100 时弹窗恒失败」的锁扣）：`/sku/update/{pid}` 的**单次条数上限 100**
-     * 是用户拍板过的安全阈值（`docs/security-review.md:184`「后台单次 SKU 上限 100」）——
-     * 它就是「编辑货品信息」弹窗在 SKU 数 >100 时保存恒失败的那个 100 门（前端一把 POST 全量、服务端整单拒）。
-     * 本格把门的**两侧边界**钉死：恰好 100 条必须能过数量门（停在逐条校验 ⇒ 不是恒拒），101 条必须一律拒且点名上限。
-     * ⛔ 上限值本身是拍板件，别在本格或实现里"顺手"调它 —— 前端要支持 >100 的正确做法是**分片发送**（admin-web 批116）。
+     * {@code /sku/update/{pid}} 的单次条数上限 100 是既定的安全阈值（后台单次 SKU 更新上限 100）——
+     * 它就是「编辑货品信息」弹窗在 SKU 数 >100 时保存必失败的那个门槛（前端一次 POST 全量、服务端整单拒）。
+     * 本用例把门槛的两侧边界都钉死：恰好 100 条必须能通过数量校验（请求会停在后面的逐条校验上，
+     * 不是被数量门直接拒），101 条必须整批拒绝且错误信息点名上限。
+     * 上限值本身是安全决策，不要在本用例或实现里顺手调整 —— 前端要支持超过 100 条的正确做法是分片发送。
      */
     @Test
     @DisplayName("判据7：单次条数上限门的两侧 —— 100 条过门停在逐条校验、101 条一律拒并点名「上限 100 条」")
@@ -240,7 +241,7 @@ class SkuStockLockGuardIT {
         assertThat(count("SELECT COUNT(*) FROM pms_sku_stock WHERE product_id = " + PRODUCT)).isEqualTo(4);
     }
 
-    /** 造 n 条**不存在**的 id 行：数量门之外的值都合法 ⇒ 100 条那发会恰停在第 1 条的「SKU 不存在」上（可预测、零写入） */
+    /** 构造 n 条 id 不存在的行：单行的其他字段都合法，因此 100 条那一次请求会恰好停在第 1 条的「SKU 不存在」校验上（结果可预测、零写入） */
     private static String rowsJson(int n) {
         StringBuilder sb = new StringBuilder("[");
         for (int i = 0; i < n; i++) {

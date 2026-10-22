@@ -25,13 +25,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批77-3 · 运营换票口（{@code POST /ai/ticket}）的**权限门**判据。
+ * 运营换票接口（{@code POST /ai/ticket}）的权限校验测试。
  *
- * <p>🔴 主角是那条**反证**：没有营销权限 ⇒ 拒、**且一次都不许转调 portal**。
- * 反证必须配阳性对照（下面 {@code withMarketingPermission...} 那条），否则"没调"可能只是工装没接上。
+ * <p>核心是没有营销权限时必须拒绝，且一次都不转调 portal 的换票服务
+ * （{@link PortalAiTicketClient#operator}）。另有 {@code withMarketingPermission...} 那条用例证明
+ * 有权限时确实会转调，用来排除「一次都没转调只是因为 mock 没接上」。
  *
- * <p>⚠️ 权限串的形状是 {@code "13:优惠券管理"}（{@code UmsAdminServiceImpl:109} 的拼法）——
- * 所以"名字里带冒号"这种串不会被误命中；名字两侧的空格要 {@code trim}（种子里 id 9 那条就带前导空格）。
+ * <p>权限串的形状是 {@code "13:优惠券管理"}（资源 id 与名称用冒号拼接，见 {@code UmsAdminServiceImpl}
+ * 的拼法），所以名字里带冒号的串不会被误命中；权限名称两侧的空格要先 {@code trim}
+ * 再比较（种子数据里存在带前导空格的权限名）。
  */
 class AiTicketControllerPermissionTest {
 
@@ -61,7 +63,7 @@ class AiTicketControllerPermissionTest {
         assertNotNull(result);
         assertTrue(result.getCode() != 200, "没有营销权限必须拒，实际 code=" + result.getCode());
         assertTrue(String.valueOf(result.getMessage()).contains("营销权限"), "话要说清缺什么：" + result.getMessage());
-        // WO-9：拒因必须带稳定机器码（前端按码归类，⛔ 匹配中文）
+        // 拒因必须带稳定的机器可读码，前端按码归类展示，而不是匹配中文文案
         assertTrue(String.valueOf(result.getMessage()).startsWith("OPS_PERMISSION_DENIED"),
                 "拒因缺稳定码：" + result.getMessage());
         verify(portalAiTicketClient, never()).operator(any());
@@ -77,7 +79,7 @@ class AiTicketControllerPermissionTest {
 
         assertEquals(200, result.getCode());
         assertEquals("tk-1", result.getData().get("ticket"));
-        // 🔴 身份只从**会话**取，⛔ 不从请求体/参数取（本口压根没有入参）
+        // 管理员身份只从登录会话取，不从请求体或参数取 —— 该接口本身没有入参
         verify(portalAiTicketClient).operator(org.mockito.ArgumentMatchers.argThat(
                 (AiTicketOperatorRequest r) -> r != null && Long.valueOf(7L).equals(r.adminId())));
     }
@@ -110,7 +112,7 @@ class AiTicketControllerPermissionTest {
 
     @Test
     void unrelatedPermissionThatMerelyLooksLikeTheScopeIsNotEnough() {
-        // 阳性对照的另一面：把 scope 字面量当成"权限"塞进列表也不放行 —— 门比的是**资源名**，不是 scope 串
+        // 权限校验比的是资源名（如 13:优惠券管理），不是作用域串：把作用域字面量 ai:operations 当成权限塞进列表也不放行
         when(umsAdminService.getCurrentUserDto()).thenReturn(user(7L, "ai:operations"));
 
         assertTrue(controller.ticket().getCode() != 200);

@@ -14,12 +14,12 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * 🔴 R3（B-04）：关单口必须把「本次收口」与「他方完成」在**结果码**上分开。
+ * 验证关单接口把「本次由自己关闭」与「他方已经完成」在结果码上分开返回。
  *
- * <p>缺陷原形：控制器只回 {@code data.result}（CLOSED / IDEMPOTENT_SKIP），而网关读的是信封上的
- * {@code outcome_code} ⇒ 幂等 no-op 被当成「本次修复成功」（违反 04 §A1 的分列口径）。
- * 现在两种 result 分别映射到 {@code RECONCILED} / {@code ALREADY_PAID_OTHER}，且落在 {@code data} 里
- * （网关 R3 起同时认顶层与 data 两种形状）。
+ * <p>缺陷原形：控制器只回 {@code data.result}（CLOSED / IDEMPOTENT_SKIP），而调用方网关读的是外层信封上的
+ * {@code outcome_code}，于是幂等空操作会被当成「本次修复成功」，两种情况混为一谈。
+ * 现在两种 result 分别映射到 {@code RECONCILED} 与 {@code ALREADY_PAID_OTHER}，且落在 {@code data} 里
+ * （网关同时接受顶层与 data 两种响应形状）。
  */
 class InternalOpsOrderCloseControllerOutcomeTest {
 

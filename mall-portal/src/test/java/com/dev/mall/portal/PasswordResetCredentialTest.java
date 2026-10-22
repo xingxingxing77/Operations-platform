@@ -24,14 +24,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 批29 第三步 C-2/C-3 的<b>凭据模型</b>（零 Redis、零容器的门禁级测试；真 Redis 那半在 {@code PasswordResetFlowIT}）。
- * 契约 {@code E:\java-agent\mall-agent-web\plan\06} §3/§5，判据 J3/J5/J7。
+ * 找回密码的<b>凭据模型</b>单测（申请凭据与提交凭据两步的服务层逻辑）：纯内存桩，不依赖 Redis 与容器；
+ * 走真 Redis 的那半在 {@code PasswordResetFlowIT}。
  *
- * <p>🔴 与 {@code AuthCodeRateLimitTest} 一样用<b>调用序列</b>断言，而不是只断异常：
+ * <p>与 {@code AuthCodeRateLimitTest} 一样用<b>调用序列</b>断言，而不是只断异常：
  * 「通道缺席时不该烧配额」「号不存在时不该产凭据」这两条都是顺序问题，只断异常会放过错误的实现。
  *
- * <p>⚪ 这里<b>不</b>断「跨号/跨场景的键不通用」—— 桩的键形状是我自己写的，那条断言恒真；
- * 它落在真 Redis 的 IT 里（与第二步 {@code AuthCodeSceneIT} 同一套纪律）。
+ * <p>这里<b>不</b>断「跨号/跨场景的键不通用」—— 桩的键形状是本测试自己写的，那条断言恒真；
+ * 它由走真 Redis 的 {@code AuthCodeSceneIT} 覆盖。
  */
 class PasswordResetCredentialTest {
 
@@ -147,7 +147,7 @@ class PasswordResetCredentialTest {
         public void ensureUsable() {
             calls.add("ensureUsable");
             if (!usable) {
-                Asserts.fail("短信通道未配置"); // 与 DisabledSmsChannel 同一套失败体，别自己 new 一个形状
+                Asserts.fail("短信通道未配置"); // 与 DisabledSmsChannel 使用同一句失败文案，保持错误形状一致
             }
         }
 
@@ -203,7 +203,7 @@ class PasswordResetCredentialTest {
         return param;
     }
 
-    // ===== 06 §3 凭据形态 =====
+    // ===== 凭据形态 =====
     @Test
     @DisplayName("凭据是 256bit token（base64url 43 字符）、Redis 里只躺它的摘要、TTL 用配置值")
     void tokenIs256BitAndOnlyItsDigestIsStored() {
@@ -220,7 +220,7 @@ class PasswordResetCredentialTest {
         assertThat(cache.calls).anyMatch(c -> c.equals("setResetToken:" + PHONE + ":900"));
     }
 
-    // ===== J3 那半（服务侧）：号不存在 ⇒ 安静返回，什么都不产 =====
+    // ===== 未注册手机号：安静返回，什么都不产 =====
     @Test
     @DisplayName("J3（服务侧）：未注册手机号也正常返回，但不产凭据、不投递 —— 区分只许留在内部日志")
     void unknownPhoneIssuesNothing() {
@@ -232,13 +232,13 @@ class PasswordResetCredentialTest {
         assertThat(cache.calls).noneMatch(c -> c.startsWith("setResetToken"));
     }
 
-    // ===== J5：同一枚 token 不能用第二次（成功那半要真会话，落在 PasswordResetFlowIT）=====
+    // ===== 同一枚 token 不能用第二次（成功那半要真会话，落在 PasswordResetFlowIT）=====
     @Test
     @DisplayName("凭据指向的账号与提交手机号不一致时，同一句失败文案，且不落到任何人的密码上")
     void confirmRejectsWhenAccountBindingDoesNotMatch() {
         givenMember(PHONE, 7701L);
         requestAndTakeToken(PHONE);
-        // 换一个号提交 ⇒ consumeResetToken 的键就不是那一条（真 Redis 那半在 IT 里钉）
+        // 换一个号提交 ⇒ consumeResetToken 的键就对不上那条凭据（真 Redis 侧由 IT 覆盖）
         assertThatThrownBy(() -> service.confirmPasswordReset(
                 confirmParam(OTHER_PHONE, "a-token-that-is-not-under-this-key", "brand-new-pass-9"), IP))
                 .isInstanceOf(ApiException.class)
@@ -246,7 +246,7 @@ class PasswordResetCredentialTest {
         Mockito.verify(mapper, Mockito.never()).updateByPrimaryKeySelective(Mockito.any());
     }
 
-    // ===== 反枚举：C-3 的失败原因合一 =====
+    // ===== 防枚举：提交凭据的失败原因合一 =====
     @Test
     @DisplayName("C-3 三条失败路径（无此号 / token 不对 / 号与凭据不匹配）回的是同一句话")
     void allConfirmFailuresShareOneMessage() {
@@ -286,11 +286,11 @@ class PasswordResetCredentialTest {
         assertThat(cache.storedTokenRecord(PHONE)).as("封顶后有效凭据必须已作废").isNull();
     }
 
-    // ⚪ 成功路径（改到库、踢会话、清场）不在本类：那三步会走 StpMemberUtil，纯单测里没有 sa-token 上下文
-    //（本仓的老坑：`SaTokenContext 未初始化` 抛出来的形状和真缺陷一模一样）。三条判据落在真上下文的
-    // {@code PasswordResetFlowIT}：J5 二次消费、弱绑定不拒、成功后清场。
+    // 成功路径（改到库、踢会话、清场）不在本类：那三步会走 StpMemberUtil，纯单测里没有 sa-token 上下文
+    //（SaTokenContext 未初始化抛出的异常形状和真缺陷一模一样，容易误判）。对应用例落在真上下文的
+    // PasswordResetFlowIT：二次消费、弱绑定不拒、成功后清场。
 
-    // ===== J7（服务侧）：通道缺席时 C-2 明确失败且一视同仁地不烧配额 =====
+    // ===== 短信通道缺席：申请凭据明确失败，且一视同仁地不烧配额 =====
     @Test
     @DisplayName("J7（服务侧）：通道不可用时 C-2 抛「通道」，且没产凭据、没投递、没 incr 配额")
     void disabledChannelFailsLoudlyBeforeAnythingElse() {
@@ -305,7 +305,7 @@ class PasswordResetCredentialTest {
         assertThat(cache.calls).noneMatch(c -> c.startsWith("incr:"));
     }
 
-    // ===== J7（装配那半）：换成<b>真的</b> DisabledSmsChannel，整条服务链路仍然明确失败 =====
+    // ===== 装配真实的 DisabledSmsChannel：整条服务链路仍然明确失败 =====
     @Test
     @DisplayName("J7：装真 disabled 通道时 C-2 仍然抛「通道」，不产凭据、不投递（补上桩与真实现之间那格）")
     void realDisabledChannelStillFailsLoudly() {

@@ -18,15 +18,15 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批220 · P-40：券包读口 `getCouponList` 对 `start_time IS NULL` 的容忍（真 MySQL + 真映射 + 真服务）。
+ * 券包读口 {@code getCouponList} 对 {@code start_time IS NULL} 的容忍（真实 MySQL + 真实 MyBatis 映射 + 真实服务）。
  *
- * <p>缺陷形态（PC 批73 活体成对读数现证）：`sms_coupon.start_time` 列可空、建券路径可留空，
- * 而读口 SQL 写的是 `AND NOW() > c.start_time` —— NULL 参与比较不成立 ⇒ 这张券在会员券包三个分组里
- * **永远看不见**；可结算候选券走另一条读口（`getDetailList`）压根不判 start_time ⇒ **同券两说**。
+ * <p>缺陷形态：{@code sms_coupon.start_time} 列可空、建券路径可留空，而读口 SQL 写的是
+ * {@code AND NOW() > c.start_time} —— NULL 参与比较不成立 ⇒ 这张券在会员券包三个分组里
+ * 永远看不见；可结算候选券走另一条读口（{@code getDetailList}）压根不判 start_time ⇒ 同一张券两处结论相反。
  *
- * <p>本类钉的是 **SQL 语义本身**（mock 测不到 XML 里的 WHERE）：五种夹具券形状逐一钉
- * 「进不进 list(useStatus=0)」；每条「被挡住」的断言都配**改属性后必须重新出现**的反向对照（本仓 §54/§56 那族）。
- * 夹具走 9563xxx 段，⛔ 不碰种子 27~31/39 与 CouponGuardIT 的 950 段。
+ * <p>本类验证的是 SQL 语义本身（mock 测不到 XML 里的 WHERE）：五种夹具券形状逐一验证
+ * 「进不进 list(useStatus=0)」；每条「被挡住」的断言都配上改属性后必须重新出现的反向对照。
+ * 夹具走 9563xxx 段，不碰种子 27~31/39 与 CouponGuardIT 的 950 段。
  */
 @Tag("integration")
 @SpringJUnitConfig(GuardSqlTestConfig.class)
@@ -35,15 +35,15 @@ class MemberCouponListSqlIT {
     private static final long MEMBER_A = 9563301L;
     private static final long MEMBER_B = 9563302L;
 
-    /** start_time=NULL、end_time 远期 ⇒ 改前不可见（P-40 本体），改后必须出现。 */
+    /** start_time=NULL、end_time 远期 ⇒ 修复前不可见，修复后必须出现在未使用组。 */
     private static final long C_NULL_START = 9563101L;
-    /** 正常在售券 ⇒ 阳性对照：证明这套夹具与查询能把行读出来。 */
+    /** 正常在售券 ⇒ 对照组：证明这套夹具与查询本身能把行读出来。 */
     private static final long C_NORMAL = 9563102L;
     /** start_time 在未来 ⇒ 必须不出现（证明 `NOW() > start_time` 那半对真值照旧在挡）。 */
     private static final long C_FUTURE_START = 9563103L;
-    /** end_time 已过 ⇒ 必须不出现（证明 end_time 那半没被本批碰坏）。 */
+    /** end_time 已过 ⇒ 必须不出现（证明 end_time 那半没被碰坏）。 */
     private static final long C_EXPIRED_END = 9563104L;
-    /** 他人（MEMBER_B）名下的 NULL-start 券 ⇒ MEMBER_A 的列表里必须没有（member_id 口径不变）。 */
+    /** 他人（MEMBER_B）名下的 NULL-start 券 ⇒ MEMBER_A 的列表里必须没有（member_id 过滤规则不变）。 */
     private static final long C_OTHER_MEMBER = 9563105L;
 
     private static final long H_NULL_START = 9563201L;
@@ -66,7 +66,7 @@ class MemberCouponListSqlIT {
         return ids.stream().map(String::valueOf).collect(Collectors.joining(","));
     }
 
-    /** 三段时间窗交给 MySQL 的 NOW() 算，避免容器时钟与本机时钟差造成假阴性（CouponGuardIT 同口径）。 */
+    /** 三段时间窗交给 MySQL 的 NOW() 计算，避免容器时钟与本机时钟差造成假阴性（与 CouponGuardIT 同一做法）。 */
     private static String past() {
         return "DATE_SUB(NOW(), INTERVAL 1 DAY)";
     }

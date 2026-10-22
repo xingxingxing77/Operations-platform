@@ -38,18 +38,18 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * 批340 判据 · 删除级联（分类 / 品牌）与券「全行写」三格。
+ * 分类删除、品牌删除与券更新三组单元测试，保护两类服务端写保护行为：删除前做引用检查、更新只写提交过的列。
  *
- * <p>三件同一个族：<b>服务端把「该不该动」交给调用方自觉</b>。
- * 分类与品牌的删除改前都是一句裸 {@code deleteByPrimaryKey/deleteByExample} ——
+ * <p>三组问题同根：<b>服务端把「该不该动」交给调用方自觉</b>。
+ * 分类与品牌的删除曾是一句裸 {@code deleteByPrimaryKey/deleteByExample} ——
  * 名下有在册商品也照删（商品留下悬空 {@code product_category_id} / {@code brand_id} 与陈旧 {@code brand_name}，
- * 子分类挂在不存在的父级下），而仓里那两枚「先转移再删」的规定动作（批175/180 的分类转移、批172 的 {@code /brand/counts}）
- * 一个没人强制、一个只给前端看 ⇒ <b>前端拦不等于服务端受保护</b>。
+ * 子分类挂在不存在的父级下），而既有的「先转移商品再删」类动作（分类转移、{@code /brand/counts} 的数量展示）
+ * 一个没有强制、一个只供前端展示 ⇒ <b>前端拦不等于服务端受保护</b>，删除口必须自己检查。
  *
- * <p>券那支改前用 {@code updateByPrimaryKey}（全行写）：只改名字的提交把 {@code count/platform/type/publish_count/
- * use_type/start_time/end_time} 全清成 NULL 还回 code:200；两支关系表更糟 —— 判定只看<b>本次提交</b>的
+ * <p>券更新曾用 {@code updateByPrimaryKey}（全行写）：只改名字的提交把 {@code count/platform/type/publish_count/
+ * use_type/start_time/end_time} 全清成 NULL 还回 code:200；商品关系两支更糟 —— 判定只看<b>本次提交</b>的
  * {@code useType}（漏传即 NPE），且「没带列表」被当成「清空关系」。
- * 现在与 T-42 同一条口径：<b>键在才动、键不在不碰；空列表 = 显式清空</b>。
+ * 现在的契约：<b>键在才动、键不在不碰；空列表 = 显式清空</b>。
  */
 class DeleteCascadeAndFullRowWriteTest {
 
@@ -105,7 +105,7 @@ class DeleteCascadeAndFullRowWriteTest {
         return c;
     }
 
-    // ── ① 分类 ──────────────────────────────────────────────────────────
+    // ── 分类 ──────────────────────────────────────────────────────────
 
     @Test
     @DisplayName("判据①a：名下有在册商品 ⇒ 拒删，且**一行都没删**（改前会留下悬空 product_category_id）")
@@ -154,7 +154,7 @@ class DeleteCascadeAndFullRowWriteTest {
         verify(categoryMapper, never()).deleteByPrimaryKey(any());
     }
 
-    // ── ② 品牌 ──────────────────────────────────────────────────────────
+    // ── 品牌 ──────────────────────────────────────────────────────────
 
     @Test
     @DisplayName("判据②a：单删品牌时名下有在册商品 ⇒ 拒（改前留下悬空 brand_id + 陈旧 brand_name）")
@@ -188,7 +188,7 @@ class DeleteCascadeAndFullRowWriteTest {
         assertEquals(1, brandService.deleteBrand(List.of(BRAND)));
     }
 
-    // ── ③ 券更新 ────────────────────────────────────────────────────────
+    // ── 券更新 ────────────────────────────────────────────────────────
 
     private SmsCoupon storedCoupon() {
         SmsCoupon stored = new SmsCoupon();

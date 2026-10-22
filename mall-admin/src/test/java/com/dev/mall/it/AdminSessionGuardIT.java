@@ -31,17 +31,17 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * 批A（2026-10-02 审查修复）· admin 侧两处 NPE 的回归网（T-22 同族 admin 半边）：
+ * admin 侧两处空指针回归的保护网：
  *
- * <p>① 会话缺 {@code adminInfo}（票仍有效）时 {@code /admin/info} 与 {@code /admin/logout} 不得抛裸 NPE
- * （改前 HTTP 500）—— 改后抛 {@code NotLoginException}，由 {@code AdminSaTokenExceptionHandler} 转
- * HTTP 200 + code:401（与批105 会员侧同一修法、同一触发配方）。
+ * <p>① 会话里缺 {@code adminInfo}（登录票仍有效）时，{@code /admin/info} 与 {@code /admin/logout}
+ * 不得抛裸 NPE（修复前是 HTTP 500）。修复后的行为是抛 {@code NotLoginException}，由
+ * {@code AdminSaTokenExceptionHandler} 统一转成 HTTP 200 + code:401。
  *
- * <p>② {@code /admin/update/{不存在id}} 不得 NPE（改前 {@code rawAdmin.getPassword()} 裸 500）——
- * 改后业务失败码 + 可读文案。
+ * <p>② {@code /admin/update/{不存在id}} 不得 NPE（修复前 {@code rawAdmin.getPassword()} 直接 500），
+ * 修复后返回业务失败码与可读文案。
  *
- * <p>触发形状照批97/批105：真登录拿票 ⇒ 把会话里的 adminInfo 摘掉（会话仍在、票仍有效）⇒ 同一张票再打。
- * 夹具管理员占 {@code 998_999_101} 段（本仓 IT 保留段，不与种子 ums_admin 冲突）。
+ * <p>触发方式：真实登录拿到票，再从 Sa-Token 会话中删除 adminInfo（会话仍在、票仍有效），
+ * 然后用同一张票再次请求。夹具管理员占用 {@code 998_999_101} 起的 id 段（IT 专用段，不与种子 ums_admin 冲突）。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -128,15 +128,15 @@ class AdminSessionGuardIT {
     @DisplayName("批A-judge1：会话缺 adminInfo（票有效）⇒ /admin/info 回 200+code:401，不是 HTTP 500")
     void sessionMissingAdminInfoGives401Not500() throws Exception {
         String token = login();
-        // 前置阳性：会话完好时照旧 200（证明请求与链路真发对了）
+        // 前置验证：会话完好时该接口应正常返回 200，证明请求与链路确实走通了
         assertThat(codeOf(info(token))).as("登录后 /admin/info 应先 200").isEqualTo("200");
 
-        // 造前置：把会话里的 adminInfo 摘掉（会话仍在、票仍有效）—— 批97/批105 会员侧的同一配方
+        // 造出缺陷场景：把会话里的 adminInfo 摘掉（会话仍在、票仍有效）
         SaSession session = StpUtil.getSessionByLoginId(ADMIN_ID);
         assertThat(session).as("登录后该管理员的会话应在").isNotNull();
         session.delete(AuthConstant.STP_ADMIN_INFO);
 
-        // 同一张票再打 ⇒ 改前这里 NPE → HTTP 500；改后 200 + code:401
+        // 用同一张票再请求一次：修复前这里 NPE 导致 HTTP 500，修复后应为 200 + code:401
         MvcResult r = info(token);
         assertThat(r.getResponse().getStatus()).as("改前这里是 HTTP 500").isEqualTo(200);
         assertThat(codeOf(r)).as("改后应归到未登录口径").isEqualTo("401");
@@ -167,7 +167,7 @@ class AdminSessionGuardIT {
         assertThat(codeOf(missing)).isEqualTo("500");
         assertThat(missing.getResponse().getContentAsString()).contains("用户不存在");
 
-        // 阳性对照：守卫不能把正常路径挡死 —— 改本类夹具那一行照旧成功
+        // 正向对照：守卫不能把正常路径挡死 —— 更新夹具管理员自身这一行应照旧成功
         MvcResult ok = mockMvc.perform(post("/admin/update/" + ADMIN_ID)
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"nickName\":\"it-updated\"}"))
@@ -178,12 +178,12 @@ class AdminSessionGuardIT {
     }
 
     /**
-     * 批339 · <b>停用即吊销</b>：{@code /admin/updateStatus?status=0} 走的是同一个
-     * {@code UmsAdminServiceImpl#update}，改前只 {@code adminCacheService.delAdmin(id)} 清业务缓存，
-     * 而 {@code status} 只在 {@code login()} 读一次、拦截器只做 {@code StpUtil.checkLogin()} ⇒
-     * <b>被停用的账号拿着旧票还能用满 7 天</b>（{@code application.yml:125-127}：
-     * {@code timeout: 604800} + {@code active-timeout: -1}）。这一格只能在真容器里证（单测档没有 Sa-Token 上下文），
-     * 所以那侧只钉「谁被触发」与「失败必须响亮」，见 {@code AdminCredentialAndSessionTest}。
+     * <b>停用即吊销</b>：{@code /admin/updateStatus?status=0} 走的是
+     * {@code UmsAdminServiceImpl#update}。修复前只调用 {@code adminCacheService.delAdmin(id)} 清业务缓存，
+     * 而 {@code status} 只在 {@code login()} 读一次、拦截器只做 {@code StpUtil.checkLogin()}，导致
+     * <b>被停用的账号拿着旧票还能用满 7 天</b>（sa-token 配置 {@code timeout: 604800} + {@code active-timeout: -1}）。
+     * 这条链路只能在真实容器里验证（纯单元测试没有 Sa-Token 上下文），单元测试侧只覆盖
+     * 「谁被触发」与「失败必须报错」，见 {@code AdminCredentialAndSessionTest}。
      */
     @Test
     @DisplayName("批339-judge5：停用 ⇒ 同一张旧票当场变 401（阳性对照：停用前它打得动业务口）")
@@ -204,9 +204,8 @@ class AdminSessionGuardIT {
     }
 
     /**
-     * 批339 留的欠格（归批343）：{@code delete()} 那支的端到端。批339 当时写的卡点是
-     * "没有第二枚在职管理员票可用" —— 其实**自删**就是最省的第二条路：被删的那张票即操作票，
-     * 删除请求自身在拦截器那一步已经放行，响应照常返回；之后同一张票必须立刻变 401。
+     * {@code delete()} 分支的端到端验证。验证思路是<b>自删</b>：被删管理员自己持有的票就是操作票，
+     * 删除请求本身在登录拦截那一步已经放行、响应照常返回；删除成功之后，同一张票必须立刻变成 401。
      */
     @Test
     @DisplayName("批343（批339 欠格）：删号 ⇒ 同一张旧票当场 401（自删形状：受害者票即操作票）")

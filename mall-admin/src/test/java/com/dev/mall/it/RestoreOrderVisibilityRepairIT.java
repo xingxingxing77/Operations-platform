@@ -19,16 +19,15 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * MO-WRAP-R1 承接判据：{@code restore_order_visibility} 执行件
- * （{@code OmsOrderServiceImpl#restoreVisibility}，上一棒在途半件收编，本批补齐判据与证明）。
+ * {@code OmsOrderServiceImpl#restoreVisibility}（恢复被软删订单可见性）的集成测试。
  *
- * <p>四格：① 待发货(1) 被软删 ⇒ 恢复 1 行且 {@code status}/{@code payment_time} 一字不动；
- * ② 已发货(2) 同上（{1,2} 两支都要证）；③ **反向门承重格**：已完成(3) 被软删是正常业务态
- * ⇒ 0 行且 {@code delete_status} 仍 1；④ 幂等：本来就可见 ⇒ 0 行。
+ * <p>覆盖四种情形：① 待发货(1) 且被软删 —— 恢复 1 行，{@code status} 与 {@code payment_time}
+ * 保持不变；② 已发货(2) 同样可恢复（状态 1 和 2 都在放开之列）；③ 已完成(3) 被软删属于正常业务态，
+ * 不允许恢复 —— 返回 0 行且 {@code delete_status} 仍为 1；④ 幂等：本来就可见的订单返回 0 行。
  *
- * <p>🔴 变异锚点：摘 {@code andStatusIn(1,2)} ⇒ ③ 恰红；摘 {@code andDeleteStatusEqualTo(1)}
- * ⇒ ④ 恰红（可见单也会被重写 1 行）。夹具号段 995_8xx（与 11-4 的 995_7xx 错开），
- * {@code @AfterEach} 删净（只删本类造的行）。
+ * <p>两个 WHERE 条件各由一条用例保证：去掉 {@code andStatusIn(1,2)}，用例③ 会失败；
+ * 去掉 {@code andDeleteStatusEqualTo(1)}，本来就可见的订单也会被改写 1 行，用例④ 会失败。
+ * 夹具订单号取 995_8xx 段（与使用 995_7xx 段的其它夹具错开），{@code @AfterEach} 只清理本类插入的行。
  */
 @Tag("integration")
 @ActiveProfiles("it")

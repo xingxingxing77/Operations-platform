@@ -20,24 +20,23 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 批60：把「库没迁、代码按迁后写」变成门禁能看见的判据 —— 一台**未迁移形态**的负向夹具。
+ * 把「库没迁、代码按迁后写」这类故障变成测试能看见的问题——一台未迁移形态的负向夹具。
  *
- * 🔴 为什么需要：批59 现证 MBG 的 {@code OmsOrderReturnApplyMapper.xml:95-98} 里 {@code Base_Column_List}
- * 末尾就是 {@code company, company_no}，而这两列**只存在于** {@code document/sql/upgrade-return-tracking.sql}
- * （基线 dump 的建表段没有）。共享夹具 {@link MallMysqlContainer#SCHEMA_SCRIPTS} 一直把该脚本灌进去，
- * 于是 142 条 IT 全绿也看不见"生产/任何没执行这迁移的环境"会打成什么样（半径表：
- * {@code docs/operations/dba-execution-package-T48-T19.md} §1.1 = 四条 C 端路径直接失败）。
+ * 背景：MBG 生成的 {@code OmsOrderReturnApplyMapper.xml} 里 {@code Base_Column_List}
+ * 末尾含 {@code company, company_no} 两列，而这两列只在 {@code document/sql/upgrade-return-tracking.sql}
+ * 中加入（基线 dump 的建表段没有）。共享夹具 {@link MallMysqlContainer#SCHEMA_SCRIPTS} 一直灌着该脚本，
+ * 所以其他 IT 全部通过也暴露不了"没执行过这条迁移的环境"会坏成什么样——后果是多条 C 端读路径直接报错。
  *
- * 🔴 本类一行 DDL 都不执行（{@code AGENTS.md} §2）。它只做一件事：拿**产品自己要跑的 SQL 文本**
- * （从 classpath 上的 mapper XML 现读，不手抄，免得与实现漂移）分别打到两台库上 ——
- * 未迁移那台必须报 {@code Unknown column 'company_no'}，已迁移那台必须过。
- * 唯一变量就是那份迁移脚本 ⇒ 测的是"缺迁移"，不是"SQL 写错了"。
+ * 本类一行 DDL 都不执行。它只做一件事：拿产品自己要跑的 SQL 文本
+ * （从 classpath 上的 mapper XML 现读，不手抄，避免与实现漂移）分别打到两台库上——
+ * 未迁移那台必须报 {@code Unknown column 'company_no'}，已迁移那台必须通过。
+ * 两台库唯一差别就是那份迁移脚本，因此测的是"缺迁移"，不是"SQL 写错了"。
  */
 @Tag("integration")
 @DisplayName("未迁移形态负向夹具：缺 upgrade-return-tracking.sql 时产品 SQL 会打成什么样")
 class UnmigratedSchemaGuardIT {
 
-    /** 除 upgrade-return-tracking.sql 之外的全部脚本 = 生产未执行 `T-48①` 那一格时的形态。 */
+    /** 除 upgrade-return-tracking.sql 之外的全部脚本 = 生产尚未执行这条迁移时的库形态。 */
     private static final java.util.List<String> UNMIGRATED_SCRIPTS = java.util.List.of(
             "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql");
 
@@ -71,7 +70,7 @@ class UnmigratedSchemaGuardIT {
         return DriverManager.getConnection(UNMIGRATED.getJdbcUrl(), UNMIGRATED.getUsername(), UNMIGRATED.getPassword());
     }
 
-    /** 某表在**当前连接的库**里拥有的列数；前置成立与否一律走它，不靠推断。 */
+    /** 某表在当前连接的库里拥有的指定列数；前置条件成立与否一律用它现查，不靠推断。 */
     private static int columnCount(Connection c, String table, String... columns) throws SQLException {
         String placeholders = String.join(",", java.util.Collections.nCopies(columns.length, "?"));
         try (PreparedStatement ps = c.prepareStatement("SELECT COUNT(*) FROM information_schema.columns"
@@ -126,12 +125,12 @@ class UnmigratedSchemaGuardIT {
         ensureUnmigrated();
         MallMysqlContainer.ensureSchemaLoaded();
         try (Connection unmigrated = open(); Connection migrated = MallMysqlContainer.connect()) {
-            // 🔴 阳性对照：同一套检测法在"确实迁过"的那台上必须数到 2 —— 否则"未迁移数到 0"就是恒真
+            // 正向对照：同一套检测法在"确实迁过"的那台上必须数到 2——否则"未迁移数到 0"就是恒真断言
             assertThat(columnCount(migrated, "oms_order_return_apply", "company", "company_no"))
                     .as("共享夹具（含 upgrade-return-tracking.sql）应有两列").isEqualTo(2);
             assertThat(columnCount(unmigrated, "oms_order_return_apply", "company", "company_no"))
                     .as("未迁移夹具应零列").isZero();
-            // 两边都该有的列（upgrade-payment.sql 加的）⇒ 差别只落在被点名的那一份脚本上
+            // 两边都该有的列（upgrade-payment.sql 加的），说明差别只落在被点名的那一份脚本上
             assertThat(columnCount(unmigrated, "oms_order_return_apply", "refund_status")).isEqualTo(1);
             assertThat(columnCount(migrated, "oms_order_return_apply", "refund_status")).isEqualTo(1);
         }
@@ -151,8 +150,8 @@ class UnmigratedSchemaGuardIT {
 
         assertThatThrownBy(() -> run(UNMIGRATED.getJdbcUrl(), UNMIGRATED.getUsername(), UNMIGRATED.getPassword(), sql))
                 .isInstanceOf(SQLException.class)
-                // 🔴 读数现证的一条运维细节：MySQL 只报**第一个**缺列（基线库里是 `company`，不是 `company_no`），
-                //    所以断言钉"缺列异常且指向这两列之一"，钉死列名反而会把真实故障判成断言坏
+                // 实测到的 MySQL 行为：它只报第一个缺到的列（基线库列序里是 company，不是 company_no），
+                //    所以断言只要求"缺列异常且指向这两列之一"；钉死具体列名反而会把真实故障误判成断言问题
                 .hasMessageContaining("Unknown column").hasMessageContaining("company");
     }
 

@@ -22,24 +22,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 
 /**
- * MO-WRAP-R2③：**B6「五组硬门」逐组汇总闸**（无容器，跑在默认门禁 {@code mvn -o test} 里）。
+ * 运维发布验收「五组硬门」的逐组登记闸（无容器，跑在默认 {@code mvn -o test} 里）。
  *
- * <p>为什么要有这一格：卡 B6 的交付标准写的是「含 8.13 十条 + <b>五组硬门全绿</b>」，但仓里
- * 一直只有「41 格全绿」这一个总数（MO-M7e 时 6 枚 IT / admin 18 + portal 23）和一张 8.13 十条映射表
- * ⇒ <b>没人能回答"哪一组、凭什么、哪几格"</b>。而 41 这个数本身已经漂了（现值见下），
+ * <p>为什么要有这一格：验收要求「五组硬门全部通过」，但此前只能给出一个测试总数
+ * 和一张验收条款映射表，没人能回答"哪一组、凭什么、哪几条测试在承担"。而总数本身会随增删漂移，
  * 更说明"一个总数"不能当验收依据 —— 总数涨了不代表每组都覆盖，总数不动也可能是 A 组进 B 组退。
  *
- * <p>🔴 <b>「五组」的定界</b>（照 {@code Plan1/09} B6 那行逐项剥离）：B6 列了六项 ——
- * 评测（≥30 实例七判据）／失败注入／并发·重复执行／权限绕过／审计检查／四态+迟响应。
- * 其中**评测**是独立交付物（`mall-ai/evals/ops_diagnosis_cases.json`，判据是七判据而非 IT 格），
- * 已单列 R3 ⇒ **五组硬门 = 剩下那五项**，⛔ 把评测塞进五组来凑数。
+ * <p><b>「五组」的定界</b>：验收范围原本列了六项 ——
+ * 评测（mall-ai 的 ops_diagnosis_cases.json 评测集，独立交付物）／失败注入／并发·重复执行／权限绕过／审计检查／四态+迟响应。
+ * 其中评测不是 IT 测试、已单独交付，
+ * 所以**五组硬门 = 剩下那五项**，不要把评测塞进五组来凑数。
  *
- * <p>🔴 <b>本闸钉的是"账实一致"，⛔ 不是"跑过"</b>：它证明表里点名的类还在、格没被删；
- * 真正的"全绿"读数是当次门禁的 surefire 汇总（{@code mvn -o test} / 132 类 667 格 0 失败）。
- * 两件事都得有 —— 只有汇总数 ⇒ 不知道覆盖哪；只有本闸 ⇒ 不知道真跑没跑。⛔ 拿任一头冒充另一头。
+ * <p><b>本闸钉的是"账实一致"，不是"跑过"</b>：它证明表里点名的测试类还在、用例没被删；
+ * 真正的"全部通过"证据是当次构建的 surefire 汇总（{@code mvn -o test}）。
+ * 两件事都得有 —— 只有汇总数，不知道覆盖哪；只有本闸，不知道真跑没跑。别拿任一头冒充另一头。
  *
- * <p>格数用 `>=` 而不是 `==`：涨了是好事（测试变多），闸只拦**删**（那才是"绿了"变"少了"的伪装）。
- * 所以下面的 {@code registeredCells} 是**下限**，⛔ 当"现值"读。
+ * <p>用例数用 {@code >=} 而不是 {@code ==}：涨了是好事（测试变多），闸只拦删（那才是"仍显示通过、用例却变少"的伪装）。
+ * 所以下面 GROUPS 里登记的数字是<b>下限</b>，不要当"现值"读。
  */
 class OpsAcceptanceGroupsLedgerTest {
 
@@ -48,8 +47,9 @@ class OpsAcceptanceGroupsLedgerTest {
     }
 
     /**
-     * 五组 × 承重测试类 × 格数下限。键 = 简单类名（闸会去 {@code mall-*&#47;src/test/java&#47;**&#47;} 下找）。
-     * 🔴 加测试不用改这里；**删测试就得改**（这正是本闸的用途）。
+     * 五组 × 承重测试类（承载该组验收证据的测试类）× 用例数下限。键 = 简单类名
+     * （本闸会去各模块的 {@code mall-*&#47;src/test/java&#47;**&#47;} 下找）。加测试不用改这里；删测试就得改
+     * （这正是本闸的用途）。
      */
     private static final List<Group> GROUPS = List.of(
             new Group(
@@ -113,7 +113,7 @@ class OpsAcceptanceGroupsLedgerTest {
             for (Map.Entry<String, Integer> e : g.bearers().entrySet()) {
                 Path p = findTestFile(root, e.getKey());
                 if (p == null) {
-                    continue; // 上一格已经报过
+                    continue; // 文件找不到时上一条用例已经报过，这里跳过
                 }
                 int now = countTests(p);
                 if (now < e.getValue()) {
@@ -146,7 +146,7 @@ class OpsAcceptanceGroupsLedgerTest {
     // ------------------------------------------------------------------
 
     private static Path findTestFile(Path root, String simpleName) throws IOException {
-        // ⛔ 从仓根 walk：会把 .git/objects 与各模块 target/ 一并遍历（慢到不可接受）。
+        // 不能从仓根整体遍历：会把 .git/objects 与各模块 target/ 一并扫进去（慢到不可接受）。
         //    只在各模块的 src/test/java 下找。
         try (Stream<Path> mods = Files.list(root)) {
             List<Path> bases = mods

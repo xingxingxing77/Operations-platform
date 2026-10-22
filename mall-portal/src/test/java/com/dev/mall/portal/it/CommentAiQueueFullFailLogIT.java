@@ -25,34 +25,34 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批210 · 判据⑤：分析队列满（{@code queue_full}）那一支的失败账形状。
+ * 评论 AI 分析队列打满（失败原因 {@code queue_full}）时，失败记录（{@code pms_comment_ai_fail_log}）的形状。
  *
- * <p>纸面判据是「执行<b>之前</b>就被丢的那笔 ⇒ {@code attempted_action} 必须为 NULL」——
- * 因为那时还<b>没判过</b>"该分析还是该跳过"，⛔ 不许假装知道当时要做哪一步（analyze 与 reanalyze 的语义不同）。
- * 这一支从代码面已由 {@code CommentAiService.submit()} 的调用点钉住（第 4 个实参传 {@code null}），
- * 批201 收口时欠的是<b>读数</b>：要真的把线程池灌满才触发得到。
+ * <p>核心契约：提交在<b>执行之前</b>就被线程池拒绝的那笔，失败记录的 {@code attempted_action} 必须为 NULL——
+ * 那时还没判断"该做分析还是重分析"，不能假装知道当时要执行哪一步（analyze 与 reanalyze 的语义不同）。
+ * 提交点代码（{@code CommentAiService.submit()} 的调用处，第 4 个实参传 {@code null}）已保证这一点，
+ * 本类用真实打满线程池的方式验证它。
  *
- * <p><b>怎么把池灌满</b>：池是 {@code ThreadPoolExecutor(core=1, max=2, ArrayBlockingQueue(queue-size), AbortPolicy)}，
- * 而 {@code queue-size} 是配置项 ⇒ 本类把它压到 <b>1</b>，桩 mall-ai <b>睡 5 秒</b>占住两枚线程，
+ * <p><b>怎么把池打满</b>：池是 {@code ThreadPoolExecutor(core=1, max=2, ArrayBlockingQueue(queue-size), AbortPolicy)}，
+ * {@code queue-size} 是配置项，本类把它压到 <b>1</b>；桩 mall-ai <b>睡 5 秒</b>占住两个线程，
  * 然后按 id 升序连提 10 条：
  * <ul>
  *   <li>第 1 条 → 起核心线程 A；</li>
  *   <li>第 2 条 → 核心已满、入队（队列容量恰好 1，此刻被占住）；</li>
  *   <li>第 3 条 → 队列满、线程数 &lt; max ⇒ 起线程 B；</li>
- *   <li>第 4~10 条 → 队列满且 worker=max ⇒ {@code AbortPolicy} 抛 {@code RejectedExecutionException} ⇒ 进失败账。</li>
+ *   <li>第 4~10 条 → 队列满且线程数达 max ⇒ {@code AbortPolicy} 抛 {@code RejectedExecutionException} ⇒ 进失败记录。</li>
  * </ul>
- * ⇒ <b>恰有 7 条</b>被拒，且前三条<b>没有</b> queue_full 行（这一格就是阳性对照：证明拒因是"池满"，不是"这条链压根没走"）。
+ * ⇒ <b>恰有 7 条</b>被拒，且前三条<b>没有</b> queue_full 记录——它们被正常接下，证明拒因确实是"池满"而不是"链路没走通"。
  */
 @Tag("integration")
 @ActiveProfiles("it")
 @SpringBootTest(properties = {
-        // 同批200/201：`mall.internal.token` 在 application.yml 是 `${MALL_INTERNAL_TOKEN}` 无默认值（fail-loud），
-        // IT 里必须自己给一枚占位值，否则上下文起不来。
+        // mall.internal.token 在 application.yml 里是 ${MALL_INTERNAL_TOKEN}，无默认值（fail-loud），
+        // 集成测试必须自己给一枚占位值，否则 Spring 上下文起不来。
         "mall.internal.token=it-b210-comment-queue-placeholder-not-a-secret",
         "spring.cloud.nacos.config.enabled=false",
         "spring.cloud.nacos.discovery.enabled=false",
         "management.tracing.enabled=false",
-        // 🔴 队列压到 1：配合桩里那 5 秒，第 4 条起必被拒（池的口径见类注释）
+        // 队列压到 1：配合桩里的 5 秒睡眠，第 4 条起必被拒（线程池行为见类注释）
         "mall.ai.comment-analysis.queue-size=1",
         "mall.ai.comment-analysis.read-timeout-ms=20000",
 })
@@ -62,7 +62,7 @@ class CommentAiQueueFullFailLogIT {
     private static final long PRODUCT = 27L;
     private static final long FIRST_ID = 959_001L;
     private static final int SUBMIT_COUNT = 10;
-    /** 前 3 条按 TPE 语义会被接（A / 队列 / B），其余 7 条必须被拒。 */
+    /** 前 3 条按 ThreadPoolExecutor 的语义会被接住（核心线程 / 队列 / 扩容线程），其余 7 条必须被拒。 */
     private static final int ACCEPTED = 3;
 
     private static HttpServer stub;
@@ -73,8 +73,9 @@ class CommentAiQueueFullFailLogIT {
     private CommentAiFailLogDao failLogDao;
 
     /**
-     * 桩：先睡 5 秒占住分析线程，再回 {@code analyzed=true}。
-     * 睡在响应<b>之前</b>是关键 —— 不睡则队列立刻被抽干，永远挤不出拒绝（判据会恒真地"没有 queue_full 行"）。
+     * 桩 mall-ai：先睡 5 秒占住分析线程，再返回 {@code analyzed=true}。
+     * 睡在响应<b>之前</b>是关键 —— 不睡则队列立刻被抽干，永远挤不出拒绝，
+     * "没有 queue_full 记录"这条断言会变成恒真、测不到任何东西。
      */
     static {
         try {
@@ -145,7 +146,7 @@ class CommentAiQueueFullFailLogIT {
         }
         MallMysqlContainer.update(inserts);
 
-        // 无事务上下文 ⇒ analyzeAfterCommit 走"立即排队"那支（正是 submit() 的路径）
+        // 测试代码没有事务上下文，analyzeAfterCommit 走"立即排队"分支（与 submit() 的调用路径一致）
         for (int i = 0; i < SUBMIT_COUNT; i++) {
             PmsComment c = new PmsComment();
             c.setId(idAt(i));
@@ -160,27 +161,27 @@ class CommentAiQueueFullFailLogIT {
                 .filter(r -> "queue_full".equals(r.getFailReason()))
                 .toList();
 
-        // ① 前置真成立：池满确实发生（⛔ 不是"一条都没提交"造成的空匹配）
+        // 前置检查：池满确实发生了（排除"一条都没提交成功"造成的空匹配假象）
         assertThat(queueFull).as("10 提交 / 2 线程 / 队列 1 ⇒ 至少 6 条必须被拒").hasSizeGreaterThanOrEqualTo(6);
-        // ② 阳性对照：前三条按 TPE 语义被接 ⇒ 它们名下⛔ 不许有 queue_full 行
+        // 正向对照：前三条按线程池语义被接住，它们名下不应有任何 queue_full 记录
         for (int i = 0; i < ACCEPTED; i++) {
             long id = idAt(i);
             assertThat(queueFull.stream().filter(r -> r.getCommentId() == id).count())
                     .as("id=%d 是第 %d 条，按池的语义应当被接（A/队列/B），它没有 queue_full 行才对", id, i + 1)
                     .isZero();
         }
-        // ③ 🔴 判据本体：执行前就被丢的 ⇒ attempted_action 必须 NULL（不假装知道当时要做哪一步）
+        // 核心断言：执行前就被丢弃的那笔，attempted_action 必须为 NULL（不假装知道当时要做哪一步）
         assertThat(queueFull).filteredOn(r -> r.getAttemptedAction() != null)
                 .as("⛔ 队列满那一支不许写 attempted_action（那时还没判过 analyze/reanalyze）")
                 .isEmpty();
-        // ④ 同一笔账的其余形状：PENDING（还欠着）、attempts=1、lastError 报的是拒绝本身
+        // 同一批失败记录的其余字段：status 为 PENDING（待重试）、attempts=1、lastError 报的是拒绝异常本身
         assertThat(queueFull).allSatisfy(r -> {
             assertThat(r.getStatus()).isEqualTo("PENDING");
             assertThat(r.getAttempts()).isEqualTo(1);
             assertThat(r.getLastError()).contains("RejectedExecutionException");
         });
 
-        // 让被接的那两条先跑完再收（⛔ 不然 AfterEach 删行后它们会往已删的 comment 上补写）
+        // 让被接住的那两条先执行完再结束（不然 AfterEach 删行后，它们会往已删除的评论上补写失败记录）
         Thread.sleep(7_000L);
     }
 

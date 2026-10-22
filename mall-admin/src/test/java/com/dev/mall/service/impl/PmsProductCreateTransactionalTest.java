@@ -11,12 +11,13 @@ import java.util.Arrays;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批345 · E 段复核（后端 E10）：{@code create()} 必须带回滚事务。
+ * 验证 {@code PmsProductServiceImpl.create()} 带有可回滚的事务。
  *
- * <p>改前只有 {@code update()} 带 {@code @Transactional}，{@code create()} 裸奔 —— 它一次写商品主行
- * 加会员价/阶梯价/满减价/属性值/SKU/关联六族，中途任一族失败会在库里留一个"半成品商品"
- * （前台可见、规格不全）。这格只能钉结构（注解），行为面（回滚）由事务基础设施保证。
- * 阳性对照用同一把尺子量 {@code update()} —— 防"断言本身恒假"。
+ * <p>改前只有 {@code update()} 标注 {@code @Transactional}，{@code create()} 没有 —— 它一次写入商品主表，
+ * 外加会员价、阶梯价、满减价、属性值、SKU、关联关系共六类数据，中途任一类失败会在库里留下
+ * 「半成品商品」（前台可见但规格不全）。本测试只能校验声明结构（注解是否存在），
+ * 实际回滚行为由 Spring 的事务基础设施保证。
+ * 另一条测试用同样的方式检查 {@code update()} 的注解仍在，作为正向对照，防止这里的反射检查本身失效。
  */
 class PmsProductCreateTransactionalTest {
 

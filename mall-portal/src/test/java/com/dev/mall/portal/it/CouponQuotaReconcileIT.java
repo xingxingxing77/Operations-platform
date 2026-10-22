@@ -20,16 +20,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * MO-D104-3c 判据：**券额度补发/回收**（L2 动作 {@code reconcile_coupon_quota}）。
+ * 运维对账动作 {@code reconcile_coupon_quota}（券额度补发/回收）的行为验证。
  *
- * <p>流程件那一行要两句读数：<b>重复调用 0 行</b>、<b>额度守恒</b>。前者是 ③④，后者是 ①②⑤ 里
- * 那对 {@code quota_total_before == quota_total_after}（⛔ 只断 result 一个词不算守恒）。
+ * <p>两条核心性质：<b>重复调用 0 行</b>（幂等），以及<b>额度守恒</b>——每次修复前后
+ * {@code quota_total_before == quota_total_after}。只断言 result 字段一个词不算验证了守恒，
+ * 必须逐值比对修复前后的账面。
  *
- * <p>🔴 复算的真源是 {@code sms_coupon_history} 的行数，⛔ 不是账面的 {@code receive_count} ——
- * 拿账面复算账面会恒等 0，这一格由 ①② 的构造方式承担（故意把两列写成不一致）。
+ * <p>复算的依据是 {@code sms_coupon_history} 的实际行数，而不是账面的 {@code receive_count} 列 ——
+ * 拿账面复算账面会恒等 0，永远测不出偏差。用例故意把账面两列与 history 行数写成不一致来构造偏差。
  *
- * <p>⚠️ 交账口径同 3a/3b：判据走 service 直调 + Testcontainers 真 MySQL（一次性容器，⛔ 不动本机现库），
- * <b>没有 HTTP 档</b> ⇒ 门控与令牌对它是结构级成立（本线 🟡 那一族的第 ⑪ 格）。
+ * <p>测试走 service 直调 + Testcontainers 一次性真 MySQL（不动本机现库），没有经过 HTTP 层，
+ * 因此网关鉴权与内部令牌的拦截不在本类覆盖范围内。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -45,7 +46,7 @@ class CouponQuotaReconcileIT {
 
     private static final long COUPON_ID = 996_001L;
     private static final long HISTORY_BASE = 996_100L;
-    /** 注解里不能拼运行期值（「表达式不允许用作注释值」），与 3b 同法走动态属性 */
+    /** 注解属性里不能拼运行期随机值，因此走 @DynamicPropertySource 动态提供 */
     private static final String TEST_ONLY_JWT_SECRET = "it-d104-3c-" + UUID.randomUUID();
 
     @Autowired
@@ -69,7 +70,7 @@ class CouponQuotaReconcileIT {
         registry.add("spring.rabbitmq.virtual-host", () -> "/");
     }
 
-    /** 造一张券模板：账面两列由入参给（⛔ 让它们「不一致」正是这一族判据的构造方式），history 落 {@code rows} 条。 */
+    /** 造一张券模板：账面两列（count、receive_count）由入参指定（故意允许不一致，用于构造偏差场景），history 插入 {@code rows} 条。 */
     private void seed(Integer count, Integer receive, int rows) {
         clear();
         jdbc.update("INSERT INTO sms_coupon (id, name, count, receive_count, enable_time, publish_count, use_count)"
@@ -87,9 +88,9 @@ class CouponQuotaReconcileIT {
     }
 
     /**
-     * ⚠️ 这里的归一是**必需的**，不是美化：`COALESCE(count,0)` 这类表达式 MySQL 回的是 **Long**，
-     * 直接 `containsEntry("count", 4)` 会比成 `4L != 4` 而假红（本类第一枪就是这一形状，现证见收口注记）。
-     * 两侧都过同一个归一 ⇒ 「账面逐字不动」那两格比的仍是同一把尺。
+     * 这里的数值归一是<b>必需的</b>，不是美化：{@code COALESCE(count,0)} 这类表达式 MySQL 返回的是 Long，
+     * 直接 {@code containsEntry("count", 4)} 会比成 {@code 4L != 4} 而误判失败。
+     * 两侧都过同一个归一，比较「账面是否逐字不动」时用的才是同一把尺。
      */
     private Map<String, Object> book() {
         Map<String, Object> normalized = new java.util.LinkedHashMap<>();

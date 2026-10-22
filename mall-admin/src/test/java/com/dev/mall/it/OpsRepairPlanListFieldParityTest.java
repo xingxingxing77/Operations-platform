@@ -18,42 +18,36 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 
 /**
- * MO-WRAP-R6④②：计划列表的**投影 ↔ 实现字段对齐闸**（无容器，跑在默认门禁 {@code mvn -o test} 里）。
+ * 运营修复计划列表接口的"投影 ↔ 实现"字段对齐测试：校验 {@code OpsRepairPlanController} 列表查询
+ * 取出的列与 API 投影（{@code docs/api/ops-api.yaml} 的 {@code PlanSummary}）声明的字段一一对应。
+ * 不启动容器，直接扫描控制器源码与 YAML。
  *
- * <p>背景（一手读数，2026-10-20）：
- * <ul>
- *   <li>真源表 `ops_repair_plan` **有** {@code created_by VARCHAR(32) NOT NULL DEFAULT 'agent'}
- *       （{@code document/sql/upgrade-ops-tables.sql:120}）；</li>
- *   <li>投影 {@code docs/api/ops-api.yaml} 的 {@code PlanSummary} **声明了** {@code created_by} / {@code created_at}；</li>
- *   <li>但 {@code OpsRepairPlanController} 的列表 SELECT **一枚都没取**（取的是 {@code approved_by} / {@code create_time}）
- *       ⇒ 前端 {@code src/apis/ops.ts:520-524} 只能把发起人念成"后端未回传"。</li>
- * </ul>
+ * <p>背景：数据库表 {@code ops_repair_plan} 有 {@code created_by} 列（见 {@code document/sql/upgrade-ops-tables.sql}），
+ * 投影也声明了 {@code created_by} / {@code created_at}，但列表 SELECT 实际取的是
+ * {@code approved_by} / {@code create_time}，导致前端只能把发起人显示成"后端未回传"。
+ * 为此固定三条规则：投影声明了的字段列表查询必须回传；确实不回传的字段必须登记进 {@code NOT_SHIPPED}
+ * 并写明理由；已实现回传的条目要及时注销，防止白名单变成无人清理的垃圾堆。
  *
- * <p>所以钉三格：<b>投影声明了就得回传</b>、<b>还没回传的必须登记在案</b>、<b>登记过的实现了就得注销</b>。
- * 第三格是自净机制 —— 白名单不许变成垃圾桶（这正是本族缺陷的成因：没有"过期即红"的判据）。
- *
- * <p>🔴 <b>本闸只证"列清单里有这枚"，⛔ 不证"值真回了"</b>：要证后者得起专属容器 + Spring/MockMvc
- * （形制见 {@code OpsApprovalChainIT}，⛔ 共享夹具库跑不动 {@code upgrade-ops-user.sql}）。
- * 这半格的口径如实标在这里，⛔ 拿本闸冒充 live HTTP 读数。
- *
- * <p>变异靶：从列表 SELECT 里删掉 {@code p.created_by} ⇒ 第 1 格恰红。
+ * <p>边界：本测试只证明"列名出现在列表 SELECT 里"，不证明"值真的回了"——后者需要起专属容器走
+ * HTTP（形态见 {@code OpsApprovalChainIT}）。
+ * 断言有效性验证：从列表 SELECT 中删掉 {@code p.created_by}，第一条用例应当恰好失败。
  */
 class OpsRepairPlanListFieldParityTest {
 
-    /** 列表 SELECT 的锚点（⛔ 改成整串 `SELECT` 匹配：本控制器有十来条查询，只有这条带这个 FROM）。 */
+    /** 列表查询的定位锚点：控制器里有多条查询，只有列表这条带这个 FROM 子句，因此用它而不是整段 SELECT 定位。 */
     private static final String LIST_FROM = "FROM ops_repair_plan p";
 
     /**
-     * 投影里声明了、但列表行**故意不回**的字段 ⇒ 键 = 字段名，值 = 为什么可以没有。
+     * 投影声明了、但列表接口有意不回传的字段白名单：键为字段名，值为不回传的理由。
      *
-     * <p>🔴 第 3 格会把"已经回了却还留在这里"的项判红 —— 所以修完必须来这儿注销。
+     * <p>字段一旦真正实现回传，必须同步从这里移除对应条目，否则 notShippedLedgerHasNoStaleEntry 会失败。
      */
     private static final Map<String, String> NOT_SHIPPED = new LinkedHashMap<>();
 
     static {
-        // 表列名就叫 `create_time`（与 ops 全族一致的右上角时间列名，见 upgrade-ops-tables.sql:105），
-        // 投影那枚 `created_at` 是 B-6 那版契约的命名；前端归一层已把 `create_time` 退到 `created_at`
-        // （src/apis/ops.ts:520-524 的 MO-F4n 真机证 + repairs/index.vue:154-157）⇒ 不改真源名、不破坏前端。
+        // 表列真名是 create_time，前端归一层已把它映射成投影名 created_at（见 src/apis/ops.ts 与
+        // repairs/index.vue）；为对齐 API 命名去改表列名会破坏前端，因此不改真源列名，
+        // 把 created_at 登记为有意不回传。
         NOT_SHIPPED.put("created_at", "表列真名是 create_time，前端归一层已映射（MO-F4n 真机证）；⛔ 为对齐契约去改表列名");
     }
 
@@ -98,8 +92,8 @@ class OpsRepairPlanListFieldParityTest {
         int next = src.indexOf("@RequestMapping", head);
         String body = stripLineComments(src.substring(head, next < 0 ? src.length() : next));
 
-        // 🔴 R1（F-02）：详情口必须把「该动作要不要审批」投影给页面 —— 免审批 L1 动作停在 PRECHECKED(2)，
-        //    页面少了这一格就只认 APPROVED(4)，那条 2→5 的免审批边在后台界面永远点不到。
+        // 详情接口必须把"该动作是否需要审批"一并回传给页面：免审批动作会停在 PRECHECKED(2) 状态，
+        // 页面若缺少这个字段就只能识别 APPROVED(4)，免审批的流转在后台界面上将永远无法触发。
         assertThat(body)
                 .as("详情口没回 approval_required ⇒ 前端只能按需审批处理（fail-closed），L1 动作在页面上不可执行")
                 .contains("data.put(\"approval_required\"")
@@ -107,9 +101,9 @@ class OpsRepairPlanListFieldParityTest {
     }
 
     /**
-     * 去掉 `//` 行注释与 `/* … *&#47;` 块注释 —— 🔴 变异实锤：本闸首版直接扫原文，
-     * 把 {@code data.put("approval_required", …)} 注释掉后**仍然全绿**（命中的是注释里的同一串）
-     * ⇒ 判据恒真。注释掉代码必须真的掉出射程。
+     * 去掉源码里的 {@code //} 行注释与块注释后再做匹配。
+     * 直接扫原文时，把 {@code data.put("approval_required", …)} 注释掉后仍会命中注释里的同一串文本，
+     * 断言形同虚设；先剥注释，被注释掉的代码才算真正离开匹配范围。
      */
     private static String stripLineComments(String text) {
         StringBuilder out = new StringBuilder(text.length());
@@ -165,16 +159,15 @@ class OpsRepairPlanListFieldParityTest {
     // 取数
     // ------------------------------------------------------------------
 
-    /** 从控制器源码里把**列表那条** SELECT 的列清单取出来（去掉表别名前缀、去掉 `where` 变量拼接）。 */
+    /** 从控制器源码中提取列表 SELECT 的列清单：展开 Java 字符串拼接，去掉表别名前缀。 */
     private static List<String> listColumns() throws Exception {
         Path root = OpsApiProjectionGenerator.findRoot();
         String src = Files.readString(root.resolve(
                 "mall-admin/src/main/java/com/dev/mall/controller/OpsRepairPlanController.java"),
                 StandardCharsets.UTF_8);
 
-        // 🔴 锚点不能只要 `FROM ops_repair_plan p`：同一条列表接口里**分页 COUNT 那条**也带它，
-        //    而且位置更靠前（首版就是这么抓到 `SELECT COUNT(*)` 的 ⇒ 红得不对）。
-        //    区分靠调用者：列表走 `jdbcQuery(`（要行），count 走 `jdbcScalar(`（要一个数）。
+        // 只靠 FROM 子句定位会先撞上同一接口里位置更靠前的分页 COUNT 查询；
+        // 两者靠 JDBC 调用方式区分：列表取行走 jdbcQuery（返回多行），计数走 jdbcScalar（返回单个数）。
         int from = -1;
         int select = -1;
         int cursor = 0;
@@ -197,7 +190,7 @@ class OpsRepairPlanListFieldParityTest {
                     + "先量清楚新形状）");
         }
         String chunk = src.substring(select, from);
-        // Java 字符串拼接 → 一条平铺的 SQL 片段
+        // 把 Java 字符串拼接展开成一条平铺的 SQL 片段
         String flat = chunk.replace("\"", " ").replace("+", " ").replaceAll("\\s+", " ").trim();
         if (!flat.startsWith("SELECT")) {
             fail("取到的片段不是以 SELECT 开头：" + flat);
@@ -214,7 +207,7 @@ class OpsRepairPlanListFieldParityTest {
         return out;
     }
 
-    /** 该 SELECT 字面量属于哪次 JDBC 调用（往前找最近的一个）。 */
+    /** 判断某个位置之前的 SELECT 字面量属于哪次 JDBC 调用（向前找最近的一个调用名）。 */
     private static String callerBefore(String src, int pos) {
         int best = -1;
         String kind = null;
@@ -228,7 +221,7 @@ class OpsRepairPlanListFieldParityTest {
         return kind;
     }
 
-    /** 投影 `PlanSummary.properties` 的键集合（8 空格缩进那一层）。 */
+    /** 从 ops-api.yaml 中提取 PlanSummary 的属性键集合（按 8 空格缩进层解析）。 */
     private static List<String> planSummaryFields() throws Exception {
         Path root = OpsApiProjectionGenerator.findRoot();
         String yaml = Files.readString(root.resolve("docs/api/ops-api.yaml"), StandardCharsets.UTF_8);

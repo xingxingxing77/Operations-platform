@@ -18,25 +18,19 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * MO-M11 工单 **11-2** 判据（卡 M11「业务 API 补齐」）：退货处理 {@code updateStatus} 的
- * <b>状态门 + 事务 + 幂等</b>。
+ * 退货申请处理 {@code OmsOrderReturnApplyService.updateStatus} 的状态门、事务与幂等保护。
  *
- * <p>改前（判据先行应当红）的实现走 {@code returnApplyMapper.updateByPrimaryKeySelective(returnApply)} ——
- * 🔴 那是「只按 id 的无条件覆盖」：**任何状态**的申请单都能被再次处理（含已确认/已完成/已拒绝），
- * 重复调用还会把 {@code handle_time}/{@code receive_time} 刷新成新时刻 ⇒ 幂等与状态门双缺。
+ * <p>曾经的缺陷实现直接调 {@code returnApplyMapper.updateByPrimaryKeySelective(returnApply)}，
+ * 即只按主键的无条件覆盖：任何状态的申请单都能被再次处理（含已确认/已完成/已拒绝），
+ * 重复调用还会把 {@code handle_time}/{@code receive_time} 刷新成新时刻。本类用真实落库的
+ * 集成用例固化条件更新的行为：更新必须校验来源状态——待处理(0)可确认/完成/拒绝；
+ * 退货中(1)只能完成，因为确认退货之后必须能走到"完成退货"，而这张表的 status 只有 admin 侧能写
+ * （portal 侧只写 refund_* 字段），否则 C 端 {@code updateExpress} 需要的 1 与退款门需要的 2 永远接不上；
+ * 终态（2 已完成、3 已拒绝）与非法状态(5)一律返回 0 行且整行数据不变。
  *
- * <p>①~⑤ = MO-M11 工单 11-2 原五格：① 正向（待处理 status=0 ⇒ 可处理，字段真的落地）；
- * ② 反向（**已处理**（status=1）⇒ 返回 **0 行**且整行逐字节不变）；
- * ③ 幂等（同参数重复调用 ⇒ 第二次 **0 行**、{@code receive_time} 不被刷新）；
- * ④ 非法状态（status=5）⇒ 0 行；
- * ⑤ **正向对照**（另一张 status=0 的单确实能被处理）⇒ 证明「0 行」不是恒真。
- *
- * <p>🔴 变异锚点：把新加的条件更新的 `status = 0` 守卫摘掉 ⇒ ②③ 恰红（证明守卫承重）。
- *
- * <p>🔴 <b>MO-D104-2c 追加三格</b>：11-2 把门写成「三支一律要求来源 status=0」，那只挡住了越权改写，
- * 却把<b>合法链</b>一起挡了 —— 确认退货(0→1) 之后「完成退货」拿 0 行，而这张表的 status 只有这里能写
- * （portal 侧只写 refund_*）⇒ C 端 {@code updateExpress} 要求的 1 与退款门要求的 2 之间永远接不上。
- * ⑥ 钉住这条链能走通；⑦⑧ 钉住「其余状态分支不误处理」（门不许因为补链而放得过宽）。
+ * <p>幂等：同参数重复完成第二次返回 0 行，{@code receive_time} 不被刷新。各反向用例都配了
+ * 可正常处理的正向对照，证明"0 行"不是恒真断言；若把条件更新里的来源状态守卫摘掉，
+ * 反向用例应当失败。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -64,7 +58,7 @@ class OmsReturnApplyGuardIT {
         registry.add("spring.data.redis.port", () -> String.valueOf(AdminItMiddleware.redisPort()));
     }
 
-    /** 造一张指定状态的申请单（本表除 id 外皆可空 ⇒ 造行最省） */
+    /** 造一张指定状态的申请单（该表除 id 外各列均可空，插最小字段即可） */
     private long seed(int status) {
         jdbc.update("INSERT INTO oms_order_return_apply (order_id, company_address_id, return_name,"
                 + " status, create_time) VALUES (?, ?, ?, ?, NOW())", 9_000_001L, 1L, "IT-11-2", status);
@@ -163,7 +157,7 @@ class OmsReturnApplyGuardIT {
         assertThat(row(b).get("handle_man")).isEqualTo("frank");
     }
 
-    // ==== MO-D104-2c：门按目标态分档（合法链走得通 + 其余分支不误处理）====
+    // ==== 门按分支分档：合法链（确认→完成）走得通，其余状态分支不被误处理 ====
 
     @Test
     @DisplayName("D104-2c⑥：真流程链 —— 确认退货(0→1) 之后还能完成退货(1→2)")

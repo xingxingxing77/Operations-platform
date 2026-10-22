@@ -27,23 +27,23 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * MO-D104-7c 支付域事件台账**只读口** {@code GET /internal/ops/trade-events} 的运行时判据。
+ * 交易事件只读查询口 {@code GET /internal/ops/trade-events} 的集成测试。
  *
- * <p>它验的是 7b 那张表「能不能被查到」这一半（细化稿 §4 步骤 2、§5 判据 T5 的后半句）：
- * 诊断线要区分 H1「回调未送达」与 H2「回调到达但被拒」，靠的就是 {@code pay.callback.rejected}
- * 这一行能不能从 HTTP 口读出来 —— 所以本类的承重格是 {@link #t5RejectedCallbackReadsBackThroughThePort()}，
- * ⛔ 不是形状对不对。
+ * <p>验证 ops_trade_event 事件表里的记录能否通过这个 HTTP 口查出来。诊断排障时要区分
+ * 「支付回调未送达」与「回调已到达但被拒」两种情况，靠的就是 {@code pay.callback.rejected}
+ * 这一行能不能读出来 —— 所以核心用例是 {@link #t5RejectedCallbackReadsBackThroughThePort()}，
+ * 重点不在响应格式的形状。
  *
- * <p>🔴 <strong>读法只走这一条 HTTP 口</strong>（细化稿 §2 目标 4 + §7 禁做第三条）：{@code ops_reader}/
- * {@code ops_writer} 对 {@code ops_trade_event} 零授权（7b 的 T6 现证过），本口用的是 portal 自己的
- * 应用账号 ⇒ ⛔ 别把「加一条 GRANT」当成这条口的替代方案。
+ * <p><strong>读取只走这一个 HTTP 口</strong>：数据库账号 {@code ops_reader}/{@code ops_writer}
+ * 对 {@code ops_trade_event} 没有任何授权，本接口用的是 portal 自己的应用账号，
+ * 因此不能用「给运维账号补一条 GRANT」来替代该接口。
  *
- * <p>🔴 <strong>order_id → order_sn 的解析是这条口的牙</strong>：验签失败的通知里 portal 还没查订单
- * （查不到才谈得上「拒」），那一行只有 {@code order_sn}、{@code order_id} 是 NULL。
- * ⇒ 只按 {@code order_id} 过滤 ⇒ H2 那一行永远读不到 ⇒ 「转实」是假的。变异刀 M1 摘的就是这一半。
+ * <p><strong>order_sn → order_id 的解析是本接口的关键</strong>：验签失败的回调通知入库时
+ * portal 还没查到订单（查不到订单才谈得上「拒」），那一行只有 {@code order_sn}、
+ * {@code order_id} 是 NULL。若只按 {@code order_id} 过滤，「回调到达但被拒」的行将永远查不出来。
  *
- * <p>夹具取档照 {@code TradeEventOutboxIT}（M9-fixtures 批改写）：本表<b>已挂进</b>
- * {@link MallMysqlContainer#SCHEMA_SCRIPTS}，共享夹具是唯一灌表来源；三枚 M1 期守卫的枚数口径同批 9→10。
+ * <p>建表脚本挂在 {@link MallMysqlContainer#SCHEMA_SCRIPTS}，与 {@code TradeEventOutboxIT}
+ * 共用同一套夹具，事件表由共享夹具统一创建。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -68,13 +68,13 @@ class TradeEventReadApiIT {
     private static final long PRODUCT_ID = 997_001L;
     private static final long MEMBER_ID = 997_301L;
 
-    /** R1 那一单的号：order_sn 与通知回传的 out_trade_no 必须一致（支付宝回传的就是我们的订单号） */
+    /** 被拒回调用例的订单号：order_sn 与通知回传的 out_trade_no 必须一致（支付宝回传的就是我们的订单号） */
     private static final long ORDER_H2 = 997_101L;
     private static final long SKU_H2 = 997_002L;
-    /** 反证格用的另一单：台账里一行都没有 ⇒ ⛔ 没有阳性对照的「零条」不算读数 */
+    /** 反向对照用的另一单：该单在事件表中没有任何事件，必须读出空数组才能证明非空结果不是接口无条件返回 */
     private static final long ORDER_EMPTY = 997_102L;
     private static final long SKU_EMPTY = 997_003L;
-    /** R3 入账事件 + limit 截断（连写三行不同阶段） */
+    /** 支付成功事件与 limit 截断用例的订单号（limit 用例会为它连续写入三行事件） */
     private static final long ORDER_PAID = 997_103L;
     private static final long SKU_PAID = 997_004L;
 
@@ -139,7 +139,7 @@ class TradeEventReadApiIT {
                 "DELETE FROM ums_member WHERE id = " + MEMBER_ID);
     }
 
-    // ---------------------------------------------------------------- 判据
+    // ---------------------------------------------------------------- 测试用例
 
     @Test
     @DisplayName("R1 H2 转实：真入口发出验签失败的通知 ⇒ 只读口按 orderId 读出那一行（拒因在 payload 里）")
@@ -169,12 +169,12 @@ class TradeEventReadApiIT {
                 .andExpect(jsonPath("$.data[0].order_sn").value(sn(ORDER_H2)))
                 .andExpect(jsonPath("$.data[0].payload.stage").value("sign"))
                 .andExpect(jsonPath("$.data[0].schema_version").value("v1"))
-                // 🔴 portal 的 ObjectMapper 是 Include.NON_NULL（config/JacksonConfig.java:29）⇒ published_at
-                //    恒 NULL 在 JSON 里的表现是**这个键整条消失**（同族先例 MemberPasswordGuardIT:251）。
-                //    这条读数就是决策 D2「第一跳不投 MQ」在出口形状上的证据；relay 落地后它才会出现。
+                // portal 的 ObjectMapper 配置为 NON_NULL（见 JacksonConfig）：字段为 NULL 时 JSON 里整个键消失，
+                //    而不是输出 null。published_at 表示事件投递 MQ 的时间，当前写入侧只落库、由后续 relay 投递，
+                //    所以该字段恒为 NULL，这里断言整个键不存在。
                 .andExpect(jsonPath("$.data[0].published_at").doesNotExist());
 
-        // 阳性对照（同一入口、另一个 orderId）：无事件的单必须读出空数组 ⇒ 上面那条非空不是「什么都返回一堆」
+        // 反向对照（同一入口、另一个 orderId）：无事件的订单必须读出空数组，证明上面的非空结果确实来自查询条件
         mockMvc.perform(get(PATH).header("X-Mall-Internal-Token", TOKEN)
                         .param("orderId", String.valueOf(ORDER_EMPTY)))
                 .andExpect(status().isOk())
@@ -250,14 +250,14 @@ class TradeEventReadApiIT {
                 .andExpect(jsonPath("$.data[0].payload.seq").value(3))
                 .andExpect(jsonPath("$.data[1].payload.seq").value(2));
 
-        // limit 上界（照 T-29/D33 那族入参守卫的口径：越界要报错，不许静默少给）
+        // limit 超出全局入参守卫的上界时必须报错，不允许静默按上界截断
         mockMvc.perform(get(PATH).header("X-Mall-Internal-Token", TOKEN)
                         .param("orderId", String.valueOf(ORDER_PAID)).param("limit", "500"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(404));
     }
 
-    // ---------------------------------------------------------------- 工装
+    // ---------------------------------------------------------------- 夹具与辅助方法
 
     private static Map<String, String> rejectedParams(String outTradeNo) {
         Map<String, String> tampered = new HashMap<>();

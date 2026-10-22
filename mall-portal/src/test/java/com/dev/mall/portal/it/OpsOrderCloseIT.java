@@ -25,15 +25,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * MO-M12a（G-1）：已支付订单**收口写口**的运行时判据（`POST /internal/ops/orders/close`）。
+ * 运营侧关闭已支付订单接口 {@code POST /internal/ops/orders/close} 的集成测试。
  *
- * <p>五发（细化稿 §5）：成功腿 / 幂等腿 / 并发态腿 / 目标态越界腿 / 鉴权腿；
- * 其中成功腿同时是**零耦合腿** —— 库存锁、券、积分三处逐值不变（证明"只收口"不是口号）。
+ * <p>覆盖五种情形：成功关闭（订单状态 1→4）；重复关闭时幂等跳过（IDEMPOTENT_SKIP 且零写入）；
+ * 库内状态与请求携带的预期状态不一致时返回 409 CONCURRENT_STATE_CHANGE（并发冲突保护，零写入）；
+ * 目标状态越界时返回 409 PRECONDITION_FAILED（已完成订单不允许再关）；缺少内部令牌时返回 401。
+ * 成功用例同时验证「只改订单状态」：库存锁、实库存、券的领取流水三处逐值不变。
  *
- * <p>🔴 变异锚点（批级刀）：摘 DAO 的 `AND status = #{expectStatus}` ⇒ 并发态腿恰红；
- * 摘 Service 的「已是 4 ⇒ IDEMPOTENT_SKIP」分支 ⇒ 幂等腿恰红。
+ * <p>断言有效性约束：去掉 DAO 更新条件里的 {@code AND status = #{expectStatus}}，并发冲突用例必须失败；
+ * 去掉 Service 里「已是已关闭状态则返回 IDEMPOTENT_SKIP」的分支，幂等用例必须失败。
  *
- * <p>夹具号段 996_9xx（与 `OpsPayQueryIT` 同段，`@BeforeEach`/`@AfterEach` 双侧删净）。
+ * <p>夹具使用 996_9xx 号段的 id（与 {@code OpsPayQueryIT} 同段），方法前后各清理一次。
  */
 @Tag("integration")
 @ActiveProfiles("it")

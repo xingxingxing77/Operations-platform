@@ -29,16 +29,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 
 /**
- * 批76 · A6.1 下游：`ums_risk_event` **读口**的真表真 HTTP 读数（FA4「SQL 拒绝态 / 审计留痕」两面板的输入）。
+ * 风险事件表 {@code ums_risk_event} 读接口的真表、真 HTTP 验证（AI 查询拒绝态 / 秒杀审计留痕两块后台面板的数据源）。
  *
- * <p>🔴 为什么非要有这一类：{@code RiskEventDao.selectList} 是**手写 SQL**，而 mall-admin **没开**
- * {@code map-underscore-to-camel-case} —— 少写一个别名，MyBatis 只会把那个属性**静默映射成 null**，
- * 门禁一条都不会红（批76a 的 `PmsCommentAiListDao` 就是为同一条教训立的 IT）。所以这里量的是
- * 「手写 SQL ↔ `RiskEvent` 结果类」这两件事的真行为。
+ * <p>为什么要专门立一个集成测试：{@code RiskEventDao.selectList} 是手写 SQL，而 mall-admin 没开
+ * {@code map-underscore-to-camel-case} —— 手写 SQL 里少写一个列别名，MyBatis 只会把对应属性
+ * 静默映射成 null，编译期与普通单测都发现不了。这里逐列验证"手写 SQL 的列 → {@code RiskEvent} 结果类属性"
+ * 这条映射的真实行为。
  *
- * <p>本类刻意 import {@link AdminItAuthSeam}：读口落在**后台登录态**下（{@code /risk/**}），
- * 这与写口（`/internal/**`，只要内部凭据）是**两条不同的鉴权面** —— 后者由 {@code AiQueryGateAuditIT} 证。
- * 🔴 这也是一个刻意的契约：内部凭据**进不了浏览器产物**，所以给运营看的页只能走登录态。
+ * <p>本类引入 {@link AdminItAuthSeam}：读接口挂在后台登录态下（{@code /risk/**}），
+ * 与写接口（{@code /internal/**}，只认内部令牌）是两条不同的鉴权面，后者由 {@code AiQueryGateAuditIT} 覆盖。
+ * 这是一条刻意的设计约束：内部令牌不能出现在浏览器产物里，所以给运营人员看的页面只能走登录态。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -54,7 +54,7 @@ class RiskEventReadIT {
 
     private static final String TEST_ONLY_JWT_SECRET = "it-b76r-" + UUID.randomUUID();
     private static final String INTERNAL_TOKEN = "it-b76-risk-read-placeholder-not-a-secret";
-    /** 997_4xx 段：本仓 IT 保留段的下一段（997_3xx 归评价 AI 那条）。 */
+    /** 997_4xx 号段：IT 夹具保留号段中的一段（997_3xx 归评价 AI 的用例）。 */
     private static final long PRODUCT_ID = 997_401L;
 
     @Autowired
@@ -77,7 +77,7 @@ class RiskEventReadIT {
     @BeforeEach
     void fixture() throws SQLException {
         clean();
-        // 两条 AI 查询拒绝（「SQL 拒绝态」面板的数据源）+ 一条秒杀风控（「审计留痕」面板的）
+        // 两条 AI 查询拒绝事件（"SQL 拒绝态"面板的数据）+ 一条秒杀风控事件（"审计留痕"面板的数据）
         insert("ai_text2sql", 3, "block", "{\"gate\": 3, \"view\": \"v_ai_product_overview\", \"reason\": \"limit 超上界\"}");
         insert("ai_text2sql", 4, "block", "{\"gate\": 4, \"view\": \"v_ai_product_overview\", \"reason\": \"命中黑名单\"}");
         insert("seckill", 2, "block", "{\"rule\": \"MEMBER_DISABLED\", \"productId\": 997401}");
@@ -94,11 +94,11 @@ class RiskEventReadIT {
         JsonNode ai = list("ai_text2sql", 1, 10);
         assertThat(ai.path("total").asInt()).isEqualTo(2);
         JsonNode first = ai.path("list").get(0);
-        // 🔴 逐列非空/等值 —— 这一条就是「别名写全了」的证据；少任何一个，对应项会静默变 null。
+        // 逐列断言非空/等值：列别名写全了才可能全过；少任何一个，对应属性会静默变成 null。
         assertThat(first.path("eventType").asText()).isEqualTo("ai_text2sql");
         assertThat(first.path("source").asText()).isEqualTo("mall-ai");
         assertThat(first.path("action").asText()).isEqualTo("block");
-        assertThat(first.path("riskLevel").asInt()).isEqualTo(4);          // 第二行（id 大 ⇒ 排在前）
+        assertThat(first.path("riskLevel").asInt()).isEqualTo(4);          // 插入的第二条数据（id 更大，按 id 倒序排在最前）
         assertThat(first.path("productId").asLong()).isEqualTo(PRODUCT_ID);
         assertThat(first.path("id").asLong()).isGreaterThan(0);
         assertThat(first.path("handled").asInt()).isZero();
@@ -138,7 +138,7 @@ class RiskEventReadIT {
         assertThat(list(null, null, 1, 10).path("total").asInt()).as("不传 = 不限").isEqualTo(3);
         assertThat(list(null, 0, 1, 10).path("total").asInt()).as("未处理").isEqualTo(2);
         assertThat(list(null, 1, 1, 10).path("total").asInt()).as("已处理").isEqualTo(1);
-        // 两个筛选是 **AND**（同时给 eventType 与 handled）
+        // 两个筛选条件是 AND 关系（同时给 eventType 与 handled）
         assertThat(list("ai_text2sql", 0, 1, 10).path("total").asInt()).isEqualTo(2);
         assertThat(list("seckill", 0, 1, 10).path("total").asInt()).as("那条已被置成已处理").isZero();
     }
@@ -149,14 +149,14 @@ class RiskEventReadIT {
         // 正面：/risk/event/list 在后台登录态下 200（登录态由 AdminItAuthSeam 提供）
         assertThat(mockMvc.perform(get("/risk/event/list")).andReturn().getResponse().getStatus()).isEqualTo(200);
 
-        // 反面①：同样的后缀换 /internal 前缀、**不带内部凭据** ⇒ 真 401
-        //   （🔴 这是「内部凭据进不了浏览器产物」那条契约的可执行形式：浏览器永远过不了这一跳）
+        // 反面一：同样的路径换成 /internal 前缀、不带内部令牌 ⇒ 401
+        //   （"内部令牌进不了浏览器产物"这条契约的可执行形式：浏览器永远过不了这一跳）
         MvcResult noToken = mockMvc.perform(get("/internal/risk/event/list")).andReturn();
         assertThat(noToken.getResponse().getStatus())
                 .as("⚠️ 是 401 不是 404 —— /internal/** 由内部凭据拦截器守着，请求到不了路由")
                 .isEqualTo(401);
 
-        // 反面②：带上内部凭据 ⇒ 才轮到路由说话，而这条路由不存在 ⇒ 404（证明读口**没有**内部前缀版本）
+        // 反面二：带上内部令牌才轮到路由匹配，而这条路由不存在 ⇒ 404（证明读接口没有 /internal 前缀的版本）
         MvcResult withToken = mockMvc.perform(get("/internal/risk/event/list")
                 .header("X-Mall-Internal-Token", INTERNAL_TOKEN)).andReturn();
         assertThat(withToken.getResponse().getStatus()).as("读口不该有 /internal 版本").isEqualTo(404);

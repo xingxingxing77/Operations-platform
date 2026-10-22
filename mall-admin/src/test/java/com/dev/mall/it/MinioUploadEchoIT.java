@@ -35,23 +35,23 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * M-REG 网外④ 的 MinIO 半边：把 09-23 批8 那三条「上传 → 回显 URL → 取回对象」的黑盒 curl 读数搬进 JVM。
+ * MinIO 上传链路的集成测试：把「上传 → 回显 URL → 取回对象」三步从手工 curl 验证搬进 JVM。
  *
  * <p>钉的缺陷形状是<b>回显串的 host</b>：{@code MinioController.java:95} 用
  * {@code ENDPOINT + "/" + BUCKET_NAME + "/" + objectName} 拼出给前端的 {@code data.url}，
- * 而 {@code minio.endpoint} 在 {@code application.yml:72} 写的是 {@code http://localhost:9000}
- * ⇒ 换任何非本机入口部署，上传成功但图打不开。所以这里<b>刻意把 endpoint 指到容器随机映射出来的地址</b>
+ * 而 {@code minio.endpoint} 在 {@code application.yml:72} 写的是 {@code http://localhost:9000}，
+ * 换任何非本机入口部署就会上传成功但图打不开。所以这里<b>刻意把 endpoint 指到容器随机映射出来的地址</b>
  * （端口必然不是 9000），断两件事：① 回显 host 跟着配置走；② 那个地址真能取回逐字节相同的对象。
  *
- * <p>🔴 断言的生死做过变异证明：把 {@code :95} 换成硬编码 {@code http://localhost:9000/...} 后本类第一条必须红
- * （读数在 09-23 批9 日志）。反证类判据不配对照就等于没测（docs/testing.md）。
+ * <p>断言的有效性验证过：把 {@code MinioController} 的拼接处换成硬编码 {@code http://localhost:9000/...} 后，
+ * 本类第一条用例必须失败——否则说明断言恒真，测不到目标缺陷。
  *
- * <p>上下文口径同 {@code mall-portal} 的 {@code PortalHttpChainIT}：profile 用 {@code it} 绕开
+ * <p>上下文配置同 {@code mall-portal} 的 {@code PortalHttpChainIT}：profile 用 {@code it} 绕开
  * {@code application-dev.yml:12} 那条<b>没有 optional: 前缀</b>的 {@code spring.config.import: nacos:}；
- * {@code sa-token.jwt-secret-key} 与 {@code mall.internal.token} 都刻意无默认值（fail-loud，D38/D41）⇒ 给临时占位串，
- * 不落任何像凭据的字面量进仓库。🔴 批28（T-13 代码面）起 admin 有了登录拦截器：本类靠 {@code AdminItAuthSeam}
- * （类级 {@code @Import}）给每个请求补一个真会话 ⇒ 这条上传判据在<b>已登录态</b>下打，业务语义与改前匿名打的一致。
- * 鉴权本身的判据在 {@code AdminAuthGuardIT}，别混进来。
+ * {@code sa-token.jwt-secret-key} 与 {@code mall.internal.token} 都刻意无默认值（fail-loud），测试只给临时占位串，
+ * 不把任何像凭据的字面量写进仓库。admin 侧有登录拦截器：本类靠 {@code AdminItAuthSeam}
+ * （类级 {@code @Import}）给每个请求补一个真会话，上传用例在<b>已登录态</b>下执行，业务语义与匿名调用一致。
+ * 鉴权本身的验证在 {@code AdminAuthGuardIT}，不要混进本类。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -63,7 +63,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "minio.bucketName=" + MinioUploadEchoIT.BUCKET,
 })
 @AutoConfigureMockMvc
-@Import(AdminItAuthSeam.class) // 批28 登录 seam：本类请求默认带已登录 token（业务判据不受鉴权改动影响）
+@Import(AdminItAuthSeam.class) // 登录 seam：本类请求默认带已登录 token（业务断言不受鉴权拦截影响）
 class MinioUploadEchoIT {
 
     /** 桶名也刻意不沿用仓库默认 {@code mall}：回显 URL 的路径段必须跟着 {@code minio.bucketName} 走 */
@@ -90,7 +90,7 @@ class MinioUploadEchoIT {
         registry.add("spring.data.redis.host", AdminItMiddleware::redisHost);
         registry.add("spring.data.redis.port", () -> String.valueOf(AdminItMiddleware.redisPort()));
         registry.add("SA_TOKEN_JWT_SECRET", () -> TEST_ONLY_JWT_SECRET);
-        // 🔴 这一条就是判据的支点：仓库配置写死 localhost:9000，这里换成容器映射地址，回显必须跟着变
+        // 这一条是整组断言的支点：仓库配置写死 localhost:9000，这里换成容器映射地址，回显必须跟着变
         registry.add("minio.endpoint", AdminItMiddleware::minioEndpoint);
     }
 
@@ -104,7 +104,7 @@ class MinioUploadEchoIT {
         String body = mockMvc.perform(multipart("/minio/upload")
                         .file(new MockMultipartFile("file", "b9-probe.png", "text/plain", PROBE_PNG)))
                 .andExpect(status().isOk())
-                // 本仓失败体形状：HTTP 200 也会带着 code:500/404，所以必须同时读 body 的 code
+                // 该服务的失败体形状：HTTP 200 也会带着 code:500/404，所以必须同时读 body 的 code
                 .andExpect(jsonPath("$.code").value(200))
                 .andReturn().getResponse().getContentAsString();
 
@@ -115,7 +115,7 @@ class MinioUploadEchoIT {
         assertThat(URI.create(url).getPort())
                 .as("回显串里不该出现仓库默认的 9000")
                 .isEqualTo(endpoint.getPort());
-        // 名字由服务端重写、扩展名按魔数判（批0/批8 的黑盒读数形状）
+        // 对象名由服务端重写、扩展名按文件头魔数判定（与早期黑盒验证得到的形状一致）
         String objectKey = url.substring((configured + "/" + BUCKET + "/").length());
         Matcher m = OBJECT_KEY.matcher(objectKey);
         assertThat(m.matches()).as("对象名形状 yyyyMMdd/32位hex.扩展名，实测 " + objectKey).isTrue();
@@ -131,7 +131,7 @@ class MinioUploadEchoIT {
                 HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(20)).GET().build(),
                 HttpResponse.BodyHandlers.ofByteArray());
 
-        // 匿名可读 = 首次上传时那段桶策略真被应用了；这条同时是上一条判据的阳性对照
+        // 匿名可读 = 首次上传时那段桶策略真被应用了；这条同时是上一条用例的正向对照
         // （链路坏 / 桶没建起来 / host 不对，它一定取不到 200）
         assertThat(fetched.statusCode()).as("回显 URL 匿名可读：" + url).isEqualTo(200);
         assertThat(MediaType.parseMediaType(fetched.headers().firstValue("Content-Type").orElse(""))
@@ -150,8 +150,8 @@ class MinioUploadEchoIT {
 
     @Test
     void uploadAlsoStoresThumbnailVariantAtCcKey() throws Exception {
-        // 缩略图变体 (a)（2026-10-02 批108）：后台上传口与会员口同口径 —— 上传时另存 `!cc_350x449.<ext>`。
-        // 用**真图**（可解码）：伪图那条走 best-effort 不产出变体，测不到这条。
+        // 缩略图变体：后台上传口与会员上传口行为一致——上传时另存 `!cc_350x449.<ext>`。
+        // 用真图（可解码）：伪图走 best-effort 不产出变体，测不到这条。
         byte[] src = realPng(700, 900);
         String body = mockMvc.perform(multipart("/minio/upload")
                         .file(new MockMultipartFile("file", "big.png", MediaType.IMAGE_PNG_VALUE, src)))

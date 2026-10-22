@@ -17,11 +17,12 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * MO-D104-{@code WO-4}：{@code /ops/**} 信封 code → 真 HTTP 状态码的映射判据（无容器、无 Spring 上下文）。
+ * {@code /ops/**} 响应体信封里的 code → 真实 HTTP 状态码的映射测试（不启动容器、不建 Spring 上下文）。
  *
- * <p>五格：① 4xx/5xx code ⇒ 同值状态；② {@code /internal/**} 不动（服务间契约保持信封）；③ code=202 ⇒
- * HTTP 202（受理）；④ code=200 不动；⑤ 非 {@code CommonResult} body 不碰。
- * 端点级读数在既有 IT（404/409/400/503 与 202+Location）里。
+ * <p>覆盖五种情况：① 4xx/5xx 的 code ⇒ 转成同值的 HTTP 状态码；② {@code /internal/**} 不改状态码
+ * （服务间调用方只读响应体里的 code，契约保持原样）；③ code=202 ⇒ HTTP 202（已受理）；
+ * ④ code=200 不动；⑤ 响应体不是 {@code CommonResult} 时不碰。
+ * 各端点实际返回的状态码（404/409/400/503 与 202+Location）由已有的集成测试覆盖。
  */
 class OpsHttpStatusAdviceTest {
 

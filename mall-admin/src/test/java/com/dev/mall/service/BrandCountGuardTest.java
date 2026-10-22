@@ -21,11 +21,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批172 · 品牌计数口的**入参守卫**（零容器：DAO 是 mock）。
+ * 品牌计数接口（按品牌 id 批量统计商品数与评论数）的入参守卫测试。无容器：DAO 用 mock。
  *
- * <p>钉的是三件事：① 空集合与全 null 的 ids 不许打到库上（{@code IN ()} 是语法错，
- * 而运营点了个没选中的行就报 500 是最难看的失败）；② 上限挡住（一次 2 万个 id 的 {@code IN} 列表
- * 能把这条 SQL 变成一条慢查询）；③ 去重与顺序稳定（前端按 brandId 回填，重复 id 会算两遍）。
+ * <p>验证三件事：
+ * ① id 集合为空或全为 null 时不许查询数据库 —— {@code IN ()} 是 SQL 语法错误，
+ * 运营没勾选任何行就收到 500 是最难看的失败方式；
+ * ② id 数量超过上限（200）时明确拒绝，而不是静默截断 —— 超大的 {@code IN} 列表会把这条本来很轻的
+ * 查询拖成慢查询，而截断会让运营误以为"看到的就是全部"；
+ * ③ 去重并保持顺序稳定后再发起一次批量查询 —— 前端按 brandId 回填结果，重复 id 会被算两遍。
  */
 class BrandCountGuardTest {
 

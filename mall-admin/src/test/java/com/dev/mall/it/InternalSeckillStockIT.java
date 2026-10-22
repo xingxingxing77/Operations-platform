@@ -28,18 +28,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 
 /**
- * MO-M2d（08 C-2 检测面）：`GET /internal/seckill/stock/mismatches` 的**真表真 Redis**读数。
+ * 秒杀库存对账接口 {@code GET /internal/seckill/stock/mismatches} 的集成测试（真实 MySQL 表 + 真实 Redis）。
  *
- * <p>钉三发：
+ * <p>覆盖三种情形：
  * <ol>
- *   <li><b>漂移</b>：活动场次 + Redis 余量 ≠ DB 目标余量 ⇒ 该关联在结果里、reason=REDIS_DRIFT；</li>
- *   <li><b>阳性对照（零漂移）</b>：余量对齐 ⇒ 不出现（否则上一条可以是"把所有行都吐出来"的恒真）；</li>
- *   <li><b>缺键</b>：键被删（未预热/过期）⇒ reason=KEY_MISSING（活动窗内缺键 = 抢购 CAS 会失败）。</li>
+ *   <li><b>漂移</b>：Redis 余量与数据库目标余量不一致 ⇒ 该关联出现在结果里，reason=REDIS_DRIFT；</li>
+ *   <li><b>零漂移</b>：余量对齐 ⇒ 不出现在结果里（反向对照；否则上一条用例对
+ *       「把所有行都吐出来」的错误实现也会通过）；</li>
+ *   <li><b>缺键</b>：Redis 键不存在（未预热或已过期）⇒ reason=KEY_MISSING
+ *       （活动窗口内缺键意味着抢购时的 Redis CAS 扣减会失败）。</li>
  * </ol>
- * 对账口**只读**：本 IT 前后各数一次业务指纹，证明端点没有顺手重推（重推归 reconcile）。
+ * 对账接口必须只读：测试前后各取一次业务指纹，证明端点没有顺手重推库存（重推是 reconcile 定时任务的事）。
  *
- * <p>夹具号段 997_6xx（本仓 IT 保留段）。Redis 键走 {@code SeckillKeyUtil} 的 "0" 命名空间
- * （与应用 {@code redis.database: 0} 同值 = 同一批键）。
+ * <p>夹具使用 997_6xx 号段的 id。Redis 键经 {@code SeckillKeyUtil} 以 "0" 命名空间构造，
+ * 与应用配置 {@code redis.database: 0} 同值，测试操作的键与应用是同一批。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -85,7 +87,7 @@ class InternalSeckillStockIT {
         registry.add("SA_TOKEN_JWT_SECRET", () -> TEST_ONLY_JWT_SECRET);
     }
 
-    /** 与服务同源的名字空间（${redis.database}）—— 两边必须同值 = 同一批键。 */
+    /** 测试侧的 Redis 命名空间，取自配置 ${redis.database}；必须与服务同值才能命中同一批键。 */
     @org.springframework.beans.factory.annotation.Value("${redis.database}")
     private String seckillNamespace;
 
@@ -171,8 +173,8 @@ class InternalSeckillStockIT {
         return null;
     }
 
-    /** 业务表指纹（重推必然推动其中之一）：关联行 + 审计行 + Redis 余量。 */
-    /** root 连接（mall_it 应用账号对该表无 SELECT ⇒ 指纹走 root；候选口令照 OpsAccountGuardIT.root()）。 */
+    /** 业务指纹：秒杀关联行数 + 库存审计行数 + Redis 余量。端点若重推库存，其中至少一项会变化。 */
+    /** 用 root 建立连接：mall_it 应用账号对指纹涉及的表没有 SELECT 权限；候选口令与 OpsAccountGuardIT.root() 相同。 */
     private Connection root() throws SQLException {
         SQLException last = null;
         for (String pw : java.util.List.of("test", "mall_it")) {

@@ -13,11 +13,13 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 批326 · RL3 第二层「乙」判据（全离线，`StringRedisTemplate` 替身，⛔ 不发网络）。
+ * {@link AdminLoginRateLimiter}（后台登录接口的第二层限流）的单元测试。
  *
- * <p>钉的四件：① 三维上限的**边界**（== cap 放行、cap+1 挡）与维度归因；② **fail-open**
- * （Redis 抛 / 返回形状不对 ⇒ 放行，登录口不许被缓存面拖死，D101 声明）；③ 键形（前缀 + 账号归一 +
- * 三个维度拼法）；④ cap≤0 = 关该维（只停判定）。
+ * <p>全离线：用 Mockito 替身 {@link StringRedisTemplate}，不建立真实 Redis 连接。
+ * 覆盖四件事：一是三个维度（账号 / IP / IP+账号）上限的边界——计数等于上限时放行、超过上限才拦截，
+ * 以及拦截原因归属到哪个维度；二是 Redis 不可达或脚本返回形状不对时必须放行（fail-open），
+ * 登录入口不能被限流组件自身的故障拖死；三是 Redis 计数键的形状（前缀 + 账号归一 + 三个维度的拼法）；
+ * 四是某维上限非正时只关闭该维的判定，其余维度照常生效。
  */
 class AdminLoginRateLimiterTest {
 
@@ -39,7 +41,7 @@ class AdminLoginRateLimiterTest {
 
     @Test
     void boundary_isStrictlyGreaterThanCap() {
-        // == cap 放行（第 cap 发仍允许）、cap+1 挡 —— 上下各一发，off-by-one 变异起不了身
+        // 计数 == cap 时放行（第 cap 次仍允许）、cap+1 才挡 —— 边界上下各测一次，off-by-one 的错误藏不住
         assertNull(limiter(redisReturning(10L, 1L, 1L)).blockedReason("admin", "127.0.0.2"));
         assertEquals("acct", limiter(redisReturning(11L, 1L, 1L)).blockedReason("admin", "127.0.0.2"));
         assertNull(limiter(redisReturning(1L, 40L, 1L)).blockedReason("admin", "127.0.0.2"));

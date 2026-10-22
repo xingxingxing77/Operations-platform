@@ -6,9 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
- * 上传入参消毒单测（不碰 MinIO 服务，随 mvn test 默认可跑）。
- * 这两条判据针对的是改前的两个真实缺陷：对象名直接取 `file.getOriginalFilename()`（可目录回溯、可同名覆盖），
- * 以及 contentType/后缀由客户端说了算（可把 html 存进公开只读桶）。
+ * 上传入参消毒单测：不依赖 MinIO 服务，随默认 {@code mvn test} 就能跑。
+ *
+ * <p>两个用例各对应修复前的一个真实缺陷：对象名直接取 {@code file.getOriginalFilename()}
+ * （可被目录回溯、可用同名覆盖已有对象），以及 contentType/后缀完全由客户端决定
+ * （可把 html 存进公开只读桶）。
  */
 class MinioUploadPolicyTest {
 

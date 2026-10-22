@@ -9,11 +9,13 @@ import org.mockito.Mockito;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 重分析口（{@code POST /internal/comment/{id}/reanalyze}）服务侧的两条口径。
+ * 重分析接口（{@code POST /internal/comment/{id}/reanalyze}）服务层行为的测试。
  *
- * <p>它复用提交触发的同一条链（取数 → 调分析口 → 回写六列 → 重算聚合），所以这里断的就是 A5 判据③ 在
- * **同步入口**上的那一半：**没分析成 / 连不上 ⇒ 一行都不写**，"六列是 NULL"和"分析结果是中性"必须能分开。
- * ⛔ 不引网络：base-url 指一个必然连不上的环回端口，只借"连接被拒"这一路。
+ * <p>它复用与提交评论时相同的分析链：取评论 → 调模型分析 → 回写分析列 → 重算聚合。
+ * 这里验证的核心约束是：分析失败或连不上模型时一行都不写库，
+ * 由此能区分"还没分析过（分析列为 NULL）"和"分析完成但结果是中性"。
+ *
+ * <p>测试不发真实网络请求：base-url 指向必然连不上的环回端口，只走"连接被拒"这一条失败路径。
  */
 class CommentAiServiceReanalyzeTest {
 
@@ -52,7 +54,7 @@ class CommentAiServiceReanalyzeTest {
 
         assertThat(outcome.analyzed()).isFalse();
         assertThat(outcome.reason()).isNotBlank();
-        Mockito.verify(dao).selectForAnalysis(7001L);                       // 阳性对照：真的走到了取数这一步
+        Mockito.verify(dao).selectForAnalysis(7001L);                       // 先确认取数这步真的执行了，否则后面的"没写库"可能是空跑
         Mockito.verify(dao, Mockito.never()).updateCommentAi(Mockito.any(), Mockito.any(), Mockito.any(),
                 Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
         Mockito.verify(dao, Mockito.never()).upsertAspectCount(Mockito.any(), Mockito.any(),

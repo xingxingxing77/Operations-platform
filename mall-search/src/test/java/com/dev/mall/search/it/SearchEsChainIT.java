@@ -22,15 +22,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * M-REG 网外④的 ES 半边：把统一步验 B5 只有 curl 读数的两条判据固化进 JVM。
+ * ES 链路集成测试：把商品全量导入与检索高亮的行为固化成自动化用例（此前只能靠手工 curl 验证）。
  *
- * <p>对着的是 Testcontainers 自起的独立 MySQL + 独立 ES（{@link SearchItMiddleware}），
- * 与共享的 mall-mysql / mall-es 无关，也不打任何 SQL 到共享库。
+ * <p>依赖由 Testcontainers 拉起的独立 MySQL 与独立 ES（{@link SearchItMiddleware}），
+ * 与共享的 mall-mysql / mall-es 完全隔离，不会向共享库写任何数据。
  *
- * <p>🔴 本类只固化既有行为，**不引入 ES/DB 同步**（「写成功后单条重建」是已移交用户的口径）。
+ * <p>本类只固化既有导入与检索行为，不覆盖商品写库后的 ES/DB 实时同步（那是独立的链路，不在这里验证）。
  */
 @Tag("integration")
-@ActiveProfiles("it") // application.yml 的 active=dev 会去吃 application-dev.yml 里那条无 optional: 前缀的 nacos 配置导入
+@ActiveProfiles("it") // 若用 dev profile，application-dev.yml 里没有 optional: 前缀的 nacos 配置导入会在本机无 nacos 时直接失败
 @SpringBootTest(properties = {
         "spring.cloud.nacos.config.enabled=false",
         "spring.cloud.nacos.discovery.enabled=false",
@@ -47,9 +47,9 @@ class SearchEsChainIT {
         registry.add("spring.datasource.username", SearchItMiddleware::username);
         registry.add("spring.datasource.password", SearchItMiddleware::password);
         registry.add("spring.elasticsearch.uris", SearchItMiddleware::esUri);
-        // application.yml 里是 ${MALL_INTERNAL_TOKEN} 且刻意无默认值（D41 fail-loud）⇒ 测试自己给一枚
+        // 该配置在 application.yml 里引用 ${MALL_INTERNAL_TOKEN} 且无默认值（缺失即启动失败），测试自备一枚占位值
         registry.add("mall.internal.token", () -> "it-only-internal-token");
-        // B5 的读数口径：默认 200 条一批下「日志出现多条批次行」根本不可能，必须压到 5 才走得出多批
+        // 默认一批 200 条时全量导入只会产生一批，压到 5 才能真实走到多批分批的路径
         registry.add("search.import.batch-size", () -> "5");
     }
 
@@ -118,12 +118,12 @@ class SearchEsChainIT {
     }
 
     /**
-     * 批72-补：`/aiSearch` 那条路展开商品走的就是 {@link EsProductService#highlightByIds}。
-     * 它以前用裸 `findAllById` ⇒ 同一个搜索页，匿名走 BM25 有高亮、登录带票走 AI 路径没高亮。
+     * AI 检索路径（/aiSearch）展开商品时调用 {@link EsProductService#highlightByIds}。
+     * 它此前用裸 {@code findAllById}，导致同一个搜索页匿名检索有高亮、走 AI 路径时没有高亮。
      *
-     * <p>只能对真 ES 测：高亮是**分析器**产物，Java 侧拼不出来。所以这里同时钉
-     * ① 给到的 id 真取回、② 关键词在文档里就有 `<em>`、③ **换一个查不到的词就没有高亮**
-     * —— 第 ③ 条是前两条的阳性对照，否则「高亮非空」可能恒真。
+     * <p>高亮是 ES 分析器的产物，Java 侧拼不出来，只能对真实 ES 验证。因此这里同时固定三点：
+     * 给定的 id 确实取回文档；关键词命中时高亮带 {@code <em>} 标记；换一个文档里不存在的词则没有高亮。
+     * 最后一点是前两点的反向对照，排除"高亮非空"这类恒真断言。
      */
     @Test
     @DisplayName("批72-补：highlightByIds 对给定 id 真回高亮，且词不在文档里时不回（AI 检索展开商品走它）")
@@ -149,12 +149,12 @@ class SearchEsChainIT {
     }
 
     /**
-     * 批30 N-11（ES 半边）。这条只能对着真 ES 测：
-     * 区间子句写错形态（字段没映射成数值、range 落在 filter 外、term 与 range 各写一次 withFilter 互相覆盖）
-     * 在单测里全都看不出来，读数只会是「0 命中」。
+     * 价格区间过滤的行为测试。只能在真实 ES 上验证：区间子句写错形态（字段未映射成数值、
+     * range 没放进 filter 子句、term 与 range 各调一次 withFilter 导致后者覆盖前者）
+     * 在单测里全都看不出来，表现只会是 0 命中。
      *
-     * <p>口径：预期值一律从<b>同一台容器库</b>现算，不写死价格；
-     * 🔴 每条区间断言都配一条「不带区间」的阳性对照，否则「命中数相等」可能是两边都为零。
+     * <p>预期值一律从同一台容器的 MySQL 现算，不写死价格；
+     * 每条区间断言都配一条不带区间的对照断言，否则"命中数相等"可能只是两边都为零。
      */
     @Test
     @DisplayName("批30 N-11：闭区间/半开区间/全区间与 DB 口径逐条相等，且与品牌 term 挂在同一个 bool 里同时生效")
@@ -187,11 +187,11 @@ class SearchEsChainIT {
         fromHi.getContent().forEach(p ->
                 assertThat(p.getPrice()).as("命中价不得低于下界").isGreaterThanOrEqualTo(hi));
 
-        // ③ 全区间不丢条（阳性对照：区间放到最大应当等于不带区间）
+        // ③ 全区间不丢条（对照：区间放到最大应当等于不带区间的总数）
         assertThat(esProductService.search(null, null, null, 0, 100, 0, lo, hi).getTotalElements())
                 .as("最宽区间不筛掉任何东西").isEqualTo(published);
 
-        // ④ 🔴 与品牌 term 的合并：改前各写一次 withFilter 的话，后一次会把前一次整条覆盖掉
+        // ④ 与品牌 term 的合并：若 term 与 range 各调一次 withFilter，后一次会把前一次整条覆盖掉
         // 挑一个「同品牌下有多种价」的品牌，这样「加了区间必然变少」是构造出来的，不靠运气
         Long multiPriceBrand = Long.valueOf(SearchItMiddleware.scalarString(
                 "SELECT brand_id FROM pms_product WHERE " + PUBLISHED_WHERE + " AND brand_id IS NOT NULL"

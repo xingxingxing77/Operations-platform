@@ -23,18 +23,19 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * 批125 · `docs/testing.md` §6 末最后一条挂账：`cancelOrder` 的**第二层（memberId 过滤）**。
+ * 验证 {@code cancelOrder} 的第二层归属过滤（memberId 过滤）。
  *
- * <p>两层模型：第一层 = HTTP 入口 `cancelUserOrder` 先 `checkOrderOwner`（本人校验，`OwnershipGuardIT` 已在网）；
- * 第二层 = {@code OmsPortalOrderServiceImpl:473-484} —— 即使有人绕过/将来新增入口，二参签名仍把 memberId
- * 并进 `OmsOrderExample` 的查询条件；查询命中空集就<b>提前返回</b>，库存/券/积分一律不动。
+ * <p>两层模型：第一层 = HTTP 入口 {@code cancelUserOrder} 先做 {@code checkOrderOwner} 本人校验
+ * （由 {@code OwnershipGuardIT} 覆盖）；第二层 = {@code OmsPortalOrderServiceImpl:473-484} ——
+ * 即使有人绕过入口或将来新增入口，二参签名仍会把 memberId 并进 {@code OmsOrderExample} 的查询条件；
+ * 查询命中空集就<b>提前返回</b>，库存/券/积分一律不动。本类验证的就是第二层。
  *
- * <p>🔴 为什么只能单测直调：二参签名没有对外入口 —— HTTP 入口永远传「当前会员」，MQ 入口（`CancelOrderReceiver:22`）
- * 传 null ⇒ 黑盒构造不出「显式传一个不匹配的 memberId」这一输入（黑盒只能验第一层，见 `docs/testing.md` §6 末）。
+ * <p>为什么只能单测直调：二参签名没有对外入口 —— HTTP 入口永远传「当前会员」，MQ 入口
+ * （{@code CancelOrderReceiver:22}）传 null，黑盒构造不出「显式传一个不匹配的 memberId」这一输入。
  *
- * <p>形态：**零 Spring、零 DB、零 Docker**（A 档），真 `OmsPortalOrderServiceImpl` + 桩三个 DAO。
- * ⚠️ 本类钉的是「查询条件怎么拼 + 查询为空/并发抢输怎么收手」；SQL 本身（WHERE 由 MyBatis 按 Example 生成）
- * 是框架保证，不是本层被测物。
+ * <p>形态：零 Spring、零 DB、零 Docker，真 {@code OmsPortalOrderServiceImpl} + 桩三个 DAO。
+ * 本类钉的是「查询条件怎么拼 + 查询为空/并发抢输怎么收手」；SQL 本身（WHERE 由 MyBatis 按 Example 生成）
+ * 是框架保证，不属于本层的被测对象。
  */
 class CancelOrderMemberFilterTest {
 
@@ -90,7 +91,7 @@ class CancelOrderMemberFilterTest {
     @Test
     @DisplayName("批125 判据③：查询空集 ⇒ 提前返回什么都不动；命中 ⇒ 只尝试状态 CAS，拿 0 行即收手")
     void emptyQueryShortCircuits_andMatchedOrderStopsAtMissedCas() {
-        // ① 错会员被第二层过滤掉后，真实 SQL 的结局就是空集 ⇒ 连状态 CAS 都不许尝试
+        // 传错会员时第二层过滤会让查询命中空集（与真实 SQL 的结局一致），此时连状态 CAS 都不许尝试
         when(orderMapper.selectByExample(any())).thenReturn(List.of());
 
         service.cancelOrder(ORDER_ID, OTHER_MEMBER_ID);
@@ -98,7 +99,7 @@ class CancelOrderMemberFilterTest {
         verify(orderMapper, never()).updateByExampleSelective(any(), any());
         verifyNoInteractions(orderItemMapper, portalOrderDao);
 
-        // ② 正向对照：查询命中（本人取消）⇒ 会尝试把状态 CAS 到 4；CAS 拿 0 行（并发已取消/已支付）则立刻收手
+        // 查询命中（本人取消）时应尝试把状态 CAS 到 4；CAS 更新拿到 0 行（并发下已被取消/已支付）则立刻收手
         OmsOrder hit = new OmsOrder();
         hit.setId(ORDER_ID);
         hit.setMemberId(OWNER_MEMBER_ID);

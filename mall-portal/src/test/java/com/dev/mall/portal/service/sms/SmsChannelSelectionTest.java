@@ -12,11 +12,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 短信通道的<b>接线</b>与<b>重试/降级</b>判据（批29 第三步，契约 06 §6）。
+ * 短信通道的装配选择与重试/降级行为测试。
  *
- * <p>🔴 钉的是安全边界不是便利：{@code application.yml} 基线是 {@code disabled} ⇒ 生产不改配置就拿不到
- * 「把凭据打进日志」那枚 {@code logging} 通道。反向那一半（默认没有 logging/aliyun）比正向更值得断 ——
- * 与退款侧 {@code RefundChannelSelectionTest} 同一条理由。
+ * <p>验证的是安全边界：{@code application.yml} 的默认通道是 {@code disabled}，生产环境不改配置
+ * 就拿不到「把凭据打进日志」的 {@code logging} 通道。因此重点断言反向那一半 ——
+ * 默认（及显式 disabled）装配下没有 logging/aliyun 通道，与退款侧 {@code RefundChannelSelectionTest} 同一理由。
  */
 class SmsChannelSelectionTest {
 
@@ -56,7 +56,7 @@ class SmsChannelSelectionTest {
             LoggingSmsChannel channel = context.getBean(LoggingSmsChannel.class);
             assertThat(channel.name()).isEqualTo("logging");
             assertThat(channel.lastCredential("pwd-reset")).as("没发过就是没有").isNull();
-            channel.ensureUsable(); // 本地通道永远可用（正是要它把链路跑到能看形状）
+            channel.ensureUsable(); // 本地 logging 通道不做真实投递、恒可用，用它把发送链路完整跑一遍
             channel.send("19900001111", "pwd-reset", "abc123");
             assertThat(channel.lastCredential("pwd-reset")).isEqualTo("abc123");
             assertThat(channel.lastCredential("register")).as("按场景各留各的，别互相顶掉").isNull();
@@ -75,7 +75,7 @@ class SmsChannelSelectionTest {
         });
     }
 
-    // ===== 重试与降级（06 §6：重试 3 次指数退避 → 仍失败则计数，并让下一次请求把入口降级）=====
+    // ===== 重试与降级：单趟投递失败按指数退避重试 3 次；连续失败到阈值后通道降级，ensureUsable 开始拒绝 =====
     private static AliyunSmsChannel armed(AtomicInteger attempts) {
         AliyunSmsChannel channel = new AliyunSmsChannel() {
             @Override
@@ -88,7 +88,7 @@ class SmsChannelSelectionTest {
         ReflectionTestUtils.setField(channel, "accessKeySecret", "secret");
         ReflectionTestUtils.setField(channel, "signName", "签名");
         ReflectionTestUtils.setField(channel, "templateCode", "SMS_1");
-        ReflectionTestUtils.setField(channel, "retryBackoffBaseMs", 1L); // 真退避 200/400ms，判据里睡 1ms 就够
+        ReflectionTestUtils.setField(channel, "retryBackoffBaseMs", 1L); // 真实退避是 200/400ms，测试里改成 1ms 避免拖慢用例
         return channel;
     }
 

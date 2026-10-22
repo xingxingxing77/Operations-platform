@@ -17,12 +17,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 批336 判据② · 门户算价读侧的阶梯行下网（{@link OmsPromotionServiceImpl#pickLadder}）。
+ * 门户算价读侧对阶梯满减行（{@link OmsPromotionServiceImpl#pickLadder}）的防护测试。
  *
- * <p>写侧守卫（admin 的 {@code assertLadderRowsUsable}）只能管住**今后**的提交，库里已经存在的
- * 占位行、被直接 SQL 改坏的行、{@code discount} 为 NULL 的行还得靠这一侧挡 —— 而它失效的两种方式
- * 都是钱：{@code discount=0} ⇒ 优惠额等于整件原价（白拿）；{@code discount=NULL} ⇒ 这里 NPE 成结算 500。
- * 所以判据不止断言"没命中坏行"，还要把<b>算出来的优惠额必须严格小于原价</b>这一条钉死（判据②c）。
+ * <p>写侧守卫（admin 的 {@code assertLadderRowsUsable}）只能约束今后的提交；库里已存在的
+ * 占位行、被直接 SQL 改坏的行、{@code discount} 为 NULL 的行只能靠读侧挡住。坏行放行的两种
+ * 代价都是资损：{@code discount=0} ⇒ 优惠额等于整件原价（等于白拿）；{@code discount=NULL} ⇒
+ * 这里 NPE，结算接口 500。因此除了断言"不命中坏行"，还要钉死
+ * <b>命中行算出的优惠额必须严格小于原价</b>这一条。
  */
 class LadderPickUsableRowTest {
 
@@ -42,8 +43,8 @@ class LadderPickUsableRowTest {
         List<PmsProductLadder> onlyPlaceholder = Collections.singletonList(ladder(0, "0.00"));
         assertNull(OmsPromotionServiceImpl.pickLadder(1, onlyPlaceholder));
         assertNull(OmsPromotionServiceImpl.pickLadder(99, onlyPlaceholder));
-        // 阳性对照：同一把数量档换成合法行（count=1、discount=0.70）就必须命中，
-        // 否则上面两条 assertNull 可能只是"pickLadder 恒返回 null"的假绿
+        // 正向对照：同一数量档换成合法行（count=1、discount=0.70）就必须命中，
+        // 否则上面两条 assertNull 可能只是"pickLadder 恒返回 null"的恒真断言
         assertEquals("0.70", OmsPromotionServiceImpl.pickLadder(1,
                 Collections.singletonList(ladder(1, "0.70"))).getDiscount().toPlainString());
     }
@@ -71,7 +72,7 @@ class LadderPickUsableRowTest {
             assertTrue(reduce.signum() > 0, "买 " + buy + " 件优惠额为 0，等于没给促销");
             assertTrue(reduce.compareTo(PRICE) < 0, "买 " + buy + " 件优惠额 = 原价 ⇒ 白拿");
         }
-        // 变异对照：数量档按从大到小取（买满 5 件该命中 0.60 而不是 0.70）
+        // 档位方向对照：数量档按从大到小取，买满 5 件应命中 0.60 那一档而不是 0.70
         assertEquals("0.60", OmsPromotionServiceImpl.pickLadder(5,
                 Arrays.asList(ladder(3, "0.70"), ladder(5, "0.60"))).getDiscount().toPlainString());
     }
@@ -84,8 +85,8 @@ class LadderPickUsableRowTest {
     }
 
     /**
-     * 阳性对照：证明「discount=NULL 会炸」这个前提是**真的**，不是编出来的缺陷故事
-     * （{@code getLadderPromotionMessage} 里就是 {@code getDiscount().multiply(...)}）。
+     * 正向对照：证明「discount 为 NULL 会炸」这个前提真实存在——
+     * {@code getLadderPromotionMessage} 里就是直接 {@code getDiscount().multiply(...)}。
      */
     private static void assertThrowsNullPointerExceptionOnLegacyShape() {
         PmsProductLadder nullDiscount = ladder(7, null);

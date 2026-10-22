@@ -11,11 +11,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 批344 · 台账 D 段 30 行（用户已拍）：AI `sessionId` **绑会员登录会话**。
+ * AI 会话标识 {@code sessionId} 必须绑定会员的登录会话，而不是每次换票随机生成。
  *
- * <p>改前每次换票 `UUID.randomUUID()` ⇒ 票 5 分钟一换、mall-ai 的 thread_id 跟着换 ⇒
- * 空闲超过票 TTL 再问一句，历史静默走丢。本类在 gate 档钉"登录会话语义"四格：
- * 同登录态恒等 / 换登录态换新 / 换会员换新 / 缺登录态 fail-loud。真链路那半在 {@code AiTicketIT}。
+ * <p>修改前 {@code AiTicketService.issue} 每次都调用 {@code UUID.randomUUID()}：票默认 300 秒过期，
+ * 过期后重新换票就换一个 sessionId，mall-ai 侧的 thread_id 跟着变 ⇒ 会员空闲超过票的有效期再问一句，
+ * 对话历史就静默丢了。本类不启动容器，覆盖登录会话语义的四种情况：
+ * 同一登录态换票 sessionId 不变 / 换新 token 得到新会话 / 换会员得到新会话 / 缺登录态直接抛异常。
+ * 走真实 HTTP 链路的验证在 {@code AiTicketIT}。
  */
 class AiTicketSessionBindingTest {
 

@@ -35,14 +35,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * {@code /aiSearch} 的降级契约单测（判据⑤-5 的离线半边）。
+ * {@code /aiSearch} 接口降级行为的契约单测。
  *
- * <p>上游用一个真 HTTP 服务（{@code com.sun.net.httpserver}，端口 0 随机）而不是 mock —— 要证的是
- * 「请求真发对了、票真进了头、响应真按形状解析」，mock 掉客户端这几条一条都证不了。
+ * <p>上游 mall-ai 用一个真实 HTTP 服务模拟（{@code com.sun.net.httpserver}，端口 0 随机分配），
+ * 而不是 mock HTTP 客户端 —— 要验证的是「请求真的发出去了、票真的进了请求头、响应真的按约定形状解析」，
+ * mock 掉客户端这几条一条都证不了。
  *
- * <p>🔴 每个「回落」判据都配了**阳性对照**：既断 {@code fallback=true}，也断本机 BM25 真被调用且
- * 结果进了 {@code list}；第 1 条与第 6 条还反着断「上游一次都没被请求 / BM25 一次都没被碰」
- * —— 否则「回落了」与「压根没走这条路」读出来一模一样（本仓栽过这个形状）。
+ * <p>每条「回落」用例不只断 {@code fallback=true}，还断本机 BM25 检索真被调用且结果进了 {@code list}；
+ * 第 1 条与第 6 条还反向断言「上游一次都没被请求 / BM25 一次都没被碰」——
+ * 否则「走了回落」与「压根没执行这段逻辑」在断言结果上区分不开。
  */
 class AiSearchServiceTest {
 
@@ -64,7 +65,7 @@ class AiSearchServiceTest {
         upstream.createContext("/retrieval/search", this::handle);
         upstream.start();
         baseUrl = "http://127.0.0.1:" + upstream.getAddress().getPort();
-        // 回落的落点：默认给一页 BM25 结果，各判据按需覆写
+        // 回落的落点：默认给一页 BM25 结果，各用例按需覆写
         // 回落走的是 8 参重载（sort=0、无 filter）—— 与 GET /esProduct/search 同一条查询构造器
         when(esProductService.search(anyString(), any(), any(), anyInt(), anyInt(), anyInt(), any(), any()))
                 .thenReturn(page(product(45L, "小米蓝牙耳机"), product(30L, "T恤")));
@@ -93,7 +94,7 @@ class AiSearchServiceTest {
         return new AiSearchService(esProductService, baseUrl, 500, 3000);
     }
 
-    // ===== 1. 没票：回落，且**一次上游请求都不发** =====
+    // ===== 1. 没票：回落，且一次上游请求都不发 =====
     @Test
     @DisplayName("没带 X-AI-Ticket ⇒ 回落 BM25，且不发上游请求（省一次必然 401 的 RTT）")
     void missingTicketFallsBackWithoutCallingUpstream() {
@@ -175,15 +176,15 @@ class AiSearchServiceTest {
         assertThat(result.getList()).extracting("name").as("高亮为空时前端回退用 name ⇒ 裸 name 必须还在")
                 .containsExactly("小米蓝牙耳机", "T恤");
         assertThat(result.getTotal()).isEqualTo(2);
-        // 🔴 insight 不在这里：FA3 把它做成了**独立端点**（mall-ai `POST /retrieval/insight`），
-        //    本口不含该字段（留一个恒 null 的字段会被误读成「这里支持洞察」）⇒ 断言随之删除。
-        // 阳性对照：请求真发出去了，且票与检索式逐字对
+        // insight 不在本接口的返回里：mall-ai 把它做成了独立端点（POST /retrieval/insight），
+        // 本接口不含该字段（若留一个恒为 null 的字段，会被误读成「本接口支持洞察」），因此这里不断言 insight。
+        // 同时验证请求确实发出去了：恰好调用一次，且票与检索式逐字正确
         assertThat(upstreamCalls.get()).isEqualTo(1);
         assertThat(seenTickets).containsExactly("ticket-abc");
         assertThat(seenBodies.get(0)).contains("\"query\":\"500 以内的耳机\"").contains("\"corpus\":\"product\"");
     }
 
-    // ===== 6. 非商品面：诚实返回空，⛔ 不许拿商品顶 =====
+    // ===== 6. 非商品类目：诚实返回空，不许拿商品列表顶替 =====
     @Test
     @DisplayName("corpus=faq 且无票 ⇒ 空结果 + reason 标 no-local-fallback-for-corpus，且一次都不碰 BM25")
     void nonProductCorpusHasNoLocalFallbackAndDoesNotTouchBm25() {
@@ -210,7 +211,7 @@ class AiSearchServiceTest {
         assertThat(result.getHits()).as("hits 是上游原文，照旧两条").hasSize(2);
     }
 
-    // ===== 7b. 高亮只在 name 上与搜索口同构（批72-补） =====
+    // ===== 7b. 高亮由 EsProductService 生成、只作用于 name，与普通搜索接口同构 =====
     @Test
     @DisplayName("高亮由 EsProductService 给（⛔ 不在 Java 侧拿 query 拼）⇒ 检索式原样传给了它")
     void highlightQueryIsHandedToTheSearchServiceVerbatim() {
@@ -272,8 +273,8 @@ class AiSearchServiceTest {
 
         assertThat(result.getList()).as("阳性对照：首页必须真有内容").hasSize(2);
         verify(esProductService).search(eq("小米"), isNull(), isNull(), eq(0), eq(10), eq(0), isNull(), isNull());
-        // 🔴 反向钉死：3 参重载是派生查询（朴素 bool/should），与 C 端搜索页的 function_score 算分不同
-        // ⇒ 用它会让降级后的列表顺序与正常搜索不一样（2026-09-29 实测，见 AiSearchService 的 javadoc）
+        // 反向钉死：3 参重载是派生查询（朴素 bool/should），与 C 端搜索页的 function_score 算分不同，
+        // 用它会让降级后的列表顺序与正常搜索不一样（详见 AiSearchService 的 javadoc）
         verify(esProductService, never()).search(anyString(), anyInt(), anyInt());
     }
 
@@ -290,12 +291,12 @@ class AiSearchServiceTest {
         assertThat(result.getList()).as("阳性对照：BM25 那页真被取回来了").hasSize(2);
     }
 
-    // ===== 12. 契约层：**序列化之后** list[] 里真的有 highlightName =====
+    // ===== 12. 契约层：序列化之后 list[] 里真的有 highlightName =====
     //
-    // 🔴 为什么单独钉这两条：「Java 对象上有这个字段」≠「HTTP 响应里有这个字段」。
-    //    `AiSearchResult.list` 声明的是 `List<EsProduct>`，高亮在子类 `EsProductVO` 上 ——
-    //    只有 Jackson 按**运行期类型**序列化，前端才拿得到。前端 `mall-app-web/src/pages/product/list.vue:74`
-    //    是 `v-if="item.highlightName"`，拿不到就静默回退成 `name`（页面照常、高亮消失 = 最像"没事"的失败）。
+    // 为什么单独钉这两条：「Java 对象上有这个字段」不等于「HTTP 响应里有这个字段」。
+    // AiSearchResult.list 声明的是 List<EsProduct>，高亮在子类 EsProductVO 上 ——
+    // 只有 Jackson 按运行期类型序列化，前端才拿得到。前端 mall-app-web/src/pages/product/list.vue
+    // 用 v-if="item.highlightName" 判断，拿不到就静默回退成 name（页面照常、高亮消失，最像"没事"的失败）。
     @Test
     @DisplayName("契约层：AI 路径序列化后 list[] 带 highlightName（声明的是 List<EsProduct>，靠运行期类型带出去）")
     void serializedAiListCarriesHighlightName() throws Exception {

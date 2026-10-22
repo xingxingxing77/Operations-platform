@@ -22,20 +22,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 卡 A-4（{@code reconcile_receive_status} 执行件）判据：收货状态修复口（MO-A4）。
- *
- * <p>判据钉四件事：
+ * 运维对账任务 {@code reconcile_receive_status}（收货状态修复）的服务侧行为，覆盖四种情况：
  * <ol>
- *   <li><b>阳性</b>：status=2（已发货）的单 ⇒ RECONCILED + status=3/confirm_status=1/receive_time 落库
- *       （CAS 谓词 = 注册表 lock_rule 逐字）；</li>
- *   <li><b>幂等</b>：已是收货完成态 ⇒ ALREADY_CONSISTENT + 0 行（receive_time ⛔ 被第二次调用刷新）；</li>
- *   <li><b>状态机不猜</b>：status ∉ {2} 且未收货 ⇒ 409 ORDER_NOT_RECEIVABLE；软删 ⇒ 409 SOFT_DELETED；</li>
- *   <li><b>形状</b>：缺参/非法 ⇒ 409；订单不存在 ⇒ 404（⛔ 零行不许读成「一致」）。</li>
+ *   <li>正向修复：status=2（已发货）的订单 ⇒ 返回 RECONCILED，并把 status=3、confirm_status=1、
+ *       receive_time 写入库（UPDATE 带前置状态谓词，只有仍满足条件的行会被改写）；</li>
+ *   <li>幂等：订单已是收货完成态 ⇒ 返回 ALREADY_CONSISTENT 且影响 0 行
+ *       （receive_time 不能被第二次调用刷新）；</li>
+ *   <li>状态机约束：status 不是已发货且未收货 ⇒ 409 ORDER_NOT_RECEIVABLE；
+ *       订单已软删 ⇒ 409 SOFT_DELETED（不允许越过状态机去修）；</li>
+ *   <li>入参校验：缺参/非法 ⇒ 409；订单不存在 ⇒ 404（影响 0 行不能被当成「已一致」）。</li>
  * </ol>
  *
- * <p>🔴 本表只加行（id 在 990_40x 段），⛔ 不动证据行 98/102。
- * 🟡 HTTP 运行时档（令牌 401 / 门控 404 / 真 HTTP 200）在真机 live 档读（本批收口一起交）；
- * 网关执行器与验证器 R1/R2 由 admin 侧单测/IT 覆盖。
+ * <p>夹具约束：只新增 id 在 990_40x 段的订单行，每个用例结束后删净本类造的数据，不碰既有种子数据。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -84,7 +82,7 @@ class OrderReceiveStatusRepairIT {
         jdbc.update("DELETE FROM oms_order WHERE id >= ? AND id < ?", ORDER_BASE, ORDER_BASE + 100);
     }
 
-    /** 造一张订单；status/deleteStatus 由用例给（receive/confirm 列由用例可选补）。 */
+    /** 造一张测试订单；status 与 deleteStatus 由用例指定；received=true 时置 confirm_status=1 并补 receive_time（收货完成态）。 */
     private void seedOrder(long seq, int status, int deleteStatus, boolean received) {
         long orderId = ORDER_BASE + seq;
         jdbc.update("INSERT INTO oms_order (id, member_id, order_sn, create_time, status, pay_type, order_type,"
@@ -111,7 +109,7 @@ class OrderReceiveStatusRepairIT {
         return jdbc.queryForMap("SELECT status, confirm_status, receive_time FROM oms_order WHERE id = ?", orderId);
     }
 
-    // ------------------------------------------------------------------ 判据
+    // ------------------------------------------------------------------ 用例
 
     @Test
     @DisplayName("①阳性：已发货单(2) ⇒ RECONCILED + status=3/confirm_status=1/receive_time 落库；幂等重入 ⇒ ALREADY_CONSISTENT 0 行")
@@ -132,7 +130,7 @@ class OrderReceiveStatusRepairIT {
         assertThat(row.get("receive_time")).as("receive_time 由本次 CAS 写入（注册表 verifier 口径）").isNotNull();
         java.time.LocalDateTime first = (java.time.LocalDateTime) row.get("receive_time");
 
-        // 幂等：第二次调用零写入，receive_time ⛔ 被刷新
+        // 幂等：第二次调用零写入，receive_time 不能被刷新
         OpsReconcileService.ReceiveStatusOutcome again = opsReconcileService.repairReceiveStatus(orderId);
         assertThat(again.result).isEqualTo("ALREADY_CONSISTENT");
         assertThat(again.updatedRows).as("⛔ 不写").isEqualTo(0);

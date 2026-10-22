@@ -19,16 +19,16 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批227 · P-41：**悬空券流水**（历史行还在、券本体已被删）不许进结算候选（真 MySQL + 真映射 + 真服务）。
+ * 悬空券流水（领取历史行还在、券本体已被删）不得进入结算候选。使用真 MySQL + 真映射 + 真服务。
  *
- * <p>缺陷形态（PC 仓批79 活体炸出，16:34）：运营在后台删掉一张已发出去的券 ⇒ 会员的
- * {@code POST /order/generateConfirmOrder} 整页 **HTTP 500**（裸 Spring 错误体、不是 CommonResult）——
- * 栈 = {@code UmsMemberCouponServiceImpl.listCart} 对 LEFT JOIN 出的 null coupon 直接
- * {@code getCoupon().getUseType()}。触发样本：探针号 1000040 名下两条悬空流水（998012/998013）。
+ * <p>缺陷形态：运营在后台删掉一张已发出去的券后，会员的
+ * {@code POST /order/generateConfirmOrder} 整页 HTTP 500（裸 Spring 错误体、不是 CommonResult）——
+ * 原因是 {@code UmsMemberCouponServiceImpl.listCart} 对 LEFT JOIN 出的 null coupon 直接
+ * {@code getCoupon().getUseType()}。实际触发样本：会员 1000040 名下两条悬空流水（998012/998013）。
  *
  * <p>修法 = 候选查询层排除（{@code AND c.id IS NOT NULL}，语义：券都没了就不是候选）——
- * 本类钉 SQL 语义本身（mock 测不到 XML），并**正面覆盖原来的崩溃形状**：listCart 不抛且好券照在。
- * 夹具走 9564xxx 段，⛔ 不碰种子与其它类的段。
+ * 本类直接验证 SQL 语义本身（mock 测不到 XML），并正面覆盖原来的崩溃形状：listCart 不抛且好券照在。
+ * 夹具数据固定用 9564xxx 段的主键，不碰种子数据与其它测试类的 ID 段。
  */
 @Tag("integration")
 @SpringJUnitConfig(GuardSqlTestConfig.class)

@@ -11,30 +11,30 @@ import java.util.function.Supplier;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批76 · 判据⑧ —— **P99 增耗**，口径由用户 2026-09-30 19:3x 定死：
+ * AI 查询闸门 {@link AiQueryGate} 的性能预算测试：四道校验的 P99 增耗必须小于 {@link #BUDGET_MS} 毫秒。
  *
- * <blockquote>量<b>四道闸门的纯开销</b>：同一个结构化查询对象，「过闸门 / 不过闸门」的耗时差。
- * ⛔ 不含 DB 往返、⛔ 不含 LLM 生成。</blockquote>
+ * <p>只度量闸门本身的纯开销：对同一个结构化查询对象，比较「执行闸门校验」与「不执行校验」
+ * 两种循环的耗时差；不含数据库往返，也不含 LLM 生成时间。
  *
- * <p>本机裸循环（不是 JMH：这里要的是一条能落在日志里、随时能复跑的读数，不是微基准论文）。
- * 阳性对照 = 同一段循环体**只少掉那次 {@code check()} 调用** —— 不然把 JIT/循环本身的开销
- * 也算进"闸门开销"里，数字就没有意义。
+ * <p>用普通循环计时而非 JMH：这里要的是一条能直接打印到输出、随时可复跑的读数，不是微基准级精度。
+ * 对照组与实验组共用同一段循环体，唯一差别是少掉那次 {@code check()} 调用——否则 JIT 与循环
+ * 本身的开销会被算进「闸门开销」，数字失去意义。
  *
- * <p>🔴 阈值 5 ms 相对实测是 <b>三个数量级</b>的余量，所以它不会因为机器忙就抖动 ——
- * 但真把闸门写成"每次查库/联网"那种形状，它会立刻红。
+ * <p>5 ms 阈值相对实测值有三个数量级的余量，机器繁忙不会造成误报；
+ * 但若闸门被改成每次查库或联网的形状，这条测试会立即失败。
  */
 class AiQueryGateP99Test {
 
     private static final int WARMUP = 2_000;
     private static final int N = 5_000;
-    /** 用户拍板的口径阈值。 */
+    /** 性能预算阈值：闸门引入的 P99 额外耗时不得超过该毫秒数。 */
     private static final double BUDGET_MS = 5.0;
 
     @Test
     void gateOverheadP99IsUnderBudget() {
         AiQueryParam query = validQuery();
 
-        // 阳性对照：同一循环、只少掉闸门调用
+        // 对照组：同一段循环体，只去掉闸门调用，用于扣除循环本身的耗时
         long[] withoutGate = measure(() -> null);
         long[] withGate = measure(() -> AiQueryGate.check(query));
 
@@ -46,7 +46,7 @@ class AiQueryGateP99Test {
                 "[A6.1 判据⑧] N=%d warmup=%d | 不过闸门 P50=%.4fms P99=%.4fms | 过闸门 P50=%.4fms P99=%.4fms | 增耗(P99差)=%.4fms | 预算=%.1fms%n",
                 N, WARMUP, p50Ms(withoutGate), offP99, p50Ms(withGate), onP99, overhead, BUDGET_MS);
 
-        // 顺带留一条形状读数：生产白名单那条路径必须真的是"放行"
+        // 顺带验证基本行为：命中白名单的合法查询必须真的被"放行"
         assertThat(AiQueryGate.check(query).passed()).isTrue();
         assertThat(overhead).as("四道闸门的 P99 增耗").isLessThan(BUDGET_MS);
     }

@@ -33,39 +33,39 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * MO-D104-{@code WO-2.1}：运维总览口 {@code GET /ops/dashboard}（04 §A1 六段）的行为判据。
+ * 运维总览接口 {@code GET /ops/dashboard} 的行为契约。
  *
- * <p>🔴 判据钉的是 <b>§A1 的口径钉子</b>，不是「返回了个 JSON」：
+ * <p>本类验证的不是「返回了一个 JSON」，而是以下具体契约：
  * <ol>
  *   <li>六段键名齐（kpis / trend / type_distribution / service_health / repair_outcomes / recent）；</li>
- *   <li>{@code open_incidents} 只数活动态 {1,2,3,5}（03 §4.2 v1.12：ESCALATED 计入活动集），⛔ 含终态；</li>
+ *   <li>{@code open_incidents} 只统计活动态 {1,2,3,5}（ESCALATED 属于活动集），不含任何终态；</li>
  *   <li>{@code repair_success_rate = VERIFIED ÷ (VERIFIED+FAILED)}：202 受理态、EXECUTING/VERIFYING/RECOVERING
- *       与 ESCALATED <b>都不进分母</b>；🔴 2026-10-21 用户改口径「修好就算成功」⇒ {@code ALREADY_PAID_OTHER}
- *       （他方完成，落 VERIFIED）**进成功分子**；{@code not_effective}/{@code inconclusive} 仍不进；
- *       同屏出 {@code total_terminal} 防「成功率显得乐观」；</li>
- *   <li>时间窗口随 {@code range} 生效（同一批夹具在 24h／7d 两档读数必须<b>不同</b>——不然窗口是假的）；</li>
- *   <li>{@code trend} 字段名是 {@code bucket}（v1.3 由 {@code date} 改），桶粒度随 range（24h⇒小时、7d⇒天）；</li>
- *   <li>{@code distWindow} <b>只</b>影响 {@code type_distribution}：三档各 12 桶、桶宽 5min/30min/1h、
- *       空桶按 0 返回（⛔ 不插值），且 {@code trend} 在三档之间逐字不变；</li>
- *   <li>非法 {@code range}/{@code distWindow} ⇒ 结构化拒绝 + 稳定机器码（配合工单 ⑨，⛔ 只回中文话术）；</li>
+ *       与 ESCALATED <b>都不进分母</b>；结果码 {@code ALREADY_PAID_OTHER}
+ *       （他方完成，落 VERIFIED）计入成功分子；{@code not_effective}/{@code inconclusive} 仍不进；
+ *       同屏返回 {@code total_terminal}，防止只看成功率显得过于乐观；</li>
+ *   <li>时间窗口随 {@code range} 真实生效（同一组夹具在 24h／7d 两种取值下读数必须<b>不同</b>——不然窗口是假的）；</li>
+ *   <li>{@code trend} 字段名是 {@code bucket}（不是 {@code date}），桶粒度随 range（24h⇒小时、7d⇒天）；</li>
+ *   <li>{@code distWindow} <b>只</b>影响 {@code type_distribution}：三种窗口各 12 桶、桶宽 5min/30min/1h、
+ *       空桶按 0 返回（不插值），且 {@code trend} 在三种窗口之间逐字不变；</li>
+ *   <li>非法 {@code range}/{@code distWindow} ⇒ 结构化拒绝 + 稳定机器码（不能只回中文提示语）；</li>
  *   <li>{@code service_health} 拿不到读数 ⇒ {@code UNKNOWN}，且 {@code latency_ms}/{@code availability} 为
- *       null（⛔ 不许编健康值：0 与 99.9% 都是编的）；</li>
+ *       null（不许编造健康值：0 与 99.9% 都是编的）；</li>
  *   <li>{@code recent} 每行五键齐（incident_no/title/severity/status/detected_at）。</li>
  * </ol>
  *
- * <p>🔴 时钟口径：窗口锚点一律取 <b>数据库 NOW()</b>（⛔ 宿主本地时间与容器 UTC 差 8 小时，
- * 拿 {@code LocalDateTime.now()} 当锚点会让所有窗口断言在容器档下静默错位）。夹具时间同样由 DB 锚点推出来。
- * 桶归属断言用「哪个返回桶包含这条时间」而不是「第几个桶」⇒ 锚点跨分钟边界漂移不会假红。
+ * <p>时钟基准：窗口锚点一律取<b>数据库 NOW()</b>（宿主本地时间与容器 UTC 相差 8 小时，
+ * 拿 {@code LocalDateTime.now()} 当锚点会让所有窗口断言在容器环境下静默错位）。夹具时间同样由数据库锚点推出来。
+ * 桶归属断言用「哪个返回桶包含这条时间」而不是「第几个桶」，锚点跨分钟边界漂移不会造成误报。
  *
  * <p>夹具号段 993_0xx（incident）/ 993_1xx（plan）/ 993_2xx（execution 的 order_id）；
- * `@BeforeEach` 先断「本号段之外 ops_incident / ops_repair_execution 零行」= 全局聚合的前置成立，
- * ⛔ 别人残留会让 {@code open_incidents} 这类全表口径假绿。`@AfterEach` 删净 + 回读为零。
+ * {@code @BeforeEach} 先断言「本号段之外 ops_incident / ops_repair_execution 零行」，
+ * 确保全表聚合类指标（如 {@code open_incidents}）的前置成立；{@code @AfterEach} 清理夹具并回读为零。
  */
 @Tag("integration")
 @ActiveProfiles("it")
 @SpringBootTest(properties = {
         "mall.ops.enabled=true",
-        // 服务健康靶：IT 档发现面是关着的 ⇒ 这枚靶必然「拿不到读数」⇒ 正好钉 UNKNOWN 那档
+        // 服务健康探测目标：it profile 下服务发现是关闭的 ⇒ 这枚目标必然「拿不到读数」⇒ 正好覆盖 UNKNOWN 分支
         "mall.ops.dashboard.services=it-unreachable-svc",
         "mall.internal.token=it-wo21-placeholder-not-a-secret",
         "mall.ops.repair.precheck-secret=it-wo21-precheck-secret-placeholder-not-a-secret",
@@ -74,7 +74,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "management.tracing.enabled=false",
 })
 @AutoConfigureMockMvc
-@Import(AdminItAuthSeam.class) // /ops/** 在 admin 登录守卫内（同 OpsTraceTimelineIT 的 seam）
+@Import(AdminItAuthSeam.class) // /ops/** 位于 admin 登录守卫之内，需要挂测试用的登录替身（与 OpsTraceTimelineIT 相同做法）
 class OpsDashboardIT {
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -100,11 +100,11 @@ class OpsDashboardIT {
         registry.add("spring.data.redis.port", () -> String.valueOf(AdminItMiddleware.redisPort()));
     }
 
-    /** 锚点 = 容器里的 DB 时钟（每枪各取一次，夹具与判据同源） */
+    /** 时间锚点 = 数据库容器里的 NOW()（每次运行各取一次，夹具时间与断言期望同源） */
     private LocalDateTime anchor;
     /** 落进 5 分钟桶的那行（type_distribution 用）；桶归属按「返回桶里哪个包含它」定位，不靠序号 */
     private LocalDateTime synthAt;
-    /** 本枪期望的「今天」事件数：夹具里 detected_at >= 当日 00:00 的行数（跨零点跑也不会假红） */
+    /** 本次运行期望的「今天」事件数：夹具里 detected_at >= 当日 00:00 的行数（跨零点运行也不会误报） */
     private long expectedOpenedToday;
 
     @BeforeEach
@@ -130,22 +130,22 @@ class OpsDashboardIT {
                         hourStart.minusHours(2), synthAt)
                 .stream().filter(t -> !t.isBefore(dayStart.atStartOfDay())).count();
 
-        // 修复结果八行：4 VERIFIED×3（其中一行 outcome=ALREADY_PAID_OTHER，见 2026-10-21 改口径）
+        // 修复结果八行：4 VERIFIED×3（其中一行 outcome=ALREADY_PAID_OTHER，他方完成）
         //                + 5 FAILED×1 + 6 ESCALATED×2（三种结果码）+ 非终态×2
         seedExecution(1, 4, "RECONCILED", null);
         seedExecution(2, 4, "RECONCILED", null);
         seedExecution(3, 5, null, "PORTAL_CAS_MISS");
-        // 🔴 2026-10-21 用户改口径「修好就算成功」：他方完成（幂等 no-op）落 VERIFIED(4) ⇒ **进成功分子**。
-        //    这一行是判别项：旧口径（只数 RECONCILED）下 verified 会读 2，新口径读 3。
+        // 「修好就算成功」：他方完成（幂等 no-op）落 VERIFIED(4) ⇒ 计入成功分子。
+        //    这一行是判别项：若只数 RECONCILED，verified 会读 2，正确实现读 3。
         seedExecution(4, 4, "ALREADY_PAID_OTHER", null);
         seedExecution(5, 6, "NOT_EFFECTIVE", null);
         seedExecution(6, 6, "INCONCLUSIVE", null);
         seedExecution(7, 1, null, null);
         seedExecution(8, 2, null, null);
-        // 第 9 行：已结算但在 24h 窗口之外（30 小时前）⇒ range=7d 才计数 ⇒ 钉「窗口内」这条口径
+        // 第 9 行：已结算但在 24h 窗口之外（30 小时前）⇒ range=7d 才计数 ⇒ 用来验证「只统计窗口内」这条规则
         seedExecution(9, 4, "RECONCILED", null, anchor.minusHours(30));
 
-        // 🔴 前置成立证明：全表口径只认「除我之外没有别人」，否则 open_incidents 的绝对值是假绿
+        // 前置自证：全表统计只在「除本类夹具外没有其他数据」时才有效，否则 open_incidents 的绝对值不可信
         assertThat(scalar("SELECT COUNT(*) FROM ops_incident WHERE id NOT BETWEEN "
                 + INCIDENT_BASE + " AND " + (INCIDENT_BASE + 99))).as("ops_incident 本号段之外的残留").isZero();
         assertThat(scalar("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id NOT BETWEEN "
@@ -191,7 +191,7 @@ class OpsDashboardIT {
                 + outcome + ", " + err + ", " + finished + ")");
     }
 
-    // ---------------- 判据 ----------------
+    // ---------------- 行为验证用例 ----------------
 
     @Test
     @DisplayName("①六段齐：kpis/trend/type_distribution/service_health/repair_outcomes/recent 一少就红（04 §A1）")
@@ -236,11 +236,11 @@ class OpsDashboardIT {
         JsonNode outcomes = data.get("repair_outcomes");
         assertThat(outcomes.get("verified").asLong()).isEqualTo(3L);
         assertThat(outcomes.get("failed").asLong()).isEqualTo(1L);
-        // 他方完成仍单列（是 verified 的子集，⛔ 与 verified 相加）
+        // 他方完成仍单独列出（已计入 verified，两者不能相加）
         assertThat(outcomes.get("already_paid_other").asLong()).isEqualTo(1L);
         assertThat(outcomes.get("not_effective").asLong()).isEqualTo(1L);
         assertThat(outcomes.get("inconclusive").asLong()).isEqualTo(1L);
-        // 终结量 = 4/5/6 三档共 6 行（⛔ 不是表内 9 行）⇒ 「成功率显得乐观」的防呆靠这一列
+        // 终结量 = 状态 4/5/6 三种共 6 行（不是表内 9 行）⇒ 防止只看成功率显得乐观的防呆列
         assertThat(outcomes.get("total_terminal").asLong()).as("terminal = VERIFIED+FAILED+ESCALATED").isEqualTo(6L);
         assertThat(data.get("kpis").get("repair_success_rate").asDouble())
                 .as("3/(3+1)：ESCALATED 两行既不入分子也不入分母")
@@ -274,7 +274,8 @@ class OpsDashboardIT {
         assertThat(ChronoUnit.HOURS.between(parseBucket(hourly.get(0).get("bucket").asText()),
                 parseBucket(hourly.get(1).get("bucket").asText()))).as("相邻桶差 1 小时").isEqualTo(1L);
 
-        // 事件归属：hourStart 那一桶 = created 2（I1+I8? I8 在 5 分钟桶内，同属该小时）+ resolved 2 + false_positive 1
+        // 事件归属：hourStart 那一桶 created=2（I1 与 SYNTH 都落在该小时）、resolved=1、false_positive=1
+        //（I5 与 I7 都在本小时收尾，后者按误报列统计）
         JsonNode currentHour = bucketContaining(hourly, anchor.truncatedTo(ChronoUnit.HOURS));
         assertThat(currentHour.get("created").asLong()).as("本小时检出 I1 + SYNTH").isEqualTo(2L);
         assertThat(currentHour.get("resolved").asLong()).as("resolved 只认 status=4 那行（I7 归 false_positive 列）").isEqualTo(1L);

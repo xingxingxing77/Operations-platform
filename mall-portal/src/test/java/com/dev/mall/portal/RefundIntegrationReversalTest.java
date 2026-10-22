@@ -25,13 +25,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * D95 第二半 · **退款成功时的同笔冲销**（2026-10-11 · A 档零服务 · 全 Mockito）。
+ * 退款成功时对积分/成长值做同笔冲销的单元测试（纯 Mockito，不起任何服务）。
  *
- * <p>治的缺口：退款链路上**从来没有**积分/成长值冲销（全仓 `grep 冲销` 零命中）⇒ 钱退了、当初挣的分还在。
- * 本批把冲销挂在 {@code markRefunded} 里，并把它**只跑一次**这件事钉在 `markRefundSuccessOnce` 这道 CAS 上。
+ * <p>补上的缺口：退款链路原先从来没有积分/成长值冲销——钱退了，当初挣的分还留在会员账上。
+ * 冲销挂在 {@code markRefunded} 之后执行，且"只跑一次"由 {@code markRefundSuccessOnce}
+ * 这条 CAS 更新保证（更新影响行数为 1 才代表本实例抢到了这笔退款的成功标记权）。
  *
- * <p>三条判据对应 D95 的三处待拍口径：① **冲销一次**（整单退逐值 / 部分退按比例）；
- * ② **重复回调不冲两次**（CAS 抢输 ⇒ 一次都不冲）；③ **冲销失败不阻断退款**。
+ * <p>三条主测试分别验证：冲销一次到位（整单退按订单原始值、部分退按退款比例）；
+ * 重复回调不冲第二次（CAS 抢输时一次都不冲）；冲销失败不阻断退款主流程。
  */
 class RefundIntegrationReversalTest {
 
@@ -52,7 +53,7 @@ class RefundIntegrationReversalTest {
         ReflectionTestUtils.setField(svc, "refundChannel", channel);
         ReflectionTestUtils.setField(svc, "portalCouponDao", couponDao);
         ReflectionTestUtils.setField(svc, "umsMemberService", memberService);
-        // 一条能走到"退款成功"的最小装配：抢到号 + 通道说成功 + CAS 抢赢
+        // 让退款流程能走到"退款成功"的最小装配：退款单绑定成功、通道返回成功、CAS 更新成功
         when(dao.bindRefundTrade(anyLong(), anyString(), any())).thenReturn(1);
         when(dao.markRefundSuccessOnce(anyLong())).thenReturn(1);
         when(channel.refund(any(RefundContext.class))).thenReturn(true);
@@ -85,7 +86,7 @@ class RefundIntegrationReversalTest {
     void fullRefundReversesTheExactOrderAmounts_once() {
         run(ctx("20.00", "20.00", 100, 50, 7L));
 
-        // 整单退 ⇒ 比例恰为 1 ⇒ 逐值等于订单原始值（⛔ 不走除法，不引舍入）
+        // 整单退时退款比例恰为 1，冲销值逐项等于订单原始值（不走除法，不引入舍入）
         verify(memberService, times(1)).reverseIntegrationAndGrowth(7L, 100, 50);
         verify(dao, times(1)).markRefundSuccessOnce(4L);
     }
@@ -94,13 +95,13 @@ class RefundIntegrationReversalTest {
     void partialRefundReversesProportionally() {
         run(ctx("5.00", "20.00", 100, 50, 7L));
 
-        // 5/20 = 1/4 ⇒ 积分 25；成长值 12.5 → HALF_UP → 13
+        // 退款比例 5/20 = 1/4：积分 100 的 1/4 是 25；成长值 50 的 1/4 是 12.5，按 HALF_UP 进到 13
         verify(memberService, times(1)).reverseIntegrationAndGrowth(7L, 25, 13);
     }
 
     @Test
     void lostCasReversesNothing() {
-        // 🔴 幂等口径：CAS 抢输（refund_status 已经是 1）⇒ 这笔副作用一次都不许跑
+        // 幂等约束：CAS 抢输（refund_status 已是 1，说明这笔退款已被处理）时，冲销这一副作用一次都不许执行
         when(dao.markRefundSuccessOnce(anyLong())).thenReturn(0);
         run(ctx("20.00", "20.00", 100, 50, 7L));
 
@@ -109,7 +110,7 @@ class RefundIntegrationReversalTest {
 
     @Test
     void reversalFailureDoesNotBreakTheRefund() {
-        // 钱已经出门 ⇒ 冲销炸了也只许记一条 warn（AGENTS「副作用不许打断主流程」；与券那半同口径）
+        // 退款资金已经成功出账，冲销失败只允许记一条 warn 日志，不许打断主流程（与优惠券返还的处理一致）
         doThrow(new RuntimeException("冲销炸了")).when(memberService)
                 .reverseIntegrationAndGrowth(any(), any(), any());
 
@@ -119,14 +120,14 @@ class RefundIntegrationReversalTest {
 
     @Test
     void missingMemberSkipsTheReversalWithoutError() {
-        // 订单读不到（memberId 为 null）⇒ 跳过 + 记 warn，⛔ 不猜、也不按 0 冲一条无主记录
+        // 退款上下文里 memberId 为 null（读不到订单归属）时跳过冲销并记 warn，不猜测归属、也不按 0 冲一条无主记录
         assertDoesNotThrow(() -> run(ctx("20.00", "20.00", 100, 50, null)));
         verify(memberService, never()).reverseIntegrationAndGrowth(any(), any(), any());
     }
 
     @Test
     void zeroPointsOrderReversesZero() {
-        // 秒杀单那类 integration/growth=0：照旧调一次、但传的是 0（空操作），⛔ 不给它开第二条路
+        // 秒杀单这类 integration/growth=0 的订单：照常调用一次冲销、只是传 0（空操作），不为它单独开一条跳过路径
         run(ctx("20.00", "20.00", 0, 0, 7L));
 
         verify(memberService, times(1)).reverseIntegrationAndGrowth(7L, 0, 0);

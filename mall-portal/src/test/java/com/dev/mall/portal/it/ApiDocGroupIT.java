@@ -23,15 +23,17 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 批241（接口文档线-甲）· portal 文档结构判据：{@code GET /v3/api-docs/mall-portal} 的 {@code paths}
- * 必须覆盖子包控制器（批241 把 {@code packages-to-scan} 从单个 {@code …portal.controller}
- * 提到 {@code com.dev.mall.portal}），且 controller 包内的既有口不许被挤出去（J2 阳性对照）。
+ * 校验 mall-portal 的 OpenAPI 文档（{@code GET /v3/api-docs/mall-portal}）覆盖了哪些控制器。
  *
- * <p>🔴 子包断言与阳性对照刻意分成<b>两个方法</b>：变异 M1（把 {@code packages-to-scan} 改回单包）
- * 要求「子包那条红、对照仍绿」—— 放同一个方法里，第一条断言红了后面的对照就跑不到。
+ * <p>springdoc 的 {@code packages-to-scan} 配置为 {@code com.dev.mall.portal}（整个 portal 模块，
+ * 此前只扫 {@code …portal.controller} 单包），因此子包里的控制器也必须出现在文档的 {@code paths}
+ * 中；同时 controller 包内的既有接口必须仍在——调整扫描范围时不得把已交付的接口挤出去。
  *
- * <p>证据落盘：响应原文写 {@code target/api-doc-mall-portal.json}（在 .gitignore 内），
- * 复核断言之外的内容直接读它。
+ * <p>子包断言与既有接口对照刻意分成两个方法：若合并进同一个方法，第一条断言失败后 JUnit
+ * 直接中止该方法，后面的对照断言不会执行，就无法区分「只有子包缺了」与「对照也坏了」。
+ *
+ * <p>每次请求会把响应原文写入 {@code target/api-doc-mall-portal.json}（已在 .gitignore 内），
+ * 需要复核断言之外的内容时直接读该文件。
  */
 @Tag("integration")
 @ActiveProfiles("it")

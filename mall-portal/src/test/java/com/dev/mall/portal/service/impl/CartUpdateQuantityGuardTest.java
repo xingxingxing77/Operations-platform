@@ -21,18 +21,19 @@ import static org.mockito.Mockito.when;
 import org.mockito.ArgumentCaptor;
 
 /**
- * 批341 · A19（台账 `plan/09` §6 A 段 19 行）：{@code /cart/update/quantity} 的数量守卫。
+ * {@code /cart/update/quantity} 接口数量守卫的单元测试。
  *
- * <p>改前 {@code OmsCartItemServiceImpl.updateQuantity} 对 quantity 不判空、不判正负 ⇒ 直接
- * {@code updateByExampleSelective} 写库，购物车行可被写成 {@code -5}/{@code NULL}。下单侧
- * （{@code OmsPortalOrderServiceImpl} 的数量守卫）会拒 ⇒ 属**脏数据档**、不是直接资损；
- * 但读侧券分摊 {@code new BigDecimal(quantity)} 与购物车展示跟着烂。现在与 {@code add():53-56}
- * 同形守卫（同文案），把写口收成同一条线。
+ * <p>修复前 {@code OmsCartItemServiceImpl.updateQuantity} 对 quantity 不判空、不判正负，直接经
+ * {@code updateByExampleSelective} 写库，购物车行可被写成 {@code -5} 或 {@code NULL}。下单侧
+ * （{@code OmsPortalOrderServiceImpl} 的数量守卫）会拒绝这类行，因此不属于直接资损，但读侧的
+ * 优惠券分摊（{@code new BigDecimal(quantity)}）与购物车展示会跟着出错。现在补上与 {@code add}
+ * 方法同形的守卫（错误文案一致），两个写入口行为对齐。
  *
- * <p>现库读数（2026-10-13 19:1x，本机 {@code cm-mysql}/mall）：活体（{@code delete_status=0}）脏行 0 条；
- * 仅 1 条软删历史残留（id=115、quantity/price 皆 NULL、{@code delete_status=1}、09-19 创建）。
+ * <p>数据库现状（本机 cm-mysql 的 mall 库，2026-10-13 核对）：有效行（{@code delete_status=0}）
+ * 中脏数据 0 条，仅 1 条软删历史残留（id=115、quantity/price 皆 NULL、{@code delete_status=1}）。
  *
- * <p>零容器：只 stub 一枚 mapper；HTTP 面的行为证明在 {@code PortalSearchFaceIT}。
+ * <p>本测试不起任何容器，只 stub 一个 {@link OmsCartItemMapper}；HTTP 层的行为验证在
+ * {@code PortalSearchFaceIT} 中。
  */
 class CartUpdateQuantityGuardTest {
 

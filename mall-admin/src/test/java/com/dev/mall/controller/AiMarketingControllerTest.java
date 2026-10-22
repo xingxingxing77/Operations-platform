@@ -30,11 +30,13 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批77-4 · 落库口（{@code POST /ai/marketing/confirm}）的三道门判据；🔴 批153 起协作方从
- * {@code SmsCouponService} 换成**守卫式写口** {@link AiMarketingCouponWriter}（它内部才调 create）。
+ * AI 营销确认接口（{@code POST /ai/marketing/confirm}）的准入与写库行为：
+ * 营销权限、登录会话、券形状三道校验全部通过后，才允许通过守卫式写口 {@link AiMarketingCouponWriter}
+ * 落库（由它内部再调用券的创建逻辑）。
  *
- * <p>主角仍是**反证**：没权限 / 没会话 / 形状不支持时，**一次都不许调 {@code couponWriter.write}**
- * —— 那是真的会往券表写一行。每条反证都配阳性对照（{@code exchangesWhenEverythingChecksOut}）。
+ * <p>重点是反向验证：任一校验不通过时，{@code couponWriter.write} 一次都不能被调用——
+ * 那会真的往券表写一行。正向路径由
+ * {@code exchangesWhenEverythingChecksOutAndRebuildsThePayloadServerSide} 作为对照。
  */
 class AiMarketingControllerTest {
 
@@ -89,7 +91,7 @@ class AiMarketingControllerTest {
     void unsupportedShapeIsRejectedBeforeAnyWrite() {
         when(umsAdminService.getCurrentUserDto()).thenReturn(user(7L, "13:优惠券管理"));
 
-        // 限定商品的券：要写 sms_coupon_product_relation，本版不做 ⇒ 明确拒（⛔ 不错映射）
+        // 限定商品的券需要写 sms_coupon_product_relation 关联表，本版未支持：明确拒绝，不能错映射成全场通用
         AiMarketingConfirmRequest scoped = new AiMarketingConfirmRequest("限定商品券", 0, new BigDecimal("50"),
                 null, new BigDecimal("500"), 3, 26L, 100);
 
@@ -104,7 +106,7 @@ class AiMarketingControllerTest {
     void discountPercentOutsideBoundsIsRejectedBeforeAnyWrite() {
         when(umsAdminService.getCurrentUserDto()).thenReturn(user(7L, "13:优惠券管理"));
 
-        // 🔴 批153：折扣券现在**支持**了，所以"形状不支持"那类反证换成了**界**：0.99 / 9.91 两侧都要拒
+        // 折扣券已支持，反向验证改为数值边界检查：低于下限（0.99）与高于上限（9.91）都要拒
         assertTrue(controller.confirm(discountRequest(new BigDecimal("0.99"))).getCode() != 200);
         assertTrue(controller.confirm(discountRequest(new BigDecimal("9.91"))).getCode() != 200);
         verify(couponWriter, never()).write(any());
@@ -126,7 +128,7 @@ class AiMarketingControllerTest {
         ArgumentCaptor<SmsCouponParam> captor = ArgumentCaptor.forClass(SmsCouponParam.class);
         verify(couponWriter).write(captor.capture());
         SmsCouponParam sent = captor.getValue();
-        // 落库用的是**服务端重建**的那一份：`type` 是券的种类、useType 全场通用、防空填字段非空
+        // 写口收到的是服务端重建后的参数：type 表示券种类、useType 固定为全场通用，必填字段不得为空
         assertEquals(0, sent.getType());
         assertEquals(0, sent.getUseType());
         assertEquals(1, sent.getPerLimit());

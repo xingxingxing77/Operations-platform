@@ -19,19 +19,19 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * MO-M11 工单 **11-4** 判据（卡 M11）：后台**软删**的**状态门**。
+ * 后台软删除订单的状态门：只有已完成(3)或已关闭(4)的订单允许被后台删除。
  *
- * <p>改前（判据先行应当红）：{@code OmsOrderServiceImpl#delete(List)} 的 example 只带
- * {@code delete_status = 0} ⇒ 🔴 **任意状态（含"已付款待发货"）都能被软删**；而会员侧
- * {@code OmsPortalOrderServiceImpl#deleteOrder} 一直是「只能删除已完成(3)或已关闭(4)的订单」。
- * 缺的那一半 = {@code AND status IN (3,4)}（与会员侧同口径）。
+ * <p>修复前 {@code OmsOrderServiceImpl#delete(List)} 的查询条件只带 {@code delete_status = 0}，
+ * 任意状态（含「已付款待发货」）都能被软删；而会员侧 {@code OmsPortalOrderServiceImpl#deleteOrder}
+ * 一直是「只能删除已完成(3)或已关闭(4)的订单」。本次补上缺失的 {@code AND status IN (3,4)}，
+ * 与会员侧规则保持一致。
  *
- * <p>四格：① 已完成(3) ⇒ 可删（1 行、`delete_status=1`）；② 已关闭(4) ⇒ 可删；
- * ③ **已付款待发货(1) ⇒ 0 行 且 `delete_status` 仍 0**（承重格）；④ 待付款(0) ⇒ 0 行。
- * 其中 ①② 是「不误伤」的阳性面，③④ 是状态门本身。
+ * <p>四条用例：① 已完成(3) 可删（1 行、delete_status=1）；② 已关闭(4) 可删；
+ * ③ 已付款待发货(1) 返回 0 行且 delete_status 仍为 0（核心防护）；④ 待付款(0) 返回 0 行。
+ * 其中 ①② 验证不误伤可删订单，③④ 是状态门本身。
  *
- * <p>🔴 变异锚点：把新加的 {@code andStatusIn(Arrays.asList(3,4))} 摘掉 ⇒ ③④ 恰红。
- * 夹具号段 995_7xx，{@code @AfterEach} 删净（只删本类造的行）。
+ * <p>守护方式：若把新加的 {@code andStatusIn(Arrays.asList(3,4))} 摘掉，用例 ③④ 应当失败。
+ * 夹具订单 id 使用 995_7xx 号段，{@code @AfterEach} 清理且只删本类插入的行。
  */
 @Tag("integration")
 @ActiveProfiles("it")

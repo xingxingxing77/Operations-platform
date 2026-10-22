@@ -17,13 +17,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批259 · 回复建议口（{@code POST /internal/comment-ai/reply-suggestion/{id}}）服务侧的口径。
+ * 商品评价的 AI 回复建议（{@code POST /internal/comment-ai/reply-suggestion/{id}}）服务侧行为。
  *
- * <p>这一格的特殊性：它是**同步、点一下花一次钱**的，所以前四条钉的是<b>什么情况下一次模型都不该打</b>：
- * 功能没开、或这条评价压根没有正文 ⇒ 直接回 reason，⛔ 不许先把请求发出去再等失败。
+ * <p>该调用是同步的，且每次都会消耗一次模型生成费用，因此前四条用例验证「什么情况下一次模型请求都不该发出」：
+ * 功能未配置、或评价没有正文时，直接返回原因（reason），而不是先发出请求再等它失败。
  *
- * <p>后三条（同一批补的）钉的是<b>对面给了形状之后</b>那一格：真桩口起 JDK {@link HttpServer}，
- * 因为"失败时 text 必须是空"这条纪律落在**响应映射**上，前四条走的是早退分支，一条也抓不到它。
+ * <p>后三条验证 mall-ai 返回响应之后的映射行为：用 JDK 内置 {@link HttpServer} 起真实桩服务——
+ * 「失败时 text 必须为空」这条规则落在响应映射上，前四条走的早退分支覆盖不到它。
  */
 class CommentAiSuggestionTest {
 
@@ -70,7 +70,7 @@ class CommentAiSuggestionTest {
         CommentAiService service2 = new CommentAiService(blank, UNREACHABLE, "tok", 500, 1000, 1);
 
         assertThat(service2.suggestReply(7002L).reason()).isEqualTo("no-content");
-        // 阳性对照：base-url 是必然连不上的环回端口 ⇒ 若真发了请求，reason 会是异常类名而不是 no-content
+        // 对照：base-url 指向必然连不上的环回端口，若真的发出了请求，reason 会是异常类名而不是 no-content
         Mockito.verify(blank).selectForAnalysis(7002L);
     }
 
@@ -89,9 +89,9 @@ class CommentAiSuggestionTest {
     }
 
     /**
-     * 🔴 下面三条打的是 `suggestReply` 的**最后一格**（把 mall-ai 的响应翻成 `SuggestionOutcome`）。
-     * 上面四条都走的是"压根没发出去"那几档 ⇒ 这一格若写错（比如把对面的 text 无条件透传），
-     * 前四条一条都抓不到 —— 所以这里用 JDK 内置 {@link HttpServer} 起桩口把**对面给的形状**钉住。
+     * 下面三条覆盖 {@code suggestReply} 的最后一段逻辑：把 mall-ai 的响应翻成 {@code SuggestionOutcome}。
+     * 前四条都走「请求未发出」的早退分支，这段映射若写错（比如把对面的 text 无条件透传），
+     * 前四条一条也抓不到，所以用 JDK 内置 {@link HttpServer} 起桩服务固定对面返回的形状。
      */
     @Test
     @DisplayName("对面回 ok=false 却带着半截文本 ⇒ 收成空文本（守卫：不合规的草稿不许递给运营）")
@@ -103,7 +103,7 @@ class CommentAiSuggestionTest {
         CommentAiService.SuggestionOutcome got = service.suggestReply(7001L);
 
         assertThat(got.ok()).isFalse();
-        // 这条是本轮的主判据：对面的 ok=false 已被守卫判死，⛔ 那句带承诺的话不许穿过 portal
+        // 关键断言：ok=false 已被守卫判为不可用，带承诺的文案不允许透传给运营
         assertThat(got.text()).as("没起草成的文本必须整条丢掉").isEmpty();
         assertThat(got.reason()).isEqualTo("forbidden-promise:退款");
     }

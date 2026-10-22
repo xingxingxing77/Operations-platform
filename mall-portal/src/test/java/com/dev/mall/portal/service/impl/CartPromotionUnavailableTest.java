@@ -20,20 +20,22 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * P-22-a：购物车里出现「算不出促销的行」时，只许降级那一行，不许把整页打成 HTTP 500。
+ * 购物车促销计算对「算不出促销的行」的容错：只降级出问题的那一行，绝不让 {@code GET /cart/list/promotion}
+ * 整页报 500。
  *
- * <p>一手起点是 09-26 PC 前端联调：往 {@code oms_cart_item} 插一条 {@code product_id} 对不上任何商品的行之后，
- * {@code GET /cart/list/promotion} 直接 500 —— 根因是 {@code OmsPromotionServiceImpl} 里
- * {@code getPromotionProductById} 查不到就回 null，紧接着 {@code promotionProduct.getPromotionType()} 解引用它。
- * 同族的还有「商品在、SKU 被删了」和「这行压根没带规格」两处。
+ * <p>背景：{@code OmsPromotionServiceImpl} 里 {@code getPromotionProductById} 查不到商品会返回 null，
+ * 紧接着的 {@code promotionProduct.getPromotionType()} 会解引用它——只要购物车混进一条
+ * {@code product_id} 对不上任何商品的行（例如 {@code oms_cart_item} 里的脏数据），整个接口就 500。
+ * 同类的坏行还有两种：商品还在但 SKU 已被删、购物车行压根没带规格（SPU 级商品）。
  *
- * <p>P-22-b 在这一堆之上加的是「为什么不行」那一枚枚举（{@code availability}）：判据①~⑦ 钉三态各归各位、
- * 优先级、边界（刚好买得起）、以及「读不到状态列不许判失效」；🔴 判据⑥ 同时是批31 那条老约束的保险丝
- * —— 打标这件事一旦漏了某条出口（本轮现证：整组被摘出去时那条 {@code continue} 就漏过，降级行带着 null 回前端），
- * 这一条当场红。
+ * <p>被钉住的行为分两层。降级层：坏行必须留在返回列表里（静默丢行会让购物车数量与结算数量对不上），
+ * 回填购物车快照价、促销减价记 0。标注层：{@code availability} 枚举回答「为什么不行」——
+ * 可用 / 商品不可用（后台删除优先于下架）/ 规格不可用 / 库存不足；正常行必须仍是 AVAILABLE；
+ * 金额与促销文案不因打标签而改变；状态列读不到（null）时按可用处理，null 不是失效的证据；
+ * 数量刚好等于真实库存不算库存不足（比较符必须是 &lt; 而不是 &lt;=）。
  *
- * <p>零容器：促销计算只依赖 {@link PortalProductDao} 那一条查询，把它 stub 掉就能钉纯逻辑；
- * 真库往返在 IT 档另跑。
+ * <p>纯单元测试：促销计算只依赖 {@link PortalProductDao} 一条查询，stub 掉它即可覆盖纯逻辑；
+ * 走真库的链路由集成测试另行覆盖。
  */
 class CartPromotionUnavailableTest {
 
@@ -76,7 +78,7 @@ class CartPromotionUnavailableTest {
         return cartItem;
     }
 
-    /** 按购物车行 id 取结果：这个列表的顺序不是契约（前端按 id 渲染），别拿位置当判据。 */
+    /** 按购物车行 id 取结果：返回列表的顺序不是契约（前端按 id 渲染），断言不要依赖位置。 */
     private CartPromotionItem rowOf(List<CartPromotionItem> items, long cartItemId) {
         return items.stream().filter(i -> Long.valueOf(cartItemId).equals(i.getId())).findFirst().orElseThrow();
     }
@@ -147,7 +149,7 @@ class CartPromotionUnavailableTest {
         assertThat(result.get(0).getAvailability()).as("批31 那句「别给人家扣失效帽子」现在有了机器可查的落点").isEqualTo(CartItemAvailability.AVAILABLE);
     }
 
-    /* ────────────────────────────── P-22-b：三态分区要有的那一枚枚举列 ────────────────────────────── */
+    /* ────────────────────────────── availability 三态标注相关的用例 ────────────────────────────── */
 
     private PromotionProduct product(long id, int promotionType, Integer publishStatus, Integer deleteStatus, PmsSkuStock... skus) {
         PromotionProduct product = product(id, promotionType, skus);

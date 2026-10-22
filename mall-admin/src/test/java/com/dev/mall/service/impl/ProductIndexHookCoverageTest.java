@@ -25,15 +25,16 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批25 · 「改到会进 ES 文档的那个字段」的写口，必须登记一次单条同步。
+ * 验证"修改会进入 ES 文档的字段"的写入口，必须登记一次单条索引同步。
  *
- * <p>🔴 为什么不是给每个方法各写一条用例：挂钩点本身一行的确率很低，真正的风险是<strong>下一个会话不知道边界在哪</strong>——
- * 要么漏挂（后台标了首页推荐、前台按推荐排序搜不到），要么把没有该字段的方法也挂一遍（空转还多占队列）。
- * 所以本类同时钉三件事：<strong>该挂的挂了（1、2）</strong>、<strong>不该挂的确实没挂（3 的阴性对照）</strong>、
- * <strong>"该不该"这个判断的依据来自 mall-search 的取数 SQL 而不是本仓的记忆（3 的文档字段守卫）</strong>。
+ * <p>不为每个方法各写一条用例的原因：挂钩点本身出错概率很低，真正的风险是边界不清——
+ * 要么漏挂（后台标了首页推荐、前台按推荐排序却搜不到），要么把不含该字段的方法也挂一遍（空转）。
+ * 所以本类同时验证三件事：<strong>该挂的挂了（前两案）</strong>、<strong>不该挂的确实没挂（第三案的反向验证）</strong>、
+ * <strong>"该不该"这个判断的依据来自 mall-search 的取数 SQL 而不是凭记忆（第三案对文档字段的守卫）</strong>。
  *
- * <p>判据形状选行为断言而不是扫源码：本文件里的类方法体靠数花括号切不开（注释与字符串里的 <code>{</code> 会带偏计数，
- * 实测会把 {@code updateVerifyStatus} 切成 4531 字的"胖方法"）⇒ 扫源码的判据是<strong>恒真判据</strong>，宁可用 Mockito 直接验调用。
+ * <p>断言选行为验证而不是扫源码数方法体：本文件的类方法体靠数花括号切不开
+ * （注释与字符串里的 <code>{</code> 会带偏计数，会把 {@code updateVerifyStatus} 切成 4531 字的"胖方法"），
+ * 扫源码的检查等于永远通过、发现不了问题，因此宁可用 Mockito 直接验证调用。
  */
 class ProductIndexHookCoverageTest {
 
@@ -42,10 +43,10 @@ class ProductIndexHookCoverageTest {
     @Mock
     private PmsProductMapper productMapper;
     @Mock
-    private com.dev.mall.dao.PmsProductDao productDao; // MO-D104-2b：软删入口现在先查一次「在途已付款单」，缺这枚 mock 会是 NPE 而不是判据红
+    private com.dev.mall.dao.PmsProductDao productDao; // 软删入口现在会先查一次「在途已付款单」：缺这枚 mock 会在断言前先抛 NPE
     @Mock
     private ProductIndexSyncService productIndexSyncService;
-    /** `updateVerifyStatus` 除了改商品还要写审核记录（`PmsProductServiceImpl:380`）⇒ 不补这个 mock 就是 NPE，而不是判据红。 */
+    /** updateVerifyStatus 除了改商品还要写审核记录（见 {@code PmsProductServiceImpl}），不补这个 mock 会直接 NPE。 */
     @Mock
     private com.dev.mall.dao.PmsProductVertifyRecordDao productVertifyRecordDao;
 

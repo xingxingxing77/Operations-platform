@@ -29,18 +29,18 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批337 判据① · 退券必须按 **order_id** 归还（{@code OmsPortalOrderServiceImpl#returnCouponByOrder}）。
+ * 订单取消/超时后按 order_id 归还已用优惠券（{@code OmsPortalOrderServiceImpl#returnCouponByOrder}）。
  *
- * <p>改前取消/超时两支都走 {@code updateCouponStatus(couponId, memberId, 0, null, null)}，那句按
- * （会员, 券模板, 已使用）取 {@code get(0)} 再改 —— 同一张模板领了两张（{@code per_limit>1}，本仓
- * {@code insertHistoryIfQuotaLeft} 明确支持多领）挂在两张在途订单上时，取消 A 单翻掉的是 **B 单** 那张券：
- * B 单的折扣还留在订单上、券却回到「未使用」可以再花一次，而 A 单自己那张仍挂着「已使用」。
- * 现在两支共用退款那支既有的 {@code PortalCouponDao.returnUsedCouponByOrder}（条件只有 order_id + use_status=1，
- * use_status 一变重复调用即 0 行 ⇒ 幂等）。
+ * <p>历史缺陷：取消与超时两支都走 {@code updateCouponStatus(couponId, memberId, 0, null, null)}，
+ * 按（会员, 券模板, 已使用）取 {@code get(0)} 再改。同一张券模板允许领多张（{@code per_limit>1}，
+ * {@code insertHistoryIfQuotaLeft} 明确支持多领）且分别挂在两张在途订单上时，取消 A 单改掉的可能是
+ * B 单那张券：B 单的折扣还留在订单上，券却回到"未使用"可以再用一次，而 A 单自己的那张仍挂着"已使用"。
+ * 现在两支共用退款链路既有的 {@code PortalCouponDao.returnUsedCouponByOrder}（条件只有
+ * order_id + use_status=1，use_status 变化后重复调用更新 0 行，天然幂等）。
  *
- * <p>🔴 反恒真的两半：① 断言**订单粒度那句被以正确的 orderId 调用**；② 断言**旧的 mapper 写路径一次都没被碰**
- * （只断①的话，两条路都走也能过）。核销那一支不在本类里 —— 它保持 {@code get(0)} 是合法的（挑哪张都对），
- * 见方法注释，⛔ 别顺手"优化"。
+ * <p>为避免断言恒真，两类断言缺一不可：一是按订单粒度的归还必须以正确的 orderId 被调用；
+ * 二是旧的按（会员, 券模板）逐条改写的 mapper 路径一次都不能被调用（只断前者时两条路径并存也能通过）。
+ * 下单核销选券保持"取第一条"是合法的（选哪张都等价），见方法注释，不要顺手改成订单粒度。
  */
 class CouponReleaseByOrderTest {
 

@@ -7,25 +7,25 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 
 /**
- * 四张 admin IT 的「已登录」seam（批28 · admin 鉴权，T-13 代码面）。
+ * 给四张 admin 集成测试提供「已登录」的默认请求头。
  *
- * <p>批28 给 mall-admin 接上登录守卫后，MockMvc 直发的请求（不带 Authorization）会全 401 —— 而
+ * <p>mall-admin 接上登录守卫后，MockMvc 直发的请求（不带 Authorization）会全部 401，而
  * {@code ProductUpdateGuardIT} / {@code SkuDeleteGuardIT} / {@code MinioUploadEchoIT} / {@code EsSyncFailLogIT}
- * 钉的是<b>业务守卫</b>，不是鉴权本身。本类给它们的每个请求默认补一个<b>真会话</b>的 token：
- * {@code StpUtil.createLoginSession(id)} 写进 IT 夹具的 Redis（{@code AdminItMiddleware} 起的），
+ * 验证的是业务守卫而不是鉴权本身。本类为它们的每个请求默认补一个真会话的 token：
+ * {@code StpUtil.createLoginSession(id)} 写入集成测试夹具的 Redis（由 {@code AdminItMiddleware} 启动），
  * 与拦截器 {@code StpUtil.checkLogin()} 读的是同一份会话。
  *
- * <p>🔴 刻意<b>不</b>关拦截器（那会让四张 IT 的读数变成"鉴权没生效下的业务读数"）。
- * 鉴权本身的判据在 {@code AdminAuthGuardIT} —— 它不 import 本类（它测的就是"没有登录态"这一侧）。
+ * <p>刻意不关闭拦截器：关掉之后测到的是「鉴权没生效时的业务行为」，与真实链路不符。
+ * 鉴权本身由 {@code AdminAuthGuardIT} 覆盖，那个类不引用本类（它测的正是没有登录态的一侧）。
  *
- * <p>为什么不是逐请求手加头：四张 IT 共几十处 {@code perform}，逐处加必漏；{@code defaultRequest}
- * 是 MockMvc 的缺省机制，只在请求**未显式带同名头**时补齐 —— 各 IT 自己构造的
- * {@code InternalAuthInterceptor.HEADER} 等专用头不受影响。
+ * <p>之所以不逐请求手加头：四张测试类共几十处 {@code perform}，逐处添加必然有遗漏；
+ * {@code defaultRequest} 是 MockMvc 的缺省机制，只在请求未显式带同名头时补齐，
+ * 各类自己构造的 {@code InternalAuthInterceptor.HEADER} 等专用头不受影响。
  */
 @TestConfiguration
 public class AdminItAuthSeam {
 
-    /** 测试用管理员 id：998_999_xxx 段是本仓 IT 夹具的保留段，不与任何种子 ums_admin 冲突 */
+    /** 测试用管理员 id：998_999_xxx 是集成测试夹具的保留号段，不会与任何种子 ums_admin 记录冲突。 */
     static final long IT_ADMIN_ID = 998_999_001L;
 
     @Bean

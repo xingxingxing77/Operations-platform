@@ -31,25 +31,26 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * MO-M12wf-9（拍板件②）：M12 工作流的 **admin 网关代理口** `OpsWorkflowController` ——
- * 前端（Sa-Token）→ mall-admin `/ops/workflows` 四口 → mall-ai（服务轨转发）。
+ * 运维工作流的 admin 网关代理口 {@code OpsWorkflowController}：
+ * 前端（Sa-Token 登录态）→ mall-admin {@code /ops/workflows} 四个接口 → mall-ai（服务间转发）。
  *
- * <p>钉四发（mall-ai 用**真 HttpServer 桩**扮，端口注入 `mall.ai.base-url`）：
+ * <p>覆盖四个场景（mall-ai 用真实 HttpServer 桩扮演，随机端口注入 {@code mall.ai.base-url}）：
  * <ol>
- *   <li><b>建 run 透传</b>：202 + `Location` + 信封原样回；桩必须收到 `X-Mall-Internal-Token`
- *       与 `X-Mall-Actor: admin:{loginId}`（actor 取 Sa-Token 会话，⛔ 请求体自报）；</li>
- *   <li><b>匿名 401</b>：无 Sa-Token 会话 ⇒ 401（桩收不到请求——网关守卫先拦）；</li>
- *   <li><b>404/409 透传</b>：mall-ai 的拒绝原样透传（⛔ 不吞成 200）；</li>
- *   <li><b>tick/list/detail 形状</b>：GET 两口 + tick 口路径正确。</li>
+ *   <li><b>建 run 透传</b>：202 + {@code Location} 响应头 + 响应信封原样返回；桩必须收到
+ *       {@code X-Mall-Internal-Token} 与 {@code X-Mall-Actor: admin:{loginId}}（actor 取自 Sa-Token 会话，
+ *       请求体自报的身份无效）；</li>
+ *   <li><b>匿名 401</b>：无 Sa-Token 会话 ⇒ 401（桩收不到请求——登录守卫先拦）；</li>
+ *   <li><b>404/409 透传</b>：mall-ai 的拒绝原样透传，不吞成 200；</li>
+ *   <li><b>tick/list/detail 形状</b>：GET 两口 + tick 口路径与参数正确。</li>
  * </ol>
- * 🔴 零 mall-ai 进程：桩按路径回罐头 JSON，转发正确性只看"桩收到了什么"与"前端拿到了什么"。
+ * 全程不启动真实 mall-ai 进程：桩按路径返回固定的 JSON，转发正确性只看"桩收到了什么"与"前端拿到了什么"。
  */
 @Tag("integration")
 @ActiveProfiles("it")
 @SpringBootTest(properties = {
-        "mall.ops.enabled=true",   // 🔴 R2(B-16)：OpsWorkflowController 加了 @ConditionalOnProperty(mall.ops.enabled=true)；
-                                   //    本 IT 测的是代理口本体 ⇒ 必须把门控打开（关门那格由别的判据承重）
-        "mall.ops.repair.precheck-secret=it-m12wf9-precheck-placeholder-not-a-secret",  // 打开 ops 面后 OpsRepairGateway 的 fail-loud 必填项
+        "mall.ops.enabled=true",   // OpsWorkflowController 带 @ConditionalOnProperty(mall.ops.enabled=true)；
+                                   //    本类测的是代理口本体，必须把开关打开（关闭态的行为由其他用例覆盖）
+        "mall.ops.repair.precheck-secret=it-m12wf9-precheck-placeholder-not-a-secret",  // 打开 ops 功能后 OpsRepairGateway 的必填配置（缺失则启动失败）
         "mall.internal.token=it-m12wf9-proxy-placeholder-not-a-secret",
         "mall.ai.base-url=http://127.0.0.1:0",   // 真端口由 DynamicPropertySource 回填
         "spring.cloud.nacos.config.enabled=false",
@@ -57,7 +58,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
         "management.tracing.enabled=false",
 })
 @AutoConfigureMockMvc
-@Import(AdminItAuthSeam.class) // 代理口在 /ops/** 登录守卫之下：判据要带登录态
+@Import(AdminItAuthSeam.class) // 代理口在 /ops/** 登录守卫之下：请求需要登录态
 class OpsWorkflowProxyIT {
 
     private static final String TEST_ONLY_JWT_SECRET = "it-m12wf9-" + UUID.randomUUID();
@@ -98,7 +99,7 @@ class OpsWorkflowProxyIT {
         }
     }
 
-    /** 桩：记录「METHOD path|token|actor|body」，按 mode 回罐头（建 run ⇒ 202+Location，其余 200/404/409）。 */
+    /** 桩：把每次请求记成"METHOD path|token|actor|body"存入 seen；建 run 返回 202+Location，其余按 stubMode 返回 200/404/409。 */
     private static void handleStub(HttpExchange ex) throws IOException {
         String token = ex.getRequestHeaders().getFirst("X-Mall-Internal-Token");
         String actor = ex.getRequestHeaders().getFirst("X-Mall-Actor");
@@ -147,7 +148,7 @@ class OpsWorkflowProxyIT {
     @DisplayName("建 run 透传：202 + Location + 信封；桩收到内网令牌与 Sa-Token actor（⛔ 请求体自报不算）")
     void createProxiesStatusLocationAndActor() throws Exception {
         MvcResult r = mockMvc.perform(post("/ops/workflows")
-                        .header("X-Mall-Actor", "self-reported")   // ⛔ 自报身份：必须被覆盖成会话 actor
+                        .header("X-Mall-Actor", "self-reported")   // 自报身份：必须被覆盖成会话里的 actor
                         .contentType("application/json")
                         .content("{\"incident_id\":88,\"order_id\":1024}"))
                 .andReturn();
@@ -165,7 +166,7 @@ class OpsWorkflowProxyIT {
     @Test
     @DisplayName("匿名（坏 Authorization 头显式压过 seam）⇒ 401，mall-ai 桩收不到请求")
     void anonymousIsRejectedBeforeProxying() throws Exception {
-        // seam 的 defaultRequest 只在头缺失时补；显式塞坏头 = 「未登录」那一侧（CommentAi 同款先例）
+        // AdminItAuthSeam 的 defaultRequest 只在 Authorization 头缺失时补；显式塞一个坏头模拟的是"未登录"这一侧
         MvcResult denied = mockMvc.perform(post("/ops/workflows")
                 .header("Authorization", "Bearer not-a-real-admin-token")
                 .contentType("application/json").content("{}")).andReturn();

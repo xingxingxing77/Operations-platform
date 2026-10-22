@@ -15,12 +15,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A5 重分析口的**路径契约**单测（不起上下文，随 {@code mvn -o test} 默认可跑）。
+ * 评论重分析接口的路径契约单测（不启动上下文，默认 {@code mvn -o test} 就能跑）。
  *
- * <p>钉的是形状而不是行为：重分析口会**真的花模型的钱**，而 mall-portal 对它的唯一保护就是
- * 「落在 `/internal/` 前缀里 ⇒ 被 {@code InternalAuthConfig} 的 {@code X-Mall-Internal-Token} 拦截」这一条结构事实
- * —— C 端网关的登录兜底管不到直连 {@code :8085} 那一跳（同 mall-search 那条）。
- * 所以「端点被挪出 `/internal/`」这种失败必须由反射从注解读路径来抓；手写死路径字符串的断言改了注解也不会红。
+ * <p>验证的是路径形状而不是行为：重分析接口会真实调用付费模型，而 mall-portal 对它的唯一保护是
+ * 「落在 {@code /internal/} 前缀里，从而被 {@code InternalAuthConfig} 按 {@code X-Mall-Internal-Token} 拦截」
+ * 这一条结构事实 —— C 端网关的登录校验覆盖不到直连 {@code :8085} 的那一跳（mall-search 同理）。
+ * 因此「端点被挪出 {@code /internal/}」这类问题必须用反射从注解读取路径才能发现；
+ * 把路径写成字符串常量的断言，改了注解也照样通过。
  */
 class InternalCommentControllerGuardTest {
 
@@ -47,7 +48,7 @@ class InternalCommentControllerGuardTest {
                 }
             }
         }
-        // 阳性对照：只读的 /for-index 不该被算进来（否则这条断言可能因为"一个都没扫到"而恒真）
+        // 正向对照：只读的 /for-index 不该被算进来，否则下面的断言可能因为「一个都没扫到」而恒真
         assertEquals(1, mutating.size(), "本控制器写端点应恰为 /{id}/reanalyze：" + mutating);
         assertTrue(unguarded.isEmpty(), "这些会花模型钱/写库的端点不在守卫覆盖面内：" + unguarded);
     }

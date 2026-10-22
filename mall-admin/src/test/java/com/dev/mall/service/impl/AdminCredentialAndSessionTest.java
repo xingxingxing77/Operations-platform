@@ -21,18 +21,20 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * 批339 判据 · 后台凭据外泄与「停用不吊销会话」两格。
+ * 后台管理员接口的两处安全行为：凭据不外泄、停用/删除后吊销在线会话。
  *
- * <p>① {@code /admin/list} 与 {@code /admin/{id}} 改前直接把 model 序列化出去，而 {@code UmsAdmin.password}
- * 全仓没有 {@code @JsonIgnore} ⇒ 任何登录管理员（或一枚脚本）能把**全体后台账号的 BCrypt 散列**整批拉走离线破解。
- * 清在这里而不是给 model 加注解：注解会连 {@code /admin/update} 的请求体一起吃掉（{@code register} 里显式
- * {@code setPassword(null)} 才是这份代码的原意）。
+ * <p>凭据外泄：{@code /admin/list} 与 {@code /admin/{id}} 此前直接把实体序列化返回，而
+ * {@code UmsAdmin.password} 没有 {@code @JsonIgnore}，任何登录管理员都能把全部后台账号的
+ * BCrypt 散列整批拉走离线破解。在 service 返回前清空 password，而不是给实体加注解：
+ * 注解会把 {@code /admin/update} 请求体里的 password 一起清掉（注册路径里显式
+ * {@code setPassword(null)} 才是这份代码的原意，加注解会改变这些写入路径的行为）。
  *
- * <p>② 停用/删除只清了业务缓存：{@code status} 只在 {@code login():100} 读一次，拦截器只做
- * {@code StpUtil.checkLogin()}（{@code AdminAuthWebConfig:91}），而 {@code application.yml:125-127} 是
- * {@code timeout: 604800} + {@code active-timeout: -1} ⇒ **被停用的账号拿着旧票还有 7 天全权**。
- * 吊销抽成 {@code protected revokeAdminSession} 这枚接缝：单测档没有 Sa-Token 上下文（{@code StpUtil} 是静态门），
- * 只能钉「谁被触发」与「失败必须响亮」；**真票当场失效那一格由 {@code AdminSessionGuardIT} 在容器里证**。
+ * <p>会话吊销：停用/删除只清业务缓存是不够的——{@code status} 只在登录时读取一次，
+ * 登录后的请求只做 {@code StpUtil.checkLogin()}，而 {@code application.yml} 配置的是
+ * {@code timeout: 604800} + {@code active-timeout: -1}，被停用的账号拿着旧令牌还有 7 天全权。
+ * 吊销逻辑抽成 {@code protected revokeAdminSession} 接缝：纯单测没有 Sa-Token 上下文
+ * （{@code StpUtil} 是静态调用），只能验证「哪些操作触发了吊销」与「吊销失败必须向上抛错」；
+ * 令牌当场真实失效由容器内的 {@code AdminSessionGuardIT} 覆盖。
  */
 class AdminCredentialAndSessionTest {
 
@@ -42,7 +44,7 @@ class AdminCredentialAndSessionTest {
     private UmsAdminMapper adminMapper;
     private UmsAdminCacheService cacheService;
 
-    /** 记录吊销触发的子类（接缝存在的理由之一） */
+    /** 记录吊销被触发的子类，便于断言「哪些操作触发了吊销、各触发几次」。 */
     private static class Recording extends UmsAdminServiceImpl {
         final List<String> revoked = new ArrayList<>();
 
@@ -108,7 +110,7 @@ class AdminCredentialAndSessionTest {
         service.update(ADMIN_ID, disable);
         assertEquals(List.of(ADMIN_ID + "/停用"), service.revoked);
 
-        // 正向的反面：把状态改回 1 不该踢人（否则会误伤正在干活的账号）
+        // 反向验证：把状态改回 1（重新启用）不该踢人，否则会误伤正在正常使用的账号
         UmsAdmin enable = new UmsAdmin();
         enable.setStatus(1);
         service.update(ADMIN_ID, enable);

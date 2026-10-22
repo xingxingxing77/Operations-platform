@@ -26,18 +26,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * MO-D104-7b 支付域事件台账（兼事务性 Outbox）的落库判据，逐条对着细化稿 §5 的 T1~T5 打。
+ * 支付域事件流水表 {@code ops_trade_event}（兼事务性 Outbox）的落库行为测试：
+ * 覆盖同事务回滚、幂等去重、四类来源标识、被拒回调落账、总开关关闭五个场景。
  *
- * <p>🔴 <strong>夹具取档（M9-fixtures 批改写）</strong>：本表<b>已挂进</b> {@link MallMysqlContainer#SCHEMA_SCRIPTS}
- * —— 共享夹具从此是唯一灌表来源；M1 期那三枚守卫（{@code OpsSchemaGuardIT} / {@code OpsAccountGuardIT} /
- * {@code OpsRoutineBehaviorIT}）的枚数口径同批 9→10（现库 2026-10-18 一手读数 = `ops_%` 十张）。
- * 历史口径（自灌、九表不动）记在 {@code docs/database/schema-changes.md} 的 MO-D104-7b 一节。
+ * <p>建表由共享夹具负责：本表已挂进 {@link MallMysqlContainer#SCHEMA_SCRIPTS}，
+ * 共享夹具是唯一的建表入口；{@code OpsSchemaGuardIT} / {@code OpsAccountGuardIT} /
+ * {@code OpsRoutineBehaviorIT} 三个测试同样依赖这套共享夹具灌表。
  *
- * <p>🔴 开关：本类用 {@code mall.trade-event.enabled=true} 起舱（细化稿 D6「dev/IT 显式开」），
- * T1 的关档对照靠 {@link #t1_disabledSwitchKeepsMainFlowByteIdentical()} 里反射翻 bean 那一段。
+ * <p>开关：本类以 {@code mall.trade-event.enabled=true} 启动；开关关闭时的对照
+ * 由 {@link #t1_disabledSwitchKeepsMainFlowByteIdentical()} 通过反射翻转 bean 字段完成。
  *
- * <p>号段 99.6 万，且 <b>⛔ 不许在 {@code oms_order}/{@code pms_sku_stock} 里留 {@code id >= 980000} 的残留</b>
- * —— {@code SeckillGuardIT} 与 {@code PaymentCallbackIT} 的收尾守卫是号段级全局断言。
+ * <p>夹具固定用 99.6 万号段，且<b>不得在 {@code oms_order}/{@code pms_sku_stock} 里留 {@code id >= 980000} 的残留</b>
+ * —— {@code SeckillGuardIT} 与 {@code PaymentCallbackIT} 的收尾守卫按号段做全局断言。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -59,10 +59,10 @@ class TradeEventOutboxIT {
     private static final long MEMBER_ID = 996_301L;
     private static final int QTY = 2;
 
-    /** T2 撑爆列用：`source` 是 VARCHAR(32)，40 字符在 STRICT_TRANS_TABLES 下必报 1406 */
+    /** 用于撑爆 source 列：source 是 VARCHAR(32)，40 字符在 STRICT_TRANS_TABLES 下必然报 1406 错误 */
     private static final String OVERLONG_SOURCE = "x".repeat(40);
 
-    // 每一格一对（SKU/订单），互不干扰，读数才能归因到自己那一发
+    // 每个用例一对（SKU/订单）id，互不干扰，读数才能归因到对应那一条
     private static final long SKU_T2_FAIL = 996_002L;
     private static final long ORDER_T2_FAIL = 996_102L;
     private static final long SKU_T2_OK = 996_003L;
@@ -101,7 +101,7 @@ class TradeEventOutboxIT {
         registry.add("sa-token.jwt-secret-key", () -> TEST_ONLY_JWT_SECRET);
     }
 
-    /** 🔴 M9-fixtures 起：灌表责任在共享夹具（{@code MallMysqlContainer.SCHEMA_SCRIPTS} 点名），本类只留存在断言。 */
+    /** 建表责任在共享夹具（{@code MallMysqlContainer.SCHEMA_SCRIPTS} 点名），本类只断言表已存在。 */
     @BeforeAll
     static void loadLedgerTable() {
         MallMysqlContainer.ensureSchemaLoaded();
@@ -114,15 +114,15 @@ class TradeEventOutboxIT {
     void restoreSwitchAndClean() {
         setSwitch(true);
         MallMysqlContainer.update(
-                // 本表在全仓只有这一条写路径，且只有本类的舱把开关打开 ⇒ 整表清空，⛔ 不按号段筛（漏一行就污染下一格）
+                // 本表全项目只有这一条写路径，且只有本测试类把开关打开，因此整表清空、不按 id 筛选（漏一行就污染下一个用例）
                 "DELETE FROM ops_trade_event",
                 "DELETE FROM oms_order_item WHERE order_id IN (" + idsCsv() + ")",
                 "DELETE FROM oms_order WHERE id IN (" + idsCsv() + ")",
                 "DELETE FROM pms_sku_stock WHERE id IN (" + skuIdsCsv() + ")",
                 "DELETE FROM pms_product WHERE id = " + PRODUCT_ID,
                 "DELETE FROM ums_member WHERE id = " + MEMBER_ID);
-        // 🔴 这两格必须走 scalarString：`scalarLong` 对「空集那一枚 NULL」回的是 0L ⇒ isNull() 恒假
-        //    （本仓 §6-1「反证类断言要配阳性对照」的同族形状：这里连对照都不需要，取错类型就永远红）。
+        // 这两条必须走 scalarString：scalarLong 对空集的 NULL 返回 0L，isNull() 将恒不成立——
+        // 读取类型选错，断言就永远失败，与守卫行为无关。
         assertThat(scalarString("SELECT GROUP_CONCAT(id) FROM oms_order WHERE id >= 980000"))
                 .as("本类不得在 98 万段以上留订单残留").isNull();
         assertThat(scalarString("SELECT GROUP_CONCAT(id) FROM pms_sku_stock WHERE id >= 980000"))
@@ -144,7 +144,7 @@ class TradeEventOutboxIT {
         insertUnpaidOrder(ORDER_T1, SKU_T1, 50, QTY);
     }
 
-    // ---------------------------------------------------------------- 判据
+    // ---------------------------------------------------------------- 测试用例
 
     @Test
     @DisplayName("T2 同事务原子性：台账写失败 ⇒ 状态 CAS 一起退回 0、台账零半写行（阳性对照 = 同一条入口正常档）")
@@ -162,7 +162,7 @@ class TradeEventOutboxIT {
         assertThat(scalar("SELECT COUNT(*) FROM ops_trade_event WHERE order_id = " + ORDER_T2_FAIL))
                 .as("台账不许留半写行").isEqualTo(0L);
 
-        // 阳性对照：同一条入口、合法来源 ⇒ 三处副作用真发生 + 台账恰 1 行（缺它，上面四个「没变」可能只是没走到）
+        // 正向对照：同一条入口、合法来源 ⇒ 三处副作用真发生 + 事件表恰 1 行（缺它，上面四个「没变」可能只是没走到）
         portalOrderService.paySuccess(ORDER_T2_OK, 1, TradeEventRecorder.SOURCE_DEV_OPS);
         assertThat(orderStatus(ORDER_T2_OK)).as("正常档：状态真被推到已支付").isEqualTo(1L);
         assertThat(skuLong(SKU_T2_OK, "stock")).as("正常档：库存真扣了").isEqualTo(50L - QTY);
@@ -182,16 +182,16 @@ class TradeEventOutboxIT {
         assertThat(eventCount(TradeEventType.ORDER_PAID, ORDER_T3))
                 .as("同一单重复入账 ⇒ 台账恰一行").isEqualTo(1L);
 
-        // 🔴 T3b：连写两发**同键**（绕开 CAS 闸门、直接打写口）⇒ 仍恰 1 行且不抛。
-        //   这一格才真正承重 XML 里那句 `ON DUPLICATE KEY UPDATE id = id`：摘掉它，第二发抛 1062，本格当场红。
-        //   ⛔ 别因为「上面已经数过 1 行」就省 —— 那一行走的是 CAS 挡回，这一行走的是唯一键，两条路径各自的牙。
+        // 连续写入两条相同幂等键（绕开 CAS 闸门、直接调用写入口）⇒ 仍恰 1 行且不抛。
+        //   这一步才真正验证 XML 里那句 `ON DUPLICATE KEY UPDATE id = id`：摘掉它，第二次写入会抛 1062。
+        //   不能因为上面已数过 1 行就省略——上面那一行是 CAS 挡回的，这一行走的是唯一键，两条路径各有独立断言。
         recorder.recordPaid(ORDER_T3, "IT-PS-" + ORDER_T3, TradeEventRecorder.SOURCE_DEV_OPS, 1, 1);
         recorder.recordPaid(ORDER_T3, "IT-PS-" + ORDER_T3, TradeEventRecorder.SOURCE_DEV_OPS, 1, 1);
         assertThat(eventCount(TradeEventType.ORDER_PAID, ORDER_T3))
                 .as("同键连打两发 ⇒ 唯一键吃掉重复，行数不动").isEqualTo(1L);
 
-        // 🔴 阳性对照：把同一单换个 idempotency_key 手工写第二行 ⇒ 必须落得下。
-        //   缺这一格，「恰一行」可能来自恒不写入而不是唯一键 —— 变异 M2（摘唯一键）就是打在这一格上。
+        // 正向对照：把同一单换个 idempotency_key 手工写第二行 ⇒ 必须落得下。
+        //   缺这一步，“恰一行”可能来自根本没写入而不是唯一键在起作用；唯一键被删掉时，这条断言会失败。
         MallMysqlContainer.update("INSERT INTO ops_trade_event (event_type, source, order_id, order_sn,"
                 + " schema_version, payload, idempotency_key) VALUES ('order.paid', 'dev-ops', " + ORDER_T3
                 + ", 'IT-TE-POS-CTRL', 'v1', '{}', 'order.paid:manual-control')");
@@ -210,7 +210,7 @@ class TradeEventOutboxIT {
                 + " FROM ops_trade_event WHERE order_id IN (" + ORDER_T4_A + "," + ORDER_T4_B + "," + ORDER_T4_C + ")");
         assertThat(sources).as("三条入口的 source 必须各自独立可读").isEqualTo("dev-ops,ops-repair,pay-query");
 
-        // 第四源 alipay-notify 由 T5 那一格（真入口 notify()）负责，⛔ 不在这里拿常量自证
+        // 第四个来源 alipay-notify 由 {@code t5_rejectedCallbackIsLedgered} 用例（真实入口 notify()）负责验证，不在这里拿常量自证
         assertThat(eventCount(TradeEventType.ORDER_PAID, ORDER_T4_A)).isEqualTo(1L);
         assertThat(eventCount(TradeEventType.ORDER_PAID, ORDER_T4_B)).isEqualTo(1L);
         assertThat(eventCount(TradeEventType.ORDER_PAID, ORDER_T4_C)).isEqualTo(1L);
@@ -262,7 +262,7 @@ class TradeEventOutboxIT {
         portalOrderService.paySuccessByOrderSn("IT-PS-" + orderId, 1, TradeEventRecorder.SOURCE_PAY_QUERY);
     }
 
-    /** 🔴 反射翻的是 Spring 容器里那一枚 bean（`@Value` 在装配期就把字段定死了，⛔ 不是 new 出来的第二枚实例） */
+    /** 反射翻转的是 Spring 容器里那一枚 bean（@Value 在装配期就把字段定死了，不是 new 出来的第二枚实例） */
     private void setSwitch(boolean enabled) {
         try {
             java.lang.reflect.Field f = TradeEventRecorder.class.getDeclaredField("enabled");

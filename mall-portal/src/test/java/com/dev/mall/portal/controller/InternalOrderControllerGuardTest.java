@@ -14,12 +14,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A3 订单只读口的**路径契约**单测（不起上下文，随 {@code mvn -o test} 默认可跑）。
+ * 订单内部只读接口的路径契约测试：不起 Spring 上下文，随默认单元测试一起跑。
  *
- * <p>与 `InternalCommentControllerGuardTest` 的差别只在一点：那个控制器带**写**端点，所以只钉"写端点必须在
- * `/internal/` 内"；这个口**全是读**、但读的是**别的会员的订单**（`memberId` 是入参）—— 于是判据得更严：
- * **本控制器的每一个端点都必须落在 `/internal/` 里**，一条都不许漏。
- * 它唯一的保护就是那道内部凭据（`InternalAuthConfig` 按前缀挂），直连 `:8085` 那一跳没有别的门。
+ * <p>与 {@code InternalCommentControllerGuardTest} 的差别只在一点：那个控制器带写端点，所以只断言"写端点必须在
+ * {@code /internal/} 内"；这个接口的端点全是读、但读的是别的会员的订单（{@code memberId} 是入参），
+ * 因此要求更严：本控制器的每一个端点都必须落在 {@code /internal/} 里，一条都不许漏。
+ * 它唯一的保护就是那道内部令牌校验（{@code InternalAuthConfig} 按前缀挂载），直连 {@code :8085} 那一跳没有别的门。
  */
 class InternalOrderControllerGuardTest {
 
@@ -46,7 +46,7 @@ class InternalOrderControllerGuardTest {
                 }
             }
         }
-        // 阳性对照：必须真扫到端点（否则"一条都没扫到"会让上面那句恒真）
+        // 先证明反射真扫到了端点：一条都没扫到的话，上面那句匹配断言会恒真
         assertEquals(List.of("/internal/order/query"), all, "本控制器应恰有一个端点：" + all);
         assertTrue(unguarded.isEmpty(), "这些能读别人订单的端点不在守卫覆盖面内：" + unguarded);
     }

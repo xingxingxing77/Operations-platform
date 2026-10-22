@@ -33,11 +33,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 证明守卫<b>真的接在入库那一步之前</b>（批29 乙组 Q1-c）。
+ * 验证图片地址守卫真的接在入库步骤之前。
  *
- * <p>🔴 为什么单独立一份：{@code MemberMediaKeys} 的规则再严，只要调用点没接上或接在 insert 之后，
- * 评价/退货接口就仍然"什么字符串都收"。这类"规则存在 ≠ 规则生效"的缺口，靠读 util 的单测是看不见的。
- * 两个用例各自断一次：<b>被拒时 mapper 一次都没被调用</b>（不是"拒了但也写进去了"）。
+ * <p>{@code MemberMediaKeys} 的校验规则再严格，只要调用点没接上守卫、或守卫接在 insert 之后，
+ * 评价/退货接口就仍然什么字符串都收。这种「规则存在不等于规则生效」的缺口，
+ * 靠 {@code MemberMediaKeys} 本身的单测看不出来，因此在这里对着真实调用链断言：
+ * 被拒时 mapper 一次都不被调用（而不是「报了错却也写进了库」）。
  */
 class MemberMediaGuardWiringTest {
 
@@ -79,8 +80,8 @@ class MemberMediaGuardWiringTest {
             ReflectionTestUtils.setField(service, "memberService", memberService);
             ReflectionTestUtils.setField(service, "portalCommentDao", dao);
             ReflectionTestUtils.setField(service, "commentMapper", commentMapper);
-            // A5：评价提交后会触发分析 ⇒ 这个单测只关心「图片 key 守卫」，给一个什么都不做的替身
-            // （production 里它是 Spring 注入的真 bean；⛔ 不给生产代码加防身判空来迁就测试）
+            // 评价提交后会触发 AI 分析；本测试只关心图片 key 守卫，这里注入一个什么都不做的替身
+            // （生产环境由 Spring 注入真实 bean，不为了方便测试给生产代码加判空）
             ReflectionTestUtils.setField(service, "commentAiService", new CommentAiService(null, "", "", 1, 1, 1));
             return service;
         }

@@ -19,16 +19,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
 /**
- * 批232：dysmsapi **投递接线**的离线判据（契约 {@code E:\java-agent\mall-agent-web\plan\06} §10 第 4 步）。
+ * 阿里云短信 dysmsapi 投递接线的离线测试。
  *
- * <p>🔴 这支判据的边界要说实话：本机无网、也没有凭据，所以<b>真发没发短信这件事这里一条都证不了</b>。
- * 能钉死的是三段：① 我们交给 SDK 的<b>请求形状</b>（域名/版本/动作名/四个参数名，写错任一个都会红）；
- * ② {@code Code != OK} 一定按失败处理（含响应体不是 JSON、body 为空这两种）；
- * ③ 失败会走 {@link AliyunSmsChannel} 外面那圈重试/降级，⛔ 且**手机号与凭据都不进异常文案**
+ * <p>边界要说实话：本机无网、也没有凭据，所以<b>“短信真的发出去没有”这件事这里一条都证不了</b>。
+ * 能钉死的是三段：一、我们交给 SDK 的<b>请求形状</b>（域名/版本/动作名/四个参数名，写错任一个都会失败）；
+ * 二、{@code Code != OK} 一定按失败处理（含响应体不是 JSON、body 为空这两种）；
+ * 三、失败会走 {@link AliyunSmsChannel} 外面那圈重试/降级，且<b>手机号与凭据都不进异常文案</b>
  * （文案会经 warn 落进日志）。
  *
- * <p>⛔ 反过来，这里<b>不许</b>出现任何"期望签名"或"期望响应"的自造值 —— 那正是本类当年拒收手写签名的理由
- * （自己给自己出一个期望值＝恒真断言）。签名整件事在 SDK 里，本判据只验我们喂给它的那份请求。
+ * <p>这里<b>不出现</b>任何“期望签名”或“期望响应”的自造值 —— 签名整件事在 SDK 里，本类只验我们喂给它的那份请求；
+ * 自己给自己出一个期望值等于恒真断言。
  */
 class AliyunSmsRequestShapeTest {
 

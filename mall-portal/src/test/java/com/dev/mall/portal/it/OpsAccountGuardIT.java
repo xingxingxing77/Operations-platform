@@ -20,20 +20,21 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * MO-M1c（卡 M1 步骤①的**授权半边**）：三账号的「通道 × 列」负向必须在真 MySQL 上跑出读数。
+ * ops 运维三账号（ops_reader / ops_writer / ops_writer_admin）的授权负向矩阵：在真实 MySQL 上逐条验证
+ * 「数据库通道 × 表/列」的越权访问确实被 MySQL 拒绝，而不是只靠应用层校验兜底。
  *
- * <p>🔴 为什么不用共享夹具：03 §5 那份脚本是 `mall.` 限定的**表级/列级**授权，而 {@link MallMysqlContainer}
- * 的库叫 `mall_it` ⇒ 实测两条跑不动：① 夹具那种「库级 ALL + GRANT OPTION」的账号执行 `CREATE USER` 报 **1227**；
- * ② 对不存在的表做表级 GRANT 报 **1146**（先建空库 `mall` 再授同一张表**仍** 1146）。
- * 这里刻意把守卫容器起成库名 `mall`（业务表也在里面，授权目标才真实存在），并用 **root** 连接灌账号脚本
- * —— root 候选口令的形制抄 mall-admin 的 {@code AiQueryGateAuditIT}，独立容器的形制抄同包的
- * {@code UnmigratedSchemaGuardIT}。⛔ 这条通道一旦不通就要改主链夹具，别在测试里退回"拿主账号当 ops 账号"。
+ * <p>为什么不用共享夹具（{@link MallMysqlContainer}）：账号脚本是 `mall.` 限定的表级/列级授权，而共享夹具的
+ * 库名是 `mall_it`，实测有两类语句跑不通：① 脚本里「库级 ALL + GRANT OPTION」的账号执行 `CREATE USER`
+ * 报 1227（权限不足）；② 对不存在的表做表级 GRANT 报 1146（表不存在；即使先建一个空库 `mall` 再授同一张表，仍报 1146）。
+ * 因此本类专门起一个库名为 `mall` 的守卫容器（业务表也建在里面，授权目标才真实存在），并用 root 连接灌账号脚本
+ * ——root 候选口令的取法与 mall-admin 的 {@code AiQueryGateAuditIT} 相同，独立容器的用法与同包的
+ * {@code UnmigratedSchemaGuardIT} 相同。若这条投递通道失效，应修主链夹具，而不是退回"拿主账号当 ops 账号"。
  *
- * <p>🔴 口令：本类**自己随机生成**、只在进程内用，⛔ 不进文件、⛔ 不进断言消息、⛔ 不进日志。
- * 占位符替换带判据（替换次数必须 = 4 且脚本里不残留占位符），否则报"脚本没被完整注入"，
- * 免得替换这步本身变成假绿的来源。
+ * <p>口令安全：三个运行账号的口令由本类随机生成、只存在于进程内存，不写入文件、不出现在断言消息或日志里。
+ * 占位符替换自带完整性校验（每个变量的替换点必须恰好命中一次，替换后脚本里不得残留未替换的 SET 行），
+ * 防止"替换这一步"悄悄失败却显示通过。
  *
- * <p>过程调用族与逐过程事务边界（03 §5.2-4/5）另批（本类只覆盖有效权限与通道负向）。
+ * <p>存储过程族与逐过程事务边界的验证不在本类范围（本类只覆盖有效权限与通道负向）。
  */
 @Tag("integration")
 @DisplayName("MO-M1c ops 三账号授权负向：库名 mall 的专属守卫容器 + root 灌脚本")
@@ -51,12 +52,12 @@ class OpsAccountGuardIT {
     /** 种子计数器：保证每条用例造的 plan/incident 互不撞唯一键。 */
     private static final java.util.concurrent.atomic.AtomicInteger SEED_SEQ = new java.util.concurrent.atomic.AtomicInteger(1000);
 
-    /** 灌完之后由本进程持有的三枚运行账号口令（⛔ 打印）。 */
+    /** 账号脚本灌完后由本进程持有的三个运行账号口令；禁止打印到文件、日志或断言消息。 */
     private static String readerPwd;
     private static String writerPwd;
     private static String writerAdminPwd;
 
-    /** §4/§5 由 mysql CLI 打出来的回显（账本计数与后置校验读数），断言"脚本真跑到那两段"。 */
+    /** mysql CLI 执行账号脚本时打印的回显（账本核对与后置校验的输出），用于断言脚本确实执行到了这些段落。 */
     private static String ledgerEcho;
 
     private static boolean provisioned;
@@ -84,10 +85,10 @@ class OpsAccountGuardIT {
         writerAdminPwd = null;
     }
 
-    /** 业务表 + ops 十表（M9-fixtures 起）：授权目标表必须真实存在，否则脚本会撞 1146（那是夹具缺件，不是产品病）。 */
+    /** 先灌业务表与 ops 系列表：授权脚本的目标表必须真实存在，否则脚本会报 1146（表不存在）——那是夹具缺表，不是被测产品的问题。 */
     private static void applyBusinessSchema() throws SQLException, IOException {
         List<String> scripts = new ArrayList<>(MallMysqlContainer.SCHEMA_SCRIPTS);
-        // pms_es_sync_fail_log 只出现在 admin 那份清单里，而 03 §5 给了 ops_reader SELECT ⇒ 本容器也得灌它
+        // pms_es_sync_fail_log 只出现在 admin 模块的建表清单里，但账号脚本给 ops_reader 授了它的 SELECT 权限，因此本容器也要建这张表
         if (!scripts.contains("upgrade-es-sync-fail.sql")) {
             scripts.add("upgrade-es-sync-fail.sql");
         }
@@ -101,7 +102,7 @@ class OpsAccountGuardIT {
         }
     }
 
-    /** Testcontainers 容器的 root 口令（下面 CLI 投递要用同一条，⛔ 两处各猜一套）。 */
+    /** root() 探测到的容器 root 口令；后续 mysql CLI 投递复用同一条，保证两处口令一致。 */
     private static String rootPw;
 
     /** root 候选口令（Testcontainers 的 MySQL 镜像 root 口令取值随版本不同，照 AiQueryGateAuditIT 试两条）。 */
@@ -127,9 +128,9 @@ class OpsAccountGuardIT {
         String definerPwd = randomSecret();
         String script = MallMysqlContainer.readSql(USER_SCRIPT);
 
-        // 🔴 替换判据按**变量名**逐条钉，⛔ 数占位符总个数：本脚本里 '<运行时注入>' 字面共 9 处
-        //    （4 处是 SET 替换点、4 处是 §0 前置断言里"还替没替"的比较右值、1 处注释），
-        //    只有 4 处 SET 行该被换掉，§0 那四处必须原样留着（它就是靠比对占位符判"未替换"）。
+        // 按变量名逐条定位替换点，而不是数占位符总个数：脚本里 '<运行时注入>' 字面共出现 9 处
+        //    （4 处是 SET 替换点、4 处是脚本前置自检里"是否已替换"的比较右值、1 处在注释里），
+        //    只有 4 处 SET 行该被换掉，前置自检那 4 处必须原样留着（脚本靠比对占位符判断"未替换"）。
         String injected = script;
         String[][] points = {
                 {"@ops_reader_pwd", readerPwd},
@@ -147,17 +148,17 @@ class OpsAccountGuardIT {
             assertThat(hits).as("%s 的替换点行数", pt[0]).isEqualTo(1);
             injected = injected.replaceFirst(pat, "SET " + pt[0] + " = '" + java.util.regex.Matcher.quoteReplacement(pt[1]) + "'");
         }
-        // ⛔ 拿固定空格数做字面比对（那条一旦源文件改对齐就恒真）⇒ 这里用同一个形状的正则再扫一遍全量
+        // 用与替换点同形状的正则再全量扫一遍，而不是按固定空格数做字面比对（源文件一改对齐，字面比对就会失效）
         java.util.regex.Pattern leftover = java.util.regex.Pattern.compile(
                 "(?m)^SET\\s+@ops_\\w+_pwd\\s*=\\s*" + java.util.regex.Pattern.quote(PWD_PLACEHOLDER));
         assertThat(leftover.matcher(injected).find())
                 .as("四处 SET 替换点都换完后，不该再有未替换的 SET 行").isFalse();
 
-        // 🔴 投递通道 = 容器里的真 `mysql` CLI（脚本里有 `DELIMITER $$`，那是**客户端**指令、不是服务端 SQL，
-        //    走 JDBC 整份灌必炸：实测 `... right syntax to use near 'DELIMITER $$ CREATE PROCEDURE ...'`）。
-        //    这条通道与 M1d 在真库上执行用的那条同形（`docker exec -i … mysql < 脚本`），⛔ 在测试里自写拆句器
-        //    ——拆句器写错就是"脚本没被执行完"却读成绿灯。非交互 CLI 遇错即中止 ⇒ 退出码与 stderr 就是判据。
-        // 口令走 MYSQL_PWD 环境变量（⛔ 进 argv——那会落在进程命令行里），且必须先拿到过 root 连接才有值
+        // 投递通道用容器里的真 `mysql` CLI：脚本里有 `DELIMITER $$`，那是客户端指令、不是服务端 SQL，
+        //    走 JDBC 整份灌会报语法错（`... right syntax to use near 'DELIMITER $$ CREATE PROCEDURE ...'`）。
+        //    执行方式与在真实库上灌该脚本一致（`docker exec -i … mysql < 脚本`）；不要在测试里自写 SQL 拆句器
+        //    ——拆句器写错就会变成"脚本没被执行完"却显示通过。非交互 CLI 遇错即中止，退出码与 stderr 足以判定成败。
+        // 口令经 MYSQL_PWD 环境变量传入（不能放 argv——那会留在进程命令行里），且必须先拿到过 root 连接才有值
         assertThat(rootPw).as("前置：§0 之前的建库步骤已用 root 连上（CLI 投递复用同一条口令）").isNotNull();
         ProcessBuilder pb = new ProcessBuilder("docker", "exec", "-i", "-e", "MYSQL_PWD=" + rootPw,
                 MYSQL.getContainerId(), "mysql", "-uroot", "--default-character-set=utf8mb4", "--database=mall");
@@ -178,10 +179,10 @@ class OpsAccountGuardIT {
         }
         assertThat(rc).as("mysql CLI 退出码（stderr=%s）", err.substring(0, Math.min(err.length(), 260))).isEqualTo(0);
         assertThat(err).as("stderr 里不许有 ERROR").doesNotContain("ERROR");
-        // 脚本自带 10 个 PASS 闸（§4 账本三态与顺序 + §5 的 §5.2 后置校验族）⇒ 拿它自己的闸当判据：
-        //    数到的 PASS 必须 = 10 且零 FAIL，否则等于"脚本跑完了但没人核对权限是否真生效"。
-        // ⛔ 数 PASS 的条数——那随数据变（每行一个 verdict），恒真且一改脚本就漂；改钉**闸名字符串**：
-        //    这四条是 §4/§5 的总结闸，任何一条没过，脚本自己的输出里就会出现对应的 FAIL 文案。
+        // 脚本自带 10 个 PASS 检查点（账本三态与顺序 + 逐项后置校验），把脚本自己的检查结果当验收依据：
+        //    输出必须含全部 10 个 PASS 且零 FAIL，否则等于"脚本跑完了但没人核对权限是否真生效"。
+        //    不逐条数 PASS 的出现次数——那随数据行数变化、脚本一改就漂；改为钉住下面四条总结性 PASS 文案：
+        //    任何一项没过，脚本自己的输出里都会出现对应的 FAIL 文案。
         assertThat(out).as("§4/§5 任一总结闸没过 ⇒ 判「权限迁移未成功」").doesNotContain("FAIL");
         assertThat(out).as("§4 账本执行闸").contains("PASS 可以继续 §5");
         assertThat(out).as("§4 先撤后授顺序闸").contains("PASS 先撤后授");
@@ -201,8 +202,9 @@ class OpsAccountGuardIT {
     }
 
     /**
-     * 权限拒绝的判据：错误码按**通道**分——表级不给 ⇒ 1142；列级不给 ⇒ 1143（`denied ... for column 'x'`，本批实测）。
-     * ⛔ 通篇钉 1142（卡 M1 步骤① 那个口径在列级通道上不成立）；真正有牙的是消息点名的对象，故 mustMention 必填。
+     * 断言"这条 SQL 被权限拒绝"。错误码按授权级别区分：表级不给报 1142；列级不给报 1143
+     * （消息形如 `denied ... for column 'x'`）。不能通篇只认 1142，列级通道上会报 1143；
+     * 真正有区分度的是错误消息点名的表或列，因此 mustMention 必填。
      */
     private static void assertDenied(String err, String mustMention) {
         assertThat(err).as("被拒且消息点名 %s", mustMention)
@@ -211,7 +213,7 @@ class OpsAccountGuardIT {
                 .contains(mustMention);
     }
 
-    /** 以某个 ops 账号跑一条 SQL，返回报错文本；跑通返回 null（⛔ 拿"没报错"当"权限对"，调用方要配阳性对照）。 */
+    /** 以某个 ops 账号执行一条 SQL，返回报错文本；执行成功返回 null。"没报错"本身不证明权限配置正确，调用方须另配一条有授权时确实能执行成功的正向用例。 */
     private static String errorOf(String user, String password, String sql) {
         try (Connection c = as(user, password); Statement s = c.createStatement()) {
             s.execute(sql);
@@ -284,11 +286,11 @@ class OpsAccountGuardIT {
         }
     }
 
-    /** 建一行合法的计划草案（`ops_writer` 的获准列，⛔ 带 status/审批列），给后面的负向当底。 */
+    /** 用 ops_writer 获准的列集建一行合法的计划草案（不带 status 与审批列），给后面的负向用例当底数。 */
     private static long seedPlanViaWriter() {
         try (Connection c = as("ops_writer", writerPwd); Statement s = c.createStatement()) {
-            // ⛔ 写死 (incident_id=1,version=1)：本类的用例不止一次建草案，第二发就撞 uk_ops_plan_version
-            //    （那是"计划同案同版唯一"在替我们守规矩，不是夹具病 ⇒ 用计数器把每次的种子分开）
+            // 不能写死 (incident_id=1,version=1)：本类的用例会多次建草案，第二次就会撞唯一键 uk_ops_plan_version
+            //    （那是"同一事件同一版本只能有一条计划"的约束在起作用，不是夹具缺陷），所以用计数器把每次的种子分开
             int seq = SEED_SEQ.incrementAndGet();
             s.executeUpdate("INSERT INTO mall.ops_repair_plan(incident_id,version,action,preconditions,risk_level,reason,created_by)"
                     + " VALUES (" + seq + ",1,'reconcile_order_payment','{}',2,'seed','agent')", Statement.RETURN_GENERATED_KEYS);
@@ -344,9 +346,9 @@ class OpsAccountGuardIT {
         provision();
         assertThat(errorOf("ops_reader", readerPwd, "SELECT COUNT(*) FROM mall.oms_order")).isNull();
         assertThat(errorOf("ops_reader", readerPwd, "SELECT COUNT(*) FROM mall.ops_incident")).isNull();
-        // 🔴 MO-M2d（2026-10-19 用户拍板推翻 §5-Q4(乙)）：三表 SELECT 已扩（G-98/G-99/G-100，D92 第十四轮）
-        //    ⇒ 原负向例 ums_member 翻成**阳性对照**（有授权必须真读得通，⛔ 不拿"没报错"当"权限对"）；
-        //    负向例换仍在外面那张业务表 pms_product。
+        // ops_reader 的 SELECT 白名单已扩到 sms_coupon_history、ums_member、ums_integration_change_history
+        //    三张表：已授权的表必须真能读得通（正向校验，不能拿"没报错"当"权限对"）；
+        //    负向例换成仍在白名单之外的业务表 pms_product。
         assertThat(errorOf("ops_reader", readerPwd, "SELECT COUNT(*) FROM mall.sms_coupon_history"))
                 .as("MO-M2d 扩授权阳性对照（G-98）").isNull();
         assertThat(errorOf("ops_reader", readerPwd, "SELECT COUNT(*) FROM mall.ums_member"))
@@ -365,11 +367,11 @@ class OpsAccountGuardIT {
         provision();
         long orderId = seedReportOrder();
         try {
-            // 阳性对照：人工报障口的真实读面 `SELECT id ... WHERE order_sn=?`（OpsIncidentController:269）
+            // 正向校验：模拟人工报障口的真实读取面 `SELECT id ... WHERE order_sn=?`（对应 OpsIncidentController 的查询）
             assertThat(errorOf("ops_writer_admin", writerAdminPwd,
                     "SELECT id FROM mall.oms_order WHERE order_sn = '" + REPORT_ORDER_SN + "' ORDER BY id LIMIT 1"))
                     .as("报障口读面（id + WHERE order_sn）").isNull();
-            // 授权面自证：id/order_sn 两列都真的授了（精确集合由 D92 现库两栏验证钉住）
+            // 从 information_schema 回读授权面自证：id/order_sn 两列确实被授予了列级 SELECT
             assertThat(columnPrivilegeMap("ops_writer_admin", "oms_order"))
                     .as("列级授权面").contains("id:SELECT", "order_sn:SELECT");
         } finally {
@@ -386,7 +388,7 @@ class OpsAccountGuardIT {
             assertDenied(errorOf("ops_writer_admin", writerAdminPwd,
                     "SELECT member_username FROM mall.oms_order WHERE id = " + orderId),
                     "for column 'member_username'");
-            // 写通道仍关（R-41 的表级 REVOKE 不与本授权相干）
+            // 写通道仍应关闭（账号脚本先前的表级 REVOKE 与这里的列级 SELECT 授权互不相干）
             assertDenied(errorOf("ops_writer_admin", writerAdminPwd,
                     "UPDATE mall.oms_order SET status = status WHERE id = " + orderId),
                     "for table 'oms_order'");
@@ -420,7 +422,7 @@ class OpsAccountGuardIT {
         try (Connection c = root(); Statement s = c.createStatement()) {
             s.executeUpdate("DELETE FROM mall.oms_order WHERE id = " + orderId);
         } catch (SQLException ignored) {
-            // 收尾不掩盖判据失败
+            // 清理失败不应掩盖测试本身的失败
         }
     }
 
@@ -430,7 +432,7 @@ class OpsAccountGuardIT {
         long id = seedPlanViaWriter();
         long before = planRows();
 
-        // UPDATE 通道：三条状态旁路 SQL 用真账号直跑（⛔ 只调 HTTP 期待 409 不算证明）
+        // UPDATE 通道：三条状态旁路 SQL 用真实数据库账号直跑（只调 HTTP 接口期待 409 不足以证明列级权限已收）
         assertThat(errorOf("ops_writer_admin", writerAdminPwd,
                 "UPDATE mall.ops_repair_plan SET status=3 WHERE id=" + id + " AND status=11")).matches("(1142|1143):.*");
         assertThat(errorOf("ops_writer_admin", writerAdminPwd,
@@ -452,19 +454,19 @@ class OpsAccountGuardIT {
             assertThat(errorOf("ops_writer", writerPwd, sql)).as(sql.substring(0, 40)).matches("(1142|1143):.*");
             assertThat(errorOf("ops_writer_admin", writerAdminPwd, sql)).matches("(1142|1143):.*");
         }
-        // 只多带 status、其余列全部获准（⛔ 拿"整行还带着未授权摘要列"那条蒙对，它证的是摘要列不是 status）
+        // 单独多带 status、其余列全部获准：上面三条 INSERT 同时带着未授权的摘要/审批列，即便被拒证明的也是那些列；这一条只多 status，才能证明 status 本身被拒
         assertThat(errorOf("ops_writer", writerPwd,
                 "INSERT INTO mall.ops_repair_plan(incident_id,version,action,preconditions,risk_level,reason,created_by,status)"
                         + " VALUES(96,1,'reconcile_order_payment','{}',2,'fake','agent',4)")).matches("(1142|1143):.*");
-// 🔴 列级通道的牙：消息必须点到那一列（本批实测 plan/run/event/execution 的列级拒绝都报 1143
-        //    `denied ... for column 'x'`，而表级拒绝报 1142 ⇒ 卡 M1 步骤① 通篇写 1142 是错的口径）
+        // 列级拒绝的区分点：错误消息必须点到那一列（plan/run/event/execution 的列级拒绝都报 1143
+        //    `denied ... for column 'x'`，表级拒绝才报 1142，因此不能通篇只断言 1142）
         assertDenied(errorOf("ops_writer", writerPwd,
                 "INSERT INTO mall.ops_repair_plan(incident_id,version,action,preconditions,risk_level,reason,created_by,status)"
                         + " VALUES(95,1,'reconcile_order_payment','{}',2,'fake','agent',4)"), "for column 'status'");
         assertDenied(errorOf("ops_writer", writerPwd,
                 "UPDATE mall.ops_diagnosis_run SET budget_limit=7777.0000 WHERE id=1"), "for column 'budget_limit'");
-        // 这一条报 1142 而非 1143：`ops_writer_admin` 对 plan **既无表级也无列级** UPDATE ⇒ 服务器在表级就拒了，
-        //    压根走不到列检查。⇒「码点哪一级」本身就是通道的读数（1143 只在账号对该表持有别的列级授权时才出现）
+        // 这一条报 1142 而非 1143：`ops_writer_admin` 对 plan 既无表级也无列级 UPDATE，服务器在表级就拒了，
+        //    走不到列检查。错误码落在哪一级本身就是有效信息（1143 只在账号对该表持有其他列级授权时才会出现）
         assertDenied(errorOf("ops_writer_admin", writerAdminPwd,
                 "UPDATE mall.ops_repair_plan SET approval_eligible=1 WHERE id=1"), "for table 'ops_repair_plan'");
         assertThat(planRows()).as("三条 INSERT 通道全拒后库里没多行").isEqualTo(before);
@@ -481,7 +483,7 @@ class OpsAccountGuardIT {
     void appendOnlyTablesAreSelectPlusInsertOnly() {
         provision();
         long incidentId = seedIncidentViaWriter();
-        // 阳性对照：INSERT 插得进（不然"UPDATE 被拒"是恒真）
+        // 正向校验：INSERT 必须插得进（否则下面的"UPDATE/DELETE 被拒"可能只是恒真的空断言）
         assertThat(errorOf("ops_writer", writerPwd,
                 "INSERT INTO mall.ops_incident_evidence(incident_id,source_type,reference_id,payload,observed_at) VALUES("
                         + incidentId + ",1,'oms_order:1','{}',NOW())")).isNull();
@@ -521,7 +523,7 @@ class OpsAccountGuardIT {
         }
         long runId = oneLong("SELECT id FROM mall.ops_diagnosis_run ORDER BY id DESC LIMIT 1");
 
-        // 阳性对照：获准列改得动
+        // 正向校验：获准列必须改得动
         assertThat(errorOf("ops_writer", writerPwd,
                 "UPDATE mall.ops_diagnosis_run SET diagnosis='{\"x\":1}' WHERE id=" + runId)).isNull();
 
@@ -538,14 +540,14 @@ class OpsAccountGuardIT {
             assertThat(columnPrivileges("ops_writer", "ops_diagnosis_run"))
                     .as("run 的 " + col + " 不在列级清单").doesNotContain(col.toUpperCase());
         }
-        // 建 run 时显式带预算初值 ⇒ 三条全拒，回读证明新行只有 DDL 默认值
+        // 建 run 时显式带预算初值必须被拒，回读证明新行只有 DDL 默认值
         assertThat(errorOf("ops_writer", writerPwd,
                 "INSERT INTO mall.ops_diagnosis_run(incident_id,budget_limit,budget_reserved,last_event_seq) VALUES(2,9999.0000,5,99)"))
                 .matches("(1142|1143):.*");
         assertThat(one("SELECT CONCAT(budget_limit,'|',budget_reserved,'|',last_event_seq,'|',status,'|',fence) FROM mall.ops_diagnosis_run WHERE id=" + runId))
                 .as("新行只能取 DDL 默认值").isEqualTo("2.0000|0.0000|0|1|0");
 
-        // 🔴 混改允许+禁止列 ⇒ 整句拒绝且无任何部分写入（这条是"权限累加"最容易漏的形状）
+        // 一条 UPDATE 里混改允许列与禁止列时，必须整句拒绝且无任何部分写入（这是列级权限校验最容易漏的形状）
         assertThat(errorOf("ops_writer", writerPwd,
                 "UPDATE mall.ops_diagnosis_run SET diagnosis='{\"y\":2}', budget_limit=8888.0000 WHERE id=" + runId))
                 .matches("(1142|1143):.*");
@@ -558,7 +560,7 @@ class OpsAccountGuardIT {
         provision();
         assertThat(errorOf("ops_writer", writerPwd, "INSERT INTO mall.ops_diagnosis_run(incident_id) VALUES (77)")).isNull();
         long runId = oneLong("SELECT MAX(id) FROM mall.ops_diagnosis_run");
-        // 阳性对照：普通事件（class 走默认、账务列全空）插得进
+        // 正向校验：不带 event_class、不带账务列的普通事件插得进
         assertThat(errorOf("ops_writer", writerPwd,
                 "INSERT INTO mall.ops_diagnosis_event(run_id,seq,event_type,payload) VALUES(" + runId + ",1,'run_queued','{}')")).isNull();
         assertThat(errorOf("ops_writer", writerPwd,
@@ -593,7 +595,7 @@ class OpsAccountGuardIT {
     @Test
     void tableLevelRevokeDoesNotClearColumnGrants() {
         provision();
-        // 前提：账本落完之后 admin 对 plan 是零列级行
+        // 前提：账号脚本执行完后，ops_writer_admin 对 plan 没有任何列级授权
         assertThat(columnPrivileges("ops_writer_admin", "ops_repair_plan")).as("起点：零列级").isEmpty();
         try (Connection c = root(); Statement s = c.createStatement()) {
             long trapPlan = seedPlanViaWriter();
@@ -601,9 +603,9 @@ class OpsAccountGuardIT {
             assertThat(errorOf("ops_writer_admin", writerAdminPwd,
                     "UPDATE mall.ops_repair_plan SET status=2 WHERE id=" + trapPlan))
                     .as("前置阳性对照：列级授权确实生效（否则下面「撤掉了」全是空匹配）").isNull();
-            // 🔴 计划（03 §5 v1.13 / 卡 ⑩）说"表级 REVOKE 不撤列级"⇒ 本批实测**方向相反**：
-            //    8.0.46 上撤表级会级联带走列级行。判据因此钉在**有效权限**（撤完必须改不动）上，
-            //    存储布局只作读数记录 ⇒ ⛔ 拿"两处分开存"当安全保证；也⛔ 据此说脚本里的按列 REVOKE 是多余（那是纵深）
+            // 早期设想是"表级 REVOKE 不会撤掉列级授权"，实测方向相反：MySQL 8.0.46 上撤表级会级联撤掉列级行。
+            //    断言因此钉在有效权限上（撤完必须改不动该列），存储布局只作记录读数：
+            //    不要把"表级与列级在系统表里分开存"当成安全保证，也不要据此认为脚本里的按列 REVOKE 是多余的（那是纵深防御）
             s.executeUpdate("REVOKE UPDATE ON mall.ops_repair_plan FROM 'ops_writer_admin'@'%'");
             String afterTableRevoke = columnPrivileges("ops_writer_admin", "ops_repair_plan");
             assertDenied(errorOf("ops_writer_admin", writerAdminPwd,
@@ -611,9 +613,9 @@ class OpsAccountGuardIT {
             assertThat(afterTableRevoke)
                     .as("存储层读数：只撤表级后 COLUMN_PRIVILEGES 剩 %s（本版本 = 级联撤）",
                             afterTableRevoke.isEmpty() ? "零行" : afterTableRevoke).isEmpty();
-            // 级联撤之后再来一次"按列 REVOKE"是 no-op ⇒ MySQL 报 1147「无此项授权」。
-            //    这正是脚本 §0.2 只把 1141/1147/1403 列进容错、其余 RESIGNAL 的理由：幂等重跑要能吞掉这一类，
-            //    ⛔ 但也只吞这一类（吞掉 1044/1146 就等于"当已撤销"）。这里把它显式测出来而不是 catch 掉。
+            // 级联撤之后再来一次"按列 REVOKE"是无操作，MySQL 报 1147「无此项授权」。
+            //    脚本的自检段因此只把 1141/1147/1403 列入容错、其余错误重新抛出：幂等重跑要能容忍这一类，
+            //    且只容忍这一类（把 1044/1146 也吞掉就等于把"撤销失败"当成"已撤销"）。这里把 1147 显式测出来而不是 catch 掉。
             int secondRevokeErrno = -1;
             try {
                 s.executeUpdate("REVOKE UPDATE (status) ON mall.ops_repair_plan FROM 'ops_writer_admin'@'%'");

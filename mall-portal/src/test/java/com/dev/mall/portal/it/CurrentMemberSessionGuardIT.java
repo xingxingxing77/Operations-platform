@@ -27,11 +27,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * T-22：{@code getCurrentMember()} 在「票仍有效、但会话里没有 memberInfo」时不得抛裸 NPE（批97 一手复现 ⇒ HTTP 500）。
+ * {@code getCurrentMember()} 在"票仍有效、但会话里没有 memberInfo"时不得抛裸 NPE 的集成测试。
  *
- * <p>批104 起该路径抛 {@code NotLoginException}，由 {@code PortalSaTokenExceptionHandler} 转 HTTP 200 + code:401。
- * 触发形状照批97 那条活库复现：先登录拿真票 ⇒ 把会话里的 memberInfo 摘掉（会话还在）⇒ <b>同一张票</b>再打 {@code /sso/info}。
- * 改前是 HTTP 500 + Boot 白标体（无 code）；改后是 200 + code:401。
+ * <p>该路径原先直接抛 NullPointerException，对外表现为 HTTP 500 + Boot 默认错误体（响应里没有 code 字段）；
+ * 修复后抛 {@code NotLoginException}，由 {@code PortalSaTokenExceptionHandler} 统一转成
+ * HTTP 200 + code:401。触发方式：先真实登录拿到有效票，再把该会员会话里的 memberInfo 删掉
+ * （会话本身还在，票也未过期），然后用同一张票再请求 {@code /sso/info}。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -109,15 +110,15 @@ class CurrentMemberSessionGuardIT {
     @DisplayName("🔴 会话缺 memberInfo（票有效）⇒ HTTP 200 + code:401，不是 HTTP 500")
     void sessionMissingMemberInfoGives401Not500() throws Exception {
         String token = login();
-        // 前置：正常会话 ⇒ 200（证明请求真发对了）
+        // 前置自证：会话正常时 /sso/info 返回 200，证明登录与请求本身没有问题
         assertThat(codeOf(info(token))).as("登录后 /sso/info 应先 200").isEqualTo("200");
 
-        // 造前置：把会话里的 memberInfo 摘掉（会话仍在、票仍有效）—— 照批97 那条活库复现的触发形状
+        // 构造故障前置：把会话里的 memberInfo 删掉（会话仍在、票仍有效）
         SaSession session = StpMemberUtil.getSessionByLoginId(MEMBER_A);
         assertThat(session).as("登录后该会员的会话应在").isNotNull();
         session.delete(AuthConstant.STP_MEMBER_INFO);
 
-        // 同一张票再打 ⇒ 改前这里 HTTP 500 + Boot 白标体；改后 200 + code:401
+        // 用同一张票再请求：修复前这里是 HTTP 500 + Boot 默认错误体，修复后是 200 + code:401
         MvcResult r = info(token);
         assertThat(r.getResponse().getStatus()).as("改前这里是 HTTP 500").isEqualTo(200);
         assertThat(codeOf(r)).as("改后应归到未登录口径").isEqualTo("401");

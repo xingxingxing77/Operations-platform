@@ -19,19 +19,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
 /**
- * 批200 · 批165 评价 AI 分析失败账的**真库**判据（C 档 · 独立容器 MySQL）。
+ * 评价 AI 分析失败账（表 {@code pms_comment_ai_fail_log}）的真库集成测试，连接独立启动的 MySQL 容器。
  *
- * <p>🔴 为什么必须有真库这一类：本批新写的 DAO+XML **六条语句全钉在 `pms_comment_ai_fail_log` 上**，
- * mock 只能证明"什么时候该动笔"，证明不了"动笔那句在真 MySQL 上跑不跑得通"（列名错一个字母，
- * MyBatis 只会把字段静默映射成 null）。
+ * <p>失败账的 DAO 与 XML 里六条语句全部直接针对 {@code pms_comment_ai_fail_log} 表。
+ * mock 测试只能验证"什么时候该写库"，验证不了 SQL 在真实 MySQL 上能否跑通——
+ * 列名错一个字母，MyBatis 只会把字段静默映射成 null 而不报错，所以必须有真库这一层。
  *
- * <p>本类只量<b>不需要 mall-ai 在场</b>的那两格（把 base-url 指到一个**死端口** ⇒ 稳定复现 transport 失败）：
- * ① 一次失败 ⇒ **恰一行 PENDING**，`fail_reason=transport`、`attempted_action=reanalyze`，且调用**不抛**
- * （"评价提交照常"的可观测形态：分析异常⛔ 不许回到业务线程）；
- * ② 同一评价再失败一次 ⇒ **不新增行、`attempts` 1→2**（这一条专打 `bumpPending`，摘了它就多插一行）。
- * 🟡 成功销账（转 RESOLVED）那格要一个会回 `analyzed=true` 的桩服务，留给下一轮（与 mall-admin 的重放口同批）。
+ * <p>本类只覆盖不需要 mall-ai 在场的两个场景：把 AI 服务地址指向死端口即可稳定复现连接失败。
+ * 一是单次失败：恰好写入一行 PENDING 记录，fail_reason=transport、attempted_action=reanalyze，
+ * 且调用本身不抛异常（分析失败不允许把异常抛回业务线程，评价提交流程必须照常完成）；
+ * 二是同一评价再次失败：不新增行，只在原行上把 attempts 从 1 累加到 2（对应 bumpPending 的按评价去重语义，
+ * 若去掉该逻辑就会多插一行）。成功销账（状态转 RESOLVED）需要能返回 analyzed=true 的桩服务，本类未覆盖。
  *
- * <p>夹具走 **957 段**（⛔ 不碰 956 段与种子 1~4），`@AfterEach` 逐条删净（本表 + `pms_comment`）并回读为零。
+ * <p>夹具约束：评价 id 固定用 957 段（不占用 956 段与种子数据 1~4），@AfterEach 逐条删除
+ * 本表与 {@code pms_comment} 的夹具数据，并回读确认清零，不给其他测试留残留。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -40,7 +41,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
         "spring.cloud.nacos.config.enabled=false",
         "spring.cloud.nacos.discovery.enabled=false",
         "management.tracing.enabled=false",
-        // 🔴 死端口：稳定制造 transport 失败（连不上），本类不依赖任何外部服务在场
+        // 指向不可连接的端口，稳定制造 transport 类失败；本类不依赖 mall-ai 真实存在
         "mall.ai.base-url=http://127.0.0.1:1",
         "mall.ai.comment-analysis.connect-timeout-ms=200",
         "mall.ai.comment-analysis.read-timeout-ms=500",
@@ -106,7 +107,7 @@ class CommentAiFailLogIT {
         MallMysqlContainer.update(insertComment(COMMENT_A));
         assertThat(countFor(COMMENT_A)).as("夹具起点：账上还没有这条").isZero();
 
-        // 🔴 "评价提交照常"的可观测形态：分析失败⛔ 不许把异常回到业务线程
+        // 分析失败必须只记录进失败账，不允许把异常抛回业务线程，评价提交流程照常
         assertThatCode(() -> commentAiService.reanalyze(COMMENT_A)).doesNotThrowAnyException();
 
         List<CommentAiFailRow> rows = rowsOf(COMMENT_A);

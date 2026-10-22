@@ -12,15 +12,16 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 批77-2 · 运营票的**签发侧**判据（(a2)：运营票仍由 mall-portal 唯一签发）。
+ * 验证运营票的签发行为：运营票同样只由 mall-portal 签发，但作用域与身份标记与会员票不同。
  *
- * <p>四条读数：
+ * <p>四条要点：
  * <ol>
- *   <li>scope 是 {@code [chat, ai:operations]} —— {@code chat} 才能进流入口、{@code ai:operations} 才是营销那道门，
- *       且 ⛔ <b>不给 {@code search}</b>（检索口是给会员逛商品用的）；</li>
- *   <li>{@code verify} 把身份回成**保留负段** {@code -adminId}（mall-ai 侧靠它就分出"这是运营票"）；</li>
- *   <li>⛔ 入参为负必须被拒 —— 否则 {@code -(-3) = 3} 会签出一张「**带 ai:operations 的会员票**」，那是这条链最该防的越权形状；</li>
- *   <li>阳性对照：会员票不受影响（scope 仍是 {@code [chat, search]}、身份仍是正号）。</li>
+ *   <li>scope 是 {@code [chat, ai:operations]}——{@code chat} 才能进对话入口、{@code ai:operations}
+ *       才是营销动作的门，且<b>不含 {@code search}</b>（检索作用域是给会员逛商品用的）；</li>
+ *   <li>{@code verify} 把身份返回为保留负段 {@code -adminId}，mall-ai 侧据此认出"这是运营票"；</li>
+ *   <li>入参为负必须被拒——否则 {@code -(-3) = 3} 会签出一张带 ai:operations 作用域的会员票，
+ *       这是这条链最需要防的越权形态；</li>
+ *   <li>对照：会员票不受影响（scope 仍是 {@code [chat, search]}、身份仍是正号）。</li>
  * </ol>
  */
 class AiTicketServiceOperatorTest {
@@ -30,7 +31,7 @@ class AiTicketServiceOperatorTest {
     @BeforeEach
     void setUp() {
         service = new AiTicketService();
-        // `ttlSeconds` 是 @Value 注入的；纯单测不走 Spring，得自己放进去，否则 TTL=0 ⇒ 票签出来即过期
+        // ttlSeconds 由 @Value 注入；纯单测不走 Spring，需要手动塞入，否则 TTL 为 0，票签出来即过期
         ReflectionTestUtils.setField(service, "ttlSeconds", 300L);
     }
 
@@ -56,7 +57,7 @@ class AiTicketServiceOperatorTest {
 
     @Test
     void operatorTtlCanBeNarrowedButNeverWidened() {
-        // MO-D104-WO-2.5：04 §A3:66 的 SSE 一次性票要 60 s 短票；缺省仍是 300 s（上一格）
+        // SSE 一次性票需要 60 秒的短票，因此有效期允许收窄；缺省仍是 300 秒
         AiTicket shortTicket = service.issueForOperator(7L, 60);
 
         assertEquals(60L, shortTicket.expiresIn());
@@ -81,7 +82,7 @@ class AiTicketServiceOperatorTest {
 
     @Test
     void memberTicketIsUnaffected() {
-        // 批344：会员票签发多一个「登录态」入参（sessionId 绑登录会话）；本格的断言语义不变
+        // 会员票签发需要多传一个登录态入参（sessionId 绑定登录会话）；本测试的断言语义不变
         AiTicket member = service.issue(11L, "it-member-token-a");
 
         AiTicketVerification v = service.verify(member.ticket());

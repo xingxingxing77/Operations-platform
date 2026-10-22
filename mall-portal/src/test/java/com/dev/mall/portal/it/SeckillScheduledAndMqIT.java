@@ -41,27 +41,27 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * M-REG 网外块① 与 ②（总纲 §4.5）：把「RabbitMQ 真投递 → 消费端回补」和「三个 {@code @Scheduled} 扫描真的被触发」
- * 从黑盒读数固化成断言。
+ * 秒杀链路集成测试：验证「RabbitMQ 真实投递 → 消费端回补库存」与「三个 {@code @Scheduled}
+ * 扫描（预热、超时取消扫描、余量校对）真实被调度触发」。
  *
- * <p>🔴 与 {@code SeckillConcurrencyIT} 的口径差只有两处，而这两处正是那两块网外的成因：
+ * <p>与 {@code SeckillConcurrencyIT} 的配置差异只有两处，而这两处正是本类能测到真实链路的原因：
  * <ul>
- *   <li>{@code spring.rabbitmq.listener.simple.auto-startup=<b>true</b>}（其余 IT 一律 false ⇒
- *       {@code SeckillCancelReceiver} 从没被消息唤起过，E/G 两条都是「直调 {@code handleTimeoutCancel}」）；</li>
- *   <li>三个 {@code *-scan-ms} 收到 200 毫秒（其余 IT 推到 3600000 ⇒ {@code preheatUpcoming()} /
- *       {@code sweepUnpaidExpired()} / {@code reconcileActive()} 这三个入口本身从没跑过）。</li>
+ *   <li>{@code spring.rabbitmq.listener.simple.auto-startup=<b>true</b>}（其余 IT 一律为 false ⇒
+ *       监听容器不启动，{@code SeckillCancelReceiver} 不会被消息唤起，只能直调 {@code handleTimeoutCancel}）；</li>
+ *   <li>三个 {@code *-scan-ms} 配成 200 毫秒（其余 IT 推到 3600000 ⇒ {@code preheatUpcoming()} /
+ *       {@code sweepUnpaidExpired()} / {@code reconcileActive()} 这三个调度入口从未执行过）。</li>
  * </ul>
- * 因为监听器真在跑，超时取消那条投的是消费队列本身（{@code mall.seckill.cancel}），消费端走
+ * 因为监听器真在跑，超时取消消息直接投到消费队列（{@code mall.seckill.cancel}），消费端走
  * {@code SeckillCancelReceiver} → {@code handleTimeoutCancel} 的钳位回补。
- * 🔴 「生产发送器 → TTL 队列 → 到期死信」那一跳<b>已在网里</b>（{@code ttlDelayMessageReachesConsumerOnceItIsHeadOfQueue}）：
- * 批7 报「不通、原因未定位」，批10 用 {@code AmqpAdmin.getQueueInfo} 判掉了「没声明」那条分叉，
- * 真因是每次建单都往同一枚 TTL 队列投 15 分钟的延迟消息、而 per-message TTL 只在队首生效 ⇒ 夹具要先 purge。
+ * 「生产发送器 → TTL 队列 → 到期死信」那一跳由 {@code ttlDelayMessageReachesConsumerOnceItIsHeadOfQueue}
+ * 单独覆盖：RabbitMQ 的 per-message TTL 只对队首消息生效，每次建单都会往同一枚 TTL 队列投一条
+ * 15 分钟的延迟消息，短延迟消息会排在它后面到期不了 ⇒ 测试前要先 purge 队列让出队首。
  *
- * <p>夹具一律 994 万段（场次 994001 全天进行中 / 994002 开场前两分钟，商品 994101，SKU 994102，
- * 关联行 994201·994202，活动 994203，会员 994301~994310，地址 994401~994410）。
- * ⚠️ 故意错开 {@code SeckillConcurrencyIT} 的 990_0xx~990_4xx 与 {@code PaymentCallbackIT} 的 995/996 段。
- * 🔴 {@code @BeforeEach}/{@code @AfterEach} 各按 {@code name LIKE 'IT-%'} 清一次残留场次：
- * 跑不到收尾也不能把 {@code SeckillGuardIT} 的号段级全局守卫搅红。
+ * <p>夹具数据固定使用 994xxx 号段（场次 994001 全天进行中 / 994002 开场前两分钟，商品 994101，SKU 994102，
+ * 关联行 994201·994202，活动 994203，会员 994301~994310，地址 994401~994410），
+ * 刻意避开 {@code SeckillConcurrencyIT} 的 990_0xx~990_4xx 与 {@code PaymentCallbackIT} 的 995/996 段。
+ * {@code @BeforeEach}/{@code @AfterEach} 各按 {@code name LIKE 'IT-%'} 清一次残留场次：
+ * 即使测试中途失败，也不能留下让 {@code SeckillGuardIT} 号段级全表守卫失败的脏数据。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -137,10 +137,10 @@ class SeckillScheduledAndMqIT {
                 + " VALUES (" + PRODUCT_ID + ", 'IT-sched-probe', 'IT-SN-994101', 1999.00, 50, 0, 1, 'it fixture')");
         exec("INSERT INTO pms_sku_stock (id, product_id, sku_code, price, stock, lock_stock)"
                 + " VALUES (" + SKU_ID + ", " + PRODUCT_ID + ", 'IT-SKU-994102', 1999.00, 50, 0)");
-        // 🔴 当天活动（列名是 title 不是 name）：种子活动全是 2017~2022，currentPromotion() 取不到就整体
-        //    return，预热/校对两档会「静默假绿」
-        // 🔴 2026-10-21 合跑暴露：种子活动 14 已改成 2026-09-01~2026-12-31（今天在窗内）⇒ get(0) 会取到它，
-        //    本夹具活动反而取不到。先停种子活动（@AfterEach 恢复 status=1），再插本夹具那一枚。
+        // 当天活动（列名是 title 不是 name）：currentPromotion() 取不到当天活动就整体 return，
+        //    预热/校对两个用例会静默跳过、看起来像通过。
+        //    种子活动 14 的日期段（2026-09-01~2026-12-31）覆盖今天 ⇒ get(0) 会先取到它，本夹具活动反而取不到。
+        //    先停掉种子活动（@AfterEach 恢复 status=1），再插本夹具这一枚。
         exec("UPDATE sms_flash_promotion SET status = 0 WHERE id = 14");
         exec("INSERT INTO sms_flash_promotion (id, title, start_date, end_date, status, create_time)"
                 + " VALUES (" + PROMOTION_ID + ", 'IT-sched-promotion', '" + LocalDate.now() + "', '"
@@ -161,7 +161,7 @@ class SeckillScheduledAndMqIT {
         exec("DELETE FROM sms_flash_promotion_product_relation WHERE flash_promotion_session_id IN ("
                 + SESSION_ID + ", " + PREHEAT_SESSION_ID + ")");
         exec("DELETE FROM sms_flash_promotion_session WHERE id IN (" + SESSION_ID + ", " + PREHEAT_SESSION_ID + ")");
-        // 🔴 兜住任何号段外的残留场次，别把 SeckillGuardIT 的全表守卫搅红
+        // 兜底删除任何号段外的残留场次，避免留下让 SeckillGuardIT 全表守卫失败的脏数据
         exec("DELETE FROM sms_flash_promotion_session WHERE name LIKE 'IT-%'");
         exec("DELETE FROM sms_flash_promotion WHERE id = " + PROMOTION_ID);
         exec("DELETE FROM pms_sku_stock WHERE id = " + SKU_ID);
@@ -177,18 +177,16 @@ class SeckillScheduledAndMqIT {
     }
 
     /**
-     * 网外①：真投递 → 消费端回补（M0 之前只有黑盒 curl 读数）。消费用<b>真监听容器</b>
-     * （{@code auto-startup=true}），回补走生产编排 {@code handleTimeoutCancel} 的钳位路径。
+     * 真实投递 → 消费端回补：直接向消费队列投取消消息，由<b>真实监听容器</b>
+     * （{@code auto-startup=true}）消费，回补走生产编排 {@code handleTimeoutCancel} 的钳位路径。
      *
-     * <p>🔴 投的是消费队列本身，**不经 TTL→死信那一跳** —— 那一跳另有独立判据
-     * （{@code ttlDelayMessageReachesConsumerOnceItIsHeadOfQueue}，批10 进网并已定性批7 的「不通」＝队首被
-     * 15 分钟的在途延迟消息挡住，取证 {@code error/2026-09-23-批7-IT里TTL死信不通与本批两处臆造读数.md}
-     * 与 {@code docs/testing.md} §4 网外表①行）。
+     * <p>投的是消费队列本身，<b>不经过 TTL→死信那一跳</b>——那一跳由
+     * {@code ttlDelayMessageReachesConsumerOnceItIsHeadOfQueue} 单独覆盖。
      *
-     * <p>🔴 三处会假绿的点：a) 建单必须真成功，否则消息打在空单上，{@code applyTimeoutCancel} 第一行就返回
+     * <p>三个容易测空的点：a) 建单必须真成功，否则消息打在空单上，{@code applyTimeoutCancel} 第一行就返回
      * null，「余量没变」看起来像缺陷而不是像没测；b) 消息里的 {@code idempotencyKey} 必须是建单那一枚，
-     * 漏传时 {@code markCancelled} 直接 0 行，回补永远不来；c) 期望值必须是<b>场次量</b>而不是「比 2 大」，
-     * 钳位（M0/D44）就测不到了。
+     * 漏传时 {@code markCancelled} 更新 0 行，回补永远不会发生；c) 期望值必须是<b>场次量</b>而不是「比 2 大」，
+     * 否则测不到钳位（回补最多恢复到场次量）。
      */
     @Test
     @DisplayName("M-REG① 真投递进消费端：直投 mall.seckill.cancel 由真监听容器回补 1 件并置 cancelled=1、订单 status=4")
@@ -213,12 +211,12 @@ class SeckillScheduledAndMqIT {
     }
 
     /**
-     * 网外②-预热：{@code preheatUpcoming()} 入口真被调度，才会把「键不存在」写成场次量。
+     * 预热扫描：只有 {@code preheatUpcoming()} 入口真被调度触发，才会把「键不存在」写成场次量。
      *
-     * <p>🔴 键的初始不存在由前置断言钉住（否则「键=5」可能只是上一轮残留）；开场窗口靠
-     * {@code seckill.preheat-ahead-minutes}（默认 5 分钟），所以开始时间取「现在 + 2 分钟」。
-     * 校对口径是「场次量 − 未取消已占用」= 5，<b>断具体数值而不只是「键出现了」</b>，
-     * 否则别处写个空键也算过。
+     * <p>前置断言先钉住键的初始不存在（否则「键=5」可能只是上一轮的残留数据）；开场窗口由
+     * {@code seckill.preheat-ahead-minutes}（默认 5 分钟）决定，所以开始时间取「现在 + 2 分钟」。
+     * 校对公式是「场次量 − 未取消已占用」= 5，<b>断具体数值而不只是「键出现了」</b>，
+     * 否则别处写个空键也算通过。
      */
     @Test
     @DisplayName("M-REG② 预热扫描真被触发：开场前 2 分钟的场次，余量键由 @Scheduled 从「不存在」写成场次量")
@@ -234,17 +232,17 @@ class SeckillScheduledAndMqIT {
     }
 
     /**
-     * 网外②-校对：调度侧的「校正」入口真被触发，才会把凭空写高的余量按 DB 差值收回。
+     * 余量校对：调度侧的「校正」入口真被触发，才会把凭空写高的余量按 DB 差值收回。
      *
-     * <p>反证形状 ⇒ 同趟带<b>阳性对照</b>：先证「写进去的 9 真的在键里」（写没落地就谈不上被扫回），
-     * 再证它被扫回场次量。只做后一半，「键一直是 N」也可能是根本没写成功。
+     * <p>先断言脏值 9 确实写进了键（写没落地就谈不上被扫回），再等它被扫回场次量；
+     * 只做后一半的话，「键一直是 N」也可能是根本没写成功。
      *
-     * 🔴 批348 迁移：批336（a1f595a6）给 {@code reconcile} 叠了「开窗期间只报不写」的闸，而
-     * {@code reconcileActive()} 只挑**在窗**场次调它 ⇒ 调度在窗轮已成纯观察者（实测日志逐字：
-     * `redis:9 -> target:3 回写:false` +「开窗期间只报不写」，mall-task-1/3/4/5 每轮都在跑 —— 入口没哑）。
-     * 调度侧仍有回写资格的是**开场前预热**那一轮（{@code preheatUpcoming}：场次未开窗 ⇒ mayRewrite=true），
-     * 本格据此迁移：用「即将开场」的场次 + 脏值 9，等预热轮按 DB 差值把它收回场次量。
-     * 「在窗只报不写」的回归钉 = {@code SeckillConcurrencyIT#reconcileAfterTimeoutCancelDoesNotRollBackTheReplenish}（批347 迁移的那格）。
+     * <p>用「即将开场」的场次而不是进行中的场次，是因为 {@code reconcile} 对开窗期间的场次只报不写：
+     * {@code reconcileActive()} 只挑<b>在窗</b>场次调它，在窗轮调度是纯观察者（日志形如
+     * {@code redis:9 -> target:3 回写:false}，调度线程每轮都在跑——入口没有哑掉）。
+     * 调度侧仍有回写资格的是<b>开场前预热</b>那一轮（{@code preheatUpcoming}：场次未开窗 ⇒ 允许回写），
+     * 本用例据此用「即将开场」的场次 + 脏值 9，等预热轮按 DB 差值把它收回场次量。
+     * 「在窗只报不写」的行为由 {@code SeckillConcurrencyIT#reconcileAfterTimeoutCancelDoesNotRollBackTheReplenish} 覆盖。
      */
     @Test
     @DisplayName("M-REG② 调度校正真被触发：预热轮（未开窗 ⇒ 有回写资格）把脏写的余量按 DB 差值收回场次量")
@@ -260,11 +258,11 @@ class SeckillScheduledAndMqIT {
     }
 
     /**
-     * 网外②-取消扫描（{@code T-49} 定性轮）：🔴 <b>只断终态，一个中间态都不读</b>。
+     * 取消扫描：<b>只断终态，一个中间态都不读</b>。
      *
-     * <p>批7 那一版把前置写成「建单后立刻 {@code readStock} 必须等于 场次量-1」，third/fourth 两跑读出 3
-     * 而 first/second 两跑读出 2 ⇒ 本轮把那一句降级成<b>每 20 毫秒采样、只打印不断言</b>的探针，
-     * 改成断两件事：① 钳位上界（采样窗口内余量从不超过场次量，M0/D44 的保证）；
+     * <p>建单后立刻读余量的值不确定（不同轮次实测读到过 2 也读到过 3），所以那一句不作为断言，
+     * 降级成<b>每 20 毫秒采样、只打印不断言</b>的探针；真正断言两件事：
+     * ① 钳位上界（采样窗口内余量从不超过场次量）；
      * ② 校对<b>收敛</b>到 DB 真值 场次量-1（用 {@code awaitStock} 等，而不是抓某一瞬）。
      * 然后回拨 {@code create_time} 50 分钟（&gt; {@code seckill.order-overtime-ms} 默认 900000 毫秒 = 15 分钟），
      * 让 {@code sweepUnpaidExpired()} 自己挑到它，只等 {@code cancelled=1} / {@code status=4} / 余量回场次量。
@@ -297,19 +295,16 @@ class SeckillScheduledAndMqIT {
     }
 
     /**
-     * 网外① 的 TTL→死信那一跳（批10 定性轮）：🔴 批7 那句「不通、原因未定位」的两条分叉已被读数判掉 ——
-     * {@code AmqpAdmin.getQueueInfo}（队列不存在时返回 null，见 {@code RabbitAdmin} 源码
-     * {@code catch (Exception e) { return null; }}）实测 TTL 队列<b>已声明</b>，所以<b>不是</b>
-     * 「消息打到没队列的 exchange 被静默丢弃」。真因是 <b>per-message TTL 只在队首生效</b>：
+     * TTL→死信那一跳。排查结论：TTL 队列<b>已声明</b>——{@code AmqpAdmin.getQueueInfo}
+     * 在队列不存在时才返回 null（见 {@code RabbitAdmin} 源码 {@code catch (Exception e) { return null; }}），
+     * 所以<b>不是</b>「消息打到没队列的 exchange 被静默丢弃」。真因是 <b>per-message TTL 只在队首生效</b>：
      * 每一次真建单都会往同一枚 TTL 队列投一条 {@code seckill.order-overtime-ms}（默认 900000 毫秒 = 15 分钟）
-     * 的延迟消息，本类前几条判据的那几条就是队首，300 毫秒那条排在它们后面 ⇒ 15 秒窗口内到期不了。
-     * 一手读数（首跑 {@code .qoder-tmp/it-b10-first.log}）：投递前 {@code messages=3 consumers=0}、
-     * 投递后 {@code messages=4}，同一趟消费队列 {@code consumers=1}。
+     * 的延迟消息，本类前面用例建的单正好占着队首，300 毫秒那条排在它们后面 ⇒ 15 秒窗口内到期不了。
      *
-     * <p>所以判据的形状是：<b>先 {@code purgeQueue} 把队首让出来，再投 300 毫秒那条</b> ⇒ 它就在队首，
+     * <p>所以本用例的形状是：<b>先 {@code purgeQueue} 把队首让出来，再投 300 毫秒那条</b> ⇒ 它就在队首，
      * 到期即经 {@code x-dead-letter-exchange=mall.seckill.direct} 转到消费端。TTL 队列
      * {@code consumers=0} ⇒ 消息离开它的唯一途径就是到期转死信，这条断言不是恒真。
-     * ⚠️ purge 只作用于本轮 Testcontainers 自起的空实例，不改拓扑、不动别人的容器。
+     * purge 只作用于本轮 Testcontainers 自起的空实例，不改拓扑、不影响其他环境。
      */
     @Test
     @DisplayName("M-REG① TTL→死信那一跳进网：先 purge 让出队首，300ms 延迟消息到期后由消费端回补")
@@ -356,9 +351,9 @@ class SeckillScheduledAndMqIT {
     }
 
     /**
-     * 真登录 + 真领通行证 + 真抢单（口径同 {@code SeckillConcurrencyIT} 的 Q5-g 段：
-     * sa-token 上下文只能由 web 过滤器建立，直调 Service 会抛「上下文尚未初始化」）。
-     * 返回的消息体里 {@code idempotencyKey} 就是建单那一枚。
+     * 真登录 + 真领通行证 + 真抢单，全部走 HTTP 接口：sa-token 上下文只能由 web 过滤器建立，
+     * 直调 Service 会抛「上下文尚未初始化」。
+     * 返回的消息体里 {@code idempotencyKey} 就是建单时用的那一枚。
      */
     private Grabbed grab(int memberOffset) throws Exception {
         long memberId = MEMBER_BASE + memberOffset;
@@ -397,7 +392,7 @@ class SeckillScheduledAndMqIT {
         message.setSessionId(SESSION_ID);
         message.setProductId(PRODUCT_ID);
         message.setQuantity(1);
-        // 🔴 markCancelled(idempotencyKey) 才是「只回补一次」的闸门，键必须与建单同一枚
+        // markCancelled(idempotencyKey) 是「只回补一次」的闸门，键必须与建单同一枚
         message.setIdempotencyKey(idempotencyKey);
         return new Grabbed(Long.parseLong(field(body, "orderId")), field(body, "orderSn"), message);
     }

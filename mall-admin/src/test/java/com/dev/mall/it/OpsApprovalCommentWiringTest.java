@@ -10,14 +10,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 
 /**
- * R2 · B-17 的**接线闸**：批准成功后必须真的把审批说明落审计。
+ * 接线测试：审批计划批准成功后，必须真的调用 persistApprovalComment 把审批说明写进审计。
  *
- * <p>为什么单独立一格：{@code OpsRepairPlanAuthStatusTest} 钉的是 {@code persistApprovalComment} 本体
- * （写什么行、空串不写），但"批准成功后有没有人调它"是另一件事 —— 不钉这一格，把调用点删掉
- * 前面那几格照样全绿（本仓已有"判据只证函数不证接线"的先例）。
+ * <p>为什么要单独测这一条：{@code OpsRepairPlanAuthStatusTest} 测的是 {@code persistApprovalComment}
+ * 本身的行为（写什么内容、空串不写），但"批准成功后有没有人调用它"是另一件事。
+ * 如果不单独覆盖，删掉那行调用，前面那几项测试仍然全部通过。
  *
- * <p>口径：本闸只证<b>源码里有这行调用</b>，⛔ 不证真库真有那行审计（那要起容器 + 走完挑战/批准链，
- * 形制见 {@code OpsApprovalChainIT}）；⛔ 拿本闸冒充 live 读数。
+ * <p>覆盖范围：本测试只读源码确认这行调用存在，不连数据库，所以不能证明审计行真的写进了库
+ * （那需要启动容器并走完整 challenged→approved 链路，见 {@code OpsApprovalChainIT}）。
  */
 class OpsApprovalCommentWiringTest {
 

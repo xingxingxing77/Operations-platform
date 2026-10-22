@@ -33,21 +33,19 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批161 · C 端券读口的折扣回显判据（A 档零服务、纯 Mockito）。
+ * C 端券读口对 {@code SmsCoupon.discount}（折扣字段）的回显行为（纯 Mockito 单元测试，不依赖容器）。
  *
- * <p>🔴 这批的结论是被**自家变异台改写的**，不是想通的：原计划给「我的券」也加上守卫式回显，
- * 但把 {@code list()} 里那道调用摘掉之后 **IT 仍 2/2 绿**（变异 M1 在 IT 层存活）⇒ 现证
- * {@code getCouponList} 是 {@code SELECT c.*}，而 MyBatis 默认 {@code autoMappingBehavior=PARTIAL}
- * 会把 resultMap 没显式映射的列**自动映射**进 {@code SmsCoupon.discount} ⇒ 那一格本来就带得回来，
- * 加回显等于**每次查我的券白多两条 SQL**。⇒ 判据① 因此反过来钉「这条不多查」。
+ * <p>关键背景：「我的券」列表 {@code getCouponList} 的 SQL 是 {@code SELECT c.*}，MyBatis 默认的
+ * {@code autoMappingBehavior=PARTIAL} 会把结果集中 resultMap 未显式声明的列自动映射进实体，
+ * 所以这条路径本来就带得回折扣值——再补一次守卫式回显查询只会让每次查券多两条 SQL。
+ * 因此第一条测试固定的是「这条路径不多查」。
  *
- * <p>真缺折扣的只有两条：**显式列清单**的 SQL —— ② {@code listByProduct} 走
- * {@code selectByExample ⇒ Base_Column_List}（批152 刻意不含该列），③ {@code getDetailList}（批154 已修）。
- * 而②改前的后果是实打实的：折扣券的 {@code amount} 恒为 NULL（批153 的不变量）⇒ 商品详情页「可领券」
- * 把一张八五折券显示成"0 元券"。
+ * <p>真正缺折扣的是显式列出列清单的 SQL：{@code listByProduct} 走 {@code selectByExample}
+ * （其 Base_Column_List 不含 discount 列）。修复前折扣券的 {@code amount} 恒为 NULL，
+ * 商品详情页「可领券」会把一张八五折券显示成 0 元券；购物车详情路径 {@code getDetailList} 已同样修复。
  *
- * <p>另一发存活变异（M4）也进了台账：{@code CollUtil.isEmpty} 那道早退是**死代码**（承重的是
- * {@code withId.isEmpty()}）⇒ 已删，判据④ 现在钉的是真承重那一格。
+ * <p>另有一处历史遗留：{@code CollUtil.isEmpty} 那道早退分支是死代码（真正生效的是
+ * {@code withId.isEmpty()}），已删除；对应测试固定的是仍生效的那道早退。
  */
 class MemberCouponDiscountReadTest {
 
@@ -93,7 +91,7 @@ class MemberCouponDiscountReadTest {
         return r;
     }
 
-    /** 让 {@code listByProduct} 真走到 {@code selectByExample}：关联表必须命中一张券（否则 :252 提前 return 空表）。 */
+    /** 让 {@code listByProduct} 真正走到 {@code selectByExample}：商品关联表必须命中一张券，否则方法在查券之前就提前返回空表。 */
     private void productWithCoupon(long productId, long couponId) {
         PmsProduct product = new PmsProduct();
         product.setId(productId);
@@ -113,7 +111,7 @@ class MemberCouponDiscountReadTest {
         UmsMemberService memberService = (UmsMemberService) ReflectionTestUtils.getField(service, "memberService");
         SmsCouponHistoryDao historyDao = (SmsCouponHistoryDao) ReflectionTestUtils.getField(service, "couponHistoryDao");
         when(memberService.getCurrentMember()).thenReturn(member);
-        // 券照旧回得来（这里给一张折扣券形状），但值由 SQL 的 `SELECT c.*` + PARTIAL 自动映射负责，不是靠本仓再查一遍
+        // 券照旧回得来（这里给一张折扣券形状），但折扣值由 SQL 的 SELECT c.* 加 MyBatis 自动映射带回，不是靠本服务再查一遍
         when(historyDao.getCouponList(7L, 0)).thenReturn(new ArrayList<>(List.of(coupon(11L, null))));
 
         List<SmsCoupon> out = service.list(0);

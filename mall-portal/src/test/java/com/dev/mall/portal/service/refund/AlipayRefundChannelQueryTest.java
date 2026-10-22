@@ -21,31 +21,32 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * MO-D104-3a · 真退款通道的**查单决策表**（D104 第 3、4 条的正确解法）。
+ * 真实退款通道（支付宝）的查单决策表：给定 {@code alipay.trade.fastpay.refund.query} 的几种响应形状，验证通道各自的判定。
  *
- * <p><b>本批量的是代码形状，不是通道行为。</b>三样凭据按用户口径不配、{@code alipay.refund.enabled} 保持
- * {@code false}，所以这里用的是 mock 出来的 {@code AlipayClient}：给定四种响应形状 ⇒ 看通道答什么。
- * 🔴 读数一律「<b>通道未验</b>」——它证明「我方拿到这种形状时会这么判」，不证明支付宝真会回这种形状。
+ * <p><b>本类量的是代码形状，不是通道行为。</b>支付宝三样凭据不配置、{@code alipay.refund.enabled} 保持
+ * {@code false}，所以这里用 mock 出来的 {@code AlipayClient}：给定四种响应形状 ⇒ 看通道答什么。
+ * 结论一律要标「<b>通道未验</b>」——它证明「我方拿到这种形状时会这么判」，不证明支付宝真会回这种形状。
  *
- * <p><b>决策表只有一个确定信号</b>（取证见 {@code docs/api/payment-refund.md} §4.6）：
+ * <p><b>决策表只有一个确定信号</b>（依据支付宝官方文档）：
  * {@code alipay.trade.fastpay.refund.query} 返回 {@code refund_status=REFUND_SUCCESS} 才算退成功；
  * <b>接口回 10000 只代表"这次查询本身成功了"</b>，不代表退款成功 —— 官方明写「{@code out_request_no}
  * 与退款时不一致时照样回 10000 success，但没有具体退款信息」，且「退款后 10 秒内查询可能还没处理成功、
  * 后面又处理成功」。⇒ 除那一个字面量之外的一切（无 {@code refund_status}、别的值、接口失败、SDK 异常）
- * 都只能答「说不清」{@code null}，⛔ 不许答成"明确没退成"。
+ * 都只能答「说不清」即 {@code null}，不许答成"明确没退成"。
  *
  * <p><b>为什么保守方向不会把钱办错</b>：{@code TRUE} 与 {@code null}/{@code FALSE} 在调用侧的分岔只有一处
  * （{@code AlipayRefundServiceImpl:112-121}：答 TRUE 就只回填不重发，其余按<b>同一枚</b>
  * {@code out_request_no} 重发），而支付宝按 {@code out_request_no} 去重 ⇒ 多问一次不会二次出钱，
  * 但把「说不清」读成「已退成功」会直接写出 {@code refund_status=1} 的假账。
  *
- * <p><b>②③④⑤⑥ 五格在改前就是绿的</b>（{@code queryRefunded} 恒 {@code null} 恰好满足它们）⇒
- * 它们的牙不在"改前红"，在变异：M1 拿 {@code isSuccess()} 当已退、M2 摘 {@code try/catch}、
- * M3 把 {@code out_request_no} 写歪、M4 把接口失败答成 {@code FALSE}。改前真红的只有 ①。
+ * <p><b>②③④⑤⑥ 五条在修复前就是通过的</b>（原 {@code queryRefunded} 恒返回 {@code null} 恰好满足它们）⇒
+ * 这五条断言的有效性靠故意改坏实现来检验：把 {@code isSuccess()} 当作已退成功、摘掉 {@code try/catch}、
+ * 把 {@code out_request_no} 写歪、把接口失败答成 {@code FALSE}，任何一种改坏都必须让对应用例失败；
+ * 修复前就能抓到旧缺陷的只有 ①。
  */
 class AlipayRefundChannelQueryTest {
 
-    /** 官方文档里这个接口的枚举只有一个成功值；逐值精确匹配（⛔ 别改成 contains/equalsIgnoreCase，⑥ 钉的就是这条） */
+    /** 官方文档里这个接口的枚举只有一个成功值；必须逐值精确匹配（不能改成 contains/equalsIgnoreCase，用例 ⑥ 验证的就是这条） */
     private static final String REFUND_SUCCESS = "REFUND_SUCCESS";
 
     private AlipayClient client;
@@ -56,7 +57,7 @@ class AlipayRefundChannelQueryTest {
     void setUp() {
         client = mock(AlipayClient.class);
         channel = new AlipayRefundChannel();
-        // 只塞 alipayClient：查单这一跳不读开关也不读凭据四格（开关挡在服务侧 ensureUsable()，见 :67）
+        // 只注入 alipayClient：查单这一跳不读开关也不读凭据（开关挡在服务侧 ensureUsable()，见 :67）
         ReflectionTestUtils.setField(channel, "alipayClient", client);
         context = new RefundContext();
         context.setApplyId(991234L);
@@ -65,7 +66,7 @@ class AlipayRefundChannelQueryTest {
         context.setRefundAmount(new BigDecimal("12.33"));
     }
 
-    /** 查询成功的响应（subCode 留空 ⇒ 这枚 SDK 的 isSuccess() 为真，这一条由各格自己现证） */
+    /** 查询成功的响应（subCode 留空 ⇒ 这枚 SDK 的 isSuccess() 为真，各用例自行断言验证） */
     private static AlipayTradeFastpayRefundQueryResponse queried(String refundStatus) {
         AlipayTradeFastpayRefundQueryResponse response = new AlipayTradeFastpayRefundQueryResponse();
         response.setCode("10000");

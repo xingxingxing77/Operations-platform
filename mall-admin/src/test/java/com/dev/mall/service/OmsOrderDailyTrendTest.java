@@ -24,10 +24,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
 /**
- * 订单日报（{@code OmsOrderServiceImpl.dailyTrend}）的口径与补零判据（A 档零服务 · 桩 DAO）。
+ * 订单日报（{@code OmsOrderServiceImpl.dailyTrend}）的行为测试：纯 Mockito 桩 DAO，不起任何服务。
  *
- * <p>判据落在三件**会坏的事**上：① {@code days} 的夹逼（1~365，缺省 7）；② **零单的日子补 0**
- * （SQL 只回有单的天，不补就是前端横轴断档）；③ 窗口是 {@code [今天-(n-1) 00:00, 明天 00:00)}。
+ * <p>覆盖三个易错点：① {@code days} 的夹逼（1~365，缺省 7）；② 零单的日子补 0
+ * （SQL 只回有单的天，不补则前端图表横轴断档）；③ 窗口是 {@code [今天-(n-1) 00:00, 明天 00:00)}。
  */
 @ExtendWith(MockitoExtension.class)
 class OmsOrderDailyTrendTest {

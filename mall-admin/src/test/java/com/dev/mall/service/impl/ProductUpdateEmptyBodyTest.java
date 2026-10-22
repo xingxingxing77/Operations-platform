@@ -19,13 +19,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批194 · 「空提交早退」的判据（A 档 mock）。
+ * 验证商品更新的「空提交提前拒绝」（纯 mock 单元测试）。
  *
- * <p>🔴 治的病（批193 真库现证）：MBG 的 {@code updateByPrimaryKeySelective} 在**所有列都是 null** 时
- * 生成 {@code update pms_product where id = ?}（**没有 SET 子句**）⇒ MySQL 语法错 ⇒ 白标 500。
- * 判据钉两件：① 只带 id 的 body **在写路径之前**被拒；② 只带**关联列表**的 body 同样被拒
- * （那 7 个 List 不是 {@code pms_product} 的列）。**阳性对照在真库侧**：`ProductOperateLogWriteIT`
- * 判据②（只提交 `name`）必须照常走通 —— 两边合起来才说明这条早退没把正常更新一起挡掉。
+ * <p>要防的问题：MBG 的 {@code updateByPrimaryKeySelective} 在所有列都是 null 时生成
+ * {@code update pms_product where id = ?}（没有 SET 子句）⇒ MySQL 语法错误 ⇒ 对外 500。
+ *
+ * <p>两条断言：只带 id 的请求要在进入写路径之前被拒绝；只带关联列表（那 7 个 List 不是
+ * {@code pms_product} 的列）的请求同样被拒绝。正向对照在真库侧，见
+ * {@code ProductOperateLogWriteIT}：只提交 {@code name} 的正常更新必须照常成功，
+ * 两边合起来才说明这条提前拒绝没有把正常更新一起挡掉。
  */
 class ProductUpdateEmptyBodyTest {
 

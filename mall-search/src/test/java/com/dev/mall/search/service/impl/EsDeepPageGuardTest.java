@@ -8,13 +8,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 批115（审查修复）：ES 结果窗口守卫（{@code from+size ≤ 10000}）。
+ * ES 结果窗口守卫：限制 {@code from+size ≤ 10000}，超出直接判为业务失败。
  *
  * <p>三个入口共用 {@code guardedPageable}：3 参 search / 8 参 search / recommend；
  * {@code /aiSearch} 的回落走 8 参入口，一并受保护。
  *
- * <p>零容器：守卫在触碰 ES/仓储之前抛，所以 {@code new} 出来的裸 service 就能测
- *（改前这三发都会走到仓储/ES 才炸：单测里就是 NPE，真链路上是裸 HTTP 500）。
+ * <p>不启动容器即可测：守卫在触碰 ES 或仓储之前就抛异常，所以 {@code new} 出来的裸 service 就能测
+ *（修改前这三个入口都会走到仓储/ES 才失败：单测里表现为 NPE，真实链路上是未包装的 HTTP 500）。
  */
 class EsDeepPageGuardTest {
 

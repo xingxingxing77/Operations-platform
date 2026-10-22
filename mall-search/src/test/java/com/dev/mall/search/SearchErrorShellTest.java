@@ -21,29 +21,31 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * P-28：搜索侧的业务校验要回成全站那一层壳（HTTP 200 + {@code code:500} + message），不是裸 HTTP 500 白标体。
+ * 搜索接口的错误响应格式测试：业务校验失败要返回全站统一的响应壳（HTTP 200 + {@code code:500} + message），
+ * 而不是 Spring Boot 默认的裸 HTTP 500 错误体。
  *
- * <p>起点是 09-26 PC 前端联调的一手读数：{@code /esProduct/search?minPrice=100&maxPrice=10} 回的是
- * {@code {"timestamp":...,"status":500}} 那种 Boot 默认体 —— 前端读不到 {@code message}，用户只看到「请求错误」，
- * 而「区间写反」和「ES 挂了」在响应上长得一模一样。根因不是校验没写（{@link EsProductServiceImpl#search}
- * 第一句就是 {@code Asserts.fail}），是这个模块的启动类只扫 {@code com.dev.mall.search}，
- * mall-common 里那枚 {@link GlobalExceptionHandler} 从来没被登记过。
+ * <p>问题来自 PC 前端联调时的实测：{@code /esProduct/search?minPrice=100&maxPrice=10} 返回的是
+ * {@code {"timestamp":...,"status":500}} 这种默认体，前端读不到 {@code message}，用户只看到"请求错误"，
+ * 无法区分"价格区间写反"和"ES 服务故障"这两种情况。校验本身是有的
+ * （{@link EsProductServiceImpl#search} 第一段就调用 {@code Asserts.fail}），根因是 mall-search 的启动类
+ * 只扫描 {@code com.dev.mall.search}，mall-common 里的 {@link GlobalExceptionHandler} 从未被注册。
  *
- * <p>三条用例各管一个失效面，缺一条就能悄悄退回 500：真实抛法（{@code ApiException}）、advice 的映射、
- * advice 在不在启动类的 {@code @Import} 清单里。故意不起 Spring 上下文 —— 这三条都不需要。
+ * <p>用例分别覆盖三个失效点，缺任何一环都会悄悄退回裸 500：校验是否真的抛出 {@code ApiException}、
+ * 异常处理器能否把它映射成统一响应壳、处理器是否出现在启动类的 {@code @Import} 清单里。
+ * 都故意不起 Spring 上下文 —— 这三项验证不需要。
  */
 class SearchErrorShellTest {
 
     private static final String BAD_RANGE = "/esProduct/search";
 
-    /** 服务不 mock：价格校验是 {@code search()} 的第一段，撞不到 ES 客户端，所以走的是真家伙。 */
+    /** 这里不 mock 服务：价格区间校验在 {@code search()} 的第一段执行，还触及不到 ES 客户端，所以直接用真实实现。 */
     private EsProductController controller() {
         EsProductController controller = new EsProductController();
         ReflectionTestUtils.setField(controller, "esProductService", new EsProductServiceImpl());
         return controller;
     }
 
-    /** {@code min>max} ⇒ 命中 {@code EsProductServiceImpl:140} 那条校验。 */
+    /** 构造 {@code minPrice} 大于 {@code maxPrice} 的请求，用于触发服务层的价格区间校验。 */
     private MockHttpServletRequestBuilder badRange() {
         return get(BAD_RANGE).param("minPrice", "100").param("maxPrice", "10");
     }

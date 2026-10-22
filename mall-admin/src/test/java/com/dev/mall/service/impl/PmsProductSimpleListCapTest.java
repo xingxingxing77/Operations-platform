@@ -21,12 +21,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批345 · E 段复核（后端 E11）：{@code /product/simpleList} 的下拉查询封顶。
+ * {@code /product/simpleList} 的商品下拉查询有 50 条上限。
  *
- * <p>改前 {@code list(keyword)} 无分页无上限（关键词为空/打宽时整表返回）——它是后台下拉框的口，
- * 一次全表搬运。现在 {@code PageHelper.startPage(1, 50)} + {@code orderBy id desc}
- * （新商品优先，且顺序确定）。判据借 PageHelper 的 ThreadLocal 直接读回"提交给分页器的口径"
- * （mapper 是替身、不消费分页器 ⇒ 调用后仍在，查完清）。
+ * <p>修改前 {@code list(keyword)} 无分页无上限（关键词为空或很宽时整表返回）——它是后台下拉框的接口，
+ * 一次全表搬运。现在是 {@code PageHelper.startPage(1, 50)} + {@code orderBy id desc}
+ * （新商品优先，且顺序确定）。
+ *
+ * <p>断言方式是读 PageHelper 的 ThreadLocal，拿到实际提交给分页器的参数：mapper 是替身、不会消费分页器，
+ * 所以调用之后参数仍在；每个用例结束都显式 {@code clearPage}，避免残留影响同线程的其他用例。
  */
 class PmsProductSimpleListCapTest {
 

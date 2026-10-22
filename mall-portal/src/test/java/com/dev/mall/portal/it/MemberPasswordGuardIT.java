@@ -29,12 +29,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * 批29 甲组 C-1/D-1 + 批30 N-8/N-9 —— 会员改密、会话作废、散列不回显、登录反枚举。
- * 契约与判据编号沿用 {@code E:\java-agent\mall-agent-web\plan\06} §2/§4/§7/§11，这里不另发明。
+ * 会员密码安全守卫：改密成功后旧会话作废、改密只认会话身份（不认请求体自报的 telephone/memberId）、
+ * 密码散列不回显给前端、登录失败响应不区分"账号不存在"与"密码错误"（防用户名枚举）。
  *
- * <p>🔴 读数口径：portal 自身<b>没有</b>登录拦截器（批28 那套真 401 守卫只在 mall-admin），
- * 未登录走的是 {@code PortalSaTokenExceptionHandler} ⇒ <b>HTTP 200 + body {@code code:401}</b>。
- * 所以本类一律读 body 码，不读 HTTP 状态（除了 D-1 那条要看 404/405）。
+ * <p>夹具：每个用例自建两行测试会员（固定 ID 997401/997402），口令在运行期随机生成，不是任何真实凭据。
+ *
+ * <p>断言读的是响应体里的业务码而非 HTTP 状态码：portal 自身没有登录拦截器
+ * （真正的 401 守卫只在 mall-admin 实现），未登录请求由 {@code PortalSaTokenExceptionHandler}
+ * 兜底，返回的是 HTTP 200 + body {@code code:401}。唯一例外是旧改密入口那条，要确认 404/405。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -101,7 +103,7 @@ class MemberPasswordGuardIT {
                 + "', '" + username + "', '" + phone + "', 1, NOW())";
     }
 
-    /** 库里的散列直读裸 JDBC，断言不经过被测的 MyBatis 映射（同 {@link MallMysqlContainer#update} 的纪律） */
+    /** 库里的散列用裸 JDBC 直读，断言不经过被测的 MyBatis 映射（与 {@link MallMysqlContainer#update} 同一做法） */
     private static String storedHash(long memberId) throws Exception {
         try (Connection c = MallMysqlContainer.connect();
              Statement s = c.createStatement();
@@ -145,7 +147,7 @@ class MemberPasswordGuardIT {
         return m.find() ? m.group(1) : "NO-CODE:" + r.getResponse().getContentAsString();
     }
 
-    // ===== J1 =====
+    // ===== 改密成功后旧 token 立即失效，新密码可重新登录 =====
     @Test
     @DisplayName("J1：改密成功 ⇒ 改前那条 token 立刻失效，且新密码能重新登录（阳性对照）")
     void passwordChangeRevokesThePreChangeToken() throws Exception {
@@ -160,7 +162,7 @@ class MemberPasswordGuardIT {
         assertThat(infoCodeOf(login(USER_A, NEW_PASSWORD))).as("阳性对照：新口令能登录并读到信息").isEqualTo(200);
     }
 
-    // ===== J2 =====
+    // ===== 请求体里塞别人的 telephone/memberId 必须被忽略 =====
     @Test
     @DisplayName("J2：请求体里塞别人的 telephone/memberId ⇒ 被忽略（不是报错、更不是照改）")
     void selfReportedTelephoneIsIgnoredRatherThanHonoured() throws Exception {
@@ -175,7 +177,7 @@ class MemberPasswordGuardIT {
         assertThat(BCrypt.checkpw(NEW_PASSWORD, storedHash(MEMBER_A))).as("被改的必须是会话里那位").isTrue();
     }
 
-    // ===== J6 =====
+    // ===== keepCurrentSession=true 时只踢其它设备 =====
     @Test
     @DisplayName("J6：keepCurrentSession=true ⇒ 当前会话保留、同账号另一条会话被踢")
     void keepCurrentSessionRevokesOnlyOtherDevices() throws Exception {
@@ -204,7 +206,7 @@ class MemberPasswordGuardIT {
         assertThat(infoCodeOf(second)).isEqualTo(401);
     }
 
-    // ===== 阴性对照：旧密码错不许改任何东西 =====
+    // ===== 反例：旧密码错误时不得改动任何数据、也不得踢会话 =====
     @Test
     @DisplayName("旧密码不正确 ⇒ 拒绝、散列没动、会话仍活（失败就踢人 = 送撞库者一个 DoS 开关）")
     void wrongOldPasswordChangesNothingAndKeepsSession() throws Exception {
@@ -219,7 +221,7 @@ class MemberPasswordGuardIT {
         assertThat(infoCodeOf(token)).isEqualTo(200);
     }
 
-    // ===== 06 §7 口令强度下限 =====
+    // ===== 口令强度下限 =====
     @Test
     @DisplayName("强度下限：<8 位 / 纯数字 / 含用户名 三类各自被拒，库里散列与会话都不受影响")
     void weakNewPasswordsAreRejected() throws Exception {
@@ -234,7 +236,7 @@ class MemberPasswordGuardIT {
         assertThat(infoCodeOf(token)).as("三次全被拒 ⇒ 不该顺手踢掉会话").isEqualTo(200);
     }
 
-    // ===== N-8 =====
+    // ===== /sso/info 不回显密码散列 =====
     @Test
     @DisplayName("N-8：/sso/info 响应里既没有那段散列、也没有 password 键（改前是整份实体回显）")
     void memberInfoDoesNotEchoThePasswordHash() throws Exception {
@@ -251,7 +253,7 @@ class MemberPasswordGuardIT {
         assertThat(body).as("portal 的 ObjectMapper 是 NON_NULL ⇒ 这个键应当整条消失").doesNotContain("\"password\"");
     }
 
-    // ===== N-9 =====
+    // ===== 登录失败响应不可区分，防用户名枚举 =====
     @Test
     @DisplayName("N-9：账号不存在 与 密码不正确 的响应体逐字节相同（改前是两条可枚举的文案）")
     void loginFailureResponsesAreIndistinguishable() throws Exception {
@@ -266,7 +268,7 @@ class MemberPasswordGuardIT {
         assertThat(wrongPassword).as("🔴 两条文案只要差一个字，这条口就是用户名枚举器").isEqualTo(noSuchUser);
     }
 
-    // ===== D-1 =====
+    // ===== 旧改密入口必须已从路由下线 =====
     @Test
     @DisplayName("D-1：旧口 /sso/updatePassword 已从路由上消失（404/405），而隔壁新口可达")
     void legacySelfReportedEndpointIsGone() throws Exception {
@@ -275,7 +277,7 @@ class MemberPasswordGuardIT {
                 .andReturn().getResponse().getStatus();
         assertThat(postStatus).as("旧口还在 = 两条改密路并存、守卫只在其中一条").isIn(404, 405);
 
-        // 阳性对照：404 不是「整片路由坏了」——同一个 Controller 上的新口必须进得到方法体
+        // 正向对照：404 不是整片路由坏了——同一个 Controller 上的新入口必须进得到方法体
         String token = login(USER_A);
         assertThat(codeOf(update(token, "{\"oldPassword\":\"x\",\"newPassword\":\"y\"}")))
                 .as("新口必须可达（这里要的是参数校验/旧密码校验的码，不是 404）").isEqualTo("500");

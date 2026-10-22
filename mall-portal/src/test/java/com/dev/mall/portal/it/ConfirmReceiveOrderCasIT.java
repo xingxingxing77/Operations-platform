@@ -32,18 +32,19 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.when;
 
 /**
- * MO-M11 工单 **11-3** 判据（卡 M11）：会员**确认收货**的 **CAS**。
+ * 会员「确认收货」接口的状态门与并发安全（CAS）测试。
  *
- * <p>改前（判据先行应当红）：{@code confirmReceiveOrder} 先读 {@code status==2} 做前置校验，随后
- * {@code orderMapper.updateByPrimaryKey(order)} —— 🔴 **按 id 的全行无条件覆盖**（把刚从库里读出来的所有列原样写回，
- * 只改了三列）。前置校验与写入之间**没有条件更新**：两发并发（或重复点一下）都能过校验、都能写成功，
- * {@code receive_time} 被后一发覆盖。
+ * <p>被保护的行为：{@code confirmReceiveOrder} 对订单状态的校验必须与状态写入合并为一条条件更新
+ * （仅当 status=2 已发货时才更新）。若退回"先读 status 做前置校验、再按 id 无条件写回整行"的旧实现，
+ * 校验与写入之间没有互斥：两发并发（或同一请求重复提交）都能通过校验、都能写入成功，
+ * {@code receive_time} 会被后一发覆盖。
  *
- * <p>四格：① 正向（已发货 status=2 ⇒ 确认收获，三列落地）；② 越状态（status=0 未发货）⇒ 抛错且整行不变；
- * ③ 越状态（status=3 已收货）⇒ 抛错且整行不变；④ **并发两发 ⇒ 恰一次成功**（CAS 的承重格：改前两发都会"成功"）。
+ * <p>覆盖场景：已发货（status=2）确认成功且 status/confirm_status/receive_time 三列落地；
+ * 未发货（status=0）与已收货（status=3）被拒且整行不变；顺序调用两次时第二次被拒且
+ * receive_time 逐字保持第一次的值；并发两发恰好一次成功。
  *
- * <p>🔴 会员上下文用 {@code @MockBean} 顶掉（本卡只判「状态门 + CAS」，不判登录链路 —— 登录链路由既有
- * {@code MemberAuthIT} 一族承重）。夹具号段 995_8xx，{@code @AfterEach} 删净。
+ * <p>会员上下文用 {@code @MockBean} 替换 {@code UmsMemberService}：本类只验证状态门与条件更新，
+ * 不覆盖登录链路（由 {@code MemberAuthIT} 一族覆盖）。测试数据使用 995_8xx 号段，每个用例结束后删除。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -145,7 +146,7 @@ class ConfirmReceiveOrderCasIT {
         seedOrder(2);
         portalOrderService.confirmReceiveOrder(ORDER_ID);
         Map<String, Object> afterFirst = row();
-        // 阳性对照：第一发真落了时间戳，否则下一格的「同值」是拿 null 比 null，恒真
+        // 先确认第一次调用确实落了时间戳，否则下面的"同值"比较会变成 null 比 null，恒真，测不出回归
         assertThat(afterFirst.get("receive_time")).as("第一发必须落 receive_time").isNotNull();
         assertThat(afterFirst.get("status")).isEqualTo(3);
         assertThatThrownBy(() -> portalOrderService.confirmReceiveOrder(ORDER_ID))

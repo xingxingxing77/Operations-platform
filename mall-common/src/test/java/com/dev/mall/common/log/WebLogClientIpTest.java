@@ -8,11 +8,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 批334（翻面）日志面 IP 解析的钉子。形制照 `AdminRequestOriginParserTest`（批325）/ `SearchClientIpResolverTest`（批332）：
- * **三轴一口径** —— 仅当对端 ∈ 可信代理集才取 `X-Forwarded-For` 的**末跳**，否则一律退回对端地址。
+ * Web 日志客户端 IP 解析（{@link WebLogAspect#resolveClientIp}）的行为钉子，与
+ * {@code AdminRequestOriginParserTest}、{@code SearchClientIpResolverTest} 三处采用同一套规则：
+ * 仅当请求对端地址在可信代理列表内才采信 {@code X-Forwarded-For} 并取其最后一跳，否则一律退回对端地址。
  *
- * <p>缺省（可信集空）⇒ 与翻面前（恒 `getRemoteAddr()`）**逐字相同**，前两条钉的就是这个"缺省态"。
- * ⛔ 旧形是「开关一开就取**第一跳**」—— 那个形态把来路交给客户端自填，是本次要翻掉的东西。
+ * <p>可信代理列表为空（缺省配置）时行为等价于恒取 {@code getRemoteAddr()}，前两个用例钉的就是缺省态。
+ * 刻意不采用"开关一开就取第一跳"的旧实现：XFF 可由客户端任意自填，取第一跳等于把来路交给伪造者。
  */
 class WebLogClientIpTest {
 
@@ -25,7 +26,7 @@ class WebLogClientIpTest {
         return r;
     }
 
-    // ————— 缺省（可信集空）＝ 翻面前行为逐字不变 —————
+    // ————— 缺省：可信代理列表为空 —— 行为等同恒取对端地址 —————
 
     @Test
     void defaultConfig_takesThePeerAddress() {
@@ -49,7 +50,7 @@ class WebLogClientIpTest {
 
     @Test
     void gatewayPeer_singleValueXff_takesTheRealClient() {
-        // 批329 净化器后的真实拓扑：网关把 XFF 改写成**单一值** = 它眼中的真实客户端
+        // 网关净化后的真实拓扑：网关把 XFF 改写成单一值 = 它眼中的真实客户端
         assertEquals("127.0.0.2",
                 WebLogAspect.resolveClientIp(req("192.168.100.1", "127.0.0.2"), true, "192.168.100.1"));
     }
@@ -68,7 +69,7 @@ class WebLogClientIpTest {
 
     @Test
     void multiLineXffHeaders_enumeratesAllLinesAndTakesTheLast() {
-        // 🔴 批325 C2：servlet `getHeader()` 只回**第一行**多值头 ⇒ 用它就是把伪造头当来路。
+        // servlet 的 getHeader() 只返回多值头的第一行 ⇒ 用它读 XFF 会把伪造的头当来路。
         MockHttpServletRequest r = new MockHttpServletRequest("POST", "/mall-portal/sso/login");
         r.setRemoteAddr("192.168.100.1");
         r.addHeader("X-Forwarded-For", "8.8.8.8");      // 客户端自带（伪造，在前）
@@ -121,8 +122,8 @@ class WebLogClientIpTest {
         assertFalse(WebLogAspect.looksLikeIpLiteral(""));
         assertFalse(WebLogAspect.looksLikeIpLiteral("a".repeat(46)), "IPv6 文本最长 45 ⇒ 46 一律当垃圾");
         assertFalse(WebLogAspect.looksLikeIpLiteral("10.0.0.999g"));
-        // ⚠️ 字符集与另两轴逐字相同（0-9a-fA-F . : %）⇒ 带**字母** zone 的 link-local 会被当垃圾退回对端。
-        //    这不是缺陷：落字校验的目的只是"别把任意字符串写进 ip 字段"，真要收窄三轴应同改。
+        // 字符集与另两处同规则实现逐字相同（0-9a-fA-F . : %）⇒ 带字母 zone 的 link-local 会被当垃圾退回对端。
+        //    这不是缺陷：该字符校验的目的只是"别把任意字符串写进 ip 字段"；要收窄字符集应三处同步修改。
         assertFalse(WebLogAspect.looksLikeIpLiteral("fe80::1%eth0"));
     }
 }

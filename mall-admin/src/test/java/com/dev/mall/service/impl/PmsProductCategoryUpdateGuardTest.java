@@ -27,16 +27,15 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 /**
- * 批305 · **T-42 同族的第三处**：商品分类 `update` 里那一格「筛选属性关联」。
+ * 商品分类更新（{@code PmsProductCategoryServiceImpl.update}）中「筛选属性关联」的守卫测试。
  *
- * <p>判的是什么：`PmsProductCategoryServiceImpl.update` 改前是
- * {@code if(!isEmpty(attrIds)) {删+插} else {删}} ⇒ **载荷缺键**（{@code null}）与**提交空数组**（{@code []}）
- * 挤在同一支 ⇒ 少提交一个键就把该分类的筛选属性**静默清空**、不报任何错。
- * 与批15（商品 `update` 的七类）、批298（其中最后两类的判据网）**同形状** ⇒ 同一条口径：
- * <b>键在才动、键不在不碰</b>（对照实现 {@code PmsProductServiceImpl#replaceOnlyWhenSubmitted}）。
+ * <p>改前实现是 {@code if(!isEmpty(attrIds)) {删+插} else {删}}：请求体里缺键（{@code null}）
+ * 与显式提交空数组（{@code []}）落在同一分支，前端少提交一个键就会把该分类已有的筛选属性
+ * 静默清空且不报错。本测试锁定正确语义：<b>键在才动、键不在不碰</b>
+ * （对照既有实现 {@code PmsProductServiceImpl#replaceOnlyWhenSubmitted}）。
  *
- * <p>🔴 判据用 {@code verify(never())} 钉**"这一条 SQL 到底有没有被调"**，不靠"结果为零"反证 ——
- * {@code PmsProductCategoryService} 接口上有 {@code @Transactional}，清空与"压根没动"在库里都可能读成"这条没了"。
+ * <p>断言用 {@code verify(never())} 直接验证"对应 SQL 到底有没有被调用"，不靠"结果为零"反证：
+ * {@code PmsProductCategoryService} 接口上有 {@code @Transactional}，被清空与压根没动在库里都可能读成"没有记录"。
  */
 class PmsProductCategoryUpdateGuardTest {
 
@@ -59,7 +58,7 @@ class PmsProductCategoryUpdateGuardTest {
         ReflectionTestUtils.setField(service, "productCategoryAttributeRelationDao", relationDao);
     }
 
-    /** ⚠️ `parentId` 必须给：`setCategoryLevel` 里 `getParentId() == 0` 会对 null 拆箱 NPE。 */
+    /** {@code parentId} 必须给值：{@code setCategoryLevel} 里 {@code getParentId() == 0} 会对 null 拆箱抛 NPE。 */
     private static PmsProductCategoryParam param(List<Long> attrIds) {
         PmsProductCategoryParam p = new PmsProductCategoryParam();
         p.setParentId(0L);
@@ -74,7 +73,7 @@ class PmsProductCategoryUpdateGuardTest {
 
         verify(relationMapper, never()).deleteByExample(any(PmsProductCategoryAttributeRelationExample.class));
         verify(relationDao, never()).insertList(anyList());
-        // 阳性对照：不是"整条 update 早退了" —— 分类主行照样更新
+        // 正向对照：update 并没有整体早退，分类主行照样被更新
         verify(categoryMapper, times(1)).updateByPrimaryKeySelective(any());
     }
 

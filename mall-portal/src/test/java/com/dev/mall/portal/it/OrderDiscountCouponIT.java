@@ -40,20 +40,20 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * 批154 · **折扣券的钱路**活体判据（真 MySQL + 真 Redis + 真下单；纸面
- * {@code docs/backend/ai-marketing-discount-change-order.md} §4 第 3 项 / §8.2）。
+ * 折扣券金额链路的活体验证（真 MySQL + 真 Redis + 真实下单）。
  *
- * <p>两半靠 {@code @Order} 定序：
+ * <p>两半用例靠 {@code @Order} 定序：
  * <ol>
- *   <li><b>未迁移库</b>（本仓 {@code document/sql/mall.sql} 的形态，这一列还不存在）：满减券的下单金额
- *       **逐字不变**，且券列表响应里**不出现** {@code discount} 字段 ⇒ 证明读侧的守卫"列不在就一次都不引用它"。</li>
+ *   <li><b>未迁移库</b>（即 {@code document/sql/mall.sql} 的形态，sms_coupon 还没有 discount 列）：
+ *       满减券的下单金额逐字不变，且券列表响应里不出现 {@code discount} 字段——
+ *       证明读侧的守卫是「列不存在就一次都不引用它」。</li>
  *   <li><b>迁移后</b>（测试容器里 {@code ALTER TABLE … ADD COLUMN discount}）：折扣券按
- *       {@code 总价 × (1 − discount/10)} 抵扣、分摊到订单项之和 == 券优惠总额、实付 == 总价 − 券额；
- *       **同库同链路的满减券照旧**（= 阳性对照）。收尾 {@code DROP COLUMN} 还原形态。</li>
+ *       {@code 总价 × (1 − discount/10)} 抵扣、分摊到订单项之和等于券优惠总额、实付等于总价 − 券额；
+ *       同库同链路的满减券照旧按面额抵扣（正向对照）。收尾 {@code DROP COLUMN} 还原表形态。</li>
  * </ol>
  *
- * <p>夹具纪律照 {@code OrderCalcAndIdempotencyIT}：商品 36 / sku 163（{@code promotion_type=0}，
- * ⛔ 不碰 {@code pms_sku_stock} 98/102 两条一手证据行）；券 id 用 997_95x 段、按段删。
+ * <p>夹具约定与 {@code OrderCalcAndIdempotencyIT} 相同：商品 36 / sku 163（{@code promotion_type=0}），
+ * 不碰 {@code pms_sku_stock} 中 sku 98/102 两条已知脏数据行；券 id 用 997_95x 段、按段删除。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -132,7 +132,7 @@ class OrderDiscountCouponIT {
                 "DELETE FROM ums_member_receive_address WHERE member_id = " + MEMBER_ID,
                 "DELETE FROM ums_member WHERE id = " + MEMBER_ID,
                 "DELETE FROM sms_coupon_history WHERE member_id = " + MEMBER_ID,
-                // 🔴 批162：本类的商品关联夹具也要清干净（⛔ 不许把它留给同一容器里的别的 IT 类）
+                // 本类的商品关联夹具也要清干净，不许留给同一个数据库容器里跑的其他测试类
                 "DELETE FROM sms_coupon_product_relation WHERE coupon_id BETWEEN " + COUPON_FROM + " AND " + COUPON_TO,
                 "DELETE FROM sms_coupon WHERE id BETWEEN " + COUPON_FROM + " AND " + COUPON_TO);
         cartIds.clear();
@@ -188,7 +188,7 @@ class OrderDiscountCouponIT {
         return id;
     }
 
-    /** 折扣券（{@code discount} 有值、{@code amount} **为 NULL**）+ 领取记录；🔴 要求列已存在。 */
+    /** 折扣券（{@code discount} 有值、{@code amount} 为 NULL）+ 领取记录；要求 discount 列已存在。 */
     private long newDiscountCoupon(String discount) {
         long id = COUPON_FROM + couponSeq++;
         MallMysqlContainer.update(
@@ -202,7 +202,7 @@ class OrderDiscountCouponIT {
         return id;
     }
 
-    /** 🔴 批162：这条商品关联的那张券 id 得先进 {@code allCouponIds}，否则 {@code listByProduct} 在 :252 提前回空表。 */
+    /** 给券挂上商品关联；listByProduct 只返回关联了该商品的券，没有关联记录时直接返回空列表。 */
     private void grantToProduct(long couponId, long productId) {
         MallMysqlContainer.update("INSERT INTO sms_coupon_product_relation (coupon_id, product_id, product_name, product_sn)"
                 + " SELECT " + couponId + ", p.id, p.name, p.product_sn FROM pms_product p WHERE p.id = " + productId);
@@ -264,7 +264,7 @@ class OrderDiscountCouponIT {
         long couponId = newAmountCoupon("10.00");
         String token = token();
 
-        // ① 券列表（listCart 内部会走 fillDiscounts ⇒ 探列 ⇒ 列不在就直接返回）
+        // ① 券列表（listCart 内部会走 fillDiscounts：先探测 discount 列是否存在，列不在就跳过、不引用该列）
         MvcResult listed = mockMvc.perform(get("/member/coupon/list/cart/1").header("Authorization", "Bearer " + token))
                 .andReturn();
         assertEquals("200", codeOf(listed), "券列表失败，响应=" + listed.getResponse().getContentAsString());
@@ -273,11 +273,10 @@ class OrderDiscountCouponIT {
         assertTrue(!listed.getResponse().getContentAsString().contains("discount"),
                 "🔴 未迁移库里响应体不许出现 discount 字段（出现 = 有路径引用了这一列）");
 
-        // ② 🔴 批161：C 端「我的券」这条读口是本批新接的 —— 未迁移库上它同样⛔ 不许引用该列
-        //    （`getCouponList` 走 `SELECT c.*` + BaseResultMap，一旦把 discount 写进那份映射，
-        //     未迁移库上**每一次查我的券**都会 Unknown column）
-        //    ⚠️ 必须在下单**之前**读：下单会把这张券的 use_status 改成 1 ⇒ 它就不在未使用列表里了
-        //       （第一版我把这格放在下单之后，读到的是 data:[] —— 那是夹具时序错，不是产品缺陷）
+        // ② C 端「我的券」读口在未迁移库上同样不许引用 discount 列
+        //    （getCouponList 走 SELECT c.* + BaseResultMap，一旦把 discount 写进那份映射，
+        //     未迁移库上每一次查我的券都会报 Unknown column）
+        //    必须在下单之前读：下单会把这张券的 use_status 改成 1，它就不再出现在未使用列表里
         MvcResult mine = mockMvc.perform(get("/member/coupon/list").param("useStatus", "0")
                 .header("Authorization", "Bearer " + token)).andReturn();
         assertEquals("200", codeOf(mine), "未迁移库上「我的券」必须照常 200，响应=" + mine.getResponse().getContentAsString());
@@ -286,7 +285,7 @@ class OrderDiscountCouponIT {
         assertTrue(!mineBody.contains("discount"),
                 "🔴 未迁移库上响应不许出现 discount（出现 = 有路径引用了这一列）");
 
-        // ③ 🔴 批162：未迁移库上「可领券」这条新接的读口同样不许把库打崩（这里列的是券本身，与下单无关）
+        // ③ 未迁移库上「可领券」读口同样不许因缺列报错（这里列的是券本身，与下单无关）
         long productForClaim = productIdOfFixtureSku();
         grantToProduct(couponId, productForClaim);
         MvcResult claimableResp = mockMvc.perform(get("/member/coupon/listByProduct/" + productForClaim)
@@ -322,7 +321,7 @@ class OrderDiscountCouponIT {
 
             String token = token();
 
-            // ① 折扣券 8.50（八五折 ⇒ 减 15%）
+            // ① 折扣券 8.50（八五折，即优惠 15%）
             long discountCouponId = newDiscountCoupon("8.50");
             long cart1 = newCart();
             MvcResult placed = generateOrder(token, body(cart1, discountCouponId));
@@ -336,13 +335,13 @@ class OrderDiscountCouponIT {
             assertMoneyClose(money("pay_amount", orderId), total.subtract(expectedBenefit),
                     "实付必须是 总价 − 券额（本单无运费/无促销/无积分）");
 
-            // 🔴 分摊自证：订单项上的 couponAmount 之和（× 数量）必须等于订单券额
+            // 分摊自证：订单项上的 couponAmount（乘数量）之和必须等于订单级券额
             String itemSum = queryScalar("SELECT CAST(IFNULL(SUM(coupon_amount * product_quantity), 0) AS CHAR)"
                     + " FROM oms_order_item WHERE order_id = " + orderId);
             assertMoneyClose(itemSum, new BigDecimal(money("coupon_amount", orderId)),
                     "🔴 分摊到订单项之和必须等于券优惠总额（纸面 §5 判据②）");
 
-            // ② 阳性对照：同一库、同一条链路，满减券照旧 == 面额
+            // ② 正向对照：同一库、同一条下单链路，满减券照旧 == 面额
             long amountCouponId = newAmountCoupon("10.00");
             long cart2 = newCart();
             MvcResult placed2 = generateOrder(token, body(cart2, amountCouponId));
@@ -351,10 +350,10 @@ class OrderDiscountCouponIT {
             assertEquals("10.00", money("coupon_amount", orderId2),
                     "满减券的券额必须仍等于面额（分岔不许碰满减那一支）");
 
-            // ③ 🔴 批161：C 端「我的券」读口把折扣带出来 —— 这一格证的是**映射层前提**，桩测证不到：
-            //    `getCouponList` 虽然 `SELECT c.*`，但 resultMap 是 `SmsCouponMapper.BaseResultMap`
-            //    （批152 刻意没往里加 discount）⇒ 改前这一页拿到的折扣**恒缺**，顾客把八五折券看成 0 元券。
-            //    用一张**未使用**的新折扣券（前面那两张都被 generateOrder 消费掉了 ⇒ use_status=1 不在这个列表里）
+            // ③ C 端「我的券」读口要把折扣带出来——验证的是 MyBatis 映射层，服务层桩测覆盖不到：
+            //    getCouponList 虽然 SELECT c.*，但 resultMap 是 SmsCouponMapper.BaseResultMap，
+            //    若映射里不加 discount 这一列，这一页拿到的折扣恒为缺失，顾客会把八五折券看成 0 元券。
+            //    用一张未使用的新折扣券（前面那两张都被 generateOrder 消费掉了，use_status=1 不在这个列表里）
             newDiscountCoupon("7.00");
             MvcResult mine = mockMvc.perform(get("/member/coupon/list").param("useStatus", "0")
                     .header("Authorization", "Bearer " + token)).andReturn();
@@ -366,9 +365,9 @@ class OrderDiscountCouponIT {
                     "🔴 响应里必须有 discount 的值（改前 resultMap 不映射这一列 ⇒ portal 的 NON_NULL 口径下整格都不出现），响应=" + mineBody);
             assertEquals("7.00", discountMatched.group(1), "折扣值必须是库里那一格");
 
-            // ④ 🔴 批162：批161 唯一那条真实修复（`listByProduct` 走 Base_Column_List ⇒ 列真不在结果集里）
-            //    桩测只证到服务层接点，SQL+MVC 那一层在这里补：给一张**未使用的折扣券**挂上商品关联，
-            //    再打真 HTTP ⇒ 响应必须带出 6.00（改前 selectByExample 的列清单里没有 discount ⇒ 恒缺这一格）
+            // ④ listByProduct 走 Base_Column_List，若列清单里没有 discount，响应里就恒缺这一格：
+            //    服务层桩测只覆盖到接点，SQL+MVC 那一层在这里补——给一张未使用的折扣券挂上商品关联，
+            //    再打真实 HTTP，响应必须带出 6.00
             long productForCoupon = productIdOfFixtureSku();
             long claimable = newDiscountCoupon("6.00");
             grantToProduct(claimable, productForCoupon);

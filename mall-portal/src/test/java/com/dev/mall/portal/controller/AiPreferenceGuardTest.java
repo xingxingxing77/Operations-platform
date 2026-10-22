@@ -15,14 +15,15 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 偏好口两个控制器的**路径契约**单测。
+ * AI 偏好两个控制器的路径契约单测。
  *
- * <p>两条相反的断言各钉一半边界：
+ * <p>两条方向相反的断言各自固定一半边界：
  * <ul>
- *   <li>内部口（`/internal/ai/preference`）—— 它带 `memberId` 参数、**不做登录态校验**，
- *       唯一的保护就是 `/internal/` 前缀那道内部凭据 ⇒ 它的每个端点都**必须**在守卫覆盖面内；</li>
- *   <li>会员口（`/member/ai/preference`）—— 身份只从会话取，靠网关的登录段保护 ⇒
- *       它**不该**落进 `/internal/`（落进去就等于"会员要拿内部凭据才能清自己的偏好"）。</li>
+ *   <li>内部口（{@code /internal/ai/preference}）：带 {@code memberId} 参数、不做登录态校验，
+ *       唯一的保护是 {@code /internal/} 前缀上的内部凭据守卫，所以它的每个端点都必须
+ *       落在守卫覆盖面内；</li>
+ *   <li>会员口（{@code /member/ai/preference}）：身份只从登录会话取，靠网关的登录校验保护，
+ *       不应落进 {@code /internal/} —— 落进去就意味着"会员要拿内部凭据才能读或清自己的偏好"。</li>
  * </ul>
  */
 class AiPreferenceGuardTest {
@@ -37,7 +38,7 @@ class AiPreferenceGuardTest {
     @Test
     void everyInternalEndpointIsGuarded() {
         List<String> paths = pathsOf(InternalAiPreferenceController.class);
-        // 阳性对照：必须真扫到两个端点，否则下面那句"都在覆盖面内"会恒真
+        // 先证明扫描真的生效：必须扫到两个端点，否则下面那句"都在守卫覆盖面内"的断言会恒真
         assertEquals(List.of("/internal/ai/preference", "/internal/ai/preference"), paths);
         for (String path : paths) {
             assertTrue(MATCHER.match(InternalAuthInterceptor.PATH_PATTERN, path),
@@ -73,7 +74,7 @@ class AiPreferenceGuardTest {
                 }
             }
         }
-        paths.sort(null);          // 🔴 `getDeclaredMethods()` 的顺序由 JVM 定 ⇒ 断列表之前必须先排序，否则会 flake
+        paths.sort(null);          // getDeclaredMethods() 的返回顺序由 JVM 决定，断言列表前必须先排序，否则测试结果不稳定
         return paths;
     }
 }

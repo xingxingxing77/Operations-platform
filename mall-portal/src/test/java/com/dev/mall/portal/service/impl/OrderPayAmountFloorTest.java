@@ -13,19 +13,19 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * P-25 第二条：应付金额不许是负数。
+ * 验证订单应付金额不允许算成负数。
  *
- * <p>为什么这一格值得单独钉：{@code calcPayAmount} 是<b>试算与下单共用的唯一收口</b>
+ * <p>为什么这一处值得单独测：{@code calcPayAmount} 是试算与下单共用的唯一计算入口
  * （{@code OmsPortalOrderServiceImpl.calcAmountOf} 只在这里给 {@code payAmount} 赋值）。
- * 券的门槛<b>是有的</b>，但那是 {@code sms_coupon.min_point} 比在
- * {@code UmsMemberCouponServiceImpl.listCart:118-151}，管"够不够资格用这张券"；
- * 而"减完之后不许是负数"这一条<b>改前没有任何一处负责</b> ——
+ * 券的使用门槛是存在的，但那是 {@code sms_coupon.min_point} 比在
+ * {@code UmsMemberCouponServiceImpl.listCart:118-151}，管的是「够不够资格用这张券」；
+ * 而「减完之后不许是负数」这一条改前没有任何一处负责 ——
  * 一张 {@code min_point=0} 而面额高于本单总额的券就能把 {@code payAmount} 做成负数
- * （{@code 04} 里那条 {@code totalAmount=0.01 / payAmount=-199.99} 的读数同时吃到了第二个因：
- * 车行价格当时由客户端说了算，那半已先在 {@code OmsCartItemServiceImpl} 修掉）。
+ * （曾观察到的 {@code totalAmount=0.01 / payAmount=-199.99} 还叠加了第二个原因：
+ * 购物车行的价格当时由客户端说了算，那一半已先在 {@code OmsCartItemServiceImpl} 修掉）。
  *
- * <p>零容器：这一层是纯算术，不需要任何 mapper，所以用 {@code ReflectionTestUtils} 直接调那个私有方法 ——
- * 比为了可测性把私有方法改成公有更便宜，也更接近"钉的是这道闸，不是某个新接缝"。
+ * <p>不启动容器：这一层是纯算术，不需要任何 mapper，所以用 {@code ReflectionTestUtils} 直接调用私有方法 ——
+ * 比为了可测性把私有方法改成公有更省事，也更贴近「验证的是这道金额下限，而不是某个新加的接缝」。
  */
 class OrderPayAmountFloorTest {
 
@@ -71,7 +71,7 @@ class OrderPayAmountFloorTest {
     void stackedDeductionsGoingNegativeAreRefusedToo() {
         assertThatThrownBy(() -> pay(order("50.00", "30.00", "15.00", "10.00")))
                 .isInstanceOf(ApiException.class);
-        // 同一条式子把积分那一笔改成不越界（50-30-15-4=1）必须放行：钉"合计为负"而不是"用了积分就拒"
+        // 同一条算式只把积分那一笔改成不越界（50-30-15-4=1）就必须放行：拒绝的条件是「合计为负」，不是「用了积分」
         assertThatCode(() -> pay(order("50.00", "30.00", "15.00", "4.00"))).doesNotThrowAnyException();
     }
 }

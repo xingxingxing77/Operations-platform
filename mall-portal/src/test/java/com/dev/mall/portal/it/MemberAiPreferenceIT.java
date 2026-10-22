@@ -20,21 +20,23 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * T-53 那张 {@code ums_member_ai_preference} 的活体判据（批142）。
+ * 会员 AI 偏好表 {@code ums_member_ai_preference} 的集成测试（真实数据库）。
  *
- * <p>此前它只有两枚 Mockito 桩（{@code AiPreferenceGuardTest}、{@code MemberAiPreferenceWhitelistTest}），
- * 断的是「服务把什么交给 DAO」，⛔ 三件真正会坏的事一件都断不到：
+ * <p>已有的两个 Mockito 单测（{@code AiPreferenceGuardTest}、{@code MemberAiPreferenceWhitelistTest}）
+ * 只能断言「服务把什么交给 DAO」，以下三件真正会坏的事它们都测不到：
  * <ol>
- *   <li><b>一人一行</b>靠的是库里的 {@code uk_member_id}，不是 Java 里的 if —— 索引没建对，桩测照样绿；</li>
- *   <li><b>清除留痕 + 再写复位</b>：{@code delete_status} 的读侧过滤与 {@code ON DUPLICATE … delete_status = 0}
- *       是<b>两条 SQL 的两端</b>，mock 出来的 DAO 没有这两端；</li>
- *   <li><b>全被拒的那次写不许把已有偏好清掉</b>（服务里那句 {@code kept.isEmpty()} 提前返回）——
- *       桩测顶多断"没调 DAO"，断不到库里那一行还在不在。</li>
+ *   <li><b>一人一行</b>靠的是库里的唯一索引 {@code uk_member_id}，不是 Java 判断 —— 索引没建对，
+ *       桩测照样通过；</li>
+ *   <li><b>清除留痕 + 再写复位</b>：{@code delete_status} 的读侧过滤与
+ *       {@code ON DUPLICATE … delete_status = 0} 是两条 SQL 的两端，mock 出来的 DAO 没有这两端；</li>
+ *   <li><b>全被拒的那次写不许把已有偏好清掉</b>（服务里 {@code kept.isEmpty()} 的提前返回）——
+ *       桩测顶多断言「没调 DAO」，断不到库里那一行还在不在。</li>
  * </ol>
  *
- * <p>夹具口径：本类用的是<b>抽出来的建表段</b> {@code document/sql/it-fixture-member-ai-preference.sql}，
- * ⛔ 不是 DBA 包本体（那包 §4 回滚段带 {@code DROP TABLE IF EXISTS}，整包灌进夹具会"建完就删、表数断言还全绿"，
- * 10-04 批141 现证，记 {@code plan/06} §12）。最后一条判据把"两处成对"钉住，改一边就红。
+ * <p>夹具说明：本类用的是单独抽出的建表段脚本 {@code document/sql/it-fixture-member-ai-preference.sql}，
+ * 不是迁移脚本本体 {@code document/sql/upgrade-member-ai-preference.sql}（后者的回滚段带
+ * {@code DROP TABLE IF EXISTS}，整包灌进夹具库会建完就删、而表数断言照样通过）。
+ * 最后一条用例把「夹具脚本与迁移脚本的建表段逐字一致」钉住，改任意一边就会失败。
  */
 @Tag("integration")
 @SpringJUnitConfig(GuardSqlTestConfig.class)
@@ -72,7 +74,7 @@ class MemberAiPreferenceIT {
                 "SELECT delete_status FROM ums_member_ai_preference WHERE member_id = " + memberId);
     }
 
-    /** 库里那份原文（json 列取字符串）。行不存在时 {@code scalarString} 回 null —— 判据里要区分"没行"与"列为 NULL"。 */
+    /** 读库里的偏好原文（json 列转字符串）。行不存在时 {@code scalarString} 返回 null —— 测试里需要区分「没有行」与「列为 NULL」。 */
     private String storedJson(long memberId) {
         return MallMysqlContainer.scalarString(
                 "SELECT CAST(preferences AS CHAR) FROM ums_member_ai_preference WHERE member_id = " + memberId);
@@ -94,7 +96,7 @@ class MemberAiPreferenceIT {
                 "SELECT JSON_VALID(preferences) FROM ums_member_ai_preference WHERE member_id = " + MEMBER_A))
                 .as("json 列里那份必须是合法 JSON").isEqualTo(1);
 
-        // 🔴 阳性对照：另一个会员写同键不能顺手改到 A 的行（WHERE 写丢就会串）
+        // 反向对照：另一个会员写同键时不能影响 A 的行（UPDATE 的 WHERE 条件写丢就会串数据）
         preferenceService.write(MEMBER_B, prefs("budget", 1));
         assertThat(preferenceService.read(MEMBER_A)).as("A 的预算不许被 B 的写影响").containsEntry("budget", 2000);
     }
@@ -109,10 +111,10 @@ class MemberAiPreferenceIT {
         assertThat(rowsOf(MEMBER_A)).as("⛔ 不物理删：D43 要「清除这件事本身留痕」").isEqualTo(1);
         assertThat(deleteStatusOf(MEMBER_A)).as("软删位要落 1").isEqualTo(1);
         assertThat(storedJson(MEMBER_A)).as("preferences 置 NULL").isNull();
-        // 🔴 读侧过滤（delete_status = 0）：⛔ 光断"读回空"没有牙 —— preferences 本来就是 NULL，
-        //    把 SQL 里那句过滤摘掉照样回空（M1 就是这么活下来的，10-04 批142 现证）。
-        //    所以必须**自己造出"脏行"**：行留着、preferences 写成非空、delete_status=1 ——
-        //    这时还读得到，就说明过滤真的在 SQL 里，而不是靠清除那次把值置空蹭出来的。
+        // 读侧过滤（delete_status = 0）：只断言「读回空」不够硬 —— preferences 本来就是 NULL，
+        //    把 SQL 里那句过滤摘掉照样回空。
+        //    所以必须自己造出脏行：行留着、preferences 写成非空、delete_status=1 ——
+        //    这时还读得到，就说明过滤真的在 SQL 里，而不是靠清除时把值置空造成的假象。
         MallMysqlContainer.update("UPDATE ums_member_ai_preference"
                 + " SET preferences = CAST('{\"scene\":\"脏行：清除后又被外部写成非空\"}' AS JSON), delete_status = 1"
                 + " WHERE member_id = " + MEMBER_A);
@@ -120,7 +122,7 @@ class MemberAiPreferenceIT {
         assertThat(storedJson(MEMBER_A)).as("前置：库里那份确实非空（否则下面那条断言恒真）").contains("脏行");
         assertThat(preferenceService.read(MEMBER_A)).as("清除过的行必须被读口挡掉（不是靠 preferences 为 NULL 蹭绿）").isEmpty();
 
-        // 🔴 复位（ON DUPLICATE KEY UPDATE 里那句 delete_status = 0）：摘掉它，下面三条全红
+        // 复位（ON DUPLICATE KEY UPDATE 里那句 delete_status = 0）：摘掉它，下面三条断言都会失败
         preferenceService.write(MEMBER_A, prefs("category", "耳机"));
         assertThat(deleteStatusOf(MEMBER_A)).as("会员重新产生偏好 ⇒ 行必须重新有效").isZero();
         assertThat(preferenceService.read(MEMBER_A)).as("复位后读口要能看见新偏好").containsEntry("category", "耳机");
@@ -172,9 +174,9 @@ class MemberAiPreferenceIT {
     }
 
     /**
-     * 🔴 夹具与 DBA 包必须<b>成对</b>：本类用的是抽出来的建表段脚本，而生产/dev 的真迁移是那份 DBA 包。
-     * 只要有人改了包 §2 的列形状而忘了改夹具，判据就会在一张<b>与生产不同形</b>的表上跑绿 —— 这条判据把它钉住。
-     * （口径照 {@code UnmigratedSchemaGuardIT}：判据读产品真正会跑的那份文本，⛔ 不手抄当第二份知识。）
+     * 夹具脚本与迁移脚本必须成对维护：本类建表用的是抽出来的夹具脚本，而生产/dev 的真迁移是那份迁移脚本。
+     * 若有人改了迁移脚本里的列定义而忘了改夹具，测试就会在一张与生产不同形的表上通过 —— 这条用例把它钉住。
+     * （做法与 {@code UnmigratedSchemaGuardIT} 相同：直接读产品真正会执行的文本，不手工抄一份副本。）
      */
     @Test
     @DisplayName("夹具脚本与 DBA 包的 §2 建表段逐字成对（改一边就红）")
@@ -188,7 +190,7 @@ class MemberAiPreferenceIT {
         assertThat(fromFixture).as("🔴 夹具那份必须与包 §2 逐字一致（空白折叠后比）").isEqualTo(fromPkg);
     }
 
-    /** 抠出 {@code CREATE TABLE `ums_member_ai_preference` … ;} 那一段；两处都用同一条规则，⛔ 不各自发明 */
+    /** 提取 {@code CREATE TABLE `ums_member_ai_preference` … ;} 那一段；两处文本都用同一条提取规则。 */
     private static String createBlock(String text) {
         int start = text.indexOf("CREATE TABLE `ums_member_ai_preference`");
         if (start < 0) {

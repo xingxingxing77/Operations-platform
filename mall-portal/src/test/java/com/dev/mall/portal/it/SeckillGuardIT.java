@@ -22,19 +22,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 秒杀链路的**数据库侧**闸门进回归网（队列 Q5 步骤 3 的地基）。
+ * 秒杀链路数据库侧守卫的集成测试：直接验证 {@link SeckillDao} 各条 SQL 的语义。
  *
- * B3 那句「`lockSeckillStock` 的 {@code AND stock - lock_stock >= #{count}} 是全场唯一有实测样板的守卫写法，
- * 而样板本身在秒杀侧也没进单测」就是这一张网欠的账。除库存守卫外，这里还钉住四件只有黑盒读数的东西：
- * {@code releaseSeckillStock} 的重复释放守卫（portal 普通侧**没有**这道闸，秒杀侧有，别被照抄掉）、
- * {@code cancelSeckillOrder} 的 status CAS、{@code markCancelled} 的消费端幂等、
- * 以及两张唯一键（限购兜底 + 幂等键去重）—— H 用例「取消后再抢被拒」的原真因就在限购唯一键上。
- * 🔴 2026-09-23 批18（`T-19` 甲档）：限购键换成含虚拟生成列 {@code active_flag} 的
- * {@code uk_member_session_product_active}，**只放开了「超时取消」那一支**（取消行在 active_flag 上为 NULL，互不冲突）；
- * 仍占位的行（在途/已付/会员主动取消）照旧挡 —— 两半都有断言，别只读一半。
+ * <p>覆盖的守卫：
+ * {@code lockSeckillStock} 的可售量条件 {@code AND stock - lock_stock >= #{count}}（并发下不超卖、不写负库存）；
+ * {@code releaseSeckillStock} 的重复释放守卫——portal 普通商品侧没有这道闸，秒杀侧有，改造时不要照抄丢掉；
+ * {@code cancelSeckillOrder} 的 status 条件更新（CAS）；
+ * {@code markCancelled} 的消费端幂等；
+ * 以及两张唯一键：限购兜底 {@code uk_member_session_product_active}（含虚拟生成列 {@code active_flag}）
+ * 与幂等键去重。「超时取消」过的行在 active_flag 上为 NULL、互不冲突，因此放开重抢；
+ * 仍占位的行（在途/已付/会员主动取消）照旧挡住——两类行为各有断言。
  *
- * 🔴 本类**不碰 Redis 与场次额度**：秒杀活动额度无人看守（B3 查出）与额度 CAS 都在用户手上，
- * 把它们测成「已防」就是自欺。用例只覆盖 {@code SeckillDao.xml} 里能独立成立的 SQL 语义。
+ * <p>本类不碰 Redis 与场次额度：秒杀活动额度的控制不在数据库这一层，这里只覆盖
+ * {@code SeckillDao.xml} 里能独立成立的 SQL 语义。
  */
 @Tag("integration")
 @SpringJUnitConfig(GuardSqlTestConfig.class)
@@ -108,8 +108,9 @@ class SeckillGuardIT {
     }
 
     /**
-     * 释放侧的守卫在**秒杀这条**是有的：{@code AND lock_stock >= #{count}} ⇒ 重复释放第二次拿 0 行，
-     * 不会像 portal 普通侧的 {@code releaseSkuStockLock} 那样把 lock_stock 静默写成负数（那条 B4 有意未改）。
+     * 秒杀这条链路的释放守卫是存在的：{@code AND lock_stock >= #{count}} 使重复释放第二次拿 0 行，
+     * 不会像 portal 普通商品侧的 {@code releaseSkuStockLock} 那样把 lock_stock 静默写成负数
+     * （普通侧那处是有意保留的现状，本测试不改它）。
      */
     @Test
     void releaseSeckillStockRefusesToUnlockMoreThanHeld() {
@@ -145,7 +146,7 @@ class SeckillGuardIT {
         assertThat(seckillDao.markCancelled(9_801L, "IT-IDEM-NOT-EXIST")).isZero();
     }
 
-    /** 已占用件数必须排除已取消的 —— 否则与消费端的库存回补重复扣减（G 用例的 DB 前提） */
+    /** 已占用件数必须排除已取消的记录，否则会与消费端的库存回补重复扣减 */
     @Test
     void countOccupiedExcludesCancelledPurchases() {
         SeckillPurchase kept = newPurchase(9_811L, 9_812L, "IT-OCC-1");
@@ -158,11 +159,12 @@ class SeckillGuardIT {
     }
 
     /**
-     * 两张唯一键就是限购与去重的 DB 兜底：(member,session,product[,active_flag]) 一行、(member,idempotency_key) 一行。
-     * 🔴 2026-09-23 批18 **翻面**（`T-19` 甲档 DDL 落地后）：取消过的那一行不再占位 ⇒ 同键可以再插；
-     * 翻面之前这里断的是「取消后重抢仍被拒」，那是旧口径（本场资格永久用掉）。
-     * 🔴 2026-10-13 批348 **再翻面**：幂等键从全表唯一改成**绑会员** —— 旧格那条「换人换商品也不行」断的正是
-     * E 段那条缺陷（跨账号共用一枚键值互相去重）；现改为换人 ⇒ **插得进**，改前这里必红。
+     * 两张唯一键是限购与幂等去重的数据库兜底：(member, session, product[, active_flag]) 只允许一行、
+     * (member, idempotency_key) 只允许一行。
+     *
+     * <p>限购键含虚拟生成列 {@code active_flag}：取消过的行在该列上为 NULL、不再占位，
+     * 同键可以再插（即「超时取消后可重买」）；仍占位的行照旧挡住重复插入。
+     * 幂等键绑定会员：同一枚键值换到别的会员名下必须插得进，跨账号不会因共用键值而互相去重。
      */
     @Test
     void uniqueKeysBackstopDuplicatePurchaseAndIdempotency() {
@@ -182,9 +184,10 @@ class SeckillGuardIT {
     }
 
     /**
-     * 批348：`markCancelled` 必须按 (member_id, idempotency_key) 定位 —— 唯一键绑会员后跨账号可以共用键值，
-     * 只按键改会把别人那行一起置成 cancelled=1（占用被凭空释放、重买空间跟着出现）。
-     * 阳性对照：两人同键各一行都插得进；改 A 不碰 B；重投 A 0 行；B 的行仍需单独取消。
+     * {@code markCancelled} 必须按 (member_id, idempotency_key) 定位：幂等键唯一性绑定会员之后，
+     * 不同账号可以共用同一键值，若只按键定位会把别人的记录一起置为已取消
+     * （对方的库存占用被凭空释放，重买空间随之出现）。
+     * 验证方式：两个会员共用同一键值各插一行；改 A 不影响 B；对 A 重复投递 0 行；B 的行仍需单独取消。
      */
     @Test
     void markCancelledIsScopedToItsOwnMember() {
@@ -201,9 +204,10 @@ class SeckillGuardIT {
     }
 
     /**
-     * `T-19` 甲档判据①的库侧：**超时取消**放开重买，**仍占位的行**照旧挡。
-     * 🔴 两半都要有 —— 只断「超时取消能重买」等于没测「别的路没被顺手放开」；
-     * 会员主动取消走 {@code OmsPortalOrderServiceImpl.cancelOrder}，**根本不碰购买记录** ⇒ 它落在「仍占位」那一半。
+     * 库侧验证「超时取消放开重买」与「仍占位的行照旧挡住」两半。
+     * 只断言前一半不能证明其他取消路径没有被顺手放开；
+     * 会员主动取消走 {@code OmsPortalOrderServiceImpl.cancelOrder}，根本不碰购买记录，
+     * 因此落在「仍占位」那一半。
      */
     @Test
     void timeoutCancelFreesRebuySlotWhileStillActiveRowKeepsBlocking() {
@@ -225,8 +229,8 @@ class SeckillGuardIT {
     }
 
     /**
-     * `T-19` 甲档判据②（设计稿 §6.2）：抢→超时取消 走两轮，第三次仍要能抢。
-     * 🔴 这条专杀「把 {@code cancelled} 直接塞进唯一键」那个错方案：那样第二条取消行会撞 {@code (…,1)}，本步必红。
+     * 抢购 → 超时取消 → 再抢 → 再超时取消 → 第三次仍要能抢。
+     * 该场景可否决「把 {@code cancelled} 直接塞进唯一键」的错误设计：那样第二条取消行会与第一条撞键，本用例会失败。
      */
     @Test
     void twoTimeoutCancelsThenRebuyStillSucceeds() {

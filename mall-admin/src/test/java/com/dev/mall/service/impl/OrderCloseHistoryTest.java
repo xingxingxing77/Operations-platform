@@ -20,12 +20,13 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批181 · 订单 close「UPDATE 与历史行同集」的判据（A 档 mock）。
+ * 订单关闭时"UPDATE 影响的订单集合与写入操作历史的订单集合一致"的验证（纯 mock 单测）。
  *
- * <p>前端登记件 HANDOFF §6-3 的口径问题：旧写法 UPDATE 带 {@code delete_status=0} 守卫，
- * 历史行却对**全部提交 ids** 无条件插 ⇒ 已删订单（delete_status=1）被关时 UPDATE 0 行、
- * 历史表却多一行幽灵记录。钉两件事：① 混入已删 id ⇒ 历史行只落在对得上的订单上；
- * ② 全部已删 ⇒ 0 行、0 历史（⛔ 幽灵行）；外加正常路径的行内容。
+ * <p>旧写法的问题：UPDATE 带 {@code delete_status=0} 守卫，历史行却对全部提交的 ids
+ * 无条件插入，导致关闭已删订单（delete_status=1）时 UPDATE 影响 0 行、
+ * 操作历史表却多出一行对不上任何真实更新的幽灵记录。本类验证两件事：
+ * 混入已删 id 时历史行只落在对得上的订单上；全部已删时 0 行更新、0 行历史（不产生幽灵行）；
+ * 外加正常关闭路径的历史行内容。
  */
 class OrderCloseHistoryTest {
 

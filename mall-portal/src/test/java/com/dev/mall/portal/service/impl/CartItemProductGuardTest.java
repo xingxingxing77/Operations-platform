@@ -25,13 +25,13 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * P-29：加入购物车要核入参指向的商品/规格真的在。
+ * 加入购物车时校验入参指向的商品与规格确实存在。
  *
- * <p>改前 {@code add} 拿任意 {@code productId} 直接插行，插完回 200。真正的代价在后面：那条悬空行使
- * {@code /cart/list/promotion} 整页 500（见 {@link CartPromotionUnavailableTest}），也就是一个错入参能把
- * 这个会员的购物车页长期打死。写侧挡一道比读侧替它兜便宜，所以这里钉的是「不许插进去」，不是「响应好不好看」。
+ * <p>若无校验，任意 {@code productId} 都能直接插入购物车行并返回成功。真正的代价在后面：悬空记录会让
+ * {@code /cart/list/promotion} 整页 500（见 {@link CartPromotionUnavailableTest}），一个错误入参就能长期
+ * 打挂这个会员的购物车页。在写入侧拦截比在读取侧兜底便宜，所以本类断言的是"不许插入"，不是响应文案。
  *
- * <p>零容器：只 stub 三条 mapper，不碰库。
+ * <p>不起容器：只 mock 三条 mapper，不碰真实数据库。
  */
 class CartItemProductGuardTest {
 
@@ -41,16 +41,16 @@ class CartItemProductGuardTest {
     private final UmsMemberService memberService = mock(UmsMemberService.class);
     private final OmsCartItemServiceImpl service = new OmsCartItemServiceImpl();
 
-    /** @param skuOwnerProductId 该规格实际挂在哪个商品下（用来跑「串商品」那一发） */
+    /** @param skuOwnerProductId 该规格实际挂在哪个商品下（用于"规格属于另一个商品"的场景） */
     private OmsCartItemServiceImpl serviceWith(Long existingProductId, Long existingSkuId, Long skuOwnerProductId) {
         ReflectionTestUtils.setField(service, "cartItemMapper", cartItemMapper);
         ReflectionTestUtils.setField(service, "productMapper", productMapper);
         ReflectionTestUtils.setField(service, "skuStockMapper", skuStockMapper);
         ReflectionTestUtils.setField(service, "memberService", memberService);
         when(memberService.getCurrentMember()).thenReturn(member());
-        // 🔴 这两枚桩必须带价：批32 之后写口会用库里的 price/productName/... 覆盖提交的那份（P-25），
-        //    而「两张表都没价就拒」这条分支在 {@code CartItemServerPriceTest} 里单独钉 —— 本卡测的是存在性，
-        //    不该顺带把"没价"这种事混进来当噪声。
+        // 这两个桩必须带价：加入购物车会用库里的 price/productName 等字段覆盖提交的那份，
+        // 而"商品与规格都没价就拒"的分支由 {@code CartItemServerPriceTest} 单独验证——
+        // 本类只测存在性，避免把"没价"的拒绝混进来当噪声。
         when(productMapper.selectByPrimaryKey(anyLong()))
                 .thenAnswer(inv -> {
                     if (!existingProductId.equals(inv.getArgument(0))) {
@@ -129,7 +129,7 @@ class CartItemProductGuardTest {
         PmsProduct existing = new PmsProduct();
         existing.setDeleteStatus(1);
         existing.setPublishStatus(0);
-        existing.setPrice(new BigDecimal("2699.00"));   // 这条覆盖掉了带价的桩，所以价要自己补上（P-25 之后没价就拒）
+        existing.setPrice(new BigDecimal("2699.00"));   // 这条覆盖了带价的桩，所以要自己补价（没价的商品会被拒）
         when(productMapper.selectByPrimaryKey(30L)).thenReturn(existing);
 
         assertThat(service.add(request(30L, null))).isEqualTo(1);

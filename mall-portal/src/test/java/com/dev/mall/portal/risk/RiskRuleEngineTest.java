@@ -11,10 +11,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 批76 · A6.1 半 B「本地风控规则引擎」的单测。
+ * 秒杀风控规则引擎 {@link RiskRuleEngine} 的单元测试。
  *
- * <p>引擎是纯函数 ⇒ 不起 Spring、不连库、不碰 Redis，随 {@code mvn -o test} 默认可跑。
- * 端到端（命中 ⇒ grab 被拦且通行证未被消费）在 IT 里，不在这里。
+ * <p>引擎是纯函数：不起 Spring、不连数据库、不碰 Redis，因此随 {@code mvn -o test} 默认执行。
+ * 命中规则后的端到端效果（秒杀请求被拦截且通行证未被消费）由集成测试覆盖，不在本类范围。
  */
 class RiskRuleEngineTest {
 
@@ -75,9 +75,9 @@ class RiskRuleEngineTest {
 
     @Test
     void engineStaysPureAndLocal() throws Exception {
-        // 🔴 结构判据：引擎的 import 里不许出现任何 IO / 缓存 / 模型调用的包。
-        //    它挂在秒杀热路径上 —— 「拦截器自己先挂」比「拦不住」更糟。
-        //    只看 import 行：javadoc 里写着「⛔ 不碰 Redis」是说明，不是依赖。
+        // 结构性约束：RiskRuleEngine 的 import 里不许出现任何数据库、网络、缓存或序列化相关的包。
+        //    它挂在秒杀的热路径上 —— 引擎自己先出问题，比拦不住风险更糟。
+        //    只检查 import 行：源码 Javadoc 里写着"不碰 Redis"只是说明，不构成依赖。
         java.nio.file.Path src = java.nio.file.Paths.get(
                 "src/main/java/com/dev/mall/portal/risk/RiskRuleEngine.java");
         assertThat(src.toFile()).as("相对路径要能解析到源码（surefire 的 CWD = 模块根）").exists();

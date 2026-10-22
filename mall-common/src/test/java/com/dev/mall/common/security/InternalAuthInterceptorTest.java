@@ -12,10 +12,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 内部凭据守卫单测：不需要任何中间件，随 mvn -o test 默认可跑。
+ * 内部接口凭据守卫（{@link InternalAuthInterceptor}）的单测：不需要任何中间件，随 {@code mvn -o test} 默认可跑。
  *
- * <p>这里的判据顺序是刻意排的：<strong>先跑正向（正确凭据必须放行）</strong>，再断"被拒"。
- * 反证类判据没有阳性对照时，「接口本来就不通」会伪装成「鉴权生效」。
+ * <p>用例顺序是刻意安排的：<strong>先验证正向（正确凭据必须放行）</strong>，再断言"被拒"。
+ * 反证类断言若没有正向对照，「接口本来就不通」会伪装成「鉴权生效」。
  */
 class InternalAuthInterceptorTest {
 

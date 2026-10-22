@@ -19,11 +19,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 
 /**
- * BUG-B2 的 T-14（规则重建清空 MAP）进回归网。
+ * 回归测试：后台权限规则在 Redis 中重建时，不得出现「先清空整表、再写入」的空窗。
  *
- * 改前是 {@code del(key)} 后 {@code hSetAll(...)}，中间那一刻规则表是空的、所有已登记路径都不做权限校验；
- * 该缺陷的原始判据是「以 5ms 间隔轮询 hlen 全程 > 0」，本质是时序断言（`docs/testing.md` §8 已否决在测试里赌时序），
- * 所以这里按 §8 的处置建议改写成**调用顺序断言**：先用后删、且整条重建路径不出现 {@code del}。
+ * <p>修复前实现是 {@code del(key)} 之后再 {@code hSetAll(...)}，两次调用之间规则表是空的，
+ * 所有已登记路径都不做权限校验。这类缺陷用时序断言（如高频轮询 hlen 恒大于 0）验证不可靠，
+ * 因此本测试改用调用顺序断言：重建必须先读旧表（hGetAll）、写入新表（hSetAll）、最后删过期
+ * 字段（hDel），且整条重建路径不得出现清空整表的 {@code del}。
  */
 class ResourceRebuildOrderTest {
 

@@ -15,19 +15,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
 /**
- * 批170 · portal「分析成功 → 让该商品的 A5 摘要过期」这一格的判据（A 档零服务）。
+ * 验证「评价分析成功后让该商品的摘要失效」这一步的接线（纯单元测试，不需要任何中间件）。
  *
- * <p>这一格的形状决定了三条判据必须长成什么样：它是**旁账**（不做新的业务写），
- * 而旁账最经典的两种死法是——① 排在业务写**之前**（那边还没成功，这边先动了，回滚后就是"摘要过期了但结论没写进去"）；
- * ② 忘了包异常（作废失败把已经成功的分析带回失败，AGENTS「副作用不许打断主流程」那条本仓踩过两次的坑）。
- * ①是**顺序**问题、②是**吞异常**问题，两者都能被机器咬住；第三个形状（没配 base-url 就早退）⚠️ 观察不到，
- * 所以退成字面守卫并在这里写明理由（同 `docs/testing.md` §57 那条「结构上测不出顺序时只能退字面守卫」的口径）。
+ * <p>摘要作废是主流程之外的旁路写，它有两种典型出错方式：排在业务写之前（那边还没成功这边先动，
+ * 回滚后会留下「摘要已过期但分析结果没落库」的状态）；异常没有包住（作废失败会把已经成功的分析一起带失败）。
+ * 前者断言源码里的调用顺序，后者断言不抛异常。
+ *
+ * <p>第三种出错方式（未配置 base-url 时提前返回）在运行期观察不到任何副作用，只能退化成读源码的字面守卫。
  */
 class CommentAiSummaryInvalidateTest {
 
     private static final String UNREACHABLE = "http://127.0.0.1:1";
 
-    /** 被测源文件（顺序判据要读它）；路径取法与 {@code MallMysqlContainer.readSql} 同形：surefire 工作目录是模块目录。 */
+    /** 读取被测源文件（顺序断言直接检查源码里的调用次序）。surefire 的工作目录是模块目录，故兼容两种相对路径。 */
     private static String serviceSource() throws IOException {
         String rel = "src/main/java/com/dev/mall/portal/service/CommentAiService.java";
         for (Path candidate : List.of(Paths.get(rel), Paths.get("..", "mall-portal", rel))) {
@@ -49,7 +49,7 @@ class CommentAiSummaryInvalidateTest {
         int call = src.indexOf("invalidateSummary(comment.getProductId());");
         assertThat(call).as("调用点必须在源码里存在").isGreaterThan(0);
 
-        // 🔴 顺序判据的锚点要取**最后一处**相关动作（只钉"动作开始"那行 ⇒ 把后半段挪到边界之后的变异会存活）
+        // 顺序锚点取三处相关动作里最靠后的一处：只钉「动作开始」那一行时，把后半段挪到边界之后的改法不会被发现
         int writeBack = src.indexOf("commentAiDao.updateCommentAi(commentId,");
         int counted = src.indexOf("written.incrementAndGet();");
         int recomputed = src.indexOf("recomputeAspects(comment.getProductId());");
@@ -80,7 +80,7 @@ class CommentAiSummaryInvalidateTest {
         assertThat(guard).as("早退守卫要在方法里找得到").isGreaterThan(0);
         assertThat(guard).as("守卫必须排在 try **之前**（在 try 里就等于没守卫，只是把 NPE 咽掉）").isLessThan(tryAt);
 
-        // 阳性对照：这条**行为**判据同形状成立（未配置 ⇒ 不抛，也不可能有别的副作用）
+        // 正向对照：未配置 base-url 时同样不抛异常，也不会有任何副作用
         CommentAiService off = serviceOn(org.mockito.Mockito.mock(PortalCommentAiDao.class), "");
         assertThatCode(() -> off.invalidateSummary(27L)).doesNotThrowAnyException();
     }

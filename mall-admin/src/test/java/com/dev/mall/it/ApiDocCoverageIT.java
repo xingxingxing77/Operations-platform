@@ -26,18 +26,19 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 批241（接口文档线-甲）· admin 文档摊平判据：{@code GET /v3/api-docs/default}（组名 = admin
- * {@code application.yml:101} 的 {@code group: 'default'}）里，查询参数 POJO 经
- * {@code @ParameterObject} 摊平成 {@code parameters[].name} 的字段（改前只有一个对象参数，字段不出现）。
+ * admin 接口文档摊平行为的集成测试：{@code GET /v3/api-docs/default}（组名对应 admin
+ * {@code application.yml} 里配置的 {@code group: 'default'}）中，查询参数 POJO 经
+ * {@code @ParameterObject} 摊平后，各字段应逐个出现在 {@code parameters[].name} 里
+ * （缺陷形态：文档里只有一个对象参数，字段不出现）。
  *
- * <p>🔴 两处分两个方法：M2（摘掉 PmsProductController 的 {@code @ParameterObject}）要求
- * 「/product/list 那条红、/order/list 那条仍绿」。
+ * <p>两处接口分两个用例，防止只修一处时另一处静默回归：
+ * /product/list 与 /order/list 各自独立断言。
  *
- * <p>admin 自身有登录守卫（{@code AdminAuthWebConfig} 拦 {@code /**}，文档口不在白名单）⇒
- * 本类照 {@code ProductUpdateGuardIT} 的样子 {@code @Import(AdminItAuthSeam.class)} 带真会话；
- * 「匿名打文档口是什么」那格不归本类（是 242 的 live 判据）。
+ * <p>admin 有登录守卫（{@code AdminAuthWebConfig} 拦 {@code /**}，文档口不在白名单），
+ * 因此照 {@code ProductUpdateGuardIT} 的做法 {@code @Import(AdminItAuthSeam.class)}
+ * 携带真实登录会话访问文档口；匿名访问文档口的行为由专门的测试另行覆盖。
  *
- * <p>证据落盘：响应原文写 {@code target/api-doc-default.json}（在 .gitignore 内）。
+ * <p>调试辅助：每次请求把响应原文写入 {@code target/api-doc-default.json}（该目录在 .gitignore 内）。
  */
 @Tag("integration")
 @ActiveProfiles("it")

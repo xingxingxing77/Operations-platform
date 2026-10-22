@@ -15,17 +15,19 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 批76 · A6.1 四道结构闸门里三道（①白名单 / ③LIMIT / ④脱敏黑名单）的单测。
+ * {@link AiQueryGate} 四道结构闸门中三道的单测：第 1 道视图/列白名单、第 3 道 LIMIT 上界、
+ * 第 4 道敏感列脱敏黑名单（闸门编号即 {@code Decision#getGate()} 的返回值）。
+ * 第 2 道「只读账号」在执行层（数据库连接本身只读），由集成测试覆盖。
  *
- * <p>不起 Spring 上下文、不连库 ⇒ 随 {@code mvn -o test} 默认可跑（第②道「只读账号」在执行层，见 IT）。
+ * <p>不起 Spring 上下文、不连数据库，随默认单测套件即可运行。
  *
- * <p>🔴 本类里最要紧的一条是 {@link #sensitiveColumnIsBlockedEvenIfWhitelisted()}：它喂一份
- * <b>被人为塞进敏感列</b>的白名单。没有它，「脱敏黑名单有牙」这条断言就是<b>恒真</b>的 ——
- * 生产白名单里根本没有敏感列，第④道永远不会触发。
+ * <p>本类里最要紧的一条是 {@link #sensitiveColumnIsBlockedEvenIfWhitelisted()}：它喂一份
+ * 被人为塞进敏感列的白名单。没有这条用例，黑名单的断言就是恒真的——
+ * 生产白名单里根本没有敏感列，第 4 道永远不会被触发，也就证明不了它独立于白名单生效。
  */
 class AiQueryGateTest {
 
-    // ------------------------------------------------------------------ 判据① 白名单
+    // ------------------------------------------------------------------ 白名单闸门
 
     @Test
     void passesBothWhitelistedViews() {
@@ -59,7 +61,7 @@ class AiQueryGateTest {
         assertEquals(1, AiQueryGate.check(null).getGate());
     }
 
-    // ------------------------------------------------------------------ 判据④ 脱敏黑名单
+    // ------------------------------------------------------------------ 脱敏黑名单闸门
 
     @Test
     void sensitiveColumnIsBlockedEvenIfWhitelisted() {
@@ -85,7 +87,7 @@ class AiQueryGateTest {
 
     @Test
     void productionWhitelistHasZeroSensitiveHits() {
-        // 阴性对照：T-57 §3.3 的可执行复证 —— 两片视图暴露的 14 列，一列都不许命中黑名单
+        // 逐列复核生产白名单：两片视图暴露的 14 列，一列都不许命中黑名单
         int hits = 0;
         for (Set<String> cols : AiQueryGate.views().values()) {
             for (String col : cols) {
@@ -99,7 +101,7 @@ class AiQueryGateTest {
         assertEquals(14, AiQueryGate.views().values().stream().mapToInt(Set::size).sum());
     }
 
-    // ------------------------------------------------------------------ 判据③ LIMIT
+    // ------------------------------------------------------------------ LIMIT 闸门
 
     @Test
     void rejectsLimitOverMaxInsteadOfTruncating() {

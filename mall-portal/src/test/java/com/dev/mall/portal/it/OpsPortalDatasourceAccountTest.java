@@ -14,26 +14,26 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 
 /**
- * MO-WRAP-R2①：**portal 运行时连库账号的最小权限闸**（无容器，跑在默认门禁 {@code mvn -o test} 里）。
+ * portal 运行时连库账号的最小权限闸（纯文件断言，无容器，跑在默认 {@code mvn -o test} 里）。
  *
- * <p>2026-10-20 只读盘点时，portal 基线（{@code application.yml}）与 Nacos dev dataId 两侧都是
- * {@code username: root} ⇒ 数据库侧最小权限对 portal 不成立。2026-10-21 已按 D92 四步建独立账号
- * {@code mall_portal}（脚本 {@code document/sql/upgrade-portal-user.sql}），并将两侧配置同批换号。
+ * <p>背景：2026-10-20 盘点时，portal 的基线配置（{@code application.yml}）与 Nacos dev dataId 两侧都是
+ * {@code username: root}，数据库侧最小权限对 portal 不成立。2026-10-21 已建独立账号
+ * {@code mall_portal}（授权脚本 {@code document/sql/upgrade-portal-user.sql}），两侧配置同步换号。
  *
- * <p>本闸钉三件事（⛔ 让缺口悄悄漂回 root，也 ⛔ 只改常量了事）：
+ * <p>本测试固定三件事（防止配置悄悄漂回 root，也防止只改这里的常量蒙混过关）：
  * <ol>
  *   <li><b>基线档</b>：{@code application.yml} 的 {@code spring.datasource.username} = {@code mall_portal}；</li>
  *   <li><b>Nacos 仓库副本</b>：{@code config/portal/mall-portal-dev.yaml} 的 {@code username} 同值
- *       （两侧同批改，⛔ 一边 root 一边非 root 的"假收口"）；</li>
- *   <li><b>口令不落仓</b>：基线档 {@code password} 必须是 {@code CHANGE_ME} 占位（真实口令只在 Nacos ENC / env）。</li>
+ *       （两侧必须同步改，不能出现一边 root 一边非 root 的半成品状态）；</li>
+ *   <li><b>口令不进仓库</b>：基线档 {@code password} 必须是 {@code CHANGE_ME} 占位（真实口令只在 Nacos ENC / env）。</li>
  * </ol>
  *
- * <p>活体判据（职责外 ops 表零写、零 DDL、业务写面可执行）在
- * {@code PortalDatasourceLeastPrivilegeIT}（{@code @Tag("integration")}，需容器）。
- * 全量 portal IT 本身跑在非 root 的夹具账号 {@code mall_it} 上，作为"业务写路径在非 root 下全绿"的旁证。
+ * <p>运行时行为（职责外 ops 表零写入、零 DDL、业务写路径可执行）由
+ * {@code PortalDatasourceLeastPrivilegeIT}（{@code @Tag("integration")}，需容器）验证。
+ * 全量 portal 集成测试本身跑在非 root 的夹具账号 {@code mall_it} 上，作为"业务写路径在非 root 账号下可用"的旁证。
  *
- * <p>变异靶：把基线或 Nacos 副本任一 {@code username} 改回 {@code root} ⇒ 对应格恰红；
- * 把 {@code password} 改成真实值 ⇒ 第 3 格恰红。
+ * <p>防回归验证：把基线或 Nacos 副本任一 {@code username} 改回 {@code root}，对应用例失败；
+ * 把 {@code password} 改成真实值，第 3 条用例失败。
  */
 class OpsPortalDatasourceAccountTest {
 

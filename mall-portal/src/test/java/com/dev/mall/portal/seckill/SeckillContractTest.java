@@ -54,9 +54,9 @@ class SeckillContractTest {
     }
 
     /**
-     * 🔴 T-45 的修法闸门：跨零点场次（22:00~02:00）的**次日尾巴**必须仍算进行中。
-     * 改之前 01:30 会算出「今天 22:00 开场」⇒ 判 NOT_STARTED，整段凌晨对会员不可用；
-     * 当晚 23:30 那一半 B3 已修过（这里同时守住两边，别再退回「只修一半」）。
+     * 跨零点场次（22:00~02:00）的次日凌晨段必须仍算进行中。
+     * 曾经的缺陷：01:30 会被算成「今天 22:00 开场」⇒ 判 NOT_STARTED，整段凌晨对会员不可用。
+     * 次日凌晨与当晚（23:30）两侧都要覆盖，防止退回「只修一半」的状态。
      */
     @Test
     void crossMidnightTailStaysInProgress() {
@@ -83,7 +83,7 @@ class SeckillContractTest {
                 "次日尾巴的开场时刻必须回退到前一天");
     }
 
-    /** 阳性对照：非跨零点场次（08:00~10:00）逐字不受影响 */
+    /** 正向对照：非跨零点的普通场次（08:00~10:00）判定逐点不变，确认跨零点修复没有波及正常路径 */
     @Test
     void plainWindowJudgementIsUnchanged() {
         SeckillWindow plain = window("08:00:00", "10:00:00");
@@ -98,12 +98,12 @@ class SeckillContractTest {
     }
 
     /**
-     * 通行证语义的收口（缺陷 {@code T-21}：pass 值从未被校验，处置是「取消回显值」而不是补校验）。
-     * 🔴 这条防的是**回潮**：只要有人把 {@code pass} 类字段加回 {@link SeckillPassResult}，
-     * 服务端就又在外发一个「客户端拿去才能用」的凭据，而 Lua 侧只做 {@code EXISTS + GETDEL}、根本不校验它 ——
-     * 那等于把一次性资格降级成可转发、可留存的令牌。所以钉的是「响应 DTO 里不存在凭据形态的字段」。
-     * 阳性对照用 {@link SeckillGrabResult}：它的 {@code orderId}/{@code orderSn} 是真要回显给前端的业务字段，
-     * 同一套反射取字段必须能看到它们 —— 否则这条判据只是「过滤器写错导致的恒绿」。
+     * 通行证语义的契约（历史缺陷：pass 值从未被校验，最终处置是「取消回显值」而不是补校验）。
+     * 这条测试防回潮：只要有人把 {@code pass} 类字段加回 {@link SeckillPassResult}，
+     * 服务端就又在外发一个「客户端拿去才能用」的凭据，而 Lua 侧只做 {@code EXISTS + GETDEL}、根本不校验它——
+     * 那等于把一次性资格降级成可转发、可留存的令牌。所以断言的是「响应 DTO 里不存在凭据形态的字段」。
+     * 另用 {@link SeckillGrabResult} 做正向对照：它的 {@code orderId}/{@code orderSn} 是真要回显给前端的业务字段，
+     * 同一套反射取字段必须能看到它们——否则上面那条断言只是反射过滤写错导致的恒真（怎么跑都通过）。
      */
     @Test
     void passResultCarriesNoCredentialToForward() {

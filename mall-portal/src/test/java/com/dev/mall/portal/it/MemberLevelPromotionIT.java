@@ -19,22 +19,22 @@ import org.springframework.test.util.ReflectionTestUtils;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批221 · P-39：补晋升的**真库面**（真 MySQL + 真 mapper + 真 `ums_member_level` 种子档）。
+ * 会员等级晋升的真实数据库验证（真 MySQL + 真 mapper + 真实 {@code ums_member_level} 种子档）。
  *
- * <p>单测（{@code MemberLevelPromotionTest}）的档位是桩出来的；这里量的正是**库里那四行种子**
- * （`mall.sql:2775-2778`：1=黄金 1000 / 2=白金 5000 / 3=钻石 15000 / 4=普通 1 且 default_status=1）
- * 真的驱动出正确晋升 —— 顺带覆盖「selective 更新只写 member_level_id、不碰别的列」这条写入形状
- * （由 growth 值逐字未变反证）。
+ * <p>单元测试 {@code MemberLevelPromotionTest} 里的档位是 mock 桩；这里验证的是库中那四行种子档
+ * （1=黄金 1000 / 2=白金 5000 / 3=钻石 15000 / 4=普通 1，且 4 为 default_status=1）
+ * 能真实驱动出正确晋升。顺带覆盖"selective 更新只写 member_level_id、不碰其他列"这一写入形状
+ * ——由 growth 值保持逐字不变来证明。
  */
 @Tag("integration")
 @SpringJUnitConfig(GuardSqlTestConfig.class)
 class MemberLevelPromotionIT {
 
-    /** 990 +20 ⇒ 1010 跨过黄金门槛（1000）。 */
+    /** 初始成长值 990，+20 后为 1010，跨过黄金门槛（1000）。 */
     private static final long M_CROSS = 9563701L;
-    /** 500 +10 ⇒ 510 够不着黄金 ⇒ 留在普通。 */
+    /** 初始成长值 500，+10 后为 510，够不着黄金门槛，应留在普通档。 */
     private static final long M_BELOW = 9563702L;
-    /** 白金、成长值只有 100 ⇒ 只升不降，不许被降回普通。 */
+    /** 白金档但成长值只有 100：验证等级只升不降，不会被降回普通。 */
     private static final long M_HIGHER = 9563703L;
 
     private static final String MEMBER_IDS = M_CROSS + "," + M_BELOW + "," + M_HIGHER;
@@ -44,7 +44,7 @@ class MemberLevelPromotionIT {
     @Autowired
     private UmsMemberLevelMapper memberLevelMapper;
     @Autowired
-    private UmsMemberDao umsMemberDao;   // 🔴 2026-10-21 合跑暴露：服务新增该注入点，手装 service 时必须一并注入（否则 NPE）
+    private UmsMemberDao umsMemberDao;   // 服务新增的注入点：手工组装 service 时必须一并注入，否则运行时 NPE
 
     private UmsMemberServiceImpl service;
 
@@ -61,7 +61,7 @@ class MemberLevelPromotionIT {
                 memberInsert(M_CROSS, 4L, 990),
                 memberInsert(M_BELOW, 4L, 500),
                 memberInsert(M_HIGHER, 2L, 100));
-        // 夹具自证 + 种子档阳性对照（等级表被清 ⇒ 本类测的是一条走不动的链路）
+        // 夹具自检：确认会员行已插入、且等级表四行种子档齐全（等级表被清空 ⇒ 晋升链路无从谈起）
         assertThat(MallMysqlContainer.scalarLong(
                 "SELECT COUNT(*) FROM ums_member WHERE id IN (" + MEMBER_IDS + ")")).isEqualTo(3L);
         assertThat(MallMysqlContainer.scalarLong("SELECT COUNT(*) FROM ums_member_level")).isEqualTo(4L);

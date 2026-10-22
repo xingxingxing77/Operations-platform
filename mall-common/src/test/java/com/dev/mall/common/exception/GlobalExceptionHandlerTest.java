@@ -19,9 +19,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 外部依赖失败类异常的兜底单测（D39 的 b 方案）。
- * 钉两件事：① 这一族确实转成了 body 码（前端 C 端先判 statusCode 再判 code，真 500 时它拿不到 message）；
- * ② 响应里不带连接串一类的内部信息。
+ * 外部依赖失败类异常的兜底处理单测。
+ * 验证两点：① 这一族异常确实转成了统一的可读错误码（前端 C 端先判 statusCode 再判 code，
+ * 返回真 500 时它拿不到 message）；② 响应里不带连接串一类的内部信息。
  */
 class GlobalExceptionHandlerTest {
 
@@ -51,8 +51,9 @@ class GlobalExceptionHandlerTest {
 
     @Test
     void redisCommandTimeoutIsCoveredByTheAddedFamily() {
-        // 🔴 T-43 的直接回归：停掉 redis 容器时 Docker 仍占着发布端口 ⇒ Lettuce 走命令超时而不是拒连，
-        // 改前 QueryTimeoutException 不在那三类清单里，判据实测到的是裸 HTTP 500 + Boot error body
+        // Redis 故障场景的回归测试：停掉 redis 容器后 Docker 仍占着已发布的端口，
+        // 因此 Lettuce 客户端走命令超时而不是连接被拒。改前 QueryTimeoutException 不在处理清单里，
+        // 客户端只会拿到裸 HTTP 500 加 Spring Boot 的默认错误体
         CommonResult r = advice.handleDependencyFailure(
                 new QueryTimeoutException("Redis command timed out"));
 
@@ -63,7 +64,7 @@ class GlobalExceptionHandlerTest {
 
     @Test
     void adviceRegistersTheTimeoutFamilyButNotBadSql() throws Exception {
-        // 反射钉住「登记了哪些类」：漏一类就会在生产里又变回裸 500，而单测看不出来
+        // 用反射确认已登记的处理类型清单：漏一类就会在生产里又变回裸 500，而普通单测看不出来
         var ann = GlobalExceptionHandler.class
                 .getMethod("handleDependencyFailure", Exception.class)
                 .getAnnotation(ExceptionHandler.class);

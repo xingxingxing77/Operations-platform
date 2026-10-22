@@ -21,14 +21,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批259 · 后台那一跳 {@code POST /comment/{id}/ai-reply-suggestion} 的**反证形状**。
+ * 后台接口 {@code POST /comment/{id}/ai-reply-suggestion} 对"转调失败"各种响应形状的验证。
  *
- * <p>这一格是"转调失败时该回什么"的门面，所以主角不是"文本对不对"（那归 mall-ai 与 portal 的判据），
- * 而是 🔴 <b>拿不到响应时不许造一个 ok=true 的空壳</b> —— 运营看到的"成功"若是空的或被截断的草稿，
- * 比"没起草成"更贵（那句会被复制进真实客服对话）。三条反证各配一条阳性对照（透传逐字不变）。
+ * <p>这条链路里"AI 回复文本质量对不对"归 mall-ai 与 portal 侧测试；这里守护的是：
+ * <b>拿不到响应时绝不允许构造一个 ok=true 的空壳</b>——运营看到的"成功"若是空的或被截断的草稿，
+ * 比"没起草成"危害更大（草稿会被复制进真实客服对话）。三个失败场景各配一条成功透传的正向对照。
  *
- * <p>夹具形状：控制器是字段注入，所以用 {@link ReflectionTestUtils} 把 Feign 桩塞进去；
- * ⛔ 不起 Spring 上下文（本仓 A 档门禁零容器，起上下文会把这格的成本从秒级抬到分钟级）。
+ * <p>夹具形状：控制器是字段注入，用 {@link ReflectionTestUtils} 把 Feign 桩塞进去；
+ * 不起 Spring 上下文，保持纯 mock 单测的秒级速度（起上下文会把这类用例的成本从秒级抬到分钟级）。
  */
 class AdminCommentAiReplySuggestionTest {
 

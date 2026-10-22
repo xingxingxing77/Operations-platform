@@ -20,18 +20,16 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * 批159 · 后台券控制器那道「把守卫的原话带出去」的判据（A 档零服务、纯 Mockito）。
+ * 验证后台优惠券控制器把业务守卫的拒绝原因原样返回给运营，而不是抛成裸 HTTP 500。
  *
- * <p>🔴 治的是批156/158 那两批**留下的中间格**：守卫本身没问题（数据确实没写错、异常确实抛了），
- * 但 {@code SmsCouponController.add/update} 当年不接这个异常，而
- * {@code GlobalExceptionHandler} **刻意没有 catch-all**（{@code GlobalExceptionHandler:39} 写明"没有加
- * catch-all"是为了保住 404/405/400 的 HTTP 语义）⇒ 运营拿到的是裸 {@code HTTP 500} + Boot 默认
- * {@code include-message=never} 的**空 message** ⇒ 那句"缺什么、去哪儿办"只响亮在日志里。
- * AI 那条链当年（批153）就在控制器显式带出了（{@code AiMarketingController:73-75}），后台这条链漏了。
+ * <p>守卫抛 {@code IllegalStateException} 时数据并没有写错，缺的只是把提示带出去：控制器此前不接
+ * 这个异常，而 {@code GlobalExceptionHandler} 刻意不设 catch-all（为了保住 404/405/400 的 HTTP
+ * 语义），于是运营拿到裸 {@code HTTP 500}；Boot 默认 {@code include-message=never} 还会把 message
+ * 清空——那句"缺什么、去哪儿办"只响亮在服务端日志里。AI 营销控制器早已在控制器层显式带出该异常，
+ * 后台这条链此前漏了。
  *
- * <p>判据④ 是反向的那条：**只许接 {@code IllegalStateException}**，别的异常必须照样穿透 ——
- * 把 catch 放宽成 {@code Exception} 就把真 bug 洗成了"操作失败"（同 {@code GlobalExceptionHandler:47}
- * 那句"故意不收坏 SQL 那一支"的口径）。
+ * <p>反向约束：只许捕获 {@code IllegalStateException}，其他异常必须照样向上抛——把 catch 放宽成
+ * {@code Exception} 会把真正的程序缺陷洗成一句"操作失败"，反而更难排查。
  */
 class SmsCouponControllerRejectMessageTest {
 

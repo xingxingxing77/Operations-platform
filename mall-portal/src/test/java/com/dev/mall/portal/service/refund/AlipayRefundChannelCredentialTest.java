@@ -14,27 +14,26 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 批297（A5）· 真退款通道的**凭据就绪判据**：{@code alipay.refund.enabled=true} 只说明「开关开了」，
- * 不说明「四格凭据到位了」。这一格原来没人管 ⇒ 半配状态（开关先开、密钥还没换）会被读成「通道可用」，
- * 然后先占掉幂等号 {@code RF{applyId}-1}、再撞进 SDK 的签名异常、最后写 {@code refund_status=2}。
+ * 支付宝真退款通道的“凭据就绪”校验：{@code alipay.refund.enabled=true} 只说明开关打开了，
+ * 不说明四项凭据（网关 / appId / 应用私钥 / 支付宝公钥）都配置到位。
+ * 半配状态（开关先开、密钥还没换）如果不拦，会被当成“通道可用”，
+ * 先占掉幂等退款号 {@code RF{applyId}-1}、再撞进 SDK 的签名异常、最后把退款单写成 {@code refund_status=2}。
  *
- * <p>🔴 这批**没有配任何凭据**（用户 2026-10-11 原话：「目前我不给凭证，你只要确保功能正常就算完工」，
- * {@code alipay.refund.enabled} 保持 {@code false}）。所以本类量的是**代码形状**：
- * 四格各缺一枚 ⇒ 必须点名那一枚；四格齐 ⇒ 必须放行。它的价值在凭据到位那一刻兑现，
- * 而「真通道退款成功」这件事仍然、且继续，是<b>通道未验</b>。
+ * <p>本测试环境刻意不配置任何真实凭据（配置里 {@code alipay.refund.enabled} 保持 {@code false}），
+ * 因此验证的是代码行为：缺任意一项凭据必须点名那一项，四项齐全必须放行。
+ * 真实通道上的退款能否成功不在本类覆盖范围（通道未验）。
  *
- * <p>与同族文件的分工（⛔ 不是重复判据）：
- * {@code RefundStatusGateTest.switchIsCheckedBeforeStatus} 钉的是**服务侧**「开关排在状态门之前」；
- * 本类钉的是**通道内部**「开关排在凭据之前」+「凭据逐格点名」；
- * {@code RefundStatusGateTest.enabledSwitchWithoutCredentialsBindsNothing} 钉的是这条守卫的**钱的影响面**
+ * <p>与同族测试 {@code RefundStatusGateTest} 的分工，不是重复验证：
+ * {@code RefundStatusGateTest.switchIsCheckedBeforeStatus} 验证服务侧“开关判断排在退款状态门之前”；
+ * 本类验证通道内部“开关判断排在凭据校验之前”+“缺失凭据逐项点名”；
+ * {@code RefundStatusGateTest.enabledSwitchWithoutCredentialsBindsNothing} 验证这条守卫对钱的影响面
  * （缺凭据时不许占幂等号）。
  *
- * <p>不需要 Spring 上下文也不需要网络：{@code AlipayClient} 在本类里根本不参与
- * （{@code ensureUsable()} 不碰它），与 {@code RefundStatusGateTest:150-156} 同一手法。
+ * <p>不需要 Spring 上下文也不需要网络：{@code AlipayClient} 在本类里根本不参与（{@code ensureUsable()} 不碰它）。
  */
 class AlipayRefundChannelCredentialTest {
 
-    /** 四格都齐时用的**形状值**（不是凭据、不通用的假串：长度与形态像真值就够了，本类不发网络请求） */
+    /** 四项凭据都齐时使用的形状值：不是真实凭据的通用假串，长度与形态像真值就够了，本类不发网络请求 */
     private static final String GATEWAY = "https://openapi-sandbox.dl.alipaydev.com/gateway.do";
     private static final String APP_ID = "2021000000000000";
     private static final String PRIVATE_KEY = "it-shape-only-private-key-material";
@@ -75,7 +74,7 @@ class AlipayRefundChannelCredentialTest {
     }
 
     /**
-     * 逐格缺一枚 ⇒ 点名恰好那一枚。四格各跑一遍（⛔ 只测一格的写法抓不出「某格压根没接线」）。
+     * 逐项缺一枚必须点名恰好那一枚；四项各跑一遍 —— 只测一项抓不出“某一项压根没接线”。
      */
     @Test
     @DisplayName("四格各缺一枚 ⇒ 点名恰好缺的那一枚（null 与全空白两半都算没配）")
@@ -96,16 +95,16 @@ class AlipayRefundChannelCredentialTest {
     }
 
     /**
-     * 仓库副本里那四串占位值（{@code config/portal/mall-portal-dev.yaml:32-35}、
-     * {@code mall-portal-prod.yaml:32-34}）在开关被置 true 之后**仍然算没配**。
-     * 这一格是清单里「填哪三处」的反面证据：只把 {@code enabled} 改成 true、没把占位符换掉 ⇒ 必须当场拒，
-     * 而不是带着 {@code appId=your appId} 去撞签名。
+     * 仓库配置文件里那几串占位值（“your appId” / “your alipayPublicKey” / “CHANGE_ME” 等，
+     * 见 {@code config/portal/mall-portal-dev.yaml} 与 {@code mall-portal-prod.yaml}）
+     * 在开关被置 true 之后<b>仍然算没配置</b>：只把 {@code enabled} 改成 true、没把占位符换掉，
+     * 必须当场被拒，而不是带着 {@code appId=your appId} 去撞签名。
      */
     @Test
     @DisplayName("仓库占位值不算凭据：your appId / your alipayPublicKey / CHANGE_ME / your appPrivateKey 各点名一次并当场拒")
     void repoPlaceholderValuesAreRejected() {
-        // 两半都要断：只断"被点名"的话，把 ensureUsable() 里那句 Asserts.fail 摘掉照样全绿
-        // （🔴 这不是假想 —— 批297 变异 M1 摘掉守卫后这一格真活过了一次，所以补了下面的 assertThrows）
+        // 两半都要断：只断“被点名”不够 —— 把 ensureUsable() 里那句 Asserts.fail 摘掉，unconfiguredCredentials() 照样返回缺项，
+        // 所以下面再用 assertThrows 钉住 ensureUsable() 必须真的抛异常
         for (Object[] pair : new Object[][]{
                 {"alipay.appId", "your appId"},
                 {"alipay.alipayPublicKey", "your alipayPublicKey"},
@@ -124,7 +123,7 @@ class AlipayRefundChannelCredentialTest {
             assertTrue(e.getMessage().contains(key), e.getMessage());
         }
 
-        // 阳性对照：占位集之外的串一律放行（⛔ 别把守卫做成"含 your 就拒"，那会把真值里合法的字符组合误杀）
+        // 对照断言：占位集之外的串一律放行 —— 守卫不能做成“含 your 就拒”，那会误杀真值里合法的字符组合
         assertDoesNotThrow(() -> channel(true, with(configured(), "alipay.appId", "9021000yourownappid12345")).ensureUsable());
     }
 
@@ -142,7 +141,7 @@ class AlipayRefundChannelCredentialTest {
                 e.getMessage());
     }
 
-    // ---------------- 工装：按配置名写值（⛔ 让判据里出现"字段名与配置名对不上"那种错） ----------------
+    // ---------------- 工装：按配置名写值，避免出现“字段名与配置名对不上”那种笔误 ----------------
 
     private static AlipayConfig with(AlipayConfig config, String key, String value) {
         apply(config, key, value);

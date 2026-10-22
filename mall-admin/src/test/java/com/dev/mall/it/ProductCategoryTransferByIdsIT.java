@@ -25,17 +25,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 批189 · 批180「按 ids 批量转移」的**真库**判据（C 档 · 独立容器 MySQL）。
+ * {@code transferProductCategoryByIds}（按 ids 批量转移商品分类）在真实 MySQL 上的行为
+ * （独立容器数据库）。
  *
- * <p>🔴 为什么单测不够：批180 的 A 档判据（{@code ProductCategoryTransferByIdsTest}）把
- * {@code PmsProductMapper} 打了桩，断言的是 **Example 对象长什么样**；而这条链最危险的一段是那句
- * SQL 本身 —— {@code UPDATE pms_product SET ... WHERE (id IN (...) AND product_category_id <> ?)
- * OR (id IN (...) AND product_category_id IS NULL)}。三值逻辑下若那条 {@code OR ... IS NULL} 分支
- * 没进 WHERE，**分类为 NULL 的商品不会被移动**，而单测从来看不到这件事（它连真 SQL 都没发）。
+ * <p>为什么单测不够：单测 {@code ProductCategoryTransferByIdsTest} 把 {@code PmsProductMapper}
+ * 打了桩，断言的是 Example 对象长什么样；而这条链最危险的是那句 SQL 本身——
+ * {@code UPDATE pms_product SET ... WHERE (id IN (...) AND product_category_id <> ?)
+ * OR (id IN (...) AND product_category_id IS NULL)}。三值逻辑下若 {@code OR ... IS NULL} 分支
+ * 没进 WHERE，分类为 NULL 的商品不会被移动，而单测从来看不到这件事（它连真 SQL 都没发）。
  *
- * <p>🔴 夹具的商品 id **由库自增来定**：MBG 的 {@code insert} 列清单**不含 id**（走
- * {@code SELECT LAST_INSERT_ID()} 回填），所以传进去的 id 会被丢掉 —— 本类改成"插完读回
- * {@code p.getId()} 再用"。商品名/货号带 UUID，避免与其它 IT 的夹具撞。{@code @AfterEach} 逐条删净并回读为零。
+ * <p>夹具的商品 id 由库自增决定：MBG 生成的 {@code insert} 列清单不含 id（插入后靠
+ * {@code SELECT LAST_INSERT_ID()} 回填），调用方传进去的 id 会被丢掉——所以本类插完读回
+ * {@code p.getId()} 再用。商品名/货号带 UUID，避免与其它集成测试的夹具撞。
+ * {@code @AfterEach} 逐条删净并回读确认为零。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -120,9 +122,9 @@ class ProductCategoryTransferByIdsIT {
         assertThat(other).as("夹具需要两条不同的分类").isNotEqualTo(target);
 
         long idDiff = insertProduct(other);      // 分类非空但与目标不同
-        long idNull = insertProduct(null);       // 分类为 NULL ← 这一格是批180 的核心
+        long idNull = insertProduct(null);       // 分类为 NULL ← OR ... IS NULL 分支要覆盖的核心场景
         long idAlready = insertProduct(target);  // 已在目标分类（不该被计入）
-        long idOutside = insertProduct(null);    // NULL 但**不在 ids 里**（对照：不许被带上）
+        long idOutside = insertProduct(null);    // NULL 但不在 ids 里（对照组：不许被顺带移动）
 
         int moved = productService.transferProductCategoryByIds(List.of(idDiff, idNull, idAlready), target);
 

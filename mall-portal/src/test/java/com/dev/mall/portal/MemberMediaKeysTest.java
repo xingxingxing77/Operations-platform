@@ -13,8 +13,8 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * C 端图片对象 key 的规则（批29 乙组 Q1-b/Q1-c/Q1-d 的<b>纯函数</b>那半，零 Spring 零网络）。
- * 接线那半在 {@code MemberMediaGuardWiringTest} —— 规则写在 util 里但没人调用 = 等于没有守卫。
+ * C 端会员图片对象 key 的命名、类型识别与归属校验规则（纯函数测试，不依赖 Spring 与网络）。
+ * 规则写在 util 里还必须有调用方接线才构成真实守卫；接线本身由 {@code MemberMediaGuardWiringTest} 验证。
  */
 class MemberMediaKeysTest {
 
@@ -26,7 +26,7 @@ class MemberMediaKeysTest {
         return MemberMediaKeys.objectName(MEMBER_ID, "png");
     }
 
-    // ===== 服务端命名（照搬 T-36：不吃客户端文件名）=====
+    // ===== 服务端命名（对象名由服务端生成，不采用客户端文件名）=====
     @Test
     @DisplayName("命名只由「会话 memberId + 当天日期 + UUID + 魔数扩展名」组成，两次调用必然不同名")
     void objectNameIsServerGenerated() {
@@ -38,7 +38,7 @@ class MemberMediaKeysTest {
         assertThat(first).doesNotContain("..").startsWith("member/8801/");
     }
 
-    // ===== 魔数五档（副本必须与 admin 那份同形状，抄漏一档就是「 png 能传 webp 不能传」这种怪 bug）=====
+    // ===== 按魔数识别五档图片类型（识别集合必须与 admin 侧那份保持一致，漏一档就会出现 png 能传、webp 不能传的不一致）=====
     @Test
     @DisplayName("魔数判类型：五档各认各的头，认不出即 null（不看后缀与 contentType）")
     void detectsImageTypeByMagicBytesOnly() {
@@ -61,7 +61,7 @@ class MemberMediaKeysTest {
         assertThat(MemberMediaKeys.allowedExtensions()).containsExactly("png", "jpg", "gif", "bmp", "webp");
     }
 
-    // ===== Q1-c 的真正闸门：入库那一串必须是自己上传出来的 key =====
+    // ===== 核心守卫：写入库的图片地址必须是本账号自己上传得到的 key =====
     @Test
     @DisplayName("放行只给自己上传的 key；任意外链/绝对路径/回溯/大写/带查询串一律拒")
     void onlyOwnUploadedKeysPass() {
@@ -114,9 +114,10 @@ class MemberMediaKeysTest {
     }
 
     /**
-     * 张数/长度这一道（09-26 现证的现象：20 枚<b>合法</b> key 打 /comment/create 得到 {@code HTTP 500 + 空 body}，
-     * 因为 {@code STRICT_TRANS_TABLES} 下 MySQL 抛 "Data too long"，而那类异常刻意不进 {@code GlobalExceptionHandler}）。
-     * 上限不写常数、由列宽推出来：一条 key 57 字符 ⇒ 17 条 = 985 字符（过），18 条 = 1043 字符（拒）。
+     * 评论图片数量上限由数据库列宽（varchar(1000)）推出，而不是拍一个常数：
+     * 一条 key 57 字符，17 条共 985 字符可以通过，18 条共 1043 字符必须拒绝。
+     * 边界背景：超长串若漏到入库，MySQL（STRICT_TRANS_TABLES）会抛 "Data too long"，
+     * 这类异常刻意不进 {@code GlobalExceptionHandler}，接口会变成无响应体的 HTTP 500。
      */
     @Test
     @DisplayName("超长由列宽（varchar(1000)）挡在入库前：17 张过、18 张拒，且报的是「数量过多」不是「不合法」")
@@ -138,14 +139,14 @@ class MemberMediaKeysTest {
                 .hasMessageContaining(String.valueOf(MemberMediaKeys.MAX_STORED_CHARS));
     }
 
-    // ===== 批345（E 段复核）：19 位数字段不许 NFE =====
+    // ===== 归属段是 19 位超长数字时，不许抛 NumberFormatException =====
     @Test
     @DisplayName("E段-批345：归属段是 19 位超长数字（超 Long 上限）⇒ 判「不是本账号的」而不是 NFE 冒泡（校验面不许 500）")
     void overlongNumericOwnerSegmentIsNotOwnedInsteadOfBlowingUp() {
         String overlong = "member/9999999999999999999/20260101/" + "a".repeat(32) + ".png"; // 19 个 9 > Long.MAX
         assertThatCode(() -> MemberMediaKeys.isOwnedKey(overlong, MEMBER_ID)).doesNotThrowAnyException();
         assertThat(MemberMediaKeys.isOwnedKey(overlong, MEMBER_ID)).isFalse();
-        // 阳性对照：正常 key 的判定不受影响（防"守卫把所有人都判成别人的"）
+        // 正常 key 的判定不受影响（防止守卫把所有人的图都误判成别人的）
         assertThat(MemberMediaKeys.isOwnedKey(MemberMediaKeys.objectName(MEMBER_ID, "png"), MEMBER_ID)).isTrue();
     }
 }

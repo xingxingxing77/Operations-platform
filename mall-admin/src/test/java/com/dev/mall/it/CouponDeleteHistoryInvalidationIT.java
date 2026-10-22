@@ -31,15 +31,16 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 批234 · P-41 写侧候选②的活体判据（真 MySQL + 真 {@link SmsCouponService#delete}）。
+ * 删券写侧一致性的集成测试：跑在真实 MySQL 上，直接调用 {@link SmsCouponService#delete}。
  *
- * <p>背景：后台删券是物理删除，会员名下 {@code sms_coupon_history} 留下悬空 {@code coupon_id}
- * （P-41 曾借此把结算页打成 HTTP 500；批227 已在读侧挡住）。本批把写侧一致性补上：
+ * <p>后台删券是物理删除，若不同步处理领取流水，会员名下 {@code sms_coupon_history} 会留下
+ * 悬空的 {@code coupon_id}（读侧已对这种脏数据做了兜底，这里补写侧的根因）：
  * <b>删券时把该券「从未使用」的领取流水置为已失效</b>（{@code use_status=2}，schema 注释里的既有值）。
  *
- * <p>四格：① 未使用流水 → 2；② 已使用流水保持 1 不动（真实使用审计，连着 order_id/order_sn ——
- * 这是「只动 0 的行」这条语义的**阳性对照**）；③ 同库另一张活券的流水不受牵连（更新按 coupon_id 收窄）；④ 无流水的普通删券照旧。
- * 🔴 全程只碰 {@code IT-B234-} 前缀的夹具行，收尾按 coupon_id 精确清理；共享 dev 库零写入。
+ * <p>覆盖四种情况：未使用流水置为 2；已使用流水保持 1 不动（连同 order_id/order_sn 审计字段，
+ * 证明更新只作用于未使用的行）；同库另一张活券的流水不受牵连（更新按 coupon_id 收窄）；
+ * 无流水的普通删券行为不变。夹具只写 {@code IT-B234-} 前缀的行，收尾按 coupon_id 精确清理，
+ * 不在共享 dev 库留下残留数据。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -61,7 +62,7 @@ class CouponDeleteHistoryInvalidationIT {
     @Autowired
     private SmsCouponHistoryMapper historyMapper;
 
-    /** 本类建过的券 id —— 收尾连它的流水一起清，⛔ 不许碰到夹具之外的任何行 */
+    /** 本类创建过的券 id，收尾时连同其流水一起删除，不碰夹具之外的任何行。 */
     private final List<Long> fixtureCouponIds = new ArrayList<>();
 
     @DynamicPropertySource
@@ -154,7 +155,7 @@ class CouponDeleteHistoryInvalidationIT {
         assertEquals(1, deleted, "普通删券的返回值不许被新逻辑改变");
     }
 
-    // ---- 夹具与裸读（不走被测映射，避免「代码坏了」与「夹具坏了」互相顶罪） ----
+    // ---- 夹具与裸 JDBC 读取：断言不经过被测 mapper，避免被测代码缺陷与夹具问题互相混淆 ----
 
     private long insertCoupon(String name) {
         SmsCoupon coupon = new SmsCoupon();

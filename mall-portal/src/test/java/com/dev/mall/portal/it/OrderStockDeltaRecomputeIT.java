@@ -21,17 +21,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * MO-D104-3b 判据：**逐单库存偏差复算口**（L2 动作 {@code reconcile_order_stock_delta} 的复算半）。
+ * 逐单库存偏差复算：运维对账动作 {@code reconcile_order_stock_delta} 中"只算不写"的那一半。
  *
- * <p>流程件那一行要的读数就两句：<b>复算值与逐单账面可复现</b>、<b>证据行硬跳过</b>。
- * 本类九格各自钉住其中一半：①②③④⑦⑨ 钉「算得出来、且算得跟账面一致」，⑤ 钉证据行，⑥ 钉「只读 + 可复现」，⑧ 钉入参形状。
+ * <p>要验证的核心结论有两句：复算值与逐单账面可复现、证据行被硬跳过。九个用例各自钉住其中一半：
+ * ①②③④⑦⑨ 验证"算得出来、且算得跟账面一致"，⑤ 验证证据行跳过，⑥ 验证"只读且可复现"，⑧ 验证入参校验。
  *
- * <p>🔴 与 D104-1（MO-M11-6b）那枚写口的分工：那一批按 <b>sku</b> 重算 Σ在途 并 CAS 回写；
- * 本批按 <b>order</b> 归因「这单对该 sku 的锁定账该占多少」，⛔ 一行都不写
- * —— 注册表要的写口带的是 {@code stock>=n AND lock_stock>=n} 双守卫（支付实扣那侧），那半件仍属 {@code needs_api}。
+ * <p>与按 sku 维度的写回对账是两条分工：那一条按 sku 重算在途总量并 CAS 回写；
+ * 本类按 order 归因"这一单对该 sku 的锁定账该占多少"，一行都不写。带 {@code stock>=n AND lock_stock>=n}
+ * 双守卫的支付实扣写回入口尚未实现，不在本类覆盖范围内。
  *
- * <p>⚠️ 交账口径：判据走 <b>service 直调 + 真 MySQL</b>（Testcontainers 自起），<b>没有 HTTP 档</b>
- * —— 与 2a/2b/2c 同一族欠账（本线 🟡 第 ⑧ 格），⛔ 别把它读成「端点与门控已实测」。
+ * <p>测试方式是 service 直调 + 真 MySQL（Testcontainers 自起），没有 HTTP 层，
+ * 因此不能据本类认为 HTTP 端点与其门控已被测过。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -45,12 +45,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 })
 class OrderStockDeltaRecomputeIT {
 
-    /** 专属号段：订单 997_001、SKU 997_101/997_102、行 997_301/997_302（⛔ 不碰种子行、⛔ 不碰 98/102 的账面） */
+    /** 专属号段：订单 997_001、SKU 997_101/997_102、行 997_301/997_302（不碰种子数据行、不碰 sku 98/102 的账面） */
     private static final long ORDER_ID = 997_001L;
     private static final long SKU = 997_101L;
     private static final long MEMBER_ID = 995_804L;
     private static final String ORDER_SN = "IT-3B-997001";
-    /** AGENTS.md §2 的一手证据行：{@code lock_stock=-24}，本批只读它、⛔ 任何动作都不许写它 */
+    /** sku 98 是历史遗留的脏账面（lock_stock=-24 的证据行）：本类只读它，任何动作都不许写它 */
     private static final long EVIDENCE_SKU = 98L;
 
     @Autowired
@@ -58,7 +58,7 @@ class OrderStockDeltaRecomputeIT {
     @Autowired
     private JdbcTemplate jdbc;
 
-    /** 注解里不能拼运行期值（Java「表达式不允许用作注释值」），与 11-3 同法走动态属性 */
+    /** 注解值必须是编译期常量，拼不进运行期生成的随机值，因此走动态属性注入 */
     private static final String TEST_ONLY_JWT_SECRET = "it-d104-3b-" + UUID.randomUUID();
 
     @DynamicPropertySource
@@ -92,7 +92,7 @@ class OrderStockDeltaRecomputeIT {
                 ORDER_ID, ORDER_SN, itemQty, SKU);
     }
 
-    /** 证据行那一单：本单的商品行直接指向 sku 98（账面仍是 -24，本批不改它） */
+    /** 证据行那一单：本单的商品行直接指向 sku 98（账面仍是 -24，本测试不改它） */
     private void seedEvidenceOrder() {
         clear();
         jdbc.update("INSERT INTO oms_order (id, member_id, order_sn, create_time, status, pay_type, order_type,"

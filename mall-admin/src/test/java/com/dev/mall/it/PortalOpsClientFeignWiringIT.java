@@ -33,38 +33,36 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * MO-M7l：收口 §5-**7f-D** 遗留的两格 🟡（MO-M7h 时如实标「未实测」）。
+ * 验证 {@code PortalOpsClient} 的 Feign 专用配置真的被装配进 Feign 子上下文，并通过真实 HTTP 验证契约信封解码。
  *
- * <p><b>为什么需要本类</b>：{@code OpsRepairGatewayIT} 刻意<b>不起 Spring</b>（直构网关 + 桩客户端，最快最精确），
- * 它的组 9/组 10 拿 {@code new PortalOpsClient.FeignConfig().portalOpsErrorDecoder()} <b>直构</b>解码器
- * ⇒ 只能证明「这段解码逻辑对」，<b>证不了</b>「真跑起来时 Feign 子上下文里用的就是这枚解码器」。
- * 而后者的失效形状很安静：{@code @FeignClient(configuration=…)} 一旦没被 Feign 认下（或被全局配置盖掉），
- * 7f-D 的修复在运行期就是死代码，而组 9/组 10 照样全绿。
+ * <p>为什么需要本类：{@code OpsRepairGatewayIT} 刻意不起 Spring（直接构造网关与桩客户端，最快最精确），
+ * 它用 {@code new PortalOpsClient.FeignConfig().portalOpsErrorDecoder()} 直接构造解码器，
+ * 只能证明解码逻辑本身正确，证明不了运行时 Feign 子上下文里用的就是这一枚。后者的失效很隐蔽：
+ * {@code @FeignClient(configuration=…)} 一旦没被 Feign 采纳（或被全局配置覆盖），自定义解码器在运行期
+ * 就是死代码，而直接构造式的测试照样全部通过。
  *
- * <p>所以本类钉两件事（零新增依赖：HTTP 桩用 JDK 自带 {@code com.sun.net.httpserver}）：
+ * <p>本类固定两件事（零新增依赖：HTTP 桩用 JDK 自带的 {@code com.sun.net.httpserver}）：
  * <ol>
- *   <li><b>装配面</b>：从 {@code FeignClientFactory} 取 {@code contextId=portalOps} 的子上下文，
- *       断言 {@code Retryer}/{@code RequestInterceptor}/{@code ErrorDecoder} 三枚 bean 就是 {@code FeignConfig} 那三枚；</li>
- *   <li><b>真 HTTP 面</b>：把客户端 url 指到本进程内的 HTTP 桩，走<b>真套接字</b>过 Feign 全栈 ⇒
- *       409 契约信封真被解成 {@code ContractRejectionException}、200 正常回、5xx 与非信封 4xx <b>不</b>被认领、
- *       内部令牌头真发出。</li>
+ *   <li>装配面：从 {@code FeignClientFactory} 取 {@code contextId=portalOps} 的子上下文，
+ *       断言其中的 {@code Retryer}/{@code RequestInterceptor}/{@code ErrorDecoder} 就是 {@code FeignConfig} 定义的实例；</li>
+ *   <li>真实 HTTP 面：把客户端 url 指向本进程内的 HTTP 桩，经真实套接字走完 Feign 全栈，
+ *       验证 409 契约信封被解成 {@code ContractRejectionException}、200 正常返回、
+ *       5xx 与非信封 4xx 不被当作契约拒绝、内部令牌头确实发出。</li>
  * </ol>
  *
- * <p>🔴 <b>变异锚点</b>：摘掉 {@code PortalOpsClient} 上 {@code @FeignClient(configuration = PortalOpsClient.FeignConfig.class)}
- * 的 {@code configuration} 属性（源码 sha256 {@code fbe5a132…5eda} → {@code 1d764d6c…f6cb}）⇒ <b>实测恰红 3 格</b>：
- * ①②（子上下文里查不到三枚 bean / 查不到解码器）+ ③ 的 409 那条；三条阳性对照（200 正常回、
- * 5xx 不被认领、非信封 4xx 不被认领）<b>保持全绿</b>。⇒ 本类真钉的是「Feign 有没有把 {@code FeignConfig} 认成子上下文」。
- * <b>每刀按字节还原 + sha256 回读（还原后 = 变异前）</b>。
+ * <p>断言有效性验证：摘掉 {@code @FeignClient} 上的 {@code configuration = PortalOpsClient.FeignConfig.class}
+ * 属性后，装配面两条与 409 那条真实 HTTP 用例恰好失败，200/5xx/非信封 4xx 的对照用例保持通过
+ * ——说明本类真正约束的是"Feign 是否把 {@code FeignConfig} 识别为该客户端的配置"。验证后源码按字节还原。
  *
- * <p>⚠️ 本类<b>不</b>覆盖「跨服务全栈 409」（portal 真服务 + 真计划链路）——那条要端到端到 {@code execute} 步，
- * 现受 §5-**7f-E**（黄线待拍）阻塞 ⇒ 那一格仍标 🟡，⛔ 不因本类转绿。
+ * <p>边界：本类不覆盖跨服务全栈的 409 场景（portal 真服务 + 真实计划链路端到端到 {@code execute} 步），
+ * 那部分端到端用例尚未实现，不因本类存在而视为已验证。
  */
 @Tag("integration")
 @ActiveProfiles("it")
 @SpringBootTest(properties = {
-        // 🔴 profile 用 it 绕开 application-dev.yml:14 那条没有 optional: 前缀的 spring.config.import: nacos:
-        //    （否则本机不起 nacos 时上下文在 config data 阶段就 fail-loud，形状同 MinioUploadEchoIT/ActionRegistryIT）
-        // FeignConfig 的 internalTokenRequestInterceptor 用不带默认值的 ${mall.internal.token}（fail-loud）
+        // 用 it profile 避开 application-dev.yml 里没有 optional: 前缀的 spring.config.import: nacos:
+        //    （否则本机没有 nacos 时，上下文在配置加载阶段就会启动失败，同 MinioUploadEchoIT/ActionRegistryIT 的处理）
+        // FeignConfig 的 internalTokenRequestInterceptor 引用不带默认值的 ${mall.internal.token}（缺失即启动失败）
         "mall.internal.token=it-m7l-placeholder-not-a-secret",
         "spring.cloud.nacos.config.enabled=false",
         "spring.cloud.nacos.discovery.enabled=false",
@@ -81,7 +79,7 @@ class PortalOpsClientFeignWiringIT {
     private static final String NON_ENVELOPE_4XX = "<html><body>502 Bad Gateway</body></html>";
     private static final String TOKEN = "it-m7l-placeholder-not-a-secret";
 
-    /** 桩的三种可编程行为（判据顺序执行，用可变静态位切换，⛔ 不并行）。 */
+    /** HTTP 桩的三种可编程行为（响应状态、响应体、Content-Type）。用可变静态字段切换，各用例顺序执行、不并行。 */
     private static volatile int stubStatus = 200;
     private static volatile String stubBody = ENVELOPE_200;
     private static volatile String stubContentType = "application/json";
@@ -99,7 +97,7 @@ class PortalOpsClientFeignWiringIT {
     @DynamicPropertySource
     static void feignUrl(DynamicPropertyRegistry registry) throws Exception {
         startStub();
-        // contextId=portalOps ⇒ 覆盖 @FeignClient(name="mall-portal") 的地址解析（⛔ 不走服务发现）
+        // contextId=portalOps 覆盖 @FeignClient(name="mall-portal") 的地址解析，直连桩地址而不走服务发现
         registry.add("spring.cloud.openfeign.client.config.portalOps.url",
                 () -> "http://127.0.0.1:" + server.getAddress().getPort());
         AdminItMiddleware.start();
@@ -215,11 +213,11 @@ class PortalOpsClientFeignWiringIT {
         assertThatThrownBy(this::invoke)
                 .isInstanceOf(FeignException.class)
                 .isNotInstanceOf(PortalOpsClient.ContractRejectionException.class);
-        // ⚠️ 归因如实写：本格是「5xx 不被认领」的判据，`0 重试` 只是同场读数 ——
-        //    Feign 自带 `ErrorDecoder.Default` 对 5xx 抛 `RetryableException`、而 Feign 10 起
-        //    `Feign.Builder` 的缺省 Retryer 本身就是 `NEVER_RETRY` ⇒ **摘掉本仓这枚 Retryer bean
-        //    这一格不会红**（MO-M7l 变异实测：3 红全落在装配面/4xx 那三格）。本仓 Retryer 的真判据
-        //    是上面 `childContextTakesFeignConfigBeans` 里的 `isSameAs(Retryer.NEVER_RETRY)`。
+        // 说明：本用例约束的是"5xx 不被当作契约拒绝"，断言 CALLS==1 只是顺带读数。
+        // Feign 自带 ErrorDecoder.Default 对 5xx 抛 RetryableException，而 Feign 10 起
+        // Feign.Builder 的缺省 Retryer 本身就是 NEVER_RETRY，因此即使移除本项目的 Retryer bean，
+        // 本用例也不会失败（实测：失败只落在装配面与 4xx 用例上）。对 Retryer 的真正约束
+        // 是上面 childContextTakesFeignConfigBeans 里的 isSameAs(Retryer.NEVER_RETRY)。
         assertThat(CALLS.get()).as("同场读数：一次调用只发一次请求").isEqualTo(1);
     }
 

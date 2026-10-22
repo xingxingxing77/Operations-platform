@@ -29,21 +29,22 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * MO-M6 判据（`Plan1/cards/M6`，04 §B2）：**受控修复执行** `POST /internal/ops/reconcile/order-payment`。
+ * 受控修复执行接口 {@code POST /internal/ops/reconcile/order-payment} 的集成测试。
+ * 该接口供运营侧把"长期待付款、但渠道侧实际已支付"的订单修复为已支付，整个修复在单个事务内按固定顺序推进：
+ * 取授权锁（存储过程 {@code ops_lock_execution_auth}）→ 回执核验 → 退款复查 → 锁订单行 → 权威读数校验 →
+ * 再次退款复查 → CAS 式改单（复用 {@code PaymentIdempotentGuard#markPaidById} 的主键条件更新）→
+ * 写成功回执 → 提交；任何一步失败整个事务回滚，不允许部分生效。
  *
- * <p><b>事务序</b>（04 §B2 定稿）：授权锁（`ops_lock_execution_auth`）→ 回执核验 → 退款复查#1 →
- * 锁订单行 → 权威读数校验 → 退款复查#2 → CAS（既有 `PaymentIdempotentGuard#markPaidById`，即 `markPaidById` 主键语句）
- * → 写成功回执 → 提交；**任何失败整事务回滚、零部分生效**。
+ * <p>"不存在进行中退款"无法靠锁序保证：退款创建路径（{@code AlipayRefundServiceImpl}）并不拿订单锁，
+ * 只执行 {@code UPDATE oms_order_return_apply … WHERE refund_trade_no IS NULL}。因此实现为两次只读复查
+ * （取授权锁后、锁订单行后各一次），任一次发现进行中退款即以 {@code PRECONDITION_FAILED: REFUND_IN_PROGRESS}
+ * 拒绝并写审计事件。
  *
- * <p>🔴 **本卡与卡的原设计有一处口径差异（用户 8.10 拍板案 (A)）**：原设计想用「锁 `oms_order` 行的统一锁序」
- * 来保证「无进行中退款」，但**退款创建路径根本不拿那把锁**（`AlipayRefundServiceImpl` 无 `@Transactional`，
- * 只 `UPDATE oms_order_return_apply … WHERE refund_trade_no IS NULL`）⇒ 改为「**两次只读复查 + 检出即拒 + 审计**」：
- * 锁前查一次、锁后再查一次，任一次见到进行中退款即拒（`PRECONDITION_FAILED: REFUND_IN_PROGRESS`）并落审计。
- *
- * <p>本批落 **六格**（卡八组里的核心）：① 成功路径（status 0→1 + 库存扣减 + 回执）② 金额不一致（零写）
- * ③ 幂等重放（`IDEMPOTENT_SKIP`、零副作用）④ 状态冲突（`CONCURRENT_STATE_CHANGE`）⑤ 零行分类（他方已付 ⇒
- * `ALREADY_PAID_OTHER`，⛔ 不记本次成功）⑥ 授权失败（`EXECUTION_NOT_AUTHORIZED`、零写）。
- * 🟡 卡里的其余三组（并发同键 / 响应丢失复查 / 退款并发时序）**本批未覆盖**，留后续批——见日志 §五。
+ * <p>覆盖场景：成功路径（订单 0→1、锁定库存扣减、写成功回执）；订单金额与执行记录登记金额不一致（拒绝且零写入）；
+ * 同幂等键重放（返回 {@code IDEMPOTENT_SKIP}，零副作用）；订单状态不符（已关闭时返回 {@code ORDER_CLOSED}）；
+ * 零行分类（订单已被他方支付 ⇒ {@code ALREADY_PAID_OTHER}，不写本次修复的成功回执）；授权栅栏不符
+ * （{@code EXECUTION_NOT_AUTHORIZED}，零写入）；以及锁后复查发现进行中退款（拒绝并审计）。
+ * 并发同键、响应丢失后的复查、退款并发时序三类场景本类未覆盖。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -96,7 +97,7 @@ class OpsReconcileIT {
         registry.add("sa-token.jwt-secret-key", () -> TEST_ONLY_JWT_SECRET);
     }
 
-    /** 🔴 portal 的 IT 夹具库是 mall.sql 那套（**不含 ops_ 九表**）⇒ 本类自带灌表（⛔ 不改既有中间件）。 */
+    /** 共用的夹具库按基础 mall.sql 建库，不含 ops_* 修复表，由本类自建；不改共用的中间件夹具。 */
     @BeforeAll
     void ensureOpsSchema() throws Exception {
         Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.tables"
@@ -120,14 +121,15 @@ class OpsReconcileIT {
                     + " WHERE table_schema = DATABASE() AND table_name = 'ops_repair_execution'", Integer.class))
                     .as("夹具库必须能建出 ops 表").isGreaterThan(0);
         }
-        // 🔴 两件事**各自判各自的存在性**，⛔ 不用"表存在"当提前返回（容器可能被复用 ⇒ 表在、过程不在）
+        // 表与存储过程各自独立判断存在性，不能用"表已存在"提前返回——容器可能被复用，表在而过程不在。
         ensureAuthProcedure();
     }
 
     /**
-     * 🔴 夹具库还要有**授权过程** `ops_lock_execution_auth`（表在 `upgrade-ops-tables.sql`，过程在
-     * `upgrade-ops-user.sql` 的 §3 段）。⛔ 不能整份灌那份脚本（它有 `DELIMITER` 与「占位符未替换即中止」的闸），
-     * 所以这里**只抽出那一枚 CREATE 语句**（从 `CREATE` 到顶格 `END;`）单独执行 —— 验的是**产品件本身**，不是替身。
+     * 夹具库还需要授权存储过程 {@code ops_lock_execution_auth}（表建自 upgrade-ops-tables.sql，过程定义在
+     * upgrade-ops-user.sql）。那份脚本不能整份执行（含 {@code DELIMITER} 切换，且占位符未替换时会中止），
+     * 因此只抽出其中那条 CREATE PROCEDURE 语句（从 {@code CREATE} 到行首 {@code END}）单独执行——
+     * 用的仍是产品脚本里的原始定义，不是测试自造的替身。
      */
     private void ensureAuthProcedure() throws Exception {
         Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.routines"
@@ -142,9 +144,8 @@ class OpsReconcileIT {
                 .compile("(?is)CREATE\\s+DEFINER[^\\n]*PROCEDURE[^\\n]*ops_lock_execution_auth.*?\\nEND\\s*\\$\\$")
                 .matcher(sql);
         assertThat(m.find()).as("必须在产品脚本里找到 ops_lock_execution_auth 的 CREATE 语句").isTrue();
-        // 🔴 三处必须改写才能落进夹具库（库名是 `mall_it`、且没有 `ops_definer` 账号）：
-        //    ① 去掉 `DEFINER = ops_definer@%`（夹具库没这个账号）② 去掉 `mall.` schema 前缀
-        //    ③ 结尾的 `$$` 是脚本自己的 DELIMITER ⇒ 换成普通 `;`
+        // 三处改写才能在夹具库建出该过程（库名是 mall_it，且没有 ops_definer 账号）：
+        // 去掉 DEFINER 子句（夹具库没有该账号）、去掉 mall. 库名前缀、把脚本自定义的结尾 $$ 换成普通分号。
         String ddl = m.group()
                 .replaceAll("(?is)^CREATE\\s+DEFINER\\s*=\\s*`[^`]+`@`[^`]+`\\s*", "CREATE ")
                 .replace("`mall`.", "")
@@ -158,7 +159,7 @@ class OpsReconcileIT {
 
     private long skuId;
 
-    /** 造：待付款订单 + 一条订单商品（并保证该 SKU 的 lock_stock ≥ 1，让"扣锁定库存"那步能过守卫）。 */
+    /** 按给定状态插入一条订单及其订单项，并保证所用 SKU 的 lock_stock ≥ 1，让"扣减锁定库存"那步能通过守卫。 */
     private void seedPendingOrder(int orderStatus) {
         jdbc.update("DELETE FROM ops_reconcile_receipt WHERE order_id = ?", ORDER_ID);
         jdbc.update("DELETE FROM ops_repair_execution WHERE id = ?", EXECUTION_ID);
@@ -179,12 +180,12 @@ class OpsReconcileIT {
                 + " VALUES (?, ?, 1, ?, 1, 'IT-M6 商品', ?, 'IT-M6-SKU')",
                 ORDER_ID, ORDER_SN, sku, new BigDecimal(AMOUNT));
         if (orderStatus == 1) {
-            // 「他方已付」的夹具要带 payment_time（04 §B2 零行分类表：`status=1` **+ payment_time** ⇒ ALREADY_PAID_OTHER）
+            // "他方已付"夹具要带 payment_time：零行分类规则是 status=1 且有支付时间时归为 ALREADY_PAID_OTHER。
             jdbc.update("UPDATE oms_order SET payment_time = NOW() WHERE id = ?", ORDER_ID);
         }
     }
 
-    /** 造：EXECUTING 的执行记录（冻结字段齐全；`params_snapshot.amount` = 本次执行的权威金额）。 */
+    /** 插入一条指定状态与栅栏值的修复执行记录；params_snapshot 是授权时确定的执行参数，其中的金额是执行比对的权威依据。 */
     private void seedExecution(int executionStatus, int fence, String frozenAmount) {
         jdbc.update("DELETE FROM ops_repair_execution WHERE id = ?", EXECUTION_ID);
         jdbc.update("INSERT INTO ops_repair_execution (id, plan_id, plan_version, order_id, action, params_digest,"
@@ -250,8 +251,8 @@ class OpsReconcileIT {
     @Test
     @DisplayName("M6②：订单金额 ≠ 冻结期望金额 ⇒ 409 PRECONDITION_FAILED 且订单仍 0、无部分写入（零写）")
     void amountMismatchIsZeroWrite() throws Exception {
-        // 🔴 金额不一致的**正确造法**：让**订单金额**与**冻结参数**不一致（⛔ 不是让请求体不一致 ——
-        //    请求体的 expect_amount 只作身份线索，执行依据取冻结值，改它本来就不该有影响）
+        // 造不一致的正确位置是订单金额与执行记录里登记的金额；请求体的 expect_amount 只作身份线索，
+        // 执行依据取执行记录里的值，改它本就不该有影响。
         seedPendingOrder(0);
         seedPendingOrderWithAmount("99.99");
         seedExecution(1, 1, AMOUNT);
@@ -270,7 +271,7 @@ class OpsReconcileIT {
         assertThat(receiptCount()).as("失败路径⛔ 不得写回执（防假幂等）").isZero();
     }
 
-    /** 把订单金额改成与冻结参数不一致（用于 M6② 的零写判据）。 */
+    /** 把订单金额改成与执行记录登记的金额不一致，用于金额不一致场景的零写入验证。 */
     private void seedPendingOrderWithAmount(String amount) {
         jdbc.update("UPDATE oms_order SET total_amount = ?, pay_amount = ? WHERE id = ?",
                 new BigDecimal(amount), new BigDecimal(amount), ORDER_ID);

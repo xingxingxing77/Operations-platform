@@ -23,15 +23,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 发码接口的防刷与场景口径（零 Redis 的门禁级测试；真 Redis 那半在 {@code AuthCodeSceneIT}）。
+ * 发码接口的防刷限频与场景隔离（纯内存桩单测，不依赖 Redis；走真 Redis 的那半在 {@code AuthCodeSceneIT}）。
  *
- * <p>🔴 建队时（09-20）写的「{@code setAuthCode} 无频次限制」早已被实现推翻 —— 限频、当日上限、
- * 失败次数作废、验证码一次性消费都在 {@code UmsMemberServiceImpl} 里，缺的是**测试与读数**。
- * 批29 第二步起，键与计数都带 scene、存储换成摘要 ⇒ 本类同时钉住这两件事的**调用序列**。
+ * <p>发送间隔限频、当日上限、失败次数作废、验证码一次性消费，都实现在 {@code UmsMemberServiceImpl} 里；
+ * 缓存键与计数器都带 scene（场景）、验证码在存储侧只存摘要 —— 本类用调用序列把这几件事一起钉住。
  *
- * <p>桩用调用序列断言（而不只是抛异常），是为了抓住"先发了码再拒绝"这种实现 ——
- * 只断言异常的话，那种错法也会通过。⚠️ 但「跨场景不通用」不能只在这里断言（桩的键形状是我自己写的，
- * 断言会恒真），那条判据必须落在真 Redis 的 {@code AuthCodeSceneIT}。
+ * <p>桩用调用序列断言（而不只是断异常），是为了抓住"先发了码再拒绝"这种错误实现 ——
+ * 只断言异常的话，那种错法也会通过。但「跨场景不通用」不能只在这里断言（桩的键形状是本测试自己写的，
+ * 断言会恒真），那条由真 Redis 的 {@code AuthCodeSceneIT} 覆盖。
  */
 class AuthCodeRateLimitTest {
 
@@ -41,8 +40,8 @@ class AuthCodeRateLimitTest {
     private static final String FAIL = "verifyFail";
 
     /**
-     * 通道桩。<b>与 {@link StubCache} 共用同一条 {@code calls} 序列</b> —— 这是为了能断「通道检查排在
-     * 配额计数之前」（J7 的那半），分两条列表就证不了顺序。
+     * 通道桩。与 {@link StubCache} 共用同一条 {@code calls} 序列 —— 这是为了能断言「通道检查排在
+     * 配额计数之前」，分成两条列表就证不了顺序。
      */
     private static final class RecordingChannel implements SmsChannel {
         private final List<String> calls;
@@ -147,7 +146,7 @@ class AuthCodeRateLimitTest {
             calls.add("delCounter:" + counterName + ":" + scene);
         }
 
-        // ===== 批29 第三步：一次性 reset 凭据（键按手机号派生，一枚在途） =====
+        // ===== 一次性 reset 凭据（键按手机号派生，每号同时至多一枚在途） =====
         /** 存的是「摘要|memberId|ipHash」整串；消费掉即移除 */
         private final Map<String, String> resetTokens = new HashMap<>();
         private final List<String> resetTokenTtls = new ArrayList<>();
@@ -164,7 +163,7 @@ class AuthCodeRateLimitTest {
             calls.add("consumeResetToken:" + telephone);
             String stored = resetTokens.get(telephone);
             if (stored == null || !stored.startsWith(tokenHash + "|")) {
-                return null; // 🔴 摘要不匹配时绝不能删：否则猜错一次就把人家有效的凭据搞没了
+                return null; // 摘要不匹配时绝不能删：否则猜错一次就把人家有效的凭据搞没了
             }
             resetTokens.remove(telephone);
             return stored.substring(tokenHash.length() + 1);
@@ -216,7 +215,7 @@ class AuthCodeRateLimitTest {
         ReflectionTestUtils.setField(svc, "authCodeDailyLimit", dailyLimit);
         ReflectionTestUtils.setField(svc, "authCodeMaxVerifyFail", maxFail);
         ReflectionTestUtils.setField(svc, "resetTokenTtlSeconds", 900L);
-        ReflectionTestUtils.setField(svc, "AUTH_CODE_EXPIRE_SECONDS", 90L); // 字段就是全大写（源码 :51-52）
+        ReflectionTestUtils.setField(svc, "AUTH_CODE_EXPIRE_SECONDS", 90L); // 字段名本来就是全大写
         return svc;
     }
 
@@ -226,7 +225,7 @@ class AuthCodeRateLimitTest {
 
     @Test
     void firstRequestWithinWindowIssuesCode() {
-        // 阳性对照：窗口内第一次必须真发码，否则后面所有"被拒"断言都没有意义
+        // 正向基线：窗口内第一次必须真的发码；没有这条，后面所有"被拒"断言都没有意义
         StubCache cache = new StubCache();
         service(cache, 10, 5).sendAuthCode(PHONE, null);
         String code = cache.channel.lastCredential(AuthCodeScene.REGISTER);
@@ -240,7 +239,7 @@ class AuthCodeRateLimitTest {
     }
 
     /**
-     * 🔴 J7 的门禁那半：通道缺席时<b>明确失败</b>，而且<b>排在配额之前</b> ——
+     * 通道缺席时必须<b>明确失败</b>，而且<b>通道检查排在配额计数之前</b> ——
      * 顺序错了的话，运营还没配通道，用户每点一次就在烧当日那 10 次机会（且第 11 次会变成「已达上限」这种误导性失败）。
      */
     @Test
@@ -263,7 +262,7 @@ class AuthCodeRateLimitTest {
                 "🔴 计数器不带 scene ⇒ 注册侧试错会烧掉改密侧配额：" + cache.calls);
     }
 
-    /** 🔴 存储必须换摘要：桩里躺着的若是明文码，说明"能读 Redis 就能改任意账号密码"那条雷还在。 */
+    /** 存储必须换摘要：桩里若躺的是明文码，说明"能读 Redis 就能改任意账号密码"的漏洞还在。 */
     @Test
     void storedValueIsADigestNotThePlainCode() {
         StubCache cache = new StubCache();

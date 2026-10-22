@@ -30,15 +30,16 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * 批29 第二步 C-4：验证码**场景隔离**、**摘要存储**、**一次性消费**、**计数按场景分桶**。
- * 判据编号沿用 {@code E:\java-agent\mall-agent-web\plan\06} §11 的 J4/J5，契约在 §2/§3。
+ * 验证码的场景隔离、摘要存储、一次性消费、频控计数按场景分桶。
  *
- * <p>🔴 为什么必须真 Redis（不能拿假对象糊）：J4 的洞是「两个场景的键撞在一起」，
- * 用自己写的 fake 去测它，测的其实是 fake 自己的形状 ⇒ 恒真。这里跑 {@link PortalItMiddleware} 起的真 redis:7。
+ * <p>为什么必须真 Redis（不能拿假对象糊）：要防的洞是"两个场景的键撞在一起"，
+ * 用自己写的 fake 去测它，测的其实是 fake 自己的形状，断言恒真。这里跑 {@link PortalItMiddleware}
+ * 起的真实 Redis。
  *
- * <p>🔴 夹具纪律：<b>每一次取码都换新手机号</b>。60s 间隔闸门按 {@code (scene, phone)} 分桶，
- * 同一直手机号在同一场景取第二次必被「过于频繁」挡下 —— 那是产品正确行为，拿它当判据读数就是自己造红格
- * （本类第一版就栽在这：阳性对照复用同一台手机号，读数 {@code code:500 过于频繁}，一度被误判成"场景没分桶"）。
+ * <p>夹具约束：每一次取码都换新手机号。60 秒发送间隔按 {@code (scene, phone)} 分桶，
+ * 同一手机号在同一场景取第二次必被"过于频繁"挡下——那是产品正确行为，夹具若复用手机号，
+ * 会把自己的用例挡成失败（本类第一版就犯过：同一手机号连取两次，拿到 {@code code:500 过于频繁}，
+ * 一度被误判成"场景没分桶"）。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -49,7 +50,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
         "spring.cloud.sentinel.eager=false",
         "spring.rabbitmq.listener.simple.auto-startup=false",
         "management.tracing.enabled=false",
-        // 🔴 第三步起凭据不回显：开发/判据拿码走 logging 通道（06 §6 废掉 auth-code-echo 的替身）
+        // 验证码不再回显进响应体：测试从 logging 短信通道侧拿码（auth-code-echo 已下线）
         "mall.sms.channel=logging",
         "seckill.preheat-scan-ms=3600000",
         "seckill.cancel-sweep-ms=3600000",
@@ -65,8 +66,8 @@ class AuthCodeSceneIT {
     private final List<String> phones = new ArrayList<>();
     private final List<String> usernames = new ArrayList<>();
     /**
-     * 🔴 必须 static：JUnit5 每个 @Test 都新建实例，实例字段会把计数归零 ⇒ 各方法拿到**同一台手机号**，
-     * 于是 60s 间隔闸门在方法之间互相挡（与类注释那条「每次取码换新手机号」是同一个坑的另一种形态）。
+     * 必须 static：JUnit5 每个 @Test 都新建实例，实例字段会把计数归零，各方法会拿到同一台手机号，
+     * 于是 60 秒间隔闸门在方法之间互相挡（与类注释那条"每次取码换新手机号"是同一个坑的另一种形态）。
      */
     private static final java.util.concurrent.atomic.AtomicInteger SEQ =
             new java.util.concurrent.atomic.AtomicInteger((int) (System.nanoTime() % 500));
@@ -110,11 +111,11 @@ class AuthCodeSceneIT {
     }
 
     /**
-     * 取一枚新场景的码：走真 HTTP（顺带钉 controller 的 scene 接线），码从 {@link LoggingSmsChannel} 那一侧取。
+     * 取一枚指定场景的验证码：走真 HTTP（顺带覆盖 controller 的 scene 接线），码从 {@link LoggingSmsChannel} 那一侧取。
      *
-     * <p>🔴 这个「只能从通道取」本身就是第三步的判据：改前是 {@code mall.member.auth-code-echo} 把码印进
-     * 响应体 {@code data}，谁打到这个口谁就能改任意账号密码（06 §0.2 那颗雷）。现在断两件事 ——
-     * 响应体里<b>永远不该出现 6 位数字</b>，而通道<b>确实收到了</b>那枚码。
+     * <p>"只能从通道取"本身就是被测契约的一部分：改前 {@code mall.member.auth-code-echo} 把码明文印进
+     * 响应体 {@code data}，打到这个口就能改任意账号密码。这里断两件事——
+     * 响应体里永远不该出现 6 位数字，而通道确实收到了那枚码。
      */
     private String fetchCode(String phone, String scene) throws Exception {
         String url = scene == null
@@ -125,7 +126,7 @@ class AuthCodeSceneIT {
         String expectScene = scene == null ? AuthCodeScene.REGISTER : scene;
         String code = loggingSmsChannel.lastCredential(expectScene);
         assertThat(code).as("通道没收到码（phone=%s, scene=%s），响应=%s", phone, scene, body).isNotNull();
-        loggingSmsChannel.forget(); // 一次一条：后面的断言只能拿到<b>这次</b>取的码，不会拿到上一步残留的
+        loggingSmsChannel.forget(); // 一次只留一条：后面的断言只能拿到这次取的码，不会拿到上一步残留的
         return code;
     }
 
@@ -158,27 +159,27 @@ class AuthCodeSceneIT {
         }
     }
 
-    // ===== J4 · 场景隔离：注册码喂进改密场景必须被拒 =====
+    // ===== 场景隔离：注册码喂进改密场景必须被拒 =====
     @Test
     @DisplayName("J4：注册场景的码在改密场景消费不掉；反向（改密码喂进注册口）也被拒；同场景必须成功（阳性对照）")
     void codesAreNotPortableBetweenScenes() throws Exception {
         String phoneA = freshPhone();
         String registerCode = fetchCode(phoneA, AuthCodeScene.REGISTER);
 
-        // 反证：注册码 + 改密场景的摘要式子 ⇒ 必须消费失败
+        // 反例：注册码配上改密场景的摘要，必须消费失败
         assertThat(cacheService.consumeAuthCode(phoneA, AuthCodeScene.PWD_RESET,
                 AuthCodeDigest.of(registerCode, phoneA, AuthCodeScene.PWD_RESET)))
                 .as("🔴 注册码被改密场景接受 = 混淆代理，接上短信通道就是任意账号接管").isFalse();
-        // 阳性对照：同一个码在**它自己的场景**里必须消费成功（否则上面的"被拒"只是链路坏了）
+        // 正向对照：同一个码在它自己的场景里必须消费成功（否则上面的"被拒"只是链路坏了）
         assertThat(cacheService.consumeAuthCode(phoneA, AuthCodeScene.REGISTER,
                 AuthCodeDigest.of(registerCode, phoneA, AuthCodeScene.REGISTER)))
                 .as("同场景必须通过").isTrue();
 
-        // 反证②（端到端口）：改密场景取的码喂进**注册口**必须被拒
+        // 反例②（端到端）：改密场景取的码喂进注册口必须被拒
         String phoneB = freshPhone();
         String resetCode = fetchCode(phoneB, AuthCodeScene.PWD_RESET);
         assertThat(register(phoneB, resetCode)).as("改密码喂进注册口居然通过 = 隔离只做了一半").contains("验证码错误");
-        // 阳性对照②：注册场景自己取的码必须能走通注册（新手机号，避开间隔闸门）
+        // 正向对照②：注册场景自己取的码必须能走通注册（新手机号，避开间隔闸门）
         String phoneC = freshPhone();
         assertThat(register(phoneC, fetchCode(phoneC, AuthCodeScene.REGISTER)))
                 .as("注册正向对照失败 ⇒ 这一路的『被拒』读数都没有意义").doesNotContain("验证码错误");
@@ -201,7 +202,7 @@ class AuthCodeSceneIT {
                 .as("取一个场景的码不该顺手把另一个场景也写上").isFalse();
     }
 
-    // ===== J5 · 一次性（读+删在 Redis 侧原子做完）=====
+    // ===== 一次性消费（读+删在 Redis 侧原子做完）=====
     @Test
     @DisplayName("J5：同一凭据消费两次，第二次必须失败，且消费后键已消失")
     void sameCodeCannotBeConsumedTwice() throws Exception {
@@ -238,7 +239,7 @@ class AuthCodeSceneIT {
         assertThat(register(phone, code)).doesNotContain("验证码错误");
     }
 
-    // ===== 批128：计数键的 TTL（补齐 Q10 注点名的那条细分支：`incrAuthCodeCounter` 的 expire 补偿）=====
+    // ===== 计数键的 TTL（细分支：incrAuthCodeCounter 首次自增后的 expire 补偿）=====
 
     /** 与 `UmsMemberCacheServiceImpl.counterKey` 逐字同形：库名:authCode:计数名:场景:手机号 */
     private String counterKeyOf(String phone, String scene, String counterName) {

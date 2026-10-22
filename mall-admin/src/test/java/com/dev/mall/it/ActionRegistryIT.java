@@ -32,7 +32,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * MO-M10（契约段/B3 首件）：动作注册表装载与启动校验 + 04 §A6 两读口的判据（卡 M10 步骤 1/3/4）。
+ * 运营动作注册表（ActionRegistry）的两层契约测试：
  *
  * <p>两块：
  * <ol>
@@ -40,26 +40,26 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *       `GET /ops/actions/{name}/schema` 逐字返回参数契约（未启用动作也回显）、未注册动作 ⇒ 404 ACTION_NOT_FOUND；</li>
  *   <li><b>装载校验</b>（`ActionRegistry.fromFile` 直调）：缺格 / 重名 / `impl_ref` 空 / risk_level 越界 /
  *       idempotency_scope 形状非法 / l3_forbidden+enabled=true ⇒ 一律 `IllegalStateException`（fail-loud）；
- *       每把负向刀配"最小合法注册表可装载"的阳性对照。</li>
+ *       每个负向用例都配"最小合法注册表可装载"的正向对照，保证失败只归因于那一处非法输入。</li>
  * </ol>
  *
- * <p>🔴 变异锚点（批级刀，日志记 sha256）：A=真注册表 `document/ops/actions.yaml` 删一条动作 ⇒ 接口面计数与逐名断言恰红；
- * B=摘"重名"校验 ⇒ 重名格恰红；C=摘 `impl_ref` 空校验 ⇒ impl_ref 格恰红。<b>每刀按字节还原 + sha256 回读</b>。
+ * <p>断言不是恒真，经过验证：接口面的计数与逐名断言在真注册表 `document/ops/actions.yaml`
+ * 删掉一条动作时会恰好失败；重名与 `impl_ref` 空两个校验从实现里摘掉时，对应负向用例也会恰好失败。
  */
 @Tag("integration")
 @ActiveProfiles("it")
 @SpringBootTest(properties = {
         "mall.ops.enabled=true",
         "mall.internal.token=it-m10-actions-placeholder-not-a-secret",
-        // 🔴 MO-M7b-2b：OpsRepairGateway 的 mall.ops.repair.precheck-secret 是不带默认值的 @Value（fail-loud）
-        //    ⇒ 本类开门 mall.ops.enabled=true 就必须显式补它，否则网关 bean 创建时上下文起不来。
+        // OpsRepairGateway 的 mall.ops.repair.precheck-secret 是不带默认值的 @Value（fail-loud）
+        //    ⇒ 本类开启 mall.ops.enabled=true 就必须显式补它，否则网关 bean 创建时上下文起不来。
         "mall.ops.repair.precheck-secret=it-m7b2b-precheck-secret-placeholder-not-a-secret",
         "spring.cloud.nacos.config.enabled=false",
         "spring.cloud.nacos.discovery.enabled=false",
         "management.tracing.enabled=false",
 })
 @AutoConfigureMockMvc
-@Import(AdminItAuthSeam.class) // /ops/** 在 admin 登录守卫内 ⇒ 业务判据要带真会话
+@Import(AdminItAuthSeam.class) // /ops/** 在 admin 登录守卫内 ⇒ 业务用例要带真会话
 class ActionRegistryIT {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -91,7 +91,7 @@ class ActionRegistryIT {
         return null;
     }
 
-    // ---------- 接口面（§A6 两口） ----------
+    // ---------- 接口面：/ops/actions 目录与 /ops/actions/{name}/schema 两个读口 ----------
 
     @Test
     @DisplayName("目录口径：20 条全量回显 + 逐条不缺格、域/档位取值合法 + registry_fingerprint 下发（行+头一致）")
@@ -106,7 +106,7 @@ class ActionRegistryIT {
         assertThat(items.isArray()).as("data 是数组").isTrue();
         assertThat(items.size()).as("注册表动作条数（document/ops/actions.yaml）").isEqualTo(20);
 
-        // WO-7：内容指纹 —— 每行一枚且全等，响应头与行内一致（registry_version 不随内容涨）
+        // 内容指纹：每行一枚且全等，响应头与行内一致（registry_version 不随内容涨）
         String fp = items.get(0).path("registry_fingerprint").asText();
         assertThat(fp).as("registry_fingerprint 是 64 位 hex").matches("[0-9a-f]{64}");
         for (JsonNode it : items) {
@@ -130,7 +130,7 @@ class ActionRegistryIT {
             assertThat(it.path("idempotency_scope").asText()).as(name + " idempotency_scope 非空").isNotBlank();
             assertThat(it.path("verifier").asText()).as(name + " verifier 非空").isNotBlank();
             assertThat(it.path("impl_ref").asText()).as(name + " impl_ref 非空").isNotBlank();
-            // WO-8：展示串⛔ 印内部凭据头名与 /internal/ 路径（安全缺陷）
+            // 展示串不许印内部凭据头名与 /internal/ 路径（安全要求）
             for (String field : List.of("status_reason", "verifier", "impl_ref")) {
                 String text = it.path(field).asText();
                 assertThat(text).as(name + "." + field + " ⛔ 含内部凭据头名")
@@ -140,7 +140,8 @@ class ActionRegistryIT {
             }
         }
 
-        // WO-9：未启用原因码必须可机器判定（通道未验 ⛔ 只写在中文 status_reason 里）
+        // 未启用动作要有可机器判定的原因码（如退款通道未验证 ⇒ REFUND_CHANNEL_UNVERIFIED）；
+        // 面向人的说明只写在中文 status_reason 里
         JsonNode refund = find(items, "execute_approved_refund");
         assertThat(refund).as("注册表必须有 execute_approved_refund").isNotNull();
         assertThat(refund.path("disabled_reason_code").asText())
@@ -150,9 +151,9 @@ class ActionRegistryIT {
                 || enabledAction.path("disabled_reason_code").isMissingNode())
                 .as("已启用动作无禁用原因码").isTrue();
 
-        // 阳性对照：抽查一条已知动作的逐字段读数（防"20 条全是壳"）
-        // 🔴 MO-M10b：`reconcile_order_payment` 已由 MO-M7f（2026-10-16 07:35，用户令）翻 `enabled=true`
-        //    ⇒ 本条从「未启用示范」变成「唯一非只读的启用档动作」（注册表翻任何 enabled 都要连带改本类计数）。
+        // 正向对照：抽查一条已知动作的逐字段读数（防"20 条全是壳"）
+        // `reconcile_order_payment` 已翻成 `enabled=true`，是注册表里唯一的非只读启用档动作
+        // ⇒ 注册表里任何动作的 enabled 翻转都要连带更新本类的条数断言。
         JsonNode demo = find(items, "reconcile_order_payment");
         assertThat(demo).as("示范动作在目录里").isNotNull();
         assertThat(demo.path("domain").asText()).isEqualTo("A");
@@ -183,15 +184,12 @@ class ActionRegistryIT {
         }
         assertThat(items.size() - enabled).as("未启用条数（20 条 − 16 条已启用；2026-10-20 W1~W5 + R1 翻档后仅剩 4 条 false）")
                 .isEqualTo(4);
-        // 🔴 D104-1（MO-M11-6b）把 `reconcile_stock_lock_ledger` 从 `awaiting_user` 翻成 `candidate` ⇒
-        //    注册表里 `awaiting_user` 这一档**已无住户**（那一行是它唯一的用户）。档位改判的依据是
-        //    「该动作过了自己的安全验收」（判定集 L1/E 三发制），⛔ 不许为了保住这条断言把一个已验收的动作
-        //    留在 awaiting_user。第四格由 `demo`（execute_approved_refund，资金面未授权）补上。
-        // 🔴 MO-M11 复算（2026-10-18）：11-1~11-4 的守卫/写口已落 ⇒ 那四行按现形改 `candidate`（见下方四格）。
-        //     本格只钉「仍有三档不可执行档位在回显里」；某行回退由它自己那格承重（四格互不串红）。
-        // 🔴 MO-M11-6c（2026-10-19）：reconcile_order_stock_delta 由 needs_api 翻 candidate（写半已落）⇒
-        //    `needs_api` 档**已无住户**（那一行是它唯一的用户）⇒ 本格改钉「l3_forbidden + demo 两档在回显里」；
-        //    某 action 的档位回退由它自己那格承重（互不串红）。
+        // 历史沿革：`reconcile_stock_lock_ledger` 已从 `awaiting_user` 翻成 `candidate`，
+        //    `reconcile_order_stock_delta` 已从 `needs_api` 翻成 `candidate`（各自通过安全验收后改判），
+        //    注册表里 `awaiting_user` 与 `needs_api` 两档因此已没有住户；不要为了保住某条断言
+        //    把已验收的动作留在原档位。
+        // 本用例只断言回显里仍有 l3_forbidden + demo 两种"不可执行"档位；
+        //    某个动作的档位再变化时，由它自己对应的用例承担断言（各用例互不牵连）。
         assertThat(disabledStatuses).as("两种\"不可执行\"档位都在回显里")
                 .contains("l3_forbidden", "demo");
         assertThat(enabled).as("阳性对照：启用档 16 条（2026-10-20 W1~W5 六条翻档 + R1 两条端到端翻档后为 16）")
@@ -298,8 +296,8 @@ class ActionRegistryIT {
                 .andExpect(jsonPath("$.data.fields[0].name").value("order_id"))
                 .andExpect(jsonPath("$.data.fields[0].type").value("int"))
                 .andExpect(jsonPath("$.data.fields[0].required").value(true))
-                // 🔴 MO-M7r（7f-J）：契约补 `amount`（portal `OpsReconcileServiceImpl.readAmount` 读冻结快照的它；
-                //    端到端 run 15 执行 `NOT_EFFECTIVE` 的根因即计划 params 缺它）
+                // 契约里有 `amount` 字段：portal 的 `OpsReconcileServiceImpl.readAmount` 读的就是
+                //    这份执行参数快照；端到端执行报 `NOT_EFFECTIVE` 的根因正是当时参数契约缺了它
                 .andExpect(jsonPath("$.data.fields[1].name").value("amount"))
                 .andExpect(jsonPath("$.data.fields[1].type").value("decimal"))
                 .andExpect(jsonPath("$.data.fields[1].scale").value(2))
@@ -405,7 +403,7 @@ class ActionRegistryIT {
                 .hasMessageContaining("l3_forbidden");
     }
 
-    // ---------- 夹具（合成最小注册表；负向格在该文本上做单点变异） ----------
+    // ---------- 夹具（合成最小注册表；负向用例在这段文本上做单点改动） ----------
 
     private static final String REGISTRY_HEADER = String.join("\n",
             "registry_version: 1",

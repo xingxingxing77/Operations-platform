@@ -21,12 +21,13 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批173 · 商品「核验记录」只读口的判据（A 档零容器：两枚 mapper 全 mock）。
+ * 商品审核（核验）记录只读接口的测试。无容器：两个 mapper 全部用 mock。
  *
- * <p>钉三件事：① 先确认商品在，再查子表 —— 商品不存在 ⇒ 空表且**一次都不叫子表 mapper**
- * （批115 那族 {@code listByProduct} 就是漏了这一步，把不存在的 id 变成裸 NPE → HTTP 500）；
- * ② 排序与过滤条件必须真的进 {@code Example}（少一条就等于把整库核验记录吐给前端）；
- * ③ 结果原样透传（不截断、不改写、不重排）。
+ * <p>验证三件事：
+ * ① 先确认商品存在，再查记录子表 —— 商品不存在时返回空列表，且一次都不调用子表 mapper。
+ * （同类接口 {@code listByProduct} 曾漏掉这一步，查不存在的 id 会抛 NPE 变成 HTTP 500。）
+ * ② 过滤条件与排序必须真的进入 {@code Example} 查询对象 —— 少一条过滤就等于把全库的审核记录返回给前端。
+ * ③ 查询结果原样透传：不截断、不改写、不重排。
  */
 class ProductVertifyRecordReadTest {
 

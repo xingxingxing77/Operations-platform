@@ -15,17 +15,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 
 /**
- * MO-D104-{@code WO-6}：投影生成物门禁（**无容器**，跑在默认门禁 {@code mvn -o test} 里）。
+ * 运维接口投影的一致性检查（不启动容器，属于默认测试 {@code mvn -o test}）。
  *
- * <p>两道判据：
+ * <p>检查两件事：
  * <ol>
- *   <li><b>生成物与提交内容 diff 为空</b>：{@link OpsApiProjectionGenerator} 现生成一份 vs 仓库里
- *       {@code docs/api/ops-api.paths.generated.txt} 的逐字节相等 ⇒ 控制器改了而投影没重生成 = 门禁红；</li>
- *   <li><b>yaml 的 path 集合 = 代码的 mapping 集合</b>（双向）：{@code ops-api.yaml} 少写/多写一条 path 都红
- *       —— 修掉 WO-6 点名的 policy 缺 path、audit-logs 标 planned 那类「漂了零报警」。</li>
+ *   <li><b>生成物与提交内容一致</b>：{@link OpsApiProjectionGenerator} 现生成一份，与仓库里
+ *       {@code docs/api/ops-api.paths.generated.txt} 的逐字节相等 ⇒ 改了控制器却没重新生成投影就会失败；</li>
+ *   <li><b>yaml 声明的 path 集合 = 代码里的 mapping 集合</b>（双向）：{@code ops-api.yaml} 少写或多写一条 path 都会失败
+ *       —— 避免接口清单与控制器实现悄悄对不上（例如某条 path 缺失、或标注为待规划却已实现）。</li>
  * </ol>
  *
- * <p>首次运行若快照不存在 ⇒ 自动生成并**红**（提示 review）；review 后重跑即绿。
+ * <p>首次运行若快照文件不存在，会自动生成并让测试失败以提示人工确认；确认后重跑即可通过。
  */
 class OpsApiProjectionGateTest {
 

@@ -28,15 +28,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 批193 · 批178「价检操作日志」的**真写格**（C 档 · 独立容器 MySQL）。
+ * 商品更新写 {@code pms_product_operate_log} 操作日志的行为（真实 MySQL 数据库上的写路径）。
  *
- * <p>🔴 为什么单测不够：批178 的 `ProductOperateLogTest` 是 A 档 mock，断的是 `buildOperateLog` 的**返回值形状**；
- * 真库上真正要量的是**两件真发生的事**：① 那个四维 diff 是否真把一行**写进了 `pms_product_operate_log`**；
- * ② `updateByPrimaryKeySelective` 的 selective 语义（param 没提交的维度不会被写）在真库上是否也成立
- * （否则"没提交"会被当成"变成 null" ⇒ 假变化行）。两件都只有真表量得到。
+ * <p>已有的 {@code ProductOperateLogTest} 是纯 mock 单测，只能断言 {@code buildOperateLog}
+ * 返回值的形状；真实数据库上要验证的是两件 mock 测不到的事：
+ * 一是价格相关字段的新旧值比对确实把一行日志写进了 {@code pms_product_operate_log}；
+ * 二是 MyBatis selective 更新语义在真库上成立——param 没提交的字段不会进入 UPDATE 语句，
+ * 因而不能被日志当成「该字段变成了 null」的假变化。
  *
- * <p>夹具：复制一条种子商品（id 交库自增、插完读回 `getId()`）；本表种子**零行** ⇒ 计数从 0 起。
- * {@code @AfterEach} 先删日志行、再删商品，都回读为零。
+ * <p>夹具：复制一条种子商品（id 交给数据库自增，插入后读回 {@code getId()}）；
+ * 操作日志表没有种子数据，行数从 0 起算。{@code @AfterEach} 先删日志行、再删商品，并回读确认为零。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -140,7 +141,7 @@ class ProductOperateLogWriteIT {
         String newName = "IT-批193-" + UUID.randomUUID();
 
         PmsProductParam p = paramOf(id);
-        p.setName(newName); // 只提交名字 —— 非价检维度
+        p.setName(newName); // 只提交名字（非价格字段，不应被记为变更）
         productService.update(id, p);
 
         assertThat(logRows(id)).as("价检四维全没提交 ⇒ 不算变化").isZero();

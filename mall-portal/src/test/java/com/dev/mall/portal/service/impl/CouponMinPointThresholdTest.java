@@ -22,22 +22,22 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * P-30：券的使用门槛比较不许截小数。
+ * 优惠券使用门槛（minPoint）的比较必须按 BigDecimal 精确比较，不许经 {@code intValue()} 截断小数。
  *
- * <p>老写法 {@code totalAmount.subtract(minPoint).intValue() >= 0} 里 {@code intValue()} 是**向零截断**：
- * {@code 0.50 − 1.00 = -0.50} 截成 {@code 0} ⇒ 判成够格。误判面不是「带小数的门槛」，
- * 而是**任何门槛下方不足 1 元那一整段**（判据④就是钉这句：现网 6 张券门槛全是整数，一样中招）。
+ * <p>老写法 {@code totalAmount.subtract(minPoint).intValue() >= 0} 里 {@code intValue()} 是向零截断：
+ * {@code 0.50 − 1.00 = -0.50} 截成 {@code 0} ⇒ 判成够格。受影响的不只是「带小数的门槛」，
+ * 而是任何门槛下方不足 1 元的整段区间——现网 6 张券门槛全是整数，一样中招（99.50 对 100.00 那组用例）。
  *
- * <p>零容器：只 stub 两条 dao/service，纯逻辑。运行时两端读数（改前 type=1 含券 39 / 改后不含）记在日志与 docs。
+ * <p>纯逻辑单测：只 stub 两条 dao/service，不起容器。
  */
 class CouponMinPointThresholdTest {
 
     private final UmsMemberService memberService = mock(UmsMemberService.class);
     private final SmsCouponHistoryDao couponHistoryDao = mock(SmsCouponHistoryDao.class);
     /**
-     * 批154：{@code listCart} 里多了一步"折扣券读侧"（守卫式）。
-     * 🔴 这里 stub 成 **0 = 列不在**（未迁移形态）—— 正是本类关心的形态：纯门槛逻辑，读侧直接返回，
-     * 既不碰 {@code discount} 列、也不改本类任何一条断言。
+     * {@code listCart} 里多了一步"折扣券折扣列探测"（守卫式读法）。
+     * 这里 stub 成 0 = {@code discount} 列不存在（未迁移的表结构）——正是本类关心的形态：
+     * 走纯门槛逻辑、探测读取直接返回，既不碰 {@code discount} 列、也不影响本类任何一条断言。
      */
     private final SmsCouponDiscountDao smsCouponDiscountDao = mock(SmsCouponDiscountDao.class);
     private final UmsMemberCouponServiceImpl service = new UmsMemberCouponServiceImpl();
@@ -54,7 +54,7 @@ class CouponMinPointThresholdTest {
         return service.listCart(cart, type);
     }
 
-    /** 有效期给 ±30 天：判据只关门槛，别让时间那一半掺和进来（也避开容器 UTC / JVM +08 那族坑） */
+    /** 有效期给成未来 30 天：用例只关心门槛比较，别让有效期那一半掺和进来（也避开时区差异那类坑） */
     private SmsCouponHistoryDetail coupon(int useType, String minPoint) {
         SmsCoupon c = new SmsCoupon();
         c.setId(77L);

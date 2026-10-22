@@ -42,14 +42,16 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * 产品卡 <b>P-35 会员自助注销</b>的门禁级测试（A 档：零 Spring、零 DB、零 Docker）。
+ * 会员自助注销（{@code UmsMemberServiceImpl.cancelMember}）的行为测试：纯 Mockito 单测，不启动 Spring，不连数据库。
  *
- * <p>形态照 {@code CancelOrderMemberFilterTest}：<b>真 {@code UmsMemberServiceImpl}</b> + 桩 DAO。
- * 唯一替身是「当前会员」——真环境里它来自 sa-token 会话（{@code getCurrentMember()}
- * 内部走 {@code StpMemberUtil.getSession()}，纯单测没有上下文）⇒ 用测试子类把它固定成一台假会员，
- * 其余逻辑全走真实现。「踢会话」经 {@link MemberSessionRevoker} 可注入缝断言（生产语义未改）。
+ * <p>测试形态与 {@code CancelOrderMemberFilterTest} 相同：使用真实的 {@code UmsMemberServiceImpl}，把全部
+ * Mapper/DAO/缓存依赖替换为 Mockito 桩。唯一被替换的逻辑是「获取当前会员」——生产代码里它来自 sa-token
+ * 会话（{@code getCurrentMember()} 内部走 {@code StpMemberUtil.getSession()}，纯单测没有该上下文），
+ * 因此用测试子类把它固定成一个固定会员（或模拟未登录），其余逻辑全部走真实现。
+ * 注销后「踢掉会话」经可注入的 {@link MemberSessionRevoker} 断言，生产语义未改。
  *
- * <p>🔴 每条反证都配阳性对照：口令错不动表 ↔ 口令对才动；订单 delete 一次都不碰 ↔ 脱敏 UPDATE 真发生。
+ * <p>每个否定路径都配有对应的肯定对照：口令错时不动任何表，而口令正确的用例证明口令对时确实写入；
+ * 订单删除入口零调用，而订单收件人脱敏的 UPDATE 确实发生。
  */
 class MemberCancelTest {
 
@@ -57,7 +59,7 @@ class MemberCancelTest {
     private static final String SEED_PASSWORD = "seedPass-1";
     private static final String SEED_PHONE = "13800000000";
 
-    /** 只把「当前会员」换成固定值；其余方法走真实现。{@code loggedIn=false} 时模拟未登录。 */
+    /** 只重写「获取当前会员」：返回固定会员，{@code loggedIn=false} 时抛未登录异常；其余方法走真实现。 */
     private static final class FixedIdentityService extends UmsMemberServiceImpl {
         private final UmsMember me;
         private final boolean loggedIn;
@@ -209,12 +211,12 @@ class MemberCancelTest {
     void orderTablesAreKeptAndOnlyReceiverIsMasked() {
         service(true).cancelMember(param(SEED_PASSWORD, Boolean.TRUE));
 
-        // 笛卡尔式反证：订单的两个删除入口一次都不许碰，订单项零交互
+        // 订单的两个删除入口一次都不许被调用，订单项 Mapper 不允许有任何交互
         verify(orderMapper, never()).deleteByPrimaryKey(any());
         verify(orderMapper, never()).deleteByExample(any());
         verifyNoInteractions(orderItemMapper);
 
-        // 阳性对照：脱敏确实发生（是 UPDATE 不是 DELETE），三字段都被置成占位
+        // 肯定对照：脱敏确实发生（是 UPDATE 而不是 DELETE），收件人三字段都被置成占位值
         ArgumentCaptor<OmsOrder> rowCaptor = ArgumentCaptor.forClass(OmsOrder.class);
         ArgumentCaptor<OmsOrderExample> exCaptor = ArgumentCaptor.forClass(OmsOrderExample.class);
         verify(orderMapper).updateByExampleSelective(rowCaptor.capture(), exCaptor.capture());
@@ -277,7 +279,7 @@ class MemberCancelTest {
         verify(sessionRevoker, never()).revokeByToken(any());
     }
 
-    // ===== 工装 =====
+    // ===== 辅助方法 =====
 
     private static SmsCouponHistory history(Long id, Long couponId) {
         SmsCouponHistory h = new SmsCouponHistory();
@@ -287,7 +289,7 @@ class MemberCancelTest {
         return h;
     }
 
-    /** 拒绝对照：会员行不整行回写，且所有下游协作方零交互（memberMapper 的读除外，那里已单独断 never） */
+    /** 用户名遮罩的边界：保留首字符补 ***，单字符也保留；空串与 null 返回 ***，不允许抛出异常。 */
     @Test
     @DisplayName("批232：「遮」的边 —— 留首字符 + ***；空/缺回 ***（charAt 不许抛出）")
     void usernameMaskEdges() {
@@ -298,6 +300,7 @@ class MemberCancelTest {
         assertThat(UmsMemberServiceImpl.maskUsername(null)).isEqualTo("***");
     }
 
+    /** 被拒绝路径的公共断言：会员行不做整行回写，且所有下游协作方零交互（memberMapper 的读不在此列；对它的写回已在未登录用例中单独断言 never）。 */
     private void assertNothingTouched() {
         verify(memberMapper, never()).updateByPrimaryKey(any());
         verifyNoInteractions(orderMapper, orderItemMapper, cartItemMapper, addressMapper, couponHistoryMapper,

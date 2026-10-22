@@ -16,12 +16,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批115（审查修复）：热搜「每来源词数配额」键的 TTL 补偿（T-26 同族）。
+ * 热搜词「每来源词数配额」Redis 键的 TTL 补偿测试。无容器：StringRedisTemplate 全用 mock。
  *
- * <p>改前只在 {@code words==1} 时 expire ⇒「incr 成功但 expire 前失败/进程挂掉」会留下**永久无 TTL** 的键，
- * 把该来源的配额窗口永久占死（热搜记数悄悄停摆）。改后照 {@code UmsMemberCacheServiceImpl#incrAuthCodeCounter}
- * 的补偿口径：{@code words==1 || ttl<0} 时设置 TTL；TTL 正常时不重复设置（固定窗口，不是每次续期的滑动窗口）。
- * 零容器：StringRedisTemplate 全 mock。
+ * <p>修复前只在计数首次为 1 时设置过期时间：如果 increment 成功后、设置 TTL 之前失败或进程退出，
+ * 键会永久没有 TTL，该来源的配额窗口被永久占满，热搜计数会悄悄停摆。
+ *
+ * <p>修复后参照 {@code UmsMemberCacheServiceImpl#incrAuthCodeCounter} 的补偿做法：
+ * 计数为 1，或者查询发现键没有 TTL（返回值小于 0）时补设过期时间；
+ * TTL 正常时不重复设置，保持固定窗口语义，而不是每次请求都续期的滑动窗口。
  */
 class SearchHotwordQuotaTtlTest {
 

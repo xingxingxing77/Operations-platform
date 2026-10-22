@@ -14,14 +14,15 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * 批30 N-12：收藏「新增」与「早已收藏」要能区分（契约 {@code mall-agent-web/plan/pc/PC-01} N-12）。
+ * 收藏接口的响应形状：首次收藏与「早已收藏」必须能区分开。
  *
- * <p>🔴 改前的形状是「重复收藏 ⇒ {@code CommonResult.failed()}」：code 500 + 通用文案「操作失败」，
+ * <p>改前的形状是「重复收藏 ⇒ {@code CommonResult.failed()}」：code 500 + 通用文案「操作失败」，
  * 前端拿到的是一次系统错误，只能弹「收藏失败」，而真实语义是「这条早就收藏过了」。
- * 服务层 {@code MemberCollectionServiceImpl.add} 一直就是回 1/0（Mongo 里查得到就不写），
- * 丢掉这个信息的是控制器，所以变异点也在控制器。
+ * 服务层 {@code MemberCollectionServiceImpl.add} 一直就返回 1/0（Mongo 里查得到就不再写），
+ * 丢掉这个信息的是控制器，所以断言也只盯控制器的响应。
  *
- * <p>零容器：收藏存的是 MongoDB，本类只钉响应形状，不打 Mongo —— 真往返在 IT 档另跑。
+ * <p>本类不起容器：收藏数据在 MongoDB，这里只验控制器返回的 code/data/message，
+ * 真实的读写往返由集成测试覆盖。
  */
 class MemberCollectionAddShapeTest {
 
@@ -43,8 +44,9 @@ class MemberCollectionAddShapeTest {
     }
 
     /**
-     * 这条是 N-12 的正身：改前在这里回 code:500。摘掉改动（把 else 换回 {@code failed()}）它必须红，
-     * 红点就是 code 不再是 200 —— 断言的不是「值没变」，是「业务态不再冒充故障」。
+     * 重复收藏这一支是改动的核心：改前在这里回 code 500。
+     * 把 else 分支换回 {@code failed()}，本条就会失败在「code 不再是 200」上 ——
+     * 它断言的不是「值没变」，而是「正常业务态不再冒充系统故障」。
      */
     @Test
     @DisplayName("早已收藏：code 依旧 200 且 data=0（不再冒充系统错误），message 要说清是哪一种")

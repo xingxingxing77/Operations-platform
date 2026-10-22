@@ -15,15 +15,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 幂等键竞态的判据（缺陷 T-47：{@code bindRefundTrade} 的返回值原来没被判断）。
+ * 退款幂等键竞态的守卫（回归用例：{@code bindRefundTrade} 的返回值原来没被判断）。
  *
  * <p>条件更新 {@code WHERE id = ? AND refund_trade_no IS NULL} 保证"只有一个线程赢"，
- * 但赢没赢要看**受影响行数**。原来代码不看返回值就继续往下走 ⇒ 并发下 N 个线程都会去调通道，
+ * 但赢没赢要看受影响行数。原来代码不看返回值就继续往下走 ⇒ 并发下 N 个线程都会去调通道，
  * 防重复退款只剩支付宝侧按 {@code out_request_no} 去重兜底。
  *
- * <p>两条用例互为对照：桩返回 0 行（抢输）必须被挡且**不许走到通道**；
- * 桩返回 1 行（抢赢）必须走到通道 —— 批14 抽接缝之后，"到没到通道"直接读 {@link CountingChannel#refundCalls}
- * （改前是靠"没注入 alipayClient 所以 NPE"间接推定的）。
+ * <p>两条用例互为对照：桩返回 0 行（抢输）必须被挡且不许走到通道；
+ * 桩返回 1 行（抢赢）必须走到通道 —— "到没到通道"直接读 {@link CountingChannel#refundCalls}
+ * （最早版本是靠"没注入 alipayClient 所以 NPE"间接推定的）。
  */
 class RefundIdempotencyGateTest {
 
@@ -60,7 +60,7 @@ class RefundIdempotencyGateTest {
             bound = true;
         }
 
-        /** 只有真走到通道并失败时才会被调 ⇒ 它就是"到没到通道 + 落成什么状态"的读数 */
+        /** 只有真走到通道并失败时才会被调 ⇒ 它就是"到没到通道 + 落成什么状态"的观测点 */
         @Override
         public int updateRefundStatus(Long applyId, Integer refundStatus) {
             channelFailures++;
@@ -75,8 +75,8 @@ class RefundIdempotencyGateTest {
         }
 
         /**
-         * D95 新增的成功态条件写。⚠️ 本类的两个读数（{@code channelFailures} / {@code lastRefundStatus}）只跟
-         * **失败那一支**（"到没到通道 + 落成什么状态"）⇒ 这里⛔ 不动它们，否则会把成功路径混进失败账。
+         * 成功态的条件写。本类只观测失败那一支（"到没到通道 + 落成什么状态"），
+         * 因此这里固定返回 1、不计数，避免成功路径干扰 {@code channelFailures} / {@code lastRefundStatus}。
          */
         @Override
         public int markRefundSuccessOnce(Long applyId) {
@@ -86,13 +86,13 @@ class RefundIdempotencyGateTest {
         private RefundContext notBound() {
             RefundContext c = new RefundContext();
             c.setApplyId(11L);
-            c.setApplyStatus(2);            // 已完成（T-45 之后这是退款前置）
+            c.setApplyStatus(2);            // 已完成（这是发起退款的前置状态）
             c.setRefundStatus(null);
             c.setRefundTradeNo(null);
             c.setReturnAmount(new BigDecimal("591.05"));
             c.setOrderPayAmount(new BigDecimal("600.00"));
-            // T-48① 的单号门在状态门之后：本类测的是幂等/竞态，不是单号门，
-            // 所以夹具必须带上单号，否则 4 条会被单号门一起打死、测错东西（单号门自己的判据在 RefundStatusGateTest）
+            // 单号门在状态门之后：本类测的是幂等/竞态，不是单号门，
+            // 所以夹具必须带上单号，否则 4 条会被单号门一起拦下、测错东西（单号门自己的测试在 RefundStatusGateTest）
             c.setCompanyNo("SF11-0001");
             return c;
         }
@@ -100,7 +100,7 @@ class RefundIdempotencyGateTest {
 
     /**
      * 通道桩：一旦被调就抛（= 结果未知，等价于真通道那边「占位密钥抛 InvalidKeyException」那一档）。
-     * 🔴 计数就是证据，不用异常类型当判据（历史上 catch(Exception) 把 NPE 吞掉过，见注释）。
+     * 调用计数就是证据，不用异常类型当断言（历史上 catch(Exception) 会把 NPE 吞掉）。
      */
     private static final class CountingChannel implements RefundChannel {
         private int refundCalls;
@@ -145,7 +145,7 @@ class RefundIdempotencyGateTest {
         c.setReturnAmount(new BigDecimal("591.05"));
         c.setRefundAmount(new BigDecimal("591.05"));
         c.setOrderPayAmount(new BigDecimal("600.00"));
-        c.setCompanyNo("SF11-0001");   // T-48①：同 notBound()，本类不测单号门
+        c.setCompanyNo("SF11-0001");   // 同 notBound()：本类不测单号门
         return c;
     }
 
@@ -177,7 +177,7 @@ class RefundIdempotencyGateTest {
 
     @Test
     void winningTheBindRaceDoesReachTheChannel() {
-        // 阳性对照：抢赢（1 行）必须继续走到通道。通道桩一被调就抛 ⇒
+        // 抢赢（1 行）必须继续走到通道，这是抢输用例的对照。通道桩一被调就抛 ⇒
         // 服务按「结果未知」标成 2-失败、幂等号不换（重发仍是同一笔 out_request_no）
         StubDao dao = new StubDao(1, boundByOther(0));
         CountingChannel channel = new CountingChannel();
@@ -190,7 +190,7 @@ class RefundIdempotencyGateTest {
 
     @Test
     void unknownResultIsAskedByQueryBeforeBeingResent() {
-        // 批14 查单兜底：号已落、状态还是 0（崩在「已发出、未写回」窗口）⇒ 先问通道一句，再决定重发
+        // 查单兜底：号已落、状态还是 0（崩在「已发出、未写回」窗口）⇒ 先问通道一句，再决定重发
         StubDao dao = new StubDao(1, boundByOther(0));
         dao.boundAlready();                     // 走「号已在库里」那一支，不进 bindRefundTrade
         CountingChannel channel = new CountingChannel();

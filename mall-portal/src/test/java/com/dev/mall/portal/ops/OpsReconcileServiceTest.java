@@ -10,11 +10,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * MO-M6 单测（`Plan1/cards/M6` 步骤 2）：**前置条件逐条的纯逻辑** —— 不碰容器、不碰 Spring，
- * 只钉住修复执行在「取值/规范化/比较」这三处的确定性。
+ * 运维核对服务前置条件的纯逻辑单元测试：不启动容器、不加载 Spring，
+ * 只固定修复执行在「取值 / 规范化 / 比较」这三处的确定性。
  *
- * <p>🔴 为什么值得单独钉：这三处一旦漂移，**执行依据就换了**（04 §B2 要求「确定性编码 = 固定字段序
- * 规范化 JSON + 金额十进制字符串」），而它们藏在事务里、IT 只能间接看见 —— 单测把它们提到明面上。
+ * <p>为什么单独测这三处：一旦它们漂移，执行依据就变了（契约要求确定性编码 = 固定字段序的规范化 JSON
+ * 加金额的十进制字符串表示），而这些逻辑藏在事务里，集成测试只能间接观察到 —— 单测把它们直接验证出来。
  */
 @Tag("unit")
 class OpsReconcileServiceTest {
@@ -44,7 +44,7 @@ class OpsReconcileServiceTest {
         String a = OpsReconcileServiceImpl.digest(1024L, "99.00", 88L, 45L);
         String b = OpsReconcileServiceImpl.digest(1024L, "99.00", 88L, 45L);
         assertThat(a).isEqualTo(b).hasSize(64);
-        // 金额形态一变（99.0 / 99.00）摘要必变 —— 这正是「同幂等键异内容 ⇒ IDEMPOTENCY_KEY_CONFLICT」的判据基础
+        // 金额形态一变（99.0 / 99.00）摘要必变 —— 这正是「同幂等键异内容 ⇒ IDEMPOTENCY_KEY_CONFLICT」的判定基础
         assertThat(OpsReconcileServiceImpl.digest(1024L, "99.0", 88L, 45L)).isNotEqualTo(a);
         assertThat(OpsReconcileServiceImpl.digest(1024L, "99.00", 88L, 46L)).isNotEqualTo(a);
     }

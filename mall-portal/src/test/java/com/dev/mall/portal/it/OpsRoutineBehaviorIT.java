@@ -30,24 +30,25 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * MO-M1e（卡 M1 步骤①「六轮/七轮/十二轮/十三轮」的<strong>过程行为半边</strong>）：
- * 受控写入对象 6 过程 + 1 函数的行为判据与「逐过程事务边界表」（03 §5.1 表 + §5.1.1 矩阵 + §5.2-4/5，卡 ⑩⑪⑭⑮⑯）。
+ * 运维诊断存储例程的行为守护测试：验证 ops_run_lifecycle / ops_event_append / ops_budget_apply /
+ * ops_plan_transition / ops_approve_plan / ops_request_cancel 六枚过程与函数 ops_compute_command_digest
+ * 的行为结果与逐过程事务边界——每个过程写了什么、体内是否自带事务控制语句、调用方回滚时写入是否整体消失。
  *
- * <p>形制抄 {@code OpsAccountGuardIT}：专属守卫容器（库名必须叫 {@code mall}，两份脚本是 {@code mall.} 限定的），
- * root 走容器里的 {@code mysql} CLI 灌 {@code upgrade-ops-user.sql}（含 {@code DELIMITER $$}，JDBC 整份灌必炸）。
- * 与 M1c 的分工：那一批证「通道 × 列」（权限），本批证「过程干了什么、在谁的事务里干」；
- * 两批都⛔ 不许借机改 {@code document/sql/*}（已完成 D92 入库，改它们 = 越界）。
+ * <p>夹具形态与 {@code OpsAccountGuardIT} 相同：专用 Testcontainers 守卫容器（库名必须叫 {@code mall}，
+ * 两份脚本是 {@code mall.} 限定的），root 通过容器内的 {@code mysql} CLI 灌 {@code upgrade-ops-user.sql}
+ * （脚本含 {@code DELIMITER $$}，走 JDBC 整份灌入会失败）。
  *
- * <p>🔴 账号身份：所有 CALL 都用<strong>真实运行账号</strong>（{@code ops_writer} / {@code ops_writer_admin}），
- * 因为卡面判据写的是「真实账号 CALL …」。{@code ops_lock_execution_auth} 用容器自带的 {@code mall_it}
- * 当 portal 应用账号的替身（库级 ALL ⇒ 天然含 EXECUTE）；该替身的权限形状⛔ 不是产品事实（产品口径在 M1c 与 D92 登记）。
+ * <p>账号身份：所有 CALL 都用真实运行账号（{@code ops_writer} / {@code ops_writer_admin}）。
+ * {@code ops_lock_execution_auth} 用容器自带的 {@code mall_it} 当 portal 应用账号的替身
+ * （库级 ALL 权限天然含 EXECUTE）；该替身的权限形状不代表产品事实。
  *
- * <p>🔴 变异（AGENTS.md §6-2 第二条硬规矩）：过程定义已在真库与 git 里 ⇒ 变异对象⛔ 不是真库、⛔ 不是脚本文件，
- * 而是<strong>本守卫容器内</strong>把某枚过程 DROP 后换上「同一具身体、只摘一条守卫」的削弱版（{@link #mutateAndRestore}）：
- * 变异前按字节取回定义、还原后回读 sha256 必须与起点相等；EXECUTE 授权照 {@code mysql.procs_priv} 原样补回
- * （MySQL 8.0.46：DROP 例程会连带它的 EXECUTE 一起消失，漏补 ⇒ 之后任何调用报 1370，读出来像「守卫更严了」）。
+ * <p>断言有效性验证：过程定义已在真实库与 git 脚本里，因此削弱对象只针对本守卫容器——
+ * 把某枚过程 DROP 后换上「同一具身体、只摘一条守卫」的削弱版（{@link #mutateAndRestore}），
+ * 此时原断言必须失败，否则断言就是无条件成立的。还原后按字节回读 sha256 必须与起点相等；
+ * EXECUTE 授权照 {@code mysql.procs_priv} 原样补回（MySQL 8.0.46：DROP 例程会连带它的 EXECUTE
+ * 一起消失，漏补则之后任何调用报 1370，读出来像「守卫更严了」）。
  *
- * <p>口令：本类自己随机生成、只在进程内用；⛔ 不进文件、⛔ 不进断言消息、⛔ 不进日志。
+ * <p>口令由本类随机生成、只存在于进程内：不写文件、不进断言消息、不进日志。
  */
 @Tag("integration")
 @DisplayName("MO-M1e ops 六过程一函数行为与逐过程事务边界（专属守卫容器 + 真实运行账号）")
@@ -63,13 +64,13 @@ class OpsRoutineBehaviorIT {
             .withPassword("mall_it")
             .withUrlParam("allowMultiQueries", "true");
 
-    /** 在册函数的名字（六枚过程不再另列常量：口径由 {@link #everyListedRoutineHasOneCallReading()} 从 information_schema 现数）。 */
+    /** 在册函数的名字（各过程不再另列常量：在册清单由 {@link #everyListedRoutineHasOneCallReading()} 直接从 information_schema 统计）。 */
     private static final String FUNC = "ops_compute_command_digest";
 
     /** 种子计数器：run / plan 都有「一个 incident 只能有一条活动行」的唯一键 ⇒ 每枚种子都要新的 incident_id。 */
     private static final AtomicInteger SEED = new AtomicInteger(5000);
 
-    /** 摘要样本的共同底：金额按 03 §5.1「params 里金额用十进制字符串」的口径给（十进制标度只在这一路参与编码）。 */
+    /** 摘要样本的共同底：params 里金额一律用十进制字符串（十进制标度只在这一路参与编码）。 */
     private static final String BASE_PARAMS =
             q0("{\"order_id\":1,\"amount\":\"99.10\",\"currency\":\"CNY\"}");
 
@@ -81,14 +82,14 @@ class OpsRoutineBehaviorIT {
     private static boolean provisioned;
 
     /**
-     * 🔴 交付态的一手读数（在 @BeforeAll 里、脚本刚灌完、<b>没有任何环境改动</b>时采一次）。
-     * MO-M1g 之前这里还要「先校正库默认再重灌」才能量到过程行为，那两步现在都撤了：
-     * 交付件已把字符序钉在自己身上（11 枚字符串形参 + 1 枚函数返回值 + 35 枚字符串局部变量 = 47 处显式钉），守卫容器的库默认照旧是镜像默认
-     * {@code utf8mb4_0900_ai_ci} ⇒ <b>这一档正是真库以外的任何机器</b>，量到的才是可移植的读数。
+     * 脚本刚灌完、未做任何环境改动时采集的一次性读数（在 {@code @BeforeAll} 里采）。
+     * 历史上这里还要先校正库默认再重灌才能量到过程行为，这两步已撤：交付脚本已把字符序钉在对象自身上
+     * （11 枚字符串形参 + 1 枚函数返回值 + 35 枚字符串局部变量 = 47 处显式钉），守卫容器的库默认保持镜像默认
+     * {@code utf8mb4_0900_ai_ci}：库默认与目标排序规则不同的环境才能量出钉子是否生效，读数才是可移植的。
      */
     private static String shippedDbDefaultCollation;
     private static String shippedRoutineCollation;
-    /** 🔴 D-M1e2-1 的承重值：形参/返回值的排序规则（⛔ 拿 COLLATION_CONNECTION 当「对象可用」的依据就漏掉它）。 */
+    /** 回归用例的决定性读数：形参/返回值的排序规则（只看 COLLATION_CONNECTION 会漏掉它，误判「对象可用」）。 */
     private static String shippedParamCollation;
     private static String shippedColumnCollation;
     private static String shippedAppendError;
@@ -97,7 +98,7 @@ class OpsRoutineBehaviorIT {
     private static String shippedMissingExecAuthCode;
     private static String shippedMissingExecAuthOk;
     private static String shippedMissingExecFrozenPlan;
-    /** 字符串形参 + 函数返回值的枚数（钉字符序的对象集口径，⛔ 只数 ROUTINES 会漏掉返回值那一枚）。 */
+    /** 字符串形参 + 函数返回值的枚数（需要钉字符序的对象集合；只数 ROUTINES 会漏掉返回值那一枚）。 */
     private static String shippedStringInterfaceCount;
     /** 与 {@code ops_%} 列排序规则不同值的接口枚数 —— 修复后必须为 0（修复前 = 12 全不一致）。 */
     private static String shippedCollationMismatchCount;
@@ -135,7 +136,7 @@ class OpsRoutineBehaviorIT {
         rootPw = null;
     }
 
-    /** 业务表 + ops 十表（M9-fixtures 起）：授权与过程引用的对象必须真实存在，否则 1146 会被读成「判据红」。 */
+    /** 业务表 + ops 全部表：授权与过程引用的对象必须真实存在，否则报 1146（表不存在），会被误读成行为被拒。 */
     private static void applyBusinessSchema() throws SQLException, java.io.IOException {
         List<String> scripts = new ArrayList<>(MallMysqlContainer.SCHEMA_SCRIPTS);
         if (!scripts.contains("upgrade-es-sync-fail.sql")) {
@@ -154,7 +155,7 @@ class OpsRoutineBehaviorIT {
 
     /**
      * root 候选口令（Testcontainers 的 MySQL 镜像 root 口令取值随版本不同，照 {@code AiQueryGateAuditIT} 试两条）。
-     * 🔴 两个候选都不通就 fail-loud，⛔ 不许退回「拿主账号当 ops 账号」——那会让本批所有真实账号判据失去意义。
+     * 两个候选都不通就立即失败：不许退回「拿主账号当 ops 账号」——那会让所有真实账号的权限断言失去意义。
      */
     private static Connection root() throws SQLException {
         SQLException last = null;
@@ -186,17 +187,17 @@ class OpsRoutineBehaviorIT {
     }
 
     /**
-     * 采**交付态**的三处回归读数（这一步必须排在任何环境改动之前 —— 现在根本没有环境改动这一步了，
+     * 采集「脚本刚灌完」状态下的各处回归读数（必须先于任何环境改动；本类已没有环境改动这一步，
      * 采集点 = 脚本灌完的那一刻）。
-     * 领取那一路不含「列 vs 入参」的字符串比较，修复前后都跑得动 ⇒ 用它当调用链本身的对照底。
+     * 领取那一路不含「列 vs 入参」的字符串比较，修复前后都跑得动，用它证明调用链本身可用。
      */
     private static void collectShippedStateDefectReadings() throws SQLException {
         shippedRoutineCollation = scalar("SELECT GROUP_CONCAT(DISTINCT COLLATION_CONNECTION)"
                 + " FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'");
         shippedParamCollation = scalar("SELECT COALESCE(GROUP_CONCAT(DISTINCT COLLATION_NAME),'(无字符形参)')"
                 + " FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA='mall'");
-        // 🔴 三件同批的另外两件：接口枚数 + 与 ops 列排序规则不一致的接口枚数（M1f 只量 COLLATION_CONNECTION 就宣布
-        //    「对象可用」是假绿，承重列是 PARAMETERS.COLLATION_NAME；本批再补一条：⛔ 只数例程枚数会漏返回值那一枚）
+        // 同批采集的另外两件：字符串接口枚数 + 与 ops 列排序规则不一致的接口枚数（只量 COLLATION_CONNECTION 就宣布
+        //    「对象可用」是误判，决定性列是 PARAMETERS.COLLATION_NAME；且只数例程枚数会漏返回值那一枚）
         shippedStringInterfaceCount = scalar("SELECT COUNT(*) FROM information_schema.PARAMETERS"
                 + " WHERE SPECIFIC_SCHEMA='mall' AND COLLATION_NAME IS NOT NULL");
         shippedCollationMismatchCount = scalar("SELECT COUNT(*) FROM information_schema.PARAMETERS pa"
@@ -213,7 +214,7 @@ class OpsRoutineBehaviorIT {
                 .isEqualTo("CLAIMED");
         shippedAppendError = errorOfCall("ops_writer", writerPwd, "ops_event_append",
                 q1(run), q("worker-A"), "1", q("probe.message"), q("agent"), "NULL", q("{}"));
-        // 🔴 同一条 CALL 换成 root 再发一次：1267 与账号无关 ⇒ 排除「权限没授到」这一类误归因
+        // 同一条 CALL 换成 root 再发一次：1267 与账号无关，可排除「权限没授到」这一类误归因
         shippedAppendErrorAsRoot = errorOfCall("root", rootPw, "ops_event_append",
                 q1(run), q("worker-A"), "1", q("probe.message"), q("agent"), "NULL", q("{}"));
         long run2 = newRun();
@@ -237,9 +238,9 @@ class OpsRoutineBehaviorIT {
                 + "/auth_ok=" + shippedMissingExecAuthOk + "/frozen_plan_id=" + shippedMissingExecFrozenPlan);
     }
 
-    /** 定义者对 run 持有的列级 UPDATE 的**列名**清单（G-61 的生效证据；⛔ 拿 PRIVILEGE_TYPE 去断列名是错的）。 */
+    /** 定义者对 run 持有的列级 UPDATE 授权覆盖的列名清单（列级授权生效的证据；PRIVILEGE_TYPE 本身不含列名）。 */
     private static String definerUpdateGrantsOnRun() {
-        // 🔴 I_S 的 GRANTEE 带单引号（本仓实测 'x'@'%'）⇒ 拿裸名比永远零行＝假绿；这里用 CHAR(39) 剥引号再比
+        // information_schema 的 GRANTEE 带单引号（形如 'x'@'%'），拿裸名比较永远零行；这里用 CHAR(39) 剥引号再比
         return scalar("SELECT COALESCE(GROUP_CONCAT(COLUMN_NAME ORDER BY COLUMN_NAME), '')"
                 + " FROM information_schema.COLUMN_PRIVILEGES"
                 + " WHERE REPLACE(GRANTEE, CHAR(39), '') = 'ops_definer@%'"
@@ -247,7 +248,7 @@ class OpsRoutineBehaviorIT {
                 + " AND PRIVILEGE_TYPE='Update'");
     }
 
-    /** 口令四枚只在**第一次**灌时生成；重灌走同一组口令（脚本 §1 是 {@code CREATE USER IF NOT EXISTS}，第二趟不会重置口令）。 */
+    /** 四枚口令只在第一次灌脚本时生成；重灌沿用同一组（脚本是 {@code CREATE USER IF NOT EXISTS}，第二趟不会重置口令）。 */
     private static void applyUserScriptWithFreshPasswords() throws SQLException, java.io.IOException {
         if (readerPwd == null) {
             readerPwd = randomSecret();
@@ -257,7 +258,7 @@ class OpsRoutineBehaviorIT {
         }
         String script = MallMysqlContainer.readSql(USER_SCRIPT);
 
-        // 🔴 替换判据按变量名逐条钉，⛔ 数占位符总个数（脚本里该字面共 9 处：4 处 SET + 4 处 §0 右值 + 1 处注释）
+        // 替换点按变量名逐条定位并断言恰好一处；不能数占位符总个数（脚本里该字面共 9 处：4 处 SET + 4 处右值 + 1 处注释）
         String injected = script;
         String[][] points = {
                 {"@ops_reader_pwd", readerPwd},
@@ -302,7 +303,7 @@ class OpsRoutineBehaviorIT {
         assertThat(out).contains("PASS 可以继续 §5");
         assertThat(out).contains("PASS 先撤后授");
         assertThat(out).contains("PASS 对照表全过");
-        // 🔴 前置硬门：七枚对象必须真在容器里建起来（缺任一枚 ⇒ 后面每一格都红在别处，读不出过程行为）
+        // 前置校验：七枚对象必须真在容器里建起来（缺任一枚，后面每条断言都会红在别处，读不出过程行为）
         assertThat(scalarLong("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"))
                 .as("容器内例程总数（7 过程 + 1 函数；§0/§4 的临时对象此时应已 DROP）").isEqualTo(8);
     }
@@ -314,8 +315,9 @@ class OpsRoutineBehaviorIT {
     /** 以真实运行账号建一行 run（status 默认 QUEUED(1)、fence 0、seq 0、budget_limit 2.0000）。 */
     private static long newRun() {
         int s = SEED.incrementAndGet();
-        // 🔴 ops_writer 对 ops_incident ⛔ 没有 SELECT（只有列级 INSERT + last_seen_at/detect_count 的 UPDATE）
-        //    ⇒ 夹具⛔ 用「插完再 SELECT id FROM ops_incident 拿号」（那报 1142，看着像判据红）；同一条连接直接取回自增号
+        // ops_writer 对 ops_incident 没有 SELECT（只有列级 INSERT + last_seen_at/detect_count 的 UPDATE）：
+        // 夹具不能用「插完再 SELECT id FROM ops_incident 拿号」（那报 1142，看起来像行为被拒）；
+        // 改为同一条连接直接取回自增号
         try (Connection c = as("ops_writer", writerPwd); Statement st = c.createStatement()) {
             st.executeUpdate("INSERT INTO mall.ops_incident(incident_no,fingerprint,type,title,detected_at)"
                     + " VALUES('INC-20261015-R" + s + "','fp-r-" + s + "','PAY_ORDER_MISMATCH','t',NOW())",
@@ -336,7 +338,7 @@ class OpsRoutineBehaviorIT {
         }
     }
 
-    /** 计划草案走 ops_writer 的获准列（⛔ 带 status/审批列/资格位——那是 M1c 已证的负向）。 */
+    /** 计划草案只写 ops_writer 获准的列（status/审批列/资格位不能带：写入它们需要更高权限，负向行为另有用例覆盖）。 */
     private static long newPlan(String actionLit, String paramsLit, String precondLit) {
         int s = SEED.incrementAndGet();
         try (Connection c = as("ops_writer", writerPwd); Statement st = c.createStatement()) {
@@ -430,7 +432,7 @@ class OpsRoutineBehaviorIT {
         }
     }
 
-    /** 真实 SQL 字面量拼装（十进制标度要逐字节可控 ⇒ 入参一律收 SQL 字面量，⛔ 让驱动去猜类型）。 */
+    /** 真实 SQL 字面量拼装（十进制标度要逐字节可控，入参一律收 SQL 字面量，不让驱动去猜类型）。 */
     private static Map<String, String> call(Connection c, String routine, String... literalArgs)
             throws SQLException {
         String sql = "CALL mall." + routine + "(" + String.join(",", literalArgs) + ")";
@@ -454,7 +456,7 @@ class OpsRoutineBehaviorIT {
         }
     }
 
-    /** 同一枚调用但走指定连接（事务边界与并发判据用它）。 */
+    /** 同一枚调用但走指定连接（事务边界与并发用例使用）。 */
     private static Map<String, String> callOn(Connection c, String routine, String... literalArgs)
             throws SQLException {
         return call(c, routine, literalArgs);
@@ -495,7 +497,7 @@ class OpsRoutineBehaviorIT {
         }
     }
 
-    /** run 的可观测状态指纹：终态列 + 生命周期列 + 账务四列 + 序号水位（十进制标度原样进串 ⇒ 可作「逐字节不变」比对口径）。 */
+    /** run 的可观测状态指纹：终态列 + 生命周期列 + 账务四列 + 序号水位（十进制标度原样进串，可做逐字节不变的比对）。 */
     private static String runState(long runId) {
         return scalar("SELECT CONCAT_WS('#',`status`,IFNULL(`worker_owner`,'N'),"
                 + "IFNULL(`lease_until`,'N'),`fence`,`last_event_seq`,`budget_limit`,`budget_reserved`,"
@@ -524,7 +526,7 @@ class OpsRoutineBehaviorIT {
         return scalarLong("SELECT COUNT(*) FROM mall.ops_audit_event WHERE event_key=" + q(key));
     }
 
-    /** 整行指纹：逐列 name=value 拼接（NULL 显式标出）⇒「⛔ 不改任何列」只能这么比，⛔ 只比一列。 */
+    /** 整行指纹：逐列 name=value 拼接（NULL 显式标出）。验证「任何列都没改」必须整行比，不能只比一列。 */
     private static String rowFingerprint(String table, long id) {
         try (Connection c = root(); PreparedStatement ps = c.prepareStatement(
                 "SELECT * FROM mall." + table + " WHERE id=?")) {
@@ -586,10 +588,11 @@ class OpsRoutineBehaviorIT {
         return s.substring(0, Math.min(s.length(), max));
     }
     // ------------------------------------------------------------------
-    // 变异工装（AGENTS.md §6-2「变异证明」；对象=本守卫容器内的过程定义，⛔ 真库、⛔ 脚本文件）
+    // 例程临时改写工装：只针对本守卫容器内的过程定义（不动真实库、不动脚本文件），
+    // 用于验证「摘掉某条守卫后原断言必须失败」
     // ------------------------------------------------------------------
 
-    /** 探针：变异装上之后要能观测到「守卫没了 ⇒ 坏事做得成」，否则原断言恒真。 */
+    /** 探针：守卫被摘掉之后应能观测到「坏事做得成」，否则原断言无条件成立、测不出问题。 */
     private interface Probe {
         void run() throws Exception;
     }
@@ -643,7 +646,7 @@ class OpsRoutineBehaviorIT {
         }
     }
 
-    /** 🔴 例程授权的真源是 mysql.procs_priv（8.0.46 里 information_schema.ROUTINE_PRIVILEGES 不存在）。 */
+    /** 例程授权的真源是 mysql.procs_priv（MySQL 8.0.46 里 information_schema.ROUTINE_PRIVILEGES 不存在）。 */
     private static List<String> granteesOf(String kind, String name) {
         List<String> out = new ArrayList<>();
         try (Connection c = root(); PreparedStatement ps = c.prepareStatement(
@@ -675,8 +678,8 @@ class OpsRoutineBehaviorIT {
     /**
      * 按字节还原/替换本容器内的例程定义：把建它那一趟记录的会话设置（{@code SET NAMES} 与 {@code sql_mode}）
      * 原样设回去再 CREATE，最后照 {@code mysql.procs_priv} 补回 EXECUTE。
-     * ⛔ 这里刻意**不给**「覆盖排序规则」的口子：D-M1e2-1 已证形参排序规则跟的是库默认，
-     *    拿 {@code SET NAMES} 去覆盖只造出「collation_connection 好看、对象照样调不动」的假绿（上一棒的绕行 A 就是这个形状）。
+     * 刻意不提供「覆盖排序规则」的口子：形参排序规则跟的是库默认，拿 {@code SET NAMES} 去覆盖
+     * 只会造出「collation_connection 好看、对象照样调不动」的假通过。
      */
     private static void recreate(String kind, String name, RoutineDef def, List<String> grantees) {
         List<String> st = new ArrayList<>();
@@ -696,11 +699,11 @@ class OpsRoutineBehaviorIT {
     }
 
     /**
-     * 变异并<b>按字节</b>还原：取回定义 → 逐条替换（每条必须先命中且只命中一次，替换后必须不再命中）
+     * 临时替换并按字节还原：取回定义 → 逐条替换（每条必须先命中且只命中一次）
      * → DROP + CREATE 削弱版 → 补回 EXECUTE → 跑探针 → finally 还原原定义与原授权 → 回读 sha256 必须等于起点。
      *
-     * <p>🔴 「替换命中」这件事必须当场断言：字符串没命中时 {@code replace()} 静默返回原文，
-     * 于是变异＝没变异，探针「照样红/照样绿」都读不出问题 ⇒ 那是最像结论的假绿。
+     * <p>「替换是否真的落地」必须当场断言：字符串没命中时 {@code replace()} 静默返回原文，
+     * 削弱等于没削弱，探针无论通过还是失败都读不出问题，是最具迷惑性的假通过。
      */
     private static void mutateAndRestore(String kind, String name, List<String[]> edits, Probe probe)
             throws Exception {
@@ -718,8 +721,8 @@ class OpsRoutineBehaviorIT {
             assertThat(hits).as("变异锚点在 %s 定义里必须恰好命中一次（命中 0 次＝锚点漂了＝假变异）：<<%s>>",
                     name, e[0]).isEqualTo(1);
             weak.text = weak.text.replace(e[0], e[1]);
-            // 🔴 「替换有没有真落地」的正确判据 = 替换文本恰好出现一次，⛔ 拿「锚点归零」当判据。
-            //    本棒刀四的替换文本是「锚点 + 追加一段 SET」⇒ 锚点天然还在，旧口径把真变异读成了假变异。
+            // 「替换有没有真落地」的正确验证 = 替换文本恰好出现一次；「锚点归零」不是有效验证：
+            // 有的替换文本是「锚点 + 追加一段」，锚点天然还在，按锚点归零会把成功的替换误读成失败。
             assertThat(countMatches(Pattern.compile(Pattern.quote(e[1])), weak.text))
                     .as("变异版必须带上替换文本（带不上＝replace 静默没命中＝假变异）：%s", name).isEqualTo(1);
         }
@@ -737,7 +740,7 @@ class OpsRoutineBehaviorIT {
         }
     }
 
-    /** Matcher 没有 findAll()（本仓 Java 版本），自己收一遍；返回值直接进「体内事务控制语句枚数」那一格。 */
+    /** Matcher 在本 Java 版本没有 findAll()，自己收集一遍；结果直接用作「体内事务控制语句枚数」。 */
     private static List<String> reHits(Pattern p, String text) {
         List<String> out = new ArrayList<>();
         java.util.regex.Matcher m = p.matcher(text);
@@ -769,12 +772,12 @@ class OpsRoutineBehaviorIT {
                 nq(priceVer), nq(fxVer)};
     }
 
-    /** null ⇒ SQL NULL，非 null ⇒ 引号包起来的字面量（⛔ 让 "null" 字符串冒充 SQL NULL）。 */
+    /** null 转 SQL NULL，非 null 转引号字面量（不允许用字符串 "null" 冒充 SQL NULL）。 */
     private static String nq(String v) {
         return v == null ? "NULL" : q(v);
     }
 
-    /** root 在守卫容器里跑一条 SQL，返回 "错误码:消息"；跑通返回 null（调用方必须配阳性对照）。 */
+    /** root 在守卫容器里跑一条 SQL，返回 "错误码:消息"；跑通返回 null（负向断言应搭配一条同形状的正向断言，避免「恒拒」测不出问题）。 */
     private static String errorOfRoot(String sql) {
         try (Connection c = root(); Statement s = c.createStatement()) {
             s.execute(sql);
@@ -785,7 +788,7 @@ class OpsRoutineBehaviorIT {
     }
 
     // ------------------------------------------------------------------
-    // A 族：ops_run_lifecycle 四路（卡 ⑩ 十三轮 P0-1）
+    // A 族：ops_run_lifecycle 四路（领取 / 续租 / 夺权 / 结束）
     // ------------------------------------------------------------------
 
     @Test
@@ -822,7 +825,7 @@ class OpsRoutineBehaviorIT {
             tb.setDaemon(true);
             tb.start();
             Thread.sleep(1500);
-            // 🔴 A 还没提交 ⇒ 另一连接（MVCC 快照读）此刻读到的仍是 fence=0；「只有一个领到」的库侧读数在提交之后取
+            // A 还没提交：另一连接（MVCC 快照读）此刻读到的仍是 fence=0；「只有一个领到」的库侧读数在提交之后取
             assertThat(runCol(run, "`fence`", "f")).as("A 未提交 ⇒ 别的连接读不到它那 +1（未提交的写不可见）")
                     .isEqualTo("0");
             ca.commit();
@@ -855,7 +858,7 @@ class OpsRoutineBehaviorIT {
         assertThat(runState(run)).as("两发被拒之后 run 一个字节没动").isEqualTo(before);
         assertThat(eventState(run)).as("被拒的收口没留终态事件").isEqualTo("0|");
 
-        // 🔴 阳性对照：同一枚 run 领取之后，同两条调用都必须成立（不然上面的「0 行」是恒真）
+        // 正向对照：同一枚 run 领取之后，同两条调用都必须成功（否则上面的「0 行」是无条件成立的空断言）
         assertThat(lifecycle(run, 1, "worker-X", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
         assertThat(lifecycle(run, 2, "worker-X", 900, 1, null, null).get("affected_rows"))
                 .as("阳性对照：领取后续租拿得到 1 行").isEqualTo("1");
@@ -888,7 +891,7 @@ class OpsRoutineBehaviorIT {
 
     @Test
     void takeoverOnlyAfterLeaseExpiryAndBumpsFenceByOne() throws Exception {
-        // 🔴 「未过期被拒」与「过期可夺」分用两枚 run：拿同一枚 1 秒租约去测「未过期」＝和 GC/调度抢时间（§8 那族假红）
+        // 「未过期被拒」与「过期可夺」分用两枚 run：拿同一枚 1 秒租约去测「未过期」等于和调度/停顿抢时间，容易读出偶发失败
         long held = newRun();
         assertThat(lifecycle(held, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
         String heldFence = runCol(held, "`fence`", "f");
@@ -910,7 +913,7 @@ class OpsRoutineBehaviorIT {
         assertThat(auditCount("run:" + run + ":takeover:" + (Integer.parseInt(fenceBefore) + 1)))
                 .as("夺权是同事务审计（唯一授权撤销点=本事务提交新 fence）").isEqualTo(1);
 
-        // 🔴 失权旧 worker：三件套里的 fence 已经过期 ⇒ renew/finish/append 一律 0 行
+        // 失权旧 worker：三件套里的 fence 已经过期，renew/finish/append 一律 0 行
         assertThat(lifecycle(run, 2, "worker-A", 600, Integer.parseInt(fenceBefore), null, null)
                 .get("result_code")).as("旧 owner 拿旧 fence 续租 ⇒ 拒").isEqualTo("LEASE_NOT_HELD");
         assertThat(lifecycle(run, 4, "worker-A", 600, Integer.parseInt(fenceBefore), 3, null)
@@ -965,7 +968,7 @@ class OpsRoutineBehaviorIT {
         assertThat(runCol(run, "IFNULL(`finished_at`,'N')", "f")).as("7 CANCELLED ⇒ finished_at 写").isNotEqualTo("N");
         assertThat(eventState(run)).isEqualTo("2|1:run_cancelling:1,2:run_cancelled:1");
 
-        // 🔴 终态不可覆盖：同 fence 重放 finish ⇒ 第二条 0 行（这里从 7 再打 3/4 都是表外边）
+        // 终态不可覆盖：同 fence 重放 finish，第二条 0 行（这里从 7 再打 3/4 都是表外边）
         String terminal = runState(run);
         for (int fs : new int[]{3, 4, 7}) {
             Map<String, String> replay = lifecycle(run, 4, "worker-A", 600, 1, fs, null);
@@ -988,7 +991,7 @@ class OpsRoutineBehaviorIT {
                 .as("租约秒数值域 1~3600").isEqualTo("PRECONDITION_FAILED");
     }
     // ------------------------------------------------------------------
-    // B 族：ops_event_append 所有权三件套 + 序号/事件同事务（卡 ⑭）
+    // B 族：ops_event_append 所有权三件套（owner/租约/fence）+ 序号与事件同事务
     // ------------------------------------------------------------------
 
     @Test
@@ -1037,13 +1040,13 @@ class OpsRoutineBehaviorIT {
         assertThat(r.get("affected_rows")).isEqualTo("0");
         assertThat(runState(run)).isEqualTo(before);
         assertThat(eventState(run)).isEqualTo("0|");
-        // 阳性对照：同一时刻只有真持有者写得进（证明上一条不是「谁都写不进」的假绿）
+        // 正向对照：同一时刻只有真持有者写得进，证明上一条拒绝不是「谁都写不进」的空断言
         assertThat(append(run, "worker-A", 1, "agent.message", "'{}'").get("result_code"))
                 .as("真持有者同一条调用必须 APPENDED（否则上一条「0 行」是恒真）").isEqualTo("APPENDED");
     }
 
     // ------------------------------------------------------------------
-    // C 族：ops_budget_apply 五路 + 03 §5.1.1 矩阵逐格
+    // C 族：ops_budget_apply 五路（预留/结算/释放/待核账/设限）与各边界组合
     // ------------------------------------------------------------------
 
     @Test
@@ -1101,7 +1104,7 @@ class OpsRoutineBehaviorIT {
                 .as("同预留二次结算 ⇒ 拒").isEqualTo("ALREADY_SETTLED");
         assertThat(runState(run)).as("二次结算之后聚合值逐字节不变").isEqualTo(settledState);
 
-        // 🔴 数据库侧兜底读数：绕开过程直接插同一 (reservation_id, kind) ⇒ 1062，且 run 三列不变
+        // 数据库侧兜底读数：绕开过程直接插同一 (reservation_id, kind) 会报 1062，且 run 三列不变
         String ins = "INSERT INTO mall.ops_diagnosis_event(run_id,seq,event_type,payload,event_class,"
                 + "reservation_id,budget_event_kind,price_table_version,fx_rate_version) VALUES("
                 + run + ",999,'budget_settled','{}',2,'" + "R-" + run + "-1',2,'pt-v1','fx-v1')";
@@ -1238,7 +1241,7 @@ class OpsRoutineBehaviorIT {
     }
 
     // ------------------------------------------------------------------
-    // D 族：ops_approve_plan / ops_plan_transition（卡 ⑨⑩⑭⑯ + ㉤）
+    // D 族：ops_approve_plan / ops_plan_transition（批准四列原子性 / 状态机边集 / 资格位一次性消费）
     // ------------------------------------------------------------------
 
     @Test
@@ -1267,7 +1270,7 @@ class OpsRoutineBehaviorIT {
         assertThat(digest).as("摘要形状 = sha256 hex").hasSize(64).matches("[0-9a-f]{64}");
         assertThat(auditCount("plan:" + plan + ":APPROVE:human:ops:v1")).as("批准审计同事务").isEqualTo(1);
 
-        // 🔴 一次性消费活证：再走 approve ⇒ 0 行且摘要逐字节不变（⛔ 审批不可重开）
+        // 资格位一次性消费的实证：再走 approve 得 0 行且摘要逐字节不变（审批不可重开）
         Map<String, String> replay = approve(plan, 1, "human:another");
         assertThat(replay.get("result_code")).isEqualTo("ALREADY_APPROVED");
         assertThat(replay.get("affected_rows")).as("第二条 0 行").isEqualTo("0");
@@ -1319,7 +1322,7 @@ class OpsRoutineBehaviorIT {
         assertThat(transition(p3, 10, 4, "human:ops", "reuse").get("result_code"))
                 .as("表外边：STALE→APPROVED").isEqualTo("ILLEGAL_EDGE");
 
-        // 🔴 审计可追：每一步合法迁移都留一条、被拒的一步不留（同事务写的）
+        // 审计可追：每一步合法迁移都留一条、被拒的一步不留（同事务写入）
         assertThat(scalar("SELECT GROUP_CONCAT(CONCAT(before_state,'>',after_state,':',`action`) ORDER BY id)"
                 + " FROM mall.ops_audit_event WHERE event_key LIKE " + q("plan:" + p3 + ":%")))
                 .as("p3 的迁移轨迹（含批准那一条 APPROVE）")
@@ -1335,7 +1338,7 @@ class OpsRoutineBehaviorIT {
         assertThat(transition(plan, 3, 11, "human:ops", "reject").get("result_code")).isEqualTo("TRANSITIONED");
         assertThat(planCol(plan, "`approval_eligible`")).isEqualTo("0");
 
-        // 🔴 高权反例（十一轮 ⑯ 的可验收形态）：root 直改 status 拨回 AWAITING_APPROVAL，不动资格位/版本/摘要
+        // 高权反例：root 直改 status 拨回 AWAITING_APPROVAL，不动资格位/版本/摘要
         String flip = "UPDATE mall.ops_repair_plan SET `status`=3 WHERE id=" + plan;
         assertThat(errorOfRoot(flip)).as("前置：高权确实拨得回去（拨不回去 ⇒ 下面那条断言恒真）").isNull();
         assertThat(planCol(plan, "`status`")).isEqualTo("3");
@@ -1348,14 +1351,14 @@ class OpsRoutineBehaviorIT {
         assertThat(planCol(plan, "IFNULL(`approved_command_digest`,'N')")).as("摘要仍为空").isEqualTo("N");
         assertThat(planCol(plan, "IFNULL(`approved_by`,'N')")).isEqualTo("N");
         assertThat(auditCount("plan:" + plan + ":APPROVE:human:sneaky:v1")).as("被拒的批准不落审计").isEqualTo(0);
-        // 对账口径（⛔ 不许写成「过程能识别出这行曾被驳回」）：现库 status 与最近一条合法迁移记录不一致
+        // 对账语义：过程识别不出「这行曾被驳回」，能发现的是现库 status 与最近一条合法迁移记录不一致
         assertThat(scalar("SELECT CONCAT(`status`,' vs 最近合法迁移 →',after_state,'/') FROM mall.ops_repair_plan p"
                 + " JOIN mall.ops_audit_event a ON a.event_key LIKE " + q("plan:" + plan + ":%")
                 + " WHERE p.id=" + plan + " AND a.id=(SELECT MAX(id) FROM mall.ops_audit_event"
                 + " WHERE event_key LIKE " + q("plan:" + plan + ":%") + ")"))
                 .as("对账能发现的形状：现库 3 而轨迹终点 11").startsWith("3 vs 最近合法迁移 →11");
 
-        // 🔴 阳性对照：同形状但资格位由过程合法发放的下一枚计划批得动（不然上面那条「拒」是恒真）
+        // 正向对照：同形状但资格位由过程合法发放的下一枚计划批得动（否则上面那条「拒」是无条件成立的空断言）
         long sibling = newPlan("'reconcile_order_payment'", "'{\"order_id\":6}'", "'{}'");
         pushPlanToAwaitingApproval(sibling);
         assertThat(approve(sibling, 1, "human:ops").get("result_code")).isEqualTo("APPROVED");
@@ -1363,9 +1366,9 @@ class OpsRoutineBehaviorIT {
 
     @Test
     void privilegedDirectCallSucceedsByDesignSoDbDoesNotClaimApprovalIsUnbypassable() throws Exception {
-        // 🔴 卡 ㉤ 的统一口径：直接 CALL 的**期望是过程会成功**（EXECUTE 是有意授的，DEFINER 内 CURRENT_USER() 是定义者）
-        // ⇒ 「人工审批不可绕过」归应用层 + 认证层，⛔ 不得在数据库侧标 ✅。本格只做三件能证的事：
-        //   非法迁移被拒（上一条已证）+ 摘要/资格位生效（上一条已证）+ 审计可追 + 未越表。
+        // 统一预期：直接 CALL 的期望就是过程会成功（EXECUTE 是有意授的，DEFINER 语义下 CURRENT_USER() 是定义者），
+        // 「人工审批不可绕过」由应用层 + 认证层保证，数据库侧不承诺。本用例只证能证的事：
+        // 非法迁移被拒（上一条已证）+ 摘要/资格位生效（上一条已证）+ 审计可追 + 未越业务表。
         long plan = newPlan("'reconcile_order_payment'", "'{\"order_id\":7}'", "'{}'");
         pushPlanToAwaitingApproval(plan);
         Map<String, String> r = approve(plan, 1, "self-declared-anyone");
@@ -1378,7 +1381,7 @@ class OpsRoutineBehaviorIT {
     }
 
     // ------------------------------------------------------------------
-    // E 族：ops_lock_execution_auth 的锁与逐过程回滚语义（卡 六轮③ + §5.2-5 + ⑮）
+    // E 族：ops_lock_execution_auth 的行锁与逐过程回滚语义
     // ------------------------------------------------------------------
 
     @Test
@@ -1419,7 +1422,7 @@ class OpsRoutineBehaviorIT {
                 s.execute("ROLLBACK");
             }
         }
-        // 🔴 回滚那一发：调用方回滚之后锁同样要释放
+        // 回滚那一发：调用方回滚之后锁同样要释放
         try (Connection caller = as(MYSQL.getUsername(), MYSQL.getPassword())) {
             caller.setAutoCommit(false);
             assertThat(callOn(caller, "ops_lock_execution_auth", q1(exec), q1(plan), "1", "8", "0")
@@ -1469,7 +1472,7 @@ class OpsRoutineBehaviorIT {
                 + "(SELECT COUNT(*) FROM mall.ops_diagnosis_event),(SELECT COUNT(*) FROM mall.ops_reconcile_receipt))"))
                 .as("三张追加表也没多行").isEqualTo(counters);
 
-        // 🔴 错一项就拒，并把错在哪一项点名回来（portal 拿这套读数去判「不许执行」）
+        // 错一项就拒，并把错在哪一项点名回来（portal 拿这套读数去决定「不许执行」）
         Map<String, String> badFence = callOn(as(MYSQL.getUsername(), MYSQL.getPassword()),
                 "ops_lock_execution_auth", q1(exec), q1(plan), "1", "9", "7");
         assertThat(badFence.get("auth_code")).isEqualTo("AUTH_MISMATCH");
@@ -1478,26 +1481,26 @@ class OpsRoutineBehaviorIT {
                 q1(exec), q1(plan), "1", "999", "0").get("reason")).contains("order_id 9<>999");
         assertThat(callOn(as(MYSQL.getUsername(), MYSQL.getPassword()), "ops_lock_execution_auth",
                 q1(exec), "424242", "1", "9", "0").get("reason")).contains("plan_id");
-        // ⚠️ 不存在的 execution_id 那一发不在本格断（那一条钉在
-        //    regressionThreeMissingExecutionRowFailsClosed()）：这里只管「在位的行必须逐项返回冻结依据」这一侧
+        // 不存在的 execution_id 用例不在本方法断（由
+        // regressionThreeMissingExecutionRowFailsClosed() 覆盖）：这里只管「在位的行必须逐项返回冻结依据」这一侧
         assertThat(rowFingerprint("ops_repair_execution", exec)).isEqualTo(beforeExec);
     }
     // ------------------------------------------------------------------
-    // 三条缺陷的回归格（MO-M1g 修的是交付脚本；本族把「修好了」钉成读数，⛔ 不再靠环境改动凑绿）
-    // 采集点 = @BeforeAll 里脚本刚灌完那一刻；本类已⛔ 没有 ALTER DATABASE、⛔ 没有补授列这一两步
+    // 三条历史缺陷的回归用例（修复落在交付脚本里；这里把「修好了」钉成固定读数，
+    // 不靠测试侧改动环境凑通过）。采集点 = @BeforeAll 里脚本刚灌完那一刻；
+    // 本类已没有 ALTER DATABASE、补授列这两步。
     // ------------------------------------------------------------------
 
     /**
-     * 🔴 <b>D-M1e2-1 的回归</b>：字符串形参、函数返回值、字符串局部变量逐条显式钉
+     * 回归一：字符串形参、函数返回值、字符串局部变量逐条显式钉
      * {@code CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci}（47 处）。
      *
-     * <p>这一族的<b>承重读数不是</b> {@code ROUTINES.COLLATION_CONNECTION}（那是 MO-M1f 选错的列，
-     * 它对了却仍让对象不可调用），而是 {@code PARAMETERS.COLLATION_NAME} —— 交付态它原先跟的是
-     * <b>库默认</b>。守卫容器的库默认<b>刻意保持镜像默认 {@code utf8mb4_0900_ai_ci} 不动</b>：
-     * 这一档正是真库以外的任何机器，钉子有没有钉上只有在这里才量得出来（真库 {@code cm-mysql.mall}
-     * 库默认恰好是 {@code unicode_ci}，修复前那边一律不发作 = 运气，⛔ 拿那边当判据）。
+     * <p>决定性读数不是 {@code ROUTINES.COLLATION_CONNECTION}（它对了对象仍可能调不动），
+     * 而是 {@code PARAMETERS.COLLATION_NAME} —— 修复前它跟的是库默认。守卫容器的库默认刻意保持
+     * 镜像默认 {@code utf8mb4_0900_ai_ci} 不动：库默认与目标排序规则不同的环境才量得出钉子是否生效
+     * （真实业务库的默认恰好与目标一致，缺陷在那里不发作纯属环境巧合，不能作为依据）。
      *
-     * <p>三件同批口径：结构（PARAMETERS/ROUTINES 两列读数）+ 仓内级（脚本原文的钉数）+ 行为（真调用）三件同批出读数。
+     * <p>三路读数同批采集：结构（PARAMETERS/ROUTINES 两列读数）+ 脚本原文（钉数）+ 行为（真实调用）。
      */
     @Test
     void regressionOneRoutineStringInterfaceCollationIsPinnedNotFollowingDatabaseDefault() throws Exception {
@@ -1519,13 +1522,13 @@ class OpsRoutineBehaviorIT {
         assertThat(shippedCollationMismatchCount)
                 .as("🔴 与 ops 列排序规则不同的接口枚数 ⇒ 修复前 = 12，现在必须 0")
                 .isEqualTo("0");
-        // 仓内级证据：交付脚本原文里的钉数，以及那条曾经静默漏网的 RETURNS（工具自报 46 处、实际只落 46 里的 45 处）
+        // 脚本原文证据：显式钉的总处数，以及那条曾经静默漏钉的 RETURNS（统计工具自报的读数漏掉了它）
         String script = MallMysqlContainer.readSql(USER_SCRIPT);
         assertThat(countMatches(Pattern.compile("CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"), script))
                 .as("§3 显式字符序处数 = 12 形参 + 1 返回值 + 38 局部变量（MO-D104-5 的 §3.8 带 1 形参 + 3 局部变量）").isEqualTo(51);
         assertThat(script).as("返回值那一枚是工具自报读数里漏过的那一行 ⇒ 单独立一条原文判据")
                 .contains("RETURNS CHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
-        // 🔴 行为侧（三件同批的第三件）：原先当场 1267 的两条 CALL，现在两个身份都得跑通
+        // 行为侧（三路读数的第三路）：原先当场 1267 的两条 CALL，现在两个身份都得跑通
         assertThat(shippedAppendError)
                 .as("修复前 = 1267 Illegal mix of collations（真持有者的 append 压根没跑到守卫逻辑）")
                 .isNull();
@@ -1547,8 +1550,8 @@ class OpsRoutineBehaviorIT {
         String g61 = "";
         String g60 = "";
         for (String line : MallMysqlContainer.readSql(USER_SCRIPT).split("\n")) {
-            // 🔴 账本里的 tag 是单引号字面量（'G-61'），⛔ 拿 "G-61" 去找 ⇒ 永远空串，那格就恒真了
-            //    （上一棒第一版就栽在这：断言报 «actual: "" to contain "budget_limit"»，是提取坏了不是脚本坏了）
+            // 脚本里这些标记是单引号字面量（'G-61'）；拿双引号形式的 "G-61" 去找永远得到空串，断言就变成无条件成立
+            // （症状：断言报 «actual: "" to contain "budget_limit"» —— 是提取代码坏了，不是脚本坏了）
             if (line.contains("'G-61'")) {
                 g61 = line;
             }
@@ -1564,7 +1567,7 @@ class OpsRoutineBehaviorIT {
         long run = newRun();
         assertThat(budget(run, 0, 5, "NULL", "2.0000", "pt-v1", "fx-v1").get("result_code"))
                 .as("成功支路本身就绪 ⇒ 缺的只是授权清单，现在清单补齐了").isEqualTo("LIMIT_CONFIGURED");
-        // 🔴 变异形状的常驻对照：限额⛔ 能被调用参数抬高（同一条 op=5 换一个更大的数 ⇒ 仍拒且值不动）
+        // 常驻守卫对照：限额不能被调用参数抬高（同一条 op=5 换一个更大的数 ⇒ 仍拒且值不动）
         long run2 = newRun();
         assertThat(budget(run2, 0, 5, "NULL", "9999.0000", "pt-v1", "fx-v1").get("result_code"))
                 .as("值域门仍生效 ⇒ 补授权没有把四道门弄松").isEqualTo("VALUE_GATE_REFUSED");
@@ -1573,13 +1576,13 @@ class OpsRoutineBehaviorIT {
     }
 
     /**
-     * 🔴 <b>D-M1e-3 的回归</b>：{@code ops_lock_execution_auth} 原先声明了 {@code v_found DEFAULT 1} 却**漏了**
+     * 回归三：{@code ops_lock_execution_auth} 原先声明了 {@code v_found DEFAULT 1} 却漏了
      * {@code DECLARE CONTINUE HANDLER FOR NOT FOUND} ⇒ 查不到行时 {@code v_found} 恒 1 ⇒ ELSE 里五个
-     * {@code IF(<>)} 全因 NULL 不成立 ⇒ {@code CONCAT_WS} 得<b>空串</b> ⇒ 被「空原因」那条兜回判成 {@code AUTH_OK}
+     * {@code IF(<>)} 全因 NULL 不成立 ⇒ {@code CONCAT_WS} 得空串 ⇒ 被「空原因」那条兜回判成 {@code AUTH_OK}
      * （portal 拿 {@code auth_ok=1} 就当授权通过去执行，而全部冻结依据是 NULL）。
      *
      * <p>修复后：缺行 ⇒ {@code NO_SUCH_EXECUTION / auth_ok=0}（失败关闭）。
-     * 在位的行 ⇒ {@code AUTH_OK} 且依据逐项非空，那条阳性对照常驻在
+     * 在位的行 ⇒ {@code AUTH_OK} 且依据逐项非空，那条正向对照常驻在
      * {@link #lockExecutionAuthReturnsEveryFrozenBasisAndChangesNoColumn()}。
      */
     @Test
@@ -1600,7 +1603,7 @@ class OpsRoutineBehaviorIT {
                 + " WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME='ops_event_append'"))
                 .as("结构对照（阳性）：ops_event_append 体内同样声明 ⇒ 不是本容器把定义截断了")
                 .isEqualTo("HAS_HANDLER");
-        // 🔴 行为侧再发一次并核到列：缺行那一发⛔ 只许带 auth_ok=0，且五项冻结依据全空
+        // 行为侧再发一次并核到列：缺行那一发只许带 auth_ok=0，且五项冻结依据全空
         Map<String, String> ghost = callOn(as(MYSQL.getUsername(), MYSQL.getPassword()),
                 "ops_lock_execution_auth", "98765432", "1", "1", "1", "0");
         assertThat(ghost.get("reason")).as("失败关闭的报文要点到 execution_id").contains("execution_id=98765432");
@@ -1609,7 +1612,7 @@ class OpsRoutineBehaviorIT {
         assertThat(ghost.get("frozen_action")).isNull();
         assertThat(ghost.get("actual_status")).isNull();
         assertThat(ghost.get("params_digest")).isNull();
-        // 阳性对照（同一条过程，真实在位的行）：⛔ 别把 handler 修成「谁都拒绝」
+        // 正向对照（同一条过程，真实在位的行）：确认修复没有把 handler 写成「谁都拒绝」
         long plan = newPlan("'reconcile_order_payment'",
                 "'{\"order_id\":77,\"amount\":\"1.20\",\"currency\":\"CNY\"}'", "'{\"paid\":true}'");
         long exec = newExecution(plan, 77L);
@@ -1630,7 +1633,7 @@ class OpsRoutineBehaviorIT {
     }
 
     // ------------------------------------------------------------------
-    // E 族（续）：调用方回滚 / 提交 的可见性（03 §5.1 v1.16 三条之③、卡 ⑮）
+    // E 族（续）：调用方回滚 / 提交 的可见性
     // ------------------------------------------------------------------
 
     /** 过程调用探针：在**调用方给的连接**里做一次 CALL，返回那一行的结果集。 */
@@ -1644,9 +1647,9 @@ class OpsRoutineBehaviorIT {
     }
 
     /**
-     * 每枚有写副作用的过程都要过这四步（少任何一步都可能把「压根没写」读成「回滚干净」）：
-     * ① 事务内 CALL ⇒ 过程码是成功码；② 同连接读 ⇒ 已变（阳性对照）；③ 另一连接读 ⇒ 仍旧值（真的没提交）；
-     * ④ ROLLBACK ⇒ 另一连接读回原状；⑤ 再 CALL + COMMIT ⇒ 全部一起可见（⛔ 半提交）。
+     * 每枚有写副作用的过程都要过这套步骤（少任何一步都可能把「压根没写」读成「回滚干净」）：
+     * ① 事务内 CALL ⇒ 过程码是成功码；② 同连接读 ⇒ 已变（证明真的写了）；③ 另一连接读 ⇒ 仍旧值（真的没提交）；
+     * ④ ROLLBACK ⇒ 另一连接读回原状；⑤ 再 CALL + COMMIT ⇒ 全部一起可见（不允许半提交）。
      */
     private static void rollbackRemovesAndCommitApplies(String label, String user, String pwd,
                                                         StateRead fp, CallProbe probe, String expectedCode)
@@ -1713,7 +1716,7 @@ class OpsRoutineBehaviorIT {
             assertThat(runCol(run, "`budget_overrun`", "v")).isEqualTo("0");
             assertThat(auditCount("run:" + run + ":BUDGET_STOP")).as("停止位审计也回滚了").isEqualTo(0);
         }
-        // 🔴 提交那一发：三件一起可见（⛔ 出现「settled 涨了但 overrun 还是 0」的半提交）
+        // 提交那一发：三件一起可见（不允许出现「settled 涨了但 overrun 还是 0」的半提交）
         try (Connection c = as("ops_writer", writerPwd)) {
             c.setAutoCommit(false);
             assertThat(callOn(c, "ops_budget_apply", ba(run, 1, 2, q("R-" + run + "-1"), "2.5000", "pt-v1", "fx-v1"))
@@ -1748,8 +1751,8 @@ class OpsRoutineBehaviorIT {
                 "TRANSITIONED");
         assertThat(planCol(plan, "`status`")).isEqualTo("2");
 
-        // 🔴 推到待审态之后，「批准」才是有写副作用的那一发：⛔ 拿一次拒绝（NOT_AWAITING_APPROVAL）去喂回滚探针，
-        //    读出来的红是「工装把拒绝当写入」，不是产品病（AGENTS.md §6-2 变异证明的同族）
+        // 推到待审态之后，「批准」才是有写副作用的那一发；拿一次拒绝（NOT_AWAITING_APPROVAL）去喂回滚探针，
+        // 失败读出来的是「工装把拒绝当写入」，与被测过程无关
         assertThat(transition(plan, 2, 3, "human:ops", "submit").get("result_code")).isEqualTo("TRANSITIONED");
         String before = planWorldOn(null, plan);
         try (Connection c = as("ops_writer_admin", writerAdminPwd)) {
@@ -1770,10 +1773,10 @@ class OpsRoutineBehaviorIT {
     }
 
     // ------------------------------------------------------------------
-    // F 族：ops_compute_command_digest（十一轮⑳ 边界对抗样本 + 十二轮㉦ 真实语句内可调）
+    // F 族：ops_compute_command_digest（边界对抗样本 + 真实写入语句内可调用）
     // ------------------------------------------------------------------
 
-    /** 用高权换 params 做样本：⛔ 拿两枚不同主键的计划比摘要（digest 覆盖 incident_id/version，那样比出来的差异不是字段的差异）。 */
+    /** 用高权 UPDATE 换 params 做样本；不能拿两枚不同主键的计划比摘要（digest 覆盖 incident_id/version，那样比出来的差异不是字段的差异）。 */
     private static String digestWithParams(long planId, String paramsLit) {
         String err = errorOfRoot("UPDATE mall.ops_repair_plan SET params=" + paramsLit + " WHERE id=" + planId);
         assertThat(err).as("样本写入成功（params=%s）", trim(paramsLit, 70)).isNull();
@@ -1782,8 +1785,8 @@ class OpsRoutineBehaviorIT {
 
     @Test
     void digestSeparatesBoundarySamplesAndNormalizesDecimalScaleByDesign() throws Exception {
-        // 🔴 每组样本都打在**同一枚行**上、只换那一列：摘要覆盖 incident_id/version/risk_level，
-        //    拿两枚不同主键的计划互比 ⇒ 比出来的是「行不同」而不是「字段不同」（最像结论的假绿）。
+        // 每组样本都打在同一枚行上、只换那一列：摘要覆盖 incident_id/version/risk_level，
+        // 拿两枚不同主键的计划互比，比出来的是「行不同」而不是「字段不同」（最具迷惑性的空断言）。
         Map<String, String> actionPair = new LinkedHashMap<>();
         long plan = newPlan("'A|B'", BASE_PARAMS, "'{\"paid\":true}'");
         String dPipe = digestOf(plan);
@@ -1821,7 +1824,7 @@ class OpsRoutineBehaviorIT {
             System.out.println("[F-样本] " + e.getKey() + " -> " + e.getValue());
         }
 
-        // 🔴 反向对照（不是缺陷，是 v1 刻意口径）：金额作为 JSON **数字**时 99.10 与 99.1 归一到同一枚
+        // 反向对照（不是缺陷，是刻意设计）：金额作为 JSON 数字时 99.10 与 99.1 归一到同一摘要
         String dNum10 = digestWithParams(p2, q("{\"order_id\":1,\"amount\":99.10,\"currency\":\"CNY\"}"));
         String dNum1 = digestWithParams(p2, q("{\"order_id\":1,\"amount\":99.1,\"currency\":\"CNY\"}"));
         assertThat(dNum10).as("JSON 数字形态的 99.10 与 99.1 同摘要（实现里明写「先按 v1 标度归一」）")
@@ -1829,7 +1832,7 @@ class OpsRoutineBehaviorIT {
         assertThat(dNum1).as("但数字形态与十进制字符串形态不同串（DEC vs STR）")
                 .isNotEqualTo(samples.get("order_id=INT 1"));
 
-        // 超界形状必须 fail-loud：SIGNAL 只会出现在**调用函数**那一发上 ⇒ 探针打 SELECT func()，⛔ 打在 UPDATE 上
+        // 超界形状必须当场报错：SIGNAL 只会出现在调用函数那一发上，探针打 SELECT func()，不打 UPDATE（UPDATE 本身不调用函数）
         long p3 = newPlan("'reconcile_order_payment'", BASE_PARAMS, "'{\"paid\":true}'");
         String[][] bad = {
                 {"嵌套形状（深度≥2）", q("{\"order_id\":1,\"amount\":\"1.00\",\"currency\":\"CNY\",\"x\":{\"y\":1}}")},
@@ -1852,7 +1855,7 @@ class OpsRoutineBehaviorIT {
 
     @Test
     void digestIsCallableInsideRealUpdateAndEqualsBothSidesOfApproval() throws Exception {
-        // 卡 ⑲/㉦：三值现值 + 在真实写入语句里调得动（⛔ 假设「本机能建就行」）
+        // 先量 binlog 三项现值，再验证函数在真实写入语句里调得动（不能凭「函数能建出来」就算可用）
         Map<String, String> vars = new LinkedHashMap<>();
         for (String v : List.of("log_bin", "binlog_format", "log_bin_trust_function_creators")) {
             vars.put(v, scalar("SHOW VARIABLES LIKE '" + v + "'") + "");
@@ -1873,7 +1876,7 @@ class OpsRoutineBehaviorIT {
         assertThat(err).as("ROW binlog + trust=OFF 下，写入语句内调非 DETERMINISTIC 函数跑得动（错误码 0）").isNull();
         assertThat(planCol(plan, "`approved_command_digest`")).isEqualTo(digestOf(plan));
 
-        // 🔴 批准侧与核验侧共用同一枚函数 ⇒ 逐字节相等（⛔ Java 侧另写一套）
+        // 批准侧与核验侧共用同一枚函数 ⇒ 逐字节相等（不允许在 Java 侧另写一套实现）
         long p2 = newPlan("'reconcile_order_payment'",
                 "'{\"order_id\":23,\"amount\":\"2.50\",\"currency\":\"CNY\"}'", "'{\"paid\":true}'");
         pushPlanToAwaitingApproval(p2);
@@ -1902,7 +1905,7 @@ class OpsRoutineBehaviorIT {
         assertThat(lifecycle(runC, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
         long exec = newExecution(plan, 31L);
 
-        // 七行：定义者三条 + 回滚可见性各自一个实测（⛔ 用「看起来同形制」推定任一格子）
+        // 七行：定义者三条 + 回滚可见性逐枚实测（不允许拿「看起来同形制」推定任何一行）
         txnBoundaryRow("ops_lock_execution_auth", "只读锁行", false,
                 MYSQL.getUsername(), MYSQL.getPassword(),
                 c -> rowWorldOn(c, exec, plan),
@@ -1960,7 +1963,7 @@ class OpsRoutineBehaviorIT {
                 + " ORDER BY seq),'')) FROM mall.ops_diagnosis_event WHERE run_id=" + runId);
     }
 
-    /** run 的全部可观测面：run 行 + 事件流 + 以 run 为键的审计行（回滚判据要比的是这个整体，⛔ 只比一列）。 */
+    /** run 的全部可观测面：run 行 + 事件流 + 以 run 为键的审计行（回滚验证要比的是这个整体，不能只比一列）。 */
     private static String runWorldOn(Connection c, long runId) throws SQLException {
         return runStateOn(c, runId) + "@EVENT=" + eventStateOn(c, runId)
                 + "@AUDIT=" + scalarOn(c, "SELECT CONCAT(COUNT(*),'|',COALESCE(SUM(id),0))"
@@ -2008,11 +2011,11 @@ class OpsRoutineBehaviorIT {
     }
 
     /**
-     * 事务边界表的一行：定义者三条 + 调用方回滚可见性，全在同一格里当场实测（⛔ 用「看起来同形制」推定）。
+     * 事务边界表的一行：定义者三条 + 调用方回滚可见性，逐行当场实测（不允许拿「看起来同形制」推定）。
      *
-     * <p>🔴 过程码的**列名**逐枚不同：{@code ops_lock_execution_auth} 返回 {@code auth_code}，其余六枚返回
-     * {@code result_code}（03 §5.1 的结果集形状）。拿错列名 ⇒ {@code map.get} 得 null ⇒ 那格看着像「过程没做成」，
-     * 实际是提取坏了（本棒第一枪就红在这里，读数 «expected "AUTH_OK" but was null»）。
+     * <p>过程码的列名逐枚不同：{@code ops_lock_execution_auth} 返回 {@code auth_code}，其余六枚返回
+     * {@code result_code}（各过程结果集的固定形状）。拿错列名时 {@code map.get} 得 null，
+     * 看着像「过程没做成」，实际是提取代码坏了。
      */
     private static void txnBoundaryRow(String routine, String label, boolean writes, String user, String pwd,
                             StateRead fp, CallProbe probe, String codeKey, String expectedCode) throws Exception {
@@ -2047,7 +2050,7 @@ class OpsRoutineBehaviorIT {
                 + (writes ? "写过且随调用方回滚整体消失" : "未写过（只读）"));
     }
 
-    /** 函数那一行：它自己⛔ 不写任何东西，「回滚可见性」测的是「调用方 UPDATE + 函数」这一发整体。 */
+    /** 函数那一行：函数自身不写任何东西，「回滚可见性」测的是「调用方 UPDATE + 函数」这一发整体。 */
     private static void functionRow() throws Exception {
         String definer = scalar("SELECT CONCAT(DEFINER,'|',SECURITY_TYPE,'|',ROUTINE_TYPE)"
                 + " FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME=" + q(FUNC));
@@ -2056,9 +2059,9 @@ class OpsRoutineBehaviorIT {
                 + " WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME=" + q(FUNC));
         assertThat(body).as("函数定义读得回来").isNotNull();
         assertThat(reHits(TXN_STMT, stripComments(body))).as("函数体内事务控制语句").isEmpty();
-        // 🔴 「NOT DETERMINISTIC」⛔ 从 SHOW CREATE 的正文里找：MySQL 8.0.46 只把 **DETERMINISTIC** 打进正文，
-        //    非确定性是默认值、原文不回显（本棒第一枪这条断言红在「文本里没有 NOT DETERMINISTIC」，对象本身是对的）。
-        //    正确取法 = information_schema.ROUTINES 的两个属性列（与 SHOW CREATE 的 Deterministic 列同源）。
+        // 「NOT DETERMINISTIC」不能从 SHOW CREATE 的正文里找：MySQL 8.0.46 只把 DETERMINISTIC 打进正文，
+        // 非确定性是默认值、原文不回显（在正文里找会误报「对象有问题」，对象本身是对的）。
+        // 正确取法 = information_schema.ROUTINES 的两个属性列（与 SHOW CREATE 的 Deterministic 列同源）。
         assertThat(scalar("SELECT CONCAT(SQL_DATA_ACCESS,'|',IS_DETERMINISTIC) FROM information_schema.ROUTINES"
                 + " WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME=" + q(FUNC)))
                 .as("函数声明两条硬属性（§5.2-4）：READS SQL DATA + 非确定性")
@@ -2068,7 +2071,7 @@ class OpsRoutineBehaviorIT {
                 .contains("READS SQL DATA");
         assertThat(reHits(WRITE_STMT, stripBodyStrings(stripComments(body))))
                 .as("函数体剥掉注释与字符串字面量之后⛔ 不得剩任何写语句（§5.2-4「函数无写副作用」）").isEmpty();
-        // 🔴 这条扫描的阳性对照：同一条正则打在 ops_event_append 上必须命中（不然「函数零命中」是空匹配）
+        // 扫描正则的正向对照：同一条正则打在 ops_event_append 上必须命中（否则「函数零命中」可能只是空匹配）
         String appendBody = scalar("SELECT ROUTINE_DEFINITION FROM information_schema.ROUTINES"
                 + " WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME='ops_event_append'");
         assertThat(reHits(WRITE_STMT, stripBodyStrings(stripComments(appendBody))))
@@ -2091,13 +2094,12 @@ class OpsRoutineBehaviorIT {
     }
 
     /**
-     * 🔴 <b>新横门（MO-M1f 写进 {@code AUTOPILOT_STATE} §3quat 的那条）：在册七枚例程每枚都要有「被调用过」的读数。</b>
-     * {@code SHOW CREATE} 读得回来 ⛔ 不等于对象可用 —— D-M1e2-1 的形状正是「脚本 rc=0 + §5.2 六道闸全 PASS
-     * + 七枚对象建得出但一发都调不动」。
+     * 在册例程每枚都要有「被调用过」的读数：{@code SHOW CREATE} 读得回来不等于对象可用 ——
+     * 曾出现「脚本执行成功、对象都建得出，但一发都调不动」的形态。
      *
-     * <p>本格刻意**自我完整**（七枚各自己发一发，⛔ 依赖其它测试方法的执行顺序、⛔ 数别的格子留下的调用次数），
-     * 因为「顺序凑出来的覆盖」在 JUnit 5 里不可复现。同时把在册清单本身钉死为 6 过程 + 1 函数：
-     * 多了说明有人往库里塞了第十枚对象，少了说明脚本没建全。
+     * <p>本用例刻意自包含（在册对象各自发一发调用，不依赖其它测试方法的执行顺序、
+     * 不统计别的用例留下的调用次数），因为「顺序凑出来的覆盖」在 JUnit 5 里不可复现。
+     * 同时把在册清单本身钉死为 7 过程 + 1 函数：多了说明有人往库里塞了额外对象，少了说明脚本没建全。
      */
     @Test
     void everyListedRoutineHasOneCallReading() throws Exception {
@@ -2144,19 +2146,19 @@ class OpsRoutineBehaviorIT {
     }
 
     // ------------------------------------------------------------------
-    // MO-D104-5：ops_request_cancel —— 活动态取消的唯一入口（四格）
-    //   判据先行的形态 = 「过程还不存在」（HEAD 那份脚本里没有 §3.8 ⇒ 四格各红在 1305），⛔ 冒充桩档先红。
-    //   账号一律走真账号（ops_writer_admin 有 G-86 的 EXECUTE、ops_writer/ops_reader 没有），⛔ 拿 root 调 ⇒ 授权面读不出东西。
+    // ops_request_cancel：活动态取消的唯一入口（四个用例）。
+    // 账号一律走真实账号（ops_writer_admin 持有该过程的 EXECUTE、ops_writer/ops_reader 没有）；
+    // 用 root 调用会掩盖授权面差异，读不出任何东西。
     // ------------------------------------------------------------------
 
-    /** 以 ops_writer_admin 真账号发一发取消请求（actor = 人工轨身份，⛔ 请求体）。 */
+    /** 以 ops_writer_admin 真账号发一发取消请求（actor 是人工轨道的可信身份，不由请求体自报）。 */
     private static Map<String, String> cancel(long runId, String actor) throws SQLException {
         try (Connection c = as("ops_writer_admin", writerAdminPwd)) {
             return call(c, "ops_request_cancel", q1(runId), q(actor));
         }
     }
 
-    /** 库侧现证（⛔ 只信过程返回码 —— 返回码是过程自己算的，库里的事件/水位/终态才是被改的东西）。 */
+    /** 直接查库验证（不能只信过程返回码 —— 返回码是过程自己算的，库里的事件/水位/终态才是被改的东西）。 */
     private static long runColumn(long runId, String column) {
         return scalarLong("SELECT `" + column + "` FROM mall.ops_diagnosis_run WHERE id = " + runId);
     }
@@ -2248,7 +2250,7 @@ class OpsRoutineBehaviorIT {
         assertThat(byReader).as("ops_reader ⛔ 没有 EXECUTE（R-65 撤过）").contains("1370");
     }
 
-    /** 写语句形状的正则（只认语句形态，⛔ 把 JSON_UNQUOTE / CEILING 这类函数名误算成写操作）。 */
+    /** 写语句形状的正则（只认语句形态，不把 JSON_UNQUOTE / CEILING 这类函数名误算成写操作）。 */
     private static final Pattern WRITE_STMT = Pattern.compile(
             "(?i)\\b(INSERT\\s+INTO|UPDATE\\s+[\\w.]+\\s+SET|DELETE\\s+FROM|REPLACE\\s+INTO"
                     + "|DROP\\s+(TABLE|PROCEDURE|FUNCTION)|CREATE\\s+(TABLE|PROCEDURE|FUNCTION)"
@@ -2260,10 +2262,11 @@ class OpsRoutineBehaviorIT {
     }
 
     // ------------------------------------------------------------------
-    // 变异四把刀（AGENTS.md §6-2；对象=本容器内的过程定义，还原按字节 + sha256 回读）
+    // 逐条「摘守卫」验证：临时削弱本容器内的过程定义、跑探针后按字节还原并以 sha256 回读核对。
+    // 每条先证「守卫在位时被拒」，再证「守卫摘掉后放行」，最后证「还原后恢复拒绝」。
     // ------------------------------------------------------------------
 
-    /** 🔴 刀一：摘掉 ops_event_append 的 **owner** 条件 ⇒ 失权旧 worker 的 append 会做得成。 */
+    /** 摘掉 ops_event_append 的 owner 条件：冒名者写得进事件，证明「owner 不符必拒」这条断言真的依赖 owner 守卫。 */
     @Test
     void knifeRemovingOwnerConditionTakesTeeth() throws Exception {
         long run = newRun();
@@ -2287,7 +2290,7 @@ class OpsRoutineBehaviorIT {
                 .as("还原后 owner 条件重新生效").isEqualTo("LEASE_NOT_HELD");
     }
 
-    /** 🔴 刀二：摘掉 ops_event_append 的 **lease** 条件 ⇒ 租约已过期的旧 worker 照样写得进。 */
+    /** 摘掉 ops_event_append 的租约条件：租约已过期的调用照样写得进，证明拒绝断言真的依赖租约校验。 */
     @Test
     void knifeRemovingLeaseConditionTakesTeeth() throws Exception {
         long run = newRun();
@@ -2310,7 +2313,7 @@ class OpsRoutineBehaviorIT {
                 .as("还原后 lease 条件重新生效").isEqualTo("LEASE_NOT_HELD");
     }
 
-    /** 🔴 刀三：摘掉 ops_approve_plan 的**资格位一次性消费** ⇒ 高权拨回的待审态又被批准。 */
+    /** 摘掉 ops_approve_plan 的资格位校验：曾被驳回（资格位=0）的计划又被批准，证明「审批不可重开」真的依赖资格位。 */
     @Test
     void knifeRemovingEligibilityCheckTakesTeeth() throws Exception {
         long plan = newPlan("'reconcile_order_payment'", "'{\"order_id\":41}'", "'{}'");
@@ -2337,7 +2340,7 @@ class OpsRoutineBehaviorIT {
                 .as("还原后资格门重新生效").isEqualTo("NOT_ELIGIBLE");
     }
 
-    /** 🔴 刀四：让 ops_run_lifecycle 的**续租也 +1 fence** ⇒ 「fence 递增只发生在领取/夺权」这条断言必须红。 */
+    /** 让 ops_run_lifecycle 的续租也把 fence +1：证明「fence 递增只发生在领取/夺权」这条断言真的在盯 fence 值。 */
     @Test
     void knifeBumpingFenceOnRenewTakesTeeth() throws Exception {
         long run = newRun();
@@ -2354,8 +2357,8 @@ class OpsRoutineBehaviorIT {
                 new String[]{"SET `lease_until` = DATE_ADD(NOW(), INTERVAL p_lease_seconds SECOND), `heartbeat_at` = NOW()",
                         "SET `lease_until` = DATE_ADD(NOW(), INTERVAL p_lease_seconds SECOND), `heartbeat_at` = NOW(), `fence` = `fence` + 1"}),
                 () -> {
-                    // 🔴 D-M5d2-1 之后本刀口径更新：续租偷涨 fence ⇒ **复读三件套当场不成立** ⇒ 过程直接拒
-                    //   （比"涨了却仍返回 RENEWED"更严）；fence 确实被涨 ⇒「续租不动 fence」那条断言仍有牙。
+                    // 续租偷涨 fence 时，入参 fence 与库里新值不符，三件套当场不成立，过程直接拒
+                    // （比"涨了却仍返回 RENEWED"更严）；fence 确实被涨，「续租不动 fence」那条断言仍能抓到。
                     assertThat(lifecycle(run2, 2, "worker-A", 900, Integer.parseInt(g0), null, null)
                             .get("result_code")).isEqualTo("LEASE_NOT_HELD");
                     assertThat(runCol(run2, "`fence`", "f"))
@@ -2370,7 +2373,7 @@ class OpsRoutineBehaviorIT {
         assertThat(runCol(run3, "`fence`", "f")).as("还原后续租又不动 fence 了").isEqualTo(h0);
     }
 
-    /** 🔴 刀五（加测）：摘掉 op=5 的**值域门 + 来源门** ⇒ 2 元硬闸被它自己的合法入口击穿。 */
+    /** 摘掉 op=5 的值域门与来源门：请求体自报的限额得以写入，证明 2 元硬闸真的依赖这两道门。 */
     @Test
     void knifeMakingLimitComeFromRequestBodyTakesTeeth() throws Exception {
         long run = newRun();
@@ -2396,7 +2399,7 @@ class OpsRoutineBehaviorIT {
         assertThat(runCol(run3, "`budget_limit`", "v")).isEqualTo("2.0000");
     }
 
-    /** 🔴 刀六（加测）：把 op=2 结算也套上限守卫 ⇒「超额照实入账」那条口径必须红。 */
+    /** 给 op=2 结算也套上限守卫：超额账单被拒而漏记，证明「超额照实入账」是有意设计、断言真的在盯它。 */
     @Test
     void knifeApplyingCeilingToSettlementTakesTeeth() throws Exception {
         long run = newRun();
@@ -2410,7 +2413,7 @@ class OpsRoutineBehaviorIT {
         assertThat(budget(run2, 1, 1, q("R-" + run2 + "-1"), "0.3000", "pt-v1", "fx-v1").get("result_code"))
                 .isEqualTo("RESERVED");
         mutateAndRestore("PROCEDURE", "ops_budget_apply", List.<String[]>of(
-                // 🔴 跨行锚点：单行 WHERE 在 op=2 与 op=3 各出现一次（探针 3 量到 2 次命中）⇒ 必须带上前一行才只改结算那一路
+                // 跨行锚点：单行 WHERE 在 op=2 与 op=3 各出现一次，必须带上前一行才只改到结算那一路
                 new String[]{"`budget_overrun`  = IF(v_set_ev = 1, 1, `budget_overrun`),\n"
                         + "                   `last_event_seq`  = v_new_seq\n"
                         + "             WHERE id = p_run_id AND `fence` = p_fence AND `budget_reserved` >= v_orig_amt;",
@@ -2435,7 +2438,7 @@ class OpsRoutineBehaviorIT {
                 .as("还原后结算不再受上限守卫挡").isEqualTo("SETTLED");
     }
 
-    /** 刀七（加测）：摘掉 op=4「必须先有结算事实」的前态断言 ⇒ 待核账可以顶替结算落账。 */
+    /** 摘掉 op=4「必须先有结算事实」的前置校验：待核账可以顶替结算落账，证明该校验真的在挡这条路。 */
     @Test
     void knifeAllowingPendingWithoutSettlementTakesTeeth() throws Exception {
         long run = newRun();

@@ -20,17 +20,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * MO-WRAP-W5 判据（D-1 本地桩形状档）：B-3 `execute_approved_refund` 的执行链
- * `POST /internal/returnApply/{id}/refund`（portal 侧全部门：通道可用 / 申请单已完成(2) /
- * 物流单号非空 / 金额 0&lt;amount≤pay / bindRefundTrade 幂等号先落库再调通道）。
+ * 退款执行链 {@code POST /internal/returnApply/{id}/refund} 的集成测试（本地桩档）：
+ * 用 {@code mall.refund.channel=local} 的本地桩代替真实支付宝通道，验证 portal 侧整条链路的守卫——
+ * 通道可用 / 申请单已完成(status=2) / 物流单号非空 / 金额 0&lt;amount≤pay / bindRefundTrade 的幂等号先落库再调通道。
  *
- * <p>四格（{@code mall.refund.channel=local} 本地桩，读数一律标「通道未验」——桩证明的是
- * 我方链路形状，不是"退款成功"）：① 成功链（refund_status 0→1 + 幂等号绑定 + 成功收口）；
- * ② **幂等重放**（已成功 ⇒ 直接短路返回，幂等号/状态一字不动）；③ 状态门（申请单还在待处理 ⇒ 拒，
- * 零写）；④ 物流单号门（已完成但没单号 ⇒ 拒，零写 —— T-48：单号是"货真回来了"的唯一系统证据）。
+ * <p>四条场景：① 成功链（refund_status 0→1 + 幂等号绑定 + 成功状态落库）；② 幂等重放（已成功再请求 ⇒
+ * 直接短路返回，幂等号与状态一字不动）；③ 状态门（申请单还在待处理 ⇒ 拒，零写入）；
+ * ④ 物流单号门（已完成但没单号 ⇒ 拒，零写入——物流单号是“货确实退回来了”的唯一系统证据）。
  *
- * <p>🔴 变异锚点：本链路的守卫全在 {@code AlipayRefundServiceImpl}（既有件的既有判据族），
- * 本 IT 钉的是「桩档整链可达 + 门都真拦」。夹具号段 995_9xx 子段，{@code @AfterEach} 删净。
+ * <p>桩只能证明我方链路的形状，不能证明真实通道退款成功，通道侧行为另行验证。
+ * 本链路的守卫实现集中在 {@code AlipayRefundServiceImpl}；夹具使用 995_9xx 号段，{@code @AfterEach} 删净。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -77,7 +76,7 @@ class ExecuteApprovedRefundStubIT {
         registry.add("spring.data.redis.port", () -> String.valueOf(PortalItMiddleware.redisPort()));
     }
 
-    /** 造「已支付」订单（积分/成长值列不种 ⇒ 冲销折算 0，会员不存在时 P-23 口径空操作不抛）。 */
+    /** 造一条已支付订单：积分/成长值列不填（退款冲销折算为 0），member_id 指向不存在的会员（积分联动为空操作、不抛异常）。 */
     private void seedOrder(long id, String orderSn) {
         jdbc.update("DELETE FROM oms_order WHERE id = ?", id);
         jdbc.update("INSERT INTO oms_order (id, member_id, order_sn, create_time, status, pay_type, order_type,"

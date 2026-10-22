@@ -31,21 +31,21 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * M-REG：把 BUG-B1 那条「浏览记录删除的归属」判据固化进回归网 —— `docs/testing.md` §6 网外表**最后一条**。
+ * 浏览记录删除接口 {@code POST /member/readHistory/delete} 的归属校验：会员只能删除自己的浏览记录。
  *
- * <p>判据原文（09-21 curl 黑盒）：「`POST /member/readHistory/delete` A 传 B 的记录 id ⇒ `code:500`
- * 且 B 的文档仍在；混合传「自己 1 条 + 他人 1 条」→ `data:1`」。守卫本体 =
- * `MemberReadHistoryServiceImpl.delete` 的 `Criteria.where("_id").in(...).and("memberId").is(...)`（`:65`）——
- * ⛔ 只按 `_id` 删就会变成「任何会员拿到别人的记录 id 就能删他人浏览记录」。
+ * <p>被固化的行为：A 传 B 的记录 id ⇒ {@code code:500} 且 B 的文档仍在；
+ * 混合传"自己 1 条 + 他人 1 条"⇒ {@code data:1}，只删掉自己那条。守卫本体是
+ * {@code MemberReadHistoryServiceImpl.delete} 里的 {@code Criteria.where("_id").in(...).and("memberId").is(...)}——
+ * 若只按 {@code _id} 删，任何会员拿到别人的记录 id 就能删他人的浏览记录。
  *
- * <p>🔴 为什么这条要单开一个类 / 一套中间件：它是 §6 里**唯一**要 **Mongo** 的一条 —— 现有
- * {@link PortalItMiddleware} 只有 MySQL/Redis/RabbitMQ，Mongo 由本类自带
- * （`GenericContainer("mongo:4")`，镜像走本地标准短名，与中间件注释同因：本机 Docker Hub 直连不通）。
+ * <p>为什么单开一个类、自带一套中间件：这是本链路唯一依赖 <b>Mongo</b> 的用例，现有
+ * {@link PortalItMiddleware} 只提供 MySQL/Redis/RabbitMQ，Mongo 由本类自己起
+ * （{@code GenericContainer("mongo:4")}，用本地已有镜像的标准短名——本机 Docker Hub 直连不通）。
  *
- * <p>🔴 三条纪律照 {@code OwnershipGuardIT}：① 会员态只能由**真 HTTP** `/sso/login` 建立，且反证类断言
- * **必须带正向对照**（本人删自己的仍要 `code:200 / data:1`，否则「删不动」可能只是链路坏了）；
- * ② 夹具号段 997_4xx 并在 `@AfterEach` 清干净（Mongo 按 memberId、MySQL 按 id）；
- * ③ `@RequestParam("ids")` 是**查询参数**（可重复键），不是请求体。
+ * <p>夹具纪律与 {@code OwnershipGuardIT} 相同：会员登录态只能由真实 HTTP {@code /sso/login} 建立，
+ * 拒绝类断言必须配正向对照（本人删自己的仍要 {@code code:200 / data:1}，否则"删不动"可能只是链路坏了）；
+ * 夹具数据落在 997_4xx 号段并在 {@code @AfterEach} 清干净（Mongo 按 memberId、MySQL 按 id）；
+ * {@code @RequestParam("ids")} 是查询参数（可重复键），不是请求体。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -70,7 +70,7 @@ class ReadHistoryOwnershipIT {
     private static final String MEMBER_PASSWORD = "it-rh-" + Long.toHexString(System.nanoTime());
     private static final String TEST_ONLY_JWT_SECRET = "it-transient-" + UUID.randomUUID();
 
-    /** `mongo:4` = 本机已有镜像的**标准短名**（本机 Docker Hub 直连不通 ⇒ 不走远端拖取） */
+    /** mongo:4 用的是本机已有镜像的标准短名（本机 Docker Hub 直连不通，不走远端拉取） */
     private static final GenericContainer<?> MONGO = new GenericContainer<>("mongo:4").withExposedPorts(27017);
 
     @Autowired
@@ -79,8 +79,8 @@ class ReadHistoryOwnershipIT {
     @Autowired
     private MongoTemplate mongoTemplate;
 
-    /** 🔴 集合名**现场取**（与 `MemberReadHistoryServiceImpl` 同源：`getCollectionName(实体)`）——
-     *  自己写个字符串常量就是第二份知识，实体一改名两边就错开。 */
+    /** 集合名现场从实体取（与 {@code MemberReadHistoryServiceImpl} 同源，都走 getCollectionName）——
+     *  另写一个字符串常量就成了第二份知识，实体一改名两边就错开。 */
     private String collection() {
         return mongoTemplate.getCollectionName(MemberReadHistory.class);
     }
@@ -130,8 +130,8 @@ class ReadHistoryOwnershipIT {
                 + "', '" + nickname + "', '" + phone + "', 1, NOW())";
     }
 
-    /** 🔴 用**原始 Document**（`_id` 真是 ObjectId）：守卫那条 Criteria 也按 ObjectId 比，
-     *  走实体插入会因 `@Id` 是 String 而形态不一致（服务注释里记着这个坑）。 */
+    /** 用原始 Document 插入，让 {@code _id} 真的是 ObjectId：删除守卫的 Criteria 也按 ObjectId 比较，
+     *  走实体插入会因 {@code @Id} 是 String 而两边形态不一致。 */
     private String insertDoc(long memberId, String productName) {
         ObjectId oid = new ObjectId();
         mongoTemplate.insert(new Document("_id", oid)

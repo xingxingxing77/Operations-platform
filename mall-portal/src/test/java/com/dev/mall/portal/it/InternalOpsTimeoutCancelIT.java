@@ -22,24 +22,26 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * MO-M11 工单 **11-5** 判据（卡 M11）：**超时关单的受控触发口转正** —— 把原先只有 dev 门控
- * （{@code OmsPortalOrderDevOpsController#cancelTimeOutOrder}，整类 {@code @ConditionalOnProperty(mall.order.dev-endpoints.enabled)}
- * ⇒ 只在 {@code application-dev.yml} 存在）的能力，补一个 **{@code /internal/ops/**} 受控口**
- * （路径在 {@code /internal/**} 下 ⇒ 由既有 {@code InternalAuthInterceptor} 自动要求 {@code X-Mall-Internal-Token}）。
+ * 超时关单受控触发口 {@code POST /internal/ops/orders/timeout-cancel} 的集成测试。
+ * 原先的触发入口 {@code OmsPortalOrderDevOpsController#cancelTimeOutOrder} 整类挂在
+ * {@code @ConditionalOnProperty(mall.order.dev-endpoints.enabled)} 上，只在 dev 配置下存在；
+ * 新增的 {@code /internal/ops/**} 路径由既有 {@code InternalAuthInterceptor} 统一要求
+ * {@code X-Mall-Internal-Token}，本类验证这层守卫与真实触发行为。
  *
- * <p>四格 + 一格正面对照：
+ * <p>覆盖四个场景 + 一个正向对照：
  * <ol>
  *   <li><b>无 token ⇒ 拒绝</b>（受控口不是裸口）；</li>
  *   <li><b>错 token ⇒ 拒绝</b>；</li>
  *   <li><b>带正确 token ⇒ 200 且真触发</b>：夹具造一张「超时未付款」单（含一条 {@code oms_order_item} 与足量
  *       {@code lock_stock}）⇒ 调用后该单 {@code status=4}（已关闭）且返回的取消数 ≥1；</li>
- *   <li><b>重复调用 ⇒ 不重复作用</b>（该单已 status=4，再扫不到它）—— 幂等的来源是 CAS 本身；</li>
- *   <li><b>阳性对照</b>：同实例 {@code /internal/ops/payments/active-query} 带 token ⇒ 200（证明内部前缀门可用，
- *       否则上面三条"拒绝"可能是恒真）。</li>
+ *   <li><b>重复调用 ⇒ 不重复作用</b>（该单已是 status=4，再扫不到它）—— 幂等来源是状态更新本身的 CAS 语义；</li>
+ *   <li><b>正向对照</b>：同实例的 {@code /internal/ops/payments/active-query} 带 token ⇒ 200（证明内部前缀门可用，
+ *       否则上面两条"拒绝"可能是恒真）。</li>
  * </ol>
  *
- * <p>🔴 变异锚点：把新控制器从 {@code /internal/ops/**} 挪到不受内部前缀门管的前缀（或摘掉类上的映射）⇒
- * 第 1/2 格恰红。夹具号段 995_9xx（避开 {@code OpsPayQueryIT} 的 996_9xx），{@code @AfterEach} 删净。
+ * <p>守卫位置约束：控制器必须挂在 {@code /internal/ops/**} 前缀下、受内部凭据拦截器管辖；
+ * 若挪到别的前缀或摘掉映射，第 1/2 条应失败。夹具号段 995_9xx（避开 {@code OpsPayQueryIT} 的 996_9xx），
+ * {@code @AfterEach} 删净。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -54,7 +56,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "seckill.preheat-scan-ms=3600000",
         "seckill.cancel-sweep-ms=3600000",
         "seckill.reconcile-scan-ms=3600000",
-        // 关掉「普通订单超时取消」的定时器：否则它与本判据抢同一批超时单（dev/prod 各自置 true，IT 必须关）
+        // 关掉「普通订单超时取消」的定时器：否则它会与本测试抢同一批超时单（dev/prod 配置各自置 true，集成测试必须关）
         "mall.order.timeout-cancel.enabled=false",
 })
 @AutoConfigureMockMvc
@@ -97,9 +99,9 @@ class InternalOpsTimeoutCancelIT {
         Long sku = jdbc.queryForObject(
                 "SELECT id FROM pms_sku_stock WHERE id NOT IN (98, 102) ORDER BY id LIMIT 1", Long.class);
         assertThat(sku).as("夹具库要有至少一行 pms_sku_stock").isNotNull();
-        // 🔴 夹具面：把选中 SKU 的 lock_stock 抬到 ≥1 —— 取消单要「解除锁定」，
-        //   而 `releaseSkuStockLockOrRollBack` 带 `lock_stock - n >= 0` 守卫：lock_stock=0 时 0 行 ⇒ 该单回滚。
-        //   夹具库种子行的 lock_stock 多为 0，所以这里显式把这一行抬起来（⚠️ 只在 Testcontainers 的夹具库上，容器用完即弃）。
+        // 夹具面：把选中 SKU 的 lock_stock 抬到 ≥1 —— 取消单要「解除锁定」，
+        //   而 `releaseSkuStockLockOrRollBack` 带 `lock_stock - n >= 0` 守卫：lock_stock=0 时更新 0 行 ⇒ 该单回滚。
+        //   夹具库种子行的 lock_stock 多为 0，所以这里显式把这一行抬起来（只在 Testcontainers 的夹具库上，容器用完即弃）。
         jdbc.update("UPDATE pms_sku_stock SET lock_stock = GREATEST(IFNULL(lock_stock, 0), 1) WHERE id = ?", sku);
         jdbc.update("INSERT INTO oms_order (id, member_id, order_sn, create_time, status, pay_type, order_type,"
                 + " source_type, total_amount, pay_amount, confirm_status, delete_status, receiver_name, receiver_phone)"
@@ -119,7 +121,7 @@ class InternalOpsTimeoutCancelIT {
     void cleanup() {
         jdbc.update("DELETE FROM oms_order_item WHERE order_id = ?", ORDER_ID);
         jdbc.update("DELETE FROM oms_order WHERE id = ?", ORDER_ID);
-        // 11-5⑥ 的有界扫描夹具（两条固定号）也一并删净
+        // 有界扫描用例的两条固定号夹具（995941/995942）也一并删净
         jdbc.update("DELETE FROM oms_order_item WHERE order_id IN (995941, 995942)");
         jdbc.update("DELETE FROM oms_order WHERE id IN (995941, 995942)");
     }
@@ -171,22 +173,22 @@ class InternalOpsTimeoutCancelIT {
     }
 
     /**
-     * 🔴 卡 M11 第五件：注册表 `run_timeout_cancel_sweep.params_schema` 声明的 `batch_limit` 必须在**真 SQL**上有牙
-     * ——有界扫描只关这么多个，剩下的留待下一轮。
+     * 注册表 {@code run_timeout_cancel_sweep.params_schema} 声明的 {@code batch_limit} 必须真起作用：
+     * 有界扫描只关这么多个，剩下的留待下一轮。
      *
-     * <p>做法（为了确定性）：先把库里**当前**的超时集合清零（`closeAllOverdueNow()`），再种 2 张确已超时的单
-     * ⇒ 超时集合恰为本用例那 2 张 ⇒ `batch_limit=1` 时**必然**只关 1 张（否则别的种子单会把名额抢走）。
+     * <p>做法（为了确定性）：先把库里当前的超时集合清零（{@code closeAllOverdueNow()}），再种 2 张确已超时的单
+     * ⇒ 超时集合恰为本用例那 2 张 ⇒ {@code batch_limit=1} 时必然只关 1 张（否则别的种子单会把名额抢走）。
      *
-     * <p>🔴 变异靶：把 `PortalOrderDao.xml#getTimeOutOrders` 的 {@code <if test="limit != null">LIMIT</if>} 摘掉
-     * ⇒ 这一格恰红（2 张全被关）。
+     * <p>守卫位置约束：若把 {@code PortalOrderDao.xml#getTimeOutOrders} 的
+     * {@code <if test="limit != null">LIMIT</if>} 摘掉，本条应失败（2 张全被关）。
      */
     @Test
     @DisplayName("11-5⑥：batch_limit 有界扫描 —— 只关 1 张（剩下的留待下一轮；证明注册表声明的参数真有牙）")
     void batchLimitBoundsTheSweep() throws Exception {
         closeAllOverdueNow();
-        // 🔴 两张单都要有 `oms_order_item` + 足量 lock_stock：取消要「解除锁定」，而
+        // 两张单都要有 `oms_order_item` + 足量 lock_stock：取消要「解除锁定」，而
         //   `releaseSkuStockLockOrRollBack` 带 `lock_stock - n >= 0` 守卫 —— 缺要素的那张会被回滚、根本关不掉
-        //   （同 11-5③ 的夹具面注释）。两张共用一行 SKU、把 lock_stock 抬到 2 ⇒ 各释放 1 都够。
+        //   （同上文的夹具面说明）。两张共用一行 SKU、把 lock_stock 抬到 2 ⇒ 各释放 1 都够。
         Long sku = jdbc.queryForObject("SELECT id FROM pms_sku_stock WHERE id NOT IN (98, 102) ORDER BY id LIMIT 1", Long.class);
         assertThat(sku).as("夹具库要有至少一行 pms_sku_stock").isNotNull();
         jdbc.update("UPDATE pms_sku_stock SET lock_stock = GREATEST(IFNULL(lock_stock, 0), 2) WHERE id = ?", sku);
@@ -208,8 +210,8 @@ class InternalOpsTimeoutCancelIT {
     }
 
     /**
-     * 造一张**确已超时**的待付款单（带一条订单行）。
-     * 🔴 `create_time` 前推 {@code normal_order_overtime + 60} 分钟现算 —— `mall.sql:852` 种子的窗宽是 **120** 分钟
+     * 造一张确已超时的待付款单（带一条订单行）。
+     * {@code create_time} 按当前配置 {@code normal_order_overtime + 60} 分钟前推 —— 种子数据的窗宽是 120 分钟
      * （不是 60），写死「2 小时」会恰好压在边界上、该单根本不算超时。
      */
     private void seedOverdueOrder(long orderId, String orderSn, long sku) {
@@ -223,13 +225,13 @@ class InternalOpsTimeoutCancelIT {
                 orderId, orderSn, 1L, sku, new BigDecimal("10.00"));
     }
 
-    /** 把**当前**「应超时未关」的单先全部关掉 ⇒ 本用例种进去的那几张成为唯一候选（判据才确定）。 */
+    /** 把当前「应超时未关」的单先全部关掉 ⇒ 本用例种进去的那几张成为唯一候选（结果才确定）。 */
     private void closeAllOverdueNow() {
         jdbc.update("UPDATE oms_order SET status=4 WHERE status=0 AND IFNULL(order_type,0)=0"
                 + " AND create_time < DATE_SUB(NOW(), INTERVAL " + normalOrderOvertime() + " MINUTE)");
     }
 
-    /** `oms_order_setting.normal_order_overtime`（种子 = 120 分钟；读不到就 fail-loud，⛔ 不猜默认值）。 */
+    /** 读取 {@code oms_order_setting.normal_order_overtime}（种子值为 120 分钟；读不到就报错终止，不猜默认值）。 */
     private long normalOrderOvertime() {
         Long v = jdbc.queryForObject("SELECT normal_order_overtime FROM oms_order_setting WHERE id = 1", Long.class);
         assertThat(v).as("夹具库必须有 order_setting 第 1 行（超时窗宽的唯一来源）").isNotNull();

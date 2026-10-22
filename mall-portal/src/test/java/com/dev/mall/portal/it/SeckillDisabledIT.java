@@ -25,19 +25,18 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Q5 步骤 3 的最后一格：{@code seckill.enabled=false} ⇒ {@code SeckillTradeService.grab()} 的**第一行**就返回
- * （{@code SeckillTradeService.java:95-97}），不进 Lua、不建单、不写任何 Redis 键。
+ * {@code seckill.enabled=false} 时，{@code SeckillTradeService.grab()} 必须在第一行就返回
+ * （见 {@code SeckillTradeService.java:95-97}）：不进 Lua、不建单、不写任何 Redis 键。
  *
- * 🔴 为什么不是 {@code @Nested} 嵌套类（本轮实测，别再重试一遍）：把
+ * <p>为什么用独立顶层类而不是 {@code @Nested} 嵌套类：实测把
  * {@code @Nested + @TestPropertySource(properties = "seckill.enabled=false")} 挂在
- * {@code SeckillConcurrencyIT} 里，实测 Spring **只起了一个上下文**，嵌套用例拿到的仍是外层那枚
- * {@code SeckillProperties} 单例 —— 断言 {@code properties.isEnabled()} 直接拿到
- * {@code Expecting value to be false but was true}（12 条里 1 红，04:52:34）。
- * 也就是说嵌套类的 {@code @TestPropertySource} 没有参与该上下文的属性绑定 ⇒ 这条判据在
- * {@code @Nested} 形态下测不出任何东西。取证见
- * {@code error/2026-09-22-Q5h轮-嵌套TestPropertySource不落到ConfigurationProperties.md}。
- * 另两个选项都被排除：改外层属性会把 A/B/E 三条真并发一起打掉；{@code properties.setEnabled(false)} 是在测里改生产 bean 的状态。
- * ⇒ 独立顶层类 = 属性真走一遍绑定，代价只是多一个 Spring 上下文（三台中间件是 JVM 内单例，不重复起容器）。
+ * {@code SeckillConcurrencyIT} 里，Spring 只起一个上下文，嵌套用例拿到的仍是外层那枚
+ * {@code SeckillProperties} 单例——断言 {@code properties.isEnabled()} 直接拿到
+ * {@code Expecting value to be false but was true}。也就是说嵌套类的 {@code @TestPropertySource}
+ * 没有参与该上下文的属性绑定，这条分支在 {@code @Nested} 形态下测不出任何东西。
+ * 另两个选项也被排除：改外层属性会把 {@code SeckillConcurrencyIT} 的真并发用例一起打掉；
+ * 在测试里调 {@code properties.setEnabled(false)} 是在改生产 bean 的状态。
+ * 独立顶层类让属性真走一遍绑定，代价只是多一个 Spring 上下文（中间件是 JVM 内单例，不重复起容器）。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -134,8 +133,8 @@ class SeckillDisabledIT {
     void grabIsRejectedBeforeAnySideEffect() throws SQLException {
         assertThat(properties.isEnabled())
                 .as("前置：属性必须真落到这个上下文，否则后面断的都不是「开关关掉」这条分支").isFalse();
-        // 🔴 同上下文的阳性对照：夹具的场次此刻**正在进行中**、商品配置也齐 ⇒ 被拒的唯一原因就是开关。
-        // 少了这一句，「场次没开」「商品没配」这类假绿同样会让下面的断言通过。
+        // 先证夹具本身成立：场次此刻正在进行中、商品配置也齐全，被拒的唯一原因才只能是开关。
+        // 少了这一步，夹具问题（场次没开、商品没配）造成的拒绝同样会让下面的断言通过，测的就不是开关了。
         var window = sessionService.window(SESSION_ID);
         assertThat(window).as("夹具场次必须查得到").isNotNull();
         assertThat(window.statusAt(new Date())).as("夹具必须落在进行中").isEqualTo("IN_PROGRESS");

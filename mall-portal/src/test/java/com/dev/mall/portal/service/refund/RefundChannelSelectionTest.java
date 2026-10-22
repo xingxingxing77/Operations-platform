@@ -7,11 +7,12 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 退款通道的**接线**判据：哪一档配置拿到哪一枚实现。
+ * 退款通道的装配测试：验证哪一档配置加载到哪一枚实现。
  *
- * <p>🔴 钉的是安全边界不是便利：{@code local} 桩永远只在 {@code mall.refund.channel=local} 时存在，
- * 而 {@code application.yml} 基线是 {@code alipay} ⇒ prod/compose 不改配置就拿不到「一句假成功就把
- * {@code refund_status} 写成 1」的那枚 bean。反向那一半（默认没有桩）比正向那一半更值得断。
+ * <p>这里守的是安全边界而不是便利：{@code local} 桩只在 {@code mall.refund.channel=local} 时才存在，
+ * 而 {@code application.yml} 的默认值是 {@code alipay}，所以生产或 compose 环境不改配置就拿不到
+ * 「不真正调用支付渠道、直接把 {@code refund_status} 写成 1」的那枚桩 bean。
+ * 默认配置下拿不到桩这一反向断言，比 {@code local} 下能拿到桩这一正向断言更关键。
  */
 class RefundChannelSelectionTest {
 
@@ -19,8 +20,8 @@ class RefundChannelSelectionTest {
             // AlipayRefundChannel 要注入 AlipayClient（真上下文里由 AlipayClientConfig 给），这里给个 mock，
             // 为的是让「选哪枚实现」这件事不被依赖缺失干扰
             .withBean(com.alipay.api.AlipayClient.class, () -> org.mockito.Mockito.mock(com.alipay.api.AlipayClient.class))
-            // 批297：真通道还多一份 AlipayConfig（凭据就绪守卫读的就是它，见 AlipayRefundChannel.unconfiguredCredentials）。
-            // 这里给一个四格全空的实例 ⇒ 本类只断「选到的是哪枚 bean」，不叫真通道的 ensureUsable()，所以空值不影响判据。
+            // 真实通道还额外依赖一份 AlipayConfig（支付凭据是否就绪的校验读取的就是它，见 AlipayRefundChannel.unconfiguredCredentials）。
+            // 这里给一个四个字段全空的实例：本类只验证选到的是哪枚 bean，不会调用真实通道的 ensureUsable()，所以空值不影响结果。
             .withBean(com.dev.mall.portal.config.AlipayConfig.class, com.dev.mall.portal.config.AlipayConfig::new)
             .withUserConfiguration(AlipayRefundChannel.class, LocalStubRefundChannel.class);
 

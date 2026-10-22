@@ -16,15 +16,15 @@ import java.sql.Statement;
 import java.util.List;
 
 /**
- * ES 链路用例要起的两样中间件：MySQL（含 mall.sql 夹具）+ Elasticsearch（带 IK 分词插件的本地镜像）。
+ * ES 链路用例要用的两样中间件：MySQL（含 mall.sql 夹具）+ Elasticsearch（带 IK 分词插件的本地镜像）。
  *
  * <p>JVM 内单例 —— 一次 mvn 只起一套，与 mall-portal 的 {@code MallMysqlContainer} 同一形状。
  *
- * <p>🔴 镜像必须写本地已有的标准短名：本机 Docker Hub 直连不通，写成本地没有的 tag 会当场触发拉取并失败。
+ * <p>镜像必须写本地已有的标准短名：本机 Docker Hub 直连不通，写成本地没有的 tag 会当场触发拉取并失败。
  * ES 用 {@code mall-es-ik:8.12.0} 而不是官方 {@code elasticsearch:8.12.0} —— {@code EsProduct} 的 name/subTitle
  * 声明了 {@code analyzer = "ik_max_word"}，没有 IK 插件的镜像建索引即 400。
  *
- * <p>🔴 这两个容器与共享的 mall-mysql / mall-es 无关：dump 里每张表都带 DROP TABLE IF EXISTS，
+ * <p>这两个容器与共享的 mall-mysql / mall-es 无关：dump 里每张表都带 DROP TABLE IF EXISTS，
  * 跑在共享库上会清掉业务数据，所以断言一律对着容器里的独立库。
  */
 final class SearchItMiddleware {
@@ -45,10 +45,10 @@ final class SearchItMiddleware {
     private static final List<String> SCHEMA_SCRIPTS = List.of(
             "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
             "upgrade-return-tracking.sql",
-            // 🔴 批68：FAQ 语料（只 INSERT，零 DDL ⇒ 表数仍 78）
+            // FAQ 语料（只 INSERT，零 DDL ⇒ 表数仍 78）
             "upgrade-cms-help.sql");
 
-    /** 与 mall-portal 的 ContainerSmokeIT 同一条实测读数：四份 SQL 灌完 = 78 张表 */
+    /** 灌完全部 SCHEMA_SCRIPTS 后库里的表数（与 mall-portal 的 ContainerSmokeIT 的实测读数一致） */
     private static final int EXPECTED_TABLES = 78;
 
     private static volatile boolean started;

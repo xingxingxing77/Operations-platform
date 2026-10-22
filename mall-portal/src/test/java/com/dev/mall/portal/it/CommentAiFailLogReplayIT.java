@@ -29,13 +29,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 批201 · 失败账的**运维两个口**（只读对账 + 重放）的真库判据（C 档 · 独立容器 MySQL）。
+ * 评论 AI 分析失败记录表（{@code pms_comment_ai_fail_log}）两个运维接口的真库集成测试（独立容器 MySQL）：
+ * 只读对账 + 重放。
  *
- * <p>🔴 本类自带一个**桩 mall-ai**（JDK 自带的 {@code HttpServer}，回 {@code analyzed=true}）——
- * 判据④「重放成功 ⇒ 该行转 RESOLVED、`replay_time` 非空、六列回写生效、⛔ 行不删」需要一次**真的成功分析**，
- * 而它只有在"分析口回 analyzed=true"时才会发生。桩只回这一种形状，⛔ 不模拟别的分支。
+ * <p>本类自带一个 mall-ai 桩（JDK 自带的 {@code HttpServer}，分析接口一律回 {@code analyzed=true}）——
+ * “重放成功 ⇒ 该行转 RESOLVED、replay_time 非空、六列回写、行不删”这组断言需要一次真的成功分析才会发生。
+ * 桩只回这一种形状，不模拟失败等其他分支。
  *
- * <p>两格：① **只读对账口**（带/不带内部 token 两态 —— 不带必须被挡）；② **重放口**（PENDING 行 → 跑一次 → 转 RESOLVED）。
+ * <p>覆盖两块：只读对账口（带/不带内部 token 两态 —— 不带必须被挡）；重放口（PENDING 行 → 跑一次 → 转 RESOLVED）。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -62,10 +63,10 @@ class CommentAiFailLogReplayIT {
     private CommentAiFailLogDao failLogDao;
 
     /**
-     * 桩：mall-ai 的 `/analysis/comment` 一律回 analyzed=true（判据④要的"真成功"）。
+     * 桩：mall-ai 的 {@code /analysis/comment} 一律回 analyzed=true（重放断言需要的“真成功”）。
      *
-     * <p>🔴 用**静态初始化块**起（⛔ 不是 @BeforeAll）：`@DynamicPropertySource` 在**上下文创建时**就被求值，
-     * 而那一刻早于 JUnit 的 @BeforeAll ⇒ 写在 @BeforeAll 里会拿到 null。
+     * <p>用静态初始化块而不是 @BeforeAll 启动：{@code @DynamicPropertySource} 在 Spring 上下文创建时就被求值，
+     * 而那一刻早于 JUnit 的 @BeforeAll，写在 @BeforeAll 里会拿到 null。
      */
     static {
         try {

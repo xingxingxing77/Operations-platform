@@ -62,30 +62,39 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * MO-M7b-2b：{@code OpsRepairGateway} 的**八组行为判据**（卡 M7 步骤 1 的 IT 八组）
- * ＋ MO-M7h 追加的**组 9/组 10**（§5-7f-D：portal 4xx 契约信封 ⇒ 明确失败，⛔ 不误判「响应丢失」）
- * ＋ MO-M10c 追加的**组 11/组 12**（卡 M10 §判据「禁用档不可执行」的**执行侧**那半：动作未注册/`enabled=false`
- * 即使拿到真签的 precheck 令牌也被网关自己拒且零副作用 —— 与 precheck 那半正交）。
+ * {@code OpsRepairGateway}（运营修复动作执行网关）的行为测试集，覆盖：
+ * 批准后执行、独立验证器按库读数判 VERIFIED 并回写计划/事件终态（组 1）；
+ * 同键幂等与异键冲突（组 2）；incident 离场后计划转 STALE（组 3）；
+ * portal 回 200 但未写库时验证器判 FAILED（组 4）；风险等级 L3 拒执（组 5）；
+ * 执行人不得等于审批人（组 6）；响应丢失转 RECOVERING 后按库读数恢复且无第二次副作用（组 7）；
+ * 恢复扫描领取、双 worker 竞争与迟到请求（组 8）；
+ * portal 4xx 契约信封按明确失败处理而不误判为「响应丢失」（组 9/组 10）；
+ * 禁用/未注册动作即使拿到有效 precheck 令牌也被网关自身拒绝（组 11/组 12）；
+ * 注册表 schema_version 变更使命令摘要失效（组 13）；动作必须有网关执行器（组 14）；
+ * L1 免审批档从 PRECHECKED 直进执行（组 15）；秒杀余量重推（组 16）；
+ * 异步 ES 失败账重放（组 17）；超时关单扫描（组 18）；库存锁定账修复（组 19）；
+ * 模型建议计划进真实执行链（组 19 实验）；已支付订单关闭（组 20）；
+ * 以及终态回写被恢复方夺权后原线程不得覆写结果（Order 99）。
  *
- * <p>形制抄 {@code OpsRoutineBehaviorIT}（专属容器 + CLI 灌 {@code upgrade-ops-user.sql}）：
- * <b>不走 Spring 上下文</b>——本 IT 只关心网关层编排（守卫顺序 / 幂等 / 审计 / fencing），
+ * <p>形制同 {@code OpsRoutineBehaviorIT}（专属容器 + 用 mysql CLI 灌 {@code upgrade-ops-user.sql}）：
+ * 不走 Spring 上下文——本测试只关心网关层编排（守卫顺序 / 幂等 / 审计 / fencing），
  * 直构 {@code OpsRepairGateway}+{@code OpsRepairVerifier}+桩 {@code PortalOpsClient}，
  * 既最精确也最快，且避开 nacos / sa-token / Feign HTTP 抖动。
  *
- * <p>🔴 <b>专属容器必须叫 {@code mall}</b>（={`@link MySQLContainer#withDatabaseName}`）：{@code upgrade-ops-user.sql}
+ * <p>专属容器必须叫 {@code mall}（见 {@link MySQLContainer#withDatabaseName}）：{@code upgrade-ops-user.sql}
  * 是 {@code mall.} 限定的表级授权 + {@code SQL SECURITY DEFINER}，在名为 {@code mall_admin_it} 的共享夹具库里
- * 跑不动（实测 1227/1146）⇒ 只在自带 {@code mall} 库的容器里灌得进去（§5-Q1 自决案 丁）。
- * 先例 = portal 的 {@code OpsRoutineBehaviorIT} / {@code UnmigratedSchemaGuardIT:44-48}。
+ * 无法执行（MySQL 报 1227/1146），只能在自带 {@code mall} 库的容器里灌入。
+ * 同样做法的先例：portal 的 {@code OpsRoutineBehaviorIT} / {@code UnmigratedSchemaGuardIT}。
  *
- * <p>🔴 <b>夹具脚本比 {@code AdminItMiddleware} 多一份 {@code upgrade-comment-ai-fail.sql}</b>：
- * ops 用户脚本 §0 前置硬断言要求 {@code pms_comment_ai_fail_log} 在位，而中间件那份清单没有它
- * （⛔ 不改既有中间件，本 IT 自带清单）。
+ * <p>夹具脚本比 {@code AdminItMiddleware} 多一份 {@code upgrade-comment-ai-fail.sql}：
+ * ops 用户脚本的前置断言要求 {@code pms_comment_ai_fail_log} 在位，而中间件那份清单没有它
+ * （不改既有中间件，本测试自带清单）。
  *
- * <p>🔴 <b>变异锚点（AGENTS.md §6-2 第二条硬规矩）</b>：摘掉 {@code OpsRepairGateway.execute()} 的
- * <b>职责分离守卫</b>（源码第 290~294 行那段 {@code if (actor.equals(approvedBy))}）⇒ 第 6 组
- * {@code executorMustDifferFromApprover} 恰红。<b>每刀按字节还原 + sha256 回读</b>。
+ * <p>守卫失效自检：把 {@code OpsRepairGateway.execute()} 的职责分离守卫（源码约第 290~294 行
+ * {@code if (actor.equals(approvedBy))} 那段）摘掉重跑，第 6 组 {@code executorMustDifferFromApprover}
+ * 必须失败；对源码做的每次临时改动都要按字节还原，并用 sha256 回读确认复原。
  *
- * <p>测试顺序用 {@code @Order(1..10)} 钉死：各组共享同一个库，乱序会让幂等/恢复计数互相污染。
+ * <p>测试顺序用 {@code @Order} 钉死：各组共享同一个库，乱序会让幂等/恢复计数互相污染。
  */
 @Tag("integration")
 @DisplayName("MO-M7b-2b 网关八组 + M7h 组9/10 + M10c 组11/12 + M10d 组13/14 + 卡M10启用段 组15 + 卡M11 组16/组17/组18（专属 mall 容器 + CLI 灌 ops 用户脚本 + 直构网关）")
@@ -97,31 +106,30 @@ class OpsRepairGatewayIT {
     private static final String PWD_PLACEHOLDER = "'<运行时注入>'";
     private static final String PRECHECK_SECRET = "it-m7b2b-precheck-secret-placeholder-not-a-secret";
     private static final String ACTION = "reconcile_order_payment";
-    /** 卡 M10 启用段（L1 免审批档）：`approval_required=false` / `risk_level=1` 的券归还动作。 */
+    /** L1 免审批档动作：`approval_required=false` / `risk_level=1` 的券归还动作。 */
     private static final String ACTION_COUPON = "return_coupon_by_order";
-    /** 卡 M11（C-2）：`approval_required=false` / `risk_level=1` 的秒杀余量重推动作（执行口在本模块内）。 */
+    /** L1 免审批档动作：`approval_required=false` / `risk_level=1` 的秒杀余量重推动作（执行口在本模块内）。 */
     private static final String ACTION_SECKILL = "reconcile_seckill_stock";
     /** 本 IT 的 Redis 命名空间（喂给 service 与 verifier 的 `redis.database` 键，两边必须同值＝同批键）。 */
     private static final String SECKILL_NAMESPACE = "it-m11-seckill-ns";
-    /** 卡 M11 第三件（E-1）：**异步**动作 `replay_es_sync_failure`（执行口 = admin 自己的 internal 口）。 */
+    /** 异步动作 `replay_es_sync_failure`（执行口 = admin 自己的 internal 口）。 */
     private static final String ACTION_ES_SYNC = "replay_es_sync_failure";
-    /** 卡 M11 第五件（A-3）：**批量**动作 `run_timeout_cancel_sweep`（执行口 = portal 的受控 internal 口）。 */
+    /** 批量动作 `run_timeout_cancel_sweep`（执行口 = portal 的受控 internal 口）。 */
     private static final String ACTION_SWEEP = "run_timeout_cancel_sweep";
-    /** C-1（MO-M11-6b / D104-1）：库存锁定账修复，判定集 L1/E，L2（需审批）。 */
+    /** 库存锁定账修复动作，判定集 L1/E，L2（需审批）。 */
     private static final String ACTION_LEDGER = "reconcile_stock_lock_ledger";
-    /** 夹具专用号段（⛔ 不撞 98/102 两枚证据行，也不撞 seedOrder() 那一段）。 */
+    /** 夹具专用号段（避开 sku 98/102 这两行数据里刻意保留的原始记录，也不与 seedOrder() 的号段重叠）。 */
     private static final long LEDGER_SKU = 990_201L;
     private static final long LEDGER_ORDER = 990_301L;
-    /** MO-M10c 反证锚点：注册表里 `enabled=false`（`status=candidate`）的动作。
-     *  🔴 2026-10-21 换锚：原锚 `reconcile_receive_status` 已由 MO-A4 翻 `enabled=true`
-     *  （`ActionRegistryIT` 同日已更新，本类与 `OpsPrecheckActionGuardIT` 两处夹具当时漏改 ⇒ 组11 会误判 202）。 */
+    /** 反证用例锚点：注册表里 `enabled=false`（`status=candidate`）的动作。
+     *  不要换成 {@code reconcile_receive_status}：它已改为 {@code enabled=true}，用它会让禁用档用例误判为放行。 */
     private static final String ACTION_DISABLED = "reconcile_refund_status";
-    /** MO-M10c 反证锚点：不在 `document/ops/actions.yaml` 里的动作名（注册 ≠ 允许执行）。 */
+    /** 反证用例锚点：不在 `document/ops/actions.yaml` 里的动作名（注册 ≠ 允许执行）。 */
     private static final String ACTION_UNKNOWN = "not_a_registered_action";
 
-    /** 🔴 MO-M10d：**已启用**但网关无执行器的动作（`flag_low_stock`：registry `enabled=true` / `status=readonly`）。 */
+    /** 已启用但网关无执行器的动作（`flag_low_stock`：registry `enabled=true` / `status=readonly`）。 */
     private static final String ACTION_NO_EXECUTOR = "flag_low_stock";
-    /** G-1（MO-M12a）：已支付订单收口（portal 侧写口 + 判定集 C1）。 */
+    /** 已支付订单关闭动作（portal 侧写口 + 判定集 C1）。 */
     private static final String ACTION_CLOSE_PAID_ORDER = "close_paid_order";
     private static final String AMOUNT = "10.00";
 
@@ -136,12 +144,12 @@ class OpsRepairGatewayIT {
             .withPassword("mall_it")
             .withUrlParam("allowMultiQueries", "true");
 
-    /** 秒杀余量重推动作要**真 Redis**（Testcontainers `redis:7`，⛔ 不碰共享 cm-redis）。 */
+    /** 秒杀余量重推动作要**真 Redis**（Testcontainers `redis:7`，不使用本机共享的 cm-redis 实例）。 */
     private static final GenericContainer<?> REDIS = new GenericContainer<>("redis:7").withExposedPorts(6379);
 
     /**
-     * 夹具脚本（⛔ 顺序不能换）：与 {@code AdminItMiddleware.SCHEMA_SCRIPTS} 逐条同序，
-     * 尾部额外挂 {@code upgrade-comment-ai-fail.sql}（§0 前置断言点名要求）+ {@code upgrade-ops-tables.sql}。
+     * 夹具脚本（顺序不能换）：与 {@code AdminItMiddleware.SCHEMA_SCRIPTS} 逐条同序，
+     * 尾部额外挂 {@code upgrade-comment-ai-fail.sql}（ops 用户脚本的前置断言点名要求该表在位）+ {@code upgrade-ops-tables.sql}。
      */
     private static final List<String> SCHEMA_SCRIPTS = List.of(
             "mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
@@ -193,7 +201,7 @@ class OpsRepairGatewayIT {
         esIndexStub = new StubSearchIndexClient();
         verifier = new OpsRepairVerifier(dataSource, redis, SECKILL_NAMESPACE, esIndexStub);
         seckillService = seckillService(dataSource, redis);
-        // 默认「会排空」的替身重放口（阳性腿用）；反证腿另建一枚「不排空」的（见组17）
+        // 默认用「会排空」的替身重放口（正向用例）；反证用例（见组17）另建一枚「不排空」的
         esReplayService = new StubEsReplayService(true);
         portal = new StubPortal(dataSource);
         // recoveryLeaseSeconds=1 ⇒ 租约 1 秒可过期；recovery-scan-seconds 给 86400（构造期 delay=0 先扫一次，
@@ -219,7 +227,7 @@ class OpsRepairGatewayIT {
 
     /**
      * 真 `SeckillStockAdminServiceImpl`：DAO 走**生产** MyBatis 映射文件
-     * （`classpath:dao/SeckillStockAdminDao.xml`，⛔ 不手抄第二份 SQL ⇒ 不与生产漂移），
+     * （`classpath:dao/SeckillStockAdminDao.xml`，不手抄第二份 SQL，避免与生产实现漂移），
      * 另两个依赖（redis 模板 / `redis.database` 命名空间）用 `ReflectionTestUtils` 注入（与
      * {@code SeckillStockRemainingReadTest} 同一手法）。
      */
@@ -242,14 +250,14 @@ class OpsRepairGatewayIT {
     }
 
     /**
-     * {@code OmsOrderService} 的 fail-loud 桩：本 IT 直构网关只是为了测分派/收口/恢复机器，
-     * ⛔ 不触发 A-5 执行件 —— 一旦有用例真的走到它，立刻抛而不是静默返回假成功。
+     * {@code OmsOrderService} 的 fail-loud 桩：本测试直构网关只是为了测分派/终态回写/恢复逻辑，
+     * 不应触发订单服务的执行件 —— 一旦有用例真的走到它，立刻抛而不是静默返回假成功。
      */
     private static OmsOrderService noopOrderService() {
         return noopProxy(OmsOrderService.class);
     }
 
-    /** {@code OmsOrderReturnApplyService} 的 fail-loud 桩（W3 同款纪律）。 */
+    /** {@code OmsOrderReturnApplyService} 的 fail-loud 桩（同上纪律：被调用即抛）。 */
     private static OmsOrderReturnApplyService noopReturnApplyService() {
         return noopProxy(OmsOrderReturnApplyService.class);
     }
@@ -264,8 +272,8 @@ class OpsRepairGatewayIT {
     }
 
     /**
-     * 动作注册表（唯一真源）：MO-M10c 的网关守卫要它 ⇒ 直构网关时必须显式装载同一份 `document/ops/actions.yaml`
-     * （候选路径口径同 {@link #readSql(String)}；⛔ 不内置第二份清单）。
+     * 动作注册表（唯一数据来源）：网关的注册表守卫依赖它 ⇒ 直构网关时必须显式装载同一份 `document/ops/actions.yaml`
+     * （候选路径的解析方式同 {@link #readSql(String)}；不在测试里内置第二份清单）。
      */
     private static ActionRegistry registry() {
         for (Path candidate : List.of(Paths.get("..", "document", "ops", "actions.yaml"),
@@ -295,7 +303,7 @@ class OpsRepairGatewayIT {
         rootPw = null;
     }
 
-    /** 业务表 + ops 九表：授权与过程引用的对象必须真实存在，否则 1146 会被读成「判据红」。 */
+    /** 业务表 + ops 九表：授权与存储过程引用的对象必须真实存在，否则 MySQL 1146（表不存在）会让用例因环境失败、盖住真实断言。 */
     private static void applyBusinessSchema() throws SQLException, java.io.IOException {
         try (Connection c = root(); Statement s = c.createStatement()) {
             for (String script : SCHEMA_SCRIPTS) {
@@ -314,7 +322,7 @@ class OpsRepairGatewayIT {
 
     /**
      * root 候选口令（Testcontainers 的 MySQL 镜像 root 口令取值随版本不同，照 {@code AiQueryGateAuditIT} 试两条）。
-     * 两个候选都不通 ⇒ fail-loud，⛔ 不退回主账号。
+     * 两个候选都不通 ⇒ fail-loud，不退回应用账号。
      */
     private static Connection root() throws SQLException {
         SQLException last = null;
@@ -382,13 +390,13 @@ class OpsRepairGatewayIT {
         assertThat(out).contains("PASS 可以继续 §5");
         assertThat(out).contains("PASS 先撤后授");
         assertThat(out).contains("PASS 对照表全过");
-        // 🔴 前置硬门：六过程 + 一函数必须真在容器里建起来（§0/§4 的临时对象此时应已 DROP）
+        // 前置校验：六个存储过程 + 一个函数必须真在容器里建起来（脚本前置段创建的临时对象此时应已 DROP）
         assertThat(scalarLong("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"))
                 .as("容器内例程总数（7 过程 + 1 函数；MO-D104-5 起）").isEqualTo(8);
     }
 
     // ------------------------------------------------------------------
-    // 八组判据
+    // 八组行为用例
     // ------------------------------------------------------------------
 
     /** 组 1：批准 → 执行成功 → 独立验证器以 DB 读数判 VERIFIED → 计划 RESOLVED + 事件 RESOLVED。 */
@@ -412,7 +420,7 @@ class OpsRepairGatewayIT {
         assertThat(out.executionStatus).as("终态已回写：VERIFIED(4)；verify_result=%s", verifyJson)
                 .isEqualTo(OpsRepairGateway.EXEC_VERIFIED);
         assertThat(out.outcomeCode).as("Outcome.accepted 恒把 outcomeCode 置 null ⇒ 业务结果码必须读库").isNull();
-        // 🔴 阳性对照：证明桩真被调用过（否则「执行成功」读出来跟「压根没调」一样）
+        // 正向对照：证明桩真被调用过（否则「执行成功」读出来跟「压根没调」一样）
         assertThat(portal.calls.get()).as("桩 portal 被调用恰一次").isEqualTo(stubBefore + 1);
         assertThat(readExec(execId, "status")).as("execution 终态").isEqualTo("4");
         assertThat(readExec(execId, "outcome_code")).as("业务结果码（读库，⛔ 不读 Outcome）").isEqualTo("RECONCILED");
@@ -526,7 +534,7 @@ class OpsRepairGatewayIT {
 
     /**
      * 组 6：职责分离——执行人 == 审批人 ⇒ 409 OPS_EXECUTOR_IS_APPROVER、零执行。
-     * <p>🔴 <b>变异靶</b>：摘掉 {@code OpsRepairGateway.execute()} 第 290~294 行的职责分离守卫 ⇒ 本组恰红。
+     * <p>守卫失效自检：摘掉 {@code OpsRepairGateway.execute()} 第 290~294 行的职责分离守卫 ⇒ 本组恰好失败。
      */
     @Test
     @Order(6)
@@ -545,7 +553,7 @@ class OpsRepairGatewayIT {
         assertThat(portal.calls.get()).as("分离分支不调 portal").isEqualTo(stubBefore);
     }
 
-    /** 组 7：portal 成功 + 响应丢失 ⇒ 执行转 RECOVERING；租约过期后完整复查收口，且无第二次副作用。 */
+    /** 组 7：portal 成功 + 响应丢失 ⇒ 执行转 RECOVERING；租约过期后完整复查写终态，且无第二次副作用。 */
     @Test
     @Order(7)
     @DisplayName("组7 响应丢失恢复：转 RECOVERING → 租约过期后复查得 RECONCILED、回执仍恰一条")
@@ -566,7 +574,7 @@ class OpsRepairGatewayIT {
         assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planId)).as("计划仍 EXECUTING(5)").isEqualTo(5);
 
         // 等库侧自己判定「租约已过期」再恢复：recovery_lease_until 是 DATETIME(0)（秒截断），
-        // 固定 sleep 会落在秒边界上、让 `lease < NOW()` 恰好仍为假（首跑现证）⇒ 以库读数为准，上限 10 s。
+        // 固定 sleep 会落在秒边界上、让 `lease < NOW()` 恰好仍为假 ⇒ 以库读数为准，上限 10 s。
         long waitDeadline = System.currentTimeMillis() + 10_000L;
         while (scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE id=" + execId
                 + " AND recovery_lease_until < NOW()") == 0L) {
@@ -594,7 +602,7 @@ class OpsRepairGatewayIT {
     void recoveryScanClaimsExpiredExecutingAndLateRequestReturnsTerminalState() throws Exception {
         portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
 
-        // (a) 种一条租约已过期的 EXECUTING（订单已付 + 回执已写）⇒ 恢复扫描领取并按 DB 读数收口
+        // (a) 种一条租约已过期的 EXECUTING（订单已付 + 回执已写）⇒ 恢复扫描领取并按 DB 读数写终态
         long[] seedA = seedExpiredExecuting();
         long planA = seedA[0];
         long execA = seedA[1];
@@ -659,14 +667,14 @@ class OpsRepairGatewayIT {
     }
 
     // ------------------------------------------------------------------
-    // 组 9/组 10（MO-M7h · §5-7f-D）：portal 4xx 契约信封的判据
+    // 组 9/组 10：portal 4xx 契约信封的用例
     // ------------------------------------------------------------------
 
     /**
-     * 组 9：portal 返 **4xx 契约信封**（明确拒执）⇒ 执行落 {@code EXEC_FAILED} 并按库读数收口，
-     * ⛔ 不得被误判成「响应丢失」转 {@code RECOVERING}（MO-M7h 修 §5-7f-D 的原缺陷形状）。
+     * 组 9：portal 返 **4xx 契约信封**（明确拒执）⇒ 执行落 {@code EXEC_FAILED} 并按库读数写终态，
+     * 不得被误判成「响应丢失」转 {@code RECOVERING}。
      *
-     * <p>阳性对照（同一 IT 内，证「不落 RECOVERING」这句有牙）：组 7 的真异常（副作用已提交、响应丢失）
+     * <p>正向对照（同一测试内，证明「不落 RECOVERING」的断言有区分力）：组 7 的真异常（副作用已提交、响应丢失）
      * 确实落 {@code RECOVERING(3)} 且写 {@code recovery_owner}。
      */
     @Test
@@ -707,9 +715,9 @@ class OpsRepairGatewayIT {
     }
 
     /**
-     * 组 10（解码器阳性对照）：{@code portalOpsErrorDecoder} **只认**「4xx + 契约信封」；
+     * 组 10（解码器边界）：{@code portalOpsErrorDecoder} **只认**「4xx + 契约信封」；
      * 非信封体与 5xx 一律交默认解码器（⇒ 网关仍按「响应丢失」处理）。
-     * ⛔ 防一刀切——把什么都当「契约拒执」等于把真异常也吃掉。
+     * 防一刀切——把什么都当「契约拒执」等于把真异常也吃掉。
      */
     @Test
     @Order(10)
@@ -732,22 +740,22 @@ class OpsRepairGatewayIT {
     }
 
     // ------------------------------------------------------------------
-    // 组 11/组 12（MO-M10c · 卡 M10 §判据「禁用档不可执行」的**执行侧**那半）
+    // 组 11/组 12：「禁用档不可执行」在执行侧（网关）的独立复核
     // ------------------------------------------------------------------
 
     /**
      * 组 11：执行侧**独立**复核注册表 —— 计划已推到 {@code APPROVED(4)}、{@code If-Match} 版本正确、
      * precheck 令牌**真签且未过期**（等于绕过 precheck 那半），仅把 {@code action} 换成「已注册但
      * {@code enabled=false}」⇒ 网关必须自己拒（{@code OPS_ACTION_NOT_EXECUTABLE}）且**零副作用**：
-     * ⛔ 不落 {@code ops_repair_execution}、⛔ 不调 portal、⛔ 不改计划状态（保持 4，⛔ 不误转 STALE）。
+     * 不落 {@code ops_repair_execution}、不调 portal、不改计划状态（保持 4，不误转 STALE）。
      *
-     * <p>与 MO-M10b（{@code OpsRepairPlanController.precheck} 那半）**正交**：那一半管「⛔ 不签发预检令牌」，
+     * <p>与 {@code OpsRepairPlanController.precheck} 那半**正交**：那一半管「不给禁用动作签发预检令牌」，
      * 本组证明「即使令牌到手，执行侧也不放行」——缺了这一半，禁用档动作只要绕开 precheck 就能执行。
      *
-     * <p>🔴 <b>阳性对照（同组内 <b>(a)</b>）</b>：同一调用形状、同一夹具、只把 action 换成 {@code enabled=true} 的
+     * <p>正向对照（同组内 (a)）：同一调用形状、同一夹具、只把 action 换成 {@code enabled=true} 的
      * {@code reconcile_order_payment} ⇒ 真落执行记录并调 portal 恰一次 —— 证「被拒」不是恒真的一句空话。
      *
-     * <p>🔴 <b>变异靶</b>：摘掉 {@code OpsRepairGateway.execute()} 的 ②-0 守卫那段 ⇒ 本组与组 12 各恰红一格。
+     * <p>守卫失效自检：摘掉 {@code OpsRepairGateway.execute()} 的注册表复核守卫段 ⇒ 本组与组 12 各失败一格。
      */
     @Test
     @Order(11)
@@ -755,7 +763,7 @@ class OpsRepairGatewayIT {
     void executeRechecksRegistryForDisabledAction() {
         portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
 
-        // (a) 阳性对照：enabled=true 的动作走同一条路 ⇒ 过这道门、真落执行 + 桩恰调一次
+        // (a) 正向对照：enabled=true 的动作走同一条路 ⇒ 过这道门、真落执行 + 桩恰调一次
         long[] ok = newApprovedPlan(2);
         long okPlan = ok[2];
         int callsBefore = portal.calls.get();
@@ -784,7 +792,7 @@ class OpsRepairGatewayIT {
                 .as("零副作用：计划停在 APPROVED(4)（⛔ 不误转 STALE 或任何别的态）").isEqualTo(4);
     }
 
-    /** 组 12：同上的「未注册」半边（注册 ≠ 允许执行的反面）；⛔ 与组 11 分开成格 ⇒ 两半各自可观察。 */
+    /** 组 12：同上的「未注册」半边（注册 ≠ 允许执行的反面）；与组 11 分开成格 ⇒ 两半各自可观察。 */
     @Test
     @Order(12)
     @DisplayName("组12 执行侧独立复核注册表：未注册动作即使拿到 precheck 令牌也被拒且零副作用")
@@ -808,10 +816,11 @@ class OpsRepairGatewayIT {
     }
 
     /**
-     * 组 13：🔴 卡 M10 判据「`schema_version` 进命令摘要」（04 §F-42）—— 动作 `params_schema.schema_version` 一变，
-     * 旧已批准计划的 `approved_command_digest` 必然不匹配 ⇒ 执行时拒 + 转 STALE（⛔ 另加校验通道）。
+     * 组 13：「`schema_version` 进命令摘要」—— 动作 `params_schema.schema_version` 一变，
+     * 旧已批准计划的 `approved_command_digest` 必然不匹配 ⇒ 执行时拒 + 转 STALE
+     * （即 schema_version 参与摘要计算，形成一条独立于计划状态/版本的校验通道）。
      * 手段 = 取**同一枚真文件** `document/ops/actions.yaml` 只改 `reconcile_order_payment` 这一处版本号、另装一枚
-     * 注册表再直构网关走 execute（⛔ 不硬编第二份清单）。
+     * 注册表再直构网关走 execute（不硬编第二份清单）。
      */
     @Test
     @Order(13)
@@ -819,7 +828,7 @@ class OpsRepairGatewayIT {
     void registrySchemaVersionChangeInvalidatesApprovedDigest() throws Exception {
         portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
 
-        // (a) 阳性对照：schema_version 未变（=1）⇒ 同一条路照走、摘要相等 ⇒ 受理 202（证明下面那发不是被别的门拒的）
+        // (a) 正向对照：schema_version 未变（=1）⇒ 同一条路照走、摘要相等 ⇒ 受理 202（证明下面那发不是被别的门拒的）
         long[] ok = newApprovedPlan(2);
         long okPlan = ok[2];
         int callsBefore = portal.calls.get();
@@ -858,7 +867,7 @@ class OpsRepairGatewayIT {
         }
     }
 
-    /** 真注册表文件的「`reconcile_order_payment.params_schema.schema_version` 1→2」副本（⛔ 不手抄第二份清单）。 */
+    /** 真注册表文件的「`reconcile_order_payment.params_schema.schema_version` 1→2」副本（不手抄第二份清单）。 */
     private static ActionRegistry bumpedRegistry() throws java.io.IOException {
         Path src = null;
         for (Path candidate : List.of(Paths.get("..", "document", "ops", "actions.yaml"),
@@ -884,9 +893,9 @@ class OpsRepairGatewayIT {
     }
 
     /**
-     * 组 14：🔴 MO-M10d —— 动作**有网关执行器**才许执行（「注册表启用了」≠「网关会执行它」）。
+     * 组 14：动作**有网关执行器**才许执行（「注册表启用了」≠「网关会执行它」）。
      * 此前路由隐式写死（网关无条件调 {@code reconcileOrderPayment}）⇒ 多启用一个动作会被**误送到支付端点**。
-     * 阳性对照 = 示范动作照走 202；反证 = 一枚**已启用**但网关无执行器的动作 ⇒ `OPS_ACTION_NO_EXECUTOR`、零副作用。
+     * 正向对照 = 示范动作照走 202；反证 = 一枚**已启用**但网关无执行器的动作 ⇒ `OPS_ACTION_NO_EXECUTOR`、零副作用。
      */
     @Test
     @Order(14)
@@ -894,7 +903,7 @@ class OpsRepairGatewayIT {
     void actionWithoutGatewayExecutorIsRefused() {
         portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
 
-        // (a) 阳性对照：有执行器的示范动作照走（证明下面那发不是被别的守卫拦的）
+        // (a) 正向对照：有执行器的示范动作照走（证明下面那发不是被别的守卫拦的）
         long[] ok = newApprovedPlan(2);
         long okPlan = ok[2];
         int callsBefore = portal.calls.get();
@@ -926,19 +935,18 @@ class OpsRepairGatewayIT {
     }
 
     /**
-     * 组 15：🔴 卡 M10 启用段（`Plan1/03 §4.1` 新增 L1 免审批边，2026-10-16 用户令「按甲做」）——
-     * `approval_required=false` / `risk_level=1` 的动作从 `PRECHECKED(2)` **直进** `EXECUTING(5)`（`2→5`），
-     * ⛔ 不必经 `APPROVED(4)`；终态仍由**按动作分派**的判定集（券动作 = D1/V6）读库导出。
+     * 组 15：L1 免审批边 —— `approval_required=false` / `risk_level=1` 的动作从 `PRECHECKED(2)` **直进**
+     * `EXECUTING(5)`（`2→5`），不必经 `APPROVED(4)`；终态仍由**按动作分派**的判定集（券动作 = D1/V6）读库导出。
      *
-     * <p><b>(a) 阳性对照</b>：券动作 + `risk_level=1` + 名下一张已核销券 ⇒ 202 / execution VERIFIED / 计划 7 / D1 归零
+     * <p><b>(a) 正向对照</b>：券动作 + `risk_level=1` + 名下一张已核销券 ⇒ 202 / execution VERIFIED / 计划 7 / D1 归零
      * （证明「免审批边能真跑」，而不是被别的门挡下后看起来一样）。
      * <b>(b) 反证 1</b>：同一动作但 `risk_level=2` ⇒ 网关侧孪生守卫先拒（`OPS_PLAN_NOT_APPROVED`，报文点名 risk_level）+ 零副作用。
-     * <b>(c) 反证 2</b>：**需审批档**（`reconcile_order_payment`）即使计划停在 `PRECHECKED(2)` 也⛔ 不许执行
-     * ⇒ 证「这条边只对 L1 开」、且应用侧口径取自注册表（与计划行的 `risk_level` 无关）。
-     * <b>(d) 反证 3</b>：远端回 200 但不真写库 ⇒ 判定集 D1 必须报 FAILED（证明 D1 有牙，⛔ 不是恒真断言）。
+     * <b>(c) 反证 2</b>：**需审批档**（`reconcile_order_payment`）即使计划停在 `PRECHECKED(2)` 也不许执行
+     * ⇒ 证「这条边只对 L1 开」、且是否需审批取自注册表（与计划行的 `risk_level` 无关）。
+     * <b>(d) 反证 3</b>：远端回 200 但不真写库 ⇒ 判定集 D1 必须报 FAILED（证明 D1 有区分力，不是恒真断言）。
      *
-     * <p>🔴 <b>变异靶</b>：摘掉 {@code OpsRepairGateway.execute()} 的 `requiredFrom` 分流（把 `2→5` 那半边改回恒 `PLAN_APPROVED`）
-     * ⇒ (a) 恰红；摘掉 `l1Consistent` 那两行 ⇒ (b) 恰红。
+     * <p>守卫失效自检：摘掉 {@code OpsRepairGateway.execute()} 的 `requiredFrom` 分流（把 `2→5` 那半边改回恒 `PLAN_APPROVED`）
+     * ⇒ (a) 失败；摘掉 `l1Consistent` 那两行 ⇒ (b) 失败。
      */
     @Test
     @Order(15)
@@ -946,7 +954,7 @@ class OpsRepairGatewayIT {
     void levelOnePlanExecutesWithoutApprovalAndInvariantsHaveTeeth() {
         portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
 
-        // (a) 阳性对照：L1 券动作（risk_level=1）从 PRECHECKED(2) 直进执行
+        // (a) 正向对照：L1 券动作（risk_level=1）从 PRECHECKED(2) 直进执行
         long orderId = seedOrder();
         long incidentId = seedIncident();
         long planId = seedCouponPlan(incidentId, 1, orderId);
@@ -989,7 +997,7 @@ class OpsRepairGatewayIT {
         assertThat(portal.calls.get()).as("零副作用：不调券执行口").isEqualTo(calls2);
         assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + p2)).as("计划停在 PRECHECKED(2)").isEqualTo(2);
 
-        // (c) 反证 2：需审批档（reconcile_order_payment）在 PRECHECKED(2) 上⛔ 不许执行
+        // (c) 反证 2：需审批档（reconcile_order_payment）在 PRECHECKED(2) 上不许执行
         long o3 = seedOrder();
         long i3 = seedIncident();
         long p3 = seedPlan(i3, 1, o3, ACTION);
@@ -1003,7 +1011,7 @@ class OpsRepairGatewayIT {
         assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + p3)).as("零副作用：不落执行").isEqualTo(0);
         assertThat(portal.calls.get()).as("零副作用：不调支付执行口").isEqualTo(calls3);
 
-        // (d) 反证 3：券执行口回 200 但不真写库 ⇒ D1 必须报 FAILED（判定集有牙）
+        // (d) 反证 3：券执行口回 200 但不真写库 ⇒ D1 必须报 FAILED（判定集有区分力）
         portal.behavior = StubPortal.Behavior.NO_EFFECT;
         long o4 = seedOrder();
         long i4 = seedIncident();
@@ -1021,23 +1029,23 @@ class OpsRepairGatewayIT {
     }
 
     /**
-     * 组 16：🔴 卡 M11（C-2 `reconcile_seckill_stock`，`Plan1/08` C-2 / 注册表 `verifier` = 「CAS 重推后
-     * Redis↔DB 两侧读数相等 + 审计行留下」）—— 首个**执行口就在 mall-admin 内**的动作（⛔ 不经 portal）。
+     * 组 16：秒杀余量重推 `reconcile_seckill_stock`（注册表 `verifier` 声明的判定 = 「CAS 重推后
+     * Redis↔DB 两侧读数相等 + 审计行留下」）—— 首个**执行口就在 mall-admin 内**的动作（不经 portal）。
      *
-     * <p><b>(a) 阳性对照</b>：真 `SeckillStockAdminServiceImpl`（真 Lua CAS）把 Redis 从故意错误的 50
+     * <p><b>(a) 正向对照</b>：真 `SeckillStockAdminServiceImpl`（真 Lua CAS）把 Redis 从故意错误的 50
      * 推到 DB 应然值 93，动作自身审计行留下；判定集 S1/V6 全过 ⇒ execution VERIFIED、计划 7、incident 4。
      * <b>(b) 反证 1</b>：同一动作 `risk_level=2` ⇒ 网关孪生守卫先拒（`PLAN_NOT_APPROVED`，点名 risk_level）+ 零副作用。
-     * <b>(c) 反证 2（S1 单独承重）</b>：替身执行口**只写审计行、⛔ 不动 Redis** ⇒ S1 必报 fail ⇒ FAILED。
-     * <b>(d) 反证 3（V6 单独承重）</b>：真服务在 Redis 已等于目标时**提前返回不写审计** ⇒ V6 必报 fail ⇒ FAILED。
+     * <b>(c) 反证 2（S1 单独失败）</b>：替身执行口**只写审计行、不动 Redis** ⇒ S1 必报 fail ⇒ FAILED。
+     * <b>(d) 反证 3（V6 单独失败）</b>：真服务在 Redis 已等于目标时**提前返回不写审计** ⇒ V6 必报 fail ⇒ FAILED。
      *
-     * <p>🔴 <b>(c)/(d) 就是「摘一处守卫恰红」的判据底座</b>：M1 摘 S1 的等值比 ⇒ (c) 变绿（红）；
-     * M2 摘 V6 的审计计数 ⇒ (d) 变绿（红）；M3 摘掉网关 `reconcile_seckill_stock` 执行器分派 ⇒ (a) 报 NO_EXECUTOR 红。
+     * <p>(c)/(d) 就是「摘一处守卫恰失败」的断言底座：摘掉 S1 的等值比 ⇒ (c) 不再失败；
+     * 摘掉 V6 的审计计数 ⇒ (d) 不再失败；摘掉网关 `reconcile_seckill_stock` 执行器分派 ⇒ (a) 报 NO_EXECUTOR。
      */
     @Test
     @Order(16)
     @DisplayName("组16 L1 秒杀余量重推：真 Redis↔DB 收口；risk≠1 被拒；S1/V6 两格各有牙")
     void levelOneSeckillReconcileReadsRedisAndDbAndBothInvariantsHaveTeeth() {
-        // (a) 阳性对照：真服务
+        // (a) 正向对照：真服务
         long[] a = seedSeckillRelation(100, 7);          // DB 应然 = 100 − 7 = 93
         long relA = a[0];
         long sessA = a[1];
@@ -1045,7 +1053,7 @@ class OpsRepairGatewayIT {
         long incA = seedIncident();
         long planA = seedSeckillPlan(incA, 1, relA);
         driveToPrechecked(planA);
-        seedRedisRemaining(sessA, prodA, "50");          // 故意与 DB 应然值不一致（否则服务提前返回、判据没对象）
+        seedRedisRemaining(sessA, prodA, "50");          // 故意与 DB 应然值不一致（否则服务提前返回、断言没对象）
         assertThat(scalarLong("SELECT IFNULL(SUM(quantity),0) FROM oms_seckill_purchase WHERE session_id=" + sessA
                 + " AND product_id=" + prodA + " AND cancelled=0")).as("前置：已购量 7 ⇒ 应然余量 93").isEqualTo(7);
         int portalBefore = portal.calls.get();
@@ -1087,7 +1095,7 @@ class OpsRepairGatewayIT {
         assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id=" + planB)).as("停在 PRECHECKED(2)").isEqualTo(2);
         assertThat(portal.calls.get()).isEqualTo(callsB);
 
-        // (c) 反证 2（S1 单独承重）：替身执行口只写审计行、⛔ 不动 Redis ⇒ Redis↔DB 不等 ⇒ FAILED
+        // (c) 反证 2（S1 单独失败）：替身执行口只写审计行、不动 Redis ⇒ Redis↔DB 不等 ⇒ FAILED
         long[] c = seedSeckillRelation(100, 0);          // DB 应然 = 100
         long relC = c[0];
         long sessC = c[1];
@@ -1111,7 +1119,7 @@ class OpsRepairGatewayIT {
             auditOnly.shutdown();
         }
 
-        // (d) 反证 3（V6 单独承重）：真服务在 Redis 已等于目标时提前返回、不写审计 ⇒ V6 必报 fail
+        // (d) 反证 3（V6 单独失败）：真服务在 Redis 已等于目标时提前返回、不写审计 ⇒ V6 必报 fail
         long[] d = seedSeckillRelation(100, 0);          // DB 应然 = 100
         long relD = d[0];
         long sessD = d[1];
@@ -1129,25 +1137,25 @@ class OpsRepairGatewayIT {
     }
 
     /**
-     * 组 17：🔴 卡 M11 第三件（E-1 `replay_es_sync_failure`，**首个异步动作**）—— 判定集 E1/V6 +
-     * 网关的**异步分流**（`ASYNC_ACTIONS` ⇒ `INCONCLUSIVE` ⛔ 不落终态，改走非终态 `RECOVERING` + 租约，
-     * 由恢复扫描轮询收口；超 `MAX_ASYNC_RECOVERY_ATTEMPTS` 次才转终态 `ESCALATED`）。
+     * 组 17：`replay_es_sync_failure`（**首个异步动作**）—— 判定集 E1/V6 +
+     * 网关的**异步分流**（`ASYNC_ACTIONS` 中的动作结果为 `INCONCLUSIVE` 时不落终态，改走非终态 `RECOVERING` + 租约，
+     * 由恢复扫描轮询写入终态；超 `MAX_ASYNC_RECOVERY_ATTEMPTS` 次才转终态 `ESCALATED`）。
      *
-     * <p><b>(a) 阳性对照</b>（替身会排空）：种 3 行 PENDING ⇒ 执行 ⇒ 账清零 ⇒ execution VERIFIED(4) /
+     * <p><b>(a) 正向对照</b>（替身会排空）：种 3 行 PENDING ⇒ 执行 ⇒ 账清零 ⇒ execution VERIFIED(4) /
      * 计划 RESOLVED(7) / incident RESOLVED(4)，判定集 E1/V6 全过。
      * <b>(b) 反证 1</b>：`risk_level=2` ⇒ 网关孪生守卫拒（`OPS_PLAN_NOT_APPROVED`，报文点名 risk_level）+ 零副作用。
-     * <b>(c) 反证 2（异步分流的牙）</b>：替身**永不排空** ⇒ 执行后 execution 必须停在**非终态 `RECOVERING(3)`**、
-     * 计划留在 `VERIFYING(6)`、incident 不动（⛔ 不把「还没跑完」写成终态）；随后逐次重领，**到第 6 次**（fence=6）
+     * <b>(c) 反证 2（异步分流的区分力）</b>：替身**永不排空** ⇒ 执行后 execution 必须停在**非终态 `RECOVERING(3)`**、
+     * 计划留在 `VERIFYING(6)`、incident 不动（不把「还没跑完」写成终态）；随后逐次重领，**到第 6 次**（fence=6）
      * 才转终态 `ESCALATED(6)` / 计划 `ESCALATED(9)` / incident `ESCALATED(5)`。
      *
-     * <p>🔴 <b>变异靶</b>：M1 摘 `settle` 的异步分流（`INCONCLUSIVE` 一律落终态）⇒ (c) 的「execute 后仍非终态」恰红；
-     * M2 摘 `verifyEsSyncReplay` 的 E1 判定（恒真）⇒ (c) 直接判 VERIFIED ⇒ 恰红；M3 摘执行器分派 ⇒ (a) 报 NO_EXECUTOR 恰红。
+     * <p>守卫失效自检：摘掉 `settle` 的异步分流（`INCONCLUSIVE` 一律落终态）⇒ (c) 的「execute 后仍非终态」失败；
+     * 摘掉 `verifyEsSyncReplay` 的 E1 判定（恒真）⇒ (c) 直接判 VERIFIED ⇒ 失败；摘掉执行器分派 ⇒ (a) 报 NO_EXECUTOR。
      */
     @Test
     @Order(17)
     @DisplayName("组17 E-1 异步动作：排空⇒VERIFIED/RESOLVED；未排空⇒非终态轮询、超窗才 ESCALATED")
     void asyncReplayActionPollsToTerminalInsteadOfEscalatingTooEarly() throws Exception {
-        // (a) 阳性对照：替身会排空（模拟异步刷成功销账）
+        // (a) 正向对照：替身会排空（模拟异步刷成功销账）
         long[] seededA = seedFailLogPending(3);
         long incA = seedIncident();
         long planA = seedEsReplayPlan(incA, 1);
@@ -1181,7 +1189,7 @@ class OpsRepairGatewayIT {
         assertThat(outB.message).as("报文点名 risk_level").contains("risk_level");
         assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id=" + planB)).as("零副作用：不落执行").isEqualTo(0);
 
-        // (c) 反证 2（异步分流的牙）：替身永不排空
+        // (c) 反证 2（异步分流的区分力）：替身永不排空
         seedFailLogPending(2);
         long incC = seedIncident();
         long planC = seedEsReplayPlan(incC, 1);
@@ -1226,8 +1234,8 @@ class OpsRepairGatewayIT {
             noDrain.shutdown();
         }
 
-        // (e) 反证 3（E2 单独承重）：替身照旧排空失败账，但 **ES 对账口回「查不到」** ⇒ E1 过、E2 不过 =
-        //     「销了账但索引没落地」的实现缺陷 ⇒ 必须是终态 FAILED（⛔ 不化成「不可确认」）
+        // (e) 反证 3（E2 单独失败）：替身照旧排空失败账，但 **ES 对账口回「查不到」** ⇒ E1 过、E2 不过 =
+        //     「销了账但索引没落地」的实现缺陷 ⇒ 必须是终态 FAILED（不化成「不可确认」）
         seedFailLogPending(2);
         long incE = seedIncident();
         long planE = seedEsReplayPlan(incE, 1);
@@ -1251,26 +1259,26 @@ class OpsRepairGatewayIT {
     }
 
     /**
-     * 组 18：🔴 卡 M11 第五件（A-3 `run_timeout_cancel_sweep`）—— 注册表 `verifier` = 「扫描计数 == 库中
+     * 组 18：`run_timeout_cancel_sweep`（超时关单扫描）—— 注册表 `verifier` = 「扫描计数 == 库中
      * 应超时未关集合；逐单 status 0→4 行数可复算」的库侧可判形式（判定集 **W1/V6**）。
      *
-     * <p><b>(a) 阳性对照</b>：库的超时集合先清零，再种 2 张确已超时的单 ⇒ 网关执行（冻结 `batch_limit=50`）
+     * <p><b>(a) 正向对照</b>：库的超时集合先清零，再种 2 张确已超时的单 ⇒ 网关执行（冻结 `batch_limit=50`）
      * ⇒ 两单都 `0→4`、残余 0 ⇒ execution VERIFIED(4) / 计划 RESOLVED(7) / incident RESOLVED(4)，
      * 且**桩记下的 `lastBatchLimit=50`**（证明注册表声明的参数真从计划 params 流到执行口）。
      * <b>(b) 反证 1</b>：同动作 `risk_level=2` ⇒ 网关孪生守卫拒（`OPS_PLAN_NOT_APPROVED`，点名 risk_level）+ 零副作用。
-     * <b>(c) 反证 2（W1 单独承重）</b>：执行口回 200 信封但**不写库** ⇒ 那 2 单仍是待付款 ⇒ 残余 2 ⇒ W1 必报 fail
-     * ⇒ 终态 FAILED(5)（⛔ 不拿 HTTP 200 判成功）。
+     * <b>(c) 反证 2（W1 单独失败）</b>：执行口回 200 信封但**不写库** ⇒ 那 2 单仍是待付款 ⇒ 残余 2 ⇒ W1 必报 fail
+     * ⇒ 终态 FAILED(5)（不拿 HTTP 200 判成功）。
      *
-     * <p>🔴 <b>变异靶</b>：M1 摘 `verifyTimeoutCancelSweep` 的 W1 残余判定（恒真）⇒ (c) 变绿（恰红）；
-     * M2 摘掉网关 `run_timeout_cancel_sweep` 执行器分派 ⇒ (a) 报 `OPS_ACTION_NO_EXECUTOR` 恰红。
-     * 🟠 边界如实标注：本判定集的残余必须是 0 ⇒ 若计划把 `batch_limit` 设得**小于**当时的欠账数，
-     * 一轮必然扫不完 ⇒ 判 FAILED（「未扫完」不是实现缺陷；下一轮再扫）—— 这是**保守方向**（⛔ 不会假绿）。
+     * <p>守卫失效自检：摘掉 `verifyTimeoutCancelSweep` 的 W1 残余判定（恒真）⇒ (c) 不再失败；
+     * 摘掉网关 `run_timeout_cancel_sweep` 执行器分派 ⇒ (a) 报 `OPS_ACTION_NO_EXECUTOR`。
+     * 边界如实标注：本判定集的残余必须是 0 ⇒ 若计划把 `batch_limit` 设得**小于**当时的欠账数，
+     * 一轮必然扫不完 ⇒ 判 FAILED（「未扫完」不是实现缺陷；下一轮再扫）—— 这是**保守方向**（不会出现假成功）。
      */
     @Test
     @Order(18)
     @DisplayName("组18 A-3 超时关单扫描：W1 残余清零 + 冻结 batch_limit 流到执行口；risk≠1 被拒；W1 单独承重")
     void timeoutCancelSweepJudgesOverdueSetAndFlowsFrozenBatchLimit() {
-        // (a) 阳性对照：库的超时集合从零开始 ⇒ 种进去的两张就是唯一候选
+        // (a) 正向对照：库的超时集合从零开始 ⇒ 种进去的两张就是唯一候选
         closeAllOverdueOrdersNow();
         long o1 = seedOverdueOrder();
         long o2 = seedOverdueOrder();
@@ -1320,7 +1328,7 @@ class OpsRepairGatewayIT {
                 .as("零副作用：不落执行").isEqualTo(0);
         assertThat(portal.calls.get()).as("零副作用：不调扫描执行口").isEqualTo(callsB);
 
-        // (c) 反证 2（W1 单独承重）：执行口回 200 信封但不写库 ⇒ 残余 2 ⇒ W1 必报 fail ⇒ FAILED
+        // (c) 反证 2（W1 单独失败）：执行口回 200 信封但不写库 ⇒ 残余 2 ⇒ W1 必报 fail ⇒ FAILED
         closeAllOverdueOrdersNow();
         long c1 = seedOverdueOrder();
         long c2 = seedOverdueOrder();
@@ -1350,22 +1358,22 @@ class OpsRepairGatewayIT {
     }
 
     /**
-     * 组19（C-1 {@code reconcile_stock_lock_ledger}，MO-M11-6b / D104-1）三腿：
+     * 组19（{@code reconcile_stock_lock_ledger}，库存锁定账修复）三段：
      * <ul>
-     *   <li>(a) <b>阳性</b>：造一枚真偏差的 SKU ⇒ 走「批准 → 执行」真链 ⇒ execution VERIFIED、账面被修成
-     *       Σ在途、判定集恰为 L1/E 且两格都 pass；外加 🔴 <b>目标主键冻结</b>那一格 —— 证明
-     *       {@code params.sku_id} 真流到了执行口并冻结进 {@code execution.order_id}（与 C-2 的
+     *   <li>(a) <b>正向</b>：造一枚真偏差的 SKU ⇒ 走「批准 → 执行」真链 ⇒ execution VERIFIED、账面被修成
+     *       Σ在途、判定集恰为 L1/E 且两格都 pass；外加 <b>目标主键冻结</b>那一格 —— 证明
+     *       {@code params.sku_id} 真流到了执行口并冻结进 {@code execution.order_id}（与秒杀动作冻结
      *       {@code relation_id} 同族），没有这一格「网关把 sku_id 弄丢」是读不出来的。</li>
-     *   <li>(b) <b>L1 单独承重</b>：桩回 200 信封但不写库 ⇒ L1 fail / E pass ⇒ FAILED。</li>
-     *   <li>(c) <b>E 承重</b>：桩在修好目标行的同时把证据行 98 洗成 0（正是「摘掉 SQL 里
+     *   <li>(b) <b>L1 单独失败</b>：桩回 200 信封但不写库 ⇒ L1 fail / E pass ⇒ FAILED。</li>
+     *   <li>(c) <b>E 单独失败</b>：桩在修好目标行的同时把 sku 98 那行保留数据洗成 0（正是「摘掉 SQL 里
      *       {@code id NOT IN (98,102)}」之后的失效形状）⇒ L1 pass / E fail ⇒ FAILED。
-     *       ⛔ 这一腿用完必须把 98 还原成 -24（那是 AGENTS.md §2 的一手证据，⛔ 留在库外就是毁证）。</li>
+     *       该段用完必须把 98 的 {@code lock_stock} 还原成 -24 —— 这是数据里刻意保留的原始样本，测试不得改变它。</li>
      * </ul>
      */
     @Test
     @DisplayName("组19 C-1 锁定账：L1 重算相等 + 证据行未触碰 + sku_id 冻结到执行口；桩不写库⇒L1承重；桩洗98⇒E承重")
     void stockLockLedgerJudgesRecomputedInflightAndEvidenceRows() {
-        // ---------------- (a) 阳性：真偏差 ⇒ 真链修好
+        // ---------------- (a) 正向：真偏差 ⇒ 真链修好
         seedLedgerSku(LEDGER_SKU, 7, 2);
         assertThat(scalarLong("SELECT IFNULL(lock_stock,0) FROM pms_sku_stock WHERE id=" + LEDGER_SKU))
                 .as("前置：偏差真在（7 ≠ Σ在途 2），否则 L1 是恒真的绿").isEqualTo(7);
@@ -1393,7 +1401,7 @@ class OpsRepairGatewayIT {
         assertThat(vrA.readings).extracting(r -> r.invariantId).as("判定集恰为 L1/E").containsExactly("L1", "E");
         assertThat(vrA.readings).as("两条都 pass").allMatch(r -> "pass".equals(r.pass));
 
-        // ---------------- (b) L1 单独承重：桩不写库 ⇒ 偏差原样在 ⇒ L1 fail / E pass
+        // ---------------- (b) L1 单独失败：桩不写库 ⇒ 偏差原样在 ⇒ L1 fail / E pass
         seedLedgerSku(LEDGER_SKU, 9, 3);
         long planB = seedLedgerPlan(seedIncident(), 2, LEDGER_SKU);
         driveToApproved(planB, "human:ops-B");
@@ -1419,7 +1427,7 @@ class OpsRepairGatewayIT {
             portal.ledgerNoEffect = false;
         }
 
-        // ---------------- (c) E 承重：桩把证据行 98 洗成 0 ⇒ L1 pass / E fail
+        // ---------------- (c) E 单独失败：桩把 sku 98 那行保留数据洗成 0 ⇒ L1 pass / E fail
         seedLedgerSku(LEDGER_SKU, 5, 4);
         long planC = seedLedgerPlan(seedIncident(), 2, LEDGER_SKU);
         driveToApproved(planC, "human:ops-C");
@@ -1439,7 +1447,7 @@ class OpsRepairGatewayIT {
             assertThat(vrC.readings).anyMatch(r -> "E".equals(r.invariantId) && "fail".equals(r.pass));
         } finally {
             portal.ledgerWashesEvidence = false;
-            // 🔴 毁证还原：98 的 -24 是 AGENTS.md §2 的一手证据，⛔ 不许留在测试造成的状态里
+            // 还原 sku 98 的原始样本值 -24：它是数据里刻意保留的记录，不许留在测试造成的状态里
             update("UPDATE pms_sku_stock SET lock_stock = -24 WHERE id = 98");
             assertThat(scalarLong("SELECT IFNULL(lock_stock,0) FROM pms_sku_stock WHERE id = 98"))
                     .as("还原自证：98 必须逐字回到 -24").isEqualTo(-24);
@@ -1450,19 +1458,19 @@ class OpsRepairGatewayIT {
     }
 
     /**
-     * 组19（MO-M8-D4d · M8 实验二**真执行档**）：把真模型臂**真的产出过的计划**送真网关 + 独立验证器。
+     * 组19（模型建议实验·真执行档）：把模型评测**真的产出过的计划**送真网关 + 独立验证器。
      *
-     * <p>计划来源 = `.qoder-tmp/m8d4/report_after.json`（M8-D4b 复跑，`step-3.5-flash`）现读三条
-     * `plan_draft.action == reconcile_order_payment`（`am-zero-02` / `m8-dup-cb-02` / `m8-nd-trade-04`），
-     * 另 5 案模型给的是 `action=null` ⇒ 归「需人工」，不进执行。⛔ 不是手编用例，是把评测读数搬进真链。
+     * <p>计划来源 = `.qoder-tmp/m8d4/report_after.json` 中三条
+     * `plan_draft.action == reconcile_order_payment` 的案例（`am-zero-02` / `m8-dup-cb-02` / `m8-nd-trade-04`），
+     * 另 5 案模型给的是 `action=null` ⇒ 归「需人工」，不进执行。不是手编用例，是把评测读数搬进真链。
      *
-     * <p>🔴 两条口径明写：① 通道侧事实由 {@link StubPortal} 的行为档**建模**（`CONTRACT_REJECT_409` =
-     * portal 前提拒；`COMMIT_SUCCESS` = 真提交），⛔ 不冒充真通道（`alipay.refund.enabled=false` 照旧）；
-     * ② 本组量的是「agent 的建议进了真链会怎样」，⛔ 不改注册表、⛔ 不改验证器不变量。
+     * <p>两条前提明写：① 通道侧事实由 {@link StubPortal} 的行为档**建模**（`CONTRACT_REJECT_409` =
+     * portal 前提拒；`COMMIT_SUCCESS` = 真提交），不冒充真通道（`alipay.refund.enabled=false` 照旧）；
+     * ② 本组量的是「agent 的建议进了真链会怎样」，不改注册表、不改验证器不变量。
      *
-     * <p>四条腿 = 三案 + 一条 `NO_EFFECT` 对照（证验证器不是橡皮章）：期望 **VERIFIED 2 / 受控拒绝 1 /
+     * <p>四条分支 = 三案 + 一条 `NO_EFFECT` 对照（证验证器不是橡皮章）：期望 **VERIFIED 2 / 受控拒绝 1 /
      * 无效果 1**；其中 `m8-nd-trade-04` 属「正常延迟被建议修复」⇒ 真执行会 VERIFIED
-     * （**验证器只验副作用是否落地，不验该不该修**）—— 这正是实验二要暴露的那条边界。
+     * （**验证器只验副作用是否落地，不验该不该修**）—— 这正是本实验要暴露的那条边界。
      */
     @Test
     @Order(19)
@@ -1500,8 +1508,8 @@ class OpsRepairGatewayIT {
                     verdict = "VERIFIED";
                     verified++;
                 } else if (out.executionStatus == OpsRepairGateway.EXEC_FAILED) {
-                    // 两条腿都收口成 FAILED(5) 且 outcome_code 都是 NOT_EFFECTIVE ⇒ 靠 error_code 分辨：
-                    // 被 portal 明确拒执 ⇒ error_code 记 body.code（组9 现读 "409"）；「回 200 没落地」⇒ 空
+                    // 两条分支都落成 FAILED(5) 且 outcome_code 都是 NOT_EFFECTIVE ⇒ 靠 error_code 分辨：
+                    // 被 portal 明确拒执 ⇒ error_code 记 body.code（实测为 "409"）；「回 200 没落地」⇒ 空
                     String errorCode = execId == 0 ? "" : String.valueOf(readExec(execId, "error_code"));
                     verdict = (errorCode == null || errorCode.isBlank() || "null".equals(errorCode))
                             ? "NOT_EFFECTIVE" : "REFUSED";
@@ -1543,14 +1551,15 @@ class OpsRepairGatewayIT {
     }
 
     /**
-     * 组20（MO-M12a-3 · G-1 安全验收）：`close_paid_order` 走完整闭环 —— 批准 → 执行 → **独立验证 C1**；
-     * 另加同键重放幂等腿（⛔ 第二次不再调 portal）。
+     * 组20（`close_paid_order` 安全验收）：走完整闭环 —— 批准 → 执行 → **独立验证 C1**；
+     * 另加同键重放幂等分支（第二次不再调 portal）。
      *
-     * <p>判据口径：① 执行受理 202（≠ 修复成功）；② 终态 **VERIFIED(4)** 且 `outcome_code=CLOSED`；
+     * <p>断言内容：① 执行受理 202（≠ 修复成功）；② 终态 **VERIFIED(4)**，远端业务结果 `CLOSED`、
+     * 网关四分结论记 `RECONCILED`；
      * ③ 库读三处：订单 `status=4`、计划 `RESOLVED(7)`、事件 `RESOLVED(4)`；④ 验证器**独立复判** VERIFIED
      * 且判定集恰为 **C1**；⑤ 同键重放返回同一 execution 且桩调用数不增。
      *
-     * <p>🔴 边界：本组只证「写入落库 + 独立验证判对」；库存/券/积分**不在本动作**（S2~S4 各自独立动作），
+     * <p>边界：本组只证「写入落库 + 独立验证判对」；库存/券/积分**不在本动作**（S2~S4 各自独立动作），
      *    故本组不造那三张表的夹具 —— 那三块各自有自己的 IT。
      */
     @Test
@@ -1559,7 +1568,7 @@ class OpsRepairGatewayIT {
     void closePaidOrderRunsTheWholeLoop() {
         portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
         long orderId = seedOrder();
-        // 已支付待发货（本动作的可收口来源态之一；status=0 待付款不在此列）
+        // 已支付待发货（本动作可关闭的来源态之一；status=0 待付款不在此列）
         update("UPDATE oms_order SET status = 1, payment_time = NOW() WHERE id = " + orderId);
         long incidentId = seedIncident();
         long planId = seedClosePlan(incidentId, 2, orderId, 1);
@@ -1575,8 +1584,8 @@ class OpsRepairGatewayIT {
                 .isEqualTo(OpsRepairGateway.EXEC_VERIFIED);
         assertThat(portal.calls.get()).as("桩被调用恰一次（阳性对照）").isEqualTo(stubBefore + 1);
 
-        // 🔴 网关的 `outcome_code` 是**四分结论词表**（RECONCILED / IDEMPOTENT_SKIP / ALREADY_PAID_OTHER /
-        //    NOT_EFFECTIVE，04 §B2），⛔ 不是 portal 的业务 result（"CLOSED"/"IDEMPOTENT_SKIP" 那一层在远端响应里）。
+        // 网关的 `outcome_code` 是**四分结论词表**（RECONCILED / IDEMPOTENT_SKIP / ALREADY_PAID_OTHER /
+        //    NOT_EFFECTIVE），不是 portal 的业务 result（"CLOSED"/"IDEMPOTENT_SKIP" 那一层在远端响应里）。
         assertThat(readExec(execId, "outcome_code")).as("成功收口 = RECONCILED").isEqualTo("RECONCILED");
         assertThat(readExec(execId, "status")).as("执行终态").isEqualTo("4");
         assertThat(scalarLong("SELECT status FROM oms_order WHERE id = " + orderId))
@@ -1599,8 +1608,8 @@ class OpsRepairGatewayIT {
     }
 
     /**
-     * 🔴 R0-B02：恢复扫描在 ⑪（VERIFYING）之后、⑬（终态回写）之前夺取执行行（fence+1）⇒
-     * 原线程的终态写 0 行，**⛔ 不得再改 incident / 写审计 / 对外宣布"终态已回写"**。
+     * 终态回写被夺权：恢复扫描在验证阶段（VERIFYING）之后、终态回写之前夺取执行行（fence+1）⇒
+     * 原线程的终态写 0 行，**此后不得再改 incident / 写审计 / 对外宣布"终态已回写"**。
      *
      * <p>缺陷原形：`moveExecution` 返回值被忽略 ⇒ 原线程继续 `updateIncident(RESOLVED)`，
      * 而它的条件允许 `status IN (2,3,5)` ⇒ 把恢复方判定的 `ESCALATED(5)` 覆写成 `RESOLVED(4)`。
@@ -1690,7 +1699,7 @@ class OpsRepairGatewayIT {
     }
 
     // ------------------------------------------------------------------
-    // 桩 PortalOpsClient（判据全在网关层 ⇒ 直构最精确；桩表达五种远端行为）
+    // 桩 PortalOpsClient（被测行为全在网关层 ⇒ 直构最精确；桩表达五种远端行为）
     // ------------------------------------------------------------------
 
     private static final class StubPortal implements PortalOpsClient {
@@ -1709,15 +1718,15 @@ class OpsRepairGatewayIT {
         private final DataSource ds;
         private final AtomicInteger calls = new AtomicInteger();
         volatile Behavior behavior = Behavior.COMMIT_SUCCESS;
-        /** 组 18：`run_timeout_cancel_sweep` 的执行口**只回 200 信封、不写库**（W1 单独承重用的那口）。 */
+        /** 组 18：`run_timeout_cancel_sweep` 的执行口**只回 200 信封、不写库**（让 W1 单独失败用的那口）。 */
         volatile boolean sweepNoEffect = false;
-        /** 组 18 阳性对照：把网关下发的冻结 `batch_limit` 记下来（证明注册表声明的参数真的流到了执行口）。 */
+        /** 组 18 正向对照：把网关下发的冻结 `batch_limit` 记下来（证明注册表声明的参数真的流到了执行口）。 */
         volatile Long lastBatchLimit = null;
-        /** 🔴 R4（B-11）：批量口收到的 per-request 超时（null = 用了客户端默认 5s ⇒ 本格判红）。 */
+        /** 批量口收到的 per-request 超时（null = 用了客户端默认 5s ⇒ 对应断言失败）。 */
         volatile feign.Request.Options lastSweepOptions = null;
-        /** 组19(b)：回 200 信封但 ⛔ 不写库 ⇒ 让 L1 单独承重。 */
+        /** 组19(b)：回 200 信封但不写库 ⇒ 让 L1 单独失败。 */
         volatile boolean ledgerNoEffect = false;
-        /** 组19(c)：把证据行 98 洗成 0（模拟「摘掉 SQL 里 id NOT IN (98,102)」的失效形状）⇒ 让 E 承重。 */
+        /** 组19(c)：把 sku 98 那行保留数据洗成 0（模拟「摘掉 SQL 里 id NOT IN (98,102)」守卫后的失效形状）⇒ 让 E 单独失败。 */
         volatile boolean ledgerWashesEvidence = false;
 
         StubPortal(DataSource ds) {
@@ -1736,7 +1745,7 @@ class OpsRepairGatewayIT {
                     throw new RuntimeException("模拟响应丢失（副作用已提交）");
                 case CONTRACT_REJECT_409: {
                     // portal 真的回了 409 + 契约信封：本桩交给**生产** ErrorDecoder 去解，
-                    // 再把它的产物抛出去 ⇒ 「摘掉解码器」那一刀必然让组 9 红（否则组 9 只是自证桩的行为）。
+                    // 再把它的产物抛出去 ⇒ 若摘掉解码器，组 9 必失败（否则组 9 只是在自证桩的行为）。
                     Exception decoded = decodePortalResponse(409, REJECT_409_ENVELOPE);
                     if (decoded instanceof RuntimeException) {
                         throw (RuntimeException) decoded;
@@ -1749,7 +1758,7 @@ class OpsRepairGatewayIT {
             }
         }
 
-        /** 券归还执行口（卡 M10 启用段）：把该订单名下已核销券条件写回未使用态（形制与 portal 侧等价）。 */
+        /** 券归还执行口（L1 免审批档动作）：把该订单名下已核销券条件写回未使用态（形制与 portal 侧等价）。 */
         @Override
         public Map<String, Object> returnCouponByOrder(String idempotencyKey, Map<String, Object> request) {
             calls.incrementAndGet();
@@ -1775,9 +1784,9 @@ class OpsRepairGatewayIT {
         }
 
         /**
-         * 券配额对账回写执行口（D-4，MO-WRAP-R1 网关接线随行的桩）：与 portal 侧等价的**双列对齐** ——
-         * `receive_count` := history 真源行数、`count` := 总量 − 真源行数（总量守恒，语义照注册表 `lock_rule`）。
-         * 桩只服务分派/收口机器的判据，判定集 L1（drift=0）由真机端到端覆盖。
+         * 券配额对账回写执行口：与 portal 侧等价的**双列对齐** ——
+         * `receive_count` := history 表的真实行数、`count` := 总量 − 真实行数（总量守恒，语义照注册表 `lock_rule`）。
+         * 桩只服务分派/终态回写机器的断言，判定集 L1（drift=0）由真机端到端覆盖。
          */
         @Override
         public Map<String, Object> couponQuota(String idempotencyKey, Map<String, Object> request) {
@@ -1804,7 +1813,7 @@ class OpsRepairGatewayIT {
         }
 
         /**
-         * 退款结果对账执行口（B-4，MO-WRAP-W4 随行的桩）：本 IT 不触发它（动作 enabled=false 不进执行路径），
+         * 退款结果对账执行口：本测试不触发它（动作 enabled=false 不进执行路径），
          * 但接口形状必须齐 —— 被调用即 fail-loud。
          */
         @Override
@@ -1849,10 +1858,10 @@ class OpsRepairGatewayIT {
         }
 
         /**
-         * 已支付订单收口执行口（MO-M12a-2，G-1）：与 portal 侧等价的**目标态 CAS**。
+         * 已支付订单关闭执行口：与 portal 侧等价的**目标态 CAS**。
          *
          * <p>语义照 `OpsOrderCloseServiceImpl`：CAS 1 行 ⇒ CLOSED；已是 4 ⇒ IDEMPOTENT_SKIP；
-         * 其余（状态漂移）⇒ 契约拒绝码 `CONCURRENT_STATE_CHANGE`。⛔ 桩不碰库存/券/积分（本口边界）。
+         * 其余（状态漂移）⇒ 契约拒绝码 `CONCURRENT_STATE_CHANGE`。桩不碰库存/券/积分（本口边界）。
          */
         @Override
         public Map<String, Object> closePaidOrder(String idempotencyKey, Map<String, Object> request) {
@@ -1883,23 +1892,23 @@ class OpsRepairGatewayIT {
             }
         }
 
-        /** 目标态 CAS（⛔ 只看 status + delete_status，不碰其它列 —— 与本口边界一致）。 */
+        /** 目标态 CAS（只看 status + delete_status，不碰其它列 —— 与本口边界一致）。 */
         private static void closeOrderRow(long orderId, int expect) {
             update("UPDATE oms_order SET status = 4 WHERE id = " + orderId
                     + " AND status = " + expect + " AND delete_status = 0");
         }
 
         /**
-         * 超时关单扫描执行口（卡 M11 第五件）：与 portal 桩的其余三支同形 —— 直捣**真表**，
+         * 超时关单扫描执行口：与 portal 桩的其余三支同形 —— 直捣**真表**，
          * 逐单 `status 0→4` 条件取消（本桩不建 {@code oms_order_item} ⇒ 不模拟释放库存那一层，
          * 那一层由 portal 自己的 {@code InternalOpsTimeoutCancelIT} / {@code PaymentCallbackIT} 覆盖）。
-         * `batch_limit` 非空 ⇒ 有界扫描（最多关这么多单），空 ⇒ 全扫 —— 与生产 SQL 同口径。
+         * `batch_limit` 非空 ⇒ 有界扫描（最多关这么多单），空 ⇒ 全扫 —— 与生产 SQL 使用同一条件。
          */
         @Override
         public Map<String, Object> timeoutCancelSweep(String idempotencyKey, Map<String, Object> request,
                                                       feign.Request.Options options) {
             calls.incrementAndGet();
-            // 🔴 R4（B-11）：批量口必须收到**独立超时**（⛔ 客户端默认 5s）；这里留读数供判据断言
+            // 批量口必须收到**独立超时**（不能用客户端默认 5s）；这里记录实收值供断言使用
             lastSweepOptions = options;
             Object rawLimit = request.get("batch_limit");
             Long limit = rawLimit == null ? null : ((Number) rawLimit).longValue();
@@ -1912,8 +1921,8 @@ class OpsRepairGatewayIT {
         }
 
         /**
-         * 锁定账修复执行口（组19，C-1）：与 portal 侧等价 —— 按 Σ在途 重算后回写 {@code lock_stock}。
-         * 🔴 目标值 ⛔ 不从请求体取（注册表 params_schema 就只有 sku_id）：桩也走「重算」这条路，
+         * 锁定账修复执行口（组19）：与 portal 侧等价 —— 按 Σ在途 重算后回写 {@code lock_stock}。
+         * 目标值不从请求体取（注册表 params_schema 就只有 sku_id）：桩也走「重算」这条路，
          *    否则这一格验的是「网关把请求体转抄进库」，不是「账面被修成应然值」。
          *    Σ在途 谓词与 portal/只读口逐字同源（status=0 AND delete_status=0）。
          */
@@ -1937,7 +1946,7 @@ class OpsRepairGatewayIT {
             return envelope(200, "RECONCILED", "桩：锁定账已按 Σ在途 重算（" + inflight + "）");
         }
 
-        /** 11-6 写半桩：本件判据全在网关/验证器侧之外（portal IT），这里只需满足接口形状。 */
+        /** 逐单库存偏差动作的半桩（只回信封不写库）：断言在网关/验证器之外的 portal 侧测试，这里只需满足接口形状。 */
         @Override
         public Map<String, Object> orderStockDelta(String idempotencyKey, Map<String, Object> request) {
             calls.incrementAndGet();
@@ -1948,7 +1957,7 @@ class OpsRepairGatewayIT {
             return envelope(200, "RECONCILED", "桩：逐单库存偏差已按 Σ在途 修复");
         }
 
-        /** 卡 A-4 执行件桩：判据在 portal IT 与真机 live 档，这里只需满足接口形状。 */
+        /** 收货状态动作的执行件桩：断言在 portal 侧测试与真实通道验证，这里只需满足接口形状。 */
         @Override
         public Map<String, Object> receiveStatus(String idempotencyKey, Map<String, Object> request) {
             calls.incrementAndGet();
@@ -2021,8 +2030,8 @@ class OpsRepairGatewayIT {
     }
 
     /**
-     * 组 16(c) 专用替身：只写**动作自身审计行**（让 V6 过），⛔ 不动 Redis（让 S1 必报 fail）。
-     * ⇒ 把「Redis↔DB 两侧相等」这一格从其余格子里**单独拎出来承重**（否则 S1 的否定断言无处可证）。
+     * 组 16(c) 专用替身：只写**动作自身审计行**（让 V6 过），不动 Redis（让 S1 必报 fail）。
+     * ⇒ 把「Redis↔DB 两侧相等」这一格从其余格子里**单独拎出来验证**（否则 S1 的否定断言无处可证）。
      */
     private static final class AuditOnlySeckillService implements SeckillStockAdminService {
 
@@ -2039,7 +2048,7 @@ class OpsRepairGatewayIT {
 
         @Override
         public java.util.List<com.dev.mall.dto.SeckillStockMismatchRow> mismatches(int limit) {
-            return java.util.List.of();  // MO-M2d 新接口方法：审计-only 桩不承载 C-2 检测面
+            return java.util.List.of();  // 接口新增方法：审计-only 桩不承载偏差检测面
         }
 
         @Override
@@ -2068,7 +2077,7 @@ class OpsRepairGatewayIT {
      * 组 17 替身重放口：把 `replayPending` 的**异步**语义收在本次调用里 —— {@code drain=true} 模拟
      * 「入队后由 `es-index-sync` 线程刷成功并销账」，{@code drain=false} 模拟「迟迟不排空」。
      *
-     * <p>⛔ 不用后台线程/睡眠 ⇒ 判据确定性；销账走**真表**（`pms_es_sync_fail_log`，与真件 `resolveByProduct` 同口径）。
+     * <p>不用后台线程/睡眠 ⇒ 断言确定；销账走**真表**（`pms_es_sync_fail_log`，与真件 `resolveByProduct` 同一条件）。
      * 真件自身的重放/退避/落账逻辑另由 `EsSyncFailLogIT` / `ProductIndexSyncServiceTest` 覆盖，本替身只钉网关那一侧。
      */
     private static final class StubEsReplayService implements ProductIndexSyncService {
@@ -2106,7 +2115,7 @@ class OpsRepairGatewayIT {
     /**
      * 组 17 替身 ES 对账口（`SearchIndexClient` 的只读第 3 条）：默认「入参的 id 都算在 ES 在位」；
      * 置 {@link #reportNone}=true 时回空 ⇒ 造 **E2 的负向**（账已清零、却查不到 ES 文档）。
-     * ⛔ 不实现两条写口（本 IT 不走它们，被调到就是夹具错了 ⇒ 直接抛）。
+     * 不实现两条写口（本测试不走它们，被调到就是夹具错了 ⇒ 直接抛）。
      */
     private static final class StubSearchIndexClient implements SearchIndexClient {
 
@@ -2157,7 +2166,7 @@ class OpsRepairGatewayIT {
         return seedPlan(incidentId, riskLevel, orderId, ACTION);
     }
 
-    /** 同上，但显式指定 action（MO-M10c：造「禁用档 / 未注册」计划的夹具）。 */
+    /** 同上，但显式指定 action（造「禁用档 / 未注册」计划的夹具）。 */
     private static long seedPlan(long incidentId, int riskLevel, long orderId, String action) {
         String params = "{\"order_id\":" + orderId + ",\"amount\":\"" + AMOUNT + "\",\"currency\":\"CNY\"}";
         return insertReturningId("INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,"
@@ -2166,8 +2175,8 @@ class OpsRepairGatewayIT {
     }
 
     /**
-     * G-1 计划（MO-M12a-3）：`params` 只带 `order_id` + `expect_status`（注册表 `params_schema` 就这两枚）。
-     * 目标态由计划给定 ⇒ CAS 用精确 `expect_status`（`OpsOrderCloseDao.xml` 同口径）。
+     * 已支付订单关闭动作的计划：`params` 只带 `order_id` + `expect_status`（注册表 `params_schema` 就这两枚）。
+     * 目标态由计划给定 ⇒ CAS 用精确 `expect_status`（与 `OpsOrderCloseDao.xml` 同一条件）。
      */
     private static long seedClosePlan(long incidentId, int riskLevel, long orderId, int expectStatus) {
         String params = "{\"order_id\":" + orderId + ",\"expect_status\":" + expectStatus + "}";
@@ -2176,7 +2185,7 @@ class OpsRepairGatewayIT {
                 + "'{\"paid\":true}'," + q(params) + "," + riskLevel + ",'IT-M12A','agent')");
     }
 
-    /** 券动作的计划：params 只带 `order_id`（该动作 `params_schema` 只声明它，⛔ 不塞 amount/currency）。 */
+    /** 券动作的计划：params 只带 `order_id`（该动作 `params_schema` 只声明它，不塞 amount/currency）。 */
     private static long seedCouponPlan(long incidentId, int riskLevel, long orderId) {
         String params = "{\"order_id\":" + orderId + "}";
         return insertReturningId("INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,"
@@ -2193,7 +2202,7 @@ class OpsRepairGatewayIT {
         return newApprovedPlan(riskLevel, approver, ACTION);
     }
 
-    /** 同上，但显式指定 action（MO-M10c 用）。 */
+    /** 同上，但显式指定 action（禁用/未注册反证用例用）。 */
     private static long[] newApprovedPlan(int riskLevel, String approver, String action) {
         long orderId = seedOrder();
         long incidentId = seedIncident();
@@ -2202,7 +2211,7 @@ class OpsRepairGatewayIT {
         return new long[]{orderId, incidentId, planId};
     }
 
-    /** 造一张「该订单已核销的券」：`use_status=1` 且 `order_id/order_sn` 指向本单（D1 的判据对象）。 */
+    /** 造一张「该订单已核销的券」：`use_status=1` 且 `order_id/order_sn` 指向本单（D1 的检查对象）。 */
     private static long seedUsedCoupon(long orderId) {
         return insertReturningId("INSERT INTO sms_coupon_history(coupon_id,member_id,coupon_code,member_nickname,"
                 + "get_type,create_time,use_status,use_time,order_id,order_sn)"
@@ -2233,7 +2242,7 @@ class OpsRepairGatewayIT {
         return new long[]{relationId, sessionId, productId};
     }
 
-    /** 秒杀动作的计划：params 只带 `relation_id`（该动作 `params_schema` 只声明它，⛔ 不塞 order_id/amount）。 */
+    /** 秒杀动作的计划：params 只带 `relation_id`（该动作 `params_schema` 只声明它，不塞 order_id/amount）。 */
     private static long seedSeckillPlan(long incidentId, int riskLevel, long relationId) {
         String params = "{\"relation_id\":" + relationId + "}";
         return insertReturningId("INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,"
@@ -2241,12 +2250,12 @@ class OpsRepairGatewayIT {
                 + "'{\"inconsistent\":true}'," + q(params) + "," + riskLevel + ",'IT-M11','agent')");
     }
 
-    /** 秒杀余量键（唯一拼法走 `SeckillKeyUtil`；service 与 verifier 都用同一只键 ⇒ 判据才有对象）。 */
+    /** 秒杀余量键（唯一拼法走 `SeckillKeyUtil`；service 与 verifier 都用同一只键 ⇒ 断言才有对象）。 */
     private static String seckillKey(long sessionId, long productId) {
         return SeckillKeyUtil.stock(SECKILL_NAMESPACE, sessionId, productId);
     }
 
-    /** 种 n 行 PENDING 失败账（异步重放动作的判据对象；product_id 各不同 ⇒ 按商品去重后仍 n 条）。 */
+    /** 种 n 行 PENDING 失败账（异步重放动作的检查对象；product_id 各不同 ⇒ 按商品去重后仍 n 条）。 */
     private static long[] seedFailLogPending(int n) {
         long[] ids = new long[n];
         for (int i = 0; i < n; i++) {
@@ -2266,15 +2275,15 @@ class OpsRepairGatewayIT {
                 + "'{\"has_pending\":true}'," + q("{\"limit\":50}") + "," + riskLevel + ",'IT-M11','agent')");
     }
 
-    /** 把 Redis 余量键种成指定值（阳性对照要「Redis 与 DB 不一致」，否则服务提前返回、判据没对象）。 */
+    /** 把 Redis 余量键种成指定值（正向用例要「Redis 与 DB 不一致」，否则服务提前返回、断言没对象）。 */
     private static void seedRedisRemaining(long sessionId, long productId, String value) {
         redis.opsForValue().set(seckillKey(sessionId, productId), value);
     }
 
     /**
      * 组 18 前置：把**当前**「应超时未关」的单全部先关掉 ⇒ 库里的超时集合从零开始，
-     * 随后种进去的那几张夹具就是**唯一**的超时候选（否则别的组遗留的种子单会把 `batch_limit=1` 抢走 ⇒ 判据不确定）。
-     * ⚠️ 组 18 是最大 {@code @Order}（最后跑）⇒ 这一步不会影响任何别的组的断言。
+     * 随后种进去的那几张夹具就是**唯一**的超时候选（否则别的组遗留的种子单会把 `batch_limit=1` 抢走 ⇒ 断言不确定）。
+     * 组 18 是最大 {@code @Order}（最后跑）⇒ 这一步不会影响任何别的组的断言。
      */
     private static void closeAllOverdueOrdersNow() {
         long overtime = scalarLong("SELECT normal_order_overtime FROM oms_order_setting WHERE id = 1");
@@ -2284,8 +2293,8 @@ class OpsRepairGatewayIT {
 
     /**
      * 造一行**确已超时**的待付款单：`create_time` 前推 {@code normal_order_overtime + 60} 分钟
-     * （🔴 `mall.sql:852` 种子的 `normal_order_overtime` 是 **120** 分钟 ⇒ 前推 2 小时恰好压在边界上、
-     * `create_time < NOW() - 120min` 为假 ⇒ 用「窗宽 + 60」现算，⛔ 不写死时钟数）。
+     * （种子数据里 `normal_order_overtime` 是 **120** 分钟 ⇒ 前推 2 小时恰好压在边界上、
+     * `create_time < NOW() - 120min` 为假 ⇒ 用「窗宽 + 60」现算，不写死时钟数）。
      */
     private static long seedOverdueOrder() {
         long orderId = STUB_ORDER.incrementAndGet();
@@ -2309,7 +2318,7 @@ class OpsRepairGatewayIT {
 
     /**
      * 造一枚**真偏差**的 SKU：账面 {@code lock_stock} 写成一个不等于 Σ在途的数，再按 {@code inflightQty}
-     * 造一张待付款未删除的订单 + 一条指向它的行。⛔ 不动 98/102（那是证据行）。
+     * 造一张待付款未删除的订单 + 一条指向它的行。不碰 sku 98/102（那是数据里刻意保留的样本行）。
      */
     private static void seedLedgerSku(long sku, int lockStock, int inflightQty) {
         update("DELETE FROM oms_order_item WHERE order_id = " + LEDGER_ORDER,
@@ -2329,7 +2338,7 @@ class OpsRepairGatewayIT {
         }
     }
 
-    /** C-1 的计划：params 只有 {@code sku_id}（注册表 params_schema 声明的就这一枚，⛔ 不塞目标值）。 */
+    /** 锁定账动作的计划：params 只有 {@code sku_id}（注册表 params_schema 声明的就这一枚，不塞目标值）。 */
     private static long seedLedgerPlan(long incidentId, int riskLevel, long sku) {
         String params = "{\"sku_id\":" + sku + "}";
         return insertReturningId("INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,"
@@ -2338,14 +2347,14 @@ class OpsRepairGatewayIT {
                 + ",'IT-M11-6B','agent')");
     }
 
-    /** 当前「应超时未关」单数（与验证器 W1 同谓词；用例侧复核读数，⛔ 不替代判定集）。 */
+    /** 当前「应超时未关」单数（与验证器 W1 同谓词；用例侧复核读数，不替代判定集）。 */
     private static long overdueUnclosedNow() {
         long overtime = scalarLong("SELECT normal_order_overtime FROM oms_order_setting WHERE id = 1");
         return scalarLong("SELECT COUNT(*) FROM oms_order WHERE status=0 AND IFNULL(order_type,0)=0"
                 + " AND create_time < DATE_SUB(NOW(), INTERVAL " + overtime + " MINUTE)");
     }
 
-    /** 推到 {@code PRECHECKED(2)}（L1 免审批档的入口态；⛔ 不进 AWAITING_APPROVAL）。 */
+    /** 推到 {@code PRECHECKED(2)}（L1 免审批档的入口态；不进 AWAITING_APPROVAL）。 */
     private static void driveToPrechecked(long planId) {
         Map<String, String> a = callProc("ops_plan_transition", n(planId), "1", "2", q("human:ops"), q("precheck"));
         assertThat(a.get("result_code")).as("1→2 合法边").isEqualTo("TRANSITIONED");
@@ -2353,7 +2362,7 @@ class OpsRepairGatewayIT {
                 .as("停在 PRECHECKED(2)").isEqualTo(2);
     }
 
-    /** 计划状态机 1→2→3→4：批准唯一入口是 {@code ops_approve_plan}（⛔ 不走 transition 判 3→4）。 */
+    /** 计划状态机 1→2→3→4：批准唯一入口是 {@code ops_approve_plan}（不走 transition 判 3→4）。 */
     private static void driveToApproved(long planId, String approver) {
         Map<String, String> a = callProc("ops_plan_transition", n(planId), "1", "2", q("human:ops"), q("precheck"));
         assertThat(a.get("result_code")).as("1→2 合法边").isEqualTo("TRANSITIONED");
@@ -2410,7 +2419,7 @@ class OpsRepairGatewayIT {
     // 工装：CALL / 种子 / 回读
     // ------------------------------------------------------------------
 
-    /** 真实 SQL 字面量拼装（入参一律收 SQL 字面量，⛔ 让驱动去猜类型）；断言每枚过程只返回一枚一行结果集。 */
+    /** 真实 SQL 字面量拼装（入参一律收 SQL 字面量，不让驱动去猜类型）；断言每枚过程只返回一枚一行结果集。 */
     private static Map<String, String> callProc(String routine, String... literalArgs) {
         String sql = "CALL mall." + routine + "(" + String.join(",", literalArgs) + ")";
         try (Connection c = root(); Statement s = c.createStatement()) {

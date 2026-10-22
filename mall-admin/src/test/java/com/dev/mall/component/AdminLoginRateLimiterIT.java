@@ -23,11 +23,13 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 批326 · RL3 第二层「乙」的**真 Redis**判据（Testcontainers `redis:7`，⛔ 不碰共享 cm-redis）。
+ * 后台登录限流器（{@link AdminLoginRateLimiter}）针对真 Redis 的集成测试：用 Testcontainers
+ * 独立起一个 {@code redis:7} 容器，不使用共享的 cm-redis。
  *
- * <p>钉的两件是单测**测不到**的：③ Lua 单脚本的**并发原子性**（30 发并发抢同一账号+同一 IP，
- * 恰好放行上限条 —— 先读后写的实现会超放）；④ **fail-open 的真形状**（真连不上 ⇒ 放行）。
- * 外加一条现证：键的 TTL 真被 Lua 的 EXPIRE 挂上（防"计数永不过期"的静默泄漏）。
+ * <p>这里验证的是单元测试覆盖不到的两件事：一是 Lua 单脚本的并发原子性 —— 30 个并发请求抢同一
+ * 账号+IP，放行数必须恰好等于上限，先读后写的实现会超放；二是 Redis 真连不上时的 fail-open
+ * 行为 —— 放行登录，且必须快速返回。另验证计数键的 TTL 确实由 Lua 脚本里的 EXPIRE 挂上，
+ * 防止计数永不过期造成的静默泄漏。
  */
 @Tag("integration")
 class AdminLoginRateLimiterIT {
@@ -94,10 +96,10 @@ class AdminLoginRateLimiterIT {
         assertTrue(done.await(30, TimeUnit.SECONDS), "并发没跑完");
         pool.shutdownNow();
 
-        // 三维里 ip+acct 上限最小（5）⇒ 恰好 5 发放行，其余全被挡。
-        // 🔴 归因**允许多维都越线**：并发下靠后的那几发 acct 维也过 10 ⇒ 判定顺序（acct > ip > ip+acct）
-        //    会先报 acct —— 断言收「被挡且归因 ∈ {acct, ip+acct}」，⛔ 不断言单一维（那是把我的
-        //    判定顺序抄进断言里，改顺序就假红）。
+        // 三个维度里 ip+acct 的上限最小（5），因此恰好放行 5 个请求，其余全被挡。
+        // 并发下靠后的请求可能让账号维度（上限 10）也越线，而组件按 acct > ip > ip+acct 的顺序
+        // 返回先命中的维度，所以只断言归因落在 {acct, ip+acct} 之内，不断言具体是哪一个维度 ——
+        // 否则判定顺序一变，测试就会误报。
         assertEquals(5, allowed.get(), "放行数必须**恰好**等于最小维上限（多一发=竞态、少一发=过度拦截）");
         assertEquals(n - 5, verdicts.size());
         assertTrue(verdicts.stream().allMatch(v -> "ip+acct".equals(v) || "acct".equals(v)),
@@ -112,7 +114,8 @@ class AdminLoginRateLimiterIT {
         long t0 = System.nanoTime();
         assertNull(dead.blockedReason("admin", "127.0.0.2"));
         long ms = (System.nanoTime() - t0) / 1_000_000;
-        // 🔴 命令超时 250ms + 建连 250ms：一次登录闸放行判定不许慢过眨眼（活体现证的 60 s 挂死回归防线）
+        // 命令超时 250ms + 建连 250ms：一次登录的放行判定必须毫秒级完成。
+        // 不设命令超时时 Lettuce 默认会挂 60 秒，这条上限就是防该问题回归。
         assertTrue(ms < 3000, "fail-open 必须快（实测 " + ms + "ms；不设命令超时会挂到 Lettuce 默认 60 s）");
     }
 

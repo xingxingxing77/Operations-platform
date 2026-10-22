@@ -19,14 +19,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 退款**状态门**的判据（缺陷来源 T-45）。
+ * 退款状态门的单元测试：退款申请 {@code status} 的取值语义必须正确。
  *
- * <p>建表注释 {@code document/sql/mall.sql:760} 是权威口径：
- * {@code status} 0-&gt;待处理；1-&gt;退货中；2-&gt;已完成；3-&gt;已拒绝。
- * 原实现把"已完成"写成 1，等于货还没收到就能把钱退出去 —— 常量名和注释跟着一起标错。
+ * <p>建表注释定义的取值是权威语义：{@code status} 0-&gt;待处理；1-&gt;退货中；2-&gt;已完成；3-&gt;已拒绝。
+ * 历史缺陷把"已完成"写成 1，等于货还没收到就能把钱退出去 —— 常量名和注释跟着一起标错。
  * 这组用例就是把"必须是 2"钉死，防止再被改回去。
  *
- * <p>不需要任何中间件：DAO 用手写桩。批14 抽出 {@link RefundChannel} 接缝之后，"没走到通道"的证据
+ * <p>不需要任何中间件：DAO 用手写桩。代码抽出 {@link RefundChannel} 接缝之后，"没走到通道"的证据
  * 从原来的「alipayClient 没注入所以会 NPE」换成更直接的：<b>桩自己记被叫了几次</b>。
  */
 class RefundStatusGateTest {
@@ -75,7 +74,7 @@ class RefundStatusGateTest {
         }
     }
 
-    /** 记录「到没到通道」的通道桩：本类的判据全靠它的计数，被叫一次就是真的走了一次 */
+    /** 记录「到没到通道」的通道桩：本类的断言全靠它的计数，被叫一次就是真的走了一次 */
     private static final class RecordingChannel implements RefundChannel {
         private final List<String> called = new ArrayList<>();
 
@@ -137,7 +136,7 @@ class RefundStatusGateTest {
 
     @Test
     void status2PassesTheGate() {
-        // 阳性对照：已完成(2) 的申请能通过状态门。
+        // 正向对照：已完成(2) 的申请能通过状态门。
         // 这里让它再命中"已退成功"的短路，直接返回上下文 —— 既证明门过了，又不会去碰通道
         RefundContext finished = ctx(2, 1);
         StubDao dao = new StubDao(finished);
@@ -151,8 +150,8 @@ class RefundStatusGateTest {
     @Test
     void switchIsCheckedBeforeStatus() {
         // 顺序不能反：通道没开时先报"通道未开启"，否则会把环境问题说成业务问题。
-        // 🔴 用的是**真的** AlipayRefundChannel（总开关 false），所以这条钉住的不是桩的措辞，
-        // 而是「那句 alipay.refund.enabled 的读法还在生产代码里」+「它排在状态门之前」两件事
+        // 用的是真的 AlipayRefundChannel（总开关 false），所以这条钉住的不是桩的措辞，
+        // 而是「alipay.refund.enabled 的读取逻辑还在生产代码里」+「它排在状态门之前」两件事
         AlipayRefundChannel alipay = new AlipayRefundChannel();
         ReflectionTestUtils.setField(alipay, "refundEnabled", false);
         StubDao dao = new StubDao(ctx(1, null));
@@ -163,13 +162,13 @@ class RefundStatusGateTest {
     }
 
     /**
-     * 批297（A5）· 通道就绪守卫的**钱的影响面**：开关被置 true、四格凭据还是空的 ⇒
+     * 通道就绪守卫的资金影响面：开关被置 true、凭据还是空的 ⇒
      * 必须挡在 {@code bindRefundTrade} 之前，一次都不许占幂等号。
      *
-     * <p>为什么这条不是把上面两条再抄一遍：上面钉的是「开关没开」，本类新那格钉的是「开关开了但凭据没齐」——
-     * 半配状态恰恰是凭据到位那一刻最先撞到的形状（改了一格、漏了一格）。真通道在 dev/IT 都被
-     * {@code mall.refund.channel=local} 换掉 ⇒ 这条只能拿真 {@code AlipayRefundChannel} 直接量，
-     * 🔴 读数仍是「通道未验」，它证明的是我方那道守卫的位置，不是支付宝那边收下了这笔。
+     * <p>与上面两条的差别：那两条钉的是「开关没开」，本条钉的是「开关开了但凭据没齐」——
+     * 半配状态恰恰是凭据到位那一刻最先撞到的形状（改了一格、漏了一格）。真通道在 dev 与集成测试里都被
+     * {@code mall.refund.channel=local} 换掉 ⇒ 这条只能拿真 {@code AlipayRefundChannel} 直接测；
+     * 它证明的是守卫的位置，不代表支付宝侧真的收下了这笔（通道本身未经真实验证）。
      */
     @Test
     void enabledSwitchWithoutCredentialsBindsNothing() {
@@ -187,8 +186,8 @@ class RefundStatusGateTest {
         assertEquals(0, dao.statusUpdates, "凭据没齐更不许写退款状态");
     }
 
-    // ---------------- T-48①：退款前「退货物流单号非空」这道门 ----------------
-    // 三条一起才成网：① 挡得住（空/空白串）② 阳性对照（有单号能一路走到通道）③ 顺序（不许挡在幂等短路前面）。
+    // ---------------- 退款前「退货物流单号非空」这道门 ----------------
+    // 三条一起才成网：① 挡得住（空/空白串）② 正向对照（有单号能一路走到通道）③ 顺序（不许挡在幂等短路前面）。
 
     @Test
     void emptyTrackingNumberIsRejectedBeforeBindingIdempotencyKey() {
@@ -209,7 +208,7 @@ class RefundStatusGateTest {
 
     @Test
     void trackingNumberPresentReachesTheChannel() {
-        // 阳性对照：填了单号 ⇒ 落号恰好 1 次、通道恰好被叫 1 次。
+        // 正向对照：填了单号 ⇒ 落号恰好 1 次、通道恰好被叫 1 次。
         // 缺这一半，上面那条"被挡"可能只是整条链路本来就坏
         RefundContext c = ctx(2, null);
         c.setCompanyNo("SF1234567890");
@@ -225,7 +224,7 @@ class RefundStatusGateTest {
     @Test
     void alreadyRefundedShortCircuitIsNotBlockedByTrackingGate() {
         // 顺序：单号门排在"已退成功"短路之后 ⇒ 已退成功的申请再查一次不能被这道门打死。
-        // 后来人把 if 挪到 refund() 第一行，这条就红
+        // 后来人若把 if 挪到 refund() 第一行，这条就会失败
         RefundContext refunded = ctx(2, 1);
         refunded.setCompanyNo(null);
         StubDao dao = new StubDao(refunded);

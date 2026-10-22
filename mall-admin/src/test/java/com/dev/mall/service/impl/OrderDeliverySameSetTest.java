@@ -26,15 +26,16 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批337 判据③ · 批量发货的操作记录与 UPDATE **同集**（{@code OmsOrderServiceImpl#delivery}）。
+ * 验证批量发货（{@code OmsOrderServiceImpl#delivery}）写入的操作历史与实际被更新的订单是同一批。
  *
- * <p>改前：{@code orderDao.delivery(全部提交 ids)}（那句 SQL 自己带 {@code AND status = 1}，
- * 见 {@code dao/OmsOrderDao.xml:64}），历史行却对**提交的全部 id** 插「完成发货 status=2」⇒
- * 混进一条未付款/已关闭的单时，库里 0 行改动、日志里却写着发货完成。批181 给 {@code close()} 修过同一形状，
- * 发货这一支漏了。本类钉的是「写进去的历史行 = 真被改到的那批单」。
+ * <p>修复前：{@code orderDao.delivery(全部提交 ids)} 的 SQL 自带 {@code AND status = 1}
+ * （见 {@code dao/OmsOrderDao.xml:64}），只更新真正待发货的订单，操作历史却按提交的全部 id
+ * 插入「完成发货 status=2」—— 混入一条未付款/已关闭的订单时，数据库 0 行改动、日志里却写着发货完成。
+ * {@code close()} 修过同样的问题，发货这一支漏了。本类钉住「写进去的历史行 = 真被改到的那批单」。
  *
- * <p>🔴 反恒真：① 抓 {@code orderDao.delivery} 的实参列表（⛔ 只断历史行数会把"整个请求没执行"也判成过）；
- * ② 全部合法那一格必须两行都发出去、两行历史都在（否则"永远只发第一条"也能过）。
+ * <p>防断言恒真：① 必须捕获 {@code orderDao.delivery} 的实参列表（只断历史行数的话，
+ * "整个请求没执行"也会被误判成通过）；② 全部合法的用例必须两条都发出、两行历史都在
+ * （否则"永远只发第一条"的实现也能通过）。
  */
 class OrderDeliverySameSetTest {
 

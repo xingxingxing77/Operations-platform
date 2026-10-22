@@ -15,16 +15,16 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * MO-WRAP-R6③：机器投影 {@code docs/api/ops-api.yaml} 里的**状态字典**必须与真源一致（无容器）。
+ * 机器可读的接口投影 {@code docs/api/ops-api.yaml} 里的状态字典必须与真源一致（不起容器）。
  *
- * <p>起因（2026-10-20 核到字段级）：{@code ops-api.yaml:252} 的 PlanSummary 写的是 **9 态**
- * 「…7 RESOLVED / 8 REJECTED / 9 STALE」，而真源 {@code Plan1/03:121}（DDL 注释）与
- * {@code OpsRepairGateway} 常量、前端 {@code OPS_PLAN_STATUS_TEXT} 都是 **11 态**
- * 「8 FAILED / 9 ESCALATED / 10 STALE / 11 REJECTED」⇒ **编号错位**（把 FAILED 念成 REJECTED、
- * ESCALATED 念成 STALE，真 STALE/REJECTED 投影里根本没有）。
+ * <p>起因（2026-10-20 核到字段级）：{@code ops-api.yaml:252} 的 PlanSummary 曾把计划状态写成 9 态
+ * 「…7 RESOLVED / 8 REJECTED / 9 STALE」，而真源——{@code OpsRepairGateway} 常量、数据库建表语句里的
+ * 状态注释、前端 {@code OPS_PLAN_STATUS_TEXT}——都是 11 态「8 FAILED / 9 ESCALATED / 10 STALE /
+ * 11 REJECTED」，编号整体错位（把 FAILED 念成 REJECTED、ESCALATED 念成 STALE，真 STALE/REJECTED
+ * 投影里根本没有）。
  *
- * <p>本类把三张状态字典（计划 11 态 / 执行 6 态 / 事件 7 态）逐格钉住 ⇒ 谁再改歪一处立刻红。
- * ⛔ 真源是 {@code Plan1/03 §4.3} 与 {@code OpsRepairGateway} 常量，⛔ 不许反过来按投影改真源。
+ * <p>本类把三张状态字典（计划 11 态 / 执行 6 态 / 事件 7 态）逐项钉住，再改歪任何一格都会失败。
+ * 期望值以真源为准；发现投影与真源不一致时修投影，不许反过来按投影改真源。
  */
 class OpsApiStatusDictTest {
 

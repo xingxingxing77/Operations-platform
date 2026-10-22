@@ -9,10 +9,11 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * MO-D104-{@code WO-5}：契约归一的两个纯函数（无容器）。
+ * 验证视图对象契约归一的两个纯函数（不依赖容器）。
  *
- * <p>① 证据 `source_type`（03 §3.2 枚举 1~4）→ `kind`；② `verify_result` 里历史落库的 `pass:"pass"|"fail"`
- * 在**读面**翻成布尔（否则前端把字符串 `"fail"` 当 truthy，会把「校验没过」渲染成「校验过了」）。
+ * <p>① 把证据的 {@code source_type}（取值 1~4 的枚举）归一成稳定的 {@code kind}；
+ * ② {@code verify_result} 里历史写入数据库的 {@code pass:"pass"|"fail"} 字符串，在读取时转成布尔
+ * （否则前端会把字符串 {@code "fail"} 当成真值，把「校验没过」渲染成「校验过了」）。
  */
 class OpsVoNormalizersTest {
 

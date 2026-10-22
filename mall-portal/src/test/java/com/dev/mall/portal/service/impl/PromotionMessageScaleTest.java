@@ -21,14 +21,15 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.when;
 
 /**
- * 批218 · P-38：促销文案里金额的 DECIMAL scale 不再原样进句子。
+ * 购物车促销文案里金额不应原样带上数据库 DECIMAL 小数位的单元测试。
  *
- * <p>活体原文来源（PC 仓 10-05 批53/54，真 gateway 8201 + 无头 Chrome 读 {@code innerText}）：
- * {@code 打折优惠：满2件，打8.00折}、{@code 满减优惠：满500.00元，减50.00元}；🔴 同遍四格小计/合计全绿
- * ⇒ 数的**值**对、只有**写法**带 scale，两者不是一回事。
+ * <p>背景：真实前端页面曾渲染出 {@code 打折优惠：满2件，打8.00折}、{@code 满减优惠：满500.00元，减50.00元}
+ * 这样的文案——金额的数值是对的，只是把 DECIMAL 的补零位原样写进了句子，数值与写法不是一回事。
+ * 本类验证满减与打折文案对金额做"去尾零"处理。
  *
- * <p>形态同 {@code CartFullReductionAllocationTest}：真 {@code calcCartPromotion}（真分组/真选档/真分摊）
- * + 桩 {@code PortalProductDao} ⇒ 零 Spring、零 DB、零 Docker。判据②④专防「剥过头」：有意义的位数不许动。
+ * <p>测试形态与 {@code CartFullReductionAllocationTest} 相同：真实的 {@code calcCartPromotion}
+ * （真分组、真选档、真分摊），只有 {@code PortalProductDao} 打桩，零 Spring、零数据库、零 Docker。
+ * 保留有效小数位的两条测试防止"剥过头"：有意义的位数不许被改动。
  */
 class PromotionMessageScaleTest {
 
@@ -77,7 +78,7 @@ class PromotionMessageScaleTest {
         PmsProductFullReduction tier = new PmsProductFullReduction();
         tier.setFullPrice(new BigDecimal(full));
         tier.setReducePrice(new BigDecimal(reduce));
-        // 选档处 sort 会原地改表 ⇒ 必须是可变 List（同 CartFullReductionAllocationTest 的注释）
+        // 选档逻辑会对满减档位列表做 sort，会原地修改传入的 List，所以必须是可变 List（与 CartFullReductionAllocationTest 中的说明一致）
         product.setProductFullReductionList(new ArrayList<>(List.of(tier)));
         return product;
     }

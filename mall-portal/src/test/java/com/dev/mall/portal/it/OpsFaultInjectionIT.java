@@ -24,23 +24,23 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * MO-M2b：故障注入端点的**运行时行为**判据（卡 M2 步骤 1 的四格）。
+ * 运维故障注入端点的<b>运行时行为</b>验证。
  *
- * <p>钉四件事：
+ * <p>验证四件事：
  * <ol>
- *   <li><b>标注先行</b>：`ops_fault_injection` 里有 24 行标注种子（A 域 10 + B/C/D/E 14，
- *       MO-M2b 2026-10-19 用户确认扩评测事实源），三列非空且场景互异（阳性对照）；</li>
- *   <li><b>注入</b>：`POST /order/dev/ops-fault` 之后，台账多一条 `active=1` 的行（绑到目标订单）
- *       且订单落回「本地仍待支付」的 `status=0` —— 这两件必须**同批**成立，只断一件就是半个分裂态；</li>
- *   <li><b>清理</b>：`POST /order/dev/ops-fault/{id}/clear` 之后台账 `active=0` 且订单还原为 `status=1` + `payment_time` 非空；</li>
- *   <li><b>未标注场景被拒且零写</b>（负向 + 回读无新行）：⛔ 不能靠"没报错"当通过。</li>
+ *   <li><b>种子数据</b>：`ops_fault_injection` 里有 24 行预置标注（A 域 10 行 + B/C/D/E 14 行），
+ *       三列标注非空且场景名互异；</li>
+ *   <li><b>注入</b>：`POST /order/dev/ops-fault` 之后，表里多一条 `active=1` 的行（绑到目标订单）
+ *       且订单同时落回「本地仍待支付」的 `status=0` —— 这两件事必须<b>同时</b>成立，只断其中一件就是半个分裂态；</li>
+ *   <li><b>清理</b>：`POST /order/dev/ops-fault/{id}/clear` 之后该行 `active=0`，订单还原为 `status=1` 且 `payment_time` 非空；</li>
+ *   <li><b>未标注场景被拒且零写入</b>（负向用例 + 回读确认没有新行）：不能拿"没报错"当通过。</li>
  * </ol>
  *
- * <p>🔴 门控：本类靠 `mall.order.dev-endpoints.enabled=true` 让整类注册进容器（与 `application-dev.yml` 同一把开关）。
- * 「门控关闭 ⇒ 端点不存在」这一条**不在本类里断** —— 它是 bean 装配期条件，同一 Spring context 内改不了属性，
- * 要另起一个不带该属性的 context；那条留 🟡 待在 D 档真起 portal 时用 curl 反证（见日志 §五）。
+ * <p>门控：本类靠 `mall.order.dev-endpoints.enabled=true` 让整组端点注册进容器（与 `application-dev.yml` 同一把开关）。
+ * 「门控关闭 ⇒ 端点不存在」这一条不在本类里断言 —— 它是 bean 装配期条件，同一 Spring 上下文内改不了属性，
+ * 要另起一个不带该属性的上下文才能验证。
  *
- * <p>夹具号段 996_9xx（99 万段内、`SeckillGuardIT` 的收尾守卫要求该段清空）+ `@AfterEach` 删净。
+ * <p>夹具号段 996_9xx（99 万段内；`SeckillGuardIT` 的收尾断言要求 oms_order 中 id >= 980000 清空）+ `@AfterEach` 删净。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -99,8 +99,8 @@ class OpsFaultInjectionIT {
     @AfterEach
     void tearDown() {
         removeFixtures();
-        // 🔴 号段自检：SeckillGuardIT 的收尾守卫是**号段级全局**断言（oms_order 里 id >= 980000 必须为 0）
-        // ⇒ 只删自己点名的 id 不够，离开前自己数一遍（照 PaymentCallbackIT 同款自纠）。
+        // 号段自检：SeckillGuardIT 的收尾断言是号段级全局的（oms_order 里 id >= 980000 必须为 0），
+        // 只删自己点名的 id 不够，离开前自己再把这个号段数一遍（与 PaymentCallbackIT 同一做法）。
         assertThat(text("SELECT GROUP_CONCAT(id) FROM oms_order WHERE id >= 980000"))
                 .as("99 万段残留（本类夹具没删净）").isNull();
     }
@@ -134,7 +134,7 @@ class OpsFaultInjectionIT {
     @Test
     @DisplayName("种子：台账 24 行标注（A 域 10 + B/C/D/E 14）、场景互异、三列非空且根因码分族合法")
     void seedLedgerHasTwentyFourAnnotatedScenarios() {
-        // 总量与互异（MO-M2b 2026-10-19：10 → 24；B/C/D/E 十四行依据 = 08 §2 + 注册表词表）
+        // 总量与互异：A 域 10 行 + B/C/D/E 14 行 = 24 行种子
         assertThat(scalar("SELECT COUNT(*) FROM ops_fault_injection WHERE active = 1"))
                 .as("种子行数（夹具里不应有人为注入）").isEqualTo(24L);
         assertThat(scalar("SELECT COUNT(DISTINCT scenario) FROM ops_fault_injection WHERE active = 1"))
@@ -143,7 +143,7 @@ class OpsFaultInjectionIT {
                 + " (expect_root_cause IS NULL OR expect_root_cause = ''"
                 + "  OR expected_action IS NULL OR expected_action = '')"))
                 .as("前两列必须非空（NOT NULL 且不留空串）").isZero();
-        // A 域 10 行：根因码落在 02 §1.3 的枚举里（阳性对照，⛔ 不是「全都空所以不等于 0」那种假绿）
+        // A 域 10 行：根因码必须是 PAY_ORDER_MISMATCH / PAY_AMOUNT_MISMATCH / NONE 之一（正向计数合法值，而非只断非法值为 0）
         assertThat(scalar("SELECT COUNT(*) FROM ops_fault_injection WHERE active = 1"
                 + " AND scenario REGEXP '^(A_|PAY_|NORMAL_)'"))
                 .as("A 域场景 10 行").isEqualTo(10L);
@@ -151,9 +151,9 @@ class OpsFaultInjectionIT {
                 + " AND scenario REGEXP '^(A_|PAY_|NORMAL_)'"
                 + " AND expect_root_cause IN ('PAY_ORDER_MISMATCH','PAY_AMOUNT_MISMATCH','NONE')"))
                 .as("A 域根因码都在 02 §1.3 的枚举里").isEqualTo(10L);
-        // B/C/D/E 14 行（MO-M2b）：根因码落在注册表 incident_type 词表里
-        // （B-1 共享 A-1 检测面 ⇒ PAY_ORDER_MISMATCH；E2 是 alias，检测产出型 = A6 的 TIMEOUT_UNPAID_NOT_CANCELLED；
-        //   B-2 是阴性对照 ⇒ NONE）
+        // B/C/D/E 14 行：根因码与各场景的检测产出一一对应
+        // （B-1 共享 A-1 的检测面，得 PAY_ORDER_MISMATCH；E2 是 A6 的别名，得 TIMEOUT_UNPAID_NOT_CANCELLED；
+        //   B-2 是阴性场景，得 NONE）
         assertThat(scalar("SELECT COUNT(*) FROM ops_fault_injection WHERE active = 1"
                 + " AND scenario REGEXP '^(B|C|D|E)[0-9]+_'"))
                 .as("B/C/D/E 场景 14 行").isEqualTo(14L);

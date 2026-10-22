@@ -22,12 +22,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批115（审查修复）：{@code listByProduct} 对不存在/已删商品不许 NPE。
+ * {@code listByProduct} 对不存在或已删除的商品必须返回空列表，而不是抛空指针异常。
  *
- * <p>改前 {@code UmsMemberCouponServiceImpl:196-198} 拿 {@code productMapper.selectByPrimaryKey(productId)}
- * 后直接 {@code product.getProductCategoryId()} ⇒ 商品为 null 时裸 NPE，
- * {@code GET /member/coupon/listByProduct/{不存在id}} 回 HTTP 500。
- * 零容器：四条 mapper 全 mock。
+ * <p>修复前，{@code UmsMemberCouponServiceImpl} 拿到 {@code productMapper.selectByPrimaryKey(productId)}
+ * 的结果后直接调用 {@code product.getProductCategoryId()}，商品为 null 时裸抛 NPE，
+ * {@code GET /member/coupon/listByProduct/{不存在id}} 返回 HTTP 500。
+ * <p>本测试不启动 Spring 容器：四个 mapper 与折扣 DAO 全部用 mock。
  */
 class CouponListByProductGuardTest {
 
@@ -35,7 +35,7 @@ class CouponListByProductGuardTest {
     private final SmsCouponProductCategoryRelationMapper categoryMapper = mock(SmsCouponProductCategoryRelationMapper.class);
     private final PmsProductMapper productMapper = mock(PmsProductMapper.class);
     private final SmsCouponMapper couponMapper = mock(SmsCouponMapper.class);
-    /** 批161：{@code listByProduct} 末尾多了守卫式回显 ⇒ 必须注上，否则本类那条阳性对照直接 NPE（批154 踩过同形自伤）。 */
+    /** {@code listByProduct} 末尾带有守卫式的折扣列回显逻辑，必须注入这个 DAO，否则本类的正常路径用例会因此 NPE。 */
     private final SmsCouponDiscountDao discountDao = mock(SmsCouponDiscountDao.class);
     private final UmsMemberCouponServiceImpl service = new UmsMemberCouponServiceImpl();
 
@@ -45,7 +45,8 @@ class CouponListByProductGuardTest {
         ReflectionTestUtils.setField(service, "productMapper", productMapper);
         ReflectionTestUtils.setField(service, "couponMapper", couponMapper);
         ReflectionTestUtils.setField(service, "smsCouponDiscountDao", discountDao);
-        // 🔴 stub 成 0 = 「未迁移形态」⇒ 探列即返回、一次都不引用该列 ⇒ 本批之前的行为逐字不变（⛔ 不给生产码加 null 兜底）
+        // 把 countDiscountColumn() 打桩为 0，模拟「库里还没有折扣列」的形态：服务探测到列不存在就不再引用该列，
+        // 行为与迁移前一致，因此生产码也不需要为这一列补 null 兜底
         when(discountDao.countDiscountColumn()).thenReturn(0);
         when(relationMapper.selectByExample(any())).thenReturn(List.of());
         when(categoryMapper.selectByExample(any())).thenReturn(List.of());

@@ -19,19 +19,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * MO-D104-2b · 后台**商品软删**（{@code POST /product/update/deleteStatus} → {@code PmsProductService.updateDeleteStatus}）
- * 改前的形态是「{@code WHERE id IN (...)} 一句话，任意状态都能软删，重复点第二次也算改成功」⇒
- * 本类钉两件事：① **状态门** = 商品上挂着**已付款未完成**的订单（{@code oms_order.status} 1/2 且订单未软删）⇒ 拒删；
- * ② **状态 CAS** = 只动 {@code delete_status <> 目标值} 的行 ⇒ 重复操作第二次拿 0 行。
+ * 后台商品软删（{@code POST /product/update/deleteStatus} → {@code PmsProductService.updateDeleteStatus}）的两条守卫。
  *
- * <p>🔴 门只管「删」这个方向：恢复（{@code deleteStatus=0}）不许被同一道门挡住 ——
- * D104 第 2 条的代价①明文「CAS 让既有合法调用路径拿 0 行 ⇒ 必须回滚那一处」，格 ⑤ 就是那条路的读数。
+ * <p>此前实现是一条无守卫的 {@code WHERE id IN (...)}：任意状态都能软删，重复调用也算改成功。
+ * 本类验证两件事：
+ * 一是状态门——商品挂着已付款未完成的订单（{@code oms_order.status} 为 1 或 2 且订单未软删）时拒删；
+ * 二是状态 CAS——UPDATE 只作用于 {@code delete_status} 与目标值不同的行，重复软删第二次影响 0 行。
  *
- * <p>🔴 变异锚点（各只摘一枚，看红的是哪几格）：摘**门** ⇒ ①⑥ 恰红；摘 **CAS 谓词** ⇒ ④ 恰红；
- * 把门的 {@code status in (1,2)} 放宽成全状态 ⇒ ②③ 红（门过宽同样是不该交付的形态）。
+ * <p>门只管「删」这个方向：恢复（{@code deleteStatus=0}）不允许被同一道门挡住，
+ * 否则既有合法调用路径会被 CAS 误伤（拿 0 行）。
  *
- * <p>夹具号段 998_3xx / 995_9xx，{@code @AfterEach} 删净本类造的行；⛔ 不碰种子商品与
- * {@code pms_sku_stock} 的 98/102（改前无守卫 SQL 的一手证据行）。
+ * <p>用例与守卫的对应：正向拒删与批量拒删用例钉状态门，重复删除用例钉 CAS，
+ * 未付款/已完成用例钉门不得放宽到全部订单状态。
+ *
+ * <p>夹具使用 998_3xx（商品）/ 995_9xx（订单）号段，{@code @AfterEach} 删净本类造的行；
+ * 不碰种子商品与 {@code pms_sku_stock} 的既有数据行。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -97,11 +99,11 @@ class ProductDeletePaidOrderGateIT {
     }
 
     private void seedAll() {
-        seedProduct(P_PAID, 0, O_PAID, 1);       // 已付款待发货 ⇒ 该被挡
-        seedProduct(P_UNPAID, 0, O_UNPAID, 0);   // 未付款 ⇒ 照常删
-        seedProduct(P_DONE, 0, O_DONE, 3);       // 已完成 ⇒ 照常删（门不许过宽）
-        seedProduct(P_CLEAN, 0, 0L, null);       // 无单 ⇒ 照常删 + 重复点名用
-        seedProduct(P_RESTORED, 1, O_RESTORED, 1); // 已软删 + 已付款单 ⇒ 恢复方向不许被挡
+        seedProduct(P_PAID, 0, O_PAID, 1);       // 已付款待发货：应被状态门挡下
+        seedProduct(P_UNPAID, 0, O_UNPAID, 0);   // 未付款：照常可删
+        seedProduct(P_DONE, 0, O_DONE, 3);       // 已完成：照常可删（门不许过宽）
+        seedProduct(P_CLEAN, 0, 0L, null);       // 无订单：照常可删，也用于重复调用用例
+        seedProduct(P_RESTORED, 1, O_RESTORED, 1); // 已软删且挂着已付款单：恢复方向不许被挡
     }
 
     @AfterEach

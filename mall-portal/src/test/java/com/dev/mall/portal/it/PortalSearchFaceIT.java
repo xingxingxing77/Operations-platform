@@ -27,18 +27,18 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * 批341 · 门户读侧四件的**行为面**（台账 `plan/09` §6：A 段 11/12/19 + E 段 pageNum）。
+ * 门户读侧四个修复点的行为验证：搜索过滤、关键字转义、购物车数量守卫、pageNum 默认值。
  *
- * <p>四格判据都对着**真 MySQL**（夹具容器）打真 HTTP 链路（MockMvc）：
+ * <p>四个用例都对着<b>真 MySQL</b>（夹具容器）打真 HTTP 链路（MockMvc）：
  * <ul>
- *   <li>A11：未上架商品搜不到（{@code /product/search} 补了 {@code publish_status = 1} 之后才会如此）；</li>
- *   <li>A12：{@code keyword=%}/{@code _} 按字面量匹配，不再等于「取消筛选」；</li>
- *   <li>A19：{@code /cart/update/quantity?quantity=-5} 拒且库不动；</li>
- *   <li>④：省掉 pageNum 拿到首页，不是改前默认 0 的空页。</li>
+ *   <li>未上架商品搜不到（{@code /product/search} 补了 {@code publish_status = 1} 过滤之后才会如此）；</li>
+ *   <li>{@code keyword=%} 与 {@code keyword=_} 按字面量匹配，不再等于「取消筛选」；</li>
+ *   <li>{@code /cart/update/quantity?quantity=-5} 拒且库不动；</li>
+ *   <li>省掉 pageNum 拿到首页，而不是默认值 0 造成的空页。</li>
  * </ul>
  *
- * <p>🔴 变异刀口（收紧说明写在每格注释）：本类四格分别由 M1（摘 publish 过滤）/ M2（摘转义）/
- * M3（摘数量守卫）/ M4（默认值回 0）打红 —— 单测版在 {@code PortalProductSearchFaceTest} 与
+ * <p>每条测试都设计成「对应实现被删掉就会红」：分别对应移除 publish 过滤、移除 LIKE 转义、
+ * 移除数量守卫、默认值改回 0。同族的单测版在 {@code PortalProductSearchFaceTest} 与
  * {@code CartUpdateQuantityGuardTest}。
  */
 @Tag("integration")
@@ -122,7 +122,7 @@ class PortalSearchFaceIT {
                 + phone + "', 1, NOW(), 100, 200)";
     }
 
-    /** 用 .param() 传关键词（⛔ 不拼进 URL）：判据落在转义/过滤逻辑本身，不落在 URL 编码层 */
+    /** 用 .param() 传关键词而不拼进 URL：让断言落在转义/过滤逻辑本身，不落在 URL 编码层 */
     private JsonNode search(String keyword, int pageSize) throws Exception {
         var builder = get("/product/search").param("pageSize", String.valueOf(pageSize));
         if (keyword != null) {
@@ -181,8 +181,8 @@ class PortalSearchFaceIT {
     @DisplayName("④ pageNum 基线：省掉 pageNum 时拿到首页（恰一页满条），不是改前默认 0 的空页")
     void omittingPageNumYieldsFirstPage() throws Exception {
         JsonNode root = search("IT341", 2);
-        // 🔴 只钉「恰好一页满条」这一个形状，⛔ 不断 total（否则 M1 摘 publish 过滤会连坐本格）：
-        //    0 条 = 默认值回 0 后的旧空页形状；3/4 条 = 分页整体失效。两病都能打红，正常态恰为 2。
+        // 只断「恰好一页满条」这一个形状，不断 total（total 依赖搜索过滤，在这里断会让过滤失效连坐本条）：
+        // 0 条 = pageNum 默认值退回 0 后的空页形状；3/4 条 = 分页整体失效。两种坏形都能被本条抓到，正常态恰为 2。
         assertThat(root.path("data").path("list").size())
                 .as("pageSize=2 的首页应恰好 2 条（变异 M4 默认值回 0 ⇒ 空页）")
                 .isEqualTo(2);

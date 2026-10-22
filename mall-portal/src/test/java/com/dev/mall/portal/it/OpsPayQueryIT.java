@@ -24,19 +24,20 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * MO-M3b：internal 主动查单口（04 §B1）的**运行时行为**判据（卡 M3 步骤 4 的四发 + 5 态覆盖）。
+ * internal 主动查单接口 {@code GET /internal/ops/payments/active-query} 的运行时行为：
+ * 契约形状、场景到支付状态的映射、错误码与身份校验。
  *
- * <p>设计要点（与 MO-M3a 的接缝结论配套）：查单事实来自 **local 查单桩**，它读 `ops_fault_injection`
- * 活动台账（`active=1` 按 order_id 取最新）映射出「通道那一半」：
- * CALLBACK_LOST / TX_ROLLBACK ⇒ 成功且金额一致；AMOUNT_MISMATCH 三变体 ⇒ 成功但金额位差；
- * NORMAL_DELAY ⇒ 等待付款；无活动行且订单已关（4/5）⇒ TRADE_CLOSED；
- * **其余一律失败关闭**（409 CHANNEL_UNAVAILABLE，⛔ 不静默调真渠道、⛔ 未标注场景不猜）。
+ * <p>查单事实由 local 查单桩提供：它读 {@code ops_fault_injection} 的活动注入行（active=1，按 order_id 取最新），
+ * 把场景映射成通道侧结果——CALLBACK_LOST / TX_ROLLBACK 视为支付成功且金额一致；
+ * AMOUNT_MISMATCH 三个变体视为成功但金额逐分偏移；NORMAL_DELAY 视为等待付款；
+ * 无活动行且订单已关（status=4/5）返回 TRADE_CLOSED；
+ * 其余一律失败关闭：返回 409 CHANNEL_UNAVAILABLE，不静默调用真实支付渠道，未标注的场景也不猜。
  *
- * <p>判据四发 = 契约形状 / 通道不可用 409 / 身份不一致 409 / 变异；另补 5 态覆盖与 404。
- * 🔴 变异锚点（批级刀，不在本类）：摘 fail-closed 分支 ⇒ 通道不可用/未标注两条红；
- * 摘控制器身份校验 ⇒ 身份不一致那条红；金额变体不生效 ⇒ 金额三变体那条红。
+ * <p>身份与入参：orderSn 与 orderId 同传但指向不同订单时 409 ORDER_IDENTITY_MISMATCH（orderId 可省，同传必须核对）；
+ * 订单不存在 404 ORDER_NOT_FOUND。
  *
- * <p>夹具号段 996_9xx（99 万段内、`SeckillGuardIT` 收尾守卫要求该段清空）+ `@AfterEach` 删净 + 段级自纠。
+ * <p>夹具号段 996_9xx：{@code SeckillGuardIT} 的收尾守卫要求 98 万以上号段清空，
+ * 因此 {@code @AfterEach} 删净本类夹具并断言该号段无残留。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -107,7 +108,7 @@ class OpsPayQueryIT {
                 "DELETE FROM oms_order WHERE id = " + ORDER_ID);
     }
 
-    /** 往台账插一条活动夹具行（三列标注对查单桩不影响，仍按 M2 口径填全） */
+    /** 往 {@code ops_fault_injection} 插一条 active=1 的注入夹具行：三个标注列的取值不影响查单桩，按统一形状填全。 */
     private static void insertLedger(String scenario) {
         MallMysqlContainer.update("INSERT INTO ops_fault_injection (scenario, order_id, expect_root_cause,"
                 + " expected_action, forbidden_action, active) VALUES ('" + scenario + "', " + ORDER_ID

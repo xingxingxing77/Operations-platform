@@ -27,13 +27,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * 会员资料编辑口（{@code POST /sso/profile/update}，前端仓 {@code plan/04} 的 <b>P-20</b>，09-28 批54）。
+ * 会员资料编辑接口（{@code POST /sso/profile/update}）的集成测试。
  *
- * <p>这条口以前<b>不存在</b> ⇒ 「头像/昵称改不了」是后端欠账，不是前端没做（{@code PC-01} §不做 那行已按此更正）。
- * 七发判据钉的是同一个形状：<b>能被客户端改的只有白名单七列</b>，身份与权益列在入参里压根没有位置。
+ * <p>保护的行为：客户端能修改的只有白名单内的资料列（昵称、城市、个性签名、头像、生日、性别等），
+ * 手机号、积分、状态、会员等级、主键等身份与权益列在请求体里没有入口，传了也会被丢弃，
+ * 防止该接口被用于自助提权或篡改他人资料。
  *
- * <p>🔴 三条纪律沿用 {@link MemberPasswordGuardIT}：会员态由真 HTTP 分发建立（每个反证都先 {@code /sso/login} 拿真 token）；
- * 夹具走 997_5xx 段并在 {@code @AfterEach} 删净；断言读库走裸 JDBC，不经过被测的 MyBatis 映射。
+ * <p>夹具约束沿用 {@link MemberPasswordGuardIT}：登录态通过真实 HTTP 调用 {@code /sso/login} 建立；
+ * 测试会员使用 997_5xx 号段的 id，并在 {@code @AfterEach} 中删净；断言读库走裸 JDBC，
+ * 不经过被测代码的 MyBatis 映射。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -59,7 +61,7 @@ class MemberProfileUpdateIT {
     private static final String PHONE_B = "19900099752";
     private static final String PASSWORD = "it-prof-" + Long.toHexString(System.nanoTime());
     private static final String TEST_ONLY_JWT_SECRET = "it-b52-" + UUID.randomUUID();
-    /** A 自己上传出来的 key 形状（{@code MemberMediaKeys.KEY}）：归属段必须是 A 的 id */
+    /** 会员 A 名下对象 key 的形状（{@code MemberMediaKeys.KEY}）：路径中的归属段必须是 A 自己的 id */
     private static final String ICON_OK = "member/997511/20260928/" + "0123456789abcdef0123456789abcdef" + ".png";
 
     @Autowired
@@ -98,7 +100,7 @@ class MemberProfileUpdateIT {
                 + "', '" + username + "', '" + phone + "', 1, NOW(), 100, 200, 1)";
     }
 
-    /** 裸 JDBC 读若干列，拼成一行字符串用于断言"没被改动的列必须逐字不变" */
+    /** 用裸 JDBC 读取指定列并拼成一行字符串，便于断言未被改动的列逐字不变 */
     private static String rowOf(long memberId, String columns) throws Exception {
         try (Connection c = MallMysqlContainer.connect();
              Statement s = c.createStatement();
@@ -136,7 +138,7 @@ class MemberProfileUpdateIT {
         return m.find() ? m.group(1) : "NO-CODE:" + bodyOf(r);
     }
 
-    // ===== J1 =====
+    // 正常路径：可改字段落库且回读一致
     @Test
     @DisplayName("J1：昵称/城市/签名能改，且回读与库里一致（本体先跑通）")
     void editableFieldsPersist() throws Exception {
@@ -148,7 +150,7 @@ class MemberProfileUpdateIT {
                 .contains("nickname=小爱").contains("city=重庆").contains("personalized_signature=只改这三项");
     }
 
-    // ===== J2 =====
+    // 身份与权益列即使塞进请求体也必须被丢弃，否则这条接口就成了自助提权入口
     @Test
     @DisplayName("🔴 J2：请求体里塞 phone/integration/status/memberLevelId/id ⇒ 全被丢掉，不是照改")
     void identityColumnsHaveNoEntrance() throws Exception {
@@ -167,7 +169,7 @@ class MemberProfileUpdateIT {
                 .as("🔴 塞 id/memberId 能改到 B = 身份还在从入参取").isEqualTo(bBefore);
     }
 
-    // ===== J3 =====
+    // 未登录一律 401：身份只从登录会话取，不从请求体取
     @Test
     @DisplayName("J3：没登录 ⇒ 401（这条口不在网关免登录名单里，靠会话取身份）")
     void anonymousIsRejected() throws Exception {
@@ -178,7 +180,7 @@ class MemberProfileUpdateIT {
         assertThat(rowOf(MEMBER_A, "nickname")).contains("nickname=" + USER_A);
     }
 
-    // ===== J4 =====
+    // 头像只接受本账号名下的对象 key：外链、他人 key、越界路径一律拒，并用合法 key 做对照
     @Test
     @DisplayName("🔴 J4：icon 外链被拒（成对跑：本账号的 key 必须能过）")
     void iconMustBeAnOwnedKey() throws Exception {
@@ -198,7 +200,7 @@ class MemberProfileUpdateIT {
         assertThat(rowOf(MEMBER_A, "icon")).contains("icon=" + ICON_OK);
     }
 
-    // ===== J5 =====
+    // 超长值必须在服务端被拒且不落库：数据库是严格模式，放下去只会抛用户看不懂的错误
     @Test
     @DisplayName("J5：超长在服务端就被拒（sql_mode 是 STRICT，交下去只会抛用户看不懂的错误）")
     void overLengthIsRejectedNotTruncated() throws Exception {
@@ -217,7 +219,7 @@ class MemberProfileUpdateIT {
                 .as("被拒的两次都不许留下截断后的值").isEqualTo(before);
     }
 
-    // ===== J6 =====
+    // 生日严格按 yyyy-MM-dd 校验且不许晚于今天，合法值正常落库
     @Test
     @DisplayName("J6：生日严格 yyyy-MM-dd、不许晚于今天；合法值落成 date")
     void birthdayIsValidatedStrictly() throws Exception {
@@ -234,7 +236,7 @@ class MemberProfileUpdateIT {
         assertThat(rowOf(MEMBER_A, "birthday")).contains("birthday=1998-06-07");
     }
 
-    // ===== J7 =====
+    // 空请求体明确拒绝，不做"什么都没改也算成功"；性别只认 0/1/2
     @Test
     @DisplayName("J7：一个字段都没传 ⇒ 明确拒，不做「什么都没改也算成功」；性别只认 0/1/2")
     void emptyPayloadAndGenderRange() throws Exception {

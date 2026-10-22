@@ -25,12 +25,14 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * 批350 · 「>100 SKU 的商品建得进、改不动」的商品化收尾（批349 现证的那条同族新账）。
+ * 商品创建侧的 SKU 数量上限校验：修复「超过 100 个 SKU 的商品建得进、改不动」的问题。
  *
- * <p>批349 现证：`create()` 没有 SKU 数上限门，而这把门只在 `update()` 侧（`validateSkuStockUpdate`）——
- * 于是 105 个规格组合的商品建得进来、之后商品编辑页整单保存恒被同一把门拒。本类钉 create 侧补上后的形状：
- * <b>101 条在任何写之前拒</b>（{@code verifyNoInteractions} 就是「排在任何写之前」的承重断言）、
- * <b>100 条过门并真走到写</b>（阳性对照 —— 没有它，「101 被拒」也可能是「create 压根没实现」）。
+ * <p>此前只有更新侧 {@code validateSkuStockUpdate} 有上限校验，{@code create()} 没有 ——
+ * 于是 105 个规格组合的商品能创建成功，之后在商品编辑页整单保存时却恒被更新侧校验拒绝。
+ * 本类验证创建侧补上同一上限校验后的行为：
+ * <b>101 条在任何写之前被拒</b>（{@code verifyNoInteractions} 证明校验先于一切写操作）；
+ * <b>100 条通过上限并真正执行写入</b>（正向对照 —— 缺了这条，「101 被拒」也可能只是
+ * {@code create()} 压根没写库）。
  */
 class PmsProductCreateSkuCapTest {
 
@@ -68,7 +70,7 @@ class PmsProductCreateSkuCapTest {
     void createRejectsMoreThanHundredSkusBeforeAnyWrite() {
         assertThatThrownBy(() -> service.create(paramWithSkus(101)))
                 .hasMessageContaining("单个商品提交的 SKU 数量过多，上限 100 条");
-        // 🔴 「排在任何写之前」的承重断言：三个 mock 一个都不许被碰（含 ES 同步那一发）
+        // 关键断言：校验排在任何写之前，三个 mock（含 ES 同步）一个都不许被调用
         verifyNoInteractions(productMapper, skuStockDao, productIndexSyncService);
     }
 

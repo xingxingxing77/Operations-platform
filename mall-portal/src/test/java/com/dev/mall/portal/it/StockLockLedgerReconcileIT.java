@@ -24,26 +24,27 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * MO-M11-6b（D104-1）判据：库存锁定账**修复口**的写半（{@code reconcile_stock_lock_ledger}）。
+ * 库存锁定账修复入口（{@code reconcile_stock_lock_ledger}）的集成测试。
  *
- * <p>这个口唯一的业务含义是「把 {@code pms_sku_stock.lock_stock} 重算成 Σ在途」，所以判据就钉这三件事：
+ * <p>该入口唯一的业务含义是把 {@code pms_sku_stock.lock_stock} 重算成 Σ在途（在途订单行的数量合计）。
+ * 验证三件事：
  * <ol>
- *   <li><b>目标值来自重算，⛔ 不来自请求体</b>（注册表 {@code params_schema} 只声明 {@code sku_id}）；
- *       重算口径必须与 admin 侧只读对账口逐字同源 ⇒ 用「已付款单 / 已软删单的行量<b>不</b>计入」这一格钉住
- *       （只钉「算出来了」不钉「算的是这批」，口径写错时照样绿）。</li>
- *   <li><b>证据行 sku 98(-24) / 102(-8) 硬拒</b>（AGENTS.md §2）：服务层预检与 SQL 的 WHERE 各一道，
- *       所以有两条腿 —— 走服务口的腿钉错误码，<b>直调 DAO 的腿</b>绕开预检、唯一承重的就是 SQL 里那句
- *       {@code id NOT IN (98, 102)}（没有这条腿，摘掉 WHERE 那一刀不会让任何断言变红）。</li>
- *   <li><b>CAS 只许「从我刚读到的那一档改出去」</b>：错 {@code expectCurrent} ⇒ 0 行。</li>
+ *   <li>目标值来自服务端重算，不来自请求体（注册表 {@code params_schema} 只声明 {@code sku_id}）；
+ *       重算规则必须与 admin 侧只读对账接口完全一致——用「已付款单 / 已软删单的行量不计入」这条用例钉住
+ *       （只断「算出来了」而不断「算的是这批」时，计算规则写错照样能通过）。</li>
+ *   <li>证据行 sku 98（lock_stock=-24）与 102（-8）被硬拒：这两行的脏值是历史无守卫 SQL 留下的一手证据，
+ *       规定只读不写。防护有两道——服务层预检与 SQL 的 WHERE 各一道，因此各有用例：
+ *       走服务入口的用例验证错误码，直调 DAO 的用例绕开预检，验证 SQL 里那句
+ *       {@code id NOT IN (98, 102)} 独立有效（没有这条用例，摘掉 WHERE 不会有任何断言变红）。</li>
+ *   <li>CAS 只许「从刚读到的现值改出去」：{@code expectCurrent} 与现值不符 ⇒ 0 行更新。</li>
  * </ol>
  *
- * <p>🔴 本表**没挂进** {@code MallMysqlContainer.SCHEMA_SCRIPTS} 之外的一切共享夹具改动：夹具只加行
+ * <p>夹具约束：不改动共享夹具（{@code MallMysqlContainer.SCHEMA_SCRIPTS} 等），只向表里插入行
  * （{@code pms_sku_stock} / {@code oms_order} / {@code oms_order_item}，id 全在 990_00x 段），
- * ⛔ 不动 {@code pms_sku_stock} 的 98/102 两行（那是证据本体，只读它、绝不写它）。
- * 🟡 未覆盖：{@code POST /internal/ops/reconcile/stock-lock-ledger} 的**运行时**双门读数
- * （内部令牌 401 / {@code mall.ops.enabled=false} 404）—— 沿用 7c 的口径：本口挂在既有
- * {@code InternalOpsReconcileController} 类下，类级门控与前缀守卫由该类已有 IT 断言过，
- * 本批新增的是类内一个方法 ⇒ 结构级成立；补运行时档要再起第二枚舱，另立一批。
+ * 绝不写 {@code pms_sku_stock} 的 98/102 两行（只读）。
+ * 未覆盖范围：HTTP 入口 {@code POST /internal/ops/reconcile/stock-lock-ledger} 的运行时守卫读数
+ * （内部令牌 401 / {@code mall.ops.enabled=false} 404）——该入口挂在既有 {@code InternalOpsReconcileController}
+ * 类下，类级门控与前缀守卫由该类已有的 IT 覆盖；补运行时层面的验证需要另起测试容器，另行新增。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -63,7 +64,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 })
 class StockLockLedgerReconcileIT {
 
-    /** 夹具专用号段（⛔ 不撞 98/102，也不撞种子里的任何一行）。 */
+    /** 夹具专用的测试数据号段（避开 98/102 两枚证据行，也不撞种子数据的任何一行）。 */
     private static final long SKU = 990_001L;
     private static final long SKU_OTHER = 990_002L;
     private static final long SKU_MISSING = 990_999L;
@@ -95,7 +96,7 @@ class StockLockLedgerReconcileIT {
         registry.add("sa-token.jwt-secret-key", () -> TEST_ONLY_JWT_SECRET);
     }
 
-    /** 前置自证：本批 ⛔ 零 DDL，夹具库用共享的 mall.sql 那套；两枚证据行必须逐字在位（不在 ⇒ 判据没对象）。 */
+    /** 前置自证：本类不做任何建表变更，夹具库直接用共享的 mall.sql 建出的结构；两枚证据行必须原样在位（不在则测试没有验证对象）。 */
     @BeforeAll
     void assertEvidenceRowsAreInSitu() {
         assertThat(scalarLock(EVIDENCE_SKU_A)).as("夹具库里证据行 98 的 -24 在位").isEqualTo(-24);
@@ -117,7 +118,7 @@ class StockLockLedgerReconcileIT {
                 id, "IT-M116B-" + id, stock, lockStock);
     }
 
-    /** 造一张订单 + 一条指向我方 SKU 的行；{@code status}/{@code deleteStatus} 由用例给（口径格要用）。 */
+    /** 造一张订单 + 一条指向指定 SKU 的订单行；{@code status}/{@code deleteStatus} 由用例给定（验证重算规则的用例靠它构造已付款/已软删单）。 */
     private void seedOrderWithItem(long orderSeq, long sku, int qty, int status, int deleteStatus) {
         long orderId = ORDER_BASE + orderSeq;
         long orderSn = 990_100_000L + orderSeq;
@@ -150,7 +151,7 @@ class StockLockLedgerReconcileIT {
                 Integer.class, sku);
     }
 
-    // ------------------------------------------------------------------ 判据
+    // ------------------------------------------------------------------ 用例
 
     @Test
     @DisplayName("①阳性：漂移行按 Σ在途 回写 ⇒ RECONCILED + updated_rows=1 + 库值逐字等于重算值（⛔ 目标值不由请求体给）")
@@ -184,7 +185,7 @@ class StockLockLedgerReconcileIT {
         assertThat(out.updatedRows).as("⛔ 不写").isEqualTo(0);
         assertThat(out.inflight).isEqualTo(4);
         assertThat(scalarLock(SKU)).isEqualTo(4);
-        // 阳性对照：同一个夹具里换成真偏差 ⇒ 同一支口必须写（否则 0 行那条腿是恒真的「不写」）
+        // 反证防护：同一夹具里再构造一个真偏差 ⇒ 同一入口必须真写（否则上面 0 行那条断言可能是恒真的「不写」）
         seedSku(SKU_OTHER, 9, 100);
         seedOrderWithItem(4, SKU_OTHER, 6, 0, 0);
         assertThat(opsReconcileService.reconcileStockLockLedger(SKU_OTHER).result)
@@ -229,15 +230,15 @@ class StockLockLedgerReconcileIT {
     @DisplayName("⑤SQL 的 WHERE 硬拒独立承重：直调 DAO 绕开服务层预检，对 98 仍 0 行（同句对非证据行 1 行=阳性对照）")
     void sqlGuardRejectsEvidenceRowWithoutServicePrecheck() {
         seedSku(SKU, 7, 100);
-        // 🔴 这一发不经 OpsReconcileService ⇒ 唯一能挡住它的就是 SQL 里的 `id NOT IN (98, 102)`。
-        //    摘掉那一句的变异刀只有在这里才会红（服务层预检会替它挡住上面那条腿）。
+        // 这一发不经 OpsReconcileService ⇒ 唯一能挡住它的就是 SQL 里的 `id NOT IN (98, 102)`。
+        // 只有这个用例能把 WHERE 那句验证到位（走服务入口的用例会被服务层预检先挡住）。
         assertThat(portalOrderDao.casReconcileSkuLockStock(EVIDENCE_SKU_A, 0, -24))
                 .as("证据行 98：哪怕 expectCurrent 完全对得上，WHERE 也必须拒").isEqualTo(0);
         assertThat(portalOrderDao.casReconcileSkuLockStock(EVIDENCE_SKU_B, 0, -8))
                 .as("证据行 102 同理").isEqualTo(0);
         assertThat(scalarLock(EVIDENCE_SKU_A)).isEqualTo(-24);
         assertThat(scalarLock(EVIDENCE_SKU_B)).isEqualTo(-8);
-        // 阳性对照：同一支语句对非证据行、expectCurrent 正确 ⇒ 必须真写 1 行（⛔ 让「WHERE 全拒」冒充安全）
+        // 反证防护：同一语句对非证据行、expectCurrent 正确 ⇒ 必须真写 1 行（防止「WHERE 全拒」被误当成安全行为）
         assertThat(portalOrderDao.casReconcileSkuLockStock(SKU, 3, 7)).as("非证据行 + 正确现值 ⇒ 1 行").isEqualTo(1);
         assertThat(scalarLock(SKU)).as("写进去的就是 3").isEqualTo(3);
     }
@@ -255,7 +256,7 @@ class StockLockLedgerReconcileIT {
                 .isInstanceOf(OpsReconcileServiceImpl.Rejected.class)
                 .matches(e -> "SKU_NOT_FOUND".equals(((OpsReconcileServiceImpl.Rejected) e).code)
                         && ((OpsReconcileServiceImpl.Rejected) e).httpStatus == 404);
-        // 错误码分两层（与同族 §B2 响应体一致）：`code` = PRECONDITION_FAILED，具体原因在 `failed` 里
+        // 错误码分两层：`code` = PRECONDITION_FAILED，具体原因在 `failed` 里
         assertThatThrownBy(() -> opsReconcileService.reconcileStockLockLedger(null))
                 .isInstanceOf(OpsReconcileServiceImpl.Rejected.class)
                 .matches(e -> isPreconditionFailed(e, "SKU_ID_REQUIRED"));

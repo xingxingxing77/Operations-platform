@@ -16,15 +16,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.when;
 
 /**
- * 批222 · 「券与积分互斥」的四格矩阵（`ums_integration_consume_setting.coupon_status`）。
+ * 「优惠券与积分互斥」的四格全矩阵测试，开关列是 `ums_integration_consume_setting.coupon_status`
+ * （列注释「是否可以和优惠券同用；0->不可以；1->可以」，种子数据 `mall.sql` 里为 1）。
  *
- * <p>台账背景：`plan/09` 第 11 行原记「全仓 grep `integration_use_type` 零命中 ⇒ 既没实现也一次没测」——
- * 读码现证**「没实现」是臆造列名造出来的假账**：真列叫 `coupon_status`（列注释「是否可以和优惠券同用；0->不可以；1->可以」，
- * 种子 `mall.sql:2706` = 1），实现早在 `OmsPortalOrderServiceImpl:955`（`hasCoupon && couponStatus==0 → 0`）；
- * **「一次没测」那半属实** ⇒ 本类补四格。形态照 `OrderPayAmountFloorTest`：真 service + 直调私有方法，零容器。
+ * <p>实现位置在 `OmsPortalOrderServiceImpl` 的私有方法 {@code getUseIntegrationAmount}，
+ * 规则是「本次下单带了优惠券 且 couponStatus==0 ⇒ 积分抵扣额返回 0」。
+ * 夹具形态照 {@code OrderPayAmountFloorTest}：直接 new 真实 service，用反射调私有方法，不启动容器。
  *
- * <p>四格 = (couponStatus ∈ {0,1}) × (hasCoupon ∈ {true,false}) 全矩阵——两条「放行」格当「拒」格的反恒真对照：
- * 没有它们，把条件写反或者写成「只要带券就拒 0 元券」都会照样全绿。
+ * <p>四格 = (couponStatus ∈ {0,1}) × (hasCoupon ∈ {true,false}) 全覆盖，两条"放行"格是"拒"格的对照：
+ * 只测拒绝那一格时，把条件写反、或者写成"只要带优惠券就一律拒绝积分"，测试也照样通过；
+ * 补上"couponStatus=0 但不带券仍放行"和"couponStatus=1 带券也放行"两格，才能钉住被拒的确实是券与积分的组合。
  */
 class CouponIntegrationExclusionTest {
 

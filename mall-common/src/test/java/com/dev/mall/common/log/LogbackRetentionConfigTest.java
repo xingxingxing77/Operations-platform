@@ -19,19 +19,20 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 批17（拍板 #8/#9）的**配置级**判据：日志保留策略 + 请求日志的切点边界。
+ * 配置级测试：日志文件保留策略与请求日志切点的匹配范围。
  *
- * 为什么要有：保留天数（`LOG_FILE_MAX_HISTORY` 改前默认 30）与切点表达式都是
- * 「看一眼觉得没问题」就能漏掉的东西 —— 没有断言时，「改了」与「改到别处去了」读出来一样。
+ * <p>保留天数（环境变量 {@code LOG_FILE_MAX_HISTORY}，调整前默认 30）与切点表达式都属于
+ * 「看一眼觉得没问题、实际可能没生效」的配置——没有断言时分不清「改了」与「改到别处去了」。
  *
- * 这里不重写一份等价配置来测，而是**让 Spring Boot 自己的 LogbackLoggingSystem 加载真实
- * `logback-spring.xml`**（含 `<springProperty>` / `<if>` 两条 Boot 扩展，纯 logback 的 Joran 解析不了），
- * 再从 appender 上读回 rollingPolicy 的实际生效值 ⇒ 断言的是产物，不是源码字符串。
+ * <p>做法不是重写一份等价配置来测，而是让 Spring Boot 自己的 {@link LogbackLoggingSystem}
+ * 加载真实的 {@code logback-spring.xml}（其中 {@code <springProperty>}、{@code <if>} 是 Boot 扩展，
+ * 纯 logback 的 Joran 解析不了），再从 appender 上读回 rollingPolicy 实际生效的值——
+ * 断言的是加载产物，不是源码字符串。
  *
- * ⚠️ 本类**只做「默认环境」一次性加载**，不重复换 env 重配 —— 批17 实测过：在同一个 JVM 里带不同
- * `logstash.enableInnerLog` 反复 initialize，同一断言两次跑出 `true`/`false` 两解（工装不可信）⇒
- * 「开关拨到 true 会不会建 logstash appender」这条**没有**变成断言，现状只能由配置事实背书
- * （见 `docs/backend/observability.md` §6「落盘点」段）。
+ * <p>本类只做默认环境的一次性加载，不在同一 JVM 里换环境变量反复重配：实测带着不同
+ * {@code logstash.enableInnerLog} 值反复 initialize 后，同一断言两次会跑出 {@code true}/
+ * {@code false} 两个结果。因此「开关打开是否会创建 logstash appender」不写成断言，
+ * 其现状以配置文件事实为准。
  */
 class LogbackRetentionConfigTest {
 
@@ -49,7 +50,7 @@ class LogbackRetentionConfigTest {
         return context.getLogger(loggerName).getAppender(appenderName);
     }
 
-    /** 拍板 #9：按大小滚动 + 留 7 天。debug 与 error 两条路各有一份策略，漏一处就只改了一半 */
+    /** 日志文件按大小滚动并保留 7 天。debug 与 error 两条路各有一份策略，漏一处就只改了一半 */
     @Test
     void fileAppendersRollBySizeAndKeepSevenDays() {
         LoggerContext context = loadDefault();
@@ -63,7 +64,7 @@ class LogbackRetentionConfigTest {
 
         Object debugPolicy = ((RollingFileAppender<?>) debug).getRollingPolicy();
         Object errorPolicy = ((RollingFileAppender<?>) error).getRollingPolicy();
-        // 阳性对照：先确认拿到的是「按大小+时间」那条策略，否则下面的数字可能来自别的策略类型
+        // 前置检查：先确认拿到的是「按大小+时间」那条策略，否则下面的数字可能来自别的策略类型
         assertInstanceOf(SizeAndTimeBasedRollingPolicy.class, debugPolicy, "debug 不是按大小滚动");
         assertInstanceOf(SizeAndTimeBasedRollingPolicy.class, errorPolicy, "error 不是按大小滚动");
 
@@ -77,10 +78,10 @@ class LogbackRetentionConfigTest {
     }
 
     /**
-     * 拍板 #8「只 controller 层」：切点表达式就是 AspectJ 真正生效的那一份。
-     * 合法形状只有两种 = 按包收（`com.dev.mall.controller.*` / `com.dev.mall.*.controller.*`）
-     * 或按类名后缀收（`...seckill.*Controller`，秒杀那段没有 `.controller.` 包）。
-     * 判据 = **每一条**分支都落在其中一种里 ⇒ 同包的 MQ 消费端与 @Scheduled（不带 Controller 后缀）收不进来。
+     * 请求日志只收 controller 层：这里读的是 AspectJ 真正生效的那份切点表达式。
+     * 合法形状只有两种 = 按包收（{@code com.dev.mall.controller.*} / {@code com.dev.mall.*.controller.*}）
+     * 或按类名后缀收（{@code com.dev.mall.portal.seckill.*Controller}，秒杀那段没有 {@code .controller.} 包）。
+     * 因此断言每一条分支都落在其中一种里：同包的 MQ 消费端与定时任务（类名不带 Controller 后缀）收不进来。
      */
     @Test
     void aspectPointcutOnlyMatchesControllerClasses() throws Exception {

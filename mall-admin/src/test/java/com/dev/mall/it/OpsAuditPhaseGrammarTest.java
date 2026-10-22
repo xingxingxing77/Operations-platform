@@ -14,18 +14,18 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * R6 · 台账/文档三枚 P3 的**无容器**判据（B-14 审计 phase 文法 / B-15 恢复扫描启动日志）。
+ * 无容器的源码级检查：审计幂等键的 phase 字面必须落在登记的文法内、恢复扫描的启动日志必须打印真实配置值。
  *
- * <p>为什么是源码闸：这两枚缺陷的落点都不改变接口行为（改的是一条审计幂等键的 phase 字面与一行启动日志），
- * 用容器跑一遍也读不出「字面在不在文法里」。⚠️ 这类闸只证"写法在"，⛔ 不冒充 live 读数；
- * 每一条都配了**正整数守卫**（先证扫到了东西），因为"空匹配全绿"是本仓踩过的恒真形状。
+ * <p>为什么查源码而不是起容器跑：这两处缺陷的落点都不改变接口行为（改的是一条审计幂等键的 phase 字面
+ * 与一行启动日志），用容器跑一遍也读不出“字面在不在文法里”。这类检查只证“写法在”，不冒充运行时行为；
+ * 每一条断言都配了正整数下限（先证扫到了东西），因为“空匹配也算全绿”是恒真断言的常见形状。
  *
- * <p>文法真源 = `03-数据库设计文档.md` §3.6 与 `document/sql/upgrade-ops-tables.sql` 的
- * `event_key` 列注释，两处必须同值（第二格判据守这一条）。
+ * <p>phase 文法的两处真源：数据库设计文档（即常量 {@code DESIGN_DOC} 指向的文件）与
+ * {@code document/sql/upgrade-ops-tables.sql} 的 {@code event_key} 列注释，两处必须同值（第二个测试守这一条）。
  */
 class OpsAuditPhaseGrammarTest {
 
-    /** 执行链文法：`exec:{execution_id}:{phase}:{fence}`，phase 只能取这五枚（R6 起补 `pending`） */
+    /** 执行链文法：`exec:{execution_id}:{phase}:{fence}`，phase 只能取这五个值 */
     private static final Set<String> PHASES =
             Set.of("attempt", "success", "failure", "recovery", "pending");
 
@@ -47,7 +47,7 @@ class OpsAuditPhaseGrammarTest {
         return Files.readString(require(relative), StandardCharsets.UTF_8);
     }
 
-    /** 去掉 `//` 行注释与块注释 —— 注释里的旧写法/反例说明不许把闸弄成恒真（R1 刀 C 的教训）。 */
+    /** 去掉 `//` 行注释与块注释 —— 注释里的旧写法/反例说明不许把检查弄成恒真。 */
     private static String stripComments(String text) {
         StringBuilder out = new StringBuilder(text.length());
         boolean inBlock = false;
@@ -80,7 +80,7 @@ class OpsAuditPhaseGrammarTest {
     @Test
     void execAuditPhaseLiteralsStayInTheDocumentedGrammar() throws Exception {
         String src = stripComments(raw(GATEWAY));
-        // 形状：`"exec:" + executionId + ":<phase>:`（三目那枚 success/failure 单独判，见下方）
+        // 形状：`"exec:" + executionId + ":<phase>:`（三目表达式拼出的 success/failure 单独判，见下方）
         Pattern p = Pattern.compile("\"exec:\" \\+ executionId \\+ \":([a-zA-Z]+):");
         Matcher m = p.matcher(src);
         Set<String> found = new TreeSet<>();
@@ -89,8 +89,8 @@ class OpsAuditPhaseGrammarTest {
             found.add(m.group(1));
             matches++;
         }
-        // 🔴 正整数守卫：扫不到就说明锚点过期（或者拼接写法被重构成常量），⛔ 空集当"全合规"
-        //    （总数按 5 记：attempt×1 + pending×2 + recovery×2；去重后 3 种，success/failure 由三目那一行承载）
+        // 正整数守卫：扫不到就说明锚点过期（或者拼接写法被重构成常量），空集绝不能当成“全合规”
+        //    （预期总数至少 5：attempt×1 + pending×2 + recovery×2；去重后 3 种，success/failure 由三目那一行承载）
         assertThat(matches).as("扫到的 exec 幂等键条数（0 = 本闸已失效，不是合规）")
                 .isGreaterThanOrEqualTo(5);
         assertThat(found)
@@ -113,8 +113,8 @@ class OpsAuditPhaseGrammarTest {
         assertThat(raw(SCHEMA_SCRIPT))
                 .as("SQL 脚本的 event_key 注释必须登记 pending（否则新起 IT 容器的库注释就是旧的）")
                 .contains(expected);
-        // `Plan1/03` 在本仓**未被跟踪**（`git status` 读作 `??`，与本批改动无关）⇒ 判据按"存在则必须同值"：
-        // ⛔ 让一条已跟踪的测试依赖一枚未跟踪文件（换一台机器 clone 会直接红）。
+        // 设计文档未被 git 跟踪（`git status` 读作 `??`）⇒ 断言按“文件存在则必须同值”处理：
+        // 已跟踪的测试不能硬依赖一枚未跟踪文件（换一台机器 clone 会直接失败）。
         for (Path candidate : List.of(Path.of(DESIGN_DOC), Path.of("..").resolve(DESIGN_DOC).normalize())) {
             if (!Files.isRegularFile(candidate)) {
                 continue;
@@ -139,7 +139,7 @@ class OpsAuditPhaseGrammarTest {
                 .as("写死 300 会让排障按日志推算的轮询节奏与真实节奏不一致（B-15 的原形状）")
                 .doesNotContain("Math.max(30L, 300L)")
                 .doesNotContain(" 300)");
-        // 单一来源：这枚字段的初始化必须就是调度器读的那个下限函数，且调度器读的是字段本身
+        // 单一来源：这个字段的初始化必须就是调度器读的那个下限函数，且调度器读的是字段本身
         assertThat(src)
                 .as("字段初始化 = Math.max(30L, 配置值)")
                 .contains("recoveryScanIntervalSeconds = Math.max(30L, recoveryScanSeconds)");

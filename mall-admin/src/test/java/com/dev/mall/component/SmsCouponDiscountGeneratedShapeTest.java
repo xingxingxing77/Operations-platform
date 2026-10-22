@@ -17,17 +17,16 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 批152 · {@code sms_coupon.discount} 的**生成件同步 + 未迁移形态安全**结构判据（A 档零服务，不连库）。
+ * {@code sms_coupon.discount} 列的生成件同步 + 兼容性结构校验（纯结构断言，零服务、不连库）。
  *
- * <p>为什么单开这一类：这一列是**手写补到 MBG 生成件上的**（变更单
- * {@code docs/backend/ai-marketing-discount-change-order.md} §4 第 1 项），重跑生成器会冲掉它；
- * 而"冲掉了"这件事**不会报错**——`insert` 少一列 ⇒ 折扣静默存不进去。所以要用一条判据把它钉住。
+ * <p>为什么单开这一类：这一列是手写补到 MyBatis Generator 生成件上的，重跑生成器会把它冲掉；
+ * 而"冲掉了"不会报错 —— {@code insert} 少一列，折扣就静默存不进去。所以要用结构断言把它钉住。
  *
- * <p>🔴 另一半更要紧：**这一列不是所有库都有**（变更单 §2 的 DDL 只在云机 dev 库执行过）。
- * {@code Base_Column_List} 与固定列清单的 {@code insert}/{@code updateByPrimaryKey} 是**无条件**引用的
- * （admin 建券走的正是 {@code SmsCouponServiceImpl:42} 的 {@code insert}）⇒ 那三处一旦出现 {@code discount}，
- * 未迁移库上**每一次券查询/建券**都会以 {@code Unknown column 'discount'} 失败。
- * 允许的唯一形态 = 只在 {@code insertSelective} / {@code updateByPrimaryKeySelective} 的
+ * <p>另一半更要紧：这一列并非所有环境的数据库都已建好。{@code Base_Column_List} 与固定列清单的
+ * {@code insert}/{@code updateByPrimaryKey} 是无条件引用的（admin 建券走的正是
+ * {@code SmsCouponServiceImpl:42} 的 {@code insert}），那三处一旦出现 {@code discount}，
+ * 没有该列的数据库上每一次券查询/建券都会以 {@code Unknown column 'discount'} 失败。
+ * 允许的唯一形态：只在 {@code insertSelective} / {@code updateByPrimaryKeySelective} 的
  * {@code <if test="discount != null">} 分支里出现（值为 null 时那段 SQL 根本不引用这一列）。
  */
 class SmsCouponDiscountGeneratedShapeTest {
@@ -41,7 +40,7 @@ class SmsCouponDiscountGeneratedShapeTest {
         }
     }
 
-    /** 取一段语句原文（含首尾标签）；找不到就当场红，⛔ 不静默返回空串（空串会让断言恒真）。 */
+    /** 取一段语句原文（含首尾标签）；找不到就让断言当场失败，不静默返回空串（空串会让后续 contains 断言恒真）。 */
     private static String block(String xml, String openTag, String closeTag) {
         int from = xml.indexOf(openTag);
         assertTrue(from >= 0, "mapper XML 里找不到：" + openTag);
@@ -104,8 +103,8 @@ class SmsCouponDiscountGeneratedShapeTest {
         String condition = "<if test=\"discount != null\">[\\s\\S]*?</if>";
 
         String insertSelective = block(xml, "<insert id=\"insertSelective\"", "</insert>");
-        // 🔴 两半必须**成对**：只有列没有值（或反过来）= 运行期必炸的 SQL。
-        //    本判据的变异 M4（只删列清单那一半）**第一版存活过** —— 漏的就是这条配对断言。
+        // 列清单与取值两半必须成对：只有列没有值（或反过来）= 运行期必报错的 SQL。
+        //    没有这条配对断言时，只删列清单那一半的改动也能通过测试（第一版就漏过）。
         assertTrue(insertSelective.contains("discount,"),
                 "insertSelective 的**列清单**里必须有 discount（缺了它 = 值多于列，运行期 SQL 报错）");
         assertTrue(insertSelective.contains("#{discount,jdbcType=DECIMAL},"),

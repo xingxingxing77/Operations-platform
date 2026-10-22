@@ -30,14 +30,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * 批29 乙组 Q1-a/Q1-b/Q1-d 的<b>真点</b>：会员态上传口把图真写进了本机 MinIO，并且<b>只回对象 key</b>。
+ * 会员态上传接口的端到端行为：图片真实写入本机 MinIO，响应只回对象 key、不带任何 host。
  *
- * <p>🔴 为什么必须有真 MinIO：{@code MemberMediaKeysTest} 与 {@code MemberMediaGuardWiringTest} 证的是规则与接线，
- * 而「上传到底落没落到桶里」「回显里有没有 host」这两条只有连着真存储才量得出来
- * （改前的坑正是 admin 那份回了 {@code http://localhost:9000/mall/...}，把毒 host 写进了库）。
+ * <p>为什么必须连真实 MinIO：键归属规则与守卫接线已有纯单元测试覆盖，而「对象是否真的落进桶里」
+ * 「响应里有没有 host」只有连真存储才能验证——修复前的缺陷正是回显带了 {@code http://localhost:9000/mall/...}
+ * 这样的 host，把它写进数据库后其它环境无法访问。
  *
- * <p>⚪ 本机 MinIO（容器 {@code mall-minio}，非 Testcontainers 起）—— 它是 dev 既有基础设施，
- * IT 只往里写自己那几枚对象并在 {@code @AfterEach} 逐枚删掉；桶策略一律不动（卡上禁令）。
+ * <p>环境约束：用的是本机常驻的 MinIO 容器 {@code mall-minio}（非 Testcontainers 拉起）；
+ * 测试只写入自己的对象并在 {@code @AfterEach} 逐个删除，不改动桶策略。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -59,7 +59,7 @@ class MemberFileUploadIT {
     private static final long MEMBER_ID = 997_601L;
     private static final String USER = "it_media_it_user";
     private static final String PASSWORD = "it-media-" + Long.toHexString(System.nanoTime());
-    /** 真正的 1×1 PNG 头 + 一点正文：魔数判定只看前 12 字节，但内容必须是一个<b>合法形状</b>的 png */
+    /** PNG 魔数开头加一点正文：上传守卫的魔数判定只看前 12 字节，内容只需文件头形状合法，不必是完整可解码的图片。 */
     private static final byte[] PNG_BYTES = new byte[]{
             (byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0, 1, 2, 3, 4};
     private static final Pattern KEY_IN_JSON = Pattern.compile("\"key\":\"([^\"]+)\"");
@@ -137,7 +137,7 @@ class MemberFileUploadIT {
         MallMysqlContainer.update("DELETE FROM ums_member WHERE id=" + MEMBER_ID);
     }
 
-    // ===== Q1-a + Q1-d：真落到桶里，且回显只有 key =====
+    // ===== 对象真实落桶 + 响应只回 key =====
     @Test
     @DisplayName("会员上传 png ⇒ 对象真写进 MinIO（回读 statObject 证实）、响应只有 member/<自己id>/… 的 key、没有任何 host")
     void uploadWritesObjectAndReturnsKeyOnly() throws Exception {
@@ -154,13 +154,13 @@ class MemberFileUploadIT {
                 .as("🔴 生成的 key 必须归属会话里这个人（入库守卫认的就是这个）").isTrue();
         assertThat(body).as("🔴 Q1-d：响应里出现 host = 又把毒 URL 往库里引").doesNotContain("http://");
 
-        // 真点：不是"接口回了 200"，而是"桶里确实有这个对象且字节数对得上"
+        // 不只看接口返回 200，而是回读 MinIO 确认桶里确实有这个对象且字节数一致
         MinioClient client = MinioClient.builder().endpoint(endpoint).credentials(accessKey, secretKey).build();
         assertThat(client.statObject(StatObjectArgs.builder().bucket(bucketName).object(key).build()).size())
                 .as("对象没真落进桶里").isEqualTo(PNG_BYTES.length);
     }
 
-    // ===== Q1-b：魔数闸门（文件名与 contentType 都不算数）=====
+    // ===== 魔数闸门：文件名与 contentType 都是客户端可控的，不作为类型依据 =====
     @Test
     @DisplayName("伪装成 photo.png 的 HTML ⇒ 拒（contentType/文件名都是客户端说了算），桶里不留对象")
     void disguisedScriptIsRejected() throws Exception {
@@ -170,8 +170,8 @@ class MemberFileUploadIT {
         String body = r.getResponse().getContentAsString();
 
         assertThat(codeOf(r)).as("伪装件被收下了 = 公开只读桶里能存 .html，响应=%s", body).isEqualTo("404");
-        // 404 是 CommonResult.validateFailed 的 body 码（ResultCode.VALIDATE_FAILED，mall-common/api/ResultCode.java:9）；
-        // HTTP 状态仍是 200 —— portal 服务侧没有拦截器，这条口径与本仓其它失败体一致
+        // 404 是响应体里 CommonResult 的业务码（ResultCode.VALIDATE_FAILED），HTTP 状态仍是 200：
+        // portal 侧没有把校验失败映射成 HTTP 状态码的拦截器，与其它接口的失败响应体一致
         assertThat(body).contains("只允许上传图片");
         assertThat(KEY_IN_JSON.matcher(body).find()).as("被拒时不该回 key").isFalse();
     }

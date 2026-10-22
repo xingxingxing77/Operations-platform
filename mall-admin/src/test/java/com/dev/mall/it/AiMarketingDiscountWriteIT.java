@@ -36,20 +36,19 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 批153 · 「AI 营销折扣券」的**守卫式写口**活体判据（真 MySQL，走真 builder + 真 writer；纸面
- * {@code docs/backend/ai-marketing-discount-change-order.md} §8.2 甲案）。
+ * 「AI 营销折扣券」守卫式写口的集成测试（真实 MySQL，走真实的 builder 与 writer）。
  *
- * <p>两半都在一个类里，靠 {@code @Order} 定序（第一半的前提是「列不在」，第二半自己把列加上、收尾删掉）：
+ * <p>两半场景放在一个类里，靠 {@code @Order} 定序（第一半的前提是「discount 列不存在」，第二半自己把列加上、收尾再删掉）：
  * <ol>
- *   <li><b>未迁移库</b>（本仓 {@code document/sql/mall.sql} 的 {@code sms_coupon} 就是这一形态）：
- *       折扣券必须被**明确拒**，而且拒在 {@code create} **之前** ⇒ 券表**一行都不许多**。
- *       ⛔ 反面形态（先建券、再补写折扣失败）会留下一张 {@code amount=NULL, discount=NULL} 的空壳券。</li>
- *   <li><b>迁移后</b>：折扣**真落进 discount 列**、且 {@code amount} 是 **NULL**；
- *       同库同链路上**满减券照旧**（{@code amount} 落值、{@code discount} 保持 NULL）= 阳性对照。</li>
+ *   <li><b>未迁移库</b>（初始建表脚本 {@code document/sql/mall.sql} 的 {@code sms_coupon} 就是这一形态）：
+ *       折扣券必须被明确拒绝，且拒绝发生在 {@code create} 之前，券表一行都不能多。
+ *       反面形态（先建券、再补写折扣失败）会留下一张 {@code amount=NULL, discount=NULL} 的空壳券。</li>
+ *   <li><b>迁移后</b>：折扣真实落进 discount 列、且 {@code amount} 为 NULL；
+ *       同库同链路上满减券行为不变（{@code amount} 落值、{@code discount} 保持 NULL），作为对照组。</li>
  * </ol>
- * 🔴 批158 在同两半里各加了三格（⛔ 没新增 {@code @Test} 方法 ⇒ IT 基线条数不动）：未迁移库上后台读口
- * 必须「回 NULL 而不是 {@code Unknown column}」；迁移后 {@code getItem}/{@code list} 要**回显折扣**、
- * 「给折扣券填抵扣金额」要在写之前被拒且库里一格都不许多、而"只改名字"这种编辑照旧放行且不清折扣。
+ * 两半场景里各含后台读写链路的回归检查（不新增 {@code @Test} 方法）：未迁移库上后台读口必须返回 NULL
+ * 而不是抛 {@code Unknown column}；迁移后 {@code getItem}/{@code list} 要回显折扣，
+ * 给折扣券填抵扣金额要在写库前被拒且库里一格都不多，而只改名字这类编辑照旧放行且不清折扣。
  * <p>夹具一律用 {@code IT-} 前缀的券名、建完即删，不碰种子券 27~31。
  */
 @Tag("integration")
@@ -70,7 +69,7 @@ class AiMarketingDiscountWriteIT {
 
     @Autowired
     private AiMarketingCouponWriter couponWriter;
-    /** 批156：后台表单那条链用的就是它（{@code SmsCouponController} → 同一个方法）。 */
+    /** 后台表单那条链用的就是它（{@code SmsCouponController} 调的是同一个方法）。 */
     @Autowired
     private SmsCouponService couponService;
 
@@ -95,7 +94,7 @@ class AiMarketingDiscountWriteIT {
         deleteItCoupons();
     }
 
-    // ===== 夹具与裸 JDBC 工装 =====
+    // ===== 夹具与裸 JDBC 工具方法 =====
 
     private static AiMarketingConfirmRequest discountRequest(String percent) {
         return new AiMarketingConfirmRequest(DISCOUNT_NAME, 1, null, new BigDecimal(percent),
@@ -108,8 +107,8 @@ class AiMarketingDiscountWriteIT {
     }
 
     /**
-     * 批156：**后台手工建券**那条链的参数（⛔ 不经 {@code MarketingCouponBuilder} —— 它只服务 AI 那条腿）。
-     * 形状照 {@code SmsCouponController.create} 收到的 {@code SmsCouponParam} 最小集：`useType=0` 全场通用。
+     * 后台手工建券那条链的参数。不经 {@code MarketingCouponBuilder}（它只服务 AI 那条链路）。
+     * 形状照 {@code SmsCouponController.create} 收到的 {@code SmsCouponParam} 最小集：useType=0 全场通用。
      */
     private static SmsCouponParam manualDiscountParam(String discount) {
         SmsCouponParam p = new SmsCouponParam();
@@ -145,7 +144,7 @@ class AiMarketingDiscountWriteIT {
         }
     }
 
-    /** 🔴 问「列在不在」用 information_schema（不引用该列本身 ⇒ 未迁移库里也能问）。 */
+    /** 查询 discount 列是否存在，走 information_schema：不直接引用该列本身，未迁移库里也能正常执行。 */
     private static int discountColumnCount() throws Exception {
         return Integer.parseInt(queryScalar(
                 "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
@@ -171,7 +170,7 @@ class AiMarketingDiscountWriteIT {
     @Order(1)
     @DisplayName("批153/156 未迁移库：折扣券被明确拒（文案点到 DDL），且⛔ create 之前就拒 ⇒ 券表零新增——AI 链与后台表单链都算")
     void unmigratedLibraryRejectsDiscountCouponBeforeCreatingAnything() throws Exception {
-        // 前置断言：这一半的前提就是「列不在」（本仓 mall.sql 的 sms_coupon 没有这一列）
+        // 前置断言：这一半的前提是 discount 列还不存在（初始建表脚本 document/sql/mall.sql 的 sms_coupon 没有这一列）
         assertEquals(0, discountColumnCount(), "前置：这一半跑的时候 discount 列必须还不在库里");
 
         SmsCouponParam param = MarketingCouponBuilder.build(discountRequest("8.50"), new Date());
@@ -182,19 +181,19 @@ class AiMarketingDiscountWriteIT {
                 "拒的话要说清缺哪一列（给运营看），实得：" + e.getMessage());
         assertTrue(e.getMessage().contains("ai-marketing-discount-change-order"),
                 "还要指到该执行哪一份件，实得：" + e.getMessage());
-        // 🔴 关键：不是"写失败"，是**根本没写** —— 空壳券（amount=NULL 且 discount=NULL）一行都不许有
+        // 关键：不是"写失败"，是根本没写 —— 空壳券（amount=NULL 且 discount=NULL）一行都不许有
         assertEquals(0, itCouponCount(), "🔴 列不在时不许建出任何券行（先建后补失败会留空壳券）");
 
-        // 🔴 批156：**后台表单那条链**（SmsCouponController ⇒ couponService.create）走的是同一个方法 ⇒ 同样在 insert 之前拒
+        // 后台表单那条链（SmsCouponController 调用的 couponService.create）走的是同一个方法，所以同样在 insert 之前被拒
         SmsCouponParam manual = manualDiscountParam("8.50");
         IllegalStateException e2 = assertThrows(IllegalStateException.class, () -> couponService.create(manual));
         assertTrue(e2.getMessage().contains("discount 列"),
                 "后台手工建折扣券也必须拒在同一句话上，实得：" + e2.getMessage());
         assertEquals(0, itCouponCount(), "🔴 后台链被拒之后同样零新增");
 
-        // 🔴 批158：未迁移形态安全 —— 后台**读口**（list/getItem）现在要回显 discount，但那条 SQL 只在
-        //   「探明列存在」之后才走；把这一列塞进 Base_Column_List / resultMap 的写法会让下面两次查询
-        //   直接 Unknown column ⇒ 这一格钉的是「回显没有把未迁移库打崩」+「回不来时是 NULL 而不是报错」
+        // 未迁移形态下的读路径安全：后台读口（list/getItem）现在要回显 discount，但相关 SQL 只在
+        //   确认列存在之后才引用它；若把这一列直接塞进 Base_Column_List / resultMap，下面两次查询
+        //   会在未迁移库上直接报 Unknown column。这里验证的是：回显没有把未迁移库打崩，且回不来时是 NULL 而不是报错
         SmsCouponParam plain = MarketingCouponBuilder.build(amountRequest("50"), new Date());
         couponWriter.write(plain);
         SmsCouponParam echoed = couponService.getItem(plain.getId());
@@ -214,14 +213,14 @@ class AiMarketingDiscountWriteIT {
         boolean added = false;
         try {
             if (discountColumnCount() == 0) {
-                // 只在**测试容器自己的库**上补列（形制照批142 的 it-fixture 思路；⛔ 不碰任何共享库）
+                // 只在测试容器自己的库上补列，不碰任何共享库
                 execute("ALTER TABLE sms_coupon ADD COLUMN discount decimal(4,2) NULL DEFAULT NULL"
                         + " COMMENT 'it fixture: 折扣（1.00~9.90，8.50 = 八五折）' AFTER amount");
                 added = true;
             }
             assertEquals(1, discountColumnCount(), "前置：这一半跑的时候列必须在");
 
-            // ① 折扣券：8.50 ⇒ discount=8.50、amount 必须 NULL
+            // ① 折扣券：8.50 应落进 discount 列、amount 必须 NULL
             SmsCouponParam discountParam = MarketingCouponBuilder.build(discountRequest("8.50"), new Date());
             couponWriter.write(discountParam);
 
@@ -235,7 +234,7 @@ class AiMarketingDiscountWriteIT {
             assertEquals("0", queryScalar("SELECT CAST(type AS CHAR) FROM sms_coupon WHERE id = " + discountId),
                     "⛔ 折扣不许变成 type=1（会员赠券）");
 
-            // ② 阳性对照：同一条链路上满减券照旧（amount 落值、discount 保持 NULL）
+            // ② 对照组：同一条链路上满减券照旧（amount 落值、discount 保持 NULL）
             SmsCouponParam amountParam = MarketingCouponBuilder.build(amountRequest("50"), new Date());
             couponWriter.write(amountParam);
 
@@ -244,8 +243,8 @@ class AiMarketingDiscountWriteIT {
             assertEquals("1", queryScalar("SELECT discount IS NULL FROM sms_coupon WHERE id = " + amountId),
                     "满减券的 discount 必须保持 NULL（⛔ 不许两列都写）");
 
-            // ③ 🔴 批156：**后台表单那条链**（couponService.create 直调 = SmsCouponController 走的方法）
-            //    列在时也要能落折扣 —— 改前它走固定列清单 insert，折扣会**静默丢掉**
+            // ③ 后台表单那条链（couponService.create 直调 = SmsCouponController 走的方法）
+            //    列存在时也要能落折扣 —— 修改前它走固定列清单 insert，折扣会被静默丢掉
             SmsCouponParam manual = manualDiscountParam("9.00");
             assertEquals(1, couponService.create(manual), "后台手工建券应当成功（影响行数 1）");
             long manualId = manual.getId();
@@ -255,8 +254,8 @@ class AiMarketingDiscountWriteIT {
             assertEquals("1", queryScalar("SELECT amount IS NULL FROM sms_coupon WHERE id = " + manualId),
                     "手工折扣券的 amount 必须留 NULL");
 
-            // ④ 🔴 批158：后台读口的**守卫式回显** —— 改前这一列既不在 Base_Column_List、也没进 getItem 的
-            //    resultMap ⇒ 后台根本看不见"这张券是折扣券"（读回来是 amount=NULL、discount=NULL 的怪券），
+            // ④ 后台读口的守卫式回显 —— 修改前这一列既不在 Base_Column_List、也没进 getItem 的
+            //    resultMap，后台根本看不见"这张券是折扣券"（读回来是 amount=NULL、discount=NULL 的怪券），
             //    而那正是 ⑤ 那个静默算错钱的前提之一
             SmsCouponParam detail = couponService.getItem(manualId);
             assertEquals("9.00", detail.getDiscount().toPlainString(),
@@ -271,12 +270,12 @@ class AiMarketingDiscountWriteIT {
             assertNotNull(listed, "前置：后台列表里必须看得见那张夹具券");
             assertEquals("9.00", listed.getDiscount().toPlainString(), "🔴 列表也要回显折扣（后台列表才是运营看的地方）");
 
-            // ⑤ 🔴 批158 的缺陷本体（活体）：今天的后台表单**不携带** discount ⇒ 提交回来就是
-            //    「amount=50, discount=null」，而库里现值是折扣券 ⇒ 改前 updateByPrimaryKey 无条件把 amount 写进去、
-            //    discount 原样留着 = 两条腿并存；钱路 couponBenefit 优先认 discount ⇒ 界面显示"减 50"、实际按九折算，
-            //    不报任何错。现在必须在 update **之前**拒，且库里一格都不许多。
+            // ⑤ 本组测试针对的缺陷：后台表单不携带 discount，提交回来就是
+            //    「amount=50, discount=null」，而库里现值是折扣券。若 update 无条件把 amount 写进去、
+            //    discount 原样留着，两类抵扣并存；优惠计算 couponBenefit 优先认 discount，界面显示"减 50"、实际按九折算，
+            //    且不报任何错。因此必须在 update 之前拒绝，且库里一格都不许多。
             SmsCouponParam conversion = couponService.getItem(manualId);
-            conversion.setDiscount(null); // ← 照今日表单的形状：这一格它压根不送
+            conversion.setDiscount(null); // 模拟当前后台表单的实际形状：这一格它压根不传
             conversion.setAmount(new BigDecimal("50"));
             IllegalStateException e3 = assertThrows(IllegalStateException.class,
                     () -> couponService.update(manualId, conversion));
@@ -287,8 +286,8 @@ class AiMarketingDiscountWriteIT {
             assertEquals("1", queryScalar("SELECT amount IS NULL FROM sms_coupon WHERE id = " + manualId),
                     "🔴 被拒之后 amount 必须仍是 NULL（拒在 update 之前，⛔ 不许留下改了一半的券）");
 
-            // ⑥ 阳性对照：**同一张折扣券**只是改名字（表单没填抵扣金额）⇒ 必须放行，而且放行时折扣一格都不许被清
-            //    （静默清 = 运营改一次名字就把一张八五折券变成了满减券，那是另一个方向的同款错钱）
+            // ⑥ 对照组：同一张折扣券只是改名字（表单没填抵扣金额）时必须放行，而且放行时折扣一格都不许被清
+            //    （静默清折扣 = 运营改一次名字就把一张八五折券变成了满减券，是另一个方向的同款算错钱）
             SmsCouponParam rename = couponService.getItem(manualId);
             rename.setAmount(null);
             rename.setDiscount(null);
@@ -303,7 +302,7 @@ class AiMarketingDiscountWriteIT {
         } finally {
             deleteItCoupons();
             if (added && discountColumnCount() == 1) {
-                // 收尾把列撤掉 ⇒ 本类回到「未迁移」形态，不给别的 IT 类留一个半迁移的库
+                // 收尾把列撤掉，库回到「未迁移」形态，不给其他测试类留下一个半迁移的库
                 execute("ALTER TABLE sms_coupon DROP COLUMN discount");
             }
         }

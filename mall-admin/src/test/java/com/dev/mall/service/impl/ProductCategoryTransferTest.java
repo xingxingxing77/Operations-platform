@@ -25,13 +25,13 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * 批175 · 商品转移写口的判据（A 档零容器：mapper 与 ES 同步全 mock）。
+ * 商品分类转移写口的单元测试（零容器：mapper 与 ES 同步全 mock）。
  *
- * <p>钉四件事：① 守卫先于写路径 —— 目标分类不存在时**一次都不许碰** productMapper
- * （update 族「先删后插静默清兄弟行」的教训：守卫失守的写口会清空/写悬空原值）；
- * ② 源=目标同样零交互；③ 定点 UPDATE 必须同时带 {@code product_category_id} 与冗余列
- * {@code product_category_name}（后者不同步就滞留旧分类名），且移动的行要刷 ES 文档；
- * ④ 源下 0 商品（= 回放终态）⇒ 返回 0 且不算错（幂等，⛔ 不许把重试变成报错）。
+ * <p>验证四件事：① 守卫先于写路径 —— 目标分类不存在时一次都不许碰 productMapper
+ * （update 族有过「先删后插静默清掉兄弟行」的教训：守卫失守的写口会清空或写悬空原值）；
+ * ② 源=目标同样零交互；③ 定点 UPDATE 必须同时改 {@code product_category_id} 与冗余列
+ * {@code product_category_name}（后者不同步列表会滞留旧分类名），且移动的行要刷新 ES 文档；
+ * ④ 源分类下 0 个商品（数据回放后的终态）时返回 0 且不算错（幂等，重试不许变成报错）。
  */
 class ProductCategoryTransferTest {
 

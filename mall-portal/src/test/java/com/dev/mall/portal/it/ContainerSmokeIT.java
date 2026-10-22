@@ -26,11 +26,11 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 阶段六 T0 门禁：三个中间件容器能起，并且各跑通一条真实往返。
+ * 冒烟检查：三个中间件容器（MySQL / Redis / RabbitMQ）能起，并各跑通一条真实往返。
  *
- * 刻意不起 Spring 上下文 —— 本类只回答「容器与镜像这一层行不行」，
- * 上下文对着容器的装配留给 B6（那里还要先建表，否则 portal 的 @Scheduled 扫描任务会在空库上报错）。
- * 冒烟不过，阶段六后续用例一律不开工。
+ * <p>刻意不起 Spring 上下文——本类只回答「容器与镜像这一层行不行」，Spring 上下文对容器的装配
+ * 留给后续的业务 IT（那些用例还要先建表，否则 portal 的 @Scheduled 扫描任务会在空库上报错）。
+ * 冒烟不过，后续集成用例没有开工的前提。
  */
 @Tag("integration")
 @Testcontainers
@@ -96,14 +96,14 @@ class ContainerSmokeIT {
     }
 
     /**
-     * 阶段六最大的可行性风险就是这份 5.7 导出能不能灌进 8.0 容器，所以把它放进 T0 而不是等业务用例。
-     * 表数与命名空间必须和在跑的 mall 库一致（78 = dump 的 76 + 本计划三份 upgrade 的 2 张秒杀表）。
+     * 最大的可行性风险是这份 5.7 导出的 dump 能不能灌进 8.0 容器，所以放在冒烟阶段而不是等业务用例。
+     * 表数与命名空间必须与在跑的 mall 库一致（78 = dump 自带的 76 张 + upgrade 脚本新增的 2 张秒杀表）。
      */
     @Test
     void repositorySchemaLoadsIntoMysql8() throws Exception {
         try (Connection c = driverConnect(); Statement s = c.createStatement()) {
-            // 🔴 2026-10-21 合跑暴露：本类另一格会把 ops DDL 灌进**同一个** mall 容器 ⇒ 表数断言被它污染的
-            //    78+11=89。先清空本库再灌自己的六份脚本，断言才只量这六份（跨格隔离，⛔ 改期望值凑绿）。
+            // 本类其他用例会把 ops DDL 灌进同一个 mall 容器，会把表数断言污染成 78+11=89。
+            // 因此先清空本库再灌本用例的六份脚本，断言才只量这六份（用例间隔离，不改期望值迁就污染）。
             dropAllTables(s);
             for (String file : List.of("mall.sql", "upgrade-seckill.sql", "upgrade-comment.sql", "upgrade-payment.sql",
                     "upgrade-return-tracking.sql", "upgrade-cms-help.sql")) {
@@ -114,8 +114,8 @@ class ContainerSmokeIT {
                     "sms_flash_promotion_product_relation", "oms_seckill_purchase", "oms_seckill_stock_audit")) {
                 assertThat(hasTable(s, t)).as("表 %s 应存在", t).isTrue();
             }
-            // 🔴 批68：FAQ 语料只 INSERT、不建表 ⇒ 表数不变（78），但 内容 必须真灌进来 ——
-            //    不点名 upgrade-cms-help.sql 的后果正是「dev 有 FAQ、IT 库没有」而那条 faq 召回看着像通过（规格 §5）。
+            // upgrade-cms-help.sql 只 INSERT、不建表 ⇒ 表数不变（78），但内容必须真灌进来——
+            // 否则开发库有 FAQ 数据、测试库没有，依赖 FAQ 的召回用例会看似通过。
             assertThat(countOf(s, "SELECT COUNT(*) FROM cms_help_category")).as("FAQ 分类").isEqualTo(5);
             assertThat(countOf(s, "SELECT COUNT(*) FROM cms_help WHERE show_status = 1")).as("FAQ 展示中条目").isEqualTo(16);
             assertThat(countOf(s, "SELECT COUNT(*) FROM cms_help_category WHERE help_count IS NULL"))
@@ -124,10 +124,10 @@ class ContainerSmokeIT {
     }
 
     /**
-     * 🔴 M9-fixtures 收口批：`ops_trade_event`（MO-D104-7b）进**共享夹具**后的点名断言。
-     * 两半各有牙：上半在裸 8.0 容器里真灌这份 DDL 并逐列点名形状（脚本坏了当场红）；
-     * 下半钉共享清单必须含这一行 —— 摘掉 {@code MallMysqlContainer.SCHEMA_SCRIPTS} 里那条
-     * ⇒ 这半红，且 portal/admin 全部 IT 的表数断言（90→91 / 92→93）跟着红（漏点名 = 判据恒真，本仓踩过）。
+     * {@code ops_trade_event} 账表进入共享夹具后的点名断言。
+     * 两半各有职责：上半在裸 8.0 容器里真灌这份 DDL 并逐列验证形状（脚本坏了当场红）；
+     * 下半钉住共享清单必须包含这份脚本——从 {@code MallMysqlContainer.SCHEMA_SCRIPTS} 摘掉它，
+     * 这半与全部 IT 的表数断言会一起红（只断表存在而不点名共享清单，夹具漏登记时断言恒真）。
      */
     @Test
     void tradeEventLedgerBuildsAndIsHookedIntoSharedFixture() throws Exception {
@@ -151,9 +151,10 @@ class ContainerSmokeIT {
     }
 
     /**
-     * 🔴 MO-M12wf（2026-10-19）：M12 工作流两表进**共享夹具**后的点名断言（形制照 `ops_trade_event` 那半）。
-     * 两半各有牙：上半在裸 8.0 容器里真灌 `upgrade-ops-tables.sql` 并逐项点名形状（唯一键/字符序）；
-     * 下半钉共享清单必须含这份脚本 —— 摘掉那条 ⇒ 全部 IT 的表数断言（91→93 / 93→95）跟着红。
+     * 工作流两表（{@code ops_workflow_run} / {@code ops_workflow_step}）进入共享夹具后的点名断言，
+     * 形制同 {@code ops_trade_event} 那一半。
+     * 两半各有职责：上半在裸 8.0 容器里真灌 {@code upgrade-ops-tables.sql} 并逐项验证形状（唯一键/字符序）；
+     * 下半钉住共享清单必须包含这份脚本——摘掉它，全部 IT 的表数断言会跟着红。
      */
     @Test
     void workflowTablesBuildAndAreHookedIntoSharedFixture() throws Exception {
@@ -214,7 +215,7 @@ class ContainerSmokeIT {
         }
     }
 
-    /** 清空本容器当前库的全部表（跨格隔离用；⛔ 只跑在 Testcontainers 的一次性库上）。 */
+    /** 清空本容器当前库的全部表（用例间隔离用；只跑在 Testcontainers 的一次性库上，不碰其他数据库）。 */
     private static void dropAllTables(Statement s) throws Exception {
         List<String> tables = new java.util.ArrayList<>();
         try (ResultSet rs = s.executeQuery(

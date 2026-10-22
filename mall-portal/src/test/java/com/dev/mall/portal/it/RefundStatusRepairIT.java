@@ -25,17 +25,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * MO-WRAP-W4 判据：B-4 `reconcile_refund_status` 执行口
- * `POST /internal/ops/reconcile/refund-status`（方案甲：查询+回填同口在 portal）。
+ * 退款状态对账回填执行口的集成测试：{@code POST /internal/ops/reconcile/refund-status}。
+ * 查询通道与回填状态共用同一个入口，实现在 portal 侧，用本地桩通道驱动。
  *
- * <p>四格（本地桩档，读数一律标「通道未验」——桩证明的是我方代码形状，不是"退款成功"）：
- * ① **UNKNOWN 承重格**：通道没见过的幂等号 ⇒ `result=UNKNOWN`、refund_status 保持 0、零写
- * （⛔ 不把「查不到」当「没退成」）；② 通道答 TRUE ⇒ CAS 回填 refund_status 0→1、
- * 幂等重放 `ALREADY_CONSISTENT`；③ 幂等号缺位（从未发过通道）⇒ 409 `REFUND_TRADE_NO_MISSING`；
- * ④ 申请单不存在 ⇒ 404 `REFUND_APPLY_NOT_FOUND`。
+ * <p>四条路径（本地桩只能证明我方代码的形状，不等于真实通道行为）：
+ * ① UNKNOWN 核心路径：通道没见过的幂等号 ⇒ result=UNKNOWN、refund_status 保持 0、零写
+ * （不把「查不到」当「没退成」）；② 通道答 TRUE ⇒ CAS 回填 refund_status 0→1、
+ * 幂等重放 ALREADY_CONSISTENT；③ 幂等号缺位（从未发过通道）⇒ 409 REFUND_TRADE_NO_MISSING；
+ * ④ 申请单不存在 ⇒ 404 REFUND_APPLY_NOT_FOUND。
  *
- * <p>🔴 变异锚点：摘服务层 TRUE 分支的条件回写 ⇒ ② 恰红。号段 995_6xx 子段，
- * {@code @AfterEach} 删净（只删本类造的行）。
+ * <p>路径 ② 直接守着服务层 TRUE 分支的条件回写：摘掉该回写，这条测试即失败。
+ * 夹具号段取 995_6xx 子段，{@code @AfterEach} 删净（只删本类造的行）。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -151,7 +151,7 @@ class RefundStatusRepairIT {
     void channelTrueBackfillsOnceThenIdempotent() throws Exception {
         seedOrder(ORDER_OK, "IT-W4-OK-1");
         seedApply(APPLY_OK, ORDER_OK, "IT-W4-OK-1", "RF-W4-OK-2");
-        // 本地桩的"记忆"：通道那边其实收下了这笔（幂等号已应答），我方崩在写回之前 —— 正是 B-4 要兜的窗口
+        // 本地桩的"记忆"：通道那边其实收下了这笔（幂等号已应答），我方崩在写回之前 —— 正是对账回填要兜的窗口
         RefundContext planted = new RefundContext();
         planted.setApplyId(APPLY_OK);
         planted.setOrderId(ORDER_OK);

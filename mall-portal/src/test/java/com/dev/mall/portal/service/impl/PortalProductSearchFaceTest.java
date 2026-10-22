@@ -25,16 +25,20 @@ import static org.mockito.Mockito.when;
 import org.mockito.ArgumentCaptor;
 
 /**
- * 批341 · 门户搜索口两件（台账 `plan/09` §6 A 段 11/12 行）+ pageNum 默认值一格（E 段基线）。
+ * 门户商品搜索接口的查询条件与分页默认值（不起 Spring 容器，只 mock 一个 mapper）。
  *
- * <p>① A11：改前门户 DB 搜索只过 {@code delete_status} ⇒ 未上架商品带价可见；ES 那条路
- * （{@code EsProductDao.xml:41}）早就是 {@code delete_status = 0 and publish_status = 1}。
- * <p>② A12：keyword 不转义 {@code %}/{@code _} ⇒ {@code keyword=%} 等于「取消筛选」+ 全表扫描
- * （同批247 已给订单号 keyword 转过，这里漏）。
- * <p>④ E 段：门户 1 基（PageHelper + 入参守卫），但控制器默认值曾是 0 ⇒ 省参调用经 PageHelper 打空页。
+ * <p>覆盖三点：
+ * <ul>
+ *   <li>上架过滤：DB 搜索必须同时带 {@code delete_status = 0} 与 {@code publish_status = 1}，与 ES 检索路径
+ *       （{@code EsProductDao.xml:41}）保持一致——漏掉 publish_status 时未上架商品会带价可见；</li>
+ *   <li>LIKE 转义：keyword 里的 {@code %}、{@code _}、{@code \} 必须转义，否则 {@code keyword=%} 等于取消筛选
+ *       并触发全表扫描（订单号 keyword 早已同样处理，这里是同一规则）；首尾空白先裁掉；
+ *       keyword 为 null/空串/纯空白时不拼 name like 条件；</li>
+ *   <li>分页默认值：门户搜索全链路 1 基（PageHelper + 入参守卫），控制器 pageNum 默认值必须是 1，
+ *       曾默认 0 会让省参请求经 PageHelper 查出空页。</li>
+ * </ul>
  *
- * <p>零容器：只 stub 一枚 mapper，判据落在**真正提交给 mapper 的 Example** 上（条件与 LIKE 值），
- * 行为面的真库证明在 {@code PortalSearchFaceIT}。
+ * <p>断言落在真正提交给 mapper 的 {@code PmsProductExample} 上（条件与 LIKE 值）；真库行为验证在 {@code PortalSearchFaceIT}。
  */
 class PortalProductSearchFaceTest {
 
@@ -69,7 +73,7 @@ class PortalProductSearchFaceTest {
         return map;
     }
 
-    // ── A11：publish_status 过滤 ─────────────────────────────────────────
+    // ── 上架状态过滤：delete_status + publish_status ─────────────────────
 
     @Test
     @DisplayName("A11：搜索条件同时钉 delete_status=0 与 publish_status=1（与 ES 口径一致）")
@@ -91,7 +95,7 @@ class PortalProductSearchFaceTest {
                 .extracting(PmsProduct::getId).containsExactly(26L);
     }
 
-    // ── A12：通配符转义 ─────────────────────────────────────────────────
+    // ── LIKE 通配符转义 ─────────────────────────────────────────────────
 
     @Test
     @DisplayName("A12：keyword=% ⇒ LIKE 值是 %\\%%（字面量），不是 %%%（全表命中）")
@@ -131,7 +135,7 @@ class PortalProductSearchFaceTest {
         assertThat(conditionsOf(captured("   "))).doesNotContainKey("name like");
     }
 
-    // ── ④ pageNum 默认值（E 段基线） ─────────────────────────────────────
+    // ── pageNum 默认值 ───────────────────────────────────────────────────
 
     @Test
     @DisplayName("④ pageNum：门户 search 的默认值是 1（1 基）；改前 0 会被 PageHelper 打成空页")

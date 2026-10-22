@@ -5,10 +5,11 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * MO-D104-{@code WO-8}：展示串净化的三格（无容器）。
+ * 运维界面展示串净化（{@code RegistryDisplay.safe}）的三组用例（不启动容器）。
  *
- * <p>① 凭据头名 + 内部口路径 + 记号族都被换掉（安全缺陷的本体）；② **`file:line` 溯源保留**（那是给开发者看的，
- * 不属于凭据面）；③ null 原样（⛔ 造一个空串）。
+ * <p>① 内部凭据头名、服务间内部路径、Markdown 记号都被替换掉（这正是要修的安全缺陷本身）；
+ * ② {@code file:line} 形式的代码溯源原样保留（那是给开发者定位用的，不属于凭据）；
+ * ③ 传入 null 时原样返回 null，不转成空串。
  */
 class RegistryDisplayTest {
 

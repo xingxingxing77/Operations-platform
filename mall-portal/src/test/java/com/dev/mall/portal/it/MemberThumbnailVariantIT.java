@@ -38,11 +38,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * 缩略图变体 (a)（用户 2026-10-02 拍板）：会员上传口除原图外**另存一份** `!cc_350x449.<ext>` 变体
- * （MinIO 不做按需处理 ⇒ 只能上传时多存一份；键沿用库内先例 `docs/frontend/app.md`「媒体缩略图变体」节批92 取证）。
+ * 会员上传接口的缩略图变体行为：除原图外，服务端会另存一份键为 {@code <原图key>!cc_350x449.<ext>} 的缩略图对象。
  *
- * <p>判据两条：① 真图（可解码）⇒ 原图 + 变体两枚对象都在，且变体<b>解出来就是 350×449</b>；
- * ② 不可解码的伪图（只有魔数对）⇒ 原图照旧能传、变体不产出（尽力而为，不许把主流程弄挂）。
+ * <p>为什么在上传时多存一份：MinIO 不提供按需生成缩略图的能力，只能在上传时预先产出。
+ *
+ * <p>两条行为边界：可解码的真图 ⇒ 原图与变体两个对象都在，且变体解码出来就是 350×449；
+ * 不可解码的伪图（只有 PNG 魔数）⇒ 原图照常上传成功、不产出变体（尽力而为，不影响主流程）。
  */
 @Tag("integration")
 @ActiveProfiles("it")

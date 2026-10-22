@@ -22,14 +22,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批345 · E 段复核（后端 E1）：积分/成长值入账改走**原子自增口**（{@code UmsMemberDao}）。
+ * 验证会员积分/成长值入账走 {@code UmsMemberDao} 的 SQL 原子自增，而不是对会员行做读-改-写。
  *
- * <p>改前是"读现值 → Java 相加 → {@code updateByPrimaryKeySelective} 覆盖写"：同一会员两笔入账
- * （两个订单并发支付 / 支付与评价两条链）各自读到同一旧值时，后提交的那笔把先提交的整笔覆盖
- * （blind write，丢失更新，且无痕）。本类钉的是**接线方向**：入账只许走 dao 的 SQL 自增、
- * 不许再有对会员行的读-改-写；真 SQL 的算术面在 {@code PaymentCallbackIT} 的真库格里量。
+ * <p>旧实现是"读出现值 → Java 相加 → {@code updateByPrimaryKeySelective} 覆盖写回"：同一会员两笔
+ * 入账并发到达（两个订单同时支付，或支付与评价两条链交叉）时各自读到同一个旧值，后提交的一笔会把
+ * 先提交的一笔整个覆盖掉（丢失更新，且不留痕迹）。本测试验证的是接线方向：入账只许走 dao 的自增
+ * SQL，不许再出现对会员行的读-改-写。真实 SQL 的算术正确性由 {@code PaymentCallbackIT} 在真库上验证。
  *
- * <p>零容器：三条 mapper/dao 替身，纯接线。
+ * <p>不启动容器：mapper/dao 全部用 Mockito 替身，只验证调用接线。
  */
 class MemberIntegrationAtomicAddTest {
 
@@ -45,7 +45,7 @@ class MemberIntegrationAtomicAddTest {
         ReflectionTestUtils.setField(service, "umsMemberDao", umsMemberDao);
         ReflectionTestUtils.setField(service, "memberLevelMapper", memberLevelMapper);
         ReflectionTestUtils.setField(service, "memberCacheService", memberCacheService);
-        // 晋升链读等级表：空表 ⇒ 无更高档 ⇒ 不写（P-39 的晋升本身归它自己的判据，这里只钉入账那条路）
+        // 等级晋升链会读等级表：返回空表即没有更高档位、不会触发晋升写库；晋升逻辑有自己的测试，这里只验证入账路径
         when(memberLevelMapper.selectByExample(any())).thenReturn(List.of());
     }
 

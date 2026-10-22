@@ -14,15 +14,16 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 批336 判据④ · 秒杀余量校对的回写资格（{@link SeckillSessionService#mayRewriteStock}）。
+ * 秒杀余量校对的回写资格：只有场次窗口不在进行中，才允许把 Redis 库存回写到数据库（{@link SeckillSessionService#mayRewriteStock}）。
  *
- * <p>改前 {@code reconcile} 在**开窗期间**也照写：{@code readStock} → 取 DB 的 {@code countOccupied}
- * 算 target → 裸 {@code SET}。但 Lua 的扣减发生在建单事务<b>之前</b>（{@code SeckillTradeService#grab}
- * 先抢 Redis 再 {@code place()}），在途那笔 DB 还看不见 ⇒ target 比真实余量高 ⇒ 回写等于把刚扣掉的量添回去，
- * 卖出量就超过 {@code flash_promotion_count}。收窗后不存在在途扣减，回写才安全。
+ * <p>修复前 {@code reconcile} 在开窗期间也照写：{@code readStock} 后用数据库的 {@code countOccupied}
+ * 算出目标值，再直接 {@code SET}。但 Redis 扣减发生在建单事务之前
+ * （{@code SeckillTradeService#grab} 先抢 Redis 再 {@code place()}），在途的订单数据库还看不见，
+ * 算出的目标值就比真实余量高 —— 回写等于把刚扣掉的量添回去，卖出量会超过 {@code flash_promotion_count}。
+ * 收窗后不存在在途扣减，回写才安全。
  *
- * <p>口径与批53-1（T-50）一致：窗口全部<b>相对当前时刻</b>取，⛔ 不写死钟点 ——
- * 真钟进了凌晨或临近午夜，写死的夹具会红在无关的东西上。
+ * <p>测试用的窗口全部相对当前时刻构造，不写死钟点 ——
+ * 用固定钟点的话，运行到凌晨或临近午夜时，用例会因与被测逻辑无关的原因失败。
  */
 class SeckillReconcileRewriteGateTest {
 

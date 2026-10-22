@@ -25,14 +25,16 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 批223 · 「add 设默认时清旧默认」的补齐（批30 P2 登记，行为变更已获用户 blanket 授权）。
+ * 新增收货地址（add）设为默认时必须先清除旧默认的单元测试。
  *
- * <p>缺陷形态：只有 `update` 清旧默认（`==1` 两支），`add` 直接插入 ⇒ 库里可攒多行 `default_status=1`；
- * 读取侧 `getDefault()` 已确定化（id 升序取第一条）所以**今天不产生错数据**，但账会脏。
- * 修前现网读数（云机 dev）：`ums_member_receive_address` 15 行、多默认会员 **0 个**（可达但未触发）。
+ * <p>缺陷形态：原先只有 update 路径会清旧默认（把原默认行的 default_status 从 1 改回 0），
+ * add 直接插入，同一会员可以攒出多行 default_status=1。读取侧 {@code getDefault()} 已做确定化
+ * （按 id 升序取第一条），所以不会立刻产生错误数据，但账面会脏。修复前核对过当时的真实库：
+ * 15 行地址记录里还没有同一会员多默认的情况，缺陷可达但尚未触发。
  *
- * <p>形态照 `MemberCancelTest`：真 {@code UmsMemberReceiveAddressServiceImpl} + 桩 `memberService`/`addressMapper`；
- * 判据①还断言**先清后插**的顺序（InOrder）——倒过来会在「插入失败重试」一类场景里丢掉旧默认的唯一性语义。
+ * <p>测试形态与 {@code MemberCancelTest} 相同：用真实的 {@code UmsMemberReceiveAddressServiceImpl}，
+ * memberService 与 addressMapper 打 Mockito 桩。设默认那条测试还用 InOrder 断言"先清后插"的
+ * 顺序——顺序颠倒会在"插入失败重试"一类场景里丢掉旧默认行的唯一性语义。
  */
 class AddressDefaultOnAddTest {
 
@@ -61,7 +63,7 @@ class AddressDefaultOnAddTest {
         return a;
     }
 
-    /** 抓「清旧默认」那笔的 record 与条件（并顺带钉 record.defaultStatus=0）。 */
+    /** 抓取"清旧默认"那笔 update 的记录与查询条件，并顺带断言记录的 defaultStatus 已写成 0。 */
     private UmsMemberReceiveAddressExample capturedClearExample() {
         ArgumentCaptor<UmsMemberReceiveAddress> rec = ArgumentCaptor.forClass(UmsMemberReceiveAddress.class);
         ArgumentCaptor<UmsMemberReceiveAddressExample> ex = ArgumentCaptor.forClass(UmsMemberReceiveAddressExample.class);

@@ -25,19 +25,18 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * P-25 写侧：{@code POST /cart/add} 的 body 是整个 {@code OmsCartItem}，改前除归属三列外<b>原样入库</b> ——
- * 价格、商品名、<b>分类 id（分类券判定键）</b>、规格码全是客户端说了算。
+ * 加购接口 {@code POST /cart/add} 写库时服务端取值规则的测试。
  *
- * <p>一手改前读数（09-26 22:3x，{@code .qoder-tmp/b33-p25-probe.py before}，真 HTTP + 真库）：
- * 规格 99（现价 2999.00）提交 {@code price=0.01} ⇒ 库里那一行 {@code price=0.01}、
- * {@code product_name='客户端瞎写的商品名'}、{@code product_category_id=1}（真值 19）、
- * {@code product_sku_code='CLIENT-SKU-CODE'}，试算 {@code totalAmount=0.01}。
+ * <p>该接口的请求体就是整个 {@code OmsCartItem}，修复前的实现除会员归属三列外原样入库：
+ * 价格、商品名、分类 id（分类券判定键）、规格码全由客户端说了算。
+ * 当时实测：对现价 2999.00 的规格提交 {@code price=0.01}，库里会留下 0.01 的价格、
+ * 客户端伪造的商品名与规格码，金额试算也按 0.01 计。本类保护的行为是：这些列一律以数据库现值覆盖。
  *
- * <p>所以这里的判据一律断<b>「等于库里那份」</b>，不是「不等于客户端那份」——
- * 后者在"实现者把值换成任何东西"时都会绿（纪律 #30 同族）。零容器：三条 mapper 全 mock，不碰库。
+ * <p>断言一律写成「等于数据库现值」，而不是「不等于客户端传的值」——
+ * 后者在实现把值换成任何其他值时也会通过，防不住同类篡改。零容器：三条 mapper 全 mock，不碰库。
  *
- * <p>⚠️ 每条用例都必须走 {@link #wired}（它给 mock 重新打桩）：直接复用上一个用例的 service 会读到
- * 上一条留下的桩，与 {@code AuthCodeRateLimitTest} 那条「seq 必须 static」同族。
+ * <p>每条用例都必须经 {@link #wired} 新建 service 并重新打桩：直接复用上一条用例的 service
+ * 会读到上一条留下的打桩配置，造成用例间串扰。
  */
 class CartItemServerPriceTest {
 
@@ -88,7 +87,7 @@ class CartItemServerPriceTest {
         return service;
     }
 
-    /** 客户端那一份：价格与身份列全部是瞎写的（这正是改前能得手的东西） */
+    /** 构造客户端伪造的请求：价格与各身份列全部填假值（正是服务端需要覆盖掉的输入） */
     private OmsCartItem poisonedRequest() {
         OmsCartItem cartItem = new OmsCartItem();
         cartItem.setProductId(PRODUCT_ID);
@@ -106,7 +105,7 @@ class CartItemServerPriceTest {
         return cartItem;
     }
 
-    /** wired() 里那个 mapper 拿不到句柄，所以按"哪个 service 用了哪个 mock"重新一一对好 */
+    /** wired() 创建的 mock 不对外暴露，这里用反射取出 cartItemMapper，捕获本次实际写入的那一行 */
     private OmsCartItem insertRowOf(OmsCartItemServiceImpl service) {
         ArgumentCaptor<OmsCartItem> captor = ArgumentCaptor.forClass(OmsCartItem.class);
         OmsCartItemMapper mapper = (OmsCartItemMapper) ReflectionTestUtils.getField(service, "cartItemMapper");
@@ -221,7 +220,7 @@ class CartItemServerPriceTest {
         sku.setProductId(PRODUCT_ID);
         sku.setPrice(new BigDecimal(DB_SKU_PRICE));
         when(skuStockMapper.selectByPrimaryKey(SKU_ID)).thenReturn(sku);
-        // 已有的那一行：改后写口回填过的正常价
+        // 购物车里已有的同一规格行：价格是正常加购时写入的规格现价
         OmsCartItem existing = new OmsCartItem();
         existing.setId(160L);
         existing.setMemberId(12L);

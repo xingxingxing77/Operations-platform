@@ -16,15 +16,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 批336 判据① · 后台写侧的阶梯价行下限（{@link PmsProductServiceImpl#assertLadderRowsUsable}）。
+ * 后台写入侧的阶梯价行校验（{@link PmsProductServiceImpl#assertLadderRowsUsable}）。
  *
- * <p>要挡的不是"填错了不好看"，是<b>整件免单</b>：后台商品页新增/删空阶梯行时填进去的就是
- * {@code {count:0,discount:0,price:0}}，而门户算价的命中条件是「购买数量 >= 行的 count」——
- * {@code count=0} 对任何数量都成立 ⇒ 命中 {@code discount=0} ⇒ 优惠额 = 原价 − 0×原价 = 原价。
- * 读侧的下网见 portal 的 {@code LadderPickUsableRowTest}，两把刀同一个口径。
+ * <p>要防的不是输入不美观，而是<b>整件免单</b>：后台商品页新增阶梯行或留空时，
+ * 提交的就是 {@code {count:0,discount:0,price:0}}，而门户算价的命中条件是「购买数量 >= 行的 count」——
+ * {@code count=0} 对任何数量都成立，命中 {@code discount=0}，优惠额就等于原价全额。
+ * 读取侧的对应校验在门户模块的 {@code LadderPickUsableRowTest}，两侧规则一致。
  *
- * <p>判据⑤（未提交不动）也在这里钉：null / 空列表按 T-42「只改不删」的既有口径放行，
- * 不许把「这次没带阶梯价」也拒掉。
+ * <p>本类同时验证「未提交就不动」：null 或空列表表示本次没有携带阶梯价，
+ * 按商品更新「只改不删」的既有语义放行，不能因此拒绝。
  */
 class PmsProductLadderRowGuardTest {
 

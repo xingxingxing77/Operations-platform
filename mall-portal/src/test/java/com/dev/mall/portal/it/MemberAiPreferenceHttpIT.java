@@ -29,21 +29,21 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 批143：`/member/ai/preference` 四条端点的 <b>真 HTTP 端到端</b>。
+ * {@code /member/ai/preference} 四条端点的 HTTP 层端到端测试。
  *
- * <p>批142 的 {@link MemberAiPreferenceIT} 是"真 MySQL + 真 DAO + 真 Service"那一档 —— 它直调 service，
- * ⛔ 断不到三条只有 HTTP 面才成立的事：
+ * <p>同包的 {@link MemberAiPreferenceIT} 直调 service，断不到只有经过 HTTP 层才成立的三件事：
  * <ol>
- *   <li><b>会员口的鉴权形状</b>：匿名进 `/member/ai/preference` 必须是本仓口径 `HTTP 200 + body code:401`
- *       （T-40，{@code PortalSaTokenExceptionHandler}），而不是裸 500 或放行；</li>
- *   <li><b>内部口认的是内部凭据</b>（D41）：缺 / 错 `X-Mall-Internal-Token` 要回<b>真 HTTP 401</b>
- *       （{@code InternalAuthInterceptor}），这条在 service 层根本不存在；</li>
- *   <li><b>"身份只从会话取"是形状事实</b>：会员口请求里没有 memberId 这个位置 —— 带一个别人的 memberId
- *       参数进来，读到的仍是登录者自己（与《换票口》同一条纪律，{@code plan/08} 批74 判据④）。</li>
+ *   <li><b>会员口的未登录形状</b>：匿名访问 {@code /member/ai/preference} 必须是 HTTP 200 但 body code 为 401
+ *       （由 {@code PortalSaTokenExceptionHandler} 统一渲染），而不是裸 500 或放行；</li>
+ *   <li><b>内部接口认的是内部凭据</b>：缺 / 错 {@code X-Mall-Internal-Token} 要回<b>真实 HTTP 401</b>
+ *       （由 {@code InternalAuthInterceptor} 拦截），这一层直调 service 时根本不存在；</li>
+ *   <li><b>会员身份只从登录会话取</b>：会员口请求参数里没有 memberId 的位置，带上别人的 memberId
+ *       参数进来，读到的仍是登录者自己（与换票接口同一条纪律）。</li>
  * </ol>
  *
- * <p>工装照 {@link AiTicketIT}：会员态由真 {@code /sso/login} 建立；夹具走 997_7xx 段并在 {@code @AfterEach} 删净；
- * 内部口凭据用与 {@code mall.internal.token} 同值的测试占位串（不是任何环境的凭据）。反证类断言一律紧跟阳性对照。
+ * <p>夹具做法与 {@link AiTicketIT} 相同：会员登录态由真实 {@code /sso/login} 建立；夹具数据用 997_7xx 号段
+ * 并在 {@code @AfterEach} 删净；内部接口凭据用与 {@code mall.internal.token} 同值的测试占位串
+ * （不是任何环境的凭据）。凡是断言「被拒绝 / 没生效」的用例，都紧跟一条证明链路本身可用的正向断言。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -120,7 +120,7 @@ class MemberAiPreferenceHttpIT {
         return m.group(1);
     }
 
-    /** 内部口写（mall-ai 的唯一正确姿势：memberId 由调用方从票里解出后传）。 */
+    /** 通过内部接口写偏好（mall-ai 调用时的唯一正确姿势：memberId 由调用方从票里解出后传入）。 */
     private JsonNode internalWrite(long memberId, String preferencesJson) throws Exception {
         MvcResult r = mockMvc.perform(post("/internal/ai/preference")
                         .header("X-Mall-Internal-Token", INTERNAL_TOKEN)
@@ -163,20 +163,20 @@ class MemberAiPreferenceHttpIT {
                 "SELECT CAST(preferences AS CHAR) FROM ums_member_ai_preference WHERE member_id = " + memberId);
     }
 
-    // ===== 判据①：两条通道各自的鉴权形状 =====
+    // ===== 用例 1：两条通道各自的鉴权形状 =====
     @Test
     @DisplayName("判据①：会员口匿名 ⇒ HTTP 200 + body code:401；内部口缺/错凭据 ⇒ 真 HTTP 401")
     void anonymousMemberIsBodyCode401AndInternalNeedsCredential() throws Exception {
-        // 会员口：本仓会员端未登录的统一形状是 body 码 401（T-40）
+        // 会员口：会员端未登录的统一约定是 HTTP 200 + body code 401
         MvcResult anonMember = mockMvc.perform(get("/member/ai/preference")).andReturn();
         assertThat(anonMember.getResponse().getStatus()).as("会员口匿名仍是 HTTP 200").isEqualTo(200);
         assertThat(codeOf(anonMember.getResponse().getContentAsString())).as("会员口匿名要 body code:401").isEqualTo("401");
-        // 阳性对照：同一发带登录态就该 200，否则上面的 401 可能只是端点压根没接上
+        // 正向对照：同一路径带登录态就该返回 200，否则上面的 401 可能只是端点压根没接上
         assertThat(codeOf(mockMvc.perform(get("/member/ai/preference")
                 .header("Authorization", "Bearer " + login(USER_A))).andReturn().getResponse().getContentAsString()))
                 .as("阳性对照：带登录态必须 200").isEqualTo("200");
 
-        // 内部口：缺凭据 ⇒ 真 HTTP 401（InternalAuthInterceptor，D41）
+        // 内部口：缺凭据返回真实 HTTP 401（InternalAuthInterceptor 拦截）
         mockMvc.perform(get("/internal/ai/preference").param("memberId", String.valueOf(MEMBER_A)))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value(401));
@@ -184,11 +184,11 @@ class MemberAiPreferenceHttpIT {
         mockMvc.perform(get("/internal/ai/preference").param("memberId", String.valueOf(MEMBER_A))
                         .header("X-Mall-Internal-Token", "not-the-real-one"))
                 .andExpect(status().isUnauthorized());
-        // 阳性对照：正确凭据要能过，否则上面两发可能只是端点不可达
+        // 正向对照：正确凭据要能通过，否则上面两发被拒可能只是端点不可达
         assertThat(internalRead(MEMBER_A)).as("阳性对照：带正确凭据要回得到 data").isNotNull();
     }
 
-    // ===== 判据②：会员口只读到自己，请求里没有 memberId 这个位置 =====
+    // ===== 用例 2：会员口只读到自己，请求里没有 memberId 这个位置 =====
     @Test
     @DisplayName("判据②：会员口读的是自己那一行；塞别人的 memberId 参数也读不到别人")
     void memberReadReturnsOwnRowAndIgnoresAnyMemberIdParam() throws Exception {
@@ -199,12 +199,12 @@ class MemberAiPreferenceHttpIT {
         assertThat(mine.path("budget").asInt()).as("读到的是 A 自己的预算").isEqualTo(1000);
         assertThat(mine.path("budget").asInt()).as("⛔ 不是 B 的").isNotEqualTo(999);
 
-        // 🔴 形状断言：会员口不收 memberId（controller 方法无该参数）⇒ 塞 B 的 id 进去，读到的仍是 A
+        // 形状断言：会员口不收 memberId（controller 方法没有该参数），塞 B 的 id 进去读到的仍是 A
         JsonNode forced = memberRead(login(USER_A), "memberId", String.valueOf(MEMBER_B));
         assertThat(forced.path("budget").asInt()).as("塞别人的 id 也要读到自己（身份只从会话取）").isEqualTo(1000);
     }
 
-    // ===== 判据③：会员自助清除只清自己 =====
+    // ===== 用例 3：会员自助清除只清自己 =====
     @Test
     @DisplayName("判据③：A 的自助清除只清 A，B 那一行必须原样（WHERE 写丢就全员连坐）")
     void memberClearOnlyClearsOwnRow() throws Exception {
@@ -218,11 +218,11 @@ class MemberAiPreferenceHttpIT {
         assertThat(json.readTree(body).path("data").path("cleared").asInt()).as("清除要回真行数").isEqualTo(1);
 
         assertThat(memberRead(login(USER_A))).as("A 读回空").isEmpty();
-        // 阳性对照：B 那条不许被连坐
+        // 正向对照：B 那一行不许被连带清除
         assertThat(memberRead(login(USER_B)).path("scene").asText()).as("B 的场景必须原样").isEqualTo("送礼");
     }
 
-    // ===== 判据④：内部口写受白名单约束，且读回一致 =====
+    // ===== 用例 4：内部口写受白名单约束，且读回一致 =====
     @Test
     @DisplayName("判据④：内部口写只落白名单键（敏感键不进库），读回与落库一致")
     void internalWriteIsWhitelistedAndRoundTrips() throws Exception {

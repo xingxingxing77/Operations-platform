@@ -28,33 +28,33 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 批15 · 后台商品编辑的两件（拍板 #4/#5）——真 HTTP 打 {@code POST /product/update/{id}}，
- * 因为 T-42 的损坏态本来就是<b>接口调用</b>造出来的（09-21 那次就是打出来的 200 + 数据消失）。
+ * 后台商品编辑守卫的集成测试：真 HTTP 打 {@code POST /product/update/{id}}。
+ * 历史上出过的数据损坏就是接口调用打出来的（一次编辑回 200、但未提交的子表数据被清空）。
  *
- * <p>钉的三档语义（缺一不可，前两档互相反证）：
+ * <p>三类必须同时成立的语义（前两类互为反证）：
  * <ol>
- *   <li>{@code null}（payload 没带这一类）⇒ 整类<b>不碰</b>；这是 T-42 的收口。</li>
+ *   <li>{@code null}（payload 没带这一类）⇒ 整类<b>不碰</b>。</li>
  *   <li>{@code []}（带了、但是空的）⇒ 整类<b>清空</b>；这是后台「删规格/删属性」的既有能力，
- *       收口时把它一起关掉就是拿功能换账面 —— 前端就是这么表达的
- *       （{@code mall-admin-web} 的 {@code src/views/pms/product/components/ProductAttrDetail.vue:475} 逐行点名调 {@code DELETE /sku/delete/{pid}/{skuId}} 删到底 ⇒ 提交空数组；
- *       {@code :404-421} 的 merge 前置 {@code productAttributeValueList = []}，置空那一行是 {@code :405}。
- *       ⚠️ 本行原写「{@code :448-455} splice 到 []」，那条形状已被前端仓 {@code 4e66f2d} 作废）。</li>
- *   <li>中途失败 ⇒ <b>全部回滚</b>。🔴 这一档的"改前没有事务"是**旧台账里的错话**：接口
- *       {@code PmsProductService.update()} 上的 {@code @Transactional} 自导入提交 748bde5 就在，
- *       两次变异实测过边界（只摘实现类那份 = 四条全绿；接口与实现两份同时摘 = 本条当场红）
- *       ⇒ 本批的实现类那一行是"把既有事务显式钉到被代理的类上"，不是新增能力。</li>
+ *       守卫不许把它一起关掉 —— 前端就是这么表达的
+ *       （{@code mall-admin-web} 的 {@code src/views/pms/product/components/ProductAttrDetail.vue}
+ *       删规格/删属性是逐行调 {@code DELETE /sku/delete/{pid}/{skuId}} 删到底 ⇒ 提交空数组；
+ *       提交前属性值列表也会被置空后 merge 进 payload）。</li>
+ *   <li>中途失败 ⇒ <b>全部回滚</b>。事务来自接口 {@code PmsProductService.update()} 与实现类上的
+ *       {@code @Transactional}（接口上的注解早已存在）；实测只摘实现类那份时本类仍全绿、两处同时摘掉才会红，
+ *       所以实现类上那一份是把既有事务显式钉到被代理的类上，不是新增能力。</li>
  * </ol>
  *
- * <p>🔴 <b>批298 补的缺口</b>：上面第 1/2 档原来只断了五类子表（SKU / 阶梯 / 满减 / 属性值 / 会员价），
- * 而走同一守卫的是<b>七类</b> —— 专题关联（{@code cms_subject_product_relation}）与优选专区关联
- * （{@code cms_prefrence_area_product_relation}）这两类<b>夹具里没有行、也从未被断过</b>：
- * 把这两处守卫摘掉，本类照样全绿。本批补齐夹具与两向断言（没提交 ⇒ 一行不动；提交 {@code []} ⇒ 清空）。
+ * <p>同一守卫共覆盖七类子表：SKU / 阶梯 / 满减 / 属性值 / 会员价，加上专题关联
+ * （{@code cms_subject_product_relation}）与优选专区关联（{@code cms_prefrence_area_product_relation}）。
+ * 后两类同样要有夹具行与两向断言（没提交 ⇒ 一行不动；提交 {@code []} ⇒ 清空），
+ * 否则夹具里没有它们的行时，摘掉那两处守卫本类照样全绿。
  *
- * <p>外加只读对账接口一条：🔴 它必须<b>读得出来也改不掉</b>（本仓不给后台直接改 {@code lock_stock} 的能力），
- * 且挂在 {@code /internal/**} 下由内部凭据守卫 —— 没带凭据不能拿到 2xx（这条顺带把 admin 侧的
- * 「内部接口有没有被守卫」变成在网断言，改前 admin 一个内部接口都没有，所以从没测过）。
+ * <p>另测一条只读对账接口 {@code GET /internal/stock/anomalies}：它必须<b>读得出来也改不掉</b>
+ * （本系统不给后台直接改 {@code lock_stock} 的能力，异常账面留给人工处置），
+ * 且挂在 {@code /internal/**} 下由内部凭据守卫 —— 没带凭据不能拿到 2xx。
  *
- * <p>夹具一律自建在 99.7 万段，不碰种子商品 27（它的 sku 98/102 上挂着 {@code -24}/{@code -8} 两条一手证据行）。
+ * <p>夹具一律自建在 99.7 万段，不碰种子商品 27（种子库的 sku 98/102 上有 {@code -24}/{@code -8} 两条历史脏值，
+ * 由只读对账接口暴露给人工处置，不得清洗改动）。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -65,7 +65,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "management.tracing.enabled=false",
 })
 @AutoConfigureMockMvc
-@Import(AdminItAuthSeam.class) // 批28 登录 seam：本类请求默认带已登录 token（业务判据不受鉴权改动影响）
+@Import(AdminItAuthSeam.class) // 登录 seam：本类请求默认带已登录 token（业务断言不受鉴权改动影响）
 class ProductUpdateGuardIT {
 
     private static final String TEST_ONLY_JWT_SECRET = "it-transient-" + UUID.randomUUID();
@@ -76,7 +76,7 @@ class ProductUpdateGuardIT {
     private static final long SKU_C = 997_103L;
     private static final long SKU_NEG_LOCK = 997_105L;
     private static final long SKU_NEG_SELLABLE = 997_106L;
-    // MO-M11-6a：双向对账新增的夹具行 —— lock_stock>0 而名下**无**在途单 ⇒ Σ在途=0 ⇒ 必须报 lock_drift
+    // 双向对账的夹具行：lock_stock>0 而名下无在途单 ⇒ Σ在途=0 ⇒ 必须报 lock_drift
     private static final long SKU_DRIFT = 997_107L;
     private static final long LADDER_1 = 997_201L;
     private static final long LADDER_2 = 997_202L;
@@ -84,8 +84,8 @@ class ProductUpdateGuardIT {
     private static final long ATTR_VALUE_1 = 997_221L;
     private static final long ATTR_VALUE_2 = 997_222L;
     private static final long MEMBER_PRICE_1 = 997_231L;
-    // 批298：七类子表里最后两类（专题 / 优选专区关联）—— 守卫早就在（批15），但**夹具里没有它们的行、判据也没断过**
-    // ⇒ 摘掉那两处守卫判据照样全绿（§6.2 变异证明要抓的正是这种"装了没人钉"）
+    // 七类子表里最后两类（专题 / 优选专区关联）：守卫代码早就在，但夹具里没有它们的行、也没有断言覆盖
+    // ⇒ 摘掉那两处守卫测试照样全绿；补上夹具行才能把守卫真正钉住
     private static final long SUBJECT_REL_1 = 997_241L;
     private static final long PREF_AREA_REL_1 = 997_251L;
     private static final String ALL_SKU_IDS = SKU_A + "," + SKU_B + "," + SKU_C + "," + SKU_NEG_LOCK
@@ -112,16 +112,16 @@ class ProductUpdateGuardIT {
                 "INSERT INTO pms_product (id, name, product_sn, price, stock, delete_status, publish_status, sub_title)"
                         + " VALUES (" + PRODUCT_ID + ", 'IT-T42-probe', 'IT-SN-997001', 99.00, 300, 0, 1, 'it fixture')",
                 "INSERT INTO pms_sku_stock (id, product_id, sku_code, price, stock, lock_stock) VALUES"
-                        // 🔴 MO-M11-6a：SKU_A 的 lock_stock 由 2 改 0 —— 对账口现在会报「lock_stock ≠ Σ在途」，
-                        //    而本夹具没有任何在途单（Σ在途=0）⇒ 原值 2 会让这条「干净行」被报成 lock_drift。
-                        //    改成 0 让它真干净；drift 那一档改由下面新增的 SKU_DRIFT 承重。
+                        // SKU_A 的 lock_stock 必须是 0：对账口会报「lock_stock ≠ Σ在途」，
+                        // 而本夹具没有任何在途单（Σ在途=0）⇒ 非 0 会让这条「干净行」被报成 lock_drift。
+                        // 置 0 让它真干净；drift 那一档由下面新增的 SKU_DRIFT 承担。
                         + " (" + SKU_A + ", " + PRODUCT_ID + ", 'IT-SKU-997101', 99.00, 10, 0),"
                         + " (" + SKU_B + ", " + PRODUCT_ID + ", 'IT-SKU-997102', 99.00, 20, 0),"
                         + " (" + SKU_C + ", " + PRODUCT_ID + ", 'IT-SKU-997103', 99.00, 30, 0),"
                         // 两条刻意造坏的账面行，给只读对账接口用（形状照种子库 sku 98 的 -24 与「锁得比库存多」那种）
                         + " (" + SKU_NEG_LOCK + ", " + PRODUCT_ID + ", 'IT-SKU-NEGLOCK', 99.00, 10, -5),"
                         + " (" + SKU_NEG_SELLABLE + ", " + PRODUCT_ID + ", 'IT-SKU-NEGSELL', 99.00, 1, 10),"
-                        // 🔴 MO-M11-6a 新增：lock_stock=3 而名下无在途单 ⇒ Σ在途=0 ⇒ 双向对账的「另一侧」必须报出来
+                        // lock_stock=3 而名下无在途单 ⇒ Σ在途=0 ⇒ 双向对账的「另一侧」（lock_drift）必须报出来
                         + " (" + SKU_DRIFT + ", " + PRODUCT_ID + ", 'IT-SKU-DRIFT', 99.00, 10, 3)",
                 "INSERT INTO pms_product_ladder (id, product_id, `count`, discount, price) VALUES"
                         + " (" + LADDER_1 + ", " + PRODUCT_ID + ", 2, 0.80, 79.20),"
@@ -133,7 +133,7 @@ class ProductUpdateGuardIT {
                         + " (" + ATTR_VALUE_2 + ", " + PRODUCT_ID + ", 2, '尺码:IT XL')",
                 "INSERT INTO pms_member_price (id, product_id, member_level_id, member_price, member_level_name) VALUES"
                         + " (" + MEMBER_PRICE_1 + ", " + PRODUCT_ID + ", 1, 88.00, 'IT会员')",
-                // 批298：两类 cms 关联（专题 / 优选专区）—— 形状照 mall.sql（两表都是 id 主键 + 业务外键）
+                // 两类 cms 关联（专题 / 优选专区）—— 列形状照 mall.sql（两表都是 id 主键 + 业务外键）
                 "INSERT INTO cms_subject_product_relation (id, subject_id, product_id) VALUES"
                         + " (" + SUBJECT_REL_1 + ", 1, " + PRODUCT_ID + ")",
                 "INSERT INTO cms_prefrence_area_product_relation (id, prefrence_area_id, product_id) VALUES"
@@ -201,7 +201,7 @@ class ProductUpdateGuardIT {
         }
     }
 
-    /** 真走一遍接口：HTTP 状态 + body 的 code 都要（本仓失败体是 HTTP 200 + code:500） */
+    /** 真走一遍接口：HTTP 状态 + body 的 code 都要（本项目的失败体是 HTTP 200 + code:500） */
     private String postUpdate(String jsonBody) throws Exception {
         return mockMvc.perform(post("/product/update/" + PRODUCT_ID)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -221,7 +221,7 @@ class ProductUpdateGuardIT {
                 .as("阳性对照：提交了的商品头字段真被改了").isEqualTo("IT-T42-renamed");
         assertThat(one("SELECT CONCAT(stock,'/',price) FROM pms_sku_stock WHERE id = " + SKU_A))
                 .as("阳性对照：提交的那条 SKU 真被更新").isEqualTo("12/98.00");
-        // 🔴 三条反证：没提交的三类必须原样在
+        // 反向断言：没提交的那些类必须原样在
         assertThat(count("SELECT COUNT(*) FROM pms_sku_stock WHERE product_id = " + PRODUCT_ID))
                 .as("🔴 只提交 1 条 SKU 不得删掉另外 5 条（改前只剩 1 条；MO-M11-6a 起夹具共 6 行）").isEqualTo(6);
         assertThat(count("SELECT COUNT(*) FROM pms_product_ladder WHERE product_id = " + PRODUCT_ID))
@@ -232,8 +232,8 @@ class ProductUpdateGuardIT {
                 .as("🔴 没提交属性值 ⇒ 2 行不许清零").isEqualTo(2);
         assertThat(count("SELECT COUNT(*) FROM pms_member_price WHERE product_id = " + PRODUCT_ID))
                 .as("🔴 没提交会员价 ⇒ 1 行不许清零").isEqualTo(1);
-        // 批298 补的两条：这两类（专题 / 优选专区关联）的守卫批15 就在 replaceOnlyWhenSubmitted 那条路径上，
-        // 但夹具里从来没有它们的行 ⇒ 以前把这两处守卫摘掉，本类照样全绿
+        // 这两类（专题 / 优选专区关联）的守卫本来就在 replaceOnlyWhenSubmitted 路径上，
+        // 但此前夹具没有它们的行 ⇒ 把这两处守卫摘掉这些断言也不会红；补上夹具行后守卫才真正被覆盖
         assertThat(count("SELECT COUNT(*) FROM cms_subject_product_relation WHERE product_id = " + PRODUCT_ID))
                 .as("🔴 没提交专题关联 ⇒ 1 行不许清零（批298 补：此前无夹具无条件）").isEqualTo(1);
         assertThat(count("SELECT COUNT(*) FROM cms_prefrence_area_product_relation WHERE product_id = " + PRODUCT_ID))
@@ -247,7 +247,7 @@ class ProductUpdateGuardIT {
     void submittedEmptyListStillClearsThatClass() throws Exception {
         // 带一个商品头字段是有意的：updateByPrimaryKeySelective 全靠 selective 拼 SET，
         // 整份 payload 一个非空字段都没有的话 SQL 会是 `UPDATE pms_product WHERE id=?`（语法错），
-        // 那会让这条判据红在夹具而不是红在语义上
+        // 那会让这条断言红在夹具而不是红在语义上
         String body = postUpdate("{\"stock\":200,\"skuStockList\":[],\"productLadderList\":[],"
                 + "\"productAttributeValueList\":[],\"subjectProductRelationList\":[]}");
         assertThat(JsonPath.<Integer>read(body, "$.code")).isEqualTo(200);
@@ -269,16 +269,15 @@ class ProductUpdateGuardIT {
     }
 
     /**
-     * 拍板 #4 的那半件：中途失败必须整体回滚。
+     * 中途失败必须整体回滚。
      *
-     * <p>🔴 <b>这条判据被重写过一次，原因就是它原来是空的</b>：变异验证（摘掉 {@code @Transactional}）之后
-     * 三条"没变"的断言照样全绿 —— "库里没动"既可能是回滚成功，也可能是这条链路压根没把写落进库，
-     * 两者读出来一模一样。所以先做一次会成功的改写当<b>阳性对照</b>（证明写真的落库），
-     * 再打那发中途失败，断它把上一次真落库的值退了回来。
+     * <p>这条测试刻意先做一次会成功的改写，证明写入真的落库，再打一发中途失败的请求，
+     * 断它把上一次真落库的值退了回来。只断"值没变"是不够的："库里没动"既可能是回滚成功，
+     * 也可能是这条链路压根没把写落进库，两者读出来一模一样。
      *
-     * <p>⚪ 顺带现证的既有行为（不是本批引入、也不是本批改）：这类异常不会被转成 {@code 200 + code:500} 的业务体，
-     * 而是真抛到容器 —— {@code GlobalExceptionHandler} 只登记 ApiException 与外部依赖那一族，
-     * catch-all 是 D37 代价段③ + 拍板 #7 明确否掉的。所以断的是"请求真失败"，不是响应体。
+     * <p>顺带验证的既有行为：这类异常不会被转成 {@code 200 + code:500} 的业务体，而是真抛到容器 ——
+     * {@code GlobalExceptionHandler} 只登记 ApiException 与外部依赖那一族，刻意不加 catch-all。
+     * 所以断的是"请求真失败"（抛 ServletException），不是响应体。
      */
     @Test
     @DisplayName("批15 拍板 #4：先证写入真落库，再证中途失败 ⇒ 已写的商品头与 SKU 一起回滚")
@@ -331,7 +330,7 @@ class ProductUpdateGuardIT {
         assertThat(negSellAnomaly.get(0)).as("🔴 MO-M11-6a：可售为负的行**不**叠加 lock_drift（口径边界，逐字不变）")
                 .isEqualTo("negative_sellable");
 
-        // 🔴 MO-M11-6a 双向的另一侧：lock_stock>0 而 Σ在途=0 ⇒ 必须报 lock_drift（且 Σ在途 读数一并回）
+        // 双向对账的另一侧：lock_stock>0 而 Σ在途=0 ⇒ 必须报 lock_drift（且 Σ在途 读数一并回）
         List<Integer> driftSkuIds = JsonPath.read(body, "$.data[?(@.skuId == " + SKU_DRIFT + ")].skuId");
         List<String> driftAnomaly = JsonPath.read(body, "$.data[?(@.skuId == " + SKU_DRIFT + ")].anomaly");
         List<Integer> driftLock = JsonPath.read(body, "$.data[?(@.skuId == " + SKU_DRIFT + ")].lockStock");

@@ -25,16 +25,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 批191 · 批175「整类转移」的**真库**判据（C 档 · 独立容器 MySQL）—— 批189 的同胞：那条量"按 ids"，
- * 这条量"按整类"。
+ * 「整类转移」在真实 MySQL（独立容器）上的行为验证：把一个分类的商品整体转移到另一个分类时，
+ * 只搬源分类下的商品、别的分类一件不动，且 {@code product_category_id} 与 {@code product_category_name}
+ * 两列同步更新；与按商品 id 列表转移的用例互为补充，各自覆盖一种入口。
  *
- * <p>🔴 为什么单测不够：{@code ProductCategoryTransferTest} 是 A 档 mock，断的是
- * {@code selectByExample}/{@code updateByExampleSelective} 的 Example 形状；真库上真正跑的是
- * **那条 UPDATE 的 WHERE**（{@code product_category_id = 源类}）—— WHERE 写宽了（比如漏掉整个条件）
- * 就会把**别的分类**的商品一起搬走，而桩测永远是绿的。
+ * <p>为什么单测不够：{@code ProductCategoryTransferTest} 基于 mock，断的是
+ * {@code selectByExample}/{@code updateByExampleSelective} 的调用形状；真库上真正起作用的是
+ * 那条 UPDATE 的 WHERE 条件（{@code product_category_id = 源分类}）——WHERE 写宽了（比如漏掉整个条件）
+ * 会把别的分类的商品一起搬走，mock 测试发现不了这种错误。
  *
- * <p>夹具：复制两条种子商品塞进源分类、复制一条塞进第三类；id 交给库自增（MBG 的 insert 列清单不含 id）⇒ 读回 {@code getId()}。
- * {@code @AfterEach} 逐条删净并回读为零。
+ * <p>夹具：复制两条种子商品插入源分类、复制一条插入第三个分类；id 由数据库自增生成（MBG 生成的
+ * insert 列清单不含 id），插入后读回 {@code getId()} 记账。{@code @AfterEach} 逐条删除并断言已删净。
  */
 @Tag("integration")
 @ActiveProfiles("it")

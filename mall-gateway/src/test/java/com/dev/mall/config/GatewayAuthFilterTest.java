@@ -37,12 +37,13 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * BUG-B2 的 T-09 / T-10 / T-11 三条判据进回归网（总纲 §4.5 M-REG 批3）。
+ * 网关鉴权过滤器 {@code SaReactorFilter} 的回归测试：后台前缀的登录强制、会话缺 UserInfo 时的
+ * 403 降级（不再 NPE 500）、{@code denyAdminPathWithoutRule} 开关、依赖异常不外泄内部信息、
+ * 错误体与 JVM 默认编码解耦，以及 CORS 过滤器与鉴权过滤器的排序。
  *
- * 判据原本是 curl 黑盒（`docs/security-review.md` §4），`docs/testing.md` §8 列出的固化障碍是
- * 「断言依赖共享 Redis 里 auth:pathResourceMap 的 31 条内容」——这里按 §8 的处置建议自建 1 条已登记规则，
- * 并且不启 Nacos / 不启下游服务：`SaReactorFilter.filter()` 自己会先把 exchange 写进 Sa-Token 上下文，
- * 所以真实过滤器可以直接用 MockServerWebExchange 驱动。
+ * 对应的黑盒验证原本靠 curl，断言依赖共享 Redis 里 auth:pathResourceMap 的内容；这里改为自建
+ * 一条已登记规则，并且不启 Nacos、不启下游服务：{@code SaReactorFilter.filter()} 自己会先把
+ * exchange 写进 Sa-Token 上下文，所以真实过滤器可以直接用 MockServerWebExchange 驱动。
  */
 class GatewayAuthFilterTest {
 
@@ -71,7 +72,7 @@ class GatewayAuthFilterTest {
         when(redisTemplate.opsForHash()).thenReturn((HashOperations) hashOperations);
         pathResourceMap = new LinkedHashMap<>();
         pathResourceMap.put(REGISTERED, RULE_VALUE);
-        // dependencyFailure 非 null 时读规则表直接炸，用来跑 T-11 那条「网关异常不外泄」
+        // dependencyFailure 非 null 时读规则表直接抛异常，用来验证「网关异常不外泄内部信息」那条
         when(hashOperations.entries(anyString())).thenAnswer(invocation -> {
             if (dependencyFailure != null) {
                 throw dependencyFailure;
@@ -141,7 +142,7 @@ class GatewayAuthFilterTest {
         assertThat((Boolean) forbidden[0]).isFalse();
         assertThat((String) forbidden[1]).contains("\"code\":403").doesNotContain("\"code\":500");
 
-        // 阳性对照：同一枚 token、同一条路径，补齐权限码后必须放行，否则上面的 403 是链路坏的假绿
+        // 对照：同一枚 token、同一条路径，补齐权限码后必须放行——否则上面的 403 可能只是链路坏了，而不是按预期拒绝
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/mall-sso/login").build());
         SaReactorSyncHolder.setContext(exchange);
         try {
@@ -170,7 +171,7 @@ class GatewayAuthFilterTest {
         assertThat((Boolean) result[0]).isFalse();
         assertThat((String) result[1]).contains("\"code\":403");
 
-        // 阳性对照：开关打开不影响已登记且有权限的路径
+        // 对照：开关打开不影响已登记且有权限的路径
         Object[] allowed = driveWithDenyOn(REGISTERED, token);
         assertThat((Boolean) allowed[0]).isTrue();
     }
@@ -208,22 +209,22 @@ class GatewayAuthFilterTest {
         MockServerWebExchange exchange = (MockServerWebExchange) result[2];
         assertThat((Boolean) result[0]).isFalse();
         assertThat(body).doesNotContain("Redis command timed out").doesNotContain("jdbc:mysql").doesNotContain("root/pw");
-        // 🔴 P-34 起：error 处理返回的是**已把非 ASCII 转义过的 JSON 串**（不再是 CommonResult 对象）
-        // ⇒ 中文文案可以逐字断（改前那句「字节走平台默认字符集，所以不断中文」正是本条要修的东西）
+        // error 处理返回的是已把非 ASCII 转义过的 JSON 串（不再是 CommonResult 对象），
+        // 所以中文文案可以逐字断言（改前字节走平台默认字符集，中文没法稳定断言，这正是要修的点）
         String fixed = (String) runWithError(new RuntimeException("内部依赖炸了：连接串 jdbc:mysql://x"));
         assertThat(fixed).contains("\"code\":500");
         assertThat(JSONUtil.parseObj(fixed).getStr("message")).isEqualTo("服务处理异常");
         assertThat(exchange.getResponse().getHeaders().getFirst("Content-Type")).contains("application/json");
-        // T-12 的后半：错误响应上不该再有**手写**的 Access-Control-Allow-Origin（P-24 改的是过滤器顺序，见下面那组用例）
+        // 错误响应上不该再有手写的 Access-Control-Allow-Origin（CORS 过滤器排序带来的修复，见下面那组用例）
         assertThat(exchange.getResponse().getHeaders().get("Access-Control-Allow-Origin")).isNull();
 
-        // 阳性对照：同一套 error 处理里 401 分支不能被固定文案吃掉
+        // 对照：同一套 error 处理里 401 分支不能被固定文案吃掉
         dependencyFailure = null;
         Object[] unauthorized = drive(REGISTERED, null);
         assertThat((String) unauthorized[1]).contains("\"code\":401");
     }
 
-    /** 直接调过滤器上那枚真实的 error 处理函数，取它返回的**已转义 JSON 串**做断言（P-34 起返回 String） */
+    /** 直接调过滤器上那枚真实的 error 处理函数，取它返回的已转义 JSON 串做断言 */
     private Object runWithError(Throwable throwable) {
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get(REGISTERED).build());
         SaReactorSyncHolder.setContext(exchange);
@@ -237,11 +238,11 @@ class GatewayAuthFilterTest {
     @Test
     @DisplayName("P-34：鉴权错误体与 JVM 默认编码解耦 —— 非 ASCII 全转义，字节在 GBK/UTF-8 下逐字节相同")
     void errorBodyIsAsciiEscapedSoPlatformCharsetCannotMojibakeIt() {
-        // 前置阳性对照：文案本身确实是中文 —— 否则「转义」这条判据在纯英文文案下无意义（空判据）
+        // 前置对照：文案本身确实是中文——否则"转义"这条断言在纯英文文案下无意义（恒真断言）
         assertThat(CommonResult.unauthorized(null).getMessage()).contains("暂");
         assertThat(CommonResult.failed("服务处理异常").getMessage()).contains("服务");
 
-        // ① 未知异常分支：体必须是**纯 ASCII** —— 这才是 P-34 的核心（平台编码从此影响不了字节）
+        // ① 未知异常分支：响应体必须是纯 ASCII——这样平台编码从此影响不了字节
         String unknown = (String) runWithError(new RuntimeException("内部依赖炸了"));
         assertThat(unknown).matches("\\A[\\x00-\\x7F]*\\z");
         assertThat(JSONUtil.parseObj(unknown).getStr("message")).isEqualTo("服务处理异常");
@@ -254,15 +255,15 @@ class GatewayAuthFilterTest {
         assertThat(JSONUtil.parseObj(unauthorized).getStr("message"))
                 .isEqualTo(CommonResult.unauthorized(null).getMessage());
 
-        // ③ 阴性对照：ASCII 不许被过度转义（否则 body 白胖、可读性白丢）
+        // ③ 反向校验：ASCII 不许被过度转义（否则响应体变胖、可读性变差）
         assertThat(SaTokenConfig.asciiEscaped("{\"code\":401,\"message\":\"ok\"}"))
                 .isEqualTo("{\"code\":401,\"message\":\"ok\"}");
     }
 
-    // ---------- P-24：CORS 过滤器要排在鉴权过滤器之前 ----------
-    // 上面那组用例是**单拿鉴权过滤器**跑的，所以 213 行断言「错误响应没有 ACAO」在改前改后都是绿的；
-    // 这里补的是两者**串成链**之后的形状：鉴权失败时 SaReactorFilter 自己 writeWith 写响应、不再往下走 chain
-    //（SaReactorFilter.java:140-142），CORS 过滤器只要排在它后面就永远得不到执行 ⇒ 401 响应体浏览器读不到。
+    // ---------- CORS 过滤器要排在鉴权过滤器之前 ----------
+    // 上面那组用例是单拿鉴权过滤器跑的，所以「错误响应没有 ACAO」那条断言在排序修前修后都通过；
+    // 这里补的是两者串成链之后的形状：鉴权失败时 SaReactorFilter 自己 writeWith 写响应、不再往下走 chain
+    //（SaReactorFilter.java:140-142），CORS 过滤器只要排在它后面就永远得不到执行，401 响应体浏览器读不到。
 
     private CorsWebFilter corsFilter() {
         GlobalCorsConfig config = new GlobalCorsConfig();
@@ -303,7 +304,7 @@ class GatewayAuthFilterTest {
     @DisplayName("P-24 判据②：串成链后，未登录的 401 响应体上带着唯一一枚 ACAO")
     void unauthorizedResponseBodyIsReadableCrossOrigin() {
         MockServerWebExchange exchange = throughOrderedChain(REGISTERED, "http://localhost:5175");
-        // 🔴 阳性对照：可读性修好了不等于鉴权放开了 —— 401 必须还在
+        // 对照：可读性修好了不等于鉴权放开了——401 必须还在
         assertThat(exchange.getResponse().getBodyAsString().block()).contains("\"code\":401");
         assertThat(exchange.getResponse().getHeaders().get("Access-Control-Allow-Origin")).hasSize(1);
         assertThat(exchange.getResponse().getHeaders().getFirst("Access-Control-Allow-Origin")).isEqualTo("http://localhost:5175");

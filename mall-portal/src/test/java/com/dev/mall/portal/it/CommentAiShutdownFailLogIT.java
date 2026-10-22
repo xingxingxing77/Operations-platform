@@ -25,37 +25,35 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批216 · 判据⑤的**另一半**：停机时队列里的残留要落 {@code fail_reason=shutdown} 的账，
- * 且 {@code attempted_action} 同样必须是 **NULL**。
+ * 停机丢弃分支的集成测试：{@link CommentAiService#shutdown()} 关闭线程池时，队列里还没开始跑的
+ * 任务被 {@code shutdownNow()} 退回，每一条都必须写入失败记录表，{@code fail_reason=shutdown}，
+ * 且 {@code attempted_action} 必须为 NULL（任务从未执行，不允许假装知道当时做到哪一步）。
+ * 修复前 {@code shutdown()} 只做 shutdown/await/shutdownNow，被丢弃的排队任务一条记录都不留。
  *
- * <p>🔴 为什么这一批存在：批210 取到的是 `queue_full` 那一支，收口时把 `shutdown` 记成「**未取读数**」。
- * 本批读码发现它其实**不是欠读数，而是代码里没这一支**（{@code shutdown()} 原来只 shutdown/await/shutdownNow，
- * 丢弃的排队任务一条都不落账 ⇒ 纸面 §5 与表注释里那枚 `shutdown` 是空头）。所以这一批改了主干代码 + 补判据。
- *
- * <p><b>前置怎么造</b>（池 = {@code core=1/max=2/ArrayBlockingQueue(queue-size)/AbortPolicy}）：
- * queue-size 压到 <b>3</b>，桩 mall-ai 在响应前睡 <b>8 秒</b>占住两枚 worker，按 id 升序提 7 条：
+ * <p>前置怎么造（池 = {@code core=1/max=2/ArrayBlockingQueue(queue-size)/AbortPolicy}）：
+ * queue-size 压到 3，桩 mall-ai 在响应前睡 8 秒占住两枚 worker，按 id 升序提 7 条：
  * <pre>
  *   #1 → 起核心线程 A（睡住）
  *   #2 #3 #4 → 入队（容量 3，此刻全被占）
  *   #5 → 队列满且 worker &lt; max ⇒ 起线程 B（睡住）
- *   #6 #7 → 队列满且 worker = max ⇒ AbortPolicy ⇒ 落 queue_full 账
+ *   #6 #7 → 队列满且 worker = max ⇒ AbortPolicy ⇒ 记 queue_full
  * </pre>
- * ⇒ 此刻队列里恰有 <b>#2 #3 #4</b> 三条**还没开始跑**。此时调 {@code shutdown()}：
- * {@code awaitTermination(5s)} 因为两枚 worker 都在睡 ⇒ 超时 ⇒ {@code shutdownNow()} 返回那三条 ⇒ 落 `shutdown` 账。
+ * 此刻队列里恰有 #2 #3 #4 三条还没开始跑。此时调 {@code shutdown()}：
+ * {@code awaitTermination(5s)} 因为两枚 worker 都在睡 ⇒ 超时 ⇒ {@code shutdownNow()} 返回那三条 ⇒ 记 shutdown。
  *
- * <p>⚠️ 正在跑的 #1 / #5 是被**打断**的那两枚，它们走既有异常分支（可能落 `task_error`，也可能读 socket 不受中断而最终成功），
- * ⛔ 本批不改它的归因，也⛔ 不断言它落哪一种 —— 断言只盯 `shutdown` 与 `queue_full` 两桶。
- * 收尾前多等一会儿让那两枚跑完，⛔ 不许把账留在共享容器里给别的 IT 类。
+ * <p>正在跑的 #1 / #5 是被打断的那两枚，它们走既有异常分支（可能记 task_error，也可能读 socket
+ * 不受中断而最终成功）。本类不断言它们落到哪一条路径——断言只针对 shutdown 与 queue_full 两种记录。
+ * 清理前多等一会儿让那两枚跑完，不许把失败记录留在共享容器里给别的 IT 类。
  */
 @Tag("integration")
 @ActiveProfiles("it")
 @SpringBootTest(properties = {
-        // 同批200/201/210：`mall.internal.token` 在 application.yml 是 `${MALL_INTERNAL_TOKEN}` 无默认值（fail-loud）
+        // application.yml 里 mall.internal.token 是 ${MALL_INTERNAL_TOKEN}、无默认值（缺配置直接起不来），测试必须显式提供
         "mall.internal.token=it-b216-comment-ai-shutdown-placeholder-not-a-secret",
         "spring.cloud.nacos.config.enabled=false",
         "spring.cloud.nacos.discovery.enabled=false",
         "management.tracing.enabled=false",
-        // 🔴 队列 3 + 桩睡 8 秒 ⇒ awaitTermination(5s) 必超时，队列里那三条才被 shutdownNow 退回来
+        // 队列 3 + 桩睡 8 秒 ⇒ awaitTermination(5s) 必超时，队列里那三条才被 shutdownNow 退回来
         "mall.ai.comment-analysis.queue-size=3",
         "mall.ai.comment-analysis.read-timeout-ms=20000",
 })
@@ -72,7 +70,7 @@ class CommentAiShutdownFailLogIT {
     @Autowired
     private CommentAiFailLogDao failLogDao;
 
-    /** 桩：睡 8 秒占住 worker（⛔ 睡在响应之前，否则队列被抽干、`shutdownNow()` 拿不到残留）。 */
+    /** 桩：睡 8 秒占住 worker。必须睡在响应之前，否则队列被抽干、shutdownNow() 拿不到残留。 */
     static {
         try {
             stub = startStubServer();
@@ -148,7 +146,7 @@ class CommentAiShutdownFailLogIT {
             commentAiService.analyzeAfterCommit(c);
         }
 
-        // 🔴 前置真成立的直接证据：队列满那一支此刻已经落了账（#6 #7 被拒），说明池确实被占满
+        // 前置成立的直接证据：队列满那一支此刻已经写入记录（#6 #7 被拒），说明池确实被占满
         List<CommentAiFailRow> beforeShutdown = mine();
         Set<Long> queueFullIds = beforeShutdown.stream()
                 .filter(r -> "queue_full".equals(r.getFailReason()))
@@ -156,28 +154,28 @@ class CommentAiShutdownFailLogIT {
                 .collect(Collectors.toSet());
         assertThat(queueFullIds).as("第 6~7 条应当已被 AbortPolicy 拒掉").hasSizeGreaterThanOrEqualTo(2);
 
-        // 停机：awaitTermination(5s) 超时 ⇒ shutdownNow() 退回队列里那三条 ⇒ 落 shutdown 账
+        // 停机：awaitTermination(5s) 超时 ⇒ shutdownNow() 退回队列里那三条 ⇒ 写入 shutdown 记录
         commentAiService.shutdown();
 
         List<CommentAiFailRow> after = mine();
         List<CommentAiFailRow> shutdownRows = after.stream()
                 .filter(r -> "shutdown".equals(r.getFailReason()))
                 .toList();
-        // ① 本体：残留确实进了账（⛔ 静默丢弃就是本批修掉的缺陷）
+        // 本体：残留确实进了记录表（修复前的缺陷就是静默丢弃）
         assertThat(shutdownRows).as("停机丢弃的排队任务必须逐条落账").isNotEmpty();
-        // ② 与 queue_full 分得开：两桶的 comment_id 不许重叠（同一个 id 要么是"被拒"要么是"被丢"）
+        // 与 queue_full 分得开：两类的 comment_id 不许重叠（同一个 id 要么是"被拒"要么是"被丢"）
         Set<Long> shutdownIds = shutdownRows.stream().map(CommentAiFailRow::getCommentId).collect(Collectors.toSet());
         assertThat(shutdownIds).as("shutdown 与 queue_full 两桶不许混").doesNotContainAnyElementsOf(queueFullIds);
-        // ③ 判据⑤的口径：执行之前就被丢 ⇒ attempted_action 恒 NULL（⛔ 不假装知道当时要做哪一步）
+        // 执行之前就被丢 ⇒ attempted_action 恒为 NULL（不假装知道当时要做哪一步）
         assertThat(shutdownRows).filteredOn(r -> r.getAttemptedAction() != null)
                 .as("⛔ 停机丢弃那一支不许写 attempted_action").isEmpty();
-        // ④ 形状：PENDING（还欠着，等补扫/重放）+ attempts=1
+        // 形状：PENDING（待补扫/重放）+ attempts=1
         assertThat(shutdownRows).allSatisfy(r -> {
             assertThat(r.getStatus()).isEqualTo("PENDING");
             assertThat(r.getAttempts()).isEqualTo(1);
         });
 
-        // 让被打断那两枚先落地，⛔ 不然 @AfterEach 删完之后它们再补一行就留残留了
+        // 让被打断那两枚先落地，不然 @AfterEach 删完之后它们再补一行就留残留了
         sleepQuietly(11_000L);
     }
 
@@ -191,7 +189,7 @@ class CommentAiShutdownFailLogIT {
 
     @AfterEach
     void removeFixtures() {
-        // 桩睡 8 秒，两枚在跑的 worker 最迟在此刻附近才落地 ⇒ 先等一再删（共享容器里不许留本类的账）
+        // 桩睡 8 秒，两枚在跑的 worker 最迟在此刻附近才落地 ⇒ 先等一再删（共享容器里不许留本类的记录）
         sleepQuietly(4_000L);
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < SUBMIT_COUNT; i++) {

@@ -22,15 +22,15 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 批195 · 批173「商品核验记录只读口」的**真库**判据（C 档 · 独立容器 MySQL）。
+ * 商品核验记录只读接口的真库集成测试（独立 MySQL 容器）。
  *
- * <p>🔴 为什么单测不够：批173 的 `ProductVertifyRecordReadTest` 是 A 档 mock（两枚 mapper 全打桩），
- * 断的是「Example 带等值与排序」；真库上真正要量的三件：① 那条 SELECT 的列名/排序在真表上跑不跑得通
- * （写错一个列名桩测不会红）；② **先判商品在再查子表**这条守卫在真库上的可观测形态（不存在 ⇒ 空表、不抛）；
- * ③ 排序真按 `create_time desc`。
+ * <p>为什么 mock 单测不够：配套的 {@code ProductVertifyRecordReadTest} 把两枚 mapper 全部打桩，
+ * 只能断言「查询条件带等值与排序」的构造；真库上还要量三件事：① 那条 SELECT 的列名与排序在真实表上
+ * 能执行（写错一个列名桩测不会失败）；② 「先确认商品存在再查子表」守卫的可观测行为——商品不存在时
+ * 返回空表、不抛异常；③ 排序确实按 {@code create_time desc}。
  *
- * <p>夹具：排序那格用**我自己插的两行**（商品借种子 26，记录 `@AfterEach` 删净）；其余两格只读种子
- * （商品 1 有种子记录、商品 26 没有）。
+ * <p>夹具：排序用例插入本类自己的两行记录（商品复用种子数据 26，记录由 {@code @AfterEach} 清理）；
+ * 其余用例只读种子数据（商品 1 有种子核验记录、商品 26 没有）。
  */
 @Tag("integration")
 @ActiveProfiles("it")

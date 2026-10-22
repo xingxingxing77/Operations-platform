@@ -25,15 +25,17 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * 批337 判据② · 后台批量关单的 **status CAS**（{@code OmsOrderServiceImpl#close}）。
+ * 后台批量关单（{@code OmsOrderServiceImpl#close}）的 status 条件更新（CAS）守卫测试。
  *
- * <p>改前只按 {@code delete_status=0 AND id IN ids} 就把单子置成 4 ⇒ 已付款/已发货的单也能被静默关掉，
- * 而这条路径不放库存、不退券、不退积分、不退款（钱已经收了）。与支付回调抢同一行时尤其致命。
- * 用户 2026-10-13 拍板：**这一批只加守卫，不做释放**（现网语义不变）。
+ * <p>关单会把订单置为状态 4，但这条路径不放库存、不退券、不退积分、也不退款 ——
+ * 因此已付款/已发货的单绝不能被关掉。若只按 {@code delete_status=0 AND id IN ids} 更新，
+ * 与支付回调并发时，刚被支付的单仍会被静默关闭，这是本守卫要挡的核心竞态。
+ * 当前实现刻意只加守卫、不补释放逻辑（现网关单语义不变）。
  *
- * <p>这里钉两件：① 前置查询与 UPDATE **两句都带 `status = 0`**（只在前置查一遍 = 两句之间被支付了照样关，
- * 那正是本条要挡的竞态）；② CAS 少改到行 ⇒ 整笔作废且**历史行一条都不插**。
- * 同集那半（已删订单不留幽灵历史）由 {@code OrderCloseSameSetIT} 在真表上钉，本类不重复。
+ * <p>这里验证两件事：一是前置查询与 UPDATE 的 WHERE 都必须带 {@code status = 0}
+ * （只在前置查一遍的话，两句之间被支付的单照样会被关掉）；二是 UPDATE 实际改到的行数
+ * 少于预期时整笔作废，且一条操作历史都不插。已删订单不留幽灵历史的部分由
+ * {@code OrderCloseSameSetIT} 在真实表上覆盖，本类不重复。
  */
 class OrderCloseStatusCasTest {
 

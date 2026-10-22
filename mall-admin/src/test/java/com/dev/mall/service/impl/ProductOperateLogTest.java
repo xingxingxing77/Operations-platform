@@ -24,12 +24,14 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * 批178 · 商品价检操作日志的判据（A 档零容器）。
+ * 商品更新操作日志的写入与读取规则（纯 Mockito 单测，不起 Spring 容器）。
  *
- * <p>钉五件事：① 四维都没真变 ⇒ 不记行（⛔ 每次 update 都记是噪声，表很快没意义）；
- * ② BigDecimal 用 compareTo 判等 —— 2.00 与 2.0 是同一个价（scale 不是变化）；
- * ③ selective 语义：param 没提交的维度（null）根本不会更新 ⇒ 不算变化（摘掉这条短路会记假变化行）；
- * ④ 操作人无会话上下文 ⇒ "system" 兜底；⑤ 读侧与核验记录同族：先判商品在、create_time 倒序、原样透传。
+ * <p>被保护的行为：更新商品时，只有原价/售价/赠送积分/积分使用上限四个维度真的变化才记一条操作日志。
+ * 关键约束：四维都没变（含全 null）时不记行——每次 update 都记会让这张对账表迅速失去意义；
+ * BigDecimal 用 compareTo 判等，2.00 与 2.0 是同一个价，scale 不同不算变化；
+ * 请求参数未提交的维度（null）走 selective 更新、根本不会写库，同样不算变化；
+ * 取不到登录会话时操作人兜底为 "system"，保证每条日志都有可对账的操作人；
+ * 读侧先确认商品存在（不存在直接返回空列表、不查日志表），查询按 product_id 等值过滤、create_time 倒序，结果原样透传。
  */
 class ProductOperateLogTest {
 

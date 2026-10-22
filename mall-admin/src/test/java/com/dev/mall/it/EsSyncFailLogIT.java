@@ -27,17 +27,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 批24 · ES 单条同步的<b>失败账</b>（表 {@code pms_es_sync_fail_log}）。
+ * ES 单条同步的<b>失败账</b>（表 {@code pms_es_sync_fail_log}）在真 MySQL 上的行为验证。
  *
- * <p>🔴 为什么单测不够、必须有这一类：{@code ProductIndexSyncServiceTest} 用的失败账是<strong>内存替身</strong>，
- * 它验的是「什么时候该动笔」；而「动笔的这句话在真 MySQL 上跑不跑得通」全在 mapper XML 里 ——
- * 列名写错一个字母，MyBatis 只会把那个字段静默映射成 null，门禁 106 条一条都不会红。
- * 所以本类只做三件真表才量得到的事：<strong>列名↔字段对得上、"一商品一条 PENDING" 的语义真成立、守卫真的守着</strong>。
+ * <p>为什么单测不够、必须有这一类：{@code ProductIndexSyncServiceTest} 用的失败账是<b>内存替身</b>，
+ * 它验证的是「什么时机该记账」；而「记账这条 SQL 在真 MySQL 上跑不跑得通」全在 mapper XML 里 ——
+ * 列名写错一个字母，MyBatis 只会把那个字段静默映射成 null，任何单测都不会红。
+ * 所以本类只做三件必须连真表才能验证的事：<b>列名与实体字段对得上、"一商品一条 PENDING"的语义真实成立、内部端点守卫真的在拦截</b>。
  *
- * <p>刻意<strong>不</strong>调带凭据的 {@code POST /replay}：重放是异步入队，本类上下文里 mall-search 不在场，
- * 一发就要吃 4 次退避共 21 秒的尾巴；重放的语义在单测里已由有状态替身钉住（含"开关关掉仍可重放"）。
+ * <p>刻意<b>不</b>调带凭据的 {@code POST /replay}：重放是异步入队，本类上下文里 mall-search 不在场，
+ * 一发就要经历 4 次退避共 21 秒才结束；重放的语义已在单测里由有状态替身覆盖（含"开关关掉仍可重放"）。
  *
- * <p>夹具走 99.7 万段，与批22 的 99.8 万段、种子商品 27 互不相干；本表是旁账，不碰任何业务表。
+ * <p>夹具商品 id 走 997_001~997_900 号段，与其他夹具号段、种子商品互不相干；失败账是旁路表，不碰任何业务表。
  */
 @Tag("integration")
 @ActiveProfiles("it")
@@ -48,7 +48,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "management.tracing.enabled=false",
 })
 @AutoConfigureMockMvc
-@Import(AdminItAuthSeam.class) // 批28 登录 seam：本类请求默认带已登录 token（业务判据不受鉴权改动影响）
+@Import(AdminItAuthSeam.class) // 登录支持：本类请求默认带已登录会话 token，业务断言不依赖登录流程本身
 class EsSyncFailLogIT {
 
     private static final String TOKEN = "it-b24-es-faillog-placeholder-not-a-secret";
