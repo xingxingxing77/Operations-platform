@@ -1,11 +1,11 @@
-"""批342 · 钱闸穿透与结构化发前闸（台账 `plan/09` §6 B 段 20 行）。
+"""夜间评测任务的预算闸传播测试。
 
-改前两处宽 `except Exception` 会把 `BudgetExceeded` 吞成"每条一格的 error" ⇒ 循环照跑、
-退出码不说"钱闸停"（`:819` 那个外层 handler 成了死代码）；结构化段更糟：`structured_answerers`
-一条**发前闸**都没有 ⇒ 超闸后剩余用例照打付费模型。
+修复前有两处缺陷：宽 except Exception 会把 BudgetExceeded 吞成「每条一格的 error」，
+循环照跑、退出码也体现不出是因预算停止；结构化段（structured_answerers）完全没有发前预算检查，
+超预算后剩余用例仍会继续调用付费模型。
 
-本文件把两侧都钉住：**必停**（穿透上抛 + 发前零发送）与**阳性对照**（普通"一条坏"仍不拖死整轮、
-闸关时照常发）。零请求、零容器、零真模型。
+本文件钉住两侧的正确行为：超预算必须停止（异常向上穿透 + 发前拦截、零发送），
+同时保留对照——普通单条失败不拖垮整轮、预算闸未配置时照常发送。零请求、零容器、不调真模型。
 """
 from __future__ import annotations
 
@@ -45,11 +45,11 @@ def _arm(max_cny: float):
                      price_cny_per_1m_prompt=0.7, price_cny_per_1m_completion=2.1)
 
 
-# ── 一、自然语言段：闸越线 = 上抛（不是"每条一格的 error"） ─────────────────────────────
+# ── 一、自然语言段：预算越线向上抛，而不是记成每条一格的 error ─────────────────────────────
 
 async def test_run_nightly_reraises_budget_exceeded_at_the_crossing():
-    """单发 ≈CNY0.0056：第一发过、真记一笔后跨线；**第二发的发前估被挡 ⇒ 整轮上抛**。
-    改前这一发会被吞进 `r.error`，循环照跑到最后（变异 M1 摘掉 re-raise ⇒ 本判据红）。"""
+    """单发约 0.0056 元：第一发放行并记账后跨过上限，第二发的发前预估被拦，整轮抛出 BudgetExceeded。
+    修复前这一异常会被吞进 r.error、循环跑到最后；若删掉重新抛出的分支，本测试应当失败。"""
     _arm(max_cny=0.01)
     sent: list[str] = []
 
@@ -70,8 +70,8 @@ async def test_run_nightly_reraises_budget_exceeded_at_the_crossing():
 
 
 async def test_ordinary_bad_case_is_still_swallowed_per_case():
-    """阳性对照：闸**没配**（默认 0）时，普通异常照旧"一条坏不拖死整轮"——
-    re-raise 只对 BudgetExceeded 生效，⛔ 没把两类混成一件。"""
+    """对照用例：预算闸未配置（默认 0）时，普通异常依旧按「一条坏不拖死整轮」处理——
+    重新抛出只对 BudgetExceeded 生效，两类异常不能混为一谈。"""
     async def answer_fn(case: Case) -> str:
         raise RuntimeError("一条坏")
 
@@ -83,10 +83,10 @@ async def test_ordinary_bad_case_is_still_swallowed_per_case():
     assert all(r.error and "RuntimeError" in r.error for r in report.results)
 
 
-# ── 二、结构化段：发前闸 + 同口径穿透 ──────────────────────────────────────────────
+# ── 二、结构化段：发前预算检查 + 异常向上穿透 ──────────────────────────────────────────────
 
 class _CountingLlm:
-    """只数"真发了几发"；产物对齐 `_ProductChainFakeLlm` 的 text2sql 档。"""
+    """假模型，只统计真实发送次数；输出内容与 _ProductChainFakeLlm 的 text2sql 档保持一致。"""
 
     def __init__(self) -> None:
         self.sends = 0
@@ -102,8 +102,8 @@ STRUCT_CASES = [StructuredCase(id="s1", capability="text2sql", prompt="卖得最
 
 
 async def test_structured_gate_blocks_before_any_send_when_over_budget():
-    """投影超限 ⇒ 结构化段**一炮不发**（`sends == 0`），且 BudgetExceeded 一路穿透 run_structured。
-    改前 `structured_answerers` 没有发前闸（变异 M3 摘掉 `_gate` ⇒ sends ≥1 ⇒ 本判据红）。"""
+    """预算超限时结构化段一次都不发送（sends == 0），且 BudgetExceeded 一路穿透 run_structured。
+    修复前 structured_answerers 没有发前检查；若删掉发前拦截，本测试应当失败。"""
     _arm(max_cny=0.0001)
     llm = _CountingLlm()
 
@@ -116,7 +116,7 @@ async def test_structured_gate_blocks_before_any_send_when_over_budget():
 
 
 async def test_structured_gate_off_still_sends():
-    """阳性对照：闸关（默认 0）⇒ 同一批用例照常发送并判过（防"把口打死"式假绿）。"""
+    """对照用例：预算闸未配置时，同一批用例照常发送并通过——防止把拦截写死导致假通过。"""
     llm = _CountingLlm()
     report = await run_structured(
         STRUCT_CASES, answer_fns=structured_answerers(llm, answer_max_tokens=ANSWER_MAX_TOKENS))
@@ -125,7 +125,7 @@ async def test_structured_gate_off_still_sends():
 
 
 async def test_run_structured_reraises_budget_exceeded():
-    """穿透侧单钉：answer_fn 抛 BudgetExceeded ⇒ 不许吞成 `ok=False` 的一格（变异 M2）。"""
+    """answer_fn 抛出 BudgetExceeded 时，不许吞成 ok=False 的一格结果，必须向上穿透。"""
     async def answer_fn(case: StructuredCase) -> object:
         raise BudgetExceeded("投影超限", 0.0)
 
@@ -133,7 +133,7 @@ async def test_run_structured_reraises_budget_exceeded():
         await run_structured(STRUCT_CASES, answer_fns={"text2sql": answer_fn})
 
 
-# ── 三、GBK 修复不再静默死掉（`import sys` 上移到模块顶层） ────────────────────────────
+# ── 三、GBK 控制台修复在 import 调用方式下也生效（import sys 已上移到模块顶层） ──────────
 
 class _ProbeStream:
     def __init__(self) -> None:
@@ -150,10 +150,10 @@ class _ProbeStream:
 
 
 async def test_main_reconfigures_console_even_when_imported(monkeypatch, tmp_path):
-    """`main()` 被 import 方式调用（自动化/判据）时，控制台 error-replace 也必须真装上。
-    改前 `import sys` 只写在 `__main__` 块里 ⇒ 这一句 NameError 被 `except Exception: pass` 吞掉，
-    修复静默失效（变异 M4：把 `import sys` 挪回 `__main__` ⇒ 本判据红）。
-    规则文件故意给一个不存在的路径：本判据只关心 reconfigure 已经发生。"""
+    """以 import 方式调用 main()（自动化脚本调用时）也必须真正装上控制台的 errors="replace"。
+    修复前 import sys 只写在 __main__ 块里，这一句因 NameError 被 except Exception: pass 吞掉，
+    修复静默失效；若把 import sys 挪回 __main__ 块，本测试应当失败。
+    规则文件故意传一个不存在的路径：本测试只关心 reconfigure 是否已发生。"""
     probe_out, probe_err = _ProbeStream(), _ProbeStream()
     monkeypatch.setattr(sys, "stdout", probe_out)
     monkeypatch.setattr(sys, "stderr", probe_err)

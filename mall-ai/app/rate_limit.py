@@ -1,26 +1,25 @@
-"""按会员的请求频率闸（批255 · `plan/04` §8 第 13 行那格真欠账）。
+"""按会员的请求频率闸。
 
-为什么需要这一件（一手事实）：仓里现有的两族闸**都不是**按人算的 ——
-`app/cost.py:99-110` 那两条是**进程总量**告警线（到线只打 WARNING，不拦），
-`app/retrieval/rerank_l2.py:93-121` 那五道只罩着 L2 精排那一步。
-⇒ 一个会员连着打 `/chat/stream`，账上没有任何一格会说"这个人太快了"。
+为什么需要这一件：仓库里原有的限流都不是按人算的——
+`app/cost.py` 里那两条只是进程总量的告警线（到线只打 WARNING，不拦截），
+`app/retrieval/rerank_l2.py` 的五道限额只覆盖 L2 精排那一步。
+于是单个会员连续调用 `/chat/stream` 时，没有任何机制会说"这个人太快了"。
 
-三条形状是抄自家的，不是新发明的：
-- **状态在进程内**（D43 单进程单图；`retrieval/cache.py` 与 `cost.py` 同口径）；
-- **窗口惰性滚动**（`rerank_l2._roll_day` 那套：不挂 timer、不起常驻任务，访问时才滚）；
-- **返回判定而不是抛异常**（同 `RerankOutcome`：红的那一发零花费、`reason` 可机读）。
+三个设计决定沿用仓库内既有模块的做法：
+- 状态保存在进程内（与 `retrieval/cache.py`、`cost.py` 同形，当前部署形态是单进程）；
+- 窗口惰性滚动（参照 `rerank_l2` 的日窗口滚动：不挂 timer、不起常驻任务，访问时才推进）；
+- 返回判定对象而不是抛异常（与 `RerankOutcome` 同形：被拦下的一次零花费，reason 可机读）。
 
-🔴 桶的键只能是 `member_id`：`mall-portal/.../ai/AiTicketService.java:74` 每次发票都
-`UUID.randomUUID()` 造一个新 sessionId ⇒ **按 `session_id`/`thread_id` 限流等于让人免费调
-`POST /member/ai/ticket` 重置配额**。IP 也不行（请求从网关 `127.0.0.1:8000` 过来，XFF 客户端
-可控，且 NAT 后多个会员会并成一桶误伤）。
+桶的键只能是 member_id：portal 的 `AiTicketService` 每次发票都用 `UUID.randomUUID()`
+生成新的 sessionId，按 `session_id`/`thread_id` 限流等于让人通过 `POST /member/ai/ticket`
+随意重置配额；IP 也不行——请求经网关以 `127.0.0.1:8000` 进来，XFF 由客户端可控，
+且 NAT 后多个会员会并进同一个桶造成误伤。
 
-⚠️ 两条表达能力边界（写在这里而不是等谁来发现）：
-1. 进程内 ⇒ 天花板是**每 worker** 而不是每集群。今天等价于全局（uvicorn 单进程、无 `--workers`，
-   `docs/operations/runbook.md` 那条启动命令），但哪天加了 worker 或副本，生效值静默变成
-   `N × requests_per_minute` —— **没有报错，只是更松**。真要收紧的正解是把桶推到共享存储，
-   那要单独成批（Redis 被 `checkpoint.py` 抬头那条爆炸半径裁决挡住，MySQL/PG 计数要 DDL）。
-2. 固定窗口 ⇒ 跨窗口边界的那一分钟理论上能过 `2 × 上限`。与 L2 那五道"日上限"同性质，刻意接受。
+两条能力边界：
+1. 进程内状态意味着上限是每 worker 而不是每集群。当前 uvicorn 单进程（不带 `--workers`），
+   等价于全局生效；将来若增加 worker 或副本，生效值会静默变成配置值的 N 倍——不报错，只是更松。
+   要真正收紧必须把桶搬到共享存储（Redis 计数或数据库计数），那是另一件事。
+2. 固定窗口意味着跨窗口边界的那一分钟理论上能通过 2 倍上限。这与日限额同性质，是接受的取舍。
 """
 
 from __future__ import annotations
@@ -29,15 +28,15 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 
-#: 同时记名的会员数上界。🔴 不是"顺手加的数"：`plan/04` §6.5 那条「⛔ 不是每商品一把放 Map
-#: （无界增长）」的口径同样适用于按会员的桶 —— 未验身份的洪峰不该能把内存推起来（所以 `armed`
-#: 为假时一个桶都不建，见 `try_acquire` 第一条 if）。构造参数可注入，判据 R9 用 8 打 200 个会员。
+#: 同时记名的会员数上界。这不是随手取的数：会员桶不允许无界增长——
+#: 未经身份校验的洪峰不该能把内存推起来（所以 `armed` 为假时一个桶都不建，见 `try_acquire`
+#: 的第一条 if）。构造参数可注入，便于用小容量（如 8）测试会员数超限时的淘汰行为。
 MAX_TRACKED_MEMBERS = 4096
 
 
 @dataclass(frozen=True)
 class Decision:
-    """一次判定。`reason` 是给日志与运维看的机读位，⛔ 不进对外契约（前端只按 HTTP status 判 429）。"""
+    """一次限流判定。`reason` 是给日志与运维看的机读字段，不属于对外契约（前端只按 HTTP 状态码判 429）。"""
 
     allowed: bool
     reason: str | None
@@ -46,7 +45,7 @@ class Decision:
 
 
 class MemberRateLimiter:
-    """滑动起步、固定窗口滚动的会员级请求闸。"""
+    """会员级请求频率闸：固定窗口计数，窗口惰性滚动。"""
 
     def __init__(self, *, max_requests: int = 0, window_seconds: float = 60.0,
                  clock=time.monotonic, max_tracked: int = MAX_TRACKED_MEMBERS) -> None:
@@ -69,7 +68,7 @@ class MemberRateLimiter:
 
     def try_acquire(self, member_id: int) -> Decision:
         if not self.armed:
-            # ⛔ 关闭时不建桶：否则匿名洪峰先把 Map 填满
+            # 关闭状态下不建桶：否则未验身份的请求洪峰会先把 Map 填满
             return Decision(True, "off", 0, 0)
         now = self._clock()
         bucket = self._buckets.get(member_id)
@@ -78,7 +77,7 @@ class MemberRateLimiter:
         self._buckets.move_to_end(member_id)
         if bucket[1] >= self._max:
             self._rejected += 1
-            # Retry-After 恒 > 0（判据 R1 钉它）：窗口剩下的秒数 + 1 的余量，避免算出 0 让客户端立刻重打
+            # Retry-After 必须恒大于 0：窗口剩余秒数加 1 秒余量，避免算出 0 让客户端立刻重打
             wait = max(1, int(self._window - (now - bucket[0]) + 1))
             return Decision(False, "member-rpm-limited", wait, bucket[1])
         bucket[1] += 1

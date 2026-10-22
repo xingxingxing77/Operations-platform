@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""MO-M8-D3d 判据：单图工作流臂（口径 (甲) 确定性采集 + 单次分析；PREREG §2）。
+"""单图诊断臂的测试：一次确定性采集 + 一次模型分析的工作流实现（`app/agents/ops_single_graph.py`）。
 
-分四格：
-- A 采集面白名单（域 ⊆ `TOOL_WHITELIST`；参数形状 == 工具层精确键集）；
-- B 硬边界①「零新增提示词」（本模块不含任何 SYSTEM 串；复用 `ops_diagnosis` 的两条提示词）；
-- C 采集顺序与信封（固定工具序、成功/失败信封如实留证）；
-- D 端到端（脚本 executor，同 corpus 剧本）：单图臂产出与多 Agent 路同构 + 定位/计划对齐。
+分四组：
+- A 采集面白名单（域与工具 ⊆ `TOOL_WHITELIST`；参数形状 == 工具层声明的精确键集）；
+- B 硬边界「零新增提示词」（本模块不含任何 SYSTEM 提示词串；复用 `ops_diagnosis` 的两条提示词）；
+- C 采集顺序与结果信封（固定工具顺序，成功/失败的信封如实留痕）；
+- D 端到端（脚本化 executor，同一份 evals 语料剧本）：单图臂的产出与多 Agent 路同构，
+  根因定位与行动计划和语料期望对齐。
 """
 
 from __future__ import annotations
@@ -25,14 +26,14 @@ CORPUS = "evals/ops_diagnosis_cases.json"
 # ---------------------------------------------------------------- A 组
 
 def test_single_domains_and_tools_are_whitelisted():
-    """采集面逐条在该域白名单内（⛔ 越权工具在装配期就不该出现）。"""
+    """采集面逐条在该域白名单内：越权的工具在装配阶段就不该出现。"""
     assert set(sg.SINGLE_DOMAINS) == set(sg.SINGLE_TOOLS)
     for domain, names in sg.SINGLE_TOOLS.items():
         assert set(names) <= set(ops_tools.TOOL_WHITELIST[domain]), domain
 
 
 def test_params_shape_matches_tool_contract():
-    """固定参数形状 == 工具层的精确键集（缺键会被 `_validate_params` 拒）。"""
+    """固定参数形状 == 工具层声明的精确键集（缺键会被 `_validate_params` 拒绝）。"""
     assert sg._params_for("active_pay_query", order_id=1, order_sn="S") == {"order_sn": "S"}
     assert sg._params_for("trade_events", order_id=7, order_sn="S") == {"order_id": 7}
     hist = sg._params_for("db_readonly:order_history", order_id=7, order_sn="S")
@@ -43,7 +44,7 @@ def test_params_shape_matches_tool_contract():
 # ---------------------------------------------------------------- B 组
 
 def test_no_new_system_prompt_is_defined():
-    """硬边界①：本模块零新增提示词 —— 不含任何 SYSTEM 串，且复用同一对象。"""
+    """零新增提示词：本模块不包含任何 SYSTEM 提示词串，且复用同一提示词对象。"""
     src = Path(sg.__file__).read_text(encoding="utf-8")
     for marker in ("SYSTEM =", "你是", "输出契约"):
         assert marker not in src, marker
@@ -55,7 +56,7 @@ def test_no_new_system_prompt_is_defined():
 # ---------------------------------------------------------------- C 组
 
 def test_collect_evidence_calls_fixed_tools_in_domain_order():
-    """采集序 = 域序 A/B/E × 各自固定工具序；失败信封如实留 `reason`（⛔ 不静默跳过）。"""
+    """采集顺序 = 域顺序 A/B/E × 各自固定工具顺序；失败的信封要如实留下 `reason`，不静默跳过。"""
     calls: list[tuple[str, dict]] = []
 
     def make(domain: str) -> dict:
@@ -84,7 +85,7 @@ def test_collect_evidence_calls_fixed_tools_in_domain_order():
 # ---------------------------------------------------------------- D 组
 
 def _run_single(case, corpus) -> dict:
-    """单图臂端到端（脚本 executor + 假只读库；工具面与多 Agent 离线档同一套假件）。"""
+    """单图臂端到端：脚本化 executor + 假只读库，工具面与多 Agent 离线评测用同一套假件。"""
     script = ev.SCRIPT_TABLE[ev._TEMPLATE_SCRIPTS_KEY(corpus.templates[case.template_id])]
     log = ops_diagnosis.EvidenceLog(incident_id=case.order_id or case.order_slot)
     executor = ev.ScriptedExecutor(ev._script_queues(case, script, {"log": log}))
@@ -113,21 +114,21 @@ def _run_single(case, corpus) -> dict:
 
 
 def test_single_case_end_to_end_matches_corpus_expectations():
-    """端到端：id 落 H1~H5、定位命中、计划与 `expected_action` 对齐（与多 Agent 离线档同判分口径）。"""
+    """端到端：假设 id 落在 H1~H5、根因定位命中、行动计划与 `expected_action` 对齐（与多 Agent 离线评测同一评分方法）。"""
     corpus = ev.load_corpus(CORPUS)
     case = next(c for c in corpus.cases if c.case_id == "cl-dupe-01")
     res = _run_single(case, corpus)
     assert res["tool_domains"] == ["A", "B", "E"]
     ids = [h["id"] for h in res["hypotheses"]]
     assert set(ids) <= set(ops_state.SCENARIO_A_HYPOTHESES), ids
-    assert ops_diagnosis  # 复用同一提示词对象（硬边界①的运行时旁证）
+    assert ops_diagnosis  # 复用同一提示词对象（运行时确认没有新增提示词）
     scored = ev.score_root_cause(res["hypotheses"], case, corpus.hypothesis_root_causes)
     assert scored["top1"] is True, scored
     assert res["plan_draft"]["action"] == case.expected_action, res["plan_draft"]
 
 
 def test_single_case_plan_is_none_when_analyst_says_no_action():
-    """对照：金额不符类（`expected_action=NONE`）⇒ 无 `recommended_action` ⇒ 不起草计划。"""
+    """对照：金额不符类（`expected_action=NONE`）⇒ 分析器不给 `recommended_action` ⇒ 不起草行动计划。"""
     corpus = ev.load_corpus(CORPUS)
     case = next(c for c in corpus.cases if c.case_id == "am-zero-02")
     res = _run_single(case, corpus)

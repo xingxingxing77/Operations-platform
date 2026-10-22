@@ -1,7 +1,7 @@
-"""批70-2 的离线判据：5 个只读接口的形状 + timeout/重试/fallback 三档。
+"""JavaClient 离线测试：五个只读接口的路径与参数、重试逻辑、三档 fallback 各自的触发条件。
 
-真调（起 mall-portal/mall-search 打真 HTTP）是本批剩余半边，**不在**这份单测里冒充。
-这份测的是：路径与查询参数拼得对、重试次数对、三档 fallback 各在哪一档。
+真实调用（起 mall-portal/mall-search 打真 HTTP）不在这份测试范围内。
+本文件验证的是：路径与查询参数拼装正确、重试次数符合预期、三档 fallback 各在哪一档触发。
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ SEARCH = "http://search.invalid"
 
 
 class Recorder:
-    """记下每次请求，便于断路径/参数/次数。"""
+    """记录每次请求，便于验证路径、参数与调用次数。"""
 
     def __init__(self, *, fail_times: int = 0, business_code: int = 200, http_status: int = 200) -> None:
         self.calls: list[httpx.Request] = []
@@ -63,10 +63,10 @@ async def test_all_five_readonly_tools_hit_the_right_path():
 
 
 async def test_es_search_first_page_omits_page_num_and_later_pages_send_zero_based():
-    """批70 判据⑤ 真调暴露的形状差：该口 pageNum 是 0 基，而 T-29 守卫拒**显式** pageNum<1。
+    """es_search 的 pageNum 是 0 基，而服务端守卫拒绝显式传 pageNum<1。
 
-    真调现证（`:8081`）：发 `pageNum=1` ⇒ `total=2 / list=[]`（其实是第 2 页）；**省参** ⇒ 6 条。
-    ⇒ 第一页在这条口上只能省参，第 n 页发 0 基下标 n-1。
+    实测：发 pageNum=1 时 total 有值但 list 为空（实为第 2 页）；不传 pageNum 时才返回第 1 页。
+    因此第 1 页省略参数，第 n 页传 0 基下标 n-1。
     """
     rec = Recorder()
     jc = client(rec)
@@ -96,7 +96,7 @@ async def test_exhausted_retries_are_partial_not_full():
 
 
 async def test_missing_search_base_url_is_full_fallback_without_any_call():
-    """没配 search-base-url ⇒ 通道级降级（FULL），且**一次都不发**（重试变不出地址来）。"""
+    """未配置 search-base-url 时为 FULL 级别降级，且不发起任何请求（重试变不出地址来）。"""
     rec = Recorder()
     result = await client(rec, search=None).es_search("耳机")
     assert result.ok is False
@@ -112,14 +112,13 @@ async def test_business_code_not_200_is_partial_and_not_retried():
     assert len(rec.calls) == 1, "业务码不对重试也改不了结论 ⇒ 不重试"
 
 
-# ---------- 服务端拒绝原因不许被拍平（旧形状只写 `code=NNN`） ----------
+# ---------- 服务端拒绝原因须保留（旧形状只写 `code=NNN`，丢失可执行信息） ----------
 
 
 async def test_business_rejection_keeps_the_server_message():
-    """入参守卫回的是 `CommonResult.validateFailed` ⇒ `{code:404, message:"pageSize 必须在 1~100 之间"}`。
+    """入参守卫返回 `CommonResult.validateFailed`（如 `{code:404, message:"pageSize 必须在 1~100 之间"}`）。
 
-    🔴 旧形状 `detail="code=404"` 把这条**可执行的信息**丢了 ⇒ 日志 / `grounding.reason` / 运维读数
-    分不出「参数被守卫拒」与「服务坏了」。这条口正是 `AGENTS.md` §8 那条 pageSize 上界的现场。
+    旧形状 `detail="code=404"` 把这条可操作信息丢弃，导致日志无法区分"参数被守卫拒"与"服务故障"。
     """
     seen: list[httpx.Request] = []
 
@@ -136,7 +135,7 @@ async def test_business_rejection_keeps_the_server_message():
 
 
 async def test_business_rejection_without_message_stays_short():
-    """阳性对照：服务端**没给** message ⇒ 退回 `code=NNN`，⛔ 不凭空补一句话。"""
+    """对照组：服务端未给 message 时退回 `code=NNN`，不凭空补充描述。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"code": 500, "data": None})
 
@@ -146,7 +145,7 @@ async def test_business_rejection_without_message_stays_short():
 
 
 async def test_write_and_ai_query_paths_keep_the_message_too():
-    """另两条出口（偏好回写 `_post` / A6.1 `ai_query`）与 `_get` 同口径 —— 三处一起改，⛔ 不许只改一处。"""
+    """另外两条出口（偏好回写 `_post` / 结构化查询 `ai_query`）与 `_get` 行为一致——三处须同步修改。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"code": 500, "message": "内部凭据无效", "data": None})
 
@@ -160,12 +159,12 @@ async def test_write_and_ai_query_paths_keep_the_message_too():
     assert asked.ok is False and asked.detail == "code=500:内部凭据无效"
 
 
-# ---------- 批116：4xx 不重试 / 非 JSON 不抛 ----------
+# ---------- 4xx 不重试 / 非 JSON 响应不抛异常 ----------
 
 
 async def test_4xx_is_not_retried():
-    """🔴 旧重试条件是 `httpx.HTTPError`，把 4xx（`HTTPStatusError ⊂ HTTPError`）也吞进去 ⇒
-    确定性拒绝被白白重打 3 发。守卫 = 只重试 `TransportError` ⇒ 一发即收。"""
+    """旧重试条件用了 `httpx.HTTPError`，把 4xx（HTTPStatusError）也包含在内，导致确定性拒绝被重打 3 次。
+    修改后只重试 TransportError，4xx 一发即收。"""
     rec = Recorder(http_status=404)
     result = await client(rec).product_detail(26)
     assert result.ok is False and result.fallback is FallbackLevel.PARTIAL
@@ -174,15 +173,15 @@ async def test_4xx_is_not_retried():
 
 
 async def test_transport_error_is_still_retried():
-    """阳性对照：连不上（`ConnectError ⊂ TransportError`）照旧重试满 3 发 —— ⛔ 没把重试一起关掉。"""
+    """对照组：连接失败（ConnectError，属于 TransportError）仍重试满 3 次，未把重试一起关掉。"""
     rec = Recorder(fail_times=2)
     result = await client(rec).product_detail(26)
     assert result.ok is True and len(rec.calls) == 3
 
 
 async def test_non_json_body_is_partial_instead_of_raising():
-    """🔴 旧写法 `resp.json()` 的 ValueError 逃出 `except httpx.HTTPError`（JSONDecodeError ⊄ HTTPError）
-    ⇒ 抛给调用方，违反「三档 fallback ⛔不抛」契约。"""
+    """旧写法 `resp.json()` 的 ValueError 逃出 `except httpx.HTTPError`（JSONDecodeError 不属于 HTTPError），
+    会抛给调用方，违反"三档 fallback 不抛异常"契约。"""
     calls: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -197,7 +196,7 @@ async def test_non_json_body_is_partial_instead_of_raising():
 
 
 async def test_post_and_ai_query_non_json_are_partial_too():
-    """另两条通道（偏好写口 / A6.1 结构化查询）与 `_get` 同口径：解析失败收敛成 PARTIAL，⛔ 不抛。"""
+    """另外两条通道（偏好写口 / 结构化查询）与 `_get` 一致：解析失败收敛成 PARTIAL，不抛异常。"""
     calls: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -231,7 +230,7 @@ async def test_ai_query_4xx_is_not_retried():
 
 @pytest.mark.parametrize("tool", ["product_search", "product_categories", "product_detail", "es_search", "es_recommend"])
 async def test_every_tool_passes_an_explicit_timeout(tool):
-    """卡上「每个出站调用带 timeout」：五个口一个都不能漏（用真实请求上的 timeout 值断言）。"""
+    """五个出站接口每一处都必须显式传 timeout，不允许遗漏。"""
     seen: list[object] = []
 
     def handler(request: httpx.Request) -> httpx.Response:

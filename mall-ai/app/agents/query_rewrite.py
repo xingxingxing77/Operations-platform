@@ -1,18 +1,17 @@
-"""B6 查询改写接线（批288 · Wave B / B6 案 A 主 + 案 C 降级）。
+"""多轮导购的查询改写：把带指代/省略的口语补成可独立检索的句子。
 
-**要修的形状**（`docs/operations/query-rewrite-plan.md` §1）：A4 导购的检索式只由 `build_query` 拼
-`scene + category`（`shopping_guide.py:99-103`），槽位非空时**连用户原话都不用** ⇒
-多轮里「这个多少钱」「那有便宜点的吗」这类话术进不了检索式。
+背景：导购的检索式此前只由 `build_query` 拼 `scene + category`（见 `shopping_guide.py`），
+槽位非空时不用用户原话 ⇒ 多轮里「这个多少钱」「那有便宜点的吗」这类话进不了检索式。
 
-**两档，都不新增模型调用**：
-- **A 案（搭车）**：回答那一发的 prompt 多一段输出协议，让模型**在正文前**吐一行
-  `<rewrite>一句可独立检索的话</rewrite>`；应用层把这行截走（⛔ 不进用户可见流），
-  存进 `thread_id` 级缓存 ⇒ **下一轮**检索前取用。零新增调用（§7 D 定稿那条"不额外加调用"没被破）。
-- **C 案（零 LLM 兜底）**：本轮没有缓存改写、而用户话里有指代/省略词 ⇒ 用画像里最近的
-  `category/scene` 把这句补成 standalone 检索式（不猜品类，⛔ 表里没有就不补）。
+两档方案，都不新增模型调用：
+- 主方案（搭车）：回答那一发的 prompt 追加一段输出协议（`REWRITE_INSTRUCTION`），让模型
+  在正文前吐一行 `<rewrite>一句可独立检索的话</rewrite>`；应用层把这行截走（不进入用户
+  可见流），存入按 `thread_id` 的缓存，下一轮检索前取用。不产生额外调用。
+- 兜底方案（`fallback_query`，零模型调用）：本轮没有缓存改写、而用户话里有指代/省略词时，
+  用画像里最近的 `category`/`scene` 把这句补成独立检索式；画像里没有就不补。
 
-三条不破（§3）：A2 检索层零改动、`has_evidence` 照常拦改写式、归一/缓存键照常走 `normalize_query`。
-红线（§6）：日志只记**长度与 hash**，⛔ 不记用户原话全文。
+约束：检索层零改动；`has_evidence` 照常拦截改写式；归一与缓存键照常走 `normalize_query`。
+日志只记长度与 hash，不记用户原话全文。
 """
 from __future__ import annotations
 
@@ -24,30 +23,30 @@ LOGGER = logging.getLogger(__name__)
 
 REWRITE_OPEN = "<rewrite>"
 REWRITE_CLOSE = "</rewrite>"
-_HEAD_CAP = 400          # 缓冲上限：超过还没闭合 ⇒ 判定"模型没按协议来"，原样放行（⛔ 不许吞正文）
-_CACHE_LIMIT = 256       # 有界：进程长跑不许无上限攒线程
+_HEAD_CAP = 400          # 头部缓冲上限：超过仍未闭合就判定"模型没按协议来"，已缓冲内容原样放行（不吞正文）
+_CACHE_LIMIT = 256       # 缓存条目上界：长跑进程不许无限累积会话条目
 
-#: 搭在系统提示词尾巴上的输出协议。只加在**这一发已经要调 LLM 的 A4 轮**（`main.py` 里按 agent_path 门控）。
+#: 附加在系统提示词末尾的输出协议。只加在本就要调用模型的导购轮次上（main.py 里按 agent_path 门控）。
 REWRITE_INSTRUCTION = (
     "\n\n回答的最前面单独输出一行 <rewrite>...</rewrite>：里面是一句**脱离上下文也能独立检索**的中文问法"
     "（把上一句里指代的东西说清楚，例如「500 元以内的蓝牙耳机」）。该行只给系统用，不要解释它，"
     "然后照常回答用户。"
 )
 
-#: C 案的触发词：指代 / 省略 / 比较级追问。命中任何一个才考虑补全（⛔ 不是任何一句都补）。
+#: 兜底补全的触发词：指代 / 省略 / 比较级追问。命中任何一个才考虑补全（不是每句都补）。
 ANAPHORA = ("这个", "这款", "这台", "它", "他", "上面的", "上面那", "那个", "那款", "那些",
             "便宜点", "便宜些", "更便宜", "有没有便宜", "还有别的", "换个", "别的")
 
-_TOPIC_SLOTS = ("category", "scene")   # 🔴 话题轴：只有这两槽进指纹（budget 变不算换题）
+_TOPIC_SLOTS = ("category", "scene")   # 话题维度：指纹只由这两槽组成（budget 变化不算换题）
 
-#: 场景词表**单一来源** = `shopping_guide.SCENE_WORDS`（⛔ 不在这里抄一份，抄了就会漂）
+#: 场景词表的唯一来源是 shopping_guide.SCENE_WORDS，不在这里复制副本（副本会随时间漂移）
 from app.agents.shopping_guide import SCENE_WORDS as _SCENE_WORDS  # noqa: E402
 
 
 def topic_fingerprint(prefs: dict | None) -> str:
-    """话题指纹 = 只由 `category/scene` 组成。
+    """话题指纹：只由 `category`/`scene` 两槽组成。
 
-    为什么不含 budget：案 A 的改写是**上一轮**产的、给**下一轮**用，而下一轮最常见的形状就是
+    不含 budget 的原因：缓存里的改写式是上一轮产生、给下一轮用的，而下一轮最常见的形状是
     「那有便宜点的吗」（预算/价格槽变了、话题没变）⇒ 把 budget 放进指纹会让命中几乎永远是 miss。
     """
     p = prefs or {}
@@ -56,7 +55,7 @@ def topic_fingerprint(prefs: dict | None) -> str:
 
 
 class RewriteCache:
-    """`thread_id → 改写式`，**一轮有效**（`take` 即摘走）+ 话题不符即丢 + 有界 LRU。"""
+    """`thread_id → 改写式` 的缓存：一轮有效（`take` 即取走）+ 话题不符即丢 + 有界 LRU。"""
 
     def __init__(self, limit: int = _CACHE_LIMIT) -> None:
         self._limit = limit
@@ -71,7 +70,7 @@ class RewriteCache:
             self._store.popitem(last=False)
 
     def take(self, thread_id: str, fingerprint: str) -> str:
-        """命中就摘走（一轮有效）；话题指纹不符 ⇒ 当噪声丢掉并回空。"""
+        """命中就取走（一轮有效）；话题指纹不符 ⇒ 当作过期噪声丢弃，返回空串。"""
         got = self._store.pop(thread_id, None)
         if not got:
             return ""
@@ -89,17 +88,17 @@ class RewriteCache:
         return len(self._store)
 
 
-#: 进程内单例（改写是会话态，⛔ 不许跨 thread 复用，也⛔ 不写进 checkpoint 快照）。
+#: 进程内单例。改写式是会话态：不跨 thread 复用，也不写进 checkpoint 快照。
 cache = RewriteCache()
 
 
 def fallback_query(text: str, stored: dict | None, conflict: str = "") -> str:
-    """C 案：两类形状补成 standalone 检索式；补不出来就回空串（逐字回退今天的行为）。
+    """兜底方案：把两类形状的口语补成独立检索式；补不出来就返回空串（逐字退回原来的行为）。
 
     ① 指代/省略词（「这个多少钱」「那有便宜点的吗」）⇒ 用画像里的话题补；
-    ② 场景省略（「通勤的呢」）⇒ 类目取画像、场景取**这句话里**那个词。
-    🔴 `conflict`（本轮话术里抽到的类目）与画像类目不一致 ⇒ **判定为换题，不补**：
-       批289 的多轮集现证，没这道守卫时 6 条换题负类里有 3 条被旧话题污染（检索式指向错的那类东西）。
+    ② 场景省略（「通勤的呢」）⇒ 类目取画像、场景取这句话里出现的那个词。
+    `conflict`（本轮话术里抽到的类目）与画像类目不一致 ⇒ 判定为换题，不补：
+    多轮测试集实测，没有这道守卫时，6 条换题负例里有 3 条会被旧话题污染（检索式指向错误的品类）。
     """
     t = (text or "").strip()
     if not t:
@@ -108,7 +107,7 @@ def fallback_query(text: str, stored: dict | None, conflict: str = "") -> str:
     said = (conflict or "").strip()
     stored_cat = str(p.get("category") or "").strip()
     if said and stored_cat and said != stored_cat:
-        return ""                                        # 换题 ⇒ 旧话题是噪声，⛔ 不许拿去补
+        return ""                                        # 换题 ⇒ 旧话题是噪声，不能拿去补
     scene_tail = ""
     if any(k in t for k in ANAPHORA):
         topic = " ".join(w for w in (stored_cat, str(p.get("scene") or "").strip()) if w)
@@ -124,10 +123,10 @@ def fallback_query(text: str, stored: dict | None, conflict: str = "") -> str:
 
 
 class HeadStripper:
-    """把流式正文开头的 `<rewrite>…</rewrite>` 行截走；截不到就**一个字不少**地放行。
+    """把流式正文开头的 `<rewrite>…</rewrite>` 行截走；截不到就把内容一字不少地放行。
 
-    为什么要有 `_HEAD_CAP`：模型不按协议时（回别的标签、或把 `<rewrite>` 当成正文里的字）
-    不能无限缓冲 ⇒ 到上限就把已缓冲的内容原样吐出去，代价只是这一轮没有改写，不是把答案吞了。
+    `_HEAD_CAP` 存在的原因：模型不按协议时（返回别的标签、或把 `<rewrite>` 当成正文里的字符）
+    不能无限缓冲 ⇒ 到上限就把已缓冲的内容原样吐出去，代价只是这一轮没有改写，而不是把答案吞了。
     """
 
     def __init__(self) -> None:
@@ -154,7 +153,7 @@ class HeadStripper:
             self.rewrite = inner.strip()
             self._buf = rest.lstrip("\r\n")
             self._done = True
-            # 闭标签正好把这一块用完 ⇒ 终止换行还在后面那块里，标记吃一次（判据 splits2 现证）
+            # 闭标签恰好在分块末尾 ⇒ 终止换行还在下一块里，标记吃掉一次（实测过分块形状）
             self._eat_nl = (rest == "" or self._buf == "")
             LOGGER.info("rewrite captured len=%d sha8=%s", len(self.rewrite), _sha8(self.rewrite))
             return self._buf

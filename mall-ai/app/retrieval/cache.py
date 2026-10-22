@@ -1,8 +1,8 @@
-"""检索结果缓存（A2.1 用 · TTL 10min）。
+"""检索结果缓存（默认 TTL 10 分钟）。
 
-键**只吃 `NormalizedQuery.cache_key()`**，不吃原始 query —— 这是 §6.5 ④ 那条改动的落点。
-进程内 TTL 即可（侧车单实例）；⛔ 不引 Redis 依赖：D43 的口径是「表是真相、缓存可丢」，
-而这里连表都不是（检索结果本身可从 ES 重算），所以没必要为它多一个运行时依赖。
+缓存键只用 NormalizedQuery.cache_key() 生成的归一化键，不用原始 query，
+否则同义写法会各占一份缓存。进程内 TTL 足够（本服务是单实例侧车），
+没有引入 Redis：缓存内容随时可以从 ES 重新算出，丢了不影响正确性，不值得多一个运行时依赖。
 """
 
 from __future__ import annotations
@@ -12,9 +12,10 @@ from typing import Any, Awaitable, Callable
 
 DEFAULT_TTL_SECONDS = 600.0
 
-#: 批342 · 台账 B 段 22 行：`_items` 原先**无上限、过期不清**（key = 任意用户查询）⇒ 驻留进程只涨不减。
-#: 同仓 `rate_limit.py:32` 自己就写着「⛔ 无界增长」这条口径。上限取 1024：单实例侧车、TTL 10 分钟，
-#: 1024 条检索结果（每条几 KB）≈ 十几 MB 量级，够覆盖一个窗口里的热查询；超了先清过期、再按插入序丢最老。
+#: 条目数上限。此前 _items 无上限且过期条目不清理，而键来自任意用户查询，
+#: 进程会随流量只涨不降（rate_limit.py 中对同类问题有相同约定）。
+#: 取 1024：单实例、TTL 10 分钟，1024 条检索结果（每条几 KB）约十几 MB，
+#: 足够覆盖一个窗口内的热门查询；超限时先清过期条目，再按插入顺序丢弃最旧的。
 DEFAULT_MAX_ITEMS = 1024
 
 
@@ -32,7 +33,7 @@ class QueryCache:
         self.misses = 0
 
     def _store(self, key: str, expires_at: float, value: Any) -> None:
-        """写入 + 收容量：先清过期，仍超再按插入序丢最老的一条（dict 保序 ⇒ 近似 FIFO）。"""
+        """写入并控制容量：超上限时先清过期条目，仍超再按插入顺序丢最旧的一条（dict 保序，近似 FIFO）。"""
         self._items[key] = (expires_at, value)
         if len(self._items) > self.max_items:
             self._purge_expired()
@@ -45,7 +46,9 @@ class QueryCache:
             del self._items[k]
 
     def get_or_fill(self, key: str, fill: Callable[[], Any]) -> Any:
-        """命中返回旧值；未命中算一次并写入。`fill` 抛异常时**不写缓存**（免得把故障钉住 10 分钟）。"""
+        """命中返回旧值；未命中调用 fill 计算一次并写入。fill 抛异常时不写缓存，
+        避免把一次故障的结果钉住 10 分钟。
+        """
         now = self._clock()
         item = self._items.get(key)
         if item is not None:

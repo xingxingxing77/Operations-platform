@@ -1,12 +1,12 @@
-"""SSE 帧编码（批66-1）。
+"""SSE 帧编码。
 
-前端解析器 `mall-app-web/src/utils/ai-sse.ts:31` 用两条正则吃一帧：
-`^event:` 与 `^data:`，**缺任何一条就整帧丢弃**。所以「四类事件」不是靠 data 里的
-type 字段分流，而是靠 SSE 的 `event:` 行 —— 这一格不能凭想象，编码必须逐字对齐消费方。
+前端解析器（mall-app-web/src/utils/ai-sse.ts）用两条正则识别一帧：event: 行与 data: 行，
+缺任何一条就整帧丢弃。因此事件类型靠 SSE 的 event: 行区分，而不是 data JSON 里的 type 字段，
+编码格式必须与消费方逐字对齐。
 
-B-F9 要求每帧 `data:` 是**单行紧凑 JSON**：`json.dumps(..., separators=(",",":"))`
-会把字符串里的换行/制表符转义成两字符序列，所以物理行不会被打断（含中文时
-`ensure_ascii=False` 也安全，控制字符仍走 \\uXXXX 转义）。
+每帧的 data: 必须是单行紧凑 JSON：json.dumps 配 separators=(",",":") 会把字符串内的
+换行、制表符转义成两字符序列，物理行不会被打断（ensure_ascii=False 保留中文时同样安全，
+控制字符仍走 \\uXXXX 转义）。
 """
 
 from __future__ import annotations

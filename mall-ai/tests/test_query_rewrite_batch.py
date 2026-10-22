@@ -1,4 +1,4 @@
-"""钱闸的离线判据（假 LLM，零请求）。**先证明刹得住，再踩油门**。"""
+"""query_rewrite_batch 预算闸门的离线测试（假 LLM、零真实请求）：先证明闸门能拦住，再验证放行行为。"""
 import json
 from pathlib import Path
 
@@ -42,7 +42,7 @@ def test_dry_run_issues_zero_requests(monkeypatch, cases_file, tmp_path):
 
 
 def test_call_cap_stops_even_when_money_is_ample():
-    """停在首 token 前 ⇒ usage 不回填 ⇒ 只靠金额会漏计，所以发数是**独立**一道闸。"""
+    """请求停在首 token 之前时 usage 不回填，只按金额会计漏，所以调用次数是独立的一道闸。"""
     b = Budget(max_cny=999.0, max_calls=3, max_tokens=200)
     b.calls = 3
     ok, reason = b.allow_next(50)
@@ -69,7 +69,7 @@ def test_record_uses_actual_usage_not_the_estimate():
 def test_parse_rewrite_three_shapes():
     assert parse_rewrite("<rewrite>耳机 跑步</rewrite>\n正文")[0] == "耳机 跑步"
     assert parse_rewrite("<rewrite>耳机 跑步</rewrite>\n正文")[1] is True
-    assert parse_rewrite("没有协议行的一整句")[1] is False          # 遵守率的分母要诚实记 False
+    assert parse_rewrite("没有协议行的一整句")[1] is False          # 遵守率统计里这种情况要如实记 False
     assert parse_rewrite("只有开标签 <rewrite 不闭合")[1] is False
 
 
@@ -87,7 +87,7 @@ def test_run_records_aggregates_and_stops_at_cap(monkeypatch, cases_file, tmp_pa
 
 
 def _run(qb, cases_file, out, *, go, limit=10, max_calls=60, max_cny=3.0):
-    """跑一次真 `run()`。`load_settings` 换成 None ⇒ 测试⛔ 不碰 Nacos（真件会去拉配置）。"""
+    """跑一次真实的 `run()`：把 `load_settings` 替换成返回 None 的假件，测试不访问 Nacos 配置中心。"""
     import asyncio
     original = qb.load_settings
     qb.load_settings = lambda *a, **k: None

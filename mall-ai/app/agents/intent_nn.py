@@ -1,22 +1,20 @@
-"""意图分层的**第二档**：词面 TF-IDF 近邻（零网络、零 LLM、纯 Python；只在规则表未命中时才跑）。
+"""意图识别的第二层：词面 TF-IDF 近邻匹配（零网络、零 LLM、纯 Python；仅在规则表未命中时运行）。
 
-为什么要有第二档（一手读数 = `jobs/intent_coverage.py` 打在 `evals/intent_set.json` 上）：
-  `cs.RULES` 是**固定词面的子串匹配**，用户换一个说法就落空 ⇒ 落到 `CHITCHAT/default`，
-  而 `default` 在 A3/A4 那条链上是"让模型凭常识聊一句"，不是"我不知道"。
-  规则表加词能治标，但词表会越长越互相抢（`order-refund` 与 `policy-after-sale` 为「退款」让位、
-  `product-buy` 的「买」把「买的东西还没收到」抢去当导购，都是同一件事的两面）⇒ 分层：
-  **第一档 = 规则（命中即回、零花费、可解释），第二档 = 近邻（只在 miss 时兜一把）**。
+设计背景：
+  `cs.RULES` 是固定词面的子串匹配，用户换一个说法就容易落空，落到 `CHITCHAT/default` 分支——
+  而 `default` 在客服/导购链上意味着"让模型凭常识聊一句"，不是"无法判断"。
+  不断往规则表加词可以治标，但词表越长越容易互相抢占（同一词出现在不同意图的触发条件中），
+  因此分层：第一层 = 规则（命中即返回、零花费、可解释），第二层 = 近邻（仅在 miss 时兜底）。
 
-三条口径（改动前请先读完，破了就是事故）：
-  1. ⛔ **这里不是第二处意图判定**（判据⑥：全仓只允许 `cs.classify` 一处决策）。本模块只出
-     **候选排序 + 相似度 + 重合数**，「算不算数、低于多少就放弃、放弃回哪儿」全部留在 `classify` 里。
-     所以这里刻意**不 import `cs`**（意图名用字面量键，`tests/test_intent_nn.py` 钉住它与 `cs.INTENT_*` 对齐），
-     ⛔ 也不在这里出现 `default` / `CHITCHAT` 这种出口。
-  2. **词面特征，⛔ 不是模型向量**：特征是「连续中文片段的 2-gram」+「ASCII 词」，权重是 TF-IDF。
-     复用 `faq_tools.cjk_bigrams` 那一条规则（⛔ 不抄第二份 bigram），这样第二档与检索侧的证据门槛
-     共享同一个词面粒度；代价是对**同义但不同字**的说法（"寄"vs"发"）没有泛化 —— 那是嵌入档的活，
-     本战役按 §7.1 的零花费拍板不带进来。
-  3. **兜不住就回 `default`**（与加这档之前逐字相同），⛔ 不新增第三种出口。
+三条约束（改动前须读完，违反会导致行为异常）：
+  1. 本模块不做意图判定决策（全仓只允许 `cs.classify` 一处决策）。本模块只输出候选排序、
+     相似度与重合特征数；"算不算数、低于多少放弃、放弃回哪儿"全部留在 `classify` 里。
+     因此这里刻意不 import `cs`（意图名用字面量键，`tests/test_intent_nn.py` 验证与 `cs.INTENT_*` 对齐），
+     也不在这里出现 `default` 或 `CHITCHAT` 这类出口。
+  2. 词面特征，不是模型向量：特征是中文连续片段的 2-gram 加 ASCII 词，权重为 TF-IDF。
+     复用 `faq_tools.cjk_bigrams` 的切分规则（不维护第二份 bigram），使本层与检索侧的词面粒度一致；
+     代价是对同义不同字的说法（如"寄"与"发"）没有泛化能力——那是嵌入层的职责，当前架构不引入。
+  3. 兜不住时回退到 `default`（与加这层之前行为逐字相同），不新增第三种出口。
 """
 
 from __future__ import annotations
@@ -27,9 +25,9 @@ from collections import Counter, defaultdict
 
 from app.tools.faq_tools import cjk_bigrams
 
-# 规则表之外的说法也认得到的锚点。**刻意不收类目/品牌词**（"T恤""耐克"这类填充词一旦进锚点，
-# 评测集里同类目的问法就靠填充词而非句式相似匹配 ⇒ 读数虚高）；
-# 也⛔不放闲聊锚点：这一档只负责"兜到四个可执行意图之一"，兜不到就交回 `default`。
+# 规则表之外的说法也能匹配的锚点句。刻意不收类目或品牌词（"T恤""耐克"等填充词一旦进入锚点，
+# 同类目的问法就会靠填充词而非句式相似匹配，导致评测分数虚高）；
+# 也不设闲聊锚点：本层只负责将 miss 兜到四个可执行意图之一，兜不到就交回 `default`。
 ANCHORS: dict[str, tuple[str, ...]] = {
     "ORDER_INQUIRY": (
         "我下的单子现在什么状态",
@@ -103,14 +101,14 @@ _IDF_MAX = math.log((_N + 1) / 1) + 1.0
 
 
 def _features(text: str) -> list[str]:
-    """词面特征 = 中文 2-gram（复用 `cjk_bigrams`，⛔ 不写第二份）+ ASCII 小写词。"""
+    """提取词面特征：中文 2-gram（复用 `cjk_bigrams`，不维护第二份）加 ASCII 小写词。"""
     feats = list(cjk_bigrams(text))
     feats.extend(_ASCII_RE.findall((text or "").lower()))
     return feats
 
 
 def _build() -> tuple[dict[str, list[tuple[int, float]]], list[float], list[str], dict[str, float]]:
-    """离线建倒排：词 → [(锚点下标, 权重)]，外加每条锚点的 L2 模、意图名与全表 idf。"""
+    """离线建倒排索引：词 -> [(锚点下标, 权重)]，外加各锚点 L2 范数、意图名列表与全表 IDF。"""
     flat: list[tuple[str, list[str]]] = [
         (intent, _features(text)) for intent, texts in ANCHORS.items() for text in texts
     ]
@@ -134,11 +132,10 @@ _POSTINGS, _NORMS, _INTENTS, _IDF = _build()
 
 
 def score(text: str) -> tuple[tuple[str, float, int], ...]:
-    """按意图聚合的近邻候选 `(intent, 余弦, 重合特征数)`，余弦降序（每个意图只留最好那条锚点）。
+    """按意图聚合的近邻候选 `(intent, 余弦相似度, 重合特征数)`，余弦降序（每个意图只保留最佳锚点）。
 
-    ⛔ 这里不做任何"够不够格"的判断 —— 阈值与回落属于决策，判据⑥ 要求它只在 `classify` 里。
-    第三栏「重合了几个词面特征」只随读数带出（排障用：0.20 档下它的最小值本来就是 ≥2，
-    所以生产闸门没用它，`cs.NN_MIN_*` 那两条注释记的是这个现证）。
+    本函数不做"够不够格"的判断——阈值与回落属于决策逻辑，只允许存在于 `classify` 中。
+    第三栏（重合了几个词面特征）仅随读数带出，供排障参考；生产闸门未使用该值。
     """
     feats = set(_features(text))
     if not feats:
@@ -147,7 +144,7 @@ def score(text: str) -> tuple[tuple[str, float, int], ...]:
     acc: dict[int, float] = defaultdict(float)
     ov: Counter[int] = Counter()
     for f in feats:
-        w = _IDF.get(f, _IDF_MAX)          # 表外词按 df=0 取最大 idf（它只抬高查询模、不参与点积）
+        w = _IDF.get(f, _IDF_MAX)          # 表外词按 df=0 取最大 IDF（只抬高查询范数，不参与点积）
         qnorm_sq += w * w
         for idx, aw in _POSTINGS.get(f, ()):
             acc[idx] += w * aw

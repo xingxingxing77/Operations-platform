@@ -1,9 +1,7 @@
-"""批346 · E 段复核（mall-ai）：embedding tick 的「待删」集合必须 hoist 出循环。
+"""embedding tick 中"待删"集合须提取到循环外部，避免 O(n²) 重建。
 
-改前 dry-run 里 `sum(1 for d in have if d not in {c['doc_id'] for c in chunks})` 把集合字面量
-内联在生成器里 ⇒ 集合被逐 `d` 重建 = `have × chunks` 的 O(n²)。本格按本仓源扫描判据的惯例
-（`test_no_adhoc_http_client.py` 同款）钉住 hoist 形状：改回内联当场红。
-"""
+扫描 `jobs/embedding_job.py` 源文本，验证集合推导已 hoist 为命名变量（`faq_chunk_ids`/`comment_chunk_ids`），
+而非仍内联在生成器表达式中。"""
 from pathlib import Path
 
 

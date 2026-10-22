@@ -1,15 +1,16 @@
-"""评价智能分析（A5）：把一条评价文本交给模型，产出**结构化且有界**的结论。
+"""单条商品评价的结构化分析。
 
-🔴 三条口径，每条都有机器可验的形状（`tests/test_comment_analysis.py`）：
+把一条评价文本交给模型，产出结构化且取值有界的结论（情感、质量分、维度、关键词、可疑标记）。
 
-1. **不编**（本项目的通用红线，在这里落到可检验的形式）：
-   - `keywords` 里每一项都必须在**原文里逐字出现**，否则丢弃；
-   - `aspect` 必须落在**白名单**里（聚合表按 aspect 分组，自由抽取会把聚合面撑爆）；
-   - `sentiment` / `quality` 必须是规定取值面内的值。
-2. **解析不出合规结构就当失败**（`Analyzed=False` + reason），⛔ 不许拿默认值/中性值去顶 —— 那等于把"没分析成"写成"分析结果是中性"。
-3. **一次调用**（单发 token 上限 + 一次等待上限），失败/超时/429 都收敛成"未分析"，由调用方决定不写回写。
+约束：
+1. 不采信模型编造的内容：keywords 中的每个词必须在评价原文里逐字出现，否则丢弃；
+   aspect 必须落在 ASPECTS 白名单内（聚合表 pms_comment_ai_aspect 按 aspect 分组，
+   自由抽词会让分组维度失控）；sentiment / quality 必须是规定枚举内的值。
+2. 解析不出合规结构就判失败（Analyzed=False 并给出 reason），不用默认值或中性值兜底——
+   那等于把「没分析成」写成「分析结果是中性」。
+3. 单次调用，有 token 上限与等待上限；失败/超时/429 统一收敛为「未分析」，由调用方决定不回写。
 
-⛔ 这里**不做**商品维度的 pros/cons 聚合（那是 A5 的第二片：按 aspect 汇总 `pms_comment_ai_aspect`）。
+本模块不做商品维度的 pros/cons 聚合（那在 app/summary.py，按 aspect 汇总 pms_comment_ai_aspect）。
 """
 
 from __future__ import annotations
@@ -23,23 +24,23 @@ from app.cost import BudgetExceeded, record_usage
 from app.json_extract import iter_candidates
 from app.security.prompt_boundary import wrap_user_data
 
-#: aspect 白名单（**代定待业务复核**）：聚合表 `pms_comment_ai_aspect` 按它分组，
-#: 所以必须是有限集合 —— 让模型自由造词，聚合面第二天就成垃圾场。
+#: aspect 白名单（取值待业务复核）：聚合表 `pms_comment_ai_aspect` 按它分组，
+#: 所以必须是有限集合——让模型自由造词，分组维度会迅速膨胀到不可用。
 ASPECTS: tuple[str, ...] = ('物流', '质量', '外观', '价格', '服务', '性能', '续航', '屏幕', '包装', '性价比')
 
 SENTIMENTS: tuple[str, ...] = ('positive', 'neutral', 'negative')
 POLARITIES: tuple[str, ...] = ('positive', 'negative')
-# 批257 · 可疑判定面（W5，`plan/04` §8 第 10 行）。🔴 与 `ASPECTS` 同一条理由：**必须是有限集合** ——
-# 这一列会被后台按值筛（`ai_suspicion='template-repeat'` 拉一屏出来看），让模型自由造词等于把筛选面
-# 变成垃圾场。取值面刻意是「可疑的**形状**」而不是"这条是不是刷单"：后者是要人定的结论，
-# 前者是模型真能从文本里看见的东西。⛔ 不许在这里发明"置信度"那类它给不出来的东西。
+# 可疑标记的取值面。与 ASPECTS 同一条理由：必须是有限集合——这一列会被后台按值筛选
+# （ai_suspicion='template-repeat' 拉出一屏待人工复核），让模型自由造词会让筛选失效。
+# 取值刻意是「可疑的形状」而不是「这条是不是刷单」：后者要结合订单与账号数据由人来定，
+# 前者才是模型能从评价文本本身看到的。不要在这里加置信度之类模型给不出的字段。
 SUSPICIONS: tuple[str, ...] = ('normal', 'no-content', 'template-repeat', 'mismatch', 'ad', 'abuse')
-#: `None` 与 `'normal'` 是两件事：前者 = 这一项没判定（**不许**读成"正常"），后者 = 模型明确说正常。
-#: 口径与那六列的 `NULL = 未分析` 同源（`document/sql/upgrade-t54.sql:23-28` 的注释就是这么写的）。
+#: None 与 'normal' 含义不同：前者 = 这一项没有判定（不能读成「正常」），后者 = 模型明确说正常。
+#: 与数据库相应列「NULL = 未分析」的约定一致（见 document/sql/upgrade-t54.sql 中这些列的定义）。
 
 MAX_KEYWORDS = 5
 MAX_ASPECTS = 6
-MAX_CONTENT_CHARS = 500          # 与 C 端 textarea 同一个上界；超了截断（prompt 预算是我们出的）
+MAX_CONTENT_CHARS = 500          # 与 C 端输入框的字数上限一致；超长截断，prompt 预算由我方控制
 NEUTRAL_HINT = '未分析'
 
 SYSTEM_PROMPT = (
@@ -60,7 +61,7 @@ SYSTEM_PROMPT = (
 
 
 class AnalysisUnavailable(RuntimeError):
-    """模型这一侧不可用（429/超时/网络/非 JSON/不合规）。调用方据此**不写回**。"""
+    """模型侧不可用（429/超时/网络/输出非 JSON/不合规）。调用方据此不回写结果。"""
 
 
 @dataclass(frozen=True)
@@ -71,21 +72,20 @@ class Analysis:
     aspects: list[dict[str, str]] = field(default_factory=list)
     keywords: list[str] = field(default_factory=list)
     reason: str | None = None
-    # 批257：可疑面。🔴 缺省是 `None`（= 这一项没判定）而**不是** `'normal'` ——
-    # 把"没给"落成"正常"就是替数据编结论，与"解析不出 ≠ 中性"是同一条红线的两半（判据钉它）。
+    # 可疑标记。缺省是 None（这一项没有判定）而不是 'normal'：
+    # 把「没给出」写成「正常」等于替数据编造结论，与「解析失败 ≠ 中性」是同一条规则的两面。
     suspicion: str | None = None
 
 
 class CommentAnalyzer:
-    # 🔴 默认 1200 不是拍的：真读一片（2026-09-29）一次分析用了 **completion 521 / total 750** ——
-    #    结构化 JSON 比一句洞察长得多，800 只剩 279 的余量，稍长的评价就会撞上限 ⇒ **静默回空 content** ⇒ 判降级。
-    #    ⚠️ 它是**上限**不是花销（只对真生成的 token 计费），调大只是把「静默回空」换成「分析得完整一点」。
-    # 🔴 单发上限 **4000**（一手读数逼出来的，别再往下调）：直接量原始流 —— 这个 prompt 让思考型模型
-    #    推理 **3626~3807 字（≈2000 tokens）**，而 JSON 答案只要 ~200 字。上限 2000 时 `content=0` 且
-    #    `completion_tokens` 恰好撞满上限（推理吃光预算 ⇒ 静默回空）；4000 才留得下答案余量。
-    #    ⚠️ 它是**上限**不是花销，但 A5 的**单条成本由推理主导**（每次约 2200 tokens 里九成是推理）。
-    # 🔴 等待上限 45s：4000 上限下实测约 16~25s，给足余量。
-    #    这是后台作业、不是用户面前的请求，等久一点比丢掉分析划算；外层的 Java 读超时（35s）更大 ⇒ 内层先决断。
+    # max_tokens 默认 4000 来自实测：这个 prompt 会让思考型模型先产生大量推理内容
+    # （实测推理约 2000 tokens，JSON 答案本身只要约 200 字）。上限设 800 或 2000 时，
+    # 推理会吃光配额，表现为 content 静默回空、completion_tokens 恰好等于上限，被误判为降级；
+    # 4000 才留得下答案的余量，不建议再调小。它是上限不是花销，只对真实生成的 token 计费，
+    # 但单条成本确实由推理阶段主导。
+    # timeout_seconds 默认 45 秒：4000 上限下实测约 16~25 秒，留足余量。
+    # 这是后台作业而非用户面前的请求，等久一点比丢弃分析划算；
+    # 外层 Java 调用方的读超时更长，由内层先得出结论。
     def __init__(self, llm: object, *, max_tokens: int = 4000, timeout_seconds: float = 45.0) -> None:
         self._llm = llm
         self._max_tokens = max_tokens
@@ -94,7 +94,7 @@ class CommentAnalyzer:
     async def analyze(self, content: str, product_name: str = '') -> Analysis:
         text = content.strip()[:MAX_CONTENT_CHARS]
         if not text:
-            # 空正文 ⇒ 没什么可分析，也不该花一次生成（与 insight 的"证据不足不编"同形）
+            # 空正文没有可分析的内容，也不应消耗一次模型调用
             return Analysis(analyzed=False, reason='empty-content')
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -105,9 +105,9 @@ class CommentAnalyzer:
             raw = await asyncio.wait_for(self._collect(messages), timeout=self._timeout)
         except asyncio.TimeoutError as e:
             raise AnalysisUnavailable('timeout') from e
-        except BudgetExceeded:                  # 🔴 钱闸是**策略停**（本次运行到此为止），⛔ 不许被折叠成「模型不可用」
+        except BudgetExceeded:                  # 预算闸是策略性停止（本次运行到此为止），不能折叠成「模型不可用」
             raise
-        except Exception as e:  # noqa: BLE001 —— 429/网络/鉴权都收敛成"模型不可用"
+        except Exception as e:  # noqa: BLE001 —— 429/网络/鉴权失败都收敛为「模型不可用」
             raise AnalysisUnavailable(type(e).__name__) from e
         if not raw.strip():
             raise AnalysisUnavailable('empty-generation')
@@ -117,14 +117,14 @@ class CommentAnalyzer:
         pieces: list[str] = []
         async for piece in self._llm.stream_text(messages, max_tokens=self._max_tokens):
             pieces.append(piece)
-        record_usage("comment_analysis", self._llm)   # M7 成本分账
+        record_usage("comment_analysis", self._llm)   # 按能力名 "comment_analysis" 记账成本
         return ''.join(pieces)
 
 
 def parse_analysis(raw: str, source_text: str) -> Analysis:
-    """把模型输出**严格**解析成合规结构；任何不合规都抛 `AnalysisUnavailable`（"没分析成" ≠ "中性"）。
+    """把模型输出严格解析成合规结构；任何不合规都抛 AnalysisUnavailable。
 
-    `source_text` 是判「不编」的依据：keywords 必须能在它里面逐字找到。
+    「没分析成」不等于「结果是中性」。source_text 是校验依据：keywords 必须能在其中逐字找到。
     """
     payload = _extract_json(raw)
     sentiment = str(payload.get('sentiment') or '').strip().lower()
@@ -133,7 +133,7 @@ def parse_analysis(raw: str, source_text: str) -> Analysis:
 
     quality_raw = payload.get('quality')
     if not isinstance(quality_raw, int) or isinstance(quality_raw, bool):
-        # 字符串 "4" 也考虑一下（模型偶尔加引号）——那不算编造，只是引号，允许
+        # 模型偶尔把数字加引号输出成字符串 "4"；接受这种写法，它只是格式问题，不算编造
         try:
             quality = int(str(quality_raw).strip())
         except (TypeError, ValueError):
@@ -154,13 +154,13 @@ def parse_analysis(raw: str, source_text: str) -> Analysis:
     keywords: list[str] = []
     for word in payload.get('keywords') or []:
         text = str(word).strip()
-        # 🔴 不编：正文里没有这个词就丢掉（模型很爱"总结"出一个漂亮但原文没有的词）
+        # 不采信编造内容：正文里没有这个词就丢弃（模型倾向于总结出一个原文中不存在的漂亮词）
         if text and text in source_text and text not in keywords and len(keywords) < MAX_KEYWORDS:
             keywords.append(text)
 
-    # 批257：suspicion 走**宽容但可见**那一档，与 sentiment/quality 的"不合规就整条判失败"刻意不同。
-    # 两条理由：① 这一列是新增面，老 prompt 出来的模型不会带它 —— 让它把已有的分析整条打死是回归；
-    # ② 但⛔ 绝不因为"没带"就写 `normal`：没判定 = NULL，写进库就是替这条评价编了一个结论。
+    # suspicion 采用「宽容但不造假」的处理，与 sentiment/quality 的「不合规整条判失败」不同。
+    # 两点理由：1. 这一列是新加的，旧版 prompt 的模型输出不会带它，若因此打死已有的分析会造成回归；
+    # 2. 但缺失时绝不写成 normal：没有判定就是 None（落库为 NULL），写 normal 等于替这条评价编结论。
     raw_suspicion = str(payload.get('suspicion') or '').strip().lower()
     suspicion = raw_suspicion if raw_suspicion in SUSPICIONS else None
 
@@ -169,9 +169,10 @@ def parse_analysis(raw: str, source_text: str) -> Analysis:
 
 
 def _extract_json(raw: str) -> dict[str, Any]:
-    """模型有时会包 ```json ``` 或加一句话 ⇒ 抠出第一个平衡的大括号对象；抠不出就抛。
+    """模型输出可能包着 ```json 代码块或多余说明文字，取第一个大括号平衡的 JSON 对象；取不到就抛异常。
 
-    批186：扫描收进 `app.json_extract`（**认字符串字面量** —— 正文里落单的 `{`/`}` 不再带偏计数）。
+    括号扫描实现在 app.json_extract 的 iter_candidates：它识别字符串字面量，
+    正文里落单的 { 或 } 不会带偏计数。
     """
     candidate = next(iter_candidates(raw), None)
     if candidate is None:

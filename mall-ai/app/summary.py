@@ -1,29 +1,23 @@
-"""A5「摘要」第二片：商品维度的**评价摘要**（`plan/04b` 草案的落码，批169）。
+"""商品评价摘要生成。
 
-🔴 三条口径钉在这里，每条都有机器可验的形状（判据在 `tests/test_summary.py`）：
+只依据调用方传入的聚合维度统计生成一句摘要，不接收评价原文：
+请求结构里没有评价正文、会员昵称、手机号等字段（extra="ignore" 会丢弃调用方多塞的字段），
+敏感信息在结构上就拿不到，而不是靠约定不传。
 
-1. **只吃聚合结果，⛔ 不吃评价原文**（草案 §4「只吃聚合后的 aspect 短语」）。
-   请求体里**没有**放评价正文/会员昵称/手机号的字段（`extra="ignore"` ⇒ 调用方多塞的字段一律丢掉），
-   所以「脱敏」不是靠纪律，而是**结构上拿不到**（判据⑤ 就是拿一个塞了标记串的调用去咬这个形状）。
-2. **条数不够就不编**（草案 §2 的 `N`，本批拍定 **3**）：`analyzedCount < N` ⇒ `data:null` +
-   `reason=insufficient-evidence`，且**一次 LLM 都不发** —— 这是这条红线唯一能被机器咬住的形状
-   （与 FA3 洞察的 `no-evidence` 同一套路：断调用计数 = 0，⛔ 不是断文案）。
-3. **`basedOn` 是回显，⛔ 不是估算**：调用方说参与聚合的是几条，就回几条。
-   mall-ai 这边**没有库**（本仓 mall-ai 从不直连 MySQL），条数的真相归调用方；
-   这条写死是为了防止以后有人在摘要里"顺手"改成自己数的数（那会让 `basedOn` 变成第二个口径）。
+规则：
+1. analyzedCount 低于门槛（DEFAULT_MIN_COMMENTS，默认 3）时返回 data:null 和
+   reason=insufficient-evidence，且不调用模型；聚合行全部不合规时返回 reason=no-aspects。
+   这两档是按设计不出话，与模型故障不同。
+2. basedOn 回显调用方给出的条数。mall-ai 不直连数据库，条数以调用方为准，
+   这里不自己另算一套，避免同一指标出现两个来源。
+3. 缓存复用进程内的 QueryCache（见 app/retrieval/cache.py），没有按 Redis 方案
+   （键 ai:summary:{productId}）实现：mall-ai 没有 Redis 客户端，不为此单独引入依赖；
+   数据在数据库表里，缓存丢了可以重建。
+4. 接口是 POST /analysis/summary，走内部凭据鉴权，调用方是服务端；
+   没有面向 C 端的网关路由，如需 C 端使用要另加网关与 portal 透传。
 
-🟠 **两处与草案的偏差（刻意，写在这里而不是假装按草案做了）**：
-- 草案 §4 说缓存落 Redis（键 `ai:summary:{productId}`）。🔴 但 `mall-ai` **没有 Redis 客户端**
-  （`.venv` 里 `redis` 包 0 命中；既有同类件 `app/retrieval/cache.py` 用的是**进程内 TTL**，
-  它的模块注释还明写了「⛔ 不引 Redis 依赖：D43 的口径是表是真相、缓存可丢」）。
-  ⇒ 本批照**既有 `QueryCache`** 做（同 `faq_rows(ttl_seconds=300)` 那一族），⛔ 不为这一件新增运行时依赖。
-- 草案 §3 建议路径 `GET /ai/summary/{productId}`。本批定 **`POST /analysis/summary`**（内部凭据门），
-  理由与 `/analysis/comment` 完全同形：调用方是服务端（A4 导购 / 运营巡检），聚合结果**在请求体里**，
-  GET 塞不下；⛔ 不给 C 端直挂（要 C 端得再加网关路由与 portal 透传，那是另一批、且消费点归各前端仓）。
-
-🔴 `max_tokens` 缺省 800 不是拍的：A5 第一片的现证是「思考型模型 200/800 那一档会被推理吃光 ⇒
-**静默回空 content**」（`docs/api/ai.md` §10 那条 750 tokens 的读数）⇒ 空串一律当生成失败处理，
-⛔ 不许拿空字符串冒充「模型说了话」。
+max_tokens 缺省 800 来自实测：思考型模型在较小的 token 预算下，输出会被推理阶段吃光，
+表现为 content 静默回空串，因此空串一律按生成失败处理。
 """
 
 from __future__ import annotations
@@ -35,18 +29,18 @@ from typing import Any
 from app.cost import BudgetExceeded, record_usage
 from app.security.prompt_boundary import wrap_user_data
 
-#: 摘要一句话的上限（草案 §3）。⚠️ 这是**给模型的指令**，不是截断保证；对外面以模型输出为准，
-#: 测试钉的是「不为空、不超一个可预期的量级」，不钉逐字数（逐字钉会随模型漂移）。
+#: 摘要一句话的字数上限。这是给模型的指令，不是截断保证，最终以模型输出为准；
+#: 测试只要求非空且不超过可预期的量级，不逐字钉死（逐字断言会随模型输出漂移）。
 SUMMARY_MAX_CHARS = 120
-#: pros/cons 各取几条（草案 §3「各 ≤5」）。
+#: pros/cons 各最多取几条。
 FACET_MAX = 5
-#: 进 prompt 的 aspect 行数上限：不可信输入，长度必须我方说了算（与洞察的 MAX_HITS 同一分寸）。
+#: 进 prompt 的 aspect 行数上限：输入来自调用方、不可信，长度必须由我方控制。
 ROWS_MAX = 20
-#: 「评价不足」门槛（草案 §7③，本批拍定 3）。
+#: 判定「评价不足、不生成摘要」的条数门槛。
 DEFAULT_MIN_COMMENTS = 3
 
-#: `reason` 的三个取值：两档「按设计不生成」+ 一档「模型不可用」。前两档**不带** `X-AI-Fallback`
-#: （与洞察同形：那不是下游坏了，是我们决定不出话）。
+#: reason 的取值：下面两档是「按设计不生成」，另有「模型不可用」一档。
+#: 前两档不带 X-AI-Fallback 响应头——那不是下游故障，而是我方决定不出话。
 REASON_INSUFFICIENT = "insufficient-evidence"
 REASON_NO_ASPECTS = "no-aspects"
 
@@ -61,12 +55,12 @@ SYSTEM_PROMPT = (
 
 
 class SummaryUnavailable(RuntimeError):
-    """生成这一侧的失败。调用方翻成 200 + `X-AI-Fallback: true` + `data:null`，不是 5xx。"""
+    """生成侧失败。调用方把它翻成 HTTP 200 + X-AI-Fallback: true + data:null，而不是 5xx。"""
 
 
 @dataclass(frozen=True)
 class Summary:
-    """`data is None` 时 `reason` 必填；`generated=True` 只在模型真出了一句话时为真。"""
+    """data 为 None 时 reason 必填；generated=True 只在模型确实产出摘要时为真。"""
 
     data: dict[str, Any] | None
     reason: str | None = None
@@ -83,8 +77,8 @@ class ProductSummaryWriter:
 
     async def summarize(self, product_id: int, product_name: str, rows: list[dict],
                         analyzed_count: int) -> Summary:
-        """`rows` 是调用方给的**聚合结果**（`[{aspect, positiveCount, negativeCount}]`），⛔ 不是评价原文。"""
-        # 🔴 判据① 的阳性对照位：条数不够 ⇒ 一次都不发（测试断 llm.calls == []）。
+        """rows 是调用方给出的聚合结果（[{aspect, positiveCount, negativeCount}]），不是评价原文。"""
+        # 条数不够时直接返回，一次模型调用都不发（测试断言 llm.calls == []）。
         if analyzed_count < self._min_comments:
             return Summary(None, REASON_INSUFFICIENT)
         facts = _facts(rows)
@@ -98,10 +92,10 @@ class ProductSummaryWriter:
             raise SummaryUnavailable("timeout") from e
         except SummaryUnavailable:
             raise
-        except BudgetExceeded:                  # 🔴 钱闸是**策略停**（本次运行到此为止），⛔ 不许被折叠成「模型不可用」
+        except BudgetExceeded:                  # 预算闸是策略性停止（本次运行到此为止），不能折叠成「模型不可用」
             raise
-        except Exception as e:  # noqa: BLE001 —— 429/401/网络/解析都收敛成「模型不可用」这一档
-            # 只记类型名：消息里可能带 base_url 或 key 片段
+        except Exception as e:  # noqa: BLE001 —— 429/401/网络/解析失败都收敛为「模型不可用」这一档
+            # 只记类型名：异常消息里可能带 base_url 或密钥片段
             raise SummaryUnavailable(type(e).__name__) from e
         if not text:
             raise SummaryUnavailable("empty-generation")
@@ -112,8 +106,8 @@ class ProductSummaryWriter:
             "pros": pros,
             "cons": cons,
             "sentiment": sentiment,
-            "basedOn": analyzed_count,          # 🔴 回显调用方给的条数，⛔ 不自己另算一套
-            "facetSource": "pms_comment_ai_aspect",   # 依据是哪张聚合表，运维对账要用
+            "basedOn": analyzed_count,          # 回显调用方给出的条数，不自己另算
+            "facetSource": "pms_comment_ai_aspect",   # 标明依据的聚合表，便于运维对账
         }, generated=True)
 
     async def _collect(self, product_id: int, product_name: str, facts: list[dict]) -> str:
@@ -121,7 +115,7 @@ class ProductSummaryWriter:
                             for row in facts)
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
-            # 商品名来自调用方 ⇒ 进 <user_data>（尖括号已转义，塞 </user_data> 也出不去边界）
+            # 商品名来自调用方，属于不可信输入，包进 <user_data>（尖括号已转义，注入 </user_data> 也越不出边界）
             {"role": "user", "content": wrap_user_data(
                 f"商品：{product_name or '（未提供商品名）'}（product_id={product_id}）\n"
                 f"该商品评价的聚合维度统计：\n{listing}")},
@@ -129,15 +123,16 @@ class ProductSummaryWriter:
         pieces: list[str] = []
         async for piece in self._llm.stream_text(messages, max_tokens=self._max_tokens):
             pieces.append(piece)
-        record_usage("summary", self._llm)      # M7 成本分账（能力名 "summary" 已进 CAPABILITIES）
+        record_usage("summary", self._llm)      # 按能力名 "summary" 记账成本（该名称已在 CAPABILITIES 中）
         return "".join(pieces).strip()
 
 
 def _facts(rows: list[dict]) -> list[dict]:
-    """把调用方给的行折成**有界、去重、计数非负**的清单；一行都不合规 ⇒ 回空（那就是「不出话」的判据位）。
+    """把调用方传入的行清洗成有界、去重、计数非负的清单；全部不合规时返回空列表，
+    此时不生成摘要。
 
-    ⚠️ 逐行截断 + 条数上限：这段文本是不可信输入，长度不封顶等于把 prompt 预算交给调用方。
-    计数走 `int()` 且夹到 `>= 0`：负数会把 `_derive` 的好坏判定翻过来（那是资损级别的错，不是显示级别的）。
+    逐行截断并限制行数：这段文本是不可信输入，长度不封顶等于把 prompt 预算交给调用方。
+    计数用 int() 转换并夹到 >= 0：负数会把 _derive 的好坏判定翻转，那是资损级错误。
     """
     out: list[dict] = []
     seen: set[str] = set()
@@ -155,10 +150,9 @@ def _facts(rows: list[dict]) -> list[dict]:
 
 
 def _derive(facts: list[dict]) -> tuple[list[str], list[str], str]:
-    """pros/cons/sentiment **算出来**的，⛔ 不是模型说的（模型只负责那一句人话）。
+    """pros/cons/sentiment 由聚合计数计算得出，不来自模型输出（模型只负责那一句摘要）。
 
-    好处：判据① 的「有据」是结构性的 —— pros/cons 里出现的维度必然是聚合表给过的那几个，
-    模型再怎么飘也带不出新维度。
+    这样 pros/cons 里出现的维度必然来自聚合表给过的 aspect，模型输出再发散也带不出新维度。
     """
     pros = [r["aspect"] for r in sorted(facts, key=lambda x: (-x["positiveCount"], x["aspect"]))
             if r["positiveCount"] > 0 and r["positiveCount"] >= r["negativeCount"]][:FACET_MAX]

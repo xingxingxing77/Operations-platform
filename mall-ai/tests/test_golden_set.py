@@ -1,4 +1,4 @@
-"""M7 · golden set 的离线**回归入口**（`plan/08` 卡·批80 第三项）。
+"""golden set（离线回归语料）的回归入口。
 
 跑法（唯一入口，别另造一套）：
 
@@ -8,11 +8,12 @@ cd E:/java-agent/mall-dev/mall-ai
 .venv\\Scripts\\python.exe -m pytest -q                              # 全量（含这一份）
 ```
 
-三条口径：
-1. **语料与代码分离**：case 在 `evals/golden_set.json`（人可读、可加），本文件只管跑与判；
-2. 🔴 **`knownGap` 不等于"期望"**：带 `knownGap` 的条目是**期望与现状不一致**，跑法断言的是**现状**，
-   同时要求缺口写明 —— ⛔ 不许把"现状就是这样"读成"这样是对的"；
-3. **棘轮**：条数不许缩、缺口条数有上限、`check` 两种面都得有 —— 删语料凑绿会被这三条挡住。
+三条约定：
+1. 语料与代码分离：case 放在 `evals/golden_set.json`（人可读、可增删），本文件只负责跑与判；
+2. `knownGap` 不等于"期望"：带 `knownGap` 的条目表示期望与现状不一致，测试断言的是现状，
+   同时要求写明缺口原因 —— 不要把"现状就是这样"读成"这样是对的"；
+3. 下限保护：语料条数只增不减、缺口条数有上限、`intent` 与 `evidence` 两个面都得有 ——
+   防止靠删语料来掩盖失败。
 """
 
 from __future__ import annotations
@@ -27,8 +28,8 @@ from app.tools.faq_tools import has_evidence
 
 GOLDEN = Path(__file__).resolve().parent.parent / "evals" / "golden_set.json"
 
-#: 棘轮：语料只许涨（删一条就会被这里挡住）；缺口不许涨过这个数（新增缺口要连上限一起改，逼人看一眼）。
-MIN_CASES = 36   # 🔴 下限 = **当前条数**（「只许涨」= 删一条就红；留余量等于没牙。批264 +4 = 证据闸 ASCII/混排两档）
+#: 语料条数只许涨（删一条就会被这里挡住）；缺口条数不许超过上限（新增缺口要连上限一起改，逼人看一眼）。
+MIN_CASES = 36   # 下限 = 当前条数："只许涨"意味着删一条就失败，留余量等于没有约束（+4：证据闸 ASCII/中英混排两档）
 MAX_KNOWN_GAPS = 3
 
 
@@ -71,8 +72,8 @@ def test_case(case: dict) -> None:
 
 
 def test_known_gaps_are_still_gaps() -> None:
-    """🔴 缺口一旦被修好，这条就会红 —— 那时该做的是**把该条的期望改成正确值并删掉 knownGap**，
-    ⛔ 不是把这条测试删掉。"""
+    """已知缺口一旦被修好，这条测试就会失败 —— 那时该做的是把 golden_set.json 里该条的期望
+    改成正确值并删掉 knownGap，而不是删掉这条测试。"""
     still_broken = []
     for c in _cases():
         if not c.get("knownGap"):

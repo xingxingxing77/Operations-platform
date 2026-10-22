@@ -1,14 +1,16 @@
-"""案 A 的效果枪：在多轮集上跑真模型改写，量「协议遵守率 + 与 gold/C 的一致率」——**带 CNY 总闸**。
+"""查询改写（搭车方案）的实测脚本：在多轮测试集上调用真实模型生成改写，
+统计「输出协议遵守率 + 与 gold/兜底改写的一致率」，带人民币总预算闸门。
 
-🔴 缺省 `--dry-run`：只报计划与预估，**一个请求都不发**。要发必须显式 `--go`。
+缺省是 `--dry-run`：只打印计划与成本预估，不发送任何请求；要真实发送必须显式加 `--go`。
 
-闸的形状（照本仓既有事故立的口径）：
-- 发数上限 `--max-calls`（停在首 token 前时 usage 不回填 => 只靠金额会漏计，所以发数独立设上限）；
-- 单发 `--max-tokens`（thinking 档可能不严格封顶 => 所以下一条不能省）；
-- **发前先估、记账那刻再判**：每次调用前用「已测得的单发均值 + 本发 prompt 估算」投影下一发成本，
-  投影后越过 `--max-cny` 就停；每次调用后按 `usage` 实际 token × 公示单价**入账**；
-- 单价取 StepFun 官网 `step-3.5-flash` 公示档（2026-10-01 页面）：输入未命中 CNY0.7/1M、输出 CNY2.1/1M
-  （⛔ 不用"缓存命中"那档 —— 我们是新问题，命中不了）。真实结算以控制台为准。
+闸门的设计：
+- 调用次数上限 `--max-calls`：请求停在首 token 之前时 usage 不回填，只按金额会计漏，
+  所以次数单独设一道上限；
+- 单次 `--max-tokens` 上限（推理型模型的输出量可能不严格封顶，所以下一条不能省）；
+- 发前先估、记账时再判：每次调用前用"已测得的单发均值 + 本次 prompt 估算"投影下一发的成本，
+  投影值越过 `--max-cny` 就停；每次调用后按 usage 的实际 token 数乘公示单价入账；
+- 单价取 StepFun 官网 `step-3.5-flash` 公示档（2026-10-01 页面）：输入未命中缓存
+  CNY 0.7/1M、输出 CNY 2.1/1M（都是新问题，命中不了缓存档）。实际结算以控制台为准。
 """
 from __future__ import annotations
 
@@ -25,14 +27,14 @@ from app.agents.query_rewrite import REWRITE_INSTRUCTION                    # no
 from app.config import load_settings                                        # noqa: E402
 from app.llm import LlmStream                                               # noqa: E402
 
-#: 官网公示单价（CNY / 1M tokens），取**保守档**（缓存未命中 + 输出）
+#: 官网公示单价（CNY / 1M tokens），取保守档（缓存未命中 + 输出）
 PRICE_IN_PER_1M = 0.7
 PRICE_OUT_PER_1M = 2.1
 SYSTEM_BASE = ("你是 mall 商城的 AI 助手。当前在导购会话中，已知用户偏好如下（画像，非用户输入）：")
 
 
 class Budget:
-    """CNY 总闸 + 发数闸。只 raise/停，⛔ 不 exit（调用方要把已花的钱如实报出来）。"""
+    """CNY 总预算闸 + 调用次数闸。只做拦截判断，不直接退出进程 —— 调用方要把已花的钱如实报出来。"""
 
     def __init__(self, max_cny: float, max_calls: int, max_tokens: int,
                  price_in: float = PRICE_IN_PER_1M, price_out: float = PRICE_OUT_PER_1M) -> None:
@@ -43,7 +45,7 @@ class Budget:
         self.prompt_tokens = self.completion_tokens = 0
 
     def est_cny(self, prompt_tokens: int) -> float:
-        """发前估：prompt 用字符数粗折算（中文约 1 字 ≈ 1 token，宁高不低），输出按 max_tokens 上界。"""
+        """发送前估算：prompt 用字符数粗折算（中文约 1 字 ≈ 1 token，宁高不低），输出按 max_tokens 上界计。"""
         return prompt_tokens * self.price_in + self.max_tokens * self.price_out
 
     def allow_next(self, prompt_tokens: int) -> tuple[bool, str]:
@@ -68,8 +70,8 @@ class Budget:
 
 
 def build_messages(case: dict) -> list[dict]:
-    """与生产同形的最小装配：画像进 system（⛔ 用户话术包进 <user_data> 的边界规则由 app.main 负责，
-    本枪没有用户注入面），协议行指令搭在同一条 system 尾巴上。"""
+    """按生产链路的最小形状装配：画像进 system；把用户话术包进 <user_data> 的边界规则由 app.main
+    负责，本脚本没有用户注入面；改写协议指令附在同一条 system 末尾。"""
     p = case["prevProfile"]
     grounding = f"类目={p.get('category') or '未知'}；场景={p.get('scene') or '未知'}；预算={p.get('budget') or '未定'}"
     return [{"role": "system", "content": f"{SYSTEM_BASE} {grounding}{REWRITE_INSTRUCTION}"},
@@ -89,11 +91,11 @@ def parse_rewrite(text: str) -> tuple[str, bool]:
 
 def tokens_of(a: str, b: str) -> set[str]:
     return {w for w in (a.replace("，", " ").replace("、", " ").split()) if w} | \
-           {ch for ch in ""}      # 中文按空格分词太稀 => 再叠一层字符重合（见 overlap 的算法）
+           {ch for ch in ""}      # 中文按空格分词太稀疏，重合度实际由下面的 overlap 用字符集合计算
 
 
 def overlap(a: str, b: str) -> float:
-    """字符集合的重合度（Jaccard）。⛔ 不是语义分，只做"改写有没有把话题带回来"的粗尺。"""
+    """两个字符串字符集合的重合度（Jaccard 相似度）。不是语义评分，只用来粗判"改写有没有把话题带回来"。"""
     sa, sb = set(a), set(b)
     if not sa or not sb:
         return 0.0
@@ -115,7 +117,7 @@ async def run(limit: int, max_cny: float, max_calls: int, max_tokens: int,
         return 0
 
     settings = load_settings()
-    llm = LlmStream(settings, max_retries=0)          # 快失败那一枚（与旁路生成件同形）
+    llm = LlmStream(settings, max_retries=0)          # 不重试：单发失败就快速返回（与生产旁路生成的配置一致）
     rows, stopped = [], ""
     for c in pos:
         msgs = build_messages(c)
@@ -128,15 +130,15 @@ async def run(limit: int, max_cny: float, max_calls: int, max_tokens: int,
         try:
             async for piece in llm.stream_text(msgs, max_tokens=max_tokens):
                 text += piece
-        except Exception as e:                                   # noqa: BLE001 单发失败不许把整批带停
+        except Exception as e:                                   # noqa: BLE001 单发失败不中断整批
             rows.append({"id": c["id"], "kind": c["kind"], "error": f"{type(e).__name__}: {e}"})
             continue
-        spent = budget.record(llm.last_usage)                    # 🔴 记账那一刻
+        spent = budget.record(llm.last_usage)                    # 按实际 usage 入账的时刻
         usage_now = dict(llm.last_usage or {})
         out_tok = int(usage_now.get("completion_tokens") or 0)
         if not text.strip() and out_tok >= max_tokens:
-            # 🔴 app/llm.py:65 那条坑：思考型模型把预算吃光 => 静默回空 content、不报错。
-            #    不点名就会把"我 max_tokens 设小了"量成"模型不遵守协议"（批290 探价那一枪正撞上）。
+            # 已知坑（app/llm.py）：思考型模型把输出预算吃光时会静默返回空 content、不报错。
+            #    不单独标记的话，就会把"max_tokens 设小了"误判成"模型不遵守协议"（实测踩过）。
             rows.append({"id": c["id"], "kind": c["kind"], "error": "truncated-empty",
                          "usage": usage_now, "callCny": round(spent, 5)})
             print(f"  {c['id']:<16} [truncated-empty] 推理吃光 max_tokens={max_tokens} => 正文空")
@@ -153,7 +155,7 @@ async def run(limit: int, max_cny: float, max_calls: int, max_tokens: int,
         print(f"  {c['id']:<16} CNY{spent:.5f} 累计 CNY{budget.spent:.4f} 协议={protocol_hit} "
               f"=gold={rows[-1]['aEqGold']} =C={rows[-1]['aEqC']} 重合={rows[-1]['overlapGold']}")
 
-    scored = [r for r in rows if not r.get("error")]   # 空发/出错（含 truncated-empty）不进遵守率的分母
+    scored = [r for r in rows if not r.get("error")]   # 空响应/出错（含 truncated-empty）不进遵守率的分母
     hit = sum(1 for r in scored if r.get("protocolHit"))
     eqg = sum(1 for r in scored if r.get("aEqGold"))
     eqc = sum(1 for r in scored if r.get("aEqC"))

@@ -1,8 +1,8 @@
-"""`POST /chat/stream` 的判据（批66-1 的 ②③ + 契约「错误判别」那一行）。
+"""`POST /chat/stream` 端点测试：状态码语义与帧序契约。
 
-覆盖的是**状态码语义**与**帧序**两件事：
-- B-F2：401 在这条通道上只表达「票要重换」，且必带 code:40101；其它故障一律不占 401。
-- B-F1：`expiresIn`/`sessionId` 的权威在票里，客户端传来的 sessionId 只能对账、不能选 thread。
+覆盖：
+- 401 只表达"票需要重新换取"（code:40101），其它故障不占用 401；
+- `expiresIn`/`sessionId` 以票为权威，客户端传来的 sessionId 仅用于对账，不能决定 thread。
 """
 
 from __future__ import annotations
@@ -29,11 +29,8 @@ async def test_expired_ticket_is_401_with_40101(build_app):
 
 
 async def test_portal_unreachable_degrades_not_401(build_app):
-    """🔴 批70-③：Java 通道断 ⇒ **不是 401**（否则前端会当成票过期而无限重换票），
-    也不是 500/503 —— 与模型断同一条降级形状：HTTP 200 + X-AI-Fallback + delta + done(fallback)。
-
-    真调两读数（改前/改后）见 `logs/2026-09-29-批70-剩余半边-判据五六与两个可选键.md`：
-    改前 `503 + code:50300`，改后 `200 + X-AI-Fallback: true + done(finishReason=fallback)`。
+    """Java 通道不可达时不返回 401（否则前端会误判为票过期而无限重换票），
+    也不返回 500/503 — 与模型故障使用同一降级形状：HTTP 200 + X-AI-Fallback + delta + done(fallback)。
     """
     status, headers, body = await open_stream(build_app(unreachable=True))
     assert status == 200, f"通道断要降级（200+fallback），实得 {status}：{body!r}"
@@ -60,7 +57,7 @@ async def test_happy_path_frames_end_with_done(build_app):
 
 
 async def test_first_token_failure_degrades_with_header_and_done(build_app):
-    """B-F6：`done.aiFallback` 与 `X-AI-Fallback` 同义；降级不是 500（A1 验收原文那一半）。"""
+    """降级响应：`done.aiFallback` 与 `X-AI-Fallback` 头同义；上游失败返回 200 加降级帧，不返回 500。"""
     status, headers, body = await open_stream(build_app(fail_at_start=True))
     assert status == 200, f"上游失败要 200 + 降级帧，实得 {status}"
     assert headers.get("x-ai-fallback") == "true"
@@ -72,14 +69,14 @@ async def test_first_token_failure_degrades_with_header_and_done(build_app):
 
 
 async def test_overlong_content_is_not_a_401(build_app):
-    """入参守卫失败也不许占 401 这个码位（B-F2「401 不再表达别的语义」的反面用例）。"""
+    """入参校验失败时不占用 401 状态码（401 只表达票过期，不表达参数错误）。"""
     status, _, _ = await open_stream(build_app(), content="长" * 501)
     assert status == 422
     assert status != 401
 
 
 async def test_thread_id_comes_from_the_ticket_not_the_body(build_app, caplog):
-    """🔴 服务端权威：客户端把 sessionId 改成别的，thread 仍按票里那位走，并留下一行读数。"""
+    """服务端权威：客户端篡改 sessionId 时，thread 仍按票里的 sessionId 构造，并记录一行对账日志。"""
     with caplog.at_level(logging.INFO, logger="mall-ai"):
         status, _, _ = await open_stream(build_app(), ticket=GOOD_TICKET,
                                          session_id="someone-elses-session")

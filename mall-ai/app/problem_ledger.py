@@ -1,20 +1,19 @@
-"""批207 · 问题账本（自进化闭环的数据入口）—— 「出了什么问题」的本地事实清单。
+"""问题账本（自进化闭环的数据入口）：记录"出了什么问题"的本地事实清单。
 
-口径四条（每条都对应一条判据）：
+约定四条：
 
-1. **记什么**：凡是「这一轮没按设计走」的对话轮都记一笔，按 kind 分类 ——
-   `graph-error`（图内未捕异常）/ `first-token-fail`（首 token 失败）/ `mid-stream-error`
-   （流中途异常）/ `llm-empty-reply`（模型零内容，`llm.py` 现证的静默回空）/
-   `channel-degraded`（Java 通道断）/ `turn-degraded`（图自己标了降级，如检索通道断）。
-   正常轮**零记录**（账是问题清单，不是访问日志）。
-2. **脱敏再落盘**：整条记录过 `security/redact.redact()`，`content` 截 200 字 ——
-   本地文件也要按"会被人读到"的口径写（`logs/` 全文是 dev 口径，账本走收敛口径）。
-3. **⛔ 永不抛出、永不打断对话**：与批79/批132 同族 —— 账本挂了就是挂了，
-   该轮对话照常回。文件写不进 ⇒ 只留内存环 + WARNING。
-4. **进程内 + 本地 JSONL**：跨进程聚合是另一件事；⛔ 不落 MySQL（那是新 DDL，归用户/DBA），
-   也不上报 Langfuse（trace 已有 `degraded` 分，账本是**给 harvest 工具**吃的原料）。
+1. 记什么：凡是"这一轮没按设计走"的对话轮都记一笔，按 kind 分类 ——
+   `graph-error`（图内未捕获异常）/ `first-token-fail`（首 token 失败）/ `mid-stream-error`
+   （流式响应中途异常）/ `llm-empty-reply`（模型返回零内容，即静默返回空回复的情况）/
+   `channel-degraded`（Java 通道不可用）/ `turn-degraded`（图自身标记的降级，如检索通道断）。
+   正常轮次零记录：这是问题清单，不是访问日志。
+2. 脱敏后再写入本地文件：整条记录过 `security/redact.redact()`，`content` 截断到 200 字 ——
+   本地文件也按"会被人读到"的标准写。
+3. 永不抛出、永不打断对话：账本自身失败时该轮对话照常返回；文件写不进 ⇒ 只保留内存环并记 WARNING。
+4. 数据只存进程内 + 本地 JSONL：跨进程聚合是另一件事；不写 MySQL，也不上报 Langfuse
+   （trace 里已有 `degraded` 标记，这里存的是给 `jobs/harvest_cases.py` 用的原料）。
 
-消费方：`jobs/harvest_cases.py`（把账本里的案例收敛成 golden_set 草案，人审后进回归集）。
+消费方：`jobs/harvest_cases.py`（把账本里的案例整理成 golden_set 草案，人工审核后进入回归集）。
 """
 
 from __future__ import annotations
@@ -29,28 +28,28 @@ from app.security.redact import redact
 
 LOGGER = logging.getLogger("mall-ai.problems")
 
-#: 失败类型全集。⛔ 加 kind 要同时在 main.py 有调用点，否则那一档永远是 0（会被误读成"没发生过"）。
+#: 失败类型全集。新增 kind 必须同时在 main.py 有调用点，否则该类型计数永远是 0，容易被误读成"没发生过"。
 KINDS: tuple[str, ...] = (
-    "graph-error",       # 对话图/计划消化未捕异常（批205 的守卫里记）
+    "graph-error",       # 对话图/计划解析中的未捕获异常
     "first-token-fail",  # 首 token 失败（模型侧 429/超时/断连）
-    "mid-stream-error",  # 流中途异常（头已发出，done(error) 那条腿）
+    "mid-stream-error",  # 流式响应中途异常（响应头已发出，done(error) 那条路径）
     "llm-empty-reply",   # 模型零内容（finishReason=stop 但 0 个 delta）
-    "channel-degraded",  # Java 通道断（票根问不到）
-    "turn-degraded",     # 图自己标的降级（如 policy-channel-unavailable）
+    "channel-degraded",  # Java 通道不可用（会员票无法校验）
+    "turn-degraded",     # 图自身标记的降级（如 policy-channel-unavailable）
 )
 
-#: 内容字段在账本里的截断长度（防一条超长输入把文件撑爆）
+#: content 字段在记录里的截断长度（防止一条超长输入把文件撑爆）
 CONTENT_CHARS = 200
 
-#: 默认落盘位置（mall-ai/data/problems.jsonl）。⛔ 目录不存在会自动建；写不进就只留内存。
+#: 默认写入位置（mall-ai/data/problems.jsonl）。目录不存在会自动创建；写不进时只保留内存环。
 DEFAULT_PATH = Path(__file__).resolve().parent.parent / "data" / "problems.jsonl"
 
-#: 单文件上限（超过轮转到 .1）。5MB ≈ 一万多条，harvest 前足够。
+#: 单文件大小上限（超过后轮转到 .1）。5MB 约一万多条，案例回收前足够用。
 DEFAULT_MAX_BYTES = 5 * 1024 * 1024
 
 
 class ProblemLedger:
-    """问题账本：内存环（给 snapshot 读数）+ JSONL 落盘（给 harvest 吃）。⛔ 单进程口径。"""
+    """问题账本：内存环（供 snapshot 统计）+ 本地 JSONL 文件（供 harvest 消费）。仅供单进程使用。"""
 
     def __init__(self) -> None:
         self._path = DEFAULT_PATH
@@ -60,7 +59,7 @@ class ProblemLedger:
 
     def configure(self, *, path: str | Path | None = None, max_bytes: int | None = None,
                   enabled: bool = True) -> None:
-        """装配口（测试换 tmp 目录 / 运维换盘用）。`enabled=False` = 整格关闭（对话照常）。"""
+        """配置入口（测试换到临时目录 / 部署换存储路径时用）。`enabled=False` 时整体关闭写入，对话不受影响。"""
         if path is not None:
             self._path = Path(path)
         if max_bytes is not None:
@@ -73,8 +72,8 @@ class ProblemLedger:
 
     def record(self, kind: str, *, trace_id: str, content: str | None = None,
                **fields: object) -> bool:
-        """记一笔。`fields` 收意图路由读数（intent/rule/finishReason/totalMs/error…）。
-        返回「是否真落了盘」；⛔ 任何失败只 WARNING，绝不外抛。"""
+        """记一笔。`fields` 收意图路由等附加信息（intent/rule/finishReason/totalMs/error…）。
+        返回是否真正写入了文件；任何写入失败只记 WARNING，绝不向外抛异常。"""
         if kind not in KINDS:
             LOGGER.warning("problems: 未知 kind %r ⇒ 照记（但别让它流浪到集合外）", kind)
         entry: dict = {
@@ -99,7 +98,7 @@ class ProblemLedger:
             return False
 
     def load(self) -> list[dict]:
-        """读全量（harvest 用）。坏行跳过并 WARNING —— 文件是 append-only 的账，不许一行坏全盘读不出。"""
+        """读取全部记录（harvest 使用）。坏行跳过并记 WARNING —— 文件是只追加的账本，一行损坏不应导致整体读不出。"""
         if not self._enabled or not self._path.exists():
             return []
         out: list[dict] = []
@@ -117,7 +116,7 @@ class ProblemLedger:
         return out
 
     def save(self, rows: list[dict]) -> bool:
-        """整份重写（harvest 标记 `harvested` 后回写用）。临时文件 + 替换，不落半个文件的账。"""
+        """整份重写（harvest 标记 `harvested` 后回写时用）。先写临时文件再替换，不会留下半个文件的记录。"""
         if not self._enabled:
             return False
         try:
@@ -133,14 +132,14 @@ class ProblemLedger:
             return False
 
     def snapshot(self) -> dict[str, int]:
-        """进程内读数：按 kind 的计数（判据/运维看一眼用）。⛔ 它只看**内存环**，不是全量账。"""
+        """进程内统计：按 kind 的记录计数（监控与测试快速查看用）。只统计内存环，不是文件全量。"""
         out: dict[str, int] = {}
         for row in self._ring:
             out[row["kind"]] = out.get(row["kind"], 0) + 1
         return out
 
     def reset(self) -> None:
-        """测试口：清内存环。⛔ 不动磁盘文件（测试用 tmp 路径隔离）。"""
+        """测试用：清空内存环，不删除磁盘文件（测试应使用临时路径隔离）。"""
         self._ring.clear()
 
     def _rotate_if_needed(self) -> None:
@@ -149,14 +148,14 @@ class ProblemLedger:
                 backup = self._path.with_suffix(".jsonl.1")
                 self._path.replace(backup)          # Path.replace 自带覆盖：旧 .1 直接被顶掉
                 LOGGER.warning("problems: 账本超过 %d 字节 ⇒ 轮转到 %s", self._max_bytes, backup.name)
-        except Exception as e:  # 轮转失败不记账中断
+        except Exception as e:  # 轮转失败不中断写入
             LOGGER.warning("problems: 轮转失败（照常追加）：%s: %s", type(e).__name__, e)
 
 
-#: 进程内单例。⛔ 别在别处再 new 一个 —— 那会得到第二份账（与 cost.LEDGER 同一条纪律）。
+#: 进程内单例。不要在别处再实例化一个 —— 那会得到第二份账本（与 cost.LEDGER 是同一条约定）。
 PROBLEMS = ProblemLedger()
 
 
 def record_problem(kind: str, **kwargs: object) -> bool:
-    """调用点唯一要写的一行（与 cost.record_usage 同款封装）。"""
+    """调用点只需写这一行的封装（与 cost.record_usage 同款）。"""
     return PROBLEMS.record(kind, **kwargs)

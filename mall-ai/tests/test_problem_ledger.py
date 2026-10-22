@@ -1,9 +1,8 @@
-"""批207 判据：问题账本（自进化闭环的数据入口）。
+"""问题账本测试（自进化闭环的数据入口）。
 
 分两层：
-- **单元层**（判据①~④）：落盘+脱敏 / 磁盘坏了不抛 / 轮转 / 未知 kind 不吞；
-- **接线层**（判据⑤~⑨，本批的重头）：真流路上失败轮**真的进账**、正常轮**零记录** ——
-  账本写好了没人调 = 死代码，97 条判据全绿也白搭（批70 的教训，`test_reachability.py` 的由来）。
+- 单元层：写入文件与脱敏 / 磁盘故障不外抛 / 文件轮转 / 畸形行跳过；
+- 接线层：真流路下失败轮确实写入账本、正常轮零记录。
 """
 
 from __future__ import annotations
@@ -22,8 +21,8 @@ TID = "c35aecce733f4f9491f24942d9e36b4f"
 
 @pytest.fixture
 def ledger(tmp_path):
-    """账本指到 tmp：测试互不污染，跑完还原默认路径与上限（🔴 单例上的 configure 是全局的，
-    不还原会泄漏给下一个用例 —— test_3 那个 max_bytes=64 就这样把 test_4 的第一笔轮转没了）。"""
+    """将账本指向 tmp 目录，测试互不污染；每个用例结束后还原默认路径与上限
+    （PROBLEMS.configure 作用在全局单例上，不还原会泄漏给下一个用例）。"""
     PROBLEMS.reset()
     PROBLEMS.configure(path=tmp_path / "problems.jsonl", max_bytes=DEFAULT_MAX_BYTES)
     yield PROBLEMS
@@ -34,7 +33,7 @@ def ledger(tmp_path):
 # ---------- 单元层 ----------
 
 def test_1_records_are_redacted_and_truncated(ledger):
-    """判据① 落盘 + 出门脱敏 + content 截断。"""
+    """写入时脱敏敏感字段，并截断 content 至上限。"""
     long_text = "好" * 500
     assert ledger.record("graph-error", trace_id=TID, content=long_text,
                          internalToken="tok-" + "x" * 24, intent="CHITCHAT") is True
@@ -48,16 +47,16 @@ def test_1_records_are_redacted_and_truncated(ledger):
 
 
 def test_2_disk_failure_never_throws(ledger, tmp_path):
-    """判据② 账本挂了就是挂了：文件写不进 ⇒ 只留内存环 + WARNING，⛔ 绝不外抛打断对话。"""
+    """磁盘写入失败时只留内存记录加 WARNING 日志，不抛异常打断对话流程。"""
     blocker = tmp_path / "blocker"
     blocker.write_text("x", encoding="utf-8")
-    ledger.configure(path=blocker / "nested" / "problems.jsonl")   # 父级是文件 ⇒ mkdir 必败
+    ledger.configure(path=blocker / "nested" / "problems.jsonl")   # 父级是文件，mkdir 必然失败
     assert ledger.record("mid-stream-error", trace_id=TID, content="x") is False
     assert ledger.snapshot() == {"mid-stream-error": 1}, "内存环照记（运维至少有读数）"
 
 
 def test_3_rotation_moves_current_to_dot1(ledger):
-    """判据③ 轮转：超过上限 ⇒ 现文件挪 .1，追加继续在新文件。"""
+    """文件超过上限时轮转：当前文件挪为 .1，追加写入新文件。"""
     ledger.configure(max_bytes=64)
     for i in range(4):
         ledger.record("turn-degraded", trace_id=TID, content=f"问题{i}" * 20)
@@ -69,7 +68,7 @@ def test_3_rotation_moves_current_to_dot1(ledger):
 
 
 def test_4_load_skips_malformed_lines(ledger):
-    """判据④ 账是 append-only：一行坏不许全盘读不出。"""
+    """账本是追加写入的：某一行损坏不影响其余行的读取。"""
     ledger.record("first-token-fail", trace_id=TID, content="x")
     with ledger.path.open("a", encoding="utf-8") as f:
         f.write("{这不是JSON\n")
@@ -94,7 +93,7 @@ class _DegradedPlainGraph:
 
 
 async def test_5_graph_crash_lands_in_the_ledger(build_app, ledger):
-    """判据⑤ 接线：图崩 ⇒ 账本恰一笔 graph-error，traceId 与 done 帧同指一条链。"""
+    """图崩溃时，账本恰好写入一笔 graph-error，traceId 与响应 done 帧同指一条链。"""
     app = build_app()
     app.state.cs_graph = _BoomGraph()
     status, headers, body = await open_stream(app)
@@ -106,7 +105,7 @@ async def test_5_graph_crash_lands_in_the_ledger(build_app, ledger):
 
 
 async def test_6_normal_turn_records_nothing(build_app, ledger):
-    """判据⑥ 阳性对照：正常轮**零记录** —— 账是问题清单，不是访问日志。"""
+    """正常轮次不写账本——账本记录问题，不是访问日志。"""
     app = build_app()
     status, headers, body = await open_stream(app)
     assert status == 200 and parse_frames(body)[-1][1]["finishReason"] == "stop"
@@ -114,7 +113,7 @@ async def test_6_normal_turn_records_nothing(build_app, ledger):
 
 
 async def test_7_degraded_turn_records_route(build_app, ledger):
-    """判据⑦：图自己标降级 ⇒ turn-degraded，带 intent/rule（harvest 分桶靠它）。"""
+    """图标记降级时，写入 turn-degraded 并附 intent 和 rule（harvest 按此分桶）。"""
     app = build_app()
     app.state.cs_graph = _DegradedPlainGraph()
     status, headers, body = await open_stream(app)
@@ -126,7 +125,7 @@ async def test_7_degraded_turn_records_route(build_app, ledger):
 
 
 async def test_8_first_token_failure_records(build_app, ledger):
-    """判据⑧：首 token 失败 ⇒ first-token-fail（模型侧那类故障的计数位）。"""
+    """首 token 生成失败时，写入 first-token-fail（模型侧故障的计数位）。"""
     app = build_app(fail_at_start=True)
     status, headers, body = await open_stream(app)
     assert status == 200 and headers.get("x-ai-fallback") == "true"
@@ -136,10 +135,9 @@ async def test_8_first_token_failure_records(build_app, ledger):
 
 
 async def test_9_empty_model_reply_records(build_app, ledger):
-    """判据⑨：模型零内容（无异常 0 delta）⇒ llm-empty-reply —— llm.py:63 那格"静默回空"从此有账。
+    """模型返回零内容（无异常、0 delta）时，写入 llm-empty-reply。
 
-    🔴 批224 形状翻面（旧钉「形状不变：只有 done 帧（改形状另立批）」的原文留档在批224 日志）：
-    对外从「空 done(stop)」改成**降级话术帧**（delta(FALLBACK_TEXT) + done(fallback, true)，与 B-F6 两支同形）。
+    对外表现为降级话术帧（delta(FALLBACK_TEXT) + done(fallback, true)），与通道故障降级同形。
     """
     app = build_app(pieces=())
     status, headers, body = await open_stream(app)
@@ -153,12 +151,11 @@ async def test_9_empty_model_reply_records(build_app, ledger):
 
 
 def test_10_pytest_never_touches_the_operator_ledger():
-    """判据⑩（批211 活体枪）：跑判据⛔ 不许往运维账本 `mall-ai/data/problems.jsonl` 里写一笔。
+    """运行测试时不得往运维账本文件 `mall-ai/data/problems.jsonl` 写入任何内容。
 
-    活体现场：那份文件里躺着 **10 行**夹具字符串（`content=你好呀`、`error=RuntimeError: simulated node crash`）
-    —— 是 `test_graph_fallback.py` 那批走真流路的用例没重定向留下的假轮次，而 `jobs/harvest_cases`
-    会照单收敛成评估草案 ⇒ **自进化闭环的数据入口被自家测试污染**。修在 `conftest.py` 的函数级 autouse 兜底。
-    🔴 变异：删掉那枚 autouse 夹具 ⇒ 本条第一格红（记录会落回真文件，size 变大）。
+    背景：该文件曾被走真流路的测试用例污染（未重定向账本路径），
+    导致 harvest_jobs 将测试夹具误收为评估草案，破坏自进化闭环的数据入口。
+    修复在 conftest.py 的函数级 autouse 夹具。
     """
     from app.problem_ledger import PROBLEMS
 
@@ -166,11 +163,11 @@ def test_10_pytest_never_touches_the_operator_ledger():
     assert PROBLEMS.record("graph-error", trace_id=TID, content="判据⑩自己这一笔") is True
     after = DEFAULT_PATH.stat().st_size if DEFAULT_PATH.exists() else 0
     assert after == before, "运维账本被测试写进了 %d 字节" % (after - before)
-    # 阳性对照：这笔确实记到了别处（⛔ 不是"record 静默失败"造成的没变大）
+    # 确认这笔写到了别处（不是 record 静默失败导致大小没变）
     rows = PROBLEMS.load()
     assert rows and rows[-1]["content"].startswith("判据⑩")
     assert PROBLEMS.path != DEFAULT_PATH          # `path` 是 property（写成 `path()` 会 TypeError）
 
 
-if __name__ == "__main__":                     # noqa: 只给手工单跑用
+if __name__ == "__main__":                     # noqa: 仅供单独手动运行
     raise SystemExit(pytest.main([__file__, "-q"]))

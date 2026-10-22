@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
-"""M8 实验三 · 单图工作流臂（口径 **(甲) 确定性采集 + 单次分析**；IPREREG §2 定义出处见 `logs/2026-10-14-MallOps-多Agent计划修订.md:16`）。
+"""单图工作流实验臂：确定性采集 + 单次分析，用来与多 Agent 协同路径做对比。
 
-拓扑对照（PREREG §2「单图工作流 vs 多 Agent 协同」）：
-- 多 Agent 协同 = `load → coordinate → investigate`（5 域 **Send 扇出**，各域一个 LLM 调查员）`→ analyze → plan_draft`
-- 本臂（单图）  = `load → 确定性采集`（普通 async 函数**按域固定调工具**，零 LLM 决策）`→ analyze`（**同一条 `ANALYST_SYSTEM`**，单次调用）`→ plan_draft`（同一条 `PLANNER_SYSTEM`）
+拓扑对照（单图 vs 多 Agent）：
+- 多 Agent 协同 = `load → coordinate → investigate`（5 域 Send 扇出，各域一个 LLM 调查员）`→ analyze → plan_draft`
+- 本臂（单图）  = `load → 确定性采集`（普通 async 函数按域固定调用工具，无 LLM 决策）`→ analyze`（复用同一条 `ANALYST_SYSTEM`，单次调用）`→ plan_draft`（复用同一条 `PLANNER_SYSTEM`）
 
-🔴 两条硬边界（本批的预注册内容本身）：
-  ① ⛔ **零新增提示词** —— 分析师/规划师提示词一律从 `ops_diagnosis` **复用**，本模块不定义任何 SYSTEM 串；
-  ② ⛔ **多 Agent 主路径一行不动** —— 本模块只被实验工装与判据调用（不被 `jobs/ops_diagnose`、graph 引用）。
+两条硬边界：
+  1. 零新增提示词——分析师/规划师的提示词全部从 `ops_diagnosis` 复用，本模块不定义任何系统提示词；
+  2. 多 Agent 主路径一行不动——本模块只被实验工装与评测脚本调用，不被 `jobs/ops_diagnose` 或主图引用。
 """
 
 from __future__ import annotations
@@ -19,24 +19,25 @@ from app import ops_state
 from app.agents import ops_diagnosis
 from app.tools import ops_tools
 
-#: 单图臂的采集面 = 与评测剧本同一批工具（同域、同工具），只是**由固定函数调**、无 LLM 决策。
+#: 单图臂的采集面：与评测剧本同域同工具，区别只在于由固定函数调用、没有 LLM 决策。
 SINGLE_DOMAINS: tuple[str, ...] = ("A", "B", "E")
 
-#: 域 → 固定调用的工具名（逐条都在该域 `TOOL_WHITELIST` 内；参数形状见 `_params_for`）。
+#: 域 → 固定调用的工具名（每个工具都在该域 `TOOL_WHITELIST` 内；参数形状见 `_params_for`）。
 SINGLE_TOOLS: dict[str, tuple[str, ...]] = {
     "A": ("db_readonly:order_snapshot", "db_readonly:order_history"),
     "B": ("active_pay_query", "db_readonly:payment_facts"),
     "E": ("db_readonly:order_history", "trade_events"),
 }
 
-#: 确定性行读数随话术下发的单行截断（防真库大行把话术撑爆；⛔ 不是过滤 —— 源数据仍在证据账里）
+#: 行读数随提示词下发时的单行截断，防止数据库大行把提示词撑爆；
+#: 这只是展示层截断，源数据仍完整记录在证据日志（EvidenceLog）里
 _ROW_DUMP_LIMIT = 4
-#: `db_readonly:order_history` 的固定 limit（键集精确，缺 `limit` 会被工具层拒）
+#: `db_readonly:order_history` 的固定 limit（参数缺 `limit` 会被工具层拒绝）
 _HISTORY_LIMIT = 10
 
 
 def _params_for(tool: str, *, order_id: int, order_sn: str) -> dict:
-    """按工具名给**固定**参数（键集精确 = 工具层 `_validate_params` 的口径）。"""
+    """按工具名给出固定参数；参数键集必须与工具层 `_validate_params` 的要求完全一致。"""
     if tool == "active_pay_query":
         return {"order_sn": order_sn}
     if tool == "db_readonly:order_history":
@@ -46,10 +47,10 @@ def _params_for(tool: str, *, order_id: int, order_sn: str) -> dict:
 
 async def collect_evidence(incident: Mapping[str, Any], *,
                            tools_for: Callable[[str], dict]) -> list[dict]:
-    """确定性采集：逐域逐工具固定调用一次，返回逐条行读数（信封原样，⛔ 不改形状）。
+    """确定性采集：逐域逐工具固定调用一次，返回逐条行读数（结果信封原样保留，不改变形状）。
 
-    成功信封会把证据记进 `EvidenceLog`（工具层内联 `evidence_sink` 承担），失败信封如实留 `reason`
-    （⛔ 不把「读不到」美化成「没有」——与多 Agent 路同一口径）。
+    成功信封会把证据记入 `EvidenceLog`（由工具层内联的 `evidence_sink` 承担）；
+    失败信封如实保留 `reason`——不把"读不到"写成"没有"，与多 Agent 路径的做法一致。
     """
     order_id = int(incident.get("order_id") or 0)
     order_sn = str(incident.get("order_sn") or "")
@@ -58,7 +59,7 @@ async def collect_evidence(incident: Mapping[str, Any], *,
         tools = tools_for(domain)
         for name in SINGLE_TOOLS[domain]:
             params = _params_for(name, order_id=order_id, order_sn=order_sn)
-            if name not in tools:   # 域白名单不含 ⇒ 如实留证（装配面事实，不是静默跳过）
+            if name not in tools:   # 域白名单不含这个工具：如实记录原因，不静默跳过
                 out.append({"domain": domain, "tool": name, "params": params,
                             "ok": False, "reason": "tool-not-in-whitelist", "data": None})
                 continue
@@ -70,7 +71,7 @@ async def collect_evidence(incident: Mapping[str, Any], *,
 
 
 def _rows_digest(collected: list[dict]) -> list[dict]:
-    """行读数摘要（下发话术用）：保留工具名/参数/ok/reason/证据 id + 数据前端几行。"""
+    """行读数摘要（拼进用户提示词用）：保留工具名/参数/ok/reason/证据 id + 数据的前几行。"""
     digest: list[dict] = []
     for row in collected:
         data = row.get("data")
@@ -87,8 +88,8 @@ def _rows_digest(collected: list[dict]) -> list[dict]:
 def _analyst_user_message(incident: Mapping[str, Any], collected: list[dict],
                           evidence_log: ops_diagnosis.EvidenceLog,
                           allowed: frozenset, action_params) -> str:
-    """分析师 user 话术 —— 复用多 Agent `analyze_node` 的同款段落，只把「各域 Agent 调查结果」
-    换成「确定性采集行读数」（本臂无 LLM 调查员）。"""
+    """构造分析师的用户提示词：复用多 Agent 路径 `analyze_node` 的同款段落，
+    只把"各域 Agent 调查结果"换成"确定性采集行读数"（本臂没有 LLM 调查员）。"""
     return (
         "Incident（最小化）：" + json.dumps(ops_diagnosis._incident_facts(dict(incident)),
                                             ensure_ascii=False, default=str)
@@ -107,10 +108,10 @@ async def run_single_case(*, incident: Mapping[str, Any], tools_for: Callable[[s
                           evidence_log: ops_diagnosis.EvidenceLog, executor: Callable,
                           allowed_actions: frozenset,
                           action_params: Mapping[str, Any] | None = None) -> dict:
-    """跑一条场景的单图臂：确定性采集 → 一次分析师调用（同提示词）→ 一次规划师调用。
+    """跑一条场景的单图臂：确定性采集 → 一次分析师调用（同一提示词）→ 一次规划师调用。
 
-    返回 `{collected, hypotheses, diagnosis, plan_draft}`；形状与多 Agent 路 `analyze`/`plan_draft`
-    两节点的产出同构（供同一判分器 `score_*` 消费）。
+    返回 `{collected, hypotheses, diagnosis, plan_draft}`；形状与多 Agent 路径 `analyze`/`plan_draft`
+    两节点的产出同构，可以由同一个评分器 `score_*` 消费。
     """
     collected = await collect_evidence(incident, tools_for=tools_for)
 
@@ -120,7 +121,7 @@ async def run_single_case(*, incident: Mapping[str, Any], tools_for: Callable[[s
     payload = ops_diagnosis._parse_diagnosis_payload(raw)
     if payload is None:
         raise RuntimeError("单图臂分析师输出无法解析（缺 hypotheses）")
-    payload.pop("followup_request", None)   # 单图臂无补查轮：采集面写死，⛔ 不发补查
+    payload.pop("followup_request", None)   # 单图臂没有补查轮：采集面固定，不接受补查请求
     diagnosis = ops_state.OpsDiagnosis.model_validate(payload)
     incident_id = int(incident.get("id") or 0)
     gated = [ops_diagnosis._gate_verdict(v, index=evidence_log.index, incident_id=incident_id)
@@ -153,7 +154,7 @@ async def run_single_case(*, incident: Mapping[str, Any], tools_for: Callable[[s
 
 def build_single_tools(*, db_query, pay_query, order_timeline=None, trade_events,
                        evidence_sink=None) -> Callable[[str], dict]:
-    """与多 Agent 路 `tools_for` 同形（按域装配白名单工具）——供单图臂的采集面复用同一工具层。"""
+    """返回按域装配白名单工具的 `tools_for`，与多 Agent 路径同形，单图臂直接复用同一工具层。"""
     def tools_for(domain: str) -> dict:
         return ops_tools.build_domain_tools(
             domain, db_query=db_query, pay_query=pay_query, order_timeline=order_timeline,

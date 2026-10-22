@@ -1,13 +1,13 @@
-"""票校验：回调 mall-portal 的内部接口（批66-1/66-2 接缝）。
+"""票校验：mall-ai 侧消费 AI 短期票的两条通道。
 
-批66 的票是**不透明随机串 + Java 侧内存记账**，校验方式是回源问一次
-（`POST /internal/ai/ticket/verify`，带 `X-Mall-Internal-Token`，D41 那套守卫自动覆盖
-`/internal/**`）。这样做的理由是「不新增必需凭据」：换票口与校验口都在 Java 侧，
-密钥面复用已有的 `mall.internal.token`，不动 17 枚存量 IT 的上下文。
-自签短期 JWT（PyJWT 验签）在批70 落地，判据 70-1① 是它的变异证明。
+票本身是不透明随机串，记账在 Java 侧内存里。默认通道是回源问 mall-portal 的内部接口
+`POST /internal/ai/ticket/verify`（带 `X-Mall-Internal-Token` 头，该内部令牌守卫自动覆盖
+`/internal/**` 全部路径）。这样设计的原因是不新增必需凭据：换票口与校验口都在 Java 侧，
+密钥复用已有的 `mall.internal.token`。除回源外还支持本地通道：自签短期 JWT 用 HMAC
+本地验签（实现见 `app/security/ai_ticket.py`），不出发票服务。
 
-🔴 httpx 客户端由调用方（app.state）持有，绝不在请求内现建现关 —— 那是批70 判据⑦
-要 grep 自证的形状，这里从第一批就不留债。
+httpx 客户端由调用方（app.state）持有，本模块绝不在请求内现建现关——
+连接池复用是全局要求，这里不留第一笔债。
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from app.security.ai_ticket import TicketError, looks_like_jwt, verify_signed_ti
 
 
 class TicketRejected(Exception):
-    """票这一侧过不去。mall-ai 只把它翻译成 401 + code:40101（B-F2：401 不再表达别的语义）。"""
+    """票校验不通过。mall-ai 把它翻译成 401 + code:40101；这个状态码只用于表达票的问题。"""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -69,11 +69,11 @@ async def verify_ticket(client: httpx.AsyncClient, portal_base_url: str, interna
 
 async def resolve_ticket(secret: str | None, client: httpx.AsyncClient, portal_base_url: str,
                          internal_token: str, ticket: str) -> tuple[Grant, str]:
-    """选路：`ticket_secret` 配了**且**票是三段 JWT ⇒ 本地验签；否则回源问 Java。
+    """选路：`ticket_secret` 已配置、且票是三段 JWT 时本地验签；否则回源问 Java。
 
-    🔴 两个条件缺一不可，这是 `config.py` 那句「没 ticket-secret ⇒ 票仍走批66 的回源校验」的反面：
-    只按密钥在不在来选路，会把 Java 换发的**不透明票**送去 HMAC 验签 ⇒ 一律 401。
-    返回 `(grant, via)`，`via` 进审计日志（「这单权限是哪条通道给的」）。
+    两个条件缺一不可。若只按键在不在来选路，Java 换发的不透明票会被送去 HMAC 验签，
+    结果一律 401——`config.py` 里"没配 ticket_secret 时票仍走回源校验"说的就是这条约束的反面。
+    返回 `(grant, via)`，`via` 进审计日志，标记这次授权来自哪条通道。
     """
     if not ticket or not ticket.strip():
         raise TicketRejected("missing-header")

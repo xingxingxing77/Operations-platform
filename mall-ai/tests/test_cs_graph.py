@@ -1,10 +1,10 @@
-"""A3 智能客服图的判据（全部离线：java / search 都是替身，不打任何服务）。
+"""智能客服图的离线测试（Java 和检索服务均用替身，不打任何外部服务）。
 
-四条线各自有牙：
-  ① 顶层分类（唯一一处 `classify`，判据⑥）；
-  ② 政策类**必须**走 faq 取原文，查不到 ⇒ 固定话术且**零生成**（判据⑤ + 阴性对照）；
-  ③ 订单类走只读口，`member_id` 只从 state（票）来，且第二轮能靠 `thread_id` 关联上一单（判据②）；
-  ④ 图的路由路径（`agent_path`）可审计。
+覆盖四条线：
+  1. 顶层意图分类（全仓唯一一处 `classify` 调用）；
+  2. 政策类必须走 FAQ 取原文，查不到时返回固定话术且不生成内容；
+  3. 订单类走只读接口，`member_id` 只从票（state）来，第二轮能靠 `thread_id` 关联上一单；
+  4. 图的路由路径（`agent_path`）可审计。
 """
 
 from __future__ import annotations
@@ -67,7 +67,7 @@ class StubSearch:
         return self.hits
 
 
-# ---------- ① 顶层分类：全仓唯一一处 ----------
+# ---------- 顶层分类：全仓唯一一处 ----------
 
 @pytest.mark.parametrize("text,intent,rule", [
     ("我的订单怎么还没到？", INTENT_ORDER, "order-self"),
@@ -82,10 +82,10 @@ def test_classify_rule_table(text, intent, rule):
 
 
 def test_only_one_classify_call_site_in_app_source():
-    """判据⑥：客服内部**不再二次分类** ⇒ 全仓的 `classify(` 调用点只能有一处（在 `classify_node` 里）。
+    """客服图内部不做二次分类：全仓 `classify(` 的调用点只允许存在一处（在 `classify_node` 里）。
 
-    ⛔ 不数"字符串出现次数"：`route_after_classify` 的函数名、以及注释里引用的 `grep -c "classify("` 都不是调用
-    （本轮第一版就踩了：注释里的那处被数进来了）。这里只认**赋值/返回形状**的调用点 `= classify(` / `return classify(`。
+    只识别赋值/返回形状的调用点（`= classify(` / `return classify(`），
+    不计函数名引用或注释里的文本——那会产生假阳性。
     """
     call_sites, definitions = [], []
     for path in APP.rglob("*.py"):
@@ -95,13 +95,13 @@ def test_only_one_classify_call_site_in_app_source():
                 definitions.append(f"{rel}:{lineno}")
             elif re.search(r"(?:return|=)\s*classify\(", line):
                 call_sites.append(f"{rel}:{lineno}")
-    # 定义只有一处、调用点也只有一处，且**都必须**在客服图那个模块里
+    # 定义和调用点各只有一处，且都必须在客服图模块内
     assert len(definitions) == 1 and definitions[0].startswith("agents/cs.py"), f"分类器出现第二份定义：{definitions}"
     assert len(call_sites) == 1 and call_sites[0].startswith("agents/cs.py"), \
         f"意图分类出现了第二个调用点（这会变成两套分类器）：{call_sites}"
 
 
-# ---------- ② 政策类：原文 / 查不到 ----------
+# ---------- 政策类：命中原文 / 查不到 ----------
 
 async def test_policy_hit_returns_corpus_text_verbatim():
     text = "下单后多久发货：付款后 48 小时内发出，节假日顺延。"
@@ -110,10 +110,10 @@ async def test_policy_hit_returns_corpus_text_verbatim():
 
 
 async def test_policy_negative_control_no_evidence_is_not_a_hit():
-    """阴性对照的**第一道**：命中了一条 FAQ，但那条里没有一个字跟用户问的重合 ⇒ 不算有据。
+    """命中了一条 FAQ，但内容里没有一个字与用户所问重合时不算有据。
 
-    🔴 为什么必须有这一道：faq 面 BM25 是 `minimum_should_match: 1` ⇒ 只要命中一个词就返回结果，
-    "查不到"在 ES 那侧几乎不会以零命中的形式出现。
+    这是必要的一道：faq 面 BM25 以 `minimum_should_match: 1` 运行，只要命中一个词就返回结果，
+    "查不到"在 ES 层面几乎不会以零命中的形式出现。
     """
     hits = [{"id": 9, "score": 0.01, "text": "优惠券怎么用，能不能叠加：下单时自动抵扣。"}]
     out = await search_policy(StubSearch(hits), "你们有以旧换新的政策吗")
@@ -131,7 +131,7 @@ async def test_policy_search_unavailable_degrades():
 
 
 async def test_policy_miss_plans_fixed_phrase_and_never_calls_llm():
-    """判据⑤ 的阴性对照（**第二道**，也是端到端那一层）：库里没有 ⇒ 固定话术、零生成。"""
+    """库内没有对应政策时：返回固定话术、不调用语言模型（端到端层）。"""
     graph = build_graph(StubJava(), StubSearch([{"id": 9, "score": 0.01, "text": "优惠券怎么用。"}]))
     out = await graph.ainvoke({"user_text": "你们有以旧换新的政策吗", "member_id": 12, "agent_path": []})
     assert out["replies"] == [["fixed", {"text": NOT_FOUND_PHRASE}]]
@@ -139,11 +139,11 @@ async def test_policy_miss_plans_fixed_phrase_and_never_calls_llm():
     assert out["agent_path"] == ["classify", "policy", "reply"]
 
 
-# ---------- ②.2 政策答案取的是**整行**，不是检索命中的那个片段（批80-6） ----------
+# ---------- 政策答案取整行，而非检索命中的片段 ----------
 
 async def test_policy_answer_uses_the_whole_row_not_the_chunk():
-    """🔴 A3 卡的契约是拿 `cms_help` **原文**；而向量索引按 **chunk** 存（实测一条 FAQ 161 字被切成 3 片）
-    ⇒ 回片段等于只答了三分之一。给了 `rows` 就必须回整行，并标明来源。"""
+    """FAQ 答案必须返回 `cms_help` 整行原文，而非向量索引按 chunk 存储的那一片（实测 161 字被切成 3 片）。
+    提供 `rows` 参数时回整行并标注来源。"""
     chunk = "具体发货时间由商家按库存与订单情况安排"
     whole = chunk + "，付款成功后进入待发货状态，商家发货后订单状态会更新为已发货。节假日顺延。"
     rows = {9: whole}
@@ -153,13 +153,13 @@ async def test_policy_answer_uses_the_whole_row_not_the_chunk():
     assert out["hit"] is True
     assert out["text"] == whole, "要回**整行**，⛔ 不是命中的那个片段"
     assert out["textSource"] == "row"
-    # 阳性对照：同一发不给 rows ⇒ 回的是片段（证明上一条不是"片段恰好等于整行"）
+    # 对照组：同一发不提供 rows 时回片段，证明上一条断言不是因为"片段恰好等于整行"
     out2 = await search_policy(StubSearch([{"id": 9, "score": 0.9, "text": chunk}]), "发货时间")
     assert out2["text"] == chunk and out2["textSource"] == "chunk"
 
 
 async def test_policy_falls_back_to_the_chunk_when_the_row_is_missing():
-    """索引里有、源里没有（索引比库新 / 该面没配）⇒ 退回片段，**并带 `textSource=chunk`**（可观测，⛔ 不静默）。"""
+    """索引里有、源里查不到（索引比库新或该面未配置）时退回片段，并标注 `textSource=chunk`（可观测，不静默）。"""
     out = await search_policy(StubSearch([{"id": 404, "score": 0.9, "text": "发货时效说明"}]),
                               "发货时效", rows={9: "别的整行"})
     assert out["hit"] is True and out["text"] == "发货时效说明"
@@ -167,7 +167,7 @@ async def test_policy_falls_back_to_the_chunk_when_the_row_is_missing():
 
 
 async def test_policy_node_threads_the_whole_row_through_the_graph():
-    """图这一层也要接上：`java.faq_rows()` 拿到的整行走进 grounding.text。"""
+    """图层面验证：`java.faq_rows()` 拿到的整行内容写入 grounding.text。"""
     whole = "发货时效：付款后 48 小时内发出，节假日顺延，偏远地区另加 2 天。"
     graph = build_graph(StubJava(faq=[{"id": 9, "content": whole}]),
                         StubSearch([{"id": 9, "score": 0.9, "text": "发货时效说明：付款后 48 小时内发出"}]))
@@ -178,13 +178,13 @@ async def test_policy_node_threads_the_whole_row_through_the_graph():
     assert out["grounding"]["textSource"] == "row"
 
 
-# ---------- ②.1 政策面「通道故障」与「确实没有」必须分得开（批80-5） ----------
+# ---------- 政策面：通道故障与确实没有必须分开 ----------
 
 async def test_policy_channel_unavailable_gets_its_own_line_and_is_marked_degraded():
-    """🔴 通道故障 ≠ 库里没有：话术分开 **且** 标降级。
+    """通道故障与库内无此内容必须分开：话术不同，且通道故障时标注降级。
 
-    起因是批80-4：检索腿的 embedding 依赖（ollama）没起 ⇒ 整条 faq 通道抛 `search-unavailable`，
-    而用户看到的话术与"确实没收录"**一模一样** ⇒ 我当场把它误判成"语料没进索引"。
+    背景：检索链路的 embedding 依赖未启动时，faq 通道会抛 `search-unavailable`，
+    此前与"确实没收录"共用同一句话术，难以区分。
     """
     graph = build_graph(StubJava(), StubSearch(raise_unavailable=True))
     out = await graph.ainvoke({"user_text": "下单后多久发货", "member_id": 12, "agent_path": []})
@@ -196,7 +196,7 @@ async def test_policy_channel_unavailable_gets_its_own_line_and_is_marked_degrad
 
 
 async def test_policy_face_not_wired_is_also_a_channel_problem():
-    """政策面**根本没接上**（`search is None`）也属通道类 —— 它同样不是"库里没有"。"""
+    """政策面未接通（`search is None`）也属于通道故障，与"库内没有"不同。"""
     graph = build_graph(StubJava(), None)
     out = await graph.ainvoke({"user_text": "下单后多久发货", "member_id": 12, "agent_path": []})
 
@@ -205,7 +205,7 @@ async def test_policy_face_not_wired_is_also_a_channel_problem():
 
 
 async def test_policy_true_miss_stays_not_found_and_is_not_degraded():
-    """✅ 阳性对照：**真零命中**（候选有、词面重叠不足）仍旧那句话术，且⛔ **不**标降级 —— 它是策略结果。"""
+    """真零命中（候选有、词面重叠不足）仍返回同一句话术，且不标降级——这是策略结果，不是故障。"""
     graph = build_graph(StubJava(), StubSearch([{"id": 9, "score": 0.01, "text": "优惠券怎么用。"}]))
     out = await graph.ainvoke({"user_text": "下单后多久发货", "member_id": 12, "agent_path": []})
 
@@ -214,23 +214,23 @@ async def test_policy_true_miss_stays_not_found_and_is_not_degraded():
     assert not out.get("degraded"), "真零命中不算降级"
 
 
-# ---------- ③ 订单类 ----------
+# ---------- 订单类 ----------
 
 async def test_order_node_reads_member_from_state_and_renders_facts():
     java = StubJava([ORDER_NEW, ORDER_OLD])
     out = await recent_orders(java, 12, text="我的订单怎么还没到？")
-    assert java.calls == [(12, -1, 1, 5)]                 # 🔴 member_id 来自参数（上层只从票取）
+    assert java.calls == [(12, -1, 1, 5)]                 # member_id 来自参数（上层只从票取）
     assert out["hit"] is True and out["orderSn"] == "SN-NEW"
     assert "SN-NEW" in out["text"] and "已发货" in out["text"] and "蓝牙耳机 x1" in out["text"]
 
 
 async def test_second_turn_resolves_previous_order_sn():
-    """判据②：这一轮没主动查单（"上次那个订单呢"）⇒ 用上一轮真查到过的那一单，而不是最新那单。"""
+    """第二轮没主动查单（如"上次那个订单呢"）时，使用上一轮真正查到的那一单，而非最新那单。"""
     java = StubJava([ORDER_NEW, ORDER_OLD])
     out = await recent_orders(java, 12, last_order_sn="SN-OLD", text="上次那个订单呢")
     assert out["orderSn"] == "SN-OLD" and "SN-OLD" in out["text"]
     assert "已完成" in out["text"]
-    assert out["reused"] is True and "上一轮提到的那一单" in out["text"]   # 关联这件事本身要在依据里说清楚
+    assert out["reused"] is True and "上一轮提到的那一单" in out["text"]   # 复用逻辑须在依据文本里说清楚
 
 
 async def test_order_tool_degrades_when_channel_unavailable():
@@ -249,18 +249,18 @@ async def test_order_node_keeps_last_order_sn_in_state():
 
 
 async def test_checkpointer_carries_previous_order_across_turns():
-    """判据② 的落盘那一半：同一个 `thread_id` 的下一轮能读回上一轮的 `last_order_sn`。"""
+    """同一 `thread_id` 的下一轮能从检查点读回上一轮的 `last_order_sn`。"""
     graph = build_graph(StubJava([ORDER_NEW, ORDER_OLD]), StubSearch(), checkpointer=MemorySaver())
     cfg = {"configurable": {"thread_id": "12:sess-1"}}
     await graph.ainvoke({"user_text": "我的订单怎么还没到？", "member_id": 12, "agent_path": []}, config=cfg)
     second = await graph.ainvoke({"user_text": "上次那个订单呢", "member_id": 12, "agent_path": []}, config=cfg)
     assert second["last_order_sn"] == "SN-NEW"
     assert "SN-OLD" not in (second["grounding"].get("text") or "")   # 两单都在，但选的是上一轮那一单
-    # `agent_path` 是**每轮**的读数（⛔ 不是往恢复出来的那份后面累加）
+    # `agent_path` 每轮独立记录（不累加到恢复出来的那份后面）
     assert second["agent_path"] == ["classify", "order", "reply"]
 
 
-# ---------- ④ 路由路径可审计 ----------
+# ---------- 路由路径可审计 ----------
 
 async def test_chitchat_path_carries_no_grounding_and_uses_llm():
     graph = build_graph(StubJava(), StubSearch())
@@ -269,7 +269,7 @@ async def test_chitchat_path_carries_no_grounding_and_uses_llm():
     assert out["replies"][0][0] == "llm" and out["grounding"]["hit"] is False
 
 
-# ---------- ⑤#2（欠账批③）：精排回落的**降级原因**要跟着走上行 ----------
+# ---------- 精排回落的降级原因须随响应上行 ----------
 
 class _ShopJava:
     async def product_detail(self, product_id):
@@ -280,7 +280,7 @@ class _ShopJava:
 
 class _ShopSearch:
     async def search_texts(self, query, corpus="product", *, top_k=None, meta_fields=None):
-        # 与 A4/精排夹具同口径：文本要与 query 有**字面重叠**，否则被词面闸判 no-evidence
+        # 文本须与 query 有字面重叠，否则被词面证据门槛判为 no-evidence
         return [{"id": 1, "text": f"{query} 耳机一", "score": 0.5, "meta": {}},
                 {"id": 2, "text": f"{query} 耳机二", "score": 0.4, "meta": {}}]
 
@@ -294,21 +294,20 @@ class _ShopMem:
 
 
 class _L2Down:
-    """精排器替身：这一发**没生效**（429）—— 图必须标降级并把原因一同交出去。"""
+    """精排器替身：这一发没生效（返回 http-429），图须标降级并附上原因。"""
     async def listwise_rerank(self, query, pairs, top_k):
         return RerankOutcome(ids=[], applied=False, reason="http-429")
 
 
 async def test_shop_rerank_fallback_marks_degraded_and_carries_the_reason():
-    """欠账批③（⑤#2）：精排**没生效** ⇒ 这一轮标降级**并带上原因**。
+    """精排未生效时，本轮标记降级并携带原因字符串。
 
-    改前只有 `degraded=True` ⇒ 账本里「精排**坏了**（http-429）」与「精排**压根没装**」长得一模一样，
-    运维分不开这两种处置完全不同的情况。这个串一路上行到 `main.py` 的 `turn-degraded` 记账点
-    （落成账本字段 `degradedReason`）。
+    改前只有 `degraded=True`，运维无法区分"精排出错（http-429）"与"精排未安装"两种情形。
+    原因串一路上行到 `main.py` 的降级记账点（写入问题账本字段 `degradedReason`）。
     """
     graph = build_graph(_ShopJava(), _ShopSearch(), _ShopMem(), l2=_L2Down())
-    # 🔴 原因走 **sink**（`config['configurable']['sink']`）不走 state —— LangGraph 的 state 只认 schema
-    #    里声明过的键，`out` 里多挂的键会被丢掉（本判据第一版就栽在这里：`out["degraded_reason"]` KeyError）。
+    # 原因走 sink（`config['configurable']['sink']`）而非 state —— LangGraph state 只认 schema 里声明过的键，
+    # 多余字段会被丢弃，所以不能用 out["degraded_reason"] 读回。
     sink: dict = {}
     out = await graph.ainvoke({"user_text": "想买个通勤用的耳机，预算 500 以内",
                                "member_id": 12, "agent_path": []},
@@ -319,6 +318,6 @@ async def test_shop_rerank_fallback_marks_degraded_and_carries_the_reason():
 
 
 def test_new_state_has_no_collaborator_fields():
-    """🔴 State 会进 SQLite 快照 ⇒ 里面**不能**有不可序列化的东西（httpx 客户端）。"""
+    """State 会被序列化到 SQLite 检查点，因此不能含不可序列化的对象（如 httpx 客户端）。"""
     state = new_state(thread_id="12:s", member_id=12, session_id="s")
     assert not any(isinstance(v, object) and type(v).__module__.startswith("httpx") for v in state.values())

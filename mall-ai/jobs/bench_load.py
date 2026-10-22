@@ -1,21 +1,22 @@
-"""阶段0-3a：基准语料灌载器 —— 把 `corpus_gen` 的合成商品变成向量，写进一枚**专用**基准索引。
+"""基准语料灌载器：把 corpus_gen 生成的合成商品向量化后，写入一个专用的基准 ES 索引。
 
-为什么单独成件而不改 `jobs/embedding_job.py`：
-  1. 那件作业的对齐逻辑会**删掉 `pms` 里没有的向量文档**（`embedding_job.py:13`、`:227-229`），
-     所以基准语料绝不能灌进它管的 `ai_product_vector` —— 会在 30 秒内被清掉；
-  2. 那件是**生产链路**（商品面源 = `pms` 索引），本件是评测工装，⛔ 不许把两者拧成一团；
-  3. 现网那条的**写入**仍是「逐条 `PUT ?refresh=true`」（嵌入段批268 已改批量，`Embedder.embed_many`），
-     而本件走「批量 `/api/embed` bs=64 + `_bulk`」，就是要用同一批语料把两档的墙钟差读出来。
+为什么不直接改 jobs/embedding_job.py：
+  1. 那件作业的对齐逻辑会删除 pms 库里已不存在的向量文档（见 embedding_job.py），
+     基准语料灌进它管理的 ai_product_vector 索引会被立即清掉；
+  2. 那件是生产链路（数据源为商品表、写入线上向量索引），本件是评测工装，两者不能混用；
+  3. 生产链路的写入是逐条 PUT ?refresh=true（嵌入段已改批量，见 Embedder.embed_many），
+     本件用批量 /api/embed（bs=64）加 _bulk，目的就是用同一批语料对比两种写法的实际耗时。
 
-🔴 三条硬护栏（都在判据里有牙）：
-  - 索引名**拒收生产四枚**（`ai_product_vector` / `ai_faq_vector` / `ai_comment_vector` / `pms`）⇒ 当场抛；
-  - mapping **复用** `app/retrieval/es_hybrid.MAPPING` 那一份 ⇒ 量出来的差别只来自数据量与调参，
-    ⛔ 不许基准索引用一套更好的 mapping 去"赢"生产；
-  - 商品文档的 `publish_status`/`delete_status` **照语料原值写**（不像 `embedding_job.py:220-221` 硬编 1/0）
-    ⇒ `es_hybrid.knn()` 不带 filter 那个缺口才有东西可召。
+三条硬护栏：
+  - 索引名拒绝生产四枚索引（ai_product_vector / ai_faq_vector / ai_comment_vector / pms），
+    命中直接抛错；
+  - mapping 直接复用 app/retrieval/es_hybrid.MAPPING，保证基准索引与生产索引结构一致，
+      量出的差别只来自数据量与批量参数；
+  - 商品文档的 publish_status/delete_status 按语料原值写入（不像 embedding_job 硬编码 1/0），
+    这样 es_hybrid.knn() 不带 filter 时才能召回到下架/已删文档，暴露该缺口。
 
-零 LLM 花费（本机 ollama 的 bge-m3）、零 DDL、不碰 MySQL。
-默认只灌不删；`--recreate` 才整枚重建（且必须显式给）。
+零模型调用费用（用本机 ollama 的 bge-m3）、零 DDL、不访问 MySQL。
+默认只增量灌入不删除；只有显式传 --recreate 才重建整个索引。
 
 用法：
     python jobs/bench_load.py --products 10000 --seed 20261009 --index ai_bench_product_vector \\
@@ -40,9 +41,9 @@ from app.retrieval.es_hybrid import MAPPING  # noqa: E402
 from app.retrieval.faq_face import FAQ_INDEX  # noqa: E402
 from app.retrieval.comment_face import COMMENT_INDEX  # noqa: E402
 from jobs import corpus_gen as cg  # noqa: E402
-from jobs.embedding_job import src_hash  # noqa: E402  # 🔴 单一来源：指纹算法不许有两份
+from jobs.embedding_job import src_hash  # noqa: E402  # 复用生产作业的指纹算法，保持单一来源
 
-#: 🔴 生产四枚索引：本件一个都不许写。`pms` 是前端搜索面的读模型，另外三枚是线上 RAG 面。
+#: 生产四枚索引，本作业一律不写。pms 是前台搜索的读模型索引，另外三枚是在线 RAG 用的向量索引。
 PROTECTED_INDICES = frozenset({PROD_PRODUCT_INDEX, FAQ_INDEX, COMMENT_INDEX, "pms"})
 BENCH_INDEX_DEFAULT = "ai_bench_product_vector"
 BGE_M3_DIMS = 1024
@@ -59,13 +60,13 @@ def guard_index(name: str) -> str:
 
 
 def vector_doc(doc: cg.Doc) -> dict:
-    """一条 ES 文档，**字段面逐字对齐 `es_hybrid.MAPPING`**（⛔ 不多写：多出来的键会被 ES
-    动态映射成新字段，那会让基准索引与生产索引的结构不一致，量出来的差别就不只是数据量了）。
+    """构造一条 ES 文档，字段集合与 es_hybrid.MAPPING 完全一致，不多写字段：
+    多余的键会被 ES 动态映射成新字段，导致基准索引与生产索引结构不一致，测出的差别就不再只来自数据量。
 
-    🔴 两处与生产作业刻意不同，都是本战役要量的东西：
-      - `publish_status`/`delete_status` 用**语料原值**（不像 `embedding_job.py:220-221` 硬编 1/0）
-        ⇒ `es_hybrid.knn()` 不带 filter 那个缺口才有下架/已删文档可召；
-      - `vec` 由调用方补（本函数只管形状）。
+    两处与生产作业刻意不同，正是本基准要对比的点：
+      - publish_status/delete_status 使用语料原值（生产作业固定写 1/0），
+        这样 es_hybrid.knn() 不带 filter 时才可能召回到下架或已删除的文档；
+      - vec 向量字段由调用方补充，本函数只负责文档形状。
     """
     return {
         "product_id": doc.id,
@@ -82,7 +83,7 @@ def vector_doc(doc: cg.Doc) -> dict:
 
 
 def bulk_lines(index: str, docs: list[dict]) -> str:
-    """NDJSON：一行动作、一行文档，**结尾必须带换行**。`_id` = `product_id` ⇒ 重跑幂等（覆盖而非重复）。"""
+    """生成 NDJSON：一行动作、一行文档，结尾必须带换行。_id 取 product_id，重跑时覆盖而非重复。"""
     lines: list[str] = []
     for d in docs:
         lines.append(json.dumps({"index": {"_index": index, "_id": str(d["product_id"])}},
@@ -110,7 +111,7 @@ async def _call(client: httpx.AsyncClient, method: str, url: str, *, json_body=N
 
 
 async def ensure_index(client: httpx.AsyncClient, es: str, index: str, *, recreate: bool) -> dict:
-    """建索引（复用生产那份 MAPPING）；已存在且没给 `--recreate` ⇒ 原样留着（幂等重跑）。"""
+    """创建索引（复用生产的 MAPPING）；索引已存在且未指定 --recreate 时保持原样，可幂等重跑。"""
     code, body = await _call(client, "GET", f"{es}/{index}")
     exists = code == 200
     if exists and recreate:
@@ -125,10 +126,10 @@ async def ensure_index(client: httpx.AsyncClient, es: str, index: str, *, recrea
 
 
 async def embed_batch(client: httpx.AsyncClient, ollama: str, model: str, texts: list[str]) -> list[list[float]]:
-    """批量嵌入（`POST /api/embed`，`input` 传数组）。
+    """批量嵌入（POST /api/embed，input 传数组）。
 
-    🔴 两条 fail-loud：拿回的**条数**与**维度**都要对得上 —— 少一条就意味着语料与向量错位，
-       而错位是静默的（每条文档都拿得到"某条"1024 维向量，只是不是它自己那条）。
+    两个必须报错的检查：返回向量的条数与维度都要和输入对上。条数不一致意味着语料与向量错位，
+    而且错位是静默的——每条文档仍然能拿到一个 1024 维向量，只是不属于它自己。
     """
     code, body = await _call(client, "POST", f"{ollama}/api/embed",
                              json_body={"model": model, "input": texts}, timeout=600.0)
@@ -145,7 +146,7 @@ async def embed_batch(client: httpx.AsyncClient, ollama: str, model: str, texts:
 
 
 async def flush_bulk(client: httpx.AsyncClient, es: str, index: str, docs: list[dict]) -> int:
-    """一次 `_bulk`。返回写入条数；`errors=true` 时把前几条失败原因抛出来（⛔ 不吞）。"""
+    """执行一次 _bulk 写入，返回写入条数；响应 errors=true 时取前几条失败原因抛错，不静默吞掉。"""
     payload = bulk_lines(index, docs).encode("utf-8")
     code, body = await _call(client, "POST", f"{es}/_bulk", content=payload,
                              headers={"Content-Type": "application/x-ndjson"}, timeout=180.0)
@@ -199,9 +200,9 @@ async def run(products: int, seed: int, index: str, es: str, ollama: str, model:
         await _call(client, "POST", f"{es}/{index}/_refresh")
         refresh_secs = time.monotonic() - t0
         counted = await count_docs(client, es, index)
-        # 🔴 对账口径：**新建/重建的索引要求逐条相等**（少一条就是漏灌）；打在既有索引上（没给
-        #    --recreate）只要求「不少于」，因为那里面本来就有旧文档 —— 拿"不少于"去蒙新建那一格，
-        #    就会把"漏了 300 条"读成绿灯。
+        # 条数校验分两种：本次新建/重建的索引要求写入数与语料数逐条相等（少一条就是漏灌）；
+        # 灌入既有索引（没给 --recreate）时只要求不少于语料数，因为里面本来就有旧文档。
+        # 不能对新建的索引也放宽成「不少于」，否则漏灌会被读成通过。
         expected_exact = bool(created.get("created"))
         report = {
             "index": index, "indexCreated": created, "model": model,

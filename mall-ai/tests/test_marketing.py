@@ -1,10 +1,10 @@
-"""批77 · A6.2 营销建议链的判据。
+"""营销建议链（app/chains/marketing.py 及其在 /chat/stream 里的接线）的测试。
 
-三条口径各有一条读数：
+三条约定各有一条断言：
 
-1. **建议是有界且可机检的** —— 每个字段过范围校验，不合规**整条作废**（⛔ 不取"能用的那半"）；
-2. **只出建议、不落库** —— 卡片带 `note` 明说"我没有改动任何数据"，且 `rationale` 只做展示；
-3. 🔴 **权限门**：没有 `ai:operations` ⇒ 固定话术**且零 LLM 调用**（⛔ 不许退化成"讲讲营销常识"）。
+1. 建议是有界且可机检的 —— 每个字段过范围校验，任一字段不合规整条作废（不保留"能用的那半"）；
+2. 只出建议、不写库 —— 卡片带 `note` 明确说"我没有改动任何数据"，`rationale` 只做展示；
+3. 权限门：票上没有 `ai:operations` 作用域时返回固定话术且零次模型调用（不会退化成泛谈营销常识）。
 """
 
 from __future__ import annotations
@@ -52,15 +52,15 @@ def test_parses_percent_kind_and_tolerates_fence() -> None:
 
 
 def test_tolerates_brace_preamble_before_the_object() -> None:
-    # 🔴 批185：思考型模型先在推理里出现花括号，再给真正的对象 —— 旧的贪婪 find/rfind 会把两段
-    #     连成一段 ⇒ json.loads 失败。逐候选解析应挑出真对象（前导那个缺 amount 会被校验拒）。
+    # 思考型模型会先在推理内容里出现花括号，再给真正的 JSON 对象 —— 旧的贪婪 find/rfind 会把两段
+    #     连成一段，导致 json.loads 失败。逐候选解析应挑出真对象（前导那个缺 amount 会被校验拒）。
     raw = '先复述格式 {"name":"..","discountKind":0} 完毕。\n最终：' + OK_AMOUNT
     got = parse_proposal(raw)
     assert got.discount_kind == 0 and got.amount == 50.0
 
 
 def test_tolerates_lone_brace_inside_rationale() -> None:
-    # 🔴 批186：rationale 是自由文本，里面落单的 `}` 不该把括号计数带偏
+    # rationale 是自由文本，里面落单的 `}` 不应该把括号计数带偏
     raw = ('{"name":"双十一满减","discountKind":0,"amount":30,"minPoint":0,"days":7,'
            '"rationale":"门槛放在 } 上方一档"}')
     got = parse_proposal(raw)
@@ -89,8 +89,8 @@ def test_shape_violations_kill_the_whole_proposal(bad: str) -> None:
 
 
 def test_min_point_null_means_zero() -> None:
-    """🔴 批116：key 在但值是 null 时，旧写法 `_num(payload.get("minPoint", 0))` 先拿到 None 并抛
-    ⇒ 紧跟其后的"null→0"分支**永远不可达**（死代码）。守卫 = null 与缺省同档 ⇒ 0。"""
+    """键存在但值为 null 时，旧写法 `_num(payload.get("minPoint", 0))` 会先拿到 None 并抛异常，
+    紧跟其后的 "null→0" 分支永远不可达（死代码）。现在的规则：null 与键缺省同档，都取 0。"""
     got = parse_proposal(json.dumps({
         "name": "无门槛券", "discountKind": 0, "amount": 10,
         "minPoint": None, "days": 7, "rationale": "x",
@@ -99,7 +99,7 @@ def test_min_point_null_means_zero() -> None:
 
 
 def test_min_point_absent_still_defaults_to_zero() -> None:
-    """阳性对照：整键缺省也是 0（⛔ 没把缺省一起弄丢）。"""
+    """整键缺省时同样默认为 0（上一条的对照，缺省行为没有被弄丢）。"""
     got = parse_proposal(json.dumps({
         "name": "无门槛券", "discountKind": 0, "amount": 10, "days": 7, "rationale": "x",
     }))
@@ -125,7 +125,7 @@ def test_card_carries_hint_and_only_displayable_fields() -> None:
     assert "确认" in MARKETING_HINT and "没有改动任何数据" in MARKETING_HINT
     item = card["items"][0]
     assert item["amount"] == 50.0 and "percent" not in item
-    # ⛔ 卡片里不许出现任何"落库用"的字段（时间窗、库表列名）—— 落库 payload 由 Java 侧重建
+    # 卡片里不出现任何写库用的字段（时间窗、库表列名）—— 写库 payload 由 Java 侧重建
     assert not ({"startTime", "endTime", "couponId", "type"} & set(item))
 
 
@@ -135,7 +135,7 @@ def test_card_carries_hint_and_only_displayable_fields() -> None:
 def test_marketing_keywords_route_to_marketing_but_member_phrasing_does_not() -> None:
     assert classify("帮我发券做个活动")[0] == INTENT_MARKETING
     assert classify("来个促销方案")[0] == INTENT_MARKETING
-    # 🔴 会员口吻的「优惠券」不许被吞进营销（那是查自己的券）
+    # 会员口吻的「优惠券」不许被归入营销意图（那是查自己的券）
     assert classify("有没有优惠券")[0] == INTENT_PRODUCT
 
 
@@ -161,15 +161,15 @@ async def test_denied_without_operations_scope_and_never_calls_the_model(build_a
 
     assert "ai:operations" in body, "要把「缺哪个权限」说清楚，让运营能去开"
     assert "国庆满减券" not in body, "被拒时⛔ 不许调模型——模型输出出现在帧里就说明它被调了"
-    # ⚠️ 断**卡片的形状**而不是断 "marketing" 这个词：后者会命中 `finishReason":"marketing-denied"`
-    #    —— 那是把"分支名"当成"出了卡片"（本类第一版就是这么红的）。
+    # 断言的是卡片的形状，不是 "marketing" 这个词：后者会命中帧里的 `finishReason":"marketing-denied"`，
+    #    把"分支名"误当成"出了卡片"（本测试类的第一版就是这么判断错的）。
     assert '"kind":"marketing"' not in body and '"kind": "marketing"' not in body
 
 
 async def test_unavailable_model_degrades_to_a_fixed_line(build_app) -> None:
     from tests.conftest import open_stream
 
-    # 有权限、但模型起手就失败 ⇒ 明说"没出建议"，⛔ 不拿常识凑
+    # 有权限、但模型一调用就失败 ⇒ 明确说"没出建议"，不用泛泛的营销常识凑数
     app = build_app(scope=("chat", "ai:operations"), fail_at_start=True)
     _, headers, body = await open_stream(app, content="帮我发券做个活动")
 
