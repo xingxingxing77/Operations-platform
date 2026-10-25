@@ -1,0 +1,328 @@
+# -*- coding: utf-8 -*-
+"""L4c 独立健康检查：任务心跳判定 + 系统类事件。
+
+为什么要独立进程：worker/检测器/观察器不能自己证明自己还活着。
+本模块只做两件事：
+1. **判定**（纯函数 `evaluate`）：按 heartbeat/deadline 契约把每个作业分成
+   `healthy / stale / missing / disabled / unavailable`；⛔ "没启动"自动当停用。
+2. **记账**（`raise_incidents`）：stale/missing 用稳定指纹建系统类 incident，
+   重复巡检只累加 detect_count、不刷事件。恢复后由人关单；`append_recovery_evidence`
+   给仍在活动状态的同一 incident 补一条恢复证据（不改业务状态、不自动关单）。
+3. **补偿队列**：同一轮读 `ops_evidence_backlog` 的 failed 存量与队列可读性；
+   failed>0 或队列读不到 ⇒ 以 `system:health:ops_evidence_backlog` 稳定指纹建系统事件，
+   pending 只作为读数（正常积压不等于故障）。
+
+系统类事件的指纹统一前缀 `system:health:`；`jobs/ops_worker.py` 按这个前缀
+把它们排除在自动诊断候选之外（避免"诊断坏了→自己诊断自己"的付费循环）。
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from dataclasses import dataclass
+from typing import Iterable, Mapping
+
+from app import ops_rules
+
+SYSTEM_INCIDENT_PREFIX = "system:health:"
+SYSTEM_INCIDENT_TYPE = "SYSTEM_JOB_STALE"
+
+HEALTHY = "healthy"
+STALE = "stale"
+MISSING = "missing"
+DISABLED = "disabled"
+UNAVAILABLE = "unavailable"
+
+
+@dataclass(frozen=True)
+class JobPolicy:
+    stale_after_seconds: int
+    expected_interval_seconds: int
+    required: bool = True
+
+
+#: 作业 → 失联阈值。阈值按"预期间隔的 3 倍"推导，⛔ 固定"失败五次"代替存活判断。
+#:   ops_health 自己不由自己巡检（由外部部署监控），这里只登记它不参与缺失判定。
+JOB_POLICIES: dict[str, JobPolicy] = {
+    "ops_worker": JobPolicy(stale_after_seconds=180, expected_interval_seconds=30),
+    "ops_detect": JobPolicy(stale_after_seconds=180, expected_interval_seconds=60),
+    "ops_observe": JobPolicy(stale_after_seconds=300, expected_interval_seconds=60),
+    "ops_health": JobPolicy(stale_after_seconds=120, expected_interval_seconds=15, required=False),
+}
+
+
+@dataclass(frozen=True)
+class JobHealth:
+    job_id: str
+    status: str
+    reason: str
+    instance_id: str | None = None
+    last_started_at: dt.datetime | None = None
+    last_heartbeat_at: dt.datetime | None = None
+    last_success_at: dt.datetime | None = None
+    deadline_at: dt.datetime | None = None
+    lag_seconds: int | None = None
+    backlog: int | None = None
+    consecutive_failures: int = 0
+    error_code: str | None = None
+
+    @property
+    def healthy(self) -> bool:
+        return self.status == HEALTHY
+
+    @property
+    def needs_alert(self) -> bool:
+        return self.status in (STALE, MISSING)
+
+
+@dataclass(frozen=True)
+class BacklogHealth:
+    """证据补偿队列的可读性与存量；failed 才是故障，pending 是正常积压。"""
+
+    available: bool
+    pending: int = 0
+    failed: int = 0
+    oldest_pending: dt.datetime | None = None
+    error_code: str | None = None
+
+    @property
+    def needs_alert(self) -> bool:
+        return (not self.available) or self.failed > 0
+
+
+@dataclass(frozen=True)
+class HealthSnapshot:
+    available: bool
+    generated_at: dt.datetime
+    jobs: tuple[JobHealth, ...]
+    error_code: str | None = None
+    backlog: BacklogHealth | None = None
+
+    @property
+    def overall(self) -> str:
+        if not self.available:
+            return UNAVAILABLE
+        if any(job.needs_alert for job in self.jobs):
+            return STALE
+        if self.backlog is not None and self.backlog.needs_alert:
+            return STALE
+        if any(job.status == DISABLED for job in self.jobs):
+            return "degraded"
+        return HEALTHY
+
+    def alerts(self) -> tuple[JobHealth, ...]:
+        return tuple(job for job in self.jobs if job.needs_alert)
+
+
+def _as_dt(value) -> dt.datetime | None:
+    if isinstance(value, dt.datetime):
+        return value
+    if isinstance(value, str) and value.strip():
+        return dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    return None
+
+
+def _seconds_between(later: dt.datetime, earlier: dt.datetime | None) -> int | None:
+    if earlier is None:
+        return None
+    return max(0, int((later - earlier).total_seconds()))
+
+
+def evaluate(rows: Iterable[Mapping], *, now: dt.datetime | None = None,
+             policies: Mapping[str, JobPolicy] | None = None) -> tuple[JobHealth, ...]:
+    """纯判定：DB 行 → 每个作业的健康档位。
+
+    `rows` 的列与 `ops_job_heartbeat` 一致；未出现的必检作业 = missing（⛔ 静默略过）。
+    """
+    now = now or dt.datetime.now()
+    policies = policies or JOB_POLICIES
+    by_job = {str(row["job_id"]): row for row in rows}
+    out: list[JobHealth] = []
+    for job_id, policy in policies.items():
+        row = by_job.get(job_id)
+        if row is None:
+            if not policy.required:
+                continue
+            out.append(JobHealth(job_id=job_id, status=MISSING, reason="not_registered"))
+            continue
+        enabled = bool(row.get("enabled", 1))
+        heartbeat = _as_dt(row.get("last_heartbeat_at"))
+        success = _as_dt(row.get("last_success_at"))
+        deadline = _as_dt(row.get("deadline_at"))
+        started = _as_dt(row.get("last_started_at"))
+        base = dict(job_id=job_id, instance_id=row.get("instance_id"),
+                    last_started_at=started, last_heartbeat_at=heartbeat,
+                    last_success_at=success, deadline_at=deadline,
+                    lag_seconds=_seconds_between(now, success) if success else None,
+                    backlog=row.get("backlog"),
+                    consecutive_failures=int(row.get("consecutive_failures") or 0),
+                    error_code=row.get("last_error_code"))
+        if not enabled:
+            out.append(JobHealth(status=DISABLED, reason="explicitly_disabled", **base))
+            continue
+        if deadline is not None and deadline <= now:
+            out.append(JobHealth(status=STALE, reason="deadline_exceeded", **base))
+            continue
+        if heartbeat is None:
+            out.append(JobHealth(status=STALE, reason="no_heartbeat", **base))
+            continue
+        if (now - heartbeat).total_seconds() > policy.stale_after_seconds:
+            out.append(JobHealth(
+                status=STALE,
+                reason=f"heartbeat_older_than_{policy.stale_after_seconds}s",
+                **base))
+            continue
+        if success is None:
+            # 有心跳但从未真正完成过预定工作：可见的"启动中/空转"，不是健康
+            out.append(JobHealth(status=STALE, reason="no_successful_round", **base))
+            continue
+        out.append(JobHealth(status=HEALTHY, reason="heartbeat_fresh", **base))
+    return tuple(out)
+
+
+def _observe_backlog(db_query) -> BacklogHealth:
+    """读补偿队列存量；读不到就是 unavailable（⛔ 当作 0 条）。"""
+    try:
+        rows = list(db_query(
+            "SELECT status, COUNT(*) AS n, MIN(created_at) AS oldest"
+            " FROM ops_evidence_backlog GROUP BY status", {}) or [])
+    except Exception as exc:
+        code = "FORBIDDEN" if "denied" in str(exc).lower() else type(exc).__name__
+        return BacklogHealth(available=False, error_code=code)
+    pending = failed = 0
+    oldest = None
+    for row in rows:
+        status = str(row.get("status") or "").lower()
+        count = int(row.get("n") or 0)
+        if status == "pending":
+            pending = count
+            oldest = _as_dt(row.get("oldest"))
+        elif status == "failed":
+            failed = count
+    return BacklogHealth(available=True, pending=pending, failed=failed, oldest_pending=oldest)
+
+
+def observe_health(db_query, *, now: dt.datetime | None = None,
+                   policies: Mapping[str, JobPolicy] | None = None) -> HealthSnapshot:
+    """读运行账与补偿队列并判定；运行账不可用时返回 available=False（⛔ 报成全部健康）。"""
+    now = now or dt.datetime.now()
+    try:
+        rows = list(db_query(
+            "SELECT job_id, instance_id, enabled, last_started_at, last_heartbeat_at,"
+            " last_success_at, deadline_at, consecutive_failures, backlog, last_error_code"
+            " FROM ops_job_heartbeat", {}) or [])
+    except Exception as exc:
+        code = "FORBIDDEN" if "denied" in str(exc).lower() else type(exc).__name__
+        return HealthSnapshot(available=False, generated_at=now, jobs=(), error_code=code)
+    return HealthSnapshot(available=True, generated_at=now,
+                          jobs=evaluate(rows, now=now, policies=policies),
+                          backlog=_observe_backlog(db_query))
+
+
+def raise_incidents(conn, snapshot: HealthSnapshot, *, db_ops_module) -> list[tuple[str, int, bool]]:
+    """把 stale/missing 写成系统类 incident（稳定指纹；重复巡检只累加 detect_count）。
+
+    返回 `[(job_id, incident_id, created)]`。DB 写失败由调用方处理（巡检进程记录并退出非零）。
+    """
+    out: list[tuple[str, int, bool]] = []
+    for job in snapshot.alerts():
+        incident_id, created, _ = db_ops_module.upsert_incident_with_evidence(
+            conn,
+            fingerprint=f"{SYSTEM_INCIDENT_PREFIX}{job.job_id}",
+            incident_type=SYSTEM_INCIDENT_TYPE,
+            severity=2,
+            title=f"系统作业异常：{job.job_id}（{job.status}/{job.reason}）",
+            evidences=((4, f"system-health:{job.job_id}:{job.status}", {
+                "job_id": job.job_id,
+                "status": job.status,
+                "reason": job.reason,
+                "instance_id": job.instance_id,
+                "last_heartbeat_at": str(job.last_heartbeat_at),
+                "last_success_at": str(job.last_success_at),
+                "backlog": job.backlog,
+                "consecutive_failures": job.consecutive_failures,
+                "error_code": job.error_code,
+            }),))
+        out.append((job.job_id, incident_id, created))
+    backlog = snapshot.backlog
+    if backlog is not None and backlog.needs_alert:
+        state = "unavailable" if not backlog.available else "failed"
+        incident_id, created, _ = db_ops_module.upsert_incident_with_evidence(
+            conn,
+            fingerprint=f"{SYSTEM_INCIDENT_PREFIX}ops_evidence_backlog",
+            incident_type=SYSTEM_INCIDENT_TYPE,
+            severity=2,
+            title=f"系统作业异常：证据补偿队列（{state}）",
+            evidences=((4, f"system-health:ops_evidence_backlog:{state}", {
+                "available": backlog.available,
+                "pending": backlog.pending,
+                "failed": backlog.failed,
+                "oldest_pending": str(backlog.oldest_pending),
+                "error_code": backlog.error_code,
+            }),))
+        out.append(("ops_evidence_backlog", incident_id, created))
+    return out
+
+
+def recovery_keys(snapshot: HealthSnapshot) -> tuple[tuple[str, str], ...]:
+    """本轮需要补恢复证据的键：健康作业 + 可读且 failed=0 的补偿队列。"""
+    keys: list[tuple[str, str]] = []
+    for job in snapshot.jobs:
+        if job.healthy:
+            keys.append((job.job_id, f"status={job.status}"))
+    backlog = snapshot.backlog
+    if backlog is not None and backlog.available and backlog.failed == 0:
+        keys.append(("ops_evidence_backlog", f"failed=0;pending={backlog.pending}"))
+    return tuple(keys)
+
+
+def append_recovery_evidence(reader_query, writer_conn, snapshot: HealthSnapshot, *,
+                             db_ops_module, now: dt.datetime | None = None) -> list[tuple[str, int]]:
+    """给仍在活动状态的同一系统事件补一条恢复证据；不改状态、不自动关单。
+
+    `reader_query(sql, params)` 走 ops_reader（有 `ops_incident` 全表 SELECT）；
+    证据写入走 `db_ops.append_evidence`（ops_writer 的 G-22 授权）。
+    """
+    now = now or snapshot.generated_at
+    statuses = ", ".join(str(int(s)) for s in ops_rules.ACTIVE_STATUSES)
+    out: list[tuple[str, int]] = []
+    for key, note in recovery_keys(snapshot):
+        fingerprint = f"{SYSTEM_INCIDENT_PREFIX}{key}"
+        # 同一 incident 只补一条恢复证据：稳定 reference_id + NOT EXISTS，⛔ 每轮巡检都追加
+        reference = f"system-health:{key}:recovered"
+        rows = list(reader_query(
+            "SELECT i.id FROM ops_incident i WHERE i.fingerprint = %s"
+            f" AND i.status IN ({statuses})"
+            " AND NOT EXISTS (SELECT 1 FROM ops_incident_evidence e"
+            "  WHERE e.incident_id = i.id AND e.source_type = 4 AND e.reference_id = %s)"
+            " ORDER BY i.id DESC LIMIT 1", (fingerprint, reference)) or [])
+        if not rows:
+            continue
+        incident_id = int(rows[0]["id"])
+        db_ops_module.append_evidence(
+            writer_conn,
+            incident_id=incident_id,
+            source_type=4,
+            reference_id=reference,
+            payload={"job_id": key, "status": "healthy", "note": note,
+                     "recovered_at": now.isoformat()},
+            observed_at=now,
+            collected_by="ops_health")
+        out.append((key, incident_id))
+    return out
+
+
+def is_system_incident(fingerprint: str | None) -> bool:
+    """系统类事件不参与自动诊断（防止"诊断坏了→自己诊断自己"）。"""
+    return bool(fingerprint) and str(fingerprint).startswith(SYSTEM_INCIDENT_PREFIX)
+
+
+def open_health_store(settings):
+    """按 Settings 的库参数开一个 writer 心跳连接；不可用返回 None（作业照常跑）。"""
+    try:
+        from app import db_ops
+        cfg = db_ops.DbConfig.from_env(host=settings.ops_db_host, port=settings.ops_db_port,
+                                       database=settings.ops_db_name)
+        return db_ops.JobHealthStore(db_ops.open_writer(cfg))
+    except Exception:
+        return None
