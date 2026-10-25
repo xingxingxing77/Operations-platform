@@ -83,6 +83,9 @@ def test_logback_json_emits_the_frozen_fields():
     src = LOGBACK.read_text(encoding="utf-8")
     for field in REQUIRED_LOG_FIELDS | {"environment", "message", "stack_trace"}:
         assert f'"{field}"' in src, f"logback JSON 出口缺字段 {field}"
-    # 三段主 pattern（DEBUG/ERROR/BUSINESS）+ 记录 pattern 都应带 trace/span
-    assert src.count('"trace_id"') >= 3
-    assert src.count('"span_id"') >= 3
+    # 唯一出口 pattern（4560，root 全级别；4561/4562/4563 分流口 2026-10-26 已摘）带 trace/span
+    assert src.count('"trace_id"') == 1
+    assert src.count('"span_id"') == 1
+    # 分流口真的摘干净：多一个 456x 口就是无人接收的 TCP 重试
+    for port in ("4561", "4562", "4563"):
+        assert f":{port}<" not in src, f"分流口 {port} 未摘干净"

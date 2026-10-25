@@ -97,6 +97,7 @@ class HealthSnapshot:
     jobs: tuple[JobHealth, ...]
     error_code: str | None = None
     backlog: BacklogHealth | None = None
+    log_ingest: LogIngestHealth | None = None
 
     @property
     def overall(self) -> str:
@@ -105,6 +106,8 @@ class HealthSnapshot:
         if any(job.needs_alert for job in self.jobs):
             return STALE
         if self.backlog is not None and self.backlog.needs_alert:
+            return STALE
+        if self.log_ingest is not None and self.log_ingest.needs_alert:
             return STALE
         if any(job.status == DISABLED for job in self.jobs):
             return "degraded"
@@ -202,8 +205,72 @@ def _observe_backlog(db_query) -> BacklogHealth:
     return BacklogHealth(available=True, pending=pending, failed=failed, oldest_pending=oldest)
 
 
+@dataclass
+class LogIngestHealth:
+    """L1e 集中日志断流检查：ES 里 ops-logs-* 的最新文档距 now 多久。
+
+    2026-10-26 现证（Vector sink 停摆）：容器在跑、端口在听、无错误日志——只有"索引里
+    最新一条的时间不再前进"能暴露断流。三态：未配置（不检查、如实记 not_configured）、
+    正常、断流（stale=True 或 ES 读不到 ⇒ 告警）。
+    """
+
+    configured: bool = False
+    available: bool = True
+    docs: int | None = None
+    newest_at: dt.datetime | None = None
+    stale_seconds: int | None = None
+    stale: bool = False
+    error_code: str | None = None
+
+    @property
+    def needs_alert(self) -> bool:
+        # 已配置但读不到 ES（unavailable）与超阈值断流都告警；未配置不告警（没承诺采集）
+        return self.configured and (not self.available or self.stale)
+
+
+def _default_es_fetch(url: str, timeout: float):
+    import json as _json
+    import urllib.request
+    req = urllib.request.Request(url)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return _json.load(resp)
+
+
+def _observe_log_ingest(*, now: dt.datetime, es_url: str | None,
+                        index_pattern: str = "ops-logs-*",
+                        stale_after_seconds: int = 900,
+                        fetch=None) -> LogIngestHealth:
+    """查 ES 最新文档时间；⛔ 把"读不到"当"没有日志"（那是断流，不是空）。"""
+    if not es_url:
+        return LogIngestHealth(configured=False)
+    fetch = fetch or _default_es_fetch
+    url = f"{str(es_url).rstrip('/')}/{index_pattern}/_search?size=1&sort=@timestamp:desc&track_total_hits=true"
+    try:
+        body = fetch(url, 3.0)
+    except Exception as exc:
+        return LogIngestHealth(configured=True, available=False,
+                               error_code=type(exc).__name__)
+    hits = (body or {}).get("hits") or {}
+    total = hits.get("total")
+    docs = int(total.get("value")) if isinstance(total, dict) else (int(total) if total is not None else None)
+    rows = hits.get("hits") or []
+    newest = None
+    if rows:
+        src = rows[0].get("_source") or {}
+        newest = _as_dt(src.get("@timestamp"))
+    stale_seconds = _seconds_between(now, newest) if newest is not None else None
+    # docs=0（从未写过）不判断流：新部署的诚实空态；有文档且超阈值才断流
+    stale = bool(newest is not None and stale_seconds is not None
+                 and stale_seconds > stale_after_seconds)
+    return LogIngestHealth(configured=True, available=True, docs=docs,
+                           newest_at=newest, stale_seconds=stale_seconds, stale=stale)
+
+
 def observe_health(db_query, *, now: dt.datetime | None = None,
-                   policies: Mapping[str, JobPolicy] | None = None) -> HealthSnapshot:
+                   policies: Mapping[str, JobPolicy] | None = None,
+                   log_es_url: str | None = None,
+                   log_stale_after_seconds: int = 900,
+                   log_fetch=None) -> HealthSnapshot:
     """读运行账与补偿队列并判定；运行账不可用时返回 available=False（⛔ 报成全部健康）。"""
     now = now or dt.datetime.now()
     try:
@@ -216,7 +283,11 @@ def observe_health(db_query, *, now: dt.datetime | None = None,
         return HealthSnapshot(available=False, generated_at=now, jobs=(), error_code=code)
     return HealthSnapshot(available=True, generated_at=now,
                           jobs=evaluate(rows, now=now, policies=policies),
-                          backlog=_observe_backlog(db_query))
+                          backlog=_observe_backlog(db_query),
+                          log_ingest=_observe_log_ingest(
+                              now=now, es_url=log_es_url,
+                              stale_after_seconds=log_stale_after_seconds,
+                              fetch=log_fetch))
 
 
 def raise_incidents(conn, snapshot: HealthSnapshot, *, db_ops_module) -> list[tuple[str, int, bool]]:
@@ -261,6 +332,25 @@ def raise_incidents(conn, snapshot: HealthSnapshot, *, db_ops_module) -> list[tu
                 "error_code": backlog.error_code,
             }),))
         out.append(("ops_evidence_backlog", incident_id, created))
+    ingest = snapshot.log_ingest
+    if ingest is not None and ingest.needs_alert:
+        reason = "unavailable" if not ingest.available else "stale"
+        incident_id, created, _ = db_ops_module.upsert_incident_with_evidence(
+            conn,
+            fingerprint=f"{SYSTEM_INCIDENT_PREFIX}log_ingest",
+            incident_type=SYSTEM_INCIDENT_TYPE,
+            severity=2,
+            title=f"系统作业异常：集中日志断流（{reason}）",
+            evidences=((4, f"system-health:log_ingest:{reason}", {
+                "es_url_configured": ingest.configured,
+                "available": ingest.available,
+                "docs": ingest.docs,
+                "newest_at": str(ingest.newest_at),
+                "stale_seconds": ingest.stale_seconds,
+                "stale_after_seconds": getattr(ingest, "stale_after_seconds", None),
+                "error_code": ingest.error_code,
+            }),))
+        out.append(("log_ingest", incident_id, created))
     return out
 
 
@@ -273,6 +363,9 @@ def recovery_keys(snapshot: HealthSnapshot) -> tuple[tuple[str, str], ...]:
     backlog = snapshot.backlog
     if backlog is not None and backlog.available and backlog.failed == 0:
         keys.append(("ops_evidence_backlog", f"failed=0;pending={backlog.pending}"))
+    ingest = snapshot.log_ingest
+    if ingest is not None and ingest.configured and ingest.available and not ingest.stale and (ingest.docs or 0) > 0:
+        keys.append(("log_ingest", f"stale=0;docs={ingest.docs}"))
     return tuple(keys)
 
 

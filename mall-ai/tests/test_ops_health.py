@@ -246,3 +246,78 @@ def test_recovery_not_appended_for_alerting_job():
     assert ("ops_worker", 88) not in out
     assert out == [("ops_detect", 88)]
     assert len(appended) == 1
+
+
+# ---------------- L1e 集中日志断流检查（2026-10-26 Vector 停摆现证催生） ----------------
+
+def _es_body(newest_iso, total=100):
+    hits = {"total": {"value": total}, "hits": []}
+    if newest_iso is not None:
+        hits["hits"] = [{"_source": {"@timestamp": newest_iso}}]
+    return {"hits": hits}
+
+
+def test_log_ingest_not_configured_is_skipped_not_alerted():
+    now = dt.datetime.now(dt.timezone.utc)
+    h = ops_health._observe_log_ingest(now=now, es_url=None)
+    assert h.configured is False and h.needs_alert is False
+
+
+def test_log_ingest_fresh_index_is_not_stale():
+    now = dt.datetime.now(dt.timezone.utc)
+    h = ops_health._observe_log_ingest(
+        now=now, es_url="http://es:9200",
+        fetch=lambda url, t: _es_body((now - dt.timedelta(seconds=30)).isoformat()))
+    assert h.configured and h.available and h.stale is False and h.docs == 100
+    assert h.stale_seconds == 30 and h.needs_alert is False
+
+
+def test_log_ingest_stale_over_threshold_alerts():
+    now = dt.datetime.now(dt.timezone.utc)
+    h = ops_health._observe_log_ingest(
+        now=now, es_url="http://es:9200", stale_after_seconds=900,
+        fetch=lambda url, t: _es_body((now - dt.timedelta(seconds=4000)).isoformat()))
+    assert h.stale is True and h.needs_alert is True
+
+
+def test_log_ingest_empty_index_is_not_stale_but_visible():
+    # 从未写过（docs=0）是诚实空态，不判断流
+    now = dt.datetime.now(dt.timezone.utc)
+    h = ops_health._observe_log_ingest(
+        now=now, es_url="http://es:9200", fetch=lambda url, t: _es_body(None, total=0))
+    assert h.stale is False and h.docs == 0 and h.newest_at is None
+
+
+def test_log_ingest_es_unreachable_is_alerted_not_swallowed():
+    def boom(url, t):
+        raise ConnectionError("es down")
+    h = ops_health._observe_log_ingest(now=dt.datetime.now(dt.timezone.utc),
+                                       es_url="http://es:9200", fetch=boom)
+    assert h.configured and h.available is False and h.error_code == "ConnectionError"
+    assert h.needs_alert is True      # ⛔ 把"读不到"当"没有日志"（Vector 停摆那次就是这么漏的）
+
+
+def test_snapshot_overall_counts_log_ingest_and_raise_uses_stable_fingerprint():
+    now = dt.datetime.now(dt.timezone.utc)
+    stale = ops_health.LogIngestHealth(configured=True, available=True, docs=50,
+                                       newest_at=now - dt.timedelta(hours=2),
+                                       stale_seconds=7200, stale=True)
+    snap = ops_health.HealthSnapshot(available=True, generated_at=now, jobs=(), log_ingest=stale)
+    assert snap.overall == ops_health.STALE
+    calls = []
+
+    class FakeDbOps:
+        @staticmethod
+        def upsert_incident_with_evidence(conn, **kwargs):
+            calls.append(kwargs)
+            return 500, True, 1
+
+    out = ops_health.raise_incidents(object(), snap, db_ops_module=FakeDbOps)
+    assert [k for k, _, _ in out] == ["log_ingest"]
+    assert calls[0]["fingerprint"] == ops_health.SYSTEM_INCIDENT_PREFIX + "log_ingest"
+    # 恢复：fresh 后 recovery_keys 给出 log_ingest 键
+    fresh = ops_health.LogIngestHealth(configured=True, available=True, docs=60,
+                                       newest_at=now, stale_seconds=0, stale=False)
+    keys = ops_health.recovery_keys(ops_health.HealthSnapshot(
+        available=True, generated_at=now, jobs=(), log_ingest=fresh))
+    assert ("log_ingest", "stale=0;docs=60") in keys

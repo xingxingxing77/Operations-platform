@@ -1,6 +1,10 @@
 package com.dev.mall.portal.seckill;
 
+import com.dev.mall.common.log.OpsLogMdc;
 import com.dev.mall.common.trace.W3cTraceContext;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
 import com.dev.mall.portal.component.MessageAttemptRecorder;
 import io.micrometer.tracing.Span;
 import io.micrometer.tracing.Tracer;
@@ -51,6 +55,12 @@ public class SeckillCancelSender {
                 .at(exchange, routingKey, "mall.seckill.cancel")
                 .state(MessageAttemptRecorder.STATE_UNKNOWN, "publish-started")
                 .payload("delay_ms", delayMs, "seckill_goods_id", payload.getProductId()));
+        // L1e：投递期间的业务身份键进 MDC（同 CancelOrderSender 的口径）
+        Map<String, String> logFields = new LinkedHashMap<>();
+        logFields.put("order_id", String.valueOf(payload.getOrderId()));
+        logFields.put("message_id", messageId);
+        logFields.put("event_name", eventType);
+        try (OpsLogMdc.Scope ignored = OpsLogMdc.bind(logFields)) {
         MessageProperties properties = new MessageProperties();
         properties.setContentType(MessageProperties.CONTENT_TYPE_JSON);
         properties.setExpiration(String.valueOf(delayMs));
@@ -82,8 +92,9 @@ public class SeckillCancelSender {
                 .at(exchange, routingKey, "mall.seckill.cancel")
                 .state(MessageAttemptRecorder.STATE_UNKNOWN,
                         "send-returned:publisher-confirms-not-enabled"));
-        LOGGER.info("已投递秒杀超时取消 orderId:{} delayMs:{}", payload.getOrderId(), delayMs);
-        return messageId;
+            LOGGER.info("已投递秒杀超时取消 orderId:{} delayMs:{}", payload.getOrderId(), delayMs);
+            return messageId;
+        }
     }
 
     private Span currentSpan() {

@@ -1,5 +1,9 @@
 package com.dev.mall.portal.seckill;
 
+import com.dev.mall.common.log.OpsLogMdc;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
 import com.dev.mall.portal.component.MessageAttemptRecorder;
 import com.dev.mall.portal.component.TraceLinkRecorder;
 import io.micrometer.tracing.Span;
@@ -44,6 +48,7 @@ public class SeckillCancelReceiver {
     public void handle(Message message) {
         Span consumerSpan = startConsumerSpan(message);
         Tracer.SpanInScope scope = tracer != null && consumerSpan != null ? tracer.withSpan(consumerSpan) : null;
+        OpsLogMdc.Scope logMdc = null;
         try {
             String deliveryAttemptId = messageAttemptRecorder.newDeliveryAttemptId();
             SeckillCancelMessage payload;
@@ -59,6 +64,13 @@ public class SeckillCancelReceiver {
                 LOGGER.error("秒杀取消消息无法解析，丢弃不重投: {}", new String(message.getBody(), java.nio.charset.StandardCharsets.UTF_8), e);
                 return;
             }
+            // L1e：消费期间的业务身份键进 MDC（同 CancelOrderReceiver 的口径）
+            Map<String, String> logFields = new LinkedHashMap<>();
+            logFields.put("order_id", String.valueOf(payload.getOrderId()));
+            logFields.put("message_id", message.getMessageProperties().getMessageId());
+            logFields.put("delivery_attempt_id", deliveryAttemptId);
+            logFields.put("event_name", "seckill.cancel.delay");
+            logMdc = OpsLogMdc.bind(logFields);
             MessageAttemptRecorder.Attempt base = baseAttempt(payload.getOrderId(), message, deliveryAttemptId)
                     .withTrace(traceIdOf());
             if (traceLinkRecorder != null) {
@@ -86,6 +98,9 @@ public class SeckillCancelReceiver {
                             "auto-ack:broker-confirm-not-observed"));
             LOGGER.info("秒杀取消消息处理完成 orderId:{} processed:{}", payload.getOrderId(), processed);
         } finally {
+            if (logMdc != null) {
+                logMdc.close();
+            }
             if (scope != null) {
                 scope.close();
             }

@@ -34,6 +34,7 @@ def _snapshot_to_dict(snapshot: ops_health.HealthSnapshot) -> dict:
         "error_code": snapshot.error_code,
         "jobs": [dataclasses.asdict(job) for job in snapshot.jobs],
         "backlog": dataclasses.asdict(snapshot.backlog) if snapshot.backlog is not None else None,
+        "log_ingest": dataclasses.asdict(snapshot.log_ingest) if snapshot.log_ingest is not None else None,
     }
 
 
@@ -51,7 +52,10 @@ def _run_once(args) -> int:
                 cur.execute(sql, params)
                 return list(cur.fetchall())
 
-        snapshot = ops_health.observe_health(db_query)
+        snapshot = ops_health.observe_health(
+            db_query,
+            log_es_url=getattr(settings, "ops_log_health_es_url", None),
+            log_stale_after_seconds=getattr(settings, "ops_log_health_stale_seconds", 900))
         payload = _snapshot_to_dict(snapshot)
         if writer is not None:
             store = db_ops.JobHealthStore(writer)

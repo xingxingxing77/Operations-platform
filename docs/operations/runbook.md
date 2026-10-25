@@ -663,3 +663,31 @@ admin `GET /ops/observability/logs?trace_id=…` 回 2 条、`availability=ok`�
 
 **未做**：前端日志层（按 B11 UI 门禁先出效果图）；MDC 业务字段（order_id/correlation_id/run_id）全链路注入；
 采样率/容量/保留期实测；Vector 自身指标与缺日志告警。
+
+## 15. L4c 独立健康巡检常驻部署（`document/sh/ops-resident-health.sh`）
+
+**形态**：监督循环包住 `jobs.ops_health --loop --interval 15 --write`——巡检崩溃自动拉起
+（指数退避 2→60s），日志 `document/sh/ops-resident-health.log`。每轮做四件事：
+运行账（worker/detect/observe 心跳）+ 证据补偿队列告警 + **L1e 日志断流检查**（2026-10-26 起，
+Vector sink 停摆现证催生）+ 恢复证据回填；系统类事件指纹 `system:health:*` 不参与自动诊断。
+
+```bash
+# 起（凭据经运行时环境；⛔ 不写文件）
+source .qoder-tmp/b236/ai-env.sh && bash document/sh/ops-resident-health.sh &
+# 存活验证（一轮内两把尺）
+docker exec cm-mysql mysql -u<ops_reader> -p mall -e \
+  "SELECT job_id,instance_id,last_heartbeat_at,consecutive_failures FROM mall.ops_job_heartbeat WHERE job_id='ops_health'"
+# 断流检查读数（未配 es-url 时为 not_configured 的诚实空态）
+tail -5 document/sh/ops-resident-health.log        # JSON 快照里看 log_ingest 字段
+# 停（SIGTERM 优雅退出）
+kill <supervisor-bash-pid>
+```
+
+**断流检查配置**（Nacos `mall-ai-dev.yaml`，缺省不检查）：
+`mall.ops.log-health.es-url: http://127.0.0.1:9200`、`mall.ops.log-health.stale-seconds: 900`。
+已配置且「索引最新文档距今 > 阈值」或「ES 读不到」⇒ `system:health:log_ingest` 系统事件。
+
+**开机自起**（需用户明说才挂；agent 不代挂计划任务）：任务计划程序里加一条开机任务指向
+`bash E:\java-agent\mall-dev\document\sh\ops-resident-health.sh`（工作目录设仓库根）。
+
+**回滚**：kill supervisor → 删 `ops-resident-health.log`；事件与心跳行保留（历史事实，不回滚数据）。

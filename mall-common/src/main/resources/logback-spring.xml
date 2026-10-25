@@ -63,6 +63,8 @@
     </appender>
 
     <!--当logstash.enableInnerLog为true时启用LogStash日志输出-->
+    <!-- L1e 单一路径冻结：只发 4560（root 全级别）；4561/4562/4563 分流口已摘
+         （2026-10-26：无人接收的 TCP 重试，内容本就是 4560 的子集；见 document/vector/README.md） -->
     <condition class="ch.qos.logback.core.boolex.PropertyEqualityCondition">
         <key>ENABLE_LOG_STASH</key>
         <value>true</value>
@@ -112,133 +114,12 @@
                 </encoder>
             </appender>
 
-            <!--ERROR日志输出到LogStash-->
-            <appender name="LOG_STASH_ERROR" class="net.logstash.logback.appender.LogstashTcpSocketAppender">
-                <filter class="ch.qos.logback.classic.filter.LevelFilter">
-                    <level>ERROR</level>
-                    <onMatch>ACCEPT</onMatch>
-                    <onMismatch>DENY</onMismatch>
-                </filter>
-                <destination>${LOG_STASH_HOST}:4561</destination>
-                <addDefaultStatusListener>false</addDefaultStatusListener>
-                <encoder charset="UTF-8" class="net.logstash.logback.encoder.LoggingEventCompositeJsonEncoder">
-                    <providers>
-                        <timestamp>
-                            <timeZone>Asia/Shanghai</timeZone>
-                        </timestamp>
-                        <!--自定义日志输出格式-->
-                        <pattern>
-                            <pattern>
-                                {
-                                "project": "mall-dev",
-                                "environment": "${ENVIRONMENT:-dev}",
-                                "level": "%level",
-                                "service": "${APP_NAME:-}",
-                                "pid": "${PID:-}",
-                                "thread": "%thread",
-                                "class": "%logger",
-                                "message": "%message",
-                                "stack_trace": "%exception{20}",
-                                "trace_id": "%X{traceId:-}",
-                                "span_id": "%X{spanId:-}",
-                                "event_name": "%X{event_name:-}",
-                                "order_id": "%X{order_id:-}",
-                                "object_ref": "%X{object_ref:-}",
-                                "correlation_id": "%X{correlation_id:-}",
-                                "run_id": "%X{run_id:-}",
-                                "message_id": "%X{message_id:-}",
-                                "delivery_attempt_id": "%X{delivery_attempt_id:-}",
-                                "error_code": "%X{error_code:-}"
-                                }
-                            </pattern>
-                        </pattern>
-                    </providers>
-                </encoder>
-            </appender>
-
-            <!--业务日志输出到LogStash-->
-            <appender name="LOG_STASH_BUSINESS" class="net.logstash.logback.appender.LogstashTcpSocketAppender">
-                <destination>${LOG_STASH_HOST}:4562</destination>
-                <addDefaultStatusListener>false</addDefaultStatusListener>
-                <encoder charset="UTF-8" class="net.logstash.logback.encoder.LoggingEventCompositeJsonEncoder">
-                    <providers>
-                        <timestamp>
-                            <timeZone>Asia/Shanghai</timeZone>
-                        </timestamp>
-                        <!--自定义日志输出格式-->
-                        <pattern>
-                            <pattern>
-                                {
-                                "project": "mall-dev",
-                                "environment": "${ENVIRONMENT:-dev}",
-                                "level": "%level",
-                                "service": "${APP_NAME:-}",
-                                "pid": "${PID:-}",
-                                "thread": "%thread",
-                                "class": "%logger",
-                                "message": "%message",
-                                "stack_trace": "%exception{20}",
-                                "trace_id": "%X{traceId:-}",
-                                "span_id": "%X{spanId:-}",
-                                "event_name": "%X{event_name:-}",
-                                "order_id": "%X{order_id:-}",
-                                "object_ref": "%X{object_ref:-}",
-                                "correlation_id": "%X{correlation_id:-}",
-                                "run_id": "%X{run_id:-}",
-                                "message_id": "%X{message_id:-}",
-                                "delivery_attempt_id": "%X{delivery_attempt_id:-}",
-                                "error_code": "%X{error_code:-}"
-                                }
-                            </pattern>
-                        </pattern>
-                    </providers>
-                </encoder>
-            </appender>
-
-            <!--接口访问记录日志输出到LogStash-->
-            <appender name="LOG_STASH_RECORD" class="net.logstash.logback.appender.LogstashTcpSocketAppender">
-                <destination>${LOG_STASH_HOST}:4563</destination>
-                <addDefaultStatusListener>false</addDefaultStatusListener>
-                <encoder charset="UTF-8" class="net.logstash.logback.encoder.LoggingEventCompositeJsonEncoder">
-                    <providers>
-                        <timestamp>
-                            <timeZone>Asia/Shanghai</timeZone>
-                        </timestamp>
-                        <!--自定义日志输出格式-->
-                        <pattern>
-                            <pattern>
-                                {
-                                "project": "mall-dev",
-                                "environment": "${ENVIRONMENT:-dev}",
-                                "level": "%level",
-                                "service": "${APP_NAME:-}",
-                                "class": "%logger",
-                                "message": "%message",
-                                "trace_id": "%X{traceId:-}",
-                                "span_id": "%X{spanId:-}",
-                                "order_id": "%X{order_id:-}",
-                                "object_ref": "%X{object_ref:-}",
-                                "correlation_id": "%X{correlation_id:-}",
-                                "run_id": "%X{run_id:-}",
-                                "code": "%X{code:-}",
-                                "error_code": "%X{error_code:-}"
-                                }
-                            </pattern>
-                        </pattern>
-                    </providers>
-                </encoder>
-            </appender>
-
+            
+            
+            
             <root level="INFO">
                 <appender-ref ref="LOG_STASH_DEBUG"/>
-                <appender-ref ref="LOG_STASH_ERROR"/>
             </root>
-            <logger name="com.dev.mall.common.log.WebLogAspect" level="DEBUG">
-                <appender-ref ref="LOG_STASH_RECORD"/>
-            </logger>
-            <logger name="com.dev.mall" level="DEBUG">
-                <appender-ref ref="LOG_STASH_BUSINESS"/>
-            </logger>
         </then>
     </if>
 

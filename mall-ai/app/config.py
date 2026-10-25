@@ -230,6 +230,11 @@ class Settings:
     log_ship_port: int = 4560
     log_ship_environment: str = "dev"
 
+    # L1e 断流检查（ops_health 巡检）：es-url 不配 = 不检查（not_configured，如实记）；
+    # stale-seconds 是"索引最新文档距今多久算断流"的阈值（缺省 15 分钟）
+    ops_log_health_es_url: str | None = None
+    ops_log_health_stale_seconds: int = 900
+
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
         return {
@@ -412,6 +417,8 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         log_ship_host=_optional(tree, "mall.ai.log-ship.host"),
         log_ship_port=_int_or(tree, "mall.ai.log-ship.port", 4560),
         log_ship_environment=(_optional(tree, "mall.ai.log-ship.environment") or "dev"),
+        ops_log_health_es_url=_optional(tree, "mall.ops.log-health.es-url"),
+        ops_log_health_stale_seconds=_int_or(tree, "mall.ops.log-health.stale-seconds", 900),
     )
 
 
