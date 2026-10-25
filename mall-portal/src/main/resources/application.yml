@@ -171,6 +171,10 @@ sa-token:
 mall:
   internal:
     token: ${MALL_INTERNAL_TOKEN} #服务间内部凭据（D41）：真值只在 Nacos/环境变量。刻意不给默认值 ⇒ 没配就起不来，不会悄悄变成「凭据等于空串」
+  trace-link:
+    # L1c：MQ 消费端新 trace 与生产端 trace 的关系行（ops_trace_link）。
+    # 缺省关：先执行 ops_trace_link DDL 再打开；否则每条消息都会因表不存在告警（不阻塞业务）。
+    enabled: ${MALL_TRACE_LINK_ENABLED:false}
   security:
     # 批334 · 三轴一口径（来源轴 / 热搜轴 / 日志面）：可信代理集（对端地址精确匹配，逗号分隔；env 可覆盖）。
     # 对端 ∈ 本集 ⇒ 日志面（mall-common 的 WebLogAspect）取 X-Forwarded-For **末跳**；否则忽略 XFF、退回对端。

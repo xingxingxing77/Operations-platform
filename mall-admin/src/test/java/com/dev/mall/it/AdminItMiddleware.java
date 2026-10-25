@@ -77,10 +77,10 @@ final class AdminItMiddleware {
     /**
      * 灌完全部脚本后的期望表数（含视图）。三个模块各自的夹具不一样，期望值也各自独立：
      * mall-portal 的夹具灌完是 78 张表，admin 在此之上多了 ES 同步失败表（+1）、
-     * 评论 AI 的 2 表 + 2 视图（+4）、ops 九表（+9）、`ops_trade_event`（+1）。
+     * 评论 AI 的 2 表 + 2 视图（+4）、ops 十表（+10）、`ops_trade_event`（+1）。
      * <strong>别“顺手统一”成一个数</strong>：三个模块各自灌什么不一样，把三处改成同一个数就是拿断言去迁就假设。
      */
-    private static final int EXPECTED_TABLES = 95;   // 最后两件：+ ops_workflow_run / ops_workflow_step
+    private static final int EXPECTED_TABLES = 101;   // L1b/d/f + L1c：+ ops_trade_fact / ops_message_attempt / ops_observation_snapshot / ops_trace_link
 
     private static volatile boolean started;
 

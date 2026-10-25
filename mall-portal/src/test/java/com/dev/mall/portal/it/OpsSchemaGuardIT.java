@@ -39,7 +39,9 @@ class OpsSchemaGuardIT {
     private static final List<String> OPS_TABLES = List.of(
             "ops_incident", "ops_incident_evidence", "ops_diagnosis_run", "ops_repair_plan",
             "ops_repair_execution", "ops_audit_event", "ops_fault_injection", "ops_diagnosis_event",
-            "ops_reconcile_receipt", "ops_trade_event", "ops_workflow_run", "ops_workflow_step");
+            "ops_reconcile_receipt", "ops_trade_event", "ops_workflow_run", "ops_workflow_step",
+            "ops_detect_cursor", "ops_trade_fact", "ops_message_attempt", "ops_observation_snapshot",
+            "ops_job_heartbeat");
 
     /** 取一条标量读数；读不到就抛，避免调用方拿 null 去做"等于零"的比较。 */
     private static String one(String sql) {
@@ -73,21 +75,31 @@ class OpsSchemaGuardIT {
     }
 
     @Test
-    void tenTablesExistWithCommonColumns() {
+    void opsTablesExistWithCommonColumns() {
         String names = one("SELECT GROUP_CONCAT(table_name ORDER BY table_name) FROM information_schema.tables"
                 + " WHERE table_schema = DATABASE() AND table_name LIKE 'ops\\_%'");
-        assertThat(names).as("03 §3.1-3.12 的十二表清单").isEqualTo(String.join(",",
-                List.of("ops_audit_event", "ops_diagnosis_event", "ops_diagnosis_run", "ops_fault_injection",
-                        "ops_incident", "ops_incident_evidence", "ops_reconcile_receipt",
-                        "ops_repair_execution", "ops_repair_plan", "ops_trade_event",
+        assertThat(names).as("03 §3.1-3.19 的十八表清单").isEqualTo(String.join(",",
+                List.of("ops_audit_event", "ops_detect_cursor", "ops_diagnosis_event", "ops_diagnosis_run",
+                        "ops_fault_injection", "ops_incident", "ops_incident_evidence", "ops_job_heartbeat",
+                        "ops_message_attempt", "ops_observation_snapshot", "ops_reconcile_receipt",
+                        "ops_repair_execution", "ops_repair_plan", "ops_trace_link", "ops_trade_event", "ops_trade_fact",
                         "ops_workflow_run", "ops_workflow_step")));
 
         // 公共列补齐（共享建表脚本的片段省略不写，执行脚本必须显式加，漏了这条断言就会失败）
+        // 口径分两族：只增事实表（fact/attempt/observation）要 id + create_time；
+        // 可变状态的十二表还要 update_time 且带 ON UPDATE；
+        // `ops_detect_cursor` 与 `ops_job_heartbeat` 是两处例外（单列字符串主键 + updated_at，无 id/create_time）。
+        assertThat(count("SELECT COUNT(*) FROM (SELECT table_name FROM information_schema.columns"
+                + " WHERE table_schema = DATABASE() AND table_name LIKE 'ops\\_%'"
+                + " AND column_name IN ('id','create_time')"
+                + " GROUP BY table_name HAVING COUNT(DISTINCT column_name) = 2) t"))
+                .as("除 cursor 与 heartbeat 外的十六表都要有 id/create_time").isEqualTo(16);
+
         assertThat(count("SELECT COUNT(*) FROM (SELECT table_name FROM information_schema.columns"
                 + " WHERE table_schema = DATABASE() AND table_name LIKE 'ops\\_%'"
                 + " AND column_name IN ('id','create_time','update_time')"
                 + " GROUP BY table_name HAVING COUNT(DISTINCT column_name) = 3) t"))
-                .as("十二表都要有 id/create_time/update_time").isEqualTo(12);
+                .as("十二张可变状态表都要有 id/create_time/update_time").isEqualTo(12);
 
         assertThat(count("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE()"
                 + " AND table_name LIKE 'ops\\_%' AND column_name = 'update_time'"

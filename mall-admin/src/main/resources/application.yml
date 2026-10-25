@@ -150,6 +150,13 @@ mall:
     token: ${MALL_INTERNAL_TOKEN} #服务间内部凭据（D41）：与 mall-portal 同名键、同一真值，只在 Nacos/环境变量。刻意不给默认值 ⇒ 没配就起不来
   admin:
     register-enabled: false #/admin/register 在网关白名单里免登录，仅本地演示开启
+  ops:
+    trace:
+      # L1c：Zipkin 只读地址。留空 = 未配置 ⇒ 读口返回 ZIPKIN_NOT_CONFIGURED，
+      # ⛔ 编一个默认地址去连；真值只在 Nacos / 环境变量。
+      store-url: ${MALL_OPS_TRACE_STORE_URL:}
+      timeout-ms: ${MALL_OPS_TRACE_TIMEOUT_MS:1500}
+      max-spans: ${MALL_OPS_TRACE_MAX_SPANS:500}
   security:
     # 批325 · RL3 第二层：登录口来源解析的**可信代理集**（对端地址精确匹配，逗号分隔；env 可覆盖）。
     # 空 = 恒取对端地址 ⇒ 与批317 行为逐字相同（仓库缺省恒空 = 安全可移植）。

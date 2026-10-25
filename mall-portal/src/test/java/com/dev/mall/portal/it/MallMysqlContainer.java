@@ -77,7 +77,7 @@ final class MallMysqlContainer {
      *  加 ums_risk_event = 79；加 ums_member_ai_preference = 80；加 pms_comment_ai_fail_log = 81；
      *  加 ops 九表 = 90（OpsSchemaGuardIT 逐表点名核对形状）；加 ops_trade_event = 91（ops 契约从九表改十表）；
      *  加 ops_workflow_run / ops_workflow_step = 93（十二表）。改脚本清单必须同步这个数，否则夹具漂移当场失败。 */
-    private static final int EXPECTED_TABLES = 93;
+    private static final int EXPECTED_TABLES = 99;   // L1b/d/f + L1c：+ ops_trade_fact / ops_message_attempt / ops_observation_snapshot / ops_trace_link
 
     private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
             .withDatabaseName("mall_it")
