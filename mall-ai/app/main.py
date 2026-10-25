@@ -22,6 +22,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.analysis.comment_analysis import CommentAnalyzer, AnalysisUnavailable
+from app import log_shipping
 from app.config import load_settings
 from app.frames import ask, card, delta, done
 from app.java_client import JavaClient
@@ -149,6 +150,8 @@ async def lifespan(app: FastAPI):
     """启动时按顺序装配各能力对象并挂到 app.state，关闭时释放 checkpoint 与 HTTP 客户端。"""
     settings = load_settings()
     app.state.settings = settings
+    # L1e：集中日志出口（缺省关；启用即把本进程日志按冻结白名单发 Vector 4560）
+    app.state.log_ship = log_shipping.attach_from_settings(settings)
     app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=3.0), trust_env=False)
     # trust_env=False 是必需的：httpx 默认会读 Windows 系统代理（registry），
     # 把发给 127.0.0.1:9200、127.0.0.1:8848 这类本机地址的请求也交给代理，

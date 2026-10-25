@@ -29,7 +29,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from app import db_ops, ops_actions, ops_events, ops_state, tracing
+from app import db_ops, log_shipping, ops_actions, ops_events, ops_state, tracing
 from app.agents import ops_diagnosis
 from app.ops_concurrency import ModelCallGate
 from app.tracecontext import TraceContext, parse_traceparent
@@ -249,22 +249,24 @@ async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
     """worker 入口：可选开一条后台根 trace（L1c），再交 `_run_diagnosis` 执行。
 
     `trace_settings` 缺省 None = 不导出（单测/离线路径）；生产 CLI 与常驻 worker 传设置。
+    L1e：整条 run 的日志绑 run_id —— executor/账本/trace 关联的读数可在集中日志按 run 检索。
     """
-    if trace_settings is None:
-        return await _run_diagnosis(run_id, runtime=runtime, **kwargs)
-    exporter = tracing.get_exporter(trace_settings)
-    root_ctx, start_ns, token = tracing.begin_root()
-    result: dict = {"result": "FAILED"}
-    try:
-        result = await _run_diagnosis(run_id, runtime=runtime,
-                                      trace_ctx=root_ctx, **kwargs)
-        return result
-    finally:
-        tracing.end_root(
-            exporter, root_ctx, start_ns, token, name="ops.diagnosis.run",
-            tags={"run_id": run_id, "worker_id": runtime.worker_id,
-                  "result": result.get("result"),
-                  "final_status": result.get("final_status")})
+    with log_shipping.log_fields(run_id=run_id):
+        if trace_settings is None:
+            return await _run_diagnosis(run_id, runtime=runtime, **kwargs)
+        exporter = tracing.get_exporter(trace_settings)
+        root_ctx, start_ns, token = tracing.begin_root()
+        result: dict = {"result": "FAILED"}
+        try:
+            result = await _run_diagnosis(run_id, runtime=runtime,
+                                          trace_ctx=root_ctx, **kwargs)
+            return result
+        finally:
+            tracing.end_root(
+                exporter, root_ctx, start_ns, token, name="ops.diagnosis.run",
+                tags={"run_id": run_id, "worker_id": runtime.worker_id,
+                      "result": result.get("result"),
+                      "final_status": result.get("final_status")})
 
 
 async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,

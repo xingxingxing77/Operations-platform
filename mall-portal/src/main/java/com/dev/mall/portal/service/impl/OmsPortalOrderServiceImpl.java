@@ -5,6 +5,7 @@ import cn.hutool.core.collection.CollUtil;
 import com.github.pagehelper.PageHelper;
 import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.exception.Asserts;
+import com.dev.mall.common.log.OpsLogMdc;
 import com.dev.mall.common.service.RedisService;
 import com.dev.mall.mapper.*;
 import com.dev.mall.model.*;
@@ -235,32 +236,38 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             orderItem.setOrderSn(order.getOrderSn());
         }
         orderItemDao.insertList(orderItemList);
-        //如使用优惠券，更新券的使用状态并挂到本单上，会员侧才能查到「用在哪单」
-        if (orderParam.getCouponId() != null) {
-            bindCouponToOrder(orderParam.getCouponId(), currentMember.getId(), order.getId(), order.getOrderSn());
-        }
-        //如使用积分需要扣除积分（use_integration 已在 insert 前写入订单，这里只扣会员积分）
-        if (orderParam.getUseIntegration() != null) {
-            if(currentMember.getIntegration()==null){
-                currentMember.setIntegration(0);
+        // L1e：订单落库拿到 id 后绑 order_id —— 券/积分/事实记录/超时取消注册的当条日志可按订单检索集中日志；
+        // 落库前的校验与试算日志不绑（那时订单身份还不存在，不预造）
+        try (OpsLogMdc.Scope ignored = OpsLogMdc.bind(java.util.Map.of(
+                "order_id", String.valueOf(order.getId()),
+                "event_name", "order.submit"))) {
+            //如使用优惠券，更新券的使用状态并挂到本单上，会员侧才能查到「用在哪单」
+            if (orderParam.getCouponId() != null) {
+                bindCouponToOrder(orderParam.getCouponId(), currentMember.getId(), order.getId(), order.getOrderSn());
             }
-            memberService.updateIntegration(currentMember.getId(), currentMember.getIntegration() - orderParam.getUseIntegration());
-        }
-        //删除购物车中的下单商品
-        deleteCartItemList(cartPromotionItemList, currentMember);
-        // L1b：订单、库存预占、优惠券锁定三条事实与上面的业务写同事务。
-        recordSubmitFacts(order, orderItemList, orderParam, idempotencyKey);
-        //超时取消消息必须在事务提交后投递：本方法在事务内，若在提交前发送，回滚后会留下一条指向不存在订单的取消消息
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                sendDelayMessageCancelOrder(order.getId());
+            //如使用积分需要扣除积分（use_integration 已在 insert 前写入订单，这里只扣会员积分）
+            if (orderParam.getUseIntegration() != null) {
+                if(currentMember.getIntegration()==null){
+                    currentMember.setIntegration(0);
+                }
+                memberService.updateIntegration(currentMember.getId(), currentMember.getIntegration() - orderParam.getUseIntegration());
             }
-        });
-        Map<String, Object> result = new HashMap<>();
-        result.put("order", order);
-        result.put("orderItemList", orderItemList);
-        return result;
+            //删除购物车中的下单商品
+            deleteCartItemList(cartPromotionItemList, currentMember);
+            // L1b：订单、库存预占、优惠券锁定三条事实与上面的业务写同事务。
+            recordSubmitFacts(order, orderItemList, orderParam, idempotencyKey);
+            //超时取消消息必须在事务提交后投递：本方法在事务内，若在提交前发送，回滚后会留下一条指向不存在订单的取消消息
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    sendDelayMessageCancelOrder(order.getId());
+                }
+            });
+            Map<String, Object> result = new HashMap<>();
+            result.put("order", order);
+            result.put("orderItemList", orderItemList);
+            return result;
+        }
     }
     /**
      * 下单与结算试算接口共用的金额计算：购物车 → 订单明细 → 优惠券分摊 → 积分分摊 → 实付金额。
@@ -438,30 +445,35 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     @Override
     @Transactional
     public Integer paySuccess(Long orderId, Integer payType, String source) {
-        // 幂等保护：只有把订单从「待付款」改成「已支付」的那次调用才继续扣库存；
-        // 重复回调拿到 0 行，直接返回，避免二次扣减库存
-        if (!paymentIdempotentGuard.markPaidById(orderId, payType)) {
-            return 0;
+        // L1e：支付入账期间绑 order_id —— 幂等/扣库存/事实记录的当条日志可按订单检索集中日志
+        try (OpsLogMdc.Scope ignored = OpsLogMdc.bind(java.util.Map.of(
+                "order_id", String.valueOf(orderId),
+                "event_name", "order.pay.success"))) {
+            // 幂等保护：只有把订单从「待付款」改成「已支付」的那次调用才继续扣库存；
+            // 重复回调拿到 0 行，直接返回，避免二次扣减库存
+            if (!paymentIdempotentGuard.markPaidById(orderId, payType)) {
+                return 0;
+            }
+            OmsOrderDetail orderDetail = portalOrderDao.getDetail(orderId);
+            if (orderDetail == null) {
+                return 0;
+            }
+            // 支付成功是积分与成长值的入账时点：把本单应赠的积分和成长值写回会员。
+            // 幂等由上方的状态更新保证，重复回调在 markPaidById 就返回 0，不会走到这里；
+            // 未支付就取消或超时的订单不会经过这一段，因此没有需要回收的账。
+            memberService.addIntegrationAndGrowth(orderDetail.getMemberId(),
+                    orderDetail.getIntegration(), orderDetail.getGrowth());
+            //扣减真实库存，同时释放下单时锁定的数量（同一条 SQL 同时减 stock 与 lock_stock）
+            deductSkuStockForPayment(orderDetail.getOrderItemList(), orderId);
+            // 事务性发件箱（Outbox）：支付事件与上面三处副作用在同一事务内提交。
+            // 刻意放在最后且不捕获异常——事件写不进去就整笔回滚，由回调方重发收敛；
+            // 开关关闭时这行是空操作（TradeEventRecorder 首行短路）。
+            tradeEventRecorder.recordPaid(orderId, orderDetail.getOrderSn(), source, payType,
+                    orderDetail.getOrderItemList().size());
+            // L1b：支付入账事实（仅这次 0→1 的调用会走到这里）
+            recordPaymentPosted(orderDetail, payType, source);
+            return orderDetail.getOrderItemList().size();
         }
-        OmsOrderDetail orderDetail = portalOrderDao.getDetail(orderId);
-        if (orderDetail == null) {
-            return 0;
-        }
-        // 支付成功是积分与成长值的入账时点：把本单应赠的积分和成长值写回会员。
-        // 幂等由上方的状态更新保证，重复回调在 markPaidById 就返回 0，不会走到这里；
-        // 未支付就取消或超时的订单不会经过这一段，因此没有需要回收的账。
-        memberService.addIntegrationAndGrowth(orderDetail.getMemberId(),
-                orderDetail.getIntegration(), orderDetail.getGrowth());
-        //扣减真实库存，同时释放下单时锁定的数量（同一条 SQL 同时减 stock 与 lock_stock）
-        deductSkuStockForPayment(orderDetail.getOrderItemList(), orderId);
-        // 事务性发件箱（Outbox）：支付事件与上面三处副作用在同一事务内提交。
-        // 刻意放在最后且不捕获异常——事件写不进去就整笔回滚，由回调方重发收敛；
-        // 开关关闭时这行是空操作（TradeEventRecorder 首行短路）。
-        tradeEventRecorder.recordPaid(orderId, orderDetail.getOrderSn(), source, payType,
-                orderDetail.getOrderItemList().size());
-        // L1b：支付入账事实（仅这次 0→1 的调用会走到这里）
-        recordPaymentPosted(orderDetail, payType, source);
-        return orderDetail.getOrderItemList().size();
     }
 
     @Override
@@ -547,6 +559,15 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     @Override
     @Transactional
     public void cancelOrder(Long orderId, Long memberId) {
+        // L1e：取消期间绑 order_id —— 状态更新/库存券积分释放/事实记录的当条日志可按订单检索集中日志
+        try (OpsLogMdc.Scope ignored = OpsLogMdc.bind(java.util.Map.of(
+                "order_id", String.valueOf(orderId),
+                "event_name", "order.cancel"))) {
+            doCancelOrder(orderId, memberId);
+        }
+    }
+
+    private void doCancelOrder(Long orderId, Long memberId) {
         //查询未付款的取消订单；memberId 非空时按归属过滤，为 null 表示系统（MQ 超时取消）发起
         OmsOrderExample example = new OmsOrderExample();
         OmsOrderExample.Criteria criteria = example.createCriteria()

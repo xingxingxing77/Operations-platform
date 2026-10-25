@@ -223,6 +223,13 @@ class Settings:
     # L2b 进程内共享模型调用并发闸（验收档：进程级最多 2 个模型请求；⛔ 这是进程内闸，不是全局闸）
     ops_diag_max_model_call_concurrency: int = 2
 
+    # L1e 集中日志出口（app/log_shipping.py 的 VectorJsonHandler）：缺省全关 ⇒ 不挂 handler，
+    # 零行为变化；启用需 host 在场（attach_from_settings 对「开而不配」fail-loud）。
+    log_ship_enabled: bool = False
+    log_ship_host: str | None = None
+    log_ship_port: int = 4560
+    log_ship_environment: str = "dev"
+
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
         return {
@@ -399,6 +406,12 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         ops_diag_fx_rate_version=(_optional(tree, "mall.ops.diagnosis.fx-rate-version") or "v1"),
         ops_diag_max_model_call_concurrency=_int_or(
             tree, "mall.ops.diagnosis.max-model-call-concurrency", 2),
+        # L1e 集中日志出口四键（缺省关）：enabled 走文本真值解析，与 YAML 布尔两种写法都兼容
+        log_ship_enabled=(_optional(tree, "mall.ai.log-ship.enabled") or "").strip().lower()
+            in ("1", "true", "yes", "on"),
+        log_ship_host=_optional(tree, "mall.ai.log-ship.host"),
+        log_ship_port=_int_or(tree, "mall.ai.log-ship.port", 4560),
+        log_ship_environment=(_optional(tree, "mall.ai.log-ship.environment") or "dev"),
     )
 
 

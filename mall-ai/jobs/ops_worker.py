@@ -386,6 +386,9 @@ def main(argv: list[str] | None = None) -> int:
     settings = load_settings()
     if args.worker_id:
         settings = dataclasses.replace(settings, ops_worker_id=args.worker_id)
+    # L1e：常驻 worker 与服务进程同一条集中日志出口（缺省关；CLI 侧经 product_lifespan 已挂）
+    from app import log_shipping
+    log_shipping.attach_from_settings(settings)
     try:
         result = asyncio.run(_run(settings, once=args.once,
                                   max_concurrent=args.max_concurrent,

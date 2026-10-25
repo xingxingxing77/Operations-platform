@@ -55,7 +55,9 @@ def test_vector_reads_json_on_4560_and_redacts_before_index():
     sink = cfg["sinks"]["es_ops_logs"]
     assert sink["type"] == "elasticsearch"
     assert sink["inputs"] == ["ops_logs_redact"]
-    assert sink["index"] == "ops-logs-%Y.%m.%d"
+    # d9e78426 部署修正后 sink 走 Vector 现行 bulk API：索引名在 bulk.index（旧 key 是顶层 index）
+    assert sink["mode"] == "bulk"
+    assert sink["bulk"]["index"] == "ops-logs-%Y.%m.%d"
     assert sink["auth"]["strategy"] == "basic"
     assert "${ES_ENDPOINT}" == sink["endpoint"]
     assert sink["buffer"]["when_full"] == "drop_newest"

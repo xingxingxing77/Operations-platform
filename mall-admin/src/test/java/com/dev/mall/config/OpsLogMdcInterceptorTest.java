@@ -80,6 +80,30 @@ class OpsLogMdcInterceptorTest {
     @Test
     void nonObservabilityPathLeavesMdcUntouched() {
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/ops/diagnoses/60");
+        // 挂载面扩到诊断读口后，这条路径现在会绑 run_id —— 见下面 runIdPathsBind 一格
+        interceptor.preHandle(request, response, new Object());
+        assertThat(MDC.get("order_id")).isNull();
+        assertThat(MDC.get("run_id")).isEqualTo("60");
+        interceptor.afterCompletion(request, response, new Object(), null);
+        assertThat(MDC.get("run_id")).isNull();
+    }
+
+    @Test
+    void runIdPathsBindRunId() {
+        for (String path : new String[]{"/ops/diagnoses/60", "/ops/diagnoses/60/agents",
+                "/ops/diagnoses/60/messages", "/ops/diagnosis-tickets/60"}) {
+            MockHttpServletRequest request = new MockHttpServletRequest("GET", path);
+            interceptor.preHandle(request, response, new Object());
+            assertThat(MDC.get("run_id")).as(path).isEqualTo("60");
+            assertThat(MDC.get("order_id")).as(path).isNull();
+            interceptor.afterCompletion(request, response, new Object(), null);
+            assertThat(MDC.get("run_id")).as(path + " 收尾后恢复").isNull();
+        }
+    }
+
+    @Test
+    void trulyUnrelatedPathLeavesMdcUntouched() {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/product/list");
         interceptor.preHandle(request, response, new Object());
         assertThat(MDC.get("order_id")).isNull();
         assertThat(MDC.get("run_id")).isNull();

@@ -73,9 +73,9 @@ public class AdminAuthWebConfig {
                 registry.addInterceptor(new AdminLoginInterceptor())
                         .addPathPatterns("/**")
                         .excludePathPatterns(WHITE_LIST);
-                // L1e：观测读口的日志绑 order_id/run_id（审计语义），只挂 /ops/observability/**
+                // L1e：观测/诊断读口的日志绑 order_id/run_id（审计语义）
                 registry.addInterceptor(new OpsLogMdcInterceptor())
-                        .addPathPatterns("/ops/observability/**");
+                        .addPathPatterns("/ops/observability/**", "/ops/diagnoses/**", "/ops/diagnosis-tickets/**");
             }
         };
     }

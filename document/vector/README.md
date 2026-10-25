@@ -62,6 +62,8 @@ ES_ENDPOINT=http://127.0.0.1:9200 ES_USER=ops_log_writer ES_PASSWORD=... \
 ## 未做
 
 - 采样率、容量与保留期未实测（ILM 14 天已建；磁盘缓冲 1 GiB 的容量账未按部署机测算）。
-- 业务身份键 MDC 注入未铺完的路径：portal 下单/支付回调/秒杀、admin 诊断读口（run_id）、
-  mall-ai（Python，不经本 logback 通路）；gateway 的 trace_id 在 reactive 线程上 MDC 不达。
+- 业务身份键 MDC 注入已铺（2026-10-25/26 两批）：admin 观测与诊断读口（order_id/run_id）、
+  portal 取消单收发两端/支付入账/下单落库后/直接取消；mall-ai 侧经 `app/log_shipping.py`
+  直发同一条 4560（`mall.ai.log-ship.*` 四键缺省关，启用需在 Nacos 配 host）。
+  **仍未铺**：portal 秒杀链路；gateway 的 trace_id 在 reactive 线程上 MDC 不达。
 - 4561/4562/4563 分流口未摘（无人接收的 TCP 重试；部署侧处理，见上「只接 4560」）。
