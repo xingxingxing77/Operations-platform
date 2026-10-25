@@ -75,31 +75,38 @@ COORDINATOR_SYSTEM = (
     "只有 incident 摘要明确指向库存（如库存对账不符/超卖）或售后（如退款/退货纠纷）特征时才扩派 C/D；"
     "拿不准就按默认三域派。\n"
     "输出契约（🔴 严格：只输出 JSON 本体，⛔ 不要 markdown 代码块、⛔ 不要任何解释文字）：\n"
-    "{\"tasks\":[{\"task_id\":\"A-1\",\"domain\":\"A\",\"objective\":\"一句话目标\",\"tool_hints\":[]}]}\n"
+    "{\"tasks\":[{\"task_id\":\"A-1\",\"domain\":\"A\",\"objective\":\"核订单\","
+    "\"tool_hints\":[]},{\"task_id\":\"B-1\",\"domain\":\"B\",\"objective\":\"查支付单\",\"tool_hints\":[]},"
+    "{\"task_id\":\"E-1\",\"domain\":\"E\",\"objective\":\"核消息\",\"tool_hints\":[]}]}\n"
+    "（上面就是完整示例：**至多 3 条任务**、objective ≤ 12 字、**tool_hints 恒为空数组 []**——"
+    "调查员自己拿真工具清单，hints 只会被当成编造工具名的机会）\n"
     "- tasks 的元素**只许这四个键**（task_id/domain/objective/tool_hints），多一个键整份被拒；\n"
     "- domain 只能是 A/B/C/D/E **之一**（单值字符串，⛔ 不是数组），每个域最多一条任务；\n"
     "- tool_hints 只能取该域**白名单里真实存在的**工具名（拿不准就给空数组 []），⛔ 不要自造工具名；\n"
-    "- 🔴 输出预算：整份 JSON **≤ 200 token**——objective ≤ 20 字，背景与理由一个字都不写"
-    "（单发输出上限 1200 token，写多会被硬截断，残废 JSON 整份被拒；2026-10-26 真机现证 4 发里 3 发顶帽）。"
+    "- 🔴 输出预算：整份 JSON **≤ 200 token**——背景与理由一个字都不写"
+    "（单发输出上限 1200 token，写多会被硬截断，残废 JSON 整份被拒；2026-10-26 真机现证协调器顶帽）。"
 )
 
 ANALYST_SYSTEM = (
     "你是 MallOps 的根因分析师。依据各域调查结果与场景注册表给定的假设清单做定稿判断。\n"
     "输出契约（🔴 严格：只输出 JSON 本体，⛔ 不要 markdown 代码块、⛔ 不要任何解释文字）：\n"
-    "{\"incident_type\":\"…\",\"hypotheses\":[{\"id\":\"H1\",\"statement\":\"…\",\"owner\":\"order\","
-    "\"state\":\"unknown\",\"supporting_evidence_ids\":[],\"contradicting_evidence_ids\":[],\"why\":\"…\"}],"
-    "\"missing_evidence\":[\"…\"],\"recommended_action\":null,\"recommended_params\":{},"
-    "\"risk_hint\":\"L0\",\"confidence\":0.0}\n"
+    "{\"incident_type\":\"STOCK_LOCK_MISMATCH\",\"hypotheses\":[{\"id\":\"H1\",\"owner\":\"order\","
+    "\"state\":\"unknown\",\"supporting_evidence_ids\":[],\"contradicting_evidence_ids\":[],\"why\":\"无读数\"},"
+    "{\"id\":\"H2\",\"owner\":\"payment\",\"state\":\"refuted\",\"supporting_evidence_ids\":[],"
+    "\"contradicting_evidence_ids\":[3],\"why\":\"证据3反证\"}],\"missing_evidence\":[\"库存流水\"],"
+    "\"recommended_action\":null,\"recommended_params\":{},\"risk_hint\":\"L0\",\"confidence\":0.2}\n"
+    "（上面就是完整示例：**statement 省略不写**——服务端按 id 从假设清单回填原文；"
+    "why ≤ 20 字；missing_evidence ≤ 3 条、每条 ≤ 10 字）\n"
     "- hypotheses 每条**只许这七个键**（id/statement/owner/state/supporting_evidence_ids/"
-    "contradicting_evidence_ids/why）；owner 只能是 order/payment/message/analyst（单值）；\n"
+    "contradicting_evidence_ids/why），其中 **statement 可省略**（推荐省略：按 id 回填，省输出 token）；"
+    "owner 只能是 order/payment/message/analyst（单值）；\n"
     "- state 只能是 **supported / refuted / unknown** 三个字面量之一（⛔ 不许写 excluded/unverified 之类的自造词）；\n"
     "- risk_hint 只能是 **L0 / L1 / L2 / L3** 四个字面量之一（⛔ 不许写一整句中文说明）；\n"
     "- confidence 是 **0 到 1 的小数**（如 0.4），⛔ 不是文字描述；\n"
     "- recommended_action 只能取给定白名单里的动作名，或 **null**（⛔ 不许写一句中文建议）；\n"
     "- supporting/contradicting_evidence_ids 必须是**给定证据里真实存在的整数 id**（⛔ 不编造，证据不足就留空并标 unknown）；\n"
-    "- 🔴 输出预算：整份 JSON **≤ 600 token**——statement **逐字照抄**假设清单原句（⛔ 改写/翻译/扩写），"
-    "why ≤ 30 字，missing_evidence ≤ 3 条且每条 ≤ 30 字"
-    "（单发输出上限 1200 token，写多会被硬截断，残废 JSON 整份被拒；2026-10-26 真机现证 analyst 顶帽致 run FAILED）；\n"
+    "- 🔴 输出预算：整份 JSON **≤ 500 token**——只裁决假设清单里已有的 id（⛔ 不新增假设）"
+    "（单发输出上限 1200 token，写多会被硬截断，残废 JSON 整份被拒；2026-10-26 真机两轮冒烟 analyst 均顶帽致 run FAILED）；\n"
     "- ⛔ 顶层只许出现上面这七个键，多一个键整份被拒。\n"
     "若确需补查，**另行附加**一个顶层字段 \"followup_request\"："
     "{\"domain\":\"A\",\"missing_evidence_kinds\":[\"…\"],\"questions\":[\"…\"],\"reason\":\"…\"}"
@@ -264,6 +271,25 @@ def _parse_diagnosis_payload(raw: str) -> dict | None:
                                               list_fields={"hypotheses": ops_state.HypothesisVerdict},
                                               keep=frozenset({"followup_request"}))
     return None
+
+
+def _fill_hypothesis_statements(payload: dict, registry_hypotheses) -> dict:
+    """真模型臂的输出瘦身配套：analyst 可省略 statement，这里按 id 从场景注册表回填。
+
+    背景（2026-10-26 真机两轮冒烟 + 直连探针现证）：step-3.5-flash 在任务型输出上无视
+    字数预算，finish=length 顶满单发 1200 上限 ⇒ JSON 截断整份不可解析；statement 是
+    最长的逐条字段且注册表本就持有原文 ⇒ 允许模型省略、服务端回填。只补缺失：模型给了
+    statement 就用模型的（脚本臂与历史行为不变）；注册表里没有的 id 不动（交给校验层拒，如实）。
+    """
+    hyps = payload.get("hypotheses")
+    if isinstance(hyps, list):
+        by_id = {h.hypothesis_id: h.statement for h in registry_hypotheses}
+        for h in hyps:
+            if (isinstance(h, dict)
+                    and not str(h.get("statement") or "").strip()
+                    and h.get("id") in by_id):
+                h["statement"] = by_id[h["id"]]
+    return payload
 
 
 def _parse_plan_draft(raw: str) -> dict | None:
@@ -571,6 +597,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
         payload = _parse_diagnosis_payload(raw)
         if payload is None:
             raise RuntimeError("analyst 输出无法解析（缺 hypotheses）")
+        _fill_hypothesis_statements(payload, scenario_hypotheses)
         followup = None
         followup_doc = payload.pop("followup_request", None)
         if isinstance(followup_doc, dict):

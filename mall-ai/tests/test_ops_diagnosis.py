@@ -2390,3 +2390,26 @@ def test_record_root_trace_link_skips_without_valid_trigger():
         rt, {"id": 9, "incident_id": 7, "trace_id": "not-a-traceparent", "order_id": 42},
         ctx) is False
     assert links == []
+
+
+# ---------------- L2c 真模型臂：statement 服务端回填（输出瘦身配套） ----------------
+
+def test_fill_hypothesis_statements_fills_missing_and_keeps_given():
+    """analyst 省略 statement ⇒ 按注册表 id 回填；给了的照用；注册表外的 id 不动（交给校验拒）。"""
+    from app.agents.ops_diagnosis import _fill_hypothesis_statements
+    from app.ops_scenarios import HypothesisSpec
+
+    def spec(hid, domain, statement):
+        return HypothesisSpec(hypothesis_id=hid, domain=domain, statement=statement,
+                              required_evidence=(), applicable_conditions=(), confounders=(),
+                              source_refs=(), supporting_evidence=(), refuting_evidence=())
+    registry = [spec("H1", "order", "订单状态与库存账不符"), spec("H2", "payment", "支付回调迟到")]
+    payload = {"hypotheses": [
+        {"id": "H1", "owner": "order", "state": "unknown"},                       # 省略 statement
+        {"id": "H2", "statement": "模型自己写的", "owner": "payment", "state": "supported"},  # 模型给了
+        {"id": "H9", "owner": "analyst", "state": "unknown"},                     # 注册表外：不动
+    ]}
+    out = _fill_hypothesis_statements(payload, registry)
+    assert out["hypotheses"][0]["statement"] == "订单状态与库存账不符"
+    assert out["hypotheses"][1]["statement"] == "模型自己写的"
+    assert "statement" not in out["hypotheses"][2]     # 注册表外不编造（校验层如实拒）
