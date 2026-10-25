@@ -29,11 +29,12 @@ public class TraceLinkRecorder {
     private static final Logger LOGGER = LoggerFactory.getLogger(TraceLinkRecorder.class);
 
     private static final String INSERT_SQL =
-            "INSERT INTO ops_trace_link (source_trace_id, source_span_id, target_trace_id,"
+            // INSERT IGNORE：唯一键冲突 = no-op，且**不需要 UPDATE 权限**（ops_writer/mall_portal 只有
+            // SELECT/INSERT；用 ON DUPLICATE KEY UPDATE id=id 会在重复投递时被 1142 拒掉）。
+            "INSERT IGNORE INTO ops_trace_link (source_trace_id, source_span_id, target_trace_id,"
                     + " target_span_id, relation_type, source_event_id, object_type, object_id,"
                     + " order_id, run_id, occurred_at, observed_at, source)"
-                    + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
-                    + " ON DUPLICATE KEY UPDATE id = id";
+                    + " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
     private final JdbcTemplate jdbc;
     private final boolean enabled;

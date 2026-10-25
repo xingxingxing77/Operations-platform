@@ -32,6 +32,7 @@ from typing import Any, Callable
 from app import db_ops, ops_actions, ops_events, ops_state, tracing
 from app.agents import ops_diagnosis
 from app.ops_concurrency import ModelCallGate
+from app.tracecontext import TraceContext, parse_traceparent
 
 LOGGER = logging.getLogger("mall-ai.ops_diagnose")
 
@@ -89,6 +90,8 @@ class DiagnosisRuntime:
     event_persist_factory: Callable[[int, str, int], Callable[[dict], int]]
     draft_plan_factory: Callable[[int, str, int], Callable[..., int | None]]
     runbook_retrieve: Callable | None = None
+    #: L1c：worker 根 trace 与触发 trace 的关系行写入（缺触发 trace 时不调用）
+    trace_link_writer: Callable[..., bool] | None = None
 
 
 class BudgetGate:
@@ -213,14 +216,66 @@ def draft_plan_best_effort(*, draft_writer: Callable[..., int | None], events,
     return None if plan_id is None else int(plan_id)
 
 
+def record_root_trace_link(runtime: DiagnosisRuntime, run: dict,
+                           root_ctx: TraceContext) -> bool:
+    """把触发 trace → worker 新 trace 的关系行写进 `ops_trace_link`（L1c）。
+
+    触发 trace 取 `ops_diagnosis_run.trace_id`（建 run 时由 admin 从当前 span 写入）；
+    缺失/非法 ⇒ 不写关系行（⛔ 编一个源 span），worker 根 span 照常导出。
+    """
+    writer = getattr(runtime, "trace_link_writer", None)
+    trigger = parse_traceparent(run.get("trace_id"))
+    if writer is None or trigger is None:
+        if writer is not None:
+            LOGGER.info("run_id=%s 无触发 traceparent ⇒ 只导出 worker 根 span",
+                        run.get("id"))
+        return False
+    try:
+        return bool(writer(
+            source_trace_id=trigger.trace_id, source_span_id=trigger.span_id,
+            target_trace_id=root_ctx.trace_id, target_span_id=root_ctx.span_id,
+            relation_type="async_new_trace", source_event_id=f"run:{run['id']}",
+            object_type="incident", object_id=str(run["incident_id"]),
+            order_id=run.get("order_id"), run_id=int(run["id"]),
+            occurred_at=run.get("create_time"), source="mall-ai"))
+    except Exception:   # noqa: BLE001 —— 关系行是旁账，失败不打断诊断
+        LOGGER.warning("ops_trace_link 写入失败（不影响诊断）：run_id=%s",
+                       run.get("id"), exc_info=True)
+        return False
+
+
 async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
-                        executor: Callable | None = None,
-                        executor_factory: Callable[[], Callable] | None = None,
-                        usage_getter: Callable[[], dict | None] | None = None,
-                        cancel_check: Callable[[], bool] | None = None,
-                        model_version: str = "",
-                        evidence_log: ops_diagnosis.EvidenceLog | None = None,
-                        call_gate: ModelCallGate | None = None) -> dict:
+                        trace_settings=None, **kwargs) -> dict:
+    """worker 入口：可选开一条后台根 trace（L1c），再交 `_run_diagnosis` 执行。
+
+    `trace_settings` 缺省 None = 不导出（单测/离线路径）；生产 CLI 与常驻 worker 传设置。
+    """
+    if trace_settings is None:
+        return await _run_diagnosis(run_id, runtime=runtime, **kwargs)
+    exporter = tracing.get_exporter(trace_settings)
+    root_ctx, start_ns, token = tracing.begin_root()
+    result: dict = {"result": "FAILED"}
+    try:
+        result = await _run_diagnosis(run_id, runtime=runtime,
+                                      trace_ctx=root_ctx, **kwargs)
+        return result
+    finally:
+        tracing.end_root(
+            exporter, root_ctx, start_ns, token, name="ops.diagnosis.run",
+            tags={"run_id": run_id, "worker_id": runtime.worker_id,
+                  "result": result.get("result"),
+                  "final_status": result.get("final_status")})
+
+
+async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
+                         executor: Callable | None = None,
+                         executor_factory: Callable[[], Callable] | None = None,
+                         usage_getter: Callable[[], dict | None] | None = None,
+                         cancel_check: Callable[[], bool] | None = None,
+                         model_version: str = "",
+                         evidence_log: ops_diagnosis.EvidenceLog | None = None,
+                         call_gate: ModelCallGate | None = None,
+                         trace_ctx: TraceContext | None = None) -> dict:
     """领取 → 跑图（executor 被预算闸包住）→ op=4 终结（内容+快照+终态同事务）；返回终态读数 dict。
 
     `call_gate`（L2b）：进程内共享的模型调用并发闸。worker 对同进程的所有 run 传**同一枚**
@@ -237,6 +292,8 @@ async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
         return {"result": "NOT_CLAIMED", "run_id": run_id,
                 "code": claim.get("result_code"), "reason": claim.get("reason")}
     fence = int(claim.get("new_fence") or 0)
+    if trace_ctx is not None:
+        record_root_trace_link(runtime, run, trace_ctx)
     # L0b：只领到的任务才创建 executor（模型客户端等重件不许在建 run 前就建好）
     if executor is None:
         if executor_factory is None:
@@ -638,8 +695,11 @@ def _db_runtime(settings) -> DiagnosisRuntime:
             run_id, fence, op, reservation_id, amount, price_table_version, fx_rate_version))
 
     def load_run(run_id: int) -> dict:
-        row = _reader_one("SELECT id, incident_id, status, fence, budget_overrun FROM ops_diagnosis_run"
-                          " WHERE id = %s", (run_id,))
+        row = _reader_one(
+            "SELECT r.id, r.incident_id, r.status, r.fence, r.budget_overrun, r.trace_id,"
+            " r.create_time, i.order_id"
+            " FROM ops_diagnosis_run r LEFT JOIN ops_incident i ON i.id = r.incident_id"
+            " WHERE r.id = %s", (run_id,))
         if row is None:
             raise RuntimeError(f"run 不存在：{run_id}")
         return row
@@ -648,6 +708,25 @@ def _db_runtime(settings) -> DiagnosisRuntime:
         return _reader_one(
             "SELECT i.* FROM ops_incident i"
             " JOIN ops_diagnosis_run r ON r.incident_id = i.id WHERE r.id = %s", (run_id,))
+
+    def trace_link_writer(**kw) -> bool:
+        """关系行只增不改：`INSERT IGNORE` 让重放幂等（ops_writer 无 UPDATE 权限）。"""
+        sql = ("INSERT IGNORE INTO ops_trace_link (source_trace_id, source_span_id,"
+               " target_trace_id, target_span_id, relation_type, source_event_id,"
+               " object_type, object_id, order_id, run_id, occurred_at, source)"
+               " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,COALESCE(%s,CURRENT_TIMESTAMP(3)),%s)")
+        conn = db_ops.open_writer(cfg)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql, (
+                    kw["source_trace_id"], kw["source_span_id"],
+                    kw["target_trace_id"], kw["target_span_id"],
+                    kw["relation_type"], kw["source_event_id"],
+                    kw["object_type"], kw["object_id"], kw["order_id"],
+                    kw["run_id"], kw.get("occurred_at"), kw["source"]))
+                return cur.rowcount > 0
+        finally:
+            conn.close()
 
     def evidence_sink_factory(run_id: int, owner: str, fence: int) -> Callable[[dict], int]:
         def sink(record: dict) -> int:
@@ -733,7 +812,8 @@ def _db_runtime(settings) -> DiagnosisRuntime:
         budget_apply=budget_apply, evidence_sink_factory=evidence_sink_factory,
         tools_for=tools_for, event_persist_factory=event_persist_factory,
         runbook_retrieve=_runbook_retrieve(settings),
-        draft_plan_factory=draft_plan_factory)
+        draft_plan_factory=draft_plan_factory,
+        trace_link_writer=trace_link_writer)
 
 
 def _reader_query(cfg: db_ops.DbConfig, sql: str, params: dict) -> list:
@@ -770,7 +850,7 @@ def main(argv: list[str] | None = None) -> int:
                 # ops 专用：关闭 SDK 隐式重试（max_retries=0），并把输出上限透传到真实请求
                 llm = product_app.state.llm_no_retry
                 return await run_diagnosis(
-                    args.run_id, runtime=runtime,
+                    args.run_id, runtime=runtime, trace_settings=settings,
                     executor=stream_text_executor(llm, max_tokens=settings.ops_diag_max_output_tokens),
                     usage_getter=lambda: llm.last_usage, model_version=settings.llm_model,
                     # 接上图节点边界的取消观测：库中出现状态 6(CANCELLING) 时收敛为已取消
@@ -779,6 +859,8 @@ def main(argv: list[str] | None = None) -> int:
                     call_gate=ModelCallGate(settings.ops_diag_max_model_call_concurrency))
 
         result = asyncio.run(_amain())
+        # 单次 CLI 马上退出：显式关闭导出器把队列里最后一枚根 span 发出去（⛔ 常驻 worker 不走这里）
+        tracing.get_exporter(settings).close()
     print(json.dumps(result, ensure_ascii=False, default=str))
     return 0 if result.get("result") in ("DONE", "RECOVERED") else 1
 

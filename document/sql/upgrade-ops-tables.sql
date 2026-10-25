@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS `ops_diagnosis_run` (
   `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `incident_id` BIGINT UNSIGNED NOT NULL,
+  `trace_id` VARCHAR(64) NULL COMMENT 'L1c：建 run 时写入的触发 traceparent（worker 据此写 ops_trace_link；⛔ 拿随机 ID 占位）',
   `status` TINYINT NOT NULL DEFAULT 1 COMMENT '1 QUEUED / 2 RUNNING / 3 DONE / 4 FAILED / 5 INSUFFICIENT_EVIDENCE / 6 CANCELLING / 7 CANCELLED',
   `hypotheses` JSON NULL COMMENT '假设数组：id/描述/需要何证据成立/结论(supported|refuted|unknown)',
   `supporting_evidence_ids`  JSON NULL,

@@ -451,7 +451,7 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
 --   三件租约列 / 预算四列 / `last_event_seq`——那几列的合法入口仍是 `ops_run_lifecycle` 与
 --   `ops_budget_apply`，既有收紧面一点不动（负向读数为证：INSERT 显式带 status/预算 ⇒ 1143）。
 INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
- ('grant', 'G-85', "GRANT INSERT (incident_id, hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, model_version, queue_deadline_at, convergence_deadline_at) ON mall.ops_diagnosis_run TO 'ops_writer_admin'@'%'");
+ ('grant', 'G-85', "GRANT INSERT (incident_id, trace_id, hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, model_version, queue_deadline_at, convergence_deadline_at) ON mall.ops_diagnosis_run TO 'ops_writer_admin'@'%'");
 
 -- 🔴 MO-D104-PRIV（D92 第十一轮）：人工报障口解析 `order_sn` 要读 `oms_order`，而 G-40~G-51 只覆盖
 --   `ops_*` 表 ⇒ 真账号实测 1142（「权限收紧之后没留合法读口」，与 G-52/G-85 同族，方向是读）。

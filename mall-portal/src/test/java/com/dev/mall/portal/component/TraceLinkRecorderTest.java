@@ -64,11 +64,11 @@ class TraceLinkRecorderTest {
                 message("00-" + UPSTREAM_TRACE + "-" + UPSTREAM_SPAN + "-01", "mid-1"),
                 42L, consumerSpan());
 
-        verify(jdbc).update(contains("INSERT INTO ops_trace_link"), eq(UPSTREAM_TRACE), eq(UPSTREAM_SPAN),
+        verify(jdbc).update(contains("INSERT IGNORE INTO ops_trace_link"), eq(UPSTREAM_TRACE), eq(UPSTREAM_SPAN),
                 eq(CONSUMER_TRACE), eq(CONSUMER_SPAN), eq("mq_publish_consume"), eq("mid-1"),
                 eq("order"), eq("42"), eq(42L), isNull(), any(Timestamp.class), any(Timestamp.class),
                 eq("portal"));
-        verify(jdbc).update(contains("ON DUPLICATE KEY UPDATE"), any(), any(), any(), any(), any(),
+        verify(jdbc).update(contains("INSERT IGNORE"), any(), any(), any(), any(), any(),
                 any(), any(), any(), any(), any(), any(), any(), any());
     }
 

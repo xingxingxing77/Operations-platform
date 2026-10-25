@@ -1609,9 +1609,10 @@ def test_cli_main_wires_cancel_check_into_run_diagnosis(monkeypatch):
 
     async def fake_run(run_id, *, runtime, executor, usage_getter=None,
                        cancel_check=None, model_version="", evidence_log=None,
-                       call_gate=None):
+                       call_gate=None, trace_settings=None):
         captured["cancel_check"] = cancel_check
         captured["call_gate"] = call_gate
+        captured["trace_settings"] = trace_settings
         return {"result": "DONE"}
 
     monkeypatch.setattr(ops_job, "run_diagnosis", fake_run)
@@ -2332,3 +2333,60 @@ async def test_run_diagnosis_unknown_scenario_finishes_insufficient_evidence():
     assert life[-1]["snapshot"]["terminal_reason"] == "UNKNOWN_SCENARIO"
     assert rt.calls["drafts"] == []                       # 未知场景不产草稿
     assert not rt.calls["budget"]                          # 也没调模型（零预留）
+
+
+# ---------------------------------------------------------------------------
+# L1c：worker 根 trace 与 ops_trace_link.run_id 关联
+# ---------------------------------------------------------------------------
+
+_TRIGGER_TRACE = "4bf92f3577b34da6a3ce929d0e0e4736"
+_TRIGGER_SPAN = "00f067aa0ba902b7"
+
+
+async def test_worker_root_trace_exports_and_writes_run_link(monkeypatch):
+    """worker 开新根 trace（无 parent）并按 run.trace_id 写 async_new_trace 关系行。"""
+    from app import tracing
+
+    rt, log = _make_rt_and_log()
+    rt.load_run = lambda run_id: {"id": run_id, "incident_id": 7, "status": 1,
+                                  "trace_id": f"00-{_TRIGGER_TRACE}-{_TRIGGER_SPAN}-01",
+                                  "create_time": None, "order_id": 42}
+    links = []
+    rt.trace_link_writer = lambda **kw: links.append(kw) or True
+    spans = []
+    exporter = tracing.SpanExporter("http://zipkin",
+                                    post=lambda endpoint, batch: spans.extend(batch))
+    monkeypatch.setattr(tracing, "get_exporter", lambda settings: exporter)
+
+    result = await ops_job.run_diagnosis(
+        9, runtime=rt, executor=RoleQueueExecutor(_ae_queues(log)),
+        evidence_log=log, trace_settings=object())
+    exporter.close()
+
+    assert result["result"] == "DONE"
+    root = spans[0]
+    assert root["name"] == "ops.diagnosis.run" and "parentId" not in root
+    assert root["tags"]["run_id"] == "9" and root["tags"]["result"] == "DONE"
+    assert links and links[0]["relation_type"] == "async_new_trace"
+    assert links[0]["source_trace_id"] == _TRIGGER_TRACE
+    assert links[0]["source_span_id"] == _TRIGGER_SPAN
+    assert links[0]["target_trace_id"] == root["traceId"]
+    assert links[0]["target_span_id"] == root["id"]
+    assert links[0]["run_id"] == 9 and links[0]["order_id"] == 42
+    assert links[0]["source_event_id"] == "run:9" and links[0]["source"] == "mall-ai"
+
+
+def test_record_root_trace_link_skips_without_valid_trigger():
+    """触发 trace 缺失/非法 ⇒ 不写关系行（⛔ 编一个源 span）。"""
+    from app.tracecontext import new_trace
+
+    rt, _ = _make_rt_and_log()
+    links = []
+    rt.trace_link_writer = lambda **kw: links.append(kw) or True
+    ctx = new_trace()
+    assert ops_job.record_root_trace_link(
+        rt, {"id": 9, "incident_id": 7, "trace_id": None, "order_id": 42}, ctx) is False
+    assert ops_job.record_root_trace_link(
+        rt, {"id": 9, "incident_id": 7, "trace_id": "not-a-traceparent", "order_id": 42},
+        ctx) is False
+    assert links == []

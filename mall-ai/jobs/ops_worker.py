@@ -25,7 +25,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Callable
 
-from app import db_ops
+from app import db_ops, tracing
 from app.ops_concurrency import ModelCallGate
 from jobs import ops_diagnose
 
@@ -40,6 +40,8 @@ BATCH_LIMIT = 50
 REQUIRED_RUN_COLUMNS = (
     "queue_deadline_at", "started_at", "deadline_at", "convergence_deadline_at",
     "terminal_reason", "snapshot_version", "plan_generation_status", "plan_generation_reason",
+    # L1c：worker 读触发 traceparent 写 ops_trace_link（缺列 ⇒ load_run 直接报错）
+    "trace_id",
 )
 
 
@@ -151,7 +153,7 @@ class DiagnosisWorker:
                  stop_timeout: float = DEFAULT_STOP_TIMEOUT_SECONDS,
                  stop_event: asyncio.Event | None = None,
                  health=None, instance_id: str = "",
-                 call_gate=None) -> None:
+                 call_gate=None, trace_settings=None) -> None:
         self._runtime = runtime
         self._candidates_fn = candidates_fn
         self._executor_factory = executor_factory
@@ -168,6 +170,8 @@ class DiagnosisWorker:
         # L2b：进程内共享模型调用并发闸 —— 同进程所有 run 注入**同一枚**实例
         #（None = 不设闸，测试旧路径保持原样；生产 worker 恒传）
         self._call_gate = call_gate
+        # L1c：每个 run 由 `run_diagnosis` 开根 trace 并导出 Zipkin（None = 不导出）
+        self._trace_settings = trace_settings
 
     @property
     def active_count(self) -> int:
@@ -180,6 +184,7 @@ class DiagnosisWorker:
         try:
             result = await ops_diagnose.run_diagnosis(
                 run_id, runtime=self._runtime,
+                trace_settings=self._trace_settings,
                 executor_factory=self._executor_factory,
                 usage_getter=self._usage_getter,
                 cancel_check=self._cancel_check_factory(run_id),
@@ -322,7 +327,8 @@ def _production_worker(settings, *, max_concurrent: int = DEFAULT_MAX_CONCURRENT
         health=_open_health(settings),
         instance_id=runtime.worker_id,
         # L2b：一枚进程内共享闸，覆盖本 worker 所有 run 的每次模型调用
-        call_gate=ModelCallGate(getattr(settings, "ops_diag_max_model_call_concurrency", 2)))
+        call_gate=ModelCallGate(getattr(settings, "ops_diag_max_model_call_concurrency", 2)),
+        trace_settings=settings)
 
 
 def _install_signals(stop: asyncio.Event, loop: asyncio.AbstractEventLoop) -> None:
@@ -387,7 +393,10 @@ def main(argv: list[str] | None = None) -> int:
                                   stop_timeout=args.stop_timeout))
     except Exception as exc:   # fail-loud：启动自检失败直接非零退出，不吞成"空转"
         LOGGER.error("诊断 worker 启动/运行失败：%s", exc)
+        tracing.get_exporter(settings).close()
         return 1
+    # 常驻循环结束：把队列里最后一枚根 span 发出去再退出
+    tracing.get_exporter(settings).close()
     print(json.dumps(result, ensure_ascii=False, default=str))
     return 0
 

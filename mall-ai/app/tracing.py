@@ -21,6 +21,7 @@ from app.tracecontext import (
     TraceContext,
     child_context,
     current_traceparent,
+    new_trace,
     parse_traceparent,
     reset,
     set_current,
@@ -167,6 +168,28 @@ def outbound_traceparent() -> str | None:
     return current_traceparent()
 
 
+def begin_root() -> tuple[TraceContext, int, object]:
+    """后台作业开新根 trace 并设为当前：返回 (ctx, start_ns, token)。
+
+    调用方负责在 finally 里 `end_root(...)` 复位上下文；根 span 无 parentId，
+    下游 HTTP 通过 `outbound_traceparent()` 接同一条 trace。
+    """
+    ctx = new_trace()
+    start_ns = time.time_ns()
+    return ctx, start_ns, set_current(ctx)
+
+
+def end_root(exporter: SpanExporter, ctx: TraceContext, start_ns: int, token,
+             *, name: str, tags: dict | None = None) -> None:
+    """导出根 span 并复位上下文（导出失败不抛：后台作业不被遥测拖垮）。"""
+    try:
+        exporter.export(ctx, name, start_ns, time.time_ns(), tags or {})
+    except Exception:   # noqa: BLE001 —— 导出器本身异常同样只记日志
+        LOGGER.warning("根 span 导出失败（不影响作业结果）", exc_info=True)
+    finally:
+        reset(token)
+
+
 def reset_exporter_for_tests() -> None:
     """单测用：关掉并清空进程级 exporter（⛔ 生产路径调用）。"""
     global _EXPORTER
@@ -190,7 +213,8 @@ def install(app) -> None:
 
         server = child_context(parent)
         token = set_current(server)
-        start_ns = time.perf_counter_ns()
+        # Zipkin 的 timestamp 是 epoch 微秒：⛔ 用 perf_counter（开机计时）当时间戳。
+        start_ns = time.time_ns()
         status = 500
         try:
             response = await call_next(request)
@@ -201,7 +225,7 @@ def install(app) -> None:
             try:
                 get_exporter(settings).export(
                     server, f"{request.method} {request.url.path}", start_ns,
-                    time.perf_counter_ns(),
+                    time.time_ns(),
                     {"http.method": request.method, "http.path": request.url.path,
                      "http.status_code": status})
             finally:

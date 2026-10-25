@@ -49,7 +49,7 @@ if running cm-mysql; then
        --single-transaction --routines --triggers --set-gtid-purged=OFF \
        --default-character-set=utf8mb4 --databases mall' 2>/dev/null | gzip > "$DEST/mall-$D.sql.gz"; then
     n=$(docker exec cm-mysql sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql -uroot -N -B -e "select count(*) from information_schema.tables where table_schema=\"mall\""')
-    say "  [OK] mysql  $DEST/mall-$D.sql.gz  $(stat -c %s "$DEST/mall-$D.sql.gz") B  对象数=$n（期望 102）"
+    say "  [OK] mysql  $DEST/mall-$D.sql.gz  $(stat -c %s "$DEST/mall-$D.sql.gz") B  对象数=$n（期望 103）"
     # 🔴 MO-M1f 校准：期望值 85 → **94**（MallOps 的 ops 九表自 MO-M1d 起在册，见 docs/database/schema-changes.md 的 MO-M1 节）。
     # 🔴 2026-10-17 08:1x 校准：94 → **95**。多出的那一枚 = `ops_trade_event`（D104-7b 落库，M9 支付域事件台账表），
     #    出处 = `docs/database/schema-changes.md:587` 那句「改前/改后 information_schema.tables **逐名 diff：只多 ops_trade_event**」
@@ -63,7 +63,9 @@ if running cm-mysql; then
     #    出处 docs/database/schema-changes.md 第 23 行）；L1a 收口时漏改本行，本轮首次备份的 98 才是现库正确值。
     # 🔴 2026-10-24 16:5x 校准：98 → **101**。多出的三枚 = `ops_trade_fact` / `ops_message_attempt` /
     #    `ops_observation_snapshot`（L1b/d/f，出处 docs/database/schema-changes.md 第 24 行）。
-    n=$((n+0)); [ "$n" = 102 ] || { say "  [!!] MySQL 对象数不是 102，检查"; fail=$((fail+1)); }
+    # 🔴 2026-10-25 09:3x 校准：101 → **102 → 103**（中间 102 是 L4c job_heartbeat 的读数差沿革）；
+    #    本轮新增 `ops_trace_link`（L1c，schema-changes 第 26 行）。
+    n=$((n+0)); [ "$n" = 103 ] || { say "  [!!] MySQL 对象数不是 103，检查"; fail=$((fail+1)); }
     need_size mysql "$DEST/mall-$D.sql.gz" 20000
   else
     say "  [!!] mysqldump 失败"; fail=$((fail+1))
@@ -135,9 +137,11 @@ if running cm-es; then
   #    RAG5 备份（10-12 01:25，当时逐 5 枚 ✓）之后才在位）。它与 ai_bench_product_vector 同为常驻件。
   # 🔴 2026-10-24 L6-1：知识库索引 `ai_ops_runbook_v<release>` 进备份面（当前 1 枚 ⇒ 6→7）。
   #    版本化索引会随发布新增，期望值按"现有 6 枚 + KB 版本索引数"动态算，⛔ 写死 7 让下一次发布就假红。
+  # 🔴 2026-10-25 L1c：Zipkin 以 ES 为存储（`zipkin-span-<date>`，含历史日索引）⇒ 备份面 +Zipkin 索引数。
   kb=$(docker exec cm-es curl -s 'http://localhost:9200/_cat/indices/ai_ops_runbook_v*?h=index' 2>/dev/null | wc -l)
-  expected=$((6 + kb))
-  l=$(wc -l < "$DEST/es-indices-$D.txt"); [ "$l" = "$expected" ] || { say "  [!!] es-indices 行数=$l（期望 $expected = 6 + KB $kb）"; fail=$((fail+1)); }
+  zipkin=$(docker exec cm-es curl -s 'http://localhost:9200/_cat/indices/zipkin-*?h=index' 2>/dev/null | wc -l)
+  expected=$((6 + kb + zipkin))
+  l=$(wc -l < "$DEST/es-indices-$D.txt"); [ "$l" = "$expected" ] || { say "  [!!] es-indices 行数=$l（期望 $expected = 6 + KB $kb + Zipkin $zipkin）"; fail=$((fail+1)); }
 else
   say "  [--] cm-es 没在跑，跳过"; skip=$((skip+1))
 fi

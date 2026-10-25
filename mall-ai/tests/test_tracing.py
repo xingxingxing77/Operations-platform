@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -70,7 +71,6 @@ def test_middleware_only_traces_ops_requests_with_valid_traceparent():
     app = FastAPI()
     app.state.settings = _settings(None)
     tracing.install(app)
-
     @app.get("/ops/ping")
     def ops_ping():
         ctx = current()
@@ -96,3 +96,48 @@ def test_middleware_only_traces_ops_requests_with_valid_traceparent():
     assert "X-Trace-Id" not in non_ops.headers
 
     tracing.reset_exporter_for_tests()
+
+
+def test_root_trace_has_no_parent_uses_epoch_and_resets_context():
+    """worker 根 span：无 parentId、timestamp 是 epoch 微秒（perf_counter 会落到 1970）、上下文复位。"""
+    calls = []
+    exporter = tracing.SpanExporter("http://zipkin",
+                                    post=lambda endpoint, spans: calls.extend(spans))
+    ctx, start_ns, token = tracing.begin_root()
+    assert current() is not None and current().trace_id == ctx.trace_id
+    tracing.end_root(exporter, ctx, start_ns, token, name="ops.diagnosis.run",
+                     tags={"run_id": 9, "result": "DONE"})
+    exporter.close()
+
+    assert current() is None
+    assert len(calls) == 1
+    span = calls[0]
+    assert "parentId" not in span and span["traceId"] == ctx.trace_id
+    assert span["tags"] == {"run_id": "9", "result": "DONE"}
+    now_us = time.time() * 1_000_000
+    assert abs(span["timestamp"] - now_us) < 1_000_000, "timestamp 必须是 epoch 微秒"
+
+
+def test_middleware_export_timestamp_is_epoch():
+    """中间件导出同样用 epoch 时间戳（perf_counter 会让 Zipkin 显示 1970 年）。"""
+    calls = []
+    exporter = tracing.SpanExporter("http://zipkin",
+                                    post=lambda endpoint, spans: calls.extend(spans))
+    tracing.reset_exporter_for_tests()
+    tracing._EXPORTER = exporter   # noqa: SLF001 —— 与 reset_exporter_for_tests 同族测试钩子
+    app = FastAPI()
+    app.state.settings = _settings("http://zipkin")
+    tracing.install(app)
+
+    @app.get("/ops/ping")
+    def ops_ping():
+        return {"ok": True}
+
+    client = TestClient(app)
+    client.get("/ops/ping", headers={"traceparent": f"00-{TRACE}-{PARENT}-01"})
+    exporter.close()
+    tracing.reset_exporter_for_tests()
+
+    assert calls, "中间件必须导出 span"
+    now_us = time.time() * 1_000_000
+    assert abs(calls[0]["timestamp"] - now_us) < 1_000_000

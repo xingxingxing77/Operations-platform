@@ -4,10 +4,13 @@ import cn.dev33.satoken.stp.StpUtil;
 import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.IErrorCode;
+import com.dev.mall.common.trace.W3cTraceContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.dev.mall.dto.AiTicketOperatorRequest;
 import com.dev.mall.feign.PortalAiTicketClient;
+import io.micrometer.tracing.Span;
+import io.micrometer.tracing.Tracer;
 
 import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
@@ -34,6 +37,7 @@ import java.sql.SQLException;
 import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -138,6 +142,9 @@ public class OpsDiagnosisController {
     private DataSource dataSource;
     @Autowired
     private PortalAiTicketClient portalAiTicketClient;
+    /** L1c：建 run 时把触发请求的 traceparent 记进 `ops_diagnosis_run.trace_id`，worker 据此写关系行。 */
+    @Autowired(required = false)
+    private Tracer tracer;
 
     // ------------------------------------------------------------------ 创建运行（POST）
 
@@ -207,12 +214,19 @@ public class OpsDiagnosisController {
     /** 插入一条运行记录并返回自增主键；取不到主键视为失败。 */
     private long insertRun(Connection c, long incidentId) throws SQLException {
         // 补课线 L0a：受理时固定排队截止（120s）与收敛 SLO 截止（+5s）；领取后由过程改写为执行截止 + 5s
+        // L1c：同时记下触发请求的 traceparent，后台 worker 用它写「触发 trace → 运行根 trace」关系行
+        String traceparent = currentTraceparent();
         try (PreparedStatement ps = c.prepareStatement(
-                "INSERT INTO ops_diagnosis_run (incident_id, queue_deadline_at, convergence_deadline_at)"
-                        + " VALUES (?, DATE_ADD(NOW(), INTERVAL 120 SECOND),"
+                "INSERT INTO ops_diagnosis_run (incident_id, trace_id, queue_deadline_at, convergence_deadline_at)"
+                        + " VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 120 SECOND),"
                         + " DATE_ADD(DATE_ADD(NOW(), INTERVAL 120 SECOND), INTERVAL 5 SECOND))",
                 Statement.RETURN_GENERATED_KEYS)) {
             ps.setLong(1, incidentId);
+            if (traceparent == null) {
+                ps.setNull(2, Types.VARCHAR);
+            } else {
+                ps.setString(2, traceparent);
+            }
             ps.executeUpdate();
             try (ResultSet keys = ps.getGeneratedKeys()) {
                 if (!keys.next()) {
@@ -221,6 +235,19 @@ public class OpsDiagnosisController {
                 return keys.getLong(1);
             }
         }
+    }
+
+    /** 当前请求的 W3C traceparent；无 tracer/无当前 span 时返回 null（⛔ 编一个头）。 */
+    private String currentTraceparent() {
+        if (tracer == null) {
+            return null;
+        }
+        Span span = tracer.currentSpan();
+        if (span == null) {
+            return null;
+        }
+        io.micrometer.tracing.TraceContext context = span.context();
+        return W3cTraceContext.format(context.traceId(), context.spanId(), context.sampled());
     }
 
     /**

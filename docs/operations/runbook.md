@@ -568,6 +568,8 @@ SELECT id, status, queue_deadline_at, started_at, deadline_at, convergence_deadl
 **写入方（Java，2026-10-25）**：
 - 生产端 `CancelOrderSender` / `SeckillCancelSender`：有当前 span 才写 `traceparent`，并把 `trace_id` 带进 `ops_message_attempt`；
   没有 span 不编头。
+- 关系行写入用 `INSERT IGNORE`（唯一键冲突 no-op）：`ops_writer`/`mall_portal` 只有 SELECT/INSERT，
+  ⛔ 用 `ON DUPLICATE KEY UPDATE id=id` 会在重复投递时被 1142 拒掉。
 - 消费端 `CancelOrderReceiver` / `SeckillCancelReceiver`：起**新 trace**（`setNoParent`），用 `traceparent` 的生产 trace/span
   与消费 trace/span 写 `ops_trace_link`（relation_type=`mq_publish_consume`，source_event_id=messageId）；上游头缺失/非法只留消费 trace，不写关系行。
 - 开关 `mall.trace-link.enabled` **缺省 false**：先执行 DDL 再打开；表不存在时写入失败只记 WARN、不阻塞业务。
@@ -577,11 +579,19 @@ SELECT id, status, queue_deadline_at, started_at, deadline_at, convergence_deadl
   endpoint 为空 = 只传播不导出（⛔ 编默认地址）；队列满丢弃并计数，不阻塞请求。
 - **admin 侧（2026-10-25）**：新增 Brave/Zipkin 依赖与 `management.tracing/zipkin` 配置；
   `MallAiOpsClient` 有当前 span 才写 `traceparent`（⛔ 编 ID）。Zipkin 真实部署/采样率仍按环境配置。
-- 未接：worker/后台作业的根 trace 与 `ops_trace_link.run_id` 关联；真实 Zipkin/ES 部署。
+- **worker 根 trace（2026-10-25，L1c）**：诊断 worker 每个领取成功的 run 开一条**新根 trace**
+  （`app.tracing.begin_root`；无 parent，`timestamp` 用 epoch 而不是 perf_counter），tags 带 `run_id/worker_id/result`；
+  出站 HTTP 继续用同一 `traceparent`，因此下游 admin/portal span 落在同一条 worker trace 下。
+  触发请求的 traceparent 由 admin 建 run 时写入 `ops_diagnosis_run.trace_id`；worker 领取后写
+  `ops_trace_link`（`relation_type=async_new_trace`、`source_event_id=run:<id>`、`run_id`、`order_id`、`object_type=incident`），
+  `INSERT IGNORE` 幂等；触发 trace 缺失/非法 ⇒ 只导出根 span，⛔ 编源 span。
+- **部署现状（2026-10-25）**：本机 `cm-zipkin`（ES 存储）已起并收 span；`ops_trace_link` 与
+  `ops_diagnosis_run.trace_id` 已执行（schema-changes 第 26/27 行）；admin 的
+  `mall.ops.trace.store-url` 与 mall-ai 的 `mall.ops.trace.zipkin-endpoint` 已在 Nacos 配好。
 
-**DDL**：`document/sql/upgrade-ops-tables.sql` §3.19 `ops_trace_link` + `upgrade-ops-user.sql` G-123~G-125。
-⚪ **未执行**——执行前必须走 D92 四步（当场备份 → 登记台账 → 双栏验证 → 真账号探针）；
-本轮只交脚本、读口与单测，真实 Zipkin/存储凭据未备，按 L1c 必交阻塞登记。
+**DDL**：`document/sql/upgrade-ops-tables.sql` §3.19 `ops_trace_link` + `upgrade-ops-user.sql` G-123~G-125；
+`ops_diagnosis_run.trace_id` 见 `upgrade-ops-l1c-run-trace.sql`。
+✅ **已执行 2026-10-25**（备份 → 登记 → DDL/授权回读，读数在 `docs/database/schema-changes.md` 第 26/27 行）。
 
 ## 14. L1e 日志采集与索引（Vector → Elasticsearch）
 
