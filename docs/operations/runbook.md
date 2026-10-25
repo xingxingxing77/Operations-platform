@@ -595,8 +595,8 @@ SELECT id, status, queue_deadline_at, started_at, deadline_at, convergence_deadl
 
 ## 14. L1e 日志采集与索引（Vector → Elasticsearch）
 
-**状态：配置与模板已写，⚪ 未部署、未执行**。配置在 `document/vector/`，
-索引模板/ILM 在 `document/elasticsearch/`；部署前先过容量与保留期确认。
+**状态：✅ 已部署并在本机跑通（2026-10-25）**。配置在 `document/vector/`，
+索引模板/ILM 在 `document/elasticsearch/`；容量与保留期仍按 14 天策略，未做容量实测。
 
 **数据路径（单一路径冻结）**：
 `logback logstash JSON → TCP 4560 → Vector socket source → remap 脱敏 → ES ops-logs-YYYY.MM.DD`。
@@ -619,12 +619,34 @@ delivery_attempt_id / error_code / body_redacted / stack_trace`。
   保留期 `ops-logs-14d`。
 - `document/elasticsearch/ops-logs-ilm-policy.json`：14 天删除。
 
-**部署（未执行）**：
+**部署（2026-10-25 已执行）**：
 ```bash
-vector validate --no-environment document/vector/vector.toml
-# 建 ILM / 索引模板（见 document/vector/README.md）
-# 起 Vector（systemd 单元按部署机补；日志目录/磁盘缓冲上限在 §14 容量确认里测算）
+# 1) 校验（容器内跑；本机 127.0.0.1:4560 被 wslrelay 占用 ⇒ 服务侧 logstash.host 用 192.168.100.1）
+MSYS_NO_PATHCONV=1 docker run --rm -e ES_ENDPOINT=http://cm-es:9200 \
+  -e ES_USER=elastic -e ES_PASSWORD=local-dev-no-auth \
+  -v $PWD/document/vector/vector.toml:/etc/vector/vector.toml:ro \
+  timberio/vector:0.44.0-alpine validate --no-environment /etc/vector/vector.toml
+
+# 2) ILM + 索引模板（ILM 的 _meta 会被 ES 拒绝 ⇒ 只提交 policy 字段）
+curl -X PUT http://127.0.0.1:9200/_ilm/policy/ops-logs-14d -H 'Content-Type: application/json' -d '{"policy":{...}}'
+curl -X PUT http://127.0.0.1:9200/_index_template/ops-logs -H 'Content-Type: application/json' \
+  --data-binary @document/elasticsearch/ops-logs-index-template.json
+
+# 3) 起 Vector（🔴 必须显式 --config：镜像默认加载 /etc/vector/vector.yaml 的 demo 日志）
+MSYS_NO_PATHCONV=1 docker run -d --name cm-vector --network commercemind_commercemind \
+  -p 4560:4560 -e ES_ENDPOINT=http://cm-es:9200 -e ES_USER=elastic -e ES_PASSWORD=local-dev-no-auth \
+  -v $PWD/document/vector/vector.toml:/etc/vector/vector.toml:ro -v mall-vector-data:/var/lib/vector \
+  timberio/vector:0.44.0-alpine --config /etc/vector/vector.toml
 ```
+**部署时修掉的两个配置缺陷（0.44 实测）**：
+1. ES sink 的 `index` 已迁到 `bulk.index`；顶格写 `index` 会 `unknown field` 校验失败。
+2. remap 替换串里的 `$1` 会被 Vector 当成环境变量（报 `Missing environment variable name = "1"`）⇒ 写成 `$$1`。
+3. 索引模板 `dynamic=strict` + socket source 自动带 `host/port/source_type/timestamp` ⇒ 事件整条被 ES 拒收；
+   remap 删掉这四个字段，并用 `encoding.only_fields` 冻结 20 个字段白名单。
+**实测读数（2026-10-25 11:21~11:23）**：`cm-vector` Up，healthcheck 通过；三个 Java 服务在 Nacos
+`logstash.host=192.168.100.1` + `enableInnerLog=true` 后上报 **532** 条（mall-portal 203 / mall-admin 173 /
+mall-gateway 155 / probe 1）；`ops-logs-2026.10.25` 索引在位；脱敏样例 `hello token=*** order 285`；
+admin `GET /ops/observability/logs?trace_id=…` 回 2 条、`availability=ok`。
 
 **查询读口（admin，2026-10-25）**：
 - `GET /ops/observability/logs`：至少一个 `order_id / object_type+object_id / correlation_id / run_id / trace_id`；
@@ -637,5 +659,5 @@ vector validate --no-environment document/vector/vector.toml
 索引按 ILM 到期删除，不立即 DROP。**采集失败不阻塞业务**，但必须在部署监控里可发现（Vector 自身指标 +
 缺日志告警）；本目录未接告警。
 
-**未做**：真实 Vector/ES 部署与 `vector validate`；admin 日志查询读口与前端日志层；
-MDC 业务字段全链路注入；采样率/容量/保留期实测。
+**未做**：前端日志层（按 B11 UI 门禁先出效果图）；MDC 业务字段（order_id/correlation_id/run_id）全链路注入；
+采样率/容量/保留期实测；Vector 自身指标与缺日志告警。

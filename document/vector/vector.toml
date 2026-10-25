@@ -16,10 +16,16 @@ type = "remap"
 inputs = ["ops_logs"]
 source = '''
   .body_redacted = to_string(.message) ?? ""
-  .body_redacted = replace(.body_redacted, r'(?i)(token|password|secret|authorization)\s*[=:]\s*\S+', "$1=***")
+  .body_redacted = replace(.body_redacted, r'(?i)(token|password|secret|authorization)\s*[=:]\s*\S+', "$$1=***")
   .body_redacted = replace(.body_redacted, r'\b1[3-9]\d{9}\b', "***")
   .body_redacted = replace(.body_redacted, r'\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b', "***")
   del(.message)
+  # Vector 自带元数据（socket source 的 host/port/source_type 与摄取时间）不进冻结字段集：
+  # 索引模板是 dynamic=strict，多带一列整条日志会被 ES 拒绝。
+  del(.host)
+  del(.port)
+  del(.source_type)
+  del(.timestamp)
 '''
 
 [sinks.es_ops_logs]
@@ -30,8 +36,8 @@ endpoint = "${ES_ENDPOINT}"
 auth.strategy = "basic"
 auth.user = "${ES_USER}"
 auth.password = "${ES_PASSWORD}"
-index = "ops-logs-%Y.%m.%d"
 mode = "bulk"
+bulk.index = "ops-logs-%Y.%m.%d"
 healthcheck.enabled = true
 request.timeout_secs = 10
 batch.max_bytes = 1048576
@@ -39,3 +45,9 @@ batch.max_bytes = 1048576
 buffer.type = "disk"
 buffer.max_size = 1073741824
 buffer.when_full = "drop_newest"
+
+# 冻结字段白名单：索引模板 dynamic=strict，任何额外字段（含 Vector 元数据）都会被 ES 拒单。
+[sinks.es_ops_logs.encoding]
+only_fields = ["@timestamp", "project", "environment", "level", "service", "pid", "thread",
+  "class", "event_name", "order_id", "object_ref", "correlation_id", "run_id", "trace_id",
+  "span_id", "message_id", "delivery_attempt_id", "error_code", "body_redacted", "stack_trace"]
