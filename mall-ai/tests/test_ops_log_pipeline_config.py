@@ -23,7 +23,7 @@ ILM = ROOT / "document" / "elasticsearch" / "ops-logs-ilm-policy.json"
 LOGBACK = ROOT / "mall-common" / "src" / "main" / "resources" / "logback-spring.xml"
 
 REQUIRED_LOG_FIELDS = {
-    "trace_id", "span_id", "event_name", "order_id", "correlation_id",
+    "trace_id", "span_id", "event_name", "order_id", "object_ref", "correlation_id",
     "run_id", "message_id", "delivery_attempt_id", "error_code",
 }
 

@@ -970,6 +970,32 @@ paths:
         '200': { description: "data = {..., trace_id, completeness, spans[], span_count, truncated, error_code, links[], expires_at}" }
         '400': { description: "TRACE_ID_INVALID" }
 
+  /ops/observability/logs:
+    get:
+      tags: [observability]
+      summary: 集中日志只读查询（L1e；至少一个关联标识）
+      description: |
+        L1e。必须提供 order_id / object_type+object_id / correlation_id / run_id / trace_id 之一；
+        返回只含脱敏白名单字段（原始 message 不入索引也不回传）。availability ∈ ok/not_found/
+        not_configured/unavailable；partial=true + errors[] 表示索引不存在/未配置/存储不可用。
+      x-mallops-batch: L1e
+      x-mallops-status: wiring
+      parameters:
+        - { name: order_id, in: query, required: false, schema: { type: string } }
+        - { name: object_type, in: query, required: false, schema: { type: string } }
+        - { name: object_id, in: query, required: false, schema: { type: string } }
+        - { name: correlation_id, in: query, required: false, schema: { type: string } }
+        - { name: run_id, in: query, required: false, schema: { type: string } }
+        - { name: trace_id, in: query, required: false, schema: { type: string, pattern: '^[0-9a-f]{16}([0-9a-f]{16})?$' } }
+        - { name: level, in: query, required: false, schema: { type: string } }
+        - { name: service, in: query, required: false, schema: { type: string } }
+        - { name: from, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200': { description: "data = {..., items[], total, availability, sampling_rate, expires_at, error_code}" }
+        '400': { description: "LOG_QUERY_REQUIRES_IDENTIFIER / OBJECT_REF_INCOMPLETE / TRACE_ID_INVALID / LOG_TIME_INVALID / LOG_TIME_RANGE_INVALID" }
+
   /ops/runbook/search:
     get:
       tags: [runbook]

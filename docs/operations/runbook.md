@@ -616,6 +616,13 @@ vector validate --no-environment document/vector/vector.toml
 # 起 Vector（systemd 单元按部署机补；日志目录/磁盘缓冲上限在 §14 容量确认里测算）
 ```
 
+**查询读口（admin，2026-10-25）**：
+- `GET /ops/observability/logs`：至少一个 `order_id / object_type+object_id / correlation_id / run_id / trace_id`；
+  可选 `level/service/from/to/limit`。只回白名单字段（`body_redacted`，不回原始 `message`）。
+- 配置 `mall.ops.log.store-url / store-index（默认 ops-logs-*）/ username / password / timeout-ms`；
+  store-url 空 = `not_configured`，索引 404 = `not_found`，401/403 或 5xx = `unavailable`；均带 `partial/errors`，
+  ⛔ 把失败念成「没有日志」。查询由 admin 代理，浏览器不直连 ES。
+
 **回滚**：停 Vector → `logstash.enableInnerLog=false`（或摘 4560 appender-ref）→ 日志继续落本地滚动文件；
 索引按 ILM 到期删除，不立即 DROP。**采集失败不阻塞业务**，但必须在部署监控里可发现（Vector 自身指标 +
 缺日志告警）；本目录未接告警。

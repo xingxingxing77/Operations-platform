@@ -167,6 +167,14 @@ mall:
       store-url: ${MALL_OPS_TRACE_STORE_URL:}
       timeout-ms: ${MALL_OPS_TRACE_TIMEOUT_MS:1500}
       max-spans: ${MALL_OPS_TRACE_MAX_SPANS:500}
+    log:
+      # L1e：集中日志索引只读查询。store-url 留空 = 未配置 ⇒ LOG_STORE_NOT_CONFIGURED；
+      # ⛔ 编默认地址；用户名/口令只走 Nacos/环境变量，浏览器永远拿不到。
+      store-url: ${MALL_OPS_LOG_STORE_URL:}
+      store-index: ${MALL_OPS_LOG_STORE_INDEX:ops-logs-*}
+      username: ${MALL_OPS_LOG_USERNAME:}
+      password: ${MALL_OPS_LOG_PASSWORD:}
+      timeout-ms: ${MALL_OPS_LOG_TIMEOUT_MS:1500}
   security:
     # 批325 · RL3 第二层：登录口来源解析的**可信代理集**（对端地址精确匹配，逗号分隔；env 可覆盖）。
     # 空 = 恒取对端地址 ⇒ 与批317 行为逐字相同（仓库缺省恒空 = 安全可移植）。

@@ -1,6 +1,7 @@
 package com.dev.mall.controller;
 
 import com.dev.mall.common.api.CommonResult;
+import com.dev.mall.component.LogStore;
 import com.dev.mall.component.TraceStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.swagger.v3.oas.annotations.Hidden;
@@ -25,7 +26,9 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -35,8 +38,8 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * 可观测读面（L1b/L1c/L1d/L1f）：订单唯一解析、业务阶段时间线、消息逐次尝试、中间件观察快照、
- * 订单关联 trace 与单条 trace 的 span。
+ * 可观测读面（L1b/L1c/L1d/L1e/L1f）：订单唯一解析、业务阶段时间线、消息逐次尝试、中间件观察快照、
+ * 订单关联 trace 与单条 trace 的 span、集中日志只读查询。
  *
  * <p>与 {@link OpsTraceController} 的分工：那是旧版订单时间线（history/returns/incidents/executions 四段）；
  * 本控制器读的是补课线的新事实表，形状按 `plan1/补课线/L1-交易链路监控.md` §10 的草案。
@@ -52,7 +55,7 @@ import java.util.regex.Pattern;
  */
 @Controller
 @Hidden
-@Tag(name = "OpsObservabilityController", description = "MallOps 可观测读面（事实/消息/观察/trace）")
+@Tag(name = "OpsObservabilityController", description = "MallOps 可观测读面（事实/消息/观察/trace/logs）")
 @RequestMapping("/ops/observability")
 @ConditionalOnProperty(name = "mall.ops.enabled", havingValue = "true")
 public class OpsObservabilityController {
@@ -72,6 +75,9 @@ public class OpsObservabilityController {
     /** 未配置 Zipkin 时返回 NOT_CONFIGURED（⛔ 编默认地址）；单测用反射替换。 */
     @Autowired
     private TraceStore traceStore;
+    /** 未配置 ES 时返回 NOT_CONFIGURED（⛔ 编默认地址）；单测用反射替换。 */
+    @Autowired(required = false)
+    private LogStore logStore;
 
     /**
      * 订单唯一解析：{@code order_sn} → order_id。
@@ -249,6 +255,96 @@ public class OpsObservabilityController {
             LOGGER.error("observations 读取失败 source={}", source, e);
             return readFailed(orderId, e);
         }
+    }
+
+    /**
+     * 集中日志只读查询（L1e）：至少一个关联标识；只回脱敏白名单字段。
+     * 未配置/索引不存在/无权限/存储不可用分档，⛔ 折成「没有日志」。
+     */
+    @Operation(summary = "集中日志查询（L1e；至少一个关联标识）")
+    @RequestMapping(value = "/logs", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> logs(
+            @RequestParam(value = "order_id", required = false) String orderId,
+            @RequestParam(value = "object_type", required = false) String objectType,
+            @RequestParam(value = "object_id", required = false) String objectId,
+            @RequestParam(value = "correlation_id", required = false) String correlationId,
+            @RequestParam(value = "run_id", required = false) String runId,
+            @RequestParam(value = "trace_id", required = false) String traceId,
+            @RequestParam(value = "level", required = false) String level,
+            @RequestParam(value = "service", required = false) String service,
+            @RequestParam(value = "from", required = false) String from,
+            @RequestParam(value = "to", required = false) String to,
+            @RequestParam(value = "limit", required = false, defaultValue = "50") int limit) {
+        Map<String, Object> data = envelope();
+        boolean objectIncomplete = (blank(objectType) != blank(objectId));
+        if (objectIncomplete) {
+            return CommonResult.failed(400L, "OBJECT_REF_INCOMPLETE", data);
+        }
+        String objectRef = blank(objectType) ? null : objectType.trim() + ":" + objectId.trim();
+        if (blank(orderId) && blank(objectRef) && blank(correlationId)
+                && blank(runId) && blank(traceId)) {
+            return CommonResult.failed(400L, "LOG_QUERY_REQUIRES_IDENTIFIER", data);
+        }
+        if (!blank(traceId) && !TRACE_ID_PATTERN.matcher(traceId.trim()).matches()) {
+            return CommonResult.failed(400L, "TRACE_ID_INVALID", data);
+        }
+        Instant fromInstant = blank(from) ? null : parseInstant(from);
+        Instant toInstant = blank(to) ? null : parseInstant(to);
+        if ((!blank(from) && fromInstant == null) || (!blank(to) && toInstant == null)) {
+            return CommonResult.failed(400L, "LOG_TIME_INVALID", data);
+        }
+        if (fromInstant != null && toInstant != null && fromInstant.isAfter(toInstant)) {
+            return CommonResult.failed(400L, "LOG_TIME_RANGE_INVALID", data);
+        }
+        LogStore.LogQuery query = new LogStore.LogQuery(
+                trimToNull(orderId), objectRef, trimToNull(correlationId), trimToNull(runId),
+                trimToNull(traceId), trimToNull(level), trimToNull(service),
+                fromInstant == null ? null : fromInstant.toString(),
+                toInstant == null ? null : toInstant.toString(), clamp(limit));
+        LogStore.LogFetch fetch = logStore == null
+                ? LogStore.LogFetch.failure(LogStore.Status.NOT_CONFIGURED, "LOG_STORE_NOT_CONFIGURED")
+                : logStore.query(query);
+        data.put("items", fetch.items());
+        data.put("total", fetch.total());
+        data.put("availability", logAvailabilityOf(fetch.status()));
+        data.put("sampling_rate", null);
+        data.put("expires_at", null);
+        data.put("error_code", fetch.errorCode());
+        if (!fetch.ok()) {
+            markPartial(data, "elasticsearch", fetch.errorCode(),
+                    fetch.status() == LogStore.Status.UNAVAILABLE);
+        }
+        return CommonResult.success(data);
+    }
+
+    private static String logAvailabilityOf(LogStore.Status status) {
+        return switch (status) {
+            case OK -> "ok";
+            case NOT_FOUND -> "not_found";
+            case NOT_CONFIGURED -> "not_configured";
+            case UNAVAILABLE -> "unavailable";
+        };
+    }
+
+    private static Instant parseInstant(String raw) {
+        try {
+            return Instant.parse(raw.trim());
+        } catch (DateTimeParseException ignored) {
+            try {
+                return OffsetDateTime.parse(raw.trim()).toInstant();
+            } catch (DateTimeParseException ignoredToo) {
+                return null;
+            }
+        }
+    }
+
+    private static boolean blank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    private static String trimToNull(String value) {
+        return blank(value) ? null : value.trim();
     }
 
     /**
