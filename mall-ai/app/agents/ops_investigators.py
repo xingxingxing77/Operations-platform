@@ -46,6 +46,9 @@ _OUTPUT_CONTRACT = (
     "\"confidence_note\":\"…\"}],\"unresolved\":[\"…\"],\"missing_evidence\":[\"…\"]}\n"
     "- findings 每条**只许这三个键**（statement/evidence_ids/confidence_note）；\n"
     "- evidence_ids 必须是**工具结果里给出的真实证据 id**（整数；⛔ 不编造；拿不到就写进 missing_evidence）；\n"
+    "- 🔴 输出预算：整份 JSON **≤ 400 token**——findings ≤ 3 条，statement/confidence_note 各 ≤ 40 字，"
+    "unresolved+missing_evidence 合计 ≤ 5 条、每条 ≤ 30 字"
+    "（单发输出上限 1200 token，写多会被硬截断，残废 JSON 整份被拒；2026-10-26 真机现证调查员结论相顶帽）；\n"
     "- ⛔ 顶层与嵌套层都只许出现上面这些键，多一个键整份会被拒。"
 )
 

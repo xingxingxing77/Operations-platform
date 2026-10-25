@@ -78,7 +78,9 @@ COORDINATOR_SYSTEM = (
     "{\"tasks\":[{\"task_id\":\"A-1\",\"domain\":\"A\",\"objective\":\"一句话目标\",\"tool_hints\":[]}]}\n"
     "- tasks 的元素**只许这四个键**（task_id/domain/objective/tool_hints），多一个键整份被拒；\n"
     "- domain 只能是 A/B/C/D/E **之一**（单值字符串，⛔ 不是数组），每个域最多一条任务；\n"
-    "- tool_hints 只能取该域**白名单里真实存在的**工具名（拿不准就给空数组 []），⛔ 不要自造工具名。"
+    "- tool_hints 只能取该域**白名单里真实存在的**工具名（拿不准就给空数组 []），⛔ 不要自造工具名；\n"
+    "- 🔴 输出预算：整份 JSON **≤ 200 token**——objective ≤ 20 字，背景与理由一个字都不写"
+    "（单发输出上限 1200 token，写多会被硬截断，残废 JSON 整份被拒；2026-10-26 真机现证 4 发里 3 发顶帽）。"
 )
 
 ANALYST_SYSTEM = (
@@ -95,6 +97,9 @@ ANALYST_SYSTEM = (
     "- confidence 是 **0 到 1 的小数**（如 0.4），⛔ 不是文字描述；\n"
     "- recommended_action 只能取给定白名单里的动作名，或 **null**（⛔ 不许写一句中文建议）；\n"
     "- supporting/contradicting_evidence_ids 必须是**给定证据里真实存在的整数 id**（⛔ 不编造，证据不足就留空并标 unknown）；\n"
+    "- 🔴 输出预算：整份 JSON **≤ 600 token**——statement **逐字照抄**假设清单原句（⛔ 改写/翻译/扩写），"
+    "why ≤ 30 字，missing_evidence ≤ 3 条且每条 ≤ 30 字"
+    "（单发输出上限 1200 token，写多会被硬截断，残废 JSON 整份被拒；2026-10-26 真机现证 analyst 顶帽致 run FAILED）；\n"
     "- ⛔ 顶层只许出现上面这七个键，多一个键整份被拒。\n"
     "若确需补查，**另行附加**一个顶层字段 \"followup_request\"："
     "{\"domain\":\"A\",\"missing_evidence_kinds\":[\"…\"],\"questions\":[\"…\"],\"reason\":\"…\"}"
@@ -103,7 +108,8 @@ ANALYST_SYSTEM = (
 
 PLANNER_SYSTEM = (
     "你是 MallOps 的修复规划师。只对已核验的结论产计划，只输出 {\"action\":\"…\",\"params\":{…},"
-    "\"reason\":\"…\"}；action 只能取给定白名单里的名字，产不出就输出 {\"action\": null}。⛔ 不改风险档位的生效值。")
+    "\"reason\":\"…\"}；action 只能取给定白名单里的名字，产不出就输出 {\"action\": null}。⛔ 不改风险档位的生效值。"
+    "🔴 输出预算：整份 JSON ≤ 200 token，reason ≤ 40 字（超 1200 token 硬截断 ⇒ 残废 JSON 整份被拒）。")
 
 
 class EvidenceLog:

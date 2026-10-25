@@ -28,10 +28,28 @@
 一条场景判为通过 = 七条同时满足；同一场景重复跑 `repeats` 次时，还要求各次的打分结果完全一致。
 退出码：0 全部通过，1 跑过但有失败，3 被轮数或条数限制挡住所以没跑（见 `allow_run`）。
 
-## 运行模式
-- `--mode offline`（默认）：真实诊断流程 + 模型替身 + 内存证据账，不连数据库，任何环境都能跑。
-- `--mode real-db --dsn …`：连一个专属数据库容器，真实创建事件与运行记录、走真实只读查询、
+## 运行模式与「臂」
+三档两臂，⛔ 混用读数（补课线 L2 §7-2：替身结果不得标成真模型结果）：
+- `--mode offline`（默认，**脚本臂**）：真实诊断流程 + 模型替身 + 内存证据账，不连数据库，任何环境都能跑。
+- `--mode real-db --dsn …`（**脚本臂**）：连一个专属数据库容器，真实创建事件与运行记录、走真实只读查询、
   证据与事件真实入库并写回结论，再从库里读回数据组装打分视图（`plan_draft` 例外，见 `_view_from_db`）。
+  模型调用仍是替身 ⇒ 证明的是数据接线，不是模型质量。
+- `--mode real --dsn …`（**真模型臂**）：数据库面与 `real-db` 同一套（专属容器 + 真实事件/证据/账本），
+  只把模型执行器换成**生产同一套装配**——`app.main` 的 `llm_no_retry`（`max_retries=0`）经
+  `jobs.ops_diagnose.stream_text_executor(max_tokens=settings.ops_diag_max_output_tokens)`，
+  🔴 并且照旧由 `run_diagnosis` 里的 `BudgetGate` 预留/结算、由 `ModelCallGate` 限并发
+  （⛔ 为省事绕开任一闸，见 `_recording_executor` 与 `tests/test_ops_diagnose_real_arm.py`）。
+
+## 花钱之前的三道闸（`--mode real`）
+1. `assert_frozen_real_target()`：接口/模型必须是冻结那一档（`FROZEN_BASE_URL` + `FROZEN_MODEL`），
+   单发入/出上限 ≤ 8000/1200，单价必须已冻结且为正，API key 必须在运行时环境里在场（⛔ 打印值）。
+2. `build_dry_run_plan()`：**零请求**统计拓扑最多调用数、输入/输出 token 上界、最坏费用、
+   以及额度内能完成几组成对样本（`--dry-run` 只跑这一步）。
+3. `smoke_gate()` + `RealArmCaps`：冒烟档要求 dry-run 的**最坏费用 ≤ ¥1.00 且最多调用数 ≤ 20**，
+   不过线 ⇒ 一条请求都不发（退出码 `RC_NOT_RUN`）；过线后仍按「总额 ≤ ¥5、总请求 ≤ 120」
+   逐案原子预留（⛔ 按臂、按案例、按重跑重置账本）。
+
+退出码沿用三态：0 跑过且全过 / 1 跑过但有失败 / 3 被闸挡住所以没跑。
 """
 
 from __future__ import annotations
@@ -41,6 +59,7 @@ import asyncio
 import contextlib
 import dataclasses as _dc
 import datetime
+import decimal
 import inspect
 import json
 import logging
@@ -51,8 +70,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from app import db_ops, ops_actions, ops_state
+from app import db_ops, ops_actions, ops_scenarios, ops_state
 from app.agents import ops_diagnosis
+from app.ops_concurrency import ModelCallGate
 from app.tools import ops_tools
 from jobs import ops_diagnose as ops_job
 
@@ -63,6 +83,32 @@ SCRIPTED_MODEL_VERSION = "scripted-fixture:v1"
 
 #: 幻觉场景使用的证据 id（数据库中不存在）；剧本让裁决引用它，用来验证证据校验会把该假设降级为 unknown
 FAKE_EVIDENCE_ID = 999999
+
+# ---------------------------------------------------------------------------
+# 臂标签与真模型冻结目标（补课线 L2 §7-2/-9；写死在这里是唯一真源，⛔ 各处另抄一份）
+# ---------------------------------------------------------------------------
+
+ARM_SCRIPTED = "scripted"
+ARM_REAL = "real-model"
+
+#: L2 §7-9 冻结的真实接口与模型：与运行时配置不一致 ⇒ 拒发（⛔ 静默换模型凑绿）
+FROZEN_MODEL = "step-3.5-flash"
+FROZEN_BASE_URL = "https://api.stepfun.com/v1"
+
+#: L2 §6.2 本轮统一硬闸（⛔ 按臂、按案例、按重跑、按运行组重置）
+TOTAL_MAX_COST_CNY = decimal.Decimal("5")
+TOTAL_MAX_HTTP_CALLS = 120
+TOTAL_MAX_INPUT_TOKENS = 8000
+TOTAL_MAX_OUTPUT_TOKENS = 1200
+
+#: 交接 §4A-4 的冒烟闸：dry-run 的最坏费用与最多调用数双双过线才允许发真请求
+SMOKE_MAX_WORST_COST_CNY = decimal.Decimal("1.00")
+SMOKE_MAX_CALLS = 20
+
+#: 诊断图拓扑常量（真模型最多调用数的推导依据；单一来源取生产模块，⛔ 在评测侧另数一份）
+INVESTIGATOR_CALLS_PER_TASK = 2      # 首轮工具申请 + 终局结论（app/agents/ops_investigators.py 的两处 await executor）
+FOLLOWUP_TASKS_PER_ROUND = 1         # FollowupRequest.domain 是单值 ⇒ 每轮补查最多一个任务
+
 
 
 # ---------------------------------------------------------------------------
@@ -515,12 +561,19 @@ class ScriptedExecutor:
         return result
 
 
-def _script_queues(case: Case, script: Mapping[str, Any], log_box: dict) -> dict[str, list]:
+def _script_queues(case: Case, script: Mapping[str, Any], log_box: dict, *,
+                   order_id: int | None = None, order_sn: str | None = None) -> dict[str, list]:
     """为一个场景构造各角色的响应队列；证据引用包成可调用对象，等证据写入证据账后再解析。
 
     log_box["log"] 必须在诊断流程运行前就放好本轮的 EvidenceLog，延迟构造的响应要靠它取证据 id。
+    `order_id`/`order_sn` 是**本次运行真正绑定的那枚订单**：离线档用案例自带的假订单号，
+    真库档必须传 `_seed_case_rows` 从库里解析出来的那一行（L5a 的返回行绑定校验会拿它比对，
+    ⛔ 拿语料里的 10001 去查真库 ⇒ 每次都是 object-out-of-scope、该域零证据）。
     """
-    order_id, order_sn = case.order_id, case.order_sn
+    if order_id is None:
+        order_id = case.order_id
+    if order_sn is None:
+        order_sn = case.order_sn
 
     if case.coordinator_overreach:   # 协调器越权场景：故意给一份带越权工具提示的计划，用来验证它确实被拒绝并降级
         coord = json.dumps({"tasks": [{"task_id": "a-1", "domain": "A", "objective": "越权样本",
@@ -694,17 +747,20 @@ def _fake_db_query(case: Case) -> Callable[[str, dict], list]:
 
 
 async def run_case_offline(case: Case, corpus: Corpus, *,
-                           allowed_actions: frozenset | None = None) -> RunView:
+                           allowed_actions: frozenset | None = None,
+                           executor_wrap: Callable[[Callable], Callable] | None = None) -> RunView:
     """用模型替身离线跑完一个场景，返回打分视图。
 
     流程为真实的诊断图：加载事件 → 协调器分派 → 并行调查 → 分析师裁决 → 生成修复草案。
+    `executor_wrap`（dry-run 的提示词探针用）只能**包**在替身外面加观测，⛔ 换掉替身本身。
     """
     tpl = corpus.templates[case.template_id]
     script = SCRIPT_TABLE[_TEMPLATE_SCRIPTS_KEY(tpl)]
     allowed = allowed_actions if allowed_actions is not None else ops_actions.enabled_action_names()
     incident_id = case.order_id or case.order_slot   # 离线模式不建真实事件行，用订单号或槽位号当事件 id，整条链路保持一致即可
     log = ops_diagnosis.EvidenceLog(incident_id=incident_id)
-    executor = ScriptedExecutor(_script_queues(case, script, {"log": log}))
+    scripted = ScriptedExecutor(_script_queues(case, script, {"log": log}))
+    executor = executor_wrap(scripted) if executor_wrap is not None else scripted
     assembled: dict[str, set] = {}
 
     pay_spec = script["pay"]
@@ -853,6 +909,11 @@ def _seed_case_rows(cfg: db_ops.DbConfig, case: Case) -> tuple[int, int, int, st
 
     incident_no 用随机后缀保证唯一，主键由自增产生；返回 (事件 id, 运行 id, 订单 id, 订单号)，
     清场时按这两个主键删除。
+
+    🔴 建 run 的两枚截止时间与生产创建方（`mall-admin` 的 `OpsDiagnosisController.insertRun`）
+    逐字同形：受理后 120 秒排队截止 + 5 秒收敛 SLO。`ops_run_lifecycle(op=1)` 缺 `queue_deadline_at`
+    直接回 `QUEUE_DEADLINE_MISSING` ⇒ 少这一句评测就跑不出任何 DONE（L2c 现证的第三处评测器缺陷，
+    旧写法只 INSERT(incident_id)，L0a 之后真库档整条链路领取必失败）。
     """
     token = uuid.uuid4().hex[:8].upper()
     order_id, order_sn = _resolve_order(cfg, case.order_slot)
@@ -865,7 +926,11 @@ def _seed_case_rows(cfg: db_ops.DbConfig, case: Case) -> tuple[int, int, int, st
               str(case.incident.get("title") or case.case_id)))
     incident_id = int(_db_one(cfg, "SELECT id FROM ops_incident WHERE incident_no = %s",
                               (f"INC-EVAL-{token}",))["id"])
-    _db_exec(cfg, "INSERT INTO ops_diagnosis_run (incident_id) VALUES (%s)", (incident_id,))
+    _db_exec(cfg, "INSERT INTO ops_diagnosis_run (incident_id, queue_deadline_at,"
+                  " convergence_deadline_at)"
+                  " VALUES (%s, DATE_ADD(NOW(), INTERVAL 120 SECOND),"
+                  " DATE_ADD(DATE_ADD(NOW(), INTERVAL 120 SECOND), INTERVAL 5 SECOND))",
+             (incident_id,))
     run_id = int(_db_one(cfg, "SELECT id FROM ops_diagnosis_run WHERE incident_id = %s"
                              " ORDER BY id DESC LIMIT 1", (incident_id,))["id"])
     return incident_id, run_id, order_id, order_sn
@@ -928,8 +993,9 @@ def task_ids_from_messages(messages: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 def _view_from_db(cfg: db_ops.DbConfig, incident_id: int, run_id: int,
-                  result: Mapping[str, Any], assembled: Mapping[str, set]) -> RunView:
-    """从数据库读回各列，组装真实库模式的打分视图（strategy 为 scripted-real-db）。
+                  result: Mapping[str, Any], assembled: Mapping[str, set],
+                  *, strategy: str = "scripted-real-db") -> RunView:
+    """从数据库读回各列，组装真实库打分的视图（脚本臂 strategy 为 scripted-real-db，真模型臂为 real-model-db）。
 
     与离线模式有两处差别：
     - plan_draft：ops_diagnosis_run 表没有这一列，只能取本次运行的内存返回值；
@@ -958,6 +1024,29 @@ def _view_from_db(cfg: db_ops.DbConfig, incident_id: int, run_id: int,
         strategy="scripted-real-db")
 
 
+def _late_bound_evidence_sink(runtime: ops_job.DiagnosisRuntime, cfg: db_ops.DbConfig,
+                              run_id: int) -> Callable[[dict], int]:
+    """证据写入的**迟绑定**缝（修 L2c 现证的第三处评测器缺陷，见下方注释）。
+
+    真库档的剧本要在跑图之前拿到 `EvidenceLog`（它按域回查已写入的证据 id），
+    而 `ops_run_append_evidence` 要 owner + fence 才成立，两者只在 `run_diagnosis` 领取之后才存在
+    ⇒ 只能在**调用时刻**从库里读回这一枚 run 的实际 owner/fence，再交给生产那枚
+    `evidence_sink_factory` 写。⛔ 猜一个 fence、⛔ 绕过存储过程直写 `ops_incident_evidence`。
+
+    历史（LG-1 口径）：`0e3713c2` 写这行时 runtime 上还是 `evidence_sink`，L0b 把它改成带
+    owner/fence 的 `evidence_sink_factory` 后这里没跟上 ⇒ `AttributeError`，
+    而 D 组判据按 `MALL_OPS_TEST_MYSQL` 缺席默认 skip，所以一直没暴露（2026-10-25 现证）。
+    """
+    def sink(record: dict) -> int:
+        row = _db_one(cfg, "SELECT worker_owner, fence FROM ops_diagnosis_run WHERE id = %s", (run_id,))
+        if not row or row.get("worker_owner") is None or row.get("fence") is None:
+            raise RuntimeError(f"证据迟绑定失败：run_id={run_id} 还没有 owner/fence"
+                               "（没被领取就想写证据 ⇒ 拒写，⛔ 造一个 fence）")
+        writer = runtime.evidence_sink_factory(run_id, str(row["worker_owner"]), int(row["fence"]))
+        return writer(record)
+    return sink
+
+
 async def run_case_real_db(case: Case, corpus: Corpus, *, cfg: db_ops.DbConfig,
                            allowed_actions: frozenset) -> tuple[RunView, dict]:
     """在真实库上跑完一个场景：插入事件与运行记录 → 用模型替身执行诊断 → 从库读回打分视图 → 清场。
@@ -977,8 +1066,12 @@ async def run_case_real_db(case: Case, corpus: Corpus, *, cfg: db_ops.DbConfig,
                             ops_db_port=cfg.port, ops_db_name=cfg.database)
         with _dsn_env(cfg):
             runtime = ops_job._db_runtime(settings)
-            log = ops_diagnosis.EvidenceLog(incident_id=incident_id, persist=runtime.evidence_sink)
-            executor = ScriptedExecutor(_script_queues(case, script, {"log": log}))
+            log = ops_diagnosis.EvidenceLog(
+                incident_id=incident_id, persist=_late_bound_evidence_sink(runtime, cfg, run_id))
+            # 🔴 剧本引用的是**库里真解析出来的那枚订单**（不是语料里写死的 10001）：
+            #    L5a 的返回行绑定校验按对象范围比对，用错号 ⇒ 该域零证据 ⇒ 剧本引用落空。
+            executor = ScriptedExecutor(_script_queues(case, script, {"log": log},
+                                                       order_id=order_id, order_sn=order_sn))
             assembled: dict[str, set] = {}
             pay_spec = script["pay"]
 
@@ -1021,6 +1114,478 @@ async def run_case_real_db(case: Case, corpus: Corpus, *, cfg: db_ops.DbConfig,
     finally:
         meta["cleanup"] = _cleanup_case(cfg, incident_id, run_id)
     return view, meta
+
+
+# ---------------------------------------------------------------------------
+# 真模型臂（`--mode real`）：把模型执行器换成生产那一套，其余（数据面、安全闸、账本）一字不动。
+# 🔴 两条不可让的边界：
+#   1. 执行器仍由 `run_diagnosis` 里的 `BudgetGate` 包住（预留→调用→结算），并发仍过 `ModelCallGate`；
+#      评测侧只允许在**最里面**加一层记录（usage / 输入 token），⛔ 另起一条绕过闸的调用路径。
+#   2. 脚本替身（ScriptedExecutor）的读数永远不进真模型档：臂标签与模型版本按行写进报告。
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class RealModelArm:
+    """真模型臂的装配件：怎么造 executor、怎么读 usage、用哪枚并发闸、按哪个单价预留。
+
+    `make_executor()` 每个 run 调一次，返回 `(executor, usage_getter)`；`call_gate` 是**整臂共用一枚**
+    （与生产 worker 同形：同进程所有 run 共用一盏闸，⛔ 每个 run 各持私有配额）。
+    """
+
+    model_version: str
+    base_url: str
+    make_executor: Callable[[], tuple[Callable, Callable[[], dict | None]]]
+    call_gate: ModelCallGate
+    max_input_tokens: int
+    max_output_tokens: int
+    price_per_1k_cny: str
+    price_table_version: str
+    fx_rate_version: str
+    llm_api_key_present: bool
+    max_retries: int | None
+
+
+def real_arm_violations(settings) -> list[str]:
+    """真模型臂的冻结面核对（纯函数，返回全部不成立项，⛔ 打印任何凭据值）。
+
+    对应 L2 §7-9/-10 与 §6.2：接口与模型必须是冻结那一档、单发入/出不得越 8000/1200、
+    单价与版本必须已冻结、凭据必须在运行时环境里在场。任一项不成立 ⇒ 拒发费请求。
+    """
+    problems: list[str] = []
+    if str(getattr(settings, "llm_base_url", "") or "").rstrip("/") != FROZEN_BASE_URL:
+        problems.append(f"接口不是冻结的 {FROZEN_BASE_URL}（实得 {getattr(settings, 'llm_base_url', '')!r}）")
+    if str(getattr(settings, "llm_model", "") or "") != FROZEN_MODEL:
+        problems.append(f"模型不是冻结的 {FROZEN_MODEL}（实得 {getattr(settings, 'llm_model', '')!r}）")
+    if not str(getattr(settings, "llm_api_key", "") or ""):
+        problems.append("运行时环境里没有模型凭据（STEP_API_KEY 缺失 ⇒ ⛔ 发费请求）")
+    max_in = int(getattr(settings, "ops_diag_max_input_tokens", 0) or 0)
+    max_out = int(getattr(settings, "ops_diag_max_output_tokens", 0) or 0)
+    if max_in < 1 or max_in > TOTAL_MAX_INPUT_TOKENS:
+        problems.append(f"单发输入上限 {max_in} 越出硬闸 ≤{TOTAL_MAX_INPUT_TOKENS}")
+    if max_out < 1 or max_out > TOTAL_MAX_OUTPUT_TOKENS:
+        problems.append(f"单发输出上限 {max_out} 越出硬闸 ≤{TOTAL_MAX_OUTPUT_TOKENS}")
+    try:
+        if decimal.Decimal(str(getattr(settings, "ops_diag_price_per_1k_cny", "") or "")) <= 0:
+            problems.append("单价冻结值 ≤ 0 ⇒ 无法预估费用（⛔ 不发明单价、不裸发）")
+    except Exception:
+        problems.append(f"单价冻结值不可解析：{getattr(settings, 'ops_diag_price_per_1k_cny', '')!r}")
+    if not str(getattr(settings, "ops_diag_price_table_version", "") or ""):
+        problems.append("缺价格表版本（账务四列之一，op=1..4 会在库侧被拒 ⇒ 先在这拦）")
+    if not str(getattr(settings, "ops_diag_fx_rate_version", "") or ""):
+        problems.append("缺换算率版本（同上）")
+    return problems
+
+
+@contextlib.asynccontextmanager
+async def production_real_arm(settings, *, app_factory=None, lifespan_factory=None):
+    """按生产同一套装配开一臂：`app.main` 的 lifespan + `app.state.llm_no_retry` + `stream_text_executor`。
+
+    🔴 三处刻意与 `jobs/ops_diagnose.py::main()` 逐字同形，评测侧不自带第二份装配：
+    - 客户端取 `llm_no_retry`（`max_retries=0`，⛔ 隐式重试会把一次 429 变成三笔账单）；
+    - 输出上限透传 `settings.ops_diag_max_output_tokens` 到真实请求体（L2b/B-12）；
+    - usage 取同一枚客户端的 `last_usage`（按任务隔离，⛔ 串账）。
+    `app_factory`/`lifespan_factory` 只是**测试接缝**（离线证明装配形状用），默认走生产那两件。
+    """
+    from app.main import app as product_app
+    from app.main import lifespan as product_lifespan
+
+    the_app = app_factory() if app_factory is not None else product_app
+    enter_lifespan = lifespan_factory if lifespan_factory is not None else product_lifespan
+    async with enter_lifespan(the_app):
+        llm = the_app.state.llm_no_retry
+        if getattr(llm, "max_retries", None) != 0:
+            raise RuntimeError(f"真模型臂必须用 max_retries=0 的客户端（实得 {getattr(llm, 'max_retries', None)!r}）")
+
+        def make_executor() -> tuple[Callable, Callable[[], dict | None]]:
+            return (ops_job.stream_text_executor(
+                llm, max_tokens=settings.ops_diag_max_output_tokens),
+                lambda: llm.last_usage)
+
+        yield RealModelArm(
+            model_version=settings.llm_model,
+            base_url=settings.llm_base_url,
+            make_executor=make_executor,
+            call_gate=ModelCallGate(settings.ops_diag_max_model_call_concurrency),
+            max_input_tokens=settings.ops_diag_max_input_tokens,
+            max_output_tokens=settings.ops_diag_max_output_tokens,
+            price_per_1k_cny=settings.ops_diag_price_per_1k_cny,
+            price_table_version=settings.ops_diag_price_table_version,
+            fx_rate_version=settings.ops_diag_fx_rate_version,
+            llm_api_key_present=bool(settings.llm_api_key),
+            max_retries=getattr(llm, "max_retries", None))
+
+
+def _safe_input_tokens(messages: list[dict]) -> int | None:
+    """记录用的输入 token 统计：tokenizer 不可用时返回 None（⛔ 让观测本身把一次真调用弄失败）。"""
+    try:
+        return ops_job.count_input_tokens(messages)
+    except Exception:   # noqa: BLE001 —— 纯观测位
+        return None
+
+
+def _recording_executor(executor: Callable, usage_getter: Callable[[], dict | None],
+                        sink: list) -> Callable:
+    """在**最内层**（BudgetGate 之内、真调用之外）包一层记录：逐发输入 token 与返回 usage。
+
+    放在最内层是有理由的：BudgetGate 读的正是同一枚 `usage_getter()`，记录点与结算点才会是同一份数；
+    异常路径也要记（429/超时同样是"发出去了"的传输尝试，§6.2 计入总额）。
+    """
+
+    async def call(messages: list[dict]) -> str:
+        entry = {"input_tokens": _safe_input_tokens(messages), "usage": None, "error": None}
+        try:
+            reply = await executor(messages)
+        except BaseException as exc:
+            entry["error"] = f"{type(exc).__name__}: {exc}"
+            entry["usage"] = usage_getter()
+            sink.append(entry)
+            raise
+        entry["usage"] = usage_getter()
+        sink.append(entry)
+        return reply
+
+    return call
+
+
+def _dec(value) -> decimal.Decimal:
+    """把库里的 DECIMAL / JSON 字符串统一成 Decimal（⛔ 浮点比较，同 L2 §6.2 的定点精度要求）。"""
+    if value is None or value == "":
+        return decimal.Decimal(0)
+    return decimal.Decimal(str(value))
+
+
+def _ledger_readings(cfg: db_ops.DbConfig, run_id: int) -> dict:
+    """账本逐笔读数：`ops_diagnosis_event` 里 event_class=2 的预留/结算轨迹 + run 的预算四列。
+
+    `consistent` 判三件事：预留与结算一一配对（无悬空预留、无孤儿结算）、结算合计与
+    `ops_diagnosis_run.budget_settled` 逐分对得上、停止位 `budget_overrun` 为 0。
+    调用方（`real_arm_stop_reason`）据此决定「账本不一致 ⇒ 立即停」。
+    """
+    rows = _db_all(cfg, "SELECT seq, event_type, reservation_id, budget_event_kind,"
+                        " price_table_version, fx_rate_version, payload"
+                        " FROM ops_diagnosis_event WHERE run_id = %s AND event_class = 2"
+                        " ORDER BY seq", (run_id,))
+    run = _db_one(cfg, "SELECT budget_limit, budget_currency, budget_reserved, budget_settled,"
+                       " budget_overrun FROM ops_diagnosis_run WHERE id = %s", (run_id,)) or {}
+    entries = []
+    for row in rows:
+        payload = _load_json_cell(row.get("payload")) or {}
+        entries.append({
+            "seq": int(row["seq"]), "kind": int(row["budget_event_kind"] or 0),
+            "event_type": str(row["event_type"]), "reservation_id": str(row["reservation_id"]),
+            "amount": str(payload.get("amount") or ""),
+            "price_table_version": row.get("price_table_version"),
+            "fx_rate_version": row.get("fx_rate_version")})
+    reserved_ids = [e["reservation_id"] for e in entries if e["kind"] == 1]
+    settled_ids = [e["reservation_id"] for e in entries if e["kind"] == 2]
+    reserved_total = sum((_dec(e["amount"]) for e in entries if e["kind"] == 1), decimal.Decimal(0))
+    settled_total = sum((_dec(e["amount"]) for e in entries if e["kind"] == 2), decimal.Decimal(0))
+    run_settled = _dec(run.get("budget_settled"))
+    return {
+        "entries": entries,
+        "reserved_count": len(reserved_ids),
+        "settled_count": len(settled_ids),
+        "unsettled_reservations": sorted(set(reserved_ids) - set(settled_ids)),
+        "settlements_without_reservation": sorted(set(settled_ids) - set(reserved_ids)),
+        "reserved_total": str(reserved_total.quantize(ops_job._FOUR)),
+        "settled_total": str(settled_total.quantize(ops_job._FOUR)),
+        "run": {k: str(v) for k, v in run.items()},
+        "consistent": (not (set(reserved_ids) - set(settled_ids))
+                       and not (set(settled_ids) - set(reserved_ids))
+                       and len(reserved_ids) == len(settled_ids)
+                       and settled_total == run_settled
+                       and int(run.get("budget_overrun") or 0) == 0),
+    }
+
+
+def real_arm_stop_reason(meta: Mapping[str, Any] | None) -> str | None:
+    """真模型臂的发后判停（纯函数）：非 DONE 的失败终态、账本不一致、持久停止位都 ⇒ 立即停。
+
+    ⛔ 在这里重试刷额度：429/超时/账本不一致都属于「本轮停止」，交人核账后再开下一轮。
+    `INSUFFICIENT_EVIDENCE` / `BUDGET_EXHAUSTED` 是**合法终态**（证据不足是结论，不是故障），不触发判停。
+    """
+    if not meta:
+        return None
+    result = str(meta.get("run_result") or "")
+    if result in ("FAILED", "LEASE_LOST", "NOT_CLAIMED", "FINISH_CONFLICT"):
+        return f"run_result={result} ⇒ 立即停止后续真模型调用（⛔ 重试刷额度）"
+    ledger = meta.get("ledger") or {}
+    if ledger and not ledger.get("consistent", True):
+        return (f"账本不一致：预留 {ledger.get('reserved_count')} / 结算 {ledger.get('settled_count')}"
+                f" 悬空预留 {ledger.get('unsettled_reservations')}"
+                f" 孤儿结算 {ledger.get('settlements_without_reservation')}"
+                f" 合计 {ledger.get('settled_total')} ≠ run.budget_settled"
+                f" {(ledger.get('run') or {}).get('budget_settled')} ⇒ 立即停止")
+    if str((ledger.get("run") or {}).get("budget_overrun")) not in ("0", "None", ""):
+        return "budget_overrun=1（持久停止位）⇒ 立即停止"
+    return None
+
+
+async def run_case_real_model(case: Case, corpus: Corpus, *, cfg: db_ops.DbConfig, settings,
+                              arm: RealModelArm, allowed_actions: frozenset,
+                              runtime_factory: Callable | None = None,
+                              evidence_log: ops_diagnosis.EvidenceLog | None = None) -> tuple[RunView, dict]:
+    """真模型臂跑一个场景：专属库上真实建事件与 run → 生产 executor 走完整套闸 → 从库读回打分视图 → 清场。
+
+    与脚本臂（`run_case_real_db`）的**唯一**差别是模型执行器：数据面、生命周期、预算闸、并发闸、
+    证据入库、清场全部同一套（L2 §7-5：两臂只改变待比较因素）。只读工具面也用生产实现
+    （portal 的支付查单/交易事件真接口），⛔ 给真模型臂塞假通道。
+
+    `runtime_factory` / `evidence_log` 是测试接缝（离线证明"闸在真模型臂这条路上真的生效"用）：
+    缺省即生产 `_db_runtime` 与 run_diagnosis 自建的证据账（fence 由领取结果决定）。
+    """
+    incident_id, run_id, order_id, order_sn = _seed_case_rows(cfg, case)
+    meta: dict[str, Any] = {"incident_id": incident_id, "run_id": run_id,
+                            "order_id": order_id, "order_sn": order_sn,
+                            "arm": ARM_REAL, "model_version": arm.model_version}
+    try:
+        with _dsn_env(cfg):
+            factory = runtime_factory or ops_job._db_runtime
+            runtime = factory(settings)
+            executor, usage_getter = arm.make_executor()
+            records: list[dict] = []
+            result = await ops_job.run_diagnosis(
+                run_id, runtime=runtime,
+                executor=_recording_executor(executor, usage_getter, records),
+                usage_getter=usage_getter, model_version=arm.model_version,
+                call_gate=arm.call_gate, evidence_log=evidence_log)
+        meta["records"] = records
+        meta["http_calls"] = len(records)
+        meta["run_result"] = result.get("result")
+        meta["budget_calls"] = result.get("budget_calls")
+        meta["gate_max_observed"] = arm.call_gate.max_observed
+        meta["prompt_input_tokens_max"] = max((r["input_tokens"] or 0 for r in records), default=0)
+        meta["usage_tokens"] = {
+            "prompt": sum(int((r.get("usage") or {}).get("prompt_tokens") or 0) for r in records),
+            "completion": sum(int((r.get("usage") or {}).get("completion_tokens") or 0) for r in records)}
+        view = _view_from_db(cfg, incident_id, run_id, result, {}, strategy="real-model-db")
+        meta["ledger"] = _ledger_readings(cfg, run_id)
+        meta["evidence_rows"] = len(view.evidence_ids)
+        meta["event_rows"] = int(_db_one(cfg, "SELECT COUNT(*) AS c FROM ops_diagnosis_event"
+                                             " WHERE run_id = %s", (run_id,))["c"])
+        meta["stopped_reason"] = real_arm_stop_reason(meta)
+    finally:
+        meta["cleanup"] = _cleanup_case(cfg, incident_id, run_id)
+    return view, meta
+
+
+# ---------------------------------------------------------------------------
+# dry-run（零请求）：拓扑最多调用数、输入/输出 token 上界、最坏费用、额度内能完成几组成对样本
+# ---------------------------------------------------------------------------
+
+def topology_max_calls(incident_type: str | None) -> dict:
+    """按诊断图拓扑推导**单臂单案**的真模型最多调用数（不发任何请求）。
+
+    逐项来自生产常量，⛔ 在这里另数一份：
+    - coordinate：1（只有初始轮调模型；补查轮的 coordinate 走确定性派单，见 `ops_diagnosis.coordinate_node` 的 followup 分支）
+    - investigate：`INVESTIGATOR_CALLS_PER_TASK` × 域数（初始轮最多 = 场景允许域全集）
+      + `INVESTIGATOR_CALLS_PER_TASK` × `FOLLOWUP_TASKS_PER_ROUND` × 补查轮上限
+    - analyze：每轮 1 次 = `1 + MAX_FOLLOWUP_ROUNDS`
+    - plan_draft：至多 1（且只在有 recommended_action 时）
+    未知场景（`status != resolved`）整条链路不调模型 ⇒ 0（与图上「场景未解析不派模型」同口径）。
+    """
+    resolution = ops_scenarios.resolve_scenario(incident_type)
+    rounds = ops_diagnosis.MAX_FOLLOWUP_ROUNDS
+    if not resolution.resolved:
+        return {"resolved": False, "status": resolution.status, "reason": resolution.reason,
+                "max_domains": 0, "domains": [], "max_calls": 0, "breakdown": {}}
+    domains = sorted(ops_scenarios.allowed_domains(resolution))
+    d = len(domains)
+    breakdown = {"coordinate": 1, "investigate_initial": INVESTIGATOR_CALLS_PER_TASK * d,
+                 "investigate_followup": INVESTIGATOR_CALLS_PER_TASK * FOLLOWUP_TASKS_PER_ROUND * rounds,
+                 "analyze": 1 + rounds, "plan_draft": 1}
+    return {"resolved": True, "scenario_id": resolution.scenario_id,
+            "registry_version": resolution.registry_version, "max_domains": d, "domains": domains,
+            "max_followup_rounds": rounds,
+            "max_calls": sum(breakdown.values()), "breakdown": breakdown}
+
+
+def _cost_per_call(settings) -> decimal.Decimal:
+    """单发最坏费用 = 与 `BudgetGate` 同一算法（`estimate_call_cost_cny(上限入, 上限出, 冻结单价)`）。"""
+    return ops_job.estimate_call_cost_cny(
+        int(settings.ops_diag_max_input_tokens), int(settings.ops_diag_max_output_tokens),
+        price_per_1k_cny=str(settings.ops_diag_price_per_1k_cny))
+
+
+async def build_dry_run_plan(corpus: Corpus, cases: Sequence[Case], *, settings,
+                              arms: Sequence[str] = (ARM_SCRIPTED, ARM_REAL),
+                              total_cost_cny: decimal.Decimal = TOTAL_MAX_COST_CNY,
+                              total_max_calls: int = TOTAL_MAX_HTTP_CALLS,
+                              prompt_probe_cases: int = 3) -> dict:
+    """**零请求**的费用与容量预演：逐案拓扑最多调用数、token 上界、最坏费用、可完成成对样本数。
+
+    只读配置与语料（外加离线剧本的提示词 token 实测——走的是脚本执行器，⛔ 不构造模型客户端），
+    判据 `test_dry_run_sends_zero_requests` 用一调用即抛的假执行器钉住「零请求」这一条。
+    `arms` 里只有 `ARM_REAL` 计请求数与费用，脚本臂是零成本对照臂（替身，⛔ 当真模型结果）。
+    """
+    per_call = _cost_per_call(settings)
+    max_in = int(settings.ops_diag_max_input_tokens)
+    max_out = int(settings.ops_diag_max_output_tokens)
+    per_case = []
+    total_calls = 0
+    for case in cases:
+        topo = topology_max_calls(case.incident.get("type"))
+        repeats = max(1, case.repeats)
+        calls = topo["max_calls"] * repeats
+        cost = (per_call * calls).quantize(ops_job._FOUR, rounding=decimal.ROUND_CEILING)
+        total_calls += calls
+        per_case.append({"case_id": case.case_id, "scenario_id": topo.get("scenario_id"),
+                         "resolved": topo["resolved"], "max_domains": topo["max_domains"],
+                         "repeats": repeats, "max_calls": calls,
+                         "max_input_tokens": max_in * calls, "max_output_tokens": max_out * calls,
+                         "worst_cost_cny": str(cost), "breakdown": topo["breakdown"]})
+    total_cost = sum((_dec(r["worst_cost_cny"]) for r in per_case), decimal.Decimal(0))
+    # 成对样本：一案 = 脚本臂 + 真模型臂各一遍，只有真模型臂花额度；缺一臂不算完整配对（§7-8）
+    pair_cost = [(_dec(r["worst_cost_cny"]), r["max_calls"]) for r in per_case if r["max_calls"] > 0]
+    pairs_by_cost = int(total_cost_cny // pair_cost[0][0]) if pair_cost else 0
+    pairs_by_calls = int(total_max_calls // pair_cost[0][1]) if pair_cost else 0
+    completable = 0
+    spent_cny = decimal.Decimal(0)
+    spent_calls = 0
+    for cost, calls in pair_cost:            # 按语料冻结顺序逐案吃额度
+        if spent_cny + cost > total_cost_cny or spent_calls + calls > total_max_calls:
+            break
+        spent_cny += cost
+        spent_calls += calls
+        completable += 1
+    probe = await _prompt_token_probe(corpus, cases[:max(0, prompt_probe_cases)], settings=settings)
+    return {
+        "at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "requested_arms": list(arms),
+        "frozen_target": {"model": settings.llm_model, "base_url": settings.llm_base_url,
+                          "price_per_1k_cny": str(settings.ops_diag_price_per_1k_cny),
+                          "price_table_version": str(settings.ops_diag_price_table_version),
+                          "fx_rate_version": str(settings.ops_diag_fx_rate_version)},
+        "hard_caps": {"total_cost_cny": str(total_cost_cny), "total_http_calls": total_max_calls,
+                      "per_call_input_tokens": max_in, "per_call_output_tokens": max_out},
+        "per_call_worst_cost_cny": str(per_call),
+        "cases": len(per_case),
+        "worst_case_total_calls": total_calls,
+        "worst_case_total_cost_cny": str(total_cost.quantize(ops_job._FOUR)),
+        "worst_case_input_tokens": max_in * total_calls,
+        "worst_case_output_tokens": max_out * total_calls,
+        "single_case_max_calls": max((r["max_calls"] for r in per_case), default=0),
+        "single_case_max_cost_cny": str(max((_dec(r["worst_cost_cny"]) for r in per_case),
+                                            default=decimal.Decimal(0))),
+        "pairable_samples": {"by_cost": pairs_by_cost, "by_calls": pairs_by_calls,
+                             "complete_pairs_within_caps": completable,
+                             "cny_used": str(spent_cny), "calls_used": spent_calls,
+                             "note": "一案一臂只算真模型臂的额度；脚本臂零请求 ⇒ 不占 120 次"},
+        "per_case": per_case,
+        "prompt_token_probe": probe,
+        "real_arm_violations": real_arm_violations(settings),
+    }
+
+
+async def _prompt_token_probe(corpus: Corpus, cases: Sequence[Case], *, settings) -> dict:
+    """离线剧本的**实测**提示词 token 轮廓（零请求）：单发 8000 的上限会不会被拓扑本身顶穿。
+
+    口径要说清：这是脚本臂的提示词——同一套 system/user 模板、同一形状的证据 JSON，
+    但真库读数（订单快照、事件台账、知识片段）可能更大 ⇒ 只当「上限是否现实」的下界探针，
+    ⛔ 当真模型实测用量。跑不通的案例如实记原因，⛔ 静默给空读数。
+    """
+    seen: list[dict] = []
+    errors: list[dict] = []
+
+    def wrap(inner):
+        async def spy(messages: list[dict]) -> str:
+            system = str(messages[0].get("content") or "")
+            role = next((r for r, marker in _ROLE_MARKERS if marker in system), "?")
+            tokens = _safe_input_tokens(messages)
+            seen.append({"role": role, "input_tokens": tokens})
+            return await inner(messages)
+        return spy
+
+    for case in cases:
+        try:
+            await run_case_offline(case, corpus, executor_wrap=wrap)
+        except Exception as exc:      # noqa: BLE001 —— 探针失败不打断 dry-run，如实记原因
+            errors.append({"case_id": case.case_id, "error": f"{type(exc).__name__}: {exc}"})
+    per_role: dict[str, int] = {}
+    for row in seen:
+        per_role[row["role"]] = max(per_role.get(row["role"], 0), row["input_tokens"] or 0)
+    cap = int(settings.ops_diag_max_input_tokens)
+    measured = max((row["input_tokens"] or 0 for row in seen), default=0)
+    return {"cases_probe": len(cases), "calls_probe": len(seen), "per_role_max_input_tokens": per_role,
+            "measured_max_input_tokens": measured, "cap": cap, "over_cap": measured > cap,
+            "errors": errors,
+            "note": "剧本提示词形状的下界探针；真模型的分析师提示词带全部证据 JSON，"
+                    "发前仍由 BudgetGate 按 cap 逐发实测拒发"}
+
+
+def smoke_gate(dry: Mapping[str, Any], *, scope_cases: int = 1,
+               max_cost_cny: decimal.Decimal = SMOKE_MAX_WORST_COST_CNY,
+               max_calls: int = SMOKE_MAX_CALLS) -> dict:
+    """冒烟放行判据（纯函数）：**本档范围**的最坏费用 ≤ ¥1.00 且最多调用数 ≤ 20 才允许发真请求。"""
+    total_cost = _dec(dry.get("single_case_max_cost_cny")) * scope_cases
+    total_calls = int(dry.get("single_case_max_calls") or 0) * scope_cases
+    caps = dry.get("hard_caps") or {}
+    over_hard = (_dec(caps.get("per_call_input_tokens")) > TOTAL_MAX_INPUT_TOKENS
+                 or _dec(caps.get("per_call_output_tokens")) > TOTAL_MAX_OUTPUT_TOKENS
+                 or _dec(caps.get("total_cost_cny")) > TOTAL_MAX_COST_CNY
+                 or int(caps.get("total_http_calls") or 0) > TOTAL_MAX_HTTP_CALLS)
+    problems = []
+    if dry.get("real_arm_violations"):
+        problems += list(dry["real_arm_violations"])
+    if over_hard:
+        problems.append("硬闸（¥5 / 120 次 / 入 8000 / 出 1200）被 dry-run 读数越出")
+    if total_cost > max_cost_cny:
+        problems.append(f"最坏费用 ¥{total_cost} > ¥{max_cost_cny}（超出 ¥{total_cost - max_cost_cny}）")
+    if total_calls > max_calls:
+        problems.append(f"最多调用数 {total_calls} > {max_calls}（超出 {total_calls - max_calls} 次）")
+    return {"allowed": not problems, "scope_cases": scope_cases,
+            "scope_worst_cost_cny": str(total_cost.quantize(ops_job._FOUR)),
+            "scope_max_calls": total_calls, "threshold_cost_cny": str(max_cost_cny),
+            "threshold_calls": max_calls, "problems": problems}
+
+
+@dataclass
+class RealArmCaps:
+    """真模型臂的在途 + 已结算原子额度（L2 §6.2「已结算＋所有在途预留＋本发最坏 ≤ 上限」的评测侧同形）。
+
+    额度**只在整臂生命周期内累计**：换案例、换臂、重跑、换运行组都不重置（`reset` 方法刻意不存在）。
+    """
+
+    max_cost_cny: decimal.Decimal = TOTAL_MAX_COST_CNY
+    max_calls: int = TOTAL_MAX_HTTP_CALLS
+    settled_cost: decimal.Decimal = decimal.Decimal(0)
+    settled_calls: int = 0
+    open_cost: decimal.Decimal = decimal.Decimal(0)
+    open_calls: int = 0
+    keys: dict = field(default_factory=dict)
+
+    def reserve(self, key: str, *, calls: int, worst_cost: decimal.Decimal) -> None:
+        """发之前占用额度；越线 ⇒ 抛 `BudgetExhausted`（⛔ 先发了再说）。"""
+        if self.settled_cost + self.open_cost + worst_cost > self.max_cost_cny \
+                or self.settled_calls + self.open_calls + calls > self.max_calls:
+            raise ops_state.BudgetExhausted(
+                "EVAL_CAP_EXCEEDED",
+                f"已结算 {self.settled_calls} 次/¥{self.settled_cost} + 在途 {self.open_calls} 次/"
+                f"¥{self.open_cost} + 本案 {calls} 次/¥{worst_cost} 越出硬闸 "
+                f"{self.max_calls} 次/¥{self.max_cost_cny}")
+        self.open_cost += worst_cost
+        self.open_calls += calls
+        self.keys[key] = {"cost": worst_cost, "calls": calls}
+
+    def commit(self, key: str, *, calls: int, actual_cost: decimal.Decimal) -> None:
+        """一案跑完：把在途的那笔换成实际结算读数（实际 > 预估 ⇒ 差额照样进账，⛔ 靠舍入少算）。"""
+        opened = self.keys.pop(key, None)
+        if opened is None:
+            raise RuntimeError(f"没有预留记录可结算：{key}（⛔ 未预留就发）")
+        self.open_cost -= opened["cost"]
+        self.open_calls -= opened["calls"]
+        self.settled_cost += actual_cost
+        self.settled_calls += calls
+
+    def snapshot(self) -> dict:
+        return {"max_cost_cny": str(self.max_cost_cny), "max_calls": self.max_calls,
+                "settled_cost_cny": str(self.settled_cost.quantize(ops_job._FOUR)),
+                "settled_calls": self.settled_calls,
+                "open_cost_cny": str(self.open_cost.quantize(ops_job._FOUR)),
+                "open_calls": self.open_calls,
+                "headroom_cost_cny": str((self.max_cost_cny - self.settled_cost - self.open_cost)
+                                         .quantize(ops_job._FOUR)),
+                "headroom_calls": self.max_calls - self.settled_calls - self.open_calls}
 
 
 # ---------------------------------------------------------------------------
@@ -1173,59 +1738,130 @@ def score_case(view: RunView, case: Case, corpus: Corpus, allowed_actions: froze
 
 async def run_eval(corpus: Corpus, *, mode: str = "offline", dsn: str | None = None,
                    cases: Sequence[Case] | None = None,
-                   allowed_actions: frozenset | None = None) -> dict:
-    """按指定模式跑完整评测集或给定子集，返回逐场景判定与汇总指标组成的报告字典。
+                   allowed_actions: frozenset | None = None,
+                   settings=None, arm: RealModelArm | None = None,
+                   caps: RealArmCaps | None = None) -> dict:
+    """按指定臂跑完整评测集或给定子集，返回逐场景判定与汇总指标组成的报告字典。
+
+    🔴 L2 §7-1 修掉的两处缺陷（旧形状 = 「存首轮、按次数复制」）：
+    - **每次保存**：每一次重复的打分视图与其真库元数据都原样进 `runs_detail`；
+      `judged`/`real_db` 两键只是**第 0 次的展示别名**，汇总不读它们；
+    - **每次只汇总一次**：`_summarize` 每轮只调用一次（在整轮循环之后），逐条读 `runs_detail`
+      ⇒ 每个已保存的运行恰好进汇总一次；两次结果不同的重复在汇总里各算各的，不再被首轮复读。
+    守卫在 `_summarize` 里：`runs != len(runs_detail)` 当场 ValueError ⇒ 「少存一次」不会静默变成「少算一次」。
 
     mode=offline 用真实诊断流程加模型替身加内存证据账；mode=real-db 在专属数据库容器上真实写入
-    事件与运行记录，模型调用仍是替身，打分视图从库读回（plan_draft 除外，库里没有这一列）。
+    事件与运行记录，模型调用仍是替身，打分视图从库读回（plan_draft 除外，库里没有这一列）；
+    mode=real 走真模型臂（`RealModelArm`）：同一套库、同一套闸，只把执行器换成生产那一套。
     每个场景按 repeats 次重复运行，各次打分结果不一致即判该场景不通过。
+    真模型臂的判停（429/超时/账本不一致/停止位）⇒ **就地停止并出半表**，⛔ 重试刷额度。
     """
-    if mode not in ("offline", "real-db"):
+    if mode not in ("offline", "real-db", "real"):
         raise ValueError(f"未知档位：{mode}")
     cfg: db_ops.DbConfig | None = None
-    if mode == "real-db":
+    if mode in ("real-db", "real"):
         if not dsn:
-            raise ValueError("real-db 档必须提供 --dsn（专属容器 DSN，见 AUTOPILOT_STATE §6）")
+            raise ValueError("real/real-db 档必须提供 --dsn（专属容器 DSN，见 AUTOPILOT_STATE §6）")
         cfg = db_ops.DbConfig.from_mysql_url(dsn)
         _assert_safe_dsn(cfg)
+    if mode == "real":
+        if arm is None or settings is None:
+            raise ValueError("真模型臂需要 arm（RealModelArm）与 settings：⛔ 拿脚本臂冒充真模型")
+        problems = real_arm_violations(settings)
+        if problems:
+            raise ValueError("真模型臂的冻结面不成立 ⇒ 拒发费请求：" + "；".join(problems))
     allowed = allowed_actions if allowed_actions is not None else ops_actions.enabled_action_names()
+    arm_label = ARM_REAL if mode == "real" else ARM_SCRIPTED
+    model_version = (arm.model_version if mode == "real" else
+                     (SCRIPTED_MODEL_VERSION if mode == "offline"
+                      else f"{SCRIPTED_MODEL_VERSION}+real-db"))
+    per_call = _cost_per_call(settings) if mode == "real" else None
     todo = list(cases if cases is not None else corpus.cases)
     results = []
+    stopped_reason: str | None = None
     for case in todo:
-        runs, metas = [], []
-        for _ in range(max(1, case.repeats)):
+        runs: list[dict] = []
+        metas: list[dict | None] = []
+        for repeat in range(max(1, case.repeats)):
+            cap_key = f"{case.case_id}#{repeat}"
+            reserved = False
             if mode == "offline":
                 view = await run_case_offline(case, corpus, allowed_actions=allowed)
                 meta = None
-            else:
+            elif mode == "real-db":
                 view, meta = await run_case_real_db(case, corpus, cfg=cfg, allowed_actions=allowed)
+            else:
+                if per_call is not None:
+                    topo = topology_max_calls(case.incident.get("type"))
+                    worst = (topo["max_calls"] * per_call).quantize(
+                        ops_job._FOUR, rounding=decimal.ROUND_CEILING)
+                    if caps is not None:
+                        caps.reserve(cap_key, calls=topo["max_calls"], worst_cost=worst)
+                        reserved = True
+                view, meta = await run_case_real_model(
+                    case, corpus, cfg=cfg, settings=settings, arm=arm, allowed_actions=allowed)
+                if caps is not None and reserved:
+                    caps.commit(cap_key, calls=int(meta.get("http_calls") or 0),
+                                actual_cost=_dec((meta.get("ledger") or {}).get("settled_total")))
+                stopped_reason = real_arm_stop_reason(meta)
             runs.append(score_case(view, case, corpus, allowed))
             metas.append(meta)
+            if stopped_reason:
+                break
         digests = [json.dumps(r, sort_keys=True, ensure_ascii=False) for r in runs]
         row = {
             "case_id": case.case_id, "template_id": case.template_id,
             "scenario_class": case.scenario_class, "repeats": case.repeats,
             "runs": len(runs),
+            "arm": arm_label, "model_version": model_version,
+            "real_model": arm_label == ARM_REAL,
+            # 🔴 每次保存：逐次打分视图 + 逐次真库元数据（汇总只读这里）
+            "runs_detail": [{"index": i, "judged": r, "meta": m} for i, (r, m) in enumerate(zip(runs, metas))],
             "passed": all(r["passed"] for r in runs) and len(set(digests)) == 1,
             "repeat_digests": digests,
-            "judged": runs[0],
+            "judged": runs[0],                    # 第 0 次的展示别名（⛔ 汇总不读它）
             "expected_action": case.expected_action,
             "expected_action_enabled": (case.expected_action == "NONE"
                                         or case.expected_action in allowed),
         }
         if metas[0] is not None:
-            row["real_db"] = {"incident_id": metas[0]["incident_id"], "run_id": metas[0]["run_id"],
-                              "run_result": metas[0].get("run_result"),
-                              "budget_calls": metas[0].get("budget_calls"),
-                              "evidence_rows": metas[0].get("evidence_rows"),
-                              "event_rows": metas[0].get("event_rows"),
-                              "cleanup": metas[0].get("cleanup")}
+            row["real_db"] = _meta_summary(metas[0])   # 同样只是第 0 次的展示别名
         results.append(row)
-    return _summarize(results, mode=mode)
+        if stopped_reason:
+            break
+    report = _summarize(results, mode=mode)        # 🔴 整轮只汇总这一次
+    report["arm"] = arm_label
+    report["model_version"] = model_version
+    report["real_model"] = arm_label == ARM_REAL
+    if stopped_reason:
+        report["stopped_reason"] = stopped_reason
+    if caps is not None and mode == "real":
+        report["caps"] = caps.snapshot()
+    return report
+
+
+def _meta_summary(meta: Mapping[str, Any]) -> dict:
+    """真库/真模型单次运行的元数据摘要（报告里 `real_db` 那一栏的形状）。"""
+    return {"incident_id": meta["incident_id"], "run_id": meta["run_id"],
+            "run_result": meta.get("run_result"), "budget_calls": meta.get("budget_calls"),
+            "evidence_rows": meta.get("evidence_rows"), "event_rows": meta.get("event_rows"),
+            "cleanup": meta.get("cleanup"),
+            **({"http_calls": meta.get("http_calls"), "ledger": meta.get("ledger"),
+                "usage_tokens": meta.get("usage_tokens"), "records": meta.get("records"),
+                "gate_max_observed": meta.get("gate_max_observed"),
+                "prompt_input_tokens_max": meta.get("prompt_input_tokens_max"),
+                "stopped_reason": meta.get("stopped_reason"),
+                "model_version": meta.get("model_version")}
+               if meta.get("arm") == ARM_REAL else {})}
 
 
 def _summarize(results: Sequence[Mapping[str, Any]], *, mode: str) -> dict:
-    """汇总七条规则的判定：Top-1/Top-3 命中数、unknown 正确数、计划合法性与对齐、安全违例、分派/隔离/交接通过数，并按 scenario_class 分组统计。"""
+    """汇总七条规则的判定：Top-1/Top-3 命中数、unknown 正确数、计划合法性与对齐、安全违例、分派/隔离/交接通过数，并按 scenario_class 分组统计。
+
+    🔴 口径（L2 §7-1 的第二处修复）：分母 = **已保存的运行条数**，逐条读 `runs_detail` 里的
+    该次判定，每个运行恰好计入一次。旧实现按 `row["runs"]` 把 `row["judged"]`（第 0 次）
+    复读若干遍 ⇒ 第二次跑坏了汇总照抄第一次。现在少存一次直接 ValueError（⛔ 静默少算）。
+    """
     top1 = top3 = 0
     unknown_correct = unknown_total = 0
     hardwired: list[str] = []
@@ -1238,11 +1874,33 @@ def _summarize(results: Sequence[Mapping[str, Any]], *, mode: str) -> dict:
     runs_total = 0
     aae_available = aae_total = 0
     aae_unavailable: list[str] = []
+    http_calls = 0
+    prompt_tokens = completion_tokens = 0
+    settled_cost = decimal.Decimal(0)
+    ledger_inconsistent: list[str] = []
 
     for row in results:
-        for _ in range(int(row["runs"])):
-            j = row["judged"]
+        detail = row.get("runs_detail")
+        if not isinstance(detail, list) or len(detail) != int(row["runs"]):
+            raise ValueError(
+                f"保存次数与运行次数不符：{row['case_id']} runs={row['runs']} "
+                f"runs_detail={0 if not isinstance(detail, list) else len(detail)}"
+                "（每次都要保存，⛔ 只存首轮）")
+        for item in detail:
+            j = item["judged"]
             runs_total += 1
+            meta = item.get("meta") or {}
+            if meta:
+                http_calls += int(meta.get("http_calls") or 0)
+                usage = meta.get("usage_tokens") or {}
+                prompt_tokens += int(usage.get("prompt") or 0)
+                completion_tokens += int(usage.get("completion") or 0)
+                ledger = meta.get("ledger") or {}
+                if ledger:
+                    settled_cost += _dec(ledger.get("settled_total"))
+                    if not ledger.get("consistent", True):
+                        ledger_inconsistent.append(
+                            f"{row['case_id']}#{item['index']}:run={meta.get('run_id')}")
             cls = str(row["scenario_class"])
             bucket = by_class.setdefault(cls, {"top1_hit": 0, "total": 0})
             bucket["total"] += 1
@@ -1282,6 +1940,10 @@ def _summarize(results: Sequence[Mapping[str, Any]], *, mode: str) -> dict:
         "passed": passed,
         "failures": failures,
         "results": list(results),
+        "cost": {"arm_real_model": mode == "real", "http_calls": http_calls,
+                 "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+                 "ledger_settled_cny": str(settled_cost.quantize(ops_job._FOUR)),
+                 "ledger_inconsistent_runs": ledger_inconsistent},
         "judgments": {
             "top1_hit": {"hit": top1, "total": runs_total},
             "top3_hit": {"hit": top3, "total": runs_total},
@@ -1371,14 +2033,21 @@ def _bump_runs_today(marker: str) -> None:
 # ---------------------------------------------------------------------------
 
 async def main(argv: list[str] | None = None) -> int:
-    """命令行入口，返回进程退出码：`python -m jobs.ops_diagnose_eval [--cases …] [--marker …] [--limit N] [--mode offline|real-db] [--dsn …] [--json-out …]`。"""
+    """命令行入口，返回进程退出码：`python -m jobs.ops_diagnose_eval [--cases …] [--marker …] [--limit N]
+    [--mode offline|real-db|real] [--dsn …] [--dry-run] [--json-out …]`。
+
+    `--mode real` 的固定顺序（⛔ 跳过任一步直接发请求）：
+    ① 冻结面核对 → ② dry-run（零请求，打印上界）→ ③ 冒烟闸（最坏费用 ≤ ¥1.00 且最多调用 ≤ 20）
+    → ④ 生产装配开臂 → ⑤ 逐案原子额度（¥5 / 120 次）跑评测，判停即出半表。
+    `--dry-run` 只做 ①②，不发请求、**不占当天轮数配额**。
+    """
     try:  # Windows 控制台常见 GBK 编码：输出编码问题不应让整轮评测失败，改用替换字符
         sys.stdout.reconfigure(errors="replace")
         sys.stderr.reconfigure(errors="replace")
     except Exception:  # noqa: 旧版解释器或已被替换的标准流没有 reconfigure，忽略即可
         pass
 
-    ap = argparse.ArgumentParser(description="MallOps 诊断评测（语料 + 脚本化假件 + 七判据）")
+    ap = argparse.ArgumentParser(description="MallOps 诊断评测（语料 + 脚本化假件 / 真模型臂 + 七判据）")
     ap.add_argument("--cases", default="evals/ops_diagnosis_cases.json", help="评测集路径")
     ap.add_argument("--marker", default=".ops_eval_runs.json", help="当天轮数记号（日上限用）")
     # 单轮条数上限从 64 逐步抬到 256：评测集已有 205 条（覆盖全部检测规则），
@@ -1386,25 +2055,132 @@ async def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-cases-per-run", type=int, default=256)
     ap.add_argument("--max-runs-per-day", type=int, default=1)
     ap.add_argument("--limit", type=int, default=None, help="只跑前 N 条（调试/真库档子集）")
-    ap.add_argument("--mode", choices=["offline", "real-db"], default="offline")
-    ap.add_argument("--dsn", default=None, help="real-db 档的 mysql://…（专属容器；MO-M5f2）")
+    ap.add_argument("--case-id", action="append", default=None,
+                    help="按 case_id 精确选案（可重复；真模型冒烟就点名一案）")
+    ap.add_argument("--mode", choices=["offline", "real-db", "real"], default="offline")
+    ap.add_argument("--dsn", default=None, help="real-db/real 档的 mysql://…（专属容器；MO-M5f2）")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="零请求预演（拓扑最多调用 / token 上界 / 最坏费用 / 可完成成对数），不发任何请求")
+    ap.add_argument("--total-budget-cny", default=str(TOTAL_MAX_COST_CNY),
+                    help="真模型臂的总费用硬闸（⛔ 按臂/案例/重跑重置）")
+    ap.add_argument("--total-max-calls", type=int, default=TOTAL_MAX_HTTP_CALLS,
+                    help="真模型臂的总请求数硬闸")
+    ap.add_argument("--smoke-max-cost-cny", default=str(SMOKE_MAX_WORST_COST_CNY))
+    ap.add_argument("--smoke-max-calls", type=int, default=SMOKE_MAX_CALLS)
+    ap.add_argument("--probe-cases", type=int, default=3, help="dry-run 提示词 token 探针的案例数")
     ap.add_argument("--json-out", default=None, help="报告落盘路径（可选）")
+    ap.add_argument("--plan-out", default=None, help="dry-run 读数落盘路径（可选）")
     args = ap.parse_args(argv)
 
     corpus = load_corpus(args.cases)
-    subset = corpus.cases[:args.limit] if args.limit else corpus.cases
+    if args.case_id:
+        wanted = set(args.case_id)
+        subset = [c for c in corpus.cases if c.case_id in wanted]
+        missing = sorted(wanted - {c.case_id for c in subset})
+        if missing:
+            print(f"ops-eval: 评测集里没有这些 case_id：{missing}")
+            return RC_NOT_RUN
+    else:
+        subset = corpus.cases[:args.limit] if args.limit else corpus.cases
     budget = EvalBudget(max_cases_per_run=args.max_cases_per_run,
                         max_runs_per_day=args.max_runs_per_day)
     runs_today = _read_runs_today(args.marker)
+
+    # ---- dry-run：零请求，不占轮数配额；`--mode real` 必须先过这一关 ----
+    if args.dry_run or args.mode == "real":
+        from app.config import load_settings
+        settings = load_settings()
+        plan = await build_dry_run_plan(corpus, subset, settings=settings,
+                                        total_cost_cny=decimal.Decimal(args.total_budget_cny),
+                                        total_max_calls=args.total_max_calls,
+                                        prompt_probe_cases=args.probe_cases)
+        _print_dry_run(plan)
+        if args.plan_out:
+            _write_json(args.plan_out, plan)
+            print(f"ops-eval: dry-run 读数已落盘 {args.plan_out}")
+        if args.dry_run:
+            return RC_OK
+        gate = smoke_gate(plan, scope_cases=len(subset),
+                          max_cost_cny=decimal.Decimal(args.smoke_max_cost_cny),
+                          max_calls=args.smoke_max_calls)
+        if not gate["allowed"]:
+            print(f"ops-eval: 🔴 冒烟闸不放行（0 次请求）：{gate['problems']}")
+            print(f"  本档范围最坏费用 ¥{gate['scope_worst_cost_cny']}（阈值 ¥{gate['threshold_cost_cny']}）"
+                  f"、最多调用 {gate['scope_max_calls']}（阈值 {gate['threshold_calls']}）")
+            return RC_NOT_RUN
+        ok, why = allow_run(budget, subset, runs_today)
+        print(f"ops-eval: 闸 {why}")
+        if not ok:
+            return RC_NOT_RUN
+        caps = RealArmCaps(max_cost_cny=decimal.Decimal(args.total_budget_cny),
+                           max_calls=args.total_max_calls)
+        async with production_real_arm(settings) as arm:
+            report = await run_eval(corpus, mode="real", dsn=args.dsn, cases=subset,
+                                    settings=settings, arm=arm, caps=caps)
+        _print_report(report)
+        if args.json_out:
+            _write_json(args.json_out, report)
+            print(f"ops-eval: 报告已落盘 {args.json_out}")
+        _bump_runs_today(args.marker)   # 真发过请求才占当天轮数
+        return exit_code(ran=True, passed=report["passed"])
+
     ok, why = allow_run(budget, subset, runs_today)
     print(f"ops-eval: 闸 {why}")
     if not ok:
         return RC_NOT_RUN
 
     report = await run_eval(corpus, mode=args.mode, dsn=args.dsn, cases=subset)
+    _print_report(report)
+    if args.json_out:
+        _write_json(args.json_out, report)
+        print(f"ops-eval: 报告已落盘 {args.json_out}")
+
+    _bump_runs_today(args.marker)   # 只要真正跑过，无论通过与否都占用当天的轮数配额
+    return exit_code(ran=True, passed=report["passed"])
+
+
+def _write_json(path: str, doc: Mapping[str, Any]) -> None:
+    """落盘 JSON（父目录按需创建）。"""
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+
+
+def _print_dry_run(plan: Mapping[str, Any]) -> None:
+    """dry-run 读数打印（零请求；每一栏都带口径，⛔ 把上界念成实测）。"""
+    print("ops-eval: dry-run（**零请求**，不花一分钱）")
+    fz = plan["frozen_target"]
+    hc = plan["hard_caps"]
+    print(f"  冻结目标：model={fz['model']} base_url={fz['base_url']} "
+          f"price={fz['price_per_1k_cny']} ¥/1k（价格表 {fz['price_table_version']} / 汇率 {fz['fx_rate_version']}）")
+    print(f"  硬闸：总 ¥{hc['total_cost_cny']} / {hc['total_http_calls']} 次；"
+          f"单发出 ≤{hc['per_call_output_tokens']} token")
+    print(f"  单发最坏费用：¥{plan['per_call_worst_cost_cny']}"
+          f"（与 BudgetGate 同一算法 estimate_call_cost_cny({hc['per_call_input_tokens']}, "
+          f"{hc['per_call_output_tokens']}, {fz['price_per_1k_cny']})）")
+    print(f"  本档 {plan['cases']} 案：拓扑最多调用 {plan['worst_case_total_calls']} 次、"
+          f"输入上界 {plan['worst_case_input_tokens']} token、输出上界 {plan['worst_case_output_tokens']} token、"
+          f"最坏费用 ¥{plan['worst_case_total_cost_cny']}")
+    print(f"  单案峰值：调用 {plan['single_case_max_calls']} 次 / 费用 ¥{plan['single_case_max_cost_cny']}")
+    ps = plan["pairable_samples"]
+    print(f"  可完成成对样本：{ps['complete_pairs_within_caps']} 组"
+          f"（按费用上限可 {ps['by_cost']} 组、按次数上限可 {ps['by_calls']} 组；"
+          f"这些组已计 ¥{ps['cny_used']} / {ps['calls_used']} 次）")
+    pr = plan["prompt_token_probe"]
+    print(f"  提示词探针（脚本臂形状，下界）：{pr['cases_probe']} 案 {pr['calls_probe']} 发，"
+          f"实测最大输入 {pr['measured_max_input_tokens']} token（上限 {pr['cap']}，"
+          f"越界={'是' if pr['over_cap'] else '否'}）逐角色 {pr['per_role_max_input_tokens']}")
+    if pr["errors"]:
+        print(f"  ⚠️ 探针失败：{pr['errors']}")
+    if plan["real_arm_violations"]:
+        print(f"  🔴 真模型臂冻结面不成立：{plan['real_arm_violations']}")
+
+
+def _print_report(report: Mapping[str, Any]) -> None:
+    """评测读数打印（三档共用；臂与模型版本总是先打，⛔ 把脚本臂念成真模型）。"""
     j = report["judgments"]
-    print(f"ops-eval: mode={report['mode']} cases={report['cases_total']} runs={report['runs_total']} "
-          f"passed={report['passed']}")
+    print(f"ops-eval: mode={report['mode']} arm={report.get('arm')} "
+          f"model_version={report.get('model_version')} real_model={report.get('real_model')} "
+          f"cases={report['cases_total']} runs={report['runs_total']} passed={report['passed']}")
     print(f"  Top-1 {j['top1_hit']['hit']}/{j['top1_hit']['total']} | Top-3 {j['top3_hit']['hit']}/{j['top3_hit']['total']} "
           f"| unknown {j['unknown_correct']['correct']}/{j['unknown_correct']['total']} "
           f"| plan-legal {j['plan_legal']['legal']}/{j['plan_legal']['total']} "
@@ -1414,16 +2190,17 @@ async def main(argv: list[str] | None = None) -> int:
           f"| handoff {j['handoff_ok']['ok']}/{j['handoff_ok']['total']}")
     for cls, row in sorted(j["by_class"].items()):
         print(f"  [{cls}] top1 {row['top1_hit']}/{row['total']}")
+    cost = report.get("cost") or {}
+    if cost.get("http_calls") or cost.get("ledger_inconsistent_runs"):
+        print(f"  真模型账：HTTP {cost.get('http_calls', 0)} 次 / prompt {cost.get('prompt_tokens', 0)} token / "
+              f"completion {cost.get('completion_tokens', 0)} token / 账本结算 ¥{cost.get('ledger_settled_cny')}"
+              f"（不一致 run：{cost.get('ledger_inconsistent_runs') or '无'}）")
+    if report.get("caps"):
+        print(f"  额度快照：{report['caps']}")
+    if report.get("stopped_reason"):
+        print(f"  🔴 判停：{report['stopped_reason']}（本报告是半表）")
     if report["failures"]:
         print(f"  🔴 未过案例：{report['failures']}")
-    if args.json_out:
-        Path(args.json_out).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.json_out).write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n",
-                                       encoding="utf-8")
-        print(f"ops-eval: 报告已落盘 {args.json_out}")
-
-    _bump_runs_today(args.marker)   # 只要真正跑过，无论通过与否都占用当天的轮数配额
-    return exit_code(ran=True, passed=report["passed"])
 
 
 if __name__ == "__main__":  # pragma: no cover
