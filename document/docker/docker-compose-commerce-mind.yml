@@ -20,6 +20,10 @@
 #   接管后（同号发布，须先停隧道）：
 #     docker compose -f document/docker/docker-compose-commerce-mind.yml up -d
 #
+# 🔴 手动档（2026-10-10 用户令）：全部服务 `restart: "no"` ⇒ **不随 Docker 引擎自恢复**，
+#    启停由用户在 Docker Desktop 面板里手动操作（不要「一开 Docker 就七件全起」）。
+#    ⛔ 别改回 unless-stopped/always —— 那会让「一开 Docker 就七件全起」回来（用户明确不要）。
+#
 # 口令：全部 `${VAR:-本机 dev 一次性默认值}`，与 `docker-compose-env.yml` 同口径；真值走环境注入，
 #      ⛔ 不写进本文件（缺省值能让本机起得来，不代表云机那套口令）。
 name: CommerceMind
@@ -46,7 +50,7 @@ services:
     image: mysql:8.0
     container_name: cm-mysql
     mem_limit: 768m
-    restart: unless-stopped
+    restart: "no"
     command: >-
       --character-set-server=utf8mb4
       --collation-server=utf8mb4_unicode_ci
@@ -57,7 +61,7 @@ services:
       TZ: Asia/Shanghai
     networks: [commercemind]
     ports:
-      - "3307:3306"          # 宿主 3306 是别的项目的原生 mysqld ⇒ 本项目口径 3307（与 SSH 隧道同号⇒互斥）
+      - "127.0.0.1:3307:3306"   # 宿主 3306 是别的项目的原生 mysqld ⇒ 本项目口径 3307；🔴 只绑回环
     volumes:
       - mysql-data:/var/lib/mysql
     healthcheck:
@@ -70,7 +74,7 @@ services:
     image: redis:7
     container_name: cm-redis
     mem_limit: 256m
-    restart: unless-stopped
+    restart: "no"
     # 🔴 AOF 开着 ⇒ Redis 启动读 appendonlydir 不读 dump.rdb。若日后要搬云机 RDB，
     #    必须整搬 appendonlydir 或临时关 appendonly，否则「搬成功了」是假的（现证：云机 dbsize 112 键含 sa-token 会话）。
     command: redis-server --appendonly yes --maxmemory 200mb --maxmemory-policy allkeys-lru
@@ -78,7 +82,7 @@ services:
       TZ: Asia/Shanghai
     networks: [commercemind]
     ports:
-      - "6380:6379"
+      - "127.0.0.1:6380:6379"
     volumes:
       - redis-data:/data
     healthcheck:
@@ -91,7 +95,7 @@ services:
     image: rabbitmq:3.9.11-management
     container_name: cm-rabbitmq
     mem_limit: 768m
-    restart: unless-stopped
+    restart: "no"
     volumes:
       - ./conf/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro   # 🔴 高水位不能用 env（3.9.11 拒绝）
       - rabbitmq-data:/var/lib/rabbitmq
@@ -102,8 +106,8 @@ services:
       RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST:-/mall}
     networks: [commercemind]
     ports:
-      - "5673:5672"
-      - "15673:15672"
+      - "127.0.0.1:5673:5672"
+      - "127.0.0.1:15673:15672"
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 15s
@@ -114,7 +118,7 @@ services:
     image: nacos/nacos-server:v3.0.3
     container_name: cm-nacos
     mem_limit: 896m
-    restart: unless-stopped
+    restart: "no"
     environment:
       MODE: standalone
       PREFER_HOST_MODE: ip
@@ -132,9 +136,9 @@ services:
       TZ: Asia/Shanghai
     networks: [commercemind]
     ports:
-      - "8848:8848"
-      - "9848:9848"          # gRPC：漏了 = 「拉取配置超时」
-      - "8850:8080"
+      - "127.0.0.1:8848:8848"
+      - "127.0.0.1:9848:9848"          # gRPC：漏了 = 「拉取配置超时」
+      - "127.0.0.1:8850:8080"
     volumes:
       - nacos-data:/home/nacos/data
     healthcheck:
@@ -150,7 +154,7 @@ services:
     image: mall-es-ik:8.12.0   # 🔴 自建镜像（8.12.0 + IK），Hub 拉不到；本机现证 2.12 GB 在位
     container_name: cm-es
     mem_limit: 1536m
-    restart: unless-stopped
+    restart: "no"
     environment:
       discovery.type: single-node
       xpack.security.enabled: "false"
@@ -158,7 +162,7 @@ services:
       TZ: Asia/Shanghai
     networks: [commercemind]
     ports:
-      - "9200:9200"
+      - "127.0.0.1:9200:9200"
     volumes:
       - es-data:/usr/share/elasticsearch/data
 
@@ -168,12 +172,12 @@ services:
     mem_limit: 640m
     # 🔴 不写这条 ⇒ WiredTiger 自算 (VM-1)×0.5，会把本机内存门撞穿
     command: --wiredTigerCacheSizeGB 0.25
-    restart: unless-stopped
+    restart: "no"
     environment:
       TZ: Asia/Shanghai
     networks: [commercemind]
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     volumes:
       - mongo-data:/data/db
 
@@ -181,7 +185,7 @@ services:
     image: minio/minio:RELEASE.2025-03-12T18-04-18Z
     container_name: cm-minio
     mem_limit: 384m
-    restart: unless-stopped
+    restart: "no"
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
@@ -189,12 +193,39 @@ services:
       TZ: Asia/Shanghai
     networks: [commercemind]
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - minio-data:/data     # = 外部卷 mall-minio-data（顶层 volumes 段声明）
     healthcheck:
       test: ["CMD", "mc", "ready", "local"]
       interval: 10s
       timeout: 5s
+      retries: 12
+
+  # zipkin：链路追踪收集端（第 8 件）。`mall-gateway`（pom `zipkin-reporter-brave`，application.yml:129）
+  #   与 `mall-portal`（pom 同依赖，application.yml:69）都已声明
+  #   `management.zipkin.tracing.endpoint: http://localhost:9411/api/v2/spans` + `sampling.probability: 1.0`
+  #   ⇒ 没有这一件，这两个服务声明了的 span 一直在静默丢弃（`ConnectException` 是良性但没人看得到链路）。
+  #   宿主端口与配置同号（9411）⇒ 那两处 yml 一行都不用改。
+  #   存储用镜像默认的 `memory`（不落盘）⇒ 容器重建即清空，dev 可接受（要留档的是 `logs/java/` 不是 span）。
+  #   ⚠️ 本机原有一枚历史 `zipkin`（2026-09-20 `docker run --name zipkin -p 9411:9411 openzipkin/zipkin`，
+  #      无 compose 标签、`restart: unless-stopped`）⇒ 引擎重启会自起并抢 0.0.0.0:9411、把本件挤掉。
+  #      已把它 `restart` 置 `no` 并保持停止；彻底清理由用户 `docker rm zipkin`（见 logs/批302）。
+  zipkin:
+    image: openzipkin/zipkin:3
+    container_name: cm-zipkin
+    mem_limit: 640m
+    restart: "no"
+    environment:
+      TZ: Asia/Shanghai
+      # 🔴 给 limit 必须同时给堆：不给 -Xmx 则默认堆 = 容器可见内存的 25%，而 span 全在堆里
+      JAVA_OPTS: -Xms192m -Xmx320m -XX:MaxMetaspaceSize=112m -XX:+UseSerialGC
+    networks: [commercemind]
+    ports:
+      - "127.0.0.1:9411:9411"
+    healthcheck:
+      test: ["CMD", "sh", "-c", "wget -q -O /dev/null http://localhost:9411/api/v2/services || exit 1"]
+      interval: 15s
+      timeout: 10s
       retries: 12

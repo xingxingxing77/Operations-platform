@@ -49,7 +49,7 @@ if running cm-mysql; then
        --single-transaction --routines --triggers --set-gtid-purged=OFF \
        --default-character-set=utf8mb4 --databases mall' 2>/dev/null | gzip > "$DEST/mall-$D.sql.gz"; then
     n=$(docker exec cm-mysql sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql -uroot -N -B -e "select count(*) from information_schema.tables where table_schema=\"mall\""')
-    say "  [OK] mysql  $DEST/mall-$D.sql.gz  $(stat -c %s "$DEST/mall-$D.sql.gz") B  对象数=$n（期望 97）"
+    say "  [OK] mysql  $DEST/mall-$D.sql.gz  $(stat -c %s "$DEST/mall-$D.sql.gz") B  对象数=$n（期望 102）"
     # 🔴 MO-M1f 校准：期望值 85 → **94**（MallOps 的 ops 九表自 MO-M1d 起在册，见 docs/database/schema-changes.md 的 MO-M1 节）。
     # 🔴 2026-10-17 08:1x 校准：94 → **95**。多出的那一枚 = `ops_trade_event`（D104-7b 落库，M9 支付域事件台账表），
     #    出处 = `docs/database/schema-changes.md:587` 那句「改前/改后 information_schema.tables **逐名 diff：只多 ops_trade_event**」
@@ -59,7 +59,11 @@ if running cm-mysql; then
     #    ⛔ 再把期望改回 85/94 去「让备份绿」——那等于用假期望掩盖漏表；这一行的用途就是数对不对。
     # 🔴 2026-10-19 18:4x 校准：95 → **97**。多出的两枚 = `ops_workflow_run` / `ops_workflow_step`
     #    （M12 跨域工作流两表，D92 第十二轮落库、第十三轮授权，出处 docs/database/schema-changes.md 的 MO-M12wf / MO-M12wf-2 节）。
-    n=$((n+0)); [ "$n" = 97 ] || { say "  [!!] MySQL 对象数不是 97，检查"; fail=$((fail+1)); }
+    # 🔴 2026-10-24 16:1x 校准：97 → **98**。多出的一枚 = `ops_detect_cursor`（L1a-2 检测器游标，
+    #    出处 docs/database/schema-changes.md 第 23 行）；L1a 收口时漏改本行，本轮首次备份的 98 才是现库正确值。
+    # 🔴 2026-10-24 16:5x 校准：98 → **101**。多出的三枚 = `ops_trade_fact` / `ops_message_attempt` /
+    #    `ops_observation_snapshot`（L1b/d/f，出处 docs/database/schema-changes.md 第 24 行）。
+    n=$((n+0)); [ "$n" = 102 ] || { say "  [!!] MySQL 对象数不是 102，检查"; fail=$((fail+1)); }
     need_size mysql "$DEST/mall-$D.sql.gz" 20000
   else
     say "  [!!] mysqldump 失败"; fail=$((fail+1))
@@ -122,14 +126,18 @@ fi
 if running cm-es; then
   { docker exec cm-es curl -s 'http://localhost:9200/_cat/indices?h=index,docs.count,store.size' > "$DEST/es-indices-$D.txt" 2>/dev/null; } || true
   : > "$DEST/es-mappings-$D.json"   # 🔴 先清空：下面是 >> 追加，同一天跑两次会把 mapping 叠成双份（批287 现证 2,233 → 4,466）
-  for i in pms ai_product_vector ai_comment_vector; do
+  for i in pms ai_product_vector ai_comment_vector 'ai_ops_runbook_v*'; do
     docker exec cm-es curl -s "http://localhost:9200/$i/_mapping" >> "$DEST/es-mappings-$D.json" 2>/dev/null
   done
-  say "  [OK] es     $DEST/es-indices-$D.txt（六索引 docs.count 口径；数据可重建，重建要 ollama 在跑）"
+  say "  [OK] es     $DEST/es-indices-$D.txt（索引 docs.count 口径，含 KB 版本索引；数据可重建，重建要 ollama 在跑）"
   need_size es "$DEST/es-indices-$D.txt" 100
   # 🔴 批322 更正：期望 5 → 6 —— 第 6 枚 = ai_bench_live_only（9,587，评估语料的"在售"子集索引；
   #    RAG5 备份（10-12 01:25，当时逐 5 枚 ✓）之后才在位）。它与 ai_bench_product_vector 同为常驻件。
-  l=$(wc -l < "$DEST/es-indices-$D.txt"); [ "$l" = 6 ] || { say "  [!!] es-indices 行数=$l（期望 6 个索引）"; fail=$((fail+1)); }
+  # 🔴 2026-10-24 L6-1：知识库索引 `ai_ops_runbook_v<release>` 进备份面（当前 1 枚 ⇒ 6→7）。
+  #    版本化索引会随发布新增，期望值按"现有 6 枚 + KB 版本索引数"动态算，⛔ 写死 7 让下一次发布就假红。
+  kb=$(docker exec cm-es curl -s 'http://localhost:9200/_cat/indices/ai_ops_runbook_v*?h=index' 2>/dev/null | wc -l)
+  expected=$((6 + kb))
+  l=$(wc -l < "$DEST/es-indices-$D.txt"); [ "$l" = "$expected" ] || { say "  [!!] es-indices 行数=$l（期望 $expected = 6 + KB $kb）"; fail=$((fail+1)); }
 else
   say "  [--] cm-es 没在跑，跳过"; skip=$((skip+1))
 fi
