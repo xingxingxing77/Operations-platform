@@ -19,9 +19,9 @@
 --
 -- 回滚顺序（03 §5.1 前言的逆序清单；先函数后过程、最后撤账号）：
 --   1) DROP FUNCTION  mall.ops_compute_command_digest;              -- ⛔ 不能先撤它
---   2) DROP PROCEDURE mall.ops_request_cancel, mall.ops_run_lifecycle, mall.ops_budget_apply,
---                     mall.ops_event_append, mall.ops_plan_transition, mall.ops_approve_plan,
---                     mall.ops_lock_execution_auth;
+--   2) DROP PROCEDURE mall.ops_request_cancel, mall.ops_run_lifecycle, mall.ops_run_append_evidence,
+--                     mall.ops_run_draft_plan, mall.ops_detect_upsert_incident, mall.ops_budget_apply, mall.ops_event_append,
+--                     mall.ops_plan_transition, mall.ops_approve_plan, mall.ops_lock_execution_auth;
 --      （`ops_approve_plan` 体内调用那枚函数 ⇒ 函数必须最后建、最先删）
 --   3) DROP USER 'ops_reader'@'%', 'ops_writer'@'%', 'ops_writer_admin'@'%', 'ops_definer'@'%';
 --   表 9 枚的回滚见 `upgrade-ops-tables.sql` 头注（逆序 DROP TABLE，登记在 docs/database/schema-changes.md）。
@@ -241,6 +241,7 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
 -- ② 03 §5 逐条 REVOKE（v1.11~v1.16 累积；照抄不省略）
 INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('revoke', 'R-01', "REVOKE INSERT ON mall.ops_repair_plan FROM 'ops_writer'@'%'"),
+ ('revoke', 'R-70', "REVOKE INSERT (incident_id, version, action, preconditions, params, risk_level, risk_hint, reason, created_by) ON mall.ops_repair_plan FROM 'ops_writer'@'%'"),
  ('revoke', 'R-02', "REVOKE INSERT (approved_by, approved_at, approved_command_digest, approval_eligible) ON mall.ops_repair_plan FROM 'ops_writer'@'%'"),
  ('revoke', 'R-03', "REVOKE UPDATE ON mall.ops_repair_plan FROM 'ops_writer'@'%'"),
  ('revoke', 'R-04', "REVOKE INSERT ON mall.ops_diagnosis_run FROM 'ops_writer'@'%'"),
@@ -250,6 +251,7 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('revoke', 'R-08', "REVOKE UPDATE (budget_limit, budget_reserved, budget_settled, last_event_seq) ON mall.ops_diagnosis_run FROM 'ops_writer'@'%'"),
  ('revoke', 'R-09', "REVOKE UPDATE (worker_owner, lease_until, heartbeat_at, fence, status) ON mall.ops_diagnosis_run FROM 'ops_writer'@'%'"),
  ('revoke', 'R-10', "REVOKE UPDATE (finished_at) ON mall.ops_diagnosis_run FROM 'ops_writer'@'%'"),
+ ('revoke', 'R-69', "REVOKE UPDATE (hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, model_version) ON mall.ops_diagnosis_run FROM 'ops_writer'@'%'"),
  ('revoke', 'R-11', "REVOKE INSERT (status, budget_limit, budget_reserved, budget_settled, budget_overrun, budget_currency, last_event_seq, fence, worker_owner, lease_until, heartbeat_at, finished_at, active_incident) ON mall.ops_diagnosis_run FROM 'ops_writer'@'%'"),
  ('revoke', 'R-12', "REVOKE UPDATE (event_class, reservation_id, budget_event_kind, price_table_version, fx_rate_version) ON mall.ops_diagnosis_event FROM 'ops_writer'@'%'"),
  ('revoke', 'R-13', "REVOKE INSERT (event_class, reservation_id, budget_event_kind, price_table_version, fx_rate_version) ON mall.ops_diagnosis_event FROM 'ops_writer'@'%'"),
@@ -348,11 +350,14 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-22', "GRANT SELECT, INSERT ON mall.ops_incident_evidence TO 'ops_writer'@'%'"),
  ('grant', 'G-23', "GRANT SELECT ON mall.ops_diagnosis_run TO 'ops_writer'@'%'"),
  ('grant', 'G-24', "GRANT INSERT (incident_id, hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, model_version) ON mall.ops_diagnosis_run TO 'ops_writer'@'%'"),
- ('grant', 'G-25', "GRANT UPDATE (hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, model_version) ON mall.ops_diagnosis_run TO 'ops_writer'@'%'"),
+ -- 🔴 补课线 L0a（2026-10-24）：G-25 已撤 —— 内容列不再由 ops_writer 直写，
+ --    唯一写入路径是 ops_run_lifecycle op=4 的终态快照（同事务落内容+状态+终态事件）。
+ --    保留此注释是为了让「为什么这里少一行」在现读时可见，⛔ 不要把 G-25 加回来。
  ('grant', 'G-26', "GRANT SELECT ON mall.ops_diagnosis_event TO 'ops_writer'@'%'"),
  ('grant', 'G-27', "GRANT INSERT (run_id, seq, event_type, agent_id, task_id, payload) ON mall.ops_diagnosis_event TO 'ops_writer'@'%'"),
  ('grant', 'G-28', "GRANT SELECT ON mall.ops_repair_plan TO 'ops_writer'@'%'"),
- ('grant', 'G-29', "GRANT INSERT (incident_id, version, action, preconditions, params, risk_level, risk_hint, reason, created_by) ON mall.ops_repair_plan TO 'ops_writer'@'%'"),
+ -- 🔴 补课线 L0a-2（2026-10-24）：G-29 已撤 —— 草稿只能经 ops_run_draft_plan（EXECUTE），
+ --    ⛔ 不要把直接 INSERT 加回来（那会绕过 run/owner/fence 与 incident 绑定）。
  ('grant', 'G-30', "GRANT SELECT, INSERT ON mall.ops_audit_event TO 'ops_writer'@'%'"),
  ('grant', 'G-31', "GRANT SELECT, INSERT, UPDATE ON mall.ops_fault_injection TO 'ops_writer'@'%'");
 
@@ -375,9 +380,42 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
 -- 🔴 实测：`SELECT ... FOR UPDATE` 除表级 SELECT 外还需 UPDATE/DELETE/LOCK TABLES 之一 ⇒ 给**列级 UPDATE** 即可（已实测够）
 INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-60', "GRANT SELECT, UPDATE (status, approved_by, approved_at, approved_command_digest, approval_eligible) ON mall.ops_repair_plan TO 'ops_definer'@'%'"),
- ('grant', 'G-61', "GRANT SELECT, UPDATE (hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, model_version, status, finished_at, worker_owner, lease_until, heartbeat_at, fence, last_event_seq, budget_limit, budget_currency, budget_reserved, budget_settled, budget_overrun) ON mall.ops_diagnosis_run TO 'ops_definer'@'%'"),
+ ('grant', 'G-61', "GRANT SELECT, UPDATE (hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, model_version, status, finished_at, worker_owner, lease_until, heartbeat_at, fence, last_event_seq, budget_limit, budget_currency, budget_reserved, budget_settled, budget_overrun, queue_deadline_at, started_at, deadline_at, convergence_deadline_at, terminal_reason, snapshot_version, plan_generation_status, plan_generation_reason) ON mall.ops_diagnosis_run TO 'ops_definer'@'%'"),
  ('grant', 'G-62', "GRANT SELECT, INSERT ON mall.ops_diagnosis_event TO 'ops_definer'@'%'"),
  ('grant', 'G-63', "GRANT SELECT, INSERT ON mall.ops_audit_event TO 'ops_definer'@'%'"),
+ ('grant', 'G-101', "GRANT SELECT, INSERT (incident_id, source_type, reference_id, payload, observed_at, collected_by) ON mall.ops_incident_evidence TO 'ops_definer'@'%'"),
+ ('grant', 'G-102', "GRANT SELECT, INSERT (incident_id, version, action, preconditions, params, risk_level, risk_hint, reason, created_by) ON mall.ops_repair_plan TO 'ops_definer'@'%'"),
+ ('grant', 'G-103', "GRANT EXECUTE ON PROCEDURE mall.ops_run_append_evidence TO 'ops_definer'@'%'"),
+ ('grant', 'G-104', "GRANT EXECUTE ON PROCEDURE mall.ops_run_draft_plan TO 'ops_definer'@'%'"),
+ ('grant', 'G-105', "GRANT SELECT, INSERT (incident_no, fingerprint, type, severity, order_id, order_sn, title, detected_at, source), UPDATE (last_seen_at, detect_count) ON mall.ops_incident TO 'ops_definer'@'%'"),
+ ('grant', 'G-106', "GRANT EXECUTE ON PROCEDURE mall.ops_detect_upsert_incident TO 'ops_definer'@'%'"),
+ ('grant', 'G-107', "GRANT EXECUTE ON PROCEDURE mall.ops_detect_upsert_incident TO 'ops_writer'@'%'"),
+ ('grant', 'G-108', "GRANT SELECT, INSERT, UPDATE ON mall.ops_detect_cursor TO 'ops_writer'@'%'"),
+ ('grant', 'G-109', "GRANT SELECT ON mall.ops_detect_cursor TO 'ops_reader'@'%'"),
+-- 🔴 L1b/L1d/L1f（2026-10-24）：三张新表的最小读面；观察快照只有采集器（ops_writer）能写。
+--    事实与消息尝试的写入者是业务进程本身（portal 用 mall_portal），⛔ 不给 ops_writer 写这两张表——
+--    否则检测器就能凭空造「业务已成功」的事实。
+ ('grant', 'G-110', "GRANT SELECT ON mall.ops_trade_fact TO 'ops_reader'@'%'"),
+ ('grant', 'G-111', "GRANT SELECT ON mall.ops_message_attempt TO 'ops_reader'@'%'"),
+ ('grant', 'G-112', "GRANT SELECT ON mall.ops_observation_snapshot TO 'ops_reader'@'%'"),
+ ('grant', 'G-113', "GRANT SELECT, INSERT ON mall.ops_observation_snapshot TO 'ops_writer'@'%'"),
+ ('grant', 'G-114', "GRANT SELECT ON mall.ops_trade_fact TO 'ops_writer_admin'@'%'"),
+ ('grant', 'G-115', "GRANT SELECT ON mall.ops_message_attempt TO 'ops_writer_admin'@'%'"),
+ ('grant', 'G-116', "GRANT SELECT ON mall.ops_observation_snapshot TO 'ops_writer_admin'@'%'"),
+-- 🔴 L4c（2026-10-24）：任务运行账。只有 writer 可写（作业自己上报心跳），reader/admin 只读。
+ ('grant', 'G-117', "GRANT SELECT, INSERT, UPDATE ON mall.ops_job_heartbeat TO 'ops_writer'@'%'"),
+ ('grant', 'G-118', "GRANT SELECT ON mall.ops_job_heartbeat TO 'ops_reader'@'%'"),
+ ('grant', 'G-119', "GRANT SELECT ON mall.ops_job_heartbeat TO 'ops_writer_admin'@'%'"),
+-- 🔴 L1a（2026-10-24）：证据补偿队列。队列由检测器（ops_writer）读写——幂等 evidence_key 入队、
+--    批量认领补齐、attempts/状态推进；reader/admin 只读（pending/failed 可查询、供告警）。
+ ('grant', 'G-120', "GRANT SELECT, INSERT, UPDATE ON mall.ops_evidence_backlog TO 'ops_writer'@'%'"),
+ ('grant', 'G-121', "GRANT SELECT ON mall.ops_evidence_backlog TO 'ops_reader'@'%'"),
+ ('grant', 'G-122', "GRANT SELECT ON mall.ops_evidence_backlog TO 'ops_writer_admin'@'%'"),
+-- 🔴 L1c（2026-10-25）：跨 trace 关联表。业务进程与采集器用 ops_writer 追加（只增不改），
+--    reader/admin 只读；⛔ 不给 UPDATE/DELETE —— 关系行是证据，不允许被改写。
+ ('grant', 'G-123', "GRANT SELECT, INSERT ON mall.ops_trace_link TO 'ops_writer'@'%'"),
+ ('grant', 'G-124', "GRANT SELECT ON mall.ops_trace_link TO 'ops_reader'@'%'"),
+ ('grant', 'G-125', "GRANT SELECT ON mall.ops_trace_link TO 'ops_writer_admin'@'%'"),
  ('grant', 'G-64', "GRANT SELECT, UPDATE (fence) ON mall.ops_repair_execution TO 'ops_definer'@'%'");
 
 -- 🔴 实测坑（必须留在脚本里）：例程的**定义者自己**也要 EXECUTE，否则任何调用者（含 root）都报 1370
@@ -402,7 +440,9 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-82', "GRANT EXECUTE ON PROCEDURE mall.ops_budget_apply TO 'ops_writer'@'%'"),
  ('grant', 'G-83', "GRANT EXECUTE ON PROCEDURE mall.ops_approve_plan TO 'ops_writer_admin'@'%'"),
  ('grant', 'G-84', "GRANT EXECUTE ON PROCEDURE mall.ops_plan_transition TO 'ops_writer_admin'@'%'"),
- ('grant', 'G-86', "GRANT EXECUTE ON PROCEDURE mall.ops_request_cancel TO 'ops_writer_admin'@'%'");
+ ('grant', 'G-86', "GRANT EXECUTE ON PROCEDURE mall.ops_request_cancel TO 'ops_writer_admin'@'%'"),
+ ('grant', 'G-88', "GRANT EXECUTE ON PROCEDURE mall.ops_run_append_evidence TO 'ops_writer'@'%'"),
+ ('grant', 'G-89', "GRANT EXECUTE ON PROCEDURE mall.ops_run_draft_plan TO 'ops_writer'@'%'");
 
 -- 🔴 MO-M5e（D92 第五轮）授权修缺：卡 M5 步骤 4「Controller 只建 run 记录」需要 mall-admin 对
 --   `ops_diagnosis_run` 有 INSERT，而 G-44 只给了 SELECT ⇒ admin 侧无人持有建 run 的通道
@@ -411,7 +451,7 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
 --   三件租约列 / 预算四列 / `last_event_seq`——那几列的合法入口仍是 `ops_run_lifecycle` 与
 --   `ops_budget_apply`，既有收紧面一点不动（负向读数为证：INSERT 显式带 status/预算 ⇒ 1143）。
 INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
- ('grant', 'G-85', "GRANT INSERT (incident_id, hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, model_version) ON mall.ops_diagnosis_run TO 'ops_writer_admin'@'%'");
+ ('grant', 'G-85', "GRANT INSERT (incident_id, hypotheses, missing_evidence, diagnosis, step_trace, agents, messages, model_version, queue_deadline_at, convergence_deadline_at) ON mall.ops_diagnosis_run TO 'ops_writer_admin'@'%'");
 
 -- 🔴 MO-D104-PRIV（D92 第十一轮）：人工报障口解析 `order_sn` 要读 `oms_order`，而 G-40~G-51 只覆盖
 --   `ops_*` 表 ⇒ 真账号实测 1142（「权限收紧之后没留合法读口」，与 G-52/G-85 同族，方向是读）。
@@ -997,7 +1037,8 @@ END$$
 DELIMITER ;
 
 -- ---------------------------------------------------------------------
--- 3.6 过程 ops_run_lifecycle —— run 生命周期唯一写入入口（v1.16 十三轮 P0-1 补的那枚）
+-- 3.6 过程 ops_run_lifecycle —— run 生命周期唯一写入入口
+--     补课线 L0a：1 领取 / 2 续租 / 3 夺权 / 4 收口 / 5 排队到期收口
 -- ---------------------------------------------------------------------
 DROP PROCEDURE IF EXISTS `mall`.`ops_run_lifecycle`;
 DELIMITER $$
@@ -1010,9 +1051,8 @@ CREATE DEFINER = `ops_definer`@`%` PROCEDURE `mall`.`ops_run_lifecycle`(
   IN p_final_status   TINYINT,
   IN p_snapshot       JSON)
   SQL SECURITY DEFINER
-  COMMENT 'run 生命周期唯一写入入口（1 领取 / 2 续租 / 3 夺权 / 4 收口）：fence 递增只发生在领取与夺权，收口把终态快照+终态 status+终态事件一次原子提交；给 mall-ai worker 与恢复扫描'
+  COMMENT 'run 生命周期唯一写入入口（1 领取 / 2 续租 / 3 夺权 / 4 收口 / 5 排队到期收口）：fence 递增只发生在领取与夺权；收口把终态快照+终态 status+终态事件一次原子提交'
 BEGIN
-  /** 四路合一：run 的 status/worker_owner/lease_until/heartbeat_at/fence 都不在任何运行账号的列级清单内 ⇒ 除本过程无第二条写路径 */
   DECLARE v_found     INT          DEFAULT 1;
   DECLARE v_status    TINYINT      DEFAULT NULL;
   DECLARE v_owner     VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci  DEFAULT NULL;
@@ -1027,14 +1067,67 @@ BEGIN
   DECLARE v_terminal   INT         DEFAULT 0;
   DECLARE v_code      VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci  DEFAULT NULL;
   DECLARE v_reason    VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
+  DECLARE v_incident  BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_queue_deadline DATETIME DEFAULT NULL;
+  DECLARE v_started   DATETIME     DEFAULT NULL;
+  DECLARE v_deadline  DATETIME     DEFAULT NULL;
+  DECLARE v_convergence DATETIME   DEFAULT NULL;
+  DECLARE v_terminal_reason VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
+  DECLARE v_snapshot_version INT UNSIGNED DEFAULT NULL;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_found = 0;
 
-  SELECT `status`, `worker_owner`, `lease_until`, `fence`, `last_event_seq`
-    INTO v_status, v_owner, v_lease, v_fence, v_seq
+  SELECT `status`, `worker_owner`, `lease_until`, `fence`, `last_event_seq`, `incident_id`,
+         `queue_deadline_at`, `started_at`, `deadline_at`, `convergence_deadline_at`, `snapshot_version`
+    INTO v_status, v_owner, v_lease, v_fence, v_seq, v_incident,
+         v_queue_deadline, v_started, v_deadline, v_convergence, v_snapshot_version
     FROM mall.ops_diagnosis_run WHERE id = p_run_id FOR UPDATE;
 
   IF v_found = 0 THEN
     SET v_code = 'NO_SUCH_RUN'; SET v_reason = CONCAT('run_id=', p_run_id);
+  ELSEIF p_op = 5 THEN
+    /* 排队到期收口：不要求 owner/租约，由恢复扫描按 DB 时钟裁决；只对 QUEUED 且已过 queue_deadline_at 生效 */
+    IF p_caller_owner IS NULL OR p_caller_owner = '' THEN
+      SET v_code = 'PRECONDITION_FAILED'; SET v_reason = 'p_caller_owner 必填（到期扫描身份）';
+    ELSEIF v_status IN (3, 4, 5, 7) THEN
+      SET v_code = 'ALREADY_TERMINAL'; SET v_reason = CONCAT('status=', v_status, ' 已终态');
+    ELSEIF v_status <> 1 THEN
+      SET v_code = 'NOT_QUEUED'; SET v_reason = CONCAT('status=', v_status, ' 非 QUEUED(1)');
+    ELSEIF v_queue_deadline IS NULL OR v_queue_deadline > NOW() THEN
+      SET v_code = 'NOT_EXPIRED';
+      SET v_reason = CONCAT('queue_deadline_at=', IFNULL(CAST(v_queue_deadline AS CHAR), 'NULL'));
+    ELSE
+      SET v_new_seq = v_seq + 1;
+      UPDATE mall.ops_diagnosis_run
+         SET `status` = 4,
+             `finished_at` = NOW(),
+             `terminal_reason` = 'QUEUE_TIMEOUT',
+             `snapshot_version` = COALESCE(`snapshot_version`, 0) + 1,
+             `last_event_seq` = v_new_seq
+       WHERE id = p_run_id AND `status` = 1
+         AND `queue_deadline_at` IS NOT NULL AND `queue_deadline_at` <= NOW();
+      SET v_rc = ROW_COUNT();
+      IF v_rc = 0 THEN
+        SET v_code = 'CONFLICT'; SET v_new_seq = NULL;
+        SET v_reason = '条件更新 0 行（并发收口或排队期限已变）';
+      ELSE
+        INSERT INTO mall.ops_diagnosis_event (run_id, seq, event_type, agent_id, payload)
+        VALUES (p_run_id, v_new_seq, 'run_failed', p_caller_owner,
+                JSON_OBJECT('final_status', 4, 'terminal_reason', 'QUEUE_TIMEOUT'));
+        SET v_ev_rc = ROW_COUNT();
+        INSERT INTO mall.ops_audit_event
+              (incident_id, actor, `action`, before_state, after_state, detail, event_key)
+        VALUES (v_incident, CONCAT('svc:', p_caller_owner), 'EXECUTE', '1', '4',
+                JSON_OBJECT('run_id', p_run_id, 'trigger', 'queue_timeout',
+                            'queue_deadline_at', CAST(v_queue_deadline AS CHAR)),
+                CONCAT('run:', p_run_id, ':queue_timeout'));
+        SET v_ev_rc = v_ev_rc + ROW_COUNT();
+        SET v_code = 'QUEUE_TIMEOUT_FINALIZED';
+        SET v_reason = CONCAT('QUEUED 到期收口为 FAILED，事件 seq=', v_new_seq);
+        SET v_status = 4;
+        SET v_terminal_reason = 'QUEUE_TIMEOUT';
+        SET v_snapshot_version = COALESCE(v_snapshot_version, 0) + 1;
+      END IF;
+    END IF;
   ELSEIF p_caller_owner IS NULL OR p_caller_owner = '' THEN
     SET v_code = 'PRECONDITION_FAILED';
     SET v_reason = 'p_caller_owner 必填（进程身份 mall.ops.worker-id，⛔ 请求体/模型输出）';
@@ -1043,6 +1136,12 @@ BEGIN
   ELSEIF p_op = 1 THEN
     IF v_status <> 1 THEN
       SET v_code = 'NOT_CLAIMABLE'; SET v_reason = CONCAT('status=', v_status, ' 非 QUEUED(1)');
+    ELSEIF v_queue_deadline IS NULL THEN
+      SET v_code = 'QUEUE_DEADLINE_MISSING';
+      SET v_reason = 'queue_deadline_at 未设置：建 run 必须写入受理后 120s 的排队截止';
+    ELSEIF v_queue_deadline <= NOW() THEN
+      SET v_code = 'QUEUE_TIMEOUT';
+      SET v_reason = '排队截止已到 ⇒ 不得领取，交 op=5 收口（⛔ 先跑模型再失败）';
     ELSEIF v_lease IS NOT NULL AND v_lease > NOW() THEN
       SET v_code = 'ALREADY_CLAIMED'; SET v_reason = CONCAT('仍被 ', v_owner, ' 持有至 ', v_lease);
     ELSE
@@ -1051,50 +1150,63 @@ BEGIN
              `lease_until`  = DATE_ADD(NOW(), INTERVAL p_lease_seconds SECOND),
              `heartbeat_at` = NOW(),
              `fence`        = `fence` + 1,
-             `status`       = 2
+             `status`       = 2,
+             `started_at`   = IFNULL(`started_at`, NOW()),
+             `deadline_at`  = DATE_ADD(IFNULL(`started_at`, NOW()), INTERVAL 300 SECOND),
+             `convergence_deadline_at` = DATE_ADD(DATE_ADD(IFNULL(`started_at`, NOW()), INTERVAL 300 SECOND), INTERVAL 5 SECOND)
        WHERE id = p_run_id AND `status` = 1
-         AND (`lease_until` IS NULL OR `lease_until` <= NOW());
+         AND (`lease_until` IS NULL OR `lease_until` <= NOW())
+         AND `queue_deadline_at` IS NOT NULL AND `queue_deadline_at` > NOW();
       SET v_rc = ROW_COUNT();
       IF v_rc = 0 THEN
         SET v_code = 'ALREADY_CLAIMED';
-        SET v_reason = '并发两路只有一个领到：条件更新 0 行 ⇒ 已被他人领走（fence 不由调用方自报）';
+        SET v_reason = '并发两路只有一个领到：条件更新 0 行（含排队到期/已被领走）';
       ELSE
         SET v_new_fence = v_fence + 1;
-        SET v_code = 'CLAIMED'; SET v_reason = '领取成功，fence 已递增';
+        SET v_code = 'CLAIMED'; SET v_reason = '领取成功，fence 已递增，执行截止与收敛截止已固定';
+        SET v_status = 2;
+        SET v_started = IFNULL(v_started, NOW());
+        SET v_deadline = DATE_ADD(v_started, INTERVAL 300 SECOND);
+        SET v_convergence = DATE_ADD(v_deadline, INTERVAL 5 SECOND);
       END IF;
     END IF;
   ELSEIF p_op = 2 THEN
-    IF NOT (v_owner <=> p_caller_owner AND v_lease > NOW() AND v_fence <=> p_expect_fence) THEN
+    IF NOT (v_owner <=> p_caller_owner AND v_lease > NOW() AND v_fence <=> p_expect_fence
+            AND v_status IN (2, 6)) THEN
       SET v_rc = 0;
-      SET v_code = 'LEASE_NOT_HELD'; SET v_reason = '续租走所有权三件套';
+      SET v_code = 'LEASE_NOT_HELD'; SET v_reason = '续租走所有权三件套，且 status 必须是 2/6';
     ELSE
       UPDATE mall.ops_diagnosis_run
          SET `lease_until` = DATE_ADD(NOW(), INTERVAL p_lease_seconds SECOND), `heartbeat_at` = NOW()
        WHERE id = p_run_id AND `worker_owner` = p_caller_owner
-         AND `lease_until` > NOW() AND `fence` = p_expect_fence;
-      -- [硬] D-M5d2-1：本路判据**不得用 `ROW_COUNT`** —— 同一秒内再续租时 `lease_until` / `heartbeat_at`
-      --   的新值恰等于旧值，MySQL 的 affected-rows 报 **0**（"值没变"，不是"没改到"）⇒ 会被误判成失权。
-      --   改为**更新后复读三件套**定判：行内三件套仍成立 ⇒ RENEWED（fence/status 本路都不动）。
-      --   `v_rc` 仍照旧回填（对外 `affected_rows` 语义 = 本路是否成立：1/0），⛔ 但**判据不看它**。
-      SET v_found = 1;                                  -- 复读前重置（NOT FOUND handler 会置 0）
-      SELECT `worker_owner`, `lease_until`, `fence`
-        INTO v_owner, v_lease, v_fence
+         AND `lease_until` > NOW() AND `fence` = p_expect_fence AND `status` IN (2, 6);
+      -- 同一秒内再续租时新值恰等于旧值，affected-rows 会报 0（值没变 ≠ 没改到）⇒ 更新后复读定判
+      SET v_found = 1;
+      SELECT `worker_owner`, `lease_until`, `fence`, `status`
+        INTO v_owner, v_lease, v_fence, v_status
         FROM mall.ops_diagnosis_run WHERE id = p_run_id;
       IF v_found = 0 THEN
         SET v_rc = 0;
         SET v_code = 'LEASE_NOT_HELD'; SET v_reason = '续租后回读：run 已不存在';
-      ELSEIF v_owner <=> p_caller_owner AND v_lease > NOW() AND v_fence <=> p_expect_fence THEN
+      ELSEIF v_owner <=> p_caller_owner AND v_lease > NOW() AND v_fence <=> p_expect_fence
+             AND v_status IN (2, 6) THEN
         SET v_rc = 1;
-        SET v_code = 'RENEWED'; SET v_reason = '租约前移，fence 与 status 都不动';
+        SET v_code = 'RENEWED'; SET v_reason = '租约前移；fence/status/deadline 都不动';
       ELSE
         SET v_rc = 0;
-        SET v_code = 'LEASE_NOT_HELD'; SET v_reason = '续租后回读三件套不成立（已被夺权或已进终态）';
+        SET v_code = 'LEASE_NOT_HELD'; SET v_reason = '续租后回读不成立（已被夺权或已进终态）';
       END IF;
     END IF;
   ELSEIF p_op = 3 THEN
-    IF v_lease IS NULL OR v_lease >= NOW() THEN
+    IF v_status NOT IN (2, 6) THEN
       SET v_code = 'TAKEOVER_REFUSED';
-      SET v_reason = CONCAT('租约未过期（lease_until=', IFNULL(CAST(v_lease AS CHAR), 'NULL'), '）⇒ 无夺权资格');
+      SET v_reason = CONCAT('status=', v_status, ' 非 RUNNING/CANCELLING ⇒ ⛔ 对终态夺权');
+    ELSEIF (v_lease IS NOT NULL AND v_lease >= NOW())
+           AND (v_deadline IS NULL OR v_deadline > NOW()) THEN
+      SET v_code = 'TAKEOVER_REFUSED';
+      SET v_reason = CONCAT('租约未过期且执行截止未到（lease_until=',
+                            IFNULL(CAST(v_lease AS CHAR), 'NULL'), ', deadline_at=',
+                            IFNULL(CAST(v_deadline AS CHAR), 'NULL'), '）');
     ELSEIF v_owner <=> p_caller_owner THEN
       SET v_code = 'TAKEOVER_REFUSED'; SET v_reason = '持有者自己不需夺权，走续租(op=2)';
     ELSE
@@ -1103,21 +1215,25 @@ BEGIN
              `lease_until`  = DATE_ADD(NOW(), INTERVAL p_lease_seconds SECOND),
              `heartbeat_at` = NOW(),
              `fence`        = `fence` + 1
-       WHERE id = p_run_id AND `lease_until` < NOW() AND NOT (`worker_owner` <=> p_caller_owner);
+       WHERE id = p_run_id AND `status` IN (2, 6)
+         AND ( (`lease_until` IS NOT NULL AND `lease_until` < NOW())
+               OR (`deadline_at` IS NOT NULL AND `deadline_at` <= NOW()) )
+         AND NOT (`worker_owner` <=> p_caller_owner);
       SET v_rc = ROW_COUNT();
       IF v_rc = 0 THEN
         SET v_code = 'TAKEOVER_REFUSED'; SET v_reason = '条件更新 0 行（他人已先夺权）';
       ELSE
         SET v_new_fence = v_fence + 1;
         SET v_code = 'TAKEN_OVER';
-        SET v_reason = '唯一授权撤销点=本事务成功提交新 fence（租约过期只是尝试夺权的资格）';
+        SET v_reason = '唯一授权撤销点=本事务成功提交新 fence（租约过期或持久截止到期只是夺权资格）';
         INSERT INTO mall.ops_audit_event
               (incident_id, actor, `action`, before_state, after_state, detail, event_key)
         VALUES (NULL, CONCAT('svc:', p_caller_owner), 'EXECUTE',
                 CAST(v_status AS CHAR), CAST(v_status AS CHAR),
                 JSON_OBJECT('run_id', p_run_id, 'previous_owner', v_owner,
                             'previous_fence', v_fence, 'new_fence', v_new_fence,
-                            'trigger', 'lease_expired'),
+                            'trigger', IF(v_deadline IS NOT NULL AND v_deadline <= NOW(),
+                                          'deadline_expired', 'lease_expired')),
                 CONCAT('run:', p_run_id, ':takeover:', v_new_fence));
         SET v_ev_rc = v_ev_rc + ROW_COUNT();
       END IF;
@@ -1136,15 +1252,40 @@ BEGIN
             WHEN 5 THEN 'run_insufficient_evidence' WHEN 6 THEN 'run_cancelling'
             WHEN 7 THEN 'run_cancelled' END;
       SET v_new_seq = v_seq + 1;
-      /* 终态快照 + 终态 status + 序号水位 = 一条 UPDATE 原子提交；事件紧随其后、同一事务 */
+      IF v_terminal = 1 AND JSON_CONTAINS_PATH(p_snapshot, 'one', '$.terminal_reason') THEN
+        SET v_terminal_reason = LEFT(JSON_UNQUOTE(JSON_EXTRACT(p_snapshot, '$.terminal_reason')), 191);
+      END IF;
+      IF v_terminal = 1 THEN
+        SET v_snapshot_version = COALESCE(v_snapshot_version, 0) + 1;
+      END IF;
+      /* 终态快照（含内容列）+ 终态 status + 序号水位 = 一条 UPDATE 原子提交；事件紧随其后、同一事务 */
       UPDATE mall.ops_diagnosis_run
          SET `status`         = p_final_status,
              `finished_at`    = IF(v_terminal = 1, NOW(), `finished_at`),
              `last_event_seq` = v_new_seq,
              `heartbeat_at`   = NOW(),
-             `agents`         = IF(p_snapshot IS NULL, `agents`,   JSON_EXTRACT(p_snapshot, '$.agents')),
-             `messages`       = IF(p_snapshot IS NULL, `messages`, JSON_EXTRACT(p_snapshot, '$.messages')),
-             `step_trace`     = IF(p_snapshot IS NULL, `step_trace`, JSON_EXTRACT(p_snapshot, '$.step_trace'))
+             `agents`         = IF(JSON_CONTAINS_PATH(p_snapshot, 'one', '$.agents'),
+                                   JSON_EXTRACT(p_snapshot, '$.agents'), `agents`),
+             `messages`       = IF(JSON_CONTAINS_PATH(p_snapshot, 'one', '$.messages'),
+                                   JSON_EXTRACT(p_snapshot, '$.messages'), `messages`),
+             `step_trace`     = IF(JSON_CONTAINS_PATH(p_snapshot, 'one', '$.step_trace'),
+                                   JSON_EXTRACT(p_snapshot, '$.step_trace'), `step_trace`),
+             `diagnosis`      = IF(JSON_CONTAINS_PATH(p_snapshot, 'one', '$.diagnosis'),
+                                   JSON_EXTRACT(p_snapshot, '$.diagnosis'), `diagnosis`),
+             `hypotheses`     = IF(JSON_CONTAINS_PATH(p_snapshot, 'one', '$.hypotheses'),
+                                   JSON_EXTRACT(p_snapshot, '$.hypotheses'), `hypotheses`),
+             `missing_evidence` = IF(JSON_CONTAINS_PATH(p_snapshot, 'one', '$.missing_evidence'),
+                                     JSON_EXTRACT(p_snapshot, '$.missing_evidence'), `missing_evidence`),
+             `model_version`  = IF(JSON_CONTAINS_PATH(p_snapshot, 'one', '$.model_version'),
+                                   JSON_UNQUOTE(JSON_EXTRACT(p_snapshot, '$.model_version')), `model_version`),
+             `terminal_reason` = IF(v_terminal = 1, v_terminal_reason, `terminal_reason`),
+             `snapshot_version` = IF(v_terminal = 1, v_snapshot_version, `snapshot_version`),
+             `plan_generation_status` = IF(JSON_CONTAINS_PATH(p_snapshot, 'one', '$.plan_generation_status'),
+                                           LEFT(JSON_UNQUOTE(JSON_EXTRACT(p_snapshot, '$.plan_generation_status')), 32),
+                                           `plan_generation_status`),
+             `plan_generation_reason` = IF(JSON_CONTAINS_PATH(p_snapshot, 'one', '$.plan_generation_reason'),
+                                           LEFT(JSON_UNQUOTE(JSON_EXTRACT(p_snapshot, '$.plan_generation_reason')), 191),
+                                           `plan_generation_reason`)
        WHERE id = p_run_id AND `worker_owner` = p_caller_owner
          AND `lease_until` > NOW() AND `fence` = p_expect_fence AND `status` = v_status;
       SET v_rc = ROW_COUNT();
@@ -1155,7 +1296,9 @@ BEGIN
         INSERT INTO mall.ops_diagnosis_event
               (run_id, seq, event_type, agent_id, task_id, payload)
         VALUES (p_run_id, v_new_seq, v_event_type, p_caller_owner, NULL,
-                IF(p_snapshot IS NULL, JSON_OBJECT('final_status', p_final_status), p_snapshot));
+                JSON_OBJECT('final_status', p_final_status,
+                            'terminal_reason', v_terminal_reason,
+                            'snapshot_version', v_snapshot_version));
         SET v_ev_rc = ROW_COUNT();
         SET v_new_fence = v_fence;
         SET v_code = 'FINISHED';
@@ -1165,7 +1308,7 @@ BEGIN
     END IF;
   ELSE
     SET v_code = 'PRECONDITION_FAILED';
-    SET v_reason = CONCAT('p_op=', IFNULL(p_op, 'NULL'), ' 只允许 1 领取 / 2 续租 / 3 夺权 / 4 收口');
+    SET v_reason = CONCAT('p_op=', IFNULL(p_op, 'NULL'), ' 只允许 1 领取 / 2 续租 / 3 夺权 / 4 收口 / 5 排队到期收口');
   END IF;
 
   SELECT v_code AS result_code, v_reason AS reason, p_run_id AS run_id,
@@ -1173,9 +1316,229 @@ BEGIN
          v_fence AS previous_fence, v_new_fence AS new_fence,
          p_expect_fence AS expect_fence, v_new_seq AS event_seq,
          v_rc AS affected_rows, v_ev_rc AS event_rows,
+         v_queue_deadline AS queue_deadline_at, v_started AS started_at,
+         v_deadline AS deadline_at, v_convergence AS convergence_deadline_at,
+         v_snapshot_version AS snapshot_version,
          CASE v_status WHEN 1 THEN 'QUEUED' WHEN 2 THEN 'RUNNING' WHEN 3 THEN 'DONE'
                        WHEN 4 THEN 'FAILED' WHEN 5 THEN 'INSUFFICIENT_EVIDENCE'
                        WHEN 6 THEN 'CANCELLING' WHEN 7 THEN 'CANCELLED' ELSE NULL END AS status_name;
+END$$
+DELIMITER ;
+
+-- ---------------------------------------------------------------------
+-- 3.6b 过程 ops_run_append_evidence —— 诊断期证据唯一写入入口（L0a-2）
+-- ---------------------------------------------------------------------
+DROP PROCEDURE IF EXISTS `mall`.`ops_run_append_evidence`;
+DELIMITER $$
+CREATE DEFINER = `ops_definer`@`%` PROCEDURE `mall`.`ops_run_append_evidence`(
+  IN p_run_id         BIGINT UNSIGNED,
+  IN p_owner          VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  IN p_fence          INT UNSIGNED,
+  IN p_source_type    TINYINT,
+  IN p_reference_id   VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  IN p_payload        JSON,
+  IN p_collected_by   VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
+  SQL SECURITY DEFINER
+  COMMENT '诊断期证据唯一写入入口：run/owner/fence/租约/状态 2|6 校验；incident_id 取自 run，⛔ 调用方自报'
+BEGIN
+  DECLARE v_found     INT          DEFAULT 1;
+  DECLARE v_status    TINYINT      DEFAULT NULL;
+  DECLARE v_incident  BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_owner     VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
+  DECLARE v_lease     DATETIME     DEFAULT NULL;
+  DECLARE v_fence     INT UNSIGNED DEFAULT NULL;
+  DECLARE v_code      VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
+  DECLARE v_reason    VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
+  DECLARE v_evidence_id BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_found = 0;
+
+  IF p_source_type IS NULL OR p_source_type NOT IN (1, 2, 3, 4) THEN
+    SET v_code = 'PRECONDITION_FAILED'; SET v_reason = 'p_source_type 只允许 1/2/3/4';
+  ELSEIF p_reference_id IS NULL OR p_reference_id = '' THEN
+    SET v_code = 'PRECONDITION_FAILED'; SET v_reason = 'p_reference_id 必填（可溯源的对象/接口摘要）';
+  ELSEIF p_payload IS NULL THEN
+    SET v_code = 'PRECONDITION_FAILED'; SET v_reason = 'p_payload 必填（快照原则：不存再去查的引用）';
+  ELSE
+    SELECT `status`, `incident_id`, `worker_owner`, `lease_until`, `fence`
+      INTO v_status, v_incident, v_owner, v_lease, v_fence
+      FROM mall.ops_diagnosis_run WHERE id = p_run_id FOR UPDATE;
+    IF v_found = 0 THEN
+      SET v_code = 'NO_SUCH_RUN'; SET v_reason = CONCAT('run_id=', p_run_id);
+    ELSEIF NOT (v_owner <=> p_owner AND v_lease > NOW() AND v_fence <=> p_fence
+                AND v_status IN (2, 6)) THEN
+      SET v_code = 'LEASE_NOT_HELD';
+      SET v_reason = '证据写入走 run/owner/租约/fence 三件套，且 status 必须是 2/6';
+    ELSE
+      INSERT INTO mall.ops_incident_evidence
+            (incident_id, source_type, reference_id, payload, observed_at, collected_by)
+      VALUES (v_incident, p_source_type, LEFT(p_reference_id, 255), p_payload, NOW(),
+              LEFT(IFNULL(NULLIF(p_collected_by, ''), 'diagnoser'), 32));
+      SET v_evidence_id = LAST_INSERT_ID();
+      SET v_code = 'APPENDED'; SET v_reason = '证据已按 run 的 incident 绑定写入';
+    END IF;
+  END IF;
+
+  SELECT v_code AS result_code, v_reason AS reason, p_run_id AS run_id,
+         v_incident AS incident_id, v_evidence_id AS evidence_id,
+         v_status AS actual_status, v_owner AS actual_owner,
+         v_lease AS actual_lease_until, v_fence AS actual_fence;
+END$$
+DELIMITER ;
+
+-- ---------------------------------------------------------------------
+-- 3.6c 过程 ops_run_draft_plan —— 诊断期草稿计划唯一写入入口（L0a-2）
+-- ---------------------------------------------------------------------
+DROP PROCEDURE IF EXISTS `mall`.`ops_run_draft_plan`;
+DELIMITER $$
+CREATE DEFINER = `ops_definer`@`%` PROCEDURE `mall`.`ops_run_draft_plan`(
+  IN p_run_id         BIGINT UNSIGNED,
+  IN p_owner          VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  IN p_fence          INT UNSIGNED,
+  IN p_action         VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  IN p_preconditions  JSON,
+  IN p_params         JSON,
+  IN p_risk_level     TINYINT,
+  IN p_risk_hint      VARCHAR(8) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  IN p_reason         VARCHAR(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
+  SQL SECURITY DEFINER
+  COMMENT '诊断期草稿唯一写入入口：run/owner/fence/租约/status=2 校验；incident_id 取自 run；只产 PLAN_READY'
+BEGIN
+  DECLARE v_found     INT          DEFAULT 1;
+  DECLARE v_status    TINYINT      DEFAULT NULL;
+  DECLARE v_incident  BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_owner     VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
+  DECLARE v_lease     DATETIME     DEFAULT NULL;
+  DECLARE v_fence     INT UNSIGNED DEFAULT NULL;
+  DECLARE v_code      VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
+  DECLARE v_reason    VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
+  DECLARE v_plan_id   BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_version   INT          DEFAULT NULL;
+  DECLARE v_attempt   INT          DEFAULT 0;
+  DECLARE v_dup       INT          DEFAULT 0;
+  DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_found = 0;
+
+  SELECT `status`, `incident_id`, `worker_owner`, `lease_until`, `fence`
+    INTO v_status, v_incident, v_owner, v_lease, v_fence
+    FROM mall.ops_diagnosis_run WHERE id = p_run_id FOR UPDATE;
+
+  IF v_found = 0 THEN
+    SET v_code = 'NO_SUCH_RUN'; SET v_reason = CONCAT('run_id=', p_run_id);
+  ELSEIF NOT (v_owner <=> p_owner AND v_lease > NOW() AND v_fence <=> p_fence AND v_status = 2) THEN
+    SET v_code = 'LEASE_NOT_HELD';
+    SET v_reason = '草稿写入走 run/owner/租约/fence 三件套，且 status 必须是 RUNNING(2)';
+  ELSEIF p_action IS NULL OR p_action = '' THEN
+    SET v_code = 'PRECONDITION_FAILED'; SET v_reason = 'p_action 必填（注册表动作名）';
+  ELSEIF p_risk_level IS NULL OR p_risk_level NOT IN (0, 1, 2, 3) THEN
+    SET v_code = 'PRECONDITION_FAILED'; SET v_reason = 'p_risk_level 只允许 0/1/2/3';
+  ELSEIF p_preconditions IS NULL THEN
+    SET v_code = 'PRECONDITION_FAILED'; SET v_reason = 'p_preconditions 必填（计划时的条件快照）';
+  ELSE
+    draft_loop: LOOP
+      SET v_attempt = v_attempt + 1;
+      SET v_dup = 0;
+      SELECT COALESCE(MAX(`version`), 0) + 1 INTO v_version
+        FROM mall.ops_repair_plan WHERE incident_id = v_incident;
+      BEGIN
+        DECLARE CONTINUE HANDLER FOR 1062 SET v_dup = 1;
+        INSERT INTO mall.ops_repair_plan
+              (incident_id, `version`, `action`, `preconditions`, `params`,
+               `risk_level`, `risk_hint`, `reason`, `created_by`)
+        VALUES (v_incident, v_version, LEFT(p_action, 64), p_preconditions, p_params,
+                p_risk_level, LEFT(p_risk_hint, 8), LEFT(p_reason, 500), 'agent');
+        SET v_plan_id = LAST_INSERT_ID();
+      END;
+      IF v_dup = 0 THEN
+        SET v_code = 'DRAFTED';
+        SET v_reason = CONCAT('草稿已落 PLAN_READY，version=', v_version);
+        LEAVE draft_loop;
+      END IF;
+      IF EXISTS (SELECT 1 FROM mall.ops_repair_plan
+                  WHERE incident_id = v_incident AND `plan_active` IS NOT NULL) THEN
+        SET v_code = 'ACTIVE_PLAN_EXISTS';
+        SET v_reason = '该 incident 已有活动计划（唯一键）；不抢占、不修改旧行';
+        LEAVE draft_loop;
+      END IF;
+      IF v_attempt >= 3 THEN
+        SET v_code = 'VERSION_CONFLICT';
+        SET v_reason = '版号并发冲突重试 3 次仍未收敛';
+        LEAVE draft_loop;
+      END IF;
+    END LOOP draft_loop;
+  END IF;
+
+  SELECT v_code AS result_code, v_reason AS reason, p_run_id AS run_id,
+         v_incident AS incident_id, v_plan_id AS plan_id, v_version AS plan_version,
+         v_status AS actual_status, v_owner AS actual_owner,
+         v_lease AS actual_lease_until, v_fence AS actual_fence;
+END$$
+DELIMITER ;
+
+-- ---------------------------------------------------------------------
+-- 3.6d 过程 ops_detect_upsert_incident —— 检测器事件 upsert + 证据补齐（L1a）
+-- ---------------------------------------------------------------------
+DROP PROCEDURE IF EXISTS `mall`.`ops_detect_upsert_incident`;
+DELIMITER $$
+CREATE DEFINER = `ops_definer`@`%` PROCEDURE `mall`.`ops_detect_upsert_incident`(
+  IN p_incident_no   VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  IN p_fingerprint   VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  IN p_type          VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  IN p_severity      TINYINT,
+  IN p_order_id      BIGINT UNSIGNED,
+  IN p_order_sn      VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  IN p_title         VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+  IN p_evidences     JSON)
+  SQL SECURITY DEFINER
+  COMMENT '检测器唯一写入入口：同指纹活动期归并；证据按 (incident, source_type, reference_id) 幂等补齐'
+BEGIN
+  DECLARE v_id        BIGINT UNSIGNED DEFAULT NULL;
+  DECLARE v_created   INT DEFAULT 0;
+  DECLARE v_inserted  INT DEFAULT 0;
+  DECLARE v_total     INT DEFAULT 0;
+  DECLARE v_i         INT DEFAULT 0;
+  DECLARE v_item      JSON;
+  DECLARE v_source_type TINYINT DEFAULT NULL;
+  DECLARE v_reference_id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
+  DECLARE v_payload   JSON;
+
+  INSERT INTO mall.ops_incident
+        (incident_no, fingerprint, `type`, severity, order_id, order_sn, title, detected_at, source)
+  VALUES (p_incident_no, p_fingerprint, p_type, p_severity, p_order_id, p_order_sn, p_title, NOW(), 1)
+  ON DUPLICATE KEY UPDATE
+        `last_seen_at` = NOW(),
+        `detect_count` = `detect_count` + 1;
+  IF ROW_COUNT() = 1 THEN
+    SET v_id = LAST_INSERT_ID();
+    SET v_created = 1;
+  ELSE
+    -- ⛔ 不写 id=LAST_INSERT_ID(id)（那要 definer 对 id 列有 UPDATE）；归并分支按活动指纹回读
+    SET v_created = 0;
+    SELECT id INTO v_id FROM mall.ops_incident
+      WHERE fingerprint = p_fingerprint AND status IN (1, 2, 3, 5)
+      ORDER BY id DESC LIMIT 1;
+    SET v_id = IFNULL(v_id, 0);
+  END IF;
+
+  SET v_total = IFNULL(JSON_LENGTH(p_evidences), 0);
+  WHILE v_i < v_total DO
+    SET v_item = JSON_EXTRACT(p_evidences, CONCAT('$[', v_i, ']'));
+    SET v_source_type = CAST(JSON_UNQUOTE(JSON_EXTRACT(v_item, '$.source_type')) AS UNSIGNED);
+    SET v_reference_id = JSON_UNQUOTE(JSON_EXTRACT(v_item, '$.reference_id'));
+    SET v_payload = IFNULL(JSON_EXTRACT(v_item, '$.payload'), JSON_OBJECT());
+    IF v_source_type IN (1, 2, 3, 4) AND v_reference_id IS NOT NULL AND v_reference_id <> ''
+       AND NOT EXISTS (SELECT 1 FROM mall.ops_incident_evidence
+                        WHERE incident_id = v_id AND source_type = v_source_type
+                          AND reference_id = LEFT(v_reference_id, 255)) THEN
+      INSERT INTO mall.ops_incident_evidence
+            (incident_id, source_type, reference_id, payload, observed_at, collected_by)
+      VALUES (v_id, v_source_type, LEFT(v_reference_id, 255), v_payload, NOW(), 'detector');
+      SET v_inserted = v_inserted + ROW_COUNT();
+    END IF;
+    SET v_i = v_i + 1;
+  END WHILE;
+
+  SELECT IF(v_id = 0, 'UPSERT_FAILED', 'UPSERTED') AS result_code,
+         v_id AS incident_id, v_created AS created,
+         v_inserted AS evidence_inserted, v_total AS evidence_total;
 END$$
 DELIMITER ;
 
@@ -1580,7 +1943,7 @@ DELIMITER ;
 --   执行器是 `SQL SECURITY INVOKER` ⇒ 它不给任何账号扩权，动态语句按调用者（root/DBA）的权限执行；
 --   只有 1141/1147/1403 被跳过并记账，其余错误当场 RESIGNAL ⇒ 整份脚本中止（exit 1）——
 --   于是「先撤后授」不可能带着没撤干净的宽泛授权跑到 §5（这条就是 03 §5 v1.12「有限容错」的落点）。
---   🔴 排在本节之前的 §3 已把八枚例程建好 ⇒ 这里 G-70~G-86 的 GRANT EXECUTE 不会撞 1305。
+--   🔴 排在本节之前的 §3 已把十一枚例程建好（L0a-2 增两枚、L1a 增 ops_detect_upsert_incident）⇒ 这里的 GRANT EXECUTE 不会撞 1305。
 -- =====================================================================
 CALL `mall`.`ops_priv_executor_tmp`(@ops_applied, @ops_skipped);
 
@@ -1738,7 +2101,7 @@ INSERT INTO `mall`.`ops_priv_map_tmp` (grantee, table_name, column_name, pchanne
  ('ops_writer','ops_repair_plan','approved_at','Insert','absent','ops_approve_plan'),
  ('ops_writer','ops_repair_plan','approved_command_digest','Insert','absent','ops_approve_plan（NULL→值 单向条件写）'),
  ('ops_writer','ops_repair_plan','approved_command_digest','Update','absent','ops_approve_plan'),
- ('ops_writer','ops_repair_plan','params','Insert','present','G-29 列级 INSERT（起草，无安全语义）'),
+ ('ops_writer','ops_repair_plan','params','Insert','absent','ops_run_draft_plan（L0a-2 起草唯一入口）'),
  ('ops_writer','ops_repair_plan','status','Select','present','G-28 表级 SELECT（读得到≠写得动，阳性对照）'),
  -- run 的生命周期列与预算列
  ('ops_writer','ops_diagnosis_run','budget_limit','Update','absent','ops_budget_apply(op=5)'),
@@ -1754,7 +2117,7 @@ INSERT INTO `mall`.`ops_priv_map_tmp` (grantee, table_name, column_name, pchanne
  ('ops_writer','ops_diagnosis_run','status','Update','absent','ops_run_lifecycle / ops_request_cancel'),
  ('ops_writer','ops_diagnosis_run','status','Insert','absent','DDL 默认 1 QUEUED'),
  ('ops_writer','ops_diagnosis_run','finished_at','Update','absent','ops_run_lifecycle(op=4)'),
- ('ops_writer','ops_diagnosis_run','diagnosis','Update','present','G-25 列级 UPDATE（诊断正文）'),
+ ('ops_writer','ops_diagnosis_run','diagnosis','Update','absent','ops_run_lifecycle(op=4) 终态快照（L0a）'),
  -- 事件表：账务五列普通账号既插不进也改不动
  ('ops_writer','ops_diagnosis_event','event_class','Insert','absent','ops_budget_apply 写 2；普通事件取 DDL 默认 1'),
  ('ops_writer','ops_diagnosis_event','reservation_id','Insert','absent','ops_budget_apply'),
@@ -1765,6 +2128,7 @@ INSERT INTO `mall`.`ops_priv_map_tmp` (grantee, table_name, column_name, pchanne
  ('ops_writer','ops_diagnosis_event','seq','Insert','present','G-27 列级 INSERT（值仍需 §3.5 分配）'),
  -- 追加式三表：Update / Delete 从未授予任何运行账号
  ('ops_writer','ops_audit_event','detail','Update','absent','只增不改（G-30 只 SELECT+INSERT）'),
+ ('ops_writer','ops_incident_evidence','payload','Insert','present','G-22（检测器直写；诊断期走 ops_run_append_evidence）'),
  ('ops_writer','ops_incident_evidence','payload','Update','absent','只增不改（G-22）'),
  ('ops_writer','ops_incident_evidence','payload','Delete','absent','只增不改（G-22）'),
  -- incident：mall-ai 改不动 status；admin 走列级 UPDATE（03 §5 v1.16 定界，⛔ 推广到别的表）

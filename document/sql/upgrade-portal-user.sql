@@ -1,10 +1,13 @@
 -- =====================================================================
 -- MallOps R2① · portal 运行时连库账号最小权限化（非 root）
 --   账号：mall_portal@'%'
---   DML：全部业务表（83 张）+ portal 自身确需写的 4 张 ops 表：
---        ops_audit_event, ops_fault_injection, ops_reconcile_receipt, ops_trade_event
---   其余 ops 表（8 张）零授权：
---        ops_diagnosis_event, ops_diagnosis_run, ops_incident, ops_incident_evidence, ops_repair_execution, ops_repair_plan, ops_workflow_run, ops_workflow_step
+--   DML：全部业务表（83 张）+ portal 自身确需写的 6 张 ops 表：
+--        ops_audit_event, ops_fault_injection, ops_reconcile_receipt, ops_trade_event,
+--        ops_trade_fact, ops_message_attempt（后两张 = L1b/L1d，只 SELECT/INSERT）
+--   其余 ops 表（11 张）零授权：
+--        ops_diagnosis_event, ops_diagnosis_run, ops_incident, ops_incident_evidence, ops_repair_execution,
+--        ops_repair_plan, ops_workflow_run, ops_workflow_step, ops_detect_cursor,
+--        ops_observation_snapshot, ops_job_heartbeat
 --   过程：EXECUTE ON PROCEDURE `mall`.`ops_lock_execution_auth`（portal reconcile 的授权锁）
 --   零 DDL / 零 GRANT OPTION
 --   生成依据：本机 cm-mysql 的 information_schema（95 张表 / 业务 83 / ops 12）
@@ -125,6 +128,12 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON `mall`.`ops_audit_event` TO 'mall_portal
 GRANT SELECT, INSERT, UPDATE, DELETE ON `mall`.`ops_fault_injection` TO 'mall_portal'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `mall`.`ops_reconcile_receipt` TO 'mall_portal'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `mall`.`ops_trade_event` TO 'mall_portal'@'%';
+-- L1b/L1d（2026-10-24）：业务事实与消息尝试的唯一写入者是门户业务进程。
+--   只给 SELECT/INSERT：事实表只增不改，重复键由代码按幂等吞掉（⛔ 不开 UPDATE，避免"改写已发生的事实"）。
+GRANT SELECT, INSERT ON `mall`.`ops_trade_fact` TO 'mall_portal'@'%';
+GRANT SELECT, INSERT ON `mall`.`ops_message_attempt` TO 'mall_portal'@'%';
+-- L1c（2026-10-25）：门户 MQ 消费端起新 trace，并用关系行关联生产端 trace；只增不改。
+GRANT SELECT, INSERT ON `mall`.`ops_trace_link` TO 'mall_portal'@'%';
 
 GRANT EXECUTE ON PROCEDURE `mall`.`ops_lock_execution_auth` TO 'mall_portal'@'%';
 

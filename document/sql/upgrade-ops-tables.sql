@@ -81,10 +81,18 @@ CREATE TABLE IF NOT EXISTS `ops_diagnosis_run` (
   `messages` JSON NULL COMMENT 'Agent 交接与消息流（v1.2）：from/to/task_id/kind(dispatch|result|followup|note)/summary/ts',
   `model_version` VARCHAR(64) COMMENT '模型名+提示词版本',
   `finished_at` DATETIME NULL,
+  `terminal_reason` VARCHAR(191) NULL COMMENT '终态原因（脱敏；L0a）',
+  `snapshot_version` INT UNSIGNED NULL COMMENT '结果快照版本；终态事务 +1（L0a）',
+  `plan_generation_status` VARCHAR(32) NULL COMMENT '草稿生成状态：NOT_ATTEMPTED/DRAFTED/SKIPPED/FAILED（L0a）',
+  `plan_generation_reason` VARCHAR(191) NULL COMMENT '草稿失败/跳过原因（脱敏；L0a）',
   `worker_owner` VARCHAR(64) NULL COMMENT '当前执行者（租约持有；v1.5）',
   `lease_until` DATETIME NULL COMMENT '租约到期（过期 ⇒ 可被判中断/重新领取）',
   `heartbeat_at` DATETIME NULL,
   `fence` INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '所有权令牌（v1.6）：每次领取 +1；续租/写事件/改终态必须带当前 fence，⛔ 失所有权者不得写',
+  `queue_deadline_at` DATETIME NULL COMMENT '排队截止（受理 + 120s）；过期不得领取（L0a）',
+  `started_at` DATETIME NULL COMMENT '首次合法领取时间；夺权不重写（L0a）',
+  `deadline_at` DATETIME NULL COMMENT '执行截止（首次领取 + 300s）；续租不延长（L0a）',
+  `convergence_deadline_at` DATETIME NULL COMMENT '收敛 SLO 截止（deadline_at + 5s；L0a）',
   `budget_limit` DECIMAL(10,4) NOT NULL DEFAULT 2.0000 COMMENT '单 run 预算上限（v1.11 十进制定点，⛔ 禁浮点比较。🔴 v1.13 十轮 P1-5：**改 NOT NULL + 默认 2.0000（决策 4.2 口径）**——⛔ 不再用 NULL 参与不变量比较；建 run 时即写入当次批准的价格配置版本；取不到价格表 ⇒ **拒绝发起调用并记录拒因**，⛔ 靠程序默认值绕过钱闸）',
   `budget_currency` CHAR(3) NOT NULL DEFAULT 'CNY' COMMENT '预算与结算记账币种（v1.12；三列同币种；跨币种只在**入账前一次换算**，⛔ 不在比较时临时换算）',
   `budget_reserved` DECIMAL(10,4) NOT NULL DEFAULT 0 COMMENT '已预留额度（v1.11；条件更新原子预留，仅预留提交成功才发模型调用。🔴 v1.13：**预留额 = `CEILING(预估额 * 10000) / 10000`（向上取整到四位小数）**——⛔ 用 `ROUND()` 会把 0.12344 压成 0.1234，严格上限场景下等于**低估预留、可超支）',
@@ -93,6 +101,8 @@ CREATE TABLE IF NOT EXISTS `ops_diagnosis_run` (
   `last_event_seq` BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '事件序号水位（v1.11）：锁 run 行后原子递增 + 同事务插事件（替代 MAX(seq)+1，跨进程恢复可证唯一）',
   `active_incident` BIGINT UNSIGNED GENERATED ALWAYS AS (IF(`status` IN (1,2,6), `incident_id`, NULL)) STORED COMMENT '活动 run 去重键（QUEUED/RUNNING/CANCELLING；终态置 NULL）',
   KEY `idx_ops_diag_incident` (`incident_id`, `create_time`),
+  KEY `idx_ops_run_claim` (`status`, `queue_deadline_at`),
+  KEY `idx_ops_run_recover` (`status`, `lease_until`, `deadline_at`),
   UNIQUE KEY `uk_ops_run_active` (`active_incident`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='MallOps 诊断执行记录（一次一条，全过程留痕；多 Agent 角色与交接全量在 agents/messages）';
@@ -313,3 +323,200 @@ CREATE TABLE IF NOT EXISTS `ops_workflow_step` (
   KEY `idx_ops_wf_step_status` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='工作流步骤账（M12；每步一行；生效判据只读权威业务事实）';
+
+-- ----------------------------
+-- 3.13 ops_detect_cursor — 检测器 keyset 游标（L1a）
+-- ----------------------------
+CREATE TABLE IF NOT EXISTS `ops_detect_cursor` (
+  `rule_id` VARCHAR(16) NOT NULL COMMENT '规则编号 A1/…',
+  `cursor_key` BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '已处理到的稳定键（通常 id）',
+  `upper_bound` BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '本轮固化上界；0=未在轮内',
+  `scan_id` CHAR(32) NULL COMMENT '本轮扫描标识（崩溃恢复用）',
+  `rule_version` VARCHAR(32) NOT NULL COMMENT '规则集版本；变更即重置游标',
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`rule_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='检测器 keyset 游标（L1a）';
+
+-- ----------------------------
+-- 3.14 ops_trade_fact — 业务阶段事实（L1b）
+--   与业务事务同提交；只增不改。完整列说明见 upgrade-ops-l1bd-facts.sql。
+-- ----------------------------
+CREATE TABLE IF NOT EXISTS `ops_trade_fact` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `fact_key` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `stage_code` VARCHAR(48) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `stage_version` VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'v1',
+  `flow_kind` VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'normal',
+  `object_type` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `object_id` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `order_id` BIGINT UNSIGNED NULL,
+  `order_sn` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `correlation_id` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `run_id` BIGINT UNSIGNED NULL,
+  `state` VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `occurred_at` DATETIME(3) NULL,
+  `observed_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `committed_at` DATETIME(3) NULL,
+  `source_clock` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `source` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `source_event_id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `trace_id` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `schema_version` VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'v1',
+  `payload_redacted` JSON NULL,
+  `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_trade_fact_key` (`fact_key`),
+  KEY `idx_trade_fact_order` (`order_id`, `occurred_at`),
+  KEY `idx_trade_fact_stage` (`stage_code`, `occurred_at`),
+  KEY `idx_trade_fact_corr` (`correlation_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='业务阶段事实（L1b）· 与业务事务同提交；只增不改';
+
+-- ----------------------------
+-- 3.15 ops_message_attempt — MQ 逐次尝试证据（L1d）
+-- ----------------------------
+CREATE TABLE IF NOT EXISTS `ops_message_attempt` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `attempt_id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `message_id` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `business_key` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `event_type` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `stage` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `publish_attempt_id` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `delivery_attempt_id` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `parent_attempt_id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `queue_name` VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `exchange_name` VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `routing_key` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `redelivered` TINYINT(1) NULL,
+  `order_id` BIGINT UNSIGNED NULL,
+  `correlation_id` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `trace_id` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `state` VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `reason` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `occurred_at` DATETIME(3) NOT NULL,
+  `observed_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `source` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `payload_redacted` JSON NULL,
+  `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_message_attempt` (`attempt_id`),
+  KEY `idx_message_attempt_order` (`order_id`, `occurred_at`),
+  KEY `idx_message_attempt_msg` (`message_id`, `occurred_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='MQ 逐次尝试证据（L1d）· 只增不改；ack_sent 不宣称 broker 已持久确认';
+
+-- ----------------------------
+-- 3.16 ops_observation_snapshot — 中间件只读观察快照（L1f）
+-- ----------------------------
+CREATE TABLE IF NOT EXISTS `ops_observation_snapshot` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `observation_id` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `source` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `object_type` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `object_id` VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `order_id` BIGINT UNSIGNED NULL,
+  `observed_at` DATETIME(3) NOT NULL,
+  `freshness_seconds` INT NULL,
+  `completeness` VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `error_code` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `error_message` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `metrics` JSON NULL,
+  `collector_version` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_observation_id` (`observation_id`),
+  KEY `idx_obs_source` (`source`, `observed_at`),
+  KEY `idx_obs_order` (`order_id`, `observed_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='中间件只读观察快照（L1f）· 已知与真实零值分开';
+
+-- ----------------------------
+-- 3.17 ops_job_heartbeat — 任务运行账（L4c）
+--   与 upgrade-ops-l4c-job-health.sql 同形；完整说明见该文件头。
+-- ----------------------------
+CREATE TABLE IF NOT EXISTS `ops_job_heartbeat` (
+  `job_id` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `instance_id` VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `enabled` TINYINT(1) NOT NULL DEFAULT 1,
+  `last_started_at` DATETIME(3) NULL,
+  `last_heartbeat_at` DATETIME(3) NULL,
+  `last_success_at` DATETIME(3) NULL,
+  `deadline_at` DATETIME(3) NULL,
+  `consecutive_failures` INT NOT NULL DEFAULT 0,
+  `backlog` INT NULL,
+  `last_error_code` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `last_error_at` DATETIME(3) NULL,
+  `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`job_id`),
+  KEY `idx_job_health_heartbeat` (`last_heartbeat_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='任务运行账（L4c）· 独立巡检据此判 stale/missing';
+
+-- ----------------------------
+-- 3.18 ops_evidence_backlog — 证据补偿队列（L1a）
+--   历史缺证据 / 跨源证据补证的可恢复队列：检测器每轮扫「无证据事件」幂等入队
+--   （evidence_key 唯一去重），再按批次认领补齐；通道不可用留在 PENDING 下轮重试，
+--   达到尝试上限转 FAILED（⛔ 无限重试）。pending/failed 供 reader 查询与告警。
+-- ----------------------------
+CREATE TABLE IF NOT EXISTS `ops_evidence_backlog` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `evidence_key` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
+    COMMENT '幂等键：gap:{incident_id} / channel:{incident_id}:{order_sn}',
+  `incident_id` BIGINT UNSIGNED NOT NULL,
+  `kind` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
+    COMMENT 'channel_backfill=跨源补证（重查支付通道）/ gap_audit=缺证审计记录',
+  `source_type` TINYINT NOT NULL COMMENT '补齐时写 ops_incident_evidence 的 source_type',
+  `reference_id` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `payload` JSON NOT NULL COMMENT '补齐所需最小上下文（order_id/order_sn/kind/queued_at），已脱敏',
+  `status` ENUM('PENDING','DONE','FAILED') NOT NULL DEFAULT 'PENDING',
+  `attempts` INT NOT NULL DEFAULT 0,
+  `last_error` VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_ops_evidence_backlog_key` (`evidence_key`),
+  KEY `idx_evidence_backlog_status` (`status`, `id`),
+  KEY `idx_evidence_backlog_incident` (`incident_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='证据补偿队列（L1a）· 历史缺证/跨源补证可恢复，evidence_key 幂等';
+
+-- ----------------------------
+-- 3.19 ops_trace_link — 跨 trace 持久关联（L1c）
+--   一笔跨天交易会关联多条短 trace：order_id 是业务关联主键，trace_id 不是订单身份。
+--   异步长等待用新 trace + 本表关系行关联，⛔ 把等待拉成跨天 span。
+--   唯一键 = 幂等重放：同一上游 span/事件对同一下游 trace 的同类关系只登记一次。
+-- ----------------------------
+CREATE TABLE IF NOT EXISTS `ops_trace_link` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `source_trace_id` CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL
+    COMMENT '上游 trace（W3C 32 位小写十六进制；兼容 16 位旧格式）',
+  `source_span_id` CHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL
+    COMMENT '上游 span（W3C 16 位小写十六进制）',
+  `target_trace_id` CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL
+    COMMENT '下游 trace（异步新 trace 或子调用）',
+  `target_span_id` CHAR(16) CHARACTER SET ascii COLLATE ascii_bin NULL
+    COMMENT '下游根/关键 span；未知时为 NULL，⛔ 编一个 ID',
+  `relation_type` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
+    COMMENT 'http_child / mq_publish_consume / async_new_trace / repair_execution',
+  `source_event_id` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
+    COMMENT '上游事件/消息标识，幂等键的一部分',
+  `object_type` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `object_id` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `order_id` BIGINT UNSIGNED NULL COMMENT '已落单业务主键；下单前阶段为 NULL',
+  `run_id` BIGINT UNSIGNED NULL COMMENT '诊断 run；非诊断链路为 NULL',
+  `occurred_at` DATETIME(3) NOT NULL COMMENT '源事件发生时间（UTC 传输，库内按部署时区）',
+  `observed_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '采集时间',
+  `create_time` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '入库时间（公共列）',
+  `source` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
+    COMMENT '写入方：gateway / portal / admin / mall-ai',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_ops_trace_link` (`source_trace_id`,`source_span_id`,`target_trace_id`,`relation_type`,`source_event_id`),
+  KEY `idx_trace_link_order` (`order_id`,`occurred_at`),
+  KEY `idx_trace_link_target` (`target_trace_id`),
+  KEY `idx_trace_link_source` (`source_trace_id`),
+  KEY `idx_trace_link_run` (`run_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='跨 trace 持久关联（L1c）· 异步新 trace 用关系行关联，⛔ 拉成跨天 span';
+

@@ -74,6 +74,36 @@
 回滚：`DELETE FROM ums_menu WHERE name='aiMarketing'`。
 ⚠️ **两张纸面件的代码侧清单：折扣列四项已落、只剩展示面**（🔴 批218 按代码复核更正：§4 第 1 项 = 批152 `mall-mbg` 生成件（现读 `SmsCoupon.java` 含 `discount` 7 处）、第 2 项 = 批153 `MarketingCouponBuilder` 放开 `kind=1`（现读该文件 :20/:97-98「批153：kind=1 起支持」）、第 3 项 = 批154 钱路 `couponBenefit`/`calcPerCouponAmount` 按 `discount IS NULL` 分岔（现读 `OmsPortalOrderServiceImpl:1012-1017`）、第 5 项 = 批153/161 台账（`docs/api/ai.md:554`「满减/折扣两档」+ 本文件第 15 行）⇒ 🔴 **只剩 §4 第 4 项「展示面」，且它归 portal / admin 两个前端仓**（后端已把 `discount` 带出来，见 `docs/api/ai.md:594`）。菜单行：角色绑定 `ums_role_menu_relation` **确实仍未做**（见该件 §6 执行记录里的「仍未做：角色绑定」一行））⇒ 本批只落"表结构 / 种子那一格"，**折扣券这条链今天仍走不通**（`MarketingCouponBuilder` 仍拒 `kind=1`）。
 
+🆕 **第 20 行（补课线 L0a · 2026-10-24 · ⚪ 未执行）**：
+
+| # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
+|---|------|------|------|--------|------|
+| 20 | `document/sql/upgrade-ops-l0-lifecycle.sql` | `ops_diagnosis_run` + 过程 `ops_run_lifecycle` | ① 增 8 列（全可空）：`queue_deadline_at / started_at / deadline_at / convergence_deadline_at / terminal_reason / snapshot_version / plan_generation_status / plan_generation_reason`；② 增索引 `idx_ops_run_claim(status, queue_deadline_at)`、`idx_ops_run_recover(status, lease_until, deadline_at)`；③ 存量回填：`queue_deadline_at = create_time + 120s`、`convergence_deadline_at = queue_deadline_at + 5s`、RUNNING/CANCELLING 行补 `started_at/deadline_at`；④ 过程扩为五路（1 领取 / 2 续租 / 3 夺权 / 4 收口 / 5 排队到期），op=1 校验 `queue_deadline_at > NOW()` 并写 started/deadline/convergence，op=4 同事务落内容+快照+终态事件+`snapshot_version`，op=3 允许 deadline 到期撤权且只对 2/6；⑤ 授权：G-61 补新列、G-85 补 admin 建 run 两列、撤 `ops_writer` 内容列 UPDATE（G-25） | ✅ **已执行 2026-10-24 15:3x（本机 cm-mysql / mall）**：D92 四步全过——① 备份 `H:/mall-cloud-backup/daily/2026-10-24/`（exit 0，5/5 段，MySQL 105475 B / 97 对象）；② DDL rc0（8 列 + 2 索引 + 五路过程）；③ 双栏：结构 8 列/2 索引/过程在位、G-61/G-85 补列且 `ops_writer` 无 run UPDATE；数据 6 张关键表行数与 CHECKSUM 对备份逐格相同（ops_incident 1/1、ops_diagnosis_event 46/46、ops_repair_plan 1/1、oms_order 114/114、pms_sku_stock 96/96）；④ 临时 `ops_probe` 真账号探针：CLAIMED / 错 fence LEASE_NOT_HELD / FINISHED（status=3、snapshot_version=1、run_completed）/ QUEUE_TIMEOUT_FINALIZED / TAKEN_OVER（fence=2）/ 直写内容列 1142 拒；探针行与账号已清零。`OpsDiagnosisIT` 14/14、48.53s。🔴 现场修：DROP PROCEDURE 会清 procs_priv ⇒ 补回 ops_definer/ops_writer 的 EXECUTE（1370 实测） | 脚本 §5：先代码回退，再 `DROP PROCEDURE ops_run_lifecycle` 重跑旧版；新列全可空，⛔ 不必 DROP COLUMN；真要回收见脚本 §5 的 ALTER/GRANT 逆序 |
+
+🆕 **第 21 行（补课线 L0a-2 · 2026-10-24 · ✅ 已执行）**：
+
+| # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
+|---|------|------|------|--------|------|
+| 21 | `document/sql/upgrade-ops-l0a2-guards.sql` | 过程 `ops_run_append_evidence` / `ops_run_draft_plan` + 授权 | ① 证据写入收进过程：run/owner/租约/fence/status(2\|6) 校验，`incident_id` 取自 run；② 草稿写入收进过程：run/owner/租约/fence/status=2 校验，`incident_id` 取自 run，只产 `PLAN_READY`，活动计划唯一键冲突返回 `ACTIVE_PLAN_EXISTS`；③ 定义者补证据/计划 INSERT 与两过程 EXECUTE；④ 撤 `ops_writer` 草稿直插（G-29 / R-70）；证据表直插保留给检测器（L1 拆账号后再收） | ✅ **已执行 2026-10-24（本机 cm-mysql / mall）**：过程 2 枚、EXECUTE 授予 definer/writer、`ops_writer` 计划 INSERT 列级/表级均 0；临时 `ops_probe` 真账号探针：APPENDED / 错 fence LEASE_NOT_HELD / DRAFTED / 重复 ACTIVE_PLAN_EXISTS / 错 fence LEASE_NOT_HELD / 直插计划 1142 拒；证据 1 行（incident 绑定、order:11）、计划 1 行（version=1、status=1、risk=2）；探针清零 | `DROP PROCEDURE ops_run_append_evidence; DROP PROCEDURE ops_run_draft_plan; GRANT INSERT (incident_id, version, action, preconditions, params, risk_level, risk_hint, reason, created_by) ON mall.ops_repair_plan TO 'ops_writer'@'%';` |
+
+🆕 **第 22 行（补课线 L1a-1 · 2026-10-24 · ✅ 已执行）**：
+
+| # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
+|---|------|------|------|--------|------|
+| 22 | `document/sql/upgrade-ops-l1a-detect-upsert.sql` | 过程 `ops_detect_upsert_incident` + 授权 | 检测器事件 upsert 与证据补齐收进同一过程事务：同指纹活动期归并、证据按 `(incident_id, source_type, reference_id)` 幂等；归并分支也补证据。definer 补人 `ops_incident` 必要 INSERT/UPDATE/SELECT，writer 只加 EXECUTE | ✅ **已执行 2026-10-24（本机 cm-mysql / mall）**：过程在位；临时 `ops_probe` 真账号三发：首建 created=1/证据 2、重放 created=0/新增 0、补一条 created=0/新增 1；回读 `detect_count=3`、证据 3 行（引用逐条正确）；探针清零。🔴 现场修：`id=LAST_INSERT_ID(id)` 需 definer 对 `id` 列 UPDATE ⇒ 改为归并后按活动指纹回读 id，不放开该列 | `DROP PROCEDURE IF EXISTS mall.ops_detect_upsert_incident;`（检测器代码回退到 `upsert_incident` + `append_evidence`） |
+
+🆕 **第 23 行（补课线 L1a-2 · 2026-10-24 · ✅ 已执行）**：
+
+| # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
+|---|------|------|------|--------|------|
+| 23 | `document/sql/upgrade-ops-l1a-cursor.sql` | 新表 `ops_detect_cursor` | 检测器 keyset 游标：`rule_id` 主键 + `cursor_key/upper_bound/scan_id/rule_version/updated_at`；writer SELECT/INSERT/UPDATE，reader SELECT | ✅ **已执行 2026-10-24（本机 cm-mysql / mall）**：表在位；`DetectCursorStore` 真库 save→load→update→load 读数正确（10/20→30/0），探针行清零；夹具表数 Admin 95→96、Portal 93→94；`OpsDiagnosisIT` 14/14、`ContainerSmokeIT` 6/6 | `DROP TABLE ops_detect_cursor;`（检测器回退到单页扫描） |
+
+🆕 **第 24 行（补课线 L1b/d/f · 2026-10-24 · ✅ 已执行）**：
+
+| # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
+|---|------|------|------|--------|------|
+| 24 | `document/sql/upgrade-ops-l1bd-facts.sql`（同形追加进 `upgrade-ops-tables.sql` §3.14~3.16） | 新表 `ops_trade_fact` / `ops_message_attempt` / `ops_observation_snapshot` + 7 条授权 | ① 业务阶段事实：`fact_key` 唯一（stage:object:source_event_id）+ `stage_code/stage_version/flow_kind/object_*/order_*/correlation_id/run_id/state/occurred_at/observed_at/committed_at/source_clock/source/source_event_id/trace_id/payload_redacted`；② 消息逐次尝试：`attempt_id` 唯一 + `message_id/business_key/event_type/stage/publish_attempt_id/delivery_attempt_id/redelivery/queue/exchange/routing_key/state/reason`；③ 观察快照：`observation_id` 唯一 + `source/observed_at/freshness_seconds/completeness/error_code/metrics`；④ 授权 G-110~G-116：reader 三表只读、writer 只写观察快照、writer_admin 三表只读；`mall_portal` 只 SELECT/INSERT 事实与尝试（⛔ 无 UPDATE，事实只增不改） | ✅ **已执行 2026-10-24 16:1x（本机 cm-mysql / mall）**：D92 四步——① 备份 `local-backup.sh` exit 0（5/5 段，MySQL 108,959 B / 98 对象；顺带校准脚本期望 97→98，补 L1a 漏改）；② 脚本先登记本节；③ DDL rc0：三表在位、对象数 98→**101**、12 条授权行逐条回读（reader 3 / writer 2 / admin 3 / mall_portal 4）；④ 真账号探针：临时账号 4 条观察落库 true×4、同 id 重放 false×4（幂等）、只有 SELECT 的账号写事实表 **1142**；真实 RabbitMQ 管理 API（vhost `/mall`，4 队列 present/0 积压）、真实 ES（4 白名单索引 present，`pms` 20 文档）、MySQL 观察（latest order fact=0/attempt=0）、admin 未启动时 Redis 观察 = `unavailable/TIMEOUT` 且 metrics=NULL（读不到不写成 0）；探针行与账号清零。夹具表数 Admin 96→99、Portal 94→97；`OpsSchemaGuardIT` 9/9、`ContainerSmokeIT` 6/6、`OpsDiagnosisIT` 14/14、`TradeFactRecorderIT` 4/4、`OpsObservabilityRwIT` 6/6；Python 1170 pass/31 skip | 逆序：先回退代码开关（`mall.trade-fact.enabled=false`，观察作业停跑），再 `DROP TABLE ops_observation_snapshot; DROP TABLE ops_message_attempt; DROP TABLE ops_trade_fact;`，最后 `REVOKE SELECT,INSERT ON mall.ops_observation_snapshot FROM 'ops_writer'@'%';` 等 7 条（照 §4 逐条反向）。三表无外键、无业务表被引用列，老代码零感知 |
+
 ## 建表/改表约定
 
 - 新建表统一 `ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`。
@@ -917,3 +947,10 @@ GRANT SELECT ON mall.ums_integration_change_history TO 'ops_reader'@'%';     -- 
 
 **判据**：`OpsPortalDatasourceAccountTest` **4 格**（基线账号 / Nacos 仓库副本 / 口令占位 / 无 profile 覆盖）+ `PortalDatasourceLeastPrivilegeIT` **4 格**（业务写阳性 / 8 张敏感 ops 零写 / 零 DDL+GRANT OPTION / 生产脚本同源）。默认门禁 **727 / 0 / 0 / 0 / BUILD SUCCESS**；三模块 IT 合跑 **602 条**（admin 225 / portal 372 / search 5；首跑暴露 8 格陈旧夹具，修复后逐类复跑全绿）。
 
+
+🆕 **第 25 行（补课线 L4c · 2026-10-24 · ✅ 已执行）**：
+
+| # | 脚本 | 对象 | 变更 | 已执行 | 回滚 |
+|---|------|------|------|--------|------|
+| 25 | `document/sql/upgrade-ops-l4c-job-health.sql`（同形追加进 `upgrade-ops-tables.sql` §3.17） | 新表 `ops_job_heartbeat` + 3 条授权 | 任务运行账：`job_id` 主键 + `instance_id/enabled/last_started_at/last_heartbeat_at/last_success_at/deadline_at/consecutive_failures/backlog/last_error_code/last_error_at/updated_at`；writer SELECT/INSERT/UPDATE，reader/admin 只读 | ✅ **已执行 2026-10-24（本机 cm-mysql / mall）**：D92 四步——① 备份 `local-backup.sh` exit 0（5/5 段）；② 脚本先登记；③ DDL rc0：表在位、对象数 101→**102**、5 条授权行回读；④ 临时 `l4c_probe` 真账号探针：worker healthy/backlog=3、detect stale（失败计数 1）、observe missing；系统事件首次建 2 条（incident 84/85）、重复巡检 created=false（幂等）；探针行与账号清零。夹具表数 Admin 99→100、Portal 97→98；`OpsSchemaGuardIT` 9/9、`ContainerSmokeIT` 6/6、`OpsDiagnosisIT` 14/14、`OpsDashboardRuntimeIT` 5/5 | `DROP TABLE ops_job_heartbeat;`（先停 `jobs/ops_health.py` 与三个作业的心跳写入）；授权随表删除自然失效 |
+| 26 | `document/sql/upgrade-ops-tables.sql` §3.19（同形追加进 `upgrade-ops-user.sql` G-123~G-125） | 新表 `ops_trace_link` + 3 条授权 | 跨 trace 持久关联：唯一键 `(source_trace_id,source_span_id,target_trace_id,relation_type,source_event_id)`；`source/target trace/span`、`object_type/object_id/order_id/run_id`、`occurred_at/observed_at/create_time/source`；writer 只 SELECT/INSERT（关系行只增不改），reader/admin 只读，门户业务账号 `mall_portal` SELECT/INSERT（MQ 写入方）；读口 `GET /ops/observability/orders/{orderId}/traces` 与 `/traces/{traceId}` | ⚪ **未执行**（2026-10-25 只落脚本与读口；真实 Zipkin/存储凭据未备，按 L1c 必交阻塞登记；夹具表数已同步 Admin 101 / Portal 99，DDL 执行后复跑 IT） | `DROP TABLE ops_trace_link;`（先停写入方）；授权随表删除自然失效 |

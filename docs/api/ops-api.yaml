@@ -41,6 +41,7 @@ tags:
   - name: audit
     description: 审计（B4）
 
+paths:
   /ops/incidents/{incidentNo}/evidence:
     get:
       tags: [incidents]
@@ -114,11 +115,15 @@ tags:
     get:
       tags: [trace]
       summary: 订单维度链路（订单/历史/售后/事件/执行）
+      description: |
+        L1b 起：order_sn 命中多条不再"取最新"，改为 409 ORDER_SN_AMBIGUOUS + data.candidates；
+        调用方改用 order_id（真实唯一键）或先走 /ops/observability/orders/resolve。
       x-mallops-batch: B2
       x-mallops-status: implemented
       parameters: [ { name: orderSn, in: path, required: true, schema: { type: string } } ]
       responses:
         '200': { description: "data = {order,history,returns,incidents,executions,matched}；404 ORDER_NOT_FOUND" }
+        '409': { description: "ORDER_SN_AMBIGUOUS（data = {matched, order_sn, candidates[]}）" }
 
 components:
 
@@ -240,6 +245,20 @@ components:
         step_trace: { type: array, items: { type: object }, nullable: true }
         agents_summary: { type: array, items: { type: object }, nullable: true, description: "[{agent_id, role, status}]（⛔ agents 全量）" }
         missing_evidence: { type: array, items: { type: string }, nullable: true, description: "含 not_investigated_budget 等如实标注" }
+        # 补课线 L0a（04 §I，v1.22）：全部可空；旧后端不回时前端显示 —，⛔ 用 0/本地时间补齐
+        queued_at: { type: string, format: date-time, nullable: true, description: "受理时刻（= create_time）" }
+        started_at: { type: string, format: date-time, nullable: true, description: "首次合法领取；夺权不重写" }
+        queue_deadline_at: { type: string, format: date-time, nullable: true, description: "受理 + 120s；过期不得领取" }
+        deadline_at: { type: string, format: date-time, nullable: true, description: "首次领取 + 300s；续租不延长" }
+        convergence_deadline_at: { type: string, format: date-time, nullable: true, description: "创建=queue_deadline+5s；领取后=deadline+5s" }
+        finished_at: { type: string, format: date-time, nullable: true }
+        terminal_reason: { type: string, nullable: true, description: "脱敏：QUEUE_TIMEOUT / BUDGET_EXHAUSTED / CANCELLED_BY_REQUEST / RUN_ERROR:<类名>" }
+        snapshot_version: { type: integer, nullable: true, description: "终态快照版本，每个终态 +1" }
+        last_event_seq: { type: integer, nullable: true }
+        plan_generation_status: { type: string, nullable: true, enum: [DRAFTED, SKIPPED, FAILED, NOT_ATTEMPTED] }
+        plan_generation_reason: { type: string, nullable: true }
+        last_progress_at: { type: string, format: date-time, nullable: true, description: "最近心跳（= heartbeat_at）" }
+        health_reason: { type: string, nullable: true, enum: [QUEUE_TIMEOUT, EXECUTION_DEADLINE_EXCEEDED, LEASE_EXPIRED] }
 
     PlanSummary:
       type: object
@@ -845,3 +864,147 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: "run 不存在（透传 40400）" }
         '503': { description: "工作流库不可用（透传 50301）" }
+
+  /ops/observability/orders/resolve:
+    get:
+      tags: [observability]
+      summary: 订单唯一解析（order_sn 不唯一 ⇒ 409 + 候选，不取最新）
+      description: |
+        L1b。请求 `order_sn` 或 `object_type/object_id`。命中多条返回 409 ORDER_SN_AMBIGUOUS，
+        data 带 candidates；非 order 对象返回 resolution=pre_order（不伪造 order_id）。
+      x-mallops-batch: L1b
+      x-mallops-status: implemented
+      parameters:
+        - { name: order_sn, in: query, required: false, schema: { type: string } }
+        - { name: object_type, in: query, required: false, schema: { type: string } }
+        - { name: object_id, in: query, required: false, schema: { type: string } }
+      responses:
+        '200': { description: "data = {schema_version, generated_at, partial, errors, next_cursor, resolution, order_id, order_sn, candidates, mapped_order_ids}" }
+        '400': { description: "ORDER_REF_REQUIRED" }
+        '404': { description: "ORDER_NOT_FOUND" }
+        '409': { description: "ORDER_SN_AMBIGUOUS（data.candidates 给出全部候选）" }
+        '503': { description: "OBSERVABILITY_READ_FAILED" }
+
+  /ops/observability/orders/{orderId}/timeline:
+    get:
+      tags: [observability]
+      summary: 业务阶段时间线（事实表；缺端/倒挂 duration=null + clock_anomaly）
+      description: |
+        L1b。stages 按 observed_at 的来源顺序输出；duration_seconds 只连下一阶段的 occurred_at。
+        stage 词表与必需证据见 mall-ai/app/ops_stages.py（GET {mall-ai}/ops/stages 只读回显）。
+      x-mallops-batch: L1b
+      x-mallops-status: implemented
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { type: integer } }
+        - { name: flow_kind, in: query, required: false, schema: { type: string, enum: [normal, seckill] } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200': { description: "data = {..., order_id, flow_kind, stages[]}" }
+        '503': { description: "OBSERVABILITY_READ_FAILED" }
+
+  /ops/observability/messages:
+    get:
+      tags: [observability]
+      summary: 消息逐次尝试证据（publish/consume 各阶段独立一行）
+      description: |
+        L1d。publish_confirm 在未开 publisher confirm 时 state=unknown；ack_sent 不宣称 broker 已持久确认。
+        ⛔ 由积压/无错误日志推造某条消息成功。
+      x-mallops-batch: L1d
+      x-mallops-status: implemented
+      parameters:
+        - { name: order_id, in: query, required: false, schema: { type: integer } }
+        - { name: message_id, in: query, required: false, schema: { type: string } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200': { description: "data = {..., items[]}" }
+        '400': { description: "ORDER_ID_OR_MESSAGE_ID_REQUIRED" }
+        '503': { description: "OBSERVABILITY_READ_FAILED" }
+
+  /ops/observability/observations:
+    get:
+      tags: [observability]
+      summary: 中间件只读观察快照（unknown/not_configured 与真实零值分开）
+      description: |
+        L1f。completeness ∈ complete/partial/unavailable/not_configured/not_applicable；
+        metrics=null 才是未知，⛔ 用 0 积压冒充读不到。
+      x-mallops-batch: L1f
+      x-mallops-status: implemented
+      parameters:
+        - { name: source, in: query, required: false, schema: { type: string, enum: [redis, rabbitmq, elasticsearch, mysql] } }
+        - { name: order_id, in: query, required: false, schema: { type: integer } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200': { description: "data = {..., items[]}" }
+        '503': { description: "OBSERVABILITY_READ_FAILED" }
+
+  /ops/observability/orders/{orderId}/traces:
+    get:
+      tags: [observability]
+      summary: 订单关联的多条 trace（L1c；存储不可用单独标记）
+      description: |
+        L1c。读 ops_trace_link 的关系行，再按 trace_id 向 Zipkin 取摘要。
+        availability ∈ ok/not_found/not_configured/unavailable/invalid；partial=true + errors[]
+        表示存储未配置/不可用/未命中，⛔ 折成「没有 trace」。
+      x-mallops-batch: L1c
+      x-mallops-status: wiring
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { type: integer } }
+        - { name: run_id, in: query, required: false, schema: { type: integer } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200': { description: "data = {..., order_id, link_count, links[], traces[]}" }
+        '400': { description: "ORDER_ID_INVALID" }
+
+  /ops/observability/traces/{traceId}:
+    get:
+      tags: [observability]
+      summary: 单条 trace 的 span 与关联（L1c；completeness 分档）
+      description: |
+        L1c。completeness ∈ complete/partial/not_found/not_configured/unavailable；
+        spans 只做脱敏视图（敏感 tag 剔除、URL 去查询串）。⛔ 用空 span 列表冒充「没有调用」。
+      x-mallops-batch: L1c
+      x-mallops-status: wiring
+      parameters:
+        - { name: traceId, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{16}([0-9a-f]{16})?$' } }
+      responses:
+        '200': { description: "data = {..., trace_id, completeness, spans[], span_count, truncated, error_code, links[], expires_at}" }
+        '400': { description: "TRACE_ID_INVALID" }
+
+  /ops/runbook/search:
+    get:
+      tags: [runbook]
+      summary: 诊断知识库检索（专用 BM25；admin 代理 mall-ai / internal token → ES）
+      description: |
+        L6-3。q 必填 ≤256 字符；page≥1，1≤page_size≤50，from+size≤500。
+        空命中 HTTP 200 + reason=no-evidence；参数 400；检索不可用 503。
+        score 是 BM25 排序值，不是百分比/相似度。
+      x-mallops-batch: L6-1
+      x-mallops-status: implemented
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string, maxLength: 256 } }
+        - { name: page, in: query, required: false, schema: { type: integer, minimum: 1 } }
+        - { name: page_size, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 50 } }
+        - { name: index_revision, in: query, required: false, schema: { type: string } }
+      responses:
+        '200': { description: "data = {items[], page, page_size, total, index_revision, observed_at, reason}" }
+        '400': { description: "invalid-query / invalid-paging / deep-paging" }
+        '409': { description: "source-changed（索引版本已变化）" }
+        '503': { description: "search-unavailable" }
+
+  /ops/runbook/chunks/{chunkId}:
+    get:
+      tags: [runbook]
+      summary: 知识库块详情（admin 代理；撤稿/过期/版本变化分别返回）
+      x-mallops-batch: L6-1
+      x-mallops-status: implemented
+      parameters:
+        - { name: chunkId, in: path, required: true, schema: { type: string } }
+        - { name: version, in: query, required: false, schema: { type: string } }
+        - { name: index_revision, in: query, required: false, schema: { type: string } }
+      responses:
+        '200': { description: "data = 块身份/版本/hash/source/validity/content" }
+        '400': { description: "invalid-chunk-id" }
+        '404': { description: "not_found" }
+        '409': { description: "source-changed" }
+        '410': { description: "withdrawn / expired" }
+        '503': { description: "search-unavailable" }

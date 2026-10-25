@@ -20,6 +20,12 @@ POST /ops/incidents/{incidentNo}/diagnose
 GET /ops/incidents/{incidentNo}/diagnoses
 GET /ops/incidents/{incidentNo}/evidence
 POST /ops/incidents/{incidentNo}/notes
+GET /ops/observability/messages
+GET /ops/observability/observations
+GET /ops/observability/orders/resolve
+GET /ops/observability/orders/{orderId}/timeline
+GET /ops/observability/orders/{orderId}/traces
+GET /ops/observability/traces/{traceId}
 GET /ops/orders/{orderSn}/timeline
 GET /ops/policy
 GET /ops/repair-plans
@@ -29,6 +35,8 @@ POST /ops/repair-plans/{planId}/approve
 POST /ops/repair-plans/{planId}/execute
 POST /ops/repair-plans/{planId}/precheck
 POST /ops/repair-plans/{planId}/reject
+GET /ops/runbook/chunks/{chunkId}
+GET /ops/runbook/search
 GET /ops/workflows
 POST /ops/workflows
 GET /ops/workflows/{runId}

@@ -428,3 +428,192 @@ docker ps --format "{{.Names}}" | grep -c "^mall-"                        # 期�
 - **判据（零请求、零容器）**：`cd mall-ai && .venv/Scripts/python.exe -m pytest -q tests/test_nightly_budget.py`（13 条：金额/发数/发前估三路 + 假件跑一次越线即停 + 节流 48h + 规则文件可读 + 阳性对照「闸没配时同样的量不抛」）。变异三发各自有牙（M1 摘记账那刻 raise ⇒ 1 红；M2 摘发前估 ⇒ 2 红；M3 摘节流 ⇒ 1 红），复原后 sha256 与起点全等。
 - **⚠️ 未做（诚实边界）**：**真模型那一轮**本批未跑（零花费）；节流与死闸都是**离线假件**证明的，真栈那一枪要么由下面那条自动化作业开窗跑，要么由人手跑 `--rules` 指定的同一套闸值。
 - 🔴 **2026-10-13 批342 注记（钱闸穿透两处收口 + GBK 修复上电）**：① `run_nightly` / `run_structured` 的 per-case `except Exception` 改前会把 `BudgetExceeded` 吞成"每条一格的 error" ⇒ 循环照跑、本节那个"钱闸停"外层 `except` 成**死代码**（退出码不说 4、盘上不留痕）；现在两处都 `except BudgetExceeded: raise`（普通"一条坏"照旧不拖死整轮 —— 阳性对照钉住）。② **结构化段补发前闸**：`structured_answerers` 改前一条 `LEDGER.allow_next` 都没有 ⇒ 超闸后剩余用例**照打付费模型**；现在三个闭包各自发前投影（`answer_max_tokens` 从规则文件一路传，⛔ 不给代码内默认值 —— 闸值只写 `nightly_rules.json` 一处）。③ `import sys` 从 `__main__` 块上移到模块顶层（改前 import 方式调用 `main()` 时 GBK 修复那句 NameError 被 `except Exception: pass` 静默弄废）。判据 `tests/test_nightly_money_gate_propagation.py` 6 条（零请求），变异 M1~M4 各红本格；pytest **859 → 875**。
+
+## 9. MallOps 诊断常驻 worker（补课线 L0b，2026-10-24）
+
+> 代码：`mall-ai/jobs/ops_worker.py`；契约：`Plan1/04` §I；迁移：`document/sql/upgrade-ops-l0-lifecycle.sql`。
+> ⛔ 本节只写操作面；口令/密钥走运行时 env，⛔ 写进文件、日志或截图。
+
+### 9.1 前置校验（缺一项就 fail-loud，不要"先跑起来再说"）
+
+1. DDL 已按 `docs/database/schema-changes.md` 第 20 行执行（8 列 + 2 索引 + 五路过程）。
+2. `mall.ops.worker-id` 非空（worker 会自加本次启动随机后缀，多实例可分辨）。
+3. `MALL_AI_OPS_READER_PASSWORD` / `MALL_AI_OPS_WRITER_PASSWORD` 已在运行时注入；`mall-ai` 另需 `MALL_AI_INTERNAL_TOKEN`。
+4. 真模型只在阶段 5 打开；L0b 联调可用模型替身，⛔ 为跑 worker 而先花真模型预算。
+
+### 9.2 启动 / 单轮 / 停止
+
+```bash
+cd E:/java-agent/mall-dev/mall-ai
+# 常驻（SIGTERM/SIGINT 受控停止；不再领取，限时等待已领取任务）
+.venv/Scripts/python.exe -m jobs.ops_worker --max-concurrent 1 --scan-interval 5 --stop-timeout 30
+
+# 单轮维护（扫描 + 排队到期 + 恢复 + 至多一个领取，等它跑完）
+.venv/Scripts/python.exe -m jobs.ops_worker --once
+```
+
+- 启动自检失败会非零退出并打印缺项（缺列/缺过程/缺 worker-id/读写账号不通），⛔ 把日志里的"空转"当健康。
+- 正常退出：收到 SIGTERM/SIGINT 后停止领取；已领取任务等待 `--stop-timeout` 秒，仍未完成则取消本地执行。
+- 硬 kill 没有 finally：残留 run 由下一轮恢复扫描（op=3+4）收敛；已发模型调用按预留-结算账保留，不释放成零。
+
+### 9.3 健康与积压查询（只读）
+
+```sql
+SELECT status, COUNT(*) FROM ops_diagnosis_run GROUP BY status;
+SELECT id, status, queue_deadline_at, started_at, deadline_at, convergence_deadline_at,
+       worker_owner, lease_until, terminal_reason
+  FROM ops_diagnosis_run
+ WHERE status IN (1,2,6)
+ ORDER BY id DESC LIMIT 20;
+```
+
+- `status=1 且 queue_deadline_at <= NOW()` 长期不减 ⇒ 排队到期扫描没跑或 worker 停了。
+- `status IN (2,6) 且 lease_until < NOW()` 长期不减 ⇒ 恢复扫描没跑 / DB 不可达。
+- 心跳查询：`heartbeat_at` 是否随长任务前移；`last_progress_at` 在 API 侧同源。
+
+### 9.4 手工恢复 / 回滚
+
+- 单条恢复（维护入口，不自动重跑图）：`python -m jobs.ops_diagnose --run-id N --recover`。
+- 回滚：先停 worker → revert `ops_worker.py` / `ops_diagnose.py` / `ops_events.py` / `routes_ops.py` 与 Java 查询字段 → 新列全可空，原地保留；⛔ 删事件/费用/知识引用历史。
+- 旧版本 worker 与新版本 worker 不允许同时写同一批 run：切版本前先停旧领取。
+
+## 10. L1f 中间件只读观察作业（`jobs/ops_observe.py`）
+
+```bash
+# 单轮：打印四条观察的 JSON（不写库）
+.venv/Scripts/python.exe -m jobs.ops_observe --once
+
+# 单轮 + 写 ops_observation_snapshot（用 ops_writer）
+.venv/Scripts/python.exe -m jobs.ops_observe --once --write
+
+# 只跑一个来源；可重复
+.venv/Scripts/python.exe -m jobs.ops_observe --once --source rabbitmq --write
+.venv/Scripts/python.exe -m jobs.ops_observe --once --source mysql --order-id 123 --write
+
+# 常驻（间隔下限 5 秒；SIGTERM/SIGINT 当前轮结束后退出）
+.venv/Scripts/python.exe -m jobs.ops_observe --loop --interval 60 --write
+```
+
+环境与凭据（⛔ 不落仓库/日志/截图）：
+
+| 变量 | 用途 | 缺失时 |
+|---|---|---|
+| `MALL_OPS_RABBITMQ_MGMT_URL` | 管理 API 基址（本机 `http://127.0.0.1:15673`） | 观察记 `not_configured` |
+| `MALL_OPS_RABBITMQ_USER` / `MALL_OPS_RABBITMQ_PASSWORD` | 只读监控账号（本机 dev 是 `mall`） | 同上 |
+| `MALL_OPS_READER_PASSWORD` / `MALL_OPS_WRITER_PASSWORD` | MySQL 只读/写（仅 `--write` 或 `--source mysql --order-id` 需要） | 作业启动即报错 |
+| Nacos `mall.ai.admin.base-url` + `mall.internal.token` | Redis 观察走 admin 的秒杀对账只读口 | 观察记 `not_configured` |
+
+- 退出码：`0` = 没有 `partial/unavailable`；`1` = 至少一个来源读不到（`not_configured` 不算失败）。
+- 观察边界：Redis 不 SCAN/不写 key；RabbitMQ 只 GET `/api/queues/{vhost}/{queue}`（⛔ `basic.get`）；ES 只查显式索引白名单的 `_count`/`_stats`（⛔ 任意 DSL）；MySQL 只查本单 `ops_trade_fact`/`ops_message_attempt` 条数。
+- 已知读法：`metrics=NULL` = 未知；`completeness=partial/unavailable/not_configured` 必须连同 `error_code` 一起看，⛔ 把 `null` 当 0 积压。
+- 本机现读（2026-10-24）：RabbitMQ vhost `/mall` 四队列 present、ES 四索引 present；admin 8080 未启动时 Redis 记 `unavailable/TIMEOUT`。
+
+## 11. L4c 独立健康巡检（`jobs/ops_health.py`）
+
+```bash
+# 只读巡检（打印 JSON；不写事件）
+.venv/Scripts/python.exe -m jobs.ops_health --once
+
+# 巡检并写系统类 incident（ops_writer）
+.venv/Scripts/python.exe -m jobs.ops_health --once --write
+
+# 常驻（间隔下限 15 秒；SIGTERM/SIGINT 本轮结束退出）
+.venv/Scripts/python.exe -m jobs.ops_health --loop --interval 15 --write
+```
+
+- 判定：`healthy / stale / missing / disabled / unavailable`。阈值按预期间隔 3 倍推导：
+  worker/detect 180s、observe 300s、health 120s；`deadline_at` 过期直接 stale；`enabled=0` 才静默。
+- 未写心跳的必检作业（worker/detect/observe）显示 `missing`；⛔ 把"没启动"自动当停用。
+- 系统类 incident 指纹 `system:health:<job>`，重复巡检只累加 detect_count；恢复后由人关单，巡检补一条稳定的 `system-health:<job>:recovered` 证据（同 incident 只补一次）。
+- 补偿队列：同一轮读 `ops_evidence_backlog`；`failed>0` 或队列读不到 ⇒ 以 `system:health:ops_evidence_backlog` 建系统事件；`pending` 只作读数，正常积压不告警。
+- 系统类事件不参与自动付费诊断（避免"诊断坏了→自己诊断自己"）。
+- 退出码：0 = 全部 healthy/disabled；1 = 有 stale/missing、补偿队列 failed/不可读，或运行账不可读。
+- 部署位置必须**不在**被巡检的 worker 进程内；DB 不可用时巡检自身报告 unavailable（不能在同一故障库里实时写告警）。
+
+## 12. L6-1 知识库导入与发布（`jobs/ops_runbook_ingest.py`）
+
+```bash
+# 只校验白名单/敏感内容/分块（不碰 ES）
+.venv/Scripts/python.exe -m jobs.ops_runbook_ingest --repo-root .. --dry-run
+
+# 发布新版本（建新索引 → bulk → count 校验 → 原子切 alias）
+.venv/Scripts/python.exe -m jobs.ops_runbook_ingest --repo-root .. --publish --release 20261024-1
+```
+
+- 语料白名单：`mall-ai/evals/ops_runbook_manifest.json` 的 `whitelist_prefixes` + `docs[]`；
+  ⛔ 递归导入整仓，⛔ 读 `logs/`/环境文件/凭据/订单明细。
+- 敏感内容（手机号/密码/token/私钥/AK）命中 ⇒ 整篇拒绝，只报路径不输出原文。
+- 发布必须建**新**索引；同名已存在、bulk 部分失败、count 不符都不切 alias。
+- 物理索引 `ai_ops_runbook_v<release>`，稳定 alias `ai_ops_runbook`；回滚切回已验证旧索引，
+  但必须保留撤稿约束（旧版含已撤资料则重建安全版或停用查询）。
+- 本机现读（2026-10-24）：`ai_ops_runbook_v20261024-1` 16 块 / 3 篇；相关查询 Top1 正确，无关查询 no-evidence。
+
+## 13. L1c trace 关联与只读查询（admin）
+
+**配置（Nacos / 环境变量；空 = 未配置，读口回 `ZIPKIN_NOT_CONFIGURED`，⛔ 编默认地址）**：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `mall.ops.trace.store-url` | 空 | Zipkin HTTP 地址，例如 `http://127.0.0.1:9411` |
+| `mall.ops.trace.timeout-ms` | 1500 | 出站读超时（100~10000 夹取） |
+| `mall.ops.trace.max-spans` | 500 | 单条 trace 最多返回 span 数；超出 `truncated=true` |
+
+**读口（admin，浏览器不直连 Zipkin）**：
+- `GET /ops/observability/orders/{orderId}/traces`：读 `ops_trace_link` 的关系行，再按 trace_id 取摘要。
+- `GET /ops/observability/traces/{traceId}`：单条 trace 的 span（敏感 tag 剔除、URL 去查询串）与关联。
+
+**口径**：存储未配置 / 超时或 5xx / 404 未命中分别回 `not_configured / unavailable / not_found`，
+并带 `partial=true + errors[]`；⛔ 用空 span 列表冒充「这条 trace 没有调用」。
+
+**写入方（Java，2026-10-25）**：
+- 生产端 `CancelOrderSender` / `SeckillCancelSender`：有当前 span 才写 `traceparent`，并把 `trace_id` 带进 `ops_message_attempt`；
+  没有 span 不编头。
+- 消费端 `CancelOrderReceiver` / `SeckillCancelReceiver`：起**新 trace**（`setNoParent`），用 `traceparent` 的生产 trace/span
+  与消费 trace/span 写 `ops_trace_link`（relation_type=`mq_publish_consume`，source_event_id=messageId）；上游头缺失/非法只留消费 trace，不写关系行。
+- 开关 `mall.trace-link.enabled` **缺省 false**：先执行 DDL 再打开；表不存在时写入失败只记 WARN、不阻塞业务。
+  门户业务账号对 `ops_trace_link` 的 SELECT/INSERT 见 `upgrade-portal-user.sql`。
+- 未接：mall-ai 侧 W3C 解析/导出、admin→mall-ai HTTP 传播。
+
+**DDL**：`document/sql/upgrade-ops-tables.sql` §3.19 `ops_trace_link` + `upgrade-ops-user.sql` G-123~G-125。
+⚪ **未执行**——执行前必须走 D92 四步（当场备份 → 登记台账 → 双栏验证 → 真账号探针）；
+本轮只交脚本、读口与单测，真实 Zipkin/存储凭据未备，按 L1c 必交阻塞登记。
+
+## 14. L1e 日志采集与索引（Vector → Elasticsearch）
+
+**状态：配置与模板已写，⚪ 未部署、未执行**。配置在 `document/vector/`，
+索引模板/ILM 在 `document/elasticsearch/`；部署前先过容量与保留期确认。
+
+**数据路径（单一路径冻结）**：
+`logback logstash JSON → TCP 4560 → Vector socket source → remap 脱敏 → ES ops-logs-YYYY.MM.DD`。
+服务侧需 `logstash.enableInnerLog=true`（admin 默认 true；gateway/portal 在 Nacos/env 打开）且
+`logstash.host` 指向 Vector 主机；只接 4560。
+只接 4560（root 全级别）；4561/4562/4563 是 ERROR/业务/访问记录的分流口，内容为 4560 的子集或重复项，
+部署时若不接它们，应摘掉对应 `appender-ref`（避免无人接收的 TCP 重试）。
+
+**字段**：`@timestamp / project / environment / level / service / pid / thread / class /
+trace_id / span_id / event_name / order_id / correlation_id / run_id / message_id /
+delivery_attempt_id / error_code / body_redacted / stack_trace`。
+- `trace_id/span_id` 由 Brave 写 MDC；`order_id` 等业务字段需业务代码在埋点处写 MDC（尚未全链路铺开）。
+- 代码侧 `WebLogSanitizer` 是脱敏主路径；Vector remap 是第二层（token/密码/手机号/邮箱），
+  进索引的是 `body_redacted`，原始 `message` 在 transform 里删除。
+
+**配置与模板**：
+- `document/vector/vector.toml`：socket 4560 / JSON 解码 / remap / ES bulk sink；环境变量
+  `ES_ENDPOINT / ES_USER / ES_PASSWORD`。
+- `document/elasticsearch/ops-logs-index-template.json`：`ops-logs-*`，`dynamic=strict`，
+  保留期 `ops-logs-14d`。
+- `document/elasticsearch/ops-logs-ilm-policy.json`：14 天删除。
+
+**部署（未执行）**：
+```bash
+vector validate --no-environment document/vector/vector.toml
+# 建 ILM / 索引模板（见 document/vector/README.md）
+# 起 Vector（systemd 单元按部署机补；日志目录/磁盘缓冲上限在 §14 容量确认里测算）
+```
+
+**回滚**：停 Vector → `logstash.enableInnerLog=false`（或摘 4560 appender-ref）→ 日志继续落本地滚动文件；
+索引按 ILM 到期删除，不立即 DROP。**采集失败不阻塞业务**，但必须在部署监控里可发现（Vector 自身指标 +
+缺日志告警）；本目录未接告警。
+
+**未做**：真实 Vector/ES 部署与 `vector validate`；admin 日志查询读口与前端日志层；
+MDC 业务字段全链路注入；采样率/容量/保留期实测。
