@@ -70,7 +70,7 @@ class CancelOrderReceiverEvidenceTest {
         MessageAttemptRecorder recorder = mock(MessageAttemptRecorder.class);
         when(recorder.newDeliveryAttemptId()).thenReturn("d1");
 
-        receiver(service, recorder).handle(longMessage(42L));
+        receiver(service, recorder).handle(42L, longMessage(42L));
 
         verify(service).cancelOrder(42L, null);
         ArgumentCaptor<MessageAttemptRecorder.Attempt> captor =
@@ -93,7 +93,7 @@ class CancelOrderReceiverEvidenceTest {
         when(recorder.newDeliveryAttemptId()).thenReturn("d2");
         doThrow(new IllegalStateException("boom")).when(service).cancelOrder(42L, null);
 
-        assertThatThrownBy(() -> receiver(service, recorder).handle(longMessage(42L)))
+        assertThatThrownBy(() -> receiver(service, recorder).handle(42L, longMessage(42L)))
                 .isInstanceOf(IllegalStateException.class);
 
         ArgumentCaptor<MessageAttemptRecorder.Attempt> captor =
@@ -110,7 +110,7 @@ class CancelOrderReceiverEvidenceTest {
         MessageAttemptRecorder recorder = mock(MessageAttemptRecorder.class);
         when(recorder.newDeliveryAttemptId()).thenReturn("d3");
 
-        assertThatThrownBy(() -> receiver(service, recorder).handle(brokenMessage()))
+        assertThatThrownBy(() -> receiver(service, recorder).handle(null, brokenMessage()))
                 .isInstanceOf(RuntimeException.class);
 
         ArgumentCaptor<MessageAttemptRecorder.Attempt> captor =
@@ -141,7 +141,7 @@ class CancelOrderReceiverEvidenceTest {
                 return null;
             }).when(service).cancelOrder(42L, null);
 
-            receiver(service, recorder).handle(longMessage(42L));
+            receiver(service, recorder).handle(42L, longMessage(42L));
         } finally {
             org.slf4j.MDC.clear();
         }
@@ -182,7 +182,7 @@ class CancelOrderReceiverEvidenceTest {
         ReflectionTestUtils.setField(receiver, "tracer", tracer);
         ReflectionTestUtils.setField(receiver, "traceLinkRecorder", links);
 
-        receiver.handle(longMessage(42L));
+        receiver.handle(42L, longMessage(42L));
 
         verify(links).linkFromMessage(any(Message.class), eq(42L), same(span));
         verify(scope).close();

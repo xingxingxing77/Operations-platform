@@ -9,7 +9,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitHandler;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
-import org.springframework.amqp.support.converter.SimpleMessageConverter;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -24,9 +23,9 @@ import java.util.Map;
  * {@code business_commit}/{@code business_rollback}（处理结果）、{@code ack_sent}。
  * 业务异常照旧抛出交给容器重试（重试/死信由容器策略负责，见 {@code RabbitMqConfig}）。
  *
- * <p>只收 {@code Message}、自己用 {@link SimpleMessageConverter} 还原裸 Long：
- * 一是与老队列在途的 Java 序列化体保持同一形制，二是监听器参数表里混用"payload + Message"
- * 依赖容器适配器的参数解析细节，单参数更稳。
+ * <p>收「转换后的 Long 载荷 + 原始 Message」双参（2026-10-26 修正：单参 Message 的旧签名
+ * 匹配不上容器按载荷类型找监听方法的规则 ⇒ NoSuchMethodException，消费端从未真正跑过；
+ * 真机现证订单是定时任务关的、消费证据与 ops_trace_link 关系行全缺）。
  */
 @Component
 @RabbitListener(queues = "mall.order.cancel")
@@ -44,23 +43,18 @@ public class CancelOrderReceiver {
     private Tracer tracer;
 
     @RabbitHandler
-    public void handle(Message message){
-        // 消费端新 trace：不把生产端可能几小时的等待拉进同一条 span；关系另写 ops_trace_link。
+    public void handle(Long orderId, Message message){
+        // 签名修正（2026-10-26 真机现证）：容器先把消息体转成 Long 再找监听方法，
+        // 原来的单参 Message 签名匹配不上 ⇒ NoSuchMethodException、消费端从未真正跑过
+        // （订单是定时任务关的，消费证据/关系行全缺）。双参形态 = 转换后载荷 + 原始 Message。
         Span consumerSpan = startConsumerSpan(message);
         Tracer.SpanInScope scope = tracer != null && consumerSpan != null ? tracer.withSpan(consumerSpan) : null;
         OpsLogMdc.Scope logMdc = null;
         try {
-            Long orderId;
-            try {
-                Object payload = new SimpleMessageConverter().fromMessage(message);
-                if (!(payload instanceof Long)) {
-                    throw new IllegalStateException("unexpected-payload:" + (payload == null
-                            ? "null" : payload.getClass().getSimpleName()));
-                }
-                orderId = (Long) payload;
-            } catch (RuntimeException e) {
+            if (orderId == null) {
+                // 载荷为 null 属毒消息：记一条 failed 证据后交回容器（重试/死信兜底），⛔ 静默吞掉
                 if (consumerSpan != null) {
-                    consumerSpan.error(e);
+                    consumerSpan.error(new IllegalStateException("unexpected-payload:null"));
                 }
                 messageAttemptRecorder.record(MessageAttemptRecorder.Attempt
                         .of(EVENT_TYPE, MessageAttemptRecorder.STAGE_BUSINESS_ROLLBACK,
@@ -72,11 +66,9 @@ public class CancelOrderReceiver {
                         .at(message.getMessageProperties().getReceivedExchange(),
                                 message.getMessageProperties().getReceivedRoutingKey(),
                                 message.getMessageProperties().getConsumerQueue())
-                        .state(MessageAttemptRecorder.STATE_FAILED,
-                                "payload-conversion-failed:" + e.getClass().getSimpleName())
+                        .state(MessageAttemptRecorder.STATE_FAILED, "payload-conversion-failed:null")
                         .payload("body_bytes", message.getBody() == null ? 0 : message.getBody().length));
-                // 交回容器：转换失败是毒消息，由重试策略/死信队列兜底，⛔ 静默吞掉
-                throw e;
+                throw new IllegalStateException("unexpected-payload:null");
             }
 
             MessageAttemptRecorder.Attempt base = baseAttempt(orderId, message).withTrace(traceIdOf());

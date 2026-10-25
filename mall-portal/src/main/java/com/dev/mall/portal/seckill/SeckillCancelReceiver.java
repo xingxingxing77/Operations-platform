@@ -45,7 +45,9 @@ public class SeckillCancelReceiver {
     private Tracer tracer;
 
     @RabbitHandler
-    public void handle(Message message) {
+    public void handle(byte[] body, Message message) {
+        // 双参形态（2026-10-26 与 CancelOrderReceiver 同因修正）：发送侧 CONTENT_TYPE_JSON
+        // 的字节体经 SimpleMessageConverter 转成 byte[] 载荷，单参 Message 签名匹配不上。
         Span consumerSpan = startConsumerSpan(message);
         Tracer.SpanInScope scope = tracer != null && consumerSpan != null ? tracer.withSpan(consumerSpan) : null;
         OpsLogMdc.Scope logMdc = null;
@@ -53,7 +55,7 @@ public class SeckillCancelReceiver {
             String deliveryAttemptId = messageAttemptRecorder.newDeliveryAttemptId();
             SeckillCancelMessage payload;
             try {
-                payload = objectMapper.readValue(message.getBody(), SeckillCancelMessage.class);
+                payload = objectMapper.readValue(body, SeckillCancelMessage.class);
             } catch (Exception e) {
                 if (consumerSpan != null) {
                     consumerSpan.error(e);
@@ -61,7 +63,7 @@ public class SeckillCancelReceiver {
                 messageAttemptRecorder.record(copy(baseAttempt(null, message, deliveryAttemptId),
                                 MessageAttemptRecorder.STAGE_BUSINESS_ROLLBACK)
                         .state(MessageAttemptRecorder.STATE_FAILED, "parse-error:discarded"));
-                LOGGER.error("秒杀取消消息无法解析，丢弃不重投: {}", new String(message.getBody(), java.nio.charset.StandardCharsets.UTF_8), e);
+                LOGGER.error("秒杀取消消息无法解析，丢弃不重投: {}", new String(body, java.nio.charset.StandardCharsets.UTF_8), e);
                 return;
             }
             // L1e：消费期间的业务身份键进 MDC（同 CancelOrderReceiver 的口径）

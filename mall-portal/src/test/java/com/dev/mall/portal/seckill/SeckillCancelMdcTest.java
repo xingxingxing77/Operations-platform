@@ -88,9 +88,9 @@ class SeckillCancelMdcTest {
             MessageProperties properties = new MessageProperties();
             properties.setMessageId("smid-9");
             properties.setContentType(MessageProperties.CONTENT_TYPE_JSON);
-            Message message = new Message(
-                    new ObjectMapper().writeValueAsBytes(newPayload(7702L)), properties);
-            receiver.handle(message);
+            byte[] body = new ObjectMapper().writeValueAsBytes(newPayload(7702L));
+            Message message = new Message(body, properties);
+            receiver.handle(body, message);
         } catch (Exception e) {
             throw new RuntimeException(e);
         } finally {
