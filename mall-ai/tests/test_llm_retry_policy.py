@@ -70,6 +70,9 @@ def test_bypass_consumers_use_the_no_retry_client(build_app):
     assert app.state.insight._llm is app.state.llm_no_retry
     assert app.state.analyzer._llm is app.state.llm_no_retry
     assert app.state.l2._llm is app.state.llm_no_retry
+    # 2026-10-26：诊断臂关思考（推理 token 耗尽 1200 的修复），chat 那一路保持开思考
+    assert app.state.llm_no_retry._disable_thinking is True
+    assert app.state.llm._disable_thinking is False
 
 
 class _SpyLlm:
@@ -115,3 +118,40 @@ async def test_query_without_cjk_is_not_blocked_by_the_overlap_rule():
 
     assert got.generated is True
     assert spy.calls == 1
+
+
+# ---------------- disable_thinking：诊断臂关思考（2026-10-26 推理耗尽 1200 的修复） ----------------
+
+def _sse_transport(bodies: list[bytes]) -> httpx.MockTransport:
+    """回一段最小 SSE 流，顺手把请求体收进 bodies（断言的对象是它，不是响应）。"""
+    sse = (
+        b'data: {"id":"t","choices":[{"index":0,"delta":{"content":"ok"}}]}\n\n'
+        b'data: {"id":"t","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+        b'data: [DONE]\n\n'
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(request.content)
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+
+    return httpx.MockTransport(handler)
+
+
+async def test_disable_thinking_sends_enable_thinking_false_in_body():
+    bodies: list[bytes] = []
+    llm = LlmStream(make_settings(), max_retries=0, disable_thinking=True,
+                    http_client=httpx.AsyncClient(transport=_sse_transport(bodies)))
+    chunks = [c async for c in llm.stream_text([{"role": "user", "content": "hi"}], max_tokens=1200)]
+    assert chunks == ["ok"]
+    body = __import__("json").loads(bodies[0])
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert body["max_tokens"] == 1200
+
+
+async def test_default_thinking_untouched_for_chat_path():
+    bodies: list[bytes] = []
+    llm = LlmStream(make_settings(),
+                    http_client=httpx.AsyncClient(transport=_sse_transport(bodies)))
+    _ = [c async for c in llm.stream_text([{"role": "user", "content": "hi"}])]
+    body = __import__("json").loads(bodies[0])
+    assert "chat_template_kwargs" not in body      # C 端聊天质量优先，不关思考

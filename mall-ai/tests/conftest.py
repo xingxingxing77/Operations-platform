@@ -135,7 +135,8 @@ def build_app(monkeypatch):
         app_main.app.state.llm = app_main.LlmStream(settings)
         # 装配处有两枚 LLM 客户端：对话流用默认重试的，旁路生成用 max_retries=0（快失败）的；
         #    夹具与 lifespan 同形 —— 少这一行，`/retrieval/insight` 与 `/analysis/comment` 会 AttributeError。
-        app_main.app.state.llm_no_retry = app_main.LlmStream(settings, max_retries=0)
+        app_main.app.state.llm_no_retry = app_main.LlmStream(settings, max_retries=0, disable_thinking=True)
+        # ↑ 与 main.lifespan 同形：诊断臂关思考（2026-10-26 推理耗尽 1200 的修复）
         # 洞察生成器与 lifespan 同形（夹具不走 lifespan，少这一行 /retrieval/insight 会 AttributeError）；
         # 评价分析器同样与 lifespan 同形。两者都用快失败那一枚客户端：旁路生成慢或不成功
         # 不影响主流程，宁可立刻降级也不让用户等重试。

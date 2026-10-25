@@ -26,7 +26,8 @@ class LlmStream:
     `finish_reason` 供成本分摊和失败分流使用。全进程共用一枚实例，观测值按任务隔离。"""
 
     def __init__(self, settings: Settings, timeout: Timeout = DEFAULT_TIMEOUT,
-                 max_retries: int | None = None, http_client: AsyncClient | None = None) -> None:
+                 max_retries: int | None = None, http_client: AsyncClient | None = None,
+                 disable_thinking: bool = False) -> None:
         """`max_retries` = 这一枚客户端自己的重试策略：
 
         - `None`（默认）：吃 SDK 默认（max_retries=2）。一次被 429 挡下的请求会在
@@ -37,6 +38,13 @@ class LlmStream:
           而重试会把等待转嫁给用户，还让限流计数与账单读数失真。
 
         `http_client` 只为单元测试留的接缝：不传就由 SDK 自建连接池，生产路径不变。
+
+        `disable_thinking` = 关掉思考型模型的内部推理（vLLM 系 `chat_template_kwargs.enable_thinking`）。
+        🔴 2026-10-26 直连探针 + 三轮真机冒烟现证：step-3.5-flash 的推理 token 计入
+        completion（也吃 max_tokens 预算），诊断图的 JSON 输出契约下 4 发里 3 发被推理
+        耗尽 1200 上限（finish=length、content 空/截断，协调器这种 ≤200 token 的小任务也一样）；
+        `enable_thinking=false` 把推理压到几百字符后正文完整（completion 1200→467）。
+        只给**结构化 JSON 输出**的调用开（诊断臂 llm_no_retry）；C 端聊天质量优先，保持默认 False。
         """
         self._model = settings.llm_model
         extra: dict = {"http_client": http_client} if http_client is not None else {}
@@ -44,6 +52,7 @@ class LlmStream:
             extra["max_retries"] = max_retries
         self._client = AsyncOpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key,
                                    timeout=timeout, **extra)
+        self._disable_thinking = disable_thinking
         self.max_retries = max_retries       # 只读回显：装配处和测试直接读这个属性，不从 SDK 内部挖值
         # 成本分账的原料：StepFun 在最后一个流式块里带 usage，这里顺手接住。
         # 存放位置必须是每实例一个 ContextVar，而不是普通实例字段：同一枚实例会被并发请求
@@ -89,6 +98,9 @@ class LlmStream:
         （同一条流里两者并存），按契约不对 C 端外露。
         """
         kwargs = {'max_tokens': max_tokens} if max_tokens else {}
+        if self._disable_thinking:
+            # 经 SDK 的 extra_body 并入请求体（非 SDK 类型化参数）；见构造函数里的现证注释
+            kwargs['extra_body'] = {'chat_template_kwargs': {'enable_thinking': False}}
         self.last_usage = None                       # 不残留上一次调用的值，避免两次花费记到一条头上
         self.last_finish_reason = None               # 同理不残留上次的截断标记，防止误触"加预算重发"分支
         stream = await self._client.chat.completions.create(model=self._model, messages=list(messages),
