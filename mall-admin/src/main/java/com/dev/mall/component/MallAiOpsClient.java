@@ -1,7 +1,11 @@
 package com.dev.mall.component;
 
+import com.dev.mall.common.trace.W3cTraceContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.tracing.Span;
+import io.micrometer.tracing.Tracer;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -25,6 +29,9 @@ public class MallAiOpsClient {
 
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5)).build();
+    /** tracing 未启用时 Bean 可能是 NOOP；只在真有上下文时写 header（⛔ 编 ID）。 */
+    @Autowired(required = false)
+    private Tracer tracer;
     private final String baseUrl;
     private final String internalToken;
     private final ObjectMapper mapper = new ObjectMapper();
@@ -63,12 +70,28 @@ public class MallAiOpsClient {
                 mapper.writeValueAsString(body == null ? Map.of() : body));
     }
 
+    /** L6-3 知识库检索代理（浏览器不直连 AI/ES）。`queryString` 已由调用方做过 URL 编码。 */
+    public AiResponse runbookSearch(String actor, String queryString) throws Exception {
+        return send("GET", "/ops/internal/runbook/search"
+                + (queryString == null || queryString.isBlank() ? "" : "?" + queryString), actor, null);
+    }
+
+    /** L6-3 知识库详情代理；`encodedChunkId` 必须是 URL 编码后的值。 */
+    public AiResponse runbookChunk(String actor, String encodedChunkId, String queryString) throws Exception {
+        return send("GET", "/ops/internal/runbook/chunks/" + encodedChunkId
+                + (queryString == null || queryString.isBlank() ? "" : "?" + queryString), actor, null);
+    }
+
     /** 统一发送：返回原始状态码、响应头与解析后的 JSON 体；体不是合法 JSON 时置为 null 节点。 */
     private AiResponse send(String method, String path, String actor, String json) throws Exception {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(baseUrl + path))
                 .timeout(Duration.ofSeconds(20))
                 .header("X-Mall-Internal-Token", internalToken)
                 .header("X-Mall-Actor", actor == null ? "svc:admin-proxy" : actor);
+        String traceparent = traceparent();
+        if (traceparent != null) {
+            b.header("traceparent", traceparent);
+        }
         if ("POST".equals(method)) {
             b.header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(json == null ? "{}" : json));
@@ -85,5 +108,15 @@ public class MallAiOpsClient {
             body2 = mapper.nullNode();
         }
         return new AiResponse(resp.statusCode(), headers, body2);
+    }
+
+    /** 当前 span 的 W3C 头；无 tracing/无上下文返回 null（包级可见便于单测）。 */
+    String traceparent() {
+        Span span = tracer == null ? null : tracer.currentSpan();
+        if (span == null || span.context() == null) {
+            return null;
+        }
+        return W3cTraceContext.format(span.context().traceId(), span.context().spanId(),
+                span.context().sampled());
     }
 }

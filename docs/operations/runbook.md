@@ -572,7 +572,12 @@ SELECT id, status, queue_deadline_at, started_at, deadline_at, convergence_deadl
   与消费 trace/span 写 `ops_trace_link`（relation_type=`mq_publish_consume`，source_event_id=messageId）；上游头缺失/非法只留消费 trace，不写关系行。
 - 开关 `mall.trace-link.enabled` **缺省 false**：先执行 DDL 再打开；表不存在时写入失败只记 WARN、不阻塞业务。
   门户业务账号对 `ops_trace_link` 的 SELECT/INSERT 见 `upgrade-portal-user.sql`。
-- 未接：mall-ai 侧 W3C 解析/导出、admin→mall-ai HTTP 传播。
+- **mall-ai 侧（2026-10-25）**：`/ops/**` 请求带合法 `traceparent` 时，`app.tracing` 起子 span（父 ID 指向上游）、
+  出站 portal 调用继续传 `traceparent`，并按 `mall.ops.trace.zipkin-endpoint` 批量上报 Zipkin v2；
+  endpoint 为空 = 只传播不导出（⛔ 编默认地址）；队列满丢弃并计数，不阻塞请求。
+- **admin 侧（2026-10-25）**：新增 Brave/Zipkin 依赖与 `management.tracing/zipkin` 配置；
+  `MallAiOpsClient` 有当前 span 才写 `traceparent`（⛔ 编 ID）。Zipkin 真实部署/采样率仍按环境配置。
+- 未接：worker/后台作业的根 trace 与 `ops_trace_link.run_id` 关联；真实 Zipkin/ES 部署。
 
 **DDL**：`document/sql/upgrade-ops-tables.sql` §3.19 `ops_trace_link` + `upgrade-ops-user.sql` G-123~G-125。
 ⚪ **未执行**——执行前必须走 D92 四步（当场备份 → 登记台账 → 双栏验证 → 真账号探针）；

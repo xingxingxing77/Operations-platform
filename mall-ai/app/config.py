@@ -98,6 +98,10 @@ OPTIONAL_KEYS = (
     "mall.ops.detect.batch",
     "mall.ops.detect.timeout-minutes",
     "mall.ops.detect.return-overdue-days",
+    # L1c trace：Zipkin 地址为空 = 不导出（仍可解析/传播 traceparent）；服务名/队列上限是限额。
+    "mall.ops.trace.zipkin-endpoint",
+    "mall.ops.trace.service-name",
+    "mall.ops.trace.max-queue",
     "mall.ops.detect.refund-unknown-hours",
     "mall.ops.detect.low-stock-threshold",
     "mall.ops.db.host",
@@ -203,6 +207,10 @@ class Settings:
     ops_db_host: str = "127.0.0.1"
     ops_db_port: int = 3307
     ops_db_name: str = "mall"
+    # L1c trace：Zipkin 导出地址为空 = 只传播不导出（⛔ 编默认地址）；队列满时丢弃并计数。
+    ops_trace_zipkin_endpoint: str | None = None
+    ops_trace_service_name: str = "mall-ai"
+    ops_trace_max_queue: int = 1000
     # 诊断作业（缺省即生效值；worker-id 缺省为空串 ⇒ 领取任务时直接报错，不给默认身份）
     ops_worker_id: str = ""
     ops_diag_lease_seconds: int = 600
@@ -212,6 +220,8 @@ class Settings:
     ops_diag_price_per_1k_cny: str = "0.0012"
     ops_diag_price_table_version: str = "v1"
     ops_diag_fx_rate_version: str = "v1"
+    # L2b 进程内共享模型调用并发闸（验收档：进程级最多 2 个模型请求；⛔ 这是进程内闸，不是全局闸）
+    ops_diag_max_model_call_concurrency: int = 2
 
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
@@ -375,6 +385,9 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         ops_db_host=(_optional(tree, "mall.ops.db.host") or "127.0.0.1"),
         ops_db_port=_int_or(tree, "mall.ops.db.port", 3307),
         ops_db_name=(_optional(tree, "mall.ops.db.name") or "mall"),
+        ops_trace_zipkin_endpoint=_optional(tree, "mall.ops.trace.zipkin-endpoint"),
+        ops_trace_service_name=(_optional(tree, "mall.ops.trace.service-name") or "mall-ai"),
+        ops_trace_max_queue=_int_or(tree, "mall.ops.trace.max-queue", 1000),
         # 诊断作业参数（见 Settings 段；worker-id 缺省空串 = 领取任务时直接报错）
         ops_worker_id=(_optional(tree, "mall.ops.worker-id") or ""),
         ops_diag_lease_seconds=_int_or(tree, "mall.ops.diagnosis.lease-seconds", 600),
@@ -384,6 +397,8 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         ops_diag_price_per_1k_cny=(_optional(tree, "mall.ops.diagnosis.price-per-1k-cny") or "0.0012"),
         ops_diag_price_table_version=(_optional(tree, "mall.ops.diagnosis.price-table-version") or "v1"),
         ops_diag_fx_rate_version=(_optional(tree, "mall.ops.diagnosis.fx-rate-version") or "v1"),
+        ops_diag_max_model_call_concurrency=_int_or(
+            tree, "mall.ops.diagnosis.max-model-call-concurrency", 2),
     )
 
 

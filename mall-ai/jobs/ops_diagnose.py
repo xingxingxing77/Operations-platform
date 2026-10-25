@@ -4,8 +4,9 @@
 一次 run 的固定顺序（存储过程是唯一写入接口）：
   load_run(ops_reader) → `ops_run_lifecycle(op=1)` 领取（owner = 进程身份 `mall.ops.worker-id`，不取请求体或模型输出）
   → [后台心跳 op=2 续租] → 跑图（executor 被预算闸包住：每次调用前 `ops_budget_apply(op=1)` 预留保守上界、
-    调用后 op=2 结算且沿用同一预留记录）→ 内容列直接 UPDATE（数据库账号只有列级写授权）
-  → `op=4` 终结（终态快照 agents/messages/step_trace + 终态 status + 终态事件同事务）
+    调用后 op=2 结算且沿用同一预留记录）
+  → `op=4` 终结（诊断内容/假设/缺失证据 + agents/messages/step_trace + 终态 status + 终态事件同事务；
+    内容列不再由 ops_writer 直写）
 
 终态分派：图正常执行完 ⇒ DONE(3)｜BudgetExhausted ⇒ INSUFFICIENT_EVIDENCE(5) 并在 `missing_evidence`
 标注（预算耗尽、调查未完成）｜RunCancelled ⇒ CANCELLING(6) 再收敛 CANCELLED(7)（首个终态转换生效，
@@ -28,8 +29,9 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from app import db_ops, ops_actions, ops_events, ops_state
+from app import db_ops, ops_actions, ops_events, ops_state, tracing
 from app.agents import ops_diagnosis
+from app.ops_concurrency import ModelCallGate
 
 LOGGER = logging.getLogger("mall-ai.ops_diagnose")
 
@@ -41,10 +43,21 @@ BUDGET_EXHAUSTED_MARKER = "budget_exhausted_not_fully_investigated"
 #: 预算闸拒绝时抛出的异常（定义在 app 层 `ops_state`——调查员/图上节点要能识别并重抛；此处仅重新导出）
 BudgetExhausted = ops_state.BudgetExhausted
 
-#: `update_content` 允许的列（必须与数据库账号的列级 UPDATE 授权逐字一致；多写一列会报 1143）
-_CONTENT_COLUMNS = frozenset({"hypotheses", "missing_evidence", "diagnosis",
-                              "step_trace", "agents", "messages", "model_version"})
 
+class LeaseLost(RuntimeError):
+    """心跳/租约已失：⛔ 再发新模型/工具调用，⛔ 再收口业务结果（交恢复者收敛）。"""
+
+
+_ENCODER = None
+
+
+def count_input_tokens(messages: list[dict]) -> int:
+    """按 cl100k_base 统计完整消息 token 数（StepFun 的保守代理；只用于费用闸，⛔ 当计费凭据）。"""
+    global _ENCODER
+    if _ENCODER is None:
+        import tiktoken
+        _ENCODER = tiktoken.get_encoding("cl100k_base")
+    return len(_ENCODER.encode(json.dumps(messages, ensure_ascii=False, default=str)))
 
 def estimate_call_cost_cny(input_tokens: int, output_tokens: int, *, price_per_1k_cny: str) -> decimal.Decimal:
     """单次调用预留金额 = (in+out)/1000×单价，向上取整到 4 位小数（取整会低估，可能导致超支）。"""
@@ -71,22 +84,24 @@ class DiagnosisRuntime:
     load_incident: Callable[[int], dict | None]
     lifecycle: Callable[..., dict]
     budget_apply: Callable[..., dict]
-    update_content: Callable[[int, dict], None]
-    evidence_sink: Callable[[dict], int]
+    evidence_sink_factory: Callable[[int, str, int], Callable[[dict], int]]
     tools_for: Callable[..., dict]
     event_persist_factory: Callable[[int, str, int], Callable[[dict], int]]
-    draft_plan: Callable[..., int | None]
+    draft_plan_factory: Callable[[int, str, int], Callable[..., int | None]]
+    runbook_retrieve: Callable | None = None
 
 
 class BudgetGate:
     """把 executor 包起来：先预留、后调用、再结算；预留被拒 ⇒ 抛 BudgetExhausted，不发出调用。"""
 
     def __init__(self, *, run_id: int, fence: int, runtime: DiagnosisRuntime,
-                 usage_getter: Callable[[], dict | None] | None = None) -> None:
+                 usage_getter: Callable[[], dict | None] | None = None,
+                 lease_lost: Callable[[], bool] | None = None) -> None:
         self._run_id = run_id
         self._fence = fence
         self._runtime = runtime
         self._usage_getter = usage_getter
+        self._lease_lost = lease_lost
         self._seq = 0
         self.calls = 0
 
@@ -101,6 +116,16 @@ class BudgetGate:
         """包出预算版 executor：预留上界 → 调用 → 按实际用量结算（拿不到用量时按预留额结算）。"""
 
         async def budgeted(messages: list[dict]) -> str:
+            if self._lease_lost is not None and self._lease_lost():
+                raise LeaseLost("租约已失：禁止新预留与模型调用")
+            try:
+                input_tokens = count_input_tokens(messages)
+            except Exception as exc:   # tokenizer 不可用 ⇒ 费用闸无法成立，fail-closed
+                raise BudgetExhausted("TOKENIZER_UNAVAILABLE", str(exc)) from exc
+            if input_tokens > self._runtime.max_input_tokens:
+                raise BudgetExhausted(
+                    "INPUT_TOO_LARGE",
+                    f"输入 {input_tokens} token 超过上限 {self._runtime.max_input_tokens}")
             self._seq += 1
             reservation_id = f"{self._run_id}-{self._seq}"   # reservation_id = run_id + 单调递增序号
             estimate = estimate_call_cost_cny(
@@ -109,7 +134,16 @@ class BudgetGate:
             reserved = self._apply(1, reservation_id=reservation_id, amount=estimate)
             if reserved.get("result_code") != "RESERVED":
                 raise BudgetExhausted(str(reserved.get("result_code")), str(reserved.get("reason")))
-            reply = await executor(messages)
+            try:
+                reply = await executor(messages)
+            except BaseException:
+                # 请求可能已发出 ⇒ 按预留上界保守结算；⛔ 跳过结算（那会把已发生的费用记成零）
+                try:
+                    self._apply(2, reservation_id=reservation_id, amount=estimate)
+                except Exception:
+                    LOGGER.exception("executor 异常后的保守结算失败（保留预留交核账）：run_id=%s",
+                                     self._run_id)
+                raise
             usage = self._usage_getter() if self._usage_getter is not None else None
             # 超时或拿不到用量：按已预留的上限结算，不凭空释放
             actual = estimate if usage is None else estimate_call_cost_cny(
@@ -124,54 +158,75 @@ class BudgetGate:
         return budgeted
 
 
-def stream_text_executor(llm: Any) -> Callable:
-    """把 `LlmStream` 收流拼全文成 executor（与图/调查员的注入缝同形）。"""
+def stream_text_executor(llm: Any, *, max_tokens: int | None = None) -> Callable:
+    """把 `LlmStream` 收流拼全文成 executor；`max_tokens` 必须透传到真实请求体（L2b/B-12）。"""
 
     async def call(messages: list[dict]) -> str:
         parts: list[str] = []
-        async for chunk in llm.stream_text(messages):
+        async for chunk in llm.stream_text(messages, max_tokens=max_tokens):
             parts.append(chunk)
         return "".join(parts)
 
     return call
 
 
-def draft_plan_best_effort(*, runtime, events, run_id: int, incident_id: int,
-                           draft: dict | None) -> int | None:
+def draft_plan_best_effort(*, draft_writer: Callable[..., int | None], events,
+                           run_id: int, incident_id: int,
+                           draft: dict | None, status_sink: dict | None = None) -> int | None:
     """诊断正常完成（DONE）且草稿非空时，起草一行 `PLAN_READY(1)` 计划；mall-ai 是唯一的起草方。
 
     - `action` 必须来自注册表白名单（`ops_actions.draft_spec`）；引用注册表外的动作名一律拒绝。
       `risk_level`/`preconditions` 也只从注册表取，不采信模型给出的档位。
     - 已有活动计划（一个 incident 只允许一个活动计划）⇒ 返回 None，不算失败。
     - 起草失败只记日志，不影响 run 的终态（run 的终态由诊断结果决定；与心跳续租同一规则）。
+    - `status_sink` 收 `{status, reason}`，由 op=4 的终态快照写进 `plan_generation_status/reason`。
     """
+    def mark(status: str, reason: str | None = None) -> None:
+        if status_sink is not None:
+            status_sink["status"] = status
+            status_sink["reason"] = reason
+
     action = draft.get("action") if isinstance(draft, dict) else None
     if not action:
+        mark("SKIPPED", "NO_DRAFT_ACTION")
         return None
     spec = ops_actions.draft_spec(str(action))
     if spec is None:
+        mark("SKIPPED", "ACTION_NOT_REGISTERED")
         LOGGER.warning("草稿动作不在起草白名单（注册表未注册/未启用），⛔ 不落库：action=%r", action)
         return None
     try:
-        plan_id = runtime.draft_plan(
+        plan_id = draft_writer(
             incident_id=incident_id, action=str(action), preconditions=spec["preconditions"],
             params=draft.get("params") or {}, risk_level=spec["risk_level"],
             risk_hint=draft.get("risk_hint"), reason=draft.get("reason") or "")
-    except Exception:
+    except Exception as exc:
+        mark("FAILED", type(exc).__name__)
         LOGGER.exception("起草修复计划失败（⛔ 不改 run 终态）：action=%s incident_id=%s", action, incident_id)
         return None
-    if plan_id is not None:
+    if plan_id is None:
+        mark("SKIPPED", "ACTIVE_PLAN_EXISTS")
+    else:
+        mark("DRAFTED")
         # 必须排在 `op=4` 终结之前：事件写入要求 owner+租约+fence 三件套，终结即失去持有权
         events.append(ops_events.repair_plan_created(run_id, int(plan_id), str(action), spec["risk_level"]))
     return None if plan_id is None else int(plan_id)
 
 
-async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime, executor: Callable,
+async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
+                        executor: Callable | None = None,
+                        executor_factory: Callable[[], Callable] | None = None,
                         usage_getter: Callable[[], dict | None] | None = None,
                         cancel_check: Callable[[], bool] | None = None,
                         model_version: str = "",
-                        evidence_log: ops_diagnosis.EvidenceLog | None = None) -> dict:
-    """领取 → 跑图（executor 被预算闸包住）→ 内容写入数据库 → op=4 终结；返回终态读数 dict。"""
+                        evidence_log: ops_diagnosis.EvidenceLog | None = None,
+                        call_gate: ModelCallGate | None = None) -> dict:
+    """领取 → 跑图（executor 被预算闸包住）→ op=4 终结（内容+快照+终态同事务）；返回终态读数 dict。
+
+    `call_gate`（L2b）：进程内共享的模型调用并发闸。worker 对同进程的所有 run 传**同一枚**
+    实例，让协调器/调查员扇出/分析师/规划师/补查的每次模型调用都过同一闸；
+    缺省 None = 不设闸（单 CLI 跑单 run 的旧路径，main() 已改为显式传入）。
+    """
     if not runtime.worker_id:
         raise RuntimeError("缺配置 mall.ops.worker-id（进程身份；⛔ 请求体/模型输出）")
     run = runtime.load_run(run_id)
@@ -182,11 +237,22 @@ async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime, executor: Cal
         return {"result": "NOT_CLAIMED", "run_id": run_id,
                 "code": claim.get("result_code"), "reason": claim.get("reason")}
     fence = int(claim.get("new_fence") or 0)
+    # L0b：只领到的任务才创建 executor（模型客户端等重件不许在建 run 前就建好）
+    if executor is None:
+        if executor_factory is None:
+            raise RuntimeError("run_diagnosis 需要 executor 或 executor_factory")
+        executor = executor_factory()
     persist = runtime.event_persist_factory(run_id, runtime.worker_id, fence)
     writer = ops_events.OpsEventWriter(run_id=run_id, persist=persist)
-    gate = BudgetGate(run_id=run_id, fence=fence, runtime=runtime, usage_getter=usage_getter)
-    log = evidence_log if evidence_log is not None else ops_diagnosis.EvidenceLog(
-        incident_id=int(run["incident_id"]), persist=runtime.evidence_sink)
+    lease_lost = asyncio.Event()
+    gate = BudgetGate(run_id=run_id, fence=fence, runtime=runtime,
+                      usage_getter=usage_getter, lease_lost=lease_lost.is_set)
+    if evidence_log is not None:
+        log = evidence_log
+    else:
+        log = ops_diagnosis.EvidenceLog(
+            incident_id=int(run["incident_id"]),
+            persist=runtime.evidence_sink_factory(run_id, runtime.worker_id, fence))
 
     stop_heartbeat = asyncio.Event()
 
@@ -197,13 +263,24 @@ async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime, executor: Cal
                 return
             except asyncio.TimeoutError:
                 try:
-                    runtime.lifecycle(run_id=run_id, op=2, owner=runtime.worker_id,
-                                      lease_seconds=runtime.lease_seconds, expect_fence=fence,
-                                      final_status=None, snapshot=None)
-                except Exception:   # 续租失败只记日志：租约到期后由 recover_expired_run 收敛，不阻塞主流程
-                    LOGGER.exception("心跳续租失败：run_id=%s", run_id)
+                    renewed = runtime.lifecycle(run_id=run_id, op=2, owner=runtime.worker_id,
+                                                lease_seconds=runtime.lease_seconds, expect_fence=fence,
+                                                final_status=None, snapshot=None)
+                except Exception:   # 续租失败 ⇒ 停止新调用；残留由恢复扫描收敛
+                    LOGGER.exception("心跳续租失败 ⇒ 停止新调用：run_id=%s", run_id)
+                    lease_lost.set()
+                    return
+                if renewed.get("result_code") != "RENEWED":
+                    LOGGER.error("心跳续租未成立（%s）⇒ 停止新调用：run_id=%s",
+                                 renewed.get("result_code"), run_id)
+                    lease_lost.set()
+                    return
 
     beat_task = asyncio.create_task(beat())
+
+    def cancel_or_lease_lost() -> bool:
+        """图节点边界：用户取消或租约已失都按取消处理；失租后不再发新调用。"""
+        return lease_lost.is_set() or bool(cancel_check and cancel_check())
 
     def finish(final_status: int, snapshot: dict | None) -> dict:
         return runtime.lifecycle(run_id=run_id, op=4, owner=runtime.worker_id,
@@ -211,51 +288,119 @@ async def run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime, executor: Cal
                                  final_status=final_status, snapshot=snapshot)
 
     try:
+        # L2b：并发闸包在预算闸**外层**——先排队拿许可再预留费用（等待期间不占预留），
+        # 且闸在等待/调用前后都观测取消与失租位；预算闸负责租约检查与预留/结算。
+        model_executor = gate.wrap(executor)
+        if call_gate is not None:
+            model_executor = call_gate.wrap(model_executor, cancel_check=cancel_or_lease_lost)
         graph = ops_diagnosis.build_diagnosis_graph(
-            run_id=run_id, incident_id=int(run["incident_id"]), executor=gate.wrap(executor),
+            run_id=run_id, incident_id=int(run["incident_id"]), executor=model_executor,
             load_incident=runtime.load_incident,
-            tools_for=lambda domain: runtime.tools_for(domain, evidence_sink=log.sink),
+            tools_for=lambda domain, incident=None: runtime.tools_for(
+                domain, evidence_sink=log.sink, incident=incident),
             allowed_actions=runtime.allowed_actions, evidence_log=log, events=writer,
             action_params=runtime.action_params,
-            cancel_check=cancel_check)
-        final = await graph.ainvoke({"run_id": run_id})
+            cancel_check=cancel_or_lease_lost,
+            runbook_retrieve=getattr(runtime, "runbook_retrieve", None))
+        # L2b 图闸：递归上限按真实拓扑推导（见 ops_diagnosis.GRAPH_RECURSION_LIMIT 的推导注释），
+        # ⛔ 依赖 LangGraph 默认值 25——那允许超出最长合法路径的步数，闸就没有牙了
+        final = await graph.ainvoke({"run_id": run_id},
+                                    config={"recursion_limit": ops_diagnosis.GRAPH_RECURSION_LIMIT})
     except ops_diagnosis.RunCancelled:
+        if lease_lost.is_set():   # 失租导致的“取消”不是用户取消：⛔ 拿旧 fence 收口
+            return {"result": "LEASE_LOST", "run_id": run_id, "code": "LEASE_LOST",
+                    "budget_calls": gate.calls}
         finish(6, None)   # CANCELLING（受理协作式取消请求）
-        done = finish(7, None)
+        done = finish(7, {"terminal_reason": "CANCELLED_BY_REQUEST",
+                          "plan_generation_status": "SKIPPED",
+                          "plan_generation_reason": "RUN_CANCELLED"})
         return {"result": "CANCELLED", "run_id": run_id, "code": done.get("result_code"),
                 "status": done.get("actual_status"), "budget_calls": gate.calls}
+    except LeaseLost as exc:
+        return {"result": "LEASE_LOST", "run_id": run_id, "code": "LEASE_LOST",
+                "error": str(exc), "budget_calls": gate.calls}
+    except ops_diagnosis.GraphRecursionError:
+        # L2b 图闸：触达递归上限不是普通运行错误——显式终态 INSUFFICIENT_EVIDENCE(5) +
+        # missing_evidence 打标记（与补查轮次上限的 FOLLOWUP_CAP_MARKER 同族），⛔ 静默截断或 FAILED
+        if lease_lost.is_set():
+            return {"result": "LEASE_LOST", "run_id": run_id, "code": "LEASE_LOST",
+                    "budget_calls": gate.calls}
+        done = finish(5, {"missing_evidence": [ops_diagnosis.GRAPH_LIMIT_MARKER],
+                          "terminal_reason": "GRAPH_RECURSION_LIMIT",
+                          "plan_generation_status": "SKIPPED",
+                          "plan_generation_reason": "GRAPH_RECURSION_LIMIT"})
+        return {"result": "GRAPH_LIMIT", "run_id": run_id,
+                "finish_code": done.get("result_code"), "budget_calls": gate.calls}
     except BudgetExhausted as exc:
-        runtime.update_content(run_id, {"missing_evidence": [BUDGET_EXHAUSTED_MARKER]})
-        done = finish(5, None)
+        if lease_lost.is_set():
+            return {"result": "LEASE_LOST", "run_id": run_id, "code": "LEASE_LOST",
+                    "budget_calls": gate.calls}
+        done = finish(5, {"missing_evidence": [BUDGET_EXHAUSTED_MARKER],
+                          "terminal_reason": "BUDGET_EXHAUSTED",
+                          "plan_generation_status": "SKIPPED",
+                          "plan_generation_reason": "BUDGET_EXHAUSTED"})
         return {"result": "BUDGET_EXHAUSTED", "run_id": run_id, "code": exc.code,
                 "finish_code": done.get("result_code"), "budget_calls": gate.calls}
     except Exception as exc:   # 其余任何失败 ⇒ FAILED 终态，不留永久 RUNNING
+        if lease_lost.is_set():   # 失租后 ⛔ 写终态；交恢复扫描按实际状态收敛
+            return {"result": "LEASE_LOST", "run_id": run_id, "code": "LEASE_LOST",
+                    "error": f"{type(exc).__name__}: {exc}", "budget_calls": gate.calls}
         LOGGER.exception("ops_diagnose 运行失败：run_id=%s", run_id)
-        done = finish(4, None)
+        done = finish(4, {"terminal_reason": f"RUN_ERROR:{type(exc).__name__}",
+                          "plan_generation_status": "SKIPPED",
+                          "plan_generation_reason": "RUN_FAILED"})
         return {"result": "FAILED", "run_id": run_id, "error": f"{type(exc).__name__}: {exc}",
                 "finish_code": done.get("result_code"), "budget_calls": gate.calls}
     finally:
         stop_heartbeat.set()
         await beat_task
 
-    diagnosis = final.get("diagnosis") or {}
-    runtime.update_content(run_id, {
-        "diagnosis": diagnosis,
-        "hypotheses": final.get("hypotheses") or [],
-        "missing_evidence": diagnosis.get("missing_evidence") or [],
-        "model_version": model_version,
-    })
+    if lease_lost.is_set():   # 心跳已失：⛔ 写内容/起草/收口，交恢复者
+        return {"result": "LEASE_LOST", "run_id": run_id, "code": "LEASE_LOST",
+                "budget_calls": gate.calls}
+
+    diagnosis = {**(final.get("diagnosis") or {}),
+                 "scenario": final.get("scenario"),
+                 "knowledge_context": final.get("knowledge_context"),
+                 "evidence_snapshot": log.rows_by_id()}
+    draft_status: dict = {}
+    # 起草必须排在终结之前：事件写入要持有租约；起草失败只记日志，不改 run 终态
+    plan_id = draft_plan_best_effort(
+        draft_writer=runtime.draft_plan_factory(run_id, runtime.worker_id, fence),
+        events=writer, run_id=run_id, incident_id=int(run["incident_id"]),
+        draft=final.get("plan_draft"), status_sink=draft_status)
     snapshot = {"agents": final.get("agents") or [],
                 "messages": final.get("messages") or [],
-                "step_trace": final.get("tool_calls") or []}
-    # 起草必须排在终结之前：事件写入要持有租约；起草失败只记日志，不改 run 终态
-    plan_id = draft_plan_best_effort(runtime=runtime, events=writer, run_id=run_id,
-                                     incident_id=int(run["incident_id"]),
-                                     draft=final.get("plan_draft"))
-    done = finish(3, snapshot)
-    return {"result": "DONE" if done.get("result_code") == "FINISHED" else "FINISH_CONFLICT",
+                "step_trace": final.get("tool_calls") or [],
+                "diagnosis": diagnosis,
+                "knowledge": final.get("knowledge_context"),
+                "hypotheses": final.get("hypotheses") or [],
+                "missing_evidence": diagnosis.get("missing_evidence") or [],
+                "model_version": model_version,
+                "plan_generation_status": draft_status.get("status", "NOT_ATTEMPTED"),
+                "plan_generation_reason": draft_status.get("reason")}
+    if lease_lost.is_set():   # 起草后失租：⛔ 拿旧 fence 收口；已写草稿留给恢复/人工核账
+        return {"result": "LEASE_LOST", "run_id": run_id, "code": "LEASE_LOST",
+                "budget_calls": gate.calls}
+    # L3：场景未解析 / 要求人工分类 ⇒ 终态 INSUFFICIENT_EVIDENCE(5)，⛔ 记成 DONE；
+    # 这类 run 进入 needs_human 统计，且没有可执行动作。
+    scenario_status = (final.get("scenario") or {}).get("status")
+    missing = diagnosis.get("missing_evidence") or []
+    if scenario_status != "resolved":
+        final_status = 5
+        snapshot["terminal_reason"] = "UNKNOWN_SCENARIO"
+    elif "manual_classification_required" in missing:
+        final_status = 5
+        snapshot["terminal_reason"] = "MANUAL_CLASSIFICATION_REQUIRED"
+    else:
+        final_status = 3
+    done = finish(final_status, snapshot)
+    result_label = "DONE" if final_status == 3 else "INSUFFICIENT_EVIDENCE"
+    return {"result": result_label if done.get("result_code") == "FINISHED" else "FINISH_CONFLICT",
             "run_id": run_id, "code": done.get("result_code"), "status": done.get("actual_status"),
-            "plan_draft": final.get("plan_draft"), "plan_id": plan_id, "budget_calls": gate.calls}
+            "plan_draft": final.get("plan_draft"), "plan_id": plan_id,
+            "plan_generation_status": snapshot["plan_generation_status"],
+            "budget_calls": gate.calls}
 
 
 def recover_expired_run(run_id: int, *, runtime: DiagnosisRuntime) -> dict:
@@ -272,7 +417,12 @@ def recover_expired_run(run_id: int, *, runtime: DiagnosisRuntime) -> dict:
         return {"result": "NOT_RECOVERED", "run_id": run_id,
                 "code": took.get("result_code"), "reason": took.get("reason")}
     fence = int(took.get("new_fence") or 0)
-    final_status = 7 if status == 6 else 4
+    # 🔴 用夺权过程锁内回读的实际状态裁决终态；⛔ 用夺权前读到的 status（中间可能已被取消）
+    actual = int(took.get("actual_status") or 0)
+    if actual not in (2, 6):
+        return {"result": "NOT_RECOVERED", "run_id": run_id, "code": "NOT_ACTIVE",
+                "status": actual, "reason": "夺权时实际状态已不是 RUNNING/CANCELLING"}
+    final_status = 7 if actual == 6 else 4
     done = runtime.lifecycle(run_id=run_id, op=4, owner=runtime.worker_id,
                              lease_seconds=runtime.lease_seconds, expect_fence=fence,
                              final_status=final_status, snapshot=None)
@@ -299,11 +449,40 @@ def _db_cancel_check(runtime: DiagnosisRuntime, run_id: int) -> Callable[[], boo
     return check
 
 
-#: 支付查单内部接口的 HTTP 超时（秒）
+#: 单次只读 HTTP 的超时（秒）；总预算 = 5 + 1 退避 + 5 ≤ 11s
 PAY_QUERY_TIMEOUT = 5.0
+#: 只读 GET 可重试的状态（连接/超时另由 TransportError 分支处理）；429/401/403/404 一律不重试
+RETRYABLE_HTTP_STATUS = frozenset({502, 503, 504})
+RETRY_BACKOFF_SECONDS = 1.0
 
 
-def _portal_pay_query(portal_base: str, internal_token: str):
+async def _http_get_readonly(client, url: str, *, params: dict, headers: dict):
+    """只读 GET：连接/超时或 502/503/504 至多重试一次，退避 1 秒；其余状态原样返回。
+
+    返回 `(resp, attempts)`：真实传输尝试次数（1 或 2），供工具信封的 `attempts` 字段上报
+    进 L5c 调用轨迹——⛔ 轨迹里写死 1 而传输层偷偷重试。
+    """
+    import httpx
+    # L1c：当前有 span（/ops 请求中间件设置）才把 traceparent 传给下游；没有就不编头。
+    outbound = dict(headers or {})
+    traceparent = tracing.outbound_traceparent()
+    if traceparent:
+        outbound["traceparent"] = traceparent
+    attempts = 1
+    try:
+        resp = await client.get(url, params=params, headers=outbound)
+    except httpx.TransportError:
+        attempts = 2
+        await asyncio.sleep(RETRY_BACKOFF_SECONDS)
+        resp = await client.get(url, params=params, headers=outbound)
+    if resp.status_code in RETRYABLE_HTTP_STATUS:
+        attempts = 2
+        await asyncio.sleep(RETRY_BACKOFF_SECONDS)
+        resp = await client.get(url, params=params, headers=outbound)
+    return resp, attempts
+
+
+def _portal_pay_query(portal_base: str, internal_token: str, *, client_factory=None):
     """`active_pay_query(order_sn)` 的生产实现：`GET /internal/ops/payments/active-query`。
 
     此前 CLI 侧 `tools_for` 把 `pay_query` 写死 `None` ⇒ 支付域恒返回 channel-not-configured，
@@ -314,31 +493,35 @@ def _portal_pay_query(portal_base: str, internal_token: str):
     base = portal_base.rstrip("/")
 
     async def query(order_sn: str) -> dict:
+        import httpx
+        factory = client_factory or (
+            lambda: httpx.AsyncClient(timeout=httpx.Timeout(PAY_QUERY_TIMEOUT)))
         try:
-            import httpx
-            with httpx.Client(timeout=PAY_QUERY_TIMEOUT) as http:
-                resp = http.get(base + "/internal/ops/payments/active-query",
-                                params={"orderSn": order_sn},
-                                headers={"X-Mall-Internal-Token": internal_token})
+            async with factory() as http:
+                resp, attempts = await _http_get_readonly(
+                    http, base + "/internal/ops/payments/active-query",
+                    params={"orderSn": order_sn},
+                    headers={"X-Mall-Internal-Token": internal_token})
         except Exception as exc:   # 连不上/超时 ⇒ 失败关闭，不静默改走真实支付渠道
             return {"ok": False, "reason": f"channel-error:{type(exc).__name__}"}
         if resp.status_code != 200:
-            return {"ok": False, "reason": f"channel-http:{resp.status_code}"}
+            return {"ok": False, "reason": f"channel-http:{resp.status_code}", "attempts": attempts}
         try:
             body = resp.json()
         except Exception:
-            return {"ok": False, "reason": "channel-bad-json"}
+            return {"ok": False, "reason": "channel-bad-json", "attempts": attempts}
         if body.get("code") != 200:
-            return {"ok": False, "reason": f"channel-code:{body.get('code')}"}
+            return {"ok": False, "reason": f"channel-code:{body.get('code')}", "attempts": attempts}
         data = body.get("data") or {}
-        return {"ok": True, "data": {"trade_status": data.get("trade_status"),
-                                     "amount": data.get("amount"),
-                                     "channel": data.get("channel")}}
+        return {"ok": True, "attempts": attempts,
+                "data": {"trade_status": data.get("trade_status"),
+                         "amount": data.get("amount"),
+                         "channel": data.get("channel")}}
 
     return query
 
 
-def _portal_trade_events(portal_base: str, internal_token: str, limit: int = 50):
+def _portal_trade_events(portal_base: str, internal_token: str, limit: int = 50, *, client_factory=None):
     """`trade_events(order_id)` 的生产实现：`GET /internal/ops/trade-events`。
 
     区分不同故障假设要靠支付事件记录，而 `ops_trade_event` 表对 `ops_reader` 账号没有任何授权，
@@ -349,25 +532,65 @@ def _portal_trade_events(portal_base: str, internal_token: str, limit: int = 50)
     base = portal_base.rstrip("/")
 
     async def read(order_id: int) -> dict:
+        import httpx
+        factory = client_factory or (
+            lambda: httpx.AsyncClient(timeout=httpx.Timeout(PAY_QUERY_TIMEOUT)))
         try:
-            import httpx
-            with httpx.Client(timeout=PAY_QUERY_TIMEOUT) as http:
-                resp = http.get(base + "/internal/ops/trade-events",
-                                params={"orderId": int(order_id), "limit": int(limit)},
-                                headers={"X-Mall-Internal-Token": internal_token})
+            async with factory() as http:
+                resp, attempts = await _http_get_readonly(
+                    http, base + "/internal/ops/trade-events",
+                    params={"orderId": int(order_id), "limit": int(limit)},
+                    headers={"X-Mall-Internal-Token": internal_token})
         except Exception as exc:   # 连不上/超时 ⇒ 失败关闭（读不到 ≠ 没有事件）
             return {"ok": False, "reason": f"read-error:{type(exc).__name__}"}
         if resp.status_code != 200:
-            return {"ok": False, "reason": f"read-http:{resp.status_code}"}
+            return {"ok": False, "reason": f"read-http:{resp.status_code}", "attempts": attempts}
         try:
             body = resp.json()
         except Exception:
-            return {"ok": False, "reason": "read-bad-json"}
+            return {"ok": False, "reason": "read-bad-json", "attempts": attempts}
         if body.get("code") != 200:
-            return {"ok": False, "reason": f"read-code:{body.get('code')}"}
-        return {"ok": True, "data": list(body.get("data") or [])}
+            return {"ok": False, "reason": f"read-code:{body.get('code')}", "attempts": attempts}
+        return {"ok": True, "attempts": attempts, "data": list(body.get("data") or [])}
 
     return read
+
+
+def _runbook_retrieve(settings):
+    """L6-2 生产检索缝：专用 BM25（最多 3 块），失败返回 reason，⛔ 抛给图。"""
+    if not getattr(settings, "es_base_url", None):
+        async def _unconfigured(query: str) -> dict:
+            return {"reason": "search-unavailable", "items": [], "index_revision": None,
+                    "observed_at": None, "query": query}
+        return _unconfigured
+
+    from app.retrieval import runbook
+
+    async def _retrieve(query: str) -> dict:
+        client = runbook.RunbookClient(es_base_url=settings.es_base_url)
+        try:
+            async with asyncio.timeout(11):
+                result = await client.search(query, page_size=3)
+                if result.status != 200:
+                    return {"reason": result.data.get("reason") or "search-unavailable",
+                            "items": [], "index_revision": result.data.get("index_revision"),
+                            "observed_at": None, "query": query}
+                chunks = []
+                for hit in result.data["items"]:
+                    detail = await client.detail(hit["chunk_id"], version=hit["version"],
+                                                 index_revision=result.data["index_revision"])
+                    if detail.status != 200:
+                        return {**result.data, "items": [], "reason": detail.data.get("reason")}
+                    if detail.data.get("content_hash") != hit.get("content_hash"):
+                        return {**result.data, "items": [], "reason": "source-changed"}
+                    chunks.append(detail.data)
+                return {**result.data, "items": chunks}
+        except (TimeoutError, OSError):
+            return {"items": [], "reason": "search-unavailable", "query": query}
+        finally:
+            await client.close()
+
+    return _retrieve
 
 
 def _db_runtime(settings) -> DiagnosisRuntime:
@@ -376,12 +599,21 @@ def _db_runtime(settings) -> DiagnosisRuntime:
                                    database=settings.ops_db_name)
 
     def _writer_proc(sql: str, args: tuple) -> dict:
+        """过程调用 = 一个显式短事务：begin → CALL → 消费全部结果 → commit；异常 rollback。
+        `open_writer` 的连接是 autocommit=True，这里显式 begin 才能让「状态+内容+事件」同事务提交。"""
         conn = db_ops.open_writer(cfg)
         try:
+            conn.begin()
             with conn.cursor() as cur:
                 cur.execute(sql, args)
                 row = cur.fetchone()
+                while cur.nextset():
+                    pass          # 过程可能先回更新计数、再回末尾 SELECT：必须消费干净才能 commit
+            conn.commit()
             return dict(row or {})
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             conn.close()
 
@@ -417,32 +649,37 @@ def _db_runtime(settings) -> DiagnosisRuntime:
             "SELECT i.* FROM ops_incident i"
             " JOIN ops_diagnosis_run r ON r.incident_id = i.id WHERE r.id = %s", (run_id,))
 
-    def update_content(run_id: int, fields: dict) -> None:
-        columns = [k for k in fields if k in _CONTENT_COLUMNS]
-        if not columns:
-            return
-        sets = ", ".join(f"`{column}` = %s" for column in columns)   # 列名来自代码内固定白名单，不是用户输入
-        args = [fields[c] if c == "model_version"
-                else json.dumps(fields[c], ensure_ascii=False, default=str) for c in columns]
-        conn = db_ops.open_writer(cfg)
-        try:
-            with conn.cursor() as cur:
-                cur.execute(f"UPDATE ops_diagnosis_run SET {sets} WHERE id = %s", (*args, run_id))
-        finally:
-            conn.close()
+    def evidence_sink_factory(run_id: int, owner: str, fence: int) -> Callable[[dict], int]:
+        def sink(record: dict) -> int:
+            row = _writer_proc("CALL ops_run_append_evidence(%s,%s,%s,%s,%s,%s,%s)", (
+                run_id, owner, fence, int(record["source_type"]), str(record["reference_id"]),
+                json.dumps(record.get("payload") or {}, ensure_ascii=False, default=str),
+                f"diagnosis:{record.get('domain', '?')}"))
+            if row.get("result_code") != "APPENDED":
+                raise RuntimeError(f"证据落库失败：{row.get('result_code')} {row.get('reason')}")
+            return int(row.get("evidence_id") or 0)
+        return sink
 
-    def evidence_sink(record: dict) -> int:
-        conn = db_ops.open_writer(cfg)
-        try:
-            return db_ops.append_evidence(
-                conn, incident_id=int(record["incident_id"]), source_type=int(record["source_type"]),
-                reference_id=str(record["reference_id"]), payload=record.get("payload") or {},
-                collected_by=f"diagnosis:{record.get('domain', '?')}")
-        finally:
-            conn.close()
+    async def order_timeline(order_id: int) -> dict:
+        from app.tools.ops_tools import QUERY_CATALOG_BY_ID
+        history = await asyncio.to_thread(
+            _reader_query, cfg, QUERY_CATALOG_BY_ID["order_history"].sql,
+            {"order_id": order_id, "limit": 41})
+        stages = await asyncio.to_thread(
+            _reader_query, cfg,
+            "SELECT id, stage_code, object_type, object_id, order_id, state, occurred_at,"
+            " observed_at, source, source_event_id FROM ops_trade_fact"
+            " WHERE order_id = %(order_id)s ORDER BY observed_at, id LIMIT 41",
+            {"order_id": order_id})
+        return {"ok": True, "source_type": 1,
+                "data": {"order_id": order_id, "history": history, "stages": stages}}
 
-    def tools_for(domain: str, *, evidence_sink=None) -> dict:
+    def tools_for(domain: str, *, evidence_sink=None, incident=None) -> dict:
         from app.tools import ops_tools
+        scope = None
+        if isinstance(incident, dict) and incident:
+            scope = ops_tools.build_object_scope(
+                incident, db_query=lambda sql, params: _reader_query(cfg, sql, params))
         return ops_tools.build_domain_tools(
             domain, db_query=lambda sql, params: _reader_query(cfg, sql, params),
             # 支付查单口：走 portal 的内部只读接口获取权威通道读数——
@@ -451,7 +688,7 @@ def _db_runtime(settings) -> DiagnosisRuntime:
             order_timeline=None,     # 订单时间线：portal 侧端点尚未实现，现传 None，工具降级
             # 支付事件表只读口：区分不同故障假设所需的证据来源
             trade_events=_portal_trade_events(settings.portal_base_url, settings.internal_token),
-            evidence_sink=evidence_sink)
+            evidence_sink=evidence_sink, scope=scope)
 
     def event_persist_factory(run_id: int, owner: str, fence: int) -> Callable[[dict], int]:
         def persist(event: dict) -> int:
@@ -465,17 +702,21 @@ def _db_runtime(settings) -> DiagnosisRuntime:
             return int(row.get("new_seq") or 0)
         return persist
 
-    def draft_plan(*, incident_id, action, preconditions, params, risk_level,
-                   risk_hint, reason) -> int | None:
-        """起草入口：`ops_writer` 账号持有的 9 列列级 INSERT——mall-ai 是这条 INSERT 权限的唯一持有者。"""
-        conn = db_ops.open_writer(cfg)
-        try:
-            return db_ops.draft_repair_plan(
-                conn, incident_id=int(incident_id), action=action,
-                preconditions=dict(preconditions), params=params, risk_level=int(risk_level),
-                risk_hint=risk_hint, reason=reason, created_by="agent")
-        finally:
-            conn.close()
+    def draft_plan_factory(run_id: int, owner: str, fence: int) -> Callable[..., int | None]:
+        def draft(*, incident_id, action, preconditions, params, risk_level,
+                  risk_hint, reason) -> int | None:
+            row = _writer_proc("CALL ops_run_draft_plan(%s,%s,%s,%s,%s,%s,%s,%s,%s)", (
+                run_id, owner, fence, str(action),
+                json.dumps(dict(preconditions), ensure_ascii=False, default=str),
+                None if params is None else json.dumps(params, ensure_ascii=False, default=str),
+                int(risk_level), risk_hint, reason or ""))
+            code = row.get("result_code")
+            if code == "DRAFTED":
+                return int(row.get("plan_id") or 0)
+            if code == "ACTIVE_PLAN_EXISTS":
+                return None
+            raise RuntimeError(f"草稿落库失败：{code} {row.get('reason')}")
+        return draft
 
     return DiagnosisRuntime(
         worker_id=settings.ops_worker_id,
@@ -489,9 +730,10 @@ def _db_runtime(settings) -> DiagnosisRuntime:
         allowed_actions=ops_actions.enabled_action_names(),
         action_params=ops_actions.action_param_map(),
         load_run=load_run, load_incident=load_incident, lifecycle=lifecycle,
-        budget_apply=budget_apply, update_content=update_content, evidence_sink=evidence_sink,
+        budget_apply=budget_apply, evidence_sink_factory=evidence_sink_factory,
         tools_for=tools_for, event_persist_factory=event_persist_factory,
-        draft_plan=draft_plan)
+        runbook_retrieve=_runbook_retrieve(settings),
+        draft_plan_factory=draft_plan_factory)
 
 
 def _reader_query(cfg: db_ops.DbConfig, sql: str, params: dict) -> list:
@@ -525,12 +767,16 @@ def main(argv: list[str] | None = None) -> int:
 
         async def _amain() -> dict:
             async with product_lifespan(product_app):
-                llm = product_app.state.llm
+                # ops 专用：关闭 SDK 隐式重试（max_retries=0），并把输出上限透传到真实请求
+                llm = product_app.state.llm_no_retry
                 return await run_diagnosis(
-                    args.run_id, runtime=runtime, executor=stream_text_executor(llm),
+                    args.run_id, runtime=runtime,
+                    executor=stream_text_executor(llm, max_tokens=settings.ops_diag_max_output_tokens),
                     usage_getter=lambda: llm.last_usage, model_version=settings.llm_model,
                     # 接上图节点边界的取消观测：库中出现状态 6(CANCELLING) 时收敛为已取消
-                    cancel_check=_db_cancel_check(runtime, args.run_id))
+                    cancel_check=_db_cancel_check(runtime, args.run_id),
+                    # L2b：CLI 单 run 也过同一枚进程内并发闸（容量来自配置，验收档默认 2）
+                    call_gate=ModelCallGate(settings.ops_diag_max_model_call_concurrency))
 
         result = asyncio.run(_amain())
     print(json.dumps(result, ensure_ascii=False, default=str))

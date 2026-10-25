@@ -51,6 +51,7 @@ from app.security.auth import SCOPE_CHAT, SCOPE_SEARCH, Auditor, ScopeDenied, re
 from app.security.prompt_boundary import wrap_user_data
 from app.ticket import Grant, PortalUnreachable, TicketRejected, resolve_ticket
 from app.routes_ops import router as ops_router   # MallOps 网关的路由定义在 app/routes_ops.py，挂载见下方 include_router
+from app import tracing
 
 LOGGER = logging.getLogger("mall-ai")
 
@@ -273,6 +274,8 @@ async def lifespan(app: FastAPI):
 # 现有调用方（Java 侧、两个前端、knife4j、测试）都不读它，多挂一个默认开放的端点只会增加暴露面。
 # 需要对外提供 AI 接口的交互文档，或者本服务首次以非开发形态部署时，再重新评估是否开放。
 app = FastAPI(title="mall-ai", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+# L1c：只对 /ops/** 且带合法 traceparent 的请求起 span（见 app/tracing.py）。
+tracing.install(app)
 
 # MallOps 网关入口：路由定义在 app/routes_ops.py，这里只追加一行挂载。
 app.include_router(ops_router)
