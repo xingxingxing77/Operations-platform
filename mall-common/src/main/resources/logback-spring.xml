@@ -87,13 +87,23 @@
                             <pattern>
                                 {
                                 "project": "mall-dev",
+                                "environment": "${ENVIRONMENT:-dev}",
                                 "level": "%level",
                                 "service": "${APP_NAME:-}",
                                 "pid": "${PID:-}",
                                 "thread": "%thread",
                                 "class": "%logger",
                                 "message": "%message",
-                                "stack_trace": "%exception{20}"
+                                "stack_trace": "%exception{20}",
+                                "trace_id": "%X{traceId:-}",
+                                "span_id": "%X{spanId:-}",
+                                "event_name": "%X{event_name:-}",
+                                "order_id": "%X{order_id:-}",
+                                "correlation_id": "%X{correlation_id:-}",
+                                "run_id": "%X{run_id:-}",
+                                "message_id": "%X{message_id:-}",
+                                "delivery_attempt_id": "%X{delivery_attempt_id:-}",
+                                "error_code": "%X{error_code:-}"
                                 }
                             </pattern>
                         </pattern>
@@ -120,13 +130,23 @@
                             <pattern>
                                 {
                                 "project": "mall-dev",
+                                "environment": "${ENVIRONMENT:-dev}",
                                 "level": "%level",
                                 "service": "${APP_NAME:-}",
                                 "pid": "${PID:-}",
                                 "thread": "%thread",
                                 "class": "%logger",
                                 "message": "%message",
-                                "stack_trace": "%exception{20}"
+                                "stack_trace": "%exception{20}",
+                                "trace_id": "%X{traceId:-}",
+                                "span_id": "%X{spanId:-}",
+                                "event_name": "%X{event_name:-}",
+                                "order_id": "%X{order_id:-}",
+                                "correlation_id": "%X{correlation_id:-}",
+                                "run_id": "%X{run_id:-}",
+                                "message_id": "%X{message_id:-}",
+                                "delivery_attempt_id": "%X{delivery_attempt_id:-}",
+                                "error_code": "%X{error_code:-}"
                                 }
                             </pattern>
                         </pattern>
@@ -148,13 +168,23 @@
                             <pattern>
                                 {
                                 "project": "mall-dev",
+                                "environment": "${ENVIRONMENT:-dev}",
                                 "level": "%level",
                                 "service": "${APP_NAME:-}",
                                 "pid": "${PID:-}",
                                 "thread": "%thread",
                                 "class": "%logger",
                                 "message": "%message",
-                                "stack_trace": "%exception{20}"
+                                "stack_trace": "%exception{20}",
+                                "trace_id": "%X{traceId:-}",
+                                "span_id": "%X{spanId:-}",
+                                "event_name": "%X{event_name:-}",
+                                "order_id": "%X{order_id:-}",
+                                "correlation_id": "%X{correlation_id:-}",
+                                "run_id": "%X{run_id:-}",
+                                "message_id": "%X{message_id:-}",
+                                "delivery_attempt_id": "%X{delivery_attempt_id:-}",
+                                "error_code": "%X{error_code:-}"
                                 }
                             </pattern>
                         </pattern>
@@ -176,10 +206,18 @@
                             <pattern>
                                 {
                                 "project": "mall-dev",
+                                "environment": "${ENVIRONMENT:-dev}",
                                 "level": "%level",
                                 "service": "${APP_NAME:-}",
                                 "class": "%logger",
-                                "message": "%message"
+                                "message": "%message",
+                                "trace_id": "%X{traceId:-}",
+                                "span_id": "%X{spanId:-}",
+                                "order_id": "%X{order_id:-}",
+                                "correlation_id": "%X{correlation_id:-}",
+                                "run_id": "%X{run_id:-}",
+                                "code": "%X{code:-}",
+                                "error_code": "%X{error_code:-}"
                                 }
                             </pattern>
                         </pattern>

@@ -1,0 +1,23 @@
+{
+  "_meta": {
+    "description": "L1e 日志索引保留策略：14 天后删除；不自动 rollover（按天索引），避免查询端跨别名取数。",
+    "owner": "mall-dev",
+    "status": "not_applied"
+  },
+  "policy": {
+    "phases": {
+      "hot": {
+        "min_age": "0ms",
+        "actions": {
+          "set_priority": { "priority": 100 }
+        }
+      },
+      "delete": {
+        "min_age": "14d",
+        "actions": {
+          "delete": {}
+        }
+      }
+    }
+  }
+}

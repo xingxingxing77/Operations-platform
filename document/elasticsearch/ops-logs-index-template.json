@@ -1,0 +1,42 @@
+{
+  "_meta": {
+    "description": "L1e 运维日志索引模板：敏感原文不入索引；保留 14 天；字段名与 logback/Vector 冻结一致。",
+    "owner": "mall-dev",
+    "status": "not_applied"
+  },
+  "index_patterns": ["ops-logs-*"],
+  "priority": 200,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0,
+      "index.lifecycle.name": "ops-logs-14d",
+      "refresh_interval": "30s"
+    },
+    "mappings": {
+      "dynamic": "strict",
+      "properties": {
+        "@timestamp": { "type": "date" },
+        "project": { "type": "keyword" },
+        "environment": { "type": "keyword" },
+        "level": { "type": "keyword" },
+        "service": { "type": "keyword" },
+        "pid": { "type": "keyword" },
+        "thread": { "type": "keyword" },
+        "class": { "type": "keyword" },
+        "event_name": { "type": "keyword" },
+        "order_id": { "type": "keyword" },
+        "object_ref": { "type": "keyword" },
+        "correlation_id": { "type": "keyword" },
+        "run_id": { "type": "keyword" },
+        "trace_id": { "type": "keyword" },
+        "span_id": { "type": "keyword" },
+        "message_id": { "type": "keyword" },
+        "delivery_attempt_id": { "type": "keyword" },
+        "error_code": { "type": "keyword" },
+        "body_redacted": { "type": "text" },
+        "stack_trace": { "type": "text", "index": false }
+      }
+    }
+  }
+}

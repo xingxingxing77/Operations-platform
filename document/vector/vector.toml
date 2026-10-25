@@ -1,0 +1,41 @@
+# L1e 日志采集：Java logback（logstash JSON over TCP 4560）→ 脱敏 → Elasticsearch
+# 状态：未部署、未执行；部署前用 `vector validate --no-environment` 校验。
+# 单一路径冻结：只接 4560（root 全级别）；4561/4562/4563 的分流口见 README「只接 4560」。
+
+data_dir = "/var/lib/vector"
+
+[sources.ops_logs]
+type = "socket"
+mode = "tcp"
+address = "0.0.0.0:4560"
+# logstash-logback-encoder 每行一个 JSON 对象；⛔ 不要在这里再套一层 parse_json。
+decoding.codec = "json"
+
+[transforms.ops_logs_redact]
+type = "remap"
+inputs = ["ops_logs"]
+source = '''
+  .body_redacted = to_string(.message) ?? ""
+  .body_redacted = replace(.body_redacted, r'(?i)(token|password|secret|authorization)\s*[=:]\s*\S+', "$1=***")
+  .body_redacted = replace(.body_redacted, r'\b1[3-9]\d{9}\b', "***")
+  .body_redacted = replace(.body_redacted, r'\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b', "***")
+  del(.message)
+'''
+
+[sinks.es_ops_logs]
+type = "elasticsearch"
+inputs = ["ops_logs_redact"]
+endpoint = "${ES_ENDPOINT}"
+# 只读查询走 admin 代理；采集账号只需写 ops-logs-*，⛔ 复用管理员账号。
+auth.strategy = "basic"
+auth.user = "${ES_USER}"
+auth.password = "${ES_PASSWORD}"
+index = "ops-logs-%Y.%m.%d"
+mode = "bulk"
+healthcheck.enabled = true
+request.timeout_secs = 10
+batch.max_bytes = 1048576
+# 断网/ES 不可用时 Vector 的磁盘缓冲上限；具体容量按部署机磁盘在 runbook §14 里测算。
+buffer.type = "disk"
+buffer.max_size = 1073741824
+buffer.when_full = "drop_newest"
