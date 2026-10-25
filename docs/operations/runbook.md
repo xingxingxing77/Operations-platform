@@ -643,6 +643,8 @@ MSYS_NO_PATHCONV=1 docker run -d --name cm-vector --network commercemind_commerc
 2. remap 替换串里的 `$1` 会被 Vector 当成环境变量（报 `Missing environment variable name = "1"`）⇒ 写成 `$$1`。
 3. 索引模板 `dynamic=strict` + socket source 自动带 `host/port/source_type/timestamp` ⇒ 事件整条被 ES 拒收；
    remap 删掉这四个字段，并用 `encoding.only_fields` 冻结 20 个字段白名单。
+4. 🔴 2026-10-26：`api_version` 缺省 auto 时启动版本探测一次失败（ES 晚起）后 sink 只冲一批就停摆
+   （缓冲涨、无错误日志）；显式 `api_version = "v8"`（ES 大版本升级时同步改）。
 **实测读数（2026-10-25 11:21~11:23）**：`cm-vector` Up，healthcheck 通过；三个 Java 服务在 Nacos
 `logstash.host=192.168.100.1` + `enableInnerLog=true` 后上报 **532** 条（mall-portal 203 / mall-admin 173 /
 mall-gateway 155 / probe 1）；`ops-logs-2026.10.25` 索引在位；脱敏样例 `hello token=*** order 285`；

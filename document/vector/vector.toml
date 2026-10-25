@@ -32,6 +32,10 @@ source = '''
 type = "elasticsearch"
 inputs = ["ops_logs_redact"]
 endpoint = "${ES_ENDPOINT}"
+# 🔴 2026-10-26 真机现证：不显式钉 api_version（auto）时，0.44 的启动版本探测在「ES 晚于 Vector 起来」
+# 一次失败后 sink 只成功冲刷一批就停摆（磁盘缓冲持续增长、无错误日志——internal 日志限流压掉了）；
+# 显式 v8 跳过逐次探测（本栈 ES 8.12；升级 ES 大版本时这行要跟着改）。
+api_version = "v8"
 # 只读查询走 admin 代理；采集账号只需写 ops-logs-*，⛔ 复用管理员账号。
 auth.strategy = "basic"
 auth.user = "${ES_USER}"

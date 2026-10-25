@@ -67,3 +67,7 @@ ES_ENDPOINT=http://127.0.0.1:9200 ES_USER=ops_log_writer ES_PASSWORD=... \
   直发同一条 4560（`mall.ai.log-ship.*` 四键缺省关，启用需在 Nacos 配 host）。
   **仍未铺**：portal 秒杀链路；gateway 的 trace_id 在 reactive 线程上 MDC 不达。
 - 4561/4562/4563 分流口未摘（无人接收的 TCP 重试；部署侧处理，见上「只接 4560」）。
+- 🔴 **2026-10-26 真机第四个部署缺陷（已修）**：`api_version` 缺省 auto 时，0.44 启动版本探测
+  在「ES 晚于 Vector 起来」一次失败后，sink 只成功冲刷一批即停摆——磁盘缓冲持续增长、
+  无错误日志（internal 日志限流压掉），裸探针也要 ~30s 才落一批。显式 `api_version = "v8"`
+  跳过逐次探测后恢复正常（实测积压 317 条秒级冲清、事件秒级入库）；升级 ES 大版本时该行要跟着改。
