@@ -1,5 +1,6 @@
 package com.dev.mall.portal.component;
 
+import com.dev.mall.common.log.OpsLogMdc;
 import com.dev.mall.portal.service.OmsPortalOrderService;
 import io.micrometer.tracing.Span;
 import io.micrometer.tracing.Tracer;
@@ -13,6 +14,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * 取消订单消息的处理者。
@@ -45,6 +48,7 @@ public class CancelOrderReceiver {
         // 消费端新 trace：不把生产端可能几小时的等待拉进同一条 span；关系另写 ops_trace_link。
         Span consumerSpan = startConsumerSpan(message);
         Tracer.SpanInScope scope = tracer != null && consumerSpan != null ? tracer.withSpan(consumerSpan) : null;
+        OpsLogMdc.Scope logMdc = null;
         try {
             Long orderId;
             try {
@@ -78,6 +82,14 @@ public class CancelOrderReceiver {
             MessageAttemptRecorder.Attempt base = baseAttempt(orderId, message).withTrace(traceIdOf());
             String deliveryAttemptId = messageAttemptRecorder.newDeliveryAttemptId();
             base.withDelivery(deliveryAttemptId, message.getMessageProperties().getRedelivered());
+            // L1e：消费期间的业务身份键进 MDC —— 尝试证据、业务取消与 INFO 行由此可按 order_id/message_id 检索；
+            // 载荷解析失败的毒消息路径没有订单身份，不绑（那里的证据行本就以 message_id 记账）
+            Map<String, String> logFields = new LinkedHashMap<>();
+            logFields.put("order_id", String.valueOf(orderId));
+            logFields.put("message_id", message.getMessageProperties().getMessageId());
+            logFields.put("delivery_attempt_id", deliveryAttemptId);
+            logFields.put("event_name", EVENT_TYPE);
+            logMdc = OpsLogMdc.bind(logFields);
             if (traceLinkRecorder != null) {
                 traceLinkRecorder.linkFromMessage(message, orderId, consumerSpan);
             }
@@ -102,6 +114,9 @@ public class CancelOrderReceiver {
                             "auto-ack:broker-confirm-not-observed"));
             LOGGER.info("process orderId:{}",orderId);
         } finally {
+            if (logMdc != null) {
+                logMdc.close();
+            }
             if (scope != null) {
                 scope.close();
             }

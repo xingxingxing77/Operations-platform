@@ -59,8 +59,9 @@ class AiEndpointsShapeTest {
         AdminCommentAiProxyGuardTest.SpyRegistry registry = new AdminCommentAiProxyGuardTest.SpyRegistry();
         new AdminAuthWebConfig().adminAuthMvcConfigurer().addInterceptors(registry);
 
-        assertEquals(1, registry.captured.size(), "后台登录守卫应当只注册一条");
-        AdminCommentAiProxyGuardTest.CapturingRegistration guard = registry.captured.get(0);
+        // 登录守卫按类名认、恰好一条（L1e 起允许非鉴权拦截器共存，如 OpsLogMdcInterceptor）
+        AdminCommentAiProxyGuardTest.CapturingRegistration guard =
+                AdminCommentAiProxyGuardTest.loginGuardOf(registry);
         for (String path : AI_PATHS) {
             assertTrue(guard.includes.stream().anyMatch(p -> MATCHER.match(p, path)),
                     path + " 必须落在登录守卫的 include 模式内，实际 " + guard.includes);

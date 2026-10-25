@@ -123,6 +123,40 @@ class CancelOrderReceiverEvidenceTest {
     }
 
     @Test
+    void bindsOrderMessageAndAttemptMdcDuringBusinessCallAndClearsAfterwards() {
+        OmsPortalOrderService service = mock(OmsPortalOrderService.class);
+        MessageAttemptRecorder recorder = mock(MessageAttemptRecorder.class);
+        when(recorder.newDeliveryAttemptId()).thenReturn("d-mdc");
+        java.util.concurrent.atomic.AtomicReference<String> orderAtBusiness =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<String> messageAtBusiness =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<String> attemptAtBusiness =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        try {
+            org.mockito.Mockito.doAnswer(invocation -> {
+                orderAtBusiness.set(org.slf4j.MDC.get("order_id"));
+                messageAtBusiness.set(org.slf4j.MDC.get("message_id"));
+                attemptAtBusiness.set(org.slf4j.MDC.get("delivery_attempt_id"));
+                return null;
+            }).when(service).cancelOrder(42L, null);
+
+            receiver(service, recorder).handle(longMessage(42L));
+        } finally {
+            org.slf4j.MDC.clear();
+        }
+
+        // L1e：业务执行期间 MDC 带订单/消息/投递身份键（集中日志索引列由此可查），
+        // handle 返回后恢复 —— 监听容器线程的 MDC 不许跨消息泄漏
+        assertThat(orderAtBusiness.get()).isEqualTo("42");
+        assertThat(messageAtBusiness.get()).isEqualTo("mid-test");
+        assertThat(attemptAtBusiness.get()).isEqualTo("d-mdc");
+        assertThat(org.slf4j.MDC.get("order_id")).isNull();
+        assertThat(org.slf4j.MDC.get("message_id")).isNull();
+        assertThat(org.slf4j.MDC.get("delivery_attempt_id")).isNull();
+    }
+
+    @Test
     void consumerSpanAndTraceLinkAreWiredAndClosed() {
         OmsPortalOrderService service = mock(OmsPortalOrderService.class);
         MessageAttemptRecorder recorder = mock(MessageAttemptRecorder.class);

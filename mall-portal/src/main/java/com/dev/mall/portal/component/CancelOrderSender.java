@@ -1,5 +1,6 @@
 package com.dev.mall.portal.component;
 
+import com.dev.mall.common.log.OpsLogMdc;
 import com.dev.mall.common.trace.W3cTraceContext;
 import com.dev.mall.portal.domain.QueueEnum;
 import io.micrometer.tracing.Span;
@@ -12,6 +13,9 @@ import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessagePostProcessor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * 取消订单消息的发出者。
@@ -41,51 +45,60 @@ public class CancelOrderSender {
         String routingKey = QueueEnum.QUEUE_TTL_ORDER_CANCEL.getRouteKey();
         String traceId = currentTraceId();
         String traceparent = currentTraceparent();
-        messageAttemptRecorder.record(MessageAttemptRecorder.Attempt
-                .of(eventType, MessageAttemptRecorder.STAGE_PUBLISH_START, MessageAttemptRecorder.SOURCE_PRODUCER)
-                .withMessage(messageId, businessKey, orderId)
-                .withTrace(traceId)
-                .withPublish(publishAttemptId)
-                .at(exchange, routingKey, "mall.order.cancel")
-                .state(MessageAttemptRecorder.STATE_UNKNOWN, "publish-started")
-                .payload("delay_ms", delayTimes));
-        try {
-            //给延迟队列发送消息
-            amqpTemplate.convertAndSend(exchange, routingKey, orderId, new MessagePostProcessor() {
-                @Override
-                public Message postProcessMessage(Message message) throws AmqpException {
-                    //给消息设置延迟毫秒值
-                    message.getMessageProperties().setExpiration(String.valueOf(delayTimes));
-                    message.getMessageProperties().setMessageId(messageId);
-                    message.getMessageProperties().setHeader("x-business-key", businessKey);
-                    message.getMessageProperties().setHeader("x-publish-attempt-id", publishAttemptId);
-                    message.getMessageProperties().setHeader("x-correlation-id", businessKey);
-                    if (traceparent != null) {
-                        message.getMessageProperties().setHeader("traceparent", traceparent);
-                    }
-                    return message;
-                }
-            });
-        } catch (RuntimeException e) {
+        // L1e：本次投递期间的业务身份键进 MDC —— publish 记录、send 异常与 INFO 行由此可按 order_id/message_id 检索
+        Map<String, String> logFields = new LinkedHashMap<>();
+        if (orderId != null) {
+            logFields.put("order_id", String.valueOf(orderId));
+        }
+        logFields.put("message_id", messageId);
+        logFields.put("event_name", eventType);
+        try (OpsLogMdc.Scope ignored = OpsLogMdc.bind(logFields)) {
             messageAttemptRecorder.record(MessageAttemptRecorder.Attempt
-                    .of(eventType, MessageAttemptRecorder.STAGE_PUBLISH_RETURN, MessageAttemptRecorder.SOURCE_PRODUCER)
+                    .of(eventType, MessageAttemptRecorder.STAGE_PUBLISH_START, MessageAttemptRecorder.SOURCE_PRODUCER)
                     .withMessage(messageId, businessKey, orderId)
                     .withTrace(traceId)
                     .withPublish(publishAttemptId)
                     .at(exchange, routingKey, "mall.order.cancel")
-                    .state(MessageAttemptRecorder.STATE_FAILED, "send-failed:" + e.getClass().getSimpleName()));
-            throw e;
+                    .state(MessageAttemptRecorder.STATE_UNKNOWN, "publish-started")
+                    .payload("delay_ms", delayTimes));
+            try {
+                //给延迟队列发送消息
+                amqpTemplate.convertAndSend(exchange, routingKey, orderId, new MessagePostProcessor() {
+                    @Override
+                    public Message postProcessMessage(Message message) throws AmqpException {
+                        //给消息设置延迟毫秒值
+                        message.getMessageProperties().setExpiration(String.valueOf(delayTimes));
+                        message.getMessageProperties().setMessageId(messageId);
+                        message.getMessageProperties().setHeader("x-business-key", businessKey);
+                        message.getMessageProperties().setHeader("x-publish-attempt-id", publishAttemptId);
+                        message.getMessageProperties().setHeader("x-correlation-id", businessKey);
+                        if (traceparent != null) {
+                            message.getMessageProperties().setHeader("traceparent", traceparent);
+                        }
+                        return message;
+                    }
+                });
+            } catch (RuntimeException e) {
+                messageAttemptRecorder.record(MessageAttemptRecorder.Attempt
+                        .of(eventType, MessageAttemptRecorder.STAGE_PUBLISH_RETURN, MessageAttemptRecorder.SOURCE_PRODUCER)
+                        .withMessage(messageId, businessKey, orderId)
+                        .withTrace(traceId)
+                        .withPublish(publishAttemptId)
+                        .at(exchange, routingKey, "mall.order.cancel")
+                        .state(MessageAttemptRecorder.STATE_FAILED, "send-failed:" + e.getClass().getSimpleName()));
+                throw e;
+            }
+            messageAttemptRecorder.record(MessageAttemptRecorder.Attempt
+                    .of(eventType, MessageAttemptRecorder.STAGE_PUBLISH_CONFIRM, MessageAttemptRecorder.SOURCE_PRODUCER)
+                    .withMessage(messageId, businessKey, orderId)
+                    .withTrace(traceId)
+                    .withPublish(publishAttemptId)
+                    .at(exchange, routingKey, "mall.order.cancel")
+                    .state(MessageAttemptRecorder.STATE_UNKNOWN,
+                            "send-returned:publisher-confirms-not-enabled"));
+            LOGGER.info("send orderId:{}", orderId);
+            return messageId;
         }
-        messageAttemptRecorder.record(MessageAttemptRecorder.Attempt
-                .of(eventType, MessageAttemptRecorder.STAGE_PUBLISH_CONFIRM, MessageAttemptRecorder.SOURCE_PRODUCER)
-                .withMessage(messageId, businessKey, orderId)
-                .withTrace(traceId)
-                .withPublish(publishAttemptId)
-                .at(exchange, routingKey, "mall.order.cancel")
-                .state(MessageAttemptRecorder.STATE_UNKNOWN,
-                        "send-returned:publisher-confirms-not-enabled"));
-        LOGGER.info("send orderId:{}", orderId);
-        return messageId;
     }
 
     private Span currentSpan() {

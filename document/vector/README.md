@@ -1,7 +1,8 @@
 # L1e 日志采集（Vector → Elasticsearch）
 
-> 状态：**配置与模板已写，未部署、未执行**。本目录不是运行中的产物；部署前必须按
-> `docs/operations/runbook.md` §14 做容量/保留期确认，并用 `vector validate` 校验后再启动。
+> 状态：**2026-10-25 已真机部署**（commit `d9e78426`；容器 `cm-vector` + `cm-es`，部署/回滚命令在
+> `docs/operations/runbook.md` §13/§14）。2026-10-25 晚现读：索引 `ops-logs-2026.10.25` 1710 条
+> （portal 1365 / admin 189 / gateway 155 / pipeline-probe 1）。采样率、容量、保留期实测仍未做。
 
 ## 数据路径（单一路径冻结）
 
@@ -20,7 +21,11 @@ Java 服务 logback（logstash-logback-encoder）
 - **日志字段**：`@timestamp / project / environment / level / service / pid / thread / class /
   trace_id / span_id / event_name / order_id / correlation_id / run_id / message_id /
   delivery_attempt_id / error_code / body_redacted / stack_trace`。其中 `trace_id/span_id`
-  由 Brave 写入 MDC；`order_id` 等业务字段需业务代码在埋点处写 MDC（当前只保证格式，未全链路注入）。
+  由 micrometer-tracing 的 Slf4j MDC 监听自动写入（2026-10-25 真机读数：1710 条中 portal 1227 /
+  admin 54 条非空；gateway 是 reactive 线程，MDC 不达，见「未做」）；`order_id` 等业务身份键由
+  业务代码经 `mall-common` 的 `OpsLogMdc` 在埋点处写入 —— 已铺：admin 观测读口
+  （`OpsLogMdcInterceptor`，路径/查询参数里的 order_id/run_id）与 portal 取消订单消息收发两端；
+  其余路径见「未做」。
 - **脱敏**：代码侧 `WebLogSanitizer` 是主路径；Vector remap 是第二层（token/password/手机号/邮箱），
   `body_redacted` 才是进索引的正文，原始 `message` 在 transform 里删除。
 - **保留**：`ops-logs-14d` ILM，14 天后删除；普通 INFO 采样、关键错误全量由 logback 级别与
@@ -56,7 +61,7 @@ ES_ENDPOINT=http://127.0.0.1:9200 ES_USER=ops_log_writer ES_PASSWORD=... \
 
 ## 未做
 
-- 真实 Vector/ES 部署与 `vector validate` 未跑（本机 Docker/中间件未起）。
-- 日志查询读口（admin `/ops/observability/logs`）与前端日志层未接线；
-  本目录只交采集侧配置。
-- `order_id` 等业务字段的 MDC 注入尚未全链路铺开；当前只在格式与索引模板里冻结字段名。
+- 采样率、容量与保留期未实测（ILM 14 天已建；磁盘缓冲 1 GiB 的容量账未按部署机测算）。
+- 业务身份键 MDC 注入未铺完的路径：portal 下单/支付回调/秒杀、admin 诊断读口（run_id）、
+  mall-ai（Python，不经本 logback 通路）；gateway 的 trace_id 在 reactive 线程上 MDC 不达。
+- 4561/4562/4563 分流口未摘（无人接收的 TCP 重试；部署侧处理，见上「只接 4560」）。

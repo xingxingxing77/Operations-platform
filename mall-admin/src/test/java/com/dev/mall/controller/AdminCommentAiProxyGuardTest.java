@@ -70,14 +70,25 @@ class AdminCommentAiProxyGuardTest {
         SpyRegistry registry = new SpyRegistry();
         new AdminAuthWebConfig().adminAuthMvcConfigurer().addInterceptors(registry);
 
-        assertThat(registry.captured).as("后台登录守卫应当只注册一条").hasSize(1);
-        CapturingRegistration guard = registry.captured.get(0);
+        // 登录守卫（config 包的包级类，这里按类名认）必须恰好一条且盖住全部写口；
+        // 其余拦截器允许共存（如 L1e 的 OpsLogMdcInterceptor 只做日志 MDC，不做鉴权），
+        // 但不许出现第二条同名守卫或漏掉唯一那条
+        CapturingRegistration guard = loginGuardOf(registry);
         for (String path : MUTATING_PATHS) {
             assertTrue(guard.includes.stream().anyMatch(p -> MATCHER.match(p, path)),
                     path + " 必须落在登录守卫的 include 模式内，实际 " + guard.includes);
             assertFalse(guard.excludes.stream().anyMatch(p -> MATCHER.match(p, path)),
                     path + " 不许进白名单，实际 " + guard.excludes);
         }
+    }
+
+    /** 从替身注册表里挑出那条登录守卫；恰好一条，多/少都是事故（少 = 有人删了守卫，多 = 有人复制了一份）。 */
+    static CapturingRegistration loginGuardOf(SpyRegistry registry) {
+        List<CapturingRegistration> guards = registry.captured.stream()
+                .filter(r -> "AdminLoginInterceptor".equals(r.interceptor.getClass().getSimpleName()))
+                .toList();
+        assertThat(guards).as("登录守卫（AdminLoginInterceptor）应当只注册一条").hasSize(1);
+        return guards.get(0);
     }
 
     @Test
@@ -116,9 +127,12 @@ class AdminCommentAiProxyGuardTest {
 
         final List<String> includes = new ArrayList<>();
         final List<String> excludes = new ArrayList<>();
+        /** 注册进来的拦截器本体：登录守卫是 config 包的包级类，判据按类名认（见 loginGuardOf） */
+        final HandlerInterceptor interceptor;
 
         CapturingRegistration(HandlerInterceptor interceptor) {
             super(interceptor);
+            this.interceptor = interceptor;
         }
 
         @Override
