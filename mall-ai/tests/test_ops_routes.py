@@ -28,9 +28,10 @@ RUN_ID = 123
 # 运维事件词表中必须存在的类型（含多 Agent 事件与基础事件）；须与 ops_events.EVENT_TYPES 保持一致
 C1_VOCABULARY = ("run_queued", "agent.started", "agent.handoff", "tool.completed",
                  "evidence.added", "agent.message", "agent.completed", "agent.failed",
+                 "run_completed", "run_insufficient_evidence", "run_cancelling",
                  "run_cancelled", "diagnosis_completed")
 
-# 一批最小事件（以终态事件 diagnosis_completed 收尾）
+# 一批最小事件（diagnosis_completed 只是阶段完成，真正的终态是 run_completed）
 EVENTS = [
     {"run_id": RUN_ID, "seq": 1, "event_type": "run_queued", "agent_id": None, "task_id": None,
      "payload": {"runId": RUN_ID}},
@@ -42,6 +43,8 @@ EVENTS = [
      "task_id": None,
      "payload": {"runId": RUN_ID, "confidence": 0.82, "rootCauseCandidates": [],
                  "missingEvidence": []}},
+    {"run_id": RUN_ID, "seq": 4, "event_type": "run_completed", "agent_id": None,
+     "task_id": None, "payload": {"runId": RUN_ID, "final_status": 3}},
 ]
 
 
@@ -95,6 +98,13 @@ async def _trigger(app, *, token=INTERNAL_TOKEN, payload=None):
 def test_terminal_events_are_a_subset_of_the_C1_vocabulary():
     assert set(routes_ops.TERMINAL_EVENTS) <= set(EVENT_TYPES), \
         "流结束用的终态事件类型必须都在 §C1 词表里"
+
+
+def test_terminal_events_are_exactly_the_four_run_states():
+    """终态集合 = 四个 run_*；diagnosis_completed 只是阶段完成（04 §I.3）。"""
+    assert routes_ops.TERMINAL_EVENTS == frozenset({
+        "run_completed", "run_failed", "run_insufficient_evidence", "run_cancelled"})
+    assert "diagnosis_completed" not in routes_ops.TERMINAL_EVENTS
 
 
 @pytest.mark.parametrize("name", C1_VOCABULARY)
@@ -159,12 +169,22 @@ async def test_missing_last_event_id_replays_from_the_beginning(build_app):
 
 
 async def test_stream_closes_on_terminal_event_without_extra_polls(build_app):
-    """终态事件到达即关流，不做无限轮询：游标 2 时首帧就是诊断定稿事件 ⇒ 事件源只被调用一次。"""
+    """终态事件到达即关流：游标 2 时同批里有 diagnosis_completed + run_completed ⇒ 事件源只被调用一次。"""
     app = build_app()
     calls: list = []
     _install(app, EVENTS, calls=calls)
     await _sse(app, RUN_ID, last_event_id=2)
     assert len(calls) == 1, f"终态后不该再 poll，实得 {len(calls)} 次"
+
+
+async def test_diagnosis_completed_does_not_close_the_stream(build_app):
+    """阶段完成不是终态：只到 diagnosis_completed 时必须继续 poll 到上限，⛔ 提前关流。"""
+    app = build_app()
+    calls: list = []
+    rows = [e for e in EVENTS if e["event_type"] != "run_completed"]
+    _install(app, rows, calls=calls)
+    await _sse(app, RUN_ID)
+    assert len(calls) == 3, f"diagnosis_completed 后应继续 poll 到上限，实得 {len(calls)} 次"
 
 
 # ---------------------------------------------------------------------------
@@ -230,3 +250,89 @@ async def test_trigger_dispatches_through_the_injected_hook(build_app):
     assert status == 202
     assert seen == [RUN_ID], "派发挂点没拿到 run_id"
     assert body["data"]["dispatch"] == "inline"
+
+
+# ---------------------------------------------------------------------------
+# L6-3 知识库内部只读口（admin 代理专用）
+# ---------------------------------------------------------------------------
+
+class _FakeRunbook:
+    def __init__(self):
+        self.calls = []
+
+    async def search(self, q, *, page=1, page_size=20, index_revision=None):
+        from app.retrieval.runbook import RunbookResult
+        self.calls.append(("search", q, page, page_size, index_revision))
+        if q == "empty":
+            return RunbookResult(200, {"items": [], "page": page, "page_size": page_size,
+                                       "total": 0, "index_revision": "7",
+                                       "observed_at": "2026-10-24T00:00:00Z",
+                                       "reason": "no-evidence"})
+        return RunbookResult(200, {"items": [{"chunk_id": "RB-1:v1:s01-1:001"}],
+                                   "page": page, "page_size": page_size, "total": 1,
+                                   "index_revision": "7",
+                                   "observed_at": "2026-10-24T00:00:00Z", "reason": None})
+
+    async def detail(self, chunk_id, *, version=None, index_revision=None):
+        from app.retrieval.runbook import RunbookResult
+        self.calls.append(("detail", chunk_id, version, index_revision))
+        if chunk_id == "gone":
+            return RunbookResult(410, {"reason": "withdrawn"})
+        return RunbookResult(200, {"chunk_id": chunk_id, "version": version, "content": "x"})
+
+
+async def _get(app, path, *, token=INTERNAL_TOKEN, params=None):
+    headers = {} if token is None else {"X-Mall-Internal-Token": token}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ai.invalid") as c:
+        resp = await c.get(path, params=params, headers=headers)
+        return resp.status_code, resp.json()
+
+
+async def test_runbook_search_requires_internal_token(build_app):
+    app = build_app()
+    app.state.runbook_client = _FakeRunbook()
+    status, body = await _get(app, "/ops/internal/runbook/search", token=None, params={"q": "x"})
+    assert status == 401
+
+
+async def test_runbook_search_passes_filters_through(build_app):
+    app = build_app()
+    fake = _FakeRunbook()
+    app.state.runbook_client = fake
+    status, body = await _get(app, "/ops/internal/runbook/search",
+                              params={"q": "支付回调", "page": 2, "page_size": 5,
+                                      "index_revision": "7"})
+    assert status == 200 and body["code"] == 200
+    assert fake.calls == [("search", "支付回调", 2, 5, "7")]
+    assert body["data"]["items"][0]["chunk_id"].startswith("RB-1:")
+
+
+async def test_runbook_search_empty_is_reason_no_evidence(build_app):
+    app = build_app()
+    app.state.runbook_client = _FakeRunbook()
+    status, body = await _get(app, "/ops/internal/runbook/search", params={"q": "empty"})
+    assert status == 200
+    assert body["data"]["reason"] == "no-evidence"
+
+
+async def test_runbook_detail_distinguishes_withdrawn(build_app):
+    app = build_app()
+    fake = _FakeRunbook()
+    app.state.runbook_client = fake
+    ok_status, ok = await _get(app, "/ops/internal/runbook/chunks/RB-1:v1:s01-1:001",
+                               params={"version": "v1"})
+    assert ok_status == 200 and ok["data"]["version"] == "v1"
+    gone_status, gone = await _get(app, "/ops/internal/runbook/chunks/gone")
+    assert gone_status == 410 and gone["data"]["reason"] == "withdrawn"
+
+
+async def test_runbook_unconfigured_es_is_503(build_app):
+    app = build_app()
+    import dataclasses
+    app.state.settings = dataclasses.replace(app.state.settings, es_base_url=None)
+    # 确保没有旧客户端残留
+    if hasattr(app.state, "runbook_client"):
+        delattr(app.state, "runbook_client")
+    status, body = await _get(app, "/ops/internal/runbook/search", params={"q": "x"})
+    assert status == 503 and body["data"]["reason"] == "search-unavailable"

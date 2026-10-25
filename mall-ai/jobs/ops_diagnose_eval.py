@@ -658,6 +658,9 @@ def _fake_db_query(case: Case) -> Callable[[str, dict], list]:
         if "oms_order_operate_history" in sql:
             return [{"id": 1, "order_id": params.get("order_id"), "operate_man": "system",
                      "create_time": "2026-10-15 10:00:00", "order_status": 0, "note": "创建订单"}]
+        if "oms_order WHERE order_sn" in sql:
+            # 对象范围构建（L5a）：order_sn → 唯一 id 的解析查询，回案例自身的订单号
+            return [{"id": case.order_id}]
         if "FROM oms_order WHERE id" in sql:
             return [{"id": params.get("order_id"), "order_sn": case.order_sn, "status": 0,
                      "pay_type": 1, "total_amount": "0.01", "pay_amount": "0.01",
@@ -676,8 +679,13 @@ def _fake_db_query(case: Case) -> Callable[[str, dict], list]:
                      "product_sku_code": "SKU-EVAL-98", "product_quantity": 1}]
         # D 域退货单：列清单对齐 ops_tools.QUERY_CATALOG 的 return_apply_state。
         #    status=2（已完成）配 refund_status=0（未发起退款），刻意造出两侧不符的那对值。
+        #    id = apply_id 或（对象范围构建时的）order_id——评测统一拿 order_id 当 apply 主键用；
+        #    order_id/order_sn 绑定到案例自身（🔴 L5a `_check_binding` 校验"返回行的 order_id
+        #    == 请求对象"：早先硬编码 13 是旧语料的订单号，语料扩到 31301 后必然被
+        #    object-out-of-scope 拒掉 ⇒ D 域拿不到证据、剧本 @D0 引用落空）。
         if "FROM oms_order_return_apply" in sql:
-            return [{"id": params.get("apply_id"), "order_id": 13, "order_sn": "SO-EVAL-13",
+            return [{"id": params.get("apply_id") or params.get("order_id"),
+                     "order_id": case.order_id, "order_sn": case.order_sn,
                      "status": 2, "refund_status": 0, "refund_trade_no": None,
                      "handle_time": "2026-10-19 10:00:00", "create_time": "2026-10-18 10:00:00"}]
         return []
@@ -712,10 +720,17 @@ async def run_case_offline(case: Case, corpus: Corpus, *,
     async def trade_events(_order_id: int) -> dict:
         return {"ok": True, "data": list(script.get("ledger") or [])}
 
-    def tools_for(domain: str) -> dict:
+    def tools_for(domain: str, *, incident=None, **_ignored) -> dict:
+        # 与生产同形（L5a）：从 incident 主对象 + 假库关系派生对象范围——
+        # D 域 return_apply_state 的返回行绑定校验依赖 scope 里的 order_id，
+        # 无 scope 时 fail-closed（returned-order_id）⇒ 评测也必须走真实形状
+        scope = None
+        if isinstance(incident, dict) and incident:
+            scope = ops_tools.build_object_scope(incident, db_query=_fake_db_query(case))
         tools = ops_tools.build_domain_tools(
             domain, db_query=_fake_db_query(case), pay_query=pay_query,
-            order_timeline=timeline, trade_events=trade_events, evidence_sink=log.sink)
+            order_timeline=timeline, trade_events=trade_events, evidence_sink=log.sink,
+            scope=scope)
         assembled[domain] = set(tools)
         return tools
 
@@ -978,11 +993,17 @@ async def run_case_real_db(case: Case, corpus: Corpus, *, cfg: db_ops.DbConfig,
             async def trade_events(_order_id: int) -> dict:
                 return {"ok": True, "data": list(script.get("ledger") or [])}
 
-            def tools_for(domain: str, *, evidence_sink=None) -> dict:
+            def tools_for(domain: str, *, evidence_sink=None, incident=None, **_ignored) -> dict:
+                # 与生产同形（L5a）：真实库模式同样从 incident 派生对象范围（缺它 D 域
+                # return_apply_state 的返回行绑定校验 fail-closed）
+                scope = None
+                if isinstance(incident, dict) and incident:
+                    scope = ops_tools.build_object_scope(
+                        incident, db_query=lambda sql, params: ops_job._reader_query(cfg, sql, params))
                 tools = ops_tools.build_domain_tools(
                     domain, db_query=lambda sql, params: ops_job._reader_query(cfg, sql, params),
                     pay_query=pay_query, order_timeline=timeline, trade_events=trade_events,
-                    evidence_sink=evidence_sink)
+                    evidence_sink=evidence_sink, scope=scope)
                 assembled[domain] = set(tools)
                 return tools
 

@@ -156,6 +156,10 @@ public class OpsDashboardController {
             data.put("service_health", serviceHealth());
             data.put("repair_outcomes", repairOutcomes(repair));
             data.put("recent", recent(conn));
+            // L4b：运行指标 / 数据源健康 / 评测摘要（旧六段字段语义不变）
+            data.put("diagnosis_runtime", diagnosisRuntime(conn, windowStart, now));
+            data.put("pipeline_health", pipelineHealth(conn, now));
+            data.put("evaluation_summary", evaluationSummary());
         } catch (Exception e) {
             LOGGER.error("DASHBOARD_AGGREGATION_FAILED（详见服务端日志）", e);
             return CommonResult.failed("DASHBOARD_AGGREGATION_FAILED");
@@ -424,6 +428,340 @@ public class OpsDashboardController {
     // ---------------- 工具方法 ----------------
 
     /** 类型分布的时间窗口：总跨度与桶宽，单位都是分钟。 */
+    // ---------------- L4b：运行指标 / 数据源健康 / 评测摘要 ----------------
+
+    /**
+     * 诊断运行指标（L4b）：窗口统一为数据库时钟的 `[from, to)`，所有比例在分母为 0 时回 null。
+     *
+     * <p>口径（与 `plan1/补课线/L4-成功率与可观测.md` §5.1 一致）：
+     * <ul>
+     *   <li>四终态按 `finished_at` 落窗计算；DONE 只称"运行完成"，不是业务成功；</li>
+     *   <li>按时收敛分子 = `finished_at <= convergence_deadline_at`，分母 = 截止时间落窗的全部任务
+     *       （含未结束/卡住的，⛔ 排除它们）；</li>
+     *   <li>排队耗时只用首次领取（`started_at - create_time`）；未领取数单列，不补成 0 秒；</li>
+     *   <li>执行耗时按终态分组给 p50/p95/max 与样本数；直接取消的未开始任务不进样本；</li>
+     *   <li>恢复/超时按 `terminal_reason` 分组；需人工按 status=5 与已知原因码统计。</li>
+     * </ul>
+     */
+    private Map<String, Object> diagnosisRuntime(Connection conn, LocalDateTime from, LocalDateTime to)
+            throws Exception {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("window", Map.of("from", ISO_SEC.format(from), "to", ISO_SEC.format(to), "basis", "db_now"));
+        out.put("generated_at", ISO_SEC.format(LocalDateTime.now()));
+        out.put("data_cutoff_at", ISO_SEC.format(dbNow(conn)));
+
+        Map<String, Long> terminal = new LinkedHashMap<>();
+        terminal.put("3", 0L);
+        terminal.put("4", 0L);
+        terminal.put("5", 0L);
+        terminal.put("7", 0L);
+        long terminalTotal = 0;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT status, COUNT(*) AS n FROM ops_diagnosis_run"
+                        + " WHERE status IN (3,4,5,7) AND finished_at >= ? AND finished_at < ?"
+                        + " GROUP BY status")) {
+            bind(ps, from, to);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    long n = rs.getLong("n");
+                    terminal.put(String.valueOf(rs.getInt("status")), n);
+                    terminalTotal += n;
+                }
+            }
+        }
+        Map<String, Object> terminalView = new LinkedHashMap<>();
+        terminalView.put("total", terminalTotal);
+        terminalView.put("counts", terminal);
+        if (terminalTotal == 0) {
+            Map<String, Object> ratios = new LinkedHashMap<>();
+            for (String key : terminal.keySet()) {
+                ratios.put(key, null);
+            }
+            terminalView.put("ratios", ratios);
+        } else {
+            Map<String, Object> ratios = new LinkedHashMap<>();
+            for (Map.Entry<String, Long> entry : terminal.entrySet()) {
+                ratios.put(entry.getKey(), (double) entry.getValue() / terminalTotal);
+            }
+            terminalView.put("ratios", ratios);
+        }
+        out.put("terminal", terminalView);
+
+        long onTimeTotal = 0;
+        long onTimeHits = 0;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT COUNT(*) AS total,"
+                        + " SUM(CASE WHEN finished_at IS NOT NULL AND finished_at <= convergence_deadline_at"
+                        + "          THEN 1 ELSE 0 END) AS on_time"
+                        + " FROM ops_diagnosis_run"
+                        + " WHERE convergence_deadline_at >= ? AND convergence_deadline_at < ?")) {
+            bind(ps, from, to);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    onTimeTotal = rs.getLong("total");
+                    onTimeHits = rs.getLong("on_time");
+                }
+            }
+        }
+        Map<String, Object> onTime = new LinkedHashMap<>();
+        onTime.put("numerator", onTimeHits);
+        onTime.put("denominator", onTimeTotal);
+        onTime.put("ratio", onTimeTotal == 0 ? null : (double) onTimeHits / onTimeTotal);
+        out.put("on_time", onTime);
+
+        List<Long> queueSeconds = new ArrayList<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT create_time, started_at FROM ops_diagnosis_run"
+                        + " WHERE started_at IS NOT NULL AND started_at >= ? AND started_at < ?")) {
+            bind(ps, from, to);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Timestamp created = rs.getTimestamp("create_time");
+                    Timestamp started = rs.getTimestamp("started_at");
+                    if (created != null && started != null && !started.before(created)) {
+                        queueSeconds.add(Duration.between(created.toLocalDateTime(),
+                                started.toLocalDateTime()).getSeconds());
+                    }
+                }
+            }
+        }
+        long unclaimed = 0;
+        Timestamp oldest = null;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT COUNT(*) AS n, MIN(create_time) AS oldest FROM ops_diagnosis_run WHERE status = 1");
+             ResultSet rs = ps.executeQuery()) {
+            if (rs.next()) {
+                unclaimed = rs.getLong("n");
+                oldest = rs.getTimestamp("oldest");
+            }
+        }
+        Map<String, Object> queue = new LinkedHashMap<>();
+        queue.put("sample", queueSeconds.size());
+        queue.put("p50_seconds", percentile(queueSeconds, 0.50));
+        queue.put("p95_seconds", percentile(queueSeconds, 0.95));
+        queue.put("max_seconds", queueSeconds.stream().mapToLong(Long::longValue).max().orElse(0));
+        queue.put("unclaimed", unclaimed);
+        queue.put("oldest_wait_seconds", oldest == null ? null
+                : Math.max(0, Duration.between(oldest.toLocalDateTime(), dbNow(conn)).getSeconds()));
+        out.put("queue", queue);
+
+        Map<String, List<Long>> execution = new LinkedHashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT status, started_at, finished_at FROM ops_diagnosis_run"
+                        + " WHERE finished_at IS NOT NULL AND finished_at >= ? AND finished_at < ?"
+                        + " AND started_at IS NOT NULL")) {
+            bind(ps, from, to);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Timestamp started = rs.getTimestamp("started_at");
+                    Timestamp finished = rs.getTimestamp("finished_at");
+                    if (started == null || finished == null) {
+                        continue;
+                    }
+                    execution.computeIfAbsent(String.valueOf(rs.getInt("status")), key -> new ArrayList<>())
+                            .add(Duration.between(started.toLocalDateTime(), finished.toLocalDateTime())
+                                    .getSeconds());
+                }
+            }
+        }
+        Map<String, Object> executionView = new LinkedHashMap<>();
+        for (Map.Entry<String, List<Long>> entry : execution.entrySet()) {
+            List<Long> values = entry.getValue();
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("sample", values.size());
+            row.put("p50_seconds", percentile(values, 0.50));
+            row.put("p95_seconds", percentile(values, 0.95));
+            row.put("max_seconds", values.stream().mapToLong(Long::longValue).max().orElse(0));
+            executionView.put(entry.getKey(), row);
+        }
+        out.put("execution", executionView);
+
+        Map<String, Long> recovery = new LinkedHashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT terminal_reason, COUNT(*) AS n FROM ops_diagnosis_run"
+                        + " WHERE finished_at >= ? AND finished_at < ? AND terminal_reason IS NOT NULL"
+                        + " GROUP BY terminal_reason")) {
+            bind(ps, from, to);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    recovery.put(rs.getString("terminal_reason"), rs.getLong("n"));
+                }
+            }
+        }
+        out.put("recovery", Map.of("by_reason", recovery));
+
+        long needsHuman = 0;
+        Map<String, Long> needsHumanReasons = new LinkedHashMap<>();
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT COALESCE(terminal_reason, 'INSUFFICIENT_EVIDENCE') AS reason, COUNT(*) AS n"
+                        + " FROM ops_diagnosis_run"
+                        + " WHERE finished_at >= ? AND finished_at < ?"
+                        + " AND (status = 5 OR terminal_reason IN"
+                        + "      ('UNKNOWN_SCENARIO','REGISTRY_UNAVAILABLE','EVIDENCE_CONFLICT',"
+                        + "       'NEEDS_HUMAN','MANUAL_CLASSIFICATION_REQUIRED'))"
+                        + " GROUP BY reason")) {
+            bind(ps, from, to);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    long n = rs.getLong("n");
+                    needsHuman += n;
+                    needsHumanReasons.put(rs.getString("reason"), n);
+                }
+            }
+        }
+        Map<String, Object> human = new LinkedHashMap<>();
+        human.put("count", needsHuman);
+        human.put("by_reason", needsHumanReasons);
+        out.put("needs_human", human);
+        return out;
+    }
+
+    /**
+     * 数据源/作业健康（L4b+L4c）：作业取自 `ops_job_heartbeat`，源取自最新观察快照。
+     * 无心跳、心跳过旧、截止过期都返回非 healthy；⛔ 用 HTTP 探活代替业务采集新鲜度。
+     */
+    private Map<String, Object> pipelineHealth(Connection conn, LocalDateTime now) throws Exception {
+        Map<String, Long> staleAfter = Map.of(
+                "ops_worker", 180L, "ops_detect", 180L, "ops_observe", 300L, "ops_health", 120L);
+        List<Map<String, Object>> jobs = new ArrayList<>();
+        java.util.Set<String> seenJobs = new java.util.HashSet<>();
+        boolean degraded = false;
+        boolean anyJob = false;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT job_id, instance_id, enabled, last_started_at, last_heartbeat_at,"
+                        + " last_success_at, deadline_at, consecutive_failures, backlog, last_error_code"
+                        + " FROM ops_job_heartbeat ORDER BY job_id");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                anyJob = true;
+                String jobId = rs.getString("job_id");
+                seenJobs.add(jobId);
+                Timestamp heartbeat = rs.getTimestamp("last_heartbeat_at");
+                Timestamp success = rs.getTimestamp("last_success_at");
+                Timestamp deadline = rs.getTimestamp("deadline_at");
+                boolean enabled = rs.getBoolean("enabled");
+                long threshold = staleAfter.getOrDefault(jobId, 300L);
+                String status;
+                String reason;
+                if (!enabled) {
+                    status = "disabled";
+                    reason = "explicitly_disabled";
+                } else if (deadline != null && !deadline.toLocalDateTime().isAfter(now)) {
+                    status = "stale";
+                    reason = "deadline_exceeded";
+                } else if (heartbeat == null) {
+                    status = "stale";
+                    reason = "no_heartbeat";
+                } else if (Duration.between(heartbeat.toLocalDateTime(), now).getSeconds() > threshold) {
+                    status = "stale";
+                    reason = "heartbeat_older_than_" + threshold + "s";
+                } else if (success == null) {
+                    status = "stale";
+                    reason = "no_successful_round";
+                } else {
+                    status = "healthy";
+                    reason = "heartbeat_fresh";
+                }
+                if ("stale".equals(status) || "missing".equals(status)) {
+                    degraded = true;
+                }
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("job_id", jobId);
+                row.put("instance_id", rs.getString("instance_id"));
+                row.put("status", status);
+                row.put("reason", reason);
+                row.put("last_heartbeat_at", heartbeat == null ? null : ISO_SEC.format(heartbeat.toLocalDateTime()));
+                row.put("last_success_at", success == null ? null : ISO_SEC.format(success.toLocalDateTime()));
+                row.put("lag_seconds", success == null ? null
+                        : Math.max(0, Duration.between(success.toLocalDateTime(), now).getSeconds()));
+                row.put("backlog", rs.getObject("backlog"));
+                row.put("consecutive_failures", rs.getInt("consecutive_failures"));
+                row.put("error_code", rs.getString("last_error_code"));
+                jobs.add(row);
+            }
+        }
+
+        // 必检作业没写心跳 = missing（⛔ 没启动自动当停用；⛔ 从列表里消失）
+        for (String required : List.of("ops_worker", "ops_detect", "ops_observe")) {
+            if (seenJobs.contains(required)) {
+                continue;
+            }
+            degraded = true;
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("job_id", required);
+            row.put("instance_id", null);
+            row.put("status", "missing");
+            row.put("reason", "not_registered");
+            row.put("last_heartbeat_at", null);
+            row.put("last_success_at", null);
+            row.put("lag_seconds", null);
+            row.put("backlog", null);
+            row.put("consecutive_failures", 0);
+            row.put("error_code", null);
+            jobs.add(row);
+        }
+        jobs.sort((a, b) -> String.valueOf(a.get("job_id")).compareTo(String.valueOf(b.get("job_id"))));
+
+        List<Map<String, Object>> sources = new ArrayList<>();
+        boolean anySource = false;
+        try (PreparedStatement ps = conn.prepareStatement(
+                "SELECT s.source, s.completeness, s.observed_at, s.error_code, s.freshness_seconds"
+                        + " FROM ops_observation_snapshot s"
+                        + " JOIN (SELECT source, MAX(observed_at) AS m FROM ops_observation_snapshot"
+                        + "       GROUP BY source) t"
+                        + "  ON t.source = s.source AND t.m = s.observed_at"
+                        + " ORDER BY s.source");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                anySource = true;
+                Timestamp observed = rs.getTimestamp("observed_at");
+                String completeness = rs.getString("completeness");
+                boolean unhealthy = !"complete".equals(completeness);
+                if (unhealthy) {
+                    degraded = true;
+                }
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("source", rs.getString("source"));
+                row.put("completeness", completeness);
+                row.put("error_code", rs.getString("error_code"));
+                row.put("observed_at", observed == null ? null : ISO_SEC.format(observed.toLocalDateTime()));
+                row.put("lag_seconds", observed == null ? null
+                        : Math.max(0, Duration.between(observed.toLocalDateTime(), now).getSeconds()));
+                row.put("freshness_seconds", rs.getObject("freshness_seconds"));
+                sources.add(row);
+            }
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("generated_at", ISO_SEC.format(now));
+        out.put("jobs", jobs);
+        out.put("sources", sources);
+        out.put("overall", !anyJob && !anySource ? "unknown" : (degraded ? "degraded" : "healthy"));
+        return out;
+    }
+
+    /** 评测摘要：本轮没有已发布的真实模型报告 ⇒ null（⛔ 请求看板时临时调模型）。 */
+    private Object evaluationSummary() {
+        return null;
+    }
+
+    private static void bind(PreparedStatement ps, LocalDateTime from, LocalDateTime to) throws Exception {
+        ps.setTimestamp(1, Timestamp.valueOf(from));
+        ps.setTimestamp(2, Timestamp.valueOf(to));
+    }
+
+    /** 分位数：空样本 → null；用最近秩（ceil(q*n)-1），n 很小也不返回 0 冒充读数。 */
+    private static Double percentile(List<Long> values, double q) {
+        if (values.isEmpty()) {
+            return null;
+        }
+        List<Long> sorted = new ArrayList<>(values);
+        java.util.Collections.sort(sorted);
+        int index = (int) Math.ceil(q * sorted.size()) - 1;
+        index = Math.max(0, Math.min(index, sorted.size() - 1));
+        return (double) sorted.get(index);
+    }
+
     private record DistWindow(int spanMinutes, int stepMinutes) {
 
         /** 桶截断表达式：只可能是这几种静态字符串，用户输入进不了 SQL。 */

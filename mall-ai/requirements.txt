@@ -7,6 +7,8 @@ httpx>=0.28,<0.29
 tenacity>=9,<10
 PyJWT>=2.15,<2.16
 openai>=3.19,<3.20
+# 补课线 L2b：诊断费用硬闸在发请求前按真实 token 数校验输入上限（cl100k_base 为保守代理）
+tiktoken>=0.14,<0.15
 langgraph>=1.2,<1.3
 langgraph-checkpoint-sqlite>=3.1,<3.2
 langchain-openai>=1.5,<1.6

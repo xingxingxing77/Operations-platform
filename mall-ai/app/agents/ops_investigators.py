@@ -157,6 +157,8 @@ def _digest_tool_result(envelope: Mapping[str, Any], name: str, params: dict, ms
     """工具结果回喂模型前的摘要：行数封顶、保留信封里的失败原因、带上证据 id 供 findings 引用。
 
     `ms` 是本次工具调用的实测耗时（毫秒），`/agents` 读侧装配 `tool.completed.digest/ms` 时要用。
+    `object_ref/dependency/attempts` 一并透传：图侧把它们写进 L5c 调用轨迹（step_trace），
+    其中 `attempts` 由传输层上报（HTTP 只读重试=2，其余=1），`dependency` 是工具的依赖键。
     """
     data = envelope.get("data")
     truncated = bool(envelope.get("truncated"))
@@ -165,7 +167,9 @@ def _digest_tool_result(envelope: Mapping[str, Any], name: str, params: dict, ms
         truncated = True
     return {"tool": name, "ok": bool(envelope.get("ok")), "params": params, "data": data,
             "reason": envelope.get("reason"), "truncated": truncated, "ms": ms,
-            "evidence_id": envelope.get("evidence_id")}
+            "evidence_id": envelope.get("evidence_id"),
+            "object_ref": envelope.get("object_ref"), "dependency": envelope.get("dependency"),
+            "attempts": int(envelope.get("attempts") or 1)}
 
 
 async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: ops_state.TaskSpec,

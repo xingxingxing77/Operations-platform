@@ -69,16 +69,34 @@ public class OpsTraceController {
     private OmsOrderOperateHistoryMapper historyMapper;
 
     /** 按订单号组装时间线：五段（order/history/returns/incidents/executions）+ matched 回显 */
-    @Operation(summary = "链路时间线（订单维度；order_sn 命中多条取最新并回显 matched）")
+    @Operation(summary = "链路时间线（订单维度；order_sn 命中多条时返回 409 + 候选，不取最新）")
     @RequestMapping(value = "/{orderSn}/timeline", method = RequestMethod.GET)
     @ResponseBody
     public CommonResult<Map<String, Object>> timeline(@PathVariable("orderSn") String orderSn) {
         OmsOrderExample orderExample = new OmsOrderExample();
         orderExample.createCriteria().andOrderSnEqualTo(orderSn);
-        orderExample.setOrderByClause("id DESC");
+        orderExample.setOrderByClause("id ASC");
         List<OmsOrder> orders = orderMapper.selectByExample(orderExample);
         if (orders.isEmpty()) {
             return CommonResult.failed(ORDER_NOT_FOUND);
+        }
+        if (orders.size() > 1) {
+            // L1b：order_sn 不是唯一键。旧实现取 id 最大的一条并标 matched，
+            // 等于让"最新"冒充"唯一"——那正是串单排查里最危险的一种掩盖。
+            // 改造后：409 + 全部候选，调用方改用 order_id 再查（或走 /ops/observability/orders/resolve）。
+            List<Map<String, Object>> candidates = new ArrayList<>();
+            for (OmsOrder candidate : orders) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("order_id", candidate.getId());
+                row.put("order_sn", candidate.getOrderSn());
+                row.put("create_time", candidate.getCreateTime());
+                candidates.add(row);
+            }
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("matched", orders.size());
+            data.put("candidates", candidates);
+            data.put("order_sn", orderSn);
+            return CommonResult.failed(409L, "ORDER_SN_AMBIGUOUS", data);
         }
         OmsOrder order = orders.get(0);
 

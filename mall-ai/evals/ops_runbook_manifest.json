@@ -1,0 +1,45 @@
+{
+  "manifest_version": "2026-10-24.1",
+  "description": "L6-1 首批审核语料（3 篇真实排查资料）；只允许白名单路径，禁止递归导入整个仓库",
+  "whitelist_prefixes": [
+    "document/ops/runbook/"
+  ],
+  "docs": [
+    {
+      "doc_id": "RB-PAY-001",
+      "version": "v1",
+      "title": "支付回调未入账排查（回调丢失 vs 回调被拒）",
+      "scene": "payment_not_posted",
+      "domains": ["A", "B", "E"],
+      "repo": "mall-dev",
+      "path": "document/ops/runbook/01-payment-callback-not-posted.md",
+      "review_status": "approved",
+      "valid_from": "2026-10-24T00:00:00Z",
+      "valid_until": null
+    },
+    {
+      "doc_id": "RB-STOCK-001",
+      "version": "v1",
+      "title": "秒杀库存不一致排查（Redis 余量 vs DB 目标余量）",
+      "scene": "seckill_stock_mismatch",
+      "domains": ["C"],
+      "repo": "mall-dev",
+      "path": "document/ops/runbook/02-seckill-stock-mismatch.md",
+      "review_status": "approved",
+      "valid_from": "2026-10-24T00:00:00Z",
+      "valid_until": null
+    },
+    {
+      "doc_id": "RB-REFUND-001",
+      "version": "v1",
+      "title": "退款状态排查（申请、发起、到账是三件事）",
+      "scene": "refund_status_unknown",
+      "domains": ["B", "D"],
+      "repo": "mall-dev",
+      "path": "document/ops/runbook/03-refund-state.md",
+      "review_status": "approved",
+      "valid_from": "2026-10-24T00:00:00Z",
+      "valid_until": null
+    }
+  ]
+}

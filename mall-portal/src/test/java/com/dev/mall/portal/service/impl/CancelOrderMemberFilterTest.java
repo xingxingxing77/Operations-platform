@@ -57,6 +57,9 @@ class CancelOrderMemberFilterTest {
         ReflectionTestUtils.setField(service, "orderMapper", orderMapper);
         ReflectionTestUtils.setField(service, "orderItemMapper", orderItemMapper);
         ReflectionTestUtils.setField(service, "portalOrderDao", portalOrderDao);
+        // L1b 事实记录器默认关闭（mock.isEnabled()=false）；字段必须非空，否则取消路径 NPE
+        ReflectionTestUtils.setField(service, "tradeFactRecorder",
+                Mockito.mock(com.dev.mall.portal.component.TradeFactRecorder.class));
     }
 
     @Test

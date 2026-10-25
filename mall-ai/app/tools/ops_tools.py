@@ -14,9 +14,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import copy
+import json
+import math
+import re
 from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from decimal import Decimal
 from typing import Any, Callable, Mapping
 
+from app import ops_state
 from app.tools.faq_tools import has_evidence
 
 #: db_readonly 单次返回行数上限（超出截断并在信封里标 truncated）
@@ -31,6 +39,106 @@ class QuerySpec:
     domain: str
     sql: str
     params: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ObjectScope:
+    """本次 run 允许访问的业务对象（由 incident 主对象与库内关系派生）。
+
+    `source` 记录解析来源（`incident.order_id` / `oms_order.order_sn->id` / `object-ambiguous:*` /
+    `scope-build-failed:*`），随证据 payload 落库，便于回看"为什么这个对象被允许"。
+    """
+
+    order_ids: frozenset[int] = frozenset()
+    order_sns: frozenset[str] = frozenset()
+    apply_ids: frozenset[int] = frozenset()
+    sku_ids: frozenset[int] = frozenset()
+    source: str = "none"
+
+    def reason_for(self, params: Mapping[str, Any]) -> str | None:
+        """参数对象越界时返回 reason；合法返回 None。`limit` 等非对象参数不参与。"""
+        if "order_id" in params and int(params["order_id"]) not in self.order_ids:
+            return "object-out-of-scope:order_id"
+        if "apply_id" in params and int(params["apply_id"]) not in self.apply_ids:
+            return "object-out-of-scope:apply_id"
+        if "sku_id" in params and int(params["sku_id"]) not in self.sku_ids:
+            return "object-out-of-scope:sku_id"
+        if "order_sn" in params:
+            if "object-ambiguous:order_sn" in self.source:
+                return "object-ambiguous:order_sn"
+            if (str(params["order_sn"]) not in self.order_sns
+                    or len(self.order_ids) != 1 or len(self.order_sns) != 1):
+                return "object-out-of-scope:order_sn"
+        return None
+
+
+def build_object_scope(incident: Mapping[str, Any], *, db_query: Callable[[str, dict], list]) -> ObjectScope:
+    """从 incident 主对象 + 库内关系派生允许对象；解析不唯一/失败时按空集 fail-closed。"""
+    order_ids: set[int] = set()
+    order_sns: set[str] = set()
+    apply_ids: set[int] = set()
+    sku_ids: set[int] = set()
+    sources: list[str] = []
+
+    raw_order_id = incident.get("order_id")
+    if isinstance(raw_order_id, int) and not isinstance(raw_order_id, bool) and raw_order_id > 0:
+        order_ids.add(raw_order_id)
+        sources.append("incident.order_id")
+    raw_sn = incident.get("order_sn")
+    if isinstance(raw_sn, str) and raw_sn.strip():
+        sn = raw_sn.strip()
+        try:
+            rows = list(db_query("SELECT id FROM oms_order WHERE order_sn = %(order_sn)s LIMIT 2",
+                                 {"order_sn": sn}) or [])
+        except (asyncio.CancelledError, ops_state.BudgetExhausted):
+            raise
+        except Exception as exc:
+            rows = []
+            sources.append(f"scope-build-failed:{type(exc).__name__}")
+        resolved = rows[0].get("id") if len(rows) == 1 and isinstance(rows[0], Mapping) else None
+        if type(resolved) is int and resolved > 0:
+            if order_ids and resolved not in order_ids:
+                return ObjectScope(source="object-out-of-scope:order_sn")
+            order_ids.add(resolved)
+            order_sns.add(sn)
+            sources.append("oms_order.order_sn->id")
+        elif len(rows) > 1:
+            sources.append("object-ambiguous:order_sn")
+        elif not any(s.startswith("scope-build-failed") for s in sources):
+            sources.append("object-not-found:order_sn")
+
+    for order_id in sorted(order_ids):
+        try:
+            applies = list(db_query(
+                "SELECT id FROM oms_order_return_apply WHERE order_id = %(order_id)s",
+                {"order_id": order_id}) or [])
+            apply_ids.update(int(r["id"]) for r in applies if isinstance(r.get("id"), int))
+            items = list(db_query(
+                "SELECT product_sku_id FROM oms_order_item WHERE order_id = %(order_id)s",
+                {"order_id": order_id}) or [])
+            sku_ids.update(int(r["product_sku_id"]) for r in items
+                           if isinstance(r.get("product_sku_id"), int))
+        except (asyncio.CancelledError, ops_state.BudgetExhausted):
+            raise
+        except Exception as exc:
+            sources.append(f"scope-build-failed:{type(exc).__name__}")
+
+    return ObjectScope(order_ids=frozenset(order_ids), order_sns=frozenset(order_sns),
+                       apply_ids=frozenset(apply_ids), sku_ids=frozenset(sku_ids),
+                       source=";".join(sources) or "none")
+
+
+def _object_ref_for(params: Mapping[str, Any], scope: ObjectScope | None = None) -> dict | None:
+    if "order_id" in params:
+        return {"type": "order", "id": int(params["order_id"])}
+    if "apply_id" in params:
+        return {"type": "return_apply", "id": int(params["apply_id"])}
+    if "sku_id" in params:
+        return {"type": "sku", "id": int(params["sku_id"])}
+    if "order_sn" in params and scope and len(scope.order_ids) == len(scope.order_sns) == 1:
+        if params["order_sn"] in scope.order_sns:
+            return {"type": "order", "id": next(iter(scope.order_ids))}
+    return None
 
 
 #: 调查查询目录（按 query_id 枚举，不接受裸 SQL；与 ops_rules 保持同一套白名单模板约束）
@@ -87,6 +195,158 @@ QUERY_CATALOG: tuple[QuerySpec, ...] = (
 
 QUERY_CATALOG_BY_ID: dict[str, QuerySpec] = {spec.query_id: spec for spec in QUERY_CATALOG}
 
+MAX_FACTS = 40
+MAX_FACT_STRING = 512
+MAX_FACT_BYTES = 16 * 1024
+_FACT_FIELDS = {
+    "order_snapshot": "id order_sn status pay_type total_amount pay_amount payment_time confirm_status receive_time delete_status create_time",
+    "order_history": "id order_id create_time order_status",
+    "payment_facts": "id order_sn status pay_type pay_amount total_amount payment_time",
+    "refund_state": "id order_id order_sn status refund_status return_amount",
+    "stock_snapshot": "id sku_code product_id stock lock_stock",
+    "order_stock_items": "id order_id product_id product_sku_id product_sku_code product_quantity",
+    "return_apply_state": "id order_id order_sn status refund_status handle_time create_time",
+    "es_sync_fail_list": "id product_id attempted_action attempts status create_time",
+    "comment_ai_fail_list": "id comment_id product_id attempted_action attempts status create_time",
+    "active_pay_query": "id order_id order_sn trade_status amount currency channel queried_at",
+    "trade_events": "id order_id order_sn event_type source occurred_at create_time outcome error_code",
+    "event_payload": "stage pay_type item_count trade_status total_amount outcome error_code",
+}
+_PRIMARY_PARAMS = {"order_snapshot": "order_id", "payment_facts": "order_id",
+                   "refund_state": "apply_id", "return_apply_state": "apply_id",
+                   "stock_snapshot": "sku_id", "active_pay_query": "order_id"}
+_REQUIRED_FIELDS = frozenset("id order_id order_sn status order_status trade_status event_type".split())
+
+
+def _failure(tool: str, reason: str, *, object_ref=None, source_ref=None, attempts: int = 1) -> dict:
+    """失败信封；`attempts` 是上游传输的真实尝试次数（有上游信封时透传，缺省 1）。"""
+    return {"ok": False, "tool": tool, "data": None, "object_ref": object_ref,
+            "source_ref": source_ref, "observed_at": datetime.now(timezone.utc).isoformat(),
+            "facts": None, "truncated": False, "evidence_id": None, "reason": reason,
+            "attempts": int(attempts or 1)}
+
+
+def _upstream_reason(result: Mapping, fallback: str) -> str:
+    reason = result.get("reason")
+    return reason if isinstance(reason, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", reason) else fallback
+
+
+def _check_binding(row: Mapping, params: Mapping, scope: ObjectScope | None,
+                   primary: str | None = None) -> None:
+    order_id = params.get("order_id")
+    if order_id is None and scope and len(scope.order_ids) == 1:
+        order_id = next(iter(scope.order_ids))
+    if "id" in row and primary:
+        expected = order_id if primary == "order_id" else params.get(primary)
+        if expected is None or type(row["id"]) is not int or row["id"] != expected:
+            raise ValueError("object-out-of-scope:returned-id")
+    if row.get("order_id") is not None:
+        if order_id is None or type(row["order_id"]) is not int or row["order_id"] != order_id:
+            raise ValueError("object-out-of-scope:returned-order_id")
+    if row.get("order_sn") is not None:
+        expected_sn = params.get("order_sn")
+        if expected_sn is None and scope and len(scope.order_sns) == len(scope.order_ids) == 1:
+            if order_id in scope.order_ids:
+                expected_sn = next(iter(scope.order_sns))
+        if expected_sn is None or row["order_sn"] != expected_sn:
+            raise ValueError("object-out-of-scope:returned-order_sn")
+
+
+def _project(row: Mapping, kind: str, cuts: set[str]) -> dict:
+    if not isinstance(row, Mapping):
+        raise ValueError("facts-bad-shape")
+    fact = {}
+    for key in _FACT_FIELDS[kind].split():
+        if key not in row:
+            continue
+        value = row[key]
+        if isinstance(value, (datetime, date)):
+            value = value.isoformat()
+        elif isinstance(value, Decimal):
+            value = str(value) if value.is_finite() else None
+        if not (value is None or isinstance(value, (str, int, float, bool))):
+            raise ValueError("facts-bad-shape")
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError("facts-bad-shape")
+        if isinstance(value, str) and len(value) > MAX_FACT_STRING:
+            if key in _REQUIRED_FIELDS or key.endswith(("_time", "_at")):
+                raise ValueError("facts-required-field-too-long")
+            value = value[:MAX_FACT_STRING]
+            cuts.add("strings")
+        fact[key] = value
+    if kind == "trade_events":
+        fact.setdefault("occurred_at", row.get("create_time") and fact.get("create_time"))
+        if isinstance(row.get("payload"), Mapping):
+            fact["payload"] = _project(row["payload"], "event_payload", cuts)
+    return fact
+
+
+def _project_rows(rows, kind: str, params: Mapping, scope: ObjectScope | None,
+                  cuts: set[str]) -> list[dict]:
+    if not isinstance(rows, list):
+        raise ValueError("facts-bad-shape")
+    facts = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise ValueError("facts-bad-shape")
+        _check_binding(row, params, scope, _PRIMARY_PARAMS.get(kind))
+        if kind == "trade_events" and isinstance(row.get("payload"), Mapping):
+            _check_binding(row["payload"], params, scope)
+        if len(facts) < MAX_FACTS:
+            facts.append(_project(row, kind, cuts))
+    if len(rows) > MAX_FACTS:
+        cuts.add("rows")
+    return facts
+
+
+def _bound_facts(facts, cuts: set[str]) -> None:
+    rows = facts if isinstance(facts, list) else facts.get("history")
+    if isinstance(rows, list) and isinstance(facts, dict) and len(facts) > 1 and len(rows) == MAX_FACTS:
+        rows.pop()
+        cuts.add("rows")
+    while len(json.dumps(facts, ensure_ascii=True, allow_nan=False).encode("utf-8")) > MAX_FACT_BYTES:
+        if not isinstance(rows, list) or not rows:
+            raise ValueError("facts-too-large")
+        rows.pop()
+        cuts.add("bytes")
+    if "bytes" in cuts and not rows:
+        raise ValueError("facts-too-large")
+
+
+async def _record_facts(tool, params, scope, facts, cuts, stats, domain, source_type,
+                        reference_id, evidence_sink, *, attempts: int = 1) -> dict:
+    """`attempts`：上游传输的真实尝试次数（HTTP 只读重试=2；DB 工具默认 1），进 L5c 调用轨迹。"""
+    try:
+        _bound_facts(facts, cuts)
+    except ValueError as exc:
+        return _failure(tool, str(exc))
+    observed_at = datetime.now(timezone.utc).isoformat()
+    rows = facts if isinstance(facts, list) else [facts, *facts.get("history", [])]
+    record_ids = [r["id"] for r in rows if r.get("id") is not None]
+    source_ref = {"kind": "db" if source_type == 1 else "http",
+                  "query_id": tool.split(":", 1)[-1], "record_ids": record_ids,
+                  "as_of": observed_at}
+    out = {"ok": True, "tool": tool, "object_ref": _object_ref_for(params, scope),
+           "source_ref": source_ref, "observed_at": observed_at, "facts": facts,
+           "attempts": int(attempts or 1),
+           "truncated": bool(cuts), "truncation": sorted(cuts), "evidence_id": None, "reason": None}
+    if evidence_sink is not None:
+        payload = {**stats, **{k: v for k, v in out.items() if k not in ("ok", "tool")},
+                   "scope_source": scope.source if scope else None}
+        record = {"domain": domain, "source_type": source_type, "reference_id": reference_id,
+                  "payload": copy.deepcopy(payload)}
+        try:
+            evidence_id = await asyncio.to_thread(evidence_sink, record)
+        except (asyncio.CancelledError, ops_state.BudgetExhausted):
+            raise
+        except Exception:
+            return _failure(tool, "evidence-write-failed", object_ref=out["object_ref"], source_ref=source_ref)
+        if type(evidence_id) is not int or evidence_id <= 0:
+            return _failure(tool, "evidence-write-failed", object_ref=out["object_ref"], source_ref=source_ref)
+        out["evidence_id"] = evidence_id
+    out["data"] = copy.deepcopy(facts)
+    return out
+
 #: 非 db_readonly 工具的参数名（与各工具内联校验的键集保持一致；是渲染给模型看的参数清单的唯一来源）
 _NON_DB_TOOL_PARAMS: dict[str, tuple[str, ...]] = {
     "active_pay_query": ("order_sn",),
@@ -120,12 +380,39 @@ TOOL_WHITELIST: dict[str, frozenset[str]] = {
 }
 
 
+#: 工具 → 依赖键（L5b 同 run 依赖短路与 L5c 调用轨迹的 `dependency` 字段共用此表）；
+#: db_readonly:* 统一记 "db"，HTTP 类按依赖面分键，检索记 "es"
+_TOOL_DEPENDENCY_BY_NAME: dict[str, str] = {
+    "active_pay_query": "portal-payments",
+    "order_timeline": "portal-timeline",
+    "trade_events": "portal-trade-events",
+    "search_runbook": "es",
+}
+
+
+def _dependency_of(tool_name: str) -> str:
+    return "db" if tool_name.startswith("db_readonly:") else _TOOL_DEPENDENCY_BY_NAME.get(tool_name, "unknown")
+
+
+def _stamp_trace_fields(envelope: dict, tool_name: str) -> dict:
+    """给工具信封补两枚轨迹字段（L5c）：`dependency`（依赖键）与 `attempts`（工具执行次数）。
+
+    `attempts` 默认 1；传输层（HTTP 只读重试）上报的真实尝试次数优先（setdefault 不覆盖）。
+    只加字段不改已有键：任何测试对信封既有键的断言不受影响。
+    """
+    if isinstance(envelope, dict):
+        envelope.setdefault("attempts", 1)
+        envelope["dependency"] = _dependency_of(tool_name)
+    return envelope
+
+
 def build_domain_tools(role: str, *, db_query: Callable[[str, dict], list] | None = None,
                        pay_query: Callable | None = None,
                        order_timeline: Callable | None = None,
                        trade_events: Callable | None = None,
                        runbook_search: Any | None = None,
-                       evidence_sink: Callable[[dict], None] | None = None) -> dict[str, Callable]:
+                       evidence_sink: Callable[[dict], None] | None = None,
+                       scope: ObjectScope | None = None) -> dict[str, Callable]:
     """按角色装配白名单内的工具（越权工具在装配阶段就不出现，这是分权的落点）；未知角色抛 ValueError。"""
     names = TOOL_WHITELIST.get(role)
     if names is None:
@@ -133,16 +420,27 @@ def build_domain_tools(role: str, *, db_query: Callable[[str, dict], list] | Non
     tools: dict[str, Callable] = {}
     for name in sorted(names):
         if name.startswith("db_readonly:"):
-            tools[name] = _db_readonly_tool(name.split(":", 1)[1], role, db_query, evidence_sink)
+            tools[name] = _db_readonly_tool(name.split(":", 1)[1], role, db_query,
+                                            evidence_sink, scope)
         elif name == "active_pay_query":
-            tools[name] = _pay_query_tool(pay_query, evidence_sink)
+            tools[name] = _pay_query_tool(pay_query, evidence_sink, scope)
         elif name == "order_timeline":
-            tools[name] = _timeline_tool(order_timeline, evidence_sink)
+            tools[name] = _timeline_tool(order_timeline, evidence_sink, scope)
         elif name == "trade_events":
-            tools[name] = _trade_events_tool(trade_events, evidence_sink)
+            tools[name] = _trade_events_tool(trade_events, evidence_sink, scope)
         elif name == "search_runbook":
             tools[name] = _runbook_tool(runbook_search)
-    return tools
+    # 统一在装配出口盖轨迹字段：dependency / attempts（内层各工具保持只管自己的信封语义）
+    return {name: _stamp_wrap(call, name) for name, call in tools.items()}
+
+
+def _stamp_wrap(call: Callable, tool_name: str) -> Callable:
+    """把 `_stamp_trace_fields` 包在工具闭包外层（保持原闭包签名与异常语义）。"""
+
+    async def stamped(params):
+        return _stamp_trace_fields(await call(params), tool_name)
+
+    return stamped
 
 
 def _validate_params(spec: QuerySpec, params: Mapping[str, Any]) -> tuple[dict, str | None]:
@@ -162,62 +460,90 @@ def _validate_params(spec: QuerySpec, params: Mapping[str, Any]) -> tuple[dict, 
     return given, None
 
 
-def _db_readonly_tool(query_id: str, role: str, db_query, evidence_sink) -> Callable:
-    """构造某条 db_readonly 查询的闭包：参数校验 → 注入执行 → 行截断 → 仅成功时写 evidence_sink。"""
+def _db_readonly_tool(query_id: str, role: str, db_query, evidence_sink,
+                      scope: ObjectScope | None = None) -> Callable:
+    """构造某条 db_readonly 查询的闭包：参数/对象范围校验 → 注入执行（线程池）→ 行截断 → 成功才写证据。"""
     spec = QUERY_CATALOG_BY_ID[query_id]
     tool_name = f"db_readonly:{query_id}"
 
     async def call(params: Mapping[str, Any]) -> dict:
         validated, error = _validate_params(spec, params)
         if error:
-            return {"ok": False, "tool": tool_name, "reason": error}
+            return _failure(tool_name, error)
+        if scope is not None:
+            reason = scope.reason_for(validated)
+            if reason:
+                return _failure(tool_name, reason)
         if db_query is None:
-            return {"ok": False, "tool": tool_name, "reason": "db-not-configured"}
+            return _failure(tool_name, "db-not-configured")
         try:
-            rows = list(db_query(spec.sql, validated) or [])
-        except Exception as exc:   # 注入依赖失败一律降级为信封，不把异常抛给调用方
-            return {"ok": False, "tool": tool_name, "reason": f"db-error:{type(exc).__name__}"}
-        truncated = len(rows) > MAX_ROWS
-        rows = rows[:MAX_ROWS]
-        evidence_id = None
-        if evidence_sink is not None:
-            evidence_id = evidence_sink({"domain": role, "source_type": 1, "reference_id": query_id,
-                                         "payload": {"params": validated, "row_count": len(rows)}})
-        return {"ok": True, "tool": tool_name, "data": rows, "truncated": truncated,
-                "evidence_id": evidence_id}
+            rows = list(await asyncio.to_thread(db_query, spec.sql, dict(validated)) or [])
+        except (asyncio.CancelledError, ops_state.BudgetExhausted):
+            raise
+        except Exception as exc:
+            return _failure(tool_name, f"db-error:{type(exc).__name__}")
+        cuts: set[str] = set()
+        try:
+            facts = _project_rows(rows, query_id, validated, scope, cuts)
+        except ValueError as exc:
+            return _failure(tool_name, str(exc))
+        return await _record_facts(tool_name, validated, scope, facts, cuts,
+                                   {"params": validated, "row_count": min(len(rows), MAX_ROWS)},
+                                   role, 1, query_id, evidence_sink)
 
     return call
 
 
-def _pay_query_tool(pay_query, evidence_sink) -> Callable:
+def _pay_query_tool(pay_query, evidence_sink, scope: ObjectScope | None = None) -> Callable:
     """构造 `active_pay_query(order_sn)`：支付通道实时查单，白名单只挂给支付域 B。"""
 
     async def call(params: Mapping[str, Any]) -> dict:
         tool_name = "active_pay_query"
         order_sn = params.get("order_sn") if isinstance(params, Mapping) else None
-        if not isinstance(order_sn, str) or not order_sn.strip():
-            return {"ok": False, "tool": tool_name, "reason": "invalid-params:order_sn"}
+        if (not isinstance(order_sn, str) or not order_sn.strip()
+                or len(order_sn.strip()) > MAX_FACT_STRING):
+            return _failure(tool_name, "invalid-params:order_sn")
+        if set(params) != {"order_sn"}:
+            return _failure(tool_name, "invalid-params:keys")
+        validated = {"order_sn": order_sn.strip()}
+        if scope is not None:
+            reason = scope.reason_for(validated)
+            if reason:
+                return _failure(tool_name, reason)
         if pay_query is None:
-            return {"ok": False, "tool": tool_name, "reason": "channel-not-configured"}
+            return _failure(tool_name, "channel-not-configured")
         try:
-            result = await pay_query(order_sn.strip())
+            result = await pay_query(validated["order_sn"])
+        except (asyncio.CancelledError, ops_state.BudgetExhausted):
+            raise
         except Exception as exc:
-            return {"ok": False, "tool": tool_name, "reason": f"channel-error:{type(exc).__name__}"}
+            return _failure(tool_name, f"channel-error:{type(exc).__name__}")
         if not isinstance(result, Mapping):
-            return {"ok": False, "tool": tool_name, "reason": "channel-bad-shape"}
-        out = dict(result)
-        if result.get("ok") and evidence_sink is not None:
-            data = result.get("data") or {}
-            out["evidence_id"] = evidence_sink({"domain": "B", "source_type": 2,
-                                                "reference_id": order_sn.strip(),
-                                                "payload": {"trade_status": data.get("trade_status"),
-                                                            "amount": data.get("amount")}})
-        return out
+            return _failure(tool_name, "channel-bad-shape")
+        if result.get("ok") is not True:
+            return _failure(tool_name, _upstream_reason(result, "channel-rejected"),
+                            attempts=int(result.get("attempts") or 1))
+        cuts: set[str] = set()
+        data = result.get("data")
+        if not isinstance(data, Mapping):
+            return _failure(tool_name, "channel-bad-shape")
+        try:
+            _check_binding(result, validated, scope, "order_id")
+            _check_binding(data, validated, scope, "order_id")
+            facts = _project(data, tool_name, cuts)
+        except ValueError as exc:
+            return _failure(tool_name, str(exc))
+        if not facts:
+            return _failure(tool_name, "no-evidence")
+        return await _record_facts(tool_name, validated, scope, facts, cuts,
+                                   {"trade_status": facts.get("trade_status"), "amount": facts.get("amount")},
+                                   "B", 2, validated["order_sn"], evidence_sink,
+                                   attempts=int(result.get("attempts") or 1))
 
     return call
 
 
-def _timeline_tool(order_timeline, evidence_sink) -> Callable:
+def _timeline_tool(order_timeline, evidence_sink, scope: ObjectScope | None = None) -> Callable:
     """构造 `order_timeline(order_id)`：订单操作时间线，白名单只挂给订单域 A。"""
 
     async def call(params: Mapping[str, Any]) -> dict:
@@ -225,6 +551,10 @@ def _timeline_tool(order_timeline, evidence_sink) -> Callable:
         order_id = params.get("order_id") if isinstance(params, Mapping) else None
         if not isinstance(order_id, int) or isinstance(order_id, bool) or order_id < 1:
             return {"ok": False, "tool": tool_name, "reason": "invalid-params:order_id"}
+        if scope is not None:
+            reason = scope.reason_for({"order_id": order_id})
+            if reason:
+                return {"ok": False, "tool": tool_name, "reason": reason}
         if order_timeline is None:
             return {"ok": False, "tool": tool_name, "reason": "portal-not-configured"}
         try:
@@ -236,15 +566,17 @@ def _timeline_tool(order_timeline, evidence_sink) -> Callable:
         out = dict(result)
         if result.get("ok") and evidence_sink is not None:
             data = result.get("data") or {}
-            out["evidence_id"] = evidence_sink({"domain": "A", "source_type": 2,
-                                                "reference_id": f"order:{order_id}",
-                                                "payload": {"history": len(data.get("history") or [])}})
+            record = {"domain": "A", "source_type": 2, "reference_id": f"order:{order_id}",
+                      "payload": {"history": len(data.get("history") or []),
+                                  "object_ref": {"type": "order", "id": order_id},
+                                  "scope_source": scope.source if scope else None}}
+            out["evidence_id"] = await asyncio.to_thread(evidence_sink, record)
         return out
 
     return call
 
 
-def _trade_events_tool(trade_events, evidence_sink) -> Callable:
+def _trade_events_tool(trade_events, evidence_sink, scope: ObjectScope | None = None) -> Callable:
     """构造 `trade_events(order_id)`：读订单交易事件，走 portal 的 `GET /internal/ops/trade-events`。
 
     它是"回调到达但被拒"这类问题从 unknown 变成实据的证据来源之一：
@@ -265,6 +597,10 @@ def _trade_events_tool(trade_events, evidence_sink) -> Callable:
         order_id = params["order_id"]
         if not isinstance(order_id, int) or isinstance(order_id, bool) or order_id < 1:
             return {"ok": False, "tool": tool_name, "reason": "invalid-params:value:order_id"}
+        if scope is not None:
+            reason = scope.reason_for({"order_id": order_id})
+            if reason:
+                return {"ok": False, "tool": tool_name, "reason": reason}
         if trade_events is None:
             return {"ok": False, "tool": tool_name, "reason": "portal-not-configured"}
         try:
@@ -276,11 +612,13 @@ def _trade_events_tool(trade_events, evidence_sink) -> Callable:
         out = dict(result)
         if result.get("ok") and evidence_sink is not None:
             rows = result.get("data") or []
-            out["evidence_id"] = evidence_sink({"domain": "E", "source_type": 2,
-                                                "reference_id": f"trade-events:{order_id}",
-                                                "payload": {"event_count": len(rows),
-                                                            "event_types": sorted({str(r.get("event_type"))
-                                                                                   for r in rows if isinstance(r, Mapping)})}})
+            record = {"domain": "E", "source_type": 2, "reference_id": f"trade-events:{order_id}",
+                      "payload": {"event_count": len(rows),
+                                  "event_types": sorted({str(r.get("event_type"))
+                                                         for r in rows if isinstance(r, Mapping)}),
+                                  "object_ref": {"type": "order", "id": order_id},
+                                  "scope_source": scope.source if scope else None}}
+            out["evidence_id"] = await asyncio.to_thread(evidence_sink, record)
         return out
 
     return call

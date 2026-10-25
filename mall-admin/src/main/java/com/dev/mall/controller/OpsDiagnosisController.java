@@ -206,8 +206,12 @@ public class OpsDiagnosisController {
 
     /** 插入一条运行记录并返回自增主键；取不到主键视为失败。 */
     private long insertRun(Connection c, long incidentId) throws SQLException {
+        // 补课线 L0a：受理时固定排队截止（120s）与收敛 SLO 截止（+5s）；领取后由过程改写为执行截止 + 5s
         try (PreparedStatement ps = c.prepareStatement(
-                "INSERT INTO ops_diagnosis_run (incident_id) VALUES (?)", Statement.RETURN_GENERATED_KEYS)) {
+                "INSERT INTO ops_diagnosis_run (incident_id, queue_deadline_at, convergence_deadline_at)"
+                        + " VALUES (?, DATE_ADD(NOW(), INTERVAL 120 SECOND),"
+                        + " DATE_ADD(DATE_ADD(NOW(), INTERVAL 120 SECOND), INTERVAL 5 SECOND))",
+                Statement.RETURN_GENERATED_KEYS)) {
             ps.setLong(1, incidentId);
             ps.executeUpdate();
             try (ResultSet keys = ps.getGeneratedKeys()) {
@@ -272,7 +276,14 @@ public class OpsDiagnosisController {
     public CommonResult<Map<String, Object>> detail(@PathVariable("runId") Long runId) {
         try (Connection c = dataSource.getConnection()) {
             Map<String, Object> run = jdbcOne(c, "SELECT id, incident_id, status, hypotheses, missing_evidence,"
-                    + " diagnosis, step_trace, model_version, create_time, finished_at"
+                    + " diagnosis, step_trace, model_version, create_time, finished_at,"
+                    + " queue_deadline_at, started_at, deadline_at, convergence_deadline_at,"
+                    + " terminal_reason, snapshot_version, plan_generation_status, plan_generation_reason,"
+                    + " last_event_seq, heartbeat_at,"
+                    + " CASE WHEN status = 1 AND queue_deadline_at < NOW() THEN 'QUEUE_TIMEOUT'"
+                    + "      WHEN status IN (2, 6) AND deadline_at < NOW() THEN 'EXECUTION_DEADLINE_EXCEEDED'"
+                    + "      WHEN status IN (2, 6) AND lease_until < NOW() THEN 'LEASE_EXPIRED'"
+                    + "      ELSE NULL END AS health_reason"
                     + " FROM ops_diagnosis_run WHERE id = ?", runId);
             if (run == null) {
                 return CommonResult.failed(RUN_NOT_FOUND);
@@ -287,7 +298,19 @@ public class OpsDiagnosisController {
             data.put("step_trace", json(run.get("step_trace")));
             data.put("model_version", run.get("model_version"));
             data.put("create_time", run.get("create_time"));
+            data.put("queued_at", run.get("create_time"));
+            data.put("started_at", run.get("started_at"));
+            data.put("queue_deadline_at", run.get("queue_deadline_at"));
+            data.put("deadline_at", run.get("deadline_at"));
+            data.put("convergence_deadline_at", run.get("convergence_deadline_at"));
             data.put("finished_at", run.get("finished_at"));
+            data.put("terminal_reason", run.get("terminal_reason"));
+            data.put("snapshot_version", run.get("snapshot_version"));
+            data.put("plan_generation_status", run.get("plan_generation_status"));
+            data.put("plan_generation_reason", run.get("plan_generation_reason"));
+            data.put("last_event_seq", run.get("last_event_seq"));
+            data.put("last_progress_at", run.get("heartbeat_at"));
+            data.put("health_reason", run.get("health_reason"));
             List<Map<String, Object>> agents = assembleAgents(c, runId);
             List<Map<String, Object>> summary = new ArrayList<>();
             for (Map<String, Object> agent : agents) {

@@ -20,7 +20,8 @@ EVENT_TYPES: tuple[str, ...] = (
     "run_queued", "agent.started", "agent.handoff", "tool.completed", "evidence.added",
     "agent.message", "agent.completed", "agent.failed", "hypothesis_updated",
     "evidence_collected", "node_started", "node_completed", "diagnosis_completed",
-    "repair_plan_created", "run_cancelled", "run_failed", "heartbeat",
+    "repair_plan_created", "run_completed", "run_insufficient_evidence", "run_cancelling",
+    "run_cancelled", "run_failed", "heartbeat",
 )
 
 
@@ -101,7 +102,7 @@ def node_completed(run_id: int, node: str) -> dict:
 
 def diagnosis_completed(run_id: int, confidence: float,
                         root_cause_candidates: list, missing_evidence: list) -> dict:
-    """诊断定稿。事件名固定为 diagnosis_completed，不用 run.completed（run 可能后续还有修复阶段）。"""
+    """诊断分析阶段定稿（**不是 run 终态**；run 终态另发 run_completed/run_failed/…）。"""
     return _evt("diagnosis_completed", run_id, confidence=confidence,
                 rootCauseCandidates=list(root_cause_candidates),
                 missingEvidence=list(missing_evidence))
@@ -120,6 +121,21 @@ def run_cancelled(run_id: int, reason: str) -> dict:
 def run_failed(run_id: int, error: str) -> dict:
     """run 终态 FAILED。"""
     return _evt("run_failed", run_id, error=error)
+
+
+def run_completed(run_id: int) -> dict:
+    """run 终态 DONE（唯一正常完成终态；与阶段完成 diagnosis_completed 分开）。"""
+    return _evt("run_completed", run_id)
+
+
+def run_insufficient_evidence(run_id: int, reason: str = "") -> dict:
+    """run 终态 INSUFFICIENT_EVIDENCE。"""
+    return _evt("run_insufficient_evidence", run_id, reason=reason)
+
+
+def run_cancelling(run_id: int, actor: str) -> dict:
+    """取消请求已受理（CANCELLING，非终态；收敛到 CANCELLED 后发 run_cancelled）。"""
+    return _evt("run_cancelling", run_id, actor=actor)
 
 
 def heartbeat(run_id: int) -> dict:

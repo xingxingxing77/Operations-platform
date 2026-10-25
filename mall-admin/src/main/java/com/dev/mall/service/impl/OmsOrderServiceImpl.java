@@ -47,6 +47,9 @@ public class OmsOrderServiceImpl implements OmsOrderService {
     private OmsOrderOperateHistoryDao orderOperateHistoryDao;
     @Autowired
     private OmsOrderOperateHistoryMapper orderOperateHistoryMapper;
+    /** L1b 发货事实：后台是发货阶段唯一写入点。开关 mall.trade-fact.enabled 默认关闭。 */
+    @Autowired
+    private com.dev.mall.component.TradeFactRecorder tradeFactRecorder;
 
     @Override
     public List<OmsOrder> list(OmsOrderQueryParam queryParam, Integer pageSize, Integer pageNum) {
@@ -77,8 +80,13 @@ public class OmsOrderServiceImpl implements OmsOrderService {
         }
         OmsOrderExample shippableExample = new OmsOrderExample();
         shippableExample.createCriteria().andIdIn(submitted).andStatusEqualTo(1);
-        Set<Long> shippable = orderMapper.selectByExample(shippableExample).stream()
+        List<OmsOrder> shippableOrders = orderMapper.selectByExample(shippableExample);
+        Set<Long> shippable = shippableOrders.stream()
                 .map(OmsOrder::getId).collect(Collectors.toSet());
+        Map<Long, String> orderSnById = new java.util.HashMap<>();
+        for (OmsOrder order : shippableOrders) {
+            orderSnById.put(order.getId(), order.getOrderSn());
+        }
         if (shippable.isEmpty()) {
             Asserts.fail("所提交的订单都不是「待发货」状态（发货只允许 status=1 的订单）");
         }
@@ -102,7 +110,30 @@ public class OmsOrderServiceImpl implements OmsOrderService {
                     return history;
                 }).collect(Collectors.toList());
         orderOperateHistoryDao.insertList(operateHistoryList);
+        // L1b：发货事实与业务更新同事务；物流单号只落脱敏摘要（单号本身是外部边界证据，保留尾号即可）
+        if (tradeFactRecorder.isEnabled()) {
+            Date shippedAt = new Date();
+            for (OmsOrderDeliveryParam param : deliverable) {
+                tradeFactRecorder.recordOrderStage("ship", param.getOrderId(),
+                        orderSnById.get(param.getOrderId()),
+                        "ship:" + param.getOrderId(),
+                        com.dev.mall.component.TradeFactRecorder.STATE_SUCCEEDED,
+                        shippedAt,
+                        com.dev.mall.component.TradeFactRecorder.SOURCE_ADMIN_SHIP,
+                        com.dev.mall.component.TradeFactRecorder.payload(
+                                "delivery_company", param.getDeliveryCompany(),
+                                "delivery_sn_tail", tail(param.getDeliverySn(), 4)));
+            }
+        }
         return count;
+    }
+
+    /** 只留尾部若干位；空值与过短值原样返回（不补位、不造值）。 */
+    private static String tail(String value, int keep) {
+        if (value == null || value.length() <= keep) {
+            return value;
+        }
+        return value.substring(value.length() - keep);
     }
 
     /**

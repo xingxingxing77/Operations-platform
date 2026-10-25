@@ -48,6 +48,9 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
     private OmsOrderItemMapper orderItemMapper;
     @Autowired
     private UmsMemberService memberService;
+    /** L1b 业务阶段事实：售后受理与退款申请是两条不同的阶段，⛔ 受理不等于退款完成。 */
+    @Autowired
+    private com.dev.mall.portal.component.TradeFactRecorder tradeFactRecorder;
 
     /** 会员对订单中的商品发起退货申请；归属、订单状态与重复申请都在写库前校验。 */
     @Override
@@ -95,7 +98,31 @@ public class OmsPortalOrderReturnApplyServiceImpl implements OmsPortalOrderRetur
         realApply.setProofPics(returnApply.getProofPics());
         realApply.setStatus(0);
         realApply.setCreateTime(new Date());
-        return returnApplyMapper.insert(realApply);
+        int inserted = returnApplyMapper.insert(realApply);
+        if (tradeFactRecorder.isEnabled()) {
+            // 两条事实：受理（after_sale）与退款申请（refund_request）。退款是否到账由 payment 域另记，
+            // 这里 state 只表示"申请已受理"，⛔ 不写成退款成功。
+            Long applyId = realApply.getId();
+            String sourceEventId = "return-apply:" + applyId;
+            tradeFactRecorder.record("after_sale", com.dev.mall.portal.component.TradeFactRecorder.FLOW_NORMAL,
+                    "return_apply", applyId, order.getId(), order.getOrderSn(), sourceEventId,
+                    com.dev.mall.portal.component.TradeFactRecorder.STATE_SUCCEEDED,
+                    realApply.getCreateTime(),
+                    com.dev.mall.portal.component.TradeFactRecorder.SOURCE_AFTER_SALE, sourceEventId,
+                    com.dev.mall.portal.component.TradeFactRecorder.payload(
+                            "product_id", realApply.getProductId(),
+                            "product_count", realApply.getProductCount(),
+                            "apply_status", 0));
+            tradeFactRecorder.record("refund_request", com.dev.mall.portal.component.TradeFactRecorder.FLOW_NORMAL,
+                    "return_apply", applyId, order.getId(), order.getOrderSn(), sourceEventId,
+                    com.dev.mall.portal.component.TradeFactRecorder.STATE_SUCCEEDED,
+                    realApply.getCreateTime(),
+                    com.dev.mall.portal.component.TradeFactRecorder.SOURCE_AFTER_SALE, sourceEventId,
+                    com.dev.mall.portal.component.TradeFactRecorder.payload(
+                            "return_amount", realApply.getReturnAmount(),
+                            "refund_status", "requested"));
+        }
+        return inserted;
     }
 
     /** 分页查询当前会员的退货申请列表（不含详情字段）。 */

@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""MallOps 检测作业（手动单次 CLI：`python -m jobs.ops_detect [--rule A1] [--dry-run]`）。
+"""MallOps 检测作业（CLI 单轮 `python -m jobs.ops_detect`；常驻调度 `jobs/ops_detect_daemon.py`）。
 
 一跑做三件事：扫库（`ops_reader` 白名单 SQL）→ A1 规则走主动查单三分流（判定语义与 Java 侧
 `AlipayServiceImpl.query` 一致：TRADE_SUCCESS + 金额相符才算真实异常）→ 建/归并 incident
 并附首批证据（`ops_writer`）。
 
-约束：v1 只做手动单次，不布定时调度。查单失败/通道不可用记为扫描失败，不建事件（fail-closed）。
+约束：单轮 CLI 与常驻调度共用 `sweep`；SQL 规则按 keyset 游标分页，事件/证据/游标同事务；查单失败/通道不可用记为扫描失败，不建事件（fail-closed）。
 
 RuleReport 各计数字段的含义：
 - `scanned/hits`：SQL 扫到的行数 / 逐行处理的行数；
@@ -23,11 +23,15 @@ import datetime as dt
 import sys
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+from uuid import uuid4
 
 import httpx
 
 from app import db_ops, ops_rules
 from app.ops_rules import RULES, RULES_BY_ID, Rule
+
+#: 规则集版本：规则 SQL/判定语义变更时 +1；游标按版本重置，⛔ 混版续扫
+RULE_SET_VERSION = "2026-10-24"
 
 #: 单次主动查单的超时上限（秒），用于尽快失败而不是拖慢整轮扫描
 QUERY_TIMEOUT = 5.0
@@ -89,12 +93,15 @@ class RuleReport:
     normal: int = 0
     unknown: int = 0
     failed: int = 0
+    evidence: int = 0
+    pages: int = 0
     note: str = ""
 
 
 @dataclass
 class Report:
     rules: list[RuleReport] = field(default_factory=list)
+    backlog: "BacklogReport | None" = None   # 证据补偿队列读数（compensate=True 时才有）
 
     def by_rule(self, rule_id: str) -> RuleReport | None:
         for rr in self.rules:
@@ -132,7 +139,7 @@ def _evidence_snapshot_row(rule: Rule, row: dict) -> tuple[int, str, dict]:
 
 
 def _process_hit(rule: Rule, row: dict, portal_query, writer,
-                 rr: RuleReport, dry_run: bool) -> None:
+                 rr: RuleReport, dry_run: bool, manage_transaction: bool = True) -> None:
     fp = ops_rules.fingerprint(rule, row)
     if rule.rule_id == "A1":
         order_id, order_sn = int(row["id"]), row.get("order_sn")
@@ -168,28 +175,94 @@ def _process_hit(rule: Rule, row: dict, portal_query, writer,
     if dry_run:
         rr.note = "dry-run（未落库）"
         return
-    incident_id, created = db_ops.upsert_incident(
+    # L1a：事件 upsert 与证据补齐在同一个过程事务里；归并分支也补证据（按引用幂等）
+    _incident_id, created, evidence_inserted = db_ops.upsert_incident_with_evidence(
         writer, fingerprint=fp, incident_type=incident_type, severity=severity, title=title,
         order_id=int(row["id"]) if rule.object_name == "oms_order" else
         (int(row["order_id"]) if "order_id" in row else None),
-        order_sn=row.get("order_sn"))
+        order_sn=row.get("order_sn"), evidences=evidences,
+        manage_transaction=manage_transaction)
+    rr.evidence += evidence_inserted
     if created:
         rr.created += 1
-        # 首批证据只在事件新建时写入；归并分支拿不到事件 id（ops_writer 对 ops_incident 没有 SELECT 权限）
-        for source_type, reference_id, payload in evidences:
-            db_ops.append_evidence(writer, incident_id=incident_id, source_type=source_type,
-                                   reference_id=reference_id, payload=payload)
     else:
         rr.merged += 1
+
+
+def _paged_sql(rule: Rule) -> str:
+    """在规则 SQL 的 ORDER BY 前注入 keyset 条件；规则 SQL 均为单表/已限定列，cursor_field 由注册表给定。"""
+    sql = rule.sql or ""
+    if "%(cursor)s" in sql:
+        return sql
+    clause = f" AND {rule.cursor_field} > %(cursor)s AND {rule.cursor_field} <= %(upper)s"
+    return sql.replace(" ORDER BY", clause + " ORDER BY", 1)
+
+
+def _upper_bound(reader, rule: Rule) -> int:
+    """本轮固化上界 = 对象表当前最大 id；之后插入的新行留给下一轮。"""
+    rows = db_ops.scan(reader, f"SELECT COALESCE(MAX(id), 0) AS max_id FROM {rule.object_name}", {})
+    return int(rows[0]["max_id"]) if rows else 0
+
+
+def _run_sql_paged(rule: Rule, reader, writer, portal_query, rr: RuleReport,
+                   params: dict, dry_run: bool, cursor_store) -> None:
+    """keyset 分页扫完一条 SQL 规则：游标与命中写同事务；失败页不推进游标。"""
+    state = cursor_store.load(rule.rule_id)
+    if state.get("rule_version") != cursor_store.rule_version:
+        cursor, upper, scan_id = 0, 0, uuid4().hex
+    else:
+        cursor = int(state.get("cursor_key") or 0)
+        upper = int(state.get("upper_bound") or 0)
+        scan_id = state.get("scan_id") or uuid4().hex
+    if upper == 0:
+        upper = _upper_bound(reader, rule)
+        if cursor > upper:   # 表被清理/回滚过：从头上重扫，避免游标悬空
+            cursor = 0
+    batch = max(1, int(params.get("batch") or 200))
+    while True:
+        page_params = {**params, "cursor": cursor, "upper": upper}
+        rows = list(db_ops.scan(reader, _paged_sql(rule), page_params) or [])
+        if not rows:
+            writer.begin()
+            try:
+                cursor_store.save(rule.rule_id, cursor_key=upper, upper_bound=0, scan_id=scan_id)
+                writer.commit()
+            except Exception:
+                writer.rollback()
+                raise
+            return
+        writer.begin()
+        try:
+            for row in rows:
+                rr.scanned += 1
+                rr.hits += 1
+                _process_hit(rule, row, portal_query, writer, rr, dry_run,
+                             manage_transaction=False)
+            last = int(rows[-1][rule.cursor_field.split(".")[-1]])
+            finished = len(rows) < batch or last >= upper
+            cursor_store.save(rule.rule_id,
+                              cursor_key=(upper if finished else last),
+                              upper_bound=(0 if finished else upper),
+                              scan_id=scan_id)
+            writer.commit()
+        except Exception:
+            writer.rollback()
+            raise
+        rr.pages += 1
+        cursor = max(cursor, last)
+        if finished:
+            return
 
 
 def run_detection(reader, writer, portal_query, *, stock_anomalies=None,
                   seckill_mismatches=None,
                   rule_ids: list[str] | None = None, params: dict | None = None,
-                  dry_run: bool = False) -> Report:
+                  dry_run: bool = False, cursor_store=None,
+                  compensate: bool = False) -> Report:
     """扫一轮库。回调约定：`portal_query(order_id, order_sn) -> QueryFact` 主动查单；
     `stock_anomalies() -> list[dict]` 与 `seckill_mismatches() -> list[dict]` 分别是 C1/C2 规则的
-    HTTP 取数器，未传入时对应规则记为 failed。"""
+    HTTP 取数器，未传入时对应规则记为 failed。
+    `compensate=True`：规则跑完后执行证据补偿阶段（缺证事件入队 + 批量补齐）；dry-run 不跑。"""
     if rule_ids:
         unknown_ids = set(rule_ids) - set(RULES_BY_ID)
         if unknown_ids:
@@ -207,6 +280,14 @@ def run_detection(reader, writer, portal_query, *, stock_anomalies=None,
         if rule.source == "needs_grant":
             rr.status = "needs_grant"
             rr.note = rule.impl_ref
+            continue
+        if rule.source == "sql" and cursor_store is not None:
+            try:
+                _run_sql_paged(rule, reader, writer, portal_query, rr, params, dry_run,
+                               cursor_store)
+            except Exception as exc:
+                rr.status = "failed"
+                rr.note = f"{type(exc).__name__}: {exc}"
             continue
         try:
             if rule.source == "http":
@@ -230,7 +311,164 @@ def run_detection(reader, writer, portal_query, *, stock_anomalies=None,
             except Exception as exc:
                 rr.failed += 1
                 rr.note = f"{type(exc).__name__}: {exc}"
+    if compensate and not dry_run:
+        report.backlog = BacklogReport()
+        compensate_evidence_backlog(reader, writer, portal_query, report.backlog)
     return report
+
+
+# ---------------------------------------------------------------------------
+# 证据补偿队列（L1a）：历史缺证据 / 跨源证据的可恢复补齐
+# ---------------------------------------------------------------------------
+
+#: 每轮补偿处理的任务上限（有界批次；积压按轮消化，⛔ 单轮无界）
+BACKLOG_DRAIN_LIMIT = 20
+
+#: 跨源补证 = 支付不一致族事件（缺通道读数就说不清结论），可重查通道补齐
+_CHANNEL_BACKFILL_TYPES = ("PAY_ORDER_MISMATCH", "PAY_AMOUNT_MISMATCH")
+
+
+@dataclass
+class BacklogReport:
+    """补偿队列一轮的执行读数；`failed 存量 > 0` 或 `pending 持续增长` 是告警读数。"""
+
+    enqueued: int = 0        # 本轮新入队（幂等去重后的净增）
+    done: int = 0            # 本轮补齐完成
+    retried: int = 0         # 通道仍不可用 ⇒ attempts+1 留 PENDING 下轮再试
+    failed_now: int = 0      # 本轮达到尝试上限转 FAILED
+    pending: int = 0         # drain 后的 PENDING 存量
+    failed: int = 0          # drain 后的 FAILED 存量（告警读数）
+    status: str = "ok"       # ok / failed（队列读写自身异常，⛔ 用 exit 0 掩盖）
+    note: str = ""
+
+    def as_summary(self) -> str:
+        return (f"enqueued={self.enqueued} done={self.done} retried={self.retried}"
+                f" failed_now={self.failed_now} | 存量 pending={self.pending}"
+                f" failed={self.failed}")
+
+
+def decide_backfill_kind(incident_type: str | None, order_sn: str | None) -> str:
+    """缺证事件补哪种：支付不一致族且带 order_sn ⇒ 跨源补证（重查通道）；其余 ⇒ 缺证审计记录。
+
+    ⛔ 不给非支付事件编造证据：库存/售后等历史事件源行不可重建，如实落一条 AUDIT 缺证记录
+    （说明"该事件缺原始证据"），而不是拿现在的状态冒充当时。
+    """
+    if (incident_type or "") in _CHANNEL_BACKFILL_TYPES and (order_sn or "").strip():
+        return "channel_backfill"
+    return "gap_audit"
+
+
+def _gap_evidence_key(incident_id: int) -> str:
+    return f"gap:{int(incident_id)}"
+
+
+def enqueue_incident_gaps(reader, writer, br: BacklogReport, *, limit: int = 200) -> None:
+    """扫「无证据事件」（含历史遗留）幂等入队；evidence_key 去重 ⇒ 重复扫不翻倍。"""
+    rows = db_ops.find_incidents_without_evidence(reader, limit=limit)
+    for row in rows:
+        kind = decide_backfill_kind(row.get("type"), row.get("order_sn"))
+        source_type, reference = (2, f"channel-backlog:{row.get('order_sn')}") \
+            if kind == "channel_backfill" else (4, f"backlog-gap:{int(row['id'])}")
+        enqueued = db_ops.enqueue_evidence_backlog(
+            writer, evidence_key=_gap_evidence_key(row["id"]), incident_id=int(row["id"]),
+            kind=kind, source_type=source_type, reference_id=reference,
+            payload={"kind": kind, "incident_type": row.get("type"),
+                     "order_id": row.get("order_id"), "order_sn": row.get("order_sn"),
+                     "queued_at": dt.datetime.now().isoformat(timespec="seconds")})
+        if enqueued:
+            br.enqueued += 1
+
+
+def _drain_one(writer, entry: dict, portal_query) -> tuple[str, str]:
+    """补齐一条任务；返回 `(结果, 说明)`，结果 ∈ DONE / RETRIED / FAILED_NOW。
+
+    通道重查放在事务**外**（⛔ 网络等待占着写事务）；写证据与状态推进同事务，要么都落要么都不落。
+    通道不可用 → attempts+1（达上限转 FAILED）：⛔ 无限重试把通道故障放大成永久积压。
+    """
+    payload = entry.get("payload") or {}
+    kind = str(payload.get("kind") or entry.get("kind") or "")
+    if kind == "channel_backfill":
+        order_id, order_sn = payload.get("order_id"), payload.get("order_sn")
+        if not order_id or not (order_sn or "").strip():
+            status = db_ops.mark_evidence_backlog(writer, entry_id=int(entry["id"]),
+                                                  ok=False, error="payload 缺 order_id/order_sn")
+            return ("FAILED_NOW" if status == "FAILED" else "RETRIED"), "payload 缺 order_id/order_sn"
+        fact = portal_query(int(order_id), str(order_sn))
+        if fact is None or not fact.ok:
+            detail = (fact.detail if fact else "查单无返回")[:120]
+            status = db_ops.mark_evidence_backlog(writer, entry_id=int(entry["id"]),
+                                                  ok=False, error=detail)
+            return ("FAILED_NOW" if status == "FAILED" else "RETRIED"), detail
+        writer.begin()
+        try:
+            db_ops.append_evidence(
+                writer, incident_id=int(entry["incident_id"]), source_type=2,
+                reference_id=f"GET /internal/ops/payments/active-query?orderSn={order_sn}",
+                payload={"trade_status": fact.trade_status, "amount": fact.amount,
+                         "channel": fact.channel, "queried_at": fact.queried_at,
+                         "backfill": True, "evidence_key": entry.get("evidence_key")})
+            status = db_ops.mark_evidence_backlog(writer, entry_id=int(entry["id"]),
+                                                  ok=True, manage_transaction=False)
+            writer.commit()
+            return ("DONE" if status == "DONE" else "RETRIED"), ""
+        except Exception:
+            writer.rollback()
+            raise
+    # gap_audit：历史事件源行不可重建，如实落 AUDIT 缺证记录（⛔ 拿当前状态冒充当时快照）
+    writer.begin()
+    try:
+        db_ops.append_evidence(
+            writer, incident_id=int(entry["incident_id"]), source_type=4,
+            reference_id=str(entry.get("reference_id") or f"backlog-gap:{entry['incident_id']}"),
+            payload={"reason": "incident_without_evidence", "queued_at": payload.get("queued_at"),
+                     "note": "历史缺证补偿：原始证据不可重建，本条为缺证审计记录"})
+        status = db_ops.mark_evidence_backlog(writer, entry_id=int(entry["id"]),
+                                              ok=True, manage_transaction=False)
+        writer.commit()
+        return ("DONE" if status == "DONE" else "RETRIED"), ""
+    except Exception:
+        writer.rollback()
+        raise
+
+
+def compensate_evidence_backlog(reader, writer, portal_query, br: BacklogReport, *,
+                                drain_limit: int = BACKLOG_DRAIN_LIMIT) -> None:
+    """补偿一轮：先入队缺证事件，再按批次补齐；队列自身异常记 `status=failed`（⛔ 掩盖成 ok）。"""
+    try:
+        enqueue_incident_gaps(reader, writer, br)
+        entries = db_ops.load_evidence_backlog(writer, limit=drain_limit)
+    except Exception as exc:
+        br.status = "failed"
+        br.note = f"{type(exc).__name__}: {exc}"[:120]
+        return
+    for entry in entries:
+        try:
+            outcome, note = _drain_one(writer, entry, portal_query)
+        except Exception as exc:
+            # 补证失败：独立短事务推进 attempts（达上限转 FAILED），原错误留 last_error
+            try:
+                status = db_ops.mark_evidence_backlog(writer, entry_id=int(entry["id"]),
+                                                      ok=False, error=f"{type(exc).__name__}: {exc}")
+                outcome = "FAILED_NOW" if status == "FAILED" else "RETRIED"
+                note = f"{type(exc).__name__}"
+            except Exception as mark_exc:
+                br.status = "failed"
+                br.note = f"mark 失败：{type(mark_exc).__name__}"[:120]
+                return
+        if outcome == "DONE":
+            br.done += 1
+        elif outcome == "RETRIED":
+            br.retried += 1
+        else:
+            br.failed_now += 1
+            br.note = (br.note or note)[:120]
+    try:
+        status = db_ops.evidence_backlog_status(writer)
+        br.pending = int(status.get("pending") or 0)
+        br.failed = int(status.get("failed") or 0)
+    except Exception as exc:
+        br.status = "failed"
+        br.note = f"读存量失败：{type(exc).__name__}"[:120]
 
 
 # ---------------------------------------------------------------------------
@@ -284,21 +522,12 @@ def http_seckill_mismatches(http: httpx.Client, admin_base: str, internal_token:
 
 
 # ---------------------------------------------------------------------------
-# CLI 入口（手动单次，无定时调度）
+# 一轮检测（CLI / 常驻调度共用）
 # ---------------------------------------------------------------------------
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(
-        description="MallOps 检测器（手动单次；A1 走主动查单三分流，查单失败不建事件）")
-    ap.add_argument("--rule", action="append", default=None,
-                    help="只跑指定规则（可重复）；缺省跑全部十六格")
-    ap.add_argument("--dry-run", action="store_true", help="只扫只判，不落库")
-    ap.add_argument("--limit", type=int, default=None, help="覆盖单规则批次上限（mall.ops.detect.batch）")
-    args = ap.parse_args(argv)
-
-    from app.config import load_settings
-
-    settings = load_settings()
+def sweep(settings, *, rule_ids: list[str] | None = None, dry_run: bool = False,
+          limit: int | None = None) -> Report:
+    """一轮完整检测：reader/writer + HTTP 取数器 + keyset 游标（dry-run 不推进游标）。"""
     cfg = db_ops.DbConfig.from_env(host=settings.ops_db_host, port=settings.ops_db_port,
                                    database=settings.ops_db_name)
     params = {
@@ -307,7 +536,7 @@ def main(argv: list[str] | None = None) -> int:
         "overdue_days": settings.ops_detect_return_overdue_days,
         "unknown_hours": settings.ops_detect_refund_unknown_hours,
         "threshold": settings.ops_detect_low_stock_threshold,
-        "batch": args.limit or settings.ops_detect_batch,
+        "batch": limit or settings.ops_detect_batch,
     }
     reader = db_ops.open_reader(cfg)
     writer = db_ops.open_writer(cfg)
@@ -327,24 +556,55 @@ def main(argv: list[str] | None = None) -> int:
                     raise RuntimeError("未配 mall.ai.admin.base-url ⇒ C2 取数器缺席")
                 return http_seckill_mismatches(http, settings.admin_base_url, settings.internal_token)
 
-            report = run_detection(reader, writer, portal_query,
-                                   stock_anomalies=stock_anomalies,
-                                   seckill_mismatches=seckill_mismatches,
-                                   rule_ids=args.rule, params=params, dry_run=args.dry_run)
+            return run_detection(
+                reader, writer, portal_query,
+                stock_anomalies=stock_anomalies, seckill_mismatches=seckill_mismatches,
+                rule_ids=rule_ids, params=params, dry_run=dry_run,
+                cursor_store=None if dry_run else db_ops.DetectCursorStore(writer, RULE_SET_VERSION),
+                compensate=not dry_run)
     finally:
         reader.close()
         writer.close()
+
+
+# ---------------------------------------------------------------------------
+# CLI 入口（手动单次；常驻调度见 jobs/ops_detect_daemon.py）
+# ---------------------------------------------------------------------------
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        description="MallOps 检测器（手动单次；A1 走主动查单三分流，查单失败不建事件）")
+    ap.add_argument("--rule", action="append", default=None,
+                    help="只跑指定规则（可重复）；缺省跑全部十六格")
+    ap.add_argument("--dry-run", action="store_true", help="只扫只判，不落库")
+    ap.add_argument("--limit", type=int, default=None, help="覆盖单规则批次上限（mall.ops.detect.batch）")
+    args = ap.parse_args(argv)
+
+    from app.config import load_settings
+    report = sweep(load_settings(), rule_ids=args.rule, dry_run=args.dry_run, limit=args.limit)
 
     print(f"[m3] 检测完成（dry-run={args.dry_run}）")
     for rr in report.rules:
         flag = "" if rr.status == "ok" or rr.status in ("alias", "needs_grant") else f" 🔴{rr.status}"
         print(f"[m3] {rr.rule_id:<3} {rr.status:<11} scanned={rr.scanned} hits={rr.hits}"
-              f" created={rr.created} merged={rr.merged} normal={rr.normal}"
-              f" unknown={rr.unknown} failed={rr.failed}{flag}"
+              f" pages={rr.pages} created={rr.created} merged={rr.merged} evidence={rr.evidence}"
+              f" normal={rr.normal} unknown={rr.unknown} failed={rr.failed}{flag}"
               + (f" | {rr.note}" if rr.note else ""))
     print(f"[m3] 汇总: created={report.total('created')} merged={report.total('merged')}"
-          f" unknown={report.total('unknown')} failed={report.total('failed')}")
-    return 0
+          f" evidence={report.total('evidence')} unknown={report.total('unknown')}"
+          f" failed={report.total('failed')}")
+    if report.backlog is not None:
+        flag = " 🔴" if report.backlog.status == "failed" or report.backlog.failed else ""
+        print(f"[m3] 证据补偿队列{flag}: {report.backlog.as_summary()}"
+              + (f" | {report.backlog.note}" if report.backlog.note else ""))
+    # L1a：任一规则/命中失败都非零退出，⛔ 用 exit 0 掩盖部分失败；补偿队列自身故障同罪
+    return failed_exit_code(report)
+
+
+def failed_exit_code(report: Report) -> int:
+    rule_failed = sum(1 for rr in report.rules if rr.status == "failed")
+    backlog_failed = report.backlog is not None and report.backlog.status == "failed"
+    return 1 if (report.total("failed") + rule_failed) or backlog_failed else 0
 
 
 if __name__ == "__main__":  # pragma: no cover

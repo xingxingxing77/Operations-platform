@@ -56,6 +56,17 @@ public class CommonResult<T> {
     }
 
     /**
+     * 失败返回结果（带数据）。
+     *
+     * <p>用于「失败但需要把可核对的数据交回调用方」的那类语义：例如 order_sn 命中多条时
+     * 返回 409 的同时给出候选订单，⛔ 让调用方只能看到一句错误、再去猜是哪几单。
+     * 错误码由调用方给（CommonResult 自己不加新的业务码）。
+     */
+    public static <T> CommonResult<T> failed(long code, String message, T data) {
+        return new CommonResult<T>(code, message, data);
+    }
+
+    /**
      * 失败返回结果
      * @param message 提示信息
      */

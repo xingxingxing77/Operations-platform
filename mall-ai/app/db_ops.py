@@ -203,6 +203,174 @@ def upsert_incident(conn: pymysql.connections.Connection, *, fingerprint: str,
     raise DbError(f"事件号重生成超限/归并互斥未收敛：fingerprint={fingerprint}")
 
 
+def upsert_incident_with_evidence(conn: pymysql.connections.Connection, *, fingerprint: str,
+                                  incident_type: str, severity: int, title: str,
+                                  order_id: int | None = None, order_sn: str | None = None,
+                                  evidences=(), incident_no: str | None = None,
+                                  manage_transaction: bool = True
+                                  ) -> tuple[int, bool, int]:
+    """事件 upsert + 证据幂等补齐（同一过程事务）；返回 `(incident_id, created, evidence_inserted)`。
+
+    归并分支也写证据：证据按 `(incident_id, source_type, reference_id)` 去重，重放不重复。
+    `manage_transaction=False` 时由调用方（分页扫描）统一 begin/commit，游标与命中同事务。
+    """
+    no = incident_no or new_incident_no()
+    payload = json.dumps([
+        {"source_type": int(source_type), "reference_id": str(reference_id),
+         "payload": dict(item_payload or {})}
+        for source_type, reference_id, item_payload in evidences
+    ], ensure_ascii=False, default=str)
+    if manage_transaction:
+        conn.begin()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("CALL ops_detect_upsert_incident(%s,%s,%s,%s,%s,%s,%s,%s)", (
+                no, fingerprint, incident_type, int(severity), order_id, order_sn, title, payload))
+            row = cur.fetchone()
+            while cur.nextset():
+                pass
+        if manage_transaction:
+            conn.commit()
+    except Exception:
+        if manage_transaction:
+            conn.rollback()
+        raise
+    if not row or row.get("result_code") != "UPSERTED" or not int(row.get("incident_id") or 0):
+        raise DbError(f"事件 upsert 失败：{(row or {}).get('result_code', 'no-row')}")
+    return int(row["incident_id"]), bool(row["created"]), int(row["evidence_inserted"])
+
+
+class DetectCursorStore:
+    """检测器 keyset 游标读写（同一 writer 连接；`save` 不提交，由调用方与命中写同事务）。"""
+
+    def __init__(self, conn: pymysql.connections.Connection, rule_version: str) -> None:
+        self._conn = conn
+        self.rule_version = rule_version
+
+    def load(self, rule_id: str) -> dict:
+        with self._conn.cursor() as cur:
+            cur.execute("SELECT cursor_key, upper_bound, scan_id, rule_version"
+                        " FROM ops_detect_cursor WHERE rule_id = %s", (rule_id,))
+            row = cur.fetchone()
+        if not row:
+            return {"cursor_key": 0, "upper_bound": 0, "scan_id": None,
+                    "rule_version": self.rule_version}
+        return {"cursor_key": int(row["cursor_key"]), "upper_bound": int(row["upper_bound"]),
+                "scan_id": row.get("scan_id"), "rule_version": row.get("rule_version")}
+
+    def save(self, rule_id: str, *, cursor_key: int, upper_bound: int,
+             scan_id: str | None) -> None:
+        with self._conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO ops_detect_cursor"
+                " (rule_id, cursor_key, upper_bound, scan_id, rule_version)"
+                " VALUES (%s, %s, %s, %s, %s)"
+                " ON DUPLICATE KEY UPDATE cursor_key = VALUES(cursor_key),"
+                " upper_bound = VALUES(upper_bound), scan_id = VALUES(scan_id),"
+                " rule_version = VALUES(rule_version)",
+                (rule_id, int(cursor_key), int(upper_bound), scan_id, self.rule_version))
+
+
+# ---------------------------------------------------------------------------
+# 证据补偿队列（L1a）：历史缺证据 / 跨源证据的可恢复补齐
+#   入队幂等（evidence_key 唯一），认领→补证→推进状态同事务；通道不可用留 PENDING
+#   下轮重试，达尝试上限转 FAILED（⛔ 无限重试）。pending/failed 供查询与告警。
+# ---------------------------------------------------------------------------
+
+#: 单条补偿任务的最大尝试次数（达到即 FAILED；⛔ 无限重试把通道故障放大成永久积压）
+EVIDENCE_BACKLOG_MAX_ATTEMPTS = 5
+
+SQL_BACKLOG_ENQUEUE = (
+    "INSERT INTO ops_evidence_backlog"
+    " (evidence_key, incident_id, kind, source_type, reference_id, payload)"
+    " VALUES (%s, %s, %s, %s, %s, %s)"
+    " ON DUPLICATE KEY UPDATE id = id")   # 撞幂等键 = no-op（affected_rows 0）
+
+
+def enqueue_evidence_backlog(conn: pymysql.connections.Connection, *, evidence_key: str,
+                             incident_id: int, kind: str, source_type: int,
+                             reference_id: str, payload: dict,
+                             manage_transaction: bool = True) -> bool:
+    """幂等入队一条补偿任务；返回是否新入队（撞 evidence_key 的重复入队是 no-op → False）。"""
+    if manage_transaction:
+        conn.begin()
+    try:
+        with conn.cursor() as cur:
+            affected = cur.execute(SQL_BACKLOG_ENQUEUE, (
+                evidence_key, int(incident_id), str(kind), int(source_type),
+                str(reference_id), json.dumps(payload, ensure_ascii=False, default=str)))
+        if manage_transaction:
+            conn.commit()
+    except Exception:
+        if manage_transaction:
+            conn.rollback()
+        raise
+    return int(affected or 0) > 0
+
+
+def load_evidence_backlog(conn: pymysql.connections.Connection, *, limit: int = 20) -> list[dict]:
+    """取一批待补齐任务（PENDING 且未达尝试上限，按 id 先进先出）。"""
+    rows = scan(conn, "SELECT id, evidence_key, incident_id, kind, source_type, reference_id,"
+                      " payload, attempts FROM ops_evidence_backlog"
+                      " WHERE status = 'PENDING' AND attempts < %s ORDER BY id LIMIT %s",
+                (EVIDENCE_BACKLOG_MAX_ATTEMPTS, max(1, int(limit))))
+    return rows
+
+
+def mark_evidence_backlog(conn: pymysql.connections.Connection, *, entry_id: int, ok: bool,
+                          error: str | None = None, manage_transaction: bool = True) -> str:
+    """推进补偿任务状态：成功 → DONE；失败 → attempts+1（达上限转 FAILED，否则留 PENDING）。"""
+    if manage_transaction:
+        conn.begin()
+    try:
+        with conn.cursor() as cur:
+            if ok:
+                cur.execute("UPDATE ops_evidence_backlog SET status = 'DONE', last_error = NULL"
+                            " WHERE id = %s", (int(entry_id),))
+                new_status = "DONE"
+            else:
+                cur.execute(
+                    "UPDATE ops_evidence_backlog"
+                    " SET attempts = attempts + 1, last_error = %s,"
+                    " status = IF(attempts + 1 >= %s, 'FAILED', 'PENDING')"
+                    " WHERE id = %s",
+                    ((error or "")[:512], EVIDENCE_BACKLOG_MAX_ATTEMPTS, int(entry_id)))
+                cur.execute("SELECT status FROM ops_evidence_backlog WHERE id = %s",
+                            (int(entry_id),))
+                row = cur.fetchone()
+                new_status = str((row or {}).get("status") or "PENDING")
+        if manage_transaction:
+            conn.commit()
+    except Exception:
+        if manage_transaction:
+            conn.rollback()
+        raise
+    return new_status
+
+
+def evidence_backlog_status(conn: pymysql.connections.Connection) -> dict:
+    """队列存量读数（pending/failed 可查询）：各状态条数 + 最早 pending 入队时刻（告警用）。"""
+    rows = scan(conn, "SELECT status, COUNT(*) AS n, MIN(created_at) AS oldest"
+                      " FROM ops_evidence_backlog GROUP BY status", {})
+    out = {"pending": 0, "failed": 0, "done": 0, "oldest_pending": None}
+    for row in rows:
+        key = str(row.get("status") or "").lower()
+        if key in out:
+            out[key] = int(row.get("n") or 0)
+        if key == "pending":
+            out["oldest_pending"] = row.get("oldest")
+    return out
+
+
+def find_incidents_without_evidence(conn: pymysql.connections.Connection, *,
+                                    limit: int = 200) -> list[dict]:
+    """缺证据的事件（含历史遗留行）：补偿队列的入队来源（reader，只读）。"""
+    return scan(conn, "SELECT i.id, i.type, i.order_id, i.order_sn FROM ops_incident i"
+                      " WHERE NOT EXISTS (SELECT 1 FROM ops_incident_evidence e"
+                      " WHERE e.incident_id = i.id) ORDER BY i.id LIMIT %s",
+                (max(1, int(limit)),))
+
+
 def append_evidence(conn: pymysql.connections.Connection, *, incident_id: int,
                     source_type: int, reference_id: str, payload: dict,
                     observed_at: dt.datetime | None = None,
@@ -255,3 +423,112 @@ def draft_repair_plan(conn: pymysql.connections.Connection, *, incident_id: int,
                 continue
             raise
     raise DbError(f"计划版号重生成超限：incident_id={incident_id}")
+
+
+class ObservationStore:
+    """L1f 观察快照写入（仅 INSERT；重复 observation_id 按幂等忽略）。
+
+    为什么不用 `ON DUPLICATE KEY UPDATE`：`ops_writer` 对这张表**只有 SELECT/INSERT**
+    （见 upgrade-ops-l1bd-facts.sql 的授权段）——观察是"当时读到什么"的历史，⛔ 允许改写。
+    重复只可能是同一毫秒的同一来源重跑，直接用 IntegrityError 分支吞掉。
+    """
+
+    INSERT_SQL = (
+        "INSERT INTO ops_observation_snapshot"
+        " (observation_id, source, object_type, object_id, order_id, observed_at,"
+        "  freshness_seconds, completeness, error_code, error_message, metrics, collector_version)"
+        " VALUES (%(observation_id)s, %(source)s, %(object_type)s, %(object_id)s, %(order_id)s,"
+        "  %(observed_at)s, %(freshness_seconds)s, %(completeness)s, %(error_code)s,"
+        "  %(error_message)s, %(metrics)s, %(collector_version)s)"
+    )
+
+    def __init__(self, conn: pymysql.connections.Connection) -> None:
+        self._conn = conn
+
+    def save(self, row: dict) -> bool:
+        """写一条；返回 True=新写入、False=重复键（视为幂等成功）。其他异常原样抛出。"""
+        try:
+            with self._conn.cursor() as cur:
+                cur.execute(self.INSERT_SQL, row)
+            self._conn.commit()
+            return True
+        except pymysql.err.IntegrityError as exc:
+            self._conn.rollback()
+            if exc.args and exc.args[0] == 1062:
+                return False
+            raise
+
+
+class JobHealthStore:
+    """L4c 任务运行账读写（作业侧写心跳；巡检侧只读）。
+
+    - `last_success_at` 只在调用方明确传 `success=True` 的那次更新；空转心跳⛔ 冒充成功。
+    - 失败计数在 SQL 里自增（`consecutive_failures + 1`），避免先读后写丢并发。
+    - 每次写入立即提交：心跳是独立观测数据，不参与业务事务。
+    """
+
+    def __init__(self, conn: pymysql.connections.Connection) -> None:
+        self._conn = conn
+
+    def _commit(self, sql: str, params: tuple) -> None:
+        with self._conn.cursor() as cur:
+            cur.execute(sql, params)
+        self._conn.commit()
+
+    def mark_started(self, job_id: str, instance_id: str, *, deadline_at: dt.datetime | None = None,
+                     backlog: int | None = None) -> None:
+        self._commit(
+            "INSERT INTO ops_job_heartbeat"
+            " (job_id, instance_id, enabled, last_started_at, last_heartbeat_at, deadline_at,"
+            "  consecutive_failures, backlog)"
+            " VALUES (%s, %s, 1, NOW(3), NOW(3), %s, 0, %s)"
+            " ON DUPLICATE KEY UPDATE instance_id = VALUES(instance_id), enabled = 1,"
+            "  last_started_at = VALUES(last_started_at), last_heartbeat_at = NOW(3),"
+            "  deadline_at = VALUES(deadline_at), backlog = VALUES(backlog)",
+            (job_id, instance_id, deadline_at, backlog))
+
+    def mark_heartbeat(self, job_id: str, instance_id: str, *,
+                       deadline_at: dt.datetime | None = None, backlog: int | None = None) -> None:
+        self._commit(
+            "INSERT INTO ops_job_heartbeat"
+            " (job_id, instance_id, enabled, last_heartbeat_at, deadline_at, consecutive_failures, backlog)"
+            " VALUES (%s, %s, 1, NOW(3), %s, 0, %s)"
+            " ON DUPLICATE KEY UPDATE instance_id = VALUES(instance_id), enabled = 1,"
+            "  last_heartbeat_at = NOW(3), deadline_at = VALUES(deadline_at), backlog = VALUES(backlog)",
+            (job_id, instance_id, deadline_at, backlog))
+
+    def mark_success(self, job_id: str, instance_id: str, *,
+                     backlog: int | None = None, deadline_at: dt.datetime | None = None) -> None:
+        self._commit(
+            "INSERT INTO ops_job_heartbeat"
+            " (job_id, instance_id, enabled, last_heartbeat_at, last_success_at, deadline_at,"
+            "  consecutive_failures, backlog)"
+            " VALUES (%s, %s, 1, NOW(3), NOW(3), %s, 0, %s)"
+            " ON DUPLICATE KEY UPDATE instance_id = VALUES(instance_id), enabled = 1,"
+            "  last_heartbeat_at = NOW(3), last_success_at = NOW(3), consecutive_failures = 0,"
+            "  backlog = VALUES(backlog), deadline_at = VALUES(deadline_at),"
+            "  last_error_code = NULL, last_error_at = NULL",
+            (job_id, instance_id, deadline_at, backlog))
+
+    def mark_failure(self, job_id: str, instance_id: str, error_code: str, *,
+                     backlog: int | None = None, deadline_at: dt.datetime | None = None) -> None:
+        self._commit(
+            "INSERT INTO ops_job_heartbeat"
+            " (job_id, instance_id, enabled, last_heartbeat_at, deadline_at, consecutive_failures,"
+            "  backlog, last_error_code, last_error_at)"
+            " VALUES (%s, %s, 1, NOW(3), %s, 1, %s, %s, NOW(3))"
+            " ON DUPLICATE KEY UPDATE instance_id = VALUES(instance_id), enabled = 1,"
+            "  last_heartbeat_at = NOW(3), deadline_at = VALUES(deadline_at),"
+            "  consecutive_failures = consecutive_failures + 1, backlog = VALUES(backlog),"
+            "  last_error_code = VALUES(last_error_code), last_error_at = NOW(3)",
+            (job_id, instance_id, deadline_at, backlog, error_code))
+
+    def disable(self, job_id: str) -> None:
+        """显式停用：巡检不再告警，但保留最后心跳供审计。"""
+        self._commit("UPDATE ops_job_heartbeat SET enabled = 0 WHERE job_id = %s", (job_id,))
+
+    def close(self) -> None:
+        try:
+            self._conn.close()
+        except Exception:
+            pass

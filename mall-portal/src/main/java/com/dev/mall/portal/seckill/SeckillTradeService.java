@@ -57,6 +57,9 @@ public class SeckillTradeService {
     private UmsMemberReceiveAddressService memberReceiveAddressService;
     @Autowired
     private OmsOrderMapper orderMapper;
+    /** L1b 秒杀链事实：与普通下单共用同一张 ops_trade_fact，flow_kind=seckill 区分。 */
+    @Autowired
+    private com.dev.mall.portal.component.TradeFactRecorder tradeFactRecorder;
     @Autowired
     private RiskEventRecorder riskEventRecorder;
 
@@ -187,6 +190,36 @@ public class SeckillTradeService {
 
         cacheOrder(goods, memberId, purchase);
         sendCancelMessage(memberId, goods, quantity, purchase);
+        if (tradeFactRecorder.isEnabled()) {
+            String correlation = idempotencyKey;
+            java.util.Date occurredAt = new java.util.Date();
+            tradeFactRecorder.recordOrderStage("submit",
+                    com.dev.mall.portal.component.TradeFactRecorder.FLOW_SECKILL,
+                    purchase.getOrderId(), purchase.getOrderSn(), correlation,
+                    com.dev.mall.portal.component.TradeFactRecorder.STATE_SUCCEEDED, occurredAt,
+                    com.dev.mall.portal.component.TradeFactRecorder.SOURCE_SECKILL_GRAB,
+                    com.dev.mall.portal.component.TradeFactRecorder.payload(
+                            "seckill_goods_id", seckillGoodsId,
+                            "session_id", goods.getSessionId(),
+                            "product_id", goods.getProductId(),
+                            "quantity", quantity));
+            tradeFactRecorder.record("stock_reserve",
+                    com.dev.mall.portal.component.TradeFactRecorder.FLOW_SECKILL,
+                    "order", purchase.getOrderId(), purchase.getOrderId(), purchase.getOrderSn(),
+                    "seckill-stock:" + goods.getSessionId() + ":" + goods.getProductId(),
+                    com.dev.mall.portal.component.TradeFactRecorder.STATE_SUCCEEDED, occurredAt,
+                    com.dev.mall.portal.component.TradeFactRecorder.SOURCE_SECKILL_GRAB,
+                    "seckill-stock:" + goods.getSessionId() + ":" + goods.getProductId(),
+                    com.dev.mall.portal.component.TradeFactRecorder.payload(
+                            "quantity", quantity,
+                            "redis_remaining", sessionService.readStock(stockKey)));
+            tradeFactRecorder.recordOrderStage("coupon_hold",
+                    com.dev.mall.portal.component.TradeFactRecorder.FLOW_SECKILL,
+                    purchase.getOrderId(), purchase.getOrderSn(), correlation,
+                    com.dev.mall.portal.component.TradeFactRecorder.STATE_NOT_APPLICABLE, occurredAt,
+                    com.dev.mall.portal.component.TradeFactRecorder.SOURCE_SECKILL_GRAB,
+                    com.dev.mall.portal.component.TradeFactRecorder.payload("reason", "seckill-no-coupon"));
+        }
         SeckillGrabResult result = result("SUCCESS", 1, "抢购成功");
         result.setOrderId(purchase.getOrderId());
         result.setOrderSn(purchase.getOrderSn());
@@ -257,6 +290,26 @@ public class SeckillTradeService {
         //    可用 seckill.return-quota-on-timeout-cancel=false 关闭该行为）；③ 删订单缓存
         replenishAfterCancel(message);
         redisTemplate.delete(seckillKeys.order(message.getSessionId(), message.getProductId(), message.getMemberId()));
+        if (tradeFactRecorder.isEnabled()) {
+            String correlation = "seckill-cancel:" + purchase.getOrderId();
+            java.util.Date occurredAt = new java.util.Date();
+            tradeFactRecorder.recordOrderStage("cancel",
+                    com.dev.mall.portal.component.TradeFactRecorder.FLOW_SECKILL,
+                    purchase.getOrderId(), purchase.getOrderSn(), correlation,
+                    com.dev.mall.portal.component.TradeFactRecorder.STATE_SUCCEEDED, occurredAt,
+                    com.dev.mall.portal.component.TradeFactRecorder.SOURCE_SECKILL_CANCEL_MQ,
+                    com.dev.mall.portal.component.TradeFactRecorder.payload(
+                            "initiator", "system", "reason", "timeout"));
+            tradeFactRecorder.recordOrderStage("release",
+                    com.dev.mall.portal.component.TradeFactRecorder.FLOW_SECKILL,
+                    purchase.getOrderId(), purchase.getOrderSn(), correlation,
+                    com.dev.mall.portal.component.TradeFactRecorder.STATE_SUCCEEDED, occurredAt,
+                    com.dev.mall.portal.component.TradeFactRecorder.SOURCE_SECKILL_CANCEL_MQ,
+                    com.dev.mall.portal.component.TradeFactRecorder.payload(
+                            "redis_stock_replenished", true,
+                            "quota_returned", properties.isReturnQuotaOnTimeoutCancel(),
+                            "order_cache_deleted", true));
+        }
         LOGGER.info("秒杀订单超时已取消 orderId:{} orderSn:{}", purchase.getOrderId(), purchase.getOrderSn());
         return true;
     }

@@ -121,7 +121,9 @@ def test_success_returns_rows_and_sinks_evidence_with_types():
     assert res["evidence_id"] == 42
     assert sunk == [{"domain": "E", "source_type": 2, "reference_id": "trade-events:7",
                      "payload": {"event_count": 1,
-                                 "event_types": ["pay.callback.rejected"]}}], sunk
+                                 "event_types": ["pay.callback.rejected"],
+                                 "object_ref": {"type": "order", "id": 7},
+                                 "scope_source": None}}], sunk
 
 
 def test_empty_ledger_is_a_real_reading_and_still_evidence():
@@ -137,7 +139,9 @@ def test_empty_ledger_is_a_real_reading_and_still_evidence():
 
     res = _run(ops_tools._trade_events_tool(empty, sink), {"order_id": 7})
     assert res["ok"] is True and res["data"] == [] and res["evidence_id"] == 43
-    assert sunk[0]["payload"] == {"event_count": 0, "event_types": []}
+    assert sunk[0]["payload"] == {"event_count": 0, "event_types": [],
+                                  "object_ref": {"type": "order", "id": 7},
+                                  "scope_source": None}
 
 
 # ------------------------------------------------------------------ CLI 侧的 HTTP 接线
@@ -154,19 +158,19 @@ class _Resp:
 
 
 class _FakeClient:
-    """假 httpx.Client：记录发出的请求，并按预设返回响应，写法与 tests/test_ops_pay_query_wiring.py 一致。"""
+    """假 httpx.AsyncClient：记录发出的请求，并按预设返回响应，写法与 tests/test_ops_pay_query_wiring.py 一致。"""
 
     def __init__(self, resp: _Resp) -> None:
         self.resp = resp
         self.calls: list[dict] = []
 
-    def __enter__(self):
+    async def __aenter__(self):
         return self
 
-    def __exit__(self, *exc):
+    async def __aexit__(self, *exc):
         return False
 
-    def get(self, url, params=None, headers=None):
+    async def get(self, url, params=None, headers=None):
         self.calls.append({"url": url, "params": params, "headers": headers})
         return self.resp
 
@@ -174,7 +178,7 @@ class _FakeClient:
 def _install(monkeypatch, resp: _Resp) -> _FakeClient:
     import httpx
     fake = _FakeClient(resp)
-    monkeypatch.setattr(httpx, "Client", lambda **kw: fake)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: fake)
     return fake
 
 
@@ -182,7 +186,8 @@ def test_portal_trade_events_maps_the_contract_envelope(monkeypatch):
     """正常情况：HTTP 200 且 code=200 时返回 `{"ok": True, "data": [行…]}`；请求打到 `/internal/ops/trade-events`，参数带 `orderId`，并带内部令牌请求头。"""
     fake = _install(monkeypatch, _Resp(200, {"code": 200, "data": _rows()}))
     out = asyncio.run(ops_diagnose._portal_trade_events("http://portal:8085/", TOKEN)(7))
-    assert out == {"ok": True, "data": _rows()}
+    # 判据同步（L5c 轨迹字段）：信封带 `attempts`（单次成功传输 = 1，重试时由传输层上报真实次数）
+    assert out == {"ok": True, "attempts": 1, "data": _rows()}
     call = fake.calls[0]
     assert call["url"] == "http://portal:8085/internal/ops/trade-events"
     assert call["params"]["orderId"] == 7 and call["params"]["limit"] == 50

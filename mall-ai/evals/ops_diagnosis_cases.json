@@ -234,6 +234,7 @@
         "H10"
       ],
       "expect_domains": [
+        "B",
         "D"
       ],
       "script": "return_refund_mismatch"
@@ -248,7 +249,8 @@
         "H3"
       ],
       "expect_domains": [
-        "A"
+        "A",
+        "E"
       ],
       "script": "timeout_not_cancelled"
     },
@@ -332,7 +334,8 @@
         "H18"
       ],
       "expect_domains": [
-        "B"
+        "B",
+        "D"
       ],
       "script": "refund_not_initiated"
     },
@@ -346,7 +349,8 @@
         "H18"
       ],
       "expect_domains": [
-        "B"
+        "B",
+        "D"
       ],
       "script": "refund_status_unknown"
     },
@@ -360,7 +364,8 @@
         "H18"
       ],
       "expect_domains": [
-        "B"
+        "B",
+        "D"
       ],
       "script": "refund_done_still_processing"
     },
@@ -416,6 +421,7 @@
         "H1"
       ],
       "expect_domains": [
+        "A",
         "E"
       ],
       "script": "cancel_message_not_consumed"

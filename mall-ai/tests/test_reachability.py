@@ -50,6 +50,17 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
 #    不许导入 `app.main`，否则实验臂会变成产品的第二条诊断路径。
 #    删除条件 = 实验结案后该臂不再需要（删文件即删本键）。
     'app.agents.ops_single_graph': ('批MO-M8-D3d', '实验三专用单图臂（口径甲）：刻意不接线，结案后随文件删'),
+# 登记（2026-10-24，补课线 L1f）：中间件只读观察器由离线作业 `jobs/ops_observe.py` 消费；
+#    采集不应挂在 HTTP 服务进程里（否则任何请求都能触发外部只读探测），因此**刻意**不进 app.main 图。
+#    删除条件 = 采集若改为服务内定时任务（届时应由 main/lifespan 装配）。
+    'app.ops_observe': ('批L1f', '中间件只读观察器：刻意只由离线作业消费，不进 HTTP 进程'),
+# 登记（2026-10-24，补课线 L4c）：独立健康巡检与心跳判定由 `jobs/ops_health.py` 与三个作业消费；
+#    HTTP 进程不自己巡检自己（否则"服务死了没人报警"）。删除条件 = 改由外部部署监控装配进 main。
+    'app.ops_health': ('批L4c', '独立健康巡检：只由离线巡检/作业消费，不进 HTTP 进程'),
+# 登记（2026-10-24，补课线 L2b）：进程内共享模型调用并发闸由 `jobs/ops_diagnose.py` 与
+#    `jobs/ops_worker.py` 消费；并发闸属于诊断执行面，不挂在 HTTP 服务进程里。
+#    删除条件 = 若服务进程内也要跑诊断（届时应由 main/lifespan 装配同一枚闸）。
+    'app.ops_concurrency': ('批L2b', '进程内共享模型调用并发闸：只由诊断作业/worker 消费，不进 HTTP 进程'),
 # 已接线记录（2026-10-19，MallOps 线 · 工作流 HTTP 三个接口）：四枚模块已接进主干 ⇒ 条目从表里删除。
 #    路径 = `app.main` → `app.routes_ops` → 新增的三个工作流接口：
 #    路由的场景校验 `from app import ops_workflow` 带出 `app.ops_workflow`；

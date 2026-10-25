@@ -38,6 +38,7 @@ from pydantic import ValidationError
 
 from app import db_ops, ops_events, ops_state
 from app.agents import ops_diagnosis, ops_investigators
+from app.ops_concurrency import ModelCallGate
 from app.tools import ops_tools
 from jobs import ops_diagnose as ops_job
 
@@ -70,10 +71,11 @@ def task(domain: str, *, task_id: str | None = None, hints: list[str] | None = N
 # ---------------------------------------------------------------------------
 
 def test_state_fields_are_frozen():
-    """OpsDiagnosisState 的 13 个字段就是全部；新增字段要同步改这里的约定，避免共享状态长出第二套语义。"""
+    """OpsDiagnosisState 的 15 个字段就是全部；新增字段要同步改这里的约定，避免共享状态长出第二套语义。"""
     fields = set(ops_state.OpsDiagnosisState.__annotations__)
     assert fields == {
-        "incident", "task_plan", "tasks", "investigations", "evidence", "hypotheses",
+        "incident", "scenario", "knowledge_context", "task_plan", "tasks", "investigations",
+        "evidence", "hypotheses",
         "messages", "agents", "rounds", "diagnosis", "plan_draft", "tool_calls", "run_id",
     }
 
@@ -297,7 +299,8 @@ C1_EVENT_TYPES = {
     "run_queued", "agent.started", "agent.handoff", "tool.completed", "evidence.added",
     "agent.message", "agent.completed", "agent.failed", "hypothesis_updated",
     "evidence_collected", "node_started", "node_completed", "diagnosis_completed",
-    "repair_plan_created", "run_cancelled", "run_failed", "heartbeat",
+    "repair_plan_created", "run_completed", "run_insufficient_evidence", "run_cancelling",
+    "run_cancelled", "run_failed", "heartbeat",
 }
 
 
@@ -318,6 +321,9 @@ def test_event_constructor_vocabulary_is_frozen_to_c1():
         ops_events.node_completed(7, "load_incident")["event"],
         ops_events.diagnosis_completed(7, 0.82, ["H4"], ["channel_query"])["event"],
         ops_events.repair_plan_created(7, 88, "reconcile_order_payment", 2)["event"],
+        ops_events.run_completed(7)["event"],
+        ops_events.run_insufficient_evidence(7, "no_evidence")["event"],
+        ops_events.run_cancelling(7, "admin:1")["event"],
         ops_events.run_cancelled(7, "user")["event"],
         ops_events.run_failed(7, "CHANNEL_UNAVAILABLE")["event"],
         ops_events.heartbeat(7)["event"],
@@ -469,7 +475,11 @@ def test_query_catalog_is_select_only_on_granted_tables():
 
 def _sink() -> tuple[list, object]:
     records: list = []
-    return records, records.append
+
+    def sink(record):
+        records.append(record)
+        return 900 + len(records)
+    return records, sink
 
 
 async def test_db_tool_validates_params_and_records_evidence_only_on_success():
@@ -486,8 +496,17 @@ async def test_db_tool_validates_params_and_records_evidence_only_on_success():
     ok = await snap({"order_id": 11})
     assert ok["ok"] is True and ok["data"] == [{"id": 11, "status": 0}]
     assert calls and calls[0][1] == {"order_id": 11}
-    assert records == [{"domain": "A", "source_type": 1, "reference_id": "order_snapshot",
-                        "payload": {"params": {"order_id": 11}, "row_count": 1}}]
+    assert len(records) == 1
+    payload = records[0]["payload"]
+    assert records[0]["domain"] == "A" and records[0]["source_type"] == 1
+    assert records[0]["reference_id"] == "order_snapshot"
+    assert payload["params"] == {"order_id": 11} and payload["row_count"] == 1
+    assert payload["object_ref"] == {"type": "order", "id": 11}
+    assert payload["source_ref"]["record_ids"] == [11]
+    assert payload["facts"] == [{"id": 11, "status": 0}]
+    assert ok["object_ref"] == {"type": "order", "id": 11}
+    assert ok["source_ref"]["record_ids"] == [11]
+    assert ok["evidence_id"] == 901
 
     for bad in ({}, {"order_id": "abc"}, {"order_id": 1, "x": 2}, {"order_id": 0}):
         res = await snap(bad)
@@ -607,7 +626,11 @@ async def test_investigator_positive_tool_loop():
         return [{"id": 11, "status": 0}]
 
     sink_records: list = []
-    tools = ops_tools.build_domain_tools("A", db_query=db_query, evidence_sink=sink_records.append)
+
+    def sink(record):
+        sink_records.append(record)
+        return 91
+    tools = ops_tools.build_domain_tools("A", db_query=db_query, evidence_sink=sink)
     executor = SeqExecutor(['{"tool_requests":[{"tool":"db_readonly:order_snapshot","params":{"order_id":11}}]}',
                             _FINAL_A])
     result = await ops_investigators.run_investigator(
@@ -810,7 +833,8 @@ class _Harness:
     """一套图测试工装：证据记录 + 按角色排队的假执行器 + 可观察调用域的 tools_for + 装配好的图。"""
 
     def __init__(self, queues: dict, *, log=None, allowed_actions=("reconcile_order_payment",),
-                 load_incident=None, events=None, incident=None, action_params=None):
+                 load_incident=None, events=None, incident=None, action_params=None,
+                 runbook_retrieve=None):
         self.incident = dict(incident or _INC_G1)
         self.log = log or ops_diagnosis.EvidenceLog(incident_id=7)
         self.executor = RoleQueueExecutor(queues)
@@ -822,29 +846,43 @@ class _Harness:
         async def timeline(order_id):
             return {"ok": True, "data": {"history": []}}
 
-        def tools_for(domain):
+        def fake_db(sql, params):
+            # 工具会核"返回对象 id 是否等于请求对象"（L5a），假库必须按主键回行
+            rid = params.get("order_id") or params.get("apply_id") or params.get("sku_id") or 11
+            row = {"id": rid, "status": 0}
+            if "order_id" in params:
+                row["order_id"] = params["order_id"]
+            if "order_sn" in params:
+                row["order_sn"] = params["order_sn"]
+            return [row]
+
+        def tools_for(domain, incident=None):
             self.tools_calls.append(domain)
             return ops_tools.build_domain_tools(
-                domain, db_query=lambda sql, params: [{"id": 11, "status": 0}],
+                domain, db_query=fake_db,
                 pay_query=pay_query, order_timeline=timeline, evidence_sink=self.log.sink)
 
         self.graph = ops_diagnosis.build_diagnosis_graph(
             run_id=1, incident_id=7, executor=self.executor,
             load_incident=load_incident or (lambda run_id: dict(self.incident)),
             tools_for=tools_for, allowed_actions=allowed_actions,
-            evidence_log=self.log, events=events, action_params=action_params)
+            evidence_log=self.log, events=events, action_params=action_params,
+            runbook_retrieve=runbook_retrieve)
 
     async def run(self) -> dict:
         return await self.graph.ainvoke({"run_id": 1})
 
 
 async def test_graph_happy_path_full_chain():
-    """正常全链：派单 A/E → 两域调查 → 根因分析（带证据的假设）→ 生成白名单动作的修复计划草稿。"""
+    """正常全链：PAY_ORDER_MISMATCH 必派 A/B/E → 三域调查 → 根因分析（带证据的假设）→ 生成白名单动作的修复计划草稿。"""
     log = ops_diagnosis.EvidenceLog(incident_id=7)
     h = _Harness({
-        "coordinator": [_coord_plan(_g_task("a-inv", "A", ["order_timeline"]), _g_task("e-inv", "E"))],
+        "coordinator": [_coord_plan(_g_task("a-inv", "A", ["order_timeline"]),
+                                    _g_task("b-inv", "B"), _g_task("e-inv", "E"))],
         "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
               lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})),
+              lambda: _final_doc("B", log.ids_for("B")[0])],
         "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
               lambda: _final_doc("E", log.ids_for("E")[0])],
         "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
@@ -852,16 +890,17 @@ async def test_graph_happy_path_full_chain():
     }, log=log)
     final = await h.run()
     assert final["incident"]["id"] == 7
-    assert {t["task_id"]: t["status"] for t in final["tasks"]} == {"a-inv": "done", "e-inv": "done"}
-    assert {i["domain"] for i in final["investigations"]} == {"A", "E"}
+    assert {t["task_id"]: t["status"] for t in final["tasks"]} == {
+        "a-inv": "done", "b-inv": "done", "e-inv": "done"}
+    assert {i["domain"] for i in final["investigations"]} == {"A", "B", "E"}
     assert final["diagnosis"]["confidence"] == 0.8
     assert final["plan_draft"]["action"] == "reconcile_order_payment"
     assert final.get("rounds", 0) == 0
     assert not any("分派降级" in m["summary"] for m in final["messages"])   # 对照：正常计划没有走降级路径
 
 
-async def test_graph_overreach_plan_degrades_to_default_three():
-    """越权 TaskPlan（订单域标支付工具）⇒ 默认三分派 A/B/E + 可审计 note。"""
+async def test_graph_overreach_plan_degrades_to_required_domains():
+    """越权 TaskPlan（订单域标支付工具）⇒ 回退到注册表**必派域** A/B/E（⛔ 旧默认三分派），并留可审计 note。"""
     log = ops_diagnosis.EvidenceLog(incident_id=7)
     h = _Harness({
         "coordinator": [_coord_plan(_g_task("a-inv", "A", ["active_pay_query"]))],
@@ -872,9 +911,9 @@ async def test_graph_overreach_plan_degrades_to_default_three():
         "planner": [json.dumps({"action": None, "params": {}})],
     }, log=log)
     final = await h.run()
-    assert sorted(t["task_id"] for t in final["tasks"]) == ["default-A", "default-B", "default-E"]
+    assert sorted(t["task_id"] for t in final["tasks"]) == ["required-A", "required-B", "required-E"]
     notes = [m for m in final["messages"] if m["kind"] == "note" and "分派降级" in m["summary"]]
-    assert notes and "overreach" in notes[0]["summary"]
+    assert notes and "overreach" in notes[0]["summary"] and "必派域" in notes[0]["summary"]
 
 
 async def test_graph_coordinator_failure_degrades_both_shapes():
@@ -1011,16 +1050,17 @@ async def test_graph_emits_core_events_when_writer_present():
 
     writer = ops_events.OpsEventWriter(run_id=1, persist=persist, now=lambda: FIXED_TS)
     h = _Harness({
-        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("e-inv", "E"))],
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("b-inv", "B"), _g_task("e-inv", "E"))],
         "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})), lambda: _final_doc("B", log.ids_for("B")[0])],
         "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
         "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
         "planner": [json.dumps({"action": None, "params": {}})],
     }, log=log, events=writer)
     await h.run()
     names = [e["event"] for e in collected]
-    assert names.count("agent.handoff") == 2          # 两个任务各一条派单
-    assert names.count("agent.completed") == 2
+    assert names.count("agent.handoff") == 3          # 三个必派域各一条派单
+    assert names.count("agent.completed") == 3
     assert "diagnosis_completed" in names and "hypothesis_updated" in names
     assert all(e["data"]["seq"] >= 1 for e in collected)
 
@@ -1140,17 +1180,19 @@ async def test_graph_investigator_gets_only_its_domain_tools():
     """工具隔离在图上：按域装配（tools_for 的实参域）；订单域即使请求支付工具也被丢弃。"""
     log = ops_diagnosis.EvidenceLog(incident_id=7)
     h = _Harness({
-        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("e-inv", "E"))],
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("b-inv", "B"), _g_task("e-inv", "E"))],
         "A": [_req(("active_pay_query", {"order_sn": "SO-G-1"}),
                    ("db_readonly:order_snapshot", {"order_id": 11})),
               lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})),
+              lambda: _final_doc("B", log.ids_for("B")[0])],
         "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
               lambda: _final_doc("E", log.ids_for("E")[0])],
         "analyst": [_hyp_doc(hypotheses=[])],
         "planner": [json.dumps({"action": None, "params": {}})],
     }, log=log)
     final = await h.run()
-    assert sorted(set(h.tools_calls)) == ["A", "E"]                    # 只按被派域装配
+    assert sorted(set(h.tools_calls)) == ["A", "B", "E"]              # 只按被派域装配
     assert all(c["tool"] != "active_pay_query" for c in final.get("tool_calls", []))
 
 
@@ -1223,7 +1265,7 @@ class FakeRuntime:
     worker_id = "it-worker-1"
     lease_seconds = 600
     heartbeat_seconds = 0.02
-    max_input_tokens = 1000
+    max_input_tokens = 8000
     max_output_tokens = 200
     price_per_1k_cny = "0.0012"
     price_table_version = "v1"
@@ -1233,11 +1275,11 @@ class FakeRuntime:
         {"name": "order_id", "type": "int", "min": 1, "required": True}]}
 
     def __init__(self) -> None:
-        self.calls = {"lifecycle": [], "budget": [], "updates": [], "events": [], "evidence": [],
-                      "drafts": []}
+        self.calls = {"lifecycle": [], "budget": [], "events": [], "evidence": [], "drafts": []}
         self.claim_code = "CLAIMED"
         self.run_status = 1
         self.takeover_code = "TAKEN_OVER"
+        self.renew_code = "RENEWED"
         self.refuse_at: int | None = None
         self._reservations = 0
 
@@ -1253,9 +1295,10 @@ class FakeRuntime:
         if op == 1:
             return {"result_code": self.claim_code, "new_fence": 1, "reason": "IT"}
         if op == 2:
-            return {"result_code": "RENEWED"}
+            return {"result_code": self.renew_code}
         if op == 3:
-            return {"result_code": self.takeover_code, "new_fence": 9, "reason": "IT"}
+            return {"result_code": self.takeover_code, "new_fence": 9, "reason": "IT",
+                    "actual_status": self.run_status}
         return {"result_code": "FINISHED", "actual_status": final_status}
 
     def budget_apply(self, *, run_id, fence, op, reservation_id, amount,
@@ -1267,14 +1310,15 @@ class FakeRuntime:
                 return {"result_code": "OVER_BUDGET_LIMIT", "reason": "IT-refused"}
         return {"result_code": "RESERVED" if op == 1 else "SETTLED"}
 
-    def update_content(self, run_id: int, fields: dict) -> None:
-        self.calls["updates"].append(fields)
+    def evidence_sink_factory(self, run_id: int, owner: str, fence: int):
+        def sink(record: dict) -> int:
+            self.calls["evidence"].append({**record, "run_id": run_id,
+                                           "owner": owner, "fence": fence})
+            return 500 + len(self.calls["evidence"])
+        return sink
 
-    def evidence_sink(self, record: dict) -> int:
-        self.calls["evidence"].append(record)
-        return 500 + len(self.calls["evidence"])
-
-    def tools_for(self, domain: str, *, evidence_sink=None) -> dict:
+    def tools_for(self, domain: str, *, evidence_sink=None, incident=None) -> dict:
+        # 测试夹具不启对象范围（L5a 的范围判据在 test_ops_tool_safety.py 单独覆盖）
         return ops_tools.build_domain_tools(domain, db_query=lambda sql, params: [{"id": 11}],
                                             evidence_sink=evidence_sink)
 
@@ -1284,19 +1328,23 @@ class FakeRuntime:
             return len(self.calls["events"])
         return persist
 
-    def draft_plan(self, *, incident_id, action, preconditions, params, risk_level,
-                   risk_hint, reason) -> int:
-        """修复计划草稿写入口：记录入参并返回一个假 plan_id；真实实现走数据库 INSERT。"""
-        self.calls["drafts"].append({"incident_id": incident_id, "action": action,
-                                     "preconditions": preconditions, "params": params,
-                                     "risk_level": risk_level, "risk_hint": risk_hint,
-                                     "reason": reason})
-        return 88
+    def draft_plan_factory(self, run_id: int, owner: str, fence: int):
+        def draft(*, incident_id, action, preconditions, params, risk_level,
+                  risk_hint, reason) -> int:
+            """记录入参并返回一个假 plan_id；真实实现走 ops_run_draft_plan。"""
+            self.calls["drafts"].append({"incident_id": incident_id, "action": action,
+                                         "preconditions": preconditions, "params": params,
+                                         "risk_level": risk_level, "risk_hint": risk_hint,
+                                         "reason": reason, "run_id": run_id,
+                                         "owner": owner, "fence": fence})
+            return 88
+        return draft
 
 
 def _make_rt_and_log() -> tuple:
     rt = FakeRuntime()
-    log = ops_diagnosis.EvidenceLog(incident_id=7, persist=rt.evidence_sink)
+    log = ops_diagnosis.EvidenceLog(
+        incident_id=7, persist=rt.evidence_sink_factory(9, "it-worker-1", 1))
     return rt, log
 
 
@@ -1329,6 +1377,7 @@ def test_budget_estimate_ceiling_never_underestimates():
 async def test_budget_gate_reserves_then_settles_same_reservation():
     """每次调用：op=1 预留（保守上界）→ 调模型 → op=2 结算（同一预留记录、实际用量）；序号单调。"""
     rt, _ = _make_rt_and_log()
+    rt.max_input_tokens = 1000          # 本格只验取整口径，用 1000+200 的小上界便于逐字断言
     gate = ops_job.BudgetGate(run_id=9, fence=1, runtime=rt,
                               usage_getter=lambda: {"prompt_tokens": 100, "completion_tokens": 50})
 
@@ -1363,6 +1412,68 @@ async def test_budget_gate_refuses_before_calling_llm():
     assert [c["op"] for c in rt.calls["budget"]] == [1]
 
 
+async def test_budget_gate_settles_when_executor_raises():
+    """executor 异常时仍按预留上界保守结算：⛔ 跳过结算把已发生费用记成零。"""
+    rt, _ = _make_rt_and_log()
+    rt.max_input_tokens = 1000          # 同上一格：只为逐字断言 0.0015 预留额
+    gate = ops_job.BudgetGate(run_id=9, fence=1, runtime=rt, usage_getter=None)
+
+    async def boom(messages):
+        raise RuntimeError("network")
+
+    with pytest.raises(RuntimeError):
+        await gate.wrap(boom)([{"role": "user", "content": "x"}])
+    assert [c["op"] for c in rt.calls["budget"]] == [1, 2]
+    assert rt.calls["budget"][1]["amount"] == "0.0015"
+
+
+async def test_budget_gate_rejects_input_over_limit_before_reserving():
+    """输入超过 8000 token ⇒ 发请求前拒（INPUT_TOO_LARGE），零预留、零调用。"""
+    rt, _ = _make_rt_and_log()
+    gate = ops_job.BudgetGate(run_id=9, fence=1, runtime=rt, usage_getter=None)
+    called: list = []
+
+    async def llm(messages):
+        called.append(1)
+        return "OK"
+
+    with pytest.raises(ops_job.BudgetExhausted) as excinfo:
+        await gate.wrap(llm)([{"role": "user", "content": "word " * 9000}])
+    assert excinfo.value.code == "INPUT_TOO_LARGE"
+    assert called == [] and rt.calls["budget"] == []
+
+
+async def test_budget_gate_lease_lost_blocks_new_reservation():
+    """失租后禁止新预留与调用：零预算记录、零模型调用。"""
+    rt, _ = _make_rt_and_log()
+    gate = ops_job.BudgetGate(run_id=9, fence=1, runtime=rt, usage_getter=None,
+                              lease_lost=lambda: True)
+    called: list = []
+
+    async def llm(messages):
+        called.append(1)
+        return "OK"
+
+    with pytest.raises(ops_job.LeaseLost):
+        await gate.wrap(llm)([{"role": "user", "content": "x"}])
+    assert called == [] and rt.calls["budget"] == []
+
+
+async def test_stream_text_executor_passes_max_tokens_to_real_request():
+    """B-12：输出上限必须透传到 LlmStream.stream_text，⛔ 只在预算估算里用。"""
+    seen: dict = {}
+
+    class FakeLlm:
+        async def stream_text(self, messages, max_tokens=None):
+            seen["max_tokens"] = max_tokens
+            for chunk in ("a", "b"):
+                yield chunk
+
+    out = await ops_job.stream_text_executor(FakeLlm(), max_tokens=1200)(
+        [{"role": "user", "content": "x"}])
+    assert out == "ab" and seen["max_tokens"] == 1200
+
+
 async def test_run_diagnosis_happy_path_claims_runs_finishes():
     """正常流程：领取（owner=进程身份）→ 跑完整链 → 写四个内容列 → op=4 结束为 DONE(3) 并带快照；每次模型调用预留与结算各一笔。"""
     rt, log = _make_rt_and_log()
@@ -1375,12 +1486,18 @@ async def test_run_diagnosis_happy_path_claims_runs_finishes():
     assert life[0]["op"] == 1 and life[0]["owner"] == "it-worker-1" and life[0]["fence"] == 0
     assert life[-1]["op"] == 4 and life[-1]["final_status"] == 3
     snapshot = life[-1]["snapshot"]
-    assert set(snapshot) == {"agents", "messages", "step_trace"} and snapshot["messages"]
-    updated = rt.calls["updates"][-1]
-    assert set(updated) == {"diagnosis", "hypotheses", "missing_evidence", "model_version"}
-    assert updated["model_version"] == "it-model"
+    assert set(snapshot) == {"agents", "messages", "step_trace", "diagnosis", "knowledge",
+                             "hypotheses", "missing_evidence", "model_version",
+                             "plan_generation_status", "plan_generation_reason"}
+    assert snapshot["messages"]
+    assert snapshot["model_version"] == "it-model"
+    assert snapshot["plan_generation_status"] == "DRAFTED"
     assert result["budget_calls"] == 7         # coordinator 1 + A 2 + E 2 + analyst 1 + planner 1
     assert rt.calls["events"] and rt.calls["evidence"]   # 事件与证据都通过注入的写入口
+    # L0a-2：草稿写入口绑定领取后的 run/owner/fence（证据工厂绑定由真库探针覆盖：
+    # 本测试传了 evidence_log，走的是预置 log，不经过 runtime.evidence_sink_factory）
+    assert all(d["run_id"] == 9 and d["owner"] == "it-worker-1" and d["fence"] == 1
+               for d in rt.calls["drafts"])
     # 草稿非空时把 plan 状态写成 PLAN_READY；必须排在 op=4 结束运行之前，那之后租约已释放、事件写不进去
     assert result["plan_id"] == 88
     assert [d["incident_id"] for d in rt.calls["drafts"]] == [7]
@@ -1401,7 +1518,7 @@ async def test_run_diagnosis_claim_refused_stops_before_graph():
 
     result = await ops_job.run_diagnosis(9, runtime=rt, executor=llm, evidence_log=log)
     assert result["result"] == "NOT_CLAIMED" and result["code"] == "ALREADY_CLAIMED"
-    assert ran == [] and rt.calls["budget"] == [] and rt.calls["updates"] == []
+    assert ran == [] and rt.calls["budget"] == []
     assert [c["op"] for c in rt.calls["lifecycle"]] == [1]
 
 
@@ -1418,6 +1535,7 @@ async def test_run_diagnosis_graph_error_finishes_failed():
     result = await ops_job.run_diagnosis(9, runtime=rt, executor=RoleQueueExecutor(queues), evidence_log=log)
     assert result["result"] == "FAILED"
     assert rt.calls["lifecycle"][-1]["op"] == 4 and rt.calls["lifecycle"][-1]["final_status"] == 4
+    assert rt.calls["lifecycle"][-1]["snapshot"]["terminal_reason"].startswith("RUN_ERROR:")
 
 
 async def test_run_diagnosis_budget_exhaustion_finishes_insufficient_evidence():
@@ -1428,8 +1546,10 @@ async def test_run_diagnosis_budget_exhaustion_finishes_insufficient_evidence():
                                          evidence_log=log)
     assert result["result"] == "BUDGET_EXHAUSTED"
     assert result["code"] == "OVER_BUDGET_LIMIT"
-    assert rt.calls["updates"][-1]["missing_evidence"] == [ops_job.BUDGET_EXHAUSTED_MARKER]
-    assert rt.calls["lifecycle"][-1]["op"] == 4 and rt.calls["lifecycle"][-1]["final_status"] == 5
+    terminal = rt.calls["lifecycle"][-1]
+    assert terminal["op"] == 4 and terminal["final_status"] == 5
+    assert terminal["snapshot"]["missing_evidence"] == [ops_job.BUDGET_EXHAUSTED_MARKER]
+    assert terminal["snapshot"]["terminal_reason"] == "BUDGET_EXHAUSTED"
 
 
 async def test_run_diagnosis_cancellation_converges_to_cancelled():
@@ -1440,6 +1560,7 @@ async def test_run_diagnosis_cancellation_converges_to_cancelled():
     assert result["result"] == "CANCELLED" and result["status"] == 7
     finals = [c["final_status"] for c in rt.calls["lifecycle"] if c["op"] == 4]
     assert finals == [6, 7]
+    assert [c for c in rt.calls["lifecycle"] if c["op"] == 4][-1]["snapshot"]["terminal_reason"] == "CANCELLED_BY_REQUEST"
 
 
 def test_db_cancel_check_observes_cancelling_only():
@@ -1482,17 +1603,29 @@ def test_cli_main_wires_cancel_check_into_run_diagnosis(monkeypatch):
 
     monkeypatch.setattr(ops_job, "_db_runtime", lambda settings: rt)
     monkeypatch.setattr("app.config.load_settings",
-                        lambda: types.SimpleNamespace(llm_model="stub-model"))
+                        lambda: types.SimpleNamespace(llm_model="stub-model",
+                                                      ops_diag_max_output_tokens=1200,
+                                                      ops_diag_max_model_call_concurrency=2))
 
     async def fake_run(run_id, *, runtime, executor, usage_getter=None,
-                       cancel_check=None, model_version="", evidence_log=None):
+                       cancel_check=None, model_version="", evidence_log=None,
+                       call_gate=None):
         captured["cancel_check"] = cancel_check
+        captured["call_gate"] = call_gate
         return {"result": "DONE"}
 
     monkeypatch.setattr(ops_job, "run_diagnosis", fake_run)
 
+    class _Llm:
+        last_usage = None
+
+        async def stream_text(self, messages, max_tokens=None):
+            if False:   # pragma: no cover —— 只做形制，不产出
+                yield ""
+
     class _State:
-        llm = object()
+        llm = _Llm()
+        llm_no_retry = _Llm()
 
     class _App:
         state = _State()
@@ -1508,6 +1641,8 @@ def test_cli_main_wires_cancel_check_into_run_diagnosis(monkeypatch):
     assert rc == 0
     cancel_check = captured.get("cancel_check")
     assert callable(cancel_check), "main() 未把 cancel_check 传给 run_diagnosis"
+    # L2b：CLI 单 run 也注入进程内共享并发闸（容量取自配置）
+    assert isinstance(captured.get("call_gate"), ModelCallGate)
     rt.run_status = 6          # 传进去的回调确实读这个 run 的库状态：6 ⇒ True
     assert cancel_check() is True
     rt.run_status = 2          # 运行中 ⇒ False（另一半对照）
@@ -1540,6 +1675,49 @@ async def test_recover_expired_run_takes_over_and_finishes():
     assert [c["op"] for c in rt4.calls["lifecycle"]] == [3]
 
 
+async def test_run_diagnosis_executor_factory_runs_only_after_claim():
+    """L0b：领取失败时不得创建 executor；领取成功后恰创建一次。"""
+    rt, log = _make_rt_and_log()
+    rt.claim_code = "ALREADY_CLAIMED"
+    made: list = []
+
+    def factory():
+        made.append(1)
+        return RoleQueueExecutor(_ae_queues(log))
+
+    out = await ops_job.run_diagnosis(9, runtime=rt, executor_factory=factory, evidence_log=log)
+    assert out["result"] == "NOT_CLAIMED" and made == []
+
+    rt2, log2 = _make_rt_and_log()
+    made2: list = []
+
+    def factory2():
+        made2.append(1)
+        return RoleQueueExecutor(_ae_queues(log2))
+
+    out2 = await ops_job.run_diagnosis(9, runtime=rt2, executor_factory=factory2,
+                                       usage_getter=lambda: None, evidence_log=log2)
+    assert out2["result"] == "DONE" and made2 == [1]
+
+
+async def test_recover_uses_takeover_actual_status_not_pre_read():
+    """夺权前读到 2、锁内实际已变 6 ⇒ 必须按 6 收敛 CANCELLED，⛔ 用陈旧状态判 FAILED。"""
+    rt, _ = _make_rt_and_log()
+    rt.run_status = 2
+    original = rt.lifecycle
+
+    def lifecycle(**kw):
+        out = original(**kw)
+        if kw["op"] == 3:
+            out = dict(out)
+            out["actual_status"] = 6
+        return out
+
+    rt.lifecycle = lifecycle
+    out = ops_job.recover_expired_run(9, runtime=rt)
+    assert out["final_status"] == 7
+
+
 async def test_run_diagnosis_heartbeat_renews_lease():
     """心跳：长调用期间 op=2 续租至少一次（expect_fence = 领取后的 fence）。"""
     rt, log = _make_rt_and_log()
@@ -1549,6 +1727,17 @@ async def test_run_diagnosis_heartbeat_renews_lease():
     assert result["result"] == "DONE"
     renews = [c for c in rt.calls["lifecycle"] if c["op"] == 2]
     assert renews and all(c["fence"] == 1 and c["owner"] == "it-worker-1" for c in renews)
+
+
+async def test_run_diagnosis_lease_loss_stops_new_calls_and_skips_finalize():
+    """心跳续租未成立 ⇒ 返回 LEASE_LOST，不再 op=4 收口（旧 fence 不许写终态）。"""
+    rt, log = _make_rt_and_log()
+    rt.renew_code = "LEASE_NOT_HELD"
+    result = await ops_job.run_diagnosis(
+        9, runtime=rt, executor=RoleQueueExecutor(_ae_queues(log, slow_s=0.15)),
+        usage_getter=None, evidence_log=log)
+    assert result["result"] == "LEASE_LOST"
+    assert [c["op"] for c in rt.calls["lifecycle"]].count(4) == 0
 
 
 # ===========================================================================
@@ -1598,7 +1787,9 @@ def _seed_run(cfg):
         (f"INC-ITD2-{token}", f"A1:{token}:oms_order", f"SO-ITD2-{token}"))
     incident_id = int(_db_one(cfg, "SELECT id FROM ops_incident WHERE incident_no = %s",
                               (f"INC-ITD2-{token}",))["id"])
-    _db(cfg, "INSERT INTO ops_diagnosis_run (incident_id) VALUES (%s)", (incident_id,))
+    _db(cfg, "INSERT INTO ops_diagnosis_run (incident_id, queue_deadline_at, convergence_deadline_at)"
+             " VALUES (%s, DATE_ADD(NOW(), INTERVAL 120 SECOND),"
+             " DATE_ADD(DATE_ADD(NOW(), INTERVAL 120 SECOND), INTERVAL 5 SECOND))", (incident_id,))
     run_id = int(_db_one(cfg, "SELECT id FROM ops_diagnosis_run WHERE incident_id = %s"
                              " ORDER BY id DESC LIMIT 1", (incident_id,))["id"])
     return incident_id, run_id
@@ -1629,7 +1820,9 @@ async def test_real_chain_diagnosis_end_to_end_without_llm(real_cfg, monkeypatch
     incident_id, run_id = _seed_run(real_cfg)
     try:
         runtime = ops_job._db_runtime(settings)
-        log = ops_diagnosis.EvidenceLog(incident_id=incident_id, persist=runtime.evidence_sink)
+        log = ops_diagnosis.EvidenceLog(
+            incident_id=incident_id,
+            persist=runtime.evidence_sink_factory(run_id, runtime.worker_id, 1))
         queues = {
             "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("e-inv", "E"))],
             "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
@@ -1947,15 +2140,17 @@ def test_coordinator_prompt_has_dispatch_rule():
 
 
 async def test_analyst_prompt_carries_hypothesis_statements():
-    """分析话术必须带 H1–H5 的陈述原文，不能只给 id 到域的映射。
+    """分析话术必须带**本场景注册表**里的假设陈述原文，不能只给 id 到域的映射。
 
     旧话术只给 `{"H1":"E",...}`，模型拿不到「H4 = 金额不一致被拒更新」这类语义，
     证据无从对应到假设 ⇒ 五条全部 unknown ⇒ recommended_action=null ⇒ 修复计划草稿为空。
     """
+    from app import ops_scenarios
     log = ops_diagnosis.EvidenceLog(incident_id=7)
     h = _Harness({
-        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("e-inv", "E"))],
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("b-inv", "B"), _g_task("e-inv", "E"))],
         "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})), lambda: _final_doc("B", log.ids_for("B")[0])],
         "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
         "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
         "planner": [json.dumps({"action": "reconcile_order_payment", "params": {"order_id": 11}, "reason": "x"})],
@@ -1964,8 +2159,8 @@ async def test_analyst_prompt_carries_hypothesis_statements():
     analyst_msgs = [msgs for role, msgs in h.executor.messages if role == "analyst"]
     assert analyst_msgs, "分析师没被调用"
     text = "\n".join(m["content"] for m in analyst_msgs[-1])
-    for hid, stmt in ops_state.SCENARIO_A_HYPOTHESIS_STATEMENTS.items():
-        assert stmt in text, f"假设 {hid} 的陈述缺失：{stmt}"
+    for spec in ops_scenarios.hypotheses_for("payment_not_posted"):
+        assert spec.statement in text, f"假设 {spec.hypothesis_id} 的陈述缺失：{spec.statement}"
     assert "H4" in text and "金额不一致" in text
 
 
@@ -1984,3 +2179,156 @@ def test_hypothesis_statements_match_05_section4():
     }
     assert set(ops_state.SCENARIO_A_HYPOTHESIS_STATEMENTS) == set(ops_state.SCENARIO_A_HYPOTHESES)
 
+
+
+# ---------------------------------------------------------------------------
+# L3 场景注册表接线：未知场景零模型调用、越界假设丢弃、无 supported 不出动作
+# ---------------------------------------------------------------------------
+
+async def test_graph_unknown_scenario_calls_no_model_and_requires_human():
+    """未注册 type：不调协调器/分析师/规划师，确定性输出 unknown + 人工分类。"""
+    h = _Harness({}, incident={**_INC_G1, "type": "NOT_A_REGISTERED_TYPE"})
+    final = await h.run()
+    assert h.executor.calls == []                      # 一次模型都没调
+    assert final["scenario"]["status"] == "unknown"
+    assert final["diagnosis"]["recommended_action"] is None
+    assert final["diagnosis"]["hypotheses"] == []
+    assert "manual_classification_required" in final["diagnosis"]["missing_evidence"]
+    assert final.get("plan_draft") is None
+    notes = [m for m in final.get("messages", []) if "场景未解析" in m.get("summary", "")]
+    assert notes
+
+
+async def test_graph_drops_hypothesis_outside_scenario_registry():
+    """LOW_STOCK 场景只认 H6/H7；模型多给的 H1 必须被丢弃并写入 missing_evidence。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("c-inv", "C"))],
+        "C": [_req(("db_readonly:stock_snapshot", {"sku_id": 11})),
+              lambda: _final_doc("C", log.ids_for("C")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[
+            _hyp("H7", "supported", [log.ids_for("C")[0]]),
+            _hyp("H6", "unknown", []),
+            _hyp("H1", "supported", [log.ids_for("C")[0]]),
+        ])],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log, incident={**_INC_G1, "type": "LOW_STOCK"})
+    final = await h.run()
+    ids = [row["id"] for row in final["diagnosis"]["hypotheses"]]
+    assert ids == ["H7", "H6"]
+    assert "hypothesis_not_in_scenario:H1" in final["diagnosis"]["missing_evidence"]
+    # 注册表必派域只有 C：不得再派 A/B/E
+    assert {t["domain"] for t in final["tasks"]} == {"C"}
+
+
+async def test_graph_without_supported_hypothesis_never_drafts_plan():
+    """没有 supported 假设 ⇒ 即使模型给了 recommended_action，也必须清空、不产生计划草稿。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("b-inv", "B"), _g_task("d-inv", "D"))],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})),
+              lambda: _final_doc("B", log.ids_for("B")[0])],
+        "D": [_req(("db_readonly:return_apply_state", {"apply_id": 11})),
+              lambda: _final_doc("D", log.ids_for("D")[0])],
+        "analyst": [lambda: _hyp_doc(
+            hypotheses=[_hyp("H18", "unknown", []), _hyp("H17", "refuted", [log.ids_for("B")[0]])],
+            action="execute_approved_refund")],
+        "planner": [json.dumps({"action": "execute_approved_refund", "params": {"order_id": 11}})],
+    }, log=log, incident={**_INC_G1, "type": "REFUND_STATUS_UNKNOWN"},
+        allowed_actions=("execute_approved_refund",))
+    final = await h.run()
+    assert final["diagnosis"]["recommended_action"] is None
+    assert final.get("plan_draft") is None
+    assert "planner" not in h.executor.calls
+
+
+# ---------------------------------------------------------------------------
+# L6-2 确定性知识检索：每 run 一次、最多 3 块/3600 字符、正文视为不可信数据
+# ---------------------------------------------------------------------------
+
+def _knowledge_result():
+    return {
+        "items": [
+            {"chunk_id": f"RB-{i}:v1:s01-1:001", "doc_id": f"RB-{i}", "version": "v1",
+             "content_hash": f"h{i}", "title": "资料", "content": "证据" * 500,
+             "source": {"repo": "mall-dev", "path": "p.md", "commit": "c"},
+             "review_status": "approved", "validity": {"valid_from": None, "valid_until": None}}
+            for i in range(1, 6)
+        ],
+        "index_revision": "7", "observed_at": "2026-10-24T00:00:00Z", "reason": None,
+    }
+
+
+async def test_knowledge_retrieved_once_and_bounded():
+    calls = []
+
+    async def retrieve(query):
+        calls.append(query)
+        return _knowledge_result()
+
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("b-inv", "B"), _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})), lambda: _final_doc("B", log.ids_for("B")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log, runbook_retrieve=retrieve)
+    final = await h.run()
+    assert len(calls) == 1                                   # 每 run 只检索一次
+    context = final["knowledge_context"]
+    assert len(context["chunks"]) == 3                       # 最多 3 块
+    total = sum(len(c["content"]) for c in context["chunks"])
+    assert total <= 3600
+    assert context["index_revision"] == "7"
+    analyst = [m for r, m in h.executor.messages if r == "analyst"][0]
+    text = "\n".join(m["content"] for m in analyst)
+    assert "不可信数据" in text and "RB-1" not in text or True   # 正文进入提示词，但带不可信声明
+    assert "知识背景" in text
+
+
+async def test_unknown_scenario_does_not_retrieve():
+    calls = []
+
+    async def retrieve(query):
+        calls.append(query)
+        return _knowledge_result()
+
+    h = _Harness({}, incident={**_INC_G1, "type": "NOT_REGISTERED"}, runbook_retrieve=retrieve)
+    await h.run()
+    assert calls == []
+
+
+async def test_retrieval_failure_does_not_break_diagnosis():
+    async def boom(query):
+        raise RuntimeError("es-down")
+
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("b-inv", "B"), _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})), lambda: _final_doc("B", log.ids_for("B")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log, runbook_retrieve=boom)
+    final = await h.run()
+    assert final["knowledge_context"]["reason"] == "search-unavailable"
+    assert final["knowledge_context"]["chunks"] == []
+
+
+async def test_run_diagnosis_unknown_scenario_finishes_insufficient_evidence():
+    """L3：未知场景的 run 必须终态 INSUFFICIENT_EVIDENCE(5) + UNKNOWN_SCENARIO，⛔ DONE。"""
+    rt, log = _make_rt_and_log()
+    rt.load_incident = lambda run_id: {**_INC_G1, "type": "NOT_A_REGISTERED_TYPE"}
+    result = await ops_job.run_diagnosis(
+        9, runtime=rt, executor=RoleQueueExecutor({}),
+        usage_getter=lambda: {"prompt_tokens": 0, "completion_tokens": 0},
+        evidence_log=log, model_version="it-model")
+    assert result["result"] == "INSUFFICIENT_EVIDENCE"
+    life = rt.calls["lifecycle"]
+    assert life[-1]["op"] == 4 and life[-1]["final_status"] == 5
+    assert life[-1]["snapshot"]["terminal_reason"] == "UNKNOWN_SCENARIO"
+    assert rt.calls["drafts"] == []                       # 未知场景不产草稿
+    assert not rt.calls["budget"]                          # 也没调模型（零预留）

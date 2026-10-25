@@ -91,10 +91,11 @@ def test_draft_preconditions_serialize_as_json_object_for_digest():
 def test_draft_spec_refuses_unregistered_and_disabled_actions():
     """起草白名单 = 注册表中 `enabled=true` 的动作：未注册与未启用都拒绝。"""
     assert ops_actions.draft_spec("no_such_action_at_all") is None
-    # 已注册但 enabled=false（reconcile_receive_status，status=needs_guard）⇒ 同样不在起草白名单
-    # （原负样本 run_timeout_cancel_sweep 后来被启用，改用这个动作做负样本）
-    assert ops_actions.action_status("reconcile_receive_status") is not None
-    assert ops_actions.draft_spec("reconcile_receive_status") is None
+    # 已注册但 enabled=false（execute_approved_refund：退款通道未验）⇒ 同样不在起草白名单
+    # 沿革：run_timeout_cancel_sweep → reconcile_receive_status 先后被启用（MO-A4，2026-10-19），
+    #       负样本改用当前仍 disabled 的动作；判据意图不变。
+    assert ops_actions.action_status("execute_approved_refund") is not None
+    assert ops_actions.draft_spec("execute_approved_refund") is None
 
 
 def test_reconcile_action_params_contract_declares_amount():
@@ -143,7 +144,7 @@ def test_best_effort_draft_passes_registry_fields_and_emits_created_event():
     """草稿合法时：按注册表定档起草，并写入 `repair_plan_created` 事件。"""
     spy, events = _DraftSpy(), _EventSpy()
     plan_id = ops_job.draft_plan_best_effort(
-        runtime=spy, events=events, run_id=9, incident_id=7,
+        draft_writer=spy.draft_plan, events=events, run_id=9, incident_id=7,
         draft={"action": "reconcile_order_payment", "params": {"order_id": 11},
                "reason": "通道已扣款", "risk_hint": "L2"})
     assert plan_id == 88
@@ -161,7 +162,7 @@ def test_best_effort_draft_skips_unregistered_action_without_touching_db():
     """Agent 引用注册表外的动作名时一律拒绝：一行都不写库，也不发事件。"""
     spy, events = _DraftSpy(), _EventSpy()
     plan_id = ops_job.draft_plan_best_effort(
-        runtime=spy, events=events, run_id=9, incident_id=7,
+        draft_writer=spy.draft_plan, events=events, run_id=9, incident_id=7,
         draft={"action": "not_a_registered_action", "params": {}})
     assert plan_id is None
     assert spy.calls == [] and events.events == []
@@ -170,7 +171,7 @@ def test_best_effort_draft_skips_unregistered_action_without_touching_db():
 def test_best_effort_draft_is_noop_without_a_draft():
     """诊断没有产出动作建议时：不起草、不报错（起草功能加入之前也是这个行为）。"""
     spy, events = _DraftSpy(), _EventSpy()
-    assert ops_job.draft_plan_best_effort(runtime=spy, events=events, run_id=9,
+    assert ops_job.draft_plan_best_effort(draft_writer=spy.draft_plan, events=events, run_id=9,
                                          incident_id=7, draft=None) is None
     assert spy.calls == [] and events.events == []
 
@@ -179,9 +180,36 @@ def test_best_effort_draft_failure_does_not_raise():
     """起草失败只记日志：run 的终态由诊断结果决定，不被计划写入带崩（与心跳续租同一规则）。"""
     spy, events = _DraftSpy(boom=RuntimeError("boom")), _EventSpy()
     plan_id = ops_job.draft_plan_best_effort(
-        runtime=spy, events=events, run_id=9, incident_id=7,
+        draft_writer=spy.draft_plan, events=events, run_id=9, incident_id=7,
         draft={"action": "reconcile_order_payment", "params": {}})
     assert plan_id is None and events.events == []
+
+
+def test_best_effort_draft_reports_generation_status_for_terminal_snapshot():
+    """op=4 的终态快照要能读到草稿生成状态：DRAFTED / 三档 SKIPPED / FAILED 各有明确值。"""
+    sink: dict = {}
+    ops_job.draft_plan_best_effort(
+        draft_writer=_DraftSpy().draft_plan, events=_EventSpy(), run_id=9, incident_id=7,
+        draft={"action": "reconcile_order_payment", "params": {"order_id": 11}}, status_sink=sink)
+    assert sink == {"status": "DRAFTED", "reason": None}
+
+    sink = {}
+    ops_job.draft_plan_best_effort(
+        draft_writer=_DraftSpy().draft_plan, events=_EventSpy(), run_id=9, incident_id=7,
+        draft={"action": "not_a_registered_action", "params": {}}, status_sink=sink)
+    assert sink["status"] == "SKIPPED" and sink["reason"] == "ACTION_NOT_REGISTERED"
+
+    sink = {}
+    ops_job.draft_plan_best_effort(
+        draft_writer=_DraftSpy().draft_plan, events=_EventSpy(), run_id=9, incident_id=7,
+        draft=None, status_sink=sink)
+    assert sink["status"] == "SKIPPED" and sink["reason"] == "NO_DRAFT_ACTION"
+
+    sink = {}
+    ops_job.draft_plan_best_effort(
+        draft_writer=_DraftSpy(boom=RuntimeError("boom")).draft_plan, events=_EventSpy(), run_id=9,
+        incident_id=7, draft={"action": "reconcile_order_payment", "params": {}}, status_sink=sink)
+    assert sink["status"] == "FAILED" and sink["reason"] == "RuntimeError"
 
 
 # ---------------------------------------------------------------------------
@@ -297,10 +325,10 @@ def test_live_best_effort_refuses_unregistered_action(live):
 
     runtime, events = _ConnRuntime(conn), _EventSpy()
     good = ops_job.draft_plan_best_effort(
-        runtime=runtime, events=events, run_id=9, incident_id=positive_id,
+        draft_writer=runtime.draft_plan, events=events, run_id=9, incident_id=positive_id,
         draft={"action": "reconcile_order_payment", "params": {"order_id": 11}})
     bad = ops_job.draft_plan_best_effort(
-        runtime=runtime, events=events, run_id=9, incident_id=negative_id,
+        draft_writer=runtime.draft_plan, events=events, run_id=9, incident_id=negative_id,
         draft={"action": "not_a_registered_action", "params": {"order_id": 11}})
     assert good is not None and bad is None
     assert len(_read_plans(conn, positive_id)) == 1

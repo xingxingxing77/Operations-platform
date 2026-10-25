@@ -17,8 +17,10 @@ InvestigationResult/HypothesisVerdict 等）。真正的注册表（域 → 工�
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import operator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Literal, Mapping, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -79,6 +81,37 @@ class BudgetExhausted(RuntimeError):
         super().__init__(f"{code}: {reason}")
         self.code = code
         self.reason = reason
+
+
+class RunCancelled(RuntimeError):
+    """协作式停止；图与工具共享，避免循环导入。"""
+
+
+STOP_EXCEPTIONS = (BudgetExhausted, RunCancelled, asyncio.CancelledError)
+
+
+def check_cancelled(cancel_check=None) -> None:
+    if cancel_check is not None and cancel_check():
+        raise RunCancelled("协作式取消：调用边界观测到取消位")
+
+
+async def checked_call(call, *args, cancel_check=None, offload=False, **kwargs):
+    """调用前后检查停止位；同步装配可卸载，停止异常不降级。"""
+    check_cancelled(cancel_check)
+    try:
+        if offload and not inspect.iscoroutinefunction(call):
+            result = await asyncio.to_thread(call, *args, **kwargs)
+        else:
+            result = call(*args, **kwargs)
+        if inspect.isawaitable(result):
+            result = await result
+    except STOP_EXCEPTIONS:
+        raise
+    except Exception:
+        check_cancelled(cancel_check)
+        raise
+    check_cancelled(cancel_check)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -252,7 +285,10 @@ def strip_extra_keys(payload: dict, model: type[BaseModel], *,
             name = variants.get(k.replace("_", "").lower())
             if name is None:
                 continue                      # 契约外且不是任何字段的写法变体 ⇒ 剥掉
-        out[name] = _case_normalize(v, enum_case.get(name))
+        value = _case_normalize(v, enum_case.get(name))
+        if name in out and out[name] != value:
+            raise ValueError(f"conflicting_alias:{name}")
+        out[name] = value
     for field, item_model in (list_fields or {}).items():
         rows = out.get(field)
         if isinstance(rows, list):
@@ -304,24 +340,78 @@ def validate_hypothesis_verdict(verdict: HypothesisVerdict, *, index: Mapping[in
 
 @dataclass(frozen=True)
 class DispatchDecision:
-    """分派结论：tasks=要跑的任务；degraded=是否降级默认三分派；reason=可审计原因。"""
+    """分派结论：tasks=要跑的任务；degraded=是否降级；reason=可审计原因。"""
 
     tasks: list[TaskSpec]
     degraded: bool
     reason: str | None
+    needs_human: bool = False
+    raw_domains: tuple[str, ...] = ()
+    accepted_domains: tuple[str, ...] = ()
+    repaired_domains: tuple[str, ...] = ()
+    final_domains: tuple[str, ...] = ()
+    source_task_ids: dict[str, list[str]] = field(default_factory=dict)
 
 
 def _default_dispatch(reason: str) -> DispatchDecision:
-    """默认三分派（A/B/E，tool_hints 为空——各 Agent 使用本域的全部白名单工具）。"""
+    """旧路径的默认三分派（A/B/E）；只在未提供场景必派域时使用。"""
     tasks = [TaskSpec(task_id=f"default-{domain}", domain=domain,
                       objective=f"默认分派（{reason}）", tool_hints=[])
              for domain in DEFAULT_DISPATCH_DOMAINS]
     return DispatchDecision(tasks=tasks, degraded=True, reason=reason)
 
 
-def decide_dispatch(plan: TaskPlan | None, *, failure: str | None = None,
-                    allowed_tools: Mapping[str, frozenset[str]]) -> DispatchDecision:
-    """确定性校验：域 ∈ 注册集、tool_hints ⊆ 域白名单、task_id 唯一；任何违规或结构性故障都整单拒绝并回退默认三分派。"""
+def _required_dispatch(required_domains: tuple[str, ...], reason: str,
+                       *, needs_human: bool = False) -> DispatchDecision:
+    """按注册表必派域生成任务；缺失即补，⛔ 回退默认 A/B/E。"""
+    tasks = [TaskSpec(task_id=f"required-{domain}", domain=domain,
+                      objective=f"注册表必派域（{reason}）", tool_hints=[])
+             for domain in required_domains]
+    return DispatchDecision(tasks=tasks, degraded=True, reason=reason, needs_human=needs_human)
+
+
+def _decide_dispatch(plan: TaskPlan | None, *, failure: str | None = None,
+                     allowed_tools: Mapping[str, frozenset[str]],
+                     required_domains: tuple[str, ...] | None = None,
+                     allowed_domains: frozenset[str] | None = None) -> DispatchDecision:
+    """确定性校验：域 ∈ 允许集、tool_hints ⊆ 域白名单、task_id 唯一。
+
+    `allowed_domains` 非 None 时按 L3 场景注册表收敛：
+    - 允许域 = 必派 ∪ 允许扩派；模型越出允许集 ⇒ 拒绝整单，回退**必派域**（⛔ 默认 A/B/E）；
+    - 模型漏掉的必派域由代码补齐（并写明 reason），不因为模型没派就不查；
+    - 允许集为空（未知/冲突场景）⇒ 零任务 + needs_human，⛔ 调模型补猜。
+    """
+    if allowed_domains is not None:
+        required = tuple(required_domains or ())
+        if not allowed_domains:
+            return _required_dispatch(required, "scenario_unresolved", needs_human=True)
+        if plan is None or failure is not None:
+            return _required_dispatch(required, failure or "parse_failed")
+        if not plan.tasks:
+            return _required_dispatch(required, "empty_tasks")
+        seen: set[str] = set()
+        for t in plan.tasks:
+            if t.task_id in seen:
+                return _required_dispatch(required, "duplicate_task_id")
+            seen.add(t.task_id)
+            if t.domain not in allowed_domains:
+                return _required_dispatch(required, f"overreach:domain:{t.domain}")
+            allowed = allowed_tools.get(t.domain)
+            if allowed is None:
+                return _required_dispatch(required, f"overreach:domain:{t.domain}")
+            over = [h for h in t.tool_hints if h not in allowed]
+            if over:
+                return _required_dispatch(required, f"overreach:tool:{','.join(over)}")
+        present = {t.domain for t in plan.tasks}
+        missing = [d for d in required if d not in present]
+        tasks = list(plan.tasks) + [
+            TaskSpec(task_id=f"required-{d}", domain=d, objective="注册表必派域（模型未派，代码补齐）",
+                     tool_hints=[])
+            for d in missing]
+        # 补齐必派域是**完成**不是降级：模型仍按自己的任务跑，只是不允许漏掉必查域
+        reason = f"required_domains_added:{','.join(missing)}" if missing else None
+        return DispatchDecision(tasks=tasks, degraded=False, reason=reason)
+    # 旧路径（无场景注入）：保持原行为，供实验臂与旧测试使用
     if plan is None or failure is not None:
         return _default_dispatch(failure or "parse_failed")
     if not plan.tasks:
@@ -338,6 +428,27 @@ def decide_dispatch(plan: TaskPlan | None, *, failure: str | None = None,
         if over:
             return _default_dispatch(f"overreach:tool:{','.join(over)}")
     return DispatchDecision(tasks=list(plan.tasks), degraded=False, reason=None)
+
+
+def decide_dispatch(plan: TaskPlan | None, *, failure: str | None = None,
+                    allowed_tools: Mapping[str, frozenset[str]],
+                    required_domains: tuple[str, ...] | None = None,
+                    allowed_domains: frozenset[str] | None = None) -> DispatchDecision:
+    """公开入口：在 `_decide_dispatch` 的校验结果上补派单元数据（原始/接受/补齐/最终域）。"""
+    decision = _decide_dispatch(plan, failure=failure, allowed_tools=allowed_tools,
+                                required_domains=required_domains, allowed_domains=allowed_domains)
+    raw = tuple(t.domain for t in (plan.tasks if plan is not None else []))
+    accepted = tuple(d for d in raw if allowed_domains is None or d in allowed_domains)
+    final = tuple(t.domain for t in decision.tasks)
+    repaired = tuple(d for d in final if d not in raw)
+    source_ids: dict[str, list[str]] = {}
+    for domain in raw:
+        source_ids[domain] = [t.task_id for t in plan.tasks if t.domain == domain]
+    return DispatchDecision(tasks=decision.tasks, degraded=decision.degraded,
+                            reason=decision.reason, needs_human=decision.needs_human,
+                            raw_domains=raw, accepted_domains=accepted,
+                            repaired_domains=repaired, final_domains=final,
+                            source_task_ids=source_ids)
 
 
 def validate_followup_request(request: FollowupRequest, *,
@@ -366,6 +477,8 @@ class OpsDiagnosisState(TypedDict, total=False):
     """多 Agent 诊断图的状态字典。并行扇出的字段：list 用追加合并，tasks 按 task_id 合并。"""
 
     incident: dict
+    scenario: dict
+    knowledge_context: dict
     task_plan: dict
     tasks: Annotated[list, merge_tasks]
     investigations: Annotated[list, operator.add]

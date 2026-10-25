@@ -53,6 +53,9 @@ class OrderDeliverySameSetTest {
         ReflectionTestUtils.setField(service, "orderMapper", orderMapper);
         ReflectionTestUtils.setField(service, "orderDao", orderDao);
         ReflectionTestUtils.setField(service, "orderOperateHistoryDao", historyDao);
+        // L1b 事实记录器默认关闭（mock.isEnabled()=false）⇒ 不写库，但字段必须非空
+        ReflectionTestUtils.setField(service, "tradeFactRecorder",
+                mock(com.dev.mall.component.TradeFactRecorder.class));
     }
 
     private static OmsOrderDeliveryParam param(long orderId) {

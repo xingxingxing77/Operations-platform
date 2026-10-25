@@ -76,6 +76,9 @@ class CouponReleaseByOrderTest {
         ReflectionTestUtils.setField(service, "orderSettingMapper", orderSettingMapper);
         ReflectionTestUtils.setField(service, "transactionManager",
                 mock(org.springframework.transaction.PlatformTransactionManager.class));
+        // L1b 事实记录器默认关闭（mock.isEnabled()=false）
+        ReflectionTestUtils.setField(service, "tradeFactRecorder",
+                mock(com.dev.mall.portal.component.TradeFactRecorder.class));
         when(orderItemMapper.selectByExample(any())).thenReturn(new ArrayList<>());
         when(portalCouponDao.returnUsedCouponByOrder(anyLong())).thenReturn(1);
     }

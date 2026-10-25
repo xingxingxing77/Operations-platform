@@ -45,6 +45,7 @@ class Rule:
     impl_ref: str           # 出处说明（仓库内代码 file:line 或档位判定依据）
     alias_of: str | None = None   # source=alias 时指向实际承载检测的那条规则
     verdict: str = "detect"       # detect / unknown_only：没有权威事实依据时不写"已修复"
+    cursor_field: str = "id"      # keyset 分页的稳定唯一键（连表查询用限定名，如 h.id）
 
 
 RULES: tuple[Rule, ...] = (
@@ -217,6 +218,7 @@ RULES: tuple[Rule, ...] = (
         ),
         params=("batch",),
         title_tpl="券未回退：核销记录 {id}（order_sn={order_sn}）",
+        cursor_field="h.id",
         tier="REUSABLE", risk_level=1, repairable=True,
         impl_ref="Plan1/08 D-3 + MO-M2d 扩授权 G-98：取消链（会员/超时）都应回退券 ⇒"
                  " 已核销（use_status=1）而订单已关闭（status=4）= 回退被漏；归还口 return_coupon_by_order 已启用",
@@ -232,6 +234,7 @@ RULES: tuple[Rule, ...] = (
         ),
         params=("batch",),
         title_tpl="积分有值无明细：会员 {id}（integration={integration}）",
+        cursor_field="m.id",
         tier="READ-ONLY", risk_level=3, repairable=False,
         impl_ref="Plan1/08 D-5 + 决策 8.51 + MO-M2d 扩授权 G-99/G-100：明细账零写入者 ⇒"
                  " 有积分值而无任何明细行 = 账不可追溯（每会员一枚指纹归并；READ-ONLY，⛔ 不自动改分）",

@@ -98,6 +98,12 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     private OmsOrderItemMapper orderItemMapper;
     @Autowired
     private CancelOrderSender cancelOrderSender;
+    /**
+     * 业务阶段事实（L1b）。开关 mall.trade-fact.enabled 默认关闭；
+     * 开启后事实与业务写同事务（写失败 ⇒ 业务回滚），关闭时首行短路。
+     */
+    @Autowired
+    private com.dev.mall.portal.component.TradeFactRecorder tradeFactRecorder;
 
     /**
      * 生成结算确认页数据：购物车商品与活动信息、可用优惠券、收货地址、会员积分与金额预览。
@@ -242,6 +248,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         }
         //删除购物车中的下单商品
         deleteCartItemList(cartPromotionItemList, currentMember);
+        // L1b：订单、库存预占、优惠券锁定三条事实与上面的业务写同事务。
+        recordSubmitFacts(order, orderItemList, orderParam, idempotencyKey);
         //超时取消消息必须在事务提交后投递：本方法在事务内，若在提交前发送，回滚后会留下一条指向不存在订单的取消消息
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
@@ -451,6 +459,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         // 开关关闭时这行是空操作（TradeEventRecorder 首行短路）。
         tradeEventRecorder.recordPaid(orderId, orderDetail.getOrderSn(), source, payType,
                 orderDetail.getOrderItemList().size());
+        // L1b：支付入账事实（仅这次 0→1 的调用会走到这里）
+        recordPaymentPosted(orderDetail, payType, source);
         return orderDetail.getOrderItemList().size();
     }
 
@@ -502,6 +512,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
      */
     private boolean cancelOneTimeOutOrder(OmsOrderDetail timeOutOrder) {
         if (portalOrderDao.updateOrderStatus(Collections.singletonList(timeOutOrder.getId()), 4, 0) == 0) {
+            recordCancelFacts(timeOutOrder, null,
+                    com.dev.mall.portal.component.TradeFactRecorder.SOURCE_ORDER_TIMEOUT, false);
             return false;
         }
         //解除库存锁定：账实不符时抛异常，只回滚这一单（下一轮扫描还会再挑到它），不影响同批其他订单
@@ -516,6 +528,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
                 memberService.updateIntegration(timeOutOrder.getMemberId(), member.getIntegration() + timeOutOrder.getUseIntegration());
             }
         }
+        recordCancelFacts(timeOutOrder, null,
+                com.dev.mall.portal.component.TradeFactRecorder.SOURCE_ORDER_TIMEOUT, true);
         return true;
     }
 
@@ -542,9 +556,13 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
         }
         List<OmsOrder> cancelOrderList = orderMapper.selectByExample(example);
         if (CollectionUtils.isEmpty(cancelOrderList)) {
+            // 订单已不在待付款：不伪造取消事实，也不猜它是不是被支付了
             return;
         }
         OmsOrder cancelOrder = cancelOrderList.get(0);
+        String cancelSource = memberId == null
+                ? com.dev.mall.portal.component.TradeFactRecorder.SOURCE_CANCEL_MQ
+                : com.dev.mall.portal.component.TradeFactRecorder.SOURCE_MEMBER_CANCEL;
         if (cancelOrder != null) {
             //修改订单状态为取消：把 status 0→4 做成条件更新，用它本身决定是否继续释放库存、券和积分。
             //并发取消或取消与支付回调同时到达时只有一次能更新到 1 行，其余必须跳过下面的库存、券、积分释放，
@@ -552,6 +570,8 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             OmsOrder cancelRecord = new OmsOrder();
             cancelRecord.setStatus(4);
             if (orderMapper.updateByExampleSelective(cancelRecord, example) == 0) {
+                // L1b：这次取消没抢到状态更新（并发支付/重复取消）——留一条 rejected 事实
+                recordCancelFacts(cancelOrder, memberId, cancelSource, false);
                 return;
             }
             OmsOrderItemExample orderItemExample = new OmsOrderItemExample();
@@ -576,8 +596,112 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
                     memberService.updateIntegration(cancelOrder.getMemberId(), member.getIntegration() + cancelOrder.getUseIntegration());
                 }
             }
+            recordCancelFacts(cancelOrder, memberId, cancelSource, true);
         }
     }
+
+    /**
+     * 下单阶段的三条事实：订单提交、库存预占、优惠券锁定。
+     *
+     * <p>三条分开记而不是合成一条：时间线要能解释"订单建了但券没锁上"这类分叉；
+     * 没有用券时 `coupon_hold` 记 not_applicable（⛔ 留空 —— 留空等于"不知道"，与"确实没用券"不能混）。
+     */
+    private void recordSubmitFacts(OmsOrder order, List<OmsOrderItem> orderItemList,
+                                   OrderParam orderParam, String idempotencyKey) {
+        if (!tradeFactRecorder.isEnabled()) {
+            return;
+        }
+        String correlation = idempotencyKey == null || idempotencyKey.isBlank()
+                ? order.getOrderSn() : idempotencyKey;
+        Date occurredAt = order.getCreateTime() == null ? new Date() : order.getCreateTime();
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (OmsOrderItem item : orderItemList) {
+            items.add(com.dev.mall.portal.component.TradeFactRecorder.payload(
+                    "sku_id", item.getProductSkuId(),
+                    "quantity", item.getProductQuantity()));
+        }
+        tradeFactRecorder.recordOrderStage("submit", com.dev.mall.portal.component.TradeFactRecorder.FLOW_NORMAL,
+                order.getId(), order.getOrderSn(), correlation,
+                com.dev.mall.portal.component.TradeFactRecorder.STATE_SUCCEEDED, occurredAt,
+                com.dev.mall.portal.component.TradeFactRecorder.SOURCE_ORDER_SUBMIT,
+                com.dev.mall.portal.component.TradeFactRecorder.payload(
+                        "total_amount", order.getTotalAmount(),
+                        "pay_amount", order.getPayAmount(),
+                        "pay_type", order.getPayType(),
+                        "item_count", orderItemList.size(),
+                        "coupon_id", order.getCouponId(),
+                        "use_integration", order.getUseIntegration(),
+                        "source_type", order.getSourceType()));
+        tradeFactRecorder.recordOrderStage("stock_reserve", com.dev.mall.portal.component.TradeFactRecorder.FLOW_NORMAL,
+                order.getId(), order.getOrderSn(), correlation,
+                com.dev.mall.portal.component.TradeFactRecorder.STATE_SUCCEEDED, occurredAt,
+                com.dev.mall.portal.component.TradeFactRecorder.SOURCE_ORDER_SUBMIT,
+                com.dev.mall.portal.component.TradeFactRecorder.payload("items", items));
+        tradeFactRecorder.recordOrderStage("coupon_hold", com.dev.mall.portal.component.TradeFactRecorder.FLOW_NORMAL,
+                order.getId(), order.getOrderSn(), correlation,
+                orderParam.getCouponId() == null
+                        ? com.dev.mall.portal.component.TradeFactRecorder.STATE_NOT_APPLICABLE
+                        : com.dev.mall.portal.component.TradeFactRecorder.STATE_SUCCEEDED,
+                occurredAt, com.dev.mall.portal.component.TradeFactRecorder.SOURCE_ORDER_SUBMIT,
+                orderParam.getCouponId() == null
+                        ? com.dev.mall.portal.component.TradeFactRecorder.payload("reason", "no-coupon")
+                        : com.dev.mall.portal.component.TradeFactRecorder.payload(
+                                "coupon_id", orderParam.getCouponId()));
+    }
+
+    /**
+     * 支付入账事实：`payment_posted` 只在那次真正把订单 0→1 的调用里写
+     * （重复回调在 {@link #paySuccess(Long, Integer, String)} 的幂等守卫就返回了，走不到这里）。
+     */
+    private void recordPaymentPosted(OmsOrderDetail orderDetail, Integer payType, String source) {
+        if (!tradeFactRecorder.isEnabled()) {
+            return;
+        }
+        tradeFactRecorder.recordOrderStage("payment_posted",
+                com.dev.mall.portal.component.TradeFactRecorder.FLOW_NORMAL,
+                orderDetail.getId(), orderDetail.getOrderSn(), orderDetail.getOrderSn(),
+                com.dev.mall.portal.component.TradeFactRecorder.STATE_SUCCEEDED, new Date(),
+                source == null ? "unknown" : source,
+                com.dev.mall.portal.component.TradeFactRecorder.payload(
+                        "pay_type", payType,
+                        "pay_amount", orderDetail.getPayAmount(),
+                        "item_count", orderDetail.getOrderItemList() == null
+                                ? 0 : orderDetail.getOrderItemList().size()));
+    }
+
+    /**
+     * 取消与释放事实。只有把订单 0→4 的那次调用写 succeeded；
+     * 并发下没抢到状态更新的那一发写 rejected（"这次取消被拒"本身是可解释的事实，⛔ 不静默丢掉）。
+     */
+    private void recordCancelFacts(OmsOrder order, Long memberId, String source, boolean applied) {
+        if (!tradeFactRecorder.isEnabled()) {
+            return;
+        }
+        String correlation = "cancel:" + order.getId();
+        String state = applied
+                ? com.dev.mall.portal.component.TradeFactRecorder.STATE_SUCCEEDED
+                : com.dev.mall.portal.component.TradeFactRecorder.STATE_REJECTED;
+        Map<String, Object> detail = com.dev.mall.portal.component.TradeFactRecorder.payload(
+                "initiator", memberId == null ? "system" : "member",
+                "coupon_id", order.getCouponId(),
+                "use_integration", order.getUseIntegration());
+        if (!applied) {
+            detail.put("reason", "order-not-pending");
+        }
+        tradeFactRecorder.recordOrderStage("cancel", com.dev.mall.portal.component.TradeFactRecorder.FLOW_NORMAL,
+                order.getId(), order.getOrderSn(), correlation, state, new Date(), source, detail);
+        if (applied) {
+            // 资源释放逐类单列（券/积分/库存锁定）；重复取消不会再走到这里。
+            tradeFactRecorder.recordOrderStage("release", com.dev.mall.portal.component.TradeFactRecorder.FLOW_NORMAL,
+                    order.getId(), order.getOrderSn(), correlation,
+                    com.dev.mall.portal.component.TradeFactRecorder.STATE_SUCCEEDED, new Date(), source,
+                    com.dev.mall.portal.component.TradeFactRecorder.payload(
+                            "stock_lock_released", true,
+                            "coupon_returned", order.getCouponId() != null,
+                            "integration_returned", order.getUseIntegration() != null));
+        }
+    }
+
 
     /**
      * 支付实扣：逐行按 (skuId, qty) 扣减，SQL 带 stock >= qty 且 lock_stock >= qty 的守卫。
@@ -685,6 +809,14 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             // 兜底与前置校验一致：并发下这一发没抢到（另一发已把状态推到 3），按「已不是待收货」拒绝
             Asserts.fail("该订单还未发货！");
         }
+        // L1b：收货确认（CAS 成功的那一发）——收货时刻取服务端时间，源时钟标 jvm
+        tradeFactRecorder.recordOrderStage("receive",
+                com.dev.mall.portal.component.TradeFactRecorder.FLOW_NORMAL,
+                orderId, order.getOrderSn(), order.getOrderSn(),
+                com.dev.mall.portal.component.TradeFactRecorder.STATE_SUCCEEDED,
+                receiveRecord.getReceiveTime(),
+                com.dev.mall.portal.component.TradeFactRecorder.SOURCE_MEMBER_RECEIVE,
+                com.dev.mall.portal.component.TradeFactRecorder.payload("status_after", 3));
     }
 
     /**

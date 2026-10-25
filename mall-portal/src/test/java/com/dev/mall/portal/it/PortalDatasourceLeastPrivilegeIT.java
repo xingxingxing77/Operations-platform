@@ -31,8 +31,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *
  * <p>权限契约（与 {@code document/sql/upgrade-portal-user.sql} 保持一致）：
  * <ul>
- *   <li>业务表 + portal 确需写的 4 张 ops 表：SELECT/INSERT/UPDATE/DELETE；</li>
- *   <li>其余 8 张 ops 表：零授权（连 SELECT 都不给）；</li>
+ *   <li>业务表 + portal 确需写的 6 张 ops 表：SELECT/INSERT/UPDATE/DELETE
+ *       （L1b/L1d 两表生产脚本只给 SELECT/INSERT；本夹具为简化统一给四件，写入路径只测 INSERT）；</li>
+ *   <li>其余 10 张 ops 表：零授权（连 SELECT 都不给）；</li>
  *   <li>零 DDL、零 GRANT OPTION。</li>
  * </ul>
  * 判别力：把 {@link #PORTAL_OPS_RW} 中任一表从授权集移除，正向用例失败；把任一敏感 ops 表加入授权集，
@@ -48,12 +49,14 @@ class PortalDatasourceLeastPrivilegeIT {
 
     /** portal 运行期确实需要写的 ops 表（依据 DAO XML 与 Java 侧写 SQL 的盘点结果）。 */
     private static final Set<String> PORTAL_OPS_RW = Set.of(
-            "ops_audit_event", "ops_fault_injection", "ops_reconcile_receipt", "ops_trade_event");
+            "ops_audit_event", "ops_fault_injection", "ops_reconcile_receipt", "ops_trade_event",
+            "ops_trade_fact", "ops_message_attempt");
 
     /** 其余 ops 表：portal 零授权（连 SELECT 都不给）。 */
     private static final Set<String> PORTAL_OPS_DENIED = Set.of(
             "ops_incident", "ops_incident_evidence", "ops_diagnosis_run", "ops_repair_plan",
-            "ops_repair_execution", "ops_diagnosis_event", "ops_workflow_run", "ops_workflow_step");
+            "ops_repair_execution", "ops_diagnosis_event", "ops_workflow_run", "ops_workflow_step",
+            "ops_detect_cursor", "ops_observation_snapshot");
 
     @BeforeAll
     static void provision() throws Exception {
@@ -87,6 +90,13 @@ class PortalDatasourceLeastPrivilegeIT {
                         + " VALUES ('it:r2', 'EXECUTE', '{}', 'it:r2:audit')");
                 s.executeUpdate("INSERT INTO ops_trade_event (event_type, source, idempotency_key)"
                         + " VALUES ('TRADE_SUCCESS', 'it', 'it:r2:trade')");
+                // L1b/L1d：事实与消息尝试的写入路径（生产脚本只给 SELECT/INSERT）
+                s.executeUpdate("INSERT INTO ops_trade_fact (fact_key, stage_code, object_type, state,"
+                        + " source, source_event_id) VALUES ('it:r2:fact', 'submit', 'order',"
+                        + " 'succeeded', 'it', 'it:r2')");
+                s.executeUpdate("INSERT INTO ops_message_attempt (attempt_id, event_type, stage, state,"
+                        + " occurred_at, source) VALUES ('it:r2:attempt', 'order.cancel.delay',"
+                        + " 'delivery_start', 'unknown', NOW(3), 'it')");
             } finally {
                 c.rollback();
             }
@@ -134,7 +144,7 @@ class PortalDatasourceLeastPrivilegeIT {
     }
 
     @Test
-    @DisplayName("生产脚本与活体口径同源：4 张 ops 可写、8 张敏感 ops 不出现、过程 EXECUTE 显式")
+    @DisplayName("生产脚本与活体口径同源：6 张 ops 可写、10 张敏感 ops 不出现、过程 EXECUTE 显式")
     void productionScriptMatchesTheContract() throws Exception {
         Path sql = findRoot().resolve("document/sql/upgrade-portal-user.sql");
         String text = Files.readString(sql, StandardCharsets.UTF_8);

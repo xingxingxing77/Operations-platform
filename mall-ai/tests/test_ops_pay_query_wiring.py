@@ -34,26 +34,26 @@ class _Resp:
 
 
 class _FakeClient:
-    """假 httpx.Client：记录请求、按预设返回；进出上下文同形。"""
+    """假 httpx.AsyncClient：记录请求、按预设返回；异步上下文与同步上下文同形（实现改走 AsyncClient）。"""
 
     def __init__(self, resp: _Resp) -> None:
         self.resp = resp
         self.calls: list[dict] = []
 
-    def __enter__(self):
+    async def __aenter__(self):
         return self
 
-    def __exit__(self, *exc):
+    async def __aexit__(self, *exc):
         return False
 
-    def get(self, url, params=None, headers=None):
+    async def get(self, url, params=None, headers=None):
         self.calls.append({"url": url, "params": params, "headers": headers})
         return self.resp
 
 
 def _install(monkeypatch, resp: _Resp) -> _FakeClient:
     fake = _FakeClient(resp)
-    monkeypatch.setattr(httpx, "Client", lambda **kw: fake)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: fake)
     return fake
 
 
@@ -90,10 +90,10 @@ def test_pay_query_fails_soft_on_all_failure_shapes(monkeypatch):
 
     # 连接异常（httpx.ConnectError）⇒ reason 记为 channel-error；遵守"渠道不可用就明确失败（503 OPS_CHANNEL_UNAVAILABLE），绝不静默改调真实渠道"的约定
     class _Boom(_FakeClient):
-        def get(self, url, params=None, headers=None):
+        async def get(self, url, params=None, headers=None):
             raise httpx.ConnectError("refused")
 
-    monkeypatch.setattr(httpx, "Client", lambda **kw: _Boom(_Resp(200, {})))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: _Boom(_Resp(200, {})))
     out = asyncio.run(ops_diagnose._portal_pay_query("http://portal:8085", TOKEN)("SO-1"))
     assert out["ok"] is False and out["reason"] == "channel-error:ConnectError"
 
@@ -113,8 +113,18 @@ def test_wired_pay_query_feeds_tool_envelope_and_evidence(monkeypatch):
         evidence_sink=sink)
     out = asyncio.run(tools["active_pay_query"]({"order_sn": "SO-1"}))
     assert out["ok"] is True and out["evidence_id"] == 91
-    assert records == [{"domain": "B", "source_type": 2, "reference_id": "SO-1",
-                        "payload": {"trade_status": "TRADE_SUCCESS", "amount": "198.00"}}]
+    # 判据同步（L5a 事实信封 + L5c 轨迹字段）：证据 payload 带完整事实信封
+    #（source_ref/observed_at/facts/截断标记/attempts），无 scope 时 order_sn 解析不出对象 ⇒ object_ref=None
+    assert len(records) == 1
+    row = records[0]
+    assert row["domain"] == "B" and row["source_type"] == 2 and row["reference_id"] == "SO-1"
+    payload = row["payload"]
+    assert payload["trade_status"] == "TRADE_SUCCESS" and payload["amount"] == "198.00"
+    assert payload["scope_source"] is None and payload["object_ref"] is None
+    assert payload["source_ref"]["kind"] == "http"
+    assert payload["source_ref"]["query_id"] == "active_pay_query"
+    assert payload["facts"]["channel"] == "local_stub"
+    assert payload["attempts"] == 1 and payload["truncated"] is False
     # 反向对照：未接线（pay_query=None）时同一调用返回 channel-not-configured —— 正是被修复的缺口形状
     bare = ops_tools.build_domain_tools("B", evidence_sink=sink)
     assert asyncio.run(bare["active_pay_query"]({"order_sn": "SO-1"}))["reason"] == "channel-not-configured"

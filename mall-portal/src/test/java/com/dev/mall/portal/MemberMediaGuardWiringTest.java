@@ -174,6 +174,9 @@ class MemberMediaGuardWiringTest {
             ReflectionTestUtils.setField(service, "orderMapper", orderMapper);
             ReflectionTestUtils.setField(service, "orderItemMapper", orderItemMapper);
             ReflectionTestUtils.setField(service, "returnApplyMapper", returnApplyMapper);
+            // L1b 事实记录器默认关闭（mock.isEnabled()=false）
+            ReflectionTestUtils.setField(service, "tradeFactRecorder",
+                    Mockito.mock(com.dev.mall.portal.component.TradeFactRecorder.class));
             return service;
         }
 

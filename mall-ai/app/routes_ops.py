@@ -48,8 +48,10 @@ LOGGER = logging.getLogger("mall-ai.routes_ops")
 
 router = APIRouter()
 
-#: 收到即关闭推流的终态事件类型：诊断定稿 / run 失败 / run 取消。
-TERMINAL_EVENTS: frozenset[str] = frozenset({"diagnosis_completed", "run_failed", "run_cancelled"})
+#: 收到即关闭推流的终态事件类型（补课线 04 §I.3）：四个 run_* 终态。
+#: `diagnosis_completed` 只是分析阶段完成，⛔ 当终态（否则规划/起草还没跑完就关流）。
+TERMINAL_EVENTS: frozenset[str] = frozenset({
+    "run_completed", "run_failed", "run_insufficient_evidence", "run_cancelled"})
 
 #: 读事件的 SQL：`event_class = 1` 只取普通诊断事件；
 #: `event_class = 2` 是预算账务事件，不在 SSE 事件清单里，不下发。
@@ -90,6 +92,116 @@ def _unauthorized(trace_id: str) -> JSONResponse:
         content={"code": TICKET_EXPIRED_CODE, "message": "内部令牌不可用", "data": None},
         headers={"X-Trace-Id": trace_id},
     )
+
+
+def _runbook_client(request: Request):
+    """知识库只读客户端（进程内复用；ES 未配置时返回 None）。"""
+    from app.retrieval.runbook import RunbookClient
+
+    client = getattr(request.app.state, "runbook_client", None)
+    if client is None:
+        settings = request.app.state.settings
+        if not getattr(settings, "es_base_url", None):
+            return None
+        client = RunbookClient(es_base_url=settings.es_base_url)
+        request.app.state.runbook_client = client
+    return client
+
+
+def _envelope(trace_id: str, status: int, data: dict, message: str | None = None) -> JSONResponse:
+    return JSONResponse(status_code=status, headers={"X-Trace-Id": trace_id},
+                        content={"code": status, "message": message or ("OK" if status == 200 else
+                                 (data or {}).get("reason", "ERROR")),
+                                 "data": data})
+
+
+@router.get("/ops/internal/runbook/search", response_model=None)
+async def runbook_search(request: Request, q: str = "", page: int = 1, page_size: int = 20,
+                         index_revision: str | None = None) -> JSONResponse:
+    """L6-3 内部只读检索口（admin 代理专用；浏览器拿不到内部令牌）。"""
+    trace_id = uuid4().hex
+    if not _internal_token_ok(request):
+        return _unauthorized(trace_id)
+    client = _runbook_client(request)
+    if client is None:
+        return _envelope(trace_id, 503, {"reason": "search-unavailable", "message": "ES 未配置"})
+    result = await client.search(q, page=page, page_size=page_size,
+                                 index_revision=index_revision)
+    return _envelope(trace_id, result.status, result.data)
+
+
+@router.get("/ops/internal/runbook/chunks/{chunk_id}", response_model=None)
+async def runbook_chunk(request: Request, chunk_id: str, version: str | None = None,
+                        index_revision: str | None = None) -> JSONResponse:
+    """L6-3 内部只读详情口；撤稿/过期/版本变化分别回 410/410/409。"""
+    trace_id = uuid4().hex
+    if not _internal_token_ok(request):
+        return _unauthorized(trace_id)
+    client = _runbook_client(request)
+    if client is None:
+        return _envelope(trace_id, 503, {"reason": "search-unavailable", "message": "ES 未配置"})
+    result = await client.detail(chunk_id, version=version, index_revision=index_revision)
+    data = result.data if isinstance(result.data, dict) else {}
+    return _envelope(trace_id, result.status, data)
+
+
+@router.get("/ops/scenarios", response_model=None)
+async def ops_scenario_registry(request: Request) -> JSONResponse:
+    """L3 场景注册表（只读）：类型 → 场景 → 必派域/假设/证据/禁动作。
+
+    与诊断图消费的是同一份 `app/ops_scenarios.py`；`registry_version + digest` 供 run 绑版与对账。
+    ⛔ 不接受查询参数覆盖注册表（那等于让调用方改写"什么算必派域"）。
+    """
+    import dataclasses
+
+    from app import ops_scenarios
+
+    trace_id = uuid4().hex
+    if not _internal_token_ok(request):
+        return _unauthorized(trace_id)
+    scenarios = []
+    for spec in ops_scenarios.SCENARIOS:
+        doc = dataclasses.asdict(spec)
+        doc["hypotheses"] = [dataclasses.asdict(h)
+                             for h in ops_scenarios.hypotheses_for(spec.scenario_id)]
+        scenarios.append(doc)
+    return JSONResponse(status_code=200, headers={"X-Trace-Id": trace_id},
+                        content={"code": 200, "message": "OK", "data": {
+                            **ops_scenarios.registry_summary(),
+                            "scenarios": scenarios,
+                            "legacy_type_aliases": dict(ops_scenarios.LEGACY_TYPE_ALIASES),
+                            "unknown_evidence_requirements": [
+                                dataclasses.asdict(e) for e in ops_scenarios.UNKNOWN_EVIDENCE_REQUIREMENTS],
+                        }})
+
+
+@router.get("/ops/stages", response_model=None)
+async def ops_stage_registry(request: Request) -> JSONResponse:
+    """业务阶段注册表（L1b）：只读元数据，供诊断/读面确认阶段编码与必需证据。
+
+    阶段定义是判定口径，真源在 `app/ops_stages.py`；本口只做只读回显，
+    ⛔ 不接收任何来自请求体的阶段覆盖（否则调用方就能改写"什么算缺证"）。
+    """
+    from app import ops_stages
+
+    trace_id = uuid4().hex
+    if not _internal_token_ok(request):
+        return _unauthorized(trace_id)
+    stages = [{
+        "stage_code": spec.stage_code,
+        "version": spec.version,
+        "flow_kind": spec.flow_kind,
+        "object_type": spec.object_type,
+        "predecessors": list(spec.predecessors),
+        "fact_sources": list(spec.fact_sources),
+        "required_evidence": list(spec.required_evidence),
+        "timeout_rule": spec.timeout_rule,
+        "terminal_semantics": spec.terminal_semantics,
+    } for spec in ops_stages.STAGE_REGISTRY]
+    return JSONResponse(status_code=200, headers={"X-Trace-Id": trace_id},
+                        content={"code": 200, "message": "OK", "data": {
+                            "registry_version": ops_stages.STAGE_REGISTRY_VERSION,
+                            "stages": stages}})
 
 
 @router.post("/ops/diagnose", response_model=None)
