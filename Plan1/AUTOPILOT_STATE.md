@@ -34,6 +34,17 @@
 
 ## 3. 最近完成的工作
 
+### R2①-IT｜portal 连库账号 root→mall_portal 最小权限化（D92 第十五轮）+ 三模块 IT 合跑基线 — 状态 **✅ DONE**（2026-10-21 17:08~20:0x，会话 `qoder-r2-account-20261021-1730`）
+
+- **用户令**：上一条汇报里剩下的两件 —— ① 三模块 IT 合跑未跑（`baseline_it_combined` 未更新）；② portal 数据源仍 root（R2① 运维面）。
+- **三模块 IT 合跑**：`mvn -o -pl mall-portal,mall-search,mall-admin test -Dtest=*IT …`（标准低内存 argLine）⇒ admin **225** / portal **372** / search **5** = **602 条**。首跑 admin 在 8 格失败处停（Maven 不继续 portal/search）⇒ 定位 **两处陈旧夹具**并修复：`ActionRegistryIT` 5 格（注册表 2026-10-20 W1~W5/R1 翻档后 = 16 true / 4 false、status 新增 `enabled` 档）⇒ 单类复跑 **17/17**；`OpsWorkflowProxyIT` 3 格（R2 B-16 给 `OpsWorkflowController` 加了 `mall.ops.enabled=true` 门控，该 IT 未开门 + 开门后缺 `precheck-secret` 必填项）⇒ 补两枚测试属性 ⇒ **4/4**。
+- **portal/search 跑出的 6 类隔离/陈旧夹具**（非产品缺陷）：`ContainerSmokeIT`（同容器另一格灌了 ops DDL ⇒ 表数 78 被污染成 89，改为本格先清库再灌）、`MemberLevelPromotionIT`（服务新增 `umsMemberDao` 注入点，手装 service 未注入 ⇒ NPE，补注入）、`OrderStockDeltaRepairIT`/`StockLockLedgerReconcileIT`（`InternalOpsTimeoutCancelIT`/`OpsReconcileIT` 用 `ORDER BY id LIMIT 1` 取到 sku 98 并抬成 1 ⇒ 证据行前置红；两处改为排除 98/102）、`SeckillConcurrencyIT`/`SeckillScheduledAndMqIT`（种子活动 14 已改成 2026-09-01~2026-12-31，`currentPromotion()` 的 get(0) 被它抢占 ⇒ 测试前置停 14、`@AfterEach` 恢复）。六类复跑 **52/52**。
+- **portal 账号（D92 第十五轮）**：新建 `document/sql/upgrade-portal-user.sql`（10,866 B / sha256 `07c3c9d47081de7a`）：`mall_portal@'%'` = 83 张业务表 + 4 张 portal 需写的 ops 表（`ops_audit_event`/`ops_fault_injection`/`ops_reconcile_receipt`/`ops_trade_event`）DML + `ops_lock_execution_auth` EXECUTE；**其余 8 张 ops 零授权、零 DDL、零 GRANT OPTION**。四步读数：① 备份 **exit 0 / ok=5 fail=0 skip=0**（19:57:33）；② 先登记 `docs/database/schema-changes.md`；③ 应用 **rc=0 / ERROR 0 / bad_grants=0**，95 表 `CHECKSUM` 改前/改后**逐表零差异**（集合 sha `d05ea0b5e11bc08d`）、红线 `98=85/-24`、`102=99/-8` 逐字；④ 无临时件。结构栏：`SHOW GRANTS` **89 行** = USAGE + 87 表 + 1 过程；`table_privileges` **348 = 87×4**；`mysql.procs_priv` 1 条 Execute。活体：5 条负向全 1142、5 条正向全 rc=0（回滚）。
+- **两侧配置**：`mall-portal/src/main/resources/application.yml` + `config/portal/mall-portal-dev.yaml` = `mall_portal`（口令仍 `CHANGE_ME` 占位）；Nacos live `mall-portal-dev.yaml` 1,633→1,683 B、`publish_resp=true`、30 s 回读逐字节相等、ENC 解密 == 库口令（只回布尔）。
+- **判据**：`OpsPortalDatasourceAccountTest` **4 格**（基线账号 / Nacos 副本 / 口令占位 / 无 profile 覆盖）+ `PortalDatasourceLeastPrivilegeIT` **4 格**（业务写阳性 / 8 张敏感 ops 零写 / 零 DDL+GRANT / 生产脚本同源）；默认门禁 **726 → 727 / BUILD SUCCESS / 0 失败 / 0 跳过**。
+- **⚠️ 残余（如实）**：全量 portal IT 跑在夹具账号 `mall_it`（非 root、库级 ALL）上；「`mall_portal` 同账号跑全量 IT」未做（`UnmigratedSchemaGuardIT` 需 DDL）⇒ R2① 第 3 条按「非 root 全量 IT + 新账号写面逐条活体」收，🟠 可翻案。三模块合跑是「admin 首跑 + portal/search 分模块跑 + 六类修复后复跑」的**组合读数**（admin 二次全量因 2h16 成本未重跑）⇒ `baseline_it_combined` 记 **602**，🟠 可翻案。
+- **零 DDL 以外的库操作仅建号**（D92 授权面）；⛔ 未 push。
+
 ### R7｜B-04 口径翻面：修好就算成功（用户 2026-10-21 追加）— 状态 **✅ DONE**（后端数值格与后端变异已于 2026-10-21 17:0x 补齐，见下 R7b）
 
 - **口径**：推翻 2026-10-20 的「他方完成不入成功分子」。**业务目标达成（验证通过）即算成功**，不论是谁完成的。
@@ -2321,6 +2332,7 @@
 - 🔴 **更正（MO-M5e 2026-10-15 21:0x 补）**：本段③那句「口令从 `.qoder-tmp/m1b/pwd.txt` 注入」**指向不准** —— **现库**四枚 ops 账号口令的真实来源 = **`.qoder-tmp/m1d/ops-passwords.txt`**（M1d 执行段 04:31:57 现场生成，28 位；`m1b/pwd.txt` 是 M1b 临时容器工装、两文件四组值逐一不同，已哈希比对佐证）。凡对**现库**做真账号探针/演练，一律用 m1d 那份（MO-M5e 的 G-85 真人探针即用它一次通过）。
 
 ## 7. 下一项任务（可直接执行）
+- 🔴 **2026-10-21 20:0x（R2①-IT）· 两件收尾已交**：三模块 IT 合跑基线 **602**（admin 225 / portal 372 / search 5），首跑抓出 8 格陈旧夹具（2 admin + 6 portal）并逐类复跑全绿；portal 连库账号 root→`mall_portal`（D92 第十五轮四步全过：87 表 + 1 过程、8 张敏感 ops 零授权），Nacos 已发布且回读相等；门禁 **727 / 0 / 0 / 0**。🟠 残余：全量 portal IT 仍用 `mall_it`（非 root）而非 `mall_portal`；如需严格同账号，另批改夹具（`UnmigratedSchemaGuardIT` 需 DDL）。**无 OPEN 开发卡**，余项 = 推送（R9，用户执行）。
 - 🔴 **2026-10-21 00:4x（B-04 口径翻面 R7 已交）· 本 Bug 批全部落地，剩两处 live 读数待 Docker**：① `OpsDashboardIT` ③/④（R7 的 verified 3/4、rate 0.75/0.8）；② `OpsRepairGatewayIT` 组18 两格（R4 的 B-11）。引擎两探皆 `Internal Server Error`（`docker version` / `DOCKER_API_VERSION=1.43`）⇒ ⛔ 未启停；恢复后命令分别写在 `Plan1/11` §R7 与 §R4 状态行。**其余 19 条缺陷 + B-04 口径翻面已全部落码并提交**（后端门禁 725、前端 1230）。
 - 🟡 **待环境恢复（R4）**：B-11 的 live 判据（`OpsRepairGatewayIT` 组18 两格）需 Docker；恢复后第一条命令见 `Plan1/11` §R4 状态行。
 - 🔴 **2026-10-20 05:5x（`MO-WRAP` v2）· 按总计划重盘 ⇒ 「没有全部完成」，下一批 = R6（跨仓契约面，最小的一批）**（详见 §3 顶部 MO-WRAP 的 v2 盘点行与 `Plan1/FINAL_WRAPUP_PROMPT.md`）：剩余 **R1~R7 / R9~R10** 九项（R8 已裁出），其中 **R4（场景 B 预占台账方案）必须用户拍**，R7 归前端仓、R9 等用户推、R10 归运维。🔴 **范围只含 `Plan1/` 体系的 MallOps 新主线**（B1~B6 / 阶段 0~6 / 卡 M1~M13 / 前端 F1~F5）；旧主线已裁出。可直做的顺序 = **R6 → R5 → R2 → R1（五枚逐枚）→ R3**。提示词在交接件 §5（P1~P6），⛔ 一批一贴、⛔ 不混批。⚠️ v1 那条「封版 vs 收完」的二选一**已作废**（v1 只盘 MO 线账本，漏了 B6 三格与场景 B/C）。
