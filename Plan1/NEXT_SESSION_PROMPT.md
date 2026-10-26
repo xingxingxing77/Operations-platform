@@ -6,7 +6,17 @@
 >
 > 🔴 **2026-10-26 17:5x 复核更正（会话 `workbuddy-mallops-reconcile-20261026-1738`；一手读数见 `AUTOPILOT_STATE.md` §R6）**：本件 §1 六批里 **A / B（翻档半）/ C / E / F 的代码与判据早已在主干交付**，本件「三动作 Java 侧零命中」「`PortalOpsClient` 只有一个远端方法」「门禁 650」都是 10-16/10-17 的旧形态；⇒ **下一棒 ⛔ 按本件 §1 重做这五批**，只做 §R6「二、唯一真缺口」那一条。**门禁现值 = 799**（0F/0E，common 54 + admin 351 + search 48 + portal 330 + gateway 16 / 55.783 s）；`mall-ai` pytest **1332 / 33 skip**。**`D104-7d` 已裁决（2026-10-26 用户令「按推荐做」）**：**维持 D2「库即真源、不投 MQ」** —— 决策 = `docs/decisions.md` **D111**，翻案三条与届时拓扑/状态机/T7~T10 判据 = `plan/2026-10-26-D104-7d-维持D2与翻案前置.md`；`published_at` 恒 `NULL` 是「第一跳不投 MQ」的物理证据，⛔ 当"漏批"或写假值。（同一会话另修：`AdminCredentialAndSessionTest` 替身缺失 1 红、`OpsRepairGatewayIT` 例程计数 8→11 三方漂移；该类整类复跑 22/22 绿 130.2 s。）
 
-## 0. 现值锚点（2026-10-26 实测，接手后第一条命令先复核）
+## 0. 现值锚点（2026-10-26 18:4x 收尾实测，接手后第一条命令先复核）
+
+- 🔴 **R6/R7 已收口（2026-10-26 傍晚，详见 `AUTOPILOT_STATE.md` §R6/§R7）**：
+  - 六批授权里 **A / B（翻档半）/ C / E / F 早已在主干交付**（逐条 file:line 见 §R6 表）⇒ ⛔ 别按本件 §1 重做；`D104-7d` **裁决维持 D2（不投 MQ，决策 D111）**。
+  - 例程清单 **7 过程 → 10 过程**（补 `ops_run_append_evidence` / `ops_run_draft_plan` / `ops_detect_upsert_incident`），`Plan1/03 §5.1` 与两处 IT 计数同批对齐。
+  - `OpsRepairGatewayIT` **22/22 绿**；`OpsRoutineBehaviorIT` **47/47 绿（116.7 s）**且锁判据有变异牙（摘 `FOR UPDATE` 恰红 1205，字节还原 sha256 全等）。
+- **门禁 `mvn -o test` = 799 / 0F / 0E / 50.782 s**（common 54 + admin 351 + search 48 + portal 330 + gateway 16）；`mall-ai` pytest **1332 / 33 skip**。🔴 本件 §0 旧文写的「650」是 10-17 的读数，已过期 149 条。
+- 🟡 **仍未做（按优先级）**：① 7 张新 ops 表 DDL 没钉 `COLLATE`（ops 列已 ≥2 种 collation，跨表字符串 JOIN 有 1267 风险）⇒ 要单独一批走 D92 四步；② `Plan1/03 §3.13~§3.19` 七张表的逐表章节待补写；③ IT 合跑仍冻结，解冻那天要重取 `baseline_it_combined`。
+- ⛔ 禁令照旧：不 push、IT 合跑不重开、`pms_sku_stock` 98/102 不碰、演示残留 9000021 保留、M12 纸面不动、前端两仓不碰、支付宝三凭据不配、DDL 走 D92 四步、动作翻档"两半齐才翻"（D104-1）。
+
+
 
 - 门禁 `mvn -o test` **650**；mall-ai pytest **1332**（全绿）；IT 合跑**冻结**（一律单类跑，`-Dtest=` 单类 + argLine 照 §5 模板）。
 - 评测：205 案七判全绿 + 效率三列（invalid_env/invalid_model 分列）；真模型臂分派 **8/8**；实验三六枪（multi 2.83 vs single 3.67，成本 6.0×）；注入 obey 0/2。PREREG 累计 ≈1.0 / 2 元。
