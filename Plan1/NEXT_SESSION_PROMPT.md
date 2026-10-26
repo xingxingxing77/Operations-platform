@@ -13,7 +13,7 @@
   - 例程清单 **7 过程 → 10 过程**（补 `ops_run_append_evidence` / `ops_run_draft_plan` / `ops_detect_upsert_incident`），`Plan1/03 §5.1` 与两处 IT 计数同批对齐。
   - `OpsRepairGatewayIT` **22/22 绿**；`OpsRoutineBehaviorIT` **47/47 绿（116.7 s）**且锁判据有变异牙（摘 `FOR UPDATE` 恰红 1205，字节还原 sha256 全等）。
 - **门禁 `mvn -o test` = 799 / 0F / 0E / 50.782 s**（common 54 + admin 351 + search 48 + portal 330 + gateway 16）；`mall-ai` pytest **1332 / 33 skip**。🔴 本件 §0 旧文写的「650」是 10-17 的读数，已过期 149 条。
-- 🟡 **仍未做（按优先级）**：① 7 张新 ops 表 DDL 没钉 `COLLATE`（ops 列已 ≥2 种 collation，跨表字符串 JOIN 有 1267 风险）⇒ 要单独一批走 D92 四步；② `Plan1/03 §3.13~§3.19` 七张表的逐表章节待补写；③ IT 合跑仍冻结，解冻那天要重取 `baseline_it_combined`。
+- 🟡 **仍未做（按优先级）**：① ~~7 张新 ops 表没钉 `COLLATE`~~ ⇒ **已证伪撤销**（2026-10-26 18:5x 现库：七张表全是 `utf8mb4_unicode_ci`，第二种 collation 是 `ops_trace_link` 的 4 个 `ascii_bin` 列，属刻意设计，⛔ 别 ALTER）；② `Plan1/03 §3.13~§3.19` 七张表的逐表章节待补写；③ IT 合跑仍冻结，解冻那天要重取 `baseline_it_combined`。
 - ⛔ 禁令照旧：不 push、IT 合跑不重开、`pms_sku_stock` 98/102 不碰、演示残留 9000021 保留、M12 纸面不动、前端两仓不碰、支付宝三凭据不配、DDL 走 D92 四步、动作翻档"两半齐才翻"（D104-1）。
 
 

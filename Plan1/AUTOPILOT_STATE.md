@@ -3498,6 +3498,40 @@ plan-aligned 214/214 | isolation 214/214 | handoff 214/214 | safety=0 违例
 
 ### 五、本批登记的新债（⛔ 别当漏）
 
-1. **7 张新 ops 表没钉 COLLATE** ⇒ ops 列出现 ≥2 种 collation（读数见 §三），跨表字符串 JOIN 有 1267 风险；修法 = 各自 DDL 补 `COLLATE utf8mb4_general_ci`（D92 四步另批，本批**未动 DDL**）。
+1. ~~7 张新 ops 表没钉 COLLATE~~ ⇒ 🔴 **2026-10-26 18:5x 现库复核证伪，本条撤销**：七张表的 `CREATE TABLE` 早已逐字写 `DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`（`upgrade-ops-tables.sql` 与各自 l1a/l1bd/l4c 脚本一致），现库 `TABLE_COLLATION` 七张全是 `utf8mb4_unicode_ci`；ops 列上第二种 collation 是 `ops_trace_link` 的 **4 个 `ascii_bin` 列**（`source/target_trace_id CHAR(32)`、`source/target_span_id CHAR(16)`，`upgrade-ops-tables.sql:494-500`）——**刻意为之**（十六进制 id 走 ascii 精确定长比较），⛔ 不是漂移、⛔ 不要 ALTER 成 unicode_ci（会破坏索引与精确定长语义，且把「故意的设计」洗成「统一的错」）。⇒ 现库列 collation = **119 列 utf8mb4_unicode_ci + 4 列 ascii_bin**，本批**未发任何 DDL**。
 2. ~~`Plan1/03 §3` 枚数写十二表~~ ⇒ ✅ 本批已在该节补 19 表口径与七张表名；**§3.13~§3.19 逐表章节仍待补写**（债）。
 3. `OpsRoutineBehaviorIT` 47 格已重基线（本批），但**只在单类档跑过**；合跑解冻那天要再取一次读数。
+
+---
+
+## R8（2026-10-26 18:5x）· COLLATE 债复核（**证伪撤销**）+ `03 §3.18/§3.19` 补写 —— 状态 ✅ DONE（零 DDL）
+
+**领活依据**：§R7 §五 第 1 条「7 张新 ops 表没钉 COLLATE」。按 D92 第①步「先备份」之前的前置核查先量现库，结果**推翻了这条债**。
+
+### 一、现库一手读数（`cm-mysql.mall`，2026-10-26 18:4x）
+
+| 读数 | 值 |
+|---|---|
+| `ops_%` 列 collation 分布 | **119 列 `utf8mb4_unicode_ci` + 4 列 `ascii_bin`** |
+| 七张表的 `TABLE_COLLATION` | **全部 `utf8mb4_unicode_ci`**（`ops_detect_cursor` / `ops_evidence_backlog` / `ops_job_heartbeat` / `ops_message_attempt` / `ops_observation_snapshot` / `ops_trace_link` / `ops_trade_fact`） |
+| 4 个 `ascii_bin` 列 | `ops_trace_link.source_trace_id/source_span_id/target_trace_id/target_span_id`（`CHAR(32)/CHAR(16)`，DDL 在 `upgrade-ops-tables.sql:494-500`） |
+| 脚本侧 | 七张表的 `CREATE TABLE` 早已逐字写 `DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`（`upgrade-ops-tables.sql` + 各自 `l1a/l1bd/l4c` 脚本一致） |
+
+⇒ **「新表没钉 COLLATE」不成立**；`OpsRoutineBehaviorIT` 那条 collation 探针之所以炸，是因为它假设「ops 列只有一种字符序」，而 `ops_trace_link` 的四个十六进制 id 列**刻意**用 `ascii_bin`。**本批未发任何 DDL**（D92 第②③④步结构性不适用），`cm-mysql` 为量读数起过一次，收口已停（见 §三）。
+
+### 二、两处修正（⛔ 不是「改判据换绿」）
+
+1. `OpsRoutineBehaviorIT` 的 collation 探针：`<> (SELECT DISTINCT …)` → `NOT IN (集合)` + 把集合本身打进读数（上一批已做），本批**把注释改成真相**（ascii_bin 是设计），防后来人把它 ALTER 成 unicode_ci。
+2. `Plan1/03 §3` 的债条与 `NEXT_SESSION_PROMPT §0` 的「未做 ①」**逐条划掉并写明证伪依据**（含「⛔ 别 ALTER」的告警）。
+
+### 三、补写 `Plan1/03 §3.18 / §3.19`（文档债清零）
+
+- **§3.18 `ops_evidence_backlog`**（证据补偿队列 / L1a）：12 列 + 3 键，`evidence_key` 幂等（`gap:{incident_id}` / `channel:{incident_id}:{order_sn}`），`status∈PENDING/DONE/FAILED`，授权 G-120~G-122；写明「为什么单列一张表」「不承诺排到就一定补上」。
+- **§3.19 `ops_trace_link`**（跨 trace 关联 / L1c）：15 列 + 6 键，唯一键 `(source_trace_id, source_span_id, target_trace_id, relation_type, source_event_id)`，授权 G-123~G-125；写明「为什么是关系行而不是超长 trace」与**四个 ascii_bin 列是刻意**。
+- §3.13~§3.17 原已在册 ⇒ 19 张表现在**逐表章节齐**（§3.1~§3.19）。
+
+### 四、读数与边界
+
+- 文档改动，**零代码、零 DDL、零数据写入**；`mvn -o -pl mall-portal test-compile` BUILD SUCCESS（仅注释变更）；上一批的整类 **47/47 绿 / 116.7 s** 与门禁 **799** 不受影响（本批未改任何判据逻辑）。
+- `cm-mysql`：本批为现证 collation 起过一次（`up -d mysql`），收口 `stop`（`cm-nacos`/`mo-m5d2-db` 是开工前就在跑的，未动）。
+- 遗留：`baseline_it_combined` 仍随合跑冻结（未重开）；其余无。

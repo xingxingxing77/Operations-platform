@@ -211,9 +211,10 @@ class OpsRoutineBehaviorIT {
                 + " AND pa.COLLATION_NAME NOT IN (SELECT DISTINCT co.COLLATION_NAME FROM information_schema.COLUMNS co"
                 + "                                    WHERE co.TABLE_SCHEMA='mall' AND co.TABLE_NAME LIKE 'ops\\_%'"
                 + "                                      AND co.COLLATION_NAME IS NOT NULL)");
-        // 🔴 2026-10-26：ops 列自身已出现 ≥2 种 collation（新表的 DDL 没钉 COLLATE），
-        // 原来的 `<> (SELECT DISTINCT …)` 会因「子查询多行」直接炸；这里改成 NOT IN 集合并把集合本身读出来，
-        // 漂移照实打点在读数里（⛔ 不是把它藏起来）。
+        // 🔴 2026-10-26：ops 列上的 collation **本来就不是一种** —— `ops_trace_link` 的 4 个 trace/span id
+        // 是 `CHARACTER SET ascii COLLATE ascii_bin`（刻意：十六进制 id 精确定长比较，见 upgrade-ops-tables.sql:494-500），
+        // 于是原来的 `<> (SELECT DISTINCT …)` 会因「子查询多行」直接炸。这里改成 NOT IN 集合并把集合本身读出来：
+        // 语义仍是「接口字符序是否落在 ops 列的集合里」，集合照实打点（⛔ 不是把差异藏起来，也⛔ 不要把 ascii_bin 洗成 unicode_ci）。
         shippedOpsColumnCollations = scalar("SELECT COALESCE(GROUP_CONCAT(DISTINCT COLLATION_NAME),'(无)')"
                 + " FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='mall'"
                 + " AND TABLE_NAME LIKE 'ops\\_%' AND COLLATION_NAME IS NOT NULL");
