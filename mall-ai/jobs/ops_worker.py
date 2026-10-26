@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from app import db_ops, tracing
-from app.ops_concurrency import ModelCallGate
+from app.ops_concurrency import build_call_gate
 from jobs import ops_diagnose
 
 LOGGER = logging.getLogger("mall-ai.ops_worker")
@@ -336,7 +336,7 @@ def _production_worker(settings, *, max_concurrent: int = DEFAULT_MAX_CONCURRENT
         health=_open_health(settings),
         instance_id=runtime.worker_id,
         # L2b：一枚进程内共享闸，覆盖本 worker 所有 run 的每次模型调用
-        call_gate=ModelCallGate(getattr(settings, "ops_diag_max_model_call_concurrency", 2)),
+        call_gate=build_call_gate(settings),
         trace_settings=settings)
 
 

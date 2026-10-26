@@ -223,6 +223,8 @@ class Settings:
     ops_diag_fx_rate_version: str = "v1"
     # L2b 进程内共享模型调用并发闸（验收档：进程级最多 2 个模型请求；⛔ 这是进程内闸，不是全局闸）
     ops_diag_max_model_call_concurrency: int = 2
+    #: 跨进程共享闸（MySQL 命名锁）；显式 false 才退回进程内闸
+    ops_diag_cross_process_gate: bool = True
 
     # L1e 集中日志出口（app/log_shipping.py 的 VectorJsonHandler）：缺省全关 ⇒ 不挂 handler，
     # 零行为变化；启用需 host 在场（attach_from_settings 对「开而不配」fail-loud）。
@@ -414,6 +416,9 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         ops_diag_fx_rate_version=(_optional(tree, "mall.ops.diagnosis.fx-rate-version") or "v1"),
         ops_diag_max_model_call_concurrency=_int_or(
             tree, "mall.ops.diagnosis.max-model-call-concurrency", 2),
+        ops_diag_cross_process_gate=(_optional(
+            tree, "mall.ops.diagnosis.cross-process-gate") or "true").strip().lower()
+            in ("1", "true", "yes", "on"),
         # L1e 集中日志出口四键（缺省关）：enabled 走文本真值解析，与 YAML 布尔两种写法都兼容
         log_ship_enabled=(_optional(tree, "mall.ai.log-ship.enabled") or "").strip().lower()
             in ("1", "true", "yes", "on"),

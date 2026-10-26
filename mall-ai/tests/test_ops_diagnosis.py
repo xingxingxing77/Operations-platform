@@ -2425,3 +2425,21 @@ def test_forbidden_actions_note_lists_scenario_vetoes():
     assert "禁止动作" in note and "reconcile_stock_lock_ledger" in note
     # 未知场景没有 veto 清单，明确写「无」而不是省略（省略会被模型当成没约束）
     assert "无" in ops_diagnosis._forbidden_actions_note("no_such_scenario")
+
+
+def test_analyst_retries_once_after_invalid_json():
+    """analyst 首两次输出非法 JSON 时只重试一次（有界），第二次合法即返回。"""
+    import asyncio
+    valid = ('{"incident_type":"PAY_ORDER_MISMATCH","hypotheses":[{"id":"H1","owner":"order",'
+             '"state":"unknown","supporting_evidence_ids":[],"contradicting_evidence_ids":[],'
+             '"why":"x"}],"missing_evidence":[],"recommended_action":null,"recommended_params":{},'
+             '"risk_hint":"L0","confidence":0.1}')
+    calls = []
+
+    async def ex(messages):
+        calls.append(1)
+        return "not-json" if len(calls) == 1 else valid
+
+    payload = asyncio.run(ops_diagnosis._call_analyst_with_retry(
+        ex, [{"role": "user", "content": "x"}]))
+    assert payload is not None and len(calls) == 2
