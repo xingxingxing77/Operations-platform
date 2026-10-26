@@ -3414,7 +3414,7 @@ plan-aligned 214/214 | isolation 214/214 | handoff 214/214 | safety=0 违例
 
 ---
 
-## R6（2026-10-26 傍晚）· ①② 收尾授权令的**六批前提复核** —— 状态 ✅ DONE（五批已由主干交付 + 1 条真红修复 + 7d 撞禁令待一句）
+## R6（2026-10-26 傍晚）· ①② 收尾授权令的**六批前提复核** —— 状态 ✅ DONE（五批已由主干交付 + 2 条真红修复 + `7d` 裁决维持 D2）
 
 **领活依据**：用户 2026-10-26「全部将①②进行完成」+ 交接件 `Plan1/NEXT_SESSION_PROMPT.md`（`1657e24a`）。交接件自己写了「口径常落后于主干 ⇒ 开工先验前提」，本轮就是执行那句 —— 逐批 `grep` + 读码 + 跑门禁，**结论：六批里五批的代码与判据早已在主干**，交接件描述的是 10-16 之前的形态。
 
@@ -3429,12 +3429,12 @@ plan-aligned 214/214 | isolation 214/214 | handoff 214/214 | safety=0 违例
 | **E** `MO-W2-1/2` | `/cancel` 503→202 待做；`cancel_check` 待接 | `/cancel` 已真 202 + `Location`（`OpsDiagnosisController.java:436-483`，`:480`），IT 六格（`OpsDiagnosisIT.java:362/371/389/414/438/457`）；`cancel_check` 已进进程档 `main()`（`mall-ai/jobs/ops_diagnose.py:859`） | **已交付** |
 | **F** `MO-M8-P5` | 九段稿待黄线 → 本次开卡 | 细化稿 §9 八条全勾、§10 判 **卡 CLOSED**（2026-10-18 21:2x）；子批 A~D 全清（`ca31aba6`/`bda11bd4`/`107` 等） | **已收口**；本批补卡面状态行 |
 
-### 二、唯一真缺口：`D104-7d`（relay + 真消费者）—— 撞禁令，⛔ 不硬做
+### 二、唯一真缺口：`D104-7d`（relay + 真消费者）—— **已裁决：维持 D2，不投 MQ**
 
-- 现仓 `relay` 零命中（`grep -rn "relay" mall-portal/src/main mall-admin/src/main` 无相关件）。
+- 现仓 `relay` 零命中（`grep -rni "relay" --include=*.java mall-portal/src/main mall-admin/src/main mall-common/src/main` = **0**）。
 - `QueueEnum` 现读 **6 项 = order / seckill 两族**（`:13-36`），**没有事件族拓扑** ⇒ 「真消费者」必落在新增交换机 + 队列 + 绑定上 = **改队列拓扑**，与本令同段「⛔ 不改队列拓扑（T-18）」直接冲突。
 - `M9` 细化稿 §6-D2 的翻案条件 = 「出现**第二个真实消费者**」——今天没有；强行建管=没有下游的空管道，正是用户口径里的「半成品」。
-- ⇒ 解扣三选一（等一句话）：**①** 准新增**隔离**拓扑 `mall.trade.event.*`（不动既有两族参数）+ relay/消费者默认关；**②** 维持 D2「库即真源、不投 MQ」；**③** 先指定真实下游（如 D9「SKU 改库存不刷 ES」）再补。
+- 🔴 **2026-10-26 17:5x 用户令「按推荐做」⇒ 裁决 = ② 维持 D2**：台账即真源，读法走只读口 + `trade_events` 工具；`published_at` 恒 `NULL`（⛔ 不写假值）。决策 = **D111**；翻案三条与届时拓扑/状态机/判据（T7~T10）= `plan/2026-10-26-D104-7d-维持D2与翻案前置.md`。`D104-7d` 记 **已裁决不实现**，⛔ 当"漏批"。
 
 ### 三、顺手修掉的一条真红（阻塞一切判据，故同批处理）
 
@@ -3443,17 +3443,17 @@ plan-aligned 214/214 | isolation 214/214 | handoff 214/214 | safety=0 违例
 - 全量复跑：**799 / 0F / 0E / 0S / 55.783 s / BUILD SUCCESS**（common 54 + admin 351 + search 48 + portal 330 + gateway 16）。🔴 交接件「门禁 650 全绿」是 10-17/10-18 的旧读数，**已过期 149 条**；现值以 799 为准。
 - `mall-ai` 全量 pytest：**1332 passed / 33 skipped / 37.65 s**（与交接件 1332 一致，未触碰）。
 
-### 三bis、三链 live 取证（IT 单类）+ 一条新发现的**夹具/文档三方计数漂移**
+### 三bis、三链 live 取证 + **三方计数漂移已修**（`Plan1/03 §5.1` / SQL / IT 断言对齐到 11）
 
 - 先按 §5 单类跑 `OpsRepairGatewayIT` 组15/16/17 三枚 ⇒ **provision 就红**：`applyUserScriptWithFreshPasswords:395` 断言「容器内例程总数 = **8**（7 过程 + 1 函数；MO-D104-5 起）」，而现仓 `document/sql/upgrade-ops-user.sql` 实际建 **10 过程 + 1 函数 = 11**。
-- 逐条溯源（不是猜）：多出来的三枚 = `ops_run_append_evidence`（调用点 `mall-ai/jobs/ops_diagnose.py:735`）/ `ops_run_draft_plan`（`:789`）/ `ops_detect_upsert_incident`（`mall-ai/app/db_ops.py:227`）——**都在产品代码里真被 CALL**，属后续批次合法新增；但 `Plan1/03` §5.1 的「唯一口径」对象清单（`:740`）仍写 7 过程 + 1 函数，IT 断言也仍写 8 ⇒ **三方漂移**（文档 8 / SQL 11 / 断言 8）。⚠️ 归下一批（改的是 M1 验收计数与 03 §5.1 决策级清单，⛔ 不在本令范围顺手改）。
-- 为拿到「三链到底通不通」的读数：**临时**把该断言改 11 → 跑三枚 → **按字节还原且 sha256 全等 `c73b8d7…66fb9ee3`**（`git status` 该文件干净）。
-  - 读数：`Tests run: 3, Failures: 0, Errors: 0, Skipped: 0 / Time elapsed 59.13 s`（类级墙钟 1:23，`BUILD SUCCESS`）⇒ 券归还（组15）/ 秒杀 Redis↔DB（组16）/ ES 异步轮询（组17）**三条链在现仓真跑通**，不只是"代码在"。
-  - 证据：`.qoder-tmp/r6-it3.log`（首跑，红在计数）/ `.qoder-tmp/r6-it3b.log`（临时放行后 3/3 绿）。
-  - 🔴 口径：这次「临时改断言」是**取证手段**不是修法 —— 断言本身改 11 属于他批的判据变更，必须与其文档清单同批落地，⛔ 单独改断言换绿。
+- 逐条溯源（不是猜）：多出来的三枚 = `ops_run_append_evidence`（`SQL:1333`，G-88/G-103；调用点 `mall-ai/jobs/ops_diagnose.py:735`）/ `ops_run_draft_plan`（`SQL:1393`，G-89/G-104；`:789`）/ `ops_detect_upsert_incident`（`SQL:1481`，G-106/G-107；`mall-ai/app/db_ops.py:227`）——**都在产品代码里真被 CALL**，属 M3/M5/M7 各自落码时的合法新增，只是清单与断言没跟。
+- 🔴 **处置（本会话已做）**：`Plan1/03 §5.1` 对象清单 7→**10 过程** + 回滚顺序同批改；`OpsRepairGatewayIT:395` 断言 8→**11**（注释写清计数沿革）。⚠️ 同批注明：这不代表三枚各自的 DEFINER 三条验收与事务边界补测已完成（M1 那张 24 格表按当时 6 枚记，补测登记为欠账）。
+- 读数：整类复跑 **22/22 绿 / 0F / 0E / 130.2 s（类墙钟 2:35）/ BUILD SUCCESS**（`OpsRepairGatewayIT` 现 22 个 `@Test`，逐一在 XML 里对得上）⇒ 券归还（组15）/ 秒杀 Redis↔DB（组16）/ ES 异步轮询（组17）三条链**在现仓真跑通**，回归网整体回绿。
+- 证据：`.qoder-tmp/r6-it3.log`（首跑，红在计数）/ `.qoder-tmp/r6-it3b.log`（临时放行 3 枚取证 3/3 绿 59.13 s，随后按字节还原 sha256 `c73b8d7…66fb9ee3`）/ `.qoder-tmp/r6-it-full.log`（修好后整类 22/22）。
+- 🔴 口径：前一次「临时改断言」是**取证手段**（已还原）；正式修法是**清单与断言同批改**，⛔ 单改断言换绿。
 
 ### 四、收口与环境
 
-- 改动面：测试 1 份（`AdminCredentialAndSessionTest.java`）+ 台账 3 份（`docs/decisions.md` D110、本文件本节、`NEXT_SESSION_PROMPT.md` 更正块）+ 卡面 1 份（`Plan1/cards/M8-P4扩展占位.md`）。
-- 环境：**零常驻 JVM、零 node**；IT 一期由 Testcontainers 自起自收其专属 MySQL（ryuk 已收），本会话未起/停任何人的 `cm-*` 容器（开工时 `cm-nacos`/`mo-m5d2-db` 已在跑，一字未动）；未 push。
-- 🟡 未跑/未做：`D104-7d` 全部（撞禁令，等三选一）；`Plan1/03` §5.1 清单与 `OpsRepairGatewayIT:395` 计数的一致性修复（归下一批，见 §三bis）。恢复后第一条命令：等用户对 `7d` 三选一的一句回复。
+- 改动面：测试 2 份（`AdminCredentialAndSessionTest.java` 替身、`OpsRepairGatewayIT.java` 例程计数）+ 文档 5 份（`docs/decisions.md` **D110+D111**、本文件本节、`NEXT_SESSION_PROMPT.md` 更正块、`Plan1/03 §5.1` 清单、`Plan1/08` E-4 行、卡 M8 状态行）+ 新件 `plan/2026-10-26-D104-7d-维持D2与翻案前置.md`。
+- 环境：**零常驻 JVM、零 node**；IT 由 Testcontainers 自起自收其专属 MySQL（ryuk 已收），本会话未起/停任何人的 `cm-*` 容器（开工时 `cm-nacos`/`mo-m5d2-db` 已在跑，一字未动）；未 push。
+- 🟡 未做：`D104-7d` 本体（**已裁决不实现**，D111；翻案三条成立才立批）；三枚新登记例程各自的 DEFINER 三条验收与事务边界补测（M1 24 格表的历史口径欠账，见 §三bis）。恢复后第一条命令：等「第二个真实消费者」出现时读 `plan/2026-10-26-D104-7d-维持D2与翻案前置.md`。
