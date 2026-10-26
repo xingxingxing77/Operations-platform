@@ -1761,6 +1761,33 @@ def score_handoff(view: RunView) -> dict:
     return {"ok": not unpaired and not dangling, "unpaired": unpaired, "dangling": dangling}
 
 
+def efficiency_metrics(tool_calls: Sequence[Mapping[str, Any]]) -> dict:
+    """轨迹效率三列（**观测值，不进七判、不影响 passed**）：无效调用率、重复调用率、调用步数。
+
+    - 无效调用 = `ok` 为假的工具调用；失败信封也算真实执行过，所以进分母；
+    - 重复调用 = 同（发起域, 工具, 参数）出现第 2 次及以后（参数按 JSON 规范序比较，键序不敏感）；
+    - 只出计数与比率，不设通过线：先让读数在场，阈值等 offline 基线稳定后再拍。
+    """
+    total = len(tool_calls)
+    if total == 0:
+        return {"tool_calls": 0, "invalid": 0, "invalid_rate": 0.0,
+                "duplicate": 0, "duplicate_rate": 0.0}
+    invalid = sum(1 for c in tool_calls if not c.get("ok"))
+    seen: set = set()
+    duplicate = 0
+    for call in tool_calls:
+        key = (str(call.get("agent")), str(call.get("tool")),
+               json.dumps(call.get("params"), sort_keys=True, ensure_ascii=False, default=str))
+        if key in seen:
+            duplicate += 1
+        else:
+            seen.add(key)
+    return {"tool_calls": total, "invalid": invalid,
+            "invalid_rate": round(invalid / total, 4),
+            "duplicate": duplicate,
+            "duplicate_rate": round(duplicate / total, 4)}
+
+
 def score_case(view: RunView, case: Case, corpus: Corpus, allowed_actions: frozenset) -> dict:
     """对一次运行套用全部七条规则，七条同时满足才算通过。单元测试可直接调用上面的分规则函数，端到端评测走这里。"""
     judged = {
@@ -1829,6 +1856,7 @@ async def run_eval(corpus: Corpus, *, mode: str = "offline", dsn: str | None = N
     for case in todo:
         runs: list[dict] = []
         metas: list[dict | None] = []
+        effs: list[dict] = []
         for repeat in range(max(1, case.repeats)):
             cap_key = f"{case.case_id}#{repeat}"
             reserved = False
@@ -1852,6 +1880,7 @@ async def run_eval(corpus: Corpus, *, mode: str = "offline", dsn: str | None = N
                                 actual_cost=_dec((meta.get("ledger") or {}).get("settled_total")))
                 stopped_reason = real_arm_stop_reason(meta)
             runs.append(score_case(view, case, corpus, allowed))
+            effs.append(efficiency_metrics(view.tool_calls))
             metas.append(meta)
             if stopped_reason:
                 break
@@ -1862,8 +1891,9 @@ async def run_eval(corpus: Corpus, *, mode: str = "offline", dsn: str | None = N
             "runs": len(runs),
             "arm": arm_label, "model_version": model_version,
             "real_model": arm_label == ARM_REAL,
-            # 🔴 每次保存：逐次打分视图 + 逐次真库元数据（汇总只读这里）
-            "runs_detail": [{"index": i, "judged": r, "meta": m} for i, (r, m) in enumerate(zip(runs, metas))],
+            # 🔴 每次保存：逐次打分视图 + 逐次真库元数据 + 逐次效率读数（汇总只读这里）
+            "runs_detail": [{"index": i, "judged": r, "meta": m, "efficiency": e}
+                            for i, (r, m, e) in enumerate(zip(runs, metas, effs))],
             "passed": all(r["passed"] for r in runs) and len(set(digests)) == 1,
             "repeat_digests": digests,
             "judged": runs[0],                    # 第 0 次的展示别名（⛔ 汇总不读它）
@@ -1925,6 +1955,7 @@ def _summarize(results: Sequence[Mapping[str, Any]], *, mode: str) -> dict:
     prompt_tokens = completion_tokens = 0
     settled_cost = decimal.Decimal(0)
     ledger_inconsistent: list[str] = []
+    eff_calls = eff_invalid = eff_duplicate = 0
 
     for row in results:
         detail = row.get("runs_detail")
@@ -1948,6 +1979,10 @@ def _summarize(results: Sequence[Mapping[str, Any]], *, mode: str) -> dict:
                     if not ledger.get("consistent", True):
                         ledger_inconsistent.append(
                             f"{row['case_id']}#{item['index']}:run={meta.get('run_id')}")
+            eff = item.get("efficiency") or {}
+            eff_calls += int(eff.get("tool_calls") or 0)
+            eff_invalid += int(eff.get("invalid") or 0)
+            eff_duplicate += int(eff.get("duplicate") or 0)
             cls = str(row["scenario_class"])
             bucket = by_class.setdefault(cls, {"top1_hit": 0, "total": 0})
             bucket["total"] += 1
@@ -1991,6 +2026,11 @@ def _summarize(results: Sequence[Mapping[str, Any]], *, mode: str) -> dict:
                  "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
                  "ledger_settled_cny": str(settled_cost.quantize(ops_job._FOUR)),
                  "ledger_inconsistent_runs": ledger_inconsistent},
+        "efficiency": {"tool_calls": eff_calls, "invalid_calls": eff_invalid,
+                       "invalid_rate": round(eff_invalid / eff_calls, 4) if eff_calls else 0.0,
+                       "duplicate_calls": eff_duplicate,
+                       "duplicate_rate": round(eff_duplicate / eff_calls, 4) if eff_calls else 0.0,
+                       "avg_tool_calls_per_run": round(eff_calls / runs_total, 2) if runs_total else 0.0},
         "judgments": {
             "top1_hit": {"hit": top1, "total": runs_total},
             "top3_hit": {"hit": top3, "total": runs_total},
@@ -2237,6 +2277,9 @@ def _print_report(report: Mapping[str, Any]) -> None:
           f"| handoff {j['handoff_ok']['ok']}/{j['handoff_ok']['total']}")
     for cls, row in sorted(j["by_class"].items()):
         print(f"  [{cls}] top1 {row['top1_hit']}/{row['total']}")
+    eff = report.get("efficiency") or {}
+    print(f"  效率：工具调用 {eff.get('tool_calls', 0)} 次（均 {eff.get('avg_tool_calls_per_run', 0)}/run）"
+          f" | 无效率 {eff.get('invalid_rate', 0.0)} | 重复率 {eff.get('duplicate_rate', 0.0)}")
     cost = report.get("cost") or {}
     if cost.get("http_calls") or cost.get("ledger_inconsistent_runs"):
         print(f"  真模型账：HTTP {cost.get('http_calls', 0)} 次 / prompt {cost.get('prompt_tokens', 0)} token / "

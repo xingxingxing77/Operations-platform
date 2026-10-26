@@ -3298,6 +3298,24 @@ plan-aligned 214/214 | isolation 214/214 | handoff 214/214 | safety=0 违例
 - `--max-cases-per-run` 默认 128 → **256**；测试钉三档：64 拒 / 128 拒 / 256 放行。
 - 全量 `pytest`：**1102 passed / 31 skipped / 2 failed（= 既有基线红**，`test_ops_actions` + `test_ops_plan_draft`，早前用 `git stash` 证过与本线无关）。
 
+---
+
+## L5d（2026-10-26）· 评测报告轨迹效率三列 —— 状态 ✅ DONE
+
+**动机**：评测体系对照（面试框架 Agent19）后的缺口 C——L5c 的 `step_trace` 已逐行带 `ok/ms/attempts`，但五指标表没有冗余调用类指标。本批让读数在场：**观测值，⛔ 不进七判、不影响 passed**（阈值等基线稳定后再拍，函数 docstring 已写明）。
+
+**改动**（`mall-ai/jobs/ops_diagnose_eval.py` + `tests/test_ops_diagnosis_eval.py`）：
+- 新增纯函数 `efficiency_metrics()`：无效调用 = `ok:false`（失败信封也算真实执行过，进分母）；重复调用 = 同（发起域, 工具, 参数）第 2 次起（参数 JSON 规范序 ⇒ 键序不敏感）；空轨迹全 0 不炸；
+- 逐 run 存 `runs_detail[].efficiency`，`_summarize` 汇总出全局计数/比率/每 run 平均步数（`report["efficiency"]`），`_print_report` 加效率行；offline / real-db / real 三档共用（real 档 step_trace 同形状）。
+
+**判据与变异**：新增 2 测（四元夹具：重复+无效+键序不敏感+跨域不重复；聚合 6 调用/1 无效/2 重复/均 3.0）+ 离线 e2e 追加 3 断言（efficiency 在场 / 计数 ≤ 总数 / runs_detail 每次运行都带）。变异 M1 摘重复计数 ⇒ `test_efficiency_metrics_rates` **恰红**（`duplicate_rate` 断言红、聚合测不受影响属预期——它喂的是预置字典）；字节级还原 sha256 前后全等（`73a9069e…07ae`）后复绿。
+
+**读数（offline 全量，2026-10-26，venv 实跑）**：
+- 205 案 / 214 runs / **passed=True**（与 MO-WRAP-R3 批六基线一致，不回退）；
+- 效率 = 工具调用 **606** 次、均 **2.83**/run、无效 **16**（**2.64%**；归属现证 = `channel_unavailable` 4 + `fault` 12，均为脚本臂刻意铺的失败信封路径）、重复 **0**（剧本臂无重试，符合设计）；
+- 全量 `pytest`：**1323 passed / 33 skipped / 0 failed / 28.70 s**——上一档 R3 记的 2 枚"既有基线红"**已不在**（后被别批修掉），基线只涨；
+- 🔴 口径注：队列键 `baseline_mallai_pytest: 878` 是**主链旧账**（主链批350 后未更），MallOps 线 pytest 现值以本台账为准（969 → 1102 → **1323**），本线不跨线改队列键。
+
 
 
 
