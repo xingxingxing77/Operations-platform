@@ -3,7 +3,7 @@
 
 钉五件事（对应补课线 L2 §6.2/§7-9/-10 与 2026-10-26 冒烟读数）：
 1. **冻结面**：模型/接口/单价版本/凭据在场/单发入出上限任一不成立 ⇒ `real_arm_violations` 拒发；
-2. **硬闸常量**：¥5 / 120 次 / 入 8000 / 出 1200 / 冒烟闸 ¥1·20 次 —— 与总纲冻结值逐字相同；
+2. **硬闸常量**：¥5 / 120 次 / 入 8000 / 出 4000 / 冒烟闸 ¥1·20 次 —— 与总纲冻结值逐字相同；
 3. **冒烟闸**：本档范围最坏费用与最多调用双双过线才放行；硬闸被越/违规清单非空都不放行；
 4. **额度账**：RealArmCaps 预留→结算→越线抛（⛔ 先发后算）；实际结算大于预估算差额进账；
 5. **记录器**：逐发记录输入 token 与 usage，异常路径也记（429/超时同样是发出去的尝试）。
@@ -31,7 +31,7 @@ def _frozen_settings(**over):
         llm_model="step-3.5-flash",
         llm_api_key="runtime-only",
         ops_diag_max_input_tokens=8000,
-        ops_diag_max_output_tokens=1200,
+        ops_diag_max_output_tokens=4000,
         ops_diag_price_per_1k_cny="0.0012",
         ops_diag_price_table_version="v1",
         ops_diag_fx_rate_version="v1",
@@ -50,7 +50,7 @@ def test_frozen_settings_pass_with_trailing_slash_base_url():
     (dict(llm_model="step-3.5"), "模型不是冻结的"),
     (dict(llm_base_url="https://api.other.com/v1"), "接口不是冻结的"),
     (dict(llm_api_key=""), "没有模型凭据"),
-    (dict(ops_diag_max_output_tokens=2000), "单发输出上限"),
+    (dict(ops_diag_max_output_tokens=5000), "单发输出上限"),
     (dict(ops_diag_max_input_tokens=0), "单发输入上限"),
     (dict(ops_diag_price_per_1k_cny="0"), "单价"),
     (dict(ops_diag_price_per_1k_cny="not-a-number"), "单价"),
@@ -71,7 +71,7 @@ def test_hard_caps_match_frozen_contract():
     assert ev.TOTAL_MAX_COST_CNY == decimal.Decimal("5")
     assert ev.TOTAL_MAX_HTTP_CALLS == 120
     assert ev.TOTAL_MAX_INPUT_TOKENS == 8000
-    assert ev.TOTAL_MAX_OUTPUT_TOKENS == 1200
+    assert ev.TOTAL_MAX_OUTPUT_TOKENS == 4000
     assert ev.SMOKE_MAX_WORST_COST_CNY == decimal.Decimal("1.00")
     assert ev.SMOKE_MAX_CALLS == 20
 
@@ -83,7 +83,7 @@ def _dry(max_calls: int, worst_cost: str, *, violations=(), caps=None) -> dict:
         "single_case_max_calls": max_calls,
         "single_case_max_cost_cny": worst_cost,
         "hard_caps": caps if caps is not None else {
-            "per_call_input_tokens": 8000, "per_call_output_tokens": 1200,
+            "per_call_input_tokens": 8000, "per_call_output_tokens": 4000,
             "total_cost_cny": "5", "total_http_calls": 120},
         "real_arm_violations": list(violations),
     }
@@ -109,7 +109,7 @@ def test_smoke_gate_rejects_over_calls_cost_violations_and_hard_caps():
     assert with_violations["allowed"] is False
 
     over_hard = ev.smoke_gate(_dry(18, "0.1998", caps={
-        "per_call_input_tokens": 9000, "per_call_output_tokens": 1200,
+        "per_call_input_tokens": 9000, "per_call_output_tokens": 4000,
         "total_cost_cny": "5", "total_http_calls": 120}))
     assert over_hard["allowed"] is False
     assert any("硬闸" in p for p in over_hard["problems"])
@@ -189,4 +189,4 @@ def test_recording_executor_records_failed_sends_too():
 def test_cost_per_call_matches_budget_gate_algorithm():
     s = _frozen_settings()
     assert ev._cost_per_call(s) == estimate_call_cost_cny(
-        8000, 1200, price_per_1k_cny="0.0012")
+        8000, 4000, price_per_1k_cny="0.0012")

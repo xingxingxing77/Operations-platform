@@ -311,6 +311,27 @@ def test_judge_dispatch_overreach_degrades_and_positive_control():
     assert eval_job.score_dispatch(_view(task_domains={"A", "B"}), case)["ok"] is False
 
 
+def test_judge_dispatch_allows_registry_expansion_but_rejects_out_of_scope():
+    """L3 §5-7：派单 = 必派 ∪ 合法扩派。扩派在注册表允许集内不算错；必派缺失或越出允许集才算错。"""
+    case = _case(allow_expansion_domains=("C",))
+    # 必派 A/B/E 齐全 + 允许的 C ⇒ 合法
+    assert eval_job.score_dispatch(_view(task_domains={"A", "B", "E", "C"}), case)["ok"] is True
+    # 越出允许集（D 不在 allow_expansion）⇒ 失败
+    bad = eval_job.score_dispatch(_view(task_domains={"A", "B", "E", "D"}), case)
+    assert bad["ok"] is False and "out_of_scope" in bad["reason"]
+    # 必派域缺失（只有 C）⇒ 即使 C 是允许扩派也失败
+    miss = eval_job.score_dispatch(_view(task_domains={"C"}), case)
+    assert miss["ok"] is False and "missing" in miss["reason"]
+
+
+def test_corpus_derives_expansion_domains_from_registry():
+    """评测集的合法扩派域必须来自注册表（单一真源）：库存场景必派 C、允许扩 A/B。"""
+    corpus = eval_job.load_corpus(str(EVAL_PATH))
+    stock = next(c for c in corpus.cases if c.case_id == "c-stock-lock-01")
+    assert set(stock.expect_domains) == {"C"}
+    assert set(stock.allow_expansion_domains) == {"A", "B"}
+
+
 def test_judge_isolation_and_handoff():
     """工具隔离：某域装配的工具集合里出现其他域的工具、或运行期跨域调用，都记违例；交接完整性：dispatch 与 result 按任务配对，假设引用的证据 id 必须真实存在。"""
     iso = eval_job.score_isolation(
