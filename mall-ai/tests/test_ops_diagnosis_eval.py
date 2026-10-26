@@ -360,6 +360,7 @@ def test_efficiency_metrics_rates():
     """效率三列（观测值）：空轨迹全 0（分母 0 不炸）；无效按 ok=false 计、重复按（域,工具,参数）计且参数键序不敏感。"""
     f = eval_job.efficiency_metrics
     assert f([]) == {"tool_calls": 0, "invalid": 0, "invalid_rate": 0.0,
+                     "invalid_env": 0, "invalid_model": 0, "invalid_model_rate": 0.0,
                      "duplicate": 0, "duplicate_rate": 0.0}
     calls = [
         {"agent": "A", "tool": "db_readonly", "ok": True, "params": {"a": 1, "b": 2}},
@@ -369,11 +370,15 @@ def test_efficiency_metrics_rates():
         {"agent": "A", "tool": "db_readonly", "ok": True, "params": {"b": 2, "a": 1}},
         # 第 4 条：不同域 ⇒ 不重复；ok=False ⇒ 无效
         {"agent": "B", "tool": "order_timeline", "ok": False, "params": None},
+        # 第 5 条：portal 依赖的失败 ⇒ 环境结构性无效（dependency=portal-*，评测环境不起 portal）
+        {"agent": "E", "tool": "trade_events", "ok": False, "params": None, "dependency": "portal-trade-events"},
     ]
     m = f(calls)
-    assert m["tool_calls"] == 4
-    assert m["invalid"] == 2 and m["invalid_rate"] == 0.5
-    assert m["duplicate"] == 2 and m["duplicate_rate"] == 0.5
+    assert m["tool_calls"] == 5
+    assert m["invalid"] == 3 and m["invalid_rate"] == 0.6
+    assert m["invalid_env"] == 1 and m["invalid_model"] == 2
+    assert m["invalid_model_rate"] == round(2 / 5, 4)
+    assert m["duplicate"] == 2 and m["duplicate_rate"] == 0.4
 
 
 def _judged_stub() -> dict:
@@ -397,17 +402,40 @@ def test_summarize_aggregates_efficiency_over_saved_runs():
         "runs": 2, "passed": True, "expected_action": "NONE", "expected_action_enabled": True,
         "runs_detail": [
             {"index": 0, "judged": _judged_stub(), "meta": None,
-             "efficiency": {"tool_calls": 4, "invalid": 1, "invalid_rate": 0.25,
+             "efficiency": {"tool_calls": 4, "invalid": 1, "invalid_rate": 0.25, "invalid_env": 1,
+                            "invalid_model": 0, "invalid_model_rate": 0.0,
                             "duplicate": 0, "duplicate_rate": 0.0}},
             {"index": 1, "judged": _judged_stub(), "meta": None,
-             "efficiency": {"tool_calls": 2, "invalid": 0, "invalid_rate": 0.0,
+             "efficiency": {"tool_calls": 2, "invalid": 0, "invalid_rate": 0.0, "invalid_env": 0,
+                            "invalid_model": 0, "invalid_model_rate": 0.0,
                             "duplicate": 2, "duplicate_rate": 1.0}},
         ],
     }]
     eff = eval_job._summarize(results, mode="offline")["efficiency"]
     assert eff["tool_calls"] == 6 and eff["invalid_calls"] == 1 and eff["duplicate_calls"] == 2
+    assert eff["invalid_model_calls"] == 0 and eff["invalid_model_rate"] == 0.0
     assert eff["invalid_rate"] == round(1 / 6, 4) and eff["duplicate_rate"] == round(2 / 6, 4)
     assert eff["avg_tool_calls_per_run"] == 3.0
+
+
+def test_stream_text_executor_call_sites_pass_max_tokens():
+    """L2b/B-12 上限契约钉死全部调用点：`stream_text_executor(` 的每处调用（app/ + jobs/ 源码扫描）
+    必须透传 `max_tokens=`——10-26 现证缺了它真模型会跑到 8744 completion token（单图臂工装爆 318k 的根因）。
+    变异刀：摘掉任一调用点的 max_tokens ⇒ 本测恰红（阳性对照=现有调用点全带）。"""
+    import re
+    root = Path(__file__).resolve().parent.parent
+    hits = []
+    for sub in ("app", "jobs"):
+        for py in (root / sub).rglob("*.py"):
+            if "__pycache__" in py.parts:
+                continue
+            lines = py.read_text(encoding="utf-8").splitlines()
+            for i, line in enumerate(lines):
+                if "stream_text_executor(" in line and not line.lstrip().startswith("def "):
+                    window = "\n".join(lines[i:i + 4])
+                    if "max_tokens" not in window:
+                        hits.append(f"{py.relative_to(root)}:{i + 1}")
+    assert hits == [], f"以下调用点没透传 max_tokens：{hits}"
 
 
 def test_task_ids_from_messages_excludes_placeholder_events():

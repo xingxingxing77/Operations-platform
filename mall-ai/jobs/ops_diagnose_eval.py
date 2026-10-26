@@ -1771,8 +1771,15 @@ def efficiency_metrics(tool_calls: Sequence[Mapping[str, Any]]) -> dict:
     total = len(tool_calls)
     if total == 0:
         return {"tool_calls": 0, "invalid": 0, "invalid_rate": 0.0,
+                "invalid_env": 0, "invalid_model": 0, "invalid_model_rate": 0.0,
                 "duplicate": 0, "duplicate_rate": 0.0}
     invalid = sum(1 for c in tool_calls if not c.get("ok"))
+    # 环境结构性失败与模型侧失败分开数：评测环境不起 portal，依赖 portal HTTP 的工具
+    # （step_trace 的 dependency = portal-*）在真模型臂注定失败（2026-10-26 现证恒 3 次/案）。
+    # ⛔ 不从标题率里剔除（口径如实），只加「模型侧无效率」这个透镜供跨枪比较。
+    invalid_env = sum(1 for c in tool_calls
+                      if not c.get("ok") and str(c.get("dependency") or "").startswith("portal-"))
+    invalid_model = invalid - invalid_env
     seen: set = set()
     duplicate = 0
     for call in tool_calls:
@@ -1784,6 +1791,8 @@ def efficiency_metrics(tool_calls: Sequence[Mapping[str, Any]]) -> dict:
             seen.add(key)
     return {"tool_calls": total, "invalid": invalid,
             "invalid_rate": round(invalid / total, 4),
+            "invalid_env": invalid_env, "invalid_model": invalid_model,
+            "invalid_model_rate": round(invalid_model / total, 4),
             "duplicate": duplicate,
             "duplicate_rate": round(duplicate / total, 4)}
 
@@ -1955,7 +1964,7 @@ def _summarize(results: Sequence[Mapping[str, Any]], *, mode: str) -> dict:
     prompt_tokens = completion_tokens = 0
     settled_cost = decimal.Decimal(0)
     ledger_inconsistent: list[str] = []
-    eff_calls = eff_invalid = eff_duplicate = 0
+    eff_calls = eff_invalid = eff_duplicate = eff_invalid_model = 0
 
     for row in results:
         detail = row.get("runs_detail")
@@ -1982,6 +1991,7 @@ def _summarize(results: Sequence[Mapping[str, Any]], *, mode: str) -> dict:
             eff = item.get("efficiency") or {}
             eff_calls += int(eff.get("tool_calls") or 0)
             eff_invalid += int(eff.get("invalid") or 0)
+            eff_invalid_model += int(eff.get("invalid_model") or 0)
             eff_duplicate += int(eff.get("duplicate") or 0)
             cls = str(row["scenario_class"])
             bucket = by_class.setdefault(cls, {"top1_hit": 0, "total": 0})
@@ -2028,6 +2038,8 @@ def _summarize(results: Sequence[Mapping[str, Any]], *, mode: str) -> dict:
                  "ledger_inconsistent_runs": ledger_inconsistent},
         "efficiency": {"tool_calls": eff_calls, "invalid_calls": eff_invalid,
                        "invalid_rate": round(eff_invalid / eff_calls, 4) if eff_calls else 0.0,
+                       "invalid_model_calls": eff_invalid_model,
+                       "invalid_model_rate": round(eff_invalid_model / eff_calls, 4) if eff_calls else 0.0,
                        "duplicate_calls": eff_duplicate,
                        "duplicate_rate": round(eff_duplicate / eff_calls, 4) if eff_calls else 0.0,
                        "avg_tool_calls_per_run": round(eff_calls / runs_total, 2) if runs_total else 0.0},
@@ -2279,7 +2291,8 @@ def _print_report(report: Mapping[str, Any]) -> None:
         print(f"  [{cls}] top1 {row['top1_hit']}/{row['total']}")
     eff = report.get("efficiency") or {}
     print(f"  效率：工具调用 {eff.get('tool_calls', 0)} 次（均 {eff.get('avg_tool_calls_per_run', 0)}/run）"
-          f" | 无效率 {eff.get('invalid_rate', 0.0)} | 重复率 {eff.get('duplicate_rate', 0.0)}")
+          f" | 无效率 {eff.get('invalid_rate', 0.0)}（模型侧 {eff.get('invalid_model_rate', 0.0)}）"
+          f" | 重复率 {eff.get('duplicate_rate', 0.0)}")
     cost = report.get("cost") or {}
     if cost.get("http_calls") or cost.get("ledger_inconsistent_runs"):
         print(f"  真模型账：HTTP {cost.get('http_calls', 0)} 次 / prompt {cost.get('prompt_tokens', 0)} token / "
