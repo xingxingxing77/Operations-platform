@@ -3460,7 +3460,7 @@ plan-aligned 214/214 | isolation 214/214 | handoff 214/214 | safety=0 违例
 
 ---
 
-## R7（2026-10-26 18:1x）· 三枚补登记例程的 M1 网格判据（**已落码，🟡 未实测**）—— 状态 🟡 PARTIAL（被更上游的夹具漂移挡住，⛔ 不记 ✅）
+## R7（2026-10-26 18:1x~18:4x）· 三枚补登记例程的 M1 网格判据 —— 状态 ✅ DONE（整类 47/47 绿 + 变异刀有牙）
 
 **动机**：承接 §R6 三bis 登记的欠账 —— D110/D111 把对象清单从 7 过程补到 10 过程，但「每加一枚，DEFINER 三条 + 调用事务边界都要逐一覆盖」还没做（M1 那张表的对象数一直停在 6）。本批在 `OpsRoutineBehaviorIT`（G 族，41 格）里补三枚的格。
 
@@ -3472,7 +3472,7 @@ plan-aligned 214/214 | isolation 214/214 | handoff 214/214 | safety=0 违例
 | `newRoutinesCommitLegAndRunRowLocks`（新方法） | ①**提交腿**（`rollbackRemovesAndCommitApplies`：回滚消失 + 提交一起可见）逐枚各一发；②**行锁存续**（三条验收之③）：`ops_run_append_evidence` / `ops_run_draft_plan` 在调用方事务内对 run 行加 X 锁 ⇒ 另一连接 `FOR UPDATE` 必等 **1205**（实测 >1.5 s）、提交后放得开 |
 | 三个状态读数 | `evidenceStateOn`（incident 的证据行数+主键和）/ `planStateForRunOn` / `detectStateOn`（指纹归并面） |
 
-### 二、为什么仍是 🟡：这个类有 **5 道**独立陈旧断言，修到第 5 道才停
+### 二、这个类有 **5 道**独立陈旧断言（逐道修完才跑通；⛔ 都不是产品缺陷，是夹具/计数没跟主干）
 
 | # | 陈旧点 | 现仓实况 | 处置 |
 |---|---|---|---|
@@ -3480,23 +3480,24 @@ plan-aligned 214/214 | isolation 214/214 | handoff 214/214 | safety=0 违例
 | 2 | 例程总数断言 **8**（7 过程+1 函数） | 实际 **11**（10 过程+1 函数） | ✅ 已改 11，与 `OpsRepairGatewayIT` 同口径 |
 | 3 | collation 读数用 `<> (SELECT DISTINCT …)` | ops 列已出现 **≥2 种 collation** ⇒ 子查询多行，provision 直接炸 | ✅ 改 `NOT IN (集合)` 并把集合本身打进读数（漂移不藏）；🔴 **根因是 7 张新表的 DDL 没钉 COLLATE**（债） |
 | 4 | `newRun()` 只插 `incident_id` | L0a 起领取要求 `queue_deadline_at` 非空未过期 ⇒ `QUEUE_DEADLINE_MISSING`；该列只在 **G-85（ops_writer_admin）** 的列级 INSERT 里 | ✅ 夹具改两段账号：incident 走 ops_writer、run 走 ops_writer_admin 并写 120s 截止（⛔ 没给 ops_writer 补权） |
-| 5 | `newPlan()` 用 `ops_writer` 直插 `ops_repair_plan` | **1142 INSERT denied** —— 计划 INSERT 现在只授 `ops_definer`（G-102），草稿唯一入口已是 `ops_run_draft_plan` | 🔴 **未修**（要重写 41 格的种子模型：经草稿过程造计划），**本批停在这里** |
+| 5 | `newPlan()` 用 `ops_writer` 直插 `ops_repair_plan` | **1142 INSERT denied** —— 计划 INSERT 只授 `ops_definer`（G-102），草稿唯一入口已是 `ops_run_draft_plan` | ✅ **已修**：`newPlan` 改「建 run → op=1 领取 → CALL 草稿过程 → 回读 plan_id」，语义与旧直插一致（`created_by=agent`、version=1、PLAN_READY） |
+| 6 | `claimOf…` 里显式 `SELECT … FOR UPDATE` | `ops_writer` 无「带锁定子句的 SELECT」权限 | ✅ 删掉显式锁（过程内部本来锁 run 行并持有到提交，判据不变） |
+| 7 | 字符接口 13 / 显式钉 51 / 在册对象 7 | 现测 **25 / 71 / PROCEDURE=10** | ✅ 三处同批改，注释写清沿革 |
 
-### 三、读数与证据
+### 三、读数与证据（一手）
 
-- 逐枪：`.qoder-tmp/r7-grid.log`（1 红：表数 12≠19）→ `r7-grid2`（例程 8≠11）→ `r7-grid3`（collation 子查询多行）→ `r7-grid4`（`QUEUE_DEADLINE_MISSING`）→ `r7-grid5`（**provision 通过**，2 格真跑起来后双双红：`newPlan` 1142 + 我自己一处 `"L1"` 未加引号——后者已修，前者是第 5 道陈旧）。
-- 🔴 **口径**：本批**没有任何一枚新格拿到绿读数**，⛔ 不得写成「三枚已验收」；`Plan1/03 §5.1` 与 D110 的欠账条已同步成「判据格已落码、读数待夹具迁移」。
+- **整类复跑（终态）：`Tests run: 47, Failures: 0, Errors: 0, Skipped: 0 / 116.7 s`（类墙钟 2:03，`BUILD SUCCESS`）**；该类的 47 个 `@Test` 与 surefire XML 逐一对应。
+- **变异刀（锁判据的牙）**：把 `ops_run_append_evidence` 体内那句 `… WHERE id = p_run_id FOR UPDATE` 摘成不带锁的普通读 ⇒ `newRoutinesCommitLegAndRunRowLocks` **恰红一格**，报文正是「调用方未结束 ⇒ 另一连接取同一 run 行的冲突锁必须等（1205）」；按字节还原后 **sha256 `8da09aa6…cb13296` 全等**，整类复绿 47/47。
+- 逐枪轨迹：`.qoder-tmp/r7-grid*.log`（表数/例程数/collation/队列截止四道）→ `r8-grid2.log`（三格绿 47.08 s）→ `r8-full.log`（47 跑 2F/1E）→ `r8-full2.log`（**47/47**）→ `r8-mut.log`（变异恰红）→ `r8-full3.log`（还原后 **47/47**）。
+- 🔴 新格的承重（逐条都有阳性对照）：三行网格各证「定义者=ops_definer@%、体内事务控制 0、事务内写得到且另一连接读不到、回滚整体消失」；提交腿证「提交后一起可见」；行锁证「调用方未结束则别人等 1205（实测 >1.5 s）」；检测器那一行因 `ops_writer` 对 incident 无 SELECT，改用过程返回的 `evidence_inserted=1` 作写入证词 + 三条可见性读数。
 
-### 四、恢复后第一条命令（夹具迁移的入口）
+### 四、收口
 
-```
-# 把 newPlan 改成「claim 一个 run → CALL ops_run_draft_plan(...) → 回读 plan_id」，
-# 再跑：mvn -o -pl mall-portal test "-Dtest=OpsRoutineBehaviorIT#perRoutineTransactionBoundaryTable+newRoutinesCommitLegAndRunRowLocks" ...
-# 预期：3 行网格 + 2 枚提交腿 + 2 枚行锁 = 7 个新断言全绿；随后整类 41 格需一次全量重基线（它自 10-19 起没跑过）
-```
+- 夹具迁移已落地（`newPlan` 经受控过程）；本类自此可随时单类复跑，命令照 `AGENTS.md` §5 的单类模板，`-Dtest=OpsRoutineBehaviorIT`。
+- 🔴 遗留口径：本类是**单类**跑通的，IT 合跑仍按用户令冻结；`baseline_it_combined` 不因本批改动（合跑未重开）。
 
 ### 五、本批登记的新债（⛔ 别当漏）
 
-1. **7 张新 ops 表没钉 COLLATE** ⇒ ops 列出现 ≥2 种 collation（读数值见 §三 第 3 枪），跨表字符串 JOIN 有 1267 风险；修法 = 各自 DDL 补 `COLLATE utf8mb4_general_ci`（D92 四步另批）。
-2. **`Plan1/03` §3 的枚数口径仍写「十二表」**，实际 19 —— 文档补登记另批（§3.1~3.12 现有节不动，新增 7 张需各写一节）。
-3. `OpsRoutineBehaviorIT` 41 格自 10-19 起未跑，**整类需重基线**（本次只把它从「provision 就死」推进到「第 1 格才死」）。
+1. **7 张新 ops 表没钉 COLLATE** ⇒ ops 列出现 ≥2 种 collation（读数见 §三），跨表字符串 JOIN 有 1267 风险；修法 = 各自 DDL 补 `COLLATE utf8mb4_general_ci`（D92 四步另批，本批**未动 DDL**）。
+2. ~~`Plan1/03 §3` 枚数写十二表~~ ⇒ ✅ 本批已在该节补 19 表口径与七张表名；**§3.13~§3.19 逐表章节仍待补写**（债）。
+3. `OpsRoutineBehaviorIT` 47 格已重基线（本批），但**只在单类档跑过**；合跑解冻那天要再取一次读数。

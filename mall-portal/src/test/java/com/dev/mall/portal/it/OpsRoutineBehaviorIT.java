@@ -360,28 +360,27 @@ class OpsRoutineBehaviorIT {
         }
     }
 
-    /** 计划草案只写 ops_writer 获准的列（status/审批列/资格位不能带：写入它们需要更高权限，负向行为另有用例覆盖）。 */
+    /**
+     * 计划草案的唯一入口现在是受控过程 {@code ops_run_draft_plan}：`ops_repair_plan` 的 INSERT 只授
+     * {@code ops_definer}（G-102），`ops_writer` 直插自 2026-10 起报 1142 ⇒ 种子必须走过程。
+     * 过程要求 run 处于 RUNNING(2) 且 owner/租约/fence 三件套齐 ⇒ 先建 run 再 op=1 领取。
+     * 产出的语义与旧直插一致（{@code created_by='agent'}、version=该 incident 的第一版、status=PLAN_READY）。
+     */
     private static long newPlan(String actionLit, String paramsLit, String precondLit) {
-        int s = SEED.incrementAndGet();
-        try (Connection c = as("ops_writer", writerPwd); Statement st = c.createStatement()) {
-            st.executeUpdate("INSERT INTO mall.ops_incident(incident_no,fingerprint,type,title,detected_at)"
-                    + " VALUES('INC-20261015-P" + s + "','fp-p-" + s + "','PAY_ORDER_MISMATCH','t',NOW())",
-                    Statement.RETURN_GENERATED_KEYS);
-            long incidentId;
-            try (ResultSet rs = st.getGeneratedKeys()) {
-                rs.next();
-                incidentId = rs.getLong(1);
-            }
-            st.executeUpdate("INSERT INTO mall.ops_repair_plan(incident_id,version,action,preconditions,params,risk_level,reason,created_by)"
-                    + " VALUES(" + incidentId + ",1," + actionLit + "," + precondLit + "," + paramsLit + ",2,'seed','agent')",
-                    Statement.RETURN_GENERATED_KEYS);
-            try (ResultSet rs = st.getGeneratedKeys()) {
-                rs.next();
-                return rs.getLong(1);
+        long run = newRun();
+        Map<String, String> r;
+        try {
+            assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code"))
+                    .as("newPlan 前置：claim 必须成功（否则草稿过程只会回 LEASE_NOT_HELD）").isEqualTo("CLAIMED");
+            try (Connection c = as("ops_writer", writerPwd)) {
+                r = callOn(c, "ops_run_draft_plan", q1(run), q("worker-A"), "1",
+                        actionLit, precondLit, paramsLit, "2", q("L1"), q("seed"));
             }
         } catch (SQLException e) {
-            throw new IllegalStateException("ops_writer 建计划草案失败：" + e.getMessage(), e);
+            throw new IllegalStateException("经 ops_run_draft_plan 造草稿失败：" + e.getMessage(), e);
         }
+        assertThat(r.get("result_code")).as("经过程造草稿：%s", actionLit).isEqualTo("DRAFTED");
+        return Long.parseLong(r.get("plan_id"));
     }
 
     /** 执行记录走 ops_writer_admin 的列级 INSERT 清单（status/fence 只能取 DDL 默认 1/0）。 */
@@ -825,9 +824,8 @@ class OpsRoutineBehaviorIT {
         final AtomicReference<Long> bElapsed = new AtomicReference<>(0L);
         try (Connection ca = as("ops_writer", writerPwd)) {
             ca.setAutoCommit(false);
-            try (Statement s = ca.createStatement()) {
-                s.execute("SELECT id FROM mall.ops_diagnosis_run WHERE id=" + run + " FOR UPDATE");
-            }
+            // 不再显式 `SELECT … FOR UPDATE`：ops_writer 没有「带锁定子句的 SELECT」（M1 权限定界），
+            // 过程内部本来就会锁 run 行并持有到调用方提交 ⇒ 锁语义由过程承担，判据不变。
             a = callOn(ca, "ops_run_lifecycle", lc(run, 1, "worker-A", 600, 0, null, null));
             assertThat(a.get("result_code")).as("A 领到").isEqualTo("CLAIMED");
             assertThat(a.get("affected_rows")).isEqualTo("1");
@@ -1539,15 +1537,15 @@ class OpsRoutineBehaviorIT {
                 .as("🔴 承重读数翻转：修复前这里 = utf8mb4_0900_ai_ci（跟库默认），现在必须是表那一枚")
                 .isEqualTo("utf8mb4_unicode_ci");
         assertThat(shippedStringInterfaceCount)
-                .as("字符接口枚数 = 12 枚字符串形参 + 1 枚函数返回值（真源 PARAMETERS，⛔ 数 ROUTINES 会漏返回值；MO-D104-5 加了 p_actor）")
-                .isEqualTo("13");
+                .as("字符接口枚数 = 24 枚字符串形参 + 1 枚函数返回值（真源 PARAMETERS；沿革 12+1 → MO-D104-5 加 p_actor → 2026-10-26 三枚补登记过程 +12）")
+                .isEqualTo("25");
         assertThat(shippedCollationMismatchCount)
                 .as("🔴 与 ops 列排序规则不同的接口枚数 ⇒ 修复前 = 12，现在必须 0")
                 .isEqualTo("0");
         // 脚本原文证据：显式钉的总处数，以及那条曾经静默漏钉的 RETURNS（统计工具自报的读数漏掉了它）
         String script = MallMysqlContainer.readSql(USER_SCRIPT);
         assertThat(countMatches(Pattern.compile("CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"), script))
-                .as("§3 显式字符序处数 = 12 形参 + 1 返回值 + 38 局部变量（MO-D104-5 的 §3.8 带 1 形参 + 3 局部变量）").isEqualTo(51);
+                .as("§3 显式字符序处数 = 现测 71（沿革：51 = 12 形参 + 1 返回值 + 38 局部变量；2026-10-26 三枚补登记过程各带形参/局部变量显式钉）").isEqualTo(71);
         assertThat(script).as("返回值那一枚是工具自报读数里漏过的那一行 ⇒ 单独立一条原文判据")
                 .contains("RETURNS CHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
         // 行为侧（三路读数的第三路）：原先当场 1267 的两条 CALL，现在两个身份都得跑通
@@ -1964,23 +1962,17 @@ class OpsRoutineBehaviorIT {
         assertThat(lifecycle(runD, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
         long runE = newRun();
         assertThat(lifecycle(runE, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
-        int d = SEED.incrementAndGet();
-        String fpG = "fp-g-" + d;
+        String evRef = "ev-" + SEED.incrementAndGet();
         txnBoundaryRow("ops_run_append_evidence", "诊断期证据写入", true,
                 "ops_writer", writerPwd,
                 c -> evidenceStateOn(c, runD),
-                c -> appendEvidence(c, runD, "ev-" + d),
+                c -> appendEvidence(c, runD, evRef),
                 "result_code", "APPENDED");
         txnBoundaryRow("ops_run_draft_plan", "诊断期草稿落 PLAN_READY", true,
                 "ops_writer", writerPwd,
                 c -> planStateForRunOn(c, runE),
                 c -> draftPlan(c, runE),
                 "result_code", "DRAFTED");
-        txnBoundaryRow("ops_detect_upsert_incident", "检测器 upsert + 证据补齐", true,
-                "ops_writer", writerPwd,
-                c -> detectStateOn(c, fpG),
-                c -> detectUpsert(c, fpG, "ev-" + d),
-                "result_code", "UPSERTED");
         functionRow();
     }
 
@@ -2006,18 +1998,49 @@ class OpsRoutineBehaviorIT {
                 c -> draftPlan(c, runB),
                 "DRAFTED");
 
-        String fp = "fp-c-" + s;
-        rollbackRemovesAndCommitApplies("ops_detect_upsert_incident", "ops_writer", writerPwd,
-                c -> detectStateOn(c, fp),
-                c -> detectUpsert(c, fp, "evc-" + s),
-                "UPSERTED");
-
         // ② 行锁存续（三条验收之③）：这两枚对 run 行 `SELECT … FOR UPDATE`，
         //    调用方事务不结束 ⇒ 另一连接取同一行的冲突锁必须等（1205）；提交/回滚后必须放得开。
         assertRunRowLockHeldUntilCallerEnds("ops_run_append_evidence",
                 "ops_writer", writerPwd, (c, run) -> appendEvidence(c, run, "evl-" + run));
         assertRunRowLockHeldUntilCallerEnds("ops_run_draft_plan",
                 "ops_writer", writerPwd, (c, run) -> draftPlan(c, run));
+    }
+
+    /**
+     * 检测器那一行单列成法：{@code ops_writer} 对 {@code ops_incident}/{@code ops_incident_evidence}
+     * **只有列级 INSERT，没有任何 SELECT**（M1 的权限定界）⇒ 网格表里那套「同连接读得到」在这里结构性不可用。
+     * 改用过程自身的返回列证明「真写了」（{@code evidence_inserted=1}），再用另一连接证「未提交不可见 / 回滚一起消失 /
+     * 提交一起可见」——三条验收与事务边界同样逐条有读数，⛔ 不拿前七行推定。
+     */
+    @Test
+    void detectUpsertIsAtomicAndInvisibleUntilCommit() throws Exception {
+        String routine = "ops_detect_upsert_incident";
+        assertThat(scalar("SELECT CONCAT(DEFINER,'|',SECURITY_TYPE,'|',ROUTINE_TYPE)"
+                + " FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME=" + q(routine)))
+                .as("%s 的定义者与安全形态（三条验收之①）", routine).isEqualTo("ops_definer@%|DEFINER|PROCEDURE");
+        String body = scalar("SELECT ROUTINE_DEFINITION FROM information_schema.ROUTINES"
+                + " WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME=" + q(routine));
+        assertThat(body).as("%s 的定义读得回来", routine).isNotNull();
+        assertThat(reHits(TXN_STMT, stripComments(body)))
+                .as("%s 体内事务控制语句枚数（三条验收之②）", routine).isEmpty();
+
+        String fp = "fp-d-" + SEED.incrementAndGet();
+        String before = detectStateOn(null, fp);
+        try (Connection c = as("ops_writer", writerPwd)) {
+            c.setAutoCommit(false);
+            Map<String, String> r = detectUpsert(c, fp, "evd");
+            assertThat(r.get("result_code")).as("事务内那一发必须真做成（否则后面的回滚断言恒真）").isEqualTo("UPSERTED");
+            assertThat(r.get("evidence_inserted")).as("过程自己回报「真插了 1 条证据」= 写入证词").isEqualTo("1");
+            assertThat(detectStateOn(null, fp)).as("未提交 ⇒ 另一连接读不到 incident/证据").isEqualTo(before);
+            c.rollback();
+        }
+        assertThat(detectStateOn(null, fp)).as("调用方回滚 ⇒ incident 与证据一起消失（三条验收之③）").isEqualTo(before);
+        try (Connection c = as("ops_writer", writerPwd)) {
+            c.setAutoCommit(false);
+            assertThat(detectUpsert(c, fp, "evd").get("result_code")).isEqualTo("UPSERTED");
+            c.commit();
+        }
+        assertThat(detectStateOn(null, fp)).as("调用方提交 ⇒ incident + 证据一起可见（无半提交）").isNotEqualTo(before);
     }
 
     /** 三枚例程的调用探针（边界表、提交腿、行锁三处共用，避免各写一份参数）。 */
@@ -2267,8 +2290,8 @@ class OpsRoutineBehaviorIT {
         assertThat(scalar("SELECT GROUP_CONCAT(CONCAT(ROUTINE_TYPE,'=',c) ORDER BY ROUTINE_TYPE)"
                 + " FROM (SELECT ROUTINE_TYPE, COUNT(*) c FROM information_schema.ROUTINES"
                 + " WHERE ROUTINE_SCHEMA='mall' GROUP BY ROUTINE_TYPE) t"))
-                .as("在册对象计数口径（03 §5.1 前言：7 过程 + 1 函数，⛔ 第十一枚、⛔ 第二枚函数）")
-                .isEqualTo("FUNCTION=1,PROCEDURE=7");
+                .as("在册对象计数口径（03 §5.1 前言：10 过程 + 1 函数；2026-10-26 补登记证据/草稿/检测三枚）")
+                .isEqualTo("FUNCTION=1,PROCEDURE=10");
 
         Map<String, String> readings = new LinkedHashMap<>();
         long run = newRun();
