@@ -175,6 +175,10 @@ public class UmsAdminServiceImpl implements UmsAdminService {
         for (UmsAdmin admin : admins) {
             if (admin != null) {
                 admin.setPassword(null);
+                // 列表补角色名（只读聚合）：前端此前拿不到角色，只能显示「—」
+                List<UmsRole> roles = adminRoleRelationDao.getRoleList(admin.getId());
+                admin.setRoles(roles == null || roles.isEmpty() ? null
+                        : roles.stream().map(UmsRole::getName).collect(Collectors.joining(", ")));
             }
         }
         return admins;

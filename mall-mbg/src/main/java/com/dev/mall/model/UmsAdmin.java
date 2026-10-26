@@ -34,6 +34,10 @@ public class UmsAdmin implements Serializable {
     @Schema(title = "帐号启用状态：0->禁用；1->启用")
     private Integer status;
 
+    /** 列表接口只读聚合：该账号的角色名（逗号分隔）；不落库，增删改请求忽略该字段。 */
+    @Schema(title = "角色名（逗号分隔，只读）")
+    private String roles;
+
     private static final long serialVersionUID = 1L;
 
     public Long getId() {
@@ -78,6 +82,14 @@ public class UmsAdmin implements Serializable {
 
     public String getNickName() {
         return nickName;
+    }
+
+    public String getRoles() {
+        return roles;
+    }
+
+    public void setRoles(String roles) {
+        this.roles = roles;
     }
 
     public void setNickName(String nickName) {
