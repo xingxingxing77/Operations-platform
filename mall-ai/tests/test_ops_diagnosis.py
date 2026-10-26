@@ -431,7 +431,8 @@ def test_domain_tool_whitelist_is_frozen_and_isolated():
         {"db_readonly:payment_facts", "db_readonly:refund_state", "active_pay_query"})
     assert ops_tools.TOOL_WHITELIST["C"] == frozenset(
         {"db_readonly:stock_snapshot", "db_readonly:order_stock_items"})
-    assert ops_tools.TOOL_WHITELIST["D"] == frozenset({"db_readonly:return_apply_state"})
+    assert ops_tools.TOOL_WHITELIST["D"] == frozenset(
+        {"db_readonly:return_apply_state", "db_readonly:coupon_state"})
     assert ops_tools.TOOL_WHITELIST["E"] == frozenset(
         {"db_readonly:order_history", "db_readonly:es_sync_fail_list", "db_readonly:comment_ai_fail_list",
          "trade_events"})   # 事件与失败日志类只读查询挂在消息链路域，供排查消息投递时取数
@@ -457,6 +458,7 @@ def test_registry_tool_names_resolve_in_catalog():
 _GRANTED_TABLES = {
     "ops_incident", "ops_incident_evidence", "ops_diagnosis_run", "ops_fault_injection",
     "oms_order", "oms_order_item", "oms_order_operate_history", "oms_order_return_apply",
+    "sms_coupon_history",
     "pms_sku_stock", "pms_es_sync_fail_log", "pms_comment_ai_fail_log",
 }
 
