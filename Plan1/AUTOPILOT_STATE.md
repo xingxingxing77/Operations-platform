@@ -3399,3 +3399,15 @@ plan-aligned 214/214 | isolation 214/214 | handoff 214/214 | safety=0 违例
 - 🔴 运行配方（复跑用）：真臂逐案一调 `--max-runs-per-day 20 --smoke-max-calls 70`（硬闸 ¥5/120 不动）；当日轮数账本 2026-10-26 已 13+ 轮。
 
 **基线**：pytest **1331**（1327 → L3a 1330 → L3b 1331）；费用累计：real-db 臂实记 ¥0.2443 + 离线图估 ≈0.7 ⇒ PREREG 累计 ≈1.0~1.2 / 2 元（估的）。
+
+---
+
+## L5d/L2b 续（2026-10-26 傍晚）· 用户拍板两件收尾：token 爆量修复 + 环境结构性失败分列 —— 状态 ✅ DONE
+
+**① 单图臂 token 爆量 = 输出侧，根因已修**：逐发计量探针（8 案 ~10 发，¥≈0.05）现证输入恒 ~2.4k token、**completion 高达 8744**（`probe_single_tokens.py` / `single_tokens.json`）⇒ 爆量 = 驱动面没透传 max_tokens，非提示词无界（行帽 4/证据帽 40 都在）。mall-ai 内所有 `stream_text_executor(` 调用点本都已透传，缺口只在 gitignored 探针工装 ⇒ 修法两层：工装 `run_exp3_after.py` 两臂补透传 + **源码扫描判据** `test_stream_text_executor_call_sites_pass_max_tokens` 钉死 app/+jobs/ 全部调用点（变异：摘 ops_worker 透传 ⇒ 恰红）。
+
+**② 环境结构性失败分列（效率列 v2）**：真模型臂用生产工具面是刻意设计（⛔ 塞假通道），portal 依赖三工具的失败是环境因 ⇒ `efficiency_metrics` 按 step_trace `dependency=portal-*` 拆 `invalid_env` / `invalid_model`，标题率不动、加"模型侧无效率"透镜（⛔ 不剔除、口径如实）。离线读数：606 调用 / 无效 16 中**模型侧仅 2（0.33%）**、环境结构性 14。变异：摘 portal 归类 ⇒ 恰红。汇总/打印/端到端断言同步。
+
+**基线**：pytest **1332**（1331 → 1332，+1 源码扫描判据；efficiency 判据改造 +5 断言不计新测）。费用本日累计：实记 ¥0.2443 + 计量探针 ≈0.05 + 三枪/注入离线估 ≈0.65 ⇒ PREREG 累计 ≈0.95~1.1 / 2 元（估的）。
+
+**遗留开放**：「提高模型下结论果断度」仍待议（六枪数据已齐：multi Top-1 2.83 vs single 3.67，unknown 倾向是主要失分形状）；评测环境起 portal 不做（与专属库错位，分列已解决量测问题）。
