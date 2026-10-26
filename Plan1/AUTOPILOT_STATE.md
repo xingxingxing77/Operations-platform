@@ -3443,8 +3443,17 @@ plan-aligned 214/214 | isolation 214/214 | handoff 214/214 | safety=0 违例
 - 全量复跑：**799 / 0F / 0E / 0S / 55.783 s / BUILD SUCCESS**（common 54 + admin 351 + search 48 + portal 330 + gateway 16）。🔴 交接件「门禁 650 全绿」是 10-17/10-18 的旧读数，**已过期 149 条**；现值以 799 为准。
 - `mall-ai` 全量 pytest：**1332 passed / 33 skipped / 37.65 s**（与交接件 1332 一致，未触碰）。
 
+### 三bis、三链 live 取证（IT 单类）+ 一条新发现的**夹具/文档三方计数漂移**
+
+- 先按 §5 单类跑 `OpsRepairGatewayIT` 组15/16/17 三枚 ⇒ **provision 就红**：`applyUserScriptWithFreshPasswords:395` 断言「容器内例程总数 = **8**（7 过程 + 1 函数；MO-D104-5 起）」，而现仓 `document/sql/upgrade-ops-user.sql` 实际建 **10 过程 + 1 函数 = 11**。
+- 逐条溯源（不是猜）：多出来的三枚 = `ops_run_append_evidence`（调用点 `mall-ai/jobs/ops_diagnose.py:735`）/ `ops_run_draft_plan`（`:789`）/ `ops_detect_upsert_incident`（`mall-ai/app/db_ops.py:227`）——**都在产品代码里真被 CALL**，属后续批次合法新增；但 `Plan1/03` §5.1 的「唯一口径」对象清单（`:740`）仍写 7 过程 + 1 函数，IT 断言也仍写 8 ⇒ **三方漂移**（文档 8 / SQL 11 / 断言 8）。⚠️ 归下一批（改的是 M1 验收计数与 03 §5.1 决策级清单，⛔ 不在本令范围顺手改）。
+- 为拿到「三链到底通不通」的读数：**临时**把该断言改 11 → 跑三枚 → **按字节还原且 sha256 全等 `c73b8d7…66fb9ee3`**（`git status` 该文件干净）。
+  - 读数：`Tests run: 3, Failures: 0, Errors: 0, Skipped: 0 / Time elapsed 59.13 s`（类级墙钟 1:23，`BUILD SUCCESS`）⇒ 券归还（组15）/ 秒杀 Redis↔DB（组16）/ ES 异步轮询（组17）**三条链在现仓真跑通**，不只是"代码在"。
+  - 证据：`.qoder-tmp/r6-it3.log`（首跑，红在计数）/ `.qoder-tmp/r6-it3b.log`（临时放行后 3/3 绿）。
+  - 🔴 口径：这次「临时改断言」是**取证手段**不是修法 —— 断言本身改 11 属于他批的判据变更，必须与其文档清单同批落地，⛔ 单独改断言换绿。
+
 ### 四、收口与环境
 
 - 改动面：测试 1 份（`AdminCredentialAndSessionTest.java`）+ 台账 3 份（`docs/decisions.md` D110、本文件本节、`NEXT_SESSION_PROMPT.md` 更正块）+ 卡面 1 份（`Plan1/cards/M8-P4扩展占位.md`）。
-- 环境：**零容器、零 JVM 常驻、零 node**（只跑离线 `mvn` 与本地 venv pytest）；未起 Docker、未停任何人的容器；未 push。
-- 🟡 未跑：IT 单类（本轮无生产码改动，改的只有纯单测替身与文档）；`D104-7d` 全部（撞禁令）。恢复后第一条命令：等用户对 `7d` 三选一的一句回复。
+- 环境：**零常驻 JVM、零 node**；IT 一期由 Testcontainers 自起自收其专属 MySQL（ryuk 已收），本会话未起/停任何人的 `cm-*` 容器（开工时 `cm-nacos`/`mo-m5d2-db` 已在跑，一字未动）；未 push。
+- 🟡 未跑/未做：`D104-7d` 全部（撞禁令，等三选一）；`Plan1/03` §5.1 清单与 `OpsRepairGatewayIT:395` 计数的一致性修复（归下一批，见 §三bis）。恢复后第一条命令：等用户对 `7d` 三选一的一句回复。
