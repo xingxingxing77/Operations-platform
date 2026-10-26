@@ -7,6 +7,7 @@ import io.micrometer.tracing.Tracer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.amqp.AmqpRejectAndDontRequeueException;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.utils.SerializationUtils;
@@ -110,7 +111,7 @@ class CancelOrderReceiverEvidenceTest {
         MessageAttemptRecorder recorder = mock(MessageAttemptRecorder.class);
         when(recorder.newDeliveryAttemptId()).thenReturn("d3");
 
-        assertThatThrownBy(() -> receiver(service, recorder).handle(null, brokenMessage()))
+        assertThatThrownBy(() -> receiver(service, recorder).handle((Long) null, brokenMessage()))
                 .isInstanceOf(RuntimeException.class);
 
         ArgumentCaptor<MessageAttemptRecorder.Attempt> captor =
@@ -119,6 +120,25 @@ class CancelOrderReceiverEvidenceTest {
         assertThat(captor.getValue().stage).isEqualTo("business_rollback");
         assertThat(captor.getValue().state).isEqualTo("failed");
         assertThat(captor.getValue().reason).startsWith("payload-conversion-failed");
+        verify(service, org.mockito.Mockito.never()).cancelOrder(any(), any());
+    }
+
+    @Test
+    void rawBytesPayloadGoesToDeadLetterWithFailedEvidence() {
+        OmsPortalOrderService service = mock(OmsPortalOrderService.class);
+        MessageAttemptRecorder recorder = mock(MessageAttemptRecorder.class);
+        when(recorder.newDeliveryAttemptId()).thenReturn("d-bytes");
+
+        assertThatThrownBy(() -> receiver(service, recorder)
+                .handle("not-a-long".getBytes(StandardCharsets.UTF_8), brokenMessage()))
+                .isInstanceOf(AmqpRejectAndDontRequeueException.class);
+
+        ArgumentCaptor<MessageAttemptRecorder.Attempt> captor =
+                ArgumentCaptor.forClass(MessageAttemptRecorder.Attempt.class);
+        verify(recorder).record(captor.capture());
+        assertThat(captor.getValue().stage).isEqualTo("business_rollback");
+        assertThat(captor.getValue().state).isEqualTo("failed");
+        assertThat(captor.getValue().reason).isEqualTo("payload-conversion-failed:bytes");
         verify(service, org.mockito.Mockito.never()).cancelOrder(any(), any());
     }
 

@@ -6,6 +6,7 @@ import io.micrometer.tracing.Span;
 import io.micrometer.tracing.Tracer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.amqp.AmqpRejectAndDontRequeueException;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.annotation.RabbitHandler;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
@@ -41,6 +42,29 @@ public class CancelOrderReceiver {
     private TraceLinkRecorder traceLinkRecorder;
     @Autowired(required = false)
     private Tracer tracer;
+
+    /**
+     * 原始字节载荷（缺 __TypeId__ / 非 JSON 数字）：容器无法转成 Long。
+     * 🔴 2026-10-26 真机现证：只声明 Long 处理器时容器抛 NoSuchMethod 并**停掉消费者**，
+     * 消息留在队列、无证据、无死信。这里记 failed 证据后显式拒绝不重回队列 ⇒ 走 DLX 死信。
+     */
+    @RabbitHandler
+    public void handle(byte[] body, Message message) {
+        String messageId = message.getMessageProperties().getMessageId();
+        messageAttemptRecorder.record(MessageAttemptRecorder.Attempt
+                .of(EVENT_TYPE, MessageAttemptRecorder.STAGE_BUSINESS_ROLLBACK,
+                        MessageAttemptRecorder.SOURCE_CONSUMER)
+                .withMessage(messageId, null, null)
+                .withTrace(traceIdOf())
+                .withDelivery(messageAttemptRecorder.newDeliveryAttemptId(),
+                        message.getMessageProperties().getRedelivered())
+                .at(message.getMessageProperties().getReceivedExchange(),
+                        message.getMessageProperties().getReceivedRoutingKey(),
+                        message.getMessageProperties().getConsumerQueue())
+                .state(MessageAttemptRecorder.STATE_FAILED, "payload-conversion-failed:bytes")
+                .payload("body_bytes", body == null ? 0 : body.length));
+        throw new AmqpRejectAndDontRequeueException("unexpected-payload:bytes");
+    }
 
     @RabbitHandler
     public void handle(Long orderId, Message message){
