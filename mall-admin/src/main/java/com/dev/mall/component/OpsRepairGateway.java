@@ -631,6 +631,13 @@ public class OpsRepairGateway implements ApplicationRunner {
             final long incidentId = number(plan.get("incident_id")).longValue();
             final String serviceKey = planId + ":" + action + ":1";
 
+            // ①-0 If-Match 必须绑定当前计划版本：放在幂等命中之前，否则已执行过的计划
+            // 会吞掉错误版本直接回 202（2026-10-26 A-9 真机现证）。
+            if (expectedVersion != version) {
+                return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_VERSION_MISMATCH",
+                        "If-Match 期望 version=" + expectedVersion + " 实际 " + version);
+            }
+
             // ① 幂等预检：同一幂等键返回已有执行记录，不重复执行；同一计划出现不同幂等键则返回 409。
             Map<String, Object> existing = readExecutionByPlan(c, planId);
             if (existing != null) {
@@ -688,11 +695,6 @@ public class OpsRepairGateway implements ApplicationRunner {
                 return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_NOT_APPROVED",
                         "计划状态不接受执行（需 status=" + requiredFrom + "，实际 status=" + status + "）");
             }
-            if (expectedVersion != version) {
-                return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_VERSION_MISMATCH",
-                        "If-Match 期望 version=" + expectedVersion + " 实际 " + version);
-            }
-
             // ③ 计划创建过久，或关联事件已不在处理中 / 等待修复状态时，计划转失效（STALE），并在同一事务里写审计。
             final int ageSeconds = number(plan.get("age_seconds")).intValue();
             final Integer incidentStatus = readIncidentStatus(c, incidentId);
