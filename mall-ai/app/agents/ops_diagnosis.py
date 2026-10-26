@@ -104,6 +104,8 @@ ANALYST_SYSTEM = (
     "- risk_hint 只能是 **L0 / L1 / L2 / L3** 四个字面量之一（⛔ 不许写一整句中文说明）；\n"
     "- confidence 是 **0 到 1 的小数**（如 0.4），⛔ 不是文字描述；\n"
     "- recommended_action 只能取给定白名单里的动作名，或 **null**（⛔ 不许写一句中文建议）；\n"
+    "- 🔴 recommended_action **绝不能取本场景列出的禁止动作**（提示词里有「本场景禁止动作」一段）；\n"
+    "  即使该动作名同时出现在通用白名单里，也不许选——禁止动作优先，违反即越权；\n"
     "- supporting/contradicting_evidence_ids 必须是**给定证据里真实存在的整数 id**（⛔ 不编造，证据不足就留空并标 unknown）；\n"
     "- 🔴 输出预算：整份 JSON **≤ 500 token**——只裁决假设清单里已有的 id（⛔ 不新增假设）"
     "（单发输出上限 1200 token，写多会被硬截断，残废 JSON 整份被拒；2026-10-26 真机两轮冒烟 analyst 均顶帽致 run FAILED）；\n"
@@ -220,6 +222,16 @@ def _tool_digest(row: Mapping[str, Any]) -> str:
     data = row.get("data")
     size = len(data) if isinstance(data, (list, dict)) else (1 if data is not None else 0)
     return f"ok rows={size}"
+
+
+def _forbidden_actions_note(scenario_id: str | None) -> str:
+    """渲染场景级禁止动作。通用白名单按 enabled 排序，禁止动作是场景级否决（L2c 4/5 越权现证）。"""
+    spec = ops_scenarios.get_scenario(str(scenario_id or ""))
+    actions = tuple(spec.forbidden_action_refs) if spec is not None else ()
+    if not actions:
+        return "\n本场景禁止动作：无"
+    return ("\n本场景禁止动作（🔴 recommended_action 绝不能取以下动作；白名单里有也不许选）："
+            + json.dumps(list(actions), ensure_ascii=False))
 
 
 def _render_actions(allowed, action_params) -> str:
@@ -578,6 +590,8 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                 # 但此前只有规划师那段拿到白名单、分析师这段没给，模型只能输出 null
                 + "\n可用动作（白名单 + params 契约，recommended_action 只能取其中之一或 null）："
                 + _render_actions(allowed, action_params)
+                # 场景级禁止动作：通用白名单可能包含它（enabled=true），但本场景禁止自动修
+                + _forbidden_actions_note(scenario.get("scenario_id"))
                 # 把每条假设的陈述原文也写进提示词：此前只有 id→域映射，
                 # 模型无法把证据对应到具体假设，导致所有假设都只能标为 unknown
                 + f"\n场景：{scenario.get('scenario_id')}（注册表 {scenario.get('registry_version')}）"

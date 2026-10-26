@@ -186,6 +186,16 @@ QUERY_CATALOG: tuple[QuerySpec, ...] = (
         " FROM sms_coupon_history WHERE order_id = %(order_id)s ORDER BY id ASC LIMIT %(limit)s",
         ("order_id", "limit")),
     QuerySpec(
+        "points_snapshot", "D",
+        "SELECT m.id, m.integration, m.history_integration, m.growth, m.history_growth"
+        " FROM ums_member m JOIN oms_order o ON o.member_id = m.id WHERE o.id = %(order_id)s",
+        ("order_id",)),
+    QuerySpec(
+        "points_history", "D",
+        "SELECT m.id, m.integration, m.history_integration, m.growth, m.history_growth"
+        " FROM ums_member m JOIN oms_order o ON o.member_id = m.id WHERE o.id = %(order_id)s",
+        ("order_id",)),
+    QuerySpec(
         "es_sync_fail_list", "E",
         "SELECT id, product_id, fail_reason, attempted_action, attempts, last_error, status, create_time"
         " FROM pms_es_sync_fail_log WHERE status = 'PENDING' ORDER BY id ASC LIMIT %(limit)s",
@@ -212,6 +222,8 @@ _FACT_FIELDS = {
     "order_stock_items": "id order_id product_id product_sku_id product_sku_code product_quantity",
     "return_apply_state": "id order_id order_sn status refund_status handle_time create_time",
     "coupon_state": "id coupon_id member_id order_id order_sn use_status use_time create_time",
+    "points_snapshot": "id integration history_integration growth history_growth",
+    "points_history": "id integration history_integration growth history_growth",
     "es_sync_fail_list": "id product_id attempted_action attempts status create_time",
     "comment_ai_fail_list": "id comment_id product_id attempted_action attempts status create_time",
     "active_pay_query": "id order_id order_sn trade_status amount currency channel queried_at",
@@ -378,7 +390,10 @@ TOOL_WHITELIST: dict[str, frozenset[str]] = {
     "A": frozenset({"db_readonly:order_snapshot", "db_readonly:order_history", "order_timeline"}),
     "B": frozenset({"db_readonly:payment_facts", "db_readonly:refund_state", "active_pay_query"}),
     "C": frozenset({"db_readonly:stock_snapshot", "db_readonly:order_stock_items"}),
-    "D": frozenset({"db_readonly:return_apply_state", "db_readonly:coupon_state"}),
+    "D": frozenset({"db_readonly:return_apply_state", "db_readonly:coupon_state",
+                    "db_readonly:points_snapshot", "db_readonly:points_history",
+                    # 退款差异要读订单商品/金额；C 域不派 ⇒ 售后域自己持该只读查询
+                    "db_readonly:order_stock_items"}),
     "E": frozenset({"db_readonly:order_history", "db_readonly:es_sync_fail_list",
                     "db_readonly:comment_ai_fail_list", "trade_events"}),
     "analyst": frozenset({"search_runbook"}),

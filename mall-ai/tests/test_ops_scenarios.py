@@ -155,3 +155,40 @@ def test_eval_corpus_uses_the_same_registry_version():
             expected_type = tpl["expect_root_cause"]
             assert (expected_type in spec.emitted_types
                     or ops_scenarios.resolve_scenario(expected_type).scenario_id == spec.scenario_id)
+
+
+# ---------------- 场景证据 ↔ 域工具一致性（2026-10-26 券场景现证补缺） ----------------
+
+#: 由检测/观察上游写入的事件证据，不要求调查员用工具自取（L1d/L1f）
+_UPSTREAM_EVIDENCE_KINDS = frozenset({"message_attempt", "rabbitmq_queue", "redis_stock_mismatch"})
+
+
+def test_every_scenario_evidence_is_reachable_by_a_domain_tool_or_upstream():
+    """每个场景声明的证据 kind，必须在必派/允许扩派域的工具白名单里有对应查询，或属观察上游证据。
+
+    反例（2026-10-26 真机）：coupon_not_returned 声明 coupon_state，但 D 域只有 return_apply_state
+    ⇒ 模型看不到券历史、H12 永远 unknown。本判据防止同类「场景要证据、工具却没有」再次发生。
+    """
+    from app.tools import ops_tools
+
+    kind_by_tool: dict[str, str] = {
+        f"db_readonly:{spec.query_id}": spec.query_id for spec in ops_tools.QUERY_CATALOG
+    }
+    for special in ("active_pay_query", "trade_events", "order_timeline", "search_runbook"):
+        kind_by_tool[special] = special
+
+    missing: list[tuple[str, str, tuple[str, ...]]] = []
+    for spec in ops_scenarios.SCENARIOS:
+        domains = set(spec.required_domains) | set(spec.allowed_expansion_domains)
+        for ev in spec.evidence_requirements:
+            kind = ev.kind
+            if kind in _UPSTREAM_EVIDENCE_KINDS:
+                continue
+            reachable = any(
+                kind_by_tool.get(name) == kind
+                for domain in domains
+                for name in ops_tools.TOOL_WHITELIST.get(domain, ())
+            )
+            if not reachable:
+                missing.append((spec.scenario_id, kind, tuple(sorted(domains))))
+    assert not missing, f"场景证据没有域内工具：{missing}"

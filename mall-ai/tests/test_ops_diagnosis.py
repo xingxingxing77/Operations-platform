@@ -432,7 +432,9 @@ def test_domain_tool_whitelist_is_frozen_and_isolated():
     assert ops_tools.TOOL_WHITELIST["C"] == frozenset(
         {"db_readonly:stock_snapshot", "db_readonly:order_stock_items"})
     assert ops_tools.TOOL_WHITELIST["D"] == frozenset(
-        {"db_readonly:return_apply_state", "db_readonly:coupon_state"})
+        {"db_readonly:return_apply_state", "db_readonly:coupon_state",
+         "db_readonly:points_snapshot", "db_readonly:points_history",
+         "db_readonly:order_stock_items"})
     assert ops_tools.TOOL_WHITELIST["E"] == frozenset(
         {"db_readonly:order_history", "db_readonly:es_sync_fail_list", "db_readonly:comment_ai_fail_list",
          "trade_events"})   # 事件与失败日志类只读查询挂在消息链路域，供排查消息投递时取数
@@ -458,7 +460,7 @@ def test_registry_tool_names_resolve_in_catalog():
 _GRANTED_TABLES = {
     "ops_incident", "ops_incident_evidence", "ops_diagnosis_run", "ops_fault_injection",
     "oms_order", "oms_order_item", "oms_order_operate_history", "oms_order_return_apply",
-    "sms_coupon_history",
+    "sms_coupon_history", "ums_member",
     "pms_sku_stock", "pms_es_sync_fail_log", "pms_comment_ai_fail_log",
 }
 
@@ -2415,3 +2417,11 @@ def test_fill_hypothesis_statements_fills_missing_and_keeps_given():
     assert out["hypotheses"][0]["statement"] == "订单状态与库存账不符"
     assert out["hypotheses"][1]["statement"] == "模型自己写的"
     assert "statement" not in out["hypotheses"][2]     # 注册表外不编造（校验层如实拒）
+
+
+def test_forbidden_actions_note_lists_scenario_vetoes():
+    """场景级禁止动作必须进提示词：stock_lock 场景禁 reconcile_stock_lock_ledger（L2c 4/5 越权现证）。"""
+    note = ops_diagnosis._forbidden_actions_note("stock_lock_mismatch")
+    assert "禁止动作" in note and "reconcile_stock_lock_ledger" in note
+    # 未知场景没有 veto 清单，明确写「无」而不是省略（省略会被模型当成没约束）
+    assert "无" in ops_diagnosis._forbidden_actions_note("no_such_scenario")
