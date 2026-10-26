@@ -186,6 +186,22 @@ def _sql_calls(conn):
     return [(sql, params) for sql, params in conn.executed]
 
 
+def test_drain_gap_audit_accepts_json_string_payload():
+    """真库 pymysql 把 JSON 列读回字符串：drain 必须自行解码，⛔ 踩 str.get 的 AttributeError。"""
+    conn = _FakeConn(fetchone_result={"status": "DONE"})
+    outcome, _ = ops_detect._drain_one(
+        conn, _entry(kind="gap_audit", payload='{"kind": "gap_audit", "queued_at": "x"}'), _Portal())
+    assert outcome == "DONE"
+
+
+def test_load_backlog_decodes_json_string_payload(monkeypatch):
+    rows = [{"id": 1, "evidence_key": "gap:7", "incident_id": 7, "kind": "gap_audit",
+             "source_type": 4, "reference_id": "x", "payload": '{"kind": "gap_audit"}', "attempts": 0}]
+    monkeypatch.setattr(db_ops, "scan", lambda conn, sql, params: rows)
+    got = db_ops.load_evidence_backlog(object())
+    assert got[0]["payload"] == {"kind": "gap_audit"}
+
+
 def test_drain_gap_audit_appends_audit_evidence_and_marks_done():
     """缺证审计：source_type=4 的缺证记录 + DONE（⛔ 编造快照/拿当前状态冒充当时）。"""
     conn = _FakeConn(fetchone_result={"status": "DONE"})

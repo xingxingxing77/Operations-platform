@@ -57,6 +57,7 @@ def main(argv: list[str] | None = None) -> int:
     settings = load_settings()
     health = ops_health.open_health_store(settings)
     instance = getattr(settings, "ops_worker_id", "") or "ops-detect-daemon"
+    LOGGER.info("任务运行账：%s", "已连接" if health is not None else "未连接（心跳不写）")
 
     def _round():
         if health is not None:
@@ -97,8 +98,9 @@ def main(argv: list[str] | None = None) -> int:
     LOGGER.info("检测 daemon 起：interval=%ss", interval)
     while not stop.is_set():
         try:
-            report = ops_detect.sweep(settings, rule_ids=args.rule, dry_run=args.dry_run,
-                                      limit=args.limit)
+            # 🔴 必须走 _round：常驻模式原来直接调 sweep，绕过了 mark_started/mark_success ⇒
+            #    运行账里 ops_detect 永远 missing（2026-10-26 主库真跑现证）。
+            report = _round()
             _log_report(report)
         except Exception:   # noqa: BLE001 —— 单轮失败只记日志，循环继续
             LOGGER.exception("检测一轮失败（⛔ 循环继续）")

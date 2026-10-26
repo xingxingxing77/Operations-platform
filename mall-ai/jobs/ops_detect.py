@@ -385,7 +385,7 @@ def _drain_one(writer, entry: dict, portal_query) -> tuple[str, str]:
     通道重查放在事务**外**（⛔ 网络等待占着写事务）；写证据与状态推进同事务，要么都落要么都不落。
     通道不可用 → attempts+1（达上限转 FAILED）：⛔ 无限重试把通道故障放大成永久积压。
     """
-    payload = entry.get("payload") or {}
+    payload = db_ops._json_object(entry.get("payload"))
     kind = str(payload.get("kind") or entry.get("kind") or "")
     if kind == "channel_backfill":
         order_id, order_sn = payload.get("order_id"), payload.get("order_sn")

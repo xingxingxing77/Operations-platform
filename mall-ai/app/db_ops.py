@@ -308,12 +308,33 @@ def enqueue_evidence_backlog(conn: pymysql.connections.Connection, *, evidence_k
     return int(affected or 0) > 0
 
 
+def _json_object(value) -> dict:
+    """JSON 列读回可能是 dict（替身）或 str/bytes（真 pymysql）；统一成 dict，残缺值回空 dict。"""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, (bytes, bytearray)):
+        value = value.decode("utf-8", errors="replace")
+    if isinstance(value, str) and value.strip():
+        try:
+            data = json.loads(value)
+            return data if isinstance(data, dict) else {}
+        except Exception:  # noqa: BLE001 —— 残缺 payload 由调用方按缺字段处理
+            return {}
+    return {}
+
+
 def load_evidence_backlog(conn: pymysql.connections.Connection, *, limit: int = 20) -> list[dict]:
-    """取一批待补齐任务（PENDING 且未达尝试上限，按 id 先进先出）。"""
+    """取一批待补齐任务（PENDING 且未达尝试上限，按 id 先进先出）。
+
+    `payload` 在真库经 pymysql 读回是 JSON 字符串、在替身里是 dict；这里统一解码成 dict，
+    ⛔ 让调用方踩 `'str' object has no attribute 'get'`（2026-10-26 主库真跑现证）。
+    """
     rows = scan(conn, "SELECT id, evidence_key, incident_id, kind, source_type, reference_id,"
                       " payload, attempts FROM ops_evidence_backlog"
                       " WHERE status = 'PENDING' AND attempts < %s ORDER BY id LIMIT %s",
                 (EVIDENCE_BACKLOG_MAX_ATTEMPTS, max(1, int(limit))))
+    for row in rows:
+        row["payload"] = _json_object(row.get("payload"))
     return rows
 
 

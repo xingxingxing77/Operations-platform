@@ -19,10 +19,13 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
 from app import ops_rules
+
+LOGGER = logging.getLogger("mall-ai.ops_health")
 
 SYSTEM_INCIDENT_PREFIX = "system:health:"
 SYSTEM_INCIDENT_TYPE = "SYSTEM_JOB_STALE"
@@ -417,11 +420,15 @@ def is_system_incident(fingerprint: str | None) -> bool:
 
 
 def open_health_store(settings):
-    """按 Settings 的库参数开一个 writer 心跳连接；不可用返回 None（作业照常跑）。"""
+    """按 Settings 的库参数开一个 writer 心跳连接；不可用返回 None（作业照常跑）。
+
+    失败必须留痕：静默 None 会让「作业明明在跑、运行账却报 missing」无从定位（2026-10-26 现证）。
+    """
     try:
         from app import db_ops
         cfg = db_ops.DbConfig.from_env(host=settings.ops_db_host, port=settings.ops_db_port,
                                        database=settings.ops_db_name)
         return db_ops.JobHealthStore(db_ops.open_writer(cfg))
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 —— 心跳是独立观测数据，失败不阻塞作业
+        LOGGER.warning("任务运行账不可用（心跳不写）：%s: %s", type(exc).__name__, exc)
         return None
