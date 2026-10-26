@@ -2443,3 +2443,9 @@ def test_analyst_retries_once_after_invalid_json():
     payload = asyncio.run(ops_diagnosis._call_analyst_with_retry(
         ex, [{"role": "user", "content": "x"}]))
     assert payload is not None and len(calls) == 2
+
+
+def test_stock_scenario_guidance_points_evidence_to_h6():
+    note = ops_diagnosis._scenario_guidance("stock_lock_mismatch")
+    assert "H6" in note and "lock_stock" in note and "supported" in note
+    assert ops_diagnosis._scenario_guidance("payment_not_posted") == ""

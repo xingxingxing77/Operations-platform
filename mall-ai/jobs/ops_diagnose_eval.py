@@ -904,6 +904,29 @@ def _db_one(cfg: db_ops.DbConfig, sql: str, args: tuple = ()) -> dict | None:
     return rows[0] if rows else None
 
 
+def _resolve_case_order(cfg: db_ops.DbConfig, case: "Case") -> tuple[int, str]:
+    """真实档按「场景对应的注入订单」绑定，而不是按订单槽位猜。
+
+    2026-10-26 现证：库存案例 order_slot=7 被绑到支付金额注入单（order 18），
+    模型看不到库存锁定证据 ⇒ 根因永远判错。优先 case.order_id，其次按
+    ops_fault_injection.active=1 且 expect_root_cause 匹配的订单，最后才回退槽位。
+    """
+    if getattr(case, "order_id", 0):
+        row = _db_one(cfg, "SELECT id, order_sn FROM oms_order WHERE id = %s", (case.order_id,))
+        if row:
+            return int(row["id"]), str(row["order_sn"])
+    expected = getattr(case, "expect_root_cause", "") or ""
+    if expected and expected != "NONE":
+        row = _db_one(cfg,
+                      "SELECT f.order_id AS id, o.order_sn AS order_sn"
+                      " FROM ops_fault_injection f JOIN oms_order o ON o.id = f.order_id"
+                      " WHERE f.active = 1 AND f.expect_root_cause = %s ORDER BY f.id LIMIT 1",
+                      (expected,))
+        if row:
+            return int(row["id"]), str(row["order_sn"])
+    return _resolve_order(cfg, case.order_slot)
+
+
 def _resolve_order(cfg: db_ops.DbConfig, slot: int) -> tuple[int, str]:
     """按 id 升序取 oms_order 的前 200 行，用槽位号取模选一行作为本次评测的订单，避免硬编码订单 id。
 
@@ -928,7 +951,7 @@ def _seed_case_rows(cfg: db_ops.DbConfig, case: Case) -> tuple[int, int, int, st
     旧写法只 INSERT(incident_id)，L0a 之后真库档整条链路领取必失败）。
     """
     token = uuid.uuid4().hex[:8].upper()
-    order_id, order_sn = _resolve_order(cfg, case.order_slot)
+    order_id, order_sn = _resolve_case_order(cfg, case)
     _db_exec(cfg, "INSERT INTO ops_incident (incident_no, fingerprint, type, severity, status,"
                   " order_id, order_sn, title, detected_at, last_seen_at, detect_count)"
                   " VALUES (%s, %s, %s, %s, 1, %s, %s, %s, NOW(), NOW(), 1)",

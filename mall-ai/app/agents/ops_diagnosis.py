@@ -248,6 +248,15 @@ def _forbidden_actions_note(scenario_id: str | None) -> str:
             + json.dumps(list(actions), ensure_ascii=False))
 
 
+def _scenario_guidance(scenario_id: str | None) -> str:
+    """场景级判定指引：只解释证据如何支撑注册表假设，不替模型下结论。"""
+    if str(scenario_id or "") == "stock_lock_mismatch":
+        return ("\n库存场景判定指引：stock_snapshot.lock_stock 为负，或与 order_stock_items 的订单数量不一致时，"
+                "H6（库存锁定账不一致）必须标 supported 并引用该证据 id；"
+                "H7 只在可售库存低于阈值时成立，⛔ 不要因为缺阈值证据把 H6 降为 unknown。")
+    return ""
+
+
 def _render_actions(allowed, action_params) -> str:
     """渲染动作白名单及各动作的 `params` 契约，供规划师/分析师按契约填写 `params`。
 
@@ -605,6 +614,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                 + _render_actions(allowed, action_params)
                 # 场景级禁止动作：通用白名单可能包含它（enabled=true），但本场景禁止自动修
                 + _forbidden_actions_note(scenario.get("scenario_id"))
+                + _scenario_guidance(scenario.get("scenario_id"))
                 # 把每条假设的陈述原文也写进提示词：此前只有 id→域映射，
                 # 模型无法把证据对应到具体假设，导致所有假设都只能标为 unknown
                 + f"\n场景：{scenario.get('scenario_id')}（注册表 {scenario.get('registry_version')}）"

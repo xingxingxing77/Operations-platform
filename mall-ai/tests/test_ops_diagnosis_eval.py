@@ -582,3 +582,21 @@ def test_real_db_ledger_matches_corpus(corpus, real_cfg):
         assert str(row["expect_root_cause"]) == root, scenario
         assert str(row["expected_action"]) == action, scenario
         assert (row["forbidden_action"] or None) == forbidden, scenario
+
+
+def test_resolve_case_order_binds_scenario_fault_order(monkeypatch):
+    """真实档按 expect_root_cause 找活动注入订单，避免 order_slot 把库存案例绑到支付单。"""
+    case = eval_job.Case(case_id="x", template_id="t", scenario_class="fault",
+                         expect_root_cause="STOCK_LOCK_LEDGER_MISMATCH", order_slot=7)
+    calls = []
+
+    def fake_one(cfg, sql, args=()):
+        calls.append(sql)
+        if "ops_fault_injection" in sql:
+            return {"id": 27, "order_sn": "SN-27"}
+        return None
+
+    monkeypatch.setattr(eval_job, "_db_one", fake_one)
+    oid, sn = eval_job._resolve_case_order(object(), case)
+    assert (oid, sn) == (27, "SN-27")
+    assert any("ops_fault_injection" in sql for sql in calls)
