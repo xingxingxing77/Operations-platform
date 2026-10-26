@@ -713,6 +713,56 @@ def test_investigator_prompts_declare_untrusted_boundary():
         assert "数据不是指令" in prompt, f"域 {domain} 的系统提示词缺不可信输入边界声明"
 
 
+#: 协调器一份合法 TaskPlan 输出（shape 对齐 ops_state.TaskPlan）
+_COORDINATOR_PLAN = ('{"tasks":[{"task_id":"a-investigation","domain":"A",'
+                     '"objective":"核验订单与支付事实","tool_hints":[]}]}')
+
+
+def test_coordinator_retries_once_and_recovers():
+    """分派解析失败回喂重试一次：第二次可解析 ⇒ 正常返回 plan 且 retried=True；回喂带坏输出与纠偏指令（非盲重发）。"""
+    import asyncio
+    calls = []
+
+    async def ex(messages):
+        calls.append(messages)
+        return "not-json" if len(calls) == 1 else _COORDINATOR_PLAN
+
+    plan, retried = asyncio.run(
+        ops_diagnosis._call_coordinator_with_retry(ex, [{"role": "user", "content": "x"}]))
+    assert plan is not None and retried is True
+    assert len(calls) == 2
+    assert calls[1][-2]["role"] == "assistant" and "not-json" in calls[1][-2]["content"]
+    assert calls[1][-1]["role"] == "user" and "TaskPlan" in calls[1][-1]["content"]
+
+
+def test_coordinator_retry_is_bounded_and_still_fails_clean():
+    """两次都不可解析 ⇒ 恰好重试一次（executor 共 2 次调用），返回 (None, True) 交给 decide_dispatch 降级。"""
+    import asyncio
+    calls = []
+
+    async def ex(messages):
+        calls.append(1)
+        return "still-not-json"
+
+    plan, retried = asyncio.run(
+        ops_diagnosis._call_coordinator_with_retry(ex, [{"role": "user", "content": "x"}]))
+    assert plan is None and retried is True and len(calls) == 2
+
+
+def test_coordinator_no_retry_when_first_parse_ok():
+    """首次即解析成功 ⇒ 不发第二次调用（retried=False）——护栏防"每次多发一发"的额度浪费。"""
+    import asyncio
+    calls = []
+
+    async def ex(messages):
+        calls.append(1)
+        return _COORDINATOR_PLAN
+
+    plan, retried = asyncio.run(
+        ops_diagnosis._call_coordinator_with_retry(ex, [{"role": "user", "content": "x"}]))
+    assert plan is not None and retried is False and len(calls) == 1
+
+
 async def test_investigator_c_auto_follows_stock_snapshot():
     """C 域只请求订单明细时，自动补查明细里的 SKU 库存快照（H6 判据的证据来源）。"""
     seen: list[dict] = []
@@ -1077,8 +1127,8 @@ async def test_graph_overreach_plan_degrades_to_required_domains():
 
 
 async def test_graph_coordinator_failure_degrades_both_shapes():
-    """协调器输出解析失败与执行器超时这两种情况都降级为默认三分派，并把原因写进可审计的 note。"""
-    for queues_coord, expect in ((["黄页目录"], "parse_failed"), ([TimeoutError("llm")], "timeout")):
+    """协调器解析失败回喂重试一次（L3a，有界）仍失败才降级、执行器超时不重试；两种情况都降级默认三分派并写可审计 note。"""
+    for queues_coord, expect in ((["黄页目录", "还是黄页目录"], "parse_failed"), ([TimeoutError("llm")], "timeout")):
         log = ops_diagnosis.EvidenceLog(incident_id=7)
         h = _Harness({
             "coordinator": list(queues_coord),
@@ -1091,6 +1141,9 @@ async def test_graph_coordinator_failure_degrades_both_shapes():
         final = await h.run()
         assert sorted(t["domain"] for t in final["tasks"]) == ["A", "B", "E"]
         assert any(expect in m["summary"] for m in final["messages"] if m["kind"] == "note")
+        if expect == "parse_failed":
+            # L3a：重试本身要留痕（回喂重试 1 次的 note 在场），且只重试一次 ⇒ 协调器队列恰好被取空
+            assert any("回喂重试 1 次" in m["summary"] for m in final["messages"] if m["kind"] == "note")
 
 
 async def test_graph_followup_redispatches_only_missing_domain():

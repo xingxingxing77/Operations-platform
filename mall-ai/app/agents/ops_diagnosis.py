@@ -199,6 +199,31 @@ async def _call_analyst_with_retry(executor, messages, *, retries=1):
     return payload
 
 
+async def _call_coordinator_with_retry(executor, messages, *, retries=1):
+    """分派解析失败时带错误回喂重试一次（有界；同一预算/并发闸——重试走同一 executor）。
+
+    背景（MO-M8-D4 负结果现证）：真模型臂分派正确 0/8 = 协调器 parse_failed 静默降级为默认
+    三分派，实验三的「多 Agent 增量」实际没被测到。本层把「解析层脆」与「模型不会分派」分开：
+    重试成功就正常派单；仍失败才降级，且 retried 标记让"重试过"可审计（进 note）。
+    返回 (plan, retried)。
+    """
+    raw = await executor(messages)
+    plan = _parse_task_plan(raw)
+    retried = False
+    for _ in range(max(0, int(retries))):
+        if plan is not None:
+            break
+        retried = True
+        retry_messages = list(messages) + [
+            {"role": "assistant", "content": raw or ""},
+            {"role": "user", "content": "Previous output was not a valid TaskPlan JSON. "
+                                        "Output the TaskPlan JSON only, no prose."},
+        ]
+        raw = await executor(retry_messages)
+        plan = _parse_task_plan(raw)
+    return plan, retried
+
+
 def _incident_facts(incident: Mapping[str, Any]) -> dict:
     """只保留允许进入提示词的 incident 字段（与调查员使用同一份字段白名单）。"""
     return {key: incident.get(key) for key in ops_investigators.PROMPT_INCIDENT_FIELDS
@@ -462,20 +487,25 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
         else:
             plan_kind = "dispatch"
             failure = None
-            raw = None
+            plan = None
+            retried = False
             try:
-                raw = await executor(_llm_messages(COORDINATOR_SYSTEM, (
-                    "Incident（最小化）：" + json.dumps(_incident_facts(incident),
-                                                       ensure_ascii=False, default=str)
-                    + "\n场景必派域：" + ",".join(resolution.required_domains)
-                    + "；允许扩派域：" + ",".join(resolution.allowed_expansion_domains)
-                    + "\n域→工具白名单：" + json.dumps({d: sorted(DOMAIN_TOOLS[d]) for d in DOMAIN_TOOLS},
-                                                      ensure_ascii=False))))
+                plan, retried = await _call_coordinator_with_retry(
+                    executor, _llm_messages(COORDINATOR_SYSTEM, (
+                        "Incident（最小化）：" + json.dumps(_incident_facts(incident),
+                                                           ensure_ascii=False, default=str)
+                        + "\n场景必派域：" + ",".join(resolution.required_domains)
+                        + "；允许扩派域：" + ",".join(resolution.allowed_expansion_domains)
+                        + "\n域→工具白名单：" + json.dumps({d: sorted(DOMAIN_TOOLS[d]) for d in DOMAIN_TOOLS},
+                                                          ensure_ascii=False))))
             except Exception:
                 failure = "timeout"
-            plan = None if failure else _parse_task_plan(raw)
             if plan is None and failure is None:
                 failure = "parse_failed"
+            if retried:
+                notes.append(_msg_evt(events, run_id, "coordinator", "all", "dispatch", "note",
+                                      "分派解析失败已回喂重试 1 次"
+                                      + ("，仍不可解析 ⇒ 降级" if plan is None else "，重试成功")))
             decision = ops_state.decide_dispatch(
                 plan, failure=failure, allowed_tools=DOMAIN_TOOLS,
                 required_domains=resolution.required_domains, allowed_domains=allowed_domains)
