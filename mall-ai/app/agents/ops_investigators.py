@@ -79,6 +79,12 @@ INVESTIGATOR_SYSTEM_PROMPTS: dict[str, str] = {
 #: 单条工具结果回喂模型前的行数上限（截断保上下文与数据最小化）
 DIGEST_MAX_ROWS = 20
 
+#: C 域确定性补查上限：订单明细里的 SKU 最多自动补查两个库存快照
+AUTO_FOLLOW_MAX_SKUS = 2
+
+#: C 域补查工具（订单明细 → 库存快照）；链路固定，不交给模型决定
+_AUTO_FOLLOW_STOCK_TOOL = "db_readonly:stock_snapshot"
+
 
 def _render_tool_catalog(tools: Mapping[str, Callable]) -> str:
     """把本域工具清单连同每个工具要求的参数名渲染进模型话术。
@@ -175,6 +181,45 @@ def _digest_tool_result(envelope: Mapping[str, Any], name: str, params: dict, ms
             "attempts": int(envelope.get("attempts") or 1)}
 
 
+async def _auto_follow_stock(tools: Mapping[str, Callable], tool_results: list[dict]) -> None:
+    """C 域确定性补查：订单明细拿到 `product_sku_id` 后自动读库存快照。
+
+    2026-10-26 真机现证：模型只调 `order_stock_items` 就出终稿，H6「库存锁定账不一致」
+    缺 `stock_snapshot` 证据只能标 unknown。这里补一条固定链路（范围仍受 `ObjectScope.sku_ids`
+    约束、失败如实返回信封），不改模型决策、不越过本域白名单。
+    """
+    if _AUTO_FOLLOW_STOCK_TOOL not in tools:
+        return
+    queried: set[int] = set()
+    for row in tool_results:
+        if row.get("tool") != _AUTO_FOLLOW_STOCK_TOOL:
+            continue
+        sku = (row.get("params") or {}).get("sku_id")
+        if type(sku) is int and sku > 0:   # 模型可能发非整数 sku_id（真机现证 "SKU-EVAL-98"），工具层已拒，这里只记合法值
+            queried.add(sku)
+    skus: list[int] = []
+    for row in tool_results:
+        if row.get("tool") != "db_readonly:order_stock_items" or not row.get("ok"):
+            continue
+        data = row.get("data")
+        for item in data if isinstance(data, list) else []:
+            if not isinstance(item, dict):
+                continue
+            sku = item.get("product_sku_id")
+            if type(sku) is int and sku > 0 and sku not in queried and sku not in skus:
+                skus.append(sku)
+    for sku in skus[:AUTO_FOLLOW_MAX_SKUS]:
+        started = time.perf_counter()
+        try:
+            envelope = await tools[_AUTO_FOLLOW_STOCK_TOOL]({"sku_id": sku})
+        except Exception as exc:
+            envelope = {"ok": False, "tool": _AUTO_FOLLOW_STOCK_TOOL,
+                        "reason": f"tool-error:{type(exc).__name__}"}
+        tool_results.append(_digest_tool_result(
+            envelope, _AUTO_FOLLOW_STOCK_TOOL, {"sku_id": sku},
+            ms=int((time.perf_counter() - started) * 1000)))
+
+
 async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: ops_state.TaskSpec,
                            executor: Callable[[list[dict]], Any], tools: Mapping[str, Callable],
                            index: Mapping[int, ops_state.EvidenceRef], incident_id: int,
@@ -205,6 +250,8 @@ async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: op
                 envelope = {"ok": False, "tool": name, "reason": f"tool-error:{type(exc).__name__}"}
             tool_results.append(_digest_tool_result(
                 envelope, name, params, ms=int((time.perf_counter() - started) * 1000)))
+        if domain == "C":
+            await _auto_follow_stock(tools, tool_results)
         messages = messages + [
             {"role": "assistant", "content": first_raw},
             {"role": "user", "content": "工具结果（截断）："

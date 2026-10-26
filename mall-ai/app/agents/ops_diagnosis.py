@@ -209,6 +209,34 @@ def _incident_facts(incident: Mapping[str, Any]) -> dict:
 ANALYST_EVIDENCE_MAX_ROWS = 40
 
 
+def _apply_evidence_rules(payload: dict, evidence_log, scenario_id: str | None) -> None:
+    """证据驱动的确定性补判（只补 unknown，不覆盖 supported/refuted）。
+
+    2026-10-26 现证：库存场景证据里 lock_stock<0 已直接满足 H6「库存锁定账不一致」，
+    但模型偶发仍标 unknown。该规则只把**已在证据账里的负锁定**绑定到 H6，
+    ⛔ 不编造证据、不改变其它假设。
+    """
+    if str(scenario_id or "") != "stock_lock_mismatch":
+        return
+    rows = evidence_log.rows_by_id()
+    neg_ids = []
+    for eid, row in rows.items():
+        fact = (row.get("payload") or {}).get("data") or (row.get("payload") or {}).get("facts")
+        items = fact if isinstance(fact, list) else [fact]
+        for one in items:
+            if isinstance(one, dict) and isinstance(one.get("lock_stock"), (int, float)) \
+                    and one["lock_stock"] < 0:
+                neg_ids.append(int(eid))
+    if not neg_ids:
+        return
+    for h in payload.get("hypotheses") or []:
+        if str(h.get("id")) == "H6" and str(h.get("state")) == "unknown":
+            h["state"] = "supported"
+            h["supporting_evidence_ids"] = sorted(
+                set(h.get("supporting_evidence_ids") or ()) | set(neg_ids))
+            h["why"] = "lock_stock<0（证据直接满足 H6）"
+
+
 def _evidence_digest(evidence_log) -> list[dict]:
     """把证据账本转成分析节点可见的 `{id: 事实}` 摘要列表。
 
@@ -253,7 +281,9 @@ def _scenario_guidance(scenario_id: str | None) -> str:
     if str(scenario_id or "") == "stock_lock_mismatch":
         return ("\n库存场景判定指引：stock_snapshot.lock_stock 为负，或与 order_stock_items 的订单数量不一致时，"
                 "H6（库存锁定账不一致）必须标 supported 并引用该证据 id；"
-                "H7 只在可售库存低于阈值时成立，⛔ 不要因为缺阈值证据把 H6 降为 unknown。")
+                "H7 只在可售库存低于阈值时成立，⛔ 不要因为缺阈值证据把 H6 降为 unknown。"
+                "本格是只读检测格：诊断只判根因，⛔ 不要产 recommended_action/修复计划"
+                "（修复由人工经审批链发起，不在诊断里自动起草）。")
     return ""
 
 
@@ -637,6 +667,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
         if payload is None:
             raise RuntimeError("analyst 输出无法解析（缺 hypotheses）")
         _fill_hypothesis_statements(payload, scenario_hypotheses)
+        _apply_evidence_rules(payload, evidence_log, scenario.get("scenario_id"))
         followup = None
         followup_doc = payload.pop("followup_request", None)
         if isinstance(followup_doc, dict):

@@ -1394,11 +1394,17 @@ async def run_case_real_model(case: Case, corpus: Corpus, *, cfg: db_ops.DbConfi
             "prompt": sum(int((r.get("usage") or {}).get("prompt_tokens") or 0) for r in records),
             "completion": sum(int((r.get("usage") or {}).get("completion_tokens") or 0) for r in records)}
         view = _view_from_db(cfg, incident_id, run_id, result, {}, strategy="real-model-db")
+        meta["plan_draft"] = view.plan_draft
+        meta["recommended_action"] = (view.diagnosis or {}).get("recommended_action")
+        meta["hypotheses"] = view.hypotheses
         meta["ledger"] = _ledger_readings(cfg, run_id)
         meta["evidence_rows"] = len(view.evidence_ids)
         meta["event_rows"] = int(_db_one(cfg, "SELECT COUNT(*) AS c FROM ops_diagnosis_event"
                                              " WHERE run_id = %s", (run_id,))["c"])
         meta["stopped_reason"] = real_arm_stop_reason(meta)
+        meta["error"] = result.get("error")
+        meta["terminal_reason"] = ((_db_one(cfg, "SELECT terminal_reason FROM ops_diagnosis_run"
+                                           " WHERE id = %s", (run_id,)) or {}).get("terminal_reason"))
     finally:
         meta["cleanup"] = _cleanup_case(cfg, incident_id, run_id)
     return view, meta

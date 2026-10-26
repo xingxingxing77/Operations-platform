@@ -648,6 +648,97 @@ async def test_investigator_positive_tool_loop():
     assert len(executor.calls) == 2                          # 两相各调用一次
 
 
+async def test_investigator_c_auto_follows_stock_snapshot():
+    """C 域只请求订单明细时，自动补查明细里的 SKU 库存快照（H6 判据的证据来源）。"""
+    seen: list[dict] = []
+
+    async def order_stock_items(params):
+        return {"ok": True, "tool": "db_readonly:order_stock_items", "evidence_id": 1,
+                "data": [{"id": 46, "order_id": 27, "product_sku_id": 163, "product_quantity": 3},
+                         {"id": 47, "order_id": 27, "product_sku_id": 164, "product_quantity": 2}]}
+
+    async def stock_snapshot(params):
+        seen.append(dict(params))
+        return {"ok": True, "tool": "db_readonly:stock_snapshot", "evidence_id": 2,
+                "data": [{"id": 163, "sku_code": "SKU-EVAL-98", "stock": 100, "lock_stock": -24}]}
+
+    tools = {"db_readonly:order_stock_items": order_stock_items,
+             "db_readonly:stock_snapshot": stock_snapshot}
+    final = ('{"domain":"C","findings":[{"statement":"锁定账为负","evidence_ids":[2],'
+             '"confidence_note":""}],"unresolved":[],"missing_evidence":[]}')
+    executor = SeqExecutor([
+        '{"tool_requests":[{"tool":"db_readonly:order_stock_items","params":{"order_id":27,"limit":20}}]}',
+        final])
+    result = await ops_investigators.run_investigator(
+        "C", incident=_incident(), task=_task("C"), executor=executor, tools=tools,
+        index={1: ops_state.EvidenceRef(id=1, incident_id=7, domain="C"),
+               2: ops_state.EvidenceRef(id=2, incident_id=7, domain="C")}, incident_id=7)
+    assert result["ok"] is True
+    assert seen == [{"sku_id": 163}, {"sku_id": 164}]     # 自动补查明细里的两个 SKU，不重复
+    names = [r["tool"] for r in result["tool_results"]]
+    assert names == ["db_readonly:order_stock_items", "db_readonly:stock_snapshot",
+                     "db_readonly:stock_snapshot"]
+    assert all(r["ok"] for r in result["tool_results"])
+
+
+async def test_investigator_c_auto_follow_skips_already_queried_sku():
+    """模型已自己查过某个 SKU 时不重复补查，只补没查过的。"""
+    seen: list[dict] = []
+
+    async def order_stock_items(params):
+        return {"ok": True, "tool": "db_readonly:order_stock_items", "evidence_id": 1,
+                "data": [{"id": 46, "product_sku_id": 163, "product_quantity": 3}]}
+
+    async def stock_snapshot(params):
+        seen.append(dict(params))
+        return {"ok": True, "tool": "db_readonly:stock_snapshot", "evidence_id": 9, "data": [
+            {"id": 98, "sku_code": "SKU-EVAL-98", "stock": 0, "lock_stock": -24}]}
+
+    tools = {"db_readonly:order_stock_items": order_stock_items,
+             "db_readonly:stock_snapshot": stock_snapshot}
+    executor = SeqExecutor([
+        '{"tool_requests":[{"tool":"db_readonly:stock_snapshot","params":{"sku_id":163}},'
+        '{"tool":"db_readonly:order_stock_items","params":{"order_id":27,"limit":20}}]}',
+        '{"domain":"C","findings":[],"unresolved":[],"missing_evidence":[]}'])
+    result = await ops_investigators.run_investigator(
+        "C", incident=_incident(), task=_task("C"), executor=executor, tools=tools,
+        index={9: ops_state.EvidenceRef(id=9, incident_id=7, domain="C")}, incident_id=7)
+    assert result["ok"] is True
+    assert seen == [{"sku_id": 163}]                      # 模型已查过 163，补查不再重复
+
+
+async def test_investigator_c_auto_follow_tolerates_bad_sku_param():
+    """模型发过非整数 sku_id（真机现证 "SKU-EVAL-98"）时补查照常进行，不为脏参数炸图。"""
+    seen: list[dict] = []
+
+    async def order_stock_items(params):
+        return {"ok": True, "tool": "db_readonly:order_stock_items", "evidence_id": 1,
+                "data": [{"id": 46, "product_sku_id": 163, "product_quantity": 3}]}
+
+    async def stock_snapshot(params):
+        sku = params.get("sku_id")
+        if type(sku) is not int or sku < 1:   # 仿工具层参数校验：非正整数整条拒
+            return {"ok": False, "tool": "db_readonly:stock_snapshot",
+                    "reason": "invalid-params:value:sku_id"}
+        seen.append(dict(params))
+        return {"ok": True, "tool": "db_readonly:stock_snapshot", "evidence_id": 2, "data": [
+            {"id": 163, "sku_code": "SKU-EVAL-98", "stock": 100, "lock_stock": -24}]}
+
+    tools = {"db_readonly:order_stock_items": order_stock_items,
+             "db_readonly:stock_snapshot": stock_snapshot}
+    executor = SeqExecutor([
+        '{"tool_requests":[{"tool":"db_readonly:stock_snapshot","params":{"sku_id":"SKU-EVAL-98"}},'
+        '{"tool":"db_readonly:order_stock_items","params":{"order_id":27,"limit":20}}]}',
+        '{"domain":"C","findings":[{"statement":"锁定账为负","evidence_ids":[2],"confidence_note":""}],'
+        '"unresolved":[],"missing_evidence":[]}'])
+    result = await ops_investigators.run_investigator(
+        "C", incident=_incident(), task=_task("C"), executor=executor, tools=tools,
+        index={2: ops_state.EvidenceRef(id=2, incident_id=7, domain="C")}, incident_id=7)
+    assert result["ok"] is True
+    assert seen == [{"sku_id": 163}]                      # 补查仍执行（字符串参数那次已被工具层拒）
+    assert result["tool_results"][0]["ok"] is False       # 模型的坏请求如实留失败信封
+
+
 async def test_investigator_accepts_direct_final_result():
     """第一相直接给终稿（不调工具）时只调用一次模型，并照常校验证据。"""
     executor = SeqExecutor([_FINAL_A])
@@ -2449,3 +2540,19 @@ def test_stock_scenario_guidance_points_evidence_to_h6():
     note = ops_diagnosis._scenario_guidance("stock_lock_mismatch")
     assert "H6" in note and "lock_stock" in note and "supported" in note
     assert ops_diagnosis._scenario_guidance("payment_not_posted") == ""
+
+
+def test_evidence_rule_supports_h6_when_lock_stock_negative():
+    class _Log:
+        def rows_by_id(self):
+            return {7: {"domain": "C", "source_type": 1, "reference_id": "stock_snapshot",
+                        "payload": {"data": {"id": 1, "lock_stock": -24}}},
+                    8: {"domain": "C", "source_type": 1, "reference_id": "other",
+                        "payload": {"data": {"id": 2, "lock_stock": 0}}}}
+
+    payload = {"hypotheses": [{"id": "H6", "state": "unknown", "supporting_evidence_ids": []},
+                              {"id": "H7", "state": "unknown", "supporting_evidence_ids": []}]}
+    ops_diagnosis._apply_evidence_rules(payload, _Log(), "stock_lock_mismatch")
+    h6 = payload["hypotheses"][0]
+    assert h6["state"] == "supported" and h6["supporting_evidence_ids"] == [7]
+    assert payload["hypotheses"][1]["state"] == "unknown"
