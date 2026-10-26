@@ -128,6 +128,12 @@ def _as_dt(value) -> dt.datetime | None:
 def _seconds_between(later: dt.datetime, earlier: dt.datetime | None) -> int | None:
     if earlier is None:
         return None
+    # ES 的 @timestamp 带时区（+08:00），DB 心跳与 now 是本机 naive；两侧混用时直接相减会
+    # TypeError（2026-10-26 常驻巡检真机现证）。把 naive 侧按本机时区补齐再算。
+    if later.tzinfo is None and earlier.tzinfo is not None:
+        later = later.astimezone()
+    elif later.tzinfo is not None and earlier.tzinfo is None:
+        earlier = earlier.astimezone()
     return max(0, int((later - earlier).total_seconds()))
 
 

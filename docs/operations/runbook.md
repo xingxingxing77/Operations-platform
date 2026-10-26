@@ -657,6 +657,11 @@ admin `GET /ops/observability/logs?trace_id=…` 回 2 条、`availability=ok`�
   store-url 空 = `not_configured`，索引 404 = `not_found`，401/403 或 5xx = `unavailable`；均带 `partial/errors`，
   ⛔ 把失败念成「没有日志」。查询由 admin 代理，浏览器不直连 ES。
 
+**容量账（2026-10-26 实测）**：索引 `ops-logs-2026.10.25` 两天累计 **4040 条 / 1.2 MB**（含两轮全栈调试流量；
+平稳业务日预估 <2 MB/天）⇒ 14 天 ILM 下索引占用 **<30 MB**，磁盘（1 TB，已用 111 GB）无压力。
+Vector 磁盘缓冲峰值 **1.5 MB**（断流期间积压 ~320 条），上限 1 GiB 绰绰有余；`when_full=drop_newest`
+的丢弃边界按「缓冲 >500 MB 告警」接监控（未接，见未做）。**保留期 14 天维持现值**，不加长。
+
 **回滚**：停 Vector → `logstash.enableInnerLog=false`（或摘 4560 appender-ref）→ 日志继续落本地滚动文件；
 索引按 ILM 到期删除，不立即 DROP。**采集失败不阻塞业务**，但必须在部署监控里可发现（Vector 自身指标 +
 缺日志告警）；本目录未接告警。
@@ -673,7 +678,12 @@ Vector sink 停摆现证催生）+ 恢复证据回填；系统类事件指纹 `s
 
 ```bash
 # 起（凭据经运行时环境；⛔ 不写文件）
-source .qoder-tmp/b236/ai-env.sh && bash document/sh/ops-resident-health.sh &
+# 🔴 2026-10-26 现证：只 source ai-env.sh 不够 —— 巡检读写 ops_* 表还要两把库口令，
+#    缺了子进程每轮 DbError 并无限退避重试。两把从既有 gitignored 文件读入，值不打印、不落新文件。
+source .qoder-tmp/b236/ai-env.sh && \
+  export MALL_OPS_READER_PASSWORD=$(awk -F= '/^ops_reader=/{print $2}' .qoder-tmp/m1d/ops-passwords.txt | tr -d '\r') \
+         MALL_OPS_WRITER_PASSWORD=$(awk -F= '/^ops_writer=/{print $2}' .qoder-tmp/m1d/ops-passwords.txt | tr -d '\r') && \
+  bash document/sh/ops-resident-health.sh &
 # 存活验证（一轮内两把尺）
 docker exec cm-mysql mysql -u<ops_reader> -p mall -e \
   "SELECT job_id,instance_id,last_heartbeat_at,consecutive_failures FROM mall.ops_job_heartbeat WHERE job_id='ops_health'"

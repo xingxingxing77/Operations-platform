@@ -288,6 +288,22 @@ def test_log_ingest_empty_index_is_not_stale_but_visible():
     assert h.stale is False and h.docs == 0 and h.newest_at is None
 
 
+def test_log_ingest_mixes_naive_now_with_aware_timestamp():
+    # 真机形态：now=naive（datetime.now），ES @timestamp 带 +08:00 ⇒ 不能直接相减
+    now = dt.datetime.now()
+    newest = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=45))
+    h = ops_health._observe_log_ingest(
+        now=now, es_url="http://es:9200", fetch=lambda url, t: _es_body(newest.isoformat()))
+    assert h.available and h.stale is False
+    assert h.stale_seconds is not None and h.stale_seconds >= 40
+
+
+def test_seconds_between_tolerates_aware_earlier_with_naive_later():
+    later = dt.datetime.now()
+    earlier = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=10)
+    assert ops_health._seconds_between(later, earlier) >= 9
+
+
 def test_log_ingest_es_unreachable_is_alerted_not_swallowed():
     def boom(url, t):
         raise ConnectionError("es down")

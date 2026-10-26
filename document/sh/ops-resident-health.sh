@@ -9,6 +9,7 @@ set -u
 
 cd "$(dirname "$0")/../.."   # 仓库根（mall-dev）
 PY="mall-ai/.venv/Scripts/python.exe"
+# 🔴 python -m jobs.* 必须以 mall-ai/ 为 cwd（jobs 是 mall-ai 下的包）；supervisor 在仓库根
 LOG="document/sh/ops-resident-health.log"
 MAX_BACKOFF=60                # 连续崩溃的退避上限（秒）
 
@@ -17,6 +18,14 @@ if [ ! -x "$PY" ]; then
   exit 2
 fi
 
+# 巡检读写 ops_* 表需要两把库口令；缺了会让子进程每轮 DbError 并无限退避重试 ⇒ 启动前 fail-loud
+for v in MALL_OPS_READER_PASSWORD MALL_OPS_WRITER_PASSWORD; do
+  if [ -z "${!v:-}" ]; then
+    echo "ops-resident-health: 缺环境变量 $v（dev 从 .qoder-tmp/m1d/ops-passwords.txt 注入；⛔ 不写进本文件/日志）" >&2
+    exit 2
+  fi
+done
+
 child=0
 backoff=2
 term() { trap - TERM INT; [ "$child" -gt 0 ] && kill -TERM "$child" 2>/dev/null; wait "$child" 2>/dev/null; exit 0; }
@@ -24,7 +33,9 @@ trap term TERM INT
 
 echo "$(date '+%F %T') ops-resident-health: supervisor 启动" >> "$LOG"
 while true; do
-  "$PY" -m jobs.ops_health --loop --interval 15 --write >> "$LOG" 2>&1 &
+  # exec 让子 shell 直接被 python 取代：$! 就是 python 本体，trap 的 TERM 才打得到
+  # （旧写法 `bash -c '…'` 只记到包装器，停监督器后 python 会成孤儿继续跑）
+  ( cd mall-ai && exec .venv/Scripts/python.exe -m jobs.ops_health --loop --interval 15 --write ) >> "$LOG" 2>&1 &
   child=$!
   wait "$child"
   rc=$?
