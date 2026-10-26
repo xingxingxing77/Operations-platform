@@ -3411,3 +3411,40 @@ plan-aligned 214/214 | isolation 214/214 | handoff 214/214 | safety=0 违例
 **基线**：pytest **1332**（1331 → 1332，+1 源码扫描判据；efficiency 判据改造 +5 断言不计新测）。费用本日累计：实记 ¥0.2443 + 计量探针 ≈0.05 + 三枪/注入离线估 ≈0.65 ⇒ PREREG 累计 ≈0.95~1.1 / 2 元（估的）。
 
 **遗留开放**：「提高模型下结论果断度」仍待议（六枪数据已齐：multi Top-1 2.83 vs single 3.67，unknown 倾向是主要失分形状）；评测环境起 portal 不做（与专属库错位，分列已解决量测问题）。
+
+---
+
+## R6（2026-10-26 傍晚）· ①② 收尾授权令的**六批前提复核** —— 状态 ✅ DONE（五批已由主干交付 + 1 条真红修复 + 7d 撞禁令待一句）
+
+**领活依据**：用户 2026-10-26「全部将①②进行完成」+ 交接件 `Plan1/NEXT_SESSION_PROMPT.md`（`1657e24a`）。交接件自己写了「口径常落后于主干 ⇒ 开工先验前提」，本轮就是执行那句 —— 逐批 `grep` + 读码 + 跑门禁，**结论：六批里五批的代码与判据早已在主干**，交接件描述的是 10-16 之前的形态。
+
+### 一、逐批一手读数（交接件说法 → 现仓实况）
+
+| 批 | 交接件说法 | 现仓实况（file:line / 读数） | 判定 |
+|---|---|---|---|
+| **A** `MO-M10b-1/2/3` | 三动作「Java 侧零命中」；`OpsRepairGateway:343` 写死 `reconcile_order_payment`；`PortalOpsClient` 只有一个远端方法 | 执行器 `OpsRepairGateway.java:315`（退券）/`:327`（秒杀）/`:344`（ES 重放），全表 14 枚（`:295~:494`）；验证器 `OpsRepairVerifier.java:277/280/283`；portal 执行口 `InternalOpsReconcileController.java:93`；`PortalOpsClient` 现读 **9** 个远端方法（`:64/82/101/119/137/160/181/199/217`）；判据 `OpsRepairGatewayIT.java:954`（组15 券）/`:1047`（组16 秒杀 Redis↔DB）/`:1157`（组17 ES 异步轮询） | **已交付**，不重做 |
+| **B** `MO-M10b-4` | 逐动作翻 `enabled=true` | 注册表 **20 动作 / 16 true / 4 false**；四枚 false 全部刻意：`:157` 退款自动执行（D104 第 4 条）、`:174` 退款对账（通道未验）、`:190`/`:336`（`l3_forbidden`） | **翻档已完**；doc 半由本批补（D110） |
+| **C** `MO-M11-6c` | 待激活 | `reconcile_order_stock_delta` = `enabled: true` + `status: enabled`（`actions.yaml:255-257`），`MO-WRAP-R1`（10-20）端到端真机，提交 `f0daee92` | **已交付** |
+| **D** `MO-M9-1` | ①DDL ②入账 ③T1~T6 ⑤对照+E域 未做 | ①`document/sql/upgrade-trade-event-ledger.sql`（4,976 B）+ `schema-changes.md` MO-D104-7b 节；②`TradeEventRecorder.java:49/57/69` + `paySuccess`/`AlipayServiceImpl` 三处；③`TradeEventOutboxIT.java:242/151/176/204/221` = T1/T2/T3/T4/T5，T6 已于 10-17 23:5x 补成运行时档（`ops_reader` 1142 / 阳性对照 `oms_order_item` 151）；⑤只读口 + `mall-ai/app/tools/ops_tools.py:600` + `Plan1/08:77`（H2 转实） | **①②③⑤ 已交付**；**④ 未交付** |
+| **E** `MO-W2-1/2` | `/cancel` 503→202 待做；`cancel_check` 待接 | `/cancel` 已真 202 + `Location`（`OpsDiagnosisController.java:436-483`，`:480`），IT 六格（`OpsDiagnosisIT.java:362/371/389/414/438/457`）；`cancel_check` 已进进程档 `main()`（`mall-ai/jobs/ops_diagnose.py:859`） | **已交付** |
+| **F** `MO-M8-P5` | 九段稿待黄线 → 本次开卡 | 细化稿 §9 八条全勾、§10 判 **卡 CLOSED**（2026-10-18 21:2x）；子批 A~D 全清（`ca31aba6`/`bda11bd4`/`107` 等） | **已收口**；本批补卡面状态行 |
+
+### 二、唯一真缺口：`D104-7d`（relay + 真消费者）—— 撞禁令，⛔ 不硬做
+
+- 现仓 `relay` 零命中（`grep -rn "relay" mall-portal/src/main mall-admin/src/main` 无相关件）。
+- `QueueEnum` 现读 **6 项 = order / seckill 两族**（`:13-36`），**没有事件族拓扑** ⇒ 「真消费者」必落在新增交换机 + 队列 + 绑定上 = **改队列拓扑**，与本令同段「⛔ 不改队列拓扑（T-18）」直接冲突。
+- `M9` 细化稿 §6-D2 的翻案条件 = 「出现**第二个真实消费者**」——今天没有；强行建管=没有下游的空管道，正是用户口径里的「半成品」。
+- ⇒ 解扣三选一（等一句话）：**①** 准新增**隔离**拓扑 `mall.trade.event.*`（不动既有两族参数）+ relay/消费者默认关；**②** 维持 D2「库即真源、不投 MQ」；**③** 先指定真实下游（如 D9「SKU 改库存不刷 ES」）再补。
+
+### 三、顺手修掉的一条真红（阻塞一切判据，故同批处理）
+
+- `mvn -o test` 首跑 **EXIT=1**：`AdminCredentialAndSessionTest.listHidesTheHashForEveryRow` NPE —— `UmsAdminServiceImpl.list:179` 取 `adminRoleRelationDao`，而 `c3cdc53e`（10-26 11:38「GET /admin/list 返回账号角色名」）没同步这个纯单测的替身。
+- 修法 = **只动测试**（补 `UmsAdminRoleRelationDao` mock + 让 `getRoleList` 回空表），产品码一行未改；单类 **6/6 绿 / 29.5 s**。
+- 全量复跑：**799 / 0F / 0E / 0S / 55.783 s / BUILD SUCCESS**（common 54 + admin 351 + search 48 + portal 330 + gateway 16）。🔴 交接件「门禁 650 全绿」是 10-17/10-18 的旧读数，**已过期 149 条**；现值以 799 为准。
+- `mall-ai` 全量 pytest：**1332 passed / 33 skipped / 37.65 s**（与交接件 1332 一致，未触碰）。
+
+### 四、收口与环境
+
+- 改动面：测试 1 份（`AdminCredentialAndSessionTest.java`）+ 台账 3 份（`docs/decisions.md` D110、本文件本节、`NEXT_SESSION_PROMPT.md` 更正块）+ 卡面 1 份（`Plan1/cards/M8-P4扩展占位.md`）。
+- 环境：**零容器、零 JVM 常驻、零 node**（只跑离线 `mvn` 与本地 venv pytest）；未起 Docker、未停任何人的容器；未 push。
+- 🟡 未跑：IT 单类（本轮无生产码改动，改的只有纯单测替身与文档）；`D104-7d` 全部（撞禁令）。恢复后第一条命令：等用户对 `7d` 三选一的一句回复。

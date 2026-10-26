@@ -1,6 +1,7 @@
 package com.dev.mall.service.impl;
 
 import com.dev.mall.common.exception.ApiException;
+import com.dev.mall.dao.UmsAdminRoleRelationDao;
 import com.dev.mall.mapper.UmsAdminMapper;
 import com.dev.mall.model.UmsAdmin;
 import com.dev.mall.service.UmsAdminCacheService;
@@ -43,6 +44,8 @@ class AdminCredentialAndSessionTest {
 
     private UmsAdminMapper adminMapper;
     private UmsAdminCacheService cacheService;
+    /** `/admin/list` 从 2026-10-26 起在返回前补角色名（`c3cdc53e`），列表用例必须给它一份替身。 */
+    private UmsAdminRoleRelationDao adminRoleRelationDao;
 
     /** 记录吊销被触发的子类，便于断言「哪些操作触发了吊销、各触发几次」。 */
     private static class Recording extends UmsAdminServiceImpl {
@@ -58,6 +61,7 @@ class AdminCredentialAndSessionTest {
     void setUp() {
         adminMapper = mock(UmsAdminMapper.class);
         cacheService = mock(UmsAdminCacheService.class);
+        adminRoleRelationDao = mock(UmsAdminRoleRelationDao.class);
     }
 
     private static UmsAdmin stored() {
@@ -86,7 +90,9 @@ class AdminCredentialAndSessionTest {
     void listHidesTheHashForEveryRow() {
         UmsAdminServiceImpl service = new UmsAdminServiceImpl();
         ReflectionTestUtils.setField(service, "adminMapper", adminMapper);
+        ReflectionTestUtils.setField(service, "adminRoleRelationDao", adminRoleRelationDao);
         when(adminMapper.selectByExample(any())).thenReturn(new ArrayList<>(List.of(stored(), stored())));
+        when(adminRoleRelationDao.getRoleList(any())).thenReturn(new ArrayList<>());
 
         List<UmsAdmin> rows = service.list("it", 5, 1);
         assertEquals(2, rows.size());

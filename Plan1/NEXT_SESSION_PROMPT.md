@@ -3,6 +3,8 @@
 > **给谁**：下一个接手 MallOps 后端线的手工会话。本件是唯一交接物，⛔ 凭记忆开工。
 > **读取顺序**：`AGENTS.md` §0~§7 → 队列状态头七把键 → `Plan1/AUTOPILOT_STATE.md` 末三节（L5d / L5e / L3a / L3a 续 / L5d-L2b 续）→ 本件 → 对应批次卡。
 > **用户任务令（2026-10-26，原话）**："现在写交接提示词，全部将①②进行完成" —— 即授权下述六批按序推进。本件把这句话落成可执行批序；⛔ 扩大到授权面之外。
+>
+> 🔴 **2026-10-26 17:5x 复核更正（会话 `workbuddy-mallops-reconcile-20261026-1738`；一手读数见 `AUTOPILOT_STATE.md` §R6）**：本件 §1 六批里 **A / B（翻档半）/ C / E / F 的代码与判据早已在主干交付**，本件「三动作 Java 侧零命中」「`PortalOpsClient` 只有一个远端方法」「门禁 650」都是 10-16/10-17 的旧形态；⇒ **下一棒 ⛔ 按本件 §1 重做这五批**，只做 §R6「二、唯一真缺口」那一条。**门禁现值 = 799**（0F/0E，common 54 + admin 351 + search 48 + portal 330 + gateway 16 / 55.783 s）；`mall-ai` pytest **1332 / 33 skip**。**唯一待决 = `D104-7d` 撞「不改队列拓扑（T-18）」，等用户三选一**（新增隔离拓扑 / 维持不投 MQ / 先点名真实下游）。
 
 ## 0. 现值锚点（2026-10-26 实测，接手后第一条命令先复核）
 
@@ -14,16 +16,16 @@
 
 ## 1. 批序（①② 全量；每批原子收口 = 判据先行 + 变异证明 + IT 单类 + 台账 + 本地提交）
 
-**批 A｜M10 启用段前置：三枚 portal 侧执行件**（`MO-M10b-1/2/3`，一执行件一原子批）
+**批 A｜M10 启用段前置：三枚 portal 侧执行件**（`MO-M10b-1/2/3`，一执行件一原子批）— ✅ **已交付（见 §R6 表）**
 - 对象：`return_coupon_by_order` / `reconcile_seckill_stock` / `replay_es_sync_failure` —— 三者在 Java 侧**零命中**（`OpsRepairGateway.java:343` 写死 `reconcile_order_payment`、`PortalOpsClient` 只有一个远端方法）。
 - 形制照 `reconcile_order_payment` 全链：Feign 方法 + 网关分支 + params 冻结快照 + 验证器**读库**出终态（⛔ HTTP 状态码下结论）+ `OpsRepairGatewayIT` 组格 + 变异；每件完成先跑**假通道/本地桩**档，⛔ 翻 enabled。
 - 开工先验前提：`grep -rn return_coupon_by_order mall-portal/ mall-admin/ mall-ai/` 现证零命中是否仍成立（口径常落后于主干）。
 
-**批 B｜出口判定认可落档 + 逐动作翻档**（`MO-M10b-4`）
+**批 B｜出口判定认可落档 + 逐动作翻档**（`MO-M10b-4`）— ✅ **翻档已完；doc 半已落 D110**
 - 把用户 2026-10-26 本次授权写进 `docs/decisions.md`（🔴 先 `grep -n "^## D"` 重新数号，撞号已发生过）；内容含"阶段 4 出口判定（MO-D104-8 = 通过）经用户 2026-10-26 令认可"。
 - 逐动作翻 `document/ops/actions.yaml` 的 `enabled=true`（8.53 逐动作验收）：翻一枚 = live HTTP + 审批链 e2e 读数同批（⛔ 只跑一半就翻 = 假绿）。`reconcile_stock_lock_ledger` 在 D104-1 已翻（照它的验收形制）。
 
-**批 C｜M11-6 库存修复口激活**（`MO-M11-6c`）
+**批 C｜M11-6 库存修复口激活**（`MO-M11-6c`）— ✅ **已交付（`actions.yaml:255-257`）**
 - 写半（`b66584b8`）与"在途"口径（普通单+秒杀单、`status=0 AND delete_status=0`、按 `product_sku_id` 求和）都已定死，⛔ 不需再拍；本批 = 翻档 + 真实库存偏差修复 e2e 读数（同批 B 门槛）。
 
 **批 D｜M9 支付域事件化落码链**（`MO-M9-1` 起，细化稿 = `plan/2026-10-17-M9-支付域事件化-施工细化稿.md`，D1~D8 已定 🟠 各带翻案条件）
@@ -31,11 +33,11 @@
 - 原子序：① `ops_trade_event` DDL（D92 四步：备份 → 登记进 `docs/database/schema-changes.md` → 两栏验证 → 三格全 ✅ 才删临时备份）→ ② 三处入账（支付回调/订单状态，发布点照 `ProductIndexSyncServiceImpl:108-127` 的 afterCommit 先例）→ ③ T1~T6（细化稿）→ ④ `D104-7d` relay 与真消费者（本次授权解锁）→ ⑤ 对照判据「开关关 vs 开」主流程读数一致 + E 域评测接线（`trade_events` 工具已在 D104-7c 落码）。
 - 每原子批独立收口；⛔ 塞批。
 
-**批 E｜小件两枚**（`MO-W2-1/2`）
+**批 E｜小件两枚**（`MO-W2-1/2`）— ✅ **已交付（202 + cancel_check）**
 - WO-2.6：admin `/cancel` 503→202（前置 `ops_request_cancel` 过程已在 D104-5 落库；判据 = 202 契约 + 幂等 + 非活动态拒绝；变异各恰红）。
 - `mall-ai/jobs/ops_diagnose.py` 的 `main()` 补 `cancel_check` 接线（D104-5 欠的一跳：进程侧观测取消真生效，判据 = 容器档已实测的 `ops_run_lifecycle(op=4)` 行为在进程档复现）。
 
-**批 F｜M8 阶段 5 剩余细化开卡**（零代码，`MO-M8-P5`）
+**批 F｜M8 阶段 5 剩余细化开卡**（零代码，`MO-M8-P5`）— ✅ **已收口（卡 CLOSED 10-18）**
 - 九段制细化稿已交（🟡 待黄线）→ 本次授权开卡：把剩余段落落成卡 + 判据，⛔ 落码（落码另领批）。
 
 ## 2. 明确不做的（写进台账，别当漏）
