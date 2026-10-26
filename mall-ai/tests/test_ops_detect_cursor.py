@@ -104,3 +104,11 @@ def test_no_cursor_store_keeps_single_page_behavior(monkeypatch):
                                       params={"batch": 10})
     assert report.by_rule("A2").pages == 0
     assert not any("MAX(id)" in sql for sql, _ in calls)
+
+
+def test_time_threshold_rules_are_marked_for_circular_rescan():
+    """A1/A2/D1 的阈值会随时间满足；单向 id 游标会永久跳过后才符合条件的老对象（2026-10-26 真机现证）。"""
+    from app.ops_rules import RULES
+    by_id = {rule.rule_id: rule for rule in RULES}
+    for rid in ("A1", "A2", "D1"):
+        assert by_id[rid].rescan is True, rid

@@ -46,6 +46,9 @@ class Rule:
     alias_of: str | None = None   # source=alias 时指向实际承载检测的那条规则
     verdict: str = "detect"       # detect / unknown_only：没有权威事实依据时不写"已修复"
     cursor_field: str = "id"      # keyset 分页的稳定唯一键（连表查询用限定名，如 h.id）
+    #: True = 可变状态规则：扫完一轮后游标回到 0 重新覆盖（⛔ 单向 id 游标会把「后来才
+    #: 满足时间阈值」的老对象永久跳过，2026-10-26 A1 真机现证）。
+    rescan: bool = False
 
 
 RULES: tuple[Rule, ...] = (
@@ -63,6 +66,7 @@ RULES: tuple[Rule, ...] = (
         title_tpl="支付迟到：订单 {order_sn} 通道已成功但本地仍待支付",
         tier="REUSABLE", risk_level=2, repairable=True,
         impl_ref="Plan1/02 §1.2-A1 + Plan1/08 A-1（PortalPaymentDao.xml:14-22 入账闸门）",
+        rescan=True,
     ),
     Rule(
         rule_id="A2", domain="A", incident_type="PAID_ORDER_CLOSED", severity=2,
@@ -76,6 +80,7 @@ RULES: tuple[Rule, ...] = (
         title_tpl="已付款却被关：订单 {order_sn}（status={status}）存在支付事实",
         tier="NEEDS-API", risk_level=2, repairable=False,
         impl_ref="Plan1/08 A-2（后台关单只许 status=0：OmsOrderServiceImpl.java:114,126；现仓无撤销关闭+退款写口）",
+        rescan=True,
     ),
     Rule(
         rule_id="A4", domain="A", incident_type="RECEIVE_STATE_CONFLICT", severity=3,
@@ -204,6 +209,7 @@ RULES: tuple[Rule, ...] = (
         ),
         params=("overdue_days", "batch"),
         title_tpl="退货待处理超期：售后单 {id}（挂起超 {overdue_days} 天）",
+        rescan=True,
         tier="NEEDS-GUARD", risk_level=2, repairable=False,
         impl_ref="Plan1/08 D-1（OmsOrderReturnApplyServiceImpl.java:48-86 无事务无 CAS 盲写）",
     ),

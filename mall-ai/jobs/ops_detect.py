@@ -218,6 +218,9 @@ def _run_sql_paged(rule: Rule, reader, writer, portal_query, rr: RuleReport,
         upper = _upper_bound(reader, rule)
         if cursor > upper:   # 表被清理/回滚过：从头上重扫，避免游标悬空
             cursor = 0
+    if rule.rescan and upper > 0 and cursor >= upper:
+        # 上一轮已扫完：可变状态规则回到头部重新覆盖（老对象可能刚刚满足时间阈值）
+        cursor, scan_id = 0, uuid4().hex
     batch = max(1, int(params.get("batch") or 200))
     while True:
         page_params = {**params, "cursor": cursor, "upper": upper}
