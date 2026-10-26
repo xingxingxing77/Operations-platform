@@ -1,3 +1,5 @@
+server:
+  address: 127.0.0.1 # MO-Fix-K：后台直连口只绑回环 —— 收掉「绕过 :8201 网关、局域网直打 :8080」的攻击面（前端一律走网关；AdminAuthWebConfig 的登录拦截器保留作纵深防御）
 aliyun:
   oss:
     endpoint: oss-cn-shenzhen.aliyuncs.com # oss对外服务的访问域名

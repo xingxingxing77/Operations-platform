@@ -1,6 +1,10 @@
 package com.dev.mall.controller;
 
+import com.dev.mall.common.dto.UserDto;
+import com.dev.mall.component.AiOperationsPermission;
 import com.dev.mall.component.MallAiOpsClient;
+import com.dev.mall.service.UmsAdminService;
+import org.springframework.http.HttpStatus;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -40,6 +44,17 @@ public class OpsWorkflowController {
 
     @Autowired
     private com.fasterxml.jackson.databind.ObjectMapper objectMapper;
+    @Autowired
+    private UmsAdminService umsAdminService;
+
+    /** 拒绝体与 mall-ai 信封同形（{code,message,data}），前端 `apis/workflow.ts` 按这一层读。 */
+    private static Map<String, Object> opsDenied(int code, String message) {
+        Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("code", code);
+        m.put("message", message);
+        m.put("data", null);
+        return m;
+    }
 
     private String actor() {
         return "admin:" + StpUtil.getLoginIdAsString();
@@ -56,6 +71,14 @@ public class OpsWorkflowController {
     @ResponseBody
     public ResponseEntity<Map<String, Object>> create(@RequestBody(required = false) Map<String, Object> body)
             throws Exception {
+        // 🔴 MO-Fix-K：同 repair-plan 家族的资源位校验；拒绝体与 mall-ai 信封同形（前端按 {code,message,data} 读）
+        UserDto opsUser = umsAdminService.getCurrentUserDto();
+        if (opsUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(opsDenied(401, "OPS_LOGIN_REQUIRED: 未取到后台登录态"));
+        }
+        if (!AiOperationsPermission.granted(opsUser)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(opsDenied(403, AiOperationsPermission.denyMessage()));
+        }
         MallAiOpsClient.AiResponse r = aiOpsClient.create(actor(), body);
         ResponseEntity.BodyBuilder b = ResponseEntity.status(r.status());
         if (r.location() != null) {
@@ -86,6 +109,14 @@ public class OpsWorkflowController {
     public ResponseEntity<Map<String, Object>> tick(@PathVariable("runId") long runId,
                                                     @RequestBody(required = false) Map<String, Object> body)
             throws Exception {
+        // 🔴 MO-Fix-K：同 repair-plan 家族的资源位校验；拒绝体与 mall-ai 信封同形（前端按 {code,message,data} 读）
+        UserDto opsUser = umsAdminService.getCurrentUserDto();
+        if (opsUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(opsDenied(401, "OPS_LOGIN_REQUIRED: 未取到后台登录态"));
+        }
+        if (!AiOperationsPermission.granted(opsUser)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(opsDenied(403, AiOperationsPermission.denyMessage()));
+        }
         MallAiOpsClient.AiResponse r = aiOpsClient.tick(actor(), runId, body);
         return ResponseEntity.status(r.status()).body(toMap(r));
     }

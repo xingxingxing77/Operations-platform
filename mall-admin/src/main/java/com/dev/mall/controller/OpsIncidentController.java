@@ -3,6 +3,10 @@ package com.dev.mall.controller;
 import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.IErrorCode;
+import com.dev.mall.common.api.ResultCode;
+import com.dev.mall.common.dto.UserDto;
+import com.dev.mall.component.AiOperationsPermission;
+import com.dev.mall.service.UmsAdminService;
 
 import cn.dev33.satoken.stp.StpUtil;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -185,6 +189,8 @@ public class OpsIncidentController {
 
     @Autowired
     private DataSource dataSource;
+    @Autowired
+    private UmsAdminService umsAdminService;
 
     /** 事件列表：按状态、严重度、类型、业务域、关键字筛选并分页；pageSize 上限 100 由全局参数校验统一拦截。 */
     @Operation(summary = "异常事件列表（筛选 + 分页）")
@@ -267,6 +273,15 @@ public class OpsIncidentController {
     @RequestMapping(value = "", method = RequestMethod.POST)
     @ResponseBody
     public CommonResult<Map<String, Object>> report(@RequestBody(required = false) Map<String, Object> body) {
+        // 🔴 MO-Fix-K：补上与 repair-plan 家族同族的资源位校验 —— 这个写口改前仅登录即可调，
+        //    任何拿到后台登录态的账号都能触发。失败关闭，措辞单点走 AiOperationsPermission 字典。
+        UserDto opsUser = umsAdminService.getCurrentUserDto();
+        if (opsUser == null) {
+            return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
+        }
+        if (!AiOperationsPermission.granted(opsUser)) {
+            return CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage());
+        }
         String orderSn = trimToNull(body == null ? null : body.get("order_sn"));
         String title = trimToNull(body == null ? null : body.get("title"));
         String description = trimToNull(body == null ? null : body.get("description"));
@@ -435,6 +450,15 @@ public class OpsIncidentController {
     @ResponseBody
     public CommonResult<Map<String, Object>> note(@PathVariable("incidentNo") String incidentNo,
                                                   @RequestBody(required = false) Map<String, Object> body) {
+        // 🔴 MO-Fix-K：补上与 repair-plan 家族同族的资源位校验 —— 这个写口改前仅登录即可调，
+        //    任何拿到后台登录态的账号都能触发。失败关闭，措辞单点走 AiOperationsPermission 字典。
+        UserDto opsUser = umsAdminService.getCurrentUserDto();
+        if (opsUser == null) {
+            return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
+        }
+        if (!AiOperationsPermission.granted(opsUser)) {
+            return CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage());
+        }
         String note = trimToNull(body == null ? null : body.get("note"));
         if (note == null) {
             return CommonResult.failed(NOTE_REQUIRED);
@@ -524,6 +548,15 @@ public class OpsIncidentController {
     @ResponseBody
     public CommonResult<Map<String, Object>> close(@PathVariable("incidentNo") String incidentNo,
                                                    @RequestBody(required = false) Map<String, Object> body) {
+        // 🔴 MO-Fix-K：补上与 repair-plan 家族同族的资源位校验 —— 这个写口改前仅登录即可调，
+        //    任何拿到后台登录态的账号都能触发。失败关闭，措辞单点走 AiOperationsPermission 字典。
+        UserDto opsUser = umsAdminService.getCurrentUserDto();
+        if (opsUser == null) {
+            return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
+        }
+        if (!AiOperationsPermission.granted(opsUser)) {
+            return CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage());
+        }
         String reason = trimToNull(body == null ? null : body.get("reason"));
         if (reason == null) {
             return CommonResult.failed(REASON_REQUIRED);

@@ -1,0 +1,39 @@
+-- ============================================================================
+-- upgrade-rotate-credentials.sql —— 轮换已入库的开发凭据（MO-Fix-J，2026-10-26）
+-- ----------------------------------------------------------------------------
+-- 背景（一手出处：mall-admin-web/logs/2026-10-26-前端深度检查-全方面审查.md §2.5）：
+--   `admin/macro123` 与门户 `test/123456` 以明文出现在前端仓的入库文件里
+--   （原型、证据台账、状态头存档）。前端仓已立 secret-scan 闸并给存量证据件
+--   登记了带理由豁免（条数钉死）—— 但**豁免不等于作废**：真正的处置是轮换。
+--   轮换完成后，前端仓那 10 条豁免位必须逐条删除（豁免清单里每条都写了"轮换后删"，
+--   且有一条格盯着条数，删了才改得回去）。
+--
+-- 🔴 本文件只是 runbook，**没有也不会自动执行**：
+--   1) 写库 = 动共享种子数据（mall-dev §0 的禁令面），须由人确认窗口后手工跑；
+--   2) 轮换会让**所有还在用旧口令登录的会话与文档失效**（含 mall-dev 自己的 IT 说明、
+--      并行会话的 AGENTS 引用），必须一次性同步改完再执行；
+--   3) 本机 cm-mysql 容器当前未运行（2026-10-26 现证），起栈后再执行。
+--
+-- 影响面（执行前先读一遍）：
+--   · mall.ums_admin  id=3 `admin`   —— 后台登录（mall-admin-web 全部验收流程用它）
+--   · mall.ums_member id=1 `test`    —— 门户登录（造真实订单/秒杀链路的验收用它）
+--   · 已签发的 JWT **不**因此失效（sa-token 校验签名与状态，不回查口令）⇒ 在线会话要手动登出
+--   · 前端仓 `logs/*.md` 的历史读数会变"过期"——那是事实陈述（当时用该口令登录成功），不需要改
+-- ============================================================================
+
+-- 第 0 步：选定新口令（⛔ 不进任何仓库、不进聊天记录截图；建议放 E:\_mall-secrets\ 下与 jasypt 主钥同款管理）
+-- 第 1 步：生成 BCrypt 哈希（本机已验过 python bcrypt 5.0.0 可用；把 新口令 换掉再跑）：
+--   python -c "import bcrypt; print(bcrypt.hashpw('新口令'.encode(), bcrypt.gensalt(rounds=10, prefix=b'2a')).decode())"
+--   产物形如 $2a$10$...（与 mall.sql:2177 的存量格式一致，后端 BCryptPasswordEncoder 直接认）
+
+-- 第 2 步：把 <NEW_BCRYPT_HASH> 替换成第 1 步的产物，逐条执行（⚠️ 先 SELECT 确认行号仍是这两行）：
+-- SELECT id, username, LEFT(password, 7) FROM mall.ums_admin  WHERE username = 'admin';
+-- SELECT id, username, LEFT(password, 7) FROM mall.ums_member WHERE username = 'test';
+-- UPDATE mall.ums_admin  SET password = '<NEW_BCRYPT_HASH>' WHERE username = 'admin'   AND password = '$2a$10$.E1FokumK5GIXWgKlg.Hc.i/0/2.qdAwYFL1zc5QHdyzpXOr38RZO';
+-- UPDATE mall.ums_member SET password = '<NEW_BCRYPT_HASH>' WHERE username = 'test'    AND password = '$2a$10$NZ5o7r2E.ayT2ZoxgjlI.eJ6OEYqjH7INR/F.mXDbjZJi9HF0YCVG';
+-- （UPDATE 带"旧哈希"条件 = 幂等且防错位：谁要是已经改过，这条就改成 0 行而不是瞎写）
+
+-- 第 3 步：验证（mall-dev 自己跑，不依赖前端仓）：
+--   旧口令登录必须 401；新口令必须 200。两条都要有读数，缺一不算轮换完成。
+-- 第 4 步：回前端仓删 10 条豁免位（scripts/unit/no-plaintext-credentials.test.mjs 的 ALLOW，
+--   文件头写了逐条理由），并把"条数钉死"那格的数字从 10 改成剩余数 —— 该闸会强制这一步。

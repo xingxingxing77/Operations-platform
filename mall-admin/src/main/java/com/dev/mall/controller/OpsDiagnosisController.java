@@ -4,6 +4,10 @@ import cn.dev33.satoken.stp.StpUtil;
 import com.dev.mall.common.api.CommonPage;
 import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.IErrorCode;
+import com.dev.mall.common.api.ResultCode;
+import com.dev.mall.common.dto.UserDto;
+import com.dev.mall.component.AiOperationsPermission;
+import com.dev.mall.service.UmsAdminService;
 import com.dev.mall.common.trace.W3cTraceContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -142,6 +146,8 @@ public class OpsDiagnosisController {
     private DataSource dataSource;
     @Autowired
     private PortalAiTicketClient portalAiTicketClient;
+    @Autowired
+    private UmsAdminService umsAdminService;
     /** L1c：建 run 时把触发请求的 traceparent 记进 `ops_diagnosis_run.trace_id`，worker 据此写关系行。 */
     @Autowired(required = false)
     private Tracer tracer;
@@ -157,6 +163,16 @@ public class OpsDiagnosisController {
     @ResponseBody
     public ResponseEntity<CommonResult<Map<String, Object>>> diagnose(
             @PathVariable("incidentNo") String incidentNo) {
+        // 🔴 MO-Fix-K：同 repair-plan 家族的资源位校验（真 HTTP 档位，与 OpsHttpStatusAdvice 口径一致）
+        UserDto opsUser = umsAdminService.getCurrentUserDto();
+        if (opsUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态"));
+        }
+        if (!AiOperationsPermission.granted(opsUser)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage()));
+        }
         try (Connection c = dataSource.getConnection()) {
             Map<String, Object> incident = jdbcOne(c, "SELECT id FROM ops_incident WHERE incident_no = ?",
                     incidentNo);
@@ -436,6 +452,16 @@ public class OpsDiagnosisController {
     @RequestMapping(value = "/diagnoses/{runId}/cancel", method = RequestMethod.POST)
     @ResponseBody
     public ResponseEntity<CommonResult<Map<String, Object>>> cancel(@PathVariable("runId") Long runId) {
+        // 🔴 MO-Fix-K：同 repair-plan 家族的资源位校验（真 HTTP 档位，与 OpsHttpStatusAdvice 口径一致）
+        UserDto opsUser = umsAdminService.getCurrentUserDto();
+        if (opsUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态"));
+        }
+        if (!AiOperationsPermission.granted(opsUser)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage()));
+        }
         String actor = "admin:" + StpUtil.getLoginIdAsString();
         try (Connection c = dataSource.getConnection();
              CallableStatement cs = c.prepareCall("{CALL ops_request_cancel(?, ?)}")) {
@@ -521,6 +547,15 @@ public class OpsDiagnosisController {
     @RequestMapping(value = "/diagnosis-tickets/{runId}", method = RequestMethod.POST)
     @ResponseBody
     public CommonResult<Map<String, Object>> diagnosisTicket(@PathVariable("runId") String runId) {
+        // 🔴 MO-Fix-K：补上与 repair-plan 家族同族的资源位校验 —— 这个写口改前仅登录即可调，
+        //    任何拿到后台登录态的账号都能触发。失败关闭，措辞单点走 AiOperationsPermission 字典。
+        UserDto opsUser = umsAdminService.getCurrentUserDto();
+        if (opsUser == null) {
+            return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
+        }
+        if (!AiOperationsPermission.granted(opsUser)) {
+            return CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage());
+        }
         long id;
         try {
             id = Long.parseLong(runId == null ? "" : runId.trim());
