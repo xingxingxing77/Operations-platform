@@ -235,6 +235,8 @@ class Settings:
     # stale-seconds 是"索引最新文档距今多久算断流"的阈值（缺省 15 分钟）
     ops_log_health_es_url: str | None = None
     ops_log_health_stale_seconds: int = 900
+    ops_log_buffer_metrics_url: str | None = None
+    ops_log_buffer_max_mb: int = 500
 
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
@@ -420,6 +422,8 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         log_ship_environment=(_optional(tree, "mall.ai.log-ship.environment") or "dev"),
         ops_log_health_es_url=_optional(tree, "mall.ops.log-health.es-url"),
         ops_log_health_stale_seconds=_int_or(tree, "mall.ops.log-health.stale-seconds", 900),
+        ops_log_buffer_metrics_url=_optional(tree, "mall.ops.log-health.vector-metrics-url"),
+        ops_log_buffer_max_mb=_int_or(tree, "mall.ops.log-health.vector-buffer-max-mb", 500),
     )
 
 

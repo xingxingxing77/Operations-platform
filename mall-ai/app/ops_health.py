@@ -101,6 +101,7 @@ class HealthSnapshot:
     error_code: str | None = None
     backlog: BacklogHealth | None = None
     log_ingest: LogIngestHealth | None = None
+    log_buffer: "LogBufferHealth | None" = None
 
     @property
     def overall(self) -> str:
@@ -111,6 +112,8 @@ class HealthSnapshot:
         if self.backlog is not None and self.backlog.needs_alert:
             return STALE
         if self.log_ingest is not None and self.log_ingest.needs_alert:
+            return STALE
+        if self.log_buffer is not None and self.log_buffer.needs_alert:
             return STALE
         if any(job.status == DISABLED for job in self.jobs):
             return "degraded"
@@ -237,6 +240,25 @@ class LogIngestHealth:
         return self.configured and (not self.available or self.stale)
 
 
+@dataclass
+class LogBufferHealth:
+    """L1e 采集缓冲水位：Vector 磁盘缓冲超过上限 ⇒ 系统事件（断网/ES 停摆时磁盘会涨）。
+
+    指标源是 Vector 的 Prometheus exporter（`vector_buffer_byte_size`）；未配置不检查。
+    """
+
+    configured: bool = False
+    available: bool = True
+    max_buffer_bytes: int | None = None
+    limit_bytes: int | None = None
+    over_limit: bool = False
+    error_code: str | None = None
+
+    @property
+    def needs_alert(self) -> bool:
+        return self.configured and (not self.available or self.over_limit)
+
+
 def _default_es_fetch(url: str, timeout: float):
     import json as _json
     import urllib.request
@@ -275,11 +297,51 @@ def _observe_log_ingest(*, now: dt.datetime, es_url: str | None,
                            newest_at=newest, stale_seconds=stale_seconds, stale=stale)
 
 
+def _default_metrics_fetch(url: str, timeout: float) -> str:
+    import urllib.request
+    req = urllib.request.Request(url)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def _max_buffer_bytes(text: str) -> int | None:
+    """从 Prometheus 文本里取 `vector_buffer_byte_size` 的最大值（多组件取最大）。"""
+    import re
+    vals: list[float] = []
+    for m in re.finditer(r"^vector_buffer_byte_size\{[^}]*\}\s+([0-9.eE+-]+)", text, re.M):
+        try:
+            vals.append(float(m.group(1)))
+        except ValueError:
+            continue
+    return int(max(vals)) if vals else None
+
+
+def _observe_log_buffer(*, metrics_url: str | None, limit_mb: int,
+                        fetch=None) -> LogBufferHealth:
+    """查 Vector Prometheus exporter 的缓冲字节数；读不到不伪装成 0（unavailable 告警）。"""
+    if not metrics_url:
+        return LogBufferHealth(configured=False)
+    fetch = fetch or _default_metrics_fetch
+    limit_bytes = max(1, int(limit_mb)) * 1024 * 1024
+    try:
+        text = fetch(str(metrics_url), 3.0)
+    except Exception as exc:  # noqa: BLE001 —— 采集缓冲读不到也是要告警的观测故障
+        return LogBufferHealth(configured=True, available=False, limit_bytes=limit_bytes,
+                               error_code=type(exc).__name__)
+    max_bytes = _max_buffer_bytes(text or "")
+    return LogBufferHealth(configured=True, available=True, max_buffer_bytes=max_bytes,
+                           limit_bytes=limit_bytes,
+                           over_limit=bool(max_bytes is not None and max_bytes > limit_bytes))
+
+
 def observe_health(db_query, *, now: dt.datetime | None = None,
                    policies: Mapping[str, JobPolicy] | None = None,
                    log_es_url: str | None = None,
                    log_stale_after_seconds: int = 900,
-                   log_fetch=None) -> HealthSnapshot:
+                   log_fetch=None,
+                   log_buffer_metrics_url: str | None = None,
+                   log_buffer_max_mb: int = 500,
+                   log_buffer_fetch=None) -> HealthSnapshot:
     """读运行账与补偿队列并判定；运行账不可用时返回 available=False（⛔ 报成全部健康）。"""
     now = now or dt.datetime.now()
     try:
@@ -296,7 +358,11 @@ def observe_health(db_query, *, now: dt.datetime | None = None,
                           log_ingest=_observe_log_ingest(
                               now=now, es_url=log_es_url,
                               stale_after_seconds=log_stale_after_seconds,
-                              fetch=log_fetch))
+                              fetch=log_fetch),
+                          log_buffer=_observe_log_buffer(
+                              metrics_url=log_buffer_metrics_url,
+                              limit_mb=log_buffer_max_mb,
+                              fetch=log_buffer_fetch))
 
 
 def raise_incidents(conn, snapshot: HealthSnapshot, *, db_ops_module) -> list[tuple[str, int, bool]]:
@@ -360,6 +426,24 @@ def raise_incidents(conn, snapshot: HealthSnapshot, *, db_ops_module) -> list[tu
                 "error_code": ingest.error_code,
             }),))
         out.append(("log_ingest", incident_id, created))
+    buffer = snapshot.log_buffer
+    if buffer is not None and buffer.needs_alert:
+        reason = "unavailable" if not buffer.available else "over_limit"
+        incident_id, created, _ = db_ops_module.upsert_incident_with_evidence(
+            conn,
+            fingerprint=f"{SYSTEM_INCIDENT_PREFIX}log_buffer",
+            incident_type=SYSTEM_INCIDENT_TYPE,
+            severity=2,
+            title=f"系统作业异常：日志采集缓冲（{reason}）",
+            evidences=((4, f"system-health:log_buffer:{reason}", {
+                "metrics_url_configured": buffer.configured,
+                "available": buffer.available,
+                "max_buffer_bytes": buffer.max_buffer_bytes,
+                "limit_bytes": buffer.limit_bytes,
+                "over_limit": buffer.over_limit,
+                "error_code": buffer.error_code,
+            }),))
+        out.append(("log_buffer", incident_id, created))
     return out
 
 
@@ -375,6 +459,9 @@ def recovery_keys(snapshot: HealthSnapshot) -> tuple[tuple[str, str], ...]:
     ingest = snapshot.log_ingest
     if ingest is not None and ingest.configured and ingest.available and not ingest.stale and (ingest.docs or 0) > 0:
         keys.append(("log_ingest", f"stale=0;docs={ingest.docs}"))
+    buffer = snapshot.log_buffer
+    if buffer is not None and buffer.configured and buffer.available and not buffer.over_limit:
+        keys.append(("log_buffer", f"buffer_bytes={buffer.max_buffer_bytes};limit={buffer.limit_bytes}"))
     return tuple(keys)
 
 

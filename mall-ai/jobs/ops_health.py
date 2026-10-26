@@ -35,6 +35,7 @@ def _snapshot_to_dict(snapshot: ops_health.HealthSnapshot) -> dict:
         "jobs": [dataclasses.asdict(job) for job in snapshot.jobs],
         "backlog": dataclasses.asdict(snapshot.backlog) if snapshot.backlog is not None else None,
         "log_ingest": dataclasses.asdict(snapshot.log_ingest) if snapshot.log_ingest is not None else None,
+        "log_buffer": dataclasses.asdict(snapshot.log_buffer) if snapshot.log_buffer is not None else None,
     }
 
 
@@ -55,7 +56,9 @@ def _run_once(args) -> int:
         snapshot = ops_health.observe_health(
             db_query,
             log_es_url=getattr(settings, "ops_log_health_es_url", None),
-            log_stale_after_seconds=getattr(settings, "ops_log_health_stale_seconds", 900))
+            log_stale_after_seconds=getattr(settings, "ops_log_health_stale_seconds", 900),
+            log_buffer_metrics_url=getattr(settings, "ops_log_buffer_metrics_url", None),
+            log_buffer_max_mb=getattr(settings, "ops_log_buffer_max_mb", 500))
         payload = _snapshot_to_dict(snapshot)
         if writer is not None:
             store = db_ops.JobHealthStore(writer)

@@ -55,3 +55,17 @@ buffer.when_full = "drop_newest"
 only_fields = ["@timestamp", "project", "environment", "level", "service", "pid", "thread",
   "class", "event_name", "order_id", "object_ref", "correlation_id", "run_id", "trace_id",
   "span_id", "message_id", "delivery_attempt_id", "error_code", "body_redacted", "stack_trace"]
+
+# ---------------------------------------------------------------------------
+# 内部指标（L4c 缓冲水位告警）：ops_health 抓 9598 的 Prometheus 文本，
+# 读 vector_buffer_byte_size，超过 mall.ops.log-health.vector-buffer-max-mb 即系统事件。
+# ⛔ 不影响日志主路径；端口只在部署时按 runbook §14 发布。
+# ---------------------------------------------------------------------------
+[sources.internal_metrics]
+type = "internal_metrics"
+scrape_interval_secs = 15
+
+[sinks.vector_metrics]
+type = "prometheus_exporter"
+inputs = ["internal_metrics"]
+address = "0.0.0.0:9598"

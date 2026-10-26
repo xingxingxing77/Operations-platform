@@ -337,3 +337,45 @@ def test_snapshot_overall_counts_log_ingest_and_raise_uses_stable_fingerprint():
     keys = ops_health.recovery_keys(ops_health.HealthSnapshot(
         available=True, generated_at=now, jobs=(), log_ingest=fresh))
     assert ("log_ingest", "stale=0;docs=60") in keys
+
+
+# ---------------- L1e 采集缓冲水位（Vector Prometheus exporter） ----------------
+
+def _metrics(text):
+    return lambda url, timeout: text
+
+
+def test_log_buffer_not_configured_is_skipped():
+    h = ops_health._observe_log_buffer(metrics_url=None, limit_mb=500)
+    assert h.configured is False and h.needs_alert is False
+
+
+def test_log_buffer_over_limit_alerts_and_under_does_not():
+    under = "vector_buffer_byte_size{component_id=\"es_ops_logs\"} 1048576\n"
+    h = ops_health._observe_log_buffer(metrics_url="http://v:9598/metrics", limit_mb=500,
+                                       fetch=_metrics(under))
+    assert h.available and h.over_limit is False and h.max_buffer_bytes == 1048576
+
+    over = "vector_buffer_byte_size{component_id=\"es_ops_logs\"} 600000000\n"
+    h2 = ops_health._observe_log_buffer(metrics_url="http://v:9598/metrics", limit_mb=500,
+                                        fetch=_metrics(over))
+    assert h2.over_limit is True and h2.needs_alert is True
+
+
+def test_log_buffer_metric_missing_is_not_fake_zero():
+    h = ops_health._observe_log_buffer(metrics_url="http://v:9598/metrics", limit_mb=500,
+                                       fetch=_metrics("other_metric 1\n"))
+    assert h.available and h.max_buffer_bytes is None and h.over_limit is False
+
+
+def test_log_buffer_unreachable_alerts_not_swallowed():
+    def boom(url, timeout):
+        raise ConnectionError("vector api down")
+    h = ops_health._observe_log_buffer(metrics_url="http://v:9598/metrics", limit_mb=500, fetch=boom)
+    assert h.available is False and h.error_code == "ConnectionError" and h.needs_alert is True
+
+
+def test_max_buffer_bytes_takes_max_across_components():
+    text = ("vector_buffer_byte_size{component_id=\"a\"} 10\n"
+            "vector_buffer_byte_size{component_id=\"b\"} 900\n")
+    assert ops_health._max_buffer_bytes(text) == 900

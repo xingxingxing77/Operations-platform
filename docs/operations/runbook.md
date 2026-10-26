@@ -634,7 +634,7 @@ curl -X PUT http://127.0.0.1:9200/_index_template/ops-logs -H 'Content-Type: app
 
 # 3) 起 Vector（🔴 必须显式 --config：镜像默认加载 /etc/vector/vector.yaml 的 demo 日志）
 MSYS_NO_PATHCONV=1 docker run -d --name cm-vector --network commercemind_commercemind \
-  -p 4560:4560 -e ES_ENDPOINT=http://cm-es:9200 -e ES_USER=elastic -e ES_PASSWORD=local-dev-no-auth \
+  -p 4560:4560 -p 9598:9598 -e ES_ENDPOINT=http://cm-es:9200 -e ES_USER=elastic -e ES_PASSWORD=local-dev-no-auth \
   -v $PWD/document/vector/vector.toml:/etc/vector/vector.toml:ro -v mall-vector-data:/var/lib/vector \
   timberio/vector:0.44.0-alpine --config /etc/vector/vector.toml
 ```
@@ -656,6 +656,11 @@ admin `GET /ops/observability/logs?trace_id=…` 回 2 条、`availability=ok`�
 - 配置 `mall.ops.log.store-url / store-index（默认 ops-logs-*）/ username / password / timeout-ms`；
   store-url 空 = `not_configured`，索引 404 = `not_found`，401/403 或 5xx = `unavailable`；均带 `partial/errors`，
   ⛔ 把失败念成「没有日志」。查询由 admin 代理，浏览器不直连 ES。
+
+**缓冲水位告警（2026-10-26）**：`vector.toml` 已加 `internal_metrics` + `prometheus_exporter`（发布 9598）；
+Nacos `mall.ops.log-health.vector-metrics-url: http://127.0.0.1:9598/metrics`、`vector-buffer-max-mb: 500`。
+`jobs.ops_health` 读 `vector_buffer_byte_size` 最大值，超限/读不到 ⇒ `system:health:log_buffer`；未配置不检查。
+真机：ES 停摆时缓冲 105KB→1.2MB，阈值临时 1MB ⇒ incident 4310；恢复后 `over_limit=false` + 恢复证据。
 
 **容量账（2026-10-26 实测）**：索引 `ops-logs-2026.10.25` 两天累计 **4040 条 / 1.2 MB**（含两轮全栈调试流量；
 平稳业务日预估 <2 MB/天）⇒ 14 天 ILM 下索引占用 **<30 MB**，磁盘（1 TB，已用 111 GB）无压力。
