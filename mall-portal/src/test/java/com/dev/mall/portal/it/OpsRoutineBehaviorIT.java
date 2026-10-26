@@ -102,6 +102,8 @@ class OpsRoutineBehaviorIT {
     private static String shippedStringInterfaceCount;
     /** 与 {@code ops_%} 列排序规则不同值的接口枚数 —— 修复后必须为 0（修复前 = 12 全不一致）。 */
     private static String shippedCollationMismatchCount;
+    /** ops 表列上出现过的 collation 集合（新表 DDL 没钉 COLLATE 时会有 ≥2 种，照实打点）。 */
+    private static String shippedOpsColumnCollations;
 
     /** 过程体内出现即算「自己管事务」的语句；只统计剥掉注释之后的命中。 */
     private static final Pattern TXN_STMT = Pattern.compile(
@@ -149,7 +151,11 @@ class OpsRoutineBehaviorIT {
                     // 排空多结果集（与共享夹具同一条处理）
                 }
             }
-            assertThat(tableCount(s, "ops_%")).as("ops 十二表在位（真源=%s；MO-M12wf 起含 ops_trade_event + 工作流两表）", TABLE_SCRIPT).isEqualTo(12);
+            // 枚数沿革：9 → 10（ops_trade_event）→ 12（工作流两表）→ 19（2026-10-26 现测）。
+            // 后 7 张 = 只增/状态机类，无 update_time（OpsSchemaGuardIT 那条「id/create_time/update_time = 12」
+            // 是**形状计数**不是表数，仍成立）：ops_trade_fact / ops_message_attempt / ops_observation_snapshot /
+            // ops_job_heartbeat / ops_evidence_backlog / ops_detect_cursor / ops_trace_link。
+            assertThat(tableCount(s, "ops_%")).as("ops 十九表在位（真源=%s；Plan1/03 §3 的枚数口径仍写十二，欠登记）", TABLE_SCRIPT).isEqualTo(19);
         }
     }
 
@@ -202,9 +208,15 @@ class OpsRoutineBehaviorIT {
                 + " WHERE SPECIFIC_SCHEMA='mall' AND COLLATION_NAME IS NOT NULL");
         shippedCollationMismatchCount = scalar("SELECT COUNT(*) FROM information_schema.PARAMETERS pa"
                 + " WHERE pa.SPECIFIC_SCHEMA='mall' AND pa.COLLATION_NAME IS NOT NULL"
-                + " AND pa.COLLATION_NAME <> (SELECT DISTINCT co.COLLATION_NAME FROM information_schema.COLUMNS co"
+                + " AND pa.COLLATION_NAME NOT IN (SELECT DISTINCT co.COLLATION_NAME FROM information_schema.COLUMNS co"
                 + "                                    WHERE co.TABLE_SCHEMA='mall' AND co.TABLE_NAME LIKE 'ops\\_%'"
                 + "                                      AND co.COLLATION_NAME IS NOT NULL)");
+        // 🔴 2026-10-26：ops 列自身已出现 ≥2 种 collation（新表的 DDL 没钉 COLLATE），
+        // 原来的 `<> (SELECT DISTINCT …)` 会因「子查询多行」直接炸；这里改成 NOT IN 集合并把集合本身读出来，
+        // 漂移照实打点在读数里（⛔ 不是把它藏起来）。
+        shippedOpsColumnCollations = scalar("SELECT COALESCE(GROUP_CONCAT(DISTINCT COLLATION_NAME),'(无)')"
+                + " FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='mall'"
+                + " AND TABLE_NAME LIKE 'ops\\_%' AND COLLATION_NAME IS NOT NULL");
         shippedColumnCollation = scalar("SELECT GROUP_CONCAT(DISTINCT COLLATION_NAME)"
                 + " FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='mall'"
                 + " AND TABLE_NAME='ops_diagnosis_run' AND COLUMN_NAME='worker_owner'");
@@ -230,6 +242,7 @@ class OpsRoutineBehaviorIT {
                 + " 形参 collation=" + shippedParamCollation
                 + " 字符接口枚数=" + shippedStringInterfaceCount
                 + " 与 ops 列不一致的接口枚数=" + shippedCollationMismatchCount
+                + " ops 列 collation 集合=" + shippedOpsColumnCollations
                 + " 列 collation=" + shippedColumnCollation
                 + " append=" + trim(shippedAppendError, 170)
                 + " append(root)=" + trim(shippedAppendErrorAsRoot, 170)
@@ -303,38 +316,47 @@ class OpsRoutineBehaviorIT {
         assertThat(out).contains("PASS 可以继续 §5");
         assertThat(out).contains("PASS 先撤后授");
         assertThat(out).contains("PASS 对照表全过");
-        // 前置校验：七枚对象必须真在容器里建起来（缺任一枚，后面每条断言都会红在别处，读不出过程行为）
+        // 前置校验：十枚对象必须真在容器里建起来（缺任一枚，后面每条断言都会红在别处，读不出过程行为）
+        // 计数沿革：6+1 → 7+1（MO-D104-5 ops_request_cancel）→ 10+1（2026-10-26 补登记
+        // ops_run_append_evidence / ops_run_draft_plan / ops_detect_upsert_incident，见 Plan1/03 §5.1）
         assertThat(scalarLong("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"))
-                .as("容器内例程总数（7 过程 + 1 函数；§0/§4 的临时对象此时应已 DROP）").isEqualTo(8);
+                .as("容器内例程总数（10 过程 + 1 函数；§0/§4 的临时对象此时应已 DROP）").isEqualTo(11);
     }
 
     // ------------------------------------------------------------------
     // 工装：CALL / 种子 / 回读
     // ------------------------------------------------------------------
 
-    /** 以真实运行账号建一行 run（status 默认 QUEUED(1)、fence 0、seq 0、budget_limit 2.0000）。 */
+    /**
+     * 建一行 run。两段账号：incident 走 {@code ops_writer}（G-24 有 incident 的列级 INSERT）；
+     * run 走 {@code ops_writer_admin} —— 2026-10-26 起 L0a 的领取路径要求 {@code queue_deadline_at}
+     * 非空且未过期（{@code QUEUE_DEADLINE_MISSING}），而该列只在 G-85 的列级 INSERT 清单里，
+     * {@code ops_writer} 的 G-24 不含它 ⇒ 夹具必须按真实建 run 的账号来种，⛔ 不能给 ops_writer 补权。
+     */
     private static long newRun() {
         int s = SEED.incrementAndGet();
-        // ops_writer 对 ops_incident 没有 SELECT（只有列级 INSERT + last_seen_at/detect_count 的 UPDATE）：
-        // 夹具不能用「插完再 SELECT id FROM ops_incident 拿号」（那报 1142，看起来像行为被拒）；
-        // 改为同一条连接直接取回自增号
+        long incidentId;
         try (Connection c = as("ops_writer", writerPwd); Statement st = c.createStatement()) {
             st.executeUpdate("INSERT INTO mall.ops_incident(incident_no,fingerprint,type,title,detected_at)"
                     + " VALUES('INC-20261015-R" + s + "','fp-r-" + s + "','PAY_ORDER_MISMATCH','t',NOW())",
                     Statement.RETURN_GENERATED_KEYS);
-            long incidentId;
             try (ResultSet rs = st.getGeneratedKeys()) {
                 rs.next();
                 incidentId = rs.getLong(1);
             }
-            st.executeUpdate("INSERT INTO mall.ops_diagnosis_run(incident_id) VALUES(" + incidentId + ")",
+        } catch (SQLException e) {
+            throw new IllegalStateException("ops_writer 建 incident 失败（列级 INSERT 清单漂了？）：" + e.getMessage(), e);
+        }
+        try (Connection c = as("ops_writer_admin", writerAdminPwd); Statement st = c.createStatement()) {
+            st.executeUpdate("INSERT INTO mall.ops_diagnosis_run(incident_id,queue_deadline_at)"
+                    + " VALUES(" + incidentId + ", DATE_ADD(NOW(), INTERVAL 120 SECOND))",
                     Statement.RETURN_GENERATED_KEYS);
             try (ResultSet rs = st.getGeneratedKeys()) {
                 rs.next();
                 return rs.getLong(1);
             }
         } catch (SQLException e) {
-            throw new IllegalStateException("ops_writer 建 run 失败（列级 INSERT 清单漂了？）：" + e.getMessage(), e);
+            throw new IllegalStateException("ops_writer_admin 建 run 失败（G-85 列级 INSERT 清单漂了？）：" + e.getMessage(), e);
         }
     }
 
@@ -1936,7 +1958,146 @@ class OpsRoutineBehaviorIT {
                 c -> runWorldOn(c, runC),
                 c -> callOn(c, "ops_budget_apply", ba(runC, 1, 1, q("R-" + runC + "-g"), "0.1000", "pt-v1", "fx-v1")),
                 "result_code", "RESERVED");
+        // 🔴 2026-10-26 补测：三枚受控入口（证据 / 草稿 / 检测）此前只登记进 SQL 与调用方、没进本表 ⇒ 逐枚补上，
+        // 对象清单随之 7 过程 + 1 函数 → 10 过程 + 1 函数（Plan1/03 §5.1）。⛔ 不拿前七行"同形制"推定。
+        long runD = newRun();
+        assertThat(lifecycle(runD, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        long runE = newRun();
+        assertThat(lifecycle(runE, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        int d = SEED.incrementAndGet();
+        String fpG = "fp-g-" + d;
+        txnBoundaryRow("ops_run_append_evidence", "诊断期证据写入", true,
+                "ops_writer", writerPwd,
+                c -> evidenceStateOn(c, runD),
+                c -> appendEvidence(c, runD, "ev-" + d),
+                "result_code", "APPENDED");
+        txnBoundaryRow("ops_run_draft_plan", "诊断期草稿落 PLAN_READY", true,
+                "ops_writer", writerPwd,
+                c -> planStateForRunOn(c, runE),
+                c -> draftPlan(c, runE),
+                "result_code", "DRAFTED");
+        txnBoundaryRow("ops_detect_upsert_incident", "检测器 upsert + 证据补齐", true,
+                "ops_writer", writerPwd,
+                c -> detectStateOn(c, fpG),
+                c -> detectUpsert(c, fpG, "ev-" + d),
+                "result_code", "UPSERTED");
         functionRow();
+    }
+
+    /**
+     * 三枚补登记例程的**提交腿 + 行锁存续**（G 族补齐）：边界表那七行只证「回滚带走」，
+     * 一张合格的边界表还得证「提交后一起可见」与「调用方没结束 ⇒ 别人拿不到同一行锁」。
+     */
+    @Test
+    void newRoutinesCommitLegAndRunRowLocks() throws Exception {
+        // ① 提交腿：证据 / 草稿 / 检测各一发，回滚干净 + 提交一起可见
+        long runA = newRun();
+        assertThat(lifecycle(runA, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        int s = SEED.incrementAndGet();
+        rollbackRemovesAndCommitApplies("ops_run_append_evidence", "ops_writer", writerPwd,
+                c -> evidenceStateOn(c, runA),
+                c -> appendEvidence(c, runA, "evc-" + s),
+                "APPENDED");
+
+        long runB = newRun();
+        assertThat(lifecycle(runB, 1, "worker-A", 600, 0, null, null).get("result_code")).isEqualTo("CLAIMED");
+        rollbackRemovesAndCommitApplies("ops_run_draft_plan", "ops_writer", writerPwd,
+                c -> planStateForRunOn(c, runB),
+                c -> draftPlan(c, runB),
+                "DRAFTED");
+
+        String fp = "fp-c-" + s;
+        rollbackRemovesAndCommitApplies("ops_detect_upsert_incident", "ops_writer", writerPwd,
+                c -> detectStateOn(c, fp),
+                c -> detectUpsert(c, fp, "evc-" + s),
+                "UPSERTED");
+
+        // ② 行锁存续（三条验收之③）：这两枚对 run 行 `SELECT … FOR UPDATE`，
+        //    调用方事务不结束 ⇒ 另一连接取同一行的冲突锁必须等（1205）；提交/回滚后必须放得开。
+        assertRunRowLockHeldUntilCallerEnds("ops_run_append_evidence",
+                "ops_writer", writerPwd, (c, run) -> appendEvidence(c, run, "evl-" + run));
+        assertRunRowLockHeldUntilCallerEnds("ops_run_draft_plan",
+                "ops_writer", writerPwd, (c, run) -> draftPlan(c, run));
+    }
+
+    /** 三枚例程的调用探针（边界表、提交腿、行锁三处共用，避免各写一份参数）。 */
+    private static Map<String, String> appendEvidence(Connection c, long run, String ref) throws SQLException {
+        return callOn(c, "ops_run_append_evidence", q1(run), q("worker-A"), "1", "1", q(ref),
+                "'{\"probe\":true}'", q("agent"));
+    }
+
+    private static Map<String, String> draftPlan(Connection c, long run) throws SQLException {
+        return callOn(c, "ops_run_draft_plan", q1(run), q("worker-A"), "1", q("reconcile_order_payment"),
+                "'[]'", "'{\"order_id\":1}'", "2", q("L1"), q("补登记批的边界探针"));
+    }
+
+    private static Map<String, String> detectUpsert(Connection c, String fingerprint, String ref) throws SQLException {
+        int n = Math.abs(fingerprint.hashCode() % 100000);
+        return callOn(c, "ops_detect_upsert_incident", q("INC-20261026-G" + n), q(fingerprint),
+                q("PAY_ORDER_MISMATCH"), "2", "1", q("SN" + n), q("补登记批的边界探针"),
+                "'[{\"source_type\":1,\"reference_id\":\"" + ref + "\",\"payload\":{\"k\":1}}]'");
+    }
+
+    /** 行锁存续：调用方事务内 CALL（过程对 run 行加 X 锁）⇒ 另一连接 FOR UPDATE 必等 1205；提交后放得开。 */
+    @FunctionalInterface
+    private interface RunProbe {
+        Map<String, String> run(Connection c, long run) throws Exception;
+    }
+
+    private static void assertRunRowLockHeldUntilCallerEnds(String routine, String user, String pwd, RunProbe probe)
+            throws Exception {
+        long run = newRun();
+        assertThat(lifecycle(run, 1, "worker-A", 600, 0, null, null).get("result_code"))
+                .as("%s：前置 claim", routine).isEqualTo("CLAIMED");
+        try (Connection caller = as(user, pwd)) {
+            caller.setAutoCommit(false);
+            Map<String, String> r = probe.run(caller, run);
+            assertThat(r.get("result_code")).as("%s：事务内那一发必须真做成（否则锁断言恒真）", routine)
+                    .isIn("APPENDED", "DRAFTED");
+            String err = null;
+            long waited;
+            long t0 = System.currentTimeMillis();
+            try (Connection other = root(); Statement st = other.createStatement()) {
+                st.execute("SET SESSION innodb_lock_wait_timeout = 2");
+                try (ResultSet rs = st.executeQuery("SELECT id FROM mall.ops_diagnosis_run WHERE id=" + run + " FOR UPDATE")) {
+                    rs.next();
+                } catch (SQLException e) {
+                    err = e.getErrorCode() + ":" + e.getMessage();
+                }
+            }
+            waited = System.currentTimeMillis() - t0;
+            assertThat(err).as("%s：调用方未结束 ⇒ 另一连接取同一 run 行的冲突锁必须等（1205）", routine)
+                    .isNotNull().contains("1205");
+            assertThat(waited).as("%s：确实等过（没等=没锁=判据恒真）：实测 %d ms", routine, waited)
+                    .isGreaterThan(1500L);
+            caller.commit();
+        }
+        try (Connection other = root(); Statement st = other.createStatement()) {
+            st.execute("SET SESSION innodb_lock_wait_timeout = 5");
+            try (ResultSet rs = st.executeQuery("SELECT id FROM mall.ops_diagnosis_run WHERE id=" + run + " FOR UPDATE")) {
+                assertThat(rs.next()).as("%s：提交之后锁已释放 ⇒ 另一连接拿得到", routine).isTrue();
+            }
+            st.execute("ROLLBACK");
+        }
+    }
+
+    /** 证据面读数：run 所属 incident 的证据行数 + 主键和（回滚/提交都靠它比整体，不只看行数）。 */
+    private static String evidenceStateOn(Connection c, long runId) throws SQLException {
+        return scalarOn(c, "SELECT CONCAT(COUNT(*),'|',COALESCE(SUM(e.id),0)) FROM mall.ops_incident_evidence e"
+                + " JOIN mall.ops_diagnosis_run r ON r.incident_id = e.incident_id WHERE r.id=" + runId);
+    }
+
+    /** 计划面读数：run 所属 incident 的计划行数 + 主键和。 */
+    private static String planStateForRunOn(Connection c, long runId) throws SQLException {
+        return scalarOn(c, "SELECT CONCAT(COUNT(*),'|',COALESCE(SUM(p.id),0)) FROM mall.ops_repair_plan p"
+                + " JOIN mall.ops_diagnosis_run r ON r.incident_id = p.incident_id WHERE r.id=" + runId);
+    }
+
+    /** 检测面读数：该指纹的 incident 行数 + 其名下证据主键和（同指纹归并也是判据的一部分）。 */
+    private static String detectStateOn(Connection c, String fingerprint) throws SQLException {
+        return scalarOn(c, "SELECT CONCAT((SELECT COUNT(*) FROM mall.ops_incident WHERE fingerprint=" + q(fingerprint)
+                + "),'|',COALESCE((SELECT SUM(e.id) FROM mall.ops_incident_evidence e"
+                + " JOIN mall.ops_incident i ON i.id = e.incident_id WHERE i.fingerprint=" + q(fingerprint) + "),0))");
     }
     /** 通用读数通道：{@code c==null} ⇒ 另开一条连接（另一会话的可见性），否则用调用方那条（自己未提交的写可见）。 */
     private static String scalarOn(Connection c, String sql) throws SQLException {
