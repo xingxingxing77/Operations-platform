@@ -34,6 +34,9 @@ LOGGER = logging.getLogger("mall-ai.ops_worker")
 DEFAULT_SCAN_INTERVAL_SECONDS = 5
 DEFAULT_MAX_CONCURRENT = 1
 DEFAULT_STOP_TIMEOUT_SECONDS = 30
+#: `--once` 是「领一个、等它跑完」：等待上限要覆盖单 run 执行期限（300s）+ 收口余量，
+#: ⛔ 沿用 30s 停止超时会把正在跑的 run 半路取消（2026-10-26 真机现证 run 停在 RUNNING）。
+ONCE_DRAIN_TIMEOUT_SECONDS = 330
 BATCH_LIMIT = 50
 
 #: 阶段 0 冻结的 run 表新列；启动时逐列核对，缺一列就 fail-loud（⛔ 拿旧 schema 起 worker）
@@ -87,17 +90,19 @@ def validate_schema(settings) -> None:
                 raise RuntimeError(
                     f"schema 未升级：ops_diagnosis_run 缺 {len(REQUIRED_RUN_COLUMNS) - found} 列"
                     "（先执行 document/sql/upgrade-ops-l0-lifecycle.sql）")
+    finally:
+        conn.close()
+    writer = db_ops.open_writer(cfg)
+    try:
+        with writer.cursor() as cur:
+            # 🔴 过程可见性按账号过滤：reader 只有 SELECT 没有 EXECUTE ⇒ information_schema.routines
+            #    对它隐藏过程（2026-10-26 真机现证 worker 被误判「缺过程」）。用 writer 连接做这项自检。
             cur.execute(
                 "SELECT COUNT(*) AS n FROM information_schema.routines"
                 " WHERE routine_schema = %s AND routine_name = 'ops_run_lifecycle'",
                 (settings.ops_db_name,))
             if int(cur.fetchone()["n"]) != 1:
                 raise RuntimeError("缺过程 ops_run_lifecycle（先执行升级脚本）")
-    finally:
-        conn.close()
-    writer = db_ops.open_writer(cfg)
-    try:
-        with writer.cursor() as cur:
             cur.execute("SELECT 1 AS ok")
             cur.fetchone()
     finally:
@@ -257,11 +262,15 @@ class DiagnosisWorker:
                        + len(candidates.queue_expired),
         }
 
-    async def drain(self) -> None:
-        """受控停止：等已领取任务到时限；仍未完成则取消本地执行（远端结果未知 ⇒ 留给恢复者）。"""
+    async def drain(self, timeout: float | None = None) -> None:
+        """受控停止：等已领取任务到时限；仍未完成则取消本地执行（远端结果未知 ⇒ 留给恢复者）。
+
+        `timeout` 缺省用构造时的停止超时；`--once` 传覆盖单 run 期限的值。
+        """
         if not self._active:
             return
-        done, pending = await asyncio.wait(self._active, timeout=self._stop_timeout)
+        done, pending = await asyncio.wait(
+            self._active, timeout=self._stop_timeout if timeout is None else max(0.0, float(timeout)))
         for task in pending:
             task.cancel()
         if pending:
@@ -354,7 +363,7 @@ async def _run(settings, *, once: bool, max_concurrent: int, scan_interval: floa
         if once:
             try:
                 result = await worker.run_once()
-                await worker.drain()
+                await worker.drain(timeout=ONCE_DRAIN_TIMEOUT_SECONDS)
                 return result
             finally:
                 if worker._health is not None:

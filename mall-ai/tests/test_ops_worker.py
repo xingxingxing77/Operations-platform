@@ -155,3 +155,77 @@ def test_missing_worker_id_fails_loud():
 
     with pytest.raises(RuntimeError, match="mall.ops.worker-id"):
         ops_worker.validate_worker_id(Settings())
+
+
+# ---------------- schema 自检：过程可见性必须用 writer 连接 ----------------
+
+class _FakeCursor:
+    def __init__(self, log):
+        self.log = log
+        self._last = None
+
+    def execute(self, sql, params=None):
+        self.log.append((" ".join(str(sql).split()), params))
+        # 列检查返回必需列数；过程检查返回 1；SELECT 1 返回 ok
+        if "information_schema.columns" in sql:
+            self._last = {"n": len(ops_worker.REQUIRED_RUN_COLUMNS)}
+        elif "information_schema.routines" in sql:
+            self._last = {"n": 1}
+        else:
+            self._last = {"ok": 1}
+
+    def fetchone(self):
+        return self._last
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _FakeConn:
+    def __init__(self):
+        self.log = []
+
+    def cursor(self):
+        return _FakeCursor(self.log)
+
+    def close(self):
+        pass
+
+
+def test_validate_schema_checks_procedure_on_writer_not_reader(monkeypatch):
+    """reader 没有 EXECUTE ⇒ information_schema.routines 对它隐藏过程；自检必须走 writer。"""
+    from types import SimpleNamespace
+    reader, writer = _FakeConn(), _FakeConn()
+    monkeypatch.setattr(ops_worker, "_db_config", lambda settings: object())
+    monkeypatch.setattr(ops_worker.db_ops, "open_reader", lambda cfg: reader)
+    monkeypatch.setattr(ops_worker.db_ops, "open_writer", lambda cfg: writer)
+
+    ops_worker.validate_schema(SimpleNamespace(ops_db_name="mall"))
+
+    reader_sql = " | ".join(s for s, _ in reader.log)
+    writer_sql = " | ".join(s for s, _ in writer.log)
+    assert "information_schema.columns" in reader_sql
+    assert "information_schema.routines" not in reader_sql
+    assert "information_schema.routines" in writer_sql
+
+
+async def test_drain_timeout_override_lets_long_task_finish():
+    """--once 用 330s 覆盖停止超时：drain(timeout) 必须等任务自然结束，⛔ 半路取消。"""
+    w = ops_worker.DiagnosisWorker(
+        runtime=FakeRuntime(),
+        candidates_fn=lambda: ops_worker.WorkerCandidates(claimable=[], queue_expired=[], recoverable=[]),
+        executor_factory=lambda: (lambda messages: "{}"), usage_getter=lambda: None,
+        model_version="it", cancel_check_factory=lambda run_id: (lambda: False),
+        max_concurrent=1, scan_interval=0.01, stop_timeout=0.01)
+    finished = {"v": False}
+
+    async def slow():
+        await asyncio.sleep(0.15)
+        finished["v"] = True
+
+    w._active.add(asyncio.create_task(slow()))
+    await w.drain(timeout=2)
+    assert finished["v"] is True
