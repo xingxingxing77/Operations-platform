@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 
 from app import ops_state
@@ -115,13 +116,19 @@ async def run_single_case(*, incident: Mapping[str, Any], tools_for: Callable[[s
     """
     collected = await collect_evidence(incident, tools_for=tools_for)
 
-    raw = await executor(ops_diagnosis._llm_messages(
-        ops_diagnosis.ANALYST_SYSTEM,
-        _analyst_user_message(incident, collected, evidence_log, allowed_actions, action_params)))
-    payload = ops_diagnosis._parse_diagnosis_payload(raw)
+    # L3a 同族：单图臂补齐多 Agent 臂已有的两层解析容错（回喂重试 + statement 回填）。
+    # ⛔ 实验三两臂必须同尺——单图臂缺这两层会在真模型档直接炸校验（10-26 三枪现证，
+    # analyst 省略 statement ⇒ OpsDiagnosis 校验 5 处 missing，整枪崩）。
+    payload = await ops_diagnosis._call_analyst_with_retry(
+        executor, ops_diagnosis._llm_messages(
+            ops_diagnosis.ANALYST_SYSTEM,
+            _analyst_user_message(incident, collected, evidence_log, allowed_actions, action_params)))
     if payload is None:
         raise RuntimeError("单图臂分析师输出无法解析（缺 hypotheses）")
     payload.pop("followup_request", None)   # 单图臂没有补查轮：采集面固定，不接受补查请求
+    registry = [SimpleNamespace(hypothesis_id=k, statement=v)
+                for k, v in ops_state.SCENARIO_A_HYPOTHESES.items()]
+    ops_diagnosis._fill_hypothesis_statements(payload, registry)
     diagnosis = ops_state.OpsDiagnosis.model_validate(payload)
     incident_id = int(incident.get("id") or 0)
     gated = [ops_diagnosis._gate_verdict(v, index=evidence_log.index, incident_id=incident_id)

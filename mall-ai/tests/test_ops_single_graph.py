@@ -134,3 +134,46 @@ def test_single_case_plan_is_none_when_analyst_says_no_action():
     res = _run_single(case, corpus)
     assert res["diagnosis"]["recommended_action"] is None
     assert res["plan_draft"] is None
+
+
+def test_single_case_retries_once_and_backfills_statement():
+    """单图臂补齐两层解析容错（L3a 同族，两臂同尺）：analyst 首发非法 JSON ⇒ 回喂重试一次；
+    重试输出省略 statement ⇒ 按 `SCENARIO_A_HYPOTHESES` 注册表回填后过校验（不再炸 OpsDiagnosis）。"""
+    import json as _json
+    calls = []
+
+    valid_no_statement = _json.dumps({
+        "incident_type": "PAY_ORDER_MISMATCH", "hypotheses": [{"id": "H1", "owner": "A", "state": "unknown", "why": "无相关证据"}],
+        "missing_evidence": [], "recommended_action": None, "recommended_params": {},
+        "risk_hint": "L0", "confidence": 0.1})
+
+    async def ex(messages):
+        calls.append(messages)
+        return "not-json" if len(calls) == 1 else valid_no_statement
+
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+
+    async def pay_query(_sn):
+        return {"ok": True, "data": {}}
+
+    async def timeline(_oid):
+        return {"ok": True, "data": {"history": []}}
+
+    async def trade_events(_oid):
+        return {"ok": True, "data": []}
+
+    tools_for = sg.build_single_tools(db_query=lambda sql, params: [], pay_query=pay_query,
+                                      order_timeline=timeline, trade_events=trade_events,
+                                      evidence_sink=log.sink)
+    incident = {"id": 7, "order_id": 7, "order_sn": "SO-EVAL-7",
+                "incident_no": "INC-T", "type": "PAY_ORDER_MISMATCH", "severity": 2,
+                "title": "t", "detected_at": "2026-10-26T00:00:00"}
+    res = asyncio.run(sg.run_single_case(
+        incident=incident, tools_for=tools_for, evidence_log=log, executor=ex,
+        allowed_actions=ops_actions.enabled_action_names(),
+        action_params=ops_actions.action_param_map()))
+    assert len(calls) == 2                                  # 首发失败 + 回喂重试一次（有界）
+    assert calls[1][:-1] == calls[0]        # 原始消息不动，尾部只追加一条纠偏 user
+    assert calls[1][-1]["role"] == "user" and "not valid JSON" in calls[1][-1]["content"]
+    hyp = res["hypotheses"][0]
+    assert hyp["id"] == "H1" and hyp["statement"] == ops_state.SCENARIO_A_HYPOTHESES["H1"]
