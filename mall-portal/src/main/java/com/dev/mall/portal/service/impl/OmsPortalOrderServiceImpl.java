@@ -1029,14 +1029,22 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
      * 自增序号来自 Redis 按日期分键的计数器。
      */
     private String generateOrderSn(OmsOrder order) {
-        StringBuilder sb = new StringBuilder();
         String date = new SimpleDateFormat("yyyyMMdd").format(new Date());
         String key = REDIS_DATABASE+":"+ REDIS_KEY_ORDER_ID + date;
         Long increment = redisService.incr(key, 1);
+        return formatOrderSn(date, order.getSourceType(), order.getPayType(), increment);
+    }
+
+    /**
+     * 订单号拼装。sourceType/payType 在契约里可空（不传即不写库），
+     * 空值按 00 段生成；⛔ 让 {@code String.format("%02d", null)} 把字面量 "null" 写进订单号。
+     */
+    static String formatOrderSn(String date, Integer sourceType, Integer payType, long increment) {
+        StringBuilder sb = new StringBuilder();
         sb.append(date);
-        sb.append(String.format("%02d", order.getSourceType()));
-        sb.append(String.format("%02d", order.getPayType()));
-        String incrementStr = increment.toString();
+        sb.append(String.format("%02d", sourceType == null ? 0 : sourceType));
+        sb.append(String.format("%02d", payType == null ? 0 : payType));
+        String incrementStr = Long.toString(increment);
         if (incrementStr.length() <= 6) {
             sb.append(String.format("%06d", increment));
         } else {
