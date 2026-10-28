@@ -5,6 +5,12 @@
 
 ## 1. 两层门禁的划分（默认命令必须还能离线裸跑）
 
+**2026-10-28 R9 正式现值（D113 解冻后完整合跑，不是旁记或分次拼接）**：IT **628/628**，102 类，F=E=skip=0；admin **236/41类**、search **5/1类**、portal **387/60类**。最终一枪 10:59:10.270542~11:57:23，Maven `Total time: 58:11 min`，启动前哨兵至完成约 **58:13**，`BUILD SUCCESS / MVN_EXIT=0`。reactor 模块汇总、逐类日志、按起跑前 cutoff 过滤的102份XML三法均为628；源码102类与报告集合完全相等，漏类/多类均0。命令为 `mvn -o -fae -pl mall-portal,mall-search,mall-admin test -Dtest=*IT -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false`，argLine 使用 AGENTS §5 低内存档（Xmx448m，UTF-8及attach参数齐）。
+
+沿革：正式IT基线 **602→628（+26：admin +11、portal +15）**，旧档是2026-10-21的组合读数；本轮没有新增或删除测试方法，增量属于期间已落地测试的补测入账。两次失败枪（首跑admin 41F/2E；第二枪portal 3F/3E）均保留，修复仅涉及陈旧测试前置/钉值及用户认可的现契约迁移，未放宽生产守卫或真实库权限。默认门禁最终 **810/810 / 49.995 s**（54+362+48+330+16，159份XML与模块汇总相等），时间线与权限回退两发变异各恰红1格、源码字节还原。
+
+证据：`Plan1/AUTOPILOT_STATE.md` §R9七；`.qoder-tmp/r9-closeout-final-combined.log`、同前缀 `-cutoff.txt`/`-evidence.json`、`r9-closeout-final-reports/`；默认门禁 `r9-closeout-final-gate.log`。以下表内旧数字均为历史，不覆盖本段与队列现值。
+
 | 层 | 命令 | 依赖 | 现状 |
 |----|------|------|------|
 | 纯单测（默认） | `mvn -o test` | 无 | 🔴 **2026-10-01 批98 更正：下面这串是 09-28 的历史读数，⛔ 别当现值** —— **现值只认队列 `baseline_gate`**（🔴 2026-10-02 批125 现读 = **311** = common 32 + admin 68 + search **37** + portal **164** + gateway **10**；「295」是批98 当时值）；**以下为历史**：205 条全绿（09-28 03:1x 实跑 BUILD SUCCESS / 30.256 s，逐模块 `mall-common` 32 + `mall-admin` 22 + `mall-search` **16** + `mall-portal` **126** + `mall-gateway` **9**，F=E=skip=0；本行此前一直写「72 条」= 2026-09-22 17:33:42 的历史读数，且**从未把 `mall-gateway` 这个模块列进这张表**，差 130 条 ⇒ 批52 翻面，旧数链保留在此：72（09-22）→ 99 → 106 → 117 → 120 → 136 → 147 → 150 → 165 → 166 → 178 → 185 → 193 → 198 → 202（批38）→ **205**（批53-1，+3 = `SeckillWindowRelativeFixtureTest`）。现行真值同时看 `AGENTS.md` §5/§6 与队列 `baseline_gate`）。根 pom `test.excludedGroups=integration`（`:34`），surefire 用它（`:339`） |

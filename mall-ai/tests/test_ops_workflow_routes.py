@@ -27,6 +27,7 @@ import pytest
 import app.routes_ops as routes_ops
 from app import db_ops, ops_workflow as wf
 from app import ops_workflow_runner as runner
+from app import ops_workflow_store as store
 from conftest import GOOD_TICKET, INTERNAL_TOKEN, SESSION_ID
 
 TEST_URL_ENV = "MALL_OPS_TEST_MYSQL"
@@ -414,7 +415,11 @@ async def test_incident_missing_404_create_then_all_steps_pending(build_app):
 
 @pytest.mark.skipif(not _url(), reason=f"缺 {TEST_URL_ENV}（真库档）")
 async def test_tick_reports_action_disabled_with_zero_writes(build_app):
-    """⑧：tick ⇒ ACTION_DISABLED（S1 未启用），且没有 plan 行、步骤仍 PENDING。"""
+    """⑧：tick ⇒ ACTION_DISABLED（S3 未启用），且没有 plan 行、该步仍 PENDING。
+
+    沿革：未启用负样本原用 S1（execute_approved_refund），2026-10-28（MO-R9）它按用户口径
+    翻 enabled 后改用 S3（reconcile_member_integration，L3 禁令保留）；判据意图不变。
+    """
     conn = _direct_conn()
     run_id = None
     incident_id = None
@@ -428,16 +433,22 @@ async def test_tick_reports_action_disabled_with_zero_writes(build_app):
         assert status == 202
         run_id = int(body["data"]["run_id"])
 
+        # S1/S2 已翻 enabled ⇒ 显式绕行到首个未启用步（S3）
+        assert store.advance_step(conn, run_id=run_id, step_no=1,
+                                  from_status=wf.STEP_PENDING, to_status=wf.STEP_SKIPPED)
+        assert store.advance_step(conn, run_id=run_id, step_no=2,
+                                  from_status=wf.STEP_PENDING, to_status=wf.STEP_SKIPPED)
+
         status, body, _ = await _req(app, "POST", f"/ops/workflows/{run_id}/tick", json_body={})
         assert status == 200
         assert body["data"]["kind"] == runner.TICK_ACTION_DISABLED
-        assert body["data"]["step_no"] == 1
-        assert "execute_approved_refund" in body["data"]["detail"]
+        assert body["data"]["step_no"] == 3
+        assert "reconcile_member_integration" in body["data"]["detail"]
 
-        # 完全不写：无 plan 行 + 步骤仍 PENDING + run 仍 RUNNING
+        # 完全不写：无 plan 行 + 该步仍 PENDING + run 仍 RUNNING
         assert _plan_count(conn, incident_id) == 0
         with conn.cursor() as cur:
-            cur.execute("SELECT status FROM ops_workflow_step WHERE run_id=%s AND step_no=1",
+            cur.execute("SELECT status FROM ops_workflow_step WHERE run_id=%s AND step_no=3",
                         (run_id,))
             assert cur.fetchone()["status"] == wf.STEP_PENDING
             cur.execute("SELECT status, current_step FROM ops_workflow_run WHERE id=%s", (run_id,))
@@ -475,6 +486,13 @@ async def test_repeated_ticks_over_all_active_runs_are_idempotent(build_app):
             else:
                 run_b = int(body["data"]["run_id"])
 
+        # 沿革：本测试原依赖 S1 未启用 ⇒ tick 零写；S1 已翻 enabled（MO-R9，2026-10-28）后
+        #   两个 run 都显式绕行 S1/S2，落到首个未启用步（S3）上验证「反复 tick 幂等且零写」。
+        for run_id in (run_a, run_b):
+            for step_no in (1, 2):
+                assert store.advance_step(conn, run_id=run_id, step_no=step_no,
+                                          from_status=wf.STEP_PENDING, to_status=wf.STEP_SKIPPED)
+
         # 一次"全量推进" = 对全部活动 run 各推一步；连续两轮
         for _round in range(2):
             for run_id in (run_a, run_b):
@@ -483,7 +501,7 @@ async def test_repeated_ticks_over_all_active_runs_are_idempotent(build_app):
                 assert status == 200
                 assert body["data"]["kind"] == runner.TICK_ACTION_DISABLED
 
-        # 两轮之后：仍是"无 plan 行、六步全 PENDING"（与一轮等价）
+        # 两轮之后：仍是"无 plan 行、S3~S6 四步 PENDING"（与一轮等价）
         assert _plan_count(conn, incident_a) == 0
         assert _plan_count(conn, incident_b) == 0
         for run_id in (run_a, run_b):
@@ -491,7 +509,7 @@ async def test_repeated_ticks_over_all_active_runs_are_idempotent(build_app):
                 cur.execute("SELECT COUNT(*) AS n, SUM(status=%s) AS pending"
                             " FROM ops_workflow_step WHERE run_id=%s",
                             (wf.STEP_PENDING, run_id))
-                assert cur.fetchone() == {"n": 6, "pending": 6}
+                assert cur.fetchone() == {"n": 6, "pending": 4}
                 cur.execute("SELECT status, current_step FROM ops_workflow_run WHERE id=%s",
                             (run_id,))
                 assert cur.fetchone() == {"status": wf.RUN_RUNNING, "current_step": 0}

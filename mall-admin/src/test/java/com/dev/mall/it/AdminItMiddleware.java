@@ -80,7 +80,10 @@ final class AdminItMiddleware {
      * 评论 AI 的 2 表 + 2 视图（+4）、ops 十表（+10）、`ops_trade_event`（+1）。
      * <strong>别“顺手统一”成一个数</strong>：三个模块各自灌什么不一样，把三处改成同一个数就是拿断言去迁就假设。
      */
-    private static final int EXPECTED_TABLES = 101;   // L1b/d/f + L1c：+ ops_trade_fact / ops_message_attempt / ops_observation_snapshot / ops_trace_link
+    private static final int EXPECTED_TABLES = 102;   // L1b/d/f + L1c 四表之上，L1a 证据补偿队列表 ops_evidence_backlog 归并进
+                                                      // upgrade-ops-tables.sql 后钉值没跟（2026-10-28 复测：脚本全集实测 102）。
+                                                      // 与 R7 修 OpsRoutineBehaviorIT 表数 12→19 同族；ops 表全集 18 张见该脚本 §3.1~§3.19，
+                                                      // ops_trade_event 另由 upgrade-trade-event-ledger.sql 建
 
     private static volatile boolean started;
 

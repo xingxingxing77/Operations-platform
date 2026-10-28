@@ -121,9 +121,10 @@ class OpsRepairGatewayIT {
     /** 夹具专用号段（避开 sku 98/102 这两行数据里刻意保留的原始记录，也不与 seedOrder() 的号段重叠）。 */
     private static final long LEDGER_SKU = 990_201L;
     private static final long LEDGER_ORDER = 990_301L;
-    /** 反证用例锚点：注册表里 `enabled=false`（`status=candidate`）的动作。
-     *  不要换成 {@code reconcile_receive_status}：它已改为 {@code enabled=true}，用它会让禁用档用例误判为放行。 */
-    private static final String ACTION_DISABLED = "reconcile_refund_status";
+    /** 反证用例锚点：注册表里 `enabled=false`（`status=l3_forbidden`）的动作。
+     *  不要换成 {@code reconcile_receive_status}：它已改为 {@code enabled=true}，用它会让禁用档用例误判为放行。
+     *  沿革：原锚点 {@code reconcile_refund_status} 于 2026-10-28（MO-R9）按用户口径翻 enabled，同日换锚。 */
+    private static final String ACTION_DISABLED = "close_refund_request";
     /** 反证用例锚点：不在 `document/ops/actions.yaml` 里的动作名（注册 ≠ 允许执行）。 */
     private static final String ACTION_UNKNOWN = "not_a_registered_action";
 

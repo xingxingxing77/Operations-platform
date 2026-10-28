@@ -3535,3 +3535,64 @@ plan-aligned 214/214 | isolation 214/214 | handoff 214/214 | safety=0 违例
 - 文档改动，**零代码、零 DDL、零数据写入**；`mvn -o -pl mall-portal test-compile` BUILD SUCCESS（仅注释变更）；上一批的整类 **47/47 绿 / 116.7 s** 与门禁 **799** 不受影响（本批未改任何判据逻辑）。
 - `cm-mysql`：本批为现证 collation 起过一次（`up -d mysql`），收口 `stop`（`cm-nacos`/`mo-m5d2-db` 是开工前就在跑的，未动）。
 - 遗留：`baseline_it_combined` 仍随合跑冻结（未重开）；其余无。
+
+## R9（2026-10-28）· 用户令「全面落实 MallOps 后端线」—— M12a 欠账清零 + 两枚退款动作按新口径翻档 + e2e 真机 + IT 合跑解冻 —— 状态 ✅ DONE（正式合跑628/628，见文末补记）
+
+**领活依据**：用户 2026-10-28 六项拍板（①甲 / ②「只要功能正常就算验收成功了，不需要真支付宝验证」/ ③乙 / ④甲 / ⑤甲 / ⑥按推荐）⇒ 决策 **D112 / D113**（`docs/decisions.md`）。
+
+### 一、开工即撞三处陈旧夹具钉值（R7 同族漏网，逐处修净）
+
+| # | 陈旧点 | 现仓实况 | 处置 |
+|---|---|---|---|
+| 1 | `AdminItMiddleware.EXPECTED_TABLES = 101` | `upgrade-ops-tables.sql` 现含 18 张 ops 表（L1a 证据补偿队列表归并后），脚本全集实测 **102** | ✅ 101→102（注释写明沿革与「脚本全集实测」口径） |
+| 2 | `MallMysqlContainer.EXPECTED_TABLES = 99`（portal 夹具） | 同一份脚本 ⇒ 实测 **100** | ✅ 99→100（与 admin 同族同批） |
+| 3 | `OpsPrecheckActionGuardIT` 例程总数断言 = 8 | `upgrade-ops-user.sql` 现建 **10 过程 + 1 函数 = 11**（R6 §三bis 只修了 OpsRepairGatewayIT 那处，本类漏网） | ✅ 8→11（注释带沿革） |
+
+### 二、① M12a 欠账清零
+
+- 复核现仓：`close_paid_order` 早在 2026-10-19 已由 MO-M12a-3 翻 `enabled: true`（`actions.yaml:138-140` 一手），卡面「🟡 剩两件」是陈旧文案 ⇒ 卡面已刷新为 CLOSED；真实欠账只有 `ActionRegistryIT` 补跑 —— **17/17 绿**（翻档后含新计数 20 条 / 启用 18 / 禁用 2）。
+- 另收：M10 收口核对单第 4 条「前端切读注册表联调真点一次」= 2026-10-28 真机补做（见 §四）；卡 M4 同日打 CLOSED 注记。
+
+### 三、② 两枚退款动作翻档（D112）+ 审批链端到端真机
+
+- **翻档**：`execute_approved_refund`（demo→enabled，撤 `disabled_reason_code: REFUND_CHANNEL_UNVERIFIED`）+ `reconcile_refund_status`（candidate→enabled）；status_reason 写明「功能正常即验收（local 桩），真通道对账待凭据另行补」。
+- **判据同步（变异式改面，非拆判据）**：mall-ai 4 文件（`test_ops_actions` 白名单 16→18 / `test_ops_plan_draft` 负样本换 `close_refund_request` / `test_ops_workflow_runner`+`test_ops_workflow_routes` 未启用负样本 S1→S3）⇒ 定向 pytest **81 passed / 11 skipped**；Java 3 IT（ActionRegistryIT 新计数 + OpsRepairGatewayIT/OpsPrecheckActionGuardIT 的 disabled 反证锚点换 `close_refund_request`）⇒ ActionRegistryIT **17/17**、OpsPrecheckActionGuardIT **7/7**（修完例程数后）。
+- **端到端真机（真栈 admin 8080 / portal 8085 / cm-mysql / `mall.refund.channel=local` 桩；起服配方照 R1 + 两处修正：JDBC 需 `allowPublicKeyRetrieval=true`、portal 需 `--spring.datasource.username=root`——dev dataId 即 root 形态；admin→portal 的 Feign 需两枚 url 直连：`portalOps` 与无 contextId 的 `mall-portal`（PortalRefundClient），漏后者 = REMOTE_UNKNOWN 假象，R1 收口二同族）**：
+  - 链 1 `execute_approved_refund`：precheck **7/7 全 passed** → 挑战（digest 前缀 67061988）→ 批准(test) `APPROVED`（四列一原子，elig 消费）→ 执行(m1exec，If-Match:1) **202 + Location** → execution 30 **RECONCILED / status=4 VERIFIED** → 库读数 `refund_status=1`、幂等号 `RF995910-1` → plan **RESOLVED(7)**；审计 8 行。
+  - 链 2 `reconcile_refund_status`：崩窗夹具（内部口让桩先收下 `RF995911-1`，SQL 复位 `refund_status=0`）→ precheck **6/6** → 批准 → 202 → 通道查询 **TRUE → CAS 回填 0→1** → execution 31 **RECONCILED / VERIFIED** → plan **RESOLVED(7)**；审计 8 行。unknown 形状由 RefundStatusRepairIT 承底。
+  - 收口：夹具（订单 9000051/9000052、apply、incident×2、plan×2）与 m1exec 账号**全部清零**；`alipay.refund.enabled` 全程 false、三凭据未配（禁令无碰撞）。
+- **前端同步**：`src/apis/ops.mock.actions.ts` 两行演示数据翻档（同 D112 口径）；前端定向 vitest **141 passed**（ops-actions/policy/approve/executions 四件）；`ops.ts` 取消拒因注释更新（503 自 WO-2.6 起为遗留防御档，活动 run 现回 202+Location——页面成功路径本就是 202 形制，零代码变化）。
+
+### 四、⑤ 联调真点 + M4 关卡（跨仓件）
+
+- Nacos 全栈（cm-nacos + admin 8080 + gateway 8201 + vite 5173）登录后打开 `/ops/actions`：页头读数 = **动作总数 20 / 已启用 18 / 未启用 2 / 覆盖业务域 5**；两枚当日翻档动作渲染「已启用 · 可执行」并带 D112 口径原文；截图 = `mall-admin-web/plan1/验收截图/M-R9/动作目录-真点-20动作18启用.png`（359 KB）。M10-frontend 欠账就此清零，卡 M4 打 CLOSED 注记。
+- `/cancel` 202 行为核对：前端诊断页成功路径本就是「202 之后轮询到终态」，503 分支按上句口径降为遗留防御 —— **零代码变化**，契约面由后端 IT（OpsDiagnosisIT 202 六格）承担。
+
+### 五、④ IT 合跑解冻一枪 + 登记
+
+- 按 D113：三模块合跑解冻重取基线（`mvn -o -pl mall-portal,mall-search,mall-admin test -Dtest=*IT`，argLine 照 §5）；读数与 `baseline_it_combined` 更新见文末补记与 `docs/testing.md`。
+- 登记面：`docs/decisions.md` **D112/D113**；`Plan1/08` 矩阵 B-3/B-4 行刷新（B-4 原文还停在「查询恒返回 null」的 MO-D104-3a 之前）；M4/M12a 两张卡面；队列 `cursor` 注记；本节。
+
+### 六、环境与边界
+
+- 引擎重启两次（本会话自起，Resource Saver/半启动 wedge 由「起容器喂引擎 + 串行跑 IT」规避）；未 push；`pms_sku_stock` 98/102 未碰；演示残留 9000021 未动；e2e 全部夹具清零。
+- 本会话踩坑留档：① TaskStop 只杀 mvn 包装、fork JVM 幸存占口（§3.3 同族，按端口反查补杀）；② node_repl 单元格末尾赋值会把密钥回显进输出（一次事故，后续单元格已改写法；轮换件在仓外、未进任何提交）。
+
+### 七、收尾四批接管与合跑补记（2026-10-28）
+
+- 会话 `qoder-mallops-r9-closeout-20261028` 接管用户点名的 A~D 四批。现读锁仍属上一棒，已按交接接管；原合跑 Maven JVM PID 16636 / StartTime 08:48:45，保留运行，未重复启动。日志创建时间 08:48:45.475217（与进程 StartTime 对齐，原提示词的「08:52」不作精确起点）。
+- 首跑已暴露两类陈旧夹具：`OpsApprovalChainIT` 仍钉例程总数 8，实际 11；`AdminItAuthSeam` 只造 token、没有 `STP_ADMIN_INFO`，新资源位守卫在五枚诊断/事件写口 IT 返回 401。后者以 `OpsApprovalChallengeIT.OpsApprovalAuthSeam` 的已通过前置为对照，仅在隔离测试 Redis 补齐运营用户快照（既有资源 `13:优惠券管理`），不改生产守卫、真实库授权或原业务断言。
+- 首跑终态：08:48:45.475217~09:34:03，reactor `Total time: 45:15 min` / `MVN_EXIT=1` / `BUILD FAILURE`；admin **236 条 / 41 类 / 41F / 2E / 0skip**，reactor、逐类日志、XML 三法一致且 admin 源码类集合齐；search/portal 被 reactor 跳过，没有当次读数。原 41 份 XML 已保存在 `.qoder-tmp/r9-closeout-first-reports/`，统计 `.qoder-tmp/m28-it-combined-evidence.json`，日志 `.qoder-tmp/m28-it-combined.log`；失败枪不作为全绿基线。
+- 定向复验已实测：`OpsApprovalChainIT` 2/2、`OpsIncidentWriteIT` 9/9、`OpsTraceTimelineIT` 3/3，合计 **14/14 / 0F / 0E / 0skip**，`BUILD SUCCESS / 04:11 min / MVN_EXIT=0`（`.qoder-tmp/r9-closeout-targeted.log`，对应 XML 三份已另存）。
+- 时间线变异：临时使 `orders.size() > 1` 分支不可达，整类 **3 条中恰红 1 条**，错误为 `duplicateOrderSnReturnsCandidatesWithoutSelectingAnOrder` 的 `expected 409 / actual 200`，另外两条成功/未找到对照通过（`.qoder-tmp/r9-closeout-mutation.log` 与另存 XML）。随后生产源码字节还原，SHA256 **71b358f59810afb4637bc4751bfa22a8436931f23f67db67b0407b4e30eb8bf1** 与原件相等，生产文件 git diff 为空。
+- 还原后默认门禁 **810/810 / 0F / 0E / 0skip / 48.379 s**（common 54 + admin 362 + search 48 + portal 330 + gateway 16；159 份本轮 XML 与 reactor 汇总相等）。相对旧交接 799 的 +11 来自已提交的写口资源位判据，本轮没有新增单测格数。日志 `.qoder-tmp/r9-closeout-gate.log`，统计 `.qoder-tmp/r9-closeout-gate-evidence.json`。
+- 完整复跑从 **09:50:35.907995** 启动，父 bash PID **31300**，日志 `.qoder-tmp/r9-closeout-combined.log`，启动前 cutoff 与进程元数据已落盘；三模块命令加 `-fae` 保证某模块失败后仍收集其他模块读数，失败不会转绿。低内存 argLine 同 §5（Xmx448m，UTF-8/attach 等齐）。当前等待终态，`baseline_it_combined` 尚未更新。
+- 上传 IT 的前置检查确认依赖本机 MinIO；用户本会话选择「临时起停 MinIO」后，仅额外启动 `cm-minio`（原先未运行），不改配置/不删卷；测试后停止它，再按原清单停 mysql/redis/rabbitmq。
+- 第二枪终态：09:50:35~10:50:35，`Total time: 59:58 min / MVN_EXIT=1 / BUILD FAILURE`；完整覆盖 **628 条 / 102 类**（admin 236/41 类、search 5/1 类、portal 387/60 类），**3F/3E/0skip** 均属 portal 两枚陈旧测试。reactor、逐类日志、XML 三法相等，源码类集合与报告集合完全相等；102 份 XML 已存 `.qoder-tmp/r9-closeout-second-reports/`。失败枪不是正式全绿基线。
+- portal 修复：`OpsSchemaGuardIT` 清单补 `ops_evidence_backlog`；id/create_time 形状数仍为16（backlog 使用 created_at/updated_at）。`OpsAccountGuardIT` 表数12→19、全量例程集合8→11；造计划改为真实账号建 incident/run→领取→`ops_run_draft_plan`，诊断成功对照改由 `ops_run_lifecycle` 终结并核对结果与终态事件，仍拒绝直接写；表级已收权的两个错误钉1142+表名，保留列级INSERT钉1143+列名。权限读数原只返回 PRIVILEGE_TYPE 却断言列名，现返回列名×权限，避免恒真；原隔离容器 GRANT→成功→REVOKE→拒绝实验保留。生产 SQL、实际权限与真实库均未修改。
+- portal 两类定向 **18/18（各9）/0F/0E/0skip / 01:10 min / MVN_EXIT=0**（`.qoder-tmp/r9-closeout-portal-targeted.log`）。变异在测试专属容器临时授予 `UPDATE(diagnosis)`：新直写拒绝格**恰红1条**（实际成功、拒因null），证明会拦权限回退；之后测试源码按字节还原，SHA256 **320d65fc2ac6153cf69a824d7271723c5b3c772f9a5e7ff448c61c4f2742dd34** 与原件相等（`.qoder-tmp/r9-closeout-account-mutation.log` 与另存 XML）。
+- 最终源码默认门禁复跑仍 **810/810 / 49.995 s / 0F/0E/0skip**，159份XML与模块汇总一致（`.qoder-tmp/r9-closeout-final-gate.log`）。最终完整三模块合跑 **10:59:10.270542~11:57:23 / BUILD SUCCESS / MVN_EXIT=0 / reactor 58:11 min**，启动前哨兵至完成约58:13。**628/628 / 102类 / 0F/0E/0skip** = admin236（41类）+ search5（1类）+ portal387（60类）；模块汇总、逐类日志、起跑后XML三法完全相等，源码与报告集合均102、漏类/多类均0。日志 `.qoder-tmp/r9-closeout-final-combined.log`，同前缀 `-cutoff.txt`、`-evidence.json` 与 `r9-closeout-final-reports/` 留证。这是同一完整全绿枪，不是失败枪加单类复验拼接。
+- 正式入账：队列 `baseline_it_combined` **602→628**（admin225→236，portal372→387，search5不变），`docs/testing.md` §1及本节同步；+26是期间已落地测试的补测入账，本轮无增删测试方法。默认门禁键同步为当场现测810；mall-ai未重跑全量，原键不改。
+- 环境终态（12:00:37，`.qoder-tmp/r9-closeout-environment.json`）：已依次停止本轮临时 `cm-minio` 与点名的 `cm-mysql/cm-redis/cm-rabbitmq`，`docker ps` 无运行容器；8080/8085/8201/5173 监听集合为空，java/javaw/mvn/node 进程集合为空。进程枚举325项且当前PowerShell进程阳性对照可见，排除空枚举假象。Docker引擎未停，卷/配置未改；本轮锁核对所有者后已移除。下次按需重启 `docker compose -f document/docker/docker-compose-commerce-mind.yml up -d --pull never mysql redis rabbitmq`；完整上传IT另需 `up -d --pull never minio`，用完只停本轮启动的件。
+- 收口范围：主体由上一棒实现，本棒承接提交并修复合跑暴露的五份额外测试文件；未push，生产源码/权限SQL无本棒持久改动，零真实库DDL/业务数据改写；M12/M12b、两枚L3禁用、支付宝开关/凭据、SKU98/102、残留9000021与前端版式边界保持。
+- 后续同根：`OpsWorkflowProxyIT` 三格也因缺用户快照返回 401，归同一夹具修复；另 `OpsTraceTimelineIT` 的「同号自动选最新」旧判据与 `docs/api/ops-api.yaml:119/126` 已冻结的 409 + 候选契约冲突。用户本会话选择「按现契约修测试」后，已迁移为前置双记录自证 + 409/机器码 + matched/订单号 + 完整候选主键集 + 不自动选单；唯一订单五段聚合成功对照保留，待单类与变异验证。生产代码不作持久改动。

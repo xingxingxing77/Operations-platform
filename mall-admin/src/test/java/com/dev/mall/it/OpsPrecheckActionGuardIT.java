@@ -50,7 +50,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * <p>precheck 返回的 checks[] 原本只有四类（plan_status_precheckable / incident_active /
  * command_digest_computable / precondition_snapshot:*），没有一条核验动作的注册与启用状态；
  * Java 侧对动作注册表只有 actionRegistry.list()/schema() 两个只读入口，也没有任何执行前的
- * enabled 判定。于是指向 enabled=false 动作（本测试用 reconcile_refund_status，状态 candidate）
+ * enabled 判定。于是指向 enabled=false 动作（本测试用 close_refund_request，状态 l3_forbidden；
+ * 沿革：原锚点 reconcile_refund_status 于 2026-10-28 MO-R9 翻 enabled 后换锚）
  * 的计划照样能通过 precheck 拿到令牌，只能靠 execute 阶段失败兜底。本测试把这条守卫固定为
  * checks[] 中的 action_registered_and_enabled 检查项。
  *
@@ -86,8 +87,9 @@ class OpsPrecheckActionGuardIT {
 
     /** 注册表里 enabled=true 的动作，用作守卫应放行的正向样例。 */
     private static final String ACTION_ENABLED = "reconcile_order_payment";
-    /** 注册表里 enabled=false、status=candidate 的动作，用作守卫应拦截的反例。 */
-    private static final String ACTION_DISABLED = "reconcile_refund_status";
+    /** 注册表里 enabled=false、status=l3_forbidden 的动作，用作守卫应拦截的反例
+     *  （沿革：原锚点 reconcile_refund_status 于 2026-10-28 MO-R9 翻 enabled 后换锚）。 */
+    private static final String ACTION_DISABLED = "close_refund_request";
     /** 未登记进 document/ops/actions.yaml 的动作名，用作未注册动作的反例（注册不等于允许执行）。 */
     private static final String ACTION_UNKNOWN = "not_a_registered_action";
 
@@ -231,7 +233,9 @@ class OpsPrecheckActionGuardIT {
         assertThat(rc).as("mysql CLI 退出码（stderr=%s）", trim(err, 260)).isEqualTo(0);
         assertThat(err).as("stderr 里不许有 ERROR").doesNotContain("ERROR");
         assertThat(scalarLong("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"))
-                .as("容器内例程总数（7 过程 + 1 函数；MO-D104-5 起）").isEqualTo(8);
+                .as("容器内例程总数（10 过程 + 1 函数 = 11；三枚补登记例程 ops_run_append_evidence /"
+                    + " ops_run_draft_plan / ops_detect_upsert_incident 由 R6 §三bis 登记，2026-10-28 本类同口径跟进 ——"
+                    + " 同族钉值 OpsRepairGatewayIT:395 已在 R6 修过）").isEqualTo(11);
     }
 
     @AfterAll
@@ -289,7 +293,7 @@ class OpsPrecheckActionGuardIT {
 
     @Test
     @Order(2)
-    @DisplayName("组2 反证：action=reconcile_refund_status(enabled=false/candidate) ⇒ passed=false + blocking 点名该动作")
+    @DisplayName("组2 反证：action=close_refund_request(enabled=false/l3_forbidden) ⇒ passed=false + blocking 点名该动作")
     void disabledActionIsBlockedWithNamedReason() throws Exception {
         long plan = seedPlan(ACTION_DISABLED);
 

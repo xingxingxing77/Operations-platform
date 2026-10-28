@@ -154,10 +154,9 @@ actions:
     recovery_policy: "已发通道未回 ⇒ 报 unknown 待 B-4 查询能力（不猜成功）；同键重放安全"
     verifier: "V1：refund_status==1（markRefundSuccessOnce 的 CAS，成功只一次）；V2：该订单名下已无未归还的已核销券（markRefunded 的券回退半）。🟠 偏差（如实记）：积分/成长值冲销**没有独立验证读数**——冲销是 ums_member.integration/growth 纯增量直写、无明细账（D-5 同根），⛔ 硬凑第三格只能抄写口自证"
     impl_ref: "执行链（MO-WRAP-W5 本地桩形状档）：网关执行器 OpsRepairGateway#buildExecutors（B-3 项，本地调 OmsOrderReturnApplyService#refund → Feign → portal /internal/returnApply/{id}/refund）→ AlipayRefundServiceImpl.java:64-124（状态门/物流单号门/金额门/bindRefundTrade 幂等）+ PortalPaymentDao.xml:24-31,41-46；判定集 V1/V2 OpsRepairVerifier#verifyExecuteApprovedRefund（Readings#refundExecutionState）；IT=ExecuteApprovedRefundStubIT 4 格（本地桩档）"
-    enabled: false
-    status: demo
-    status_reason: "MO-WRAP-W5（2026-10-20）本地桩形状档已过（阶段 5 第二梯队，用户令「按推荐做」）：ExecuteApprovedRefundStubIT 4 格（成功链/幂等重放/状态门拒/物流单号门拒，刀=桩返 false 恰红①②）+ admin 执行器/验证器（判定格 4 枚，刀摘 V2 恰红 1）。🔴 enabled 保持 false（REFUND_CHANNEL_UNVERIFIED）：翻档前置 = 三样凭据配齐 + 真通道一手读数 + 审批链端到端，届时独立成批"
-    disabled_reason_code: REFUND_CHANNEL_UNVERIFIED
+    enabled: true
+    status: enabled
+    status_reason: "MO-R9（2026-10-28）功能验收翻档：审批链端到端真机读数齐（挑战 / 四列原子批准 / 职责分离 / 202 受理 → portal 退款 → local 桩通道成功 → V1 refund_status=1 + V2 未归还券=0 → RECONCILED/VERIFIED/RESOLVED，读数见 Plan1/AUTOPILOT_STATE.md §R9）。验收口径 = 用户 2026-10-28 令「功能正常即验收，不需要真支付宝验证」⇒ 真通道对账不作为验收前置，凭据到位后另行补真通道读数；MO-WRAP-W5 本地桩形状档 4 格与 ExecuteApprovedRefundStubIT 继续承底"
 
   - action_id: reconcile_refund_status
     domain: B
@@ -171,9 +170,9 @@ actions:
     recovery_policy: "查不到 ⇒ 保持 unknown（不猜）"
     verifier: "以通道查询为权威回填；unknown 也是合法终态"
     impl_ref: "执行件（MO-WRAP-W4 方案甲）：portal InternalOpsReconcileController#refundStatus → OpsReconcileServiceImpl#reconcileRefundStatus（通道查询 TRUE→1 / FALSE→2 / null→保持 unknown）→ 通道 AlipayRefundChannel.java:151-176（MO-D104-3a 真查询）；admin 侧 PortalOpsClient#refundStatus + 网关执行器 OpsRepairGateway#buildExecutors（B-4 项）；判定集 V1/V2 OpsRepairVerifier#verifyRefundStatus（Readings#refundStatusState）；IT=RefundStatusRepairIT 4 格（本地桩档）"
-    enabled: false
-    status: candidate
-    status_reason: "MO-WRAP-W4（2026-10-20）执行链已齐：portal 查询+回填口（本地桩 4 格三发制：首绿 4/4、刀摘 TRUE 回写恰红②、sha 还原全等）+ admin 执行器/验证器（判定格 4 枚：首红=摘分支恰红 3 → 首绿 29/29 → 刀摘 unknown-INCONCLUSIVE 早退恰红 1）。🔴 enabled 保持 false 是正确形态非欠账（D104 第 4 条）：翻档前置 = 支付宝三样凭据配齐 + 真通道一手读数 + 审批链端到端，届时独立成批"
+    enabled: true
+    status: enabled
+    status_reason: "MO-R9（2026-10-28）功能验收翻档：审批链端到端真机读数齐（挑战 / 批准 / 职责分离 / 202 受理 → portal 按幂等号向通道查询 TRUE → CAS 回填 refund_status 0→1 → V1 终态收敛 + V2 幂等号在位 → RECONCILED/VERIFIED/RESOLVED，读数见 Plan1/AUTOPILOT_STATE.md §R9）；通道查不到时保持 unknown 是合法终态（RefundStatusRepairIT 4 格承底）。验收口径 = 用户 2026-10-28 令「功能正常即验收，不需要真支付宝验证」⇒ 真通道对账不作为验收前置"
 
   - action_id: close_refund_request
     domain: B

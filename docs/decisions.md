@@ -1981,3 +1981,18 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 - **翻案条件（三条同时成立才立批）**：① 出现**有业务动作**的第二消费者（⛔ 只 ack 不算）；② 接受 at-least-once 并复用 `idempotency_key` 去重；③ 用户**单独一句**准新增**隔离**拓扑（`mall.trade.event.*`，不动既有两族任何参数）。
 - **施工前置已落纸面**：`plan/2026-10-26-D104-7d-维持D2与翻案前置.md`（拓扑形态 / relay 抢占-确认为 at-least-once 的状态机 / T7~T10 判据 / 回滚 “先关开关再删队列”）。
 - **边界**：零代码、零 DDL、零拓扑改动；`M9` 的 T1~T6 与 `ops_trade_event` 一律不动。
+
+## D112(两枚退款动作按用户口径「功能正常即验收，不需要真支付宝验证」翻 enabled —— 审批链端到端真机补齐，真通道对账降级为「凭据到位后另行补读数」) 2026-10-28 用户令「②只要功能正常就算验收成功了，不需要真支付宝验证；其他的按推荐做」⇒ 本会话落码
+
+- **裁决内容**：`execute_approved_refund`（原 demo/REFUND_CHANNEL_UNVERIFIED）与 `reconcile_refund_status`（原 candidate）翻 `enabled=true / status=enabled`；MO-WRAP-W4/W5 时代写下的翻档前置「三样凭据配齐 + 真通道一手读数」自本令起**不再作为验收阻塞**，替换为「local 桩通道功能验收（IT 形状档 + 审批链端到端）」；真通道对账读数改为**可选项**，等用户配置支付宝凭据时按 D92 纪律另行补一批，⛔ 不因它挂账。
+- **L3 禁令不动**：`close_refund_request` / `reconcile_member_integration` 两枚 l3_forbidden 照旧永不自主执行；`alipay.refund.enabled` 照旧 false、三凭据照旧不配（AGENTS §2）。
+- **一手读数（2026-10-28，真栈 admin 8080 / portal 8085 / cm-mysql / local 桩）**：两链各走完 precheck(7/7、6/6 全 passed) → 挑战 → 批准(test，四列一原子) → 职责分离(m1exec 执行，202 受理) → 终态：链 1 `execute_approved_refund` = execution 30 RECONCILED / V1 `refund_status=1` / V2 未归还券=0 / 幂等号 `RF995910-1` 落库 / plan RESOLVED(7)；链 2 `reconcile_refund_status` = 崩窗夹具（桩先收下 `RF995911-1` 再把 `refund_status` 复位 0）→ 通道查询 TRUE → CAS 回填 0→1 → execution 31 RECONCILED / plan RESOLVED(7)；两链审计行各 8 行（PRECHECK/SUBMIT_APPROVAL/APPROVE/EXECUTE…），夹具与临时账号清零。脚本 = `.qoder-tmp/m28-r9/e2e_refund.py`。
+- **同步面**：`document/ops/actions.yaml` 两行翻档；`ActionRegistryIT`（16→18 / 4→2 / disabledStatuses 只剩 l3_forbidden / m11RefundStatusRow 改判）；`OpsRepairGatewayIT` 与 `OpsPrecheckActionGuardIT` 的 disabled 反证锚点换 `close_refund_request`；mall-ai `test_ops_actions`（白名单 16→18）/ `test_ops_plan_draft`（负样本换锚）/ `test_ops_workflow_runner` 与 `test_ops_workflow_routes`（未启用负样本 S1→S3）；前端 `src/apis/ops.mock.actions.ts` 演示数据同步。
+- **翻案条件**：用户重新要求「真通道读数才算验收」⇒ 走 D92 配凭据补一批，两行 status_reason 已写明落点。
+
+## D113(评测遗留「提高判定果断度」维持现状 + 四件运维耐久项继续挂账、巡检常驻部署待用户明示) 2026-10-28 用户令「其他的按推荐做」⇒ 本会话落档
+
+- **③ 果断度调优 = 维持现状**：六枪数据已齐（multi Top-1 2.83 vs single 3.67，unknown 倾向为主要失分形状），修法撞「改提示词语义」黄线 + PREREG「⛔ 工具面/判分器不动」，用户选择不立项；登记为已知缺口，复评条件 = 出现产品口径「弱证据下该不该敢判 supported」时另行成批。
+- **⑥ 四件运维耐久项继续挂账**：24h 耐久（已随 L1g 功能验收口径豁免）、检测器账号拆分、L1e 采样率/容量/保留期实测、（见 §R9）——无新授权不排期。
+- **独立巡检常驻部署**：部署包已交但**不在用户机器上擅自挂常驻**（先例 = 批287 每日备份计划任务按用户令删除、「要挂由用户明说」）；部署需要目标环境与用户明示授权，本线只保持部署包可用。
+- **同日顺手收口**：① ActionRegistryIT 欠跑补齐（17/17，M12a 卡面欠账清零）；② IT 合跑按用户令解冻一枪重取基线（读数见 §R9 与 docs/testing.md）。

@@ -1,10 +1,14 @@
 package com.dev.mall.it;
 
 import cn.dev33.satoken.stp.StpUtil;
+import com.dev.mall.common.constant.AuthConstant;
+import com.dev.mall.common.dto.UserDto;
 import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcBuilderCustomizer;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+
+import java.util.List;
 
 /**
  * 给四张 admin 集成测试提供「已登录」的默认请求头。
@@ -36,6 +40,12 @@ public class AdminItAuthSeam {
             // 放在 lambda 里（MockMvc 构建期）而不是 bean 方法体里：那时上下文已完全就绪，
             // 不依赖本 bean 与 sa-token 各 bean 的创建顺序。
             String token = StpUtil.createLoginSession(IT_ADMIN_ID);
+            // 业务写口还读取会话中的资源位快照；仅有 token 不构成完整的运营账号。
+            UserDto user = new UserDto();
+            user.setId(IT_ADMIN_ID);
+            user.setUsername("it-ops-operator");
+            user.setPermissionList(List.of("13:优惠券管理"));
+            StpUtil.getSessionByLoginId(IT_ADMIN_ID).set(AuthConstant.STP_ADMIN_INFO, user);
             builder.defaultRequest(
                     MockMvcRequestBuilders.get("/").header("Authorization", "Bearer " + token));
         };

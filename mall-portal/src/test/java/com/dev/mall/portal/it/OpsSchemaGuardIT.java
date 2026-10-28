@@ -78,9 +78,9 @@ class OpsSchemaGuardIT {
     void opsTablesExistWithCommonColumns() {
         String names = one("SELECT GROUP_CONCAT(table_name ORDER BY table_name) FROM information_schema.tables"
                 + " WHERE table_schema = DATABASE() AND table_name LIKE 'ops\\_%'");
-        assertThat(names).as("03 §3.1-3.19 的十八表清单").isEqualTo(String.join(",",
+        assertThat(names).as("03 §3.1-3.19 的十九表清单（含证据补偿队列）").isEqualTo(String.join(",",
                 List.of("ops_audit_event", "ops_detect_cursor", "ops_diagnosis_event", "ops_diagnosis_run",
-                        "ops_fault_injection", "ops_incident", "ops_incident_evidence", "ops_job_heartbeat",
+                        "ops_evidence_backlog", "ops_fault_injection", "ops_incident", "ops_incident_evidence", "ops_job_heartbeat",
                         "ops_message_attempt", "ops_observation_snapshot", "ops_reconcile_receipt",
                         "ops_repair_execution", "ops_repair_plan", "ops_trace_link", "ops_trade_event", "ops_trade_fact",
                         "ops_workflow_run", "ops_workflow_step")));
@@ -88,12 +88,12 @@ class OpsSchemaGuardIT {
         // 公共列补齐（共享建表脚本的片段省略不写，执行脚本必须显式加，漏了这条断言就会失败）
         // 口径分两族：只增事实表（fact/attempt/observation）要 id + create_time；
         // 可变状态的十二表还要 update_time 且带 ON UPDATE；
-        // `ops_detect_cursor` 与 `ops_job_heartbeat` 是两处例外（单列字符串主键 + updated_at，无 id/create_time）。
+        // cursor/heartbeat 无 id/create_time，evidence_backlog 的时间列使用 created_at/updated_at。
         assertThat(count("SELECT COUNT(*) FROM (SELECT table_name FROM information_schema.columns"
                 + " WHERE table_schema = DATABASE() AND table_name LIKE 'ops\\_%'"
                 + " AND column_name IN ('id','create_time')"
                 + " GROUP BY table_name HAVING COUNT(DISTINCT column_name) = 2) t"))
-                .as("除 cursor 与 heartbeat 外的十六表都要有 id/create_time").isEqualTo(16);
+                .as("除 cursor、heartbeat、evidence_backlog 外的十六表都要有 id/create_time").isEqualTo(16);
 
         assertThat(count("SELECT COUNT(*) FROM (SELECT table_name FROM information_schema.columns"
                 + " WHERE table_schema = DATABASE() AND table_name LIKE 'ops\\_%'"

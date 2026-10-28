@@ -10,9 +10,9 @@
   另两条：缺参数 ⇒ `PARAMS_MISSING` 且不写任何数据；动作未启用 ⇒ `ACTION_DISABLED` 且不写任何数据
   （该步只能 SKIPPED 或转人工处理，编排层不代为起草计划）。
 
-当前注册表的启用状态（见 `actions.yaml`）：六步里只有 S2/S4/S5 启用；
-S1（execute_approved_refund）/S3（reconcile_member_integration）/S6（close_refund_request）均未启用
-⇒ 真库档按"SKIPPED 绕行"走完整个链，这也验证了未启用步骤的降级路径可用。
+当前注册表的启用状态（见 `actions.yaml`）：六步里 S1（execute_approved_refund，2026-10-28 MO-R9
+按用户口径「功能正常即验收」翻档）/S2/S4/S5 启用；S3（reconcile_member_integration）/S6（close_refund_request）
+未启用 ⇒ 真库档的未启用降级路径改用 S3 验证，全链档对已启用步仍可显式 SKIPPED 绕行（绕行路径本身也是判据）。
 """
 
 from __future__ import annotations
@@ -112,17 +112,22 @@ def _cleanup(conn, run_id: int, incident_id: int) -> None:
 
 @pytest.mark.skipif(not _url(), reason=f"缺 {TEST_URL_ENV}（真库档）")
 def test_action_disabled_and_params_missing_are_both_zero_write():
-    """S1 未启用（退款通道尚未接通）⇒ ACTION_DISABLED；S4 缺 sku_id ⇒ PARAMS_MISSING——两种情况都不许写库。"""
+    """S3 未启用（L3 禁令保留，永不自主执行）⇒ ACTION_DISABLED；S4 缺 sku_id ⇒ PARAMS_MISSING——两种情况都不许写库。
+
+    沿革：未启用负样本原用 S1（execute_approved_refund），2026-10-28（MO-R9）它按用户口径翻 enabled
+    后改用 S3；判据意图（未启用步零写库）不变。
+    """
     conn = _conn()
     run_id = None
     try:
         run_id, _ = store.create_run(conn, incident_id=990041, order_id=990042,
                                      scenario="cancel_paid_partially_shipped_order")
-        out1 = runner.tick(conn, run_id, step_params={})       # S1 execute_approved_refund = false
-        assert out1.kind == runner.TICK_ACTION_DISABLED and out1.step_no == 1
-        assert _plan_count(conn, 990041) == 0                  # 未写任何计划
+        # S1/S2 已启用 ⇒ 本轮显式绕行（绕行路径本身也是判据）
         _skip(conn, run_id, 1)
         _skip(conn, run_id, 2)
+        out1 = runner.tick(conn, run_id, step_params={})       # S3 reconcile_member_integration = false
+        assert out1.kind == runner.TICK_ACTION_DISABLED and out1.step_no == 3
+        assert _plan_count(conn, 990041) == 0                  # 未写任何计划
         _skip(conn, run_id, 3)
         out2 = runner.tick(conn, run_id, step_params={})       # S4 缺 sku_id
         assert out2.kind == runner.TICK_PARAMS_MISSING and out2.step_no == 4
@@ -140,7 +145,7 @@ def test_full_loop_s2_s4_s5_reaches_done_with_s1_s3_s6_skipped():
     try:
         run_id, _ = store.create_run(conn, incident_id=990051, order_id=990052,
                                      scenario="cancel_paid_partially_shipped_order")
-        _skip(conn, run_id, 1)                                 # S1 未启用 ⇒ 本轮绕行
+        _skip(conn, run_id, 1)                                 # S1 已翻 enabled（MO-R9，2026-10-28）⇒ 本轮仍显式绕行走 S2 起草路径
 
         # S2：order_id 自动补（空 dict）⇒ 建计划；步 WAITING_APPROVAL + plan_id 指针
         out1 = runner.tick(conn, run_id, step_params={})

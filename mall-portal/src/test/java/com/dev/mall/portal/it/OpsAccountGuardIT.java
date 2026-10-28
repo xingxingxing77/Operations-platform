@@ -15,7 +15,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -225,8 +227,8 @@ class OpsAccountGuardIT {
 
     private static String columnPrivileges(String grantee, String table) {
         try (Connection c = root(); PreparedStatement ps = c.prepareStatement(
-                "SELECT PRIVILEGE_TYPE FROM information_schema.COLUMN_PRIVILEGES"
-                        + " WHERE GRANTEE = ? AND TABLE_SCHEMA = 'mall' AND TABLE_NAME = ?")) {
+                "SELECT CONCAT(UPPER(COLUMN_NAME), ':', PRIVILEGE_TYPE) FROM information_schema.COLUMN_PRIVILEGES"
+                        + " WHERE GRANTEE = ? AND TABLE_SCHEMA = 'mall' AND TABLE_NAME = ? ORDER BY COLUMN_NAME, PRIVILEGE_TYPE")) {
             ps.setString(1, "'" + grantee + "'@'%'");
             ps.setString(2, table);
             List<String> out = new ArrayList<>();
@@ -286,20 +288,54 @@ class OpsAccountGuardIT {
         }
     }
 
-    /** 用 ops_writer 获准的列集建一行合法的计划草案（不带 status 与审批列），给后面的负向用例当底数。 */
     private static long seedPlanViaWriter() {
-        try (Connection c = as("ops_writer", writerPwd); Statement s = c.createStatement()) {
-            // 不能写死 (incident_id=1,version=1)：本类的用例会多次建草案，第二次就会撞唯一键 uk_ops_plan_version
-            //    （那是"同一事件同一版本只能有一条计划"的约束在起作用，不是夹具缺陷），所以用计数器把每次的种子分开
-            int seq = SEED_SEQ.incrementAndGet();
-            s.executeUpdate("INSERT INTO mall.ops_repair_plan(incident_id,version,action,preconditions,risk_level,reason,created_by)"
-                    + " VALUES (" + seq + ",1,'reconcile_order_payment','{}',2,'seed','agent')", Statement.RETURN_GENERATED_KEYS);
+        long runId = seedRunnableRun();
+        Map<String, String> claim = callAsWriter("ops_run_lifecycle", String.valueOf(runId), "1",
+                "'account-guard'", "600", "0", "NULL", "NULL");
+        assertThat(claim.get("result_code")).as("起草前必须真正领取 run").isEqualTo("CLAIMED");
+        Map<String, String> draft = callAsWriter("ops_run_draft_plan", String.valueOf(runId),
+                "'account-guard'", claim.get("new_fence"), "'reconcile_order_payment'", "'{}'", "'{}'",
+                "2", "'L1'", "'seed'");
+        assertThat(draft.get("result_code")).as("计划唯一合法入口").isEqualTo("DRAFTED");
+        long planId = Long.parseLong(draft.get("plan_id"));
+        assertThat(oneLong("SELECT COUNT(*) FROM mall.ops_repair_plan p JOIN mall.ops_diagnosis_run r"
+                + " ON r.incident_id=p.incident_id WHERE p.id=" + planId + " AND r.id=" + runId
+                + " AND p.status=1 AND p.version=1")).as("草案已落入对应事件且保持初态").isEqualTo(1);
+        return planId;
+    }
+
+    private static long seedRunnableRun() {
+        long incidentId = seedIncidentViaWriter();
+        try (Connection c = as("ops_writer_admin", writerAdminPwd); Statement s = c.createStatement()) {
+            s.executeUpdate("INSERT INTO mall.ops_diagnosis_run(incident_id,queue_deadline_at) VALUES ("
+                    + incidentId + ", DATE_ADD(NOW(), INTERVAL 120 SECOND))", Statement.RETURN_GENERATED_KEYS);
             try (ResultSet rs = s.getGeneratedKeys()) {
-                rs.next();
+                assertThat(rs.next()).isTrue();
                 return rs.getLong(1);
             }
         } catch (SQLException e) {
-            throw new IllegalStateException("ops_writer 建草案失败（列级 INSERT 清单漂了？）：" + e.getMessage(), e);
+            throw new IllegalStateException("建可领取 run 失败：" + e.getMessage(), e);
+        }
+    }
+
+    private static Map<String, String> callAsWriter(String routine, String... literalArgs) {
+        try (Connection c = as("ops_writer", writerPwd); Statement s = c.createStatement()) {
+            assertThat(s.execute("CALL mall." + routine + "(" + String.join(",", literalArgs) + ")"))
+                    .as("过程返回结果集").isTrue();
+            Map<String, String> result = new LinkedHashMap<>();
+            try (ResultSet rs = s.getResultSet()) {
+                assertThat(rs.next()).as("过程返回一行").isTrue();
+                for (int i = 1; i <= rs.getMetaData().getColumnCount(); i++) {
+                    result.put(rs.getMetaData().getColumnLabel(i), rs.getString(i));
+                }
+                assertThat(rs.next()).as("过程不返回多行").isFalse();
+            }
+            while (s.getMoreResults() || s.getUpdateCount() != -1) {
+                assertThat(s.getResultSet()).as("不得额外返回结果集").isNull();
+            }
+            return result;
+        } catch (SQLException e) {
+            throw new IllegalStateException("受控过程调用失败：" + routine, e);
         }
     }
 
@@ -321,21 +357,19 @@ class OpsAccountGuardIT {
     void objectsAndAccountsMatchTheLedgerAfterScript() {
         provision();
         assertThat(count("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='mall' AND TABLE_NAME LIKE 'ops\\_%'"))
-                .as("十二表（MO-M12wf 起：ops 九表 + ops_trade_event + 工作流两表）").isEqualTo(12);
+                .as("十九表（原十二表之后补齐检测、心跳、证据补偿与观测四表）").isEqualTo(19);
         assertThat(one("SELECT GROUP_CONCAT(ROUTINE_NAME ORDER BY ROUTINE_NAME)"
-                + " FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"
-                + " AND ROUTINE_NAME IN ('ops_lock_execution_auth','ops_approve_plan','ops_plan_transition',"
-                + "'ops_event_append','ops_budget_apply','ops_request_cancel','ops_run_lifecycle','ops_compute_command_digest')"))
-                .as("7 过程 + 1 函数，一枚不多一枚不少")
-                .isEqualTo("ops_approve_plan,ops_budget_apply,ops_compute_command_digest,ops_event_append,"
-                        + "ops_lock_execution_auth,ops_plan_transition,ops_request_cancel,ops_run_lifecycle");
+                + " FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME LIKE 'ops\\_%'"))
+                .as("10 过程 + 1 函数，全量集合不漏补证据、起草与检测归并过程")
+                .isEqualTo("ops_approve_plan,ops_budget_apply,ops_compute_command_digest,ops_detect_upsert_incident,"
+                        + "ops_event_append,ops_lock_execution_auth,ops_plan_transition,ops_request_cancel,"
+                        + "ops_run_append_evidence,ops_run_draft_plan,ops_run_lifecycle");
         assertThat(one("SELECT GROUP_CONCAT(DISTINCT ROUTINE_TYPE) FROM information_schema.ROUTINES"
                 + " WHERE ROUTINE_SCHEMA='mall' AND ROUTINE_NAME LIKE 'ops\\_%'"))
                 .as("过程与函数的类型别写反").isEqualTo("FUNCTION,PROCEDURE");
         assertThat(one("SELECT GROUP_CONCAT(DISTINCT DEFINER) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='mall'"
-                + " AND ROUTINE_NAME IN ('ops_approve_plan','ops_plan_transition','ops_lock_execution_auth',"
-                + "'ops_event_append','ops_budget_apply','ops_request_cancel','ops_run_lifecycle','ops_compute_command_digest')"))
-                .as("七枚对象定义者同一").isEqualTo("ops_definer@%");
+                + " AND ROUTINE_NAME LIKE 'ops\\_%'"))
+                .as("全部十一枚对象定义者同一").isEqualTo("ops_definer@%");
         assertThat(count("SELECT COUNT(*) FROM mysql.user WHERE user IN ('ops_reader','ops_writer','ops_writer_admin','ops_definer')"))
                 .isEqualTo(4);
         assertThat(one("SELECT account_locked FROM mysql.user WHERE user='ops_definer'")).as("定义者账户登录后不可用").isEqualTo("Y");
@@ -458,13 +492,16 @@ class OpsAccountGuardIT {
         assertThat(errorOf("ops_writer", writerPwd,
                 "INSERT INTO mall.ops_repair_plan(incident_id,version,action,preconditions,risk_level,reason,created_by,status)"
                         + " VALUES(96,1,'reconcile_order_payment','{}',2,'fake','agent',4)")).matches("(1142|1143):.*");
-        // 列级拒绝的区分点：错误消息必须点到那一列（plan/run/event/execution 的列级拒绝都报 1143
-        //    `denied ... for column 'x'`，表级拒绝才报 1142，因此不能通篇只断言 1142）
-        assertDenied(errorOf("ops_writer", writerPwd,
+        // 计划 INSERT 与 run UPDATE 已整条直写通道收权，拒绝应在表级发生。
+        String planInsertError = errorOf("ops_writer", writerPwd,
                 "INSERT INTO mall.ops_repair_plan(incident_id,version,action,preconditions,risk_level,reason,created_by,status)"
-                        + " VALUES(95,1,'reconcile_order_payment','{}',2,'fake','agent',4)"), "for column 'status'");
-        assertDenied(errorOf("ops_writer", writerPwd,
-                "UPDATE mall.ops_diagnosis_run SET budget_limit=7777.0000 WHERE id=1"), "for column 'budget_limit'");
+                        + " VALUES(95,1,'reconcile_order_payment','{}',2,'fake','agent',4)");
+        assertDenied(planInsertError, "for table 'ops_repair_plan'");
+        assertThat(planInsertError).startsWith("1142:");
+        String runUpdateError = errorOf("ops_writer", writerPwd,
+                "UPDATE mall.ops_diagnosis_run SET budget_limit=7777.0000 WHERE id=1");
+        assertDenied(runUpdateError, "for table 'ops_diagnosis_run'");
+        assertThat(runUpdateError).startsWith("1142:");
         // 这一条报 1142 而非 1143：`ops_writer_admin` 对 plan 既无表级也无列级 UPDATE，服务器在表级就拒了，
         //    走不到列检查。错误码落在哪一级本身就是有效信息（1143 只在账号对该表持有其他列级授权时才会出现）
         assertDenied(errorOf("ops_writer_admin", writerAdminPwd,
@@ -516,16 +553,22 @@ class OpsAccountGuardIT {
     @Test
     void runBudgetAndLifecycleColumnsAreNotWritable() {
         provision();
-        try (Connection c = as("ops_writer", writerPwd); Statement s = c.createStatement()) {
-            s.executeUpdate("INSERT INTO mall.ops_diagnosis_run(incident_id) VALUES (1)");
-        } catch (SQLException e) {
-            throw new IllegalStateException("ops_writer 建 run 失败（列级 INSERT 清单漂了？）：" + e.getMessage(), e);
-        }
-        long runId = oneLong("SELECT id FROM mall.ops_diagnosis_run ORDER BY id DESC LIMIT 1");
-
-        // 正向校验：获准列必须改得动
-        assertThat(errorOf("ops_writer", writerPwd,
-                "UPDATE mall.ops_diagnosis_run SET diagnosis='{\"x\":1}' WHERE id=" + runId)).isNull();
+        long runId = seedRunnableRun();
+        assertThat(one("SELECT CONCAT(budget_limit,'|',budget_reserved,'|',last_event_seq,'|',status,'|',fence) FROM mall.ops_diagnosis_run WHERE id=" + runId))
+                .as("新行只能取 DDL 默认值").isEqualTo("2.0000|0.0000|0|1|0");
+        Map<String, String> claim = callAsWriter("ops_run_lifecycle", String.valueOf(runId), "1",
+                "'account-guard'", "600", "0", "NULL", "NULL");
+        assertThat(claim.get("result_code")).isEqualTo("CLAIMED");
+        Map<String, String> finish = callAsWriter("ops_run_lifecycle", String.valueOf(runId), "4",
+                "'account-guard'", "600", claim.get("new_fence"), "3", "'{\"diagnosis\":{\"x\":1}}'");
+        assertThat(finish.get("result_code")).as("受控过程仍能写入诊断结果").isEqualTo("FINISHED");
+        assertThat(one("SELECT CONCAT(JSON_UNQUOTE(JSON_EXTRACT(diagnosis,'$.x')),'|',status)"
+                + " FROM mall.ops_diagnosis_run WHERE id=" + runId)).isEqualTo("1|3");
+        assertThat(count("SELECT COUNT(*) FROM mall.ops_diagnosis_event WHERE run_id=" + runId
+                + " AND event_type='run_completed'")).as("受控写入带终态事件").isEqualTo(1);
+        assertDenied(errorOf("ops_writer", writerPwd,
+                "UPDATE mall.ops_diagnosis_run SET diagnosis='{\"x\":2}' WHERE id=" + runId),
+                "for table 'ops_diagnosis_run'");
 
         // 预算四列 / 序号水位 / 生命周期列：UPDATE 与 INSERT 两条通道都点名单列测
         for (String col : List.of("budget_limit = 9999.0000", "budget_reserved = 5", "budget_settled = 5",
@@ -543,11 +586,9 @@ class OpsAccountGuardIT {
         // 建 run 时显式带预算初值必须被拒，回读证明新行只有 DDL 默认值
         assertThat(errorOf("ops_writer", writerPwd,
                 "INSERT INTO mall.ops_diagnosis_run(incident_id,budget_limit,budget_reserved,last_event_seq) VALUES(2,9999.0000,5,99)"))
-                .matches("(1142|1143):.*");
-        assertThat(one("SELECT CONCAT(budget_limit,'|',budget_reserved,'|',last_event_seq,'|',status,'|',fence) FROM mall.ops_diagnosis_run WHERE id=" + runId))
-                .as("新行只能取 DDL 默认值").isEqualTo("2.0000|0.0000|0|1|0");
+                .matches("1143:.*").contains("for column 'budget_limit'");
 
-        // 一条 UPDATE 里混改允许列与禁止列时，必须整句拒绝且无任何部分写入（这是列级权限校验最容易漏的形状）
+        // 诊断与预算混合直写也必须整句拒绝，受控过程已写入的结果不能被覆盖。
         assertThat(errorOf("ops_writer", writerPwd,
                 "UPDATE mall.ops_diagnosis_run SET diagnosis='{\"y\":2}', budget_limit=8888.0000 WHERE id=" + runId))
                 .matches("(1142|1143):.*");

@@ -31,8 +31,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <ol>
  *   <li>聚合形状：响应五段（order/history/returns/incidents/executions）必须各自真实带出夹具数据对应的行，
  *       不允许"四段是空数组也算通过"；</li>
- *   <li>同号多行：{@code order_sn} 没有唯一约束，命中多条时 matched 回显条数，order 段取最新一条
- *       （id 最大），保证修复/诊断上下文按最新订单状态展示；</li>
+ *   <li>同号多行：{@code order_sn} 没有唯一约束，返回 409 与完整候选集，不自动选择订单；</li>
  *   <li>查无此单返回 404 与 ORDER_NOT_FOUND。</li>
  * </ol>
  *
@@ -163,16 +162,25 @@ class OpsTraceTimelineIT {
     }
 
     @Test
-    @DisplayName("命中多条：matched 回显 2 且 order 段取最新（id 最大）")
-    void matchedEchoesDuplicatesAndLatestWins() throws Exception {
+    @DisplayName("同号多单：409 + 全部候选，不自动选择最新订单")
+    void duplicateOrderSnReturnsCandidatesWithoutSelectingAnOrder() throws Exception {
         seedOrder(ORDER_ID, 0);
-        seedOrder(ORDER_ID_LATEST, 4); // 同号更新的那行（已关）——它必须成为 order 段
+        seedOrder(ORDER_ID_LATEST, 4);
+        assertThat(scalar("SELECT COUNT(*) FROM oms_order WHERE order_sn='" + ORDER_SN + "'"))
+                .as("前置：同一订单号确实对应两条记录").isEqualTo(2);
 
         mockMvc.perform(get("/ops/orders/" + ORDER_SN + "/timeline"))
-                .andExpect(status().isOk())
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(409))
+                .andExpect(jsonPath("$.message").value("ORDER_SN_AMBIGUOUS"))
                 .andExpect(jsonPath("$.data.matched").value(2))
-                .andExpect(jsonPath("$.data.order.order_id").value((int) ORDER_ID_LATEST))
-                .andExpect(jsonPath("$.data.order.status").value(4));
+                .andExpect(jsonPath("$.data.order_sn").value(ORDER_SN))
+                .andExpect(jsonPath("$.data.candidates.length()").value(2))
+                .andExpect(jsonPath("$.data.candidates[*].order_id").value(
+                        org.hamcrest.Matchers.containsInAnyOrder((int) ORDER_ID, (int) ORDER_ID_LATEST)))
+                .andExpect(jsonPath("$.data.candidates[*].order_sn").value(
+                        org.hamcrest.Matchers.contains(ORDER_SN, ORDER_SN)))
+                .andExpect(jsonPath("$.data.order").doesNotExist());
     }
 
     @Test

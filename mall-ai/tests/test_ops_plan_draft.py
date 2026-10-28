@@ -91,11 +91,12 @@ def test_draft_preconditions_serialize_as_json_object_for_digest():
 def test_draft_spec_refuses_unregistered_and_disabled_actions():
     """起草白名单 = 注册表中 `enabled=true` 的动作：未注册与未启用都拒绝。"""
     assert ops_actions.draft_spec("no_such_action_at_all") is None
-    # 已注册但 enabled=false（execute_approved_refund：退款通道未验）⇒ 同样不在起草白名单
-    # 沿革：run_timeout_cancel_sweep → reconcile_receive_status 先后被启用（MO-A4，2026-10-19），
+    # 已注册但 enabled=false（close_refund_request：L3 禁令保留，永不自主执行）⇒ 同样不在起草白名单
+    # 沿革：run_timeout_cancel_sweep → reconcile_receive_status → execute_approved_refund
+    #       先后被启用（末次 = MO-R9 2026-10-28，用户口径「功能正常即验收」翻档），
     #       负样本改用当前仍 disabled 的动作；判据意图不变。
-    assert ops_actions.action_status("execute_approved_refund") is not None
-    assert ops_actions.draft_spec("execute_approved_refund") is None
+    assert ops_actions.action_status("close_refund_request") is not None
+    assert ops_actions.draft_spec("close_refund_request") is None
 
 
 def test_reconcile_action_params_contract_declares_amount():

@@ -140,12 +140,16 @@ class ActionRegistryIT {
             }
         }
 
-        // 未启用动作要有可机器判定的原因码（如退款通道未验证 ⇒ REFUND_CHANNEL_UNVERIFIED）；
-        // 面向人的说明只写在中文 status_reason 里
+        // 已启用动作不许带禁用原因码（execute_approved_refund 于 2026-10-28 MO-R9 按用户口径
+        // 「功能正常即验收」翻档后与 reconcile_order_payment 同口径；REFUND_CHANNEL_UNVERIFIED 档退役）。
+        // 阳性对照：抽查一条已知动作的逐字段读数（防"20 条全是壳"）。
         JsonNode refund = find(items, "execute_approved_refund");
         assertThat(refund).as("注册表必须有 execute_approved_refund").isNotNull();
-        assertThat(refund.path("disabled_reason_code").asText())
-                .as("通道未验的机器码").isEqualTo("REFUND_CHANNEL_UNVERIFIED");
+        assertThat(refund.path("enabled").asBoolean())
+                .as("MO-R9 功能验收翻档（2026-10-28）⇒ enabled=true").isTrue();
+        assertThat(refund.path("disabled_reason_code").isNull()
+                || refund.path("disabled_reason_code").isMissingNode())
+                .as("已启用动作无禁用原因码").isTrue();
         JsonNode enabledAction = find(items, "reconcile_order_payment");
         assertThat(enabledAction.path("disabled_reason_code").isNull()
                 || enabledAction.path("disabled_reason_code").isMissingNode())
@@ -168,7 +172,7 @@ class ActionRegistryIT {
     }
 
     @Test
-    @DisplayName("未启用动作全量回显：4 条 enabled=false 各带档位与原因；阳性对照=16 条在启用档（含 4 只读 + 12 条已翻档动作）")
+    @DisplayName("未启用动作全量回显：2 条 enabled=false 各带档位与原因；阳性对照=18 条在启用档（含 4 只读 + 14 条已翻档动作）")
     void disabledActionsEchoedWithStatusAndReason() throws Exception {
         JsonNode items = fetch("/ops/actions").get("data");
         List<String> disabledStatuses = new ArrayList<>();
@@ -182,18 +186,19 @@ class ActionRegistryIT {
             assertThat(it.path("status_reason").asText())
                     .as(it.path("name").asText() + " 未启用必须带原因").isNotBlank();
         }
-        assertThat(items.size() - enabled).as("未启用条数（20 条 − 16 条已启用；2026-10-20 W1~W5 + R1 翻档后仅剩 4 条 false）")
-                .isEqualTo(4);
+        assertThat(items.size() - enabled).as("未启用条数（20 条 − 18 条已启用；2026-10-28 MO-R9 两枚退款动作翻档后仅剩 2 条 L3 禁令）")
+                .isEqualTo(2);
         // 历史沿革：`reconcile_stock_lock_ledger` 已从 `awaiting_user` 翻成 `candidate`，
         //    `reconcile_order_stock_delta` 已从 `needs_api` 翻成 `candidate`（各自通过安全验收后改判），
-        //    注册表里 `awaiting_user` 与 `needs_api` 两档因此已没有住户；不要为了保住某条断言
+        //    `execute_approved_refund`/`reconcile_refund_status` 已于 2026-10-28（MO-R9）翻 `enabled`；
+        //    注册表里 `awaiting_user`、`needs_api` 与 `demo`(false) 三档因此已没有住户；不要为了保住某条断言
         //    把已验收的动作留在原档位。
-        // 本用例只断言回显里仍有 l3_forbidden + demo 两种"不可执行"档位；
-        //    某个动作的档位再变化时，由它自己对应的用例承担断言（各用例互不牵连）。
-        assertThat(disabledStatuses).as("两种\"不可执行\"档位都在回显里")
-                .contains("l3_forbidden", "demo");
-        assertThat(enabled).as("阳性对照：启用档 16 条（2026-10-20 W1~W5 六条翻档 + R1 两条端到端翻档后为 16）")
-                .isEqualTo(16);
+        // 本用例只断言回显里仍有 l3_forbidden 这一"不可执行"档位（现住户 = close_refund_request +
+        //    reconcile_member_integration 两条 L3 永禁）；某个动作的档位再变化时，由它自己对应的用例承担断言。
+        assertThat(disabledStatuses).as("L3 禁令档位仍在回显里（两条住户）")
+                .containsOnly("l3_forbidden");
+        assertThat(enabled).as("阳性对照：启用档 18 条（2026-10-28 MO-R9 两枚退款动作翻档后为 18）")
+                .isEqualTo(18);
     }
 
     @Test
@@ -217,12 +222,12 @@ class ActionRegistryIT {
     }
 
     @Test
-    @DisplayName("M11 复算 11-1：退款结果查询已接真接口 ⇒ 不再是 needs_api，但通道未验 ⇒ ⛔ 翻 enabled")
+    @DisplayName("M11 复算 11-1：退款结果查询已接真接口 + MO-R9 功能验收端到端 ⇒ enabled")
     void m11RefundStatusRowMatchesTheBuiltQuery() throws Exception {
         JsonNode row = find(fetch("/ops/actions").get("data"), "reconcile_refund_status");
         assertThat(row).as("注册表必须有 reconcile_refund_status").isNotNull();
         assertThat(row.path("status").asText())
-                .as("MO-D104-3a 真查询已接 ⇒ 不再是 needs_api").isEqualTo("candidate");
+                .as("MO-D104-3a 真查询已接 + MO-R9 审批链端到端（2026-10-28）⇒ enabled").isEqualTo("enabled");
         assertThat(row.path("status_reason").asText())
                 .as("界面直接上屏 ⇒ 不许再念「未实现」").doesNotContain("未实现");
         assertThat(row.path("impl_ref").asText())
@@ -230,7 +235,7 @@ class ActionRegistryIT {
         assertThat(row.path("lock_rule").asText())
                 .as("lock_rule 不再挂 TODO(needs_api)").doesNotContain("TODO(needs_api)");
         assertThat(row.path("enabled").asBoolean())
-                .as("通道未验 + 缺审批链端到端 ⇒ ⛔ 翻 enabled").isFalse();
+                .as("MO-R9 功能验收翻档（用户口径：功能正常即验收）⇒ enabled=true").isTrue();
     }
 
     @Test

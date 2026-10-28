@@ -1,4 +1,19 @@
-# Plan1/NEXT_SESSION_PROMPT.md — 2026-10-26（交接：①② 收尾授权令）｜会话 `qoder-evalgaps-20261026` 交接
+# MallOps 后端线交接 — 2026-10-28 R9 收尾四批
+
+> **当前入口**：`AGENTS.md` §0~§7 → `plan/README.md` → 队列状态头七把键与基线 → `Plan1/AUTOPILOT_STATE.md` 末三节（R7/R8/R9）→ 本节。下方 2026-10-26 原交接保留为历史，不能拿旧禁令覆盖 D112/D113 与用户本次指令。
+
+### R9 已验收，勿重复开发或重开合跑
+
+- 主体由上一棒完成：M12a 欠账清零；两枚退款动作按 D112 的 local 桩功能验收口径启用，审批链两链通过；前端真点20动作/18启用，M4 CLOSED。真通道未验，不是本次验收阻塞；D113果断度维持现状、耐久项继续挂账。
+- 最终完整合跑 **628/628、102类、0F/0E/0skip**，2026-10-28 10:59:10~11:57:23，Maven **58:11 min / MVN_EXIT=0**；admin236 + search5 + portal387。三种统计与源码类集合完全一致，不是分次拼接。正式键 `baseline_it_combined=628`、默认门禁 `baseline_gate=810`，已同步 `docs/testing.md` §1和§R9。
+- 本棒额外修复五份陈旧测试：AdminItAuthSeam、OpsApprovalChainIT、OpsTraceTimelineIT、OpsSchemaGuardIT、OpsAccountGuardIT。仅迁移测试前置/计数和既有契约；时间线、权限回退两发变异各恰红1格，源码字节还原。两次失败枪及最终102份报告均保留，原始证据在 `.qoder-tmp/r9-closeout-*`，稳定读数见§R9七。
+- 环境已停净：点名三件mysql/redis/rabbitmq与用户补充批准的临时MinIO均已停止，四端口无监听、java/javaw/mvn/node无存活，本轮锁已删除；Docker引擎与数据卷保留。重启方式见§R9七。
+- 本件随R9两仓本地提交收口，提交身份以各仓 `git log` 为准；仅点名文件入库，既有杂件和临时证据目录不入库，不push。下一棒没有本轮遗留合跑可继承，先核现场，后续新任务由用户另行指定。
+- 边界：M12/M12b纸面不动，L3两枚禁用；`alipay.refund.enabled=false`、三凭据不配；SKU98/102与残留9000021不碰；零真实库DDL；前端B线版式不动；合跑解冻不回退；凭据是否再次轮换由用户决定，不自行轮换或回显。
+
+---
+
+## 历史交接原文（2026-10-26，非当前指令）
 
 > **给谁**：下一个接手 MallOps 后端线的手工会话。本件是唯一交接物，⛔ 凭记忆开工。
 > **读取顺序**：`AGENTS.md` §0~§7 → 队列状态头七把键 → `Plan1/AUTOPILOT_STATE.md` 末三节（L5d / L5e / L3a / L3a 续 / L5d-L2b 续）→ 本件 → 对应批次卡。

@@ -29,11 +29,14 @@ _ENABLED = {"flag_stale_unshipped", "flag_refund_amount_mismatch",
             "reconcile_coupon_quota", "reconcile_order_stock_delta",
             "restore_order_visibility", "handle_return_apply",
             # 2026-10-19：`reconcile_receive_status` 翻 enabled 时漏更新本清单，后补记，共 16 条
-            "reconcile_receive_status"}
+            "reconcile_receive_status",
+            # 2026-10-28（MO-R9）：两枚退款动作按用户口径「功能正常即验收（local 桩端到端）」翻 enabled，16 → 18 条；
+            #   真通道对账不作为验收前置（凭据到位后另行补读数）
+            "execute_approved_refund", "reconcile_refund_status"}
 
 
 def test_enabled_actions_match_registry():
-    """起草白名单 = 注册表里 enabled=true 的全部动作（4 条只读标记 + 受控执行/免审批动作等，共 16 条；从磁盘上的注册表文件实际读取）。"""
+    """起草白名单 = 注册表里 enabled=true 的全部动作（4 条只读标记 + 受控执行/免审批动作等，共 18 条；从磁盘上的注册表文件实际读取）。"""
     assert ops_actions.enabled_action_names() == frozenset(_ENABLED)
     assert len(ops_actions.load_actions()) == 20
 
