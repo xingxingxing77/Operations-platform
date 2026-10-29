@@ -63,3 +63,14 @@
 - ~~30 个死 sprite~~：已删（`b20fa35`），只留 `login-mall.svg`。
 - ~~OSS 分支 / AutoImport / 4 个 devDeps / 空 tsconfig~~：已核查，该删的删、该留的留（见 §4）。
 - 结构合并（26 列表页 / sms 孪生页 / 上传组件 / ScrollBar）：延后，逐类提交。
+
+## 6. 结构合并的阻塞证据（2026-10-29 实试结论）
+
+| 目标 | 试的结果 | 阻塞原因 |
+|---|---|---|
+| 20 个列表页的分页处理函数 → `usePagination(listQuery, getList)` | **已改 20 页、已回退**（类型检查与构建都过，但 vitest **6 文件 8 条红**） | `legacy-*-refusal.spec.ts` 按**源码静态计数**钉住 `getList(` 的消费点（如「五个调用点 = 四个消费方向 + 删除后重读」），其中一条正则还要求 `handleCurrentChange` 后 200 字符内出现 `getList`。判据意图仍成立，但改判据属于判据工程，不是清理批 |
+| `sms/brand` 与 `sms/subject` 孪生页合并 | 未动 | 属 UI 线：本仓 `plan1/00` §1 要求「先出效果图 → 用户确认 → 再写代码 → 交 1440×900 截图」；本轮无浏览器取证 |
+| `ScrollBar` → `el-scrollbar` | 未动 | 同上（1 处调用：侧栏 `Sidebar/index.vue:98`） |
+| `singleUpload` + `multiUpload` 合并 | 未动 | 4 个页面 7 处调用 + 5 个测试文件按**组件路径** mock（`@/components/Upload/singleUpload.vue`）；动路径要同步改 mock，收益 −150 行不抵改动面 |
+
+**给下一轮的口径**：这四项都不是「删零调用」，不能套 §1 的四格判据；要动先立独立批次与各自的判据重基线方案。
