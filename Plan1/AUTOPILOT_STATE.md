@@ -40,6 +40,7 @@
 - **读数**：门禁 `mvn -o test` **810**（54+0+362+48+330+0+16）/ F=E=skip=0 / BUILD SUCCESS / 31.188 s；`mvn -o -pl mall-common,mall-admin,mall-portal compile` BUILD SUCCESS / 13.702 s；净删 **17 文件 +3/−2574 行**。
 - **判据（删除批的牙）**：M1 删 `StpMemberUtil.getSession()` ⇒ `UmsMemberServiceImpl:676/875` 编译失败；M2 删 `RedisService.incr()` ⇒ `RedisServiceImpl:42` 编译失败；两处还原 md5 全等后复编译 BUILD SUCCESS。
 - **跳过（有理由）**：三个空壳 `RedisConfig`（`BaseRedisConfig` 无 `@Configuration`，删壳会让 6 个服务都注册 `RedisTemplate`，属启动形状变化）；网关 `spring.mvc.pathmatch`（1 行、收益≈0）；5 份 `SpringDocConfig` 合并（不动启动配置面）。
+- **前端半批**（`mall-admin-web` `b20fa35`，master）：删 OSS 直传分支（`VITE_USE_OSS` 三档全 false、桶仍是占位）、30 个 sprite（库 22 + 路由 24 图标全命中 `EP_ICON_MAP`，只留 `login-mall`）、`ossPolicyAPI`、3 个零引用 devDeps、3 条空 glob。读数：`npm run build`（含 `vue-tsc`）exit 0 / 16.48 s；vitest **100 文件 1309 例**；`node --test` **149 通过 0 失败**；eslint exit 0；净 36 文件 +11/−241。
 - **台账**：`docs/cleanup-ledger.md`（判据模板 + 逐项零调用证据 + 恢复方式 + 跳过理由）。
 - **环境**：未起任何容器/JVM，无需重启；`plan/.automation.lock` 已删。
 

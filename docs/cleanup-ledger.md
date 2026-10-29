@@ -27,6 +27,11 @@
 | 351 | 2026-10-29 | 根 `src/main/resources/application.yaml` | −3 行 | 根 pom `packaging=pom` ⇒ resources 阶段不执行 | 810 |
 | 351 | 2026-10-29 | `document/sh/mall-{admin,auth,gateway,monitor,portal,search}.sh` 六份 | −98 行 | docs/plan/yml/json/sh 全仓 0 引用 | 810 |
 | 351 | 2026-10-29 | portal `spring-cloud-starter-openfeign` + `@EnableFeignClients` | −6 行 | portal 0 个 `@FeignClient`（全仓客户端都在 mall-admin）；无 `RestTemplate`/`WebClient`/`@LoadBalanced` | 810 |
+| 351（前端仓 `b20fa35`） | 2026-10-29 | `singleUpload`/`multiUpload` 的 OSS 直传分支（`useOss`/`ossUploadUrl`/`dataObj`/`policyByUid`/`ossHttpRequest`） | −188 行 | `VITE_USE_OSS` 三档全 `false`，桶地址仍是 `your-oss-bucket` 占位 ⇒ 不可达；`upload-guard.spec.ts` 未走 OSS 分支 | build + vitest |
+| 351（前端仓 `b20fa35`） | 2026-10-29 | 30 个 sprite（`src/icons/svg/` 只留 `login-mall.svg`） | −30 文件 | 库 `ums_menu` 22 个图标 + 路由 24 个图标全部命中 `EP_ICON_MAP`；唯一未命中是 `login-mall` | build |
+| 351（前端仓 `b20fa35`） | 2026-10-29 | `ossPolicyAPI` + `OssPolicyResult` | −28 行 | 唯一调用方是被删的 OSS 分支 | build |
+| 351（前端仓 `b20fa35`） | 2026-10-29 | devDeps：`fast-glob` / `jiti` / `tinymce-i18n` | −3 行 | 全仓 0 引用 | build + lint |
+| 351（前端仓 `b20fa35`） | 2026-10-29 | `tsconfig.node.json` 三条空 glob（cypress/nightwatch/playwright） | −3 行 | 三个配置文件均不存在 | build |
 
 恢复方式（以上全部）：`git show 35fe8008:<path>`；或上游 `E:\java-agent\mall-swarm` 同名文件（仅包名与署名行不同）。
 
@@ -38,6 +43,7 @@
 - **变异 M2**：删 `RedisService.incr()` ⇒ `RedisServiceImpl.java:42` 方法不会覆盖或实现超类型的方法，编译失败。
 - **还原**：md5 逐字相等（portal `11fbce33cee65d633182e994e8044f08`、RedisService `6516e8b6584a73cb6ec7029bc0cd2cf2`）；复编译 BUILD SUCCESS。
 - **净变更**：17 文件，+3 / −2574 行。
+- **前端半批（`mall-admin-web` `b20fa35`）**：`npm run build`（含 `vue-tsc`）exit 0 / **16.48 s**；vitest **100 文件 / 1309 例全绿**；`node --test` **149 通过 / 0 失败**（151 条，2 条 skip）；`eslint` exit 0；`design-audit` hex **0/0**。净 36 文件 +11/−241。
 
 ## 4. 本批跳过（有理由，不是漏）
 
@@ -46,10 +52,14 @@
 | 三个空壳 `RedisConfig extends BaseRedisConfig {}` | `BaseRedisConfig` **没有** `@Configuration`，三个子类是唯一入口。删壳并给基类加注解 ⇒ admin/portal/gateway/auth/demo/monitor 六个服务都会注册 `RedisTemplate`，属启动形状变化，不是零行为改动 |
 | 网关 `spring.mvc.pathmatch.matching-strategy` | 1 行，WebFlux 不读；收益≈0，不值得动共享 yml |
 | 5 份 `SpringDocConfig` 合并 | 动 5 个模块的启动配置换 232 行，收益/风险不划算 |
+| `unplugin-auto-import`（前端） | `auto-imports.d.ts` 为空**不是**它没用的证据：`vite.config.ts` 里 MO-Fix-E 明确把 resolver 调成 `importStyle: 'sass'` 并写明「哪天有人靠它自动导入 `ElMessage`，拉进来的不能是未换肤的 chalk CSS」⇒ 是刻意留的护栏，删了会把未来的坑放回去 |
+| `utils/validate.ts`（前端） | 有 `tests/unit/utils.spec.ts` 直接按本文件断言 ⇒ 删文件要连测试一起删，净收益为负 |
+| `tsconfig.types.json`（前端） | 给 `src/types` 单独关 `skipLibCheck` 的严格性边界，不是死配置 |
+| `tinymce`（前端 devDep） | `@tinymce/tinymce-vue` 的**直接依赖**，删直接声明也去不掉包，收益为 0 |
 
 ## 5. 待办（前端，未开工）
 
-- `ops.mock` + `ops.mock.actions` 1258 行：**待用户拍板**（删=失去演示/离线能力，且要改盯开关的单测）。
-- 30 个死 sprite：**先查 `ums_menu.icon` 库值**（侧栏图标可能来自 DB），再定删除清单。
-- 其余前端死配置/依赖（OSS 分支、AutoImport、4 个 devDeps、空 tsconfig）。
+- ~~`ops.mock` + `ops.mock.actions` 1258 行~~：用户 2026-10-29 拍板**保留**（演示/离线层，动态 import 不进生产包）。
+- ~~30 个死 sprite~~：已删（`b20fa35`），只留 `login-mall.svg`。
+- ~~OSS 分支 / AutoImport / 4 个 devDeps / 空 tsconfig~~：已核查，该删的删、该留的留（见 §4）。
 - 结构合并（26 列表页 / sms 孪生页 / 上传组件 / ScrollBar）：延后，逐类提交。
