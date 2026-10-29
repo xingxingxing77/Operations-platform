@@ -53,6 +53,7 @@
 | [operations/ai-fallback-observability.md](operations/ai-fallback-observability.md) | **批295 交付件（战役 C3）**：零结果率 / 降级率的**取法** —— 两个来源为什么缺一不可（问题账本只装"没按设计走"的轮 ⇒ 零结果率不在账本里）、一条命令 `jobs/problem_stats.py`、`X-AI-Fallback` 与 `done.aiFallback` 的同义边界（哪四档两边同真、哪两档头补不上）、三对不许混的口径（含评测器 `noanswer` vs 克制发生在 `has_evidence`/`card_items` 两层）、复跑命令与两条工装形状 | ✅ 取法一条命令跑通 + 账本六档与两个零结果码**全部**有活体实证（`probes/p14_fallback_observability.py` 十一相位、零花费闸、判据 10 条 + 变异四发逐发有牙，`docs/testing.md` §100）。🟡 三格在册：`rerankApplied=true` 本机没量（sidecar 没起）、`turn-degraded` 里"精排坏了 vs 没装"分不开（要给账本行补字段 ⇒ 单独成批）、`run5`/`run6` 各 1 发公网的客户端归属 |
 | [operations/query-rewrite-plan.md](operations/query-rewrite-plan.md) | **批275 纸面件（B6）**：查询改写接线的三案取舍（**A** 回答发"结构化前缀"搭车 = 零新增调用但下轮生效 / **B** 检索前加一发改写 = 本轮生效但与 D 定稿"不额外加调用"冲突 / **C** 零 LLM 兜底 = 降级档）、与 A2 的接口红线（零 generation 不破、`has_evidence` 语义不破）、**token 成本预估**（离线批量 999 条 ≈60 万 token；单价未实测 ⇒ 按项目口径只报 token 不折金额）与两层验收判据设计 | ⚪ **未执行 —— 执行权在用户**（战役原文"只做纸面方案 + 报预估"）；待拍三点写在文末 §7 |
 | [security-review.md](security-review.md) | 越权/资损面清单与当前防护落点 | ✅ 凭据面（**Q2**）；**§3 = BUG-B1 九条**、**§4 = BUG-B2 七条 + Q-04**、🆕 **§5 = BUG-B3 八条**（每条带改前/改后实测读数）；§2 表内其余条目仍标「本轮未复验」归 **Q8** |
+| [cleanup-ledger.md](cleanup-ledger.md) | 删除类改动的判据模板与账本：零调用证据 / 门禁不回退 / 阳性对照 / 可逆 | ✅ 批351 建立（2026-10-29）；模板四格，台账逐批追加 |
 
 ---
 

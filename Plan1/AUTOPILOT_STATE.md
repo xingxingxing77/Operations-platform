@@ -34,6 +34,15 @@
 
 ## 3. 最近完成的工作
 
+### 批351｜后端冗余清理（用户令「写成 todolist，严格按流程、实时控制」）— 状态 **✅ DONE**（2026-10-29 09:53~10:2x，零 DDL）
+
+- **范围**：只删零调用，不改签名、不改路由、不动测试。`StpMemberUtil` 两份 2472→323 行（留 11 个在用方法及重载）；`RedisService`+Impl 377→115 行（33→9 方法）；`AuthConstant` 6 个死常量；`@CacheException` 注解 + 9 处；根 `src/main/resources`；6 个 `document/sh/mall-*.sh`；portal 的 openfeign starter + `@EnableFeignClients`（portal 0 个 `@FeignClient`）。
+- **读数**：门禁 `mvn -o test` **810**（54+0+362+48+330+0+16）/ F=E=skip=0 / BUILD SUCCESS / 31.188 s；`mvn -o -pl mall-common,mall-admin,mall-portal compile` BUILD SUCCESS / 13.702 s；净删 **17 文件 +3/−2574 行**。
+- **判据（删除批的牙）**：M1 删 `StpMemberUtil.getSession()` ⇒ `UmsMemberServiceImpl:676/875` 编译失败；M2 删 `RedisService.incr()` ⇒ `RedisServiceImpl:42` 编译失败；两处还原 md5 全等后复编译 BUILD SUCCESS。
+- **跳过（有理由）**：三个空壳 `RedisConfig`（`BaseRedisConfig` 无 `@Configuration`，删壳会让 6 个服务都注册 `RedisTemplate`，属启动形状变化）；网关 `spring.mvc.pathmatch`（1 行、收益≈0）；5 份 `SpringDocConfig` 合并（不动启动配置面）。
+- **台账**：`docs/cleanup-ledger.md`（判据模板 + 逐项零调用证据 + 恢复方式 + 跳过理由）。
+- **环境**：未起任何容器/JVM，无需重启；`plan/.automation.lock` 已删。
+
 ### R2①-IT｜portal 连库账号 root→mall_portal 最小权限化（D92 第十五轮）+ 三模块 IT 合跑基线 — 状态 **✅ DONE**（2026-10-21 17:08~20:0x，会话 `qoder-r2-account-20261021-1730`）
 
 - **用户令**：上一条汇报里剩下的两件 —— ① 三模块 IT 合跑未跑（`baseline_it_combined` 未更新）；② portal 数据源仍 root（R2① 运维面）。

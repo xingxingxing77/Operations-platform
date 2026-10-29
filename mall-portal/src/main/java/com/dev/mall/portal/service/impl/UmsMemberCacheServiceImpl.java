@@ -1,6 +1,5 @@
 package com.dev.mall.portal.service.impl;
 
-import com.dev.mall.common.annotation.CacheException;
 import com.dev.mall.common.service.RedisService;
 import com.dev.mall.mapper.UmsMemberMapper;
 import com.dev.mall.model.UmsMember;
@@ -19,8 +18,7 @@ import java.util.List;
 /**
  * 会员缓存与验证码存取的 Redis Service 实现。
  *
- * <p>会员对象走 {@link RedisService}，验证码与重置凭据走 {@link StringRedisTemplate}；
- * 所有验证码方法都带 @CacheException，Redis 故障时只让缓存操作本身失败，不向上抛出阻塞业务。
+ * <p>会员对象走 {@link RedisService}，验证码与重置凭据走 {@link StringRedisTemplate}。
  */
 @Service
 public class UmsMemberCacheServiceImpl implements UmsMemberCacheService {
@@ -84,27 +82,23 @@ public class UmsMemberCacheServiceImpl implements UmsMemberCacheService {
         redisService.set(key, member, REDIS_EXPIRE);
     }
 
-    @CacheException
     @Override
     public void setAuthCode(String telephone, String scene, String codeHash) {
         stringRedisTemplate.opsForValue().set(authCodeKey(telephone, scene), codeHash,
                 Duration.ofSeconds(REDIS_EXPIRE_AUTH_CODE));
     }
 
-    @CacheException
     @Override
     public boolean consumeAuthCode(String telephone, String scene, String codeHash) {
         Long deleted = stringRedisTemplate.execute(CONSUME_IF_MATCHES, List.of(authCodeKey(telephone, scene)), codeHash);
         return deleted != null && deleted > 0L;
     }
 
-    @CacheException
     @Override
     public void delAuthCode(String telephone, String scene) {
         stringRedisTemplate.delete(authCodeKey(telephone, scene));
     }
 
-    @CacheException
     @Override
     public void delAuthCodeAllScenes(String telephone) {
         for (String scene : List.of(AuthCodeScene.REGISTER, AuthCodeScene.PWD_RESET)) {
@@ -112,7 +106,6 @@ public class UmsMemberCacheServiceImpl implements UmsMemberCacheService {
         }
     }
 
-    @CacheException
     @Override
     public long incrAuthCodeCounter(String telephone, String scene, String counterName, long windowSeconds) {
         String key = counterKey(telephone, scene, counterName);
@@ -129,7 +122,6 @@ public class UmsMemberCacheServiceImpl implements UmsMemberCacheService {
         return count;
     }
 
-    @CacheException
     @Override
     public void delAuthCodeCounter(String telephone, String scene, String counterName) {
         redisService.del(counterKey(telephone, scene, counterName));
@@ -140,19 +132,16 @@ public class UmsMemberCacheServiceImpl implements UmsMemberCacheService {
         return REDIS_DATABASE + ":" + REDIS_KEY_AUTH_CODE + ":" + scene + ":" + telephone;
     }
 
-    @CacheException
     @Override
     public void setResetToken(String telephone, String tokenRecord, long ttlSeconds) {
         stringRedisTemplate.opsForValue().set(resetTokenKey(telephone), tokenRecord, Duration.ofSeconds(ttlSeconds));
     }
 
-    @CacheException
     @Override
     public String consumeResetToken(String telephone, String tokenHash) {
         return stringRedisTemplate.execute(CONSUME_RESET_TOKEN, List.of(resetTokenKey(telephone)), tokenHash);
     }
 
-    @CacheException
     @Override
     public void delResetToken(String telephone) {
         stringRedisTemplate.delete(resetTokenKey(telephone));

@@ -61,7 +61,7 @@
 
 ## D13 集成测试用 `@ActiveProfiles("test")` 断开 Nacos，而不是关 `enabled`
 **为什么**：`spring.config.import: - nacos:...` 写在 **`application-dev.yml`** 且是**非 optional** → Nacos 不在线直接启动失败。切到 `test` profile 后这份导入根本不会被加载，天然断开。
-**已核实不会丢 Bean**：`application-dev.yml` 全文只有 Nacos 接线，无 `@Bean`、无数据源/Redis/MQ 连接信息；portal **无任何 `@FeignClient`**（全仓 grep 0 命中，虽然 pom 引了 openfeign）。
+**已核实不会丢 Bean**：`application-dev.yml` 全文只有 Nacos 接线，无 `@Bean`、无数据源/Redis/MQ 连接信息；portal **无任何 `@FeignClient`**（全仓 grep 0 命中；pom 里的 openfeign 依赖已于批351 移除）。
 **必须保留**：`redis.database=mall-dev` 的**前缀语义**（它是字符串 key 前缀，不是 db index）—— 真实值由 `mall-portal/src/main/resources/application.yml:82` 与运行态 `docker exec mall-redis redis-cli -p 6379 --scan`（`mall-dev:seckill:stock:5:44`）双向证实；此前文档多处误写成 `mall-swarm`，已逐个订正，断言里的 key 名以本值为准。
 
 ## D14 并发类测试**连续 3 次全绿**才算通过
