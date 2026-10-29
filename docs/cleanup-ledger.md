@@ -69,8 +69,8 @@
 | 目标 | 试的结果 | 阻塞原因 |
 |---|---|---|
 | 20 个列表页的分页处理函数 → `usePagination(listQuery, getList)` | **已改 20 页、已回退**（类型检查与构建都过，但 vitest **6 文件 8 条红**） | `legacy-*-refusal.spec.ts` 按**源码静态计数**钉住 `getList(` 的消费点（如「五个调用点 = 四个消费方向 + 删除后重读」），其中一条正则还要求 `handleCurrentChange` 后 200 字符内出现 `getList`。判据意图仍成立，但改判据属于判据工程，不是清理批 |
-| `sms/brand` 与 `sms/subject` 孪生页合并 | 未动 | 属 UI 线：本仓 `plan1/00` §1 要求「先出效果图 → 用户确认 → 再写代码 → 交 1440×900 截图」；本轮无浏览器取证 |
-| `ScrollBar` → `el-scrollbar` | 未动 | 同上（1 处调用：侧栏 `Sidebar/index.vue:98`） |
+| `sms/brand` 与 `sms/subject` 孪生页合并 | **深入核查后判定不可合并** | 两页已被后续修复改出独立语义：`legacy-sms-brand-index-refusal.spec.ts:477-560` 逐条按源码钉住 **7 处失败归类 / 6 句固定 console 主语 / 4 枚确认框 / 专属拒因样式块**。合成配置壳 = 失败话术减少（行为退化），不是纯重构 |
+| `ScrollBar` → `el-scrollbar` | 未动 | 现实现是 64 行自写 wheel 处理器（无原生滚动条、无键盘/拖拽）；换 EP 属**可见变化 + 行为变化**（更易用），按 `plan1/00` G1 必须先出效果图并经用户确认，本轮无浏览器取证 |
 | `singleUpload` + `multiUpload` 合并 | 未动 | 4 个页面 7 处调用 + 5 个测试文件按**组件路径** mock（`@/components/Upload/singleUpload.vue`）；动路径要同步改 mock，收益 −150 行不抵改动面 |
 
 **给下一轮的口径**：这四项都不是「删零调用」，不能套 §1 的四格判据；要动先立独立批次与各自的判据重基线方案。
