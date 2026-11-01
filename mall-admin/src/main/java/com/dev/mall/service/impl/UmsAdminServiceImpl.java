@@ -323,12 +323,8 @@ public class UmsAdminServiceImpl implements UmsAdminService {
             // 由 AdminSaTokenExceptionHandler 统一转成 HTTP 200 + code:401（与会员侧同类修法）。
             throw new NotLoginException("会话缺少后台用户信息", StpUtil.getLoginType(), NotLoginException.INVALID_TOKEN);
         }
-        UmsAdmin admin = adminCacheService.getAdmin(userDto.getId());
-        if (admin == null) {
-            admin = adminMapper.selectByPrimaryKey(userDto.getId());
-            adminCacheService.setAdmin(admin);
-        }
-        return admin;
+        // 读穿带三防（空值标记/重建互斥/TTL 抖动）；库中已无此 id 时返回 null，语义与读穿前的旧实现一致。
+        return adminCacheService.getAdminReadThrough(userDto.getId(), adminMapper::selectByPrimaryKey);
     }
     @Override
     public void logout() {

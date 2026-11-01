@@ -33,6 +33,11 @@ public interface RedisService {
     Long getExpire(String key);
 
     /**
+     * 仅当键不存在时写入（SETNX 语义），用作互斥锁与一次性占位
+     */
+    Boolean setIfAbsent(String key, Object value, long time);
+
+    /**
      * 按delta递增
      */
     Long incr(String key, long delta);
