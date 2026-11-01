@@ -254,6 +254,14 @@ public class OpsRepairVerifier {
 
     private final Readings readings;
 
+    /** 单动作验证器：统一 {@code (targetId, executionId, idempotencyKey)} 形状，参数按动作语义取用（可忽略）。 */
+    @FunctionalInterface
+    interface ActionVerifier {
+        Result verify(long targetId, long executionId, String idempotencyKey);
+    }
+
+    private final Map<String, ActionVerifier> verifiers;
+
     @Autowired
     public OpsRepairVerifier(DataSource dataSource, StringRedisTemplate redisTemplate,
                              @Value("${redis.database}") String namespace, SearchIndexClient searchIndexClient) {
@@ -263,6 +271,55 @@ public class OpsRepairVerifier {
     /** 供测试注入读数来源：只替换数据来源，不改变判定逻辑。 */
     public OpsRepairVerifier(Readings readings) {
         this.readings = readings;
+        this.verifiers = buildVerifiers();
+    }
+
+    /**
+     * 建「动作 → 验证器」分派表；这里是唯一登记处，不要在 {@code verifyForAction} 里再写分支。
+     * 网关启动时经 {@link #verifiableActions()} 与动作注册表做一致性断言
+     * （enabled 且非 readonly 的动作缺验证器 ⇒ 拒绝启动，见 {@code OpsActionConsistency}）。
+     */
+    private Map<String, ActionVerifier> buildVerifiers() {
+        Map<String, ActionVerifier> map = new LinkedHashMap<>();
+        map.put(ACTION_RECONCILE_ORDER_PAYMENT, (targetId, executionId, idempotencyKey) ->
+                verifyOrderPayment(targetId, executionId, idempotencyKey));
+        map.put(ACTION_RETURN_COUPON_BY_ORDER, (targetId, executionId, key) ->
+                verifyReturnCoupon(targetId, executionId));
+        map.put(ACTION_RECONCILE_SECKILL_STOCK, (targetId, executionId, key) ->
+                verifySeckillStock(targetId, executionId));
+        map.put(ACTION_REPLAY_ES_SYNC_FAILURE, (targetId, executionId, key) ->
+                verifyEsSyncReplay(executionId));
+        map.put(ACTION_RUN_TIMEOUT_CANCEL_SWEEP, (targetId, executionId, key) ->
+                verifyTimeoutCancelSweep(executionId));
+        map.put(ACTION_RECONCILE_STOCK_LOCK_LEDGER, (targetId, executionId, key) ->
+                verifyStockLockLedger(targetId));
+        map.put(ACTION_RECONCILE_ORDER_STOCK_DELTA, (targetId, executionId, key) ->
+                verifyOrderStockDelta(targetId));
+        map.put(ACTION_RECEIVE_STATUS, (targetId, executionId, key) ->
+                verifyReceiveStatus(targetId));
+        map.put(ACTION_CLOSE_PAID_ORDER, (targetId, executionId, key) ->
+                verifyPaidOrderClosed(targetId));
+        map.put(ACTION_RECONCILE_COUPON_QUOTA, (targetId, executionId, key) ->
+                verifyCouponQuota(targetId));
+        map.put(ACTION_RESTORE_ORDER_VISIBILITY, (targetId, executionId, key) ->
+                verifyRestoreVisibility(targetId));
+        map.put(ACTION_HANDLE_RETURN_APPLY, (targetId, executionId, key) ->
+                verifyHandleReturnApply(targetId, executionId));
+        map.put(ACTION_RECONCILE_REFUND_STATUS, (targetId, executionId, key) ->
+                verifyRefundStatus(targetId));
+        map.put(ACTION_EXECUTE_APPROVED_REFUND, (targetId, executionId, key) ->
+                verifyExecuteApprovedRefund(targetId));
+        return map;
+    }
+
+    /** 有独立验证实现的动作键集（只读视图）；一致性断言与运维自检读它。 */
+    public Set<String> verifiableActions() {
+        return Set.copyOf(verifiers.keySet());
+    }
+
+    /** 该动作是否有独立验证器；没有则 {@code verifyForAction} 只能给 INCONCLUSIVE。 */
+    public boolean hasVerifier(String action) {
+        return verifiers.containsKey(action);
     }
 
     /**
@@ -274,49 +331,10 @@ public class OpsRepairVerifier {
      * @param idempotencyKey 幂等键 {@code {plan_id}:{action}:{attempt}}，用于核对回执条数
      */
     public Result verifyForAction(String action, long targetId, long executionId, String idempotencyKey) {
-        if (ACTION_RETURN_COUPON_BY_ORDER.equals(action)) {
-            return verifyReturnCoupon(targetId, executionId);
-        }
-        if (ACTION_RECONCILE_SECKILL_STOCK.equals(action)) {
-            return verifySeckillStock(targetId, executionId);
-        }
-        if (ACTION_REPLAY_ES_SYNC_FAILURE.equals(action)) {
-            return verifyEsSyncReplay(executionId);
-        }
-        if (ACTION_RUN_TIMEOUT_CANCEL_SWEEP.equals(action)) {
-            return verifyTimeoutCancelSweep(executionId);
-        }
-        if (ACTION_RECONCILE_STOCK_LOCK_LEDGER.equals(action)) {
-            return verifyStockLockLedger(targetId);
-        }
-        if (ACTION_RECONCILE_ORDER_STOCK_DELTA.equals(action)) {
-            return verifyOrderStockDelta(targetId);
-        }
-        if (ACTION_RECEIVE_STATUS.equals(action)) {
-            return verifyReceiveStatus(targetId);
-        }
-        if (ACTION_RECONCILE_ORDER_PAYMENT.equals(action)) {
-            return verifyOrderPayment(targetId, executionId, idempotencyKey);
-        }
-        if (ACTION_CLOSE_PAID_ORDER.equals(action)) {
-            return verifyPaidOrderClosed(targetId);
-        }
-        if (ACTION_RECONCILE_COUPON_QUOTA.equals(action)) {
-            return verifyCouponQuota(targetId);
-        }
-        if (ACTION_RESTORE_ORDER_VISIBILITY.equals(action)) {
-            return verifyRestoreVisibility(targetId);
-        }
-        if (ACTION_HANDLE_RETURN_APPLY.equals(action)) {
-            return verifyHandleReturnApply(targetId, executionId);
-        }
-        if (ACTION_RECONCILE_REFUND_STATUS.equals(action)) {
-            return verifyRefundStatus(targetId);
-        }
-        if (ACTION_EXECUTE_APPROVED_REFUND.equals(action)) {
-            return verifyExecuteApprovedRefund(targetId);
-        }
-        return new Result(INCONCLUSIVE, List.of());
+        ActionVerifier verifier = verifiers.get(action);
+        return verifier != null
+                ? verifier.verify(targetId, executionId, idempotencyKey)
+                : new Result(INCONCLUSIVE, List.of());
     }
 
     /**

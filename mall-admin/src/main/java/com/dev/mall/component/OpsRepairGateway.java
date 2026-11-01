@@ -532,12 +532,24 @@ public class OpsRepairGateway implements ApplicationRunner {
         return envelope;
     }
 
-    /** 启动时记录恢复扫描的调度参数。扫描本身由构造时创建的调度器执行，单次失败不会中断后续轮次。 */
+    /** 启动时先做注册表一致性断言，再记录恢复扫描的调度参数。扫描本身由构造时创建的调度器执行，单次失败不会中断后续轮次。 */
     @Override
     public void run(ApplicationArguments args) {
+        // 构建期一致性闸：enabled 且非 readonly 的动作缺执行器/验证器 ⇒ 拒绝启动（fail-loud），
+        // ⛔ 漏配留到运行期才暴露（执行入口找不到执行器、验证静默 INCONCLUSIVE）。
+        List<String> problems = OpsActionConsistency.check(
+                actionRegistry, executors.keySet(), verifier.verifiableActions());
+        if (!problems.isEmpty()) {
+            throw new IllegalStateException("MallOps 动作注册表与执行器/验证器不一致（拒绝启动）：" + problems);
+        }
         // 打印调度器实际使用的间隔字段，避免日志里的数字与真实轮询节奏不一致。
         LOGGER.info("MallOps 恢复扫描调度已启动（worker={}，间隔={}s）", workerId,
                 recoveryScanIntervalSeconds);
+    }
+
+    /** 网关已登记执行器的动作名集合（一致性检查与测试读它；分派表唯一登记处在 {@link #buildExecutors}）。 */
+    Set<String> executorActions() {
+        return Set.copyOf(executors.keySet());
     }
 
     private void scanSafely() {
