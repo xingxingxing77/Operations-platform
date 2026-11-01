@@ -214,6 +214,8 @@ async def _auto_follow_stock(tools: Mapping[str, Callable], tool_results: list[d
         started = time.perf_counter()
         try:
             envelope = await tools[_AUTO_FOLLOW_STOCK_TOOL]({"sku_id": sku})
+        except ops_state.STOP_EXCEPTIONS:
+            raise   # 停止异常不是工具失败：向上传播（与 executor 缝同规）
         except Exception as exc:
             envelope = {"ok": False, "tool": _AUTO_FOLLOW_STOCK_TOOL,
                         "reason": f"tool-error:{type(exc).__name__}"}
@@ -233,8 +235,8 @@ async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: op
     tool_results: list[dict] = []   # 失败信封也带上它：工具确实执行过，图侧据此照发 tool.completed 事件
     try:
         first_raw = await executor(messages)
-    except ops_state.BudgetExhausted:
-        raise   # 预算拒绝属于策略性停止，不当作"单域失败"吞掉（终态由作业侧统一分派）
+    except ops_state.STOP_EXCEPTIONS:
+        raise   # 预算拒绝/协作式取消属于策略性停止，不当作"单域失败"吞掉（终态由作业侧统一分派）
     except Exception as exc:   # 模型超时/连不上：该域记 failed，图上层按缺失处理
         return {"ok": False, "domain": domain, "reason": f"executor-error:{type(exc).__name__}",
                 "tool_results": tool_results}
@@ -248,6 +250,8 @@ async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: op
             started = time.perf_counter()
             try:
                 envelope = await tools[name](params)
+            except ops_state.STOP_EXCEPTIONS:
+                raise   # 停止异常不是工具失败：向上传播（与 executor 缝同规）
             except Exception as exc:   # 工具本应返回信封不抛异常，这里是兜底
                 envelope = {"ok": False, "tool": name, "reason": f"tool-error:{type(exc).__name__}"}
             tool_results.append(_digest_tool_result(
@@ -262,8 +266,8 @@ async def run_investigator(domain: str, *, incident: Mapping[str, Any], task: op
         ]
         try:
             final = _try_final_result(await executor(messages))
-        except ops_state.BudgetExhausted:
-            raise   # 同上：预算拒绝必须向上传播，不能被当成模型失败
+        except ops_state.STOP_EXCEPTIONS:
+            raise   # 同上：预算拒绝/协作式取消必须向上传播，不能被当成模型失败
         except Exception as exc:
             return {"ok": False, "domain": domain, "reason": f"executor-error:{type(exc).__name__}",
                     "tool_results": tool_results}
