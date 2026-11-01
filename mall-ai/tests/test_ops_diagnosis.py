@@ -2719,3 +2719,68 @@ def test_evidence_rule_supports_h6_when_lock_stock_negative():
     h6 = payload["hypotheses"][0]
     assert h6["state"] == "supported" and h6["supporting_evidence_ids"] == [7]
     assert payload["hypotheses"][1]["state"] == "unknown"
+
+
+def test_scenario_registry_carries_stock_guidance_and_rule():
+    """迁移落位钉（2026-11-01）：库存场景的判定指引与补判规则在注册表 spec 上声明，图代码零场景分支。"""
+    from app import ops_scenarios
+    spec = ops_scenarios.get_scenario("stock_lock_mismatch")
+    assert spec is not None and spec.guidance.startswith("库存场景判定指引")
+    assert len(spec.auto_rules) == 1
+    rule = spec.auto_rules[0]
+    assert (rule.hypothesis_id, rule.fact_key, rule.op, rule.value) == ("H6", "lock_stock", "lt", 0)
+    assert rule.why == "lock_stock<0（证据直接满足 H6）"
+
+
+def test_new_scenario_rules_apply_with_zero_graph_code(monkeypatch):
+    """判据核心：注册表里**新增**一个测试场景（自带 guidance 与补判规则，复用封闭算子集）
+    ⇒ 指引渲染与证据补判全部生效，⛔ 图代码需要任何改动（本用例不改 ops_diagnosis 一行）。
+    本用例在修复前（场景分支硬编码在图代码里）必红——那是它的牙。"""
+    from app import ops_scenarios
+    from app.ops_scenarios import AutoEvidenceRule, ScenarioSpec
+    spec = ScenarioSpec(
+        scenario_id="test_diff_case", emitted_types=("TEST_DIFF_CASE",), rule_refs=("T9",),
+        aliases=(), required_domains=("A",), allowed_expansion_domains=("B",),
+        hypothesis_ids=("H1", "H9"), evidence_requirements=(), planning_constraints=(),
+        forbidden_action_refs=(), unknown_policy="manual_classification", business_evidence_refs=(),
+        guidance="差额场景判定指引：paid_amount_diff>0 时 H9 必须 supported 并引用该证据 id。",
+        auto_rules=(AutoEvidenceRule(hypothesis_id="H9", fact_key="paid_amount_diff",
+                                     op="gt", value=0, why="paid_amount_diff>0（证据直接满足 H9）"),))
+    monkeypatch.setattr(ops_scenarios, "SCENARIO_BY_ID",
+                        {**ops_scenarios.SCENARIO_BY_ID, "test_diff_case": spec})
+
+    # ① 指引从注册表渲染；未知场景仍返回空串（不发明文案）
+    note = ops_diagnosis._scenario_guidance("test_diff_case")
+    assert "判定指引" in note and "H9" in note
+    assert ops_diagnosis._scenario_guidance("no_such_scenario") == ""
+
+    class _Log:
+        def rows_by_id(self):
+            return {31: {"domain": "A", "source_type": 2, "reference_id": "pay_query",
+                         "payload": {"data": {"id": 1, "paid_amount_diff": 3.5}}}}
+
+    # ② 补判生效：H9 unknown ⇒ 绑证据 31 转 supported；H1（无规则）原样 —— 正向与隔离对照同格
+    payload = {"hypotheses": [{"id": "H1", "state": "unknown", "supporting_evidence_ids": []},
+                              {"id": "H9", "state": "unknown", "supporting_evidence_ids": []}]}
+    ops_diagnosis._apply_evidence_rules(payload, _Log(), "test_diff_case")
+    h9 = payload["hypotheses"][1]
+    assert h9["state"] == "supported" and h9["supporting_evidence_ids"] == [31]
+    assert h9["why"] == "paid_amount_diff>0（证据直接满足 H9）"
+    assert payload["hypotheses"][0] == {"id": "H1", "state": "unknown", "supporting_evidence_ids": []}
+
+    # ③ 负向对照：已 supported 不覆盖（只补 unknown）
+    payload2 = {"hypotheses": [{"id": "H9", "state": "supported", "supporting_evidence_ids": [99],
+                                "why": "已有"}]}
+    ops_diagnosis._apply_evidence_rules(payload2, _Log(), "test_diff_case")
+    assert payload2["hypotheses"][0]["supporting_evidence_ids"] == [99] \
+        and payload2["hypotheses"][0]["why"] == "已有"
+
+    # ④ 负向对照：值不满足比较（-5 不 >0）不误绑
+    class _LogNoMatch:
+        def rows_by_id(self):
+            return {32: {"domain": "A", "source_type": 2, "reference_id": "pay_query",
+                         "payload": {"data": {"id": 1, "paid_amount_diff": -5}}}}
+
+    payload3 = {"hypotheses": [{"id": "H9", "state": "unknown", "supporting_evidence_ids": []}]}
+    ops_diagnosis._apply_evidence_rules(payload3, _LogNoMatch(), "test_diff_case")
+    assert payload3["hypotheses"][0]["state"] == "unknown"

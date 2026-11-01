@@ -68,6 +68,26 @@ class HypothesisSpec:
     source_refs: tuple[str, ...]
 
 
+_AUTO_RULE_OPS = ("lt", "le", "gt", "ge", "eq", "ne")
+
+
+@dataclass(frozen=True)
+class AutoEvidenceRule:
+    """一条证据驱动的确定性补判规则（图引擎只补 unknown，不覆盖 supported/refuted）。
+
+    语义：证据账行 payload.data/facts（字典或字典列表）里存在条目，其 `fact_key` 的值
+    是数值且与 `value` 按 `op` 比较成立 ⇒ 把该证据 id 绑进 `hypothesis_id` 的
+    supporting_evidence_ids 并写 `why`。算子是封闭小集合（`_AUTO_RULE_OPS`），
+    ⛔ 数据里放代码/eval——新场景复用算子集即可，零图码改动；确需新算子才动引擎。
+    """
+
+    hypothesis_id: str
+    fact_key: str
+    op: str
+    value: float
+    why: str
+
+
 @dataclass(frozen=True)
 class ScenarioSpec:
     """一个规范场景。`emitted_types` 是检测器真实会写进 `ops_incident.type` 的字面量。"""
@@ -87,6 +107,8 @@ class ScenarioSpec:
     review_status: str = REVIEW_APPROVED
     schema_version: str = SCHEMA_VERSION
     registry_version: str = REGISTRY_VERSION
+    guidance: str = ""   # 场景级判定指引（进分析师提示词；空串 = 无指引）
+    auto_rules: tuple[AutoEvidenceRule, ...] = ()   # 证据补判规则（确定性，非模型裁决）
 
 
 @dataclass(frozen=True)
@@ -231,14 +253,16 @@ def _ev(kind: str, source: str, keys: Iterable[str], *, window: str = "event_win
 def _scenario(sid: str, types: Iterable[str], rules: Iterable[str], aliases: Iterable[str],
               required: Iterable[str], expansion: Iterable[str], hyps: Iterable[str],
               evidence: Iterable[EvidenceRequirement], constraints: Iterable[str],
-              forbidden: Iterable[str], business_refs: Iterable[str]) -> ScenarioSpec:
+              forbidden: Iterable[str], business_refs: Iterable[str], *,
+              guidance: str = "", auto_rules: Iterable[AutoEvidenceRule] = ()) -> ScenarioSpec:
     return ScenarioSpec(
         scenario_id=sid, emitted_types=tuple(types), rule_refs=tuple(rules), aliases=tuple(aliases),
         required_domains=tuple(required), allowed_expansion_domains=tuple(expansion),
         hypothesis_ids=tuple(hyps), evidence_requirements=tuple(evidence),
         planning_constraints=tuple(constraints), forbidden_action_refs=tuple(forbidden),
         unknown_policy="manual_classification",
-        business_evidence_refs=tuple(business_refs))
+        business_evidence_refs=tuple(business_refs),
+        guidance=guidance, auto_rules=tuple(auto_rules))
 
 
 HIGH_RISK_ACTIONS = ("execute_approved_refund", "close_refund_request", "handle_return_apply",
@@ -306,7 +330,14 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("stock_snapshot", "pms_sku_stock", ("sku_id",), required_for=("H10",)),
                _ev("order_stock_items", "oms_order_item", ("order_id",), required_for=("H10",))),
               ("sku 98/102 硬跳过；修复只能走受控 reconciler",),
-              ("reconcile_stock_lock_ledger",), ("Plan1/08 C-1",)),
+              ("reconcile_stock_lock_ledger",), ("Plan1/08 C-1",),
+              guidance=("库存场景判定指引：stock_snapshot.lock_stock 为负，或与 order_stock_items 的订单数量不一致时，"
+                        "H6（库存锁定账不一致）必须标 supported 并引用该证据 id；"
+                        "H7 只在可售库存低于阈值时成立，⛔ 不要因为缺阈值证据把 H6 降为 unknown。"
+                        "本格是只读检测格：诊断只判根因，⛔ 不要产 recommended_action/修复计划"
+                        "（修复由人工经审批链发起，不在诊断里自动起草）。"),
+              auto_rules=(AutoEvidenceRule(hypothesis_id="H6", fact_key="lock_stock",
+                                           op="lt", value=0, why="lock_stock<0（证据直接满足 H6）"),)),
     _scenario("seckill_stock_mismatch", ("SECKILL_STOCK_MISMATCH",), ("C2",), (),
               ("C",), ("A", "B"), ("H13", "H6"),
               (_ev("redis_stock_mismatch", "redis", ("seckill_goods_id",), required_for=("H11",)),
@@ -396,6 +427,14 @@ def validate_registry(registry: Iterable[ScenarioSpec] = SCENARIOS) -> None:
         for hid in s.hypothesis_ids:
             if hid not in HYPOTHESIS_BY_ID:
                 raise ScenarioRegistryError(f"{s.scenario_id} 引用未注册假设：{hid}")
+        for r in s.auto_rules:   # 补判规则在导入期即校验（fail-loud，⛔ 坏规则等到运行期才炸）
+            if r.op not in _AUTO_RULE_OPS:
+                raise ScenarioRegistryError(f"{s.scenario_id} 补判规则算子非法：{r.op}")
+            if not r.fact_key:
+                raise ScenarioRegistryError(f"{s.scenario_id} 补判规则缺 fact_key")
+            if r.hypothesis_id not in s.hypothesis_ids:
+                raise ScenarioRegistryError(
+                    f"{s.scenario_id} 补判规则绑定非本场景假设：{r.hypothesis_id}")
         for t in s.emitted_types:
             if t in seen_types:
                 raise ScenarioRegistryError(f"类型 {t} 同时映射到 {seen_types[t]} 与 {s.scenario_id}")

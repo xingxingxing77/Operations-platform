@@ -21,6 +21,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import json
+import operator
 from uuid import uuid4
 from typing import Any, Callable, Iterable, Mapping
 
@@ -235,32 +236,48 @@ def _incident_facts(incident: Mapping[str, Any]) -> dict:
 ANALYST_EVIDENCE_MAX_ROWS = 40
 
 
-def _apply_evidence_rules(payload: dict, evidence_log, scenario_id: str | None) -> None:
-    """证据驱动的确定性补判（只补 unknown，不覆盖 supported/refuted）。
+#: 补判规则算子 → 比较函数（封闭集合，与 ops_scenarios._AUTO_RULE_OPS 对齐；⛔ eval）
+_RULE_COMPARE = {
+    "lt": operator.lt, "le": operator.le, "gt": operator.gt,
+    "ge": operator.ge, "eq": operator.eq, "ne": operator.ne,
+}
 
-    2026-10-26 现证：库存场景证据里 lock_stock<0 已直接满足 H6「库存锁定账不一致」，
-    但模型偶发仍标 unknown。该规则只把**已在证据账里的负锁定**绑定到 H6，
-    ⛔ 不编造证据、不改变其它假设。
+
+def _apply_evidence_rules(payload: dict, evidence_log, scenario_id: str | None) -> None:
+    """证据驱动的确定性补判引擎：规则来自场景注册表（`spec.auto_rules`），⛔ 图代码零场景分支。
+
+    只补 unknown（不覆盖 supported/refuted）、不编造证据、不改其它假设。规则语义见
+    `ops_scenarios.AutoEvidenceRule`：证据行 payload.data/facts 里的条目按 `fact_key`/`op`/`value`
+    命中 ⇒ 证据 id 绑进对应假设的 supporting_evidence_ids 并写 `why`。
+    （沿革：2026-10-26 现证库存场景 lock_stock<0 直接满足 H6 而模型偶发仍标 unknown，
+    那条规则曾是本函数里的 `if scenario_id == "stock_lock_mismatch"` 硬编码；
+    2026-11-01 起按场景声明进注册表，新增场景零图码改动。）
     """
-    if str(scenario_id or "") != "stock_lock_mismatch":
+    spec = ops_scenarios.get_scenario(str(scenario_id or ""))
+    rules = spec.auto_rules if spec is not None else ()
+    if not rules:
         return
-    rows = evidence_log.rows_by_id()
-    neg_ids = []
-    for eid, row in rows.items():
+    rule_by_hyp = {r.hypothesis_id: r for r in rules}
+    matched: dict[str, list[int]] = {}
+    for eid, row in evidence_log.rows_by_id().items():
         fact = (row.get("payload") or {}).get("data") or (row.get("payload") or {}).get("facts")
         items = fact if isinstance(fact, list) else [fact]
         for one in items:
-            if isinstance(one, dict) and isinstance(one.get("lock_stock"), (int, float)) \
-                    and one["lock_stock"] < 0:
-                neg_ids.append(int(eid))
-    if not neg_ids:
+            if not isinstance(one, dict):
+                continue
+            for rule in rules:
+                got = one.get(rule.fact_key)
+                if isinstance(got, (int, float)) and _RULE_COMPARE[rule.op](got, rule.value):
+                    matched.setdefault(rule.hypothesis_id, []).append(int(eid))
+    if not matched:
         return
     for h in payload.get("hypotheses") or []:
-        if str(h.get("id")) == "H6" and str(h.get("state")) == "unknown":
+        ids = matched.get(str(h.get("id")))
+        if ids and str(h.get("state")) == "unknown":
             h["state"] = "supported"
             h["supporting_evidence_ids"] = sorted(
-                set(h.get("supporting_evidence_ids") or ()) | set(neg_ids))
-            h["why"] = "lock_stock<0（证据直接满足 H6）"
+                set(h.get("supporting_evidence_ids") or ()) | set(ids))
+            h["why"] = rule_by_hyp[h["id"]].why
 
 
 def _evidence_digest(evidence_log) -> list[dict]:
@@ -303,14 +320,12 @@ def _forbidden_actions_note(scenario_id: str | None) -> str:
 
 
 def _scenario_guidance(scenario_id: str | None) -> str:
-    """场景级判定指引：只解释证据如何支撑注册表假设，不替模型下结论。"""
-    if str(scenario_id or "") == "stock_lock_mismatch":
-        return ("\n库存场景判定指引：stock_snapshot.lock_stock 为负，或与 order_stock_items 的订单数量不一致时，"
-                "H6（库存锁定账不一致）必须标 supported 并引用该证据 id；"
-                "H7 只在可售库存低于阈值时成立，⛔ 不要因为缺阈值证据把 H6 降为 unknown。"
-                "本格是只读检测格：诊断只判根因，⛔ 不要产 recommended_action/修复计划"
-                "（修复由人工经审批链发起，不在诊断里自动起草）。")
-    return ""
+    """场景级判定指引：取自场景注册表 `spec.guidance`（⛔ 图代码零场景分支）；只解释证据如何支撑
+    注册表假设，不替模型下结论。"""
+    spec = ops_scenarios.get_scenario(str(scenario_id or ""))
+    if spec is None or not spec.guidance:
+        return ""
+    return "\n" + spec.guidance
 
 
 def _render_actions(allowed, action_params) -> str:
