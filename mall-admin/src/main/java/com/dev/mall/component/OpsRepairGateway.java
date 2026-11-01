@@ -607,9 +607,50 @@ public class OpsRepairGateway implements ApplicationRunner {
     public Outcome execute(long planId, int expectedVersion, String precheckId, String actor,
                            String idempotencyKey, String requestId) {
         try (Connection c = dataSource.getConnection()) {
+            // 三段拆分（2026-11-01 批⑥）：授权受理 → 事务外派发 → 验证收尾。区段逐行搬移未改逻辑，
+            // 段内提前退出以 GuardStop（无栈私有异常）穿出，本方法捕获后原样返回——行为等价。
+            try {
+                ExecContext ctx = authorizeAndAccept(c, planId, expectedVersion, precheckId, actor,
+                        idempotencyKey, requestId);
+                Map<String, Object> response = dispatchExternal(c, planId, ctx);
+                return finalizeWithVerification(c, planId, ctx, response);
+            } catch (GuardStop stop) {
+                return stop.outcome;
+            }
+        } catch (SQLException e) {
+            LOGGER.error("execute 失败（plan_id={}）：{}", planId, e.getMessage());
+            return Outcome.failure(CODE_SERVER_ERROR, "OPS_GATEWAY_ERROR", "网关内部异常（详见服务端日志）");
+        }
+    }
+
+    /** execute 三段的段间上下文（2026-11-01 批⑥）：授权段产出、派发/收尾段消费；字段不可变。
+     *  {@code orderId} 可空（批量动作无单目标）；{@code targetId} 已做 NO_SINGLE_TARGET_ID 归一。 */
+    private record ExecContext(Map<String, Object> plan, String action, Long orderId, long targetId,
+                               long incidentId, String serviceKey, long executionId,
+                               String actor, String requestId) {
+    }
+
+    /** 授权/派发段提前退出的载体：无栈（不抓快照）、私有，execute 统一捕获后原样返回 Outcome。
+     *  引入它使两个区段的既有 return 逐字保真（仅 return→throw 一词之改），便于 diff 审计。 */
+    private static final class GuardStop extends RuntimeException {
+        final Outcome outcome;
+
+        GuardStop(Outcome outcome) {
+            super(null, null, false, false);
+            this.outcome = outcome;
+        }
+    }
+
+    /** 第一段 授权与受理：读计划、全部执行前守卫（If-Match 版本/幂等预检/目标主键/注册与启用/
+     *  执行器在位/状态与 L1 捷径/时效与 incident 状态/摘要重算比对/L3 永禁/职责分离/预检令牌），
+     *  短事务（转执行态 + 执行记录 + 租约 + 受理审计）提交后返回上下文。
+     *  任何拒绝/命中以 {@link GuardStop} 穿出；调用方不持锁跨外部调用（P0-B 短事务口径）。 */
+    private ExecContext authorizeAndAccept(Connection c, long planId, int expectedVersion, String precheckId,
+                                           String actor, String idempotencyKey, String requestId)
+            throws SQLException {
             Map<String, Object> plan = readPlan(c, planId);
             if (plan == null) {
-                return Outcome.failure(CODE_NOT_FOUND, "OPS_PLAN_NOT_FOUND", "计划不存在：plan_id=" + planId);
+                throw new GuardStop(Outcome.failure(CODE_NOT_FOUND, "OPS_PLAN_NOT_FOUND", "计划不存在：plan_id=" + planId));
             }
             final String action = str(plan.get("action"));
             final int version = number(plan.get("version")).intValue();
@@ -646,20 +687,20 @@ public class OpsRepairGateway implements ApplicationRunner {
             // ①-0 If-Match 必须绑定当前计划版本：放在幂等命中之前，否则已执行过的计划
             // 会吞掉错误版本直接回 202（2026-10-26 A-9 真机现证）。
             if (expectedVersion != version) {
-                return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_VERSION_MISMATCH",
-                        "If-Match 期望 version=" + expectedVersion + " 实际 " + version);
+                throw new GuardStop(Outcome.failure(CODE_CONFLICT, "OPS_PLAN_VERSION_MISMATCH",
+                        "If-Match 期望 version=" + expectedVersion + " 实际 " + version));
             }
 
             // ① 幂等预检：同一幂等键返回已有执行记录，不重复执行；同一计划出现不同幂等键则返回 409。
             Map<String, Object> existing = readExecutionByPlan(c, planId);
             if (existing != null) {
                 if (serviceKey.equals(str(existing.get("idempotency_key")))) {
-                    return Outcome.accepted(number(existing.get("id")).longValue(),
+                    throw new GuardStop(Outcome.accepted(number(existing.get("id")).longValue(),
                             number(existing.get("status")).intValue(),
-                            "幂等命中：返回已有执行，⛔ 不重复执行");
+                            "幂等命中：返回已有执行，⛔ 不重复执行"));
                 }
-                return Outcome.failure(CODE_CONFLICT, "OPS_EXECUTION_CONFLICT",
-                        "该计划已存在另一条执行（idempotency_key 不一致，UNIQUE(plan_id) 兜底）");
+                throw new GuardStop(Outcome.failure(CODE_CONFLICT, "OPS_EXECUTION_CONFLICT",
+                        "该计划已存在另一条执行（idempotency_key 不一致，UNIQUE(plan_id) 兜底）"));
             }
 
             // 目标主键全缺时拒绝执行。该检查只适用于注册表声明了单目标的动作：
@@ -668,8 +709,8 @@ public class OpsRepairGateway implements ApplicationRunner {
             // 注册表没有声明时本检查不适用，后面「动作未注册」的检查会兜底。
             if (orderId == null && declaresSingleTarget(actionRegistry.schema(action))) {
                 auditSecurity(c, incidentId, actor, requestId, "OPS_TARGET_ID_MISSING");
-                return Outcome.failure(CODE_CONFLICT, "OPS_TARGET_ID_MISSING",
-                        "计划 params 里没有可用的目标主键（order_id/relation_id/sku_id/coupon_id/apply_id 全缺）");
+                throw new GuardStop(Outcome.failure(CODE_CONFLICT, "OPS_TARGET_ID_MISSING",
+                        "计划 params 里没有可用的目标主键（order_id/relation_id/sku_id/coupon_id/apply_id 全缺）"));
             }
             // 执行记录的 order_id 是 NOT NULL，无单目标的批量动作写 0。
             // 这不是缺目标的兜底：声明了目标的动作缺键时上一步已经拒绝，走不到这里。
@@ -683,10 +724,10 @@ public class OpsRepairGateway implements ApplicationRunner {
                 LOGGER.warn("动作不可执行（{}）⇒ 拒绝执行计划 {}（action={}，执行侧独立复核注册表）",
                         registeredAction == null ? "未注册" : "enabled=false", planId, action);
                 auditSecurity(c, incidentId, actor, requestId, "OPS_ACTION_NOT_EXECUTABLE");
-                return Outcome.failure(CODE_CONFLICT, "OPS_ACTION_NOT_EXECUTABLE",
+                throw new GuardStop(Outcome.failure(CODE_CONFLICT, "OPS_ACTION_NOT_EXECUTABLE",
                         registeredAction == null
                                 ? "动作未注册（不在 document/ops/actions.yaml）：" + action
-                                : "动作未启用（enabled=false，status=" + str(registeredAction.get("status")) + "）：" + action);
+                                : "动作未启用（enabled=false，status=" + str(registeredAction.get("status")) + "）：" + action));
             }
 
             // ②-1 动作必须有网关执行器：注册表启用不等于网关会执行。
@@ -694,18 +735,18 @@ public class OpsRepairGateway implements ApplicationRunner {
             if (!executors.containsKey(action)) {
                 LOGGER.warn("动作无网关执行器（{}）⇒ 拒绝执行计划 {}（⛔ 不落到任何业务端点）", action, planId);
                 auditSecurity(c, incidentId, actor, requestId, "OPS_ACTION_NO_EXECUTOR");
-                return Outcome.failure(CODE_CONFLICT, "OPS_ACTION_NO_EXECUTOR",
-                        "动作已注册且已启用，但网关尚无执行器（路由表未登记）：" + action);
+                throw new GuardStop(Outcome.failure(CODE_CONFLICT, "OPS_ACTION_NO_EXECUTOR",
+                        "动作已注册且已启用，但网关尚无执行器（路由表未登记）：" + action));
             }
 
             // ② 状态与版本：免审批档接受预检完成（2），需审批档只接受已批准（4）。
             if (!l1Consistent) {
-                return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_NOT_APPROVED",
-                        "免审批档只对 risk_level=1 开放（实际 risk_level=" + riskLevel + "）：" + action);
+                throw new GuardStop(Outcome.failure(CODE_CONFLICT, "OPS_PLAN_NOT_APPROVED",
+                        "免审批档只对 risk_level=1 开放（实际 risk_level=" + riskLevel + "）：" + action));
             }
             if (status != requiredFrom) {
-                return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_NOT_APPROVED",
-                        "计划状态不接受执行（需 status=" + requiredFrom + "，实际 status=" + status + "）");
+                throw new GuardStop(Outcome.failure(CODE_CONFLICT, "OPS_PLAN_NOT_APPROVED",
+                        "计划状态不接受执行（需 status=" + requiredFrom + "，实际 status=" + status + "）"));
             }
             // ③ 计划创建过久，或关联事件已不在处理中 / 等待修复状态时，计划转失效（STALE），并在同一事务里写审计。
             final int ageSeconds = number(plan.get("age_seconds")).intValue();
@@ -715,14 +756,14 @@ public class OpsRepairGateway implements ApplicationRunner {
             if ((staleMinutes > 0 && ageSeconds > staleMinutes * 60L) || !incidentOk) {
                 Transition t = callTransition(c, planId, requiredFrom, PLAN_STALE, actor,
                         "执行前守卫：创建超窗或 incident 状态已变更");
-                return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_STALE",
-                        "计划已失效（转 STALE，⛔ 不落地执行）：" + describe(t));
+                throw new GuardStop(Outcome.failure(CODE_CONFLICT, "OPS_PLAN_STALE",
+                        "计划已失效（转 STALE，⛔ 不落地执行）：" + describe(t)));
             }
 
             // ④ 摘要重算比对：需审批的动作与批准时的摘要逐字节比较；免审批动作没有批准摘要，
             // 但仍必须能重算——算出的值会冻结进执行记录的 params_digest，作为本次执行的命令绑定。
             if (needApproval && (approvedDigest == null || approvedDigest.isEmpty())) {
-                return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_NOT_APPROVED", "计划无已批准命令摘要");
+                throw new GuardStop(Outcome.failure(CODE_CONFLICT, "OPS_PLAN_NOT_APPROVED", "计划无已批准命令摘要"));
             }
             final String currentDigest;
             try {
@@ -731,36 +772,36 @@ public class OpsRepairGateway implements ApplicationRunner {
                 // 数据库函数抛错（形状或类型不符合规则）同样按不可信处理：转 STALE 并写审计。
                 callTransition(c, planId, requiredFrom, PLAN_STALE, actor, "执行前守卫：摘要重算被拒（规则形状不符）");
                 auditSecurity(c, incidentId, actor, requestId, "OPS_DIGEST_RECOMPUTE_FAILED");
-                return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_STALE", "命令摘要重算失败（转 STALE + 审计）");
+                throw new GuardStop(Outcome.failure(CODE_CONFLICT, "OPS_PLAN_STALE", "命令摘要重算失败（转 STALE + 审计）"));
             }
             if (currentDigest == null || currentDigest.isEmpty()) {
                 callTransition(c, planId, requiredFrom, PLAN_STALE, actor, "执行前守卫：摘要重算为空（未注册动作/无契约）");
                 auditSecurity(c, incidentId, actor, requestId, "OPS_DIGEST_RECOMPUTE_FAILED");
-                return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_STALE", "命令摘要不可重算（转 STALE + 审计）");
+                throw new GuardStop(Outcome.failure(CODE_CONFLICT, "OPS_PLAN_STALE", "命令摘要不可重算（转 STALE + 审计）"));
             }
             if (needApproval && !approvedDigest.equals(currentDigest)) {
                 callTransition(c, planId, requiredFrom, PLAN_STALE, actor, "执行前守卫：命令摘要与批准时不符");
                 auditSecurity(c, incidentId, actor, requestId, "OPS_DIGEST_MISMATCH");
-                return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_STALE",
-                        "命令摘要与批准时不符（转 STALE + 审计）；关键内容变化必须 version+1 重走审批");
+                throw new GuardStop(Outcome.failure(CODE_CONFLICT, "OPS_PLAN_STALE",
+                        "命令摘要与批准时不符（转 STALE + 审计）；关键内容变化必须 version+1 重走审批"));
             }
 
             // ⑤ L3 风险动作永不自主执行，直接返回 423。
             if (riskLevel == 3) {
                 auditSecurity(c, incidentId, actor, requestId, "OPS_RISK_FORBIDDEN_L3");
-                return Outcome.failure(CODE_RISK_FORBIDDEN, "OPS_RISK_FORBIDDEN", "L3 动作不经网关执行（人工/线下）");
+                throw new GuardStop(Outcome.failure(CODE_RISK_FORBIDDEN, "OPS_RISK_FORBIDDEN", "L3 动作不经网关执行（人工/线下）"));
             }
 
             // ⑥ 职责分离：执行人不能是审批人。
             if (actor != null && actor.equals(approvedBy)) {
                 auditSecurity(c, incidentId, actor, requestId, "OPS_EXECUTOR_IS_APPROVER");
-                return Outcome.failure(CODE_CONFLICT, "OPS_EXECUTOR_IS_APPROVER", "执行人不得与审批人相同");
+                throw new GuardStop(Outcome.failure(CODE_CONFLICT, "OPS_EXECUTOR_IS_APPROVER", "执行人不得与审批人相同"));
             }
 
             // ⑦ 预检令牌必须有效：签名绑定 plan_id、计划版本与签发时间，默认有效期 5 分钟。
             if (!verifyPrecheck(precheckId, planId, version)) {
                 auditSecurity(c, incidentId, actor, requestId, "OPS_PRECHECK_INVALID");
-                return Outcome.failure(CODE_CONFLICT, "OPS_PRECHECK_INVALID", "precheck 令牌无效/过期/版本不符");
+                throw new GuardStop(Outcome.failure(CODE_CONFLICT, "OPS_PRECHECK_INVALID", "precheck 令牌无效/过期/版本不符"));
             }
 
             // ⑧ 短事务：计划转执行态、写入执行记录、写受理审计；提交后才发起外部调用。
@@ -771,8 +812,8 @@ public class OpsRepairGateway implements ApplicationRunner {
                 if (t == null || !"TRANSITIONED".equals(t.resultCode)) {
                     c.rollback();
                     c.setAutoCommit(true);
-                    return Outcome.failure(CODE_CONFLICT, "OPS_PLAN_NOT_APPROVED",
-                            "计划转执行态失败（条件更新未命中）：" + describe(t));
+                    throw new GuardStop(Outcome.failure(CODE_CONFLICT, "OPS_PLAN_NOT_APPROVED",
+                            "计划转执行态失败（条件更新未命中）：" + describe(t)));
                 }
                 executionId = insertExecution(c, plan, version, targetId, action, currentDigest, precheckId, serviceKey);
                 // 恢复租约字段不在插入语句的列清单里，插入后在同一事务内补写。
@@ -791,14 +832,31 @@ public class OpsRepairGateway implements ApplicationRunner {
                     // 唯一索引兜底：同一计划并发受理时，回滚本次事务并返回已存在的执行记录，不当成业务失败。
                     Map<String, Object> dup = readExecutionByPlan(c, planId);
                     if (dup != null) {
-                        return Outcome.accepted(number(dup.get("id")).longValue(),
-                                number(dup.get("status")).intValue(), "并发同计划：返回已存在执行");
+                        throw new GuardStop(Outcome.accepted(number(dup.get("id")).longValue(),
+                                number(dup.get("status")).intValue(), "并发同计划：返回已存在执行"));
                     }
                 }
                 LOGGER.error("受理事务失败（plan_id={}）：{}", planId, e.getMessage(), e);
-                return Outcome.failure(CODE_SERVER_ERROR, "OPS_TX_FAILED", "受理事务失败（详见服务端日志）");
+                throw new GuardStop(Outcome.failure(CODE_SERVER_ERROR, "OPS_TX_FAILED", "受理事务失败（详见服务端日志）"));
             }
 
+            return new ExecContext(plan, action, orderId, targetId, incidentId, serviceKey,
+                    executionId, actor, requestId);
+    }
+
+    /** 第二段 事务外派发：按分派表调用本动作的执行入口（不重试，默认 5 秒超时）；
+     *  成功与否只看 body.code。远端明确拒绝按业务失败信封收口；超时/IO/无信封 = 响应丢失，
+     *  执行转 RECOVERING（GuardStop 穿出，受理照常返回 202）。 */
+    private Map<String, Object> dispatchExternal(Connection c, long planId, ExecContext ctx)
+            throws SQLException {
+        final Map<String, Object> plan = ctx.plan();
+        final String action = ctx.action();
+        final long executionId = ctx.executionId();
+        final String serviceKey = ctx.serviceKey();
+        final long incidentId = ctx.incidentId();
+        final long targetId = ctx.targetId();
+        final String actor = ctx.actor();
+        final String requestId = ctx.requestId();
             // ⑨ 事务外调用本动作自己的执行入口（按分派表；不重试，默认 5 秒超时）；成功与否只看 body.code，不看 HTTP 状态码。
             Map<String, Object> response;
             try {
@@ -814,9 +872,24 @@ public class OpsRepairGateway implements ApplicationRunner {
                 LOGGER.warn("portal 修复调用异常 ⇒ 执行 {} 转 RECOVERING（⛔ 不判失败）", executionId);
                 enterRecovering(c, incidentId, executionId, planId, targetId, serviceKey, 0, actor, requestId,
                         e.getClass().getSimpleName());
-                return Outcome.accepted(executionId, EXEC_RECOVERING, "已受理；远端响应丢失 ⇒ 转复查收口");
+                throw new GuardStop(Outcome.accepted(executionId, EXEC_RECOVERING, "已受理；远端响应丢失 ⇒ 转复查收口"));
             }
 
+        return response;
+    }
+
+    /** 第三段 验证与终态收尾：执行记录转验证中（fence 条件）→ 计划转验证中 → 验证器按动作重读
+     *  不变量 → 结算（异步未排空转 RECOVERING 续租）→ 终态回写（fence 条件 + 同事务审计/事件/计划/incident）。
+     *  被恢复流程接管（fence 已变）时不覆盖对方状态。 */
+    private Outcome finalizeWithVerification(Connection c, long planId, ExecContext ctx,
+                                             Map<String, Object> response) throws SQLException {
+        final String action = ctx.action();
+        final Long orderId = ctx.orderId();
+        final long executionId = ctx.executionId();
+        final String serviceKey = ctx.serviceKey();
+        final long incidentId = ctx.incidentId();
+        final String actor = ctx.actor();
+        final String requestId = ctx.requestId();
             final long bodyCode = bodyCode(response);
             // portal 各接口把 outcome_code 放在 data 里，网关自造的信封放在顶层：
             // 两种形状都要读，否则拿不到业务结果码，「他方完成」分支永远不会触发。
@@ -889,11 +962,8 @@ public class OpsRepairGateway implements ApplicationRunner {
             return Outcome.accepted(executionId, settlement.execStatus,
                     settlement.awaitingAsync ? "已受理（异步动作未排空：转非终态等待轮询收口）"
                             : "已受理（终态已回写：" + settlement.outcomeCode + "）");
-        } catch (SQLException e) {
-            LOGGER.error("execute 失败（plan_id={}）：{}", planId, e.getMessage());
-            return Outcome.failure(CODE_SERVER_ERROR, "OPS_GATEWAY_ERROR", "网关内部异常（详见服务端日志）");
-        }
     }
+
 
     /**
      * 恢复扫描：领取租约已失效的非终态执行记录（status 为 1、2、3）。
