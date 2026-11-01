@@ -288,7 +288,8 @@ async def collect_and_record(llm, messages: Sequence[dict[str, str]], max_tokens
 # 结构化冒烟（text2sql / comment_analysis / rerank_l2）：产物是对象，用代码断言检查形状和顺序
 # --------------------------------------------------------------------------------------
 #: 走代码断言的三个能力，产物不是文本；名字都登记在 app.cost.CAPABILITIES 里。
-STRUCTURED_CAPABILITIES: tuple[str, ...] = ("text2sql", "comment_analysis", "rerank_l2")
+STRUCTURED_CAPABILITIES: tuple[str, ...] = ("text2sql", "comment_analysis", "rerank_l2",
+                                            "ops_coordinator")
 
 
 @dataclass(frozen=True)
@@ -324,12 +325,12 @@ class StructuredReport:
 
 def load_structured_cases(path: str) -> list[StructuredCase]:
     """读取结构化冒烟语料。默认文件是 evals/nightly_structured.json：cases 里每条按能力带
-    expectView / expectSentiment / expectFirst，rerank_l2 还带 docs。"""
+    expectView / expectSentiment / expectFirst，rerank_l2 还带 docs，ops_coordinator 带 expectDomains。"""
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
     cases: list[StructuredCase] = []
     for c in data["cases"]:
-        expect = {k: c[k] for k in ("expectView", "expectSentiment", "expectFirst") if k in c}
+        expect = {k: c[k] for k in ("expectView", "expectSentiment", "expectFirst", "expectDomains") if k in c}
         docs = tuple((int(i), str(t)) for i, t in c.get("docs", []))
         cases.append(StructuredCase(id=c["id"], capability=c["capability"], prompt=c["prompt"],
                                     expect=expect, docs=docs))
@@ -404,10 +405,37 @@ def check_rerank_l2(case: StructuredCase, artifact: object) -> tuple[bool, str]:
     return True, f"order={got}"
 
 
+def check_ops_coordinator(case: StructuredCase, artifact: object) -> tuple[bool, str]:
+    """检查协调器冒烟产物：原文必须解析成合法 TaskPlan、走分派校验不降级、且**计划自身**派齐
+    expectDomains 的必派域（decide_dispatch 会自动补齐必派域，所以域集检查要看解析出的计划原文——
+    2026-10-18 Q12「分派域集不齐 8/8 降级」的夜间防复发格；05 §9 评测分层的最低夜间判据）。"""
+    from app.agents import ops_diagnosis
+    from app import ops_state
+
+    if not isinstance(artifact, str) or not artifact.strip():
+        return False, "产物为空"
+    plan = ops_diagnosis._parse_task_plan(artifact)
+    if plan is None:
+        return False, "解析失败：输出不是合法 TaskPlan JSON（夜间最低判据：解析成功率必须 > 0）"
+    decision = ops_state.decide_dispatch(
+        plan, failure=None,
+        allowed_tools=ops_diagnosis.DOMAIN_TOOLS,
+        required_domains=(), allowed_domains=frozenset(ops_diagnosis.DOMAIN_TOOLS))
+    if decision.degraded:
+        return False, f"分派校验降级：{decision.reason}"
+    got_domains = sorted({t.domain for t in plan.tasks})
+    want = [d for d in str(case.expect.get("expectDomains") or "").split(",") if d]
+    missing = [d for d in want if d not in got_domains]
+    if missing:
+        return False, f"必派域缺失：{missing}（计划实派 {got_domains}）"
+    return True, f"domains={got_domains} tasks={len(plan.tasks)}"
+
+
 CHECKERS: dict[str, Callable[[StructuredCase, object], tuple[bool, str]]] = {
     "text2sql": check_text2sql,
     "comment_analysis": check_comment_analysis,
     "rerank_l2": check_rerank_l2,
+    "ops_coordinator": check_ops_coordinator,
 }
 
 StructuredAnswerFn = Callable[[StructuredCase], Awaitable[object]]
@@ -456,7 +484,16 @@ def structured_answerers(llm, *, answer_max_tokens: int) -> dict[str, Structured
         docs = list(case.docs)
         return await ranker.listwise_rerank(case.prompt, docs, top_k=len(docs))
 
-    return {"text2sql": _text2sql, "comment_analysis": _comment, "rerank_l2": _rerank}
+    async def _ops_coordinator(case: StructuredCase) -> object:
+        # 走诊断图的协调器缝（系统提示词 + 最小化 incident 事实），不是绕过产品另写提示词；
+        # 记账走 collect_and_record（评估发起的调用统一从那里入账，capability=ops_coordinator）。
+        _gate(case)
+        from app.agents.ops_diagnosis import COORDINATOR_SYSTEM, _llm_messages
+        return await collect_and_record(llm, _llm_messages(COORDINATOR_SYSTEM, case.prompt),
+                                        answer_max_tokens, "ops_coordinator")
+
+    return {"text2sql": _text2sql, "comment_analysis": _comment, "rerank_l2": _rerank,
+            "ops_coordinator": _ops_coordinator}
 
 
 async def run_structured(

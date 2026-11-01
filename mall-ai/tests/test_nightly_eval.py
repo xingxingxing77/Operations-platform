@@ -302,6 +302,22 @@ class _ProductChainFakeLlm:
                        '"columns":["product_name","price"],"orderBy":[{"col":"price","dir":"desc"}],"limit":5}')
         elif "商品精排器" in system:
             yield '{"order":[2]}'      # 1 基序号：第 2 项 = 无线鼠标
+        elif "诊断协调器" in system:
+            # 按语料里的 incident 类型回提示词形状的 TaskPlan（对齐 2026-10-18 解析修复后的输出契约）
+            if "PAY_ORDER_MISMATCH" in user:
+                yield ('{"tasks":[{"task_id":"a-inv","domain":"A","objective":"核订单",'
+                       '"tool_hints":["order_timeline"]},'
+                       '{"task_id":"b-inv","domain":"B","objective":"核支付","tool_hints":[]},'
+                       '{"task_id":"e-inv","domain":"E","objective":"核消息","tool_hints":[]}],'
+                       '"rationale":"支付回调链路默认三域"}')
+            elif "STOCK_LOCK_LEDGER_MISMATCH" in user:
+                yield ('{"tasks":[{"task_id":"c-inv","domain":"C","objective":"核库存锁定账",'
+                       '"tool_hints":["db_readonly:stock_snapshot"]}],'
+                       '"rationale":"库存对账特征扩派 C"}')
+            else:
+                yield ('{"tasks":[{"task_id":"e-inv","domain":"E","objective":"核失败账重放",'
+                       '"tool_hints":[]}],'
+                       '"rationale":"ES 同步失败属消息域"}')
         else:
             yield "{}"
 
@@ -326,6 +342,7 @@ async def test_structured_round_passes_via_product_chains(clean_ledger):
     snap = clean_ledger.snapshot()
     assert snap["text2sql"]["calls"] == 2 and snap["comment_analysis"]["calls"] == 2
     assert snap["rerank_l2"]["calls"] == 1
+    assert snap["ops_coordinator"]["calls"] == 3   # 2026-11-01 批⑦起语料含协调器 3 案
     assert snap["judge"]["calls"] == 0          # 结构化段不走裁判，也不记进 judge 档
 
 
@@ -375,6 +392,42 @@ def test_rerank_l2_checker_has_teeth():
     assert check_rerank_l2(case, RerankOutcome(ids=[102, 101], applied=True))[0] is False
     ok, why = check_rerank_l2(case, RerankOutcome(ids=[101, 102, 103], applied=True))
     assert ok is False and "首位应为" in why
+
+
+def test_ops_coordinator_checker_has_teeth():
+    """协调器机器判据的牙（2026-11-01 批⑦）：解析失败/空任务/未知域/必派域集不齐各自恰红——
+    Q12「分派域集不齐」的夜间防复发格；判停口径 = 解析成功率 > 0 的夜间守门（冒烟段全过制）。"""
+    from jobs.nightly_eval import check_ops_coordinator
+
+    case = StructuredCase(id="o", capability="ops_coordinator", prompt="p",
+                          expect={"expectDomains": "A,B,E"})
+    good = ('{"tasks":[{"task_id":"a-inv","domain":"A","objective":"核订单","tool_hints":["order_timeline"]},'
+            '{"task_id":"b-inv","domain":"B","objective":"核支付","tool_hints":[]},'
+            '{"task_id":"e-inv","domain":"E","objective":"核消息","tool_hints":[]}],'
+            '"rationale":"支付回调链路默认三域"}')
+    ok, why = check_ops_coordinator(case, good)
+    assert ok is True and "A" in why and "tasks=3" in why
+
+    # ① 非法 JSON/空产物 ⇒ 解析失败（夜间最低判据 "解析成功率>0" 的反面）
+    ok, why = check_ops_coordinator(case, "这不是 JSON")
+    assert ok is False and "解析失败" in why
+    ok, why = check_ops_coordinator(case, "")
+    assert ok is False and "产物为空" in why
+
+    # ② 合法 JSON 但 tasks 为空 ⇒ 分派校验降级
+    ok, why = check_ops_coordinator(case, '{"tasks":[],"rationale":"空"}')
+    assert ok is False and "降级" in why
+
+    # ③ 域越出注册集：解析层 TaskPlan 的域枚举就拒了（到不了分派校验），两种拒绝口径都算红
+    bad_domain = good.replace('"domain":"E"', '"domain":"X"')
+    ok, why = check_ops_coordinator(case, bad_domain)
+    assert ok is False and ("降级" in why or "解析失败" in why)
+
+    # ④ 域集不齐（解析合法但计划只派 A/B，缺 E）——Q12 形状，⛔ 靠 decide_dispatch 自动补齐掩盖
+    short = good.replace(',{"task_id":"e-inv","domain":"E","objective":"核消息","tool_hints":[]}],', "],")
+    assert short != good
+    ok, why = check_ops_coordinator(case, short)
+    assert ok is False and "必派域缺失" in why and "E" in why
 
 
 async def test_structured_round_blocks_when_runs_today_reached():

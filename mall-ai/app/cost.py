@@ -36,6 +36,8 @@ CAPABILITIES: tuple[str, ...] = (
     "marketing",         # 营销建议
     "rerank_l2",         # 云端 listwise 精排
     "summary",           # 商品维度评价摘要
+    "ops_coordinator",   # MallOps 多 Agent 诊断的协调器分派调用（2026-11-01 注册：
+                         #    之前未注册会落 unknown 桶，费用读数看不出诊断这条线花在哪）
     "reply_suggestion",  # 商家回复建议起草：只回文本、不写库，但照样调用模型产生花费，所以单独记账；
                          #    不注册进这里，这一项就永远不在账上，会被读成"没用过"
     # nightly 定时任务里 LLM-as-Judge 评审的调用：这是评估侧自身的开销，单独一格，

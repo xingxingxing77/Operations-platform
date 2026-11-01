@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "M7 nightly 的**结构化输出冒烟语料**（2026-10-02 批113 新建）。text2sql / comment_analysis / rerank_l2 三类能力的产物是结构化对象 / 排序，四轴文本裁判不适用 ⇒ 它们走**机器判据**（schema / 排序）：`run_structured` 逐条**走产品链**（planner / analyzer / listwise reranker）取产物，再按各能力自己的 checker 断言形状。⛔ 不塞进 `nightly_smoke.json` 当文本判。这里的 `expect*` 是**机器断言**（不是喂给裁判的参考）。",
+  "note": "M7 nightly 的**结构化输出冒烟语料**（2026-10-02 批113 新建）。text2sql / comment_analysis / rerank_l2 三类能力的产物是结构化对象 / 排序，四轴文本裁判不适用 ⇒ 它们走**机器判据**（schema / 排序）：`run_structured` 逐条**走产品链**（planner / analyzer / listwise reranker）取产物，再按各能力自己的 checker 断言形状。⛔ 不塞进 `nightly_smoke.json` 当文本判。这里的 `expect*` 是**机器断言**（不是喂给裁判的参考）。2026-11-01 批⑦增补 ops_coordinator（MallOps 诊断协调器：TaskPlan 可解析 + 分派校验不降级 + 计划派齐 expectDomains——Q12 域集不齐的夜间防复发格）。",
   "cases": [
     {"id": "t2s-product-top-price-1", "capability": "text2sql",
      "prompt": "帮我查一下上架商品里价格最高的 5 件商品的名字和价格",
@@ -18,6 +18,15 @@
      "prompt": "想买一个静音的无线鼠标",
      "docs": [[101, "机械键盘 87 键 青轴 有线"], [102, "无线鼠标 静音版 便携"],
               [103, "游戏笔记本 15.6 寸 高刷"], [104, "大号鼠标垫 加厚 锁边"]],
-     "expectFirst": 102}
+     "expectFirst": 102},
+    {"id": "ops-coord-pay-1", "capability": "ops_coordinator",
+     "prompt": "Incident（最小化）：{\"incident_no\": \"INC-SMOKE-1\", \"type\": \"PAY_ORDER_MISMATCH\", \"title\": \"疑似支付回调丢失（金额一致）\", \"severity\": 2}",
+     "expectDomains": "A,B,E"},
+    {"id": "ops-coord-stock-1", "capability": "ops_coordinator",
+     "prompt": "Incident（最小化）：{\"incident_no\": \"INC-SMOKE-2\", \"type\": \"STOCK_LOCK_LEDGER_MISMATCH\", \"title\": \"库存锁定账不一致（sku 98/102 之外）\", \"severity\": 3}",
+     "expectDomains": "C"},
+    {"id": "ops-coord-es-1", "capability": "ops_coordinator",
+     "prompt": "Incident（最小化）：{\"incident_no\": \"INC-SMOKE-3\", \"type\": \"ES_SYNC_FAIL_PENDING\", \"title\": \"ES 同步失败账积压\", \"severity\": 2}",
+     "expectDomains": "E"}
   ]
 }
