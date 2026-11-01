@@ -297,6 +297,98 @@ async def test_db_unavailable_is_503_not_500(build_app):
     assert "irrelevant" not in body["message"], "⛔ 口令不许进响应"
 
 
+# ⑤bis 创建闸锁：GET_LOCK 把「查活动 run + 插入」对并发创建者变成原子段（修 TOCTOU）----
+
+class _ScriptedConn:
+    """按剧本出行的假连接：每个 cursor() 消耗剧本里的下一组 fetchone 行；execute 全量留痕。"""
+
+    def __init__(self, script: list[list[dict]], executed: list[tuple[str, object]]):
+        self._script = script
+        self._executed = executed
+
+    def cursor(self):
+        conn = self
+
+        class _Cur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def execute(self, sql, params=None):
+                conn._executed.append((" ".join(sql.split()), params))
+
+            def fetchone(self):
+                rows = conn._script.pop(0) if conn._script else []
+                return rows[0] if rows else None
+
+        return _Cur()
+
+    def close(self):
+        pass
+
+
+def _patch_db(monkeypatch, reader_script: list[list[dict]], executed: list) -> list:
+    """替掉 db_ops.open_reader/open_writer 与 store.create_run：create() 全程不碰真库。"""
+    created = []
+
+    def fake_create_run(writer, *, incident_id, order_id, scenario):
+        created.append((incident_id, order_id, scenario))
+        return 77, "WR-20261101-77"
+
+    monkeypatch.setattr(db_ops, "open_reader",
+                        lambda cfg: _ScriptedConn(reader_script, executed))
+    monkeypatch.setattr(db_ops, "open_writer", lambda cfg: type("_W", (), {"close": lambda self: None})())
+    monkeypatch.setattr(store, "create_run", fake_create_run)
+    return created
+
+
+def test_db_gateway_create_serializes_check_and_insert_via_named_lock(monkeypatch):
+    """创建闸锁次序：GET_LOCK 先于活动 run 检查、RELEASE_LOCK 在 create_run 之后——
+    「查 + 插」对并发创建者原子（2026-11-01 批⑤修 TOCTOU；变异 = 摘 GET_LOCK ⇒ 本用例红）。"""
+    executed: list = []
+    created = _patch_db(monkeypatch, [
+        [{"id": 88}],            # incident 存在
+        [{"got": 1}],            # GET_LOCK 成功
+        [None],                  # 持锁复查：无活动 run
+        [{"released": 1}],       # RELEASE_LOCK
+    ], executed)
+    gateway = routes_ops._DbWorkflowGateway(
+        db_ops.DbConfig(host="127.0.0.1", port=1, database="mall_it",
+                        reader_password="x", writer_password="x"))
+    run_id, run_no = gateway.create(incident_id=88, order_id=1024, scenario="PAY_ORDER_MISMATCH")
+    assert (run_id, run_no) == (77, "WR-20261101-77")
+    assert created == [(88, 1024, "PAY_ORDER_MISMATCH")]
+    sqls = [sql for sql, _ in executed]
+    get_lock_i = next(i for i, s in enumerate(sqls) if "GET_LOCK" in s)
+    active_i = next(i for i, s in enumerate(sqls) if "ops_workflow_run" in s)
+    release_i = next(i for i, s in enumerate(sqls) if "RELEASE_LOCK" in s)
+    assert get_lock_i < active_i < release_i
+    lock_name = executed[get_lock_i][1][0]
+    assert lock_name == "ops_workflow_run_create:88"
+    # 活动 run 检查在锁内复查（等待期里上一个创建者可能刚建成）
+    assert executed[active_i][1][0] == 88
+
+
+def test_db_gateway_create_lock_busy_is_conflict_without_insert(monkeypatch):
+    """负向：锁等待超时（got=0）⇒ WorkflowConflict，⛔ 继续查活动 run 或插入、⛔ 误放 RELEASE_LOCK。"""
+    executed: list = []
+    created = _patch_db(monkeypatch, [
+        [{"id": 88}],            # incident 存在
+        [{"got": 0}],            # GET_LOCK 超时
+    ], executed)
+    gateway = routes_ops._DbWorkflowGateway(
+        db_ops.DbConfig(host="127.0.0.1", port=1, database="mall_it",
+                        reader_password="x", writer_password="x"))
+    with pytest.raises(routes_ops.WorkflowConflict):
+        gateway.create(incident_id=88, order_id=1024, scenario="PAY_ORDER_MISMATCH")
+    assert created == []
+    sqls = [sql for sql, _ in executed]
+    assert not any("RELEASE_LOCK" in s for s in sqls), "未持锁不得放 RELEASE_LOCK"
+    assert not any("ops_workflow_run" in s for s in sqls), "⛔ 未获锁不得进插入路径"
+
+
 # ---------------------------------------------------------------------------
 # 真库档
 # ---------------------------------------------------------------------------

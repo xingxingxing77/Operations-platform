@@ -329,7 +329,9 @@ async def ops_diagnosis_events(request: Request, run_id: int):
         cursor = since
         polls = 0
         while polls < max_polls:
-            rows = source(run_id, cursor)
+            # fetch 是同步 pymysql 读（默认实现每轮新建连接）：必须卸载到工作线程，
+            # ⛔ 直接在事件循环线程上执行——轮询期间整个进程的所有并发连接都被卡住。
+            rows = await asyncio.to_thread(source, run_id, cursor)
             if rows:
                 for row in rows:
                     seq = int(row["seq"])
@@ -450,9 +452,13 @@ class _DbWorkflowGateway:
         """
         return {k: (v.isoformat() if isinstance(v, dt.datetime) else v) for k, v in row.items()}
 
-    # -- 创建：先校验 incident 存在、再无进行中的 run，然后 store.create_run ----------------
+    # -- 创建：先校验 incident 存在、再持创建闸锁复查活动 run，然后 store.create_run ----------------
+    #: 建 run 创建闸锁的等待上限（秒）：等并发创建者收尾；拿到锁后再查一次活动 run
+    _CREATE_LOCK_TIMEOUT = 5
+
     def create(self, *, incident_id: int, order_id: int, scenario: str) -> tuple[int, str]:
         from app import db_ops, ops_workflow as wf, ops_workflow_store as store
+        lock_name = f"ops_workflow_run_create:{incident_id}"
         try:
             reader = db_ops.open_reader(self._cfg)
             try:
@@ -460,22 +466,39 @@ class _DbWorkflowGateway:
                     cur.execute("SELECT id FROM ops_incident WHERE id = %s", (incident_id,))
                     if cur.fetchone() is None:
                         raise WorkflowNotFound(f"incident {incident_id} 不存在")
-                    # 同一 incident 同时只允许一个进行中的 run：建 run 前查询兜底
-                    # （读账号对这两张表都有 SELECT 权限）
-                    cur.execute("SELECT id FROM ops_workflow_run"
-                                " WHERE incident_id = %s AND status IN (%s, %s) ORDER BY id LIMIT 1",
-                                (incident_id, wf.RUN_RUNNING, wf.RUN_STEP_VERIFYING))
-                    if cur.fetchone() is not None:
-                        raise WorkflowConflict(
-                            f"incident {incident_id} 已有活动 run（一 incident 一活动 run，03 §3.11）")
+                # 同一 incident 同时只允许一个进行中的 run。此前靠「先查后插」兜底（03 §3.11），
+                # 但查与插跨两条连接且中间无互斥：并发创建者都看到"无活动 run" ⇒ 双插入（TOCTOU）。
+                # 现在用跨连接咨询锁把「查 + 插」对竞争者变成原子段：GET_LOCK 不需要额外授权、
+                # 连接断开自动释放（无死锁残留）。拿不到锁 = 有并发创建在途 ⇒ 按冲突处理，客户端重试。
+                with reader.cursor() as cur:
+                    cur.execute("SELECT GET_LOCK(%s, %s) AS got", (lock_name, self._CREATE_LOCK_TIMEOUT))
+                    row = cur.fetchone()
+                got = row.get("got") if isinstance(row, dict) else None
+                if got != 1:
+                    raise WorkflowConflict(
+                        f"incident {incident_id} 创建闸被并发请求持有"
+                        f"（等待 {self._CREATE_LOCK_TIMEOUT}s 未获锁），请重试")
+                try:
+                    with reader.cursor() as cur:
+                        # 活动 run 检查必须在持锁后再做：等待期里上一个创建者可能刚好建成
+                        cur.execute("SELECT id FROM ops_workflow_run"
+                                    " WHERE incident_id = %s AND status IN (%s, %s) ORDER BY id LIMIT 1",
+                                    (incident_id, wf.RUN_RUNNING, wf.RUN_STEP_VERIFYING))
+                        if cur.fetchone() is not None:
+                            raise WorkflowConflict(
+                                f"incident {incident_id} 已有活动 run（一 incident 一活动 run，03 §3.11）")
+                    writer = db_ops.open_writer(self._cfg)
+                    try:
+                        return store.create_run(writer, incident_id=incident_id,
+                                                order_id=order_id, scenario=scenario)
+                    finally:
+                        writer.close()
+                finally:
+                    with reader.cursor() as cur:
+                        cur.execute("SELECT RELEASE_LOCK(%s) AS released", (lock_name,))
+                        cur.fetchone()
             finally:
                 reader.close()
-            writer = db_ops.open_writer(self._cfg)
-            try:
-                return store.create_run(writer, incident_id=incident_id,
-                                        order_id=order_id, scenario=scenario)
-            finally:
-                writer.close()
         except (WorkflowNotFound, WorkflowConflict):
             raise
         except _db_failure_types() as exc:

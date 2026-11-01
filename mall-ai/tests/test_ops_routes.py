@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import httpx
@@ -89,6 +90,33 @@ async def _trigger(app, *, token=INTERNAL_TOKEN, payload=None):
         r = await c.post("/ops/diagnose", headers=headers,
                          json=payload if payload is not None else {"run_id": RUN_ID})
         return r.status_code, r.json()
+
+
+async def test_sse_fetch_runs_off_the_event_loop(build_app):
+    """事件源 fetch（生产实现是同步 pymysql 读）必须经 to_thread 卸载到工作线程执行。
+
+    ⛔ 直接在事件循环线程上跑：每次轮询期间整个进程的全部并发连接都被卡住
+    （2026-11-01 批⑤修的缺陷；变异 = 摘掉 await asyncio.to_thread ⇒ 本用例红）。"""
+    observed = {}
+    calls = []
+
+    def fetch(run_id, since_seq):
+        calls.append((run_id, since_seq))
+        try:
+            asyncio.get_running_loop()
+            observed["on_loop"] = True    # fetch 跑在带事件循环的线程上 = 阻塞循环
+        except RuntimeError:
+            observed["on_loop"] = False   # 工作线程没有运行中的循环 = 正确卸载
+        return []
+
+    app = build_app()
+    app.state.ops_events_source = fetch
+    app.state.ops_sse_poll_interval = 0.0
+    app.state.ops_sse_max_polls = 1
+    status, _, body = await _sse(app, RUN_ID)
+    assert status == 200
+    assert calls, "fetch 必须真实执行过（空跑 = 断言恒真）"
+    assert observed["on_loop"] is False
 
 
 # ---------------------------------------------------------------------------
