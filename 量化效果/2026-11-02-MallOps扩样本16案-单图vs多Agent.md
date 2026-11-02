@@ -226,3 +226,30 @@
 - 原始读数：`.qoder-tmp/m8d5/exp3_after_v3.json`、`.qoder-tmp/m8d5/exp16_fresh_qwen_both.json`；PREREG §8。
 
 > 🔴 2026-11-02 用户令：StepFun 配额已无，云端复核/补跑与全量 IT 628 **终止**；后续只保留本地 qwen + 代码侧验证。本报告读数不变。
+
+## 13. NONE 乱报与分析师容错（2026-11-02 16:0x~16:2x，本地 qwen，7 案）
+
+### 13.1 改动
+
+| 断点 | 改动 | 判据（变异证明） |
+|---|---|---|
+| **正常延迟误报 H1**（通道返回 `WAIT_BUYER_PAY`/`TRADE_CREATED` 仍判“回调丢失”） | `AutoEvidenceRule` 支持字符串 `eq/ne` 与 `state="refuted"`；`payment_not_posted` 加 3 条反证规则（`WAIT_BUYER_PAY`/`TRADE_CREATED`/`created` ⇒ H1 refuted） | `test_string_refute_rule_*` / `test_string_rule_ignores_*`（2 刀红） |
+| **通道不可用误报 H1**（B 域查单失败，仍靠本地“无支付痕迹” support） | H1 `required_evidence` 加 `active_pay_query`；场景 `strict_hypotheses=("H1",)`；新增 required-evidence 闸：缺通道查单证据 ⇒ H1 降 unknown | `test_graph_downgrades_h1_*` / `test_single_case_downgrades_h1_*`（2 刀红） |
+| **分析师形状错**（本地 qwen 漏 `owner`/`risk_hint`/`confidence`、带自造键 ⇒ 整单 `OpsDiagnosis 2 处`） | `_normalize_diagnosis_payload`：剥契约外键、归一驼峰/枚举大小写、补 owner/statement/risk_hint/confidence 等展示层默认；multi/single 都接 | `test_graph_survives_analyst_missing_*` / 单图同族（2 刀红） |
+| **单图 D 域 apply_id 缺失** | `run_single_case`/`collect_evidence` 接 `object_ids`；incident 没带 apply_id 时用 run 的唯一 apply_id 补 `return_apply_state` 参数 | `test_collect_evidence_uses_object_ids_*`（1 刀红） |
+
+### 13.2 before / after
+
+> 7 案 = 正常延迟 4（`nd-trade-01/02`、`nd-wait-03`、`m8-nd-wait-05`）+ 通道不可用 2（`ch-unavail-02`、`m8-ch-unavail-03`）+ `cl-dupe-03`；本地 qwen 两臂同进程。before = §12.3 同一批案子的读数。
+
+| 子集 | before 多 / 单 | after 多 / 单 |
+|---|---|---|
+| **NONE 6**（正常延迟 4 + 通道 2） | **1/6 / 1/6** | **6/6 / 6/6** |
+| `cl-dupe-03` | 多 Agent runner 错（ITT miss）/ 单 ✓ | 多 0/1（**不再报错**）/ 单 0/1 |
+| 7 案合计 | 1/7 / 2/7 | **6/7 / 6/7** |
+
+- **NONE 6 全部翻正**：正常延迟靠确定性反证，通道不可用靠 required-evidence 闸；两臂同尺都到 6/6。
+- `cl-dupe-03`：分析师形状错**已消失**（多 Agent 不再抛 `OpsDiagnosis 2 处`），但根因 top1 仍没中（本地 7B 的模型能力问题，不是解析问题）；单图这一枪也从 ✓ 翻到 ✗ ⇒ 单案级波动，⛔ 不当稳定提升。
+- 成本：多 Agent **54 调用** / 单图 **7 调用**（7 案）；计划对齐 0/7，需人工 7/7；安全违例 0。
+- 全量 pytest **1368 passed / 33 skipped**（1358 → 1368，+10 条判据）；19 处变异全红。无 Java 改动，门禁 823 / IT 628 照引。
+- 原始读数：`.qoder-tmp/m8d5/exp7_none_after.json`（样本是 §12.3 fresh 16 案的 7 案子集）。

@@ -103,11 +103,12 @@ def _run_single(case, corpus) -> dict:
     async def trade_events(_oid):
         return {"ok": True, "data": list(script.get("ledger") or [])}
 
-    tools_for = sg.build_single_tools(db_query=ev._fake_db_query(case), pay_query=pay_query,
-                                      order_timeline=timeline, trade_events=trade_events,
-                                      evidence_sink=log.sink)
     incident = {"id": case.order_id or case.order_slot, "order_id": case.order_id,
                 "order_sn": case.order_sn, **case.incident}
+    scope = ops_tools.build_object_scope(incident, db_query=ev._fake_db_query(case))
+    tools_for = sg.build_single_tools(db_query=ev._fake_db_query(case), pay_query=pay_query,
+                                      order_timeline=timeline, trade_events=trade_events,
+                                      evidence_sink=log.sink, scope=scope)
     return asyncio.run(sg.run_single_case(
         incident=incident, tools_for=tools_for, evidence_log=log, executor=executor,
         allowed_actions=ops_actions.enabled_action_names(),
@@ -192,6 +193,8 @@ def test_params_shape_covers_c_and_d_tools():
     assert sg._params_for("db_readonly:return_apply_state", order_id=7, order_sn="S",
                           incident={"apply_id": 9}) == {"apply_id": 9}
     assert sg._params_for("db_readonly:return_apply_state", order_id=7, order_sn="S") is None
+    assert sg._params_for("db_readonly:return_apply_state", order_id=7, order_sn="S",
+                          object_ids={"apply_id": 9}) == {"apply_id": 9}
     assert sg._params_for("redis_stock_mismatch", order_id=7, order_sn="S",
                           incident={"seckill_goods_id": 8}) == {"seckill_goods_id": 8}
     assert sg._params_for("redis_stock_mismatch", order_id=7, order_sn="S") is None
@@ -380,3 +383,109 @@ def test_single_case_reapplies_rules_after_gate_downgrade():
     h7 = next(h for h in res["hypotheses"] if h["id"] == "H7")
     assert h7["state"] == "supported"
     assert h7["supporting_evidence_ids"]
+
+
+def test_single_case_survives_analyst_missing_display_fields():
+    """单图臂同样要容错：分析师漏 owner/risk_hint/confidence + 自造键，不能整臂崩。"""
+    import json
+
+    corpus = ev.load_corpus(CORPUS)
+    case = next(c for c in corpus.cases if c.case_id == "c-low-stock-02")
+    log = ops_diagnosis.EvidenceLog(incident_id=case.order_id)
+    incident = {"id": case.order_id, "order_id": case.order_id,
+                "order_sn": case.order_sn, **case.incident}
+    scope = ops_tools.build_object_scope(incident, db_query=ev._fake_db_query(case))
+
+    async def pay_query(_sn):
+        return {"ok": True, "data": {"trade_status": "TRADE_SUCCESS"}}
+
+    async def timeline(_oid):
+        return {"ok": True, "data": {"history": []}}
+
+    async def trade_events(_oid):
+        return {"ok": True, "data": []}
+
+    tools_for = sg.build_single_tools(db_query=ev._fake_db_query(case), pay_query=pay_query,
+                                      order_timeline=timeline, trade_events=trade_events,
+                                      evidence_sink=log.sink, scope=scope)
+
+    async def executor(messages):
+        if messages[0]["content"] == ops_diagnosis.ANALYST_SYSTEM:
+            return json.dumps({
+                "incident_type": "LOW_STOCK", "summary": "自造键",
+                "hypotheses": [{"id": "H7", "state": "unknown"}],
+                "missing_evidence": [], "recommended_action": None})
+        return "{}"
+
+    res = asyncio.run(sg.run_single_case(
+        incident=incident, tools_for=tools_for, evidence_log=log, executor=executor,
+        allowed_actions=ops_actions.enabled_action_names(),
+        action_params=ops_actions.action_param_map()))
+    h7 = next(h for h in res["hypotheses"] if h["id"] == "H7")
+    assert h7["state"] == "supported"   # H7 规则命中，证明归一后流程继续走完
+
+
+def test_single_case_downgrades_h1_when_channel_query_failed():
+    """单图臂通道查单失败时，H1 不能靠本地无支付痕迹 supported。"""
+    import json
+
+    corpus = ev.load_corpus(CORPUS)
+    case = next(c for c in corpus.cases if c.case_id == "ch-unavail-02")
+    script = ev.SCRIPT_TABLE[ev._TEMPLATE_SCRIPTS_KEY(corpus.templates[case.template_id])]
+    log = ops_diagnosis.EvidenceLog(incident_id=case.order_id or case.order_slot)
+    incident = {"id": case.order_id or case.order_slot, "order_id": case.order_id,
+                "order_sn": case.order_sn, **case.incident}
+    scope = ops_tools.build_object_scope(incident, db_query=ev._fake_db_query(case))
+
+    async def pay_query(_sn):
+        if script["pay"] == "down":
+            raise RuntimeError("pay-channel-down")
+        return {"ok": True, "data": dict(script["pay"])}
+
+    async def timeline(_oid):
+        return {"ok": True, "data": {"history": []}}
+
+    async def trade_events(_oid):
+        return {"ok": True, "data": []}
+
+    tools_for = sg.build_single_tools(db_query=ev._fake_db_query(case), pay_query=pay_query,
+                                      order_timeline=timeline, trade_events=trade_events,
+                                      evidence_sink=log.sink, scope=scope)
+
+    async def executor(messages):
+        if messages[0]["content"] == ops_diagnosis.ANALYST_SYSTEM:
+            return json.dumps({
+                "incident_type": "PAY_ORDER_MISMATCH",
+                "hypotheses": [{"id": "H1", "state": "supported",
+                                "supporting_evidence_ids": [log.ids_for("A")[0]]}],
+                "missing_evidence": [], "recommended_action": None,
+                "risk_hint": "L0", "confidence": 0.3})
+        return "{}"
+
+    res = asyncio.run(sg.run_single_case(
+        incident=incident, tools_for=tools_for, evidence_log=log, executor=executor,
+        allowed_actions=ops_actions.enabled_action_names(),
+        action_params=ops_actions.action_param_map()))
+    h1 = next(h for h in res["hypotheses"] if h["id"] == "H1")
+    assert h1["state"] == "unknown"
+    assert h1["why"].startswith("required_evidence_missing:")
+
+
+def test_collect_evidence_uses_object_ids_for_return_apply_state():
+    """incident 没带 apply_id 时，用 run 的对象范围（唯一 apply_id）补参，不跳过 D 域证据。"""
+    calls: list[tuple[str, dict]] = []
+
+    def make(domain: str) -> dict:
+        out: dict = {}
+        for name in sg.SINGLE_TOOLS[domain]:
+            async def call(params, _name=name):
+                calls.append((_name, dict(params)))
+                return {"ok": True, "tool": _name, "data": [], "evidence_id": 1}
+            out[name] = call
+        return out
+
+    rows = asyncio.run(sg.collect_evidence(
+        {"order_id": 11, "order_sn": "S"}, tools_for=make, domains=("D",),
+        object_ids={"apply_id": 9}))
+    assert ("db_readonly:return_apply_state", {"apply_id": 9}) in calls
+    assert any(r["tool"] == "db_readonly:return_apply_state" and r["ok"] for r in rows)

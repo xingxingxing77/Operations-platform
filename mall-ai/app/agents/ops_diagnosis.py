@@ -257,8 +257,7 @@ def _apply_evidence_rules(payload: dict, evidence_log, scenario_id: str | None) 
     rules = spec.auto_rules if spec is not None else ()
     if not rules:
         return
-    rule_by_hyp = {r.hypothesis_id: r for r in rules}
-    facts: dict[str, list[tuple[float, int]]] = {}
+    facts: dict[str, list[tuple[float | str, int]]] = {}
     for eid, row in evidence_log.rows_by_id().items():
         fact = (row.get("payload") or {}).get("data") or (row.get("payload") or {}).get("facts")
         items = fact if isinstance(fact, list) else [fact]
@@ -270,30 +269,55 @@ def _apply_evidence_rules(payload: dict, evidence_log, scenario_id: str | None) 
                     if not key:
                         continue
                     got = one.get(key)
+                    if isinstance(got, bool):
+                        continue
                     if isinstance(got, (int, float)):
                         facts.setdefault(key, []).append((float(got), int(eid)))
-    matched: dict[str, list[int]] = {}
+                    elif isinstance(got, str):
+                        facts.setdefault(key, []).append((got, int(eid)))
+    matched: dict[str, tuple[list[int], ops_scenarios.AutoEvidenceRule]] = {}
     for rule in rules:
         if rule.other_fact_key:
             for a, e1 in facts.get(rule.fact_key, ()):
+                if not isinstance(a, (int, float)):
+                    continue
                 for b, e2 in facts.get(rule.other_fact_key, ()):
+                    if not isinstance(b, (int, float)):
+                        continue
                     # 同一证据行里同时带 redis_stock/db_stock 是合法形状（秒杀对账工具就返回一行两列），
                     # 不能因为 eid 相同就跳过——旧守卫会让这类规则永远不触发。
                     if _RULE_COMPARE[rule.op](abs(a - b), rule.value):
-                        matched.setdefault(rule.hypothesis_id, []).extend([e1, e2])
+                        slot = matched.setdefault(rule.hypothesis_id, ([], rule))
+                        slot[0].extend([e1, e2])
         else:
             for a, e1 in facts.get(rule.fact_key, ()):
+                if isinstance(rule.value, str):
+                    if not isinstance(a, str):
+                        continue
+                elif not isinstance(a, (int, float)):
+                    continue
                 if _RULE_COMPARE[rule.op](a, rule.value):
-                    matched.setdefault(rule.hypothesis_id, []).append(e1)
+                    slot = matched.setdefault(rule.hypothesis_id, ([], rule))
+                    slot[0].append(e1)
     if not matched:
         return
     for h in payload.get("hypotheses") or []:
-        ids = matched.get(str(h.get("id")))
-        if ids and str(h.get("state")) == "unknown":
+        hit = matched.get(str(h.get("id")))
+        if not hit:
+            continue
+        ids, rule = hit
+        if rule.state == "refuted":
+            if str(h.get("state")) in ("unknown", "supported"):
+                h["state"] = "refuted"
+                h["supporting_evidence_ids"] = []
+                h["contradicting_evidence_ids"] = sorted(
+                    set(h.get("contradicting_evidence_ids") or ()) | set(ids))
+                h["why"] = rule.why
+        elif str(h.get("state")) == "unknown":
             h["state"] = "supported"
             h["supporting_evidence_ids"] = sorted(
                 set(h.get("supporting_evidence_ids") or ()) | set(ids))
-            h["why"] = rule_by_hyp[h["id"]].why
+            h["why"] = rule.why
 
 
 def _apply_rules_and_regate(verdicts, evidence_log, scenario_id: str | None,
@@ -313,6 +337,57 @@ def _apply_rules_and_regate(verdicts, evidence_log, scenario_id: str | None,
         except ValidationError:
             continue
         out.append(_gate_verdict(verdict, index=evidence_log.index, incident_id=incident_id))
+    return out
+
+
+#: 图里能核验“是否真的取到”的证据种类（DB 目录 + 已知非 DB 工具）；其它 kind 不参与缺失降级
+_KNOWN_EVIDENCE_KINDS = frozenset(ops_tools.QUERY_CATALOG_BY_ID) | frozenset(
+    {"active_pay_query", "order_timeline", "trade_events", "search_runbook"})
+
+
+def _available_evidence_kinds(evidence_log) -> set[str]:
+    kinds: set[str] = set()
+    for row in evidence_log.rows_by_id().values():
+        payload = row.get("payload") or {}
+        source_ref = payload.get("source_ref") or {}
+        query_id = source_ref.get("query_id")
+        if isinstance(query_id, str) and query_id:
+            kinds.add(query_id)
+        ref = row.get("reference_id")
+        if isinstance(ref, str):
+            if ref.startswith("trade-events:"):
+                kinds.add("trade_events")
+            elif ref.startswith("order:"):
+                kinds.add("order_timeline")
+            elif ref in _KNOWN_EVIDENCE_KINDS:
+                kinds.add(ref)
+    return kinds
+
+
+def _downgrade_missing_required_evidence(verdicts, evidence_log, scenario_id: str | None):
+    """受严格约束的 supported 假设若缺注册表要求的证据种类，降级 unknown。
+
+    只对场景 `strict_hypotheses` 声明的假设生效（如 H1 要求通道查单成功），
+    且只对 `_KNOWN_EVIDENCE_KINDS` 里能核验的种类生效；未知 kind（如 MQ 队列）不误伤。
+    """
+    spec = ops_scenarios.get_scenario(str(scenario_id or ""))
+    strict = set(spec.strict_hypotheses) if spec is not None else set()
+    if not strict:
+        return list(verdicts)
+    kinds = _available_evidence_kinds(evidence_log)
+    out = []
+    for verdict in verdicts:
+        hspec = ops_scenarios.HYPOTHESIS_BY_ID.get(verdict.id)
+        if verdict.state != "supported" or hspec is None or verdict.id not in strict:
+            out.append(verdict)
+            continue
+        missing = [k for k in hspec.required_evidence
+                   if k in _KNOWN_EVIDENCE_KINDS and k not in kinds]
+        if missing:
+            verdict = verdict.model_copy(update={
+                "state": "unknown", "supporting_evidence_ids": [],
+                "why": f"required_evidence_missing:{','.join(missing)}"})
+        out.append(verdict)
     return out
 
 
@@ -470,6 +545,47 @@ def _ensure_scenario_hypotheses(payload: dict, registry_hypotheses) -> dict:
             "contradicting_evidence_ids": [],
             "why": "无读数",
         })
+    return payload
+
+
+def _normalize_diagnosis_payload(payload: dict, registry_hypotheses,
+                                 incident_type: str | None) -> dict:
+    """分析师输出的保守归一：剥契约外键 + 补安全默认，减少“缺 owner/risk_hint”整单失败。
+
+    只补展示/契约层的缺省（owner、statement、missing_evidence、risk_hint、confidence），
+    不补 evidence id、不改 supported/refuted 结论；证据闸仍照旧校验。
+    """
+    if not isinstance(payload, dict):
+        return payload
+    try:
+        payload = ops_state.strip_extra_keys(
+            payload, ops_state.OpsDiagnosis,
+            list_fields={"hypotheses": ops_state.HypothesisVerdict})
+    except ValueError:
+        return payload   # 键名冲突：留给校验层如实拒绝
+    payload.setdefault("incident_type", incident_type or "UNKNOWN")
+    payload.setdefault("missing_evidence", [])
+    payload.setdefault("recommended_params", {})
+    payload.setdefault("risk_hint", "L0")
+    payload.setdefault("confidence", 0.0)
+    by_id = {h.hypothesis_id: h for h in registry_hypotheses}
+    hyps = payload.get("hypotheses")
+    if isinstance(hyps, list):
+        for h in hyps:
+            if not isinstance(h, dict):
+                continue
+            spec = by_id.get(str(h.get("id")))
+            if spec is not None:
+                h.setdefault("statement", spec.statement)
+                h.setdefault("owner", _OWNER_FOR_DOMAIN.get(spec.domain, "analyst"))
+            else:
+                h.setdefault("statement", str(h.get("id") or ""))
+                h.setdefault("owner", "analyst")
+            h.setdefault("supporting_evidence_ids", [])
+            h.setdefault("contradicting_evidence_ids", [])
+            h.setdefault("why", "")
+            if h.get("state") not in ("supported", "refuted", "unknown"):
+                h["state"] = "unknown"
     return payload
 
 
@@ -800,6 +916,8 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                 ops_state.validate_followup_request(followup, allowed_tools=DOMAIN_TOOLS)
             except (ValidationError, ops_state.FollowupViolation):
                 followup = None   # 非法补查请求丢弃，不允许借补查扩大工具授权
+        payload = _normalize_diagnosis_payload(
+            payload, scenario_hypotheses, scenario.get("canonical_type"))
         try:
             diagnosis = ops_state.OpsDiagnosis.model_validate(payload)
         except ValidationError as exc:
@@ -831,6 +949,8 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
         gated = [_gate_verdict(v, index=evidence_log.index, incident_id=incident_id)
                  for v in kept]
         gated = _apply_rules_and_regate(gated, evidence_log, scenario.get("scenario_id"), incident_id)
+        gated = _downgrade_missing_required_evidence(gated, evidence_log,
+                                                     scenario.get("scenario_id"))
         # 没有 supported 假设 ⇒ 证据不足，禁止起草修复（知识/背景不能替代业务事实）
         if not any(v.state == "supported" for v in gated):
             diagnosis = diagnosis.model_copy(update={"recommended_action": None, "recommended_params": {}})

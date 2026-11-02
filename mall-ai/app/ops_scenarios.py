@@ -73,22 +73,28 @@ _AUTO_RULE_OPS = ("lt", "le", "gt", "ge", "eq", "ne")
 
 @dataclass(frozen=True)
 class AutoEvidenceRule:
-    """一条证据驱动的确定性补判规则（图引擎只补 unknown，不覆盖 supported/refuted）。
+    """一条证据驱动的确定性补判规则。
+
+    - `state="supported"`（默认）：只补 unknown，不覆盖模型已给的 supported/refuted；
+    - `state="refuted"`：命中时把 unknown/supported 改成 refuted（确定性反证），
+      用于“通道明确返回未付款/交易刚创建 ⇒ 回调丢失不成立”这类可一票否决的事实。
 
     语义：证据账行 payload.data/facts（字典或字典列表）里存在条目，其 `fact_key` 的值
-    是数值且与 `value` 按 `op` 比较成立 ⇒ 把该证据 id 绑进 `hypothesis_id` 的
-    supporting_evidence_ids 并写 `why`。算子是封闭小集合（`_AUTO_RULE_OPS`），
+    与 `value` 按 `op` 比较成立 ⇒ 把该证据 id 绑进对应证据列表并写 `why`。
+    数值用 `_AUTO_RULE_OPS` 全集；字符串只允许 `eq`/`ne`（枚举事实）。算子是封闭小集合，
     ⛔ 数据里放代码/eval——新场景复用算子集即可，零图码改动；确需新算子才动引擎。
     """
 
     hypothesis_id: str
     fact_key: str
     op: str
-    value: float
+    value: float | str
     why: str
     #: 交叉比对（可选）：与另一条证据里的 other_fact_key 做 |a-b| op value；
     #: 只用于同一场景需要两条证据相减的确定性判断（如支付金额 vs 通道金额）。
     other_fact_key: str | None = None
+    #: supported（补 unknown）| refuted（确定性反证；可覆盖 unknown/supported）
+    state: str = "supported"
 
 
 @dataclass(frozen=True)
@@ -112,6 +118,9 @@ class ScenarioSpec:
     registry_version: str = REGISTRY_VERSION
     guidance: str = ""   # 场景级判定指引（进分析师提示词；空串 = 无指引）
     auto_rules: tuple[AutoEvidenceRule, ...] = ()   # 证据补判规则（确定性，非模型裁决）
+    #: 必须拿到注册表 required_evidence 全部种类才允许 supported 的假设（缺证据降 unknown）；
+    #: 只给“结论本身要求某条外部读数”的假设用（如 H1 要求通道查单成功），⛔ 不要全场景一刀切。
+    strict_hypotheses: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -151,7 +160,7 @@ def _hyp(hid: str, domain: str, statement: str, support: Iterable[str],
 HYPOTHESES: tuple[HypothesisSpec, ...] = (
     _hyp("H1", "E", "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
          ("通道查单 SUCCESS + 本地仍待支付且无支付痕迹",), ("本地已有 pay.callback.received 事实",),
-         ("payment_facts", "trade_events"), ("订单待付款且已超支付窗口",),
+         ("payment_facts", "trade_events", "active_pay_query"), ("订单待付款且已超支付窗口",),
          ("通道延迟到账",), ("Plan1/08 A-1",)),
     _hyp("H2", "E", "回调到达但被验签/字段核对拒绝。",
          ("trade_events 有 pay.callback.rejected（stage=sign/verdict）",), ("回调事实为 received 且已入账",),
@@ -257,7 +266,8 @@ def _scenario(sid: str, types: Iterable[str], rules: Iterable[str], aliases: Ite
               required: Iterable[str], expansion: Iterable[str], hyps: Iterable[str],
               evidence: Iterable[EvidenceRequirement], constraints: Iterable[str],
               forbidden: Iterable[str], business_refs: Iterable[str], *,
-              guidance: str = "", auto_rules: Iterable[AutoEvidenceRule] = ()) -> ScenarioSpec:
+              guidance: str = "", auto_rules: Iterable[AutoEvidenceRule] = (),
+              strict_hypotheses: Iterable[str] = ()) -> ScenarioSpec:
     return ScenarioSpec(
         scenario_id=sid, emitted_types=tuple(types), rule_refs=tuple(rules), aliases=tuple(aliases),
         required_domains=tuple(required), allowed_expansion_domains=tuple(expansion),
@@ -265,7 +275,8 @@ def _scenario(sid: str, types: Iterable[str], rules: Iterable[str], aliases: Ite
         planning_constraints=tuple(constraints), forbidden_action_refs=tuple(forbidden),
         unknown_policy="manual_classification",
         business_evidence_refs=tuple(business_refs),
-        guidance=guidance, auto_rules=tuple(auto_rules))
+        guidance=guidance, auto_rules=tuple(auto_rules),
+        strict_hypotheses=tuple(strict_hypotheses))
 
 
 HIGH_RISK_ACTIONS = ("execute_approved_refund", "close_refund_request", "handle_return_apply",
@@ -278,7 +289,27 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                _ev("trade_events", "ops_trade_event", ("order_id", "order_sn"), required_for=("H1", "H2")),
                _ev("order_history", "oms_order_operate_history", ("order_id",), required_for=("H5",))),
               ("只读核验通道与本地事实；入账写动作必须走审批",),
-              ("close_paid_order",), ("Plan1/08 A-1",)),
+              ("close_paid_order",), ("Plan1/08 A-1",),
+              guidance=("支付诊断判定指引：先看 active_pay_query 的 trade_status。"
+                        "WAIT_BUYER_PAY/TRADE_CREATED/created = 买家尚未付款或交易刚创建 ⇒ H1（回调丢失）"
+                        "必须 refuted，不能 supported；通道查单失败/不可用 ⇒ H1 只能 unknown，"
+                        "不得把“本地无支付痕迹”读成回调丢失；只有通道查单成功且 trade_status=TRADE_SUCCESS、"
+                        "本地仍待支付/无 payment_time 时 H1 才能 supported。"),
+              auto_rules=(
+                  AutoEvidenceRule(hypothesis_id="H1", fact_key="trade_status", op="eq",
+                                   value="WAIT_BUYER_PAY",
+                                   why="通道返回等待买家付款（未付款，不存在回调丢失）",
+                                   state="refuted"),
+                  AutoEvidenceRule(hypothesis_id="H1", fact_key="trade_status", op="eq",
+                                   value="TRADE_CREATED",
+                                   why="交易刚创建未付款（不存在回调丢失）",
+                                   state="refuted"),
+                  AutoEvidenceRule(hypothesis_id="H1", fact_key="trade_status", op="eq",
+                                   value="created",
+                                   why="交易刚创建未付款（不存在回调丢失）",
+                                   state="refuted"),
+              ),
+              strict_hypotheses=("H1",)),
     _scenario("payment_amount_mismatch", ("PAY_AMOUNT_MISMATCH",), ("A1",), (),
               ("A", "B", "E"), ("C", "D"), ("H4", "H2", "H1", "H3", "H5"),
               (_ev("payment_facts", "oms_order", ("order_id",), required_for=("H4",)),
@@ -454,11 +485,26 @@ def validate_registry(registry: Iterable[ScenarioSpec] = SCENARIOS) -> None:
         for hid in s.hypothesis_ids:
             if hid not in HYPOTHESIS_BY_ID:
                 raise ScenarioRegistryError(f"{s.scenario_id} 引用未注册假设：{hid}")
+        for hid in s.strict_hypotheses:
+            if hid not in s.hypothesis_ids:
+                raise ScenarioRegistryError(
+                    f"{s.scenario_id} strict_hypotheses 引用非本场景假设：{hid}")
         for r in s.auto_rules:   # 补判规则在导入期即校验（fail-loud，⛔ 坏规则等到运行期才炸）
             if r.op not in _AUTO_RULE_OPS:
                 raise ScenarioRegistryError(f"{s.scenario_id} 补判规则算子非法：{r.op}")
             if not r.fact_key:
                 raise ScenarioRegistryError(f"{s.scenario_id} 补判规则缺 fact_key")
+            if r.state not in ("supported", "refuted"):
+                raise ScenarioRegistryError(f"{s.scenario_id} 补判规则 state 非法：{r.state}")
+            if isinstance(r.value, str):
+                if r.op not in ("eq", "ne"):
+                    raise ScenarioRegistryError(
+                        f"{s.scenario_id} 字符串事实只允许 eq/ne：{r.op}")
+                if r.other_fact_key:
+                    raise ScenarioRegistryError(
+                        f"{s.scenario_id} 字符串事实不支持交叉比对")
+            elif not isinstance(r.value, (int, float)) or isinstance(r.value, bool):
+                raise ScenarioRegistryError(f"{s.scenario_id} 补判规则 value 必须是数值或字符串")
             if r.hypothesis_id not in s.hypothesis_ids:
                 raise ScenarioRegistryError(
                     f"{s.scenario_id} 补判规则绑定非本场景假设：{r.hypothesis_id}")

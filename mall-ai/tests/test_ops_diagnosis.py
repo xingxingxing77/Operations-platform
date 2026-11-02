@@ -2791,7 +2791,8 @@ def test_analyst_retries_once_after_invalid_json():
 def test_stock_scenario_guidance_points_evidence_to_h6():
     note = ops_diagnosis._scenario_guidance("stock_lock_mismatch")
     assert "H6" in note and "lock_stock" in note and "supported" in note
-    assert ops_diagnosis._scenario_guidance("payment_not_posted") == ""
+    assert "H1" in ops_diagnosis._scenario_guidance("payment_not_posted")
+    assert ops_diagnosis._scenario_guidance("no_such_scenario") == ""
 
 
 def test_evidence_rule_supports_h6_when_lock_stock_negative():
@@ -2960,3 +2961,150 @@ async def test_investigator_parses_concatenated_tool_requests_and_coerces_ids():
         index={1: ops_state.EvidenceRef(id=1, incident_id=7, domain="D")}, incident_id=7)
     assert result["ok"] is True, result
     assert [c["order_id"] for c in calls] == [30502, 30502]
+
+
+def test_string_refute_rule_refutes_normal_delay_h1():
+    """通道返回 WAIT_BUYER_PAY/TRADE_CREATED 时，H1（回调丢失）必须被确定性反证。"""
+
+    class _Log:
+        def rows_by_id(self):
+            return {9: {"domain": "B", "source_type": 2, "reference_id": "active_pay_query",
+                        "payload": {"data": {"trade_status": "WAIT_BUYER_PAY"}}}}
+
+    payload = {"hypotheses": [{"id": "H1", "state": "supported",
+                               "supporting_evidence_ids": [3], "contradicting_evidence_ids": []}]}
+    ops_diagnosis._apply_evidence_rules(payload, _Log(), "payment_not_posted")
+    h1 = payload["hypotheses"][0]
+    assert h1["state"] == "refuted"
+    assert h1["supporting_evidence_ids"] == []
+    assert h1["contradicting_evidence_ids"] == [9]
+    assert "等待买家付款" in h1["why"]
+
+    # 负向对照：通道查单成功（TRADE_SUCCESS）不得被反证
+    class _LogPaid(_Log):
+        def rows_by_id(self):
+            return {9: {"domain": "B", "source_type": 2, "reference_id": "active_pay_query",
+                        "payload": {"data": {"trade_status": "TRADE_SUCCESS"}}}}
+
+    payload2 = {"hypotheses": [{"id": "H1", "state": "supported",
+                                "supporting_evidence_ids": [3], "contradicting_evidence_ids": []}]}
+    ops_diagnosis._apply_evidence_rules(payload2, _LogPaid(), "payment_not_posted")
+    assert payload2["hypotheses"][0]["state"] == "supported"
+    assert payload2["hypotheses"][0]["contradicting_evidence_ids"] == []
+
+
+def test_string_rule_ignores_non_string_fact_values():
+    """字符串规则不能拿数值事实做比较（避免误把 status=0 当成 WAIT_BUYER_PAY）。"""
+
+    class _Log:
+        def rows_by_id(self):
+            return {9: {"domain": "B", "source_type": 1, "reference_id": "payment_facts",
+                        "payload": {"data": {"trade_status": 0}}}}
+
+    payload = {"hypotheses": [{"id": "H1", "state": "unknown",
+                               "supporting_evidence_ids": []}]}
+    ops_diagnosis._apply_evidence_rules(payload, _Log(), "payment_not_posted")
+    assert payload["hypotheses"][0]["state"] == "unknown"
+
+
+def test_required_evidence_guard_downgrades_supported_without_channel_query():
+    """H1 必须有 active_pay_query 证据；通道查单失败/未调时 supported 必须降 unknown。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    log.sink({"domain": "A", "source_type": 1, "reference_id": "payment_facts",
+              "payload": {"data": {"status": 0}}})
+    log.sink({"domain": "E", "source_type": 2, "reference_id": "trade-events:11",
+              "payload": {"event_count": 0}})
+    verdict = ops_state.HypothesisVerdict(
+        id="H1", statement="", owner="message", state="supported",
+        supporting_evidence_ids=[1], why="模型自称有证据")
+    out = ops_diagnosis._downgrade_missing_required_evidence([verdict], log, "payment_not_posted")
+    assert out[0].state == "unknown"
+    assert out[0].supporting_evidence_ids == []
+    assert out[0].why == "required_evidence_missing:active_pay_query"
+
+    # 正向对照：补上通道查单证据后保持 supported
+    log.sink({"domain": "B", "source_type": 2, "reference_id": "SO-1",
+              "payload": {"source_ref": {"query_id": "active_pay_query"},
+                          "data": {"trade_status": "TRADE_SUCCESS"}}})
+    out2 = ops_diagnosis._downgrade_missing_required_evidence([verdict], log, "payment_not_posted")
+    assert out2[0].state == "supported"
+
+
+def test_required_evidence_guard_does_not_touch_unknown_or_refuted():
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    for state in ("unknown", "refuted"):
+        v = ops_state.HypothesisVerdict(
+            id="H1", statement="", owner="message", state=state,
+            supporting_evidence_ids=[], contradicting_evidence_ids=[1], why="原样")
+        out = ops_diagnosis._downgrade_missing_required_evidence([v], log, "payment_not_posted")
+        assert out[0].state == state and out[0].why == "原样"
+
+
+def test_normalize_diagnosis_payload_fills_safe_defaults_and_strips_extra():
+    """分析师漏 owner/risk_hint/confidence、带自造键时，归一后仍可过 OpsDiagnosis 校验。"""
+    from app import ops_scenarios
+    payload = {
+        "incident_type": "PAY_ORDER_MISMATCH",
+        "summary": "自造键",
+        "hypotheses": [{"id": "H1", "state": "SUPPORTED",
+                        "supportingEvidenceIds": [3]}],
+    }
+    out = ops_diagnosis._normalize_diagnosis_payload(
+        payload, ops_scenarios.hypotheses_for("payment_not_posted"), "PAY_ORDER_MISMATCH")
+    assert "summary" not in out
+    h = out["hypotheses"][0]
+    assert h["state"] == "supported"          # 枚举大小写归一
+    assert h["owner"] == "message"            # 按注册表域回填
+    assert h["statement"]                    # 按注册表回填
+    assert h["supporting_evidence_ids"] == [3]
+    assert out["risk_hint"] == "L0" and out["confidence"] == 0.0
+    ops_state.OpsDiagnosis.model_validate(out)   # 归一后必须能过校验
+
+
+async def test_graph_survives_analyst_missing_display_fields():
+    """实机形状：分析师漏 owner/risk_hint/confidence + 自造键，图不能整单失败。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    def doc():
+        return json.dumps({
+            "incident_type": "PAY_ORDER_MISMATCH",
+            "summary": "自造键",
+            "hypotheses": [{"id": "H4", "state": "supported",
+                            "supportingEvidenceIds": [log.ids_for("B")[0]]}],
+            "missing_evidence": [],
+            "recommended_action": None,
+        })
+
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("b-inv", "B"), _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
+              lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})),
+              lambda: _final_doc("B", log.ids_for("B")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
+              lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [doc],
+    }, log=log)
+    final = await h.run()
+    h4 = next(row for row in final["diagnosis"]["hypotheses"] if row["id"] == "H4")
+    assert h4["state"] == "supported"
+    assert h4["owner"] == "payment"
+
+
+async def test_graph_downgrades_h1_when_channel_domain_failed():
+    """B 域查单失败 ⇒ H1（回调丢失）缺 active_pay_query 证据，必须降 unknown，不能 supported。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("b-inv", "B"),
+                                    _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
+              lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [RuntimeError("channel down")],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
+              lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [lambda: _hyp_doc(
+            hypotheses=[_hyp("H1", "supported", [log.ids_for("A")[0]])], action=None)],
+    }, log=log)
+    final = await h.run()
+    h1 = next(row for row in final["diagnosis"]["hypotheses"] if row["id"] == "H1")
+    assert h1["state"] == "unknown"
+    assert h1["why"].startswith("required_evidence_missing:")
