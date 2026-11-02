@@ -153,3 +153,25 @@
 - 与 StepFun 留出单图 8/13（61.5%）同量级；本地 7B 能跑通全链，但计划面几乎全弃权。
 - 16 案约 2 分钟、0 元；对比 StepFun（402 配额）与 OpenRouter 免费 550B（首案 9 分钟/503），本地 qwen 是唯一稳定可跑的档位。
 - `single_better` 是多 Agent 没跑的假判，⛔ 不引用；这是单臂留出读数。
+
+## 11. 本地 qwen2.5-7B 两臂同尺对照（2026-11-02 14:50~15:00，独立留出 16 案）
+
+> 同一次运行、同一模型跑两臂（`--arms both`）；样本 `evals/ops_experiment_sample16_holdout.json`（sha `05ef6b465676…`）；模型 `qcwind/qwen2.5-7B-instruct-Q4_K_M:latest`（ollama，max_retries=0、max_tokens=4000）；0 错案；墙钟 10 分 11 秒；tokens 未回报（记 0），本地成本 0 元。原始读数 `.qoder-tmp/m8d5/exp16_holdout_qwen_both.json`。
+
+| 指标 | 多 Agent | 单图 |
+|---|---|---|
+| Top-1 | 8/16（50.0%），Wilson [28.0%, 72.0%] | 7/16（43.75%），Wilson [23.1%, 66.8%] |
+| Top-3 | 8/16 | 7/16 |
+| 计划合法 / 对齐 | 16/16 / 0/16 | 16/16 / 0/16 |
+| 需人工 | 16/16 | 15/16 |
+| 调用 / token | 111 / 0（未回报） | **17 / 0（未回报）** |
+
+- **判据读数**：Wilson 区间重叠 + McNemar 精确 p = 1.0 ⇒ **判不出**。配对差：多 Agent 独赢 3 案（`nd-trade-01`/`nd-wait-03`/`m8-nd-wait-05`，全 normal_delay ⇒ 不乱报）、单图独赢 2 案（`e-es-sync-fail-02`/`b-refund-unknown-02`）；共同命中 5、共同失手 6。
+- **分 strata**：fault 多 2/8 vs 单 3/8；NONE 8（none 2 + normal_delay 4 + channel 2）多 6/8 vs 单 4/8。
+- **错法不同**：
+  - fault：共同失手 5 案（`cl-dupe-01`/`a-timeout-02`/`c-low-stock-02`/`c-seckill-mismatch-02`/`d-coupon-not-returned-02`），其中 4 案两臂都沉默、`a-timeout-02` 两臂都误报 `PAY_ORDER_MISMATCH`；唯一分差 = `e-es-sync-fail-02`（单图命中，多 Agent 沉默）。
+  - NONE 误报：单图 4 案（`nd-trade-01`/`nd-wait-03`/`m8-nd-wait-05`/`ch-unavail-02` 均报 `PAY_ORDER_MISMATCH`）；多 Agent 2 案（`b-refund-unknown-02` 报 `REFUND_STATUS_UNKNOWN`、`ch-unavail-02`）。⇒ 多 Agent 的 NONE 优势 = 少乱报 2 案，不是识别正常延迟更准。
+  - ⚠️ NONE 判分只看“无 supported 候选”，“正确判成正常/证据不足”与“没得出结论”同分；多 Agent 的 4/4 normal_delay 不能读成“识别出正常延迟”。
+- **计划面两臂都退化**：7B 下 32 个臂-案全部 `plan_draft=None`；`plan_legal=16` 只是“没出非法计划”，不是“给了合法计划”；对齐 0/16、需人工 15~16/16 ⇒ 计划能力受模型档位限制，不能拿来比拓扑。
+- 🔴 **重复性警告**：同一单图臂、同一样本、同配置，§10 那枪 9/16，本枪 7/16；`cl-dupe-01` 由命中翻沉默（LLM 请求未固定 `temperature`，走服务端默认）⇒ §10 的 9/16 是单次样本，不是稳定基线；跨枪不可比，**只有本枪同进程配对读数可引用**。
+- **结论**：同尺同模型下，多 Agent 仍未证明更准（8 vs 7，区间重叠），成本 6.5× 调用；NONE 少乱报 2 案、fault 少命中 1 案。fault 根因的杠杆仍不在拓扑，在证据/规则层（低库存 H6/H7、Redis C 参数链、券 E 证据）。
