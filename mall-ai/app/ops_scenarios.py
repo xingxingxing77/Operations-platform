@@ -281,7 +281,12 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("payment_facts", "oms_order", ("order_id",), required_for=("H4",)),
                _ev("active_pay_query", "channel", ("order_sn",), freshness="<=30s", required_for=("H4",))),
               ("金额不一致不得以「取一侧为准」草率修复；先解释差异来源",),
-              HIGH_RISK_ACTIONS, ("AlipayServiceImpl.query",)),
+              HIGH_RISK_ACTIONS, ("AlipayServiceImpl.query",),
+              guidance=("金额场景判定指引：B 域 payment_facts 的 pay_amount/total_amount 与 "
+                        "active_pay_query.amount 不一致时，H4（支付金额与订单金额不一致）必须 supported，"
+                        "并把两条证据都写进 supporting_evidence_ids；H1（回调未送达）只能作并存解释，"
+                        "⛔ 不得在金额不一致时把 H1 判成唯一 supported/root；金额差未解释清楚前 "
+                        "recommended_action 保持 null。")),
     _scenario("paid_order_closed", ("PAID_ORDER_CLOSED",), ("A2",), (),
               ("A",), ("B", "E"), ("H14", "H3", "H5"),
               (_ev("payment_facts", "oms_order", ("order_id",), required_for=("H9",)),
