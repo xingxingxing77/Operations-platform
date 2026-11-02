@@ -300,7 +300,7 @@ SCRIPT_TABLE: dict[str, dict] = {
         "hypotheses": {"H1": ("refuted", "@B0"), "H2": "unknown", "H3": ("refuted", "@A0"),
                        "H4": ("supported", "@B0"), "H5": ("refuted", "@A0")},
         "incident_type": "PAY_AMOUNT_MISMATCH", "action": None,
-        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": False},
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": False, "amount": "9.99", "currency": "CNY"},
     },
     "amount_mismatch_over": {
         "domains": ("A", "B", "E"),
@@ -310,7 +310,7 @@ SCRIPT_TABLE: dict[str, dict] = {
         "hypotheses": {"H1": ("refuted", "@B0"), "H2": "unknown", "H3": ("refuted", "@A0"),
                        "H4": ("supported", "@B0"), "H5": ("refuted", "@A0")},
         "incident_type": "PAY_AMOUNT_MISMATCH", "action": None,
-        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": False},
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": False, "amount": "11.00", "currency": "CNY"},
     },
     "amount_mismatch_zero": {
         "domains": ("A", "B", "E"),
@@ -320,7 +320,7 @@ SCRIPT_TABLE: dict[str, dict] = {
         "hypotheses": {"H1": ("refuted", "@B0"), "H2": "unknown", "H3": ("refuted", "@A0"),
                        "H4": ("supported", "@B0"), "H5": ("refuted", "@A0")},
         "incident_type": "PAY_AMOUNT_MISMATCH", "action": None,
-        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": False},
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": False, "amount": "0.00", "currency": "CNY"},
     },
     "normal_delay_waiting": {
         "domains": ("A", "B", "E"),
@@ -717,7 +717,20 @@ class RunView:
 
 
 def _fake_db_query(case: Case) -> Callable[[str, dict], list]:
-    """离线模式的只读查询替身：按 SQL 命中的表返回字段形状正确的假行，真实库模式走真查询。"""
+    """离线模式的只读查询替身：按 SQL 命中的表返回字段形状正确的假行，真实库模式走真查询。
+
+    P0（2026-11-02）：金额差/券/ES 同步/积分等 fault 证据在离线档也要能判——
+    原先订单行固定 total=pay=0.01、券/ES/积分查询直接返回空，模型不是不会判，是没证据。
+    仍缺口（工具层没有对应查询，另批）：秒杀 Redis 计数、超时消息/队列、积分明细表。
+    """
+    tpl = case.template_id
+    order_facts = {
+        "PAY_AMOUNT_MISMATCH_OVER_1YUAN": ("10.00", "10.00", 0, None),
+        "PAY_AMOUNT_MISMATCH_SHORT_1CENT": ("10.00", "10.00", 0, None),
+        "PAY_AMOUNT_MISMATCH_ZERO": ("10.00", "10.00", 0, None),
+        "D_COUPON_NOT_RETURNED": ("10.00", "10.00", 4, "2026-10-15 09:30:00"),
+        "E_ES_SYNC_FAIL_PENDING": ("10.00", "10.00", 1, "2026-10-15 09:30:00"),
+    }.get(tpl, ("0.01", "0.01", 0, None))
 
     def query(sql: str, params: Mapping[str, Any]) -> list:
         if "oms_order_operate_history" in sql:
@@ -727,9 +740,10 @@ def _fake_db_query(case: Case) -> Callable[[str, dict], list]:
             # 对象范围构建（L5a）：order_sn → 唯一 id 的解析查询，回案例自身的订单号
             return [{"id": case.order_id}]
         if "FROM oms_order WHERE id" in sql:
-            return [{"id": params.get("order_id"), "order_sn": case.order_sn, "status": 0,
-                     "pay_type": 1, "total_amount": "0.01", "pay_amount": "0.01",
-                     "payment_time": None, "confirm_status": 0, "receive_time": None,
+            total, pay, status, payment_time = order_facts
+            return [{"id": params.get("order_id"), "order_sn": case.order_sn, "status": status,
+                     "pay_type": 1, "total_amount": total, "pay_amount": pay,
+                     "payment_time": payment_time, "confirm_status": 0, "receive_time": None,
                      "delete_status": 0, "create_time": "2026-10-15 09:00:00"}]
         # C 域两条查询：返回列照 ops_tools.QUERY_CATALOG 里 stock_snapshot 与 order_stock_items
         #    两条 SELECT 的列清单逐一对齐，否则工具层解析会失配。
@@ -744,19 +758,29 @@ def _fake_db_query(case: Case) -> Callable[[str, dict], list]:
                      "product_sku_code": "SKU-EVAL-98", "product_quantity": 1}]
         # D 域退货单：列清单对齐 ops_tools.QUERY_CATALOG 的 return_apply_state。
         #    status=2（已完成）配 refund_status=0（未发起退款），刻意造出两侧不符的那对值。
-        #    id = apply_id 或（对象范围构建时的）order_id——评测统一拿 order_id 当 apply 主键用；
-        #    order_id/order_sn 绑定到案例自身（🔴 L5a `_check_binding` 校验"返回行的 order_id
-        #    == 请求对象"：早先硬编码 13 是旧语料的订单号，语料扩到 31301 后必然被
-        #    object-out-of-scope 拒掉 ⇒ D 域拿不到证据、剧本 @D0 引用落空）。
         if "FROM oms_order_return_apply" in sql:
             return [{"id": params.get("apply_id") or params.get("order_id"),
                      "order_id": case.order_id, "order_sn": case.order_sn,
                      "status": 2, "refund_status": 0, "refund_trade_no": None,
                      "handle_time": "2026-10-19 10:00:00", "create_time": "2026-10-18 10:00:00"}]
+        if "FROM sms_coupon_history" in sql:
+            if tpl != "D_COUPON_NOT_RETURNED":
+                return []
+            return [{"id": 1, "coupon_id": 1, "member_id": 1, "order_id": case.order_id,
+                     "order_sn": case.order_sn, "use_status": 1,
+                     "use_time": "2026-10-15 10:00:00", "create_time": "2026-10-14 10:00:00"}]
+        if "FROM pms_es_sync_fail_log" in sql:
+            if tpl != "E_ES_SYNC_FAIL_PENDING":
+                return []
+            return [{"id": 1, "product_id": 98, "fail_reason": "es_timeout",
+                     "attempted_action": "UPDATE", "attempts": 3, "last_error": "timeout",
+                     "status": "PENDING", "create_time": "2026-10-15 10:00:00"}]
+        if "FROM ums_member" in sql:
+            return [{"id": 1, "integration": 100, "history_integration": 100,
+                     "growth": 0, "history_growth": 0}]
         return []
 
     return query
-
 
 async def run_case_offline(case: Case, corpus: Corpus, *,
                            allowed_actions: frozenset | None = None,

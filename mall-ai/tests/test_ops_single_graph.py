@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from app import ops_actions, ops_state
+from app import ops_actions, ops_scenarios, ops_state
 from app.agents import ops_diagnosis
 from app.agents import ops_single_graph as sg
 from app.tools import ops_tools
@@ -176,4 +176,5 @@ def test_single_case_retries_once_and_backfills_statement():
     assert calls[1][:-1] == calls[0]        # 原始消息不动，尾部只追加一条纠偏 user
     assert calls[1][-1]["role"] == "user" and "not valid JSON" in calls[1][-1]["content"]
     hyp = res["hypotheses"][0]
-    assert hyp["id"] == "H1" and hyp["statement"] == ops_state.SCENARIO_A_HYPOTHESES["H1"]
+    expected = next(h.statement for h in ops_scenarios.hypotheses_for("payment_not_posted") if h.hypothesis_id == "H1")
+    assert hyp["id"] == "H1" and hyp["statement"] == expected

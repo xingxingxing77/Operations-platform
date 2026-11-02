@@ -13,10 +13,9 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 
-from app import ops_state
+from app import ops_scenarios, ops_state
 from app.agents import ops_diagnosis
 from app.tools import ops_tools
 
@@ -88,7 +87,9 @@ def _rows_digest(collected: list[dict]) -> list[dict]:
 
 def _analyst_user_message(incident: Mapping[str, Any], collected: list[dict],
                           evidence_log: ops_diagnosis.EvidenceLog,
-                          allowed: frozenset, action_params) -> str:
+                          allowed: frozenset, action_params, *,
+                          scenario_id: str | None = None,
+                          scenario_hypotheses=()) -> str:
     """构造分析师的用户提示词：复用多 Agent 路径 `analyze_node` 的同款段落，
     只把"各域 Agent 调查结果"换成"确定性采集行读数"（本臂没有 LLM 调查员）。"""
     return (
@@ -101,7 +102,14 @@ def _analyst_user_message(incident: Mapping[str, Any], collected: list[dict],
         + json.dumps(ops_diagnosis._evidence_digest(evidence_log), ensure_ascii=False, default=str)
         + "\n可用动作（白名单 + params 契约，recommended_action 只能取其中之一或 null）："
         + ops_diagnosis._render_actions(allowed, action_params)
-        + "\n假设清单（05 §4）：" + json.dumps(ops_state.SCENARIO_A_HYPOTHESES, ensure_ascii=False)
+        + ops_diagnosis._forbidden_actions_note(scenario_id)
+        + ops_diagnosis._scenario_guidance(scenario_id)
+        + "\n假设清单（场景注册表；id → 域 + 陈述 + 支持/反证证据）："
+        + json.dumps({h.hypothesis_id: {"domain": h.domain, "statement": h.statement,
+                                        "supporting": list(h.supporting_evidence),
+                                        "refuting": list(h.refuting_evidence)}
+                      for h in scenario_hypotheses}, ensure_ascii=False)
+        + "\n知识背景：[]（单图臂不检索；多 Agent 臂的 RAG 不在本臂）"
         + "\n当前补查轮次：0/0（单图臂无补查轮）")
 
 
@@ -114,7 +122,21 @@ async def run_single_case(*, incident: Mapping[str, Any], tools_for: Callable[[s
     返回 `{collected, hypotheses, diagnosis, plan_draft}`；形状与多 Agent 路径 `analyze`/`plan_draft`
     两节点的产出同构，可以由同一个评分器 `score_*` 消费。
     """
+    resolution = ops_scenarios.resolve_scenario(incident.get("type"))
+    scenario_id = resolution.scenario_id
+    scenario_hypotheses = ops_scenarios.hypotheses_for(scenario_id or "")
     collected = await collect_evidence(incident, tools_for=tools_for)
+    if not resolution.resolved:
+        missing = [f"scenario_{resolution.status}:{resolution.reason}"]
+        return {
+            "collected": collected, "hypotheses": [],
+            "diagnosis": {"incident_type": incident.get("type") or "UNKNOWN",
+                          "hypotheses": [], "missing_evidence": missing,
+                          "recommended_action": None, "recommended_params": {},
+                          "risk_hint": "L0", "confidence": 0.0},
+            "plan_draft": None,
+            "tool_domains": sorted({row["domain"] for row in collected}),
+        }
 
     # L3a 同族：单图臂补齐多 Agent 臂已有的两层解析容错（回喂重试 + statement 回填）。
     # ⛔ 实验三两臂必须同尺——单图臂缺这两层会在真模型档直接炸校验（10-26 三枪现证，
@@ -122,13 +144,18 @@ async def run_single_case(*, incident: Mapping[str, Any], tools_for: Callable[[s
     payload = await ops_diagnosis._call_analyst_with_retry(
         executor, ops_diagnosis._llm_messages(
             ops_diagnosis.ANALYST_SYSTEM,
-            _analyst_user_message(incident, collected, evidence_log, allowed_actions, action_params)))
+            _analyst_user_message(incident, collected, evidence_log, allowed_actions, action_params,
+                                  scenario_id=scenario_id,
+                                  scenario_hypotheses=scenario_hypotheses)))
     if payload is None:
         raise RuntimeError("单图臂分析师输出无法解析（缺 hypotheses）")
     payload.pop("followup_request", None)   # 单图臂没有补查轮：采集面固定，不接受补查请求
-    registry = [SimpleNamespace(hypothesis_id=k, statement=v)
-                for k, v in ops_state.SCENARIO_A_HYPOTHESES.items()]
-    ops_diagnosis._fill_hypothesis_statements(payload, registry)
+    allowed_hypothesis_ids = {h.hypothesis_id for h in scenario_hypotheses}
+    if isinstance(payload.get("hypotheses"), list):
+        payload["hypotheses"] = [h for h in payload["hypotheses"]
+                                 if isinstance(h, dict) and h.get("id") in allowed_hypothesis_ids]
+    ops_diagnosis._fill_hypothesis_statements(payload, scenario_hypotheses)
+    ops_diagnosis._apply_evidence_rules(payload, evidence_log, scenario_id)
     diagnosis = ops_state.OpsDiagnosis.model_validate(payload)
     incident_id = int(incident.get("id") or 0)
     gated = [ops_diagnosis._gate_verdict(v, index=evidence_log.index, incident_id=incident_id)
@@ -160,10 +187,10 @@ async def run_single_case(*, incident: Mapping[str, Any], tools_for: Callable[[s
 
 
 def build_single_tools(*, db_query, pay_query, order_timeline=None, trade_events,
-                       evidence_sink=None) -> Callable[[str], dict]:
+                       evidence_sink=None, scope=None) -> Callable[[str], dict]:
     """返回按域装配白名单工具的 `tools_for`，与多 Agent 路径同形，单图臂直接复用同一工具层。"""
     def tools_for(domain: str) -> dict:
         return ops_tools.build_domain_tools(
             domain, db_query=db_query, pay_query=pay_query, order_timeline=order_timeline,
-            trade_events=trade_events, evidence_sink=evidence_sink)
+            trade_events=trade_events, evidence_sink=evidence_sink, scope=scope)
     return tools_for
