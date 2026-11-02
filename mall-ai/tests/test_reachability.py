@@ -45,6 +45,12 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
 # 登记（2026-10-15，MallOps 线）：诊断图装配（load→coordinate→Send→analyze→plan_draft），
 #    同上欠接线；随作业装配与 routes_ops 接线一起进入 import 图。
     'app.agents.ops_diagnosis': ('批MO-M5', '诊断图装配（load→coordinate→Send→analyze→plan_draft）：M5d 装配、M7 接线后删'),
+# 登记（2026-11-02，MallOps P3）：按域证据采集计划由诊断图/单图臂共用；
+#    它只经上面两枚诊断模块被引用，因此随诊断接线一起进图。
+    'app.ops_evidence_plan': ('批MO-M5', '按域证据采集计划（单图臂/多 Agent 补采共用）：随诊断图接线后删'),
+# 登记（2026-11-02，MallOps P2）：系统提示词正文外置到这个模块，由诊断图/调查员加载；
+#    同样随诊断接线进图（不是独立能力）。
+    'app.prompts.ops': ('批MO-M5', '系统提示词资源加载器：随诊断图接线后删'),
 # 登记（2026-10-18，MallOps 线）：实验专用的「单图工作流臂」（确定性采集 + 单次分析）。
 #    与上面几条性质不同：它不是"欠接线"，而是刻意不接线——该臂只服务离线的诊断拓扑对照实验，
 #    不许导入 `app.main`，否则实验臂会变成产品的第二条诊断路径。

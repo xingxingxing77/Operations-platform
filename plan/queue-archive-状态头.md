@@ -4620,3 +4620,11 @@ last_run: 2026-11-02T15:05 ~ 15:45  # 用户直令·证据层修复 + 三案 bef
 last_result: ✅ **证据层修复已交**：三案两臂 0/3→3/3（v3）；新 fault 槽 16 案 多 7/15 vs 单 9/16（判不出；三个新目标槽两臂命中）；pytest **1358**；11 处变异全红；门禁 823 / IT 628 照引。
 next_run_hint: **2026-11-02 15:5x 用户令：StepFun 配额已无 ⇒ 终止云端补跑；全量 IT 628 不需要**（StepFun 仅用于端到端验证，功能正常即止）。剩余 = ① **normal_delay/channel 乱报**（新样本两臂 1/4、0/2）；② **fault 漏诊**（`a-timeout-03`/`b-refund-not-init-01` 两臂沉默；`e-es-sync-fail-03` 多 Agent 沉默）；③ **`cl-dupe` 分析师形状错**（多 Agent `cl-dupe-03` `OpsDiagnosis 2 处`）；④ **评测口径**（固定 temperature/多枪；新 fault 槽只有 after）；⑤ **单图 C/D 采集面细节**（`return_apply_state` 缺 apply_id、points 重复查询、生产 `seckill_goods_id` 映射）；⑥ **5 类 case-level forbidden 粒度不一致**；⑦ P2 #1 提示词外置、P3 降费。⚠️ 生产 Nacos 仍指 StepFun：若后续要跑生产诊断，需改到本地 qwen/其它可用端点（配置项，不在本轮验证范围）。直护模式：用户点哪件做哪件。
 
+
+### 2026-11-02 17:06 代码侧收尾（三条 fault 漏诊 + 评测温度/重复性 + points/生产映射 + forbidden 粒度 + P2/P3）
+
+cursor: ✅ **2026-11-02 16:00~16:35 用户直令·代码侧第二批（NONE 乱报 + 分析师容错 + 单图 apply_id）已交**：① 正常延迟：`AutoEvidenceRule` 支持字符串 eq/ne 与 `state=refuted`，`payment_not_posted` 加 3 条反证（`WAIT_BUYER_PAY`/`TRADE_CREATED`/`created` ⇒ H1 refuted）；② 通道不可用：H1 必需证据加 `active_pay_query` + 场景 `strict_hypotheses=("H1",)` + required-evidence 闸（缺证据 supported→unknown）；③ 分析师形状错：`_normalize_diagnosis_payload` 剥契约外键/归一驼峰枚举/补 owner/risk_hint/confidence，multi+single 都接；④ 单图 `run_single_case/collect_evidence` 接 `object_ids`，用 run 的唯一 apply_id 补 `return_apply_state`。**7 案（正常延迟4+通道2+cl-dupe-03）**：NONE 6 两臂 **1/6 → 6/6**；cl-dupe-03 多 Agent 不再报 `OpsDiagnosis 2 处`（top1 仍 miss，单图亦翻负）；合计 6/7 两臂；多 54 调用 vs 单 7。全量 pytest **1358→1368**；19 处变异全红。报告 §13 + 外部分析 §12。
+last_run: 2026-11-02T16:00 ~ 16:35  # 用户直令·代码侧第二批（NONE 乱报/分析师容错/单图 apply_id）；环境 = ollama 本地、无 Docker；无 Java 改动
+last_result: ✅ **NONE 6 两臂 1/6→6/6**（正常延迟确定性反证 + 通道 required-evidence 闸）；cl-dupe-03 形状错消失（top1 仍 miss）；7 案 6/7 两臂；pytest **1368**；19 处变异全红；门禁 823 / IT 628 照引。
+next_run_hint: **代码侧第二批已收尾 ⇒ 无挂起批**。剩余 = ① **fault 漏诊**（`a-timeout-03`/`b-refund-not-init-01` 两臂沉默；`e-es-sync-fail-03` 多 Agent 沉默；需逐案证据链）；② **评测口径**（固定 temperature/多枪；新 fault 槽只有 after）；③ **单图 C/D 细节**（points 重复查询、生产 `seckill_goods_id` 映射未验证）；④ **5 类 case-level forbidden 粒度不一致**；⑤ P2 #1 提示词外置、P3 降费。直护模式：用户点哪件做哪件。
+

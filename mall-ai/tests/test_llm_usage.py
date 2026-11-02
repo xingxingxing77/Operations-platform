@@ -236,3 +236,20 @@ async def test_upstream_stream_closed_when_consumer_abandons():
     assert completions.streams[0].closed is False       # 还在读，不该已关
     await agen.aclose()
     assert completions.streams[0].closed is True
+
+
+async def test_temperature_is_forwarded_only_when_configured():
+    """评测要可复现时显式传 temperature=0；未配置时不下发该参数（沿用供应商默认）。"""
+    pinned = LlmStream(_settings(), temperature=0.0)
+    pinned_calls = _FakeCompletions([_content('x')])
+    pinned._client = SimpleNamespace(chat=SimpleNamespace(completions=pinned_calls))
+    async for _ in pinned.stream_text([{'role': 'user', 'content': 'q'}]):
+        pass
+    assert pinned_calls.calls[0]['temperature'] == 0.0
+
+    default = LlmStream(_settings())
+    default_calls = _FakeCompletions([_content('x')])
+    default._client = SimpleNamespace(chat=SimpleNamespace(completions=default_calls))
+    async for _ in default.stream_text([{'role': 'user', 'content': 'q'}]):
+        pass
+    assert 'temperature' not in default_calls.calls[0]

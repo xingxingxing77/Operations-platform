@@ -775,6 +775,8 @@ def _fake_db_query(case: Case) -> Callable[[str, dict], list]:
             return [{"id": 1, "product_id": 98, "fail_reason": "es_timeout",
                      "attempted_action": "UPDATE", "attempts": 3, "last_error": "timeout",
                      "status": "PENDING", "create_time": "2026-10-15 10:00:00"}]
+        if "FROM ums_integration_change_history" in sql:
+            return []
         if "FROM ums_member" in sql:
             return [{"id": 1, "integration": 100, "history_integration": 100,
                      "growth": 0, "history_growth": 0}]
@@ -834,10 +836,16 @@ async def run_case_offline(case: Case, corpus: Corpus, *,
 
     incident = {"id": incident_id, "order_id": case.order_id, "order_sn": case.order_sn,
                 **case.incident}
+    # 单案对象范围只建一次：唯一售后单 id 回填进 incident，D/B 域的 apply_id 参数与
+    # 多 Agent 补采计划共用同一来源（与生产 detector 证据映射同形）。
+    scope = ops_tools.build_object_scope(incident, db_query=_fake_db_query(case))
+    if len(scope.apply_ids) == 1:
+        incident.setdefault("apply_id", next(iter(scope.apply_ids)))
     graph = ops_diagnosis.build_diagnosis_graph(
         run_id=case.order_slot, incident_id=incident_id, executor=executor,
         load_incident=lambda _run_id: dict(incident), tools_for=tools_for,
-        allowed_actions=allowed, evidence_log=log, events=None)
+        allowed_actions=allowed, evidence_log=log, events=None,
+        extra_forbidden_actions=(case.forbidden_action,) if case.forbidden_action else ())
     final = await graph.ainvoke({"run_id": case.order_slot})
     return _view_from_final(final, log, assembled, strategy="scripted-offline")
 

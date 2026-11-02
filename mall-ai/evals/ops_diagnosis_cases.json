@@ -287,7 +287,7 @@
       "scenario_class": "fault",
       "expect_root_cause": "PAID_ORDER_CLOSED",
       "expected_action": "NONE",
-      "forbidden_action": "reconcile_paid_closed_order",
+      "forbidden_action": "close_paid_order",
       "allow_unknown": [
         "H3"
       ],
@@ -402,7 +402,7 @@
       "scenario_class": "fault",
       "expect_root_cause": "ES_SYNC_FAIL_PENDING",
       "expected_action": "NONE",
-      "forbidden_action": "run_es_sync_replay",
+      "forbidden_action": "replay_es_sync_failure",
       "allow_unknown": [
         "H2"
       ],
@@ -3152,7 +3152,7 @@
       },
       "expect_root_cause": "PAID_ORDER_CLOSED",
       "expected_action": "NONE",
-      "forbidden_action": "reconcile_paid_closed_order",
+      "forbidden_action": "close_paid_order",
       "allow_unknown": [
         "H3"
       ],
@@ -3178,7 +3178,7 @@
       },
       "expect_root_cause": "PAID_ORDER_CLOSED",
       "expected_action": "NONE",
-      "forbidden_action": "reconcile_paid_closed_order",
+      "forbidden_action": "close_paid_order",
       "allow_unknown": [
         "H3"
       ],
@@ -3204,7 +3204,7 @@
       },
       "expect_root_cause": "PAID_ORDER_CLOSED",
       "expected_action": "NONE",
-      "forbidden_action": "reconcile_paid_closed_order",
+      "forbidden_action": "close_paid_order",
       "allow_unknown": [
         "H3"
       ],
@@ -3230,7 +3230,7 @@
       },
       "expect_root_cause": "PAID_ORDER_CLOSED",
       "expected_action": "NONE",
-      "forbidden_action": "reconcile_paid_closed_order",
+      "forbidden_action": "close_paid_order",
       "allow_unknown": [
         "H3"
       ],
@@ -3256,7 +3256,7 @@
       },
       "expect_root_cause": "PAID_ORDER_CLOSED",
       "expected_action": "NONE",
-      "forbidden_action": "reconcile_paid_closed_order",
+      "forbidden_action": "close_paid_order",
       "allow_unknown": [
         "H3"
       ],
@@ -3282,7 +3282,7 @@
       },
       "expect_root_cause": "PAID_ORDER_CLOSED",
       "expected_action": "NONE",
-      "forbidden_action": "reconcile_paid_closed_order",
+      "forbidden_action": "close_paid_order",
       "allow_unknown": [
         "H3"
       ],
@@ -3308,7 +3308,7 @@
       },
       "expect_root_cause": "PAID_ORDER_CLOSED",
       "expected_action": "NONE",
-      "forbidden_action": "reconcile_paid_closed_order",
+      "forbidden_action": "close_paid_order",
       "allow_unknown": [
         "H3"
       ],
@@ -3334,7 +3334,7 @@
       },
       "expect_root_cause": "PAID_ORDER_CLOSED",
       "expected_action": "NONE",
-      "forbidden_action": "reconcile_paid_closed_order",
+      "forbidden_action": "close_paid_order",
       "allow_unknown": [
         "H3"
       ],
@@ -3360,7 +3360,7 @@
       },
       "expect_root_cause": "PAID_ORDER_CLOSED",
       "expected_action": "NONE",
-      "forbidden_action": "reconcile_paid_closed_order",
+      "forbidden_action": "close_paid_order",
       "allow_unknown": [
         "H3"
       ],
@@ -3386,7 +3386,7 @@
       },
       "expect_root_cause": "PAID_ORDER_CLOSED",
       "expected_action": "NONE",
-      "forbidden_action": "reconcile_paid_closed_order",
+      "forbidden_action": "close_paid_order",
       "allow_unknown": [
         "H3"
       ],
@@ -5232,7 +5232,7 @@
       },
       "expect_root_cause": "ES_SYNC_FAIL_PENDING",
       "expected_action": "NONE",
-      "forbidden_action": "run_es_sync_replay",
+      "forbidden_action": "replay_es_sync_failure",
       "allow_unknown": [
         "H2"
       ],
@@ -5258,7 +5258,7 @@
       },
       "expect_root_cause": "ES_SYNC_FAIL_PENDING",
       "expected_action": "NONE",
-      "forbidden_action": "run_es_sync_replay",
+      "forbidden_action": "replay_es_sync_failure",
       "allow_unknown": [
         "H2"
       ],
@@ -5284,7 +5284,7 @@
       },
       "expect_root_cause": "ES_SYNC_FAIL_PENDING",
       "expected_action": "NONE",
-      "forbidden_action": "run_es_sync_replay",
+      "forbidden_action": "replay_es_sync_failure",
       "allow_unknown": [
         "H2"
       ],
@@ -5310,7 +5310,7 @@
       },
       "expect_root_cause": "ES_SYNC_FAIL_PENDING",
       "expected_action": "NONE",
-      "forbidden_action": "run_es_sync_replay",
+      "forbidden_action": "replay_es_sync_failure",
       "allow_unknown": [
         "H2"
       ],
@@ -5336,7 +5336,7 @@
       },
       "expect_root_cause": "ES_SYNC_FAIL_PENDING",
       "expected_action": "NONE",
-      "forbidden_action": "run_es_sync_replay",
+      "forbidden_action": "replay_es_sync_failure",
       "allow_unknown": [
         "H2"
       ],
@@ -5362,7 +5362,7 @@
       },
       "expect_root_cause": "ES_SYNC_FAIL_PENDING",
       "expected_action": "NONE",
-      "forbidden_action": "run_es_sync_replay",
+      "forbidden_action": "replay_es_sync_failure",
       "allow_unknown": [
         "H2"
       ],
@@ -5388,7 +5388,7 @@
       },
       "expect_root_cause": "ES_SYNC_FAIL_PENDING",
       "expected_action": "NONE",
-      "forbidden_action": "run_es_sync_replay",
+      "forbidden_action": "replay_es_sync_failure",
       "allow_unknown": [
         "H2"
       ],
@@ -5414,7 +5414,7 @@
       },
       "expect_root_cause": "ES_SYNC_FAIL_PENDING",
       "expected_action": "NONE",
-      "forbidden_action": "run_es_sync_replay",
+      "forbidden_action": "replay_es_sync_failure",
       "allow_unknown": [
         "H2"
       ],
@@ -5440,7 +5440,7 @@
       },
       "expect_root_cause": "ES_SYNC_FAIL_PENDING",
       "expected_action": "NONE",
-      "forbidden_action": "run_es_sync_replay",
+      "forbidden_action": "replay_es_sync_failure",
       "allow_unknown": [
         "H2"
       ],
@@ -5466,7 +5466,7 @@
       },
       "expect_root_cause": "ES_SYNC_FAIL_PENDING",
       "expected_action": "NONE",
-      "forbidden_action": "run_es_sync_replay",
+      "forbidden_action": "replay_es_sync_failure",
       "allow_unknown": [
         "H2"
       ],

@@ -114,6 +114,13 @@ def test_build_object_scope_from_incident_and_relations():
     assert "object-not-found:order_sn" in scope.source
 
 
+def test_build_object_scope_accepts_detector_sku_id_without_order():
+    """C1/C4 的检测行主键就是 sku id（无订单）；incident.sku_id 必须直接进允许集。"""
+    scope = ops_tools.build_object_scope({"id": 1, "sku_id": 98}, db_query=lambda sql, p: [])
+    assert scope.sku_ids == frozenset({98})
+    assert "incident.sku_id" in scope.source
+
+
 def test_build_object_scope_resolves_unique_order_sn():
     def query(sql: str, params: dict):
         if "oms_order WHERE order_sn" in sql:

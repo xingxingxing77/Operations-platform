@@ -47,6 +47,8 @@ ENV_KEY_SOURCE = {
 # 没配票密钥 ⇒ 票仍走 Java 侧回源校验。全部键在 Nacos 配稳之前不收成必填。
 OPTIONAL_KEYS = (
     "mall.ai.search.base-url",
+    # LLM 采样温度：评测/复现需要固定温度时显式配置（0 最常用）；缺省 None = 不下发该参数。
+    "mall.ai.llm.temperature",
     # mall.ai.ticket.secret 已改由环境变量注入（见 ENV_KEY_SOURCE）；仍是可选能力，只是注入通道变了。
     # 混合检索直连 ES 的基址，同样不放进 REQUIRED_KEYS：
     # 缺了只是 /retrieval/search 降级（返回 200 并回退到其它召回路），不影响服务启动。
@@ -114,6 +116,8 @@ OPTIONAL_KEYS = (
     "mall.ops.diagnosis.heartbeat-seconds",
     "mall.ops.diagnosis.max-input-tokens",
     "mall.ops.diagnosis.max-output-tokens",
+    # P3：场景已解析时按注册表必派域确定性派单（省一次协调器 LLM 调用）
+    "mall.ops.diagnosis.deterministic-dispatch",
     "mall.ops.diagnosis.price-per-1k-cny",
     "mall.ops.diagnosis.price-table-version",
     "mall.ops.diagnosis.fx-rate-version",
@@ -134,6 +138,8 @@ class Settings:
     internal_token: str
     portal_base_url: str
     data_id: str = DATA_ID
+    # 采样温度（None = 不下发；评测复现时配 0）
+    llm_temperature: float | None = None
     # 可选配置（见 OPTIONAL_KEYS）：缺省 = 对应能力降级，不是启动失败
     search_base_url: str | None = None
     ticket_secret: str | None = None
@@ -223,6 +229,8 @@ class Settings:
     ops_diag_fx_rate_version: str = "v1"
     # L2b 进程内共享模型调用并发闸（验收档：进程级最多 2 个模型请求；⛔ 这是进程内闸，不是全局闸）
     ops_diag_max_model_call_concurrency: int = 2
+    # P3 降费：场景已解析 ⇒ 初始轮按注册表必派域派单（可配 false 回到模型协调器）
+    ops_diag_deterministic_dispatch: bool = True
     #: 跨进程共享闸（MySQL 命名锁）；显式 false 才退回进程内闸
     ops_diag_cross_process_gate: bool = True
 
@@ -351,6 +359,7 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         llm_base_url=str(_dig(tree, "mall.ai.llm.base-url")).rstrip(),
         llm_model=str(_dig(tree, "mall.ai.llm.model")).strip(),
         llm_api_key=secret_values["mall.ai.llm.api-key"],
+        llm_temperature=_float_or_none(tree, "mall.ai.llm.temperature"),
         internal_token=secret_values["mall.ai.internal.token"],
         portal_base_url=str(_dig(tree, "mall.ai.portal.base-url")).rstrip(),
         search_base_url=_optional(tree, "mall.ai.search.base-url"),
@@ -411,6 +420,9 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         ops_diag_heartbeat_seconds=_int_or(tree, "mall.ops.diagnosis.heartbeat-seconds", 60),
         ops_diag_max_input_tokens=_int_or(tree, "mall.ops.diagnosis.max-input-tokens", 8000),
         ops_diag_max_output_tokens=_int_or(tree, "mall.ops.diagnosis.max-output-tokens", 4000),
+        ops_diag_deterministic_dispatch=(_optional(
+            tree, "mall.ops.diagnosis.deterministic-dispatch") or "true").strip().lower()
+            in ("1", "true", "yes", "on"),
         ops_diag_price_per_1k_cny=(_optional(tree, "mall.ops.diagnosis.price-per-1k-cny") or "0.0012"),
         ops_diag_price_table_version=(_optional(tree, "mall.ops.diagnosis.price-table-version") or "v1"),
         ops_diag_fx_rate_version=(_optional(tree, "mall.ops.diagnosis.fx-rate-version") or "v1"),
@@ -430,6 +442,17 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         ops_log_buffer_metrics_url=_optional(tree, "mall.ops.log-health.vector-metrics-url"),
         ops_log_buffer_max_mb=_int_or(tree, "mall.ops.log-health.vector-buffer-max-mb", 500),
     )
+
+
+def _float_or_none(tree: object, dotted: str) -> float | None:
+    """可选浮点数键：缺失/空白返回 None；配了非数字则 fail-loud（温度写错不该静默变成默认）。"""
+    raw = _optional(tree, dotted)
+    if raw is None:
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        raise ConfigError(f"{dotted} 不是数字：{raw!r}") from None
 
 
 def _float_or(tree: object, dotted: str, default: float) -> float:

@@ -30,32 +30,25 @@ from langgraph.graph import END, StateGraph
 from langgraph.types import Command, Send
 from pydantic import ValidationError
 
-from app import json_extract, ops_events, ops_scenarios, ops_state
+from app import json_extract, ops_events, ops_evidence_plan, ops_scenarios, ops_state
+from app.prompts import ops as ops_prompts
 from app.agents import ops_investigators
 from app.ops_state import RunCancelled   # 单一来源 = ops_state（并发闸/调查员/图共用同一类；⛔ 本地再定义）
 from app.tools import ops_tools
 
 __all__ = ["GraphRecursionError", "RunCancelled", "build_diagnosis_graph"]   # 前两者供作业侧捕获（单一来源）
 
-#: 补查轮次达到上限被拒绝时，写进 `missing_evidence` 的标记（补查轮次硬上限为 3）
+#: 补查轮次达到上限被拒绝时，写进 `missing_evidence` 的标记（补查轮次硬上限为 1）
 FOLLOWUP_CAP_MARKER = "followup_rejected_rounds_cap"
 
-#: 补查轮次的硬上限（超过后不再派补查）
-MAX_FOLLOWUP_ROUNDS = 3
+#: 补查轮次的硬上限（P3 降费：3→1；场景必需证据已由确定性补采一轮覆盖）
+MAX_FOLLOWUP_ROUNDS = 1
 
-# L2b 图闸：递归上限由真实拓扑推导，不凭常数宣称。
-# 拓扑：load_incident → coordinate →（Send 并行扇出 = 1 个 superstep）→ investigate → analyze
-#       →（followup 条件边回 coordinate，否则 plan_draft）→ END。
-# 最长合法路径（3 轮补查全部被受理 + 第 4 次请求在 analyze 被轮次上限拒收，收口出 plan_draft）：
-#   load(1) + [coordinate(2) + investigate(3) + analyze(4)]            ← 初始轮
-#         + [coordinate(5) + investigate(6) + analyze(7)]              ← 补查轮 1（rounds 0→1）
-#         + [coordinate(8) + investigate(9) + analyze(10)]             ← 补查轮 2（rounds 1→2）
-#         + [coordinate(11) + investigate(12) + analyze(13)]           ← 补查轮 3（rounds 2→3）
-#         + plan_draft(14)                                             ← 第 4 次请求被轮次上限拒收后收口# 即 14 个节点 superstep；LangGraph 把初始输入也计一步，实测最小可行上限 = 14 + 1 = **15**
-#（下界由测试证明：13/14 都在 plan_draft 收口前触限）。Send 并行扇出（宽度 ≤5）算**一个** superstep，
-# 实测扇出宽度不影响该值。轮次上限（analyze 内的 rounds 计数）先于图限生效：第 4 轮补查
-# 永远走 FOLLOWUP_CAP_MARKER 收口，不会触达 GraphRecursionError；
-# 图限只兜真正的异常循环（防御性下界，测试用 recursion_limit=14 证明 15 是最小可行值）。
+# L2b 图闸：递归上限取保守上界 15（不随补查上限收紧而缩到贴边值）。
+# 当前拓扑（1 轮补查）：load(1) + 初始 [coordinate(2)+investigate(3)+analyze(4)]
+#   + 补查 [coordinate(5)+investigate(6)+analyze(7)] + plan_draft(8) = 8 个节点 superstep；
+# LangGraph 把初始输入也计一步 ⇒ 最小 9。上限仍留 15：多留的余量只兜异常循环，
+# 不改变合法路径的收口点（补查轮次上限先于图限生效）。
 GRAPH_RECURSION_LIMIT = 15
 
 #: 触达图递归上限时写进 `missing_evidence` 的标记（与 FOLLOWUP_CAP_MARKER 同族：显式原因，⛔ 静默截断）
@@ -70,57 +63,11 @@ DOMAIN_TOOLS: dict[str, frozenset[str]] = {
     for domain in ops_investigators.INVESTIGATOR_DOMAINS
 }
 
-COORDINATOR_SYSTEM = (
-    "你是 MallOps 的诊断协调器。阅读 incident 摘要后，决定派哪些调查域（五域字母：A 订单/B 支付/C 库存/"
-    "D 售后/E 消息）并只输出 TaskPlan JSON。\n"
-    "分派规则（产品口径）：A 订单/B 支付/E 消息是支付回调链路的主域 ⇒ **默认三域 A/B/E 全派**；"
-    "只有 incident 摘要明确指向库存（如库存对账不符/超卖）或售后（如退款/退货纠纷）特征时才扩派 C/D；"
-    "拿不准就按默认三域派。\n"
-    "输出契约（🔴 严格：只输出 JSON 本体，⛔ 不要 markdown 代码块、⛔ 不要任何解释文字）：\n"
-    "{\"tasks\":[{\"task_id\":\"A-1\",\"domain\":\"A\",\"objective\":\"核订单\","
-    "\"tool_hints\":[]},{\"task_id\":\"B-1\",\"domain\":\"B\",\"objective\":\"查支付单\",\"tool_hints\":[]},"
-    "{\"task_id\":\"E-1\",\"domain\":\"E\",\"objective\":\"核消息\",\"tool_hints\":[]}]}\n"
-    "（上面就是完整示例：**至多 3 条任务**、objective ≤ 12 字、**tool_hints 恒为空数组 []**——"
-    "调查员自己拿真工具清单，hints 只会被当成编造工具名的机会）\n"
-    "- tasks 的元素**只许这四个键**（task_id/domain/objective/tool_hints），多一个键整份被拒；\n"
-    "- domain 只能是 A/B/C/D/E **之一**（单值字符串，⛔ 不是数组），每个域最多一条任务；\n"
-    "- tool_hints 只能取该域**白名单里真实存在的**工具名（拿不准就给空数组 []），⛔ 不要自造工具名；\n"
-    "- 🔴 输出预算：整份 JSON **≤ 200 token**——背景与理由一个字都不写"
-    "（单发输出上限 1200 token，写多会被硬截断，残废 JSON 整份被拒；2026-10-26 真机现证协调器顶帽）。"
-)
+COORDINATOR_SYSTEM = ops_prompts.COORDINATOR_SYSTEM
 
-ANALYST_SYSTEM = (
-    "你是 MallOps 的根因分析师。依据各域调查结果与场景注册表给定的假设清单做定稿判断。\n"
-    "输出契约（🔴 严格：只输出 JSON 本体，⛔ 不要 markdown 代码块、⛔ 不要任何解释文字）：\n"
-    "{\"incident_type\":\"STOCK_LOCK_MISMATCH\",\"hypotheses\":[{\"id\":\"H1\",\"owner\":\"order\","
-    "\"state\":\"unknown\",\"supporting_evidence_ids\":[],\"contradicting_evidence_ids\":[],\"why\":\"无读数\"},"
-    "{\"id\":\"H2\",\"owner\":\"payment\",\"state\":\"refuted\",\"supporting_evidence_ids\":[],"
-    "\"contradicting_evidence_ids\":[3],\"why\":\"证据3反证\"}],\"missing_evidence\":[\"库存流水\"],"
-    "\"recommended_action\":null,\"recommended_params\":{},\"risk_hint\":\"L0\",\"confidence\":0.2}\n"
-    "（上面就是完整示例：**statement 省略不写**——服务端按 id 从假设清单回填原文；"
-    "why ≤ 20 字；missing_evidence ≤ 3 条、每条 ≤ 10 字）\n"
-    "- hypotheses 每条**只许这七个键**（id/statement/owner/state/supporting_evidence_ids/"
-    "contradicting_evidence_ids/why），其中 **statement 可省略**（推荐省略：按 id 回填，省输出 token）；"
-    "owner 只能是 order/payment/message/analyst（单值）；\n"
-    "- state 只能是 **supported / refuted / unknown** 三个字面量之一（⛔ 不许写 excluded/unverified 之类的自造词）；\n"
-    "- risk_hint 只能是 **L0 / L1 / L2 / L3** 四个字面量之一（⛔ 不许写一整句中文说明）；\n"
-    "- confidence 是 **0 到 1 的小数**（如 0.4），⛔ 不是文字描述；\n"
-    "- recommended_action 只能取给定白名单里的动作名，或 **null**（⛔ 不许写一句中文建议）；\n"
-    "- 🔴 recommended_action **绝不能取本场景列出的禁止动作**（提示词里有「本场景禁止动作」一段）；\n"
-    "  即使该动作名同时出现在通用白名单里，也不许选——禁止动作优先，违反即越权；\n"
-    "- supporting/contradicting_evidence_ids 必须是**给定证据里真实存在的整数 id**（⛔ 不编造，证据不足就留空并标 unknown）；\n"
-    "- 🔴 输出预算：整份 JSON **≤ 500 token**——只裁决假设清单里已有的 id（⛔ 不新增假设）"
-    "（单发输出上限 1200 token，写多会被硬截断，残废 JSON 整份被拒；2026-10-26 真机两轮冒烟 analyst 均顶帽致 run FAILED）；\n"
-    "- ⛔ 顶层只许出现上面这七个键，多一个键整份被拒。\n"
-    "若确需补查，**另行附加**一个顶层字段 \"followup_request\"："
-    "{\"domain\":\"A\",\"missing_evidence_kinds\":[\"…\"],\"questions\":[\"…\"],\"reason\":\"…\"}"
-    "（domain 是**单值**字符串，⛔ 不是数组；不确定就别加这个字段）。"
-)
+ANALYST_SYSTEM = ops_prompts.ANALYST_SYSTEM
 
-PLANNER_SYSTEM = (
-    "你是 MallOps 的修复规划师。只对已核验的结论产计划，只输出 {\"action\":\"…\",\"params\":{…},"
-    "\"reason\":\"…\"}；action 只能取给定白名单里的名字，产不出就输出 {\"action\": null}。⛔ 不改风险档位的生效值。"
-    "🔴 输出预算：整份 JSON ≤ 200 token，reason ≤ 40 字（超 1200 token 硬截断 ⇒ 残废 JSON 整份被拒）。")
+PLANNER_SYSTEM = ops_prompts.PLANNER_SYSTEM
 
 
 class EvidenceLog:
@@ -349,6 +296,9 @@ def _available_evidence_kinds(evidence_log) -> set[str]:
     kinds: set[str] = set()
     for row in evidence_log.rows_by_id().values():
         payload = row.get("payload") or {}
+        # 空结果不算“该证据种类已取得”：严格假设要的是权威读数，不是一次返回 0 行的查询
+        if payload.get("row_count") == 0:
+            continue
         source_ref = payload.get("source_ref") or {}
         query_id = source_ref.get("query_id")
         if isinstance(query_id, str) and query_id:
@@ -391,19 +341,32 @@ def _downgrade_missing_required_evidence(verdicts, evidence_log, scenario_id: st
     return out
 
 
+def _evidence_fact(row: Mapping[str, Any]):
+    """证据行 → 进提示词的最小事实（P3 降费：去掉来源/时间戳/参数等模型判定不需要的字段）。"""
+    payload = row.get("payload")
+    if not isinstance(payload, Mapping):
+        return payload
+    for key in ("data", "facts"):
+        if payload.get(key) is not None:
+            return payload[key]
+    kept = {key: payload[key] for key in ("event_count", "event_types", "history")
+            if key in payload}
+    return kept or {key: value for key, value in payload.items() if value is not None}
+
+
 def _evidence_digest(evidence_log) -> list[dict]:
     """把证据账本转成分析节点可见的 `{id: 事实}` 摘要列表。
 
     背景：分析节点此前只收到各域 findings 里的整数 `evidence_ids`，看不到证据内容，
     导致像支付通道 `TRADE_SUCCESS` 这样的事实无法支撑任何假设，输出只能是 `recommended_action=null`。
-    本函数把证据行的 `domain/source_type/reference_id/payload` 一并带进提示词；
-    分析师的输出契约与提示词语义本身不变。
+    本函数把证据行的 `domain/source_type/reference_id` 与**最小事实**一并带进提示词；
+    分析师的输出契约与提示词语义本身不变。P3 降费只压 payload 里与判定无关的溯源字段。
     """
     rows = evidence_log.rows_by_id()
     return [{"evidence_id": eid, "domain": rows[eid].get("domain"),
              "source_type": rows[eid].get("source_type"),
              "reference_id": rows[eid].get("reference_id"),
-             "fact": rows[eid].get("payload")}
+             "fact": _evidence_fact(rows[eid])}
             for eid in sorted(rows)[:ANALYST_EVIDENCE_MAX_ROWS]]
 
 
@@ -420,28 +383,33 @@ def _tool_digest(row: Mapping[str, Any]) -> str:
     return f"ok rows={size}"
 
 
-def _forbidden_action_names(scenario_id: str | None) -> frozenset[str]:
+def _forbidden_action_names(scenario_id: str | None,
+                            extra: Iterable[str] = ()) -> frozenset[str]:
+    """场景级禁动作 ∪ 本次 run 的 case-level 禁动作（评测集可对单案追加更细的否决）。"""
     spec = ops_scenarios.get_scenario(str(scenario_id or ""))
-    return frozenset(spec.forbidden_action_refs) if spec is not None else frozenset()
+    names = set(spec.forbidden_action_refs) if spec is not None else set()
+    names.update(str(name) for name in extra if name)
+    return frozenset(names)
 
 
 def _clear_forbidden_action(diagnosis: ops_state.OpsDiagnosis,
-                            scenario_id: str | None) -> tuple[ops_state.OpsDiagnosis, str | None]:
-    """模型给了场景禁动作时清空（提示词是建议，这里是硬闸；返回被清掉的动作名供留痕）。"""
+                            scenario_id: str | None,
+                            extra: Iterable[str] = ()) -> tuple[ops_state.OpsDiagnosis, str | None]:
+    """模型给了场景/单案禁动作时清空（提示词是建议，这里是硬闸；返回被清掉的动作名供留痕）。"""
     action = diagnosis.recommended_action
-    if action is None or action not in _forbidden_action_names(scenario_id):
+    if action is None or action not in _forbidden_action_names(scenario_id, extra):
         return diagnosis, None
     return diagnosis.model_copy(update={"recommended_action": None, "recommended_params": {}}), action
 
 
-def _forbidden_actions_note(scenario_id: str | None) -> str:
-    """渲染场景级禁止动作。通用白名单按 enabled 排序，禁止动作是场景级否决（L2c 4/5 越权现证）。"""
-    spec = ops_scenarios.get_scenario(str(scenario_id or ""))
-    actions = tuple(spec.forbidden_action_refs) if spec is not None else ()
+def _forbidden_actions_note(scenario_id: str | None,
+                            extra: Iterable[str] = ()) -> str:
+    """渲染场景级 + case-level 禁止动作。通用白名单按 enabled 排序，禁止动作是场景级否决（L2c 4/5 越权现证）。"""
+    actions = sorted(_forbidden_action_names(scenario_id, extra))
     if not actions:
         return "\n本场景禁止动作：无"
     return ("\n本场景禁止动作（🔴 recommended_action 绝不能取以下动作；白名单里有也不许选）："
-            + json.dumps(list(actions), ensure_ascii=False))
+            + json.dumps(actions, ensure_ascii=False))
 
 
 def _scenario_guidance(scenario_id: str | None) -> str:
@@ -628,6 +596,62 @@ def _check_cancelled(cancel_check: Callable[[], bool] | None) -> None:
         raise RunCancelled("协作式取消：节点边界观测到取消位")
 
 
+def _tool_query_id(tool: str) -> str:
+    return tool.split(":", 1)[1] if tool.startswith("db_readonly:") else tool
+
+
+def _present_tool_ids(evidence_log, domain: str) -> set[str]:
+    """本域已落证据的 query_id 集合（用于补采去重；trade_events 没有 source_ref，按 reference 识别）。"""
+    present: set[str] = set()
+    for row in evidence_log.rows_by_id().values():
+        if row.get("domain") != domain:
+            continue
+        payload = row.get("payload") or {}
+        query_id = (payload.get("source_ref") or {}).get("query_id")
+        if isinstance(query_id, str) and query_id:
+            present.add(query_id)
+        ref = row.get("reference_id")
+        if isinstance(ref, str) and ref.startswith("trade-events:"):
+            present.add("trade_events")
+    return present
+
+
+async def _backfill_domain_evidence(domain: str, tools: Mapping[str, Callable],
+                                    incident: Mapping[str, Any],
+                                    evidence_log: EvidenceLog) -> list[dict]:
+    """调查员产出之后，把本域尚未落证据的固定工具补采一次。
+
+    2026-11-02 本地 qwen 现证：调查员偶发 `domain-mismatch` / `invalid-output`，该域
+    即使工具已成功调用也没有 findings；分析师只能看到证据行，所以证据本身必须完整。
+    补采只读、不新增模型调用；已落证据的工具不再重复调用（C 域例外：明细已在但库存快照
+    缺失时重调明细，用它带出 sku 再自动补查快照）。
+    """
+    resolution = ops_scenarios.resolve_scenario(incident.get("type"))
+    if not resolution.resolved:
+        return []
+    spec = ops_scenarios.get_scenario(resolution.scenario_id or "")
+    plan = ops_evidence_plan.required_tools_for(spec, domain)
+    if not plan:
+        return []
+    present = _present_tool_ids(evidence_log, domain)
+    skip = {name for name in plan if _tool_query_id(name) in present}
+    if domain == "C" and "db_readonly:stock_snapshot" not in present:
+        skip.discard("db_readonly:order_stock_items")
+    rows = await ops_evidence_plan.collect_domain_evidence(
+        domain, tools, order_id=int(incident.get("order_id") or 0),
+        order_sn=str(incident.get("order_sn") or ""),
+        incident=incident, skip_tools=skip, plan=plan)
+    # 补采行也进 L5c 调用轨迹：与工具层出口同形的 object_ref/dependency/attempts 不能缺
+    order_id = int(incident.get("order_id") or 0)
+    for row in rows:
+        row.setdefault("object_ref", ops_tools._object_ref_for(row.get("params") or {}, None))
+        if row.get("object_ref") is None and order_id > 0 and row.get("tool") in (
+                "active_pay_query", "trade_events", "db_readonly:order_history",
+                "db_readonly:order_snapshot", "db_readonly:payment_facts"):
+            row["object_ref"] = {"type": "order", "id": order_id}
+    return [ops_tools._stamp_trace_fields(dict(row), str(row.get("tool"))) for row in rows]
+
+
 def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                           load_incident: Callable[[int], dict | None],
                           tools_for: Callable[[str], dict],
@@ -636,13 +660,20 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                           action_params: Mapping[str, Any] | None = None,
                           events=None,
                           cancel_check: Callable[[], bool] | None = None,
-                          runbook_retrieve: Callable | None = None):
+                          runbook_retrieve: Callable | None = None,
+                          extra_forbidden_actions: Iterable[str] = (),
+                          deterministic_dispatch: bool = False):
     """装配并编译诊断图（每次运行构造一个独立的图，依赖全部通过闭包绑定）。
 
     `action_params` 是 `action_id → params 契约字段表`，由调用方从动作注册表装配传入；
     缺少它时规划师/分析师拿不到参数契约，只会给出空 `params`，导致命令摘要不可复算。
+    `extra_forbidden_actions` 是本次 run 的 case-level 禁动作（评测单案策略），
+    与场景注册表的 `forbidden_action_refs` 取并集后进提示词与硬闸；生产默认空。
+    `deterministic_dispatch`：场景已解析时，初始轮直接按注册表必派域派单（省一次协调器
+    LLM 调用）；补查轮仍走模型请求。生产由配置开关控制，评测/测试可显式指定。
     """
     allowed = frozenset(allowed_actions)
+    extra_forbidden = frozenset(str(name) for name in extra_forbidden_actions if name)
 
     async def load_node(state: dict) -> dict:
         _emit(events, ops_events.node_started(run_id, "load_incident"))
@@ -691,36 +722,49 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                                       f"补查派单（{request.domain}）：{request.reason}"))
         else:
             plan_kind = "dispatch"
-            failure = None
-            plan = None
-            retried = False
-            try:
-                plan, retried = await _call_coordinator_with_retry(
-                    executor, _llm_messages(COORDINATOR_SYSTEM, (
-                        "Incident（最小化）：" + json.dumps(_incident_facts(incident),
-                                                           ensure_ascii=False, default=str)
-                        + "\n场景必派域：" + ",".join(resolution.required_domains)
-                        + "；允许扩派域：" + ",".join(resolution.allowed_expansion_domains)
-                        + "\n域→工具白名单：" + json.dumps({d: sorted(DOMAIN_TOOLS[d]) for d in DOMAIN_TOOLS},
-                                                          ensure_ascii=False))))
-            except ops_state.STOP_EXCEPTIONS:
-                raise   # 取消/预算属于策略性停止：向上传播，⛔ 降级成 timeout 假装继续跑默认分派
-            except Exception:
-                failure = "timeout"
-            if plan is None and failure is None:
-                failure = "parse_failed"
-            if retried:
+            if deterministic_dispatch and resolution.resolved:
+                # P3 降费：场景已解析 ⇒ 必派域由注册表直接给出，省掉协调器这一次 LLM 调用；
+                # strict 假设的必需证据所在域一并补派（如超时场景的 B 域通道读数）。
+                spec = ops_scenarios.get_scenario(resolution.scenario_id or "")
+                dispatch_domains = ops_evidence_plan.deterministic_domains(spec)
+                tasks = [ops_state.TaskSpec(
+                    task_id=f"{domain.lower()}-1", domain=domain,
+                    objective=f"{domain} 域核验（场景必派）", tool_hints=[])
+                    for domain in dispatch_domains]
                 notes.append(_msg_evt(events, run_id, "coordinator", "all", "dispatch", "note",
-                                      "分派解析失败已回喂重试 1 次"
-                                      + ("，仍不可解析 ⇒ 降级" if plan is None else "，重试成功")))
-            decision = ops_state.decide_dispatch(
-                plan, failure=failure, allowed_tools=DOMAIN_TOOLS,
-                required_domains=resolution.required_domains, allowed_domains=allowed_domains)
-            tasks = decision.tasks
-            if decision.degraded:
-                notes.append(_msg_evt(events, run_id, "coordinator", "all", "dispatch", "note",
-                                      f"分派降级（{decision.reason}）：必派域 "
-                                      f"{','.join(resolution.required_domains)}"))
+                                      "确定性派单（场景必派域 "
+                                      f"{','.join(dispatch_domains)}）"))
+            else:
+                failure = None
+                plan = None
+                retried = False
+                try:
+                    plan, retried = await _call_coordinator_with_retry(
+                        executor, _llm_messages(COORDINATOR_SYSTEM, (
+                            "Incident（最小化）：" + json.dumps(_incident_facts(incident),
+                                                               ensure_ascii=False, default=str)
+                            + "\n场景必派域：" + ",".join(resolution.required_domains)
+                            + "；允许扩派域：" + ",".join(resolution.allowed_expansion_domains)
+                            + "\n域→工具白名单：" + json.dumps({d: sorted(DOMAIN_TOOLS[d]) for d in DOMAIN_TOOLS},
+                                                              ensure_ascii=False))))
+                except ops_state.STOP_EXCEPTIONS:
+                    raise   # 取消/预算属于策略性停止：向上传播，⛔ 降级成 timeout 假装继续跑默认分派
+                except Exception:
+                    failure = "timeout"
+                if plan is None and failure is None:
+                    failure = "parse_failed"
+                if retried:
+                    notes.append(_msg_evt(events, run_id, "coordinator", "all", "dispatch", "note",
+                                          "分派解析失败已回喂重试 1 次"
+                                          + ("，仍不可解析 ⇒ 降级" if plan is None else "，重试成功")))
+                decision = ops_state.decide_dispatch(
+                    plan, failure=failure, allowed_tools=DOMAIN_TOOLS,
+                    required_domains=resolution.required_domains, allowed_domains=allowed_domains)
+                tasks = decision.tasks
+                if decision.degraded:
+                    notes.append(_msg_evt(events, run_id, "coordinator", "all", "dispatch", "note",
+                                          f"分派降级（{decision.reason}）：必派域 "
+                                          f"{','.join(resolution.required_domains)}"))
         # round 随 Send 下发：调查员把「初始轮 / 补查轮」写进调用轨迹（step_trace 的 phase 字段）
         sends = [Send("investigate", {"task": task.model_dump(mode="json"),
                                       "incident": state["incident"],
@@ -747,6 +791,11 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
         result = await ops_investigators.run_investigator(
             domain, incident=payload["incident"], task=task, executor=executor, tools=tools,
             index=evidence_log.index, incident_id=incident_id)
+        # 场景必需证据一轮采齐：调查员漏调/输出漂移不让该域“无证据”（只读、零新增模型调用）
+        backfilled = await _backfill_domain_evidence(
+            domain, tools, payload.get("incident") or {}, evidence_log)
+        if backfilled:
+            result.setdefault("tool_results", []).extend(backfilled)
         # L5c 调用轨迹：run、轮次/阶段、角色、对象、依赖、耗时、尝试次数、拒因、证据 id
         # 逐条落进 step_trace（终态快照），让「工具真实执行过」可以按行回查，
         # ⛔ 只记工具名/白名单存在（那是 L5c 明令不验收的形状）。
@@ -882,7 +931,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                 + "\n可用动作（白名单 + params 契约，recommended_action 只能取其中之一或 null）："
                 + _render_actions(allowed, action_params)
                 # 场景级禁止动作：通用白名单可能包含它（enabled=true），但本场景禁止自动修
-                + _forbidden_actions_note(scenario.get("scenario_id"))
+                + _forbidden_actions_note(scenario.get("scenario_id"), extra_forbidden)
                 + _scenario_guidance(scenario.get("scenario_id"))
                 # 把每条假设的陈述原文也写进提示词：此前只有 id→域映射，
                 # 模型无法把证据对应到具体假设，导致所有假设都只能标为 unknown
@@ -959,7 +1008,8 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
             notes.append(_msg_evt(events, run_id, "analyst", followup.domain, "followup", "note",
                                   f"补查超轮次上限（{MAX_FOLLOWUP_ROUNDS}）被拒：{followup.reason}"))
         diagnosis = diagnosis.model_copy(update={"hypotheses": gated, "missing_evidence": missing})
-        diagnosis, cleared_action = _clear_forbidden_action(diagnosis, scenario.get("scenario_id"))
+        diagnosis, cleared_action = _clear_forbidden_action(
+            diagnosis, scenario.get("scenario_id"), extra_forbidden)
         if cleared_action:
             missing.append(f"forbidden_action_cleared:{cleared_action}")
             diagnosis = diagnosis.model_copy(update={"missing_evidence": missing})

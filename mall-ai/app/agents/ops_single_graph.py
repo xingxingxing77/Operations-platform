@@ -13,66 +13,21 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
-from app import ops_scenarios, ops_state
+from app import ops_evidence_plan, ops_scenarios, ops_state
 from app.agents import ops_diagnosis
 from app.tools import ops_tools
 
-#: 单图臂的默认采集面：A/B/E 常驻（旧口径），C/D 由场景的必派域追加。
-SINGLE_DOMAINS: tuple[str, ...] = ("A", "B", "E")
-
-#: 域 → 固定调用的工具名（每个工具都在该域 `TOOL_WHITELIST` 内；参数形状见 `_params_for`）。
-SINGLE_TOOLS: dict[str, tuple[str, ...]] = {
-    "A": ("db_readonly:order_snapshot", "db_readonly:order_history"),
-    "B": ("active_pay_query", "db_readonly:payment_facts"),
-    "C": ("db_readonly:order_stock_items", "redis_stock_mismatch"),
-    "D": ("db_readonly:coupon_state", "db_readonly:return_apply_state",
-          "db_readonly:points_snapshot", "db_readonly:points_history"),
-    "E": ("db_readonly:order_history", "trade_events"),
-}
-
-#: C 域按订单明细补查库存快照（与多 Agent 的 `_auto_follow_stock` 同一条固定链路）
-_STOCK_TOOL = "db_readonly:stock_snapshot"
-_MAX_AUTO_FOLLOW_SKUS = 2
+#: 采集面与参数计划同源于 `ops_evidence_plan`（多 Agent 补采共用同一份；本模块只做编排）。
+SINGLE_DOMAINS = ops_evidence_plan.SINGLE_DOMAINS
+SINGLE_TOOLS = ops_evidence_plan.SINGLE_TOOLS
+_params_for = ops_evidence_plan.params_for
+_HISTORY_LIMIT = ops_evidence_plan.HISTORY_LIMIT
 
 #: 行读数随提示词下发时的单行截断，防止数据库大行把提示词撑爆；
 #: 这只是展示层截断，源数据仍完整记录在证据日志（EvidenceLog）里
 _ROW_DUMP_LIMIT = 4
-#: `db_readonly:order_history` 的固定 limit（参数缺 `limit` 会被工具层拒绝）
-_HISTORY_LIMIT = 10
-
-
-def _params_for(tool: str, *, order_id: int, order_sn: str,
-                incident: Mapping[str, Any] | None = None,
-                object_ids: Mapping[str, Any] | None = None) -> dict | None:
-    """按工具名给出固定参数；参数键集必须与工具层 `_validate_params` 的要求完全一致。
-
-    缺少对象 id 时返回 None（采集层记为 `missing-param:*`，不拿别的 id 冒充）。
-    """
-    incident = incident or {}
-    object_ids = object_ids or {}
-    if tool == "active_pay_query":
-        return {"order_sn": order_sn}
-    if tool == "db_readonly:order_history":
-        return {"order_id": order_id, "limit": _HISTORY_LIMIT}
-    if tool == "db_readonly:order_stock_items":
-        return {"order_id": order_id, "limit": _HISTORY_LIMIT}
-    if tool == "db_readonly:coupon_state":
-        return {"order_id": order_id, "limit": _HISTORY_LIMIT}
-    if tool in ("db_readonly:points_snapshot", "db_readonly:points_history"):
-        return {"order_id": order_id}
-    if tool == "db_readonly:return_apply_state":
-        apply_id = incident.get("apply_id") or object_ids.get("apply_id")
-        return ({"apply_id": apply_id}
-                if isinstance(apply_id, int) and not isinstance(apply_id, bool) and apply_id > 0
-                else None)
-    if tool == "redis_stock_mismatch":
-        sid = incident.get("seckill_goods_id")
-        return ({"seckill_goods_id": sid}
-                if isinstance(sid, int) and not isinstance(sid, bool) and sid > 0
-                else None)
-    return {"order_id": order_id}
 
 
 def _collection_domains(resolution) -> tuple[str, ...]:
@@ -89,24 +44,6 @@ def _collection_domains(resolution) -> tuple[str, ...]:
     return tuple(dict.fromkeys(spec.required_domains + SINGLE_DOMAINS))
 
 
-async def _collect_one(out: list[dict], domain: str, tools: Mapping[str, Callable],
-                       name: str, params: dict | None, missing_key: str | None = None) -> dict | None:
-    if params is None:
-        out.append({"domain": domain, "tool": name, "params": {},
-                    "ok": False, "reason": f"missing-param:{missing_key or name}", "data": None})
-        return None
-    if name not in tools:   # 域白名单不含这个工具：如实记录原因，不静默跳过
-        out.append({"domain": domain, "tool": name, "params": params,
-                    "ok": False, "reason": "tool-not-in-whitelist", "data": None})
-        return None
-    env = await tools[name](params)
-    row = {"domain": domain, "tool": name, "params": params,
-           "ok": bool(env.get("ok")), "reason": env.get("reason"),
-           "data": env.get("data"), "evidence_id": env.get("evidence_id")}
-    out.append(row)
-    return row
-
-
 async def collect_evidence(incident: Mapping[str, Any], *,
                            tools_for: Callable[[str], dict],
                            domains: tuple[str, ...] | None = None,
@@ -119,24 +56,14 @@ async def collect_evidence(incident: Mapping[str, Any], *,
     """
     order_id = int(incident.get("order_id") or 0)
     order_sn = str(incident.get("order_sn") or "")
+    resolution = ops_scenarios.resolve_scenario(incident.get("type"))
+    spec = ops_scenarios.get_scenario(resolution.scenario_id or "")
     out: list[dict] = []
     for domain in tuple(domains or SINGLE_DOMAINS):
-        tools = tools_for(domain)
-        for name in SINGLE_TOOLS.get(domain, ()):
-            params = _params_for(name, order_id=order_id, order_sn=order_sn,
-                                 incident=incident, object_ids=object_ids)
-            missing = "seckill_goods_id" if name == "redis_stock_mismatch" else "apply_id"
-            row = await _collect_one(out, domain, tools, name, params, missing_key=missing)
-            if (domain == "C" and name == "db_readonly:order_stock_items"
-                    and row and row["ok"]):
-                data = row.get("data")
-                skus = [item.get("product_sku_id")
-                        for item in (data if isinstance(data, list) else [])
-                        if isinstance(item.get("product_sku_id"), int)
-                        and not isinstance(item.get("product_sku_id"), bool)
-                        and item.get("product_sku_id") > 0]
-                for sku in list(dict.fromkeys(skus))[:_MAX_AUTO_FOLLOW_SKUS]:
-                    await _collect_one(out, domain, tools, _STOCK_TOOL, {"sku_id": sku})
+        out.extend(await ops_evidence_plan.collect_domain_evidence(
+            domain, tools_for(domain), order_id=order_id, order_sn=order_sn,
+            incident=incident, object_ids=object_ids,
+            extra_tools=ops_evidence_plan.scenario_extra_tools(spec, domain)))
     return out
 
 
@@ -159,7 +86,8 @@ def _analyst_user_message(incident: Mapping[str, Any], collected: list[dict],
                           evidence_log: ops_diagnosis.EvidenceLog,
                           allowed: frozenset, action_params, *,
                           scenario_id: str | None = None,
-                          scenario_hypotheses=()) -> str:
+                          scenario_hypotheses=(),
+                          extra_forbidden_actions: tuple[str, ...] = ()) -> str:
     """构造分析师的用户提示词：复用多 Agent 路径 `analyze_node` 的同款段落，
     只把"各域 Agent 调查结果"换成"确定性采集行读数"（本臂没有 LLM 调查员）。"""
     return (
@@ -172,7 +100,7 @@ def _analyst_user_message(incident: Mapping[str, Any], collected: list[dict],
         + json.dumps(ops_diagnosis._evidence_digest(evidence_log), ensure_ascii=False, default=str)
         + "\n可用动作（白名单 + params 契约，recommended_action 只能取其中之一或 null）："
         + ops_diagnosis._render_actions(allowed, action_params)
-        + ops_diagnosis._forbidden_actions_note(scenario_id)
+        + ops_diagnosis._forbidden_actions_note(scenario_id, extra_forbidden_actions)
         + ops_diagnosis._scenario_guidance(scenario_id)
         + "\n假设清单（场景注册表；id → 域 + 陈述 + 支持/反证证据）："
         + json.dumps({h.hypothesis_id: {"domain": h.domain, "statement": h.statement,
@@ -187,7 +115,8 @@ async def run_single_case(*, incident: Mapping[str, Any], tools_for: Callable[[s
                           evidence_log: ops_diagnosis.EvidenceLog, executor: Callable,
                           allowed_actions: frozenset,
                           action_params: Mapping[str, Any] | None = None,
-                          object_ids: Mapping[str, Any] | None = None) -> dict:
+                          object_ids: Mapping[str, Any] | None = None,
+                          extra_forbidden_actions: Iterable[str] = ()) -> dict:
     """跑一条场景的单图臂：确定性采集 → 一次分析师调用（同一提示词）→ 一次规划师调用。
 
     返回 `{collected, hypotheses, diagnosis, plan_draft}`；形状与多 Agent 路径 `analyze`/`plan_draft`
@@ -219,7 +148,8 @@ async def run_single_case(*, incident: Mapping[str, Any], tools_for: Callable[[s
             ops_diagnosis.ANALYST_SYSTEM,
             _analyst_user_message(incident, collected, evidence_log, allowed_actions, action_params,
                                   scenario_id=scenario_id,
-                                  scenario_hypotheses=scenario_hypotheses)))
+                                  scenario_hypotheses=scenario_hypotheses,
+                                  extra_forbidden_actions=tuple(extra_forbidden_actions))))
     if payload is None:
         raise RuntimeError("单图臂分析师输出无法解析（缺 hypotheses）")
     payload.pop("followup_request", None)   # 单图臂没有补查轮：采集面固定，不接受补查请求
@@ -239,7 +169,8 @@ async def run_single_case(*, incident: Mapping[str, Any], tools_for: Callable[[s
     gated = ops_diagnosis._apply_rules_and_regate(gated, evidence_log, scenario_id, incident_id)
     gated = ops_diagnosis._downgrade_missing_required_evidence(gated, evidence_log, scenario_id)
     diagnosis = diagnosis.model_copy(update={"hypotheses": gated})
-    diagnosis, cleared_action = ops_diagnosis._clear_forbidden_action(diagnosis, scenario_id)
+    diagnosis, cleared_action = ops_diagnosis._clear_forbidden_action(
+        diagnosis, scenario_id, extra_forbidden_actions)
     if cleared_action:
         diagnosis = diagnosis.model_copy(update={"missing_evidence": [
             *diagnosis.missing_evidence, f"forbidden_action_cleared:{cleared_action}"]})

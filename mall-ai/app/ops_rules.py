@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 #: 单条规则单次扫描的行数上限（可用配置键 `mall.ops.detect.batch` 覆盖）
@@ -284,6 +285,73 @@ RULES: tuple[Rule, ...] = (
 )
 
 RULES_BY_ID: dict[str, Rule] = {r.rule_id: r for r in RULES}
+
+#: 这些事件的检测行主键是售后单 id（不是订单 id）：诊断的 apply_id 参数由此映射。
+_APPLY_ID_INCIDENT_TYPES = frozenset({
+    "REFUND_NOT_INITIATED", "REFUND_STATUS_UNKNOWN", "REFUND_DONE_STILL_PROCESSING",
+    "RETURN_HANDLE_OVERDUE", "RETURN_REFUND_MISMATCH",
+})
+#: 这些事件的检测行主键是 SKU id（C1/C4 的受影响对象是库存行）。
+_SKU_ID_INCIDENT_TYPES = frozenset({"STOCK_LOCK_LEDGER_MISMATCH", "LOW_STOCK"})
+#: 这些事件的检测行带订单 id（券历史/售后单）。
+_ORDER_ID_INCIDENT_TYPES = frozenset({"COUPON_NOT_RETURNED"}) | _APPLY_ID_INCIDENT_TYPES
+
+
+def _positive_int(value) -> int | None:
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def incident_object_hints(incident_type: str | None, payloads) -> dict:
+    """从 detector 证据快照里映射出诊断要用的对象 id（seckill_goods_id / apply_id / sku_id）。
+
+    生产 incident 表只有 order_id/order_sn 两列；C2 的秒杀关联 id、售后单的 apply_id、
+    C1/C4 的 sku id 都只在证据快照的 `row` 里。缺这张映射，调查员拿不到参数，
+    只能把“读不到”记成 missing。纯函数，DB 读取由调用方负责（便于单测）。
+    """
+    hints: dict = {}
+    if not incident_type:
+        return hints
+    for payload in payloads or ():
+        if isinstance(payload, bytes):
+            try:
+                payload = payload.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except (ValueError, TypeError):
+                continue
+        if not isinstance(payload, dict):
+            continue
+        row = payload.get("row")
+        if not isinstance(row, dict):
+            continue
+        if incident_type == "SECKILL_STOCK_MISMATCH":
+            sid = _positive_int(row.get("seckillGoodsId")
+                                or row.get("seckill_goods_id") or row.get("id"))
+            if sid:
+                hints["seckill_goods_id"] = sid
+        if incident_type in _SKU_ID_INCIDENT_TYPES:
+            sku = _positive_int(row.get("id"))
+            if sku:
+                hints["sku_id"] = sku
+        if incident_type in _APPLY_ID_INCIDENT_TYPES:
+            apply_id = _positive_int(row.get("id"))
+            if apply_id:
+                hints["apply_id"] = apply_id
+        if incident_type in _ORDER_ID_INCIDENT_TYPES:
+            order_id = _positive_int(row.get("order_id"))
+            if order_id:
+                hints["order_id"] = order_id
+            order_sn = row.get("order_sn")
+            if isinstance(order_sn, str) and order_sn.strip():
+                hints["order_sn"] = order_sn.strip()
+    return hints
 
 
 def fingerprint(rule: Rule, row: dict) -> str:

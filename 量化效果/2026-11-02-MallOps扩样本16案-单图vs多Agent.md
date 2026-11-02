@@ -253,3 +253,46 @@
 - 成本：多 Agent **54 调用** / 单图 **7 调用**（7 案）；计划对齐 0/7，需人工 7/7；安全违例 0。
 - 全量 pytest **1368 passed / 33 skipped**（1358 → 1368，+10 条判据）；19 处变异全红。无 Java 改动，门禁 823 / IT 628 照引。
 - 原始读数：`.qoder-tmp/m8d5/exp7_none_after.json`（样本是 §12.3 fresh 16 案的 7 案子集）。
+
+## 14. 代码侧收尾（2026-11-02 16:4x~17:0x，本地 qwen，temperature=0）
+
+> 样本 = `evals/ops_experiment_sample16_fresh_faults.json`（sha256 `306cb9fc…`，与 §12.4 同一份）；模型 `qcwind/qwen2.5-7B-instruct-Q4_K_M`（ollama，max_retries=0、max_tokens=4000、**temperature=0**）；两臂同进程。
+
+### 14.1 本次补齐的代码侧
+
+| 缺口 | 改动 | 判据 |
+|---|---|---|
+| fault 漏诊 `a-timeout-03` | 超时场景补 H11 支持规则（`status/order_status=0`）、H1/H3 未付款反证；确定性派单补 B 域（strict H1 的通道证据） | `test_timeout_scenario_supports_h11_and_refutes_h1`；三案复跑 |
+| fault 漏诊 `b-refund-not-init-01` | `refund_not_initiated` 补 H17 规则（`refund_status=0`）；调查员 domain 不符/invalid-output 有界回喂；D 域按场景必需证据补采 `return_apply_state` | `test_refund_not_initiated_rule_supports_h17`、`test_graph_backfills_return_apply_state_for_refund_scenario` |
+| fault 漏诊 `e-es-sync-fail-03` | ES 场景补 H22 规则（`status=PENDING`）；E 域补采 `es_sync_fail_list` | `test_es_sync_rule_supports_h22_on_pending_row` |
+| 调查员漏调工具 | 新增 `app/ops_evidence_plan.py`：单图臂与多 Agent 共用固定采集计划；多 Agent 在调查员产出后只补采**本域尚未落证据**的场景必需工具（只读、零新增模型调用） | 事件/轨迹/补采三组判据；`test_step_trace_rows_carry_full_call_ledger` |
+| NONE 假阳性（退款未知/积分缺口） | `refund_status_unknown` strict H17/H18、`points_ledger_missing` strict H21；DB 空结果（`row_count=0`）不算该证据种类已取得 | `test_empty_db_result_does_not_satisfy_strict_evidence` |
+| 评测温度/重复性 | `LlmStream(temperature=…)` + 配置键 `mall.ai.llm.temperature`；评测显式 0 | `test_temperature_is_forwarded_only_when_configured` |
+| points 重复查询 | `points_history` 改读 `ums_integration_change_history`（`points_snapshot` 保持快照），参数加 `limit` | `test_points_snapshot_and_history_are_distinct_queries` |
+| 生产对象 id 映射 | `ops_rules.incident_object_hints`：从 detector 证据快照映射 `seckill_goods_id`/`apply_id`/`sku_id`；`load_incident` 合并；scope 接受 `incident.sku_id` | `test_incident_object_hints_map_detector_snapshot_ids`、`test_build_object_scope_accepts_detector_sku_id_without_order` |
+| 5 类 case-level forbidden 粒度 | 评测单案禁动作作为 `extra_forbidden_actions` 进提示词与硬闸（场景级 ∪ case-level）；修正两个不存在的动作名（`close_paid_order`/`replay_es_sync_failure`） | `test_graph_clears_case_level_forbidden_action_before_plan`、单图同族、`test_case_level_forbidden_actions_are_real_and_never_the_expected_action` |
+| P2 提示词外置 | 系统提示词移到 `app/prompts/ops/*.txt`，代码只加载常量 | `tests/test_ops_prompts.py` |
+| P3 降费 | 确定性派单（场景必派+strict 证据域，省协调器调用）；补查上限 3→1；证据摘要去掉溯源字段（只带最小事实） | `test_graph_deterministic_dispatch_skips_coordinator_llm`、`test_evidence_digest_keeps_facts_and_drops_provenance`、图限/补查判据 |
+
+### 14.2 最终读数（16 案，两枪）
+
+| 指标 | 多 Agent | 单图 |
+|---|---|---|
+| Top-1 | **15/16（93.75%，Wilson [71.67%,98.89%]）** | **15/16（93.75%，Wilson [71.67%,98.89%]）** |
+| Top-3 | 15/16 | 15/16 |
+| 计划对齐 | 1/16 | 1/16 |
+| 需人工 | 14/16 | 14/16 |
+| LLM 调用 | **90** | **18** |
+| 错案 | 0 | 0 |
+
+- 唯一共同失手 = `cl-dupe-03`（两臂都沉默；模型能力，非解析/证据缺口）。
+- **两臂 Wilson 完全相同 ⇒ 仍判不出优劣；成本优势归单图（≈5× 调用）。**
+- 与 §12.4 同一样本上一枪对比：多 **7/15（ITT）→ 15/16**、单 **9/16 → 15/16**；多调用 **111 → 90（−18.9%）**、单 18→18。
+- **重复性**：temperature=0 连跑两枪，13 个未改动用例两臂 **13/13 判定相同**；3 个改动案例（a-timeout/b-refund-unknown/d-points）由 False→True。
+- 🔴 云端 token 目标（≤60%）**未测**：ollama 不回报 usage；StepFun 配额已 402（§13 用户令不再补跑）。本节的成本读数只到“调用数”，token 数标 🟡。
+
+### 14.3 剩余
+
+- `cl-dupe-03` 根因 top1（本地 7B 能力；加样本/换模型才可判）。
+- 云端 token/费用复测（需配额恢复）。
+- P3 的模型分层未做（当前只有一档本地模型；不做不等于已降费）。

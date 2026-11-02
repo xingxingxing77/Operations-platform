@@ -29,7 +29,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from app import db_ops, log_shipping, ops_actions, ops_events, ops_state, tracing
+from app import db_ops, log_shipping, ops_actions, ops_events, ops_rules, ops_state, tracing
 from app.agents import ops_diagnosis
 from app.ops_concurrency import ModelCallGate
 from app.tracecontext import TraceContext, parse_traceparent
@@ -92,6 +92,8 @@ class DiagnosisRuntime:
     runbook_retrieve: Callable | None = None
     #: L1c：worker 根 trace 与触发 trace 的关系行写入（缺触发 trace 时不调用）
     trace_link_writer: Callable[..., bool] | None = None
+    #: P3 降费：场景已解析时按必派域确定性派单（生产由配置开启；测试替身默认关）
+    deterministic_dispatch: bool = False
 
 
 class BudgetGate:
@@ -360,7 +362,8 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
             allowed_actions=runtime.allowed_actions, evidence_log=log, events=writer,
             action_params=runtime.action_params,
             cancel_check=cancel_or_lease_lost,
-            runbook_retrieve=getattr(runtime, "runbook_retrieve", None))
+            runbook_retrieve=getattr(runtime, "runbook_retrieve", None),
+            deterministic_dispatch=getattr(runtime, "deterministic_dispatch", False))
         # L2b 图闸：递归上限按真实拓扑推导（见 ops_diagnosis.GRAPH_RECURSION_LIMIT 的推导注释），
         # ⛔ 依赖 LangGraph 默认值 25——那允许超出最长合法路径的步数，闸就没有牙了
         final = await graph.ainvoke({"run_id": run_id},
@@ -707,9 +710,23 @@ def _db_runtime(settings) -> DiagnosisRuntime:
         return row
 
     def load_incident(run_id: int) -> dict | None:
-        return _reader_one(
+        incident = _reader_one(
             "SELECT i.* FROM ops_incident i"
             " JOIN ops_diagnosis_run r ON r.incident_id = i.id WHERE r.id = %s", (run_id,))
+        if incident is None:
+            return None
+        # 对象 id 补映射：C2 的 seckill_goods_id、售后单 apply_id、C1/C4 的 sku_id
+        # 都只在 detector 证据快照的 row 里，incident 表本身没有这些列。
+        evidence_rows = _reader_query(
+            cfg,
+            "SELECT payload FROM ops_incident_evidence"
+            " WHERE incident_id = %(incident_id)s AND collected_by = 'detector' ORDER BY id",
+            {"incident_id": incident["id"]})
+        hints = ops_rules.incident_object_hints(
+            incident.get("type"), [row.get("payload") for row in evidence_rows])
+        incident.update({key: value for key, value in hints.items()
+                         if incident.get(key) in (None, "")})
+        return incident
 
     def trace_link_writer(**kw) -> bool:
         """关系行只增不改：`INSERT IGNORE` 让重放幂等（ops_writer 无 UPDATE 权限）。"""
@@ -815,7 +832,8 @@ def _db_runtime(settings) -> DiagnosisRuntime:
         tools_for=tools_for, event_persist_factory=event_persist_factory,
         runbook_retrieve=_runbook_retrieve(settings),
         draft_plan_factory=draft_plan_factory,
-        trace_link_writer=trace_link_writer)
+        trace_link_writer=trace_link_writer,
+        deterministic_dispatch=settings.ops_diag_deterministic_dispatch)
 
 
 def _reader_query(cfg: db_ops.DbConfig, sql: str, params: dict) -> list:

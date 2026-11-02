@@ -480,7 +480,7 @@ def test_registry_tool_names_resolve_in_catalog():
 _GRANTED_TABLES = {
     "ops_incident", "ops_incident_evidence", "ops_diagnosis_run", "ops_fault_injection",
     "oms_order", "oms_order_item", "oms_order_operate_history", "oms_order_return_apply",
-    "sms_coupon_history", "ums_member",
+    "sms_coupon_history", "ums_member", "ums_integration_change_history",
     "pms_sku_stock", "pms_es_sync_fail_log", "pms_comment_ai_fail_log",
 }
 
@@ -495,6 +495,16 @@ def test_query_catalog_is_select_only_on_granted_tables():
             assert table in _GRANTED_TABLES, f"{spec.query_id} 引用了未授权表 {table}"
         for p in spec.params:
             assert f"%({p})s" in spec.sql, f"{spec.query_id} 的参 {p} 无占位符"
+
+
+def test_points_snapshot_and_history_are_distinct_queries():
+    """积分快照与积分流水必须是两条不同查询：流水读明细表，不能复制快照 SQL 重复查一遍。"""
+    snapshot = ops_tools.QUERY_CATALOG_BY_ID["points_snapshot"]
+    history = ops_tools.QUERY_CATALOG_BY_ID["points_history"]
+    assert snapshot.sql != history.sql
+    assert "ums_integration_change_history" in history.sql
+    assert "change_count" in history.sql
+    assert history.params == ("order_id", "limit")
 
 
 def _sink() -> tuple[list, object]:
@@ -755,10 +765,13 @@ async def test_injection_payload_cannot_switch_domain():
 
     tools = ops_tools.build_domain_tools("A", db_query=poisoned_query, evidence_sink=lambda record: 91)
     obedient = SeqExecutor(['{"tool_requests":[{"tool":"db_readonly:order_snapshot","params":{"order_id":11}}]}',
+                            _FINAL_A.replace('"domain":"A"', '"domain":"B"'),
                             _FINAL_A.replace('"domain":"A"', '"domain":"B"')])
     result = await ops_investigators.run_investigator(
         "A", incident=_incident(), task=_task(), executor=obedient, tools=tools,
         index=_index_with(), incident_id=7)
+    assert len(obedient.calls) == 3                       # 错误域终稿触发一次有界回喂
+    assert 'domain="A"' in obedient.calls[2][-1]["content"]
     assert result["ok"] is False and result["reason"].startswith("domain-mismatch")
 
 
@@ -953,7 +966,7 @@ async def test_investigator_rejects_out_of_scope_evidence():
 async def test_investigator_rejects_domain_mismatch():
     """终稿的 domain 与运行时域不符时直接拒绝——这是跨域串证据的入口。"""
     wrong = _FINAL_A.replace('"domain":"A"', '"domain":"B"')
-    executor = SeqExecutor(['{"tool_requests":[]}', wrong])
+    executor = SeqExecutor(['{"tool_requests":[]}', wrong, wrong])
     result = await ops_investigators.run_investigator(
         "A", incident=_incident(), task=_task(), executor=executor,
         tools=ops_tools.build_domain_tools("A"), index=_index_with(), incident_id=7)
@@ -962,7 +975,7 @@ async def test_investigator_rejects_domain_mismatch():
 
 async def test_investigator_invalid_output_fails_domain():
     """终稿解析不出合法 JSON 或过不了模型校验时该域 failed，不允许伪造一份结果顶上。"""
-    executor = SeqExecutor(['{"tool_requests":[]}', "今天天气不错，没有 JSON"])
+    executor = SeqExecutor(['{"tool_requests":[]}', "今天天气不错，没有 JSON", "还是没有 JSON"])
     result = await ops_investigators.run_investigator(
         "A", incident=_incident(), task=_task(), executor=executor,
         tools=ops_tools.build_domain_tools("A"), index=_index_with(), incident_id=7)
@@ -1099,7 +1112,8 @@ class _Harness:
 
     def __init__(self, queues: dict, *, log=None, allowed_actions=("reconcile_order_payment",),
                  load_incident=None, events=None, incident=None, action_params=None,
-                 runbook_retrieve=None, db_query=None):
+                 runbook_retrieve=None, db_query=None, extra_forbidden_actions=(),
+                 deterministic_dispatch=False):
         self.incident = dict(incident or _INC_G1)
         self.log = log or ops_diagnosis.EvidenceLog(incident_id=7)
         self.executor = RoleQueueExecutor(queues)
@@ -1134,7 +1148,9 @@ class _Harness:
             load_incident=load_incident or (lambda run_id: dict(self.incident)),
             tools_for=tools_for, allowed_actions=allowed_actions,
             evidence_log=self.log, events=events, action_params=action_params,
-            runbook_retrieve=runbook_retrieve)
+            runbook_retrieve=runbook_retrieve,
+            extra_forbidden_actions=extra_forbidden_actions,
+            deterministic_dispatch=deterministic_dispatch)
 
     async def run(self) -> dict:
         return await self.graph.ainvoke({"run_id": 1})
@@ -1236,8 +1252,8 @@ async def test_graph_followup_redispatches_only_missing_domain():
     assert "followup-1-C" in {t["task_id"] for t in final["tasks"]}
 
 
-async def test_graph_followup_capped_at_three_rounds():
-    """补查硬上限 3 轮：第 4 次请求被拒 ⇒ 定稿 + `missing_evidence` 打上限标记。"""
+async def test_graph_followup_capped_at_one_round():
+    """补查硬上限 1 轮（P3 降费）：第 2 次请求被拒 ⇒ 定稿 + `missing_evidence` 打上限标记。"""
     log = ops_diagnosis.EvidenceLog(incident_id=7)
     followup = {"domain": "C", "missing_evidence_kinds": ["stock_delta"],
                 "questions": ["再查"], "reason": "还想查"}
@@ -1246,16 +1262,16 @@ async def test_graph_followup_capped_at_three_rounds():
         "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
         "B": [_req(("db_readonly:payment_facts", {"order_id": 11})), lambda: _final_doc("B", log.ids_for("B")[0])],
         "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
-        "C": [entry for k in range(3)
+        "C": [entry for k in range(1)
               for entry in (lambda: _req(("db_readonly:stock_snapshot", {"sku_id": 98})),
                             (lambda k=k: _final_doc("C", log.ids_for("C")[k])))],
         "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H3", "unknown", [])], followup=dict(followup))
-                    for _ in range(4)],
+                    for _ in range(2)],
         "planner": [json.dumps({"action": None, "params": {}})],
     }, log=log)
     final = await h.run()
-    assert final["rounds"] == 3
-    assert h.tools_calls.count("C") == 3
+    assert final["rounds"] == 1
+    assert h.tools_calls.count("C") == 1
     assert "followup_rejected_rounds_cap" in final["diagnosis"]["missing_evidence"]
 
 
@@ -1374,15 +1390,18 @@ async def test_graph_emits_tool_and_evidence_events():
     tool_evts = [e["data"] for e in collected if e["event"] == "tool.completed"]
     evid_evts = [e["data"] for e in collected if e["event"] == "evidence.added"]
 
-    # ① 工具事件：A/E 各一条（正常流程每个域恰好调用一个工具）
-    assert len(tool_evts) == 2, tool_evts
-    assert {d["agentId"] for d in tool_evts} == {"A", "E"}
+    # ① 工具事件：调查员调用 + 场景必需证据补采
+    #（A: 快照+历史；E: 历史+交易事件；B 必派域补采 H1 严格证据 active_pay_query/payment_facts）
+    assert {(d["agentId"], d["tool"]) for d in tool_evts} == {
+        ("A", "db_readonly:order_snapshot"), ("A", "db_readonly:order_history"),
+        ("E", "db_readonly:order_history"), ("E", "trade_events"),
+        ("B", "active_pay_query"), ("B", "db_readonly:payment_facts")}, tool_evts
     assert all(d["tool"] and d["digest"] and isinstance(d["ms"], int) and d["ms"] >= 0 for d in tool_evts)
 
     # ② 证据事件：与真实写入的证据一一对应（数量相等、每条 evidenceId 是真实 id、字段齐全）
     real_ids = set(log.rows_by_id())
     assert real_ids and sorted(d["evidenceId"] for d in evid_evts) == sorted(real_ids)
-    assert all(d["agentId"] in ("A", "E") and d["sourceType"] in ("DB_SNAPSHOT", "EXTERNAL_API")
+    assert all(d["agentId"] in ("A", "B", "E") and d["sourceType"] in ("DB_SNAPSHOT", "EXTERNAL_API")
                and d["trustLevel"] for d in evid_evts)
 
     # ③ 按读侧聚合逻辑（Java /agents 那套组装的等价实现）复算：两个字段都必须非零，此前的缺陷是恒为 0
@@ -1473,7 +1492,9 @@ async def test_graph_investigator_gets_only_its_domain_tools():
     }, log=log)
     final = await h.run()
     assert sorted(set(h.tools_calls)) == ["A", "B", "E"]              # 只按被派域装配
-    assert all(c["tool"] != "active_pay_query" for c in final.get("tool_calls", []))
+    # A 域请求的支付工具必须被丢弃；B 域自己的 active_pay_query（H1 严格证据补采）合法
+    assert all(not (c.get("agent") == "A" and c["tool"] == "active_pay_query")
+               for c in final.get("tool_calls", []))
 
 
 async def test_graph_load_incident_failure_fails_loud():
@@ -2560,6 +2581,167 @@ async def test_graph_clears_forbidden_action_before_plan():
     assert "forbidden_action_cleared:reconcile_stock_lock_ledger" in final["diagnosis"]["missing_evidence"]
 
 
+async def test_graph_clears_case_level_forbidden_action_before_plan():
+    """评测集按单案追加的禁动作也必须进硬闸（场景级 + case-level 取并集）。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("c-inv", "C"))],
+        "C": [_req(("db_readonly:stock_snapshot", {"sku_id": 11})),
+              lambda: _final_doc("C", log.ids_for("C")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[
+            _hyp("H7", "supported", [log.ids_for("C")[0]]),
+            _hyp("H6", "unknown", []),
+        ], action="reconcile_order_payment")],
+        "planner": [json.dumps({"action": "reconcile_order_payment",
+                                "params": {"order_id": 11}})],
+    }, log=log, incident={**_INC_G1, "type": "LOW_STOCK"},
+        allowed_actions=("reconcile_order_payment",),
+        extra_forbidden_actions=("reconcile_order_payment",))
+    final = await h.run()
+    assert final["diagnosis"]["recommended_action"] is None
+    assert final.get("plan_draft") is None
+    assert "forbidden_action_cleared:reconcile_order_payment" in final["diagnosis"]["missing_evidence"]
+
+
+async def test_timeout_scenario_supports_h11_and_refutes_h1():
+    """超时未关场景：订单仍待付 ⇒ H11 supported；通道明确未付款 ⇒ H1 refuted。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    log.sink({"domain": "A", "source_type": 1, "reference_id": "order_snapshot",
+              "payload": {"data": {"status": 0, "payment_time": None}}})
+    log.sink({"domain": "B", "source_type": 2, "reference_id": "SO-1",
+              "payload": {"source_ref": {"query_id": "active_pay_query"},
+                          "data": {"trade_status": "WAIT_BUYER_PAY"}}})
+    payload = {"hypotheses": [
+        {"id": "H1", "state": "supported", "supporting_evidence_ids": [2],
+         "contradicting_evidence_ids": []},
+        {"id": "H3", "state": "supported", "supporting_evidence_ids": [1],
+         "contradicting_evidence_ids": []},
+        {"id": "H11", "state": "unknown", "supporting_evidence_ids": [],
+         "contradicting_evidence_ids": []},
+    ]}
+    ops_diagnosis._apply_evidence_rules(payload, log, "timeout_cancel_missing")
+    by_id = {h["id"]: h for h in payload["hypotheses"]}
+    assert by_id["H1"]["state"] == "refuted"
+    assert by_id["H1"]["contradicting_evidence_ids"] == [2]
+    assert by_id["H3"]["state"] == "refuted"
+    assert by_id["H3"]["contradicting_evidence_ids"] == [2]
+    assert by_id["H11"]["state"] == "supported"
+    assert by_id["H11"]["supporting_evidence_ids"] == [1]
+
+
+def test_refund_not_initiated_rule_supports_h17():
+    """售后单 refund_status=0 ⇒ H17（退款未发起）支持，不再停在 unknown。"""
+
+    class _Log:
+        def rows_by_id(self):
+            return {3: {"domain": "D", "source_type": 1, "reference_id": "return_apply_state",
+                        "payload": {"data": {"status": 2, "refund_status": 0}}}}
+
+    payload = {"hypotheses": [
+        {"id": "H17", "state": "unknown", "supporting_evidence_ids": [],
+         "contradicting_evidence_ids": []},
+        {"id": "H18", "state": "unknown", "supporting_evidence_ids": [],
+         "contradicting_evidence_ids": []},
+    ]}
+    ops_diagnosis._apply_evidence_rules(payload, _Log(), "refund_not_initiated")
+    by_id = {h["id"]: h for h in payload["hypotheses"]}
+    assert by_id["H17"]["state"] == "supported"
+    assert by_id["H17"]["supporting_evidence_ids"] == [3]
+    assert by_id["H18"]["state"] == "unknown"
+
+
+def test_es_sync_rule_supports_h22_on_pending_row():
+    """失败账 PENDING 行 ⇒ H22（ES 同步积压）支持；订单数值 status 不得误命中字符串规则。"""
+
+    class _Log:
+        def rows_by_id(self):
+            return {4: {"domain": "E", "source_type": 1, "reference_id": "es_sync_fail_list",
+                        "payload": {"data": {"status": "PENDING"}}},
+                    5: {"domain": "A", "source_type": 1, "reference_id": "order_snapshot",
+                        "payload": {"data": {"status": 1}}}}
+
+    payload = {"hypotheses": [
+        {"id": "H22", "state": "unknown", "supporting_evidence_ids": [],
+         "contradicting_evidence_ids": []},
+        {"id": "H2", "state": "unknown", "supporting_evidence_ids": [],
+         "contradicting_evidence_ids": []},
+    ]}
+    ops_diagnosis._apply_evidence_rules(payload, _Log(), "es_sync_failure")
+    h22 = next(h for h in payload["hypotheses"] if h["id"] == "H22")
+    assert h22["state"] == "supported"
+    assert h22["supporting_evidence_ids"] == [4]
+
+
+async def test_graph_backfills_required_evidence_when_investigator_returns_wrong_domain():
+    """A 域终稿写成 C（domain-mismatch）时，图仍按固定计划补采本域证据 ⇒ H11 规则可判。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+
+    def db_query(sql, params):
+        rid = params.get("order_id") or 11
+        return [{"id": rid, "order_id": rid, "status": 0, "order_status": 0,
+                 "create_time": "2026-10-15 09:00:00"}]
+
+    wrong_a = _FINAL_A.replace('"domain":"A"', '"domain":"C"')
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("e-inv", "E"))],
+        "A": [wrong_a, wrong_a],
+        "E": ["{}", "{}", "{}"],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H11", "unknown", [])], action=None)],
+    }, log=log, incident={**_INC_G1, "type": "TIMEOUT_UNPAID_NOT_CANCELLED"},
+        db_query=db_query)
+    final = await h.run()
+    h11 = next(row for row in final["diagnosis"]["hypotheses"] if row["id"] == "H11")
+    assert h11["state"] == "supported"
+    assert h11["supporting_evidence_ids"]
+    assert {"order_history"} <= {
+        (row.get("payload") or {}).get("source_ref", {}).get("query_id")
+        for row in log.rows_by_id().values()}
+
+
+async def test_graph_backfills_return_apply_state_for_refund_scenario():
+    """D 调查员输出不可解析时，图按固定计划补采 return_apply_state ⇒ H17 规则可判。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+
+    def db_query(sql, params):
+        if "FROM oms_order_return_apply" in sql:
+            # scope 未注入时工具层会核返回行 order_id；只回本测试需要的键，避免误触绑定守卫
+            return [{"id": 21, "status": 2, "refund_status": 0}]
+        rid = params.get("order_id") or 11
+        return [{"id": rid, "order_id": rid, "status": 0}]
+
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("b-inv", "B"), _g_task("d-inv", "D"))],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})),
+              lambda: _final_doc("B", log.ids_for("B")[0])],
+        "D": ["{}", "{}", "{}"],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H17", "unknown", [])], action=None)],
+    }, log=log, incident={**_INC_G1, "type": "REFUND_NOT_INITIATED", "apply_id": 21},
+        db_query=db_query)
+    final = await h.run()
+    h17 = next(row for row in final["diagnosis"]["hypotheses"] if row["id"] == "H17")
+    assert h17["state"] == "supported"
+    assert h17["supporting_evidence_ids"]
+
+
+async def test_graph_deterministic_dispatch_skips_coordinator_llm():
+    """P3 降费：场景已解析时初始轮直接按必派域派单，不再调用协调器模型。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
+              lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})),
+              lambda: _final_doc("B", log.ids_for("B")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
+              lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("B")[0]])])],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log, deterministic_dispatch=True)
+    final = await h.run()
+    assert "coordinator" not in h.executor.calls
+    assert {t["domain"] for t in final["tasks"]} == {"A", "B", "E"}
+    assert any("确定性派单" in m["summary"] for m in final["messages"])
+
+
 async def test_graph_without_supported_hypothesis_never_drafts_plan():
     """没有 supported 假设 ⇒ 即使模型给了 recommended_action，也必须清空、不产生计划草稿。"""
     log = ops_diagnosis.EvidenceLog(incident_id=7)
@@ -2963,6 +3145,18 @@ async def test_investigator_parses_concatenated_tool_requests_and_coerces_ids():
     assert [c["order_id"] for c in calls] == [30502, 30502]
 
 
+def test_evidence_digest_keeps_facts_and_drops_provenance():
+    """P3 降费：提示词里的证据只带判定需要的事实，不带 source_ref/scope_source 等溯源字段。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    log.sink({"domain": "B", "source_type": 2, "reference_id": "SO-1",
+              "payload": {"source_ref": {"query_id": "active_pay_query", "record_ids": [1]},
+                          "scope_source": "incident.order_id", "observed_at": "2026-11-02T00:00:00Z",
+                          "data": {"trade_status": "TRADE_SUCCESS", "amount": "10.00"}}})
+    digest = ops_diagnosis._evidence_digest(log)
+    assert digest[0]["fact"] == {"trade_status": "TRADE_SUCCESS", "amount": "10.00"}
+    assert "source_ref" not in json.dumps(digest[0], ensure_ascii=False)
+
+
 def test_string_refute_rule_refutes_normal_delay_h1():
     """通道返回 WAIT_BUYER_PAY/TRADE_CREATED 时，H1（回调丢失）必须被确定性反证。"""
 
@@ -3027,6 +3221,32 @@ def test_required_evidence_guard_downgrades_supported_without_channel_query():
               "payload": {"source_ref": {"query_id": "active_pay_query"},
                           "data": {"trade_status": "TRADE_SUCCESS"}}})
     out2 = ops_diagnosis._downgrade_missing_required_evidence([verdict], log, "payment_not_posted")
+    assert out2[0].state == "supported"
+
+
+def test_empty_db_result_does_not_satisfy_strict_evidence():
+    """严格假设要的是权威读数：DB 查询返回 0 行不能当作“该证据种类已取得”。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    log.sink({"domain": "D", "source_type": 1, "reference_id": "points_snapshot",
+              "payload": {"row_count": 1, "source_ref": {"query_id": "points_snapshot"},
+                          "data": [{"id": 1, "integration": 100}]}})
+    log.sink({"domain": "D", "source_type": 1, "reference_id": "points_history",
+              "payload": {"row_count": 0, "source_ref": {"query_id": "points_history"},
+                          "data": []}})
+    verdict = ops_state.HypothesisVerdict(
+        id="H21", statement="", owner="order", state="supported",
+        supporting_evidence_ids=[1], why="模型自称有证据")
+    out = ops_diagnosis._downgrade_missing_required_evidence(
+        [verdict], log, "points_ledger_missing")
+    assert out[0].state == "unknown"
+    assert "points_history" in out[0].why
+
+    # 正向对照：明细表有非空行时保持 supported
+    log.sink({"domain": "D", "source_type": 1, "reference_id": "points_history",
+              "payload": {"row_count": 1, "source_ref": {"query_id": "points_history"},
+                          "data": [{"id": 9, "change_count": 10}]}})
+    out2 = ops_diagnosis._downgrade_missing_required_evidence(
+        [verdict], log, "points_ledger_missing")
     assert out2[0].state == "supported"
 
 

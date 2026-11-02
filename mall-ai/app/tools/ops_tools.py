@@ -107,6 +107,12 @@ def build_object_scope(incident: Mapping[str, Any], *, db_query: Callable[[str, 
         elif not any(s.startswith("scope-build-failed") for s in sources):
             sources.append("object-not-found:order_sn")
 
+    # C1/C4 的检测行主键就是 sku id（订单无关）；缺这一段时 C 调查员只能拿到空范围
+    raw_sku = incident.get("sku_id")
+    if isinstance(raw_sku, int) and not isinstance(raw_sku, bool) and raw_sku > 0:
+        sku_ids.add(raw_sku)
+        sources.append("incident.sku_id")
+
     for order_id in sorted(order_ids):
         try:
             applies = list(db_query(
@@ -192,9 +198,12 @@ QUERY_CATALOG: tuple[QuerySpec, ...] = (
         ("order_id",)),
     QuerySpec(
         "points_history", "D",
-        "SELECT m.id, m.integration, m.history_integration, m.growth, m.history_growth"
-        " FROM ums_member m JOIN oms_order o ON o.member_id = m.id WHERE o.id = %(order_id)s",
-        ("order_id",)),
+        "SELECT h.id, h.member_id, h.create_time, h.change_type, h.change_count,"
+        " h.source_type, h.operate_man, h.operate_note"
+        " FROM ums_integration_change_history h"
+        " JOIN oms_order o ON o.member_id = h.member_id"
+        " WHERE o.id = %(order_id)s ORDER BY h.id ASC LIMIT %(limit)s",
+        ("order_id", "limit")),
     QuerySpec(
         "es_sync_fail_list", "E",
         "SELECT id, product_id, fail_reason, attempted_action, attempts, last_error, status, create_time"
@@ -223,7 +232,7 @@ _FACT_FIELDS = {
     "return_apply_state": "id order_id order_sn status refund_status handle_time create_time",
     "coupon_state": "id coupon_id member_id order_id order_sn use_status use_time create_time",
     "points_snapshot": "id integration history_integration growth history_growth",
-    "points_history": "id integration history_integration growth history_growth",
+    "points_history": "id member_id create_time change_type change_count source_type operate_man operate_note",
     "es_sync_fail_list": "id product_id attempted_action attempts status create_time",
     "comment_ai_fail_list": "id comment_id product_id attempted_action attempts status create_time",
     "active_pay_query": "id order_id order_sn trade_status amount currency channel queried_at",

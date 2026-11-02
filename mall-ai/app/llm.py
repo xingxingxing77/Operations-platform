@@ -27,7 +27,8 @@ class LlmStream:
 
     def __init__(self, settings: Settings, timeout: Timeout = DEFAULT_TIMEOUT,
                  max_retries: int | None = None, http_client: AsyncClient | None = None,
-                 disable_thinking: bool = False, extra_body: dict | None = None) -> None:
+                 disable_thinking: bool = False, extra_body: dict | None = None,
+                 temperature: float | None = None) -> None:
         """`max_retries` = 这一枚客户端自己的重试策略：
 
         - `None`（默认）：吃 SDK 默认（max_retries=2）。一次被 429 挡下的请求会在
@@ -45,6 +46,10 @@ class LlmStream:
         耗尽 1200 上限（finish=length、content 空/截断，协调器这种 ≤200 token 的小任务也一样）；
         `enable_thinking=false` 把推理压到几百字符后正文完整（completion 1200→467）。
         只给**结构化 JSON 输出**的调用开（诊断臂 llm_no_retry）；C 端聊天质量优先，保持默认 False。
+
+        `temperature` = 采样温度；`None` 表示不发送该参数（沿用供应商默认）。评测要求
+        同配置可重复时显式传 0（2026-11-02 现证：同单图臂同配置两枪 9/16 vs 7/16，
+        未固定温度 ⇒ 跨枪读数不可比）。
         """
         self._model = settings.llm_model
         extra: dict = {"http_client": http_client} if http_client is not None else {}
@@ -54,6 +59,7 @@ class LlmStream:
                                    timeout=timeout, **extra)
         self._disable_thinking = disable_thinking
         self._extra_body = extra_body
+        self._temperature = temperature
         self.max_retries = max_retries       # 只读回显：装配处和测试直接读这个属性，不从 SDK 内部挖值
         # 成本分账的原料：StepFun 在最后一个流式块里带 usage，这里顺手接住。
         # 存放位置必须是每实例一个 ContextVar，而不是普通实例字段：同一枚实例会被并发请求
@@ -99,6 +105,8 @@ class LlmStream:
         （同一条流里两者并存），按契约不对 C 端外露。
         """
         kwargs = {'max_tokens': max_tokens} if max_tokens else {}
+        if self._temperature is not None:
+            kwargs['temperature'] = self._temperature
         if self._disable_thinking:
             # 经 SDK 的 extra_body 并入请求体（非 SDK 类型化参数）；见构造函数里的现证注释
             kwargs['extra_body'] = {'chat_template_kwargs': {'enable_thinking': False}}

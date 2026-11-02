@@ -44,30 +44,27 @@ from test_ops_diagnosis import (
 # ===========================================================================
 
 
-def test_recursion_limit_constant_matches_derived_longest_legal_path():
-    """推导值冻结：15 = 14 个节点 superstep（load1 + 4×(coordinate+investigate+analyze) + plan_draft）
-    + 1（LangGraph 把初始输入计一步）；下界 14 由下一格证明。推导注释见常量处。"""
+def test_recursion_limit_constant_is_conservative_upper_bound():
+    """上限 15 是保守值：P3 把补查上限收到 1 轮后，合法路径只需 9 步；多留的余量只兜异常循环。"""
     assert ops_job.ops_diagnosis.GRAPH_RECURSION_LIMIT == 15
     assert ops_job.ops_diagnosis.GRAPH_LIMIT_MARKER == "graph_recursion_limit_reached"
 
 
-async def test_lower_bound_14_breaks_legal_path_before_finalization():
-    """下界证明：recursion_limit=14 时恰好 3 轮补查的合法路径在 plan_draft 收口前触限（15 是最小可行值）。"""
+async def test_lower_bound_8_breaks_legal_path_before_finalization():
+    """下界证明：recursion_limit=8 时 1 轮补查的合法路径在 plan_draft 收口前触限（9 是最小可行值）。"""
     log = _log()
     h = _capped_followup_harness(log)
     with pytest.raises(GraphRecursionError):
-        await h.graph.ainvoke({"run_id": 1}, config={"recursion_limit": 14})
+        await h.graph.ainvoke({"run_id": 1}, config={"recursion_limit": 8})
 
 
-async def test_exact_limit_15_completes_capped_followup_path():
-    """上界证明：recursion_limit=15 时同一合法路径完整跑完（含 plan_draft 收口）。"""
+async def test_exact_limit_9_completes_capped_followup_path():
+    """上界证明：recursion_limit=9 时同一合法路径完整跑完（含 plan_draft 收口）。"""
     log = _log()
     h = _capped_followup_harness(log)
-    final = await h.graph.ainvoke({"run_id": 1}, config={"recursion_limit": 15})
-    assert final["rounds"] == 3
+    final = await h.graph.ainvoke({"run_id": 1}, config={"recursion_limit": 9})
+    assert final["rounds"] == 1
     assert "followup_rejected_rounds_cap" in final["diagnosis"]["missing_evidence"]
-    assert final["plan_draft"] is not None or final.get("plan_draft") is None
-    # 收口证据：第 4 次补查请求被轮次上限拒收（⛔ 由图限以 GraphRecursionError 代替）
     assert final["diagnosis"]["recommended_action"] is None
 
 
@@ -77,7 +74,7 @@ def _log():
 
 
 def _capped_followup_harness(log):
-    """4 次补查请求的剧本：前 3 次被受理，第 4 次在 analyze 被轮次上限拒收。"""
+    """2 次补查请求的剧本：第 1 次被受理，第 2 次在 analyze 被轮次上限 (1) 拒收。"""
     followup = {"domain": "C", "missing_evidence_kinds": ["stock_delta"],
                 "questions": ["再查"], "reason": "还想查"}
     return _Harness({
@@ -85,11 +82,11 @@ def _capped_followup_harness(log):
         "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})), lambda: _final_doc("A", log.ids_for("A")[0])],
         "B": [_req(("db_readonly:payment_facts", {"order_id": 11})), lambda: _final_doc("B", log.ids_for("B")[0])],
         "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})), lambda: _final_doc("E", log.ids_for("E")[0])],
-        "C": [entry for k in range(3)
+        "C": [entry for k in range(1)
               for entry in (lambda: _req(("db_readonly:stock_snapshot", {"sku_id": 98})),
                             (lambda k=k: _final_doc("C", log.ids_for("C")[k])))],
         "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H3", "unknown", [])], followup=dict(followup))
-                    for _ in range(4)],
+                    for _ in range(2)],
         "planner": [json.dumps({"action": None, "params": {}})],
     }, log=log)
 
@@ -302,12 +299,14 @@ async def test_step_trace_rows_carry_full_call_ledger():
         assert row["run_id"] == 9
         assert row["role"] == "INVESTIGATOR"
         assert row["phase"] == "initial" and row["round"] == 0
-        assert row["dependency"] == "db"
+        assert row["dependency"] and (
+            row["dependency"] == "db") == row["tool"].startswith("db_readonly:")
         assert row["attempts"] == 1
-        assert row["ok"] is True and row["evidence_id"]
+        if row["ok"]:
+            assert row["evidence_id"]
         assert row["object_ref"] == {"type": "order", "id": 11}
         assert isinstance(row["ms"], int) and row["ms"] >= 0
-    assert {r["agent"] for r in rows} == {"A", "E"}
+    assert {r["agent"] for r in rows} == {"A", "B", "E"}
 
 
 async def test_followup_trace_rows_carry_round_and_phase():

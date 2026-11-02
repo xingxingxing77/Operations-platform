@@ -515,3 +515,28 @@ def test_all_sql_rules_execute_on_fixture_db(live):
     # 非 sql 源必须显式可见（alias / needs_grant 不算失败，但要出现在报告里）
     assert report.by_rule("E2").status == "alias"
     assert report.by_rule("C2").status == "needs_grant"
+
+
+def test_incident_object_hints_map_detector_snapshot_ids():
+    """detector 证据快照里的对象 id 要映射成诊断参数（生产 incident 表没有这些列）。"""
+    seckill = {"rule": "C2", "row": {"id": 30602, "seckillGoodsId": 30602, "reason": "diff"}}
+    assert ops_rules.incident_object_hints("SECKILL_STOCK_MISMATCH", [seckill]) == {
+        "seckill_goods_id": 30602}
+    # 兼容 JSON 字符串与 snake_case；非正整数不映射
+    assert ops_rules.incident_object_hints(
+        "SECKILL_STOCK_MISMATCH",
+        ['{"rule":"C2","row":{"seckill_goods_id":"30603"}}']) == {"seckill_goods_id": 30603}
+    assert ops_rules.incident_object_hints(
+        "SECKILL_STOCK_MISMATCH", [{"row": {"seckillGoodsId": 0}}]) == {}
+
+    refund = {"rule": "B3", "row": {"id": 41001, "order_id": 31001, "order_sn": "SO-1"}}
+    assert ops_rules.incident_object_hints("REFUND_NOT_INITIATED", [refund]) == {
+        "apply_id": 41001, "order_id": 31001, "order_sn": "SO-1"}
+
+    stock = {"rule": "C1", "row": {"id": 98, "sku_code": "SKU-98", "lock_stock": -24}}
+    assert ops_rules.incident_object_hints("STOCK_LOCK_LEDGER_MISMATCH", [stock]) == {
+        "sku_id": 98}
+
+    # 不相关类型不产生任何参数；坏 payload 静默跳过（不把读不到写成有值）
+    assert ops_rules.incident_object_hints("PAY_ORDER_MISMATCH", [refund]) == {}
+    assert ops_rules.incident_object_hints("REFUND_NOT_INITIATED", ["not-json", None]) == {}

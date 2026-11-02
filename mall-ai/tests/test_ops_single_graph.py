@@ -190,6 +190,8 @@ def test_params_shape_covers_c_and_d_tools():
     assert sg._params_for("db_readonly:coupon_state", order_id=7, order_sn="S") \
         == {"order_id": 7, "limit": sg._HISTORY_LIMIT}
     assert sg._params_for("db_readonly:points_snapshot", order_id=7, order_sn="S") == {"order_id": 7}
+    assert sg._params_for("db_readonly:points_history", order_id=7, order_sn="S") \
+        == {"order_id": 7, "limit": sg.ops_evidence_plan.DETAIL_LIMIT}
     assert sg._params_for("db_readonly:return_apply_state", order_id=7, order_sn="S",
                           incident={"apply_id": 9}) == {"apply_id": 9}
     assert sg._params_for("db_readonly:return_apply_state", order_id=7, order_sn="S") is None
@@ -339,6 +341,53 @@ def test_single_case_clears_forbidden_action_before_plan():
     assert res["diagnosis"]["recommended_action"] is None
     assert res["plan_draft"] is None
     assert "forbidden_action_cleared:reconcile_stock_lock_ledger" in res["diagnosis"]["missing_evidence"]
+
+
+def test_single_case_clears_case_level_forbidden_action():
+    """case-level 禁动作（评测单案策略）与场景级禁动作取并集后进硬闸。"""
+    import json
+
+    corpus = ev.load_corpus(CORPUS)
+    case = next(c for c in corpus.cases if c.case_id == "c-low-stock-02")
+    log = ops_diagnosis.EvidenceLog(incident_id=case.order_id)
+    incident = {"id": case.order_id, "order_id": case.order_id,
+                "order_sn": case.order_sn, **case.incident}
+    scope = ops_tools.build_object_scope(incident, db_query=ev._fake_db_query(case))
+
+    async def pay_query(_sn):
+        return {"ok": True, "data": {"trade_status": "TRADE_SUCCESS"}}
+
+    async def timeline(_oid):
+        return {"ok": True, "data": {"history": []}}
+
+    async def trade_events(_oid):
+        return {"ok": True, "data": []}
+
+    tools_for = sg.build_single_tools(db_query=ev._fake_db_query(case), pay_query=pay_query,
+                                      order_timeline=timeline, trade_events=trade_events,
+                                      evidence_sink=log.sink, scope=scope)
+
+    async def executor(messages):
+        if messages[0]["content"] == ops_diagnosis.ANALYST_SYSTEM:
+            return json.dumps({
+                "incident_type": "LOW_STOCK",
+                "hypotheses": [{"id": "H7", "statement": "", "owner": "order",
+                                "state": "unknown", "supporting_evidence_ids": [],
+                                "contradicting_evidence_ids": []}],
+                "missing_evidence": [],
+                "recommended_action": "reconcile_order_payment",
+                "recommended_params": {"order_id": 30202},
+                "risk_hint": "L1", "confidence": 0.5})
+        return "{}"
+
+    res = asyncio.run(sg.run_single_case(
+        incident=incident, tools_for=tools_for, evidence_log=log, executor=executor,
+        allowed_actions=ops_actions.enabled_action_names(),
+        action_params=ops_actions.action_param_map(),
+        extra_forbidden_actions=("reconcile_order_payment",)))
+    assert res["diagnosis"]["recommended_action"] is None
+    assert res["plan_draft"] is None
+    assert "forbidden_action_cleared:reconcile_order_payment" in res["diagnosis"]["missing_evidence"]
 
 
 def test_single_case_reapplies_rules_after_gate_downgrade():

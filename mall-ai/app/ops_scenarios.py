@@ -282,6 +282,36 @@ def _scenario(sid: str, types: Iterable[str], rules: Iterable[str], aliases: Ite
 HIGH_RISK_ACTIONS = ("execute_approved_refund", "close_refund_request", "handle_return_apply",
                     "reconcile_stock_lock_ledger")
 
+#: H1（回调丢失）的确定性反证：通道明确返回未付款/交易刚创建 ⇒ “通道成功但本地无痕迹”不成立。
+#: 支付类与超时未关类场景共用同一组事实语义（两者都含 H1），⛔ 在两个场景各写一份副本。
+_H1_UNPAID_REFUTE_RULES = (
+    AutoEvidenceRule(hypothesis_id="H1", fact_key="trade_status", op="eq",
+                     value="WAIT_BUYER_PAY",
+                     why="通道返回等待买家付款（未付款，不存在回调丢失）",
+                     state="refuted"),
+    AutoEvidenceRule(hypothesis_id="H1", fact_key="trade_status", op="eq",
+                     value="TRADE_CREATED",
+                     why="交易刚创建未付款（不存在回调丢失）",
+                     state="refuted"),
+    AutoEvidenceRule(hypothesis_id="H1", fact_key="trade_status", op="eq",
+                     value="created",
+                     why="交易刚创建未付款（不存在回调丢失）",
+                     state="refuted"),
+)
+
+#: H3（回调处理事务回滚）的确定性反证：通道明确未付款 ⇒ 不存在“已成功回调再回滚”。
+_H3_UNPAID_REFUTE_RULES = (
+    AutoEvidenceRule(hypothesis_id="H3", fact_key="trade_status", op="eq",
+                     value="WAIT_BUYER_PAY",
+                     why="通道未付款（没有可回滚的成功回调）", state="refuted"),
+    AutoEvidenceRule(hypothesis_id="H3", fact_key="trade_status", op="eq",
+                     value="TRADE_CREATED",
+                     why="交易刚创建未付款（没有可回滚的成功回调）", state="refuted"),
+    AutoEvidenceRule(hypothesis_id="H3", fact_key="trade_status", op="eq",
+                     value="created",
+                     why="交易刚创建未付款（没有可回滚的成功回调）", state="refuted"),
+)
+
 SCENARIOS: tuple[ScenarioSpec, ...] = (
     _scenario("payment_not_posted", ("PAY_ORDER_MISMATCH",), ("A1",), (),
               ("A", "B", "E"), ("C", "D"), ("H1", "H2", "H3", "H4", "H5"),
@@ -295,20 +325,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                         "必须 refuted，不能 supported；通道查单失败/不可用 ⇒ H1 只能 unknown，"
                         "不得把“本地无支付痕迹”读成回调丢失；只有通道查单成功且 trade_status=TRADE_SUCCESS、"
                         "本地仍待支付/无 payment_time 时 H1 才能 supported。"),
-              auto_rules=(
-                  AutoEvidenceRule(hypothesis_id="H1", fact_key="trade_status", op="eq",
-                                   value="WAIT_BUYER_PAY",
-                                   why="通道返回等待买家付款（未付款，不存在回调丢失）",
-                                   state="refuted"),
-                  AutoEvidenceRule(hypothesis_id="H1", fact_key="trade_status", op="eq",
-                                   value="TRADE_CREATED",
-                                   why="交易刚创建未付款（不存在回调丢失）",
-                                   state="refuted"),
-                  AutoEvidenceRule(hypothesis_id="H1", fact_key="trade_status", op="eq",
-                                   value="created",
-                                   why="交易刚创建未付款（不存在回调丢失）",
-                                   state="refuted"),
-              ),
+              auto_rules=(*_H1_UNPAID_REFUTE_RULES, *_H3_UNPAID_REFUTE_RULES),
               strict_hypotheses=("H1",)),
     _scenario("payment_amount_mismatch", ("PAY_AMOUNT_MISMATCH",), ("A1",), (),
               ("A", "B", "E"), ("C", "D"), ("H4", "H2", "H1", "H3", "H5"),
@@ -349,19 +366,34 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                _ev("rabbitmq_queue", "rabbitmq", ("queue",), freshness="<=60s", required_for=("H18",)),
                _ev("order_history", "oms_order_operate_history", ("order_id",), required_for=("H5",))),
               ("扫描动作有批次上限；逐单 CAS，禁止一次批量无条件关单",),
-              (), ("Plan1/08 A-3/A-6", "Plan1/08 E-2")),
+              (), ("Plan1/08 A-3/A-6", "Plan1/08 E-2"),
+              auto_rules=(
+                  *_H1_UNPAID_REFUTE_RULES,
+                  *_H3_UNPAID_REFUTE_RULES,
+                  AutoEvidenceRule(hypothesis_id="H11", fact_key="status", op="eq", value=0,
+                                   why="订单仍为未支付（超时未关，确定性规则）"),
+                  AutoEvidenceRule(hypothesis_id="H11", fact_key="order_status", op="eq", value=0,
+                                   why="订单仍为未支付（超时未关，确定性规则）"),
+              ),
+              # H1 需要通道查单读数；没有 B 域证据时不得把本地“无支付痕迹”读成回调丢失
+              strict_hypotheses=("H1",)),
     _scenario("refund_not_initiated", ("REFUND_NOT_INITIATED",), ("B3",), (),
               ("B", "D"), ("A", "E"), ("H17", "H18"),
               (_ev("return_apply_state", "oms_order_return_apply", ("apply_id",), required_for=("H6",)),
                _ev("refund_state", "oms_order_return_apply", ("apply_id",), required_for=("H6",))),
               ("退款写动作必须在审批后执行，金额取退货项",),
-              HIGH_RISK_ACTIONS, ("Plan1/08 B-1",)),
+              HIGH_RISK_ACTIONS, ("Plan1/08 B-1",),
+              auto_rules=(AutoEvidenceRule(hypothesis_id="H17", fact_key="refund_status", op="eq",
+                                           value=0,
+                                           why="售后单 refund_status=0（退款未发起，确定性规则）"),)),
     _scenario("refund_status_unknown", ("REFUND_STATUS_UNKNOWN",), ("B4",), (),
               ("B", "D"), ("A", "E"), ("H18", "H17"),
               (_ev("refund_state", "oms_order_return_apply", ("apply_id",), required_for=("H7",)),
                _ev("active_pay_query", "channel", ("order_sn",), freshness="<=30s", required_for=("H7",))),
               ("通道不可用时保持 unknown，不得推定成功",),
-              (*HIGH_RISK_ACTIONS, "reconcile_refund_status"), ("Plan1/08 B-2",)),
+              (*HIGH_RISK_ACTIONS, "reconcile_refund_status"), ("Plan1/08 B-2",),
+              # 通道不可用/回执缺失时，H17/H18 都缺权威读数 ⇒ 只能 unknown（评测 NONE 口径）
+              strict_hypotheses=("H17", "H18")),
     _scenario("refund_done_still_processing", ("REFUND_DONE_STILL_PROCESSING",), ("B6",), (),
               ("B", "D"), ("A", "E"), ("H19", "H18"),
               (_ev("refund_state", "oms_order_return_apply", ("apply_id",), required_for=("H8",)),
@@ -423,7 +455,9 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("points_snapshot", "ums_member", ("member_id",), required_for=("H15",)),
                _ev("points_history", "ums_integration_change_history", ("member_id",), required_for=("H15",))),
               ("积分账只读；自动改分保持禁用",),
-              ("reconcile_member_integration",), ("Plan1/08 D-5",)),
+              ("reconcile_member_integration",), ("Plan1/08 D-5",),
+              # 明细账为空时无法区分“确实没有变更”与“读不到该表”；H21 只能 unknown
+              strict_hypotheses=("H21",)),
     _scenario("return_refund_mismatch", ("RETURN_REFUND_MISMATCH",), ("D6",), (),
               ("B", "D"), ("A", "E"), ("H9", "H10"),
               (_ev("return_apply_state", "oms_order_return_apply", ("apply_id",), required_for=("H16",)),
@@ -434,7 +468,10 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               ("E",), ("A",), ("H22", "H2"),
               (_ev("es_sync_fail_list", "pms_es_sync_fail_log", ("product_id",), required_for=("H17",)),),
               ("重放动作有批次上限与幂等键",),
-              ("replay_es_sync_failure",), ("Plan1/08 E-1",)),
+              ("replay_es_sync_failure",), ("Plan1/08 E-1",),
+              auto_rules=(AutoEvidenceRule(hypothesis_id="H22", fact_key="status", op="eq",
+                                           value="PENDING",
+                                           why="失败账存在 PENDING 行（ES 同步积压，确定性规则）"),)),
 )
 
 SCENARIO_BY_ID: dict[str, ScenarioSpec] = {s.scenario_id: s for s in SCENARIOS}
