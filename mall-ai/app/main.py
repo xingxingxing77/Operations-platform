@@ -157,7 +157,7 @@ async def lifespan(app: FastAPI):
     # 把发给 127.0.0.1:9200、127.0.0.1:8848 这类本机地址的请求也交给代理，
     # 代理回 502 空 body，现象看起来像 ES 或 Nacos 挂了。
     # 实测同一请求 True 得 502 空体、False 得 200 正常响应。
-    app.state.llm = LlmStream(settings, extra_body={"reasoning": {"enabled": True}})
+    app.state.llm = LlmStream(settings)
     # 两个 LLM 客户端、两种重试策略，不要合并：
     #   llm = 用户盯屏的流式对话，保留 SDK 默认重试（一遇 429 就中断给用户看，比多试两次更糟）；
     #   llm_no_retry = 可缺省的旁路生成（洞察、评价分析、摘要、回复建议、精排、Text2SQL、营销建议），
@@ -166,8 +166,7 @@ async def lifespan(app: FastAPI):
     # disable_thinking=True（2026-10-26）：诊断图（经 ops CLI/worker 复用本实例）的 JSON 输出被
     # 思考型模型的推理 token 吃光 1200 上限（真机三轮冒烟 3/4 发 finish=length）；关思考后正文完整。
     # C 端聊天（llm）质量优先，保持开思考。
-    app.state.llm_no_retry = LlmStream(settings, max_retries=0,
-                                       extra_body={"reasoning": {"enabled": True}})
+    app.state.llm_no_retry = LlmStream(settings, max_retries=0)
     # Langfuse trace 上报客户端：三把配置键缺任一即整体关闭（值为 None），对话链路照常。
     # 观测面不是启动条件，不能因为它缺失而让服务起不来。
     # 关联键就是下面各接口自生成的 trace_id：对外字段不变，只让它与 Langfuse 里那条 trace 同指一个 id。
