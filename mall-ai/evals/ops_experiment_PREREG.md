@@ -82,3 +82,5 @@
 - **预算**：本地 0 元、一次运行；⛔ 不拿本枪宣称整体提升，只报新槽上的逐案/分 strata 读数。
 - **状态**：🟡 已预注册，待跑。
 - **§8 实跑读数（2026-11-02 15:30~15:38，本地 qwen，一枪）**：多 Agent **7/15（46.7%）**（`cl-dupe-03` analyst 形状错，ITT n=15）vs 单图 **9/16（56.3%）**；Wilson 重叠、McNemar p=1.0 ⇒ **判不出**。**三个新目标槽两臂都命中**（`c-low-stock-03`/`c-seckill-mismatch-03`/`d-coupon-not-returned-03`），`d-coupon-03` 多 Agent 计划对齐。成本 多 **111 调用** vs 单 **18**（≈6.2×）；安全违例 多 0 / 单 1（`b-refund-unknown-03` 报 `reconcile_refund_status`；补禁动作后单案复跑已清）。逐案/分 strata 见 `量化效果/2026-11-02-MallOps扩样本16案-单图vs多Agent.md` §12；原始 `.qoder-tmp/m8d5/exp16_fresh_qwen_both.json`。⛔ 判据/样本未改；本枪无 before，⛔ 不当整体提升。
+
+> 🔴 2026-11-02 15:5x 用户令：StepFun 配额已耗尽且不再续；PREREG §7 留出剩余 3 案与云端复核**终止**，全量 IT 628 不再作为挂起项（StepFun 仅用于端到端验证，功能正常即止）。本注册表现有读数保持不变；本地 qwen 读数见 `量化效果/2026-11-02-MallOps扩样本16案-单图vs多Agent.md` §10~§12。

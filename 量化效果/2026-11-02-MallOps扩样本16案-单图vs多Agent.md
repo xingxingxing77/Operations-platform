@@ -224,3 +224,5 @@
 - 全量 pytest：**1358 passed / 33 skipped**（1343 → 1358，+15 条判据）；11 处变异全部按预期红（seeding×2 / 同行比对 / H12 / 解析 / 单图 C-D 域 / 闸后补判×2 / 禁动作硬闸×2 / id 归一）。
 - 无 Java 源码改动 ⇒ 门禁 **823**、IT 合跑 **628** 照引；本批未起 Docker。
 - 原始读数：`.qoder-tmp/m8d5/exp3_after_v3.json`、`.qoder-tmp/m8d5/exp16_fresh_qwen_both.json`；PREREG §8。
+
+> 🔴 2026-11-02 用户令：StepFun 配额已无，云端复核/补跑与全量 IT 628 **终止**；后续只保留本地 qwen + 代码侧验证。本报告读数不变。
