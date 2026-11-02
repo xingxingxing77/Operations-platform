@@ -27,7 +27,7 @@ class LlmStream:
 
     def __init__(self, settings: Settings, timeout: Timeout = DEFAULT_TIMEOUT,
                  max_retries: int | None = None, http_client: AsyncClient | None = None,
-                 disable_thinking: bool = False) -> None:
+                 disable_thinking: bool = False, extra_body: dict | None = None) -> None:
         """`max_retries` = 这一枚客户端自己的重试策略：
 
         - `None`（默认）：吃 SDK 默认（max_retries=2）。一次被 429 挡下的请求会在
@@ -53,6 +53,7 @@ class LlmStream:
         self._client = AsyncOpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key,
                                    timeout=timeout, **extra)
         self._disable_thinking = disable_thinking
+        self._extra_body = extra_body
         self.max_retries = max_retries       # 只读回显：装配处和测试直接读这个属性，不从 SDK 内部挖值
         # 成本分账的原料：StepFun 在最后一个流式块里带 usage，这里顺手接住。
         # 存放位置必须是每实例一个 ContextVar，而不是普通实例字段：同一枚实例会被并发请求
@@ -101,6 +102,10 @@ class LlmStream:
         if self._disable_thinking:
             # 经 SDK 的 extra_body 并入请求体（非 SDK 类型化参数）；见构造函数里的现证注释
             kwargs['extra_body'] = {'chat_template_kwargs': {'enable_thinking': False}}
+        if self._extra_body is not None:
+            # 供应商专用开关（如 OpenRouter 的 {"reasoning": {"enabled": true}}）；
+            # 显式传入时覆盖 disable_thinking 的 StepFun 形 extra_body。
+            kwargs['extra_body'] = self._extra_body
         self.last_usage = None                       # 不残留上一次调用的值，避免两次花费记到一条头上
         self.last_finish_reason = None               # 同理不残留上次的截断标记，防止误触"加预算重发"分支
         stream = await self._client.chat.completions.create(model=self._model, messages=list(messages),
