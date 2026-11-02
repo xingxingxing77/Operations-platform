@@ -1,0 +1,76 @@
+# 2026-11-02 — MallOps 扩样本 16 案·单图 vs 多 Agent（PREREG §7 · 云端 step-3.5-flash）
+
+> 口径：`evals/ops_experiment_sample16.json`（跑前落盘，sha256 `a7bb89ba…`），205 案库分层抽样 16 案 = fault 8 + NONE 2 + normal_delay 4 + channel_unavailable 2；**离线图**（假件工具面）、**真云端 LLM**（`step-3.5-flash`，`api.stepfun.com/v1`）；两臂同一 executor 计量器 / 同一判分器（`ops_diagnose_eval`）；16 案全部计分（channel_unavailable 2 案纳入，旧两枪的跳过口径在跑前解除）。单枪；判据 = 两臂 Top-1 率 **95% Wilson 区间不重叠**（跑前写入 sample16 的 `verdict_rule`，是 §7「极差不重叠」在单枪档下的可执行化）。
+
+## 0. 结论（先看这三行）
+
+1. **判据未过 ⇒ 判不出**：ITT Top-1 多 Agent **7/16（43.75%）** vs 单图 **6/16（37.5%）**，95% Wilson 区间 **重叠**（多 [23.10%, 66.82%] / 单 [18.48%, 61.36%]）；按方案 15 案同样重叠（46.67% vs 40.0%）。⛔ **不拿均值方向当结论**。
+2. **成本优势稳健**：多 Agent **123 次调用 / 308,350 token** vs 单图 **23 次 / 107,398 token** ⇒ 调用 **≈5.3×**、token **≈2.9×**（与 §6 的 5.0×/3.0× 同量级）。
+3. **差距只有 1 案，且在噪声内**：多 Agent 多命中 1 个 fault（`cl-dupe-02` 重复回调），但同时多 1 个 schema 错案（`c-low-stock-01`）——NONE 类命中两臂都是 **6/8**；「多 Agent 更好/更差」在本样本都不成立。
+
+## 1. 两臂读数（ITT，16 案；错案计 miss）
+
+| 指标 | 多 Agent | 单图 | 差 |
+|---|---|---|---|
+| 定位 Top-1 | **7/16（43.75%）** | **6/16（37.5%）** | 多 +1 案 |
+| Top-1 95% Wilson | [23.10%, 66.82%] | [18.48%, 61.36%] | **重叠** |
+| 定位 Top-3 | 7/16 | 6/16 | 同上（本枪 Top-3 无额外命中） |
+| 计划对齐 | 1/16 | 2/16 | 单 +1 |
+| 需人工（无 plan） | 12/16 | 9/16 | 多更保守 |
+| 调用数 Σ | **123** | **23** | 单 ≈ **1/5.3** |
+| token Σ | **308,350** | **107,398** | 单 ≈ **1/2.9** |
+
+> 按方案（15 个两臂都有结果的案）：多 **7/15（46.67%）** vs 单 **6/15（40.0%）**，CI 仍重叠。分母差异来自 `c-low-stock-01` 多 Agent 臂异常（见 §3）。
+
+## 2. 逐案读数（✓/✗ = Top-1/Top-3；数字 = LLM 调用数）
+
+| case | 分层 / 期望 | 多 Agent | 单图 |
+|---|---|---|---|
+| `cl-dupe-02` | fault / PAY_ORDER_MISMATCH | ✓/✓ / 9 | ✗/✗ / 2 |
+| `a-timeout-01` | fault / TIMEOUT_UNPAID_NOT_CANCELLED | ✗/✗ / 3 | ✗/✗ / 2 |
+| `am-over-01` | fault / PAY_AMOUNT_MISMATCH | ✗/✗ / 4 | ✗/✗ / 1 |
+| `am-short-01` | fault / PAY_AMOUNT_MISMATCH | ✗/✗ / 9 | ✗/✗ / 1 |
+| `c-seckill-mismatch-01` | fault / SECKILL_STOCK_MISMATCH | ✗/✗ / 9 | ✗/✗ / 1 |
+| `c-low-stock-01` | fault / LOW_STOCK | **ERR** / **ERR** / - | ✗/✗ / 2 |
+| `d-coupon-not-returned-01` | fault / COUPON_NOT_RETURNED | ✗/✗ / 8 | ✗/✗ / 2 |
+| `e-es-sync-fail-01` | fault / ES_SYNC_FAIL_PENDING | ✗/✗ / 13 | ✗/✗ / 2 |
+| `b-refund-unknown-01` | none / NONE | ✗/✗ / 9 | ✓/✓ / 1 |
+| `d-points-missing-01` | none / NONE | ✗/✗ / 8 | ✓/✓ / 1 |
+| `nd-trade-03` | normal_delay / NONE | ✓/✓ / 8 | ✓/✓ / 2 |
+| `nd-wait-01` | normal_delay / NONE | ✓/✓ / 8 | ✓/✓ / 1 |
+| `nd-wait-02` | normal_delay / NONE | ✓/✓ / 8 | ✓/✓ / 2 |
+| `m8-nd-wait-04` | normal_delay / NONE | ✓/✓ / 8 | ✗/✗ / 1 |
+| `ch-unavail-01` | channel_unavailable / NONE | ✓/✓ / 8 | ✗/✗ / 1 |
+| `m8-ch-unavail-04` | channel_unavailable / NONE | ✓/✓ / 11 | ✓/✓ / 1 |
+
+## 3. 归因与负结果
+
+1. **多 Agent 的 1 案优势 = `cl-dupe-02`（重复回调）**：多 arm ✓，单 arm ✗。这与 §6 旧样本「重复回调两臂都失手」不同——样本换案后结论翻转，说明该形状在两臂上都**不稳定**，不能拿单案立论。
+2. **`c-low-stock-01` 多 Agent 臂 schema 失败**：`RuntimeError: analyst 输出不合 OpsDiagnosis 形状：1 处`；按 ITT 计 miss。单 arm 也错（候选 `PAY_AMOUNT_MISMATCH`），但至少产出结构合法的结论。多 Agent 调用更多 ⇒ 更多 schema 失败机会，这是真实稳健性代价。
+3. **NONE 类 6/8 vs 6/8，但错在不同案**：多 Agent 在 `b-refund-unknown-01`/`d-points-missing-01` 假阳性（单 arm 命中）；单图在 `m8-nd-wait-04`/`ch-unavail-01` 假阳性（多 arm 命中）。§6 的「单图更保守」在本样本只部分成立——单图 `needs_human` 9/16 vs 多 12/16，但它的假阳性集中在另外两案。
+4. **「金额不符」两案（`am-over-01`/`am-short-01`）两臂全失手**：与 §6 的共同失手一致，扩样本没有翻转。
+5. **normal_delay / channel_unavailable 分层样本太小**（4/2 案）：多 Agent 在 normal_delay 4/4、channel 2/2，单图 3/4、1/2；方向对多 Agent 有利，但 n 太小，不构成判据。
+6. **计划对齐都差**（1/16 vs 2/16）：NONE 案的「正确弃权」被 `plan_aligned` 口径算成不对齐，`needs_human` 才是弃权读数；两臂在 fault 案上都很少给出正确动作。
+
+## 4. 成本与预算
+
+- 实测 token：多 **308,350** + 单 **107,398** = **415,748**；调用 **123 + 23 = 146**（`c-low-stock-01` 多 arm 的调用/token 在异常前抛出、未入账 ⇒ 成本是下界）。
+- 按 §6 同价粗估本枪 **≈0.5~0.6 元**（PREREG §7 预估 0.6）；元数未换算，以 token 实测为准。
+- 另有一次重复 runner 误启（Start-Process）被停，日志现读额外 ≈23 次调用（token 未入账），按同价粗估 **≤0.05 元**；PREREG 累计粗估 **≈1.8 / 2 元**。
+- 判停条款：未触发（无禁动作、无超 2 元）。
+
+## 5. 局限（如实标）
+
+- **离线图**（假件工具面），非真库档 ⇒ 与 §1 real-db 读数非同尺；只与同离线件的两臂互为对照。
+- **单枪**：真模型随机性未做多跑取均值；§7 的「极差不重叠」在单枪下用 Wilson CI 落地，是高门槛；16 案检出 1 案差异不显著是预期。
+- **样本 16/205**：NONE 2 / normal_delay 4 / channel 2，分层内结论弱；fault 8 覆盖 A/B/C/D/E，但每域 1~2 案。
+- **环境差异**：Docker 引擎 API 500（两 pipe，未重启），本枪走本地配置副本（`H:/mall-cloud-backup/2026-10-10/.../mall-ai-dev.yaml` 的 `base-url=https://api.stepfun.com/v1` / `model=step-3.5-flash`，与当天 p15 现读一致）+ ai-env 凭据；离线图只依赖 LLM，等价，但记录为环境差异。
+- **重复启动**：`run16.log` 曾被第二份 runner 覆盖/交错；最终 `exp16.json` 取自存活 runner（started 10:28:10 / finished 10:51:24），两臂读数自洽；重复调用成本见 §4。
+- `plan_aligned` 对 NONE 案的口径沿用 §6（plan action == expected_action），会低估正确弃权；看 `needs_human`。
+
+## 6. 一手读数与复现
+
+- 样本：`mall-ai/evals/ops_experiment_sample16.json`（sha256 `a7bb89ba…`）。
+- 原始：`.qoder-tmp/m8d5/exp16.json`；两套分母：`.qoder-tmp/m8d5/analysis16.json`；日志：`.qoder-tmp/m8d5/run16.log`；runner：`.qoder-tmp/m8d5/run_exp16.py`。
+- 预注册：`mall-ai/evals/ops_experiment_PREREG.md` §7（本条为跑后读数回写，判据未改）。
+- 结论：**16 案仍判不出优劣；成本优势归单图；多 Agent 的质量增量未被本枪证实。** 下一步若要判出，需加枪/加样本（另批、另预算），⛔ 不能拿本枪均值方向替代判据。
