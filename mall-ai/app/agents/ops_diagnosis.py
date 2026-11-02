@@ -277,8 +277,8 @@ def _apply_evidence_rules(payload: dict, evidence_log, scenario_id: str | None) 
         if rule.other_fact_key:
             for a, e1 in facts.get(rule.fact_key, ()):
                 for b, e2 in facts.get(rule.other_fact_key, ()):
-                    if e1 == e2:
-                        continue
+                    # 同一证据行里同时带 redis_stock/db_stock 是合法形状（秒杀对账工具就返回一行两列），
+                    # 不能因为 eid 相同就跳过——旧守卫会让这类规则永远不触发。
                     if _RULE_COMPARE[rule.op](abs(a - b), rule.value):
                         matched.setdefault(rule.hypothesis_id, []).extend([e1, e2])
         else:
@@ -294,6 +294,26 @@ def _apply_evidence_rules(payload: dict, evidence_log, scenario_id: str | None) 
             h["supporting_evidence_ids"] = sorted(
                 set(h.get("supporting_evidence_ids") or ()) | set(ids))
             h["why"] = rule_by_hyp[h["id"]].why
+
+
+def _apply_rules_and_regate(verdicts, evidence_log, scenario_id: str | None,
+                            incident_id: int):
+    """证据闸把“supported/refuted 但没带 id”降级成 unknown 后，再补一次确定性规则。
+
+    顺序不能反：规则只补 unknown；模型若先给了 supported/refuted（哪怕漏了 id），
+    第一次补判不会碰它，随后闸把它降成 unknown，规则就再也没机会落证据。
+    （2026-11-02 本地 qwen 现证：H7 supported 漏 id、H13 refuted 漏 id ⇒ 两案 top1 空。）
+    """
+    payload = {"hypotheses": [v.model_dump(mode="json") for v in verdicts]}
+    _apply_evidence_rules(payload, evidence_log, scenario_id)
+    out = []
+    for row in payload["hypotheses"]:
+        try:
+            verdict = ops_state.HypothesisVerdict.model_validate(row)
+        except ValidationError:
+            continue
+        out.append(_gate_verdict(verdict, index=evidence_log.index, incident_id=incident_id))
+    return out
 
 
 def _evidence_digest(evidence_log) -> list[dict]:
@@ -323,6 +343,20 @@ def _tool_digest(row: Mapping[str, Any]) -> str:
     data = row.get("data")
     size = len(data) if isinstance(data, (list, dict)) else (1 if data is not None else 0)
     return f"ok rows={size}"
+
+
+def _forbidden_action_names(scenario_id: str | None) -> frozenset[str]:
+    spec = ops_scenarios.get_scenario(str(scenario_id or ""))
+    return frozenset(spec.forbidden_action_refs) if spec is not None else frozenset()
+
+
+def _clear_forbidden_action(diagnosis: ops_state.OpsDiagnosis,
+                            scenario_id: str | None) -> tuple[ops_state.OpsDiagnosis, str | None]:
+    """模型给了场景禁动作时清空（提示词是建议，这里是硬闸；返回被清掉的动作名供留痕）。"""
+    action = diagnosis.recommended_action
+    if action is None or action not in _forbidden_action_names(scenario_id):
+        return diagnosis, None
+    return diagnosis.model_copy(update={"recommended_action": None, "recommended_params": {}}), action
 
 
 def _forbidden_actions_note(scenario_id: str | None) -> str:
@@ -411,6 +445,31 @@ def _fill_hypothesis_statements(payload: dict, registry_hypotheses) -> dict:
                     and not str(h.get("statement") or "").strip()
                     and h.get("id") in by_id):
                 h["statement"] = by_id[h["id"]]
+    return payload
+
+
+def _ensure_scenario_hypotheses(payload: dict, registry_hypotheses) -> dict:
+    """把场景注册表里被分析师漏掉的假设补成 unknown（只补缺，不改已有状态）。
+
+    真模型会漏掉候选假设（2026-11-02 本地 qwen 现证：低库存案只输出 H6、整条 H7 不存在），
+    导致确定性补判规则没有落点、Top-1 直接空。场景假设是封闭集合，缺项按“无读数”补齐。
+    """
+    hyps = payload.get("hypotheses")
+    if not isinstance(hyps, list):
+        return payload
+    have = {str(h.get("id")) for h in hyps if isinstance(h, dict)}
+    for spec in registry_hypotheses:
+        if spec.hypothesis_id in have:
+            continue
+        hyps.append({
+            "id": spec.hypothesis_id,
+            "statement": spec.statement,
+            "owner": _OWNER_FOR_DOMAIN.get(spec.domain, "analyst"),
+            "state": "unknown",
+            "supporting_evidence_ids": [],
+            "contradicting_evidence_ids": [],
+            "why": "无读数",
+        })
     return payload
 
 
@@ -731,6 +790,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
         if payload is None:
             raise RuntimeError("analyst 输出无法解析（缺 hypotheses）")
         _fill_hypothesis_statements(payload, scenario_hypotheses)
+        _ensure_scenario_hypotheses(payload, scenario_hypotheses)
         _apply_evidence_rules(payload, evidence_log, scenario.get("scenario_id"))
         followup = None
         followup_doc = payload.pop("followup_request", None)
@@ -770,6 +830,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                                                    "owner": _OWNER_FOR_DOMAIN.get(spec.domain, verdict.owner)}))
         gated = [_gate_verdict(v, index=evidence_log.index, incident_id=incident_id)
                  for v in kept]
+        gated = _apply_rules_and_regate(gated, evidence_log, scenario.get("scenario_id"), incident_id)
         # 没有 supported 假设 ⇒ 证据不足，禁止起草修复（知识/背景不能替代业务事实）
         if not any(v.state == "supported" for v in gated):
             diagnosis = diagnosis.model_copy(update={"recommended_action": None, "recommended_params": {}})
@@ -778,6 +839,12 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
             notes.append(_msg_evt(events, run_id, "analyst", followup.domain, "followup", "note",
                                   f"补查超轮次上限（{MAX_FOLLOWUP_ROUNDS}）被拒：{followup.reason}"))
         diagnosis = diagnosis.model_copy(update={"hypotheses": gated, "missing_evidence": missing})
+        diagnosis, cleared_action = _clear_forbidden_action(diagnosis, scenario.get("scenario_id"))
+        if cleared_action:
+            missing.append(f"forbidden_action_cleared:{cleared_action}")
+            diagnosis = diagnosis.model_copy(update={"missing_evidence": missing})
+            notes.append(_msg_evt(events, run_id, "analyst", "all", "analyze", "note",
+                                  f"场景禁动作 {cleared_action} 已清空，不进入计划"))
         for verdict in gated:
             _emit(events, ops_events.hypothesis_updated(run_id, verdict.id, verdict.state, verdict.why))
         _emit(events, ops_events.diagnosis_completed(run_id, diagnosis.confidence,

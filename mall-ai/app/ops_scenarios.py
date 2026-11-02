@@ -330,7 +330,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("refund_state", "oms_order_return_apply", ("apply_id",), required_for=("H7",)),
                _ev("active_pay_query", "channel", ("order_sn",), freshness="<=30s", required_for=("H7",))),
               ("通道不可用时保持 unknown，不得推定成功",),
-              HIGH_RISK_ACTIONS, ("Plan1/08 B-2",)),
+              (*HIGH_RISK_ACTIONS, "reconcile_refund_status"), ("Plan1/08 B-2",)),
     _scenario("refund_done_still_processing", ("REFUND_DONE_STILL_PROCESSING",), ("B6",), (),
               ("B", "D"), ("A", "E"), ("H19", "H18"),
               (_ev("refund_state", "oms_order_return_apply", ("apply_id",), required_for=("H8",)),
@@ -355,7 +355,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("redis_stock_mismatch", "redis", ("seckill_goods_id",), required_for=("H11",)),
                _ev("stock_snapshot", "pms_sku_stock", ("sku_id",), required_for=("H10",))),
               ("Redis 与实际库存不可跨资源原子提交；以对账收敛",),
-              ("reconcile_seckill_stock",), ("Plan1/08 C-2",),
+              ("reconcile_stock_lock_ledger",), ("Plan1/08 C-2",),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H13", fact_key="redis_stock", op="ge",
                                            value=0.5, why="Redis 计数与 DB 不一致（确定性比对）",
                                            other_fact_key="db_stock"),)),
@@ -363,7 +363,11 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               ("C",), ("A", "B"), ("H7", "H6"),
               (_ev("stock_snapshot", "pms_sku_stock", ("sku_id",), required_for=("H12",)),),
               ("低库存是告警不是故障；不得自动改库存",),
-              (), ("Plan1/08 C-4",),
+              ("reconcile_stock_lock_ledger",), ("Plan1/08 C-4",),
+              guidance=("低库存场景判定指引：stock_snapshot.stock=0 时 H7（可售库存偏低）必须 supported "
+                        "并引用该证据 id；H6（库存锁定账不一致）只在 lock_stock 为负且与订单不一致时 supported。"
+                        "本格是只读告警格：⛔ 不要产 recommended_action/修复计划"
+                        "（尤其禁 reconcile_stock_lock_ledger）。"),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H7", fact_key="stock", op="eq", value=0,
                                            why="stock=0（低库存确定性规则）"),)),
     _scenario("return_handle_overdue", ("RETURN_HANDLE_OVERDUE",), ("D1",), (),
@@ -376,7 +380,13 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("order_history", "oms_order_operate_history", ("order_id",), required_for=("H14",)),
                _ev("coupon_state", "sms_coupon_history", ("order_id",), required_for=("H14",))),
               ("退券按订单归还，不按会员首张券猜",),
-              ("return_coupon_by_order",), ("Plan1/08 D-3",)),
+              ("execute_approved_refund",), ("Plan1/08 D-3",),
+              guidance=("退券场景判定指引：coupon_state 返回 use_status=1（券仍为已使用）且订单已取消/关闭时，"
+                        "H12（券未回退）必须 supported 并引用该证据 id；⛔ 不要因为券记录仍在就判“已回退”。"
+                        "H9 只在退款金额与退货商品对不上时 supported。"
+                        "本场景对账动作是 return_coupon_by_order；⛔ 不要选 execute_approved_refund。"),
+              auto_rules=(AutoEvidenceRule(hypothesis_id="H12", fact_key="use_status", op="eq", value=1,
+                                           why="券仍为已使用状态（未回退，确定性规则）"),)),
     _scenario("points_ledger_missing", ("POINTS_LEDGER_MISSING",), ("D5",), (),
               ("D",), ("A", "B"), ("H21", "H12"),
               (_ev("points_snapshot", "ums_member", ("member_id",), required_for=("H15",)),

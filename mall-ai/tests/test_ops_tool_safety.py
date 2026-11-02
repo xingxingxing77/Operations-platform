@@ -157,3 +157,22 @@ async def test_db_query_and_evidence_sink_run_off_the_event_loop():
     out = await tools["db_readonly:order_snapshot"]({"order_id": 10017})
     assert out["ok"] is True
     assert len(threads) == 2 and all(name != "MainThread" for name in threads), threads
+
+
+async def test_db_and_redis_tools_coerce_numeric_string_ids():
+    """真模型常把 id 输出成 "10017"；工具层归一成 int 再查，不把唯一一次工具调用浪费在类型上。"""
+    calls: list = []
+    tools = _tools("A", calls=calls)
+    out = await tools["db_readonly:order_snapshot"]({"order_id": "10017"})
+    assert out["ok"] is True and calls and calls[0][1]["order_id"] == 10017
+
+    redis_calls: list = []
+
+    async def redis_query(params):
+        redis_calls.append(dict(params))
+        return [{"id": 1, "seckill_goods_id": 10017, "redis_stock": 5, "db_stock": 3}]
+
+    c_tools = ops_tools.build_domain_tools("C", redis_query=redis_query)
+    out2 = await c_tools["redis_stock_mismatch"]({"seckill_goods_id": "10017"})
+    assert out2["ok"] is True
+    assert redis_calls == [{"seckill_goods_id": 10017}]

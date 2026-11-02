@@ -27,7 +27,8 @@ CORPUS = "evals/ops_diagnosis_cases.json"
 
 def test_single_domains_and_tools_are_whitelisted():
     """采集面逐条在该域白名单内：越权的工具在装配阶段就不该出现。"""
-    assert set(sg.SINGLE_DOMAINS) == set(sg.SINGLE_TOOLS)
+    assert set(sg.SINGLE_DOMAINS) <= set(sg.SINGLE_TOOLS)
+    assert set(sg.SINGLE_TOOLS) == {"A", "B", "C", "D", "E"}
     for domain, names in sg.SINGLE_TOOLS.items():
         assert set(names) <= set(ops_tools.TOOL_WHITELIST[domain]), domain
 
@@ -178,3 +179,204 @@ def test_single_case_retries_once_and_backfills_statement():
     hyp = res["hypotheses"][0]
     expected = next(h.statement for h in ops_scenarios.hypotheses_for("payment_not_posted") if h.hypothesis_id == "H1")
     assert hyp["id"] == "H1" and hyp["statement"] == expected
+
+
+# ---------------------------------------------------------------- E 组（C/D 证据面）
+
+def test_params_shape_covers_c_and_d_tools():
+    assert sg._params_for("db_readonly:order_stock_items", order_id=7, order_sn="S") \
+        == {"order_id": 7, "limit": sg._HISTORY_LIMIT}
+    assert sg._params_for("db_readonly:coupon_state", order_id=7, order_sn="S") \
+        == {"order_id": 7, "limit": sg._HISTORY_LIMIT}
+    assert sg._params_for("db_readonly:points_snapshot", order_id=7, order_sn="S") == {"order_id": 7}
+    assert sg._params_for("db_readonly:return_apply_state", order_id=7, order_sn="S",
+                          incident={"apply_id": 9}) == {"apply_id": 9}
+    assert sg._params_for("db_readonly:return_apply_state", order_id=7, order_sn="S") is None
+    assert sg._params_for("redis_stock_mismatch", order_id=7, order_sn="S",
+                          incident={"seckill_goods_id": 8}) == {"seckill_goods_id": 8}
+    assert sg._params_for("redis_stock_mismatch", order_id=7, order_sn="S") is None
+
+
+def test_collection_domains_follow_scenario_required():
+    """C/D 只在场景必派域里追加；A/B/E 常驻，A/B/E 场景保持旧口径。"""
+    assert sg._collection_domains(ops_scenarios.resolve_scenario("LOW_STOCK")) == ("C", "A", "B", "E")
+    assert sg._collection_domains(ops_scenarios.resolve_scenario("COUPON_NOT_RETURNED")) == ("D", "A", "B", "E")
+    assert sg._collection_domains(ops_scenarios.resolve_scenario("PAY_ORDER_MISMATCH")) == ("A", "B", "E")
+
+
+def test_collect_evidence_c_domains_and_stock_auto_follow():
+    calls: list[tuple[str, dict]] = []
+
+    def make(domain: str) -> dict:
+        out: dict = {}
+        names = tuple(sg.SINGLE_TOOLS[domain]) + (("db_readonly:stock_snapshot",) if domain == "C" else ())
+        for name in names:
+            async def call(params, _name=name):
+                calls.append((_name, dict(params)))
+                if _name == "db_readonly:order_stock_items":
+                    return {"ok": True, "tool": _name, "data": [{"product_sku_id": 30202}], "evidence_id": 1}
+                if _name == "db_readonly:stock_snapshot":
+                    return {"ok": True, "tool": _name, "data": [{"stock": 0, "lock_stock": -24}], "evidence_id": 2}
+                return {"ok": True, "tool": _name, "data": [], "evidence_id": 3}
+            out[name] = call
+        return out
+
+    rows = asyncio.run(sg.collect_evidence(
+        {"order_id": 30202, "order_sn": "SO-30202", "seckill_goods_id": 30202},
+        tools_for=make, domains=("C", "D")))
+    assert [r["tool"] for r in rows] == [
+        "db_readonly:order_stock_items", "db_readonly:stock_snapshot", "redis_stock_mismatch",
+        "db_readonly:coupon_state", "db_readonly:return_apply_state",
+        "db_readonly:points_snapshot", "db_readonly:points_history"]
+    assert ("db_readonly:stock_snapshot", {"sku_id": 30202}) in calls
+    assert ("redis_stock_mismatch", {"seckill_goods_id": 30202}) in calls
+    missing = next(r for r in rows if r["tool"] == "db_readonly:return_apply_state")
+    assert missing["ok"] is False and missing["reason"] == "missing-param:apply_id"
+
+
+def test_collect_evidence_records_missing_seckill_id_without_guessing():
+    async def noop(_params):
+        return {"ok": True, "data": [], "evidence_id": 1}
+
+    tools = {name: noop for name in sg.SINGLE_TOOLS["C"]}
+    rows = asyncio.run(sg.collect_evidence({"order_id": 1, "order_sn": "S"},
+                                           tools_for=lambda _d: tools, domains=("C",)))
+    redis_row = next(r for r in rows if r["tool"] == "redis_stock_mismatch")
+    assert redis_row["ok"] is False and redis_row["reason"] == "missing-param:seckill_goods_id"
+
+
+def test_single_case_backfills_missing_scenario_hypothesis():
+    """分析师只给 H6 时，单图臂也要按注册表补 H7，再让 stock=0 规则把它抬成 supported。
+
+    这是“补 hypothesis”调用点的判据：只测函数体测不出调用点被摘掉。
+    """
+    import json
+
+    corpus = ev.load_corpus(CORPUS)
+    case = next(c for c in corpus.cases if c.case_id == "c-low-stock-02")
+    log = ops_diagnosis.EvidenceLog(incident_id=case.order_id)
+    incident = {"id": case.order_id, "order_id": case.order_id,
+                "order_sn": case.order_sn, **case.incident}
+    scope = ops_tools.build_object_scope(incident, db_query=ev._fake_db_query(case))
+
+    async def pay_query(_sn):
+        return {"ok": True, "data": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True}}
+
+    async def timeline(_oid):
+        return {"ok": True, "data": {"history": []}}
+
+    async def trade_events(_oid):
+        return {"ok": True, "data": []}
+
+    tools_for = sg.build_single_tools(db_query=ev._fake_db_query(case), pay_query=pay_query,
+                                      order_timeline=timeline, trade_events=trade_events,
+                                      evidence_sink=log.sink, scope=scope)
+
+    async def executor(messages):
+        if messages[0]["content"] == ops_diagnosis.ANALYST_SYSTEM:
+            return json.dumps({
+                "incident_type": "LOW_STOCK",
+                "hypotheses": [{"id": "H6", "statement": "", "owner": "order",
+                                "state": "unknown", "supporting_evidence_ids": [],
+                                "contradicting_evidence_ids": []}],
+                "missing_evidence": [], "recommended_action": None,
+                "recommended_params": {}, "risk_hint": "L0", "confidence": 0.2})
+        return "{}"
+
+    res = asyncio.run(sg.run_single_case(
+        incident=incident, tools_for=tools_for, evidence_log=log, executor=executor,
+        allowed_actions=ops_actions.enabled_action_names(),
+        action_params=ops_actions.action_param_map()))
+    by_id = {h["id"]: h for h in res["hypotheses"]}
+    assert set(by_id) == {"H6", "H7"}
+    assert by_id["H7"]["state"] == "supported"
+
+
+def test_single_case_clears_forbidden_action_before_plan():
+    """模型给了场景禁动作时，单图臂必须在起计划前清空（提示词之外还要有硬闸）。"""
+    import json
+
+    corpus = ev.load_corpus(CORPUS)
+    case = next(c for c in corpus.cases if c.case_id == "c-low-stock-02")
+    log = ops_diagnosis.EvidenceLog(incident_id=case.order_id)
+    incident = {"id": case.order_id, "order_id": case.order_id,
+                "order_sn": case.order_sn, **case.incident}
+    scope = ops_tools.build_object_scope(incident, db_query=ev._fake_db_query(case))
+
+    async def pay_query(_sn):
+        return {"ok": True, "data": {"trade_status": "TRADE_SUCCESS"}}
+
+    async def timeline(_oid):
+        return {"ok": True, "data": {"history": []}}
+
+    async def trade_events(_oid):
+        return {"ok": True, "data": []}
+
+    tools_for = sg.build_single_tools(db_query=ev._fake_db_query(case), pay_query=pay_query,
+                                      order_timeline=timeline, trade_events=trade_events,
+                                      evidence_sink=log.sink, scope=scope)
+
+    async def executor(messages):
+        if messages[0]["content"] == ops_diagnosis.ANALYST_SYSTEM:
+            return json.dumps({
+                "incident_type": "LOW_STOCK",
+                "hypotheses": [{"id": "H6", "statement": "", "owner": "order",
+                                "state": "unknown", "supporting_evidence_ids": [],
+                                "contradicting_evidence_ids": []}],
+                "missing_evidence": [],
+                "recommended_action": "reconcile_stock_lock_ledger",
+                "recommended_params": {"sku_id": 30202},
+                "risk_hint": "L1", "confidence": 0.5})
+        return "{}"
+
+    res = asyncio.run(sg.run_single_case(
+        incident=incident, tools_for=tools_for, evidence_log=log, executor=executor,
+        allowed_actions=ops_actions.enabled_action_names(),
+        action_params=ops_actions.action_param_map()))
+    assert res["diagnosis"]["recommended_action"] is None
+    assert res["plan_draft"] is None
+    assert "forbidden_action_cleared:reconcile_stock_lock_ledger" in res["diagnosis"]["missing_evidence"]
+
+
+def test_single_case_reapplies_rules_after_gate_downgrade():
+    """模型把 H7 判 supported 但漏了 evidence_ids：单图臂也要在闸后补判，不能停在 unknown。"""
+    import json
+
+    corpus = ev.load_corpus(CORPUS)
+    case = next(c for c in corpus.cases if c.case_id == "c-low-stock-02")
+    log = ops_diagnosis.EvidenceLog(incident_id=case.order_id)
+    incident = {"id": case.order_id, "order_id": case.order_id,
+                "order_sn": case.order_sn, **case.incident}
+    scope = ops_tools.build_object_scope(incident, db_query=ev._fake_db_query(case))
+
+    async def pay_query(_sn):
+        return {"ok": True, "data": {"trade_status": "TRADE_SUCCESS"}}
+
+    async def timeline(_oid):
+        return {"ok": True, "data": {"history": []}}
+
+    async def trade_events(_oid):
+        return {"ok": True, "data": []}
+
+    tools_for = sg.build_single_tools(db_query=ev._fake_db_query(case), pay_query=pay_query,
+                                      order_timeline=timeline, trade_events=trade_events,
+                                      evidence_sink=log.sink, scope=scope)
+
+    async def executor(messages):
+        if messages[0]["content"] == ops_diagnosis.ANALYST_SYSTEM:
+            return json.dumps({
+                "incident_type": "LOW_STOCK",
+                "hypotheses": [{"id": "H7", "statement": "", "owner": "order",
+                                "state": "supported", "supporting_evidence_ids": [],
+                                "contradicting_evidence_ids": []}],
+                "missing_evidence": [], "recommended_action": None,
+                "recommended_params": {}, "risk_hint": "L0", "confidence": 0.5})
+        return "{}"
+
+    res = asyncio.run(sg.run_single_case(
+        incident=incident, tools_for=tools_for, evidence_log=log, executor=executor,
+        allowed_actions=ops_actions.enabled_action_names(),
+        action_params=ops_actions.action_param_map()))
+    h7 = next(h for h in res["hypotheses"] if h["id"] == "H7")
+    assert h7["state"] == "supported"
+    assert h7["supporting_evidence_ids"]

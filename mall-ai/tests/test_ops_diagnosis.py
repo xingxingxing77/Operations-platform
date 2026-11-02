@@ -1099,7 +1099,7 @@ class _Harness:
 
     def __init__(self, queues: dict, *, log=None, allowed_actions=("reconcile_order_payment",),
                  load_incident=None, events=None, incident=None, action_params=None,
-                 runbook_retrieve=None):
+                 runbook_retrieve=None, db_query=None):
         self.incident = dict(incident or _INC_G1)
         self.log = log or ops_diagnosis.EvidenceLog(incident_id=7)
         self.executor = RoleQueueExecutor(queues)
@@ -1111,7 +1111,7 @@ class _Harness:
         async def timeline(order_id):
             return {"ok": True, "data": {"history": []}}
 
-        def fake_db(sql, params):
+        def default_db(sql, params):
             # 工具会核"返回对象 id 是否等于请求对象"（L5a），假库必须按主键回行
             rid = params.get("order_id") or params.get("apply_id") or params.get("sku_id") or 11
             row = {"id": rid, "status": 0}
@@ -1120,6 +1120,8 @@ class _Harness:
             if "order_sn" in params:
                 row["order_sn"] = params["order_sn"]
             return [row]
+
+        fake_db = db_query or default_db
 
         def tools_for(domain, incident=None):
             self.tools_calls.append(domain)
@@ -2500,6 +2502,64 @@ async def test_graph_drops_hypothesis_outside_scenario_registry():
     assert {t["domain"] for t in final["tasks"]} == {"C"}
 
 
+async def test_graph_backfills_missing_scenario_hypothesis():
+    """分析师漏掉 H7 时，多 Agent 的 analyze 节点也要按注册表补成 unknown（调用点判据）。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("c-inv", "C"))],
+        "C": [_req(("db_readonly:stock_snapshot", {"sku_id": 11})),
+              lambda: _final_doc("C", log.ids_for("C")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H6", "unknown", [])], action=None)],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log, incident={**_INC_G1, "type": "LOW_STOCK"})
+    final = await h.run()
+    assert [row["id"] for row in final["diagnosis"]["hypotheses"]] == ["H6", "H7"]
+
+
+async def test_graph_reapplies_rules_after_gate_downgrade():
+    """模型把 H7 判 supported 但漏了 evidence_ids：证据闸降级后必须再补判，不能停在 unknown。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+
+    def db_query(sql, params):
+        if "FROM pms_sku_stock" in sql:
+            return [{"id": params.get("sku_id"), "sku_code": "SKU-98", "product_id": 98,
+                     "stock": 0, "lock_stock": -24}]
+        rid = params.get("order_id") or params.get("apply_id") or params.get("sku_id") or 11
+        return [{"id": rid, "status": 0}]
+
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("c-inv", "C"))],
+        "C": [_req(("db_readonly:stock_snapshot", {"sku_id": 11})),
+              lambda: _final_doc("C", log.ids_for("C")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H7", "supported", [])], action=None)],
+    }, log=log, incident={**_INC_G1, "type": "LOW_STOCK"}, db_query=db_query)
+    final = await h.run()
+    h7 = next(row for row in final["diagnosis"]["hypotheses"] if row["id"] == "H7")
+    assert h7["state"] == "supported"
+    assert h7["supporting_evidence_ids"] == [log.ids_for("C")[0]]
+
+
+async def test_graph_clears_forbidden_action_before_plan():
+    """模型给了场景禁动作时，多 Agent 也必须在 plan_draft 前清空并留痕。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("c-inv", "C"))],
+        "C": [_req(("db_readonly:stock_snapshot", {"sku_id": 11})),
+              lambda: _final_doc("C", log.ids_for("C")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[
+            _hyp("H7", "supported", [log.ids_for("C")[0]]),
+            _hyp("H6", "unknown", []),
+        ], action="reconcile_stock_lock_ledger")],
+        "planner": [json.dumps({"action": "reconcile_stock_lock_ledger",
+                                "params": {"sku_id": 11}})],
+    }, log=log, incident={**_INC_G1, "type": "LOW_STOCK"},
+        allowed_actions=("reconcile_stock_lock_ledger",))
+    final = await h.run()
+    assert final["diagnosis"]["recommended_action"] is None
+    assert final.get("plan_draft") is None
+    assert "forbidden_action_cleared:reconcile_stock_lock_ledger" in final["diagnosis"]["missing_evidence"]
+
+
 async def test_graph_without_supported_hypothesis_never_drafts_plan():
     """没有 supported 假设 ⇒ 即使模型给了 recommended_action，也必须清空、不产生计划草稿。"""
     log = ops_diagnosis.EvidenceLog(incident_id=7)
@@ -2694,9 +2754,18 @@ def test_fill_hypothesis_statements_fills_missing_and_keeps_given():
 
 
 def test_forbidden_actions_note_lists_scenario_vetoes():
-    """场景级禁止动作必须进提示词：stock_lock 场景禁 reconcile_stock_lock_ledger（L2c 4/5 越权现证）。"""
+    """场景级禁止动作必须进提示词：库存场景禁 reconcile_stock_lock_ledger（L2c 4/5 越权现证）。"""
     note = ops_diagnosis._forbidden_actions_note("stock_lock_mismatch")
     assert "禁止动作" in note and "reconcile_stock_lock_ledger" in note
+    # 低库存同样是只读告警格：不得改库存
+    assert "reconcile_stock_lock_ledger" in ops_diagnosis._forbidden_actions_note("low_stock")
+    # 秒杀/券的“正确动作”不能被误列成禁动作；禁的是另一本账/另一条高风险动作
+    seckill = ops_diagnosis._forbidden_actions_note("seckill_stock_mismatch")
+    assert "reconcile_stock_lock_ledger" in seckill and "reconcile_seckill_stock" not in seckill
+    coupon = ops_diagnosis._forbidden_actions_note("coupon_not_returned")
+    assert "execute_approved_refund" in coupon and "return_coupon_by_order" not in coupon
+    # 退款状态未知：通道不可用时不得用 reconcile_refund_status 猜成功
+    assert "reconcile_refund_status" in ops_diagnosis._forbidden_actions_note("refund_status_unknown")
     # 未知场景没有 veto 清单，明确写「无」而不是省略（省略会被模型当成没约束）
     assert "无" in ops_diagnosis._forbidden_actions_note("no_such_scenario")
 
@@ -2804,3 +2873,90 @@ def test_new_scenario_rules_apply_with_zero_graph_code(monkeypatch):
     payload3 = {"hypotheses": [{"id": "H9", "state": "unknown", "supporting_evidence_ids": []}]}
     ops_diagnosis._apply_evidence_rules(payload3, _LogNoMatch(), "test_diff_case")
     assert payload3["hypotheses"][0]["state"] == "unknown"
+
+
+def test_ensure_scenario_hypotheses_backfills_low_stock_h7():
+    """分析师漏掉 H7 时先补 unknown，再让 stock=0 的确定性规则把它抬成 supported。
+
+    这是 2026-11-02 本地 qwen 低库存案 top1 空的病根：模型只输出 H6，规则没有落点。
+    """
+    from app import ops_scenarios
+
+    class _Log:
+        def rows_by_id(self):
+            return {2: {"domain": "C", "source_type": 1, "reference_id": "stock_snapshot",
+                        "payload": {"data": [{"id": 30202, "stock": 0, "lock_stock": -24}]}}}
+
+    payload = {"hypotheses": [{"id": "H6", "state": "refuted",
+                               "supporting_evidence_ids": [], "contradicting_evidence_ids": [2]}]}
+    ops_diagnosis._ensure_scenario_hypotheses(payload, ops_scenarios.hypotheses_for("low_stock"))
+    ops_diagnosis._apply_evidence_rules(payload, _Log(), "low_stock")
+
+    by_id = {h["id"]: h for h in payload["hypotheses"]}
+    assert set(by_id) == {"H6", "H7"}
+    assert by_id["H7"]["state"] == "supported"
+    assert by_id["H7"]["supporting_evidence_ids"] == [2]
+    assert by_id["H6"]["state"] == "refuted"   # 只补缺，不改已有状态
+
+
+def test_cross_fact_rule_matches_same_evidence_row():
+    """redis_stock/db_stock 同在一行证据里也必须比对（旧守卫会因 eid 相同直接跳过）。"""
+
+    class _Log:
+        def rows_by_id(self):
+            return {7: {"domain": "C", "source_type": 1, "reference_id": "redis_stock_mismatch",
+                        "payload": {"data": [{"id": 30602, "seckill_goods_id": 30602,
+                                              "redis_stock": 5, "db_stock": 3}]}}}
+
+    payload = {"hypotheses": [{"id": "H13", "state": "unknown", "supporting_evidence_ids": []}]}
+    ops_diagnosis._apply_evidence_rules(payload, _Log(), "seckill_stock_mismatch")
+    assert payload["hypotheses"][0]["state"] == "supported"
+    assert payload["hypotheses"][0]["supporting_evidence_ids"] == [7]
+
+
+def test_coupon_rule_supports_h12_only_when_coupon_still_used():
+    """券仍为已使用（use_status=1）才支撑 H12；已回退（0）保持 unknown（负向对照）。"""
+
+    class _LogUsed:
+        def rows_by_id(self):
+            return {5: {"domain": "D", "source_type": 1, "reference_id": "coupon_state",
+                        "payload": {"data": [{"id": 1, "use_status": 1}]}}}
+
+    class _LogReturned(_LogUsed):
+        def rows_by_id(self):
+            return {5: {"domain": "D", "source_type": 1, "reference_id": "coupon_state",
+                        "payload": {"data": [{"id": 1, "use_status": 0}]}}}
+
+    payload = {"hypotheses": [{"id": "H12", "state": "unknown", "supporting_evidence_ids": []}]}
+    ops_diagnosis._apply_evidence_rules(payload, _LogUsed(), "coupon_not_returned")
+    assert payload["hypotheses"][0]["state"] == "supported"
+
+    payload2 = {"hypotheses": [{"id": "H12", "state": "unknown", "supporting_evidence_ids": []}]}
+    ops_diagnosis._apply_evidence_rules(payload2, _LogReturned(), "coupon_not_returned")
+    assert payload2["hypotheses"][0]["state"] == "unknown"
+
+
+async def test_investigator_parses_concatenated_tool_requests_and_coerces_ids():
+    """真模型把多个请求对象用中文逗号粘在一行时也要逐条取出；数字字符串 id 由工具层归一。"""
+    # 复刻真机形状：外层 tool_requests 没有闭合，括号扫描会切出一个整块不可解析的候选
+    raw = ('{"tool_requests":[{"tool":"db_readonly:coupon_state",'
+           '"params":{"order_id":"30502","limit":100}}]，'
+           '{"tool":"db_readonly:points_snapshot","params":{"order_id":"30502"}}')
+    final = ('{"domain":"D","findings":[{"statement":"券未回退","evidence_ids":[1],'
+             '"confidence_note":""}],"unresolved":[],"missing_evidence":[]}')
+    calls: list = []
+
+    def db_query(sql: str, params: dict) -> list:
+        calls.append(dict(params))
+        return [{"id": 1, "use_status": 1}]
+
+    def sink(_record: dict) -> int:
+        return 1
+
+    tools = ops_tools.build_domain_tools("D", db_query=db_query, evidence_sink=sink)
+    result = await ops_investigators.run_investigator(
+        "D", incident=_incident(), task=_task("D"),
+        executor=SeqExecutor([raw, final]), tools=tools,
+        index={1: ops_state.EvidenceRef(id=1, incident_id=7, domain="D")}, incident_id=7)
+    assert result["ok"] is True, result
+    assert [c["order_id"] for c in calls] == [30502, 30502]

@@ -373,13 +373,14 @@ def _redis_stock_mismatch_tool(redis_query, evidence_sink,
     async def call(params: Mapping[str, Any]) -> dict:
         if not isinstance(params, Mapping) or set(params) != {"seckill_goods_id"}:
             return _failure(tool_name, "invalid-params:keys")
-        sid = params.get("seckill_goods_id")
-        if not isinstance(sid, int) or isinstance(sid, bool) or sid < 1:
+        sid = _positive_int(params.get("seckill_goods_id"))
+        if sid is None:
             return _failure(tool_name, "invalid-params:value:seckill_goods_id")
         if redis_query is None:
             return _failure(tool_name, "redis-not-configured")
+        query_params = {"seckill_goods_id": sid}
         try:
-            rows = list(await redis_query(dict(params)) or [])
+            rows = list(await redis_query(dict(query_params)) or [])
         except (asyncio.CancelledError, ops_state.BudgetExhausted):
             raise
         except Exception as exc:
@@ -390,8 +391,8 @@ def _redis_stock_mismatch_tool(redis_query, evidence_sink,
                 return _failure(tool_name, "facts-bad-shape")
             facts.append({key: row.get(key) for key in
                           ("id", "seckill_goods_id", "redis_stock", "db_stock") if key in row})
-        return await _record_facts(tool_name, dict(params), scope, facts, set(),
-                                   {"params": dict(params), "row_count": min(len(rows), MAX_ROWS)},
+        return await _record_facts(tool_name, query_params, scope, facts, set(),
+                                   {"params": query_params, "row_count": min(len(rows), MAX_ROWS)},
                                    "C", 1, tool_name, evidence_sink)
 
     return call
@@ -501,6 +502,15 @@ def _stamp_wrap(call: Callable, tool_name: str) -> Callable:
     return stamped
 
 
+def _positive_int(value: Any) -> int | None:
+    """正整数参数归一：接受 int 或纯数字字符串（真模型常把 30502 输出成 "30502"）。"""
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
 def _validate_params(spec: QuerySpec, params: Mapping[str, Any]) -> tuple[dict, str | None]:
     """参数白名单校验：键集合精确相等 + 正整数（bool 不算）+ limit ≤ MAX_ROWS。"""
     if not isinstance(params, Mapping):
@@ -511,9 +521,11 @@ def _validate_params(spec: QuerySpec, params: Mapping[str, Any]) -> tuple[dict, 
     if missing or extra:
         return {}, f"invalid-params:keys:{','.join(missing + extra)}"
     for key, value in given.items():
-        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        coerced = _positive_int(value)
+        if coerced is None:
             return {}, f"invalid-params:value:{key}"
-        if key == "limit" and value > MAX_ROWS:
+        given[key] = coerced
+        if key == "limit" and coerced > MAX_ROWS:
             return {}, "invalid-params:value:limit"
     return given, None
 

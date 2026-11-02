@@ -34,6 +34,8 @@ MAX_TOOL_REQUESTS = 6
 #: 允许进模型话术的 incident 字段（数据最小化白名单；手机号、原始载荷等字段不进 prompt）
 PROMPT_INCIDENT_FIELDS: tuple[str, ...] = (
     "incident_no", "type", "severity", "title", "order_sn", "order_id", "detected_at",
+    # 秒杀库存场景的对象 id：C 调查员要靠它调 `redis_stock_mismatch`；缺了就如实走 missing
+    "seckill_goods_id",
 )
 
 #: 输出契约（公共一份）：5 个域各自独立上下文，但输出形状约束只有这一个来源，改契约只改这里
@@ -119,14 +121,34 @@ def _build_messages(domain: str, incident: Mapping[str, Any], task: ops_state.Ta
             {"role": "user", "content": user}]
 
 
-def _try_final_result(raw: str) -> ops_state.InvestigationResult | None:
-    """逐个候选试完整校验（`json_extract` 的取候选方式）：第一个过 Pydantic 的即终稿；抠不出返回 None。"""
+def _iter_payloads(raw: str):
+    """候选 JSON 对象：先走括号配对（含围栏），再补 `raw_decode` 扫出的独立对象。
+
+    补扫是为了真模型现证的一种形状（2026-11-02 本地 qwen）：多个 tool_requests 小对象
+    被中文逗号粘在同一行，括号扫描会切出一个整块不可解析的候选；`raw_decode` 能逐个取出。
+    """
+    seen: set[str] = set()
     for candidate in json_extract.iter_candidates(raw or ""):
         try:
             payload = json.loads(candidate)
         except (ValueError, TypeError):
             continue
-        if not isinstance(payload, dict) or "tool_requests" in payload:
+        if isinstance(payload, dict):
+            key = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+            if key not in seen:
+                seen.add(key)
+                yield payload
+    for payload in json_extract.iter_embedded_objects(raw or ""):
+        key = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+        if key not in seen:
+            seen.add(key)
+            yield payload
+
+
+def _try_final_result(raw: str) -> ops_state.InvestigationResult | None:
+    """逐个候选试完整校验（`json_extract` 的取候选方式）：第一个过 Pydantic 的即终稿；抠不出返回 None。"""
+    for payload in _iter_payloads(raw):
+        if "tool_requests" in payload:
             continue
         try:
             # 校验前先做保守归一：剥掉契约之外的键（含 findings 元素那一层）；值或必需键的问题照旧被拒
@@ -139,24 +161,26 @@ def _try_final_result(raw: str) -> ops_state.InvestigationResult | None:
 
 
 def _extract_tool_requests(raw: str) -> list[tuple[str, dict]]:
-    """抠出第一相的 `tool_requests`：形状不合的条目整条丢弃，不因一条坏请求毁掉整轮。"""
-    for candidate in json_extract.iter_candidates(raw or ""):
-        try:
-            payload = json.loads(candidate)
-        except (ValueError, TypeError):
-            continue
-        if not isinstance(payload, dict):
-            continue
+    """抠出第一相的工具请求：兼容 `{"tool_requests":[...]}` 与被标点粘开的裸请求对象。
+
+    形状不合的条目整条丢弃，不因一条坏请求毁掉整轮；重复请求保留原顺序（上限由调用方截断）。
+    """
+    out: list[tuple[str, dict]] = []
+
+    def add(name, params):
+        if not isinstance(name, str) or not isinstance(params, dict):
+            return
+        out.append((name, params))
+
+    for payload in _iter_payloads(raw):
         requests = payload.get("tool_requests")
-        if not isinstance(requests, list):
-            continue
-        out: list[tuple[str, dict]] = []
-        for item in requests:
-            if isinstance(item, dict) and isinstance(item.get("tool"), str) \
-                    and isinstance(item.get("params"), dict):
-                out.append((item["tool"], item["params"]))
-        return out
-    return []
+        if isinstance(requests, list):
+            for item in requests:
+                if isinstance(item, dict):
+                    add(item.get("tool"), item.get("params"))
+        elif "tool" in payload:
+            add(payload.get("tool"), payload.get("params"))
+    return out
 
 
 def _resolve_index(index) -> Mapping[int, ops_state.EvidenceRef]:

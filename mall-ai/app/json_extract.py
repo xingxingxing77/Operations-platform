@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Iterator
 
@@ -70,6 +71,32 @@ def iter_candidates(raw: str) -> Iterator[str]:
         if cand not in seen:
             seen.add(cand)
             yield cand
+
+
+_DECODER = json.JSONDecoder()
+
+
+def iter_embedded_objects(text: str) -> Iterator[dict]:
+    """逐个产出文本里可独立解析的 JSON 对象（对象之间可夹散文/标点）。
+
+    与 `iter_json_objects` 的差别：后者按括号配对切片，遇到「多个对象被标点粘在一起、
+    外层没有正常闭合」时会切出一个整块不可解析的候选；本函数从每个 `{` 起用
+    `JSONDecoder.raw_decode` 试解析，成功就跳过该对象，失败只前进一个字符。
+    """
+    i = 0
+    n = len(text or "")
+    while i < n:
+        j = text.find("{", i)
+        if j < 0:
+            return
+        try:
+            obj, end = _DECODER.raw_decode(text, j)
+        except ValueError:
+            i = j + 1
+            continue
+        if isinstance(obj, dict):
+            yield obj
+        i = end
 
 
 def first_json_object(text: str) -> str | None:

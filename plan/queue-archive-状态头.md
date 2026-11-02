@@ -4606,3 +4606,10 @@ last_run: 2026-11-02T14:23 ~ 14:34  # OpenRouter 免费 550B 503 中止 → 切�
 last_result: ✅ **本地 qwen 单图留出 16/16 完成**：Top-1 **9/16（56.25%）** / Top-3 9/16 / 计划对齐 0/16 / 需人工 15/16 / 17 调用 / tokens 0（成本 0）/ 约 2 分钟 / 0 错案；与 StepFun 留出单图 8/13（61.5%）同量级。`single_better` 是多 Agent 未跑的假判，⛔ 不引用。代码 `684ac8ff`（main.py 切本地 qwen）；报告 §10 + 外部分析 §9；全量 pytest 1343。
 next_run_hint: **本地 qwen 单图留出已收尾 ⇒ 无挂起批**。剩余 = ① **多 Agent 对照**（本地 qwen 跑多 Agent 两臂：单案 8~10 调用，16 案预计 10~20 分钟；或等 StepFun 配额恢复/付费模型）；② **低库存 H7/H6**（qwen 也把 H6 抢 top1）；③ **Redis C 的 `seckill_goods_id` 链**（qwen 的 C 域未命中）；④ **单图 C/D/E 覆盖**（qwen 未中 c-low-stock/c-seckill/d-coupon；补工具后才可能涨）；⑤ **A/B/C 路线**：qwen 单图 9/16 @0 元，多 Agent 仍无稳定同尺读数；⑥ P3 降费、全量 IT 628、P2 #1。直护模式：用户点哪件做哪件。
 
+
+## 2026-11-02 15:45 证据层修复收口归档 —— 上一轮 = 本地 qwen 两臂同尺对照（be1c4848）
+cursor: ✅ **2026-11-02 14:50~15:00 用户直令·本地 qwen 两臂同尺对照已交**：同一次运行、同模型（`qcwind/qwen2.5-7B-instruct-Q4_K_M`、ollama）、同一留出 16 案跑 `--arms both`（样本 sha `05ef6b46…`；0 错案；墙钟 10 分 11 秒）。**读数**：多 Agent **8/16（50.0%）** Wilson [28.0%,72.0%] vs 单图 **7/16（43.75%）** [23.1%,66.8%]；Wilson 重叠 + McNemar 精确 p=1.0 ⇒ **判不出**；分 strata：fault 多 2/8 vs 单 3/8、NONE 8 多 6/8 vs 单 4/8；成本 多 111 调用 vs 单 17（≈6.5×）、tokens 未回报（0 元）；计划对齐两臂 0/16、需人工 16 vs 15。**错法**：多 Agent 独赢 3 案全是 normal_delay（不乱报）、单图独赢 2 案（`e-es-sync-fail-02`/`b-refund-unknown-02`）；fault 共同失手 5 案。🔴 **重复性**：同单图臂同配置 14:32 一枪 9/16、本枪 7/16（`cl-dupe-01` 翻沉默；未固定 temperature）⇒ 仅同进程配对读数可引用。报告 §11 + 外部分析 §10（并清掉重复 §9）。
+last_run: 2026-11-02T14:50 ~ 15:00  # 用户直令·本地 qwen 两臂同尺对照（留出 16 案）；环境 = ollama 本地、无 Docker；同一进程跑 multi+single
+last_result: ✅ **本地 qwen 两臂留出 16/16 完成**：多 Agent **8/16（50.0%）** / 单图 **7/16（43.75%）**；Wilson 重叠、McNemar p=1.0 ⇒ 判不出；fault 2/8 vs 3/8、NONE 6/8 vs 4/8；调用 111 vs 17（≈6.5×）；计划对齐 0/16 两臂、需人工 16 vs 15；0 错案、10 分 11 秒、本地 0 元。报告 §11 + 外部分析 §10；无代码改动（仅报告/台账）。
+next_run_hint: **本地 qwen 两臂同尺对照已收尾 ⇒ 无挂起批**。剩余 = ① **低库存 H7/H6**（同尺两臂都未中 `c-low-stock-02`；H6 仍可能抢 top1）；② **Redis C 的 `seckill_goods_id` 链**（`c-seckill-mismatch-02` 两臂都沉默）；③ **券 E 证据**（`d-coupon-not-returned-02` 两臂都沉默）；④ **单图 C/D/E 覆盖**（fault 3/8 上限受采集面限制）；⑤ **温度固定/重复性**（跑前固定 temperature 或取多次均值，当前跨枪不可比）；⑥ StepFun 配额/账单（补跑留出最后 3 案）；⑦ 全量 IT 628、P2 #1、P3 降费。直护模式：用户点哪件做哪件。
+

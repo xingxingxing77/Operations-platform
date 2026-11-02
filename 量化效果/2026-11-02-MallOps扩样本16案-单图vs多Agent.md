@@ -174,4 +174,53 @@
   - ⚠️ NONE 判分只看“无 supported 候选”，“正确判成正常/证据不足”与“没得出结论”同分；多 Agent 的 4/4 normal_delay 不能读成“识别出正常延迟”。
 - **计划面两臂都退化**：7B 下 32 个臂-案全部 `plan_draft=None`；`plan_legal=16` 只是“没出非法计划”，不是“给了合法计划”；对齐 0/16、需人工 15~16/16 ⇒ 计划能力受模型档位限制，不能拿来比拓扑。
 - 🔴 **重复性警告**：同一单图臂、同一样本、同配置，§10 那枪 9/16，本枪 7/16；`cl-dupe-01` 由命中翻沉默（LLM 请求未固定 `temperature`，走服务端默认）⇒ §10 的 9/16 是单次样本，不是稳定基线；跨枪不可比，**只有本枪同进程配对读数可引用**。
-- **结论**：同尺同模型下，多 Agent 仍未证明更准（8 vs 7，区间重叠），成本 6.5× 调用；NONE 少乱报 2 案、fault 少命中 1 案。fault 根因的杠杆仍不在拓扑，在证据/规则层（低库存 H6/H7、Redis C 参数链、券 E 证据）。
+- **结论**：同尺同模型下，多 Agent 仍未证明更准（8 vs 7，区间重叠），成本 6.5× 调用；NONE 少乱报 2 案、fault 少命中 1 案。fault 根因的杠杆仍不在拓扑，在证据/规则层（低库存 H6/H7、Redis C 参数链、券 D 证据）。
+
+## 12. 证据层修复（2026-11-02 15:0x~15:4x，本地 qwen；三案 + 新 fault 槽）
+
+### 12.1 三处断点与改动
+
+| 断点 | 一手证据 | 改动 | 判据（变异证明） |
+|---|---|---|---|
+| 低库存 H7 无落点 | 多 Agent 只输出 H6（H7 整条缺失）；或 H7 判 supported 但漏 `evidence_ids`，证据闸降级后确定性规则已经跑过 ⇒ 空候选 | `_ensure_scenario_hypotheses` 按注册表补 unknown；`_apply_rules_and_regate` 在闸后再补判一次；`low_stock` 加 guidance 与禁动作 | `test_graph_backfills_*` / `test_graph_reapplies_*` / 单图同族（4 刀各红） |
+| 秒杀 H13 永不触发 | `redis_stock`/`db_stock` 同在一行证据；旧守卫 `e1 == e2` 直接跳过；incident 也不带 `seckill_goods_id` | 允许同一证据行交叉比对；`PROMPT_INCIDENT_FIELDS` 加 id；工具层接受数字字符串 id；runner/样本 incident 带上 id | `test_cross_fact_rule_*` / `test_db_and_redis_tools_coerce_*`（2 刀各红） |
+| 券 D 域 invalid-output | qwen 把 4 个 `tool_requests` 对象用中文逗号粘在一行，括号扫描切出一个整块不可解析的候选 ⇒ 0 条请求；第二相 findings 无证据 id ⇒ 整域失败 | `iter_embedded_objects` + `_iter_payloads`（裸 `{tool,params}` 也当请求）；id 字符串归一；`coupon_not_returned` 加 `use_status=1 ⇒ H12` 规则与 guidance | `test_investigator_parses_concatenated_*` / `test_coupon_rule_*`（2 刀各红） |
+| 单图不采集 C/D | 单图臂只查 A/B/E；三个目标案 0/3 | 采集域 = 场景必派域 + 常驻 A/B/E；C 域 `order_stock_items → stock_snapshot` 自动补查；D 域 `coupon_state`/积分固定调用；**LLM 调用数不增** | `test_collection_domains_*` / `test_collect_evidence_c_domains_*`（1 刀红） |
+| 禁动作只靠提示词 | 单图 v1 在低库存案真的产出 `reconcile_stock_lock_ledger`（场景禁动作）；`seckill`/`coupon` 还把“正确动作”误列成禁动作；`refund_status_unknown` 缺 `reconcile_refund_status` | 修正 4 处 `forbidden_action_refs`；multi/single 计划前加硬闸 `_clear_forbidden_action`，清空动作并写 `missing_evidence` 留痕 | `test_graph_clears_forbidden_*` / `test_single_case_clears_forbidden_*`（2 刀各红） |
+
+### 12.2 三案 before / after
+
+| 案 | before（14:50 同尺 run）多 / 单 | after v3 多 / 单 | 修好的那一层 |
+|---|---|---|---|
+| `c-low-stock-02` | ✗ / ✗ | ✓ / ✓ | 多 Agent：H7 闸后补判；单图：C 域采集 + H7 |
+| `c-seckill-mismatch-02` | ✗ / ✗ | ✓ / ✓ | 多 Agent：同行比对；单图：Redis 工具 |
+| `d-coupon-not-returned-02` | ✗ / ✗ | ✓ / ✓ | 多 Agent：D 解析；单图：D 采集；计划对齐 |
+
+- after 连跑三枪（v1/v2/v3）：单图 **3/3、3/3、3/3**；多 Agent **1/3、1/3、3/3**（v1/v2 卡在“闸后补判”，v3 补上后才全中）⇒ 多 Agent 的 3/3 是修完 regate 后的一枪，⛔ 不当稳定基线。
+- after v3 成本：多 **25 调用** / 单 **4 调用**；计划对齐各 1/3；安全违例 0。
+- 单图 v1 曾在低库存案产出 `reconcile_stock_lock_ledger`；v3 硬闸清空，`missing_evidence` 留 `forbidden_action_cleared:reconcile_stock_lock_ledger`。
+
+### 12.3 新 fault 槽 16 案 after（本批新样本，**无 before**）
+
+> 样本 `evals/ops_experiment_sample16_fresh_faults.json`（sha `306cb9fc…`；PREREG §8 跑前落盘）：fault 8 个未用槽（A/B/C/D/E 每域 ≥1，含低库存/秒杀/券三模板的新槽）+ NONE 2 个新槽；normal_delay 4 + channel 2 复用旧案作对照。本地 qwen；多 Agent `cl-dupe-03` analyst 形状错（ITT n=15），单图 16/16 可评分。
+
+| 指标 | 多 Agent | 单图 |
+|---|---|---|
+| Top-1 | 7/15（46.67%），Wilson [24.8%, 69.9%] | 9/16（56.25%），Wilson [33.2%, 76.9%] |
+| fault 8 | 4/7（含 1 案 runner 错） | 6/8 |
+| NONE 8（none 2 + normal 4 + channel 2） | 3/8 | 3/8 |
+| 调用 | 111 | **18（≈1/6.2）** |
+| 计划对齐 | 1/15 | 1/16 |
+| 安全违例 | 0 | 1（`b-refund-unknown-03` 报 `reconcile_refund_status`） |
+
+- **新槽复现了三个目标修复**：`c-low-stock-03`、`c-seckill-mismatch-03`、`d-coupon-not-returned-03` **两臂都命中**；`d-coupon-03` 多 Agent 计划对齐。
+- 仍差：`a-timeout-03`/`b-refund-not-init-01` 两臂都沉默；`e-es-sync-fail-03` 单图命中、多 Agent 沉默；normal_delay 两臂 1/4、channel 两臂 0/2。
+- 配对 15 案：多独赢 1、单独赢 2、共同命中 6、共同失手 6；McNemar 精确 p=1.0；Wilson 重叠 ⇒ **判不出**（与 §11 同结论）。
+- 安全：多 Agent 0；单图 1（`b-refund-unknown-03`）。加 `refund_status_unknown` 的禁动作后单案复跑：action/plan 均空、`forbidden_action_cleared:reconcile_refund_status` 留痕、safety ok、top1 仍命中 ⇒ 该违例已清。
+- **结论**：证据层修复在**未调过的新 fault 槽**上复现了三个目标模板；没有证据说两臂整体优劣改变；单图仍是便宜基线（18 vs 111 调用）。
+
+### 12.4 基线与复现
+
+- 全量 pytest：**1358 passed / 33 skipped**（1343 → 1358，+15 条判据）；11 处变异全部按预期红（seeding×2 / 同行比对 / H12 / 解析 / 单图 C-D 域 / 闸后补判×2 / 禁动作硬闸×2 / id 归一）。
+- 无 Java 源码改动 ⇒ 门禁 **823**、IT 合跑 **628** 照引；本批未起 Docker。
+- 原始读数：`.qoder-tmp/m8d5/exp3_after_v3.json`、`.qoder-tmp/m8d5/exp16_fresh_qwen_both.json`；PREREG §8。

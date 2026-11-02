@@ -73,3 +73,12 @@
 - **夜间冒烟最低判据（同批已落码）**：`ops_coordinator` 能力进 `evals/nightly_structured.json`（3 案）+ `jobs/nightly_eval.check_ops_coordinator`（可解析 + 分派校验不降级 + 派齐 expectDomains——Q12 防复发格）+ 离线判据 `test_ops_coordinator_checker_has_teeth`；活体把手 = `probes/p15_ops_coord_smoke.py`（1 发闸；✅ **2026-11-02 10:1x 现跑**：`ok=True / domains=['A','B','E'] / tasks=3`（case=ops-coord-pay-1，model=step-3.5-flash，1 发，max_tokens=320）；命令 = 起 cm-nacos 后 `source .qoder-tmp/b236/ai-env.sh && PYTHONPATH=. .venv/Scripts/python.exe probes/p15_ops_coord_smoke.py`）。
 
 - **§7 实跑读数（2026-11-02 10:28~10:51，单枪）**：✅ 16 案全部计分（channel_unavailable 2 案纳入；旧跳过口径在跑前解除）。样本 `evals/ops_experiment_sample16.json`（sha256 `a7bb89ba…`；跑前落盘，`verdict_rule` = Top-1 率 95% Wilson 区间不重叠）。**ITT**：多 Agent Top-1 **7/16（43.75%）** [23.10%, 66.82%] vs 单图 **6/16（37.5%）** [18.48%, 61.36%] ⇒ **区间重叠，判不出**；按方案 15 案 = 7/15（46.67%）vs 6/15（40.0%），同样重叠。成本：多 **123 调用 / 308,350 token**、单 **23 / 107,398**（多臂 `c-low-stock-01` 的 `analyst 输出不合形状` 异常未入 token 账 ⇒ 下界）；粗估本枪 ≈0.5~0.6 元，PREREG 累计 ≈1.8/2 元。逐案与归因见 `量化效果/2026-11-02-MallOps扩样本16案-单图vs多Agent.md`。⛔ 判据未改；均值方向不作结论。
+
+## 8. 证据层修复验证（2026-11-02 · 新 fault 槽 + 复用 NONE 对照）
+
+- **动机**：P2/本地 qwen 现证三处证据层断点——低库存 H7 被分析师漏掉、秒杀 H13 同证据行被旧守卫跳过、券 D 域 qwen 的多请求拼接解析失败。修复后需要在一个**未调过的新 fault 槽**上验证，而不是只看调过的留出 16 案。
+- **样本（跑前落盘，跑后 ⛔ 改）**：`evals/ops_experiment_sample16_fresh_faults.json`（sha256 `306cb9fc…`）：fault 8 个未用槽（A/B/C/D/E 每域 ≥1，含低库存/秒杀/券三模板的新槽）+ NONE 2 个新槽；normal_delay 4 + channel_unavailable 2 **复用旧案作对照**（这两类没有未用槽，且不受 C/D 场景覆盖改动影响）。
+- **口径**：本地 `qcwind/qwen2.5-7B-instruct-Q4_K_M`（ollama），同进程跑两臂；七判同器；判据与 §7 同尺（Top-1 率 95% Wilson 区间不重叠才判优劣，重叠 ⇒ 判不出）。
+- **预算**：本地 0 元、一次运行；⛔ 不拿本枪宣称整体提升，只报新槽上的逐案/分 strata 读数。
+- **状态**：🟡 已预注册，待跑。
+- **§8 实跑读数（2026-11-02 15:30~15:38，本地 qwen，一枪）**：多 Agent **7/15（46.7%）**（`cl-dupe-03` analyst 形状错，ITT n=15）vs 单图 **9/16（56.3%）**；Wilson 重叠、McNemar p=1.0 ⇒ **判不出**。**三个新目标槽两臂都命中**（`c-low-stock-03`/`c-seckill-mismatch-03`/`d-coupon-not-returned-03`），`d-coupon-03` 多 Agent 计划对齐。成本 多 **111 调用** vs 单 **18**（≈6.2×）；安全违例 多 0 / 单 1（`b-refund-unknown-03` 报 `reconcile_refund_status`；补禁动作后单案复跑已清）。逐案/分 strata 见 `量化效果/2026-11-02-MallOps扩样本16案-单图vs多Agent.md` §12；原始 `.qoder-tmp/m8d5/exp16_fresh_qwen_both.json`。⛔ 判据/样本未改；本枪无 before，⛔ 不当整体提升。
