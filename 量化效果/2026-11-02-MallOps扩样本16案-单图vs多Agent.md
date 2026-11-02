@@ -100,3 +100,22 @@
 - **成本没有降**：after 多 140/326k（比 before +6%）、单 26/147k（+37%）；这是“用更多证据/调用换准确率”的结果，P3 的确定性派单/auto_rule/digest 压缩尚未做。
 - **判据仍判不出**：after 多 13/16 vs 单 6/15，95% Wilson 窄幅重叠（多下界 54.8% < 单上界 64.3%）；⛔ 不拿均值方向当结论。要把“判出”变成可判，需加枪/加样本（另批预算）。
 - **剩余 P1**：`am-over`/`am-short` 已 top3 但 top1 仍 H1 vs H4（用场景 `auto_rules`/`guidance`）；`c-seckill` 缺 Redis 工具；单图 C/D 覆盖；单图 `cl-dupe` 解析错；P3 降费。
+
+## 8. P1 金额 guidance 复跑（2026-11-02 13:00~13:19，同一 16 案）
+
+> 改动：在 `payment_amount_mismatch` 场景加 `guidance`（金额差时 H4 必须 supported、H1 只能作并存解释；金额差未解释前 `recommended_action` 保持 null）。代码文件 `mall-ai/app/ops_scenarios.py`；全量 pytest 1343 passed / 33 skipped；完整分析见 `E:\java-agent\mall-dev-评测集问题报告\解决方案\问题1-解决方案.md` §7。
+
+| 指标 | P0 多 Agent | **P1 多 Agent** | P0 单图 | **P1 单图** |
+|---|---|---|---|---|
+| Top-1 | 13/16（81.25%） | **12/16（75.0%）** | 6/15（40.0%）+1 错 | **9/16（56.25%）** |
+| Top-3 | 15/16 | 14/16 | 7/15 | 9/16 |
+| fault 8 案 | 5/8 | 6/8 | 1/8 | 2/8 |
+| NONE 8 案 | 8/8 | 8/8 | 5/8 | 7/8 |
+| 计划对齐 | 2/16 | 1/16 | 0/15 | 2/16 |
+| 需人工 | 8/16 | 12/16 | 11/15 | 11/16 |
+| 调用 / token | 140 / 326,511 | 137 / 325,060 | 26 / 147,637 | **21 / 104,988** |
+| Wilson Top-1 | [57.0%, 93.4%] | [50.5%, 89.8%] | [19.8%, 64.3%] | [33.2%, 76.9%] |
+
+- **多 Agent 的金额 guidance 不是胜利**：`am-over` 翻正，但 `am-short` 仍 top3、`a-timeout`/`c-low-stock` 退回，13→12（`needs_human` 8→12、计划对齐 2→1）；判据仍判不出。
+- **单图 9/16 @ 21 调用 / 104,988 token**：从 P0 的 6/15 提到 9/16，0 错案；质量差多 Agent 3 案，成本约 **1/6.5 调用、1/3.1 token**，是目前最强的便宜基线。
+- **下一步不要再加提示词**：金额用场景 `auto_rules`（`payment_facts` vs `active_pay_query` 金额差 ⇒ H4，确定性、零 LLM 调用）；低库存用 `auto_rules`（stock=0 ⇒ H7，别被 `lock_stock` 的 H6 抢 top1）；秒杀补 Redis 工具；单图补 C/D 或做路由；再做 P3 降费。
