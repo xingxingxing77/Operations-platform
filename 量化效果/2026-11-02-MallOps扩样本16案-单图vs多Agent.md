@@ -119,3 +119,21 @@
 - **多 Agent 的金额 guidance 不是胜利**：`am-over` 翻正，但 `am-short` 仍 top3、`a-timeout`/`c-low-stock` 退回，13→12（`needs_human` 8→12、计划对齐 2→1）；判据仍判不出。
 - **单图 9/16 @ 21 调用 / 104,988 token**：从 P0 的 6/15 提到 9/16，0 错案；质量差多 Agent 3 案，成本约 **1/6.5 调用、1/3.1 token**，是目前最强的便宜基线。
 - **下一步不要再加提示词**：金额用场景 `auto_rules`（`payment_facts` vs `active_pay_query` 金额差 ⇒ H4，确定性、零 LLM 调用）；低库存用 `auto_rules`（stock=0 ⇒ H7，别被 `lock_stock` 的 H6 抢 top1）；秒杀补 Redis 工具；单图补 C/D 或做路由；再做 P3 降费。
+
+## 9. P2 留出验证（2026-11-02 13:41~14:00，独立 16 案；配额中断）
+
+> 样本：`mall-ai/evals/ops_experiment_sample16_holdout.json`（sha `05ef6b46…`；sample16 之外的独立 16 案）。改动：金额/低库存 `auto_rules` + 秒杀 Redis 工具（代码 `b7efcd93`，全量 pytest 1343）。🔴 **只跑了 13/16**——StepFun 配额 402 `quota_exceeded`，最后 3 案（`m8-nd-wait-05`/`ch-unavail-02`/`m8-ch-unavail-03`）未跑；13/16 不是完整留出样本。
+
+| 指标 | 多 Agent | 单图 |
+|---|---|---|
+| Top-1（13 案） | 8/13（61.5%） | 8/13（61.5%） |
+| Top-1 95% Wilson | [35.5%, 82.3%] | [35.5%, 82.3%] |
+| Top-3 | 9/13 | 8/13 |
+| 调用 / token | 113 / 283,021 | **19 / 101,091** |
+| 计划对齐 / 需人工 | 1 / 9 | 1 / 10 |
+
+- **留出样本没有复现 sample16 的多 Agent 优势**：8/13 vs 8/13，Wilson 区间完全相同；单图调用 ≈1/6、token ≈1/2.8。
+- **auto_rules 有效**：`am-over-02`/`am-short-02` 多 Agent top1 翻正（H4）；`c-low-stock-02` 仍 top1 错、top3 对（模型把库存锁定 H6 当 top1）。
+- **Redis 工具不够**：`c-seckill-mismatch-02` 两臂都 ✗（C 调查员没有拿到/用上 `redis_stock_mismatch` 证据；`seckill_goods_id` 参数链未打通）。
+- **未跑完**：`m8-nd-wait-05`/`ch-unavail-02` 两臂都 402；`m8-ch-unavail-03` 未执行（runner 连续 2 案错即 abort）。
+- **结论**：留出验证不支持继续给多 Agent 加投入；单图 8/13 @ 19 调用/101k token 是同质量、约 1/6 成本的路径。下一步 = 配额/账单（硬阻塞）+ 低库存 H7 优先级/refute H6 + Redis C 参数链 + 补跑剩余 3 案 + 再决定 A/B/C 路线。
