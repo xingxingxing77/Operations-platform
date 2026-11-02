@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MallOps 巡检规则注册表：五个业务域、十六条检测规则。
+"""MallOps 巡检规则注册表：五个业务域、十六条检测规则（E2 为 alias 同源规则，另计）。
 
 每条规则自带四件东西：只读 SQL（或显式来源）、归并指纹规则、判定档位、impl_ref。
 没有 impl_ref（出处说明）的规则不许登记进表——`test_ops_detect.py` 会检查这一点。
@@ -7,9 +7,10 @@
 来源分四档（`source` 字段）：
 - `sql`：SQL 跑在 `ops_reader` 有读权限的表上，直接执行取数；
 - `http`：复用现成的只读对账接口，不重写一套异常检测 SQL（例如 C1 走 `/internal/stock/anomalies`）；
-- `needs_grant`：检测所需表当前不在 `ops_reader` 的授权清单里
-  （`sms_coupon_history` / `sms_flash_promotion_product_relation` / `ums_member`），只登记、暂不执行；
-  扩大数据库读权限需要另行审批；
+- `needs_grant`：检测所需表当前不在 `ops_reader` 的授权清单里，只登记、暂不执行；
+  扩大数据库读权限需要另行审批。当前无规则使用此档：D3（`sms_coupon_history`）与
+  D5（`ums_member`）的扩授权 G-98 / G-99+G-100 已落，二者均为 `sql`；C4 的
+  `sms_flash_promotion_product_relation` 走 `http` 对账口，不需要表级授权；
 - `alias`：检测面与另一条规则同源（例如 E2"取消消息未消费"实际由 A6 的超时扫描兜底，故挂到 A6）。
 
 扩大检测范围不等于扩大执行权限：`repairable=False` 的规则（NEEDS-API/READ-ONLY/高风险档）

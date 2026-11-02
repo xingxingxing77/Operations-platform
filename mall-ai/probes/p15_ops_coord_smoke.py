@@ -6,7 +6,7 @@
 记账走 `collect_and_record`（capability=ops_coordinator，进成本账可查）。
 
 前置（手动档，用完停净）：`docker compose -f document/docker/docker-compose-commerce-mind.yml up -d nacos`
-用法：`source .qoder-tmp/b236/ai-env.sh && .venv/Scripts/python.exe probes/p15_ops_coord_smoke.py [case_id]`
+用法：`source .qoder-tmp/b236/ai-env.sh && PYTHONPATH=. .venv/Scripts/python.exe probes/p15_ops_coord_smoke.py [case_id]`（`PYTHONPATH=.` 必需：脚本目录在 `probes/`，否则 `import app` 失败）
 """
 from __future__ import annotations
 

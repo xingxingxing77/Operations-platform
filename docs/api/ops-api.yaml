@@ -946,7 +946,7 @@ paths:
         availability ∈ ok/not_found/not_configured/unavailable/invalid；partial=true + errors[]
         表示存储未配置/不可用/未命中，⛔ 折成「没有 trace」。
       x-mallops-batch: L1c
-      x-mallops-status: wiring
+      x-mallops-status: implemented
       parameters:
         - { name: orderId, in: path, required: true, schema: { type: integer } }
         - { name: run_id, in: query, required: false, schema: { type: integer } }
@@ -963,7 +963,7 @@ paths:
         L1c。completeness ∈ complete/partial/not_found/not_configured/unavailable；
         spans 只做脱敏视图（敏感 tag 剔除、URL 去查询串）。⛔ 用空 span 列表冒充「没有调用」。
       x-mallops-batch: L1c
-      x-mallops-status: wiring
+      x-mallops-status: implemented
       parameters:
         - { name: traceId, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{16}([0-9a-f]{16})?$' } }
       responses:
@@ -979,7 +979,7 @@ paths:
         返回只含脱敏白名单字段（原始 message 不入索引也不回传）。availability ∈ ok/not_found/
         not_configured/unavailable；partial=true + errors[] 表示索引不存在/未配置/存储不可用。
       x-mallops-batch: L1e
-      x-mallops-status: wiring
+      x-mallops-status: implemented
       parameters:
         - { name: order_id, in: query, required: false, schema: { type: string } }
         - { name: object_type, in: query, required: false, schema: { type: string } }
