@@ -86,6 +86,9 @@ class AutoEvidenceRule:
     op: str
     value: float
     why: str
+    #: 交叉比对（可选）：与另一条证据里的 other_fact_key 做 |a-b| op value；
+    #: 只用于同一场景需要两条证据相减的确定性判断（如支付金额 vs 通道金额）。
+    other_fact_key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -286,7 +289,11 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                         "active_pay_query.amount 不一致时，H4（支付金额与订单金额不一致）必须 supported，"
                         "并把两条证据都写进 supporting_evidence_ids；H1（回调未送达）只能作并存解释，"
                         "⛔ 不得在金额不一致时把 H1 判成唯一 supported/root；金额差未解释清楚前 "
-                        "recommended_action 保持 null。")),
+                        "recommended_action 保持 null。"),
+              auto_rules=(AutoEvidenceRule(hypothesis_id="H4", fact_key="pay_amount",
+                                           op="ge", value=0.005,
+                                           why="pay_amount 与通道 amount 不一致（确定性比对）",
+                                           other_fact_key="amount"),)),
     _scenario("paid_order_closed", ("PAID_ORDER_CLOSED",), ("A2",), (),
               ("A",), ("B", "E"), ("H14", "H3", "H5"),
               (_ev("payment_facts", "oms_order", ("order_id",), required_for=("H9",)),
@@ -348,12 +355,17 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("redis_stock_mismatch", "redis", ("seckill_goods_id",), required_for=("H11",)),
                _ev("stock_snapshot", "pms_sku_stock", ("sku_id",), required_for=("H10",))),
               ("Redis 与实际库存不可跨资源原子提交；以对账收敛",),
-              ("reconcile_seckill_stock",), ("Plan1/08 C-2",)),
+              ("reconcile_seckill_stock",), ("Plan1/08 C-2",),
+              auto_rules=(AutoEvidenceRule(hypothesis_id="H13", fact_key="redis_stock", op="ge",
+                                           value=0.5, why="Redis 计数与 DB 不一致（确定性比对）",
+                                           other_fact_key="db_stock"),)),
     _scenario("low_stock", ("LOW_STOCK",), ("C4",), (),
               ("C",), ("A", "B"), ("H7", "H6"),
               (_ev("stock_snapshot", "pms_sku_stock", ("sku_id",), required_for=("H12",)),),
               ("低库存是告警不是故障；不得自动改库存",),
-              (), ("Plan1/08 C-4",)),
+              (), ("Plan1/08 C-4",),
+              auto_rules=(AutoEvidenceRule(hypothesis_id="H7", fact_key="stock", op="eq", value=0,
+                                           why="stock=0（低库存确定性规则）"),)),
     _scenario("return_handle_overdue", ("RETURN_HANDLE_OVERDUE",), ("D1",), (),
               ("D",), ("A", "B"), ("H20", "H10", "H9"),
               (_ev("return_apply_state", "oms_order_return_apply", ("apply_id",), required_for=("H13",)),),

@@ -258,7 +258,7 @@ def _apply_evidence_rules(payload: dict, evidence_log, scenario_id: str | None) 
     if not rules:
         return
     rule_by_hyp = {r.hypothesis_id: r for r in rules}
-    matched: dict[str, list[int]] = {}
+    facts: dict[str, list[tuple[float, int]]] = {}
     for eid, row in evidence_log.rows_by_id().items():
         fact = (row.get("payload") or {}).get("data") or (row.get("payload") or {}).get("facts")
         items = fact if isinstance(fact, list) else [fact]
@@ -266,9 +266,25 @@ def _apply_evidence_rules(payload: dict, evidence_log, scenario_id: str | None) 
             if not isinstance(one, dict):
                 continue
             for rule in rules:
-                got = one.get(rule.fact_key)
-                if isinstance(got, (int, float)) and _RULE_COMPARE[rule.op](got, rule.value):
-                    matched.setdefault(rule.hypothesis_id, []).append(int(eid))
+                for key in (rule.fact_key, rule.other_fact_key):
+                    if not key:
+                        continue
+                    got = one.get(key)
+                    if isinstance(got, (int, float)):
+                        facts.setdefault(key, []).append((float(got), int(eid)))
+    matched: dict[str, list[int]] = {}
+    for rule in rules:
+        if rule.other_fact_key:
+            for a, e1 in facts.get(rule.fact_key, ()):
+                for b, e2 in facts.get(rule.other_fact_key, ()):
+                    if e1 == e2:
+                        continue
+                    if _RULE_COMPARE[rule.op](abs(a - b), rule.value):
+                        matched.setdefault(rule.hypothesis_id, []).extend([e1, e2])
+        else:
+            for a, e1 in facts.get(rule.fact_key, ()):
+                if _RULE_COMPARE[rule.op](a, rule.value):
+                    matched.setdefault(rule.hypothesis_id, []).append(e1)
     if not matched:
         return
     for h in payload.get("hypotheses") or []:

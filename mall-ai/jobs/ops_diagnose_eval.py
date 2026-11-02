@@ -812,6 +812,12 @@ async def run_case_offline(case: Case, corpus: Corpus, *,
     async def trade_events(_order_id: int) -> dict:
         return {"ok": True, "data": list(script.get("ledger") or [])}
 
+    async def redis_query(_params):
+        if case.template_id == "C_SECKILL_STOCK_MISMATCH":
+            sid = int(case.order_id or case.order_slot)
+            return [{"id": sid, "seckill_goods_id": sid, "redis_stock": 5, "db_stock": 3}]
+        return []
+
     def tools_for(domain: str, *, incident=None, **_ignored) -> dict:
         # 与生产同形（L5a）：从 incident 主对象 + 假库关系派生对象范围——
         # D 域 return_apply_state 的返回行绑定校验依赖 scope 里的 order_id，
@@ -821,8 +827,8 @@ async def run_case_offline(case: Case, corpus: Corpus, *,
             scope = ops_tools.build_object_scope(incident, db_query=_fake_db_query(case))
         tools = ops_tools.build_domain_tools(
             domain, db_query=_fake_db_query(case), pay_query=pay_query,
-            order_timeline=timeline, trade_events=trade_events, evidence_sink=log.sink,
-            scope=scope)
+            order_timeline=timeline, trade_events=trade_events, redis_query=redis_query,
+            evidence_sink=log.sink, scope=scope)
         assembled[domain] = set(tools)
         return tools
 

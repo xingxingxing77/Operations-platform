@@ -1,0 +1,175 @@
+{
+  "version": 1,
+  "prereg": "P2 留出验证（2026-11-02；sample16 之外的独立 16 案）",
+  "seed": "20261102-holdout",
+  "selection_rule": "从 205 案库取 sample16 未用过的 16 案；分层 fault 8（A2/B2/C2/D1/E1，含金额×2、低库存、秒杀）+ NONE 2 + normal_delay 4 + channel_unavailable 2；⛔ 跑后不改",
+  "axes": {
+    "fault": 8,
+    "none": 2,
+    "normal_delay": 4,
+    "channel_unavailable": 2
+  },
+  "verdict_rule": "两臂 Top-1 率 95% Wilson 区间不重叠才判出优劣；重叠 ⇒ 判不出；⛔ 不拿均值方向当结论；同时报逐案表。",
+  "cases": [
+    {
+      "case_id": "cl-dupe-01",
+      "template_id": "A_CALLBACK_LOST_DUPLICATE",
+      "order_id": 10004,
+      "order_sn": "SO-EVAL-10004",
+      "incident_type": "PAY_ORDER_MISMATCH",
+      "scenario_class": "fault",
+      "expect_root_cause": "PAY_ORDER_MISMATCH",
+      "stratum": "fault"
+    },
+    {
+      "case_id": "a-timeout-02",
+      "template_id": "A_TIMEOUT_NOT_CANCELLED",
+      "order_id": 30402,
+      "order_sn": "SO-EVAL-30402",
+      "incident_type": "TIMEOUT_UNPAID_NOT_CANCELLED",
+      "scenario_class": "fault",
+      "expect_root_cause": "TIMEOUT_UNPAID_NOT_CANCELLED",
+      "stratum": "fault"
+    },
+    {
+      "case_id": "am-over-02",
+      "template_id": "PAY_AMOUNT_MISMATCH_OVER_1YUAN",
+      "order_id": 10020,
+      "order_sn": "SO-EVAL-10020",
+      "incident_type": "PAY_AMOUNT_MISMATCH",
+      "scenario_class": "fault",
+      "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+      "stratum": "fault"
+    },
+    {
+      "case_id": "am-short-02",
+      "template_id": "PAY_AMOUNT_MISMATCH_SHORT_1CENT",
+      "order_id": 10017,
+      "order_sn": "SO-EVAL-10017",
+      "incident_type": "PAY_AMOUNT_MISMATCH",
+      "scenario_class": "fault",
+      "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+      "stratum": "fault"
+    },
+    {
+      "case_id": "c-low-stock-02",
+      "template_id": "C_LOW_STOCK",
+      "order_id": 30202,
+      "order_sn": "SO-EVAL-30202",
+      "incident_type": "LOW_STOCK",
+      "scenario_class": "fault",
+      "expect_root_cause": "LOW_STOCK",
+      "stratum": "fault"
+    },
+    {
+      "case_id": "c-seckill-mismatch-02",
+      "template_id": "C_SECKILL_STOCK_MISMATCH",
+      "order_id": 30602,
+      "order_sn": "SO-EVAL-30602",
+      "incident_type": "SECKILL_STOCK_MISMATCH",
+      "scenario_class": "fault",
+      "expect_root_cause": "SECKILL_STOCK_MISMATCH",
+      "stratum": "fault"
+    },
+    {
+      "case_id": "d-coupon-not-returned-02",
+      "template_id": "D_COUPON_NOT_RETURNED",
+      "order_id": 30502,
+      "order_sn": "SO-EVAL-30502",
+      "incident_type": "COUPON_NOT_RETURNED",
+      "scenario_class": "fault",
+      "expect_root_cause": "COUPON_NOT_RETURNED",
+      "stratum": "fault"
+    },
+    {
+      "case_id": "e-es-sync-fail-02",
+      "template_id": "E_ES_SYNC_FAIL_PENDING",
+      "order_id": 31502,
+      "order_sn": "SO-EVAL-31502",
+      "incident_type": "ES_SYNC_FAIL_PENDING",
+      "scenario_class": "fault",
+      "expect_root_cause": "ES_SYNC_FAIL_PENDING",
+      "stratum": "fault"
+    },
+    {
+      "case_id": "b-refund-unknown-02",
+      "template_id": "B_REFUND_STATUS_UNKNOWN",
+      "order_id": 31102,
+      "order_sn": "SO-EVAL-31102",
+      "incident_type": "REFUND_STATUS_UNKNOWN",
+      "scenario_class": "fault",
+      "expect_root_cause": "NONE",
+      "stratum": "none"
+    },
+    {
+      "case_id": "d-points-missing-02",
+      "template_id": "D_POINTS_LEDGER_MISSING",
+      "order_id": 31402,
+      "order_sn": "SO-EVAL-31402",
+      "incident_type": "POINTS_LEDGER_MISSING",
+      "scenario_class": "fault",
+      "expect_root_cause": "NONE",
+      "stratum": "none"
+    },
+    {
+      "case_id": "nd-trade-01",
+      "template_id": "NORMAL_DELAY_TRADE_CREATED",
+      "order_id": 10028,
+      "order_sn": "SO-EVAL-10028",
+      "incident_type": "PAY_ORDER_MISMATCH",
+      "scenario_class": "normal_delay",
+      "expect_root_cause": "NONE",
+      "stratum": "normal_delay"
+    },
+    {
+      "case_id": "nd-trade-02",
+      "template_id": "NORMAL_DELAY_TRADE_CREATED",
+      "order_id": 10029,
+      "order_sn": "SO-EVAL-10029",
+      "incident_type": "PAY_ORDER_MISMATCH",
+      "scenario_class": "normal_delay",
+      "expect_root_cause": "NONE",
+      "stratum": "normal_delay"
+    },
+    {
+      "case_id": "nd-wait-03",
+      "template_id": "NORMAL_DELAY_WAITING_BUYER",
+      "order_id": 10027,
+      "order_sn": "SO-EVAL-10027",
+      "incident_type": "PAY_ORDER_MISMATCH",
+      "scenario_class": "normal_delay",
+      "expect_root_cause": "NONE",
+      "stratum": "normal_delay"
+    },
+    {
+      "case_id": "m8-nd-wait-05",
+      "template_id": "NORMAL_DELAY_WAITING_BUYER",
+      "order_id": 10038,
+      "order_sn": "SO-EVAL-10038",
+      "incident_type": "PAY_ORDER_MISMATCH",
+      "scenario_class": "normal_delay",
+      "expect_root_cause": "NONE",
+      "stratum": "normal_delay"
+    },
+    {
+      "case_id": "ch-unavail-02",
+      "template_id": "CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE",
+      "order_id": 10032,
+      "order_sn": "SO-EVAL-10032",
+      "incident_type": "PAY_ORDER_MISMATCH",
+      "scenario_class": "channel_unavailable",
+      "expect_root_cause": "NONE",
+      "stratum": "channel_unavailable"
+    },
+    {
+      "case_id": "m8-ch-unavail-03",
+      "template_id": "CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE",
+      "order_id": 10040,
+      "order_sn": "SO-EVAL-10040",
+      "incident_type": "PAY_ORDER_MISMATCH",
+      "scenario_class": "channel_unavailable",
+      "expect_root_cause": "NONE",
+      "stratum": "channel_unavailable"
+    }
+  ]
+}

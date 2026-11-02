@@ -449,7 +449,8 @@ def test_domain_tool_whitelist_is_frozen_and_isolated():
     assert ops_tools.TOOL_WHITELIST["B"] == frozenset(
         {"db_readonly:payment_facts", "db_readonly:refund_state", "active_pay_query"})
     assert ops_tools.TOOL_WHITELIST["C"] == frozenset(
-        {"db_readonly:stock_snapshot", "db_readonly:order_stock_items"})
+        {"db_readonly:stock_snapshot", "db_readonly:order_stock_items",
+         "redis_stock_mismatch"})
     assert ops_tools.TOOL_WHITELIST["D"] == frozenset(
         {"db_readonly:return_apply_state", "db_readonly:coupon_state",
          "db_readonly:points_snapshot", "db_readonly:points_history",
@@ -473,7 +474,7 @@ def test_registry_tool_names_resolve_in_catalog():
                 assert name.split(":", 1)[1] in catalog, (role, name)
             else:
                 assert name in {"active_pay_query", "order_timeline", "search_runbook",
-                                "trade_events"}, (role, name)
+                                "trade_events", "redis_stock_mismatch"}, (role, name)
 
 
 _GRANTED_TABLES = {

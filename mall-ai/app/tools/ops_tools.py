@@ -365,12 +365,45 @@ async def _record_facts(tool, params, scope, facts, cuts, stats, domain, source_
     out["data"] = copy.deepcopy(facts)
     return out
 
+def _redis_stock_mismatch_tool(redis_query, evidence_sink,
+                               scope: ObjectScope | None = None) -> Callable:
+    """构造 `redis_stock_mismatch(seckill_goods_id)`：秒杀 Redis 计数与 DB 行对账（只读）。"""
+    tool_name = "redis_stock_mismatch"
+
+    async def call(params: Mapping[str, Any]) -> dict:
+        if not isinstance(params, Mapping) or set(params) != {"seckill_goods_id"}:
+            return _failure(tool_name, "invalid-params:keys")
+        sid = params.get("seckill_goods_id")
+        if not isinstance(sid, int) or isinstance(sid, bool) or sid < 1:
+            return _failure(tool_name, "invalid-params:value:seckill_goods_id")
+        if redis_query is None:
+            return _failure(tool_name, "redis-not-configured")
+        try:
+            rows = list(await redis_query(dict(params)) or [])
+        except (asyncio.CancelledError, ops_state.BudgetExhausted):
+            raise
+        except Exception as exc:
+            return _failure(tool_name, f"redis-error:{type(exc).__name__}")
+        facts = []
+        for row in rows[:MAX_FACTS]:
+            if not isinstance(row, Mapping):
+                return _failure(tool_name, "facts-bad-shape")
+            facts.append({key: row.get(key) for key in
+                          ("id", "seckill_goods_id", "redis_stock", "db_stock") if key in row})
+        return await _record_facts(tool_name, dict(params), scope, facts, set(),
+                                   {"params": dict(params), "row_count": min(len(rows), MAX_ROWS)},
+                                   "C", 1, tool_name, evidence_sink)
+
+    return call
+
+
 #: 非 db_readonly 工具的参数名（与各工具内联校验的键集保持一致；是渲染给模型看的参数清单的唯一来源）
 _NON_DB_TOOL_PARAMS: dict[str, tuple[str, ...]] = {
     "active_pay_query": ("order_sn",),
     "order_timeline": ("order_id",),
     "trade_events": ("order_id",),
     "search_runbook": ("query",),
+    "redis_stock_mismatch": ("seckill_goods_id",),
 }
 
 
@@ -389,7 +422,8 @@ def tool_param_names(name: str) -> tuple[str, ...]:
 TOOL_WHITELIST: dict[str, frozenset[str]] = {
     "A": frozenset({"db_readonly:order_snapshot", "db_readonly:order_history", "order_timeline"}),
     "B": frozenset({"db_readonly:payment_facts", "db_readonly:refund_state", "active_pay_query"}),
-    "C": frozenset({"db_readonly:stock_snapshot", "db_readonly:order_stock_items"}),
+    "C": frozenset({"db_readonly:stock_snapshot", "db_readonly:order_stock_items",
+                    "redis_stock_mismatch"}),
     "D": frozenset({"db_readonly:return_apply_state", "db_readonly:coupon_state",
                     "db_readonly:points_snapshot", "db_readonly:points_history",
                     # 退款差异要读订单商品/金额；C 域不派 ⇒ 售后域自己持该只读查询
@@ -432,6 +466,7 @@ def build_domain_tools(role: str, *, db_query: Callable[[str, dict], list] | Non
                        order_timeline: Callable | None = None,
                        trade_events: Callable | None = None,
                        runbook_search: Any | None = None,
+                       redis_query: Callable | None = None,
                        evidence_sink: Callable[[dict], None] | None = None,
                        scope: ObjectScope | None = None) -> dict[str, Callable]:
     """按角色装配白名单内的工具（越权工具在装配阶段就不出现，这是分权的落点）；未知角色抛 ValueError。"""
@@ -449,6 +484,8 @@ def build_domain_tools(role: str, *, db_query: Callable[[str, dict], list] | Non
             tools[name] = _timeline_tool(order_timeline, evidence_sink, scope)
         elif name == "trade_events":
             tools[name] = _trade_events_tool(trade_events, evidence_sink, scope)
+        elif name == "redis_stock_mismatch":
+            tools[name] = _redis_stock_mismatch_tool(redis_query, evidence_sink, scope)
         elif name == "search_runbook":
             tools[name] = _runbook_tool(runbook_search)
     # 统一在装配出口盖轨迹字段：dependency / attempts（内层各工具保持只管自己的信封语义）
