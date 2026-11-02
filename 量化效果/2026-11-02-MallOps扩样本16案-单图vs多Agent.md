@@ -67,6 +67,7 @@
 - 🔴 **单图臂只采集 A/B/E**（`ops_single_graph.SINGLE_DOMAINS`），样本中的 C/D 案看不到 C/D 证据 ⇒ 单图 fault 0/8 部分是覆盖窄、不全是模型弱；多 Agent 能派 C/D 却仍没判对 C/D，那部分更能说明 fault 诊断弱。**本枪是「已实现的两条路径」对比，不是「同覆盖」对比**；单图要成为可替代的便宜路径，需先补 C/D 采集或做路由（A/B/E 走单图、C/D 走多 Agent），另批验证。
 - **环境差异**：Docker 引擎 API 500（两 pipe，未重启），本枪走本地配置副本（`H:/mall-cloud-backup/2026-10-10/.../mall-ai-dev.yaml` 的 `base-url=https://api.stepfun.com/v1` / `model=step-3.5-flash`，与当天 p15 现读一致）+ ai-env 凭据；离线图只依赖 LLM，等价，但记录为环境差异。
 - **重复启动**：`run16.log` 曾被第二份 runner 覆盖/交错；最终 `exp16.json` 取自存活 runner（started 10:28:10 / finished 10:51:24），两臂读数自洽；重复调用成本见 §4。
+- 🔴 **本枪两臂都用了 C 端 `app.state.llm`（thinking ON、未传 `ops_diag_max_output_tokens`），不是生产诊断的 `llm_no_retry`（`disable_thinking=True`、`max_tokens=settings.ops_diag_max_output_tokens`）** ⇒ 本枪的绝对 token/费用与 schema 失败率不等于生产；臂间比较同尺（两臂同客户端），但下一枪应改用生产 LLM 装配再比一次（`jobs/ops_diagnose.py:853-856` 是生产装配）。
 - `plan_aligned` 对 NONE 案的口径沿用 §6（plan action == expected_action），会低估正确弃权；看 `needs_human`。
 
 ## 6. 一手读数与复现
