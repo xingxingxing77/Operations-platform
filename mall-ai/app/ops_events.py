@@ -4,6 +4,7 @@
 - 构造器（纯函数）：每种事件类型一个，data 里的键名固定为 camelCase；
   seq/ts 不在构造器里生成。
 - 单写者 `OpsEventWriter`：按「落库 → 盖 seq/ts → 进缓冲 → 推流」的顺序串行执行；
+  缓冲只保留最近 `MAX_BUFFERED_EVENTS` 条（防止长 run 无限占内存）；
   persist 回调可注入（生产实现是过程 `ops_event_append`）。落库失败的事件不进缓冲
   （先落库、后推流）；persist 返回的 seq 不是严格递增时（唯一键冲突的表现）当场抛
   `EventSeqViolation`，不允许静默继续；推流回调抛错不影响已落库的事件，
@@ -23,6 +24,11 @@ EVENT_TYPES: tuple[str, ...] = (
     "repair_plan_created", "run_completed", "run_insufficient_evidence", "run_cancelling",
     "run_cancelled", "run_failed", "heartbeat",
 )
+
+
+#: 内存缓冲保留上限：长 run 的事件不无限占内存。生产 SSE 从事件表按 seq 重放，
+#: 本缓冲只服务测试/同进程重放，因此截断不会造成客户端漏事件。
+MAX_BUFFERED_EVENTS = 1000
 
 
 class EventSeqViolation(RuntimeError):
@@ -144,7 +150,8 @@ def heartbeat(run_id: int) -> dict:
 
 
 class OpsEventWriter:
-    """单写者：事件先落库（persist）再推流（on_event）；内存缓冲用于客户端重连时按游标重放。"""
+    """单写者：事件先落库（persist）再推流（on_event）；内存缓冲只保留最近
+    `MAX_BUFFERED_EVENTS` 条，用于测试/同进程按游标重放（生产 SSE 走事件表）。"""
 
     def __init__(self, *, run_id: int, persist: Callable[[dict], int],
                  now: Callable[[], dt.datetime] | None = None,
@@ -166,6 +173,8 @@ class OpsEventWriter:
         event["data"]["seq"] = seq
         event["data"]["ts"] = self._now().isoformat()
         self._buffer.append(event)
+        if len(self._buffer) > MAX_BUFFERED_EVENTS:
+            del self._buffer[:-MAX_BUFFERED_EVENTS]
         if self._on_event is not None:
             try:
                 self._on_event(event)
@@ -174,5 +183,6 @@ class OpsEventWriter:
         return event
 
     def replay(self, since_seq: int = 0) -> list[dict]:
-        """重连补齐：返回缓冲中 seq 大于 since_seq 的事件；游标比所有 seq 都小则返回全量，由消费方按 seq 去重。"""
+        """重连补齐：返回缓冲中 seq 大于 since_seq 的事件。缓冲只保留最近
+        `MAX_BUFFERED_EVENTS` 条，游标更旧时返回保留尾部；生产 SSE 走事件表，不受此限制。"""
         return [event for event in self._buffer if event["data"]["seq"] > since_seq]

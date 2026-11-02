@@ -419,6 +419,25 @@ def test_event_writer_push_failure_does_not_lose_persisted_event():
     assert [e["data"]["seq"] for e in writer.replay()] == [1]
 
 
+def test_event_writer_buffer_is_bounded():
+    """缓冲只保留最近 MAX_BUFFERED_EVENTS 条：长 run 不无限占内存；replay 返回保留尾部。"""
+    persisted: list = []
+
+    def persist(event: dict) -> int:
+        persisted.append(event)
+        return len(persisted)
+
+    writer = ops_events.OpsEventWriter(run_id=7, persist=persist, now=lambda: FIXED_TS)
+    total = ops_events.MAX_BUFFERED_EVENTS + 5
+    for _ in range(total):
+        writer.append(ops_events.run_queued(7))
+    kept = writer.replay()
+    assert len(kept) == ops_events.MAX_BUFFERED_EVENTS
+    assert kept[0]["data"]["seq"] == 6
+    assert kept[-1]["data"]["seq"] == total
+    assert [e["data"]["seq"] for e in writer.replay(since_seq=total - 1)] == [total]
+
+
 # ===========================================================================
 # 工具层（tools/ops_tools）：按域授权 + 入参边界 + 证据写入 sink
 # ===========================================================================
