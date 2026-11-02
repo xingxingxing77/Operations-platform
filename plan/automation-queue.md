@@ -108,7 +108,7 @@ manual_batch_r6_mallops: ✅ **2026-10-26 17:4x~18:0x · MallOps「①②收尾�
 #   每阶段都是独立新会话（outputMode=independent）。总计划全部阶段完成后，作业第 0 步会**只追加观测、不再改任何代码**（停摆）。
 #   ⚠️ 自动化会话内无排程工具，无法自行 disable 作业（实测见 plan-archive/support/2026-09-20-实测记录-排程能力与接力机制.md）→ 要彻底停必须在自动化界面手动关作业。
 #   🔴 **2026-09-21 13:26 起该作业由用户手动停用**（`qoder_cron list` 实测 `enabled:false`、`pauseReason:manual`、`nextRunAt:null`）→ 阶段推进改**手工会话驱动**，规则不变（一轮一项、六件套、锁、禁止清单），但**不必等整点心跳**，用户在线时可直接提问定口径。
-cursor: ✅ **2026-11-02 16:4x~17:0x 用户直令·代码侧收尾已交**：三条 fault 漏诊（a-timeout-03/b-refund-not-init-01/e-es-sync-fail-03）全翻正；评测温度可配并固定 0（两枪 13/13 未改动用例判定相同）；`points_history` 改读真实明细表；detector 证据快照映射 `seckill_goods_id`/`apply_id`/`sku_id`；5 类 case-level forbidden 粒度收敛（单案禁动作进硬闸）；提示词外置 + 确定性派单 + 补查上限 3→1 + 摘要压缩。
+cursor: ✅ **2026-11-02 16:4x~17:0x 用户直令·代码侧收尾已交**（提交 `1f11d518`，不 push）：三条 fault 漏诊（a-timeout-03/b-refund-not-init-01/e-es-sync-fail-03）全翻正；评测温度可配并固定 0（两枪 13/13 未改动用例判定相同）；`points_history` 改读真实明细表；detector 证据快照映射 `seckill_goods_id`/`apply_id`/`sku_id`；5 类 case-level forbidden 粒度收敛（单案禁动作进硬闸）；提示词外置 + 确定性派单 + 补查上限 3→1 + 摘要压缩。
 last_run: 2026-11-02T16:40 ~ 17:06  # 用户直令·代码侧收尾；环境 = ollama 本地、无 Docker；无 Java 改动
 last_result: ✅ **fresh 16 案两臂 15/16（93.75%）**；唯一共同失手 `cl-dupe-03`（模型能力）；多 **90** 调用 vs 单 **18**（同一样本上一枪 111/18 ⇒ 多 −18.9%）；pytest **1388**；门禁 823 / IT 628 照引。
 verification_mode: unified-verify   # 🔴 **2026-09-21 20:4x 手工轮按「统一步验的执行顺序」第 0 步翻面**（原值 `deferred-batch-verify` 是用户 09-21 17:2x 为 B4→B5→B6 三批设的「只改码不起服务」豁免，阶段 0 三批已交完 ⇒ 豁免到期）。本轮起 **收口定义回到铁律 2/8**：只有跑完「统一步验清单」给出真实读数的条目才允许写 ✅；⬜ 未跑的条目一律保持 🟡，**不许引用「已实测」**。若本轮起不完全部判据，必须把「跑到哪一条、下一条从哪个命令续起」写回 `next_run_hint`，不要笼统标「部分完成」。
