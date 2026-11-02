@@ -64,6 +64,7 @@
 - **离线图**（假件工具面），非真库档 ⇒ 与 §1 real-db 读数非同尺；只与同离线件的两臂互为对照。
 - **单枪**：真模型随机性未做多跑取均值；§7 的「极差不重叠」在单枪下用 Wilson CI 落地，是高门槛；16 案检出 1 案差异不显著是预期。
 - **样本 16/205**：NONE 2 / normal_delay 4 / channel 2，分层内结论弱；fault 8 覆盖 A/B/C/D/E，但每域 1~2 案。
+- 🔴 **单图臂只采集 A/B/E**（`ops_single_graph.SINGLE_DOMAINS`），样本中的 C/D 案看不到 C/D 证据 ⇒ 单图 fault 0/8 部分是覆盖窄、不全是模型弱；多 Agent 能派 C/D 却仍没判对 C/D，那部分更能说明 fault 诊断弱。**本枪是「已实现的两条路径」对比，不是「同覆盖」对比**；单图要成为可替代的便宜路径，需先补 C/D 采集或做路由（A/B/E 走单图、C/D 走多 Agent），另批验证。
 - **环境差异**：Docker 引擎 API 500（两 pipe，未重启），本枪走本地配置副本（`H:/mall-cloud-backup/2026-10-10/.../mall-ai-dev.yaml` 的 `base-url=https://api.stepfun.com/v1` / `model=step-3.5-flash`，与当天 p15 现读一致）+ ai-env 凭据；离线图只依赖 LLM，等价，但记录为环境差异。
 - **重复启动**：`run16.log` 曾被第二份 runner 覆盖/交错；最终 `exp16.json` 取自存活 runner（started 10:28:10 / finished 10:51:24），两臂读数自洽；重复调用成本见 §4。
 - `plan_aligned` 对 NONE 案的口径沿用 §6（plan action == expected_action），会低估正确弃权；看 `needs_human`。
