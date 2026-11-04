@@ -1,0 +1,86 @@
+{
+ "prereg": "新槽泛化复核（2026-11-04）：fault 8 个未用槽（超时×2/事务回滚/退款未发起/低库存/秒杀/券/ES）+ NONE 2 个新槽；normal 4 + channel 2 复用对照。本地 qwen temperature=0，两臂同进程；判据同 PREREG §7。",
+ "verdict_rule": "两臂 Top-1 率 95% Wilson 区间不重叠才判出优劣；重叠 ⇒ 判不出；⛔ 不拿均值方向当结论。",
+ "cases": [
+  {
+   "case_id": "a-timeout-04",
+   "template_id": "A_TIMEOUT_NOT_CANCELLED",
+   "stratum": "fault"
+  },
+  {
+   "case_id": "tx-stock-02",
+   "template_id": "A_TX_ROLLBACK_STOCK_SHORT",
+   "stratum": "fault"
+  },
+  {
+   "case_id": "b-refund-not-init-02",
+   "template_id": "B_REFUND_NOT_INITIATED",
+   "stratum": "fault"
+  },
+  {
+   "case_id": "c-low-stock-04",
+   "template_id": "C_LOW_STOCK",
+   "stratum": "fault"
+  },
+  {
+   "case_id": "c-seckill-mismatch-04",
+   "template_id": "C_SECKILL_STOCK_MISMATCH",
+   "stratum": "fault"
+  },
+  {
+   "case_id": "d-coupon-not-returned-04",
+   "template_id": "D_COUPON_NOT_RETURNED",
+   "stratum": "fault"
+  },
+  {
+   "case_id": "e-es-sync-fail-04",
+   "template_id": "E_ES_SYNC_FAIL_PENDING",
+   "stratum": "fault"
+  },
+  {
+   "case_id": "a-timeout-05",
+   "template_id": "A_TIMEOUT_NOT_CANCELLED",
+   "stratum": "fault"
+  },
+  {
+   "case_id": "b-refund-unknown-04",
+   "template_id": "B_REFUND_STATUS_UNKNOWN",
+   "stratum": "none"
+  },
+  {
+   "case_id": "d-points-missing-04",
+   "template_id": "D_POINTS_LEDGER_MISSING",
+   "stratum": "none"
+  },
+  {
+   "case_id": "nd-trade-01",
+   "template_id": "NORMAL_DELAY_TRADE_CREATED",
+   "stratum": "normal_delay"
+  },
+  {
+   "case_id": "nd-trade-02",
+   "template_id": "NORMAL_DELAY_TRADE_CREATED",
+   "stratum": "normal_delay"
+  },
+  {
+   "case_id": "nd-wait-03",
+   "template_id": "NORMAL_DELAY_WAITING_BUYER",
+   "stratum": "normal_delay"
+  },
+  {
+   "case_id": "m8-nd-wait-05",
+   "template_id": "NORMAL_DELAY_WAITING_BUYER",
+   "stratum": "normal_delay"
+  },
+  {
+   "case_id": "ch-unavail-02",
+   "template_id": "CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE",
+   "stratum": "channel_unavailable"
+  },
+  {
+   "case_id": "m8-ch-unavail-03",
+   "template_id": "CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE",
+   "stratum": "channel_unavailable"
+  }
+ ]
+}
