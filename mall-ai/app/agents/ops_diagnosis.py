@@ -398,6 +398,22 @@ def _forbidden_action_names(scenario_id: str | None,
     return frozenset(names)
 
 
+def _repair_action_for(diagnosis: ops_state.OpsDiagnosis, scenario_id: str | None,
+                       allowed: frozenset[str] | set[str],
+                       extra_forbidden: Iterable[str] = ()) -> str | None:
+    """按“支持假设 → 场景声明修复动作”给出确定性动作；动作必须在白名单且非场景/单案禁动作。"""
+    spec = ops_scenarios.get_scenario(str(scenario_id or ""))
+    if spec is None:
+        return None
+    mapping = dict(spec.repair_action_by_hypothesis)
+    forbidden = _forbidden_action_names(scenario_id, extra_forbidden)
+    for verdict in diagnosis.hypotheses:
+        action = mapping.get(verdict.id)
+        if verdict.state == "supported" and action and action in allowed and action not in forbidden:
+            return action
+    return None
+
+
 def _clear_forbidden_action(diagnosis: ops_state.OpsDiagnosis,
                             scenario_id: str | None,
                             extra: Iterable[str] = ()) -> tuple[ops_state.OpsDiagnosis, str | None]:
@@ -1016,6 +1032,13 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
             notes.append(_msg_evt(events, run_id, "analyst", followup.domain, "followup", "note",
                                   f"补查超轮次上限（{MAX_FOLLOWUP_ROUNDS}）被拒：{followup.reason}"))
         diagnosis = diagnosis.model_copy(update={"hypotheses": gated, "missing_evidence": missing})
+        mapped_action = _repair_action_for(
+            diagnosis, scenario.get("scenario_id"), allowed, extra_forbidden)
+        if mapped_action and diagnosis.recommended_action != mapped_action:
+            diagnosis = diagnosis.model_copy(update={"recommended_action": mapped_action,
+                                                     "recommended_params": {}})
+            notes.append(_msg_evt(events, run_id, "analyst", "all", "analyze", "note",
+                                  f"按支持假设映射修复动作：{mapped_action}"))
         diagnosis, cleared_action = _clear_forbidden_action(
             diagnosis, scenario.get("scenario_id"), extra_forbidden)
         if cleared_action:

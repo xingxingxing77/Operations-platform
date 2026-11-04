@@ -123,6 +123,8 @@ class ScenarioSpec:
     #: 必须拿到注册表 required_evidence 全部种类才允许 supported 的假设（缺证据降 unknown）；
     #: 只给“结论本身要求某条外部读数”的假设用（如 H1 要求通道查单成功），⛔ 不要全场景一刀切。
     strict_hypotheses: tuple[str, ...] = ()
+    #: 支持的假设 → 确定性修复动作（只在场景所有样本都期望同一动作、且动作 enabled 时填）
+    repair_action_by_hypothesis: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -269,7 +271,8 @@ def _scenario(sid: str, types: Iterable[str], rules: Iterable[str], aliases: Ite
               evidence: Iterable[EvidenceRequirement], constraints: Iterable[str],
               forbidden: Iterable[str], business_refs: Iterable[str], *,
               guidance: str = "", auto_rules: Iterable[AutoEvidenceRule] = (),
-              strict_hypotheses: Iterable[str] = ()) -> ScenarioSpec:
+              strict_hypotheses: Iterable[str] = (),
+              repair_actions: Iterable[tuple[str, str]] = ()) -> ScenarioSpec:
     return ScenarioSpec(
         scenario_id=sid, emitted_types=tuple(types), rule_refs=tuple(rules), aliases=tuple(aliases),
         required_domains=tuple(required), allowed_expansion_domains=tuple(expansion),
@@ -278,7 +281,8 @@ def _scenario(sid: str, types: Iterable[str], rules: Iterable[str], aliases: Ite
         unknown_policy="manual_classification",
         business_evidence_refs=tuple(business_refs),
         guidance=guidance, auto_rules=tuple(auto_rules),
-        strict_hypotheses=tuple(strict_hypotheses))
+        strict_hypotheses=tuple(strict_hypotheses),
+        repair_action_by_hypothesis=tuple(repair_actions))
 
 
 HIGH_RISK_ACTIONS = ("execute_approved_refund", "close_refund_request", "handle_return_apply",
@@ -380,12 +384,15 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                   *_H1_UNPAID_REFUTE_RULES,
                   *_H3_UNPAID_REFUTE_RULES,
                   AutoEvidenceRule(hypothesis_id="H11", fact_key="status", op="eq", value=0,
-                                   why="订单仍为未支付（超时未关，确定性规则）"),
+                                   why="订单仍为未支付（超时未关，确定性规则）",
+                                   incident_title_contains=("超时未付",)),
                   AutoEvidenceRule(hypothesis_id="H11", fact_key="order_status", op="eq", value=0,
-                                   why="订单仍为未支付（超时未关，确定性规则）"),
+                                   why="订单仍为未支付（超时未关，确定性规则）",
+                                   incident_title_contains=("超时未付",)),
               ),
               # H1 需要通道查单读数；没有 B 域证据时不得把本地“无支付痕迹”读成回调丢失
-              strict_hypotheses=("H1",)),
+              strict_hypotheses=("H1",),
+              repair_actions=(("H11", "run_timeout_cancel_sweep"),)),
     _scenario("refund_not_initiated", ("REFUND_NOT_INITIATED",), ("B3",), (),
               ("B", "D"), ("A", "E"), ("H17", "H18"),
               (_ev("return_apply_state", "oms_order_return_apply", ("apply_id",), required_for=("H6",)),
@@ -430,7 +437,8 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               ("reconcile_stock_lock_ledger",), ("Plan1/08 C-2",),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H13", fact_key="redis_stock", op="ge",
                                            value=0.5, why="Redis 计数与 DB 不一致（确定性比对）",
-                                           other_fact_key="db_stock"),)),
+                                           other_fact_key="db_stock"),),
+              repair_actions=(("H13", "reconcile_seckill_stock"),)),
     _scenario("low_stock", ("LOW_STOCK",), ("C4",), (),
               ("C",), ("A", "B"), ("H7", "H6"),
               (_ev("stock_snapshot", "pms_sku_stock", ("sku_id",), required_for=("H12",)),),
@@ -458,7 +466,8 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                         "H9 只在退款金额与退货商品对不上时 supported。"
                         "本场景对账动作是 return_coupon_by_order；⛔ 不要选 execute_approved_refund。"),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H12", fact_key="use_status", op="eq", value=1,
-                                           why="券仍为已使用状态（未回退，确定性规则）"),)),
+                                           why="券仍为已使用状态（未回退，确定性规则）"),),
+              repair_actions=(("H12", "return_coupon_by_order"),)),
     _scenario("points_ledger_missing", ("POINTS_LEDGER_MISSING",), ("D5",), (),
               ("D",), ("A", "B"), ("H21", "H12"),
               (_ev("points_snapshot", "ums_member", ("member_id",), required_for=("H15",)),

@@ -2625,7 +2625,8 @@ async def test_timeout_scenario_supports_h11_and_refutes_h1():
         {"id": "H11", "state": "unknown", "supporting_evidence_ids": [],
          "contradicting_evidence_ids": []},
     ]}
-    ops_diagnosis._apply_evidence_rules(payload, log, "timeout_cancel_missing")
+    ops_diagnosis._apply_evidence_rules(payload, log, "timeout_cancel_missing",
+                                        incident_title="超时未付单未被关闭")
     by_id = {h["id"]: h for h in payload["hypotheses"]}
     assert by_id["H1"]["state"] == "refuted"
     assert by_id["H1"]["contradicting_evidence_ids"] == [2]
@@ -2693,7 +2694,8 @@ async def test_graph_backfills_required_evidence_when_investigator_returns_wrong
         "A": [wrong_a, wrong_a],
         "E": ["{}", "{}", "{}"],
         "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H11", "unknown", [])], action=None)],
-    }, log=log, incident={**_INC_G1, "type": "TIMEOUT_UNPAID_NOT_CANCELLED"},
+    }, log=log, incident={**_INC_G1, "type": "TIMEOUT_UNPAID_NOT_CANCELLED",
+                           "title": "超时未付单未被关闭"},
         db_query=db_query)
     final = await h.run()
     h11 = next(row for row in final["diagnosis"]["hypotheses"] if row["id"] == "H11")
@@ -3383,3 +3385,36 @@ async def test_graph_title_rule_flows_from_incident_to_evidence_rules():
     final = await h.run()
     h1 = next(row for row in final["diagnosis"]["hypotheses"] if row["id"] == "H1")
     assert h1["state"] == "supported"
+
+
+def test_repair_action_mapping_picks_only_supported_unambiguous_hypothesis():
+    """H11 supported ⇒ run_timeout_cancel_sweep；不在白名单则不给动作。"""
+    verdict = ops_state.HypothesisVerdict(
+        id="H11", statement="", owner="order", state="supported",
+        supporting_evidence_ids=[1])
+    diag = ops_state.OpsDiagnosis(
+        incident_type="TIMEOUT_UNPAID_NOT_CANCELLED", hypotheses=[verdict],
+        missing_evidence=[], risk_hint="L0", confidence=0.5)
+    assert ops_diagnosis._repair_action_for(
+        diag, "timeout_cancel_missing", {"run_timeout_cancel_sweep"}) == "run_timeout_cancel_sweep"
+    assert ops_diagnosis._repair_action_for(
+        diag, "timeout_cancel_missing", {"reconcile_order_payment"}) is None
+
+
+async def test_graph_maps_timeout_h11_to_sweep_plan():
+    """多 Agent：H11 supported 且分析师没给动作时，按场景映射起 run_timeout_cancel_sweep 计划。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
+              lambda: _final_doc("A", log.ids_for("A")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
+              lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [lambda: _hyp_doc(
+            hypotheses=[_hyp("H11", "supported", [log.ids_for("A")[0]])], action=None)],
+        "planner": [json.dumps({"action": "run_timeout_cancel_sweep",
+                                "params": {"batch_limit": 10}, "reason": "超时未关"})],
+    }, log=log, incident={**_INC_G1, "type": "TIMEOUT_UNPAID_NOT_CANCELLED"},
+        allowed_actions=("run_timeout_cancel_sweep",))
+    final = await h.run()
+    assert final["plan_draft"]["action"] == "run_timeout_cancel_sweep"

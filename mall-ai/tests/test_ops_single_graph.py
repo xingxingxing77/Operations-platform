@@ -581,3 +581,46 @@ def test_single_case_title_rule_supports_h1_for_duplicate_callback():
         action_params=ops_actions.action_param_map()))
     h1 = next(h for h in res["hypotheses"] if h["id"] == "H1")
     assert h1["state"] == "supported"
+
+
+def test_single_case_maps_timeout_h11_to_sweep_plan():
+    """单图臂：H11 supported 且分析师没给动作时，按场景映射起 run_timeout_cancel_sweep 计划。"""
+    import json
+
+    corpus = ev.load_corpus(CORPUS)
+    case = next(c for c in corpus.cases if c.case_id == "a-timeout-03")
+    log = ops_diagnosis.EvidenceLog(incident_id=case.order_id or case.order_slot)
+    incident = {"id": case.order_id or case.order_slot, "order_id": case.order_id,
+                "order_sn": case.order_sn, **case.incident}
+    scope = ops_tools.build_object_scope(incident, db_query=ev._fake_db_query(case))
+
+    async def pay_query(_sn):
+        return {"ok": True, "data": {"trade_status": "WAIT_BUYER_PAY"}}
+
+    async def timeline(_oid):
+        return {"ok": True, "data": {"history": []}}
+
+    async def trade_events(_oid):
+        return {"ok": True, "data": []}
+
+    tools_for = sg.build_single_tools(db_query=ev._fake_db_query(case), pay_query=pay_query,
+                                      order_timeline=timeline, trade_events=trade_events,
+                                      evidence_sink=log.sink, scope=scope)
+
+    async def executor(messages):
+        system = messages[0]["content"]
+        if system == ops_diagnosis.ANALYST_SYSTEM:
+            return json.dumps({
+                "incident_type": "TIMEOUT_UNPAID_NOT_CANCELLED",
+                "hypotheses": [{"id": "H11", "state": "supported",
+                                "supporting_evidence_ids": [log.ids_for("A")[0]]}],
+                "missing_evidence": [], "recommended_action": None,
+                "risk_hint": "L0", "confidence": 0.5})
+        return json.dumps({"action": "run_timeout_cancel_sweep",
+                           "params": {"batch_limit": 10}, "reason": "超时未关"})
+
+    res = asyncio.run(sg.run_single_case(
+        incident=incident, tools_for=tools_for, evidence_log=log, executor=executor,
+        allowed_actions=ops_actions.enabled_action_names(),
+        action_params=ops_actions.action_param_map()))
+    assert res["plan_draft"]["action"] == "run_timeout_cancel_sweep"

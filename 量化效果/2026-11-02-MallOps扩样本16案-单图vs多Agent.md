@@ -321,3 +321,33 @@
 - **Top-1 在这批样本上已饱和**（两臂 16/16）；这不等于泛化到所有重复回调形状，只证明“标题可辨的重复回调族”不再漏诊。
 - **非 NONE 动作计划**仍是缺口（timeout / seckill / duplicate 等可修案未出计划）；NONE 案 `plan=None` 是正确行为，不应算“需人工”。
 - 标题规则是**业务信号**（incident.title 由检测器给出），不是对单案的硬编码；但它依赖检测器标题质量，标题改写会导致规则失效，需在检测器侧保持语义稳定。
+
+## 15. 可修动作确定性映射（2026-11-04 15:3x，本地 qwen）
+
+### 15.1 改动
+
+- `ScenarioSpec.repair_action_by_hypothesis`：只给**所有样本都期望同一动作**的三个场景填映射——
+  `timeout_cancel_missing:H11 → run_timeout_cancel_sweep`、
+  `coupon_not_returned:H12 → return_coupon_by_order`、
+  `seckill_stock_mismatch:H13 → reconcile_seckill_stock`。
+- `_repair_action_for`：只有假设 supported、动作在启用白名单、且不是场景/单案禁动作时才落；multi/single 都在 planner 前调用。
+- **不映射 payment H1**：同一场景里 `callback_lost_order_cancelled` 期望 NONE、`callback_lost_duplicate/plain/rollback` 期望 `reconcile_order_payment`，仅凭 H1 无法区分，强行映射会误出动作。
+- H11 规则加 `incident_title_contains=("超时未付",)`，避免把 `E_CANCEL_MESSAGE_NOT_CONSUMED`（H23 支持、动作应为 NONE）误映射成超时扫描。
+
+### 15.2 读数（3 个可修案：a-timeout-03 / c-seckill-mismatch-03 / d-coupon-not-returned-03）
+
+| 指标 | before 多 / 单 | after 多 / 单 |
+|---|---|---|
+| Top-1 | 3/3 / 3/3 | 3/3 / 3/3 |
+| 计划对齐 | 1/3 / 1/3（仅券） | **3/3 / 3/3** |
+| 需人工 | — | **0 / 0** |
+| 调用 | — | 16 / 6 |
+
+- 全量 pytest **1394 passed / 33 skipped**；3 处修复动作数据/两条调用点变异全红；离线七判 27 passed（H11 标题闸防 E_CANCEL 误映射）。
+- 未重跑 full fresh 16（Top-1 在 §14 已是 16/16）；本节的 3 案覆盖了三个被映射场景。
+- 原始读数：`.qoder-tmp/m8d5/run_plan3.log`。
+
+### 15.3 剩余
+
+- `payment H1`（重复回调/已取消同场景）与 `cl-dupe` 的计划面仍未映射；需要更细的标题/状态条件，暂不硬编码。
+- P3 模型分层/路由、云端复测（StepFun 402）仍挂起；Top-1 已饱和，要判泛化需另抽新样本。
