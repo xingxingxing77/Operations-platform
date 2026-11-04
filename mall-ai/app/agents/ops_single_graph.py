@@ -159,14 +159,16 @@ async def run_single_case(*, incident: Mapping[str, Any], tools_for: Callable[[s
                                  if isinstance(h, dict) and h.get("id") in allowed_hypothesis_ids]
     ops_diagnosis._fill_hypothesis_statements(payload, scenario_hypotheses)
     ops_diagnosis._ensure_scenario_hypotheses(payload, scenario_hypotheses)
-    ops_diagnosis._apply_evidence_rules(payload, evidence_log, scenario_id)
+    ops_diagnosis._apply_evidence_rules(payload, evidence_log, scenario_id,
+                                        incident_title=incident.get("title"))
     payload = ops_diagnosis._normalize_diagnosis_payload(
         payload, scenario_hypotheses, incident.get("type"))
     diagnosis = ops_state.OpsDiagnosis.model_validate(payload)
     incident_id = int(incident.get("id") or 0)
     gated = [ops_diagnosis._gate_verdict(v, index=evidence_log.index, incident_id=incident_id)
              for v in diagnosis.hypotheses]
-    gated = ops_diagnosis._apply_rules_and_regate(gated, evidence_log, scenario_id, incident_id)
+    gated = ops_diagnosis._apply_rules_and_regate(gated, evidence_log, scenario_id, incident_id,
+                                                  incident_title=incident.get("title"))
     gated = ops_diagnosis._downgrade_missing_required_evidence(gated, evidence_log, scenario_id)
     diagnosis = diagnosis.model_copy(update={"hypotheses": gated})
     diagnosis, cleared_action = ops_diagnosis._clear_forbidden_action(

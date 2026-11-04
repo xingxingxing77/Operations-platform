@@ -1112,18 +1112,23 @@ class _Harness:
 
     def __init__(self, queues: dict, *, log=None, allowed_actions=("reconcile_order_payment",),
                  load_incident=None, events=None, incident=None, action_params=None,
-                 runbook_retrieve=None, db_query=None, extra_forbidden_actions=(),
-                 deterministic_dispatch=False):
+                 runbook_retrieve=None, db_query=None, pay_query=None,
+                 extra_forbidden_actions=(), deterministic_dispatch=False):
         self.incident = dict(incident or _INC_G1)
         self.log = log or ops_diagnosis.EvidenceLog(incident_id=7)
         self.executor = RoleQueueExecutor(queues)
         self.tools_calls: list = []
 
-        async def pay_query(order_sn):
+        async def default_pay_query(order_sn):
             return {"ok": True, "data": {"trade_status": "TRADE_SUCCESS"}}
+
+        pay = pay_query or default_pay_query
 
         async def timeline(order_id):
             return {"ok": True, "data": {"history": []}}
+
+        async def trade_events(order_id):
+            return {"ok": True, "data": []}
 
         def default_db(sql, params):
             # 工具会核"返回对象 id 是否等于请求对象"（L5a），假库必须按主键回行
@@ -1141,7 +1146,8 @@ class _Harness:
             self.tools_calls.append(domain)
             return ops_tools.build_domain_tools(
                 domain, db_query=fake_db,
-                pay_query=pay_query, order_timeline=timeline, evidence_sink=self.log.sink)
+                pay_query=pay, order_timeline=timeline, trade_events=trade_events,
+                evidence_sink=self.log.sink)
 
         self.graph = ops_diagnosis.build_diagnosis_graph(
             run_id=1, incident_id=7, executor=self.executor,
@@ -3311,8 +3317,12 @@ async def test_graph_survives_analyst_missing_display_fields():
 
 
 async def test_graph_downgrades_h1_when_channel_domain_failed():
-    """B 域查单失败 ⇒ H1（回调丢失）缺 active_pay_query 证据，必须降 unknown，不能 supported。"""
+    """通道查单失败 ⇒ H1（回调丢失）缺 active_pay_query 证据，必须降 unknown，不能 supported。"""
     log = ops_diagnosis.EvidenceLog(incident_id=7)
+
+    async def channel_down(_sn):
+        raise RuntimeError("channel down")
+
     h = _Harness({
         "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("b-inv", "B"),
                                     _g_task("e-inv", "E"))],
@@ -3323,8 +3333,53 @@ async def test_graph_downgrades_h1_when_channel_domain_failed():
               lambda: _final_doc("E", log.ids_for("E")[0])],
         "analyst": [lambda: _hyp_doc(
             hypotheses=[_hyp("H1", "supported", [log.ids_for("A")[0]])], action=None)],
-    }, log=log)
+    }, log=log, pay_query=channel_down)
     final = await h.run()
     h1 = next(row for row in final["diagnosis"]["hypotheses"] if row["id"] == "H1")
     assert h1["state"] == "unknown"
     assert h1["why"].startswith("required_evidence_missing:")
+
+
+def test_title_gated_rule_supports_h1_for_duplicate_callback():
+    """标题含“回调重复/幂等”且通道 TRADE_SUCCESS ⇒ H1 supported；普通标题不生效。"""
+
+    class _Log:
+        def rows_by_id(self):
+            return {9: {"domain": "B", "source_type": 2, "reference_id": "SO-1",
+                        "payload": {"source_ref": {"query_id": "active_pay_query"},
+                                    "data": {"trade_status": "TRADE_SUCCESS"}}}}
+
+    payload = {"hypotheses": [{"id": "H1", "state": "unknown",
+                               "supporting_evidence_ids": []}]}
+    ops_diagnosis._apply_evidence_rules(
+        payload, _Log(), "payment_not_posted",
+        incident_title="疑似回调重复/幂等路径异常")
+    assert payload["hypotheses"][0]["state"] == "supported"
+    assert payload["hypotheses"][0]["supporting_evidence_ids"] == [9]
+
+    payload2 = {"hypotheses": [{"id": "H1", "state": "unknown",
+                                "supporting_evidence_ids": []}]}
+    ops_diagnosis._apply_evidence_rules(
+        payload2, _Log(), "payment_not_posted", incident_title="普通支付停滞")
+    assert payload2["hypotheses"][0]["state"] == "unknown"
+
+
+async def test_graph_title_rule_flows_from_incident_to_evidence_rules():
+    """图调用点：incident.title 要真的传到证据规则，否则重复回调 H1 永远起不来。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("b-inv", "B"),
+                                    _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
+              lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11}),
+                   ("active_pay_query", {"order_sn": "SO-IT-1"})),
+              lambda: _final_doc("B", log.ids_for("B")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10}),
+                   ("trade_events", {"order_id": 11})),
+              lambda: _final_doc("E", log.ids_for("E")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H1", "unknown", [])], action=None)],
+    }, log=log, incident={**_INC_G1, "title": "疑似回调重复/幂等路径异常"})
+    final = await h.run()
+    h1 = next(row for row in final["diagnosis"]["hypotheses"] if row["id"] == "H1")
+    assert h1["state"] == "supported"

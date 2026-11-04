@@ -190,10 +190,12 @@ _RULE_COMPARE = {
 }
 
 
-def _apply_evidence_rules(payload: dict, evidence_log, scenario_id: str | None) -> None:
+def _apply_evidence_rules(payload: dict, evidence_log, scenario_id: str | None,
+                          incident_title: str | None = None) -> None:
     """证据驱动的确定性补判引擎：规则来自场景注册表（`spec.auto_rules`），⛔ 图代码零场景分支。
 
-    只补 unknown（不覆盖 supported/refuted）、不编造证据、不改其它假设。规则语义见
+    supported 规则只补 unknown；refuted 规则可把 unknown/supported 改成 refuted。
+    不编造证据、不改其它假设。规则语义见
     `ops_scenarios.AutoEvidenceRule`：证据行 payload.data/facts 里的条目按 `fact_key`/`op`/`value`
     命中 ⇒ 证据 id 绑进对应假设的 supporting_evidence_ids 并写 `why`。
     （沿革：2026-10-26 现证库存场景 lock_stock<0 直接满足 H6 而模型偶发仍标 unknown，
@@ -204,6 +206,7 @@ def _apply_evidence_rules(payload: dict, evidence_log, scenario_id: str | None) 
     rules = spec.auto_rules if spec is not None else ()
     if not rules:
         return
+    title = str(incident_title or "")
     facts: dict[str, list[tuple[float | str, int]]] = {}
     for eid, row in evidence_log.rows_by_id().items():
         fact = (row.get("payload") or {}).get("data") or (row.get("payload") or {}).get("facts")
@@ -224,6 +227,9 @@ def _apply_evidence_rules(payload: dict, evidence_log, scenario_id: str | None) 
                         facts.setdefault(key, []).append((got, int(eid)))
     matched: dict[str, tuple[list[int], ops_scenarios.AutoEvidenceRule]] = {}
     for rule in rules:
+        if rule.incident_title_contains and not any(
+                token in title for token in rule.incident_title_contains):
+            continue
         if rule.other_fact_key:
             for a, e1 in facts.get(rule.fact_key, ()):
                 if not isinstance(a, (int, float)):
@@ -268,7 +274,7 @@ def _apply_evidence_rules(payload: dict, evidence_log, scenario_id: str | None) 
 
 
 def _apply_rules_and_regate(verdicts, evidence_log, scenario_id: str | None,
-                            incident_id: int):
+                            incident_id: int, incident_title: str | None = None):
     """证据闸把“supported/refuted 但没带 id”降级成 unknown 后，再补一次确定性规则。
 
     顺序不能反：规则只补 unknown；模型若先给了 supported/refuted（哪怕漏了 id），
@@ -276,7 +282,7 @@ def _apply_rules_and_regate(verdicts, evidence_log, scenario_id: str | None,
     （2026-11-02 本地 qwen 现证：H7 supported 漏 id、H13 refuted 漏 id ⇒ 两案 top1 空。）
     """
     payload = {"hypotheses": [v.model_dump(mode="json") for v in verdicts]}
-    _apply_evidence_rules(payload, evidence_log, scenario_id)
+    _apply_evidence_rules(payload, evidence_log, scenario_id, incident_title=incident_title)
     out = []
     for row in payload["hypotheses"]:
         try:
@@ -956,7 +962,8 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
             raise RuntimeError("analyst 输出无法解析（缺 hypotheses）")
         _fill_hypothesis_statements(payload, scenario_hypotheses)
         _ensure_scenario_hypotheses(payload, scenario_hypotheses)
-        _apply_evidence_rules(payload, evidence_log, scenario.get("scenario_id"))
+        _apply_evidence_rules(payload, evidence_log, scenario.get("scenario_id"),
+                              incident_title=(state.get("incident") or {}).get("title"))
         followup = None
         followup_doc = payload.pop("followup_request", None)
         if isinstance(followup_doc, dict):
@@ -997,7 +1004,8 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                                                    "owner": _OWNER_FOR_DOMAIN.get(spec.domain, verdict.owner)}))
         gated = [_gate_verdict(v, index=evidence_log.index, incident_id=incident_id)
                  for v in kept]
-        gated = _apply_rules_and_regate(gated, evidence_log, scenario.get("scenario_id"), incident_id)
+        gated = _apply_rules_and_regate(gated, evidence_log, scenario.get("scenario_id"), incident_id,
+                                        incident_title=(state.get("incident") or {}).get("title"))
         gated = _downgrade_missing_required_evidence(gated, evidence_log,
                                                      scenario.get("scenario_id"))
         # 没有 supported 假设 ⇒ 证据不足，禁止起草修复（知识/背景不能替代业务事实）

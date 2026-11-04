@@ -538,3 +538,46 @@ def test_collect_evidence_uses_object_ids_for_return_apply_state():
         object_ids={"apply_id": 9}))
     assert ("db_readonly:return_apply_state", {"apply_id": 9}) in calls
     assert any(r["tool"] == "db_readonly:return_apply_state" and r["ok"] for r in rows)
+
+
+def test_single_case_title_rule_supports_h1_for_duplicate_callback():
+    """单图调用点：重复回调标题 + 通道 TRADE_SUCCESS ⇒ H1 也应由确定性规则支持。"""
+    import json
+
+    corpus = ev.load_corpus(CORPUS)
+    case = next(c for c in corpus.cases if c.case_id == "cl-dupe-01")
+    script = ev.SCRIPT_TABLE[ev._TEMPLATE_SCRIPTS_KEY(corpus.templates[case.template_id])]
+    log = ops_diagnosis.EvidenceLog(incident_id=case.order_id or case.order_slot)
+    incident = {"id": case.order_id or case.order_slot, "order_id": case.order_id,
+                "order_sn": case.order_sn, **case.incident}
+    scope = ops_tools.build_object_scope(incident, db_query=ev._fake_db_query(case))
+
+    async def pay_query(_sn):
+        return {"ok": True, "data": dict(script["pay"])}
+
+    async def timeline(_oid):
+        return {"ok": True, "data": {"history": []}}
+
+    async def trade_events(_oid):
+        return {"ok": True, "data": list(script.get("ledger") or [])}
+
+    tools_for = sg.build_single_tools(db_query=ev._fake_db_query(case), pay_query=pay_query,
+                                      order_timeline=timeline, trade_events=trade_events,
+                                      evidence_sink=log.sink, scope=scope)
+
+    async def executor(messages):
+        if messages[0]["content"] == ops_diagnosis.ANALYST_SYSTEM:
+            return json.dumps({
+                "incident_type": "PAY_ORDER_MISMATCH",
+                "hypotheses": [{"id": "H1", "state": "unknown",
+                                "supporting_evidence_ids": []}],
+                "missing_evidence": [], "recommended_action": None,
+                "risk_hint": "L0", "confidence": 0.3})
+        return "{}"
+
+    res = asyncio.run(sg.run_single_case(
+        incident=incident, tools_for=tools_for, evidence_log=log, executor=executor,
+        allowed_actions=ops_actions.enabled_action_names(),
+        action_params=ops_actions.action_param_map()))
+    h1 = next(h for h in res["hypotheses"] if h["id"] == "H1")
+    assert h1["state"] == "supported"

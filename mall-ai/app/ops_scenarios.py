@@ -95,6 +95,8 @@ class AutoEvidenceRule:
     other_fact_key: str | None = None
     #: supported（补 unknown）| refuted（确定性反证；可覆盖 unknown/supported）
     state: str = "supported"
+    #: 可选：incident.title 必须包含其中任一子串才生效（给“重复回调/幂等”这类标题可辨的故障用）
+    incident_title_contains: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -325,7 +327,14 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                         "必须 refuted，不能 supported；通道查单失败/不可用 ⇒ H1 只能 unknown，"
                         "不得把“本地无支付痕迹”读成回调丢失；只有通道查单成功且 trade_status=TRADE_SUCCESS、"
                         "本地仍待支付/无 payment_time 时 H1 才能 supported。"),
-              auto_rules=(*_H1_UNPAID_REFUTE_RULES, *_H3_UNPAID_REFUTE_RULES),
+              auto_rules=(
+                  *_H1_UNPAID_REFUTE_RULES,
+                  *_H3_UNPAID_REFUTE_RULES,
+                  AutoEvidenceRule(hypothesis_id="H1", fact_key="trade_status", op="eq",
+                                   value="TRADE_SUCCESS",
+                                   why="重复回调/幂等路径异常：通道已成功但本地未入账 ⇒ H1",
+                                   incident_title_contains=("回调重复", "幂等")),
+              ),
               strict_hypotheses=("H1",)),
     _scenario("payment_amount_mismatch", ("PAY_AMOUNT_MISMATCH",), ("A1",), (),
               ("A", "B", "E"), ("C", "D"), ("H4", "H2", "H1", "H3", "H5"),

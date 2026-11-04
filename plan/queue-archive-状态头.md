@@ -4628,3 +4628,10 @@ last_run: 2026-11-02T16:00 ~ 16:35  # 用户直令·代码侧第二批（NONE �
 last_result: ✅ **NONE 6 两臂 1/6→6/6**（正常延迟确定性反证 + 通道 required-evidence 闸）；cl-dupe-03 形状错消失（top1 仍 miss）；7 案 6/7 两臂；pytest **1368**；19 处变异全红；门禁 823 / IT 628 照引。
 next_run_hint: **代码侧第二批已收尾 ⇒ 无挂起批**。剩余 = ① **fault 漏诊**（`a-timeout-03`/`b-refund-not-init-01` 两臂沉默；`e-es-sync-fail-03` 多 Agent 沉默；需逐案证据链）；② **评测口径**（固定 temperature/多枪；新 fault 槽只有 after）；③ **单图 C/D 细节**（points 重复查询、生产 `seckill_goods_id` 映射未验证）；④ **5 类 case-level forbidden 粒度不一致**；⑤ P2 #1 提示词外置、P3 降费。直护模式：用户点哪件做哪件。
 
+
+## 2026-11-04 15:30 重复回调标题规则收口归档 —— 上一轮 = 代码侧收尾（1f11d518 / faba60c5）
+cursor: ✅ **2026-11-02 16:4x~17:0x 用户直令·代码侧收尾已交**（提交 `1f11d518`，不 push）：三条 fault 漏诊（a-timeout-03/b-refund-not-init-01/e-es-sync-fail-03）全翻正；评测温度可配并固定 0（两枪 13/13 未改动用例判定相同）；`points_history` 改读真实明细表；detector 证据快照映射 `seckill_goods_id`/`apply_id`/`sku_id`；5 类 case-level forbidden 粒度收敛（单案禁动作进硬闸）；提示词外置 + 确定性派单 + 补查上限 3→1 + 摘要压缩。
+last_run: 2026-11-02T16:40 ~ 17:06  # 用户直令·代码侧收尾；环境 = ollama 本地、无 Docker；无 Java 改动
+last_result: ✅ **fresh 16 案两臂 15/16（93.75%）**；唯一共同失手 `cl-dupe-03`（模型能力）；多 **90** 调用 vs 单 **18**（同一样本上一枪 111/18 ⇒ 多 −18.9%）；pytest **1388**；门禁 823 / IT 628 照引。
+next_run_hint: **代码侧收尾完成 ⇒ 无挂起批**。剩余（均非本仓可单推）：① `cl-dupe-03` 根因 top1（本地 7B 模型能力，需加样本/换模型）；② 云端 token/费用复测（StepFun 402 配额，用户令不补跑）；③ P3 模型分层未做（当前仅一档本地模型）。直护模式：用户点哪件做哪件。
+
