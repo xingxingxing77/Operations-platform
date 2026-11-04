@@ -172,7 +172,8 @@ async def run_single_case(*, incident: Mapping[str, Any], tools_for: Callable[[s
     gated = ops_diagnosis._downgrade_missing_required_evidence(gated, evidence_log, scenario_id)
     diagnosis = diagnosis.model_copy(update={"hypotheses": gated})
     mapped_action = ops_diagnosis._repair_action_for(
-        diagnosis, scenario_id, allowed_actions, extra_forbidden_actions)
+        diagnosis, scenario_id, allowed_actions, extra_forbidden_actions,
+        incident_title=incident.get("title"))
     if mapped_action and diagnosis.recommended_action != mapped_action:
         diagnosis = diagnosis.model_copy(update={"recommended_action": mapped_action,
                                                  "recommended_params": {}})

@@ -4642,3 +4642,10 @@ last_run: 2026-11-04T15:10 ~ 15:30  # 用户直令·重复回调标题规则；�
 last_result: ✅ **重复回调 5 案两臂 0/5→5/5；fresh 16 案两臂 16/16**（多 91 调用 / 单 18；非 NONE 动作命中 1/16（NONE 案 plan None 属正确；score_plan 单图 13/16；多 Agent plan 未存 trace）；0 错案）；pytest **1391**；4 处标题变异全红；门禁 823 / IT 628 照引。
 next_run_hint: **重复回调标题规则已收尾 ⇒ 无挂起批**。剩余 = ① **非 NONE 动作计划**（timeout/seckill/duplicate 等可修案未出计划；NONE 案 plan None 属正确；runner 口径 1/16 不是整体对齐率）；② **P3 模型分层/路由**（当前仅一档本地模型；单图 18 调用 vs 多 91，成本分层未落地）；③ **云端 token/费用复测**（StepFun 402，用户令不补跑）。⚠️ Top-1 在这批样本已饱和（16/16），要判泛化需另抽新样本；直护模式：用户点哪件做哪件。
 
+
+## 2026-11-04 15:45 payment 族规则收口归档 —— 上一轮 = 可修动作映射（e8581959）
+cursor: ✅ **2026-11-04 15:30~15:40 用户直令·可修动作确定性映射已交**：`ScenarioSpec.repair_action_by_hypothesis` 只给三个“全样本同一动作”的场景填映射——`timeout_cancel_missing:H11→run_timeout_cancel_sweep`、`coupon_not_returned:H12→return_coupon_by_order`、`seckill_stock_mismatch:H13→reconcile_seckill_stock`；`_repair_action_for` 只在 supported + 启用白名单 + 非禁动作时落，multi/single 都在 planner 前调用。**payment H1 不映射**（已取消订单期望 NONE、重复/普通回调丢失期望 reconcile，仅凭 H1 分不开）。H11 规则加“超时未付”标题闸，防 E_CANCEL 误映射。**3 个可修案两臂 Top-1 3/3、计划对齐 1/3→3/3、需人工 0/0**（多 16 调用 / 单 6）。全量 pytest **1391→1394**；3 处映射数据/调用点变异全红；离线七判 27 passed。报告 §15 + 外部分析 §14。
+last_run: 2026-11-04T15:30 ~ 15:40  # 用户直令·可修动作确定性映射；环境 = ollama 本地、无 Docker；temperature=0；无 Java 改动
+last_result: ✅ **3 个可修案两臂计划对齐 1/3→3/3、Top-1 3/3、需人工 0/0**（多 16 调用 / 单 6）；pytest **1394**；3 处映射变异全红；门禁 823 / IT 628 照引。
+next_run_hint: **可修动作映射已收尾 ⇒ 无挂起批**。剩余 = ① **payment H1 / cl-dupe 的计划面**（同场景里有期望 NONE 的“已取消订单”，仅凭 H1 分不开，需更细的标题/订单状态条件）；② **P3 模型分层/路由**（当前仅一档本地模型；单图 6 调用 vs 多 16）；③ **云端 token/费用复测**（StepFun 402，用户令不补跑）。⚠️ Top-1 在 fresh 16 已饱和（16/16），要判泛化需另抽新样本；直护模式：用户点哪件做哪件。
+

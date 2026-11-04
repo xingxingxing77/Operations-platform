@@ -125,6 +125,8 @@ class ScenarioSpec:
     strict_hypotheses: tuple[str, ...] = ()
     #: 支持的假设 → 确定性修复动作（只在场景所有样本都期望同一动作、且动作 enabled 时填）
     repair_action_by_hypothesis: tuple[tuple[str, str], ...] = ()
+    #: 带标题条件的动作映射：(假设 id, 动作, 标题必须包含的任一子串)
+    title_gated_repair_actions: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -272,7 +274,8 @@ def _scenario(sid: str, types: Iterable[str], rules: Iterable[str], aliases: Ite
               forbidden: Iterable[str], business_refs: Iterable[str], *,
               guidance: str = "", auto_rules: Iterable[AutoEvidenceRule] = (),
               strict_hypotheses: Iterable[str] = (),
-              repair_actions: Iterable[tuple[str, str]] = ()) -> ScenarioSpec:
+              repair_actions: Iterable[tuple[str, str]] = (),
+              title_repair_actions: Iterable[tuple[str, str, Iterable[str]]] = ()) -> ScenarioSpec:
     return ScenarioSpec(
         scenario_id=sid, emitted_types=tuple(types), rule_refs=tuple(rules), aliases=tuple(aliases),
         required_domains=tuple(required), allowed_expansion_domains=tuple(expansion),
@@ -282,7 +285,9 @@ def _scenario(sid: str, types: Iterable[str], rules: Iterable[str], aliases: Ite
         business_evidence_refs=tuple(business_refs),
         guidance=guidance, auto_rules=tuple(auto_rules),
         strict_hypotheses=tuple(strict_hypotheses),
-        repair_action_by_hypothesis=tuple(repair_actions))
+        repair_action_by_hypothesis=tuple(repair_actions),
+        title_gated_repair_actions=tuple(
+            (hid, action, tuple(titles)) for hid, action, titles in title_repair_actions))
 
 
 HIGH_RISK_ACTIONS = ("execute_approved_refund", "close_refund_request", "handle_return_apply",
@@ -336,10 +341,18 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                   *_H3_UNPAID_REFUTE_RULES,
                   AutoEvidenceRule(hypothesis_id="H1", fact_key="trade_status", op="eq",
                                    value="TRADE_SUCCESS",
-                                   why="重复回调/幂等路径异常：通道已成功但本地未入账 ⇒ H1",
-                                   incident_title_contains=("回调重复", "幂等")),
+                                   why="回调丢失/重复回调：通道已成功但本地未入账 ⇒ H1",
+                                   incident_title_contains=("回调丢失", "回调重复", "幂等")),
+                  AutoEvidenceRule(hypothesis_id="H3", fact_key="trade_status", op="eq",
+                                   value="TRADE_SUCCESS",
+                                   why="事务回滚：通道已成功但本地入账失败 ⇒ H3",
+                                   incident_title_contains=("事务回滚",)),
               ),
-              strict_hypotheses=("H1",)),
+              strict_hypotheses=("H1",),
+              title_repair_actions=(
+                  ("H1", "reconcile_order_payment", ("回调丢失", "回调重复", "幂等")),
+                  ("H3", "reconcile_order_payment", ("事务回滚",)),
+              )),
     _scenario("payment_amount_mismatch", ("PAY_AMOUNT_MISMATCH",), ("A1",), (),
               ("A", "B", "E"), ("C", "D"), ("H4", "H2", "H1", "H3", "H5"),
               (_ev("payment_facts", "oms_order", ("order_id",), required_for=("H4",)),
@@ -544,6 +557,13 @@ def validate_registry(registry: Iterable[ScenarioSpec] = SCENARIOS) -> None:
             if hid not in s.hypothesis_ids:
                 raise ScenarioRegistryError(
                     f"{s.scenario_id} strict_hypotheses 引用非本场景假设：{hid}")
+        for hid, _action, titles in s.title_gated_repair_actions:
+            if hid not in s.hypothesis_ids:
+                raise ScenarioRegistryError(
+                    f"{s.scenario_id} title_gated_repair_actions 引用非本场景假设：{hid}")
+            if not titles or not all(isinstance(t, str) and t for t in titles):
+                raise ScenarioRegistryError(
+                    f"{s.scenario_id} title_gated_repair_actions 标题条件为空")
         for r in s.auto_rules:   # 补判规则在导入期即校验（fail-loud，⛔ 坏规则等到运行期才炸）
             if r.op not in _AUTO_RULE_OPS:
                 raise ScenarioRegistryError(f"{s.scenario_id} 补判规则算子非法：{r.op}")

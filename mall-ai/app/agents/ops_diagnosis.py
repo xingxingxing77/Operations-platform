@@ -400,7 +400,8 @@ def _forbidden_action_names(scenario_id: str | None,
 
 def _repair_action_for(diagnosis: ops_state.OpsDiagnosis, scenario_id: str | None,
                        allowed: frozenset[str] | set[str],
-                       extra_forbidden: Iterable[str] = ()) -> str | None:
+                       extra_forbidden: Iterable[str] = (),
+                       incident_title: str | None = None) -> str | None:
     """按“支持假设 → 场景声明修复动作”给出确定性动作；动作必须在白名单且非场景/单案禁动作。"""
     spec = ops_scenarios.get_scenario(str(scenario_id or ""))
     if spec is None:
@@ -410,6 +411,13 @@ def _repair_action_for(diagnosis: ops_state.OpsDiagnosis, scenario_id: str | Non
     for verdict in diagnosis.hypotheses:
         action = mapping.get(verdict.id)
         if verdict.state == "supported" and action and action in allowed and action not in forbidden:
+            return action
+    title = str(incident_title or "")
+    for hid, action, titles in spec.title_gated_repair_actions:
+        if not any(t in title for t in titles):
+            continue
+        if action in allowed and action not in forbidden and any(
+                v.id == hid and v.state == "supported" for v in diagnosis.hypotheses):
             return action
     return None
 
@@ -1033,7 +1041,8 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                                   f"补查超轮次上限（{MAX_FOLLOWUP_ROUNDS}）被拒：{followup.reason}"))
         diagnosis = diagnosis.model_copy(update={"hypotheses": gated, "missing_evidence": missing})
         mapped_action = _repair_action_for(
-            diagnosis, scenario.get("scenario_id"), allowed, extra_forbidden)
+            diagnosis, scenario.get("scenario_id"), allowed, extra_forbidden,
+            incident_title=(state.get("incident") or {}).get("title"))
         if mapped_action and diagnosis.recommended_action != mapped_action:
             diagnosis = diagnosis.model_copy(update={"recommended_action": mapped_action,
                                                      "recommended_params": {}})

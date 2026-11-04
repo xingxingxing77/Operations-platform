@@ -3381,7 +3381,8 @@ async def test_graph_title_rule_flows_from_incident_to_evidence_rules():
                    ("trade_events", {"order_id": 11})),
               lambda: _final_doc("E", log.ids_for("E")[0])],
         "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H1", "unknown", [])], action=None)],
-    }, log=log, incident={**_INC_G1, "title": "疑似回调重复/幂等路径异常"})
+    }, log=log, incident={**_INC_G1, "title": "疑似回调重复/幂等路径异常"},
+        allowed_actions=())
     final = await h.run()
     h1 = next(row for row in final["diagnosis"]["hypotheses"] if row["id"] == "H1")
     assert h1["state"] == "supported"
@@ -3418,3 +3419,55 @@ async def test_graph_maps_timeout_h11_to_sweep_plan():
         allowed_actions=("run_timeout_cancel_sweep",))
     final = await h.run()
     assert final["plan_draft"]["action"] == "run_timeout_cancel_sweep"
+
+
+def test_title_gated_repair_action_payment_h1_excludes_cancelled_order():
+    """重复回调/普通回调丢失/事务回滚标题 ⇒ H1 映射 reconcile_order_payment；已取消订单排除。"""
+    verdict = ops_state.HypothesisVerdict(
+        id="H1", statement="", owner="message", state="supported",
+        supporting_evidence_ids=[1])
+    diag = ops_state.OpsDiagnosis(
+        incident_type="PAY_ORDER_MISMATCH", hypotheses=[verdict],
+        missing_evidence=[], risk_hint="L0", confidence=0.5)
+    allowed = {"reconcile_order_payment"}
+    assert ops_diagnosis._repair_action_for(
+        diag, "payment_not_posted", allowed,
+        incident_title="疑似回调重复/幂等路径异常") == "reconcile_order_payment"
+    assert ops_diagnosis._repair_action_for(
+        diag, "payment_not_posted", allowed,
+        incident_title="疑似已付款订单被关闭（只检测不修）") is None
+
+    h3 = ops_state.HypothesisVerdict(
+        id="H3", statement="", owner="order", state="supported",
+        supporting_evidence_ids=[1])
+    diag3 = ops_state.OpsDiagnosis(
+        incident_type="PAY_ORDER_MISMATCH", hypotheses=[h3],
+        missing_evidence=[], risk_hint="L0", confidence=0.5)
+    assert ops_diagnosis._repair_action_for(
+        diag3, "payment_not_posted", allowed,
+        incident_title="疑似回调处理事务回滚（扣库存失败）") == "reconcile_order_payment"
+    assert ops_diagnosis._repair_action_for(
+        diag3, "payment_not_posted", allowed,
+        incident_title="疑似已付款订单被关闭（只检测不修）") is None
+
+
+def test_title_gated_rules_support_plain_callback_and_rollback():
+    """“回调丢失”支持 H1，“事务回滚”支持 H3；“已付款订单被关闭”两者都不支持。"""
+
+    class _Log:
+        def rows_by_id(self):
+            return {9: {"domain": "B", "source_type": 2, "reference_id": "SO-1",
+                        "payload": {"source_ref": {"query_id": "active_pay_query"},
+                                    "data": {"trade_status": "TRADE_SUCCESS"}}}}
+
+    for hid, title, expect in (
+        ("H1", "疑似支付回调丢失（金额一致）", "supported"),
+        ("H3", "疑似回调处理事务回滚（扣库存失败）", "supported"),
+        ("H1", "疑似已付款订单被关闭（只检测不修）", "unknown"),
+        ("H3", "疑似已付款订单被关闭（只检测不修）", "unknown"),
+    ):
+        payload = {"hypotheses": [{"id": hid, "state": "unknown",
+                                   "supporting_evidence_ids": []}]}
+        ops_diagnosis._apply_evidence_rules(
+            payload, _Log(), "payment_not_posted", incident_title=title)
+        assert payload["hypotheses"][0]["state"] == expect, (hid, title)
