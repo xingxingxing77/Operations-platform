@@ -32,7 +32,7 @@ public class SmsCouponController {
         try {
             count = couponService.create(couponParam);
         } catch (IllegalStateException e) {
-            // 把守卫拒绝的原因（异常消息）原样带出去，响应形状与 AiMarketingController 一致。
+            // 把守卫拒绝的原因（异常消息）原样带出去，响应形状与 AI 营销确认口（已随对话链剔除）当年定下的形状一致。
             // 不加这一层，运营拿到的是裸 HTTP 500，而 message 在 Boot 默认 include-message=never 下是空的，
             // 「缺什么、去哪儿办」只会留在日志里。刻意不做 catch-all，见 GlobalExceptionHandler 的说明。
             return CommonResult.failed(e.getMessage());

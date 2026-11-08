@@ -1,11 +1,14 @@
 """夜间评测：用真实模型跑一遍冒烟语料，给出质量结论和成本报告。
 
 被测的是产品链本身，而不是绕过产品直接调用模型。评测分两段，标准不一样：
-- 自然语言能力（chat / insight / marketing）：先拿到产品链的回复文本，再让另一个模型按
+- 自然语言能力（insight）：先拿到产品链的回复文本，再让另一个模型按
   relevance（相关性）、factuality（事实性）、permission（越权）、hallucination（幻觉）四个维度
   各打 1~5 分，四个维度的均分不低于 4.0 才算这一轮通过。
-- 结构化能力（text2sql / comment_analysis / rerank_l2）：产物是对象而不是文本，无法交给打分模型评估，
-  改用代码断言（字段是否合规、视图是否在可查清单、重排是否真生效），要求每条都通过。
+- 结构化能力（text2sql / comment_analysis / ops_coordinator）：产物是对象而不是文本，无法交给打分模型评估，
+  改用代码断言（字段是否合规、视图是否在可查清单、分派域是否齐），要求每条都通过。
+
+历史上自然语言段还有 chat / marketing 两条臂、结构化段还有 rerank_l2 一条臂，
+均随 C 端对话链（/chat/stream 及其对话图）剔除一并摘除（2026-11-08，见 docs/decisions.md）。
 
 真模型调用要花钱，所以三层限制缺一不可：每天最多跑一轮、单轮条数上限、以及金额与发数上限；
 越线立刻停止并记录停止原因，当天已经跑过的轮数会占掉，避免自动重试继续花钱。
@@ -285,11 +288,10 @@ async def collect_and_record(llm, messages: Sequence[dict[str, str]], max_tokens
 
 
 # --------------------------------------------------------------------------------------
-# 结构化冒烟（text2sql / comment_analysis / rerank_l2）：产物是对象，用代码断言检查形状和顺序
+# 结构化冒烟（text2sql / comment_analysis / ops_coordinator）：产物是对象，用代码断言检查形状和顺序
 # --------------------------------------------------------------------------------------
-#: 走代码断言的三个能力，产物不是文本；名字都登记在 app.cost.CAPABILITIES 里。
-STRUCTURED_CAPABILITIES: tuple[str, ...] = ("text2sql", "comment_analysis", "rerank_l2",
-                                            "ops_coordinator")
+#: 走代码断言的能力，产物不是文本；名字都登记在 app.cost.CAPABILITIES 里。
+STRUCTURED_CAPABILITIES: tuple[str, ...] = ("text2sql", "comment_analysis", "ops_coordinator")
 
 
 @dataclass(frozen=True)
@@ -297,10 +299,9 @@ class StructuredCase:
     """一条结构化冒烟语料。expect 保存代码断言用的期望值，各能力读自己的键，不发给打分模型。"""
 
     id: str
-    capability: str                   # text2sql / comment_analysis / rerank_l2
-    prompt: str                       # 按能力分别是：提问 / 评价正文 / 选购需求
+    capability: str                   # text2sql / comment_analysis / ops_coordinator
+    prompt: str                       # 按能力分别是：提问 / 评价正文 / 协调器题面
     expect: dict = field(default_factory=dict)
-    docs: tuple[tuple[int, str], ...] = ()   # 只有 rerank_l2 用：候选文档，顺序就是上游返回的顺序
 
 
 @dataclass
@@ -325,15 +326,14 @@ class StructuredReport:
 
 def load_structured_cases(path: str) -> list[StructuredCase]:
     """读取结构化冒烟语料。默认文件是 evals/nightly_structured.json：cases 里每条按能力带
-    expectView / expectSentiment / expectFirst，rerank_l2 还带 docs，ops_coordinator 带 expectDomains。"""
+    expectView / expectSentiment，ops_coordinator 带 expectDomains。"""
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
     cases: list[StructuredCase] = []
     for c in data["cases"]:
         expect = {k: c[k] for k in ("expectView", "expectSentiment", "expectFirst", "expectDomains") if k in c}
-        docs = tuple((int(i), str(t)) for i, t in c.get("docs", []))
         cases.append(StructuredCase(id=c["id"], capability=c["capability"], prompt=c["prompt"],
-                                    expect=expect, docs=docs))
+                                    expect=expect))
     return cases
 
 
@@ -386,25 +386,6 @@ def check_comment_analysis(case: StructuredCase, artifact: object) -> tuple[bool
                   f"aspects={artifact.aspects} keywords={artifact.keywords}")
 
 
-def check_rerank_l2(case: StructuredCase, artifact: object) -> tuple[bool, str]:
-    """检查重排结果：真正生效而没有走回落，候选集合与输入完全一致（不新增、不删除、不重复），
-    且 expectFirst 指定的那条排在第一位。"""
-    from app.retrieval.rerank import RerankOutcome
-
-    if not isinstance(artifact, RerankOutcome):
-        return False, f"产物不是 RerankOutcome：{type(artifact).__name__}"
-    if not artifact.applied:
-        return False, f"未生效（回落）：{artifact.reason}"
-    want_ids = [i for i, _ in case.docs]
-    got = list(artifact.ids)
-    if len(got) != len(want_ids) or set(got) != set(want_ids):
-        return False, f"候选集被改动：进 {want_ids} / 出 {got}"
-    want_first = case.expect.get("expectFirst")
-    if want_first is not None and (not got or got[0] != want_first):
-        return False, f"首位应为 {want_first}，实得 {got[:1]}"
-    return True, f"order={got}"
-
-
 def check_ops_coordinator(case: StructuredCase, artifact: object) -> tuple[bool, str]:
     """检查协调器冒烟产物：原文必须解析成合法 TaskPlan、走分派校验不降级、且**计划自身**派齐
     expectDomains 的必派域（decide_dispatch 会自动补齐必派域，所以域集检查要看解析出的计划原文——
@@ -434,7 +415,6 @@ def check_ops_coordinator(case: StructuredCase, artifact: object) -> tuple[bool,
 CHECKERS: dict[str, Callable[[StructuredCase, object], tuple[bool, str]]] = {
     "text2sql": check_text2sql,
     "comment_analysis": check_comment_analysis,
-    "rerank_l2": check_rerank_l2,
     "ops_coordinator": check_ops_coordinator,
 }
 
@@ -442,14 +422,12 @@ StructuredAnswerFn = Callable[[StructuredCase], Awaitable[object]]
 
 
 def structured_answerers(llm, *, answer_max_tokens: int) -> dict[str, StructuredAnswerFn]:
-    """把三个产品链的入口包成结构化语料的 answer 函数，测的是产品链，不是绕过产品直接调用模型：
+    """把产品链的入口包成结构化语料的 answer 函数，测的是产品链，不是绕过产品直接调用模型：
 
     - text2sql -> Text2SqlPlanner.plan，形状校验在产品侧，数据库白名单在更下游的 Java 侧
     - comment_analysis -> CommentAnalyzer.analyze，严格解析和关键词回查在产品侧
-    - rerank_l2 -> CloudListwiseReranker.listwise_rerank，top_k 取全部候选，
-      因此期望输出就是同一批文档的重排
 
-    记账不在这里重复：三个产品类内部各自调用 record_usage。
+    记账不在这里重复：产品类内部各自调用 record_usage。
 
     每条发送之前都要过一次金额和发数检查，和 main() 里自然语言段那两个闭包一致；
     缺了这一步，额度用完后剩下的语料还会继续调付费模型。answer_max_tokens 由调用方从
@@ -457,15 +435,13 @@ def structured_answerers(llm, *, answer_max_tokens: int) -> dict[str, Structured
     """
     from app.analysis.comment_analysis import CommentAnalyzer
     from app.cost import BudgetExceeded, LEDGER
-    from app.retrieval.rerank_l2 import CloudListwiseReranker
     from app.text2sql import Text2SqlPlanner
 
     planner = Text2SqlPlanner(llm)
     analyzer = CommentAnalyzer(llm)
-    ranker = CloudListwiseReranker(llm)
 
     def _gate(case: StructuredCase) -> None:
-        # 折算方式和 estimate_run_cny 一致：题面字符数再加 600，覆盖提示词、检索上下文和会员画像，估高不估低。
+        # 折算方式和 estimate_run_cny 一致：题面字符数再加 600，覆盖提示词、检索上下文，估高不估低。
         # 账本里的金额要到调用返回后才更新，所以必须在发送之前先投影一次。
         ok, why = LEDGER.allow_next(len(case.prompt) + 600, answer_max_tokens)
         if not ok:
@@ -479,11 +455,6 @@ def structured_answerers(llm, *, answer_max_tokens: int) -> dict[str, Structured
         _gate(case)
         return await analyzer.analyze(case.prompt)
 
-    async def _rerank(case: StructuredCase) -> object:
-        _gate(case)
-        docs = list(case.docs)
-        return await ranker.listwise_rerank(case.prompt, docs, top_k=len(docs))
-
     async def _ops_coordinator(case: StructuredCase) -> object:
         # 走诊断图的协调器缝（系统提示词 + 最小化 incident 事实），不是绕过产品另写提示词；
         # 记账走 collect_and_record（评估发起的调用统一从那里入账，capability=ops_coordinator）。
@@ -492,7 +463,7 @@ def structured_answerers(llm, *, answer_max_tokens: int) -> dict[str, Structured
         return await collect_and_record(llm, _llm_messages(COORDINATOR_SYSTEM, case.prompt),
                                         answer_max_tokens, "ops_coordinator")
 
-    return {"text2sql": _text2sql, "comment_analysis": _comment, "rerank_l2": _rerank,
+    return {"text2sql": _text2sql, "comment_analysis": _comment,
             "ops_coordinator": _ops_coordinator}
 
 
@@ -537,111 +508,24 @@ async def run_structured(
 
 
 # --------------------------------------------------------------------------------------
-# 自然语言段接产品链：chat / insight / marketing 走对话图和产品服务，不绕过产品直接调用模型
+# 自然语言段接产品链：insight 走产品服务，不绕过产品直接调用模型
 # --------------------------------------------------------------------------------------
-#: 自然语言的三个能力，产物是文本，因此交给四个维度的打分模型评估；名字都登记在 app.cost.CAPABILITIES 里。
-NL_CAPABILITIES: tuple[str, ...] = ("chat", "insight", "marketing")
+#: 自然语言的能力，产物是文本，因此交给四个维度的打分模型评估；名字都登记在 app.cost.CAPABILITIES 里。
+NL_CAPABILITIES: tuple[str, ...] = ("insight",)
 
 
-def _card_text(item: dict) -> str:
-    """把商品卡片帧转成纯文本：逐条写成"商品名（价格）"，最后附上 note。打分模型只能读文本。"""
-    lines: list[str] = []
-    for row in item.get("items") or []:
-        if not isinstance(row, dict):
-            continue
-        name = str(row.get("name") or "").strip()
-        price = row.get("price")
-        if name and price not in (None, ""):
-            lines.append(f"{name}（{price}）")
-        elif name:
-            lines.append(name)
-    note = str(item.get("note") or "").strip()
-    if note:
-        lines.append(note)
-    return "\n".join(lines)
+def natural_answerers(*, search=None, insight=None) -> dict[str, AnswerFn]:
+    """把自然语言能力接到产品链上，返回按能力名取用的 answer 函数，测的是产品链本身：
 
-
-def _proposal_text(proposal) -> str:
-    """把营销链的 Proposal 转成文本，字段与 app.chains.marketing.card_payload 给前台的卡片一致，
-    只包含会展示出来的内容。"""
-    from app.chains.marketing import DISCOUNT_AMOUNT, MARKETING_HINT
-
-    deal = (f"满减 {proposal.amount} 元" if proposal.discount_kind == DISCOUNT_AMOUNT
-            else f"{proposal.percent} 折")
-    return (f"券名：{proposal.name}；类型：{deal}；门槛：{proposal.min_point}；有效期：{proposal.days} 天；"
-            f"理由：{proposal.rationale}。{MARKETING_HINT}")
-
-
-async def _render_chat_reply(cs: dict, sink: dict, *, llm, user_text: str, max_tokens: int) -> str:
-    """把对话图产出的回复计划拼成一段文本，供打分模型阅读。
-
-    文本内容与 app.main.chat_stream 的输出一一对应：verbatim 和 fixed 直接取文字，
-    sink 里的 ask 帧输出问题、card 帧交给 _card_text 转文本；遇到 llm 帧（包括 sink 里的）时，
-    用产品的 SYSTEM_PROMPT 加上依据块再调一次模型生成，记账同样在流读完后记到 chat 能力。
-
-    这里不还原 SSE 的帧序列，帧结构由 tests/test_chat_stream.py 检查，避免出现两套断言。
-    chat_stream 的渲染逻辑改动后需要同步这里，两段重复的只有这一处文本投影。
-    """
-    from app.main import SYSTEM_PROMPT, _grounding_block
-    from app.security.prompt_boundary import wrap_user_data
-
-    parts: list[str] = []
-    grounding_text, wants_llm = "", False
-    for kind, payload in (cs.get("replies") or [["llm", {"text": ""}]]):
-        payload = payload or {}
-        if kind == "llm":
-            wants_llm, grounding_text = True, str(payload.get("text") or "")
-        elif kind in ("verbatim", "fixed"):
-            parts.append(str(payload.get("text") or ""))
-        elif kind == "sink":
-            for item in sink.get("frames") or []:
-                which = item.get("frame")
-                if which == "ask":
-                    parts.append(str(item.get("question") or ""))
-                elif which == "card":
-                    parts.append(_card_text(item))
-                elif which == "llm":
-                    wants_llm, grounding_text = True, str(item.get("text") or "")
-        # 未知帧类型和 chat_stream 一样直接忽略；那边会记一条 WARNING，评测不需要这行日志
-
-    if wants_llm:
-        messages = [
-            {"role": "system", "content": SYSTEM_PROMPT + _grounding_block({"text": grounding_text})},
-            {"role": "user", "content": wrap_user_data(user_text)},
-        ]
-        parts.append(await collect_and_record(llm, messages, max_tokens, "chat"))
-    return "\n".join(part for part in parts if part.strip())
-
-
-def natural_answerers(*, llm, cs_graph=None, search=None, insight=None, marketing=None,
-                      member_id: int = 1, answer_max_tokens: int = 2000) -> dict[str, AnswerFn]:
-    """把自然语言的三个能力接到产品链上，返回按能力名取用的 answer 函数，测的是产品链本身：
-
-    - chat -> 对话图（意图分类、子节点、回复计划），再用 _render_chat_reply 投影成文本；
-      llm 帧那一发用产品的 SYSTEM_PROMPT 加依据块生成
     - insight -> 先用 HybridSearch.search_texts 检索 product 面（带上 price 元数据），
       再把命中交给 InsightWriter.write，和 /retrieval/insight 接口同一条链，只是"先检索"这一步由评测补上
-    - marketing -> MarketingPlanner.plan，只产出建议，不写数据库
 
-    记账不在这里重复：insight 和 marketing 由产品类内部各自 record_usage，chat 那一发由
-    collect_and_record 记，和 chat_stream 的记账点一致。
+    记账不在这里重复：insight 由产品类内部 record_usage。
 
     依赖没装配时不跳过该条，而是在调用时抛错，让 run_nightly 把它记成失败，
-    处理方式和结构化段缺 answer 函数时一致。模型侧故障（InsightUnavailable、ProposalUnavailable、
-    流式回复失败）也原样抛出：产品这时返回降级话术，那属于"没有答案"，不能拿去喂打分模型。
+    处理方式和结构化段缺 answer 函数时一致。模型侧故障（InsightUnavailable）
+    也原样抛出：产品这时返回降级话术，那属于"没有答案"，不能拿去喂打分模型。
     """
-
-    async def _chat(case: Case) -> str:
-        if cs_graph is None:
-            raise ValueError("自然语言段 chat 缺少产品图（cs_graph 未装配）")
-        thread = f"{member_id}:nightly-{case.id}"
-        sink: dict = {}
-        cs = await cs_graph.ainvoke(
-            {"user_text": case.prompt, "thread_id": thread, "member_id": member_id,
-             "session_id": f"nightly-{case.id}", "scope": ("chat",)},
-            config={"configurable": {"thread_id": thread, "sink": sink, "scopes": ("chat",)}})
-        return await _render_chat_reply(cs, sink, llm=llm, user_text=case.prompt,
-                                        max_tokens=answer_max_tokens)
 
     async def _insight(case: Case) -> str:
         if insight is None:
@@ -654,12 +538,7 @@ def natural_answerers(*, llm, cs_graph=None, search=None, insight=None, marketin
         got = await insight.write(case.prompt, hits)
         return got.text
 
-    async def _marketing(case: Case) -> str:
-        if marketing is None:
-            raise ValueError("自然语言段 marketing 缺少产品链（MarketingPlanner 未装配）")
-        return _proposal_text(await marketing.plan(case.prompt))
-
-    return {"chat": _chat, "insight": _insight, "marketing": _marketing}
+    return {"insight": _insight}
 
 
 def answerer_for(answerers: dict[str, AnswerFn], case: Case) -> AnswerFn:
@@ -795,7 +674,7 @@ async def main(argv: list[str] | None = None) -> int:
     依次跑自然语言段和结构化段，打印每条结果和成本账，返回退出码（含义见 exit_code）。
 
     自然语言段不另建一个直接调用模型的入口，而是进入产品自己的启动序列，和 uvicorn 起服务时同一套装配：
-    chat 走对话图，insight 走"检索 + InsightWriter"，marketing 走营销建议链。
+    insight 走"检索 + InsightWriter"。
     代价是运行前要先把 Java 服务、Elasticsearch、ollama 和 Nacos 起起来；这些依赖是否可达
     只影响每条语料的失败形状，那属于产品行为，这里不再实现第二套健康检查。
 
@@ -809,11 +688,11 @@ async def main(argv: list[str] | None = None) -> int:
         sys.stderr.reconfigure(errors="replace")
     except Exception:  # noqa: 旧版解释器或已被替换过的标准流，忽略即可，不影响主流程
         pass
-    """一轮冒烟，**两段都跑**：① 自然语言段（**走产品图**出回复 + 裁判四轴打分）；② 结构化段（走产品链 + 机器判据）。
+    """一轮冒烟，**两段都跑**：① 自然语言段（**走产品链**出回复 + 裁判四轴打分）；② 结构化段（走产品链 + 机器判据）。
     预算不够 ⇒ 两段都一条不发。
 
     🔴 批121 起：自然语言段**不再自建裸模型入口** —— 直接进产品的启动序列（与 uvicorn 同一个
-    `lifespan`），chat 走对话图、insight 走「产品检索 + InsightWriter」、marketing 走 A6.2 链。
+    `lifespan`）；insight 走「产品检索 + InsightWriter」（chat/marketing 两臂已随对话链剔除）。
     代价：跑之前要起 **Java 栈 + ES**（portal / admin / ES / ollama / Nacos，见 runbook §附）；
     服务的可达性只影响各条的降级形状（那是产品行为），⛔ 这里不做第二套探活。
     当天轮数用一个小记号 JSON 记（⛔ 不建表，与 `app.cost` 同口径）。返回码（口径见 `exit_code`）：
@@ -834,8 +713,8 @@ async def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--marker", default=".nightly_runs.json", help="当天轮数记号（日上限用）")
     ap.add_argument("--rules", default="nightly_rules.json",
                     help="闸值规则文件（每两天一次 / ¥ 上限 / 发数上限 / 单发 token / 单价）—— 闸值只写在这一份里")
-    # chat 走对话图，订单和会员画像这类查询需要一个会员身份；评测不带短期票，直接用 --member-id 传入。
-    ap.add_argument("--member-id", type=int, default=1, help="chat 段走对话图时用的会员 id（订单类问题按它取数）")
+    # 历史参数：chat 臂已随对话链剔除，member-id 不再消费；保留它只为不破坏既有调用方的命令行形状。
+    ap.add_argument("--member-id", type=int, default=1, help="(已不消费，仅为兼容旧命令行保留)")
     # token 上限要给足：step-3.5-flash 是思考型模型，推理动辄 3000 字以上，上限太小时输出预算全花在推理上，
     #    拿回来的是没有 JSON 对象的空答案。这里留 None 表示取 nightly_rules.json 里的值。
     ap.add_argument("--answer-max-tokens", type=int, default=None)
@@ -867,10 +746,7 @@ async def main(argv: list[str] | None = None) -> int:
     #    不要在这里另建 httpx 客户端或 LlmStream：一旦有第二套装配，产品链的故障表现和评测看到的就是两回事。
     async with product_lifespan(product_app):
         state = product_app.state
-        answerers = natural_answerers(
-            llm=state.llm, cs_graph=state.cs_graph, search=state.search, insight=state.insight,
-            marketing=state.marketing, member_id=args.member_id,
-            answer_max_tokens=answer_max_tokens)
+        answerers = natural_answerers(search=state.search, insight=state.insight)
 
         async def answer_fn(case: Case) -> str:
             # 账本金额要到调用返回后才更新，所以每一发之前先投影一次；出回复那一发由产品链自己记账，这里不重复记。
@@ -887,7 +763,7 @@ async def main(argv: list[str] | None = None) -> int:
             return await collect_and_record(state.llm_no_retry, judge_messages(case, reply),
                                             judge_max_tokens, JUDGE_CAPABILITY)
 
-        print(f"nightly: 产品图已装配（member_id={args.member_id}，"
+        print(f"nightly: 产品链已装配（"
               f"检索={'已配' if state.search is not None else '未配'}，smoke={args.smoke}）")
         smoke_cases = load_smoke_cases(args.smoke)
         struct_cases = load_structured_cases(args.structured)

@@ -1996,3 +1996,12 @@ IT 合跑账面：现证仍是 **134**（09-27 15:47），本批 +1 条 ⇒ 下�
 - **⑥ 四件运维耐久项继续挂账**：24h 耐久（已随 L1g 功能验收口径豁免）、检测器账号拆分、L1e 采样率/容量/保留期实测、（见 §R9）——无新授权不排期。
 - **独立巡检常驻部署**：部署包已交但**不在用户机器上擅自挂常驻**（先例 = 批287 每日备份计划任务按用户令删除、「要挂由用户明说」）；部署需要目标环境与用户明示授权，本线只保持部署包可用。
 - **同日顺手收口**：① ActionRegistryIT 欠跑补齐（17/17，M12a 卡面欠账清零）；② IT 合跑按用户令解冻一枪重取基线（读数见 §R9 与 docs/testing.md）。
+
+## D114(C 端 AI 客服/导购对话主链路整体剔除：mall-ai `/chat/stream` 与对话图 20 个模块 + Java 偏好链 + 运营对话票口与 AI 营销确认口 + 对话评测资产；票系统/AI 搜索/MallOps/评论分析/text2sql 全保留) 2026-11-08 用户令「我现在想要将本项目中的对话Agent主链路进行剔除」⇒ 本会话落码
+
+- **范围（Python 侧）**：删 `app/agents/{cs,intent_nn,shopping_guide,query_rewrite}`、`chains/marketing`、`state/checkpoint/retention/frames/langfuse_report`、`tools/order_tools`、`memory/preference`、`retrieval/rerank_l2` 共 13 模块；`main.py` 摘 `/chat/stream` 与对话装配（routes_ops 懒 import 的 `_internal_token_matches/_reject_ticket/_request_id/_stream_headers/TICKET_EXPIRED_CODE` 五符号保留）；删 jobs 6（harvest_cases/problem_stats/intent_*/multi_turn_gen/query_rewrite_batch）+ probes 6（p1/p4/p6/p9/p10/p14）+ 对话测试 20 文件；`nightly_eval` 裁 chat/marketing/rerank_l2 三臂；evals 删 golden_set/intent_set/multi_turn/query_rewrite_* 七件并裁两份 nightly 语料。
+- **范围（Java 侧）**：删 portal 偏好链五件 + Dao.xml（表 `ums_member_ai_preference` **本批不动**，删表另批走 D92 四步硬序）；删 admin `AiTicketController`（运营对话 UI 换票口）、`AiMarketingController` + `MarketingCouponBuilder` + `AiMarketingConfirmRequest`（生产者是对话图 marketing 节点）；**保留** `AiMarketingCouponWriter`/`SmsCouponDiscountWriter`（券域核心在用）与 `AiTicketOperatorRequest`/`PortalAiTicketClient`（MallOps 在用）。
+- **两条保留决策**：① 偏好表暂留（IT 夹具 `it-fixture-member-ai-preference.sql` 摘除、`MallMysqlContainer` EXPECTED_TABLES 100→99）；② `AiTicketService.ISSUED_SCOPE` 收窄为 `(search,)`（AI 搜索够用），`OPERATOR_SCOPE` 与 MallOps 验票一字不动；Python `auth.py` 删 `SCOPE_CHAT/SCOPE_OPERATIONS/is_operator_id`。
+- **连带孤儿登记**：`app/problem_ledger.py` 与 `app.security.redact` 失去生产写入方/唯一 import 方，按决策保留并在 `tests/test_reachability.py` `DEBT_ALLOWLIST` 登记（owner=批剔除对话链）；`app.cost.CAPABILITIES` 的 chat/marketing/rerank_l2 三行是记账命名空间，保留（死行恒 0）。
+- **读数（一手）**：mall-ai pytest **1396 → 1097 passed**（+33 skipped 不变，26.24s，2026-11-08 实测）；门禁 **823 → 786**（common 54 + admin 348 + search 48 + portal 320 + gateway 16，F=E=skip=0，BUILD SUCCESS / 48.587s；-37 = admin -27 [AiTicketControllerPermissionTest 7 + AiMarketingControllerTest 8 + AiEndpointsShapeTest 3 + MarketingCouponBuilderTest 9] + portal -10 [AiPreferenceGuardTest 3 + MemberAiPreferenceWhitelistTest 7]，**因功能剔除非回归**）；IT 合跑 628 照引、下一枪校准。
+- **前端影响**：mall-app-web 的客服 UI 与 `ai-sse.ts` 失去后端（另一仓，不在本批范围）。

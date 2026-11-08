@@ -144,16 +144,13 @@ async def test_business_rejection_without_message_stays_short():
     assert got.detail == "code=500"
 
 
-async def test_write_and_ai_query_paths_keep_the_message_too():
-    """另外两条出口（偏好回写 `_post` / 结构化查询 `ai_query`）与 `_get` 行为一致——三处须同步修改。"""
+async def test_ai_query_keeps_the_server_message():
+    """结构化查询 `ai_query` 的业务拒绝与 `_get` 行为一致：带上服务端 message。"""
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"code": 500, "message": "内部凭据无效", "data": None})
 
     jc = JavaClient(httpx.AsyncClient(transport=httpx.MockTransport(handler)), PORTAL, SEARCH,
                     admin_base_url="http://admin.invalid", internal_token="t")
-
-    wrote = await jc.member_ai_preference_write(12, {"budget": 500})
-    assert wrote.ok is False and wrote.detail == "code=500:内部凭据无效"
 
     asked = await jc.ai_query({"view": "v_ai_product_overview"})
     assert asked.ok is False and asked.detail == "code=500:内部凭据无效"
@@ -195,8 +192,8 @@ async def test_non_json_body_is_partial_instead_of_raising():
     assert len(calls) == 1, "解析失败不是传输错误 ⇒ 不该重试"
 
 
-async def test_post_and_ai_query_non_json_are_partial_too():
-    """另外两条通道（偏好写口 / 结构化查询）与 `_get` 一致：解析失败收敛成 PARTIAL，不抛异常。"""
+async def test_ai_query_non_json_is_partial_too():
+    """结构化查询通道与 `_get` 一致：解析失败收敛成 PARTIAL，不抛异常。"""
     calls: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -205,13 +202,10 @@ async def test_post_and_ai_query_non_json_are_partial_too():
 
     jc = JavaClient(httpx.AsyncClient(transport=httpx.MockTransport(handler)), PORTAL, SEARCH,
                     admin_base_url="http://admin.invalid", internal_token="t")
-    wrote = await jc.member_ai_preference_write(12, {"budget": 500})
-    assert wrote.ok is False and wrote.fallback is FallbackLevel.PARTIAL and wrote.detail == "non-json"
-
     asked = await jc.ai_query({"view": "v_ai_product_sales"})
     assert asked.ok is False and asked.fallback is FallbackLevel.PARTIAL and asked.detail == "non-json"
     assert asked.attempted is True, "真发过请求（attempted 是审计口径）"
-    assert len(calls) == 2, "两条口各一发，解析失败都不重试"
+    assert len(calls) == 1, "解析失败不重试"
 
 
 async def test_ai_query_4xx_is_not_retried():

@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   <li>{@code verify} 把身份返回为保留负段 {@code -adminId}，mall-ai 侧据此认出"这是运营票"；</li>
  *   <li>入参为负必须被拒——否则 {@code -(-3) = 3} 会签出一张带 ai:operations 作用域的会员票，
  *       这是这条链最需要防的越权形态；</li>
- *   <li>对照：会员票不受影响（scope 仍是 {@code [chat, search]}、身份仍是正号）。</li>
+ *   <li>对照：会员票不受影响（身份仍是正号；scope 收窄为 {@code [search]}，chat 档随对话链剔除）。</li>
  * </ol>
  */
 class AiTicketServiceOperatorTest {
@@ -87,7 +87,7 @@ class AiTicketServiceOperatorTest {
 
         AiTicketVerification v = service.verify(member.ticket());
 
-        assertEquals(List.of("chat", "search"), v.scope());
+        assertEquals(List.of("search"), v.scope());
         assertEquals(Long.valueOf(11L), v.memberId());
     }
 }

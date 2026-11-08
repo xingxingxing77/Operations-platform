@@ -28,7 +28,10 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class AiTicketService {
 
-    /** 对话作用域。 */
+    /**
+     * 对话作用域。C 端对话链已剔除（2026-11-08）：会员票不再携带它，
+     * 只有运营票仍带（MallOps 诊断票经 {@code issueForOperator} 签发，见 OPERATOR_SCOPE）。
+     */
     public static final String SCOPE_CHAT = "chat";
     /**
      * 检索作用域，用于 mall-search 的 {@code GET /aiSearch} 转发到 mall-ai 的检索接口。
@@ -36,8 +39,11 @@ public class AiTicketService {
      */
     public static final String SCOPE_SEARCH = "search";
 
-    /** 会员票同时携带对话与检索两个作用域。 */
-    private static final List<String> ISSUED_SCOPE = List.of(SCOPE_CHAT, SCOPE_SEARCH);
+    /**
+     * 会员票只携带检索作用域（AI 搜索取票用）。历史值是 {@code (chat, search)}，
+     * chat 档随对话链剔除收窄；验票侧对多余 scope 的容忍度不变，收窄是签发面收紧、不是验票面放宽。
+     */
+    private static final List<String> ISSUED_SCOPE = List.of(SCOPE_SEARCH);
 
     /**
      * 运营动作作用域。必须与对话作用域分开：只有对话票的会员不能借 AI 发起营销动作。
@@ -46,6 +52,8 @@ public class AiTicketService {
 
     /**
      * 运营票携带对话与运营动作两个作用域，可进入对话接口，也可执行营销动作；不包含检索作用域。
+     * 现阶段唯一消费方是 MallOps 诊断/工作流（{@code OpsDiagnosisController} → {@code PortalAiTicketClient}），
+     * 运营对话 UI 已随对话链剔除，scope 形状保持不动以免牵动 MallOps 验票。
      */
     private static final List<String> OPERATOR_SCOPE = List.of(SCOPE_CHAT, SCOPE_OPERATIONS);
 

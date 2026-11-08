@@ -2981,9 +2981,9 @@ INSERT INTO `ums_menu` VALUES (22, 21, '2020-02-07 16:29:51', '用户列表', 1,
 INSERT INTO `ums_menu` VALUES (23, 21, '2020-02-07 16:30:13', '角色列表', 1, 0, 'role', 'ums-role', 0);
 INSERT INTO `ums_menu` VALUES (24, 21, '2020-02-07 16:30:53', '菜单列表', 1, 0, 'menu', 'ums-menu', 0);
 INSERT INTO `ums_menu` VALUES (25, 21, '2020-02-07 16:31:13', '资源列表', 1, 0, 'resource', 'ums-resource', 0);
--- 🔴 批335（2026-10-13）：本文件是 2023 上游样板，下面这行是**我们自己**的产品配置（2026-10-04 只插进过现库）。
---    不加它 ⇒ 从种子重灌会丢掉「AI 营销助手」入口（菜单树由 ums_role_menu_relation 驱动，见 ums_role_menu_relation 段末同批那行）。
-INSERT INTO `ums_menu` VALUES (28, 12, '2026-10-04 19:15:00', 'AI 营销助手', 1, 5, 'aiMarketing', 'product-list', 0);
+-- 🔴 2026-11-08 剔除对话链（mall-dev 决策 D114）：批147 插入、批335 写进种子的「AI 营销助手」菜单行（id=28）
+--    已从现库 DELETE（本台账第 29 行），前端路由/页面同批摘除（mall-admin-web 2604596）⇒ 种子同步摘除，
+--    从种子重灌不再复活死菜单。历史形状见本台账第 29 行与备份件。
 
 -- ----------------------------
 -- Table structure for ums_permission
@@ -3167,10 +3167,8 @@ INSERT INTO `ums_role_menu_relation` VALUES (123, 1, 3);
 INSERT INTO `ums_role_menu_relation` VALUES (124, 1, 4);
 INSERT INTO `ums_role_menu_relation` VALUES (125, 1, 5);
 INSERT INTO `ums_role_menu_relation` VALUES (126, 1, 6);
--- 🔴 批335（2026-10-13）：与 ums_menu 段那行 (28, …) 配套 —— 只绑 role 5（超级管理员），
---    口径 = 营销节兄弟页 12/13/14/16/17~20 全部只绑 role 5。⛔ 别照现库把 role 7/8/9 的 18 行抄进来：
---    现库那些是**孤儿行**（ums_role 里没有 7/8/9），种子保持干净。
-INSERT INTO `ums_role_menu_relation` VALUES (156, 5, 28);
+-- 🔴 2026-11-08 剔除对话链：与上面 ums_menu 段 (28, …) 配套的授权行 (156, 5, 28) 同批从现库 DELETE
+--    （本台账第 29 行）并从种子摘除。批335 当时担心的 role 7/8/9 孤儿授权行在 2026-11-08 现库不存在。
 
 -- ----------------------------
 -- Table structure for ums_role_permission_relation

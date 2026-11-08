@@ -102,6 +102,6 @@ def iter_embedded_objects(text: str) -> Iterator[dict]:
 def first_json_object(text: str) -> str | None:
     """只取第一个括号配对完整的 `{...}`，不做围栏特殊处理；找不到返回 None。
 
-    供「先取形状、再单独校验」的调用方使用（`comment_analysis` / `rerank_l2`）。
+    供「先取形状、再单独校验」的调用方使用（`comment_analysis`）。
     """
     return next(iter_json_objects(text), None)

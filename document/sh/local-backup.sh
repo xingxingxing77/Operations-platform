@@ -49,7 +49,7 @@ if running cm-mysql; then
        --single-transaction --routines --triggers --set-gtid-purged=OFF \
        --default-character-set=utf8mb4 --databases mall' 2>/dev/null | gzip > "$DEST/mall-$D.sql.gz"; then
     n=$(docker exec cm-mysql sh -c 'MYSQL_PWD=$MYSQL_ROOT_PASSWORD mysql -uroot -N -B -e "select count(*) from information_schema.tables where table_schema=\"mall\""')
-    say "  [OK] mysql  $DEST/mall-$D.sql.gz  $(stat -c %s "$DEST/mall-$D.sql.gz") B  对象数=$n（期望 103）"
+    say "  [OK] mysql  $DEST/mall-$D.sql.gz  $(stat -c %s "$DEST/mall-$D.sql.gz") B  对象数=$n（期望 104）"
     # 🔴 MO-M1f 校准：期望值 85 → **94**（MallOps 的 ops 九表自 MO-M1d 起在册，见 docs/database/schema-changes.md 的 MO-M1 节）。
     # 🔴 2026-10-17 08:1x 校准：94 → **95**。多出的那一枚 = `ops_trade_event`（D104-7b 落库，M9 支付域事件台账表），
     #    出处 = `docs/database/schema-changes.md:587` 那句「改前/改后 information_schema.tables **逐名 diff：只多 ops_trade_event**」
@@ -65,7 +65,11 @@ if running cm-mysql; then
     #    `ops_observation_snapshot`（L1b/d/f，出处 docs/database/schema-changes.md 第 24 行）。
     # 🔴 2026-10-25 09:3x 校准：101 → **102 → 103**（中间 102 是 L4c job_heartbeat 的读数差沿革）；
     #    本轮新增 `ops_trace_link`（L1c，schema-changes 第 26 行）。
-    n=$((n+0)); [ "$n" = 103 ] || { say "  [!!] MySQL 对象数不是 103，检查"; fail=$((fail+1)); }
+    # 🔴 2026-11-08 校准：103 → **104**。多出的一枚 = `ums_member_ai_preference`（批142 落库，schema-changes 第 9 行；
+    #    当时该批走的是临时快照没回来校准本行——不是漏表，方向是多一张在册表）。
+    #    🔴 同日稍后：对话链剔除批 DROP 了该表（schema-changes 第 30 行）⇒ 现库对象数回到 103。
+    #    ⛔ 再把期望改回 103/104 去「让备份绿」——期望值跟着已登记的 DDL 走，每次调都要能指回登记行。
+    n=$((n+0)); [ "$n" = 104 ] || { say "  [!!] MySQL 对象数不是 104，检查"; fail=$((fail+1)); }
     need_size mysql "$DEST/mall-$D.sql.gz" 20000
   else
     say "  [!!] mysqldump 失败"; fail=$((fail+1))
@@ -140,8 +144,12 @@ if running cm-es; then
   # 🔴 2026-10-25 L1c：Zipkin 以 ES 为存储（`zipkin-span-<date>`，含历史日索引）⇒ 备份面 +Zipkin 索引数。
   kb=$(docker exec cm-es curl -s 'http://localhost:9200/_cat/indices/ai_ops_runbook_v*?h=index' 2>/dev/null | wc -l)
   zipkin=$(docker exec cm-es curl -s 'http://localhost:9200/_cat/indices/zipkin-*?h=index' 2>/dev/null | wc -l)
-  expected=$((6 + kb + zipkin))
-  l=$(wc -l < "$DEST/es-indices-$D.txt"); [ "$l" = "$expected" ] || { say "  [!!] es-indices 行数=$l（期望 $expected = 6 + KB $kb + Zipkin $zipkin）"; fail=$((fail+1)); }
+  # 🔴 2026-11-08：+ops-logs-*（L1e 日志船按日索引，2026-10-25/26 真跑产生两枚）——
+  #    期望口径从「固定集合」改成「分类动态计数」：按日滚动的三族（KB 版本/Zipkin/ops-logs）
+  #    都动态数，新的一天新索引不再假红（今天 12≠10 就是日期滚动撞上硬编码）。
+  opslogs=$(docker exec cm-es curl -s 'http://localhost:9200/_cat/indices/ops-logs-*?h=index' 2>/dev/null | wc -l)
+  expected=$((6 + kb + zipkin + opslogs))
+  l=$(wc -l < "$DEST/es-indices-$D.txt"); [ "$l" = "$expected" ] || { say "  [!!] es-indices 行数=$l（期望 $expected = 6 + KB $kb + Zipkin $zipkin + ops-logs $opslogs）"; fail=$((fail+1)); }
 else
   say "  [--] cm-es 没在跑，跳过"; skip=$((skip+1))
 fi

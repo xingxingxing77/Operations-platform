@@ -1,4 +1,6 @@
 # AI 面的零结果率 / 降级率底账（批295 · 战役 C3）
+> 🔴 **2026-11-08 剔除对话链（见 `docs/decisions.md` D114）**：账本写入方与量具 `jobs/problem_stats.py`、收编作业 `jobs/harvest_cases.py` 已随链剔除；
+> `app/problem_ledger.py`（账本本体）按决策保留、登记为 reachability 欠账（tests/test_reachability.py DEBT_ALLOWLIST）。本文历史读数照旧。
 
 > **这份文件回答一个问题**：「AI 这一跳今天降级了多少次、都是哪一类原因、有多少轮是"按设计答不出'"——
 > 怎么一条命令读出来」。⛔ 它不是效果指标（那些在 `docs/testing.md` §79~§99），也不是延迟（`ai-stage-latency.md`），

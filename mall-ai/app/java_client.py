@@ -175,33 +175,6 @@ class JavaClient:
             self._faq_cache = (now, got)
         return got
 
-    async def order_query(self, member_id: int, *, status: int = -1, page_num: int = 1,
-                          page_size: int = 5) -> ReadResult:
-        """按会员读订单（智能客服用）。
-
-        `member_id` 只能来自票据（`grant.member_id`），绝不能来自用户输入或请求体，
-        否则这个接口就变成"谁都能查别人的订单"。
-        走 `/internal/**`，必须携带内部令牌（本类的 `internal_token`）。
-        """
-        return await self._get("order_query", self._portal, "/internal/order/query",
-                               {"memberId": int(member_id), "status": status,
-                                "pageNum": page_num, "pageSize": page_size}, internal=True)
-
-    async def member_ai_preference(self, member_id: int) -> ReadResult:
-        """读会员的 AI 跨会话偏好。`member_id` 只能来自票据（`grant.member_id`）。
-
-        没有偏好、或会员已自助清除时，返回**成功且 data 为空对象**（Java 侧把这两种"没有"
-        都收敛成空 Map）——这与"读不到"（`ok=False`）必须区分开：前者是正常状态，
-        后者才需要标记降级。
-        """
-        return await self._get("member_ai_preference", self._portal, "/internal/ai/preference",
-                               {"memberId": int(member_id)}, internal=True)
-
-    async def member_ai_preference_write(self, member_id: int, preferences: Mapping[str, object]) -> ReadResult:
-        """写回偏好。白名单之外的键由 Java 侧丢弃 —— 模型抽取出的内容不允许原样写入数据库。"""
-        return await self._post("member_ai_preference_write", f"{self._portal}/internal/ai/preference",
-                                {"memberId": int(member_id), "preferences": dict(preferences)}, internal=True)
-
     async def ai_query(self, query: Mapping[str, object]) -> AiQueryResult:
         """把结构化查询对象交给 admin 侧的查询闸门执行（`POST /internal/ai/query`）。
 
@@ -288,27 +261,3 @@ class JavaClient:
             return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL, detail=_biz_detail(body))
         return ReadResult(tool, ok=True, data=body.get("data"), fallback=FallbackLevel.NONE)
 
-    async def _post(self, tool: str, url: str, body: Mapping[str, object], *,
-                    internal: bool = True) -> ReadResult:
-        """写接口（目前只有偏好回写）。处理方式与 `_get` 一致：超时、重试、三档 fallback，不向调用方抛异常。"""
-        if internal and not self._internal:
-            return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL, detail="internal-token-not-configured")
-        headers = {"X-Mall-Internal-Token": self._internal} if internal else {}
-        try:
-            async for attempt in AsyncRetrying(
-                    stop=stop_after_attempt(self._attempts),
-                    wait=wait_exponential_jitter(initial=0.05, max=0.5),
-                    retry=retry_if_exception_type(httpx.TransportError),   # 同 `_get`：只重试传输类错误，4xx 不重试
-                    reraise=True):
-                with attempt:
-                    resp = await self._http.post(url, json=dict(body), timeout=READ_TIMEOUT, headers=headers)
-                    resp.raise_for_status()
-                    parsed = resp.json()
-        except httpx.HTTPError as e:
-            return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL, detail=f"{type(e).__name__}")
-        except ValueError:
-            # 同 `_get`：响应解析失败时收敛成 PARTIAL，不向调用方抛异常
-            return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL, detail="non-json")
-        if not isinstance(parsed, Mapping) or parsed.get("code") != 200:
-            return ReadResult(tool, ok=False, fallback=FallbackLevel.PARTIAL, detail=_biz_detail(parsed))
-        return ReadResult(tool, ok=True, data=parsed.get("data"), fallback=FallbackLevel.NONE)

@@ -1,35 +1,25 @@
-"""政策问答语料工具：回答政策类问题前，必须走 `corpus=faq` 检索拿到 `cms_help` 表原文。
+"""词面证据判断工具：判定"查询的字面有没有出现在候选文本里"。
 
-为什么需要一道"证据校验"而不是直接看有没有命中：
-   faq 面的 BM25 查询用 `minimum_should_match: 1`，只要命中一个词 ES 就返回结果，
-   所以"其实没查到"几乎不会表现为零命中。不加这道校验，用户随口编一个政策问题
-   （如"你们支持以旧换新吗"）也会捞回一条不相关的 FAQ，并被当成"原文"答出去——
-   这正是本工具要防止的：不允许 LLM 拿不相关的 FAQ 或自身常识回答售后政策。
-
-门槛用的是词面重叠，不是分数阈值：`hits[].score` 是 RRF 融合分（由名次导出的量，不是相似度），
-拿它当阈值曾在精排质量判断上导致过误判。词面重叠可解释，也能离线复现判定结果。
+门槛用的是词面重叠，不是分数阈值：检索侧 `hits[].score` 是 RRF 融合分（由名次导出的量，
+不是相似度），拿它当阈值曾在质量判断上导致过误判。词面重叠可解释，也能离线复现判定结果。
 
 词面重叠分两档：中文 2-gram + ASCII/混排词 token（如 `T恤`、`4K屏`、`16G`）。
 有意不做同义词折叠：实测把 `ALIASES` 里的同义词双向折叠进证据判断后，大量对题文档反而被误杀；
 同义词应该放在归一层处理（见 `app/retrieval/service.py` 缓存键的注释："规范词进键、字面词进检索式"）。
+
+历史：本模块曾为政策问答（`search_policy`，要求拿 `cms_help` 原文作答、不允许 LLM 拿不相关
+FAQ 或自身常识回答售后）提供"原文作答"的证据门槛；该入口已随 C 端对话链剔除，
+这里的证据判断保留给洞察（`app/insight.py`）与运维工具（`app/tools/ops_tools.py`）复用。
 """
 
 from __future__ import annotations
 
 import re
 
-from app.retrieval.service import HybridSearch, SearchUnavailable
-
 # 词面匹配用的两枚正则：纯 ASCII 词段，以及「ASCII 段 + 紧邻的 1~2 个汉字」（`T恤` / `4K屏` / `16G`）
 _WORD_RUN = re.compile(r"[a-z0-9]+")
 _MIXED_RUN = re.compile(r"([a-z0-9]+)([一-鿿]{1,2})")
 _MIN_WORD_TOKEN_LEN = 2
-
-# 查不到时的原因标记（供日志与测试使用；面向用户的提示语在 `app/agents/cs.py`，只有一份）
-REASON_NO_SEARCH = "no-search"
-REASON_NO_HIT = "no-hit"
-REASON_NO_EVIDENCE = "no-evidence"
-REASON_UNAVAILABLE = "search-unavailable"
 
 
 def cjk_bigrams(text: str) -> set[str]:
@@ -82,29 +72,3 @@ def has_evidence(query: str, text: str) -> bool:
     if grams and grams & cjk_bigrams(text):
         return True
     return bool(word_tokens(query) & word_tokens(text))
-
-
-async def search_policy(search: HybridSearch | None, query: str, *, top_k: int = 3,
-                        rows: dict[int, str] | None = None) -> dict:
-    """返回 `{hit, text, faqId?, score?, reason?, textSource?}`；`hit=False` 时 `text` 为空，调用方不应编造内容。
-
-    `rows` 是 `{faq_id: 整行正文}`，来自 admin 的 `/internal/help/faq` 接口。给了它就优先返回整行：
-    向量索引按 chunk 存储，命中的是片段，而本工具的契约是拿 `cms_help` 原文作答。
-    证据校验仍然针对命中片段做（判断"检索到的内容是否切题"），与"最终返回什么"是两回事；
-    整行取不到（该接口未配置 / 索引比库新）时退回片段，并把 `textSource="chunk"` 带出去，
-    让这次降级可观测，而不是静默降低质量。
-    """
-    if search is None:
-        return {"hit": False, "text": "", "reason": REASON_NO_SEARCH}
-    try:
-        hits = await search.search_texts(query, "faq", top_k=top_k)
-    except SearchUnavailable as e:
-        return {"hit": False, "text": "", "reason": f"{REASON_UNAVAILABLE}:{type(e).__name__}"}
-    if not hits:
-        return {"hit": False, "text": "", "reason": REASON_NO_HIT}
-    for hit in hits:
-        if has_evidence(query, hit.get("text", "")):
-            full = (rows or {}).get(int(hit.get("id"))) if rows else None
-            return {"hit": True, "text": full or hit["text"], "faqId": hit["id"], "score": hit["score"],
-                    "reason": "evidence", "textSource": "row" if full else "chunk"}
-    return {"hit": False, "text": "", "reason": REASON_NO_EVIDENCE}

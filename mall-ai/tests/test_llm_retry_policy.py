@@ -5,8 +5,8 @@
 1. 上游请求数：两枚 `LlmStream` 在 429 上的行为必须不同——默认策略下上游共收到 3 发
    （SDK `max_retries=2`），`max_retries=0` 只收到 1 发。断言的是 transport 实际
    收到几发请求，不是"客户端返回得快"——后者在单测里恒真，不构成证据。
-2. 装配归属：洞察 / 评价分析 / L2 三处必须注入 `llm_no_retry`；chat 那一路保留 SDK
-   默认重试——用户盯着屏幕的流式输出，遇 429 立刻断给用户看，比让 SDK 多重试两次更糟。
+2. 装配归属：旁路生成（洞察 / 评价分析）必须注入 `llm_no_retry`（快失败）。
+   （历史上还有第三处 L2 与用户盯屏的 chat 那一路，均随对话链剔除。）
 3. 证据门槛：检索命中 1 条但查询与标题词面零重叠 ⇒ 不生成内容，且一次 LLM 都不调
    （与「命中 0 条」走同一支）。
 """
@@ -59,20 +59,13 @@ async def test_zero_retries_hits_upstream_exactly_once():
 
 
 def test_bypass_consumers_use_the_no_retry_client(build_app):
-    """装配归属检查（`build_app` 与 `main.lifespan` 同形）。
-
-    chat 那一路（`app.state.llm`）必须是未改动的默认策略——把它也改成 0 会让用户直接看见 429。
-    """
+    """装配归属检查（`build_app` 与 `main.lifespan` 同形）：旁路生成全部注入快失败客户端。"""
     app = build_app()
-    assert app.state.llm.max_retries is None, "chat 那一路要保留 SDK 默认重试（D75 明写）"
     assert app.state.llm_no_retry.max_retries == 0
-    assert app.state.llm is not app.state.llm_no_retry
     assert app.state.insight._llm is app.state.llm_no_retry
     assert app.state.analyzer._llm is app.state.llm_no_retry
-    assert app.state.l2._llm is app.state.llm_no_retry
-    # 2026-10-26：诊断臂关思考（推理 token 耗尽 1200 的修复），chat 那一路保持开思考
+    # 2026-10-26：诊断臂关思考（推理 token 耗尽 1200 的修复）
     assert app.state.llm_no_retry._disable_thinking is True
-    assert app.state.llm._disable_thinking is False
 
 
 class _SpyLlm:

@@ -1,4 +1,5 @@
 # AI 检索链的分段延迟底账（批293 · 战役 C1）
+> 🔴 **2026-11-08 剔除对话链（见 `docs/decisions.md` D114）**：被量对象（A4 导购那一跳）已整体摘除；分段延迟量具 `probes/p13_stage_latency.py`（检索面）保留。本文读数照旧（历史档案）。
 
 > **这份文件回答一个问题**：A4 导购那一跳里，"慢"到底慢在哪一段。⛔ 不是端到端 P99 的口径（那个数在
 > `jobs/bench_eval.py` 的 `wallSeconds` 与 `app/main.py` 的 `first_token_ms` 上各有归属），也不是效果指标

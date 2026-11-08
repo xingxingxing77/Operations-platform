@@ -63,8 +63,8 @@ class LlmStream:
         self.max_retries = max_retries       # 只读回显：装配处和测试直接读这个属性，不从 SDK 内部挖值
         # 成本分账的原料：StepFun 在最后一个流式块里带 usage，这里顺手接住。
         # 存放位置必须是每实例一个 ContextVar，而不是普通实例字段：同一枚实例会被并发请求
-        # 共用（app.state.llm 全进程只有一枚），普通字段下两条流互相覆盖，usage 会记到别人
-        # 头上（串账）。ContextVar 按任务隔离，各请求读到自己那份；读点（cost/rerank_l2/main）不用改。
+        # 共用（insight / 评价分析等旁路生成共用同一枚 llm_no_retry），普通字段下两条流互相
+        # 覆盖，usage 会记到别人头上（串账）。ContextVar 按任务隔离，各请求读到自己那份。
         self._usage_var: ContextVar[dict | None] = ContextVar(f"llm_last_usage_{id(self)}", default=None)
         # 同理的第二个观测位：本次调用的 `finish_reason`（"length" = 被 max_tokens 截断，
         # 正文为空的推理耗尽就是这个形状）。同样用 ContextVar 而不是普通实例字段，防并发串账。

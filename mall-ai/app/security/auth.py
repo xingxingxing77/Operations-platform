@@ -17,29 +17,10 @@ from app.security.ai_ticket import Claims
 
 LOGGER = logging.getLogger("mall-ai.audit")
 
-# 对话通道需要的权限串。契约里 scope 是数组，目前只有这一个取值。
-SCOPE_CHAT = "chat"
-# /retrieval/search 需要的权限。单独定义而不是复用 chat：
-# 复用会把"能对话"当成"能拉全库检索结果"，正是要避免的越权面。
+# /retrieval/search 需要的权限（检索侧拉全量结果）。
+# 历史上它与对话 scope（chat）分立，防"能聊天"被当成"能拉全库检索结果"的越权面；
+# 对话链剔除后会员票只签发这一个 scope，分立语义仍在（见 docs/decisions.md）。
 SCOPE_SEARCH = "search"
-# 营销建议（运营动作）需要的权限，必须与 chat 分开——
-# 会员拿着 chat 票就能让 AI 出券建议、再骗运营去点确认，等于把"能聊天"当成了"能发起营销动作"。
-SCOPE_OPERATIONS = "ai:operations"
-
-#: 运营票在票里没有独立字段：`sub` 仍是整数，负号段保留给运营（`sub = -adminId`）。
-#: 选它而不是给 `Claims` 加一个 `operator_id` 字段，两条理由：
-#: ① 会员 id 是自增主键、恒为正，负段不可能与会员撞号；
-#: ② 失败方向安全——万一哪处漏了会员域守卫，拿 `-3` 去查会员只会查到空，不会查到别人的数据。
-#: 判定只此一处（:func:`is_operator_id`），不要在别处再写一遍 `< 0`。
-OPERATOR_ID_MAX = -1
-
-
-def is_operator_id(member_id: int | None) -> bool:
-    """票上的 `sub` 落在保留负段，说明这是运营票而不是会员票。
-
-    `None` 不算运营：那是票里压根没有身份，属于坏票，应该在验票那层就被挡掉。
-    """
-    return member_id is not None and member_id <= OPERATOR_ID_MAX
 
 
 class ScopeDenied(Exception):

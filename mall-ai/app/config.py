@@ -29,16 +29,14 @@ REQUIRED_KEYS = (
     "mall.ai.portal.base-url",
 )
 
-# 这四个键的值只在环境变量里；dataId 内容中一旦出现，直接拒绝启动。
+# 这些键的值只在环境变量里；dataId 内容中一旦出现，直接拒绝启动。
 # 不提供默认值：required=True 的键缺失即启动失败，与 Java 侧加密存放凭据是同一纪律。
-# required=False 的两项是可选能力，缺失只降级、不影响启动：
-#   · mall.ai.langfuse.secret-key：缺失只是关闭 trace 上报，服务照常起；
+# required=False 的项是可选能力，缺失只降级、不影响启动：
 #   · mall.ai.ticket.secret：自签短期票的 HMAC 密钥，缺失只是票改走 Java 侧回源校验
 #     （见 `app/ticket.py` 的选路注释）。它是"配了才启用"的能力键，所以不设为必填。
 ENV_KEY_SOURCE = {
     "mall.ai.llm.api-key": ("MALL_AI_LLM_API_KEY", True),
     "mall.ai.internal.token": ("MALL_AI_INTERNAL_TOKEN", True),
-    "mall.ai.langfuse.secret-key": ("MALL_AI_LANGFUSE_SECRET_KEY", False),
     "mall.ai.ticket.secret": ("MALL_AI_TICKET_SECRET", False),
 }
 
@@ -67,33 +65,11 @@ OPTIONAL_KEYS = (
     # 评价分析的单请求 token 上限与单次等待上限（限额类配置，未配置时用代码默认值，见下方字段）
     "mall.ai.analysis.max-tokens",
     "mall.ai.analysis.timeout-seconds",
-    # 云端 listwise 精排（L2）的五道限额（并发 / 日调用数 / 日 token / 单请求 token / 单次等待）。
-    # 与 insight/analysis 同类：是限额不是密钥，未配置用代码默认值，不允许因此启动失败。
-    #    也故意不设 enabled 开关：L2 的启用由这五个键的实际取值与接线决定，
-    #    多一个开关就多一处可能与现场配置不一致的状态（配置保持单一来源）。
-    "mall.ai.rerank.l2.max-concurrency",
-    "mall.ai.rerank.l2.max-calls-per-day",
-    "mall.ai.rerank.l2.max-tokens-per-day",
-    "mall.ai.rerank.l2.max-tokens",
-    "mall.ai.rerank.l2.timeout-seconds",
-    # Langfuse trace 上报的三项配置。同样不放进 REQUIRED_KEYS：
-    # 缺了只是关闭观测（`app/langfuse_report.py` 的 build_client 返回 None），对话链路照常；
-    # 若把它们改成必填，服务会因为可选功能没配而直接起不来。
-    # secret-key 属密钥类，已改由环境变量注入（见 ENV_KEY_SOURCE），不进 .env 也不进日志
-    #（`fingerprint()` 只报主机与"三项是否配齐"）。
-    "mall.ai.langfuse.host",
-    "mall.ai.langfuse.public-key",
-    "mall.ai.langfuse.secret-key",
     # 会员级请求限流（`app/rate_limit.py`）。默认值是 20 而不是 0，与下面两条成本告警线
     # （`ai_cost_alert_*`，0=关闭）刻意不同：告警线只是记账，而这是花钱路径上的天花板——
     # 没配也必须有一道，同上面 insight 限额"给默认值是刻意的"那条理由。
     "mall.ai.rate-limit.member.requests-per-minute",
     "mall.ai.rate-limit.window-seconds",
-    # checkpoint 保留期（`app/retention.py`）。默认 30 天，0 = 关闭清理，方向与限流那条相反：
-    # 限流是花钱路径的天花板，必须有默认值；而删除用户数据宁可给一个明确的默认档
-    #（30 天远超任何一轮对话的续问间隔），也不要"没配就不删"——不删才是无声的无界个人数据堆积。
-    "mall.ai.checkpoint.retention-days",
-    "mall.ai.checkpoint.sweep-interval-seconds",
     # 运营异常检测器的阈值/窗口/批次 + 本机库落点。全部是限额类配置（未配置即用默认值，不因此启动失败）；
     # 数据库口令（ops_reader/ops_writer）不在这里——只走环境变量（同 ENV_KEY_SOURCE 纪律，见 app/db_ops.py）。
     "mall.ops.detect.grace-minutes",
@@ -174,32 +150,14 @@ class Settings:
     rerank_base_url: str | None = None
     rerank_candidates: int = 20
     rerank_timeout_seconds: float = 8.0
-    # L2 云端 listwise 精排（复用 `mall.ai.llm.*` 那套客户端与端点）。
-    # 五个值都是限额：在途并发上限（超了不发请求）/ 日调用数上限 / 日 token 上限 /
-    #    单请求 `max_tokens` / 单次等待上限。默认值刻意保守——它们是这条花钱路径上唯一的天花板。
-    l2_max_concurrency: int = 5
-    l2_max_calls_per_day: int = 200
-    l2_max_tokens_per_day: int = 300_000
-    l2_max_tokens: int = 2000
-    l2_timeout_seconds: float = 12.0
     # 成本分账的告警线（0 = 关闭）。不是密钥、缺省不影响启动；到线只打 WARNING 日志，不做硬拦截。
     ai_cost_alert_total_tokens: int = 0
     ai_cost_alert_calls_per_capability: int = 0
-    # Langfuse trace 上报三项（见 OPTIONAL_KEYS 那段注释）。
-    #    三个都齐才构造客户端；缺任一 = 观测关闭，不是启动失败，也不会产生"上报失败"。
-    # trace id 不在这里配置：`done.traceId` 与日志里的 `trace_id=` 就是 trace id 本身。
-    langfuse_host: str | None = None
-    langfuse_public_key: str | None = None
-    langfuse_secret_key: str | None = None
     # 会员级请求限流（`app/rate_limit.py`）。不提供"0 = 关闭"档位：这是花钱路径的天花板，
-    # 缺省必须有值（20 次/分钟：一轮对话流式实测 3~40 秒，正常会员碰不到；最坏情况也从"无界"
-    # 收敛为每小时 1200 次生成/会员）。注意这是单个 worker 进程的数，多进程部署时各自的桶独立，
-    # 边界见 rate_limit.py 文件头。
+    # 缺省必须有值（20 次/分钟：正常调用方碰不到；最坏情况也从"无界"收敛为每小时 1200 次/会员）。
+    # 注意这是单个 worker 进程的数，多进程部署时各自的桶独立，边界见 rate_limit.py 文件头。
     member_requests_per_minute: int = 20
     rate_limit_window_seconds: float = 60.0
-    # checkpoint 保留期两枚（见 OPTIONAL_KEYS 那段注释：0 = 关闭清理，缺省 30 天 / 一天一扫）。
-    checkpoint_retention_days: int = 30
-    checkpoint_sweep_interval_seconds: float = 86_400.0
     # 运营异常检测器（`jobs/ops_detect.py`）：阈值/窗口/批次——都是限额不是凭据，缺省即生效值。
     # grace 30 分钟按运维方案定；timeout 120 分钟等于 oms_order_setting 表里 normal_order_overtime 的值
     #（检测器只读账号没有该表授权 ⇒ 用配置解耦，不硬编码进 SQL）。
@@ -265,25 +223,12 @@ class Settings:
             "ticketSecretSet": "Y" if self.ticket_secret else "N",
             "rerankBaseHost": _host(self.rerank_base_url) if self.rerank_base_url else "unset",
             "rerankCandidates": str(self.rerank_candidates),
-            "l2MaxConcurrency": str(self.l2_max_concurrency),
-            "l2MaxCallsPerDay": str(self.l2_max_calls_per_day),
-            "l2MaxTokensPerDay": str(self.l2_max_tokens_per_day),
-            "l2MaxTokens": str(self.l2_max_tokens),
             "aiCostAlertTotalTokens": str(self.ai_cost_alert_total_tokens),
             "aiCostAlertCallsPerCapability": str(self.ai_cost_alert_calls_per_capability),
-            # 观测配置只报「三键齐不齐 + host」，key 的长度与值都不打印
-            #（上面 apiKeyLength 那一项是内部 token 的历史写法，新增的字段按本条来）。
-            "langfuseBaseHost": _host(self.langfuse_host) if self.langfuse_host else "unset",
-            "langfuseKeysSet": "Y" if (self.langfuse_host and self.langfuse_public_key
-                                        and self.langfuse_secret_key) else "N",
             # 限流只报配置值（不报运行期的桶数与被拦次数——这个接口反映的是配置形状，
             # 掺进运行计数会让它每个请求都在变，就不再是形状了）。
             "memberRpm": str(self.member_requests_per_minute),
             "rateLimitWindowSeconds": str(self.rate_limit_window_seconds),
-            # 保留期同样只报配置值（不报"上次扫了什么/删了几个"——那是运行计数，
-            # 进这里就不再是配置形状了；那项信息在 retention 自己的 INFO 日志里）。
-            "checkpointRetentionDays": str(self.checkpoint_retention_days),
-            "checkpointSweepIntervalSeconds": str(self.checkpoint_sweep_interval_seconds),
             "dataId": self.data_id,
         }
 
@@ -381,26 +326,15 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         rerank_base_url=_optional(tree, "mall.ai.rerank.base-url"),
         rerank_candidates=_int_or(tree, "mall.ai.rerank.candidates", 20),
         rerank_timeout_seconds=_float_or(tree, "mall.ai.rerank.timeout-seconds", 8.0),
-        l2_max_concurrency=_int_or(tree, "mall.ai.rerank.l2.max-concurrency", 5),
-        l2_max_calls_per_day=_int_or(tree, "mall.ai.rerank.l2.max-calls-per-day", 200),
-        l2_max_tokens_per_day=_int_or(tree, "mall.ai.rerank.l2.max-tokens-per-day", 300_000),
-        l2_max_tokens=_int_or(tree, "mall.ai.rerank.l2.max-tokens", 2000),
-        l2_timeout_seconds=_float_or(tree, "mall.ai.rerank.l2.timeout-seconds", 12.0),
         # 成本告警线两键的读取点：字段、指纹和 `LEDGER.configure()` 的接线早已就位，唯独这里漏了接 ⇒
         # 两键恒为 0、告警永远关闭。0 仍表示"关闭"，它们不是密钥。
         ai_cost_alert_total_tokens=_int_or(tree, "mall.ai.cost-alert-total-tokens", 0),
         ai_cost_alert_calls_per_capability=_int_or(tree, "mall.ai.cost-alert-calls-per-capability", 0),
-        langfuse_host=_optional(tree, "mall.ai.langfuse.host"),
-        langfuse_public_key=_optional(tree, "mall.ai.langfuse.public-key"),
-        langfuse_secret_key=secret_values["mall.ai.langfuse.secret-key"],
         # 会员级请求限流两枚（缺省 20 / 60 = 未配也有一道天花板，见 Settings 那两行的注释）。
         # 与 `ai_cost_alert_*` 的区别要记住：告警线 0 = 只是不提醒，而这里 0 会把限流闸
         #   整个关掉，所以缺省刻意不是 0（显式配 0 = 放行一切，属于需要时人为决定）。
         member_requests_per_minute=_int_or(tree, "mall.ai.rate-limit.member.requests-per-minute", 20),
         rate_limit_window_seconds=_float_or(tree, "mall.ai.rate-limit.window-seconds", 60.0),
-        # checkpoint 保留期两枚（缺省 30 / 86400 = 未配也照样有保留档，理由见 OPTIONAL_KEYS 那段）。
-        checkpoint_retention_days=_int_or(tree, "mall.ai.checkpoint.retention-days", 30),
-        checkpoint_sweep_interval_seconds=_float_or(tree, "mall.ai.checkpoint.sweep-interval-seconds", 86_400.0),
         # 运营异常检测器限额键（见 Settings 那段注释；数据库口令不在这里，走环境变量）
         ops_detect_grace_minutes=_int_or(tree, "mall.ops.detect.grace-minutes", 30),
         ops_detect_batch=_int_or(tree, "mall.ops.detect.batch", 200),

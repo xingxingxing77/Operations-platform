@@ -106,30 +106,8 @@ def test_summary_text_says_price_is_unset_instead_of_inventing_one() -> None:
     assert "未配单价" not in priced
 
 
-async def test_the_real_chat_stream_records_one_call_with_its_tokens(build_app) -> None:
-    from app.cost import LEDGER
-    from tests.conftest import open_stream
-
-    app = build_app(usage=CHAT_USAGE)
-    status, _, _ = await open_stream(app, content="你好呀")
-    assert status == 200
-
-    row = LEDGER.snapshot()["chat"]
-    assert row["calls"] == 1, "接线口径：这一发必须记到 chat 头上"
-    assert row["total_tokens"] == 80 and row["calls_without_usage"] == 0
-
-
-async def test_the_real_chat_stream_without_usage_counts_the_gap(build_app) -> None:
-    """与上一条相反：夹具不设 usage（相当于流式响应停在首个 token 之前），这时缺口的计数必须可见。"""
-    from app.cost import LEDGER
-    from tests.conftest import open_stream
-
-    app = build_app()                       # 默认不设 last_usage
-    await open_stream(app, content="你好呀")
-
-    row = LEDGER.snapshot()["chat"]
-    assert row["calls"] == 1 and row["calls_without_usage"] == 1
-    assert row["total_tokens"] == 0
+# 历史上有两条"真流路记账"接线用例（走 /chat/stream 记 chat 档），随对话链剔除；
+# 端点级的记账接线现在由 test_nightly_eval 的产品链用例与 test_rate_limit 的 insight 用例覆盖。
 
 
 def test_every_declared_capability_has_a_row() -> None:

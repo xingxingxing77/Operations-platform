@@ -175,7 +175,7 @@ async def test_missing_ticket_is_401_with_40101(build_app):
     assert status == 401, "无票必须真 HTTP 401（B-F2）"
 
 
-async def test_chat_only_ticket_is_403(build_app):
+async def test_ticket_without_search_scope_is_403(build_app):
     """票的 scope 不足时返回 403（重新换票也换不来权限），不是 401。"""
     status, _, _ = await post_insight(build_app(scope=("chat",)), payload={"query": "小米"})
     assert status == 403

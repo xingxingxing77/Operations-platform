@@ -1,14 +1,15 @@
 """按会员的请求频率闸。
 
 为什么需要这一件：仓库里原有的限流都不是按人算的——
-`app/cost.py` 里那两条只是进程总量的告警线（到线只打 WARNING，不拦截），
-`app/retrieval/rerank_l2.py` 的五道限额只覆盖 L2 精排那一步。
-于是单个会员连续调用 `/chat/stream` 时，没有任何机制会说"这个人太快了"。
+`app/cost.py` 里那两条只是进程总量的告警线（到线只打 WARNING，不拦截）。
+于是单个会员连续调用花钱的 AI 端点（/retrieval/insight 等）时，
+没有任何机制会说"这个人太快了"。
+（历史上这条闸先挂在 /chat/stream 上，对话链剔除后由 insight 端点继续消费，语义不变。）
 
 三个设计决定沿用仓库内既有模块的做法：
 - 状态保存在进程内（与 `retrieval/cache.py`、`cost.py` 同形，当前部署形态是单进程）；
-- 窗口惰性滚动（参照 `rerank_l2` 的日窗口滚动：不挂 timer、不起常驻任务，访问时才推进）；
-- 返回判定对象而不是抛异常（与 `RerankOutcome` 同形：被拦下的一次零花费，reason 可机读）。
+- 窗口惰性滚动（不挂 timer、不起常驻任务，访问时才推进）；
+- 返回判定对象而不是抛异常：被拦下的一次零花费，reason 可机读。
 
 桶的键只能是 member_id：portal 的 `AiTicketService` 每次发票都用 `UUID.randomUUID()`
 生成新的 sessionId，按 `session_id`/`thread_id` 限流等于让人通过 `POST /member/ai/ticket`

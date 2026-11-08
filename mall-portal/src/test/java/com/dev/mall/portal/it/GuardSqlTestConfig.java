@@ -1,10 +1,8 @@
 package com.dev.mall.portal.it;
 
 import com.dev.mall.model.UmsMember;
-import com.dev.mall.portal.service.MemberAiPreferenceService;
 import com.dev.mall.portal.service.UmsMemberCouponService;
 import com.dev.mall.portal.service.UmsMemberService;
-import com.dev.mall.portal.service.impl.MemberAiPreferenceServiceImpl;
 import com.dev.mall.portal.service.impl.UmsMemberCouponServiceImpl;
 import org.mybatis.spring.annotation.MapperScan;
 import org.mockito.Mockito;
@@ -100,16 +98,6 @@ class GuardSqlTestConfig {
     @Bean
     UmsMemberCouponService umsMemberCouponService() {
         return new UmsMemberCouponServiceImpl();
-    }
-
-    /**
-     * 会员 AI 偏好用例需要真 DAO + 真 MySQL（要验证 {@code uk_member_id} 的 upsert、
-     * {@code delete_status} 的读写两侧与 json 列的行为），但不需要 sa-token/Redis/MQ，
-     * 所以挂进这个最小上下文。不要改成 mock —— mock 出来的只是桩的形状，替代不了真数据库的约束。
-     */
-    @Bean
-    MemberAiPreferenceService memberAiPreferenceService() {
-        return new MemberAiPreferenceServiceImpl();
     }
 
     /** 测试线程的「当前会员」，替代真实现里的 sa-token 会话读取 */

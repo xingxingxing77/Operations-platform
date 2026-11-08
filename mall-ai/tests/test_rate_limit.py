@@ -4,10 +4,12 @@
 "状态码 / 响应头 / 配额被哪一发请求消耗"。最重要的是两条：被拦截的请求零成本，
 以及桶按会员而非按会话计数——后者钉的是 Java 侧 `AiTicketService` 的事实：
 每次换票都生成新的 sessionId，按会话限流等于让人换一次票就重置配额。
+（历史上端点档钉在 /chat/stream 上，对话链剔除后整体改钉 /retrieval/insight——
+两个端点共用同一个桶，闸的语义不变。）
 
 反向验证对照表（若实现被改成这样，对应断言应当失败）：
   1. 摘掉 `if not decision.allowed` 判断 ⇒ 拦截与零成本相关断言一起失败；
-  2. 把闸挪到 `ainvoke` 之后 ⇒ "被拦的那发不调模型"失败；
+  2. 把闸挪到生成调用之后 ⇒ "被拦的那发不调模型"失败；
   3. 桶键换成 `grant.session_id` ⇒ "换票后同会员仍被拦"失败；
   4. 摘掉窗口滚动 ⇒ "窗口过后配额恢复"失败；
   5. 把 0 当"全部拦截" ⇒ "0=关闭"失败；
@@ -26,7 +28,7 @@ from app import main as app_main
 from app.config import parse_config
 from app.cost import LEDGER
 from app.rate_limit import Decision, MemberRateLimiter
-from conftest import GOOD_TICKET, SESSION_ID, make_settings, open_stream, portal_transport
+from conftest import GOOD_TICKET, SESSION_ID, make_settings, portal_transport
 
 GOOD_YAML = """
 mall:
@@ -107,16 +109,32 @@ def test_decision_is_frozen_and_machine_readable():
         got.count = 9      # type: ignore[misc]
 
 
-# ===== 端点档：/chat/stream =====
+# ===== 端点档：/retrieval/insight =====
 
 
-async def test_chat_stream_returns_real_429_with_42901_and_retry_after(build_app):
+async def _post_insight(app, *, ticket: str = GOOD_TICKET,
+                        hits: list[dict] | None = None) -> tuple[int, httpx.Headers, str]:
+    """真走一次 ASGI 调 insight 端点，返回 (status, headers, 原文)。
+
+    hits 缺省给一条带证据的命中（"耳机" 与查询 "跑步耳机" 有词面重叠）⇒ 走到真实生成；
+    传 [] 则服务端按"证据不足"短路（不会调模型，测不了"放行轮花了钱"）。
+    """
+    if hits is None:
+        hits = [{"name": "蓝牙耳机"}]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://ai.invalid") as c:
+        resp = await c.post("/retrieval/insight", headers={"X-AI-Ticket": ticket},
+                            json={"query": "跑步耳机", "corpus": "product", "hits": hits})
+        return resp.status_code, resp.headers, resp.text
+
+
+async def test_insight_returns_real_429_with_42901_and_retry_after(build_app):
     """返回真 HTTP 429（不许包成 200 + 业务码），响应体业务码 = 42901。"""
-    app = build_app(member_rpm=2)
+    app = build_app(member_rpm=2, usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15})
     for _ in range(2):
-        status, _, _ = await open_stream(app)
+        status, _, _ = await _post_insight(app)
         assert status == 200
-    status, headers, text = await open_stream(app)
+    status, headers, text = await _post_insight(app)
     assert status == 429, f"第三发该被拦，实得 {status}"
     assert int(headers.get("retry-after", "0")) > 0
     assert headers.get("x-trace-id"), "这一族响应都要带 traceId（与 401/403 同口径）"
@@ -129,10 +147,10 @@ async def test_limited_turn_costs_zero_llm_calls(build_app, monkeypatch):
     下面两条是调试出来的必要形状，不是天然正确：
     ① 计数版 `stream_text` 必须在 `build_app()` 之后再替换——夹具里的 `install_llm` 也
        替换同一个类属性，先替换会被它覆盖，于是 `calls` 恒空、这条断言恒真；
-    ② `before` 必须取在放行那一轮之后——放行轮本来就该记 1 次 chat，取在它前面会把
+    ② `before` 必须取在放行那一轮之后——放行轮本来就该记 1 次 insight，取在它前面会把
        正常记账读成"没花钱"。
     """
-    app = build_app(member_rpm=1)
+    app = build_app(member_rpm=1, usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15})
     calls: list[int] = []
 
     async def counting_stream(self, messages, max_tokens=None):
@@ -141,33 +159,24 @@ async def test_limited_turn_costs_zero_llm_calls(build_app, monkeypatch):
 
     monkeypatch.setattr(app_main.LlmStream, "stream_text", counting_stream)
     LEDGER.reset()
-    assert (await open_stream(app))[0] == 200
+    assert (await _post_insight(app))[0] == 200
     assert calls == [1], "计数 patch 必须真的生效（否则下面那条断言是恒真的）"
-    before = LEDGER.snapshot()["chat"]["calls"]
+    before = LEDGER.snapshot()["insight"]["calls"]
     calls.clear()
-    assert (await open_stream(app))[0] == 429
+    assert (await _post_insight(app))[0] == 429
     assert calls == [], "红的那一发不许碰到模型"
-    assert LEDGER.snapshot()["chat"]["calls"] == before, "被拦的轮次不进成本账"
-
-
-async def test_within_limit_frame_shape_is_unchanged(build_app):
-    """对照用例：限额内仍是 `delta×N + done` 那套帧序，证明上面两条拦截用例不是恒真分支。"""
-    app = build_app(member_rpm=5)
-    status, headers, text = await open_stream(app, content="你好呀")
-    assert status == 200
-    assert headers.get("content-type", "").startswith("text/event-stream")
-    assert "event: done" in text
+    assert LEDGER.snapshot()["insight"]["calls"] == before, "被拦的轮次不进成本账"
 
 
 async def test_bucket_keys_on_member_across_two_different_tickets(build_app):
     """桶按会员计：同会员换一张票（新 sessionId）仍被拦——依赖"换票就换新 session"的实现事实。"""
     app = build_app(member_rpm=1, session_id=SESSION_ID)
-    assert (await open_stream(app))[0] == 200
+    assert (await _post_insight(app))[0] == 200
     # 换一票：member 不变、session 变（真环境里 POST /ticket 每次都是这个形状）
     await app.state.http.aclose()
     app.state.http = httpx.AsyncClient(
         transport=portal_transport(member_id=997_611, session_id="brand-new-session"))
-    status, _, _ = await open_stream(app, ticket="another-ticket", session_id="brand-new-session")
+    status, _, _ = await _post_insight(app, ticket="another-ticket")
     assert status == 429, "按会话限流等于让人调一次换票就重置配额"
 
 
@@ -175,36 +184,16 @@ async def test_rejected_ticket_and_scope_denied_do_not_consume_quota(build_app):
     """限流闸位于票与权限校验之后：坏票/缺 scope 都不进桶，配额留给合法请求。"""
     app = build_app(member_rpm=1, valid=False)
     for _ in range(10):
-        assert (await open_stream(app))[0] == 401
+        assert (await _post_insight(app))[0] == 401
     assert app.state.member_limiter.stats()["tracked_members"] == 0, "未验身份的请求不许建桶"
     await app.state.http.aclose()
     app.state.http = httpx.AsyncClient(transport=portal_transport())
-    assert (await open_stream(app))[0] == 200, "坏票那十发没消耗掉唯一的额度"
+    assert (await _post_insight(app))[0] == 200, "坏票那十发没消耗掉唯一的额度"
 
-    # 另一半：403（有票但没 chat scope）同样不耗配额
-    app2 = build_app(member_rpm=1, scope=("search",))
-    assert (await open_stream(app2))[0] == 403
+    # 另一半：403（有票但缺 search scope）同样不耗配额
+    app2 = build_app(member_rpm=1, scope=("chat",))
+    assert (await _post_insight(app2))[0] == 403
     assert app2.state.member_limiter.stats()["tracked_members"] == 0
-
-
-# ===== 端点档：/retrieval/insight 与会员桶共用 =====
-
-
-async def _post_insight(app, *, ticket: str = GOOD_TICKET) -> int:
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
-                                 base_url="http://ai.invalid") as c:
-        resp = await c.post("/retrieval/insight", headers={"X-AI-Ticket": ticket},
-                            json={"query": "跑步耳机", "corpus": "product", "hits": []})
-        return resp.status_code
-
-
-async def test_insight_shares_the_member_bucket(build_app):
-    """两个端点共用同一个桶：按端点分别限额会被"换个端点打"绕开（成本记的是同一本账）。"""
-    app = build_app(member_rpm=2, scope=("chat", "search"))
-    assert (await open_stream(app))[0] == 200
-    assert await _post_insight(app) == 200
-    assert (await open_stream(app))[0] == 429
-    assert await _post_insight(app) == 429
 
 
 # ===== 码位与配置面 =====

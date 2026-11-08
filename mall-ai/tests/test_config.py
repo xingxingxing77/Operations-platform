@@ -2,10 +2,11 @@
 
 纯函数测试，不依赖网络与真实凭据；进程级读数（启动服务、连 Nacos、就绪日志）不在本文件覆盖范围。
 
-凭据类配置键 `mall.ai.llm.api-key` / `mall.ai.internal.token` / `mall.ai.langfuse.secret-key` /
-`mall.ai.ticket.secret` 的值不再写入 Nacos dataId，改为环境变量注入（`ENV_KEY_SOURCE`）；
+凭据类配置键 `mall.ai.llm.api-key` / `mall.ai.internal.token` / `mall.ai.ticket.secret` 的值
+不再写入 Nacos dataId，改为环境变量注入（`ENV_KEY_SOURCE`）；
 dataId 里若仍带有这些键则拒绝启动，防止有人把明文密钥发回配置中心。
-前两项必填、缺一即起不来；后两项缺失只是对应能力/观测降级、不阻止启动 —— 来源换了，性质没换。
+前两项必填、缺一即起不来；最后一项缺失只是对应能力降级、不阻止启动 —— 来源换了，性质没换。
+（历史键 `mall.ai.langfuse.secret-key` 已随对话链剔除，2026-11-08。）
 """
 
 from __future__ import annotations
@@ -65,7 +66,6 @@ def test_blank_env_value_counts_as_missing():
      GOOD.replace("      model: step-3.5-flash\n",
                   "      model: step-3.5-flash\n      api-key: leaked\n")),
     ("mall.ai.internal.token", GOOD + "    internal:\n      token: leaked\n"),
-    ("mall.ai.langfuse.secret-key", GOOD + "    langfuse:\n      secret-key: leaked\n"),
     ("mall.ai.ticket.secret", GOOD + "    ticket:\n      secret: leaked\n"),
 ])
 def test_dataid_still_carrying_a_secret_key_is_rejected(dotted, dataid_text):
@@ -85,22 +85,13 @@ def test_ticket_secret_channel_changed_but_not_its_nature():
     assert s_off.ticket_secret is None and s_off.fingerprint()["ticketSecretSet"] == "N"
 
 
-def test_langfuse_secret_missing_only_closes_observation_plane():
-    """langfuse 三键不齐 ⇒ 观测面关闭、服务照常启动，这一行为不允许回归。
-    对照用例见下一条（三键齐全 ⇒ KeysSet=Y）。"""
-    s = parse_config(GOOD + "    langfuse:\n      host: http://127.0.0.1:3000\n      public-key: pk-lf-1\n",
-                     env=ENV_OK)
-    assert s.langfuse_secret_key is None
-    assert s.fingerprint()["langfuseKeysSet"] == "N"
+# 历史上有两条 langfuse 观测面配置用例（三键不齐关观测 / 三键齐置 KeysSet=Y），
+# 随对话链剔除（langfuse 上报只服务对话链），键与 fingerprint 字段一并摘除。
 
 
-def test_langfuse_three_sources_together_set_keys_flag():
-    """对照用例：host+public-key 来自 dataId、secret-key 来自环境变量，三键齐全才置 Y。"""
-    s = parse_config(GOOD + "    langfuse:\n      host: http://127.0.0.1:3000\n      public-key: pk-lf-1\n",
-                     env=dict(ENV_OK, MALL_AI_LANGFUSE_SECRET_KEY="sk-lf-1"))
-    assert s.langfuse_secret_key == "sk-lf-1"
-    assert s.fingerprint()["langfuseKeysSet"] == "Y"
-    # fingerprint 只报告密钥长度、不报告明文值
+def test_fingerprint_reports_key_length_not_the_value():
+    """fingerprint 只报告密钥长度、不报告明文值。"""
+    s = parse_config(GOOD, env=ENV_OK)
     assert s.fingerprint()["apiKeyLength"] == "1"
 
 

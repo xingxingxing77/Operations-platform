@@ -71,7 +71,7 @@ class AiTicketSessionBindingTest {
     }
 
     @Test
-    @DisplayName("阳性对照：契约面逐字不动 —— UUID 形状 / 300 秒 / scope=[chat,search] / 校验认票")
+    @DisplayName("阳性对照：契约面UUID 形状 / 300 秒 / 校验认票逐字不动；scope=[search]（chat 档随对话链剔除收窄）")
     void contractShapeIsUnchanged() {
         AiTicket ticket = service.issue(11L, "login-token-a");
 
@@ -79,7 +79,7 @@ class AiTicketSessionBindingTest {
                 .matches("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
                 .as("指纹仍是 UUID 形状（下游「opaque + UUID」的假设不动）");
         assertThat(ticket.expiresIn()).isEqualTo(300L);
-        assertThat(ticket.scope()).isEqualTo(List.of("chat", "search"));
+        assertThat(ticket.scope()).isEqualTo(List.of("search"));
         AiTicketVerification v = service.verify(ticket.ticket());
         assertThat(v.valid()).isTrue();
         assertThat(v.memberId()).isEqualTo(11L);

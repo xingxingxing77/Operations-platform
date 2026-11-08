@@ -1,4 +1,7 @@
 # 测试门禁与回归网（阶段六）
+> 🔴 **2026-11-08 剔除对话链（见 `docs/decisions.md` D114）**：mall-ai 的 `/chat/stream` 与客服/导购对话图已整体摘除。
+> 本文正文中凡涉及对话流端点、golden_set、nightly chat/marketing/rerank_l2 臂的小节（如限流端点档、AI 质量基线章）都是**当时的事实**，历史行照旧保留；
+> 现行读数：mall-ai pytest **1097 passed + 33 skipped**（2026-11-08 实测 26.24s），门禁 **786**（同日实测，见 D114），IT 合跑 628 照引待下枪校准。
 
 > 状态：**T0 容器冒烟门禁已跑通**（2026-09-20 20:13，`ContainerSmokeIT` 4/4 全绿，32.26s）；**Q5-a 已把守卫 SQL 与 `@Transactional` 回滚语义收进网**（2026-09-22 00:43~00:5x，10 条，见 §12）；B6 MockMvc 链路 ✅（Q5-b）、秒杀服务级并发 A/B/E ✅（Q5-d + Q5-g）、支付回调幂等的服务级判据 ✅（Q5-h，§18）、`seckill.enabled=false` 开关格 ✅（Q5-h）、**`reconcile` 不回退（G）✅（Q5-i，§19）**⇒ **IT 网内 39 条、八类合跑 43/43、默认门禁 50**（⚠️ 这三个数是 **2026-09-22 05:5x Q5 收口时**的历史读数，照抄会误判：**现行门禁 = 72**（§1 表，17:33:42 实测）；IT 按注解现算 46 条/8 类但**未实跑确认** ⇒ 以 M0 收口实跑的新值为准，口径与逐类明细见 `plan/automation-queue.md` 状态头 `next_run_hint`），**Q5 四个步骤全部进网并已在队列勾上「完成」**。⚠️ **勾上不等于全测**：网外共**六块**（MQ 真实投递→消费端回补、三个 `@Scheduled` 真触发、网关侧 401/CORS/429、ES/MinIO 链路、`releaseSkuStockLock`/`updateSkuStock` 无 WHERE 守卫（B4 有意未改）、Redis 活动额度 CAS（移交项））—— 逐条与「为什么不在网内」见 §5 末的表（Q6 于 08:0x 补齐）。
 > 位置：`mall-portal/src/test/java/com/dev/mall/portal/it/`，夹具脚本直接用仓库里的 `document/sql/*.sql`，**不复制一份进 test resources**。

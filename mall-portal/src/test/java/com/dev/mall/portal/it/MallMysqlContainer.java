@@ -40,11 +40,6 @@ final class MallMysqlContainer {
             //    不要换挂其他升级脚本：这一份 §1/§3 是只读 SELECT、§2 是唯一有副作用的一段、
             //    §4 回滚保持注释态，整份零 DROP TABLE（只是 ALTER），表数不变，EXPECTED_TABLES 照旧。
             "upgrade-t54.sql",
-            // ums_member_ai_preference 的建表段单独抽出来的夹具脚本。
-            //    不能把完整包 upgrade-member-ai-preference.sql 直接挂进来——它的回滚段带 DROP TABLE IF EXISTS，
-            //    而本类的表数断言在灌完全部脚本之后才数，会"建完再删"，断言通过而表实际不在（有实测教训）。
-            //    用这份只含建表段的抽件就安全。
-            "it-fixture-member-ai-preference.sql",
             // 评价 AI 分析失败账 pms_comment_ai_fail_log（与 pms_es_sync_fail_log 同形制）。
             //    挂它是因为评价 AI 的 DAO+XML 有六条语句全部写在这张表上——夹具库里没有它，
             //    「语句在真 MySQL 上跑不跑得通」就只剩 mock 测过（与挂 upgrade-t54.sql 同一理由）。
@@ -76,8 +71,10 @@ final class MallMysqlContainer {
     /** 灌完脚本后的预期表数，随加入的脚本逐次累加：基线 dump = 78；
      *  加 ums_risk_event = 79；加 ums_member_ai_preference = 80；加 pms_comment_ai_fail_log = 81；
      *  加 ops 九表 = 90（OpsSchemaGuardIT 逐表点名核对形状）；加 ops_trade_event = 91（ops 契约从九表改十表）；
-     *  加 ops_workflow_run / ops_workflow_step = 93（十二表）。改脚本清单必须同步这个数，否则夹具漂移当场失败。 */
-    private static final int EXPECTED_TABLES = 100;  // L1b/d/f + L1c 四表之上，L1a 证据补偿队列表 ops_evidence_backlog 归并进
+     *  加 ops_workflow_run / ops_workflow_step = 93（十二表）。改脚本清单必须同步这个数，否则夹具漂移当场失败。
+     *  🔴 2026-11-08 剔除对话链：偏好链读/写口摘除后，it-fixture-member-ai-preference.sql 从灌库清单移除，
+     *  表数 100 → 99（库表 ums_member_ai_preference 本身保留，删表另批走 D92 四步硬序）。 */
+    private static final int EXPECTED_TABLES = 99;   // L1b/d/f + L1c 四表之上，L1a 证据补偿队列表 ops_evidence_backlog 归并进
                                                      // upgrade-ops-tables.sql 后钉值没跟（2026-10-28 复测：脚本全集实测 100）。
                                                      // 与 admin 侧 AdminItMiddleware 101→102 同族同批；ops 表全集 18 张见该脚本 §3.1~§3.19
 

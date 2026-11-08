@@ -24,12 +24,11 @@ from app.cost import BudgetExceeded, LEDGER
 from app.llm import LlmStream
 from app.text2sql import PlannerUnavailable, Text2SqlPlanner
 
-# 其余六处持有人的公共入口 + 它们各自的"不可用"异常（`rerank_l2` 不抛异常、走回落，故填 None）
+# 其余四处持有人的公共入口 + 它们各自的"不可用"异常
+# （历史持有人 marketing / rerank_l2 已随对话链剔除，2026-11-08。）
 from app.analysis.comment_analysis import AnalysisUnavailable, CommentAnalyzer
-from app.chains.marketing import MarketingPlanner, ProposalUnavailable
 from app.chains.reply_suggestion import ReplySuggester, SuggestionUnavailable
 from app.insight import InsightUnavailable, InsightWriter
-from app.retrieval.rerank_l2 import CloudListwiseReranker
 from app.summary import ProductSummaryWriter, SummaryUnavailable
 
 #: 记账时的真 usage（够大，配一个小上限就一定越线）
@@ -63,7 +62,7 @@ def _holders() -> dict[str, str]:
 def test_holder_set_is_non_empty_positive_control() -> None:
     """确认扫描真的抽到了模块；若集合为空，下面那条"每个都有"会空洞地通过。"""
     holders = _holders()
-    assert len(holders) >= 7, f"只抽到 {sorted(holders)}（尺子坏了，不是代码对了）"
+    assert len(holders) >= 5, f"只抽到 {sorted(holders)}（尺子坏了，不是代码对了）"
 
 
 def test_every_holder_re_raises_budget_exceeded() -> None:
@@ -119,18 +118,18 @@ async def test_non_budget_failures_still_fold_into_planner_unavailable() -> None
         await Text2SqlPlanner(_BoomLlm()).plan("卖得最好的 5 个商品是什么")
 
 
-def test_main_is_the_only_documented_boundary() -> None:
-    """确认 main.py 的豁免依据仍然成立：它是端点边界，捕获异常返回降级是显式契约。
+def test_main_is_not_a_ledger_holder() -> None:
+    """确认 main.py 的豁免依据仍然成立：记账发生在各产品类内部，端点边界不 import `record_usage`。
 
-    检查方式 = 它确实还带着 `record_usage` 的 import（说明仍在记账），且仍有兜底的 `except Exception`。
-    这里不是断言"它必须折叠异常"，只是防止"名单漏了 main.py"被误读成"main.py 已经改好了"。
+    holder 扫描按 `record_usage` 的 import 圈对象；main 没有这行就永远不会进名单。
+    若有人往端点里直接记账，本用例会失败，提示要么回到产品类里记、要么把 main 加进扫描
+    （届时它的宽 `except Exception` 就成了把钱闸折叠成降级的口子，必须补 `except BudgetExceeded: raise`）。
     """
     src = (Path("app") / "main.py").read_text(encoding="utf-8")
-    assert "record_usage" in src
-    assert "except Exception" in src
+    assert "record_usage" not in src, "端点边界开始自行记账了：回到产品类里记，或把它加进 holder 扫描"
 
 
-# ---------- 其余六处持有人的行为验证（上面只做了源码扫描 + text2sql 一条行为示例） ----------
+# ---------- 其余四处持有人的行为验证（上面只做了源码扫描 + text2sql 一条行为示例） ----------
 
 
 def _writer(name: str, llm: object) -> object:
@@ -141,18 +140,14 @@ def _writer(name: str, llm: object) -> object:
         return ProductSummaryWriter(llm, max_tokens=64, timeout_seconds=5.0, min_comments=1)
     if name == "comment_analysis":
         return CommentAnalyzer(llm, max_tokens=64, timeout_seconds=5.0)
-    if name == "marketing":
-        return MarketingPlanner(llm, max_tokens=64, timeout_seconds=5.0)
     if name == "reply_suggestion":
         return ReplySuggester(llm, max_tokens=64, timeout_seconds=5.0)
-    if name == "rerank_l2":
-        return CloudListwiseReranker(llm, max_tokens=64, timeout_seconds=5.0)
     raise AssertionError(name)
 
 
-#: `(名字, 该持有人的"不可用"异常（回落档填 None）, 公共入口调用)`
+#: `(名字, 该持有人的"不可用"异常, 公共入口调用)`
 #: 入口必须先过各自发请求之前的前置校验，否则测到的是前置校验而不是预算闸：
-#: insight 要词面重叠、summary 要 `analyzed_count >= min_comments`、rerank 要非空 docs。
+#: insight 要词面重叠、summary 要 `analyzed_count >= min_comments`。
 HOLDER_CALLS = [
     ("insight", InsightUnavailable,
      lambda w: w.write("耳机", [{"name": "蓝牙耳机"}])),
@@ -160,12 +155,8 @@ HOLDER_CALLS = [
      lambda w: w.summarize(26, "测试商品", [{"aspect": "音质", "positiveCount": 3, "negativeCount": 1}], 99)),
     ("comment_analysis", AnalysisUnavailable,
      lambda w: w.analyze("音质很好，续航一般")),
-    ("marketing", ProposalUnavailable,
-     lambda w: w.plan("给手机类目做个促销活动")),
     ("reply_suggestion", SuggestionUnavailable,
      lambda w: w.draft("音质很好")),
-    ("rerank_l2", None,
-     lambda w: w.listwise_rerank("耳机", [(1, "蓝牙耳机"), (2, "有线耳机")], 2)),
 ]
 
 _IDS = [c[0] for c in HOLDER_CALLS]
@@ -173,7 +164,7 @@ _IDS = [c[0] for c in HOLDER_CALLS]
 
 @pytest.mark.parametrize("name,unavail,call", HOLDER_CALLS, ids=_IDS)
 async def test_budget_stop_survives_every_holder(name, unavail, call) -> None:
-    """预算闸开着且越线时，六处持有人每一处都必须让 `BudgetExceeded` 原样穿出，而不是它自己的 Unavailable 异常。"""
+    """预算闸开着且越线时，四处持有人每一处都必须让 `BudgetExceeded` 原样穿出，而不是它自己的 Unavailable 异常。"""
     LEDGER.configure(max_cny=0.000001, max_calls_run=0,
                      price_cny_per_1m_prompt=0.7, price_cny_per_1m_completion=2.1)
     with pytest.raises(BudgetExceeded):
@@ -198,14 +189,7 @@ async def test_same_call_is_fine_when_the_gate_is_off(name, unavail, call) -> No
 
 @pytest.mark.parametrize("name,unavail,call", HOLDER_CALLS, ids=_IDS)
 async def test_non_budget_failures_still_fold(name, unavail, call) -> None:
-    """反面对照：非预算的失败（模拟 429）照旧走各自的旧契约，宽 except 没有被一起拆掉。
-
-    两档形状不同：五处抛各自的 `XxxUnavailable`；`rerank_l2` 不抛，走回落（`applied=False`）。
-    """
+    """反面对照：非预算的失败（模拟 429）照旧走各自的旧契约，宽 except 没有被一起拆掉（抛各自的 `XxxUnavailable`）。"""
     w = _writer(name, _BoomLlm())
-    if unavail is None:
-        out = await call(w)
-        assert getattr(out, "applied", None) is False, f"{name}: 非钱闸失败该回落，实际 {out!r}"
-    else:
-        with pytest.raises(unavail):
-            await call(w)
+    with pytest.raises(unavail):
+        await call(w)

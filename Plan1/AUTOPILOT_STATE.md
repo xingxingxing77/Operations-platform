@@ -34,6 +34,25 @@
 
 ## 3. 最近完成的工作
 
+### 剔除对话链｜C 端 AI 客服/导购对话主链路整体剔除（用户直令）— 状态 **✅ DONE**（2026-11-08 16:2x~17:5x，零 DDL）
+
+- **两 commit**：`a10867c2`（批A mall-ai Python：删 20 模块/jobs 6/probes 6/测试 20/evals 7 + main.py 摘 `/chat/stream` + nightly_eval 裁三臂）+ `22a4a381`（批B：portal 偏好链五件 + admin 运营对话票口 + AI 营销确认口三件 + `ISSUED_SCOPE` 收窄 `(search,)` + docs D114）。决策 = `docs/decisions.md` **D114**。
+- **一手读数（2026-11-08 实测）**：
+  - mall-ai pytest：**1396 → 1097 passed + 33 skipped**（26.24s；-299 = 删 20 个对话测试文件 + nightly chat/marketing/rerank_l2 三臂 + 各保留文件内对话用例）。
+  - 门禁 `mvn -o test`：**823 → 786**（common 54 + admin 348 + search 48 + portal 320 + gateway 16；F=E=skip=0；BUILD SUCCESS / 48.587s；-37 = admin -27 + portal -10，**因功能剔除非回归**）。
+  - IT 合跑：628 **照引**（MemberAiPreferenceIT/HttpIT/AiMarketingDiscountWriteIT 已删 ⇒ 下次合跑取真数校准）。
+  - 删除完整性：`grep -rnE "chat_stream|build_graph|MallState|SCOPE_OPERATIONS|rerank_l2|…" app/ jobs/ probes/ tests/` 与 Java 双仓 grep 零功能性残留（cost.py 的 CAPABILITIES 三行是记账命名空间、按决策保留）。
+  - 阳性对照（保留线不误伤）：ops/检索/text2sql/insight/评价分析/摘要/回复建议相关 pytest 全绿 + admin Ops 系测试全绿（共享件未被删坏）。
+- **环境**：零服务档（pytest / `mvn -o test` 本地裸跑；未起 Docker、未起任何 JVM 服务；无遗留进程）。留了什么在跑：什么都没有。
+- **遗留三件**：① ~~前端仓对话链残留~~ **✅ 已清（2026-11-08 18:2x~19:1x，用户令「三仓全清」授权后执行）**：
+  **mall-agent-web（PC）** commit `2db6659` = 删 AiAssistant/useAiChat/ai-sse/ai-preference/问AI入口/ProfileView 偏好卡/tests 7 件 + plan/03 契约注记，保留 aiSearch/insight/摘要；读数 = vue-tsc 0 错、vitest 614 全绿（19.59s）、eslint 0、vite build 3.13s。
+  **mall-admin-web** commit `2604596` = 删 aiMarketing 视图/路由/券列表入口 + apis/aiMarketing 瘦身为仅 gatewayRoot（MallOps SSE 共用）+ 删 parity spec；读数 = vitest 全绿（99 workers, exit 0）、eslint 0、vue-tsc --build 0、vite build 17.70s。
+  **mall-app-web（H5）** commit `8c31ca8` = 删 pages/ai/chat + useAiChat/ai-sse/三组件/set 偏好入口/tools 探针 4 件 + pages.json/types 修剪，保留 insight/aiSearch；读数 = build:h5 exit 0 且日志 grep error 零命中、eslint 触达文件 0 errors。
+  ⚠️ 三仓均有他者的未提交行/未跟踪件，全部未动未提交（逐文件点名 add）。
+  **新遗留 ✅ 已清（2026-11-08 18:4x~18:5x，用户令「清行属库侧 DML」授权执行）**：admin 侧栏的「AI 营销助手」`ums_menu` 行（id=28）与授权行 `(156,5,28)` 已从本机库 DELETE——**本台账第 29 行**（`docs/database/schema-changes.md`）先登记后执行，取证 = 删前 25/54 行、两发 DELETE 各 ROW_COUNT=1、删后双向点名 0/0、计数 24/53 逐数对上、零 DDL（对象 104 不变）；种子 `mall.sql` 两行 INSERT 同批摘除（重灌不复活）；备份件 `.qoder-tmp/d114-menu-dml/backup-ums_menu-ums_role_menu_relation.sql`（5,773 B）**保留**（这是被删两行唯一回滚物）；执行通道 = 容器内 `$MYSQL_ROOT_PASSWORD`（口令不出容器）；⚠️ 已登录 admin 会话的菜单缓存要重登录才消失；；
+  ②② ~~`ums_member_ai_preference` 表~~ **✅ 已 DROP（2026-11-08 19:0x，D92 四步：local-backup 5/5 段 → 第 30 行登记 → DROP 后对象 104→103/命中 0 → 门禁 786 不回退；3 行画像随表销毁、dump 有底；历史 DDL 脚本头部已注记）；**③ IT 合跑基线下枪校准。
+- **恢复后第一条命令**（如需复核）：`mall-ai/.venv/Scripts/python.exe -m pytest -q`（应 1097+33skip）与 `mvn -o test`（应 786）。
+
 ### 批351｜后端冗余清理（用户令「写成 todolist，严格按流程、实时控制」）— 状态 **✅ DONE**（2026-10-29 09:53~10:2x，零 DDL）
 
 - **范围**：只删零调用，不改签名、不改路由、不动测试。`StpMemberUtil` 两份 2472→323 行（留 11 个在用方法及重载）；`RedisService`+Impl 377→115 行（33→9 方法）；`AuthConstant` 6 个死常量；`@CacheException` 注解 + 9 处；根 `src/main/resources`；6 个 `document/sh/mall-*.sh`；portal 的 openfeign starter + `@EnableFeignClients`（portal 0 个 `@FeignClient`）。

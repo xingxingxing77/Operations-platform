@@ -4,8 +4,8 @@
 # 🔴 批236 · T-46 之后，这几键的取值通道变了（值既不进 dataId 也不进本副本）：
 #   mall.ai.llm.api-key            ⇒ 环境变量 MALL_AI_LLM_API_KEY          （必填，缺 ⇒ 起不来）
 #   mall.ai.internal.token         ⇒ 环境变量 MALL_AI_INTERNAL_TOKEN       （必填，缺 ⇒ 起不来）
-#   mall.ai.langfuse.secret-key    ⇒ 环境变量 MALL_AI_LANGFUSE_SECRET_KEY  （选填，缺 ⇒ 只关观测面）
 #   mall.ai.ticket.secret          ⇒ 环境变量 MALL_AI_TICKET_SECRET        （选填，缺 ⇒ 票回源问 Java；续推轮收进来）
+#   （历史键 MALL_AI_LANGFUSE_SECRET_KEY 已随 C 端对话链剔除摘除，2026-11-08。）
 #   ⚠️ 这几行**必须保持注释状态**：`app/config.py` 有反向守卫 —— dataId 里再出现这些键即拒绝启动
 #      （防把明文发回去），所以照本文件旧形状发布会让 mall-ai 起不来，不是配置坏了。
 # 🔴 09-29 用户裁定（key 三选一选 B）：这把 key 是 Step Plan 订阅档 ⇒ 基址用 /step_plan/v1

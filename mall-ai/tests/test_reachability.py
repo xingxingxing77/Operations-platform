@@ -78,6 +78,14 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
 #    （留着会触发"已接线却没删条目"那一头的失败）。
 #    注意只清了"可达"这一头：工作流接口的测试（tests/test_ops_workflow_routes.py）与
 #    契约定义（docs/api/ops-api.yaml 的三个 path）是另行交付的，别把本表当"交付清单"读。
+# 登记（2026-11-08，剔除对话链）：`app.problem_ledger` 的唯一生产写入方是对话链
+#    （main.chat_stream 的 7 个 record 点），链剔除后暂无生产消费方。账本按决策保留：
+#    它是"AI 侧问题留档"的通用设施，接回（新能力挂 record）或删除后同步删本键。
+    'app.problem_ledger': ('批剔除对话链', '问题账本：唯一写入方（对话链）已剔除，设施保留待接回或删除'),
+# 登记（2026-11-08，剔除对话链）：`app.security.redact` 原经 main→langfuse_report 可达；
+#    langfuse 上报随链剔除后，唯一 import 方只剩 problem_ledger（同上暂离 import 图）。
+#    脱敏逻辑仍被单元测试与审计要求消费，随 problem_ledger 一并保留。
+    'app.security.redact': ('批剔除对话链', '出站载荷脱敏：随 problem_ledger 暂离 import 图，保留待接回'),
 }
 
 
@@ -125,7 +133,7 @@ def test_positive_control_the_walker_actually_resolves_edges():
     """先证明扫描器真的能解析出边：若它恒回"全不可达"，白名单会把随后的相等断言掩盖成假通过。"""
     mods = _module_graph()
     reach = _reachable(mods)
-    for must in ('app.main', 'app.ticket', 'app.security.ai_ticket', 'app.llm', 'app.config', 'app.frames'):
+    for must in ('app.main', 'app.ticket', 'app.security.ai_ticket', 'app.llm', 'app.config', 'app.insight'):
         assert must in reach, f'{must} 本该从 app.main 可达 ⇒ 扫描器或 import 图坏了'
 
 
