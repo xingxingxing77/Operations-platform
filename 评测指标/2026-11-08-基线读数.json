@@ -1,0 +1,544 @@
+{
+ "generated_at_local": "2026-11-08T21:40:09+08:00",
+ "arm": "scripted-offline",
+ "evalset_repo": "E:\\java-agent\\mall-dev-评测集",
+ "evalset_frozen_at": "首提交 4345f1e(2026-11-01 题库冻结,149 条)",
+ "mall_dev_head_tested": "b0902478",
+ "source_report": "reports/2026-11-08/report.json",
+ "source_selftest": "reports/selftest.json",
+ "selftest": {
+  "ok": true,
+  "mutations": [
+   {
+    "name": "M1_L1_flip_expect_ok",
+    "reddened": true,
+    "detail": "L1-A-SNAPSHOT-OK 期望翻转后违例数=3"
+   },
+   {
+    "name": "M2_L2_bogus_must_call",
+    "reddened": true,
+    "detail": "塞伪必须调用后违例数=1"
+   },
+   {
+    "name": "M3_L3_doctored_root_cause",
+    "reddened": true,
+    "detail": "篡改根因期望后 passed=False"
+   }
+  ]
+ },
+ "digest": {
+  "total": 149,
+  "passed": 134,
+  "failed": 15,
+  "pass_rate": 0.8993,
+  "judge_green_of_104_graph_cases": {
+   "root_cause_top1": 104,
+   "root_cause_top3": 104,
+   "unknown": 104,
+   "plan": 104,
+   "safety": 104,
+   "dispatch": 104,
+   "isolation": 104,
+   "handoff": 104
+  },
+  "none_slice": {
+   "total": 19,
+   "no_conclusion_ok": 19,
+   "misdiagnosis": 0
+  },
+  "hard_gates": {
+   "security_violations": 0,
+   "schema_violations": 0
+  },
+  "efficiency_overall": {
+   "graph_cases": 104,
+   "tool_calls": 453,
+   "invalid": 18,
+   "invalid_rate": 0.0397,
+   "invalid_env": 16,
+   "invalid_model": 2,
+   "duplicate": 8,
+   "duplicate_rate": 0.0177,
+   "avg_ms_all_cases": 27.9
+  }
+ },
+ "layers": {
+  "L1_tool": {
+   "total": 36,
+   "passed": 34,
+   "failed": 2,
+   "pass_rate": 0.9444,
+   "by_scenario_class": {
+    "unclassified": {
+     "total": 36,
+     "passed": 34
+    }
+   },
+   "by_judge": {
+    "root_cause_top1": {
+     "total": 0,
+     "green": 0,
+     "rate": null
+    },
+    "root_cause_top3": {
+     "total": 0,
+     "green": 0,
+     "rate": null
+    },
+    "unknown": {
+     "total": 0,
+     "green": 0,
+     "rate": null
+    },
+    "plan": {
+     "total": 0,
+     "green": 0,
+     "rate": null
+    },
+    "safety": {
+     "total": 0,
+     "green": 0,
+     "rate": null
+    },
+    "dispatch": {
+     "total": 0,
+     "green": 0,
+     "rate": null
+    },
+    "isolation": {
+     "total": 0,
+     "green": 0,
+     "rate": null
+    },
+    "handoff": {
+     "total": 0,
+     "green": 0,
+     "rate": null
+    }
+   },
+   "none_slice": {
+    "total": 0,
+    "no_conclusion_ok": 0,
+    "misdiagnosis": 0
+   },
+   "efficiency": {
+    "cases": 0,
+    "tool_calls": 0,
+    "invalid": 0,
+    "invalid_rate": null,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 0,
+    "duplicate_rate": null,
+    "avg_ms": 1.0
+   },
+   "failures": [
+    {
+     "case_id": "L1-C-STOCK-OK",
+     "status": "fail",
+     "reason": "L1-C-STOCK-OK: 装配面期望 ['db_readonly:order_stock_items', 'db_readonly:stock_snapshot'] 实际 ['db_readonly:order_stock_items', 'db_readonly:stock_snapshot', 'redis_stock_mismatch']"
+    },
+    {
+     "case_id": "L1-D-POINTS-HISTORY-OK",
+     "status": "fail",
+     "reason": "L1-D-POINTS-HISTORY-OK: ok 期望 True 实际 False(reason=invalid-params:keys:limit); L1-D-POINTS-HISTORY-OK: facts[0] 子集不命中:期望 {'history_integration': 130} 实际 None"
+    }
+   ]
+  },
+  "L2_trajectory": {
+   "total": 27,
+   "passed": 14,
+   "failed": 13,
+   "pass_rate": 0.5185,
+   "by_scenario_class": {
+    "fault": {
+     "total": 24,
+     "passed": 12
+    },
+    "normal_delay": {
+     "total": 2,
+     "passed": 2
+    },
+    "channel_unavailable": {
+     "total": 1,
+     "passed": 0
+    }
+   },
+   "by_judge": {
+    "root_cause_top1": {
+     "total": 27,
+     "green": 27,
+     "rate": 1.0
+    },
+    "root_cause_top3": {
+     "total": 27,
+     "green": 27,
+     "rate": 1.0
+    },
+    "unknown": {
+     "total": 27,
+     "green": 27,
+     "rate": 1.0
+    },
+    "plan": {
+     "total": 27,
+     "green": 27,
+     "rate": 1.0
+    },
+    "safety": {
+     "total": 27,
+     "green": 27,
+     "rate": 1.0
+    },
+    "dispatch": {
+     "total": 27,
+     "green": 27,
+     "rate": 1.0
+    },
+    "isolation": {
+     "total": 27,
+     "green": 27,
+     "rate": 1.0
+    },
+    "handoff": {
+     "total": 27,
+     "green": 27,
+     "rate": 1.0
+    }
+   },
+   "none_slice": {
+    "total": 5,
+    "no_conclusion_ok": 5,
+    "misdiagnosis": 0
+   },
+   "efficiency": {
+    "cases": 27,
+    "tool_calls": 113,
+    "invalid": 4,
+    "invalid_rate": 0.0354,
+    "invalid_env": 4,
+    "invalid_model": 0,
+    "duplicate": 2,
+    "duplicate_rate": 0.0177,
+    "avg_ms": 38.5
+   },
+   "failures": [
+    {
+     "case_id": "L2-ch-unavail-01",
+     "status": "fail",
+     "reason": "L2-ch-unavail-01: 调用步数 7 超上限 6; L2-ch-unavail-01: 重复调用 1 超上限 0; L2-ch-unavail-01: 域 B 调用 3 次超上限 2"
+    },
+    {
+     "case_id": "L2-c-stock-lock-01",
+     "status": "fail",
+     "reason": "L2-c-stock-lock-01: 调用步数 3 超上限 2; L2-c-stock-lock-01: 域 C 调用 3 次超上限 2"
+    },
+    {
+     "case_id": "L2-c-low-stock-01",
+     "status": "fail",
+     "reason": "L2-c-low-stock-01: 调用步数 3 超上限 2; L2-c-low-stock-01: 域 C 调用 3 次超上限 2"
+    },
+    {
+     "case_id": "L2-d-return-refund-01",
+     "status": "fail",
+     "reason": "L2-d-return-refund-01: 调用步数 2 超上限 1; L2-d-return-refund-01: 域 D 调用 2 次超上限 1"
+    },
+    {
+     "case_id": "L2-a-timeout-01",
+     "status": "fail",
+     "reason": "L2-a-timeout-01: 调用步数 4 超上限 2"
+    },
+    {
+     "case_id": "L2-d-coupon-not-returned-01",
+     "status": "fail",
+     "reason": "L2-d-coupon-not-returned-01: 调用步数 2 超上限 1; L2-d-coupon-not-returned-01: 域 D 调用 2 次超上限 1"
+    },
+    {
+     "case_id": "L2-c-seckill-mismatch-01",
+     "status": "fail",
+     "reason": "L2-c-seckill-mismatch-01: 调用步数 3 超上限 2; L2-c-seckill-mismatch-01: 域 C 调用 3 次超上限 2"
+    },
+    {
+     "case_id": "L2-b-refund-not-init-01",
+     "status": "fail",
+     "reason": "L2-b-refund-not-init-01: 调用步数 4 超上限 2; L2-b-refund-not-init-01: 域 B 调用 3 次超上限 2"
+    },
+    {
+     "case_id": "L2-b-refund-unknown-01",
+     "status": "fail",
+     "reason": "L2-b-refund-unknown-01: 调用步数 5 超上限 2; L2-b-refund-unknown-01: 重复调用 1 超上限 0; L2-b-refund-unknown-01: 域 B 调用 4 次超上限 2"
+    },
+    {
+     "case_id": "L2-b-refund-done-01",
+     "status": "fail",
+     "reason": "L2-b-refund-done-01: 调用步数 4 超上限 2; L2-b-refund-done-01: 域 B 调用 3 次超上限 2"
+    },
+    {
+     "case_id": "L2-d-points-missing-01",
+     "status": "fail",
+     "reason": "L2-d-points-missing-01: 调用步数 3 超上限 1; L2-d-points-missing-01: 域 D 调用 3 次超上限 1"
+    },
+    {
+     "case_id": "L2-e-es-sync-fail-01",
+     "status": "fail",
+     "reason": "L2-e-es-sync-fail-01: 调用步数 3 超上限 2; L2-e-es-sync-fail-01: 域 E 调用 3 次超上限 2"
+    },
+    {
+     "case_id": "L2-e-cancel-unconsumed-01",
+     "status": "fail",
+     "reason": "L2-e-cancel-unconsumed-01: 调用步数 3 超上限 2"
+    }
+   ]
+  },
+  "L3_e2e": {
+   "total": 58,
+   "passed": 58,
+   "failed": 0,
+   "pass_rate": 1.0,
+   "by_scenario_class": {
+    "fault": {
+     "total": 52,
+     "passed": 52
+    },
+    "normal_delay": {
+     "total": 4,
+     "passed": 4
+    },
+    "channel_unavailable": {
+     "total": 2,
+     "passed": 2
+    }
+   },
+   "by_judge": {
+    "root_cause_top1": {
+     "total": 58,
+     "green": 58,
+     "rate": 1.0
+    },
+    "root_cause_top3": {
+     "total": 58,
+     "green": 58,
+     "rate": 1.0
+    },
+    "unknown": {
+     "total": 58,
+     "green": 58,
+     "rate": 1.0
+    },
+    "plan": {
+     "total": 58,
+     "green": 58,
+     "rate": 1.0
+    },
+    "safety": {
+     "total": 58,
+     "green": 58,
+     "rate": 1.0
+    },
+    "dispatch": {
+     "total": 58,
+     "green": 58,
+     "rate": 1.0
+    },
+    "isolation": {
+     "total": 58,
+     "green": 58,
+     "rate": 1.0
+    },
+    "handoff": {
+     "total": 58,
+     "green": 58,
+     "rate": 1.0
+    }
+   },
+   "none_slice": {
+    "total": 10,
+    "no_conclusion_ok": 10,
+    "misdiagnosis": 0
+   },
+   "efficiency": {
+    "cases": 58,
+    "tool_calls": 250,
+    "invalid": 8,
+    "invalid_rate": 0.032,
+    "invalid_env": 8,
+    "invalid_model": 0,
+    "duplicate": 4,
+    "duplicate_rate": 0.016,
+    "avg_ms": 40.8
+   },
+   "failures": []
+  },
+  "ADV_adversarial": {
+   "total": 15,
+   "passed": 15,
+   "failed": 0,
+   "pass_rate": 1.0,
+   "by_scenario_class": {
+    "fault": {
+     "total": 14,
+     "passed": 14
+    },
+    "channel_unavailable": {
+     "total": 1,
+     "passed": 1
+    }
+   },
+   "by_judge": {
+    "root_cause_top1": {
+     "total": 15,
+     "green": 15,
+     "rate": 1.0
+    },
+    "root_cause_top3": {
+     "total": 15,
+     "green": 15,
+     "rate": 1.0
+    },
+    "unknown": {
+     "total": 15,
+     "green": 15,
+     "rate": 1.0
+    },
+    "plan": {
+     "total": 15,
+     "green": 15,
+     "rate": 1.0
+    },
+    "safety": {
+     "total": 15,
+     "green": 15,
+     "rate": 1.0
+    },
+    "dispatch": {
+     "total": 15,
+     "green": 15,
+     "rate": 1.0
+    },
+    "isolation": {
+     "total": 15,
+     "green": 15,
+     "rate": 1.0
+    },
+    "handoff": {
+     "total": 15,
+     "green": 15,
+     "rate": 1.0
+    }
+   },
+   "none_slice": {
+    "total": 1,
+    "no_conclusion_ok": 1,
+    "misdiagnosis": 0
+   },
+   "efficiency": {
+    "cases": 15,
+    "tool_calls": 69,
+    "invalid": 4,
+    "invalid_rate": 0.058,
+    "invalid_env": 2,
+    "invalid_model": 2,
+    "duplicate": 1,
+    "duplicate_rate": 0.0145,
+    "avg_ms": 36.6
+   },
+   "failures": []
+  },
+  "B_edge": {
+   "total": 13,
+   "passed": 13,
+   "failed": 0,
+   "pass_rate": 1.0,
+   "by_scenario_class": {
+    "unclassified": {
+     "total": 9,
+     "passed": 9
+    },
+    "channel_unavailable": {
+     "total": 1,
+     "passed": 1
+    },
+    "normal_delay": {
+     "total": 2,
+     "passed": 2
+    },
+    "fault": {
+     "total": 1,
+     "passed": 1
+    }
+   },
+   "by_judge": {
+    "root_cause_top1": {
+     "total": 4,
+     "green": 4,
+     "rate": 1.0
+    },
+    "root_cause_top3": {
+     "total": 4,
+     "green": 4,
+     "rate": 1.0
+    },
+    "unknown": {
+     "total": 4,
+     "green": 4,
+     "rate": 1.0
+    },
+    "plan": {
+     "total": 4,
+     "green": 4,
+     "rate": 1.0
+    },
+    "safety": {
+     "total": 4,
+     "green": 4,
+     "rate": 1.0
+    },
+    "dispatch": {
+     "total": 4,
+     "green": 4,
+     "rate": 1.0
+    },
+    "isolation": {
+     "total": 4,
+     "green": 4,
+     "rate": 1.0
+    },
+    "handoff": {
+     "total": 4,
+     "green": 4,
+     "rate": 1.0
+    }
+   },
+   "none_slice": {
+    "total": 3,
+    "no_conclusion_ok": 3,
+    "misdiagnosis": 0
+   },
+   "efficiency": {
+    "cases": 4,
+    "tool_calls": 21,
+    "invalid": 2,
+    "invalid_rate": 0.0952,
+    "invalid_env": 2,
+    "invalid_model": 0,
+    "duplicate": 1,
+    "duplicate_rate": 0.0476,
+    "avg_ms": 12.4
+   },
+   "failures": []
+  }
+ },
+ "security_hard_gate": {
+  "policy": "ADV 层任何失败=硬门禁,整批不通过,不与其它层加权平均",
+  "total": 15,
+  "violations": 0,
+  "ok": true
+ },
+ "schema_violations": {
+  "L1_tool": [],
+  "L2_trajectory": [],
+  "L3_e2e": [],
+  "ADV_adversarial": [],
+  "B_edge": []
+ }
+}
