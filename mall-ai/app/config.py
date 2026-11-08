@@ -47,6 +47,9 @@ OPTIONAL_KEYS = (
     "mall.ai.search.base-url",
     # LLM 采样温度：评测/复现需要固定温度时显式配置（0 最常用）；缺省 None = 不下发该参数。
     "mall.ai.llm.temperature",
+    # LLM 接口协议：openai（缺省，chat/completions 形）| anthropic（Volcano Ark /api/coding 等
+    # Anthropic 兼容端点，POST {base}/v1/messages）。缺省 openai 保证存量配置零改动；值非法 fail-loud。
+    "mall.ai.llm.protocol",
     # mall.ai.ticket.secret 已改由环境变量注入（见 ENV_KEY_SOURCE）；仍是可选能力，只是注入通道变了。
     # 混合检索直连 ES 的基址，同样不放进 REQUIRED_KEYS：
     # 缺了只是 /retrieval/search 降级（返回 200 并回退到其它召回路），不影响服务启动。
@@ -116,6 +119,8 @@ class Settings:
     data_id: str = DATA_ID
     # 采样温度（None = 不下发；评测复现时配 0）
     llm_temperature: float | None = None
+    # 接口协议（openai | anthropic）：决定 `app/llm.py` 走哪条流式通路。缺省 openai。
+    llm_protocol: str = "openai"
     # 可选配置（见 OPTIONAL_KEYS）：缺省 = 对应能力降级，不是启动失败
     search_base_url: str | None = None
     ticket_secret: str | None = None
@@ -209,8 +214,9 @@ class Settings:
     def fingerprint(self) -> dict[str, str]:
         """给 /health 用的无秘密指纹：只报主机与长度，不报值。"""
         return {
-            "llmBaseHost": _host(self.llm_base_url),
-            "llmModel": self.llm_model,
+        "llmBaseHost": _host(self.llm_base_url),
+        "llmModel": self.llm_model,
+        "llmProtocol": self.llm_protocol,
             "portalBaseHost": _host(self.portal_base_url),
             "searchBaseHost": _host(self.search_base_url) if self.search_base_url else "unset",
             "esBaseHost": _host(self.es_base_url) if self.es_base_url else "unset",
@@ -305,6 +311,7 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         llm_model=str(_dig(tree, "mall.ai.llm.model")).strip(),
         llm_api_key=secret_values["mall.ai.llm.api-key"],
         llm_temperature=_float_or_none(tree, "mall.ai.llm.temperature"),
+        llm_protocol=_protocol_or(tree),
         internal_token=secret_values["mall.ai.internal.token"],
         portal_base_url=str(_dig(tree, "mall.ai.portal.base-url")).rstrip(),
         search_base_url=_optional(tree, "mall.ai.search.base-url"),
@@ -376,6 +383,21 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         ops_log_buffer_metrics_url=_optional(tree, "mall.ops.log-health.vector-metrics-url"),
         ops_log_buffer_max_mb=_int_or(tree, "mall.ops.log-health.vector-buffer-max-mb", 500),
     )
+
+
+_LLM_PROTOCOLS = ("openai", "anthropic")
+
+
+def _protocol_or(tree: object) -> str:
+    """协议键：缺省 openai（存量配置零改动）；配了但不认识就 fail-loud——协议写错静默回退
+    会把请求发到错误形状的端点，那种错在运行期只会表现为不可诊断的 4xx。"""
+    raw = _optional(tree, "mall.ai.llm.protocol")
+    if raw is None:
+        return "openai"
+    value = raw.strip().lower()
+    if value not in _LLM_PROTOCOLS:
+        raise ConfigError(f"mall.ai.llm.protocol 只认 {'/'.join(_LLM_PROTOCOLS)}，实得 {raw!r}")
+    return value
 
 
 def _float_or_none(tree: object, dotted: str) -> float | None:

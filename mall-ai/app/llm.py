@@ -1,14 +1,21 @@
-"""云端 LLM（StepFun）的流式封装。
+"""云端 LLM 的流式封装。
 
-只使用已经实际验证过可用的 `chat.completions` 接口形态。厂商文档里另有
-`POST https://api.stepfun.com/v1/responses`，但该端点尚未实测；在完成验证之前，
-不照文档单方面切换过去。
+两条协议通路，由配置键 `mall.ai.llm.protocol` 选路（缺省 openai，存量配置零改动）：
+
+- **openai**（缺省）：`chat.completions` 形。只使用已经实际验证过可用的接口形态。厂商文档里
+  另有 `POST https://api.stepfun.com/v1/responses`，但该端点尚未实测；在完成验证之前，
+  不照文档单方面切换过去。
+- **anthropic**：Anthropic 兼容端点（Volcano Ark `…/api/coding` 等）的 `/v1/messages` 流式形。
+  与 openai 通路的三处协议形状差异都在本模块内抹平、调用方无感：系统提示词要挪到顶层
+  `system` 字段；usage 映射回 prompt/completion/total_tokens 三键；截断原因映射回
+  finish_reason（`max_tokens` → `length`，text2sql 的"加预算重发"分流靠这个值）。
 
 客户端在启动期创建一次、挂在 `app.state` 上，请求内不再现建现关。
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Sequence
 from contextvars import ContextVar
 
@@ -20,6 +27,14 @@ from app.config import Settings
 # 一轮对话的最长等待：连接 3 s 内建不起来就是部署问题，别挂着；首 token 之后的停顿按 60 s 算
 DEFAULT_TIMEOUT = Timeout(60.0, connect=3.0)
 
+# Anthropic 兼容端点的协议版本请求头，与另一项目已跑通的 Ark 形状一致。
+ANTHROPIC_VERSION = "2023-06-01"
+# Anthropic 协议下 max_tokens 是必填项，不能像 openai 通路那样省略字段。调用方没给时补这枚
+# 天花板而不是模型能力上限：同 insight 限额的理由，没配也必须有一道，防单请求失控账单。
+ANTHROPIC_DEFAULT_MAX_TOKENS = 4096
+# stop_reason → finish_reason 映射；表外值原样透传（宁可透传生词也不静默吞掉新形态）。
+_STOP_REASON_TO_FINISH = {"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length"}
+
 
 class LlmStream:
     """云端模型的流式调用封装：逐段产出回答文本，并记录本次调用的 usage 与
@@ -28,8 +43,9 @@ class LlmStream:
     def __init__(self, settings: Settings, timeout: Timeout = DEFAULT_TIMEOUT,
                  max_retries: int | None = None, http_client: AsyncClient | None = None,
                  disable_thinking: bool = False, extra_body: dict | None = None,
-                 temperature: float | None = None) -> None:
-        """`max_retries` = 这一枚客户端自己的重试策略：
+                 temperature: float | None = None, protocol: str | None = None) -> None:
+        """`max_retries` = 这一枚客户端自己的重试策略（**只作用于 openai 通路**：
+        anthropic 通路是裸 httpx 流，无自动重试，429/5xx 直接抛异常走调用方的降级路径）：
 
         - `None`（默认）：吃 SDK 默认（max_retries=2）。一次被 429 挡下的请求会在
           StepFun 侧重试两轮，限额计数与账单按 3 次算。面向用户的流式对话应该这样：
@@ -39,6 +55,7 @@ class LlmStream:
           而重试会把等待转嫁给用户，还让限流计数与账单读数失真。
 
         `http_client` 只为单元测试留的接缝：不传就由 SDK 自建连接池，生产路径不变。
+        anthropic 通路复用同一个接缝注入 `httpx` 客户端。
 
         `disable_thinking` = 关掉思考型模型的内部推理（vLLM 系 `chat_template_kwargs.enable_thinking`）。
         🔴 2026-10-26 直连探针 + 三轮真机冒烟现证：step-3.5-flash 的推理 token 计入
@@ -46,10 +63,15 @@ class LlmStream:
         耗尽 1200 上限（finish=length、content 空/截断，协调器这种 ≤200 token 的小任务也一样）；
         `enable_thinking=false` 把推理压到几百字符后正文完整（completion 1200→467）。
         只给**结构化 JSON 输出**的调用开（诊断臂 llm_no_retry）；C 端聊天质量优先，保持默认 False。
+        ⚠️ 仅 openai 通路生效；anthropic 通路需要关思考时用 `extra_body` 传供应商自己的键。
 
         `temperature` = 采样温度；`None` 表示不发送该参数（沿用供应商默认）。评测要求
         同配置可重复时显式传 0（2026-11-02 现证：同单图臂同配置两枪 9/16 vs 7/16，
         未固定温度 ⇒ 跨枪读数不可比）。
+
+        `protocol` = 协议选路（openai | anthropic）；缺省读配置 `mall.ai.llm.protocol`，
+        显式参数优先于配置——评测工装常在程序内覆盖而不动 Nacos。值非法当场报错，
+        不静默回退：发错形状的请求在运行期只会表现为难排查的 4xx。
         """
         self._model = settings.llm_model
         extra: dict = {"http_client": http_client} if http_client is not None else {}
@@ -57,6 +79,16 @@ class LlmStream:
             extra["max_retries"] = max_retries
         self._client = AsyncOpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key,
                                    timeout=timeout, **extra)
+        self._protocol = (protocol or settings.llm_protocol or "openai").strip().lower()
+        if self._protocol not in ("openai", "anthropic"):
+            raise ValueError(f"未知 LLM 协议：{self._protocol!r}（只认 openai/anthropic）")
+        if self._protocol == "anthropic":
+            # anthropic 通路不走 openai SDK，直接 httpx；base_url 必须带上——请求里用的是
+            # 相对路径 /v1/messages，没有 base_url 连 URL 都拼不出来。密钥只进请求头，
+            # ⛔ 不进日志与异常消息。
+            self._anthropic_key = settings.llm_api_key
+            self._anthropic_http = http_client or AsyncClient(base_url=settings.llm_base_url,
+                                                              timeout=timeout)
         self._disable_thinking = disable_thinking
         self._extra_body = extra_body
         self._temperature = temperature
@@ -102,8 +134,15 @@ class LlmStream:
         上限设得太小会被推理过程耗尽，此时静默返回空 content，而不是报错。
 
         只 yield `delta.content`：StepFun 的思考内容走单独的 `delta.reasoning_content`
-        （同一条流里两者并存），按契约不对 C 端外露。
+        （同一条流里两者并存），按契约不对 C 端外露。anthropic 通路下系统提示词会在
+        `_stream_anthropic` 里挪到顶层 `system` 字段，调用方仍按 openai 形传 messages。
         """
+        self.last_usage = None                       # 不残留上一次调用的值，避免两次花费记到一条头上
+        self.last_finish_reason = None               # 同理不残留上次的截断标记，防止误触"加预算重发"分支
+        if self._protocol == "anthropic":
+            async for piece in self._stream_anthropic(messages, max_tokens):
+                yield piece
+            return
         kwargs = {'max_tokens': max_tokens} if max_tokens else {}
         if self._temperature is not None:
             kwargs['temperature'] = self._temperature
@@ -114,8 +153,6 @@ class LlmStream:
             # 供应商专用开关（如 OpenRouter 的 {"reasoning": {"enabled": true}}）；
             # 显式传入时覆盖 disable_thinking 的 StepFun 形 extra_body。
             kwargs['extra_body'] = self._extra_body
-        self.last_usage = None                       # 不残留上一次调用的值，避免两次花费记到一条头上
-        self.last_finish_reason = None               # 同理不残留上次的截断标记，防止误触"加预算重发"分支
         stream = await self._client.chat.completions.create(model=self._model, messages=list(messages),
                                                             stream=True, **kwargs)
         try:
@@ -134,6 +171,74 @@ class LlmStream:
                     yield piece
         finally:
             await stream.close()
+
+
+    async def _stream_anthropic(self, messages: Sequence[dict[str, str]],
+                                max_tokens: int | None) -> AsyncIterator[str]:
+        """Anthropic 兼容通路的流式实现：`POST {base}/v1/messages` + SSE 事件流。
+
+        与 openai 通路的三处形状差异都在这里抹平、调用方无感：系统提示词挪到顶层
+        `system` 字段（该协议的 messages 不收 system 角色）；usage 映射回
+        prompt/completion/total_tokens 三键（成本记账按 openai 形的键读）；stop_reason
+        映射回 finish_reason（见 `_STOP_REASON_TO_FINISH`）。无 SDK 自动重试——
+        429/5xx 原样抛给调用方的降级路径，重试会让限流计数与账单读数失真（同上面
+        `max_retries=0` 档的理由）。⛔ 异常消息里不带密钥。
+        """
+        system_parts = [str(m.get("content") or "") for m in messages if m.get("role") == "system"]
+        body: dict = {
+            "model": self._model,
+            "max_tokens": max_tokens if max_tokens else ANTHROPIC_DEFAULT_MAX_TOKENS,
+            "stream": True,
+            "messages": [{"role": m["role"], "content": m["content"]}
+                         for m in messages if m.get("role") != "system"],
+        }
+        if system_parts:
+            body["system"] = "\n\n".join(system_parts)
+        if self._temperature is not None:
+            body["temperature"] = self._temperature
+        if self._extra_body is not None:
+            # 供应商专用开关的统一出口：显式传入时并入请求体（Anthropic 形的键由调用方负责，
+            # 与 openai 通路"显式传入覆盖 disable_thinking"是同一条规则）。
+            body.update(self._extra_body)
+        headers = {"x-api-key": self._anthropic_key, "anthropic-version": ANTHROPIC_VERSION}
+        usage: dict = {}
+        async with self._anthropic_http.stream("POST", "/v1/messages",
+                                               headers=headers, json=body) as resp:
+            if resp.status_code != 200:
+                detail = (await resp.aread()).decode("utf-8", errors="replace")
+                raise RuntimeError(f"Anthropic 通路 HTTP {resp.status_code}：{detail[:500]}")
+            # SSE 事件按行到：只解析 `data:` 行（`event:` 行与 data.type 重复，ping/注释行直接略过）。
+            async for line in resp.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                event = json.loads(line[len("data:"):].strip())
+                etype = event.get("type")
+                if etype == "message_start":
+                    usage["prompt_tokens"] = int((event.get("message") or {}).get("usage", {})
+                                                 .get("input_tokens") or 0)
+                elif etype == "content_block_delta":
+                    piece = (event.get("delta") or {}).get("text")
+                    if piece:
+                        yield piece
+                elif etype == "message_delta":
+                    stop = (event.get("delta") or {}).get("stop_reason")
+                    if stop:
+                        self.last_finish_reason = _STOP_REASON_TO_FINISH.get(stop, stop)
+                    usage_ev = event.get("usage") or {}
+                    out = usage_ev.get("output_tokens")
+                    if out is not None:
+                        usage["completion_tokens"] = int(out)
+                    # 🔴 2026-11-08 Ark 真端点探针现证：message_start 的 input_tokens 是占位 0，
+                    # 真值在 message_delta.usage 里——非零时覆盖，否则成本记账漏算整个输入侧。
+                    inp = usage_ev.get("input_tokens")
+                    if inp is not None and int(inp) > 0:
+                        usage["prompt_tokens"] = int(inp)
+                elif etype == "error":
+                    raise RuntimeError(f"Anthropic 通路流内错误：{event}")
+        if usage:
+            usage.setdefault("completion_tokens", 0)
+            usage["total_tokens"] = usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
+            self.last_usage = usage
 
 
 def _as_dict(usage: object) -> dict:
