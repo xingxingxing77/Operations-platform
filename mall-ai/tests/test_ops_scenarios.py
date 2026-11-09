@@ -235,3 +235,37 @@ def test_every_scenario_evidence_is_reachable_by_a_domain_tool_or_upstream():
             if not reachable:
                 missing.append((spec.scenario_id, kind, tuple(sorted(domains))))
     assert not missing, f"场景证据没有域内工具：{missing}"
+
+
+#: 由观察上游/评测工装注入的事实键（不走 DB 查询列）：目前只有秒杀 Redis 对账那一行。
+_UPSTREAM_FACT_KEYS = frozenset({"redis_stock", "db_stock"})
+
+
+def test_every_auto_rule_fact_key_is_produced_by_a_reachable_query():
+    """确定性规则的事实键必须真的由场景可达域的查询产出——否则规则声明得再对也永不触发。
+
+    D4b 现证的同类静默失效：规则键 `return_amount` 只存在于 B 域 refund_state 的 SELECT，
+    D 域 return_apply_state 不选它（场景指引却写着两者都有）⇒ 模型按指引查 D 时拿不到金额。
+    本条锁「至少有一个可达工具产这个键」；工具契约与指引的逐列对齐仍靠人工复核。
+    """
+    from app.tools import ops_tools
+
+    field_by_tool: dict[str, set[str]] = {}
+    for spec in ops_tools.QUERY_CATALOG:
+        field_by_tool[f"db_readonly:{spec.query_id}"] = set(
+            ops_tools._FACT_FIELDS.get(spec.query_id, "").split())
+    for special in ("active_pay_query", "trade_events"):
+        field_by_tool[special] = set(ops_tools._FACT_FIELDS.get(special, "").split())
+
+    missing: list[tuple[str, str, str]] = []
+    for spec in ops_scenarios.SCENARIOS:
+        domains = set(spec.required_domains) | set(spec.allowed_expansion_domains)
+        keys: set[str] = set()
+        for domain in domains:
+            for tool in ops_tools.TOOL_WHITELIST.get(domain, ()):
+                keys |= field_by_tool.get(tool, set())
+        for rule in spec.auto_rules:
+            for key in (rule.fact_key, rule.other_fact_key):
+                if key and key not in keys and key not in _UPSTREAM_FACT_KEYS:
+                    missing.append((spec.scenario_id, rule.hypothesis_id, key))
+    assert not missing, f"规则事实键没有可达工具产列：{missing}"

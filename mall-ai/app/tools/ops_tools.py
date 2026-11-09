@@ -183,7 +183,8 @@ QUERY_CATALOG: tuple[QuerySpec, ...] = (
         ("order_id", "limit")),
     QuerySpec(
         "return_apply_state", "D",
-        "SELECT id, order_id, order_sn, status, refund_status, refund_trade_no, handle_time, create_time"
+        "SELECT id, order_id, order_sn, status, refund_status, refund_trade_no, return_amount,"
+        " handle_time, create_time"
         " FROM oms_order_return_apply WHERE id = %(apply_id)s",
         ("apply_id",)),
     QuerySpec(
@@ -229,7 +230,7 @@ _FACT_FIELDS = {
     "refund_state": "id order_id order_sn status refund_status return_amount",
     "stock_snapshot": "id sku_code product_id stock lock_stock",
     "order_stock_items": "id order_id product_id product_sku_id product_sku_code product_quantity",
-    "return_apply_state": "id order_id order_sn status refund_status handle_time create_time",
+    "return_apply_state": "id order_id order_sn status refund_status return_amount handle_time create_time",
     "coupon_state": "id coupon_id member_id order_id order_sn use_status use_time create_time",
     "points_snapshot": "id integration history_integration growth history_growth",
     "points_history": "id member_id create_time change_type change_count source_type operate_man operate_note",
