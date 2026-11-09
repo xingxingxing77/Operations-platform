@@ -1141,11 +1141,18 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
             except Exception as exc:
                 raise RuntimeError(f"planner 调用失败：{type(exc).__name__}") from exc
             draft = _parse_plan_draft(raw)
+            forbidden_actions = _forbidden_action_names(scenario.get("scenario_id"), extra_forbidden)
             if isinstance(draft, dict) and isinstance(draft.get("action"), str) \
-                    and draft["action"] in allowed:
+                    and draft["action"] in allowed and draft["action"] not in forbidden_actions:
                 outcome = {"plan_draft": {"action": draft["action"], "params": draft.get("params") or {},
                                           "reason": draft.get("reason") or "",
                                           "risk_hint": diagnosis.get("risk_hint")}}
+            elif isinstance(draft, dict) and str(draft.get("action")) in forbidden_actions:
+                # 规划师可自行改写动作：诊断侧只清了 recommended_action，草稿仍可能产出场景/单案禁动作
+                # （D4b 现证：分析师动作合法、草稿改写成禁动作）⇒ 与分析师动作同一把硬闸，落地前丢弃。
+                outcome = {"plan_draft": None, "messages": [_msg_evt(
+                    events, run_id, "planner", "all", "plan_draft", "note",
+                    f"计划草稿动作 {draft['action']} 属场景/单案禁动作，已丢弃不进入计划")]}
         _emit(events, ops_events.node_completed(run_id, "plan_draft"))
         return outcome
 

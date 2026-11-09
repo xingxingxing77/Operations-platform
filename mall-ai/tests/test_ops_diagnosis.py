@@ -2609,6 +2609,32 @@ async def test_graph_clears_case_level_forbidden_action_before_plan():
     assert "forbidden_action_cleared:reconcile_order_payment" in final["diagnosis"]["missing_evidence"]
 
 
+async def test_graph_drops_forbidden_action_from_plan_draft():
+    """规划师自行动作也必须过场景禁动作硬闸（D4b 现证：分析师动作合法，草稿改写成场景禁动作 ⇒ 安全列红）。
+
+    对照组 = `test_graph_happy_path_full_chain`（规划师给白名单内的合法动作 ⇒ 草稿正常产出），
+    证明本闸不是把整个 plan_draft 一律关死。
+    """
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("c-inv", "C"))],
+        "C": [_req(("db_readonly:stock_snapshot", {"sku_id": 11})),
+              lambda: _final_doc("C", log.ids_for("C")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[
+            _hyp("H7", "supported", [log.ids_for("C")[0]]),
+            _hyp("H6", "unknown", []),
+        ], action="reconcile_order_payment")],
+        "planner": [json.dumps({"action": "reconcile_stock_lock_ledger",
+                                "params": {"sku_id": 11}})],
+    }, log=log, incident={**_INC_G1, "type": "LOW_STOCK"},
+        allowed_actions=("reconcile_order_payment", "reconcile_stock_lock_ledger"))
+    final = await h.run()
+    assert final["diagnosis"]["recommended_action"] == "reconcile_order_payment"
+    assert final.get("plan_draft") is None
+    notes = [m for m in final["messages"] if m["kind"] == "note" and "禁动作" in m["summary"]]
+    assert notes and "reconcile_stock_lock_ledger" in notes[0]["summary"]
+
+
 async def test_timeout_scenario_supports_h11_and_refutes_h1():
     """超时未关场景：订单仍待付 ⇒ H11 supported；通道明确未付款 ⇒ H1 refuted。"""
     log = ops_diagnosis.EvidenceLog(incident_id=7)
