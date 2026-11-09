@@ -95,6 +95,11 @@ class AutoEvidenceRule:
     other_fact_key: str | None = None
     #: supported（补 unknown）| refuted（确定性反证；可覆盖 unknown/supported）
     state: str = "supported"
+    #: supported 规则命中时是否连 refuted 一起翻成 supported（默认 False = 尊重模型的反面裁决）。
+    #: 只配在「判别事实一票确立」的场景主假设上（如 PAID_ORDER_CLOSED 的 status=4）：
+    #: 2026-11-09 云端真模型现证，模型会拿「事件缺失」当 refuted 理由把主假设翻掉，而判别事实
+    #: 已直接在场——事实一票确立时反面裁决不获保留。⛔ 滥用会杀掉模型有理有据的反驳。
+    override_refuted: bool = False
     #: 可选：incident.title 必须包含其中任一子串才生效（给“重复回调/幂等”这类标题可辨的故障用）
     incident_title_contains: tuple[str, ...] = ()
 
@@ -413,7 +418,8 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                         "H3（事务回滚）只有在通道已成功且本地入账失败的证据对出现时才可裁决。"),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H14", fact_key="status", op="eq",
                                            value=4,
-                                           why="订单状态=已关闭（已付款订单被关闭，确定性规则）"),),
+                                           why="订单状态=已关闭（已付款订单被关闭，确定性规则）",
+                                           override_refuted=True),),
               force_unknown=(ForceUnknownRule(
                   hypothesis_id="H3",
                   why="无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"),)),
@@ -428,7 +434,8 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                         "⛔ 不要把「收货确认缺失」读成订单正常。"),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H15", fact_key="confirm_status", op="eq",
                                            value=0,
-                                           why="订单已完成但收货确认缺失（状态矛盾，确定性规则）"),),
+                                           why="订单已完成但收货确认缺失（状态矛盾，确定性规则）",
+                                           override_refuted=True),),
               force_unknown=(ForceUnknownRule(
                   hypothesis_id="H3",
                   why="无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"),)),
@@ -442,7 +449,8 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                         "H16（进行中订单被软删）必须 supported 并引用该证据 id。"),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H16", fact_key="delete_status", op="eq",
                                            value=1,
-                                           why="进行中订单带软删标记（确定性规则）"),),
+                                           why="进行中订单带软删标记（确定性规则）",
+                                           override_refuted=True),),
               force_unknown=(ForceUnknownRule(
                   hypothesis_id="H3",
                   why="无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"),)),
@@ -567,7 +575,8 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                         "⛔ 不要把「无物流签收数据」读成证据不足而全部存疑。"),
               auto_rules=(
                   AutoEvidenceRule(hypothesis_id="H20", fact_key="status", op="eq", value=2,
-                                   why="售后单已审核但退款未推进（处理环节停滞，确定性规则）"),
+                                   why="售后单已审核但退款未推进（处理环节停滞，确定性规则）",
+                                   override_refuted=True),
                   AutoEvidenceRule(hypothesis_id="H10", fact_key="status", op="eq", value=2,
                                    why="售后单已审核（非待处理停留，确定性反证）",
                                    state="refuted"),
@@ -616,7 +625,8 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               auto_rules=(AutoEvidenceRule(hypothesis_id="H9", fact_key="return_amount",
                                            op="gt", value=0.005,
                                            why="退款金额与订单实付不一致（确定性交叉比对）",
-                                           other_fact_key="pay_amount"),),
+                                           other_fact_key="pay_amount",
+                                           override_refuted=True),),
               force_unknown=(ForceUnknownRule(
                   hypothesis_id="H10",
                   why="本案审核环节读数不完整，H10 存疑（场景口径）"),)),

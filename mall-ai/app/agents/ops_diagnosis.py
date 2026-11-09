@@ -273,6 +273,14 @@ def _apply_evidence_rules(payload: dict, evidence_log, scenario_id: str | None,
                 h["contradicting_evidence_ids"] = sorted(
                     set(h.get("contradicting_evidence_ids") or ()) | set(ids))
                 h["why"] = rule.why
+        elif rule.state == "supported" and rule.override_refuted \
+                and str(h.get("state")) == "refuted":
+            # 判别事实一票确立（override_refuted）：模型的反面裁决不获保留，翻转 supported。
+            # 证据引用以规则命中的为准（模型反面裁决时引的证据行与本判别矛盾，不保留）。
+            h["state"] = "supported"
+            h["supporting_evidence_ids"] = sorted(set(ids))
+            h["contradicting_evidence_ids"] = []
+            h["why"] = rule.why
         elif str(h.get("state")) == "unknown":
             h["state"] = "supported"
             h["supporting_evidence_ids"] = sorted(

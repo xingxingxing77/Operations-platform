@@ -95,6 +95,25 @@ def test_h14_paid_closed_rule():
     assert payload2["hypotheses"][0]["state"] == "unknown"
 
 
+def test_override_refuted_flips_model_contradiction():
+    """override_refuted：模型拿「事件缺失」当理由把 H14 refuted，判别事实（status=4）在场 ⇒
+    反面裁决不获保留，翻回 supported 并以规则命中的证据为准。"""
+    log = _log({"status": 4, "payment_time": "2026-10-15 09:30:00"})
+    verdict = _verdict("H14", "refuted")
+    payload = {"hypotheses": [verdict]}
+    ops_diagnosis._apply_evidence_rules(payload, log, "paid_order_closed", incident_title="")
+    h = payload["hypotheses"][0]
+    assert h["state"] == "supported"
+    assert h["why"] == "订单状态=已关闭（已付款订单被关闭，确定性规则）"
+    assert h["contradicting_evidence_ids"] == []
+    # 对照：无 override 的 supported 规则不碰 refuted（stock_lock_mismatch 的 H6 已 supported 场景外的
+    # 模型反驳必须被尊重——如 low_stock 场景 H6 无 override，模型 refuted 保持）
+    log2 = _log({"lock_stock": -24})
+    payload2 = {"hypotheses": [_verdict("H6", "refuted")]}
+    ops_diagnosis._apply_evidence_rules(payload2, log2, "stock_lock_mismatch", incident_title="")
+    assert payload2["hypotheses"][0]["state"] == "refuted"
+
+
 def test_h15_receive_conflict_rule():
     log = _log({"status": 3, "confirm_status": 0, "receive_time": None})
     verdicts = _verdicts(_verdict("H15", "unknown"))
