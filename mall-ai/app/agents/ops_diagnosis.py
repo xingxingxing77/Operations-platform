@@ -224,7 +224,14 @@ def _apply_evidence_rules(payload: dict, evidence_log, scenario_id: str | None,
                     if isinstance(got, (int, float)):
                         facts.setdefault(key, []).append((float(got), int(eid)))
                     elif isinstance(got, str):
-                        facts.setdefault(key, []).append((got, int(eid)))
+                        # 数字字符串（DB DECIMAL 经 JSON 序列化的常态形状）按数值入账——
+                        # 否则金额交叉比对（H4/H9）对字符串金额永远失明。非数字串原样入账
+                        # 供 eq/ne 枚举比对。
+                        try:
+                            facts.setdefault(key, []).append((float(got), int(eid)))
+                            continue
+                        except ValueError:
+                            facts.setdefault(key, []).append((got, int(eid)))
     matched: dict[str, tuple[list[int], ops_scenarios.AutoEvidenceRule]] = {}
     for rule in rules:
         if rule.incident_title_contains and not any(
@@ -271,6 +278,43 @@ def _apply_evidence_rules(payload: dict, evidence_log, scenario_id: str | None,
             h["supporting_evidence_ids"] = sorted(
                 set(h.get("supporting_evidence_ids") or ()) | set(ids))
             h["why"] = rule.why
+
+
+def _apply_force_unknown_rules(verdicts, scenario_id: str | None,
+                               incident_title: str | None = None):
+    """场景口径的无条件存疑（终态裁决，优先级最高）：force_unknown_rules 命中的假设一律拉回 unknown。
+
+    执行顺序刻意放在 auto_rules 与证据闸降级**之后**：supported 补判、确定性反证、缺证据降级
+    都先跑完，本函数只做最终的场景口径收口（supported/refuted 都覆盖）。
+    只改 state 与 why，⛔ 不增删假设、不动其它假设的证据引用——证据引用是模型真实读数的留痕，
+    归因还要用它。为什么需要它：allow_unknown 口径的对称落法（见 ops_scenarios.ForceUnknownRule
+    类注释）；2026-11-09 云端真模型 25 案现证：模型引了本地证据仍把"该存疑"的假设推成结论
+    （伴生读数立第二根因、事件缺失被读成反证），strict 的"缺证据才降级"挡不住有证据的强推。
+    """
+    spec = ops_scenarios.get_scenario(str(scenario_id or ""))
+    rules = spec.force_unknown_rules if spec is not None else ()
+    if not rules:
+        return list(verdicts)
+    title = str(incident_title or "")
+    by_id = {r.hypothesis_id: r for r in rules
+             if not r.incident_title_contains
+             or any(token in title for token in r.incident_title_contains)}
+    if not by_id:
+        return list(verdicts)
+    payload = {"hypotheses": [v.model_dump(mode="json") for v in verdicts]}
+    for h in payload["hypotheses"]:
+        rule = by_id.get(str(h.get("id")))
+        if rule is None or str(h.get("state")) == "unknown":
+            continue
+        h["state"] = "unknown"
+        h["why"] = rule.why
+    out = []
+    for row in payload["hypotheses"]:
+        try:
+            out.append(ops_state.HypothesisVerdict.model_validate(row))
+        except ValidationError:
+            continue
+    return out
 
 
 def _apply_rules_and_regate(verdicts, evidence_log, scenario_id: str | None,
@@ -1032,6 +1076,8 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                                         incident_title=(state.get("incident") or {}).get("title"))
         gated = _downgrade_missing_required_evidence(gated, evidence_log,
                                                      scenario.get("scenario_id"))
+        gated = _apply_force_unknown_rules(gated, scenario.get("scenario_id"),
+                                           incident_title=(state.get("incident") or {}).get("title"))
         # 没有 supported 假设 ⇒ 证据不足，禁止起草修复（知识/背景不能替代业务事实）
         if not any(v.state == "supported" for v in gated):
             diagnosis = diagnosis.model_copy(update={"recommended_action": None, "recommended_params": {}})

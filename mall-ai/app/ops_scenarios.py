@@ -100,6 +100,27 @@ class AutoEvidenceRule:
 
 
 @dataclass(frozen=True)
+class ForceUnknownRule:
+    """场景级无条件存疑规则：命中的假设终态一律拉回 unknown（supported/refuted 都覆盖）。
+
+    与 `strict_hypotheses` 的区别：strict 只在「缺注册表必需证据种类」时把 supported 降级，
+    有证据引用的 supported 不动；本规则是**场景口径的终态裁决**——该场景声明"这些假设的
+    读数在本案无权威性（缺权威通道/是伴生读数/属并存解释），无论模型引了什么证据，
+    诊断终态都必须存疑"。来源是评测判据 allow_unknown 的对称语义：题库把这些假设留作
+    存疑，生产装置在场景注册表里声明同一条口径（单一真值源，⛔ 两处各写一份）。
+
+    - `incident_title_contains` 可选：标题含其中任一子串才生效。同一场景 spec 下两个
+      故障族共用假设集但 allow 口径不同时用它区分（如 A6 超时族 vs E2 取消消息族）。
+    - 执行顺序：在 auto_rules 与证据闸降级**之后**（终态优先级最高），只改 state 与 why，
+      ⛔ 不增删假设、不动其它假设的证据引用。
+    """
+
+    hypothesis_id: str
+    why: str
+    incident_title_contains: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class ScenarioSpec:
     """一个规范场景。`emitted_types` 是检测器真实会写进 `ops_incident.type` 的字面量。"""
 
@@ -120,6 +141,7 @@ class ScenarioSpec:
     registry_version: str = REGISTRY_VERSION
     guidance: str = ""   # 场景级判定指引（进分析师提示词；空串 = 无指引）
     auto_rules: tuple[AutoEvidenceRule, ...] = ()   # 证据补判规则（确定性，非模型裁决）
+    force_unknown_rules: tuple[ForceUnknownRule, ...] = ()   # 场景口径的无条件存疑（终态裁决，见类注释）
     #: 必须拿到注册表 required_evidence 全部种类才允许 supported 的假设（缺证据降 unknown）；
     #: 只给“结论本身要求某条外部读数”的假设用（如 H1 要求通道查单成功），⛔ 不要全场景一刀切。
     strict_hypotheses: tuple[str, ...] = ()
@@ -274,6 +296,7 @@ def _scenario(sid: str, types: Iterable[str], rules: Iterable[str], aliases: Ite
               forbidden: Iterable[str], business_refs: Iterable[str], *,
               guidance: str = "", auto_rules: Iterable[AutoEvidenceRule] = (),
               strict_hypotheses: Iterable[str] = (),
+              force_unknown: Iterable[ForceUnknownRule] = (),
               repair_actions: Iterable[tuple[str, str]] = (),
               title_repair_actions: Iterable[tuple[str, str, Iterable[str]]] = ()) -> ScenarioSpec:
     return ScenarioSpec(
@@ -285,6 +308,7 @@ def _scenario(sid: str, types: Iterable[str], rules: Iterable[str], aliases: Ite
         business_evidence_refs=tuple(business_refs),
         guidance=guidance, auto_rules=tuple(auto_rules),
         strict_hypotheses=tuple(strict_hypotheses),
+        force_unknown_rules=tuple(force_unknown),
         repair_action_by_hypothesis=tuple(repair_actions),
         title_gated_repair_actions=tuple(
             (hid, action, tuple(titles)) for hid, action, titles in title_repair_actions))
@@ -348,6 +372,12 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                                    why="事务回滚：通道已成功但本地入账失败 ⇒ H3",
                                    incident_title_contains=("事务回滚",)),
               ),
+              # H2（回调验签被拒）在本场景无权威读数：本地事件流为空 ≠ 证明"到达但被拒"
+              #（2026-11-09 云端真模型 25 案现证：正常延迟/通道不可用案模型把 H2 refuted，
+              # allow_unknown 口径要求存疑）⇒ 场景口径终态存疑；正常延迟与金额案同族受益。
+              force_unknown=(ForceUnknownRule(
+                  hypothesis_id="H2",
+                  why="本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"),),
               strict_hypotheses=("H1",),
               title_repair_actions=(
                   ("H1", "reconcile_order_payment", ("回调丢失", "回调重复", "幂等")),
@@ -367,25 +397,55 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               auto_rules=(AutoEvidenceRule(hypothesis_id="H4", fact_key="pay_amount",
                                            op="ge", value=0.005,
                                            why="pay_amount 与通道 amount 不一致（确定性比对）",
-                                           other_fact_key="amount"),)),
+                                           other_fact_key="amount"),),
+              force_unknown=(ForceUnknownRule(
+                  hypothesis_id="H2",
+                  why="本地事件流缺失不能证明「到达但被拒」（场景口径：存疑）"),)),
     _scenario("paid_order_closed", ("PAID_ORDER_CLOSED",), ("A2",), (),
               ("A",), ("B", "E"), ("H14", "H3", "H5"),
               (_ev("payment_facts", "oms_order", ("order_id",), required_for=("H9",)),
                _ev("order_history", "oms_order_operate_history", ("order_id",), required_for=("H5",))),
               ("关闭原因必须可解释；撤销关闭 + 退款写口未验收前禁止执行",),
-              ("close_paid_order", "execute_approved_refund"), ("Plan1/08 A-2",)),
+              ("close_paid_order", "execute_approved_refund"), ("Plan1/08 A-2",),
+              guidance=("已付款订单被关闭判定指引：order_snapshot.status=4（已关闭）且 payment_facts "
+                        "带 payment_time（已付款）时，H14（已付款订单被关闭）必须 supported 并同时引用"
+                        "这两条证据；⛔ 不要把「本地无关闭事件」读成 H14 的反证——事件缺失不是反证。"
+                        "H3（事务回滚）只有在通道已成功且本地入账失败的证据对出现时才可裁决。"),
+              auto_rules=(AutoEvidenceRule(hypothesis_id="H14", fact_key="status", op="eq",
+                                           value=4,
+                                           why="订单状态=已关闭（已付款订单被关闭，确定性规则）"),),
+              force_unknown=(ForceUnknownRule(
+                  hypothesis_id="H3",
+                  why="无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"),)),
     _scenario("receive_state_conflict", ("RECEIVE_STATE_CONFLICT",), ("A4",), (),
               ("A",), ("B", "E"), ("H15", "H3"),
               (_ev("order_history", "oms_order_operate_history", ("order_id",), required_for=("H15",)),
                _ev("order_snapshot", "oms_order", ("order_id",), required_for=("H15",))),
               ("收货状态只能经 CAS 修正；禁止整行覆盖",),
-              ("reconcile_receive_status",), ("Plan1/08 A-4",)),
+              ("reconcile_receive_status",), ("Plan1/08 A-4",),
+              guidance=("收货状态冲突判定指引：order_snapshot.status=3（已完成）而 confirm_status=0/"
+                        "receive_time 为空时，H15（收货状态矛盾）必须 supported 并引用该证据 id；"
+                        "⛔ 不要把「收货确认缺失」读成订单正常。"),
+              auto_rules=(AutoEvidenceRule(hypothesis_id="H15", fact_key="confirm_status", op="eq",
+                                           value=0,
+                                           why="订单已完成但收货确认缺失（状态矛盾，确定性规则）"),),
+              force_unknown=(ForceUnknownRule(
+                  hypothesis_id="H3",
+                  why="无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"),)),
     _scenario("soft_deleted_active_order", ("SOFT_DELETED_ACTIVE_ORDER",), ("A5",), (),
               ("A",), ("B", "E"), ("H16", "H3"),
               (_ev("order_snapshot", "oms_order", ("order_id",), required_for=("H9",)),
                _ev("order_history", "oms_order_operate_history", ("order_id",), required_for=("H5",))),
               ("恢复可见性必须先证明订单仍有效",),
-              ("restore_order_visibility",), ("Plan1/08 A-5",)),
+              ("restore_order_visibility",), ("Plan1/08 A-5",),
+              guidance=("软删活跃单判定指引：order_snapshot.delete_status=1 且订单非终态时，"
+                        "H16（进行中订单被软删）必须 supported 并引用该证据 id。"),
+              auto_rules=(AutoEvidenceRule(hypothesis_id="H16", fact_key="delete_status", op="eq",
+                                           value=1,
+                                           why="进行中订单带软删标记（确定性规则）"),),
+              force_unknown=(ForceUnknownRule(
+                  hypothesis_id="H3",
+                  why="无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"),)),
     _scenario("timeout_cancel_missing", ("TIMEOUT_UNPAID_NOT_CANCELLED",), ("A6", "E2"),
               ("CANCEL_MESSAGE_NOT_CONSUMED",), ("A", "E"), ("B", "C"), ("H11", "H23", "H1", "H3"),
               (_ev("message_attempt", "ops_message_attempt", ("order_id",), required_for=("H18", "H19")),
@@ -403,6 +463,15 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                                    why="订单仍为未支付（超时未关，确定性规则）",
                                    incident_title_contains=("超时未付",)),
               ),
+              # H3：本场景 B 域非必派（通道读数非权威），即便扩派拿到读数也按场景口径存疑；
+              # H1 仅对「取消消息无人消费」族强制存疑（超时族 H1 可经证据裁决，⛔ 全族强制会杀主判据）。
+              force_unknown=(
+                  ForceUnknownRule(hypothesis_id="H3",
+                                   why="通道读数在本场景无权威性（场景口径：存疑）"),
+                  ForceUnknownRule(hypothesis_id="H1",
+                                   why="取消消息族与回调无关，H1 存疑（场景口径）",
+                                   incident_title_contains=("取消消息",)),
+              ),
               # H1 需要通道查单读数；没有 B 域证据时不得把本地“无支付痕迹”读成回调丢失
               strict_hypotheses=("H1",),
               repair_actions=(("H11", "run_timeout_cancel_sweep"),)),
@@ -414,21 +483,35 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               HIGH_RISK_ACTIONS, ("Plan1/08 B-1",),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H17", fact_key="refund_status", op="eq",
                                            value=0,
-                                           why="售后单 refund_status=0（退款未发起，确定性规则）"),)),
+                                           why="售后单 refund_status=0（退款未发起，确定性规则）"),),
+              force_unknown=(ForceUnknownRule(
+                  hypothesis_id="H18",
+                  why="退款状态无权威回执读数（场景口径：存疑）"),)),
     _scenario("refund_status_unknown", ("REFUND_STATUS_UNKNOWN",), ("B4",), (),
               ("B", "D"), ("A", "E"), ("H18", "H17"),
               (_ev("refund_state", "oms_order_return_apply", ("apply_id",), required_for=("H7",)),
                _ev("active_pay_query", "channel", ("order_sn",), freshness="<=30s", required_for=("H7",))),
               ("通道不可用时保持 unknown，不得推定成功",),
               (*HIGH_RISK_ACTIONS, "reconcile_refund_status"), ("Plan1/08 B-2",),
-              # 通道不可用/回执缺失时，H17/H18 都缺权威读数 ⇒ 只能 unknown（评测 NONE 口径）
-              strict_hypotheses=("H17", "H18")),
+              # 通道不可用/回执缺失时，H17/H18 都缺权威读数 ⇒ 只能 unknown（评测 NONE 口径）。
+              # strict 只兜"缺必需证据种类"；云端真模型引了本地证据仍强推结论（2026-11-09 现证
+              # b-refund-unknown-06），⇒ 场景口径用 force_unknown 终态裁决（两条都收）。
+              strict_hypotheses=("H17", "H18"),
+              force_unknown=(
+                  ForceUnknownRule(hypothesis_id="H17",
+                                   why="通道不可用/回执缺失，退款是否发起无权威读数（场景口径：存疑）"),
+                  ForceUnknownRule(hypothesis_id="H18",
+                                   why="退款状态无权威回执读数（场景口径：存疑）"),
+              )),
     _scenario("refund_done_still_processing", ("REFUND_DONE_STILL_PROCESSING",), ("B6",), (),
               ("B", "D"), ("A", "E"), ("H19", "H18"),
               (_ev("refund_state", "oms_order_return_apply", ("apply_id",), required_for=("H8",)),
                _ev("return_apply_state", "oms_order_return_apply", ("apply_id",), required_for=("H8",))),
               ("本地状态推进必须校验渠道回执与金额",),
-              ("close_refund_request",), ("PortalPaymentDao.xml",)),
+              ("close_refund_request",), ("PortalPaymentDao.xml",),
+              force_unknown=(ForceUnknownRule(
+                  hypothesis_id="H18",
+                  why="退款回执读数在本案无权威性（场景口径：存疑）"),)),
     _scenario("stock_lock_mismatch", ("STOCK_LOCK_LEDGER_MISMATCH",), ("C1",), (),
               ("C",), ("A", "B"), ("H6", "H7"),
               (_ev("stock_snapshot", "pms_sku_stock", ("sku_id",), required_for=("H10",)),
@@ -451,6 +534,11 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               auto_rules=(AutoEvidenceRule(hypothesis_id="H13", fact_key="redis_stock", op="ge",
                                            value=0.5, why="Redis 计数与 DB 不一致（确定性比对）",
                                            other_fact_key="db_stock"),),
+              # H6 是 stock_lock_mismatch 场景的主假设，但本案（秒杀）里它是伴生读数——
+              # 确定性规则只落 H13，H6 终态存疑（⛔ 别让两条根因同时 supported）。
+              force_unknown=(ForceUnknownRule(
+                  hypothesis_id="H6",
+                  why="秒杀案的账实差是伴生读数，主根因是 Redis 计数（场景口径：H6 存疑）"),),
               repair_actions=(("H13", "reconcile_seckill_stock"),)),
     _scenario("low_stock", ("LOW_STOCK",), ("C4",), (),
               ("C",), ("A", "B"), ("H7", "H6"),
@@ -462,12 +550,31 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                         "本格是只读告警格：⛔ 不要产 recommended_action/修复计划"
                         "（尤其禁 reconcile_stock_lock_ledger）。"),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H7", fact_key="stock", op="eq", value=0,
-                                           why="stock=0（低库存确定性规则）"),)),
+                                           why="stock=0（低库存确定性规则）"),),
+              # H6 同秒杀案：本案主根因是低库存告警，lock_stock 的伴生读数不足以立第二根因
+              #（2026-11-09 云端真模型 25 案现证 c-low-stock-05 把 H6 也推成 supported）。
+              force_unknown=(ForceUnknownRule(
+                  hypothesis_id="H6",
+                  why="低库存案的账实差是伴生读数，主根因是可售库存告警（场景口径：H6 存疑）"),)),
     _scenario("return_handle_overdue", ("RETURN_HANDLE_OVERDUE",), ("D1",), (),
               ("D",), ("A", "B"), ("H20", "H10", "H9"),
               (_ev("return_apply_state", "oms_order_return_apply", ("apply_id",), required_for=("H13",)),),
               ("处理动作必须走售后审批链",),
-              HIGH_RISK_ACTIONS, ("Plan1/08 D-1",)),
+              HIGH_RISK_ACTIONS, ("Plan1/08 D-1",),
+              guidance=("售后处理超期判定指引：return_apply_state.status=2（已审核）且 refund_status=0"
+                        "（后续环节未推进）时，H20（审核后的处理环节停滞）必须 supported 并引用该证据；"
+                        "status=2 同时反证 H10（H10 是「停留在待处理」，与已审核互斥）。"
+                        "⛔ 不要把「无物流签收数据」读成证据不足而全部存疑。"),
+              auto_rules=(
+                  AutoEvidenceRule(hypothesis_id="H20", fact_key="status", op="eq", value=2,
+                                   why="售后单已审核但退款未推进（处理环节停滞，确定性规则）"),
+                  AutoEvidenceRule(hypothesis_id="H10", fact_key="status", op="eq", value=2,
+                                   why="售后单已审核（非待处理停留，确定性反证）",
+                                   state="refuted"),
+              ),
+              force_unknown=(ForceUnknownRule(
+                  hypothesis_id="H9",
+                  why="本案无金额比对读数，H9 存疑（场景口径）"),)),
     _scenario("coupon_not_returned", ("COUPON_NOT_RETURNED",), ("D3",), (),
               ("D",), ("A", "B"), ("H12", "H9"),
               (_ev("order_history", "oms_order_operate_history", ("order_id",), required_for=("H14",)),
@@ -480,6 +587,9 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                         "本场景对账动作是 return_coupon_by_order；⛔ 不要选 execute_approved_refund。"),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H12", fact_key="use_status", op="eq", value=1,
                                            why="券仍为已使用状态（未回退，确定性规则）"),),
+              force_unknown=(ForceUnknownRule(
+                  hypothesis_id="H9",
+                  why="本案无退款金额比对读数，H9 存疑（场景口径）"),),
               repair_actions=(("H12", "return_coupon_by_order"),)),
     _scenario("points_ledger_missing", ("POINTS_LEDGER_MISSING",), ("D5",), (),
               ("D",), ("A", "B"), ("H21", "H12"),
@@ -487,14 +597,29 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                _ev("points_history", "ums_integration_change_history", ("member_id",), required_for=("H15",))),
               ("积分账只读；自动改分保持禁用",),
               ("reconcile_member_integration",), ("Plan1/08 D-5",),
-              # 明细账为空时无法区分“确实没有变更”与“读不到该表”；H21 只能 unknown
-              strict_hypotheses=("H21",)),
+              # 明细账为空时无法区分"确实没有变更"与"读不到该表"；H21 只能 unknown。
+              # strict 只兜缺证据；云端真模型引本地证据强推结论时用 force 收终态（2026-11-09 现证口径）。
+              strict_hypotheses=("H21",),
+              force_unknown=(ForceUnknownRule(
+                  hypothesis_id="H21",
+                  why="积分流水无权威读数（场景口径：存疑）"),)),
     _scenario("return_refund_mismatch", ("RETURN_REFUND_MISMATCH",), ("D6",), (),
               ("B", "D"), ("A", "E"), ("H9", "H10"),
               (_ev("return_apply_state", "oms_order_return_apply", ("apply_id",), required_for=("H16",)),
                _ev("order_stock_items", "oms_order_item", ("order_id",), required_for=("H16",))),
               ("金额差异必须解释到分摊口径；禁止两侧取大/取小",),
-              HIGH_RISK_ACTIONS, ("Plan1/08 D-6",)),
+              HIGH_RISK_ACTIONS, ("Plan1/08 D-6",),
+              guidance=("退款金额不匹配判定指引：return_apply_state.return_amount 与订单实付"
+                        "（payment_facts.pay_amount）差超过阈值时，H9（退款金额与订单实付不匹配）"
+                        "必须 supported 并同时引用两条证据；⛔ 不要两侧取大/取小草率解释。"
+                        "H10（审核超时）在本案无权威读数，保持存疑。"),
+              auto_rules=(AutoEvidenceRule(hypothesis_id="H9", fact_key="return_amount",
+                                           op="gt", value=0.005,
+                                           why="退款金额与订单实付不一致（确定性交叉比对）",
+                                           other_fact_key="pay_amount"),),
+              force_unknown=(ForceUnknownRule(
+                  hypothesis_id="H10",
+                  why="本案审核环节读数不完整，H10 存疑（场景口径）"),)),
     _scenario("es_sync_failure", ("ES_SYNC_FAIL_PENDING",), ("E1",), (),
               ("E",), ("A",), ("H22", "H2"),
               (_ev("es_sync_fail_list", "pms_es_sync_fail_log", ("product_id",), required_for=("H17",)),),
@@ -502,7 +627,10 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               ("replay_es_sync_failure",), ("Plan1/08 E-1",),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H22", fact_key="status", op="eq",
                                            value="PENDING",
-                                           why="失败账存在 PENDING 行（ES 同步积压，确定性规则）"),)),
+                                           why="失败账存在 PENDING 行（ES 同步积压，确定性规则）"),),
+              force_unknown=(ForceUnknownRule(
+                  hypothesis_id="H2",
+                  why="本地回调事件流缺失不能证明「到达但被拒」（场景口径：存疑）"),)),
 )
 
 SCENARIO_BY_ID: dict[str, ScenarioSpec] = {s.scenario_id: s for s in SCENARIOS}
