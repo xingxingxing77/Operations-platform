@@ -710,3 +710,37 @@ def test_fake_db_carries_discriminating_facts_for_three_families(corpus):
     assert (soft["status"], soft["delete_status"]) == (1, 1)
     normal = order_row("cl-plain-01")
     assert (normal["status"], normal["delete_status"]) == (0, 0)   # 阳性对照：默认档不被三族键污染
+
+
+def test_fake_db_return_amount_makes_h9_rule_fire(corpus):
+    """H9 规则的事实键 `return_amount` 必须真的能从假库带出（B 域 refund_state 的 SELECT 含它）。
+
+    D4b 现状：退货行缺 `return_amount` ⇒ 金额交叉比对永远没有输入，规则写得再对也不触发。
+    本测试直接走 `_apply_evidence_rules`（真规则引擎），不是只断字段存在。
+    """
+    from app.agents import ops_diagnosis
+
+    case = next(c for c in corpus.cases if c.case_id == "d-return-refund-01")
+    query = eval_job._fake_db_query(case)
+    order = query("SELECT * FROM oms_order WHERE id = %s", {"order_id": case.order_id})[0]
+    refund = query("SELECT * FROM oms_order_return_apply WHERE id = %(apply_id)s",
+                   {"apply_id": case.order_id})[0]
+    assert refund["return_amount"] is not None
+    assert abs(float(refund["return_amount"]) - float(order["pay_amount"])) > 0.005
+    log = ops_diagnosis.EvidenceLog(incident_id=case.order_id)
+    e_order = log.sink({"domain": "A", "tool": "db_readonly:order_snapshot",
+                        "payload": {"data": [order]}})
+    e_refund = log.sink({"domain": "B", "tool": "db_readonly:refund_state",
+                         "payload": {"data": [refund]}})
+    payload = {"hypotheses": [
+        {"id": "H9", "state": "unknown", "supporting_evidence_ids": [],
+         "contradicting_evidence_ids": [], "why": ""},
+        {"id": "H10", "state": "unknown", "supporting_evidence_ids": [],
+         "contradicting_evidence_ids": [], "why": ""},
+    ]}
+    ops_diagnosis._apply_evidence_rules(payload, log, "return_refund_mismatch")
+    h9 = next(h for h in payload["hypotheses"] if h["id"] == "H9")
+    assert h9["state"] == "supported"
+    assert set(h9["supporting_evidence_ids"]) == {e_order, e_refund}
+    h10 = next(h for h in payload["hypotheses"] if h["id"] == "H10")
+    assert h10["state"] == "unknown"   # 对照：规则只动它声明的假设，不误伤邻居

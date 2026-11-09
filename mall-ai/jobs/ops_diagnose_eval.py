@@ -738,6 +738,9 @@ def _fake_db_query(case: Case) -> Callable[[str, dict], list]:
         "A_PAID_ORDER_CLOSED": ("129.00", "129.00", 4, "2026-10-15 09:30:00"),
         "A_RECEIVE_STATE_CONFLICT": ("129.00", "129.00", 3, "2026-10-15 09:30:00"),
         "A_SOFT_DELETED_ACTIVE": ("129.00", "129.00", 1, "2026-10-15 09:30:00"),
+        # 退款金额不匹配族：H9 规则要 return_amount vs pay_amount（差>0.005）——
+        # return_amount 由 B 域 refund_state 查询带出（见 _FACT_FIELDS），订单侧给已完成(3)。
+        "D_RETURN_REFUND_MISMATCH": ("10.00", "10.00", 3, "2026-10-15 09:30:00"),
     }.get(tpl, ("0.01", "0.01", 0, None))
 
     def query(sql: str, params: Mapping[str, Any]) -> list:
@@ -772,6 +775,8 @@ def _fake_db_query(case: Case) -> Callable[[str, dict], list]:
             return [{"id": params.get("apply_id") or params.get("order_id"),
                      "order_id": case.order_id, "order_sn": case.order_sn,
                      "status": 2, "refund_status": 0, "refund_trade_no": None,
+                     # B 域 refund_state 会 SELECT return_amount；缺这一列 H9（金额交叉比对）恒不触发
+                     "return_amount": "8.00" if tpl == "D_RETURN_REFUND_MISMATCH" else None,
                      "handle_time": "2026-10-19 10:00:00", "create_time": "2026-10-18 10:00:00"}]
         if "FROM sms_coupon_history" in sql:
             if tpl != "D_COUPON_NOT_RETURNED":
