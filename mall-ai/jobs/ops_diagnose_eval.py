@@ -731,10 +731,13 @@ def _fake_db_query(case: Case) -> Callable[[str, dict], list]:
         "D_COUPON_NOT_RETURNED": ("10.00", "10.00", 4, "2026-10-15 09:30:00"),
         "E_ES_SYNC_FAIL_PENDING": ("10.00", "10.00", 1, "2026-10-15 09:30:00"),
         # P0 续（2026-11-09）：云端真模型 25 案现证的漏诊面——这三族「模型不是不会判，是没证据」。
+        # 键必须是**真实模板 ID**（A_ 前缀）：上一版写成 PAID_ORDER_CLOSED/RECEIVE_STATE_CONFLICT/
+        # SOFT_DELETED_ACTIVE_ORDER ⇒ 三个键全落空、退化到默认 status=0，两案因此继续漏诊（D4b 现证）。
         # PAID_ORDER_CLOSED：已付款(status=4 已关闭 + payment_time 在场)；RECEIVE_STATE_CONFLICT：
-        # 已完成(3)但收货确认缺失；SOFT_DELETED_ACTIVE_ORDER 的 delete_status=1 在行构造分支。
-        "PAID_ORDER_CLOSED": ("129.00", "129.00", 4, "2026-10-15 09:30:00"),
-        "RECEIVE_STATE_CONFLICT": ("129.00", "129.00", 3, "2026-10-15 09:30:00"),
+        # 已完成(3)但收货确认缺失；SOFT_DELETED_ACTIVE：进行中(1)且 delete_status=1（判别事实在行构造分支）。
+        "A_PAID_ORDER_CLOSED": ("129.00", "129.00", 4, "2026-10-15 09:30:00"),
+        "A_RECEIVE_STATE_CONFLICT": ("129.00", "129.00", 3, "2026-10-15 09:30:00"),
+        "A_SOFT_DELETED_ACTIVE": ("129.00", "129.00", 1, "2026-10-15 09:30:00"),
     }.get(tpl, ("0.01", "0.01", 0, None))
 
     def query(sql: str, params: Mapping[str, Any]) -> list:
@@ -750,7 +753,7 @@ def _fake_db_query(case: Case) -> Callable[[str, dict], list]:
                      "pay_type": 1, "total_amount": total, "pay_amount": pay,
                      "payment_time": payment_time, "confirm_status": 0, "receive_time": None,
                      # 软删活跃单族：软删标记=1 而订单仍非终态——该族唯一的判别事实
-                     "delete_status": 1 if tpl == "SOFT_DELETED_ACTIVE_ORDER" else 0,
+                     "delete_status": 1 if tpl == "A_SOFT_DELETED_ACTIVE" else 0,
                      "create_time": "2026-10-15 09:00:00"}]
         # C 域两条查询：返回列照 ops_tools.QUERY_CATALOG 里 stock_snapshot 与 order_stock_items
         #    两条 SELECT 的列清单逐一对齐，否则工具层解析会失配。

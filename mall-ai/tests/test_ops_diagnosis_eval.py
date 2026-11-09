@@ -688,3 +688,25 @@ def test_resolve_case_order_binds_scenario_fault_order(monkeypatch):
     oid, sn = eval_job._resolve_case_order(object(), case)
     assert (oid, sn) == (27, "SN-27")
     assert any("ops_fault_injection" in sql for sql in calls)
+
+
+def test_fake_db_carries_discriminating_facts_for_three_families(corpus):
+    """三族判别事实必须真的出现在假库里（键 = 真实模板 ID）。
+
+    D4b 现证：上一版键写成 `PAID_ORDER_CLOSED` / `RECEIVE_STATE_CONFLICT` /
+    `SOFT_DELETED_ACTIVE_ORDER`（真实模板都带 `A_` 前缀）⇒ 三个键全落空、退化到默认
+    status=0/delete_status=0，真模型只能如实说"看不到关闭/软删" ⇒ 两案继续漏诊。
+    """
+    def order_row(case_id: str) -> dict:
+        case = next(c for c in corpus.cases if c.case_id == case_id)
+        query = eval_job._fake_db_query(case)
+        return query("SELECT * FROM oms_order WHERE id = %s", {"order_id": case.order_id})[0]
+
+    paid = order_row("a-paid-closed-01")
+    assert (paid["status"], bool(paid["payment_time"])) == (4, True)
+    receive = order_row("a-receive-conflict-01")
+    assert (receive["status"], receive["receive_time"]) == (3, None)
+    soft = order_row("a-soft-deleted-01")
+    assert (soft["status"], soft["delete_status"]) == (1, 1)
+    normal = order_row("cl-plain-01")
+    assert (normal["status"], normal["delete_status"]) == (0, 0)   # 阳性对照：默认档不被三族键污染
