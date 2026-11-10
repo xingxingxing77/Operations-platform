@@ -133,18 +133,33 @@ def _msg_evt(events, run_id: int, from_: str, to: str, task_id: str, kind: str, 
 def _llm_messages(system: str, user: str) -> list[dict]:
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
+class AnalystOutputError(RuntimeError):
+    """分析师输出在重试后仍无法解析；消息里带原始输出片段，供归因区分散文/截断/空输出。"""
+
+
 async def _call_analyst_with_retry(executor, messages, *, retries=1):
     """Retry once when analyst output is not valid JSON (bounded; same budget/gate)."""
-    payload = _parse_diagnosis_payload(await executor(messages))
+    raw = await executor(messages)
+    payload = _parse_diagnosis_payload(raw)
     for _ in range(max(0, int(retries))):
         if payload is not None:
             return payload
         retry_messages = list(messages) + [{
             "role": "user",
-            "content": "Previous output was not valid JSON or missed hypotheses. "
-                       "Output JSON only, no prose, <=500 tokens.",
+            "content": (
+                "Previous output was not valid JSON or missed hypotheses. "
+                "Output ONE JSON object only, no prose, no markdown fences. Shape: "
+                '{"incident_type":"...","hypotheses":[{"id":"H..",'
+                '"state":"supported|refuted|unknown","supporting_evidence_ids":[1],'
+                '"contradicting_evidence_ids":[],"why":"one sentence"}],'
+                '"missing_evidence":[],"recommended_action":null,"recommended_params":{},'
+                '"risk_hint":"L0","confidence":0.5}'
+            ),
         }]
-        payload = _parse_diagnosis_payload(await executor(retry_messages))
+        raw = await executor(retry_messages)
+        payload = _parse_diagnosis_payload(raw)
+    if payload is None:
+        raise AnalystOutputError(f"analyst 输出无法解析（缺 hypotheses）：{str(raw or '')[:200]!r}")
     return payload
 
 
@@ -1032,10 +1047,10 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                 executor, _llm_messages(ANALYST_SYSTEM, analyst_input))
         except ops_state.STOP_EXCEPTIONS:
             raise   # 预算耗尽/协作式取消原样向上传递给作业侧，不转成分析师节点的普通失败
+        except AnalystOutputError:
+            raise   # 已带原始输出片段，⛔ 不再套一层丢失病因
         except Exception as exc:
-            raise RuntimeError(f"analyst 调用失败：{type(exc).__name__}") from exc
-        if payload is None:
-            raise RuntimeError("analyst 输出无法解析（缺 hypotheses）")
+            raise RuntimeError(f"analyst 调用失败：{type(exc).__name__}: {str(exc)[:200]}") from exc
         _fill_hypothesis_statements(payload, scenario_hypotheses)
         _ensure_scenario_hypotheses(payload, scenario_hypotheses)
         _apply_evidence_rules(payload, evidence_log, scenario.get("scenario_id"),

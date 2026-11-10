@@ -461,6 +461,9 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                _ev("order_history", "oms_order_operate_history", ("order_id",), required_for=("H5",))),
               ("扫描动作有批次上限；逐单 CAS，禁止一次批量无条件关单",),
               (), ("Plan1/08 A-3/A-6", "Plan1/08 E-2"),
+              guidance=("取消消息未消费判定指引：rabbitmq_queue.consumers=0 且 messages_ready>0 时，"
+                        "H23（取消消息未消费）必须 supported 并引用该队列证据；此时订单未关闭（H11）只是症状，"
+                        "保持 unknown。⛔ 不要把「看不到消费记录」读成没投递。"),
               auto_rules=(
                   *_H1_UNPAID_REFUTE_RULES,
                   *_H3_UNPAID_REFUTE_RULES,
@@ -470,6 +473,10 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                   AutoEvidenceRule(hypothesis_id="H11", fact_key="order_status", op="eq", value=0,
                                    why="订单仍为未支付（超时未关，确定性规则）",
                                    incident_title_contains=("超时未付",)),
+                  AutoEvidenceRule(hypothesis_id="H23", fact_key="consumers", op="eq", value=0,
+                                   why="取消队列无消费者（取消消息未消费，确定性规则）",
+                                   incident_title_contains=("取消消息",),
+                                   override_refuted=True),
               ),
               # H3：本场景 B 域非必派（通道读数非权威），即便扩派拿到读数也按场景口径存疑；
               # H1 仅对「取消消息无人消费」族强制存疑（超时族 H1 可经证据裁决，⛔ 全族强制会杀主判据）。
@@ -478,6 +485,9 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                                    why="通道读数在本场景无权威性（场景口径：存疑）"),
                   ForceUnknownRule(hypothesis_id="H1",
                                    why="取消消息族与回调无关，H1 存疑（场景口径）",
+                                   incident_title_contains=("取消消息",)),
+                  ForceUnknownRule(hypothesis_id="H11",
+                                   why="取消消息族：订单未关闭只是症状，根因在队列（场景口径）",
                                    incident_title_contains=("取消消息",)),
               ),
               # H1 需要通道查单读数；没有 B 域证据时不得把本地“无支付痕迹”读成回调丢失
@@ -517,6 +527,13 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                _ev("return_apply_state", "oms_order_return_apply", ("apply_id",), required_for=("H8",))),
               ("本地状态推进必须校验渠道回执与金额",),
               ("close_refund_request",), ("PortalPaymentDao.xml",),
+              guidance=("退款完成但本地仍处理中判定指引：refund_state.refund_trade_no 非空（渠道退款单号在场）"
+                        "且 refund_status 仍为处理中(1)时，H19（退款已完成但本地状态未推进）必须 supported "
+                        "并引用该证据；⛔ 不要因为「没看到状态推进」就判成没退过款（H17/H18）。"),
+              auto_rules=(AutoEvidenceRule(hypothesis_id="H19", fact_key="refund_trade_no", op="ne",
+                                           value="",
+                                           why="渠道退款单号在场（退款事实已成立），本地状态仍处理中（确定性规则）",
+                                           override_refuted=True),),
               force_unknown=(ForceUnknownRule(
                   hypothesis_id="H18",
                   why="退款回执读数在本案无权威性（场景口径：存疑）"),)),

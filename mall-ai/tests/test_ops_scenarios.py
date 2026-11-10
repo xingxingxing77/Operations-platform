@@ -237,8 +237,8 @@ def test_every_scenario_evidence_is_reachable_by_a_domain_tool_or_upstream():
     assert not missing, f"场景证据没有域内工具：{missing}"
 
 
-#: 由观察上游/评测工装注入的事实键（不走 DB 查询列）：目前只有秒杀 Redis 对账那一行。
-_UPSTREAM_FACT_KEYS = frozenset({"redis_stock", "db_stock"})
+#: 由观察上游/评测工装注入的事实键（不走 DB 查询列）：秒杀 Redis 对账与 RabbitMQ 队列统计。
+_UPSTREAM_FACT_KEYS = frozenset({"redis_stock", "db_stock", "consumers"})
 
 
 def test_every_auto_rule_fact_key_is_produced_by_a_reachable_query():

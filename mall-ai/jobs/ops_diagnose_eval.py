@@ -173,9 +173,14 @@ def load_corpus(path: str) -> Corpus:
         if tpl is None:
             raise ValueError(f"case 指向不存在的模板：{raw.get('case_id')} → {raw.get('template_id')}")
         root_cause = str(raw.get("expect_root_cause") or "NONE")
-        # 合法扩派域取注册表（单一真源）；未知/NONE 取空集 ⇒ 只按必派域判
+        # 合法扩派域取注册表（单一真源）：先用案例自身的场景类型（incident.type），它才是派单规则的
+        # 来源；期望根因是 NONE 时根因码解析不出场景，会把合法扩派误判成越界（2026-11-09 全量现证：
+        # 17 个 NONE 案分派失败）。两者都解析不出才取空集。
+        scenario_hint = str((raw.get("incident") or {}).get("type") or root_cause)
         try:
-            _res = ops_scenarios.resolve_scenario(root_cause)
+            _res = ops_scenarios.resolve_scenario(scenario_hint)
+            if not _res.resolved and scenario_hint != root_cause:
+                _res = ops_scenarios.resolve_scenario(root_cause)
             allow_expansion = tuple(_res.allowed_expansion_domains) if _res.resolved else ()
         except Exception:  # noqa: BLE001 —— 评测集出现注册表外类型时不阻断加载，按「无扩派」判
             allow_expansion = ()
@@ -772,9 +777,14 @@ def _fake_db_query(case: Case) -> Callable[[str, dict], list]:
         # D 域退货单：列清单对齐 ops_tools.QUERY_CATALOG 的 return_apply_state。
         #    status=2（已完成）配 refund_status=0（未发起退款），刻意造出两侧不符的那对值。
         if "FROM oms_order_return_apply" in sql:
+            refund_done = tpl == "B_REFUND_DONE_STILL_PROCESSING"
             return [{"id": params.get("apply_id") or params.get("order_id"),
                      "order_id": case.order_id, "order_sn": case.order_sn,
-                     "status": 2, "refund_status": 0, "refund_trade_no": None,
+                     "status": 2,
+                     # 退款完成但本地仍处理中族：渠道退款单号在场 + refund_status 仍=1（处理中）——
+                     # 该族唯一的判别事实（缺它模型只能判「没退过款」或「结果未知」，D5 现证 6/9 失手）。
+                     "refund_status": 1 if refund_done else 0,
+                     "refund_trade_no": "REFUND-EVAL-0001" if refund_done else None,
                      # B 域 refund_state 会 SELECT return_amount；缺这一列 H9（金额交叉比对）恒不触发
                      "return_amount": "8.00" if tpl == "D_RETURN_REFUND_MISMATCH" else None,
                      "handle_time": "2026-10-19 10:00:00", "create_time": "2026-10-18 10:00:00"}]
@@ -799,6 +809,41 @@ def _fake_db_query(case: Case) -> Callable[[str, dict], list]:
 
     return query
 
+
+#: 上游观察者（不经过域工具）写入的证据：按模板给假件。与秒杀 `redis_stock_mismatch` 同一层——
+#: 它们由检测/观察上游产生，域工具白名单里没有对应查询（见 ops_scenarios 的证据 kind 约定）。
+UPSTREAM_EVIDENCE_BY_TEMPLATE: dict[str, tuple[dict, ...]] = {
+    "E_CANCEL_MESSAGE_NOT_CONSUMED": (
+        {"domain": "E", "tool": "rabbitmq_queue", "kind": "rabbitmq_queue",
+         "payload": {"data": [{"queue": "order.cancel", "state": "present", "messages": 3,
+                               "messages_ready": 3, "messages_unacknowledged": 0, "consumers": 0}]}},
+        {"domain": "E", "tool": "message_attempt", "kind": "message_attempt",
+         "payload": {"data": [{"attempt_count": 1, "status": "SENT"}]}},
+    ),
+}
+
+
+def seed_upstream_evidence(case: "Case", log) -> int:
+    """把上游观察者产出的证据写进本轮证据账（假件），返回写入条数。
+
+    生产侧这条链由检测/观察上游完成；离线与云端臂没有 RabbitMQ 观察器 ⇒ 不注入的话，
+    E 域取消消息族只能看到“订单没关”，判不出根因在队列（D5 现证 7/9 失根因）。
+    """
+    rows = UPSTREAM_EVIDENCE_BY_TEMPLATE.get(str(case.template_id), ())
+    written = 0
+    for row in rows:
+        record = dict(row)
+        payload = dict(record.get("payload") or {})
+        data = payload.get("data")
+        if isinstance(data, list):
+            payload["data"] = [{**item, "order_id": item.get("order_id") or case.order_id}
+                               for item in data]
+        record["payload"] = payload
+        log.sink(record)
+        written += 1
+    return written
+
+
 async def run_case_offline(case: Case, corpus: Corpus, *,
                            allowed_actions: frozenset | None = None,
                            executor_wrap: Callable[[Callable], Callable] | None = None) -> RunView:
@@ -812,6 +857,7 @@ async def run_case_offline(case: Case, corpus: Corpus, *,
     allowed = allowed_actions if allowed_actions is not None else ops_actions.enabled_action_names()
     incident_id = case.order_id or case.order_slot   # 离线模式不建真实事件行，用订单号或槽位号当事件 id，整条链路保持一致即可
     log = ops_diagnosis.EvidenceLog(incident_id=incident_id)
+    seed_upstream_evidence(case, log)
     scripted = ScriptedExecutor(_script_queues(case, script, {"log": log}))
     executor = executor_wrap(scripted) if executor_wrap is not None else scripted
     assembled: dict[str, set] = {}
@@ -1156,6 +1202,7 @@ async def run_case_real_db(case: Case, corpus: Corpus, *, cfg: db_ops.DbConfig,
             runtime = ops_job._db_runtime(settings)
             log = ops_diagnosis.EvidenceLog(
                 incident_id=incident_id, persist=_late_bound_evidence_sink(runtime, cfg, run_id))
+            seed_upstream_evidence(case, log)
             # 🔴 剧本引用的是**库里真解析出来的那枚订单**（不是语料里写死的 10001）：
             #    L5a 的返回行绑定校验按对象范围比对，用错号 ⇒ 该域零证据 ⇒ 剧本引用落空。
             executor = ScriptedExecutor(_script_queues(case, script, {"log": log},

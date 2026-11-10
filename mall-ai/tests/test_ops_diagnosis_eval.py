@@ -744,3 +744,57 @@ def test_fake_db_return_amount_makes_h9_rule_fire(corpus):
     assert set(h9["supporting_evidence_ids"]) == {e_order, e_refund}
     h10 = next(h for h in payload["hypotheses"] if h["id"] == "H10")
     assert h10["state"] == "unknown"   # 对照：规则只动它声明的假设，不误伤邻居
+
+
+def test_none_cases_keep_scenario_expansion_domains(corpus):
+    """期望根因为 NONE 的案子也要按案例场景取合法扩派域。
+
+    D5 现证：派单判据用 `expect_root_cause` 解析场景，NONE 解析不出 ⇒ 扩派域被当成空集，
+    17 个 NONE 案按产品规则扩派的派单被判越界。改为优先用 incident.type（案例自己的场景）。
+    """
+    for cid, expansion in (("d-points-missing-01", ("A", "B")),
+                           ("b-refund-unknown-01", ("A", "E"))):
+        case = next(c for c in corpus.cases if c.case_id == cid)
+        assert case.expect_root_cause == "NONE"
+        assert case.allow_expansion_domains == expansion, (cid, case.allow_expansion_domains)
+
+
+def test_fake_db_refund_done_facts_make_h19_rule_fire(corpus):
+    """退款完成族：假库必须给出渠道退款单号 + 处理中状态；直测规则引擎把 H19 拉成 supported。"""
+    from app.agents import ops_diagnosis
+
+    case = next(c for c in corpus.cases if c.template_id == "B_REFUND_DONE_STILL_PROCESSING")
+    query = eval_job._fake_db_query(case)
+    refund = query("SELECT * FROM oms_order_return_apply WHERE id = %(apply_id)s",
+                   {"apply_id": case.order_id})[0]
+    assert refund["refund_trade_no"] and refund["refund_status"] == 1
+    log = ops_diagnosis.EvidenceLog(incident_id=case.order_id)
+    e_refund = log.sink({"domain": "B", "tool": "db_readonly:refund_state",
+                         "payload": {"data": [refund]}})
+    payload = {"hypotheses": [
+        {"id": "H19", "state": "unknown", "supporting_evidence_ids": [],
+         "contradicting_evidence_ids": [], "why": ""},
+        {"id": "H18", "state": "unknown", "supporting_evidence_ids": [],
+         "contradicting_evidence_ids": [], "why": ""},
+    ]}
+    ops_diagnosis._apply_evidence_rules(payload, log, "refund_done_still_processing")
+    h19 = next(h for h in payload["hypotheses"] if h["id"] == "H19")
+    assert h19["state"] == "supported" and h19["supporting_evidence_ids"] == [e_refund]
+    h18 = next(h for h in payload["hypotheses"] if h["id"] == "H18")
+    assert h18["state"] == "unknown"   # 对照：规则只动它声明的假设
+
+
+def test_seed_upstream_evidence_for_cancel_family(corpus):
+    """取消消息族注入队列/消息尝试两条上游证据；其它族不注入（对照）。"""
+    from app.agents import ops_diagnosis
+
+    cancel = next(c for c in corpus.cases if c.template_id == "E_CANCEL_MESSAGE_NOT_CONSUMED")
+    other = next(c for c in corpus.cases if c.template_id == "A_CALLBACK_LOST_PLAIN")
+    log = ops_diagnosis.EvidenceLog(incident_id=cancel.order_id)
+    assert eval_job.seed_upstream_evidence(cancel, log) == 2
+    rows = list(log.rows_by_id().values())
+    assert {r["domain"] for r in rows} == {"E"}
+    queue_row = next(r for r in rows if r["kind"] == "rabbitmq_queue")
+    assert queue_row["payload"]["data"][0]["consumers"] == 0
+    log2 = ops_diagnosis.EvidenceLog(incident_id=other.order_id)
+    assert eval_job.seed_upstream_evidence(other, log2) == 0

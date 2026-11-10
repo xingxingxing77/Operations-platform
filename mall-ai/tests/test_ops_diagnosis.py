@@ -3004,6 +3004,22 @@ def test_analyst_retries_once_after_invalid_json():
     assert payload is not None and len(calls) == 2
 
 
+def test_analyst_parse_failure_carries_raw_snippet():
+    """两次都非 JSON ⇒ 抛 AnalystOutputError，消息带原始输出片段（只报“缺 hypotheses”无法归因）。"""
+    import asyncio
+    calls = []
+
+    async def ex(messages):
+        calls.append(1)
+        return "这不是 JSON"
+
+    with pytest.raises(ops_diagnosis.AnalystOutputError) as excinfo:
+        asyncio.run(ops_diagnosis._call_analyst_with_retry(
+            ex, [{"role": "user", "content": "x"}]))
+    assert len(calls) == 2
+    assert "这不是 JSON" in str(excinfo.value)
+
+
 def test_stock_scenario_guidance_points_evidence_to_h6():
     note = ops_diagnosis._scenario_guidance("stock_lock_mismatch")
     assert "H6" in note and "lock_stock" in note and "supported" in note

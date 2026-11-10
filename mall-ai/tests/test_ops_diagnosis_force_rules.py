@@ -169,3 +169,55 @@ def test_non_numeric_string_still_enumerable():
     payload = {"hypotheses": [v.model_dump(mode="json") for v in verdicts]}
     ops_diagnosis._apply_evidence_rules(payload, log, "payment_not_posted", incident_title="")
     assert payload["hypotheses"][0]["state"] == "refuted"
+
+
+# ---------------------------------------------------------------------------
+# 2026-11-09 全量/留出槽残余：退款完成族 H19 与取消消息族 H23
+# ---------------------------------------------------------------------------
+
+def test_h19_fires_on_channel_refund_trade_no():
+    """退款完成族：渠道退款单号在场 ⇒ H19 supported；单号缺失 ⇒ 保持 unknown（变异对照）。"""
+    log = _log({"refund_status": 1, "refund_trade_no": "REFUND-EVAL-0001"})
+    payload = {"hypotheses": [{"id": "H19", "state": "unknown", "supporting_evidence_ids": [],
+                               "contradicting_evidence_ids": [], "why": ""}]}
+    ops_diagnosis._apply_evidence_rules(payload, log, "refund_done_still_processing")
+    assert payload["hypotheses"][0]["state"] == "supported"
+
+    log2 = _log({"refund_status": 1, "refund_trade_no": None})
+    payload2 = {"hypotheses": [{"id": "H19", "state": "unknown", "supporting_evidence_ids": [],
+                                "contradicting_evidence_ids": [], "why": ""}]}
+    ops_diagnosis._apply_evidence_rules(payload2, log2, "refund_done_still_processing")
+    assert payload2["hypotheses"][0]["state"] == "unknown"
+
+
+def test_h23_fires_on_queue_without_consumers():
+    """取消消息族：队列 consumers=0 ⇒ H23 supported 并引用队列证据。"""
+    log = _log({"queue": "order.cancel", "messages_ready": 3, "consumers": 0})
+    payload = {"hypotheses": [{"id": "H23", "state": "unknown", "supporting_evidence_ids": [],
+                               "contradicting_evidence_ids": [], "why": ""}]}
+    ops_diagnosis._apply_evidence_rules(payload, log, "timeout_cancel_missing",
+                                        incident_title="取消消息无人消费（样本槽 1）")
+    assert payload["hypotheses"][0]["state"] == "supported"
+    assert payload["hypotheses"][0]["supporting_evidence_ids"] == [1]
+
+
+def test_h23_title_gate_does_not_hit_timeout_family():
+    """标题不是「取消消息」时 H23 规则不生效（超时族不误伤）。"""
+    log = _log({"queue": "order.cancel", "messages_ready": 3, "consumers": 0})
+    payload = {"hypotheses": [{"id": "H23", "state": "unknown", "supporting_evidence_ids": [],
+                               "contradicting_evidence_ids": [], "why": ""}]}
+    ops_diagnosis._apply_evidence_rules(payload, log, "timeout_cancel_missing",
+                                        incident_title="超时未付单未被关闭（样本槽 1）")
+    assert payload["hypotheses"][0]["state"] == "unknown"
+
+
+def test_force_unknown_h11_only_for_cancel_family():
+    """取消消息族把 H11（订单未关，症状）拉回 unknown；超时族不动。"""
+    verdicts = _verdicts(_verdict("H11", "supported"), _verdict("H23", "supported"))
+    out = ops_diagnosis._apply_force_unknown_rules(verdicts, "timeout_cancel_missing",
+                                                   "取消消息无人消费（样本槽 1）")
+    assert _states(out) == {"H11": "unknown", "H23": "supported"}
+    out2 = ops_diagnosis._apply_force_unknown_rules(
+        _verdicts(_verdict("H11", "supported")), "timeout_cancel_missing",
+        "超时未付单未被关闭（样本槽 1）")
+    assert _states(out2) == {"H11": "supported"}
