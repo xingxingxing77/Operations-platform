@@ -148,10 +148,10 @@ async def _call_analyst_with_retry(executor, messages, *, retries=1):
             "role": "user",
             "content": (
                 "Previous output was not valid JSON or missed hypotheses. "
-                "Output ONE JSON object only, no prose, no markdown fences. Shape: "
-                '{"incident_type":"...","hypotheses":[{"id":"H..",'
-                '"state":"supported|refuted|unknown","supporting_evidence_ids":[1],'
-                '"contradicting_evidence_ids":[],"why":"one sentence"}],'
+                "Output ONE compact JSON object only, no prose, no fences, <=300 tokens. "
+                "Omit every optional field (no statement, no why, no missing_evidence detail). Shape: "
+                '{"incident_type":"...","hypotheses":[{"id":"H..","state":"supported|refuted|unknown",'
+                '"supporting_evidence_ids":[],"contradicting_evidence_ids":[]}],'
                 '"missing_evidence":[],"recommended_action":null,"recommended_params":{},'
                 '"risk_hint":"L0","confidence":0.5}'
             ),
