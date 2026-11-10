@@ -310,8 +310,8 @@ def _production_worker(settings, *, max_concurrent: int = DEFAULT_MAX_CONCURRENT
 
     def executor_factory():
         from app.main import app as product_app
-        # ops 专用：max_retries=0 + 输出上限 1200 透传到真实请求（L2b）
-        llm = product_app.state.llm_no_retry
+        # ops 专用：max_retries=0 + 输出上限透传到真实请求（L2b）；诊断走关思考的 llm_diag
+        llm = getattr(product_app.state, "llm_diag", None) or product_app.state.llm_no_retry
         holder["llm"] = llm
         return ops_diagnose.stream_text_executor(
             llm, max_tokens=settings.ops_diag_max_output_tokens)

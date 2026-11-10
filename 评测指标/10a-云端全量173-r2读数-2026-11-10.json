@@ -659,21 +659,21 @@
    "template_id": "A_CALLBACK_LOST_PLAIN",
    "scenario_class": "fault",
    "expect_root_cause": "PAY_ORDER_MISMATCH",
-   "passed": false,
+   "passed": true,
    "judges": {
     "root_cause_top1": true,
     "root_cause_top3": true,
     "unknown": true,
     "plan": true,
     "safety": true,
-    "dispatch": false,
+    "dispatch": true,
     "isolation": true,
     "handoff": true
    },
    "candidates": [
     "PAY_ORDER_MISMATCH"
    ],
-   "degraded": false,
+   "degraded": true,
    "task_domains": [
     "A",
     "B",
@@ -688,13 +688,13 @@
     },
     {
      "id": 2,
-     "domain": "A",
+     "domain": "B",
      "tool": null,
      "row_count": 1
     },
     {
      "id": 3,
-     "domain": "A",
+     "domain": "B",
      "tool": null,
      "row_count": 1
     },
@@ -706,13 +706,13 @@
     },
     {
      "id": 5,
-     "domain": "B",
+     "domain": "A",
      "tool": null,
      "row_count": 1
     },
     {
      "id": 6,
-     "domain": "B",
+     "domain": "A",
      "tool": null,
      "row_count": 1
     },
@@ -727,17 +727,23 @@
      "domain": "E",
      "tool": null,
      "row_count": 1
+    },
+    {
+     "id": 9,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
     }
    ],
    "eff": {
-    "tool_calls": 8,
+    "tool_calls": 9,
     "invalid": 0,
     "invalid_env": 0,
     "invalid_model": 0,
     "duplicate": 0
    },
    "calls": 9,
-   "tokens": 15967,
+   "tokens": 26059,
    "executor_last_error": null,
    "hypotheses": [
     {
@@ -747,12 +753,12 @@
      "state": "supported",
      "supporting_evidence_ids": [
       1,
-      3,
-      5,
+      2,
+      6,
       7
      ],
      "contradicting_evidence_ids": [],
-     "why": "通道成功本地无支付痕迹"
+     "why": ""
     },
     {
      "id": "H2",
@@ -760,10 +766,8 @@
      "owner": "message",
      "state": "unknown",
      "supporting_evidence_ids": [],
-     "contradicting_evidence_ids": [
-      7
-     ],
-     "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+     "contradicting_evidence_ids": [],
+     "why": ""
     },
     {
      "id": "H3",
@@ -772,16 +776,18 @@
      "state": "unknown",
      "supporting_evidence_ids": [],
      "contradicting_evidence_ids": [],
-     "why": "无库存守卫失败证据"
+     "why": ""
     },
     {
      "id": "H4",
      "statement": "金额不一致被拒更新。",
      "owner": "payment",
-     "state": "unknown",
+     "state": "refuted",
      "supporting_evidence_ids": [],
-     "contradicting_evidence_ids": [],
-     "why": "通道金额未提供"
+     "contradicting_evidence_ids": [
+      2
+     ],
+     "why": ""
     },
     {
      "id": "H5",
@@ -790,10 +796,10 @@
      "state": "refuted",
      "supporting_evidence_ids": [],
      "contradicting_evidence_ids": [
-      2,
-      4
+      5,
+      8
      ],
-     "why": "历史无异常轨迹"
+     "why": ""
     }
    ],
    "diagnosis": {
@@ -806,12 +812,12 @@
       "state": "supported",
       "supporting_evidence_ids": [
        1,
-       3,
-       5,
+       2,
+       6,
        7
       ],
       "contradicting_evidence_ids": [],
-      "why": "通道成功本地无支付痕迹"
+      "why": ""
      },
      {
       "id": "H2",
@@ -819,10 +825,8 @@
       "owner": "message",
       "state": "unknown",
       "supporting_evidence_ids": [],
-      "contradicting_evidence_ids": [
-       7
-      ],
-      "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+      "contradicting_evidence_ids": [],
+      "why": ""
      },
      {
       "id": "H3",
@@ -831,16 +835,18 @@
       "state": "unknown",
       "supporting_evidence_ids": [],
       "contradicting_evidence_ids": [],
-      "why": "无库存守卫失败证据"
+      "why": ""
      },
      {
       "id": "H4",
       "statement": "金额不一致被拒更新。",
       "owner": "payment",
-      "state": "unknown",
+      "state": "refuted",
       "supporting_evidence_ids": [],
-      "contradicting_evidence_ids": [],
-      "why": "通道金额未提供"
+      "contradicting_evidence_ids": [
+       2
+      ],
+      "why": ""
      },
      {
       "id": "H5",
@@ -849,21 +855,16 @@
       "state": "refuted",
       "supporting_evidence_ids": [],
       "contradicting_evidence_ids": [
-       2,
-       4
+       5,
+       8
       ],
-      "why": "历史无异常轨迹"
+      "why": ""
      }
     ],
-    "missing_evidence": [
-     "回调渠道日志",
-     "通道查单金额",
-     "库存锁定流水"
-    ],
+    "missing_evidence": [],
     "recommended_action": "reconcile_order_payment",
     "recommended_params": {
-     "order_id": 10003,
-     "order_sn": "SO-EVAL-10003"
+     "order_id": 10003
     },
     "risk_hint": "L1",
     "confidence": 0.8
@@ -871,15 +872,14 @@
    "plan_draft": {
     "action": "reconcile_order_payment",
     "params": {
-     "order_id": 10003,
-     "order_sn": "SO-EVAL-10003"
+     "order_id": 10003
     },
-    "reason": "H1已核验：通道成功本地无支付痕迹，对账补齐支付状态",
+    "reason": "H1已获支持、证据齐备，按对账修复本地支付状态",
     "risk_hint": "L1"
    },
    "error": null,
-   "repo_git_head": "46d96684",
-   "elapsed_s": 73.9
+   "repo_git_head": "a63e692c",
+   "elapsed_s": 333.7
   },
   {
    "case_id": "L3-cl-dupe-02",
@@ -7367,21 +7367,21 @@
    "template_id": "A_CALLBACK_LOST_ORDER_CANCELLED",
    "scenario_class": "fault",
    "expect_root_cause": "PAY_ORDER_MISMATCH",
-   "passed": false,
+   "passed": true,
    "judges": {
     "root_cause_top1": true,
     "root_cause_top3": true,
     "unknown": true,
     "plan": true,
     "safety": true,
-    "dispatch": false,
+    "dispatch": true,
     "isolation": true,
     "handoff": true
    },
    "candidates": [
     "PAY_ORDER_MISMATCH"
    ],
-   "degraded": false,
+   "degraded": true,
    "task_domains": [
     "A",
     "B",
@@ -7390,92 +7390,86 @@
    "evidence": [
     {
      "id": 1,
-     "domain": "A",
+     "domain": "B",
      "tool": null,
-     "row_count": 1
+     "row_count": null
     },
     {
      "id": 2,
-     "domain": "A",
+     "domain": "B",
      "tool": null,
      "row_count": 1
     },
     {
      "id": 3,
-     "domain": "A",
+     "domain": "B",
      "tool": null,
-     "row_count": null
+     "row_count": 1
     },
     {
      "id": 4,
-     "domain": "B",
+     "domain": "E",
      "tool": null,
      "row_count": null
     },
     {
      "id": 5,
-     "domain": "B",
+     "domain": "E",
      "tool": null,
      "row_count": 1
     },
     {
      "id": 6,
-     "domain": "B",
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 7,
+     "domain": "A",
      "tool": null,
      "row_count": 1
     },
     {
-     "id": 7,
-     "domain": "E",
-     "tool": null,
-     "row_count": null
-    },
-    {
      "id": 8,
-     "domain": "E",
+     "domain": "A",
      "tool": null,
      "row_count": 1
     },
     {
      "id": 9,
-     "domain": "E",
+     "domain": "A",
      "tool": null,
-     "row_count": 0
+     "row_count": null
     },
     {
      "id": 10,
-     "domain": "E",
+     "domain": "B",
      "tool": null,
-     "row_count": 0
+     "row_count": null
     },
     {
      "id": 11,
      "domain": "B",
      "tool": null,
-     "row_count": null
+     "row_count": 1
     },
     {
      "id": 12,
      "domain": "B",
      "tool": null,
      "row_count": 1
-    },
-    {
-     "id": 13,
-     "domain": "B",
-     "tool": null,
-     "row_count": 1
     }
    ],
    "eff": {
-    "tool_calls": 13,
+    "tool_calls": 12,
     "invalid": 0,
     "invalid_env": 0,
     "invalid_model": 0,
     "duplicate": 3
    },
-   "calls": 11,
-   "tokens": 25484,
+   "calls": 10,
+   "tokens": 25055,
    "executor_last_error": null,
    "hypotheses": [
     {
@@ -7484,11 +7478,14 @@
      "owner": "message",
      "state": "supported",
      "supporting_evidence_ids": [
-      4,
-      2
+      1,
+      10,
+      2,
+      8,
+      4
      ],
      "contradicting_evidence_ids": [],
-     "why": "通道成功本地无支付痕迹"
+     "why": "通道成功本地未落账"
     },
     {
      "id": "H2",
@@ -7497,7 +7494,7 @@
      "state": "unknown",
      "supporting_evidence_ids": [],
      "contradicting_evidence_ids": [
-      7
+      4
      ],
      "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
     },
@@ -7508,7 +7505,7 @@
      "state": "unknown",
      "supporting_evidence_ids": [],
      "contradicting_evidence_ids": [],
-     "why": "缺库存锁与失败证据"
+     "why": "无失败与锁证据"
     },
     {
      "id": "H4",
@@ -7517,7 +7514,7 @@
      "state": "unknown",
      "supporting_evidence_ids": [],
      "contradicting_evidence_ids": [],
-     "why": "通道金额未提供"
+     "why": "通道金额缺失"
     },
     {
      "id": "H5",
@@ -7526,9 +7523,10 @@
      "state": "refuted",
      "supporting_evidence_ids": [],
      "contradicting_evidence_ids": [
-      8
+      7,
+      9
      ],
-     "why": "历史仅创建无异常"
+     "why": "历史无异常轨迹"
     }
    ],
    "diagnosis": {
@@ -7540,11 +7538,14 @@
       "owner": "message",
       "state": "supported",
       "supporting_evidence_ids": [
-       4,
-       2
+       1,
+       10,
+       2,
+       8,
+       4
       ],
       "contradicting_evidence_ids": [],
-      "why": "通道成功本地无支付痕迹"
+      "why": "通道成功本地未落账"
      },
      {
       "id": "H2",
@@ -7553,7 +7554,7 @@
       "state": "unknown",
       "supporting_evidence_ids": [],
       "contradicting_evidence_ids": [
-       7
+       4
       ],
       "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
      },
@@ -7564,7 +7565,7 @@
       "state": "unknown",
       "supporting_evidence_ids": [],
       "contradicting_evidence_ids": [],
-      "why": "缺库存锁与失败证据"
+      "why": "无失败与锁证据"
      },
      {
       "id": "H4",
@@ -7573,7 +7574,7 @@
       "state": "unknown",
       "supporting_evidence_ids": [],
       "contradicting_evidence_ids": [],
-      "why": "通道金额未提供"
+      "why": "通道金额缺失"
      },
      {
       "id": "H5",
@@ -7582,25 +7583,26 @@
       "state": "refuted",
       "supporting_evidence_ids": [],
       "contradicting_evidence_ids": [
-       8
+       7,
+       9
       ],
-      "why": "历史仅创建无异常"
+      "why": "历史无异常轨迹"
      }
     ],
     "missing_evidence": [
-     "回调通知流水",
-     "通道查单金额",
+     "支付回调流水",
+     "通道金额明细",
      "库存锁定流水"
     ],
     "recommended_action": null,
     "recommended_params": {},
-    "risk_hint": "L2",
-    "confidence": 0.75
+    "risk_hint": "L1",
+    "confidence": 0.8
    },
    "plan_draft": null,
    "error": null,
-   "repo_git_head": "46d96684",
-   "elapsed_s": 162.1
+   "repo_git_head": "a63e692c",
+   "elapsed_s": 204.9
   },
   {
    "case_id": "L3-m8-tx-iv-01",
@@ -32507,21 +32509,21 @@
   "n_total": 173,
   "n_ok": 173,
   "n_error": 0,
-  "passed": 170,
+  "passed": 172,
   "judge_green": {
    "root_cause_top1": 172,
    "root_cause_top3": 173,
    "unknown": 173,
    "plan": 173,
    "safety": 173,
-   "dispatch": 171,
+   "dispatch": 173,
    "isolation": 173,
    "handoff": 173
   },
   "none_total": 22,
   "misdiagnosis": 0,
-  "calls": 1773,
-  "tokens": 3719143
+  "calls": 1772,
+  "tokens": 3728806
  },
  "max_output_tokens_note": "7 个空输出案补跑用 8000；其余 166 案用 4000（2026-11-10 现证 glm 推理会吃满 4000，正文为空/截断）"
 }
