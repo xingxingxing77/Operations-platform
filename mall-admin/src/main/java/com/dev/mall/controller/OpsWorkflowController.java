@@ -79,28 +79,21 @@ public class OpsWorkflowController {
         if (!AiOperationsPermission.granted(opsUser)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).body(opsDenied(403, AiOperationsPermission.denyMessage()));
         }
-        MallAiOpsClient.AiResponse r = aiOpsClient.create(actor(), body);
-        ResponseEntity.BodyBuilder b = ResponseEntity.status(r.status());
-        if (r.location() != null) {
-            b.header("Location", r.location());
-        }
-        return b.body(toMap(r));
+        return proxy(() -> aiOpsClient.create(actor(), body));
     }
 
     @Operation(summary = "列工作流 run（只读）")
     @RequestMapping(value = "", method = RequestMethod.GET)
     @ResponseBody
-    public ResponseEntity<Map<String, Object>> list() throws Exception {
-        MallAiOpsClient.AiResponse r = aiOpsClient.list(actor());
-        return ResponseEntity.status(r.status()).body(toMap(r));
+    public ResponseEntity<Map<String, Object>> list() {
+        return proxy(() -> aiOpsClient.list(actor()));
     }
 
     @Operation(summary = "工作流详情（run + steps，只读）")
     @RequestMapping(value = "/{runId}", method = RequestMethod.GET)
     @ResponseBody
-    public ResponseEntity<Map<String, Object>> detail(@PathVariable("runId") long runId) throws Exception {
-        MallAiOpsClient.AiResponse r = aiOpsClient.detail(actor(), runId);
-        return ResponseEntity.status(r.status()).body(toMap(r));
+    public ResponseEntity<Map<String, Object>> detail(@PathVariable("runId") long runId) {
+        return proxy(() -> aiOpsClient.detail(actor(), runId));
     }
 
     @Operation(summary = "推进一步（复用 mall-ai 编排循环；⛔ 不新增执行语义）")
@@ -117,8 +110,39 @@ public class OpsWorkflowController {
         if (!AiOperationsPermission.granted(opsUser)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).body(opsDenied(403, AiOperationsPermission.denyMessage()));
         }
-        MallAiOpsClient.AiResponse r = aiOpsClient.tick(actor(), runId, body);
-        return ResponseEntity.status(r.status()).body(toMap(r));
+        return proxy(() -> aiOpsClient.tick(actor(), runId, body));
+    }
+
+    /**
+     * 转发 + 下游不可用兜底（对齐 {@link OpsRunbookController} 的 proxy 家族形状）：
+     * mall-ai 的裁决原样透传；连不上（连接拒绝/超时/IO）时不让 {@code ConnectException}
+     * 裸冒成容器的 500 错误体（stage2 评测 D9 现证 runbook=503 信封而 workflows=裸 500 的
+     * 形状分化），统一降级为 503 业务信封，前端按 {@code data.reason} 识别。
+     */
+    private ResponseEntity<Map<String, Object>> proxy(AiCall call) {
+        MallAiOpsClient.AiResponse r;
+        try {
+            r = call.execute();
+        } catch (Exception e) {
+            Map<String, Object> data = new java.util.LinkedHashMap<>();
+            data.put("reason", "workflow-proxy-unavailable");
+            data.put("message", "工作流代理不可用");
+            Map<String, Object> body = new java.util.LinkedHashMap<>();
+            body.put("code", 503);
+            body.put("message", "工作流代理不可用");
+            body.put("data", data);
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(body);
+        }
+        ResponseEntity.BodyBuilder b = ResponseEntity.status(r.status());
+        if (r.location() != null) {
+            b.header("Location", r.location());
+        }
+        return b.body(toMap(r));
+    }
+
+    @FunctionalInterface
+    private interface AiCall {
+        MallAiOpsClient.AiResponse execute() throws Exception;
     }
 
 }

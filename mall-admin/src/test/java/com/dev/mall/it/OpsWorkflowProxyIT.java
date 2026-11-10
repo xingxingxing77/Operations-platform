@@ -115,6 +115,11 @@ class OpsWorkflowProxyIT {
             ex.getResponseHeaders().add("Location", "/ops/workflows/" + RUN_ID);
             json = "{\"code\":200,\"message\":\"accepted\",\"data\":{\"run_id\":" + RUN_ID
                     + ",\"run_no\":\"WF-IT\",\"actor\":\"" + actor + "\"}}";
+        } else if (mode == 3) {
+            // 下游不可达模拟：收到请求但断连不回包 ⇒ 客户端 http.send 抛 IOException（不是 HTTP 500 响应），
+            // 考的是控制器对"连不上"的兜底，不是对"下游回 500"的透传（那条由 mode==1/2 的透传语义覆盖）。
+            ex.close();
+            return;
         } else if (mode == 1) {
             status = 404;
             json = "{\"code\":404,\"message\":\"run 不存在\",\"data\":null}";
@@ -203,5 +208,18 @@ class OpsWorkflowProxyIT {
         assertThat(tick.getResponse().getContentAsString()).contains("\"code\":200");
         String tickLine = seen.stream().filter(l -> l.contains("/tick")).findFirst().orElse("");
         assertThat(tickLine).as("tick 的 step_params 必须原样带给 mall-ai").contains("\"apply_id\":321");
+    }
+
+    @Test
+    @DisplayName("下游不可达（桩断连）⇒ 503 降级信封（⛔ 不裸冒成容器 500；对齐 runbook 家族形状）")
+    void downstreamUnreachableDegradesTo503Envelope() throws Exception {
+        stubMode = 3;
+        MvcResult r = mockMvc.perform(get("/ops/workflows")).andReturn();
+        assertThat(r.getResponse().getStatus()).as("body=%s", r.getResponse().getContentAsString())
+                .isEqualTo(503);
+        JsonNode body = objectMapper.readTree(r.getResponse().getContentAsString());
+        assertThat(body.path("code").asInt()).isEqualTo(503);
+        assertThat(body.path("data").path("reason").asText()).isEqualTo("workflow-proxy-unavailable");
+        assertThat(body.path("message").asText()).isEqualTo("工作流代理不可用");
     }
 }
