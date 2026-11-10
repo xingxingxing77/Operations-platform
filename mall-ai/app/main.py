@@ -119,16 +119,7 @@ async def lifespan(app: FastAPI):
     # disable_thinking=True（2026-10-26）：诊断图（经 ops CLI/worker 复用本实例）的 JSON 输出被
     # 思考型模型的推理 token 吃光 1200 上限（真机三轮冒烟 3/4 发 finish=length）；关思考后正文完整。
     app.state.llm_no_retry = LlmStream(settings, max_retries=0,
-                                       temperature=settings.llm_temperature,
-                                       extra_body={"reasoning": {"enabled": True}})
-    # 🔴 诊断链路单独一枚：诊断图要的是**关思考**（2026-10-26 修复：推理 token 吃满输出上限，
-    # 真机 3/4 发 finish=length）。旁路生成要 reasoning（d2c4d4f7 给 OpenRouter 加的），
-    # 两者需求相反 ⇒ 不能再共用 llm_no_retry（本次拆分修的就是这个回归）。
-    # 注：disable_thinking 只对 OpenAI 兼容通路生效；Anthropic 通路（Ark）不支持关闭思考，
-    # 只能靠抬高输出上限（评测臂 8000）或 thinking.budget_tokens 兜住。
-    app.state.llm_diag = LlmStream(settings, max_retries=0,
-                                   temperature=settings.llm_temperature,
-                                   disable_thinking=True)
+                                       temperature=settings.llm_temperature)
     # 洞察与评价分析的生成器：两个闸（单发 token 上限、单次等待上限）都从配置读，
     # 缺省分别是 800 token / 8 秒（洞察）和 800 token / 12 秒（评价分析）。
     # 800 这一档来自端到端实测：设成 200 时思考型模型的推理会占满额度，表现为静默返回空内容。

@@ -867,9 +867,8 @@ def main(argv: list[str] | None = None) -> int:
 
         async def _amain() -> dict:
             async with product_lifespan(product_app):
-                # ops 专用：关闭 SDK 隐式重试（max_retries=0），并把输出上限透传到真实请求；
-                # 诊断走 llm_diag（关思考），不再与旁路生成共用 llm_no_retry。
-                llm = getattr(product_app.state, "llm_diag", None) or product_app.state.llm_no_retry
+                # ops 专用：关闭 SDK 隐式重试（max_retries=0），并把输出上限透传到真实请求
+                llm = product_app.state.llm_no_retry
                 return await run_diagnosis(
                     args.run_id, runtime=runtime, trace_settings=settings,
                     executor=stream_text_executor(llm, max_tokens=settings.ops_diag_max_output_tokens),

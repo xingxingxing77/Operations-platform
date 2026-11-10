@@ -1327,8 +1327,7 @@ async def production_real_arm(settings, *, app_factory=None, lifespan_factory=No
     the_app = app_factory() if app_factory is not None else product_app
     enter_lifespan = lifespan_factory if lifespan_factory is not None else product_lifespan
     async with enter_lifespan(the_app):
-        # 诊断走关思考的 llm_diag（与旁路生成的 llm_no_retry 分开）；旧装配没有该属性时回退
-        llm = getattr(the_app.state, "llm_diag", None) or the_app.state.llm_no_retry
+        llm = the_app.state.llm_no_retry
         if getattr(llm, "max_retries", None) != 0:
             raise RuntimeError(f"真模型臂必须用 max_retries=0 的客户端（实得 {getattr(llm, 'max_retries', None)!r}）")
 
