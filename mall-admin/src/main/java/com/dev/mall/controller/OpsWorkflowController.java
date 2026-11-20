@@ -13,6 +13,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.ResponseBody;
@@ -22,7 +23,7 @@ import java.util.Map;
 
 /**
  * 运维工作流的 mall-admin 代理接口：把前端（Sa-Token 登录态）的请求转发到 mall-ai 的
- * {@code /ops/workflows} 三个端点。
+ * {@code /ops/workflows} 五个端点（建/列/详情/推进/人工跳过）。
  *
  * <p>由 mall-admin 代理而不是前端直连 mall-ai：与其他 {@code /ops/**} 接口共用同一登录面、
  * 同一审计与权限边界；mall-ai 侧校验内部令牌，并采信随行请求头 {@code X-Mall-Actor} 里的操作者标识。
@@ -116,6 +117,30 @@ public class OpsWorkflowController {
         }
         final String actor = actor();
         return proxy(() -> aiOpsClient.tick(actor, runId, body));
+    }
+
+    @Operation(summary = "人工跳过非可执行步骤（T3 L3 禁用的人工签字绕行）")
+    @RequestMapping(value = "/{runId}/steps/{stepNo}/skip", method = RequestMethod.POST)
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> skipStep(
+            @PathVariable("runId") long runId,
+            @PathVariable("stepNo") int stepNo,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestBody(required = false) Map<String, Object> body) {
+        UserDto opsUser = umsAdminService.getCurrentUserDto();
+        if (opsUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(opsDenied(401, "OPS_LOGIN_REQUIRED: 未取到后台登录态"));
+        }
+        if (!AiOperationsPermission.granted(opsUser)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(opsDenied(403, AiOperationsPermission.denyMessage()));
+        }
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            return ResponseEntity.badRequest().body(opsDenied(400, "IDEMPOTENCY_KEY_REQUIRED"));
+        }
+        final String actor = actor();
+        return proxy(() -> aiOpsClient.skipStep(actor, runId, stepNo, idempotencyKey, body));
     }
 
     /**

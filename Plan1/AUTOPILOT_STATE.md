@@ -61,6 +61,14 @@
 - **变异**：摘场景正白名单交集 ⇒ `test_graph_clears_out_of_scope_action_before_plan` 恰红；摘只读排除 ⇒ `test_draftable_actions_exclude_readonly_flags` 恰红；均按字节还原复绿。
 - **没做/下一步**：GLM 173/25 复跑未做（评测工装默认仍 `enabled_action_names`，生产 planner 已切 `draftable_action_names`；P2-3 对齐工装后跑 GLM 补“旧 173 不回退”真模型读数）；P1-2 前端面板交前端会话；下一后端批 = P1-4（T3 审计化 SKIPPED + 动作就绪 CI）。
 
+### 第二阶段 P1-4｜T3 审计化 SKIPPED + 动作就绪 CI — 状态 **DONE**（2026-11-20，零 DDL/零现库写）
+
+- **用户令**：继续 P1-4。
+- **落码**：`ops_workflow.step_is_skippable`（只放行未启用/只读动作）+ `_DbWorkflowGateway.skip`（PENDING→SKIPPED 条件写 + `ops_audit_event action=SKIP_STEP`）+ mall-ai `POST /ops/workflows/{run_id}/steps/{step_no}/skip`（只认内网令牌，actor 必须 `admin:<loginId>`，Idempotency-Key/reason 必填）+ admin 代理 `MallAiOpsClient.skipStep`/`OpsWorkflowController.skipStep`；契约 `Plan1/04` v1.26 + `ops-api.yaml` + `docs/api/ai.md` §31；动作就绪 CI `tests/test_ops_action_readiness.py`（enabled 非只读 = 执行器 = 验证器 + 产品入口）。
+- **读数**：pytest **1161 passed + 33 skipped / 33.75 s**（P1-3 的 1152 + 9 条新判据）；Java 门禁 **786 / BUILD SUCCESS / 34.710 s**；`OpsApiProjectionGateTest` 2/2；`OpsWorkflowProxyIT` 6/6（新增 skip 透传）。
+- **变异**：摘 `step_is_skippable` 门 ⇒ 纯门测试恰红；摘 `admin:` actor 门 ⇒ 跳过路由测试恰红；均按字节还原复绿。
+- **没做/下一步**：真实 mall-ai + 真库的 `skip → 审计行 → 下一 tick 起第 4 步` 未跑（网关 fake + admin 代理桩；`advance_step(PENDING→SKIPPED)` 落库由既有 daemon 真库档承底）⇒ P6 活体切片；前端工作流页“跳过”按钮交前端会话；T3 走到 DONE 仍需第 1/2/4/5 步各自审批/执行（跳过只解 L3 第 3/6 步，⛔ 不是自动补偿）；下一后端批 = P2-1 Checkpointer 与崩溃恢复。
+
 ### 剔除对话链｜C 端 AI 客服/导购对话主链路整体剔除（用户直令）— 状态 **✅ DONE**（2026-11-08 16:2x~17:5x，零 DDL）
 
 - **两 commit**：`a10867c2`（批A mall-ai Python：删 20 模块/jobs 6/probes 6/测试 20/evals 7 + main.py 摘 `/chat/stream` + nightly_eval 裁三臂）+ `22a4a381`（批B：portal 偏好链五件 + admin 运营对话票口 + AI 营销确认口三件 + `ISSUED_SCOPE` 收窄 `(search,)` + docs D114）。决策 = `docs/decisions.md` **D114**。

@@ -878,6 +878,39 @@ paths:
         '404': { description: "run 不存在（透传 40400）" }
         '503': { description: "工作流库不可用（透传 50301）" }
 
+  /ops/workflows/{runId}/steps/{stepNo}/skip:
+    post:
+      tags: [workflows]
+      summary: 人工跳过非可执行步骤（T3 L3 禁用的人工签字绕行）
+      description: >-
+        P1-4 / 04 v1.26。admin 代理 → mall-ai；actor 必须是 admin:<loginId>，Header
+        Idempotency-Key 与 body.reason 必填。只允许跳过未启用/只读动作的 PENDING 步骤；
+        enabled 可执行动作必须走审批/执行。步骤落 SKIPPED(7) + L3_SKIPPED + SKIPPED_BY，
+        并写 ops_audit_event action=SKIP_STEP；跳过不改 run 终态，下一次 tick 继续推进。
+      x-mallops-batch: P1-4
+      x-mallops-status: implemented
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: integer } }
+        - { name: stepNo, in: path, required: true, schema: { type: integer } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, description: "人工签字理由（trim 后非空，≤500）" }
+      responses:
+        '200': { description: "data = {run_id, run_no, step_no, action_id, status:7, outcome_code:SKIPPED, actor, reason, already_skipped, audit_written}" }
+        '400': { description: "Idempotency-Key 或 reason 缺失/超长" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: "无运营权限，或 actor 不是 admin:<loginId>" }
+        '404': { description: "run 或 step 不存在（透传 40400）" }
+        '409': { description: "run 非 RUNNING / 步骤非 PENDING / 动作可执行不允许跳过 / 并发状态已变（透传 40900）" }
+        '503': { description: "工作流代理不可用（降级信封 data.reason=workflow-proxy-unavailable）" }
+
   /ops/workflows/{runId}/tick:
     post:
       tags: [workflows]

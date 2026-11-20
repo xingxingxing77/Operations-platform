@@ -1181,3 +1181,26 @@ MO-M12wf-3~6 已全绿，本批只做 HTTP 接线）。**三 path 四操作**：
 - `mall-ai/tests/test_ops_manual_plan.py` **20 格**（参数契约 / 活动态 / 未启用 / 只读 / 已有活动计划 / 幂等重放 / 9 条原无入口动作逐条放行 / 路由鉴权与错误映射）；
 - `mall-admin` `OpsManualPlanProxyIT` **5/5**（成功透传 + 路径 incidentNo 压过请求体 + actor 取会话 + 幂等键原样带；匿名 401；缺键 400；409 透传；503 降级信封）；
 - 两刀变异：Python 摘只读门 ⇒ 恰红；Java 摘幂等键前置 ⇒ 恰红；均按字节还原复绿。
+
+## 31. 工作流人工跳过口 `POST /ops/workflows/{runId}/steps/{stepNo}/skip`（P1-4 · 2026-11-20 落码）
+
+**这一格是 T3 审计化 SKIPPED 的 mall-ai 落点**：admin 的 `POST /ops/workflows/{runId}/steps/{stepNo}/skip` 代理到本口；只允许人工跳过“非可执行动作”的 PENDING 步骤，enabled 可执行动作必须走审批/执行。
+
+| 项 | 值 |
+|---|---|
+| 路径 | `POST /ops/workflows/{runId}/steps/{stepNo}/skip`（直连 `:8000`） |
+| 鉴权 | 只认内网令牌 `X-Mall-Internal-Token`；actor 必须是 `admin:<loginId>`（`svc:*` 403）；浏览器不直连 |
+| Header | `Idempotency-Key` 必填（≤96） |
+| Body | `{reason}`（trim 非空，≤500） |
+| 守卫 | run 必须 RUNNING；步骤必须 PENDING；`ops_workflow.step_is_skippable(action_id)` 只放行未启用/只读动作；enabled 可执行动作 409 |
+| 成功 | 200 `{run_id, run_no, step_no, action_id, status:7, outcome_code:SKIPPED, actor, reason, already_skipped, audit_written}`；步骤落 `error_code=L3_SKIPPED` + `error_msg=SKIPPED_BY <actor>: <reason>` |
+| 拒绝 | 400 幂等键/reason；401 令牌；403 actor 非 admin；404 run/step；409 非 RUNNING/非 PENDING/可执行动作不允许跳过/并发；503 DB |
+| 审计 | `ops_audit_event` `action=SKIP_STEP`、`before_state=1`、`after_state=7`、event_key=`workflow:{run_id}:step:{step_no}:skip:{actor}`；审计失败不回滚签字，`audit_written=false` 如实回显 |
+
+判据：
+- `mall-ai/tests/test_ops_workflow_skip.py` **5 格**（令牌 / 人工 actor / 幂等键与 reason / 成功透传 / 404·409·503 映射）；
+- `mall-ai/tests/test_ops_workflow.py` 增 **2 格**（只允许非可执行步骤跳过；第 3 步 SKIPPED 后 next_move 继续第 4 步）；
+- `OpsWorkflowProxyIT` **6/6**（新增 skip 透传：路径 / actor / 幂等键 / reason）；
+- `mall-ai/tests/test_ops_action_readiness.py` **2 格**（enabled 非只读动作 = 执行器 = 验证器，且都有产品入口；只读旗标不进规划）。
+
+⚠️ **未验**：真实 mall-ai + 真库的 `skip → 审计行 → 下一 tick 起第 4 步` 端到端未跑（当前是网关 fake + admin 代理桩；`advance_step(PENDING→SKIPPED)` 的落库行为由既有 `test_ops_workflow_daemon.py` 真库档承底）。归 P6 活体切片。

@@ -70,6 +70,14 @@ public class MallAiOpsClient {
                 mapper.writeValueAsString(body == null ? Map.of() : body));
     }
 
+    /** P1-4 人工跳过非可执行步骤（admin 代理；actor 必须是 admin:<loginId>）。 */
+    public AiResponse skipStep(String actor, long runId, int stepNo, String idempotencyKey,
+                               Map<String, Object> body) throws Exception {
+        return send("POST", "/ops/workflows/" + runId + "/steps/" + stepNo + "/skip", actor,
+                mapper.writeValueAsString(body == null ? Map.of() : body),
+                Map.of("Idempotency-Key", idempotencyKey == null ? "" : idempotencyKey));
+    }
+
     /** P1-1 人工建计划：admin 代理到 mall-ai 起草服务；incident_no 由路径强制覆盖。 */
     public AiResponse draftPlan(String actor, String incidentNo, String idempotencyKey,
                                 Map<String, Object> body) throws Exception {

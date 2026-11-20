@@ -42,4 +42,5 @@ GET /ops/runbook/search
 GET /ops/workflows
 POST /ops/workflows
 GET /ops/workflows/{runId}
+POST /ops/workflows/{runId}/steps/{stepNo}/skip
 POST /ops/workflows/{runId}/tick

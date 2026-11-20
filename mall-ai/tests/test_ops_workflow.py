@@ -109,6 +109,21 @@ def test_next_move_done_when_all_verified():
     assert mv.kind == wf.MOVE_DONE and mv.step_no is None
 
 
+def test_next_move_continues_after_l3_step_is_skipped():
+    """L3 第 3 步人工跳过后，工作流继续到第 4 步，而不是卡死。"""
+    mv = wf.next_move(_run(), _steps(wf.STEP_VERIFIED, wf.STEP_VERIFIED,
+                                     wf.STEP_SKIPPED, wf.STEP_PENDING))
+    assert mv.kind == wf.MOVE_START_STEP and mv.step_no == 4
+
+
+def test_only_non_executable_steps_are_skippable():
+    assert wf.step_is_skippable("reconcile_member_integration")   # L3 禁用
+    assert wf.step_is_skippable("close_refund_request")           # L3 禁用
+    assert wf.step_is_skippable("flag_low_stock")                 # 只读旗标
+    assert not wf.step_is_skippable("execute_approved_refund")    # enabled 可执行
+    assert not wf.step_is_skippable("reconcile_stock_lock_ledger")
+
+
 def test_next_move_terminal_run_is_terminal():
     for st in (wf.RUN_DONE, wf.RUN_BLOCKED, wf.RUN_CANCELLED):
         mv = wf.next_move(_run(status=st), _steps(wf.STEP_PENDING))

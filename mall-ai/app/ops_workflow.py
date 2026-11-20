@@ -206,6 +206,21 @@ def next_move(run: RunView, steps: Sequence[StepView]) -> Move:
     return Move(MOVE_DONE, None, "全部步已结算（VERIFIED/SKIPPED）")
 
 
+def step_is_skippable(action_id: str, *, configured: str | None = None) -> bool:
+    """人工跳过只允许“非可执行动作”（未启用 / 只读）。
+
+    enabled 的可执行动作必须走计划→审批→执行；⛔ 不允许用“跳过”绕开审批。
+    未注册动作按不可执行处理（步骤配置坏了，人工可跳过收口）。
+    """
+    from app import ops_actions
+    row = ops_actions.action_status(action_id, configured=configured)
+    if row is None:
+        return True
+    if row.get("enabled") is not True:
+        return True
+    return str(row.get("status") or "") == "readonly"
+
+
 def assert_step_transition(frm: int, to: int) -> None:
     if (frm, to) not in _STEP_EDGES:
         raise IllegalTransition(f"步状态迁移越界：{frm} → {to}（03 §3.12 的边之外）")

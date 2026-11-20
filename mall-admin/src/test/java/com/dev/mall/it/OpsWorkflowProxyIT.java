@@ -103,10 +103,11 @@ class OpsWorkflowProxyIT {
     private static void handleStub(HttpExchange ex) throws IOException {
         String token = ex.getRequestHeaders().getFirst("X-Mall-Internal-Token");
         String actor = ex.getRequestHeaders().getFirst("X-Mall-Actor");
+        String idem = ex.getRequestHeaders().getFirst("Idempotency-Key");
         byte[] raw = ex.getRequestBody().readAllBytes();
         String body = raw == null ? "" : new String(raw, StandardCharsets.UTF_8);
         seen.add(ex.getRequestMethod() + " " + ex.getRequestURI().getPath()
-                + "|" + token + "|" + actor + "|" + body);
+                + "|" + token + "|" + actor + "|" + idem + "|" + body);
         int mode = stubMode;
         String json;
         int status;
@@ -166,6 +167,23 @@ class OpsWorkflowProxyIT {
         String line = seen.peek();
         assertThat(line).as("桩必须收到 Sa-Token 会话 actor").contains("|admin:" + AdminItAuthSeam.IT_ADMIN_ID + "|");
         assertThat(line).as("actor 头必须压过请求体自报").doesNotContain("self-reported");
+    }
+
+    @Test
+    @DisplayName("人工跳过透传：路径 / actor / Idempotency-Key / reason 原样到 mall-ai")
+    void skipStepProxiesActorAndIdempotencyKey() throws Exception {
+        MvcResult r = mockMvc.perform(post("/ops/workflows/" + RUN_ID + "/steps/3/skip")
+                        .header("X-Mall-Actor", "self-reported")
+                        .header("Idempotency-Key", "skip-1")
+                        .contentType("application/json")
+                        .content("{\"reason\":\"L3 step skipped by human\"}"))
+                .andReturn();
+        assertThat(r.getResponse().getStatus()).isEqualTo(200);
+        String line = seen.peek();
+        assertThat(line).contains("POST /ops/workflows/" + RUN_ID + "/steps/3/skip|");
+        assertThat(line).contains("|admin:" + AdminItAuthSeam.IT_ADMIN_ID + "|");
+        assertThat(line).contains("|skip-1|");
+        assertThat(line).contains("L3 step skipped by human");
     }
 
     @Test

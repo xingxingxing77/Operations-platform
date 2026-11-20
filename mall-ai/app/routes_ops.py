@@ -559,6 +559,84 @@ class _DbWorkflowGateway:
         except _db_failure_types() as exc:
             raise WorkflowDbUnavailable(f"{type(exc).__name__}") from exc
 
+    # -- 人工签字跳过非可执行步骤（T3 第 3/6 步 L3 禁用的人工绕行） ---------------------------
+    def skip(self, run_id: int, step_no: int, *, actor: str, reason: str,
+             idempotency_key: str) -> dict[str, Any]:
+        """只允许跳过未启用/只读动作的 PENDING 步骤；enabled 可执行动作必须走审批。
+
+        跳过不改 run 终态；下一次 tick 把 SKIPPED 视为已结算继续推进。审计写失败
+        不回滚人工签字（步骤行是主事实），响应里用 audit_written 如实回显。
+        """
+        from app import db_ops, ops_workflow as wf, ops_workflow_store as store
+        conn = None
+        try:
+            conn = db_ops.open_writer(self._cfg)
+            try:
+                run, steps = store.load(conn, run_id)
+            except store.StoreError as exc:
+                if str(exc).startswith("run 不存在"):
+                    raise WorkflowNotFound(str(exc)) from exc
+                raise
+            if run.status != wf.RUN_RUNNING:
+                raise WorkflowConflict(f"run {run_id} 当前状态 {run.status} 不允许人工跳过")
+            step = next((s for s in steps if s.step_no == step_no), None)
+            if step is None:
+                raise WorkflowNotFound(f"run {run_id} 没有第 {step_no} 步")
+            if step.status == wf.STEP_SKIPPED:
+                return {"run_id": run_id, "run_no": run.run_no, "step_no": step_no,
+                        "action_id": step.action_id, "status": wf.STEP_SKIPPED,
+                        "outcome_code": "SKIPPED", "actor": actor, "reason": reason,
+                        "already_skipped": True, "audit_written": False}
+            if step.status != wf.STEP_PENDING:
+                raise WorkflowConflict(
+                    f"第 {step_no} 步当前状态 {step.status} 不可跳过（只接受 PENDING）")
+            if not wf.step_is_skippable(step.action_id):
+                raise WorkflowConflict(
+                    f"第 {step_no} 步动作 {step.action_id} 是可执行动作，⛔ 不允许跳过；请走审批/执行")
+            ok = store.advance_step(
+                conn, run_id=run_id, step_no=step_no,
+                from_status=wf.STEP_PENDING, to_status=wf.STEP_SKIPPED,
+                outcome_code="SKIPPED", error_code="L3_SKIPPED",
+                error_msg=f"SKIPPED_BY {actor}: {reason}"[:500],
+                finished_at=dt.datetime.now())
+            if not ok:
+                latest = store.load(conn, run_id)[1]
+                now = next((s for s in latest if s.step_no == step_no), None)
+                if now is not None and now.status == wf.STEP_SKIPPED:
+                    return {"run_id": run_id, "run_no": run.run_no, "step_no": step_no,
+                            "action_id": step.action_id, "status": wf.STEP_SKIPPED,
+                            "outcome_code": "SKIPPED", "actor": actor, "reason": reason,
+                            "already_skipped": True, "audit_written": False}
+                raise WorkflowConflict(f"第 {step_no} 步并发状态已变，跳过未生效")
+            audit_written = False
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO ops_audit_event"
+                        " (incident_id, actor, action, before_state, after_state, detail, event_key)"
+                        " VALUES (%s, %s, %s, %s, %s, CAST(%s AS JSON), %s)",
+                        (run.incident_id, actor, "SKIP_STEP", "1", "7",
+                         json.dumps({"run_id": run_id, "run_no": run.run_no,
+                                     "step_no": step_no, "action_id": step.action_id,
+                                     "reason": reason, "idempotency_key": idempotency_key,
+                                     "source": "workflow-skip"}, ensure_ascii=False, default=str),
+                         f"workflow:{run_id}:step:{step_no}:skip:{actor}"))
+                audit_written = True
+            except _db_failure_types() as exc:
+                LOGGER.warning("workflow skip audit failed: run=%s step=%s %s",
+                               run_id, step_no, type(exc).__name__)
+            return {"run_id": run_id, "run_no": run.run_no, "step_no": step_no,
+                    "action_id": step.action_id, "status": wf.STEP_SKIPPED,
+                    "outcome_code": "SKIPPED", "actor": actor, "reason": reason,
+                    "already_skipped": False, "audit_written": audit_written}
+        except (WorkflowNotFound, WorkflowConflict):
+            raise
+        except _db_failure_types() as exc:
+            raise WorkflowDbUnavailable(type(exc).__name__) from exc
+        finally:
+            if conn is not None:
+                conn.close()
+
 
 def _workflow_gateway(request: Request):
     """取工作流接缝对象：`app.state.ops_workflow_gateway` 有注入时优先使用（测试替身），
@@ -654,6 +732,13 @@ class WorkflowTickBody(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
     step_params: dict[str, Any] | None = None
+
+
+class WorkflowSkipBody(BaseModel):
+    """`POST /ops/workflows/{id}/steps/{step_no}/skip` 请求体；身份只从内网令牌轨取。"""
+
+    model_config = ConfigDict(extra="ignore")
+    reason: str
 
 
 class ManualPlanBody(BaseModel):
@@ -764,6 +849,51 @@ async def ops_workflow_tick(request: Request, run_id: int, body: WorkflowTickBod
                                  "data": {"run_id": run_id, "kind": out.kind,
                                           "step_no": out.step_no, "detail": out.detail,
                                           "actor": grant.session_id}},
+                        headers={"X-Trace-Id": trace_id})
+
+
+@router.post("/ops/workflows/{run_id}/steps/{step_no}/skip", response_model=None)
+async def ops_workflow_skip(request: Request, run_id: int, step_no: int,
+                            body: WorkflowSkipBody) -> JSONResponse:
+    """人工签字跳过一条非可执行（未启用/只读）的 PENDING 步骤。
+
+    ⛔ 只认内网令牌轨（admin 代理），actor 必须是 admin:<loginId>；请求体自报身份被丢弃。
+    enabled 可执行动作必须走审批/执行，⛔ 不允许用跳过绕开。
+    """
+    trace_id = uuid4().hex
+    if not _internal_token_ok(request):
+        return _unauthorized(trace_id)
+    actor = (request.headers.get("X-Mall-Actor") or "").strip()
+    if not actor.startswith("admin:"):
+        return _workflow_error(trace_id, 403, 40300,
+                               "人工跳过必须由 admin 会话发起（actor 需 admin:<loginId>）")
+    idempotency_key = (request.headers.get("Idempotency-Key") or "").strip()
+    if not idempotency_key:
+        return _workflow_error(trace_id, 400, WORKFLOW_BAD_REQUEST_CODE,
+                               "Idempotency-Key 必填")
+    if len(idempotency_key) > 96:
+        return _workflow_error(trace_id, 400, WORKFLOW_BAD_REQUEST_CODE,
+                               "Idempotency-Key 超过 96 字符")
+    reason = body.reason.strip()
+    if not reason:
+        return _workflow_error(trace_id, 400, WORKFLOW_BAD_REQUEST_CODE, "reason 必填")
+    if len(reason) > 500:
+        return _workflow_error(trace_id, 400, WORKFLOW_BAD_REQUEST_CODE,
+                               "reason 超过 500 字符")
+    try:
+        data = _workflow_gateway(request).skip(
+            run_id, step_no, actor=actor, reason=reason,
+            idempotency_key=idempotency_key)
+    except WorkflowNotFound as exc:
+        return _workflow_error(trace_id, 404, WORKFLOW_NOT_FOUND_CODE, str(exc))
+    except WorkflowConflict as exc:
+        return _workflow_error(trace_id, 409, WORKFLOW_CONFLICT_CODE, str(exc))
+    except WorkflowDbUnavailable as exc:
+        return _db_unavailable(trace_id, exc)
+    LOGGER.info("trace_id=%s 工作流人工跳过 run=%s step=%s actor=%s already=%s audit=%s",
+                trace_id, run_id, step_no, actor, data.get("already_skipped"),
+                data.get("audit_written"))
+    return JSONResponse(content={"code": 200, "message": "success", "data": data},
                         headers={"X-Trace-Id": trace_id})
 
 

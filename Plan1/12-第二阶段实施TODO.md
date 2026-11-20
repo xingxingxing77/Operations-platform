@@ -3,7 +3,7 @@
 > 地位：第二阶段（“可审计的安全修复平台 + 能自己盯链路/诊断/准备修复的 Agent”）的**进度真值**。
 > 配套：覆盖台账 = `Plan1/13-交易全链路覆盖台账.md`；评测量尺 = `评测指标/03-指标台账.md` + 新 PREREG（P0-2）。
 > 纪律：一批一提交、只本地 commit、不 push；每批先红后绿、带变异证明；DDL 只走 D92 四步。
-> 日期：2026-11-20。当前状态：**P0-1 / P1-1 / P1-3 DONE；P1-2 是前端仓任务；下一后端批 = P1-4**。
+> 日期：2026-11-20。当前状态：**P0-1 / P1-1 / P1-3 / P1-4 DONE；P1-2 是前端仓任务；下一后端批 = P2-1**。
 
 ## 0. 状态图例
 
@@ -36,7 +36,7 @@
 | 全量 173 案 | **172/173 七判全绿（99.4%）**，根因 99.4%，存疑 100%，分派 100%，误诊 0/22 | D7（2026-11-10），引用 |
 | 留出槽 32 案 | **32/32 全绿（100%）**，根因 100%，存疑 100%，误诊 0/11 | D7，引用 |
 | 门禁 | **786** | 队列 `baseline_gate`（2026-11-08） |
-| mall-ai pytest | **1152 passed + 33 skipped**（2026-11-20 现读；P1-1 1149 + P1-3 3 条新判据；相对 11-08 队列 1097 的差值含后续提交） | 队列 1097 为 11-08 旧值，已被后续提交与本批超越 |
+| mall-ai pytest | **1161 passed + 33 skipped**（2026-11-20 现读；P1-1 1149 + P1-3 3 + P1-4 9；相对 11-08 队列 1097 的差值含后续提交） | 队列 1097 为 11-08 旧值，已被后续提交与本批超越 |
 | IT 合跑 | **628（照引，非新跑）** | 功能剔除后待校准，下一枪取真数 |
 | 动作注册 | 20 条 / 18 enabled / 14 执行器 / 14 验证器 / 4 只读 / 2 L3 | `Plan1/13` P0-1 实测 |
 | 检测规则 | 17 条登记（16 独立 + E2 别名） | `ops_rules.py` |
@@ -47,7 +47,7 @@
 | 阶段 | 目标 | 出口 | 状态 |
 |---|---|---|---|
 | P0 方案冻结 | 覆盖台账、动作就绪、TODO、GLM PREREG | 五件文档齐 + 用户已拍板 | **P0-1 DONE；P0-2 TODO** |
-| P1 产品闭环 | 人工建计划、场景正白名单、T3 跳过、动作就绪 CI | 9 条无入口动作可达；T3 能走完 | **P1-1/P1-3 DONE；P1-2 前端；P1-4 TODO** |
+| P1 产品闭环 | 人工建计划、场景正白名单、T3 跳过、动作就绪 CI | 9 条无入口动作可达；T3 能走完 | **P1-1/P1-3/P1-4 DONE；P1-2 前端** |
 | P2 Agent 循环 | Checkpointer、3 轮补查、工具契约、难题集 | 崩溃恢复 100%；旧 173 不回退；难题集达标 | TODO |
 | P3 常驻监控 | supervisor、告警 outbox、元监控 | 停 daemon 能自动建“监控降级”事件 | TODO |
 | P4 全链路覆盖 | A7/A8、通知/积分/物流/支付通道、定时对账 | 覆盖台账缺口清零或明确不在范围 | TODO |
@@ -71,7 +71,7 @@
 | **P1-1** | **DONE** | admin 代理 `POST /ops/incidents/{incidentNo}/repair-plans` → mall-ai `POST /ops/repair-plans/draft`；计划仍由 `ops_writer` 唯一写入 | 9 条动作逐条放行；Python 20/20；`OpsManualPlanProxyIT` 5/5；门禁 786；变异红后还原绿 |
 | P1-2 | TODO（前端仓） | 前端事件详情“发起修复”：动作来自 `GET /ops/actions` + 场景正白名单；提交后跳审批 | 交前端会话；本线不写 mall-admin-web；真 API、无 mock、schema 表单 |
 | **P1-3** | **DONE** | 场景正白名单（8 场景）+ A4/A5/B4/D1 翻 REUSABLE/repairable=True + `draftable_action_names` 排除 4 只读 | 越界建议清空；A4/A5/D1 可起草；pytest 1152/33；脚本组 205 案/214 跑全绿 |
-| P1-4 | TODO | T3 审计化 SKIPPED + 动作就绪 CI（enabled 必须有执行器/验证器/入口） | 唯一工作流能走完；缺入口的 enabled 动作 CI 红 |
+| **P1-4** | **DONE** | T3 审计化 SKIPPED（只允许非可执行 PENDING 步骤 + admin 签字 + SKIP_STEP 审计）+ 动作就绪 CI | pytest 1161/33；Java 786；`OpsWorkflowProxyIT` 6/6；跳过门/actor 门变异各恰红 |
 
 ### P2 Agent 循环
 
@@ -147,6 +147,13 @@
 - **变异**：摘场景正白名单交集 ⇒ 越界清空测试恰红；摘只读排除 ⇒ `draftable` 测试恰红；均还原复绿。
 - **没做**：GLM 173/25 复跑（评测工装默认仍 `enabled_action_names`，生产 planner 已切 `draftable_action_names`；P2-3 对齐工装后跑）；P1-2 前端面板仍交前端会话；零 DDL/零现库写/未 push。
 
+### P1-4（2026-11-20，DONE）
+
+- **落码**：`ops_workflow.step_is_skippable`（只放行未启用/只读动作）+ `_DbWorkflowGateway.skip`（PENDING→SKIPPED 条件写 + `ops_audit_event action=SKIP_STEP`）+ mall-ai `POST /ops/workflows/{run_id}/steps/{step_no}/skip`（只认内网令牌，actor 必须 `admin:<loginId>`，Idempotency-Key/reason 必填）+ admin 代理 `MallAiOpsClient.skipStep`/`OpsWorkflowController.skipStep`；契约 `Plan1/04` v1.26 + `ops-api.yaml` + `docs/api/ai.md` §31；动作就绪 CI `tests/test_ops_action_readiness.py`。
+- **读数**：pytest **1161 passed + 33 skipped / 33.75 s**（P1-3 的 1152 + 9 条新判据）；Java 门禁 **786 / 34.710 s**；`OpsApiProjectionGateTest` 2/2；`OpsWorkflowProxyIT` 6/6（新增 skip 透传）。
+- **变异**：摘 `step_is_skippable` 门 ⇒ 纯门测试恰红；摘 `admin:` actor 门 ⇒ 跳过路由测试恰红；均还原复绿。
+- **没做**：真实 mall-ai + 真库的 `skip → 审计行 → 下一 tick 起第 4 步` 端到端（网关 fake + admin 代理桩承底；`advance_step(PENDING→SKIPPED)` 落库由既有 daemon 真库档承底）⇒ P6 活体切片；前端工作流页的“跳过”按钮交前端会话；T3 走到 DONE 仍需第 1/2/4/5 步各自审批/执行（跳过只解 L3 第 3/6 步，⛔ 不是自动补偿）。
+
 ## 6. 下一批
 
 ### P1-2 前端“发起修复”（交前端会话）
@@ -155,11 +162,11 @@
 2. 处理 400/401/403/404/409/503；409 分“已有活动计划/动作未启用/事件非活动态”；成功后跳修复审批页并刷新详情。
 3. 判据：真 API、无 mock；schema 表单；错误码分支；前端门禁不回退。⛔ 本线不写 `mall-admin-web`，由前端会话执行。
 
-### P1-4 T3 审计化 SKIPPED + 动作就绪 CI（下一后端批）
+### P2-1 Checkpointer 与崩溃恢复（下一后端批）
 
-1. 给 `ops_workflow` 步骤加“人工签字的 SKIPPED”（审批人/原因/审计），让唯一工作流越过第 3/6 步 L3 禁用；没有补偿的写明转人工。
-2. 动作就绪 CI：每个 enabled 动作必须有执行器、验证器、至少一个产品入口（Agent 正白名单或人工 API）；缺一项红。
-3. 回归：Java 门禁 786、pytest 1152 不回退；工作流 IT 三发制。
+1. 诊断图加 `AsyncSqliteSaver`（`langgraph-checkpoint-sqlite` 已在 requirements），thread_id=run_id；7 天保留 + 脱敏；MySQL `ops_diagnosis_run` 仍是长期审计源。
+2. worker 恢复扫描：租约过期抢租约 → 读 checkpoint → 续跑；证据按 `evidence_id` 去重，事件按 `(run_id,node,attempt)` 幂等；checkpoint 损坏 ⇒ FAILED 并写明原因，⛔ 静默重跑。
+3. 判据：模拟 worker 崩溃后恢复成功率 100%，无重复事件/证据；pytest/Java 门禁不回退。
 
 ## 7. 边界与纪律（每批自检）
 
