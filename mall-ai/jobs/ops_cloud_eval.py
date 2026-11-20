@@ -291,6 +291,9 @@ async def main() -> int:
     seed_path = sys.argv[sys.argv.index("--seed") + 1] if "--seed" in sys.argv else None
     max_output_tokens = (int(sys.argv[sys.argv.index("--max-output-tokens") + 1])
                          if "--max-output-tokens" in sys.argv else 4000)
+    if "--no-tool-schema" in sys.argv:
+        from app.agents import ops_investigators
+        ops_investigators.TOOL_SCHEMA_IN_PROMPT = False
     corpus_name = (sys.argv[sys.argv.index("--corpus") + 1]
                    if "--corpus" in sys.argv else "L3_e2e.json")
     rounds = int(sys.argv[sys.argv.index("--rounds") + 1]) if "--rounds" in sys.argv else 3

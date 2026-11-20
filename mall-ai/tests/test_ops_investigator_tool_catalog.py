@@ -69,6 +69,15 @@ def test_catalog_renders_json_schema_next_to_params():
     assert '"sku_id"' in line and '"additionalProperties": false' in line
 
 
+def test_catalog_can_drop_schema_for_ab(monkeypatch):
+    """P2-3 金额族 A/B 的对照臂：显式关 schema 后 params 仍在、schema 整段消失。"""
+    monkeypatch.setattr(ops_investigators, "TOOL_SCHEMA_IN_PROMPT", False)
+    text = _user_text("C", ops_tools.build_domain_tools("C"))
+    line = next(raw for raw in text.splitlines() if "db_readonly:stock_snapshot" in raw)
+    assert "params:" in line and "sku_id" in line
+    assert "schema:" not in line
+
+
 def test_rendered_params_match_validator_key_set():
     """话术键集与校验器接受键集一致：给齐不判 invalid-params；少一键必现 invalid-params。"""
     for domain in ("A", "B", "C", "D", "E"):

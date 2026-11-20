@@ -56,6 +56,9 @@ AUTO_FOLLOW_MAX_SKUS = 2
 #: C 域补查工具（订单明细 → 库存快照）；链路固定，不交给模型决定
 _AUTO_FOLLOW_STOCK_TOOL = "db_readonly:stock_snapshot"
 
+#: 调查员话术是否逐工具附 JSON Schema（P2-2 默认开；P2-3 金额族 A/B 可显式关，⛔ 不改默认）
+TOOL_SCHEMA_IN_PROMPT = True
+
 
 def _render_tool_catalog(tools: Mapping[str, Callable]) -> str:
     """把本域工具清单连同每个工具要求的参数名渲染进模型话术。
@@ -67,9 +70,10 @@ def _render_tool_catalog(tools: Mapping[str, Callable]) -> str:
     lines = []
     for name in sorted(tools):
         params = ops_tools.tool_param_names(name)
-        schema = json.dumps(ops_tools.tool_schema(name), ensure_ascii=False)
-        lines.append(f"- {name}  params: {', '.join(params) if params else '（无）'}"
-                     f"  schema: {schema}")
+        line = f"- {name}  params: {', '.join(params) if params else '（无）'}"
+        if TOOL_SCHEMA_IN_PROMPT:
+            line += f"  schema: {json.dumps(ops_tools.tool_schema(name), ensure_ascii=False)}"
+        lines.append(line)
     return "\n".join(lines)
 
 
