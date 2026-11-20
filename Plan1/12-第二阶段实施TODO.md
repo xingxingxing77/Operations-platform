@@ -36,7 +36,7 @@
 | 全量 173 案 | **172/173 七判全绿（99.4%）**，根因 99.4%，存疑 100%，分派 100%，误诊 0/22 | D7（2026-11-10），引用 |
 | 留出槽 32 案 | **32/32 全绿（100%）**，根因 100%，存疑 100%，误诊 0/11 | D7，引用 |
 | 门禁 | **786** | 队列 `baseline_gate`（2026-11-08） |
-| mall-ai pytest | **1140 passed + 33 skipped**（2026-11-20 现读；排除本批新文件 1129 + 33 ⇒ 本批 +20） | 队列 1097 为 11-08 旧值，已被后续提交与本批超越 |
+| mall-ai pytest | **1149 passed + 33 skipped**（2026-11-20 现读；排除本批新文件 1129 + 33 ⇒ 本批 +20） | 队列 1097 为 11-08 旧值，已被后续提交与本批超越 |
 | IT 合跑 | **628（照引，非新跑）** | 功能剔除后待校准，下一枪取真数 |
 | 动作注册 | 20 条 / 18 enabled / 14 执行器 / 14 验证器 / 4 只读 / 2 L3 | `Plan1/13` P0-1 实测 |
 | 检测规则 | 17 条登记（16 独立 + E2 别名） | `ops_rules.py` |
@@ -135,7 +135,7 @@
 
 - **设计**：不新增 DB 过程、不给 admin INSERT；admin 的 `POST /ops/incidents/{incidentNo}/repair-plans` 只代理，计划仍由 mall-ai 的 `ops_writer` 9 列 INSERT 写入。v1.14/v1.20 的“计划唯一写入者 = mall-ai”不变。
 - **落码**：mall-ai `app/ops_manual_plan.py`（参数/事件状态/动作/幂等/审计）+ `app/routes_ops.py` 的 `POST /ops/repair-plans/draft`（只认内网令牌）+ `tests/test_ops_manual_plan.py` 20 格；admin `MallAiOpsClient.draftPlan` + `OpsRepairPlanController.createManualPlan` + `OpsManualPlanProxyIT` 5/5；契约 `Plan1/04` v1.25 + `ops-api.yaml` + 生成快照 + `docs/api/ai.md` §30。
-- **读数**：Java 门禁 **786 / 32.723 s**；pytest **1140/33**（排除本批新文件 1129/33 ⇒ +20）；`OpsApiProjectionGateTest` 2/2；`OpsManualPlanProxyIT` 5/5；`OpsWorkflowProxyIT` 5/5。
+- **读数**：Java 门禁 **786 / 32.723 s**；pytest **1149/33**（排除本批新文件 1129/33 ⇒ +20）；`OpsApiProjectionGateTest` 2/2；`OpsManualPlanProxyIT` 5/5；`OpsWorkflowProxyIT` 5/5。
 - **变异**：Python 摘只读门 ⇒ 恰红；Java 摘幂等键前置 ⇒ 恰红；均按字节还原复绿。
 - **顺手解锁门禁**：`OpsWorkflowController` 的 `actor()` 前移到 `proxy` 之前；登录态异常不再被 503 兜底吞掉；`OpsWriteEndpointGuardTest` 9/9、`OpsWorkflowProxyIT` 5/5。
 - **没做**：前端“发起修复”面板（P1-2，前端仓）；真实 mall-ai + 真库的 9 条动作端到端（当前是服务层 fake + 代理桩；真库插入由既有 `db_ops.draft_repair_plan` 真库测试承底）；零 DDL、零现库写、未 push。

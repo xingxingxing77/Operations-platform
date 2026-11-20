@@ -48,7 +48,7 @@
 - **用户令**：2026-11-20 拍板第二阶段 10 条推荐后「现在可以按顺序推进了」；本批按 P1-1 先补“9 条可执行但无产品入口”的动作。
 - **设计**：不新增 DB 过程、不给 admin INSERT；admin `POST /ops/incidents/{incidentNo}/repair-plans` 只代理，计划仍由 mall-ai 起草服务用 `ops_writer` 9 列 INSERT 写入 ⇒ v1.14/v1.20 的“计划唯一写入者 = mall-ai”不变。
 - **落码**：mall-ai `app/ops_manual_plan.py` + `routes_ops.py` 的 `POST /ops/repair-plans/draft`（只认内网令牌；actor 取 `X-Mall-Actor`；`Idempotency-Key` 必填；审计 `PLAN_CREATE`）+ `tests/test_ops_manual_plan.py` 20 格；admin `MallAiOpsClient.draftPlan` + `OpsRepairPlanController.createManualPlan` + `OpsManualPlanProxyIT` 5/5；契约 `Plan1/04` v1.25 + `ops-api.yaml` + 生成快照 + `docs/api/ai.md` §30。
-- **读数**：Java 门禁 **786 / BUILD SUCCESS / 32.723 s**；`OpsApiProjectionGateTest` 2/2；`OpsManualPlanProxyIT` 5/5；`OpsWorkflowProxyIT` 5/5；mall-ai 全量 pytest **1140 passed + 33 skipped**（排除本批新文件 1129 + 33 ⇒ 本批 +20；队列 1097 为 11-08 旧值）。
+- **读数**：Java 门禁 **786 / BUILD SUCCESS / 32.723 s**；`OpsApiProjectionGateTest` 2/2；`OpsManualPlanProxyIT` 5/5；`OpsWorkflowProxyIT` 5/5；mall-ai 全量 pytest **1149 passed + 33 skipped / 27.49 s**（排除本批新文件 1129 + 33 ⇒ 本批 +20；队列 1097 为 11-08 旧值）。
 - **变异**：Python 摘只读门 ⇒ `test_draft_manual_plan_rejects_disabled_and_readonly` 恰红；Java 摘幂等键前置 ⇒ 缺键 IT 恰红（expected 400）；均按字节还原复绿。
 - **顺手解锁门禁**：`OpsWorkflowController` 四处 `actor()` 前移到 `proxy` 之前，登录态异常不再被 503 兜底吞掉；`OpsWriteEndpointGuardTest` 9/9、`OpsWorkflowProxyIT` 5/5。
 - **没做/下一步**：P1-2 前端“发起修复”面板（前端仓，交前端会话）；下一后端批 = P1-3 场景正白名单 + A4/A5/B4/D1 旗标；真实 mall-ai + 真库 9 条动作端到端未跑（服务层 fake + 代理桩承底；真库插入由既有 `draft_repair_plan` 真库测试承底）。
