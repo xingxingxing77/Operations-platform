@@ -90,8 +90,8 @@
 
 - **用户令**：继续 P2-3（10 点拍板：48 难题 + 32 留出 + 16 活体；先 1 枪，预算内补第二枪；只用 GLM-5.3-Flash）。
 - **P0-2 PREREG**：`Plan1/14-GLM第二阶段PREREG.md` 跑前冻结；样本 sha（173 `6e16dc9e…` / 32 `65734544…` / 硬 48 `5868b71b…`）；D7 r2 基线 173 七判 172/173、32 全绿、误诊 0/22 与 0/11；不回退闸；1 vs 3 轮 A/B + 规则臂；单枪 ¥5/600s/连续 3 错判停。
-- **落码**：`jobs/gen_ops_hard_cases.py` + `evals/ops_diagnosis_hard_cases.json`（ADV 29 + B 4 + 15 新槽克隆 = 48，与旧 173/32 case_id 零重叠）；`jobs/ops_cloud_eval.py`（GLM 云端臂：`--rounds 1|3`、`--rule-arm`、`--cost-cap-cny`、分片/checkpoint/样本 sha；白名单 `draftable_action_names`）；`_fake_db_query` 对 `*_ADV` 取基础模板事实；旧评测工装默认白名单同步对齐；测试 6 条。
-- **读数（已实测）**：pytest **1190 passed + 33 skipped / 35.04 s**；脚本臂硬题 **48/48 全绿**；GLM 冒烟 **1/1**（9 调用 / 16,915 token / ¥0.0203 / 84.6s）。
+- **落码**：`jobs/gen_ops_hard_cases.py` + `evals/ops_diagnosis_hard_cases.json`（ADV 29 + B 4 + 15 新槽克隆 = 48，与旧 173/32 case_id 零重叠）；`jobs/ops_cloud_eval.py`（GLM 云端臂：`--rounds 1|3`、`--rule-arm`、`--cost-cap-cny`、分片/checkpoint/样本 sha；白名单 `draftable_action_names`）；`_fake_db_query` 对 `*_ADV` 取基础模板事实；旧评测工装默认白名单同步对齐；测试 10 条。
+- **读数（已实测）**：pytest **1194 passed + 33 skipped / 33.62 s**；脚本臂硬题 **48/48 全绿**；GLM 冒烟 **1/1**（9 调用 / 16,915 token / ¥0.0203 / 84.6s）。
 - **进行中**：旧 173（6 片）+ 留出 32（5 片）1 轮分片跑批 → 不回退闸 → 硬题 48 的 1/3 轮 A/B。首轮分片早于本提交启动（repo_git_head 不匹配）已停，从本提交重发；已耗冒烟 + 少量中断成本。
 - **边界**：假库 + 真模型（不证明真库/中间件/通道）；16 活体归 P6；硬题模板与旧集部分共享，⛔ 写成新故障类别泛化。
 
