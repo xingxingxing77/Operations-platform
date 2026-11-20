@@ -34,6 +34,15 @@
 
 ## 3. 最近完成的工作
 
+### 第二阶段 P0-1｜交易全链路覆盖台账 + 动作就绪清单 — 状态 **DONE**（2026-11-20，零代码/零 DDL）
+
+- **用户令**：2026-11-20 拍板第二阶段 10 条推荐（Agent 自主边界/人工建计划/checkpointer/新表/T3 跳过/覆盖缺口/告警/前端图/GLM 规模/思考预算），要求先出 TODO 再按序推进。
+- **产物**：`Plan1/12-第二阶段实施TODO.md`（P0~P7 进度真值）、`Plan1/13-交易全链路覆盖台账.md`（20 动作 × 17 规则 × 场景映射）。
+- **一手读数**（只读导入 + Java Map 解析）：动作 20 / enabled 18 / 执行器 14 / 验证器 14 / 只读 4 / L3 2；规则 17（16 独立 + E2 别名）；诊断正映射 4 条（A1 标题门、A6、C2、D3）；产品可达 4 + T3 部分 1；**可执行但无产品入口 9 条**。
+- **缺口**：人工建计划入口缺失；场景是“全局 enabled 减黑名单”而非正白名单；A4/A5/B4/D1 规则旗标陈旧；`reconcile_order_stock_delta`/`reconcile_coupon_quota` 无检测场景；T3 第 3 步 L3 卡死；4 条只读动作不应进规划白名单。
+- **基线**：GLM-5.3-Flash D7 全量 172/173、留出 32/32（引用，不重跑）；门禁 786 / pytest 1097 未动；零容器、零 JVM、零 DDL；未 push。
+- **下一批**：P1-1 人工建计划 API `POST /ops/incidents/{no}/repair-plans`（输入清单 = 台账 9 条无入口动作）。
+
 ### 剔除对话链｜C 端 AI 客服/导购对话主链路整体剔除（用户直令）— 状态 **✅ DONE**（2026-11-08 16:2x~17:5x，零 DDL）
 
 - **两 commit**：`a10867c2`（批A mall-ai Python：删 20 模块/jobs 6/probes 6/测试 20/evals 7 + main.py 摘 `/chat/stream` + nightly_eval 裁三臂）+ `22a4a381`（批B：portal 偏好链五件 + admin 运营对话票口 + AI 营销确认口三件 + `ISSUED_SCOPE` 收窄 `(search,)` + docs D114）。决策 = `docs/decisions.md` **D114**。
