@@ -14,7 +14,9 @@
 from __future__ import annotations
 
 import datetime as dt
-from typing import Callable
+import hashlib
+import json
+from typing import Callable, Iterable
 
 #: 系统内允许的事件类型名单；新增事件类型必须先加入此表再使用
 EVENT_TYPES: tuple[str, ...] = (
@@ -155,16 +157,35 @@ class OpsEventWriter:
 
     def __init__(self, *, run_id: int, persist: Callable[[dict], int],
                  now: Callable[[], dt.datetime] | None = None,
-                 on_event: Callable[[dict], None] | None = None) -> None:
+                 on_event: Callable[[dict], None] | None = None,
+                 existing_events: Iterable[dict] = ()) -> None:
         self.run_id = run_id
         self._persist = persist
         self._now = now or dt.datetime.now
         self._on_event = on_event
         self._last_seq = 0
         self._buffer: list[dict] = []
+        #: 恢复用：已在事件表里的同形事件（按“类型 + 去 seq/ts 的 data”去重），
+        #: 续跑节点重发同一事件时不再落库，避免事件流重复。
+        self._seen: dict[str, dict] = {}
+        for event in existing_events:
+            seq = (event.get("data") or {}).get("seq")
+            if isinstance(seq, int) and seq > self._last_seq:
+                self._last_seq = seq
+            self._seen[self._digest(event)] = event
+
+    @staticmethod
+    def _digest(event: dict) -> str:
+        data = {k: v for k, v in (event.get("data") or {}).items() if k not in ("seq", "ts")}
+        raw = json.dumps({"event": event.get("event"), "data": data},
+                         ensure_ascii=False, sort_keys=True, default=str)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     def append(self, event: dict) -> dict:
         """串行执行：落库 → 盖 seq/ts → 进缓冲 → 推流。落库失败或 seq 冲突时抛异常，事件不进缓冲。"""
+        digest = self._digest(event)
+        if digest in self._seen:
+            return self._seen[digest]
         seq = self._persist(event)
         if not isinstance(seq, int) or seq <= self._last_seq:
             raise EventSeqViolation(

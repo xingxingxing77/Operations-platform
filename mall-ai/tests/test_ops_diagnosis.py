@@ -1113,8 +1113,11 @@ class _Harness:
     def __init__(self, queues: dict, *, log=None, allowed_actions=("reconcile_order_payment",),
                  load_incident=None, events=None, incident=None, action_params=None,
                  runbook_retrieve=None, db_query=None, pay_query=None,
-                 extra_forbidden_actions=(), deterministic_dispatch=False):
+                 extra_forbidden_actions=(), deterministic_dispatch=False,
+                 checkpointer=None, thread_id="test-thread"):
         self.incident = dict(incident or _INC_G1)
+        self.checkpointer = checkpointer
+        self.thread_id = thread_id
         self.log = log or ops_diagnosis.EvidenceLog(incident_id=7)
         self.executor = RoleQueueExecutor(queues)
         self.tools_calls: list = []
@@ -1156,10 +1159,13 @@ class _Harness:
             evidence_log=self.log, events=events, action_params=action_params,
             runbook_retrieve=runbook_retrieve,
             extra_forbidden_actions=extra_forbidden_actions,
-            deterministic_dispatch=deterministic_dispatch)
+            deterministic_dispatch=deterministic_dispatch,
+            checkpointer=self.checkpointer)
 
-    async def run(self) -> dict:
-        return await self.graph.ainvoke({"run_id": 1})
+    async def run(self, *, resume: bool = False) -> dict:
+        config = ({"configurable": {"thread_id": self.thread_id}}
+                  if self.checkpointer is not None else {})
+        return await self.graph.ainvoke(None if resume else {"run_id": 1}, config=config)
 
 
 async def test_graph_happy_path_full_chain():
@@ -1186,6 +1192,38 @@ async def test_graph_happy_path_full_chain():
     assert final["plan_draft"]["action"] == "reconcile_order_payment"
     assert final.get("rounds", 0) == 0
     assert not any("分派降级" in m["summary"] for m in final["messages"])   # 对照：正常计划没有走降级路径
+
+
+async def test_graph_resumes_from_checkpoint_after_crash():
+    """P2-1：分析师崩溃后按同一 thread/checkpoint 续跑；已完成的三域调查不重跑。"""
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    async with AsyncSqliteSaver.from_conn_string(":memory:") as saver:
+        h = _Harness({
+            "coordinator": [_coord_plan(_g_task("a-inv", "A", ["order_timeline"]),
+                                        _g_task("b-inv", "B"), _g_task("e-inv", "E"))],
+            "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
+                  lambda: _final_doc("A", log.ids_for("A")[0])],
+            "B": [_req(("db_readonly:payment_facts", {"order_id": 11})),
+                  lambda: _final_doc("B", log.ids_for("B")[0])],
+            "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
+                  lambda: _final_doc("E", log.ids_for("E")[0])],
+            "analyst": [RuntimeError("模拟分析师崩溃"),
+                        lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
+            "planner": [json.dumps({"action": "reconcile_order_payment",
+                                    "params": {"order_id": 11}, "reason": "补记"})],
+        }, log=log, checkpointer=saver, thread_id="p21-resume")
+        with pytest.raises(RuntimeError):
+            await h.run()
+        domains_before = list(h.tools_calls)
+        calls_before = list(h.executor.calls)
+        final = await h.run(resume=True)
+        assert h.tools_calls == domains_before
+        assert h.executor.calls[:len(calls_before)] == calls_before
+        assert "coordinator" not in h.executor.calls[len(calls_before):]
+        assert final["plan_draft"]["action"] == "reconcile_order_payment"
+        assert {i["domain"] for i in final["investigations"]} == {"A", "B", "E"}
 
 
 async def test_graph_overreach_plan_degrades_to_required_domains():
@@ -1916,7 +1954,7 @@ def test_cli_main_wires_cancel_check_into_run_diagnosis(monkeypatch):
 
     async def fake_run(run_id, *, runtime, executor, usage_getter=None,
                        cancel_check=None, model_version="", evidence_log=None,
-                       call_gate=None, trace_settings=None):
+                       call_gate=None, trace_settings=None, checkpointer=None):
         captured["cancel_check"] = cancel_check
         captured["call_gate"] = call_gate
         captured["trace_settings"] = trace_settings

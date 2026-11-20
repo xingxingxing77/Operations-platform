@@ -158,7 +158,7 @@ class DiagnosisWorker:
                  stop_timeout: float = DEFAULT_STOP_TIMEOUT_SECONDS,
                  stop_event: asyncio.Event | None = None,
                  health=None, instance_id: str = "",
-                 call_gate=None, trace_settings=None) -> None:
+                 call_gate=None, trace_settings=None, checkpointer=None) -> None:
         self._runtime = runtime
         self._candidates_fn = candidates_fn
         self._executor_factory = executor_factory
@@ -177,6 +177,8 @@ class DiagnosisWorker:
         self._call_gate = call_gate
         # L1c：每个 run 由 `run_diagnosis` 开根 trace 并导出 Zipkin（None = 不导出）
         self._trace_settings = trace_settings
+        # P2-1：AsyncSqliteSaver；传入则崩溃恢复按 checkpoint 续跑，否则退回 FAILED 收口
+        self._checkpointer = checkpointer
 
     @property
     def active_count(self) -> int:
@@ -194,7 +196,8 @@ class DiagnosisWorker:
                 usage_getter=self._usage_getter,
                 cancel_check=self._cancel_check_factory(run_id),
                 model_version=self._model_version,
-                call_gate=self._call_gate)
+                call_gate=self._call_gate,
+                checkpointer=self._checkpointer)
             LOGGER.info("诊断 run 结束：run_id=%s result=%s code=%s",
                         run_id, result.get("result"), result.get("code"))
         except Exception:   # noqa: BLE001 —— 单 run 失败只记日志；残留由恢复扫描收敛
@@ -208,8 +211,16 @@ class DiagnosisWorker:
                 final_status=None, snapshot=None))
 
     async def _recover(self, run_id: int) -> dict:
-        return await asyncio.to_thread(
-            ops_diagnose.recover_expired_run, run_id, runtime=self._runtime)
+        if self._checkpointer is None:
+            return await asyncio.to_thread(
+                ops_diagnose.recover_expired_run, run_id, runtime=self._runtime)
+        return await ops_diagnose.resume_expired_run(
+            run_id, runtime=self._runtime, checkpointer=self._checkpointer,
+            trace_settings=self._trace_settings,
+            executor_factory=self._executor_factory,
+            usage_getter=self._usage_getter,
+            cancel_check=self._cancel_check_factory(run_id),
+            model_version=self._model_version, call_gate=self._call_gate)
 
     def _health_call(self, fn, *args, **kwargs) -> None:
         """心跳写失败只告警、不打死 worker；⛔ 静默吞掉（巡检会看到 stale）。"""
@@ -303,7 +314,8 @@ def _build_runtime(settings):
 
 def _production_worker(settings, *, max_concurrent: int = DEFAULT_MAX_CONCURRENT,
                        scan_interval: float = DEFAULT_SCAN_INTERVAL_SECONDS,
-                       stop_timeout: float = DEFAULT_STOP_TIMEOUT_SECONDS) -> DiagnosisWorker:
+                       stop_timeout: float = DEFAULT_STOP_TIMEOUT_SECONDS,
+                       checkpointer=None) -> DiagnosisWorker:
     validate_schema(settings)
     runtime = _build_runtime(settings)
     holder: dict = {}
@@ -337,7 +349,8 @@ def _production_worker(settings, *, max_concurrent: int = DEFAULT_MAX_CONCURRENT
         instance_id=runtime.worker_id,
         # L2b：一枚进程内共享闸，覆盖本 worker 所有 run 的每次模型调用
         call_gate=build_call_gate(settings),
-        trace_settings=settings)
+        trace_settings=settings,
+        checkpointer=checkpointer)
 
 
 def _install_signals(stop: asyncio.Event, loop: asyncio.AbstractEventLoop) -> None:
@@ -358,24 +371,32 @@ async def _run(settings, *, once: bool, max_concurrent: int, scan_interval: floa
     from app.main import lifespan as product_lifespan
 
     async with product_lifespan(product_app):
-        worker = _production_worker(settings, max_concurrent=max_concurrent,
-                                    scan_interval=scan_interval, stop_timeout=stop_timeout)
-        if once:
+        from jobs import ops_checkpoint_gc
+        async with ops_diagnose.open_checkpointer(settings) as saver:
             try:
-                result = await worker.run_once()
-                await worker.drain(timeout=ONCE_DRAIN_TIMEOUT_SECONDS)
-                return result
+                gc_result = await ops_checkpoint_gc.cleanup(settings, saver=saver)
+                LOGGER.info("checkpoint GC：%s", gc_result)
+            except Exception:  # noqa: BLE001 —— GC 失败不影响诊断主链
+                LOGGER.warning("checkpoint GC 失败（worker 继续）", exc_info=True)
+            worker = _production_worker(settings, max_concurrent=max_concurrent,
+                                        scan_interval=scan_interval, stop_timeout=stop_timeout,
+                                        checkpointer=saver)
+            if once:
+                try:
+                    result = await worker.run_once()
+                    await worker.drain(timeout=ONCE_DRAIN_TIMEOUT_SECONDS)
+                    return result
+                finally:
+                    if worker._health is not None:
+                        worker._health.close()
+            loop = asyncio.get_running_loop()
+            _install_signals(worker._stop, loop)
+            try:
+                await worker.run_forever()
+                return {"result": "STOPPED"}
             finally:
                 if worker._health is not None:
                     worker._health.close()
-        loop = asyncio.get_running_loop()
-        _install_signals(worker._stop, loop)
-        try:
-            await worker.run_forever()
-            return {"result": "STOPPED"}
-        finally:
-            if worker._health is not None:
-                worker._health.close()
 
 
 def main(argv: list[str] | None = None) -> int:

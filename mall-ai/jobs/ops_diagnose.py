@@ -26,7 +26,9 @@ import dataclasses
 import decimal
 import json
 import logging
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 from app import db_ops, log_shipping, ops_actions, ops_events, ops_rules, ops_state, tracing
@@ -94,6 +96,9 @@ class DiagnosisRuntime:
     trace_link_writer: Callable[..., bool] | None = None
     #: P3 降费：场景已解析时按必派域确定性派单（生产由配置开启；测试替身默认关）
     deterministic_dispatch: bool = False
+    #: P2-1 恢复：按 run 读已落库证据行 / 已写普通事件（续跑前灌回账本与事件写者）
+    load_evidence: Callable[[int], list[dict]] | None = None
+    load_events: Callable[[int], list[dict]] | None = None
 
 
 class BudgetGate:
@@ -279,8 +284,13 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
                          model_version: str = "",
                          evidence_log: ops_diagnosis.EvidenceLog | None = None,
                          call_gate: ModelCallGate | None = None,
-                         trace_ctx: TraceContext | None = None) -> dict:
+                         trace_ctx: TraceContext | None = None,
+                         checkpointer=None,
+                         claim_fence: int | None = None) -> dict:
     """领取 → 跑图（executor 被预算闸包住）→ op=4 终结（内容+快照+终态同事务）；返回终态读数 dict。
+
+    `checkpointer` 传入 LangGraph SQLite saver 时按 `ops-run-{run_id}` 线程断点续跑；
+    `claim_fence` 非空 = 调用方已夺权（恢复扫描），跳过 op=1 领取并沿用该 fence。
 
     `call_gate`（L2b）：进程内共享的模型调用并发闸。worker 对同进程的所有 run 传**同一枚**
     实例，让协调器/调查员扇出/分析师/规划师/补查的每次模型调用都过同一闸；
@@ -289,13 +299,18 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
     if not runtime.worker_id:
         raise RuntimeError("缺配置 mall.ops.worker-id（进程身份；⛔ 请求体/模型输出）")
     run = runtime.load_run(run_id)
-    claim = runtime.lifecycle(run_id=run_id, op=1, owner=runtime.worker_id,
-                              lease_seconds=runtime.lease_seconds, expect_fence=0,
-                              final_status=None, snapshot=None)
-    if claim.get("result_code") != "CLAIMED":
-        return {"result": "NOT_CLAIMED", "run_id": run_id,
-                "code": claim.get("result_code"), "reason": claim.get("reason")}
-    fence = int(claim.get("new_fence") or 0)
+    if claim_fence is None:
+        claim = runtime.lifecycle(run_id=run_id, op=1, owner=runtime.worker_id,
+                                  lease_seconds=runtime.lease_seconds, expect_fence=0,
+                                  final_status=None, snapshot=None)
+        if claim.get("result_code") != "CLAIMED":
+            return {"result": "NOT_CLAIMED", "run_id": run_id,
+                    "code": claim.get("result_code"), "reason": claim.get("reason")}
+        fence = int(claim.get("new_fence") or 0)
+    else:
+        fence = int(claim_fence)
+        if fence <= 0:
+            raise RuntimeError("claim_fence 必须为正整数（恢复扫描夺权后的新 fence）")
     if trace_ctx is not None:
         record_root_trace_link(runtime, run, trace_ctx)
     # L0b：只领到的任务才创建 executor（模型客户端等重件不许在建 run 前就建好）
@@ -304,7 +319,10 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
             raise RuntimeError("run_diagnosis 需要 executor 或 executor_factory")
         executor = executor_factory()
     persist = runtime.event_persist_factory(run_id, runtime.worker_id, fence)
-    writer = ops_events.OpsEventWriter(run_id=run_id, persist=persist)
+    load_events = getattr(runtime, "load_events", None)
+    existing_events = load_events(run_id) if load_events is not None else ()
+    writer = ops_events.OpsEventWriter(run_id=run_id, persist=persist,
+                                       existing_events=existing_events)
     lease_lost = asyncio.Event()
     gate = BudgetGate(run_id=run_id, fence=fence, runtime=runtime,
                       usage_getter=usage_getter, lease_lost=lease_lost.is_set)
@@ -314,6 +332,9 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
         log = ops_diagnosis.EvidenceLog(
             incident_id=int(run["incident_id"]),
             persist=runtime.evidence_sink_factory(run_id, runtime.worker_id, fence))
+        load_evidence = getattr(runtime, "load_evidence", None)
+        if load_evidence is not None:
+            log.hydrate(load_evidence(run_id))
 
     stop_heartbeat = asyncio.Event()
 
@@ -363,11 +384,18 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
             action_params=runtime.action_params,
             cancel_check=cancel_or_lease_lost,
             runbook_retrieve=getattr(runtime, "runbook_retrieve", None),
-            deterministic_dispatch=getattr(runtime, "deterministic_dispatch", False))
+            deterministic_dispatch=getattr(runtime, "deterministic_dispatch", False),
+            checkpointer=checkpointer)
         # L2b 图闸：递归上限按真实拓扑推导（见 ops_diagnosis.GRAPH_RECURSION_LIMIT 的推导注释），
         # ⛔ 依赖 LangGraph 默认值 25——那允许超出最长合法路径的步数，闸就没有牙了
-        final = await graph.ainvoke({"run_id": run_id},
-                                    config={"recursion_limit": ops_diagnosis.GRAPH_RECURSION_LIMIT})
+        graph_config: dict = {"recursion_limit": ops_diagnosis.GRAPH_RECURSION_LIMIT}
+        graph_input: dict | None = {"run_id": run_id}
+        if checkpointer is not None:
+            thread = {"configurable": {"thread_id": f"ops-run-{run_id}"}}
+            graph_config.update(thread)
+            if await checkpointer.aget_tuple(thread) is not None:
+                graph_input = None
+        final = await graph.ainvoke(graph_input, config=graph_config)
     except ops_diagnosis.RunCancelled:
         if lease_lost.is_set():   # 失租导致的“取消”不是用户取消：⛔ 拿旧 fence 收口
             return {"result": "LEASE_LOST", "run_id": run_id, "code": "LEASE_LOST",
@@ -376,6 +404,7 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
         done = finish(7, {"terminal_reason": "CANCELLED_BY_REQUEST",
                           "plan_generation_status": "SKIPPED",
                           "plan_generation_reason": "RUN_CANCELLED"})
+        await discard_checkpoint(checkpointer, run_id)
         return {"result": "CANCELLED", "run_id": run_id, "code": done.get("result_code"),
                 "status": done.get("actual_status"), "budget_calls": gate.calls}
     except LeaseLost as exc:
@@ -391,6 +420,7 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
                           "terminal_reason": "GRAPH_RECURSION_LIMIT",
                           "plan_generation_status": "SKIPPED",
                           "plan_generation_reason": "GRAPH_RECURSION_LIMIT"})
+        await discard_checkpoint(checkpointer, run_id)
         return {"result": "GRAPH_LIMIT", "run_id": run_id,
                 "finish_code": done.get("result_code"), "budget_calls": gate.calls}
     except BudgetExhausted as exc:
@@ -401,6 +431,7 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
                           "terminal_reason": "BUDGET_EXHAUSTED",
                           "plan_generation_status": "SKIPPED",
                           "plan_generation_reason": "BUDGET_EXHAUSTED"})
+        await discard_checkpoint(checkpointer, run_id)
         return {"result": "BUDGET_EXHAUSTED", "run_id": run_id, "code": exc.code,
                 "finish_code": done.get("result_code"), "budget_calls": gate.calls}
     except Exception as exc:   # 其余任何失败 ⇒ FAILED 终态，不留永久 RUNNING
@@ -411,6 +442,7 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
         done = finish(4, {"terminal_reason": f"RUN_ERROR:{type(exc).__name__}",
                           "plan_generation_status": "SKIPPED",
                           "plan_generation_reason": "RUN_FAILED"})
+        await discard_checkpoint(checkpointer, run_id)
         return {"result": "FAILED", "run_id": run_id, "error": f"{type(exc).__name__}: {exc}",
                 "finish_code": done.get("result_code"), "budget_calls": gate.calls}
     finally:
@@ -433,7 +465,7 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
         draft=final.get("plan_draft"), status_sink=draft_status)
     snapshot = {"agents": final.get("agents") or [],
                 "messages": final.get("messages") or [],
-                "step_trace": final.get("tool_calls") or [],
+                "step_trace": _dedupe_tool_calls(final.get("tool_calls") or []),
                 "diagnosis": diagnosis,
                 "knowledge": final.get("knowledge_context"),
                 "hypotheses": final.get("hypotheses") or [],
@@ -457,6 +489,7 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
     else:
         final_status = 3
     done = finish(final_status, snapshot)
+    await discard_checkpoint(checkpointer, run_id)
     result_label = "DONE" if final_status == 3 else "INSUFFICIENT_EVIDENCE"
     return {"result": result_label if done.get("result_code") == "FINISHED" else "FINISH_CONFLICT",
             "run_id": run_id, "code": done.get("result_code"), "status": done.get("actual_status"),
@@ -490,6 +523,85 @@ def recover_expired_run(run_id: int, *, runtime: DiagnosisRuntime) -> dict:
                              final_status=final_status, snapshot=None)
     return {"result": "RECOVERED", "run_id": run_id, "final_status": final_status,
             "code": done.get("result_code")}
+
+
+def _dedupe_tool_calls(rows):
+    """续跑可能把同一工具调用再记一次：按 agent/tool/params/evidence_id 去重，保留首次。"""
+    seen: set = set()
+    out = []
+    for row in rows:
+        if not isinstance(row, dict):
+            out.append(row)
+            continue
+        key = (row.get("agent"), row.get("tool"),
+               json.dumps(row.get("params") or {}, ensure_ascii=False, sort_keys=True, default=str),
+               row.get("evidence_id"))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(row)
+    return out
+
+
+async def discard_checkpoint(checkpointer, run_id: int) -> None:
+    """终态后删除本 run 的 SQLite checkpoint；⛔ 不删失租/待恢复的 checkpoint。"""
+    if checkpointer is None:
+        return
+    try:
+        await checkpointer.adelete_thread(f"ops-run-{run_id}")
+    except Exception:  # noqa: BLE001 —— 删除失败不改变业务终态，7 天 GC 兜底
+        LOGGER.warning("checkpoint 删除失败（7 天 GC 兜底）：run_id=%s", run_id, exc_info=True)
+
+
+async def resume_expired_run(run_id: int, *, runtime: DiagnosisRuntime, checkpointer,
+                             **run_kwargs) -> dict:
+    """恢复扫描：租约/截止到期的 RUNNING ⇒ 夺权后按 checkpoint 续跑；CANCELLING ⇒ 收敛 CANCELLED。"""
+    if checkpointer is None:
+        return recover_expired_run(run_id, runtime=runtime)
+    run = runtime.load_run(run_id)
+    status = int(run.get("status") or 0)
+    if status not in (2, 6):
+        return {"result": "SKIPPED", "run_id": run_id, "status": status,
+                "reason": "非 RUNNING/CANCELLING，不属崩溃残留"}
+    took = runtime.lifecycle(run_id=run_id, op=3, owner=runtime.worker_id,
+                             lease_seconds=runtime.lease_seconds, expect_fence=0,
+                             final_status=None, snapshot=None)
+    if took.get("result_code") != "TAKEN_OVER":
+        return {"result": "NOT_RECOVERED", "run_id": run_id,
+                "code": took.get("result_code"), "reason": took.get("reason")}
+    fence = int(took.get("new_fence") or 0)
+    actual = int(took.get("actual_status") or 0)
+    if actual == 6:
+        done = runtime.lifecycle(run_id=run_id, op=4, owner=runtime.worker_id,
+                                 lease_seconds=runtime.lease_seconds, expect_fence=fence,
+                                 final_status=7, snapshot=None)
+        await discard_checkpoint(checkpointer, run_id)
+        return {"result": "RECOVERED", "run_id": run_id, "final_status": 7,
+                "code": done.get("result_code")}
+    if actual != 2:
+        return {"result": "NOT_RECOVERED", "run_id": run_id, "code": "NOT_ACTIVE",
+                "status": actual, "reason": "夺权时实际状态已不是 RUNNING/CANCELLING"}
+    result = await run_diagnosis(run_id, runtime=runtime, checkpointer=checkpointer,
+                                 claim_fence=fence, **run_kwargs)
+    return {**result, "resumed": True}
+
+
+def checkpoint_path(settings) -> Path:
+    """SQLite checkpoint 路径：配置优先；缺省 <mall-ai>/data/ops_checkpoints.sqlite（本地短存，⛔ 不进 git）。"""
+    configured = (getattr(settings, "ops_checkpoint_path", "") or "").strip()
+    if configured:
+        return Path(configured)
+    return Path(__file__).resolve().parents[1] / "data" / "ops_checkpoints.sqlite"
+
+
+@asynccontextmanager
+async def open_checkpointer(settings):
+    """打开 AsyncSqliteSaver（调用方 async with）；目录不存在时先建。"""
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+    path = checkpoint_path(settings)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    async with AsyncSqliteSaver.from_conn_string(str(path)) as saver:
+        yield saver
 
 
 def _db_cancel_check(runtime: DiagnosisRuntime, run_id: int) -> Callable[[], bool]:
@@ -728,6 +840,52 @@ def _db_runtime(settings) -> DiagnosisRuntime:
                          if incident.get(key) in (None, "")})
         return incident
 
+    def load_evidence(run_id: int) -> list[dict]:
+        """恢复用：按 run 读已落库诊断证据（collected_by = diag{run_id}:{domain}）。"""
+        rows = _reader_query(
+            cfg,
+            "SELECT e.id, e.source_type, e.reference_id, e.payload, e.collected_by"
+            " FROM ops_incident_evidence e"
+            " JOIN ops_diagnosis_run r ON r.incident_id = e.incident_id"
+            " WHERE r.id = %(run_id)s AND e.collected_by LIKE %(prefix)s ORDER BY e.id",
+            {"run_id": run_id, "prefix": f"diag{run_id}:%"})
+        out = []
+        for row in rows:
+            payload = row.get("payload")
+            if isinstance(payload, str):
+                try:
+                    payload = json.loads(payload)
+                except ValueError:
+                    payload = {}
+            collected = str(row.get("collected_by") or "")
+            out.append({"id": int(row["id"]),
+                        "domain": collected.split(":", 1)[1] if ":" in collected else "",
+                        "source_type": int(row.get("source_type") or 0),
+                        "reference_id": str(row.get("reference_id") or ""),
+                        "payload": payload or {}})
+        return out
+
+    def load_events(run_id: int) -> list[dict]:
+        """恢复用：读本 run 已写普通事件，供 OpsEventWriter 按事件摘要去重。"""
+        rows = _reader_query(
+            cfg,
+            "SELECT seq, event_type, agent_id, task_id, payload FROM ops_diagnosis_event"
+            " WHERE run_id = %(run_id)s AND event_class = 1 ORDER BY seq",
+            {"run_id": run_id})
+        out = []
+        for row in rows:
+            payload = row.get("payload")
+            if isinstance(payload, str):
+                try:
+                    payload = json.loads(payload)
+                except ValueError:
+                    payload = {}
+            data = {"runId": run_id, "agentId": row.get("agent_id"),
+                    "taskId": row.get("task_id"), **(payload or {}),
+                    "seq": int(row.get("seq") or 0)}
+            out.append({"event": row.get("event_type"), "data": data})
+        return out
+
     def trace_link_writer(**kw) -> bool:
         """关系行只增不改：`INSERT IGNORE` 让重放幂等（ops_writer 无 UPDATE 权限）。"""
         sql = ("INSERT IGNORE INTO ops_trace_link (source_trace_id, source_span_id,"
@@ -752,7 +910,7 @@ def _db_runtime(settings) -> DiagnosisRuntime:
             row = _writer_proc("CALL ops_run_append_evidence(%s,%s,%s,%s,%s,%s,%s)", (
                 run_id, owner, fence, int(record["source_type"]), str(record["reference_id"]),
                 json.dumps(record.get("payload") or {}, ensure_ascii=False, default=str),
-                f"diagnosis:{record.get('domain', '?')}"))
+                f"diag{run_id}:{record.get('domain', '?')}"))
             if row.get("result_code") != "APPENDED":
                 raise RuntimeError(f"证据落库失败：{row.get('result_code')} {row.get('reason')}")
             return int(row.get("evidence_id") or 0)
@@ -833,7 +991,8 @@ def _db_runtime(settings) -> DiagnosisRuntime:
         runbook_retrieve=_runbook_retrieve(settings),
         draft_plan_factory=draft_plan_factory,
         trace_link_writer=trace_link_writer,
-        deterministic_dispatch=settings.ops_diag_deterministic_dispatch)
+        deterministic_dispatch=settings.ops_diag_deterministic_dispatch,
+        load_evidence=load_evidence, load_events=load_events)
 
 
 def _reader_query(cfg: db_ops.DbConfig, sql: str, params: dict) -> list:
@@ -851,6 +1010,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-id", type=int, required=True)
     parser.add_argument("--recover", action="store_true",
                         help="崩溃恢复：租约过期的 RUNNING/CANCELLING ⇒ 夺权+收口（⛔ 不重跑）")
+    parser.add_argument("--resume", action="store_true",
+                        help="崩溃续跑：夺权后从 SQLite checkpoint 继续（P2-1；CANCELLING 仍只收口）")
     parser.add_argument("--worker-id", default=None,
                         help="覆盖 mall.ops.worker-id（缺省取配置；本地实跑/演示用，⛔ 仍非请求体身份）")
     args = parser.parse_args(argv)
@@ -861,6 +1022,23 @@ def main(argv: list[str] | None = None) -> int:
     runtime = _db_runtime(settings)
     if args.recover:
         result = recover_expired_run(args.run_id, runtime=runtime)
+    elif args.resume:
+        from app.main import app as product_app
+        from app.main import lifespan as product_lifespan
+
+        async def _amain_resume() -> dict:
+            async with product_lifespan(product_app):
+                llm = product_app.state.llm_no_retry
+                async with open_checkpointer(settings) as saver:
+                    return await resume_expired_run(
+                        args.run_id, runtime=runtime, checkpointer=saver,
+                        trace_settings=settings,
+                        executor=stream_text_executor(llm, max_tokens=settings.ops_diag_max_output_tokens),
+                        usage_getter=lambda: llm.last_usage, model_version=settings.llm_model,
+                        cancel_check=_db_cancel_check(runtime, args.run_id),
+                        call_gate=ModelCallGate(settings.ops_diag_max_model_call_concurrency))
+
+        result = asyncio.run(_amain_resume())
     else:
         from app.main import app as product_app
         from app.main import lifespan as product_lifespan   # 与产品服务同一套装配（经 FastAPI lifespan 起依赖）
@@ -869,14 +1047,16 @@ def main(argv: list[str] | None = None) -> int:
             async with product_lifespan(product_app):
                 # ops 专用：关闭 SDK 隐式重试（max_retries=0），并把输出上限透传到真实请求
                 llm = product_app.state.llm_no_retry
-                return await run_diagnosis(
-                    args.run_id, runtime=runtime, trace_settings=settings,
-                    executor=stream_text_executor(llm, max_tokens=settings.ops_diag_max_output_tokens),
-                    usage_getter=lambda: llm.last_usage, model_version=settings.llm_model,
-                    # 接上图节点边界的取消观测：库中出现状态 6(CANCELLING) 时收敛为已取消
-                    cancel_check=_db_cancel_check(runtime, args.run_id),
-                    # L2b：CLI 单 run 也过同一枚进程内并发闸（容量来自配置，验收档默认 2）
-                    call_gate=ModelCallGate(settings.ops_diag_max_model_call_concurrency))
+                async with open_checkpointer(settings) as saver:
+                    return await run_diagnosis(
+                        args.run_id, runtime=runtime, trace_settings=settings,
+                        executor=stream_text_executor(llm, max_tokens=settings.ops_diag_max_output_tokens),
+                        usage_getter=lambda: llm.last_usage, model_version=settings.llm_model,
+                        # 接上图节点边界的取消观测：库中出现状态 6(CANCELLING) 时收敛为已取消
+                        cancel_check=_db_cancel_check(runtime, args.run_id),
+                        # L2b：CLI 单 run 也过同一枚进程内并发闸（容量来自配置，验收档默认 2）
+                        call_gate=ModelCallGate(settings.ops_diag_max_model_call_concurrency),
+                        checkpointer=saver)
 
         result = asyncio.run(_amain())
         # 单次 CLI 马上退出：显式关闭导出器把队列里最后一枚根 span 发出去（⛔ 常驻 worker 不走这里）

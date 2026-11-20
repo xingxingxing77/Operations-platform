@@ -69,6 +69,14 @@
 - **变异**：摘 `step_is_skippable` 门 ⇒ 纯门测试恰红；摘 `admin:` actor 门 ⇒ 跳过路由测试恰红；均按字节还原复绿。
 - **没做/下一步**：真实 mall-ai + 真库的 `skip → 审计行 → 下一 tick 起第 4 步` 未跑（网关 fake + admin 代理桩；`advance_step(PENDING→SKIPPED)` 落库由既有 daemon 真库档承底）⇒ P6 活体切片；前端工作流页“跳过”按钮交前端会话；T3 走到 DONE 仍需第 1/2/4/5 步各自审批/执行（跳过只解 L3 第 3/6 步，⛔ 不是自动补偿）；下一后端批 = P2-1 Checkpointer 与崩溃恢复。
 
+### 第二阶段 P2-1｜Checkpointer 与崩溃恢复 — 状态 **DONE**（2026-11-20，零 DDL/零现库写）
+
+- **用户令**：继续 P2-1。
+- **落码**：`build_diagnosis_graph(checkpointer=...)` + `run_diagnosis` 支持 `checkpointer`/`claim_fence`（thread_id=`ops-run-{run_id}`；有 checkpoint 时以 None 续跑）+ `resume_expired_run` 夺权续跑 + worker 启动开 `AsyncSqliteSaver`/GC、恢复扫描改续跑 + CLI `--resume`；`EvidenceLog.hydrate` + 证据按「域/来源类型/引用/规范化 payload」去重；`OpsEventWriter(existing_events)` 对已写事件去重；`step_trace` 去重；终态删除 + `jobs/ops_checkpoint_gc.py` 7 天 GC；诊断证据 `collected_by=diag{run_id}:{domain}`。
+- **读数**：pytest **1168 passed + 33 skipped / 36.89 s**（P1-4 的 1161 + 7 条新判据）；图级崩溃续跑：分析师崩溃 → 同 thread 续跑，已完成的三域调查不重跑；GC/worker 接线/resume 各 1 格；Java 门禁 **786 照引**（零 Java 改动）。
+- **变异**：摘证据去重 / 摘事件去重 / compile 不挂 saver 各恰红，均按字节还原复绿。
+- **没做/下一步**：真实 worker 杀进程 + 真库端到端未跑（图级/单元/worker fake 承底）⇒ P6 活体；SQLite 文件本地短存，终态删除 + 7 天 GC，不存 raw prompt；MySQL `ops_diagnosis_run` 仍是长期审计；下一后端批 = P2-2（补查 1→3 轮 + 工具契约 + PlanValidator）。
+
 ### 剔除对话链｜C 端 AI 客服/导购对话主链路整体剔除（用户直令）— 状态 **✅ DONE**（2026-11-08 16:2x~17:5x，零 DDL）
 
 - **两 commit**：`a10867c2`（批A mall-ai Python：删 20 模块/jobs 6/probes 6/测试 20/evals 7 + main.py 摘 `/chat/stream` + nightly_eval 裁三臂）+ `22a4a381`（批B：portal 偏好链五件 + admin 运营对话票口 + AI 营销确认口三件 + `ISSUED_SCOPE` 收窄 `(search,)` + docs D114）。决策 = `docs/decisions.md` **D114**。

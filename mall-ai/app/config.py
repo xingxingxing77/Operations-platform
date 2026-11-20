@@ -196,6 +196,9 @@ class Settings:
     ops_diag_deterministic_dispatch: bool = True
     #: 跨进程共享闸（MySQL 命名锁）；显式 false 才退回进程内闸
     ops_diag_cross_process_gate: bool = True
+    #: P2-1 诊断图 checkpoint（SQLite；7 天保留 + 终态删除；MySQL 快照仍是长期审计）
+    ops_checkpoint_path: str = ""
+    ops_checkpoint_retention_days: int = 7
 
     # L1e 集中日志出口（app/log_shipping.py 的 VectorJsonHandler）：缺省全关 ⇒ 不挂 handler，
     # 零行为变化；启用需 host 在场（attach_from_settings 对「开而不配」fail-loud）。
@@ -372,6 +375,9 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         ops_diag_cross_process_gate=(_optional(
             tree, "mall.ops.diagnosis.cross-process-gate") or "true").strip().lower()
             in ("1", "true", "yes", "on"),
+        ops_checkpoint_path=(_optional(tree, "mall.ops.diagnosis.checkpoint-path") or ""),
+        ops_checkpoint_retention_days=_int_or(
+            tree, "mall.ops.diagnosis.checkpoint-retention-days", 7),
         # L1e 集中日志出口四键（缺省关）：enabled 走文本真值解析，与 YAML 布尔两种写法都兼容
         log_ship_enabled=(_optional(tree, "mall.ai.log-ship.enabled") or "").strip().lower()
             in ("1", "true", "yes", "on"),

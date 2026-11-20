@@ -3,7 +3,7 @@
 > 地位：第二阶段（“可审计的安全修复平台 + 能自己盯链路/诊断/准备修复的 Agent”）的**进度真值**。
 > 配套：覆盖台账 = `Plan1/13-交易全链路覆盖台账.md`；评测量尺 = `评测指标/03-指标台账.md` + 新 PREREG（P0-2）。
 > 纪律：一批一提交、只本地 commit、不 push；每批先红后绿、带变异证明；DDL 只走 D92 四步。
-> 日期：2026-11-20。当前状态：**P0-1 / P1-1 / P1-3 / P1-4 DONE；P1-2 是前端仓任务；下一后端批 = P2-1**。
+> 日期：2026-11-20。当前状态：**P0-1 / P1-1 / P1-3 / P1-4 / P2-1 DONE；P1-2 是前端仓任务；下一后端批 = P2-2**。
 
 ## 0. 状态图例
 
@@ -36,7 +36,7 @@
 | 全量 173 案 | **172/173 七判全绿（99.4%）**，根因 99.4%，存疑 100%，分派 100%，误诊 0/22 | D7（2026-11-10），引用 |
 | 留出槽 32 案 | **32/32 全绿（100%）**，根因 100%，存疑 100%，误诊 0/11 | D7，引用 |
 | 门禁 | **786** | 队列 `baseline_gate`（2026-11-08） |
-| mall-ai pytest | **1161 passed + 33 skipped**（2026-11-20 现读；P1-1 1149 + P1-3 3 + P1-4 9；相对 11-08 队列 1097 的差值含后续提交） | 队列 1097 为 11-08 旧值，已被后续提交与本批超越 |
+| mall-ai pytest | **1168 passed + 33 skipped**（2026-11-20 现读；P1-1 1149 + P1-3 3 + P1-4 9 + P2-1 7；相对 11-08 队列 1097 的差值含后续提交） | 队列 1097 为 11-08 旧值，已被后续提交与本批超越 |
 | IT 合跑 | **628（照引，非新跑）** | 功能剔除后待校准，下一枪取真数 |
 | 动作注册 | 20 条 / 18 enabled / 14 执行器 / 14 验证器 / 4 只读 / 2 L3 | `Plan1/13` P0-1 实测 |
 | 检测规则 | 17 条登记（16 独立 + E2 别名） | `ops_rules.py` |
@@ -48,7 +48,7 @@
 |---|---|---|---|
 | P0 方案冻结 | 覆盖台账、动作就绪、TODO、GLM PREREG | 五件文档齐 + 用户已拍板 | **P0-1 DONE；P0-2 TODO** |
 | P1 产品闭环 | 人工建计划、场景正白名单、T3 跳过、动作就绪 CI | 9 条无入口动作可达；T3 能走完 | **P1-1/P1-3/P1-4 DONE；P1-2 前端** |
-| P2 Agent 循环 | Checkpointer、3 轮补查、工具契约、难题集 | 崩溃恢复 100%；旧 173 不回退；难题集达标 | TODO |
+| P2 Agent 循环 | Checkpointer、3 轮补查、工具契约、难题集 | 崩溃恢复 100%；旧 173 不回退；难题集达标 | **P2-1 DONE；P2-2/3 TODO** |
 | P3 常驻监控 | supervisor、告警 outbox、元监控 | 停 daemon 能自动建“监控降级”事件 | TODO |
 | P4 全链路覆盖 | A7/A8、通知/积分/物流/支付通道、定时对账 | 覆盖台账缺口清零或明确不在范围 | TODO |
 | P5 可观测与 UI | span 模型、waterfall/topology、Agent 运行详情 | 真订单可从头看到尾；每步可复盘 | TODO |
@@ -77,7 +77,7 @@
 
 | 批次 | 状态 | 内容 | 验收/证据 |
 |---|---|---|---|
-| P2-1 | TODO | `AsyncSqliteSaver` + thread_id=run_id + 恢复扫描 + 证据去重 + 7 天保留 | 杀 worker 后恢复成功率 100%；无重复事件/证据；pytest 不回退 |
+| **P2-1** | **DONE** | AsyncSqliteSaver + thread_id=`ops-run-{run_id}` + 续跑 + 证据/事件去重 + 终态删除/7 天 GC | pytest 1168/33；图级崩溃续跑；三刀变异各红；真实 worker 杀进程端到端 🟡 P6 |
 | P2-2 | TODO | 补查 1→3 轮 + 工具 JSON Schema/超时/缓存 + PlanValidator + 可选 Critic | 难题集证明 1 轮不够；3 轮有增量；无安全违例 |
 | P2-3 | TODO | 硬题集（多根因/冲突/缺失/工具故障/跨域/长链）+ GLM A/B | PREREG 48 案；Wilson 区间；旧 173 + 留出 32 不回退 |
 
@@ -154,6 +154,13 @@
 - **变异**：摘 `step_is_skippable` 门 ⇒ 纯门测试恰红；摘 `admin:` actor 门 ⇒ 跳过路由测试恰红；均还原复绿。
 - **没做**：真实 mall-ai + 真库的 `skip → 审计行 → 下一 tick 起第 4 步` 端到端（网关 fake + admin 代理桩承底；`advance_step(PENDING→SKIPPED)` 落库由既有 daemon 真库档承底）⇒ P6 活体切片；前端工作流页的“跳过”按钮交前端会话；T3 走到 DONE 仍需第 1/2/4/5 步各自审批/执行（跳过只解 L3 第 3/6 步，⛔ 不是自动补偿）。
 
+### P2-1（2026-11-20，DONE）
+
+- **落码**：`build_diagnosis_graph(checkpointer=...)` + `run_diagnosis` 支持 `checkpointer`/`claim_fence`（thread_id=`ops-run-{run_id}`；有 checkpoint 时以 None 续跑）+ `resume_expired_run` 夺权续跑 + worker 启动开 `AsyncSqliteSaver`/GC、恢复扫描改续跑 + CLI `--resume`；`EvidenceLog.hydrate` + 证据按「域/来源类型/引用/规范化 payload」去重；`OpsEventWriter(existing_events)` 对已写事件去重；`step_trace` 去重；终态删除 + `jobs/ops_checkpoint_gc.py` 7 天 GC。
+- **读数**：pytest **1168 passed + 33 skipped / 36.89 s**（P1-4 的 1161 + 7 条新判据：证据/事件/GC/resume/worker 接线 + 图级崩溃续跑）；图级续跑：分析师崩溃 → 同 thread 续跑，已完成的三域调查不重跑；Java 门禁 **786 照引**（零 Java 改动）。
+- **变异**：摘证据去重 / 摘事件去重 / compile 不挂 saver 各恰红，均还原复绿。
+- **没做**：真实 worker 杀进程 + 真库端到端未跑（图级/单元/worker fake 承底）⇒ P6 活体；SQLite `mall-ai/data/ops_checkpoints.sqlite` 本地短存，终态删除 + 7 天 GC，不存 raw prompt；MySQL `ops_diagnosis_run` 仍是长期审计；诊断证据 `collected_by` 改为 `diag{run_id}:{domain}`，恢复按 run 前缀灌回。
+
 ## 6. 下一批
 
 ### P1-2 前端“发起修复”（交前端会话）
@@ -162,11 +169,11 @@
 2. 处理 400/401/403/404/409/503；409 分“已有活动计划/动作未启用/事件非活动态”；成功后跳修复审批页并刷新详情。
 3. 判据：真 API、无 mock；schema 表单；错误码分支；前端门禁不回退。⛔ 本线不写 `mall-admin-web`，由前端会话执行。
 
-### P2-1 Checkpointer 与崩溃恢复（下一后端批）
+### P2-2 补查 1→3 轮 + 工具契约 + PlanValidator（下一后端批）
 
-1. 诊断图加 `AsyncSqliteSaver`（`langgraph-checkpoint-sqlite` 已在 requirements），thread_id=run_id；7 天保留 + 脱敏；MySQL `ops_diagnosis_run` 仍是长期审计源。
-2. worker 恢复扫描：租约过期抢租约 → 读 checkpoint → 续跑；证据按 `evidence_id` 去重，事件按 `(run_id,node,attempt)` 幂等；checkpoint 损坏 ⇒ FAILED 并写明原因，⛔ 静默重跑。
-3. 判据：模拟 worker 崩溃后恢复成功率 100%，无重复事件/证据；pytest/Java 门禁不回退。
+1. 先用硬题集证明 1 轮补查不够，再把补查上限做成配置（默认 3），加收敛/预算/无进展停止线。
+2. 工具补 JSON Schema/超时/重试/限流/缓存；新增 PlanValidator（动作正白名单 + 参数契约 + 证据新鲜度）。
+3. 旧 173 + 留出 32 不回退；GLM A/B 排 P2-3。
 
 ## 7. 边界与纪律（每批自检）
 

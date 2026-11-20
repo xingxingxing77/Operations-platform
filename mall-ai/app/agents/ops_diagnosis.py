@@ -19,6 +19,7 @@ allowed_actions、evidence_log、events（可选）。本模块不直接连数�
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import itertools
 import json
 import operator
@@ -70,6 +71,22 @@ ANALYST_SYSTEM = ops_prompts.ANALYST_SYSTEM
 PLANNER_SYSTEM = ops_prompts.PLANNER_SYSTEM
 
 
+#: 证据去重时忽略的易变字段：同一次工具调用在恢复重跑时时间戳会变，但事实不变。
+_VOLATILE_EVIDENCE_KEYS = frozenset({
+    "observed_at", "fetched_at", "ts", "created_at", "update_time", "now", "checked_at",
+})
+
+
+def _canonical_evidence(value):
+    """把证据 payload 归一成可比较形状（递归剔除易变时间键；列表保序）。"""
+    if isinstance(value, dict):
+        return {key: _canonical_evidence(item) for key, item in value.items()
+                if key not in _VOLATILE_EVIDENCE_KEYS}
+    if isinstance(value, list):
+        return [_canonical_evidence(item) for item in value]
+    return value
+
+
 class EvidenceLog:
     """单次运行内的证据账本。sink 记一条证据：注入了 persist 回调就用数据库返回的 id，
     否则本地自增编号（供测试和未接库的场景使用）。"""
@@ -79,15 +96,46 @@ class EvidenceLog:
         self._persist = persist
         self._rows: dict[int, dict] = {}
         self._next = itertools.count(1)
+        #: 同一 run 内按「域 + 来源类型 + 来源引用」去重：恢复时重跑的工具调用不许再落一条证据。
+        self._keys: dict[tuple[str, int, str], int] = {}
+
+    @staticmethod
+    def _key(record: dict) -> tuple[str, int, str, str] | None:
+        reference = str(record.get("reference_id") or "").strip()
+        if not reference:
+            return None
+        payload = _canonical_evidence(record.get("payload") or {})
+        digest = hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                                           default=str).encode("utf-8")).hexdigest()
+        return (str(record.get("domain") or ""), int(record.get("source_type") or 0),
+                reference, digest)
 
     def sink(self, record: dict) -> int:
-        """记录一条证据并返回其 id（接数据库时 persist 返回 `ops_incident_evidence` 的 lastrowid）。"""
+        """记录一条证据并返回其 id；同 run 同来源重复 sink 返回既有 id（不重复落库）。"""
+        key = self._key(record)
+        if key is not None and key in self._keys:
+            return self._keys[key]
         if self._persist is not None:
             row_id = int(self._persist({**record, "incident_id": self.incident_id}))
         else:
             row_id = next(self._next)
         self._rows[row_id] = {"id": row_id, "incident_id": self.incident_id, **record}
+        if key is not None:
+            self._keys[key] = row_id
         return row_id
+
+    def hydrate(self, rows: Iterable[dict]) -> None:
+        """恢复用：把本 run 已落库的证据行灌回账本，并登记去重键；⛔ 不重新落库。"""
+        for row in rows:
+            row_id = int(row["id"])
+            self._rows[row_id] = {"id": row_id, "incident_id": self.incident_id,
+                                  "domain": str(row.get("domain") or ""),
+                                  "source_type": int(row.get("source_type") or 0),
+                                  "reference_id": str(row.get("reference_id") or ""),
+                                  "payload": row.get("payload") or {}}
+            key = self._key(self._rows[row_id])
+            if key is not None:
+                self._keys[key] = row_id
 
     def index(self) -> dict[int, ops_state.EvidenceRef]:
         """供证据校验用的 `{id: EvidenceRef}` 快照——每次调用时现算，保证本轮刚写入的证据也在可见集合里。"""
@@ -771,6 +819,7 @@ async def _backfill_domain_evidence(domain: str, tools: Mapping[str, Callable],
 
 
 def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
+                          checkpointer=None,
                           load_incident: Callable[[int], dict | None],
                           tools_for: Callable[[str], dict],
                           allowed_actions: Iterable[str],
@@ -1219,4 +1268,4 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
         lambda s: "coordinate" if (s.get("task_plan") or {}).get("kind") == "followup" else "plan_draft",
         {"coordinate": "coordinate", "plan_draft": "plan_draft"})
     graph.add_edge("plan_draft", END)
-    return graph.compile()
+    return graph.compile(checkpointer=checkpointer)

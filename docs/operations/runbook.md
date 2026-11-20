@@ -706,3 +706,12 @@ kill <supervisor-bash-pid>
 `bash E:\java-agent\mall-dev\document\sh\ops-resident-health.sh`（工作目录设仓库根）。
 
 **回滚**：kill supervisor → 删 `ops-resident-health.log`；事件与心跳行保留（历史事实，不回滚数据）。
+
+## 16. 诊断图 checkpoint 与崩溃续跑（P2-1，2026-11-20）
+
+- **文件/配置**：`mall-ai/data/ops_checkpoints.sqlite`（可用 `mall.ops.diagnosis.checkpoint-path` 覆盖）；保留 `mall.ops.diagnosis.checkpoint-retention-days`（默认 7 天）。SQLite 只做短时续跑，`ops_diagnosis_run` 才是长期审计源。
+- **谁在用**：`jobs.ops_worker` 启动时开 `AsyncSqliteSaver` 并先跑一次 GC；诊断 run 的 thread_id = `ops-run-{run_id}`；终态后 `run_diagnosis` 删除本线程。CLI 单跑同样带 saver。
+- **崩溃续跑**：worker 的恢复扫描改为 `resume_expired_run`：租约/截止到期 → `op=3` 夺权 → 同 thread 从 checkpoint 续跑；CANCELLING 仍只收口 CANCELLED。手工：`python -m jobs.ops_diagnose --run-id N --resume`（需先确认租约已过期；`--recover` 仍保留“夺权+收口、不重跑”的旧口径）。
+- **7 天 GC**：`python -m jobs.ops_checkpoint_gc --dry-run` 先看候选；去掉 `--dry-run` 删除 7 天前终态 run 的线程。活动 run（1/2/6）不在候选。
+- **去重**：诊断证据 `collected_by=diag{run_id}:{domain}`；恢复按 run 前缀灌回账本，同「域/来源类型/引用/规范化 payload」不重复落库；事件写者对已写事件按摘要去重；`step_trace` 按 agent/tool/params/evidence_id 去重。
+- **边界**：checkpoint 不存 raw prompt；SQLite 文件本地短存，终态删除 + 7 天 GC；⛔ 不把 SQLite 当审计源。
