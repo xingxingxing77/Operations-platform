@@ -70,6 +70,19 @@ public class MallAiOpsClient {
                 mapper.writeValueAsString(body == null ? Map.of() : body));
     }
 
+    /** P1-1 人工建计划：admin 代理到 mall-ai 起草服务；incident_no 由路径强制覆盖。 */
+    public AiResponse draftPlan(String actor, String incidentNo, String idempotencyKey,
+                                Map<String, Object> body) throws Exception {
+        Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        if (body != null) {
+            payload.putAll(body);
+        }
+        payload.put("incident_no", incidentNo);
+        return send("POST", "/ops/repair-plans/draft", actor,
+                mapper.writeValueAsString(payload),
+                Map.of("Idempotency-Key", idempotencyKey == null ? "" : idempotencyKey));
+    }
+
     /** L6-3 知识库检索代理（浏览器不直连 AI/ES）。`queryString` 已由调用方做过 URL 编码。 */
     public AiResponse runbookSearch(String actor, String queryString) throws Exception {
         return send("GET", "/ops/internal/runbook/search"
@@ -84,10 +97,16 @@ public class MallAiOpsClient {
 
     /** 统一发送：返回原始状态码、响应头与解析后的 JSON 体；体不是合法 JSON 时置为 null 节点。 */
     private AiResponse send(String method, String path, String actor, String json) throws Exception {
+        return send(method, path, actor, json, Map.of());
+    }
+
+    private AiResponse send(String method, String path, String actor, String json,
+                            Map<String, String> extraHeaders) throws Exception {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(baseUrl + path))
                 .timeout(Duration.ofSeconds(20))
                 .header("X-Mall-Internal-Token", internalToken)
                 .header("X-Mall-Actor", actor == null ? "svc:admin-proxy" : actor);
+        extraHeaders.forEach(b::header);
         String traceparent = traceparent();
         if (traceparent != null) {
             b.header("traceparent", traceparent);

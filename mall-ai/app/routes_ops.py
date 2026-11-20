@@ -39,7 +39,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.ops_events import EVENT_TYPES
 from app.ticket import PortalUnreachable, TicketRejected, resolve_ticket
@@ -656,6 +656,20 @@ class WorkflowTickBody(BaseModel):
     step_params: dict[str, Any] | None = None
 
 
+class ManualPlanBody(BaseModel):
+    """`POST /ops/repair-plans/draft` 请求体（P1-1 人工建计划）。
+
+    身份字段（actor/created_by）不在模型里；`extra="ignore"` 让请求体自报的身份直接丢弃，
+    actor 只从内网令牌轨的 `X-Mall-Actor` 头取。incident_no 由 admin 代理从路径带入。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+    incident_no: str
+    action: str
+    params: dict[str, Any] = Field(default_factory=dict)
+    reason: str
+
+
 @router.post("/ops/workflows", response_model=None)
 async def ops_workflow_create(request: Request, body: WorkflowCreateBody) -> JSONResponse:
     """创建一个工作流 run（各步骤初始为 PENDING），返回 202 + `Location: /ops/workflows/{id}`。"""
@@ -750,4 +764,84 @@ async def ops_workflow_tick(request: Request, run_id: int, body: WorkflowTickBod
                                  "data": {"run_id": run_id, "kind": out.kind,
                                           "step_no": out.step_no, "detail": out.detail,
                                           "actor": grant.session_id}},
+                        headers={"X-Trace-Id": trace_id})
+
+
+# ---------------------------------------------------------------------------
+# P1-1 人工建计划起草口：admin 代理 → 本口 → ops_writer 唯一写入
+# ---------------------------------------------------------------------------
+
+class _DbManualPlanGateway:
+    """人工起草的数据库接缝：reader 查事件、writer 起草+审计，两连接用完即关。"""
+
+    def __init__(self, cfg) -> None:
+        self._cfg = cfg
+
+    def draft(self, *, incident_no: str, action: str, params: dict[str, Any],
+              reason: str, actor: str, idempotency_key: str) -> dict[str, Any]:
+        from app import db_ops, ops_manual_plan
+        reader = writer = None
+        try:
+            reader = db_ops.open_reader(self._cfg)
+            writer = db_ops.open_writer(self._cfg)
+            return ops_manual_plan.draft_manual_plan(
+                reader, writer, incident_no=incident_no, action=action, params=params,
+                reason=reason, actor=actor, idempotency_key=idempotency_key)
+        except (ops_manual_plan.ManualPlanError, ops_manual_plan.ManualPlanDbUnavailable):
+            raise
+        except _db_failure_types() as exc:
+            from app import ops_manual_plan
+            raise ops_manual_plan.ManualPlanDbUnavailable(type(exc).__name__) from exc
+        finally:
+            if reader is not None:
+                reader.close()
+            if writer is not None:
+                writer.close()
+
+
+def _manual_plan_gateway(request: Request):
+    """测试可注入 `app.state.ops_manual_plan_gateway`；生产按 ops 库配置装配。"""
+    gate = getattr(request.app.state, "ops_manual_plan_gateway", None)
+    if gate is not None:
+        return gate
+    from app import db_ops
+    settings = request.app.state.settings
+    cfg = db_ops.DbConfig.from_env(host=settings.ops_db_host, port=settings.ops_db_port,
+                                   database=settings.ops_db_name)
+    return _DbManualPlanGateway(cfg)
+
+
+@router.post("/ops/repair-plans/draft", response_model=None)
+async def ops_manual_plan_draft(request: Request, body: ManualPlanBody) -> JSONResponse:
+    """人工起草一条 PLAN_READY 计划（只起草案，不审批/不执行）。
+
+    ⛔ 只认内网令牌轨：本口由 admin 代理调用，浏览器不直连；actor 只取
+    令牌校验通过后的 `X-Mall-Actor` 头。请求体自报的身份被 Pydantic 丢弃。
+    """
+    trace_id = uuid4().hex
+    if not _internal_token_ok(request):
+        return _unauthorized(trace_id)
+    actor = request.headers.get("X-Mall-Actor") or "svc:admin-proxy"
+    idempotency_key = request.headers.get("Idempotency-Key") or ""
+    if not idempotency_key.strip():
+        return _workflow_error(trace_id, 400, 40000, "Idempotency-Key 必填")
+    from app import ops_manual_plan
+    try:
+        data = _manual_plan_gateway(request).draft(
+            incident_no=body.incident_no, action=body.action, params=body.params,
+            reason=body.reason, actor=actor, idempotency_key=idempotency_key)
+    except ops_manual_plan.ManualPlanError as exc:
+        LOGGER.info("trace_id=%s 人工建计划被拒：%s incident=%s action=%s actor=%s",
+                    trace_id, exc.code, body.incident_no, body.action, actor)
+        return _workflow_error(trace_id, exc.status, exc.status * 100, exc.message)
+    except ops_manual_plan.ManualPlanDbUnavailable as exc:
+        LOGGER.warning("trace_id=%s 人工建计划库不可用：%s", trace_id, exc)
+        return _workflow_error(trace_id, 503, 50300, f"起草库不可用（{exc}）")
+    except Exception as exc:  # noqa: BLE001 —— 不把异常原文回给调用方
+        LOGGER.exception("trace_id=%s 人工建计划内部错误", trace_id)
+        return _workflow_error(trace_id, 500, 50000, f"内部错误（{type(exc).__name__}）")
+    LOGGER.info("trace_id=%s 人工建计划 plan_id=%s incident=%s action=%s actor=%s replayed=%s",
+                trace_id, data.get("plan_id"), body.incident_no, body.action, actor,
+                data.get("replayed"))
+    return JSONResponse(content={"code": 200, "message": "success", "data": data},
                         headers={"X-Trace-Id": trace_id})

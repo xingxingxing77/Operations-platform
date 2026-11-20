@@ -1162,3 +1162,22 @@ MO-M12wf-3~6 已全绿，本批只做 HTTP 接线）。**三 path 四操作**：
 🟢 **判据**：`mall-ai/tests/test_ops_workflow_routes.py` —— 零服务档 **21 格**（契约形状 / 四口缺票 401 / 坏票 401 / 404 / 场景 400 / 参数形状 400 / 身份只从会话取 / DB 不可用 503 / **双轨 3 格：服务轨（内网令牌+可信 actor 头，MO-M12wf-9）/ 缺 actor 回退 svc:admin-proxy / 错令牌不回退票通道**）+ 真库档 **3 格**（`MALL_OPS_TEST_MYSQL` 指向一次性容器；incident 不存在 404 / 建后步全 PENDING 双对账 / tick 后 ACTION_DISABLED 且零 plan 行 / 反复 tick 幂等）。**四刀变异各恰红**（未登录门 / incident 门 / Location / actor），字节还原后复绿。
 
 🔴 **契约面落点说明（与交班说明的一处偏差，如实记）**：交班说明要求把三 path 加进 `docs/api/ops-api.yaml`，但该文件被**活门禁** `OpsApiProjectionGateTest.yamlPathsMatchControllerMappings`（mall-admin，跑在默认 `mvn -o test` 里）与 **mall-admin 控制器映射双向钉死** —— 无控制器的 path 加进去即破门禁（实测：加完门禁 650 → 1 红）。三 path 由 **mall-ai 承载**（`app/routes_ops.py`），按本仓既有形制（§28 的 `/ops/diagnose`、SSE 两口同样只在 ai.md 记、不进 ops-api.yaml）改记本文件 §1 表 + 本节。若将来要 admin 侧代理口（Sa-Token + Feign 转调），那是**另一批**（带 `OpsWorkflowController` + 控制器映射自然进 ops-api.yaml + 守卫重生成快照）。
+
+## 30. 人工建计划起草口 `POST /ops/repair-plans/draft`（P1-1 · 2026-11-20 落码）
+
+**这一格是 P1-1 人工建计划在 mall-ai 侧的落点**：admin 的 `POST /ops/incidents/{incidentNo}/repair-plans` 只做代理，真正的计划写入仍由本口用 `ops_writer` 的 9 列 INSERT 完成；admin 对 `ops_repair_plan` 仍无 INSERT/UPDATE。
+
+| 项 | 值 |
+|---|---|
+| 路径 | `POST /ops/repair-plans/draft`（直连 `:8000`） |
+| 鉴权 | **只认内网令牌** `X-Mall-Internal-Token`（缺/错 ⇒ 401 `code:40101`）；`X-Mall-Actor` 仅令牌有效时采信；浏览器票不适用（admin 代理是唯一入口） |
+| Header | `Idempotency-Key` 必填（≤96） |
+| Body | `{incident_no, action, params?, reason}`；请求体自报 actor/created_by 被 `extra="ignore"` 丢弃 |
+| 成功 | 200 `{code:200, data:{plan_id, incident_id, incident_no, version, action, risk_level, status, created_by, replayed, audit_written}}`；`status=1 PLAN_READY` |
+| 拒绝 | 400 参数/幂等键/reason；404 事件不存在；409 事件非活动态/动作未启用/只读/已有活动计划/幂等键复用；503 DB 不可用 |
+| 边界 | 只起草 PLAN_READY；不审批、不执行、不调 LLM；写入者仍是 mall-ai `ops_writer`；审计 `action=PLAN_CREATE`、`event_key=plan-create:{incidentNo}:{Idempotency-Key}` |
+
+判据：
+- `mall-ai/tests/test_ops_manual_plan.py` **20 格**（参数契约 / 活动态 / 未启用 / 只读 / 已有活动计划 / 幂等重放 / 9 条原无入口动作逐条放行 / 路由鉴权与错误映射）；
+- `mall-admin` `OpsManualPlanProxyIT` **5/5**（成功透传 + 路径 incidentNo 压过请求体 + actor 取会话 + 幂等键原样带；匿名 401；缺键 400；409 透传；503 降级信封）；
+- 两刀变异：Python 摘只读门 ⇒ 恰红；Java 摘幂等键前置 ⇒ 恰红；均按字节还原复绿。

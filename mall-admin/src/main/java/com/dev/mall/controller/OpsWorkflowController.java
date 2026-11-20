@@ -79,21 +79,25 @@ public class OpsWorkflowController {
         if (!AiOperationsPermission.granted(opsUser)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).body(opsDenied(403, AiOperationsPermission.denyMessage()));
         }
-        return proxy(() -> aiOpsClient.create(actor(), body));
+        // actor 在进入 proxy 前解析：登录态异常不是“下游不可用”，不能被 503 兜底吞掉。
+        final String actor = actor();
+        return proxy(() -> aiOpsClient.create(actor, body));
     }
 
     @Operation(summary = "列工作流 run（只读）")
     @RequestMapping(value = "", method = RequestMethod.GET)
     @ResponseBody
     public ResponseEntity<Map<String, Object>> list() {
-        return proxy(() -> aiOpsClient.list(actor()));
+        final String actor = actor();
+        return proxy(() -> aiOpsClient.list(actor));
     }
 
     @Operation(summary = "工作流详情（run + steps，只读）")
     @RequestMapping(value = "/{runId}", method = RequestMethod.GET)
     @ResponseBody
     public ResponseEntity<Map<String, Object>> detail(@PathVariable("runId") long runId) {
-        return proxy(() -> aiOpsClient.detail(actor(), runId));
+        final String actor = actor();
+        return proxy(() -> aiOpsClient.detail(actor, runId));
     }
 
     @Operation(summary = "推进一步（复用 mall-ai 编排循环；⛔ 不新增执行语义）")
@@ -110,7 +114,8 @@ public class OpsWorkflowController {
         if (!AiOperationsPermission.granted(opsUser)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).body(opsDenied(403, AiOperationsPermission.denyMessage()));
         }
-        return proxy(() -> aiOpsClient.tick(actor(), runId, body));
+        final String actor = actor();
+        return proxy(() -> aiOpsClient.tick(actor, runId, body));
     }
 
     /**

@@ -3,7 +3,7 @@
 > 地位：第二阶段（“可审计的安全修复平台 + 能自己盯链路/诊断/准备修复的 Agent”）的**进度真值**。
 > 配套：覆盖台账 = `Plan1/13-交易全链路覆盖台账.md`；评测量尺 = `评测指标/03-指标台账.md` + 新 PREREG（P0-2）。
 > 纪律：一批一提交、只本地 commit、不 push；每批先红后绿、带变异证明；DDL 只走 D92 四步。
-> 日期：2026-11-20。当前状态：**P0-1 DONE；P1-1 为下一批**。
+> 日期：2026-11-20。当前状态：**P0-1 / P1-1 DONE；P1-2 是前端仓任务；下一后端批 = P1-3**。
 
 ## 0. 状态图例
 
@@ -36,7 +36,7 @@
 | 全量 173 案 | **172/173 七判全绿（99.4%）**，根因 99.4%，存疑 100%，分派 100%，误诊 0/22 | D7（2026-11-10），引用 |
 | 留出槽 32 案 | **32/32 全绿（100%）**，根因 100%，存疑 100%，误诊 0/11 | D7，引用 |
 | 门禁 | **786** | 队列 `baseline_gate`（2026-11-08） |
-| mall-ai pytest | **1097 passed + 33 skipped** | 队列 `baseline_mallai_pytest`（2026-11-08） |
+| mall-ai pytest | **1140 passed + 33 skipped**（2026-11-20 现读；排除本批新文件 1129 + 33 ⇒ 本批 +20） | 队列 1097 为 11-08 旧值，已被后续提交与本批超越 |
 | IT 合跑 | **628（照引，非新跑）** | 功能剔除后待校准，下一枪取真数 |
 | 动作注册 | 20 条 / 18 enabled / 14 执行器 / 14 验证器 / 4 只读 / 2 L3 | `Plan1/13` P0-1 实测 |
 | 检测规则 | 17 条登记（16 独立 + E2 别名） | `ops_rules.py` |
@@ -47,7 +47,7 @@
 | 阶段 | 目标 | 出口 | 状态 |
 |---|---|---|---|
 | P0 方案冻结 | 覆盖台账、动作就绪、TODO、GLM PREREG | 五件文档齐 + 用户已拍板 | **P0-1 DONE；P0-2 TODO** |
-| P1 产品闭环 | 人工建计划、场景正白名单、T3 跳过、动作就绪 CI | 9 条无入口动作可达；T3 能走完 | TODO |
+| P1 产品闭环 | 人工建计划、场景正白名单、T3 跳过、动作就绪 CI | 9 条无入口动作可达；T3 能走完 | **P1-1 DONE；P1-2 前端；P1-3/4 TODO** |
 | P2 Agent 循环 | Checkpointer、3 轮补查、工具契约、难题集 | 崩溃恢复 100%；旧 173 不回退；难题集达标 | TODO |
 | P3 常驻监控 | supervisor、告警 outbox、元监控 | 停 daemon 能自动建“监控降级”事件 | TODO |
 | P4 全链路覆盖 | A7/A8、通知/积分/物流/支付通道、定时对账 | 覆盖台账缺口清零或明确不在范围 | TODO |
@@ -68,9 +68,9 @@
 
 | 批次 | 状态 | 内容 | 验收/证据 |
 |---|---|---|---|
-| **P1-1** | **TODO（下一批）** | 后端 `POST /ops/incidents/{no}/repair-plans`：人工选动作 + 参数；复用注册表/风险/幂等/审计 | 9 条无入口动作各建 1 条计划；非法动作/越权 409/403；IT 新类三发制 |
-| P1-2 | TODO | 前端事件详情“发起修复”：动作来自 `GET /ops/actions` + 场景正白名单；提交后跳审批 | 真 API；无 mock；参数表单由 schema 生成；前端门禁不回退 |
-| P1-3 | TODO | 场景正白名单 + 规则旗标翻面（A4/A5/B4/D1）+ 规划白名单排除只读动作 | 每个场景有正白名单；只读动作不再下发；旧 173 诊断不回退 |
+| **P1-1** | **DONE** | admin 代理 `POST /ops/incidents/{incidentNo}/repair-plans` → mall-ai `POST /ops/repair-plans/draft`；计划仍由 `ops_writer` 唯一写入 | 9 条动作逐条放行；Python 20/20；`OpsManualPlanProxyIT` 5/5；门禁 786；变异红后还原绿 |
+| P1-2 | TODO（前端仓） | 前端事件详情“发起修复”：动作来自 `GET /ops/actions` + 场景正白名单；提交后跳审批 | 交前端会话；本线不写 mall-admin-web；真 API、无 mock、schema 表单 |
+| P1-3 | TODO（下一后端批） | 场景正白名单 + 规则旗标翻面（A4/A5/B4/D1）+ 规划白名单排除只读动作 | 每个场景有正白名单；只读动作不再下发；旧 173 诊断不回退 |
 | P1-4 | TODO | T3 审计化 SKIPPED + 动作就绪 CI（enabled 必须有执行器/验证器/入口） | 唯一工作流能走完；缺入口的 enabled 动作 CI 红 |
 
 ### P2 Agent 循环
@@ -131,13 +131,28 @@
 - **证据**：`Plan1/13-交易全链路覆盖台账.md`；生成脚本 `.qoder-tmp/p0_1_ledger_gen.py`（临时件，不进提交）；JSON `.qoder-tmp/p0_1_ledger.json`。
 - **下一批**：P1-1 人工建计划 API。输入清单 = `Plan1/13` 第 1 节的 9 条“否（无产品入口）”动作。
 
-## 6. P1-1 开工步骤（下一批）
+### P1-1（2026-11-20，DONE）
 
-1. 读 `Plan1/04` §A4 与 `docs/api/ops-api.yaml` 的 repair-plans 段，确定 `POST /ops/incidents/{no}/repair-plans` 契约（入参 action/params、出参 planId/version/status、错误码）。
-2. 服务端：在 `OpsRepairPlanController` 增创建口；复用 `ActionRegistry`、`OpsRepairPlanService`、`ops_compute_command_digest`、`ops_plan_transition`、审计；校验：动作注册且 enabled、有执行器、params 按 schema、目标存在、一 incident 一活动计划。
-3. 判据先行：新建 IT（或扩展现有类）覆盖正/负腿：合法建计划 201/200；未注册 400；未启用 409；无执行器 409；重复活动计划 409；越权 403；审计行落库。
-4. 三发制：首红 → 首绿 → 变异（摘 enabled 校验/摘活动计划唯一）各恰红 → 还原。
-5. 回写 `Plan1/13` 的“产品可达”列（9 条待改）、本 TODO 状态、`AUTOPILOT_STATE.md`；只本地 commit。
+- **设计**：不新增 DB 过程、不给 admin INSERT；admin 的 `POST /ops/incidents/{incidentNo}/repair-plans` 只代理，计划仍由 mall-ai 的 `ops_writer` 9 列 INSERT 写入。v1.14/v1.20 的“计划唯一写入者 = mall-ai”不变。
+- **落码**：mall-ai `app/ops_manual_plan.py`（参数/事件状态/动作/幂等/审计）+ `app/routes_ops.py` 的 `POST /ops/repair-plans/draft`（只认内网令牌）+ `tests/test_ops_manual_plan.py` 20 格；admin `MallAiOpsClient.draftPlan` + `OpsRepairPlanController.createManualPlan` + `OpsManualPlanProxyIT` 5/5；契约 `Plan1/04` v1.25 + `ops-api.yaml` + 生成快照 + `docs/api/ai.md` §30。
+- **读数**：Java 门禁 **786 / 32.723 s**；pytest **1140/33**（排除本批新文件 1129/33 ⇒ +20）；`OpsApiProjectionGateTest` 2/2；`OpsManualPlanProxyIT` 5/5；`OpsWorkflowProxyIT` 5/5。
+- **变异**：Python 摘只读门 ⇒ 恰红；Java 摘幂等键前置 ⇒ 恰红；均按字节还原复绿。
+- **顺手解锁门禁**：`OpsWorkflowController` 的 `actor()` 前移到 `proxy` 之前；登录态异常不再被 503 兜底吞掉；`OpsWriteEndpointGuardTest` 9/9、`OpsWorkflowProxyIT` 5/5。
+- **没做**：前端“发起修复”面板（P1-2，前端仓）；真实 mall-ai + 真库的 9 条动作端到端（当前是服务层 fake + 代理桩；真库插入由既有 `db_ops.draft_repair_plan` 真库测试承底）；零 DDL、零现库写、未 push。
+
+## 6. 下一批
+
+### P1-2 前端“发起修复”（交前端会话）
+
+1. 事件详情页新增动作选择 + `GET /ops/actions/{name}/schema` 动态参数表单；提交 `POST /ops/incidents/{incidentNo}/repair-plans`，Header 带 `Idempotency-Key`。
+2. 处理 400/401/403/404/409/503；409 分“已有活动计划/动作未启用/事件非活动态”；成功后跳修复审批页并刷新详情。
+3. 判据：真 API、无 mock；schema 表单；错误码分支；前端门禁不回退。⛔ 本线不写 `mall-admin-web`，由前端会话执行。
+
+### P1-3 场景正白名单与规则旗标（下一后端批）
+
+1. 在 `ops_scenarios` 把 `forbidden_action_refs` 补成正白名单；规划白名单排除只读/无执行器动作。
+2. 翻 A4/A5/B4/D1 的陈旧 `repairable`/档位；补判据与变异。
+3. 旧 173 + 留出 32 诊断不回退；门禁不回退。
 
 ## 7. 边界与纪律（每批自检）
 

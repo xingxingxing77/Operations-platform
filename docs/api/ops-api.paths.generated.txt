@@ -20,6 +20,7 @@ POST /ops/incidents/{incidentNo}/diagnose
 GET /ops/incidents/{incidentNo}/diagnoses
 GET /ops/incidents/{incidentNo}/evidence
 POST /ops/incidents/{incidentNo}/notes
+POST /ops/incidents/{incidentNo}/repair-plans
 GET /ops/observability/logs
 GET /ops/observability/messages
 GET /ops/observability/observations

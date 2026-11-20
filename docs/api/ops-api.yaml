@@ -467,6 +467,45 @@ paths:
             INCIDENT_NOTE_REQUIRED；incidentNo 解析不到事件 ⇒ code=404 + INCIDENT_NOT_FOUND；
             两条拒绝路径均零行入审计。
 
+  /ops/incidents/{incidentNo}/repair-plans:
+    post:
+      tags: [repair-plans]
+      summary: 人工发起修复计划（admin 代理 mall-ai 起草；admin 无 INSERT）
+      description: >-
+        P1-1 / 04 §A4 v1.25。admin 只做代理：计划仍由 mall-ai 起草服务用 ops_writer 的 9 列 INSERT
+        写入，admin 对 ops_repair_plan 仍无 INSERT/UPDATE。事件必须处于活动态
+        （OPEN/IN_PROGRESS/WAITING_REPAIR/ESCALATED）；动作必须 enabled 且非 readonly；
+        risk_level 取注册表、params 按 params_schema.fields 校验；一个 incident 只允许一条活动计划；
+        created_by=manual:<actor>，成功后追加 action=PLAN_CREATE 审计（event_key 由 incidentNo +
+        Idempotency-Key 派生，同键重放返回原计划）。本口只起草 PLAN_READY(1)，不审批、不执行、不调 LLM。
+      x-mallops-batch: P1-1
+      x-mallops-status: implemented
+      parameters:
+        - { name: incidentNo, in: path, required: true, schema: { type: string } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, reason]
+              properties:
+                action: { type: string, description: "注册表 action_id（必须 enabled 且非 readonly）" }
+                params: { type: object, description: "按动作 params_schema.fields 校验；未知键拒绝" }
+                reason: { type: string, description: "人工理由（审计用，≤500）" }
+      responses:
+        '200':
+          description: >-
+            data = {plan_id, incident_id, incident_no, version, action, risk_level, status,
+            created_by, replayed, audit_written}；status=1 PLAN_READY。
+        '400': { description: "Idempotency-Key 缺失 / 参数不合契约 / reason 缺失或超长" }
+        '401': { description: "未登录（admin 登录面）" }
+        '403': { description: "无运营权限" }
+        '404': { description: "事件不存在" }
+        '409': { description: "事件非活动态 / 动作未启用或只读 / 已有活动计划 / 幂等键复用" }
+        '503': { description: "mall-ai 起草代理不可用（降级信封 data.reason=plan-draft-proxy-unavailable）" }
+
   /ops/incidents/{incidentNo}/close:
     post:
       tags: [incidents]

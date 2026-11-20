@@ -1,5 +1,6 @@
 package com.dev.mall.controller;
 
+import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.json.JSON;
 import cn.hutool.json.JSONArray;
 import cn.hutool.json.JSONObject;
@@ -11,9 +12,11 @@ import com.dev.mall.common.api.IErrorCode;
 import com.dev.mall.common.api.ResultCode;
 import com.dev.mall.common.dto.UserDto;
 import com.dev.mall.component.AiOperationsPermission;
+import com.dev.mall.component.MallAiOpsClient;
 import com.dev.mall.component.OpsRepairGateway;
 import com.dev.mall.ops.ActionRegistry;
 import com.dev.mall.service.UmsAdminService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
@@ -25,6 +28,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -52,8 +56,9 @@ import java.util.concurrent.TimeUnit;
 /**
  * MallOps 修复计划与审批接口。
  *
- * <p>提供修复计划的列表与详情、预检、审批挑战、批准、驳回、执行受理，以及执行记录、审计轨迹和策略回显，
- * 共 11 个端点。整类由 {@code mall.ops.enabled=true} 控制：开关关闭时路由不注册，请求按 404 处理。
+ * <p>提供修复计划的列表与详情、预检、审批挑战、批准、驳回、执行受理、人工建计划代理，
+ * 以及执行记录、审计轨迹和策略回显，共 12 个端点。整类由 {@code mall.ops.enabled=true} 控制：
+ * 开关关闭时路由不注册，请求按 404 处理。
  *
  * <p>关键约束：
  * <ul>
@@ -67,6 +72,8 @@ import java.util.concurrent.TimeUnit;
  *       本类不直接更新计划和执行记录表（数据库写账号对计划表没有 UPDATE 权限）。唯一的直接写入是
  *       批准成功后追加一条 {@code action=NOTE} 的审计记录，用来保存审批说明；审计表只增不改。</li>
  *   <li>执行编排在 {@link OpsRepairGateway}：{@code execute} 只做权限校验、请求头解析和委托。</li>
+ *   <li>人工建计划口 {@code POST /ops/incidents/{incidentNo}/repair-plans} 只做代理：计划仍由
+ *       mall-ai 的起草服务写入（admin 对 plan 无 INSERT），本类不直插计划表。</li>
  *   <li>{@code /ops/policy} 的动作清单只从 {@link ActionRegistry#list()} 取，不在本类维护第二份。</li>
  * </ul>
  *
@@ -124,6 +131,10 @@ public class OpsRepairPlanController {
     private OpsRepairGateway gateway;
     @Autowired
     private ActionRegistry actionRegistry;
+    @Autowired
+    private MallAiOpsClient aiOpsClient;
+    @Autowired
+    private ObjectMapper objectMapper;
     @Autowired
     private StringRedisTemplate redis;
 
@@ -663,6 +674,71 @@ public class OpsRepairPlanController {
                         .header("Location", "/ops/executions/" + outcome.executionId)
                 : ResponseEntity.ok();
         return builder.body(new CodeResult<>(outcome.code, outcome.resultCode, data));
+    }
+
+    // ------------------------------------------------------------------
+    // P1-1 人工建计划：admin 代理 mall-ai 起草服务
+    // ------------------------------------------------------------------
+
+    /** 人工选动作建计划；本类只代理，计划写入仍在 mall-ai（admin 对 plan 无 INSERT）。 */
+    @Operation(summary = "人工发起修复计划（代理 mall-ai 起草；admin 无 INSERT）")
+    @RequestMapping(value = "/incidents/{incidentNo}/repair-plans", method = RequestMethod.POST)
+    @ResponseBody
+    public ResponseEntity<Map<String, Object>> createManualPlan(
+            @PathVariable("incidentNo") String incidentNo,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestBody(required = false) Map<String, Object> body) {
+        UserDto user = currentUser();
+        if (user == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(opsDenied(401, "OPS_LOGIN_REQUIRED: 未取到后台登录态"));
+        }
+        if (!AiOperationsPermission.granted(user)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(opsDenied(403, AiOperationsPermission.denyMessage()));
+        }
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            return ResponseEntity.badRequest().body(opsDenied(400, "IDEMPOTENCY_KEY_REQUIRED"));
+        }
+        final String actor = "admin:" + StpUtil.getLoginIdAsString();
+        return proxyManualPlan(() -> aiOpsClient.draftPlan(actor, incidentNo, idempotencyKey, body));
+    }
+
+    private Map<String, Object> opsDenied(int code, String message) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("code", code);
+        m.put("message", message);
+        m.put("data", null);
+        return m;
+    }
+
+    @SuppressWarnings("unchecked")
+    private ResponseEntity<Map<String, Object>> proxyManualPlan(ManualPlanCall call) {
+        MallAiOpsClient.AiResponse r;
+        try {
+            r = call.execute();
+        } catch (Exception e) {
+            LOGGER.warn("人工建计划代理不可用：{}", e.getClass().getSimpleName());
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("reason", "plan-draft-proxy-unavailable");
+            data.put("message", "人工建计划代理不可用");
+            Map<String, Object> denied = new LinkedHashMap<>();
+            denied.put("code", 503);
+            denied.put("message", "人工建计划代理不可用");
+            denied.put("data", data);
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(denied);
+        }
+        ResponseEntity.BodyBuilder b = ResponseEntity.status(r.status());
+        if (r.location() != null) {
+            b.header("Location", r.location());
+        }
+        Map<String, Object> payload = objectMapper.convertValue(r.body(), Map.class);
+        return b.body(payload);
+    }
+
+    @FunctionalInterface
+    private interface ManualPlanCall {
+        MallAiOpsClient.AiResponse execute() throws Exception;
     }
 
     // ------------------------------------------------------------------
