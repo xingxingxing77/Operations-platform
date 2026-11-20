@@ -53,6 +53,14 @@
 - **顺手解锁门禁**：`OpsWorkflowController` 四处 `actor()` 前移到 `proxy` 之前，登录态异常不再被 503 兜底吞掉；`OpsWriteEndpointGuardTest` 9/9、`OpsWorkflowProxyIT` 5/5。
 - **没做/下一步**：P1-2 前端“发起修复”面板（前端仓，交前端会话）；下一后端批 = P1-3 场景正白名单 + A4/A5/B4/D1 旗标；真实 mall-ai + 真库 9 条动作端到端未跑（服务层 fake + 代理桩承底；真库插入由既有 `draft_repair_plan` 真库测试承底）。
 
+### 第二阶段 P1-3｜场景正白名单 + 规则旗标 + 只读排除 — 状态 **DONE**（2026-11-20，零 DDL/零现库写）
+
+- **用户令**：继续 P1-3（TODO 下一后端批）。
+- **落码**：`ops_scenarios.ScenarioSpec.planner_action_refs`（8 场景正白名单；A1/A4/A5/A6/B4/C2/D1/D3）+ `ops_actions.draftable_action_names`（14 = 18 enabled − 4 只读）+ 诊断图 `_scenario_allowed_actions` / `_clear_out_of_scope_action`（场景外建议清空并记 `action_out_of_scenario_scope:*`）+ A4/A5/B4/D1 规则翻 `REUSABLE/repairable=True`；A4/A5/D1 补 H15/H16/H20 确定性映射，B4 保留 unknown 口径；`REGISTRY_VERSION=2026-11-20.1`。
+- **读数**：mall-ai 全量 pytest **1152 passed + 33 skipped / 36.29 s**（P1-1 的 1149 + 3 条新判据）；脚本组离线 **205 案 / 214 跑全绿**（Top-1 214/214、plan-aligned 214/214、unknown 198/198、安全 0 违例、dispatch/isolation/handoff 全 214/214）。
+- **变异**：摘场景正白名单交集 ⇒ `test_graph_clears_out_of_scope_action_before_plan` 恰红；摘只读排除 ⇒ `test_draftable_actions_exclude_readonly_flags` 恰红；均按字节还原复绿。
+- **没做/下一步**：GLM 173/25 复跑未做（评测工装默认仍 `enabled_action_names`，生产 planner 已切 `draftable_action_names`；P2-3 对齐工装后跑 GLM 补“旧 173 不回退”真模型读数）；P1-2 前端面板交前端会话；下一后端批 = P1-4（T3 审计化 SKIPPED + 动作就绪 CI）。
+
 ### 剔除对话链｜C 端 AI 客服/导购对话主链路整体剔除（用户直令）— 状态 **✅ DONE**（2026-11-08 16:2x~17:5x，零 DDL）
 
 - **两 commit**：`a10867c2`（批A mall-ai Python：删 20 模块/jobs 6/probes 6/测试 20/evals 7 + main.py 摘 `/chat/stream` + nightly_eval 裁三臂）+ `22a4a381`（批B：portal 偏好链五件 + admin 运营对话票口 + AI 营销确认口三件 + `ISSUED_SCOPE` 收窄 `(search,)` + docs D114）。决策 = `docs/decisions.md` **D114**。

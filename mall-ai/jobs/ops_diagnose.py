@@ -825,7 +825,7 @@ def _db_runtime(settings) -> DiagnosisRuntime:
         price_per_1k_cny=settings.ops_diag_price_per_1k_cny,
         price_table_version=settings.ops_diag_price_table_version,
         fx_rate_version=settings.ops_diag_fx_rate_version,
-        allowed_actions=ops_actions.enabled_action_names(),
+        allowed_actions=ops_actions.draftable_action_names(),
         action_params=ops_actions.action_param_map(),
         load_run=load_run, load_incident=load_incident, lifecycle=lifecycle,
         budget_apply=budget_apply, evidence_sink_factory=evidence_sink_factory,

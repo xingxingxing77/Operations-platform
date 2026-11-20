@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """运营动作注册表读取的单元测试（`app/ops_actions.py`）。
 
-唯一数据源 = `document/ops/actions.yaml`；起草白名单 = 其中 `enabled=true` 的 action_id
-（动作被注册不等于允许执行）。
+唯一数据源 = `document/ops/actions.yaml`；已启用全集 = `enabled=true` 的 action_id，
+可起草集 = 再排除只读旗标（无执行器）。动作被注册不等于允许执行。
 本文件只覆盖读取面（装载、按 enabled 筛选、状态回显、文件缺失时 fail-loud）。
 """
 
@@ -39,6 +39,20 @@ def test_enabled_actions_match_registry():
     """起草白名单 = 注册表里 enabled=true 的全部动作（4 条只读标记 + 受控执行/免审批动作等，共 18 条；从磁盘上的注册表文件实际读取）。"""
     assert ops_actions.enabled_action_names() == frozenset(_ENABLED)
     assert len(ops_actions.load_actions()) == 20
+
+
+#: 只读旗标没有执行器；规划师的动作空间必须排除它们。
+_READONLY_FLAGS = {"flag_stale_unshipped", "flag_refund_amount_mismatch",
+                   "flag_low_stock", "flag_return_refund_mismatch"}
+
+
+def test_draftable_actions_exclude_readonly_flags():
+    draftable = ops_actions.draftable_action_names()
+    assert draftable == frozenset(_ENABLED) - _READONLY_FLAGS
+    assert len(draftable) == 14
+    assert draftable.isdisjoint(_READONLY_FLAGS)
+    assert "reconcile_receive_status" in draftable
+    assert "reconcile_refund_status" in draftable
 
 
 def test_disabled_action_echoes_reason_and_stays_out_of_whitelist():

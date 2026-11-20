@@ -7,7 +7,7 @@
 - 未知类型没有显式出口，模型会拿"类型前缀相近"的场景凑假设；
 - 评测替身与生产提示词各有一份假设，版本漂移无人能查。
 
-本模块把「类型 → 场景 → 必派域 / 允许扩派域 / 假设 / 必需证据 / 禁动作」做成**同一份代码注册表**，
+本模块把「类型 → 场景 → 必派域 / 允许扩派域 / 假设 / 必需证据 / 禁动作 / 场景正白名单」做成**同一份代码注册表**，
 生产提示词、派单校验、评测与读面都从这里取；`registry_version` + 摘要绑定到 start 时的 run。
 
 三条硬口径（`plan1/补课线/L3-意图识别与场景注册表.md` §4~§6）：
@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, Mapping
 
 SCHEMA_VERSION = "v1"
-REGISTRY_VERSION = "2026-10-24.1"
+REGISTRY_VERSION = "2026-11-20.1"
 
 ALL_DOMAINS: tuple[str, ...] = ("A", "B", "C", "D", "E")
 DOMAIN_NAMES: dict[str, str] = {
@@ -154,6 +154,9 @@ class ScenarioSpec:
     repair_action_by_hypothesis: tuple[tuple[str, str], ...] = ()
     #: 带标题条件的动作映射：(假设 id, 动作, 标题必须包含的任一子串)
     title_gated_repair_actions: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+    #: 场景正白名单：分析师/规划师只能从这里选动作（与全局 enabled 白名单取交集，再减禁动作）。
+    #: 空 = 本场景只诊断、不自动起草修复；修复走人工建计划口（P1-1）。
+    planner_action_refs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -303,7 +306,8 @@ def _scenario(sid: str, types: Iterable[str], rules: Iterable[str], aliases: Ite
               strict_hypotheses: Iterable[str] = (),
               force_unknown: Iterable[ForceUnknownRule] = (),
               repair_actions: Iterable[tuple[str, str]] = (),
-              title_repair_actions: Iterable[tuple[str, str, Iterable[str]]] = ()) -> ScenarioSpec:
+              title_repair_actions: Iterable[tuple[str, str, Iterable[str]]] = (),
+              planner_actions: Iterable[str] = ()) -> ScenarioSpec:
     return ScenarioSpec(
         scenario_id=sid, emitted_types=tuple(types), rule_refs=tuple(rules), aliases=tuple(aliases),
         required_domains=tuple(required), allowed_expansion_domains=tuple(expansion),
@@ -316,11 +320,16 @@ def _scenario(sid: str, types: Iterable[str], rules: Iterable[str], aliases: Ite
         force_unknown_rules=tuple(force_unknown),
         repair_action_by_hypothesis=tuple(repair_actions),
         title_gated_repair_actions=tuple(
-            (hid, action, tuple(titles)) for hid, action, titles in title_repair_actions))
+            (hid, action, tuple(titles)) for hid, action, titles in title_repair_actions),
+        planner_action_refs=tuple(planner_actions))
 
 
 HIGH_RISK_ACTIONS = ("execute_approved_refund", "close_refund_request", "handle_return_apply",
                     "reconcile_stock_lock_ledger")
+
+#: D1 售后超期场景的正白名单含 handle_return_apply；禁动作里只保留其余三枚高风险动作。
+_HIGH_RISK_ACTIONS_WITHOUT_RETURN = ("execute_approved_refund", "close_refund_request",
+                                     "reconcile_stock_lock_ledger")
 
 #: H1（回调丢失）的确定性反证：通道明确返回未付款/交易刚创建 ⇒ “通道成功但本地无痕迹”不成立。
 #: 支付类与超时未关类场景共用同一组事实语义（两者都含 H1），⛔ 在两个场景各写一份副本。
@@ -387,7 +396,8 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               title_repair_actions=(
                   ("H1", "reconcile_order_payment", ("回调丢失", "回调重复", "幂等")),
                   ("H3", "reconcile_order_payment", ("事务回滚",)),
-              )),
+              ),
+              planner_actions=("reconcile_order_payment",)),
     _scenario("payment_amount_mismatch", ("PAY_AMOUNT_MISMATCH",), ("A1",), (),
               ("A", "B", "E"), ("C", "D"), ("H4", "H2", "H1", "H3", "H5"),
               (_ev("payment_facts", "oms_order", ("order_id",), required_for=("H4",)),
@@ -428,7 +438,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("order_history", "oms_order_operate_history", ("order_id",), required_for=("H15",)),
                _ev("order_snapshot", "oms_order", ("order_id",), required_for=("H15",))),
               ("收货状态只能经 CAS 修正；禁止整行覆盖",),
-              ("reconcile_receive_status",), ("Plan1/08 A-4",),
+              (), ("Plan1/08 A-4",),
               guidance=("收货状态冲突判定指引：order_snapshot.status=3（已完成）而 confirm_status=0/"
                         "receive_time 为空时，H15（收货状态矛盾）必须 supported 并引用该证据 id；"
                         "⛔ 不要把「收货确认缺失」读成订单正常。"),
@@ -438,13 +448,15 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                                            override_refuted=True),),
               force_unknown=(ForceUnknownRule(
                   hypothesis_id="H3",
-                  why="无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"),)),
+                  why="无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"),),
+              repair_actions=(("H15", "reconcile_receive_status"),),
+              planner_actions=("reconcile_receive_status",)),
     _scenario("soft_deleted_active_order", ("SOFT_DELETED_ACTIVE_ORDER",), ("A5",), (),
               ("A",), ("B", "E"), ("H16", "H3"),
               (_ev("order_snapshot", "oms_order", ("order_id",), required_for=("H9",)),
                _ev("order_history", "oms_order_operate_history", ("order_id",), required_for=("H5",))),
               ("恢复可见性必须先证明订单仍有效",),
-              ("restore_order_visibility",), ("Plan1/08 A-5",),
+              (), ("Plan1/08 A-5",),
               guidance=("软删活跃单判定指引：order_snapshot.delete_status=1 且订单非终态时，"
                         "H16（进行中订单被软删）必须 supported 并引用该证据 id。"),
               auto_rules=(AutoEvidenceRule(hypothesis_id="H16", fact_key="delete_status", op="eq",
@@ -453,7 +465,9 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                                            override_refuted=True),),
               force_unknown=(ForceUnknownRule(
                   hypothesis_id="H3",
-                  why="无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"),)),
+                  why="无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"),),
+              repair_actions=(("H16", "restore_order_visibility"),),
+              planner_actions=("restore_order_visibility",)),
     _scenario("timeout_cancel_missing", ("TIMEOUT_UNPAID_NOT_CANCELLED",), ("A6", "E2"),
               ("CANCEL_MESSAGE_NOT_CONSUMED",), ("A", "E"), ("B", "C"), ("H11", "H23", "H1", "H3"),
               (_ev("message_attempt", "ops_message_attempt", ("order_id",), required_for=("H18", "H19")),
@@ -492,7 +506,8 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               ),
               # H1 需要通道查单读数；没有 B 域证据时不得把本地“无支付痕迹”读成回调丢失
               strict_hypotheses=("H1",),
-              repair_actions=(("H11", "run_timeout_cancel_sweep"),)),
+              repair_actions=(("H11", "run_timeout_cancel_sweep"),),
+              planner_actions=("run_timeout_cancel_sweep",)),
     _scenario("refund_not_initiated", ("REFUND_NOT_INITIATED",), ("B3",), (),
               ("B", "D"), ("A", "E"), ("H17", "H18"),
               (_ev("return_apply_state", "oms_order_return_apply", ("apply_id",), required_for=("H6",)),
@@ -510,7 +525,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               (_ev("refund_state", "oms_order_return_apply", ("apply_id",), required_for=("H7",)),
                _ev("active_pay_query", "channel", ("order_sn",), freshness="<=30s", required_for=("H7",))),
               ("通道不可用时保持 unknown，不得推定成功",),
-              (*HIGH_RISK_ACTIONS, "reconcile_refund_status"), ("Plan1/08 B-2",),
+              HIGH_RISK_ACTIONS, ("Plan1/08 B-2",),
               # 通道不可用/回执缺失时，H17/H18 都缺权威读数 ⇒ 只能 unknown（评测 NONE 口径）。
               # strict 只兜"缺必需证据种类"；云端真模型引了本地证据仍强推结论（2026-11-09 现证
               # b-refund-unknown-06），⇒ 场景口径用 force_unknown 终态裁决（两条都收）。
@@ -520,7 +535,8 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
                                    why="通道不可用/回执缺失，退款是否发起无权威读数（场景口径：存疑）"),
                   ForceUnknownRule(hypothesis_id="H18",
                                    why="退款状态无权威回执读数（场景口径：存疑）"),
-              )),
+              ),
+              planner_actions=("reconcile_refund_status",)),
     _scenario("refund_done_still_processing", ("REFUND_DONE_STILL_PROCESSING",), ("B6",), (),
               ("B", "D"), ("A", "E"), ("H19", "H18"),
               (_ev("refund_state", "oms_order_return_apply", ("apply_id",), required_for=("H8",)),
@@ -564,7 +580,8 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               force_unknown=(ForceUnknownRule(
                   hypothesis_id="H6",
                   why="秒杀案的账实差是伴生读数，主根因是 Redis 计数（场景口径：H6 存疑）"),),
-              repair_actions=(("H13", "reconcile_seckill_stock"),)),
+              repair_actions=(("H13", "reconcile_seckill_stock"),),
+              planner_actions=("reconcile_seckill_stock",)),
     _scenario("low_stock", ("LOW_STOCK",), ("C4",), (),
               ("C",), ("A", "B"), ("H7", "H6"),
               (_ev("stock_snapshot", "pms_sku_stock", ("sku_id",), required_for=("H12",)),),
@@ -585,7 +602,7 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               ("D",), ("A", "B"), ("H20", "H10", "H9"),
               (_ev("return_apply_state", "oms_order_return_apply", ("apply_id",), required_for=("H13",)),),
               ("处理动作必须走售后审批链",),
-              HIGH_RISK_ACTIONS, ("Plan1/08 D-1",),
+              _HIGH_RISK_ACTIONS_WITHOUT_RETURN, ("Plan1/08 D-1",),
               guidance=("售后处理超期判定指引：return_apply_state.status=2（已审核）且 refund_status=0"
                         "（后续环节未推进）时，H20（审核后的处理环节停滞）必须 supported 并引用该证据；"
                         "status=2 同时反证 H10（H10 是「停留在待处理」，与已审核互斥）。"
@@ -600,7 +617,9 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               ),
               force_unknown=(ForceUnknownRule(
                   hypothesis_id="H9",
-                  why="本案无金额比对读数，H9 存疑（场景口径）"),)),
+                  why="本案无金额比对读数，H9 存疑（场景口径）"),),
+              repair_actions=(("H20", "handle_return_apply"),),
+              planner_actions=("handle_return_apply",)),
     _scenario("coupon_not_returned", ("COUPON_NOT_RETURNED",), ("D3",), (),
               ("D",), ("A", "B"), ("H12", "H9"),
               (_ev("order_history", "oms_order_operate_history", ("order_id",), required_for=("H14",)),
@@ -616,7 +635,8 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               force_unknown=(ForceUnknownRule(
                   hypothesis_id="H9",
                   why="本案无退款金额比对读数，H9 存疑（场景口径）"),),
-              repair_actions=(("H12", "return_coupon_by_order"),)),
+              repair_actions=(("H12", "return_coupon_by_order"),),
+              planner_actions=("return_coupon_by_order",)),
     _scenario("points_ledger_missing", ("POINTS_LEDGER_MISSING",), ("D5",), (),
               ("D",), ("A", "B"), ("H21", "H12"),
               (_ev("points_snapshot", "ums_member", ("member_id",), required_for=("H15",)),
@@ -719,6 +739,14 @@ def validate_registry(registry: Iterable[ScenarioSpec] = SCENARIOS) -> None:
             if not titles or not all(isinstance(t, str) and t for t in titles):
                 raise ScenarioRegistryError(
                     f"{s.scenario_id} title_gated_repair_actions 标题条件为空")
+        if len(s.planner_action_refs) != len(set(s.planner_action_refs)):
+            raise ScenarioRegistryError(f"{s.scenario_id} 正白名单动作重复")
+        for action in s.planner_action_refs:
+            if not action:
+                raise ScenarioRegistryError(f"{s.scenario_id} 正白名单动作名为空")
+            if action in s.forbidden_action_refs:
+                raise ScenarioRegistryError(
+                    f"{s.scenario_id} 正白名单动作 {action} 同时被列为禁动作")
         for r in s.auto_rules:   # 补判规则在导入期即校验（fail-loud，⛔ 坏规则等到运行期才炸）
             if r.op not in _AUTO_RULE_OPS:
                 raise ScenarioRegistryError(f"{s.scenario_id} 补判规则算子非法：{r.op}")
@@ -756,6 +784,7 @@ def _registry_digest(scenarios: Iterable[ScenarioSpec] = SCENARIOS) -> str:
             "required": s.required_domains, "expansion": s.allowed_expansion_domains,
             "hypotheses": s.hypothesis_ids,
             "evidence": [e.kind for e in s.evidence_requirements],
+            "planner_actions": s.planner_action_refs,
         }
         for s in sorted(scenarios, key=lambda x: x.scenario_id)
     ]
@@ -778,6 +807,7 @@ def registry_summary() -> dict:
         "emitted_type_count": len(_TYPE_INDEX),
         "alias_count": len(LEGACY_TYPE_ALIASES),
         "hypothesis_count": len(HYPOTHESES),
+        "planner_action_scenario_count": sum(1 for s in SCENARIOS if s.planner_action_refs),
     }
 
 

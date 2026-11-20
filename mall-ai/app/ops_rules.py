@@ -13,8 +13,8 @@
   `sms_flash_promotion_product_relation` 走 `http` 对账口，不需要表级授权；
 - `alias`：检测面与另一条规则同源（例如 E2"取消消息未消费"实际由 A6 的超时扫描兜底，故挂到 A6）。
 
-扩大检测范围不等于扩大执行权限：`repairable=False` 的规则（NEEDS-API/READ-ONLY/高风险档）
-只是"看得见"，起草修复计划会被按 `tier`/`repairable` 拒绝。
+扩大检测范围不等于扩大执行权限：`repairable` 是规则级可行性标注；真正的起草门是
+场景正白名单（`ops_scenarios.planner_action_refs`）∩ 动作注册表 `enabled` 且非只读。
 """
 
 from __future__ import annotations
@@ -95,8 +95,9 @@ RULES: tuple[Rule, ...] = (
         ),
         params=("batch",),
         title_tpl="收货状态矛盾：订单 {order_sn} 已完成但收货确认缺失",
-        tier="NEEDS-GUARD", risk_level=2, repairable=False,
-        impl_ref="Plan1/08 A-4（OmsPortalOrderServiceImpl.java:615 全行无条件覆盖，无 CAS）",
+        tier="REUSABLE", risk_level=2, repairable=True,
+        impl_ref="Plan1/08 A-4 + MO-A4（2026-10-19）：reconcile_receive_status 已 enabled，"
+                 "portal CAS 写口在位；P1-3 起进场景正白名单（执行仍须审批/独立复核）",
     ),
     Rule(
         rule_id="A5", domain="A", incident_type="SOFT_DELETED_ACTIVE_ORDER", severity=2,
@@ -108,8 +109,9 @@ RULES: tuple[Rule, ...] = (
         ),
         params=("batch",),
         title_tpl="进行中单被软删：订单 {order_sn}（status={status}）",
-        tier="NEEDS-GUARD", risk_level=2, repairable=False,
-        impl_ref="Plan1/08 A-5（后台软删无状态门：OmsOrderServiceImpl.java:150-158）",
+        tier="REUSABLE", risk_level=2, repairable=True,
+        impl_ref="Plan1/08 A-5 + MO-WRAP-W2（2026-10-20）：restore_order_visibility 已 enabled"
+                 "（反向门 + CAS）；P1-3 起进场景正白名单",
     ),
     Rule(
         rule_id="A6", domain="A", incident_type="TIMEOUT_UNPAID_NOT_CANCELLED", severity=3,
@@ -149,8 +151,10 @@ RULES: tuple[Rule, ...] = (
         ),
         params=("unknown_hours", "batch"),
         title_tpl="退款结果未知挂账：售后单 {id}（refund_status=0 超窗）",
-        tier="NEEDS-API", risk_level=2, repairable=False, verdict="unknown_only",
-        impl_ref="Plan1/08 B-4（AlipayRefundChannel.java:140-144 查询恒 null ⇒ 只能报 unknown，⛔ 不猜成功）",
+        tier="REUSABLE", risk_level=2, repairable=True, verdict="unknown_only",
+        impl_ref="Plan1/08 B-4 + MO-R9（2026-10-28）：reconcile_refund_status 已 enabled"
+                 "（通道查询 TRUE→1/FALSE→2，查不到保持 unknown）；P1-3 起进场景正白名单，"
+                 "但 unknown 仍是合法终态，⛔ 不猜成功",
     ),
     Rule(
         rule_id="B6", domain="B", incident_type="REFUND_DONE_STILL_PROCESSING", severity=3,
@@ -212,8 +216,9 @@ RULES: tuple[Rule, ...] = (
         params=("overdue_days", "batch"),
         title_tpl="退货待处理超期：售后单 {id}（挂起超 {overdue_days} 天）",
         rescan=True,
-        tier="NEEDS-GUARD", risk_level=2, repairable=False,
-        impl_ref="Plan1/08 D-1（OmsOrderReturnApplyServiceImpl.java:48-86 无事务无 CAS 盲写）",
+        tier="REUSABLE", risk_level=2, repairable=True,
+        impl_ref="Plan1/08 D-1 + MO-WRAP-W3（2026-10-20）：handle_return_apply 已 enabled"
+                 "（事务 + status=0/金额门 + handle_man=ops:<execId>）；P1-3 起进场景正白名单",
     ),
     Rule(
         rule_id="D3", domain="D", incident_type="COUPON_NOT_RETURNED", severity=3,

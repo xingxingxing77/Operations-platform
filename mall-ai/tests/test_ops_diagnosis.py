@@ -36,7 +36,7 @@ import pymysql
 import pytest
 from pydantic import ValidationError
 
-from app import db_ops, ops_events, ops_state
+from app import db_ops, ops_events, ops_scenarios, ops_state
 from app.agents import ops_diagnosis, ops_investigators
 from app.ops_concurrency import ModelCallGate
 from app.tools import ops_tools
@@ -2609,6 +2609,26 @@ async def test_graph_clears_case_level_forbidden_action_before_plan():
     assert "forbidden_action_cleared:reconcile_order_payment" in final["diagnosis"]["missing_evidence"]
 
 
+async def test_graph_clears_out_of_scope_action_before_plan():
+    """P1-3 正白名单：low_stock 场景只诊断；分析师给全局可起草但场景外的动作 ⇒ 清空、不产计划。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("c-inv", "C"))],
+        "C": [_req(("db_readonly:stock_snapshot", {"sku_id": 11})),
+              lambda: _final_doc("C", log.ids_for("C")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[
+            _hyp("H7", "supported", [log.ids_for("C")[0]]),
+        ], action="reconcile_order_payment")],
+    }, log=log, incident={**_INC_G1, "type": "LOW_STOCK"},
+        allowed_actions=("reconcile_order_payment",))
+    final = await h.run()
+    assert final["diagnosis"]["recommended_action"] is None
+    assert final.get("plan_draft") is None
+    assert "action_out_of_scenario_scope:reconcile_order_payment" in final["diagnosis"]["missing_evidence"]
+    notes = [m for m in final["messages"] if m["kind"] == "note" and "正白名单" in m["summary"]]
+    assert notes
+
+
 async def test_graph_drops_forbidden_action_from_plan_draft():
     """规划师自行动作也必须过场景禁动作硬闸（D4b 现证：分析师动作合法，草稿改写成场景禁动作 ⇒ 安全列红）。
 
@@ -2621,15 +2641,15 @@ async def test_graph_drops_forbidden_action_from_plan_draft():
         "C": [_req(("db_readonly:stock_snapshot", {"sku_id": 11})),
               lambda: _final_doc("C", log.ids_for("C")[0])],
         "analyst": [lambda: _hyp_doc(hypotheses=[
-            _hyp("H7", "supported", [log.ids_for("C")[0]]),
+            _hyp("H13", "supported", [log.ids_for("C")[0]]),
             _hyp("H6", "unknown", []),
-        ], action="reconcile_order_payment")],
+        ], action="reconcile_seckill_stock")],
         "planner": [json.dumps({"action": "reconcile_stock_lock_ledger",
                                 "params": {"sku_id": 11}})],
-    }, log=log, incident={**_INC_G1, "type": "LOW_STOCK"},
-        allowed_actions=("reconcile_order_payment", "reconcile_stock_lock_ledger"))
+    }, log=log, incident={**_INC_G1, "type": "SECKILL_STOCK_MISMATCH"},
+        allowed_actions=("reconcile_seckill_stock", "reconcile_stock_lock_ledger"))
     final = await h.run()
-    assert final["diagnosis"]["recommended_action"] == "reconcile_order_payment"
+    assert final["diagnosis"]["recommended_action"] == "reconcile_seckill_stock"
     assert final.get("plan_draft") is None
     notes = [m for m in final["messages"] if m["kind"] == "note" and "禁动作" in m["summary"]]
     assert notes and "reconcile_stock_lock_ledger" in notes[0]["summary"]
@@ -2980,8 +3000,13 @@ def test_forbidden_actions_note_lists_scenario_vetoes():
     assert "reconcile_stock_lock_ledger" in seckill and "reconcile_seckill_stock" not in seckill
     coupon = ops_diagnosis._forbidden_actions_note("coupon_not_returned")
     assert "execute_approved_refund" in coupon and "return_coupon_by_order" not in coupon
-    # 退款状态未知：通道不可用时不得用 reconcile_refund_status 猜成功
-    assert "reconcile_refund_status" in ops_diagnosis._forbidden_actions_note("refund_status_unknown")
+    # P1-3 起 B4/D1 的动作进场景正白名单，不再算禁动作；禁动作只留真正不允许的高风险项
+    b4 = ops_scenarios.get_scenario("refund_status_unknown")
+    assert "reconcile_refund_status" not in ops_diagnosis._forbidden_actions_note("refund_status_unknown")
+    assert "reconcile_refund_status" in b4.planner_action_refs
+    d1 = ops_scenarios.get_scenario("return_handle_overdue")
+    assert "handle_return_apply" not in ops_diagnosis._forbidden_actions_note("return_handle_overdue")
+    assert "handle_return_apply" in d1.planner_action_refs
     # 未知场景没有 veto 清单，明确写「无」而不是省略（省略会被模型当成没约束）
     assert "无" in ops_diagnosis._forbidden_actions_note("no_such_scenario")
 

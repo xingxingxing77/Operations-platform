@@ -47,9 +47,21 @@ def load_actions(configured: str | None = None) -> list[dict[str, Any]]:
 
 
 def enabled_action_names(configured: str | None = None) -> frozenset[str]:
-    """起草白名单：只包含 `enabled=true` 的 `action_id`（注册不等于允许执行）。"""
+    """已启用动作全集：只包含 `enabled=true` 的 `action_id`（注册不等于允许执行）。"""
     return frozenset(str(item.get("action_id")) for item in load_actions(configured)
                      if item.get("enabled") is True and item.get("action_id"))
+
+
+def draftable_action_names(configured: str | None = None) -> frozenset[str]:
+    """可起草动作：enabled 且非只读。
+
+    只读旗标（`flag_*`）没有执行器，按 enabled 下发会让规划师选中一个永远执行不了的动作；
+    L3 动作本来就 enabled=false，不在这里重复排除。
+    """
+    return frozenset(str(item.get("action_id")) for item in load_actions(configured)
+                     if item.get("enabled") is True
+                     and str(item.get("status") or "") != "readonly"
+                     and item.get("action_id"))
 
 
 def action_status(name: str, configured: str | None = None) -> dict[str, Any] | None:

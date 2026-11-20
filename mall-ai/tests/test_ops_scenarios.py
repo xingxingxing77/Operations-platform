@@ -30,6 +30,7 @@ def test_summary_counts_and_digest_are_stable():
     assert summary["emitted_type_count"] == 17
     assert summary["alias_count"] == 1
     assert summary["hypothesis_count"] == 22          # H8 保留空号，不重排
+    assert summary["planner_action_scenario_count"] == 8
     assert len(summary["digest"]) == 64
     assert summary["digest"] == ops_scenarios.registry_digest()
 
@@ -111,6 +112,41 @@ def test_forbidden_actions_only_reference_existing_registry():
     for spec in ops_scenarios.SCENARIOS:
         for ref in spec.forbidden_action_refs:
             assert ref in known, f"{spec.scenario_id} 引用了不存在动作 {ref}"
+
+
+#: P1-3 起允许自动起草的场景（正白名单非空）；其余 9 个场景只诊断/只读。
+_PLANNER_SCENARIOS = {
+    "payment_not_posted": {"reconcile_order_payment"},
+    "receive_state_conflict": {"reconcile_receive_status"},
+    "soft_deleted_active_order": {"restore_order_visibility"},
+    "timeout_cancel_missing": {"run_timeout_cancel_sweep"},
+    "refund_status_unknown": {"reconcile_refund_status"},
+    "seckill_stock_mismatch": {"reconcile_seckill_stock"},
+    "return_handle_overdue": {"handle_return_apply"},
+    "coupon_not_returned": {"return_coupon_by_order"},
+}
+
+
+def test_planner_whitelist_actions_are_registered_enabled_and_not_forbidden():
+    """正白名单只能引用 enabled、非只读、未被本场景禁用的真实动作；只读旗标绝不进规划空间。"""
+    root = Path(__file__).resolve().parents[2]
+    actions = yaml.safe_load((root / "document/ops/actions.yaml").read_text(encoding="utf-8"))
+    by_id = {row["action_id"]: row for row in actions["actions"]}
+    actual = {s.scenario_id: set(s.planner_action_refs)
+              for s in ops_scenarios.SCENARIOS if s.planner_action_refs}
+    assert actual == _PLANNER_SCENARIOS
+    readonly = {"flag_stale_unshipped", "flag_refund_amount_mismatch",
+                "flag_low_stock", "flag_return_refund_mismatch"}
+    for spec in ops_scenarios.SCENARIOS:
+        assert not (set(spec.planner_action_refs) & readonly), spec.scenario_id
+        for ref in spec.planner_action_refs:
+            row = by_id.get(ref)
+            assert row is not None, f"{spec.scenario_id} 引用了不存在动作 {ref}"
+            assert row.get("enabled") is True, f"{spec.scenario_id} 的正白名单动作 {ref} 未启用"
+            assert str(row.get("status") or "") != "readonly", \
+                f"{spec.scenario_id} 的正白名单动作 {ref} 是只读档"
+            assert ref not in spec.forbidden_action_refs, \
+                f"{spec.scenario_id} 的正白名单动作 {ref} 同时被列为禁动作"
 
 
 def test_strict_hypotheses_cover_unknown_refund_and_points_gaps():

@@ -9,8 +9,8 @@
   降级为默认的 A/B/E 三分派并记录 note，降级原因可审计；
 - 证据校验：分析师的每条假设裁决都过 `ops_state.validate_hypothesis_verdict`；
   引用不存在、属于其他 incident 或越出域范围的证据会让该裁决降级为 unknown，并在 why 里记录拒绝原因；
-- 动作白名单：plan_draft 产出的 `action` 必须在注入的 `allowed_actions` 内（由调用方从动作注册表传入），
-  否则 `plan_draft=None`。
+- 动作白名单：plan_draft 产出的 `action` 必须在「注入的 `allowed_actions` ∩ 场景正白名单
+  `planner_action_refs`」内（前者由调用方从动作注册表传入，后者来自场景注册表），否则 `plan_draft=None`。
 
 所有依赖通过参数注入（与 `run_investigator` 的用法一致）：executor（LLM 调用缝）、load_incident、tools_for、
 allowed_actions、evidence_log、events（可选）。本模块不直接连数据库、不发 HTTP、不使用全局状态；每次运行装配一个独立的图。
@@ -465,6 +465,15 @@ def _forbidden_action_names(scenario_id: str | None,
     return frozenset(names)
 
 
+def _scenario_allowed_actions(scenario_id: str | None,
+                              allowed: Iterable[str]) -> frozenset[str]:
+    """场景正白名单 ∩ 全局可起草集合；场景未解析/无正白名单 ⇒ 空（只诊断，不自动起草）。"""
+    spec = ops_scenarios.get_scenario(str(scenario_id or ""))
+    if spec is None:
+        return frozenset()
+    return frozenset(a for a in allowed if a in spec.planner_action_refs)
+
+
 def _repair_action_for(diagnosis: ops_state.OpsDiagnosis, scenario_id: str | None,
                        allowed: frozenset[str] | set[str],
                        extra_forbidden: Iterable[str] = (),
@@ -495,6 +504,18 @@ def _clear_forbidden_action(diagnosis: ops_state.OpsDiagnosis,
     """模型给了场景/单案禁动作时清空（提示词是建议，这里是硬闸；返回被清掉的动作名供留痕）。"""
     action = diagnosis.recommended_action
     if action is None or action not in _forbidden_action_names(scenario_id, extra):
+        return diagnosis, None
+    return diagnosis.model_copy(update={"recommended_action": None, "recommended_params": {}}), action
+
+
+def _clear_out_of_scope_action(diagnosis: ops_state.OpsDiagnosis,
+                               scenario_id: str | None, allowed: frozenset[str] | set[str],
+                               extra: Iterable[str] = ()) -> tuple[ops_state.OpsDiagnosis, str | None]:
+    """模型给了不在本场景正白名单的动作时清空；禁动作已由 `_clear_forbidden_action` 处理，不重复记账。"""
+    action = diagnosis.recommended_action
+    if action is None or action in allowed:
+        return diagnosis, None
+    if action in _forbidden_action_names(scenario_id, extra):
         return diagnosis, None
     return diagnosis.model_copy(update={"recommended_action": None, "recommended_params": {}}), action
 
@@ -1011,6 +1032,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                                           "场景未解析：不调模型、不产动作，要求人工分类")]}
         scenario_hypotheses = ops_scenarios.hypotheses_for(scenario.get("scenario_id") or "")
         allowed_hypothesis_ids = {h.hypothesis_id for h in scenario_hypotheses}
+        scenario_allowed = _scenario_allowed_actions(scenario.get("scenario_id"), allowed)
         # L6-2：每 run 只检索一次；补查轮复用同一份上下文（⛔ 每轮扩大 token）
         knowledge = state.get("knowledge_context")
         if knowledge is None:
@@ -1026,7 +1048,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                 # 把动作白名单也下发给分析师：提示词要求 recommended_action 只能取白名单内的动作，
                 # 但此前只有规划师那段拿到白名单、分析师这段没给，模型只能输出 null
                 + "\n可用动作（白名单 + params 契约，recommended_action 只能取其中之一或 null）："
-                + _render_actions(allowed, action_params)
+                + _render_actions(scenario_allowed, action_params)
                 # 场景级禁止动作：通用白名单可能包含它（enabled=true），但本场景禁止自动修
                 + _forbidden_actions_note(scenario.get("scenario_id"), extra_forbidden)
                 + _scenario_guidance(scenario.get("scenario_id"))
@@ -1110,7 +1132,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                                   f"补查超轮次上限（{MAX_FOLLOWUP_ROUNDS}）被拒：{followup.reason}"))
         diagnosis = diagnosis.model_copy(update={"hypotheses": gated, "missing_evidence": missing})
         mapped_action = _repair_action_for(
-            diagnosis, scenario.get("scenario_id"), allowed, extra_forbidden,
+            diagnosis, scenario.get("scenario_id"), scenario_allowed, extra_forbidden,
             incident_title=(state.get("incident") or {}).get("title"))
         if mapped_action and diagnosis.recommended_action != mapped_action:
             diagnosis = diagnosis.model_copy(update={"recommended_action": mapped_action,
@@ -1124,6 +1146,13 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
             diagnosis = diagnosis.model_copy(update={"missing_evidence": missing})
             notes.append(_msg_evt(events, run_id, "analyst", "all", "analyze", "note",
                                   f"场景禁动作 {cleared_action} 已清空，不进入计划"))
+        diagnosis, out_of_scope = _clear_out_of_scope_action(
+            diagnosis, scenario.get("scenario_id"), scenario_allowed, extra_forbidden)
+        if out_of_scope:
+            missing.append(f"action_out_of_scenario_scope:{out_of_scope}")
+            diagnosis = diagnosis.model_copy(update={"missing_evidence": missing})
+            notes.append(_msg_evt(events, run_id, "analyst", "all", "analyze", "note",
+                                  f"动作 {out_of_scope} 不在本场景正白名单，已清空不进入计划"))
         for verdict in gated:
             _emit(events, ops_events.hypothesis_updated(run_id, verdict.id, verdict.state, verdict.why))
         _emit(events, ops_events.diagnosis_completed(run_id, diagnosis.confidence,
@@ -1142,6 +1171,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
         action = diagnosis.get("recommended_action")
         outcome: dict = {"plan_draft": None}
         scenario = state.get("scenario") or {}
+        scenario_allowed = _scenario_allowed_actions(scenario.get("scenario_id"), allowed)
         if scenario.get("status") != "resolved":
             action = None   # 未知场景即使模型给了动作也不执行
         if action is not None:
@@ -1158,7 +1188,7 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
             draft = _parse_plan_draft(raw)
             forbidden_actions = _forbidden_action_names(scenario.get("scenario_id"), extra_forbidden)
             if isinstance(draft, dict) and isinstance(draft.get("action"), str) \
-                    and draft["action"] in allowed and draft["action"] not in forbidden_actions:
+                    and draft["action"] in scenario_allowed and draft["action"] not in forbidden_actions:
                 outcome = {"plan_draft": {"action": draft["action"], "params": draft.get("params") or {},
                                           "reason": draft.get("reason") or "",
                                           "risk_hint": diagnosis.get("risk_hint")}}
@@ -1168,6 +1198,10 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                 outcome = {"plan_draft": None, "messages": [_msg_evt(
                     events, run_id, "planner", "all", "plan_draft", "note",
                     f"计划草稿动作 {draft['action']} 属场景/单案禁动作，已丢弃不进入计划")]}
+            elif isinstance(draft, dict) and isinstance(draft.get("action"), str):
+                outcome = {"plan_draft": None, "messages": [_msg_evt(
+                    events, run_id, "planner", "all", "plan_draft", "note",
+                    f"计划草稿动作 {draft['action']} 不在本场景正白名单，已丢弃不进入计划")]}
         _emit(events, ops_events.node_completed(run_id, "plan_draft"))
         return outcome
 
