@@ -761,7 +761,9 @@ def _fake_db_query(case: Case) -> Callable[[str, dict], list]:
     原先订单行固定 total=pay=0.01、券/ES/积分查询直接返回空，模型不是不会判，是没证据。
     仍缺口（工具层没有对应查询，另批）：秒杀 Redis 计数、超时消息/队列、积分明细表。
     """
-    tpl = case.template_id
+    # P2-3 硬题集：ADV 模板 ID 带 `_ADV` 后缀（script 与基础模板同源），假库按基础模板给事实；
+    # 不去后缀会让金额/退款/软删等族退化成默认行，模型"不是不会判，是没证据"。
+    tpl = case.template_id.removesuffix("_ADV")
     order_facts = {
         "PAY_AMOUNT_MISMATCH_OVER_1YUAN": ("10.00", "10.00", 0, None),
         "PAY_AMOUNT_MISMATCH_SHORT_1CENT": ("10.00", "10.00", 0, None),
@@ -887,7 +889,7 @@ async def run_case_offline(case: Case, corpus: Corpus, *,
     """
     tpl = corpus.templates[case.template_id]
     script = SCRIPT_TABLE[_TEMPLATE_SCRIPTS_KEY(tpl)]
-    allowed = allowed_actions if allowed_actions is not None else ops_actions.enabled_action_names()
+    allowed = allowed_actions if allowed_actions is not None else ops_actions.draftable_action_names()
     incident_id = case.order_id or case.order_slot   # 离线模式不建真实事件行，用订单号或槽位号当事件 id，整条链路保持一致即可
     log = ops_diagnosis.EvidenceLog(incident_id=incident_id)
     seed_upstream_evidence(case, log)
@@ -1986,7 +1988,7 @@ async def run_eval(corpus: Corpus, *, mode: str = "offline", dsn: str | None = N
         problems = real_arm_violations(settings)
         if problems:
             raise ValueError("真模型臂的冻结面不成立 ⇒ 拒发费请求：" + "；".join(problems))
-    allowed = allowed_actions if allowed_actions is not None else ops_actions.enabled_action_names()
+    allowed = allowed_actions if allowed_actions is not None else ops_actions.draftable_action_names()
     arm_label = ARM_REAL if mode == "real" else ARM_SCRIPTED
     model_version = (arm.model_version if mode == "real" else
                      (SCRIPTED_MODEL_VERSION if mode == "offline"

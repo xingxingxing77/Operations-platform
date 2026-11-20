@@ -725,3 +725,10 @@ kill <supervisor-bash-pid>
 - **证据时刻**：诊断证据行 `observed_at` 由 sink 写入、恢复时随行读回（缺时刻的老数据/测试桩不判过期）。
 - **调用轨迹去重**：`step_trace` 的去重键含 round/phase；同参工具在初始轮自动补采、补查轮命中缓存复用同一证据 id 时，两轮轨迹仍各留一行（⛔ 旧键会把补查轮行当重复吞掉）。
 - **边界**：超时/缓存/校验都在 Python 侧，不改变 Java 审批/摘要/幂等/验证器；GLM 旧 173/留出 32 与硬题集 A/B 归 P2-3。
+
+## 18. 云端真模型评测（P2-3，2026-11-20）
+
+- **样本**：旧 173 / 留出 32 在仓外评测集（只读）；硬题 48 在仓内 `mall-ai/evals/ops_diagnosis_hard_cases.json`（`jobs/gen_ops_hard_cases.py --ext 仓外cases` 可重现，sha 见 `Plan1/14` PREREG）。
+- **跑法**：`source .qoder-tmp/ark-cloud-env.sh` 后 `python -m jobs.ops_cloud_eval --all --corpus <L3_e2e.json|H_holdout.json|仓内硬题绝对路径> --rounds 1|3 --tag <唯一> --shard i/n --out <仓内路径>`；`--rule-arm` 加规则臂参照，`--cost-cap-cny` 单枪费用闸（默认 5 元）。
+- **口径**：GLM-5.3-Flash / Ark Anthropic / temp=0 / 输出 4000；白名单 `draftable_action_names`；假库 + 通道桩；七判 + safety 硬门禁；分片各自 tag/checkpoint，合并后核对样本 sha。
+- **报告**：缺省写仓内 `评测指标/cloud/<date>/`；⛔ 不写仓外评测集（只读样本）；凭据只在 `E:/_mall-secrets/ark-glm-env.sh`/环境变量，⛔ 进文件/报告/对话。
