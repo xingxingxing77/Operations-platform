@@ -418,6 +418,30 @@ _NON_DB_TOOL_PARAMS: dict[str, tuple[str, ...]] = {
 }
 
 
+#: 非 db 工具的 JSON Schema 值类型（limit 单独按 MAX_ROWS 封顶）
+_TOOL_PARAM_TYPES: dict[str, dict[str, str]] = {
+    "active_pay_query": {"order_sn": "string"},
+    "order_timeline": {"order_id": "integer"},
+    "trade_events": {"order_id": "integer"},
+    "search_runbook": {"query": "string"},
+    "redis_stock_mismatch": {"seckill_goods_id": "integer"},
+}
+
+
+def tool_schema(name: str) -> dict:
+    """工具参数的 JSON Schema（与 `tool_param_names` / `_validate_params` 同一键集）。"""
+    params = tool_param_names(name)
+    spec_types = _TOOL_PARAM_TYPES.get(name, {})
+    properties: dict[str, dict] = {}
+    for param in params:
+        if param == "limit":
+            properties[param] = {"type": "integer", "minimum": 1, "maximum": MAX_ROWS}
+        else:
+            properties[param] = {"type": spec_types.get(param, "integer"), "minimum": 1}
+    return {"type": "object", "properties": properties,
+            "required": list(params), "additionalProperties": False}
+
+
 def tool_param_names(name: str) -> tuple[str, ...]:
     """返回工具要求的参数名（精确键集；渲染进模型话术的唯一来源，与各工具校验器同源）。
 
@@ -510,6 +534,42 @@ def _stamp_wrap(call: Callable, tool_name: str) -> Callable:
         return _stamp_trace_fields(await call(params), tool_name)
 
     return stamped
+
+
+#: 单个工具调用的默认墙钟上限；超时转失败信封（调查员按失败事实继续，不整单崩）
+DEFAULT_TOOL_TIMEOUT_SECONDS = 5.0
+
+
+def guard_tools(tools: Mapping[str, Callable], *,
+                cache: dict | None = None,
+                timeout_seconds: float = DEFAULT_TOOL_TIMEOUT_SECONDS) -> dict[str, Callable]:
+    """给一组工具加执行期护栏：同 run 同参数结果缓存 + 单次调用超时失败信封。
+
+    - 缓存键 = (工具名, params 规范化 JSON)；命中直接返回**同一个信封**（证据 id 一致，账本侧去重）；
+    - 超时不抛异常，改回 `ok=False,error=tool-timeout`（调查员会把它当失败事实，不中断其它域）；
+    - 只包装配出口，工具内部校验/证据写入语义不变。
+    """
+    guarded: dict[str, Callable] = {}
+    for name, call in tools.items():
+        async def run(params, _name=name, _call=call):
+            key = None
+            if cache is not None:
+                try:
+                    key = (_name, json.dumps(params, sort_keys=True, default=str))
+                except (TypeError, ValueError):
+                    key = None
+                if key is not None and key in cache:
+                    return cache[key]
+            try:
+                result = await asyncio.wait_for(_call(params), timeout=max(0.01, float(timeout_seconds)))
+            except asyncio.TimeoutError:
+                result = _stamp_trace_fields(
+                    {"ok": False, "tool": _name, "error": "tool-timeout"}, _name)
+            if key is not None:
+                cache[key] = result
+            return result
+        guarded[name] = run
+    return guarded
 
 
 def _positive_int(value: Any) -> int | None:

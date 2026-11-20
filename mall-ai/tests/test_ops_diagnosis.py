@@ -71,12 +71,13 @@ def task(domain: str, *, task_id: str | None = None, hints: list[str] | None = N
 # ---------------------------------------------------------------------------
 
 def test_state_fields_are_frozen():
-    """OpsDiagnosisState 的 15 个字段就是全部；新增字段要同步改这里的约定，避免共享状态长出第二套语义。"""
+    """OpsDiagnosisState 的 16 个字段就是全部；新增字段要同步改这里的约定，避免共享状态长出第二套语义。"""
     fields = set(ops_state.OpsDiagnosisState.__annotations__)
     assert fields == {
         "incident", "scenario", "knowledge_context", "task_plan", "tasks", "investigations",
         "evidence", "hypotheses",
-        "messages", "agents", "rounds", "diagnosis", "plan_draft", "tool_calls", "run_id",
+        "messages", "agents", "rounds", "diagnosis", "plan_draft", "tool_calls",
+        "followup_history", "run_id",
     }
 
 
@@ -1114,7 +1115,8 @@ class _Harness:
                  load_incident=None, events=None, incident=None, action_params=None,
                  runbook_retrieve=None, db_query=None, pay_query=None,
                  extra_forbidden_actions=(), deterministic_dispatch=False,
-                 checkpointer=None, thread_id="test-thread"):
+                 checkpointer=None, thread_id="test-thread",
+                 max_followup_rounds=ops_diagnosis.MAX_FOLLOWUP_ROUNDS):
         self.incident = dict(incident or _INC_G1)
         self.checkpointer = checkpointer
         self.thread_id = thread_id
@@ -1160,7 +1162,7 @@ class _Harness:
             runbook_retrieve=runbook_retrieve,
             extra_forbidden_actions=extra_forbidden_actions,
             deterministic_dispatch=deterministic_dispatch,
-            checkpointer=self.checkpointer)
+            checkpointer=self.checkpointer, max_followup_rounds=max_followup_rounds)
 
     async def run(self, *, resume: bool = False) -> dict:
         config = ({"configurable": {"thread_id": self.thread_id}}
@@ -1181,7 +1183,8 @@ async def test_graph_happy_path_full_chain():
         "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
               lambda: _final_doc("E", log.ids_for("E")[0])],
         "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
-        "planner": [json.dumps({"action": "reconcile_order_payment", "params": {"order_id": 11}, "reason": "补记"})],
+        "planner": [json.dumps({"action": "reconcile_order_payment",
+                                "params": {"order_id": 11, "amount": "198.00"}, "reason": "补记"})],
     }, log=log)
     final = await h.run()
     assert final["incident"]["id"] == 7
@@ -1192,6 +1195,22 @@ async def test_graph_happy_path_full_chain():
     assert final["plan_draft"]["action"] == "reconcile_order_payment"
     assert final.get("rounds", 0) == 0
     assert not any("分派降级" in m["summary"] for m in final["messages"])   # 对照：正常计划没有走降级路径
+
+
+async def test_graph_rejects_plan_failing_params_contract():
+    """P2-2：规划师 params 缺必填 amount ⇒ 草稿丢弃并留 note（不等到摘要/预检才失败）。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
+              lambda: _final_doc("A", log.ids_for("A")[0])],
+        "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
+        "planner": [json.dumps({"action": "reconcile_order_payment",
+                                "params": {"order_id": 11}, "reason": "缺金额"})],
+    }, log=log)
+    final = await h.run()
+    assert final["plan_draft"] is None
+    assert any("未过校验" in m["summary"] for m in final["messages"])
 
 
 async def test_graph_resumes_from_checkpoint_after_crash():
@@ -1212,7 +1231,7 @@ async def test_graph_resumes_from_checkpoint_after_crash():
             "analyst": [RuntimeError("模拟分析师崩溃"),
                         lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
             "planner": [json.dumps({"action": "reconcile_order_payment",
-                                    "params": {"order_id": 11}, "reason": "补记"})],
+                                    "params": {"order_id": 11, "amount": "198.00"}, "reason": "补记"})],
         }, log=log, checkpointer=saver, thread_id="p21-resume")
         with pytest.raises(RuntimeError):
             await h.run()
@@ -1317,6 +1336,82 @@ async def test_graph_followup_capped_at_one_round():
     assert final["rounds"] == 1
     assert h.tools_calls.count("C") == 1
     assert "followup_rejected_rounds_cap" in final["diagnosis"]["missing_evidence"]
+
+
+async def test_graph_followup_one_round_cap_vs_three_rounds_recovers():
+    """硬探针：同一缺口在 1 轮上限下被截断（H3 仍 unknown）；放宽到 3 轮后补到第二条证据并支持假设。"""
+    def build(max_rounds):
+        log = ops_diagnosis.EvidenceLog(incident_id=7)
+        followup = {"domain": "C", "missing_evidence_kinds": ["stock_delta"],
+                    "questions": ["库存实扣是否到位"], "reason": "缺库存读数"}
+        h = _Harness({
+            "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("b-inv", "B"), _g_task("e-inv", "E"))],
+            "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
+                  lambda: _final_doc("A", log.ids_for("A")[0])],
+            "B": [_req(("db_readonly:payment_facts", {"order_id": 11})),
+                  lambda: _final_doc("B", log.ids_for("B")[0])],
+            "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
+                  lambda: _final_doc("E", log.ids_for("E")[0])],
+            "C": [
+                _req(("db_readonly:stock_snapshot", {"sku_id": 98})),
+                lambda: _final_doc("C", log.ids_for("C")[0]),
+                _req(("db_readonly:stock_snapshot", {"sku_id": 99})),   # 换参数 ⇒ 第二条证据
+                lambda: _final_doc("C", log.ids_for("C")[1]),
+            ],
+            "analyst": [
+                lambda: _hyp_doc(hypotheses=[_hyp("H3", "unknown", [])], followup=dict(followup)),
+                lambda: _hyp_doc(hypotheses=[_hyp("H3", "unknown", [])], followup=dict(followup)),
+                lambda: _hyp_doc(hypotheses=[_hyp("H3", "supported", [log.ids_for("C")[1]])]),
+            ],
+            "planner": [json.dumps({"action": None, "params": {}})],
+        }, log=log, max_followup_rounds=max_rounds)
+        return h, log
+
+    capped, capped_log = build(1)
+    capped_final = await capped.run()
+    assert capped_final["rounds"] == 1
+    assert capped.tools_calls.count("C") == 1
+    assert "followup_rejected_rounds_cap" in capped_final["diagnosis"]["missing_evidence"]
+    assert {v["id"]: v["state"] for v in capped_final["diagnosis"]["hypotheses"]}["H3"] == "unknown"
+
+    loose, loose_log = build(3)
+    loose_final = await loose.run()
+    assert loose_final["rounds"] == 2
+    assert loose.tools_calls.count("C") == 2
+    assert "followup_rejected_rounds_cap" not in loose_final["diagnosis"]["missing_evidence"]
+    assert {v["id"]: v["state"] for v in loose_final["diagnosis"]["hypotheses"]}["H3"] == "supported"
+    assert loose_log.ids_for("C") and len(loose_log.ids_for("C")) == 2
+
+
+async def test_graph_followup_no_progress_stops():
+    """无进展停止线：同一缺口、上一轮补查零新证据 ⇒ 拒绝再派（标记 no_progress，不是轮次上限）。"""
+    log = ops_diagnosis.EvidenceLog(incident_id=7)
+    followup = {"domain": "C", "missing_evidence_kinds": ["stock_delta"],
+                "questions": ["库存实扣是否到位"], "reason": "缺库存读数"}
+    empty_c = json.dumps({"domain": "C", "findings": [], "unresolved": [], "missing_evidence": []},
+                         ensure_ascii=False)
+    h = _Harness({
+        "coordinator": [_coord_plan(_g_task("a-inv", "A"), _g_task("b-inv", "B"), _g_task("e-inv", "E"))],
+        "A": [_req(("db_readonly:order_snapshot", {"order_id": 11})),
+              lambda: _final_doc("A", log.ids_for("A")[0])],
+        "B": [_req(("db_readonly:payment_facts", {"order_id": 11})),
+              lambda: _final_doc("B", log.ids_for("B")[0])],
+        "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
+              lambda: _final_doc("E", log.ids_for("E")[0])],
+        "C": [
+            empty_c,   # 上一轮补查没有带回任何新证据
+        ],
+        "analyst": [
+            lambda: _hyp_doc(hypotheses=[_hyp("H3", "unknown", [])], followup=dict(followup)),
+            lambda: _hyp_doc(hypotheses=[_hyp("H3", "unknown", [])], followup=dict(followup)),
+        ],
+        "planner": [json.dumps({"action": None, "params": {}})],
+    }, log=log, max_followup_rounds=3)
+    final = await h.run()
+    assert final["rounds"] == 1
+    assert h.tools_calls.count("C") == 1
+    assert "followup_rejected_no_progress" in final["diagnosis"]["missing_evidence"]
+    assert "followup_rejected_rounds_cap" not in final["diagnosis"]["missing_evidence"]
 
 
 async def test_graph_handoff_pairs_and_evidence_refs_hit():
@@ -1706,7 +1801,8 @@ def _ae_queues(log, *, slow_s: float | None = None) -> dict:
         "E": [_req(("db_readonly:order_history", {"order_id": 11, "limit": 10})),
               lambda: _final_doc("E", log.ids_for("E")[0])],
         "analyst": [lambda: _hyp_doc(hypotheses=[_hyp("H4", "supported", [log.ids_for("A")[0]])])],
-        "planner": [json.dumps({"action": "reconcile_order_payment", "params": {"order_id": 11}, "reason": "x"})],
+        "planner": [json.dumps({"action": "reconcile_order_payment",
+                                "params": {"order_id": 11, "amount": "198.00"}, "reason": "x"})],
     }
 
 

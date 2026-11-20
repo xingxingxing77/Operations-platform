@@ -99,6 +99,10 @@ class DiagnosisRuntime:
     #: P2-1 恢复：按 run 读已落库证据行 / 已写普通事件（续跑前灌回账本与事件写者）
     load_evidence: Callable[[int], list[dict]] | None = None
     load_events: Callable[[int], list[dict]] | None = None
+    #: P2-2：补查轮次上限（生产由配置注入；替身默认 1 保持旧测试口径）
+    max_followup_rounds: int = 1
+    #: P2-2：单次工具调用墙钟上限（超时转失败信封）
+    tool_timeout_seconds: float = 5.0
 
 
 class BudgetGate:
@@ -375,6 +379,9 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
         model_executor = gate.wrap(executor)
         if call_gate is not None:
             model_executor = call_gate.wrap(model_executor, cancel_check=cancel_or_lease_lost)
+        max_rounds = int(getattr(runtime, "max_followup_rounds",
+                                 ops_diagnosis.MAX_FOLLOWUP_ROUNDS) or 0)
+        max_rounds = max(1, max_rounds)
         graph = ops_diagnosis.build_diagnosis_graph(
             run_id=run_id, incident_id=int(run["incident_id"]), executor=model_executor,
             load_incident=runtime.load_incident,
@@ -385,10 +392,16 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
             cancel_check=cancel_or_lease_lost,
             runbook_retrieve=getattr(runtime, "runbook_retrieve", None),
             deterministic_dispatch=getattr(runtime, "deterministic_dispatch", False),
-            checkpointer=checkpointer)
-        # L2b 图闸：递归上限按真实拓扑推导（见 ops_diagnosis.GRAPH_RECURSION_LIMIT 的推导注释），
+            checkpointer=checkpointer, max_followup_rounds=max_rounds,
+            tool_timeout_seconds=float(getattr(runtime, "tool_timeout_seconds", 5.0)))
+        # L2b 图闸：默认轮次沿用可被测试替换的常量（既有图限测试靠它把上限压到 4）；
+        # 配置过非默认轮次时按真实拓扑推导（见 ops_diagnosis.graph_recursion_limit）。
         # ⛔ 依赖 LangGraph 默认值 25——那允许超出最长合法路径的步数，闸就没有牙了
-        graph_config: dict = {"recursion_limit": ops_diagnosis.GRAPH_RECURSION_LIMIT}
+        if max_rounds == ops_diagnosis.MAX_FOLLOWUP_ROUNDS:
+            graph_limit = ops_diagnosis.GRAPH_RECURSION_LIMIT
+        else:
+            graph_limit = ops_diagnosis.graph_recursion_limit(max_rounds)
+        graph_config: dict = {"recursion_limit": graph_limit}
         graph_input: dict | None = {"run_id": run_id}
         if checkpointer is not None:
             thread = {"configurable": {"thread_id": f"ops-run-{run_id}"}}
@@ -526,14 +539,18 @@ def recover_expired_run(run_id: int, *, runtime: DiagnosisRuntime) -> dict:
 
 
 def _dedupe_tool_calls(rows):
-    """续跑可能把同一工具调用再记一次：按 agent/tool/params/evidence_id 去重，保留首次。"""
+    """续跑可能把同一工具调用再记一次：按 round/phase/agent/tool/params/evidence_id 去重，保留首次。
+
+    round/phase 必须在键里：补查轮同参调用会命中工具缓存并复用同一证据 id，若按旧键
+    （不含轮次）去重，补查轮轨迹会被初始轮的自动补采行吞掉（2026-11-20 现证）。
+    """
     seen: set = set()
     out = []
     for row in rows:
         if not isinstance(row, dict):
             out.append(row)
             continue
-        key = (row.get("agent"), row.get("tool"),
+        key = (row.get("round"), row.get("phase"), row.get("agent"), row.get("tool"),
                json.dumps(row.get("params") or {}, ensure_ascii=False, sort_keys=True, default=str),
                row.get("evidence_id"))
         if key in seen:
@@ -844,7 +861,7 @@ def _db_runtime(settings) -> DiagnosisRuntime:
         """恢复用：按 run 读已落库诊断证据（collected_by = diag{run_id}:{domain}）。"""
         rows = _reader_query(
             cfg,
-            "SELECT e.id, e.source_type, e.reference_id, e.payload, e.collected_by"
+            "SELECT e.id, e.source_type, e.reference_id, e.payload, e.collected_by, e.observed_at"
             " FROM ops_incident_evidence e"
             " JOIN ops_diagnosis_run r ON r.incident_id = e.incident_id"
             " WHERE r.id = %(run_id)s AND e.collected_by LIKE %(prefix)s ORDER BY e.id",
@@ -862,7 +879,8 @@ def _db_runtime(settings) -> DiagnosisRuntime:
                         "domain": collected.split(":", 1)[1] if ":" in collected else "",
                         "source_type": int(row.get("source_type") or 0),
                         "reference_id": str(row.get("reference_id") or ""),
-                        "payload": payload or {}})
+                        "payload": payload or {},
+                        "observed_at": row.get("observed_at")})
         return out
 
     def load_events(run_id: int) -> list[dict]:
@@ -992,7 +1010,9 @@ def _db_runtime(settings) -> DiagnosisRuntime:
         draft_plan_factory=draft_plan_factory,
         trace_link_writer=trace_link_writer,
         deterministic_dispatch=settings.ops_diag_deterministic_dispatch,
-        load_evidence=load_evidence, load_events=load_events)
+        load_evidence=load_evidence, load_events=load_events,
+        max_followup_rounds=getattr(settings, "ops_diag_max_followup_rounds", 3),
+        tool_timeout_seconds=getattr(settings, "ops_diag_tool_timeout_seconds", 5.0))
 
 
 def _reader_query(cfg: db_ops.DbConfig, sql: str, params: dict) -> list:

@@ -60,6 +60,15 @@ def test_investigator_catalog_lists_every_tool_with_all_its_params(domain):
             assert param in catalog[name], f"{domain} 的 {name} 缺参数 {param}（行={catalog[name]!r}）"
 
 
+def test_catalog_renders_json_schema_next_to_params():
+    """P2-2：每行除 params 外还带 JSON Schema（键集/类型/上限），与 `tool_schema` 同源。"""
+    tools = ops_tools.build_domain_tools("C")
+    text = _user_text("C", tools)
+    line = next(raw for raw in text.splitlines() if "db_readonly:stock_snapshot" in raw)
+    assert "schema:" in line
+    assert '"sku_id"' in line and '"additionalProperties": false' in line
+
+
 def test_rendered_params_match_validator_key_set():
     """话术键集与校验器接受键集一致：给齐不判 invalid-params；少一键必现 invalid-params。"""
     for domain in ("A", "B", "C", "D", "E"):

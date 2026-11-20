@@ -97,6 +97,8 @@ OPTIONAL_KEYS = (
     "mall.ops.diagnosis.max-output-tokens",
     # P3：场景已解析时按注册表必派域确定性派单（省一次协调器 LLM 调用）
     "mall.ops.diagnosis.deterministic-dispatch",
+    "mall.ops.diagnosis.max-followup-rounds",
+    "mall.ops.diagnosis.tool-timeout-seconds",
     "mall.ops.diagnosis.price-per-1k-cny",
     "mall.ops.diagnosis.price-table-version",
     "mall.ops.diagnosis.fx-rate-version",
@@ -194,6 +196,10 @@ class Settings:
     ops_diag_max_model_call_concurrency: int = 2
     # P3 降费：场景已解析 ⇒ 初始轮按注册表必派域派单（可配 false 回到模型协调器）
     ops_diag_deterministic_dispatch: bool = True
+    # P2-2：补查轮次上限（默认 3；无进展/同缺口不空转由图内停止线兜底）
+    ops_diag_max_followup_rounds: int = 3
+    #: P2-2：单次工具调用墙钟上限（超时转失败信封，不中断其它域）
+    ops_diag_tool_timeout_seconds: float = 5.0
     #: 跨进程共享闸（MySQL 命名锁）；显式 false 才退回进程内闸
     ops_diag_cross_process_gate: bool = True
     #: P2-1 诊断图 checkpoint（SQLite；7 天保留 + 终态删除；MySQL 快照仍是长期审计）
@@ -367,6 +373,10 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         ops_diag_deterministic_dispatch=(_optional(
             tree, "mall.ops.diagnosis.deterministic-dispatch") or "true").strip().lower()
             in ("1", "true", "yes", "on"),
+        ops_diag_max_followup_rounds=max(1, _int_or(
+            tree, "mall.ops.diagnosis.max-followup-rounds", 3)),
+        ops_diag_tool_timeout_seconds=max(0.1, _float_or(
+            tree, "mall.ops.diagnosis.tool-timeout-seconds", 5.0)),
         ops_diag_price_per_1k_cny=(_optional(tree, "mall.ops.diagnosis.price-per-1k-cny") or "0.0012"),
         ops_diag_price_table_version=(_optional(tree, "mall.ops.diagnosis.price-table-version") or "v1"),
         ops_diag_fx_rate_version=(_optional(tree, "mall.ops.diagnosis.fx-rate-version") or "v1"),

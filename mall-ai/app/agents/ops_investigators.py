@@ -67,7 +67,9 @@ def _render_tool_catalog(tools: Mapping[str, Callable]) -> str:
     lines = []
     for name in sorted(tools):
         params = ops_tools.tool_param_names(name)
-        lines.append(f"- {name}  params: {', '.join(params) if params else '（无）'}")
+        schema = json.dumps(ops_tools.tool_schema(name), ensure_ascii=False)
+        lines.append(f"- {name}  params: {', '.join(params) if params else '（无）'}"
+                     f"  schema: {schema}")
     return "\n".join(lines)
 
 

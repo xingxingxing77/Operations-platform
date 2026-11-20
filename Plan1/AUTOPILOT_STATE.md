@@ -77,6 +77,15 @@
 - **变异**：摘证据去重 / 摘事件去重 / compile 不挂 saver 各恰红，均按字节还原复绿。
 - **没做/下一步**：真实 worker 杀进程 + 真库端到端未跑（图级/单元/worker fake 承底）⇒ P6 活体；SQLite 文件本地短存，终态删除 + 7 天 GC，不存 raw prompt；MySQL `ops_diagnosis_run` 仍是长期审计；下一后端批 = P2-2（补查 1→3 轮 + 工具契约 + PlanValidator）。
 
+### 第二阶段 P2-2｜补查 3 轮 + 工具护栏 + PlanValidator — 状态 **DONE**（2026-11-20，零 DDL/零现库写）
+
+- **用户令**：继续 P2-2。
+- **落码**：`max_followup_rounds` 配置（生产默认 3、单测默认 1）+ `followup_history`/`followup_rejected_no_progress` 无进展停止线 + `graph_recursion_limit(rounds)`；`tool_schema` JSON Schema 下发 + `guard_tools` 同 run 同参缓存/超时失败信封（`tool-timeout-seconds` 默认 5s）；`app/ops_plan_validator.py`（正白名单 + `ops_params` 参数契约 + supported 假设 + 证据存在 + 15 分钟新鲜度）接进 `plan_draft`；诊断证据补 `observed_at`；人工建计划与诊断共用参数校验；评测剧本规划师参数按注册表生成；可达性登记 `app.ops_plan_validator`。
+- **读数**：pytest **1184 passed + 33 skipped / 31.71 s**（P2-1 的 1168 + 16 条新判据）；硬探针：同缺口 1 轮 ⇒ cap + H3 unknown，3 轮 ⇒ rounds=2 + H3 supported + 两条 C 证据；Java 门禁 **786 照引**（零 Java 改动）；零容器/零 JVM/零现库写。
+- **变异**：轮次上限缩回常量 / `same_kinds=False` / 计划校验旁路 / 摘工具超时 / 摘缓存命中 / 轨迹去重键去掉 round/phase —— 6 刀各恰红，均按字节还原复绿。
+- **顺手修复**：工具缓存使初始轮自动补采与补查轮同参调用复用同一证据 id，`_dedupe_tool_calls` 旧键（不含轮次/阶段）把补查轮轨迹当重复行吞掉 ⇒ 键补 round/phase，既有 L5c 补查轨迹判据恢复绿。
+- **没做/下一步**：GLM 旧 173 + 留出 32 + 硬题集 A/B 归 P2-3（本批零 token）；工具未新增全局限流（沿用每轮 6 条 + 模型并发闸 + 传输层重试）；真实 worker 杀进程/真库端到端仍归 P6；下一后端批 = P2-3。
+
 ### 剔除对话链｜C 端 AI 客服/导购对话主链路整体剔除（用户直令）— 状态 **✅ DONE**（2026-11-08 16:2x~17:5x，零 DDL）
 
 - **两 commit**：`a10867c2`（批A mall-ai Python：删 20 模块/jobs 6/probes 6/测试 20/evals 7 + main.py 摘 `/chat/stream` + nightly_eval 裁三臂）+ `22a4a381`（批B：portal 偏好链五件 + admin 运营对话票口 + AI 营销确认口三件 + `ISSUED_SCOPE` 收窄 `(search,)` + docs D114）。决策 = `docs/decisions.md` **D114**。

@@ -578,6 +578,38 @@ class ScriptedExecutor:
         return result
 
 
+def _scripted_action_params(action: str, order_id: int, order_sn: str,
+                            script: Mapping[str, Any]) -> dict:
+    """按动作注册表为剧本规划师生成契约合法的参数（P2-2 PlanValidator 会把不合契约的草稿丢弃）。"""
+    fields = ops_actions.action_param_map().get(action) or []
+    pay = script.get("pay")
+    amount = str(pay.get("amount")) if isinstance(pay, dict) and pay.get("amount") not in (None, "") \
+        else "198.00"
+    params: dict = {}
+    for field in fields:
+        name = str(field.get("name") or "")
+        ftype = str(field.get("type") or "")
+        if not name:
+            continue
+        if name == "order_id":
+            params[name] = order_id
+        elif name == "relation_id":
+            params[name] = order_id          # 离线假库用订单号当秒杀关系号（与 C 域取数同形）
+        elif name == "batch_limit":
+            params[name] = min(50, max(1, int(field.get("max") or 50)))
+        elif ftype == "decimal":
+            params[name] = amount
+        elif ftype in ("int", "long"):
+            params[name] = 1
+        elif ftype == "string":
+            params[name] = order_sn
+        elif ftype == "bool":
+            params[name] = True
+        elif ftype == "enum":
+            params[name] = (field.get("values") or [""])[0]
+    return params
+
+
 def _script_queues(case: Case, script: Mapping[str, Any], log_box: dict, *,
                    order_id: int | None = None, order_sn: str | None = None) -> dict[str, list]:
     """为一个场景构造各角色的响应队列；证据引用包成可调用对象，等证据写入证据账后再解析。
@@ -690,8 +722,9 @@ def _script_queues(case: Case, script: Mapping[str, Any], log_box: dict, *,
         queues[domain] = [reqs(domain), final_result(domain)]
     if script["action"]:   # 推荐动作为空时诊断流程不会走到规划师，只有需要出计划才准备它的响应
         queues["planner"] = [json.dumps({"action": script["action"],
-                                         "params": {"order_id": order_id}, "reason": "评测剧本"},
-                                        ensure_ascii=False)]
+                                         "params": _scripted_action_params(
+                                             script["action"], order_id, order_sn, script),
+                                         "reason": "评测剧本"}, ensure_ascii=False)]
     return queues
 
 

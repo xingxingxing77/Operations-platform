@@ -715,3 +715,13 @@ kill <supervisor-bash-pid>
 - **7 天 GC**：`python -m jobs.ops_checkpoint_gc --dry-run` 先看候选；去掉 `--dry-run` 删除 7 天前终态 run 的线程。活动 run（1/2/6）不在候选。
 - **去重**：诊断证据 `collected_by=diag{run_id}:{domain}`；恢复按 run 前缀灌回账本，同「域/来源类型/引用/规范化 payload」不重复落库；事件写者对已写事件按摘要去重；`step_trace` 按 agent/tool/params/evidence_id 去重。
 - **边界**：checkpoint 不存 raw prompt；SQLite 文件本地短存，终态删除 + 7 天 GC；⛔ 不把 SQLite 当审计源。
+
+## 17. 诊断补查与计划终局校验（P2-2，2026-11-20）
+
+- **补查轮次**：`mall.ops.diagnosis.max-followup-rounds`（默认 3；单测/脚本组替身默认 1）。图递归上限 = `12 + 3×轮次`（1→15、3→21）；默认轮次沿用 `GRAPH_RECURSION_LIMIT` 常量（图限测试可替换）。
+- **停止线**：`missing_evidence` 里的 `followup_rejected_rounds_cap` = 轮次到顶；`followup_rejected_no_progress` = 同缺口且上一轮补查零新证据（不是轮次问题）。补查历史记在状态 `followup_history`（域/缺口/当时证据数）。
+- **工具护栏**：调查员话术逐工具下发 JSON Schema（`tool_schema`，与 `tool_param_names`/参数校验器同键集）；同一 run 内同工具同参数命中缓存；单次超过 `mall.ops.diagnosis.tool-timeout-seconds`（默认 5s）返回 `{ok:false,error:"tool-timeout"}`，其它域继续。缓存只在本次图实例内，不跨 run。
+- **PlanValidator**：落草稿前校验场景正白名单、参数契约（与人工建计划共用 `ops_params`）、至少一条 supported 假设、其证据都在本次账本、且证据 `observed_at` 不超过 15 分钟；不过则 `plan_draft=None` 并留 note「计划草稿未过校验（原因），已丢弃不进入计划」。
+- **证据时刻**：诊断证据行 `observed_at` 由 sink 写入、恢复时随行读回（缺时刻的老数据/测试桩不判过期）。
+- **调用轨迹去重**：`step_trace` 的去重键含 round/phase；同参工具在初始轮自动补采、补查轮命中缓存复用同一证据 id 时，两轮轨迹仍各留一行（⛔ 旧键会把补查轮行当重复吞掉）。
+- **边界**：超时/缓存/校验都在 Python 侧，不改变 Java 审批/摘要/幂等/验证器；GLM 旧 173/留出 32 与硬题集 A/B 归 P2-3。
