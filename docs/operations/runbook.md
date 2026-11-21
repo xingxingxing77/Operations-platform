@@ -767,3 +767,11 @@ MALL_OPS_* python -m jobs.ops_alert_dispatcher --loop --interval 15
 - **表**：`ops_alert_outbox`（schema-changes **#31**，D92 四步 2026-11-21 落库）；授权 = writer SELECT+INSERT+UPDATE、reader/admin 只读，⛔ 无 DELETE。
 - **2026-11-21 活体冒烟**（临时探针账号，用完即焚）：A 段 log 兜底 `SENT channel=log attempts=1`；B 段 webhook 死端口 `PENDING attempts=1 next 已排`，紧接第二轮 `sent=0`（退避生效）；C 段 attempts=7 再败 → `DEAD attempts=8` + 死信日志行；D 段心跳 `ops_alert_dispatcher` 落库。
 - **接入点（P3-3 待接）**：元监控（心跳超时建 `OPS_MONITOR_DEGRADED`）建事件时同步 `enqueue(dedup_key="alert:<指纹>")`，分发器即告警链路。
+
+## 21. 元监控 + 急停/维护窗口（P3-3，2026-11-21）
+
+- **事件类型分工**：监督者层降级 = **`OPS_MONITOR_DEGRADED`**（指纹 `system:monitor:<job>`，事件 + 发件箱告警两件套，均幂等）；巡检的心跳超时沿用 `SYSTEM_JOB_STALE`（L4c 既有契约不动，防 Java 侧类型面回归）。
+- **降级判定（监督者轮内，边沿触发）**：① 纯急停压停期间子进程死亡；② 连崩 ≥3 次（退避重启压不住）。**维护窗口内退出 = 计划内停，⛔ 不上报不告警**（窗口的意义）。
+- **急停/维护窗口手柄**：`<state-dir>/PAUSE` 文件——空内容 = 纯急停；`until=<ISO 时刻>` 或 `minutes=<n>`（以**文件 mtime 为锚**）= 维护窗口，到点监督者自动删文件恢复看护；急停期间死子进程不拉起（首拉一并冻结）、存活子进程不动。撤掉文件或窗口到点 ⇒ 按退避接续。
+- **告警闭环**：`MetaMonitor.report_degradation` = 事件 upsert + `ops_alert_outbox` 入箱（§20 的分发器负责送达）；DB 不可达 = 降级只进 ERROR 日志（fail-open，看护照常；上报通道抛异常也不拖死循环）。
+- **2026-11-21 活体冒烟**（探针账号 EXECUTE 过程 + 两表，用完焚号清行）：急停压停中杀活子进程 → **2 个轮询周期内** `system:monitor:ops_health type=OPS_MONITOR_DEGRADED` 事件 + 告警；分发器 `--once` → `sent=2`（含 ops_detect 崩溃循环告警，log 兜底闭环）；窗口 `minutes=0.1` 到点自动恢复看护。

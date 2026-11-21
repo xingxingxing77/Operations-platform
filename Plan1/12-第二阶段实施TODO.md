@@ -3,7 +3,7 @@
 > 地位：第二阶段（“可审计的安全修复平台 + 能自己盯链路/诊断/准备修复的 Agent”）的**进度真值**。
 > 配套：覆盖台账 = `Plan1/13-交易全链路覆盖台账.md`；评测量尺 = `评测指标/03-指标台账.md` + 新 PREREG（P0-2）。
 > 纪律：一批一提交、只本地 commit、不 push；每批先红后绿、带变异证明；DDL 只走 D92 四步。
-> 日期：2026-11-20（P2-3 收口更新 2026-11-21）。当前状态：**P0-1 / P0-2 / P1-1 / P1-3 / P1-4 / P2-1 / P2-2 / P2-3 全部 DONE（P2-3 于 11-21 过闸收口）；P1-2 是前端仓任务；下一批 = P3 常驻监控**。
+> 日期：2026-11-20（P2-3 收口更新 2026-11-21）。当前状态：**P0~P2 与 P3 全部 DONE（P3 于 11-21 三批收口：监督者/发件箱/元监控）；P1-2 是前端仓任务；下一批 = P4 全链路覆盖**。
 
 ## 0. 状态图例
 
@@ -49,7 +49,7 @@
 | P0 方案冻结 | 覆盖台账、动作就绪、TODO、GLM PREREG | 五件文档齐 + 用户已拍板 | **P0-1/P0-2 DONE** |
 | P1 产品闭环 | 人工建计划、场景正白名单、T3 跳过、动作就绪 CI | 9 条无入口动作可达；T3 能走完 | **P1-1/P1-3/P1-4 DONE；P1-2 前端** |
 | P2 Agent 循环 | Checkpointer、3 轮补查、工具契约、难题集 | 崩溃恢复 100%；旧 173 不回退；难题集达标 | **P2-1/P2-2/P2-3 全 DONE**（P2-3：11-21 乙过闸 171/173+32 全绿；硬题基线 3 轮臂 45/48 全绿、safety 0） |
-| P3 常驻监控 | supervisor、告警 outbox、元监控 | 停 daemon 能自动建“监控降级”事件 | TODO |
+| P3 常驻监控 | supervisor、告警 outbox、元监控 | 停 daemon 能自动建“监控降级”事件 | **✅ DONE（2026-11-21 三批全落）**：P3-1 监督者（杀活子进程 8s 拉起）；P3-2 发件箱+分发器（退避/死信活体验证）；P3-3 元监控（急停杀活子进程 2 周期内 OPS_MONITOR_DEGRADED 事件+告警出箱、窗口到点自动恢复） |
 | P4 全链路覆盖 | A7/A8、通知/积分/物流/支付通道、定时对账 | 覆盖台账缺口清零或明确不在范围 | TODO |
 | P5 可观测与 UI | span 模型、waterfall/topology、Agent 运行详情 | 真订单可从头看到尾；每步可复盘 | TODO |
 | P6 硬限制 | dry-run、执行期前置复验、补偿、真实通道 | 过度修复 0；无“该不该修”失守 | TODO |
@@ -87,7 +87,7 @@
 |---|---|---|---|
 | P3-1 | **✅ DONE（2026-11-21）** | supervisor：detect + worker + workflow + health 常驻，心跳/退避/PID | **停一个子进程能自动拉起（活体实测：硬杀 health 子进程 8s 内新 PID）；停 supervisor 有记录（STOP 文件 → stopped 记录 + 心跳 disable）；退避 2→4→…→60s 封顶实测；pytest 1199+33（+4）** |
 | P3-2 | **✅ DONE（2026-11-21）** | `ops_alert_outbox` + 分发器（webhook/log 兜底）+ 去重/退避/死信 | **告警可达（活体：log 兜底 SENT channel=log；webhook 通道 HTTP 码就绪）；失败退避（活体：webhook 死端口→PENDING attempts=1 next 已排，第二轮取不到未到期行）；审计可查（行留表 + channel/sent_at/attempts 全落）；死信（活体：attempts=8 → DEAD + 死信日志行）；新表走 D92 四步（schema-changes #31）；pytest 1208+33（+9）** |
-| P3-3 | TODO | 元监控（心跳超时建 `OPS_MONITOR_DEGRADED`）+ 维护窗口/急停 | 杀 detect daemon 后 2 个周期内出事件；可急停 |
+| P3-3 | **✅ DONE（2026-11-21）** | 元监控（心跳超时建 `OPS_MONITOR_DEGRADED`）+ 维护窗口/急停 | **杀活子进程（急停压停中）2 个轮询周期内出事件 `system:monitor:ops_health type=OPS_MONITOR_DEGRADED` + 告警出箱（分发器 log 兜底 `sent=2` 闭环）；崩溃循环（真模块 `ops_detect_daemon --once` 连崩 3）⇒ `alert:system:monitor:ops_detect` 入箱；维护窗口到点自动删 PAUSE 恢复看护（活体实测）；可急停（PAUSE 文件）；pytest 1213+33（+5）** |
 
 ### P4 全链路覆盖
 
@@ -205,13 +205,15 @@
 2. 硬题 48 先 1 轮、再 3 轮（同模型/假库/白名单；规则臂参照）；合并、配对 A/B、Wilson 区间。
 3. 报告落 `评测指标/`；回写本 TODO、`Plan1/13`、`Plan1/AUTOPILOT_STATE`；只本地提交。
 
-### P3 常驻监控（P2-3 收口后；P3-1/P3-2 已于 2026-11-21 完成）
+### P3 常驻监控（P2-3 收口后；P3-1/P3-2/P3-3 已于 2026-11-21 全部完成 ✅）
 
 supervisor、`ops_alert_outbox`、元监控；验收 = 停 daemon 能自动建“监控降级”事件。
 
 **P3-1 已落**：`mall-ai/jobs/ops_supervisor.py`（四子进程拉起/指数退避重启/状态文件/STOP 停止文件/心跳 fail-open，监督者自身不依赖 Nacos）+ 四枚守护 CLI 补 SIGBREAK（Windows 优雅停）+ 测试 4 条（dummy 子进程；pytest 1195→**1199**）。活体冒烟与部署用法见 `docs/operations/runbook.md` §19。
 
-**P3-2 已落（2026-11-21）**：新表 `ops_alert_outbox`（schema-changes **#31**，D92 四步：备份 exit 0 5 段全过 → 先登记后发 → 结构栏 14 列/5 授权行/唯一键、数据栏五表行数对 dump 逐数一致 + 新表 0 行）+ `app/ops_alert_outbox.py`（幂等入箱/取到期/SENT 记账/失败退避·死信全在 SQL 里原子算）+ `jobs/ops_alert_dispatcher.py`（webhook 环境变量 `MALL_OPS_ALERT_WEBHOOK_URL`，未配 = log 兜底；--once/--loop；心跳 `ops_alert_dispatcher` 进 JOB_POLICIES required=False）+ 测试 9 条（pytest 1199→**1208**）。活体冒烟（临时探针账号，用完即焚）四段全过，见 `docs/operations/runbook.md` §20。剩余 = P3-3 元监控维护窗口/急停。
+**P3-2 已落（2026-11-21）**：新表 `ops_alert_outbox`（schema-changes **#31**，D92 四步：备份 exit 0 5 段全过 → 先登记后发 → 结构栏 14 列/5 授权行/唯一键、数据栏五表行数对 dump 逐数一致 + 新表 0 行）+ `app/ops_alert_outbox.py`（幂等入箱/取到期/SENT 记账/失败退避·死信全在 SQL 里原子算）+ `jobs/ops_alert_dispatcher.py`（webhook 环境变量 `MALL_OPS_ALERT_WEBHOOK_URL`，未配 = log 兜底；--once/--loop；心跳 `ops_alert_dispatcher` 进 JOB_POLICIES required=False）+ 测试 9 条（pytest 1199→**1208**）。活体冒烟（临时探针账号，用完即焚）四段全过，见 `docs/operations/runbook.md` §20。
+
+**P3-3 已落（2026-11-21，P3 收口）**：`jobs/ops_supervisor.py` 增 `MetaMonitor`（事件 `upsert_incident_with_evidence` 指纹 `system:monitor:<job>` 幂等 + 发件箱告警 `alert:system:monitor:<job>` 幂等，两件套 fail-open）+ **PAUSE 急停/维护窗口文件**（空 = 纯急停；`until=<ISO>` / `minutes=<n>` = 窗口到点自动删文件恢复——`minutes` 以文件 mtime 为锚，修掉"每轮按当前时刻重算永不过期"的真 bug）+ 降级判定（纯急停压停期死亡 / 连崩 ≥3 边沿触发；**窗口内死亡 = 计划内停 ⛔ 不上报**）。事件类型分工：监督者层 = `OPS_MONITOR_DEGRADED`，巡检心跳超时沿用 `SYSTEM_JOB_STALE`（既有契约不动，防 Java 侧类型面回归）。测试 5 条（急停冻结+上报 / 窗口压上报 / 到点恢复 / 连崩恰一次 / 上报抛异常 fail-open）；pytest 1208→**1213**。活体冒烟见 `docs/operations/runbook.md` §21。**P3 三批全 DONE。**
 
 ## 7. 边界与纪律（每批自检）
 

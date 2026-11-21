@@ -126,6 +126,13 @@
 - **环境**：本批起过 mysql/nacos/mongo/minio/es 五容器（备份 5 段 + 冒烟），收口已停净；零残留进程；除 #31 新表外零现库写（冒烟探针行/心跳行已清）。
 - **没做/下一批**：P3-3 元监控维护窗口/急停（心跳超时建 `OPS_MONITOR_DEGRADED` 的判定层 L4c 已在，缺 supervisor/outbox/health 三者的接线与急停手柄）。遗留归因项：秒杀裁决波动案（见 `评测指标/16` §六）。
 
+### 第二阶段 P3-3｜元监控 + 维护窗口/急停 — 状态 **✅ DONE**（2026-11-21，P3 三批收口，零 DDL/零现库写）
+
+- **落码**：`jobs/ops_supervisor.py` 增 **MetaMonitor**（`upsert_incident_with_evidence` 指纹 `system:monitor:<job>` 幂等 + 发件箱告警 `alert:system:monitor:<job>` 幂等；事件类型 `OPS_MONITOR_DEGRADED`；调用点再包一层 try——上报通道抛异常不拖死看护循环）+ **PAUSE 急停/维护窗口**（`<state-dir>/PAUSE`：空 = 纯急停；`until=<ISO>` / `minutes=<n>` = 窗口；**`minutes` 以文件 mtime 为锚**——首版按当前时刻重算永不过期，真 bug 当批修）+ 降级判定（急停压停期死亡 / 连崩 ≥3 边沿触发恰报一次；**窗口内死亡 = 计划内停 ⛔ 不上报**）。事件类型分工：监督者层 `OPS_MONITOR_DEGRADED`，巡检心跳超时沿用 `SYSTEM_JOB_STALE`（既有契约不动）。测试 5 条（pytest 1208→**1213**）。
+- **活体冒烟（探针账号 EXECUTE 过程 + 两表读写，用完焚号；探针事件/告警/心跳行 root 清零）**：急停压停中杀活子进程 → **2 个轮询周期内** `system:monitor:ops_health type=OPS_MONITOR_DEGRADED` 事件 + 告警出箱；分发器 `--once` → **`sent=2`（ops_health + ops_detect 两条都 SENT，log 兜底闭环）**——ops_detect 的告警来自崩溃循环路径（真模块 `ops_detect_daemon --once` 连崩 3）。维护窗口 `minutes=0.1` → 窗口内冻结、到点自动删 PAUSE、health 自动拉起（alive=True）。⚠️ A 段事件查询打早了（detect 三连崩含 Nacos 拉取 ~24s 慢于预期 18s）没截到行，ops_detect 告警存在且被分发实证该路径。⚠️ 全量 pytest 一轮 `test_graph_emits_tool_and_evidence_events` 偶发一败（证据事件重复读数），单跑/整模块复跑全绿——既有竞态，与本批改动无涉（本批只动 supervisor/health 注册表/dispatcher），如实记。
+- **环境**：mysql/nacos 起过已停净；零残留进程。
+- **没做/下一批**：**P4 全链路覆盖**（`Plan1/12` §4 P4 表）；P1-2 前端归前端仓；遗留归因项：秒杀裁决波动案。
+
 
 ### 剔除对话链｜C 端 AI 客服/导购对话主链路整体剔除（用户直令）— 状态 **✅ DONE**（2026-11-08 16:2x~17:5x，零 DDL）
 

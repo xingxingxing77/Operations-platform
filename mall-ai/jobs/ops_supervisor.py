@@ -11,7 +11,10 @@
   随后对自身与各子作业 `disable()` 心跳——巡检对 enabled=0 不告警，
   计划内停不触发监控降级（未做 stop 记录的消失由巡检按 stale 告警）；
 - 子进程崩溃重启按指数退避（基 2s、帽 60s），防「秒崩循环」打爆 CPU 与日志；
-  子进程存活过稳定窗后连续崩溃计数归零。
+  子进程存活过稳定窗后连续崩溃计数归零；
+- 急停/维护窗口（P3-3）：`<state-dir>/PAUSE` 文件在 = 看护暂停（死子进程不拉起、
+  存活的不动）。内容空 = 纯急停；`until=<ISO时刻>` 或 `minutes=<n>` = 维护窗口
+  （到点监督者自动删文件恢复）。窗口/急停期间子进程死亡的上报语义见 `MetaMonitor`。
 
 用法：
   MALL_OPS_* python -m jobs.ops_supervisor                  # 默认四子进程（detect/worker/workflow/health）
@@ -31,7 +34,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime as dt
+from datetime import datetime as dt, timedelta
 from pathlib import Path
 
 LOGGER = logging.getLogger("mall-ai.ops_supervisor")
@@ -49,7 +52,63 @@ DEFAULT_STABILITY_WINDOW_SECONDS = 90.0
 DEFAULT_STOP_GRACE_SECONDS = 10.0
 DEFAULT_STATE_DIR = ".qoder-tmp/ops-supervisor"
 STOP_FILE_NAME = "STOP"
+PAUSE_FILE_NAME = "PAUSE"
 SUPERVISOR_JOB_ID = "ops_supervisor"
+
+
+class MetaMonitor:
+    """元监控（P3-3）：监督者层的监控降级上报——事件 + 发件箱告警两件套。
+
+    基本约束：
+    - 降级判定在监督者轮内：纯急停压停期间子进程死亡、或连崩 ≥ `CRASH_LOOP_DEATHS`
+      次（重启压不住）⇒ 上报；维护窗口内死亡 = 计划内停，⛔ 不上报（窗口的意义就是不闹）；
+    - 事件走 `upsert_incident_with_evidence`（指纹 `system:monitor:<job>` 幂等，
+      重复轮只累加 detect_count 不刷新事件行）+ 发件箱告警（`alert:system:monitor:<job>`
+      同样幂等只入一次），两件套都交由调用方连接提交；
+    - DB 不可达 = 只记 ERROR 日志（fail-open，看护照常）——监督者不因上报失败而停摆。
+    """
+
+    MONITOR_INCIDENT_TYPE = "OPS_MONITOR_DEGRADED"
+    MONITOR_FINGERPRINT_PREFIX = "system:monitor:"
+    MONITOR_DEDUP_PREFIX = "alert:system:monitor:"
+    # 连崩多少次判「重启压不住」。取 3：首轮崩是抖动（退避 2s 重试），三连崩说明
+    # 子进程坏在启动路径上，重启已无意义，该让人看了。
+    CRASH_LOOP_DEATHS = 3
+
+    def __init__(self, conn, *, outbox=None):
+        # conn 为 None = 纯日志档（DB 不可达时的降级形态，照样可测试）
+        self._conn = conn
+        self._outbox = outbox
+
+    def report_degradation(self, job: str, *, kind: str, detail: str) -> None:
+        """上报一次监控降级（事件 + 告警；各自幂等）。DB 侧失败只记 ERROR，不抛。"""
+        LOGGER.error("监控降级上报：job=%s kind=%s %s", job, kind, detail)
+        if self._conn is None:
+            return
+        fingerprint = f"{self.MONITOR_FINGERPRINT_PREFIX}{job}"
+        title = f"监控降级：{job}（{kind}）"
+        try:
+            from app import db_ops
+            incident_id, created, _ = db_ops.upsert_incident_with_evidence(
+                self._conn,
+                fingerprint=fingerprint,
+                incident_type=self.MONITOR_INCIDENT_TYPE,
+                severity=2,
+                title=title,
+                evidences=((4, f"system-monitor:{job}:{kind}", {"kind": kind, "detail": detail}),))
+        except Exception as exc:  # noqa: BLE001 —— 上报失败不阻塞看护
+            LOGGER.error("监控降级事件写失败（不影响看护）：%s: %s", type(exc).__name__, exc)
+            return
+        if self._outbox is None:
+            return
+        try:
+            self._outbox.enqueue(dedup_key=f"{self.MONITOR_DEDUP_PREFIX}{job}",
+                                 alert_type="monitor_degraded",
+                                 payload={"job": job, "kind": kind, "detail": detail,
+                                          "incident_id": incident_id},
+                                 incident_id=incident_id)
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.error("监控降级告警入箱失败（事件已落）：%s: %s", type(exc).__name__, exc)
 
 
 @dataclass(frozen=True)
@@ -98,26 +157,31 @@ class Supervisor:
 
     def __init__(self, children: list[ChildSpec], *, state_dir: str | Path,
                  poll_interval: float = DEFAULT_POLL_INTERVAL_SECONDS,
-                 health=None,
+                 health=None, meta_monitor: MetaMonitor | None = None,
                  base_backoff: float = DEFAULT_BASE_BACKOFF_SECONDS,
                  max_backoff: float = DEFAULT_MAX_BACKOFF_SECONDS,
                  stability_window: float = DEFAULT_STABILITY_WINDOW_SECONDS,
                  stop_grace: float = DEFAULT_STOP_GRACE_SECONDS,
                  instance_id: str = SUPERVISOR_JOB_ID,
-                 stop_file: str | Path | None = None):
+                 stop_file: str | Path | None = None,
+                 pause_file: str | Path | None = None):
         self.children = [_ChildState(spec=c) for c in children]
         self.state_dir = Path(state_dir)
         self.poll_interval = effective_interval(poll_interval)
         # 心跳存储鸭子类型（JobHealthStore 或测试假件）；None = 不写心跳，只看护。
         self.health = health
+        # 元监控（P3-3）：None = 无 DB 上报通道，降级只进日志（fail-visible）。
+        self.meta_monitor = meta_monitor
         self.base_backoff = max(0.1, float(base_backoff))
         self.max_backoff = max(self.base_backoff, float(max_backoff))
         self.stability_window = float(stability_window)
         self.stop_grace = max(0.5, float(stop_grace))
         self.instance_id = instance_id
         self.stop_file = Path(stop_file) if stop_file else self.state_dir / STOP_FILE_NAME
+        self.pause_file = Path(pause_file) if pause_file else self.state_dir / PAUSE_FILE_NAME
         self._stop_event = threading.Event()
         self._stop_reason: str | None = None
+        self._pause: dict | None = None
 
     # ------------------------------------------------------------------ 停止入口
 
@@ -146,6 +210,43 @@ class Supervisor:
         except OSError as exc:
             LOGGER.warning("停止文件检查失败（不停止）：%s", exc)
 
+    def _check_pause_file(self) -> dict | None:
+        """急停/维护窗口判定：`PAUSE` 在 = 看护暂停；带截止的窗口到点 = 自动删文件恢复看护。"""
+        try:
+            if not self.pause_file.exists():
+                return None
+            text = self.pause_file.read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            LOGGER.warning("急停文件读失败（按未急停处理）：%s", exc)
+            return None
+        until = None
+        reason = "kill-switch"
+        for part in text.split():
+            key, _, value = part.partition("=")
+            if key == "until":
+                try:
+                    until = dt.fromisoformat(value)
+                except ValueError:
+                    LOGGER.warning("PAUSE until 时刻解析失败，按纯急停处理：%r", value)
+            elif key == "minutes":
+                try:
+                    # 🔴 以文件 mtime 为锚：`minutes=N` 每轮按「当前时刻+N」重算的话窗口永远到不了点
+                    mtime = dt.fromtimestamp(self.pause_file.stat().st_mtime)
+                    until = mtime + timedelta(minutes=float(value))
+                except (OSError, ValueError):
+                    LOGGER.warning("PAUSE minutes 解析失败，按纯急停处理：%r", value)
+            elif key == "reason" and value:
+                reason = value
+        if until is not None and until <= dt.now():
+            try:
+                self.pause_file.unlink()
+            except OSError:
+                pass
+            LOGGER.info("维护窗口已到点，恢复看护（死子进程按退避接续）")
+            return None
+        return {"until": until.isoformat(timespec="seconds") if until else None,
+                "reason": reason, "window": until is not None}
+
     # ------------------------------------------------------------------ 子进程管理
 
     def _spawn(self, st: _ChildState) -> None:
@@ -173,19 +274,48 @@ class Supervisor:
 
     def _supervise_round(self) -> None:
         now = time.monotonic()
+        self._pause = self._check_pause_file()
         for st in self.children:
             if st.proc is not None and st.proc.poll() is not None:
                 self._note_death(st)
+                self._report_if_degraded(st)
             if st.alive():
                 if self.stability_window and now - st.started_mono >= self.stability_window:
                     st.consecutive_deaths = 0
                 continue
+            if self._pause is not None:
+                continue  # 急停/维护窗口：不拉起（首拉一并冻结），恢复后按退避接续
             if st.last_exit_code is None:
                 self._spawn(st)  # 首拉不退避
             elif now >= st.backoff_until:
                 st.restarts += 1
                 LOGGER.info("子进程重启（第 %s 次）：name=%s", st.restarts, st.spec.name)
                 self._spawn(st)
+
+    def _report_if_degraded(self, st: _ChildState) -> None:
+        """死亡事件的降级上报（死亡只在 poll 时边沿发现一次，天然不重复刷）。
+
+        优先级：急停压停 > 崩溃循环；维护窗口内退出 = 计划内停 ⛔ 不上报。
+        """
+        if self._pause is not None:
+            if self._pause["window"]:
+                LOGGER.info("维护窗口内子进程退出（计划内停，不上报）：name=%s exit=%s",
+                            st.spec.name, st.last_exit_code)
+                return
+            kind = "suppressed-by-kill-switch"
+        elif st.consecutive_deaths == MetaMonitor.CRASH_LOOP_DEATHS:
+            kind = "crash-loop"  # 边沿触发：恰在第 3 次连崩上报一次；后续轮由指纹幂等兜底
+        else:
+            return
+        if self.meta_monitor is None:
+            LOGGER.error("监控降级（无 DB 上报通道，仅日志）：job=%s kind=%s", st.spec.name, kind)
+            return
+        detail = (f"急停压停期间退出 exit={st.last_exit_code}" if kind == "suppressed-by-kill-switch"
+                  else f"连崩 {st.consecutive_deaths} 次（退避重启压不住），backoff={st.backoff_s:.0f}s")
+        try:
+            self.meta_monitor.report_degradation(st.spec.job_id or st.spec.name, kind=kind, detail=detail)
+        except Exception as exc:  # noqa: BLE001 —— 上报通道本身坏了也不能拖死看护循环
+            LOGGER.error("监控降级上报通道异常（不影响看护）：%s: %s", type(exc).__name__, exc)
 
     def _signal_child(self, st: _ChildState) -> None:
         try:
@@ -240,6 +370,7 @@ class Supervisor:
             "instance_id": self.instance_id,
             "started_at": getattr(self, "_started_at", None),
             "poll_interval_s": self.poll_interval,
+            "paused": getattr(self, "_pause", None),
             "children": {
                 st.spec.name: {
                     "module": st.spec.module or " ".join(st.spec.cmd),
@@ -298,17 +429,19 @@ class Supervisor:
                     self._stop_reason, {st.spec.name: st.restarts for st in self.children})
 
 
-def _open_health_store():
-    """监督者自己的心跳连接：直读 `MALL_OPS_*` 环境变量，不走 Nacos——
-    监督者存在的意义就是 Nacos/DB 抽风时还有人看护子进程，⛔ 不给自己加那层启动依赖。"""
+def _open_monitor_stores():
+    """监督者的 DB 两件（心跳 + 元监控，元监控内含发件箱告警面）：直读 `MALL_OPS_*` 环境变量，
+    不走 Nacos——监督者存在的意义就是 Nacos/DB 抽风时还有人看护子进程，⛔ 不给自己加那层启动依赖。
+    失败返回 (None, None)：心跳/降级上报都不写，看护照常（降级只进日志，fail-visible）。"""
     try:
         from app import db_ops
-        cfg = db_ops.DbConfig.from_env()
-        return db_ops.JobHealthStore(db_ops.open_writer(cfg))
-    except Exception as exc:  # noqa: BLE001 —— 心跳是独立观测数据，失败不阻塞看护
-        LOGGER.warning("任务运行账不可用（supervisor 心跳不写，看护照常）：%s: %s",
+        from app.ops_alert_outbox import AlertOutboxStore
+        conn = db_ops.open_writer(db_ops.DbConfig.from_env())
+        return db_ops.JobHealthStore(conn), MetaMonitor(conn, outbox=AlertOutboxStore(conn))
+    except Exception as exc:  # noqa: BLE001 —— 心跳/上报是独立观测数据，失败不阻塞看护
+        LOGGER.warning("任务运行账不可用（supervisor 心跳/元监控不写，看护照常）：%s: %s",
                        type(exc).__name__, exc)
-        return None
+        return None, None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -323,11 +456,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="不拉起独立巡检 jobs.ops_health（如已独立部署）")
     args = ap.parse_args(argv)
 
-    health = None if args.no_health else _open_health_store()
+    health, meta_monitor = _open_monitor_stores()
+    if health is None:
+        LOGGER.warning("任务运行账未连接（supervisor 心跳/元监控不写，看护照常）")
     children = [c for c in DEFAULT_CHILDREN if not (args.no_health and c.name == "health")]
     supervisor = Supervisor(children, state_dir=args.state_dir,
                             poll_interval=effective_interval(args.interval),
-                            health=health, instance_id=f"{SUPERVISOR_JOB_ID}-{os.getpid()}")
+                            health=health, meta_monitor=meta_monitor,
+                            instance_id=f"{SUPERVISOR_JOB_ID}-{os.getpid()}")
     LOGGER.info("监督者启动：children=%s state_dir=%s",
                 [c.name for c in children], supervisor.state_dir)
     supervisor.run()

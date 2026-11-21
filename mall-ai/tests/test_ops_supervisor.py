@@ -141,3 +141,128 @@ def test_health_failure_does_not_stop_supervision(tmp_path):
         thread.join(timeout=15)
     assert not thread.is_alive()
     assert _read_state(tmp_path)["stopped"]["reason"] == "test"
+
+
+# ---------------------------------------------------------------------------
+# P3-3：急停/维护窗口与元监控上报
+# ---------------------------------------------------------------------------
+
+class _MetaSpy:
+    """上报假件：记录 (job, kind, detail)；可选抛异常验 fail-open。"""
+
+    def __init__(self, raise_on=None):
+        self.calls = []
+        self._raise_on = raise_on
+
+    def report_degradation(self, job, *, kind, detail):
+        self.calls.append((job, kind, detail))
+        if self._raise_on:
+            raise RuntimeError(self._raise_on)
+
+
+def _wait_until_file_gone(path, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not path.exists():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_kill_switch_freezes_respawn_and_reports(tmp_path):
+    """纯急停：活子进程自然退出后不拉起，且上报 suppressed-by-kill-switch；撤急停后恢复。"""
+    meta = _MetaSpy()
+    sup = Supervisor(
+        [ChildSpec("dummy", cmd=(sys.executable, str(DUMMY), "--lifetime", "0.5"), job_id="dummy")],
+        state_dir=tmp_path, poll_interval=0.2, meta_monitor=meta)
+    thread = _run_in_thread(sup)
+    try:
+        assert _wait_until(lambda: _read_state(tmp_path)["children"]["dummy"]["alive"], timeout=15)
+        (tmp_path / "PAUSE").write_text("", encoding="utf-8")  # 纯急停
+        assert _wait_until(lambda: _read_state(tmp_path)["paused"] is not None, timeout=10)
+        assert _wait_until(lambda: meta.calls != [], timeout=10)
+        job, kind, _ = meta.calls[0]
+        assert (job, kind) == ("dummy", "suppressed-by-kill-switch")
+        time.sleep(1.2)  # 急停期间不拉起
+        assert _read_state(tmp_path)["children"]["dummy"]["alive"] is False
+        (tmp_path / "PAUSE").unlink()
+        assert _wait_until(lambda: _read_state(tmp_path)["children"]["dummy"]["alive"], timeout=15)
+    finally:
+        sup.request_stop("test")
+        thread.join(timeout=10)
+
+
+def test_maintenance_window_suppresses_reporting(tmp_path):
+    """维护窗口（带截止）：窗口内子进程退出 = 计划内停，⛔ 不上报；paused.window=True。"""
+    meta = _MetaSpy()
+    sup = Supervisor(
+        [ChildSpec("dummy", cmd=(sys.executable, str(DUMMY), "--lifetime", "0.5"), job_id="dummy")],
+        state_dir=tmp_path, poll_interval=0.2, meta_monitor=meta)
+    thread = _run_in_thread(sup)
+    try:
+        assert _wait_until(lambda: _read_state(tmp_path)["children"]["dummy"]["alive"], timeout=15)
+        (tmp_path / "PAUSE").write_text("minutes=5 reason=upgrade", encoding="utf-8")
+        assert _wait_until(lambda: (_read_state(tmp_path)["paused"] or {}).get("window"), timeout=10)
+        assert _wait_until(lambda: _read_state(tmp_path)["children"]["dummy"]["alive"] is False, timeout=15)
+        time.sleep(0.6)  # 给可能的误上报留两轮
+        assert meta.calls == []  # 计划内停 ⛔ 不上报
+    finally:
+        sup.request_stop("test")
+        thread.join(timeout=10)
+
+
+def test_pause_window_expiry_auto_resumes(tmp_path):
+    """窗口到点：监督者自动删 PAUSE 恢复看护，冻结中的首拉随之放行。"""
+    meta = _MetaSpy()
+    sup = Supervisor(
+        [ChildSpec("dummy", cmd=(sys.executable, str(DUMMY), "--lifetime", "0"), job_id="dummy")],
+        state_dir=tmp_path, poll_interval=0.2, meta_monitor=meta)
+    thread = _run_in_thread(sup)
+    try:
+        (tmp_path / "PAUSE").write_text("minutes=0.08", encoding="utf-8")  # ≈4.8s
+        assert _wait_until(lambda: _read_state(tmp_path)["paused"] is not None, timeout=10)
+        time.sleep(0.6)
+        assert _read_state(tmp_path)["children"]["dummy"]["alive"] is False  # 窗口内冻结
+        assert _wait_until(lambda: _read_state(tmp_path)["paused"] is None, timeout=15)
+        assert _wait_until(lambda: _read_state(tmp_path)["children"]["dummy"]["alive"], timeout=15)
+    finally:
+        sup.request_stop("test")
+        thread.join(timeout=10)
+
+
+def test_crash_loop_reports_once_at_third_death(tmp_path):
+    """连崩 3 次（无急停）⇒ 恰在上报一次 crash-loop；第 4、5 次死亡不再刷。"""
+    meta = _MetaSpy()
+    sup = Supervisor(
+        [ChildSpec("dummy", cmd=(sys.executable, str(DUMMY), "--lifetime", "0.15"))],
+        state_dir=tmp_path, poll_interval=0.1, stability_window=10 ** 9,
+        base_backoff=0.2, max_backoff=0.4, meta_monitor=meta)
+    thread = _run_in_thread(sup)
+    try:
+        assert _wait_until(
+            lambda: _read_state(tmp_path)["children"]["dummy"]["consecutive_deaths"] >= 5, timeout=25)
+        kinds = [k for _, k, _ in meta.calls]
+        assert kinds.count("crash-loop") == 1
+        assert kinds[0] == "crash-loop"
+    finally:
+        sup.request_stop("test")
+        thread.join(timeout=10)
+
+
+def test_meta_monitor_failure_does_not_stop_supervision(tmp_path):
+    """上报抛异常 = fail-open：看护与重启照常走完。"""
+    meta = _MetaSpy(raise_on="db down")
+    sup = Supervisor(
+        [ChildSpec("dummy", cmd=(sys.executable, str(DUMMY), "--lifetime", "0.15"))],
+        state_dir=tmp_path, poll_interval=0.1, stability_window=10 ** 9,
+        base_backoff=0.2, max_backoff=0.4, meta_monitor=meta)
+    thread = _run_in_thread(sup)
+    try:
+        assert _wait_until(
+            lambda: _read_state(tmp_path)["children"]["dummy"]["consecutive_deaths"] >= 3, timeout=25)
+        assert len(meta.calls) >= 1  # 上报确实被调过且抛了异常
+        assert _wait_until(
+            lambda: _read_state(tmp_path)["children"]["dummy"]["restarts"] >= 3, timeout=10)  # 重启没被挡
+    finally:
+        sup.request_stop("test")
+        thread.join(timeout=10)
