@@ -4,6 +4,7 @@
 （上面就是完整示例：**statement 省略不写**——服务端按 id 从假设清单回填原文；why ≤ 20 字；missing_evidence ≤ 3 条、每条 ≤ 10 字）
 - hypotheses 每条**只许这七个键**（id/statement/owner/state/supporting_evidence_ids/contradicting_evidence_ids/why），其中 **statement 可省略**（推荐省略：按 id 回填，省输出 token）；owner 只能是 order/payment/message/analyst（单值）；
 - state 只能是 **supported / refuted / unknown** 三个字面量之一（⛔ 不许写 excluded/unverified 之类的自造词）；
+- 🔴 排序规则（金额差异优先于泛支付标题）：证据显示金额差异（支付/退款金额与订单/应交金额不一致）时，金额类假设（如「金额不一致被拒更新」）必须 supported 且排在 supported 假设的**第一位**；泛支付标题类假设（如「回调未送达」「支付单不匹配」）即使同时 supported 也只能排其后——金额差异是首因，泛支付标题只作次要并列解释。
 - risk_hint 只能是 **L0 / L1 / L2 / L3** 四个字面量之一（⛔ 不许写一整句中文说明）；
 - confidence 是 **0 到 1 的小数**（如 0.4），⛔ 不是文字描述；
 - recommended_action 只能取给定白名单里的动作名，或 **null**（⛔ 不许写一句中文建议）；
