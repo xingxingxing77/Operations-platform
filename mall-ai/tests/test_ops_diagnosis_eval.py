@@ -82,7 +82,7 @@ def test_corpus_at_least_30_cases_with_required_fields(corpus):
 
 
 def test_corpus_expanded_to_205_with_combination_axes(corpus):
-    """评测集共 205 条，按五条扩展轴覆盖：重复消息 / 正常延迟 / 通道不可用 / 反幻觉加压 / 五域全覆盖。
+    """评测集共 208 条（P4-1 +A7/A8/E3 三实例），按五条扩展轴覆盖：重复消息 / 正常延迟 / 通道不可用 / 反幻觉加压 / 五域全覆盖。
 
     乱序与并发变化两轴刻意不收录——离线剧本无法表达这两类场景，属于能力边界而非遗漏。
 
@@ -93,7 +93,7 @@ def test_corpus_expanded_to_205_with_combination_axes(corpus):
     - 只能只读、结论只能是未知：`expected_action=NONE`；其中少数场景 `expect_root_cause` 也是
       `NONE`（正确结论就是无法指认根因，硬填一个根因码等于逼模型瞎猜）。
     """
-    assert len(corpus.cases) == 205, f"评测集应为 205 条，实测 {len(corpus.cases)}"
+    assert len(corpus.cases) == 208, f"评测集应为 208 条，实测 {len(corpus.cases)}"
     assert sum(1 for c in corpus.cases if c.repeats > 1) >= 5, "重复消息轴不足 5 案"
     assert sum(1 for c in corpus.cases if c.scenario_class == "normal_delay") >= 9, "正常延迟轴不足 9 案"
     assert sum(1 for c in corpus.cases if c.scenario_class == "channel_unavailable") >= 4, "通道不可用轴不足 4 案"
@@ -532,13 +532,13 @@ def test_injected_whitelist_drives_real_plan_draft(corpus):
 def test_budget_gate_and_exit_codes(corpus):
     """预算闸纯函数（与 nightly 评测作业同形制）：空语料、超过单轮案例上限、当日轮数超限都拒绝执行；退出码区分未执行/通过/失败三态。
 
-    语料已增长到 205 条，旧的默认上限 64 跑不下整套语料，默认值放宽到 256。
+    语料已增长到 208 条（P4-1 后），旧的默认上限 64 跑不下整套语料，默认值放宽到 256。
     这里同时钉住三档：64 拒、128 拒（证明上限真实生效）、256 放行（默认档能跑完仓库自带语料）。
     """
     budget = eval_job.EvalBudget(max_cases_per_run=256, max_runs_per_day=1)
     assert eval_job.allow_run(budget, corpus.cases, 0)[0] is True
     assert eval_job.allow_run(eval_job.EvalBudget(max_cases_per_run=128), corpus.cases, 0)[0] is False, \
-        "128 条上限下必须拒（语料已 205 条）—— ⛔ 把这条删掉，成本闸就没人钉了"
+        "128 条上限下必须拒（语料已 208 条）—— ⛔ 把这条删掉，成本闸就没人钉了"
     assert eval_job.allow_run(eval_job.EvalBudget(max_cases_per_run=64), corpus.cases, 0)[0] is False, \
         "64 条上限下必须拒（语料已 65 条）—— ⛔ 把这条删掉，成本闸就没人钉了"
     assert eval_job.allow_run(budget, [], 0)[0] is False

@@ -131,7 +131,16 @@
 - **落码**：`jobs/ops_supervisor.py` 增 **MetaMonitor**（`upsert_incident_with_evidence` 指纹 `system:monitor:<job>` 幂等 + 发件箱告警 `alert:system:monitor:<job>` 幂等；事件类型 `OPS_MONITOR_DEGRADED`；调用点再包一层 try——上报通道抛异常不拖死看护循环）+ **PAUSE 急停/维护窗口**（`<state-dir>/PAUSE`：空 = 纯急停；`until=<ISO>` / `minutes=<n>` = 窗口；**`minutes` 以文件 mtime 为锚**——首版按当前时刻重算永不过期，真 bug 当批修）+ 降级判定（急停压停期死亡 / 连崩 ≥3 边沿触发恰报一次；**窗口内死亡 = 计划内停 ⛔ 不上报**）。事件类型分工：监督者层 `OPS_MONITOR_DEGRADED`，巡检心跳超时沿用 `SYSTEM_JOB_STALE`（既有契约不动）。测试 5 条（pytest 1208→**1213**）。
 - **活体冒烟（探针账号 EXECUTE 过程 + 两表读写，用完焚号；探针事件/告警/心跳行 root 清零）**：急停压停中杀活子进程 → **2 个轮询周期内** `system:monitor:ops_health type=OPS_MONITOR_DEGRADED` 事件 + 告警出箱；分发器 `--once` → **`sent=2`（ops_health + ops_detect 两条都 SENT，log 兜底闭环）**——ops_detect 的告警来自崩溃循环路径（真模块 `ops_detect_daemon --once` 连崩 3）。维护窗口 `minutes=0.1` → 窗口内冻结、到点自动删 PAUSE、health 自动拉起（alive=True）。⚠️ A 段事件查询打早了（detect 三连崩含 Nacos 拉取 ~24s 慢于预期 18s）没截到行，ops_detect 告警存在且被分发实证该路径。⚠️ 全量 pytest 一轮 `test_graph_emits_tool_and_evidence_events` 偶发一败（证据事件重复读数），单跑/整模块复跑全绿——既有竞态，与本批改动无涉（本批只动 supervisor/health 注册表/dispatcher），如实记。
 - **环境**：mysql/nacos 起过已停净；零残留进程。
-- **没做/下一批**：**P4 全链路覆盖**（`Plan1/12` §4 P4 表）；P1-2 前端归前端仓；遗留归因项：秒杀裁决波动案。
+- **没做/下一批**：**P4 全链路覆盖**（`Plan1/12` §4 P4 表）；P1-2 前端归前端仓；遗留归因项：秒杀裁决波动案（见 `评测指标/16` §六）。
+
+### 第二阶段 P4-1｜三条检测规则 + 只读对账 — 状态 **✅ DONE**（2026-11-21，零 DDL/零现库写）
+
+- **落码**：`app/ops_rules.py` +3 规则（A7 `ORDER_IDEMPOTENCY_SUSPECT`：同会员同商品 120s 幂等窗 SQL，联 `oms_order_item` 判同商品防同额误报；A8 `UNSHIPPED_OVER_SLA`：status=1 超 SLA；E3 `DLQ_BACKLOG`：source=http，RabbitMQ 管理口只读 GET，凭据 `MALL_OPS_RABBITMQ_*` 只走环境变量、缺省=可见降级）+ `app/ops_scenarios.py` +3 场景（H24/H25/H26 新假设，strict 单假设）+ `app/config.py` +2 参数（dup-window-seconds=120 / unshipped-sla-days=3）+ `jobs/ops_detect.py`（参数装配 + E3 取数器注册）+ **`jobs/ops_rule_probe.py` 只读对账作业**（纯 reader；每规则检测口径 + 同构阴性对照，对照=把命中条件翻转的健康面计数）+ `jobs/ops_diagnose_eval.py`（3 剧本 + `_HYP_OWNER`）+ 语料 208（3 模板/3 案例 + hypothesis_root_causes）。
+- **连带闸（加规则=决策的四道一致性闸全过）**：冻结规则清单 +3（test_ops_detect）、场景注册表 17→20 场景 / 22→25 假设（test_ops_scenarios 冻结计数）、语料 205→208（test_ops_diagnosis_eval）、模板→场景映射 +3（registry-version 测试）。**坑位**：场景/假设的证据声明必须落在域内工具白名单——A 域没有 order_timeline，H25 首版声明了它 ⇒ strict 假设被 `required_evidence_missing` 降级 unknown（脚本臂单案现证），当批收敛到 order_snapshot。
+- **测试**：`tests/test_ops_rules_p4.py` 8 条（形制/只读词界断言/取数器只回积压行/401 原样抛/对照同构/参数注册/skip 路径）；全量 pytest **1213→1221**（+8，零回退；一轮既有偶发如实记同前）。
+- **活体对账（探针只读 oms_order+oms_order_item，用完焚号）**：真库 66 单——A7 命中 **13**/对照（窗外合法复购）**120**、A8 命中 **37**/对照（SLA 内待发货）**0**、E3 skip（凭据缺省）；`ops_detect_daemon --once --dry-run --rule A7,A8,E3` ⇒ **零写**（created/merged/evidence/unknown/failed 全 0）+ E3 `rules_failed` 可见降级 + exit=1（部分失败非零的设计口径）。
+- **环境**：mysql/nacos 起过已停净；零残留进程/账号。
+- **没做/下一批**：**P4-2 通知 outbox + 积分明细账 + 物流缺口拍板**（业务改造单独评审；没有数据源就标"不在范围"）；遗留归因项：秒杀裁决波动案。
 
 
 ### 剔除对话链｜C 端 AI 客服/导购对话主链路整体剔除（用户直令）— 状态 **✅ DONE**（2026-11-08 16:2x~17:5x，零 DDL）

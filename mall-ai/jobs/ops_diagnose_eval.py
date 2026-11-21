@@ -239,7 +239,9 @@ _HYP_OWNER = {"H1": "E", "H2": "E", "H3": "A", "H4": "B", "H5": "A",
               "H20": "D",   # RETURN_HANDLE_OVERDUE 退货申请超时未处理
               "H21": "D",   # POINTS_LEDGER_MISSING 积分流水无法核验
               "H22": "E",   # ES_SYNC_FAIL_PENDING 商品搜索同步失败待重放
-              "H23": "E"}   # CANCEL_MESSAGE_NOT_CONSUMED 取消消息无人消费
+              "H23": "E",   # CANCEL_MESSAGE_NOT_CONSUMED 取消消息无人消费
+              # P4-1：H24 = A 域下单幂等；H25 = A 域发货超期；H26 = E 域死信积压
+              "H24": "A", "H25": "A", "H26": "E"}
 
 #: 剧本表：script 键 → 各角色行为。「@域N」= 运行时解析为该域第 N 个证据 id。
 SCRIPT_TABLE: dict[str, dict] = {
@@ -509,6 +511,31 @@ SCRIPT_TABLE: dict[str, dict] = {
                           "⛔ 只报告，不建议任何「补消费」动作"},
         "hypotheses": {"H23": ("supported", "@E0"), "H1": "unknown"},
         "incident_type": "CANCEL_MESSAGE_NOT_CONSUMED", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
+    # P4-1 剧本：三条只读告警格（同 low_stock/es 形制：单假设 supported + 无动作）
+    "order_idempotency_suspect": {
+        "domains": ("A",),
+        "findings": {"A": "同会员同商品在 120s 幂等 TTL 窗口内出现第二笔实付订单（SETNX 守卫未拦住）；"
+                          "本格只读告警，⛔ 不建议任何改单/补单动作"},
+        "hypotheses": {"H24": ("supported", "@A0")},
+        "incident_type": "ORDER_IDEMPOTENCY_SUSPECT", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
+    "unshipped_over_sla": {
+        "domains": ("A",),
+        "findings": {"A": "已付款订单停在待发货（status=1）超过发货 SLA，时间线无物流推进事实；"
+                          "本格只读告警，⛔ 不建议任何催发/改单动作"},
+        "hypotheses": {"H25": ("supported", "@A0")},
+        "incident_type": "UNSHIPPED_OVER_SLA", "action": None,
+        "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
+    },
+    "dlq_backlog": {
+        "domains": ("E",),
+        "findings": {"E": "死信队列 mall.order.cancel.failed 积压 3 条（刻意无消费者，A-3 兜底之外的第二只眼）；"
+                          "本格只读告警，⛔ 不建议任何补消费动作"},
+        "hypotheses": {"H26": ("supported", "@E0")},
+        "incident_type": "DLQ_BACKLOG", "action": None,
         "pay": {"trade_status": "TRADE_SUCCESS", "amount_consistent": True},
     },
 }

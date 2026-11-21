@@ -174,6 +174,8 @@ class Settings:
     ops_detect_return_overdue_days: int = 3
     ops_detect_refund_unknown_hours: int = 24
     ops_detect_low_stock_threshold: int = 10
+    ops_detect_dup_window_seconds: int = 120
+    ops_detect_unshipped_sla_days: int = 3
     # 本机 MySQL 落点（非口令；host/port 与各服务配置里 localhost 端口约定一致）
     ops_db_host: str = "127.0.0.1"
     ops_db_port: int = 3307
@@ -358,6 +360,8 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         ops_detect_return_overdue_days=_int_or(tree, "mall.ops.detect.return-overdue-days", 3),
         ops_detect_refund_unknown_hours=_int_or(tree, "mall.ops.detect.refund-unknown-hours", 24),
         ops_detect_low_stock_threshold=_int_or(tree, "mall.ops.detect.low-stock-threshold", 10),
+        ops_detect_dup_window_seconds=_int_or(tree, "mall.ops.detect.dup-window-seconds", 120),
+        ops_detect_unshipped_sla_days=_int_or(tree, "mall.ops.detect.unshipped-sla-days", 3),
         ops_db_host=(_optional(tree, "mall.ops.db.host") or "127.0.0.1"),
         ops_db_port=_int_or(tree, "mall.ops.db.port", 3307),
         ops_db_name=(_optional(tree, "mall.ops.db.name") or "mall"),

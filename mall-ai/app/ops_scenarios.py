@@ -282,6 +282,19 @@ HYPOTHESES: tuple[HypothesisSpec, ...] = (
          ("订单超时未关 + 取消队列积压或无消费者",), ("取消消息已被消费且订单已关",),
          ("message_attempt", "rabbitmq_queue"), ("曾投递超时取消消息",),
          ("消费者重启窗口",), ("Plan1/08 E-2",)),
+    _hyp("H24", "A", "下单幂等守卫失效：同会员同一商品在幂等 TTL 窗口内出现第二笔实付订单（重复提交未被 SETNX 拦住）。",
+         ("同会员同商品在 120s 窗口内出现第二笔实付订单",), ("两单商品不同或下单间隔超窗（合法复购）",),
+         ("order_snapshot", "order_history"), ("查不到第二笔订单",),
+         ("家人共用账号的重复购买",), ("docs/api/member-order.md §8.2", "P4-1")),
+    _hyp("H25", "A", "发货超期：已付款订单长期停在待发货（status=1）超过发货 SLA，商家履约延迟或漏发。",
+         ("status=1 且 create_time 超过发货 SLA",), ("已有发货/物流推进事实",),
+         # 只要求 order_snapshot：A 域没有 order_timeline 工具（声明了就永远取不到 ⇒ strict 假设被降级）
+         ("order_snapshot",), ("订单状态早已推进（已发货/已完成）",),
+         ("预售/定制单的长履约周期",), ("Plan1/08 A-6",)),
+    _hyp("H26", "E", "死信积压：取消/秒杀消息重试耗尽进死信队列且刻意无消费者，兜底扫描窗口外的订单可能长期不闭环。",
+         ("死信队列 messages>0",), ("死信队列深度为 0",),
+         ("rabbitmq_queue",), ("管理口读不到队列统计",),
+         ("消息批量重放期间的瞬时深度",), ("Plan1/08 C-3/E-2",)),
 )
 
 HYPOTHESIS_BY_ID: dict[str, HypothesisSpec] = {h.hypothesis_id: h for h in HYPOTHESES}
@@ -678,6 +691,38 @@ SCENARIOS: tuple[ScenarioSpec, ...] = (
               force_unknown=(ForceUnknownRule(
                   hypothesis_id="H2",
                   why="本地回调事件流缺失不能证明「到达但被拒」（场景口径：存疑）"),)),
+    _scenario("order_idempotency_suspect", ("ORDER_IDEMPOTENCY_SUSPECT",), ("A7",), (),
+              ("A",), ("B",), ("H24",),
+              (_ev("order_snapshot", "oms_order", ("order_id",), required_for=("H24",)),
+               _ev("order_history", "oms_order", ("order_id",), required_for=("H24",))),
+              ("幂等疑点是守卫失效面的只读告警；无修复口，⛔ 不产修复动作",),
+              ("reconcile_order_payment",), ("docs/api/member-order.md §8.2", "P4-1"),
+              guidance=("幂等疑点判定指引：order_snapshot + order_history 证实两单同会员同商品且"
+                        "下单间隔 ≤ 幂等 TTL（120s）⇒ H24 必须 supported 并引用两条证据；"
+                        "两单商品不同或间隔超窗 ⇒ 合法复购，H24 只能 unknown/refuted。"
+                        "本格只读告警：⛔ 不要产 recommended_action（守卫面修复归 Java 侧）。"),
+              strict_hypotheses=("H24",)),
+    _scenario("unshipped_over_sla", ("UNSHIPPED_OVER_SLA",), ("A8",), (),
+              ("A",), (), ("H25",),
+              # 只声明 order_snapshot：A 域工具面没有 order_timeline（它不在 A 白名单），
+              # 声明了取不到的证据 = required_for 永远落空（2026-10-26 券场景同类现证）。
+              (_ev("order_snapshot", "oms_order", ("order_id",), required_for=("H25",)),),
+              ("发货超期是履约告警；通知面无通道（NEEDS-API），⛔ 不产修复动作",),
+              ("reconcile_order_payment",), ("Plan1/08 A-6",),
+              guidance=("发货超期判定指引：order_snapshot 证实 status=1（待发货）且下单时间超发货 SLA"
+                        "⇒ H25 必须 supported 并引用该证据；快照显示状态已推进（已发货/已完成）"
+                        "⇒ H25 refuted。只读告警：⛔ 不要产 recommended_action。"),
+              strict_hypotheses=("H25",)),
+    _scenario("dlq_backlog", ("DLQ_BACKLOG",), ("E3",), (),
+              ("E",), (), ("H26",),
+              (_ev("rabbitmq_queue", "rabbitmq", ("queue",), required_for=("H26",)),),
+              ("死信积压是设计内兜底告警（消费面刻意缺席），⛔ 不产修复动作",),
+              (), ("Plan1/08 C-3/E-2",),
+              guidance=("死信积压判定指引：rabbitmq_queue 统计证实死信队列深度 >0 ⇒ H26 必须 supported "
+                        "并引用该证据；深度 0 ⇒ refuted/unknown。积压本身是设计内状态"
+                        "（无消费者是刻意的，A-3 兜底之外的第二只眼）：⛔ 不要产 recommended_action，"
+                        "修复面 = 人工消费决策。"),
+              strict_hypotheses=("H26",)),
 )
 
 SCENARIO_BY_ID: dict[str, ScenarioSpec] = {s.scenario_id: s for s in SCENARIOS}

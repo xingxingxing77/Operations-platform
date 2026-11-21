@@ -26,10 +26,10 @@ def test_registry_self_check_passes():
 
 def test_summary_counts_and_digest_are_stable():
     summary = ops_scenarios.registry_summary()
-    assert summary["scenario_count"] == 17
-    assert summary["emitted_type_count"] == 17
+    assert summary["scenario_count"] == 20            # P4-1：+幂等疑点/发货超期/死信积压
+    assert summary["emitted_type_count"] == 20
     assert summary["alias_count"] == 1
-    assert summary["hypothesis_count"] == 22          # H8 保留空号，不重排
+    assert summary["hypothesis_count"] == 25          # H8 保留空号，不重排；P4-1 +H24/H25/H26
     assert summary["planner_action_scenario_count"] == 8
     assert len(summary["digest"]) == 64
     assert summary["digest"] == ops_scenarios.registry_digest()
@@ -224,6 +224,10 @@ def test_eval_corpus_uses_the_same_registry_version():
         "D_POINTS_LEDGER_MISSING": "points_ledger_missing",
         "E_ES_SYNC_FAIL_PENDING": "es_sync_failure",
         "E_CANCEL_MESSAGE_NOT_CONSUMED": "timeout_cancel_missing",
+        # P4-1 三条新规则的模板 → 场景映射
+        "A_ORDER_IDEMPOTENCY_SUSPECT": "order_idempotency_suspect",
+        "A_UNSHIPPED_OVER_SLA": "unshipped_over_sla",
+        "E_DLQ_BACKLOG": "dlq_backlog",
     }
     for tpl in corpus["templates"]:
         spec = ops_scenarios.SCENARIO_BY_ID[template_scenario[tpl["template_id"]]]

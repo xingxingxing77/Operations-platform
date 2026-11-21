@@ -287,6 +287,54 @@ RULES: tuple[Rule, ...] = (
         tier="REUSABLE", risk_level=1, repairable=True, alias_of="A6",
         impl_ref="Plan1/08 E-2（DLQ 无消费者，RabbitMqConfig.java:70,152 ⇒ 检测面 = A-3 扫描兜底）",
     ),
+    Rule(
+        rule_id="A7", domain="A", incident_type="ORDER_IDEMPOTENCY_SUSPECT", severity=3,
+        object_name="oms_order", key_field="id", source="sql",
+        sql=(
+            "SELECT o2.id, o2.order_sn, o2.member_id, o2.pay_amount, o2.create_time,"
+            " o1.id AS dup_of_id, o1.order_sn AS dup_of_sn,"
+            " TIMESTAMPDIFF(SECOND, o1.create_time, o2.create_time) AS gap_seconds"
+            " FROM oms_order o1"
+            " JOIN oms_order o2 ON o2.member_id = o1.member_id AND o2.pay_amount = o1.pay_amount"
+            "   AND o2.id > o1.id"
+            " WHERE o1.delete_status = 0 AND o2.delete_status = 0 AND o2.pay_type > 0"
+            "   AND TIMESTAMPDIFF(SECOND, o1.create_time, o2.create_time) BETWEEN 0 AND %(dup_window)s"
+            "   AND EXISTS (SELECT 1 FROM oms_order_item x JOIN oms_order_item y"
+            "        ON y.order_id = o2.id AND y.product_id = x.product_id WHERE x.order_id = o1.id)"
+            " ORDER BY o2.id LIMIT %(batch)s"
+        ),
+        params=("dup_window", "batch"),
+        title_tpl="下单幂等疑点：订单 {order_sn} 与 {dup_of_sn} 在 {gap_seconds}s 内同会员同商品重复下单",
+        tier="NEEDS-GUARD", risk_level=1, repairable=False,
+        impl_ref="P4-1 + docs/api/member-order.md §8.2（OrderSubmitIdempotentGuard SETNX TTL 120s："
+                 "守卫有效期内同会员同商品再出新一单 = 守卫失效面）+ Plan1/08 A-6",
+        cursor_field="o2.id", rescan=True,
+    ),
+    Rule(
+        rule_id="A8", domain="A", incident_type="UNSHIPPED_OVER_SLA", severity=3,
+        object_name="oms_order", key_field="id", source="sql",
+        sql=(
+            "SELECT id, order_sn, member_id, create_time"
+            " FROM oms_order"
+            " WHERE status = 1 AND delete_status = 0"
+            "   AND create_time < NOW() - INTERVAL %(sla_days)s DAY"
+            " ORDER BY id LIMIT %(batch)s"
+        ),
+        params=("sla_days", "batch"),
+        title_tpl="发货超期：订单 {order_sn} 已付款停在第 1 状态（待发货）超过发货 SLA（{create_time} 下单）",
+        tier="NEEDS-API", risk_level=1, repairable=False,
+        impl_ref="Plan1/08 A-6（flag_stale_unshipped 只读 → urge_merchant_delivery 的通知面无订单通知实现，缺通道）",
+        rescan=True,
+    ),
+    Rule(
+        rule_id="E3", domain="E", incident_type="DLQ_BACKLOG", severity=3,
+        object_name="rabbitmq_queue", key_field="queue", source="http",
+        sql=None, params=(),
+        title_tpl="死信积压：队列 {queue} 积压 {messages} 条（刻意无消费者，A-3 兜底之外的第二只眼）",
+        tier="READ-ONLY", risk_level=1, repairable=False,
+        impl_ref="P4-1 + mall-portal RabbitMqConfig（mall.order.cancel.failed / mall.seckill.cancel.failed"
+                 " 刻意无消费者，Plan1/08 C-3/E-2）⇒ 经 RabbitMQ 管理口只读探积压，修复面 = 人工消费",
+    ),
 )
 
 RULES_BY_ID: dict[str, Rule] = {r.rule_id: r for r in RULES}

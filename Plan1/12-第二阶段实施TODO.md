@@ -91,9 +91,11 @@
 
 ### P4 全链路覆盖
 
+**P4-1 已落（2026-11-21）**：三条规则进注册表（A7 `ORDER_IDEMPOTENCY_SUSPECT` / A8 `UNSHIPPED_OVER_SLA` / E3 `DLQ_BACKLOG`）+ 三场景（H24~H26 新假设，strict 单假设形制）+ E3 取数器（RabbitMQ 管理口 `/api/queues` 只读 GET，凭据只走 `MALL_OPS_RABBITMQ_*` 环境变量，缺省 = 可见降级）+ 只读对账作业 `jobs/ops_rule_probe.py`（纯 reader，逐规则检测口径 + 同构阴性对照）+ 语料 208（3 模板/3 案例/剧本臂全绿）。**连带闸**：冻结规则清单、场景计数（17→20 场景 / 22→25 假设）、语料计数（205→208）、`_HYP_OWNER`、`hypothesis_root_causes`。坑位：场景证据声明必须落在域内工具白名单（A 域无 order_timeline，声明了 ⇒ strict 假设被降级 unknown——H25 首版踩中当批修）。
+
 | 批次 | 状态 | 内容 | 验收/证据 |
 |---|---|---|---|
-| P4-1 | TODO | A7 下单幂等 + A8 发货超期 + 只读对账 job + DLQ 积压规则 | 新规则有 SQL/HTTP 来源；只读；误报对照 |
+| P4-1 | **✅ DONE（2026-11-21）** | A7 下单幂等 + A8 发货超期 + 只读对账 job + DLQ 积压规则 | **三规则全有 SQL/HTTP 来源**（A7 同会员同商品 120s 幂等窗 SQL / A8 status=1 超 SLA SQL / E3 RabbitMQ 管理口只读 GET）；**只读**（dry-run sweep 零写 + 对账作业纯 reader）；**误报对照**（活体真库：A7 命中 13/对照 120、A8 命中 37/对照 0、E3 凭据缺省 skip=设计降级）；连带过三道注册表闸（冻结规则清单/场景注册表+H24~H26/语料 208）+ 语料三案剧本臂全绿；pytest **1221+33**（+8） |
 | P4-2 | TODO | 通知 outbox + 积分明细账 + 物流缺口拍板 | 业务改造单独评审；没有数据源就标“不在范围” |
 | P4-3 | TODO | 支付通道真实适配器 + 录制回放 + UI 通道档位 | 不配真凭据也能跑回放；真通道标“未验/已验” |
 | P4-4 | TODO | 覆盖台账闭环 + CI 闸 | 每个 enabled 动作有入口；每个规则有数据源/负责人 |

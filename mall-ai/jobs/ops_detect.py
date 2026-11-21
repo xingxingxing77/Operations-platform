@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import os
 import sys
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -294,7 +295,8 @@ def run_detection(reader, writer, portal_query, *, stock_anomalies=None,
             continue
         try:
             if rule.source == "http":
-                fetcher = {"C1": stock_anomalies, "C2": seckill_mismatches}.get(rule.rule_id)
+                fetcher = {"C1": stock_anomalies, "C2": seckill_mismatches,
+                           "E3": rabbitmq_dlq}.get(rule.rule_id)
                 if fetcher is None:
                     rr.status = "failed"
                     rr.note = "未接 http 取数器（admin 面缺席）"
@@ -500,6 +502,28 @@ def http_query_fact(http: httpx.Client, portal_base: str, internal_token: str,
                      channel=data.get("channel"), queried_at=data.get("queried_at"))
 
 
+#: RabbitMQ 管理口（HTTP API）缺省落点与凭据变量名——凭据只走环境变量，⛔ 进文件/代码/日志。
+RABBITMQ_MGMT_URL_ENV = "MALL_OPS_RABBITMQ_MGMT_URL"
+RABBITMQ_USER_ENV = "MALL_OPS_RABBITMQ_USER"
+RABBITMQ_PASSWORD_ENV = "MALL_OPS_RABBITMQ_PASSWORD"
+DEFAULT_RABBITMQ_MGMT_URL = "http://127.0.0.1:15673"
+#: 刻意无消费者的死信队列（Plan1/08 C-3/E-2）——只盯这两条，别把业务队列的瞬时深度当积压。
+DLQ_QUEUES = ("mall.order.cancel.failed", "mall.seckill.cancel.failed")
+
+
+def http_rabbitmq_dlq(http: httpx.Client, *, base_url: str, user: str, password: str) -> list[dict]:
+    """读 RabbitMQ 管理口 `/api/queues`，返回**已积压**的死信行（只读 GET；E3 取数器）。
+
+    只认 `DLQ_QUEUES` 里 messages>0 的队列，健康队列不返回（与 C1/C2「只回异常行」同口径）；
+    管理口应答里缺的队列按 0 处理（队列未声明 = 无积压，不是故障）。
+    """
+    resp = http.get(f"{base_url.rstrip('/')}/api/queues", auth=(user, password))
+    resp.raise_for_status()
+    by_name = {q.get("name"): int(q.get("messages") or 0) for q in resp.json()}
+    return [{"queue": name, "messages": by_name[name]}
+            for name in DLQ_QUEUES if by_name.get(name, 0) > 0]
+
+
 def http_stock_anomalies(http: httpx.Client, admin_base: str, internal_token: str) -> list[dict]:
     """调 admin 现成的只读对账接口 `GET /internal/stock/anomalies`（C1 规则），
     复用其库存异常检测，不在这里重写比对 SQL。"""
@@ -539,6 +563,8 @@ def sweep(settings, *, rule_ids: list[str] | None = None, dry_run: bool = False,
         "overdue_days": settings.ops_detect_return_overdue_days,
         "unknown_hours": settings.ops_detect_refund_unknown_hours,
         "threshold": settings.ops_detect_low_stock_threshold,
+        "dup_window": settings.ops_detect_dup_window_seconds,
+        "sla_days": settings.ops_detect_unshipped_sla_days,
         "batch": limit or settings.ops_detect_batch,
     }
     reader = db_ops.open_reader(cfg)
@@ -553,6 +579,15 @@ def sweep(settings, *, rule_ids: list[str] | None = None, dry_run: bool = False,
                 if not settings.admin_base_url:
                     raise RuntimeError("未配 mall.ai.admin.base-url ⇒ C1 取数器缺席")
                 return http_stock_anomalies(http, settings.admin_base_url, settings.internal_token)
+
+            def rabbitmq_dlq() -> list[dict]:
+                base = os.environ.get(RABBITMQ_MGMT_URL_ENV, DEFAULT_RABBITMQ_MGMT_URL)
+                user = os.environ.get(RABBITMQ_USER_ENV, "")
+                password = os.environ.get(RABBITMQ_PASSWORD_ENV, "")
+                if not user or not password:
+                    raise RuntimeError("未配置 MALL_OPS_RABBITMQ_USER/PASSWORD ⇒ E3 取数器缺席"
+                                       "（管理口凭据只走环境变量）")
+                return http_rabbitmq_dlq(http, base_url=base, user=user, password=password)
 
             def seckill_mismatches() -> list[dict]:
                 if not settings.admin_base_url:

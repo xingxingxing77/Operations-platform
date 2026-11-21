@@ -42,6 +42,9 @@ from jobs import ops_detect
 FROZEN_RULE_IDS = {
     "A1", "A2", "A4", "A5", "A6", "B3", "B4", "B6", "C1", "C2", "C4",
     "D1", "D3", "D5", "D6", "E1", "E2",
+    # P4-1（2026-11-21）：A7 下单幂等（SETNX 守卫失效面）/ A8 发货超期（矩阵 A-6 只读告警）/
+    # E3 死信积压（RabbitMQ 管理口只读探）。加规则 = 决策：动这里必须连着 impl_ref/评测覆盖一起改。
+    "A7", "A8", "E3",
 }
 
 #: ops_reader 的授权表清单（基础十一张 + 2026-10-19 扩授权的 sms_coupon_history/ums_member/
