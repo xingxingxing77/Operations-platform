@@ -118,6 +118,14 @@
 - **环境**：本批起过 cm-mysql + cm-nacos（children 的 config 来源），收口已停净，零残留进程；零 DDL、零现库写。
 - **没做/下一批**：P3-2 `ops_alert_outbox` 新表（走 D92 四步硬序）+ 分发器（webhook/log 兜底）+ 去重/退避/死信；P3-3 元监控维护窗口/急停。遗留归因项：秒杀裁决波动案（见 `评测指标/16` §六）。
 
+### 第二阶段 P3-2｜告警发件箱与分发器 — 状态 **✅ DONE**（2026-11-21，含一次 D92 DDL）
+
+- **DDL（schema-changes #31，D92 四步全过）**：新表 `ops_alert_outbox`（14 列 / `dedup_key` 唯一幂等 / `status ENUM(PENDING,SENT,DEAD)` / `attempts+next_attempt_at` 退避调度 / `channel` webhook|log / ⛔ 无 DELETE——行即审计账）+ 3 条授权（G-126~G-128：writer SELECT+INSERT+UPDATE、reader/admin 只读）。① 备份 exit 0 / 5 段全过（起齐 5 容器；⇒ 顺带修 `local-backup.sh` 一处静默缺陷：#30 只改注释没改 `[ "$n" = 104 ]` 校验值 ⇒ 首跑 exit 1 假红，先校准 103 重跑 exit 0、落表后校准回 104 指回登记行）；② 先登记后发；③ 结构栏 = 对象 **103→104**、14 列逐列一致、唯一键 2 枚、`table_privileges` 5 行；数据栏 = 五表行数对 dump 逐数一致（66/26/177/4/4）+ 新表 0 行；④ 备份即当日 daily/（14 天）。
+- **落码**：`app/ops_alert_outbox.py`（幂等入箱 `INSERT IGNORE` / 取到期行 / SENT 记账 / 失败退避+死信判定全在 SQL 里原子算：`LEAST(帽, 基×2^attempts)`、`attempts+1 ≥ 8 ⇒ DEAD`）+ `jobs/ops_alert_dispatcher.py`（`--once`/`--loop`；webhook 只认环境变量 `MALL_OPS_ALERT_WEBHOOK_URL`，未配 = **log 兜底照样置 SENT**；心跳 fail-open）+ `JOB_POLICIES` 注册 `ops_alert_dispatcher`（required=False）+ `tests/test_ops_alert_dispatcher.py` 9 条 + reachability 白名单登记（照 `ops_observe`/`ops_health` 先例：分发属执行面刻意不进 HTTP 进程）。pytest **1199→1208**（+9，零回退）。
+- **活体冒烟（临时探针账号 p3_probe 只授两表，用完焚号清行）**：A 段 log 兜底 → `SENT channel=log attempts=1`；B 段 webhook 死端口 → `PENDING attempts=1 next_attempt_at 已排`，**紧接第二轮 `sent=0`（退避生效，未到期不取）**；C 段 attempts 抬 7 再败 → `告警入死信` 日志行 + DB `DEAD attempts=8`；D 段心跳 `ops_alert_dispatcher enabled=1` 落库。⚠️ 过程现证：`load_settings` 的 T-46 契约要求 MALL_AI_* 全集在位（分发器不调模型也要配），与 detect/worker 同约束。
+- **环境**：本批起过 mysql/nacos/mongo/minio/es 五容器（备份 5 段 + 冒烟），收口已停净；零残留进程；除 #31 新表外零现库写（冒烟探针行/心跳行已清）。
+- **没做/下一批**：P3-3 元监控维护窗口/急停（心跳超时建 `OPS_MONITOR_DEGRADED` 的判定层 L4c 已在，缺 supervisor/outbox/health 三者的接线与急停手柄）。遗留归因项：秒杀裁决波动案（见 `评测指标/16` §六）。
+
 
 ### 剔除对话链｜C 端 AI 客服/导购对话主链路整体剔除（用户直令）— 状态 **✅ DONE**（2026-11-08 16:2x~17:5x，零 DDL）
 

@@ -750,3 +750,20 @@ cd mall-ai
 - **优雅停**：SIGINT/SIGTERM/SIGBREAK（子进程侧四枚 CLI 都注册了 SIGBREAK=CTRL_BREAK）或**停止文件** `<state-dir>/STOP`（存在即停并删除，Windows 后台运维的统一手柄）；宽限 10s 不退才硬杀。停完对自身与各子作业心跳 `disable()`（enabled=0，巡检对停用不告警——计划内停不触发监控降级）。
 - **审计**：`supervisor-state.json`（每轮原子重写：supervisor PID、各子进程 PID/重启数/退出码/退避）+ stopped 记录（时刻/原因/各子进程累计拉起数）+ 子进程输出 `<name>.log`（追加）。
 - **2026-11-21 活体冒烟**：真四模块、无库凭据档——detect/worker/workflow 各 6 连崩自退全被按退避（2→4→…→60s 封顶）拉起；**活子进程 taskkill /F 硬杀后 8 秒内自动拉起新 PID**（restarts=1）；STOP 文件优雅停写 stopped 记录、零残留进程；health 子进程卡 IO 超宽限被硬杀升级（兜底路径实测有效）。
+
+## 20. 告警发件箱与分发器（P3-2，2026-11-21）
+
+```bash
+cd mall-ai
+# 入箱（生产方：巡检/监督者/元监控路径调 AlertOutboxStore.enqueue，dedup_key 幂等）
+# 分发单轮（维护/外部排程；有失败或死信时退出码 1）
+MALL_OPS_* python -m jobs.ops_alert_dispatcher --once
+# 常驻（间隔下限 5s；SIGTERM/SIGINT/SIGBREAK 本轮结束退）
+MALL_OPS_* python -m jobs.ops_alert_dispatcher --loop --interval 15
+```
+
+- **webhook 配置**：只认环境变量 `MALL_OPS_ALERT_WEBHOOK_URL`（⛔ 不进文件/代码/日志）；未配置 = **log 兜底照样置 SENT**——告警进运行日志（行首 `告警[log兜底]`）可 grep 可审计，"告警可达"的最低形态。⚠️ `load_settings` 的 T-46 契约要求 `MALL_AI_*` 全集凭据在位（分发器不调模型也要配，与 detect/worker 同约束）。
+- **退避与死信**：失败记账在 SQL 里原子算——attempts+1、`next_attempt_at = NOW + LEAST(1h, 5s×2^(attempts-1))`、`attempts+1 ≥ 8 ⇒ DEAD`；死信不重试、⛔ 不删行（行即审计账），人工兜底后可改 `status='PENDING', next_attempt_at=NULL` 重放。
+- **表**：`ops_alert_outbox`（schema-changes **#31**，D92 四步 2026-11-21 落库）；授权 = writer SELECT+INSERT+UPDATE、reader/admin 只读，⛔ 无 DELETE。
+- **2026-11-21 活体冒烟**（临时探针账号，用完即焚）：A 段 log 兜底 `SENT channel=log attempts=1`；B 段 webhook 死端口 `PENDING attempts=1 next 已排`，紧接第二轮 `sent=0`（退避生效）；C 段 attempts=7 再败 → `DEAD attempts=8` + 死信日志行；D 段心跳 `ops_alert_dispatcher` 落库。
+- **接入点（P3-3 待接）**：元监控（心跳超时建 `OPS_MONITOR_DEGRADED`）建事件时同步 `enqueue(dedup_key="alert:<指纹>")`，分发器即告警链路。

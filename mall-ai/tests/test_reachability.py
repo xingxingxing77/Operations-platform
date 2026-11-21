@@ -66,6 +66,10 @@ DEBT_ALLOWLIST: dict[str, tuple[str, str]] = {
 # 登记（2026-10-24，补课线 L4c）：独立健康巡检与心跳判定由 `jobs/ops_health.py` 与三个作业消费；
 #    HTTP 进程不自己巡检自己（否则"服务死了没人报警"）。删除条件 = 改由外部部署监控装配进 main。
     'app.ops_health': ('批L4c', '独立健康巡检：只由离线巡检/作业消费，不进 HTTP 进程'),
+# 登记（2026-11-21，P3-2）：告警发件箱存储只由离线分发器 `jobs/ops_alert_dispatcher.py` 消费；
+#    分发属执行面（webhook 出站 + 退避记账），不挂 HTTP 进程（否则任何请求都能触发外发）。
+#    删除条件 = 分发改由服务内定时任务装配进 main（届时与 ops_observe 同一批处理）。
+    'app.ops_alert_outbox': ('批P3-2', '告警发件箱存储：刻意只由离线分发器消费，不进 HTTP 进程'),
 # 登记（2026-10-24，补课线 L2b）：进程内共享模型调用并发闸由 `jobs/ops_diagnose.py` 与
 #    `jobs/ops_worker.py` 消费；并发闸属于诊断执行面，不挂在 HTTP 服务进程里。
 #    删除条件 = 若服务进程内也要跑诊断（届时应由 main/lifespan 装配同一枚闸）。

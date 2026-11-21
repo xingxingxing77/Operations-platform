@@ -416,6 +416,11 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-123', "GRANT SELECT, INSERT ON mall.ops_trace_link TO 'ops_writer'@'%'"),
  ('grant', 'G-124', "GRANT SELECT ON mall.ops_trace_link TO 'ops_reader'@'%'"),
  ('grant', 'G-125', "GRANT SELECT ON mall.ops_trace_link TO 'ops_writer_admin'@'%'"),
+-- 🔴 P3-2（2026-11-21）：告警发件箱。ops_writer 写入与分发状态推进（SELECT/INSERT/UPDATE），
+--    reader/admin 只读（审计可查）；⛔ 不给 DELETE —— 发件箱行是审计账，只增改状态。
+ ('grant', 'G-126', "GRANT SELECT, INSERT, UPDATE ON mall.ops_alert_outbox TO 'ops_writer'@'%'"),
+ ('grant', 'G-127', "GRANT SELECT ON mall.ops_alert_outbox TO 'ops_reader'@'%'"),
+ ('grant', 'G-128', "GRANT SELECT ON mall.ops_alert_outbox TO 'ops_writer_admin'@'%'"),
  ('grant', 'G-64', "GRANT SELECT, UPDATE (fence) ON mall.ops_repair_execution TO 'ops_definer'@'%'");
 
 -- 🔴 实测坑（必须留在脚本里）：例程的**定义者自己**也要 EXECUTE，否则任何调用者（含 root）都报 1370

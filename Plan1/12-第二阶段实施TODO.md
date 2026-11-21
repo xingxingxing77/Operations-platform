@@ -86,7 +86,7 @@
 | 批次 | 状态 | 内容 | 验收/证据 |
 |---|---|---|---|
 | P3-1 | **✅ DONE（2026-11-21）** | supervisor：detect + worker + workflow + health 常驻，心跳/退避/PID | **停一个子进程能自动拉起（活体实测：硬杀 health 子进程 8s 内新 PID）；停 supervisor 有记录（STOP 文件 → stopped 记录 + 心跳 disable）；退避 2→4→…→60s 封顶实测；pytest 1199+33（+4）** |
-| P3-2 | TODO | `ops_alert_outbox` + 分发器（webhook/log 兜底）+ 去重/退避/死信 | 告警可达；失败退避；审计可查 |
+| P3-2 | **✅ DONE（2026-11-21）** | `ops_alert_outbox` + 分发器（webhook/log 兜底）+ 去重/退避/死信 | **告警可达（活体：log 兜底 SENT channel=log；webhook 通道 HTTP 码就绪）；失败退避（活体：webhook 死端口→PENDING attempts=1 next 已排，第二轮取不到未到期行）；审计可查（行留表 + channel/sent_at/attempts 全落）；死信（活体：attempts=8 → DEAD + 死信日志行）；新表走 D92 四步（schema-changes #31）；pytest 1208+33（+9）** |
 | P3-3 | TODO | 元监控（心跳超时建 `OPS_MONITOR_DEGRADED`）+ 维护窗口/急停 | 杀 detect daemon 后 2 个周期内出事件；可急停 |
 
 ### P4 全链路覆盖
@@ -205,11 +205,13 @@
 2. 硬题 48 先 1 轮、再 3 轮（同模型/假库/白名单；规则臂参照）；合并、配对 A/B、Wilson 区间。
 3. 报告落 `评测指标/`；回写本 TODO、`Plan1/13`、`Plan1/AUTOPILOT_STATE`；只本地提交。
 
-### P3 常驻监控（P2-3 收口后；P3-1 已于 2026-11-21 完成）
+### P3 常驻监控（P2-3 收口后；P3-1/P3-2 已于 2026-11-21 完成）
 
 supervisor、`ops_alert_outbox`、元监控；验收 = 停 daemon 能自动建“监控降级”事件。
 
-**P3-1 已落**：`mall-ai/jobs/ops_supervisor.py`（四子进程拉起/指数退避重启/状态文件/STOP 停止文件/心跳 fail-open，监督者自身不依赖 Nacos）+ 四枚守护 CLI 补 SIGBREAK（Windows 优雅停）+ 测试 4 条（dummy 子进程；pytest 1195→**1199**）。活体冒烟与部署用法见 `docs/operations/runbook.md` §19。剩余 = P3-2 `ops_alert_outbox`（新表走 D92）+ P3-3 元监控维护窗口/急停。
+**P3-1 已落**：`mall-ai/jobs/ops_supervisor.py`（四子进程拉起/指数退避重启/状态文件/STOP 停止文件/心跳 fail-open，监督者自身不依赖 Nacos）+ 四枚守护 CLI 补 SIGBREAK（Windows 优雅停）+ 测试 4 条（dummy 子进程；pytest 1195→**1199**）。活体冒烟与部署用法见 `docs/operations/runbook.md` §19。
+
+**P3-2 已落（2026-11-21）**：新表 `ops_alert_outbox`（schema-changes **#31**，D92 四步：备份 exit 0 5 段全过 → 先登记后发 → 结构栏 14 列/5 授权行/唯一键、数据栏五表行数对 dump 逐数一致 + 新表 0 行）+ `app/ops_alert_outbox.py`（幂等入箱/取到期/SENT 记账/失败退避·死信全在 SQL 里原子算）+ `jobs/ops_alert_dispatcher.py`（webhook 环境变量 `MALL_OPS_ALERT_WEBHOOK_URL`，未配 = log 兜底；--once/--loop；心跳 `ops_alert_dispatcher` 进 JOB_POLICIES required=False）+ 测试 9 条（pytest 1199→**1208**）。活体冒烟（临时探针账号，用完即焚）四段全过，见 `docs/operations/runbook.md` §20。剩余 = P3-3 元监控维护窗口/急停。
 
 ## 7. 边界与纪律（每批自检）
 

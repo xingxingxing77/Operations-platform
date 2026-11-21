@@ -521,3 +521,30 @@ CREATE TABLE IF NOT EXISTS `ops_trace_link` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='跨 trace 持久关联（L1c）· 异步新 trace 用关系行关联，⛔ 拉成跨天 span';
 
+-- 3.20 ops_alert_outbox — 告警发件箱（P3-2）
+-- 写侧（巡检/监督者/元监控路径）只 INSERT 与改状态；分发器带走后行即审计账，⛔ 删除已分发行。
+CREATE TABLE IF NOT EXISTS `ops_alert_outbox` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `dedup_key` VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
+    COMMENT '幂等键：alert:{指纹}；同一告警只入一次（唯一索引兜底，重放 INSERT 幂等）',
+  `alert_type` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
+    COMMENT '告警类型：incident_created / monitor_degraded / …',
+  `incident_id` BIGINT UNSIGNED NULL COMMENT '关联事件；非事件告警为 NULL',
+  `payload` JSON NOT NULL COMMENT '告警正文（指纹/标题/等级/建议动作），已脱敏最小上下文',
+  `status` ENUM('PENDING','SENT','DEAD') NOT NULL DEFAULT 'PENDING'
+    COMMENT 'SENT=已分发（webhook 或 log 兜底）；DEAD=死信（重试耗尽，人工兜底）',
+  `attempts` INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '已尝试次数（含失败）',
+  `next_attempt_at` DATETIME(3) NULL COMMENT '下次尝试时刻（失败退避；NULL=立即可发）',
+  `channel` VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL
+    COMMENT '实际送达通道：webhook / log（兜底）',
+  `last_error` VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
+  `last_error_at` DATETIME(3) NULL,
+  `sent_at` DATETIME(3) NULL,
+  `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_ops_alert_outbox_key` (`dedup_key`),
+  KEY `idx_alert_outbox_dispatch` (`status`, `next_attempt_at`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='MallOps 告警发件箱（P3-2）· 分发器带走后即审计账，⛔ 删已分发行';
+
