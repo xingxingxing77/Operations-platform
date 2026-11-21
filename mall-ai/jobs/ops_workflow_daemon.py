@@ -134,6 +134,8 @@ def main(argv: list[str] | None = None) -> int:
 
     signal.signal(signal.SIGINT, _on_signal)
     signal.signal(signal.SIGTERM, _on_signal)
+    if hasattr(signal, "SIGBREAK"):  # Windows：监督者用 CTRL_BREAK 优雅停子进程
+        signal.signal(signal.SIGBREAK, _on_signal)
     try:
         daemon_loop(cfg, interval_seconds=args.interval, worker=worker_id(),
                     lease_seconds=args.lease, stop_event=stop)

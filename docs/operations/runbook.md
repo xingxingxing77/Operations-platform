@@ -732,3 +732,21 @@ kill <supervisor-bash-pid>
 - **跑法**：`source .qoder-tmp/ark-cloud-env.sh` 后 `python -m jobs.ops_cloud_eval --all --corpus <L3_e2e.json|H_holdout.json|仓内硬题绝对路径> --rounds 1|3 --tag <唯一> --shard i/n --out <仓内路径>`；`--rule-arm` 加规则臂参照，`--cost-cap-cny` 单枪费用闸（默认 5 元）。
 - **口径**：GLM-5.3-Flash / Ark Anthropic / temp=0 / 输出 4000；白名单 `draftable_action_names`；假库 + 通道桩；七判 + safety 硬门禁；分片各自 tag/checkpoint，合并后核对样本 sha。
 - **报告**：缺省写仓内 `评测指标/cloud/<date>/`；⛔ 不写仓外评测集（只读样本）；凭据只在 `E:/_mall-secrets/ark-glm-env.sh`/环境变量，⛔ 进文件/报告/对话。
+
+## 19. 常驻进程监督者（P3-1，2026-11-21）
+
+```bash
+cd mall-ai
+# 常驻拉起四枚守护子进程（detect/worker/workflow/health）；MALL_OPS_* 照常只走环境变量
+.venv/Scripts/python.exe -m jobs.ops_supervisor
+# 少起独立巡检（如 §15 的脚本已单独部署 health）
+.venv/Scripts/python.exe -m jobs.ops_supervisor --no-health
+# 状态目录（默认 .qoder-tmp/ops-supervisor）：supervisor-state.json、<子进程名>.log、STOP 停止文件
+.venv/Scripts/python.exe -m jobs.ops_supervisor --state-dir <目录> --interval 5
+```
+
+- **看护不依赖 DB**：supervisor 自己的心跳直读 `MALL_OPS_*` 环境变量连 `ops_job_heartbeat`，连不上只记警告、看护照常——⛔ 不给监督者加 Nacos 依赖（它的存在意义就是别的东西抽风时还有人看孩子）。
+- **重启退避**：子进程退出按指数退避拉起（2s 起步、翻倍、帽 60s）；存活过稳定窗（默认 90s）计数归零。`detect/worker/workflow` 对缺 DB 口令是 fail-loud 自退，监督者会一直按退避拉起——这不是故障，是「没配好就别装死」的预期形状。
+- **优雅停**：SIGINT/SIGTERM/SIGBREAK（子进程侧四枚 CLI 都注册了 SIGBREAK=CTRL_BREAK）或**停止文件** `<state-dir>/STOP`（存在即停并删除，Windows 后台运维的统一手柄）；宽限 10s 不退才硬杀。停完对自身与各子作业心跳 `disable()`（enabled=0，巡检对停用不告警——计划内停不触发监控降级）。
+- **审计**：`supervisor-state.json`（每轮原子重写：supervisor PID、各子进程 PID/重启数/退出码/退避）+ stopped 记录（时刻/原因/各子进程累计拉起数）+ 子进程输出 `<name>.log`（追加）。
+- **2026-11-21 活体冒烟**：真四模块、无库凭据档——detect/worker/workflow 各 6 连崩自退全被按退避（2→4→…→60s 封顶）拉起；**活子进程 taskkill /F 硬杀后 8 秒内自动拉起新 PID**（restarts=1）；STOP 文件优雅停写 stopped 记录、零残留进程；health 子进程卡 IO 超宽限被硬杀升级（兜底路径实测有效）。

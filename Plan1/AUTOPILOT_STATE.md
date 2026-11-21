@@ -110,6 +110,14 @@
   - 硬题 48 A/B：1 轮臂 44/48（¥1.1333）、3 轮臂 **45/48**（¥1.3843，+22%）、规则臂 40/48、McNemar p=1.0、无任何列回退 ⇒ 生产默认 3 轮维持，**硬题基线 45/48 建立**。总成本 ≈ ¥8.1 打平 PREREG 预算。
   - **P2-3 终态 DONE**；下一批 = P3 常驻监控（`Plan1/12` §6）。
 
+### 第二阶段 P3-1｜常驻进程监督者 — 状态 **✅ DONE**（2026-11-21，零 DDL/零现库写）
+
+- **落码**：`mall-ai/jobs/ops_supervisor.py`（新）——默认四子进程（`jobs.ops_detect_daemon` / `jobs.ops_worker` / `jobs.ops_workflow_daemon` / `jobs.ops_health --loop --write`）；指数退避重启（2s 起步翻倍帽 60s、稳定窗 90s 计数归零）；状态文件每轮原子重写（PID/重启数/退出码/退避）；停止三通道（SIGINT/SIGTERM/SIGBREAK、`<state-dir>/STOP` 停止文件）汇同一出口；优雅停 = CTRL_BREAK/terminate → 宽限 10s → 硬杀，随后对自身与子作业心跳 `disable()`（enabled=0 ⇒ 巡检不告警，计划内停不触发监控降级）。四枚守护 CLI 各补一行 SIGBREAK 注册（Windows 优雅停）。**监督者自身直读 `MALL_OPS_*` 建心跳连接（`DbConfig.from_env`），⛔ 不走 Nacos**（改掉首版经 `load_settings` 的 Nacos 依赖——监督者要在 Nacos/DB 抽风时照常看护）。
+- **测试**：`tests/test_ops_supervisor.py` 4 条（退出自动拉起 / 退避翻倍封顶 / 优雅停终止+stopped 记录+心跳 disable / 心跳抛异常 fail-open）+ `tests/supervisor_dummy_child.py` 夹具；全量 pytest **1199 passed + 33 skipped**（基线 1195+33 + 4，零回退）。
+- **活体冒烟（无库凭据档，`docs/operations/runbook.md` §19）**：MALL_OPS_* 口令不在 `_mall-secrets` 任何脚本（历史探针用临时真账号）⇒ 冒烟用真模块 + fail-loud 自退形状——detect/worker/workflow 各 6 连崩全被退避拉起（2→4→…→60 封顶）；**活子进程 `taskkill /F` 硬杀 8s 内自动拉起新 PID（restarts=1）**；STOP 文件优雅停 → stopped 记录（reason/时刻/累计拉起数）+ 零残留进程；health 子进程卡 IO 超宽限被硬杀升级（兜底路径实测）。心跳真库行（enabled=0 落库）由 pytest 假件 + L4c 既有判据覆盖，真库档留待部署批。
+- **环境**：本批起过 cm-mysql + cm-nacos（children 的 config 来源），收口已停净，零残留进程；零 DDL、零现库写。
+- **没做/下一批**：P3-2 `ops_alert_outbox` 新表（走 D92 四步硬序）+ 分发器（webhook/log 兜底）+ 去重/退避/死信；P3-3 元监控维护窗口/急停。遗留归因项：秒杀裁决波动案（见 `评测指标/16` §六）。
+
 
 ### 剔除对话链｜C 端 AI 客服/导购对话主链路整体剔除（用户直令）— 状态 **✅ DONE**（2026-11-08 16:2x~17:5x，零 DDL）
 

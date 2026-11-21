@@ -94,6 +94,8 @@ def main(argv: list[str] | None = None) -> int:
         signal.signal(signal.SIGTERM, _on_signal)
     except (AttributeError, ValueError):
         pass
+    if hasattr(signal, "SIGBREAK"):  # Windows：监督者用 CTRL_BREAK 优雅停子进程
+        signal.signal(signal.SIGBREAK, _on_signal)
 
     LOGGER.info("检测 daemon 起：interval=%ss", interval)
     while not stop.is_set():

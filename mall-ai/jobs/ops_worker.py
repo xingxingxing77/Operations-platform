@@ -363,6 +363,8 @@ def _install_signals(stop: asyncio.Event, loop: asyncio.AbstractEventLoop) -> No
         signal.signal(signal.SIGTERM, _on_signal)
     except (AttributeError, ValueError):
         pass
+    if hasattr(signal, "SIGBREAK"):  # Windows：监督者用 CTRL_BREAK 优雅停子进程
+        signal.signal(signal.SIGBREAK, _on_signal)
 
 
 async def _run(settings, *, once: bool, max_concurrent: int, scan_interval: float,
