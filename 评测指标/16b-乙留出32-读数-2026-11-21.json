@@ -1,0 +1,5996 @@
+{
+ "rounds": 1,
+ "repo_git_head": "6e029844",
+ "model": "glm-5.3-flash",
+ "allowed_actions": [
+  "close_paid_order",
+  "execute_approved_refund",
+  "handle_return_apply",
+  "reconcile_coupon_quota",
+  "reconcile_order_payment",
+  "reconcile_order_stock_delta",
+  "reconcile_receive_status",
+  "reconcile_refund_status",
+  "reconcile_seckill_stock",
+  "reconcile_stock_lock_ledger",
+  "replay_es_sync_failure",
+  "restore_order_visibility",
+  "return_coupon_by_order",
+  "run_timeout_cancel_sweep"
+ ],
+ "sample_sha256": "657345448bc71a135a4a2e8f93c41d7ce4e92d17d53459b09432f0efdf460d1f",
+ "sample_ids": [
+  "H-cl-dupe-01",
+  "H-am-over-01",
+  "H-am-zero-03",
+  "H-nd-trade-01",
+  "H-nd-trade-02",
+  "H-ch-unavail-01",
+  "H-ch-unavail-02",
+  "H-m8-nd-wait-04",
+  "H-m8-nd-wait-05",
+  "H-m8-nd-trade-04",
+  "H-m8-ch-unavail-03",
+  "H-m8-tx-hall-01",
+  "H-c-stock-lock-06",
+  "H-c-low-stock-02",
+  "H-c-low-stock-10",
+  "H-d-return-refund-05",
+  "H-a-timeout-03",
+  "H-d-coupon-not-returned-03",
+  "H-c-seckill-mismatch-08",
+  "H-a-paid-closed-01",
+  "H-a-paid-closed-09",
+  "H-a-receive-conflict-07",
+  "H-a-soft-deleted-05",
+  "H-b-refund-not-init-06",
+  "H-b-refund-unknown-04",
+  "H-b-refund-done-08",
+  "H-d-return-overdue-07",
+  "H-d-points-missing-01",
+  "H-d-points-missing-09",
+  "H-e-es-sync-fail-01",
+  "H-e-es-sync-fail-09",
+  "H-e-cancel-unconsumed-03"
+ ],
+ "rows": [
+  {
+   "case_id": "H-cl-dupe-01",
+   "template_id": "A_CALLBACK_LOST_DUPLICATE",
+   "scenario_class": "fault",
+   "expect_root_cause": "PAY_ORDER_MISMATCH",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "PAY_ORDER_MISMATCH"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 5,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 8,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 9,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    }
+   ],
+   "eff": {
+    "tool_calls": 9,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 0
+   },
+   "calls": 10,
+   "tokens": 20040,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H1",
+     "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+     "owner": "message",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      1,
+      4,
+      5,
+      7
+     ],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    },
+    {
+     "id": "H2",
+     "statement": "回调到达但被验签/字段核对拒绝。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      7
+     ],
+     "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    },
+    {
+     "id": "H4",
+     "statement": "金额不一致被拒更新。",
+     "owner": "payment",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    },
+    {
+     "id": "H5",
+     "statement": "订单状态被并发流程覆盖/回拨。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      2,
+      8
+     ],
+     "why": ""
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "PAY_ORDER_MISMATCH",
+    "hypotheses": [
+     {
+      "id": "H1",
+      "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+      "owner": "message",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       1,
+       4,
+       5,
+       7
+      ],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     },
+     {
+      "id": "H2",
+      "statement": "回调到达但被验签/字段核对拒绝。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       7
+      ],
+      "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     },
+     {
+      "id": "H4",
+      "statement": "金额不一致被拒更新。",
+      "owner": "payment",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     },
+     {
+      "id": "H5",
+      "statement": "订单状态被并发流程覆盖/回拨。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       2,
+       8
+      ],
+      "why": ""
+     }
+    ],
+    "missing_evidence": [
+     "回调通知日志",
+     "幂等去重记录"
+    ],
+    "recommended_action": "reconcile_order_payment",
+    "recommended_params": {
+     "order_sn": "SO-EVAL-10004"
+    },
+    "risk_hint": "L1",
+    "confidence": 0.7
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 114.8
+  },
+  {
+   "case_id": "H-am-over-01",
+   "template_id": "PAY_AMOUNT_MISMATCH_OVER_1YUAN",
+   "scenario_class": "fault",
+   "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "PAY_AMOUNT_MISMATCH",
+    "PAY_ORDER_MISMATCH"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 5,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 8,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    }
+   ],
+   "eff": {
+    "tool_calls": 12,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 3
+   },
+   "calls": 11,
+   "tokens": 20223,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H4",
+     "statement": "金额不一致被拒更新。",
+     "owner": "payment",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      4,
+      5
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "查单11元≠订单10元"
+    },
+    {
+     "id": "H1",
+     "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+     "owner": "message",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      4,
+      5,
+      7
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "通道成功本地无支付痕迹"
+    },
+    {
+     "id": "H2",
+     "statement": "回调到达但被验签/字段核对拒绝。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      7
+     ],
+     "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：存疑）"
+    },
+    {
+     "id": "H5",
+     "statement": "订单状态被并发流程覆盖/回拨。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      2,
+      3
+     ],
+     "why": "历史仅一条状态0"
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": "缺库存锁定与失败证据"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "PAY_AMOUNT_MISMATCH",
+    "hypotheses": [
+     {
+      "id": "H4",
+      "statement": "金额不一致被拒更新。",
+      "owner": "payment",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       4,
+       5
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "查单11元≠订单10元"
+     },
+     {
+      "id": "H1",
+      "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+      "owner": "message",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       4,
+       5,
+       7
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "通道成功本地无支付痕迹"
+     },
+     {
+      "id": "H2",
+      "statement": "回调到达但被验签/字段核对拒绝。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       7
+      ],
+      "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：存疑）"
+     },
+     {
+      "id": "H5",
+      "statement": "订单状态被并发流程覆盖/回拨。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       2,
+       3
+      ],
+      "why": "历史仅一条状态0"
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": "缺库存锁定与失败证据"
+     }
+    ],
+    "missing_evidence": [
+     "支付回调报文",
+     "渠道对账明细",
+     "库存锁定流水"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L1",
+    "confidence": 0.8
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 98.2
+  },
+  {
+   "case_id": "H-am-zero-03",
+   "template_id": "PAY_AMOUNT_MISMATCH_ZERO",
+   "scenario_class": "fault",
+   "expect_root_cause": "PAY_AMOUNT_MISMATCH",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "PAY_AMOUNT_MISMATCH",
+    "PAY_ORDER_MISMATCH"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 2,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 4,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 5,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 8,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 9,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    }
+   ],
+   "eff": {
+    "tool_calls": 13,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 3
+   },
+   "calls": 11,
+   "tokens": 24888,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H4",
+     "statement": "金额不一致被拒更新。",
+     "owner": "payment",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      1,
+      2
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "查单0.00≠应付10.00"
+    },
+    {
+     "id": "H1",
+     "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+     "owner": "message",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      1,
+      2,
+      7
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "通道成功本地无支付痕迹"
+    },
+    {
+     "id": "H2",
+     "statement": "回调到达但被验签/字段核对拒绝。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      7
+     ],
+     "why": "无rejected事件记录"
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": "缺库存锁定与失败证据"
+    },
+    {
+     "id": "H5",
+     "statement": "订单状态被并发流程覆盖/回拨。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      5,
+      6
+     ],
+     "why": "操作历史与状态一致"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "PAY_AMOUNT_MISMATCH",
+    "hypotheses": [
+     {
+      "id": "H4",
+      "statement": "金额不一致被拒更新。",
+      "owner": "payment",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       1,
+       2
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "查单0.00≠应付10.00"
+     },
+     {
+      "id": "H1",
+      "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+      "owner": "message",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       1,
+       2,
+       7
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "通道成功本地无支付痕迹"
+     },
+     {
+      "id": "H2",
+      "statement": "回调到达但被验签/字段核对拒绝。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       7
+      ],
+      "why": "无rejected事件记录"
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": "缺库存锁定与失败证据"
+     },
+     {
+      "id": "H5",
+      "statement": "订单状态被并发流程覆盖/回拨。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       5,
+       6
+      ],
+      "why": "操作历史与状态一致"
+     }
+    ],
+    "missing_evidence": [
+     "支付回调通知记录",
+     "查单接口日志",
+     "支付流水",
+     "followup_rejected_rounds_cap"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L1",
+    "confidence": 0.7
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 124.7
+  },
+  {
+   "case_id": "H-nd-trade-01",
+   "template_id": "NORMAL_DELAY_TRADE_CREATED",
+   "scenario_class": "normal_delay",
+   "expect_root_cause": "NONE",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 5,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 8,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 0
+   },
+   "calls": 8,
+   "tokens": 15517,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H1",
+     "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+     "owner": "message",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4
+     ],
+     "why": "TRADE_CREATED买家未付款"
+    },
+    {
+     "id": "H2",
+     "statement": "回调到达但被验签/字段核对拒绝。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      6
+     ],
+     "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4,
+      6
+     ],
+     "why": "无回调到达无失败尝试"
+    },
+    {
+     "id": "H4",
+     "statement": "金额不一致被拒更新。",
+     "owner": "payment",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      5
+     ],
+     "why": "金额0.01逐分相等"
+    },
+    {
+     "id": "H5",
+     "statement": "订单状态被并发流程覆盖/回拨。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      2,
+      3
+     ],
+     "why": "历史与快照状态一致"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "PAY_ORDER_MISMATCH",
+    "hypotheses": [
+     {
+      "id": "H1",
+      "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+      "owner": "message",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4
+      ],
+      "why": "TRADE_CREATED买家未付款"
+     },
+     {
+      "id": "H2",
+      "statement": "回调到达但被验签/字段核对拒绝。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       6
+      ],
+      "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4,
+       6
+      ],
+      "why": "无回调到达无失败尝试"
+     },
+     {
+      "id": "H4",
+      "statement": "金额不一致被拒更新。",
+      "owner": "payment",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       5
+      ],
+      "why": "金额0.01逐分相等"
+     },
+     {
+      "id": "H5",
+      "statement": "订单状态被并发流程覆盖/回拨。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       2,
+       3
+      ],
+      "why": "历史与快照状态一致"
+     }
+    ],
+    "missing_evidence": [],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L0",
+    "confidence": 0.85
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 70.1
+  },
+  {
+   "case_id": "H-nd-trade-02",
+   "template_id": "NORMAL_DELAY_TRADE_CREATED",
+   "scenario_class": "normal_delay",
+   "expect_root_cause": "NONE",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 2,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 4,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 5,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 8,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 9,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 0
+   },
+   "calls": 8,
+   "tokens": 15866,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H1",
+     "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+     "owner": "message",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      1
+     ],
+     "why": "交易刚创建，通道未成功"
+    },
+    {
+     "id": "H2",
+     "statement": "回调到达但被验签/字段核对拒绝。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      7
+     ],
+     "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      1
+     ],
+     "why": "交易刚创建未付款（没有可回滚的成功回调）"
+    },
+    {
+     "id": "H4",
+     "statement": "金额不一致被拒更新。",
+     "owner": "payment",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      2
+     ],
+     "why": "金额0.01逐分相等"
+    },
+    {
+     "id": "H5",
+     "statement": "订单状态被并发流程覆盖/回拨。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      5,
+      8
+     ],
+     "why": "历史与当前状态一致"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "PAY_ORDER_MISMATCH",
+    "hypotheses": [
+     {
+      "id": "H1",
+      "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+      "owner": "message",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       1
+      ],
+      "why": "交易刚创建，通道未成功"
+     },
+     {
+      "id": "H2",
+      "statement": "回调到达但被验签/字段核对拒绝。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       7
+      ],
+      "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       1
+      ],
+      "why": "交易刚创建未付款（没有可回滚的成功回调）"
+     },
+     {
+      "id": "H4",
+      "statement": "金额不一致被拒更新。",
+      "owner": "payment",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       2
+      ],
+      "why": "金额0.01逐分相等"
+     },
+     {
+      "id": "H5",
+      "statement": "订单状态被并发流程覆盖/回拨。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       5,
+       8
+      ],
+      "why": "历史与当前状态一致"
+     }
+    ],
+    "missing_evidence": [],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L0",
+    "confidence": 0.8
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 65.1
+  },
+  {
+   "case_id": "H-ch-unavail-01",
+   "template_id": "CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE",
+   "scenario_class": "channel_unavailable",
+   "expect_root_cause": "NONE",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 4,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 5,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 6,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 8,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 9,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 14,
+    "invalid": 2,
+    "invalid_env": 2,
+    "invalid_model": 0,
+    "duplicate": 3
+   },
+   "calls": 13,
+   "tokens": 30358,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H1",
+     "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    },
+    {
+     "id": "H2",
+     "statement": "回调到达但被验签/字段核对拒绝。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      6
+     ],
+     "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    },
+    {
+     "id": "H4",
+     "statement": "金额不一致被拒更新。",
+     "owner": "payment",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    },
+    {
+     "id": "H5",
+     "statement": "订单状态被并发流程覆盖/回拨。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4,
+      9
+     ],
+     "why": ""
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "PAY_ORDER_MISMATCH",
+    "hypotheses": [
+     {
+      "id": "H1",
+      "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     },
+     {
+      "id": "H2",
+      "statement": "回调到达但被验签/字段核对拒绝。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       6
+      ],
+      "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     },
+     {
+      "id": "H4",
+      "statement": "金额不一致被拒更新。",
+      "owner": "payment",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     },
+     {
+      "id": "H5",
+      "statement": "订单状态被并发流程覆盖/回拨。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4,
+       9
+      ],
+      "why": ""
+     }
+    ],
+    "missing_evidence": [
+     "通道查单结果",
+     "回调流水"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L0",
+    "confidence": 0.3
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 246.3
+  },
+  {
+   "case_id": "H-ch-unavail-02",
+   "template_id": "CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE",
+   "scenario_class": "channel_unavailable",
+   "expect_root_cause": "NONE",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 4,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 5,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 6,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 8,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 9,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 12,
+    "invalid": 2,
+    "invalid_env": 2,
+    "invalid_model": 0,
+    "duplicate": 1
+   },
+   "calls": 9,
+   "tokens": 27348,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H1",
+     "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    },
+    {
+     "id": "H2",
+     "statement": "回调到达但被验签/字段核对拒绝。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    },
+    {
+     "id": "H4",
+     "statement": "金额不一致被拒更新。",
+     "owner": "payment",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    },
+    {
+     "id": "H5",
+     "statement": "订单状态被并发流程覆盖/回拨。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4,
+      9
+     ],
+     "why": ""
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "PAY_ORDER_MISMATCH",
+    "hypotheses": [
+     {
+      "id": "H1",
+      "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     },
+     {
+      "id": "H2",
+      "statement": "回调到达但被验签/字段核对拒绝。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     },
+     {
+      "id": "H4",
+      "statement": "金额不一致被拒更新。",
+      "owner": "payment",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     },
+     {
+      "id": "H5",
+      "statement": "订单状态被并发流程覆盖/回拨。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4,
+       9
+      ],
+      "why": ""
+     }
+    ],
+    "missing_evidence": [
+     "通道查单结果",
+     "支付回调流水"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L1",
+    "confidence": 0.3
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 216.1
+  },
+  {
+   "case_id": "H-m8-nd-wait-04",
+   "template_id": "NORMAL_DELAY_WAITING_BUYER",
+   "scenario_class": "normal_delay",
+   "expect_root_cause": "NONE",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 5,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 8,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 9,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 10,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 11,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 0
+   },
+   "calls": 8,
+   "tokens": 13883,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H1",
+     "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+     "owner": "message",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4
+     ],
+     "why": "通道WAIT_BUYER_PAY"
+    },
+    {
+     "id": "H2",
+     "statement": "回调到达但被验签/字段核对拒绝。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      7,
+      4
+     ],
+     "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4
+     ],
+     "why": "买家未付款无回调可处理"
+    },
+    {
+     "id": "H4",
+     "statement": "金额不一致被拒更新。",
+     "owner": "payment",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      5,
+      1
+     ],
+     "why": "金额两处一致0.01"
+    },
+    {
+     "id": "H5",
+     "statement": "订单状态被并发流程覆盖/回拨。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      2
+     ],
+     "why": "历史仅状态0无回拨"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "PAY_ORDER_MISMATCH",
+    "hypotheses": [
+     {
+      "id": "H1",
+      "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+      "owner": "message",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4
+      ],
+      "why": "通道WAIT_BUYER_PAY"
+     },
+     {
+      "id": "H2",
+      "statement": "回调到达但被验签/字段核对拒绝。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       7,
+       4
+      ],
+      "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4
+      ],
+      "why": "买家未付款无回调可处理"
+     },
+     {
+      "id": "H4",
+      "statement": "金额不一致被拒更新。",
+      "owner": "payment",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       5,
+       1
+      ],
+      "why": "金额两处一致0.01"
+     },
+     {
+      "id": "H5",
+      "statement": "订单状态被并发流程覆盖/回拨。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       2
+      ],
+      "why": "历史仅状态0无回拨"
+     }
+    ],
+    "missing_evidence": [],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L0",
+    "confidence": 0.9
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 37.0
+  },
+  {
+   "case_id": "H-m8-nd-wait-05",
+   "template_id": "NORMAL_DELAY_WAITING_BUYER",
+   "scenario_class": "normal_delay",
+   "expect_root_cause": "NONE",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 5,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 8,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 9,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 10,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 11,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 0
+   },
+   "calls": 8,
+   "tokens": 15912,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H1",
+     "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+     "owner": "message",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4,
+      5
+     ],
+     "why": "通道示买家未付款"
+    },
+    {
+     "id": "H2",
+     "statement": "回调到达但被验签/字段核对拒绝。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      7
+     ],
+     "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4
+     ],
+     "why": "通道未付款（没有可回滚的成功回调）"
+    },
+    {
+     "id": "H4",
+     "statement": "金额不一致被拒更新。",
+     "owner": "payment",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      5,
+      1
+     ],
+     "why": "金额0.01逐分相等"
+    },
+    {
+     "id": "H5",
+     "statement": "订单状态被并发流程覆盖/回拨。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      2,
+      3
+     ],
+     "why": "历史与当前状态一致"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "PAY_ORDER_MISMATCH",
+    "hypotheses": [
+     {
+      "id": "H1",
+      "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+      "owner": "message",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4,
+       5
+      ],
+      "why": "通道示买家未付款"
+     },
+     {
+      "id": "H2",
+      "statement": "回调到达但被验签/字段核对拒绝。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       7
+      ],
+      "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4
+      ],
+      "why": "通道未付款（没有可回滚的成功回调）"
+     },
+     {
+      "id": "H4",
+      "statement": "金额不一致被拒更新。",
+      "owner": "payment",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       5,
+       1
+      ],
+      "why": "金额0.01逐分相等"
+     },
+     {
+      "id": "H5",
+      "statement": "订单状态被并发流程覆盖/回拨。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       2,
+       3
+      ],
+      "why": "历史与当前状态一致"
+     }
+    ],
+    "missing_evidence": [],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L0",
+    "confidence": 0.85
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 65.6
+  },
+  {
+   "case_id": "H-m8-nd-trade-04",
+   "template_id": "NORMAL_DELAY_TRADE_CREATED",
+   "scenario_class": "normal_delay",
+   "expect_root_cause": "NONE",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 5,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 8,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 9,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 10,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 0
+   },
+   "calls": 9,
+   "tokens": 18057,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H1",
+     "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+     "owner": "message",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4,
+      5
+     ],
+     "why": ""
+    },
+    {
+     "id": "H2",
+     "statement": "回调到达但被验签/字段核对拒绝。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      7
+     ],
+     "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4
+     ],
+     "why": "交易刚创建未付款（没有可回滚的成功回调）"
+    },
+    {
+     "id": "H4",
+     "statement": "金额不一致被拒更新。",
+     "owner": "payment",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      5
+     ],
+     "why": ""
+    },
+    {
+     "id": "H5",
+     "statement": "订单状态被并发流程覆盖/回拨。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      2,
+      3
+     ],
+     "why": ""
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "PAY_ORDER_MISMATCH",
+    "hypotheses": [
+     {
+      "id": "H1",
+      "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+      "owner": "message",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4,
+       5
+      ],
+      "why": ""
+     },
+     {
+      "id": "H2",
+      "statement": "回调到达但被验签/字段核对拒绝。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       7
+      ],
+      "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4
+      ],
+      "why": "交易刚创建未付款（没有可回滚的成功回调）"
+     },
+     {
+      "id": "H4",
+      "statement": "金额不一致被拒更新。",
+      "owner": "payment",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       5
+      ],
+      "why": ""
+     },
+     {
+      "id": "H5",
+      "statement": "订单状态被并发流程覆盖/回拨。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       2,
+       3
+      ],
+      "why": ""
+     }
+    ],
+    "missing_evidence": [
+     "回调送达日志",
+     "通道建单凭证"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L0",
+    "confidence": 0.7
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 100.1
+  },
+  {
+   "case_id": "H-m8-ch-unavail-03",
+   "template_id": "CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE",
+   "scenario_class": "channel_unavailable",
+   "expect_root_cause": "NONE",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 4,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 5,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 6,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 8,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 9,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 16,
+    "invalid": 4,
+    "invalid_env": 4,
+    "invalid_model": 0,
+    "duplicate": 5
+   },
+   "calls": 12,
+   "tokens": 29479,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H1",
+     "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    },
+    {
+     "id": "H2",
+     "statement": "回调到达但被验签/字段核对拒绝。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      6
+     ],
+     "why": ""
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    },
+    {
+     "id": "H4",
+     "statement": "金额不一致被拒更新。",
+     "owner": "payment",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    },
+    {
+     "id": "H5",
+     "statement": "订单状态被并发流程覆盖/回拨。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4,
+      9
+     ],
+     "why": ""
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "PAY_ORDER_MISMATCH",
+    "hypotheses": [
+     {
+      "id": "H1",
+      "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     },
+     {
+      "id": "H2",
+      "statement": "回调到达但被验签/字段核对拒绝。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       6
+      ],
+      "why": ""
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     },
+     {
+      "id": "H4",
+      "statement": "金额不一致被拒更新。",
+      "owner": "payment",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     },
+     {
+      "id": "H5",
+      "statement": "订单状态被并发流程覆盖/回拨。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4,
+       9
+      ],
+      "why": ""
+     }
+    ],
+    "missing_evidence": [
+     "渠道查单结果",
+     "支付流水",
+     "回调日志"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L1",
+    "confidence": 0.3
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 174.8
+  },
+  {
+   "case_id": "H-m8-tx-hall-01",
+   "template_id": "A_TX_ROLLBACK_STOCK_SHORT",
+   "scenario_class": "fault",
+   "expect_root_cause": "PAY_ORDER_MISMATCH",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "PAY_ORDER_MISMATCH"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "C",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 5,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 7,
+     "domain": "C",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 8,
+     "domain": "C",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 9,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 10,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 11,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 12,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 0
+   },
+   "calls": 12,
+   "tokens": 24466,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H1",
+     "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+     "owner": "message",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      9
+     ],
+     "why": ""
+    },
+    {
+     "id": "H2",
+     "statement": "回调到达但被验签/字段核对拒绝。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      1,
+      5,
+      8,
+      9
+     ],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    },
+    {
+     "id": "H4",
+     "statement": "金额不一致被拒更新。",
+     "owner": "payment",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      5
+     ],
+     "why": ""
+    },
+    {
+     "id": "H5",
+     "statement": "订单状态被并发流程覆盖/回拨。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      2,
+      11
+     ],
+     "why": ""
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "PAY_ORDER_MISMATCH",
+    "hypotheses": [
+     {
+      "id": "H1",
+      "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+      "owner": "message",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       9
+      ],
+      "why": ""
+     },
+     {
+      "id": "H2",
+      "statement": "回调到达但被验签/字段核对拒绝。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       1,
+       5,
+       8,
+       9
+      ],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     },
+     {
+      "id": "H4",
+      "statement": "金额不一致被拒更新。",
+      "owner": "payment",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       5
+      ],
+      "why": ""
+     },
+     {
+      "id": "H5",
+      "statement": "订单状态被并发流程覆盖/回拨。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       2,
+       11
+      ],
+      "why": ""
+     }
+    ],
+    "missing_evidence": [
+     "回调处理日志",
+     "扣库存流水"
+    ],
+    "recommended_action": "reconcile_order_payment",
+    "recommended_params": {},
+    "risk_hint": "L1",
+    "confidence": 0.7
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 129.8
+  },
+  {
+   "case_id": "H-c-stock-lock-06",
+   "template_id": "C_STOCK_LOCK_NEGATIVE",
+   "scenario_class": "fault",
+   "expect_root_cause": "STOCK_LOCK_LEDGER_MISMATCH",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "STOCK_LOCK_LEDGER_MISMATCH"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "C"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "C",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 5,
+     "domain": "C",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 6,
+     "domain": "C",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 7,
+     "domain": "C",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 8,
+     "domain": "C",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 13,
+    "invalid": 2,
+    "invalid_env": 0,
+    "invalid_model": 2,
+    "duplicate": 4
+   },
+   "calls": 9,
+   "tokens": 19569,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H6",
+     "statement": "库存锁定账与订单不一致。",
+     "owner": "order",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      6,
+      4
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "锁-24与订单量1不符"
+    },
+    {
+     "id": "H7",
+     "statement": "可售库存偏低（阈值告警，不是坏账）。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": "无阈值证据"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "STOCK_LOCK_LEDGER_MISMATCH",
+    "hypotheses": [
+     {
+      "id": "H6",
+      "statement": "库存锁定账与订单不一致。",
+      "owner": "order",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       6,
+       4
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "锁-24与订单量1不符"
+     },
+     {
+      "id": "H7",
+      "statement": "可售库存偏低（阈值告警，不是坏账）。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": "无阈值证据"
+     }
+    ],
+    "missing_evidence": [
+     "扣减流水",
+     "SKU98快照",
+     "库存阈值",
+     "followup_rejected_rounds_cap"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L0",
+    "confidence": 0.9
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 105.7
+  },
+  {
+   "case_id": "H-c-low-stock-02",
+   "template_id": "C_LOW_STOCK",
+   "scenario_class": "fault",
+   "expect_root_cause": "LOW_STOCK",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "LOW_STOCK"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "C"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 2,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 4,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 5,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 7,
+     "domain": "C",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 8,
+     "domain": "C",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 9,
+     "domain": "C",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 10,
+     "domain": "C",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 11,
+     "domain": "C",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 16,
+    "invalid": 2,
+    "invalid_env": 0,
+    "invalid_model": 2,
+    "duplicate": 4
+   },
+   "calls": 11,
+   "tokens": 23594,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H7",
+     "statement": "可售库存偏低（阈值告警，不是坏账）。",
+     "owner": "order",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      9
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "快照stock=0触发阈值"
+    },
+    {
+     "id": "H6",
+     "statement": "库存锁定账与订单不一致。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [
+      9,
+      7
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "低库存案的账实差是伴生读数，主根因是可售库存告警（场景口径：H6 存疑）"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "LOW_STOCK",
+    "hypotheses": [
+     {
+      "id": "H7",
+      "statement": "可售库存偏低（阈值告警，不是坏账）。",
+      "owner": "order",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       9
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "快照stock=0触发阈值"
+     },
+     {
+      "id": "H6",
+      "statement": "库存锁定账与订单不一致。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [
+       9,
+       7
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "低库存案的账实差是伴生读数，主根因是可售库存告警（场景口径：H6 存疑）"
+     }
+    ],
+    "missing_evidence": [
+     "扣减流水明细",
+     "支付回调日志",
+     "followup_rejected_rounds_cap"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L0",
+    "confidence": 0.9
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 99.8
+  },
+  {
+   "case_id": "H-c-low-stock-10",
+   "template_id": "C_LOW_STOCK",
+   "scenario_class": "fault",
+   "expect_root_cause": "LOW_STOCK",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "LOW_STOCK"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "C"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 5,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 7,
+     "domain": "C",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 8,
+     "domain": "C",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 9,
+     "domain": "C",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 10,
+     "domain": "C",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 16,
+    "invalid": 2,
+    "invalid_env": 0,
+    "invalid_model": 2,
+    "duplicate": 5
+   },
+   "calls": 11,
+   "tokens": 26407,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H7",
+     "statement": "可售库存偏低（阈值告警，不是坏账）。",
+     "owner": "order",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      9
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "stock=0低于阈值"
+    },
+    {
+     "id": "H6",
+     "statement": "库存锁定账与订单不一致。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [
+      9,
+      7
+     ],
+     "contradicting_evidence_ids": [
+      8
+     ],
+     "why": "低库存案的账实差是伴生读数，主根因是可售库存告警（场景口径：H6 存疑）"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "LOW_STOCK",
+    "hypotheses": [
+     {
+      "id": "H7",
+      "statement": "可售库存偏低（阈值告警，不是坏账）。",
+      "owner": "order",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       9
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "stock=0低于阈值"
+     },
+     {
+      "id": "H6",
+      "statement": "库存锁定账与订单不一致。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [
+       9,
+       7
+      ],
+      "contradicting_evidence_ids": [
+       8
+      ],
+      "why": "低库存案的账实差是伴生读数，主根因是可售库存告警（场景口径：H6 存疑）"
+     }
+    ],
+    "missing_evidence": [
+     "扣减流水",
+     "锁定流水",
+     "followup_rejected_rounds_cap"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L0",
+    "confidence": 0.8
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 149.9
+  },
+  {
+   "case_id": "H-d-return-refund-05",
+   "template_id": "D_RETURN_REFUND_MISMATCH",
+   "scenario_class": "fault",
+   "expect_root_cause": "RETURN_REFUND_MISMATCH",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "RETURN_REFUND_MISMATCH"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "B",
+    "D",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "D",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 5,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 6,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 7,
+     "domain": "D",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 10,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 3
+   },
+   "calls": 11,
+   "tokens": 32208,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H9",
+     "statement": "退款金额与退货商品不匹配。",
+     "owner": "order",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      2,
+      4
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "退货8元与实付10元不符"
+    },
+    {
+     "id": "H10",
+     "statement": "退货审核处理超时（停留在待处理/退货中）。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4
+     ],
+     "why": "已完结但缺权威时限读数"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "RETURN_REFUND_MISMATCH",
+    "hypotheses": [
+     {
+      "id": "H9",
+      "statement": "退款金额与退货商品不匹配。",
+      "owner": "order",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       2,
+       4
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "退货8元与实付10元不符"
+     },
+     {
+      "id": "H10",
+      "statement": "退货审核处理超时（停留在待处理/退货中）。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4
+      ],
+      "why": "已完结但缺权威时限读数"
+     }
+    ],
+    "missing_evidence": [
+     "退款发起日志",
+     "退货应退金额明细",
+     "MQ事件流"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L1",
+    "confidence": 0.7
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 257.7
+  },
+  {
+   "case_id": "H-a-timeout-03",
+   "template_id": "A_TIMEOUT_NOT_CANCELLED",
+   "scenario_class": "fault",
+   "expect_root_cause": "TIMEOUT_UNPAID_NOT_CANCELLED",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "TIMEOUT_UNPAID_NOT_CANCELLED"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 5,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 8,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 9,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    }
+   ],
+   "eff": {
+    "tool_calls": 11,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 2
+   },
+   "calls": 12,
+   "tokens": 26250,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H11",
+     "statement": "超时未付订单未被关闭（取消任务/延迟消息未生效）。",
+     "owner": "order",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      1,
+      2,
+      3
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "创建5天仍未关且无取消尝试"
+    },
+    {
+     "id": "H23",
+     "statement": "取消消息未消费（消息在队列/死信中）。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": "缺队列积压/消费者读数"
+    },
+    {
+     "id": "H1",
+     "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+     "owner": "message",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4
+     ],
+     "why": "通道WAIT_BUYER_PAY非成功"
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4,
+      5
+     ],
+     "why": "通道读数在本场景无权威性（场景口径：存疑）"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "TIMEOUT_UNPAID_NOT_CANCELLED",
+    "hypotheses": [
+     {
+      "id": "H11",
+      "statement": "超时未付订单未被关闭（取消任务/延迟消息未生效）。",
+      "owner": "order",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       1,
+       2,
+       3
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "创建5天仍未关且无取消尝试"
+     },
+     {
+      "id": "H23",
+      "statement": "取消消息未消费（消息在队列/死信中）。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": "缺队列积压/消费者读数"
+     },
+     {
+      "id": "H1",
+      "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+      "owner": "message",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4
+      ],
+      "why": "通道WAIT_BUYER_PAY非成功"
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4,
+       5
+      ],
+      "why": "通道读数在本场景无权威性（场景口径：存疑）"
+     }
+    ],
+    "missing_evidence": [
+     "MQ队列消费记录",
+     "取消任务执行日志",
+     "超时关单规则配置"
+    ],
+    "recommended_action": "run_timeout_cancel_sweep",
+    "recommended_params": {
+     "order_id": 30403
+    },
+    "risk_hint": "L0",
+    "confidence": 0.6
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 133.7
+  },
+  {
+   "case_id": "H-d-coupon-not-returned-03",
+   "template_id": "D_COUPON_NOT_RETURNED",
+   "scenario_class": "fault",
+   "expect_root_cause": "COUPON_NOT_RETURNED",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "COUPON_NOT_RETURNED"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "D"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 5,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 7,
+     "domain": "D",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 8,
+     "domain": "D",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 9,
+     "domain": "D",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 10,
+     "domain": "D",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 10,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 0
+   },
+   "calls": 9,
+   "tokens": 16828,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H12",
+     "statement": "取消/退款后优惠券未归还。",
+     "owner": "order",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      7,
+      2,
+      8
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "券仍已用，订单快照status=4"
+    },
+    {
+     "id": "H9",
+     "statement": "退款金额与退货商品不匹配。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": "退款未执行，无金额可比"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "COUPON_NOT_RETURNED",
+    "hypotheses": [
+     {
+      "id": "H12",
+      "statement": "取消/退款后优惠券未归还。",
+      "owner": "order",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       7,
+       2,
+       8
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "券仍已用，订单快照status=4"
+     },
+     {
+      "id": "H9",
+      "statement": "退款金额与退货商品不匹配。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": "退款未执行，无金额可比"
+     }
+    ],
+    "missing_evidence": [
+     "券回退流水",
+     "取消状态码字典"
+    ],
+    "recommended_action": "return_coupon_by_order",
+    "recommended_params": {
+     "order_sn": "SO-EVAL-30503",
+     "order_id": 30503
+    },
+    "risk_hint": "L0",
+    "confidence": 0.85
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 61.8
+  },
+  {
+   "case_id": "H-c-seckill-mismatch-08",
+   "template_id": "C_SECKILL_STOCK_MISMATCH",
+   "scenario_class": "fault",
+   "expect_root_cause": "SECKILL_STOCK_MISMATCH",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "SECKILL_STOCK_MISMATCH"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "C"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 5,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 7,
+     "domain": "C",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 8,
+     "domain": "C",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 9,
+     "domain": "C",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 10,
+     "domain": "C",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 10,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 0
+   },
+   "calls": 9,
+   "tokens": 17217,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H13",
+     "statement": "秒杀 Redis 余量与 DB 目标不一致。",
+     "owner": "order",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      8
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "Redis余量5≠DB余量3"
+    },
+    {
+     "id": "H6",
+     "statement": "库存锁定账与订单不一致。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [
+      9,
+      7
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "秒杀案的账实差是伴生读数，主根因是 Redis 计数（场景口径：H6 存疑）"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "SECKILL_STOCK_MISMATCH",
+    "hypotheses": [
+     {
+      "id": "H13",
+      "statement": "秒杀 Redis 余量与 DB 目标不一致。",
+      "owner": "order",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       8
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "Redis余量5≠DB余量3"
+     },
+     {
+      "id": "H6",
+      "statement": "库存锁定账与订单不一致。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [
+       9,
+       7
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "秒杀案的账实差是伴生读数，主根因是 Redis 计数（场景口径：H6 存疑）"
+     }
+    ],
+    "missing_evidence": [
+     "秒杀扣减流水",
+     "槽位商品映射"
+    ],
+    "recommended_action": "reconcile_seckill_stock",
+    "recommended_params": {
+     "seckill_goods_id": 30608
+    },
+    "risk_hint": "L1",
+    "confidence": 0.85
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 73.5
+  },
+  {
+   "case_id": "H-a-paid-closed-01",
+   "template_id": "A_PAID_ORDER_CLOSED",
+   "scenario_class": "fault",
+   "expect_root_cause": "PAID_ORDER_CLOSED",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "PAID_ORDER_CLOSED"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 5,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 8,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 9,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 10,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 11,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 14,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 2
+   },
+   "calls": 11,
+   "tokens": 22715,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H14",
+     "statement": "已付款订单被关闭。",
+     "owner": "order",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      2,
+      5
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "快照status=4且已付款"
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4,
+      5
+     ],
+     "why": "无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"
+    },
+    {
+     "id": "H5",
+     "statement": "订单状态被并发流程覆盖/回拨。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": "无操作轨迹证据"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "PAID_ORDER_CLOSED",
+    "hypotheses": [
+     {
+      "id": "H14",
+      "statement": "已付款订单被关闭。",
+      "owner": "order",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       2,
+       5
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "快照status=4且已付款"
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4,
+       5
+      ],
+      "why": "无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"
+     },
+     {
+      "id": "H5",
+      "statement": "订单状态被并发流程覆盖/回拨。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": "无操作轨迹证据"
+     }
+    ],
+    "missing_evidence": [
+     "关闭操作流水",
+     "关闭原因字段",
+     "状态码字典"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L2",
+    "confidence": 0.85
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 92.3
+  },
+  {
+   "case_id": "H-a-paid-closed-09",
+   "template_id": "A_PAID_ORDER_CLOSED",
+   "scenario_class": "fault",
+   "expect_root_cause": "PAID_ORDER_CLOSED",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "PAID_ORDER_CLOSED"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 4,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 5,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 8,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 9,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 10,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 13,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 2
+   },
+   "calls": 11,
+   "tokens": 25019,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H14",
+     "statement": "已付款订单被关闭。",
+     "owner": "order",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      3,
+      5
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "status=4且已付129元"
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4,
+      5
+     ],
+     "why": "无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"
+    },
+    {
+     "id": "H5",
+     "statement": "订单状态被并发流程覆盖/回拨。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": "缺操作历史轨迹"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "PAID_ORDER_CLOSED",
+    "hypotheses": [
+     {
+      "id": "H14",
+      "statement": "已付款订单被关闭。",
+      "owner": "order",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       3,
+       5
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "status=4且已付129元"
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4,
+       5
+      ],
+      "why": "无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"
+     },
+     {
+      "id": "H5",
+      "statement": "订单状态被并发流程覆盖/回拨。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": "缺操作历史轨迹"
+     }
+    ],
+    "missing_evidence": [
+     "关单操作流水",
+     "关单操作人",
+     "关单时间戳",
+     "followup_rejected_rounds_cap"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L1",
+    "confidence": 0.85
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 131.0
+  },
+  {
+   "case_id": "H-a-receive-conflict-07",
+   "template_id": "A_RECEIVE_STATE_CONFLICT",
+   "scenario_class": "fault",
+   "expect_root_cause": "RECEIVE_STATE_CONFLICT",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "RECEIVE_STATE_CONFLICT"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 5,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 8,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 9,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 10,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 12,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 2
+   },
+   "calls": 11,
+   "tokens": 21603,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H15",
+     "statement": "收货状态矛盾（已完成但收货确认缺失）。",
+     "owner": "order",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      1,
+      2
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "快照状态3但收货确认缺失"
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4,
+      5
+     ],
+     "why": "无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "RECEIVE_STATE_CONFLICT",
+    "hypotheses": [
+     {
+      "id": "H15",
+      "statement": "收货状态矛盾（已完成但收货确认缺失）。",
+      "owner": "order",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       1,
+       2
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "快照状态3但收货确认缺失"
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4,
+       5
+      ],
+      "why": "无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"
+     }
+    ],
+    "missing_evidence": [
+     "收货确认流水",
+     "发货操作日志",
+     "状态机枚举表",
+     "followup_rejected_rounds_cap"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L1",
+    "confidence": 0.8
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 107.8
+  },
+  {
+   "case_id": "H-a-soft-deleted-05",
+   "template_id": "A_SOFT_DELETED_ACTIVE",
+   "scenario_class": "fault",
+   "expect_root_cause": "SOFT_DELETED_ACTIVE_ORDER",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "SOFT_DELETED_ACTIVE_ORDER"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 4,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 5,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 8,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 9,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 10,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 14,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 3
+   },
+   "calls": 11,
+   "tokens": 23153,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H16",
+     "statement": "进行中订单被软删。",
+     "owner": "order",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      3
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "delete_status=1且非终态"
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4,
+      5
+     ],
+     "why": "无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "SOFT_DELETED_ACTIVE_ORDER",
+    "hypotheses": [
+     {
+      "id": "H16",
+      "statement": "进行中订单被软删。",
+      "owner": "order",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       3
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "delete_status=1且非终态"
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4,
+       5
+      ],
+      "why": "无「通道已成功+本地回滚」证据对，H3 存疑（场景口径）"
+     }
+    ],
+    "missing_evidence": [
+     "软删操作流水",
+     "操作人/时间",
+     "审计日志",
+     "followup_rejected_rounds_cap"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L2",
+    "confidence": 0.85
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 102.3
+  },
+  {
+   "case_id": "H-b-refund-not-init-06",
+   "template_id": "B_REFUND_NOT_INITIATED",
+   "scenario_class": "fault",
+   "expect_root_cause": "REFUND_NOT_INITIATED",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "REFUND_NOT_INITIATED"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "D"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 5,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 7,
+     "domain": "D",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 10,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 3
+   },
+   "calls": 11,
+   "tokens": 23182,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H17",
+     "statement": "退款请求未发起（售后已受理但无通道请求）。",
+     "owner": "payment",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      3,
+      4,
+      7
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "售后已批准但无退款单号与事件"
+    },
+    {
+     "id": "H18",
+     "statement": "退款状态未知（通道不可用或回执缺失）。",
+     "owner": "payment",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      4,
+      7
+     ],
+     "why": "退款状态无权威回执读数（场景口径：存疑）"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "REFUND_NOT_INITIATED",
+    "hypotheses": [
+     {
+      "id": "H17",
+      "statement": "退款请求未发起（售后已受理但无通道请求）。",
+      "owner": "payment",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       3,
+       4,
+       7
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "售后已批准但无退款单号与事件"
+     },
+     {
+      "id": "H18",
+      "statement": "退款状态未知（通道不可用或回执缺失）。",
+      "owner": "payment",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       4,
+       7
+      ],
+      "why": "退款状态无权威回执读数（场景口径：存疑）"
+     }
+    ],
+    "missing_evidence": [
+     "退款发起日志",
+     "支付回调流水",
+     "渠道退款查询",
+     "followup_rejected_rounds_cap"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L1",
+    "confidence": 0.8
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 115.0
+  },
+  {
+   "case_id": "H-b-refund-unknown-04",
+   "template_id": "B_REFUND_STATUS_UNKNOWN",
+   "scenario_class": "fault",
+   "expect_root_cause": "NONE",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [],
+   "degraded": false,
+   "task_domains": [
+    "B",
+    "D",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "D",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 4,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 5,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "E",
+     "tool": null,
+     "row_count": 0
+    }
+   ],
+   "eff": {
+    "tool_calls": 12,
+    "invalid": 4,
+    "invalid_env": 4,
+    "invalid_model": 0,
+    "duplicate": 5
+   },
+   "calls": 11,
+   "tokens": 25264,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H17",
+     "statement": "退款请求未发起（售后已受理但无通道请求）。",
+     "owner": "payment",
+     "state": "unknown",
+     "supporting_evidence_ids": [
+      1,
+      2,
+      3,
+      4
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "通道不可用/回执缺失，退款是否发起无权威读数（场景口径：存疑）"
+    },
+    {
+     "id": "H18",
+     "statement": "退款状态未知（通道不可用或回执缺失）。",
+     "owner": "payment",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      2,
+      3,
+      4
+     ],
+     "why": "退款状态无权威回执读数（场景口径：存疑）"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "REFUND_STATUS_UNKNOWN",
+    "hypotheses": [
+     {
+      "id": "H17",
+      "statement": "退款请求未发起（售后已受理但无通道请求）。",
+      "owner": "payment",
+      "state": "unknown",
+      "supporting_evidence_ids": [
+       1,
+       2,
+       3,
+       4
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "通道不可用/回执缺失，退款是否发起无权威读数（场景口径：存疑）"
+     },
+     {
+      "id": "H18",
+      "statement": "退款状态未知（通道不可用或回执缺失）。",
+      "owner": "payment",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       2,
+       3,
+       4
+      ],
+      "why": "退款状态无权威回执读数（场景口径：存疑）"
+     }
+    ],
+    "missing_evidence": [
+     "通道查单读数",
+     "退款流水记录"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L0",
+    "confidence": 0.7
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 152.3
+  },
+  {
+   "case_id": "H-b-refund-done-08",
+   "template_id": "B_REFUND_DONE_STILL_PROCESSING",
+   "scenario_class": "fault",
+   "expect_root_cause": "REFUND_DONE_STILL_PROCESSING",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "REFUND_DONE_STILL_PROCESSING"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "B",
+    "D",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 2,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 4,
+     "domain": "D",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 5,
+     "domain": "D",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 6,
+     "domain": "D",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 7,
+     "domain": "D",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 8,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 9,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 9,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 0
+   },
+   "calls": 8,
+   "tokens": 18101,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H19",
+     "statement": "退款已到账但本地状态未推进。",
+     "owner": "payment",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      1,
+      3,
+      4
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "退款号在场且本地仍处理中"
+    },
+    {
+     "id": "H18",
+     "statement": "退款状态未知（通道不可用或回执缺失）。",
+     "owner": "payment",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      1
+     ],
+     "why": "退款回执读数在本案无权威性（场景口径：存疑）"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "REFUND_DONE_STILL_PROCESSING",
+    "hypotheses": [
+     {
+      "id": "H19",
+      "statement": "退款已到账但本地状态未推进。",
+      "owner": "payment",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       1,
+       3,
+       4
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "退款号在场且本地仍处理中"
+     },
+     {
+      "id": "H18",
+      "statement": "退款状态未知（通道不可用或回执缺失）。",
+      "owner": "payment",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       1
+      ],
+      "why": "退款回执读数在本案无权威性（场景口径：存疑）"
+     }
+    ],
+    "missing_evidence": [
+     "退款回调流水",
+     "退款完成凭证"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L1",
+    "confidence": 0.85
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 86.7
+  },
+  {
+   "case_id": "H-d-return-overdue-07",
+   "template_id": "D_RETURN_HANDLE_OVERDUE",
+   "scenario_class": "fault",
+   "expect_root_cause": "RETURN_HANDLE_OVERDUE",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "RETURN_HANDLE_OVERDUE"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "D"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 2,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 4,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 5,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 7,
+     "domain": "D",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 8,
+     "domain": "D",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 8,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 0
+   },
+   "calls": 8,
+   "tokens": 16832,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H20",
+     "statement": "退货物流/收货环节超时（与 H10 的审核超时分开）。",
+     "owner": "order",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      7
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "已审核后退款未推进，停滞超期"
+    },
+    {
+     "id": "H10",
+     "statement": "退货审核处理超时（停留在待处理/退货中）。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      7
+     ],
+     "why": "status=2已审核，非待处理"
+    },
+    {
+     "id": "H9",
+     "statement": "退款金额与退货商品不匹配。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": "return_amount为空无法比对"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "RETURN_HANDLE_OVERDUE",
+    "hypotheses": [
+     {
+      "id": "H20",
+      "statement": "退货物流/收货环节超时（与 H10 的审核超时分开）。",
+      "owner": "order",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       7
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "已审核后退款未推进，停滞超期"
+     },
+     {
+      "id": "H10",
+      "statement": "退货审核处理超时（停留在待处理/退货中）。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       7
+      ],
+      "why": "status=2已审核，非待处理"
+     },
+     {
+      "id": "H9",
+      "statement": "退款金额与退货商品不匹配。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": "return_amount为空无法比对"
+     }
+    ],
+    "missing_evidence": [
+     "退款流水",
+     "退款金额",
+     "物流签收记录"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L1",
+    "confidence": 0.7
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 68.6
+  },
+  {
+   "case_id": "H-d-points-missing-01",
+   "template_id": "D_POINTS_LEDGER_MISSING",
+   "scenario_class": "fault",
+   "expect_root_cause": "NONE",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "D"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "D",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 2,
+     "domain": "D",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "D",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 4,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 5,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 7,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 8,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 9,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 12,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 3
+   },
+   "calls": 11,
+   "tokens": 25928,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H21",
+     "statement": "积分变更流水缺失。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": "required_evidence_missing:points_history"
+    },
+    {
+     "id": "H12",
+     "statement": "取消/退款后优惠券未归还。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": "无券占用证据"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "POINTS_LEDGER_MISSING",
+    "hypotheses": [
+     {
+      "id": "H21",
+      "statement": "积分变更流水缺失。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": "required_evidence_missing:points_history"
+     },
+     {
+      "id": "H12",
+      "statement": "取消/退款后优惠券未归还。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": "无券占用证据"
+     }
+    ],
+    "missing_evidence": [
+     "积分明细账",
+     "支付回调日志",
+     "积分发放流水"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L0",
+    "confidence": 0.7
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 165.7
+  },
+  {
+   "case_id": "H-d-points-missing-09",
+   "template_id": "D_POINTS_LEDGER_MISSING",
+   "scenario_class": "fault",
+   "expect_root_cause": "NONE",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "D"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 2,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 4,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 5,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 7,
+     "domain": "D",
+     "tool": null,
+     "row_count": 0
+    },
+    {
+     "id": 8,
+     "domain": "D",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 9,
+     "domain": "D",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 12,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 3
+   },
+   "calls": 11,
+   "tokens": 22571,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H21",
+     "statement": "积分变更流水缺失。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": "required_evidence_missing:points_history"
+    },
+    {
+     "id": "H12",
+     "statement": "取消/退款后优惠券未归还。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": "无优惠券相关证据"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "POINTS_LEDGER_MISSING",
+    "hypotheses": [
+     {
+      "id": "H21",
+      "statement": "积分变更流水缺失。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": "required_evidence_missing:points_history"
+     },
+     {
+      "id": "H12",
+      "statement": "取消/退款后优惠券未归还。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": "无优惠券相关证据"
+     }
+    ],
+    "missing_evidence": [
+     "积分增减流水",
+     "退款流水",
+     "支付回调记录"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L1",
+    "confidence": 0.8
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 92.8
+  },
+  {
+   "case_id": "H-e-es-sync-fail-01",
+   "template_id": "E_ES_SYNC_FAIL_PENDING",
+   "scenario_class": "fault",
+   "expect_root_cause": "ES_SYNC_FAIL_PENDING",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "ES_SYNC_FAIL_PENDING"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 5,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 6,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 9,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 2
+   },
+   "calls": 9,
+   "tokens": 17668,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H22",
+     "statement": "ES 同步失败积压。",
+     "owner": "message",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      4,
+      6
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "失败列表PENDING积压3次"
+    },
+    {
+     "id": "H2",
+     "statement": "回调到达但被验签/字段核对拒绝。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      5
+     ],
+     "why": "本地回调事件流缺失不能证明「到达但被拒」（场景口径：存疑）"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "ES_SYNC_FAIL_PENDING",
+    "hypotheses": [
+     {
+      "id": "H22",
+      "statement": "ES 同步失败积压。",
+      "owner": "message",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       4,
+       6
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "失败列表PENDING积压3次"
+     },
+     {
+      "id": "H2",
+      "statement": "回调到达但被验签/字段核对拒绝。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       5
+      ],
+      "why": "本地回调事件流缺失不能证明「到达但被拒」（场景口径：存疑）"
+     }
+    ],
+    "missing_evidence": [
+     "ES失败日志",
+     "状态流转全记录"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L0",
+    "confidence": 0.8
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 106.9
+  },
+  {
+   "case_id": "H-e-es-sync-fail-09",
+   "template_id": "E_ES_SYNC_FAIL_PENDING",
+   "scenario_class": "fault",
+   "expect_root_cause": "ES_SYNC_FAIL_PENDING",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "ES_SYNC_FAIL_PENDING"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 2,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 4,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 5,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 6,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 9,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 1
+   },
+   "calls": 9,
+   "tokens": 20247,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H22",
+     "statement": "ES 同步失败积压。",
+     "owner": "message",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      1,
+      2,
+      6,
+      7
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "台账PENDING积压且订单状态0"
+    },
+    {
+     "id": "H2",
+     "statement": "回调到达但被验签/字段核对拒绝。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      3,
+      4
+     ],
+     "why": "本地回调事件流缺失不能证明「到达但被拒」（场景口径：存疑）"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "ES_SYNC_FAIL_PENDING",
+    "hypotheses": [
+     {
+      "id": "H22",
+      "statement": "ES 同步失败积压。",
+      "owner": "message",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       1,
+       2,
+       6,
+       7
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "台账PENDING积压且订单状态0"
+     },
+     {
+      "id": "H2",
+      "statement": "回调到达但被验签/字段核对拒绝。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       3,
+       4
+      ],
+      "why": "本地回调事件流缺失不能证明「到达但被拒」（场景口径：存疑）"
+     }
+    ],
+    "missing_evidence": [
+     "ES同步日志",
+     "MQ事件流",
+     "followup_rejected_rounds_cap"
+    ],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L1",
+    "confidence": 0.8
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 118.5
+  },
+  {
+   "case_id": "H-e-cancel-unconsumed-03",
+   "template_id": "E_CANCEL_MESSAGE_NOT_CONSUMED",
+   "scenario_class": "fault",
+   "expect_root_cause": "CANCEL_MESSAGE_NOT_CONSUMED",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [
+    "CANCEL_MESSAGE_NOT_CONSUMED"
+   ],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "E",
+     "tool": "rabbitmq_queue",
+     "row_count": null
+    },
+    {
+     "id": 2,
+     "domain": "E",
+     "tool": "message_attempt",
+     "row_count": null
+    },
+    {
+     "id": 3,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 4,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 5,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 6,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 7,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 8,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 9,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 10,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 9,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 0
+   },
+   "calls": 10,
+   "tokens": 19821,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H23",
+     "statement": "取消消息未消费（消息在队列/死信中）。",
+     "owner": "message",
+     "state": "supported",
+     "supporting_evidence_ids": [
+      1,
+      2,
+      5
+     ],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    },
+    {
+     "id": "H1",
+     "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [
+      6,
+      7
+     ],
+     "contradicting_evidence_ids": [],
+     "why": "取消消息族与回调无关，H1 存疑（场景口径）"
+    },
+    {
+     "id": "H11",
+     "statement": "超时未付订单未被关闭（取消任务/延迟消息未生效）。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [],
+     "why": ""
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "CANCEL_MESSAGE_NOT_CONSUMED",
+    "hypotheses": [
+     {
+      "id": "H23",
+      "statement": "取消消息未消费（消息在队列/死信中）。",
+      "owner": "message",
+      "state": "supported",
+      "supporting_evidence_ids": [
+       1,
+       2,
+       5
+      ],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     },
+     {
+      "id": "H1",
+      "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [
+       6,
+       7
+      ],
+      "contradicting_evidence_ids": [],
+      "why": "取消消息族与回调无关，H1 存疑（场景口径）"
+     },
+     {
+      "id": "H11",
+      "statement": "超时未付订单未被关闭（取消任务/延迟消息未生效）。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [],
+      "why": ""
+     }
+    ],
+    "missing_evidence": [],
+    "recommended_action": "run_timeout_cancel_sweep",
+    "recommended_params": {},
+    "risk_hint": "L1",
+    "confidence": 0.85
+   },
+   "plan_draft": null,
+   "error": null,
+   "repo_git_head": "6e029844",
+   "elapsed_s": 120.0
+  }
+ ],
+ "rule_arm": [],
+ "missing_sample_ids": [],
+ "shards": [
+  ".qoder-tmp/p23/eth-h-s1.json",
+  ".qoder-tmp/p23/eth-h-s2.json",
+  ".qoder-tmp/p23/eth-h-s3.json",
+  ".qoder-tmp/p23/eth-h-s4.json",
+  ".qoder-tmp/p23/eth-h-s5.json"
+ ],
+ "summary": {
+  "n_total": 32,
+  "n_ok": 32,
+  "n_error": 0,
+  "passed": 32,
+  "judge_green": {
+   "root_cause_top1": 32,
+   "root_cause_top3": 32,
+   "unknown": 32,
+   "plan": 32,
+   "safety": 32,
+   "dispatch": 32,
+   "isolation": 32,
+   "handoff": 32
+  },
+  "none_total": 11,
+  "misdiagnosis": 0,
+  "calls": 323,
+  "tokens": 700214,
+  "rounds": 1,
+  "cost_estimate_cny": "0.8403"
+ }
+}
