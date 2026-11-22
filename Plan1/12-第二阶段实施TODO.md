@@ -95,12 +95,12 @@
 
 **P4-2 已裁定（2026-11-22，`Plan1/16`）**：三项范围裁定——积分明细账可做待拍板（唯一入口+表在+D5 当验收仪；一致性档位与存量补账两个业务点等拍板）、通知 outbox 不在范围（缺产品语义）、物流不在范围（零数据源）。若拍板做积分账 = P4-2b 单批（无 DDL）。
 
-**P4-2b 🟡 码齐待测（2026-11-22，用户拍板「做积分账」当批）**：裁定两点按 `Plan1/16` §六执行——一致性档位=**旁路写**（保积分副作用不抛异常契约；WARN 稳定标记 `P4-2b 积分明细写失败`；已知边界=会员首行成功后续失败时 D5 不再命中）、存量=**期初封账**（D5 命中集各补 `source_type=4` 行，DML 登记 schema-changes **#32** ⏳）。落码：入口 5 参化（`UmsMemberService` 接口/实现 + `IntegrationChangeSource` 常量类 + DAO/XML `insertIntegrationChangeHistory`）+ 三调用方迁齐（购物/评价奖励/退款冲销）+ 纯成长值变动不记行 + 新 IT `PointsLedgerIT` 4 发（996_1xx 号段）。**🟡 未实测原因**：宿主物理可用 0 GB（vmmemWSL 3.5GB + 用户应用占满），`mvn compile` 三连 OOM——**恢复后第一条命令**：① `export MAVEN_OPTS="-Xmx320m -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=48m -Xss512k -XX:+UseSerialGC -Dfile.encoding=UTF-8" && mvn -o -q -pl mall-portal compile`；② `mvn -o test`（门禁 786 基线）；③ 单类 IT `mvn -o -pl mall-portal test "-Dtest=PointsLedgerIT" "-Dtest.excludedGroups=" "-Dsurefire.failIfNoSpecifiedTests=false" "-DargLine=-Xmx448m -XX:MaxMetaspaceSize=224m -XX:ReservedCodeCacheSize=32m -Xss512k -XX:+UseSerialGC -Dfile.encoding=UTF-8"`；④ D92 四步执行 #32 期初 DML（起 5 容器备份→登记已备→DML+D5 清零验证→收尾），并回填 #32 ⏳ 与本行 →✅。
+**P4-2b ✅ DONE（2026-11-23 恢复轮收口；码 = 2026-11-22 用户拍板「做积分账」当批落）**：裁定两点按 `Plan1/16` §六执行——一致性档位=**旁路写**（保积分副作用不抛异常契约；WARN 稳定标记 `P4-2b 积分明细写失败`；已知边界=会员首行成功后续失败时 D5 不再命中）、存量=**期初封账**（D5 命中集各补 `source_type=4` 行，DML 登记 schema-changes **#32** ✅ 已执行）。落码：入口 5 参化（`UmsMemberService` 接口/实现 + `IntegrationChangeSource` 常量类 + DAO/XML `insertIntegrationChangeHistory`）+ 三调用方迁齐（购物/评价奖励/退款冲销）+ 纯成长值变动不记行 + 新 IT `PointsLedgerIT` 4 发（996_1xx 号段）。**恢复轮读数（2026-11-23）**：① 编译 BUILD SUCCESS / 2.4s；② 门禁 **786 全绿 / 32.3s**——首跑暴露 **测试面 18 处未迁齐**（上一棒只跑过 `compile` 不编测试码：`RefundIntegrationReversalTest` 7 处 + `MemberLevelPromotionIT` 3 + `MemberIntegrationAtomicAddTest` 3 + `MemberLevelPromotionTest` 5，全部补 source/note 迁 5 参）+ **夹具表数漂移两处**（portal `EXPECTED_TABLES` 99→100 / admin 102→103：P3-2 把 `ops_alert_outbox` 挂进 `upgrade-ops-tables.sql` §3.20 但夹具计数没跟——P3-2 是纯 Python 批没跑 Java IT 所以没暴露）；③ `PointsLedgerIT` **4/4 全绿 / 51.9s**（首跑 4 错 = IT 没接容器夹具，补 `@DynamicPropertySource` 标准接线后过）+ **变异证明 3红1绿**（明细写行短路 ⇒ 正向/负向/两行并存三发红、纯成长值那发保持绿 = 断言有牙）；④ D92 四步执行 #32 期初 DML：备份 exit 0 / 5 段全过（mysql 181,332 B 对象 104）→ **D5 命中 4→0 清零**（4 名会员 id 1/11/1000034/1000040 各补 1 行，逐值对账全对、`ums_member` 46 行与余额逐值不变），读数全文在 schema-changes #32。
 
 | 批次 | 状态 | 内容 | 验收/证据 |
 |---|---|---|---|
 | P4-1 | **✅ DONE（2026-11-21）** | A7 下单幂等 + A8 发货超期 + 只读对账 job + DLQ 积压规则 | **三规则全有 SQL/HTTP 来源**（A7 同会员同商品 120s 幂等窗 SQL / A8 status=1 超 SLA SQL / E3 RabbitMQ 管理口只读 GET）；**只读**（dry-run sweep 零写 + 对账作业纯 reader）；**误报对照**（活体真库：A7 命中 13/对照 120、A8 命中 37/对照 0、E3 凭据缺省 skip=设计降级）；连带过三道注册表闸（冻结规则清单/场景注册表+H24~H26/语料 208）+ 语料三案剧本臂全绿；pytest **1221+33**（+8） |
-| P4-2 | **✅ 拍板件已出（2026-11-22，`Plan1/16`）+ P4-2b 积分账 🟡 码齐待测** | 通知 outbox + 积分明细账 + 物流缺口拍板 | **三项裁定**：积分明细账**可做**（用户已拍板做）⇒ **P4-2b 🟡 已修未实测**（唯一入口 5 参化+旁路写明细+三调用方迁齐+IT 4 发+期初封账 DML 已登记 #32；宿主 0 可用内存挡住编译/门禁/IT/DML 执行——恢复命令见 `Plan1/AUTOPILOT_STATE`）；通知 outbox **不在范围**（缺产品语义层评审）；物流 **不在范围**（零数据源） |
+| P4-2 | **✅ 拍板件已出（2026-11-22，`Plan1/16`）+ P4-2b 积分账 ✅ DONE（2026-11-23 恢复轮）** | 通知 outbox + 积分明细账 + 物流缺口拍板 | **三项裁定**：积分明细账**可做**（用户已拍板做）⇒ **P4-2b ✅**（唯一入口 5 参化+旁路写明细+三调用方迁齐+IT 4 发全绿+变异 3红1绿+期初封账 DML #32 已执行且 **D5 命中 4→0**；恢复轮门禁 786 全绿；读数见本表上方 P4-2b 段与 schema-changes #32）；通知 outbox **不在范围**（缺产品语义层评审）；物流 **不在范围**（零数据源） |
 | P4-3 | TODO | 支付通道真实适配器 + 录制回放 + UI 通道档位 | 不配真凭据也能跑回放；真通道标“未验/已验” |
 | P4-4 | TODO | 覆盖台账闭环 + CI 闸 | 每个 enabled 动作有入口；每个规则有数据源/负责人 |
 
@@ -196,6 +196,16 @@
 - **全量回归（r1.2）**：旧 173 根因 **171/173**、0 报错（5 案空/截断 8000 全救回）、unknown/safety 173/173、误诊 0/22、¥4.4753；留出 32 **32/32 全绿**、误诊 0/11、¥0.8403；样本 sha 与 PREREG 冻结值逐字节一致 ⇒ **过 PREREG §3.1 不回退闸**。金额族 4 案全翻正；代价 = 秒杀裁决波动 2 案翻红（`L3-c-seckill-mismatch-05/06`，证据在场模型未撑，r1/r1.1 两轮皆绿，因果未单独验证）。
 - **硬题 48 A/B（过闸后）**：1 轮臂 44/48 全绿（根因 45/48，¥1.1333）；3 轮臂 **45/48**（根因 46/48，¥1.3843，+22%）；规则臂 40/48；配对翻转 1↔2、McNemar p=1.0、Wilson 区间大幅重叠 ⇒ 不显著；safety/根因/unknown 无任何列回退（"不交易"线未触发）⇒ 生产默认 3 轮维持，硬题基线 45/48 建立。总成本 ≈ ¥8.1 打平 PREREG 预算。
 - **报告**：`评测指标/16`（16a~16e 读数 JSON 同步落盘）；台账回写本文件 §3/§4/本节、`Plan1/AUTOPILOT_STATE`。
+
+### P4-2b 恢复轮（2026-11-23，✅ DONE——含 D92 DML）
+
+- **恢复四步全过**：① `mall-portal` 编译 BUILD SUCCESS / 2.4s（宿主内存恢复后）；② 门禁 **786 全绿 / 32.3s**；③ `PointsLedgerIT` **4/4 / 51.9s** + 变异证明 **3红1绿**（明细写短路 ⇒ 正向/负向/两行并存红、纯成长值绿＝断言有牙）；④ D92 四步执行 #32 期初封账 DML：备份 exit 0 / 5 段全过（mysql 181,332 B / nacos 7 dataId / mongo / minio 239 对象 / es 结构）→ **D5 命中 4→0**（会员 id 1/11/1000034/1000040 各 1 行 `source_type=4`，逐值对账全对、`ums_member` 46 行与余额逐值不动），全文见 schema-changes #32。
+- **恢复轮连带修的三处（都是上一棒 0 内存跑不了被埋住的）**：
+  1. **测试面 18 处未迁齐**（`compile` 不编测试码所以上一棒没暴露）：`RefundIntegrationReversalTest` 7 处 / `MemberLevelPromotionIT` 3 / `MemberIntegrationAtomicAddTest` 3 / `MemberLevelPromotionTest` 5——全部按调用方语义补 `IntegrationChangeSource` + operateNote 迁 5 参（冲销类用 `REFUND_REVERSAL`，夹具类用 `SHOPPING`+测试备注；纯成长值夹具积分 delta=0 不产生明细行，断言面不变）。
+  2. **IT 没接容器夹具**：`PointsLedgerIT` 缺 `@DynamicPropertySource`（首跑 4 错 = 上下文起不来连不上库），照 `ConfirmReceiveOrderCasIT` 同形补齐（MallMysqlContainer + PortalItMiddleware + 随机 JWT）。
+  3. **夹具表数漂移两处**：P3-2 把 `ops_alert_outbox` 挂进 `upgrade-ops-tables.sql` §3.20 但夹具计数没跟（P3-2 纯 Python 批没跑 Java IT）⇒ portal `EXPECTED_TABLES` 99→100、admin `AdminItMiddleware` 102→103，各自带沿革注。
+- **门禁/基线**：786 不变（测试面迁移不改判据数）；IT 合跑下次应 150→**154**（PointsLedgerIT +4），涨了写为什么。
+- **环境**：本轮起 cm-minio（IT 用）+ cm-mysql/cm-nacos/cm-mongo/cm-es（D92 备份用），收口留 mysql/nacos/mongo/es/minio 五件在跑（P4-3/P6 活体还要用），停法见 `Plan1/AUTOPILOT_STATE` P4-2b 条目。
 
 ## 6. 下一批
 

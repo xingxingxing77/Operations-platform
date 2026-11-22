@@ -3,6 +3,7 @@ package com.dev.mall.portal.service.impl;
 import com.dev.mall.mapper.UmsMemberLevelMapper;
 import com.dev.mall.mapper.UmsMemberMapper;
 import com.dev.mall.model.UmsMember;
+import com.dev.mall.portal.constant.IntegrationChangeSource;
 import com.dev.mall.portal.dao.UmsMemberDao;
 import com.dev.mall.portal.service.UmsMemberCacheService;
 import org.junit.jupiter.api.BeforeEach;
@@ -63,7 +64,8 @@ class MemberIntegrationAtomicAddTest {
         // 第一次读=入账前的现值；第二次读=原子写后的回读（供等级晋升判断）
         when(memberMapper.selectByPrimaryKey(7L)).thenReturn(member(100, 200), member(110, 205));
 
-        service.addIntegrationAndGrowth(7L, 10, 5);
+        service.addIntegrationAndGrowth(7L, 10, 5,
+                IntegrationChangeSource.SHOPPING, "批345 原子入账单测");
 
         verify(umsMemberDao).addIntegrationAndGrowth(7L, 10, 5);
         verify(memberMapper, never()).updateByPrimaryKeySelective(any(UmsMember.class));
@@ -75,7 +77,8 @@ class MemberIntegrationAtomicAddTest {
     void reverseDelegatesToTheSameAtomicIncrement() {
         when(memberMapper.selectByPrimaryKey(7L)).thenReturn(member(100, 200));
 
-        service.reverseIntegrationAndGrowth(7L, 10, 5);
+        service.reverseIntegrationAndGrowth(7L, 10, 5,
+                IntegrationChangeSource.REFUND_REVERSAL, "批345 冲销委托单测");
 
         verify(umsMemberDao).addIntegrationAndGrowth(7L, -10, -5);
         verify(memberMapper, never()).updateByPrimaryKeySelective(any(UmsMember.class));
@@ -86,7 +89,8 @@ class MemberIntegrationAtomicAddTest {
     void missingMemberSkipsSilently() {
         when(memberMapper.selectByPrimaryKey(7L)).thenReturn(null);
 
-        assertThatCode(() -> service.addIntegrationAndGrowth(7L, 10, 5)).doesNotThrowAnyException();
+        assertThatCode(() -> service.addIntegrationAndGrowth(7L, 10, 5,
+                IntegrationChangeSource.SHOPPING, "批345 会员缺失跳过单测")).doesNotThrowAnyException();
 
         verify(umsMemberDao, never()).addIntegrationAndGrowth(anyLong(), anyInt(), anyInt());
     }

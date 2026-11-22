@@ -5,6 +5,7 @@ import com.dev.mall.mapper.UmsMemberMapper;
 import com.dev.mall.model.UmsMember;
 import com.dev.mall.model.UmsMemberLevel;
 import com.dev.mall.model.UmsMemberLevelExample;
+import com.dev.mall.portal.constant.IntegrationChangeSource;
 import com.dev.mall.portal.dao.UmsMemberDao;
 import com.dev.mall.portal.service.UmsMemberCacheService;
 
@@ -130,7 +131,8 @@ class MemberLevelPromotionTest {
     void crossingThresholdPromotes() {
         member.setGrowth(990);
 
-        service.addIntegrationAndGrowth(MEMBER_ID, 0, 20);
+        service.addIntegrationAndGrowth(MEMBER_ID, 0, 20,
+                IntegrationChangeSource.SHOPPING, "批221 等级晋升单测夹具入账");
 
         InOrder inOrder = Mockito.inOrder(umsMemberDao, memberMapper);
         inOrder.verify(umsMemberDao).addIntegrationAndGrowth(MEMBER_ID, 0, 20); // 成长值入账在先（原子 SQL）
@@ -146,7 +148,8 @@ class MemberLevelPromotionTest {
     void belowThresholdDoesNotPromote() {
         member.setGrowth(500);
 
-        service.addIntegrationAndGrowth(MEMBER_ID, 0, 10);
+        service.addIntegrationAndGrowth(MEMBER_ID, 0, 10,
+                IntegrationChangeSource.SHOPPING, "批221 等级晋升单测夹具入账");
 
         Mockito.verify(umsMemberDao).addIntegrationAndGrowth(MEMBER_ID, 0, 10);
         Mockito.verify(memberMapper, Mockito.never()).updateByPrimaryKeySelective(any(UmsMember.class));
@@ -159,7 +162,8 @@ class MemberLevelPromotionTest {
         member.setMemberLevelId(PLATINUM.getId());
         member.setGrowth(100);
 
-        service.addIntegrationAndGrowth(MEMBER_ID, 0, 10);
+        service.addIntegrationAndGrowth(MEMBER_ID, 0, 10,
+                IntegrationChangeSource.SHOPPING, "批221 等级晋升单测夹具入账");
 
         Mockito.verify(umsMemberDao).addIntegrationAndGrowth(MEMBER_ID, 0, 10);
         Mockito.verify(memberMapper, Mockito.never()).updateByPrimaryKeySelective(any(UmsMember.class));
@@ -171,7 +175,8 @@ class MemberLevelPromotionTest {
         member.setMemberLevelId(DIAMOND.getId());
         member.setGrowth(14000);
 
-        service.addIntegrationAndGrowth(MEMBER_ID, 0, 1100);
+        service.addIntegrationAndGrowth(MEMBER_ID, 0, 1100,
+                IntegrationChangeSource.SHOPPING, "批221 等级晋升单测夹具入账");
 
         Mockito.verify(umsMemberDao).addIntegrationAndGrowth(MEMBER_ID, 0, 1100);
         Mockito.verify(memberMapper, Mockito.never()).updateByPrimaryKeySelective(any(UmsMember.class));
@@ -183,7 +188,8 @@ class MemberLevelPromotionTest {
     void jumpPromotionAndSqlShape() {
         member.setGrowth(14900);
 
-        service.addIntegrationAndGrowth(MEMBER_ID, 0, 200);
+        service.addIntegrationAndGrowth(MEMBER_ID, 0, 200,
+                IntegrationChangeSource.SHOPPING, "批221 等级晋升单测夹具入账");
 
         Mockito.verify(umsMemberDao).addIntegrationAndGrowth(MEMBER_ID, 0, 200);
         List<UmsMember> updates = capturedUpdates();

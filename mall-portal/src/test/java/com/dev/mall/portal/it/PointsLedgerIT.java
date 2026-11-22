@@ -11,9 +11,12 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -40,6 +43,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 })
 class PointsLedgerIT {
 
+    /** IT 专用 JWT 秘钥（随机生成，与 Nacos 配置无关）；接 PortalItMiddleware 的统一夹具接线。 */
+    private static final String TEST_ONLY_JWT_SECRET = "it-p42b-ledger-" + UUID.randomUUID();
+
     private static final long MEMBER_ID = 996_102L;
 
     @Autowired
@@ -47,6 +53,26 @@ class PointsLedgerIT {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    /**
+     * 统一夹具接线（与其他 portal IT 同形）：MallMysqlContainer 起独立夹具库（表数由 SCHEMA_SCRIPTS
+     * 决定，含 ums_integration_change_history），PortalItMiddleware 供 Redis/RabbitMQ，数据源逐项覆盖。
+     */
+    @DynamicPropertySource
+    static void middleware(DynamicPropertyRegistry registry) {
+        PortalItMiddleware.start();
+        registry.add("spring.datasource.url", MallMysqlContainer::jdbcUrl);
+        registry.add("spring.datasource.username", MallMysqlContainer::username);
+        registry.add("spring.datasource.password", MallMysqlContainer::password);
+        registry.add("spring.data.redis.host", PortalItMiddleware::redisHost);
+        registry.add("spring.data.redis.port", () -> String.valueOf(PortalItMiddleware.redisPort()));
+        registry.add("spring.rabbitmq.host", PortalItMiddleware::rabbitHost);
+        registry.add("spring.rabbitmq.port", () -> String.valueOf(PortalItMiddleware.rabbitPort()));
+        registry.add("spring.rabbitmq.username", PortalItMiddleware::rabbitUsername);
+        registry.add("spring.rabbitmq.password", PortalItMiddleware::rabbitPassword);
+        registry.add("spring.rabbitmq.virtual-host", () -> "/");
+        registry.add("sa-token.jwt-secret-key", () -> TEST_ONLY_JWT_SECRET);
+    }
 
     @AfterEach
     void cleanUp() {

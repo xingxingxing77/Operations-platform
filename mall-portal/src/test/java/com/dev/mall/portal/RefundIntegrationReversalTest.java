@@ -1,5 +1,6 @@
 package com.dev.mall.portal;
 
+import com.dev.mall.portal.constant.IntegrationChangeSource;
 import com.dev.mall.portal.dao.PortalCouponDao;
 import com.dev.mall.portal.dao.PortalPaymentDao;
 import com.dev.mall.portal.domain.RefundContext;
@@ -15,8 +16,10 @@ import java.math.BigDecimal;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -87,7 +90,8 @@ class RefundIntegrationReversalTest {
         run(ctx("20.00", "20.00", 100, 50, 7L));
 
         // 整单退时退款比例恰为 1，冲销值逐项等于订单原始值（不走除法，不引入舍入）
-        verify(memberService, times(1)).reverseIntegrationAndGrowth(7L, 100, 50);
+        verify(memberService, times(1)).reverseIntegrationAndGrowth(
+                eq(7L), eq(100), eq(50), eq(IntegrationChangeSource.REFUND_REVERSAL), anyString());
         verify(dao, times(1)).markRefundSuccessOnce(4L);
     }
 
@@ -96,7 +100,8 @@ class RefundIntegrationReversalTest {
         run(ctx("5.00", "20.00", 100, 50, 7L));
 
         // 退款比例 5/20 = 1/4：积分 100 的 1/4 是 25；成长值 50 的 1/4 是 12.5，按 HALF_UP 进到 13
-        verify(memberService, times(1)).reverseIntegrationAndGrowth(7L, 25, 13);
+        verify(memberService, times(1)).reverseIntegrationAndGrowth(
+                eq(7L), eq(25), eq(13), eq(IntegrationChangeSource.REFUND_REVERSAL), anyString());
     }
 
     @Test
@@ -105,24 +110,25 @@ class RefundIntegrationReversalTest {
         when(dao.markRefundSuccessOnce(anyLong())).thenReturn(0);
         run(ctx("20.00", "20.00", 100, 50, 7L));
 
-        verify(memberService, never()).reverseIntegrationAndGrowth(any(), any(), any());
+        verify(memberService, never()).reverseIntegrationAndGrowth(any(), any(), any(), anyInt(), any());
     }
 
     @Test
     void reversalFailureDoesNotBreakTheRefund() {
         // 退款资金已经成功出账，冲销失败只允许记一条 warn 日志，不许打断主流程（与优惠券返还的处理一致）
         doThrow(new RuntimeException("冲销炸了")).when(memberService)
-                .reverseIntegrationAndGrowth(any(), any(), any());
+                .reverseIntegrationAndGrowth(any(), any(), any(), anyInt(), any());
 
         assertDoesNotThrow(() -> run(ctx("20.00", "20.00", 100, 50, 7L)));
-        verify(memberService, times(1)).reverseIntegrationAndGrowth(7L, 100, 50);
+        verify(memberService, times(1)).reverseIntegrationAndGrowth(
+                eq(7L), eq(100), eq(50), eq(IntegrationChangeSource.REFUND_REVERSAL), anyString());
     }
 
     @Test
     void missingMemberSkipsTheReversalWithoutError() {
         // 退款上下文里 memberId 为 null（读不到订单归属）时跳过冲销并记 warn，不猜测归属、也不按 0 冲一条无主记录
         assertDoesNotThrow(() -> run(ctx("20.00", "20.00", 100, 50, null)));
-        verify(memberService, never()).reverseIntegrationAndGrowth(any(), any(), any());
+        verify(memberService, never()).reverseIntegrationAndGrowth(any(), any(), any(), anyInt(), any());
     }
 
     @Test
@@ -130,6 +136,7 @@ class RefundIntegrationReversalTest {
         // 秒杀单这类 integration/growth=0 的订单：照常调用一次冲销、只是传 0（空操作），不为它单独开一条跳过路径
         run(ctx("20.00", "20.00", 0, 0, 7L));
 
-        verify(memberService, times(1)).reverseIntegrationAndGrowth(7L, 0, 0);
+        verify(memberService, times(1)).reverseIntegrationAndGrowth(
+                eq(7L), eq(0), eq(0), eq(IntegrationChangeSource.REFUND_REVERSAL), anyString());
     }
 }

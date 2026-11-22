@@ -2,6 +2,7 @@ package com.dev.mall.portal.it;
 
 import com.dev.mall.mapper.UmsMemberLevelMapper;
 import com.dev.mall.mapper.UmsMemberMapper;
+import com.dev.mall.portal.constant.IntegrationChangeSource;
 import com.dev.mall.portal.dao.UmsMemberDao;
 import com.dev.mall.portal.service.UmsMemberCacheService;
 import com.dev.mall.portal.service.impl.UmsMemberServiceImpl;
@@ -88,7 +89,8 @@ class MemberLevelPromotionIT {
     @Test
     @DisplayName("批221 判据⑥（真库）：990+20 跨过 1000 ⇒ 库里 member_level_id 由 4 升到 1（黄金）")
     void crossingThresholdPromotesInRealDb() {
-        service.addIntegrationAndGrowth(M_CROSS, 0, 20);
+        service.addIntegrationAndGrowth(M_CROSS, 0, 20,
+                IntegrationChangeSource.SHOPPING, "批221 等级晋升 IT 夹具入账（纯成长值）");
 
         assertThat(growthOf(M_CROSS)).as("入账那笔照旧").isEqualTo(1010);
         assertThat(levelOf(M_CROSS)).as("真种子档驱动出的晋升").isEqualTo(1L);
@@ -97,7 +99,8 @@ class MemberLevelPromotionIT {
     @Test
     @DisplayName("批221 判据⑦（真库阳性对照）：500+10 ⇒ 成长值动了、等级不动（还够不着 1000）")
     void belowThresholdStaysInRealDb() {
-        service.addIntegrationAndGrowth(M_BELOW, 0, 10);
+        service.addIntegrationAndGrowth(M_BELOW, 0, 10,
+                IntegrationChangeSource.SHOPPING, "批221 等级晋升 IT 夹具入账（纯成长值）");
 
         assertThat(growthOf(M_BELOW)).isEqualTo(510);
         assertThat(levelOf(M_BELOW)).isEqualTo(4L);
@@ -106,7 +109,8 @@ class MemberLevelPromotionIT {
     @Test
     @DisplayName("批221 判据⑧（真库，只升不降）：白金会员（成长值 100）入账 ⇒ 等级仍是 2，不被降回普通")
     void higherLevelIsNeverDemotedInRealDb() {
-        service.addIntegrationAndGrowth(M_HIGHER, 0, 10);
+        service.addIntegrationAndGrowth(M_HIGHER, 0, 10,
+                IntegrationChangeSource.SHOPPING, "批221 等级晋升 IT 夹具入账（纯成长值）");
 
         assertThat(growthOf(M_HIGHER)).isEqualTo(110);
         assertThat(levelOf(M_HIGHER)).as("降档属行为变更 ⇒ ⛔ 不做").isEqualTo(2L);

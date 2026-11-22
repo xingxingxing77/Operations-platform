@@ -73,10 +73,10 @@ final class MallMysqlContainer {
      *  加 ops 九表 = 90（OpsSchemaGuardIT 逐表点名核对形状）；加 ops_trade_event = 91（ops 契约从九表改十表）；
      *  加 ops_workflow_run / ops_workflow_step = 93（十二表）。改脚本清单必须同步这个数，否则夹具漂移当场失败。
      *  🔴 2026-11-08 剔除对话链：偏好链读/写口摘除后，it-fixture-member-ai-preference.sql 从灌库清单移除，
-     *  表数 100 → 99（库表 ums_member_ai_preference 本身保留，删表另批走 D92 四步硬序）。 */
-    private static final int EXPECTED_TABLES = 99;   // L1b/d/f + L1c 四表之上，L1a 证据补偿队列表 ops_evidence_backlog 归并进
-                                                     // upgrade-ops-tables.sql 后钉值没跟（2026-10-28 复测：脚本全集实测 100）。
-                                                     // 与 admin 侧 AdminItMiddleware 101→102 同族同批；ops 表全集 18 张见该脚本 §3.1~§3.19
+     *  表数 100 → 99（库表 ums_member_ai_preference 本身保留，删表另批走 D92 四步硬序）。
+     *  🔴 2026-11-23 P4-2b 恢复轮：加 ops_alert_outbox = 100（P3-2 发件箱表，upgrade-ops-tables.sql §3.20，
+     *  登记 schema-changes #31；P3-2 是纯 Python 批没跑 Java IT，夹具计数当时没跟，PointsLedgerIT 首跑现证）。 */
+    private static final int EXPECTED_TABLES = 100;  // 改脚本清单必须同步这个数（沿革见上面逐批台账）
 
     private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0")
             .withDatabaseName("mall_it")
