@@ -102,7 +102,7 @@
 | P4-1 | **✅ DONE（2026-11-21）** | A7 下单幂等 + A8 发货超期 + 只读对账 job + DLQ 积压规则 | **三规则全有 SQL/HTTP 来源**（A7 同会员同商品 120s 幂等窗 SQL / A8 status=1 超 SLA SQL / E3 RabbitMQ 管理口只读 GET）；**只读**（dry-run sweep 零写 + 对账作业纯 reader）；**误报对照**（活体真库：A7 命中 13/对照 120、A8 命中 37/对照 0、E3 凭据缺省 skip=设计降级）；连带过三道注册表闸（冻结规则清单/场景注册表+H24~H26/语料 208）+ 语料三案剧本臂全绿；pytest **1221+33**（+8） |
 | P4-2 | **✅ 拍板件已出（2026-11-22，`Plan1/16`）+ P4-2b 积分账 ✅ DONE（2026-11-23 恢复轮）** | 通知 outbox + 积分明细账 + 物流缺口拍板 | **三项裁定**：积分明细账**可做**（用户已拍板做）⇒ **P4-2b ✅**（唯一入口 5 参化+旁路写明细+三调用方迁齐+IT 4 发全绿+变异 3红1绿+期初封账 DML #32 已执行且 **D5 命中 4→0**；恢复轮门禁 786 全绿；读数见本表上方 P4-2b 段与 schema-changes #32）；通知 outbox **不在范围**（缺产品语义层评审）；物流 **不在范围**（零数据源） |
 | P4-3 | ✅ DONE（2026-11-23） | 支付通道真实适配器 + 录制回放 + UI 通道档位（后端数据源） | **回放零凭据跑通**：`PayQueryChannel` 三实现（local 桩 / alipay 🔴未验 / replay 回放）+ 旁路录制钩子 + `GET /internal/ops/payments/channels` 档位登记口 + 响应增 `channel_tier`；门禁 786→**802**（+16）；IT 3 发端到端 + 变异恰红 2；alipay 适配器无落地副作用（与 `AlipayServiceImpl.query` 刻意不同）；UI 页面渲染归前端仓（挂账，照 P1-2 先例）；读数见本文件 §5 与 `docs/api/payment-refund.md` §4.8 |
-| P4-4 | TODO | 覆盖台账闭环 + CI 闸 | 每个 enabled 动作有入口；每个规则有数据源/负责人 |
+| P4-4 | ✅ DONE（2026-11-23） | 覆盖台账闭环 + CI 闸 | **动作面**（P1-4 就绪闸已盖：enabled 非只读 = 执行器 = 验证器 = 产品入口 14 条）+ **缺口 4 裁定关闭**（两条 reconcile 对账动作刻意无场景映射 = 人工发起，钉进 CI 防漂移）+ **规则面新闸** `test_ops_rule_coverage.py` 3 发（owner 非空 / source 合法且 sql 只读形状带词边界 / 缺口 4 登记事实）；pytest 1221→**1224**；owner 变异恰红 1；台账 `Plan1/13` §3 第 4 条 + 规则真源行同步 |
 
 ### P5 可观测与 UI
 
@@ -215,6 +215,14 @@
 - **边界**：⛔ 支付宝三凭据不配（AGENTS 禁令照旧）⇒ alipay 通道档位=**未验**，翻「已验」须人工真凭据验证单独成批（照 `docs/api/payment-refund.md` §6.3 勾格纪律）；`alipay.refund.enabled=false` 照旧；本批零 DDL、零业务库写。
 - **挂账**：UI 通道档位**页面渲染**归前端仓（本批只交付后端数据源 `/channels` 口，照 P1-2 先例交前端会话）。
 - **IT 合跑基线预期**：下次合跑 = 150 + `PointsLedgerIT` 4 + `PayQueryChannelEndpointIT` 3 = **157**，涨了写为什么。
+
+### P4-4 覆盖台账闭环 + CI 闸（2026-11-23，✅ DONE——零 DDL/零业务库写/纯 Python 静态闸）
+
+- **用户令**：P4-3 收口后按序推 P4-4（验收 = 每个 enabled 动作有入口；每个规则有数据源/负责人）。
+- **盘点（一手现证）**：动作面「enabled 非只读 = 执行器 = 验证器 = 产品入口」的闸 **P1-4 已建**（`tests/test_ops_action_readiness.py`）；规则面数据源结构化字段 **已存在**（`Rule.source/sql/impl_ref`，20 条规则 impl_ref 零缺、params↔占位符对齐与冻结 id 清单闸在 `test_ops_detect` 已盖）。真正缺的只有三格：规则无 `owner` 字段、SQL 只读形状无闸、缺口 4（两条 reconcile 动作无场景映射）无登记闸。
+- **落码**：`Rule.owner: str = "mall-ai"` 字段（换负责方须在构造处显式写）+ 新闸 `tests/test_ops_rule_coverage.py` 三发——① owner 非空 + source 合法取值 + alias 指向在场；② source=sql 只读形状（SELECT 开头 + `\b` 整词写词黑名单——首版裸 `[A-Z]+` 被 `create_time` 列名假阳性，当场修）；③ 缺口 4 钉闸（reconcile_order_stock_delta / reconcile_coupon_quota 保持「draftable 但不在任何场景正白名单」，谁挂场景闸红，提示先回 `Plan1/13` 拍板）。
+- **读数**：pytest **1221→1224 passed + 33 skipped / 77.2s**；owner 变异（默认值改空）**恰红 1**，按字节还原（diff 纯新增 2 行）；`Plan1/13` §3 第 4 条裁定关闭 + 规则真源行修现状（17→20 条 + owner 说明）。
+- **边界**：零 DDL、零业务库写、纯静态闸不连库；四道注册表闸未触碰（加字段不动规则 id 与计数，全量 pytest 过闸现证）。
 
 ## 6. 下一批
 

@@ -152,6 +152,14 @@
 - **恢复轮读数（2026-11-23，全部一手实测）**：① 编译 BUILD SUCCESS / 2.4s；② 门禁 **786 全绿 / BUILD SUCCESS / 32.3s**——首跑红因 = **测试面 18 处旧 3 参调用未迁齐**（上一棒 `compile` 不编测试码被埋住：RefundIntegrationReversalTest 7 / MemberLevelPromotionIT 3 / MemberIntegrationAtomicAddTest 3 / MemberLevelPromotionTest 5，按调用方语义补 source/note 迁齐）；③ `PointsLedgerIT` **4/4 / 51.9s**（首跑 4 错 = IT 漏接容器夹具，照 ConfirmReceiveOrderCasIT 补 `@DynamicPropertySource` 标准接线）+ **变异证明 3红1绿**（明细写短路 ⇒ 三发红、纯成长值那发绿 = 断言有牙，变异剂按字节还原 git diff 为零）；连带修 **夹具表数漂移两处**（P3-2 的 ops_alert_outbox 挂进 upgrade-ops-tables.sql §3.20 没跟计数：portal `EXPECTED_TABLES` 99→100 / admin 102→103）；④ D92 四步执行 #32 期初 DML：备份 exit 0 / 5 段全过（mysql 181,332 B 对象 104 / nacos 7 / mongo / minio 239 / es 结构，即当日 daily/）→ 执行前 D5 命中 **4** 名会员（id 1/11/1000034/1000040）→ 插入 **4 行** → 执行后 **D5 命中 0（清零达成）**、明细 0→4 行逐值对账全对（change_count=ABS(integration)、四名余额皆正 type=0、operate_man='mall-ops'、source_type=4）、`ums_member` 46 行与余额逐值不变；全文读数回填 schema-changes #32 与 `Plan1/12` §5。
 - **growth 同病挂账**：`ums_growth_change_history`（mall.sql:2656）同样在册零写入者——growth 明细账不排期，需要时照 `Plan1/16` 同款裁定路径。
 - **环境（2026-11-23 收口时）**：本轮起 cm-minio（IT）+ cm-mysql/cm-nacos/cm-mongo/cm-es（D92 备份）共 5 件，**留跑**（P4-3/P6 活体还要用）；停法 = `docker compose -f document/docker/docker-compose-commerce-mind.yml stop mysql nacos mongo elasticsearch minio`。
+### 第二阶段 P4-4｜覆盖台账闭环 + CI 闸 — 状态 **✅ DONE**（2026-11-23，纯 Python 静态闸，零 DDL/零业务库写）
+
+- **用户令**：P4-3 收口后按序推 P4-4（验收 = 每个 enabled 动作有入口；每个规则有数据源/负责人）。
+- **盘点**：动作面闸 P1-4 已建（`test_ops_action_readiness.py`）；规则面结构化字段已有（`Rule.source/sql/impl_ref`，20 条 impl_ref 零缺、params 对齐与冻结 id 闸在 `test_ops_detect`）。缺的只有三格：规则无 `owner`、SQL 只读形状无闸、缺口 4 无登记闸。
+- **落码**：`Rule.owner` 字段（默认 `mall-ai`）+ 新闸 `tests/test_ops_rule_coverage.py` 三发（owner/source/sql 只读形状带 `\b` 词边界 / 缺口 4 钉闸——两条 reconcile 对账动作「draftable 但刻意无场景」防漂移）。
+- **读数**：pytest **1221→1224 passed + 33 skipped / 77.2s**；owner 变异恰红 1 按字节还原；`Plan1/13` §3 第 4 条裁定关闭 + 规则真源行 17→20 修现状。
+- **没做/下一批**：P5（P5-1 `ops_trace_span` DDL 走 D92 四步 + P5-2~P4 观测 API/页面）；P6 活体 16 案；P7 总验收（见 `Plan1/12` §4）。
+
 ### 第二阶段 P4-3｜支付查单通道层（真适配器 + 录制回放 + 档位登记） — 状态 **✅ DONE**（2026-11-23，零 DDL/零业务库写）
 
 - **用户令**：P4-2b 恢复轮收口后按序推 P4-3（验收 = 不配真凭据也能跑回放；真通道标「未验/已验」）。
