@@ -294,6 +294,25 @@ M3 把 `out_request_no` 写成订单号 ⇒ 恰红 1（①）；M4 把接口失�
 二手出处：阿里云 mPaaS `trade.refund.query` 响应参数表（`refund_status` 枚举值 `REFUND_SUCCESS`、10 秒查询间隔建议）、
 支付宝开放平台 `alipay.trade.fastpay.refund.query` 与「如何判断退款成功」支持文档（10000 仅代表接口成功）。
 
+## 4.8 主动查单的通道层与档位登记（P4-3 · 2026-11-23 · 🔴 alipay 通道未验，回放/桩已实测）
+
+**查单侧的通道抽象**（P4-3）：`PayQueryChannel` 接口 + 三个互斥实现，由 `mall.ops.pay-query.channel` 选路
+（`local` 桩 / `alipay` 真通道 / `replay` 录制回放；缺省 = 无通道 = 查单口整体 409 失败关闭）。
+真适配器 `AlipayPayQueryChannel` 与 `AlipayServiceImpl.query` 的两处刻意区别：**不带**「查单成功即落地支付」副作用
+（对账口查单不许顺手把要观察的异常修掉）、成功响应旁路落一行录制件（`PayQueryRecorder`，写失败只告警）。
+回放通道 `RecordedReplayPayQueryChannel` 读 JSONL 录制件（样例 `document/fixtures/pay-query-replay-sample.jsonl`），
+按 `order_sn` 精确回放、未命中回 null 失败关闭——「不配真凭据也能跑通回放」走的就是它。
+
+**档位 = 诚实标注，⛔ 运行时自动判绿**：响应新增 `channel`（通道自报名）与 `channel_tier`（桩/未验/回放/已验）；
+档位全集登记在 `GET /internal/ops/payments/channels`（静态三行 + 当前生效通道）。真通道翻「已验」只有一条路：
+人工在真凭据环境跑通并留一手读数（照 §6.3 的勾格纪律），改常量 + 更新本节，不做任何自动检测。
+
+**测试面**：`AlipayPayQueryChannelTest` 4 发 + `RecordedReplayPayQueryChannelTest` 5 发 +
+`InternalOpsPayQueryControllerTest` 7 发（全默认门禁档）+ `PayQueryChannelEndpointIT` 3 发（IT 档，replay 端到端）；
+变异证明：回放未命中改编造事实 ⇒ 恰红 2（端到端失败关闭发 + 单测 miss 发）。门禁 786→**802**。
+local 桩的场景名与 `ops-seed-faults.sql` 逐名核对过（A_CALLBACK_LOST_×3 / A_TX_ROLLBACK_×2 / NORMAL_DELAY_×2 /
+PAY_AMOUNT_MISMATCH_×4 全对上），改形制未动任何 case 标签（git diff 现证零变化）。
+
 ## 5. 未验与待办清单
 
 | 项 | 状态 |

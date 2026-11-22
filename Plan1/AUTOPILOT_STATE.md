@@ -152,8 +152,13 @@
 - **恢复轮读数（2026-11-23，全部一手实测）**：① 编译 BUILD SUCCESS / 2.4s；② 门禁 **786 全绿 / BUILD SUCCESS / 32.3s**——首跑红因 = **测试面 18 处旧 3 参调用未迁齐**（上一棒 `compile` 不编测试码被埋住：RefundIntegrationReversalTest 7 / MemberLevelPromotionIT 3 / MemberIntegrationAtomicAddTest 3 / MemberLevelPromotionTest 5，按调用方语义补 source/note 迁齐）；③ `PointsLedgerIT` **4/4 / 51.9s**（首跑 4 错 = IT 漏接容器夹具，照 ConfirmReceiveOrderCasIT 补 `@DynamicPropertySource` 标准接线）+ **变异证明 3红1绿**（明细写短路 ⇒ 三发红、纯成长值那发绿 = 断言有牙，变异剂按字节还原 git diff 为零）；连带修 **夹具表数漂移两处**（P3-2 的 ops_alert_outbox 挂进 upgrade-ops-tables.sql §3.20 没跟计数：portal `EXPECTED_TABLES` 99→100 / admin 102→103）；④ D92 四步执行 #32 期初 DML：备份 exit 0 / 5 段全过（mysql 181,332 B 对象 104 / nacos 7 / mongo / minio 239 / es 结构，即当日 daily/）→ 执行前 D5 命中 **4** 名会员（id 1/11/1000034/1000040）→ 插入 **4 行** → 执行后 **D5 命中 0（清零达成）**、明细 0→4 行逐值对账全对（change_count=ABS(integration)、四名余额皆正 type=0、operate_man='mall-ops'、source_type=4）、`ums_member` 46 行与余额逐值不变；全文读数回填 schema-changes #32 与 `Plan1/12` §5。
 - **growth 同病挂账**：`ums_growth_change_history`（mall.sql:2656）同样在册零写入者——growth 明细账不排期，需要时照 `Plan1/16` 同款裁定路径。
 - **环境（2026-11-23 收口时）**：本轮起 cm-minio（IT）+ cm-mysql/cm-nacos/cm-mongo/cm-es（D92 备份）共 5 件，**留跑**（P4-3/P6 活体还要用）；停法 = `docker compose -f document/docker/docker-compose-commerce-mind.yml stop mysql nacos mongo elasticsearch minio`。
-- **没做/下一批**：P4-3 支付通道真实适配器 + 录制回放（⛔ 支付宝三凭据不配、`alipay.refund.enabled=false` 照旧）；P4-4 覆盖台账闭环 + CI 闸；P5/P6/P7 见 `Plan1/12` §4。
+### 第二阶段 P4-3｜支付查单通道层（真适配器 + 录制回放 + 档位登记） — 状态 **✅ DONE**（2026-11-23，零 DDL/零业务库写）
 
+- **用户令**：P4-2b 恢复轮收口后按序推 P4-3（验收 = 不配真凭据也能跑回放；真通道标「未验/已验」）。
+- **落码**：`PayQueryChannel` 接口 + 三互斥实现（`mall.ops.pay-query.channel` 选路：`local` 桩 / `alipay` 真通道 / `replay` 回放；缺省=无通道=409 失败关闭）——`LocalStubPayQuery` 挂接口保持线值 `local_stub`（mall-ai 证据面兼容）、`AlipayPayQueryChannel` 真适配器（**无**落地副作用，与 `AlipayServiceImpl.query` 刻意不同；成功旁路落录制件 `PayQueryRecorder`）、`RecordedReplayPayQueryChannel`（JSONL 按 `order_sn` 精确回放，未命中 null）+ 样例件 `document/fixtures/pay-query-replay-sample.jsonl` + 控制器 `ObjectProvider` 选路 + 响应加 `channel_tier` + `GET /internal/ops/payments/channels` 档位登记（静态三行 + active；UI 页面渲染归前端仓挂账）。
+- **读数**：门禁 **786→802 全绿 / BUILD SUCCESS**（新 16 发全默认档）；`PayQueryChannelEndpointIT` **3/3 / 51.6s**（replay 命中透传+档位登记三行+未命中失败关闭）⇒ **「不配真凭据跑通回放」达成**；变异证明（回放未命中→编造事实）**恰红 2**；alipay 通道档位=**未验**（缺凭据 ensureUsable 抛、SDK 异常回 null，单测 4 发钉住；`isSuccess()` 读 subCode 空不空——与退款侧 `AlipayRefundChannelQueryTest` 同一发现）。
+- **边界**：⛔ 三凭据不配（AGENTS 禁令照旧）；翻「已验」须人工真凭据验证单独成批（`docs/api/payment-refund.md` §6.3 勾格纪律）；本批零 DDL、零业务库写。
+- **没做/下一批**：UI 通道档位页面（前端仓）；P4-4 覆盖台账闭环 + CI 闸；P5/P6/P7 见 `Plan1/12` §4。
 
 ### 剔除对话链｜C 端 AI 客服/导购对话主链路整体剔除（用户直令）— 状态 **✅ DONE**（2026-11-08 16:2x~17:5x，零 DDL）
 

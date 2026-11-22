@@ -1,0 +1,3 @@
+{"order_sn":"IT-P43-REPLAY-001","trade_status":"TRADE_SUCCESS","amount":"88.00","source_channel":"alipay","recorded_at":"2026-11-23T00:00:00","scenario":"样例：支付成功、金额一致（回放样例件，非实时事实）"}
+{"order_sn":"IT-P43-REPLAY-002","trade_status":"TRADE_CLOSED","amount":"10.00","source_channel":"alipay","recorded_at":"2026-11-23T00:00:00","scenario":"样例：未付款超时关闭"}
+{"order_sn":"IT-P43-REPLAY-003","trade_status":"WAIT_BUYER_PAY","amount":"25.50","source_channel":"alipay","recorded_at":"2026-11-23T00:00:00","scenario":"样例：等待买家付款"}

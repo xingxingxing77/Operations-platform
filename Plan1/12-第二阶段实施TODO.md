@@ -101,7 +101,7 @@
 |---|---|---|---|
 | P4-1 | **✅ DONE（2026-11-21）** | A7 下单幂等 + A8 发货超期 + 只读对账 job + DLQ 积压规则 | **三规则全有 SQL/HTTP 来源**（A7 同会员同商品 120s 幂等窗 SQL / A8 status=1 超 SLA SQL / E3 RabbitMQ 管理口只读 GET）；**只读**（dry-run sweep 零写 + 对账作业纯 reader）；**误报对照**（活体真库：A7 命中 13/对照 120、A8 命中 37/对照 0、E3 凭据缺省 skip=设计降级）；连带过三道注册表闸（冻结规则清单/场景注册表+H24~H26/语料 208）+ 语料三案剧本臂全绿；pytest **1221+33**（+8） |
 | P4-2 | **✅ 拍板件已出（2026-11-22，`Plan1/16`）+ P4-2b 积分账 ✅ DONE（2026-11-23 恢复轮）** | 通知 outbox + 积分明细账 + 物流缺口拍板 | **三项裁定**：积分明细账**可做**（用户已拍板做）⇒ **P4-2b ✅**（唯一入口 5 参化+旁路写明细+三调用方迁齐+IT 4 发全绿+变异 3红1绿+期初封账 DML #32 已执行且 **D5 命中 4→0**；恢复轮门禁 786 全绿；读数见本表上方 P4-2b 段与 schema-changes #32）；通知 outbox **不在范围**（缺产品语义层评审）；物流 **不在范围**（零数据源） |
-| P4-3 | TODO | 支付通道真实适配器 + 录制回放 + UI 通道档位 | 不配真凭据也能跑回放；真通道标“未验/已验” |
+| P4-3 | ✅ DONE（2026-11-23） | 支付通道真实适配器 + 录制回放 + UI 通道档位（后端数据源） | **回放零凭据跑通**：`PayQueryChannel` 三实现（local 桩 / alipay 🔴未验 / replay 回放）+ 旁路录制钩子 + `GET /internal/ops/payments/channels` 档位登记口 + 响应增 `channel_tier`；门禁 786→**802**（+16）；IT 3 发端到端 + 变异恰红 2；alipay 适配器无落地副作用（与 `AlipayServiceImpl.query` 刻意不同）；UI 页面渲染归前端仓（挂账，照 P1-2 先例）；读数见本文件 §5 与 `docs/api/payment-refund.md` §4.8 |
 | P4-4 | TODO | 覆盖台账闭环 + CI 闸 | 每个 enabled 动作有入口；每个规则有数据源/负责人 |
 
 ### P5 可观测与 UI
@@ -206,6 +206,15 @@
   3. **夹具表数漂移两处**：P3-2 把 `ops_alert_outbox` 挂进 `upgrade-ops-tables.sql` §3.20 但夹具计数没跟（P3-2 纯 Python 批没跑 Java IT）⇒ portal `EXPECTED_TABLES` 99→100、admin `AdminItMiddleware` 102→103，各自带沿革注。
 - **门禁/基线**：786 不变（测试面迁移不改判据数）；IT 合跑下次应 150→**154**（PointsLedgerIT +4），涨了写为什么。
 - **环境**：本轮起 cm-minio（IT 用）+ cm-mysql/cm-nacos/cm-mongo/cm-es（D92 备份用），收口留 mysql/nacos/mongo/es/minio 五件在跑（P4-3/P6 活体还要用），停法见 `Plan1/AUTOPILOT_STATE` P4-2b 条目。
+
+### P4-3 支付查单通道层（2026-11-23，✅ DONE——零 DDL/零业务库写）
+
+- **用户令**：P4-2b 恢复轮收口后按序推 P4-3（验收 = 不配真凭据也能跑回放；真通道标「未验/已验」）。
+- **落码**：`PayQueryChannel` 接口（`Fact` record + `name/tier/ensureUsable/query`，形制照退款侧 `RefundChannel`）+ 三互斥实现——`LocalStubPayQuery` 挂接口（线值 `local_stub` 保持，mall-ai 证据面兼容）、`AlipayPayQueryChannel` 真适配器（**无**落地副作用 + 成功旁路落录制件 `PayQueryRecorder`，档位=未验）、`RecordedReplayPayQueryChannel`（JSONL 录制件按 `order_sn` 精确回放，未命中 null 失败关闭）+ 样例回放件 `document/fixtures/pay-query-replay-sample.jsonl`（3 行）+ 控制器 `ObjectProvider` 选路（缺省=无通道=409 失败关闭）+ 响应加 `channel_tier` + **`GET /internal/ops/payments/channels` 档位登记口**（静态三行全集 + active 两字段，UI 页面的数据源）。
+- **读数**：门禁 **786→802 全绿**（新 16 发全默认档）；`PayQueryChannelEndpointIT` **3/3 / 51.6s**（回放命中含 `channel=replay`+`channel_tier=回放` / 档位登记三行 / 未命中 409 失败关闭）——**「不配真凭据跑通回放」达成**；变异证明（回放未命中改编造事实）**恰红 2**（端到端失败关闭发 + 单测 miss 发）；alipay 通道 ensureUsable 缺凭据抛 IllegalStateException、SDK 异常/响应不成功回 null（单测 4 发钉住，`isSuccess()` 读 subCode 空不空这一发现与退款侧夹具一致）。
+- **边界**：⛔ 支付宝三凭据不配（AGENTS 禁令照旧）⇒ alipay 通道档位=**未验**，翻「已验」须人工真凭据验证单独成批（照 `docs/api/payment-refund.md` §6.3 勾格纪律）；`alipay.refund.enabled=false` 照旧；本批零 DDL、零业务库写。
+- **挂账**：UI 通道档位**页面渲染**归前端仓（本批只交付后端数据源 `/channels` 口，照 P1-2 先例交前端会话）。
+- **IT 合跑基线预期**：下次合跑 = 150 + `PointsLedgerIT` 4 + `PayQueryChannelEndpointIT` 3 = **157**，涨了写为什么。
 
 ## 6. 下一批
 
