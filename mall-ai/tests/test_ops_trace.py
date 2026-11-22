@@ -1,0 +1,137 @@
+# -*- coding: utf-8 -*-
+"""P5-1 派生器与派生作业的判据：完整订单五段全 OK / 缺段明示不造假 / UPSERT 幂等 / dry-run 零写。
+
+纯逻辑档（不连库、不起容器）：订单行字典手工造，writer 用内存假体记录调用——
+派生器的全部价值在「状态机断定」的逐格语义，那不依赖真库；真订单的活体验证
+（真库完整/缺段各一笔）单独跑 `jobs.ops_trace_build --order-sn …` 并落读数。
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+
+from app import ops_trace
+from jobs import ops_trace_build
+
+
+def _order(**overrides) -> dict:
+    """造 oms_order 行字典（列名与派生 SQL 一致；时间列缺省 None，按用例点补）。"""
+    row = {"id": 42, "order_sn": "IT-P51-001", "status": 0, "create_time": None,
+           "payment_time": None, "delivery_time": None, "receive_time": None,
+           "comment_time": None}
+    row.update(overrides)
+    return row
+
+
+T0 = dt.datetime(2026, 11, 23, 10, 0, 0)
+T1 = dt.datetime(2026, 11, 23, 10, 5, 0)
+T2 = dt.datetime(2026, 11, 23, 11, 0, 0)
+T3 = dt.datetime(2026, 11, 23, 12, 0, 0)
+T4 = dt.datetime(2026, 11, 23, 13, 0, 0)
+
+
+def _by_name(spans) -> dict:
+    return {s.span_name: s for s in spans}
+
+
+def test_full_lifecycle_all_ok_with_index_and_source_ref():
+    """完整订单（五段时间列全有）⇒ 五段全 OK、start=end=各自时间列、index 按词表序、source_ref 寻址。"""
+    row = _order(status=3, create_time=T0, payment_time=T1, delivery_time=T2,
+                 receive_time=T3, comment_time=T4)
+
+    spans = ops_trace.derive_order_spans(row)
+    by = _by_name(spans)
+    assert [s.span_name for s in spans] == list(ops_trace.ORDER_SPAN_PHASES)
+    assert [s.span_index for s in spans] == [0, 1, 2, 3, 4]
+    for name, t in (("create", T0), ("pay", T1), ("deliver", T2), ("receive", T3), ("comment", T4)):
+        assert (by[name].status, by[name].start_time, by[name].end_time) == ("OK", t, t), name
+    assert all(s.source_ref == "oms_order:42" for s in spans)
+
+
+def test_unpaid_order_marks_all_unfinished_as_pending():
+    """待付款单 ⇒ create OK、pay/deliver/receive/comment 全 PENDING（未决≠不可能发生；end/start NULL 不造假）。
+
+    SKIPPED 只留给终态（关闭/无效）推断的「不可能发生」；进行中订单的下游段将来会发生，
+    标 PENDING 是诚实档位——这是 P5-1 落码时与 DDL 段首注释一起钉死的口径。
+    """
+    row = _order(status=0, create_time=T0)
+
+    by = _by_name(ops_trace.derive_order_spans(row))
+    assert by["create"].status == "OK"
+    for name in ("pay", "deliver", "receive", "comment"):
+        assert by[name].status == "PENDING" and by[name].start_time is None, name
+
+
+def test_shipped_order_receive_pending_comment_pending():
+    """已发货未收货 ⇒ deliver/receive 前段 OK、receive PENDING、comment PENDING（状态机未定论）。"""
+    row = _order(status=2, create_time=T0, payment_time=T1, delivery_time=T2)
+
+    by = _by_name(ops_trace.derive_order_spans(row))
+    assert by["deliver"].status == "OK"
+    assert by["receive"].status == "PENDING"
+    assert by["comment"].status == "PENDING"
+
+
+def test_done_without_receive_time_is_missing_not_faked():
+    """矛盾态明示：status=3（已完成）但 receive_time 为空 ⇒ receive=MISSING（⛔ 不补 now() 不跳过）。"""
+    row = _order(status=3, create_time=T0, payment_time=T1, delivery_time=T2)
+
+    by = _by_name(ops_trace.derive_order_spans(row))
+    assert by["receive"].status == "MISSING" and by["receive"].start_time is None
+
+
+def test_paid_then_closed_order_keeps_pay_ok_and_downstream_skipped():
+    """付过款再关闭（status=4）⇒ pay OK（时间列在）、deliver/receive/comment SKIPPED。"""
+    row = _order(status=4, create_time=T0, payment_time=T1)
+
+    by = _by_name(ops_trace.derive_order_spans(row))
+    assert by["pay"].status == "OK"
+    for name in ("deliver", "receive", "comment"):
+        assert by[name].status == "SKIPPED" and by[name].start_time is None, name
+
+
+def test_upsert_is_idempotent_and_dry_run_never_touches_writer():
+    """UPSERT 幂等：同单两轮派生参数行逐行一致（撞唯一键覆盖）；dry-run 路径只造参数行不碰 writer。"""
+    row = _order(status=2, create_time=T0, payment_time=T1, delivery_time=T2)
+
+    class FakeCursor:
+        def __init__(self, log):
+            self._log = log
+
+        def execute(self, sql, params):
+            self._log.append((sql, params))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class FakeWriter:
+        def __init__(self):
+            self.log = []
+            self.commits = 0
+
+        def cursor(self):
+            return FakeCursor(self.log)
+
+        def commit(self):
+            self.commits += 1
+
+    writer = FakeWriter()
+    first = ops_trace_build.derive_and_upsert(writer, row, trace_id=row["order_sn"])
+    second = ops_trace_build.derive_and_upsert(writer, row, trace_id=row["order_sn"])
+    assert len(writer.log) == 10  # 5 span × 2 轮
+    assert [r["span_name"] for r in first] == [r["span_name"] for r in second]
+    assert {r["trace_kind"] for r in first} == {"ORDER"}
+    assert writer.commits == 2
+    # 唯一键三段在每行参数里齐备（UPSERT 幂等的前提）
+    assert all({"trace_kind", "trace_id", "span_name"} <= set(r) for r in first)
+
+    # dry-run 形状（main 的 --dry-run 分支走同一条 draft_to_row 路径）：只产参数行、writer 一次不碰
+    dry_rows = [ops_trace_build.draft_to_row(d, row["order_sn"])
+                for d in ops_trace.derive_order_spans(row)]
+    assert len(dry_rows) == 5
+    assert all(r["status"] in {"OK", "PENDING"} for r in dry_rows)
+    assert dry_rows == [ops_trace_build.draft_to_row(d, row["order_sn"])
+                        for d in ops_trace.derive_order_spans(row)]

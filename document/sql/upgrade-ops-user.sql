@@ -421,6 +421,12 @@ INSERT INTO `mall`.`ops_priv_ledger` (phase, tag, stmt) VALUES
  ('grant', 'G-126', "GRANT SELECT, INSERT, UPDATE ON mall.ops_alert_outbox TO 'ops_writer'@'%'"),
  ('grant', 'G-127', "GRANT SELECT ON mall.ops_alert_outbox TO 'ops_reader'@'%'"),
  ('grant', 'G-128', "GRANT SELECT ON mall.ops_alert_outbox TO 'ops_writer_admin'@'%'"),
+-- 🔴 P5-1（2026-11-23）：观测 trace span。ops_writer 跑派生器 UPSERT（SELECT/INSERT/UPDATE），
+--    reader/admin 只读（waterfall 展示面）；⛔ 不给 DELETE —— 重派生按 (trace_kind,trace_id) 整组
+--    UPSERT 覆盖，删行即毁派生审计。
+ ('grant', 'G-129', "GRANT SELECT, INSERT, UPDATE ON mall.ops_trace_span TO 'ops_writer'@'%'"),
+ ('grant', 'G-130', "GRANT SELECT ON mall.ops_trace_span TO 'ops_reader'@'%'"),
+ ('grant', 'G-131', "GRANT SELECT ON mall.ops_trace_span TO 'ops_writer_admin'@'%'"),
  ('grant', 'G-64', "GRANT SELECT, UPDATE (fence) ON mall.ops_repair_execution TO 'ops_definer'@'%'");
 
 -- 🔴 实测坑（必须留在脚本里）：例程的**定义者自己**也要 EXECUTE，否则任何调用者（含 root）都报 1370

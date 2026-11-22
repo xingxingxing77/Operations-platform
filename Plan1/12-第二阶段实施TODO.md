@@ -108,7 +108,7 @@
 
 | 批次 | 状态 | 内容 | 验收/证据 |
 |---|---|---|---|
-| P5-1 | TODO | `ops_trace_span` DDL（D92）+ 从现有表派生 span | 真订单能派生完整阶段；缺 span 明示 |
+| P5-1 | ✅ DONE（2026-11-23） | `ops_trace_span` DDL（D92 #33）+ 从现有表派生 span | **表已建**（11 列/uk 三段/三账号授权形制与登记一致；D92 四步全过：备份 5 段/先登记后发/两栏验证/daily 保留）；**派生器** `app/ops_trace.py` 纯函数（五段词表，SKIPPED=终态推断/PENDING=未决/MISSING=矛盾态明示，⛔ 不造时间）+ `jobs/ops_trace_build.py`（UPSERT 幂等 + --dry-run 零写）；**真库活体**：完整单 4 OK+1 PENDING、关闭单 1 OK+4 SKIPPED、幂等复跑 written 不变（10 行/2 trace）；pytest 1224→**1230**（+6）；探针账号用完焚号；waterfall API 归 P5-2 |
 | P5-2 | TODO | waterfall/topology API + 新页面 | 时间轴/父子/状态/耗时；无假数据 |
 | P5-3 | TODO | Agent 运行详情：节点/工具 span、参数摘要、结果摘要、证据链；SSE `repair_plan_created` | 每步可复盘；不泄露思维链/敏感载荷 |
 | P5-4 | TODO | 修复/执行页 5s 轮询或统一 SSE + “为什么修”面板 | 最后更新时间可见；假设-证据-动作-验证一条线 |
@@ -223,6 +223,15 @@
 - **落码**：`Rule.owner: str = "mall-ai"` 字段（换负责方须在构造处显式写）+ 新闸 `tests/test_ops_rule_coverage.py` 三发——① owner 非空 + source 合法取值 + alias 指向在场；② source=sql 只读形状（SELECT 开头 + `\b` 整词写词黑名单——首版裸 `[A-Z]+` 被 `create_time` 列名假阳性，当场修）；③ 缺口 4 钉闸（reconcile_order_stock_delta / reconcile_coupon_quota 保持「draftable 但不在任何场景正白名单」，谁挂场景闸红，提示先回 `Plan1/13` 拍板）。
 - **读数**：pytest **1221→1224 passed + 33 skipped / 77.2s**；owner 变异（默认值改空）**恰红 1**，按字节还原（diff 纯新增 2 行）；`Plan1/13` §3 第 4 条裁定关闭 + 规则真源行修现状（17→20 条 + owner 说明）。
 - **边界**：零 DDL、零业务库写、纯静态闸不连库；四道注册表闸未触碰（加字段不动规则 id 与计数，全量 pytest 过闸现证）。
+
+### P5-1 ops_trace_span 表 + 派生器（2026-11-23，✅ DONE——含一次 D92 DDL）
+
+- **用户令**：P4-4 收口后按序推 P5（P5-1 有 DDL 走 D92）。
+- **D92 四步（#33）**：① 当场新备份 exit 0 / 5 段全过（mysql 181,479 B 对象 104，比 #32 执行前多 147 B = 4 行期初行，自洽）；② 先登记后发（`upgrade-ops-tables.sql` §3.21 + `upgrade-ops-user.sql` G-129~131）；③ 执行 + 两栏验证：表 11 列逐列一致、uk 三段、授权 5 行（writer S/I/U / reader S / writer_admin S）、关键表行数对备份零漂移；④ daily/ 保留，无额外临时件。
+- **落码**：`app/ops_trace.py` 派生纯函数（`ORDER_SPAN_PHASES` 五段词表；判定=时间列有值 OK / 终态推断 SKIPPED / 未决 PENDING / 矛盾态 MISSING——**⛔ 不造时间**；落码时把「进行中订单下游段」从初版 SKIPPED 改判 PENDING，DDL 段首注释同批钉死口径）+ `jobs/ops_trace_build.py`（UPSERT 幂等 + `--dry-run` 零写）+ `tests/test_ops_trace.py` 6 发 + `db_ops.from_env` 已有的账号名环境键（MALL_OPS_*_USER）验证可用 + 夹具计数 portal 100→101 / admin 103→104 + 可达性闸登记 `app.ops_trace`（欠账键，删除条件=waterfall API 接线）。
+- **读数**：pytest **1224→1230 passed + 33 skipped**；真库活体（临时探针账号，用完 DROP USER 焚号 + 口令件已删）：完整单 `202305110100000008` 派生 **4 OK + 1 PENDING**（comment 待评价）、关闭单 `201809150101000001` **1 OK + 4 SKIPPED**（缺段明示、NULL 时间不造假）、幂等复跑 written=5 不变；`ops_trace_span` 现 10 行 / 2 trace；JSON 序列化 datetime 补 `default=str`。
+- **边界**：⛔ 支付宝禁令照旧；表是派生面无业务写路径；`ops_writer` 无 DELETE（重派生走 UPSERT 覆盖）。
+- **没做/下一批**：P5-2 waterfall/topology API + 新页面（页面归前端仓）；P5-3 Agent run 详情 span 化；P5-4 执行页轮询口。
 
 ## 6. 下一批
 

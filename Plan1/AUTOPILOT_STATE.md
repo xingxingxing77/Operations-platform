@@ -152,6 +152,14 @@
 - **恢复轮读数（2026-11-23，全部一手实测）**：① 编译 BUILD SUCCESS / 2.4s；② 门禁 **786 全绿 / BUILD SUCCESS / 32.3s**——首跑红因 = **测试面 18 处旧 3 参调用未迁齐**（上一棒 `compile` 不编测试码被埋住：RefundIntegrationReversalTest 7 / MemberLevelPromotionIT 3 / MemberIntegrationAtomicAddTest 3 / MemberLevelPromotionTest 5，按调用方语义补 source/note 迁齐）；③ `PointsLedgerIT` **4/4 / 51.9s**（首跑 4 错 = IT 漏接容器夹具，照 ConfirmReceiveOrderCasIT 补 `@DynamicPropertySource` 标准接线）+ **变异证明 3红1绿**（明细写短路 ⇒ 三发红、纯成长值那发绿 = 断言有牙，变异剂按字节还原 git diff 为零）；连带修 **夹具表数漂移两处**（P3-2 的 ops_alert_outbox 挂进 upgrade-ops-tables.sql §3.20 没跟计数：portal `EXPECTED_TABLES` 99→100 / admin 102→103）；④ D92 四步执行 #32 期初 DML：备份 exit 0 / 5 段全过（mysql 181,332 B 对象 104 / nacos 7 / mongo / minio 239 / es 结构，即当日 daily/）→ 执行前 D5 命中 **4** 名会员（id 1/11/1000034/1000040）→ 插入 **4 行** → 执行后 **D5 命中 0（清零达成）**、明细 0→4 行逐值对账全对（change_count=ABS(integration)、四名余额皆正 type=0、operate_man='mall-ops'、source_type=4）、`ums_member` 46 行与余额逐值不变；全文读数回填 schema-changes #32 与 `Plan1/12` §5。
 - **growth 同病挂账**：`ums_growth_change_history`（mall.sql:2656）同样在册零写入者——growth 明细账不排期，需要时照 `Plan1/16` 同款裁定路径。
 - **环境（2026-11-23 收口时）**：本轮起 cm-minio（IT）+ cm-mysql/cm-nacos/cm-mongo/cm-es（D92 备份）共 5 件，**留跑**（P4-3/P6 活体还要用）；停法 = `docker compose -f document/docker/docker-compose-commerce-mind.yml stop mysql nacos mongo elasticsearch minio`。
+### 第二阶段 P5-1｜ops_trace_span 表 + 派生器 — 状态 **✅ DONE**（2026-11-23，含一次 D92 DDL #33）
+
+- **用户令**：P4-4 收口后按序推 P5（P5-1 有 DDL 走 D92 四步）。
+- **D92（#33）**：备份 5 段全过（mysql 181,479 B 对象 104，比 #32 执行前多 147 B=4 行期初行自洽）→ 先登记后发（§3.21 + G-129~131）→ 两栏验证（11 列逐列一致/uk 三段/授权 5 行/行数对备份零漂移）→ daily/ 保留无临时件。
+- **落码**：`app/ops_trace.py` 派生纯函数（五段词表；OK/PENDING=未决/SKIPPED=终态推断/MISSING=矛盾态，⛔ 不造时间——落码时把「进行中订单下游段」从 SKIPPED 改判 PENDING，DDL 段首注释同批钉死口径）+ `jobs/ops_trace_build.py`（UPSERT 幂等 + --dry-run 零写）+ `tests/test_ops_trace.py` 6 发 + 夹具计数 portal 101 / admin 104 + 可达性闸登记 `app.ops_trace`（删除条件=waterfall API 接线）。
+- **读数**：pytest **1224→1230 passed + 33 skipped**；真库活体（临时探针账号用完焚号）：完整单 4 OK+1 PENDING、关闭单 1 OK+4 SKIPPED（缺段明示）、幂等复跑 written=5 不变；`ops_trace_span` 10 行/2 trace。
+- **没做/下一批**：P5-2 waterfall/topology API + 页面（页面归前端仓）；P5-3 Agent run 详情 span 化；P5-4 执行页轮询口；P6/P7 见 `Plan1/12` §4。
+
 ### 第二阶段 P4-4｜覆盖台账闭环 + CI 闸 — 状态 **✅ DONE**（2026-11-23，纯 Python 静态闸，零 DDL/零业务库写）
 
 - **用户令**：P4-3 收口后按序推 P4-4（验收 = 每个 enabled 动作有入口；每个规则有数据源/负责人）。

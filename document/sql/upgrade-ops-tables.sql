@@ -548,3 +548,30 @@ CREATE TABLE IF NOT EXISTS `ops_alert_outbox` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='MallOps 告警发件箱（P3-2）· 分发器带走后即审计账，⛔ 删已分发行';
 
+-- 3.21 ops_trace_span — 观测 trace span（P5-1）
+-- 用途：waterfall/topology 展示的数据源。**从现有表派生、不埋点**：派生器（mall-ai jobs/ops_trace_build.py）
+--   读订单/工作流现有行，按阶段词表产出 span 行；重派生按 (trace_kind, trace_id) 整组 UPSERT 覆盖，幂等。
+-- 档位语义（缺段明示，⛔ 不造假时间）：OK=有始有终；PENDING=未完成（未开始或进行中，end NULL——
+--   前置未到但终态未决的段也算未决，不算 SKIPPED）；SKIPPED=订单状态机断定该阶段不可能发生
+--   （终态推断，如已取消单未付过的支付段）；MISSING=预期可能发生但现数据无据（缺段如实标缺）；
+--   FAILED 暂为预留位，派生器首版不产出。
+-- 授权面（upgrade-ops-user.sql G-129~G-131）：ops_writer SELECT/INSERT/UPDATE（UPSERT 派生），
+--   reader / writer_admin 只读；⛔ 不给 DELETE —— span 行是派生审计，重派生走 UPSERT 不删行。
+CREATE TABLE IF NOT EXISTS `ops_trace_span` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `trace_kind` ENUM('ORDER','AGENT_RUN','REPAIR_PLAN') NOT NULL COMMENT 'trace 类别：ORDER=订单生命周期 / AGENT_RUN=诊断 run / REPAIR_PLAN=修复计划',
+  `trace_id` VARCHAR(64) NOT NULL COMMENT 'trace 键：订单号(order_sn) / run_id / 计划号',
+  `span_name` VARCHAR(64) NOT NULL COMMENT '阶段名（派生器词表：create/pay/callback/deliver/receive/comment/close/cancel…）',
+  `parent_span_id` BIGINT NULL COMMENT '父 span（同 trace 内；NULL=顶层）',
+  `span_index` INT NOT NULL DEFAULT 0 COMMENT '同 trace 内展示序（派生时按阶段时间序写定）',
+  `start_time` DATETIME NULL COMMENT '阶段开始；NULL=未开始（SKIPPED/MISSING 不造假时间）',
+  `end_time` DATETIME NULL COMMENT '阶段完成；NULL=进行中（PENDING）',
+  `status` ENUM('PENDING','OK','SKIPPED','MISSING','FAILED') NOT NULL DEFAULT 'PENDING' COMMENT '语义见段首注释；⛔ 缺段明示不编数据',
+  `source_ref` VARCHAR(128) NULL COMMENT '来源行寻址（如 oms_order:123 / ops_workflow_step:45），只放表+键，禁业务载荷',
+  `derived_at` DATETIME NOT NULL COMMENT '本次派生时刻（整组覆盖时刷新）',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_ops_trace_span` (`trace_kind`, `trace_id`, `span_name`),
+  KEY `idx_ops_trace_span_trace` (`trace_kind`, `trace_id`, `span_index`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='MallOps 观测 trace span（P5-1）· 从现有表派生不埋点，重派生整组 UPSERT，⛔ 手工行不许混入';
+

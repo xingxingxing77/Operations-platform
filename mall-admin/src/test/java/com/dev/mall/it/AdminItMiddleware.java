@@ -80,9 +80,10 @@ final class AdminItMiddleware {
      * 评论 AI 的 2 表 + 2 视图（+4）、ops 十表（+10）、`ops_trade_event`（+1）。
      * 🔴 2026-11-23 P4-2b 恢复轮：加 ops_alert_outbox = 103（P3-2 发件箱表，upgrade-ops-tables.sql §3.20，
      * 登记 schema-changes #31；P3-2 是纯 Python 批没跑 Java IT，夹具计数当时没跟，portal 侧 PointsLedgerIT 首跑现证）。
+     * 🔴 2026-11-23 P5-1：加 ops_trace_span = 104（观测 trace span 表，upgrade-ops-tables.sql §3.21，登记 #33）。
      * <strong>别“顺手统一”成一个数</strong>：三个模块各自灌什么不一样，把三处改成同一个数就是拿断言去迁就假设。
      */
-    private static final int EXPECTED_TABLES = 103;  // 改脚本清单必须同步这个数（沿革见上面逐批台账与 mall-portal 同名清单）
+    private static final int EXPECTED_TABLES = 104;  // 改脚本清单必须同步这个数（沿革见上面逐批台账与 mall-portal 同名清单）
 
     private static volatile boolean started;
 
