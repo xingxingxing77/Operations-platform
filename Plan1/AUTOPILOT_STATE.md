@@ -147,7 +147,11 @@
 - **产出**：`Plan1/16-P4-2范围裁定-通知积分物流-2026-11-22.md`（三项数据源盘点与裁定，全部落 `文件:行号`）。
 - **裁定**：① 积分明细账**可做待拍板**——表 `ums_integration_change_history` 在册但**全仓零写入者**（D5 `POINTS_LEDGER_MISSING` 测的正是这个病），唯一入口 `UmsMemberServiceImpl.addIntegrationAndGrowth:766`（支付入账/评价奖励/退款冲销三链路共此一口），admin 无积分修改口；待拍板两业务点 = 一致性档位（同事务强一致 vs 旁路弱一致）+ 存量补账（期初行封账 vs 只管增量），验收仪 = 现成 D5 命中清零。② 通知 outbox **不在范围**——通知面只有验证码短信（SmsChannel 三实现），业务通知的产品语义（场景/模板/频控/退订）零定义，缺口在产品层非工程层。③ 物流 **不在范围**——零物流表/零承运商集成，唯一相关 = 售后运单号自填与 A8 状态推断。
 - **边界**：本批零业务代码（卡片原文「业务改造单独评审」）；若拍板做积分账 = P4-2b 单批（无 DDL，改唯一入口 + 枚举 + IT + 补账 SQL）。
-- **没做/下一批**：积分明细账等拍板（可做）；P4-3 支付通道适配器/录制回放；P4-4 覆盖台账闭环 + CI 闸。
+- **拍板结果（2026-11-22 用户令「做积分账」）⇒ P4-2b 启动**：一致性档位=**旁路写**（保积分副作用不抛异常契约；WARN 稳定标记 `P4-2b 积分明细写失败`；已知边界：会员首行成功后续失败时 D5 不再命中——不为此升级强一致的取舍已记 `Plan1/16` §六）、存量=**期初封账**（D5 命中集各补 `source_type=4` 行，DML 登记 schema-changes **#32** ⏳ 待执行）。
+- **P4-2b 🟡 码齐待测**：入口 5 参化（`UmsMemberService` 接口/实现 + `IntegrationChangeSource` 常量类 5 枚举 + `UmsMemberDao`/XML `insertIntegrationChangeHistory`）+ 三调用方迁齐（购物 SHOPPING / 评价奖励 REVIEW_REWARD / 退款冲销 REFUND_REVERSAL）+ 纯成长值变动（积分 delta=0）不记行 + 新 IT `PointsLedgerIT` 4 发（正向行/负向行绝对值/纯成长不记/一单生命周期两行；996_1xx 号段、真实 service bean）。`mall.sql` 的 source_type 列注释同步 2/3/4 新枚举（只动历史表那处，growth 表不动）。
+- **🟡 未实测原因（如实）**：宿主物理可用 0 GB（vmmemWSL 3.5GB + 用户应用占满），`mvn -pl mall-portal compile` 三连 OOM（hs_err_pid 已产 3 份）。**恢复后第一条命令（按序）**：① `export MAVEN_OPTS="-Xmx320m -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=48m -Xss512k -XX:+UseSerialGC -Dfile.encoding=UTF-8" && mvn -o -q -pl mall-portal compile`；② `mvn -o test`（门禁 786 基线不回退）；③ `mvn -o -pl mall-portal test "-Dtest=PointsLedgerIT" "-Dtest.excludedGroups=" "-Dsurefire.failIfNoSpecifiedTests=false" "-DargLine=-Xmx448m -XX:MaxMetaspaceSize=224m -XX:ReservedCodeCacheSize=32m -Xss512k -XX:+UseSerialGC -Dfile.encoding=UTF-8"`（IT 4 发，低内存档 argLine）；④ D92 四步执行 #32 期初 DML（起 5 容器备份→登记已备→DML→D5 清零验证→回填 #32 ⏳ 与 `Plan1/12` P4-2b →✅ → 本条目 →✅）。
+- **growth 同病挂账**：`ums_growth_change_history`（mall.sql:2656）同样在册零写入者——growth 明细账不排期，需要时照 `Plan1/16` 同款裁定路径。
+- **没做/下一批**：P4-2b 测试面恢复后收口；P4-3 支付通道适配器/录制回放；P4-4 覆盖台账闭环 + CI 闸。
 
 
 ### 剔除对话链｜C 端 AI 客服/导购对话主链路整体剔除（用户直令）— 状态 **✅ DONE**（2026-11-08 16:2x~17:5x，零 DDL）

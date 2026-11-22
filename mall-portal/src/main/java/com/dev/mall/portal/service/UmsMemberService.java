@@ -104,24 +104,35 @@ public interface UmsMemberService {
     void updateIntegration(Long id,Integer integration);
 
     /**
-     * 奖励入账：一次事务里同时加积分与成长值。
+     * 奖励入账：一次事务里同时加积分与成长值，并同笔落一行积分明细（P4-2b）。
      *
      * <p>幂等不在这一层保证：唯一闸门是支付成功回调的幂等守卫
      * （只有把订单从「待付款」改成「已支付」的那一次调用能通过）。
+     *
+     * <p>明细为旁路口径：余额更新成功后落 {@code ums_integration_change_history} 一行，
+     * 写失败只记 WARN 不抛（保住「积分副作用不抛异常」的既有契约），缺口由 D5 检测规则与日志可见。
+     * 积分增量为 0（纯成长值变动，如评价奖励）不记行。
+     *
+     * @param sourceType 积分来源（{@link com.dev.mall.portal.constant.IntegrationChangeSource} 常量）
+     * @param operateNote 业务上下文（订单号/售后单号等），落 operate_note 列
      */
-    void addIntegrationAndGrowth(Long id, Integer integrationDelta, Integer growthDelta);
+    void addIntegrationAndGrowth(Long id, Integer integrationDelta, Integer growthDelta,
+                                 int sourceType, String operateNote);
 
     /**
-     * 退款成功时的同笔冲销：把本单当初入账的积分/成长值扣回。
+     * 退款成功时的同笔冲销：把本单当初入账的积分/成长值扣回，并同笔落一行负向明细（P4-2b）。
      *
      * <p>语义等价于 {@link #addIntegrationAndGrowth} 的负数调用（同一入口），不是第二套加账路径；
      * 等级只在成长值增加时才重算（只升不降），冲销不会降档。允许冲成负数：
-     * 若截到 0，「赚分→花分→退款」会变成净赚。
+     * 若截到 0，「赚分→花分→退款」会变成净赚。明细口径与入账一致（旁路，失败不抛）。
      *
      * @param integration 本单当初入账的积分（正数），方法内部取负扣回，调用方不要自己传负数
      * @param growth      同上（成长值）
+     * @param sourceType  积分来源（应为 {@link com.dev.mall.portal.constant.IntegrationChangeSource#REFUND_REVERSAL}）
+     * @param operateNote 业务上下文（售后单号/订单号），落 operate_note 列
      */
-    void reverseIntegrationAndGrowth(Long id, Integer integration, Integer growth);
+    void reverseIntegrationAndGrowth(Long id, Integer integration, Integer growth,
+                                     int sourceType, String operateNote);
 
     /**
      * 评价得成长值，受 {@code ums_member_level.priviledge_comment} 特权门控；

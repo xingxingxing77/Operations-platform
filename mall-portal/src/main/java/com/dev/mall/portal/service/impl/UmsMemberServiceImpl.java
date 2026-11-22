@@ -27,6 +27,7 @@ import com.dev.mall.model.UmsMemberReceiveAddressExample;
 import com.dev.mall.portal.constant.AuthCodeScene;
 import com.dev.mall.portal.dao.PortalCouponDao;
 import com.dev.mall.portal.dao.UmsMemberDao;
+import com.dev.mall.portal.constant.IntegrationChangeSource;
 import com.dev.mall.portal.dto.MemberCancelParam;
 import com.dev.mall.portal.dto.MemberPasswordResetConfirmParam;
 import com.dev.mall.portal.dto.MemberPasswordUpdateParam;
@@ -763,7 +764,8 @@ public class UmsMemberServiceImpl implements UmsMemberService {
      * <p>秒杀订单下单时积分与成长值都写 0，传进来是两个 0，因此不会产生写入；本方法不为秒杀单单独分支。
      */
     @Override
-    public void addIntegrationAndGrowth(Long id, Integer integrationDelta, Integer growthDelta) {
+    public void addIntegrationAndGrowth(Long id, Integer integrationDelta, Integer growthDelta,
+                                        int sourceType, String operateNote) {
         UmsMember current = memberMapper.selectByPrimaryKey(id);
         if (current == null) {
             // 这里不能抛异常：本方法是支付成功的副作用，且执行在扣减库存之前。
@@ -775,16 +777,42 @@ public class UmsMemberServiceImpl implements UmsMemberService {
         // 增量在 SQL 里累加：先读现值、在 Java 中相加再覆盖写，会在并发入账时丢失更新
         // （同一会员的两笔入账读到同一旧值，后提交的覆盖先提交的）。SQL 侧的 IFNULL 加增量由行锁串行化。
         umsMemberDao.addIntegrationAndGrowth(id, zeroIfNull(integrationDelta), zeroIfNull(growthDelta));
+        writeIntegrationChangeHistory(id, zeroIfNull(integrationDelta), sourceType, operateNote);
         // 等级晋升依据写入后的新成长值，因此原子写之后回读一次；这次回读只用于晋升判断
         UmsMember after = memberMapper.selectByPrimaryKey(id);
         promoteMemberLevelIfNeeded(current, after != null ? zeroIfNull(after.getGrowth()) : current.getGrowth());
         memberCacheService.delMember(id);
     }
 
+    /**
+     * 落一行积分明细（P4-2b，旁路口径）：紧跟余额原子更新之后执行。
+     *
+     * <p>为什么是旁路而不是同事务强一致：本方法位于支付成功副作用链上，抛异常会让
+     * 「订单已置为已支付」与「库存未扣减」分裂——为明细行引入新的失败面不值当；
+     * 明细写失败只留 WARN，缺口由 D5 检测规则（积分有值无明细）与日志可见。
+     * 已知边界：同一会员首行写成功、后续行失败时 D5 不再命中（它只看「有值但零明细」），
+     * 这类零星缺口靠 WARN 日志发现——不为此把写入升级成强一致，是拍板时的取舍。
+     */
+    private void writeIntegrationChangeHistory(Long id, int integrationDelta,
+                                               int sourceType, String operateNote) {
+        if (integrationDelta == 0) {
+            return; // 纯成长值变动（如评价奖励）不记积分明细：明细账只记积分维度
+        }
+        try {
+            umsMemberDao.insertIntegrationChangeHistory(id,
+                    integrationDelta < 0 ? 1 : 0, Math.abs(integrationDelta),
+                    "mall-portal", operateNote, sourceType);
+        } catch (Exception ex) {
+            LOGGER.warn("P4-2b 积分明细写失败（余额已更新，缺口由 D5 可见）memberId={} delta={} source={}",
+                    id, integrationDelta, sourceType, ex);
+        }
+    }
+
     @Override
-    public void reverseIntegrationAndGrowth(Long id, Integer integration, Integer growth) {
+    public void reverseIntegrationAndGrowth(Long id, Integer integration, Integer growth,
+                                            int sourceType, String operateNote) {
         // 回退以负数调用同一入口：幂等、空操作与等级晋升的规则完全复用，无需另行实现。
-        addIntegrationAndGrowth(id, -zeroIfNull(integration), -zeroIfNull(growth));
+        addIntegrationAndGrowth(id, -zeroIfNull(integration), -zeroIfNull(growth), sourceType, operateNote);
     }
 
     /**
@@ -841,7 +869,8 @@ public class UmsMemberServiceImpl implements UmsMemberService {
         if (reward == 0) {
             return 0;
         }
-        addIntegrationAndGrowth(memberId, 0, reward);
+        addIntegrationAndGrowth(memberId, 0, reward,
+                IntegrationChangeSource.REVIEW_REWARD, "评价奖励");
         return reward;
     }
 

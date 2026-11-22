@@ -1,5 +1,6 @@
 package com.dev.mall.portal.service.impl;
 
+import com.dev.mall.portal.constant.IntegrationChangeSource;
 import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.portal.dao.PortalPaymentDao;
 import com.dev.mall.portal.domain.RefundContext;
@@ -173,7 +174,9 @@ public class AlipayRefundServiceImpl implements AlipayRefundService {
                     context.getReturnAmount(), context.getOrderPayAmount());
             int growth = proportionalPoints(context.getOrderGrowth(),
                     context.getReturnAmount(), context.getOrderPayAmount());
-            umsMemberService.reverseIntegrationAndGrowth(context.getMemberId(), integration, growth);
+            umsMemberService.reverseIntegrationAndGrowth(context.getMemberId(), integration, growth,
+                    IntegrationChangeSource.REFUND_REVERSAL,
+                    "退款冲销 applyId=" + context.getApplyId() + " orderSn=" + context.getOrderSn());
             LOGGER.info("退款成功已冲销积分/成长值 applyId:{} orderId:{} memberId:{} integration:{} growth:{}",
                     context.getApplyId(), context.getOrderId(), context.getMemberId(), integration, growth);
         } catch (RuntimeException e) {

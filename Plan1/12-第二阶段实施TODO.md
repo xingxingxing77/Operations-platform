@@ -95,10 +95,12 @@
 
 **P4-2 已裁定（2026-11-22，`Plan1/16`）**：三项范围裁定——积分明细账可做待拍板（唯一入口+表在+D5 当验收仪；一致性档位与存量补账两个业务点等拍板）、通知 outbox 不在范围（缺产品语义）、物流不在范围（零数据源）。若拍板做积分账 = P4-2b 单批（无 DDL）。
 
+**P4-2b 🟡 码齐待测（2026-11-22，用户拍板「做积分账」当批）**：裁定两点按 `Plan1/16` §六执行——一致性档位=**旁路写**（保积分副作用不抛异常契约；WARN 稳定标记 `P4-2b 积分明细写失败`；已知边界=会员首行成功后续失败时 D5 不再命中）、存量=**期初封账**（D5 命中集各补 `source_type=4` 行，DML 登记 schema-changes **#32** ⏳）。落码：入口 5 参化（`UmsMemberService` 接口/实现 + `IntegrationChangeSource` 常量类 + DAO/XML `insertIntegrationChangeHistory`）+ 三调用方迁齐（购物/评价奖励/退款冲销）+ 纯成长值变动不记行 + 新 IT `PointsLedgerIT` 4 发（996_1xx 号段）。**🟡 未实测原因**：宿主物理可用 0 GB（vmmemWSL 3.5GB + 用户应用占满），`mvn compile` 三连 OOM——**恢复后第一条命令**：① `export MAVEN_OPTS="-Xmx320m -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=48m -Xss512k -XX:+UseSerialGC -Dfile.encoding=UTF-8" && mvn -o -q -pl mall-portal compile`；② `mvn -o test`（门禁 786 基线）；③ 单类 IT `mvn -o -pl mall-portal test "-Dtest=PointsLedgerIT" "-Dtest.excludedGroups=" "-Dsurefire.failIfNoSpecifiedTests=false" "-DargLine=-Xmx448m -XX:MaxMetaspaceSize=224m -XX:ReservedCodeCacheSize=32m -Xss512k -XX:+UseSerialGC -Dfile.encoding=UTF-8"`；④ D92 四步执行 #32 期初 DML（起 5 容器备份→登记已备→DML+D5 清零验证→收尾），并回填 #32 ⏳ 与本行 →✅。
+
 | 批次 | 状态 | 内容 | 验收/证据 |
 |---|---|---|---|
 | P4-1 | **✅ DONE（2026-11-21）** | A7 下单幂等 + A8 发货超期 + 只读对账 job + DLQ 积压规则 | **三规则全有 SQL/HTTP 来源**（A7 同会员同商品 120s 幂等窗 SQL / A8 status=1 超 SLA SQL / E3 RabbitMQ 管理口只读 GET）；**只读**（dry-run sweep 零写 + 对账作业纯 reader）；**误报对照**（活体真库：A7 命中 13/对照 120、A8 命中 37/对照 0、E3 凭据缺省 skip=设计降级）；连带过三道注册表闸（冻结规则清单/场景注册表+H24~H26/语料 208）+ 语料三案剧本臂全绿；pytest **1221+33**（+8） |
-| P4-2 | **✅ 拍板件已出（2026-11-22，`Plan1/16`）** | 通知 outbox + 积分明细账 + 物流缺口拍板 | **三项裁定**：积分明细账**可做待拍板**（表在、唯一入口 `addIntegrationAndGrowth`、全仓零流水写入=D5 病根；一致性档位/存量补账两个业务点等拍板）；通知 outbox **不在范围**（缺产品语义层评审，非数据源缺口）；物流 **不在范围**（零数据源）。本批零业务代码 |
+| P4-2 | **✅ 拍板件已出（2026-11-22，`Plan1/16`）+ P4-2b 积分账 🟡 码齐待测** | 通知 outbox + 积分明细账 + 物流缺口拍板 | **三项裁定**：积分明细账**可做**（用户已拍板做）⇒ **P4-2b 🟡 已修未实测**（唯一入口 5 参化+旁路写明细+三调用方迁齐+IT 4 发+期初封账 DML 已登记 #32；宿主 0 可用内存挡住编译/门禁/IT/DML 执行——恢复命令见 `Plan1/AUTOPILOT_STATE`）；通知 outbox **不在范围**（缺产品语义层评审）；物流 **不在范围**（零数据源） |
 | P4-3 | TODO | 支付通道真实适配器 + 录制回放 + UI 通道档位 | 不配真凭据也能跑回放；真通道标“未验/已验” |
 | P4-4 | TODO | 覆盖台账闭环 + CI 闸 | 每个 enabled 动作有入口；每个规则有数据源/负责人 |
 

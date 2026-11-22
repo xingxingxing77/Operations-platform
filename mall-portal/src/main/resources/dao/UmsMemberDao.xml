@@ -13,4 +13,12 @@
         WHERE id = #{id}
     </update>
 
+    <!-- P4-2b 积分明细账：余额原子更新之後的同笔明细行（旁路口径，见 UmsMemberDao.java 的口径注释） -->
+    <insert id="insertIntegrationChangeHistory">
+        INSERT INTO ums_integration_change_history
+            (member_id, change_type, change_count, operate_man, operate_note, source_type, create_time)
+        VALUES
+            (#{memberId}, #{changeType}, #{changeCount}, #{operateMan}, #{operateNote}, #{sourceType}, NOW())
+    </insert>
+
 </mapper>

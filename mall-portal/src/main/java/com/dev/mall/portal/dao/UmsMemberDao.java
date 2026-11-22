@@ -23,4 +23,20 @@ public interface UmsMemberDao {
     int addIntegrationAndGrowth(@Param("id") Long id,
                                 @Param("integrationDelta") Integer integrationDelta,
                                 @Param("growthDelta") Integer growthDelta);
+
+    /**
+     * 落一行积分明细（P4-2b）：与余额更新同连接执行，紧随其後调用；
+     * 写失败由调用方按旁路口径处理（WARN 留痕，不抛），不让明细问题打断积分主链。
+     *
+     * @param changeType  0 增 / 1 减（按积分增量的方向，数量恒为绝对值）
+     * @param changeCount 积分变化数量（绝对值）
+     * @param sourceType  来源枚举（{@link com.dev.mall.portal.constant.IntegrationChangeSource}）
+     * @return 受影响行数
+     */
+    int insertIntegrationChangeHistory(@Param("memberId") Long memberId,
+                                       @Param("changeType") int changeType,
+                                       @Param("changeCount") int changeCount,
+                                       @Param("operateMan") String operateMan,
+                                       @Param("operateNote") String operateNote,
+                                       @Param("sourceType") int sourceType);
 }

@@ -4,6 +4,7 @@ import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.collection.CollUtil;
 import com.github.pagehelper.PageHelper;
 import com.dev.mall.common.api.CommonPage;
+import com.dev.mall.portal.constant.IntegrationChangeSource;
 import com.dev.mall.common.exception.Asserts;
 import com.dev.mall.common.log.OpsLogMdc;
 import com.dev.mall.common.service.RedisService;
@@ -462,7 +463,9 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
             // 幂等由上方的状态更新保证，重复回调在 markPaidById 就返回 0，不会走到这里；
             // 未支付就取消或超时的订单不会经过这一段，因此没有需要回收的账。
             memberService.addIntegrationAndGrowth(orderDetail.getMemberId(),
-                    orderDetail.getIntegration(), orderDetail.getGrowth());
+                    orderDetail.getIntegration(), orderDetail.getGrowth(),
+                    IntegrationChangeSource.SHOPPING,
+                    "订单 " + orderDetail.getOrderSn() + " 支付入账");
             //扣减真实库存，同时释放下单时锁定的数量（同一条 SQL 同时减 stock 与 lock_stock）
             deductSkuStockForPayment(orderDetail.getOrderItemList(), orderId);
             // 事务性发件箱（Outbox）：支付事件与上面三处副作用在同一事务内提交。
