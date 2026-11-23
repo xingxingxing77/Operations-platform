@@ -111,7 +111,7 @@
 | P5-1 | ✅ DONE（2026-11-23） | `ops_trace_span` DDL（D92 #33）+ 从现有表派生 span | **表已建**（11 列/uk 三段/三账号授权形制与登记一致；D92 四步全过：备份 5 段/先登记后发/两栏验证/daily 保留）；**派生器** `app/ops_trace.py` 纯函数（五段词表，SKIPPED=终态推断/PENDING=未决/MISSING=矛盾态明示，⛔ 不造时间）+ `jobs/ops_trace_build.py`（UPSERT 幂等 + --dry-run 零写）；**真库活体**：完整单 4 OK+1 PENDING、关闭单 1 OK+4 SKIPPED、幂等复跑 written 不变（10 行/2 trace）；pytest 1224→**1230**（+6）；探针账号用完焚号；waterfall API 归 P5-2 |
 | P5-2 | ✅ 后端 DONE（2026-11-23）；新页面归前端仓 | waterfall/topology API + 新页面 | **waterfall API** = admin `GET /ops/observability/trace-spans/{kind}/{traceId}/waterfall`（kind 三枚举白名单 400 / 无派生行 404 TRACE_NOT_FOUND ⛔ 不回空列表假装查到 / duration_seconds Java 侧算秒任一端 NULL 即 null ⛔ 不编 0 / status_summary 非零键）；门禁 802→**805**（shape 3 发）+ IT 3 发（纵序/404/400，admin 真 HTTP 态口径）；变异（duration 短路）恰红 2；API 契约同步（ops-api.yaml +1 块 + 投影快照再生成，双向闸过）；**Connector/J 8 的 DATETIME getObject 回 LocalDateTime** 坑现证（只认 Timestamp 会让 duration 恒 null）；topology（trace-link 视图）挂账——数据源 ops_trace_link 在、等前端页面定形再开批 |
 | P5-3 | ✅ DONE（2026-11-23） | Agent 运行详情：节点/工具 span、参数摘要、结果摘要、证据链；SSE `repair_plan_created` | **AGENT_RUN 域 span 派生**：`derive_workflow_run_spans`（run_create/run_overall + 步级 `step_{no}_{action}`，状态逐格映射 7 步态/5 run 态、映射外 MISSING 不猜；时间粒度=行级 create/update_time 窗口——工作流表无步级起止列，粒度取舍在派生器注释钉死不冒充精确计时）+ CLI `--run-id` 模式（父 span 两跳回填）+ **trace_kind 命名空间闸**（首版硬编码 ORDER 曾把 run 行插错域——真库现证后参数化+单测钉死，变异恰红）；pytest 1230→**1234**；真库活体：run 2（WF-20261024-X0BAJF71，RUNNING）派生 8 行 = 1 OK + 7 PENDING、父 id 回填 ✔、幂等复跑 written 不变；**SSE `repair_plan_created` 现证已在**（`ops_events.py:119` + 发点 `ops_diagnose.py:226`，本批零新写）；详情 API 的节点/证据链面 = 既有 `GET /ops/diagnoses/{runId}` + `/agents` + `/messages`（M5e/M7c 已建）；页面归前端仓 |
-| P5-4 | TODO | 修复/执行页 5s 轮询或统一 SSE + “为什么修”面板 | 最后更新时间可见；假设-证据-动作-验证一条线 |
+| P5-4 | ✅ 后端面 DONE（2026-11-23 现证零必需缺口；页面归前端仓） | 修复/执行页 5s 轮询或统一 SSE + “为什么修”面板 | **轮询源现证齐**：`GET /ops/workflows/{run_id}`（run+steps 全行带 update_time，`routes_ops.py:812`）+ admin `GET /ops/repair-plans/{planId}`（plan 行带 update_time + status_history + incident_no 关联，`OpsRepairPlanController.java:196/811`）+ 诊断域 SSE `GET /ops/diagnosis/{run_id}/events`（M7c）——前端 5s 轮询即可满足验收字面（「轮询**或**SSE」）；**「为什么修」一条线数据面齐**：plan→incident_no（readPlanRow join）→ diagnoses/evidence/audit 三读口（投影快照现证）→ 动作（plan.action）→ 验证（step.verify_result/execution）；**统一 SSE 工作流域 = 可选增强挂账**（`jobs/ops_workflow.py` 零 ops_events 引用现证——工作流步变更无事件流；轮询路线已满足验收故不属缺口，要做需单独成批） |
 
 ### P6 硬限制
 
@@ -246,6 +246,12 @@
 - **读数**：pytest 1230→**1234**（run 域 4 发：DONE+VERIFIED 全 OK/BLOCKED+FAILED+SKIPPED+PENDING 混合/映射外 MISSING/两跳父 id 假体 + trace_kind=AGENT_RUN 命名空间断言）；**变异恰红**（trace_kind 硬编码回 ORDER ⇒ 命名空间断言红，字节还原）；真库活体（探针号用完焚号）：run 2 = 8 行（run_create OK + run_overall PENDING[status=1 RUNNING] + 6 步 PENDING[步 status=1]）、`parent_fill` 步行=1/顶层=0、幂等复跑 written=8 不变；脏行清理（错域 1 行 + probe_test 1 行，均本批自产）。
 - **SSE 现证**：`repair_plan_created` 事件类型与发点已在（`ops_events.py:119`、`ops_diagnose.py:226`）——P5-3 该半验收引用既有证据，零新写；详情 API 节点/证据链面 = 既有 M5e/M7c 读口。
 - **没做/下一批**：P5-4 执行页轮询口（后端读口已有，前端轮询归前端仓）；P6-1~P6-3；P6-4 活体 16 案；P7 总验收。
+
+### P5-4 修复/执行页数据面现证（2026-11-23，✅ 后端面零必需缺口——纯台账批零代码）
+
+- **盘点（一手现证）**：轮询路线的三个读口全在——`GET /ops/workflows/{run_id}`（run+steps 带 update_time）、admin `GET /ops/repair-plans/{planId}`（plan+status_history+incident_no）、诊断域 SSE events；「为什么修」链路 plan→incident→diagnoses/evidence/audit→action→verify_result 每跳都有现成读口（投影快照逐条对上）。「最后更新时间可见」的字段已在 payload。
+- **裁剪**：验收字面「5s 轮询**或**统一 SSE」⇒ 轮询路线已满足，后端零必需缺口；「统一 SSE 工作流域」= 可选增强（`jobs/ops_workflow.py` 现证零 ops_events 引用）挂账不排期——工作流步变更要进事件流需单独成批（事件发射 + SSE 口扩展），别塞进 P6。
+- **页面**（时间轴/父子/状态/耗时/更新时间展示）归前端仓，与 P5-2 waterfall 页同批交付。
 
 ## 6. 下一批
 
