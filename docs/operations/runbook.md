@@ -775,3 +775,11 @@ MALL_OPS_* python -m jobs.ops_alert_dispatcher --loop --interval 15
 - **急停/维护窗口手柄**：`<state-dir>/PAUSE` 文件——空内容 = 纯急停；`until=<ISO 时刻>` 或 `minutes=<n>`（以**文件 mtime 为锚**）= 维护窗口，到点监督者自动删文件恢复看护；急停期间死子进程不拉起（首拉一并冻结）、存活子进程不动。撤掉文件或窗口到点 ⇒ 按退避接续。
 - **告警闭环**：`MetaMonitor.report_degradation` = 事件 upsert + `ops_alert_outbox` 入箱（§20 的分发器负责送达）；DB 不可达 = 降级只进 ERROR 日志（fail-open，看护照常；上报通道抛异常也不拖死循环）。
 - **2026-11-21 活体冒烟**（探针账号 EXECUTE 过程 + 两表，用完焚号清行）：急停压停中杀活子进程 → **2 个轮询周期内** `system:monitor:ops_health type=OPS_MONITOR_DEGRADED` 事件 + 告警；分发器 `--once` → `sent=2`（含 ops_detect 崩溃循环告警，log 兜底闭环）；窗口 `minutes=0.1` 到点自动恢复看护。
+
+
+## 22. T3 补偿 / 转人工（P6-3，2026-11-23）
+
+- **机器台账**：`document/ops/compensation-ledger.yaml`——20 条动作逐条登记处置（现状：0 条注册逆操作，14 条可执行全部 `manual`，6 条只读/未启用 `not_applicable`）；静态闸 `mall-ai/tests/test_ops_compensation_coverage.py` 钉住覆盖（漏登记/可执行动作标 n/a/逆操作未注册/缺 runbook 小节都红）。
+- **逐动作人工步骤**：`document/ops/compensation-runbook.md`（14 个同名小节：反做/重试/转人工入口/证据）。
+- **T3 边界不变**：跨域工作流仍为纸面（决策 8.48 未拍板实施）——步骤失败或人工 `SKIPPED` 后 run 为 `BLOCKED`，⛔ 不自动回滚、⛔ 不自动重试到成功；没有安全补偿动作的步骤只能转人工。
+- **⛔ 不直写业务表**：人工处置走业务服务/客服/财务既有入口；`ops_*` 账号无业务表写权限；sku 98/102 证据行不清洗。

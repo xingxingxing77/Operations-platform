@@ -1,0 +1,144 @@
+# MallOps T3 补偿登记台账（P6-3）
+#
+# 地位：回答「这一步失败/被跳过后，能不能自动反做」的唯一登记处。
+#   · 只登记处置，不改 actions.yaml 的 12 格冻结契约；
+#   · `disposition=inverse_action` 时，`inverse_action` 必须是一个已注册且 enabled 的动作；
+#   · 没有安全逆操作的动作一律 `manual`，人工步骤见 compensation-runbook.md 同名小节；
+#   · `not_applicable` 只允许只读/未启用动作（没有执行面，就谈不上补偿）。
+#
+# 现状（2026-11-23，P6-3 盘点）：注册表 20 条动作，可执行 14 条；
+#   其中 **0 条有注册逆操作**，14 条全部转人工。T3 工作流仍为纸面（8.48 未拍板实施），
+#   步骤失败/SKIPPED 一律 BLOCKED + 转人工，⛔ 不自动回滚。
+#
+# 静态闸：mall-ai/tests/test_ops_compensation_coverage.py（默认 pytest 跑，不连库）。
+
+version: 1
+updated_at: "2026-11-23"
+authority: "Plan1/08 T3（每步独立幂等 + 补偿或人工接管）；Plan1/12 P6-3"
+
+actions:
+
+  # ---------------- A 订单交易 ----------------
+  - action_id: reconcile_order_payment
+    disposition: manual
+    retry_safe: true
+    runbook_ref: "compensation-runbook.md#reconcile_order_payment"
+    reason: "无注册逆操作；已付款回退属资金等价（L3），必须人工/财务处置；同键重放是安全重试，不是反做"
+
+  - action_id: run_timeout_cancel_sweep
+    disposition: manual
+    retry_safe: false
+    runbook_ref: "compensation-runbook.md#run_timeout_cancel_sweep"
+    reason: "批量取消无注册恢复动作；单条失败已逐单回滚，误取消按客服/订单流程人工处理"
+
+  - action_id: reconcile_receive_status
+    disposition: manual
+    retry_safe: false
+    runbook_ref: "compensation-runbook.md#reconcile_receive_status"
+    reason: "无「取消收货」注册动作；CAS 0 行本就不会自动重试，误标收货需业务人工回退"
+
+  - action_id: restore_order_visibility
+    disposition: manual
+    retry_safe: false
+    runbook_ref: "compensation-runbook.md#restore_order_visibility"
+    reason: "无「软删订单」注册动作；误恢复需按订单删除流程人工处理，恢复本身不碰 status"
+
+  - action_id: flag_stale_unshipped
+    disposition: not_applicable
+    retry_safe: false
+    runbook_ref: null
+    reason: "只读动作（status=readonly），无执行面，无补偿可言"
+
+  - action_id: close_paid_order
+    disposition: manual
+    retry_safe: false
+    runbook_ref: "compensation-runbook.md#close_paid_order"
+    reason: "无「重开订单」注册动作；误关单需人工重开/退款/补发；C1 读数与执行审计保留"
+
+  # ---------------- B 支付资金 ----------------
+  - action_id: execute_approved_refund
+    disposition: manual
+    retry_safe: false
+    runbook_ref: "compensation-runbook.md#execute_approved_refund"
+    reason: "退款通道不可逆；无冲正注册动作；误退按财务/通道人工追回；本地桩不真退（通道未验）"
+
+  - action_id: reconcile_refund_status
+    disposition: manual
+    retry_safe: true
+    runbook_ref: "compensation-runbook.md#reconcile_refund_status"
+    reason: "以通道权威结果为准；无逆操作；通道说不清保持 unknown，人工复核，不猜成功"
+
+  - action_id: close_refund_request
+    disposition: not_applicable
+    retry_safe: false
+    runbook_ref: null
+    reason: "enabled=false（L3 资金等价，永不自主执行），无执行面"
+
+  - action_id: flag_refund_amount_mismatch
+    disposition: not_applicable
+    retry_safe: false
+    runbook_ref: null
+    reason: "只读动作（status=readonly），无执行面，无补偿可言"
+
+  # ---------------- C 库存履约 ----------------
+  - action_id: reconcile_seckill_stock
+    disposition: manual
+    retry_safe: true
+    runbook_ref: "compensation-runbook.md#reconcile_seckill_stock"
+    reason: "重推后仍不一致只保留审计行+告警；无自动逆操作；人工按秒杀/库存对账"
+
+  - action_id: reconcile_stock_lock_ledger
+    disposition: manual
+    retry_safe: true
+    runbook_ref: "compensation-runbook.md#reconcile_stock_lock_ledger"
+    reason: "无自动逆操作；偏差逐 SKU 复核；sku 98/102 证据行永不自动改"
+
+  - action_id: reconcile_order_stock_delta
+    disposition: manual
+    retry_safe: true
+    runbook_ref: "compensation-runbook.md#reconcile_order_stock_delta"
+    reason: "无自动逆操作；偏差行人工复核；MQ 路径 log-only 偏差只报账"
+
+  - action_id: flag_low_stock
+    disposition: not_applicable
+    retry_safe: false
+    runbook_ref: null
+    reason: "只读动作（status=readonly），无执行面，无补偿可言"
+
+  # ---------------- D 售后营销 ----------------
+  - action_id: return_coupon_by_order
+    disposition: manual
+    retry_safe: true
+    runbook_ref: "compensation-runbook.md#return_coupon_by_order"
+    reason: "无「重新核销券」注册动作；误退券需人工置回 use_status=1（业务写口，不在 ops 自动面）"
+
+  - action_id: handle_return_apply
+    disposition: manual
+    retry_safe: false
+    runbook_ref: "compensation-runbook.md#handle_return_apply"
+    reason: "无「撤销确认退货」注册动作；误确认走售后人工回退"
+
+  - action_id: reconcile_coupon_quota
+    disposition: manual
+    retry_safe: true
+    runbook_ref: "compensation-runbook.md#reconcile_coupon_quota"
+    reason: "无自动逆操作；以 history 行数复算；异常转人工，不循环重试"
+
+  - action_id: reconcile_member_integration
+    disposition: not_applicable
+    retry_safe: false
+    runbook_ref: null
+    reason: "enabled=false（L3 资金等价，永不自主执行），无执行面"
+
+  - action_id: flag_return_refund_mismatch
+    disposition: not_applicable
+    retry_safe: false
+    runbook_ref: null
+    reason: "只读动作（status=readonly），无执行面，无补偿可言"
+
+  # ---------------- E 消息链路 ----------------
+  - action_id: replay_es_sync_failure
+    disposition: manual
+    retry_safe: true
+    runbook_ref: "compensation-runbook.md#replay_es_sync_failure"
+    reason: "重放失败留在失败账下一轮；无自动逆操作；ES 写错按搜索运维人工修复"

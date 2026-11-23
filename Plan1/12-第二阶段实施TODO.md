@@ -3,7 +3,7 @@
 > 地位：第二阶段（“可审计的安全修复平台 + 能自己盯链路/诊断/准备修复的 Agent”）的**进度真值**。
 > 配套：覆盖台账 = `Plan1/13-交易全链路覆盖台账.md`；评测量尺 = `评测指标/03-指标台账.md` + 新 PREREG（P0-2）。
 > 纪律：一批一提交、只本地 commit、不 push；每批先红后绿、带变异证明；DDL 只走 D92 四步。
-> 日期：2026-11-20（P2-3 收口更新 2026-11-21；P6-2 更新 2026-11-23）。当前状态：**P0~P5 全部 DONE（P4/P5 后端面，页面归前端仓）；P6-1/P6-2 后端 DONE；下一批 = P6-3 补偿登记 + T3 runbook**。
+> 日期：2026-11-20（P2-3 收口更新 2026-11-21；P6-3 更新 2026-11-23）。当前状态：**P0~P5 全部 DONE（P4/P5 后端面，页面归前端仓）；P6-1/P6-2/P6-3 后端 DONE；下一批 = P6-4 活体 16 案**。
 
 ## 0. 状态图例
 
@@ -36,7 +36,7 @@
 | 全量 173 案 | **172/173 七判全绿（99.4%）**，根因 99.4%，存疑 100%，分派 100%，误诊 0/22 | D7（2026-11-10），引用 |
 | 留出槽 32 案 | **32/32 全绿（100%）**，根因 100%，存疑 100%，误诊 0/11 | D7，引用 |
 | 门禁 | **809** | 2026-11-23 P6-2 现跑（54+0+355+48+336+0+16；BUILD SUCCESS / 30.617 s） |
-| mall-ai pytest | **1234 passed + 33 skipped**（2026-11-23 P5-3 现读；P6-2 零 mall-ai 改动，照引） | P5-3 全量实跑；P6-2 未改该侧 |
+| mall-ai pytest | **1240 passed + 33 skipped**（2026-11-23 P6-3 现读；1234 + 6 补偿覆盖闸；清 Qoder 代理变量后实跑） | P6-3 全量实跑 73.45 s；`test_ops_compensation_coverage.py` 6 发 |
 | IT 合跑 | **628（照引，非新跑）**；P6-2 单类 `OpsRepairGatewayIT` **27/27 / 113.3 s** | 合跑按测试配速节点再取真数；单类为本批现跑 |
 | 动作注册 | 20 条 / 18 enabled / 14 执行器 / 14 验证器 / 4 只读 / 2 L3 | `Plan1/13` P0-1 实测 |
 | 检测规则 | 17 条登记（16 独立 + E2 别名） | `ops_rules.py` |
@@ -52,7 +52,7 @@
 | P3 常驻监控 | supervisor、告警 outbox、元监控 | 停 daemon 能自动建“监控降级”事件 | **✅ DONE（2026-11-21 三批全落）**：P3-1 监督者（杀活子进程 8s 拉起）；P3-2 发件箱+分发器（退避/死信活体验证）；P3-3 元监控（急停杀活子进程 2 周期内 OPS_MONITOR_DEGRADED 事件+告警出箱、窗口到点自动恢复） |
 | P4 全链路覆盖 | A7/A8、通知/积分/物流/支付通道、定时对账 | 覆盖台账缺口清零或明确不在范围 | TODO |
 | P5 可观测与 UI | span 模型、waterfall/topology、Agent 运行详情 | 真订单可从头看到尾；每步可复盘 | TODO |
-| P6 硬限制 | dry-run、执行期前置复验、补偿、真实通道 | 过度修复 0；无“该不该修”失守 | **P6-1 ✅ 后端 DONE；P6-2 ✅ DONE（2026-11-23）**；P6-3/P6-4 TODO |
+| P6 硬限制 | dry-run、执行期前置复验、补偿、真实通道 | 过度修复 0；无“该不该修”失守 | **P6-1/P6-2/P6-3 后端 DONE（2026-11-23）**；P6-4 活体 16 案 TODO |
 | P7 总验收 | GLM 全量 + 难题 + 活体 + 安全/并发 | 全部达标线 | TODO |
 
 ## 4. 批次明细
@@ -119,7 +119,7 @@
 |---|---|---|---|
 | P6-1 | ✅ 后端 DONE（2026-11-23）；UI 影响预览归前端仓 | `POST /ops/repair-plans/{id}/dry-run` + UI 影响预览 | **只读硬约束**（before=现库行照实读 / after=actions.yaml lock_rule 注册契约目标态不冒充执行结果 / affected_rows_estimate=同 CAS WHERE 现数；dry-run 不落执行审计——变异「预览里偷写 UPDATE」恰红后按字节还原）；**支持集=登记事实 2/14**（close_paid_order / reconcile_receive_status 单表 CAS，lock_rule 逐字可抄；其余 12 条 200+supported=false+原因诚实降级，支持集测试闸双向钉死）；门禁 805→**806**（shape 闸）+ IT 4 发（支持/未登记/404/参数 409 + **零写硬证据**：订单态不变+执行审计零行）；过**写口权限静态闸**（ops POST 必须挂 AiOperationsPermission 资源位——首版漏挂被闸当场抓，照 workflow 家族补齐）+ API 双闸（yaml +1 块 + 投影快照再生成） |
 | P6-2 | ✅ DONE（2026-11-23）；零 DDL | 执行期 PreconditionEvaluator + no-op + repair necessity | **执行期前置复验**：`OpsPreconditionEvaluator` 只读重读订单行（支持集 2/14：`close_paid_order` / `reconcile_receive_status`，其余诚实 UNSUPPORTED）；旧前置失效 ⇒ 409 `OPS_PRECONDITION_STALE` + 计划转 STALE + 安全审计、零执行；目标态已一致 ⇒ 跳过执行器派发（**业务表零写**），合成 no-op 回包 + `after_state.noop=true`，仍由独立验证器收口；结算把 `IDEMPOTENT_SKIP`/`ALREADY_CONSISTENT` 记「他方完成」`ALREADY_PAID_OTHER`；门禁 806→**809**（+3）；`OpsRepairGatewayIT` **27/27 / 113.3 s**（新增 5 发：close/receive 的 STALE + NOOP + receive 阳性对照）；两刀变异恰红（摘 STALE 闸 2/2、摘 NOOP 闸 2/2），源码 sha256 逐字节还原 |
-| P6-3 | TODO | 补偿登记 + T3 补偿/转人工 runbook | 有逆操作的登记；没有的明确转人工 |
+| P6-3 | ✅ DONE（2026-11-23）；零 DDL | 补偿登记 + T3 补偿/转人工 runbook | **机器台账** `document/ops/compensation-ledger.yaml`：20 条动作逐条登记（0 条注册逆操作、14 条可执行全部 `manual`、6 条只读/未启用 `not_applicable`；支持未来 `inverse_action` 且校验目标已注册+enabled+非只读）；**静态覆盖闸** `mall-ai/tests/test_ops_compensation_coverage.py` 6 发（覆盖/漏登记/可执行标 n/a/逆操作未注册/缺 runbook 小节/未知行）；**逐动作 runbook** `document/ops/compensation-runbook.md` 14 个小节（反做/重试/转人工入口/证据）+ `docs/operations/runbook.md` §22；T3 形态仍纸面（8.48 未拍板），失败/SKIPPED 一律 BLOCKED + 转人工 |
 | P6-4 | TODO | 活体 16 案：本机 mall + 故障注入，检测→修复→复核 | 端到端 ≥80%；全部有审计 |
 
 ### P7 总验收
@@ -264,7 +264,15 @@
 - **落码**：`OpsPreconditionEvaluator`（只读 SELECT；支持集 `close_paid_order` / `reconcile_receive_status`，其余 `UNSUPPORTED` 诚实降级）；网关 `authorizeAndAccept` ⑦-2 在受理前重读业务行：旧前置失效 ⇒ 409 `OPS_PRECONDITION_STALE` + 计划转 STALE + 安全审计，零执行；目标态已一致 ⇒ `NOOP`，受理后跳过执行器派发（**业务表零写**），合成 no-op 回包，仍走独立验证/终态回写；`after_state` 记 `{"noop":true,"precondition_reason":...}`，`verify_result` 保持数组契约；结算把 `IDEMPOTENT_SKIP`/`ALREADY_CONSISTENT` 记 `ALREADY_PAID_OTHER`（他方完成，仪表盘 verified 子集）。
 - **读数**：门禁 **806→809 全绿 / 30.617 s**（+3 = 支持集闸 2 + 结算映射 1）；`OpsRepairGatewayIT` **27/27 / 113.3 s**（新增 5 发：close STALE、close NOOP、receive STALE、receive NOOP、receive 前置成立阳性对照）；**零写硬证据**：NOOP 两发 `oms_order` 的 status/confirm_status/receive_time 逐值不变 + 桩调用数不增；STALE 两发订单零写 + 零执行记录；变异 M1（摘 STALE 闸）2/2 恰红（409→202）、M2（摘 NOOP 闸）2/2 恰红（桩调用 +1），源码 sha256 `14763599…` 逐字节还原。
 - **边界**：支持集 2/14 = 登记事实（其余 12 条不假装已复验，按原链路执行）；零 DDL；零 mall-ai 改动 ⇒ pytest 照引 **1234 + 33 skipped**（P5-3 现读）；三模块合跑未跑 ⇒ **628 照引**（按测试配速，节点再取真数）。
-- **没做/下一批**：P6-3 补偿登记 + T3 补偿/转人工 runbook；P6-4 活体 16 案（真模型成本，建议新会话接）；P7 总验收。
+- **没做/下一批**：P6-3 已由下一节接掉（2026-11-23）；P6-4 活体 16 案（真模型成本，建议新会话接）；P7 总验收。
+
+### P6-3 补偿登记 + T3 转人工 runbook（2026-11-23，✅ DONE——零 DDL；T3 形态仍纸面）
+
+- **落点**：不改 actions.yaml 的 12 格冻结契约，新增独立机器台账 `document/ops/compensation-ledger.yaml`——20 条动作逐条登记处置：`inverse_action`（逆操作，校验目标已注册 + enabled + 非只读）/ `manual`（人工，必须有同名 runbook 小节）/ `not_applicable`（只读/未启用）。现状 = **0 条注册逆操作；14 条可执行全部 manual；6 条只读/未启用 n/a**（登记事实，不虚构逆操作）。
+- **静态闸**：`mall-ai/tests/test_ops_compensation_coverage.py` 6 发——台账与 actions.yaml 双向覆盖、可执行动作不得 n/a、逆操作必须可执行、manual 必须有 `compensation-runbook.md#<action_id>` 小节、未知行拒绝、条数钉死（20/14）；5 条负向各自针对一个校验分支。
+- **runbook**：`document/ops/compensation-runbook.md` 14 个同名小节（反做/重试/转人工入口/证据）+ `docs/operations/runbook.md` §22 总则；T3 失败/SKIPPED 仍 `BLOCKED` + 转人工，⛔ 不自动回滚、⛔ 不直写业务表、⛔ 不能清洗 sku 98/102 证据。
+- **读数**：pytest **1234→1240 passed + 33 skipped / 73.45 s**（+6 = 覆盖闸 6 发；首跑 96 红是 Qoder `HTTP_PROXY/HTTPS_PROXY` 干扰 httpx，清代理后全绿，非代码失败）；门禁 **809 照引**（零 Java 改动）；IT 合跑 **628 照引**（零 IT 改动）。
+- **没做/下一批**：P6-4 活体 16 案（真模型成本，本会话继续接）；P7 总验收。
 
 ## 6. 下一批
 

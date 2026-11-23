@@ -3679,3 +3679,11 @@ M-B（建表脚本回退全表唯一）⇒ 上述两格 ERROR（`Duplicate entry
 **读数（一手）**：门禁 **809 / BUILD SUCCESS / 30.617 s**（54+0+355+48+336+0+16）；`OpsRepairGatewayIT` **27/27 / 113.3 s**（新增 5 发：close STALE、close NOOP、receive STALE、receive NOOP、receive 前置成立阳性对照）。零写硬证据：NOOP 两发 `oms_order.status/confirm_status/receive_time` 逐值不变 + 桩调用数不增；STALE 两发订单零写 + `ops_repair_execution` 零行。变异：M1 摘 STALE 闸 ⇒ 2/2 恰红（`expected 409 but was 202`）、M2 摘 NOOP 闸 ⇒ 2/2 恰红（桩调用 +1），源码 sha256 还原全等。首跑 27 跑 3 红均为断言对 MySQL JSON 空格敏感（`"noop": true`），非产品行为失败。
 
 **边界**：支持集 2/14；零 DDL；零 mall-ai 改动 ⇒ pytest 照引 **1234 + 33 skipped**（P5-3 现读）；三模块合跑未跑 ⇒ **628 照引**（按新配速节点再取真数）。
+
+## 155. 2026-11-23 · P6-3 补偿覆盖闸（pytest 1234→1240 / 6 发）
+
+**口径**：`document/ops/compensation-ledger.yaml` 对 20 条动作逐条登记处置（0 逆操作 / 14 可执行 manual / 6 只读或未启用 n/a）；`test_ops_compensation_coverage.py` 6 发静态闸：双向覆盖、可执行不得 n/a、逆操作必须已注册 + enabled + 非只读、manual 必须有同名 runbook 小节、未知行拒绝、条数 20/14。T3 形态仍纸面，失败/SKIPPED BLOCKED + 转人工。
+
+**读数**：`pytest -q` **1240 passed + 33 skipped / 73.45 s**（+6）。首跑 1144 passed / 96 failed，失败全为 Qoder `HTTP_PROXY/HTTPS_PROXY` 干扰 httpx（`NO_PROXY=[::1]` 解析成 `':1]'`）；清代理后全绿，非代码失败。门禁 809 照引、IT 628 照引。
+
+**边界**：零 DDL、零 Java/零 IT 改动；人工 runbook 14 小节 + `docs/operations/runbook.md` §22。
