@@ -1883,6 +1883,11 @@ class OpsRepairGatewayIT {
         }
 
         @Override
+        public Map<String, Object> paymentChannels() {
+            return Map.of("code", 200, "message", "ok", "data", Map.of());
+        }
+
+        @Override
         public Map<String, Object> reconcileOrderPayment(String idempotencyKey, Map<String, Object> request) {
             calls.incrementAndGet();
             long orderId = ((Number) request.get("order_id")).longValue();

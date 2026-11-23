@@ -81,6 +81,19 @@ paths:
       responses:
         '200': { description: "data = {levels,max_auto_level,stale_minutes,grace_minutes,actions}" }
 
+  /ops/payments/channels:
+    get:
+      tags: [payments]
+      summary: 支付查单通道档位登记（P4-3；admin 只读代理 portal 内部口）
+      description: |
+        读取 portal 的静态三行（local/alipay/replay）+ 当前生效通道；浏览器不直连 `/internal/**`。
+        下游不可用 ⇒ code=500 PAY_CHANNEL_REGISTRY_UNAVAILABLE（⛔ 回空表冒充“没有通道”）。
+        档位是诚实标注，本口不自动判绿。
+      x-mallops-batch: P4-3
+      x-mallops-status: implemented
+      responses:
+        '200': { description: "data = {channels:[{name,tier,note}], active, active_tier}" }
+
   /ops/repair-plans/{planId}:
     get:
       tags: [repair-plans]

@@ -219,6 +219,15 @@ public interface PortalOpsClient {
                                        @RequestBody Map<String, Object> request);
 
     /**
+     * 查单通道档位登记（P4-3，只读）：portal 的静态三行 + 当前生效通道。
+     *
+     * <p>浏览器不直连 {@code /internal/**}；admin 只读代理，内部凭据由 {@link FeignConfig} 注入。
+     * 返回契约信封 {@code {code,message,data:{channels,active,active_tier}}}；不改任何业务数据。
+     */
+    @RequestMapping(value = "/internal/ops/payments/channels", method = RequestMethod.GET)
+    Map<String, Object> paymentChannels();
+
+    /**
      * portal 以 4xx 契约信封明确拒绝时由 {@link FeignConfig#portalOpsErrorDecoder()} 抛出。
      *
      * <p>默认 {@code ErrorDecoder} 把 4xx 一律抛成不带 body 的裸 {@code FeignException}，网关只能把它当
