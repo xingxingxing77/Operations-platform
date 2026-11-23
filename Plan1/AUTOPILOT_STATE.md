@@ -152,6 +152,13 @@
 - **恢复轮读数（2026-11-23，全部一手实测）**：① 编译 BUILD SUCCESS / 2.4s；② 门禁 **786 全绿 / BUILD SUCCESS / 32.3s**——首跑红因 = **测试面 18 处旧 3 参调用未迁齐**（上一棒 `compile` 不编测试码被埋住：RefundIntegrationReversalTest 7 / MemberLevelPromotionIT 3 / MemberIntegrationAtomicAddTest 3 / MemberLevelPromotionTest 5，按调用方语义补 source/note 迁齐）；③ `PointsLedgerIT` **4/4 / 51.9s**（首跑 4 错 = IT 漏接容器夹具，照 ConfirmReceiveOrderCasIT 补 `@DynamicPropertySource` 标准接线）+ **变异证明 3红1绿**（明细写短路 ⇒ 三发红、纯成长值那发绿 = 断言有牙，变异剂按字节还原 git diff 为零）；连带修 **夹具表数漂移两处**（P3-2 的 ops_alert_outbox 挂进 upgrade-ops-tables.sql §3.20 没跟计数：portal `EXPECTED_TABLES` 99→100 / admin 102→103）；④ D92 四步执行 #32 期初 DML：备份 exit 0 / 5 段全过（mysql 181,332 B 对象 104 / nacos 7 / mongo / minio 239 / es 结构，即当日 daily/）→ 执行前 D5 命中 **4** 名会员（id 1/11/1000034/1000040）→ 插入 **4 行** → 执行后 **D5 命中 0（清零达成）**、明细 0→4 行逐值对账全对（change_count=ABS(integration)、四名余额皆正 type=0、operate_man='mall-ops'、source_type=4）、`ums_member` 46 行与余额逐值不变；全文读数回填 schema-changes #32 与 `Plan1/12` §5。
 - **growth 同病挂账**：`ums_growth_change_history`（mall.sql:2656）同样在册零写入者——growth 明细账不排期，需要时照 `Plan1/16` 同款裁定路径。
 - **环境（2026-11-23 收口时）**：本轮起 cm-minio（IT）+ cm-mysql/cm-nacos/cm-mongo/cm-es（D92 备份）共 5 件，**留跑**（P4-3/P6 活体还要用）；停法 = `docker compose -f document/docker/docker-compose-commerce-mind.yml stop mysql nacos mongo elasticsearch minio`。
+### 第二阶段 P5-2｜waterfall API（admin 观测域） — 状态 **✅ 后端 DONE**（2026-11-23，零 DDL；页面归前端仓）
+
+- **落码**：`OpsObservabilityController` 增 `GET /ops/observability/trace-spans/{kind}/{traceId}/waterfall`——kind 三枚举白名单（400）/无派生行 **404**（⛔ 不回空列表假装查到）/`duration_seconds` Java 侧算秒（NULL ⇒ null，⛔ 不编 0）/status_summary 非零键；静态整形函数可单测。
+- **读数**：单测 3/3；`OpsTraceSpanWaterfallIT` **3/3 / 47.3s**（AdminItAuthSeam 登录态 + 真 HTTP 态口径）；变异（duration 短路）恰红 2 还原；门禁 802→**805 全绿**；API 双闸同步（yaml +1 块 + 投影快照再生成）。
+- **现证坑**：Connector/J 8 DATETIME getObject 回 **LocalDateTime**（只认 Timestamp ⇒ duration 恒 null，IT 首跑现证双型兼容）；admin 的 `CommonResult.failed` 走真 HTTP 态（与 portal 不同族）；precheck-secret 无默认 @Value（IT 要带占位）。
+- **没做/下一批**：topology（trace-link 视图）等前端定形单独开批；P5-3 Agent run 详情 span 化；P5-4 执行页轮询口；P6/P7。
+
 ### 第二阶段 P5-1｜ops_trace_span 表 + 派生器 — 状态 **✅ DONE**（2026-11-23，含一次 D92 DDL #33）
 
 - **用户令**：P4-4 收口后按序推 P5（P5-1 有 DDL 走 D92 四步）。

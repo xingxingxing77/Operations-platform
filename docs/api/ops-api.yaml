@@ -1042,6 +1042,26 @@ paths:
         '200': { description: "data = {..., trace_id, completeness, spans[], span_count, truncated, error_code, links[], expires_at}" }
         '400': { description: "TRACE_ID_INVALID" }
 
+  /ops/observability/trace-spans/{kind}/{traceId}/waterfall:
+    get:
+      tags: [observability]
+      summary: trace span 瀑布（P5-2；按 span_index 纵序，耗时 Java 侧算秒）
+      description: |
+        P5-2。kind ∈ ORDER/AGENT_RUN/REPAIR_PLAN（越界 400 SPAN_KIND_INVALID）；
+        无派生行的 trace 404 TRACE_NOT_FOUND（⛔ 用空列表冒充「查到了但为空」）；
+        duration_seconds = end−start 秒（任一端 NULL 即 null——PENDING/缺段不编 0）；
+        status_summary 只出现非零键。
+      x-mallops-batch: P5-2
+      x-mallops-status: implemented
+      parameters:
+        - { name: kind, in: path, required: true, schema: { type: string, enum: [ORDER, AGENT_RUN, REPAIR_PLAN] } }
+        - { name: traceId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: "data = {schema_version, generated_at, partial, errors[], trace_kind, trace_id, spans[](span_name/span_index/parent_span_id/start_time/end_time/duration_seconds/status/source_ref/derived_at), status_summary{}}" }
+        '400': { description: "SPAN_KIND_INVALID" }
+        '404': { description: "TRACE_NOT_FOUND" }
+        '500': { description: "SPAN_READ_FAILED" }
+
   /ops/observability/logs:
     get:
       tags: [observability]

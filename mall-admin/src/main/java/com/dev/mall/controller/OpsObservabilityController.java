@@ -24,6 +24,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -64,6 +65,8 @@ public class OpsObservabilityController {
     private static final int MAX_LIMIT = 100;
     private static final String SCHEMA_VERSION = "v1";
     private static final Pattern TRACE_ID_PATTERN = Pattern.compile("^[0-9a-f]{16}([0-9a-f]{16})?$");
+    /** waterfall 的 trace_kind 白名单：与 ops_trace_span.trace_kind 枚举三值对齐（P5-1），新枚举两处同步。 */
+    private static final Set<String> SPAN_KINDS = Set.of("ORDER", "AGENT_RUN", "REPAIR_PLAN");
     private static final String TRACE_LINK_COLUMNS = "source_trace_id, source_span_id, target_trace_id,"
             + " target_span_id, relation_type, source_event_id, object_type, object_id, order_id,"
             + " run_id, occurred_at, observed_at, source";
@@ -437,6 +440,110 @@ public class OpsObservabilityController {
             markPartial(data, "zipkin", fetch.errorCode(), fetch.status() == TraceStore.Status.UNAVAILABLE);
         }
         return CommonResult.success(data);
+    }
+
+    /**
+     * Trace span 瀑布（P5-2）：{@code ops_trace_span} 派生行按 span_index 纵序输出。
+     *
+     * <p>耗时在 Java 侧算（end−start，秒；任一端 NULL 即 null——PENDING/缺段不许编 0）；
+     * 无派生行的 trace 返回 404 TRACE_NOT_FOUND，⛔ 不回空列表假装"查到了但为空"（那会让前端
+     * 分不清"派生器没跑过"和"真没有"）。
+     */
+    @Operation(summary = "trace span 瀑布（kind=ORDER/AGENT_RUN/REPAIR_PLAN；无派生行 404，⛔ 不造假耗时）")
+    @RequestMapping(value = "/trace-spans/{kind}/{traceId}/waterfall", method = RequestMethod.GET)
+    @ResponseBody
+    public CommonResult<Map<String, Object>> traceSpanWaterfall(@PathVariable("kind") String kind,
+                                                                @PathVariable("traceId") String traceId) {
+        Map<String, Object> data = envelope();
+        String normalized = normalizeSpanKind(kind);
+        if (normalized == null) {
+            return CommonResult.failed(400L, "SPAN_KIND_INVALID", data);
+        }
+        List<Map<String, Object>> rows;
+        try {
+            rows = query("SELECT span_name, span_index, parent_span_id, start_time, end_time, status,"
+                    + " source_ref, derived_at FROM ops_trace_span"
+                    + " WHERE trace_kind = ? AND trace_id = ? ORDER BY span_index ASC, id ASC",
+                    normalized, traceId);
+        } catch (SQLException e) {
+            LOGGER.warn("traceSpanWaterfall 读取 span 失败 kind={} traceId={}", normalized, traceId, e);
+            markPartial(data, "mysql", "SPAN_READ_FAILED", true);
+            return CommonResult.failed(500L, "SPAN_READ_FAILED", data);
+        }
+        if (rows.isEmpty()) {
+            data.put("trace_kind", normalized);
+            data.put("trace_id", traceId);
+            data.put("spans", new ArrayList<>());
+            return CommonResult.failed(404L, "TRACE_NOT_FOUND", data);
+        }
+        data.put("trace_kind", normalized);
+        data.put("trace_id", traceId);
+        data.put("spans", shapeWaterfall(rows));
+        data.put("status_summary", statusSummary(rows));
+        return CommonResult.success(data);
+    }
+
+    /** kind 白名单归一（大小写不敏感）；不在表内返回 null（调用方 400）。 */
+    static String normalizeSpanKind(String kind) {
+        if (kind == null) {
+            return null;
+        }
+        String normalized = kind.trim().toUpperCase();
+        return SPAN_KINDS.contains(normalized) ? normalized : null;
+    }
+
+    /** 瀑布行整形：追加 duration_seconds（end−start 秒，任一端 NULL ⇒ null），其余逐字段透传。 */
+    static List<Map<String, Object>> shapeWaterfall(List<Map<String, Object>> rows) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            Map<String, Object> span = new LinkedHashMap<>();
+            span.put("span_name", row.get("span_name"));
+            span.put("span_index", row.get("span_index"));
+            span.put("parent_span_id", row.get("parent_span_id"));
+            span.put("start_time", row.get("start_time"));
+            span.put("end_time", row.get("end_time"));
+            span.put("duration_seconds", durationSeconds(row.get("start_time"), row.get("end_time")));
+            span.put("status", row.get("status"));
+            span.put("source_ref", row.get("source_ref"));
+            span.put("derived_at", row.get("derived_at"));
+            out.add(span);
+        }
+        return out;
+    }
+
+    /** 按状态计数（PENDING/OK/SKIPPED/MISSING/FAILED 只出现非零键）。 */
+    static Map<String, Integer> statusSummary(List<Map<String, Object>> rows) {
+        Map<String, Integer> summary = new LinkedHashMap<>();
+        for (Map<String, Object> row : rows) {
+            String status = String.valueOf(row.get("status"));
+            summary.merge(status, 1, Integer::sum);
+        }
+        return summary;
+    }
+
+    /** end−start 的秒数（BigDecimal 定标 3 位毫秒，无浮点尾数）；任一端 NULL 返回 null（缺段不编 0）。 */
+    static BigDecimal durationSeconds(Object start, Object end) {
+        Long from = epochMillis(start);
+        Long to = epochMillis(end);
+        return (from == null || to == null) ? null : BigDecimal.valueOf(to - from, 3);
+    }
+
+    /**
+     * 时间值统一取毫秒：MySQL Connector/J 8 对 DATETIME 的 {@code getObject} 回 {@link LocalDateTime}
+     * （TIMESTAMP 回 {@link Timestamp}），两型都接——instanceof 只认 Timestamp 会让 duration 恒 null
+     * （OpsTraceSpanWaterfallIT 首跑现证）。认不出的型回 null（不猜）。
+     */
+    private static Long epochMillis(Object value) {
+        if (value instanceof Timestamp ts) {
+            return ts.getTime();
+        }
+        if (value instanceof java.time.LocalDateTime ldt) {
+            return Timestamp.valueOf(ldt).getTime();
+        }
+        if (value instanceof java.time.OffsetDateTime odt) {
+            return odt.toInstant().toEpochMilli();
+        }
+        return null;
     }
 
     private List<Map<String, Object>> traceSummaries(List<Map<String, Object>> links, Map<String, Object> data) {

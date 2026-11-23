@@ -109,7 +109,7 @@
 | 批次 | 状态 | 内容 | 验收/证据 |
 |---|---|---|---|
 | P5-1 | ✅ DONE（2026-11-23） | `ops_trace_span` DDL（D92 #33）+ 从现有表派生 span | **表已建**（11 列/uk 三段/三账号授权形制与登记一致；D92 四步全过：备份 5 段/先登记后发/两栏验证/daily 保留）；**派生器** `app/ops_trace.py` 纯函数（五段词表，SKIPPED=终态推断/PENDING=未决/MISSING=矛盾态明示，⛔ 不造时间）+ `jobs/ops_trace_build.py`（UPSERT 幂等 + --dry-run 零写）；**真库活体**：完整单 4 OK+1 PENDING、关闭单 1 OK+4 SKIPPED、幂等复跑 written 不变（10 行/2 trace）；pytest 1224→**1230**（+6）；探针账号用完焚号；waterfall API 归 P5-2 |
-| P5-2 | TODO | waterfall/topology API + 新页面 | 时间轴/父子/状态/耗时；无假数据 |
+| P5-2 | ✅ 后端 DONE（2026-11-23）；新页面归前端仓 | waterfall/topology API + 新页面 | **waterfall API** = admin `GET /ops/observability/trace-spans/{kind}/{traceId}/waterfall`（kind 三枚举白名单 400 / 无派生行 404 TRACE_NOT_FOUND ⛔ 不回空列表假装查到 / duration_seconds Java 侧算秒任一端 NULL 即 null ⛔ 不编 0 / status_summary 非零键）；门禁 802→**805**（shape 3 发）+ IT 3 发（纵序/404/400，admin 真 HTTP 态口径）；变异（duration 短路）恰红 2；API 契约同步（ops-api.yaml +1 块 + 投影快照再生成，双向闸过）；**Connector/J 8 的 DATETIME getObject 回 LocalDateTime** 坑现证（只认 Timestamp 会让 duration 恒 null）；topology（trace-link 视图）挂账——数据源 ops_trace_link 在、等前端页面定形再开批 |
 | P5-3 | TODO | Agent 运行详情：节点/工具 span、参数摘要、结果摘要、证据链；SSE `repair_plan_created` | 每步可复盘；不泄露思维链/敏感载荷 |
 | P5-4 | TODO | 修复/执行页 5s 轮询或统一 SSE + “为什么修”面板 | 最后更新时间可见；假设-证据-动作-验证一条线 |
 
@@ -232,6 +232,13 @@
 - **读数**：pytest **1224→1230 passed + 33 skipped**；真库活体（临时探针账号，用完 DROP USER 焚号 + 口令件已删）：完整单 `202305110100000008` 派生 **4 OK + 1 PENDING**（comment 待评价）、关闭单 `201809150101000001` **1 OK + 4 SKIPPED**（缺段明示、NULL 时间不造假）、幂等复跑 written=5 不变；`ops_trace_span` 现 10 行 / 2 trace；JSON 序列化 datetime 补 `default=str`。
 - **边界**：⛔ 支付宝禁令照旧；表是派生面无业务写路径；`ops_writer` 无 DELETE（重派生走 UPSERT 覆盖）。
 - **没做/下一批**：P5-2 waterfall/topology API + 新页面（页面归前端仓）；P5-3 Agent run 详情 span 化；P5-4 执行页轮询口。
+
+### P5-2 waterfall API（2026-11-23，✅ 后端 DONE——零 DDL；页面归前端仓）
+
+- **落码**：admin `OpsObservabilityController` 增 `GET /ops/observability/trace-spans/{kind}/{traceId}/waterfall`（读 P5-1 的 `ops_trace_span`，裸 JDBC 与同文件形制一致）——kind 三枚举白名单（400 SPAN_KIND_INVALID）、无派生行 **404 TRACE_NOT_FOUND**（⛔ 不回空列表假装查到）、`duration_seconds` Java 侧算秒（任一端 NULL 即 null，⛔ 缺段不编 0）、`status_summary` 只出现非零键；静态整形函数（normalizeSpanKind/shapeWaterfall/statusSummary/durationSeconds）可单测。
+- **读数**：单测 `OpsTraceSpanWaterfallShapeTest` 3/3（kind 归一/双型 duration/整形透传+计数）；`OpsTraceSpanWaterfallIT` **3/3 / 47.3s**（纵序+耗时 / 404 / 400，admin 真 HTTP 态口径，AdminItAuthSeam 登录态）；变异（duration 短路）**恰红 2** 按字节还原；门禁 802→**805 全绿**；**API 契约双闸同步**（`ops-api.yaml` +1 块 + `ops-api.paths.generated.txt` 再生成——临时再生成测试跑完即删）。
+- **现证坑**：MySQL Connector/J 8 对 DATETIME 的 `getObject` 回 **LocalDateTime** 而非 Timestamp——duration 只认 Timestamp 会恒 null（IT 首跑现证，双型兼容+单测钉住）；admin 侧 `CommonResult.failed(code)` 走真 HTTP 态（与 portal 的 200+code 不同族）；`OpsRepairGateway` 的 precheck-secret 是无默认值 @Value（IT 要带占位）。
+- **挂账**：topology（trace-link 拓扑视图）——数据源 `ops_trace_link` 在（L1c），等前端页面定形后单独开批；新页面渲染归前端仓。
 
 ## 6. 下一批
 
