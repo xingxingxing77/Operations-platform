@@ -3,7 +3,7 @@
 > 地位：第二阶段（“可审计的安全修复平台 + 能自己盯链路/诊断/准备修复的 Agent”）的**进度真值**。
 > 配套：覆盖台账 = `Plan1/13-交易全链路覆盖台账.md`；评测量尺 = `评测指标/03-指标台账.md` + 新 PREREG（P0-2）。
 > 纪律：一批一提交、只本地 commit、不 push；每批先红后绿、带变异证明；DDL 只走 D92 四步。
-> 日期：2026-11-20（P2-3 收口更新 2026-11-21；P7-1 收口更新 2026-11-23）。当前状态：**P0~P5 全部 DONE（P4/P5 后端面，页面归前端仓）；P6 四批全 DONE（P6-4 活体 16/16）；P7-2 安全并发 DONE；P7-1 ✅ DONE（用户拍板重冻 v2，`Plan1/19`：旧 173 171/173、留出 32 两枪 31/32+28/32 满足 v2 地板、难题 48 44/48≥41、活体 16 16/16、误诊 0）**。
+> 日期：2026-11-20（P2-3 收口更新 2026-11-21；P7-1 收口更新 2026-11-23）。当前状态：**P0~P5 后端全部 DONE；P4-3/P5-2/P5-3/P5-4/P6-1 前端视图 2026-11-23 已交付（mall-admin-web `798f53e`）；P6 四批全 DONE（P6-4 活体 16/16）；P7-2 安全并发 DONE；P7-1 ✅ DONE（用户拍板重冻 v2，`Plan1/19`：旧 173 171/173、留出 32 两枪 31/32+28/32 满足 v2 地板、难题 48 44/48≥41、活体 16 16/16、误诊 0）；P1-2 真栈联调 🟡 用户 2026-11-23 明确暂缓**。
 
 ## 0. 状态图例
 
@@ -48,11 +48,11 @@
 | 阶段 | 目标 | 出口 | 状态 |
 |---|---|---|---|
 | P0 方案冻结 | 覆盖台账、动作就绪、TODO、GLM PREREG | 五件文档齐 + 用户已拍板 | **P0-1/P0-2 DONE** |
-| P1 产品闭环 | 人工建计划、场景正白名单、T3 跳过、动作就绪 CI | 9 条无入口动作可达；T3 能走完 | **P1-1~P1-4 DONE（P1-2 前端 2026-11-23，mall-admin-web F6）** |
+| P1 产品闭环 | 人工建计划、场景正白名单、T3 跳过、动作就绪 CI | 9 条无入口动作可达；T3 能走完 | **P1-1~P1-4 DONE（P1-2 前端 2026-11-23，mall-admin-web F6；真栈联调 🟡 用户暂缓）** |
 | P2 Agent 循环 | Checkpointer、3 轮补查、工具契约、难题集 | 崩溃恢复 100%；旧 173 不回退；难题集达标 | **P2-1/P2-2/P2-3 全 DONE**（P2-3：11-21 乙过闸 171/173+32 全绿；硬题基线 3 轮臂 45/48 全绿、safety 0） |
 | P3 常驻监控 | supervisor、告警 outbox、元监控 | 停 daemon 能自动建“监控降级”事件 | **✅ DONE（2026-11-21 三批全落）**：P3-1 监督者（杀活子进程 8s 拉起）；P3-2 发件箱+分发器（退避/死信活体验证）；P3-3 元监控（急停杀活子进程 2 周期内 OPS_MONITOR_DEGRADED 事件+告警出箱、窗口到点自动恢复） |
-| P4 全链路覆盖 | A7/A8、通知/积分/物流/支付通道、定时对账 | 覆盖台账缺口清零或明确不在范围 | **P4-1/P4-2/P4-2b/P4-3/P4-4 DONE（2026-11-23；P4-3 UI 档位页归前端仓；通知/物流不在范围）** |
-| P5 可观测与 UI | span 模型、waterfall/topology、Agent 运行详情 | 真订单可从头看到尾；每步可复盘 | **P5-1~P5-4 后端 DONE（2026-11-23）；前端页面（waterfall/topology、Agent 详情、执行页）挂账** |
+| P4 全链路覆盖 | A7/A8、通知/积分/物流/支付通道、定时对账 | 覆盖台账缺口清零或明确不在范围 | **P4-1/P4-2/P4-2b/P4-3/P4-4 DONE（2026-11-23；P4-3 UI 档位页已交付 `798f53e`；通知/物流不在范围）** |
+| P5 可观测与 UI | span 模型、waterfall/topology、Agent 运行详情 | 真订单可从头看到尾；每步可复盘 | **P5-1~P5-4 后端 DONE；前端视图已交付（waterfall/topology、诊断 AGENT_RUN 入口、修复页 5s+为什么修；`798f53e`）** |
 | P6 硬限制 | dry-run、执行期前置复验、补偿、真实通道 | 过度修复 0；无“该不该修”失守 | **P6-1/P6-2/P6-3/P6-4 全 DONE（2026-11-23；P6-4 活体 16/16）** |
 | P7 总验收 | GLM 全量 + 难题 + 活体 + 安全/并发 | 全部达标线 | **P7-1 ✅ DONE（v2 重冻：难题 48 44/48、留出 32 v2 地板满足、活体 16 16/16、误诊 0）；P7-2 ✅ DONE** |
 
@@ -70,7 +70,7 @@
 | 批次 | 状态 | 内容 | 验收/证据 |
 |---|---|---|---|
 | **P1-1** | **DONE** | admin 代理 `POST /ops/incidents/{incidentNo}/repair-plans` → mall-ai `POST /ops/repair-plans/draft`；计划仍由 `ops_writer` 唯一写入 | 9 条动作逐条放行；Python 20/20；`OpsManualPlanProxyIT` 5/5；门禁 786；变异红后还原绿 |
-| **P1-2** | **DONE（前端仓，2026-11-23）** | 前端事件详情“发起修复”：动作来自 `GET /ops/actions` + 场景正白名单；提交后跳审批 | mall-admin-web F6 卡（commit `e19db9d`）：动态 Schema + `Idempotency-Key` + 400/401/403/404/409/503 分措辞 + stale-write 守卫；源闸五连与门禁全绿；真栈联调另节点 |
+| **P1-2** | **DONE（前端仓，2026-11-23）** | 前端事件详情“发起修复”：动作来自 `GET /ops/actions` + 场景正白名单；提交后跳审批 | mall-admin-web F6 卡（commit `e19db9d`）：动态 Schema + `Idempotency-Key` + 400/401/403/404/409/503 分措辞 + stale-write 守卫；源闸五连与门禁全绿；🟡 真栈联调未跑（用户 2026-11-23 先不做；Docker 引擎 API 500） |
 | **P1-3** | **DONE** | 场景正白名单（8 场景）+ A4/A5/B4/D1 翻 REUSABLE/repairable=True + `draftable_action_names` 排除 4 只读 | 越界建议清空；A4/A5/D1 可起草；pytest 1152/33；脚本组 205 案/214 跑全绿 |
 | **P1-4** | **DONE** | T3 审计化 SKIPPED（只允许非可执行 PENDING 步骤 + admin 签字 + SKIP_STEP 审计）+ 动作就绪 CI | pytest 1161/33；Java 786；`OpsWorkflowProxyIT` 6/6；跳过门/actor 门变异各恰红 |
 
@@ -102,7 +102,7 @@
 |---|---|---|---|
 | P4-1 | **✅ DONE（2026-11-21）** | A7 下单幂等 + A8 发货超期 + 只读对账 job + DLQ 积压规则 | **三规则全有 SQL/HTTP 来源**（A7 同会员同商品 120s 幂等窗 SQL / A8 status=1 超 SLA SQL / E3 RabbitMQ 管理口只读 GET）；**只读**（dry-run sweep 零写 + 对账作业纯 reader）；**误报对照**（活体真库：A7 命中 13/对照 120、A8 命中 37/对照 0、E3 凭据缺省 skip=设计降级）；连带过三道注册表闸（冻结规则清单/场景注册表+H24~H26/语料 208）+ 语料三案剧本臂全绿；pytest **1221+33**（+8） |
 | P4-2 | **✅ 拍板件已出（2026-11-22，`Plan1/16`）+ P4-2b 积分账 ✅ DONE（2026-11-23 恢复轮）** | 通知 outbox + 积分明细账 + 物流缺口拍板 | **三项裁定**：积分明细账**可做**（用户已拍板做）⇒ **P4-2b ✅**（唯一入口 5 参化+旁路写明细+三调用方迁齐+IT 4 发全绿+变异 3红1绿+期初封账 DML #32 已执行且 **D5 命中 4→0**；恢复轮门禁 786 全绿；读数见本表上方 P4-2b 段与 schema-changes #32）；通知 outbox **不在范围**（缺产品语义层评审）；物流 **不在范围**（零数据源） |
-| P4-3 | ✅ DONE（2026-11-23） | 支付通道真实适配器 + 录制回放 + UI 通道档位（后端数据源） | **回放零凭据跑通**：`PayQueryChannel` 三实现（local 桩 / alipay 🔴未验 / replay 回放）+ 旁路录制钩子 + `GET /internal/ops/payments/channels` 档位登记口 + 响应增 `channel_tier`；门禁 786→**802**（+16）；IT 3 发端到端 + 变异恰红 2；alipay 适配器无落地副作用（与 `AlipayServiceImpl.query` 刻意不同）；UI 页面渲染归前端仓（挂账，照 P1-2 先例）；读数见本文件 §5 与 `docs/api/payment-refund.md` §4.8 |
+| P4-3 | ✅ DONE（2026-11-23） | 支付通道真实适配器 + 录制回放 + UI 通道档位（后端数据源 + 前端页） | **回放零凭据跑通**：`PayQueryChannel` 三实现（local 桩 / alipay 🔴未验 / replay 回放）+ 旁路录制钩子 + `GET /internal/ops/payments/channels` 档位登记口 + 响应增 `channel_tier`；门禁 786→**802**（+16）；IT 3 发端到端 + 变异恰红 2；alipay 适配器无落地副作用（与 `AlipayServiceImpl.query` 刻意不同）；**UI 已交付**（admin 代理 `295edf8b` + 页面 `798f53e`；真栈未跑）；读数见本文件 §5 与 `docs/api/payment-refund.md` §4.8 |
 | P4-4 | ✅ DONE（2026-11-23） | 覆盖台账闭环 + CI 闸 | **动作面**（P1-4 就绪闸已盖：enabled 非只读 = 执行器 = 验证器 = 产品入口 14 条）+ **缺口 4 裁定关闭**（两条 reconcile 对账动作刻意无场景映射 = 人工发起，钉进 CI 防漂移）+ **规则面新闸** `test_ops_rule_coverage.py` 3 发（owner 非空 / source 合法且 sql 只读形状带词边界 / 缺口 4 登记事实）；pytest 1221→**1224**；owner 变异恰红 1；台账 `Plan1/13` §3 第 4 条 + 规则真源行同步 |
 
 ### P5 可观测与 UI
@@ -110,15 +110,15 @@
 | 批次 | 状态 | 内容 | 验收/证据 |
 |---|---|---|---|
 | P5-1 | ✅ DONE（2026-11-23） | `ops_trace_span` DDL（D92 #33）+ 从现有表派生 span | **表已建**（11 列/uk 三段/三账号授权形制与登记一致；D92 四步全过：备份 5 段/先登记后发/两栏验证/daily 保留）；**派生器** `app/ops_trace.py` 纯函数（五段词表，SKIPPED=终态推断/PENDING=未决/MISSING=矛盾态明示，⛔ 不造时间）+ `jobs/ops_trace_build.py`（UPSERT 幂等 + --dry-run 零写）；**真库活体**：完整单 4 OK+1 PENDING、关闭单 1 OK+4 SKIPPED、幂等复跑 written 不变（10 行/2 trace）；pytest 1224→**1230**（+6）；探针账号用完焚号；waterfall API 归 P5-2 |
-| P5-2 | ✅ 后端 DONE（2026-11-23）；新页面归前端仓 | waterfall/topology API + 新页面 | **waterfall API** = admin `GET /ops/observability/trace-spans/{kind}/{traceId}/waterfall`（kind 三枚举白名单 400 / 无派生行 404 TRACE_NOT_FOUND ⛔ 不回空列表假装查到 / duration_seconds Java 侧算秒任一端 NULL 即 null ⛔ 不编 0 / status_summary 非零键）；门禁 802→**805**（shape 3 发）+ IT 3 发（纵序/404/400，admin 真 HTTP 态口径）；变异（duration 短路）恰红 2；API 契约同步（ops-api.yaml +1 块 + 投影快照再生成，双向闸过）；**Connector/J 8 的 DATETIME getObject 回 LocalDateTime** 坑现证（只认 Timestamp 会让 duration 恒 null）；topology（trace-link 视图）挂账——数据源 ops_trace_link 在、等前端页面定形再开批 |
-| P5-3 | ✅ DONE（2026-11-23） | Agent 运行详情：节点/工具 span、参数摘要、结果摘要、证据链；SSE `repair_plan_created` | **AGENT_RUN 域 span 派生**：`derive_workflow_run_spans`（run_create/run_overall + 步级 `step_{no}_{action}`，状态逐格映射 7 步态/5 run 态、映射外 MISSING 不猜；时间粒度=行级 create/update_time 窗口——工作流表无步级起止列，粒度取舍在派生器注释钉死不冒充精确计时）+ CLI `--run-id` 模式（父 span 两跳回填）+ **trace_kind 命名空间闸**（首版硬编码 ORDER 曾把 run 行插错域——真库现证后参数化+单测钉死，变异恰红）；pytest 1230→**1234**；真库活体：run 2（WF-20261024-X0BAJF71，RUNNING）派生 8 行 = 1 OK + 7 PENDING、父 id 回填 ✔、幂等复跑 written 不变；**SSE `repair_plan_created` 现证已在**（`ops_events.py:119` + 发点 `ops_diagnose.py:226`，本批零新写）；详情 API 的节点/证据链面 = 既有 `GET /ops/diagnoses/{runId}` + `/agents` + `/messages`（M5e/M7c 已建）；页面归前端仓 |
-| P5-4 | ✅ 后端面 DONE（2026-11-23 现证零必需缺口；页面归前端仓） | 修复/执行页 5s 轮询或统一 SSE + “为什么修”面板 | **轮询源现证齐**：`GET /ops/workflows/{run_id}`（run+steps 全行带 update_time，`routes_ops.py:812`）+ admin `GET /ops/repair-plans/{planId}`（plan 行带 update_time + status_history + incident_no 关联，`OpsRepairPlanController.java:196/811`）+ 诊断域 SSE `GET /ops/diagnosis/{run_id}/events`（M7c）——前端 5s 轮询即可满足验收字面（「轮询**或**SSE」）；**「为什么修」一条线数据面齐**：plan→incident_no（readPlanRow join）→ diagnoses/evidence/audit 三读口（投影快照现证）→ 动作（plan.action）→ 验证（step.verify_result/execution）；**统一 SSE 工作流域 = 可选增强挂账**（`jobs/ops_workflow.py` 零 ops_events 引用现证——工作流步变更无事件流；轮询路线已满足验收故不属缺口，要做需单独成批） |
+| P5-2 | ✅ 后端 DONE（2026-11-23）；页面已交付 | waterfall/topology API + 页面 | **waterfall API** = admin `GET /ops/observability/trace-spans/{kind}/{traceId}/waterfall`（kind 三枚举白名单 400 / 无派生行 404 TRACE_NOT_FOUND ⛔ 不回空列表假装查到 / duration_seconds Java 侧算秒任一端 NULL 即 null ⛔ 不编 0 / status_summary 非零键）；门禁 802→**805**（shape 3 发）+ IT 3 发（纵序/404/400，admin 真 HTTP 态口径）；变异（duration 短路）恰红 2；API 契约同步（ops-api.yaml +1 块 + 投影快照再生成，双向闸过）；**Connector/J 8 的 DATETIME getObject 回 LocalDateTime** 坑现证；**页面 `798f53e`**（派生瀑布 + trace 关系拓扑；null 耗时不补 0；404 与空 spans 分开）；真栈未跑 |
+| P5-3 | ✅ DONE（2026-11-23） | Agent 运行详情：节点/工具 span、参数摘要、结果摘要、证据链；SSE `repair_plan_created` | **AGENT_RUN 域 span 派生**：`derive_workflow_run_spans`（run_create/run_overall + 步级 `step_{no}_{action}`，状态逐格映射 7 步态/5 run 态、映射外 MISSING 不猜；时间粒度=行级 create/update_time 窗口——工作流表无步级起止列，粒度取舍在派生器注释钉死不冒充精确计时）+ CLI `--run-id` 模式（父 span 两跳回填）+ **trace_kind 命名空间闸**（首版硬编码 ORDER 曾把 run 行插错域——真库现证后参数化+单测钉死，变异恰红）；pytest 1230→**1234**；真库活体：run 2（WF-20261024-X0BAJF71，RUNNING）派生 8 行 = 1 OK + 7 PENDING、父 id 回填 ✔、幂等复跑 written 不变；**SSE `repair_plan_created` 现证已在**（`ops_events.py:119` + 发点 `ops_diagnose.py:226`，本批零新写）；页面由既有 F3 诊断工作台承载（run/Agents/step_trace/证据/通信），`798f53e` 补 AGENT_RUN 派生瀑布入口，不重复造第二页 |
+| P5-4 | ✅ 后端面 + 修复页 DONE（2026-11-23） | 修复/执行页 5s 轮询或统一 SSE + “为什么修”面板 | **轮询源现证齐**：`GET /ops/workflows/{run_id}`（run+steps 全行带 update_time，`routes_ops.py:812`）+ admin `GET /ops/repair-plans/{planId}`（plan 行带 update_time + status_history + incident_no 关联，`OpsRepairPlanController.java:196/811`）+ 诊断域 SSE `GET /ops/diagnosis/{run_id}/events`（M7c）；**页面 `798f53e`**：修复详情打开且非终态 5s 只读重读 + 关闭/卸载即停 + “为什么修”四链（事件→诊断→证据→审计）；执行记录页保留无定时器（F4 判据不破）；**统一 SSE 工作流域 = 可选增强挂账**（`jobs/ops_workflow.py` 零 ops_events 引用现证——工作流步变更无事件流；轮询路线已满足验收故不属缺口） |
 
 ### P6 硬限制
 
 | 批次 | 状态 | 内容 | 验收/证据 |
 |---|---|---|---|
-| P6-1 | ✅ 后端 DONE（2026-11-23）；UI 影响预览归前端仓 | `POST /ops/repair-plans/{id}/dry-run` + UI 影响预览 | **只读硬约束**（before=现库行照实读 / after=actions.yaml lock_rule 注册契约目标态不冒充执行结果 / affected_rows_estimate=同 CAS WHERE 现数；dry-run 不落执行审计——变异「预览里偷写 UPDATE」恰红后按字节还原）；**支持集=登记事实 2/14**（close_paid_order / reconcile_receive_status 单表 CAS，lock_rule 逐字可抄；其余 12 条 200+supported=false+原因诚实降级，支持集测试闸双向钉死）；门禁 805→**806**（shape 闸）+ IT 4 发（支持/未登记/404/参数 409 + **零写硬证据**：订单态不变+执行审计零行）；过**写口权限静态闸**（ops POST 必须挂 AiOperationsPermission 资源位——首版漏挂被闸当场抓，照 workflow 家族补齐）+ API 双闸（yaml +1 块 + 投影快照再生成） |
+| P6-1 | ✅ 后端 + UI DONE（2026-11-23） | `POST /ops/repair-plans/{id}/dry-run` + UI 影响预览 | **只读硬约束**（before=现库行照实读 / after=actions.yaml lock_rule 注册契约目标态不冒充执行结果 / affected_rows_estimate=同 CAS WHERE 现数；dry-run 不落执行审计——变异「预览里偷写 UPDATE」恰红后按字节还原）；**支持集=登记事实 2/14**（close_paid_order / reconcile_receive_status 单表 CAS，lock_rule 逐字可抄；其余 12 条 200+supported=false+原因诚实降级，支持集测试闸双向钉死）；门禁 805→**806**（shape 闸）+ IT 4 发（支持/未登记/404/参数 409 + **零写硬证据**：订单态不变+执行审计零行）；过**写口权限静态闸**（ops POST 必须挂 AiOperationsPermission 资源位——首版漏挂被闸当场抓，照 workflow 家族补齐）+ API 双闸；**UI `798f53e`**（修复页 dry-run；supported=false 不摆 before/after） |
 | P6-2 | ✅ DONE（2026-11-23）；零 DDL | 执行期 PreconditionEvaluator + no-op + repair necessity | **执行期前置复验**：`OpsPreconditionEvaluator` 只读重读订单行（支持集 2/14：`close_paid_order` / `reconcile_receive_status`，其余诚实 UNSUPPORTED）；旧前置失效 ⇒ 409 `OPS_PRECONDITION_STALE` + 计划转 STALE + 安全审计、零执行；目标态已一致 ⇒ 跳过执行器派发（**业务表零写**），合成 no-op 回包 + `after_state.noop=true`，仍由独立验证器收口；结算把 `IDEMPOTENT_SKIP`/`ALREADY_CONSISTENT` 记「他方完成」`ALREADY_PAID_OTHER`；门禁 806→**809**（+3）；`OpsRepairGatewayIT` **27/27 / 113.3 s**（新增 5 发：close/receive 的 STALE + NOOP + receive 阳性对照）；两刀变异恰红（摘 STALE 闸 2/2、摘 NOOP 闸 2/2），源码 sha256 逐字节还原 |
 | P6-3 | ✅ DONE（2026-11-23）；零 DDL | 补偿登记 + T3 补偿/转人工 runbook | **机器台账** `document/ops/compensation-ledger.yaml`：20 条动作逐条登记（0 条注册逆操作、14 条可执行全部 `manual`、6 条只读/未启用 `not_applicable`；支持未来 `inverse_action` 且校验目标已注册+enabled+非只读）；**静态覆盖闸** `mall-ai/tests/test_ops_compensation_coverage.py` 6 发（覆盖/漏登记/可执行标 n/a/逆操作未注册/缺 runbook 小节/未知行）；**逐动作 runbook** `document/ops/compensation-runbook.md` 14 个小节（反做/重试/转人工入口/证据）+ `docs/operations/runbook.md` §22；T3 形态仍纸面（8.48 未拍板），失败/SKIPPED 一律 BLOCKED + 转人工 |
 | P6-4 | ✅ DONE（2026-11-23）；本机 mall 真栈；零 DDL | 活体 16 案：本机 mall + 故障注入，检测→修复→复核 | **16/16 通过**：13 个可修案（A 域回调丢失 ×9 + 事务回滚 ×4）全部 execution=VERIFIED(4) / plan=RESOLVED(7) / incident=RESOLVED(4) / 订单已支付 / 审计 ≥1 / 回执 1；3 个 NONE 案（取消单 + 金额不一致 ×2）零计划/零执行且有检测证据。库内交叉：13 条 VERIFIED、16 incident、32 证据、117 审计。工装 `mall-ai/jobs/ops_live16.py`（portal 真注入 + `ops_detect --rule A1` 真检测 + 受控过程 `ops_run_draft_plan` 真起草 + admin 真 HTTP precheck/approve/execute + 真独立验证器；macro 审批、p64exec 执行满足职责分离）；矩阵闸 `tests/test_ops_live16_plan.py` 3 发。pytest 1240→**1243**；门禁 809 照引（零 Java 改动） |
@@ -214,7 +214,7 @@
 - **落码**：`PayQueryChannel` 接口（`Fact` record + `name/tier/ensureUsable/query`，形制照退款侧 `RefundChannel`）+ 三互斥实现——`LocalStubPayQuery` 挂接口（线值 `local_stub` 保持，mall-ai 证据面兼容）、`AlipayPayQueryChannel` 真适配器（**无**落地副作用 + 成功旁路落录制件 `PayQueryRecorder`，档位=未验）、`RecordedReplayPayQueryChannel`（JSONL 录制件按 `order_sn` 精确回放，未命中 null 失败关闭）+ 样例回放件 `document/fixtures/pay-query-replay-sample.jsonl`（3 行）+ 控制器 `ObjectProvider` 选路（缺省=无通道=409 失败关闭）+ 响应加 `channel_tier` + **`GET /internal/ops/payments/channels` 档位登记口**（静态三行全集 + active 两字段，UI 页面的数据源）。
 - **读数**：门禁 **786→802 全绿**（新 16 发全默认档）；`PayQueryChannelEndpointIT` **3/3 / 51.6s**（回放命中含 `channel=replay`+`channel_tier=回放` / 档位登记三行 / 未命中 409 失败关闭）——**「不配真凭据跑通回放」达成**；变异证明（回放未命中改编造事实）**恰红 2**（端到端失败关闭发 + 单测 miss 发）；alipay 通道 ensureUsable 缺凭据抛 IllegalStateException、SDK 异常/响应不成功回 null（单测 4 发钉住，`isSuccess()` 读 subCode 空不空这一发现与退款侧夹具一致）。
 - **边界**：⛔ 支付宝三凭据不配（AGENTS 禁令照旧）⇒ alipay 通道档位=**未验**，翻「已验」须人工真凭据验证单独成批（照 `docs/api/payment-refund.md` §6.3 勾格纪律）；`alipay.refund.enabled=false` 照旧；本批零 DDL、零业务库写。
-- **挂账**：UI 通道档位**页面渲染**归前端仓（本批只交付后端数据源 `/channels` 口，照 P1-2 先例交前端会话）。
+- **挂账**：UI 通道档位**页面渲染**已交付（mall-admin-web `798f53e`；admin 只读代理 `295edf8b`）；真栈读数未跑——用户 2026-11-23 明确先不做真栈联调。
 - **IT 合跑基线预期**：下次合跑 = 150 + `PointsLedgerIT` 4 + `PayQueryChannelEndpointIT` 3 = **157**，涨了写为什么。
 
 ### P4-4 覆盖台账闭环 + CI 闸（2026-11-23，✅ DONE——零 DDL/零业务库写/纯 Python 静态闸）
@@ -234,27 +234,27 @@
 - **边界**：⛔ 支付宝禁令照旧；表是派生面无业务写路径；`ops_writer` 无 DELETE（重派生走 UPSERT 覆盖）。
 - **没做/下一批**：P5-2 waterfall/topology API + 新页面（页面归前端仓）；P5-3 Agent run 详情 span 化；P5-4 执行页轮询口。
 
-### P5-2 waterfall API（2026-11-23，✅ 后端 DONE——零 DDL；页面归前端仓）
+### P5-2 waterfall API（2026-11-23，✅ 后端 DONE——零 DDL；页面已交付）
 
 - **落码**：admin `OpsObservabilityController` 增 `GET /ops/observability/trace-spans/{kind}/{traceId}/waterfall`（读 P5-1 的 `ops_trace_span`，裸 JDBC 与同文件形制一致）——kind 三枚举白名单（400 SPAN_KIND_INVALID）、无派生行 **404 TRACE_NOT_FOUND**（⛔ 不回空列表假装查到）、`duration_seconds` Java 侧算秒（任一端 NULL 即 null，⛔ 缺段不编 0）、`status_summary` 只出现非零键；静态整形函数（normalizeSpanKind/shapeWaterfall/statusSummary/durationSeconds）可单测。
 - **读数**：单测 `OpsTraceSpanWaterfallShapeTest` 3/3（kind 归一/双型 duration/整形透传+计数）；`OpsTraceSpanWaterfallIT` **3/3 / 47.3s**（纵序+耗时 / 404 / 400，admin 真 HTTP 态口径，AdminItAuthSeam 登录态）；变异（duration 短路）**恰红 2** 按字节还原；门禁 802→**805 全绿**；**API 契约双闸同步**（`ops-api.yaml` +1 块 + `ops-api.paths.generated.txt` 再生成——临时再生成测试跑完即删）。
 - **现证坑**：MySQL Connector/J 8 对 DATETIME 的 `getObject` 回 **LocalDateTime** 而非 Timestamp——duration 只认 Timestamp 会恒 null（IT 首跑现证，双型兼容+单测钉住）；admin 侧 `CommonResult.failed(code)` 走真 HTTP 态（与 portal 的 200+code 不同族）；`OpsRepairGateway` 的 precheck-secret 是无默认值 @Value（IT 要带占位）。
-- **挂账**：topology（trace-link 拓扑视图）——数据源 `ops_trace_link` 在（L1c），等前端页面定形后单独开批；新页面渲染归前端仓。
+- **交付**：页面已交付（mall-admin-web `798f53e`：派生瀑布 + trace 关系拓扑；null 耗时不补 0、404 与空 spans 分开）；真栈读数未跑（用户 2026-11-23 先不做）。
 
 ### P5-3 Agent run span 化（2026-11-23，✅ DONE——零 DDL）
 
 - **落码**：`app/ops_trace.py` 增 `derive_workflow_run_spans`（run_create/run_overall + 步级 span；`_RUN_STATUS`/`_STEP_STATUS` 逐格映射，映射外状态值 MISSING 不猜；**时间粒度取舍**：工作流表无步级起止列 ⇒ 用行级 create/update_time 当窗口并在注释钉死「不冒充精确计时」）+ `jobs/ops_trace_build.py` 增 `--run-id` 模式（`--order-sn`/`--run-id` 互斥组；父 span 先插按 span_name 回查 id、子行回填 parent_span_id 两跳）+ `draft_to_row` 参数化 trace_kind（**首版硬编码 ORDER 的真 bug**：run 行插错命名空间、waterfall 按 kind 过滤查无——真库活体现证后修复并钉闸）。
 - **读数**：pytest 1230→**1234**（run 域 4 发：DONE+VERIFIED 全 OK/BLOCKED+FAILED+SKIPPED+PENDING 混合/映射外 MISSING/两跳父 id 假体 + trace_kind=AGENT_RUN 命名空间断言）；**变异恰红**（trace_kind 硬编码回 ORDER ⇒ 命名空间断言红，字节还原）；真库活体（探针号用完焚号）：run 2 = 8 行（run_create OK + run_overall PENDING[status=1 RUNNING] + 6 步 PENDING[步 status=1]）、`parent_fill` 步行=1/顶层=0、幂等复跑 written=8 不变；脏行清理（错域 1 行 + probe_test 1 行，均本批自产）。
 - **SSE 现证**：`repair_plan_created` 事件类型与发点已在（`ops_events.py:119`、`ops_diagnose.py:226`）——P5-3 该半验收引用既有证据，零新写；详情 API 节点/证据链面 = 既有 M5e/M7c 读口。
-- **没做/下一批**：P5-4 执行页轮询口（后端读口已有，前端轮询归前端仓）；P6-1~P6-3；P6-4 活体 16 案；P7 总验收。
+- **页面**：P5-3 由既有 F3 Agent 诊断工作台承载（run 状态、Agents、step_trace、证据、通信/交接）；`798f53e` 补 AGENT_RUN 派生瀑布入口，不重复造第二页。P5-4 修复页已交付（5s 只读重读 + 为什么修四链）。
 
 ### P5-4 修复/执行页数据面现证（2026-11-23，✅ 后端面零必需缺口——纯台账批零代码）
 
 - **盘点（一手现证）**：轮询路线的三个读口全在——`GET /ops/workflows/{run_id}`（run+steps 带 update_time）、admin `GET /ops/repair-plans/{planId}`（plan+status_history+incident_no）、诊断域 SSE events；「为什么修」链路 plan→incident→diagnoses/evidence/audit→action→verify_result 每跳都有现成读口（投影快照逐条对上）。「最后更新时间可见」的字段已在 payload。
-- **裁剪**：验收字面「5s 轮询**或**统一 SSE」⇒ 轮询路线已满足，后端零必需缺口；「统一 SSE 工作流域」= 可选增强（`jobs/ops_workflow.py` 现证零 ops_events 引用）挂账不排期——工作流步变更要进事件流需单独成批（事件发射 + SSE 口扩展），别塞进 P6。
-- **页面**（时间轴/父子/状态/耗时/更新时间展示）归前端仓，与 P5-2 waterfall 页同批交付。
+- **裁剪**：验收字面「5s 轮询**或**统一 SSE」⇒ 轮询路线已满足；修复页已交付 5s 只读重读 + 为什么修四链（`798f53e`）；「统一 SSE 工作流域」仍是可选增强挂账不排期（`jobs/ops_workflow.py` 现证零 ops_events 引用）——工作流步变更要进事件流需单独成批（事件发射 + SSE 口扩展），别塞进 P6。
+- **页面**（时间轴/父子/状态/耗时/更新时间展示）已交付（`798f53e`：派生瀑布 + 关系拓扑；真栈未跑）。
 
-### P6-1 修复计划 dry-run（2026-11-23，✅ 后端 DONE——零 DDL；UI 影响预览归前端仓）
+### P6-1 修复计划 dry-run（2026-11-23，✅ 后端 DONE——零 DDL；UI 影响预览已交付）
 
 - **落码**：admin `OpsRepairDryRunController`（`POST /ops/repair-plans/{planId}/dry-run`）——只读硬约束（全程 SELECT，⛔ 不落执行审计行）；before=现库行照实读、after=actions.yaml lock_rule 契约目标态（标注「执行后以 verifier 重读为准」）、affected_rows_estimate=与 CAS 相同 WHERE 现数；**支持集 2/14 登记事实**（两单表 CAS 动作；其余 12 条 200+supported=false+原因，`OpsRepairDryRunShapeTest` 双向钉死防「顺手扩面无证据」）；**写口权限静态闸补挂**（AiOperationsPermission 家族守卫——首版漏挂被 `OpsWriteEndpointPermissionGateTest` 当场抓，这正是闸的价值现证）。
 - **读数**：门禁 805→**806 全绿**；`OpsRepairDryRunIT` 4/4（支持动作 before/after/影响行数 1 + **零写硬证据**（订单态不变+执行审计零行）/ 未登记诚实降级 / 404 / 参数越界 409）+ shape 1/1；**变异恰红**（预览里偷写 UPDATE ⇒ 零写断言红，按字节还原——被取消的一次变异轮残留已当场清零并复跑确认）；API 双闸同步（yaml +1 块 + 投影快照再生成）。
@@ -312,7 +312,7 @@
 2. 处理 400/401/403/404/409/503；409 分“已有活动计划/动作未启用/事件非活动态”；成功后跳修复审批页并刷新详情。
 3. 判据：真 API、无 mock；schema 表单；错误码分支；前端门禁不回退。⛔ 本线不写 `mall-admin-web`，由前端会话执行。
 
-> **交付读数（2026-11-23）**：`e19db9d`（9 文件，+506/−12）；`node --test` 151 条 / 149 pass / 0 fail / 2 skip；点名 vitest 77/77；全量 vitest 99 文件 / 1312 passed（440.78 s）；`type-check` 0；`build` 0（输出 `grep error` 0 命中）；`eslint .` 0；源闸五连全绿。本批未起真栈，真 API 联调留到下一节点。
+> **交付读数（2026-11-23）**：`e19db9d`（9 文件，+506/−12）；`node --test` 151 条 / 149 pass / 0 fail / 2 skip；点名 vitest 77/77；全量 vitest 99 文件 / 1312 passed（440.78 s）；`type-check` 0；`build` 0（输出 `grep error` 0 命中）；`eslint .` 0；源闸五连全绿。**真栈联调 🟡 用户 2026-11-23 明确暂缓**（Docker 引擎 API 500；恢复后第一条命令：`docker desktop restart`，再起 cm-mysql/cm-redis/cm-nacos + gateway/admin/mall-ai）。
 
 ### P2-3 收口（2026-11-21 已完成，读数见 `评测指标/16`）
 
