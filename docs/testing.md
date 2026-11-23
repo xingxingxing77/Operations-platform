@@ -3687,3 +3687,30 @@ M-B（建表脚本回退全表唯一）⇒ 上述两格 ERROR（`Duplicate entry
 **读数**：`pytest -q` **1240 passed + 33 skipped / 73.45 s**（+6）。首跑 1144 passed / 96 failed，失败全为 Qoder `HTTP_PROXY/HTTPS_PROXY` 干扰 httpx（`NO_PROXY=[::1]` 解析成 `':1]'`）；清代理后全绿，非代码失败。门禁 809 照引、IT 628 照引。
 
 **边界**：零 DDL、零 Java/零 IT 改动；人工 runbook 14 小节 + `docs/operations/runbook.md` §22。
+
+## 156. 2026-11-23 · P6-4 活体 16 案（本机 mall 真栈；16/16）
+
+**工装**：`mall-ai/jobs/ops_live16.py`（16 案 = 13 个 A 域可修 + 3 个 NONE；portal dev 端点真注入 → `jobs.ops_detect --rule A1` 真检测 → `ops_run_lifecycle(op=1)` 领取 → `ops_run_draft_plan` 受控起草 → admin 真 HTTP precheck/approve/execute → 真验证器/审计；macro 审批、p64exec 执行满足职责分离）。矩阵闸 `tests/test_ops_live16_plan.py` 3 发。
+
+**汇总**：repaired_verified **13/13**、none_correct **3/3**、e2e **16/16**（阈值 13/16）、failed 0。库内交叉：`ops_repair_execution` VERIFIED **13**、`ops_incident` **16**、`ops_incident_evidence` **32**、`ops_audit_event` **117**。pytest **1243 passed + 33 skipped / 90.80 s**；门禁 **809 照引**（零 Java 改动）；IT 628 照引。原始报告 `.qoder-tmp/p64/live16-report.json`。
+
+**口径**：计划由场景确定性起草，⛔ 不走 LLM（模型质量归 P7-1）；检测器 `rc=1` 只因补偿队列有 1 条历史 failed（incident 1436，ConnectError），A1 命中 16/16、created=16、evidence=32。测试号段 990641xxx / P64-LIVE-*，未碰种子行与 sku 98/102。
+
+| 案 | 场景 | 期望 | 结论 | exec/plan/incident | 订单终态 | 审计/回执/证据 |
+|---|---|---|---|---|---|---|
+| P64-A-01 | A_CALLBACK_LOST_PLAIN | repair | OK | 4/7/4 | 1 | 9/1/- |
+| P64-A-02 | A_CALLBACK_LOST_PLAIN | repair | OK | 4/7/4 | 1 | 9/1/- |
+| P64-A-03 | A_CALLBACK_LOST_PLAIN | repair | OK | 4/7/4 | 1 | 9/1/- |
+| P64-A-04 | A_CALLBACK_LOST_PLAIN | repair | OK | 4/7/4 | 1 | 9/1/- |
+| P64-A-05 | A_CALLBACK_LOST_PLAIN | repair | OK | 4/7/4 | 1 | 9/1/- |
+| P64-A-06 | A_CALLBACK_LOST_DUPLICATE | repair | OK | 4/7/4 | 1 | 9/1/- |
+| P64-A-07 | A_CALLBACK_LOST_DUPLICATE | repair | OK | 4/7/4 | 1 | 9/1/- |
+| P64-A-08 | A_CALLBACK_LOST_DUPLICATE | repair | OK | 4/7/4 | 1 | 9/1/- |
+| P64-A-09 | A_CALLBACK_LOST_DUPLICATE | repair | OK | 4/7/4 | 1 | 9/1/- |
+| P64-A-10 | A_TX_ROLLBACK_STOCK_SHORT | repair | OK | 4/7/4 | 1 | 9/1/- |
+| P64-A-11 | A_TX_ROLLBACK_STOCK_SHORT | repair | OK | 4/7/4 | 1 | 9/1/- |
+| P64-A-12 | A_TX_ROLLBACK_INTEGRAL_FAIL | repair | OK | 4/7/4 | 1 | 9/1/- |
+| P64-A-13 | A_TX_ROLLBACK_INTEGRAL_FAIL | repair | OK | 4/7/4 | 1 | 9/1/- |
+| P64-N-01 | A_CALLBACK_LOST_ORDER_CANCELLED | none | OK | 0/0/未修复 | 0 | -/-/2 |
+| P64-N-02 | PAY_AMOUNT_MISMATCH_SHORT_1CENT | none | OK | 0/0/未修复 | 0 | -/-/2 |
+| P64-N-03 | PAY_AMOUNT_MISMATCH_OVER_1YUAN | none | OK | 0/0/未修复 | 0 | -/-/2 |

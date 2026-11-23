@@ -3,7 +3,7 @@
 > 地位：第二阶段（“可审计的安全修复平台 + 能自己盯链路/诊断/准备修复的 Agent”）的**进度真值**。
 > 配套：覆盖台账 = `Plan1/13-交易全链路覆盖台账.md`；评测量尺 = `评测指标/03-指标台账.md` + 新 PREREG（P0-2）。
 > 纪律：一批一提交、只本地 commit、不 push；每批先红后绿、带变异证明；DDL 只走 D92 四步。
-> 日期：2026-11-20（P2-3 收口更新 2026-11-21；P6-3 更新 2026-11-23）。当前状态：**P0~P5 全部 DONE（P4/P5 后端面，页面归前端仓）；P6-1/P6-2/P6-3 后端 DONE；下一批 = P6-4 活体 16 案**。
+> 日期：2026-11-20（P2-3 收口更新 2026-11-21；P6-4 更新 2026-11-23）。当前状态：**P0~P5 全部 DONE（P4/P5 后端面，页面归前端仓）；P6 四批全 DONE（P6-4 活体 16/16）；下一批 = P7-1 总验收**。
 
 ## 0. 状态图例
 
@@ -36,8 +36,9 @@
 | 全量 173 案 | **172/173 七判全绿（99.4%）**，根因 99.4%，存疑 100%，分派 100%，误诊 0/22 | D7（2026-11-10），引用 |
 | 留出槽 32 案 | **32/32 全绿（100%）**，根因 100%，存疑 100%，误诊 0/11 | D7，引用 |
 | 门禁 | **809** | 2026-11-23 P6-2 现跑（54+0+355+48+336+0+16；BUILD SUCCESS / 30.617 s） |
-| mall-ai pytest | **1240 passed + 33 skipped**（2026-11-23 P6-3 现读；1234 + 6 补偿覆盖闸；清 Qoder 代理变量后实跑） | P6-3 全量实跑 73.45 s；`test_ops_compensation_coverage.py` 6 发 |
+| mall-ai pytest | **1243 passed + 33 skipped**（2026-11-23 P6-4 现读；1240 + 3 活体矩阵闸；清 Qoder 代理变量后实跑） | P6-4 全量实跑 90.80 s；`test_ops_live16_plan.py` 3 发 |
 | IT 合跑 | **628（照引，非新跑）**；P6-2 单类 `OpsRepairGatewayIT` **27/27 / 113.3 s** | 合跑按测试配速节点再取真数；单类为本批现跑 |
+| 活体验收 | **P6-4 16/16（13 修复 VERIFIED + 3 NONE 零修复）** | 2026-11-23 本机 mall 真栈实跑；报告 `.qoder-tmp/p64/live16-report.json` |
 | 动作注册 | 20 条 / 18 enabled / 14 执行器 / 14 验证器 / 4 只读 / 2 L3 | `Plan1/13` P0-1 实测 |
 | 检测规则 | 17 条登记（16 独立 + E2 别名） | `ops_rules.py` |
 | 诊断正映射 | 4 条（A1 标题门、A6、C2、D3） | `ops_scenarios.py` + `Plan1/13` |
@@ -52,7 +53,7 @@
 | P3 常驻监控 | supervisor、告警 outbox、元监控 | 停 daemon 能自动建“监控降级”事件 | **✅ DONE（2026-11-21 三批全落）**：P3-1 监督者（杀活子进程 8s 拉起）；P3-2 发件箱+分发器（退避/死信活体验证）；P3-3 元监控（急停杀活子进程 2 周期内 OPS_MONITOR_DEGRADED 事件+告警出箱、窗口到点自动恢复） |
 | P4 全链路覆盖 | A7/A8、通知/积分/物流/支付通道、定时对账 | 覆盖台账缺口清零或明确不在范围 | TODO |
 | P5 可观测与 UI | span 模型、waterfall/topology、Agent 运行详情 | 真订单可从头看到尾；每步可复盘 | TODO |
-| P6 硬限制 | dry-run、执行期前置复验、补偿、真实通道 | 过度修复 0；无“该不该修”失守 | **P6-1/P6-2/P6-3 后端 DONE（2026-11-23）**；P6-4 活体 16 案 TODO |
+| P6 硬限制 | dry-run、执行期前置复验、补偿、真实通道 | 过度修复 0；无“该不该修”失守 | **P6-1/P6-2/P6-3/P6-4 全 DONE（2026-11-23；P6-4 活体 16/16）** |
 | P7 总验收 | GLM 全量 + 难题 + 活体 + 安全/并发 | 全部达标线 | TODO |
 
 ## 4. 批次明细
@@ -120,7 +121,7 @@
 | P6-1 | ✅ 后端 DONE（2026-11-23）；UI 影响预览归前端仓 | `POST /ops/repair-plans/{id}/dry-run` + UI 影响预览 | **只读硬约束**（before=现库行照实读 / after=actions.yaml lock_rule 注册契约目标态不冒充执行结果 / affected_rows_estimate=同 CAS WHERE 现数；dry-run 不落执行审计——变异「预览里偷写 UPDATE」恰红后按字节还原）；**支持集=登记事实 2/14**（close_paid_order / reconcile_receive_status 单表 CAS，lock_rule 逐字可抄；其余 12 条 200+supported=false+原因诚实降级，支持集测试闸双向钉死）；门禁 805→**806**（shape 闸）+ IT 4 发（支持/未登记/404/参数 409 + **零写硬证据**：订单态不变+执行审计零行）；过**写口权限静态闸**（ops POST 必须挂 AiOperationsPermission 资源位——首版漏挂被闸当场抓，照 workflow 家族补齐）+ API 双闸（yaml +1 块 + 投影快照再生成） |
 | P6-2 | ✅ DONE（2026-11-23）；零 DDL | 执行期 PreconditionEvaluator + no-op + repair necessity | **执行期前置复验**：`OpsPreconditionEvaluator` 只读重读订单行（支持集 2/14：`close_paid_order` / `reconcile_receive_status`，其余诚实 UNSUPPORTED）；旧前置失效 ⇒ 409 `OPS_PRECONDITION_STALE` + 计划转 STALE + 安全审计、零执行；目标态已一致 ⇒ 跳过执行器派发（**业务表零写**），合成 no-op 回包 + `after_state.noop=true`，仍由独立验证器收口；结算把 `IDEMPOTENT_SKIP`/`ALREADY_CONSISTENT` 记「他方完成」`ALREADY_PAID_OTHER`；门禁 806→**809**（+3）；`OpsRepairGatewayIT` **27/27 / 113.3 s**（新增 5 发：close/receive 的 STALE + NOOP + receive 阳性对照）；两刀变异恰红（摘 STALE 闸 2/2、摘 NOOP 闸 2/2），源码 sha256 逐字节还原 |
 | P6-3 | ✅ DONE（2026-11-23）；零 DDL | 补偿登记 + T3 补偿/转人工 runbook | **机器台账** `document/ops/compensation-ledger.yaml`：20 条动作逐条登记（0 条注册逆操作、14 条可执行全部 `manual`、6 条只读/未启用 `not_applicable`；支持未来 `inverse_action` 且校验目标已注册+enabled+非只读）；**静态覆盖闸** `mall-ai/tests/test_ops_compensation_coverage.py` 6 发（覆盖/漏登记/可执行标 n/a/逆操作未注册/缺 runbook 小节/未知行）；**逐动作 runbook** `document/ops/compensation-runbook.md` 14 个小节（反做/重试/转人工入口/证据）+ `docs/operations/runbook.md` §22；T3 形态仍纸面（8.48 未拍板），失败/SKIPPED 一律 BLOCKED + 转人工 |
-| P6-4 | TODO | 活体 16 案：本机 mall + 故障注入，检测→修复→复核 | 端到端 ≥80%；全部有审计 |
+| P6-4 | ✅ DONE（2026-11-23）；本机 mall 真栈；零 DDL | 活体 16 案：本机 mall + 故障注入，检测→修复→复核 | **16/16 通过**：13 个可修案（A 域回调丢失 ×9 + 事务回滚 ×4）全部 execution=VERIFIED(4) / plan=RESOLVED(7) / incident=RESOLVED(4) / 订单已支付 / 审计 ≥1 / 回执 1；3 个 NONE 案（取消单 + 金额不一致 ×2）零计划/零执行且有检测证据。库内交叉：13 条 VERIFIED、16 incident、32 证据、117 审计。工装 `mall-ai/jobs/ops_live16.py`（portal 真注入 + `ops_detect --rule A1` 真检测 + 受控过程 `ops_run_draft_plan` 真起草 + admin 真 HTTP precheck/approve/execute + 真独立验证器；macro 审批、p64exec 执行满足职责分离）；矩阵闸 `tests/test_ops_live16_plan.py` 3 发。pytest 1240→**1243**；门禁 809 照引（零 Java 改动） |
 
 ### P7 总验收
 
@@ -272,7 +273,14 @@
 - **静态闸**：`mall-ai/tests/test_ops_compensation_coverage.py` 6 发——台账与 actions.yaml 双向覆盖、可执行动作不得 n/a、逆操作必须可执行、manual 必须有 `compensation-runbook.md#<action_id>` 小节、未知行拒绝、条数钉死（20/14）；5 条负向各自针对一个校验分支。
 - **runbook**：`document/ops/compensation-runbook.md` 14 个同名小节（反做/重试/转人工入口/证据）+ `docs/operations/runbook.md` §22 总则；T3 失败/SKIPPED 仍 `BLOCKED` + 转人工，⛔ 不自动回滚、⛔ 不直写业务表、⛔ 不能清洗 sku 98/102 证据。
 - **读数**：pytest **1234→1240 passed + 33 skipped / 73.45 s**（+6 = 覆盖闸 6 发；首跑 96 红是 Qoder `HTTP_PROXY/HTTPS_PROXY` 干扰 httpx，清代理后全绿，非代码失败）；门禁 **809 照引**（零 Java 改动）；IT 合跑 **628 照引**（零 IT 改动）。
-- **没做/下一批**：P6-4 活体 16 案（真模型成本，本会话继续接）；P7 总验收。
+- **没做/下一批**：P6-4 已由下一节接掉（2026-11-23）；P7 总验收。
+
+### P6-4 活体 16 案（2026-11-23，✅ DONE——本机 mall 真栈；零 DDL）
+
+- **工装**：`mall-ai/jobs/ops_live16.py`——16 案 = 13 个 A 域可修（回调丢失 ×9 + 事务回滚 ×4）+ 3 个 NONE（取消单 + 金额不一致 ×2）。链路 = portal dev 端点真注入 → `jobs.ops_detect --rule A1` 真检测 → 受控过程 `ops_run_draft_plan` 真起草（run 经 `ops_run_lifecycle(op=1)` 领取）→ admin 真 HTTP precheck/approve/execute（macro 审批、p64exec 执行，职责分离）→ 真独立验证器 + 真审计。矩阵闸 `tests/test_ops_live16_plan.py` 3 发（16/13/3、号段唯一、场景冻结）。
+- **读数**：**16/16 通过**——13 案 execution=VERIFIED(4)、plan=RESOLVED(7)、incident=RESOLVED(4)、订单 status=1、审计 ≥1、回执 1；3 案零计划/零执行且有检测证据（各 2 条）。库内交叉：13 条 status=4、16 incident、32 证据、117 审计。pytest **1240→1243 + 33 skipped / 90.80 s**；门禁 **809 照引**（零 Java 改动）；IT 合跑 628 照引。报告 `.qoder-tmp/p64/live16-report.json`。
+- **边界**：计划由场景**确定性起草**，⛔ 不走 LLM（模型质量归 P7-1）；故障台账有 1 条历史 failed（incident 1436，ConnectError），不属本批、不阻塞；测试号段 990641xxx / 订单 P64-LIVE-*，未碰种子行与 sku 98/102；临时执行账号 p64exec 待 P7-2 收口后删除。
+- **没做/下一批**：P7-1 总验收（GLM 全量 / 难题 48 / 留出 32 / 活体 16）；P7-2 安全并发与演练。
 
 ## 6. 下一批
 

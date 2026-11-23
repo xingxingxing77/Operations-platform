@@ -783,3 +783,14 @@ MALL_OPS_* python -m jobs.ops_alert_dispatcher --loop --interval 15
 - **逐动作人工步骤**：`document/ops/compensation-runbook.md`（14 个同名小节：反做/重试/转人工入口/证据）。
 - **T3 边界不变**：跨域工作流仍为纸面（决策 8.48 未拍板实施）——步骤失败或人工 `SKIPPED` 后 run 为 `BLOCKED`，⛔ 不自动回滚、⛔ 不自动重试到成功；没有安全补偿动作的步骤只能转人工。
 - **⛔ 不直写业务表**：人工处置走业务服务/客服/财务既有入口；`ops_*` 账号无业务表写权限；sku 98/102 证据行不清洗。
+
+
+## 23. P6-4 活体 16 案（本机 mall 真栈）
+
+- **工装**：`mall-ai/jobs/ops_live16.py`；16 案矩阵（13 个 A 域可修 + 3 个 NONE）由 `mall-ai/tests/test_ops_live16_plan.py` 钉死。
+- **前置**：`cm-mysql/cm-redis/cm-nacos/cm-rabbitmq` + `mall-portal:8085`（dev 故障注入端点已注册）+ `mall-admin:8080` 已起；两个都有 AI 运营权限且**必须不同人**的后台账号；`MALL_OPS_READER_PASSWORD`/`MALL_OPS_WRITER_PASSWORD` 与 `MALL_AI_*` 从本机 gitignored env 文件读（⛔ 不进命令/日志）。
+- **跑法**：`cd mall-ai`；`python -m jobs.ops_live16 --dry-run` 先看矩阵；真跑加 `--json-out`，env 传 `P64_APPROVER_USER/P64_APPROVER_PASSWORD` 与 `P64_EXECUTOR_USER/P64_EXECUTOR_PASSWORD`。
+- **判据**：e2e ≥13/16。可修案必须 execution=VERIFIED(4)、plan=RESOLVED(7)、incident=RESOLVED(4)、订单已支付、审计 ≥1、回执 1；NONE 案必须零计划/零执行且有检测证据。
+- **清理**：`--purge` 删测试订单/明细/库存（ops 审计行保留作证据）；测试号段 990641xxx / `P64-LIVE-*`，⛔ 不碰种子行与 sku 98/102；临时执行账号用后删除。
+- **已知非阻塞**：检测器 `rc=1` 可能只因证据补偿队列有历史 failed 行（如 incident 1436 ConnectError）；A1 命中数对即继续，报告 `detect_rc` 如实记录。
+- **2026-11-23 读数**：16/16（13 VERIFIED + 3 NONE），库内 13 VERIFIED / 16 incident / 32 证据 / 117 审计；pytest 1243 + 33 skipped。

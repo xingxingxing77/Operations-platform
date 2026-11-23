@@ -22,7 +22,9 @@
 | 旧全量 L3 | 173 | 仓外 `cases/L3_e2e.json`（只读） | `6e16dc9e75595f4b6ce75750324724a84a294e457bed12227bd374fee63d4985` | 不回退（D7 r2 基线） |
 | 留出槽 H | 32 | 仓外 `cases/H_holdout.json`（只读） | `657345448bc71a135a4a2e8f93c41d7ce4e92d17d53459b09432f0efdf460d1f` | 泛化不回退 |
 | 硬题集 H4 | 48 | 仓内 `evals/ops_diagnosis_hard_cases.json`（由 `jobs/gen_ops_hard_cases.py` 生成，只读仓外 ADV/B） | `5868b71b29cad458766e251ed381df782f5ab267355c7fa30076574924c14d19` | A/B + 硬题基线 |
-| 活体 | 16 | P6/P7 现场故障注入 | 另行冻结 | 本轮不跑（P6） |
+| 活体 | 16 | P6/P7 现场故障注入 | 另行冻结（见下方 2026-11-23 注） | 本轮不跑（P6） |
+
+> 🔴 **2026-11-23 P6-4 冻结活体 16 案**：16 = 13 个 A 域可修（`A_CALLBACK_LOST_PLAIN` ×5 / `A_CALLBACK_LOST_DUPLICATE` ×4 / `A_TX_ROLLBACK_STOCK_SHORT` ×2 / `A_TX_ROLLBACK_INTEGRAL_FAIL` ×2）+ 3 个 NONE（`A_CALLBACK_LOST_ORDER_CANCELLED` / `PAY_AMOUNT_MISMATCH_SHORT_1CENT` / `PAY_AMOUNT_MISMATCH_OVER_1YUAN`）。矩阵与 990641xxx 号段由 `mall-ai/jobs/ops_live16.py` + `tests/test_ops_live16_plan.py` 钉死；P6-4 实跑 **16/16**（13 修复 VERIFIED + 3 NONE 零修复）。⛔ 不改旧 173/32/48 样本与阈值；活体口径 = 本机 mall 真栈 + **确定性计划**（模型质量归 P7-1）。
 
 **硬题集构成**：仓外 ADV 29 + B_edge 4（33 案，均不在旧 173/32）+ 15 个新订单槽克隆（21 个 ADV/B 模板中取 15 个，各 1 案）。新 case_id 与旧 173/32 **零重叠**（单测逐 ID 断言）；模板与旧集共享 21 个中的部分模板，这是“同一批故障类别的更硬数据”，不是新故障类别。硬题集**不并入**旧 173 的分母，旧基线不被刷分。
 
