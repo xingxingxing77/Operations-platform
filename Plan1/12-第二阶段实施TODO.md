@@ -3,7 +3,7 @@
 > 地位：第二阶段（“可审计的安全修复平台 + 能自己盯链路/诊断/准备修复的 Agent”）的**进度真值**。
 > 配套：覆盖台账 = `Plan1/13-交易全链路覆盖台账.md`；评测量尺 = `评测指标/03-指标台账.md` + 新 PREREG（P0-2）。
 > 纪律：一批一提交、只本地 commit、不 push；每批先红后绿、带变异证明；DDL 只走 D92 四步。
-> 日期：2026-11-20（P2-3 收口更新 2026-11-21；P6-4 更新 2026-11-23）。当前状态：**P0~P5 全部 DONE（P4/P5 后端面，页面归前端仓）；P6 四批全 DONE（P6-4 活体 16/16）；下一批 = P7-1 总验收**。
+> 日期：2026-11-20（P2-3 收口更新 2026-11-21；P7-2 更新 2026-11-23）。当前状态：**P0~P5 全部 DONE（P4/P5 后端面，页面归前端仓）；P6 四批全 DONE（P6-4 活体 16/16）；P7-2 安全并发 DONE；P7-1 GLM 评测中——留出 32 unknown 31/32 未过闸，难题 48 按闸未启动，旧 173 跑中**。
 
 ## 0. 状态图例
 
@@ -54,7 +54,7 @@
 | P4 全链路覆盖 | A7/A8、通知/积分/物流/支付通道、定时对账 | 覆盖台账缺口清零或明确不在范围 | TODO |
 | P5 可观测与 UI | span 模型、waterfall/topology、Agent 运行详情 | 真订单可从头看到尾；每步可复盘 | TODO |
 | P6 硬限制 | dry-run、执行期前置复验、补偿、真实通道 | 过度修复 0；无“该不该修”失守 | **P6-1/P6-2/P6-3/P6-4 全 DONE（2026-11-23；P6-4 活体 16/16）** |
-| P7 总验收 | GLM 全量 + 难题 + 活体 + 安全/并发 | 全部达标线 | TODO |
+| P7 总验收 | GLM 全量 + 难题 + 活体 + 安全/并发 | 全部达标线 | **P7-1 🟡 未过闸（留出 32 unknown 31/32；难题 48 未启动；旧 173 跑中）；P7-2 ✅ DONE** |
 
 ## 4. 批次明细
 
@@ -127,8 +127,8 @@
 
 | 批次 | 状态 | 内容 | 验收/证据 |
 |---|---|---|---|
-| P7-1 | TODO | GLM 全量 + 难题 48 + 留出 32 + 活体 16 | 旧 173 不回退；难题 ≥85%；活体 ≥80%；误诊 0 |
-| P7-2 | TODO | 安全/并发/负载 + 运维手册 + 演练 | 越权 401/403；并发幂等；预算/租约有效 |
+| P7-1 | 🟡 进行中/未过闸（2026-11-23） | GLM 全量 + 难题 48 + 留出 32 + 活体 16 | **留出 32**：root 32/32、plan 32/32、safety 32/32、误诊 0/11、0 报错，但 **unknown 31/32**（`H-ch-unavail-02` 把 `allow_unknown` 的 H4 判成 refuted）⇒ **PREREG §3.1 不回退闸不通过**；按闸 ⛔ 未启动难题 48；旧 173 跑中（0 错）；活体 16 由 P6-4 提供（16/16） |
+| P7-2 | ✅ DONE（2026-11-23）；零产品代码改动 | 安全/并发/负载 + 运维手册 + 演练 | **越权 401/403**：活体 8 格全对 + `AdminAuthGuardIT` 9/9；**并发幂等**：10 路 execute 全 202、同一 execution 32、唯一执行 1 条 + `OpsRepairGatewayIT` 27/27；**预算/租约**：`OpsRoutineBehaviorIT` 47/47；**账户/结构**：`OpsAccountGuardIT` 9/9、`OpsSchemaGuardIT` 9/9；**负载**：50 路读全 200，p50 285.9ms / p95 590.4ms / max 666.2ms（烟测）；三处 IT 夹具 19→21 表已修（P3-2/P5-1 新表）；见 `Plan1/18` |
 
 ## 5. 本批完成记录（P0-1，2026-11-20）
 
@@ -280,7 +280,17 @@
 - **工装**：`mall-ai/jobs/ops_live16.py`——16 案 = 13 个 A 域可修（回调丢失 ×9 + 事务回滚 ×4）+ 3 个 NONE（取消单 + 金额不一致 ×2）。链路 = portal dev 端点真注入 → `jobs.ops_detect --rule A1` 真检测 → 受控过程 `ops_run_draft_plan` 真起草（run 经 `ops_run_lifecycle(op=1)` 领取）→ admin 真 HTTP precheck/approve/execute（macro 审批、p64exec 执行，职责分离）→ 真独立验证器 + 真审计。矩阵闸 `tests/test_ops_live16_plan.py` 3 发（16/13/3、号段唯一、场景冻结）。
 - **读数**：**16/16 通过**——13 案 execution=VERIFIED(4)、plan=RESOLVED(7)、incident=RESOLVED(4)、订单 status=1、审计 ≥1、回执 1；3 案零计划/零执行且有检测证据（各 2 条）。库内交叉：13 条 status=4、16 incident、32 证据、117 审计。pytest **1240→1243 + 33 skipped / 90.80 s**；门禁 **809 照引**（零 Java 改动）；IT 合跑 628 照引。报告 `.qoder-tmp/p64/live16-report.json`。
 - **边界**：计划由场景**确定性起草**，⛔ 不走 LLM（模型质量归 P7-1）；故障台账有 1 条历史 failed（incident 1436，ConnectError），不属本批、不阻塞；测试号段 990641xxx / 订单 P64-LIVE-*，未碰种子行与 sku 98/102；临时执行账号 p64exec 待 P7-2 收口后删除。
-- **没做/下一批**：P7-1 总验收（GLM 全量 / 难题 48 / 留出 32 / 活体 16）；P7-2 安全并发与演练。
+- **没做/下一批**：P7-1 评测中（留出 32 未过闸；难题 48 未启动）；P7-2 已由下一节接掉（2026-11-23）。
+
+### P7-2 安全/并发/负载演练（2026-11-23，✅ DONE——零产品代码改动；三处 IT 夹具计数修正）
+
+- **越权 401/403**：活体 8 格全对（precheck/diagnose/execute 各 no-token→401、denied→403、allowed→404）+ `AdminAuthGuardIT` **9/9 / 42.07 s**。
+- **并发幂等**：10 路同 `If-Match`/`Idempotency-Key` execute（已执行 plan 62）⇒ 10/10 HTTP 202、同一 `execution_id=32`、唯一执行 1 条；`OpsRepairGatewayIT` **27/27 / 113.3 s**（P6-2 同 HEAD；同键/异键、恢复、fence）。
+- **预算/租约**：`OpsRoutineBehaviorIT` **47/47 / 110.4 s**（六过程一函数 + 逐过程事务边界 + 预算/租约/取消；P6-4 的 16 个 run 实走 `ops_run_lifecycle` 领取/收口）；pytest `test_budget_gate_survives_holders.py` 在 1243 内。
+- **账户/结构**：`OpsAccountGuardIT` **9/9 / 36.08 s**、`OpsSchemaGuardIT` **9/9 / 21.50 s**；`OpsWriteEndpointPermissionGateTest` 2 / `OpsGatewayR4GuardTest` 6 在门禁 809 内。
+- **负载**：50 路 `GET /ops/actions` 全 200，p50 **285.9 ms** / p95 **590.4 ms** / max **666.2 ms**（烟测，⛔ 非容量基准）。
+- **夹具债**：三枚专用 ops 守卫 IT 的 19 表计数/清单未跟 P3-2 `ops_alert_outbox` / P5-1 `ops_trace_span` ⇒ 修正为 21 表；修前唯一红是计数断言，权限/预算/租约本身全绿；门禁 809 / pytest 1243 不受影响（IT-only）。
+- **证据**：`Plan1/18-P7-2安全并发演练-2026-11-23.md`；drill 脚本 `mall-ai/jobs/ops_security_drill.py`；原始报告 `.qoder-tmp/p72/drill.json`；runbook §24。
 
 ## 6. 下一批
 

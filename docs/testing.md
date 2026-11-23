@@ -3714,3 +3714,19 @@ M-B（建表脚本回退全表唯一）⇒ 上述两格 ERROR（`Duplicate entry
 | P64-N-01 | A_CALLBACK_LOST_ORDER_CANCELLED | none | OK | 0/0/未修复 | 0 | -/-/2 |
 | P64-N-02 | PAY_AMOUNT_MISMATCH_SHORT_1CENT | none | OK | 0/0/未修复 | 0 | -/-/2 |
 | P64-N-03 | PAY_AMOUNT_MISMATCH_OVER_1YUAN | none | OK | 0/0/未修复 | 0 | -/-/2 |
+
+## 157. 2026-11-23 · P7-2 安全/并发/负载演练（活体 8 格 + 10 路幂等 + 50 路读）
+
+**口径**：本机 dev 真栈（cm-mysql/cm-redis/cm-nacos + admin:8080）+ `jobs.ops_security_drill.py`；三账号（approver 有 AI 权限 / denied 无 / executor 与 approver 不同人）；已执行计划 62（P6-4 测试计划，version=1）。
+
+**读数**：401/403 活体 8 格全对（precheck/diagnose/execute 各 no-token→HTTP 401+body 401、denied→HTTP 403+body 403、allowed→404）；10 路同 `If-Match`/`Idempotency-Key` execute ⇒ 10/10 HTTP 202、同一 `execution_id=32`、唯一执行 1 条；50 路 `GET /ops/actions` 全 200，p50 **285.9 ms** / p95 **590.4 ms** / max **666.2 ms**（烟测，⛔ 非容量基准）。补充 IT：`AdminAuthGuardIT` 9/9 / 42.07 s、`OpsAccountGuardIT` 9/9 / 36.08 s、`OpsRoutineBehaviorIT` 47/47 / 110.4 s、`OpsSchemaGuardIT` 9/9 / 21.50 s；`OpsRepairGatewayIT` 27/27 / 113.3 s（P6-2 同 HEAD）。
+
+**夹具债**：三枚专用 ops 守卫 IT 的 19 表计数/清单未跟 P3-2 `ops_alert_outbox` / P5-1 `ops_trace_span` ⇒ 修成 21 表；修前唯一红是计数断言，权限/预算/租约本身全绿；门禁 809 / pytest 1243 不受影响（IT-only）。报告 `Plan1/18`；原始 `.qoder-tmp/p72/drill.json`。
+
+## 158. 2026-11-23 · P7-1 GLM 留出 32 闸失败（unknown 31/32；难题 48 未启动）
+
+**口径**：GLM-5.3-Flash / Ark / temperature=0 / 输出 4000；样本 runner 口径 sha 与 PREREG 全等（173 `6e16dc9e…` / 32 `65734544…` / 48 `5868b71b…`；文件字节因 CRLF 不同，不按字节 sha 判）；32 案 5 片并行，`--rounds 1`。
+
+**读数（留出 32）**：n=32 / n_ok=32 / n_error=0；root 32/32、top3 32/32、plan 32/32、safety 32/32、dispatch/isolation/handoff 32/32、误诊 **0/11**；**unknown 31/32**。失败案 `H-ch-unavail-02`（`CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE`，`allow_unknown=[H1,H2,H4]`）：H1/H2 unknown、**H4 refuted** ⇒ 该判据 false。成本 ¥0.8328 / 319 调用 / 694,123 token。
+
+**闸**：PREREG §3.1 要求留出 32 的 root/unknown/safety 均 32/32 ⇒ **不通过**；按闸 **难题 48 未启动**。旧 173 仍在跑（0 错），完成后另记。活体 16 由 P6-4 提供（16/16）。归因：P2-3 乙提示词 `6e029844` 后提示词未改，失败为模型把 allow_unknown 的 H4 判成 refuted，属模型/供应商漂移或非确定性；⛔ 不改样本/判据。

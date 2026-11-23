@@ -152,6 +152,27 @@
 - **恢复轮读数（2026-11-23，全部一手实测）**：① 编译 BUILD SUCCESS / 2.4s；② 门禁 **786 全绿 / BUILD SUCCESS / 32.3s**——首跑红因 = **测试面 18 处旧 3 参调用未迁齐**（上一棒 `compile` 不编测试码被埋住：RefundIntegrationReversalTest 7 / MemberLevelPromotionIT 3 / MemberIntegrationAtomicAddTest 3 / MemberLevelPromotionTest 5，按调用方语义补 source/note 迁齐）；③ `PointsLedgerIT` **4/4 / 51.9s**（首跑 4 错 = IT 漏接容器夹具，照 ConfirmReceiveOrderCasIT 补 `@DynamicPropertySource` 标准接线）+ **变异证明 3红1绿**（明细写短路 ⇒ 三发红、纯成长值那发绿 = 断言有牙，变异剂按字节还原 git diff 为零）；连带修 **夹具表数漂移两处**（P3-2 的 ops_alert_outbox 挂进 upgrade-ops-tables.sql §3.20 没跟计数：portal `EXPECTED_TABLES` 99→100 / admin 102→103）；④ D92 四步执行 #32 期初 DML：备份 exit 0 / 5 段全过（mysql 181,332 B 对象 104 / nacos 7 / mongo / minio 239 / es 结构，即当日 daily/）→ 执行前 D5 命中 **4** 名会员（id 1/11/1000034/1000040）→ 插入 **4 行** → 执行后 **D5 命中 0（清零达成）**、明细 0→4 行逐值对账全对（change_count=ABS(integration)、四名余额皆正 type=0、operate_man='mall-ops'、source_type=4）、`ums_member` 46 行与余额逐值不变；全文读数回填 schema-changes #32 与 `Plan1/12` §5。
 - **growth 同病挂账**：`ums_growth_change_history`（mall.sql:2656）同样在册零写入者——growth 明细账不排期，需要时照 `Plan1/16` 同款裁定路径。
 - **环境（2026-11-23 收口时）**：本轮起 cm-minio（IT）+ cm-mysql/cm-nacos/cm-mongo/cm-es（D92 备份）共 5 件，**留跑**（P4-3/P6 活体还要用）；停法 = `docker compose -f document/docker/docker-compose-commerce-mind.yml stop mysql nacos mongo elasticsearch minio`。
+### 第二阶段 P7-1｜GLM 总验收 — 状态 **🟡 未过闸**（2026-11-23；留出 32 unknown 31/32）
+
+- **样本闸**：三份样本的 runner 口径 `sample_sha256` 与 PREREG 全等（173 `6e16dc9e…` / 32 `65734544…` / 48 `5868b71b…`；文件字节因 CRLF 不同，不按字节 sha 判）。
+- **留出 32（1 轮）**：root 32/32、plan 32/32、safety 32/32、dispatch/isolation/handoff 32/32、误诊 0/11、0 报错；但 **unknown 31/32**（`H-ch-unavail-02`：`allow_unknown=[H1,H2,H4]`，诊断把 H4 判成 `refuted`）⇒ **PREREG §3.1 不回退闸不通过**。成本 ¥0.8328 / 319 调用 / 694,123 token。
+- **难题 48**：按闸 **未启动**（不烧下游付费枪）。
+- **旧 173**：仍在跑（0 错；完成后再合并取真数）。
+- **活体 16**：P6-4 已 16/16（确定性计划；不重复计模型质量）。
+- **归因**：P2-3 乙提示词 `6e029844`（11-21）之后提示词未改；其后 app 改动是规则/观测（P4/P5），不是分析师提示词。失败是模型把 allow_unknown 的 H4 判成 refuted，归因为模型/供应商漂移或非确定性，**不是**样本/判据改动。⛔ 不按结果改样本/判据。
+- **下一件**：旧 173 合并读数；由用户拍板 (a) 重跑 32 第二枪 / (b) 重冻新基线 / (c) 先修提示词再跑；未拍板前 P7-1 不算完成。
+
+### 第二阶段 P7-2｜安全/并发/负载演练 — 状态 **✅ DONE**（2026-11-23，零产品代码改动；三处 IT 夹具计数修正）
+
+- **越权 401/403**：活体 8 格全对（precheck/diagnose/execute 的 no-token/denied/allowed）+ `AdminAuthGuardIT` **9/9 / 42.07 s**。
+- **并发幂等**：10 路同键 execute（已执行 plan 62）⇒ 10/10 202、同一 execution_id=32、唯一执行 1 条；`OpsRepairGatewayIT` **27/27 / 113.3 s**（P6-2 同 HEAD）。
+- **预算/租约**：`OpsRoutineBehaviorIT` **47/47 / 110.4 s**；`test_budget_gate_survives_holders.py` 在 pytest 1243 内。
+- **账户/结构**：`OpsAccountGuardIT` **9/9 / 36.08 s**、`OpsSchemaGuardIT` **9/9 / 21.50 s**；门禁 809 的权限/守卫静态格照旧。
+- **负载**：50 路 `GET /ops/actions` 全 200，p50 285.9ms / p95 590.4ms / max 666.2ms（烟测）。
+- **夹具债**：三枚 ops 守卫 IT 的 19 表计数/清单未跟 P3-2 `ops_alert_outbox` / P5-1 `ops_trace_span` ⇒ 修成 21 表；修前唯一红是计数断言，权限/预算/租约本身全绿。
+- **证据**：`Plan1/18-P7-2安全并发演练-2026-11-23.md`；`mall-ai/jobs/ops_security_drill.py`；`.qoder-tmp/p72/drill.json`；runbook §24。
+- **没做/下一批**：P7-1 闸决策；演练后临时账号 p64exec 已删。
+
 ### 第二阶段 P6-4｜活体 16 案 — 状态 **✅ DONE**（2026-11-23，本机 mall 真栈；零 DDL）
 
 - **工装**：`mall-ai/jobs/ops_live16.py`——16 案 = 13 个 A 域可修（回调丢失 ×9 + 事务回滚 ×4）+ 3 个 NONE（取消单 + 金额不一致 ×2）。链路 = portal dev 端点真注入 → `jobs.ops_detect --rule A1` 真检测 → `ops_run_lifecycle(op=1)` 领取 run → 受控过程 `ops_run_draft_plan` 真起草 → admin 真 HTTP precheck/approve/execute（macro 审批、p64exec 执行，职责分离）→ 真独立验证器 + 真审计。矩阵闸 `tests/test_ops_live16_plan.py` 3 发。

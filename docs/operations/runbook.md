@@ -794,3 +794,14 @@ MALL_OPS_* python -m jobs.ops_alert_dispatcher --loop --interval 15
 - **清理**：`--purge` 删测试订单/明细/库存（ops 审计行保留作证据）；测试号段 990641xxx / `P64-LIVE-*`，⛔ 不碰种子行与 sku 98/102；临时执行账号用后删除。
 - **已知非阻塞**：检测器 `rc=1` 可能只因证据补偿队列有历史 failed 行（如 incident 1436 ConnectError）；A1 命中数对即继续，报告 `detect_rc` 如实记录。
 - **2026-11-23 读数**：16/16（13 VERIFIED + 3 NONE），库内 13 VERIFIED / 16 incident / 32 证据 / 117 审计；pytest 1243 + 33 skipped。
+
+
+## 24. P7-2 安全/并发演练（2026-11-23）
+
+- **前置**：`cm-mysql/cm-redis/cm-nacos` + `mall-admin:8080`；三个账号（approver 有 AI 权限 / denied 无 / executor 与 approver 不同人）；一个已执行过的 plan_id（本次 P6-4 的 plan 62，version=1）。
+- **命令**：`cd mall-ai`；env 传 `P72_APPROVER_* / P72_DENIED_* / P72_EXEC_*`（⛔ 不打印口令），跑 `python -m jobs.ops_security_drill --plan-id 62 --plan-version 1 --json-out ../.qoder-tmp/p72/drill.json`。
+- **读法**：`auth_cases` 全 ok（no-token→401、denied→403、allowed→非 401/403）；`idempotency.unique_execution_ids=1`；`read_load.ok=true` 且记 p50/p95；报告落 JSON。
+- **补充 IT**：`AdminAuthGuardIT` 9/9、`OpsAccountGuardIT` 9/9、`OpsRoutineBehaviorIT` 47/47（预算/租约/事务边界）、`OpsSchemaGuardIT` 9/9；命令同单类 IT 模板（`-Dtest=<类>`、`-Dtest.excludedGroups=`、低内存 argLine）。
+- **2026-11-23 读数**：活体 8 格全对；10 路 execute 同一 execution 32；50 路读 p50 285.9ms / p95 590.4ms / max 666.2ms；三枚 IT 9/9、47/47、9/9。
+- **夹具债**：三枚 ops 守卫 IT 的 19 表计数/清单已跟到 21 表（P3-2 `ops_alert_outbox` / P5-1 `ops_trace_span`）；再新增 ops 表时同步改这三处。
+- **注意**：50 路是读烟测，⛔ 不做压测/DoS；演练后停自己起的 JVM/容器；临时执行账号用后删除。

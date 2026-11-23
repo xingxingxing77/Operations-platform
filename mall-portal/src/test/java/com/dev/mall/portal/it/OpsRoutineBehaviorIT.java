@@ -151,11 +151,11 @@ class OpsRoutineBehaviorIT {
                     // 排空多结果集（与共享夹具同一条处理）
                 }
             }
-            // 枚数沿革：9 → 10（ops_trade_event）→ 12（工作流两表）→ 19（2026-10-26 现测）。
-            // 后 7 张 = 只增/状态机类，无 update_time（OpsSchemaGuardIT 那条「id/create_time/update_time = 12」
+            // 枚数沿革：9 → 10（ops_trade_event）→ 12（工作流两表）→ 19（2026-10-26 现测）→ 21（P3-2 alert_outbox / P5-1 trace_span）。
+            // 后 9 张 = 只增/状态机/派生类，无 update_time（OpsSchemaGuardIT 那条「id/create_time/update_time = 12」
             // 是**形状计数**不是表数，仍成立）：ops_trade_fact / ops_message_attempt / ops_observation_snapshot /
-            // ops_job_heartbeat / ops_evidence_backlog / ops_detect_cursor / ops_trace_link。
-            assertThat(tableCount(s, "ops_%")).as("ops 十九表在位（真源=%s；Plan1/03 §3 的枚数口径仍写十二，欠登记）", TABLE_SCRIPT).isEqualTo(19);
+            // ops_job_heartbeat / ops_evidence_backlog / ops_detect_cursor / ops_trace_link / ops_alert_outbox / ops_trace_span。
+            assertThat(tableCount(s, "ops_%")).as("ops 二十一表在位（含 P3-2 alert_outbox / P5-1 trace_span；真源=%s）", TABLE_SCRIPT).isEqualTo(21);
         }
     }
 
