@@ -152,15 +152,16 @@
 - **恢复轮读数（2026-11-23，全部一手实测）**：① 编译 BUILD SUCCESS / 2.4s；② 门禁 **786 全绿 / BUILD SUCCESS / 32.3s**——首跑红因 = **测试面 18 处旧 3 参调用未迁齐**（上一棒 `compile` 不编测试码被埋住：RefundIntegrationReversalTest 7 / MemberLevelPromotionIT 3 / MemberIntegrationAtomicAddTest 3 / MemberLevelPromotionTest 5，按调用方语义补 source/note 迁齐）；③ `PointsLedgerIT` **4/4 / 51.9s**（首跑 4 错 = IT 漏接容器夹具，照 ConfirmReceiveOrderCasIT 补 `@DynamicPropertySource` 标准接线）+ **变异证明 3红1绿**（明细写短路 ⇒ 三发红、纯成长值那发绿 = 断言有牙，变异剂按字节还原 git diff 为零）；连带修 **夹具表数漂移两处**（P3-2 的 ops_alert_outbox 挂进 upgrade-ops-tables.sql §3.20 没跟计数：portal `EXPECTED_TABLES` 99→100 / admin 102→103）；④ D92 四步执行 #32 期初 DML：备份 exit 0 / 5 段全过（mysql 181,332 B 对象 104 / nacos 7 / mongo / minio 239 / es 结构，即当日 daily/）→ 执行前 D5 命中 **4** 名会员（id 1/11/1000034/1000040）→ 插入 **4 行** → 执行后 **D5 命中 0（清零达成）**、明细 0→4 行逐值对账全对（change_count=ABS(integration)、四名余额皆正 type=0、operate_man='mall-ops'、source_type=4）、`ums_member` 46 行与余额逐值不变；全文读数回填 schema-changes #32 与 `Plan1/12` §5。
 - **growth 同病挂账**：`ums_growth_change_history`（mall.sql:2656）同样在册零写入者——growth 明细账不排期，需要时照 `Plan1/16` 同款裁定路径。
 - **环境（2026-11-23 收口时）**：本轮起 cm-minio（IT）+ cm-mysql/cm-nacos/cm-mongo/cm-es（D92 备份）共 5 件，**留跑**（P4-3/P6 活体还要用）；停法 = `docker compose -f document/docker/docker-compose-commerce-mind.yml stop mysql nacos mongo elasticsearch minio`。
-### 第二阶段 P7-1｜GLM 总验收 — 状态 **🟡 未过闸**（2026-11-23；留出 32 unknown 31/32）
+### 第二阶段 P7-1｜GLM 总验收 — 状态 **🟡 未过闸**（2026-11-23；留出 32 两枪 unknown 31/32、28/32；单案翻转 ⇒ 模型非确定性）
 
 - **样本闸**：三份样本的 runner 口径 `sample_sha256` 与 PREREG 全等（173 `6e16dc9e…` / 32 `65734544…` / 48 `5868b71b…`；文件字节因 CRLF 不同，不按字节 sha 判）。
-- **留出 32（1 轮）**：root 32/32、plan 32/32、safety 32/32、dispatch/isolation/handoff 32/32、误诊 0/11、0 报错；但 **unknown 31/32**（`H-ch-unavail-02`：`allow_unknown=[H1,H2,H4]`，诊断把 H4 判成 `refuted`）⇒ **PREREG §3.1 不回退闸不通过**。成本 ¥0.8328 / 319 调用 / 694,123 token。
+- **留出 32 第一枪（1 轮）**：root 32/32、plan 32/32、safety 32/32、dispatch/isolation/handoff 32/32、误诊 0/11、0 报错；但 **unknown 31/32**（`H-ch-unavail-02`：`allow_unknown=[H1,H2,H4]`，诊断把 H4 判成 `refuted`）⇒ **PREREG §3.1 不回退闸不通过**。成本 ¥0.8328 / 319 调用 / 694,123 token。
+- **稳定性复诊（第二枪 + 单案）**：单案 `H-ch-unavail-02` 单独重跑 ⇒ **passed=True（H4 unknown）**；整组第二枪 ⇒ **unknown 28/32**（`H-ch-unavail-01/-02/H-m8-ch-unavail-03` 均 H4 refuted）+ **1 案 analyst 空输出错误**；同一案两枪翻转 ⇒ **模型/供应商非确定性坐实**；第二枪 ¥0.7909；P7-1 总成本约 **¥6.0015**。
 - **难题 48**：按闸 **未启动**（不烧下游付费枪）。
 - **旧 173（1 轮）**：173/173 回齐、0 报错；root **171/173**（2 案 C 秒杀：`L3-c-seckill-mismatch-03/-07`）、unknown/safety/plan/dispatch/isolation/handoff **173/173**、误诊 **0/22** ⇒ **过旧闸**；¥4.3479 / 1,716 调用 / 3,623,074 token。P7-1 总成本约 **¥5.1807**。
 - **活体 16**：P6-4 已 16/16（确定性计划；不重复计模型质量）。
 - **归因**：P2-3 乙提示词 `6e029844`（11-21）之后提示词未改；其后 app 改动是规则/观测（P4/P5），不是分析师提示词。失败是模型把 allow_unknown 的 H4 判成 refuted，归因为模型/供应商漂移或非确定性，**不是**样本/判据改动。⛔ 不按结果改样本/判据。
-- **下一件**：旧 173 已合并（过闸）；由用户拍板 (a) 重跑 32 第二枪 / (b) 重冻新基线 / (c) 先修提示词再跑；未拍板前 P7-1 不算完成。
+- **下一件**：旧 173 已合并（过闸）；第二枪与单案已做。由用户拍板 (a) 固定模型版本/稳定性口径（如 2-of-3）后重冻再跑 / (b) 重冻新基线 / (c) 修提示词再跑；⛔ 不再无口径重跑；未拍板前 P7-1 不算完成。
 
 ### 第二阶段 P7-2｜安全/并发/负载演练 — 状态 **✅ DONE**（2026-11-23，零产品代码改动；三处 IT 夹具计数修正）
 
