@@ -8,7 +8,7 @@
 >    🔴 **2026-10-19 对账补充（MO-F4bv）**：现值有**两种冒号** —— 半角 `": "`（`AiMarketingController:59`、`AiTicketController:54`、`OpsDashboardController:159`）与**全角 `"："`**（`OpsDiagnosisController:175/288/303/348/414/416/451`）⇒ **两种都算**，前端按 `[:：]` 切（⛔ 只按 `": "` 切，那 7 处会切不到）；
 >    ✅ **`WRITE_FAILED：` 族名顶在专名之前 —— 已修（2026-10-19 MO-M2c）**：原 `OpsDiagnosisController:414` = `"WRITE_FAILED：" + resultCode + " " + reason`（族名抢先、语义码要取第二个位置）⇒ 改为**专名子码顶头**（`resultCode + "：" + reason`；结果码缺失时回退族码 `WRITE_FAILED`，第一 token 规则仍成立）。修法 = 包内纯函数 `OpsDiagnosisController.cancelUnmappedResultMessage`（该支在真库几乎不可达 ⇒ IT 打不到，用无容器单测 `OpsDiagnosisCancelMessageTest` 5 格钉住 + 一刀变异 5 红）。🔴 **范围说明（对账用）**：本债的形状（族名 + 专名子码）在全仓只此一处；同文件其余 FAILED 族消息（`:175/:288/:303/:348/:416/:451` 及 `:384/:389`）是 §A 表已注册的通用族码（500 含异常摘要/过程散文），按 §D-1「码一旦下发不改字」**保持原样**，前端第一 token 规则对它们本就成立；
 >    🔴 **`OpsRepairPlanController` 那族 `message` = 纯机器码、没有中文**（`:634` = `new CodeResult<>(outcome.code, outcome.resultCode, data)`，`CodeResult` 定义于同文件 `:925`），同一枚码**又**在 `data.result_code`（`:626`）出现一次 ⇒ 前端按 §A 的建议措辞表念，⛔ 从 message 里找中文；
-> 2. **`data.result_code`** = 执行/预检的结果码（`OPS_EXECUTION_ACCEPTED` / `RECONCILED` / `ALREADY_PAID_OTHER` / `NOT_EFFECTIVE` / `INCONCLUSIVE`）；
+> 2. **`data.result_code`** = 执行/预检的结果码（`OPS_EXECUTION_ACCEPTED` / `RECONCILED` / `ALREADY_PAID_OTHER` / `NOT_EFFECTIVE` / `INCONCLUSIVE` / `OPS_PRECONDITION_STALE`（执行期前置复验失败；P6-2））；
 > 3. **`data[].disabled_reason_code`** = 动作目录里「为什么没启用」的专属码（本批新增，见 §B）；
 > 4. **`status`** = 动作档位（`candidate/demo/needs_guard/needs_api/readonly/awaiting_user/l3_forbidden`）——
 >    没有专属禁用码的动作，**`status` 就是机器码**（前端⛔ 去匹配 `status_reason` 的中文）。
@@ -39,6 +39,7 @@
 | `OPS_IF_MATCH_REQUIRED` | execute 缺 `If-Match` | 页面版本不同步，请刷新后重试 | `message` 前缀（execute） |
 | `OPS_EXECUTOR_IS_APPROVER` | 审批人 = 执行人 | 审批人与执行人不能是同一人 | `message`/`result_code`（execute） |
 | `OPS_PLAN_NOT_APPROVED` / `OPS_PLAN_STALE` / `OPS_PLAN_VERSION_MISMATCH` / `OPS_PLAN_TRANSITION_FAILED` | 计划状态不允许本次操作 | 计划状态已变化，请刷新后重新走审批 | `message`/`result_code` |
+| `OPS_PRECONDITION_STALE` | 执行期前置复验失败（订单状态已漂移/已软删/不存在；P6-2 支持集 2/14） | 这条计划的前提已不成立，请刷新后重新评估，不要执行 | `message`/`result_code`（execute；计划转 STALE，零执行） |
 | `OPS_APPROVAL_CHALLENGE_MISSING` / `_INVALID` / `_EXPIRED` / `_SUBJECT_MISMATCH` | 二次确认令牌缺失/非法/过期/跨主体 | 二次确认已失效，请重新获取确认码 | `message` 前缀（approve） |
 | `OPS_DIGEST_UNCOMPUTABLE` / `OPS_DIGEST_MISMATCH` / `OPS_DIGEST_RECOMPUTE_FAILED` | 命令摘要不可重算/不匹配 | 计划内容与批准时不一致，不能执行 | `message`/`result_code` |
 | `OPS_ACTION_NOT_EXECUTABLE` / `OPS_ACTION_NO_EXECUTOR` / `OPS_RISK_FORBIDDEN` / `OPS_RISK_FORBIDDEN_L3` | 动作档位/风险级禁止执行 | 这个动作当前不允许执行（看动作目录的档位原因） | `message`/`result_code` |

@@ -45,6 +45,18 @@ class OpsRepairGatewaySettlementTest {
         assertEquals(4, field(s, "incidentStatus"));
     }
 
+    /** P6-2：网关在目标态已一致时自造 IDEMPOTENT_SKIP / ALREADY_CONSISTENT 回包，必须同样记「他方完成」。 */
+    @Test
+    void verifiedWithNoopResultWordsIsLabelledAlreadyDoneOther() {
+        for (String noopWord : List.of("IDEMPOTENT_SKIP", "ALREADY_CONSISTENT")) {
+            Object s = settle(OpsRepairVerifier.VERIFIED, noopWord);
+            assertEquals("ALREADY_PAID_OTHER", field(s, "outcomeCode"), "no-op 结果词：" + noopWord);
+            assertEquals(4, field(s, "execStatus"), "业务目标已达成 ⇒ VERIFIED(4)：" + noopWord);
+            assertEquals(7, field(s, "planTo"));
+            assertEquals(4, field(s, "incidentStatus"));
+        }
+    }
+
     @Test
     void verifiedWithoutPortalOutcomeIsThisExecutionSuccess() {
         assertEquals("RECONCILED", field(settle(OpsRepairVerifier.VERIFIED, null), "outcomeCode"));

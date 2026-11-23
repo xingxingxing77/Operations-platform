@@ -132,6 +132,8 @@ class OpsRepairGatewayIT {
     private static final String ACTION_NO_EXECUTOR = "flag_low_stock";
     /** 已支付订单关闭动作（portal 侧写口 + 判定集 C1）。 */
     private static final String ACTION_CLOSE_PAID_ORDER = "close_paid_order";
+    /** 收货状态修复动作（portal 侧 CAS + 判定集 R1/R2）。 */
+    private static final String ACTION_RECEIVE_STATUS = "reconcile_receive_status";
     private static final String AMOUNT = "10.00";
 
     /** portal 侧 4xx 契约信封的真实形状（`InternalOpsReconcileController.envelope`：{@code {code,message,data}}）。 */
@@ -1611,6 +1613,149 @@ class OpsRepairGatewayIT {
         assertThat(portal.calls.get()).as("幂等：⛔ 再调 portal").isEqualTo(afterFirst);
     }
 
+    @Test
+    @Order(21)
+    @DisplayName("组21 P6-2 前置复验：订单状态已漂移 ⇒ 409 OPS_PRECONDITION_STALE、计划 STALE、零执行零写")
+    void closePaidOrderStalePreconditionRejectsBeforeExecution() {
+        portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
+        long orderId = seedOrder();
+        // 计划期望 1（待发货），执行前被并发改成 2（已发货）⇒ 旧前置失效
+        update("UPDATE oms_order SET status = 2, payment_time = NOW() WHERE id = " + orderId);
+        long incidentId = seedIncident();
+        long planId = seedClosePlan(incidentId, 2, orderId, 1);
+        driveToApproved(planId, "human:ops-p62-stale");
+
+        int stubBefore = portal.calls.get();
+        OpsRepairGateway.Outcome out = gateway.execute(planId, 1, validPrecheck(planId, 1),
+                "actor-p62-stale", "idem-p62-stale", "req-p62-stale");
+
+        assertThat(out.code).as("旧前置失效 ⇒ 409").isEqualTo(OpsRepairGateway.CODE_CONFLICT);
+        assertThat(out.resultCode).isEqualTo("OPS_PRECONDITION_STALE");
+        assertThat(portal.calls.get()).as("⛔ 不调执行器").isEqualTo(stubBefore);
+        assertThat(scalarLong("SELECT status FROM oms_order WHERE id = " + orderId))
+                .as("订单零写（仍是 2）").isEqualTo(2);
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id = " + planId))
+                .as("计划转 STALE(10)").isEqualTo(10);
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id = " + planId))
+                .as("零执行记录").isEqualTo(0);
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_audit_event WHERE incident_id = " + incidentId
+                + " AND action = 'OPS_PRECONDITION_STALE'")).as("安全拒绝审计一条").isEqualTo(1);
+    }
+
+    @Test
+    @Order(22)
+    @DisplayName("组22 P6-2 已一致零写：订单已是 4 ⇒ 不调执行器、零业务写、终态记他方完成")
+    void closePaidOrderAlreadyClosedSkipsDispatch() {
+        portal.behavior = StubPortal.Behavior.COMMIT_SUCCESS;
+        long orderId = seedOrder();
+        update("UPDATE oms_order SET status = 4, payment_time = NOW() WHERE id = " + orderId);
+        long incidentId = seedIncident();
+        // 计划的 expect_status=1 与当前 4 不同；但「已是目标态」先于「状态漂移」判定 ⇒ NOOP 而非 STALE
+        long planId = seedClosePlan(incidentId, 2, orderId, 1);
+        driveToApproved(planId, "human:ops-p62-noop");
+
+        int stubBefore = portal.calls.get();
+        OpsRepairGateway.Outcome out = gateway.execute(planId, 1, validPrecheck(planId, 1),
+                "actor-p62-noop", "idem-p62-noop", "req-p62-noop");
+
+        assertThat(out.code).as("受理 = 202").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(out.executionId).isNotNull();
+        assertThat(portal.calls.get()).as("⛔ 不调执行器（零远程写）").isEqualTo(stubBefore);
+        assertThat(readExec(out.executionId, "status")).as("验证器读库确认 ⇒ VERIFIED(4)").isEqualTo("4");
+        assertThat(readExec(out.executionId, "outcome_code")).as("no-op 记他方完成").isEqualTo("ALREADY_PAID_OTHER");
+        assertThat(readExec(out.executionId, "verify_result")).as("C1 读数保持数组契约")
+                .contains("\"C1\"").doesNotContain("\"noop\"");
+        assertThat(readExec(out.executionId, "after_state")).as("noop 标记落在 after_state")
+                .contains("\"noop\"").contains("status=4");
+        assertThat(scalarLong("SELECT status FROM oms_order WHERE id = " + orderId))
+                .as("订单原有 4 未被改写").isEqualTo(4);
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id = " + planId)).isEqualTo(7);
+        assertThat(scalarLong("SELECT status FROM ops_incident WHERE id = " + incidentId)).isEqualTo(4);
+    }
+
+    @Test
+    @Order(23)
+    @DisplayName("组23 P6-2 收货前置复验：订单非已发货 ⇒ 409、计划 STALE、零执行零写")
+    void receiveStatusStalePreconditionRejectsBeforeExecution() {
+        long orderId = seedOrder();
+        update("UPDATE oms_order SET status = 1 WHERE id = " + orderId);
+        long incidentId = seedIncident();
+        long planId = seedReceivePlan(incidentId, orderId);
+        driveToApproved(planId, "human:ops-p62-recv-stale");
+
+        int stubBefore = portal.calls.get();
+        OpsRepairGateway.Outcome out = gateway.execute(planId, 1, validPrecheck(planId, 1),
+                "actor-p62-recv-stale", "idem-p62-recv-stale", "req-p62-recv-stale");
+
+        assertThat(out.code).as("旧前置失效 ⇒ 409").isEqualTo(OpsRepairGateway.CODE_CONFLICT);
+        assertThat(out.resultCode).isEqualTo("OPS_PRECONDITION_STALE");
+        assertThat(portal.calls.get()).as("⛔ 不调执行器").isEqualTo(stubBefore);
+        assertThat(scalarLong("SELECT status FROM oms_order WHERE id = " + orderId))
+                .as("订单零写（仍是 1）").isEqualTo(1);
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id = " + planId))
+                .as("计划转 STALE(10)").isEqualTo(10);
+        assertThat(scalarLong("SELECT COUNT(*) FROM ops_repair_execution WHERE plan_id = " + planId))
+                .as("零执行记录").isEqualTo(0);
+    }
+
+    @Test
+    @Order(24)
+    @DisplayName("组24 P6-2 收货已一致零写：status=3/confirm=1/receive_time 非空 ⇒ 不调执行器、R1/R2 仍 VERIFIED")
+    void receiveStatusAlreadyConsistentSkipsDispatch() {
+        long orderId = seedOrder();
+        update("UPDATE oms_order SET status = 3, confirm_status = 1, receive_time = NOW() WHERE id = " + orderId);
+        long incidentId = seedIncident();
+        long planId = seedReceivePlan(incidentId, orderId);
+        driveToApproved(planId, "human:ops-p62-recv-noop");
+
+        int stubBefore = portal.calls.get();
+        OpsRepairGateway.Outcome out = gateway.execute(planId, 1, validPrecheck(planId, 1),
+                "actor-p62-recv-noop", "idem-p62-recv-noop", "req-p62-recv-noop");
+
+        assertThat(out.code).as("受理 = 202").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(portal.calls.get()).as("⛔ 不调执行器（零远程写）").isEqualTo(stubBefore);
+        assertThat(readExec(out.executionId, "status")).isEqualTo("4");
+        assertThat(readExec(out.executionId, "outcome_code")).isEqualTo("ALREADY_PAID_OTHER");
+        assertThat(readExec(out.executionId, "verify_result")).as("R1/R2 读数保持数组契约")
+                .contains("\"R1\"").contains("\"R2\"").doesNotContain("\"noop\"");
+        assertThat(readExec(out.executionId, "after_state")).as("noop 标记落在 after_state")
+                .contains("\"noop\"").contains("status=3");
+        assertThat(scalarLong("SELECT status FROM oms_order WHERE id = " + orderId)).isEqualTo(3);
+        assertThat(scalarLong("SELECT confirm_status FROM oms_order WHERE id = " + orderId)).isEqualTo(1);
+        assertThat(scalarLong("SELECT COUNT(*) FROM oms_order WHERE id = " + orderId
+                + " AND receive_time IS NOT NULL")).as("receive_time 未被清空").isEqualTo(1);
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id = " + planId)).isEqualTo(7);
+        assertThat(scalarLong("SELECT status FROM ops_incident WHERE id = " + incidentId)).isEqualTo(4);
+    }
+
+    @Test
+    @Order(25)
+    @DisplayName("组25 P6-2 前置成立阳性对照：收货 status=2 ⇒ 调执行器、CAS 到 3、R1/R2 VERIFIED")
+    void receiveStatusPreconditionHoldsDispatchesUsually() {
+        long orderId = seedOrder();
+        update("UPDATE oms_order SET status = 2 WHERE id = " + orderId);
+        long incidentId = seedIncident();
+        long planId = seedReceivePlan(incidentId, orderId);
+        driveToApproved(planId, "human:ops-p62-recv-ok");
+
+        int stubBefore = portal.calls.get();
+        OpsRepairGateway.Outcome out = gateway.execute(planId, 1, validPrecheck(planId, 1),
+                "actor-p62-recv-ok", "idem-p62-recv-ok", "req-p62-recv-ok");
+
+        assertThat(out.code).as("受理 = 202").isEqualTo(OpsRepairGateway.CODE_ACCEPTED);
+        assertThat(portal.calls.get()).as("前置成立 ⇒ 执行器恰调一次").isEqualTo(stubBefore + 1);
+        assertThat(readExec(out.executionId, "status")).isEqualTo("4");
+        assertThat(readExec(out.executionId, "outcome_code")).as("本次真修 ⇒ RECONCILED").isEqualTo("RECONCILED");
+        assertThat(readExec(out.executionId, "verify_result")).as("非 no-op + R1/R2 读数")
+                .doesNotContain("\"noop\"").contains("\"R1\"").contains("\"R2\"");
+        assertThat(readExec(out.executionId, "after_state")).as("非 no-op 不写标记").isNull();
+        assertThat(scalarLong("SELECT status FROM oms_order WHERE id = " + orderId)).isEqualTo(3);
+        assertThat(scalarLong("SELECT confirm_status FROM oms_order WHERE id = " + orderId)).isEqualTo(1);
+        assertThat(scalarLong("SELECT COUNT(*) FROM oms_order WHERE id = " + orderId
+                + " AND receive_time IS NOT NULL")).isEqualTo(1);
+        assertThat(scalarLong("SELECT status FROM ops_repair_plan WHERE id = " + planId)).isEqualTo(7);
+    }
+
     /**
      * 终态回写被夺权：恢复扫描在验证阶段（VERIFYING）之后、终态回写之前夺取执行行（fence+1）⇒
      * 原线程的终态写 0 行，**此后不得再改 incident / 写审计 / 对外宣布"终态已回写"**。
@@ -1961,7 +2106,7 @@ class OpsRepairGatewayIT {
             return envelope(200, "RECONCILED", "桩：逐单库存偏差已按 Σ在途 修复");
         }
 
-        /** 收货状态动作的执行件桩：断言在 portal 侧测试与真实通道验证，这里只需满足接口形状。 */
+        /** 收货状态执行口：与 portal 侧同形的 CAS（2→3 + confirm_status=1 + receive_time）。 */
         @Override
         public Map<String, Object> receiveStatus(String idempotencyKey, Map<String, Object> request) {
             calls.incrementAndGet();
@@ -1969,7 +2114,37 @@ class OpsRepairGatewayIT {
             if (rawOrder == null) {
                 return envelope(409, "PRECONDITION_FAILED", "桩：body 里没有 order_id");
             }
-            return envelope(200, "RECONCILED", "桩：收货状态已按 CAS 修复");
+            long orderId = ((Number) rawOrder).longValue();
+            switch (behavior) {
+                case NO_EFFECT:
+                    return envelope(200, "ALREADY_CONSISTENT", "桩：回 200 信封但未写库");
+                case COMMIT_THEN_THROW:
+                    casReceive(orderId);
+                    throw new RuntimeException("模拟响应丢失（副作用已提交）");
+                case CONTRACT_REJECT_409: {
+                    Exception decoded = decodePortalResponse(409, REJECT_409_ENVELOPE);
+                    if (decoded instanceof RuntimeException) {
+                        throw (RuntimeException) decoded;
+                    }
+                    throw new IllegalStateException("解码器返回了受检异常（不该发生）：" + decoded, decoded);
+                }
+                default: {
+                    int rows = casReceive(orderId);
+                    if (rows == 1) {
+                        return envelope(200, "RECONCILED", "桩：收货状态 2→3");
+                    }
+                    long status = scalarLong("SELECT IFNULL(status, -1) FROM oms_order WHERE id = " + orderId);
+                    if (status == 3L) {
+                        return envelope(200, "ALREADY_CONSISTENT", "桩：已是收货完成态");
+                    }
+                    return envelope(409, "ORDER_NOT_RECEIVABLE", "桩：订单非已发货");
+                }
+            }
+        }
+
+        private static int casReceive(long orderId) {
+            return updateCount("UPDATE oms_order SET status=3, confirm_status=1, receive_time=NOW()"
+                    + " WHERE id=" + orderId + " AND status=2 AND delete_status=0");
         }
 
         private int closeOverdueOrders(Long limit) {
@@ -2187,6 +2362,14 @@ class OpsRepairGatewayIT {
         return insertReturningId("INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,"
                 + "risk_level,reason,created_by) VALUES(" + incidentId + ",1,'" + ACTION_CLOSE_PAID_ORDER + "',"
                 + "'{\"paid\":true}'," + q(params) + "," + riskLevel + ",'IT-M12A','agent')");
+    }
+
+    /** 收货状态动作的计划：params 只带 `order_id`（注册表 `params_schema` 只声明它）。 */
+    private static long seedReceivePlan(long incidentId, long orderId) {
+        String params = "{\"order_id\":" + orderId + "}";
+        return insertReturningId("INSERT INTO ops_repair_plan(incident_id,version,action,preconditions,params,"
+                + "risk_level,reason,created_by) VALUES(" + incidentId + ",1,'" + ACTION_RECEIVE_STATUS + "',"
+                + "'{}'," + q(params) + ",2,'IT-P62-RECV','agent')");
     }
 
     /** 券动作的计划：params 只带 `order_id`（该动作 `params_schema` 只声明它，不塞 amount/currency）。 */
@@ -2467,6 +2650,15 @@ class OpsRepairGatewayIT {
             }
         } catch (SQLException e) {
             throw new IllegalStateException("夹具 SQL 执行失败：" + e.getMessage(), e);
+        }
+    }
+
+    /** 需要行数的夹具/桩写（CAS 桩用它区分「1 行 = 真修」与「0 行 = 已一致/状态不符」）。 */
+    private static int updateCount(String sql) {
+        try (Connection c = root(); Statement s = c.createStatement()) {
+            return s.executeUpdate(sql);
+        } catch (SQLException e) {
+            throw new IllegalStateException("夹具 SQL 执行失败：" + e.getMessage() + " / " + trim(sql, 160), e);
         }
     }
 

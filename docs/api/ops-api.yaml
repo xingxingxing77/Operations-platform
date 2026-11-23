@@ -313,11 +313,11 @@ components:
         order_id: { type: integer, description: "冻结的目标主键（列名沿用，语义=目标对象主键）：订单 / 秒杀关系 / sku / 券模板 / 退货申请单；0 = 注册表声明为**无单目标**的批量动作（run_timeout_cancel_sweep / replay_es_sync_failure）—— 缺目标键不会落 0（那一路在网关前置 409 已叫停）" }
         action: { type: string }
         status: { type: integer, description: "1 EXECUTING / 2 VERIFYING / 3 RECOVERING / 4 VERIFIED / 5 FAILED / 6 ESCALATED" }
-        outcome_code: { type: string, nullable: true, description: "RECONCILED / ALREADY_PAID_OTHER（他方完成，含幂等 no-op；🔴 2026-10-21 改口径「修好就算成功」⇒ 落 VERIFIED 且**计入成功分子**，但仍与 RECONCILED 分列） / NOT_EFFECTIVE / INCONCLUSIVE" }
+        outcome_code: { type: string, nullable: true, description: "RECONCILED / ALREADY_PAID_OTHER（他方完成，含幂等 no-op；P6-2 的 IDEMPOTENT_SKIP/ALREADY_CONSISTENT 也归此桶；🔴 2026-10-21 改口径「修好就算成功」⇒ 落 VERIFIED 且**计入成功分子**，但仍与 RECONCILED 分列） / NOT_EFFECTIVE / INCONCLUSIVE" }
         verify_result: { type: array, items: { type: object }, nullable: true, description: "落库原文（历史形状含 pass:\"pass\"/\"fail\" 字符串，诊断用）" }
         verify_result_parsed: { type: array, nullable: true, description: "v1.20 读面：前端只读这套；元素 {invariant_id, pass: boolean, actual: object}（pass 由读面归一）" }
         before_state: { type: object, nullable: true }
-        after_state: { type: object, nullable: true }
+        after_state: { type: object, nullable: true, description: "P6-2 no-op 时含 {noop:true, precondition_reason}；其余为验证器 V1 读数（无则 null）" }
         finished_at: { type: string, format: date-time, nullable: true }
 
     AuditEvent:
@@ -740,8 +740,8 @@ paths:
         - { name: planId, in: path, required: true, schema: { type: integer } }
         - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
       responses:
-        '202': { description: "已受理 { execution_id }；202 ≠ 修复成功" }
-        '409': { description: "同计划二次 execute 异键 / 摘要不符 / 执行人=审批人 / 动作未注册或 enabled=false（OPS_ACTION_NOT_EXECUTABLE，网关侧独立复核注册表；MO-M10c）" }
+        '202': { description: "已受理 { execution_id }；202 ≠ 修复成功；目标态已一致时跳过执行器（零业务写），执行终态 outcome_code=ALREADY_PAID_OTHER 且 after_state.noop=true（P6-2）" }
+        '409': { description: "同计划二次 execute 异键 / 摘要不符 / 执行人=审批人 / 动作未注册或 enabled=false（OPS_ACTION_NOT_EXECUTABLE，网关侧独立复核注册表；MO-M10c）/ 执行期前置复验失败（OPS_PRECONDITION_STALE：订单状态已漂移/软删/不存在；计划转 STALE、零执行；P6-2）" }
 
   /ops/executions:
     get:

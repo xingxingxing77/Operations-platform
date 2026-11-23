@@ -152,11 +152,18 @@
 - **恢复轮读数（2026-11-23，全部一手实测）**：① 编译 BUILD SUCCESS / 2.4s；② 门禁 **786 全绿 / BUILD SUCCESS / 32.3s**——首跑红因 = **测试面 18 处旧 3 参调用未迁齐**（上一棒 `compile` 不编测试码被埋住：RefundIntegrationReversalTest 7 / MemberLevelPromotionIT 3 / MemberIntegrationAtomicAddTest 3 / MemberLevelPromotionTest 5，按调用方语义补 source/note 迁齐）；③ `PointsLedgerIT` **4/4 / 51.9s**（首跑 4 错 = IT 漏接容器夹具，照 ConfirmReceiveOrderCasIT 补 `@DynamicPropertySource` 标准接线）+ **变异证明 3红1绿**（明细写短路 ⇒ 三发红、纯成长值那发绿 = 断言有牙，变异剂按字节还原 git diff 为零）；连带修 **夹具表数漂移两处**（P3-2 的 ops_alert_outbox 挂进 upgrade-ops-tables.sql §3.20 没跟计数：portal `EXPECTED_TABLES` 99→100 / admin 102→103）；④ D92 四步执行 #32 期初 DML：备份 exit 0 / 5 段全过（mysql 181,332 B 对象 104 / nacos 7 / mongo / minio 239 / es 结构，即当日 daily/）→ 执行前 D5 命中 **4** 名会员（id 1/11/1000034/1000040）→ 插入 **4 行** → 执行后 **D5 命中 0（清零达成）**、明细 0→4 行逐值对账全对（change_count=ABS(integration)、四名余额皆正 type=0、operate_man='mall-ops'、source_type=4）、`ums_member` 46 行与余额逐值不变；全文读数回填 schema-changes #32 与 `Plan1/12` §5。
 - **growth 同病挂账**：`ums_growth_change_history`（mall.sql:2656）同样在册零写入者——growth 明细账不排期，需要时照 `Plan1/16` 同款裁定路径。
 - **环境（2026-11-23 收口时）**：本轮起 cm-minio（IT）+ cm-mysql/cm-nacos/cm-mongo/cm-es（D92 备份）共 5 件，**留跑**（P4-3/P6 活体还要用）；停法 = `docker compose -f document/docker/docker-compose-commerce-mind.yml stop mysql nacos mongo elasticsearch minio`。
+### 第二阶段 P6-2｜执行期前置复验 + no-op — 状态 **✅ DONE**（2026-11-23，零 DDL；支持集 2/14）
+
+- **落码**：`OpsPreconditionEvaluator`（只读 SELECT；支持集 `close_paid_order` / `reconcile_receive_status`，其余 UNSUPPORTED 诚实降级）+ 网关 `authorizeAndAccept` ⑦-2：旧前置失效 ⇒ 409 `OPS_PRECONDITION_STALE` + 计划转 STALE + 安全审计、零执行；目标态已一致 ⇒ NOOP，受理后跳过执行器派发（业务表零写），合成 no-op 回包，仍走独立验证/终态回写；`after_state` 记 noop 标记，`verify_result` 保持数组契约；结算把 `IDEMPOTENT_SKIP`/`ALREADY_CONSISTENT` 记 `ALREADY_PAID_OTHER`（他方完成）。
+- **读数**：门禁 **806→809 全绿 / 30.617 s**（54+0+355+48+336+0+16）；`OpsRepairGatewayIT` **27/27 / 113.3 s**（新增 5 发：close/receive 的 STALE + NOOP + receive 阳性对照；首跑 3 红是断言对 MySQL JSON 空格敏感，修正后全绿，产品行为未变）；**零写硬证据**：NOOP 两发订单 status/confirm_status/receive_time 逐值不变 + 桩调用数不增，STALE 两发订单零写 + 零执行记录；变异 M1（摘 STALE 闸）2/2 恰红（409→202）、M2（摘 NOOP 闸）2/2 恰红（桩调用 +1），源码 sha256 `14763599356d0baa81ffeedb621e94e25bf050fb86ba062dce535144265255ef` 逐字节还原。
+- **边界**：支持集 2/14 = 登记事实；零 DDL；零 mall-ai 改动 ⇒ pytest 照引 1234 + 33 skipped（P5-3 现读）；三模块合跑未跑 ⇒ 628 照引（按测试配速节点再取真数）。
+- **没做/下一批**：P6-3 补偿登记 + T3 补偿/转人工 runbook；P6-4 活体 16 案（真模型成本，建议新会话接）；P7 总验收。
+
 ### 第二阶段 P6-1｜修复计划 dry-run（只读影响预览） — 状态 **✅ 后端 DONE**（2026-11-23，零 DDL；UI 归前端仓）
 
 - **落码**：admin `OpsRepairDryRunController`（`POST /ops/repair-plans/{planId}/dry-run`）——before=现库行照实读 / after=lock_rule 契约目标态（不冒充执行结果）/ affected_rows_estimate=同 CAS WHERE 现数；**不落执行审计**（dry-run 不是执行，落审计=假账）；支持集 2/14（close_paid_order / reconcile_receive_status），其余 12 条 200+supported=false+原因诚实降级，`OpsRepairDryRunShapeTest` 双向钉死。
 - **读数**：门禁 805→**806 全绿**；`OpsRepairDryRunIT` 4/4（含**零写硬证据**：订单态不变+执行审计零行）+ 变异「预览偷写 UPDATE」恰红按字节还原（被取消的变异轮残留已当场清零复跑）；写口权限静态闸补挂（首版漏挂被 `OpsWriteEndpointPermissionGateTest` 当场抓=闸价值现证）；API 双闸同步。
-- **没做/下一批**：P6-2 PreconditionEvaluator + no-op + 过度修复 0；P6-3 补偿登记 + T3 runbook；P6-4 活体 16 案（真模型成本，建议新会话接）；P7 总验收。
+- **没做/下一批**：P6-2 已由上一节接掉（2026-11-23）；P6-3 补偿登记 + T3 runbook；P6-4 活体 16 案（真模型成本，建议新会话接）；P7 总验收。
 
 ### 第二阶段 P5-3｜Agent run span 化（AGENT_RUN 域） — 状态 **✅ DONE**（2026-11-23，零 DDL）
 

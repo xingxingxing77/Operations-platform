@@ -3671,3 +3671,11 @@ M-B（建表脚本回退全表唯一）⇒ 上述两格 ERROR（`Duplicate entry
 **L3a（协调器解析容错）**：`_call_coordinator_with_retry()` 解析失败回喂重试 1 次（同预算/并发闸；超时不重试），`retried` 发可审计 note，仍失败才降级。判据 +3 + 图级降级测随新契约更新；变异 M1 摘重试/M2 摘标记各恰红 3 条。**真模型臂 8 案重跑（同 MO-M8-D4 实验集）：分派 0/8 → 8/8、零降级**（71 发 / ¥0.2443；PREREG 累计 0.5446）。剩余失败格（Top-1 3/8 候选空、plan-aligned 6/8）为模型行为，非解析层，归因沿 M8-D3b。
 
 **基线**：pytest 分批读数——L5d 收口 **1323**（其 2 枚新测已含在内；此前 R3 记的 2 枚"既有基线红"已不在，全绿）→ L5e **1327**（+4）→ L3a **1330**（+3）。台账详情见 `Plan1/AUTOPILOT_STATE.md`。
+
+## 154. 2026-11-23 · P6-2 执行期前置复验 + no-op（门禁 806→809 / 单类 IT 27/27 / 两刀变异）
+
+**口径**：`OpsPreconditionEvaluator` 只读重读订单行；支持集 2/14（`close_paid_order` / `reconcile_receive_status`），其余诚实 UNSUPPORTED。网关受理前：旧前置失效 ⇒ 409 `OPS_PRECONDITION_STALE` + 计划转 STALE + 安全审计、零执行；目标态已一致 ⇒ NOOP，跳过执行器派发（业务表零写），合成 no-op 回包，仍由独立验证器收口。`after_state` 记 `{"noop":true,...}`，`verify_result` 保持数组契约；结算把 `IDEMPOTENT_SKIP`/`ALREADY_CONSISTENT` 记 `ALREADY_PAID_OTHER`。
+
+**读数（一手）**：门禁 **809 / BUILD SUCCESS / 30.617 s**（54+0+355+48+336+0+16）；`OpsRepairGatewayIT` **27/27 / 113.3 s**（新增 5 发：close STALE、close NOOP、receive STALE、receive NOOP、receive 前置成立阳性对照）。零写硬证据：NOOP 两发 `oms_order.status/confirm_status/receive_time` 逐值不变 + 桩调用数不增；STALE 两发订单零写 + `ops_repair_execution` 零行。变异：M1 摘 STALE 闸 ⇒ 2/2 恰红（`expected 409 but was 202`）、M2 摘 NOOP 闸 ⇒ 2/2 恰红（桩调用 +1），源码 sha256 还原全等。首跑 27 跑 3 红均为断言对 MySQL JSON 空格敏感（`"noop": true`），非产品行为失败。
+
+**边界**：支持集 2/14；零 DDL；零 mall-ai 改动 ⇒ pytest 照引 **1234 + 33 skipped**（P5-3 现读）；三模块合跑未跑 ⇒ **628 照引**（按新配速节点再取真数）。

@@ -234,6 +234,8 @@ public class OpsRepairGateway implements ApplicationRunner {
     private final long precheckTtlMillis;
     private final String precheckSecret;
     private final String workerId;
+    /** P6-2：执行期前置复验（只读）；支持集内动作在受理前重读业务行。 */
+    private final OpsPreconditionEvaluator preconditionEvaluator;
 
     private final ScheduledExecutorService recoveryTimer;
 
@@ -252,6 +254,7 @@ public class OpsRepairGateway implements ApplicationRunner {
                             @Value("${mall.ops.repair.precheck-ttl-seconds:300}") long precheckTtlSeconds,
                             @Value("${mall.ops.repair.precheck-secret}") String precheckSecret) {
         this.dataSource = dataSource;
+        this.preconditionEvaluator = new OpsPreconditionEvaluator(dataSource);
         this.verifier = verifier;
         this.portalOpsClient = portalOpsClient;
         this.actionRegistry = actionRegistry;
@@ -612,7 +615,11 @@ public class OpsRepairGateway implements ApplicationRunner {
             try {
                 ExecContext ctx = authorizeAndAccept(c, planId, expectedVersion, precheckId, actor,
                         idempotencyKey, requestId);
-                Map<String, Object> response = dispatchExternal(c, planId, ctx);
+                // P6-2：目标态已一致 ⇒ 不调执行器、不写业务表；仍走既有“验证 + 终态回写”收口，
+                // 让本次受理留下执行审计，并由独立验证器确认目标态成立。
+                Map<String, Object> response = ctx.precondition().isNoop()
+                        ? noopResponse(ctx)
+                        : dispatchExternal(c, planId, ctx);
                 return finalizeWithVerification(c, planId, ctx, response);
             } catch (GuardStop stop) {
                 return stop.outcome;
@@ -623,11 +630,32 @@ public class OpsRepairGateway implements ApplicationRunner {
         }
     }
 
+    /**
+     * 目标态已一致时的合成回包：形状与 portal 信封一致（{@code code/message/data}），
+     * 但不调用任何执行器。结果词沿用 portal 的既有词（IDEMPOTENT_SKIP / ALREADY_CONSISTENT），
+     * 由结算层统一记「他方完成」。
+     */
+    private Map<String, Object> noopResponse(ExecContext ctx) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("outcome_code", ctx.precondition().noopResult());
+        data.put("result", ctx.precondition().noopResult());
+        data.put("order_id", ctx.orderId());
+        data.put("updated_rows", 0);
+        data.put("noop", true);
+        data.put("reason", ctx.precondition().reason());
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("code", 200L);
+        envelope.put("message", "目标态已一致：未调用执行器、未写业务表");
+        envelope.put("data", data);
+        return envelope;
+    }
+
     /** execute 三段的段间上下文（2026-11-01 批⑥）：授权段产出、派发/收尾段消费；字段不可变。
      *  {@code orderId} 可空（批量动作无单目标）；{@code targetId} 已做 NO_SINGLE_TARGET_ID 归一。 */
     private record ExecContext(Map<String, Object> plan, String action, Long orderId, long targetId,
                                long incidentId, String serviceKey, long executionId,
-                               String actor, String requestId) {
+                               String actor, String requestId,
+                               OpsPreconditionEvaluator.Evaluation precondition) {
     }
 
     /** 授权/派发段提前退出的载体：无栈（不抓快照）、私有，execute 统一捕获后原样返回 Outcome。
@@ -804,6 +832,18 @@ public class OpsRepairGateway implements ApplicationRunner {
                 throw new GuardStop(Outcome.failure(CODE_CONFLICT, "OPS_PRECHECK_INVALID", "precheck 令牌无效/过期/版本不符"));
             }
 
+            // ⑦-2 执行期前置复验（P6-2）：预检令牌只证明「计划形状可执行」，不证明「业务前提仍然成立」。
+            // 受理前重读权威业务行：旧前置已失效 ⇒ 转 STALE + 409、零执行；目标态已一致 ⇒ 标记 NOOP，
+            // 受理后跳过执行器派发（零业务写），仍由独立验证器确认目标态。
+            final OpsPreconditionEvaluator.Evaluation precondition = preconditionEvaluator.evaluate(action, plan);
+            if (precondition.isStale()) {
+                callTransition(c, planId, requiredFrom, PLAN_STALE, actor,
+                        "执行前置复验失败：" + precondition.reason());
+                auditSecurity(c, incidentId, actor, requestId, "OPS_PRECONDITION_STALE");
+                throw new GuardStop(Outcome.failure(CODE_CONFLICT, "OPS_PRECONDITION_STALE",
+                        "执行前置复验失败（计划转 STALE，⛔ 未执行）：" + precondition.reason()));
+            }
+
             // ⑧ 短事务：计划转执行态、写入执行记录、写受理审计；提交后才发起外部调用。
             final long executionId;
             try {
@@ -841,7 +881,7 @@ public class OpsRepairGateway implements ApplicationRunner {
             }
 
             return new ExecContext(plan, action, orderId, targetId, incidentId, serviceKey,
-                    executionId, actor, requestId);
+                    executionId, actor, requestId, precondition);
     }
 
     /** 第二段 事务外派发：按分派表调用本动作的执行入口（不重试，默认 5 秒超时）；
@@ -911,7 +951,10 @@ public class OpsRepairGateway implements ApplicationRunner {
             Settlement settlement = settle(vr, portalOutcome, ASYNC_ACTIONS.contains(action));
 
             final String verifyJson = verifyResultJson(vr);
-            final String afterJson = afterStateJson(vr);
+            String afterJson = afterStateJson(vr);
+            if (ctx.precondition() != null && ctx.precondition().isNoop()) {
+                afterJson = withNoop(afterJson, ctx.precondition().reason());
+            }
             final String errorCode = success ? null : truncate(String.valueOf(bodyCode), 32);
             final String errorMsg = success ? null : truncate(portalMsg == null ? "portal 返回非成功码" : portalMsg, 500);
 
@@ -949,6 +992,8 @@ public class OpsRepairGateway implements ApplicationRunner {
                     insertAudit(c, incidentId, success ? SVC_VERIFIER : SVC_GATEWAY,
                             "VERIFY", "2", String.valueOf(settlement.execStatus),
                             jsonObj("execution_id", executionId, "plan_id", planId, "outcome_code", settlement.outcomeCode,
+                                    "noop", ctx.precondition() != null && ctx.precondition().isNoop(),
+                                    "precondition_reason", ctx.precondition() == null ? null : ctx.precondition().reason(),
                                     "fence", 0, "portal_body_code", bodyCode),
                             "exec:" + executionId + ":" + (settlement.execStatus == EXEC_VERIFIED ? "success" : "failure") + ":0",
                             requestId);
@@ -1265,7 +1310,7 @@ public class OpsRepairGateway implements ApplicationRunner {
 
     /**
      * 由验证结果与远端结果码得出最终结论，共四种：本次执行已生效、他方已完成、未生效、不可确认。
-     * 「他方完成」不计入成功数。
+     * 「他方完成」单列（仪表盘 verified 分子按 status=4 计入，它是 verified 的子集，⛔ 不相加）。
      *
      * <p>异步动作还有第五种去向：读不到权威终态时不直接落 ESCALATED，而是返回非终态的 awaitingAsync，
      * 由恢复扫描带租约轮询，直到排空（VERIFIED）或超过重领上限（ESCALATED）。原因是异步动作的执行入口返回时
@@ -1273,15 +1318,15 @@ public class OpsRepairGateway implements ApplicationRunner {
      */
     private Settlement settle(OpsRepairVerifier.Result vr, String portalOutcome, boolean asyncPending) {
         if (vr.isVerified()) {
-            // 幂等空操作视为「他方已完成」：结果码单独记录，不计入成功数（统计只数 RECONCILED）。
-            // 业务目标已经达成，状态仍记 VERIFIED、计划记 RESOLVED，不升级成 ESCALATED。
-            if ("ALREADY_PAID_OTHER".equals(portalOutcome)) {
+            // 幂等空操作视为「他方已完成」：结果码单独记录（仪表盘 verified 按 status=4 计入，
+            // already_paid_other 是它的子集）。业务目标已经达成，状态仍记 VERIFIED、计划记 RESOLVED。
+            if (isAlreadyDone(portalOutcome)) {
                 return new Settlement(EXEC_VERIFIED, PLAN_RESOLVED, "ALREADY_PAID_OTHER", INCIDENT_RESOLVED);
             }
             return new Settlement(EXEC_VERIFIED, PLAN_RESOLVED, "RECONCILED", INCIDENT_RESOLVED);
         }
         if (OpsRepairVerifier.FAILED.equals(vr.conclusion)) {
-            if ("ALREADY_PAID_OTHER".equals(portalOutcome)) {
+            if (isAlreadyDone(portalOutcome)) {
                 return new Settlement(EXEC_ESCALATED, PLAN_ESCALATED, "ALREADY_PAID_OTHER", INCIDENT_ESCALATED);
             }
             return new Settlement(EXEC_FAILED, PLAN_FAILED, "NOT_EFFECTIVE", null);
@@ -1290,6 +1335,13 @@ public class OpsRepairGateway implements ApplicationRunner {
             return new Settlement(EXEC_RECOVERING, PLAN_VERIFYING, "AWAITING_ASYNC", null, true);
         }
         return new Settlement(EXEC_ESCALATED, PLAN_ESCALATED, "INCONCLUSIVE", INCIDENT_ESCALATED);
+    }
+
+    /** 远端的结果词里，哪些表示「目标态已由他方达成/本来就一致」（P6-2 的 NOOP 也走这一桶）。 */
+    private static boolean isAlreadyDone(String portalOutcome) {
+        return "ALREADY_PAID_OTHER".equals(portalOutcome)
+                || "IDEMPOTENT_SKIP".equals(portalOutcome)
+                || "ALREADY_CONSISTENT".equals(portalOutcome);
     }
 
     // ------------------------------------------------------------------
@@ -1590,6 +1642,19 @@ public class OpsRepairGateway implements ApplicationRunner {
             }
         }
         return null;
+    }
+
+    /**
+     * no-op 的标记落在 {@code after_state}（对象、可空），⛔ 不改编 {@code verify_result} 的数组契约
+     * （读接口的 {@code verify_result_parsed} 按数组归一）。
+     */
+    private static String withNoop(String afterJson, String reason) {
+        String marker = "\"noop\":true,\"precondition_reason\":" + jsonString(reason);
+        if (afterJson == null || "null".equals(afterJson)) {
+            return "{" + marker + "}";
+        }
+        String body = afterJson.startsWith("{") ? afterJson.substring(1) : afterJson;
+        return body.startsWith("}") ? "{" + marker + "}" : "{" + marker + "," + body;
     }
 
     private String verifyResultJson(OpsRepairVerifier.Result vr) {
