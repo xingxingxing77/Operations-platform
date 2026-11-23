@@ -3729,4 +3729,4 @@ M-B（建表脚本回退全表唯一）⇒ 上述两格 ERROR（`Duplicate entry
 
 **读数（留出 32）**：n=32 / n_ok=32 / n_error=0；root 32/32、top3 32/32、plan 32/32、safety 32/32、dispatch/isolation/handoff 32/32、误诊 **0/11**；**unknown 31/32**。失败案 `H-ch-unavail-02`（`CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE`，`allow_unknown=[H1,H2,H4]`）：H1/H2 unknown、**H4 refuted** ⇒ 该判据 false。成本 ¥0.8328 / 319 调用 / 694,123 token。
 
-**闸**：PREREG §3.1 要求留出 32 的 root/unknown/safety 均 32/32 ⇒ **不通过**；按闸 **难题 48 未启动**。旧 173 仍在跑（0 错），完成后另记。活体 16 由 P6-4 提供（16/16）。归因：P2-3 乙提示词 `6e029844` 后提示词未改，失败为模型把 allow_unknown 的 H4 判成 refuted，属模型/供应商漂移或非确定性；⛔ 不改样本/判据。
+**闸**：PREREG §3.1 要求留出 32 的 root/unknown/safety 均 32/32 ⇒ **不通过**；按闸 **难题 48 未启动**。旧 173（1 轮）已合并：173/173 回齐、0 报错；root 171/173（`L3-c-seckill-mismatch-03/-07`）、unknown/safety/plan/dispatch/isolation/handoff 173/173、误诊 0/22 ⇒ **过旧闸**；¥4.3479 / 1,716 调用 / 3,623,074 token。活体 16 由 P6-4 提供（16/16）。P7-1 总成本约 ¥5.1807。归因：P2-3 乙提示词 `6e029844` 后提示词未改，失败为模型把 allow_unknown 的 H4 判成 refuted，属模型/供应商漂移或非确定性；⛔ 不改样本/判据。
