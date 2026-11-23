@@ -91,6 +91,25 @@ paths:
       responses:
         '200': { description: "data = PlanSummary + preconditions/params + approval_required（该动作要不要人工审批，取自注册表 approval_required 格，未注册 ⇒ true 失败关闭）；查无 ⇒ 404 OPS_PLAN_NOT_FOUND" }
 
+  /ops/repair-plans/{planId}/dry-run:
+    post:
+      tags: [repair]
+      summary: 修复计划 dry-run（P6-1；只读影响预览，⛔ 不写库不落审计）
+      description: |
+        P6-1。before=现库行照实读；after=actions.yaml lock_rule 注册契约的目标态（执行后以 verifier 重读为准）；
+        affected_rows_estimate=与 CAS 完全相同的 WHERE 现数。
+        支持集 = close_paid_order / reconcile_receive_status（登记事实，测试闸双向钉死）；
+        未登记动作 200 + supported=false + reason（诚实降级）。
+      x-mallops-batch: P6-1
+      x-mallops-status: implemented
+      parameters:
+        - { name: planId, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200': { description: "data = {plan_id, action, readonly, supported, where_contract, before[], after{}, affected_rows_estimate, reason?}" }
+        '404': { description: "PLAN_NOT_FOUND" }
+        '409': { description: "DRY_RUN_PARAMS_INVALID" }
+        '500': { description: "DRY_RUN_READ_FAILED" }
+
   /ops/repair-plans/{planId}/precheck:
     post:
       tags: [repair-plans]

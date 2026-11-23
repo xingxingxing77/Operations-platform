@@ -35,6 +35,7 @@ GET /ops/repair-plans
 GET /ops/repair-plans/{planId}
 GET /ops/repair-plans/{planId}/approval-challenge
 POST /ops/repair-plans/{planId}/approve
+POST /ops/repair-plans/{planId}/dry-run
 POST /ops/repair-plans/{planId}/execute
 POST /ops/repair-plans/{planId}/precheck
 POST /ops/repair-plans/{planId}/reject

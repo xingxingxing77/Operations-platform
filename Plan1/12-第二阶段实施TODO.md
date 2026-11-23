@@ -117,7 +117,7 @@
 
 | 批次 | 状态 | 内容 | 验收/证据 |
 |---|---|---|---|
-| P6-1 | TODO | `POST /ops/repair-plans/{id}/dry-run` + UI 影响预览 | 只读；返回前后值/影响行数；不写库 |
+| P6-1 | ✅ 后端 DONE（2026-11-23）；UI 影响预览归前端仓 | `POST /ops/repair-plans/{id}/dry-run` + UI 影响预览 | **只读硬约束**（before=现库行照实读 / after=actions.yaml lock_rule 注册契约目标态不冒充执行结果 / affected_rows_estimate=同 CAS WHERE 现数；dry-run 不落执行审计——变异「预览里偷写 UPDATE」恰红后按字节还原）；**支持集=登记事实 2/14**（close_paid_order / reconcile_receive_status 单表 CAS，lock_rule 逐字可抄；其余 12 条 200+supported=false+原因诚实降级，支持集测试闸双向钉死）；门禁 805→**806**（shape 闸）+ IT 4 发（支持/未登记/404/参数 409 + **零写硬证据**：订单态不变+执行审计零行）；过**写口权限静态闸**（ops POST 必须挂 AiOperationsPermission 资源位——首版漏挂被闸当场抓，照 workflow 家族补齐）+ API 双闸（yaml +1 块 + 投影快照再生成） |
 | P6-2 | TODO | 执行期 PreconditionEvaluator + no-op + repair necessity | 旧前置失效 409；已一致零写；过度修复 0 |
 | P6-3 | TODO | 补偿登记 + T3 补偿/转人工 runbook | 有逆操作的登记；没有的明确转人工 |
 | P6-4 | TODO | 活体 16 案：本机 mall + 故障注入，检测→修复→复核 | 端到端 ≥80%；全部有审计 |
@@ -252,6 +252,12 @@
 - **盘点（一手现证）**：轮询路线的三个读口全在——`GET /ops/workflows/{run_id}`（run+steps 带 update_time）、admin `GET /ops/repair-plans/{planId}`（plan+status_history+incident_no）、诊断域 SSE events；「为什么修」链路 plan→incident→diagnoses/evidence/audit→action→verify_result 每跳都有现成读口（投影快照逐条对上）。「最后更新时间可见」的字段已在 payload。
 - **裁剪**：验收字面「5s 轮询**或**统一 SSE」⇒ 轮询路线已满足，后端零必需缺口；「统一 SSE 工作流域」= 可选增强（`jobs/ops_workflow.py` 现证零 ops_events 引用）挂账不排期——工作流步变更要进事件流需单独成批（事件发射 + SSE 口扩展），别塞进 P6。
 - **页面**（时间轴/父子/状态/耗时/更新时间展示）归前端仓，与 P5-2 waterfall 页同批交付。
+
+### P6-1 修复计划 dry-run（2026-11-23，✅ 后端 DONE——零 DDL；UI 影响预览归前端仓）
+
+- **落码**：admin `OpsRepairDryRunController`（`POST /ops/repair-plans/{planId}/dry-run`）——只读硬约束（全程 SELECT，⛔ 不落执行审计行）；before=现库行照实读、after=actions.yaml lock_rule 契约目标态（标注「执行后以 verifier 重读为准」）、affected_rows_estimate=与 CAS 相同 WHERE 现数；**支持集 2/14 登记事实**（两单表 CAS 动作；其余 12 条 200+supported=false+原因，`OpsRepairDryRunShapeTest` 双向钉死防「顺手扩面无证据」）；**写口权限静态闸补挂**（AiOperationsPermission 家族守卫——首版漏挂被 `OpsWriteEndpointPermissionGateTest` 当场抓，这正是闸的价值现证）。
+- **读数**：门禁 805→**806 全绿**；`OpsRepairDryRunIT` 4/4（支持动作 before/after/影响行数 1 + **零写硬证据**（订单态不变+执行审计零行）/ 未登记诚实降级 / 404 / 参数越界 409）+ shape 1/1；**变异恰红**（预览里偷写 UPDATE ⇒ 零写断言红，按字节还原——被取消的一次变异轮残留已当场清零并复跑确认）；API 双闸同步（yaml +1 块 + 投影快照再生成）。
+- **没做/下一批**：P6-2 PreconditionEvaluator + no-op + 过度修复 0；P6-3 补偿登记 + T3 runbook；P6-4 活体 16 案；P7 总验收。
 
 ## 6. 下一批
 
