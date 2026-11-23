@@ -110,7 +110,7 @@
 |---|---|---|---|
 | P5-1 | ✅ DONE（2026-11-23） | `ops_trace_span` DDL（D92 #33）+ 从现有表派生 span | **表已建**（11 列/uk 三段/三账号授权形制与登记一致；D92 四步全过：备份 5 段/先登记后发/两栏验证/daily 保留）；**派生器** `app/ops_trace.py` 纯函数（五段词表，SKIPPED=终态推断/PENDING=未决/MISSING=矛盾态明示，⛔ 不造时间）+ `jobs/ops_trace_build.py`（UPSERT 幂等 + --dry-run 零写）；**真库活体**：完整单 4 OK+1 PENDING、关闭单 1 OK+4 SKIPPED、幂等复跑 written 不变（10 行/2 trace）；pytest 1224→**1230**（+6）；探针账号用完焚号；waterfall API 归 P5-2 |
 | P5-2 | ✅ 后端 DONE（2026-11-23）；新页面归前端仓 | waterfall/topology API + 新页面 | **waterfall API** = admin `GET /ops/observability/trace-spans/{kind}/{traceId}/waterfall`（kind 三枚举白名单 400 / 无派生行 404 TRACE_NOT_FOUND ⛔ 不回空列表假装查到 / duration_seconds Java 侧算秒任一端 NULL 即 null ⛔ 不编 0 / status_summary 非零键）；门禁 802→**805**（shape 3 发）+ IT 3 发（纵序/404/400，admin 真 HTTP 态口径）；变异（duration 短路）恰红 2；API 契约同步（ops-api.yaml +1 块 + 投影快照再生成，双向闸过）；**Connector/J 8 的 DATETIME getObject 回 LocalDateTime** 坑现证（只认 Timestamp 会让 duration 恒 null）；topology（trace-link 视图）挂账——数据源 ops_trace_link 在、等前端页面定形再开批 |
-| P5-3 | TODO | Agent 运行详情：节点/工具 span、参数摘要、结果摘要、证据链；SSE `repair_plan_created` | 每步可复盘；不泄露思维链/敏感载荷 |
+| P5-3 | ✅ DONE（2026-11-23） | Agent 运行详情：节点/工具 span、参数摘要、结果摘要、证据链；SSE `repair_plan_created` | **AGENT_RUN 域 span 派生**：`derive_workflow_run_spans`（run_create/run_overall + 步级 `step_{no}_{action}`，状态逐格映射 7 步态/5 run 态、映射外 MISSING 不猜；时间粒度=行级 create/update_time 窗口——工作流表无步级起止列，粒度取舍在派生器注释钉死不冒充精确计时）+ CLI `--run-id` 模式（父 span 两跳回填）+ **trace_kind 命名空间闸**（首版硬编码 ORDER 曾把 run 行插错域——真库现证后参数化+单测钉死，变异恰红）；pytest 1230→**1234**；真库活体：run 2（WF-20261024-X0BAJF71，RUNNING）派生 8 行 = 1 OK + 7 PENDING、父 id 回填 ✔、幂等复跑 written 不变；**SSE `repair_plan_created` 现证已在**（`ops_events.py:119` + 发点 `ops_diagnose.py:226`，本批零新写）；详情 API 的节点/证据链面 = 既有 `GET /ops/diagnoses/{runId}` + `/agents` + `/messages`（M5e/M7c 已建）；页面归前端仓 |
 | P5-4 | TODO | 修复/执行页 5s 轮询或统一 SSE + “为什么修”面板 | 最后更新时间可见；假设-证据-动作-验证一条线 |
 
 ### P6 硬限制
@@ -239,6 +239,13 @@
 - **读数**：单测 `OpsTraceSpanWaterfallShapeTest` 3/3（kind 归一/双型 duration/整形透传+计数）；`OpsTraceSpanWaterfallIT` **3/3 / 47.3s**（纵序+耗时 / 404 / 400，admin 真 HTTP 态口径，AdminItAuthSeam 登录态）；变异（duration 短路）**恰红 2** 按字节还原；门禁 802→**805 全绿**；**API 契约双闸同步**（`ops-api.yaml` +1 块 + `ops-api.paths.generated.txt` 再生成——临时再生成测试跑完即删）。
 - **现证坑**：MySQL Connector/J 8 对 DATETIME 的 `getObject` 回 **LocalDateTime** 而非 Timestamp——duration 只认 Timestamp 会恒 null（IT 首跑现证，双型兼容+单测钉住）；admin 侧 `CommonResult.failed(code)` 走真 HTTP 态（与 portal 的 200+code 不同族）；`OpsRepairGateway` 的 precheck-secret 是无默认值 @Value（IT 要带占位）。
 - **挂账**：topology（trace-link 拓扑视图）——数据源 `ops_trace_link` 在（L1c），等前端页面定形后单独开批；新页面渲染归前端仓。
+
+### P5-3 Agent run span 化（2026-11-23，✅ DONE——零 DDL）
+
+- **落码**：`app/ops_trace.py` 增 `derive_workflow_run_spans`（run_create/run_overall + 步级 span；`_RUN_STATUS`/`_STEP_STATUS` 逐格映射，映射外状态值 MISSING 不猜；**时间粒度取舍**：工作流表无步级起止列 ⇒ 用行级 create/update_time 当窗口并在注释钉死「不冒充精确计时」）+ `jobs/ops_trace_build.py` 增 `--run-id` 模式（`--order-sn`/`--run-id` 互斥组；父 span 先插按 span_name 回查 id、子行回填 parent_span_id 两跳）+ `draft_to_row` 参数化 trace_kind（**首版硬编码 ORDER 的真 bug**：run 行插错命名空间、waterfall 按 kind 过滤查无——真库活体现证后修复并钉闸）。
+- **读数**：pytest 1230→**1234**（run 域 4 发：DONE+VERIFIED 全 OK/BLOCKED+FAILED+SKIPPED+PENDING 混合/映射外 MISSING/两跳父 id 假体 + trace_kind=AGENT_RUN 命名空间断言）；**变异恰红**（trace_kind 硬编码回 ORDER ⇒ 命名空间断言红，字节还原）；真库活体（探针号用完焚号）：run 2 = 8 行（run_create OK + run_overall PENDING[status=1 RUNNING] + 6 步 PENDING[步 status=1]）、`parent_fill` 步行=1/顶层=0、幂等复跑 written=8 不变；脏行清理（错域 1 行 + probe_test 1 行，均本批自产）。
+- **SSE 现证**：`repair_plan_created` 事件类型与发点已在（`ops_events.py:119`、`ops_diagnose.py:226`）——P5-3 该半验收引用既有证据，零新写；详情 API 节点/证据链面 = 既有 M5e/M7c 读口。
+- **没做/下一批**：P5-4 执行页轮询口（后端读口已有，前端轮询归前端仓）；P6-1~P6-3；P6-4 活体 16 案；P7 总验收。
 
 ## 6. 下一批
 

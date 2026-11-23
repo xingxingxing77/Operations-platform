@@ -152,6 +152,13 @@
 - **恢复轮读数（2026-11-23，全部一手实测）**：① 编译 BUILD SUCCESS / 2.4s；② 门禁 **786 全绿 / BUILD SUCCESS / 32.3s**——首跑红因 = **测试面 18 处旧 3 参调用未迁齐**（上一棒 `compile` 不编测试码被埋住：RefundIntegrationReversalTest 7 / MemberLevelPromotionIT 3 / MemberIntegrationAtomicAddTest 3 / MemberLevelPromotionTest 5，按调用方语义补 source/note 迁齐）；③ `PointsLedgerIT` **4/4 / 51.9s**（首跑 4 错 = IT 漏接容器夹具，照 ConfirmReceiveOrderCasIT 补 `@DynamicPropertySource` 标准接线）+ **变异证明 3红1绿**（明细写短路 ⇒ 三发红、纯成长值那发绿 = 断言有牙，变异剂按字节还原 git diff 为零）；连带修 **夹具表数漂移两处**（P3-2 的 ops_alert_outbox 挂进 upgrade-ops-tables.sql §3.20 没跟计数：portal `EXPECTED_TABLES` 99→100 / admin 102→103）；④ D92 四步执行 #32 期初 DML：备份 exit 0 / 5 段全过（mysql 181,332 B 对象 104 / nacos 7 / mongo / minio 239 / es 结构，即当日 daily/）→ 执行前 D5 命中 **4** 名会员（id 1/11/1000034/1000040）→ 插入 **4 行** → 执行后 **D5 命中 0（清零达成）**、明细 0→4 行逐值对账全对（change_count=ABS(integration)、四名余额皆正 type=0、operate_man='mall-ops'、source_type=4）、`ums_member` 46 行与余额逐值不变；全文读数回填 schema-changes #32 与 `Plan1/12` §5。
 - **growth 同病挂账**：`ums_growth_change_history`（mall.sql:2656）同样在册零写入者——growth 明细账不排期，需要时照 `Plan1/16` 同款裁定路径。
 - **环境（2026-11-23 收口时）**：本轮起 cm-minio（IT）+ cm-mysql/cm-nacos/cm-mongo/cm-es（D92 备份）共 5 件，**留跑**（P4-3/P6 活体还要用）；停法 = `docker compose -f document/docker/docker-compose-commerce-mind.yml stop mysql nacos mongo elasticsearch minio`。
+### 第二阶段 P5-3｜Agent run span 化（AGENT_RUN 域） — 状态 **✅ DONE**（2026-11-23，零 DDL）
+
+- **落码**：`derive_workflow_run_spans`（run_create/run_overall + 步级 span，7 步态/5 run 态逐格映射、映射外 MISSING；时间粒度=行级窗口并在注释钉死）+ CLI `--run-id` 模式（父 id 两跳回填）+ `draft_to_row` 参数化 trace_kind（**首版硬编码 ORDER 真 bug 现证修复**）。
+- **读数**：pytest **1234**；变异（trace_kind 回 ORDER）恰红还原；真库活体（探针焚号）：run 2 = 8 行 1 OK+7 PENDING、父回填 ✔、幂等 written 不变；脏行清理 2 行（本批自产）。
+- **SSE 现证**：`repair_plan_created` 已在（ops_events.py:119 / ops_diagnose.py:226）——该半验收零新写；详情读口 = 既有 M5e/M7c。
+- **没做/下一批**：P5-4（前端轮询归前端仓）；P6-1~P6-3；P6-4 活体 16 案；P7 总验收。
+
 ### 第二阶段 P5-2｜waterfall API（admin 观测域） — 状态 **✅ 后端 DONE**（2026-11-23，零 DDL；页面归前端仓）
 
 - **落码**：`OpsObservabilityController` 增 `GET /ops/observability/trace-spans/{kind}/{traceId}/waterfall`——kind 三枚举白名单（400）/无派生行 **404**（⛔ 不回空列表假装查到）/`duration_seconds` Java 侧算秒（NULL ⇒ null，⛔ 不编 0）/status_summary 非零键；静态整形函数可单测。

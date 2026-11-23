@@ -45,10 +45,11 @@ _ORDER_BY_SN_SQL = (
 )
 
 
-def draft_to_row(draft: ops_trace.SpanDraft, trace_id: str) -> dict:
-    """SpanDraft → UPSERT 参数行（父 span 由名字回填 id 的二跳在落库后不做——首版父子只在内存形状）。"""
+def draft_to_row(draft: ops_trace.SpanDraft, trace_id: str, trace_kind: str = "ORDER") -> dict:
+    """SpanDraft → UPSERT 参数行。trace_kind 必须与域一致——首版硬编码 ORDER 曾把 run 域行
+    插错命名空间（waterfall 按 kind 过滤直接查无），P5-3 现证后参数化。"""
     return {
-        "trace_kind": "ORDER",
+        "trace_kind": trace_kind,
         "trace_id": trace_id,
         "span_name": draft.span_name,
         "parent_span_id": None,
@@ -70,11 +71,50 @@ def derive_and_upsert(writer, order_row: dict, *, trace_id: str) -> list[dict]:
     return rows
 
 
+def derive_run_and_upsert(writer, run_row: dict, step_rows: list[dict]) -> list[dict]:
+    """AGENT_RUN 域派生 + UPSERT（P5-3）：父 span 先插、按 span_name 回查 id、子 span 回填 parent_span_id。
+
+    幂等与订单域同法（撞唯一键覆盖）；父 id 回查在 UPSERT 之后进行——重派生时父行 id 不变，
+    子行 parent_span_id 覆盖为同一值，不产生漂移。
+    """
+    drafts = ops_trace.derive_workflow_run_spans(run_row, step_rows)
+    trace_id = str(run_row["id"])
+    rows: list[dict] = []
+    name_to_id: dict[str, int] = {}
+    with writer.cursor() as cur:
+        for draft in drafts:
+            row = draft_to_row(draft, trace_id, trace_kind="AGENT_RUN")
+            if draft.parent_span_name:
+                row["parent_span_id"] = name_to_id.get(draft.parent_span_name)
+            cur.execute(_UPSERT_SQL, row)
+            cur.execute("SELECT id FROM ops_trace_span"
+                        " WHERE trace_kind = 'AGENT_RUN' AND trace_id = %s AND span_name = %s",
+                        (trace_id, draft.span_name))
+            hit = cur.fetchone()
+            name_to_id[draft.span_name] = hit["id"]
+            rows.append(row)
+    writer.commit()
+    return rows
+
+
+_RUN_BY_ID_SQL = (
+    "SELECT id, run_no, incident_id, order_id, scenario, status, current_step, total_steps,"
+    " outcome_code, create_time, update_time FROM ops_workflow_run WHERE id = %(run_id)s"
+)
+_STEPS_BY_RUN_SQL = (
+    "SELECT id, run_id, step_no, action_id, plan_id, execution_id, status, outcome_code,"
+    " error_code, create_time, update_time FROM ops_workflow_step"
+    " WHERE run_id = %(run_id)s ORDER BY step_no ASC"
+)
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    ap = argparse.ArgumentParser(description="P5-1 订单 trace span 派生（UPSERT 幂等）")
-    ap.add_argument("--order-sn", required=True, help="订单号（trace_id）")
+    ap = argparse.ArgumentParser(description="P5-1/P5-3 trace span 派生（订单域 / Agent run 域；UPSERT 幂等）")
+    group = ap.add_mutually_exclusive_group(required=True)
+    group.add_argument("--order-sn", help="订单域：订单号（trace_id）")
+    group.add_argument("--run-id", type=int, help="Agent run 域：ops_workflow_run.id（trace_id）")
     ap.add_argument("--dry-run", action="store_true", help="只打印将要写入的 span，零写库")
     args = ap.parse_args(argv)
 
@@ -83,6 +123,29 @@ def main(argv: list[str] | None = None) -> int:
     cfg = db_ops.DbConfig.from_env(host=settings.ops_db_host, port=settings.ops_db_port,
                                    database=settings.ops_db_name)
     reader = db_ops.open_reader(cfg)
+    if args.run_id is not None:
+        runs = db_ops.scan(reader, _RUN_BY_ID_SQL, {"run_id": args.run_id})
+        if not runs:
+            print(json.dumps({"run_id": args.run_id, "error": "RUN_NOT_FOUND",
+                              "note": "查无该 run——不派生不写库"}, ensure_ascii=False))
+            return 2
+        steps = db_ops.scan(reader, _STEPS_BY_RUN_SQL, {"run_id": args.run_id})
+        drafts = ops_trace.derive_workflow_run_spans(runs[0], steps)
+        rows = [draft_to_row(d, str(args.run_id), trace_kind="AGENT_RUN") for d in drafts]
+        if args.dry_run:
+            # 只读预览：parent 语义为名字（落库时才回填 id），⛔ 不写库
+            print(json.dumps({"run_id": args.run_id, "run_no": runs[0]["run_no"],
+                              "mode": "dry-run", "spans": rows}, ensure_ascii=False, indent=1, default=str))
+            return 0
+        writer = db_ops.open_writer(cfg)
+        written = derive_run_and_upsert(writer, runs[0], steps)
+        print(json.dumps({"run_id": args.run_id, "run_no": runs[0]["run_no"], "mode": "upsert",
+                          "written": len(written),
+                          "status_summary": {s: sum(1 for r in written if r["status"] == s)
+                                             for s in sorted({r["status"] for r in written})}},
+                         ensure_ascii=False, indent=1))
+        return 0
+
     orders = db_ops.scan(reader, _ORDER_BY_SN_SQL, {"order_sn": args.order_sn})
     if not orders:
         print(json.dumps({"order_sn": args.order_sn, "error": "ORDER_NOT_FOUND",

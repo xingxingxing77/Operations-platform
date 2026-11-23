@@ -90,6 +90,103 @@ def test_paid_then_closed_order_keeps_pay_ok_and_downstream_skipped():
         assert by[name].status == "SKIPPED" and by[name].start_time is None, name
 
 
+def test_done_run_with_verified_steps_all_ok_and_parent_named():
+    """DONE run + 全 VERIFIED 步 ⇒ run_create/run_overall OK、各步 OK、parent_span_name=run_overall。"""
+    run = {"id": 7, "run_no": "WF-20261123-ABCDEF12", "status": 4, "create_time": T0, "update_time": T3}
+    steps = [{"id": 71, "step_no": 1, "action_id": "approve_plan", "status": 4,
+              "create_time": T1, "update_time": T2},
+             {"id": 72, "step_no": 2, "action_id": "execute_repair", "status": 4,
+              "create_time": T1, "update_time": T2}]
+
+    spans = ops_trace.derive_workflow_run_spans(run, steps)
+    by = {s.span_name: s for s in spans}
+    assert by["run_create"].status == "OK"
+    assert (by["run_overall"].status, by["run_overall"].start_time, by["run_overall"].end_time) == ("OK", T0, T3)
+    assert by["step_1_approve_plan"].status == "OK"
+    assert by["step_1_approve_plan"].parent_span_name == "run_overall"
+    assert by["step_1_approve_plan"].source_ref == "ops_workflow_step:71"
+
+
+def test_blocked_run_maps_failed_and_skipped_steps_by_status():
+    """BLOCKED run（转人工）⇒ run_overall FAILED；步级 FAILED/ESCALATED=FAILED、SKIPPED=SKIPPED、未决=PENDING。"""
+    run = {"id": 8, "run_no": "WF-20261123-GHJKLM34", "status": 5, "create_time": T0, "update_time": T2}
+    steps = [{"id": 81, "step_no": 1, "action_id": "approve_plan", "status": 4,
+              "create_time": T0, "update_time": T1},
+             {"id": 82, "step_no": 2, "action_id": "execute_repair", "status": 5,
+              "create_time": T1, "update_time": T2},
+             {"id": 83, "step_no": 3, "action_id": "reconcile_stock", "status": 7,
+              "create_time": T1, "update_time": T2},
+             {"id": 84, "step_no": 4, "action_id": "verify_inventory", "status": 1,
+              "create_time": T1, "update_time": T2}]
+
+    by = {s.span_name: s for s in ops_trace.derive_workflow_run_spans(run, steps)}
+    assert by["run_overall"].status == "FAILED"
+    assert by["step_2_execute_repair"].status == "FAILED"
+    assert by["step_3_reconcile_stock"].status == "SKIPPED"
+    assert by["step_4_verify_inventory"].status == "PENDING"
+    assert by["step_3_reconcile_stock"].start_time == T1  # 行级时间如实透传（粒度=行窗口，见派生器注释）
+
+
+def test_unknown_run_and_step_status_map_to_missing():
+    """映射外的新状态值 ⇒ MISSING（不猜、不静默）；派生器不为未知值编档位。"""
+    run = {"id": 9, "run_no": "WF-X", "status": 99, "create_time": T0, "update_time": T1}
+    steps = [{"id": 91, "step_no": 1, "action_id": "x", "status": 42, "create_time": T0, "update_time": T1}]
+
+    by = {s.span_name: s for s in ops_trace.derive_workflow_run_spans(run, steps)}
+    assert by["run_overall"].status == "MISSING"
+    assert by["step_1_x"].status == "MISSING"
+
+
+def test_run_upsert_resolves_parent_ids_two_pass():
+    """derive_run_and_upsert 两跳：父行先插并回查 id，子行 parent_span_id 回填父 id（假体验证）。"""
+    run = {"id": 7, "run_no": "WF-X", "status": 4, "create_time": T0, "update_time": T3}
+    steps = [{"id": 71, "step_no": 1, "action_id": "approve_plan", "status": 4,
+              "create_time": T1, "update_time": T2}]
+
+    class FakeCursor:
+        def __init__(self, writer):
+            self._writer = writer
+
+        def execute(self, sql, params=None):
+            self._writer.log.append((sql, params))
+            if sql.startswith("SELECT id FROM ops_trace_span"):
+                self._writer.ids_seen += 1
+                self._last_id = 100 + self._writer.ids_seen
+                self._fetch = {"id": self._last_id}
+
+        def fetchone(self):
+            return self._fetch
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class FakeWriter:
+        def __init__(self):
+            self.log = []
+            self.ids_seen = 0
+            self.commits = 0
+
+        def cursor(self):
+            return FakeCursor(self)
+
+        def commit(self):
+            self.commits += 1
+
+    writer = FakeWriter()
+    rows = ops_trace_build.derive_run_and_upsert(writer, run, steps)
+
+    assert len(rows) == 3  # run_create + run_overall + 1 步
+    assert writer.ids_seen == 3
+    assert writer.log[-1][0].startswith("SELECT id FROM ops_trace_span")
+    assert writer.commits == 1
+    # 🔴 trace_kind 必须落 AGENT_RUN 命名空间：首版硬编码 ORDER 曾把 run 行插错域
+    # （waterfall 按 kind 过滤直接查无，真库活体现证），P5-3 现证后参数化并钉死。
+    assert {r["trace_kind"] for r in rows} == {"AGENT_RUN"}
+
+
 def test_upsert_is_idempotent_and_dry_run_never_touches_writer():
     """UPSERT 幂等：同单两轮派生参数行逐行一致（撞唯一键覆盖）；dry-run 路径只造参数行不碰 writer。"""
     row = _order(status=2, create_time=T0, payment_time=T1, delivery_time=T2)

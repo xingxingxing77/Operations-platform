@@ -96,3 +96,43 @@ def derive_order_spans(order: dict[str, Any]) -> list[SpanDraft]:
     ]
     # span_index 按词表序写定（展示面 waterfall 的纵序），与派生顺序一一对应
     return [dataclasses.replace(d, span_index=i) for i, d in enumerate(drafts)]
+
+
+# ---------------- AGENT_RUN 域（P5-3）：诊断/工作流 run 的步级 span ----------------
+
+#: ops_workflow_run.status 取值映射：RUNNING/STEP_VERIFYING 未决、DONE 成功、BLOCKED 转人工（失败终止）、
+#: CANCELLED 人取消（不会继续）。数字与 upgrade-ops-tables.sql §3.x 的列注释逐一对齐。
+_RUN_STATUS = {1: "PENDING", 2: "PENDING", 4: "OK", 5: "FAILED", 6: "SKIPPED"}
+
+#: ops_workflow_step.status 取值映射：PENDING/RUNNING/WAITING_APPROVAL 未决、VERIFIED 成功、
+#: FAILED/ESCALATED 失败、SKIPPED 人工签字跳过（P1-4）。
+_STEP_STATUS = {1: "PENDING", 2: "PENDING", 3: "PENDING", 4: "OK", 5: "FAILED", 6: "FAILED", 7: "SKIPPED"}
+
+
+def derive_workflow_run_spans(run: dict[str, Any], steps: list[dict[str, Any]]) -> list[SpanDraft]:
+    """从 ops_workflow_run + ops_workflow_step 行派生 AGENT_RUN 域 span（P5-3）。
+
+    ⚠️ 时间粒度取舍（诚实声明，不是精确起止）：工作流表没有步级独立起止列，
+    这里用行的 create_time/update_time（行创建 / 最后状态变更）充当 span 两端——
+    状态判定逐格照实（_STEP_STATUS 映射），时间只表示「该行存在的那段窗口」，
+    waterfall 面必须按这个粒度解读，不许冒充精确计时。
+    """
+    run_status = _RUN_STATUS.get(run.get("status"))
+    drafts = [
+        SpanDraft("run_create", 0, run.get("create_time"), run.get("create_time"), "OK",
+                  source_ref=f"ops_workflow_run:{run.get('id')}"),
+        SpanDraft("run_overall", 1, run.get("create_time"), run.get("update_time"),
+                  run_status or "MISSING", source_ref=f"ops_workflow_run:{run.get('id')}"),
+    ]
+    for step in sorted(steps, key=lambda s: s.get("step_no") or 0):
+        action = str(step.get("action_id") or "unknown")
+        drafts.append(SpanDraft(
+            f"step_{step.get('step_no')}_{action}",
+            1 + int(step.get("step_no") or 0),
+            step.get("create_time"), step.get("update_time"),
+            _STEP_STATUS.get(step.get("status")) or "MISSING",
+            parent_span_name="run_overall",
+            source_ref=f"ops_workflow_step:{step.get('id')}",
+        ))
+    return drafts
+
