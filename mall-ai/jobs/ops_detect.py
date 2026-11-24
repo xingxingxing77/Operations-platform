@@ -506,7 +506,7 @@ def http_query_fact(http: httpx.Client, portal_base: str, internal_token: str,
 RABBITMQ_MGMT_URL_ENV = "MALL_OPS_RABBITMQ_MGMT_URL"
 RABBITMQ_USER_ENV = "MALL_OPS_RABBITMQ_USER"
 RABBITMQ_PASSWORD_ENV = "MALL_OPS_RABBITMQ_PASSWORD"
-DEFAULT_RABBITMQ_MGMT_URL = "http://127.0.0.1:15673"
+DEFAULT_RABBITMQ_MGMT_URL = "http://127.0.0.1:15672"
 #: 刻意无消费者的死信队列（Plan1/08 C-3/E-2）——只盯这两条，别把业务队列的瞬时深度当积压。
 DLQ_QUEUES = ("mall.order.cancel.failed", "mall.seckill.cancel.failed")
 

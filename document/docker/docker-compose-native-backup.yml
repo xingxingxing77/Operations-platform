@@ -1,0 +1,152 @@
+name: commercemind-backup
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: bk-mysql
+    mem_limit: 768m
+    restart: "no"
+    command: >-
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
+      --innodb-buffer-pool-size=512M
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MALL_BACKUP_MYSQL_ROOT_PASSWORD:-backup-only-placeholder}
+      MYSQL_DATABASE: mall
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:3308:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p${MALL_BACKUP_MYSQL_ROOT_PASSWORD:-backup-only-placeholder}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7
+    container_name: bk-redis
+    mem_limit: 256m
+    restart: "no"
+    command: redis-server --appendonly yes --maxmemory 200mb --maxmemory-policy allkeys-lru
+    ports:
+      - "127.0.0.1:6381:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  mongo:
+    image: mongo:8.2
+    container_name: bk-mongo
+    mem_limit: 640m
+    restart: "no"
+    command: --wiredTigerCacheSizeGB 0.25
+    ports:
+      - "127.0.0.1:27018:27017"
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand({ping:1}).ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  minio:
+    image: minio/minio:RELEASE.2025-03-12T18-04-18Z
+    container_name: bk-minio
+    mem_limit: 384m
+    restart: "no"
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MALL_BACKUP_MINIO_ROOT_USER:-backup-minio}
+      MINIO_ROOT_PASSWORD: ${MALL_BACKUP_MINIO_ROOT_PASSWORD:-backup-only-placeholder}
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:9002:9000"
+      - "127.0.0.1:9003:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  rabbitmq:
+    image: rabbitmq:3.9.11-management
+    container_name: bk-rabbitmq
+    mem_limit: 768m
+    restart: "no"
+    environment:
+      RABBITMQ_DEFAULT_USER: ${MALL_BACKUP_RABBITMQ_USER:-backup-mall}
+      RABBITMQ_DEFAULT_PASS: ${MALL_BACKUP_RABBITMQ_PASSWORD:-backup-only-placeholder}
+      RABBITMQ_DEFAULT_VHOST: /mall
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:5674:5672"
+      - "127.0.0.1:15674:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+
+  nacos:
+    image: nacos/nacos-server:v3.0.3
+    container_name: bk-nacos
+    mem_limit: 896m
+    restart: "no"
+    environment:
+      MODE: standalone
+      PREFER_HOST_MODE: ip
+      NACOS_AUTH_ENABLE: "false"
+      NACOS_AUTH_TOKEN: bG9jYWwtZGV2LXBsYWNlaG9sZGVyLW5vdC1hLXNlY3JldA==
+      NACOS_AUTH_IDENTITY_KEY: localdev
+      NACOS_AUTH_IDENTITY_VALUE: localdev
+      JVM_XMS: 256m
+      JVM_XMX: 512m
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:8849:8848"
+      - "127.0.0.1:9850:9848"
+      - "127.0.0.1:8856:8080"
+    volumes:
+      - nacos-data:/home/nacos/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8848/nacos/"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+
+  elasticsearch:
+    image: mall-es-ik:8.12.0
+    container_name: bk-es
+    mem_limit: 1536m
+    restart: "no"
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+      path.repo: /snapshots
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:9201:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+      - ${MALL_BACKUP_ES_SNAPSHOT_DIR:-H:/mall-cloud-backup/2026-11-24/native-after/docker-es-snapshots}:/snapshots:ro
+
+volumes:
+  mysql-data:
+  redis-data:
+  mongo-data:
+  minio-data:
+  rabbitmq-data:
+  nacos-data:
+  es-data:

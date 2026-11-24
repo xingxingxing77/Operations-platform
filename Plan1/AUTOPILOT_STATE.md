@@ -34,6 +34,14 @@
 
 ## 3. 最近完成的工作
 
+### 基础设施迁移｜原生主库 + Docker 按通知备份 — 状态 **DONE**（2026-11-24）
+
+- **用户令**：本机 MySQL/Redis/MongoDB/MinIO/RabbitMQ/Nacos/Elasticsearch 作为日常主库，Docker 作为备份；同步由用户通知触发，不建 Windows 服务、不排定时任务。
+- **产物**：`E:\java-agent\mall-native` 原生专用实例与启停脚本、`document/docker/docker-compose-native-backup.yml`、`document/sh/native-to-docker-backup.py`、`docs/operations/native-primary-docker-backup.md`；项目配置已切到原生端口，Redis 使用 `db10`。
+- **N1~N4**：Docker 实时快照、原生旧状态备份、七项数据导入、配置切换和真栈验收均完成；Maven `BUILD SUCCESS / 32.409s`，mall-ai `1243 passed + 33 skipped / 75.26s`，六个应用健康与登录/搜索/上传冒烟通过。
+- **N5**：完整备份清单 `H:\mall-cloud-backup\2026-11-24\native-after\docker-backup-1795500004.json`；MySQL 103/103 表、4550 行逐表内容指纹一致，Redis 45 键 `DUMP` 一致，MongoDB `0/2/45`，MinIO 239 对象，RabbitMQ 6 队列/13 交换机/0 消息，Nacos 11 份正文一致，ES 15 索引/23423 篇/27 分片恢复成功。
+- **环境**：原生中间件保持运行；七个 `bk-*` 容器全部停止，备用端口 3308/6381/27018/9002/5674/8849/9201 均关闭。下一次同步直接执行 `python document/sh/native-to-docker-backup.py`。
+
 ### 第二阶段 P0-1｜交易全链路覆盖台账 + 动作就绪清单 — 状态 **DONE**（2026-11-20，零代码/零 DDL）
 
 - **用户令**：2026-11-20 拍板第二阶段 10 条推荐（Agent 自主边界/人工建计划/checkpointer/新表/T3 跳过/覆盖缺口/告警/前端图/GLM 规模/思考预算），要求先出 TODO 再按序推进。

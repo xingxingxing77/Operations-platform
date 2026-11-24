@@ -54,6 +54,8 @@
 
 ## 3.9 🔴 运行时形态（**2026-10-10 起：中间件回到本机，云机与 SSH 隧道已退役**）
 
+**2026-11-24 用户令翻面：日常主库已改为 Windows 原生中间件，Docker `bk-*` 只在用户通知同步时启动。现行端口、启停、备份与恢复只看 `docs/operations/native-primary-docker-backup.md`；下面 `CommerceMind` 段保留为迁移前回滚历史，不要再把它当默认启动形态。**
+
 **本机自有栈 = `CommerceMind`（Docker compose project）**，7 件：`cm-mysql` / `cm-redis` / `cm-rabbitmq` / `cm-nacos` / `cm-es` / `cm-mongo` / `cm-minio`。
 宿主端口与 `config/` + `application*.yml` 里那 22 处 `localhost:<port>` **同号**（3307 / 6380 / 5673+15673 / 8848+9848+8850 / 9200 / 27017 / 9000+9001），所以**配置一行都不用改**。
 🔴 **手动档 + 最小必要起停（10-10 23:23 用户令 + 10-11 00:0x 补充令，两条合成一条规矩）**：compose 里七件全部 `restart: "no"` ⇒ **不随 Docker 引擎自恢复**（用户不要"一开 Docker 就七件全起"）；而开发/测试要用的时候 **agent 自己起，但只起必须的那几件**（`... up -d mysql redis nacos` 这种点名式），**用完把自己起的停净**。四条口径：① ⛔ **别把"默认全起七件"当习惯**——按任务点最小集（纯 `mvn -o test` 一件都不用起；IT 只要引擎 + MinIO 在位；text2sql 要 mysql + 补好的 `ai_readonly`）；② 收口写清「谁起了什么、还剩什么在跑、怎么停」；③ **用户自己起的容器不代停**（那是他的手柄，停之前问一句）；④ ⛔ **别把 `restart` 改回 `unless-stopped`/`always`**；那份 compose 改动由用户持有、未提交（`git status` = `M document/docker/docker-compose-commerce-mind.yml`），⛔ 别替他点名提交。数据在卷不在容器：`commercemind_{mysql,es,mongo,nacos,rabbitmq,redis}-data` + 复用的 `mall-minio-data`，`stop` 不丢数据，⛔ `docker volume rm` 才是销毁。

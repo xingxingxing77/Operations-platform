@@ -51,13 +51,13 @@ spring:
       database: mall-port
     redis:
       host: localhost # Redis服务器地址
-      database: 0 # Redis数据库索引（默认为0）
-      port: 6380 # Redis服务器连接端口（mall-redis 映射 6380->6379）
+      database: 10 # Redis数据库索引（默认为0）
+      port: 6379 # 本机原生 Redis
       password: ${MALL_REDIS_PASSWORD:}   # 批237 · T-46：工作树不留明文（dev dataId 里该键显式为空；本机/IT 用无口令 redis；prod 走 env 注入）
       timeout: 3000ms # 连接超时时间（毫秒）
   rabbitmq:
     host: localhost
-    port: 5673 # mall-rabbitmq 映射 5673->5672（宿主 5672 被原生 RabbitMQ 占）
+    port: 5672 # 本机原生 RabbitMQ
     virtual-host: /mall
     username: mall
     password: mall

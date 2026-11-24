@@ -41,10 +41,10 @@ spring:
     elasticsearch:
       repositories:
         enabled: true
-    redis: # 热搜记数用；mall-search-dev.yaml 里没有 redis 键，只能写在本地。宿主端口是 6380（mall-redis 映射 6380->6379）
+    redis: # 热搜记数用；mall-search-dev.yaml 里没有 redis 键，只能写在本地。使用本机原生 Redis db10
       host: localhost
-      port: 6380
-      database: 0
+      port: 6379
+      database: 10
       password:
       timeout: 3000ms
   elasticsearch:

@@ -78,6 +78,8 @@ JVM 进程
 
 ## 4. 中间件实跑清单（2026-09-20 `docker ps`）
 
+**2026-11-24 翻面：下表是迁移前的 Docker 历史快照，不再代表当前主库。现行原生主库端口与 Docker 备份端口见 `docs/operations/native-primary-docker-backup.md`。**
+
 | 容器 | 宿主端口 | 版本 | 备注 |
 |------|----------|------|------|
 | `mall-mysql` | **3307** | 8.0 | root/1234，库 `mall` |

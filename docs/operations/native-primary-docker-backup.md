@@ -1,0 +1,79 @@
+# 原生主库与 Docker 备份
+
+## 1. 当前形态
+
+从 2026-11-24 起，mall-dev 的本机主库是 Windows 原生中间件；Docker 只作为**按通知触发的冷备份**。不注册新的 Windows 服务，不安排定时同步。
+
+| 服务 | 原生主库 | Docker 备份 | 备份容器 |
+|---|---|---|---|
+| MySQL | `127.0.0.1:3307`，库 `mall` | `127.0.0.1:3308` | `bk-mysql` |
+| Redis | `127.0.0.1:6379`，逻辑库 `db10` | `127.0.0.1:6381`，逻辑库 `db10` | `bk-redis` |
+| MongoDB | `127.0.0.1:27017`，库 `mall-port` | `127.0.0.1:27018` | `bk-mongo` |
+| MinIO | `127.0.0.1:9000`，控制台 9001 | `127.0.0.1:9002`，控制台 9003 | `bk-minio` |
+| RabbitMQ | `127.0.0.1:5672`，管理口 15672，vhost `/mall` | `127.0.0.1:5674`，管理口 15674 | `bk-rabbitmq` |
+| Nacos | `127.0.0.1:8848`，gRPC 9848，控制台 8855 | `127.0.0.1:8849`，gRPC 9850，控制台 8856 | `bk-nacos` |
+| Elasticsearch | `127.0.0.1:9200` | `127.0.0.1:9201` | `bk-es` |
+
+原来的 `CommerceMind` 数据卷和 `document/docker/docker-compose-commerce-mind.yml` 不动，作为迁移前回滚点保留。
+
+## 2. 手动同步
+
+前提：
+
+1. 原生服务都在运行。
+2. Docker Desktop 已启动。
+3. 仓外 DPAPI 凭据文件存在：
+   - `E:\java-agent\mall-native\secrets\mysql-root.dpapi`
+   - `E:\java-agent\mall-native\secrets\source-credentials.dpapi`
+
+在仓库根执行：
+
+```bash
+python document/sh/native-to-docker-backup.py
+```
+
+脚本每次只启动一个备份服务，同步并校验后立即停止。结束时检查没有任何 `bk-*` 容器在运行。
+
+### 每种服务的同步方式
+
+| 服务 | 同步方式 | 校验 |
+|---|---|---|
+| MySQL | 原生 `mysqldump` → 备份容器逻辑导入 | 源与备份的表/视图数、库存证据、103 张表逐表内容指纹一致（本次 4550 行） |
+| Redis | 只导出 `db10`，逐键 `DUMP/RESTORE` | 键数量与每个键的序列化内容一致 |
+| MongoDB | `mongodump` → 备份容器 `mongorestore --drop` | 源与备份的三个集合文档数实时一致（本次 `0 / 2 / 45`） |
+| MinIO | 备份容器内 `mc mirror --overwrite --remove` | 源与备份的业务桶对象数实时一致（本次 239 个） |
+| RabbitMQ | 原生定义导出 → 备份 vhost 重建 | 源与备份的队列/交换机数一致；有在途消息时拒绝只备定义 |
+| Nacos | 从源端动态发现配置，逐条发布并回读 | 每条正文逐字相等（本次 11 份） |
+| Elasticsearch | 原生创建官方快照 → 复制到本次独立目录 → 备份容器只读恢复 | 索引集合与每索引文档数和源实时一致（本次 15 个索引、23423 篇文档、27 个分片全成） |
+
+## 3. 恢复演练
+
+第一次同步就是恢复演练：备份卷初始为空，脚本把原生快照恢复进去，再从备份侧读取并校验。后续每次同步沿用同一套校验。
+
+恢复某一种服务时，只启动对应的 `bk-*` 容器，使用上表备用端口连接。不要启动整个备份栈。
+
+## 4. 边界与失败处理
+
+- **RabbitMQ 有在途消息时拒绝同步**：当前脚本只备份拓扑定义，不复制消息。源队列消息数非 0 时会直接退出，避免把“定义备份”冒充“消息备份”。
+- **Nacos 按源端清单覆盖**：每次从源端动态发现配置再逐份写入；备份端已有但源端已删除的配置不在本次清理范围。
+- **Elasticsearch 快照目录**：源仓库固定在 `H:\mall-cloud-backup\2026-11-24\pre-native-cutover\es-snapshots`。脚本先验证源仓库并等待文件稳定，再复制到 `native-after\docker-es-snapshots-<快照名>`；备份容器只读挂载该独立目录，并用独立仓库名恢复，避免 Windows 挂载缓存和集群状态串代。
+- **版本不强行一致**：本次原生 MySQL 8.0.40、备份 MySQL 8.0.46，103 张表内容指纹仍全部一致；MongoDB 备份侧用 8.2；RabbitMQ 备份侧沿用本地 3.9.11，已验证可导入原生 4.2.4 的拓扑定义。
+- **mall JVM 必须使用 UTF-8**：Nacos 3.0.3 的 YAML 加载器在 Windows 默认 GBK 下会解析中文失败。启动时设置 `JAVA_TOOL_OPTIONS=-Dfile.encoding=UTF-8`。
+- **mall-ai 测试要清代理变量**：本机 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY` 及小写形式会让 httpx2 解析失败，测试前全部清掉。
+- **Elasticsearch 旧快照不自动删除**：每次同步都会新增源快照和一份恢复用临时目录；确认备份可恢复后，由用户决定保留周期并手工清理旧快照。本轮仅保留 N1 快照 `snapshot_2026-11-24` 与最终 N5 快照 `backup_1795499975`。
+
+## 5. 回滚点
+
+- 原生 MySQL 旧 `mall`：`H:\mall-cloud-backup\2026-11-24\native-before\mysql-native-mall-2026-11-24.sql.gz`
+- 原生 Nacos 旧配置：`H:\mall-cloud-backup\2026-11-24\native-before\nacos-native-2026-11-24.tar.gz`
+- 原生 RabbitMQ 旧定义：`H:\mall-cloud-backup\2026-11-24\native-before\rabbitmq-native-2026-11-24.json`
+- Docker 迁移前原卷：`CommerceMind` 项目原数据卷，未删除、未改名。
+
+## 6. 验收读数
+
+- N1 实时快照清单：`H:\mall-cloud-backup\2026-11-24\pre-native-cutover\manifest-2026-11-24.json`
+- N3 原生对账：`H:\mall-cloud-backup\2026-11-24\native-after\native-parity-2026-11-24.json`
+- N4 真栈与测试：`E:\java-agent\mall-dev\.qoder-tmp\native-migration\n4-evidence-2026-11-24.json`
+- N5 最终备份清单：`H:\mall-cloud-backup\2026-11-24\native-after\docker-backup-1795500004.json`
+- N5 完整备份日志：`H:\mall-cloud-backup\2026-11-24\native-after\docker-backup-final-2026-11-24.log`
+- N5 MySQL 逐表内容对账：`H:\mall-cloud-backup\2026-11-24\native-after\mysql-backup-parity-2026-11-24.json`

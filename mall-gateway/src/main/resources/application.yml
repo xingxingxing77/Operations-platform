@@ -88,8 +88,8 @@ spring:
             rule-type: gw-flow
   data:
     redis:
-      database: 0
-      port: 6380 # mall-redis 映射 6380->6379
+      database: 10
+      port: 6379 # 本机原生 Redis
       host: localhost
       password:
 mall:

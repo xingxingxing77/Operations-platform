@@ -100,9 +100,9 @@ def test_e3_fetcher_returns_only_backlogged_dlq():
     ]
     http = _FakeHttp(payload)
     rows = ops_detect.http_rabbitmq_dlq(
-        http, base_url="http://127.0.0.1:15673/", user="u", password="p")
+        http, base_url="http://127.0.0.1:15672/", user="u", password="p")
     assert rows == [{"queue": "mall.order.cancel.failed", "messages": 3}]
-    assert http.calls and http.calls[0][0] == "http://127.0.0.1:15673/api/queues"
+    assert http.calls and http.calls[0][0] == "http://127.0.0.1:15672/api/queues"
     assert rows[0]["queue"] in ops_detect.DLQ_QUEUES
 
 
