@@ -5,15 +5,19 @@
 - HTTP 档：真 ASGI 一发；只认内网令牌轨，actor 只从 `X-Mall-Actor` 取，
   请求体自报身份被 Pydantic 丢弃；业务错误按 4xx/409 映射，数据库不可用映射 503。
 - 真库档（未设 `MALL_OPS_TEST_MYSQL` 时 skip）：由既有 `db_ops.draft_repair_plan`
-  真库测试承底；本文件不重复造库。
+  真库测试承底；人工口新增受控过程调用判据，本文件不重复造库。
 """
 
 from __future__ import annotations
 
+import inspect
+import json
+from unittest.mock import MagicMock
+
 import httpx
 import pytest
 
-from app import ops_actions, ops_manual_plan
+from app import db_ops, ops_actions, ops_manual_plan
 from conftest import INTERNAL_TOKEN
 
 
@@ -309,3 +313,48 @@ async def test_route_maps_business_error(build_app):
                                        "Idempotency-Key": "idem-1"})
     assert status == 409 and body["code"] == 40900
     assert body["message"] == "已有活动计划"
+
+
+def _procedure_conn(result):
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = result
+    cursor.nextset.side_effect = [True, False]
+    return conn, cursor
+
+
+def test_manual_plan_default_writer_is_controlled_procedure():
+    default = inspect.signature(ops_manual_plan.draft_manual_plan).parameters["draft_writer"].default
+    assert default is db_ops.manual_draft_repair_plan
+
+
+def test_manual_draft_calls_procedure_and_returns_plan_id():
+    conn, cursor = _procedure_conn({"result_code": "DRAFTED", "plan_id": 88, "plan_version": 1})
+    plan_id = db_ops.manual_draft_repair_plan(
+        conn, incident_id=7, action="close_paid_order",
+        preconditions={"order_exists": True}, params={"order_id": 40, "expect_status": 1},
+        risk_level=2, risk_hint="manual", reason="人工发起", created_by="manual:admin:1")
+    assert plan_id == 88
+    sql, args = cursor.execute.call_args.args
+    assert sql.startswith("CALL ops_manual_draft_plan(")
+    assert "INSERT INTO" not in sql
+    assert args[0] == 7 and args[1] == "close_paid_order"
+    assert json.loads(args[2]) == {"order_exists": True}
+    assert json.loads(args[3]) == {"order_id": 40, "expect_status": 1}
+    assert args[4] == 2 and args[7] == "manual:admin:1"
+
+
+def test_manual_draft_active_plan_returns_none():
+    conn, _ = _procedure_conn({"result_code": "ACTIVE_PLAN_EXISTS", "plan_id": None})
+    assert db_ops.manual_draft_repair_plan(
+        conn, incident_id=7, action="close_paid_order", preconditions={}, params={},
+        risk_level=2, reason="x", created_by="manual:admin:1") is None
+
+
+def test_manual_draft_other_result_fails_closed():
+    conn, _ = _procedure_conn({"result_code": "INCIDENT_NOT_ACTIVE", "plan_id": None})
+    with pytest.raises(db_ops.DbError) as exc:
+        db_ops.manual_draft_repair_plan(
+            conn, incident_id=7, action="close_paid_order", preconditions={}, params={},
+            risk_level=2, reason="x", created_by="manual:admin:1")
+    assert "INCIDENT_NOT_ACTIVE" in str(exc.value)

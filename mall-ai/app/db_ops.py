@@ -129,12 +129,8 @@ SQL_EVIDENCE_INSERT = (
     "INSERT INTO ops_incident_evidence (incident_id, source_type, reference_id, payload,"
     " observed_at, collected_by) VALUES (%s, %s, %s, %s, %s, %s)")
 
-#: 列清单逐字对应 `upgrade-ops-user.sql` 里 `ops_writer` 对 `ops_repair_plan` 的列级 INSERT 授权（9 列）。
-#: 授权外的四列：`status`（取表结构默认值 1 = PLAN_READY）、`approval_eligible`（默认 0）以及审批三列
-#: `approved_by`/`approved_at`/`approved_command_digest`。
-#: `status` 必须在清单之外：列级 INSERT 权限只决定能否给这一列赋值、不限制值域，
-#: 语句里带上它就能插出"一出生就是 APPROVED"的计划，等于绕过整条审批链。
-#: `ops_writer_admin` 账号连这条 INSERT 的权限都没有，所以起草计划只能由 mall-ai 经本函数完成。
+#: 历史直插模板：仅旧路径/测试承底；生产人工与 Agent 草稿必须走受控过程。
+#: `ops_writer` 自 L0a-2 起对 `ops_repair_plan` 只有 SELECT，列级 INSERT 已撤。
 SQL_REPAIR_PLAN_INSERT = (
     "INSERT INTO ops_repair_plan (incident_id, version, action, preconditions, params,"
     " risk_level, risk_hint, reason, created_by)"
@@ -411,6 +407,31 @@ def next_plan_version(conn: pymysql.connections.Connection, incident_id: int) ->
         cur.execute(SQL_REPAIR_PLAN_MAX_VERSION, (incident_id,))
         row = cur.fetchone()
     return int((row or {}).get("v") or 0) + 1
+
+
+def manual_draft_repair_plan(conn: pymysql.connections.Connection, *, incident_id: int, action: str,
+                             preconditions: dict, params: dict, risk_level: int,
+                             risk_hint: str | None = None, reason: str = "",
+                             created_by: str = "manual") -> int | None:
+    """人工建计划唯一写入入口：CALL definer 过程，⛔ 应用账号不直插 ops_repair_plan。"""
+    with conn.cursor() as cur:
+        cur.execute(
+            "CALL ops_manual_draft_plan(%s,%s,%s,%s,%s,%s,%s,%s)",
+            (incident_id, action,
+             json.dumps(dict(preconditions), ensure_ascii=False, default=str),
+             json.dumps(params or {}, ensure_ascii=False, default=str),
+             int(risk_level), risk_hint, reason, created_by))
+        row = cur.fetchone()
+        while cur.nextset():
+            pass
+    if not row:
+        raise DbError(f"人工建计划过程未回结果：incident_id={incident_id}")
+    code = str(row.get("result_code") or "")
+    if code == "ACTIVE_PLAN_EXISTS":
+        return None
+    if code != "DRAFTED" or not row.get("plan_id"):
+        raise DbError(f"人工建计划过程失败：incident_id={incident_id} code={code or 'NO_CODE'}")
+    return int(row["plan_id"])
 
 
 def draft_repair_plan(conn: pymysql.connections.Connection, *, incident_id: int, action: str,

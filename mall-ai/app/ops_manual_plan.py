@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """人工发起修复计划的起草服务（P1-1）。
 
-边界：本模块只**起草** `PLAN_READY(1)` 计划，不审批、不执行；写入仍走
-`db_ops.draft_repair_plan`（`ops_writer` 的 9 列 INSERT）。admin 侧不持有
-`ops_repair_plan` 的 INSERT 权限，只做代理——「计划唯一写入者 = mall-ai」
-这条 v1.14 约束不变。
+边界：本模块只**起草** `PLAN_READY(1)` 计划，不审批、不执行；写入走
+`db_ops.manual_draft_repair_plan` 调用的 definer 过程 `ops_manual_draft_plan`。
+`ops_writer` 对 `ops_repair_plan` 只有 SELECT + 过程 EXECUTE，⛔ 无直接 INSERT；
+admin 侧只做代理——「计划唯一写入者 = mall-ai 受控过程」这条约束不变。
 
 人工口比 Agent 起草多三道校验：
 1) 事件存在且处于活动态（OPEN/IN_PROGRESS/WAITING_REPAIR/ESCALATED）；
@@ -127,7 +127,7 @@ def draft_manual_plan(reader: pymysql.connections.Connection,
                       incident_no: str, action: str, params: Mapping[str, Any] | None,
                       reason: str, actor: str, idempotency_key: str,
                       configured: str | None = None,
-                      draft_writer=db_ops.draft_repair_plan) -> dict[str, Any]:
+                      draft_writer=db_ops.manual_draft_repair_plan) -> dict[str, Any]:
     """人工起草一条计划；成功返回计划视图，业务拒绝抛 `ManualPlanError`。"""
     incident_no = str(incident_no or "").strip()
     action = str(action or "").strip()
