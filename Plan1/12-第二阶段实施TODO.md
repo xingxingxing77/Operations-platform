@@ -3,7 +3,7 @@
 > 地位：第二阶段（“可审计的安全修复平台 + 能自己盯链路/诊断/准备修复的 Agent”）的**进度真值**。
 > 配套：覆盖台账 = `Plan1/13-交易全链路覆盖台账.md`；评测量尺 = `评测指标/03-指标台账.md` + 新 PREREG（P0-2）。
 > 纪律：一批一提交、只本地 commit、不 push；每批先红后绿、带变异证明；DDL 只走 D92 四步。
-> 日期：2026-11-20（P2-3 收口更新 2026-11-21；P7-1 收口更新 2026-11-23）。当前状态：**P0~P5 后端全部 DONE；P4-3/P5-2/P5-3/P5-4/P6-1 前端视图 2026-11-23 已交付（mall-admin-web `798f53e`）；P6 四批全 DONE（P6-4 活体 16/16）；P7-2 安全并发 DONE；P7-1 ✅ DONE（用户拍板重冻 v2，`Plan1/19`：旧 173 171/173、留出 32 两枪 31/32+28/32 满足 v2 地板、难题 48 44/48≥41、活体 16 16/16、误诊 0）；P1-2 真栈联调 🟡 用户 2026-11-23 明确暂缓**。
+> 日期：2026-11-20（P2-3 收口更新 2026-11-21；P7-1 收口更新 2026-11-23）。当前状态：**P0~P5 后端全部 DONE；P4-3/P5-2/P5-3/P5-4/P6-1 前端视图 2026-11-23 已交付（mall-admin-web `798f53e`）；P6 四批全 DONE（P6-4 活体 16/16）；P7-2 安全并发 DONE；P7-1 ✅ DONE（用户拍板重冻 v2，`Plan1/19`：旧 173 171/173、留出 32 两枪 31/32+28/32 满足 v2 地板、难题 48 44/48≥41、活体 16 16/16、误诊 0）；P1-2 真栈联调 🟡（2026-11-25 原生栈已调查；admin→mall-ai HTTP/1.1 已修，manual plan 被 L0a-2 直插撤销阻塞，待补 definer 过程）**。
 
 ## 0. 状态图例
 
@@ -70,7 +70,7 @@
 | 批次 | 状态 | 内容 | 验收/证据 |
 |---|---|---|---|
 | **P1-1** | **DONE** | admin 代理 `POST /ops/incidents/{incidentNo}/repair-plans` → mall-ai `POST /ops/repair-plans/draft`；计划仍由 `ops_writer` 唯一写入 | 9 条动作逐条放行；Python 20/20；`OpsManualPlanProxyIT` 5/5；门禁 786；变异红后还原绿 |
-| **P1-2** | **DONE（前端仓，2026-11-23）** | 前端事件详情“发起修复”：动作来自 `GET /ops/actions` + 场景正白名单；提交后跳审批 | mall-admin-web F6 卡（commit `e19db9d`）：动态 Schema + `Idempotency-Key` + 400/401/403/404/409/503 分措辞 + stale-write 守卫；源闸五连与门禁全绿；🟡 真栈联调未跑（用户 2026-11-23 先不做；Docker 引擎 API 500） |
+| **P1-2** | **DONE（前端仓，2026-11-23）** | 前端事件详情“发起修复”：动作来自 `GET /ops/actions` + 场景正白名单；提交后跳审批 | mall-admin-web F6 卡（commit `e19db9d`）：动态 Schema + `Idempotency-Key` + 400/401/403/404/409/503 分措辞 + stale-write 守卫；源闸五连与门禁全绿；🟡 真栈联调未完成（2026-11-25 原生栈调查：admin→mall-ai HTTP/1.1 已修；manual plan 被 L0a-2 直插撤销阻塞，待补 definer 过程） |
 | **P1-3** | **DONE** | 场景正白名单（8 场景）+ A4/A5/B4/D1 翻 REUSABLE/repairable=True + `draftable_action_names` 排除 4 只读 | 越界建议清空；A4/A5/D1 可起草；pytest 1152/33；脚本组 205 案/214 跑全绿 |
 | **P1-4** | **DONE** | T3 审计化 SKIPPED（只允许非可执行 PENDING 步骤 + admin 签字 + SKIP_STEP 审计）+ 动作就绪 CI | pytest 1161/33；Java 786；`OpsWorkflowProxyIT` 6/6；跳过门/actor 门变异各恰红 |
 
@@ -312,10 +312,14 @@
 2. 处理 400/401/403/404/409/503；409 分“已有活动计划/动作未启用/事件非活动态”；成功后跳修复审批页并刷新详情。
 3. 判据：真 API、无 mock；schema 表单；错误码分支；前端门禁不回退。⛔ 本线不写 `mall-admin-web`，由前端会话执行。
 
-> **交付读数（2026-11-23）**：`e19db9d`（9 文件，+506/−12）；`node --test` 151 条 / 149 pass / 0 fail / 2 skip；点名 vitest 77/77；全量 vitest 99 文件 / 1312 passed（440.78 s）；`type-check` 0；`build` 0（输出 `grep error` 0 命中）；`eslint .` 0；源闸五连全绿。**真栈联调 🟡 用户 2026-11-23 明确暂缓**（Docker 引擎 API 500；恢复后第一条命令：`docker desktop restart`，再起 cm-mysql/cm-redis/cm-nacos + gateway/admin/mall-ai）。
+> **交付读数（2026-11-23）**：`e19db9d`（9 文件，+506/−12）；`node --test` 151 条 / 149 pass / 0 fail / 2 skip；点名 vitest 77/77；全量 vitest 99 文件 / 1312 passed（440.78 s）；`type-check` 0；`build` 0（输出 `grep error` 0 命中）；`eslint .` 0；源闸五连全绿。**真栈联调 🟡 未完成**：2026-11-25 原生栈已调查并起通，admin→mall-ai HTTP/1.1 真 bug 已修（`7dbabf13`，门禁 813）；但 manual plan 仍走 `db_ops.draft_repair_plan` 直插，而 L0a-2 已撤销 `ops_writer` 对 `ops_repair_plan` 的 INSERT（R-70），真实环境 500——需新增 definer 过程或改设计，⛔ 不回授 INSERT。
+
+> **2026-11-25 原生栈调查（P1-2）**：主库正确形态是 `E:\java-agent\mall-native\scripts\native_stack.py`（MySQL 3307 / Nacos 8848 / Redis 6379 / RabbitMQ 5672）；Docker `bk-*` 全 Exited，旧 `cm-*` 已停。原生 `mall` 库核对 105 表 / 152 单 / 82 事件 / 23 计划；3306 的 `MySQL80` 是另一个独立服务，不是 mall 主库。
+> 真栈链路：admin→mall-ai 的 JDK HttpClient 默认 HTTP/2，uvicorn 拒 h2c Upgrade ⇒ 人工建计划 400；已修 `MallAiOpsClient` 固定 HTTP/1.1（`7dbabf13`，测试 3/3，门禁 **813**）。
+> 仍阻塞：`ops_writer` 对 `ops_repair_plan` 只有 SELECT；L0a-2 的 R-70 已撤销草稿直插，唯一写入路径是 definer 过程 `ops_run_draft_plan`。mall-ai 的 `db_ops.draft_repair_plan` 仍直插 ⇒ 真实环境 500。**需新增人工建计划的 definer 过程（或改设计），⛔ 不回授 INSERT**。P1-2 真栈保持 🟡。
+> 测试事件已清理；admin/mall-ai 已停；原生 MySQL/Nacos/Redis/RabbitMQ 保留运行；`8081` 有非本轮监听未动。
 
 ### P2-3 收口（2026-11-21 已完成，读数见 `评测指标/16`）
-
 1. 旧 173/32 分片跑完 → 合并 → 过 §3.1 不回退闸（不过即停，不烧硬题预算）。
 2. 硬题 48 先 1 轮、再 3 轮（同模型/假库/白名单；规则臂参照）；合并、配对 A/B、Wilson 区间。
 3. 报告落 `评测指标/`；回写本 TODO、`Plan1/13`、`Plan1/AUTOPILOT_STATE`；只本地提交。
