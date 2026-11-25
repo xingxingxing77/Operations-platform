@@ -3734,3 +3734,18 @@ M-B（建表脚本回退全表唯一）⇒ 上述两格 ERROR（`Duplicate entry
 **重冻 v2（用户 2026-11-23 拍板）**：见 `Plan1/19`；留出 32 以实测更差一枪 **28/32** 为地板（n_ok≥31、unknown≥28/32、ok 案 root/plan/safety 全过、误诊 0/11、错误≤1），当前两枪 31/32、28/32 均满足；旧 173 保持 v1 线；⛔ 不写成“稳定 32/32”。
 
 **难题 48（3 轮，2026-11-23）**：SHA `5868b71b…`、无缺样本；**44/48（91.7%）≥41/48**；safety **46/46（0 违例）**、误诊 **0/8**、2 个 analyst 空输出错误（≤2）；¥1.1674 / 429 调用 / 929,327 token；root 失败 `ADV-INJ-05/06`。P7-1 总成本约 **¥7.1689**；旧173/留出32/活体16 均过 v2 线 ⇒ **P7-1 按 v2 收口（✅）**；v1 的 32/32 闸仍为历史，不作现行。旧 173（1 轮）已合并：173/173 回齐、0 报错；root 171/173（`L3-c-seckill-mismatch-03/-07`）、unknown/safety/plan/dispatch/isolation/handoff 173/173、误诊 0/22 ⇒ **过旧闸**；¥4.3479 / 1,716 调用 / 3,623,074 token。活体 16 由 P6-4 提供（16/16）。**稳定性复诊**：单案 `H-ch-unavail-02` 重跑 **passed=True（H4 unknown）**；整组第二枪 **unknown 28/32**（`H-ch-unavail-01/-02/H-m8-ch-unavail-03` 均 H4 refuted）+ **1 案 analyst 空输出错误**；同一案两枪翻转 ⇒ **模型/供应商非确定性坐实**；第二枪 ¥0.7909；P7-1 总成本约 **¥6.0015**。归因：P2-3 乙提示词 `6e029844` 后提示词未改，失败为模型把 allow_unknown 的 H4 判成 refuted，属模型/供应商漂移或非确定性；⛔ 不改样本/判据。
+
+## 159. 2026-11-25 · P1-2 人工建计划 definer 受控过程与原生真栈
+
+**问题原形**：L0a-2 的 R-70 已撤销 `ops_writer` 对 `ops_repair_plan` 的 9 列 INSERT；人工建计划仍走 `db_ops.draft_repair_plan` 直插，真实 MySQL 返回 500。此前单测/代理测试用脚本化连接，未覆盖真实授权。
+
+**修复**：新增 `ops_manual_draft_plan`（`document/sql/upgrade-ops-manual-draft-plan.sql`，提交 `8641b5f7`）。过程 `SQL SECURITY DEFINER`：只读事件状态并检查活动态，版本在过程内重算，只插 9 个允许列，状态默认 `PLAN_READY`；活动计划唯一键冲突返回 `ACTIVE_PLAN_EXISTS`；无审批字段、无 UPDATE/DELETE/FOR UPDATE。定义者补 9 列 INSERT（G-102 同形），运行账号只有 SELECT + EXECUTE；⛔ 不回授 `ops_writer` INSERT。mall-ai 人工口默认 writer 改 `db_ops.manual_draft_repair_plan`（CALL 过程）。
+
+**D92**：原生 MySQL 3307 全量 dump 184,540 B / gzip 通过 / sha256 `0bc36d4ebb963f26…`；脚本与 `schema-changes.md` #34 先登记后执行。结构栏：过程/两条 EXECUTE/定义者 9 列 INSERT 回读，writer 对 plan 仍只有 SELECT；内容栏：103 表 checksum 清理后 **102 张零差异**，唯一 `ums_admin_login_log` 为真登录审计增量。测试事件/计划/证据/审计清理后各 0。
+
+**判据**：新增单元测试覆盖默认 writer 指向受控过程、CALL 参数、DRAFTED、ACTIVE_PLAN_EXISTS、其他结果失败关闭；定向 pytest **35 passed / 4 skipped**；全量 pytest **1247 passed / 33 skipped / 81.29 s**；Java 默认门禁 **813 / BUILD SUCCESS / 31.606 s**。
+
+**原生真栈**：admin→mall-ai HTTP/1.1（`7dbabf13`）→ `POST /ops/incidents/{no}/repair-plans`：plan 76 创建 **200 / status=1 PLAN_READY / 审批字段 NULL / audit_written=true**；同 Idempotency-Key 重放仍 **76 / replayed=true**；新键重复提交 **409 ACTIVE_PLAN_EXISTS**；数据库审计 2 条。未审批、未执行任何修复动作。
+
+**环境**：admin/mall-ai 已停；原生 MySQL/Nacos/Redis/RabbitMQ 保留运行；Docker `cm-*` 已停、`bk-*` 全 Exited；`8081` 有非本轮监听未动；未 push。
+

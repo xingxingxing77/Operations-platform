@@ -1,8 +1,8 @@
 -- ============================================================================
 -- upgrade-ops-manual-draft-plan.sql
 -- P1-2 人工建计划受控入口（2026-11-25）：保留 L0a-2 的 ops_writer 无计划直插权限。
--- 执行口径：D92 四步硬序；本脚本只建一枚过程并补 EXECUTE，不改表、不放宽 INSERT。
--- 回滚：DROP PROCEDURE mall.ops_manual_draft_plan; REVOKE EXECUTE ...;
+-- 执行口径：D92 四步硬序；本脚本只建一枚过程并补最小授权，不改表、不放宽运行账号 INSERT。
+-- 回滚：DROP PROCEDURE + REVOKE 两条 EXECUTE + REVOKE definer 9 列 INSERT。
 -- ============================================================================
 SET NAMES utf8mb4;
 USE `mall`;
@@ -97,3 +97,5 @@ GRANT EXECUTE ON PROCEDURE mall.ops_manual_draft_plan TO 'ops_writer'@'%';
 -- DROP PROCEDURE IF EXISTS mall.ops_manual_draft_plan;
 -- REVOKE EXECUTE ON PROCEDURE mall.ops_manual_draft_plan FROM 'ops_writer'@'%';
 -- REVOKE EXECUTE ON PROCEDURE mall.ops_manual_draft_plan FROM 'ops_definer'@'%';
+-- REVOKE INSERT (incident_id, version, action, preconditions, params, risk_level, risk_hint, reason, created_by)
+--   ON mall.ops_repair_plan FROM 'ops_definer'@'%';

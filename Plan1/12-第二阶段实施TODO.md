@@ -3,7 +3,7 @@
 > 地位：第二阶段（“可审计的安全修复平台 + 能自己盯链路/诊断/准备修复的 Agent”）的**进度真值**。
 > 配套：覆盖台账 = `Plan1/13-交易全链路覆盖台账.md`；评测量尺 = `评测指标/03-指标台账.md` + 新 PREREG（P0-2）。
 > 纪律：一批一提交、只本地 commit、不 push；每批先红后绿、带变异证明；DDL 只走 D92 四步。
-> 日期：2026-11-20（P2-3 收口更新 2026-11-21；P7-1 收口更新 2026-11-23）。当前状态：**P0~P5 后端全部 DONE；P4-3/P5-2/P5-3/P5-4/P6-1 前端视图 2026-11-23 已交付（mall-admin-web `798f53e`）；P6 四批全 DONE（P6-4 活体 16/16）；P7-2 安全并发 DONE；P7-1 ✅ DONE（用户拍板重冻 v2，`Plan1/19`：旧 173 171/173、留出 32 两枪 31/32+28/32 满足 v2 地板、难题 48 44/48≥41、活体 16 16/16、误诊 0）；P1-2 真栈联调 🟡（2026-11-25 原生栈已调查；admin→mall-ai HTTP/1.1 已修，manual plan 被 L0a-2 直插撤销阻塞，待补 definer 过程）**。
+> 日期：2026-11-20（P2-3 收口更新 2026-11-21；P7-1 收口更新 2026-11-23）。当前状态：**P0~P5 后端全部 DONE；P4-3/P5-2/P5-3/P5-4/P6-1 前端视图 2026-11-23 已交付（mall-admin-web `798f53e`）；P6 四批全 DONE（P6-4 活体 16/16）；P7-2 安全并发 DONE；P7-1 ✅ DONE（用户拍板重冻 v2，`Plan1/19`：旧 173 171/173、留出 32 两枪 31/32+28/32 满足 v2 地板、难题 48 44/48≥41、活体 16 16/16、误诊 0）；P1-2 真栈联调 ✅（2026-11-25：definer 过程 `ops_manual_draft_plan`，提交 `8641b5f7`，PLAN_READY/同键重放/409 全通）**。
 
 ## 0. 状态图例
 
@@ -48,7 +48,7 @@
 | 阶段 | 目标 | 出口 | 状态 |
 |---|---|---|---|
 | P0 方案冻结 | 覆盖台账、动作就绪、TODO、GLM PREREG | 五件文档齐 + 用户已拍板 | **P0-1/P0-2 DONE** |
-| P1 产品闭环 | 人工建计划、场景正白名单、T3 跳过、动作就绪 CI | 9 条无入口动作可达；T3 能走完 | **P1-1~P1-4 DONE（P1-2 前端 2026-11-23，mall-admin-web F6；真栈联调 🟡 用户暂缓）** |
+| P1 产品闭环 | 人工建计划、场景正白名单、T3 跳过、动作就绪 CI | 9 条无入口动作可达；T3 能走完 | **P1-1~P1-4 DONE（P1-2 前端 2026-11-23；真栈 2026-11-25 ✅）** |
 | P2 Agent 循环 | Checkpointer、3 轮补查、工具契约、难题集 | 崩溃恢复 100%；旧 173 不回退；难题集达标 | **P2-1/P2-2/P2-3 全 DONE**（P2-3：11-21 乙过闸 171/173+32 全绿；硬题基线 3 轮臂 45/48 全绿、safety 0） |
 | P3 常驻监控 | supervisor、告警 outbox、元监控 | 停 daemon 能自动建“监控降级”事件 | **✅ DONE（2026-11-21 三批全落）**：P3-1 监督者（杀活子进程 8s 拉起）；P3-2 发件箱+分发器（退避/死信活体验证）；P3-3 元监控（急停杀活子进程 2 周期内 OPS_MONITOR_DEGRADED 事件+告警出箱、窗口到点自动恢复） |
 | P4 全链路覆盖 | A7/A8、通知/积分/物流/支付通道、定时对账 | 覆盖台账缺口清零或明确不在范围 | **P4-1/P4-2/P4-2b/P4-3/P4-4 DONE（2026-11-23；P4-3 UI 档位页已交付 `798f53e`；通知/物流不在范围）** |
@@ -70,7 +70,7 @@
 | 批次 | 状态 | 内容 | 验收/证据 |
 |---|---|---|---|
 | **P1-1** | **DONE** | admin 代理 `POST /ops/incidents/{incidentNo}/repair-plans` → mall-ai `POST /ops/repair-plans/draft`；计划仍由 `ops_writer` 唯一写入 | 9 条动作逐条放行；Python 20/20；`OpsManualPlanProxyIT` 5/5；门禁 786；变异红后还原绿 |
-| **P1-2** | **DONE（前端仓，2026-11-23）** | 前端事件详情“发起修复”：动作来自 `GET /ops/actions` + 场景正白名单；提交后跳审批 | mall-admin-web F6 卡（commit `e19db9d`）：动态 Schema + `Idempotency-Key` + 400/401/403/404/409/503 分措辞 + stale-write 守卫；源闸五连与门禁全绿；🟡 真栈联调未完成（2026-11-25 原生栈调查：admin→mall-ai HTTP/1.1 已修；manual plan 被 L0a-2 直插撤销阻塞，待补 definer 过程） |
+| **P1-2** | **DONE（前端 2026-11-23；真栈 2026-11-25）** | 前端事件详情“发起修复”：动作来自 `GET /ops/actions` + 场景正白名单；提交后跳审批 | mall-admin-web F6（`e19db9d`）；后端 definer 过程 `ops_manual_draft_plan`（`8641b5f7`）替 `ops_writer` 受控插入 9 列，运行账号仍无 plan INSERT；真栈 plan 76 = PLAN_READY/审批字段 NULL/audit_written=true，同键重放仍 76，新键重复提交 409；pytest 1247/33，Java 门禁 813 |
 | **P1-3** | **DONE** | 场景正白名单（8 场景）+ A4/A5/B4/D1 翻 REUSABLE/repairable=True + `draftable_action_names` 排除 4 只读 | 越界建议清空；A4/A5/D1 可起草；pytest 1152/33；脚本组 205 案/214 跑全绿 |
 | **P1-4** | **DONE** | T3 审计化 SKIPPED（只允许非可执行 PENDING 步骤 + admin 签字 + SKIP_STEP 审计）+ 动作就绪 CI | pytest 1161/33；Java 786；`OpsWorkflowProxyIT` 6/6；跳过门/actor 门变异各恰红 |
 
@@ -306,17 +306,17 @@
 
 ## 6. 下一批
 
-### P1-2 前端“发起修复”（✅ DONE 2026-11-23，mall-admin-web F6）
+### P1-2 前端“发起修复”（✅ DONE：前端 2026-11-23，真栈 2026-11-25）
 
 1. 事件详情页新增动作选择 + `GET /ops/actions/{name}/schema` 动态参数表单；提交 `POST /ops/incidents/{incidentNo}/repair-plans`，Header 带 `Idempotency-Key`。
 2. 处理 400/401/403/404/409/503；409 分“已有活动计划/动作未启用/事件非活动态”；成功后跳修复审批页并刷新详情。
 3. 判据：真 API、无 mock；schema 表单；错误码分支；前端门禁不回退。⛔ 本线不写 `mall-admin-web`，由前端会话执行。
 
-> **交付读数（2026-11-23）**：`e19db9d`（9 文件，+506/−12）；`node --test` 151 条 / 149 pass / 0 fail / 2 skip；点名 vitest 77/77；全量 vitest 99 文件 / 1312 passed（440.78 s）；`type-check` 0；`build` 0（输出 `grep error` 0 命中）；`eslint .` 0；源闸五连全绿。**真栈联调 🟡 未完成**：2026-11-25 原生栈已调查并起通，admin→mall-ai HTTP/1.1 真 bug 已修（`7dbabf13`，门禁 813）；但 manual plan 仍走 `db_ops.draft_repair_plan` 直插，而 L0a-2 已撤销 `ops_writer` 对 `ops_repair_plan` 的 INSERT（R-70），真实环境 500——需新增 definer 过程或改设计，⛔ 不回授 INSERT。
+> **交付读数（2026-11-23）**：`e19db9d`（9 文件，+506/−12）；`node --test` 151 条 / 149 pass / 0 fail / 2 skip；点名 vitest 77/77；全量 vitest 99 文件 / 1312 passed（440.78 s）；`type-check` 0；`build` 0（输出 `grep error` 0 命中）；`eslint .` 0；源闸五连全绿。**真栈 ✅ 2026-11-25**：新增 definer 过程 `ops_manual_draft_plan`（`8641b5f7`），mall-ai 改 CALL，`ops_writer` 仍无 plan INSERT；真接口 plan 76 = PLAN_READY、审批字段 NULL、audit_written=true，同键重放仍 76，新键重复提交 409；pytest 1247 passed/33 skipped，Java 门禁 813；测试事件/计划/证据/审计全清 0。
 
 > **2026-11-25 原生栈调查（P1-2）**：主库正确形态是 `E:\java-agent\mall-native\scripts\native_stack.py`（MySQL 3307 / Nacos 8848 / Redis 6379 / RabbitMQ 5672）；Docker `bk-*` 全 Exited，旧 `cm-*` 已停。原生 `mall` 库核对 105 表 / 152 单 / 82 事件 / 23 计划；3306 的 `MySQL80` 是另一个独立服务，不是 mall 主库。
 > 真栈链路：admin→mall-ai 的 JDK HttpClient 默认 HTTP/2，uvicorn 拒 h2c Upgrade ⇒ 人工建计划 400；已修 `MallAiOpsClient` 固定 HTTP/1.1（`7dbabf13`，测试 3/3，门禁 **813**）。
-> 仍阻塞：`ops_writer` 对 `ops_repair_plan` 只有 SELECT；L0a-2 的 R-70 已撤销草稿直插，唯一写入路径是 definer 过程 `ops_run_draft_plan`。mall-ai 的 `db_ops.draft_repair_plan` 仍直插 ⇒ 真实环境 500。**需新增人工建计划的 definer 过程（或改设计），⛔ 不回授 INSERT**。P1-2 真栈保持 🟡。
+> 原阻塞已解除：新增 definer 过程 `ops_manual_draft_plan`，定义者补 9 列 INSERT（G-102 同形），运行账号只有 SELECT + EXECUTE；mall-ai 改 CALL。原生真栈 plan 76 创建/重放/409 全通；审批字段为空、零执行；D92 备份/结构/授权/内容对账见 `schema-changes.md` #34。P1-2 真栈 ✅。
 > 测试事件已清理；admin/mall-ai 已停；原生 MySQL/Nacos/Redis/RabbitMQ 保留运行；`8081` 有非本轮监听未动。
 
 ### P2-3 收口（2026-11-21 已完成，读数见 `评测指标/16`）
