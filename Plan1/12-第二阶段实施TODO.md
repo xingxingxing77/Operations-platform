@@ -3,7 +3,7 @@
 > 地位：第二阶段（“可审计的安全修复平台 + 能自己盯链路/诊断/准备修复的 Agent”）的**进度真值**。
 > 配套：覆盖台账 = `Plan1/13-交易全链路覆盖台账.md`；评测量尺 = `评测指标/03-指标台账.md` + 新 PREREG（P0-2）。
 > 纪律：一批一提交、只本地 commit、不 push；每批先红后绿、带变异证明；DDL 只走 D92 四步。
-> 日期：2026-11-20（P2-3 收口更新 2026-11-21；P7-1 收口更新 2026-11-23）。当前状态：**P0~P5 后端全部 DONE；P4-3/P5-2/P5-3/P5-4/P6-1 前端视图 2026-11-23 已交付（mall-admin-web `798f53e`）；P6 四批全 DONE（P6-4 活体 16/16）；P7-2 安全并发 DONE；P7-1 ✅ DONE（用户拍板重冻 v2，`Plan1/19`：旧 173 171/173、留出 32 两枪 31/32+28/32 满足 v2 地板、难题 48 44/48≥41、活体 16 16/16、误诊 0）；P1-2 真栈联调 ✅（2026-11-25：definer 过程 `ops_manual_draft_plan`，提交 `8641b5f7`，PLAN_READY/同键重放/409 全通）**。
+> 日期：2026-11-20（P2-3 收口更新 2026-11-21；P7-1 收口更新 2026-11-23）。当前状态：**P0~P5 后端全部 DONE；P4-3/P5-2/P5-3/P5-4/P6-1 前端视图 2026-11-23 已交付（mall-admin-web `798f53e`）；P6 四批全 DONE（P6-4 活体 16/16）；P7-2 安全并发 DONE；P7-1 ✅ DONE（用户拍板重冻 v2，`Plan1/19`：旧 173 171/173、留出 32 两枪 31/32+28/32 满足 v2 地板、难题 48 44/48≥41、活体 16 16/16、误诊 0）；P1-2 真栈联调 ✅（2026-11-25：definer 过程 `ops_manual_draft_plan`，提交 `8641b5f7`，PLAN_READY/同键重放/409 全通）；F7 四页真数据读数 ✅（2026-11-25，API 级；P5-2 拓扑 live partial=Zipkin 不可用）**。
 
 ## 0. 状态图例
 
@@ -102,7 +102,7 @@
 |---|---|---|---|
 | P4-1 | **✅ DONE（2026-11-21）** | A7 下单幂等 + A8 发货超期 + 只读对账 job + DLQ 积压规则 | **三规则全有 SQL/HTTP 来源**（A7 同会员同商品 120s 幂等窗 SQL / A8 status=1 超 SLA SQL / E3 RabbitMQ 管理口只读 GET）；**只读**（dry-run sweep 零写 + 对账作业纯 reader）；**误报对照**（活体真库：A7 命中 13/对照 120、A8 命中 37/对照 0、E3 凭据缺省 skip=设计降级）；连带过三道注册表闸（冻结规则清单/场景注册表+H24~H26/语料 208）+ 语料三案剧本臂全绿；pytest **1221+33**（+8） |
 | P4-2 | **✅ 拍板件已出（2026-11-22，`Plan1/16`）+ P4-2b 积分账 ✅ DONE（2026-11-23 恢复轮）** | 通知 outbox + 积分明细账 + 物流缺口拍板 | **三项裁定**：积分明细账**可做**（用户已拍板做）⇒ **P4-2b ✅**（唯一入口 5 参化+旁路写明细+三调用方迁齐+IT 4 发全绿+变异 3红1绿+期初封账 DML #32 已执行且 **D5 命中 4→0**；恢复轮门禁 786 全绿；读数见本表上方 P4-2b 段与 schema-changes #32）；通知 outbox **不在范围**（缺产品语义层评审）；物流 **不在范围**（零数据源） |
-| P4-3 | ✅ DONE（2026-11-23） | 支付通道真实适配器 + 录制回放 + UI 通道档位（后端数据源 + 前端页） | **回放零凭据跑通**：`PayQueryChannel` 三实现（local 桩 / alipay 🔴未验 / replay 回放）+ 旁路录制钩子 + `GET /internal/ops/payments/channels` 档位登记口 + 响应增 `channel_tier`；门禁 786→**802**（+16）；IT 3 发端到端 + 变异恰红 2；alipay 适配器无落地副作用（与 `AlipayServiceImpl.query` 刻意不同）；**UI 已交付**（admin 代理 `295edf8b` + 页面 `798f53e`；真栈未跑）；读数见本文件 §5 与 `docs/api/payment-refund.md` §4.8 |
+| P4-3 | ✅ DONE（2026-11-23） | 支付通道真实适配器 + 录制回放 + UI 通道档位（后端数据源 + 前端页） | **回放零凭据跑通**：`PayQueryChannel` 三实现（local 桩 / alipay 🔴未验 / replay 回放）+ 旁路录制钩子 + `GET /internal/ops/payments/channels` 档位登记口 + 响应增 `channel_tier`；门禁 786→**802**（+16）；IT 3 发端到端 + 变异恰红 2；alipay 适配器无落地副作用（与 `AlipayServiceImpl.query` 刻意不同）；**UI 已交付**（admin 代理 `295edf8b` + 页面 `798f53e`；F7 真栈读数 2026-11-25 见 §6）；读数见本文件 §5 与 `docs/api/payment-refund.md` §4.8 |
 | P4-4 | ✅ DONE（2026-11-23） | 覆盖台账闭环 + CI 闸 | **动作面**（P1-4 就绪闸已盖：enabled 非只读 = 执行器 = 验证器 = 产品入口 14 条）+ **缺口 4 裁定关闭**（两条 reconcile 对账动作刻意无场景映射 = 人工发起，钉进 CI 防漂移）+ **规则面新闸** `test_ops_rule_coverage.py` 3 发（owner 非空 / source 合法且 sql 只读形状带词边界 / 缺口 4 登记事实）；pytest 1221→**1224**；owner 变异恰红 1；台账 `Plan1/13` §3 第 4 条 + 规则真源行同步 |
 
 ### P5 可观测与 UI
@@ -110,7 +110,7 @@
 | 批次 | 状态 | 内容 | 验收/证据 |
 |---|---|---|---|
 | P5-1 | ✅ DONE（2026-11-23） | `ops_trace_span` DDL（D92 #33）+ 从现有表派生 span | **表已建**（11 列/uk 三段/三账号授权形制与登记一致；D92 四步全过：备份 5 段/先登记后发/两栏验证/daily 保留）；**派生器** `app/ops_trace.py` 纯函数（五段词表，SKIPPED=终态推断/PENDING=未决/MISSING=矛盾态明示，⛔ 不造时间）+ `jobs/ops_trace_build.py`（UPSERT 幂等 + --dry-run 零写）；**真库活体**：完整单 4 OK+1 PENDING、关闭单 1 OK+4 SKIPPED、幂等复跑 written 不变（10 行/2 trace）；pytest 1224→**1230**（+6）；探针账号用完焚号；waterfall API 归 P5-2 |
-| P5-2 | ✅ 后端 DONE（2026-11-23）；页面已交付 | waterfall/topology API + 页面 | **waterfall API** = admin `GET /ops/observability/trace-spans/{kind}/{traceId}/waterfall`（kind 三枚举白名单 400 / 无派生行 404 TRACE_NOT_FOUND ⛔ 不回空列表假装查到 / duration_seconds Java 侧算秒任一端 NULL 即 null ⛔ 不编 0 / status_summary 非零键）；门禁 802→**805**（shape 3 发）+ IT 3 发（纵序/404/400，admin 真 HTTP 态口径）；变异（duration 短路）恰红 2；API 契约同步（ops-api.yaml +1 块 + 投影快照再生成，双向闸过）；**Connector/J 8 的 DATETIME getObject 回 LocalDateTime** 坑现证；**页面 `798f53e`**（派生瀑布 + trace 关系拓扑；null 耗时不补 0；404 与空 spans 分开）；真栈未跑 |
+| P5-2 | ✅ 后端 DONE（2026-11-23）；页面已交付 | waterfall/topology API + 页面 | **waterfall API** = admin `GET /ops/observability/trace-spans/{kind}/{traceId}/waterfall`（kind 三枚举白名单 400 / 无派生行 404 TRACE_NOT_FOUND ⛔ 不回空列表假装查到 / duration_seconds Java 侧算秒任一端 NULL 即 null ⛔ 不编 0 / status_summary 非零键）；门禁 802→**805**（shape 3 发）+ IT 3 发（纵序/404/400，admin 真 HTTP 态口径）；变异（duration 短路）恰红 2；API 契约同步（ops-api.yaml +1 块 + 投影快照再生成，双向闸过）；**Connector/J 8 的 DATETIME getObject 回 LocalDateTime** 坑现证；**页面 `798f53e`**（派生瀑布 + trace 关系拓扑；null 耗时不补 0；404 与空 spans 分开）；F7 真栈读数 2026-11-25 见 §6 |
 | P5-3 | ✅ DONE（2026-11-23） | Agent 运行详情：节点/工具 span、参数摘要、结果摘要、证据链；SSE `repair_plan_created` | **AGENT_RUN 域 span 派生**：`derive_workflow_run_spans`（run_create/run_overall + 步级 `step_{no}_{action}`，状态逐格映射 7 步态/5 run 态、映射外 MISSING 不猜；时间粒度=行级 create/update_time 窗口——工作流表无步级起止列，粒度取舍在派生器注释钉死不冒充精确计时）+ CLI `--run-id` 模式（父 span 两跳回填）+ **trace_kind 命名空间闸**（首版硬编码 ORDER 曾把 run 行插错域——真库现证后参数化+单测钉死，变异恰红）；pytest 1230→**1234**；真库活体：run 2（WF-20261024-X0BAJF71，RUNNING）派生 8 行 = 1 OK + 7 PENDING、父 id 回填 ✔、幂等复跑 written 不变；**SSE `repair_plan_created` 现证已在**（`ops_events.py:119` + 发点 `ops_diagnose.py:226`，本批零新写）；页面由既有 F3 诊断工作台承载（run/Agents/step_trace/证据/通信），`798f53e` 补 AGENT_RUN 派生瀑布入口，不重复造第二页 |
 | P5-4 | ✅ 后端面 + 修复页 DONE（2026-11-23） | 修复/执行页 5s 轮询或统一 SSE + “为什么修”面板 | **轮询源现证齐**：`GET /ops/workflows/{run_id}`（run+steps 全行带 update_time，`routes_ops.py:812`）+ admin `GET /ops/repair-plans/{planId}`（plan 行带 update_time + status_history + incident_no 关联，`OpsRepairPlanController.java:196/811`）+ 诊断域 SSE `GET /ops/diagnosis/{run_id}/events`（M7c）；**页面 `798f53e`**：修复详情打开且非终态 5s 只读重读 + 关闭/卸载即停 + “为什么修”四链（事件→诊断→证据→审计）；执行记录页保留无定时器（F4 判据不破）；**统一 SSE 工作流域 = 可选增强挂账**（`jobs/ops_workflow.py` 零 ops_events 引用现证——工作流步变更无事件流；轮询路线已满足验收故不属缺口） |
 
@@ -214,7 +214,7 @@
 - **落码**：`PayQueryChannel` 接口（`Fact` record + `name/tier/ensureUsable/query`，形制照退款侧 `RefundChannel`）+ 三互斥实现——`LocalStubPayQuery` 挂接口（线值 `local_stub` 保持，mall-ai 证据面兼容）、`AlipayPayQueryChannel` 真适配器（**无**落地副作用 + 成功旁路落录制件 `PayQueryRecorder`，档位=未验）、`RecordedReplayPayQueryChannel`（JSONL 录制件按 `order_sn` 精确回放，未命中 null 失败关闭）+ 样例回放件 `document/fixtures/pay-query-replay-sample.jsonl`（3 行）+ 控制器 `ObjectProvider` 选路（缺省=无通道=409 失败关闭）+ 响应加 `channel_tier` + **`GET /internal/ops/payments/channels` 档位登记口**（静态三行全集 + active 两字段，UI 页面的数据源）。
 - **读数**：门禁 **786→802 全绿**（新 16 发全默认档）；`PayQueryChannelEndpointIT` **3/3 / 51.6s**（回放命中含 `channel=replay`+`channel_tier=回放` / 档位登记三行 / 未命中 409 失败关闭）——**「不配真凭据跑通回放」达成**；变异证明（回放未命中改编造事实）**恰红 2**（端到端失败关闭发 + 单测 miss 发）；alipay 通道 ensureUsable 缺凭据抛 IllegalStateException、SDK 异常/响应不成功回 null（单测 4 发钉住，`isSuccess()` 读 subCode 空不空这一发现与退款侧夹具一致）。
 - **边界**：⛔ 支付宝三凭据不配（AGENTS 禁令照旧）⇒ alipay 通道档位=**未验**，翻「已验」须人工真凭据验证单独成批（照 `docs/api/payment-refund.md` §6.3 勾格纪律）；`alipay.refund.enabled=false` 照旧；本批零 DDL、零业务库写。
-- **挂账**：UI 通道档位**页面渲染**已交付（mall-admin-web `798f53e`；admin 只读代理 `295edf8b`）；真栈读数未跑——用户 2026-11-23 明确先不做真栈联调。
+- **挂账**：UI 通道档位**页面渲染**已交付（mall-admin-web `798f53e`；admin 只读代理 `295edf8b`）；F7 真栈读数 2026-11-25 见 §6。
 - **IT 合跑基线预期**：下次合跑 = 150 + `PointsLedgerIT` 4 + `PayQueryChannelEndpointIT` 3 = **157**，涨了写为什么。
 
 ### P4-4 覆盖台账闭环 + CI 闸（2026-11-23，✅ DONE——零 DDL/零业务库写/纯 Python 静态闸）
@@ -239,7 +239,7 @@
 - **落码**：admin `OpsObservabilityController` 增 `GET /ops/observability/trace-spans/{kind}/{traceId}/waterfall`（读 P5-1 的 `ops_trace_span`，裸 JDBC 与同文件形制一致）——kind 三枚举白名单（400 SPAN_KIND_INVALID）、无派生行 **404 TRACE_NOT_FOUND**（⛔ 不回空列表假装查到）、`duration_seconds` Java 侧算秒（任一端 NULL 即 null，⛔ 缺段不编 0）、`status_summary` 只出现非零键；静态整形函数（normalizeSpanKind/shapeWaterfall/statusSummary/durationSeconds）可单测。
 - **读数**：单测 `OpsTraceSpanWaterfallShapeTest` 3/3（kind 归一/双型 duration/整形透传+计数）；`OpsTraceSpanWaterfallIT` **3/3 / 47.3s**（纵序+耗时 / 404 / 400，admin 真 HTTP 态口径，AdminItAuthSeam 登录态）；变异（duration 短路）**恰红 2** 按字节还原；门禁 802→**805 全绿**；**API 契约双闸同步**（`ops-api.yaml` +1 块 + `ops-api.paths.generated.txt` 再生成——临时再生成测试跑完即删）。
 - **现证坑**：MySQL Connector/J 8 对 DATETIME 的 `getObject` 回 **LocalDateTime** 而非 Timestamp——duration 只认 Timestamp 会恒 null（IT 首跑现证，双型兼容+单测钉住）；admin 侧 `CommonResult.failed(code)` 走真 HTTP 态（与 portal 的 200+code 不同族）；`OpsRepairGateway` 的 precheck-secret 是无默认值 @Value（IT 要带占位）。
-- **交付**：页面已交付（mall-admin-web `798f53e`：派生瀑布 + trace 关系拓扑；null 耗时不补 0、404 与空 spans 分开）；真栈读数未跑（用户 2026-11-23 先不做）。
+- **交付**：页面已交付（mall-admin-web `798f53e`：派生瀑布 + trace 关系拓扑；null 耗时不补 0、404 与空 spans 分开）；F7 真栈读数 2026-11-25 见 §6。
 
 ### P5-3 Agent run span 化（2026-11-23，✅ DONE——零 DDL）
 
@@ -252,7 +252,7 @@
 
 - **盘点（一手现证）**：轮询路线的三个读口全在——`GET /ops/workflows/{run_id}`（run+steps 带 update_time）、admin `GET /ops/repair-plans/{planId}`（plan+status_history+incident_no）、诊断域 SSE events；「为什么修」链路 plan→incident→diagnoses/evidence/audit→action→verify_result 每跳都有现成读口（投影快照逐条对上）。「最后更新时间可见」的字段已在 payload。
 - **裁剪**：验收字面「5s 轮询**或**统一 SSE」⇒ 轮询路线已满足；修复页已交付 5s 只读重读 + 为什么修四链（`798f53e`）；「统一 SSE 工作流域」仍是可选增强挂账不排期（`jobs/ops_workflow.py` 现证零 ops_events 引用）——工作流步变更要进事件流需单独成批（事件发射 + SSE 口扩展），别塞进 P6。
-- **页面**（时间轴/父子/状态/耗时/更新时间展示）已交付（`798f53e`：派生瀑布 + 关系拓扑；真栈未跑）。
+- **页面**（时间轴/父子/状态/耗时/更新时间展示）已交付（`798f53e`：派生瀑布 + 关系拓扑；F7 真栈读数 2026-11-25 见 §6）。
 
 ### P6-1 修复计划 dry-run（2026-11-23，✅ 后端 DONE——零 DDL；UI 影响预览已交付）
 
@@ -318,6 +318,8 @@
 > 真栈链路：admin→mall-ai 的 JDK HttpClient 默认 HTTP/2，uvicorn 拒 h2c Upgrade ⇒ 人工建计划 400；已修 `MallAiOpsClient` 固定 HTTP/1.1（`7dbabf13`，测试 3/3，门禁 **813**）。
 > 原阻塞已解除：新增 definer 过程 `ops_manual_draft_plan`，定义者补 9 列 INSERT（G-102 同形），运行账号只有 SELECT + EXECUTE；mall-ai 改 CALL。原生真栈 plan 76 创建/重放/409 全通；审批字段为空、零执行；D92 备份/结构/授权/内容对账见 `schema-changes.md` #34。P1-2 真栈 ✅。
 > 测试事件已清理；admin/mall-ai 已停；原生 MySQL/Nacos/Redis/RabbitMQ 保留运行；`8081` 有非本轮监听未动。
+
+> **2026-11-25 F7 四页真数据读数（API 级；浏览器未点）**：P4-3 admin→portal 返回 3 行通道，`active=local_stub`、档位「桩」；P5-2 ORDER 13 `201809150102000002` 派生 5 span（OK 2 / PENDING 3，partial=false），拓扑 order 9000035 真实 3 条关系行 / 6 条 trace 摘要（Zipkin 不可用 ⇒ partial=true、availability=unavailable）；P5-4 plan 78 = `PLAN_READY` / `close_paid_order` / incident_no，前置 3 / 状态轨迹 1 / 证据 1 / 审计 2 / 诊断 run 0；P6-1 dry-run `supported=true` / `readonly=true` / affected 1 / before 1 / after status 4，plan status **1→1**、审计 **2→2**（零写）。测试数据清理后 plan 23 / incident 82，plan 78、incident 8245、派生 span 均 0；真实 trace_link 29 保留。admin/portal/mall-ai 已停，原生中间件保留运行；**5s 轮询计时与浏览器点击未做**（轮询由前端单测覆盖）。
 
 ### P2-3 收口（2026-11-21 已完成，读数见 `评测指标/16`）
 1. 旧 173/32 分片跑完 → 合并 → 过 §3.1 不回退闸（不过即停，不烧硬题预算）。
