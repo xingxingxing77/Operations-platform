@@ -28,6 +28,10 @@ import java.util.Map;
 public class MallAiOpsClient {
 
     private final HttpClient http = HttpClient.newBuilder()
+            // 🔴 真栈现证（2026-11-25）：uvicorn 只收 HTTP/1.1，JDK 默认 HTTP/2 会先发 h2c Upgrade
+            // ⇒ uvicorn 回 “Unsupported upgrade request / Invalid HTTP request”（400 空体）。
+            // 固定 1.1 后 P1-2 人工建计划代理才能走通；⛔ 别改回默认。
+            .version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(5)).build();
     /** tracing 未启用时 Bean 可能是 NOOP；只在真有上下文时写 header（⛔ 编 ID）。 */
     @Autowired(required = false)

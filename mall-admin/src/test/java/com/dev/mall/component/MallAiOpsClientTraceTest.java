@@ -32,11 +32,13 @@ class MallAiOpsClientTraceTest {
     private HttpServer server;
     private String baseUrl;
     private final AtomicReference<String> header = new AtomicReference<>();
+    private final AtomicReference<String> protocol = new AtomicReference<>();
 
     @BeforeEach
     void startServer() throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/ops/workflows", exchange -> {
+            protocol.set(exchange.getProtocol());
             header.set(exchange.getRequestHeaders().getFirst("traceparent"));
             byte[] body = "{\"code\":200,\"message\":\"OK\",\"data\":{}}".getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
@@ -81,5 +83,15 @@ class MallAiOpsClientTraceTest {
 
         assertThat(header.get()).isNull();
         assertThat(client.traceparent()).isNull();
+    }
+
+    @Test
+    @DisplayName("真栈现证：admin→mall-ai 固定 HTTP/1.1（uvicorn 不接 h2c Upgrade）")
+    void usesHttp11() throws Exception {
+        MallAiOpsClient client = new MallAiOpsClient(baseUrl, "token");
+
+        client.list("ops.admin");
+
+        assertThat(protocol.get()).isEqualTo("HTTP/1.1");
     }
 }
