@@ -3748,4 +3748,3 @@ M-B（建表脚本回退全表唯一）⇒ 上述两格 ERROR（`Duplicate entry
 **原生真栈**：admin→mall-ai HTTP/1.1（`7dbabf13`）→ `POST /ops/incidents/{no}/repair-plans`：plan 76 创建 **200 / status=1 PLAN_READY / 审批字段 NULL / audit_written=true**；同 Idempotency-Key 重放仍 **76 / replayed=true**；新键重复提交 **409 ACTIVE_PLAN_EXISTS**；数据库审计 2 条。未审批、未执行任何修复动作。
 
 **环境**：admin/mall-ai 已停；原生 MySQL/Nacos/Redis/RabbitMQ 保留运行；Docker `cm-*` 已停、`bk-*` 全 Exited；`8081` 有非本轮监听未动；未 push。
-
