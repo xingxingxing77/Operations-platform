@@ -147,7 +147,8 @@ def pick_sample(corpus) -> list:
 
 
 async def run_cloud_case(case, corpus, llm, allowed, max_tokens, diag: dict | None = None,
-                         *, max_followup_rounds: int = 3, call_gate: ModelCallGate | None = None):
+                         *, max_followup_rounds: int = 3, call_gate: ModelCallGate | None = None,
+                         length_retry_max_output: int = 0):
     """与 run_case_offline 逐段同形,唯一差异:执行器=真模型(替身⛔被替换的禁令针对的是
     `executor_wrap` 这个观测接缝;真模型臂走 PREREG 形制的独立跑法,判分器/工具面不动)。
     `diag` 回传 meter:用例抛错时外层拿得到内层病因(生产侧只报 "analyst 调用失败：RuntimeError",
@@ -161,6 +162,13 @@ async def run_cloud_case(case, corpus, llm, allowed, max_tokens, diag: dict | No
     if diag is not None:
         diag["meter"] = meter
     executor = meter.wrap(ops_job.stream_text_executor(llm, max_tokens=max_tokens))
+    if length_retry_max_output > 0:
+        # R4c：评测工装也走同一套截断重试；重试重建 executor 并重新计费/计数。
+        executor = ops_job.call_with_length_retry(
+            executor,
+            lambda mt: meter.wrap(ops_job.stream_text_executor(llm, max_tokens=mt)),
+            lambda: llm.last_finish_reason,
+            length_retry_max_output)
     if call_gate is not None:
         executor = call_gate.wrap(executor)
     if case.coordinator_overreach:
@@ -325,6 +333,15 @@ async def main() -> int:
     # P2-3：评测工装默认值对齐生产可起草集（排除 4 个只读旗标动作）
     allowed = frozenset(ops_actions.draftable_action_names())
     sample = list(corpus.cases) if run_all else pick_sample(corpus)
+    case_ids_arg = (sys.argv[sys.argv.index("--case-ids") + 1]
+                    if "--case-ids" in sys.argv else None)
+    if case_ids_arg:
+        wanted = [x.strip() for x in case_ids_arg.split(",") if x.strip()]
+        by_id = {c.case_id: c for c in corpus.cases}
+        missing_ids = [x for x in wanted if x not in by_id]
+        if missing_ids:
+            raise SystemExit(f"--case-ids 里有语料中不存在的案：{missing_ids}")
+        sample = [by_id[x] for x in wanted]
     if limit:
         sample = sample[:limit]
     if shard:
@@ -374,6 +391,7 @@ async def main() -> int:
         "repo_git_head": head, "rounds": rounds,
         "allowed_actions": sorted(allowed), "corpus": str(corpus_path),
         "max_model_call_concurrency": concurrency,
+        "length_retry_max_output": settings.ops_diag_length_retry_max_output,
         "cost_cap_cny": str(cost_cap), "cost_estimate_cny": None,
         "sample_sha256": digest, "sample_ids": sample_ids, "rows": resumed_rows,
         "rule_arm": [arm_rule(c, allowed) for c in sample] if rule_arm else [],
@@ -396,7 +414,8 @@ async def main() -> int:
         try:
             row = await run_cloud_case(case, corpus, llm, allowed,
                                        settings.ops_diag_max_output_tokens, diag,
-                                       max_followup_rounds=rounds, call_gate=call_gate)
+                                       max_followup_rounds=rounds, call_gate=call_gate,
+                                       length_retry_max_output=settings.ops_diag_length_retry_max_output)
             row["http_429"] = diag.get("meter").http_429 if diag.get("meter") else 0
             row["error"] = None
             row["repo_git_head"] = head

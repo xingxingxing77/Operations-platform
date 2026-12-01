@@ -35,11 +35,21 @@ class OpsPreconditionEvaluatorIT {
 
     private static DriverManagerDataSource dataSource;
     private static OpsPreconditionEvaluator evaluator;
+    private static boolean startedContainer;
+
+    /** 外部库逃生门：Testcontainers 不可用时用 `IT_MYSQL_URL` 指向手工起的 MySQL。 */
+    private static final String EXTERNAL_URL = System.getenv("IT_MYSQL_URL");
 
     @BeforeAll
     static void provision() throws Exception {
-        MYSQL.start();
-        dataSource = new DriverManagerDataSource(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
+        if (EXTERNAL_URL != null && !EXTERNAL_URL.isBlank()) {
+            dataSource = new DriverManagerDataSource(EXTERNAL_URL,
+                    System.getenv("IT_MYSQL_USER"), System.getenv("IT_MYSQL_PASSWORD"));
+        } else {
+            MYSQL.start();
+            startedContainer = true;
+            dataSource = new DriverManagerDataSource(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
+        }
         try (Connection c = dataSource.getConnection(); Statement st = c.createStatement()) {
             st.execute("CREATE TABLE oms_order (id BIGINT PRIMARY KEY, status INT, delete_status INT,"
                     + " payment_time DATETIME NULL, confirm_status INT DEFAULT 0, receive_time DATETIME NULL,"
@@ -58,7 +68,7 @@ class OpsPreconditionEvaluatorIT {
 
     @AfterAll
     static void teardown() {
-        if (MYSQL.isRunning()) {
+        if (startedContainer && MYSQL.isRunning()) {
             MYSQL.stop();
         }
     }
