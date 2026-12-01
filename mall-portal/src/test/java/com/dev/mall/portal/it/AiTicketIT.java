@@ -159,7 +159,7 @@ class AiTicketIT {
 
     // ===== 响应契约字段 =====
     @Test
-    @DisplayName("🔴 J2：响应四字段逐字符合契约，且票是内存态（expiresIn=300、sessionId 服务端权威、scope=[chat,search]）")
+    @DisplayName("🔴 J2：响应四字段逐字符合契约，且票是内存态（expiresIn=300、sessionId 服务端权威、scope=[search]）")
     void contractFieldsAreExact() throws Exception {
         String token = login(USER_A);
         JsonNode data = dataOf(exchange(token));
@@ -169,12 +169,12 @@ class AiTicketIT {
         // scope 是 JSON 数组，而 ArrayNode.asText() 恒回空串
         // （ContainerNode.asText() { return ""; }，jackson-databind 2.x 源码），
         // 所以不能对数组整体 asText 比较。契约面本来就是数组（AiTicketResult.scope: string[]）。
-        // 数组固定两档：chat 与 search（mall-search 的 GET /aiSearch 转发 mall-ai /retrieval/search 时用）；
-        // 逐位断言是刻意的 —— 用 contains 就抓不到「两条顺序颠倒」这类契约漂移。
+        // 数组固定一档：search（mall-search 的 GET /aiSearch 转发 mall-ai /retrieval/search 时用）；
+        // chat 档随 D114 对话链剔除收窄（AiTicketService 注释已登记），验票侧对多余 scope 的容忍度不变。
+        // 逐位断言是刻意的 —— 用 contains 就抓不到「顺序颠倒」这类契约漂移。
         assertThat(data.path("scope").isArray()).as("scope 契约是数组").isTrue();
-        assertThat(data.path("scope").size()).isEqualTo(2);
-        assertThat(data.path("scope").get(0).asText()).isEqualTo("chat");
-        assertThat(data.path("scope").get(1).asText()).isEqualTo("search");
+        assertThat(data.path("scope").size()).isEqualTo(1);
+        assertThat(data.path("scope").get(0).asText()).isEqualTo("search");
         String sessionId = data.path("sessionId").asText();
         assertThat(sessionId).as("服务端权威 sessionId 要是个 UUID 形状").matches(UUID_RE);
 

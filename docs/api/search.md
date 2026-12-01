@@ -257,7 +257,7 @@ mvn -o -pl mall-search test "-Dtest=SearchEsChainIT" "-Dtest.excludedGroups=" "-
 > 网关白名单：`/mall-search/aiSearch`（`mall-gateway/src/main/resources/application.yml`）—— **匿名可达是刻意的**。
 
 - **契约**：`GET /aiSearch?query=<非空>&corpus=product|faq|comment&pageNum=1&pageSize=10`，
-  可选请求头 `X-AI-Ticket`（会员从 `POST /mall-portal/member/ai/ticket` 换，**M4 A2 起该票的 scope 是 `["chat","search"]`**，见 `docs/api/ai.md` §1）。
+  可选请求头 `X-AI-Ticket`（会员从 `POST /mall-portal/member/ai/ticket` 换，**D114 剔对话链后该票的 scope 是 `["search"]`**，见 `docs/api/ai.md` §1）。
 - **返回**：`CommonResult<AiSearchResult>`，`data{fallback, reason, traceId, corpus, hits[], list[], total, pageNum, pageSize}`。
   降级时**另带响应头** `X-AI-Fallback: true`（头与字段同义、同时给）。
   **谁调它**：H5 搜索页只在「有关键词 + 默认排序 + 有票」时用它（其余情况走 `/esProduct/search`，理由见 `docs/api/ai.md` §9 的「调用方与路由」）。

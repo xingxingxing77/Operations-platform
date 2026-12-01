@@ -1,7 +1,7 @@
 # 测试门禁与回归网（阶段六）
 > 🔴 **2026-11-08 剔除对话链（见 `docs/decisions.md` D114）**：mall-ai 的 `/chat/stream` 与客服/导购对话图已整体摘除。
 > 本文正文中凡涉及对话流端点、golden_set、nightly chat/marketing/rerank_l2 臂的小节（如限流端点档、AI 质量基线章）都是**当时的事实**，历史行照旧保留；
-> 现行读数：mall-ai pytest **1097 passed + 33 skipped**（2026-11-08 实测 26.24s），门禁 **786**（同日实测，见 D114），IT 合跑 628 照引待下枪校准。
+> 现行读数：mall-ai pytest **1247 passed + 33 skipped**（2026-11-25 真栈批实测），门禁 **813**（2026-11-25 实跑，见 `Plan1/20`），IT 合跑 **642 / 104 类**（2026-12-01 真跑，见 §160）。
 
 > 状态：**T0 容器冒烟门禁已跑通**（2026-09-20 20:13，`ContainerSmokeIT` 4/4 全绿，32.26s）；**Q5-a 已把守卫 SQL 与 `@Transactional` 回滚语义收进网**（2026-09-22 00:43~00:5x，10 条，见 §12）；B6 MockMvc 链路 ✅（Q5-b）、秒杀服务级并发 A/B/E ✅（Q5-d + Q5-g）、支付回调幂等的服务级判据 ✅（Q5-h，§18）、`seckill.enabled=false` 开关格 ✅（Q5-h）、**`reconcile` 不回退（G）✅（Q5-i，§19）**⇒ **IT 网内 39 条、八类合跑 43/43、默认门禁 50**（⚠️ 这三个数是 **2026-09-22 05:5x Q5 收口时**的历史读数，照抄会误判：**现行门禁 = 72**（§1 表，17:33:42 实测）；IT 按注解现算 46 条/8 类但**未实跑确认** ⇒ 以 M0 收口实跑的新值为准，口径与逐类明细见 `plan/automation-queue.md` 状态头 `next_run_hint`），**Q5 四个步骤全部进网并已在队列勾上「完成」**。⚠️ **勾上不等于全测**：网外共**六块**（MQ 真实投递→消费端回补、三个 `@Scheduled` 真触发、网关侧 401/CORS/429、ES/MinIO 链路、`releaseSkuStockLock`/`updateSkuStock` 无 WHERE 守卫（B4 有意未改）、Redis 活动额度 CAS（移交项））—— 逐条与「为什么不在网内」见 §5 末的表（Q6 于 08:0x 补齐）。
 > 位置：`mall-portal/src/test/java/com/dev/mall/portal/it/`，夹具脚本直接用仓库里的 `document/sql/*.sql`，**不复制一份进 test resources**。
@@ -3748,3 +3748,16 @@ M-B（建表脚本回退全表唯一）⇒ 上述两格 ERROR（`Duplicate entry
 **原生真栈**：admin→mall-ai HTTP/1.1（`7dbabf13`）→ `POST /ops/incidents/{no}/repair-plans`：plan 76 创建 **200 / status=1 PLAN_READY / 审批字段 NULL / audit_written=true**；同 Idempotency-Key 重放仍 **76 / replayed=true**；新键重复提交 **409 ACTIVE_PLAN_EXISTS**；数据库审计 2 条。未审批、未执行任何修复动作。
 
 **环境**：admin/mall-ai 已停；原生 MySQL/Nacos/Redis/RabbitMQ 保留运行；Docker `cm-*` 已停、`bk-*` 全 Exited；`8081` 有非本轮监听未动；未 push。
+
+## 160. 2026-12-01 · P0-1 三模块 IT 合跑真数（642 / 104 类；两处红点归因后复核全绿）
+
+**命令**（低内存档；Docker 引擎自起、原生 MinIO 9000 在位、`mall-common/mall-mbg` 先 install）：
+`mvn -o -fae -pl mall-portal,mall-search,mall-admin test -Dtest=*IT -Dtest.excludedGroups= -Dsurefire.failIfNoSpecifiedTests=false -DargLine="-Xmx448m -XX:MaxMetaspaceSize=224m -XX:ReservedCodeCacheSize=32m -Xss512k -XX:+UseSerialGC -Dspring.test.context.cache.maxSize=1 -Djdk.attach.allowAttachSelf=true -Dfile.encoding=UTF-8"`
+
+**读数（首枪，约 10:19~11:20，`Total time: 01:01 h`）**：`Tests run: 642, Failures: 1, Errors: 17, Skipped: 0`；逐模块 XML：portal **384（F1）**、search **5**、admin **253（E17）**。三法交叉：Maven 日志 Results = surefire XML = **642**；源码 `*IT.java` 类集合 = 报告类集合 = **104**（漏报/多报均 0）。
+
+**红点①（admin 17E，环境因）**：`ActionRegistryIT` 上下文初始化失败，根因 `CertificateNotYetValidException: NotBefore: Tue Dec 01 10:31:41 CST 2026` —— 测试库容器的 TLS 证书时钟比 JVM 快数秒（Docker 虚拟机冷启动后的时钟偏移）。单类复跑 **17/17 绿 / BUILD SUCCESS / 44.44 s**。
+
+**红点②（portal 1F，过期断言，非产品缺陷）**：`AiTicketIT.contractFieldsAreExact` 期望会员票 `scope=[chat,search]`，实际 1 档。代码侧 D114 已登记收窄（`AiTicketService` 会员票只带 `search`，chat 档随对话链剔除）；测试与两处契约文档（`docs/api/ai.md` §1、`docs/api/search.md`）未跟改 ⇒ 已修断言与文档，单类复跑 **7/7 绿 / 53.88 s**。
+
+**基线**：628（2026-10-28 R9）→ **642 / 104 类**（+14 条 +2 类）；本枪首过 624 + 复核 18 = 642 全绿。未 push。
