@@ -19,10 +19,10 @@ public class SpringTaskConfig {
      * 本模块五个 {@code @Scheduled} 方法会共用一条线程：一个慢任务（订单超时取消扫描）
      * 能把秒杀 60 秒兜底撤单扫描饿死——而那个扫描是消息中间件不可用时唯一的订单回补路径。
      *
-     * <p>池大小等于当前 {@code @Scheduled} 方法数（5：评论扫描 / 订单超时取消 /
+     * <p>池大小等于当前 {@code @Scheduled} 方法数（6：评论扫描 / 订单超时取消 / 自动确认收货 /
      * 秒杀预热 / 秒杀撤单扫描 / 秒杀校对扫描），保证任一方法不再阻塞其它方法。
      * 不要调回 1（那等于回到饿死状态）；新增 {@code @Scheduled} 方法时要同步把池大小加 1
-     * （{@code SpringTaskConfigSchedulerTest} 断言该值为 5）。
+     * （{@code SpringTaskConfigSchedulerTest} 断言该值为 6）。
      *
      * <p>并发边界（随池一起引入）：五个任务从原来的串行变为可能并行，相互关系已确认无写冲突——
      * 秒杀校对在开窗期内只上报不写入；秒杀撤单扫描与订单超时扫描按 {@code order_type} 处理不同订单，互不相交；
@@ -32,7 +32,7 @@ public class SpringTaskConfig {
     @Bean
     public ThreadPoolTaskScheduler taskScheduler() {
         ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
-        scheduler.setPoolSize(5);
+        scheduler.setPoolSize(6);
         scheduler.setThreadNamePrefix("mall-task-");
         scheduler.setWaitForTasksToCompleteOnShutdown(true);
         scheduler.setAwaitTerminationSeconds(30);

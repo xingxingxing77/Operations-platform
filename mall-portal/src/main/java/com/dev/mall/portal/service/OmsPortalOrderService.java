@@ -109,6 +109,12 @@ public interface OmsPortalOrderService {
     void confirmReceiveOrder(Long orderId);
 
     /**
+     * 自动确认收货（R3）：扫描超过 {@code oms_order.auto_confirm_day} 的已发货订单，逐单 CAS 推进到已收货。
+     * 售后在途、未到期、并发被抢的单跳过；返回实际推进的单数。
+     */
+    int autoConfirmReceive(int limit);
+
+    /**
      * 分页获取用户订单
      */
     CommonPage<OmsOrderDetail> list(Integer status, Integer pageNum, Integer pageSize);

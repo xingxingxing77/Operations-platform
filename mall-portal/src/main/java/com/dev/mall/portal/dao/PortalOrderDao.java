@@ -96,6 +96,18 @@ public interface PortalOrderDao {
     int casRepairReceiveStatus(@Param("orderId") Long orderId);
 
     /**
+     * 自动确认收货候选（R3）：已发货、超过 {@code auto_confirm_day}、无在途售后（status IN (0,1)）。
+     * 只返回订单 id；逐单 CAS 时会把售后排除再判一次，避免候选与更新之间的并发窗口。
+     */
+    List<Long> selectAutoConfirmCandidates(@Param("limit") int limit);
+
+    /**
+     * 自动确认收货单行 CAS（R3）：谓词与候选同源（status=2 + 未软删 + 无在途售后），
+     * 0 行 = 并发已抢 / 状态不符 / 售后在途，调用方跳过该单不当失败。
+     */
+    int casAutoConfirmReceive(@Param("orderId") Long orderId);
+
+    /**
      * 逐单库存偏差复算用的唯一一条读：这单的账面行 + 订单自身的状态两列。
      *
      * <p>{@code FROM oms_order LEFT JOIN oms_order_item} —— 驱动表是订单不是行，所以：

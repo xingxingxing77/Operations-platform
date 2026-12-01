@@ -213,6 +213,10 @@ mall:
     timeout-cancel:
       enabled: false #普通订单超时取消的兜底定时器；dev/prod 各自置 true。IT 走的是这份基线 ⇒ 断言中途不会有第三条路径在扫全站
       cron: "0 0/10 * ? * ?" #每 10 分钟一轮；只扫普通订单（order_type 0/NULL），秒杀单归 SeckillPreheatTask 的 60 秒扫描
+    auto-confirm:
+      enabled: false #自动确认收货（R3）：默认关，fail-safe；dev 置 true
+      cron: "0 30 2 * * ?" #每天 02:30 扫一轮
+      limit: 200 #单轮最多处理单数
   trade-event:
     # 🔴 MO-D104-7b 支付域事件台账（兼事务性 Outbox）的总闸，**基线故意 false**：关掉 ⇒ TradeEventRecorder 首行短路，
     #   paySuccess 的既有三条副作用与四条入账入口的行为逐字回到改前（细化稿 §6 决策 D6 + §8 代码面回滚 + 判据 T1 对照组）。

@@ -52,6 +52,8 @@ public class TradeFactRecorder {
     public static final String SOURCE_CANCEL_MQ = "cancel-mq";
     public static final String SOURCE_SECKILL_CANCEL_MQ = "seckill-cancel-mq";
     public static final String SOURCE_MEMBER_RECEIVE = "member-receive";
+    /** R3 自动确认收货：与会员手点区分来源，⛔ 不冒用 member-receive。 */
+    public static final String SOURCE_AUTO_CONFIRM = "auto-confirm";
     public static final String SOURCE_AFTER_SALE = "return-apply";
 
     private static final String INSERT_SQL =

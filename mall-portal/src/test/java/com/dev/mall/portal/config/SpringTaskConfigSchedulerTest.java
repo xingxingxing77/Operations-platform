@@ -12,11 +12,11 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 验证五个 {@code @Scheduled} 定时任务不共用单线程调度池。
+ * 验证六个 {@code @Scheduled} 定时任务不共用单线程调度池。
  *
  * <p>改前 {@code SpringTaskConfig} 只有 {@code @EnableScheduling}，Spring Boot 默认调度池只有 1 条线程，
  * 一个慢任务（订单超时取消）就能把秒杀 60 秒兜底撤单任务（消息队列故障时唯一的补单手段）饿死。
- * 本测试分两部分：① 配置断言 —— 池大小等于 {@code @Scheduled} 方法数（当前为 5）；
+ * 本测试分两部分：① 配置断言 —— 池大小等于 {@code @Scheduled} 方法数（当前为 6）；
  * ② 行为断言 —— 用栅栏要求两枚任务同时开跑，单线程池下第二枚永远等不到线程，这条必然失败（即饿死本身）。
  *
  * <p>不启动容器：直接用 {@code AnnotationConfigApplicationContext}（不走 Boot 自动装配，
@@ -25,15 +25,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SpringTaskConfigSchedulerTest {
 
     @Test
-    @DisplayName("A18 配置格：调度器必须是自定义池（core=5 = @Scheduled 方法数），不是缺省单线程")
+    @DisplayName("A18 配置格：调度器必须是自定义池（core=6 = @Scheduled 方法数），不是缺省单线程")
     void schedulerPoolMatchesScheduledMethodCount() {
         try (AnnotationConfigApplicationContext ctx =
                      new AnnotationConfigApplicationContext(SpringTaskConfig.class)) {
             ThreadPoolTaskScheduler scheduler = ctx.getBean(ThreadPoolTaskScheduler.class);
 
             assertThat(scheduler.getScheduledThreadPoolExecutor().getCorePoolSize())
-                    .as("池大小须等于 @Scheduled 方法数（现为 5）；新增定时任务要同步改并重跑本判据")
-                    .isEqualTo(5);
+                    .as("池大小须等于 @Scheduled 方法数（现为 6）；新增定时任务要同步改并重跑本判据")
+                    .isEqualTo(6);
         }
     }
 

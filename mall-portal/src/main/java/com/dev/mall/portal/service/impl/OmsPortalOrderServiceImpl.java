@@ -844,6 +844,34 @@ public class OmsPortalOrderServiceImpl implements OmsPortalOrderService {
     }
 
     /**
+     * 自动确认收货（R3）：候选由 PortalOrderDao.xml 只读选出（含售后排除），逐单 CAS 再判一次售后，
+     * 成功后按手动收货同形写一条 receive 事实（来源 auto-confirm）。
+     */
+    @Override
+    public int autoConfirmReceive(int limit) {
+        java.util.List<Long> candidates = portalOrderDao.selectAutoConfirmCandidates(limit);
+        int done = 0;
+        for (Long orderId : candidates) {
+            OmsOrder order = orderMapper.selectByPrimaryKey(orderId);
+            if (order == null) {
+                continue;
+            }
+            if (portalOrderDao.casAutoConfirmReceive(orderId) == 0) {
+                continue;   // 并发已抢 / 状态不符 / 候选后被建售后：跳过，不当失败
+            }
+            done++;
+            tradeFactRecorder.recordOrderStage("receive",
+                    com.dev.mall.portal.component.TradeFactRecorder.FLOW_NORMAL,
+                    orderId, order.getOrderSn(), order.getOrderSn(),
+                    com.dev.mall.portal.component.TradeFactRecorder.STATE_SUCCEEDED,
+                    new Date(),
+                    com.dev.mall.portal.component.TradeFactRecorder.SOURCE_AUTO_CONFIRM,
+                    com.dev.mall.portal.component.TradeFactRecorder.payload("status_after", 3));
+        }
+        return done;
+    }
+
+    /**
      * 当前会员各状态订单数量：返回 all 与 unpaid/unshipped/received/done/closed 各档，没有订单的档为 0。
      */
     @Override

@@ -165,4 +165,32 @@
           AND status = 2
           AND delete_status = 0
     </update>
+
+    <!-- R3 自动确认收货：候选只读。售后排除必须与 CAS 同源（见下一条），
+         否则「候选选中后秒级新建售后」会在 CAS 时被写成已收货。 -->
+    <select id="selectAutoConfirmCandidates" resultType="java.lang.Long">
+        SELECT o.id
+        FROM oms_order o
+        WHERE o.status = 2
+          AND IFNULL(o.delete_status, 0) = 0
+          AND o.delivery_time IS NOT NULL
+          AND o.delivery_time &lt;= DATE_SUB(NOW(), INTERVAL o.auto_confirm_day DAY)
+          AND NOT EXISTS (SELECT 1 FROM oms_order_return_apply r
+                          WHERE r.order_id = o.id AND r.status IN (0, 1))
+        ORDER BY o.id
+        LIMIT #{limit}
+    </select>
+
+    <!-- R3 自动确认收货 CAS：售后排除再判一次（并发窗口），0 行 = 跳过该单。 -->
+    <update id="casAutoConfirmReceive">
+        UPDATE oms_order o
+        SET o.status = 3,
+            o.confirm_status = 1,
+            o.receive_time = NOW()
+        WHERE o.id = #{orderId}
+          AND o.status = 2
+          AND IFNULL(o.delete_status, 0) = 0
+          AND NOT EXISTS (SELECT 1 FROM oms_order_return_apply r
+                          WHERE r.order_id = o.id AND r.status IN (0, 1))
+    </update>
 </mapper>

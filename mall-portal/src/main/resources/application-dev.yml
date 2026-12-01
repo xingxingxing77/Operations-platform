@@ -22,5 +22,7 @@ mall:
       enabled: true #dev 才注册模拟支付与全站超时取消入口，联调的下单→支付→超时取消链路依赖它
     timeout-cancel:
       enabled: true #普通订单超时取消的兜底定时器：dev 也要开，否则「联调跑通的取消链路」只覆盖到消息没丢的那些单
+    auto-confirm:
+      enabled: true #自动确认收货：dev 开，便于联调完整订单生命周期
   refund:
     channel: local #🔴 本地桩，钱不会真的出去（每次退款打一条【通道未验】warn）：三样支付宝凭据先不配的前提下把「执行→回填→查单」跑通。真通道留着，prod 不配这行就是 alipay
