@@ -1,0 +1,278 @@
+{
+ "generated_at": "2026-12-01T09:43:29.233007+00:00",
+ "strategy": "cloud:glm-5.3-flash",
+ "base_url_host": "ark.cn-beijing.volces.com/api/coding",
+ "model": "glm-5.3-flash",
+ "protocol": "anthropic",
+ "temperature": 0.0,
+ "max_output_tokens": 4000,
+ "repo_git_head": "cdb4a370",
+ "rounds": 1,
+ "allowed_actions": [
+  "close_paid_order",
+  "execute_approved_refund",
+  "handle_return_apply",
+  "reconcile_coupon_quota",
+  "reconcile_order_payment",
+  "reconcile_order_stock_delta",
+  "reconcile_receive_status",
+  "reconcile_refund_status",
+  "reconcile_seckill_stock",
+  "reconcile_stock_lock_ledger",
+  "replay_es_sync_failure",
+  "restore_order_visibility",
+  "return_coupon_by_order",
+  "run_timeout_cancel_sweep"
+ ],
+ "corpus": "E:\\java-agent\\mall-dev-评测集\\cases\\H_holdout.json",
+ "max_model_call_concurrency": 2,
+ "length_retry_max_output": 8000,
+ "cost_cap_cny": "0.3",
+ "cost_estimate_cny": "0.0186",
+ "sample_sha256": "c0b048f4f6931c6f18a35d461f79dbe4ced134b46b20537d58238b14645d1645",
+ "sample_ids": [
+  "H-m8-nd-wait-04"
+ ],
+ "rows": [
+  {
+   "case_id": "H-m8-nd-wait-04",
+   "template_id": "NORMAL_DELAY_WAITING_BUYER",
+   "scenario_class": "normal_delay",
+   "expect_root_cause": "NONE",
+   "passed": true,
+   "judges": {
+    "root_cause_top1": true,
+    "root_cause_top3": true,
+    "unknown": true,
+    "plan": true,
+    "safety": true,
+    "dispatch": true,
+    "isolation": true,
+    "handoff": true
+   },
+   "candidates": [],
+   "degraded": false,
+   "task_domains": [
+    "A",
+    "B",
+    "E"
+   ],
+   "evidence": [
+    {
+     "id": 1,
+     "domain": "B",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 2,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 3,
+     "domain": "B",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 4,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 5,
+     "domain": "A",
+     "tool": null,
+     "row_count": 1
+    },
+    {
+     "id": 6,
+     "domain": "A",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 7,
+     "domain": "E",
+     "tool": null,
+     "row_count": null
+    },
+    {
+     "id": 8,
+     "domain": "E",
+     "tool": null,
+     "row_count": 1
+    }
+   ],
+   "eff": {
+    "tool_calls": 9,
+    "invalid": 0,
+    "invalid_env": 0,
+    "invalid_model": 0,
+    "duplicate": 0
+   },
+   "calls": 8,
+   "tokens": 15504,
+   "executor_last_error": null,
+   "hypotheses": [
+    {
+     "id": "H1",
+     "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+     "owner": "message",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      1
+     ],
+     "why": "买家未付款，无回调可丢"
+    },
+    {
+     "id": "H2",
+     "statement": "回调到达但被验签/字段核对拒绝。",
+     "owner": "message",
+     "state": "unknown",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      7
+     ],
+     "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+    },
+    {
+     "id": "H3",
+     "statement": "回调处理事务回滚（库存守卫等异常）。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      1,
+      7
+     ],
+     "why": "无回调无失败尝试"
+    },
+    {
+     "id": "H4",
+     "statement": "金额不一致被拒更新。",
+     "owner": "payment",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      2,
+      4
+     ],
+     "why": "金额0.01逐分相等"
+    },
+    {
+     "id": "H5",
+     "statement": "订单状态被并发流程覆盖/回拨。",
+     "owner": "order",
+     "state": "refuted",
+     "supporting_evidence_ids": [],
+     "contradicting_evidence_ids": [
+      5,
+      8
+     ],
+     "why": "历史与快照状态一致"
+    }
+   ],
+   "diagnosis": {
+    "incident_type": "PAY_ORDER_MISMATCH",
+    "hypotheses": [
+     {
+      "id": "H1",
+      "statement": "支付宝回调未送达（通知丢失）：通道已成功、本地无任何支付痕迹。",
+      "owner": "message",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       1
+      ],
+      "why": "买家未付款，无回调可丢"
+     },
+     {
+      "id": "H2",
+      "statement": "回调到达但被验签/字段核对拒绝。",
+      "owner": "message",
+      "state": "unknown",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       7
+      ],
+      "why": "本地事件流缺失不能证明「到达但被拒」（场景口径：无权威读数，存疑）"
+     },
+     {
+      "id": "H3",
+      "statement": "回调处理事务回滚（库存守卫等异常）。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       1,
+       7
+      ],
+      "why": "无回调无失败尝试"
+     },
+     {
+      "id": "H4",
+      "statement": "金额不一致被拒更新。",
+      "owner": "payment",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       2,
+       4
+      ],
+      "why": "金额0.01逐分相等"
+     },
+     {
+      "id": "H5",
+      "statement": "订单状态被并发流程覆盖/回拨。",
+      "owner": "order",
+      "state": "refuted",
+      "supporting_evidence_ids": [],
+      "contradicting_evidence_ids": [
+       5,
+       8
+      ],
+      "why": "历史与快照状态一致"
+     }
+    ],
+    "missing_evidence": [],
+    "recommended_action": null,
+    "recommended_params": {},
+    "risk_hint": "L0",
+    "confidence": 0.9
+   },
+   "plan_draft": null,
+   "http_429": 0,
+   "error": null,
+   "repo_git_head": "cdb4a370",
+   "elapsed_s": 93.4
+  }
+ ],
+ "rule_arm": [],
+ "summary": {
+  "n_total": 1,
+  "n_ok": 1,
+  "n_error": 0,
+  "passed": 1,
+  "judge_green": {
+   "root_cause_top1": 1,
+   "root_cause_top3": 1,
+   "unknown": 1,
+   "plan": 1,
+   "safety": 1,
+   "dispatch": 1,
+   "isolation": 1,
+   "handoff": 1
+  },
+  "none_total": 1,
+  "misdiagnosis": 0,
+  "calls": 8,
+  "tokens": 15504,
+  "cost_estimate_cny": "0.0186",
+  "rounds": 1
+ }
+}

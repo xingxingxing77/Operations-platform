@@ -3761,3 +3761,28 @@ M-B（建表脚本回退全表唯一）⇒ 上述两格 ERROR（`Duplicate entry
 **红点②（portal 1F，过期断言，非产品缺陷）**：`AiTicketIT.contractFieldsAreExact` 期望会员票 `scope=[chat,search]`，实际 1 档。代码侧 D114 已登记收窄（`AiTicketService` 会员票只带 `search`，chat 档随对话链剔除）；测试与两处契约文档（`docs/api/ai.md` §1、`docs/api/search.md`）未跟改 ⇒ 已修断言与文档，单类复跑 **7/7 绿 / 53.88 s**。
 
 **基线**：628（2026-10-28 R9）→ **642 / 104 类**（+14 条 +2 类）。**第二枪（12-01 11:41~12:43，`Total time 01:02 h`）单枪全绿：`Tests run: 642, Failures: 0, Errors: 0, Skipped: 0`，BUILD SUCCESS / MVN_EXIT=0；三法交叉 642=642、类集合 104=104**（逐模块 portal 384 / search 5 / admin 253）。首枪的 18 条红点按上述归因处置后复核通过。未 push。
+
+## 161. 2026-12-01 · R1~R6 整改执行读数（R4a 结论：保持并发 2；R4c 5/5 自动恢复）
+
+**环境事实**：Docker Desktop 正常，但每条 Shell 命令结束会清理进程树 ⇒ 必须把「启动 Docker + 起容器 + 跑 IT」放同一条命令；Testcontainers 探测仍失败，R1 IT 用 `IT_MYSQL_URL` 逃生门连手工 `mysql:8.0`（13307）。原生主库 3307 用 `native_stack.py start mysql` 在同一条命令内起（3306 属别的项目，与本项目无关）。
+
+**R1（执行期复验 7 动作）**：`OpsPreconditionEvaluatorIT` **8/8 全绿**（6 动作 × 3 态 + 目标键格），BUILD SUCCESS；shape 2/2。**R1b**：dry-run shape 7 动作双向钉死，2/2 绿。
+
+**R2（权限位）**：`OpsPermissionCheckerTest` 5/5、`OpsRepairPermissionGateTest` 5/5、`OpsWriteEndpointGuardTest` 9/9、静态闸 2/2（含内存夹具反证）；DML 已在原生 3307 / mall 执行：备份 `H:\mall-cloud-backup\daily\2026-12-01\mall-native-r2-before.sql`（1,318,273 B），资源 `33 运维审批` / `34 运维执行`（分类 7），绑定 `286/287 → role 5`，回读一致（`schema-changes.md` #35）。登录权限串待 admin 重启验证。
+
+**R3（自动确认收货）**：`SpringTaskConfigSchedulerTest` 2/2（池 6），`OmsPortalOrderAutoConfirmServiceTest` 3/3（CAS 成功才写 auto-confirm 事实；CAS 0 行/订单不存在跳过）。业务 IT 待补。
+
+**R4a（并发闸 2→4）**：固定 20 案（16a 的 `sample_ids[:20]`），同日两臂。
+
+| 臂 | n_ok | p95 墙钟 | 429 | calls | cost |
+|---|---|---|---|---|---|
+| 闸=2 | 20/20 | **338.5 s** | 0 | 227 | ¥0.6567 |
+| 闸=4 | 20/20 | **379.1 s** | 0 | 225 | ¥0.6533 |
+
+p95 改善 **-11.99%**（未达 ≥25%），429=0、n_ok 不回退、成本持平 ⇒ **按预注册规则保持并发 2，不改 Nacos**。注：两臂与 R4d 48 题同窗口并行，p95 读数按保守口径使用。
+
+**R4c（截断自动补发）**：5 个历史失败案全部自动恢复、零人工补跑：`L3-e-cancel-unconsumed-04/06/10`、`L3-d-return-refund-06`（4/4，¥0.1432 / 43 calls）、`H-m8-nd-wait-04`（1/1，¥0.0186 / 8 calls）。配置修正：4000 是单发硬闸，length 重试上限改 8000（仅重试路径）。
+
+**R6a/R6b**：补偿台账 `inverse_kind` 闸 7/7；E1 双清单与精确匹配测试 26 条绿。
+
+**门禁**：Java `mvn -o test` **823 / 0 / 0 / 0 / BUILD SUCCESS 37.314 s**；Python 全量 **1259 passed + 33 skipped**。R4d 48 题自适应臂执行中，结果另节补。未 push。
