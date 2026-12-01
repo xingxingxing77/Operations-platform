@@ -946,8 +946,10 @@ public class OpsRepairGateway implements ApplicationRunner {
             callTransition(c, planId, PLAN_EXECUTING, PLAN_VERIFYING, SVC_GATEWAY, "进入独立验证");
 
             // ⑫ 验证器按动作重读各自的不变量（订单、券等各有自己的判定集）；网关不用 HTTP 200 判断成功。
+            // NOOP 时跳过执行器派发，验证只验目标态不变量（不要求本次执行回执）。
+            final boolean noopPrecondition = ctx.precondition() != null && ctx.precondition().isNoop();
             OpsRepairVerifier.Result vr = verifier.verifyForAction(action, orderId == null ? -1L : orderId,
-                    executionId, serviceKey);
+                    executionId, serviceKey, noopPrecondition);
             Settlement settlement = settle(vr, portalOutcome, ASYNC_ACTIONS.contains(action));
 
             final String verifyJson = verifyResultJson(vr);

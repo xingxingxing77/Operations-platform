@@ -331,6 +331,26 @@ public class OpsRepairVerifier {
      * @param idempotencyKey 幂等键 {@code {plan_id}:{action}:{attempt}}，用于核对回执条数
      */
     public Result verifyForAction(String action, long targetId, long executionId, String idempotencyKey) {
+        return verifyForAction(action, targetId, executionId, idempotencyKey, false);
+    }
+
+    /**
+     * 带 NOOP 标志的验证入口：NOOP 时只验目标态不变量，⛔ 不要求本次执行专属证据
+     * （回执条数、{@code handle_man=ops:<executionId>}）。
+     *
+     * <p>为什么需要：网关在 NOOP 时跳过执行器派发，但仍会调验证器收口；若沿用执行口径，
+     * 目标态已一致的订单会被判 FAILED（R1 现证）。
+     */
+    public Result verifyForAction(String action, long targetId, long executionId, String idempotencyKey,
+                                  boolean noop) {
+        if (noop) {
+            if (ACTION_RECONCILE_ORDER_PAYMENT.equals(action)) {
+                return verifyOrderPayment(targetId, executionId, idempotencyKey, false);
+            }
+            if (ACTION_HANDLE_RETURN_APPLY.equals(action)) {
+                return verifyHandleReturnApply(targetId, executionId, false);
+            }
+        }
         ActionVerifier verifier = verifiers.get(action);
         return verifier != null
                 ? verifier.verify(targetId, executionId, idempotencyKey)
@@ -350,6 +370,15 @@ public class OpsRepairVerifier {
 
     /** 订单支付修复的校验：V1 订单已支付、V2 支付方式合法、V4 无进行中的退款、V5 本次执行恰有一条回执。 */
     private Result verifyOrderPayment(long orderId, long executionId, String idempotencyKey) {
+        return verifyOrderPayment(orderId, executionId, idempotencyKey, true);
+    }
+
+    /**
+     * 订单支付修复的校验实现；{@code requireExecutionReceipt=false} 用于 NOOP：
+     * V5（本次回执）只在真执行时要求，NOOP 以 V1/V2/V4 的目标态不变量收口。
+     */
+    private Result verifyOrderPayment(long orderId, long executionId, String idempotencyKey,
+                                      boolean requireExecutionReceipt) {
         List<InvariantReading> rs = new ArrayList<>();
         try {
             // V1：订单已支付（status=1 且 payment_time 非空）
@@ -376,11 +405,15 @@ public class OpsRepairVerifier {
             rs.add(new InvariantReading("V4", v4, v4a));
 
             // V5：重复执行无副作用（本次幂等键恰有一条回执 = 本次已提交且无第二次副作用）
-            long receipts = readings.receiptCount(idempotencyKey);
-            boolean v5 = receipts == 1L;
-            Map<String, Object> v5a = new LinkedHashMap<>();
-            v5a.put("receipts", receipts);
-            rs.add(new InvariantReading("V5", v5, v5a));
+            // NOOP 时没有本次执行，不要求回执（只验目标态不变量）。
+            boolean v5 = true;
+            if (requireExecutionReceipt) {
+                long receipts = readings.receiptCount(idempotencyKey);
+                v5 = receipts == 1L;
+                Map<String, Object> v5a = new LinkedHashMap<>();
+                v5a.put("receipts", receipts);
+                rs.add(new InvariantReading("V5", v5, v5a));
+            }
 
             // V6：本次执行的审计行，只记录，不参与判定
             long audits = readings.auditCount(executionId);
@@ -622,8 +655,15 @@ public class OpsRepairVerifier {
      * V2 = handle_man 等于 {@code ops:<executionId>}，即由本次受控执行写入；后台人工操作写入的是操作人名，
      *      不应被认作本动作的产物；
      * V3 = return_amount 大于 0 且不超过订单 pay_amount——执行器已有一道金额校验，这里是独立复核。
+     *
+     * <p>{@code requireExecution=false} 用于 NOOP：只验 V1（status=1），不要求本次执行专属的
+     * handle_man / 金额证据（目标态可能由他方达成）。
      */
     private Result verifyHandleReturnApply(long applyId, long executionId) {
+        return verifyHandleReturnApply(applyId, executionId, true);
+    }
+
+    private Result verifyHandleReturnApply(long applyId, long executionId, boolean requireExecution) {
         List<InvariantReading> rs = new ArrayList<>();
         try {
             Map<String, Object> st = readings.returnApplyState(applyId);
@@ -631,27 +671,32 @@ public class OpsRepairVerifier {
                 return new Result(INCONCLUSIVE, rs);
             }
             long status = ((Number) st.get("status")).longValue();
-            String handleMan = (String) st.get("handle_man");
-            java.math.BigDecimal amount = (java.math.BigDecimal) st.get("return_amount");
-            java.math.BigDecimal payAmount = (java.math.BigDecimal) st.get("pay_amount");
             Map<String, Object> v1a = new LinkedHashMap<>();
             v1a.put("apply_id", applyId);
             v1a.put("status", status);
             v1a.put("expect", 1);
             rs.add(new InvariantReading("V1", status == 1L, v1a));
-            String expectMan = "ops:" + executionId;
-            Map<String, Object> v2a = new LinkedHashMap<>();
-            v2a.put("handle_man", handleMan);
-            v2a.put("expect", expectMan);
-            rs.add(new InvariantReading("V2", expectMan.equals(handleMan), v2a));
-            boolean amountOk = amount != null && amount.signum() > 0
-                    && payAmount != null && amount.compareTo(payAmount) <= 0;
-            Map<String, Object> v3a = new LinkedHashMap<>();
-            v3a.put("return_amount", amount);
-            v3a.put("pay_amount", payAmount);
-            v3a.put("expect", ">0 且 ≤ pay_amount");
-            rs.add(new InvariantReading("V3", amountOk, v3a));
-            return new Result(status == 1L && expectMan.equals(handleMan) && amountOk ? VERIFIED : FAILED, rs);
+            boolean v2 = true;
+            boolean v3 = true;
+            if (requireExecution) {
+                String handleMan = (String) st.get("handle_man");
+                java.math.BigDecimal amount = (java.math.BigDecimal) st.get("return_amount");
+                java.math.BigDecimal payAmount = (java.math.BigDecimal) st.get("pay_amount");
+                String expectMan = "ops:" + executionId;
+                Map<String, Object> v2a = new LinkedHashMap<>();
+                v2a.put("handle_man", handleMan);
+                v2a.put("expect", expectMan);
+                v2 = expectMan.equals(handleMan);
+                rs.add(new InvariantReading("V2", v2, v2a));
+                v3 = amount != null && amount.signum() > 0
+                        && payAmount != null && amount.compareTo(payAmount) <= 0;
+                Map<String, Object> v3a = new LinkedHashMap<>();
+                v3a.put("return_amount", amount);
+                v3a.put("pay_amount", payAmount);
+                v3a.put("expect", ">0 且 ≤ pay_amount");
+                rs.add(new InvariantReading("V3", v3, v3a));
+            }
+            return new Result(status == 1L && v2 && v3 ? VERIFIED : FAILED, rs);
         } catch (SQLException ex) {
             return new Result(INCONCLUSIVE, rs);
         }
