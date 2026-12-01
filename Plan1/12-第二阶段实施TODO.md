@@ -319,7 +319,7 @@
 > 原阻塞已解除：新增 definer 过程 `ops_manual_draft_plan`，定义者补 9 列 INSERT（G-102 同形），运行账号只有 SELECT + EXECUTE；mall-ai 改 CALL。原生真栈 plan 76 创建/重放/409 全通；审批字段为空、零执行；D92 备份/结构/授权/内容对账见 `schema-changes.md` #34。P1-2 真栈 ✅。
 > 测试事件已清理；admin/mall-ai 已停；原生 MySQL/Nacos/Redis/RabbitMQ 保留运行；`8081` 有非本轮监听未动。
 
-> **2026-11-25 F7 四页真数据读数（API 级；浏览器未点）**：P4-3 admin→portal 返回 3 行通道，`active=local_stub`、档位「桩」；P5-2 ORDER 13 `201809150102000002` 派生 5 span（OK 2 / PENDING 3，partial=false），拓扑 order 9000035 真实 3 条关系行 / 6 条 trace 摘要（Zipkin 不可用 ⇒ partial=true、availability=unavailable）；P5-4 plan 78 = `PLAN_READY` / `close_paid_order` / incident_no，前置 3 / 状态轨迹 1 / 证据 1 / 审计 2 / 诊断 run 0；P6-1 dry-run `supported=true` / `readonly=true` / affected 1 / before 1 / after status 4，plan status **1→1**、审计 **2→2**（零写）。测试数据清理后 plan 23 / incident 82，plan 78、incident 8245、派生 span 均 0；真实 trace_link 29 保留。admin/portal/mall-ai 已停，原生中间件保留运行；**5s 轮询计时与浏览器点击未做**（轮询由前端单测覆盖）。
+> **2026-12-01 F7 四页浏览器实测（同时有 API 读数）**：P4-3 浏览器实际渲染 3 行通道（`local_stub`/桩，admin→portal）；P5-2 ORDER 13 5 span（OK 2 / PENDING 3），浏览器显示 null 耗时“两端时间未齐（不补 0）”，拓扑 order 9000035 实际画出 6 节点/3 条关系边（Zipkin 不可用⇒“存储不可用”/partial=true）；P5-4 plan 82 = PLAN_READY/close_paid_order，浏览器抽屉显示 3 条前置；**6.5 秒内计划详情 GET 2→3（+1，5 秒重读实际发生）**，“为什么修”显示事件 OPEN、诊断无 run、证据 1（#528 db_snapshot）、审计 2；P6-1 浏览器点 dry-run 显示 readonly=true/affected=1/after status=4，DB 复核 plan 82 仍 PLAN_READY、审计 2→2（零写）。测试数据清理后 plan 23/incident 82，plan 82/incident 8247/派生 span 均 0；真实 trace_link 29 保留。admin/portal/gateway/mall-ai/Vite 已停，原生中间件保留；未 push。
 
 ### P2-3 收口（2026-11-21 已完成，读数见 `评测指标/16`）
 1. 旧 173/32 分片跑完 → 合并 → 过 §3.1 不回退闸（不过即停，不烧硬题预算）。
