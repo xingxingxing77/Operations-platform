@@ -101,6 +101,8 @@ class DiagnosisRuntime:
     load_events: Callable[[int], list[dict]] | None = None
     #: P2-2：补查轮次上限（生产由配置注入；替身默认 1 保持旧测试口径）
     max_followup_rounds: int = 1
+    #: R4d：自适应轮次（先 1 轮，仍有 unknown/缺口才升到 max_followup_rounds）
+    adaptive_rounds: bool = False
     #: P2-2：单次工具调用墙钟上限（超时转失败信封）
     tool_timeout_seconds: float = 5.0
 
@@ -431,6 +433,7 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
             runbook_retrieve=getattr(runtime, "runbook_retrieve", None),
             deterministic_dispatch=getattr(runtime, "deterministic_dispatch", False),
             checkpointer=checkpointer, max_followup_rounds=max_rounds,
+            adaptive_rounds=bool(getattr(runtime, "adaptive_rounds", False)),
             tool_timeout_seconds=float(getattr(runtime, "tool_timeout_seconds", 5.0)))
         # L2b 图闸：默认轮次沿用可被测试替换的常量（既有图限测试靠它把上限压到 4）；
         # 配置过非默认轮次时按真实拓扑推导（见 ops_diagnosis.graph_recursion_limit）。
@@ -1050,6 +1053,7 @@ def _db_runtime(settings) -> DiagnosisRuntime:
         deterministic_dispatch=settings.ops_diag_deterministic_dispatch,
         load_evidence=load_evidence, load_events=load_events,
         max_followup_rounds=getattr(settings, "ops_diag_max_followup_rounds", 3),
+        adaptive_rounds=getattr(settings, "ops_diag_adaptive_rounds", False),
         tool_timeout_seconds=getattr(settings, "ops_diag_tool_timeout_seconds", 5.0))
 
 

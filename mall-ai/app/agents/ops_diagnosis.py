@@ -50,6 +50,24 @@ MAX_FOLLOWUP_ROUNDS = 1
 #: 同一缺口、且自上一轮补查后没有新增证据 ⇒ 不再空转（不是轮次上限）
 FOLLOWUP_NO_PROGRESS_MARKER = "followup_rejected_no_progress"
 
+
+def _hypothesis_state(hypothesis) -> str:
+    if isinstance(hypothesis, dict):
+        return str(hypothesis.get("state") or "")
+    return str(getattr(hypothesis, "state", "") or "")
+
+
+def adaptive_followup_allowed(*, rounds: int, hypotheses, missing_evidence) -> bool:
+    """R4d 自适应轮次：第 1 轮后只在仍有 unknown / 缺失证据时继续补查。
+
+    先 1 轮是默认策略；分析师给不出结论（unknown）或明确报缺口时才升到 3 轮。
+    第 0 轮（初始分析）永远允许发起第一次补查。
+    """
+    if rounds < 1:
+        return True
+    has_unknown = any(_hypothesis_state(h) == "unknown" for h in hypotheses)
+    return has_unknown or bool(missing_evidence)
+
 def graph_recursion_limit(max_followup_rounds: int = MAX_FOLLOWUP_ROUNDS) -> int:
     """图递归上限：1 轮合法路径 8 个节点 + 初始输入 = 9；每多一轮补查 +3；留 6 步余量。"""
     return 12 + 3 * max(1, int(max_followup_rounds))
@@ -849,7 +867,8 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                           cancel_check: Callable[[], bool] | None = None,
                           runbook_retrieve: Callable | None = None,
                           extra_forbidden_actions: Iterable[str] = (),
-                          deterministic_dispatch: bool = False):
+                          deterministic_dispatch: bool = False,
+                          adaptive_rounds: bool = False):
     """装配并编译诊断图（每次运行构造一个独立的图，依赖全部通过闭包绑定）。
 
     `action_params` 是 `action_id → params 契约字段表`，由调用方从动作注册表装配传入；
@@ -1175,6 +1194,13 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
             raise RuntimeError(f"analyst 输出不合 OpsDiagnosis 形状：{exc.error_count()} 处") from exc
         notes: list = []
         missing = list(diagnosis.missing_evidence)
+        if (adaptive_rounds and followup is not None
+                and not adaptive_followup_allowed(rounds=rounds, hypotheses=diagnosis.hypotheses,
+                                                  missing_evidence=missing)):
+            # R4d：结论已齐（无 unknown、无缺失证据）⇒ 停止补查，省下后续轮次
+            notes.append(_msg_evt(events, run_id, "analyst", followup.domain, "followup", "note",
+                                  "自适应轮次：结论已齐，停止补查"))
+            followup = None
         if followup is not None and rounds < max_followup_rounds:
             history = state.get("followup_history") or []
             last = history[-1] if history else None

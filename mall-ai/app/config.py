@@ -204,6 +204,8 @@ class Settings:
     ops_diag_deterministic_dispatch: bool = True
     # P2-2：补查轮次上限（默认 3；无进展/同缺口不空转由图内停止线兜底）
     ops_diag_max_followup_rounds: int = 3
+    # R4d：自适应轮次（先 1 轮，仍有 unknown/缺口才升到 max_followup_rounds）
+    ops_diag_adaptive_rounds: bool = False
     #: P2-2：单次工具调用墙钟上限（超时转失败信封，不中断其它域）
     ops_diag_tool_timeout_seconds: float = 5.0
     #: 跨进程共享闸（MySQL 命名锁）；显式 false 才退回进程内闸
@@ -385,6 +387,9 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
             in ("1", "true", "yes", "on"),
         ops_diag_max_followup_rounds=max(1, _int_or(
             tree, "mall.ops.diagnosis.max-followup-rounds", 3)),
+        ops_diag_adaptive_rounds=(_optional(
+            tree, "mall.ops.diagnosis.adaptive-rounds") or "false").strip().lower()
+            in ("1", "true", "yes", "on"),
         ops_diag_tool_timeout_seconds=max(0.1, _float_or(
             tree, "mall.ops.diagnosis.tool-timeout-seconds", 5.0)),
         ops_diag_price_per_1k_cny=(_optional(tree, "mall.ops.diagnosis.price-per-1k-cny") or "0.0012"),

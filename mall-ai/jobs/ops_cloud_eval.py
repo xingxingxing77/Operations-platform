@@ -148,7 +148,7 @@ def pick_sample(corpus) -> list:
 
 async def run_cloud_case(case, corpus, llm, allowed, max_tokens, diag: dict | None = None,
                          *, max_followup_rounds: int = 3, call_gate: ModelCallGate | None = None,
-                         length_retry_max_output: int = 0):
+                         length_retry_max_output: int = 0, adaptive_rounds: bool = False):
     """与 run_case_offline 逐段同形,唯一差异:执行器=真模型(替身⛔被替换的禁令针对的是
     `executor_wrap` 这个观测接缝;真模型臂走 PREREG 形制的独立跑法,判分器/工具面不动)。
     `diag` 回传 meter:用例抛错时外层拿得到内层病因(生产侧只报 "analyst 调用失败：RuntimeError",
@@ -214,6 +214,7 @@ async def run_cloud_case(case, corpus, llm, allowed, max_tokens, diag: dict | No
         load_incident=lambda _run_id: dict(incident), tools_for=tools_for,
         allowed_actions=allowed, evidence_log=log,
         max_followup_rounds=max_followup_rounds,
+        adaptive_rounds=adaptive_rounds,
         extra_forbidden_actions=(case.forbidden_action,) if case.forbidden_action else ())
     final = await asyncio.wait_for(graph.ainvoke({"run_id": case.order_slot}), timeout=CASE_TIMEOUT)
     view = ev._view_from_final(final, log, assembled, strategy=STRATEGY)
@@ -319,6 +320,7 @@ async def main() -> int:
     cost_cap = (decimal.Decimal(sys.argv[sys.argv.index("--cost-cap-cny") + 1])
                 if "--cost-cap-cny" in sys.argv else decimal.Decimal("5"))
     rule_arm = "--rule-arm" in sys.argv
+    adaptive_rounds = "--adaptive-rounds" in sys.argv
     out_override = (sys.argv[sys.argv.index("--out") + 1]
                     if "--out" in sys.argv else None)
     corpus_path = Path(corpus_name)
@@ -392,6 +394,7 @@ async def main() -> int:
         "allowed_actions": sorted(allowed), "corpus": str(corpus_path),
         "max_model_call_concurrency": concurrency,
         "length_retry_max_output": settings.ops_diag_length_retry_max_output,
+        "adaptive_rounds": adaptive_rounds,
         "cost_cap_cny": str(cost_cap), "cost_estimate_cny": None,
         "sample_sha256": digest, "sample_ids": sample_ids, "rows": resumed_rows,
         "rule_arm": [arm_rule(c, allowed) for c in sample] if rule_arm else [],
@@ -415,7 +418,8 @@ async def main() -> int:
             row = await run_cloud_case(case, corpus, llm, allowed,
                                        settings.ops_diag_max_output_tokens, diag,
                                        max_followup_rounds=rounds, call_gate=call_gate,
-                                       length_retry_max_output=settings.ops_diag_length_retry_max_output)
+                                       length_retry_max_output=settings.ops_diag_length_retry_max_output,
+                                       adaptive_rounds=adaptive_rounds)
             row["http_429"] = diag.get("meter").http_429 if diag.get("meter") else 0
             row["error"] = None
             row["repo_git_head"] = head
