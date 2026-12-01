@@ -1,7 +1,7 @@
 package com.dev.mall.controller;
 
 import com.dev.mall.common.dto.UserDto;
-import com.dev.mall.component.AiOperationsPermission;
+import com.dev.mall.component.OpsPermissionChecker;
 import com.dev.mall.component.MallAiOpsClient;
 import com.dev.mall.service.UmsAdminService;
 import org.springframework.http.HttpStatus;
@@ -77,8 +77,8 @@ public class OpsWorkflowController {
         if (opsUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(opsDenied(401, "OPS_LOGIN_REQUIRED: 未取到后台登录态"));
         }
-        if (!AiOperationsPermission.granted(opsUser)) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(opsDenied(403, AiOperationsPermission.denyMessage()));
+        if (!OpsPermissionChecker.granted(opsUser, OpsPermissionChecker.Kind.EXECUTE)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(opsDenied(403, OpsPermissionChecker.denyMessage()));
         }
         // actor 在进入 proxy 前解析：登录态异常不是“下游不可用”，不能被 503 兜底吞掉。
         final String actor = actor();
@@ -112,8 +112,8 @@ public class OpsWorkflowController {
         if (opsUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(opsDenied(401, "OPS_LOGIN_REQUIRED: 未取到后台登录态"));
         }
-        if (!AiOperationsPermission.granted(opsUser)) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(opsDenied(403, AiOperationsPermission.denyMessage()));
+        if (!OpsPermissionChecker.granted(opsUser, OpsPermissionChecker.Kind.EXECUTE)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(opsDenied(403, OpsPermissionChecker.denyMessage()));
         }
         final String actor = actor();
         return proxy(() -> aiOpsClient.tick(actor, runId, body));
@@ -132,9 +132,9 @@ public class OpsWorkflowController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(opsDenied(401, "OPS_LOGIN_REQUIRED: 未取到后台登录态"));
         }
-        if (!AiOperationsPermission.granted(opsUser)) {
+        if (!OpsPermissionChecker.granted(opsUser, OpsPermissionChecker.Kind.EXECUTE)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body(opsDenied(403, AiOperationsPermission.denyMessage()));
+                    .body(opsDenied(403, OpsPermissionChecker.denyMessage()));
         }
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
             return ResponseEntity.badRequest().body(opsDenied(400, "IDEMPOTENCY_KEY_REQUIRED"));

@@ -11,7 +11,7 @@ import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.IErrorCode;
 import com.dev.mall.common.api.ResultCode;
 import com.dev.mall.common.dto.UserDto;
-import com.dev.mall.component.AiOperationsPermission;
+import com.dev.mall.component.OpsPermissionChecker;
 import com.dev.mall.component.MallAiOpsClient;
 import com.dev.mall.component.OpsRepairGateway;
 import com.dev.mall.ops.ActionRegistry;
@@ -354,8 +354,8 @@ public class OpsRepairPlanController {
         if (user == null) {
             return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
-        if (!AiOperationsPermission.granted(user)) {
-            return CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage());
+        if (!OpsPermissionChecker.granted(user, OpsPermissionChecker.Kind.APPROVE)) {
+            return CommonResult.failed(ResultCode.FORBIDDEN, OpsPermissionChecker.denyMessage());
         }
         final String actor = user.getUsername();
         try {
@@ -469,8 +469,8 @@ public class OpsRepairPlanController {
         if (user == null) {
             return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
-        if (!AiOperationsPermission.granted(user)) {
-            return CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage());
+        if (!OpsPermissionChecker.granted(user, OpsPermissionChecker.Kind.APPROVE)) {
+            return CommonResult.failed(ResultCode.FORBIDDEN, OpsPermissionChecker.denyMessage());
         }
         final String subject = user.getUsername();
         try {
@@ -522,8 +522,8 @@ public class OpsRepairPlanController {
         if (user == null) {
             return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
-        if (!AiOperationsPermission.granted(user)) {
-            return CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage());
+        if (!OpsPermissionChecker.granted(user, OpsPermissionChecker.Kind.APPROVE)) {
+            return CommonResult.failed(ResultCode.FORBIDDEN, OpsPermissionChecker.denyMessage());
         }
         final String approver = user.getUsername();
         try {
@@ -607,8 +607,8 @@ public class OpsRepairPlanController {
         if (user == null) {
             return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
-        if (!AiOperationsPermission.granted(user)) {
-            return CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage());
+        if (!OpsPermissionChecker.granted(user, OpsPermissionChecker.Kind.APPROVE)) {
+            return CommonResult.failed(ResultCode.FORBIDDEN, OpsPermissionChecker.denyMessage());
         }
         final String actor = user.getUsername();
         String reason = body == null ? null : str(body.get("reason"));
@@ -648,8 +648,8 @@ public class OpsRepairPlanController {
         if (user == null) {
             return ResponseEntity.ok(CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态"));
         }
-        if (!AiOperationsPermission.granted(user)) {
-            return ResponseEntity.ok(CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage()));
+        if (!OpsPermissionChecker.granted(user, OpsPermissionChecker.Kind.EXECUTE)) {
+            return ResponseEntity.ok(CommonResult.failed(ResultCode.FORBIDDEN, OpsPermissionChecker.denyMessage()));
         }
         // If-Match 必带：执行必须绑定审批时的计划版本；缺失直接拒绝，不拿当前版本顶替
         Integer expectedVersion = parseIfMatch(ifMatch);
@@ -693,9 +693,9 @@ public class OpsRepairPlanController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(opsDenied(401, "OPS_LOGIN_REQUIRED: 未取到后台登录态"));
         }
-        if (!AiOperationsPermission.granted(user)) {
+        if (!OpsPermissionChecker.granted(user, OpsPermissionChecker.Kind.APPROVE)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body(opsDenied(403, AiOperationsPermission.denyMessage()));
+                    .body(opsDenied(403, OpsPermissionChecker.denyMessage()));
         }
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
             return ResponseEntity.badRequest().body(opsDenied(400, "IDEMPOTENCY_KEY_REQUIRED"));

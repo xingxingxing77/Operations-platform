@@ -5,7 +5,7 @@ import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.IErrorCode;
 import com.dev.mall.common.api.ResultCode;
 import com.dev.mall.common.dto.UserDto;
-import com.dev.mall.component.AiOperationsPermission;
+import com.dev.mall.component.OpsPermissionChecker;
 import com.dev.mall.service.UmsAdminService;
 
 import cn.dev33.satoken.stp.StpUtil;
@@ -279,8 +279,8 @@ public class OpsIncidentController {
         if (opsUser == null) {
             return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
-        if (!AiOperationsPermission.granted(opsUser)) {
-            return CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage());
+        if (!OpsPermissionChecker.granted(opsUser, OpsPermissionChecker.Kind.EXECUTE)) {
+            return CommonResult.failed(ResultCode.FORBIDDEN, OpsPermissionChecker.denyMessage());
         }
         String orderSn = trimToNull(body == null ? null : body.get("order_sn"));
         String title = trimToNull(body == null ? null : body.get("title"));
@@ -456,8 +456,8 @@ public class OpsIncidentController {
         if (opsUser == null) {
             return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
-        if (!AiOperationsPermission.granted(opsUser)) {
-            return CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage());
+        if (!OpsPermissionChecker.granted(opsUser, OpsPermissionChecker.Kind.EXECUTE)) {
+            return CommonResult.failed(ResultCode.FORBIDDEN, OpsPermissionChecker.denyMessage());
         }
         String note = trimToNull(body == null ? null : body.get("note"));
         if (note == null) {
@@ -554,8 +554,8 @@ public class OpsIncidentController {
         if (opsUser == null) {
             return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
-        if (!AiOperationsPermission.granted(opsUser)) {
-            return CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage());
+        if (!OpsPermissionChecker.granted(opsUser, OpsPermissionChecker.Kind.EXECUTE)) {
+            return CommonResult.failed(ResultCode.FORBIDDEN, OpsPermissionChecker.denyMessage());
         }
         String reason = trimToNull(body == null ? null : body.get("reason"));
         if (reason == null) {

@@ -79,7 +79,7 @@ class OpsRepairPlanAuthStatusTest {
 
     @Test
     void blankRejectReasonIsBadRequestAndPermissionGateIsPassed() {
-        when(umsAdminService.getCurrentUserDto()).thenReturn(user("13:优惠券管理"));
+        when(umsAdminService.getCurrentUserDto()).thenReturn(user("99:运维审批"));
 
         CommonResult<Map<String, Object>> result = controller.reject(11L, "idem-1", new HashMap<>());
 

@@ -6,7 +6,7 @@ import com.dev.mall.common.api.CommonResult;
 import com.dev.mall.common.api.IErrorCode;
 import com.dev.mall.common.api.ResultCode;
 import com.dev.mall.common.dto.UserDto;
-import com.dev.mall.component.AiOperationsPermission;
+import com.dev.mall.component.OpsPermissionChecker;
 import com.dev.mall.service.UmsAdminService;
 import com.dev.mall.common.trace.W3cTraceContext;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -169,9 +169,9 @@ public class OpsDiagnosisController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态"));
         }
-        if (!AiOperationsPermission.granted(opsUser)) {
+        if (!OpsPermissionChecker.granted(opsUser, OpsPermissionChecker.Kind.EXECUTE)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body(CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage()));
+                    .body(CommonResult.failed(ResultCode.FORBIDDEN, OpsPermissionChecker.denyMessage()));
         }
         try (Connection c = dataSource.getConnection()) {
             Map<String, Object> incident = jdbcOne(c, "SELECT id FROM ops_incident WHERE incident_no = ?",
@@ -458,9 +458,9 @@ public class OpsDiagnosisController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态"));
         }
-        if (!AiOperationsPermission.granted(opsUser)) {
+        if (!OpsPermissionChecker.granted(opsUser, OpsPermissionChecker.Kind.EXECUTE)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body(CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage()));
+                    .body(CommonResult.failed(ResultCode.FORBIDDEN, OpsPermissionChecker.denyMessage()));
         }
         String actor = "admin:" + StpUtil.getLoginIdAsString();
         try (Connection c = dataSource.getConnection();
@@ -553,8 +553,8 @@ public class OpsDiagnosisController {
         if (opsUser == null) {
             return CommonResult.failed(ResultCode.UNAUTHORIZED, "OPS_LOGIN_REQUIRED: 未取到后台登录态");
         }
-        if (!AiOperationsPermission.granted(opsUser)) {
-            return CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage());
+        if (!OpsPermissionChecker.granted(opsUser, OpsPermissionChecker.Kind.EXECUTE)) {
+            return CommonResult.failed(ResultCode.FORBIDDEN, OpsPermissionChecker.denyMessage());
         }
         long id;
         try {

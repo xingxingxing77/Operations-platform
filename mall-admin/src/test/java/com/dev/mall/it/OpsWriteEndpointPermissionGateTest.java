@@ -45,7 +45,7 @@ class OpsWriteEndpointPermissionGateTest {
     private static final Pattern WRITE_METHOD =
             Pattern.compile("RequestMethod\\.(POST|PUT|DELETE|PATCH)");
 
-    private static final Pattern GUARD = Pattern.compile("AiOperationsPermission\\s*\\.\\s*granted\\s*\\(");
+    private static final Pattern GUARD = Pattern.compile("OpsPermissionChecker\\s*\\.\\s*granted\\s*\\(");
 
     /** 违规条目：控制器 + 方法名 + mapping 路径 */
     private record Write(String controller, String javaMethod, String path, boolean guarded) {
@@ -90,8 +90,8 @@ class OpsWriteEndpointPermissionGateTest {
                     @ResponseBody
                     public CommonResult<String> guarded() {
                         UserDto u = umsAdminService.getCurrentUserDto();
-                        if (!AiOperationsPermission.granted(u)) {
-                            return CommonResult.failed(ResultCode.FORBIDDEN, AiOperationsPermission.denyMessage());
+                        if (!OpsPermissionChecker.granted(u, OpsPermissionChecker.Kind.EXECUTE)) {
+                            return CommonResult.failed(ResultCode.FORBIDDEN, OpsPermissionChecker.denyMessage());
                         }
                         return CommonResult.success("ok");
                     }

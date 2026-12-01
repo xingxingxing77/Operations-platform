@@ -95,9 +95,9 @@ class OpsWriteEndpointGuardTest {
         return c;
     }
 
-    /** 有权限的账号（营销资源位命中），用于阳性对照 */
+    /** 有权限的账号（R2 执行资源位命中），用于阳性对照 */
     private void loginWithPermission() {
-        when(umsAdminService.getCurrentUserDto()).thenReturn(user("1:商品品牌管理", "13:优惠券管理"));
+        when(umsAdminService.getCurrentUserDto()).thenReturn(user("1:商品品牌管理", "99:运维执行"));
     }
 
     /** 只有登录、没有营销权限的账号 */
