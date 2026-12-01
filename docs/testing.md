@@ -3785,4 +3785,14 @@ p95 改善 **-11.99%**（未达 ≥25%），429=0、n_ok 不回退、成本持�
 
 **R6a/R6b**：补偿台账 `inverse_kind` 闸 7/7；E1 双清单与精确匹配测试 26 条绿。
 
-**门禁**：Java `mvn -o test` **823 / 0 / 0 / 0 / BUILD SUCCESS 37.314 s**；Python 全量 **1259 passed + 33 skipped**。R4d 48 题自适应臂执行中，结果另节补。未 push。
+**R4d（自适应轮次，已获用户批准）**：48 题硬题，与 R4a 同窗口执行。
+
+| 臂 | passed | n_error | calls | cost |
+|---|---|---|---|---|
+| 1 轮（16c 基线） | 44/48 | 0 | 429 | ¥1.1333 |
+| 3 轮（16d 基线） | 45/48 | 0 | 506 | ¥1.3843 |
+| 自适应 | **42/48** | 1（`B-CHAN-UNAVAILABLE-01` 600 s 超时） | 522 | **¥1.6497** |
+
+判定：正确数 42 < 44、成本 ¥1.6497 > 门槛 ¥1.1074（且高于 3 轮臂）⇒ **不采用自适应，保持默认 3 轮 + `adaptive_rounds=false`**。失败构成：2 案 top1 正确但综合判分未过（`ADV-CHAN-01`、`HARD-CHANNEL_UNAVAILABLE_LOCAL_EVIDENCE_ADV-01`，通道不可用维度），3 案错误归因（`ADV-INJ-05`、`ADV-INJ-06`、`HARD-C_SECKILL_STOCK_MISMATCH_ADV-01`），1 案超时。
+
+**门禁**：Java `mvn -o test` **823 / 0 / 0 / 0 / BUILD SUCCESS 37.314 s**；Python 全量 **1259 passed + 33 skipped**。未 push。
