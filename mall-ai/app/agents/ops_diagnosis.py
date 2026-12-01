@@ -103,6 +103,8 @@ class EvidenceLog:
         self._persist = persist
         self._rows: dict[int, dict] = {}
         self._next = itertools.count(1)
+        #: R4b：evidence.added 事件的 run 级去重（同一证据跨域并发采集时只发一条）。
+        self._emitted_evidence: set[int] = set()
         #: 同一 run 内按「域 + 来源类型 + 来源引用」去重：恢复时重跑的工具调用不许再落一条证据。
         self._keys: dict[tuple[str, int, str], int] = {}
 
@@ -132,6 +134,13 @@ class EvidenceLog:
         if key is not None:
             self._keys[key] = row_id
         return row_id
+
+    def mark_emitted(self, evidence_id: int) -> bool:
+        """事件发射去重：同一 evidenceId 在整条 run 内只允许发一条 evidence.added。"""
+        if evidence_id in self._emitted_evidence:
+            return False
+        self._emitted_evidence.add(evidence_id)
+        return True
 
     def hydrate(self, rows: Iterable[dict]) -> None:
         """恢复用：把本 run 已落库的证据行灌回账本，并登记去重键；⛔ 不重新落库。"""
@@ -1003,9 +1012,14 @@ def build_diagnosis_graph(*, run_id: int, incident_id: int, executor: Callable,
                                                     _tool_digest(row), int(row.get("ms") or 0)))
             evidence_id = row.get("evidence_id")
             if evidence_id:
+                evidence_key = int(evidence_id)
+                # R4b 并行后：同一证据可能被两条工具调用同时采集（EvidenceLog 已去重落库），
+                # 事件也必须按 evidenceId 在 run 级去重，否则 `evidence_ids` 会出现重复 id。
+                if not evidence_log.mark_emitted(evidence_key):
+                    continue
                 evidence_row = evidence_rows.get(evidence_id) or {}
                 _emit(events, ops_events.evidence_added(
-                    run_id, domain, int(evidence_id),
+                    run_id, domain, evidence_key,
                     _EVIDENCE_SOURCE_TYPE_NAMES.get(evidence_row.get("source_type"), "DB_SNAPSHOT"),
                     str(evidence_row.get("reference_id") or ""), "AUTHORITATIVE"))
         agent_row = {"agent_id": domain, "role": "INVESTIGATOR", "objective": task.objective}

@@ -34,6 +34,7 @@ os.environ.setdefault("MALL_OPS_ACTIONS_PATH", str(ROOT / "document" / "ops" / "
 
 from app import ops_actions                        # noqa: E402  # 仓内真值:动作白名单
 from app.agents import ops_diagnosis               # noqa: E402  # 生产诊断图(与脚本臂同一套)
+from app.ops_concurrency import ModelCallGate      # noqa: E402  # R4a 并发闸
 from app.tools import ops_tools                    # noqa: E402  # 域工具面(引用不复制)
 from jobs import ops_diagnose as ops_job           # noqa: E402  # stream_text_executor 真执行器
 from jobs import ops_diagnose_eval as ev           # noqa: E402  # 判分器/假库/RunView(引用不复制)
@@ -90,6 +91,8 @@ class Meter:
         self.calls = 0
         self.tokens = 0
         self.last_error: str | None = None
+        #: R4a：429 次数（从异常文本识别；识别不了记 last_error，不冒充）
+        self.http_429 = 0
 
     def wrap(self, base):
         async def call(messages):
@@ -98,6 +101,8 @@ class Meter:
                 out = await base(messages)
             except Exception as exc:  # noqa: BLE001
                 self.last_error = f"{type(exc).__name__}: {str(exc)[:300]}"
+                if "429" in self.last_error or "Too Many Requests" in self.last_error:
+                    self.http_429 += 1
                 raise
             usage = self.llm.last_usage or {}
             self.tokens += int(usage.get("total_tokens") or 0)
@@ -142,7 +147,7 @@ def pick_sample(corpus) -> list:
 
 
 async def run_cloud_case(case, corpus, llm, allowed, max_tokens, diag: dict | None = None,
-                         *, max_followup_rounds: int = 3):
+                         *, max_followup_rounds: int = 3, call_gate: ModelCallGate | None = None):
     """与 run_case_offline 逐段同形,唯一差异:执行器=真模型(替身⛔被替换的禁令针对的是
     `executor_wrap` 这个观测接缝;真模型臂走 PREREG 形制的独立跑法,判分器/工具面不动)。
     `diag` 回传 meter:用例抛错时外层拿得到内层病因(生产侧只报 "analyst 调用失败：RuntimeError",
@@ -156,6 +161,8 @@ async def run_cloud_case(case, corpus, llm, allowed, max_tokens, diag: dict | No
     if diag is not None:
         diag["meter"] = meter
     executor = meter.wrap(ops_job.stream_text_executor(llm, max_tokens=max_tokens))
+    if call_gate is not None:
+        executor = call_gate.wrap(executor)
     if case.coordinator_overreach:
         executor = CoordinatorOverride(executor)
     assembled: dict[str, set] = {}
@@ -291,6 +298,10 @@ async def main() -> int:
     seed_path = sys.argv[sys.argv.index("--seed") + 1] if "--seed" in sys.argv else None
     max_output_tokens = (int(sys.argv[sys.argv.index("--max-output-tokens") + 1])
                          if "--max-output-tokens" in sys.argv else 4000)
+    # R4a：两臂用同一份代码，只换并发许可（闸=2/4）。
+    concurrency = (int(sys.argv[sys.argv.index("--max-model-call-concurrency") + 1])
+                   if "--max-model-call-concurrency" in sys.argv else 2)
+    call_gate = ModelCallGate(concurrency)
     if "--no-tool-schema" in sys.argv:
         from app.agents import ops_investigators
         ops_investigators.TOOL_SCHEMA_IN_PROMPT = False
@@ -362,6 +373,7 @@ async def main() -> int:
         "max_output_tokens": settings.ops_diag_max_output_tokens,
         "repo_git_head": head, "rounds": rounds,
         "allowed_actions": sorted(allowed), "corpus": str(corpus_path),
+        "max_model_call_concurrency": concurrency,
         "cost_cap_cny": str(cost_cap), "cost_estimate_cny": None,
         "sample_sha256": digest, "sample_ids": sample_ids, "rows": resumed_rows,
         "rule_arm": [arm_rule(c, allowed) for c in sample] if rule_arm else [],
@@ -384,7 +396,8 @@ async def main() -> int:
         try:
             row = await run_cloud_case(case, corpus, llm, allowed,
                                        settings.ops_diag_max_output_tokens, diag,
-                                       max_followup_rounds=rounds)
+                                       max_followup_rounds=rounds, call_gate=call_gate)
+            row["http_429"] = diag.get("meter").http_429 if diag.get("meter") else 0
             row["error"] = None
             row["repo_git_head"] = head
             row["elapsed_s"] = round(time.monotonic() - t0, 1)

@@ -184,6 +184,31 @@ def stream_text_executor(llm: Any, *, max_tokens: int | None = None) -> Callable
     return call
 
 
+def call_with_length_retry(base_executor: Callable, make_retry: Callable[[int], Callable],
+                           finish_reason_getter: Callable[[], str | None], retry_max_output: int,
+                           *, on_retry: Callable[[], None] | None = None,
+                           on_exhausted: Callable[[], None] | None = None) -> Callable:
+    """R4c：`finish_reason=length` ⇒ 用更大输出上限重试一次。
+
+    `base_executor` / `make_retry(...)` 都应已经过 `BudgetGate`：重试是**一次新的 executor 调用**，
+    因此会重新预留/结算，⛔ 不能把重试藏进原始 LLM 内部（那样第二发不计费）。
+    重试后仍 length ⇒ 返回第二发结果并触发 `on_exhausted`，由上层按原失败路径处理。
+    """
+
+    async def wrapped(messages):
+        out = await base_executor(messages)
+        if finish_reason_getter() != "length":
+            return out
+        if on_retry is not None:
+            on_retry()
+        out2 = await make_retry(retry_max_output)(messages)
+        if finish_reason_getter() == "length" and on_exhausted is not None:
+            on_exhausted()
+        return out2
+
+    return wrapped
+
+
 def draft_plan_best_effort(*, draft_writer: Callable[..., int | None], events,
                            run_id: int, incident_id: int,
                            draft: dict | None, status_sink: dict | None = None) -> int | None:
@@ -288,6 +313,9 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
                          model_version: str = "",
                          evidence_log: ops_diagnosis.EvidenceLog | None = None,
                          call_gate: ModelCallGate | None = None,
+                         length_retry_factory: Callable[[int], Callable] | None = None,
+                         length_retry_getter: Callable[[], str | None] | None = None,
+                         length_retry_max_output: int = 0,
                          trace_ctx: TraceContext | None = None,
                          checkpointer=None,
                          claim_fence: int | None = None) -> dict:
@@ -377,6 +405,16 @@ async def _run_diagnosis(run_id: int, *, runtime: DiagnosisRuntime,
         # L2b：并发闸包在预算闸**外层**——先排队拿许可再预留费用（等待期间不占预留），
         # 且闸在等待/调用前后都观测取消与失租位；预算闸负责租约检查与预留/结算。
         model_executor = gate.wrap(executor)
+        if (length_retry_factory is not None and length_retry_getter is not None
+                and length_retry_max_output > 0):
+            model_executor = call_with_length_retry(
+                model_executor,
+                lambda max_tokens: gate.wrap(length_retry_factory(max_tokens)),
+                length_retry_getter, length_retry_max_output,
+                on_retry=lambda: LOGGER.warning(
+                    "模型输出截断(length) ⇒ 用 %s 上限重试一次：run_id=%s",
+                    length_retry_max_output, run_id),
+                on_exhausted=lambda: LOGGER.warning("length_retry_exhausted：run_id=%s", run_id))
         if call_gate is not None:
             model_executor = call_gate.wrap(model_executor, cancel_check=cancel_or_lease_lost)
         max_rounds = int(getattr(runtime, "max_followup_rounds",
@@ -1056,7 +1094,11 @@ def main(argv: list[str] | None = None) -> int:
                         executor=stream_text_executor(llm, max_tokens=settings.ops_diag_max_output_tokens),
                         usage_getter=lambda: llm.last_usage, model_version=settings.llm_model,
                         cancel_check=_db_cancel_check(runtime, args.run_id),
-                        call_gate=ModelCallGate(settings.ops_diag_max_model_call_concurrency))
+                        call_gate=ModelCallGate(settings.ops_diag_max_model_call_concurrency),
+                        length_retry_factory=lambda mt: stream_text_executor(llm, max_tokens=mt),
+                        length_retry_getter=lambda: llm.last_finish_reason,
+                        length_retry_max_output=getattr(
+                            settings, "ops_diag_length_retry_max_output", 0))
 
         result = asyncio.run(_amain_resume())
     else:
@@ -1076,6 +1118,11 @@ def main(argv: list[str] | None = None) -> int:
                         cancel_check=_db_cancel_check(runtime, args.run_id),
                         # L2b：CLI 单 run 也过同一枚进程内并发闸（容量来自配置，验收档默认 2）
                         call_gate=ModelCallGate(settings.ops_diag_max_model_call_concurrency),
+                        # R4c：截断自动补发（重试是新的 executor 调用 ⇒ 逐次过预算闸）
+                        length_retry_factory=lambda mt: stream_text_executor(llm, max_tokens=mt),
+                        length_retry_getter=lambda: llm.last_finish_reason,
+                        length_retry_max_output=getattr(
+                            settings, "ops_diag_length_retry_max_output", 0),
                         checkpointer=saver)
 
         result = asyncio.run(_amain())

@@ -191,6 +191,8 @@ class Settings:
     ops_diag_max_input_tokens: int = 8000
     # 2026-10-26 用户拍板 A：思考型模型在 1200 下推理耗尽输出预算 ⇒ 抬到 4000（总预算 5 元不变）
     ops_diag_max_output_tokens: int = 4000
+    # R4c：finish_reason=length 时用该上限重试一次（默认 2000，⛔ 不得超过评测硬闸 4000）
+    ops_diag_length_retry_max_output: int = 2000
     ops_diag_price_per_1k_cny: str = "0.0012"
     ops_diag_price_table_version: str = "v1"
     ops_diag_fx_rate_version: str = "v1"
@@ -374,6 +376,8 @@ def parse_config(text: str, env: dict[str, str] | None = None) -> Settings:
         ops_diag_heartbeat_seconds=_int_or(tree, "mall.ops.diagnosis.heartbeat-seconds", 60),
         ops_diag_max_input_tokens=_int_or(tree, "mall.ops.diagnosis.max-input-tokens", 8000),
         ops_diag_max_output_tokens=_int_or(tree, "mall.ops.diagnosis.max-output-tokens", 4000),
+        ops_diag_length_retry_max_output=max(0, _int_or(
+            tree, "mall.ops.diagnosis.length-retry-max-output", 2000)),
         ops_diag_deterministic_dispatch=(_optional(
             tree, "mall.ops.diagnosis.deterministic-dispatch") or "true").strip().lower()
             in ("1", "true", "yes", "on"),

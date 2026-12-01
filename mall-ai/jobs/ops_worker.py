@@ -158,7 +158,9 @@ class DiagnosisWorker:
                  stop_timeout: float = DEFAULT_STOP_TIMEOUT_SECONDS,
                  stop_event: asyncio.Event | None = None,
                  health=None, instance_id: str = "",
-                 call_gate=None, trace_settings=None, checkpointer=None) -> None:
+                 call_gate=None, trace_settings=None, checkpointer=None,
+                 length_retry_factory=None, length_retry_getter=None,
+                 length_retry_max_output: int = 0) -> None:
         self._runtime = runtime
         self._candidates_fn = candidates_fn
         self._executor_factory = executor_factory
@@ -179,6 +181,10 @@ class DiagnosisWorker:
         self._trace_settings = trace_settings
         # P2-1：AsyncSqliteSaver；传入则崩溃恢复按 checkpoint 续跑，否则退回 FAILED 收口
         self._checkpointer = checkpointer
+        # R4c：截断自动补发（None/0 = 不启用，测试旧路径保持原样）
+        self._length_retry_factory = length_retry_factory
+        self._length_retry_getter = length_retry_getter
+        self._length_retry_max_output = max(0, int(length_retry_max_output))
 
     @property
     def active_count(self) -> int:
@@ -197,6 +203,9 @@ class DiagnosisWorker:
                 cancel_check=self._cancel_check_factory(run_id),
                 model_version=self._model_version,
                 call_gate=self._call_gate,
+                length_retry_factory=self._length_retry_factory,
+                length_retry_getter=self._length_retry_getter,
+                length_retry_max_output=self._length_retry_max_output,
                 checkpointer=self._checkpointer)
             LOGGER.info("诊断 run 结束：run_id=%s result=%s code=%s",
                         run_id, result.get("result"), result.get("code"))
@@ -220,7 +229,10 @@ class DiagnosisWorker:
             executor_factory=self._executor_factory,
             usage_getter=self._usage_getter,
             cancel_check=self._cancel_check_factory(run_id),
-            model_version=self._model_version, call_gate=self._call_gate)
+            model_version=self._model_version, call_gate=self._call_gate,
+            length_retry_factory=self._length_retry_factory,
+            length_retry_getter=self._length_retry_getter,
+            length_retry_max_output=self._length_retry_max_output)
 
     def _health_call(self, fn, *args, **kwargs) -> None:
         """心跳写失败只告警、不打死 worker；⛔ 静默吞掉（巡检会看到 stale）。"""
@@ -337,6 +349,17 @@ def _production_worker(settings, *, max_concurrent: int = DEFAULT_MAX_CONCURRENT
             return ops_diagnose._db_cancel_check(runtime, run_id)()
         return check
 
+    def length_retry_factory(max_tokens: int):
+        llm = holder.get("llm")
+        if llm is None:
+            from app.main import app as product_app
+            llm = product_app.state.llm_no_retry
+        return ops_diagnose.stream_text_executor(llm, max_tokens=max_tokens)
+
+    def length_retry_getter():
+        llm = holder.get("llm")
+        return None if llm is None else getattr(llm, "last_finish_reason", None)
+
     return DiagnosisWorker(
         runtime=runtime, candidates_fn=lambda: query_candidates(settings),
         executor_factory=executor_factory, usage_getter=usage_getter,
@@ -350,7 +373,10 @@ def _production_worker(settings, *, max_concurrent: int = DEFAULT_MAX_CONCURRENT
         # L2b：一枚进程内共享闸，覆盖本 worker 所有 run 的每次模型调用
         call_gate=build_call_gate(settings),
         trace_settings=settings,
-        checkpointer=checkpointer)
+        checkpointer=checkpointer,
+        length_retry_factory=length_retry_factory,
+        length_retry_getter=length_retry_getter,
+        length_retry_max_output=settings.ops_diag_length_retry_max_output)
 
 
 def _install_signals(stop: asyncio.Event, loop: asyncio.AbstractEventLoop) -> None:

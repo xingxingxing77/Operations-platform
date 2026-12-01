@@ -30,7 +30,7 @@ def test_summary_counts_and_digest_are_stable():
     assert summary["emitted_type_count"] == 20
     assert summary["alias_count"] == 1
     assert summary["hypothesis_count"] == 25          # H8 保留空号，不重排；P4-1 +H24/H25/H26
-    assert summary["planner_action_scenario_count"] == 8
+    assert summary["planner_action_scenario_count"] == 9   # R6b：+es_sync_failure
     assert len(summary["digest"]) == 64
     assert summary["digest"] == ops_scenarios.registry_digest()
 
@@ -124,6 +124,7 @@ _PLANNER_SCENARIOS = {
     "seckill_stock_mismatch": {"reconcile_seckill_stock"},
     "return_handle_overdue": {"handle_return_apply"},
     "coupon_not_returned": {"return_coupon_by_order"},
+    "es_sync_failure": {"replay_es_sync_failure"},
 }
 
 

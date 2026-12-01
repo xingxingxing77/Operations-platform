@@ -2050,7 +2050,9 @@ def test_cli_main_wires_cancel_check_into_run_diagnosis(monkeypatch):
 
     async def fake_run(run_id, *, runtime, executor, usage_getter=None,
                        cancel_check=None, model_version="", evidence_log=None,
-                       call_gate=None, trace_settings=None, checkpointer=None):
+                       call_gate=None, trace_settings=None, checkpointer=None,
+                       length_retry_factory=None, length_retry_getter=None,
+                       length_retry_max_output=0):
         captured["cancel_check"] = cancel_check
         captured["call_gate"] = call_gate
         captured["trace_settings"] = trace_settings

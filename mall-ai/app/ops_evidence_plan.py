@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Callable, Iterable, Mapping
 
 from app import ops_scenarios
@@ -162,20 +163,28 @@ def _missing_hint(tool: str) -> str:
     return tool
 
 
+async def _call_one_row(domain: str, tools: Mapping[str, Callable],
+                        name: str, params: dict | None, missing_key: str | None = None) -> dict:
+    """调用单个工具并返回结果行（不落 out，便于并行后按序合并）。"""
+    if params is None:
+        return {"domain": domain, "tool": name, "params": {},
+                "ok": False, "reason": f"missing-param:{missing_key or name}", "data": None}
+    if name not in tools:   # 域白名单不含这个工具：如实记录原因，不静默跳过
+        return {"domain": domain, "tool": name, "params": params,
+                "ok": False, "reason": "tool-not-in-whitelist", "data": None}
+    try:
+        env = await tools[name](params)
+    except Exception as exc:   # noqa: BLE001 —— 单工具异常转失败信封，不熔断同域其它工具
+        return {"domain": domain, "tool": name, "params": params,
+                "ok": False, "reason": f"tool-exception:{type(exc).__name__}", "data": None}
+    return {"domain": domain, "tool": name, "params": params,
+            "ok": bool(env.get("ok")), "reason": env.get("reason"),
+            "data": env.get("data"), "evidence_id": env.get("evidence_id")}
+
+
 async def _call_one(out: list[dict], domain: str, tools: Mapping[str, Callable],
                     name: str, params: dict | None, missing_key: str | None = None) -> dict | None:
-    if params is None:
-        out.append({"domain": domain, "tool": name, "params": {},
-                    "ok": False, "reason": f"missing-param:{missing_key or name}", "data": None})
-        return None
-    if name not in tools:   # 域白名单不含这个工具：如实记录原因，不静默跳过
-        out.append({"domain": domain, "tool": name, "params": params,
-                    "ok": False, "reason": "tool-not-in-whitelist", "data": None})
-        return None
-    env = await tools[name](params)
-    row = {"domain": domain, "tool": name, "params": params,
-           "ok": bool(env.get("ok")), "reason": env.get("reason"),
-           "data": env.get("data"), "evidence_id": env.get("evidence_id")}
+    row = await _call_one_row(domain, tools, name, params, missing_key)
     out.append(row)
     return row
 
@@ -195,12 +204,27 @@ async def collect_domain_evidence(domain: str, tools: Mapping[str, Callable], *,
     C 域在拿到订单明细后按 `product_sku_id` 自动补查库存快照（最多两枚，与旧链路一致）。
     """
     skipped = set(skip_tools)
-    out: list[dict] = []
     if plan is None:
         plan = (*SINGLE_TOOLS.get(domain, ()), *extra_tools)
     plan = tuple(dict.fromkeys(plan))
+    #: R4b：独立工具并行（最多 8 路）；C 域 order_stock_items → sku 快照是依赖链，分两段。
+    #: 结果按原 plan 顺序回填（index 占位），⛔ 不靠 append 的完成顺序。
+    results: dict[int, list[dict]] = {}
     called: set[str] = set()
-    for name in plan:
+    sem = asyncio.Semaphore(8)
+
+    async def run(index: int, name: str, params: dict | None) -> None:
+        async with sem:
+            row = await _call_one_row(domain, tools, name, params, _missing_hint(name))
+        results.setdefault(index, []).append(row)
+        called.add(name)
+
+    async def snapshot_row(sku: int) -> dict:
+        async with sem:
+            return await _call_one_row(domain, tools, STOCK_TOOL, {"sku_id": sku})
+
+    pending: list[asyncio.Task] = []
+    for index, name in enumerate(plan):
         if name in skipped:
             continue
         if (domain == "C" and name == "db_readonly:order_stock_items"
@@ -209,24 +233,33 @@ async def collect_domain_evidence(domain: str, tools: Mapping[str, Callable], *,
             continue   # C1/C4 的检测行只有 sku id：直接读库存快照，不拿 0 当订单号
         params = params_for(name, order_id=order_id, order_sn=order_sn,
                             incident=incident, object_ids=object_ids)
-        row = await _call_one(out, domain, tools, name, params, missing_key=_missing_hint(name))
-        called.add(name)
-        if (domain == "C" and name == "db_readonly:order_stock_items"
-                and row and row["ok"]):
-            data = row.get("data")
-            skus = [item.get("product_sku_id")
-                    for item in (data if isinstance(data, list) else [])
-                    if isinstance(item.get("product_sku_id"), int)
-                    and not isinstance(item.get("product_sku_id"), bool)
-                    and item.get("product_sku_id") > 0]
-            for sku in list(dict.fromkeys(skus))[:MAX_AUTO_FOLLOW_SKUS]:
-                if STOCK_TOOL in skipped:
-                    break
-                await _call_one(out, domain, tools, STOCK_TOOL, {"sku_id": sku})
-                called.add(STOCK_TOOL)
+        if domain == "C" and name == "db_readonly:order_stock_items":
+            # 依赖链第一段（串行）：先拿订单明细，再用它的 product_sku_id 并行补库存快照
+            row = await _call_one_row(domain, tools, name, params, _missing_hint(name))
+            results.setdefault(index, []).append(row)
+            called.add(name)
+            if row["ok"]:
+                data = row.get("data")
+                skus = [item.get("product_sku_id")
+                        for item in (data if isinstance(data, list) else [])
+                        if isinstance(item.get("product_sku_id"), int)
+                        and not isinstance(item.get("product_sku_id"), bool)
+                        and item.get("product_sku_id") > 0]
+                unique = list(dict.fromkeys(skus))[:MAX_AUTO_FOLLOW_SKUS]
+                if STOCK_TOOL not in skipped and unique:
+                    results.setdefault(index, []).extend(
+                        await asyncio.gather(*(snapshot_row(sku) for sku in unique)))
+                    called.add(STOCK_TOOL)
+            continue
+        pending.append(asyncio.create_task(run(index, name, params)))
+    if pending:
+        await asyncio.gather(*pending)
     if (domain == "C" and STOCK_TOOL in plan and STOCK_TOOL not in skipped
             and STOCK_TOOL not in called):
         params = params_for(STOCK_TOOL, order_id=order_id, order_sn=order_sn, incident=incident)
         if params is not None:   # incident.sku_id 直读（C1/C4 生产形态）；没有就如实不做
-            await _call_one(out, domain, tools, STOCK_TOOL, params)
+            await run(plan.index(STOCK_TOOL), STOCK_TOOL, params)
+    out: list[dict] = []
+    for index in range(len(plan)):
+        out.extend(results.get(index, []))
     return out

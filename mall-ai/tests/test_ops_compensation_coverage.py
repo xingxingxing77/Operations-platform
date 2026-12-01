@@ -30,6 +30,9 @@ _RUNBOOK_PATH = _OPS_DIR / "compensation-runbook.md"
 
 _DISPOSITIONS = frozenset({"inverse_action", "manual", "not_applicable"})
 
+#: R6a 方案 A：机器可读的可逆性分类（不关闭缺口，只防误读）。
+_INVERSE_KINDS = frozenset({"none", "recompute_idempotent", "manual"})
+
 
 def _load():
     actions_doc = yaml.safe_load(resolve_actions_path().read_text(encoding="utf-8"))
@@ -90,6 +93,11 @@ def _validate(actions: list[dict], ledger: dict, runbook: str) -> list[str]:
             errors.append(f"{action_id} retry_safe 必须是布尔")
         if not str(row.get("reason") or "").strip():
             errors.append(f"{action_id} reason 不能为空")
+        inverse_kind = row.get("inverse_kind")
+        if inverse_kind not in _INVERSE_KINDS:
+            errors.append(f"{action_id} inverse_kind={inverse_kind!r} 不在 {sorted(_INVERSE_KINDS)}")
+        elif disposition == "inverse_action" and inverse_kind != "none":
+            errors.append(f"{action_id} disposition=inverse_action 时 inverse_kind 必须是 none")
 
         executable = _is_executable(action)
         if disposition == "not_applicable":
@@ -135,6 +143,21 @@ def test_compensation_ledger_covers_every_action():
         f"可执行动作数变了（{len(executable)}），先同步台账与条数闸"
     # 现状是登记事实：0 条注册逆操作，14 条全部转人工（T3 仍为纸面）。
     assert {r["disposition"] for r in ledger["actions"]} == {"manual", "not_applicable"}
+    # R6a 方案 A：分类字段在位，但缺口仍 OPEN（0 条自动逆操作）。
+    assert all(r["inverse_kind"] in _INVERSE_KINDS for r in ledger["actions"])
+    assert sum(1 for r in ledger["actions"] if r["disposition"] == "inverse_action") == 0
+    assert sum(1 for r in ledger["actions"] if r["inverse_kind"] == "recompute_idempotent") == 5
+
+
+def test_inverse_kind_rejects_unknown_value():
+    """变异刀：把可逆性分类写成未知值 ⇒ 闸必须红。"""
+    actions, ledger, runbook = _load()
+    broken = copy.deepcopy(ledger)
+    for row in broken["actions"]:
+        if row["action_id"] == "close_paid_order":
+            row["inverse_kind"] = "auto_rollback"
+    errors = _validate(actions, broken, runbook)
+    assert any("close_paid_order" in e and "inverse_kind" in e for e in errors), errors
 
 
 def test_missing_action_row_is_red():
