@@ -3760,4 +3760,4 @@ M-B（建表脚本回退全表唯一）⇒ 上述两格 ERROR（`Duplicate entry
 
 **红点②（portal 1F，过期断言，非产品缺陷）**：`AiTicketIT.contractFieldsAreExact` 期望会员票 `scope=[chat,search]`，实际 1 档。代码侧 D114 已登记收窄（`AiTicketService` 会员票只带 `search`，chat 档随对话链剔除）；测试与两处契约文档（`docs/api/ai.md` §1、`docs/api/search.md`）未跟改 ⇒ 已修断言与文档，单类复跑 **7/7 绿 / 53.88 s**。
 
-**基线**：628（2026-10-28 R9）→ **642 / 104 类**（+14 条 +2 类）；本枪首过 624 + 复核 18 = 642 全绿。未 push。
+**基线**：628（2026-10-28 R9）→ **642 / 104 类**（+14 条 +2 类）。**第二枪（12-01 11:41~12:43，`Total time 01:02 h`）单枪全绿：`Tests run: 642, Failures: 0, Errors: 0, Skipped: 0`，BUILD SUCCESS / MVN_EXIT=0；三法交叉 642=642、类集合 104=104**（逐模块 portal 384 / search 5 / admin 253）。首枪的 18 条红点按上述归因处置后复核通过。未 push。
